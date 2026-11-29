@@ -18,6 +18,7 @@
  * 数据集 / 链接状态那两颗演示键随真数据一起来掉了（`model/` 下的假数据不再被界面引用）。
  */
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { TailEntry } from '../protocol/Wire';
 import { SessionSummary } from '../protocol/Wire';
 import { AppState, ChatSlot, Controller, PendingReply } from '../store/Controller';
@@ -90,6 +91,9 @@ struct Index {
   private unsubscribe: (() => void) | null = null;
 
   aboutToAppear(): void {
+    // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
+    // （返回 / 标题 / 停止键）推出屏幕外（2026-11-29 真机联调发现）
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     // 一上来跟随系统深浅色；底部「开发」抽屉里的主题键可以手动覆盖它
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
