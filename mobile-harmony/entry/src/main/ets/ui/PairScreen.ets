@@ -256,7 +256,6 @@ export struct PairScreen {
             .height(TOUCH)
             .fontSize(Metrics.fontSizeBase)
             .fontFamily(MONO)
-            .letterSpacing(Metrics.fontSizeBase * 0.2)
             .maxLength(7)
             .type(InputType.Number)
             .fontColor(paletteOf(this.dark).textPrimary)

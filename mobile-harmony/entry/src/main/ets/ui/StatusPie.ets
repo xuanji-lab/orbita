@@ -2,9 +2,11 @@
  * 会话运行态的状态饼（桌面 StatusPie 的手机版，照安卓端 `ui/StatusPie.tsx`）。
  *
  * 份数与桌面 `status-pie.ts` 同一套：1/3 在跑、2/3 等你、满圆跑完 / 出错。
- * 几何与 `wedgePath` 同一算法（viewBox 0 0 10 10，从 12 点顺时针，半径 4.25）：
- *   a = fraction * 2π；x = 5 + r·sin(a)；y = 5 − r·cos(a)
- *   `M5 5 V(5−r) A r r 0 largeArc 1 x y Z`
+ * 几何与 `wedgePath` 同一算法（10×10 坐标，从 12 点顺时针，半径 4.25）。
+ *
+ * 为什么用 Canvas 而不是 Path：ArkUI 的 `Path` 在 Shape/viewPort 下只出描边，
+ * `fill()` 对该路径不生效（2026-11-29 在 Pura 90 模拟器实测，扇形变成月牙）。
+ * Canvas 的 arc + fill 是确定的，代价是每个饼一个 2D 上下文——清单一屏最多十几行，可接受。
  *
  * 颜色是第二信号，读屏靠 `label`。`stale` = 断线：颜色退成三级灰——颜色是「此刻」的信号，
  * 断线时它已经不是此刻。
@@ -19,6 +21,9 @@ export struct StatusPie {
   @Prop dark: boolean = false;
   /** 读屏与无障碍用：例如「在跑」 */
   @Prop label: string = '';
+
+  private settings: RenderingContextSettings = new RenderingContextSettings(true);
+  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
 
   private tone(): string {
     const p: Palette = paletteOf(this.dark);
@@ -47,36 +52,42 @@ export struct StatusPie {
     return 1;
   }
 
-  /** 扇形路径（满圆不走这里，用整圆画） */
-  private wedge(): string {
-    const f: number = this.fraction();
-    const r: number = 4.25;
-    const a: number = f * 2 * Math.PI;
-    const x: number = 5 + r * Math.sin(a);
-    const y: number = 5 - r * Math.cos(a);
-    const largeArc: number = f > 0.5 ? 1 : 0;
-    return `M5 5 V${(5 - r).toFixed(2)} A${r} ${r} 0 ${largeArc} 1 ${x.toFixed(2)} ${y.toFixed(2)} Z`;
+  private draw(): void {
+    const c: CanvasRenderingContext2D = this.ctx;
+    const t: string = this.tone();
+    c.clearRect(0, 0, 10, 10);
+
+    if (this.fraction() >= 1) {
+      c.beginPath();
+      c.arc(5, 5, 4.25, 0, Math.PI * 2);
+      c.fillStyle = t;
+      c.fill();
+      return;
+    }
+
+    // 扇形：圆心 → 12 点 → 顺时针到 fraction 的角度
+    c.beginPath();
+    c.moveTo(5, 5);
+    c.arc(5, 5, 4.25, -Math.PI / 2, -Math.PI / 2 + this.fraction() * Math.PI * 2, false);
+    c.closePath();
+    c.fillStyle = t;
+    c.fill();
+
+    // 外圈保持与安卓端同一观感
+    c.beginPath();
+    c.arc(5, 5, 4.25, 0, Math.PI * 2);
+    c.strokeStyle = t;
+    c.lineWidth = 1.5;
+    c.stroke();
   }
 
   build() {
-    Stack() {
-      if (this.fraction() >= 1) {
-        Circle({ width: 8.5, height: 8.5 })
-          .fill(this.tone())
-      } else {
-        Path()
-          .width(10)
-          .height(10)
-          .commands(this.wedge())
-          .fill(this.tone())
-        Circle({ width: 8.5, height: 8.5 })
-          .fill(Color.Transparent)
-          .stroke(this.tone())
-          .strokeWidth(1.5)
-      }
-    }
-    .width(10)
-    .height(10)
-    .accessibilityText(this.label)
+    Canvas(this.ctx)
+      .width(10)
+      .height(10)
+      .onReady(() => {
+        this.draw();
+      })
+      .accessibilityText(this.label)
   }
 }
