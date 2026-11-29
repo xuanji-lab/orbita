@@ -16,6 +16,7 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { AppEvent } from '../shell/AppEvents';
 
 const DOMAIN = 0x0000;
 
@@ -54,6 +55,13 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    // 回到前台：只告知页面，不持有页面实例、也不在这里调 Controller（理由见 `shell/AppEvents.ets`）。
+    // 要不要真的重连 / 重拉清单由页面按当前 phase 与 link 决定（`Controller.resume`）。
+    try {
+      this.context.eventHub.emit(AppEvent.Foreground);
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to emit foreground. Cause: %{public}s', JSON.stringify(err));
+    }
   }
 
   onBackground(): void {

@@ -14,6 +14,10 @@
  * 2. `subscribe` 把 `AppState` 镜像成本页的 `@State`（可观察的字符串 / 数组 / 数字），
  *    再按 props 送给四屏。界面不自己存业务状态，动作一律回调 `Controller`。
  *
+ * 两件附加的事也在这里接线（详情在各自模块）：回前台 → `EntryAbility` 发事件（`shell/AppEvents.ets`）
+ * → `Controller.resume()`；未读点 → `store/ReadMarks.ets`（preferences 里的「读到哪儿」）
+ * 按清单派生出 `unreadIds`，再交给清单画那一枚小圆点。
+ *
  * 开发入口只剩两颗：「主题」与「协议探针」——探针排障要用，主题用来核对深浅色。
  * 数据集 / 链接状态那两颗演示键随真数据一起来掉了（`model/` 下的假数据不再被界面引用）。
  */
@@ -25,6 +29,7 @@ import {
   ChatSlot,
   Controller,
   PendingReply,
+  SendProblem,
   SessionSummary,
   TailEntry,
   paletteOf,
@@ -38,6 +43,8 @@ import {
   WindowViewport,
 } from '../shell/Breakpoint';
 import { AppShell } from '../shell/AppShell';
+import { AppEvent } from '../shell/AppEvents';
+import { ReadMarks } from '../store/ReadMarks';
 import { QueueView } from '../ui/ChatScreen';
 
 @Entry
@@ -63,6 +70,8 @@ struct Index {
   @State sessions: SessionSummary[] = [];
   /** 这次打开过的「跑完 / 出错」（返回清单后离组） */
   @State viewed: string[] = [];
+  /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
+  @State unreadIds: string[] = [];
   /** 配对页：正在配对 / 失败分型 / 上次输的地址 */
   @State pairingBusy: boolean = false;
   @State pairingProblem: string = '';
@@ -89,6 +98,12 @@ struct Index {
   private watcher: WindowSizeWatcher = new WindowSizeWatcher();
   private controller: Controller | null = null;
   private unsubscribe: (() => void) | null = null;
+  /** 宿主 Ability 的上下文：前台事件与已读记录都要它（拿不到就是 null，功能各自退化成不做） */
+  private hostContext: common.UIAbilityContext | null = null;
+  /** 前台事件的处理函数（存住引用，`eventHub.off` 要同一个） */
+  private foregroundHandler: (() => void) | null = null;
+  /** 「读到哪儿」（preferences）：未读点由它派生 */
+  private read: ReadMarks | null = null;
 
   aboutToAppear(): void {
     // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
@@ -124,6 +139,60 @@ struct Index {
     boot.start().then((): void => {
     }, (): void => {
     });
+
+    // 回到前台：`EntryAbility` 只发事件（`shell/AppEvents.ets`），恢复由本页按真状态决定。
+    // 已读记录同样挂在这个上下文上：读盘是异步的，读完再按最新状态刷一遍未读点。
+    this.bindHostContext();
+  }
+
+  /** 拿宿主上下文 → 订阅前台事件 → 读已读记录（任何一步拿不到就退化成「不做」，不影响四屏） */
+  private bindHostContext(): void {
+    try {
+      this.hostContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (e) {
+      this.hostContext = null;
+    }
+    const ctx = this.hostContext;
+    if (ctx === null) {
+      return;
+    }
+    const handler = (): void => {
+      this.onAppForeground();
+    };
+    this.foregroundHandler = handler;
+    try {
+      ctx.eventHub.on(AppEvent.Foreground, handler);
+    } catch (e) {
+      this.foregroundHandler = null;
+    }
+    const read = new ReadMarks();
+    read.load(ctx).then((): void => {
+      // 读到盘之后才把 read 交给 applyState：否则第一帧会拿空表 `seed` 出错的基线，
+      // 再被盘上的记录盖回去（老记录被新基线盖掉，未读点就没了）
+      this.read = read;
+      this.reapplyState();
+    }, (): void => {
+      // 理论上走不到（`ReadMarks.load` 自己吞了异常、只会 resolve）；留着不让人以为漏了分支
+    });
+  }
+
+  /** 重放一次当前状态（读盘完成 / 异步补充后刷界面） */
+  private reapplyState(): void {
+    const controller = this.controller;
+    if (controller !== null) {
+      this.applyState(controller.getState());
+    }
+  }
+
+  /**
+   * 前台恢复：已配对就交给 `Controller.resume()`——
+   * 断着时立刻重连（连上后自己重放清单与订阅），还开着时只轻量重拉一次清单。
+   */
+  private onAppForeground(): void {
+    if (this.controller === null || this.phase !== 'main') {
+      return;
+    }
+    this.controller.resume();
   }
 
   aboutToDisappear(): void {
@@ -132,6 +201,16 @@ struct Index {
       this.unsubscribe();
       this.unsubscribe = null;
     }
+    const ctx = this.hostContext;
+    const handler = this.foregroundHandler;
+    if (ctx !== null && handler !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.Foreground, handler);
+      } catch (e) {
+        // 退订失败只意味着将来多收一条前台事件（幂等：resume 自己看状态），不报错
+      }
+    }
+    this.foregroundHandler = null;
   }
 
   /** `AppState` → 本页的可观察字段（每次都整份覆盖；旧快照不改） */
@@ -169,6 +248,7 @@ struct Index {
       }
     }
     this.sessions = list;
+    this.applyUnread(list, state.openId);
 
     const viewed: string[] = [];
     state.viewed.forEach((id: string): void => {
@@ -179,6 +259,30 @@ struct Index {
     this.openId = state.openId;
     this.chatStopFailed = state.stopFailed;
     this.applyOpenSession(state);
+  }
+
+  /**
+   * 未读点：`ReadMarks`（preferences 里的「读到哪儿」）按这份清单派生。
+   * - 第一次见到的会话先定基线（不把历史任务都点成未读）；
+   * - 正在看的那条把已读位置推到现在的 `updatedAt`（关掉时不会反手冒出一枚点）。
+   * 纯本地派生，不碰服务端协议。
+   */
+  private applyUnread(list: SessionSummary[], openId: string): void {
+    const read = this.read;
+    if (read === null) {
+      // 还没读到盘（或上下文拿不到）：这一帧不画点，读到后会重放一次 applyState
+      this.unreadIds = [];
+      return;
+    }
+    read.seed(list);
+    read.trackOpen(list, openId);
+    const ids: string[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (read.isUnread(list[i])) {
+        ids.push(list[i].id);
+      }
+    }
+    this.unreadIds = ids;
   }
 
   /** 打开着的那条会话：摘要、槽（loading / 尾部）、排队条 */
@@ -305,10 +409,10 @@ struct Index {
     }
   }
 
-  /** 发一句：false = 前提不成立（断线 / 队列满），界面据此把草稿还回去 */
-  private send(text: string): Promise<boolean> {
+  /** 发一句：'' = 交给电脑了；其余是 `SendProblem` 的原因（断线 / 队列满 …），界面据此提示并留草稿 */
+  private send(text: string): Promise<string> {
     if (this.controller === null) {
-      return Promise.resolve(false);
+      return Promise.resolve(SendProblem.Offline);
     }
     return this.controller.sendReply(text);
   }
@@ -347,6 +451,7 @@ struct Index {
           truncated: this.truncated,
           sessions: this.sessions,
           viewed: this.viewed,
+          unread: this.unreadIds,
           pairingBusy: this.pairingBusy,
           pairingProblem: this.pairingProblem,
           pairingAddress: this.pairingAddress,
@@ -380,7 +485,7 @@ struct Index {
           onPair: (address: string, code: string): void => {
             this.pair(address, code);
           },
-          onSend: (text: string): Promise<boolean> => this.send(text),
+          onSend: (text: string): Promise<string> => this.send(text),
           onStop: (): void => {
             this.stop();
           },

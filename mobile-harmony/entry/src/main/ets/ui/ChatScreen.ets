@@ -15,6 +15,10 @@
  * 「载入更早的」→ `Controller.loadEarlier`（`tail.load(before)`）。
  * 断线（`linkKind !== 'open'`）时保留已有内容，顶上加一条「和电脑断开了」+ 重试。
  *
+ * 发送没交出去**不静默丢**：输入台上方一条红字（断线写「未连接，先重连」，其余写「发送失败」）
+ * + 重试——重试用同一段原文（`deliver`），成功再收起来；那句草稿同时也还回输入框。
+ * 排队条里 `failed` 的那条也带「重试」：它也代表电脑没收下 / 这一轮没跑成的句子。
+ *
  * 外接键盘：输入框里 Ctrl / ⌘ + Enter 发送（走 `onKeyPreIme`，不让它变成换行；草稿为空时不发），
  * Esc 返回。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
  */
@@ -23,6 +27,7 @@ import {
   MONO,
   Metrics,
   Palette,
+  SendProblem,
   TOUCH,
   TailEntry,
   clockOf,
@@ -58,7 +63,9 @@ const MAX_REPLY: number = 4000;
 export struct ChatScreen {
   @Prop dark: boolean = false;
   /** open | connecting | waiting | stopped | rejected */
-  @Prop linkKind: string = 'open';
+  @Prop @Watch('onLinkChanged') linkKind: string = 'open';
+  /** 打开着的会话 id：换会话时把上一条的「发送失败 · 重试」收起来（否则重试会把 A 的句子发进 B） */
+  @Prop @Watch('onSessionChanged') sessionId: string = '';
   @Prop title: string = '';
   /** 工作区名（'' = 不属于任何工作区） */
   @Prop workspace: string = '';
@@ -86,9 +93,9 @@ export struct ChatScreen {
   };
   onRetry: () => void = () => {
   };
-  /** 发一句：true = 已交给电脑；false = 前提不成立（断线 / 排满了），界面把草稿还回去 */
-  onSend: (text: string) => Promise<boolean> = () => {
-    return Promise.resolve(false);
+  /** 发一句：'' = 交给电脑了；其余是没交出去的原因（`SendProblem`），界面据此提示并留草稿 */
+  onSend: (text: string) => Promise<string> = () => {
+    return Promise.resolve(SendProblem.Offline);
   };
   onStop: () => void = () => {
   };
@@ -98,6 +105,10 @@ export struct ChatScreen {
   };
 
   @State draft: string = '';
+  /** 输入台上方那条「发送失败 · 重试」的文字（'' = 没有） */
+  @State sendProblem: string = '';
+  /** 这条红字要重发的原文（重试用同一段字，不再从输入框里取） */
+  @State retryText: string = '';
   /** 这一条「没停下来」看过、先收起（下一次停止失败时重新露出来） */
   @State stopAcknowledged: boolean = false;
   private scroller: Scroller = new Scroller();
@@ -143,27 +154,113 @@ export struct ChatScreen {
   }
 
   private sendable(): boolean {
-    return this.draft.trim() !== '' && !this.stale() && !this.loading && !this.failed;
+    return this.hasText() && !this.stale();
   }
 
+  /** 有草稿、且不是还在读 / 读失败：发送键可以按（断线时按下给提示，不静默丢掉） */
+  private hasText(): boolean {
+    return this.draft.trim() !== '' && !this.loading && !this.failed;
+  }
+
+  /**
+   * 发送键 / Ctrl + Enter：
+   * - 断线：不清草稿、不白试，只在输入台上方给一句「未连接，先重连」（旧行为是把按钮置灰，按了没反应）；
+   * - 连着：交给 `Controller.sendReply`，按它回来的原因决定是否把草稿还回去并露一条「发送失败 · 重试」。
+   */
   private send(): void {
-    if (!this.sendable()) {
+    const text: string = this.draft.trim();
+    if (text === '' || this.loading || this.failed) {
       return;
     }
-    const text: string = this.draft.trim();
+    if (this.stale()) {
+      this.showProblem(SendProblem.Offline, text);
+      return;
+    }
     this.draft = '';
+    this.deliver(text);
+  }
+
+  /**
+   * 把一段字交给电脑；没交出去就把它放回草稿，并在输入台上方留一条可重试的红字。
+   * **不动草稿的旧内容**：重试一条旧红条时不把用户刚写的新草稿冲掉。
+   */
+  private deliver(text: string): void {
+    this.sendProblem = '';
+    this.retryText = '';
     this.scrollToBottom();
-    this.onSend(text).then((ok: boolean): void => {
-      // 没交出去（比如恰好断线、或这条会话排满了）：草稿还回去，别让人白打一遍
-      if (!ok && this.draft === '') {
-        this.draft = text;
+    this.onSend(text).then((problem: string): void => {
+      if (problem !== SendProblem.None) {
+        this.showProblem(problem, text);
+        if (this.draft === '') {
+          // 没交出去（断线恰好发生 / 排满了）：草稿还回去，别让人白打一遍
+          this.draft = text;
+        }
       }
       this.scrollToBottom();
     }, (): void => {
       if (this.draft === '') {
         this.draft = text;
       }
+      this.sendProblem = Copy.sendFailed;
+      this.retryText = text;
+      this.scrollToBottom();
     });
+  }
+
+  /**
+   * 没交出去的原因 → 一条红字。'full' 不在这里叠一层：那条句子在排队条里已经画成红的
+   * （「最多排 5 句」），同一个失败挂两处只会让人以为发了两遍。
+   */
+  private showProblem(problem: string, text: string): void {
+    if (problem === SendProblem.Empty) {
+      return;
+    }
+    if (problem === SendProblem.Full) {
+      this.sendProblem = '';
+      this.retryText = '';
+      return;
+    }
+    this.sendProblem = problem === SendProblem.Offline || problem === SendProblem.NoSession
+      ? Copy.sendOffline
+      : Copy.sendFailed;
+    this.retryText = text;
+  }
+
+  /** 「重试」：同一段字重发；还没连上就不白试（提示留着） */
+  private retrySend(): void {
+    const text: string = this.retryText;
+    if (text === '') {
+      this.sendProblem = '';
+      return;
+    }
+    if (this.stale()) {
+      this.sendProblem = Copy.sendOffline;
+      return;
+    }
+    this.deliver(text);
+  }
+
+  /** 排队条里那条没发出去的：同一段文本重发，旧红条收起来（新的一条代表这次重试） */
+  private retryQueued(item: QueueView): void {
+    this.deliver(item.text);
+    this.onDismiss(item.requestId);
+  }
+
+  /** 换了会话：上一条的失败 / 重试不再属于这里 */
+  private onSessionChanged(): void {
+    this.sendProblem = '';
+    this.retryText = '';
+  }
+
+  /**
+   * 重新连上了：「未连接，先重连」不再成立，收起来（那段字还在草稿里，不用重试条也能发）。
+   * 「发送失败」留着——它可能还值得再试一次，不由连接状态替用户判断。
+   */
+  private onLinkChanged(): void {
+    if (this.linkKind === 'open' && this.sendProblem === Copy.sendOffline) {
+      this.sendProblem = '';
+      this.retryText = '';
+    }
   }
 
   /** 已经发出去的（sent）不画：那句话已经进了转录，条子收起 */
@@ -287,6 +384,17 @@ export struct ChatScreen {
         .layoutWeight(1)
         .textAlign(TextAlign.Start)
       if (item.status === 'failed') {
+        Text(Copy.retry)
+          .fontSize(Metrics.fontSizeSm)
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).danger)
+          .height(TOUCH)
+          .padding({ left: Metrics.s2, right: Metrics.s2 })
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.retryQueued(item);
+          })
+          .accessibilityText(Copy.retry)
         Text(Copy.dismiss)
           .fontSize(Metrics.fontSizeSm)
           .fontWeight(Metrics.weightSemibold)
@@ -306,6 +414,40 @@ export struct ChatScreen {
     .constraintSize({ minHeight: 32 })
     .padding({ left: Metrics.s3, right: Metrics.s3 })
     .backgroundColor(item.status === 'failed' ? paletteOf(this.dark).dangerSoft : paletteOf(this.dark).bgMuted)
+    .borderRadius(Metrics.radiusMd)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** 输入台上方的「发送失败 · 重试」：没交出去的那段字还在，点重试用同一段原文再发一次 */
+  @Builder
+  problemBar() {
+    Row({ space: Metrics.s2 }) {
+      Icon({ name: 'triangle-alert', side: 14, color: paletteOf(this.dark).danger })
+      Text(this.sendProblem)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontColor(paletteOf(this.dark).danger)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+      Text(Copy.retry)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontWeight(Metrics.weightSemibold)
+        .fontColor(paletteOf(this.dark).danger)
+        .height(TOUCH)
+        .padding({ left: Metrics.s1_5, right: Metrics.s1 })
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.retrySend();
+        })
+        .accessibilityText(Copy.retry)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 32 })
+    .padding({ left: Metrics.s3, right: Metrics.s1 })
+    .backgroundColor(paletteOf(this.dark).dangerSoft)
     .borderRadius(Metrics.radiusMd)
     .alignItems(VerticalAlign.Center)
   }
@@ -497,6 +639,10 @@ export struct ChatScreen {
             })
           }
 
+          if (this.sendProblem !== '') {
+            this.problemBar()
+          }
+
           ForEach(this.queued(), (item: QueueView) => {
             this.queueBar(item)
           }, (item: QueueView) => item.requestId)
@@ -539,7 +685,7 @@ export struct ChatScreen {
             .borderRadius(Metrics.radiusPill)
             .backgroundColor(this.sendable() ? paletteOf(this.dark).accent : Color.Transparent)
             .justifyContent(FlexAlign.Center)
-            .enabled(this.sendable())
+            .enabled(this.hasText())
             .onClick(() => {
               this.send();
             })

@@ -22,7 +22,7 @@
  * 宽 → 窄时栈顶的 `chat` 自然成为「push 到对话」的等价状态；窄 → 宽时栈顶的 `chat` 落到右栏。
  */
 import { common } from '@kit.AbilityKit';
-import { Copy, Metrics, SessionSummary, TailEntry, paletteOf } from 'common';
+import { Copy, Metrics, SendProblem, SessionSummary, TailEntry, paletteOf } from 'common';
 import { BreakpointName, isSplitBreakpoint, readWidthOf } from './Breakpoint';
 import { isEscape } from './Keys';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
@@ -67,6 +67,8 @@ export struct AppShell {
   @Prop sessions: SessionSummary[] = [];
   /** 这次打开过的「跑完 / 出错」 */
   @Prop viewed: string[] = [];
+  /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
+  @Prop unread: string[] = [];
 
   // —————————————————— 配对页 ——————————————————
   @Prop pairingBusy: boolean = false;
@@ -103,9 +105,9 @@ export struct AppShell {
   };
   onPair: (address: string, code: string) => void = () => {
   };
-  /** 发一句：false = 前提不成立（断线 / 队列满），对话页据此把草稿还回去 */
-  onSend: (text: string) => Promise<boolean> = (): Promise<boolean> => {
-    return Promise.resolve(false);
+  /** 发一句：'' = 交给电脑了；其余是没交出去的原因（断线 / 队列满 …），对话页据此提示并留草稿 */
+  onSend: (text: string) => Promise<string> = (): Promise<string> => {
+    return Promise.resolve(SendProblem.Offline);
   };
   onStop: () => void = () => {
   };
@@ -276,6 +278,7 @@ export struct AppShell {
         truncated: this.truncated,
         sessions: this.sessions,
         viewed: this.viewed,
+        unread: this.unread,
         small: this.small,
         hostName: this.hostName,
         address: this.address,
@@ -320,6 +323,7 @@ export struct AppShell {
     ChatScreen({
       dark: this.dark,
       linkKind: this.linkKind,
+      sessionId: this.openId,
       title: this.chatTitle,
       workspace: this.chatWorkspace,
       sessionState: this.chatState,
@@ -338,7 +342,7 @@ export struct AppShell {
       onRetry: () => {
         this.onRetry();
       },
-      onSend: (text: string): Promise<boolean> => this.onSend(text),
+      onSend: (text: string): Promise<string> => this.onSend(text),
       onStop: () => {
         this.onStop();
       },

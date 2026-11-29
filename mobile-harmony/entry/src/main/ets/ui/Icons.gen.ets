@@ -24,91 +24,91 @@ export interface IconElement {
 }
 
 const ARROW_UP: IconElement[] = [
-  { tag: 'path', d: 'm5 12 7-7 7 7' },
-  { tag: 'path', d: 'M12 19V5' },
+  { tag: 'path', d: 'm 5 12 l 7 -7 l 7 7' },
+  { tag: 'path', d: 'M 12 19 V 5' },
 ];
 
 const BOT: IconElement[] = [
-  { tag: 'path', d: 'M12 8V4H8' },
+  { tag: 'path', d: 'M 12 8 V 4 H 8' },
   { tag: 'rect', rx: 2, x: 4, y: 8, width: 16, height: 12 },
-  { tag: 'path', d: 'M2 14h2' },
-  { tag: 'path', d: 'M20 14h2' },
-  { tag: 'path', d: 'M15 13v2' },
-  { tag: 'path', d: 'M9 13v2' },
+  { tag: 'path', d: 'M 2 14 h 2' },
+  { tag: 'path', d: 'M 20 14 h 2' },
+  { tag: 'path', d: 'M 15 13 v 2' },
+  { tag: 'path', d: 'M 9 13 v 2' },
 ];
 
 const CHEVRON_DOWN: IconElement[] = [
-  { tag: 'path', d: 'm6 9 6 6 6-6' },
+  { tag: 'path', d: 'm 6 9 l 6 6 l 6 -6' },
 ];
 
 const CHEVRON_LEFT: IconElement[] = [
-  { tag: 'path', d: 'm15 18-6-6 6-6' },
+  { tag: 'path', d: 'm 15 18 l -6 -6 l 6 -6' },
 ];
 
 const CHEVRON_RIGHT: IconElement[] = [
-  { tag: 'path', d: 'm9 18 6-6-6-6' },
+  { tag: 'path', d: 'm 9 18 l 6 -6 l -6 -6' },
 ];
 
 const CHEVRON_UP: IconElement[] = [
-  { tag: 'path', d: 'm18 15-6-6-6 6' },
+  { tag: 'path', d: 'm 18 15 l -6 -6 l -6 6' },
 ];
 
 const CIRCLE_STOP: IconElement[] = [
-  { tag: 'circle', cx: 12, cy: 12, r: 10 },
+  { tag: 'path', d: 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0' },
   { tag: 'rect', rx: 1, x: 9, y: 9, width: 6, height: 6 },
 ];
 
 const CLOCK: IconElement[] = [
-  { tag: 'circle', cx: 12, cy: 12, r: 10 },
-  { tag: 'path', d: 'M12 6v6l4 2' },
+  { tag: 'path', d: 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0' },
+  { tag: 'path', d: 'M 12 6 v 6 l 4 2' },
 ];
 
 const FOLDER: IconElement[] = [
-  { tag: 'path', d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' },
+  { tag: 'path', d: 'M 20 20 a 2 2 0 0 0 2 -2 V 8 a 2 2 0 0 0 -2 -2 h -7.9 a 2 2 0 0 1 -1.69 -.9 L 9.6 3.9 A 2 2 0 0 0 7.93 3 H 4 a 2 2 0 0 0 -2 2 v 13 a 2 2 0 0 0 2 2 Z' },
 ];
 
 const FOLDER_OPEN: IconElement[] = [
-  { tag: 'path', d: 'm6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2' },
+  { tag: 'path', d: 'm 6 14 l 1.5 -2.9 A 2 2 0 0 1 9.24 10 H 20 a 2 2 0 0 1 1.94 2.5 l -1.54 6 a 2 2 0 0 1 -1.95 1.5 H 4 a 2 2 0 0 1 -2 -2 V 5 a 2 2 0 0 1 2 -2 h 3.9 a 2 2 0 0 1 1.69 .9 l .81 1.2 a 2 2 0 0 0 1.67 .9 H 18 a 2 2 0 0 1 2 2 v 2' },
 ];
 
 const LAPTOP: IconElement[] = [
-  { tag: 'path', d: 'M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z' },
-  { tag: 'path', d: 'M20.054 15.987H3.946' },
+  { tag: 'path', d: 'M 18 5 a 2 2 0 0 1 2 2 v 8.526 a 2 2 0 0 0 .212 .897 l 1.068 2.127 a 1 1 0 0 1 -.9 1.45 H 3.62 a 1 1 0 0 1 -.9 -1.45 l 1.068 -2.127 A 2 2 0 0 0 4 15.526 V 7 a 2 2 0 0 1 2 -2 z' },
+  { tag: 'path', d: 'M 20.054 15.987 H 3.946' },
 ];
 
 const LIST: IconElement[] = [
-  { tag: 'path', d: 'M3 5h.01' },
-  { tag: 'path', d: 'M3 12h.01' },
-  { tag: 'path', d: 'M3 19h.01' },
-  { tag: 'path', d: 'M8 5h13' },
-  { tag: 'path', d: 'M8 12h13' },
-  { tag: 'path', d: 'M8 19h13' },
+  { tag: 'path', d: 'M 3 5 h .01' },
+  { tag: 'path', d: 'M 3 12 h .01' },
+  { tag: 'path', d: 'M 3 19 h .01' },
+  { tag: 'path', d: 'M 8 5 h 13' },
+  { tag: 'path', d: 'M 8 12 h 13' },
+  { tag: 'path', d: 'M 8 19 h 13' },
 ];
 
 const SEARCH: IconElement[] = [
-  { tag: 'path', d: 'm21 21-4.34-4.34' },
-  { tag: 'circle', cx: 11, cy: 11, r: 8 },
+  { tag: 'path', d: 'm 21 21 l -4.34 -4.34' },
+  { tag: 'path', d: 'M 3 11 a 8 8 0 1 0 16 0 a 8 8 0 1 0 -16 0' },
 ];
 
 const TRIANGLE_ALERT: IconElement[] = [
-  { tag: 'path', d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' },
-  { tag: 'path', d: 'M12 9v4' },
-  { tag: 'path', d: 'M12 17h.01' },
+  { tag: 'path', d: 'm 21.73 18 l -8 -14 a 2 2 0 0 0 -3.48 0 l -8 14 A 2 2 0 0 0 4 21 h 16 a 2 2 0 0 0 1.73 -3' },
+  { tag: 'path', d: 'M 12 9 v 4' },
+  { tag: 'path', d: 'M 12 17 h .01' },
 ];
 
 const WIFI_OFF: IconElement[] = [
-  { tag: 'path', d: 'M12 20h.01' },
-  { tag: 'path', d: 'M8.5 16.429a5 5 0 0 1 7 0' },
-  { tag: 'path', d: 'M5 12.859a10 10 0 0 1 5.17-2.69' },
-  { tag: 'path', d: 'M19 12.859a10 10 0 0 0-2.007-1.523' },
-  { tag: 'path', d: 'M2 8.82a15 15 0 0 1 4.177-2.643' },
-  { tag: 'path', d: 'M22 8.82a15 15 0 0 0-11.288-3.764' },
-  { tag: 'path', d: 'm2 2 20 20' },
+  { tag: 'path', d: 'M 12 20 h .01' },
+  { tag: 'path', d: 'M 8.5 16.429 a 5 5 0 0 1 7 0' },
+  { tag: 'path', d: 'M 5 12.859 a 10 10 0 0 1 5.17 -2.69' },
+  { tag: 'path', d: 'M 19 12.859 a 10 10 0 0 0 -2.007 -1.523' },
+  { tag: 'path', d: 'M 2 8.82 a 15 15 0 0 1 4.177 -2.643' },
+  { tag: 'path', d: 'M 22 8.82 a 15 15 0 0 0 -11.288 -3.764' },
+  { tag: 'path', d: 'm 2 2 l 20 20' },
 ];
 
 const X: IconElement[] = [
-  { tag: 'path', d: 'M18 6 6 18' },
-  { tag: 'path', d: 'm6 6 12 12' },
+  { tag: 'path', d: 'M 18 6 L 6 18' },
+  { tag: 'path', d: 'm 6 6 l 12 12' },
 ];
 
 /** 按名字取图元表；名字不认识就回空表（画出来是空的，不会崩） */

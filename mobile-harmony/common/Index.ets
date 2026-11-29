@@ -20,7 +20,7 @@ export { SessionSummary, TailEntry } from './src/main/ets/protocol/Wire';
 export { runVectors, VectorResult } from './src/main/ets/protocol/Vectors';
 
 // 状态：界面只读 AppState、只发动作给 Controller
-export { AppState, ChatSlot, Controller, PendingReply } from './src/main/ets/store/Controller';
+export { AppState, ChatSlot, Controller, PendingReply, SendProblem } from './src/main/ets/store/Controller';
 // 启动装配：new Boot(...) 拿到唯一的 Controller
 export { Boot } from './src/main/ets/store/Boot';
 

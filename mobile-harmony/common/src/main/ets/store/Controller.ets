@@ -70,6 +70,24 @@ export interface TransportCallbacks {
   onOpen: () => void;
 }
 
+/**
+ * `sendReply` 的结果：`''` = 已经交给电脑（进了排队条）；其余是**没交出去**的原因，
+ * 界面按它挑 `Copy` 里的文案，不在这里拼人话（文案只有一份真源）。
+ */
+export class SendProblem {
+  static readonly None: string = '';
+  /** 断线（`link` 不是 open） */
+  static readonly Offline: string = 'offline';
+  /** 没有打开着的会话 */
+  static readonly NoSession: string = 'noSession';
+  /** 正文去掉空白后是空的 */
+  static readonly Empty: string = 'empty';
+  /** 取不到随机数（requestId 铸不出来） */
+  static readonly Random: string = 'random';
+  /** 这条会话的待发队列满了（电脑那头最多 5 句） */
+  static readonly Full: string = 'full';
+}
+
 export interface ControllerDeps {
   loadCredentials: () => Promise<Credentials | null>;
   saveCredentials: (credentials: Credentials) => Promise<boolean>;
@@ -632,8 +650,26 @@ export class Controller {
     }
   }
 
-  /** app 退到后台很久又回来：等待中的立刻再连 */
+  /**
+   * app 回到前台（`EntryAbility.onForeground` → 页面事件 → 这里）。按当前连接档分三路：
+   * - 断着（waiting / stopped）：交给连接层立刻重连（`retryNow`；宽限窗用完停下的会重开一个窗）；
+   *   连上后 `onLinkOpen` 自己重放清单、订阅与开着的尾部，所以这里不再额外重拉；
+   * - 还开着：**只重拉一次清单**（受 `LIST_GAP_MS` 限速），不重建连接——每次前台都白掉一次握手
+   *   只会把刚恢复的连接再断一次；清单之外的东西靠 `tail.changed` / `sessions.changed` 自己跟上；
+   * - connecting：重连已经在路上；rejected：电脑认不出这台手机，要重新配对，不试。
+   */
   resume(): void {
+    if (this.stateValue.phase !== 'main') {
+      return;
+    }
+    const kind = this.stateValue.link.kind;
+    if (kind === LinkKind.Rejected || kind === LinkKind.Connecting) {
+      return;
+    }
+    if (kind === LinkKind.Open) {
+      this.forgetCall(this.refreshList());
+      return;
+    }
     if (this.transport !== null) {
       this.transport.retryNow();
     }
@@ -903,16 +939,26 @@ export class Controller {
 
   // ———————————————————— 回一句 ————————————————————
 
-  /** 回一句：铸 requestId，先在排队条里放一条「正在发」，电脑回了再改。false = 前提不成立 */
-  async sendReply(text: string): Promise<boolean> {
+  /**
+   * 回一句：铸 requestId，先在排队条里放一条「正在发」，电脑回了再改。
+   * 返回 `''` = 交给电脑了；其余是 `SendProblem` 里没交出去的原因（界面据此提示 / 留草稿）。
+   * 注意：电脑回了 `reply.failed` 的情况仍算「交出去了」——那条失败在排队条上，带「重试」。
+   */
+  async sendReply(text: string): Promise<string> {
     const id = this.stateValue.openId;
     const body = trimToChars(text.trim(), REPLY_TEXT_MAX);
-    if (id === '' || body === '' || this.stateValue.link.kind !== LinkKind.Open) {
-      return false;
+    if (id === '') {
+      return SendProblem.NoSession;
+    }
+    if (body === '') {
+      return SendProblem.Empty;
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return SendProblem.Offline;
     }
     const random = await secureRandom(16);
     if (random === null) {
-      return false;
+      return SendProblem.Random;
     }
     const requestId = toHex(random);
     const pending = new PendingReply();
@@ -925,7 +971,7 @@ export class Controller {
     if (this.queuedCount(id) > MAX_QUEUED_REPLIES) {
       const busy: MobileError = { code: 'busy', message: '这一轮还没跑完，最多排 ' + MAX_QUEUED_REPLIES.toString() + ' 句' };
       this.replyEvent(ReplyEvent.failed(requestId, busy));
-      return false;
+      return SendProblem.Full;
     }
     try {
       const result = replyQueuedOf(await this.request('reply', RequestParams.reply(id, body, requestId)));
@@ -939,7 +985,7 @@ export class Controller {
         : { code: 'internal', message: describe(cause) };
       this.replyEvent(ReplyEvent.failed(requestId, error));
     }
-    return true;
+    return SendProblem.None;
   }
 
   /** 用户点「知道了」：把那条排队条删掉 */

@@ -70,6 +70,8 @@ export class Copy {
   static readonly searchClear: string = '清除搜索';
   static readonly searchClose: string = '收起搜索';
   static readonly listNoMatch: string = '没有匹配的任务';
+  /** 未读点（读屏用：视觉上只是一枚小圆点） */
+  static readonly unread: string = '未读';
   /** 平板双栏：右栏还没选中会话的一句话 */
   static readonly splitEmpty: string = '从左边挑一条任务。';
 
@@ -123,6 +125,10 @@ export class Copy {
   static readonly beforeDisconnect: string = '断线前';
   static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
   static readonly stopFailed: string = '没停下来，再按一次试试。';
+  /** 发送没交出去：断线时先提示重连，不再静默丢掉那句草稿 */
+  static readonly sendOffline: string = '未连接，先重连';
+  /** 发送没交出去（其余原因）：输入台上方一条红字 + 重试 */
+  static readonly sendFailed: string = '发送失败';
   static readonly tailCount: number = 60;
   // 正文里的代码块右上角那颗复制键
   static readonly codeCopy: string = '复制';

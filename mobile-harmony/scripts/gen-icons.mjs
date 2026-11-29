@@ -43,6 +43,46 @@ const ICONS = [
 const TAGS = new Set(['path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse']);
 const NUMERIC = new Set(['cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'width', 'height']);
 
+/** 每个 path 命令的参数个数（SVG 1.1） */
+const ARITY = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+
+/**
+ * 把 SVG 的隐式命令简写展开成显式命令。
+ *
+ * lucide 爱写 `m21 21-4.34-4.34`（moveto 后紧跟的坐标对按 lineto 续），但 ArkUI 的
+ * Path.commands 只认显式命令字母，隐式那一段会被丢掉——search 的手柄、triangle-alert
+ * 的底边就是这么没的（画出来只剩一个空圆）。生成时逐组补上命令字母。
+ */
+function normalizePath(d) {
+  const tokens = d.match(/[a-zA-Z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) ?? [];
+  const parts = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const cmd = tokens[i];
+    i += 1;
+    const arity = ARITY[cmd.toUpperCase()];
+    if (arity === undefined) throw new Error(`不认识的 path 命令 ${cmd}：${d}`);
+    if (arity === 0) {
+      parts.push(cmd);
+      continue;
+    }
+    const args = [];
+    while (i < tokens.length && !/[a-zA-Z]/.test(tokens[i])) {
+      args.push(tokens[i]);
+      i += 1;
+    }
+    if (args.length === 0 || args.length % arity !== 0) {
+      throw new Error(`path 参数个数不对（${cmd} 有 ${args.length} 个）：${d}`);
+    }
+    for (let n = 0; n < args.length; n += arity) {
+      // 同一命令的后续坐标组：M 变 L、m 变 l，其余重复自身
+      const next = n === 0 ? cmd : cmd === 'M' ? 'L' : cmd === 'm' ? 'l' : cmd;
+      parts.push(`${next} ${args.slice(n, n + arity).join(' ')}`);
+    }
+  }
+  return parts.join(' ');
+}
+
 function sourceOf(name) {
   const design = join(DESIGN_ICONS, `${name}.svg`);
   if (existsSync(design)) return design;
@@ -72,10 +112,20 @@ function parseIcon(svg, name) {
     for (const attr of (match[2] ?? '').matchAll(/([\w-]+)="([^"]*)"/g)) {
       const key = attr[1] ?? '';
       const value = attr[2] ?? '';
-      if (key === 'd') el.d = value;
+      if (key === 'd') el.d = normalizePath(value);
       else if (key === 'points') el.points = parsePoints(value);
       else if (NUMERIC.has(key)) el[key] = Number(value);
       else if (key === 'fill' && value !== 'none') el.fill = value;
+    }
+    // <circle> 统一转成等价 <path>（两段绝对弧），与其余图元走同一条 Path 渲染路径：
+    // Circle 组件 + position() 在 Stack 里不参与布局，和 24×24 坐标系的缩放叠在一起时
+    // 会出怪（search 的圆画出来了、圆里的手柄却没画）。
+    if (tag === 'circle' && el.r !== undefined) {
+      const cx = el.cx ?? 0;
+      const cy = el.cy ?? 0;
+      const r = el.r;
+      out.push({ tag: 'path', d: `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${r * 2} 0 a ${r} ${r} 0 1 0 ${-r * 2} 0` });
+      continue;
     }
     out.push(el);
   }

@@ -19,6 +19,9 @@
  * 工作区名，不区分大小写，不请求服务端。有搜索词时四组 / 工作区 / 任务收起，改画一条平铺的结果列；
  * 没搜到写「没有匹配的任务」。窄屏（手机）默认只露一颗放大镜，点开才展开；平板（lg / xl）常驻。
  *
+ * 未读点：`unread`（父页面按本地「读到哪儿」派生好的 id 表）里的行在标题前画一枚 6vp 中性点——
+ * 行首记号，不占行尾血线；一眼看过去仍先读状态词 / 饼，点是第二信号。
+ *
  * 外接键盘：↑ / ↓ 移动选中行（选中行铺一层 `bgHover`，不额外加框），回车打开选中的那条；
  * Esc 先清搜索词。焦点在搜索框里时 ↑ / ↓ 归光标，不动选中行。
  */
@@ -85,6 +88,8 @@ export struct ListScreen {
   @Prop sessions: SessionSummary[] = [];
   /** 这次打开过的「跑完 / 出错」 */
   @Prop viewed: string[] = [];
+  /** 未读（本地「读到哪儿」派生的会话 id）：标题前一枚 6vp 中性点，不占行尾 */
+  @Prop unread: string[] = [];
   @Prop hostName: string = '';
   @Prop address: string = '';
   @Prop lastSyncAt: number = 0;
@@ -405,6 +410,21 @@ export struct ListScreen {
     return idle - this.taskRows(sessions).length;
   }
 
+  /** 未读：本地记录说这条的改动晚于读到的地方（在跑的已在 Controller 侧排除） */
+  private isUnread(row: SessionSummary): boolean {
+    return this.unread.includes(row.id);
+  }
+
+  /** 读屏用：标题 + 状态词 + 未读（视觉上只是一枚小圆点） */
+  private a11yOf(row: SessionSummary): string {
+    const state: string = this.shownState(row);
+    let text: string = state === STATE_IDLE ? row.title : `${row.title}，${Copy.stateWord(state)}`;
+    if (this.isUnread(row)) {
+      text = `${text}，${Copy.unread}`;
+    }
+    return text;
+  }
+
   private pieOf(row: SessionSummary): string {
     const state: string = this.shownState(row);
     return state === STATE_IDLE ? '' : state;
@@ -523,15 +543,24 @@ export struct ListScreen {
       .justifyContent(FlexAlign.Start)
 
       Column() {
-        Text(row.title)
-          .fontSize(Metrics.fontSizeBase)
-          .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
-          .fontWeight(Metrics.weightMedium)
-          .fontColor(paletteOf(this.dark).textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Start)
+        Row({ space: Metrics.s1_5 }) {
+          // 未读：标题前一枚 6vp 中性点（行首记号，不占行尾血线；颜色是第二信号，读屏另有文字）
+          if (this.isUnread(row)) {
+            Circle({ width: 6, height: 6 })
+              .fill(paletteOf(this.dark).textTertiary)
+          }
+          Text(row.title)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontWeight(Metrics.weightMedium)
+            .fontColor(paletteOf(this.dark).textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .textAlign(TextAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
         if (this.workspaceOf(row) !== '' || this.lineOf(row) !== '') {
           Text() {
             if (this.workspaceOf(row) !== '') {
@@ -581,7 +610,7 @@ export struct ListScreen {
       this.selectedId = row.id;
       this.onOpenSession(row.id);
     })
-    .accessibilityText(this.shownState(row) === STATE_IDLE ? row.title : `${row.title}，${Copy.stateWord(this.shownState(row))}`)
+    .accessibilityText(this.a11yOf(row))
   }
 
   /** 简单一行（工作区里的空闲任务、更早的 N 条） */
@@ -593,14 +622,22 @@ export struct ListScreen {
       }
       .width(Metrics.s5)
       Column() {
-        Text(row.title)
-          .fontSize(Metrics.fontSizeBase)
-          .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
-          .fontColor(paletteOf(this.dark).textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Start)
+        Row({ space: Metrics.s1_5 }) {
+          if (this.isUnread(row)) {
+            Circle({ width: 6, height: 6 })
+              .fill(paletteOf(this.dark).textTertiary)
+          }
+          Text(row.title)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontColor(paletteOf(this.dark).textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .textAlign(TextAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
@@ -619,6 +656,7 @@ export struct ListScreen {
       this.selectedId = row.id;
       this.onOpenSession(row.id);
     })
+    .accessibilityText(this.a11yOf(row))
   }
 
   /** 组名 / 段名 */
