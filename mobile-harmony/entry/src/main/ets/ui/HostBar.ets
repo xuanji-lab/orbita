@@ -64,7 +64,7 @@ export struct HostBar {
           color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary,
         })
       }
-      .width(Metrics.s5)
+      .width(Metrics.iconBase)
       .justifyContent(FlexAlign.Start)
       .alignItems(VerticalAlign.Center)
 
