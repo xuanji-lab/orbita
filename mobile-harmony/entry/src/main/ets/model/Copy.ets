@@ -64,6 +64,8 @@ export class Copy {
   static readonly listEmptyHint: string = '在电脑上开个任务，这里就有了。';
   static readonly listLoading: string = '正在读任务清单…';
   static readonly listFailed: string = '没读到任务清单。';
+  /** 平板双栏：右栏还没选中会话的一句话 */
+  static readonly splitEmpty: string = '从左边挑一条任务。';
 
   static groupLabel(id: string): string {
     if (id === 'waiting') {

@@ -66,6 +66,8 @@ export struct ChatScreen {
   @Prop replies: QueueView[] = [];
   /** 停止没成功的那句红字（Controller 里只在再停一次 / 换会话时清，这里点「知道了」先收起） */
   @Prop @Watch('onStopFailedChanged') stopFailed: boolean = false;
+  /** 正文与输入台的宽上限（vp；0 = 不限，手机上就是窗宽）；平板双栏里右栏很宽时用它居中 */
+  @Prop contentMaxWidth: number = 0;
   onBack: () => void = () => {
   };
   onRetry: () => void = () => {
@@ -109,6 +111,11 @@ export struct ChatScreen {
 
   private pieState(): string {
     return this.sessionState === 'idle' || this.sessionState === '' ? '' : this.sessionState;
+  }
+
+  /** 正文 / 输入台的宽上限（0 = 不限，按窗宽）；平板双栏里右栏很宽时用它限宽居中 */
+  private capWidth(): string {
+    return this.contentMaxWidth > 0 ? `${this.contentMaxWidth}vp` : '100%';
   }
 
   private placeholder(): string {
@@ -415,6 +422,7 @@ export struct ChatScreen {
           }
           .layoutWeight(1)
           .width('100%')
+          .constraintSize({ maxWidth: this.capWidth() })
           .align(Alignment.Top)
           .scrollBar(BarState.Off)
           .onAppear(() => {
@@ -497,6 +505,7 @@ export struct ChatScreen {
           .borderRadius(Metrics.radiusXl)
         }
         .width('100%')
+        .constraintSize({ maxWidth: this.capWidth() })
         .padding({ left: Metrics.s3, right: Metrics.s3, top: Metrics.s2, bottom: Metrics.s4 })
       }
       .layoutWeight(1)

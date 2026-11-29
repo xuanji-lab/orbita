@@ -6,7 +6,8 @@
  * 2. 尺寸一律换成 vp 再交给布局（`windowSizeChange` 给的是 px，除以屏幕密度）。
  *
  * 断点按 HarmonyOS 官方的档位：xs [0,320)、sm [320,600)、md [600,840)、lg [840,1440)、xl [1440,+∞)。
- * 这一版只用来决定组上限与（以后的）双栏，单栏 / 双栏仍由 Navigation 的 `NavigationMode` 管。
+ * 两处用到它：组上限（按高度）与清单 / 对话的单双栏（lg、xl 起分栏，见 `shell/AppShell.ets`）。
+ * 单栏 / 双栏由 Navigation 的 `NavigationMode` 管，这里只回答「这个断点该不该分栏」。
  */
 import { common } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
@@ -18,6 +19,11 @@ export class BreakpointName {
   static readonly Md: string = 'md';
   static readonly Lg: string = 'lg';
   static readonly Xl: string = 'xl';
+}
+
+/** lg / xl：清单与对话并排（平板横屏、2in1 拉大窗口）；这里不判配对，配对状态由调用方管 */
+export function isSplitBreakpoint(name: string): boolean {
+  return name === BreakpointName.Lg || name === BreakpointName.Xl;
 }
 
 /** 窗口宽度（vp）→ 断点 */

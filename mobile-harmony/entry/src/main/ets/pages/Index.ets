@@ -1,13 +1,13 @@
 /**
- * 根页面：Navigation + NavPathStack 路由，三处内容——配对页（未配对）/ 清单（已配对）/ 对话 / 探针。
+ * 根页面：只做两件事——把 `Controller` 的状态镜像成本页的可观察字段，再把内容按 props 交给
+ * `shell/AppShell.ets`。路由（单栏 / 双栏、返回栈）全在外壳里，这里不自己碰 Navigation。
  *
- * 为什么用 Navigation 而不是 router：下一步平板要做「清单 + 对话」双栏，Navigation 的
- * `NavigationMode` 与 NavPathStack 是唯一的升级路径；router.pushUrl 只能在页面间换，立不起双栏，
- * 两套路由并存还会争系统返回。这一版固定 `NavigationMode.Stack`（单栏），双栏等平板阶段再开。
+ * 为什么路由不在本页：平板要「清单 + 对话」双栏，而手机上仍是单栏 push。两套形态共用同一个
+ * `Navigation` 与 `NavPathStack`，模式随窗口宽窄切换（`NavigationMode.Stack` / `.Split`）。
+ * 一旦拆成两个页面或两套路由，切换断点时当前打开的那条会话就会丢，返回语义也会分裂。
  *
  * 多端：窗口内容尺寸（vp）由 `shell/Breakpoint.ets` 的 `WindowSizeWatcher` 盯住——
- * 2in1 自由窗口与平板分屏下不能拿整屏高度当窗口高度。宽窗口（lg/xl）里把单栏内容限到 720vp 并居中，
- * 手机与平板竖屏不受影响。
+ * 2in1 自由窗口与平板分屏下不能拿整屏高度当窗口高度。
  *
  * 数据：`store/Boot.ets` 组装出的 `Controller` 是唯一真源，这里只做两件事——
  * 1. `aboutToAppear` 调 `boot.start()`：有凭据直接进 main 并起常驻连接，没有就停在配对页；
@@ -24,19 +24,17 @@ import { SessionSummary } from '../protocol/Wire';
 import { AppState, ChatSlot, Controller, PendingReply } from '../store/Controller';
 import { Boot } from '../store/Boot';
 import {
-  BreakpointName,
   breakpointOf,
+  isSplitBreakpoint,
   SMALL_HEIGHT,
   WindowSizeWatcher,
   WindowViewport,
 } from '../shell/Breakpoint';
+import { AppShell } from '../shell/AppShell';
 import { paletteOf } from '../theme/Tokens';
-import { ChatScreen, QueueView } from '../ui/ChatScreen';
-import { ListScreen } from '../ui/ListScreen';
-import { PairScreen } from '../ui/PairScreen';
-import { Probe } from './Probe';
+import { QueueView } from '../ui/ChatScreen';
 
-/** 宽窗口里单栏内容的最大宽度（vp）：再宽也不拉满，读起来不散 */
+/** 单栏内容的最大宽度（vp）：再宽也不拉满，读起来不散 */
 const CONTENT_MAX_WIDTH: number = 720;
 
 @Entry
@@ -85,7 +83,6 @@ struct Index {
   /** 窗口内容尺寸（vp）；拿不到窗口时按大屏兜底（900 高 = 不收紧组上限） */
   @State windowWidth: number = 360;
   @State windowHeight: number = 900;
-  private stack: NavPathStack = new NavPathStack();
   private watcher: WindowSizeWatcher = new WindowSizeWatcher();
   private controller: Controller | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -256,10 +253,17 @@ struct Index {
     return breakpointOf(this.windowWidth);
   }
 
-  /** lg / xl：宽窗口（平板横屏、2in1 拉大），单栏内容限宽居中 */
-  private wide(): boolean {
-    const bp: string = this.breakpoint();
-    return bp === BreakpointName.Lg || bp === BreakpointName.Xl;
+  /** lg / xl 且已配对：清单与对话并排（与 `shell/AppShell.ets` 同一套判据） */
+  private split(): boolean {
+    return this.phase === 'main' && isSplitBreakpoint(this.breakpoint());
+  }
+
+  /** 外壳的最大宽度：双栏要把整窗让给两栏；单栏超过 720vp 就限宽居中（手机不受影响） */
+  private shellMaxWidth(): number {
+    if (this.split()) {
+      return this.windowWidth;
+    }
+    return this.windowWidth > CONTENT_MAX_WIDTH ? CONTENT_MAX_WIDTH : this.windowWidth;
   }
 
   /** 配对：交给 Controller（地址解析、凭据落盘、进 main 都在那边） */
@@ -283,18 +287,18 @@ struct Index {
     }
   }
 
-  private open(id: string): void {
+  /** 清单里点了一条：只开数据；导航（单栏 push / 双栏进右栏）由 AppShell 决定 */
+  private openSession(id: string): void {
     if (this.controller !== null) {
       this.controller.openSession(id);
     }
-    this.stack.pushPath({ name: 'chat' });
   }
 
-  private close(): void {
+  /** 关掉打开着的会话：只关数据；返回栈由 AppShell 跟着 openId 收敛 */
+  private closeSession(): void {
     if (this.controller !== null) {
       this.controller.closeSession();
     }
-    this.stack.pop();
   }
 
   /** 发一句：false = 前提不成立（断线 / 队列满），界面据此把草稿还回去 */
@@ -323,117 +327,73 @@ struct Index {
     }
   }
 
-  /** NavPathStack 的目的地：对话与协议探针（名字不带参数，会话 id 从 openId 取） */
-  @Builder
-  destination(name: string) {
-    if (name === 'chat') {
-      NavDestination() {
-        ChatScreen({
-          dark: this.dark,
-          linkKind: this.linkKind,
-          title: this.chatTitle,
-          workspace: this.chatWorkspace,
-          sessionState: this.chatState,
-          running: this.chatRunning,
-          entries: this.chatEntries,
-          hasMore: this.chatHasMore,
-          loading: this.chatLoading,
-          loadingOlder: this.chatLoadingOlder,
-          failed: this.chatFailed,
-          replies: this.chatReplies,
-          stopFailed: this.chatStopFailed,
-          onBack: () => {
-            this.close();
-          },
-          onRetry: () => {
-            this.retry();
-          },
-          onSend: (text: string): Promise<boolean> => this.send(text),
-          onStop: () => {
-            this.stop();
-          },
-          onLoadEarlier: () => {
-            this.loadEarlier();
-          },
-          onDismiss: (requestId: string) => {
-            this.dismissReply(requestId);
-          },
-        })
-      }
-      .hideTitleBar(true)
-    } else if (name === 'probe') {
-      NavDestination() {
-        Probe({
-          dark: this.dark,
-          onBack: () => {
-            this.stack.pop();
-          },
-        })
-      }
-      .hideTitleBar(true)
-    }
-  }
-
   build() {
     Stack() {
       Column() {
-        Navigation(this.stack) {
-          if (this.phase === 'main') {
-            ListScreen({
-              dark: this.dark,
-              linkKind: this.linkKind,
-              listState: this.listState,
-              truncated: this.truncated,
-              sessions: this.sessions,
-              viewed: this.viewed,
-              small: this.windowHeight < SMALL_HEIGHT,
-              hostName: this.hostName,
-              address: this.address,
-              lastSyncAt: this.lastSyncAt,
-              onOpenSession: (id: string) => {
-                this.open(id);
-              },
-              onRetry: () => {
-                this.retry();
-              },
-              onRePair: () => {
-                this.rePair();
-              },
-              onToggleDark: () => {
-                this.dark = !this.dark;
-              },
-              onProbe: () => {
-                this.stack.pushPath({ name: 'probe' });
-              },
-            })
-          } else if (this.phase === 'pair') {
-            PairScreen({
-              dark: this.dark,
-              busy: this.pairingBusy,
-              problem: this.pairingProblem,
-              initialAddress: this.pairingAddress,
-              onSubmit: (address: string, code: string) => {
-                this.pair(address, code);
-              },
-            })
-          } else {
-            // boot：读凭据是几毫秒的事，只画底色，不闪一下配对页
-            Column()
-              .width('100%')
-              .height('100%')
-          }
-        }
-        .navDestination(this.destination)
-        .mode(NavigationMode.Stack)
-        .hideTitleBar(true)
-        .hideToolBar(true)
+        AppShell({
+          dark: this.dark,
+          breakpoint: this.breakpoint(),
+          phase: this.phase,
+          small: this.windowHeight < SMALL_HEIGHT,
+          linkKind: this.linkKind,
+          hostName: this.hostName,
+          address: this.address,
+          lastSyncAt: this.lastSyncAt,
+          listState: this.listState,
+          truncated: this.truncated,
+          sessions: this.sessions,
+          viewed: this.viewed,
+          pairingBusy: this.pairingBusy,
+          pairingProblem: this.pairingProblem,
+          pairingAddress: this.pairingAddress,
+          openId: this.openId,
+          chatTitle: this.chatTitle,
+          chatWorkspace: this.chatWorkspace,
+          chatState: this.chatState,
+          chatRunning: this.chatRunning,
+          chatEntries: this.chatEntries,
+          chatHasMore: this.chatHasMore,
+          chatLoading: this.chatLoading,
+          chatLoadingOlder: this.chatLoadingOlder,
+          chatFailed: this.chatFailed,
+          chatReplies: this.chatReplies,
+          chatStopFailed: this.chatStopFailed,
+          onSelect: (id: string): void => {
+            this.openSession(id);
+          },
+          onClose: (): void => {
+            this.closeSession();
+          },
+          onRetry: (): void => {
+            this.retry();
+          },
+          onRePair: (): void => {
+            this.rePair();
+          },
+          onToggleDark: (): void => {
+            this.dark = !this.dark;
+          },
+          onPair: (address: string, code: string): void => {
+            this.pair(address, code);
+          },
+          onSend: (text: string): Promise<boolean> => this.send(text),
+          onStop: (): void => {
+            this.stop();
+          },
+          onLoadEarlier: (): void => {
+            this.loadEarlier();
+          },
+          onDismiss: (requestId: string): void => {
+            this.dismissReply(requestId);
+          },
+        })
         .width('100%')
         .height('100%')
       }
       .width('100%')
       .height('100%')
-      // 宽窗口（lg/xl）限到 720vp 并居中；窄窗口里 maxWidth 等于窗宽，等于不限
-      .constraintSize({ maxWidth: this.wide() ? CONTENT_MAX_WIDTH : this.windowWidth })
+      // 单栏超过 720vp 限宽居中；双栏把整窗让给两栏（右栏正文自己限宽）
+      .constraintSize({ maxWidth: this.shellMaxWidth() })
     }
     .width('100%')
     .height('100%')
