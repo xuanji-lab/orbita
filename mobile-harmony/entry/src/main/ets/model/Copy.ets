@@ -8,7 +8,7 @@ export class Copy {
   // —————————————————— 配对 ——————————————————
   static readonly pairTitle: string = '连上你的电脑';
   static readonly pairLead: string =
-    '这块屏幕只用来看和回：智能体、任务记录和密钥都留在电脑上。它和电脑要在同一个 Tailscale 网络、或同一个局域网里。';
+    '这块屏幕只用来看和回：智能体、任务记录和密钥都留在电脑上。它和电脑要在同一个局域网里，或者都连到同一个远程通道。';
   static readonly hostLabel: string = '主机地址';
   static readonly hostPlaceholder: string = '例如 100.64.0.12，或电脑的主机名';
   static readonly codeLabel: string = '配对码';

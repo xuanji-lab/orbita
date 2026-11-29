@@ -7,10 +7,13 @@
  * 离开拇指常落的发送键就不会误停。只有记号是红的，不铺底；断线时退灰、不能点。
  * 发送键只管发送，有字才亮（accent）。正文一律按纯文本画，不渲染 Markdown。
  *
- * 这一版的动作都是假的：发送只往本地尾巴上补一条并起一条排队条（先「正在发…」，1 秒后「这一轮跑完后发出」），
- * 停止只翻出那句「没停下来，再按一次试试。」——真发送 / 真停止由协议层接。
+ * 数据全部由 `pages/Index.ets` 从 `AppState` 镜像过来（尾部、loading / failed、排队条、停止失败），
+ * 这一页只存草稿。动作全部回调：发送 → `Controller.sendReply`（在跑时由电脑那头排队，回执
+ * `reply.sent` / `reply.failed` 驱动「正在发… → 这一轮跑完后发出 → 失败变红」）、停止 → `Controller.stop`、
+ * 「载入更早的」→ `Controller.loadEarlier`（`tail.load(before)`）。
+ * 断线（`linkKind !== 'open'`）时保留已有内容，顶上加一条「和电脑断开了」+ 重试。
  */
-import { EntryKind, Fixture, SessionState, SessionSummary, TailEntry } from '../model/Fixture';
+import { TailEntry } from '../protocol/Wire';
 import { Copy } from '../model/Copy';
 import { clockOf } from '../model/Time';
 import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
@@ -19,14 +22,21 @@ import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
 
-/** 手机上发出去的那句话（照安卓端 model/chat.ts 的 PendingReply，去掉错误对象只留一句） */
-interface PendingReply {
+/** 排队条的一条（`AppState.replies` 里属于这条会话的那几条，错误只留一句字） */
+export interface QueueView {
   requestId: string;
   text: string;
   /** sending | queued | sent | failed */
   status: string;
+  /** failed 时的原因（'' = 没有） */
   error: string;
 }
+
+/** 尾部一条的种类（契约值，见 `protocol/Wire.ets` 的 `TailEntry.kind`） */
+const KIND_USER: string = 'user';
+const KIND_PROCESS: string = 'process';
+/** 会话状态：等你 */
+const STATE_WAITING: string = 'waiting';
 
 const MAX_REPLY: number = 4000;
 
@@ -35,31 +45,50 @@ export struct ChatScreen {
   @Prop dark: boolean = false;
   /** open | connecting | waiting | stopped | rejected */
   @Prop linkKind: string = 'open';
-  @Prop sessionId: string = '';
-  /** typical | dense | empty | loading | failed（与清单同一档，用来演示加载 / 读失败） */
-  @Prop scene: string = 'typical';
+  @Prop title: string = '';
+  /** 工作区名（'' = 不属于任何工作区） */
+  @Prop workspace: string = '';
+  /** 会话状态（已把「打开那一刻的跑完 / 出错」算进去） */
+  @Prop sessionState: string = '';
+  /** 这一轮在不在跑（顶栏的停止键只看它） */
+  @Prop running: boolean = false;
+  /** 尾部（从旧到新） */
+  @Prop entries: TailEntry[] = [];
+  /** 电脑那头还有更早的 */
+  @Prop hasMore: boolean = false;
+  /** 首屏还在读（尾部还没到） */
+  @Prop loading: boolean = false;
+  /** 正在往上翻一页 */
+  @Prop loadingOlder: boolean = false;
+  /** 尾部没读到（且手上一条都没有） */
+  @Prop failed: boolean = false;
+  /** 这条会话的排队条（sent 的不画，由这里过滤） */
+  @Prop replies: QueueView[] = [];
+  /** 停止没成功的那句红字（Controller 里只在再停一次 / 换会话时清，这里点「知道了」先收起） */
+  @Prop @Watch('onStopFailedChanged') stopFailed: boolean = false;
   onBack: () => void = () => {
   };
   onRetry: () => void = () => {
   };
-  onToggleDark: () => void = () => {
+  /** 发一句：true = 已交给电脑；false = 前提不成立（断线 / 排满了），界面把草稿还回去 */
+  onSend: (text: string) => Promise<boolean> = () => {
+    return Promise.resolve(false);
+  };
+  onStop: () => void = () => {
+  };
+  onLoadEarlier: () => void = () => {
+  };
+  onDismiss: (requestId: string) => void = () => {
   };
 
   @State draft: string = '';
-  @State replies: PendingReply[] = [];
-  /** 本地回声：这一版发出去的话只补在手机上，电脑那头的转录不动 */
-  @State local: TailEntry[] = [];
-  /** 停止没成功的那句红字 */
-  @State stopFailed: boolean = false;
-  /** 「载入更早的」按过了（这一版只是把那行提示收起来） */
-  @State earlierLoaded: boolean = false;
+  /** 这一条「没停下来」看过、先收起（下一次停止失败时重新露出来） */
+  @State stopAcknowledged: boolean = false;
   private scroller: Scroller = new Scroller();
-  private timer: number = -1;
 
-  aboutToDisappear(): void {
-    if (this.timer !== -1) {
-      clearTimeout(this.timer);
-      this.timer = -1;
+  private onStopFailedChanged(): void {
+    if (this.stopFailed) {
+      this.stopAcknowledged = false;
     }
   }
 
@@ -67,58 +96,33 @@ export struct ChatScreen {
     return Date.now();
   }
 
-  /** 找这条会话（清单里点进来的，一定在；找不到就退回典型数据的第一条，免得画不出） */
-  private current(): SessionSummary {
-    const now: number = this.now();
-    const id: string = this.sessionId;
-    const all: SessionSummary[] = Fixture.typical(now).concat(Fixture.dense(now));
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].id === id) {
-        return all[i];
-      }
-    }
-    return Fixture.typical(now)[0];
+  private stale(): boolean {
+    return isStale(this.linkKind);
   }
 
-  private entries(): TailEntry[] {
-    if (this.scene === 'empty') {
-      return [];
-    }
-    const tail: TailEntry[] = Fixture.tail(this.sessionId, this.now());
-    return tail.concat(this.local);
-  }
-
-  private running(): boolean {
-    return this.current().state === SessionState.Running;
-  }
-
-  private shownState(): string {
-    return this.current().state;
+  /** 顶栏副标题：状态词 ·（断线前）· 工作区 */
+  private subText(): string {
+    const word: string = Copy.stateWord(this.sessionState);
+    const prefix: string = this.stale() ? `${word} · ${Copy.beforeDisconnect}` : word;
+    return this.workspace !== '' ? `${prefix} · ${this.workspace}` : prefix;
   }
 
   private pieState(): string {
-    return this.current().state === SessionState.Idle ? '' : this.current().state;
-  }
-
-  private subText(): string {
-    const word: string = Copy.stateWord(this.shownState());
-    const prefix: string = isStale(this.linkKind) ? `${word} · ${Copy.beforeDisconnect}` : word;
-    const ws: string = this.current().workspaceName;
-    return ws !== '' ? `${prefix} · ${ws}` : prefix;
+    return this.sessionState === 'idle' || this.sessionState === '' ? '' : this.sessionState;
   }
 
   private placeholder(): string {
-    if (isStale(this.linkKind)) {
+    if (this.stale()) {
       return Copy.placeholderOffline;
     }
-    if (this.running()) {
+    if (this.running) {
       return Copy.placeholderRunning;
     }
     return Copy.placeholder;
   }
 
   private sendable(): boolean {
-    return this.draft.trim() !== '' && !isStale(this.linkKind) && this.scene !== 'loading' && this.scene !== 'failed';
+    return this.draft.trim() !== '' && !this.stale() && !this.loading && !this.failed;
   }
 
   private send(): void {
@@ -126,53 +130,28 @@ export struct ChatScreen {
       return;
     }
     const text: string = this.draft.trim();
-    const at: number = this.now();
-    const requestId: string = `r${at}`;
-    const reply: PendingReply = { requestId: requestId, text: text, status: 'sending', error: '' };
-    this.replies = this.replies.concat([reply]);
-    this.local = this.local.concat([
-      { id: `local-${at}`, at: at, kind: EntryKind.User, text: text, images: 0, steps: 0, failed: 0 },
-    ]);
     this.draft = '';
     this.scrollToBottom();
-    // 这一版给「正在发…」一秒，再落到排队条上，两个状态都在真机上看得到
-    this.timer = setTimeout(() => {
-      this.timer = -1;
-      const next: PendingReply[] = [];
-      for (let i = 0; i < this.replies.length; i++) {
-        const item: PendingReply = this.replies[i];
-        if (item.requestId === requestId) {
-          next.push({ requestId: item.requestId, text: item.text, status: this.running() ? 'queued' : 'sent', error: '' });
-        } else {
-          next.push(item);
-        }
+    this.onSend(text).then((ok: boolean): void => {
+      // 没交出去（比如恰好断线、或这条会话排满了）：草稿还回去，别让人白打一遍
+      if (!ok && this.draft === '') {
+        this.draft = text;
       }
-      this.replies = next;
-    }, 900);
-  }
-
-  private stop(): void {
-    // 这一版：翻出那句「没停下来，再按一次试试。」；排队中的那句跟着变成没发出去（设计稿里失败的那条红条）
-    this.stopFailed = true;
-    const next: PendingReply[] = [];
-    for (let i = 0; i < this.replies.length; i++) {
-      const item: PendingReply = this.replies[i];
-      if (item.status === 'queued') {
-        next.push({ requestId: item.requestId, text: item.text, status: 'failed', error: '这一轮已经停下了' });
-      } else {
-        next.push(item);
+      this.scrollToBottom();
+    }, (): void => {
+      if (this.draft === '') {
+        this.draft = text;
       }
-    }
-    this.replies = next;
+    });
   }
 
-  private queued(): PendingReply[] {
-    // 已经发出去的（sent）不画：那句话已经进了转录，条子收起
-    return this.replies.filter((item: PendingReply) => item.status !== 'sent');
+  /** 已经发出去的（sent）不画：那句话已经进了转录，条子收起 */
+  private queued(): QueueView[] {
+    return this.replies.filter((item: QueueView) => item.status !== 'sent');
   }
 
-  private dismiss(requestId: string): void {
-    this.replies = this.replies.filter((item: PendingReply) => item.requestId !== requestId);
+  private textOf(item: TailEntry): string {
+    return item.text === null ? '' : item.text;
   }
 
   private scrollToBottom(): void {
@@ -187,10 +166,10 @@ export struct ChatScreen {
 
   @Builder
   entryItem(item: TailEntry) {
-    if (item.kind === EntryKind.User) {
+    if (item.kind === KIND_USER) {
       Column({ space: Metrics.s1 }) {
         Text() {
-          Span(item.text)
+          Span(this.textOf(item))
             .fontColor(paletteOf(this.dark).textPrimary)
           if (item.images > 0) {
             Span(`\n${Copy.images(item.images)}`)
@@ -212,7 +191,7 @@ export struct ChatScreen {
       }
       .width('100%')
       .alignItems(HorizontalAlign.End)
-    } else if (item.kind === EntryKind.Process) {
+    } else if (item.kind === KIND_PROCESS) {
       Row() {
         Text() {
           Span(Copy.steps(item.steps))
@@ -230,7 +209,7 @@ export struct ChatScreen {
       .constraintSize({ minHeight: 28 })
       .alignItems(VerticalAlign.Center)
     } else {
-      Text(item.text)
+      Text(this.textOf(item))
         .fontSize(Metrics.fontSizeBase)
         .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
         .fontColor(paletteOf(this.dark).textPrimary)
@@ -242,7 +221,7 @@ export struct ChatScreen {
 
   /** 排队条：在跑时回的那句「这一轮跑完后发出」；正在发时转圈；没发出去变红，点「知道了」收起 */
   @Builder
-  queueBar(item: PendingReply) {
+  queueBar(item: QueueView) {
     Row({ space: Metrics.s2 }) {
       if (item.status === 'sending') {
         LoadingProgress()
@@ -271,7 +250,7 @@ export struct ChatScreen {
           .height(TOUCH)
           .textAlign(TextAlign.Center)
           .onClick(() => {
-            this.dismiss(item.requestId);
+            this.onDismiss(item.requestId);
           })
       } else {
         Text(item.status === 'sending' ? Copy.sending : Copy.queued)
@@ -303,7 +282,7 @@ export struct ChatScreen {
         .accessibilityText(Copy.back)
 
         Column({ space: Metrics.s0_5 }) {
-          Text(this.current().title)
+          Text(this.title)
             .fontSize(Metrics.fontSizeBase)
             .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
             .fontWeight(Metrics.weightSemibold)
@@ -316,9 +295,9 @@ export struct ChatScreen {
             if (this.pieState() !== '') {
               StatusPie({
                 state: this.pieState(),
-                stale: isStale(this.linkKind),
+                stale: this.stale(),
                 dark: this.dark,
-                label: Copy.stateWord(this.shownState()),
+                label: Copy.stateWord(this.sessionState),
               })
             }
             Text(this.subText())
@@ -337,21 +316,21 @@ export struct ChatScreen {
         .justifyContent(FlexAlign.Center)
 
         // 在跑时才有的停止键：只有记号是红的，不铺底；断线时退灰、不能点
-        if (this.running() && this.scene !== 'loading') {
+        if (this.running) {
           Row() {
             Icon({
               name: 'circle-stop',
               side: 16,
-              color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger,
+              color: this.stale() ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger,
             })
           }
           .width(TOUCH)
           .height(TOUCH)
           .justifyContent(FlexAlign.Center)
           .borderRadius(Metrics.radiusPill)
-          .enabled(!isStale(this.linkKind))
+          .enabled(!this.stale())
           .onClick(() => {
-            this.stop();
+            this.onStop();
           })
           .accessibilityText(Copy.stop)
         }
@@ -364,7 +343,7 @@ export struct ChatScreen {
 
       // 纸面井（顶部圆角）
       Column() {
-        if (isStale(this.linkKind)) {
+        if (this.stale()) {
           Column() {
             PanelEmpty({
               dark: this.dark,
@@ -382,7 +361,7 @@ export struct ChatScreen {
           .border({ width: { bottom: 1 }, color: paletteOf(this.dark).borderSubtle })
         }
 
-        if (this.scene === 'loading') {
+        if (this.loading) {
           Column() {
             PanelEmpty({ dark: this.dark, text: Copy.chatLoading, busy: true })
           }
@@ -390,7 +369,7 @@ export struct ChatScreen {
           .width('100%')
           .padding(Metrics.s4)
           .alignItems(HorizontalAlign.Start)
-        } else if (this.scene === 'failed') {
+        } else if (this.failed) {
           Column() {
             PanelEmpty({
               dark: this.dark,
@@ -411,21 +390,22 @@ export struct ChatScreen {
           // 倒序情况照设计稿：最新在底部，打开就停在最后一条
           Scroll(this.scroller) {
             Column({ space: Metrics.s5 }) {
-              if (!this.earlierLoaded) {
+              if (this.hasMore) {
                 PanelEmpty({
                   dark: this.dark,
-                  text: Copy.tail(this.entries().length),
+                  text: Copy.tail(Copy.tailCount),
                   icon: 'clock',
-                  exitLabel: Copy.loadEarlier,
+                  busy: this.loadingOlder,
+                  exitLabel: this.loadingOlder ? '' : Copy.loadEarlier,
                   onExit: () => {
-                    this.earlierLoaded = true;
+                    this.onLoadEarlier();
                   },
                 })
               }
-              if (this.entries().length === 0) {
+              if (this.entries.length === 0) {
                 PanelEmpty({ dark: this.dark, text: Copy.chatEmpty, icon: 'list' })
               }
-              ForEach(this.entries(), (item: TailEntry) => {
+              ForEach(this.entries, (item: TailEntry) => {
                 this.entryItem(item)
               }, (item: TailEntry) => item.id)
             }
@@ -444,7 +424,7 @@ export struct ChatScreen {
 
         // 输入台
         Column({ space: Metrics.s2 }) {
-          if (this.shownState() === SessionState.Waiting) {
+          if (this.sessionState === STATE_WAITING) {
             Row({ space: Metrics.s2 }) {
               Icon({ name: 'list', side: 14, color: paletteOf(this.dark).textTertiary })
               Text(Copy.planWaiting)
@@ -459,7 +439,7 @@ export struct ChatScreen {
             .alignItems(VerticalAlign.Top)
           }
 
-          if (this.stopFailed) {
+          if (this.stopFailed && !this.stopAcknowledged) {
             PanelEmpty({
               dark: this.dark,
               text: Copy.stopFailed,
@@ -467,14 +447,14 @@ export struct ChatScreen {
               icon: 'circle-stop',
               exitLabel: Copy.dismiss,
               onExit: () => {
-                this.stopFailed = false;
+                this.stopAcknowledged = true;
               },
             })
           }
 
-          ForEach(this.queued(), (item: PendingReply) => {
+          ForEach(this.queued(), (item: QueueView) => {
             this.queueBar(item)
-          }, (item: PendingReply) => item.requestId)
+          }, (item: QueueView) => item.requestId)
 
           Row({ space: Metrics.s2 }) {
             TextArea({ text: this.draft, placeholder: this.placeholder() })

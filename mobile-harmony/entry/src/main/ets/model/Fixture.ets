@@ -1,6 +1,9 @@
 /**
  * 假数据（第一版四屏只看和画，不连电脑、不读真实数据）。
  *
+ * **四屏接上真数据后这份不再被界面引用**（`grep -rn "Fixture" entry/src/main/ets` 只剩本文件）：
+ * 留着当设计参照（量级与文案的样本），不要在界面里重新 import 它。
+ *
  * 形状照 `src/shared/mobile.ts` 的 `SessionSummary` / `TailEntry` 自己定义一份同形接口——
  * 那个文件是给 RN 与主进程的 TS，带 node 侧类型，ArkTS 不能引。
  *

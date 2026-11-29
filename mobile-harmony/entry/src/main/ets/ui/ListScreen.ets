@@ -6,10 +6,16 @@
  * 组上限：等你 4 / 在跑 3 / 跑完没看 3 / 出错 3；屏高 < 800 收紧成 3 / 2 / 2 / 2。
  * 超出的折成一行「还有 N 件」，点了就地展开（不换页）。
  *
- * 底部的「开发」抽屉不是设计稿的一部分：四屏的加载 / 出错 / 空 / 满载 / 断线 / 深色这些状态
- * 没有真协议时在真机上没法触发，留着这几颗键才能在装机验的时候逐条看过去。接上协议后删掉。
+ * 数据：清单来自 `AppState`（`pages/Index.ets` 镜像好，按 `order` 排过的数组），四组按每条会话的
+ * `state` 分——那是电脑侧推过来的 `MobileSessionState`，手机不再自己推一遍。
+ * `viewed` 里的是「这次打开过」的跑完 / 出错：回到清单时它已经不算未读，离组落到下面的工作区 /「任务」里
+ * （与 `Controller.openSession` 的口径一致：选中时只清饼、行不动，返回清单后才离组）。
+ * 加载 / 读失败 / 空 / 断线 / truncated 全部看真状态，`stale` 时所有饼退灰。
+ *
+ * 底部的「开发」抽屉不是设计稿的一部分：留着「主题」与「协议探针」两颗（探针排障要用），
+ * 数据集 / 链接状态那两颗演示键已随真数据删掉。
  */
-import { Fixture, SessionState, SessionSummary } from '../model/Fixture';
+import { SessionSummary } from '../protocol/Wire';
 import { Copy } from '../model/Copy';
 import { ageLabel } from '../model/Time';
 import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
@@ -17,6 +23,11 @@ import { HostBar, isStale } from './HostBar';
 import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
+
+/** 状态词（契约值，见 `protocol/Wire.ets` 的 `MobileSessionState`） */
+const STATE_WAITING: string = 'waiting';
+const STATE_RUNNING: string = 'running';
+const STATE_IDLE: string = 'idle';
 
 /** 注意力组：id 就是会话状态；cap 是首屏最多露几条 */
 interface GroupView {
@@ -42,20 +53,25 @@ export struct ListScreen {
   @Prop dark: boolean = false;
   /** open | connecting | waiting | stopped | rejected */
   @Prop linkKind: string = 'open';
-  /** typical | dense | empty | loading | failed */
-  @Prop scene: string = 'typical';
-  @Prop hostName: string = Fixture.hostName;
-  @Prop address: string = Fixture.address;
+  /** loading | ready | failed（`AppState.listState`） */
+  @Prop listState: string = 'loading';
+  /** 电脑上的清单比这份多（`sessions.list` 的 truncated） */
+  @Prop truncated: boolean = false;
+  /** 清单（按最近活动排好的顺序数组） */
+  @Prop sessions: SessionSummary[] = [];
+  /** 这次打开过的「跑完 / 出错」 */
+  @Prop viewed: string[] = [];
+  @Prop hostName: string = '';
+  @Prop address: string = '';
   @Prop lastSyncAt: number = 0;
   onOpenSession: (id: string) => void = () => {
   };
   onRetry: () => void = () => {
   };
+  /** 电脑认不出这台手机了：重新配对 */
+  onRePair: () => void = () => {
+  };
   onToggleDark: () => void = () => {
-  };
-  onCycleScene: () => void = () => {
-  };
-  onCycleLink: () => void = () => {
   };
   onProbe: () => void = () => {
   };
@@ -75,15 +91,12 @@ export struct ListScreen {
     return Date.now();
   }
 
-  private sessions(): SessionSummary[] {
-    const now: number = this.now();
-    if (this.scene === 'empty') {
-      return Fixture.empty();
+  /** 这一行在清单里算哪一档：看过的那条跑完 / 出错按空闲算（离组，落到工作区 /「任务」里） */
+  private shownState(row: SessionSummary): string {
+    if ((row.state === 'done' || row.state === 'failed') && this.viewed.includes(row.id)) {
+      return STATE_IDLE;
     }
-    if (this.scene === 'dense') {
-      return Fixture.dense(now);
-    }
-    return Fixture.typical(now);
+    return row.state;
   }
 
   private capFor(id: string): number {
@@ -98,12 +111,12 @@ export struct ListScreen {
 
   /** 四个注意力组（空组不画） */
   private groupViews(): GroupView[] {
-    const all: SessionSummary[] = this.sessions();
+    const all: SessionSummary[] = this.sessions;
     const list: GroupView[] = [];
     for (let i = 0; i < GROUP_ORDER.length; i++) {
       const id: string = GROUP_ORDER[i];
       const rows: SessionSummary[] = all
-        .filter((row: SessionSummary) => row.state === id)
+        .filter((row: SessionSummary) => this.shownState(row) === id)
         .sort((a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt);
       if (rows.length > 0) {
         list.push({ id: id, rows: rows, cap: this.capFor(id) });
@@ -127,13 +140,13 @@ export struct ListScreen {
     }
   }
 
-  /** 工作区：按最近活动排；名字取这一组里第一个看到的（空串 = 工作区没了，用 id 兜底） */
+  /** 工作区：按最近活动排；名字取这一组里第一个看到的（null = 工作区没了，用 id 兜底） */
   private workspaces(): WorkspaceView[] {
-    const all: SessionSummary[] = this.sessions();
+    const all: SessionSummary[] = this.sessions;
     const result: WorkspaceView[] = [];
     for (let i = 0; i < all.length; i++) {
       const row: SessionSummary = all[i];
-      if (row.workspaceId === '') {
+      if (row.workspaceId === null) {
         continue;
       }
       let found: boolean = false;
@@ -146,7 +159,7 @@ export struct ListScreen {
         }
       }
       if (!found) {
-        const name: string = row.workspaceName !== '' ? row.workspaceName : row.workspaceId;
+        const name: string = row.workspaceName !== null ? row.workspaceName : row.workspaceId;
         result.push({ id: row.workspaceId, name: name, latest: row.updatedAt, sessions: [row] });
       }
     }
@@ -156,8 +169,8 @@ export struct ListScreen {
 
   /** 不属于任何工作区的任务 */
   private loose(): SessionSummary[] {
-    return this.sessions()
-      .filter((row: SessionSummary) => row.workspaceId === '')
+    return this.sessions
+      .filter((row: SessionSummary) => row.workspaceId === null)
       .sort((a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt);
   }
 
@@ -175,60 +188,44 @@ export struct ListScreen {
 
   /** 顶上已经露过的（数成「另有 N 件在上面」） */
   private aboveCount(sessions: SessionSummary[]): number {
-    return sessions.filter((row: SessionSummary) => row.state !== SessionState.Idle).length;
+    return sessions.filter((row: SessionSummary) => this.shownState(row) !== STATE_IDLE).length;
   }
 
   /** 空闲任务，按最近活动排，露 pages 页 */
   private taskRows(sessions: SessionSummary[]): SessionSummary[] {
     const idle: SessionSummary[] = sessions
-      .filter((row: SessionSummary) => row.state === SessionState.Idle)
+      .filter((row: SessionSummary) => this.shownState(row) === STATE_IDLE)
       .sort((a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt);
     return idle.slice(0, TASK_PAGE * this.pages);
   }
 
   private olderCount(sessions: SessionSummary[]): number {
-    const idle: number = sessions.filter((row: SessionSummary) => row.state === SessionState.Idle).length;
+    const idle: number = sessions.filter((row: SessionSummary) => this.shownState(row) === STATE_IDLE).length;
     return idle - this.taskRows(sessions).length;
   }
 
   private pieOf(row: SessionSummary): string {
-    return row.state === SessionState.Idle ? '' : row.state;
+    const state: string = this.shownState(row);
+    return state === STATE_IDLE ? '' : state;
   }
 
   private scanPaused(): boolean {
     return isStale(this.linkKind);
   }
 
-  private sceneName(): string {
-    if (this.scene === 'dense') {
-      return '满载';
-    }
-    if (this.scene === 'empty') {
-      return '空';
-    }
-    if (this.scene === 'loading') {
-      return '加载中';
-    }
-    if (this.scene === 'failed') {
-      return '读失败';
-    }
-    return '典型';
+  /** 行内二级文字：`工作区 · agent 最近一句`（null 都当空串） */
+  private workspaceOf(row: SessionSummary): string {
+    return row.workspaceName === null ? '' : row.workspaceName;
   }
 
-  private linkName(): string {
-    if (this.linkKind === 'connecting') {
-      return '正在重连';
-    }
-    if (this.linkKind === 'waiting') {
-      return '等重试';
-    }
-    if (this.linkKind === 'stopped') {
-      return '电脑没开';
-    }
-    if (this.linkKind === 'rejected') {
-      return '被电脑忘掉';
-    }
-    return '在线';
+  private lineOf(row: SessionSummary): string {
+    return row.lastLine === null ? '' : row.lastLine;
+  }
+
+  /** 行尾写不写「多久前」：在跑的子会话只写个数；在跑 / 等你不写时间 */
+  private showsTime(row: SessionSummary): boolean {
+    const state: string = this.shownState(row);
+    return state !== STATE_RUNNING && state !== STATE_WAITING;
   }
 
   /** 一行：饼 · 标题 /「工作区 · 那一句」· 行尾 */
@@ -258,13 +255,13 @@ export struct ListScreen {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
           .textAlign(TextAlign.Start)
-        if (row.workspaceName !== '' || row.lastLine !== '') {
+        if (this.workspaceOf(row) !== '' || this.lineOf(row) !== '') {
           Text() {
-            if (row.workspaceName !== '') {
-              Span(`${row.workspaceName}${row.lastLine !== '' ? ' · ' : ''}`)
+            if (this.workspaceOf(row) !== '') {
+              Span(`${this.workspaceOf(row)}${this.lineOf(row) !== '' ? ' · ' : ''}`)
                 .fontColor(paletteOf(this.dark).textTertiary)
             }
-            Span(row.lastLine)
+            Span(this.lineOf(row))
               .fontColor(paletteOf(this.dark).textSecondary)
           }
           .fontSize(Metrics.fontSizeSm)
@@ -289,7 +286,7 @@ export struct ListScreen {
             .fontColor(paletteOf(this.dark).textTertiary)
         }
         .accessibilityText(Copy.subRunning(row.childrenRunning))
-      } else if (row.state !== SessionState.Running && row.state !== SessionState.Waiting) {
+      } else if (this.showsTime(row)) {
         Text(ageLabel(row.updatedAt, this.now()))
           .fontFamily(MONO)
           .fontSize(Metrics.fontSizeXs)
@@ -303,7 +300,7 @@ export struct ListScreen {
     .onClick(() => {
       this.onOpenSession(row.id);
     })
-    .accessibilityText(row.state === SessionState.Idle ? row.title : `${row.title}，${Copy.stateWord(row.state)}`)
+    .accessibilityText(this.shownState(row) === STATE_IDLE ? row.title : `${row.title}，${Copy.stateWord(this.shownState(row))}`)
   }
 
   /** 简单一行（工作区里的空闲任务、更早的 N 条） */
@@ -379,7 +376,7 @@ export struct ListScreen {
     .accessibilityText(label)
   }
 
-  /** 底部「开发」抽屉：真机上逐条看状态用 */
+  /** 底部「开发」抽屉：只留主题与协议探针（探针排障要用） */
   @Builder
   devStrip() {
     Column({ space: Metrics.s2 }) {
@@ -396,51 +393,26 @@ export struct ListScreen {
       })
 
       if (this.devOpen) {
-        Column({ space: Metrics.s1 }) {
-          Row({ space: Metrics.s4 }) {
-            Text(`数据：${this.sceneName()}`)
-              .fontSize(Metrics.fontSizeXs)
-              .fontColor(paletteOf(this.dark).textSecondary)
-              .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-              .constraintSize({ minHeight: TOUCH })
-              .onClick(() => {
-                this.onCycleScene();
-              })
-            Text(`链接：${this.linkName()}`)
-              .fontSize(Metrics.fontSizeXs)
-              .fontColor(paletteOf(this.dark).textSecondary)
-              .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-              .constraintSize({ minHeight: TOUCH })
-              .onClick(() => {
-                this.onCycleLink();
-              })
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Start)
-
-          Row({ space: Metrics.s4 }) {
-            Text(this.dark ? '主题：玄' : '主题：浅色')
-              .fontSize(Metrics.fontSizeXs)
-              .fontColor(paletteOf(this.dark).textSecondary)
-              .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-              .constraintSize({ minHeight: TOUCH })
-              .onClick(() => {
-                this.onToggleDark();
-              })
-            Text('协议探针')
-              .fontSize(Metrics.fontSizeXs)
-              .fontColor(paletteOf(this.dark).textSecondary)
-              .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-              .constraintSize({ minHeight: TOUCH })
-              .onClick(() => {
-                this.onProbe();
-              })
-          }
-          .width('100%')
-          .justifyContent(FlexAlign.Start)
+        Row({ space: Metrics.s4 }) {
+          Text(this.dark ? '主题：玄' : '主题：浅色')
+            .fontSize(Metrics.fontSizeXs)
+            .fontColor(paletteOf(this.dark).textSecondary)
+            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
+            .constraintSize({ minHeight: TOUCH })
+            .onClick(() => {
+              this.onToggleDark();
+            })
+          Text('协议探针')
+            .fontSize(Metrics.fontSizeXs)
+            .fontColor(paletteOf(this.dark).textSecondary)
+            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
+            .constraintSize({ minHeight: TOUCH })
+            .onClick(() => {
+              this.onProbe();
+            })
         }
         .width('100%')
-        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.Start)
       }
     }
     .width('100%')
@@ -473,7 +445,7 @@ export struct ListScreen {
                 icon: 'triangle-alert',
                 exitLabel: Copy.rePair,
                 onExit: () => {
-                  this.onRetry();
+                  this.onRePair();
                 },
               })
             }
@@ -481,13 +453,13 @@ export struct ListScreen {
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
           }
 
-          if (this.scene === 'loading') {
+          if (this.listState === 'loading' && this.sessions.length === 0) {
             Column() {
               PanelEmpty({ dark: this.dark, text: Copy.listLoading, busy: true })
             }
             .width('100%')
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
-          } else if (this.scene === 'failed') {
+          } else if (this.listState === 'failed' && this.sessions.length === 0) {
             Column() {
               PanelEmpty({
                 dark: this.dark,
@@ -502,7 +474,7 @@ export struct ListScreen {
             }
             .width('100%')
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
-          } else if (this.sessions().length === 0) {
+          } else if (this.sessions.length === 0) {
             Column() {
               PanelEmpty({ dark: this.dark, text: Copy.listEmpty, hint: Copy.listEmptyHint, icon: 'list' })
             }
@@ -604,7 +576,8 @@ export struct ListScreen {
               .width('100%')
             }
 
-            if (this.scene === 'dense') {
+            // 清单被截断（电脑上的任务比这份多）
+            if (this.truncated) {
               Column() {
                 PanelEmpty({ dark: this.dark, text: Copy.olderOnHost, icon: 'clock' })
               }
