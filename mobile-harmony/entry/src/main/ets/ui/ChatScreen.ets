@@ -15,6 +15,7 @@ import { Copy } from '../model/Copy';
 import { clockOf } from '../model/Time';
 import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
 import { isStale } from './HostBar';
+import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
 
@@ -69,9 +70,10 @@ export struct ChatScreen {
   /** 找这条会话（清单里点进来的，一定在；找不到就退回典型数据的第一条，免得画不出） */
   private current(): SessionSummary {
     const now: number = this.now();
+    const id: string = this.sessionId;
     const all: SessionSummary[] = Fixture.typical(now).concat(Fixture.dense(now));
     for (let i = 0; i < all.length; i++) {
-      if (all[i].id === this.sessionId) {
+      if (all[i].id === id) {
         return all[i];
       }
     }
@@ -248,9 +250,11 @@ export struct ChatScreen {
           .height(14)
           .color(paletteOf(this.dark).textTertiary)
       } else {
-        Text(item.status === 'failed' ? '△' : '◷')
-          .fontSize(Metrics.fontSizeSm)
-          .fontColor(item.status === 'failed' ? paletteOf(this.dark).danger : paletteOf(this.dark).textTertiary)
+        Icon({
+          name: item.status === 'failed' ? 'triangle-alert' : 'clock',
+          side: 14,
+          color: item.status === 'failed' ? paletteOf(this.dark).danger : paletteOf(this.dark).textTertiary,
+        })
       }
       Text(item.status === 'failed' ? Copy.replyFailed(item.error) : item.text)
         .fontSize(Metrics.fontSizeSm)
@@ -288,9 +292,7 @@ export struct ChatScreen {
       // 顶栏
       Row({ space: Metrics.s2 }) {
         Row() {
-          Text('‹')
-            .fontSize(Metrics.fontSizeXl)
-            .fontColor(paletteOf(this.dark).textSecondary)
+          Icon({ name: 'chevron-left', side: 16, color: paletteOf(this.dark).textSecondary })
         }
         .width(TOUCH)
         .height(TOUCH)
@@ -337,9 +339,11 @@ export struct ChatScreen {
         // 在跑时才有的停止键：只有记号是红的，不铺底；断线时退灰、不能点
         if (this.running() && this.scene !== 'loading') {
           Row() {
-            Text('■')
-              .fontSize(Metrics.fontSizeSm)
-              .fontColor(isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger)
+            Icon({
+              name: 'circle-stop',
+              side: 16,
+              color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger,
+            })
           }
           .width(TOUCH)
           .height(TOUCH)
@@ -366,7 +370,7 @@ export struct ChatScreen {
               dark: this.dark,
               text: this.linkKind === 'stopped' ? Copy.hostStopped : Copy.chatReconnecting,
               hint: Copy.chatReconnectingHint,
-              glyph: '⊘',
+              icon: 'wifi-off',
               exitLabel: Copy.retry,
               onExit: () => {
                 this.onRetry();
@@ -392,7 +396,7 @@ export struct ChatScreen {
               dark: this.dark,
               text: Copy.chatLoadFailed,
               tone: 'danger',
-              glyph: '△',
+              icon: 'triangle-alert',
               exitLabel: Copy.retry,
               onExit: () => {
                 this.onRetry();
@@ -411,7 +415,7 @@ export struct ChatScreen {
                 PanelEmpty({
                   dark: this.dark,
                   text: Copy.tail(this.entries().length),
-                  glyph: '◷',
+                  icon: 'clock',
                   exitLabel: Copy.loadEarlier,
                   onExit: () => {
                     this.earlierLoaded = true;
@@ -419,7 +423,7 @@ export struct ChatScreen {
                 })
               }
               if (this.entries().length === 0) {
-                PanelEmpty({ dark: this.dark, text: Copy.chatEmpty, glyph: '▤' })
+                PanelEmpty({ dark: this.dark, text: Copy.chatEmpty, icon: 'list' })
               }
               ForEach(this.entries(), (item: TailEntry) => {
                 this.entryItem(item)
@@ -442,9 +446,7 @@ export struct ChatScreen {
         Column({ space: Metrics.s2 }) {
           if (this.shownState() === SessionState.Waiting) {
             Row({ space: Metrics.s2 }) {
-              Text('▤')
-                .fontSize(Metrics.fontSizeSm)
-                .fontColor(paletteOf(this.dark).textTertiary)
+              Icon({ name: 'list', side: 14, color: paletteOf(this.dark).textTertiary })
               Text(Copy.planWaiting)
                 .fontSize(Metrics.fontSizeSm)
                 .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
@@ -462,7 +464,7 @@ export struct ChatScreen {
               dark: this.dark,
               text: Copy.stopFailed,
               tone: 'danger',
-              glyph: '■',
+              icon: 'circle-stop',
               exitLabel: Copy.dismiss,
               onExit: () => {
                 this.stopFailed = false;
@@ -490,9 +492,11 @@ export struct ChatScreen {
                 this.draft = value;
               })
             Row() {
-              Text('↑')
-                .fontSize(Metrics.fontSizeLg)
-                .fontColor(this.sendable() ? paletteOf(this.dark).accentFg : paletteOf(this.dark).textTertiary)
+              Icon({
+                name: 'arrow-up',
+                side: 16,
+                color: this.sendable() ? paletteOf(this.dark).accentFg : paletteOf(this.dark).textTertiary,
+              })
             }
             .width(TOUCH)
             .height(TOUCH)

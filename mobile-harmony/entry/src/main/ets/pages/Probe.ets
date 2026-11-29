@@ -1,20 +1,28 @@
 /**
  * 协议探针页（原 pages/Index.ets 原样迁过来）：连接 / 384KB 帧 / scrypt / X25519 四项 Go/No-Go 的
  * 真机自测工具。四屏 UI 由 pages/Index.ets 承载，这颗入口只留在「开发」抽屉里，接上协议后可删。
+ *
+ * 路由：它是 Navigation 的一个 NavDestination（不是独立页面），所以没有 @Entry、不用 router；
+ * 返回走调用方给的 onBack。
  */
 import { webSocket } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { paletteOf } from '../theme/Tokens';
+import { Icon } from '../ui/Icon';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'OrbitaProbe';
 // scrypt N=2^17 / r=8 / p=1 的官方内存公式：p*128*r + 32*r*(n+2)*4
 const SCRYPT_MAX_MEMORY: number = 134220800;
 
-@Entry
 @Component
-struct Probe {
+export struct Probe {
+  @Prop dark: boolean = false;
+  /** 返回（Navigation 里是 pop） */
+  onBack: () => void = () => {
+  };
   @State address: string = '';
   @State logText: string = '';
   private ws: webSocket.WebSocket | null = null;
@@ -165,25 +173,31 @@ struct Probe {
 
   build() {
     Column({ space: 10 }) {
-      Row() {
-        Text('‹ 返回')
+      Row({ space: 6 }) {
+        Icon({ name: 'chevron-left', side: 16, color: paletteOf(this.dark).textSecondary })
+        Text('返回')
           .fontSize(14)
-          .fontColor('#666666')
-          .height(44)
-          .onClick(() => {
-            this.getUIContext().getRouter().back();
-          })
+          .fontColor(paletteOf(this.dark).textSecondary)
       }
       .width('100%')
+      .height(44)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.onBack();
+      })
 
       Text('Orbita 鸿蒙协议探针')
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
+        .fontColor(paletteOf(this.dark).textPrimary)
 
       TextInput({ text: this.address, placeholder: '电脑 IP:端口' })
         .id('address')
         .width('100%')
         .height(44)
+        .fontColor(paletteOf(this.dark).textPrimary)
+        .placeholderColor(paletteOf(this.dark).textTertiary)
+        .backgroundColor(paletteOf(this.dark).bgPanel)
         .onChange((value: string) => {
           this.address = value;
         })
@@ -257,6 +271,7 @@ struct Probe {
         Text(this.logText)
           .id('log')
           .fontSize(11)
+          .fontColor(paletteOf(true).textPrimary)
           .width('100%')
           .textAlign(TextAlign.Start)
       }
@@ -264,11 +279,12 @@ struct Probe {
       .layoutWeight(1)
       .width('100%')
       .align(Alignment.TopStart)
-      .backgroundColor('#111111')
+      .backgroundColor(paletteOf(true).bgPanel)
       .padding(8)
     }
     .width('100%')
     .height('100%')
     .padding(12)
+    .backgroundColor(paletteOf(this.dark).bgApp)
   }
 }

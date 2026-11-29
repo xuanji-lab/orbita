@@ -1,0 +1,88 @@
+/**
+ * 多端预埋：窗口宽度断点 + 窗口内容尺寸（vp）的订阅。
+ *
+ * 两条规矩：
+ * 1. 断点看**窗口**宽度，不看整屏——2in1 自由窗口、平板分屏下窗口可以只占屏幕的一角。
+ * 2. 尺寸一律换成 vp 再交给布局（`windowSizeChange` 给的是 px，除以屏幕密度）。
+ *
+ * 断点按 HarmonyOS 官方的档位：xs [0,320)、sm [320,600)、md [600,840)、lg [840,1440)、xl [1440,+∞)。
+ * 这一版只用来决定组上限与（以后的）双栏，单栏 / 双栏仍由 Navigation 的 `NavigationMode` 管。
+ */
+import { common } from '@kit.AbilityKit';
+import { display, window } from '@kit.ArkUI';
+
+/** 断点名 */
+export class BreakpointName {
+  static readonly Xs: string = 'xs';
+  static readonly Sm: string = 'sm';
+  static readonly Md: string = 'md';
+  static readonly Lg: string = 'lg';
+  static readonly Xl: string = 'xl';
+}
+
+/** 窗口宽度（vp）→ 断点 */
+export function breakpointOf(widthVp: number): string {
+  if (widthVp < 320) {
+    return BreakpointName.Xs;
+  }
+  if (widthVp < 600) {
+    return BreakpointName.Sm;
+  }
+  if (widthVp < 840) {
+    return BreakpointName.Md;
+  }
+  if (widthVp < 1440) {
+    return BreakpointName.Lg;
+  }
+  return BreakpointName.Xl;
+}
+
+/** 手机小屏的分界（窗口内容高度，vp）：低于它组上限收紧成 3/2/2/2 */
+export const SMALL_HEIGHT: number = 800;
+
+/** 窗口内容尺寸（vp） */
+export interface WindowViewport {
+  width: number;
+  height: number;
+}
+
+/**
+ * 盯住当前窗口的内容尺寸：一上来先报一次，之后跟着 `windowSizeChange` 走。
+ * 拿不到窗口（还没挂上、权限不足）就不报——调用方保留自己的兜底值。
+ */
+export class WindowSizeWatcher {
+  private win: window.Window | null = null;
+  private listener: (size: window.Size) => void = () => {
+  };
+
+  start(context: common.UIAbilityContext, onSize: (viewport: WindowViewport) => void): void {
+    let density: number = 1;
+    try {
+      density = display.getDefaultDisplaySync().densityPixels;
+    } catch (e) {
+      density = 1;
+    }
+    const emit = (size: window.Size): void => {
+      onSize({ width: size.width / density, height: size.height / density });
+    };
+    this.listener = emit;
+    window.getLastWindow(context).then((win: window.Window) => {
+      this.win = win;
+      try {
+        const rect: window.Rect = win.getWindowProperties().windowRect;
+        emit({ width: rect.width, height: rect.height });
+      } catch (e) {
+        // 拿不到属性就用调用方的兜底值，不在这里中断订阅
+      }
+      win.on('windowSizeChange', emit);
+    }).catch(() => {
+    });
+  }
+
+  stop(): void {
+    if (this.win !== null) {
+      this.win.off('windowSizeChange', this.listener);
+      this.win = null;
+    }
+  }
+}

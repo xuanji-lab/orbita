@@ -176,14 +176,15 @@ export struct PairScreen {
     return Copy.badAddressHint;
   }
 
-  private problemGlyph(): string {
+  /** 失败那一行的行首图标（lucide 名） */
+  private problemIcon(): string {
     if (this.problem === 'offline') {
-      return '⊘';
+      return 'wifi-off';
     }
     if (this.problem === 'busy') {
-      return '◷';
+      return 'clock';
     }
-    return '△';
+    return 'triangle-alert';
   }
 
   /** 「418207」显示成「418 207」：好读好对，存的仍是 6 位数字 */
@@ -299,7 +300,7 @@ export struct PairScreen {
             text: this.problemText(),
             hint: this.problemHint(),
             tone: 'danger',
-            glyph: this.problemGlyph(),
+            icon: this.problemIcon(),
             exitLabel: this.problem === 'offline' ? Copy.retry : '',
             onExit: () => {
               this.submit();

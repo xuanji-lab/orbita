@@ -9,12 +9,12 @@
  * 底部的「开发」抽屉不是设计稿的一部分：四屏的加载 / 出错 / 空 / 满载 / 断线 / 深色这些状态
  * 没有真协议时在真机上没法触发，留着这几颗键才能在装机验的时候逐条看过去。接上协议后删掉。
  */
-import { display } from '@kit.ArkUI';
 import { Fixture, SessionState, SessionSummary } from '../model/Fixture';
 import { Copy } from '../model/Copy';
 import { ageLabel } from '../model/Time';
 import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
 import { HostBar, isStale } from './HostBar';
+import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
 
@@ -34,7 +34,6 @@ interface WorkspaceView {
 }
 
 const GROUP_ORDER: string[] = ['waiting', 'running', 'done', 'failed'];
-const SMALL_SCREEN_HEIGHT: number = 800;
 /** 工作区展开后、「任务」组一页露几条空闲任务 */
 const TASK_PAGE: number = 6;
 
@@ -67,20 +66,10 @@ export struct ListScreen {
   @State openWorkspaces: string[] = [];
   /** 工作区 / 任务组翻了几页（共用一档，够看） */
   @State pages: number = 1;
-  /** 屏高是否 < 800（小屏收紧组上限） */
-  @State small: boolean = false;
+  /** 窗口内容高度（vp）是否 < 800：由根页面按窗口尺寸算好送进来（不是整屏高度） */
+  @Prop small: boolean = false;
   /** 底部「开发」抽屉 */
   @State devOpen: boolean = false;
-
-  aboutToAppear(): void {
-    // 屏高按 vp 算：display 给的是 px，除以密度就是 vp（不用已废弃的 px2vp）
-    try {
-      const d: display.Display = display.getDefaultDisplaySync();
-      this.small = d.height / d.densityPixels < SMALL_SCREEN_HEIGHT;
-    } catch (e) {
-      this.small = false;
-    }
-  }
 
   private now(): number {
     return Date.now();
@@ -293,9 +282,7 @@ export struct ListScreen {
       // 行尾：在跑的子会话只写个数；在跑 / 等你不写时间；其余写多久前
       if (row.childrenRunning > 0) {
         Row({ space: Metrics.s0_5 }) {
-          Text('◇')
-            .fontSize(Metrics.fontSizeXs)
-            .fontColor(paletteOf(this.dark).textTertiary)
+          Icon({ name: 'bot', side: 12, color: paletteOf(this.dark).textTertiary })
           Text(String(row.childrenRunning))
             .fontFamily(MONO)
             .fontSize(Metrics.fontSizeXs)
@@ -368,12 +355,10 @@ export struct ListScreen {
 
   /** 「还有 N 件」/「收起」/「另有 N 件在上面」/「更早的 N 条」 */
   @Builder
-  foldRow(glyph: string, label: string, onTap: () => void) {
+  foldRow(icon: string, label: string, onTap: () => void) {
     Row({ space: Metrics.s2 }) {
       Row() {
-        Text(glyph)
-          .fontSize(Metrics.fontSizeSm)
-          .fontColor(paletteOf(this.dark).textTertiary)
+        Icon({ name: icon, side: 14, color: paletteOf(this.dark).textTertiary })
       }
       .width(Metrics.s5)
       .justifyContent(FlexAlign.Start)
@@ -399,9 +384,7 @@ export struct ListScreen {
   devStrip() {
     Column({ space: Metrics.s2 }) {
       Row({ space: Metrics.s1_5 }) {
-        Text(this.devOpen ? '▾' : '▸')
-          .fontSize(Metrics.fontSizeXs)
-          .fontColor(paletteOf(this.dark).textTertiary)
+        Icon({ name: this.devOpen ? 'chevron-down' : 'chevron-right', side: 12, color: paletteOf(this.dark).textTertiary })
         Text('开发（真机验证用）')
           .fontSize(Metrics.fontSizeXs)
           .fontColor(paletteOf(this.dark).textTertiary)
@@ -487,7 +470,7 @@ export struct ListScreen {
                 text: Copy.rejected,
                 hint: Copy.rejectedHint,
                 tone: 'danger',
-                glyph: '△',
+                icon: 'triangle-alert',
                 exitLabel: Copy.rePair,
                 onExit: () => {
                   this.onRetry();
@@ -510,7 +493,7 @@ export struct ListScreen {
                 dark: this.dark,
                 text: Copy.listFailed,
                 tone: 'danger',
-                glyph: '△',
+                icon: 'triangle-alert',
                 exitLabel: Copy.retry,
                 onExit: () => {
                   this.onRetry();
@@ -521,7 +504,7 @@ export struct ListScreen {
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
           } else if (this.sessions().length === 0) {
             Column() {
-              PanelEmpty({ dark: this.dark, text: Copy.listEmpty, hint: Copy.listEmptyHint, glyph: '▤' })
+              PanelEmpty({ dark: this.dark, text: Copy.listEmpty, hint: Copy.listEmptyHint, icon: 'list' })
             }
             .width('100%')
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
@@ -535,7 +518,7 @@ export struct ListScreen {
                 }, (row: SessionSummary) => row.id)
                 if (group.rows.length > group.cap) {
                   this.foldRow(
-                    this.expandedGroups.includes(group.id) ? '▴' : '▾',
+                    this.expandedGroups.includes(group.id) ? 'chevron-up' : 'chevron-down',
                     this.expandedGroups.includes(group.id) ? Copy.less : Copy.more(group.rows.length - group.cap),
                     () => {
                       this.toggleGroup(group.id);
@@ -554,11 +537,13 @@ export struct ListScreen {
                   Column() {
                     Row({ space: Metrics.s2 }) {
                       Row() {
-                        Text(this.isWorkspaceOpen(ws.id) ? '▾▤' : '▸▤')
-                          .fontSize(Metrics.fontSizeSm)
-                          .fontColor(paletteOf(this.dark).textTertiary)
+                        Icon({
+                          name: this.isWorkspaceOpen(ws.id) ? 'folder-open' : 'folder',
+                          side: 14,
+                          color: paletteOf(this.dark).textTertiary,
+                        })
                       }
-                      .width(Metrics.s5 + Metrics.s2)
+                      .width(Metrics.s5)
                       .justifyContent(FlexAlign.Start)
                       Text(ws.name)
                         .fontSize(Metrics.fontSizeBase)
@@ -580,14 +565,14 @@ export struct ListScreen {
 
                     if (this.isWorkspaceOpen(ws.id)) {
                       if (this.aboveCount(ws.sessions) > 0) {
-                        this.foldRow('▴', Copy.above(this.aboveCount(ws.sessions)), () => {
+                        this.foldRow('chevron-up', Copy.above(this.aboveCount(ws.sessions)), () => {
                         })
                       }
                       ForEach(this.taskRows(ws.sessions), (row: SessionSummary) => {
                         this.plainRow(row)
                       }, (row: SessionSummary) => row.id)
                       if (this.olderCount(ws.sessions) > 0) {
-                        this.foldRow('◷', Copy.older(this.olderCount(ws.sessions)), () => {
+                        this.foldRow('clock', Copy.older(this.olderCount(ws.sessions)), () => {
                           this.pages = this.pages + 1;
                         })
                       }
@@ -604,14 +589,14 @@ export struct ListScreen {
               Column() {
                 this.sectionHead(Copy.tasks)
                 if (this.aboveCount(this.loose()) > 0) {
-                  this.foldRow('▴', Copy.above(this.aboveCount(this.loose())), () => {
+                  this.foldRow('chevron-up', Copy.above(this.aboveCount(this.loose())), () => {
                   })
                 }
                 ForEach(this.taskRows(this.loose()), (row: SessionSummary) => {
                   this.plainRow(row)
                 }, (row: SessionSummary) => row.id)
                 if (this.olderCount(this.loose()) > 0) {
-                  this.foldRow('◷', Copy.older(this.olderCount(this.loose())), () => {
+                  this.foldRow('clock', Copy.older(this.olderCount(this.loose())), () => {
                     this.pages = this.pages + 1;
                   })
                 }
@@ -621,7 +606,7 @@ export struct ListScreen {
 
             if (this.scene === 'dense') {
               Column() {
-                PanelEmpty({ dark: this.dark, text: Copy.olderOnHost, glyph: '◷' })
+                PanelEmpty({ dark: this.dark, text: Copy.olderOnHost, icon: 'clock' })
               }
               .width('100%')
               .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })

@@ -6,6 +6,7 @@
 import { Copy } from '../model/Copy';
 import { clockOf } from '../model/Time';
 import { Metrics, Palette, paletteOf, TOUCH, lineHeight } from '../theme/Tokens';
+import { Icon } from './Icon';
 
 /** 走的是哪条路：地址的类别（与电脑设置页的可绑地址同一口径） */
 export function netLabel(address: string): string {
@@ -59,12 +60,15 @@ export struct HostBar {
   build() {
     Row() {
       Row() {
-        Text(isStale(this.linkKind) ? '⊘' : '▭')
-          .fontSize(Metrics.fontSizeBase)
-          .fontColor(isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary)
+        Icon({
+          name: isStale(this.linkKind) ? 'wifi-off' : 'laptop',
+          side: 16,
+          color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary,
+        })
       }
       .width(Metrics.s5)
       .justifyContent(FlexAlign.Start)
+      .alignItems(VerticalAlign.Center)
 
       Column() {
         Text(this.hostName)
