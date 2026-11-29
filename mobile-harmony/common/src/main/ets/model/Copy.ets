@@ -116,6 +116,9 @@ export class Copy {
   static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
   static readonly stopFailed: string = '没停下来，再按一次试试。';
   static readonly tailCount: number = 60;
+  // 正文里的代码块右上角那颗复制键
+  static readonly codeCopy: string = '复制';
+  static readonly codeCopied: string = '已复制';
 
   static stateWord(state: string): string {
     if (state === 'running') {

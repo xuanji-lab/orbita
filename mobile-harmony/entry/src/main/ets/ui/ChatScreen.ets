@@ -5,7 +5,9 @@
  *
  * 停止键放顶栏、不放输入框旁边（用户拍板「单独放一颗停止键」）：停止和发送是两件相反的事，
  * 离开拇指常落的发送键就不会误停。只有记号是红的，不铺底；断线时退灰、不能点。
- * 发送键只管发送，有字才亮（accent）。正文一律按纯文本画，不渲染 Markdown。
+ * 发送键只管发送，有字才亮（accent）。正文走 `Markdown` 组件的轻量渲染（标题、列表、代码块、
+ * 行内代码、粗体 / 斜体、链接、水平线；解析在 `parseMarkdown`，那一层是纯函数）；字号、颜色、
+ * 间距、气泡宽度与限宽都还是这里原来的那一套，只把「纯文本」换成「Markdown」。
  *
  * 数据全部由 `pages/Index.ets` 从 `AppState` 镜像过来（尾部、loading / failed、排队条、停止失败），
  * 这一页只存草稿。动作全部回调：发送 → `Controller.sendReply`（在跑时由电脑那头排队，回执
@@ -26,6 +28,7 @@ import {
 } from 'common';
 import { isStale } from './HostBar';
 import { Icon } from './Icon';
+import { Markdown } from './Markdown';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
 
@@ -182,22 +185,22 @@ export struct ChatScreen {
   entryItem(item: TailEntry) {
     if (item.kind === KIND_USER) {
       Column({ space: Metrics.s1 }) {
-        Text() {
-          Span(this.textOf(item))
-            .fontColor(paletteOf(this.dark).textPrimary)
+        Column({ space: Metrics.s0_5 }) {
+          Markdown({ text: this.textOf(item), dark: this.dark })
           if (item.images > 0) {
-            Span(`\n${Copy.images(item.images)}`)
+            Text(Copy.images(item.images))
+              .fontSize(Metrics.fontSizeBase)
+              .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
               .fontColor(paletteOf(this.dark).textSecondary)
+              .textAlign(TextAlign.Start)
           }
         }
-        .fontSize(Metrics.fontSizeBase)
-        .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
         .padding({ left: Metrics.s3, right: Metrics.s3, top: Metrics.s2 + 1, bottom: Metrics.s2 + 1 })
         .backgroundColor(paletteOf(this.dark).chatCardBg)
         .border({ width: 1, color: paletteOf(this.dark).borderSubtle })
         .borderRadius(Metrics.radiusBubble)
         .constraintSize({ maxWidth: '85%' })
-        .textAlign(TextAlign.Start)
+        .alignItems(HorizontalAlign.Start)
         Text(clockOf(item.at))
           .fontFamily(MONO)
           .fontSize(Metrics.fontSizeXs)
@@ -223,13 +226,11 @@ export struct ChatScreen {
       .constraintSize({ minHeight: 28 })
       .alignItems(VerticalAlign.Center)
     } else {
-      Text(this.textOf(item))
-        .fontSize(Metrics.fontSizeBase)
-        .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
-        .fontColor(paletteOf(this.dark).textPrimary)
-        .width('100%')
-        .textAlign(TextAlign.Start)
-        .copyOption(CopyOptions.LocalDevice)
+      Column() {
+        Markdown({ text: this.textOf(item), dark: this.dark })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
     }
   }
 
