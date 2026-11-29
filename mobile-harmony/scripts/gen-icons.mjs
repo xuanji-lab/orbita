@@ -173,20 +173,25 @@ function build() {
   lines.push('');
   for (const entry of table) {
     const constant = entry.name.toUpperCase().replace(/-/g, '_');
-    lines.push(`const ${constant}: IconElement[] = [`);
-    for (const el of entry.elements) lines.push(literal(el));
-    lines.push('];');
+    // 合并成一条 path：Shape 只接受静态子节点（不能用 ForEach），
+    // 而多子节点又要按 viewPort 缩放，唯一稳的写法是单条 commands + viewPort。
+    const merged = entry.elements
+      .map((el) => el.d ?? '')
+      .filter((d) => d !== '')
+      .join(' ')
+      .replace(/'/g, "\\'");
+    lines.push(`const ${constant}: string = '${merged}';`);
     lines.push('');
   }
-  lines.push('/** 按名字取图元表；名字不认识就回空表（画出来是空的，不会崩） */');
-  lines.push('export function iconElements(name: string): IconElement[] {');
+  lines.push('/** 按名字取合并后的 path；名字不认识就回空串（画出来是空的，不会崩） */');
+  lines.push('export function iconPath(name: string): string {');
   for (const entry of table) {
     const constant = entry.name.toUpperCase().replace(/-/g, '_');
     lines.push(`  if (name === '${entry.name}') {`);
     lines.push(`    return ${constant};`);
     lines.push('  }');
   }
-  lines.push('  return [];');
+  lines.push("  return '';");
   lines.push('}');
   lines.push('');
   return lines.join('\n');

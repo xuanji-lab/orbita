@@ -539,7 +539,7 @@ export struct ListScreen {
           })
         }
       }
-      .width(Metrics.s6)
+      .width(Metrics.iconBase).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       .justifyContent(FlexAlign.Start)
 
       Column() {
@@ -620,7 +620,7 @@ export struct ListScreen {
       Row() {
         Text('')
       }
-      .width(Metrics.s6)
+      .width(Metrics.iconBase).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       Column() {
         Row({ space: Metrics.s1_5 }) {
           if (this.isUnread(row)) {
@@ -679,7 +679,7 @@ export struct ListScreen {
       Row() {
         Icon({ name: icon, side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
       }
-      .width(Metrics.s6)
+      .width(Metrics.iconBase).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       .justifyContent(FlexAlign.Start)
       Text(label)
         .fontSize(Metrics.fontSizeSm)
@@ -854,7 +854,7 @@ export struct ListScreen {
                           color: paletteOf(this.dark).textTertiary,
                         })
                       }
-                      .width(Metrics.s6)
+                      .width(Metrics.iconBase).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
                       .justifyContent(FlexAlign.Start)
                       Text(ws.name)
                         .fontSize(Metrics.fontSizeBase)
