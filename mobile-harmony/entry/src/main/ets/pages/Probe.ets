@@ -11,6 +11,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { paletteOf } from '../theme/Tokens';
 import { Icon } from '../ui/Icon';
+import { runVectors, VectorResult } from '../protocol/Vectors';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'OrbitaProbe';
@@ -25,6 +26,7 @@ export struct Probe {
   };
   @State address: string = '';
   @State logText: string = '';
+  @State vectorsRunning: boolean = false;
   private ws: webSocket.WebSocket | null = null;
 
   private log(line: string): void {
@@ -36,7 +38,7 @@ export struct Probe {
     hilog.info(DOMAIN, TAG, '%{public}s', line);
   }
 
-  private connect(emptyOrigin: boolean): void {
+  private connect(mode: string): void {
     this.disconnect();
     const url = `ws://${this.address}/orbita`;
     this.log(`connect ${url}`);
@@ -58,8 +60,8 @@ export struct Probe {
     ws.on('error', (err: BusinessError) => {
       this.log(`ERROR ${err.code} ${err.message}`);
     });
-    if (emptyOrigin) {
-      const options: webSocket.WebSocketRequestOptions = { header: { 'Origin': 'http://orbita.local' } };
+    if (mode === 'empty') {
+      const options: webSocket.WebSocketRequestOptions = { header: { 'Origin': '' } };
       ws.connect(url, options, (err: BusinessError, ok: boolean) => {
         if (err) {
           this.log(`connect(empty) cb err ${err.code} ${err.message}`);
@@ -67,12 +69,21 @@ export struct Probe {
           this.log(`connect(empty) cb ok=${ok}`);
         }
       });
+    } else if (mode === 'custom') {
+      const options: webSocket.WebSocketRequestOptions = { header: { 'Origin': 'http://orbita.local' } };
+      ws.connect(url, options, (err: BusinessError, ok: boolean) => {
+        if (err) {
+          this.log(`connect(custom) cb err ${err.code} ${err.message}`);
+        } else {
+          this.log(`connect(custom) cb ok=${ok}`);
+        }
+      });
     } else {
       ws.connect(url, (err: BusinessError, ok: boolean) => {
         if (err) {
-          this.log(`connect cb err ${err.code} ${err.message}`);
+          this.log(`connect(none) cb err ${err.code} ${err.message}`);
         } else {
-          this.log(`connect cb ok=${ok}`);
+          this.log(`connect(none) cb ok=${ok}`);
         }
       });
     }
@@ -171,6 +182,44 @@ export struct Probe {
     }
   }
 
+  /**
+   * 跑一遍全部定值向量（桌面 crypto.test.ts 的 VECTORS）。逐条写进日志：
+   * `PASS/FAIL 名称｜期望 …｜实际 …`；失败再补一行「哪一步」。scrypt 一条要几百毫秒。
+   */
+  private async runProtocolVectors(): Promise<void> {
+    if (this.vectorsRunning) {
+      this.log('协议向量正在跑，等一下');
+      return;
+    }
+    this.vectorsRunning = true;
+    this.log('协议向量开始（X25519 / HKDF / HMAC / scrypt / 配对 / 握手 / 数据帧 / Wire）');
+    const started = Date.now();
+    try {
+      const results: VectorResult[] = await runVectors();
+      let passed = 0;
+      for (let i = 0; i < results.length; i += 1) {
+        const item = results[i];
+        if (item.pass) {
+          passed += 1;
+        }
+      }
+      for (let i = 0; i < results.length; i += 1) {
+        const item = results[i];
+        if (item.pass) {
+          this.log(`PASS ${item.name}（期望 ${item.expected}）`);
+        } else {
+          this.log(`FAIL ${item.name}（期望 ${item.expected} vs 实际 ${item.actual}）第 ${i + 1} 条 · ${item.detail}`);
+        }
+      }
+      const failed = results.length - passed;
+      this.log(`协议向量结果：${results.length} 条，PASS ${passed}，FAIL ${failed}，用时 ${Date.now() - started}ms`);
+    } catch (e) {
+      const err = e as BusinessError;
+      this.log(`协议向量抛错 ${err.code} ${err.message}`);
+    }
+    this.vectorsRunning = false;
+  }
+
   build() {
     Column({ space: 10 }) {
       Row({ space: 6 }) {
@@ -202,20 +251,30 @@ export struct Probe {
           this.address = value;
         })
 
-      Row({ space: 8 }) {
-        Button('连接')
+      Row({ space: 6 }) {
+        Button('不传 Origin')
           .id('connect')
           .layoutWeight(1)
           .height(42)
+          .fontSize(12)
           .onClick(() => {
-            this.connect(false);
+            this.connect('none');
           })
-        Button('连接空Origin')
+        Button('空串')
           .id('connectEmpty')
           .layoutWeight(1)
           .height(42)
+          .fontSize(12)
           .onClick(() => {
-            this.connect(true);
+            this.connect('empty');
+          })
+        Button('自定义')
+          .id('connectCustom')
+          .layoutWeight(1)
+          .height(42)
+          .fontSize(12)
+          .onClick(() => {
+            this.connect('custom');
           })
       }
       .width('100%')
@@ -257,6 +316,14 @@ export struct Probe {
       .width('100%')
 
       Row({ space: 8 }) {
+        Button(this.vectorsRunning ? '跑协议向量…' : '跑协议向量')
+          .id('runVectors')
+          .layoutWeight(2)
+          .height(42)
+          .enabled(!this.vectorsRunning)
+          .onClick(() => {
+            this.runProtocolVectors();
+          })
         Button('清空日志')
           .id('clear')
           .layoutWeight(1)
