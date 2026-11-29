@@ -15,10 +15,17 @@
  * 底部的「开发」抽屉不是设计稿的一部分：留着「主题」与「协议探针」两颗（探针排障要用），
  * 数据集 / 链接状态那两颗演示键已随真数据删掉。
  */
-import { SessionSummary } from '../protocol/Wire';
-import { Copy } from '../model/Copy';
-import { ageLabel } from '../model/Time';
-import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
+import {
+  Copy,
+  MONO,
+  Metrics,
+  Palette,
+  SessionSummary,
+  TOUCH,
+  ageLabel,
+  lineHeight,
+  paletteOf,
+} from 'common';
 import { HostBar, isStale } from './HostBar';
 import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';

@@ -22,9 +22,7 @@
  * 宽 → 窄时栈顶的 `chat` 自然成为「push 到对话」的等价状态；窄 → 宽时栈顶的 `chat` 落到右栏。
  */
 import { common } from '@kit.AbilityKit';
-import { TailEntry, SessionSummary } from '../protocol/Wire';
-import { Copy } from '../model/Copy';
-import { Metrics, paletteOf } from '../theme/Tokens';
+import { Copy, Metrics, SessionSummary, TailEntry, paletteOf } from 'common';
 import { BreakpointName, isSplitBreakpoint } from './Breakpoint';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
 import { ListScreen } from '../ui/ListScreen';

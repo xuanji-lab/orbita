@@ -3,7 +3,7 @@
  * 行首 14 的记号、一句说现在是什么（sm 次级墨）、可选的提示（三级墨）、至多一个出口（主墨、半粗、下划线）。
  * 靠左，不居中、不放大图标；加载时换成转圈，出错时整行变红。
  */
-import { Metrics, Palette, paletteOf, lineHeight } from '../theme/Tokens';
+import { Metrics, Palette, lineHeight, paletteOf } from 'common';
 import { Icon } from './Icon';
 
 @Component

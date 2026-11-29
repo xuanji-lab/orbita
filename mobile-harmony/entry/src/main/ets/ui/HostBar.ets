@@ -3,9 +3,7 @@
  * 断线时换成「正在重连… · 最后同步 23:38」，记号退三级灰；宽限窗用完（stopped）时写
  * 「电脑没开，点一下再连」，整条可点，点了重连。断线（含正在重连）时清单与对话都写断线前的旧状态。
  */
-import { Copy } from '../model/Copy';
-import { clockOf } from '../model/Time';
-import { Metrics, Palette, paletteOf, TOUCH, lineHeight } from '../theme/Tokens';
+import { Copy, Metrics, Palette, TOUCH, clockOf, lineHeight, paletteOf } from 'common';
 import { Icon } from './Icon';
 
 /** 走的是哪条路：地址的类别（与电脑设置页的可绑地址同一口径） */

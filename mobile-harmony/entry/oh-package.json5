@@ -5,6 +5,8 @@
   "main": "",
   "author": "",
   "license": "",
-  "dependencies": {}
+  "dependencies": {
+    // 协议 / 状态 / 模型 / 主题抽到 HAR（模块名 common），entry 只留 shell（路由外壳）与 ui（四屏）
+    "common": "file:../common"
+  }
 }
-

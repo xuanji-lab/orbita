@@ -19,10 +19,16 @@
  */
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
-import { TailEntry } from '../protocol/Wire';
-import { SessionSummary } from '../protocol/Wire';
-import { AppState, ChatSlot, Controller, PendingReply } from '../store/Controller';
-import { Boot } from '../store/Boot';
+import {
+  AppState,
+  Boot,
+  ChatSlot,
+  Controller,
+  PendingReply,
+  SessionSummary,
+  TailEntry,
+  paletteOf,
+} from 'common';
 import {
   breakpointOf,
   isSplitBreakpoint,
@@ -31,7 +37,6 @@ import {
   WindowViewport,
 } from '../shell/Breakpoint';
 import { AppShell } from '../shell/AppShell';
-import { paletteOf } from '../theme/Tokens';
 import { QueueView } from '../ui/ChatScreen';
 
 /** 单栏内容的最大宽度（vp）：再宽也不拉满，读起来不散 */

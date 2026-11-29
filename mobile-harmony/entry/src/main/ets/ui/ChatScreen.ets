@@ -13,10 +13,17 @@
  * 「载入更早的」→ `Controller.loadEarlier`（`tail.load(before)`）。
  * 断线（`linkKind !== 'open'`）时保留已有内容，顶上加一条「和电脑断开了」+ 重试。
  */
-import { TailEntry } from '../protocol/Wire';
-import { Copy } from '../model/Copy';
-import { clockOf } from '../model/Time';
-import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
+import {
+  Copy,
+  MONO,
+  Metrics,
+  Palette,
+  TOUCH,
+  TailEntry,
+  clockOf,
+  lineHeight,
+  paletteOf,
+} from 'common';
 import { isStale } from './HostBar';
 import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';

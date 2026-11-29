@@ -15,8 +15,7 @@
  *
  * 页脚的「预览错误态」只是设计检查用：点它逐条换出七种失败文案，不参与真实流程。
  */
-import { Copy } from '../model/Copy';
-import { Metrics, Palette, paletteOf, TOUCH, lineHeight, MONO } from '../theme/Tokens';
+import { Copy, MONO, Metrics, Palette, TOUCH, lineHeight, paletteOf } from 'common';
 import { PanelEmpty } from './PanelEmpty';
 
 /** 配对页自己的一句（`Copy` 里的 `deriving` 要一个百分比，这里给不出真数字） */

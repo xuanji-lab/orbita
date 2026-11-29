@@ -9,9 +9,8 @@ import { webSocket } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { paletteOf } from '../theme/Tokens';
+import { paletteOf, runVectors, VectorResult } from 'common';
 import { Icon } from '../ui/Icon';
-import { runVectors, VectorResult } from '../protocol/Vectors';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'OrbitaProbe';

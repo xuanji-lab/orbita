@@ -11,7 +11,7 @@
  * 颜色是第二信号，读屏靠 `label`。`stale` = 断线：颜色退成三级灰——颜色是「此刻」的信号，
  * 断线时它已经不是此刻。
  */
-import { Palette, paletteOf } from '../theme/Tokens';
+import { Palette, paletteOf } from 'common';
 
 @Component
 export struct StatusPie {

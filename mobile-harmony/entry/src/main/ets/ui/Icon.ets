@@ -8,7 +8,7 @@
  * 设计系统禁用 emoji / Unicode 字形当图标，界面里的记号一律走这里。
  */
 import { IconElement, iconElements } from './Icons.gen';
-import { LIGHT } from '../theme/Tokens';
+import { LIGHT } from 'common';
 
 @Component
 export struct Icon {
