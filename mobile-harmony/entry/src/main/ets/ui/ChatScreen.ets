@@ -14,6 +14,9 @@
  * `reply.sent` / `reply.failed` 驱动「正在发… → 这一轮跑完后发出 → 失败变红」）、停止 → `Controller.stop`、
  * 「载入更早的」→ `Controller.loadEarlier`（`tail.load(before)`）。
  * 断线（`linkKind !== 'open'`）时保留已有内容，顶上加一条「和电脑断开了」+ 重试。
+ *
+ * 外接键盘：输入框里 Ctrl / ⌘ + Enter 发送（走 `onKeyPreIme`，不让它变成换行；草稿为空时不发），
+ * Esc 返回。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
  */
 import {
   Copy,
@@ -31,6 +34,7 @@ import { Icon } from './Icon';
 import { Markdown } from './Markdown';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
+import { isEscape, isSendCombo } from '../shell/Keys';
 
 /** 排队条的一条（`AppState.replies` 里属于这条会话的那几条，错误只留一句字） */
 export interface QueueView {
@@ -165,6 +169,31 @@ export struct ChatScreen {
   /** 已经发出去的（sent）不画：那句话已经进了转录，条子收起 */
   private queued(): QueueView[] {
     return this.replies.filter((item: QueueView) => item.status !== 'sent');
+  }
+
+  /**
+   * 输入框里的按键（`onKeyPreIme`：在输入法 / 换行处理之前拦一道）：
+   * Ctrl / ⌘ + Enter 发送（草稿为空也吃掉，不让它落成换行），Esc 返回。
+   */
+  private onComposerKey(event: KeyEvent): boolean {
+    if (isSendCombo(event)) {
+      this.send();
+      return true;
+    }
+    if (isEscape(event)) {
+      this.onBack();
+      return true;
+    }
+    return false;
+  }
+
+  /** 对话页上的按键：焦点不在输入框（比如刚点过正文）时 Esc 也能返回 */
+  private onChatKey(event: KeyEvent): boolean {
+    if (isEscape(event)) {
+      this.onBack();
+      return true;
+    }
+    return false;
   }
 
   private textOf(item: TailEntry): string {
@@ -472,6 +501,16 @@ export struct ChatScreen {
             this.queueBar(item)
           }, (item: QueueView) => item.requestId)
 
+          // 外接键盘的发送提示：只在有草稿时露一行极小字，不铺底
+          if (this.draft !== '') {
+            Text(Copy.sendShortcut)
+              .fontSize(Metrics.fontSizeXs)
+              .fontColor(paletteOf(this.dark).textTertiary)
+              .width('100%')
+              .textAlign(TextAlign.End)
+              .padding({ right: Metrics.s1 })
+          }
+
           Row({ space: Metrics.s2 }) {
             TextArea({ text: this.draft, placeholder: this.placeholder() })
               .maxLength(MAX_REPLY)
@@ -487,6 +526,7 @@ export struct ChatScreen {
               .onChange((value: string) => {
                 this.draft = value;
               })
+              .onKeyPreIme((event: KeyEvent): boolean => this.onComposerKey(event))
             Row() {
               Icon({
                 name: 'arrow-up',
@@ -525,5 +565,7 @@ export struct ChatScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(paletteOf(this.dark).bgApp)
+    .focusable(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.onChatKey(event))
   }
 }

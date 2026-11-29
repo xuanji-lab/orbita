@@ -85,6 +85,11 @@ const LIST: IconElement[] = [
   { tag: 'path', d: 'M8 19h13' },
 ];
 
+const SEARCH: IconElement[] = [
+  { tag: 'path', d: 'm21 21-4.34-4.34' },
+  { tag: 'circle', cx: 11, cy: 11, r: 8 },
+];
+
 const TRIANGLE_ALERT: IconElement[] = [
   { tag: 'path', d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' },
   { tag: 'path', d: 'M12 9v4' },
@@ -99,6 +104,11 @@ const WIFI_OFF: IconElement[] = [
   { tag: 'path', d: 'M2 8.82a15 15 0 0 1 4.177-2.643' },
   { tag: 'path', d: 'M22 8.82a15 15 0 0 0-11.288-3.764' },
   { tag: 'path', d: 'm2 2 20 20' },
+];
+
+const X: IconElement[] = [
+  { tag: 'path', d: 'M18 6 6 18' },
+  { tag: 'path', d: 'm6 6 12 12' },
 ];
 
 /** 按名字取图元表；名字不认识就回空表（画出来是空的，不会崩） */
@@ -139,11 +149,17 @@ export function iconElements(name: string): IconElement[] {
   if (name === 'list') {
     return LIST;
   }
+  if (name === 'search') {
+    return SEARCH;
+  }
   if (name === 'triangle-alert') {
     return TRIANGLE_ALERT;
   }
   if (name === 'wifi-off') {
     return WIFI_OFF;
+  }
+  if (name === 'x') {
+    return X;
   }
   return [];
 }

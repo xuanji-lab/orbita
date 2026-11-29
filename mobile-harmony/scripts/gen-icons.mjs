@@ -34,8 +34,10 @@ const ICONS = [
   'folder-open',
   'laptop',
   'list',
+  'search',
   'triangle-alert',
   'wifi-off',
+  'x',
 ];
 
 const TAGS = new Set(['path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse']);

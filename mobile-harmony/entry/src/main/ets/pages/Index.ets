@@ -32,15 +32,13 @@ import {
 import {
   breakpointOf,
   isSplitBreakpoint,
+  readWidthOf,
   SMALL_HEIGHT,
   WindowSizeWatcher,
   WindowViewport,
 } from '../shell/Breakpoint';
 import { AppShell } from '../shell/AppShell';
 import { QueueView } from '../ui/ChatScreen';
-
-/** 单栏内容的最大宽度（vp）：再宽也不拉满，读起来不散 */
-const CONTENT_MAX_WIDTH: number = 720;
 
 @Entry
 @Component
@@ -263,12 +261,13 @@ struct Index {
     return this.phase === 'main' && isSplitBreakpoint(this.breakpoint());
   }
 
-  /** 外壳的最大宽度：双栏要把整窗让给两栏；单栏超过 720vp 就限宽居中（手机不受影响） */
+  /** 外壳的最大宽度：双栏要把整窗让给两栏；单栏超过 720 / 800vp（xl）就限宽居中（手机不受影响） */
   private shellMaxWidth(): number {
     if (this.split()) {
       return this.windowWidth;
     }
-    return this.windowWidth > CONTENT_MAX_WIDTH ? CONTENT_MAX_WIDTH : this.windowWidth;
+    const cap: number = readWidthOf(this.breakpoint());
+    return this.windowWidth > cap ? cap : this.windowWidth;
   }
 
   /** 配对：交给 Controller（地址解析、凭据落盘、进 main 都在那边） */

@@ -64,6 +64,12 @@ export class Copy {
   static readonly listEmptyHint: string = '在电脑上开个任务，这里就有了。';
   static readonly listLoading: string = '正在读任务清单…';
   static readonly listFailed: string = '没读到任务清单。';
+  /** 本地搜索：占位、清除 / 收起、没有结果 */
+  static readonly search: string = '搜索';
+  static readonly searchPlaceholder: string = '搜任务、工作区';
+  static readonly searchClear: string = '清除搜索';
+  static readonly searchClose: string = '收起搜索';
+  static readonly listNoMatch: string = '没有匹配的任务';
   /** 平板双栏：右栏还没选中会话的一句话 */
   static readonly splitEmpty: string = '从左边挑一条任务。';
 
@@ -108,6 +114,8 @@ export class Copy {
   static readonly placeholderRunning: string = '回一句，这一轮跑完后发出';
   static readonly placeholderOffline: string = '回一句，连上后再发';
   static readonly send: string = '发送';
+  /** 外接键盘的发送键：只在输入框里有字时露一行小字 */
+  static readonly sendShortcut: string = 'Ctrl + Enter 发送';
   static readonly stop: string = '停止';
   static readonly queued: string = '这一轮跑完后发出';
   static readonly sending: string = '正在发…';

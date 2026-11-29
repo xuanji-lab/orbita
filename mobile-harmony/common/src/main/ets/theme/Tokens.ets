@@ -136,6 +136,11 @@ export class Metrics {
   static readonly s6: number = 24;
   static readonly s8: number = 32;
 
+  // 行宽（vp）：正文 / 清单的一行读多长。lg 及以下 720，宽屏（xl）放宽到 800——
+  // 桌面设计系统的阅读栏是 900px，那是 1440 桌面窗口的尺度；平板上按同一比例落一档，别拉满整窗。
+  static readonly readWidth: number = 720;
+  static readonly readWidthWide: number = 800;
+
   // 圆角
   static readonly radiusSm: number = 6;
   static readonly radiusMd: number = 6;

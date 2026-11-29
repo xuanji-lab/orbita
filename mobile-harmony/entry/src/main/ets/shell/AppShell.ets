@@ -23,7 +23,8 @@
  */
 import { common } from '@kit.AbilityKit';
 import { Copy, Metrics, SessionSummary, TailEntry, paletteOf } from 'common';
-import { BreakpointName, isSplitBreakpoint } from './Breakpoint';
+import { BreakpointName, isSplitBreakpoint, readWidthOf } from './Breakpoint';
+import { isEscape } from './Keys';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
 import { ListScreen } from '../ui/ListScreen';
 import { PairScreen } from '../ui/PairScreen';
@@ -39,8 +40,6 @@ class ShellRoute {
 /** 左栏宽度（vp）：lg 320，xl 360 */
 const NAV_BAR_LG: number = 320;
 const NAV_BAR_XL: number = 360;
-/** 双栏里右栏正文 / 输入台的宽上限（vp）：再宽不拉满，读起来不散 */
-const CONTENT_MAX_WIDTH: number = 720;
 
 @Component
 export struct AppShell {
@@ -138,9 +137,22 @@ export struct AppShell {
     return this.breakpoint === BreakpointName.Xl ? NAV_BAR_XL : NAV_BAR_LG;
   }
 
-  /** 对话正文 / 输入台的宽上限：双栏里右栏可能很宽，单栏交给整窗（0 = 不限） */
+  /** 对话正文 / 输入台的宽上限：双栏里右栏可能很宽（xl 800，其余 720），单栏交给整窗（0 = 不限） */
   private chatMaxWidth(): number {
-    return this.split() ? CONTENT_MAX_WIDTH : 0;
+    return this.split() ? readWidthOf(this.breakpoint) : 0;
+  }
+
+  /**
+   * Esc：对话页（栈顶是对话且开着一条）返回清单。
+   * 为什么放在外壳：焦点可能在左栏清单上（键盘从清单里用回车开的会话），也可能在对话页里，
+   * 两处的「返回」是同一件事；清单页（没开会话）上 Esc 不动作。
+   */
+  private onKey(event: KeyEvent): boolean {
+    if (isEscape(event) && this.isPaired() && this.openId !== '' && this.topName() === ShellRoute.Chat) {
+      this.backFromChat();
+      return true;
+    }
+    return false;
   }
 
   private topName(): string {
@@ -258,6 +270,7 @@ export struct AppShell {
     if (this.isPaired()) {
       ListScreen({
         dark: this.dark,
+        wide: isSplitBreakpoint(this.breakpoint),
         linkKind: this.linkKind,
         listState: this.listState,
         truncated: this.truncated,
@@ -404,5 +417,8 @@ export struct AppShell {
     .hideToolBar(true)
     .width('100%')
     .height('100%')
+    // 键盘事件从获焦的组件往上冒泡，外壳兜底；自身也可获焦，这样清单 / 对话都没焦点时也收得到
+    .focusable(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.onKey(event))
   }
 }

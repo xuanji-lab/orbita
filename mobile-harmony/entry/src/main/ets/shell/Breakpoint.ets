@@ -11,6 +11,7 @@
  */
 import { common } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
+import { Metrics } from 'common';
 
 /** 断点名 */
 export class BreakpointName {
@@ -45,6 +46,14 @@ export function breakpointOf(widthVp: number): string {
 
 /** 手机小屏的分界（窗口内容高度，vp）：低于它组上限收紧成 3/2/2/2 */
 export const SMALL_HEIGHT: number = 800;
+
+/**
+ * 正文 / 清单一行的宽上限（vp）：lg 及以下 720，xl 放宽到 800。
+ * 数值在 `Tokens.Metrics` 里（一处真源），这里只回答「这个断点取哪一档」。
+ */
+export function readWidthOf(name: string): number {
+  return name === BreakpointName.Xl ? Metrics.readWidthWide : Metrics.readWidth;
+}
 
 /** 窗口内容尺寸（vp） */
 export interface WindowViewport {

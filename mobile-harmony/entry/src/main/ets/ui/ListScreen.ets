@@ -14,7 +14,15 @@
  *
  * 底部的「开发」抽屉不是设计稿的一部分：留着「主题」与「协议探针」两颗（探针排障要用），
  * 数据集 / 链接状态那两颗演示键已随真数据删掉。
+ *
+ * 本地搜索（外接键盘 / 触控都可用）：顶部一条搜索框，输入即过滤——只比任务标题、最后一句、
+ * 工作区名，不区分大小写，不请求服务端。有搜索词时四组 / 工作区 / 任务收起，改画一条平铺的结果列；
+ * 没搜到写「没有匹配的任务」。窄屏（手机）默认只露一颗放大镜，点开才展开；平板（lg / xl）常驻。
+ *
+ * 外接键盘：↑ / ↓ 移动选中行（选中行铺一层 `bgHover`，不额外加框），回车打开选中的那条；
+ * Esc 先清搜索词。焦点在搜索框里时 ↑ / ↓ 归光标，不动选中行。
  */
+import { componentUtils } from '@kit.ArkUI';
 import {
   Copy,
   MONO,
@@ -26,6 +34,7 @@ import {
   lineHeight,
   paletteOf,
 } from 'common';
+import { isDown, isEnter, isEscape, isUp, nextIndex } from '../shell/Keys';
 import { HostBar, isStale } from './HostBar';
 import { Icon } from './Icon';
 import { PanelEmpty } from './PanelEmpty';
@@ -54,10 +63,18 @@ interface WorkspaceView {
 const GROUP_ORDER: string[] = ['waiting', 'running', 'done', 'failed'];
 /** 工作区展开后、「任务」组一页露几条空闲任务 */
 const TASK_PAGE: number = 6;
+/** 搜索框的焦点 id（窄屏点开时要用它把焦点交过去） */
+const SEARCH_ID: string = 'list-search';
+/** 行 id 前缀：键盘选中时按它查这一行的位置，把行滚进视野 */
+const ROW_ID_PREFIX: string = 'list-row-';
+/** 滚动容器 id：同上，比上下边用 */
+const SCROLL_ID: string = 'list-scroll';
 
 @Component
 export struct ListScreen {
   @Prop dark: boolean = false;
+  /** 平板断点（lg / xl）：搜索框常驻；手机上折叠成一颗放大镜 */
+  @Prop wide: boolean = false;
   /** open | connecting | waiting | stopped | rejected */
   @Prop linkKind: string = 'open';
   /** loading | ready | failed（`AppState.listState`） */
@@ -93,9 +110,186 @@ export struct ListScreen {
   @Prop small: boolean = false;
   /** 底部「开发」抽屉 */
   @State devOpen: boolean = false;
+  /** 本地搜索词（'' = 不搜） */
+  @State query: string = '';
+  /** 窄屏：搜索框展开了没有（宽屏不看它） */
+  @State searchOpen: boolean = false;
+  /** 搜索框有没有焦点（有焦点时 ↑ / ↓ 归光标） */
+  @State searchFocused: boolean = false;
+  /** 键盘 / 触控选中的那一行（'' = 没选） */
+  @State selectedId: string = '';
+  private scroller: Scroller = new Scroller();
 
   private now(): number {
     return Date.now();
+  }
+
+  // —————————————————— 本地搜索 ——————————————————
+
+  /** 有搜索词：四组 / 工作区收起，只画平铺的结果 */
+  private searching(): boolean {
+    return this.query.trim() !== '';
+  }
+
+  /** 一条会话命不命中：标题 / 最后一句 / 工作区名，两边都转小写比 */
+  private matches(row: SessionSummary): boolean {
+    const needle: string = this.query.trim().toLowerCase();
+    if (needle === '') {
+      return true;
+    }
+    if (row.title.toLowerCase().includes(needle)) {
+      return true;
+    }
+    if (this.lineOf(row).toLowerCase().includes(needle)) {
+      return true;
+    }
+    return this.workspaceOf(row).toLowerCase().includes(needle);
+  }
+
+  /** 命中的会话，按最近活动排（与清单同一口径） */
+  private results(): SessionSummary[] {
+    return this.sessions
+      .filter((row: SessionSummary) => this.matches(row))
+      .sort((a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt);
+  }
+
+  // —————————————————— 外接键盘 ——————————————————
+
+  /** 键盘可移动的行（与屏幕上的顺序一致；被折起来的组不进去） */
+  private navigableRows(): SessionSummary[] {
+    if (this.searching()) {
+      return this.results();
+    }
+    const rows: SessionSummary[] = [];
+    const groups: GroupView[] = this.groupViews();
+    for (let i = 0; i < groups.length; i += 1) {
+      const list: SessionSummary[] = this.visibleRows(groups[i]);
+      for (let j = 0; j < list.length; j += 1) {
+        rows.push(list[j]);
+      }
+    }
+    const workspaces: WorkspaceView[] = this.workspaces();
+    for (let i = 0; i < workspaces.length; i += 1) {
+      if (this.isWorkspaceOpen(workspaces[i].id)) {
+        const list: SessionSummary[] = this.taskRows(workspaces[i].sessions);
+        for (let j = 0; j < list.length; j += 1) {
+          rows.push(list[j]);
+        }
+      }
+    }
+    const loose: SessionSummary[] = this.taskRows(this.loose());
+    for (let i = 0; i < loose.length; i += 1) {
+      rows.push(loose[i]);
+    }
+    return rows;
+  }
+
+  /** ↑ / ↓：移动选中行（到头就停住），并把它滚进视野 */
+  private moveSelection(delta: number): void {
+    const rows: SessionSummary[] = this.navigableRows();
+    if (rows.length === 0) {
+      this.selectedId = '';
+      return;
+    }
+    let current: number = -1;
+    for (let i = 0; i < rows.length; i += 1) {
+      if (rows[i].id === this.selectedId) {
+        current = i;
+        break;
+      }
+    }
+    const next: number = nextIndex(current, rows.length, delta);
+    if (next < 0) {
+      return;
+    }
+    this.selectedId = rows[next].id;
+    this.ensureVisible(rows[next].id);
+  }
+
+  /** 回车：打开选中的那条（没选中就不动，免得空按一下回车开错会话） */
+  private openSelected(): void {
+    if (this.selectedId === '') {
+      return;
+    }
+    this.onOpenSession(this.selectedId);
+  }
+
+  /** 搜索框里回车：打开第一条命中 */
+  private openFirstResult(): void {
+    const rows: SessionSummary[] = this.navigableRows();
+    if (rows.length > 0) {
+      this.selectedId = rows[0].id;
+      this.onOpenSession(rows[0].id);
+    }
+  }
+
+  /** 选中行滚进视野：拿两块的窗口矩形比上下边（单位都是 px，换成 vp 再和滚动偏移对） */
+  private ensureVisible(id: string): void {
+    try {
+      const utils = this.getUIContext().getComponentUtils();
+      const lineBox: componentUtils.ComponentInfo = utils.getRectangleById(`${ROW_ID_PREFIX}${id}`);
+      const viewBox: componentUtils.ComponentInfo = utils.getRectangleById(SCROLL_ID);
+      const top: number = this.getUIContext().px2vp(lineBox.windowOffset.y);
+      const bottom: number = top + this.getUIContext().px2vp(lineBox.size.height);
+      const viewTop: number = this.getUIContext().px2vp(viewBox.windowOffset.y);
+      const viewBottom: number = viewTop + this.getUIContext().px2vp(viewBox.size.height);
+      const current: number = this.scroller.currentOffset().yOffset;
+      if (top < viewTop + Metrics.s2) {
+        const back: number = current - (viewTop - top) - Metrics.s2;
+        this.scroller.scrollTo({
+          xOffset: 0,
+          yOffset: back > 0 ? back : 0,
+          animation: { duration: 120 },
+        });
+      } else if (bottom > viewBottom - Metrics.s2) {
+        this.scroller.scrollTo({
+          xOffset: 0,
+          yOffset: current + (bottom - viewBottom) + Metrics.s2,
+          animation: { duration: 120 },
+        });
+      }
+    } catch (e) {
+      // 抓不到矩形（刚渲染、已滚出树）：这一下不滚，选中本身还是对的
+    }
+  }
+
+  /** 清单上的按键：Esc 清搜索，↑ / ↓ 选行，回车打开 */
+  private onListKey(event: KeyEvent): boolean {
+    if (isEscape(event)) {
+      if (this.query !== '') {
+        this.query = '';
+        return true;
+      }
+      return false;
+    }
+    if (this.searchFocused) {
+      // 焦点在搜索框里：↑ / ↓ / Enter 归输入框（光标移动、提交）
+      return false;
+    }
+    if (isUp(event)) {
+      this.moveSelection(-1);
+      return true;
+    }
+    if (isDown(event)) {
+      this.moveSelection(1);
+      return true;
+    }
+    if (isEnter(event) && this.selectedId !== '') {
+      this.openSelected();
+      return true;
+    }
+    return false;
+  }
+
+  /** 窄屏点开搜索：把焦点交给输入框（下一拍，等框渲染出来） */
+  private focusSearch(): void {
+    setTimeout(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(SEARCH_ID);
+      } catch (e) {
+        // 拿不到焦点就只展开，用户自己点一下输入框
+      }
+    }, 30);
   }
 
   /** 这一行在清单里算哪一档：看过的那条跑完 / 出错按空闲算（离组，落到工作区 /「任务」里） */
@@ -235,6 +429,82 @@ export struct ListScreen {
     return state !== STATE_RUNNING && state !== STATE_WAITING;
   }
 
+  /**
+   * 搜索条：平板常驻，手机折叠成一颗放大镜（点开才展开、并把焦点交给输入框）。
+   * 尾部那颗 x 一个位置两种意思：有字时清字，没字时收起（只在窄屏展开时有它）。
+   */
+  @Builder
+  searchStrip() {
+    Row({ space: Metrics.s2 }) {
+      if (this.wide || this.searchOpen) {
+        Row({ space: Metrics.s2 }) {
+          Icon({ name: 'search', side: 14, color: paletteOf(this.dark).textTertiary })
+          TextInput({ text: this.query, placeholder: Copy.searchPlaceholder })
+            .id(SEARCH_ID)
+            .fontSize(Metrics.fontSizeBase)
+            .fontColor(paletteOf(this.dark).textPrimary)
+            .placeholderColor(paletteOf(this.dark).textTertiary)
+            .backgroundColor(Color.Transparent)
+            .border({ width: 0 })
+            .padding({ left: 0, right: 0 })
+            .layoutWeight(1)
+            .constraintSize({ minHeight: TOUCH })
+            .onChange((value: string) => {
+              this.query = value;
+            })
+            .onSubmit(() => {
+              this.openFirstResult();
+            })
+            .onFocus(() => {
+              this.searchFocused = true;
+            })
+            .onBlur(() => {
+              this.searchFocused = false;
+            })
+          if (this.query !== '' || !this.wide) {
+            Row() {
+              Icon({ name: 'x', side: 14, color: paletteOf(this.dark).textTertiary })
+            }
+            // 触控目标按 44 算（图标只有 14，但点到就算）
+            .width(TOUCH)
+            .height(TOUCH)
+            .justifyContent(FlexAlign.Center)
+            .borderRadius(Metrics.radiusPill)
+            .onClick(() => {
+              if (this.query !== '') {
+                this.query = '';
+              } else {
+                this.searchOpen = false;
+              }
+            })
+            .accessibilityText(this.query !== '' ? Copy.searchClear : Copy.searchClose)
+          }
+        }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: TOUCH })
+        .padding({ left: Metrics.s3, right: Metrics.s2 })
+        .backgroundColor(paletteOf(this.dark).bgMuted)
+        .borderRadius(Metrics.radiusXl)
+        .alignItems(VerticalAlign.Center)
+      } else {
+        Row() {
+          Icon({ name: 'search', side: 16, color: paletteOf(this.dark).textSecondary })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.searchOpen = true;
+          this.focusSearch();
+        })
+        .accessibilityText(Copy.search)
+      }
+    }
+    .width('100%')
+    .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s2, bottom: Metrics.s2 })
+    .justifyContent(this.wide || this.searchOpen ? FlexAlign.Start : FlexAlign.End)
+  }
+
   /** 一行：饼 · 标题 /「工作区 · 那一句」· 行尾 */
   @Builder
   rowItem(row: SessionSummary) {
@@ -304,7 +574,11 @@ export struct ListScreen {
     .constraintSize({ minHeight: TOUCH + Metrics.s3 })
     .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s1, bottom: Metrics.s1 })
     .alignItems(VerticalAlign.Center)
+    .id(`${ROW_ID_PREFIX}${row.id}`)
+    // 选中行（键盘 ↑↓ / 点过的那一条）只铺一层悬停底色，不加框、不占位
+    .backgroundColor(this.selectedId === row.id ? paletteOf(this.dark).bgHover : Color.Transparent)
     .onClick(() => {
+      this.selectedId = row.id;
       this.onOpenSession(row.id);
     })
     .accessibilityText(this.shownState(row) === STATE_IDLE ? row.title : `${row.title}，${Copy.stateWord(this.shownState(row))}`)
@@ -339,7 +613,10 @@ export struct ListScreen {
     .constraintSize({ minHeight: TOUCH })
     .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s1, bottom: Metrics.s1 })
     .alignItems(VerticalAlign.Center)
+    .id(`${ROW_ID_PREFIX}${row.id}`)
+    .backgroundColor(this.selectedId === row.id ? paletteOf(this.dark).bgHover : Color.Transparent)
     .onClick(() => {
+      this.selectedId = row.id;
       this.onOpenSession(row.id);
     })
   }
@@ -439,7 +716,9 @@ export struct ListScreen {
         },
       })
 
-      Scroll() {
+      this.searchStrip()
+
+      Scroll(this.scroller) {
         Column() {
           // 电脑把这台手机忘了：清单上面一条红字 +「重新配对」
           if (this.linkKind === 'rejected') {
@@ -487,6 +766,19 @@ export struct ListScreen {
             }
             .width('100%')
             .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
+          } else if (this.searching()) {
+            // 搜索：四组 / 工作区都收起，只画命中的（按最近活动排）
+            if (this.results().length === 0) {
+              Column() {
+                PanelEmpty({ dark: this.dark, text: Copy.listNoMatch, icon: 'search' })
+              }
+              .width('100%')
+              .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
+            } else {
+              ForEach(this.results(), (row: SessionSummary) => {
+                this.rowItem(row)
+              }, (row: SessionSummary) => row.id)
+            }
           } else {
             // 四组
             ForEach(this.groupViews(), (group: GroupView) => {
@@ -598,6 +890,7 @@ export struct ListScreen {
         .width('100%')
         .alignItems(HorizontalAlign.Start)
       }
+      .id(SCROLL_ID)
       .layoutWeight(1)
       .width('100%')
       .align(Alignment.Top)
@@ -606,5 +899,10 @@ export struct ListScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(paletteOf(this.dark).bgApp)
+    // 清单页的键盘：↑ / ↓ / 回车 / Esc。自身可获焦（首帧拿默认焦点，键盘一上来就能用），
+    // 点过搜索框 / 输入框后敲键盘也还是从获焦的组件往上冒泡到这里
+    .focusable(true)
+    .defaultFocus(true)
+    .onKeyEvent((event: KeyEvent): boolean => this.onListKey(event))
   }
 }
