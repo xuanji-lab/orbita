@@ -70,10 +70,15 @@ interface FrameWaiter {
   reject: (error: FrameSocketError) => void;
 }
 
-/** `ws://地址:端口/path`；IPv6 字面量加方括号 */
+/** `ws://地址:端口/path`；`address` 以 `wss://` 开头时走 TLS（443 不写端口）；IPv6 字面量加方括号 */
 export function hostUrl(address: string, port: number, path: string): string {
-  const host = address.includes(':') ? '[' + address + ']' : address;
-  return 'ws://' + host + ':' + port.toString() + path;
+  const secure = /^wss:\/\//i.test(address);
+  const bare = secure ? address.slice(6) : address;
+  const host = bare.includes(':') ? '[' + bare + ']' : bare;
+  if (secure && port === 443) {
+    return 'wss://' + host + path;
+  }
+  return (secure ? 'wss://' : 'ws://') + host + ':' + port.toString() + path;
 }
 
 export class FrameSocket implements LinkSocket, PairSocket {

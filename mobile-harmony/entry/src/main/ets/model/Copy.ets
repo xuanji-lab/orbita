@@ -10,7 +10,7 @@ export class Copy {
   static readonly pairLead: string =
     '这块屏幕只用来看和回：智能体、任务记录和密钥都留在电脑上。它和电脑要在同一个局域网里，或者都连到同一个远程通道。';
   static readonly hostLabel: string = '主机地址';
-  static readonly hostPlaceholder: string = '例如 100.64.0.12，或电脑的主机名';
+  static readonly hostPlaceholder: string = '例如 100.64.0.12，或 wss://xxx.example.com';
   static readonly codeLabel: string = '配对码';
   static readonly codePlaceholder: string = '000 000';
   static readonly codeWhere: string = '地址和配对码都在电脑的 设置 › 手机 里，配对码 3 分钟内有效。';
@@ -28,7 +28,7 @@ export class Copy {
   static readonly protocol: string = '对面不像是璇玑。';
   static readonly protocolHint: string = '确认地址和端口是电脑 设置 › 手机 里写的那一个。';
   static readonly badAddress: string = '地址的写法不对。';
-  static readonly badAddressHint: string = '写 IP 或主机名，端口不是默认的 47620 时写成 地址:端口。';
+  static readonly badAddressHint: string = '写 IP 或主机名，端口不是默认的 47620 时写成 地址:端口；远程通道写 wss://域名。';
   static readonly retry: string = '重试';
 
   static deriving(percent: number): string {

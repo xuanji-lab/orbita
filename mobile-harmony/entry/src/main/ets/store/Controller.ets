@@ -424,15 +424,21 @@ export interface Address {
   port: number;
 }
 
-/** 「地址」框里的写法：`主机` 或 `主机:端口`（IPv6 写成 `[::1]:47620`）；写法不对回 null */
+/** 「地址」框里的写法：`主机`、`主机:端口`、`wss://域名`（IPv6 写成 `[::1]:47620`）；写法不对回 null */
 export function parseAddress(text: string): Address | null {
-  const value = text.trim();
+  const raw = text.trim();
+  if (raw === '') {
+    return null;
+  }
+  // 远程通道：wss://域名 → 存成 `wss://域名`，默认端口 443
+  const secure = /^wss:\/\//i.test(raw);
+  const value = secure ? raw.replace(/^wss:\/\//i, '') : raw;
   if (value === '') {
     return null;
   }
   const bracket = /^\[([0-9a-fA-F:.]+)\](?::(\d{1,5}))?$/.exec(value);
   if (bracket !== null && bracket[1] !== undefined) {
-    return withPort(bracket[1], bracket[2]);
+    return withPort((secure ? 'wss://' : '') + bracket[1], bracket[2], secure ? 443 : MOBILE_DEFAULT_PORT);
   }
   const plain = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(value);
   if (plain === null || plain[1] === undefined) {
@@ -442,12 +448,12 @@ export function parseAddress(text: string): Address | null {
   if (host.startsWith('-') || host.startsWith('.')) {
     return null;
   }
-  return withPort(host, plain[2]);
+  return withPort((secure ? 'wss://' : '') + host, plain[2], secure ? 443 : MOBILE_DEFAULT_PORT);
 }
 
-function withPort(address: string, port: string | undefined): Address | null {
+function withPort(address: string, port: string | undefined, defaultPort: number = MOBILE_DEFAULT_PORT): Address | null {
   if (port === undefined) {
-    return { address, port: MOBILE_DEFAULT_PORT };
+    return { address, port: defaultPort };
   }
   const value = Number(port);
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
