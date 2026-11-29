@@ -60,7 +60,7 @@ export struct HostBar {
       Row() {
         Icon({
           name: isStale(this.linkKind) ? 'wifi-off' : 'laptop',
-          side: 16,
+          side: Metrics.iconBase,
           color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary,
         })
       }

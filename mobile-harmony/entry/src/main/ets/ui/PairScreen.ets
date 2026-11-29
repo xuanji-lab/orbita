@@ -301,6 +301,7 @@ export struct PairScreen {
             hint: this.problemHint(),
             tone: 'danger',
             icon: this.problemIcon(),
+            iconSize: Metrics.iconBase,
             exitLabel: this.shown() === 'offline' || showsOffline(this.shown()) ? Copy.retry : '',
             onExit: () => {
               this.submit();

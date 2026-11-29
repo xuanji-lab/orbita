@@ -9,7 +9,7 @@ import { webSocket } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { paletteOf, runVectors, VectorResult } from 'common';
+import { Metrics, paletteOf, runVectors, VectorResult } from 'common';
 import { Icon } from '../ui/Icon';
 
 const DOMAIN: number = 0x0001;
@@ -222,7 +222,7 @@ export struct Probe {
   build() {
     Column({ space: 10 }) {
       Row({ space: 6 }) {
-        Icon({ name: 'chevron-left', side: 16, color: paletteOf(this.dark).textSecondary })
+        Icon({ name: 'chevron-left', side: Metrics.iconLg, color: paletteOf(this.dark).textSecondary })
         Text('返回')
           .fontSize(14)
           .fontColor(paletteOf(this.dark).textSecondary)

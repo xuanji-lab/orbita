@@ -372,7 +372,7 @@ export struct ChatScreen {
       } else {
         Icon({
           name: item.status === 'failed' ? 'triangle-alert' : 'clock',
-          side: 14,
+          side: Metrics.iconSm,
           color: item.status === 'failed' ? paletteOf(this.dark).danger : paletteOf(this.dark).textTertiary,
         })
       }
@@ -422,7 +422,7 @@ export struct ChatScreen {
   @Builder
   problemBar() {
     Row({ space: Metrics.s2 }) {
-      Icon({ name: 'triangle-alert', side: 14, color: paletteOf(this.dark).danger })
+      Icon({ name: 'triangle-alert', side: Metrics.iconBase, color: paletteOf(this.dark).danger })
       Text(this.sendProblem)
         .fontSize(Metrics.fontSizeSm)
         .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
@@ -457,7 +457,7 @@ export struct ChatScreen {
       // 顶栏
       Row({ space: Metrics.s2 }) {
         Row() {
-          Icon({ name: 'chevron-left', side: 16, color: paletteOf(this.dark).textSecondary })
+          Icon({ name: 'chevron-left', side: Metrics.iconLg, color: paletteOf(this.dark).textSecondary })
         }
         .width(TOUCH)
         .height(TOUCH)
@@ -506,7 +506,7 @@ export struct ChatScreen {
           Row() {
             Icon({
               name: 'circle-stop',
-              side: 16,
+              side: Metrics.iconLg,
               color: this.stale() ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger,
             })
           }
@@ -536,6 +536,7 @@ export struct ChatScreen {
               text: this.linkKind === 'stopped' ? Copy.hostStopped : Copy.chatReconnecting,
               hint: Copy.chatReconnectingHint,
               icon: 'wifi-off',
+              iconSize: Metrics.iconBase,
               exitLabel: Copy.retry,
               onExit: () => {
                 this.onRetry();
@@ -562,6 +563,7 @@ export struct ChatScreen {
               text: Copy.chatLoadFailed,
               tone: 'danger',
               icon: 'triangle-alert',
+              iconSize: Metrics.iconBase,
               exitLabel: Copy.retry,
               onExit: () => {
                 this.onRetry();
@@ -581,6 +583,7 @@ export struct ChatScreen {
                   dark: this.dark,
                   text: Copy.tail(Copy.tailCount),
                   icon: 'clock',
+                  iconSize: Metrics.iconSm,
                   busy: this.loadingOlder,
                   exitLabel: this.loadingOlder ? '' : Copy.loadEarlier,
                   onExit: () => {
@@ -613,7 +616,7 @@ export struct ChatScreen {
         Column({ space: Metrics.s2 }) {
           if (this.sessionState === STATE_WAITING) {
             Row({ space: Metrics.s2 }) {
-              Icon({ name: 'list', side: 14, color: paletteOf(this.dark).textTertiary })
+              Icon({ name: 'list', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
               Text(Copy.planWaiting)
                 .fontSize(Metrics.fontSizeSm)
                 .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
@@ -632,6 +635,7 @@ export struct ChatScreen {
               text: Copy.stopFailed,
               tone: 'danger',
               icon: 'circle-stop',
+              iconSize: Metrics.iconBase,
               exitLabel: Copy.dismiss,
               onExit: () => {
                 this.stopAcknowledged = true;
@@ -676,7 +680,7 @@ export struct ChatScreen {
             Row() {
               Icon({
                 name: 'arrow-up',
-                side: 16,
+                side: Metrics.iconLg,
                 color: this.sendable() ? paletteOf(this.dark).accentFg : paletteOf(this.dark).textTertiary,
               })
             }
