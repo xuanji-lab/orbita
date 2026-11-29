@@ -113,6 +113,19 @@ export class Metrics {
   static readonly fontSizeSm: number = 12;
   static readonly fontSizeXs: number = 11;
 
+  // 图标边长档（vp）：按角色取档，调用点不写死数字
+  // sm 行内小记号（折叠箭头、计数旁的小标）· base 列表行图标 / 错误条
+  // lg 顶栏动作（返回、停止、搜索折叠态、发送）· xl 空态大记号
+  //
+  // 这里给的是 **24 网格的边长**，不是图形边长：lucide 的图形在 24×24 里只占约 75%
+  // （四周留 2–3 单位内边距）。所以 20 的图标看起来只有 15。手机视距 30cm，图形
+  // 小于 16vp 就显小、小于 14vp 就发虚；档位按「图形边长 ≈ 目标」反算：
+  // sm 18 → 图形 ~13.5 · base 22 → ~16.5 · lg 24 → ~18 · xl 32 → ~24
+  static readonly iconSm: number = 26;
+  static readonly iconBase: number = 40;
+  static readonly iconLg: number = 40;
+  static readonly iconXl: number = 56;
+
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;
   static readonly lineHeightUi: number = 1.5;

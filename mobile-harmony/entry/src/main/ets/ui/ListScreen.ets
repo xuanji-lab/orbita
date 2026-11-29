@@ -458,7 +458,7 @@ export struct ListScreen {
     Row({ space: Metrics.s2 }) {
       if (this.wide || this.searchOpen) {
         Row({ space: Metrics.s2 }) {
-          Icon({ name: 'search', side: 14, color: paletteOf(this.dark).textTertiary })
+          Icon({ name: 'search', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
           TextInput({ text: this.query, placeholder: Copy.searchPlaceholder })
             .id(SEARCH_ID)
             .fontSize(Metrics.fontSizeBase)
@@ -483,9 +483,9 @@ export struct ListScreen {
             })
           if (this.query !== '' || !this.wide) {
             Row() {
-              Icon({ name: 'x', side: 14, color: paletteOf(this.dark).textTertiary })
+              Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
             }
-            // 触控目标按 44 算（图标只有 14，但点到就算）
+            // 触控目标按 44 算（图标只有 16，但点到就算）
             .width(TOUCH)
             .height(TOUCH)
             .justifyContent(FlexAlign.Center)
@@ -508,7 +508,7 @@ export struct ListScreen {
         .alignItems(VerticalAlign.Center)
       } else {
         Row() {
-          Icon({ name: 'search', side: 16, color: paletteOf(this.dark).textSecondary })
+          Icon({ name: 'search', side: Metrics.iconLg, color: paletteOf(this.dark).textSecondary })
         }
         .width(TOUCH)
         .height(TOUCH)
@@ -539,7 +539,7 @@ export struct ListScreen {
           })
         }
       }
-      .width(Metrics.s5)
+      .width(Metrics.s6)
       .justifyContent(FlexAlign.Start)
 
       Column() {
@@ -585,7 +585,7 @@ export struct ListScreen {
       // 行尾：在跑的子会话只写个数；在跑 / 等你不写时间；其余写多久前
       if (row.childrenRunning > 0) {
         Row({ space: Metrics.s0_5 }) {
-          Icon({ name: 'bot', side: 12, color: paletteOf(this.dark).textTertiary })
+          Icon({ name: 'bot', side: Metrics.iconBase, color: paletteOf(this.dark).textTertiary })
           Text(String(row.childrenRunning))
             .fontFamily(MONO)
             .fontSize(Metrics.fontSizeXs)
@@ -620,7 +620,7 @@ export struct ListScreen {
       Row() {
         Text('')
       }
-      .width(Metrics.s5)
+      .width(Metrics.s6)
       Column() {
         Row({ space: Metrics.s1_5 }) {
           if (this.isUnread(row)) {
@@ -677,9 +677,9 @@ export struct ListScreen {
   foldRow(icon: string, label: string, onTap: () => void) {
     Row({ space: Metrics.s2 }) {
       Row() {
-        Icon({ name: icon, side: 14, color: paletteOf(this.dark).textTertiary })
+        Icon({ name: icon, side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
       }
-      .width(Metrics.s5)
+      .width(Metrics.s6)
       .justifyContent(FlexAlign.Start)
       Text(label)
         .fontSize(Metrics.fontSizeSm)
@@ -703,7 +703,7 @@ export struct ListScreen {
   devStrip() {
     Column({ space: Metrics.s2 }) {
       Row({ space: Metrics.s1_5 }) {
-        Icon({ name: this.devOpen ? 'chevron-down' : 'chevron-right', side: 12, color: paletteOf(this.dark).textTertiary })
+        Icon({ name: this.devOpen ? 'chevron-down' : 'chevron-right', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
         Text('开发（真机验证用）')
           .fontSize(Metrics.fontSizeXs)
           .fontColor(paletteOf(this.dark).textTertiary)
@@ -767,6 +767,7 @@ export struct ListScreen {
                 hint: Copy.rejectedHint,
                 tone: 'danger',
                 icon: 'triangle-alert',
+                iconSize: Metrics.iconBase,
                 exitLabel: Copy.rePair,
                 onExit: () => {
                   this.onRePair();
@@ -790,6 +791,7 @@ export struct ListScreen {
                 text: Copy.listFailed,
                 tone: 'danger',
                 icon: 'triangle-alert',
+                iconSize: Metrics.iconBase,
                 exitLabel: Copy.retry,
                 onExit: () => {
                   this.onRetry();
@@ -848,11 +850,11 @@ export struct ListScreen {
                       Row() {
                         Icon({
                           name: this.isWorkspaceOpen(ws.id) ? 'folder-open' : 'folder',
-                          side: 14,
+                          side: Metrics.iconBase,
                           color: paletteOf(this.dark).textTertiary,
                         })
                       }
-                      .width(Metrics.s5)
+                      .width(Metrics.s6)
                       .justifyContent(FlexAlign.Start)
                       Text(ws.name)
                         .fontSize(Metrics.fontSizeBase)
@@ -916,7 +918,7 @@ export struct ListScreen {
             // 清单被截断（电脑上的任务比这份多）
             if (this.truncated) {
               Column() {
-                PanelEmpty({ dark: this.dark, text: Copy.olderOnHost, icon: 'clock' })
+                PanelEmpty({ dark: this.dark, text: Copy.olderOnHost, icon: 'clock', iconSize: Metrics.iconSm })
               }
               .width('100%')
               .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
