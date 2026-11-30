@@ -184,6 +184,30 @@ describe("引用跳转：等排版就绪再滚（jumpAction）", () => {
   });
 });
 
+describe("SyncTeX 落点：与引用跳转共用同一条裁决（jumpAction）", () => {
+  /** 真实 effect 把三个输入算成一个动作：页还没排好 → wait，排好了 → scroll，落地后 → idle */
+  const decide = (input: { token: number | null; applied: number | null; laidOut: boolean }): string =>
+    jumpAction({ jumpToken: input.token, appliedToken: input.applied, ready: input.laidOut });
+
+  it("目标页还没排好（面板刚建 / 文档还在解析）：挂起，不能算完", () => {
+    // 源码右键定位把项目 PDF 标签拉出来的那一拍：status=loading、滚动层 0 高、
+    // 页元素 0 宽——算出的比例是 0，不能拿它去滚，也不能把这一跳当成已落地
+    assert.equal(decide({ token: 3, applied: null, laidOut: false }), "wait");
+  });
+
+  it("页排好之后只滚一次：尺寸 / 缩放变化再来也不重复滚", () => {
+    assert.equal(decide({ token: 3, applied: null, laidOut: true }), "scroll");
+    // 同一跳落地后，ResizeObserver / 缩放把它重新叫进来：不能再抢滚动条
+    assert.equal(decide({ token: 3, applied: 3, laidOut: true }), "idle");
+    assert.equal(decide({ token: 3, applied: 3, laidOut: true }), "idle");
+  });
+
+  it("新落点（同一行再查一次 / 换一行）照常滚；没发起查找就无事发生", () => {
+    assert.equal(decide({ token: 4, applied: 3, laidOut: true }), "scroll");
+    assert.equal(decide({ token: null, applied: 3, laidOut: true }), "idle");
+  });
+});
+
 describe("页内搜索", () => {
   const items = ["The renderer uses double buf-", "", "fering to avoid tearing. DOUBLE buffering!"];
 

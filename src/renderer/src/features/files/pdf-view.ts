@@ -229,26 +229,29 @@ export function scrollTopForPage(boxes: readonly PageBox[], page: number, offset
 }
 
 /**
- * 引用跳转这一拍该做什么（PdfView 的跳转 effect 用它裁决）。
+ * 一跳（引用 / SyncTeX 落点）这一拍该做什么——PdfView 里两种跳转共用这一条裁决。
  *
- * 为什么需要它：跳转到达时，面板可能刚被这一下点击创建（PDF 从「没开」变成「开着」），
- * 文档还在解析、收件区还没量到宽度——这时页元素是 0 高，`scrollIntoView` 静默落空，
- * 而 effect 的依赖只有 token 与 status，之后不会再跑，跳转就永远丢了（2026-11 验收：
- * 第一次点引用停在页 1、scrollTop 0，第二次才跳对）。所以：
- * - `wait`：还差排版（文档没 ready / 目标页还是 0 高 / 滚动层没高度）——把这一跳挂着，
- *   等下一次依赖变化（尺寸、缩放、状态）再做；
- * - `scroll`：现在滚到目标页；落点是 `PdfPage` 报回来的（onHighlight），它把 token
- *   记成 applied，之后的重排不再抢滚动条（否则改一次窗口大小就把人从原文甩到页首）；
+ * 为什么需要它：跳转到达时，面板可能刚被这一下点击创建（PDF 从「没开」变成「开着」，
+ * 源码右键定位也会把 PDF 标签拉出来），文档还在解析、收件区还没量到宽度——这时
+ * 页元素是 0 高，`scrollIntoView` / 按比例算落点都静默落空，而 effect 的依赖只有
+ * token 与 status，之后不会再跑，跳转就永远丢了（2026-11 验收：第一次点引用停在页 1、
+ * scrollTop 0，第二次才跳对；SyncTeX 正向查找同病——目标在第 2 页时落点框画在视口外，
+ * scrollTop 恒为 0）。所以：
+ * - `wait`：还差排版（文档没 ready / 目标页还是 0 高 / 滚动层没高度 / 页尺寸没量到）
+ *   ——把这一跳挂着，等下一次依赖变化（尺寸、缩放、状态）再做；
+ * - `scroll`：现在就滚。引用跳转的落点是 `PdfPage` 报回来的（onHighlight），SyncTeX
+ *   的落点是按该页实测比例算出的矩形；两边都把 token 记成 applied，之后的重排
+ *   （改窗口、缩放、拖分栏）不再抢滚动条——否则一次缩放就把人从原文甩到页首；
  * - `idle`：没有跳转，或这一跳已经落地。
  */
 export type PdfJumpAction = "idle" | "wait" | "scroll";
 
 export function jumpAction(input: {
-  /** 本次渲染请求的跳转（null = 没有） */
+  /** 本次渲染请求的跳转 token（null = 没有） */
   jumpToken: number | null;
-  /** 已经完成落点回报的那一跳（null = 还没落过） */
+  /** 已经落地的那一跳（null = 还没落过） */
   appliedToken: number | null;
-  /** 文档 ready 且目标页 / 滚动层都有高度 */
+  /** 落点现在能不能算：文档 ready、目标页与滚动层都有尺寸、页尺寸已知 */
   ready: boolean;
 }): PdfJumpAction {
   if (input.jumpToken === null) return "idle";

@@ -196,6 +196,15 @@ export function PdfView(props: {
   const pendingJumpRef = useRef<number | null>(null);
   /** 已经报回落点（高亮算完）的跳转 token：之后再重排（缩放 / 改窗口）不再把人从原文甩到页首 */
   const appliedJumpRef = useRef<number | null>(null);
+  /** 已经滚过去的 SyncTeX 落点 token：与引用跳转同一条规则，落地后重排不再抢滚动条 */
+  const appliedSyncRef = useRef<number | null>(null);
+  /**
+   * 落点之后「重排停在那一页」的页锚：落点页。落点把目标滚到视口上部三分之一，
+   * 页顶落在视口 1/4 参考线之下——onScroll 会把当前页算回上一页，重排再按「当前页」
+   * 走就一屁股退回上一页页首。用户自己滚（滚轮 / 按下）时作废；程序化滚动
+   * （落点、容器因为窗口变化而夹紧 scrollTop）不清它。
+   */
+  const syncAnchorPageRef = useRef<number | null>(null);
   const [missing, setMissing] = useState<number | null>(null);
   const syncJump = props.syncJump ?? null;
   const [page, setPage] = useState(1);
@@ -229,6 +238,7 @@ export function PdfView(props: {
     let loading: ReturnType<typeof getDocument> | null = null;
     setState({ status: "loading" });
     corpusRef.current = null;
+    syncAnchorPageRef.current = null;
     setFind(EMPTY_FIND);
     setFindQuery("");
     setFindOpen(false);
@@ -314,10 +324,11 @@ export function PdfView(props: {
   };
 
   // 缩放 / 适页重排之后停在原来那一页：否则 Ctrl+滚轮一下就把人甩到别处
+  // （SyncTeX 刚落过点的那一页优先：见 syncAnchorPageRef）
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (node === null) return;
-    node.scrollTop = scrollTopForPage(measureBoxes(), pageRef.current);
+    node.scrollTop = scrollTopForPage(measureBoxes(), syncAnchorPageRef.current ?? pageRef.current);
     // 只跟着「页尺寸变了」走：state/size 变 → scales 变 → 重排完成
   }, [state, scales]);
 
@@ -372,17 +383,44 @@ export function PdfView(props: {
   /**
    * SyncTeX 落点：复用「把页内矩形滚到视口上部三分之一」这同一条几何。矩形是 PDF 点，
    * 页面按该页实际的渲染比例缩放（从页元素实测，不依赖 scales 的派生顺序）——比例算错
-   * 就会滚到页首附近然后停住。不等那一页渲染完：页元素的尺寸在排版时就已经定下。
+   * 就会滚到页首附近然后停住。
+   *
+   * 与引用跳转共用一条裁决（jumpAction）：源码右键定位时这块面板可能刚被这一下建出来
+   * （项目 PDF 原本没开），状态还是 loading、滚动层 0 高、页元素 0 宽——这一拍算不出
+   * 比例，也不能算完，先挂着等尺寸 / 缩放到来。旧 effect 只依赖 token+status，页排好
+   * 之后不再重跑：目标在第 2 页时落点框画在 y=1328 / 795px 视口外，scrollTop 恒为 0
+   * （2026-11 验收）。落地后把 token 记成 applied，之后的重排不再抢滚动条。
    */
   useLayoutEffect(() => {
-    if (syncJump === null || state.status !== "ready") return;
+    if (syncJump === null) return;
     const scroller = scrollRef.current;
-    const node = scroller?.querySelector<HTMLElement>(`.pdf-page[data-page="${syncJump.rect.page}"]`);
-    const pageSize = state.sizes[syncJump.rect.page - 1];
-    if (scroller == null || node == null || pageSize == null || !(pageSize.width > 0)) return;
-    const scale = node.getBoundingClientRect().width / pageSize.width;
+    const node = scroller?.querySelector<HTMLElement>(`.pdf-page[data-page="${syncJump.rect.page}"]`) ?? null;
+    const pageSize = state.status === "ready" ? state.sizes[syncJump.rect.page - 1] : undefined;
+    const nodeWidth = node?.getBoundingClientRect().width ?? 0;
+    // 量到的尺寸必须是**当下**的：源码右键定位会同时把面板切到「PDF 单独铺满」，
+    // 容器已经变宽、页元素还是按上一拍量到的宽度排的（ResizeObserver 还没回来）。
+    // 拿这一拍的宽度算比例，落点是按旧比例算的（实测 409/612 → 滚到 300），
+    // 下一拍重排再把人拉回页首。等测量追上容器（size 变了 effect 会重跑）再滚。
+    const measuredNow = scroller !== null && Math.abs(scroller.clientWidth - size.width) <= 2;
+    const ready =
+      scroller !== null &&
+      scroller.clientHeight > 0 &&
+      measuredNow &&
+      node !== null &&
+      nodeWidth > 0 &&
+      pageSize !== undefined &&
+      pageSize.width > 0;
+    if (jumpAction({ jumpToken: syncJump.token, appliedToken: appliedSyncRef.current, ready }) !== "scroll") return;
+    if (scroller === null || node === null || pageSize === undefined) return;
+    appliedSyncRef.current = syncJump.token;
+    // 页码立刻记成落点那一页：程序化滚动的 onScroll 要等下一拍才回来，而这一拍之后
+    // 还可能再来一次尺寸测量（容器收尾），「重排停在当前页」会拿还停在上一页的页码
+    // 把人拉回页首。落点页先定下来，后续重排就停在落点那一页的页首。
+    setPage(syncJump.rect.page);
+    syncAnchorPageRef.current = syncJump.rect.page;
+    const scale = nodeWidth / pageSize.width;
     scrollPageRectIntoView(scroller, node, syncRectStyle(syncJump.rect, scale));
-  }, [syncJump?.token, state.status]);
+  }, [syncJump?.token, state.status, size, scales]);
 
   /*
    * 搜索：输入去抖 → 建一次全文语料（惰性）→ 每页命中数 → 默认选中当前页之后的第一处。
@@ -455,6 +493,7 @@ export function PdfView(props: {
   const onScroll = (): void => {
     const node = scrollRef.current;
     if (node === null) return;
+    // 页码只表示「现在在哪一页」；落点页锚另存（见 syncAnchorPageRef），不在这里动
     // 参考线在视口 1/4 处：搜索/引用把目标滚到上部三分之一，按上沿判会显示成上一页
     const next = currentPageOf(measureBoxes(), node.scrollTop, node.clientHeight * 0.25);
     setPage((current) => (current === next ? current : next));
@@ -750,7 +789,18 @@ export function PdfView(props: {
           />
         )}
 
-        <div className="pdf-view" ref={scrollRef} onScroll={onScroll}>
+        <div
+          className="pdf-view"
+          ref={scrollRef}
+          onScroll={onScroll}
+          // 用户自己滚：落点页锚作废（否则改窗口大小会把人从当前阅读处拉回落点页）
+          onWheel={() => {
+            syncAnchorPageRef.current = null;
+          }}
+          onPointerDown={() => {
+            syncAnchorPageRef.current = null;
+          }}
+        >
           {missing !== null && (
             <div className="pdf-view-notice">
               <PanelLine>{t.files.citeNotFound(missing)}</PanelLine>
