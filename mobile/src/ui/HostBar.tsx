@@ -3,13 +3,9 @@ import { classifyBindAddress } from "../../../src/shared/mobile.ts";
 import { copy } from "../copy.ts";
 import { clockOf } from "../model/time.ts";
 import type { AppState } from "../store/controller.ts";
+import { isStale } from "../store/controller.ts";
 import { fontSize, lineHeight, space, TOUCH, weight, type Theme } from "../theme/theme.ts";
 import { Icon } from "./Icon.tsx";
-
-/** 断线（含正在重连、等下一次重试）：清单与对话都写断线前的旧状态 */
-export function isStale(state: AppState): boolean {
-  return state.link.kind !== "open";
-}
 
 /** 走的是哪条路：地址的类别（与电脑设置页的可绑地址同一口径） */
 function netLabel(address: string): string {
@@ -21,9 +17,10 @@ function netLabel(address: string): string {
 }
 
 /**
- * 清单顶上的主机条（照设计稿）：laptop 图标 + 电脑名 + 「在线 · 经 Tailscale」；
- * 断线时换成 wifi-off + 「正在重连… · 最后同步 23:38」，图标退三级灰；
- * 宽限窗用完（stopped）时写「电脑没开，点一下再连」，整条可点，点了重新连。
+ * 清单顶上的主机条（照设计稿）：laptop 图标 + 电脑名 + 「在线 · 经 Tailscale」。
+ * 断线出了静默窗才换样：wifi-off + 「网络不稳定，正在重连… · 最后同步 23:38」（连上过、是网络的事），
+ * 或「连不上电脑」（从来没连上过）；图标退三级灰。宽限窗用完（stopped）时写「电脑没开，点一下再连」，
+ * 整条可点，点了重新连。
  */
 export function HostBar(props: { theme: Theme; state: AppState; topInset: number; onRetry?: () => void }) {
   const { color } = props.theme;
@@ -35,8 +32,8 @@ export function HostBar(props: { theme: Theme; state: AppState; topInset: number
     ? copy.host.stopped
     : stale
       ? since === null
-        ? copy.host.reconnecting
-        : `${copy.host.reconnecting} · ${copy.host.lastSync(clockOf(since))}`
+        ? copy.host.unreachable
+        : `${copy.host.unstable} · ${copy.host.lastSync(clockOf(since))}`
       : `${copy.host.online} · ${netLabel(state.credentials?.address ?? "")}`;
   const bar = (
     <View style={[styles.bar, { paddingTop: props.topInset }]}>
