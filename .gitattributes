@@ -5,3 +5,6 @@ patches/** text eol=lf
 # P3 桌面这台 VM 的 shell 脚本要在 Alpine 的 /bin/sh 里跑（CGI 还是被 httpd 直接 exec 的），
 # CRLF 会让 shebang 变成 "#!/bin/sh\r" 而直接执行失败。这两个目录下的脚本一律按 LF 存取。
 scripts/p3-desktop/*.sh text eol=lf
+# 随包的第三方许可正文按原样（LF）存取：NOTICE 是 Apache-2.0 §4 要求逐字保留的，
+# 上游发的是 LF；被 core.autocrlf 转成 CRLF 就不再是那份文本了
+resources/licenses/** text eol=lf

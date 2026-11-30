@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { selectTranscript } from "@earendil-works/pi-coding-agent/client";
 import { planAwaitingIn } from "../context/plan-timeline.ts";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { flushAllDocx, flushAllDocxForLeave } from "../docx/docx-flush.ts";
 import { api } from "../../api";
 import type { IntentRecallRecord } from "@shared/session";
 import type { RecallCardState } from "@shared/intent-recall";
@@ -410,6 +411,11 @@ export interface ChatSession {
   /** 急停命中本会话的时刻（12 秒后自动清）；null = 没有提示 */
   estopAt: number | null;
 
+  /**
+   * 开一条新任务并把这一句直接发出去（设置页「让 agent 修」用）。
+   * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
+   */
+  startTaskAndSend: (workspace: Workspace | null, text: string) => Promise<boolean>;
   /* ---------- 意图系统（实验功能 intent-system） ---------- */
   /** 终态召回卡（实时事件 + 盘上种子；同一 turn 只留最后一张） */
   intentRecalls: readonly IntentRecallRecord[];
@@ -2167,7 +2173,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2197,7 +2203,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           resume,
           providerId: model.providerId,
           modelId: model.modelId,
-          thinkingLevel,
+          // 新任务「开一条并把这句话发出去」时思考档现算（startTaskAndSend），
+          // 不走闭包里的旧值——reset 之后 state 还没重渲染
+          thinkingLevel: extras?.thinking ?? thinkingLevel,
           // 只在开新会话那一轮带（resume === null）：主进程据此建 meta.autoCompact
           ...(extras?.autoCompact === false && resume === null ? { autoCompact: false as const } : {}),
         });
@@ -2462,7 +2470,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * **槽已经在就只取 meta、不再读整份转录**（转录本来就不会重种，见 open-session.ts）；
    * **连点两条时后点的赢**：晚到的旧票只种它自己的槽，不动视图。
    */
-  const openSession = useCallback(
+  const openSessionNow = useCallback(
     (id: string): Promise<boolean> => {
       if (id === sessionRef.current) {
         // 点回已经绑着的活会话：不读盘，但还在路上的上一次打开要作废——最后点的是它
@@ -2565,6 +2573,18 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     },
     [engine, openWins],
   );
+  /**
+   * 切会话 = 把两栏整片换掉，打开着的 docx 会随之卸载。先让它们把待存改动落盘；
+   * 任何一份失败（要确认整份重排 / 磁盘被外部改过 / 写盘失败）就**不切走**——
+   * 提示由 docx 视图自己挂出来（2026-10-24 评审：切会话会丢字）。没切走回 false。
+   */
+  const openSession = useCallback(
+    (id: string): Promise<boolean> => {
+      if (id === sessionRef.current) return openSessionNow(id);
+      return flushAllDocx().then((outcome) => (outcome.ok ? openSessionNow(id) : false));
+    },
+    [openSessionNow],
+  );
   openSessionRef.current = openSession;
 
   /**
@@ -2616,19 +2636,30 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   );
 
 
-  /** 不属于任何工作区的新任务：清掉归属与 cwd，落在兜底 */
+  /**
+   * 不属于任何工作区的新任务：清掉归属与 cwd，落在兜底。
+   * **清槽 = 右栏文件面板整片换掉**，打开着的 docx 随之卸载：先让它的待存改动
+   * 落盘，失败就不清槽（提示在 docx 视图里）。评审 2b：这条不走 openSession，
+   * 原来直接 reset() 就把字丢了。
+   */
   const newTask = useCallback(() => {
-    reset();
-    setCwd(null);
-    setWorkspaceId(null);
+    void flushAllDocxForLeave().then((outcome) => {
+      if (!outcome.ok) return;
+      reset();
+      setCwd(null);
+      setWorkspaceId(null);
+    });
   }, [reset]);
 
-  /** 这个工作区里的新任务：路径与归属一起填好，用户不用再点一次 */
+  /** 这个工作区里的新任务：路径与归属一起填好，用户不用再点一次。闸门同 newTask */
   const newTaskIn = useCallback(
     (workspace: Workspace) => {
-      reset();
-      setCwd(workspace.path);
-      setWorkspaceId(workspace.id);
+      void flushAllDocxForLeave().then((outcome) => {
+        if (!outcome.ok) return;
+        reset();
+        setCwd(workspace.path);
+        setWorkspaceId(workspace.id);
+      });
     },
     [reset],
   );
@@ -2654,12 +2685,63 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   );
   const startTaskWithDraft = useCallback(
     (workspace: Workspace | null, text: string) => {
+      // 同 newTask：reset 掉右栏面板前先让打开着的 docx 落盘（失败就不走，提示在 docx 视图里）
+      void flushAllDocxForLeave().then((outcome) => {
+        if (!outcome.ok) return;
+        reset();
+        setCwd(workspace === null ? null : workspace.path);
+        setWorkspaceId(workspace === null ? null : workspace.id);
+        writeDraft(`home:${key}`, text);
+      });
+    },
+    [reset, writeDraft, key],
+  );
+
+  /**
+   * 开一条新任务，把这一句**直接发出去**（设置页「让 agent 修 LaTeX 环境」用）。
+   *
+   * 为什么不能「newTask() 之后等 400ms 再 api.agent.submit」：新任务的会话 id 是
+   * 首条消息提交时现造的（send 里的 crypto.randomUUID），reset 之后 sessionId 恒为
+   * null——旧写法要么什么也不发，要么（机器快的那一半）把消息发进**还没被 reset 掉的
+   * 上一条会话**。这里走 submitTurn 同一条路：现造 id、乐观置 turn、带本轮模型与档位。
+   *
+   * 思考档按「新任务」的规则现算（手选 > 型号默认），不沿用刚离开那条会话的档。
+   * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
+   */
+  const startTaskAndSend = useCallback(
+    async (workspace: Workspace | null, text: string): Promise<boolean> => {
+      const outcome = await flushAllDocxForLeave();
+      if (!outcome.ok) return false;
+      if (model === null) {
+        engine.setError(engine.modelMissingText());
+        return false;
+      }
+      const target = workspace === null ? engine.defaultCwd : workspace.path;
+      if (target === "") {
+        engine.setError(engine.messagesRef.current.session.noWorkspaceFolder);
+        return false;
+      }
       reset();
       setCwd(workspace === null ? null : workspace.path);
       setWorkspaceId(workspace === null ? null : workspace.id);
-      writeDraft(`home:${key}`, text);
+      const supported = modelThinkingLevels(
+        model.modelId,
+        catalog,
+        null,
+        modelPreferenceById(usable, model.providerId),
+        declaredThinkingLevels(usable, model.providerId, model.modelId),
+      );
+      const level = resolveThinkingLevel({
+        modelId: model.modelId,
+        supported,
+        picked: pickedThinkingRef.current,
+      });
+      await submitTurn(crypto.randomUUID(), text, target, workspace === null ? null : workspace.id, null, [], {
+        thinking: level,
+      });
+      return true;
     },
-    [reset, writeDraft, key],
+    [flushAllDocxForLeave, model, engine, reset, catalog, usable, pickedThinkingRef, submitTurn],
   );
 
 
@@ -3417,6 +3499,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     hasSession: sessionId !== null || opened !== null,
     estopAt,
     startTaskWithDraft,
+    startTaskAndSend,
   };
 }
 

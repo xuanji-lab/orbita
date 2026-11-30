@@ -96,6 +96,41 @@
 }
 
 /* 控件列：控件在上、效果预览在下，一律靠右 */
+/**
+ * LaTeX 自查清单的三列行（设置页 LaTeX 面板专用）。
+ *
+ * 为什么不用 `.set-row` 的两列网格：清单的中间一格是**长路径**，本来就该占满剩余宽度
+ * 并单行省略；两列网格会把它挤进名字下面（行高翻倍），或者更糟——像 2026-11-27 之前那样，
+ * 「标签 + 说明 + 按钮」三个子元素塞进两列，第三个落到第二行第一列（文件夹按钮掉在标签
+ * 下方，1600 宽全幅也一样）。这里显式三列：名字 / 路径 / 动作，路径可截断、动作钉右。
+ */
+.latex-env-row {
+  display: grid;
+  grid-template-columns: minmax(160px, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--list-item-rich);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.latex-env-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-primary);
+}
+.latex-env-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-group:last-child .latex-env-row:last-child {
+  border-bottom: 0;
+}
+
 .set-row-ctl {
   display: grid;
   /* 单列设成 minmax(0, 1fr)：隐式 auto 列的最小宽 = 控件自己的固有宽，控件列收窄（右栏开着）时
@@ -1035,6 +1070,82 @@ a.exp-pr:hover {
       grid-column: 1;
     }
   }
+}
+
+/* ===== Word 导出（WordExportSettings.tsx） =====
+ * 体检结论摊在模板行下方：一行一条，warn 用警示色、其余退到三级文字。
+ * 不套第二张卡——它与这行是同一件事的两种读法（结论 + 依据）。 */
+.docx-template-findings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.docx-template-findings li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+
+.docx-template-findings li[data-level="warn"] {
+  color: var(--color-warning);
+}
+
+.docx-template-finding-detail {
+  color: var(--color-text-tertiary);
+}
+
+.docx-template-path {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* pandoc 路径：行底整幅一格（说明 / 状态在左列，控件不挤进说明）。
+ * 2026-11-15 验收 P3：原来放在右列时，长路径 note 把左列撑到控件列里，窄面板下
+ * 说明文字与输入框重叠。改成整幅一行后两个宽度都不会重叠；输入框可收窄、
+ * 按钮在同一 flex 行里按需换行。 */
+.pandoc-path-row {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.pandoc-path-row .text-field {
+  flex: 1 1 280px;
+  width: auto;
+  min-width: 0;
+  max-width: 520px;
+}
+
+/* 两个按钮成组：窄面板换行时一起下移，不会一个贴着输入框、另一个掉到下一行 */
+.pandoc-path-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pandoc-status-note {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.pandoc-status-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 外观 › 星系倾角：滑块 + 读数；下面一小块同一个星系组件的预览，拖滑块时跟着变 */
