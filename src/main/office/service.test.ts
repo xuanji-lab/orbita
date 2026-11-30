@@ -36,12 +36,13 @@ interface Call {
   stdin: string | undefined;
 }
 
-/** 假 officecli：--version / view html / batch（读与写都按 stdin 的 JSON 答） */
-function fakeRunner(options: { failWrite?: boolean; timeoutWrite?: boolean; versionOk?: boolean } = {}): {
+/** 假 officecli：--version / view html / batch（读与写都按 stdin 的 JSON 答）。`failWrites` = 先失败几次写批次（之后成功） */
+function fakeRunner(options: { failWrite?: boolean; failWrites?: number; timeoutWrite?: boolean; versionOk?: boolean } = {}): {
   run: OfficeRunner;
   calls: Call[];
 } {
   const calls: Call[] = [];
+  let writeFailuresLeft = options.failWrites ?? 0;
   const run: OfficeRunner = async (_bin, argv, opts): Promise<OfficeRunResult> => {
     calls.push({ argv, stdin: opts.stdin });
     const done = (code: number, stdout: string): OfficeRunResult => ({
@@ -65,7 +66,8 @@ function fakeRunner(options: { failWrite?: boolean; timeoutWrite?: boolean; vers
           data: { results: items.map((item, index) => ({ index, success: true, output: { results: [{ path: item.path, text: "42" }] } })) },
         }));
       }
-      if (options.failWrite === true) {
+      if (options.failWrite === true || writeFailuresLeft > 0) {
+        if (writeFailuresLeft > 0) writeFailuresLeft -= 1;
         return done(1, JSON.stringify({
           success: false,
           data: { results: items.map((item, index) => ({ index, success: false, error: "Element not found", code: "not_found" })) },
@@ -158,15 +160,25 @@ describe("edit → 清单 → 回退", () => {
     assert.equal(changes.backup, join(dir, "backups", backupName));
   });
 
-  test("同一批的第二次编辑追加到同一份清单，不覆盖备份", async () => {
+  test("同一批的第二次编辑追加到同一份清单，不覆盖备份；回退回到批次开始前", async () => {
     const { run } = fakeRunner();
     const office = service(run);
     await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
-    await office.edit("s1", file, [{ op: "add", path: "/slide[1]", type: "shape", props: { text: "Hi" } }]);
+    const second = await office.edit("s1", file, [{ op: "add", path: "/slide[1]", type: "shape", props: { text: "Hi" } }]);
+    assert.ok(second.ok && second.kind === "edit");
+    assert.equal(second.canRevert, true);
     const changes = await office.changesOf("s1", file);
-    assert.equal(changes.items.length, 2);
-    assert.equal(changes.items[1]?.path, "/slide[1]/shape[@id=7]");
+    assert.deepEqual(
+      changes.items.map((item) => item.path),
+      ["/Sheet1/B2", "/slide[1]/shape[@id=7]"],
+    );
     assert.equal((await readdir(join(dir, "backups"))).filter((name) => !name.endsWith(".json")).length, 1);
+    // 第二次写盘之后备份仍是批次开始前的那份：回退把两次改动一起撤掉
+    assert.match(await readFile(file, "utf8"), /^AFTER:/);
+    const reverted = await office.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(reverted.restored, 2);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
   });
 
   test("整批回退：文件逐字节还原、清单清空、界面收到通知", async () => {
@@ -221,8 +233,39 @@ describe("edit → 清单 → 回退", () => {
     assert.ok(!outcome.ok);
     assert.match(outcome.error, /nothing was written/i);
     assert.equal(await readFile(file, "utf8"), "ORIGINAL");
-    assert.equal((await office.changesOf("s1", file)).items.length, 0);
+    const changes = await office.changesOf("s1", file);
+    assert.equal(changes.items.length, 0);
+    assert.equal(changes.backup, null);
+    assert.equal(changes.startedAt, null, "失败的尝试不该留下一个空批次");
     // 备份在建了之后才发现整批失败：删掉，不留没人认领的孤儿
+    assert.deepEqual(await readdir(join(dir, "backups")), []);
+  });
+
+  /**
+   * 回归：一次被拒的 edit_office 之后再成功改同一份文件，改动必须仍然可回退。
+   * 失败的那次已经把自己的备份删了，批次也就没有存在的理由；下一次编辑要重新备份。
+   */
+  test("被拒一次后重试成功：重新备份、canRevert 为真，回退逐字节还原", async () => {
+    const { run } = fakeRunner({ failWrites: 1 });
+    const office = service(run);
+    const rejected = await office.edit("s1", file, [{ op: "set", path: "/nope/B2", props: { value: 99 } }]);
+    assert.equal(rejected.ok, false);
+    assert.deepEqual(await readdir(join(dir, "backups")), []);
+
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.ok(outcome.ok && outcome.kind === "edit");
+    assert.equal(outcome.canRevert, true, "成功改动之后回退按钮必须是亮的");
+    const changes = await office.changesOf("s1", file);
+    assert.equal(changes.items.length, 1);
+    assert.equal((await readdir(join(dir, "backups"))).filter((name) => !name.endsWith(".json")).length, 1);
+    assert.notEqual(changes.backup, null);
+    assert.equal(await readFile(String(changes.backup), "utf8"), "ORIGINAL");
+
+    assert.match(await readFile(file, "utf8"), /^AFTER:/);
+    const reverted = await office.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(reverted.restored, 1);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
     assert.deepEqual(await readdir(join(dir, "backups")), []);
   });
 
@@ -233,6 +276,8 @@ describe("edit → 清单 → 回退", () => {
     assert.equal(outcome.ok, false);
     assert.ok(!outcome.ok);
     assert.match(outcome.error, /timed out/);
+    // 空备份已经删掉：提示不能再说「备份还在 at —」
+    assert.doesNotMatch(outcome.error, /at —/);
   });
 
   test("坏操作（全是不合法路径）→ 直接报错，不 spawn 写批次", async () => {
