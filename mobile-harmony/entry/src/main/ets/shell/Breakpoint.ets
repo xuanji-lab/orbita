@@ -13,6 +13,13 @@ import { common } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { Metrics } from 'common';
 
+/**
+ * 窗口内容宽度（vp）在 AppStorage 里的键：深组件（`ui/Icon.ets` 的宽屏降档）自己取，
+ * 不用逐层往下传 props。写入方只有一处：`pages/Index.ets` 的 `WindowSizeWatcher` 回调。
+ * 键不存在（还没量到 / 拿不到窗口）= 按窄屏处理。
+ */
+export const WINDOW_WIDTH_KEY: string = 'windowWidthVp';
+
 /** 断点名 */
 export class BreakpointName {
   static readonly Xs: string = 'xs';

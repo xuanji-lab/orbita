@@ -41,6 +41,7 @@ import {
   SMALL_HEIGHT,
   WindowSizeWatcher,
   WindowViewport,
+  WINDOW_WIDTH_KEY,
 } from '../shell/Breakpoint';
 import { AppShell } from '../shell/AppShell';
 import { AppEvent } from '../shell/AppEvents';
@@ -122,6 +123,9 @@ struct Index {
       this.watcher.start(ctx, (viewport: WindowViewport) => {
         this.windowWidth = viewport.width;
         this.windowHeight = viewport.height;
+        // 发布给深组件（`ui/Icon.ets` 按它决定平板 / 分屏上要不要降档）：窗口变宽变窄、
+        // 旋转、分屏都在这一条回调上，不另开监听。拿不到窗口就不会写，Icon 按窄屏走。
+        AppStorage.setOrCreate(WINDOW_WIDTH_KEY, viewport.width);
       });
     } catch (e) {
       // 拿不到窗口就按大屏处理：宁可不收紧，也不要在能放下的屏幕上少露两行

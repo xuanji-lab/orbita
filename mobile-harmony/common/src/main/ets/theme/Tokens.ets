@@ -121,6 +121,7 @@ export class Metrics {
   // （四周留 2–3 单位内边距）。所以 20 的图标看起来只有 15。手机视距 30cm，图形
   // 小于 16vp 就显小、小于 14vp 就发虚；档位按「图形边长 ≈ 目标」反算：
   // sm 18 → 图形 ~13.5 · base 22 → ~16.5 · lg 24 → ~18 · xl 32 → ~24
+  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）上 `ui/Icon.ets` 会统一缩到 0.8×，这里的档位只按手机定
   static readonly iconSm: number = 28;
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
