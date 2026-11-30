@@ -7,8 +7,8 @@ import { copy } from "../copy.ts";
 import { visibleReplies, type PendingReply } from "../model/chat.ts";
 import { clockOf } from "../model/time.ts";
 import type { AppController, AppState } from "../store/controller.ts";
+import { isStale } from "../store/controller.ts";
 import { fontSize, lineHeight, MONO, radius, space, TOUCH, weight, type Theme } from "../theme/theme.ts";
-import { isStale } from "./HostBar.tsx";
 import { Icon } from "./Icon.tsx";
 import { PanelEmpty, Spinner } from "./PanelEmpty.tsx";
 import { StatusPie } from "./StatusPie.tsx";
@@ -30,6 +30,7 @@ export function ChatScreen(props: { theme: Theme; state: AppState; controller: A
   const session: SessionSummary | undefined = id === null ? undefined : state.sessions.get(id);
   const slot = id === null ? undefined : state.chats.get(id);
   const stale = isStale(state);
+  const linkSince = state.link.kind === "connecting" || state.link.kind === "waiting" ? state.link.since : null;
   const [draft, setDraft] = useState(props.initialDraft);
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -92,8 +93,23 @@ export function ChatScreen(props: { theme: Theme; state: AppState; controller: A
       <View style={[styles.well, { backgroundColor: color.bgPanel }]}>
         {stale && (
           <View style={[styles.notice, { borderBottomColor: color.borderSubtle }]}>
-            <PanelEmpty theme={theme} icon="wifi-off" hint={copy.chat.reconnectingHint} exit={{ label: copy.chat.retry, onPress: () => controller.retry() }}>
-              {state.link.kind === "stopped" ? copy.host.stopped : copy.chat.reconnecting}
+            <PanelEmpty
+              theme={theme}
+              icon="wifi-off"
+              hint={state.link.kind === "rejected" ? copy.host.rejectedHint : copy.chat.reconnectingHint}
+              exit={
+                state.link.kind === "rejected"
+                  ? { label: copy.host.rePair, onPress: () => void controller.rePair() }
+                  : { label: copy.chat.retry, onPress: () => controller.retry() }
+              }
+            >
+              {state.link.kind === "stopped"
+                ? copy.host.stopped
+                : state.link.kind === "rejected"
+                  ? copy.host.rejected
+                  : linkSince === null
+                    ? copy.chat.unreachable
+                    : copy.chat.reconnecting}
             </PanelEmpty>
           </View>
         )}

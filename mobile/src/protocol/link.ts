@@ -7,8 +7,11 @@
  * - 序号：`PhoneChannel.openInbound` 收到的不是恰好 +1、或解不开，**断开重连**（不尝试续上）。
  * - 重连：1、2、4、8、15 秒退避，连上一次就归零。每次连上（`onOpen`）调用方重新拉清单与尾部、
  *   重新订阅——电脑那头的订阅跟着连接走，断了就没了。
- * - 活性：每 25 秒发一次应用层 `ping`，10 秒没回就当连接已死、重连（手机换网络时 TCP 可能
- *   很久才报错）。
+ * - 活性：**任何收到的帧都算活着**（不只 ping 应答）——弱网中继上大帧（一页 tail.load 可到
+ *   128 KB）要传十几秒，ping 应答排在它后面，只认 ping 应答会把「慢」误判成「死」：断开重连
+ *   又要重拉大帧，恶性循环。每 25 秒只在「最近一个周期没收到任何帧」时才发应用层 `ping`；
+ *   连续 2 个 ping 没换来任何帧、且总静默超过 40 秒，才判死重连（手机换网络时 TCP 可能很久
+ *   才报错，所以仍要探；桌面侧自己容忍 90 秒静默）。
  * - `host.shutdown`：电脑要退出了。给它 3 分钟的**重启宽限窗**：窗口内 10 秒一试（用户把电脑上的
  *   璇玑重开之后，手机得自己连回来，验收第 6 步）；窗口过了电脑还没回来就进 `stopped`，停掉重连
  *   计时器，界面写「电脑没开，点一下再连」，由用户点重试或 app 回前台再开新窗。不要无限重连。
@@ -60,11 +63,18 @@ export interface LinkDeps {
 }
 
 const DEFAULT_TIMING = {
-  connectMs: 8_000,
-  frameMs: 10_000,
-  requestMs: 15_000,
+  /** 连 TCP + WebSocket：弱网走 DERP 中继时 RTT 大，8 秒不够 */
+  connectMs: 18_000,
+  /** 等一帧（host.hello / 握手应答）：同上，每个握手往返都可能跨一次中继 */
+  frameMs: 18_000,
+  /** 等一条应答：tail.load 的应答是大帧，弱网上要传十几秒 */
+  requestMs: 25_000,
   pingEveryMs: 25_000,
+  /** 一个 ping 发出去后，等任何帧回来的窗口 */
   pingTimeoutMs: 10_000,
+  /** 连续这么多个 ping 没换来任何帧，且总静默超过 deadSilenceMs，才判死 */
+  deadAfterMissed: 2,
+  deadSilenceMs: 40_000,
   backoffMs: [1_000, 2_000, 4_000, 8_000, 15_000] as readonly number[],
   shutdownRetryMs: 10_000,
   /** 看到 host.shutdown 后自动重连的宽限窗：覆盖电脑正常重启；过了就停，等用户手动重试 / 回前台 */
@@ -84,6 +94,10 @@ interface Live {
   nextId: number;
   pending: Map<number, Pending>;
   pingTimer: ReturnType<typeof setInterval> | null;
+  /** 发出去的 ping 还在等帧回来 */
+  pingOutstanding: boolean;
+  /** 连续没换来任何帧的 ping 数；任何一帧进来都清零 */
+  missedPings: number;
 }
 
 export class HostLink {
@@ -235,7 +249,7 @@ export class HostLink {
       this.silentRejects = 0;
       this.shutdownSeen = false;
       this.shutdownAt = null;
-      const live: Live = { socket, channel, nextId: 2, pending: new Map(), pingTimer: null };
+      const live: Live = { socket, channel, nextId: 2, pending: new Map(), pingTimer: null, pingOutstanding: false, missedPings: 0 };
       this.live = live;
       this.lastSeenAt = this.deps.now();
       socket.onClose(() => {
@@ -270,7 +284,12 @@ export class HostLink {
       return;
     }
     const plain = live.channel.openInbound(frame);
-    if (plain !== null) this.lastSeenAt = this.deps.now();
+    if (plain !== null) {
+      this.lastSeenAt = this.deps.now();
+      // 任何一帧都证明连接活着（包括排在它后面才到的 ping 应答）
+      live.pingOutstanding = false;
+      live.missedPings = 0;
+    }
     if (plain === null) {
       // 解不开、跳号、重号：按协议断开重连
       this.breakLink(live, "bad sequence or ciphertext");
@@ -300,22 +319,29 @@ export class HostLink {
     else pending.reject(new RequestError(payload.error));
   }
 
+  /**
+   * 活性探测。只在「最近一个周期没收到任何帧」时才发 ping：有帧来往本身就是活着的证据，
+   * 弱网大帧在途时更不该再排一个 ping 到它后面。判死看「连续几个 ping 都没换来帧 + 总静默
+   * 够久」，单个 ping 超时只记一笔。
+   */
   private ping(live: Live): void {
     if (this.live !== live) return;
-    let answered = false;
-    const timer = setTimeout(() => {
-      if (!answered && this.live === live) this.breakLink(live, "ping timeout");
+    if (live.pingOutstanding) return; // 上一个还没判完，交给它的超时
+    const seen = this.lastSeenAt;
+    if (seen !== null && this.deps.now() - seen < this.timing.pingEveryMs) return;
+    live.pingOutstanding = true;
+    setTimeout(() => {
+      if (this.live !== live || !live.pingOutstanding) return;
+      live.pingOutstanding = false;
+      live.missedPings += 1;
+      const silentFor = this.deps.now() - (this.lastSeenAt ?? 0);
+      if (live.missedPings >= this.timing.deadAfterMissed && silentFor >= this.timing.deadSilenceMs) {
+        this.breakLink(live, "no sign of life");
+      }
     }, this.timing.pingTimeoutMs);
-    this.request("ping", {}).then(
-      () => {
-        answered = true;
-        clearTimeout(timer);
-      },
-      () => {
-        answered = true;
-        clearTimeout(timer);
-      },
-    );
+    // 应答本身不用等：任何帧都会在 onFrame 里清掉 outstanding；一直没帧就交给上面的超时。
+    // （不能在 promise 回调里清：上一个 ping 的请求超时比下一个 ping 晚到，会误清新 ping 的标记）
+    void this.request("ping", {}).catch(() => {});
   }
 
   private breakLink(live: Live, reason: string): void {

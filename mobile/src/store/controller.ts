@@ -59,11 +59,24 @@ export interface ChatSlot {
 
 export type PairProblem = PairFailure | "badAddress";
 
+/** 断开后多久才在界面上承认「断了」：弱网上抖一下（几秒内自愈）不该闪「重连」 */
+export const OFFLINE_QUIET_MS = 5_000;
+
+/**
+ * 界面要不要按「断线」显示：连接不是 open、且已出静默窗。刚抖掉的头几秒里照旧显示旧内容，
+ * 清单与对话不清、状态饼不退灰（`quiet` 由 controller 维护）。
+ */
+export function isStale(state: AppState): boolean {
+  return state.link.kind !== "open" && !state.quiet;
+}
+
 export interface AppState {
   phase: "boot" | "pair" | "main";
   credentials: Credentials | null;
   pairing: { busy: boolean; progress: number | null; problem: PairProblem | null; address: string };
   link: LinkStatus;
+  /** 刚从 open 掉下来、还在静默窗里：界面照旧显示，静默重连 */
+  quiet: boolean;
   hostName: string;
   sessions: ReadonlyMap<string, SessionSummary>;
   listState: "loading" | "ready" | "failed";
@@ -82,6 +95,7 @@ const INITIAL: AppState = {
   credentials: null,
   pairing: { busy: false, progress: null, problem: null, address: "" },
   link: { kind: "stopped" },
+  quiet: false,
   hostName: "",
   sessions: new Map(),
   listState: "loading",
@@ -122,6 +136,7 @@ export class AppController {
   private stateValue: AppState = INITIAL;
   private readonly listeners = new Set<() => void>();
   private transport: Transport | null = null;
+  private quietTimer: ReturnType<typeof setTimeout> | null = null;
   private lastListAt = 0;
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   private tailTimer: ReturnType<typeof setTimeout> | null = null;
@@ -189,6 +204,7 @@ export class AppController {
   async rePair(): Promise<void> {
     this.transport?.stop();
     this.transport = null;
+    this.clearQuiet();
     await this.deps.clearCredentials();
     this.stateValue = { ...INITIAL, phase: "pair", pairing: { ...INITIAL.pairing, address: this.stateValue.credentials?.address ?? "" } };
     for (const listener of this.listeners) listener();
@@ -197,7 +213,7 @@ export class AppController {
   private enterMain(credentials: Credentials): void {
     this.set({ phase: "main", credentials, hostName: credentials.hostName, listState: "loading" });
     const transport = this.deps.makeTransport(credentials, {
-      onStatus: (status) => this.set({ link: status, ...(status.kind === "open" ? { hostName: status.hostName } : {}) }),
+      onStatus: (status) => this.onLinkStatus(status),
       onNotification: (notification) => this.onNotification(notification),
       onOpen: () => void this.onOpen(),
     });
@@ -212,6 +228,37 @@ export class AppController {
   /** app 退到后台很久又回来：等待中的立刻再连 */
   resume(): void {
     this.transport?.retryNow();
+  }
+
+  // ———————————————————— 连接状态与静默窗 ————————————————————
+
+  private onLinkStatus(status: LinkStatus): void {
+    const wasOpen = this.stateValue.link.kind === "open";
+    this.set({ link: status, ...(status.kind === "open" ? { hostName: status.hostName } : {}) });
+    if (status.kind === "open") {
+      this.clearQuiet();
+      return;
+    }
+    if (status.kind === "connecting" || status.kind === "waiting") {
+      // 从「已握手」掉下来的头几秒：界面照旧，静默重连；一直连不上（出了静默窗）才承认断了。
+      // 窗内 connecting ↔ waiting 翻来翻去不重置计时——抖就是抖，不按次数加刑
+      if (wasOpen && !this.stateValue.quiet) {
+        this.set({ quiet: true });
+        this.quietTimer = setTimeout(() => {
+          this.quietTimer = null;
+          this.set({ quiet: false });
+        }, OFFLINE_QUIET_MS);
+      }
+      return;
+    }
+    // rejected / stopped：定论，立刻显示
+    this.clearQuiet();
+  }
+
+  private clearQuiet(): void {
+    if (this.quietTimer !== null) clearTimeout(this.quietTimer);
+    this.quietTimer = null;
+    if (this.stateValue.quiet) this.set({ quiet: false });
   }
 
   // ———————————————————— 连上之后 ————————————————————
