@@ -73,9 +73,52 @@ describe("verifyIdentifierOf", () => {
     assert.deepEqual(verifyIdentifierOf(entry({ key: "c", title: "T" })), { kind: "title", value: "T" });
     assert.equal(verifyIdentifierOf(entry({ key: "d" })), null);
   });
+
+  test("从 .bib 读回的 TeX 转义先还原：`\\_` / `\\&` 不是标识的一部分", () => {
+    // app 自己写条目时 escapeBib 会把 _ & % 转义；原样送给 Crossref 就是 404，
+    // 界面报「都没有这条记录」——一条正确的文献被误判（2026-11 验收）
+    assert.deepEqual(
+      verifyIdentifierOf(entry({ key: "dot", doi: "10.1007/978-3-031-84300-6\\_13" })),
+      { kind: "doi", value: "10.1007/978-3-031-84300-6_13" },
+    );
+    assert.deepEqual(verifyIdentifierOf(entry({ key: "dot2", doi: "10.1000/a\\&b\\%c" })), {
+      kind: "doi",
+      value: "10.1000/a&b%c",
+    });
+    assert.deepEqual(verifyIdentifierOf(entry({ key: "ep", eprint: "2401.1\\_v1" })), {
+      kind: "arxiv",
+      value: "2401.1_v1",
+    });
+    assert.deepEqual(verifyIdentifierOf(entry({ key: "title", title: "Priors, Posteriors \\& Percentiles" })), {
+      kind: "title",
+      value: "Priors, Posteriors & Percentiles",
+    });
+  });
 });
 
 describe("verifyCiteEntries", () => {
+  test("查的是还原后的标识（.bib 里的 `\\_` 不送出去）", async () => {
+    const queries: string[] = [];
+    const batch = await verifyCiteEntries(
+      library([
+        entry({ key: "dot", doi: "10.1007/978-3-031-84300-6\\_13" }),
+        entry({ key: "title", title: "Priors, Posteriors \\& Percentiles" }),
+      ]),
+      null,
+      {
+        search: async (query) => {
+          queries.push(query);
+          return { ok: false, reason: "not-found", detail: query };
+        },
+      },
+    );
+    assert.deepEqual(queries.sort(), [
+      "10.1007/978-3-031-84300-6_13",
+      "Priors, Posteriors & Percentiles",
+    ]);
+    assert.equal(batch.results.length, 2);
+  });
+
   test("DOI 查到同一篇 → verified，并带回查到的标题", async () => {
     const batch = await verifyCiteEntries(
       library([entry({ key: "vaswani", doi: "10.1/attention", title: "Attention Is All You Need" })]),
