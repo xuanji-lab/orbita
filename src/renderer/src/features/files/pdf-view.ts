@@ -259,6 +259,24 @@ export function jumpAction(input: {
   return input.ready ? "scroll" : "wait";
 }
 
+/**
+ * 落点页锚（PdfView 的 syncAnchorPageRef）收到的事件。
+ *
+ * 为什么要它：「重排停在那一页」需要一个页号，但**落点页**只在用户没有表达新位置时
+ * 才算数。此前只清了滚轮与按下指针，于是「落点在第 2 页 → 页码输入改 1 → 改窗口」
+ * 会被重排拉回第 2 页（2026-12 独立验收 P3）——页码输入等显式跳页也是用户的新意图。
+ */
+export type PdfAnchorEvent = { kind: "landed"; page: number } | { kind: "navigated" } | { kind: "user-scrolled" };
+
+/**
+ * 落点页锚的下一个值。只有落地记页（`landed`）；任何导航（页码输入、上一页 / 下一页、
+ * 缩略图、搜索命中、引用跳转）与自己滚走（滚轮 / 按下指针）都作废成 null——重排随后
+ * 退回「当前页」，用户最后那一次导航说了算。
+ */
+export function nextSyncAnchor(event: PdfAnchorEvent): number | null {
+  return event.kind === "landed" ? event.page : null;
+}
+
 /** 一页里的一处命中：归一化串上的 [start, end)（与引用高亮同一把尺子） */
 export interface PdfMatch {
   start: number;

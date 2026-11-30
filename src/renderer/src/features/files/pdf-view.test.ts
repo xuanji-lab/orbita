@@ -11,6 +11,7 @@ import {
   locateCitation,
   locateMatch,
   matchCounts,
+  nextSyncAnchor,
   mergeLineRects,
   parsePdfPrefs,
   PDF_PAGE_GAP,
@@ -181,6 +182,22 @@ describe("引用跳转：等排版就绪再滚（jumpAction）", () => {
     assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: true }), "scroll");
     assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: false }), "wait");
     assert.equal(jumpAction({ jumpToken: null, appliedToken: 7, ready: true }), "idle");
+  });
+});
+
+describe("落点页锚：只有落点自己记页，任何导航 / 自滚都作废（nextSyncAnchor）", () => {
+  it("落地记下落点页：之后的重排停在那一页", () => {
+    assert.equal(nextSyncAnchor({ kind: "landed", page: 2 }), 2);
+    assert.equal(nextSyncAnchor({ kind: "landed", page: 1 }), 1);
+  });
+
+  it("页码输入 / 翻页 / 缩略图 / 搜索 / 引用这类显式跳页让锚作废", () => {
+    // 2026-12 独立验收 P3：落点在第 2 页 → 页码输入改 1 → 改窗口，曾被重排拉回第 2 页
+    assert.equal(nextSyncAnchor({ kind: "navigated" }), null);
+  });
+
+  it("用户自己滚（滚轮 / 按下指针）也让锚作废：重排停在他最后看的那一页", () => {
+    assert.equal(nextSyncAnchor({ kind: "user-scrolled" }), null);
   });
 });
 

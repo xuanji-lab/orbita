@@ -29,6 +29,7 @@ import {
   fitScale,
   firstMatchFrom,
   jumpAction,
+  nextSyncAnchor,
   locateCitation,
   locateMatch,
   matchCounts,
@@ -377,6 +378,8 @@ export function PdfView(props: {
     pendingJumpRef.current = jump.token;
     if (action === "wait") return;
     setMissing(null);
+    // 引用跳转也是一次显式导航：落点页锚作废，重排跟着这次引用走
+    syncAnchorPageRef.current = nextSyncAnchor({ kind: "navigated" });
     node?.scrollIntoView({ block: "start" });
   }, [jump?.token, state.status, size, scales]);
 
@@ -417,7 +420,7 @@ export function PdfView(props: {
     // 还可能再来一次尺寸测量（容器收尾），「重排停在当前页」会拿还停在上一页的页码
     // 把人拉回页首。落点页先定下来，后续重排就停在落点那一页的页首。
     setPage(syncJump.rect.page);
-    syncAnchorPageRef.current = syncJump.rect.page;
+    syncAnchorPageRef.current = nextSyncAnchor({ kind: "landed", page: syncJump.rect.page });
     const scale = nodeWidth / pageSize.width;
     scrollPageRectIntoView(scroller, node, syncRectStyle(syncJump.rect, scale));
   }, [syncJump?.token, state.status, size, scales]);
@@ -477,9 +480,15 @@ export function PdfView(props: {
     setFindToken(findTokenRef.current);
   }, [activePage, find.active]);
 
+  /**
+   * 显式跳页的唯一入口：页码输入、上一页 / 下一页、缩略图、搜索命中都走这里。
+   * 跳页是用户表达的新位置——落点页锚随之作废，否则下一次重排会把人拉回落点页
+   * （2026-12 独立验收 P3：落点在第 2 页 → 页码改 1 → 改窗口 → 被拉回第 2 页）。
+   */
   const scrollToPage = (target: number): void => {
     const node = scrollRef.current;
     if (node === null) return;
+    syncAnchorPageRef.current = nextSyncAnchor({ kind: "navigated" });
     const boxes = measureBoxes();
     node.scrollTop = scrollTopForPage(boxes, target);
     setPage(Math.min(Math.max(1, target), Math.max(1, boxes.length)));
@@ -795,10 +804,10 @@ export function PdfView(props: {
           onScroll={onScroll}
           // 用户自己滚：落点页锚作废（否则改窗口大小会把人从当前阅读处拉回落点页）
           onWheel={() => {
-            syncAnchorPageRef.current = null;
+            syncAnchorPageRef.current = nextSyncAnchor({ kind: "user-scrolled" });
           }}
           onPointerDown={() => {
-            syncAnchorPageRef.current = null;
+            syncAnchorPageRef.current = nextSyncAnchor({ kind: "user-scrolled" });
           }}
         >
           {missing !== null && (
