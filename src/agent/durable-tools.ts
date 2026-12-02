@@ -241,7 +241,8 @@ function wrapBuiltin(tool: ToolRegistration, env: NodeExecutionEnv, scope: Durab
         if (path !== input["path"]) input = { ...input, path };
         if (tool.name === "read") {
           const pointer = await binaryDocumentPointer(toolTargetPath(path, cwd, { platform }));
-          if (pointer !== undefined) return { output: [{ type: "text", text: pointer }] };
+          // read 声明了 structuredOutputSchema（文本是字符串）：指路也要带上，否则 durable 报 extension_error
+          if (pointer !== undefined) return { output: [{ type: "text", text: pointer }], structuredOutput: pointer };
         }
       }
       let streamed = "";

@@ -11,7 +11,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep
 import { createRegistry, Harness, MemoryStorage, ToolResultEntry, type Conversation } from "@earendil-works/pi-durable";
 import type { AgentCommand, AgentEvent } from "../shared/agent-ipc.ts";
 import type { KernelTurnCommand } from "../shared/kernel.ts";
-import { assembleTurn, PlanRoundGate, previousTools, runTurn, unwrapHarnessError, type KernelTurnRuntime } from "./kernel-turn.ts";
+import { assembleTurn, PlanRoundGate, previousTools, runTurn, unwrapHarnessError, type KernelTurnRuntime, legacyBuiltinResult } from "./kernel-turn.ts";
 import { createPlanGate } from "./plan-tools.ts";
 import { strictToolContext, toDurableTool } from "./durable-tools.ts";
 import { deflateSync } from "node:zlib";
@@ -332,5 +332,38 @@ describe("strictToolContext：工具只能读新内核提供的上下文字段",
     const loose = ctx as unknown as { hasUI: unknown; sessionManager: { getBranch: () => unknown } };
     assert.throws(() => loose.hasUI, /没有提供 hasUI（工具 bash 读了它）/);
     assert.throws(() => loose.sessionManager.getBranch(), /没有提供 sessionManager\.getBranch（工具 bash 读了它）/);
+  });
+});
+
+describe("legacyBuiltinResult：内建四件的结果还原成旧内核（pi 0.84.3）的写法", () => {
+  const text = (result: ReturnType<typeof legacyBuiltinResult>) => JSON.stringify(result?.output);
+  it("诊断接在正文后：error 原样、info / warn 加方括号；诊断去掉、isError 与 details 保留", () => {
+    const bash = legacyBuiltinResult(
+      { name: "bash", arguments: { command: "x" } },
+      { output: [{ type: "text", text: "out\nerr\n" }], isError: true, details: { a: 1 }, diagnostics: [{ severity: "error", code: "exit_code", message: "Command exited with code 3" }] },
+    );
+    assert.deepEqual(bash, { output: [{ type: "text", text: "out\nerr\n\n\nCommand exited with code 3" }], isError: true, details: { a: 1 } });
+    const read = legacyBuiltinResult(
+      { name: "read", arguments: { path: "a" } },
+      { output: [{ type: "text", text: "第二行" }], diagnostics: [{ severity: "info", message: "2 more lines in file. Use offset=3 to continue." }] },
+    );
+    assert.equal(text(read), JSON.stringify([{ type: "text", text: "第二行\n\n[2 more lines in file. Use offset=3 to continue.]" }]));
+  });
+  it("读图：说明在图前、缩放说明是旧版的句子；文件不存在报 access；write 报字符数；bash 无输出是 (no output)", () => {
+    const image = { type: "image" as const, data: "x", mimeType: "image/png" };
+    const read = legacyBuiltinResult(
+      { name: "read", arguments: { path: "a.png" } },
+      { output: [image], diagnostics: [{ severity: "info", code: "image", message: "Read image file [image/png]. Resized from 2400x1600 to 2000x1333. Multiply coordinates by 1.20 to map them to the original." }] },
+    );
+    assert.deepEqual(read?.output, [
+      { type: "text", text: "Read image file [image/png]\n[Image: original 2400x1600, displayed at 2000x1333. Multiply coordinates by 1.20 to map to original image.]" },
+      image,
+    ]);
+    const missing = legacyBuiltinResult({ name: "read", arguments: { path: "m" } }, { isError: true, diagnostics: [{ severity: "error", message: "ENOENT: no such file or directory, open '/w/m'" }] });
+    assert.equal(text(missing), JSON.stringify([{ type: "text", text: "ENOENT: no such file or directory, access '/w/m'" }]));
+    const write = legacyBuiltinResult({ name: "write", arguments: { path: "o.txt", content: "第二行\n" } }, { output: [{ type: "text", text: "Successfully wrote to o.txt" }] });
+    assert.equal(text(write), JSON.stringify([{ type: "text", text: "Successfully wrote 4 bytes to o.txt" }]));
+    assert.equal(text(legacyBuiltinResult({ name: "bash", arguments: { command: "true" } }, { output: [] })), JSON.stringify([{ type: "text", text: "(no output)" }]));
+    assert.equal(legacyBuiltinResult({ name: "update_plan", arguments: {} }, { output: [] }), undefined);
   });
 });

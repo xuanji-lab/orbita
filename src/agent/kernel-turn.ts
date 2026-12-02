@@ -207,6 +207,65 @@ export function unwrapHarnessError(call: { name: string }, result: ToolExecution
   return undefined;
 }
 
+/** 内建四件（新内核自带的实现）：结果文字要还原成旧内核的样子 */
+const LEGACY_RESULT_TOOLS = new Set(["bash", "edit", "read", "write"]);
+
+/**
+ * 内建四件的结果还原成旧内核（pi-coding-agent 0.84.3）的写法——模型与界面看到的都是这一份（durable 存的就是 afterTool 改过的）。
+ * 新内核自带的 bash / read / edit / write 把退出码、超时、截断、续读提示、读图说明写成诊断（durable 渲染成结尾的
+ * `<harness>[error|warn|info] …</harness>` 块）；旧内核是正文后面空一行接一句：
+ * - error 级原样（「Command exited with code 3」），info / warn 级包一层方括号（「[2 more lines in file. Use offset=3 to continue.]」）；
+ * - 读图：说明在图前面一段文字「Read image file [image/png]」，缩放说明是旧版的「[Image: original WxH, displayed at WxH. …]」；
+ * - read 的文件不存在：旧版先 access 再读，报的是「ENOENT: …, access '…'」；
+ * - write 成功：旧版带「字节数」「Successfully wrote N bytes to …」（旧版数的其实是字符串长度 content.length，照旧）；
+ *   bash 没有输出：旧版「(no output)」。
+ * 措辞对不上的少数几种（bash 截断两句、edit 的错误码）照新内核的原文、去掉标签，见报告「预期不同」。
+ */
+export function legacyBuiltinResult(call: { name: string; arguments: unknown }, result: ToolExecutionResult): ToolExecutionResult | undefined {
+  if (!LEGACY_RESULT_TOOLS.has(call.name)) return undefined;
+  const diagnostics = result.diagnostics ?? [];
+  const output = result.output ?? [];
+  const args = (call.arguments ?? {}) as Record<string, unknown>;
+  const texts = output.flatMap((block) => (block.type === "text" ? [block.text] : []));
+  const images = output.filter((block) => block.type === "image");
+  if (diagnostics.length === 0) {
+    if (call.name === "write" && result.isError !== true && typeof args["content"] === "string" && texts.length === 1) {
+      const match = /^Successfully wrote to ([\s\S]*)$/.exec(texts[0] ?? "");
+      if (match !== null) return { ...result, output: [{ type: "text", text: `Successfully wrote ${args["content"].length} bytes to ${match[1]}` }] };
+    }
+    if (call.name === "bash" && result.isError !== true && output.length === 0) return { ...result, output: [{ type: "text", text: "(no output)" }] };
+    return undefined;
+  }
+  const notes: string[] = [];
+  let imageNote: string | undefined;
+  for (const diagnostic of diagnostics) {
+    let message = diagnostic.message;
+    if (call.name === "read" && diagnostic.code === "image") {
+      const head = /^Read image file \[([^\]]+)\]\.\s*([\s\S]*)$/.exec(message);
+      if (head !== null) {
+        const hints = (head[2] ?? "").replace(
+          /Resized from (\d+)x(\d+) to (\d+)x(\d+)\. Multiply coordinates by ([\d.]+) to map them to the original\./,
+          "[Image: original $1x$2, displayed at $3x$4. Multiply coordinates by $5 to map to original image.]",
+        ).trim();
+        imageNote = hints === "" ? `Read image file [${head[1]}]` : `Read image file [${head[1]}]\n${hints}`;
+        continue;
+      }
+    }
+    if (call.name === "read" && diagnostic.severity === "error") message = message.replace(/^(ENOENT: no such file or directory), open '/, "$1, access '");
+    notes.push(diagnostic.severity === "error" ? message : `[${message}]`);
+  }
+  const body = texts.join("\n");
+  const tail = notes.join("\n");
+  const text = tail === "" ? body : body === "" ? tail : `${body}\n\n${tail}`;
+  const blocks: ToolExecutionResult["output"] = [
+    ...(imageNote === undefined ? [] : [{ type: "text" as const, text: imageNote }]),
+    ...(text === "" && imageNote !== undefined ? [] : [{ type: "text" as const, text }]),
+    ...images,
+  ];
+  const { diagnostics: _dropped, ...rest } = result;
+  return { ...rest, output: blocks };
+}
+
 /**
  * 计划闸门的「按调用顺序」包装。旧内核里 pi 在执行前**按调用顺序**逐个过 tool_call 钩子：一批里 update_plan 决定停，
  * 排在它后面的调用被拦、排在它前面的不受影响，下一批（同一轮里模型若还调工具）照样被拦。durable 把一批的工具任务
@@ -499,7 +558,8 @@ export async function assembleTurn(
             rounds.settled(call.id);
           }
         },
-        afterTool: (call, result) => (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ?? unwrapHarnessError(call, result),
+        afterTool: (call, result) =>
+          (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ?? unwrapHarnessError(call, result) ?? legacyBuiltinResult(call, result),
       }),
       hook(GenerationTask, {
         beforeRequest: async (request, api, context) => {
