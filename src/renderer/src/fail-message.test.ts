@@ -27,7 +27,7 @@ describe("failMessage —— 主进程失败的唯一出口", () => {
       `Error invoking remote method 'terminal:create': Error: ${UI_FAILURE_PREFIX}{"code":"terminal-start-timeout"}`,
     );
     deepStrictEqual(failMessage(wrapped, zh, "zh"), "终端启动超时");
-    deepStrictEqual(failMessage(wrapped, en, "en"), "the terminal did not start in time");
+    deepStrictEqual(failMessage(wrapped, en, "en"), "The terminal did not start in time");
     // 参数一起过 IPC
     const withParam = new Error(`${UI_FAILURE_PREFIX}{"code":"attach-missing","path":"D:\gone"}`);
     deepStrictEqual(failMessage(withParam, en, "en"), "The folder no longer exists: D:\gone");
