@@ -34,6 +34,7 @@ import {
   locateMatch,
   matchCounts,
   mergeLineRects,
+  pageWithLandingAnchor,
   parsePdfPrefs,
   PDF_PAGE_GAP,
   PDF_PERCENT_MAX,
@@ -504,8 +505,12 @@ export function PdfView(props: {
     if (node === null) return;
     // 页码只表示「现在在哪一页」；落点页锚另存（见 syncAnchorPageRef），不在这里动
     // 参考线在视口 1/4 处：搜索/引用把目标滚到上部三分之一，按上沿判会显示成上一页
-    const next = currentPageOf(measureBoxes(), node.scrollTop, node.clientHeight * 0.25);
-    setPage((current) => (current === next ? current : next));
+    const derived = currentPageOf(measureBoxes(), node.scrollTop, node.clientHeight * 0.25);
+    // 刚落过点的那一页：目标页顶落在参考线之下，按参考线读会少一页——锚立着时不低于落点页
+    setPage((current) => {
+      const next = pageWithLandingAnchor(derived, syncAnchorPageRef.current);
+      return current === next ? current : next;
+    });
   };
 
   /** 页码输入：回车 / 失焦提交，Esc 放弃；越界夹到 1..N（不弹错，夹一下最省事） */
@@ -855,6 +860,12 @@ export function PdfView(props: {
                   pendingJumpRef.current = null;
                   // 落点定案：这一跳之后不再跟重排（缩放 / 拖分栏）抢滚动条
                   appliedJumpRef.current = jump.token;
+                  // 页码立刻记成落点页：高亮把原文放到视口上部三分之一，程序化滚动的
+                  // onScroll 会把页码按 1/4 参考线读成上一页（2026-12 独立验收：引用跳到
+                  // 第 2 页，指示器还写 1）。落点页锚同时立起来——与 SyncTeX 落点同一条
+                  // 规则：用户自己滚 / 显式跳页时作废，重排跟着这次落点走。
+                  setPage(number);
+                  syncAnchorPageRef.current = nextSyncAnchor({ kind: "landed", page: number });
                   if (rects === null) {
                     setMissing(number);
                     return;

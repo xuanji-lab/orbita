@@ -270,11 +270,27 @@ export type PdfAnchorEvent = { kind: "landed"; page: number } | { kind: "navigat
 
 /**
  * 落点页锚的下一个值。只有落地记页（`landed`）；任何导航（页码输入、上一页 / 下一页、
- * 缩略图、搜索命中、引用跳转）与自己滚走（滚轮 / 按下指针）都作废成 null——重排随后
- * 退回「当前页」，用户最后那一次导航说了算。
+ * 缩略图、搜索命中、引用跳转的**开始**）与自己滚走（滚轮 / 按下指针）都作废成 null——
+ * 重排随后退回「当前页」，用户最后那一次导航说了算。
+ *
+ * 引用跳转的两步：跳转开始时是 `navigated`（作废旧锚），高亮算完、落点定案时是
+ * `landed`（同 SyncTeX 落点）——落点页本身就该在重排与页码指示器上算数。
  */
 export function nextSyncAnchor(event: PdfAnchorEvent): number | null {
   return event.kind === "landed" ? event.page : null;
+}
+
+/**
+ * 滚动时读出的页码 → 指示器实际显示的页码：落点页锚立着（`landed`，用户还没自己
+ * 滚走 / 也没显式跳页）时**不低于落点页**。
+ *
+ * 为什么需要：落点把原文放在视口上部三分之一，目标页顶就落在 1/4 参考线之下——
+ * `currentPageOf` 会把刚跳过去的第 2 页读成第 1 页（2026-12 独立验收：引用跳到
+ * 第 2 页、高亮在页里，页码指示器还写 1）。锚作废后（用户滚轮 / 按下指针 / 显式
+ * 跳页）照常按参考线读，用户最后去的那一页说了算。
+ */
+export function pageWithLandingAnchor(derived: number, anchorPage: number | null): number {
+  return anchorPage !== null && derived < anchorPage ? anchorPage : derived;
 }
 
 /** 一页里的一处命中：归一化串上的 [start, end)（与引用高亮同一把尺子） */

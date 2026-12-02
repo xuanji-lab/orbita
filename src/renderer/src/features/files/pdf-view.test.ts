@@ -13,6 +13,7 @@ import {
   matchCounts,
   nextSyncAnchor,
   mergeLineRects,
+  pageWithLandingAnchor,
   parsePdfPrefs,
   PDF_PAGE_GAP,
   PDF_ZOOM_UNIT,
@@ -198,6 +199,24 @@ describe("落点页锚：只有落点自己记页，任何导航 / 自滚都作�
 
   it("用户自己滚（滚轮 / 按下指针）也让锚作废：重排停在他最后看的那一页", () => {
     assert.equal(nextSyncAnchor({ kind: "user-scrolled" }), null);
+  });
+});
+
+describe("落点之后的页码指示器：锚立着时不低于落点页（pageWithLandingAnchor）", () => {
+  it("原文落在页面靠上：参考线读成上一页，指示器显示落点页", () => {
+    // 落点把原文放到视口上部三分之一 → 第 2 页页顶在 1/4 参考线之下 → derived = 1
+    assert.equal(pageWithLandingAnchor(1, 2), 2);
+    assert.equal(pageWithLandingAnchor(1, 5), 5);
+  });
+
+  it("已经滚到落点页之后：按参考线读（锚不是上限）", () => {
+    assert.equal(pageWithLandingAnchor(3, 2), 3);
+    assert.equal(pageWithLandingAnchor(2, 2), 2);
+  });
+
+  it("锚作废（用户自己滚 / 显式跳页）后：原样返回参考线的读数", () => {
+    assert.equal(pageWithLandingAnchor(1, null), 1);
+    assert.equal(pageWithLandingAnchor(7, null), 7);
   });
 });
 
