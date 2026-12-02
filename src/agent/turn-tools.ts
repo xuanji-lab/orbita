@@ -7,6 +7,7 @@
  */
 import type { ToolDefinition } from "./agent-shapes.ts";
 import type { AgentCommand } from "../shared/agent-ipc.ts";
+import type { ReplyLang } from "../shared/reply-language.ts";
 import { createAutomationTools } from "./automation-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { createChannelTools } from "./channel-tools.ts";
@@ -115,6 +116,8 @@ export interface TurnToolDeps {
   attachedImages: () => string[];
   /** 本轮轮号（记忆工具记 revise 新条的出处轮用） */
   memoryTurn: () => number;
+  /** 此刻用户的语言（通道工具派发 / 回信时交给主进程，写进通道消息的 lang）；算不出 = undefined */
+  replyLang: () => ReplyLang | undefined;
 }
 
 /** 这一轮的非内建工具，**顺序即发给模型的顺序**。 */
@@ -194,7 +197,8 @@ export function createTurnTools(deps: TurnToolDeps): ToolDefinition[] {
     // Word 导出：export_docx。pandoc / 模板体检 / OOXML 后处理 / 原子写都在主进程
     // （main/docx-export/），这里只翻译参数与把产物交给右栏打开
     ...createDocxExportTools(broker, command.sessionId, { cwd: command.cwd }),
-    ...createChannelTools(broker, command.sessionId, flags.role),
+    // 派发 / 回信时把此刻用户的语言交给主进程（写进通道消息的 lang），子会话据此写可见文字与汇报
+    ...createChannelTools(broker, command.sessionId, flags.role, deps.replyLang),
     ...(flags.memoryTools
       ? createMemoryTools(broker, command.sessionId, {
           scope: { workspaceId: command.workspaceId, cwd: command.cwd },

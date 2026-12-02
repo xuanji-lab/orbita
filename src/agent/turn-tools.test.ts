@@ -36,6 +36,7 @@ function names(command: TurnInput): string[] {
     branch: () => [],
     attachedImages: () => [],
     memoryTurn: () => 1,
+    replyLang: () => undefined,
   }).map((tool) => tool.name);
 }
 

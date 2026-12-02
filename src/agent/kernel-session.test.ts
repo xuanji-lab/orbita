@@ -296,6 +296,26 @@ describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
   });
 });
 
+describe("KernelSessions：通道工具带上此刻用户的语言", () => {
+  it("用户用中文说话：delegate 的请求带 replyLang zh（子会话据此写可见文字与汇报，旧内核读 session.messages 算的同一个值）", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("delegate", { title: "调研", task: "去查一下" }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("好"),
+    ]);
+    const langs: unknown[] = [];
+    const r = await rig((event, self) => {
+      if (event.type === "delegateRequest") {
+        langs.push(event.replyLang);
+        setTimeout(() => replyLikeKernelRuntime(self, { type: "delegateResult", requestId: event.requestId, ok: false, error: "x" }), 10);
+      }
+    });
+    await r.sessions.handle("s1", submit(cwd, { text: "帮我派一个子会话去查一下这个问题的来龙去脉" }));
+    await r.until(idle());
+    assert.deepEqual(langs, ["zh"]);
+  });
+});
+
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
   it("回显 → phase turn → 流式回答（思考、文字）→ 工具开始 / 结束 → 最终回答 → stats 落盘 → idle，转录归约出与旧内核同样的四条", async () => {
     const cwd = await tempDir();

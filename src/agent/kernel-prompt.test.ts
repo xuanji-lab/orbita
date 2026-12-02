@@ -68,6 +68,7 @@ describe("kernel-prompt：璇玑自写的基底", () => {
       branch: () => [],
       attachedImages: () => [],
       memoryTurn: () => 1,
+      replyLang: () => undefined,
     });
     const resources = await loadPiResources({ cwd, skillsDirs: [skillsDir], resolveShellPath: () => undefined });
     const order = loadoutOrder([], [...ENABLED_BUILTIN_TOOLS, ...custom.map((definition) => definition.name)]);

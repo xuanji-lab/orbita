@@ -25,6 +25,8 @@ import { applyImageBudget, hashImage, imageRefPath, jsonUtf8Length, type Context
 import { BRANCH_PREFIX, BRANCH_SUFFIX, COMPACTION_PREFIX, COMPACTION_SUFFIX } from "./legacy-migrate.ts";
 import { attachMemoryBlocks, type TurnMemoryAttach } from "./memory-inject.ts";
 import { injectUserContext } from "./user-context.ts";
+import { currentReplyLang } from "./reply-language.ts";
+import type { ReplyLang } from "../shared/reply-language.ts";
 
 /** 会话文档 `orbita.wire`：逐请求注入的跨轮账（对应旧内核本子里 orbita-image-budget / -refs / memory-attach 三种 custom entry） */
 export type WireState = {
@@ -109,6 +111,11 @@ export class TurnWire {
   private writes: Promise<void>[] = [];
   /** 迁移时带来的「此前看到的工具声明」（见 WireState.legacyTools） */
   readonly legacyTools: readonly Tool[];
+  /**
+   * 最近一次请求的上下文（还原形状、注入之前）：通道工具算「此刻用户的语言」用。工具调用总在某次请求的回答之后，
+   * 那一刻会话里的用户消息就是这一份里的——与旧内核读 session.messages 同一个时点的同一批用户消息
+   */
+  private lastMessages: readonly ContextMessage[] = [];
 
   private constructor(conversation: Conversation, state: WireState, attachmentsDir: string, timeZone: string) {
     this.conversation = conversation;
@@ -130,6 +137,11 @@ export class TurnWire {
   static async open(conversation: Conversation, attachmentsDir: string, context: Context): Promise<TurnWire> {
     const state = (await conversation.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(WireDoc, conversation.id))) as WireState, context));
     return new TurnWire(conversation, state, attachmentsDir, Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  }
+
+  /** 此刻用户的语言（shared/reply-language.ts 的规则，按会话历史里用户亲手打的字算）；派发 / 回信时交给主进程 */
+  replyLang(): ReplyLang | undefined {
+    return currentReplyLang(this.lastMessages);
   }
 
   /** 用户附过的图（最近的在前）：slides_insert_image 认 "attached" 用（与旧内核同一个取法） */
@@ -168,6 +180,7 @@ export class TurnWire {
    */
   async transform(messages: readonly Message[], branch: () => readonly unknown[], context: Context): Promise<Message[]> {
     let current = liftMessages(messages, this.customs);
+    this.lastMessages = current;
     current =
       applyImageBudget(
         current,

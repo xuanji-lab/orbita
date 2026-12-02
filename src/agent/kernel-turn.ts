@@ -414,6 +414,7 @@ export async function assembleTurn(
       branch: () => branch.entries,
       attachedImages: () => wire.attachedImages(),
       memoryTurn: () => memoryTurn,
+      replyLang: () => wire.replyLang(),
     }),
   ];
   const scope: DurableToolScope = {
