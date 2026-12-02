@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +20,8 @@ const TZ = "Asia/Singapore";
 const D1 = Date.UTC(2026, 9, 20, 15, 50); // 2026-10-20 23:50 SGT
 const D2 = Date.UTC(2026, 9, 20, 16, 10); // 2026-10-21 00:10 SGT（跨午夜）
 const D3 = Date.UTC(2026, 9, 22, 4);
+/** 「现在」钉在夹具日期之后：账本去重表只留最近 14 天（理由见 task-ledger.test.ts 的 NOW） */
+const NOW = Date.UTC(2026, 9, 24, 4);
 
 function reply(
   id: string,
@@ -177,9 +179,11 @@ const index = boardIndexOf([[["Kimi K3 (Max)", 0.01, 0, 0.02, 1, 1], ["GLM-5.3 (
 
 let dir = "";
 beforeEach(async () => {
+  mock.timers.enable({ apis: ["Date"], now: NOW });
   dir = await mkdtemp(join(tmpdir(), "orbita-day-summary-"));
 });
 afterEach(async () => {
+  mock.timers.reset();
   await rm(dir, { recursive: true, force: true });
 });
 
