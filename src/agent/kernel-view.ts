@@ -50,6 +50,29 @@ type BlockState = { type: string; length: number; args: string };
 
 const LIVE = "pi.live";
 
+const HARNESS_BLOCK = /(?:^|\n)<harness>\n([\s\S]*?)\n<\/harness>\s*$/;
+
+/**
+ * 新内核自带的 bash / read / edit 把截断提示、Full output 路径、退出码、超时、出错原因写成结果末尾的
+ * `<harness>\n[error|warn|info] …\n</harness>` 块（模型看到的就是这一份，不改）。界面与会话记录要的是旧内核那样的结果文字：
+ * 工具卡（renderer 以 main 为准，不认这个块）会把标签原样画出来。这里只改**发给界面、落进会话记录**的那一份：
+ * 块拆掉，error 级的一行原样接在正文后（旧内核的「Command exited with code 3」），info / warn 级包一层方括号
+ * （旧内核的「[Showing lines … Full output: …]」）。措辞仍是新内核的，见报告「预期不同」。没有块的结果原样返回。
+ */
+export function legacyToolText(text: string): string {
+  const match = HARNESS_BLOCK.exec(text);
+  if (match === null) return text;
+  const lines: string[] = [];
+  for (const line of (match[1] ?? "").split("\n")) {
+    if (line.trim() === "") continue;
+    const head = /^\[(error|warn|info)\] ([\s\S]*)$/.exec(line);
+    if (head === null) lines.push(line);
+    else lines.push(head[1] === "error" ? (head[2] ?? "") : `[${head[2] ?? ""}]`);
+  }
+  const body = text.slice(0, match.index);
+  return body === "" ? lines.join("\n") : `${body}\n\n${lines.join("\n")}`;
+}
+
 function textOf(content: UserMessage["content"]): string {
   if (typeof content === "string") return content;
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
@@ -228,7 +251,10 @@ export class KernelView {
       type: "tool_execution_end",
       toolCallId: message.toolCallId,
       toolName: message.toolName,
-      result: { content: message.content, ...(message.details === undefined ? {} : { details: message.details }) },
+      result: {
+        content: message.content.map((block) => (block.type === "text" ? { ...block, text: legacyToolText(block.text) } : block)),
+        ...(message.details === undefined ? {} : { details: message.details }),
+      },
       isError: message.isError,
     });
     this.hooks.toolEnd?.(message.toolCallId);

@@ -5,7 +5,7 @@ import type { ConversationView, EntryRecord } from "@earendil-works/pi-durable";
 import type { AgentEvent } from "../shared/agent-ipc.ts";
 import { applyTranscriptProgress, createTranscriptState, selectTranscript } from "../shared/transcript-state.ts";
 import type { TranscriptItem } from "../shared/transcript.ts";
-import { KernelView } from "./kernel-view.ts";
+import { KernelView, legacyToolText } from "./kernel-view.ts";
 import { TranscriptAdapter } from "./transcript-adapter.ts";
 
 const USAGE = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -155,5 +155,18 @@ describe("KernelView：durable 视图 → 旧内核同形的转录 progress", ()
     const items = r.transcript();
     assert.equal(items.length, 1);
     assert.match(JSON.stringify(items[0]), /新回答/);
+  });
+});
+
+describe("legacyToolText：界面与会话记录里的工具结果是旧内核那样的文字", () => {
+  it("<harness> 块拆掉：error 级原样接在正文后，info / warn 级包方括号；只有说明没有正文时说明就是全部", () => {
+    assert.equal(legacyToolText("out\n\n<harness>\n[error] Command exited with code 3\n</harness>"), "out\n\n\nCommand exited with code 3");
+    assert.equal(
+      legacyToolText("tail\n<harness>\n[info] Full output: /tmp/x.log\n[warn] Output truncated to its end\n</harness>"),
+      "tail\n\n[Full output: /tmp/x.log]\n[Output truncated to its end]",
+    );
+    assert.equal(legacyToolText("<harness>\n[error] Command timed out after 600 seconds\n</harness>"), "Command timed out after 600 seconds");
+    assert.equal(legacyToolText("plain result"), "plain result");
+    assert.equal(legacyToolText("mentions <harness> inline"), "mentions <harness> inline");
   });
 });

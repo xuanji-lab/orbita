@@ -372,6 +372,22 @@ describe("KernelSessions：附图编号", () => {
   });
 });
 
+describe("KernelSessions：工具结果在界面上的文字", () => {
+  it("bash 非零退出：界面与会话记录里没有 <harness> 标签，退出码是一行正文（模型那份不改）", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "echo hi; exit 3" }), { stopReason: "toolUse" }), fauxAssistantMessage("好")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    const tool = r.transcript().find((item) => item.role === "tool");
+    assert.ok(tool !== undefined && tool.role === "tool");
+    const text = tool.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    assert.doesNotMatch(text, /<harness>|\[error\]/);
+    assert.match(text, /hi/);
+    assert.match(text, /exited with code 3/);
+  });
+});
+
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
   it("回显 → phase turn → 流式回答（思考、文字）→ 工具开始 / 结束 → 最终回答 → stats 落盘 → idle，转录归约出与旧内核同样的四条", async () => {
     const cwd = await tempDir();
