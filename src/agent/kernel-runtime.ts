@@ -16,7 +16,7 @@ import type { KernelCommand, KernelMessage, KernelSessionCommand } from "../shar
 import { IntentConfirmWaiter } from "./intent-confirm-wait.ts";
 import { join } from "node:path";
 import { forkMigrator, KernelPool } from "./kernel.ts";
-import { kernelChildTag, reapKernelChildren, tagShellCommand } from "./kernel-children.ts";
+import { kernelChildTag, reapKernelChildren, shellTagger } from "./kernel-children.ts";
 import { KernelSessions } from "./kernel-session.ts";
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
 import { McpHub } from "./mcp.ts";
@@ -93,7 +93,8 @@ async function init(dir: string): Promise<void> {
   const runtime = modelRuntime;
   // 孤儿善后：bash 子进程挂上这个库目录的标签；上一次连主进程一起被杀留下的，现在清掉
   const tag = kernelChildTag(dir);
-  turnRuntime.tagCommand = (command) => tagShellCommand(command, tag);
+  const tagger = shellTagger(tag, process.platform);
+  if (tagger !== undefined) turnRuntime.tagCommand = tagger;
   const reaped = await reapKernelChildren(tag);
   if (reaped > 0) console.error(`[kernel-runtime] 清掉上一次留下的 ${reaped} 个 shell 子进程`);
   pool = new KernelPool({
