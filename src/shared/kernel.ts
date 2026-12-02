@@ -39,6 +39,19 @@ export function isDurableBookRef(piSessionFile: string): boolean {
 }
 
 /**
+ * 被旧版改坏的引用：旧版（0.1.x，旧内核）不认 `durable:<id>`，把它当相对路径交给 pi 的 SessionManager.open →
+ * resolvePath(path, process.cwd()) 拼成绝对路径，并把这个路径写回 meta.piSessionFile。于是只剩「最后一段是 durable:<id>」：
+ * - macOS / Linux：`<启动时的当前目录>/durable:<id>`——打包版从 Finder 启动是 `/durable:<id>`，开发时是 worktree 根下；
+ * - Windows：`<当前目录>\durable:<id>`（盘符路径，反斜杠；pi 的 normalizeWindowsShellPath 也可能给出正斜杠）。
+ * 只认「最后一段恰好是这条会话自己的 durable:<id>」，前面是什么目录都行；规范写法本身不算（isDurableBookRef 管）。
+ */
+export function isStrayDurableBookRef(piSessionFile: string, sessionId: string): boolean {
+  if (isDurableBookRef(piSessionFile)) return false;
+  const last = piSessionFile.split(/[\\/]/).at(-1);
+  return last === durableBookRef(sessionId) && piSessionFile.length > last.length;
+}
+
+/**
  * 旧会话搬不进新内核的原因（meta.durable.failed 存的是 kernel 给的原文，里面夹着条目 id 与英文的技术细节），
  * 归成界面上能用人话说的几类：本子里有新内核还不认识的内容 / 本子读不出来 / 本子的分支顺序被手改过。
  * 原文出自 src/agent/legacy-migrate.ts 的 planLegacyMigration*（只有这三类会让会话转成只读，见 kernel.ts 的 unmigratable）；
