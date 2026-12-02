@@ -14,6 +14,9 @@ import { zh } from "./messages-zh.ts";
  * 新增文案撞到这里时：先想能不能说成中文；确实是专名，再加进白名单并写明它属于哪一类。
  */
 const ALLOWED_LATIN = new Set([
+  // 外部来源页的产品名（别的 agent 工具）：OpenCode（大小写照官方）、Kimi Work（Kimi 的桌面应用）
+  "OpenCode",
+  "Work",
   // 国际单位符号：星系设计面板的密度写 g/cm³（2026-11-24，galaxyDesigner.mix；中文科普里也照写符号）
   "g",
   // 天文单位符号：星系设计面板的物理轨道写 AU（2026-11-26，galaxyDesigner.semiMajorDesc / readout；与 M☉、M⊕ 同列，中文科普里也照写符号）

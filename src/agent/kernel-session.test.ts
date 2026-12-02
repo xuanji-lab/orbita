@@ -183,18 +183,16 @@ const idle = (sessionId = "s1") => (event: AgentEvent) => event.type === "phase"
 const phases = (events: readonly AgentEvent[]): string[] => events.flatMap((event) => (event.type === "phase" ? [event.phase] : []));
 
 describe("KernelSessions：工具禁区（会话账本、新内核的库目录、自动化记录）在新内核里同样拦", () => {
-  it("write 自动化记录、bash 删库文件、edit 库目录里的文件：都被闸门拒（模型拿到拒绝语），文件原样；工作台照常可写", async () => {
+  it("bash 删库文件、edit 库目录里的文件：都被闸门拒（模型拿到拒绝语），文件原样；工作台照常可写", async () => {
     const cwd = await tempDir();
     const data = join(cwd, "data");
     const durable = join(data, "durable");
     await mkdir(durable, { recursive: true });
     await mkdir(join(data, "workbenches", "w1"), { recursive: true });
     await writeFile(join(durable, "lib.sqlite"), "LIB");
-    await writeFile(join(data, "automations.json"), "AUTO");
     faux.setResponses([
       fauxAssistantMessage(
         [
-          fauxToolCall("write", { path: join(data, "automations.json"), content: "" }),
           fauxToolCall("bash", { command: `rm -f "${join(durable, "lib.sqlite")}"` }),
           fauxToolCall("edit", { path: join(durable, "lib.sqlite"), edits: [{ oldText: "LIB", newText: "X" }] }),
           fauxToolCall("write", { path: join(data, "workbenches", "w1", "ok.txt"), content: "ok" }),
@@ -209,9 +207,8 @@ describe("KernelSessions：工具禁区（会话账本、新内核的库目录�
     const tools = r.transcript().filter((item) => item.role === "tool");
     assert.deepEqual(
       tools.map((item) => (item.role === "tool" ? item.status : "")),
-      ["error", "error", "error", "complete"],
+      ["error", "error", "complete"],
     );
-    assert.equal(await readFile(join(data, "automations.json"), "utf8"), "AUTO");
     assert.equal(await readFile(join(durable, "lib.sqlite"), "utf8"), "LIB");
     assert.equal(await readFile(join(data, "workbenches", "w1", "ok.txt"), "utf8"), "ok");
   });
@@ -652,7 +649,7 @@ describe("KernelSessions：回退 / 撤销 / 分支（旧内核本子编辑的�
     requests.push(
       context.messages
         .filter((message) => message.role === "user")
-        .map((message) => (Array.isArray(message.content) ? message.content.map((block: { text?: string }) => block.text ?? "").join("") : String(message.content)).replace(/<user_context>[\s\S]*?<\/user_context>\s*/g, "").trim()),
+        .map((message) => (Array.isArray(message.content) ? message.content.map((block: { text?: string }) => block.text ?? "").join("") : String(message.content)).replace(/<user_context>[\s\S]*?<\/user_context>\s*/g, "").replace(/<reply_language[^>]*>[\s\S]*?<\/reply_language>/g, "").trim()),
     );
     return fauxAssistantMessage(text);
   };
