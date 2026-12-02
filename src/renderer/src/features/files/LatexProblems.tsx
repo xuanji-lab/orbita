@@ -351,14 +351,9 @@ function toItem(issue: LatexIssue | MissingPackage, level: ProblemLevel, t: Mess
   // 中文与拆文案前逐字一致（messages-zh 的 timeout*）。
   const timeout = "timeout" in issue ? issue.timeout : undefined;
   if (timeout !== undefined) {
-    const silent = (timeout.silentMs / 1000).toFixed(1);
+    // 自动停手只剩总时长一类，所以没有 idle 分支可拼
     const total = (timeout.elapsedMs / 1000).toFixed(1);
-    const message =
-      timeout.kind === "idle"
-        ? t.latex.timeoutIdle(silent)
-        : timeout.sawLog
-          ? t.latex.timeoutTotal(total)
-          : t.latex.timeoutTotalNoLog(total);
+    const message = timeout.sawLog ? t.latex.timeoutTotal(total) : t.latex.timeoutTotalNoLog(total);
     return { level, file: issue.file, line: issue.line, message };
   }
   // MissingPackage 有 message / file / line，与 LatexIssue 同形（多一个 packageName）
