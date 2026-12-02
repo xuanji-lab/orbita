@@ -807,7 +807,7 @@ describe("AgentHostCore：新内核那条道", () => {
     assert.ok(r.events.some((event) => event.type === "readTaskRequest"), "kernel 的事件照常交给 onEvent");
   });
 
-  test("kernel 进程意外退出：在跑的会话标「被打断、可继续」并回到空闲，交给善后；落定过的不标", async () => {
+  test("kernel 进程意外退出：与旧内核 agent 进程退出同一个事件（sessionId null 的 failed、同一句话），在跑的会话交给善后", async () => {
     const r = kernelRig();
     const a = r.host.submit({ type: "submit", sessionId: "a", text: "hi", piSessionFile: "/a.jsonl", ...TURN_FIELDS });
     await flush();
@@ -818,10 +818,8 @@ describe("AgentHostCore：新内核那条道", () => {
     r.kernel.exitWith(137);
     assert.deepEqual(r.settled, ["b"]);
     assert.deepEqual(r.exited, [["a"]]);
-    const failed = r.events.find((event) => event.type === "failed");
-    assert.ok(failed !== undefined && failed.type === "failed" && failed.sessionId === "a" && failed.turn === true);
-    assert.ok(r.events.some((event) => event.type === "phase" && event.sessionId === "a" && event.phase === "idle"));
-    assert.ok(!r.events.some((event) => event.type === "failed" && event.sessionId === "b"));
+    const failed = r.events.filter((event) => event.type === "failed");
+    assert.deepEqual(failed, [{ type: "failed", sessionId: null, message: "agent runtime exited with code 137" }]);
   });
 
   test("本子编辑（回退 / 撤销）与分支交给 kernel：子会话带父的树根、分支是新树；回执结掉等待；kernel 退出时等待者被拒", async () => {

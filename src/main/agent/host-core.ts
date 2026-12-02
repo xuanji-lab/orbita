@@ -256,19 +256,19 @@ export class AgentHostCore {
         this.kernelEdits.clear();
         for (const resolvePending of this.pendingKernel.values()) resolvePending(`kernel runtime exited with code ${code}`);
         this.pendingKernel.clear();
-        const message = `kernel runtime exited with code ${code}`;
+        const message = `agent runtime exited with code ${code}`;
         for (const sessionId of running) {
           const pending = this.pendingCreates.get(sessionId);
           if (pending) {
             pending.reject(new Error(message));
             this.pendingCreates.delete(sessionId);
           }
-          // 它正在跑的轮被打断了：标在那句话下面，然后让这条会话空闲（不自动续跑；与旧内核进程退出时同一个说法）
-          this.onEvent({ type: "failed", sessionId, message, turn: true });
-          this.onEvent({ type: "phase", sessionId, phase: "idle" });
         }
         lane.exited(running);
         reject(new Error(message));
+        // 跑轮的进程意外退出：与旧内核 agent 进程退出时同一个事件、同一句话——sessionId null 的 failed。
+        // renderer 据此把所有会话放回空闲、输入框上方报一句；主进程据此收掉子会话通道、撤电脑使用租约（index.ts）
+        this.onEvent({ type: "failed", sessionId: null, message });
       });
     });
     return this.kernelReady;
