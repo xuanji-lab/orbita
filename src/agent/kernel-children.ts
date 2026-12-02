@@ -10,7 +10,10 @@
  * （2026-11-14 实测）；命令行看得到。为什么是 EXIT trap：有 EXIT trap 的 bash 不会把最后一条命令 exec 掉（否则 shell
  * 进程变成那条命令、命令行里的标签就没了），`:` 也不改退出码。认人靠标签而不是 pid 表：pid 会被系统复用。
  *
- * 只在 macOS 实现；Windows 上 bash 子进程随 kernel 进程退出的行为未验证，这里不做。
+ * 只在 macOS 清（reapKernelChildren）；Linux 照旧打标签（与以前一样，进程组杀得到）。**Windows 上不打标签**（shellTagger）：
+ * 有 EXIT trap 的 Git Bash 不再 exec 最后一条命令而是 fork，MSYS fork 出来的进程在 Windows 上的父进程是一个已经退出的中间进程，
+ * 停止时 `taskkill /F /T` 按进程树杀不到它（sleep.exe 一直跑完）；不加 trap 时整棵树都在（2026-12-03 Windows 验收手工剧本：
+ * 加 trap 剩 1 个，不加剩 0 个）。Windows 上本来也没有按标签清孤儿的实现，打标签只剩副作用。
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +23,14 @@ export const KERNEL_CHILD_MARK = "ORBITA_KERNEL_CHILD";
 /** 给 shell 命令打标签（spawnHook 用）：前面加一行 EXIT trap，命令本身一字不动 */
 export function tagShellCommand(command: string, tag: string): string {
   return `trap ': ${KERNEL_CHILD_MARK}=${tag}' EXIT\n${command}`;
+}
+
+/**
+ * 这个平台上给 bash 命令打标签的函数；Windows 不打（见文件头：trap 让 Git Bash fork 出 taskkill 杀不到的进程），返回 undefined。
+ */
+export function shellTagger(tag: string, platform: NodeJS.Platform): ((command: string) => string) | undefined {
+  if (platform === "win32") return undefined;
+  return (command) => tagShellCommand(command, tag);
 }
 
 /** 库目录 → 子进程标签 */

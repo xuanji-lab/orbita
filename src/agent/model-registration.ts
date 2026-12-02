@@ -562,6 +562,28 @@ export function registerAndResolveModel(
 }
 
 /**
+ * Anthropic 协议的第三方网关（地址不是 api.anthropic.com）：去掉 pi-ai 1.5.2 目录给 Claude 5 系型号开的三项「对话中途」能力。
+ * 它们让请求带上旧内核（0.84.3）从不发的形状——messages 里夹 role=system 的消息、工具表末尾的
+ * `__pi_deferred_placeholder__`（defer_loading）、thinking 的 `block_binding` 与每轮的 effort 标记、相应的 beta 头。
+ * 这些是 Anthropic 官方端点 2026 年才有的接口；网关按 Claude 型号 id 借了目录的 compat 也会照发，只转发不翻译的网关
+ * 没事（验收时用户自己的 anthropic-compatible 网关能聊），会翻译协议或校验字段的网关会 400。去掉之后网关上的请求回到旧内核的
+ * 形状（系统提示在顶层 system、工具表就是全部工具、adaptive thinking 不带 block_binding）。官方端点与显式写了 false 的原样。
+ */
+export function withGatewayAnthropicCompat<M extends PiModel>(model: M): M {
+  if (model.api !== "anthropic-messages") return model;
+  let host = "";
+  try {
+    host = new URL(model.baseUrl).hostname;
+  } catch {
+    host = "";
+  }
+  if (host === "api.anthropic.com") return model;
+  const compat = (model.compat ?? {}) as { supportsMidConvoSystemMessages?: boolean; supportsMidConvoToolChanges?: boolean; supportsMidConvoEffort?: boolean };
+  if (compat.supportsMidConvoSystemMessages !== true && compat.supportsMidConvoToolChanges !== true && compat.supportsMidConvoEffort !== true) return model;
+  return { ...model, compat: { ...compat, supportsMidConvoSystemMessages: false, supportsMidConvoToolChanges: false, supportsMidConvoEffort: false } } as M;
+}
+
+/**
  * OpenAI 兼容（openai-completions）端点的两项缺省按旧内核（pi-ai 0.84.3 的 detectCompat）补上，发给模型的请求才与换内核
  * 之前逐字节相同（parity 台子对着 main 217aa326c 比出来的）：
  * - supportsStrictMode：0.84.3 对除 Moonshot / Together / Cloudflare AI Gateway / NVIDIA 外的端点默认支持，每个工具声明带

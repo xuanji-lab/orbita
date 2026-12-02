@@ -25,8 +25,11 @@ async function tempDir(): Promise<string> {
   dirs.push(dir);
   return dir;
 }
+/** 每个用例开的库池：收尾时先关库再删目录——用例中途失败走不到它自己的 closeAll，Windows 上删开着的 .sqlite 报 EBUSY */
+const pools: KernelPool[] = [];
 after(async () => {
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  await Promise.allSettled(pools.map((opened) => opened.closeAll()));
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const faux = fauxProvider({ models: [{ id: "tiny", contextWindow: 100_000, maxTokens: 1000 }] });
@@ -44,7 +47,9 @@ const AGENT: KernelAgent = {
 };
 
 function pool(dir: string, extra: Partial<ConstructorParameters<typeof KernelPool>[0]> = {}): KernelPool {
-  return new KernelPool({ dir, models: () => models, ...extra });
+  const opened = new KernelPool({ dir, models: () => models, ...extra });
+  pools.push(opened);
+  return opened;
 }
 
 /**

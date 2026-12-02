@@ -22,6 +22,45 @@ describe("KernelHost", () => {
     await host.drop("never.sqlite");
     await assert.rejects(host.drop("../x.sqlite"));
   });
+
+  it("退回旧版再升回来：旧版改坏的引用（<目录>/durable:<id>）在库还在时认回来——meta 改回 durable:<id>、补上标记，这一轮按规范引用开；库不在就不动", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-kernel-host-"));
+    dirs.push(dir);
+    await writeFile(join(dir, "s1.sqlite"), "x");
+    const metas = new Map<string, SessionMeta>([
+      ["s1", { id: "s1", title: "t", createdAt: 1, updatedAt: 1, cwd: "/w", piSessionFile: "/durable:s1" } as SessionMeta],
+      ["s2", { id: "s2", title: "t", createdAt: 1, updatedAt: 1, cwd: "/w", piSessionFile: "/durable:s2" } as SessionMeta],
+    ]);
+    const lane = new KernelHost(dir).lane({
+      readMeta: async (id) => metas.get(id) ?? null,
+      setPiSessionFile: async (id, file) => {
+        const meta = metas.get(id);
+        if (meta !== undefined) metas.set(id, { ...meta, piSessionFile: file });
+      },
+      updateDurable: async (id, change) => {
+        const meta = metas.get(id);
+        if (meta !== undefined) metas.set(id, { ...meta, durable: change(meta.durable) });
+      },
+      fork: () => {
+        throw new Error("不该拉起");
+      },
+      reap: () => undefined,
+      now: () => 7,
+    });
+    const route = await lane.route({ sessionId: "s1", type: "submit", piSessionFile: "/durable:s1" });
+    assert.deepEqual(route, { to: "kernel", root: "s1", piSessionFile: "durable:s1" });
+    assert.equal(metas.get("s1")?.piSessionFile, "durable:s1");
+    assert.deepEqual(metas.get("s1")?.durable, { since: 7 });
+    // renderer 缓存的还是改坏的写法：meta 已经改好了，这一轮照样按规范引用开
+    assert.deepEqual(await lane.route({ sessionId: "s1", type: "submit", piSessionFile: "/durable:s1" }), { to: "kernel", root: "s1", piSessionFile: "durable:s1" });
+    // 库不在（s2.sqlite 没有）：不认，引用原样（迁不到是一次性的失败，不转只读）
+    assert.deepEqual(await lane.route({ sessionId: "s2", type: "submit", piSessionFile: "/durable:s2" }), { to: "kernel", root: "s2" });
+    assert.equal(metas.get("s2")?.piSessionFile, "/durable:s2");
+    // 本子编辑：认回来之后交给 kernel（以前 meta 没有 durable 标记，会被当成旧会话交给 agent 进程改一个不存在的本子）
+    metas.set("s1", { ...(metas.get("s1") as SessionMeta), piSessionFile: "C:\\Program Files\\orbita\\durable:s1", durable: undefined });
+    assert.deepEqual(await lane.editRoute("s1"), { to: "kernel", root: "s1" });
+    assert.equal(metas.get("s1")?.piSessionFile, "durable:s1");
+  });
 });
 
 describe("turnRefusal / markAdopted / markSettled：一轮能不能开、会话的新内核标记", () => {

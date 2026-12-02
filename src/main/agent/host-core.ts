@@ -59,7 +59,8 @@ export interface KernelChild {
 const STEER_MISSED_MESSAGE = "steer 到达时这一轮已结束（或刚开机还没接上），注入没送进去——请重发";
 
 /** 开轮交给新内核时带上这棵会话树的根（决定用哪个库：子会话与父同库）；这一轮要迁的旧本子多大 */
-export type KernelTurnRoute = { to: "kernel"; root: string };
+/** piSessionFile：这一轮该用的本子引用与命令里的不同（旧版改坏的 durable 引用被认回来了），按它开 */
+export type KernelTurnRoute = { to: "kernel"; root: string; piSessionFile?: string };
 
 /** 本子编辑交给谁：住在新内核里的会话 → kernel（带树根），还没迁的旧会话 → agent 进程改 pi 本子 */
 export type KernelRoute = { to: "kernel"; root: string } | { to: "legacy" };
@@ -76,7 +77,7 @@ export type KernelRoute = { to: "kernel"; root: string } | { to: "legacy" };
 export interface KernelLane {
   fork: () => KernelChild;
   dir: string;
-  route: (command: { sessionId: string; type: string }) => Promise<KernelTurnRoute>;
+  route: (command: { sessionId: string; type: string; piSessionFile?: string }) => Promise<KernelTurnRoute>;
   editRoute: (sessionId: string) => Promise<KernelRoute>;
   settled: (sessionId: string, result: KernelTurnResult) => void;
   exited: (running: readonly string[]) => void;
@@ -465,7 +466,7 @@ export class AgentHostCore {
   ): Promise<string | null> {
     // 先问这一轮能不能开（不能续的这里抛错），会话记上「住在新内核」
     const route = await this.kernel.route(command);
-    return this.postKernelTurn(command, route.root);
+    return this.postKernelTurn(route.piSessionFile === undefined ? command : { ...command, piSessionFile: route.piSessionFile }, route.root);
   }
 
   /** 交给 kernel 的开轮：与 postTurn 同一个 created 等待规则 */

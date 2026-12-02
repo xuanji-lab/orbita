@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { KERNEL_LIBRARY_NAME, kernelLibraryName, migrationFailureKind } from "./kernel.ts";
+import { isStrayDurableBookRef, KERNEL_LIBRARY_NAME, kernelLibraryName, migrationFailureKind } from "./kernel.ts";
 
 describe("库文件命名", () => {
   it("库名由根会话 id 拼出，且过库名白名单；带路径的不过", () => {
@@ -19,5 +19,19 @@ describe("migrationFailureKind：旧会话转不成新版格式的原因归类�
     assert.equal(migrationFailureKind("迁移失败：ENOENT: no such file or directory, stat '/durable:s1'"), null);
     assert.equal(migrationFailureKind("新内核的库打不开：SQLITE_BUSY"), null);
     assert.equal(migrationFailureKind("迁移途中原件变了（读到的不是同一份），这次不迁"), null);
+  });
+});
+
+describe("isStrayDurableBookRef：旧版把 durable:<id> 当相对路径拼出来的写法", () => {
+  it("最后一段恰好是这条会话的 durable:<id>：macOS 打包版的 /、开发时的 worktree、Windows 的盘符路径（正反斜杠）都认", () => {
+    assert.equal(isStrayDurableBookRef("/durable:s1", "s1"), true);
+    assert.equal(isStrayDurableBookRef("/Users/me/repo/orbita/durable:s1", "s1"), true);
+    assert.equal(isStrayDurableBookRef("C:\\Users\\me\\AppData\\Local\\Programs\\orbita\\durable:s1", "s1"), true);
+    assert.equal(isStrayDurableBookRef("C:/Users/me/durable:s1", "s1"), true);
+  });
+  it("规范写法、别的会话的、普通旧本子都不算", () => {
+    assert.equal(isStrayDurableBookRef("durable:s1", "s1"), false);
+    assert.equal(isStrayDurableBookRef("/durable:s2", "s1"), false);
+    assert.equal(isStrayDurableBookRef("/Users/me/.pi/sessions/2026_s1.jsonl", "s1"), false);
   });
 });

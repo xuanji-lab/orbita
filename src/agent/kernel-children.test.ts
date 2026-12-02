@@ -1,9 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { KERNEL_CHILD_MARK, kernelChildTag, reapKernelChildren, tagShellCommand, taggedProcesses } from "./kernel-children.ts";
+import { KERNEL_CHILD_MARK, kernelChildTag, reapKernelChildren, shellTagger, tagShellCommand, taggedProcesses } from "./kernel-children.ts";
 
 describe("kernel-children：按环境变量标签认 kernel 拉起的 shell 子进程", () => {
+  it("Windows 上不打标签（EXIT trap 让 Git Bash fork 出 taskkill 杀不到的进程）；macOS / Linux 照旧在命令前加 trap", () => {
+    const tag = kernelChildTag("/x/durable");
+    assert.equal(shellTagger(tag, "win32"), undefined);
+    for (const platform of ["darwin", "linux"] as const) {
+      const tagged = shellTagger(tag, platform)?.("sleep 5") ?? "";
+      assert.equal(tagged, tagShellCommand("sleep 5", tag));
+      assert.ok(tagged.startsWith("trap ") && tagged.endsWith("\nsleep 5"), tagged);
+    }
+  });
+
   it("只认挂着这个标签的行，自己除外；不同库目录的标签不同", () => {
     const tag = kernelChildTag("/a/durable");
     assert.notEqual(tag, kernelChildTag("/b/durable"));

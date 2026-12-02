@@ -1237,6 +1237,7 @@ void app.whenReady().then(async () => {
   const kernel = new KernelHost(durableDir);
   const kernelLane = kernel.lane({
     readMeta: (id) => sessions.readMeta(id),
+    setPiSessionFile: (id, file) => sessions.setPiSessionFile(id, file),
     updateDurable: (id, change) => sessions.updateDurable(id, change),
     fork: () => forkKernelRuntime(__dirname, agentProcessEnv),
     idleRecycleMs: kernelIdleRecycleMs(process.env),

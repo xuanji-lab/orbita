@@ -4,7 +4,6 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -35,10 +34,13 @@ before(async () => {
   await mkdir(agentDir, { recursive: true });
   process.env["PI_CODING_AGENT_DIR"] = agentDir;
 });
+/** 每个用例开的库池：收尾时先关库再删目录——用例中途失败走不到它自己的 closeAll，Windows 上删开着的 .sqlite 报 EBUSY */
+const pools: KernelPool[] = [];
 after(async () => {
   if (previousAgentDir === undefined) delete process.env["PI_CODING_AGENT_DIR"];
   else process.env["PI_CODING_AGENT_DIR"] = previousAgentDir;
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  await Promise.allSettled(pools.map((opened) => opened.closeAll()));
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const faux = fauxProvider({ models: [{ id: "tiny", contextWindow: 100_000, maxTokens: 1000 }] });
@@ -125,6 +127,7 @@ async function rig(onEvent?: (event: AgentEvent, rig: Rig) => void, storages: Ma
           },
         }),
   });
+  pools.push(pool);
   const sessions = new KernelSessions({
     pool,
     runtime,
@@ -598,21 +601,32 @@ describe("KernelSessions：停止 / 抢跑 / 切档 / 插话", () => {
 
   it("停止正在跑的 bash：这一轮停下、子进程被杀干净、立刻能再发", async () => {
     const cwd = await tempDir();
-    const marker = `orbita-stop-${Date.now()}`;
-    faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: `sleep 30 # ${marker}` }), { stopReason: "toolUse" }), fauxAssistantMessage("again")]);
+    // 子进程每 50ms 往 beat.txt 记一笔：停止后文件不再长 = 子进程被杀了。两个平台都能验（Windows 上没有 ps，
+    // 且 Git Bash 下 pwd / 进程命令行都不是 node 认的写法）；node 路径换成正斜杠，bash 双引号里不吃反斜杠
+    const node = process.execPath.replace(/\\/g, "/");
+    const beat = join(cwd, "beat.txt");
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: `"${node}" -e "setInterval(() => require('fs').appendFileSync('beat.txt', '.'), 50)"` }), { stopReason: "toolUse" }),
+      fauxAssistantMessage("again"),
+    ]);
     const r = await rig();
     void r.sessions.handle("s1", submit(cwd));
     await r.until((event) => event.type === "progress" && event.progress.type === "item_started" && event.progress.item.role === "tool");
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (let waited = 0; waited < 5000; waited += 50) {
+      if ((await readFile(beat, "utf8").catch(() => "")).length >= 3) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     await r.sessions.handle("s1", { type: "abort", sessionId: "s1" });
     await r.until(idle());
     const tool = r.transcript().find((item) => item.role === "tool");
     assert.match(JSON.stringify(tool), /Operation aborted|aborted/);
     // 被我们自己停下的轮不报回合级失败（那不是模型错误；报出去 renderer 会把已发出的话放回输入框）
     assert.ok(!r.events.some((event) => event.type === "failed" && event.turn === true), "停止不报回合级失败");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const ps = execFileSync("ps", ["-A", "-ww", "-o", "command="]).toString();
-    assert.ok(!ps.includes(marker), "sleep 子进程已被杀");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stopped = (await readFile(beat, "utf8")).length;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.ok(stopped >= 3, "子进程跑起来过");
+    assert.equal((await readFile(beat, "utf8")).length, stopped, "停止之后子进程不再写（已被杀）");
     // 停完立刻能再发
     const before = r.events.length;
     await r.sessions.handle("s1", submit(cwd, { text: "再来" }));
