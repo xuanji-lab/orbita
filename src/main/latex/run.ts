@@ -362,6 +362,8 @@ export class LatexRunner {
         plan.dir,
         key,
         [],
+        // 清理也要能找到引擎（`latexmk -c` 不跑引擎，但同一条 spawn 管线不留两条路径）
+        probe.binDirs,
         // 清理没有步骤可言（只跑一条 latexmk -c），也不收集时序
         null,
         // 清理只看总时长：没有日志可看的工序，静默度没意义（见 spawnLatexmk 的说明）
@@ -503,6 +505,7 @@ export class LatexRunner {
         plan.dir,
         key,
         logCandidates,
+        probe.binDirs,
         // 多步链里每一趟 latexmk 的轮次都从 1 重新数，混在一起会拼出假的轮次
         plan.steps.length === 1 ? rawSteps : null,
       );
@@ -697,6 +700,8 @@ export class LatexRunner {
     cwd: string,
     key: string,
     logPaths: readonly string[],
+    /** TeX 的 bin 目录（探测结果）：前置到子进程 PATH，否则 latexmk 找不到引擎 */
+    binDirs: readonly string[],
     /** 步骤时序的收集器（只记 `Run number N of rule 'x'`，不判成败）；清理时为 null */
     steps: RawStep[] | null = null,
     /** 总时长闸。默认实例级（10 分钟）；清理用同一个 spawn 管线但只看 60 秒 */
@@ -716,6 +721,8 @@ export class LatexRunner {
       const child = spawn(command, argv, {
         cwd,
         windowsHide: true,
+        // latexmk 只是个 Perl 驱动：不给它 TeX 的 bin 目录，它就找不到 pdflatex / xelatex
+        env: latexPathEnv(process.env, binDirs),
         // POSIX 上自成进程组：杀的时候一次带走 latexmk + 引擎 + bibtex
         detached: process.platform !== "win32",
         // stdout 只用来读进度（latexmk 的 "Run number N of rule 'x'"），其余丢弃
@@ -863,6 +870,39 @@ function cleanDirOf(plan: LatexPlan): string {
 /** `latexmk -c` 的 argv。`-outdir` 必须与编译时一致，否则它找不到那组 aux */
 export function cleanArgv(targetDir: string, mainName: string): string[] {
   return ["-c", "-interaction=nonstopmode", `-outdir=${targetDir}`, mainName];
+}
+
+/**
+ * 子进程环境：把 TeX 的 bin 目录前置到 PATH，**其余环境变量原样保留**。
+ *
+ * 为什么必须显式给 env：`spawn` 不传 `env` 就继承 `process.env.PATH`。打包后的
+ * macOS 应用从访达启动时 PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，而 latexmk
+ * 是靠兜底目录（`/Library/TeX/texbin` 等）找到的——目录不在 PATH 上，latexmk
+ * 自己再调 `pdflatex` 就 `command not found`。同一个毛病也碰得上「设置里指定的
+ * latexmk 不在 PATH 上」。
+ *
+ * Windows 的路径变量大小写不定（`Path` / `PATH` / `path`）：**复用已有的那个键名**，
+ * 不再多写一个——同时给 `Path` 与 `PATH` 在不同版本 / 工具链上行为不一致。
+ * 目录只去重前缀内部；PATH 里原有的条目一个不删。
+ */
+export function latexPathEnv(
+  base: NodeJS.ProcessEnv,
+  binDirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const dirs = [...new Set(binDirs.map((dir) => dir.trim()).filter((dir) => dir !== ""))];
+  // 没有 TeX 目录可加：不动环境（不凭空插一个空 PATH）
+  if (dirs.length === 0) return base;
+  const delimiter = platform === "win32" ? ";" : ":";
+  const key =
+    platform === "win32"
+      ? (Object.keys(base).find((name) => name.toUpperCase() === "PATH") ?? "Path")
+      : "PATH";
+  const current = base[key] ?? "";
+  return {
+    ...base,
+    [key]: [...dirs, ...(current === "" ? [] : [current])].join(delimiter),
+  };
 }
 
 /** 目录里的文件名（排序）；目录不存在 / 读不了回 null（= 没编过） */

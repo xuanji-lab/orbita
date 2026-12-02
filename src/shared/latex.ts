@@ -394,6 +394,14 @@ export interface LatexProbeResult {
    * 命中的目录也在里面（它是最后一个、也是真正找到的那个）。
    */
   searched: string[];
+  /**
+   * TeX 的 bin 目录（绝对路径，按优先级）：latexmk 所在目录在前，其后是 PATH 上
+   * 真能找到引擎的目录。**spawn 时把它前置到子进程 PATH**——打包版从访达启动时
+   * PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，latexmk 虽然被兜底目录找到了，
+   * 它自己再调 `pdflatex` 就会 `command not found`。
+   * `ok === false` 时为空数组。
+   */
+  binDirs: string[];
 }
 
 /**

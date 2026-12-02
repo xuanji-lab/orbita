@@ -8,11 +8,11 @@
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LatexProbe } from "./probe.ts";
-import { cleanArgv, cleanResult, LatexRunner, readLogFile, tailLines } from "./run.ts";
+import { cleanArgv, cleanResult, latexPathEnv, LatexRunner, readLogFile, tailLines } from "./run.ts";
 import { latexMaxConcurrent, LATEX_SILENT_HINT_MS, LATEX_TOTAL_TIMEOUT_MS, type LatexResult, type LatexRunOutcome } from "../../shared/latex.ts";
 
 const roots: string[] = [];
@@ -46,6 +46,7 @@ function probe(available = true): LatexProbe {
       source: available ? ("path" as const) : null,
       message: available ? "" : "latexmk was not found.",
       searched: available ? ["/usr/bin"] : ["/usr/bin", "/opt/texlive"],
+      binDirs: [],
     }),
     refresh: () => undefined,
   };
@@ -817,6 +818,89 @@ describe("LatexRunner —— 无事可做不是失败（D4：mtime 只是兵底�
     const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
     assert.equal(result.status, "compile-error");
     assert.match(result.errors[0]?.message ?? "", /no PDF was found/);
+  });
+});
+
+describe("LatexRunner —— 子进程的 PATH（D5：兜底找到的 latexmk 调不到引擎）", () => {
+  test("spawn 的 env：PATH 以 latexmk 目录、再引擎目录开头，原条目一个不少", async () => {
+    const dir = plainProject();
+    const texbin = join(dir, "texbin");
+    const engines = join(dir, "engines");
+    // 假编译器把自己的 PATH 写进文件：测的是 spawn 真交给子进程的环境
+    writeFileSync(
+      join(dir, "fake-path.mjs"),
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        "const dir = process.argv[2];",
+        'writeFileSync(join(dir, "child-path.txt"), process.env.PATH ?? "");',
+      ].join(String.fromCharCode(10)),
+      "utf8",
+    );
+    mkdirSync(join(dir, ".orbita"), { recursive: true });
+    writeFileSync(
+      join(dir, ".orbita", "latex.json"),
+      JSON.stringify({ recipe: [nodeExe, join(dir, "fake-path.mjs"), "%DIR%"] }),
+      "utf8",
+    );
+    const fakeProbe: LatexProbe = {
+      probe: async () => ({
+        ok: true,
+        latexmk: join(texbin, "latexmk"),
+        version: "Latexmk … Version 0.0 (fake)",
+        engines: ["pdf"],
+        source: "common",
+        message: "",
+        searched: [texbin],
+        binDirs: [texbin, engines],
+      }),
+      refresh: () => undefined,
+    };
+    // 假脚本不写产物，编译会以 compile-error 收尾；这个用例只看子进程拿到的 PATH
+    void resultOf(await new LatexRunner(fakeProbe).compile({ dir }));
+
+    const childPath = readFileSync(join(dir, "child-path.txt"), "utf8");
+    const delimiter = process.platform === "win32" ? ";" : ":";
+    assert.ok(
+      childPath.startsWith(`${texbin}${delimiter}${engines}${delimiter}`),
+      `子进程 PATH 开头是：${childPath.slice(0, 200)}`,
+    );
+    const original = process.env.PATH ?? "";
+    for (const entry of original.split(delimiter).filter((item) => item !== "")) {
+      assert.ok(childPath.split(delimiter).includes(entry), `原 PATH 条目丢了：${entry}`);
+    }
+  });
+
+  test("latexPathEnv：POSIX 前置并去重，原条目与其它环境变量保留", () => {
+    const env = latexPathEnv({ PATH: "/usr/bin:/bin", HOME: "/h" }, ["/tex/X", "/tex/Y", "/tex/X"], "linux");
+    assert.equal(env["PATH"], "/tex/X:/tex/Y:/usr/bin:/bin");
+    assert.equal(env["HOME"], "/h");
+  });
+
+  test("latexPathEnv：Windows 复用已有的 Path 键名，不添第二个 PATH", () => {
+    const env = latexPathEnv(
+      { Path: String.raw`C:\Windows;C:\Windows\System32`, TEMP: "T" },
+      [String.raw`C:\texlive\bin`, String.raw`C:\miktex\bin`],
+      "win32",
+    );
+    assert.equal(
+      env["Path"],
+      String.raw`C:\texlive\bin;C:\miktex\bin;C:\Windows;C:\Windows\System32`,
+    );
+    assert.equal("PATH" in env, false, "不能多写一个大小写不同的 PATH");
+    assert.equal(env["TEMP"], "T");
+  });
+
+  test("latexPathEnv：已有的键是小写 path 也照样复用", () => {
+    const env = latexPathEnv({ path: String.raw`C:\Windows` }, [String.raw`C:\texlive\bin`], "win32");
+    assert.equal(env["path"], String.raw`C:\texlive\bin;C:\Windows`);
+    assert.equal("PATH" in env || "Path" in env, false);
+  });
+
+  test("latexPathEnv：没有 TeX 目录可前置时不动环境", () => {
+    const base = { PATH: "/usr/bin" };
+    assert.equal(latexPathEnv(base, [], "linux"), base);
+    assert.equal(latexPathEnv(base, ["  "], "linux"), base);
   });
 });
 
