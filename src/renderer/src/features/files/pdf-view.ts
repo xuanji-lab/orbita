@@ -260,21 +260,87 @@ export function jumpAction(input: {
 }
 
 /**
- * 落点页锚（PdfView 的 syncAnchorPageRef）收到的事件。
+ * 落点锚（PdfView 的 syncAnchorRef）收到的事件。
  *
- * 为什么要它：「重排停在那一页」需要一个页号，但**落点页**只在用户没有表达新位置时
+ * 为什么要它：「重排停在落点那里」需要一个位置，但**落点**只在用户没有表达新位置时
  * 才算数。此前只清了滚轮与按下指针，于是「落点在第 2 页 → 页码输入改 1 → 改窗口」
- * 会被重排拉回第 2 页（2026-12 独立验收 P3）——页码输入等显式跳页也是用户的新意图。
+ * 会被重排拉回第 2 页（2026-12 独立验收 P3）——页码输入等显式跳页也是用户的新意图；
+ * 键盘（PageUp / 方向键 / 空格 / Home / End）滚走同理（2026-12 Mac 验收）。
  */
-export type PdfAnchorEvent = { kind: "landed"; page: number } | { kind: "navigated" } | { kind: "user-scrolled" };
+export type PdfAnchorEvent =
+  | { kind: "landed"; page: number; at: number }
+  | { kind: "navigated" }
+  | { kind: "user-scrolled" };
 
 /**
- * 落点页锚的下一个值。只有落地记页（`landed`）；任何导航（页码输入、上一页 / 下一页、
- * 缩略图、搜索命中、引用跳转）与自己滚走（滚轮 / 按下指针）都作废成 null——重排随后
- * 退回「当前页」，用户最后那一次导航说了算。
+ * 落点锚：落点在第 `page` 页、页内 `at`（0–1，按页高的比例）处。
+ *
+ * 记「点」不记「页」：落点把目标放在视口上部三分之一，若只记页，重排后停在页首——
+ * 1900×1000 落点后改一次窗口再改回，落点那一行掉出视口（2026-12 Mac 验收）。
+ * 比例与缩放无关：适宽 / 适页、改窗口之后同一个比例还是同一行字。
  */
-export function nextSyncAnchor(event: PdfAnchorEvent): number | null {
-  return event.kind === "landed" ? event.page : null;
+export interface PdfSyncAnchor {
+  page: number;
+  at: number;
+}
+
+/**
+ * 落点锚的下一个值。只有落地记点（`landed`）；任何导航（页码输入、上一页 / 下一页、
+ * 缩略图、搜索命中、引用跳转）与用户自己滚走（不论滚轮、拖滚动条、键盘还是将来新加的
+ * 滚动入口——见 scrollCause）都作废成 null，重排随后退回「当前页」。
+ */
+export function nextSyncAnchor(event: PdfAnchorEvent): PdfSyncAnchor | null {
+  if (event.kind !== "landed") return null;
+  return { page: event.page, at: Math.min(1, Math.max(0, Number.isFinite(event.at) ? event.at : 0)) };
+}
+
+/**
+ * 重排后让落点那一点回到视口上部三分之一（与落点时 scrollPageRectIntoView 同一条几何）。
+ * `viewport` 是滚动层的可见高度；越界夹到 0。
+ */
+export function scrollTopForAnchor(boxes: readonly PageBox[], anchor: PdfSyncAnchor, viewport: number): number {
+  if (boxes.length === 0) return 0;
+  const index = Math.min(boxes.length - 1, Math.max(0, Math.round(anchor.page) - 1));
+  const box = boxes[index];
+  if (box === undefined) return 0;
+  return Math.max(0, box.top + anchor.at * box.height - viewport / 3);
+}
+
+/** 滚动层在某一刻的几何：scrollTop 与决定它可滚范围的三条尺寸 */
+export interface ScrollSnapshot {
+  top: number;
+  scrollHeight: number;
+  clientHeight: number;
+  clientWidth: number;
+}
+
+/**
+ * 一次 scroll 事件是谁滚的。
+ *
+ * - `programmatic`：我们自己设的 scrollTop（落点、跳页、重排、搜索精调）——事件里的位置
+ *   就是最后一次程序化设置留下的位置（±1px 取整误差），且滚动层尺寸没变。
+ * - `layout`：滚动层尺寸变了（改窗口、拖分栏、缩放重排），浏览器把 scrollTop 夹进新范围
+ *   发出的事件。不是用户的意图，不能作废落点锚——重排随后会把位置摆回落点。
+ * - `user`：其余一切。不枚举输入设备：滚轮、拖滚动条、触控板、PageUp / PageDown / 方向键 /
+ *   空格 / Home / End，以及将来新加的滚动入口都落在这里（以前只认 wheel 与 pointerdown，
+ *   键盘翻页滚走后改窗口会被拉回落点页——2026-12 Mac 验收）。
+ *
+ * `expected` 是上一次程序化设置后的快照（已被一次 scroll 事件消费就传 null），`lastSeen`
+ * 是上一次 scroll 事件或程序化设置时的快照；两者都没有时没有比较基准，按 `layout` 算。
+ */
+export function scrollCause(
+  now: ScrollSnapshot,
+  expected: ScrollSnapshot | null,
+  lastSeen: ScrollSnapshot | null,
+): "programmatic" | "layout" | "user" {
+  const sameBox = (a: ScrollSnapshot, b: ScrollSnapshot): boolean =>
+    Math.abs(a.scrollHeight - b.scrollHeight) <= 1 &&
+    Math.abs(a.clientHeight - b.clientHeight) <= 1 &&
+    Math.abs(a.clientWidth - b.clientWidth) <= 1;
+  if (expected !== null && sameBox(now, expected) && Math.abs(now.top - expected.top) <= 1) return "programmatic";
+  const base = expected ?? lastSeen;
+  if (base === null || !sameBox(now, base)) return "layout";
+  return "user";
 }
 
 /* ------------------------------------------------------------------------- *
