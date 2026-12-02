@@ -16,7 +16,7 @@ import { applyTranscriptProgress, createTranscriptState, selectTranscript } from
 import type { TranscriptItem } from "../shared/transcript.ts";
 import { IntentConfirmWaiter } from "./intent-confirm-wait.ts";
 import { KernelPool, SessionHistoryDoc, SessionIndexDoc } from "./kernel.ts";
-import { compactionSummary, contextUsage, KernelSessions } from "./kernel-session.ts";
+import { compactionSummary, contextUsage, KernelSessions, unansweredSinceCompaction } from "./kernel-session.ts";
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
 import { McpHub } from "./mcp.ts";
 import { isToolReply, RequestBroker, toolReplyResult } from "./request-broker.ts";
@@ -471,7 +471,7 @@ describe("KernelSessions：一轮的事件与旧内核同形", () => {
       const conversation = await libraryHarness.conversation(index as never, BACKGROUND_CONTEXT);
       const read = await conversation?.context(BACKGROUND_CONTEXT);
       assert.ok(read !== undefined);
-      return { reported: lastStats.stats.contextUsage, fromFullRead: contextUsage(read.messages, read.head?.kind === "pi.compaction", 100_000) };
+      return { reported: lastStats.stats.contextUsage, fromFullRead: contextUsage(read.messages, unansweredSinceCompaction(read), 100_000) };
     };
     faux.setResponses([fauxAssistantMessage("答完"), fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
     const r = await rig();
@@ -693,6 +693,28 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     assert.ok(!r.events.some((event) => event.type === "failed"));
   });
 
+  it("手动压缩之后：底栏上下文占用到下一次回答前是未知；界碑 tokensAfter 与旧内核同口径（摘要 + 保留的消息，不含系统提示与工具声明）", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([fauxAssistantMessage("第一轮答"), fauxAssistantMessage("第二轮答"), fauxAssistantMessage("## Goal\n摘要正文"), fauxAssistantMessage("第三轮答")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd, { text: "一" }));
+    await r.until(idle());
+    await r.sessions.handle("s1", submit(cwd, { text: "二" }));
+    await r.until((event) => r.events.filter(idle()).length >= 2 && idle()(event));
+    await r.sessions.handle("s1", { ...submit(cwd), type: "compact" } as Extract<AgentCommand, { type: "compact" }>);
+    const record = await r.until((event) => event.type === "compaction");
+    await r.until((event) => event.type === "stats" && event.persist === true && r.events.indexOf(event) > r.events.indexOf(record));
+    const afterCompaction = r.events.filter((event) => event.type === "stats" && event.persist === true && r.events.indexOf(event) > r.events.indexOf(record)).at(-1);
+    assert.ok(afterCompaction?.type === "stats");
+    assert.deepEqual(afterCompaction.stats.contextUsage, { tokens: null, contextWindow: afterCompaction.stats.contextUsage?.contextWindow, percent: null });
+    // 系统提示 + 工具声明有上万 token；旧内核的 estimatedTokensAfter 只数压缩后的消息（pi 0.84.3 buildSessionContext 不含系统消息）
+    assert.ok(record.type === "compaction" && typeof record.record.tokensAfter === "number" && record.record.tokensAfter < 200, String(record.type === "compaction" ? record.record.tokensAfter : ""));
+    await r.sessions.handle("s1", submit(cwd, { text: "三" }));
+    await r.until((event) => r.events.filter(idle()).length >= 4 && idle()(event));
+    const next = r.events.filter((event) => event.type === "stats" && event.persist === true).at(-1);
+    assert.ok(next?.type === "stats" && typeof next.stats.contextUsage?.tokens === "number", JSON.stringify(next));
+  });
+
   it("停止一次正在进行的压缩：与旧内核一样报一行 Compaction cancelled，再 idle", async () => {
     const cwd = await tempDir();
     faux.setResponses([
@@ -859,6 +881,15 @@ describe("contextUsage / compactionSummary", () => {
     assert.ok(usage !== null && usage.tokens !== null && usage.tokens > 100);
     assert.deepEqual(contextUsage([user], true, 1000), { tokens: null, contextWindow: 1000, percent: null });
     assert.equal(contextUsage([user, assistant(50, "aborted")], false, 0), null);
+  });
+  it("压缩之后有没有新回答：只认压缩条目之后写下的回答，压缩保留下来的旧回答不算", () => {
+    const head = { id: 5, kind: "pi.compaction" } as never;
+    const kept = { id: 3, kind: "pi.assistant" } as never;
+    const fresh = { id: 7, kind: "pi.assistant" } as never;
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept], contributions: [[], [assistant(900)]] }), true);
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept, fresh], contributions: [[], [assistant(900)], [assistant(30, "error")]] }), true);
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept, fresh], contributions: [[], [assistant(900)], [assistant(30)]] }), false);
+    assert.equal(unansweredSinceCompaction({ head: undefined, entries: [kept], contributions: [[assistant(900)]] }), false);
   });
   it("剥掉 durable 给摘要包的前后缀", () => {
     const text = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n正文\n</summary>";
