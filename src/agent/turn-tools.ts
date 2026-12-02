@@ -11,10 +11,13 @@ import { createAutomationTools } from "./automation-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { createChannelTools } from "./channel-tools.ts";
 import { createDocTools } from "./doc-tools.ts";
+import { createDocxExportTools } from "./docx-export-tools.ts";
 import { createDocxTools } from "./docx-tools.ts";
 import { createGoalTools } from "./goal-tools.ts";
 import { createImageTools } from "./image-tools.ts";
+import { createLatexTools } from "./latex-tools.ts";
 import { createMemoryTools } from "./memory-tools.ts";
+import { createOfficeTools } from "./office-tools.ts";
 import { createPdfTools } from "./pdf-tools.ts";
 import { createPlanTools, type PlanToolOptions } from "./plan-tools.ts";
 import { createPluginTools } from "./plugin-tools.ts";
@@ -153,6 +156,18 @@ export function createTurnTools(deps: TurnToolDeps): ToolDefinition[] {
       // 授权目录与开轮目录清单同源：prompt 里说「你可以去这些目录」，这里就认这些
       authorizedDirs: [command.cwd, ...(command.directories?.attached ?? [])],
     }),
+    // agent 的 LaTeX 工具：compile_latex / latex_packages / edit_bib。latexmk 与 .log 解析在主进程
+    // （main/latex/），这里只翻译参数；目录授权在主进程按会话名单硬校验
+    ...createLatexTools(broker, command.sessionId, {
+      cwd: command.cwd,
+      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+    }),
+    // Office（./office-tools.ts）：read_office / edit_office。OfficeCLI 子进程、备份与
+    // 改动清单在主进程（office/service.ts）；这一层只翻译参数
+    ...createOfficeTools(broker, command.sessionId, { cwd: command.cwd }),
+    // Word 导出：export_docx。pandoc / 模板体检 / OOXML 后处理 / 原子写都在主进程
+    // （main/docx-export/），这里只翻译参数与把产物交给右栏打开
+    ...createDocxExportTools(broker, command.sessionId, { cwd: command.cwd }),
     ...createChannelTools(broker, command.sessionId, flags.role),
     ...(flags.memoryTools
       ? createMemoryTools(broker, command.sessionId, {

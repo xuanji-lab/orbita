@@ -19,7 +19,7 @@ import { KernelPool, SessionHistoryDoc, SessionIndexDoc } from "./kernel.ts";
 import { compactionSummary, contextUsage, KernelSessions } from "./kernel-session.ts";
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
 import { McpHub } from "./mcp.ts";
-import { RequestBroker, toolReplyResult } from "./request-broker.ts";
+import { isToolReply, RequestBroker, toolReplyResult } from "./request-broker.ts";
 
 const dirs: string[] = [];
 async function tempDir(): Promise<string> {
@@ -211,6 +211,47 @@ describe("KernelSessions：工具禁区（会话账本、新内核的库目录�
     );
     assert.equal(await readFile(join(durable, "lib.sqlite"), "utf8"), "LIB");
     assert.equal(await readFile(join(data, "workbenches", "w1", "ok.txt"), "utf8"), "ok");
+  });
+});
+
+/**
+ * 主进程的回执经 kernel-runtime.ts 同一条路（isToolReply → toolReplyResult → broker.resolve）送到在途的工具调用。
+ * 回执类型漏进白名单（request-broker.ts 的 TOOL_REPLY_TYPES）时这里等满超时变红，不是只验工具注册了。
+ */
+function replyLikeKernelRuntime(r: Rig, reply: AgentCommand): void {
+  assert.ok(isToolReply(reply), `${reply.type} 不在回执白名单里：kernel 会把它静默丢掉`);
+  r.broker.resolve(reply.requestId, toolReplyResult(reply));
+}
+
+describe("KernelSessions：main 分叉后新长的工具，主进程回执送得到在途调用", () => {
+  it("LaTeX（compile_latex / latex_packages）、Office（read_office）、Word 导出（export_docx）：回执的错误原文到了工具结果里", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("compile_latex", {}),
+          fauxToolCall("latex_packages", { missing: ["ctexart.cls"] }),
+          fauxToolCall("read_office", { path: "a.xlsx" }),
+          fauxToolCall("export_docx", { source: "a.md", out: "a.docx" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("好"),
+    ]);
+    const r = await rig((event, self) => {
+      const reply = (type: AgentCommand["type"], extra: Record<string, unknown>): void => {
+        setTimeout(() => replyLikeKernelRuntime(self, { type, requestId: (event as { requestId: string }).requestId, ok: false, ...extra } as AgentCommand), 10);
+      };
+      if (event.type === "latexRequest") reply("latexResult", { error: "MARK-latex" });
+      if (event.type === "latexPackageRequest") reply("latexPackageResult", { error: "MARK-latex-package" });
+      if (event.type === "officeRequest") reply("officeResult", { error: "MARK-office" });
+      if (event.type === "docxExportRequest") reply("docxExportResult", { code: "pandoc-failed", error: "MARK-docx-export", warnings: [] });
+    });
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    const tools = r.transcript().filter((item) => item.role === "tool");
+    const text = JSON.stringify(tools.map((item) => (item.role === "tool" ? item.content : null)));
+    for (const mark of ["MARK-latex", "MARK-latex-package", "MARK-office", "MARK-docx-export"]) assert.ok(text.includes(mark), `${mark} 没到工具结果：${text.slice(0, 400)}`);
   });
 });
 

@@ -70,7 +70,14 @@ export type ToolReplyCommand = Extract<
       | "terminalResult"
       | "delegateResult"
       | "automationResult"
-      | "channelSendResult";
+      | "channelSendResult"
+      | "docxEditResult"
+      | "computerUseResult"
+      | "latexResult"
+      | "latexPackageResult"
+      | "officeResult"
+      | "docxExportResult"
+      | "subAgentResult";
   }
 >;
 
@@ -92,6 +99,15 @@ const TOOL_REPLY_TYPES: ReadonlySet<string> = new Set<ToolReplyCommand["type"]>(
   "delegateResult",
   "automationResult",
   "channelSendResult",
+  // main 分叉后新长的工具（edit_docx、电脑使用、LaTeX、Office、Word 导出、子智能体）：漏一个，那个工具的回执就被
+  // kernel 进程静默丢掉、工具等满超时（类型上 KernelReplyCommand 自动包含它们，typecheck 拦不住）
+  "docxEditResult",
+  "computerUseResult",
+  "latexResult",
+  "latexPackageResult",
+  "officeResult",
+  "docxExportResult",
+  "subAgentResult",
 ]);
 
 export function isToolReply(command: AgentCommand): command is ToolReplyCommand {
@@ -133,7 +149,8 @@ export function toolReplyResult(command: ToolReplyCommand): unknown {
         ? { ok: true, messageId: command.messageId }
         : { ok: false, error: command.error ?? "Send failed" };
     default:
-      // 派发参考 / 插件 / 记忆召回与记忆工具 / 演示文稿与文档导出 / 终端 / 自动化：形状即契约（ok 双分支），原样给
+      // 派发参考 / 插件 / 记忆召回与记忆工具 / 演示文稿与文档导出 / 终端 / 自动化 / docx 修订 / 电脑使用 / LaTeX /
+      // Office / Word 导出 / 子智能体：形状即契约（ok 双分支），原样给（与旧内核的 requestBroker.resolve(id, command) 同）
       return command;
   }
 }

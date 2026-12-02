@@ -452,6 +452,23 @@ describe("回执回到 kernel —— 载荷逐字段（漏一个字段，工具�
     assert.equal(ctx.kernel().replies().length, 2);
   });
 
+  test("main 分叉后新长的工具回执（docx 修订 / 电脑使用 / LaTeX / 缺包 / Office / Word 导出 / 子智能体）回到发出请求的 kernel 进程", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ctx = await kernelRequesting(["d1", "c1", "l1", "p1", "o1", "x1", "s1"]);
+    ctx.host.answerDocxEdit("d1", { ok: false, error: "e" } as never);
+    ctx.host.answerComputerUse("c1", { ok: false, error: "e" });
+    ctx.host.answerLatex("l1", { ok: false, error: "e" });
+    ctx.host.answerLatexPackage("p1", { ok: false, error: "e" } as never);
+    ctx.host.answerOffice("o1", { ok: false, error: "e" } as never);
+    ctx.host.answerDocxExport("x1", { ok: false, code: "pandoc-failed", error: "e", warnings: [] });
+    ctx.host.answerSubAgent("s1", { ok: false, error: "e" });
+    assert.equal(ctx.forks(), 0, "回执不为家务进程拉起任何东西");
+    assert.deepEqual(
+      ctx.kernel().replies().map((reply) => `${reply.type}:${reply.requestId}`),
+      ["docxEditResult:d1", "computerUseResult:c1", "latexResult:l1", "latexPackageResult:p1", "officeResult:o1", "docxExportResult:x1", "subAgentResult:s1"],
+    );
+  });
+
   test("answerModelCosts：成功带 text，失败只带 error", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const ctx = await kernelRequesting(["r1", "r2"]);

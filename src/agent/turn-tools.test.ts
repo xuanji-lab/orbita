@@ -61,11 +61,12 @@ describe("turn-tools：两个内核共用的一轮工具装配", () => {
 });
 
 /**
- * 工具名的全序是提示缓存前缀的一部分（两个内核发给模型的工具数组都从这张清单来）：
+ * 工具名的全序是提示缓存前缀的一部分（发给模型的工具数组从这张清单来）：
  * 顺序变了 = 每条会话的缓存从工具清单处失效一次。改顺序必须是有意的，连这张黄金名单一起改。
+ * 顺序以换内核之前 main 的旧主循环（runtime.ts openTurn 的 customTools）为准。
  */
 const ROOT_ORDER = [
-  "read_pdf", "read_docx", "show_image", "update_plan", "update_goal", "create_skill", "add_mcp_server",
+  "read_pdf", "cite_pdf", "read_docx", "edit_docx", "show_image", "update_plan", "update_goal", "create_skill", "add_mcp_server",
   "install_plugin", "preview_plugin", "list_plugins", "show_plugin_board", "read_task",
   "browser_navigate", "browser_observe", "browser_extract", "browser_wait_for", "browser_console_messages",
   "browser_network_requests", "browser_screenshot", "browser_tabs", "browser_scroll", "browser_click", "browser_type",
@@ -73,6 +74,7 @@ const ROOT_ORDER = [
   "slides_create", "slides_read", "slides_write", "slides_edit", "slides_insert_image", "slides_export",
   "doc_open", "doc_insert_image", "doc_export",
   "terminal_open", "terminal_execute", "terminal_read", "terminal_list", "terminal_interrupt", "terminal_close",
+  "compile_latex", "latex_packages", "edit_bib", "read_office", "edit_office", "export_docx",
   "delegate", "reply_subsession", "model_costs", "memory_search", "memory_revise", "memory_retire",
   "automation_create", "automation_list", "automation_cancel",
 ];
