@@ -10937,12 +10937,21 @@ a.latex-setup-action {
   border-radius: var(--radius-md);
   background: var(--color-bg-app);
 }
+/* 卡的主体是一颗整块可点的 <button>：浏览器默认的按钮脸（ButtonFace）不随主题走，
+   暗档铺出来是一块浅灰，卡上 tertiary 引文压上去只有 1.76:1（2026-12 独立验收实测）。
+   它是「透明按钮」——底色交给卡的 .pdf-annot-card，这里只清掉 UA 的底 / 框 / 内边距。
+   焦点环走全局 :focus-visible，不在这里重置 outline。 */
 .pdf-annot-card-main {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   flex: 1 1 auto;
   min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
   text-align: left;
 }
 .pdf-annot-card-comment {
