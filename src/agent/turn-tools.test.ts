@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { mkdtemp, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ToolContext } from "./agent-shapes.ts";
 import type { AgentCommand } from "../shared/agent-ipc.ts";
 import { RequestBroker } from "./request-broker.ts";
 import { createTurnTools, turnToolFlags, type TurnInput } from "./turn-tools.ts";
@@ -111,5 +115,31 @@ describe("turn-tools：工具名全序（黄金名单）", () => {
       (name) => !/^(install_plugin|preview_plugin|list_plugins|show_plugin_board|delegate|reply_subsession|model_costs|memory_|automation_)/.test(name),
     );
     assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true, directories: CHILD })), [...childOrder, "report_to_parent"]);
+  });
+});
+
+describe("turn-tools：show_image 拿到会话工作台（main 的 251716ab6）", () => {
+  it("白名单外的图拷进 <工作台>/shots/，回执给拷过去的路径", async () => {
+    const workbench = await mkdtemp(join(tmpdir(), "orbita-tt-wb-"));
+    const elsewhere = await mkdtemp(join(tmpdir(), "orbita-tt-src-"));
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+    await writeFile(join(elsewhere, "fig.png"), png);
+    const command = submit({ cwd: "/tmp/ws-none", directories: { workbench, attached: [] } });
+    const tools = createTurnTools({
+      command,
+      flags: turnToolFlags(command),
+      broker: new RequestBroker(() => undefined),
+      mcpTools: [],
+      planOptions: { planFirst: false, branch: () => [], state: { stopping: false } },
+      branch: () => [],
+      attachedImages: () => [],
+      memoryTurn: () => 1,
+      replyLang: () => undefined,
+    });
+    const showImage = tools.find((tool) => tool.name === "show_image");
+    assert.ok(showImage !== undefined);
+    const result = await showImage.execute("c1", { paths: [join(elsewhere, "fig.png")] }, undefined, undefined, {} as ToolContext);
+    assert.deepEqual(await readdir(join(workbench, "shots")), ["fig.png"]);
+    assert.ok(JSON.stringify(result).includes(join(workbench, "shots", "fig.png")));
   });
 });
