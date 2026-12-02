@@ -209,6 +209,26 @@ describe("synctexCommand / synctexFile", () => {
     assert.equal(synctexCommand(null, "linux", () => false), "synctex");
   });
 
+  test("latexmk 是 TinyTeX 的软链：同目录没有 synctex，就到 binDirs（已顺着软链找到的真目录）里找", () => {
+    // 本机形状：tlmgr install synctex 只装进 TinyTeX/bin，不往 /usr/local/bin 补软链
+    const tiny = "/Users/u/Library/TinyTeX/bin/universal-darwin";
+    const exists = (path: string): boolean => path === `${tiny}/synctex`;
+    assert.equal(
+      synctexCommand("/usr/local/bin/latexmk", "darwin", exists, ["/usr/local/bin", tiny]),
+      `${tiny}/synctex`,
+    );
+    // latexmk 同目录有就用同目录的（优先级不变）
+    assert.equal(
+      synctexCommand("/usr/local/bin/latexmk", "darwin", () => true, [tiny]),
+      "/usr/local/bin/synctex",
+    );
+  });
+
+  test("latexmk 是裸名字也能在 PATH 目录里找到绝对路径；都没有才回裸 synctex", () => {
+    assert.equal(synctexCommand("latexmk", "linux", (path) => path === "/opt/tex/synctex", ["/opt/tex"]), "/opt/tex/synctex");
+    assert.equal(synctexCommand("latexmk", "linux", () => false, ["/opt/tex"]), "synctex");
+  });
+
   test("索引文件认 .synctex.gz 与未压缩的 .synctex", () => {
     const pdf = resolve("proj", "build", "main.pdf");
     assert.equal(
@@ -284,6 +304,37 @@ describe("forwardSearch / reverseSearch", () => {
     assert.equal(outcome.ok, true);
     assert.equal(deps.calls.length, 1);
     assert.deepEqual(deps.calls[0], ["synctex", "view", "-i", `4:1:${source}`, "-o", pdf]);
+  });
+
+  test("searchDirs 传到了命令查找：起的是 binDirs 里的那个 synctex，不是裸名字", async () => {
+    const tiny = resolve("/tex/bin");
+    const synctex = resolve(tiny, process.platform === "win32" ? "synctex.exe" : "synctex");
+    const deps = fakeDeps({ exists: (path) => path === pdf || path.endsWith(".synctex.gz") || path === synctex, result: { stdout: VIEW_ONE_PAGE } });
+    await forwardSearch(
+      { dir, pdf, file: source, line: 4, column: 1, latexmk: resolve("/usr/local/bin/latexmk"), binDirs: [tiny] },
+      deps,
+    );
+    assert.equal(deps.calls[0]?.[0], synctex);
+  });
+
+  test("起 synctex 时子进程 PATH 前置 binDirs（与编译同一份），进程 PATH 里的 synctex 也找得到", async () => {
+    if (process.platform === "win32") return; // 路径分隔符与 PATH 键名的 Windows 形状由 latexPathEnv / pathDirsOf 自己的单测盖
+    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+    const deps: SynctexDeps = {
+      platform: "darwin",
+      env: { PATH: "/usr/bin:/opt/elsewhere", HOME: "/Users/u" },
+      exists: (path) => path === pdf || path.endsWith(".synctex.gz") || path === "/opt/elsewhere/synctex",
+      run: (_command, _argv, _cwd, env) => {
+        seen.push(env);
+        return Promise.resolve({ code: 0, stdout: VIEW_ONE_PAGE, stderr: "", spawnError: null });
+      },
+    };
+    const calls: string[] = [];
+    const wrapped: SynctexDeps = { ...deps, run: (command, argv, cwd, env) => (calls.push(command), deps.run(command, argv, cwd, env)) };
+    await forwardSearch({ dir, pdf, file: source, line: 4, column: 1, latexmk: "/usr/local/bin/latexmk", binDirs: ["/tex/bin"] }, wrapped);
+    assert.equal(calls[0], "/opt/elsewhere/synctex", "binDirs 里没有时到进程 PATH 里找，回绝对路径");
+    assert.equal(seen[0]?.PATH, "/tex/bin:/usr/bin:/opt/elsewhere");
+    assert.equal(seen[0]?.HOME, "/Users/u", "其余环境变量原样保留");
   });
 
   test("synctex 起来了但没命中 → no-result", async () => {

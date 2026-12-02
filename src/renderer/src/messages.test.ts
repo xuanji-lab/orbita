@@ -154,6 +154,8 @@ const ALLOWED_LATIN = new Set([
   "LaTeX",
   "latexmk",
   "tlmgr",
+  // `tlmgr install synctex` 的子命令（缺 synctex 时让用户照抄进终端的整条命令，2026-12-02）
+  "install",
   // 编译超时的说明里的三个字面量（2026-11-30 从主进程搬进 messages，原文逐字未改）：
   // `--version` 是 OfficeCLI 的旗标、`exit N` 是进程退出码、`recipe` 是 LaTeX 配方的名字
   "version",

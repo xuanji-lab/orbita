@@ -170,6 +170,68 @@ describe("createLatexProbe —— 设置里的显式路径", () => {
     assert.deepEqual(result.binDirs, ["/opt/custom", enginesDir], "latexmk 目录在前，引擎目录在后");
   });
 
+  test("binDirs 顺着软链找到真目录：TinyTeX 只在 /usr/local/bin 放了部分软链（访达启动、PATH 里没有 TeX）", async () => {
+    // 本机实测的形状：/usr/local/bin/latexmk → ~/Library/TinyTeX/bin/universal-darwin/latexmk
+    // → ../../texmf-dist/scripts/latexmk/latexmk.pl；/usr/local/bin 里没有 makeindex / synctex
+    const tiny = "/Users/u/Library/TinyTeX/bin/universal-darwin";
+    const { deps } = fakeDeps({
+      platform: "darwin",
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+      files: [
+        "/usr/local/bin/latexmk",
+        "/usr/local/bin/pdflatex",
+        `${tiny}/latexmk`,
+        `${tiny}/pdflatex`,
+        `${tiny}/makeindex`,
+        "/Users/u/Library/TinyTeX/texmf-dist/scripts/latexmk/latexmk.pl",
+      ],
+    });
+    const links: Record<string, string> = {
+      "/usr/local/bin/latexmk": `${tiny}/latexmk`,
+      [`${tiny}/latexmk`]: "../../texmf-dist/scripts/latexmk/latexmk.pl",
+    };
+    deps.readlink = (path) => links[path] ?? null;
+    const result = await createLatexProbe(deps).probe();
+    assert.equal(result.latexmk, "/usr/local/bin/latexmk");
+    // 软链所在目录在前，真目录紧随；scripts/latexmk 里没有引擎，不算
+    assert.deepEqual(result.binDirs, ["/usr/local/bin", tiny]);
+  });
+
+  test("软链途经的目录只有 kpsewhich、没有引擎（只装了部分引擎）也算 TeX 的 bin 目录", async () => {
+    const real = "/opt/tl/bin/x86_64-linux";
+    const { deps } = fakeDeps({
+      platform: "linux",
+      env: { PATH: "/usr/bin" },
+      files: ["/usr/local/bin/latexmk", `${real}/latexmk`, `${real}/kpsewhich`],
+    });
+    deps.readlink = (path) => (path === "/usr/local/bin/latexmk" ? `${real}/latexmk` : null);
+    const result = await createLatexProbe(deps).probe();
+    assert.deepEqual(result.binDirs, ["/usr/local/bin", real]);
+  });
+
+  test("Windows 不走软链（readlink 回 null）：binDirs 与原来相同", async () => {
+    const bin = "C:\\texlive\\2025\\bin\\windows";
+    const { deps } = fakeDeps({
+      platform: "win32",
+      env: { Path: `C:\\Windows;${bin}` },
+      files: [`${bin}\\latexmk.exe`, `${bin}\\pdflatex.exe`],
+    });
+    deps.readlink = () => null;
+    const result = await createLatexProbe(deps).probe();
+    assert.deepEqual(result.binDirs, [bin]);
+  });
+
+  test("软链成环：最多跟 8 跳，不挂死", async () => {
+    const { deps } = fakeDeps({
+      platform: "linux",
+      env: { PATH: "/a" },
+      files: ["/a/latexmk", "/a/pdflatex"],
+    });
+    deps.readlink = (path) => (path === "/a/latexmk" ? "/b/latexmk" : path === "/b/latexmk" ? "/a/latexmk" : null);
+    const result = await createLatexProbe(deps).probe();
+    assert.deepEqual(result.binDirs, ["/a"]);
+  });
+
   test("显式路径坏掉时退回 PATH（不把用户的一次手误变成编译不了）", async () => {
     const { deps } = fakeDeps({
       platform: "linux",

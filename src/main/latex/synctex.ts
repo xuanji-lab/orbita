@@ -31,6 +31,8 @@ import type {
   LatexSyncFailureReason,
   LatexSyncRect,
 } from "../../shared/latex.ts";
+import { pathDirsOf } from "./probe.ts";
+import { latexPathEnv } from "./run.ts";
 
 /** 单次定位的等待上限：synctex 只读索引，正常在 100 ms 量级；15 秒还没回来是坏了 */
 const SYNCTEX_TIMEOUT_MS = 15_000;
@@ -65,7 +67,9 @@ export interface SynctexRunResult {
 export interface SynctexDeps {
   platform: NodeJS.Platform;
   exists(path: string): boolean;
-  run(command: string, argv: string[], cwd: string): Promise<SynctexRunResult>;
+  /** 进程环境（PATH 用来找 synctex，也原样传给子进程）；缺席 = 空环境（测试） */
+  env?: Record<string, string | undefined>;
+  run(command: string, argv: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<SynctexRunResult>;
 }
 
 export interface SynctexForwardArgs {
@@ -81,6 +85,8 @@ export interface SynctexForwardArgs {
   column: number;
   /** 探测到的 latexmk 路径：synctex 与它同目录 */
   latexmk: string | null;
+  /** 探测的 TeX bin 目录（已顺着软链找过）；synctex 先在这里找，子进程 PATH 也前置它 */
+  binDirs?: readonly string[];
 }
 
 export interface SynctexReverseArgs {
@@ -92,6 +98,7 @@ export interface SynctexReverseArgs {
   x: number;
   y: number;
   latexmk: string | null;
+  binDirs?: readonly string[];
 }
 
 /** 解析 `synctex view` 的输出。多页 / 一行多盒时会出多条记录 */
@@ -225,9 +232,15 @@ export function toPdfRect(box: SynctexViewBox): LatexSyncRect {
 }
 
 /**
- * `synctex` 可执行文件：与 latexmk 同目录（TeX Live / MiKTeX 都把整套工具装在一起）。
- * latexmk 是 PATH 上的裸名字时（dirname = "."），同目录探测不会命中，直接回裸名字
- * 让 OS 顺着同一条 PATH 找——那里也一定有 synctex。
+ * `synctex` 可执行文件：先找与 latexmk 同目录（TeX Live / MiKTeX 都把整套工具装在一起），
+ * 再找 `searchDirs`（调用方给探测的 binDirs + 进程 PATH）。
+ *
+ * 为什么还要 searchDirs（2026-12-02 Mac 验收）：探测常在 `/usr/local/bin` 找到 latexmk，
+ * 那是 TinyTeX 放的软链目录，只有安装当时就有的工具；用户照提示 `tlmgr install synctex`
+ * 之后，synctex 只出现在软链指向的 `~/Library/TinyTeX/bin/universal-darwin`。只看
+ * latexmk 同目录就会在「装好了」之后仍报找不到。binDirs 已经顺着软链找过那个目录。
+ *
+ * 都找不到时回裸名字，让 OS 顺着进程 PATH 再试一次；那次也找不到就是 not-installed。
  * 拆路径按传入的 `platform` 选 win32 / posix 规则：生产传 process.platform，与宿主 path 是同一套；
  * 单测在 Mac 上验 Windows 分支时，宿主 path 认不出 `G:\...` 里的反斜杠。
  */
@@ -235,17 +248,36 @@ export function synctexCommand(
   latexmk: string | null,
   platform: NodeJS.Platform,
   exists: (path: string) => boolean,
+  searchDirs: readonly string[] = [],
 ): string {
   const names = platform === "win32" ? ["synctex.exe", "synctex.bat", "synctex.cmd", "synctex"] : ["synctex"];
+  const path = platform === "win32" ? win32 : posix;
+  const dirs: string[] = [];
   if (latexmk !== null && latexmk !== "") {
-    const path = platform === "win32" ? win32 : posix;
     const dir = path.dirname(latexmk);
+    // 裸名字的 dirname 是 "."：那不是一个该找的目录（会去找 cwd 里的 synctex）
+    if (dir !== ".") dirs.push(dir);
+  }
+  dirs.push(...searchDirs.filter((dir) => dir !== "" && dir !== "."));
+  for (const dir of dirs) {
     for (const name of names) {
       const candidate = path.join(dir, name);
       if (exists(candidate)) return candidate;
     }
   }
   return "synctex";
+}
+
+/**
+ * synctex 的查找目录：探测的 TeX bin 目录在前，进程 PATH 在后（去重）。
+ * 「在 PDF 中定位」与设置页的环境自检都用这一份，两边不会一个说有、一个说没有。
+ */
+export function synctexSearchDirs(
+  binDirs: readonly string[],
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform,
+): string[] {
+  return [...new Set([...binDirs, ...pathDirsOf(env, platform)])];
 }
 
 /**
@@ -269,9 +301,11 @@ export async function forwardSearch(
   const guard = guardInputs(pdf, deps);
   if (guard !== null) return guard;
 
-  const command = synctexCommand(args.latexmk, deps.platform, deps.exists);
+  const env = deps.env ?? {};
+  const binDirs = args.binDirs ?? [];
+  const command = synctexCommand(args.latexmk, deps.platform, deps.exists, synctexSearchDirs(binDirs, env, deps.platform));
   const input = `${Math.max(1, Math.floor(args.line))}:${Math.max(1, Math.floor(args.column))}:${resolve(args.file)}`;
-  const outcome = await deps.run(command, ["view", "-i", input, "-o", pdf], args.dir);
+  const outcome = await deps.run(command, ["view", "-i", input, "-o", pdf], args.dir, latexPathEnv(env, binDirs, deps.platform));
   const failure = commandFailure(outcome, command);
   if (failure !== null) return failure;
   const boxes = parseViewOutput(outcome.stdout);
@@ -289,11 +323,13 @@ export async function reverseSearch(
   const guard = guardInputs(pdf, deps);
   if (guard !== null) return guard;
 
-  const command = synctexCommand(args.latexmk, deps.platform, deps.exists);
+  const env = deps.env ?? {};
+  const binDirs = args.binDirs ?? [];
+  const command = synctexCommand(args.latexmk, deps.platform, deps.exists, synctexSearchDirs(binDirs, env, deps.platform));
   const page = Math.max(1, Math.floor(args.page));
   // 坐标只保留到 0.01 pt：synctex 自己的输出就是这个精度，多余的位数只是噪声
   const point = `${page}:${round2(args.x)}:${round2(args.y)}:${pdf}`;
-  const outcome = await deps.run(command, ["edit", "-o", point], args.dir);
+  const outcome = await deps.run(command, ["edit", "-o", point], args.dir, latexPathEnv(env, binDirs, deps.platform));
   const failure = commandFailure(outcome, command);
   if (failure !== null) return failure;
 
@@ -353,12 +389,13 @@ function realDeps(): SynctexDeps {
   return {
     platform: process.platform,
     exists: (path) => existsSync(path),
-    run: (command, argv, cwd) =>
+    env: process.env,
+    run: (command, argv, cwd, env) =>
       new Promise((resolvePromise) => {
         execFile(
           command,
           argv,
-          { cwd, timeout: SYNCTEX_TIMEOUT_MS, windowsHide: true, maxBuffer: SYNCTEX_OUTPUT_LIMIT },
+          { cwd, env, timeout: SYNCTEX_TIMEOUT_MS, windowsHide: true, maxBuffer: SYNCTEX_OUTPUT_LIMIT },
           (error, stdout, stderr) => {
             if (error === null) {
               resolvePromise({ code: 0, stdout, stderr, spawnError: null });
