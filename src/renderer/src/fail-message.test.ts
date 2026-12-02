@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { en } from "./messages-en.ts";
 import { zh } from "./messages-zh.ts";
 import { failMessage, technicalDetail } from "./fail-message.ts";
+import { UI_FAILURE_PREFIX } from "../../shared/failure.ts";
 
 /**
  * 主进程失败 → 界面文案的三条规则（2026-12-02 验收）：
@@ -17,6 +18,21 @@ describe("failMessage —— 主进程失败的唯一出口", () => {
     deepStrictEqual(failMessage({ code: "workspace-missing", workspaceId: "w-1" }, zh, "zh"), "工作区不存在：w-1");
     deepStrictEqual(failMessage({ code: "attach-missing", path: "D:\gone" }, en, "en"), "The folder no longer exists: D:\gone");
     deepStrictEqual(failMessage({ code: "workspace-missing", workspaceId: "w-1" }, en, "en"), "That workspace no longer exists: w-1");
+  });
+
+  test("跨 IPC 的结构化失败：前缀 + JSON 活在 message 里，仍按 code 拼句", () => {
+    // Electron 的 invoke 拒绝只保留 message，所以 UiFailureError 把码装进 message；
+    // renderer 拿到的是套了 "Error invoking remote method …" 包装的同一行
+    const wrapped = new Error(
+      `Error invoking remote method 'terminal:create': Error: ${UI_FAILURE_PREFIX}{"code":"terminal-start-timeout"}`,
+    );
+    deepStrictEqual(failMessage(wrapped, zh, "zh"), "终端启动超时");
+    deepStrictEqual(failMessage(wrapped, en, "en"), "the terminal did not start in time");
+    // 参数一起过 IPC
+    const withParam = new Error(`${UI_FAILURE_PREFIX}{"code":"attach-missing","path":"D:\gone"}`);
+    deepStrictEqual(failMessage(withParam, en, "en"), "The folder no longer exists: D:\gone");
+    // 前缀后不是合法 JSON / 码不认识：当普通文本，不猜
+    deepStrictEqual(failMessage(new Error(`${UI_FAILURE_PREFIX}not-json`), en, "en"), `${UI_FAILURE_PREFIX}not-json`);
   });
 
   test("技术英文原样显示（剥掉 IPC 包装），不误判成失败码", () => {

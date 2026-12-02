@@ -25,6 +25,7 @@ import {
 import type { TerminalRuntimeMessage, TerminalRuntimeRequest } from "../../shared/terminal-runtime.ts";
 import { resolveTerminalCwd } from "../../terminal/env.ts";
 import { pathTail } from "../../shared/path.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import { mainWindows } from "../window/main-windows.ts";
 
 /** 每终端快照重放缓冲的容量（字符数）。尾留 1MB，与输出管线的积压上限同量级 */
@@ -130,7 +131,7 @@ export class TerminalService {
       const pending = this.pendingCreates.get(terminalId);
       if (pending !== undefined) {
         this.pendingCreates.delete(terminalId);
-        pending.reject(new Error("终端启动超时"));
+        pending.reject(uiFailure({ code: "terminal-start-timeout" }));
       }
     }, CREATE_TIMEOUT_MS);
     this.pendingCreates.set(terminalId, {
@@ -268,7 +269,7 @@ export class TerminalService {
       this.runtimeProcess = null;
       for (const pending of this.pendingCreates.values()) {
         clearTimeout(pending.timer);
-        pending.reject(new Error("终端运行时已退出"));
+        pending.reject(uiFailure({ code: "terminal-runtime-exited" }));
       }
       this.pendingCreates.clear();
       for (const [terminalId, info] of this.terminals) {
@@ -282,7 +283,7 @@ export class TerminalService {
     await new Promise<void>((resolve, reject) => {
       const channel = new MessageChannelMain();
       const port = channel.port2;
-      const timeout = setTimeout(() => reject(new Error("终端运行时启动超时")), STARTUP_TIMEOUT_MS);
+      const timeout = setTimeout(() => reject(uiFailure({ code: "terminal-runtime-timeout" })), STARTUP_TIMEOUT_MS);
       const isCurrentPort = (): boolean => generation === this.generation && this.port === port;
       port.on("message", (event) => {
         const message = event.data as TerminalRuntimeMessage;

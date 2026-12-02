@@ -3280,6 +3280,9 @@ export const en = {
     attachMissing: (path: string) => `The folder no longer exists: ${path}`,
     attachNotDirectory: (path: string) => `That path is not a folder: ${path}`,
     workspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
+    terminalStartTimeout: "the terminal did not start in time",
+    terminalRuntimeTimeout: "the terminal helper did not start in time",
+    terminalRuntimeExited: "the terminal helper exited",
   },
   files: {
     title: "Files",

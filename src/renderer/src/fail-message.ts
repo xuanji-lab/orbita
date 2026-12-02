@@ -27,6 +27,12 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.attachNotDirectory(failure.path);
     case "workspace-missing":
       return t.failures.workspaceMissing(failure.workspaceId);
+    case "terminal-start-timeout":
+      return t.failures.terminalStartTimeout;
+    case "terminal-runtime-timeout":
+      return t.failures.terminalRuntimeTimeout;
+    case "terminal-runtime-exited":
+      return t.failures.terminalRuntimeExited;
   }
 }
 

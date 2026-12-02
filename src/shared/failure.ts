@@ -6,49 +6,113 @@
  *
  * 为什么必须这样：Electron 的 `ipcRenderer.invoke` 只保留 Error 的 `message`（自定义
  * 字段在 IPC 上会被丢掉），所以主进程写的中文 throw 到 renderer 就成了 `cause.message`，
- * 被原样画在英文界面里。要跨进程传结构，只能**作为返回值**传——`UiFailure` 就是那个
- * 形状；主进程内部则用 `UiFailureError` 抛，IPC handler 认出它、转成返回值。
+ * 被原样画在英文界面里。要跨进程传结构，两条路：
+ * 1. 作为返回值传（`workspace/ipc.ts` 的 `{ ok:false, failure }`）——适合本来就有结果形状的通道；
+ * 2. 作为 `message` 传（`UiFailureError` 把 `前缀 + JSON` 装进 message，renderer 用
+ *    `uiFailureOf` 还原）——适合只靠 throw 报错的通道（doc / slides / terminal …），
+ *    不必为了传一个码改整条 IPC 的返回形状。message 里没有任何界面句子，只有码与事实。
  */
-export type UiFailure =
-  | { code: "attach-missing"; path: string }
-  | { code: "attach-not-directory"; path: string }
-  | { code: "workspace-missing"; workspaceId: string };
+export interface UiFailureParams {
+  "attach-missing": { path: string };
+  "attach-not-directory": { path: string };
+  "workspace-missing": { workspaceId: string };
+  "terminal-start-timeout": {};
+  "terminal-runtime-timeout": {};
+  "terminal-runtime-exited": {};
+}
 
-/** 主进程内部的结构化失败：只有 IPC handler 该认它（renderer 看到的是它的 failure 字段） */
+export type UiFailureCode = keyof UiFailureParams;
+
+/** 原因码 + 事实（参数都是原始值，见 `isUiFailure`） */
+export type UiFailure = {
+  [K in UiFailureCode]: { code: K } & UiFailureParams[K];
+}[UiFailureCode];
+
+/**
+ * 全部原因码的运行时清单。`satisfies` 保证写的都在 `UiFailureParams` 里，
+ * 下面的 `_AllCodesListed` 保证没有漏写——漏了的话那条失败在 IPC 上还原不出来。
+ */
+const UI_FAILURE_CODES = [
+  "attach-missing",
+  "attach-not-directory",
+  "workspace-missing",
+  "terminal-start-timeout",
+  "terminal-runtime-timeout",
+  "terminal-runtime-exited",
+] as const satisfies readonly UiFailureCode[];
+
+type AllCodesListed = Exclude<UiFailureCode, (typeof UI_FAILURE_CODES)[number]>;
+const _ALL_CODES_LISTED: AllCodesListed extends never ? true : never = true;
+void _ALL_CODES_LISTED;
+
+const FAILURE_CODE_SET: ReadonlySet<string> = new Set(UI_FAILURE_CODES);
+
+/**
+ * `UiFailureError.message` 的前缀。message 是 IPC 上唯一能活下来的字段，
+ * 所以结构化失败就装在这一行里（前缀 + JSON）。日志里也还认得出是哪种失败。
+ */
+export const UI_FAILURE_PREFIX = "ui-failure:";
+
+/**
+ * 主进程内部的结构化失败。IPC handler 可以直接认 `failure` 字段转成返回值，
+ * 也可以让它在 IPC 上以 `message` 的形式过去——两种情况 `uiFailureOf` 都认。
+ */
 export class UiFailureError extends Error {
   readonly failure: UiFailure;
 
   constructor(failure: UiFailure) {
-    // message 只给日志看，不是界面文案（所以不翻译、也不带参数）
-    super(failure.code);
+    super(`${UI_FAILURE_PREFIX}${JSON.stringify(failure)}`);
     this.name = "UiFailureError";
     this.failure = failure;
   }
 }
 
-/** 在 main 里抛一个结构化失败（IPC 层会把它转成 `{ ok:false, failure }` 返回） */
+/** 在 main 里抛一个结构化失败 */
 export function uiFailure(failure: UiFailure): UiFailureError {
   return new UiFailureError(failure);
 }
 
 /**
- * 认出一个结构化失败：既认 main 抛的 `UiFailureError`，也认 IPC 传过来的普通对象
- * （`{ code, path }` / `{ code, workspaceId }`）。
+ * 从一段文本里还原结构化失败（Electron 会给 message 套
+ * `Error invoking remote method 'x': Error: `，所以用 lastIndexOf 找前缀）。
+ * 认不出就回 null——调用方当作普通失败处理。
+ */
+export function uiFailureFromText(text: string): UiFailure | null {
+  const start = text.lastIndexOf(UI_FAILURE_PREFIX);
+  if (start === -1) return null;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start + UI_FAILURE_PREFIX.length));
+    return isUiFailure(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 认出一个结构化失败：`UiFailureError`、IPC 传过来的普通对象，或 message 里带着
+ * 前缀 + JSON 的 Error。
  *
  * **不按 `code` 字符串泛认**：Node 的 fs 错误也带 `code`（ENOENT / EPERM），
- * 认错了会把系统错误当成我们的原因码。只认这里列出的三个码，且参数类型要对。
+ * 认错了会把系统错误当成我们的原因码。只认 `UiFailureParams` 里列出的码。
  */
 export function uiFailureOf(value: unknown): UiFailure | null {
   if (value instanceof UiFailureError) return value.failure;
+  if (value instanceof Error) return uiFailureFromText(value.message);
   if (typeof value !== "object" || value === null) return null;
-  const record = value as { code?: unknown; path?: unknown; workspaceId?: unknown };
-  if (record.code === "attach-missing" || record.code === "attach-not-directory") {
-    return typeof record.path === "string" ? { code: record.code, path: record.path } : null;
-  }
-  if (record.code === "workspace-missing") {
-    return typeof record.workspaceId === "string"
-      ? { code: "workspace-missing", workspaceId: record.workspaceId }
-      : null;
-  }
-  return null;
+  return isUiFailure(value) ? value : null;
+}
+
+/** 形状校验：码在清单里，参数只有原始值（拒绝把任意载荷当成失败对象） */
+function isUiFailure(value: unknown): value is UiFailure {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  const code = record["code"];
+  if (typeof code !== "string" || !FAILURE_CODE_SET.has(code)) return false;
+  return Object.entries(record).every(
+    ([key, field]) =>
+      key === "code" ||
+      typeof field === "string" ||
+      typeof field === "number" ||
+      typeof field === "boolean",
+  );
 }

@@ -3059,6 +3059,9 @@ export const zh: Messages = {
     attachMissing: (path) => `附加目录不存在：${path}`,
     attachNotDirectory: (path) => `附加目录不是文件夹：${path}`,
     workspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
+    terminalStartTimeout: "终端启动超时",
+    terminalRuntimeTimeout: "终端运行时启动超时",
+    terminalRuntimeExited: "终端运行时已退出",
   },
   files: {
     title: "文件",
