@@ -8,7 +8,7 @@
  *   sessions/<id>.meta.json   本文件的 SessionMeta，可变，原子写
  *   sessions/<id>.jsonl       只追加，一行一个 SessionRecord
  */
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "./transcript.ts";
 import type { AgentStats } from "./agent-ipc.ts";
 import { parseAutomationRunLabel, type AutomationRunLabel } from "./automation.ts";
 import { CHANNEL_MESSAGE_KINDS, type ChannelMessageKind } from "./channel.ts";
@@ -356,6 +356,18 @@ export interface SessionMoveResult {
   failure?: { code: "workspace-missing"; workspaceId: string };
 }
 
+/**
+ * 这条会话住在新内核（pi-durable）的库里（由主进程在第一次为它开轮时写）。
+ * 有了它，这条会话的本子编辑（回退 / 撤销 / 分支 / 挪工作区）交给 kernel；没有它的是还没迁的旧会话，本子编辑改 pi 本子，
+ * 下一次开轮时 kernel 按编辑后的本子迁。它在新内核里跑过的轮次只在库里，pi 本子停在迁移那一刻。
+ */
+export interface DurableMark {
+  /** 新内核第一次接手（迁移旧会话 / 新建）的时刻（Unix ms） */
+  since: number;
+  /** 迁移旧会话失败的原因：会话回落只读，输入框禁用（原件不动） */
+  failed?: string;
+}
+
 export interface SessionMeta {
   id: string;
   /** 首条用户消息的第一行；模型生成成功后替换为概括（titleSource = auto） */
@@ -460,8 +472,9 @@ export interface SessionMeta {
    */
   recentQueries: string[];
   /**
-   * 从外部应用导入的会话才有的标记（Proma pi 同构导入，importer.ts）：
-   * `importedFrom` = 源 pi session 文件的绝对路径，**幂等键**——重复导入按它判重；
+   * 从外部应用导入的会话才有的标记（2026-11 之前的「迁移」导入；聊天记录导入已退场，外部会话
+   * 改为只读读取，源坐标不进 SessionMeta——见 main/session/external-session.ts）。老 meta 照旧带着：
+   * `importedFrom` = 源 pi session 文件的绝对路径（当年导入的幂等键）；用量统计按它排除导入会话；
    * `importedModel` = 源应用记录的原始模型 id（渠道名不可信，只有 id 值得留；
    * 映射结果就在 providerId/modelId，miss 兜底时这里保住「原本跑的是谁」）。
    * 非导入会话两个字段都缺省——不加 `imported: false` 这类反字段，缺席即否。
@@ -533,6 +546,8 @@ export interface SessionMeta {
    * 同一份 pi session 被别的客户端续过的话，这份快照会偏旧，直到它在这里再跑一轮。
    */
   stats: AgentStats | null;
+  /** 住在新内核里（见 DurableMark）；缺席 = 旧内核的会话 */
+  durable?: DurableMark;
   createdAt: number;
   updatedAt: number;
 }
@@ -663,6 +678,18 @@ function parseRecentQueries(value: unknown): string[] {
  * 未读丢了只是少一个提醒，会话本体还在；同 parse 系列的纪律。
  * 也用在 IPC 入口：renderer 传来的坏载荷当已读写回，不裸存进 meta。
  */
+/** DurableMark 的读盘校验：缺 since 整条丢（当旧内核的会话）；坏的可选字段逐个丢 */
+export function parseDurableMark(raw: unknown): DurableMark | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  const since = num(value["since"]);
+  if (since === null) return null;
+  return {
+    since,
+    ...(typeof value["failed"] === "string" && value["failed"] !== "" ? { failed: value["failed"] } : {}),
+  };
+}
+
 export function parseSessionUnread(raw: unknown): { at: number; failed: boolean } | null {
   if (typeof raw !== "object" || raw === null) return null;
   const value = raw as Record<string, unknown>;
@@ -751,6 +778,7 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
   const attribution = parseAttribution(value["attribution"]);
   const computerUseConsent = parseComputerUseConsent(value["computerUseConsent"]);
   const computerUseConsentSource = parseComputerUseConsentSource(value["computerUseConsentSource"]);
+  const durable = parseDurableMark(value["durable"]);
 
   return {
     id,
@@ -803,6 +831,8 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
     ...(computerUseConsent === "unset" ? {} : { computerUseConsent }),
     // 结局原因只随非 unset 的授权保留：unset 时它是上一局的残影，读出来只会误导
     ...(computerUseConsent === "unset" || computerUseConsentSource === null ? {} : { computerUseConsentSource }),
+    // 新内核的标记：坏值当没有（旧内核的会话）
+    ...(durable === null ? null : { durable }),
     createdAt,
     updatedAt: typeof value["updatedAt"] === "number" ? value["updatedAt"] : createdAt,
   };

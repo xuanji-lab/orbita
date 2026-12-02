@@ -16,7 +16,7 @@
  * 用户自己的字，按块撤销会把它们一起撤掉。冲突条已经在管这件事。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import type { FileListRequest } from "@shared/files";
 import { api } from "../../api.ts";
 import type { ChatSession } from "../chat/useChatSession.ts";

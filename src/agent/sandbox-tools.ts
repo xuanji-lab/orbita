@@ -21,7 +21,7 @@
  * 才拼一段「网页打不开是设置造成的」、网络类错误也改成确定句；开着出网时模型看到的一个字
  * 都不变，开关关着但后端断不了网（L2b）时得到的是另一句短话（computer-network.ts）。
  */
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import { computerUseUiTexts, type ComputerUseUiTexts } from "../shared/computer-use-texts.ts";
 import { RequestBroker } from "./request-broker.ts";
 import { networkFailureError, sandboxNetworkNote, type SandboxNetworkFacts } from "./computer-network.ts";

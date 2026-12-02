@@ -1,45 +1,6 @@
-import { readFileSync } from "node:fs";
-import { dirname, posix, resolve } from "node:path";
+import { resolve } from "node:path";
 import { defineConfig } from "electron-vite";
-import type { Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-
-/**
- * pi 的图片缩放（read 工具读图、用户附图）靠 photon（Rust/WASM）。photon-node 的加载写法是
- * `readFileSync(path.join(__dirname, "photon_rs_bg.wasm"))`——被打进 `out/main/chunks/` 之后
- * __dirname 指向 chunk 所在目录，而 wasm 不会被 rollup 带过来。结果：photon 加载失败、
- * `resizeImage` 恒返 null，**连一张尺寸达标的小图也读不了**（它要先解码才知道尺寸）。
- *
- * 这里把 wasm 作为资源发到「含 photon 的那个 chunk」旁边。不写死 chunks/ 目录：按
- * chunk 实际包含的模块找，分块策略变了也跟得上。**找不到就让构建失败**——这次的病就是
- * 静默坏掉的；哪天 pi 不再用 photon，让构建当场说出来，再删这个插件。
- *
- * worker 那条路（`image-resize-worker.js`）同样因打包而找不到文件，pi 会退回进程内缩放——
- * 缩放跑在 agent utility 进程，不占主进程，不值得为它再拷一份 worker 入口。
- */
-function photonWasmNextToChunk(): Plugin {
-  const marker = "/@silvia-odwyer/photon-node/";
-  return {
-    name: "orbita:photon-wasm",
-    generateBundle(_options, bundle) {
-      const emitted = new Set<string>();
-      for (const output of Object.values(bundle)) {
-        if (output.type !== "chunk") continue;
-        const photonModule = Object.keys(output.modules).find((id) => id.replaceAll("\\", "/").includes(marker));
-        if (photonModule === undefined) continue;
-        const fileName = posix.join(posix.dirname(output.fileName), "photon_rs_bg.wasm");
-        if (emitted.has(fileName)) continue;
-        emitted.add(fileName);
-        this.emitFile({
-          type: "asset",
-          fileName,
-          source: readFileSync(resolve(dirname(photonModule.replace(/^\0/, "").split("?")[0] ?? ""), "photon_rs_bg.wasm")),
-        });
-      }
-      if (emitted.size === 0) this.error("没有找到打包了 photon-node 的 chunk——pi 的图片缩放路径变了，先核对再删掉这个插件");
-    },
-  };
-}
 
 /**
  * dev server 端口：默认 5273，`ORBITA_DEV_PORT` 可覆盖（理由见下方 server 注释）。
@@ -89,6 +50,10 @@ export default defineConfig({
            */
           "docx-worker": resolve(__dirname, "src/main/docx/worker.ts"),
           "memory-runtime": resolve(__dirname, "src/memory/runtime.ts"),
+          // 新内核（pi-durable）：对话主循环，第一次有会话要跑时被拉起（main/agent/kernel-host.ts）
+          "kernel-runtime": resolve(__dirname, "src/agent/kernel-runtime.ts"),
+          // 新内核迁旧会话的一次性进程（kernel 进程按需 fork，迁完即退，见 src/agent/kernel-migrator.ts）
+          "kernel-migrator": resolve(__dirname, "src/agent/kernel-migrator.ts"),
         },
         /**
          * @napi-rs/canvas（read_pdf 页图渲染）保持 external：它的入口是一串平台包
@@ -96,8 +61,8 @@ export default defineConfig({
          * 二进制的解析链断裂，requireCanvas 拿到 undefined，agent 进程起不来
          * （2026-09-27 实测：`agent runtime exited with code 1`，直接跑产物崩在
          * `"families" in GlobalFonts`）。external 后 require 原样保留，从项目
-         * node_modules 解析——与 photon 的 wasm 资产拷贝是两种病：wasm 是文件
-         * 丢了可以拷，.node 是原生模块必须留在原地 require。正则覆盖平台子包。
+         * node_modules 解析：.node 是原生模块必须留在原地 require，
+         * 不能拷到 chunk 旁边。正则覆盖平台子包。
          *
          * node-pty（terminal runtime 的 PTY）同理：.node 预构建 + ConPTY 的
          * conpty.dll / OpenConsole.exe 靠 __dirname 定位，打进 bundle 必断。
@@ -107,7 +72,6 @@ export default defineConfig({
         output: { entryFileNames: "[name].js" },
       },
     },
-    plugins: [photonWasmNextToChunk()],
   },
   preload: {
     build: { rollupOptions: { input: resolve(__dirname, "src/preload/index.ts") } },

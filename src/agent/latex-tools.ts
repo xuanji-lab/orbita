@@ -20,7 +20,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import {
   LATEX_REPLY_MAX_CHARS,
   LATEX_TOTAL_TIMEOUT_MS,

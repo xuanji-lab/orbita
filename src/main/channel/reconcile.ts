@@ -7,7 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import type { SessionPhase } from "@earendil-works/pi-protocol";
+import type { SessionPhase } from "../../shared/transcript.ts";
 import {
   channelStatus,
   type ChannelEndCause,

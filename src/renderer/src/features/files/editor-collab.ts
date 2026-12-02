@@ -19,7 +19,7 @@
  * `~`——renderer 不知道家目录，宁可不认这个文件，也不要拿一个猜出来的路径比对。
  */
 import { structuredPatch } from "diff";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import { parseQualifiedToolName } from "../../../../shared/mcp.ts";
 import { samePath } from "../../../../shared/path.ts";
 

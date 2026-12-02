@@ -1,7 +1,7 @@
 /** 产物「点名才算」：主会话结尾摞（foldSegment）与 turnArtifacts 的账；读不了的路径（isReadablePath）。 */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import { flattenRenderUnits, groupToolUnits, groupTurnsByTurn, indexToolResults, type TurnViewEntry } from "./tool-results.ts";
 import { turnArtifacts } from "./turn-artifacts.ts";
 import { isReadablePath } from "./chat-paths.ts";

@@ -12,7 +12,7 @@
 import { appendFile, copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "../../shared/transcript.ts";
 import { writeBytesAtomic, writeJsonAtomic, writeTextAtomic } from "../atomic-write.ts";
 import {
   isOriginalRef,
@@ -29,6 +29,7 @@ import type { AgentStats, SessionWorkbenchStat } from "../../shared/agent-ipc.ts
 import type { ThinkingLevel } from "../../shared/thinking.ts";
 import type { ComputerUseConsent, ComputerUseConsentSource } from "../../shared/computer-use.ts";
 import { parseAutomationHeader } from "../../shared/automation.ts";
+import { isDurableBookRef } from "../../shared/kernel.ts";
 import { isClosingScanText } from "../../shared/legacy-closing-scan.ts";
 
 /** 收尾扫描的机器提问（用户消息形，但不是用户说的话） */
@@ -51,6 +52,7 @@ import {
   sortSessions,
   UNASSIGNED_PROVIDER_ID,
   type SessionDetail,
+  type DurableMark,
   type SessionMeta,
   type SessionOlderPage,
   type SessionRecord,
@@ -739,6 +741,18 @@ export class SessionStore {
   }
 
   /**
+   * 新内核的标记（DurableMark）：改它的一个字段。change 返回 undefined = 去掉标记（只给测试夹具）；
+   * 返回同一个对象引用 = 不写。meta 不在就悄悄不做（同 update）。
+   */
+  updateDurable(id: string, change: (current: DurableMark | undefined) => DurableMark | undefined): Promise<void> {
+    return this.update(id, (meta) => {
+      const next = change(meta.durable);
+      if (next === meta.durable) return null;
+      return next === undefined ? { durable: undefined } : { durable: next };
+    });
+  }
+
+  /**
    * 「转成普通会话」：把一条自动化新开的会话标成 promoted，从此进左侧栏。
    * 只对带 automationId 的会话有意义——别的会话原样不动（返回 false）。
    */
@@ -901,55 +915,15 @@ export class SessionStore {
     } catch (cause) {
       if (!isNotFound(cause)) throw cause;
     }
-    await this.writeMeta({ ...plan.meta, piSessionFile });
+    // 新内核分出来的（「本子」是 durable 引用）：一出生就住在新内核里（它没有 pi 本子，本子编辑交给 kernel）
+    const durable = isDurableBookRef(piSessionFile) ? { durable: { since: Date.now() } } : {};
+    await this.writeMeta({ ...plan.meta, piSessionFile, ...durable });
     if (plan.records.length > 0) {
       const text = `${plan.records.map((record) => JSON.stringify(record)).join("\n")}\n`;
       await writeTextAtomic(this.logPath(plan.meta.id), text);
       // 派生数据（状态卡摘要）直接播种：记录就在内存里，省一次全量扫
       this.hooks.onLogSeeded?.(plan.meta.id, plan.records, Buffer.byteLength(text));
     }
-  }
-
-  /**
-   * 导入落盘：一份现成的 meta + 整份 transcript（Proma pi 同构导入，importer.ts）。
-   * 与 commitBranch 同形状（meta + 全量 JSONL 原子写），不复用它是因为 BranchPlan
-   * 的形状是分支语义（roles/piSessionFile 占位）；两处耦合会把「分支的落盘约束」
-   * 泄进导入。id 由导入器铸（randomUUID），此处不重复校验存在性——同 id 撞库
-   * 概率为零，导入是离线批处理，不值得为它排写入链。
-   */
-  async commitImported(meta: SessionMeta, records: readonly SessionRecord[]): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    await this.writeMeta(meta);
-    if (records.length > 0) {
-      const text = `${records.map((record) => JSON.stringify(record)).join("\n")}\n`;
-      await writeTextAtomic(this.logPath(meta.id), text);
-      this.hooks.onLogSeeded?.(meta.id, records, Buffer.byteLength(text));
-    }
-  }
-
-  /**
-   * 再次导入的追加落盘（importer.ts 的 updated 条目）：Proma 里有新消息、orbita 这边没接着聊的
-   * 会话，整份 transcript 换成从新源派生的（旧记录 id 由 entry id 派生，换完仍是同一批 id），
-   * meta 只动派生字段——标题、置顶、星标、归档、工作区、模型都是 orbita 这边的，不被源覆盖。
-   *
-   * **排进这条会话的写入链**：同一时刻 record() 可能在往日志里追加，不排队就会互相覆盖。
-   * 链内先确认 meta 还在：扫描与执行之间会话可能刚被删掉，这时不该把它写回来。
-   * transcript 先写、meta 后写：中间崩了留下的是「内容新、列表时间旧」，下次重扫它已与源
-   * 一致（pi 副本在调用方就换好了），只是卡片的最近提问晚一拍——可见且无害。
-   */
-  commitImportUpdate(
-    id: string,
-    records: readonly SessionRecord[],
-    patch: Pick<SessionMeta, "recentQueries" | "stats" | "updatedAt">,
-  ): Promise<void> {
-    return this.queueMeta(id, async () => {
-      const current = await this.readMeta(id);
-      if (current === null) throw new Error("the session was deleted before the update landed");
-      await writeTextAtomic(this.logPath(id), `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
-      // 日志整份换了：派生数据（状态卡摘要）作废重算
-      this.hooks.onLogReplaced?.(id);
-      await this.writeMeta({ ...current, ...patch });
-    });
   }
 
   /**

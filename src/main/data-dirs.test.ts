@@ -1,7 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { devDataDirs } from "./data-dirs.ts";
+import { createToolCallGate } from "../agent/permission.ts";
+import { devDataDirs, toolProtectedDirs } from "./data-dirs.ts";
 
 // 期望值一律用 join 拼，与产品代码同一套规则：写死 "/AS/orbita-dev" 只在 POSIX 上成立，
 // Windows 上产品代码产出的是 "\\AS\\orbita-dev"——那是分隔符差异，不是产品行为差异。
@@ -109,5 +110,20 @@ describe("devDataDirs —— ORBITA_DEV_INSTANCE（一键隔离）", () => {
 
   test("正式版不认：packaged 优先返回 null", () => {
     assert.equal(devDataDirs({ packaged: true, appData: APP_DATA, home: HOME, instance: "2" }), null);
+  });
+});
+
+describe("toolProtectedDirs（工具面只读的目录）", () => {
+  test("会话账本两本与新内核的库目录 durable/ 都在名单里", () => {
+    assert.deepEqual(toolProtectedDirs("/data"), [join("/data", "sessions"), join("/data", "pi-sessions"), join("/data", "durable")]);
+  });
+
+  test("闸门按名单拦 durable/ 里的库：write / edit 写不进，bash 命令里出现就拒；工作台照常可写", () => {
+    const gate = createToolCallGate(toolProtectedDirs("/data"), "/repo");
+    const lib = join("/data", "durable", "1f0e2d3c.sqlite");
+    assert.equal(gate({ toolCallId: "c1", toolName: "write", input: { path: lib, content: "x" } }).block, true);
+    assert.equal(gate({ toolCallId: "c2", toolName: "edit", input: { path: `${lib}-wal`, edits: [] } }).block, true);
+    assert.equal(gate({ toolCallId: "c3", toolName: "bash", input: { command: `rm ${lib}` } }).block, true);
+    assert.deepEqual(gate({ toolCallId: "c4", toolName: "write", input: { path: join("/data", "workbenches", "s1", "a.md"), content: "x" } }), {});
   });
 });

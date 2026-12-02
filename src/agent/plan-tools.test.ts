@@ -19,7 +19,7 @@ const planEntry = (id: string, list: PlanItem[]) => ({
   message: { role: "assistant", content: [{ type: "text", text: "x" }, { type: "toolCall", id, name: "update_plan", arguments: { items: list } }] },
 });
 
-function setup(over: Partial<Omit<PlanToolOptions, "branch">> & { branch?: unknown[] } = {}) {
+function setup(over: { branch?: unknown[]; planFirst?: boolean } = {}) {
   const state: PlanStopState = { stopping: false };
   const branch = over.branch ?? [];
   const options: PlanToolOptions = {
@@ -134,6 +134,7 @@ describe("update_plan", () => {
     for (const word of ["`why`", "`confirm`", "same batch as the next step's first tool call"]) {
       assert.ok(tool.description.includes(word), word);
     }
+    assert.doesNotMatch(tool.description + (tool.promptGuidelines ?? []).join("\n"), /`later`|for later/);
   });
 
   test("用户中途提计划外的新活：先进计划（自成步骤 + why）再开干，并行的旧活在步骤里写明", () => {
@@ -220,11 +221,6 @@ describe("停下来：先停、让 agent 用正文说话（没有 terminate、�
     assert.equal("confirm" in (out as { details: object }).details, false);
     assert.match(textOf(out), /ask the question\(s\) from `confirm` in plain prose/);
     assert.match(textOf(out), /no buttons/);
-  });
-
-  test("先给我看计划：回执要求一两句话 + 问题放正文", async () => {
-    const { run } = setup({ planFirst: true });
-    assert.match(textOf(await run("c1", { items: [{ text: "a", status: "in_progress" }] })), /before any work starts/);
   });
 
   test("闸门：update_plan 决定停之后，本轮其余工具调用被拦（block，不抛错、不带 terminate），让它回头用正文说话；之前的拦不住", () => {

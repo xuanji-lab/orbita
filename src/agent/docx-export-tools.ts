@@ -13,7 +13,7 @@
  *   交给既有的自愈。
  */
 import { basename } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import { DOCX_EXPORT_BROKER_TIMEOUT_MS, type DocxExportOutcome } from "../shared/docx-export.ts";
 import type { RequestBroker } from "./request-broker.ts";
 

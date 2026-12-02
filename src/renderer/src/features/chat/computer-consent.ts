@@ -12,7 +12,7 @@
  *
  * 纯函数、只吃转录与状态：node --test 直接加载（同 tool-results.ts 的纪律）。
  */
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import type { ComputerUseConsent, ComputerUseConsentSource } from "@shared/computer-use";
 
 /** 电脑使用两组工具的名字前缀：`computer_*`（像素 / UIA）与 `sandbox_*`（沙箱内浏览器） */

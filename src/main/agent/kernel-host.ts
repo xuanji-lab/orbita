@@ -1,0 +1,119 @@
+/**
+ * 新内核（pi-durable）的主进程侧：开轮命令能不能交给 kernel、会话「住在新内核」的标记、删会话时连带删库。
+ * **纯模块**（不 import electron，fork 由 index.ts 注入），`node --test` 直接测。
+ *
+ * 对话主循环（根会话、子会话、自动化开的轮）都由 kernel 进程跑（第一次交给它时在 meta 上记 DurableMark）；
+ * 子会话与父同库（一棵树一库，root = 父）。本子编辑类操作（回退 / 撤销 / 分支的源 / 挪工作区）：住在新内核里的会话
+ * 交给新内核，其余（还没在新内核里跑过的旧会话）由 agent 进程编辑 pi 本子——它下次发消息时按编辑后的本子迁。
+ */
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { DurableMark, SessionMeta } from "../../shared/session.ts";
+import { KERNEL_LIBRARY_NAME, type KernelTurnResult } from "../../shared/kernel.ts";
+import type { KernelChild, KernelLane, KernelRoute } from "./host-core.ts";
+
+/** 迁移失败：只读 */
+function migrationFailedMessage(reason: string): string {
+  return `Moving this conversation into the durable kernel failed (${reason}). It is read-only; the original file is untouched.`;
+}
+
+/**
+ * 这一轮能不能开：迁移失败过的只读（返回拒绝原因）；其余（根会话、子会话、全新的会话）都交给新内核（null）。
+ */
+export function turnRefusal(meta: SessionMeta | null): string | null {
+  return meta?.durable?.failed === undefined ? null : migrationFailedMessage(meta.durable.failed);
+}
+
+/**
+ * 本子编辑交给谁：住在新内核里的会话 → kernel（迁移失败过的只读，拒绝）；还没在新内核里跑过的旧会话
+ * → agent 进程编辑 pi 本子（它下次发消息时按编辑后的本子迁，见 KernelPool 的指纹重迁）。
+ */
+export function editRouteFor(meta: SessionMeta | null, sessionId: string): KernelRoute | { refuse: string } {
+  if (meta?.durable === undefined) return { to: "legacy" };
+  if (meta.durable.failed !== undefined) return { refuse: migrationFailedMessage(meta.durable.failed) };
+  return { to: "kernel", root: libraryRoot(meta, sessionId) };
+}
+
+/** 这条会话所在的树根（决定库）：子会话与父同库 */
+export function libraryRoot(meta: SessionMeta | null, sessionId: string): string {
+  return meta?.parentId ?? sessionId;
+}
+
+/** 开轮交给新内核时的标记：第一次接手记 since（会话从此住在新内核里，本子编辑交给 kernel）；已有就原样 */
+export function markAdopted(current: DurableMark | undefined, now: number): DurableMark {
+  return current ?? { since: now };
+}
+
+/** 一轮落定：迁移那一步失败就记原因（会话回落只读），别的结局不动标记 */
+export function markSettled(current: DurableMark | undefined, result: KernelTurnResult, now: number): DurableMark {
+  const mark = current ?? { since: now };
+  return !result.ok && result.migrationFailed === true ? { ...mark, failed: result.reason } : mark;
+}
+
+/** 主进程给 KernelHost 的依赖：会话 meta 的读与改、kernel 进程的拉起、孤儿善后 */
+export interface KernelHostDeps {
+  readMeta: (sessionId: string) => Promise<SessionMeta | null>;
+  updateDurable: (sessionId: string, change: (current: DurableMark | undefined) => DurableMark | undefined) => Promise<void>;
+  fork: () => KernelChild;
+  reap: () => void;
+  now?: () => number;
+  /** 闲置回收的时长（缺席 = KERNEL_IDLE_RECYCLE_MS） */
+  idleRecycleMs?: number;
+}
+
+/**
+ * kernel 进程闲置多久回收：剧本要求碰过大会话后闲置 5 分钟常驻 ≤ 300 MB，进程的高水位不还给系统（V8 与分配器），
+ * 只有结束进程才归零；2 分钟留了「刚答完又追问一句」的热身，又远在 5 分钟之内。
+ */
+const KERNEL_IDLE_RECYCLE_MS = 2 * 60 * 1000;
+
+/** 开发 / 验收用：环境变量 ORBITA_KERNEL_IDLE_MS 覆盖回收时长（正整数毫秒；别的值不认） */
+export function kernelIdleRecycleMs(env: Readonly<Record<string, string | undefined>>): number {
+  const raw = env["ORBITA_KERNEL_IDLE_MS"];
+  const value = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : KERNEL_IDLE_RECYCLE_MS;
+}
+
+export class KernelHost {
+  private readonly dir: string;
+
+  /** dir：库目录（`<userData>/durable`） */
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  /**
+   * 删一棵会话树的库文件、WAL 两个旁文件与墓碑（kernel 进程没开着这个库时用；开着时 host 先让它关库再删）。库不在也算成功。
+   */
+  async drop(library: string): Promise<void> {
+    if (!KERNEL_LIBRARY_NAME.test(library)) throw new Error(`invalid library name "${library}"`);
+    for (const suffix of ["", "-wal", "-shm", ".purge.json"]) await rm(join(this.dir, `${library}${suffix}`), { force: true });
+  }
+
+  /** 交给 AgentHost 的新内核那条道 */
+  lane(deps: KernelHostDeps): KernelLane {
+    const now = deps.now ?? Date.now;
+    return {
+      fork: deps.fork,
+      dir: this.dir,
+      route: async (command) => {
+        const meta = await deps.readMeta(command.sessionId);
+        const refused = turnRefusal(meta);
+        if (refused !== null) throw new Error(refused);
+        // 全新的会话还没有 meta：首轮 created 之后由 ipc 建 meta 时带上标记（host.durableMark）
+        if (meta !== null) await deps.updateDurable(command.sessionId, (current) => markAdopted(current, now()));
+        return { to: "kernel", root: libraryRoot(meta, command.sessionId) };
+      },
+      editRoute: async (sessionId) => {
+        const decision = editRouteFor(await deps.readMeta(sessionId), sessionId);
+        if ("refuse" in decision) throw new Error(decision.refuse);
+        return decision;
+      },
+      settled: (sessionId, result) => {
+        void deps.updateDurable(sessionId, (current) => markSettled(current, result, now())).catch((cause: unknown) => console.error("[kernel] 落定标记没写上", sessionId, cause));
+      },
+      exited: () => deps.reap(),
+      idleRecycleMs: deps.idleRecycleMs ?? KERNEL_IDLE_RECYCLE_MS,
+    };
+  }
+}

@@ -13,7 +13,7 @@
  * 工具成对出现：`edit_office` 没有读的能力时，模型只能猜值。`read_office` 用 officecli
  * 自己的 `get` 输出（路径 + 值），与预览里的 `data-path` 同一个坐标系。
  */
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import {
   normalizeOfficePath,
   OFFICE_MAX_OPS,

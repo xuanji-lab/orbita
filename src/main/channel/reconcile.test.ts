@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SessionPhase } from "@earendil-works/pi-protocol";
+import type { SessionPhase } from "../../shared/transcript.ts";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
 import { channelStatus, type ChannelMessage } from "../../shared/channel.ts";
 import type { SessionMeta } from "../../shared/session.ts";
