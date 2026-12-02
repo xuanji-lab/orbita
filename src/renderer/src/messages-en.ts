@@ -3271,6 +3271,16 @@ export const en = {
     },
   },
 
+  /**
+   * 主进程失败 → 界面的通用文案（`failMessage` 用）。
+   * 原因码 + 事实由主进程回，句子在这里按语言拼；`generic` 是「原文不可用」时的兜底。
+   */
+  failures: {
+    generic: "Something went wrong",
+    attachMissing: (path: string) => `The folder no longer exists: ${path}`,
+    attachNotDirectory: (path: string) => `That path is not a folder: ${path}`,
+    workspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
+  },
   files: {
     title: "Files",
     treeToggleTip: "Toggle the file tree — side by side when wide, overlay when narrow; narrowing the panel collapses it",

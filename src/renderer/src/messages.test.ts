@@ -444,6 +444,7 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
       { path: join(HERE, "features", "settings", "LatexSettings.tsx"), why: "设置页的 LaTeX 一段" },
       { path: join(HERE, "features", "settings", "latex-settings-rows.ts"), why: "自查清单右侧那一句（纯模块，按语言拼）" },
       { path: join(HERE, "features", "office", "office-text.ts"), why: "Office 提示条 / 回退错误的句子都在这里按语言拼（纯模块）" },
+      { path: join(HERE, "fail-message.ts"), why: "主进程失败 → 界面文案的唯一出口（纯模块，按语言拼）" },
       { path: join(HERE, "features", "docx", "docx-review.ts"), why: "审阅条一行说改了什么（行内文字与 tooltip）" },
       { path: join(HERE, "features", "docx", "DocxReviewBar.tsx"), why: "审阅条本身" },
       { path: join(REPO_ROOT, "src", "shared", "latex-recipes.ts"), why: "配方菜单的 9 条 label" },

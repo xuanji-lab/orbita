@@ -5,7 +5,8 @@ import { historyReleases, recentReleaseTitle, releaseTagUrl } from "@shared/upda
 import type { RecentRelease, RecentReleasesResult, UpdateNote, UpdaterSnapshot, UpdateState } from "@shared/updater";
 import { api } from "../../api";
 import { Icon, isIconName, type IconName } from "../../shell/Icon";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { technicalDetail } from "../../fail-message.ts";
 import { SettingGroup, SettingRow } from "./SettingRow";
 import { formatBytes, progressAmount, progressPercent } from "./update-format.ts";
 
@@ -33,6 +34,7 @@ import { formatBytes, progressAmount, progressPercent } from "./update-format.ts
  */
 export function UpdateCard() {
   const t = useT();
+  const locale = useLocale();
   const x = t.settings.update;
   const [snapshot, setSnapshot] = useState<UpdaterSnapshot | null>(null);
   /** 「更新内容」默认收着：一行状态是默认形态，细节想看了再展开 */
@@ -166,7 +168,10 @@ export function UpdateCard() {
         {failureText}
       </>
     );
-    statusDetail = state.message;
+    // tooltip 说的是同一句「哪一步 + 为什么」；主进程的原文只在**不含中文**时缀在后面
+    // （技术英文如 HTTP 404 有用，中文句子是英文界面的泄漏——进 console，不进 title）。
+    const detail = technicalDetail(state.message, locale, "updater");
+    statusDetail = detail === null ? `${stageText}${failureText}` : `${stageText}${failureText} · ${detail}`;
     // 重试按失败的那一步走：检查 / 下载 / 安装各自可重入
     action = {
       label: x.retry,

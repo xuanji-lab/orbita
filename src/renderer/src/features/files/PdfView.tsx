@@ -18,7 +18,8 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { Icon } from "../../shell/Icon";
 import { PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { formatSize } from "./tree-view";
 import {
   clampPercent,
@@ -185,6 +186,7 @@ export function PdfView(props: {
   initialQuery?: string;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { request, jump } = props;
   const [state, setState] = useState<DocState>({ status: "loading" });
   const [prefs, setPrefs] = useState<PdfViewPrefs>(readPrefs);
@@ -252,7 +254,7 @@ export function PdfView(props: {
         const name = cause instanceof Error ? cause.name : "";
         setState({
           status: "error",
-          message: name === "PasswordException" ? t.files.pdfPassword : `${t.files.pdfFailed} ${failMessage(cause)}`,
+          message: name === "PasswordException" ? t.files.pdfPassword : `${t.files.pdfFailed} ${failMessage(cause, t, locale)}`,
         });
       }
     })();
@@ -808,8 +810,6 @@ export function PdfView(props: {
     </div>
   );
 }
-
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
 /** 全文语料：每页一份索引。只在第一次搜索时建，之后换查询只重数不重建 */
 async function buildSearchCorpus(doc: PDFDocumentProxy): Promise<PageTextIndex[]> {

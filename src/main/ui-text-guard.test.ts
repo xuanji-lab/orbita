@@ -25,6 +25,13 @@ import { visibleTexts } from "../shared/ui-text-scan.test-util.ts";
  * `console.*` 的参数按开发日志跳过，字符串 / 模板串的静态段 / JSX 文本才是扫描对象。
  * 清单是名字不是通配——2026-12-02 验收给过一个反例（`main/session/move.ts` 的中文
  * throw 经 Sidebar 原样显示）；发现新的出口就把它加进来，不要指望整目录扫描。
+ *
+ * **与静态网的分工**（`ui-text-net.test.ts`）：
+ * - 这张清单管**已知会渲染的模块**：逐文件、能指到具体 UI 入口，红了就知道该找谁；
+ * - 静态网管**还没进清单的新模块**：按语法位置在 `src/main/**` 全域扫抛错 / error 字段 /
+ *   IPC 回调里的中文，兜住「刚写的模块开始往界面喷句子」；
+ * - **新模块默认落进静态网**；确认它有 UI 出口之后，再把它加进这张清单做精确检查。
+ *   反过来不成立：进了清单不等于可以绕过 failMessage（句子的拼装永远在 renderer）。
  */
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/main
 const REPO_ROOT = join(HERE, "..", "..");

@@ -3050,6 +3050,16 @@ export const zh: Messages = {
     },
   },
 
+  /**
+   * 主进程失败 → 界面的通用文案（`failMessage` 用）。
+   * 原因码 + 事实由主进程回，句子在这里按语言拼；`generic` 是「原文不可用」时的兜底。
+   */
+  failures: {
+    generic: "操作失败",
+    attachMissing: (path) => `附加目录不存在：${path}`,
+    attachNotDirectory: (path) => `附加目录不是文件夹：${path}`,
+    workspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
+  },
   files: {
     title: "文件",
     treeToggleTip: "文件树开关——宽时并排，窄时浮层；面板一拉窄就自动收起",

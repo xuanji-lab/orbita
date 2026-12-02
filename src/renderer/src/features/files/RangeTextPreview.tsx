@@ -3,7 +3,8 @@ import { flushSync } from "react-dom";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import {
   PREVIEW_LINES_PER_READ,
   PREVIEW_MAX_LINE_BYTES,
@@ -77,6 +78,7 @@ export function RangeTextPreview(props: {
   onOpenDefault: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const logLike = isLogLikeName(props.name);
   const [index, setIndex] = useState<IndexState>({ status: "loading" });
   const [win, setWin] = useState<CachedWindow | null>(null);
@@ -149,7 +151,7 @@ export function RangeTextPreview(props: {
         else if (result.kind !== "cancelled") setIndex(indexStateOf(result));
       })
       .catch((cause: unknown) => {
-        if (genRef.current === gen) setIndex({ status: "error", message: failMessage(cause) });
+        if (genRef.current === gen) setIndex({ status: "error", message: failMessage(cause, t, locale) });
       });
     // 换文件 / 刷新 / 卸载：让主进程停掉还在扫的这一遍（已完成的请求发了也没有影响）
     return () => api.files.cancelLineIndex(requestId);
@@ -228,7 +230,7 @@ export function RangeTextPreview(props: {
       .catch((cause: unknown) => {
         if (genRef.current !== gen) return;
         busyRef.current = false;
-        setIndex({ status: "error", message: failMessage(cause) });
+        setIndex({ status: "error", message: failMessage(cause, t, locale) });
       });
   };
   loadRef.current = loadWindow;
@@ -451,5 +453,3 @@ function indexStateOf(result: Exclude<FileLineIndex, { kind: "ok" | "cancelled" 
       return { status: "empty" };
   }
 }
-
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
