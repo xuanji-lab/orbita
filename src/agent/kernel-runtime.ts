@@ -71,6 +71,8 @@ const turnRuntime: KernelTurnRuntime = {
   send: sendAgent,
   resolveShellPath: createShellPathResolver(),
 };
+// 闲置工作区的 MCP 实例被回收后，主进程缓存的状态就陈旧了（显示就绪但进程已退）——推新快照（旧内核 runtime.ts 同一行）
+turnRuntime.mcpHub.onIdleDrop = () => sendAgent({ type: "mcp", servers: turnRuntime.mcpHub.describe() });
 const intentConfirm = new IntentConfirmWaiter(sendAgent);
 let sessions: KernelSessions | null = null;
 /** `--expose-gc` 给的完整 GC（迁移大本子时用） */
@@ -187,8 +189,15 @@ parentPort.on("message", (event: { data: unknown }) => {
       .then(async () => {
         await sessions?.shutdown();
         await pool?.closeAll();
-        // MCP 服务进程是 kernel 拉起的：退出（含闲置回收）前一并关掉，不留给系统收
+        // MCP 服务进程是 kernel 拉起的：退出（含闲置回收）前一并关掉，不留给系统收。关之前先推一份「都没连」的快照
+        // （与旧内核闲置回收后同一个说法：idle / disabled），设置页不再把已退的服务显示成就绪；下一轮开机按配置重连
+        const idle = turnRuntime.mcpHub.describe().map((server) => ({
+          ...server,
+          status: server.status.kind === "disabled" ? server.status : { kind: "idle" as const },
+          instances: [],
+        }));
         await turnRuntime.mcpHub.reset();
+        sendAgent({ type: "mcp", servers: idle });
       })
       .catch((cause: unknown) => console.error("[kernel-runtime] 退出收尾失败", cause))
       .finally(() => post({ type: "shutdownDone", requestId: command.requestId }));
