@@ -10714,13 +10714,16 @@ a.latex-setup-action {
  *   以前是编辑器 flex: 1 1 auto 不让位、面板 0 1 auto + max-height: 70vh，整列的赤字
  *   全由面板吃掉；把 .diff-pdfs 钉成 0 0 auto 只是把挤压挪到面板外层的滚动条上。 */
 .tex-editor[data-reviewing="true"] .tex-editor-body {
-  /* 5 行左右（行高 18.5px）：看得到被改的那一行与上下文；高窗口也不超过 220px */
-  flex: 0 0 clamp(96px, 20%, 220px);
+  /* 至少 5 行左右（行高 18.5px）：看得到被改的那一行与上下文；列有富余时（宽 / 高窗口）
+     面板按内容收住，多出来的高度还给编辑器，而不是让一处改动占掉整列 */
+  flex: 1 0 clamp(96px, 20%, 220px);
 }
 .pdf-diff-review {
   display: flex;
   flex-direction: column;
-  flex: 1 1 0;
+  /* 按内容高（两版 PDF 的带子有一个上限高度），列不够时收缩——1200×800 这类窄高的列里
+     它仍然吃掉编辑器窄条之外的全部高度 */
+  flex: 0 1 auto;
   min-height: 0;
   overflow: hidden;
   border-top: 1px solid var(--color-border-subtle);
@@ -10758,10 +10761,11 @@ a.latex-setup-action {
   gap: var(--space-1);
 }
 .pdf-diff-review .diff-src {
-  /* 源码红绿：最多占面板的四分之一，长了自己滚，不跟 PDF 抢高度 */
-  flex: 0 1 auto;
+  /* 源码红绿：标题 + 一般两三行，不被列收缩挤掉（收缩交给两版 PDF 的带子）；超过约六行
+     自己滚，不跟 PDF 抢高度。面板按内容高，百分比上限解析不出来，所以写行数 */
+  flex: 0 0 auto;
   min-height: 0;
-  max-height: 25%;
+  max-height: calc(var(--font-size-sm) * var(--line-height-ui) * 7 + var(--space-4));
   overflow: auto;
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-family-mono);
@@ -10805,8 +10809,9 @@ a.latex-setup-action {
 .pdf-diff-review .diff-pdfs {
   display: flex;
   flex-direction: column;
-  /* 两版 PDF 拿面板里剩下的全部高度；不再钉死 320px */
-  flex: 1 1 0;
+  /* 两条带子（上下叠放）合计的上限高度；列不够时一起收缩。不再钉死 320px */
+  flex: 1 1 auto;
+  height: 440px;
   min-height: 0;
 }
 .pdf-diff-review .diff-pdf-col {
@@ -10823,6 +10828,8 @@ a.latex-setup-action {
 @container pdfdiff (min-width: 800px) {
   .pdf-diff-review .diff-pdfs {
     flex-direction: row;
+    /* 并排时一条带子就够：被改那一句上下各十来行 */
+    height: 280px;
   }
   .pdf-diff-review .diff-pdf-col {
     border-bottom: none;
@@ -10843,6 +10850,11 @@ a.latex-setup-action {
 /* 一条带子里不需要页顶留白 */
 .pdf-diff-review .diff-pdf-col .pdf-view {
   padding-top: 0;
+}
+/* 按版心适宽时版心已经放得下，横向不用滚：不画那条横向滚动条（叠放时两条灰条会夹在两版之间）。
+   用户放大之后版心比带子宽，横向滚动条回来 */
+.pdf-diff-review .pdf-view[data-compare-zoom="fit-text"] {
+  overflow-x: hidden;
 }
 .pdf-diff-review .diff-actions {
   display: flex;

@@ -951,6 +951,7 @@ export function PdfView(props: {
           className="pdf-view"
           ref={scrollRef}
           onScroll={onScroll}
+          data-compare-zoom={compare?.zoom.mode}
         >
           {missing !== null && (
             <div className="pdf-view-notice">
