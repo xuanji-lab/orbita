@@ -43,6 +43,8 @@ export interface DurableToolScope {
   beforeExecute?: (callId: string, signal: AbortSignal | undefined) => Promise<void>;
   /** 工具的流式输出（pi 工具的 onUpdate，partialResult 原样）：界面上 bash 等的实时输出 */
   onUpdate?: (callId: string, toolName: string, partialResult: unknown) => void;
+  /** bash 每次调用的整段输出总量（按调用 id；afterTool 拼旧内核的截断提示时读走并删掉，见 legacyBashText） */
+  bashOutput?: Map<string, BashOutputTotals>;
 }
 
 /** durable 的输出上限放到最大：截断是工具自己的事，旧内核不截第二遍 */
@@ -210,6 +212,123 @@ export async function binaryDocumentPointer(absolutePath: string): Promise<strin
   return undefined;
 }
 
+/** 旧内核 bash 的截断上限（pi 0.84.3 core/tools/truncate.js 的 DEFAULT_MAX_LINES / DEFAULT_MAX_BYTES） */
+const BASH_MAX_LINES = 2000;
+const BASH_MAX_BYTES = 50 * 1024;
+
+/**
+ * durable 给 bash 留的输出窗口：比旧内核的上限多几行、几 KB，放得下拼在后面的截断提示与状态行。
+ * 窗口正好卡在 2000 行 / 50KB 时，afterTool 拼上提示就超了，durable 会把结果再截一遍、换一句数字不对的提示
+ * （「Output truncated to its end: 3 lines, 21 bytes dropped」，实际丢了 198003 行）。截到 2000 行 / 50KB 是 legacyBashText 的事。
+ */
+const BASH_WINDOW = { retain: "tail", maxLines: BASH_MAX_LINES + 16, maxBytes: BASH_MAX_BYTES + 8 * 1024 } as const;
+
+/** 一次 bash 调用的整段输出（含 durable 没留在窗口里的部分）：旧内核 OutputAccumulator 记的那几样 */
+export interface BashOutputTotals {
+  bytes: number;
+  newlines: number;
+  endsWithNewline: boolean;
+  /** 最后一行（换行之后）的字节数：旧内核「Showing last … of line N (line is …)」那句要它 */
+  lastLineBytes: number;
+}
+
+type OutputSkip = { readonly bytes: number; readonly newlines: number; readonly endsWithNewline: boolean };
+
+function countOutput(totals: BashOutputTotals, chunk: string | Uint8Array, skipped: OutputSkip | undefined): void {
+  if (skipped !== undefined && skipped.bytes > 0) {
+    totals.bytes += skipped.bytes;
+    totals.newlines += skipped.newlines;
+    totals.endsWithNewline = skipped.endsWithNewline;
+    // 跳过的那段里换行之后还有多少字节不知道：按 0 起算（只影响「一行超过 50KB」那句里的行长）
+    totals.lastLineBytes = skipped.newlines > 0 ? 0 : totals.lastLineBytes + skipped.bytes;
+  }
+  const text = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+  if (text === "") return;
+  totals.bytes += Buffer.byteLength(text, "utf8");
+  const last = text.lastIndexOf("\n");
+  if (last === -1) totals.lastLineBytes += Buffer.byteLength(text, "utf8");
+  else {
+    for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) totals.newlines++;
+    totals.lastLineBytes = Buffer.byteLength(text.slice(last + 1), "utf8");
+  }
+  totals.endsWithNewline = text.endsWith("\n");
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+/** pi 0.84.3 truncate.js 的 truncateTail（保留最后 2000 行 / 50KB 的整行；一行就超了取这一行的末尾） */
+function truncateTail(content: string): { content: string; outputLines: number; outputBytes: number; truncatedBy: "lines" | "bytes" | null; lastLinePartial: boolean } {
+  const lines = content === "" ? [] : content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
+  if (lines.length <= BASH_MAX_LINES && Buffer.byteLength(content, "utf8") <= BASH_MAX_BYTES) {
+    return { content, outputLines: lines.length, outputBytes: Buffer.byteLength(content, "utf8"), truncatedBy: null, lastLinePartial: false };
+  }
+  const kept: string[] = [];
+  let bytes = 0;
+  let truncatedBy: "lines" | "bytes" = "lines";
+  let lastLinePartial = false;
+  for (let index = lines.length - 1; index >= 0 && kept.length < BASH_MAX_LINES; index--) {
+    const line = lines[index] ?? "";
+    const lineBytes = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
+    if (bytes + lineBytes > BASH_MAX_BYTES) {
+      truncatedBy = "bytes";
+      if (kept.length === 0) {
+        const buffer = Buffer.from(line, "utf8");
+        let start = buffer.length - BASH_MAX_BYTES;
+        while (start < buffer.length && ((buffer[start] ?? 0) & 0xc0) === 0x80) start++;
+        const partial = buffer.subarray(start).toString("utf8");
+        kept.unshift(partial);
+        bytes = Buffer.byteLength(partial, "utf8");
+        lastLinePartial = true;
+      }
+      break;
+    }
+    kept.unshift(line);
+    bytes += lineBytes;
+  }
+  if (kept.length >= BASH_MAX_LINES && bytes <= BASH_MAX_BYTES) truncatedBy = "lines";
+  const output = kept.join("\n");
+  return { content: output, outputLines: kept.length, outputBytes: Buffer.byteLength(output, "utf8"), truncatedBy, lastLinePartial };
+}
+
+/**
+ * bash 的结果文字，照旧内核 pi 0.84.3 core/tools/bash.js 的 formatOutput + appendStatus 拼：
+ * 输出超过 2000 行 / 50KB 时保留尾部，接一句「[Showing lines A-B of N. Full output: 路径]」（按字节截的多一个「(50.0KB limit)」，
+ * 一行就超的是「[Showing last X of line N (line is Y). …]」）；N 是整段输出的真实行数（totals，窗口外的也算）。
+ * 没有输出时：正常结束 / 非零退出写「(no output)」，被停 / 超时 / 出错只有状态那句。status 是「Command exited with code 3」这类状态行。
+ * 被停时 durable 不交出完整输出文件的路径（fullOutputPath 为空），提示里就不写路径。
+ */
+export function legacyBashText(
+  window: string,
+  totals: BashOutputTotals | undefined,
+  fullOutputPath: string | undefined,
+  status: string | undefined,
+  emptyText: string,
+): string {
+  const tail = truncateTail(window);
+  const totalLines = totals === undefined ? tail.outputLines : totals.newlines + (totals.bytes > 0 && !totals.endsWithNewline ? 1 : 0);
+  const totalBytes = totals?.bytes ?? Buffer.byteLength(window, "utf8");
+  let text = window;
+  if (totalLines > BASH_MAX_LINES || totalBytes > BASH_MAX_BYTES) {
+    text = tail.content;
+    const truncatedBy = tail.truncatedBy ?? (totalBytes > BASH_MAX_BYTES ? "bytes" : "lines");
+    const full = fullOutputPath === undefined ? "" : `. Full output: ${fullOutputPath}`;
+    const startLine = totalLines - tail.outputLines + 1;
+    const note = tail.lastLinePartial
+      ? `[Showing last ${formatSize(tail.outputBytes)} of line ${totalLines} (line is ${formatSize(totals?.lastLineBytes ?? tail.outputBytes)})${full}]`
+      : truncatedBy === "lines"
+        ? `[Showing lines ${startLine}-${totalLines} of ${totalLines}${full}]`
+        : `[Showing lines ${startLine}-${totalLines} of ${totalLines} (${formatSize(BASH_MAX_BYTES)} limit)${full}]`;
+    text += `\n\n${note}`;
+  }
+  if (text === "") text = emptyText;
+  return status === undefined ? text : `${text === "" ? "" : `${text}\n\n`}${status}`;
+}
+
 /** 流式输出给界面的那份尾巴：与旧 bash 的 onUpdate 同量级（最后 2000 行 / 50KB） */
 const LIVE_TAIL_BYTES = 50 * 1024;
 const LIVE_TAIL_LINES = 2000;
@@ -231,8 +350,10 @@ function liveTail(text: string): string {
  */
 function wrapBuiltin(tool: ToolRegistration, env: NodeExecutionEnv, scope: DurableToolScope, cwd: string, platform: NodeJS.Platform): ToolRegistration {
   const hasPath = tool.name === "read" || tool.name === "write" || tool.name === "edit";
+  const isBash = tool.name === "bash";
   return {
     ...tool,
+    ...(isBash ? { outputLimits: BASH_WINDOW } : {}),
     async execute(args, api, context) {
       await scope.beforeExecute?.(api.callId, context.abortSignal);
       let input = args as Record<string, unknown>;
@@ -247,13 +368,18 @@ function wrapBuiltin(tool: ToolRegistration, env: NodeExecutionEnv, scope: Durab
       }
       let streamed = "";
       const onUpdate = scope.onUpdate;
+      const totals: BashOutputTotals | undefined = isBash ? { bytes: 0, newlines: 0, endsWithNewline: false, lastLineBytes: 0 } : undefined;
+      if (totals !== undefined) scope.bashOutput?.set(api.callId, totals);
       const wrapped = new Proxy(api, {
         get(target, property) {
           if (property === "env") return env;
-          if (property === "output" && onUpdate !== undefined) {
+          if (property === "output" && (onUpdate !== undefined || totals !== undefined)) {
             return (chunk: string | Uint8Array, skipped?: Parameters<typeof target.output>[1]) => {
-              streamed = liveTail(streamed + (typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)));
-              onUpdate(api.callId, tool.name, { content: [{ type: "text", text: streamed }] });
+              if (totals !== undefined) countOutput(totals, chunk, skipped);
+              if (onUpdate !== undefined) {
+                streamed = liveTail(streamed + (typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)));
+                onUpdate(api.callId, tool.name, { content: [{ type: "text", text: streamed }] });
+              }
               target.output(chunk, skipped);
             };
           }

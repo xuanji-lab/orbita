@@ -19,7 +19,7 @@
  *   （闸门拒绝、参数不对、被停的结果也是条目，钩子没报开始的先补一个开始）。
  * - 用户消息：开轮时我们自己回显（与旧内核同一个 userPrompt），对应的 `pi.user` 条目按原文对账丢掉；
  *   对不上的（父会话插话 steer 被放进来）当场显形——旧内核订阅里「迟到显形」的同一条规则。
- * - 重试：`generation.retry` 出现 → retry 事件（前几次不进界面，同 retryVisibleToUi）；新的一次尝试开跑 → 清掉。
+ * - 重试：`generation.retry` 出现 → retry 事件（前几次不进界面，同 retryVisibleToUi；第 n 次尝试失败 = 第 n 次重试）；新的一次尝试开跑 → 清掉。
  * - 压缩：阻塞式压缩（`pi.live.compactions` 里 blocking 的）进行时 phase 报 compaction，压完回 turn；
  *   `pi.compaction` 条目追加 → 交给调用方发界碑。
  */
@@ -262,10 +262,11 @@ export class KernelView {
 
   private advanceLive(live: LiveState | undefined): void {
     const generation = live?.generation;
-    // 重试：等下一次尝试时报（尝试号 = durable 的 attempt - 1，与 pi 的 auto_retry_start 同口径：第一次重试是 1）
+    // 重试：等下一次尝试时报。durable 在第 n 次尝试失败时写 live.generation = { attempt: n, retry }（pi-durable harness/generation.js），
+    // 接下来那次就是第 n 次重试——与 pi 的 auto_retry_start 同口径（第一次重试是 1），所以尝试号直接用 n
     const retry = generation?.retry;
     if (retry !== undefined && generation !== undefined) {
-      const attempt = Math.max(1, generation.attempt - 1);
+      const attempt = Math.max(1, generation.attempt);
       if (this.retryShown !== attempt) {
         this.retryShown = attempt;
         this.retries = attempt;

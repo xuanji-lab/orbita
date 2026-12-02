@@ -153,7 +153,12 @@ export type KernelOpenResult =
       legacy: { bytes: number; mtimeMs: number } | null;
       ms: number;
     }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      reason: string;
+      /** 本子本身迁不了（换多少次都一样）：会话转只读。缺席 = 这一次的失败（库打不开、原件中途变了、读写出错），下一句再试 */
+      unmigratable?: true;
+    };
 
 /** 运行策略：与旧内核的设置逐项对齐（见 kernelSettings 的注释）；读时现算，不落库 */
 export function kernelSettings(): HarnessSettings {
@@ -624,7 +629,9 @@ export class KernelPool {
       },
       this.options.collectGarbage,
     );
-    if (!planned.ok) return { ok: false, reason: planned.reason };
+    // 本子本身迁不了（有认不出的内容 / 读不出来 / 分支顺序被手改过）：换多少次都一样，会话转只读（unmigratable）；
+    // 别的失败（库打不开、迁移途中原件变了、读写出错）是这一次的事，不转只读，下一句照常再试
+    if (!planned.ok) return { ok: false, reason: planned.reason, unmigratable: true };
     await flush();
     const after = await legacyPrint(file);
     if (!samePrint(before, after)) return { ok: false, reason: "迁移途中原件变了（读到的不是同一份），这次不迁" };
@@ -723,7 +730,7 @@ export class KernelPool {
       };
       const legacy = command.piSessionFile === undefined || isDurableBookRef(command.piSessionFile) ? null : { piSessionFile: command.piSessionFile };
       const opened = await this.open({ library: input.library, sessionId: command.sessionId, legacy, agent });
-      if (!opened.ok) return { ok: false, reason: opened.reason, migrationFailed: true };
+      if (!opened.ok) return { ok: false, reason: opened.reason, ...(opened.unmigratable === true ? { migrationFailed: true as const } : {}) };
       const library = await this.library(input.library);
       const conversation = await library.harness.conversation(opened.conversationId as ConversationId, BACKGROUND_CONTEXT);
       if (conversation === undefined) return { ok: false, reason: `库里找不到会话 ${opened.conversationId}` };

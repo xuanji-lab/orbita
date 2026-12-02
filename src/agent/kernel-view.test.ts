@@ -86,7 +86,8 @@ describe("KernelView：durable 视图 → 旧内核同形的转录 progress", ()
     r.view.attach(view([]));
     r.view.turnActive = true;
     r.view.advance(view([], { generation: { attempt: 1, message: assistant([{ type: "text", text: "半截" }]) } }));
-    r.view.advance(view([], { generation: { attempt: 2, retry: { at: 3000, error: "503" } } }));
+    // durable 的形状（pi-durable harness/generation.js）：第 1 次尝试失败时 live.generation = { attempt: 1, retry }，接下来那次是第 1 次重试
+    r.view.advance(view([], { generation: { attempt: 1, retry: { at: 3000, error: "503" } } }));
     assert.equal((r.transcript()[0] as { status: string }).status, "error");
     assert.equal(r.view.retries, 1);
     // 第 1 次重试不进界面（retryVisibleToUi 的阈值），不发 retry 事件
@@ -94,6 +95,22 @@ describe("KernelView：durable 视图 → 旧内核同形的转录 progress", ()
     r.view.advance(view([], { generation: { attempt: 2, message: assistant([{ type: "text", text: "重来" }]) } }));
     assert.ok(r.events.some((event) => event.type === "retry" && event.status === null));
     assert.ok(r.events.some((event) => event.type === "phase" && event.phase === "turn"));
+  });
+
+  it("连续失败：第 6 次重试起进界面（与旧内核同一个阈值与次数：6/8、退避 32 秒），第 5 次不进", () => {
+    const r = rig();
+    r.view.attach(view([]));
+    r.view.turnActive = true;
+    const retryEvents = () => r.events.flatMap((event) => (event.type === "retry" && event.status !== null ? [event.status] : []));
+    r.view.advance(view([], { generation: { attempt: 5, retry: { at: 16_000, error: "503: fake" } } }));
+    assert.deepEqual(retryEvents(), [], "第 5 次重试不进界面");
+    r.view.advance(view([], { generation: { attempt: 6, message: assistant([{ type: "text", text: "" }]) } }));
+    r.view.advance(view([], { generation: { attempt: 6, retry: { at: 32_000, error: "503: fake" } } }));
+    const shown = retryEvents();
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0]?.attempt, 6);
+    assert.equal(shown[0]?.maxAttempts, 8);
+    assert.equal(shown[0]?.errorMessage, "503: fake");
   });
 
   it("工具配对：钩子报开始、onUpdate 报进度、结果条目报结束；没走到钩子就被拒的调用先补一个开始", () => {

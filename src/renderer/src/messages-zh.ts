@@ -3,6 +3,7 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 import { zhRevealLabel, zhTrashName } from "./file-manager.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
+import type { MigrationFailureKind } from "../../shared/kernel.ts";
 import type { DictationProvider } from "../../shared/voice.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import { builtinCommand } from "./features/chat/builtin-commands.ts";
@@ -25,6 +26,10 @@ const VENDOR_NAMES_ZH: Record<DictationProvider, string> = {
   doubao: "豆包",
   stepfun: "阶跃星辰",
 };
+
+/** 旧会话转不成新版格式的原因（shared/kernel.ts 的 migrationFailureKind） */
+const migrationFailureReasonZh = (kind: MigrationFailureKind): string =>
+  kind === "unreadable" ? "记录文件读不出来" : kind === "unordered" ? "记录被手动改过、顺序对不上" : "记录里有新版还读不懂的内容";
 
 const INTERVAL_UNIT_ZH: Record<AutomationIntervalUnit, string> = { minute: "分钟", hour: "小时", day: "天" };
 
@@ -2229,6 +2234,8 @@ export const zh: Messages = {
     notSentBecause: (reason) => `这句没发出去，已放回输入框。原因：${reason}`,
     notSentRecovered: (n) => `上次有 ${n} 句话没发出去，已放回它出发的输入框。`,
     readOnlyTask: "这个任务记录于支持续聊之前，只能读、不能接着聊。新开一个任务继续吧。",
+    migrationReadOnly: (kind) => `这个任务是旧版记下的，没能转成新版的格式（${migrationFailureReasonZh(kind)}），只能读、不能接着聊；原来的记录没动。新开一个任务继续吧。`,
+    migrationNotSent: (kind) => `这句没发出去，已放回输入框。这个任务是旧版记下的，没能转成新版的格式（${migrationFailureReasonZh(kind)}），从现在起只能读。`,
     noMessages: "还没有消息。发出第一条就开始了。",
     loadingOlder: "正在加载更早的消息…",
     backToParent: (title) => `返回「${title}」`,

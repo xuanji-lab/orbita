@@ -9,6 +9,7 @@ import type { RecallCardState } from "@shared/intent-recall";
 import type { IntentConfirmDecision } from "@shared/intent-confirm";
 import type { ComputerUseConsent, ComputerUseConsentSource } from "@shared/computer-use";
 import { splitEchoBlocks } from "../../../../shared/prompt-attachments.ts";
+import { migrationFailureKind, type MigrationFailureKind } from "../../../../shared/kernel.ts";
 import { delegateOrderFromTranscript, orderForDelivery, type HeldReport } from "./channel-hold.ts";
 import { deliverChannelSubmission } from "./channel-delivery.ts";
 import { channelHold, holdNow, installReadingListeners } from "./channel-hold-store.ts";
@@ -325,6 +326,11 @@ export interface ChatSession {
    * 界面要如实说出来，不能让输入框看起来能打字（guideline §四写明的代价）。
    */
   readOnly: boolean;
+  /**
+   * 只读的原因是「旧会话转不成新版格式」（meta.durable.failed 认得出的那几类）时是它的类别，界面据此换一句说明；
+   * 其余（没有本子的旧会话、能续的会话）为 null。
+   */
+  migrationFailure: MigrationFailureKind | null;
   /** 打开一条会话；落定为 true = 打开了（或本来就是它），false = 盘上没有这条 / 读失败 */
   openSession: (id: string) => Promise<boolean>;
   /** 改名。空名字会退回从第一条用户消息推导——侧栏不留看不见的行 */
@@ -998,8 +1004,11 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     const off = api.agent.onEvent((event) => {
         if (event.type === "failed") {
           // 回合级失败（重试耗尽）进槽、标注在对话里（applyAgentEvent 收）；
-          // 操作级失败仍走全局红字（输入框上方）
-          if (event.turn !== true) setError(event.message);
+          // 操作级失败仍走全局红字（输入框上方）。旧会话转不成新版格式：原文夹着条目 id 与英文技术细节，
+          // 换成界面语言的一句（这句话已由回填快照放回输入框，会话随后转只读）
+          const migration = event.turn === true ? null : migrationFailureKind(event.message);
+          if (migration !== null) setError(messagesRef.current.chat.migrationNotSent(migration));
+          else if (event.turn !== true) setError(event.message);
           // runtime 整个没了：全部槽归位（归约在 applyAgentEvent 里）。
           // 无状态后没有「活会话集合」要清——在不在跑由 runtime 的 running 表
           // 按真值回答，进程没了它自然空。
@@ -2221,7 +2230,13 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           restoreRef.current = null;
           dropOutbox(snap);
           restoreSent(snap);
-          engine.setError(engine.messagesRef.current.chat.notSentBecause(ipcErrorText(cause)));
+          // 主进程拒绝开轮（转不成新版格式的只读会话）：说界面语言的一句，不甩原文
+          const migration = migrationFailureKind(ipcErrorText(cause));
+          engine.setError(
+            migration !== null
+              ? engine.messagesRef.current.chat.migrationNotSent(migration)
+              : engine.messagesRef.current.chat.notSentBecause(ipcErrorText(cause)),
+          );
         }
         // 归位带防踩：撞 already running 时真在跑的那一轮已报过 phase，不能把它标成空闲
         revertTurn();
@@ -3384,6 +3399,11 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   /** 当前查看的那条会话的授权值（实时 > 盘上 > unset）：状态行与记录行的同一条真值 */
   const viewedConsent: ComputerUseConsent = entry.computerUseConsent ?? opened?.computerUseConsent ?? "unset";
 
+  /** 当前查看的那条是不是「旧会话转不成新版格式」而只读：列表里那份 meta 最新（一轮落定后按 meta 刷），没有再看打开时的 */
+  const viewedMeta = viewedId === null ? null : (engine.sessions.find((meta) => meta.id === viewedId) ?? (opened?.id === viewedId ? opened : null));
+  const viewedFailure = viewedMeta?.durable?.failed;
+  const migrationFailure = viewedFailure === undefined ? null : migrationFailureKind(viewedFailure);
+
   return {
     sessionId,
     transcript,
@@ -3464,8 +3484,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     sessionsLoaded: engine.sessionsLoaded,
     loadingHistory,
     opened,
-    // 打开的是一条没有 pi 本子的旧会话，且还没开新的——只能读
-    readOnly: opened !== null && opened.piSessionFile === null && sessionId === null,
+    // 打开的是一条没有 pi 本子的旧会话，且还没开新的——只能读；或者这条旧会话转不成新版格式（主进程照样拒绝开轮）
+    readOnly: (opened !== null && opened.piSessionFile === null && sessionId === null) || migrationFailure !== null,
+    migrationFailure,
     openSession,
     renameSession: engine.renameSession,
     pinSession: engine.pinSession,

@@ -9,7 +9,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DurableMark, SessionMeta } from "../../shared/session.ts";
-import { KERNEL_LIBRARY_NAME, type KernelTurnResult } from "../../shared/kernel.ts";
+import { KERNEL_LIBRARY_NAME, migrationFailureKind, type KernelTurnResult } from "../../shared/kernel.ts";
 import type { KernelChild, KernelLane, KernelRoute } from "./host-core.ts";
 
 /** 迁移失败：只读 */
@@ -18,10 +18,20 @@ function migrationFailedMessage(reason: string): string {
 }
 
 /**
- * 这一轮能不能开：迁移失败过的只读（返回拒绝原因）；其余（根会话、子会话、全新的会话）都交给新内核（null）。
+ * 这条会话是不是「本子本身迁不了」而只读：只认 migrationFailureKind 认得出的三类（换多少次都一样）。
+ * 以前的版本把一次性的失败（库打不开、原件找不到）也记成 failed，那些不算——下一句照常再试，落定时标记被清掉（markSettled）。
+ */
+function unmigratable(meta: SessionMeta | null): string | null {
+  const failed = meta?.durable?.failed;
+  return failed !== undefined && migrationFailureKind(failed) !== null ? failed : null;
+}
+
+/**
+ * 这一轮能不能开：本子迁不了的只读（返回拒绝原因）；其余（根会话、子会话、全新的会话）都交给新内核（null）。
  */
 export function turnRefusal(meta: SessionMeta | null): string | null {
-  return meta?.durable?.failed === undefined ? null : migrationFailedMessage(meta.durable.failed);
+  const failed = unmigratable(meta);
+  return failed === null ? null : migrationFailedMessage(failed);
 }
 
 /**
@@ -30,7 +40,8 @@ export function turnRefusal(meta: SessionMeta | null): string | null {
  */
 export function editRouteFor(meta: SessionMeta | null, sessionId: string): KernelRoute | { refuse: string } {
   if (meta?.durable === undefined) return { to: "legacy" };
-  if (meta.durable.failed !== undefined) return { refuse: migrationFailedMessage(meta.durable.failed) };
+  const failed = unmigratable(meta);
+  if (failed !== null) return { refuse: migrationFailedMessage(failed) };
   return { to: "kernel", root: libraryRoot(meta, sessionId) };
 }
 
@@ -44,10 +55,16 @@ export function markAdopted(current: DurableMark | undefined, now: number): Dura
   return current ?? { since: now };
 }
 
-/** 一轮落定：迁移那一步失败就记原因（会话回落只读），别的结局不动标记 */
+/**
+ * 一轮落定：本子迁不了就记原因（会话回落只读）；别的结局里若还挂着以前记下的失败（旧版本把一次性的失败也记了），
+ * 清掉——这一轮已经走到了迁移之后，或者只是又一次一次性的失败。没有可清的就原样返回（不写盘）。
+ */
 export function markSettled(current: DurableMark | undefined, result: KernelTurnResult, now: number): DurableMark {
   const mark = current ?? { since: now };
-  return !result.ok && result.migrationFailed === true ? { ...mark, failed: result.reason } : mark;
+  if (!result.ok && result.migrationFailed === true) return { ...mark, failed: result.reason };
+  if (mark.failed === undefined) return mark;
+  const { failed: _cleared, ...rest } = mark;
+  return rest;
 }
 
 /** 主进程给 KernelHost 的依赖：会话 meta 的读与改、kernel 进程的拉起、孤儿善后 */

@@ -88,6 +88,7 @@
     },
   },
   "patchedDependencies": {
+    "@earendil-works/pi-durable@1.5.2": "patches/@earendil-works%2Fpi-durable@1.5.2.patch",
     "@earendil-works/pi-ai@1.5.2": "patches/@earendil-works%2Fpi-ai@1.5.2.patch",
   },
   "packages": {

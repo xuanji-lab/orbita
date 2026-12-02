@@ -18,7 +18,6 @@ import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { ConversationIdle, LiveDoc, UsageDoc, type ContextView, type Conversation, type ConversationId, type EntryRecord, type Harness } from "@earendil-works/pi-durable";
 import type { AgentCommand, AgentEvent, AgentStats, ProviderSecrets } from "../shared/agent-ipc.ts";
 import { composeIntentPrompt } from "../shared/intent-recall.ts";
@@ -136,7 +135,7 @@ export class KernelStats {
       answered !== undefined && validUsage(answered) !== undefined
         ? contextUsage([answered], false, contextWindow)
         : await (view === undefined ? conversation.context(BACKGROUND_CONTEXT) : Promise.resolve(view)).then((read) =>
-            contextUsage(read.messages, read.head?.kind === "pi.compaction", contextWindow),
+            contextUsage(read.messages, unansweredSinceCompaction(read), contextWindow),
           );
     this.lastContextTokens = context?.tokens ?? null;
     const { input, output, cacheRead, cacheWrite, cost } = totals;
@@ -201,7 +200,25 @@ function validUsage(message: Message): Usage | undefined {
   return calculateContextTokens(assistant.usage) > 0 ? assistant.usage : undefined;
 }
 
-/** pi 的 getContextUsage + estimateContextTokens，对 durable 的模型上下文算一遍 */
+/**
+ * 最近一次压缩之后还没有有效回答（pi 0.84.3 getContextUsage 的 hasPostCompactionUsage 取反）。压缩保留下来的旧回答也在上下文里，
+ * 它们的 usage 是压缩前的大小，不能拿来算——只认压缩条目之后写下的回答（条目 id 比压缩大）。
+ */
+export function unansweredSinceCompaction(read: Pick<ContextView, "head" | "entries" | "contributions">): boolean {
+  const head = read.head;
+  if (head?.kind !== "pi.compaction") return false;
+  for (let at = read.entries.length - 1; at >= 0; at--) {
+    const entry = read.entries[at];
+    if (entry === undefined || entry.id <= head.id) continue;
+    if ((read.contributions[at] ?? []).some((message) => validUsage(message) !== undefined)) return false;
+  }
+  return true;
+}
+
+/**
+ * pi 的 getContextUsage + estimateContextTokens，对 durable 的模型上下文算一遍。
+ * compacted = 压缩之后还没有有效回答（unansweredSinceCompaction）：与旧内核一样是未知，到下一次回答才知道。
+ */
 export function contextUsage(messages: readonly Message[], compacted: boolean, contextWindow: number | undefined): AgentStats["contextUsage"] {
   const window = contextWindow ?? 0;
   if (window <= 0) return null;
@@ -212,7 +229,7 @@ export function contextUsage(messages: readonly Message[], compacted: boolean, c
       break;
     }
   }
-  if (index === -1 && compacted) return { tokens: null, contextWindow: window, percent: null };
+  if (compacted) return { tokens: null, contextWindow: window, percent: null };
   let tokens = index === -1 ? 0 : calculateContextTokens(validUsage(messages[index] as Message) as Usage);
   for (let at = index + 1; at < messages.length; at++) tokens += estimateTokens(messages[at] as ContextMessage);
   return { tokens, contextWindow: window, percent: (tokens / window) * 100 };
@@ -220,21 +237,17 @@ export function contextUsage(messages: readonly Message[], compacted: boolean, c
 
 /**
  * 压缩后上下文的估算 token（旧内核 compaction_end 的 estimatedTokensAfter：pi 的 estimateMessagesTokens 对压缩后的投影逐条
- * estimateTokens 加总）。pi 的压缩条目自带一份「当时的系统消息」（提示词各段 + 工具声明）并投影进压缩后的上下文，估算里占大头；
- * durable 的压缩之后要到下一次请求才写系统消息，所以这里把压缩之前回放出的当前系统消息（getCurrentSystemMessage）补上。
- * 消息先还原成旧内核的形状再估。读不到 = null（界碑退回只显示压缩前）。
+ * estimateTokens 加总）。旧内核投影的是 buildSessionContext 的消息（压缩摘要 + 保留下来的消息），里面没有系统提示与工具声明，
+ * 所以这里也不数系统消息（durable 的上下文里若有就跳过）。消息先还原成旧内核的形状再估。读不到 = null（界碑退回只显示压缩前）。
  */
 async function tokensAfterCompaction(conversation: Conversation, compaction: EntryRecord): Promise<number | null> {
   try {
     const view = await conversation.context(BACKGROUND_CONTEXT);
     const messages = liftMessages(view.messages, new Set());
     let tokens = 0;
-    for (const message of messages) tokens += estimateTokens(message);
-    if (!messages.some((message) => (message as { role?: unknown }).role === "system")) {
-      const previous = (await conversation.entries({ maxEntryId: (compaction.id - 1) as EntryRecord["id"], order: "descending" }, 1, undefined, BACKGROUND_CONTEXT)).items[0];
-      const before = previous === undefined ? [] : (await conversation.context(BACKGROUND_CONTEXT, { at: previous.id })).messages;
-      const system = getCurrentSystemMessage(before);
-      if (system !== undefined) tokens += estimateTokens(system);
+    for (const message of messages) {
+      if ((message as { role?: unknown }).role === "system") continue;
+      tokens += estimateTokens(message);
     }
     return tokens;
   } catch {

@@ -16,8 +16,9 @@ import { applyTranscriptProgress, createTranscriptState, selectTranscript } from
 import type { TranscriptItem } from "../shared/transcript.ts";
 import { IntentConfirmWaiter } from "./intent-confirm-wait.ts";
 import { KernelPool, SessionHistoryDoc, SessionIndexDoc } from "./kernel.ts";
-import { compactionSummary, contextUsage, KernelSessions } from "./kernel-session.ts";
+import { compactionSummary, contextUsage, KernelSessions, unansweredSinceCompaction } from "./kernel-session.ts";
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
+import { book, user as bookUser } from "./legacy-book-fixture.ts";
 import { McpHub } from "./mcp.ts";
 import { isToolReply, RequestBroker, toolReplyResult } from "./request-broker.ts";
 import { writtenByOtherSession } from "./web-artifacts.ts";
@@ -271,7 +272,7 @@ describe("KernelSessions：子智能体工具（编排形态的主智能体）",
 });
 
 describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
-  it("每轮预算跨这一轮的全部调用计数：第 61 次起被软限拒，第 91 次触到硬限、这一轮像点了「停止」一样停下；回执送得到在途调用", async () => {
+  it("每轮预算跨这一轮的全部调用计数：第 61 次起被软限拒，第 91 次触到硬限——这次调用的结果是硬限说明，然后这一轮像点了「停止」一样停下；回执送得到在途调用", async () => {
     const cwd = await tempDir();
     faux.setResponses([
       // 一批工具调用是先按序全部过闸、再执行（pi 的节奏，ToolRounds 复刻）：所以分两批，第二批里第 61–90 次软限、第 91 次硬限
@@ -289,10 +290,9 @@ describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
     const results = items.flatMap((item) => (item.role === "tool" ? [JSON.stringify(item.content)] : []));
     assert.equal(results.filter((text) => text.includes("MARK-computer")).length, 60, "前 60 次都送到了主进程、回执到了工具结果");
     assert.ok(results.some((text) => text.includes("used up its 60-action budget")), "第 61 次起软限拒");
-    // 第 91 次：闸门报硬限并停下这一轮；durable 把停轮时还没落定的调用结成「被停止」（kernel-turn.ts 的 CUT_OFF），
-    // 所以模型看到的是 Operation aborted 而不是硬限那句（旧内核里这一次的结果文字没核实，报告里列为已知措辞差）
+    // 第 91 次：与旧内核一样，这次调用的结果是硬限那句说明（闸门先让它以「被拒」落定，再停这一轮）
     assert.equal(results.length, 91);
-    assert.ok(/hard limit of 90 actions|Operation aborted/.test(results.at(-1) ?? ""), results.at(-1));
+    assert.match(results.at(-1) ?? "", /hard limit of 90 actions/);
     assert.ok(!JSON.stringify(items).includes("ANSWER-AFTER-LIMIT"), "硬限停下这一轮：模型不再接着回答");
   });
 });
@@ -386,6 +386,43 @@ describe("KernelSessions：工具结果在界面上的文字", () => {
     assert.match(text, /hi/);
     assert.match(text, /exited with code 3/);
   });
+
+  /** 跑一条 bash，拿下一次请求里模型看到的那条工具结果文字 */
+  const modelSees = async (command: string): Promise<string> => {
+    const cwd = await tempDir();
+    const seen: string[] = [];
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command }), { stopReason: "toolUse" }),
+      (context) => {
+        const last = context.messages.findLast((message) => message.role === "toolResult");
+        seen.push(last === undefined || last.role !== "toolResult" ? "" : last.content.map((block) => (block.type === "text" ? block.text : "")).join(""));
+        return fauxAssistantMessage("好");
+      },
+    ]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    return seen[0] ?? "";
+  };
+
+  it("bash 输出超过 2000 行：保留最后 2000 行，提示与旧内核同一句、数字是真实总量，带完整输出的文件", async () => {
+    const text = await modelSees("seq 1 200000");
+    const expected = Array.from({ length: 2000 }, (_, index) => String(198001 + index)).join("\n");
+    assert.ok(text.startsWith(`${expected}\n\n[Showing lines 198001-200000 of 200000. Full output: `), text.slice(-300));
+    const path = /Full output: (.+)\]$/.exec(text)?.[1] ?? "";
+    assert.equal((await readFile(path, "utf8")).split("\n").length, 200001);
+  });
+
+  it("bash 输出超过 50KB（行数没超）：按字节截，提示带 (50.0KB limit)", async () => {
+    const text = await modelSees("for i in $(seq 1 1000); do printf '%099d\\n' $i; done");
+    const lines = text.split("\n");
+    assert.equal(lines[0], String(489).padStart(99, "0"));
+    assert.match(text, /\n\n\[Showing lines 489-1000 of 1000 \(50\.0KB limit\)\. Full output: [^\]]+\]$/);
+  });
+
+  it("bash 没有输出、非零退出：与旧内核一样是 (no output) 再接退出码", async () => {
+    assert.equal(await modelSees("exit 1"), "(no output)\n\nCommand exited with code 1");
+  });
 });
 
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
@@ -435,7 +472,7 @@ describe("KernelSessions：一轮的事件与旧内核同形", () => {
       const conversation = await libraryHarness.conversation(index as never, BACKGROUND_CONTEXT);
       const read = await conversation?.context(BACKGROUND_CONTEXT);
       assert.ok(read !== undefined);
-      return { reported: lastStats.stats.contextUsage, fromFullRead: contextUsage(read.messages, read.head?.kind === "pi.compaction", 100_000) };
+      return { reported: lastStats.stats.contextUsage, fromFullRead: contextUsage(read.messages, unansweredSinceCompaction(read), 100_000) };
     };
     faux.setResponses([fauxAssistantMessage("答完"), fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
     const r = await rig();
@@ -657,6 +694,57 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     assert.ok(!r.events.some((event) => event.type === "failed"));
   });
 
+  it("手动压缩之后：底栏上下文占用到下一次回答前是未知；界碑 tokensAfter 与旧内核同口径（摘要 + 保留的消息，不含系统提示与工具声明）", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([fauxAssistantMessage("第一轮答"), fauxAssistantMessage("第二轮答"), fauxAssistantMessage("## Goal\n摘要正文"), fauxAssistantMessage("第三轮答")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd, { text: "一" }));
+    await r.until(idle());
+    await r.sessions.handle("s1", submit(cwd, { text: "二" }));
+    await r.until((event) => r.events.filter(idle()).length >= 2 && idle()(event));
+    await r.sessions.handle("s1", { ...submit(cwd), type: "compact" } as Extract<AgentCommand, { type: "compact" }>);
+    const record = await r.until((event) => event.type === "compaction");
+    await r.until((event) => event.type === "stats" && event.persist === true && r.events.indexOf(event) > r.events.indexOf(record));
+    const afterCompaction = r.events.filter((event) => event.type === "stats" && event.persist === true && r.events.indexOf(event) > r.events.indexOf(record)).at(-1);
+    assert.ok(afterCompaction?.type === "stats");
+    assert.deepEqual(afterCompaction.stats.contextUsage, { tokens: null, contextWindow: afterCompaction.stats.contextUsage?.contextWindow, percent: null });
+    // 系统提示 + 工具声明有上万 token；旧内核的 estimatedTokensAfter 只数压缩后的消息（pi 0.84.3 buildSessionContext 不含系统消息）
+    assert.ok(record.type === "compaction" && typeof record.record.tokensAfter === "number" && record.record.tokensAfter < 200, String(record.type === "compaction" ? record.record.tokensAfter : ""));
+    await r.sessions.handle("s1", submit(cwd, { text: "三" }));
+    await r.until((event) => r.events.filter(idle()).length >= 4 && idle()(event));
+    const next = r.events.filter((event) => event.type === "stats" && event.persist === true).at(-1);
+    assert.ok(next?.type === "stats" && typeof next.stats.contextUsage?.tokens === "number", JSON.stringify(next));
+  });
+
+  /** 旧本子：8 轮长历史（够切出一段压缩），每次回答的真实用量都是 used；接着发一句，看有没有先压缩 */
+  const firstTurnAfterMigration = async (used: number): Promise<string[]> => {
+    const cwd = await tempDir();
+    const usage = { input: used, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: used, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const legacy = join(cwd, "old.jsonl");
+    await writeFile(
+      legacy,
+      book(
+        Array.from({ length: 8 }, (_, turn) => [
+          bookUser(`u${turn}`, `第 ${turn} 轮`.padEnd(20_000, "史")),
+          { type: "message", id: `a${turn}`, message: { role: "assistant", content: [{ type: "text", text: "答" }], api: "faux", provider: "faux", model: "tiny", usage, stopReason: "stop", timestamp: 2 } },
+        ]).flat(),
+      ),
+    );
+    faux.setResponses([fauxAssistantMessage("## Goal\n摘要"), fauxAssistantMessage("接着答"), fauxAssistantMessage("接着答")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd, { text: "接着聊", piSessionFile: legacy }));
+    await r.until(idle());
+    return phases(r.events);
+  };
+
+  it("迁移来的旧会话：第一句之前的压缩判断与旧内核同口径（旧本子最后一次回答的真实用量），系统提示与工具声明不再多算一遍", async () => {
+    // 窗口 100k、保留 20% → 线在 80k。旧本子最后一次回答实际用了 79k（含当时的系统提示与工具声明）：旧内核发送前只看这个数，不压；
+    // 以前新内核在它上面再加一遍这一轮要写的系统提示 + 工具声明（约 2 万），过线先压
+    assert.ok(!(await firstTurnAfterMigration(79_000)).includes("compaction"));
+    // 真过线（81k）：旧内核发送前也会压，这里照样压
+    assert.ok((await firstTurnAfterMigration(81_000)).includes("compaction"));
+  });
+
   it("停止一次正在进行的压缩：与旧内核一样报一行 Compaction cancelled，再 idle", async () => {
     const cwd = await tempDir();
     faux.setResponses([
@@ -787,17 +875,31 @@ describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如�
     assert.equal(toolItem(second), undefined, "界面早就有这一步的结果，再发消息时不重复补");
   });
 
-  it("用户点停止仍是旧内核那句 Operation aborted（不受退出 / 崩溃措辞影响）", async () => {
+  it("用户点停止正在跑的 bash：已经打出的输出留着，结尾是旧内核那句 Command aborted（界面与下一次请求里的模型都看到）", async () => {
     const cwd = await tempDir();
-    faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
+    const seen: string[] = [];
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: "for i in 1 2 3; do echo tick$i; done; sleep 5" }), { stopReason: "toolUse" }),
+      (context) => {
+        seen.push(lastToolText(context));
+        return fauxAssistantMessage("好");
+      },
+    ]);
     const r = await rig();
     void r.sessions.handle("s1", submit(cwd, { text: "跑" }));
     await r.until((event) => event.type === "progress" && event.progress.type === "item_started" && event.progress.item.role === "tool");
+    await new Promise((resolve) => setTimeout(resolve, 700));
     await r.sessions.handle("s1", { type: "abort", sessionId: "s1" });
     await r.until(idle());
     const item = toolItem(r);
-    assert.ok(item?.role === "tool" && item.status === "error" && /Operation aborted/.test(JSON.stringify(item.content)), JSON.stringify(item));
+    const text = item?.role === "tool" ? item.content.map((block) => (block.type === "text" ? block.text : "")).join("") : "";
+    assert.ok(item?.role === "tool" && item.status === "error", JSON.stringify(item));
+    assert.equal(text, "tick1\ntick2\ntick3\n\n\nCommand aborted");
+    await r.sessions.handle("s1", submit(cwd, { text: "刚才停了" }));
+    await r.until(idle());
+    assert.equal(seen[0], JSON.stringify([{ type: "text", text: "tick1\ntick2\ntick3\n\n\nCommand aborted" }]));
   });
+
 });
 
 describe("contextUsage / compactionSummary", () => {
@@ -809,6 +911,15 @@ describe("contextUsage / compactionSummary", () => {
     assert.ok(usage !== null && usage.tokens !== null && usage.tokens > 100);
     assert.deepEqual(contextUsage([user], true, 1000), { tokens: null, contextWindow: 1000, percent: null });
     assert.equal(contextUsage([user, assistant(50, "aborted")], false, 0), null);
+  });
+  it("压缩之后有没有新回答：只认压缩条目之后写下的回答，压缩保留下来的旧回答不算", () => {
+    const head = { id: 5, kind: "pi.compaction" } as never;
+    const kept = { id: 3, kind: "pi.assistant" } as never;
+    const fresh = { id: 7, kind: "pi.assistant" } as never;
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept], contributions: [[], [assistant(900)]] }), true);
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept, fresh], contributions: [[], [assistant(900)], [assistant(30, "error")]] }), true);
+    assert.equal(unansweredSinceCompaction({ head, entries: [head, kept, fresh], contributions: [[], [assistant(900)], [assistant(30)]] }), false);
+    assert.equal(unansweredSinceCompaction({ head: undefined, entries: [kept], contributions: [[assistant(900)]] }), false);
   });
   it("剥掉 durable 给摘要包的前后缀", () => {
     const text = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n正文\n</summary>";
