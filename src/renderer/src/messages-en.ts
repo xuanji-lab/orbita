@@ -3313,6 +3313,18 @@ export const en = {
     slidesDeckEmpty: "the deck has no pages, so it cannot be exported as PDF",
     slidesPageMissing: (page: number, total: number) =>
       `there is no page ${page} (the deck has ${total} pages, numbered from 1)`,
+    providerOauthCancelled: "Sign-in was cancelled",
+    providerOauthTimeoutCallback: "Sign-in did not finish in time (after approving in the browser, come back to Orbita)",
+    providerOauthTimeoutReturn: "Sign-in did not finish in time (after approving in the browser, return to this computer)",
+    providerOauthNoFlow: (kind: string) => `there is no browser sign-in flow for “${kind}”`,
+    providerOauthPiMissing: (kind: string) => `pi has no OAuth sign-in for ${kind}`,
+    providerOauthNoMethod: "the sign-in flow offered no usable method",
+    providerOauthNeedsKey: "this step needs a key typed in; browser sign-in cannot do it",
+    providerOauthUnexpectedCallback: "the callback server received an unexpected address",
+    providerOauthMissingFields: "the token response is missing fields",
+    providerOauthTokenHttp: (status: number, detail: string) => `Claude token endpoint returned ${status}: ${detail}`,
+    providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
+    providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
   },
   files: {
     title: "Files",

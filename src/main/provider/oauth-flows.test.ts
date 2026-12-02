@@ -1,4 +1,5 @@
 import { describe, test } from "node:test";
+import { uiFailureOf } from "../../shared/failure.ts";
 import assert from "node:assert/strict";
 import type { AuthPrompt } from "@earendil-works/pi-ai";
 import {
@@ -116,7 +117,7 @@ describe("pi 流程的接线（不联网）", () => {
           onDeviceCode: () => undefined,
           signal: controller.signal,
         }),
-      /登录已取消/,
+      (cause: unknown) => uiFailureOf(cause)?.code === "provider-oauth-cancelled",
     );
   });
 

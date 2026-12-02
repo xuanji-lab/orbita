@@ -89,6 +89,30 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.slidesDeckEmpty;
     case "slides-page-missing":
       return t.failures.slidesPageMissing(failure.page, failure.total);
+    case "provider-oauth-cancelled":
+      return t.failures.providerOauthCancelled;
+    case "provider-oauth-timeout-callback":
+      return t.failures.providerOauthTimeoutCallback;
+    case "provider-oauth-timeout-return":
+      return t.failures.providerOauthTimeoutReturn;
+    case "provider-oauth-no-flow":
+      return t.failures.providerOauthNoFlow(failure.kind);
+    case "provider-oauth-pi-missing":
+      return t.failures.providerOauthPiMissing(failure.kind);
+    case "provider-oauth-no-method":
+      return t.failures.providerOauthNoMethod;
+    case "provider-oauth-needs-key":
+      return t.failures.providerOauthNeedsKey;
+    case "provider-oauth-unexpected-callback":
+      return t.failures.providerOauthUnexpectedCallback;
+    case "provider-oauth-missing-fields":
+      return t.failures.providerOauthMissingFields;
+    case "provider-oauth-token-http":
+      return t.failures.providerOauthTokenHttp(failure.status, failure.detail);
+    case "provider-oauth-token-network":
+      return t.failures.providerOauthTokenNetwork(failure.detail);
+    case "provider-oauth-token-json":
+      return t.failures.providerOauthTokenJson(failure.detail);
   }
 }
 

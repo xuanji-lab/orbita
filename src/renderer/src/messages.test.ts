@@ -79,6 +79,9 @@ const ALLOWED_LATIN = new Set([
   "markdown",
   "txt",
   "slides.json",
+  // 模型服务页：pi 的 OAuth 登录（产品名，2026-12-02 从主进程迁进 zh 表，逐字保留）
+  "pi",
+  "OAuth",
   // 其他应用的名字（docx 只读 / 密码提示里指的就是 Word）
   "Word",
   // 格式记号（环境变量 / 请求头一行的写法，原样照填）

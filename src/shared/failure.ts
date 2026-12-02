@@ -47,6 +47,18 @@ export interface UiFailureParams {
   "slides-deck-too-large": { bytes: number };
   "slides-deck-empty": {};
   "slides-page-missing": { page: number; total: number };
+  "provider-oauth-cancelled": {};
+  "provider-oauth-timeout-callback": {};
+  "provider-oauth-timeout-return": {};
+  "provider-oauth-no-flow": { kind: string };
+  "provider-oauth-pi-missing": { kind: string };
+  "provider-oauth-no-method": {};
+  "provider-oauth-needs-key": {};
+  "provider-oauth-unexpected-callback": {};
+  "provider-oauth-missing-fields": {};
+  "provider-oauth-token-http": { status: number; detail: string };
+  "provider-oauth-token-network": { detail: string };
+  "provider-oauth-token-json": { detail: string };
 }
 
 export type UiFailureCode = keyof UiFailureParams;
@@ -95,6 +107,18 @@ const UI_FAILURE_CODES = [
   "slides-deck-too-large",
   "slides-deck-empty",
   "slides-page-missing",
+  "provider-oauth-cancelled",
+  "provider-oauth-timeout-callback",
+  "provider-oauth-timeout-return",
+  "provider-oauth-no-flow",
+  "provider-oauth-pi-missing",
+  "provider-oauth-no-method",
+  "provider-oauth-needs-key",
+  "provider-oauth-unexpected-callback",
+  "provider-oauth-missing-fields",
+  "provider-oauth-token-http",
+  "provider-oauth-token-network",
+  "provider-oauth-token-json",
 ] as const satisfies readonly UiFailureCode[];
 
 type AllCodesListed = Exclude<UiFailureCode, (typeof UI_FAILURE_CODES)[number]>;
