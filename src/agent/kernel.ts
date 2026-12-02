@@ -51,7 +51,7 @@ import { RETRY_BASE_DELAY_MS, RETRY_MAX_ATTEMPTS, RETRY_MAX_DELAY_MS } from "./r
 import { interruptedResult, sessionExtensionName, type KernelTurnTarget } from "./kernel-turn.ts";
 import { piRequestOptions } from "./kernel-prompt.ts";
 import { ccBillingPatch } from "./cc-billing-patch.ts";
-import { withLegacyCompletionsCompat } from "./model-registration.ts";
+import { withGatewayAnthropicCompat, withLegacyCompletionsCompat } from "./model-registration.ts";
 import { turnToolFlags, type TurnInput } from "./turn-tools.ts";
 import { withOpencodeSession } from "./opencode-session.ts";
 
@@ -211,11 +211,13 @@ export function withCacheRetention(inner: Models, roleOf: (providerSessionId: st
 
 /**
  * 给 Models 包一层：每一个出站请求（streamSimple / completeSimple）的模型，OpenAI 兼容端点的两项 compat 缺省按旧内核补上
- * （model-registration.ts 的 withLegacyCompletionsCompat：工具声明带 strict:false、不发会话亲和头），请求与换内核前逐字节相同。
+ * （model-registration.ts 的 withLegacyCompletionsCompat：工具声明带 strict:false、不发会话亲和头），请求与换内核前逐字节相同；
+ * Anthropic 协议的第三方网关去掉 1.5.2 目录新开的三项「对话中途」能力（withGatewayAnthropicCompat：请求回到旧内核的形状）。
  */
 export function withLegacyCompat(inner: Models): Models {
-  const streamSimple: Models["streamSimple"] = (model, context, options) => inner.streamSimple(withLegacyCompletionsCompat(model), context, options);
-  const completeSimple: Models["completeSimple"] = (model, context, options) => inner.completeSimple(withLegacyCompletionsCompat(model), context, options);
+  const legacy = <M extends Parameters<Models["streamSimple"]>[0]>(model: M): M => withGatewayAnthropicCompat(withLegacyCompletionsCompat(model));
+  const streamSimple: Models["streamSimple"] = (model, context, options) => inner.streamSimple(legacy(model), context, options);
+  const completeSimple: Models["completeSimple"] = (model, context, options) => inner.completeSimple(legacy(model), context, options);
   return new Proxy(inner, {
     get(target, property) {
       if (property === "streamSimple") return streamSimple;
