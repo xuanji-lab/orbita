@@ -594,7 +594,7 @@ export class KernelSessions {
     ((label: string) => { if (process.env["MEM_MARK"]) { const m = process.memoryUsage(); process.stderr.write(`[mark] ${Date.now()} ${label} rss=${Math.round(m.rss / 1048576)} heap=${Math.round(m.heapUsed / 1048576)} ext=${Math.round(m.external / 1048576)} max=${Math.round(process.resourceUsage().maxRSS / 1024)}\n`); } })("target-ready");
     const digest = await target.conversation.context(BACKGROUND_CONTEXT).then(async (view) => {
       await this.pushStats(sessionId, target, statsOf, true, undefined, view);
-      return digestContext(view.messages);
+      return digestContext(view);
     });
     ((label: string) => { if (process.env["MEM_MARK"]) { const m = process.memoryUsage(); process.stderr.write(`[mark] ${Date.now()} ${label} rss=${Math.round(m.rss / 1048576)} heap=${Math.round(m.heapUsed / 1048576)} ext=${Math.round(m.external / 1048576)} max=${Math.round(process.resourceUsage().maxRSS / 1024)}\n`); } })("digest-done");
     this.deps.collectGarbage?.();

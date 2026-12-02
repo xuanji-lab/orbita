@@ -11,7 +11,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep
 import { createRegistry, Harness, MemoryStorage, ToolResultEntry, type Conversation } from "@earendil-works/pi-durable";
 import type { AgentCommand, AgentEvent } from "../shared/agent-ipc.ts";
 import type { KernelTurnCommand } from "../shared/kernel.ts";
-import { assembleTurn, PlanRoundGate, previousTools, runTurn, unwrapHarnessError, type KernelTurnRuntime, legacyBuiltinResult } from "./kernel-turn.ts";
+import { assembleTurn, digestContext, PlanRoundGate, previousTools, runTurn, unwrapHarnessError, type KernelTurnRuntime, legacyBuiltinResult } from "./kernel-turn.ts";
 import { createPlanGate } from "./plan-tools.ts";
 import { strictToolContext, toDurableTool } from "./durable-tools.ts";
 import { deflateSync } from "node:zlib";
@@ -365,5 +365,21 @@ describe("legacyBuiltinResult：内建四件的结果还原成旧内核（pi 0.8
     assert.equal(text(write), JSON.stringify([{ type: "text", text: "Successfully wrote 4 bytes to o.txt" }]));
     assert.equal(text(legacyBuiltinResult({ name: "bash", arguments: { command: "true" } }, { output: [] })), JSON.stringify([{ type: "text", text: "(no output)" }]));
     assert.equal(legacyBuiltinResult({ name: "update_plan", arguments: {} }, { output: [] }), undefined);
+  });
+});
+
+describe("digestContext：本轮轮号与旧内核同口径", () => {
+  it("撤销 / 挪工作区的告知（进上下文的扩展消息）不算一轮：只数用户自己说的话", () => {
+    const user = (text: string, timestamp: number) => ({ role: "user" as const, content: [{ type: "text" as const, text }], timestamp });
+    const said = [user("一", 1), user("二", 3)];
+    const notices = [user("The user undid the agent's changes", 5), user("工作目录换到了 /ws2", 6)];
+    const entries = [
+      { kind: "pi.user" },
+      { kind: "pi.user" },
+      { kind: "orbita.legacy-custom" },
+      { kind: "orbita.legacy-custom" },
+    ] as never;
+    const digest = digestContext({ entries, contributions: [[said[0]], [said[1]], [notices[0]], [notices[1]]] as never, messages: [...said, ...notices] as never });
+    assert.equal(digest.memoryTurn, 3);
   });
 });

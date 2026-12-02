@@ -25,6 +25,7 @@ import {
   section,
   ToolTask,
   type Conversation,
+  type ContextView,
   type EntryRecord,
   type Extension,
   type HookApi,
@@ -38,7 +39,8 @@ import { buildRulesInventory } from "../shared/context-inventory.ts";
 import type { KernelTurnCommand } from "../shared/kernel.ts";
 import { composePromptText } from "../shared/prompt-attachments.ts";
 import { builtinTools, toDurableTool, type DurableToolScope } from "./durable-tools.ts";
-import { liftMessages, TurnWire } from "./kernel-wire.ts";
+import { liftMessages, messageSignature, TurnWire } from "./kernel-wire.ts";
+import { LEGACY_KINDS } from "./legacy-migrate.ts";
 import { loadoutOrder, loadPiResources, offeredOrder } from "./kernel-prompt.ts";
 import type { McpHub } from "./mcp.ts";
 import { recallMemories } from "./memory-inject.ts";
@@ -594,9 +596,17 @@ export interface ContextDigest {
   systemMessages: Message[];
 }
 
-export function digestContext(messages: readonly Message[]): ContextDigest {
+export function digestContext(view: Pick<ContextView, "entries" | "contributions" | "messages">): ContextDigest {
+  // 进上下文的扩展消息（撤销 / 挪工作区的告知、迁来的 pi custom 消息）在 durable 里是 user 角色，旧内核不把它们算进轮号：
+  // 按条目种类认出来、还原成 custom，再数 user
+  const customs = new Set<string>();
+  view.entries.forEach((entry, index) => {
+    if (entry.kind !== LEGACY_KINDS.custom) return;
+    for (const message of view.contributions[index] ?? []) customs.add(messageSignature(message));
+  });
+  const { messages } = view;
   return {
-    memoryTurn: liftMessages(messages, new Set()).filter((message) => (message as { role?: unknown }).role === "user").length + 1,
+    memoryTurn: liftMessages(messages, customs).filter((message) => (message as { role?: unknown }).role === "user").length + 1,
     systemMessages: messages.filter((message) => message.role === "system"),
   };
 }
@@ -644,7 +654,7 @@ export async function runTurn(
   // 开轮时 kernel-session 读上下文推用量时顺手取好了（hooks.digest）；没给（测试）就自己读一次。只取三样就放手
   let digest: ContextDigest;
   if (hooks.digest !== undefined) digest = hooks.digest;
-  else digest = digestContext((await target.conversation.context(context)).messages);
+  else digest = digestContext(await target.conversation.context(context));
   const { memoryTurn } = digest;
   const offered = previousTools(digest.systemMessages, wire);
   const assembled = await assembleTurn(command, runtime, target, offered, wire, memoryTurn, hooks.observer);
