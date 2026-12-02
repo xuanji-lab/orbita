@@ -358,20 +358,8 @@ export interface SessionMoveResult {
 export interface DurableMark {
   /** 新内核第一次接手（迁移旧会话 / 新建）的时刻（Unix ms） */
   since: number;
-  /** 新内核有一轮在跑（开轮时置、这一轮落定时清）。应用重启后还在 = 上次被中断，界面给「继续」 */
-  running?: true;
   /** 迁移旧会话失败的原因：会话回落只读，输入框禁用（原件不动） */
   failed?: string;
-  /**
-   * 子会话在应用重启后被自动接着跑的时刻（Unix ms）：后台任务照常续跑（方案默认），界面据此说一句
-   * 「应用重启后接着跑的」。下一次由人开的轮清掉。
-   */
-  resumed?: number;
-  /**
-   * 这一轮是应用**正常退出**时被停下的（退出流程停掉了它的命令，状态是确定的）。缺席而 running 还在 = 崩溃 / 强杀
-   * （或 kernel 进程死掉）留下的——命令可能成了孤儿、跑没跑完不知道。决定重启后要不要自动续跑（kernel-host 的 resumePolicy）。
-   */
-  stoppedOnQuit?: true;
 }
 
 export interface SessionMeta {
@@ -684,10 +672,6 @@ function parseRecentQueries(value: unknown): string[] {
  * 未读丢了只是少一个提醒，会话本体还在；同 parse 系列的纪律。
  * 也用在 IPC 入口：renderer 传来的坏载荷当已读写回，不裸存进 meta。
  */
-function resumedField(resumed: number | null): { resumed: number } | Record<string, never> {
-  return resumed === null ? {} : { resumed };
-}
-
 /** DurableMark 的读盘校验：缺 since 整条丢（当旧内核的会话）；坏的可选字段逐个丢 */
 export function parseDurableMark(raw: unknown): DurableMark | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -696,10 +680,7 @@ export function parseDurableMark(raw: unknown): DurableMark | null {
   if (since === null) return null;
   return {
     since,
-    ...(value["running"] === true ? { running: true as const } : {}),
     ...(typeof value["failed"] === "string" && value["failed"] !== "" ? { failed: value["failed"] } : {}),
-    ...resumedField(num(value["resumed"])),
-    ...(value["stoppedOnQuit"] === true ? { stoppedOnQuit: true as const } : {}),
   };
 }
 

@@ -13,7 +13,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { AgentCommand, AgentEvent } from "../../shared/agent-ipc.ts";
 import type { KernelCommand, KernelMessage, KernelReplyCommand } from "../../shared/kernel.ts";
-import { AgentHostCore, MIGRATION_HINT_BYTES, type AgentChild, type KernelLane, type KernelRoute, type KernelTurnRoute } from "./host-core.ts";
+import { AgentHostCore, type AgentChild, type KernelLane, type KernelRoute, type KernelTurnRoute } from "./host-core.ts";
 
 /** 脚本化的假 agent 进程。 */
 class FakeChild implements AgentChild {
@@ -950,32 +950,6 @@ describe("AgentHostCore：新内核那条道", () => {
     assert.deepEqual(agent.posted.filter((command) => command.type === "setModel"), [{ type: "setModel", sessionId: "s1", provider, modelId: "glm-5.3" }]);
     assert.equal(kernels.length, 1, "不为换模型拉起 kernel");
     host.dispose();
-  });
-
-  test("kernelRunningSessions：交给 kernel 的轮在 turnSettled 之前都算在跑（窗口晚起来时据此补上 phase turn）", async () => {
-    const r = kernelRig();
-    const turn = r.host.submit({ type: "submit", sessionId: "c1", text: "hi", piSessionFile: "/p.jsonl", ...TURN_FIELDS });
-    await flush();
-    r.kernel.emit({ type: "ready" });
-    await turn;
-    assert.deepEqual(r.host.kernelRunningSessions(), ["c1"]);
-    r.kernel.emit({ type: "turnSettled", sessionId: "c1", result: { ok: true, conversationId: 1, migration: "none", status: "done" } });
-    assert.deepEqual(r.host.kernelRunningSessions(), []);
-  });
-
-  test("要迁一条大会话（本子 ≥ 16 MB）：发送那一刻就报 migration running（expected），kernel 开完这条会话时补 done；小的不报", async () => {
-    const r = kernelRig({}, {}, { big: MIGRATION_HINT_BYTES, small: MIGRATION_HINT_BYTES - 1 });
-    const big = r.host.submit({ type: "submit", sessionId: "big", text: "hi", piSessionFile: "/big.jsonl", ...TURN_FIELDS });
-    const small = r.host.submit({ type: "submit", sessionId: "small", text: "hi", piSessionFile: "/small.jsonl", ...TURN_FIELDS });
-    await flush();
-    const migrations = () => r.events.flatMap((event) => (event.type === "migration" ? [`${event.sessionId}:${event.state}:${event.expected === true ? "expected" : ""}`] : []));
-    assert.deepEqual(migrations(), ["big:running:expected"], "kernel 还没起来就已经报了，小的不报");
-    r.kernel.emit({ type: "ready" });
-    await big;
-    await small;
-    r.kernel.emit({ type: "created", sessionId: "big", piSessionFile: "/big.jsonl" });
-    r.kernel.emit({ type: "created", sessionId: "small", piSessionFile: "/small.jsonl" });
-    assert.deepEqual(migrations(), ["big:running:expected", "big:done:"]);
   });
 
   test("闲置回收不在在途的本子编辑、分支、删库收尾当中发生：到点先等它们回执，回执到了才回收", async () => {

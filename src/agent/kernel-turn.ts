@@ -35,7 +35,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { AgentEvent, ContextRulesInventory } from "../shared/agent-ipc.ts";
 import { buildRulesInventory } from "../shared/context-inventory.ts";
-import type { KernelContinueCommand, KernelTurnCommand } from "../shared/kernel.ts";
+import type { KernelTurnCommand } from "../shared/kernel.ts";
 import { composePromptText } from "../shared/prompt-attachments.ts";
 import { builtinTools, toDurableTool, type DurableToolScope } from "./durable-tools.ts";
 import { liftMessages, TurnWire } from "./kernel-wire.ts";
@@ -341,8 +341,6 @@ export interface TurnObserver {
   toolUpdate?: (callId: string, name: string, partialResult: unknown) => void;
   toolAllowed?: (callId: string, name: string, input: unknown) => Promise<void>;
   rounds?: ToolRounds;
-  /** 「继续」要补发一句话时先回显它（与用户自己发的话同一套回显） */
-  echoContinue?: (text: string) => void;
   /** 跨轮留着的这条会话的瘦条目（缺席 = 这一轮自己从头拉一份） */
   branch?: DurableBranch;
   /** 停下这一轮（与用户点「停止」同一条链）：电脑使用每轮预算的硬限用它（旧内核的 abortCycle） */
@@ -527,21 +525,19 @@ export async function assembleTurn(
  * 用迁移时从旧本子 system 记录回放出的那份。
  */
 /**
- * 开轮要从上下文里取的三样（取完就放手——大会话的上下文带着全部原图，留着过整轮等于多一份常驻）：
+ * 开轮要从上下文里取的两样（取完就放手——大会话的上下文带着全部原图，留着过整轮等于多一份常驻）：
  * 本轮轮号（按用户消息计，1 起；与旧内核 echoAndPrompt 同口径：模型上下文里的 user 消息，不数压缩摘要与扩展消息）、
- * 上下文里的系统消息（回放模型此前看到的工具清单）、最后一条非 system 消息的角色（「继续」按它选做法）。
+ * 上下文里的系统消息（回放模型此前看到的工具清单）。
  */
 export interface ContextDigest {
   memoryTurn: number;
   systemMessages: Message[];
-  lastRole: Message["role"] | undefined;
 }
 
 export function digestContext(messages: readonly Message[]): ContextDigest {
   return {
     memoryTurn: liftMessages(messages, new Set()).filter((message) => (message as { role?: unknown }).role === "user").length + 1,
     systemMessages: messages.filter((message) => message.role === "system"),
-    lastRole: messages.findLast((message) => message.role !== "system")?.role,
   };
 }
 
@@ -555,8 +551,7 @@ export function previousTools(messages: readonly Message[], wire: Pick<TurnWire,
  * - observer：见 TurnObserver；
  * - echo：这一句要提交了（附图已缩放）——kernel-session 在这里回显、跑意图闸门；返回 null = 这一轮不提交
  *   （停止 / 闸门取消），返回字符串 = 实际发给模型的正文（意图注入块 + 原话）；
- * - admitted：这一句已被 durable 收下（发 phase turn 用，旧内核的 agent_start）；
- * - continueRun：不加新消息，接着跑上次被中断的那一轮（durable 的 continue）。
+ * - admitted：这一句已被 durable 收下（发 phase turn 用，旧内核的 agent_start）。
  */
 export interface TurnHooks {
   /** 开轮前已经从上下文里取好的三样（见 ContextDigest）；缺席 = runTurn 自己读一次 */
@@ -564,13 +559,9 @@ export interface TurnHooks {
   observer?: TurnObserver;
   echo?: (images: Awaited<ReturnType<typeof preparePromptImages>>, promptText: string) => Promise<string | null>;
   admitted?: () => void;
-  continueRun?: boolean;
   /** 这一轮的规则清单（上下文面板）装配好了 */
   inventory?: (inventory: ContextRulesInventory) => void;
 }
-
-/** 「继续」落在半截回答上时发给模型、也回显给用户的那句话 */
-const CONTINUE_PROMPT = "Continue from where you were interrupted.";
 
 export type TurnOutcome = { status: "done" | "unanswered" | "skipped"; reason?: string };
 
@@ -582,25 +573,24 @@ export type TurnOutcome = { status: "done" | "unanswered" | "skipped"; reason?: 
  * 旧内核里 pi 的 agent-loop 在同一次 prompt() 里接着处理它——对界面都是「这一轮还没完」，phase idle 要等它们都结束。
  */
 export async function runTurn(
-  command: KernelTurnCommand | KernelContinueCommand,
+  command: KernelTurnCommand,
   runtime: KernelTurnRuntime,
   target: KernelTurnTarget,
   compaction: NonNullable<Parameters<Conversation["configure"]>[0]["compaction"]>,
   hooks: TurnHooks = {},
 ): Promise<TurnOutcome> {
   const context = BACKGROUND_CONTEXT;
-  const turnCommand: KernelTurnCommand = command.type === "continueRun" ? { ...command, type: "submit", text: "" } : command;
-  const wire = await TurnWire.open(target.conversation, turnCommand.attachmentsDir, context);
+  const wire = await TurnWire.open(target.conversation, command.attachmentsDir, context);
   // 开轮时 kernel-session 读上下文推用量时顺手取好了（hooks.digest）；没给（测试）就自己读一次。只取三样就放手
   let digest: ContextDigest;
   if (hooks.digest !== undefined) digest = hooks.digest;
   else digest = digestContext((await target.conversation.context(context)).messages);
-  const { memoryTurn, lastRole } = digest;
+  const { memoryTurn } = digest;
   const offered = previousTools(digest.systemMessages, wire);
-  const assembled = await assembleTurn(turnCommand, runtime, target, offered, wire, memoryTurn, hooks.observer);
+  const assembled = await assembleTurn(command, runtime, target, offered, wire, memoryTurn, hooks.observer);
   target.registry.install(assembled.extension);
   try {
-    return await runInstalled(command, runtime, target, compaction, hooks, assembled, wire, memoryTurn, lastRole);
+    return await runInstalled(command, runtime, target, compaction, hooks, assembled, wire, memoryTurn);
   } finally {
     // 这一轮的扩展（工具、钩子、它们闭包里的这一轮的对象）这一轮结束就卸掉，不挂到下一轮才被换掉：
     // 会话闲着时 kernel 进程不该还拉着上一轮的东西（registry 是库级的，换轮时同名替换）
@@ -609,7 +599,7 @@ export async function runTurn(
 }
 
 async function runInstalled(
-  command: KernelTurnCommand | KernelContinueCommand,
+  command: KernelTurnCommand,
   runtime: KernelTurnRuntime,
   target: KernelTurnTarget,
   compaction: NonNullable<Parameters<Conversation["configure"]>[0]["compaction"]>,
@@ -617,11 +607,9 @@ async function runInstalled(
   assembled: AssembledTurn,
   wire: TurnWire,
   memoryTurn: number,
-  /** 这一轮开始时上下文里最后一条非 system 消息的角色（「继续」按它选做法） */
-  lastRole: Message["role"] | undefined,
 ): Promise<TurnOutcome> {
   const context = BACKGROUND_CONTEXT;
-  const turnCommand: KernelTurnCommand = command.type === "continueRun" ? { ...command, type: "submit", text: "" } : command;
+  const turnCommand = command;
   hooks.inventory?.(assembled.inventory);
   await target.conversation.configure(
     {
@@ -634,16 +622,7 @@ async function runInstalled(
     context,
   );
   let submission: Submission;
-  if (command.type === "continueRun" && (lastRole === "user" || lastRole === "toolResult")) {
-    // 上下文停在一句没答的话或工具结果上（被打断的工具得到 interrupted 结果）：durable 的 continue 直接接着答
-    submission = await target.conversation.submit({ type: "continue" }, context);
-  } else if (command.type === "continueRun") {
-    // 停在半截回答上（模型说到一半进程没了：durable 把半截留成 aborted 条目，它也在上下文里，continue 会判「没东西可答」）：
-    // 发一句明说的「接着说」，回显在转录里——不悄悄替用户补话
-    const text = CONTINUE_PROMPT;
-    hooks.observer?.echoContinue?.(text);
-    submission = await target.conversation.submit({ type: "input", content: [{ type: "text", text }] }, context);
-  } else {
+  {
     // 用户这一句：正文（粘贴块、文件引用拼进去，与旧内核同一个 composePromptText）+ 附图（同一个缩放）
     const images = await preparePromptImages(command.images);
     await wire.notePromptImages(images, command.attachmentsDir, context);

@@ -116,7 +116,7 @@ export class KernelView {
   /**
    * 接上视图：只记下当时的最新条目，之前的都不重放；attach 之前到的那一帧随后补上。
    * 例外：会话末尾那几条「被崩溃打断」的工具结果——kernel 重开库时才写下（那时没有视图在看），界面上那次调用
-   * 一直没有结果；这里补发它们的结束帧，界面上那一步显示成失败、展开看得到为什么（续跑 / 点「继续」之后看得出哪一步被打断过）。
+   * 一直没有结果；这里补发它们的结束帧，界面上那一步显示成失败、展开看得到为什么（用户再发消息之后看得出哪一步被打断过）。
    */
   attach(value: ConversationView): void {
     const newest = value.entries.at(-1);
@@ -226,7 +226,7 @@ export class KernelView {
   private endAssistant(message: AssistantMessage): void {
     // 应用正常退出时流到一半被停下的回答：不发终态帧（落盘只收终态帧，重启后界面上就没有它），与模型一致——
     // 下一次请求里没有这半截（durable 把被停的半截记成 aborted 条目，发给模型时滤掉）。与 kernel 被杀那一格同样：
-    // 清掉 + 「继续」。用户自己点停止的半截照旧落盘（旧内核也留着它），只有退出这一格不同。
+    // 清掉。用户自己点停止的半截照旧落盘（旧内核也留着它）；旧内核退出时进程被带走，半截也没落盘。
     if (message.stopReason === "aborted" && this.hooks.quitting?.() === true) {
       this.streaming = null;
       return;

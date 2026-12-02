@@ -22,7 +22,7 @@ import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript"
 import { ConversationIdle, LiveDoc, UsageDoc, type ContextView, type Conversation, type ConversationId, type EntryRecord, type Harness } from "@earendil-works/pi-durable";
 import type { AgentCommand, AgentEvent, AgentStats, ProviderSecrets } from "../shared/agent-ipc.ts";
 import { composeIntentPrompt } from "../shared/intent-recall.ts";
-import { durableBookRef, kernelLibraryName, type KernelContinueCommand, type KernelSessionCommand, type KernelTurnResult } from "../shared/kernel.ts";
+import { durableBookRef, kernelLibraryName, type KernelSessionCommand, type KernelTurnResult } from "../shared/kernel.ts";
 import { attachmentBlocks, splitEchoBlocks } from "../shared/prompt-attachments.ts";
 import { COMPACTION_DEFAULT } from "../shared/settings.ts";
 import { compactionBoundaryTimestamp, compactionErrorText, type TurnTiming } from "./compaction-settings.ts";
@@ -46,7 +46,7 @@ import { withOpencodeSession } from "./opencode-session.ts";
 
 type TurnCommand = Extract<AgentCommand, { type: "submit" | "interrupt" }>;
 type CompactCommand = Extract<AgentCommand, { type: "compact" }>;
-type OpenCommand = TurnCommand | CompactCommand | KernelContinueCommand;
+type OpenCommand = TurnCommand | CompactCommand;
 
 /** 跨轮账本里的一条（旧内核 runtime.ts 的 LedgerNote 的对位）：不持有 durable 对象，会话不在跑时也活着 */
 interface SessionNote {
@@ -321,7 +321,7 @@ export class KernelSessions {
   /** 一条会话的命令。root：这棵会话树的根会话 id（决定库） */
   async handle(root: string, command: KernelSessionCommand): Promise<void> {
     const library = kernelLibraryName(root);
-    if (command.type === "submit" || command.type === "continueRun") {
+    if (command.type === "submit") {
       await this.startTurn(library, command);
       return;
     }
@@ -512,17 +512,14 @@ export class KernelSessions {
     note.apiKey = provider.apiKey;
     if (provider.headers === undefined) delete note.headers;
     else note.headers = provider.headers;
-    const turnForm = command.type === "continueRun" ? ({ ...command, type: "submit", text: "" } as const) : command;
     ((label: string) => { if (process.env["MEM_MARK"]) { const m = process.memoryUsage(); process.stderr.write(`[mark] ${Date.now()} ${label} rss=${Math.round(m.rss / 1048576)} heap=${Math.round(m.heapUsed / 1048576)} ext=${Math.round(m.external / 1048576)} max=${Math.round(process.resourceUsage().maxRSS / 1024)}\n`); } })("open-start");
     const target = await this.deps.pool.target({
       library,
-      command: turnForm,
+      command,
       compaction: {
         enabled: command.compaction?.enabled ?? true,
         reservePercent: command.compaction?.reservePercent ?? COMPACTION_DEFAULT.reservePercent,
       },
-      // 迁旧本子（大会话要一两秒）：界面据此说一句「正在迁移这条会话」
-      onMigrating: (state) => this.send({ type: "migration", sessionId: command.sessionId, state }),
     });
     if (!target.ok) throw target.migrationFailed === true ? new MigrationFailed(target.reason) : new OpenFailed(target.reason);
     note.model = target.model;
@@ -718,12 +715,8 @@ export class KernelSessions {
           rounds: parts.rounds,
           branch: this.branchFor(sessionId, target.conversation.id),
           abortTurn: () => parts.abort(),
-          echoContinue: (text) => {
-            for (const progress of view.userPrompt(splitEchoBlocks(text))) this.send({ type: "progress", sessionId, progress });
-            view.noteEcho(text);
-          },
         },
-        ...(command.type === "continueRun" ? { continueRun: true } : { echo: (images, promptText) => this.echo(parts, command, images, promptText) }),
+        echo: (images, promptText) => this.echo(parts, command, images, promptText),
         inventory: (inventory) => this.send({ type: "contextInventory", sessionId, inventory }),
         digest: parts.digest,
         admitted: () => {

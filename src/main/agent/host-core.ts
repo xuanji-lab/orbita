@@ -22,7 +22,7 @@ import type {
   ReadTaskOutcome,
 } from "../../shared/agent-ipc.ts";
 import type { ChannelDelivery } from "../../shared/channel.ts";
-import type { KernelCommand, KernelContinueCommand, KernelMessage, KernelReplyCommand, KernelSessionCommand, KernelTurnResult } from "../../shared/kernel.ts";
+import type { KernelCommand, KernelMessage, KernelReplyCommand, KernelSessionCommand, KernelTurnResult } from "../../shared/kernel.ts";
 import type { McpStatus } from "../../shared/mcp.ts";
 import type { AutomationToolOutcome } from "../../shared/automation.ts";
 import type { BrowserToolOutcome } from "../../shared/browser.ts";
@@ -59,13 +59,11 @@ export interface KernelChild {
 const STEER_MISSED_MESSAGE = "steer 到达时这一轮已结束（或刚开机还没接上），注入没送进去——请重发";
 
 /** 开轮交给新内核时带上这棵会话树的根（决定用哪个库：子会话与父同库）；这一轮要迁的旧本子多大 */
-export type KernelTurnRoute = { to: "kernel"; root: string; migrateBytes?: number };
+export type KernelTurnRoute = { to: "kernel"; root: string };
 
 /** 本子编辑交给谁：住在新内核里的会话 → kernel（带树根），还没迁的旧会话 → agent 进程改 pi 本子 */
 export type KernelRoute = { to: "kernel"; root: string } | { to: "legacy" };
 
-/** 这一轮要迁的旧本子有多大时，发送那一刻就说「正在迁移」（小的迁得快，不说） */
-export const MIGRATION_HINT_BYTES = 16 * 1024 * 1024;
 
 /**
  * 新内核那条道（主进程给）。
@@ -165,8 +163,6 @@ export class AgentHostCore {
    * 那一轮还在开，runtime 跳过；新内核开得快，不在这里拦就会给分支会话也起标题（第四步验收组 6）。
    */
   private readonly kernelTitleOnce = new Set<string>();
-  /** 发送时事先报了「正在迁移」的会话：kernel 开完它（created）或这一轮落定时补一个 done */
-  private readonly expectedMigrations = new Set<string>();
   /** kernel 里一轮没落定的会话（kernel 进程意外退出时它们是「被打断」） */
   private readonly kernelRunning = new Set<string>();
   /** kernel 发出的请求 id（工具请求、意图确认）：回执要回到 kernel 进程 */
@@ -199,9 +195,6 @@ export class AgentHostCore {
     this.kernelReady = new Promise<void>((resolve, reject) => {
       child.on("message", (message: KernelMessage) => {
         if (this.kernelChild === child) this.armKernelRecycle();
-        if ((message.type === "created" || message.type === "turnSettled") && this.expectedMigrations.delete(message.sessionId)) {
-          this.onEvent({ type: "migration", sessionId: message.sessionId, state: "done" });
-        }
         if (message.type === "ready") {
           child.postMessage({ type: "init", dir: lane.dir });
           resolve();
@@ -472,16 +465,11 @@ export class AgentHostCore {
   ): Promise<string | null> {
     // 先问这一轮能不能开（不能续的这里抛错），会话记上「住在新内核」
     const route = await this.kernel.route(command);
-    // 事先就知道要迁一条大会话：发送那一刻就报 running（界面立刻说一句），kernel 开完这条会话（created）时补 done
-    if ((route.migrateBytes ?? 0) >= MIGRATION_HINT_BYTES) {
-      this.expectedMigrations.add(command.sessionId);
-      this.onEvent({ type: "migration", sessionId: command.sessionId, state: "running", expected: true });
-    }
     return this.postKernelTurn(command, route.root);
   }
 
-  /** 交给 kernel 的开轮（含 continueRun）：与 postTurn 同一个 created 等待规则 */
-  private async postKernelTurn(command: Extract<AgentCommand, { type: "submit" | "interrupt" | "compact" }> | KernelContinueCommand, root: string): Promise<string | null> {
+  /** 交给 kernel 的开轮：与 postTurn 同一个 created 等待规则 */
+  private async postKernelTurn(command: Extract<AgentCommand, { type: "submit" | "interrupt" | "compact" }>, root: string): Promise<string | null> {
     await this.ensureKernel();
     this.kernelSessions.set(command.sessionId, root);
     this.kernelRunning.add(command.sessionId);
@@ -499,20 +487,9 @@ export class AgentHostCore {
     return this.kernelChild !== null;
   }
 
-  /** 此刻在新内核里跑着一轮的会话（交给 kernel 之后、turnSettled 之前） */
-  kernelRunningSessions(): string[] {
-    return [...this.kernelRunning];
-  }
-
-  /** 首轮建 meta 时要带的新内核标记：这一轮交给了 kernel 就记（since + running），否则 undefined */
-  durableMark(sessionId: string, now: number): { since: number; running: true } | undefined {
-    return this.kernelRunning.has(sessionId) ? { since: now, running: true } : undefined;
-  }
-
-  /** 新内核：接着跑上次被中断的那一轮（不加新消息）。只有新内核有这件事 */
-  async continueRun(command: KernelContinueCommand): Promise<string | null> {
-    const route = await this.kernel.route(command);
-    return this.postKernelTurn(command, route.root);
+  /** 首轮建 meta 时要带的新内核标记：这一轮交给了 kernel 就记（since），否则 undefined */
+  durableMark(sessionId: string, now: number): { since: number } | undefined {
+    return this.kernelRunning.has(sessionId) ? { since: now } : undefined;
   }
 
   /**

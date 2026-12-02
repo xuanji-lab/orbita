@@ -3,7 +3,7 @@
  * 不 import electron，`node --test` 直接测（存储与模型可注入）；进程壳在 kernel-runtime.ts。
  *
  * 这里只管装配、存储与迁移；跑一轮在 kernel-session.ts / kernel-turn.ts。Harness 打开后不 resume()：
- * 「重启后哪些会话自动续跑」由主进程按 meta 决定（resumePolicy：子会话续、树根给「继续」），
+ * 重启后不自动续跑任何会话（与旧内核同：进程没了，在跑的轮就停在那里，用户再发消息接着聊），
  * 这里只保证数据层撑得住（在途任务都在库里）。
  *
  * 并发与幂等（剧本第 13 条）：
@@ -425,7 +425,7 @@ export class KernelPool {
   /**
    * 上一个进程留下的在途工作（崩溃 / 被杀时正在跑的轮、阻塞式压缩）：**前台会话不自动续跑**（方案 §2.2 第 10 行的默认）——
    * durable 重开后 resume() 会把它们接着跑完，在用户不在场时花钱、跑命令。打开库时先 abortTask 它们（队列与上下文都留着），
-   * 等它们收尾；界面上这条会话是「上次被中断」，由用户点「继续」（submit continue）再接着答。
+   * 等它们收尾；用户再发一句时，模型在上下文里看到那次被打断的调用结果，接着聊。
    */
   private async stopInterrupted(harness: Harness, registry: Registry, library: string): Promise<void> {
     const index = (await harness.snapshot(SessionIndexDoc, BACKGROUND_CONTEXT))?.sessions ?? {};
@@ -464,8 +464,6 @@ export class KernelPool {
     sessionId: string;
     legacy: { piSessionFile: string } | null;
     agent: KernelAgent;
-    /** 真要迁（或重迁）旧本子时：开始前报 running、结束（成败都算）报 done——界面说一句「正在迁移」 */
-    onMigrating?: (state: "running" | "done") => void;
   }): Promise<KernelOpenResult> {
     let opened: OpenLibrary;
     // 这一次是不是由我们第一次打开这个库（库原来没开着）：只有这样，要迁时才能把库关掉交给迁移进程
@@ -484,7 +482,7 @@ export class KernelPool {
 
   private async openIn(
     opened: OpenLibrary,
-    input: { library: string; sessionId: string; legacy: { piSessionFile: string } | null; agent: KernelAgent; onMigrating?: (state: "running" | "done") => void },
+    input: { library: string; sessionId: string; legacy: { piSessionFile: string } | null; agent: KernelAgent },
     fresh: boolean,
   ): Promise<KernelOpenResult> {
     let harness = opened.harness;
@@ -540,8 +538,7 @@ export class KernelPool {
         await this.remember(harness, conversationId, input.agent.role);
         return { ok: true, conversationId, migrated: false, remigrated: false, entries: 0, legacy: null, ms: elapsed() };
       }
-      input.onMigrating?.("running");
-      try {
+      {
         // 库是这一次才打开的、此刻只有这一条在开：关掉库，交给迁移进程迁（内存高水位不留在 kernel 进程里）。
         // 库原来就开着（同一棵树里别的会话在用）不交——关库会打断它们；那就在本进程里迁
         if (
@@ -555,8 +552,6 @@ export class KernelPool {
           harness = (await this.library(input.library)).harness;
         }
         return await this.migrate(harness, input.library, input.sessionId, input.legacy.piSessionFile, agent, replacing, input.agent.role, elapsed);
-      } finally {
-        input.onMigrating?.("done");
       }
     } catch (error) {
       return { ok: false, reason: `迁移失败：${error instanceof Error ? error.message : String(error)}` };
@@ -696,7 +691,6 @@ export class KernelPool {
     library: string;
     command: TurnInput;
     compaction: KernelAgent["compaction"];
-    onMigrating?: (state: "running" | "done") => void;
   }): Promise<KernelTarget> {
     const { command } = input;
     try {
@@ -710,7 +704,7 @@ export class KernelPool {
         compaction: input.compaction,
       };
       const legacy = command.piSessionFile === undefined || isDurableBookRef(command.piSessionFile) ? null : { piSessionFile: command.piSessionFile };
-      const opened = await this.open({ library: input.library, sessionId: command.sessionId, legacy, agent, ...(input.onMigrating === undefined ? {} : { onMigrating: input.onMigrating }) });
+      const opened = await this.open({ library: input.library, sessionId: command.sessionId, legacy, agent });
       if (!opened.ok) return { ok: false, reason: opened.reason, migrationFailed: true };
       const library = await this.library(input.library);
       const conversation = await library.harness.conversation(opened.conversationId as ConversationId, BACKGROUND_CONTEXT);

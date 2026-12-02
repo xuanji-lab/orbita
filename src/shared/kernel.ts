@@ -42,14 +42,6 @@ export function isDurableBookRef(piSessionFile: string): boolean {
 export type KernelTurnCommand = Extract<AgentCommand, { type: "submit" }>;
 
 /**
- * 接着跑上次被中断的那一轮（durable 的 continue）：开轮装配要的字段与 submit 相同，只是没有新的用户消息。
- * 旧内核没有这件事（它的进程一死，在跑的轮就没了），所以只在这里、不进 AgentCommand。
- */
-export type KernelContinueCommand = Omit<KernelTurnCommand, "type" | "text" | "images" | "files" | "pasted" | "intent" | "backfill"> & {
-  type: "continueRun";
-};
-
-/**
  * 分支：从一条住在新内核里的会话的前缀开一棵新树（新库）。与发给旧内核的 branch 同形（sessionId 是主进程先铸好的
  * **新会话 id**，roles 是我们这本账前缀的角色序列），另带源会话 id 与它的树根：源会话的「本子」在源树的库里，
  * sourcePiSessionFile 对迁来的会话是旧本子的路径、对新建的是 durable 引用，都认不出库里是哪条。
@@ -63,16 +55,15 @@ export type KernelBranchCommand = Extract<AgentCommand, { type: "branch" }> & { 
 export type KernelForgetCommand = { type: "forget"; sessionId: string };
 
 /**
- * 转给新内核的会话命令：开轮（submit / interrupt / compact / continueRun）、停止、父→子插话、
+ * 转给新内核的会话命令：开轮（submit / interrupt / compact）、停止、父→子插话、
  * 中途换模型、生成标题、释放；本子编辑（回退 / 撤销 / 挪工作区，回执同旧内核是 piBookEdited / failed）、
- * 分支（回执 created）、删树里的一条。与发给旧内核的同形（continueRun / branch 的两个字段 / forget 除外）。
+ * 分支（回执 created）、删树里的一条。与发给旧内核的同形（branch 的两个字段 / forget 除外）。
  */
 export type KernelSessionCommand =
   | Extract<
       AgentCommand,
       { type: "submit" | "interrupt" | "compact" | "abort" | "steer" | "setModel" | "generateTitle" | "dispose" | "revertPiBook" | "undoPiBook" | "movePiBook" }
     >
-  | KernelContinueCommand
   | KernelBranchCommand
   | KernelForgetCommand;
 
@@ -111,60 +102,19 @@ export type KernelTurnResult =
       reason: string;
       /** 失败出在迁移旧会话那一步：会话回落只读（原件不动），主进程把原因记进 meta.durable.failed */
       migrationFailed?: true;
-      /** 应用正常退出时被停下的轮：上下文留在库里，主进程保留「在跑」标记——下次打开是「上次被中断」 */
+      /** 应用正常退出时被停下的轮（上下文留在库里，下一次发消息时模型看到被停的调用结果） */
       interrupted?: true;
     };
 
 export type KernelMessage =
   /** 一轮的界面事件、工具请求：与旧内核同一套 AgentEvent（含 ready） */
   | AgentEvent
-  /** 一轮落定（phase idle 之前到）：主进程据此清 meta.durable.running、记迁移失败 */
+  /** 一轮落定（phase idle 之前到）：主进程据此记迁移失败（会话回落只读） */
   | { type: "turnSettled"; sessionId: string; result: KernelTurnResult }
   | { type: "dropped"; requestId: string; error?: string }
   /**
-   * 父→子插话到达时子这一轮刚好收尾（没有在跑的轮可插）：原文退回主进程，由它当「子空闲时的投递」开一轮。
-   * 旧内核在这一刻只报 failed（消息留在通道里、没送到模型，要人重发），这里不丢。
+   * 父→子插话到达时子这一轮刚好收尾（没有在跑的轮可插）：主进程按旧内核的说法报 failed（消息留在通道里、没送到模型，
+   * 要人重发）。
    */
   | { type: "steerBounced"; sessionId: string; text: string; delivery: "steer" | "followUp" }
   | { type: "shutdownDone"; requestId: string };
-
-/**
- * 一条上次没跑完的会话，应用重启后怎么办——**唯一的判断点**，换策略只改这里（主进程续跑（kernel-host 的 sessionsToResume）、renderer 的说明都读它）：
- * - "resume"：自动接着跑。只给**子会话**（后台任务）、且上次是**正常退出**停下的（退出流程把命令停掉了，状态确定；
- *   被停的调用给模型的结果写着「退出时停掉的、没跑完」）。
- * - "crashed"：停下，界面说「应用上次是异常退出的」+「继续」，由人决定。子会话上次是崩溃 / 强杀 / kernel 死掉留下的
- *   ——命令可能成了孤儿自己跑完，自动续跑会让模型把有副作用的命令再做一遍（第四步验收组 2 复现过 start·end·start·end）。
- *   **拿不准就归这一类**：缺了「正常退出」的标记一律当崩溃（标记写在退出流程里、被停的轮落定时，崩溃时写不上）。
- * - "ask"：树根（前台会话）——界面照旧「这一轮没跑完就被打断了 · 继续」（方案 §2.2 第 10 行的默认）。
- * - null：没在跑 / 迁移失败过 / 不在新内核里。
- */
-export type ResumePolicy = "resume" | "crashed" | "ask";
-
-export function resumePolicy(meta: Pick<SessionMeta, "parentId" | "durable">): ResumePolicy | null {
-  const mark = meta.durable;
-  if (mark?.running !== true || mark.failed !== undefined) return null;
-  if (meta.parentId === undefined) return "ask";
-  return mark.stoppedOnQuit === true ? "resume" : "crashed";
-}
-
-/**
- * 子会话面板底部关于「上次重启」的那一句，只给一句：
- * - "crashed"：被崩溃打断、停着等人点「继续」（awaitsContinue）。running = 这条会话此刻在跑：自动续跑那一轮的 meta 已没有
- *   stoppedOnQuit，按 resumePolicy 也是 "crashed"，在跑时不能据此说「被打断了」。**压过 resumed**——先正常退出重启（自动续跑、
- *   记下 resumed）、续跑那一轮里又崩溃时，resumed 是上一次的旧账（崩溃时写不上清除），两句同时出现自相矛盾。
- * - "resumed"：重启后被自动接着跑过的子会话，直到下一次由人或父开的轮（kernel-host 的 markRunning 清掉）。
- * - null：都不是。
- */
-export function restartNote(meta: Pick<SessionMeta, "parentId" | "durable">, running: boolean): "crashed" | "resumed" | null {
-  if (awaitsContinue(meta, running)) return "crashed";
-  return meta.parentId !== undefined && meta.durable?.resumed !== undefined ? "resumed" : null;
-}
-
-/**
- * 子会话被崩溃打断、此刻没在跑——停在那里等人点「继续」（父会话也一直等它）。侧栏父会话行、父会话的子会话入口、
- * 子会话收件箱行据此归进「等你」。点了「继续」就在跑（running 为真）；跑完落定清掉 durable.running，标记消失。
- * 正常退出后自动续跑的（resumePolicy "resume"）与树根（"ask"）不算。
- */
-export function awaitsContinue(meta: Pick<SessionMeta, "parentId" | "durable">, running: boolean): boolean {
-  return !running && resumePolicy(meta) === "crashed";
-}

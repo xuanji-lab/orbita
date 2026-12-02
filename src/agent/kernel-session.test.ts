@@ -683,7 +683,7 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     assert.ok(r.events.findIndex((event) => event.type === "failed") < r.events.lastIndexOf(r.events.filter(idle()).at(-1) as AgentEvent), String(order));
   });
 
-  it("上一个进程跑到一半被杀：重开库时停下它（不自动续跑），continueRun 接着答", async () => {
+  it("上一个进程跑到一半被杀：重开库时停下它（不自动续跑），用户再发一句照常答（与旧内核进程死后再发消息同）", async () => {
     const cwd = await tempDir();
     let calls = 0;
     faux.setResponses([
@@ -704,35 +704,36 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     const answered: string[] = [];
     faux.setResponses([
       (context) => {
-        answered.push(JSON.stringify(context.messages.at(-1)).slice(0, 120));
+        answered.push(JSON.stringify(context.messages.at(-1)));
         return fauxAssistantMessage("接着答完");
       },
       (context) => {
-        answered.push(JSON.stringify(context.messages.at(-1)).slice(0, 120));
+        answered.push(JSON.stringify(context.messages.at(-1)));
         return fauxAssistantMessage("第二次");
       },
     ]);
     const second = await rig(undefined, null, libraryDir);
     const before = calls;
     await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.deepEqual(answered, [], "重开库之后、用户点继续之前，一次请求都没发");
-    await second.sessions.handle("s1", { ...submit(cwd), type: "continueRun" } as never);
+    assert.deepEqual(answered, [], "重开库之后、用户再发消息之前，一次请求都没发");
+    await second.sessions.handle("s1", submit(cwd, { text: "再说一遍" }));
     await second.until(idle());
     assert.equal(calls, before, "重开后没有自动把上次那次请求再发一遍");
     assert.match(JSON.stringify(second.transcript()), /接着答完/);
-    assert.equal(answered.length, 1, "继续只发了一次请求");
+    assert.equal(answered.length, 1, "再发一句只发了一次请求");
+    assert.match(answered[0] ?? "", /再说一遍/);
   });
 });
 
 describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如实告诉模型与界面", () => {
-  /** 第二个进程「继续」时发给模型的最后一条（被打断的那次调用的结果） */
+  /** 第二个进程里用户再发一句时，发给模型的上下文里最后一条工具结果（被打断的那次调用的结果） */
   const lastToolText = (context: { messages: readonly { role: string; content: unknown }[] }): string => {
-    const last = context.messages.at(-1);
-    return last?.role === "toolResult" ? JSON.stringify(last.content) : `not a tool result: ${last?.role ?? "none"}`;
+    const last = context.messages.findLast((message) => message.role === "toolResult");
+    return last === undefined ? "no tool result" : JSON.stringify(last.content);
   };
   const toolItem = (r: Rig) => r.transcript().find((item) => item.role === "tool");
 
-  it("崩溃：重开库时结掉的那次调用，写的是「可能没跑、跑了一半或已经跑完」；继续时界面补上这一步的失败结果", async () => {
+  it("崩溃：重开库时结掉的那次调用，写的是「可能没跑、跑了一半或已经跑完」；用户再发一句时界面补上这一步的失败结果", async () => {
     const cwd = await tempDir();
     faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
     const libraryDir = await tempDir();
@@ -749,7 +750,7 @@ describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如�
       },
     ]);
     const second = await rig(undefined, null, libraryDir);
-    await second.sessions.handle("s1", { ...submit(cwd), type: "continueRun" } as never);
+    await second.sessions.handle("s1", submit(cwd, { text: "刚才怎么样了" }));
     await second.until(idle());
     assert.equal(seen.length, 1);
     assert.match(seen[0] ?? "", /Interrupted by an app crash/);
@@ -759,7 +760,7 @@ describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如�
     assert.ok(item?.role === "tool" && item.status === "error" && /Interrupted by an app crash/.test(JSON.stringify(item.content)), JSON.stringify(item));
   });
 
-  it("正常退出：退出时停掉的那次调用，写的是「退出时停掉的、没跑完」；界面当场就是失败；下次继续时不再补发", async () => {
+  it("正常退出：退出时停掉的那次调用，写的是「退出时停掉的、没跑完」；界面当场就是失败；下次再发消息时不再补发", async () => {
     const cwd = await tempDir();
     faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
     const libraryDir = await tempDir();
@@ -780,10 +781,10 @@ describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如�
       },
     ]);
     const second = await rig(undefined, null, libraryDir);
-    await second.sessions.handle("s1", { ...submit(cwd), type: "continueRun" } as never);
+    await second.sessions.handle("s1", submit(cwd, { text: "接着做吧" }));
     await second.until(idle());
     assert.match(seen[0] ?? "", /Stopped when the app quit/);
-    assert.equal(toolItem(second), undefined, "界面早就有这一步的结果，继续时不重复补");
+    assert.equal(toolItem(second), undefined, "界面早就有这一步的结果，再发消息时不重复补");
   });
 
   it("用户点停止仍是旧内核那句 Operation aborted（不受退出 / 崩溃措辞影响）", async () => {
