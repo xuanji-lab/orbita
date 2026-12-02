@@ -223,7 +223,11 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     const dir = plainProject();
     silentCompiler(dir);
     let clock = 0;
-    const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
+    const runner = new LatexRunner(probe(), {
+      totalTimeoutMs: 600_000,
+      pollIntervalMs: 10,
+      now: () => clock,
+    });
     const pending = runner.compile({ dir });
     await sleep(150);
     clock = 600_000;
@@ -745,6 +749,74 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
     assert.equal(result.pdf, join(resolve(dir), "build", "main.pdf"));
     assert.equal(result.pdfFresh, false);
     assert.equal(result.log, null, "没有旧日志，就不该有日志引用");
+  });
+});
+
+describe("LatexRunner —— 无事可做不是失败（D4：mtime 只是兵底）", () => {
+  /** 上一轮的 PDF：比主文件旧（内容没变、只 touch 了主文件） */
+  function projectWithOlderPdf(): string {
+    const dir = plainProject();
+    mkdirSync(join(dir, "build"), { recursive: true });
+    writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 unchanged\n", "utf8");
+    utimesSync(join(dir, "build", "main.pdf"), ago(120_000), ago(120_000));
+    return dir;
+  }
+
+  test("内容没变、只更新了 mtime：latexmk 说 Nothing to do → ok，无诊断", async () => {
+    const dir = projectWithOlderPdf();
+    fakeCompiler(dir, [
+      'console.log("Latexmk: Nothing to do for main.tex");',
+      "process.exit(0);",
+    ]);
+
+    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    assert.equal(result.status, "ok", result.errors.map((issue) => issue.message).join(" | "));
+    assert.deepEqual(result.diagnostics, [], "无事可做不该带任何错误 / 警告诊断");
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.pdf, join(resolve(dir), "build", "main.pdf"), "旧 PDF 仍然告诉模型在哪");
+    assert.equal(result.pdfFresh, false, "没重写就是没重写：不能报成这一次的产物");
+    assert.equal(result.logTail, null);
+  });
+
+  test("退出 0 且什么都没写、也没有 Nothing to do：仍按兵底判失败", async () => {
+    const dir = projectWithOlderPdf();
+    fakeCompiler(dir, ["process.exit(0);"]);
+
+    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    assert.equal(result.status, "compile-error");
+    const message = result.errors[0]?.message ?? "";
+    assert.match(message, /was not regenerated/, message);
+    assert.match(message, /main\.tex/, message);
+  });
+
+  test("真的重编了：写出新 PDF 与日志 → ok，pdfFresh", async () => {
+    const dir = projectWithOlderPdf();
+    fakeCompiler(dir, [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "const dir = process.argv[2];",
+      'mkdirSync(join(dir, "build"), { recursive: true });',
+      'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 rebuilt\\n");',
+      'writeFileSync(join(dir, "build", "main.log"), "Output written on build/main.pdf (2 pages, 9 bytes).\\n");',
+    ]);
+
+    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    assert.equal(result.status, "ok");
+    assert.equal(result.pdfFresh, true);
+    assert.equal(result.pages, 2);
+    assert.equal(result.diagnostics.length, 0);
+  });
+
+  test("说了 Nothing to do 但磁盘上没有 PDF：不冒充成功，按找不到 PDF 报错", async () => {
+    const dir = plainProject();
+    fakeCompiler(dir, [
+      'console.log("Latexmk: Nothing to do for main.tex");',
+      "process.exit(0);",
+    ]);
+
+    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    assert.equal(result.status, "compile-error");
+    assert.match(result.errors[0]?.message ?? "", /no PDF was found/);
   });
 });
 

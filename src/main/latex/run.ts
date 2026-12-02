@@ -80,6 +80,12 @@ interface ProcessOutcome {
   code: number | null;
   /** 非 null = 被总时长封顶杀掉，要带出去让结果写 timeoutKind */
   timeout: TimeoutInfo | null;
+  /**
+   * latexmk 自己说了 `Nothing to do`（源文件没变、PDF 已是最新）。
+   * **这是成功判据的第一证据**：它比拿 PDF / 主文件的 mtime 比更准——只 touch 一下
+   * 主文件（内容没变）时 mtime 是新的，但 PDF 确实不用重写。
+   */
+  nothingToDo: boolean;
   cancelled: boolean;
   spawnError: string | null;
   stderr: string;
@@ -472,7 +478,14 @@ export class LatexRunner {
     let outcome: ProcessOutcome | null = null;
     for (const [index, step] of plan.steps.entries()) {
       if (this.cancelled.has(key)) {
-        outcome = { code: null, timeout: null, cancelled: true, spawnError: null, stderr: "" };
+        outcome = {
+          code: null,
+          timeout: null,
+          nothingToDo: false,
+          cancelled: true,
+          spawnError: null,
+          stderr: "",
+        };
         break;
       }
       // 多步链的进度：报「正在跑哪个工具」，run 留空（latexmk 的轮次只对它自己有意义）
@@ -572,7 +585,16 @@ export class LatexRunner {
     // 这条只查日志给的路径，**不进 outputs**（.xdv / .dvi 不是给用户开的产物）
     const nonPdfOutput =
       pdfPath === null ? firstNonPdf(logStale ? [] : parsed.outputs, outDirs, plan.dir) : null;
-    const upToDate = pdfIsCurrent(pdfPath, plan.mainPath);
+    /*
+     * 成功判据的地一面是 latexmk 自己说的话：源文件没变时它打印 `Nothing to do`、
+     * 不重写 PDF。只 touch 主文件（内容没变、mtime 变新）时 mtime 比较会把这种正常
+     * 结局误判成失败（D4）——所以先认它，mtime 只当兵底。
+     *
+     * 兵底为什么还留着：自定义 recipe（tectonic / 自写脚本）不打印 latexmk 的这句话，
+     * 那时只有「PDF 不早于主文件」这一个通用信号可用。
+     */
+    const upToDate =
+      (outcome.nothingToDo && pdfPath !== null) || pdfIsCurrent(pdfPath, plan.mainPath);
     const errors = diagnostics.filter((entry) => entry.kind === "error");
     const warnings = diagnostics.filter((entry) => entry.kind !== "error");
 
@@ -714,10 +736,19 @@ export class LatexRunner {
        * （格式随版本变，且一行 .log 已经够诊断）。
        */
       let stdoutTail = "";
+      /**
+       * latexmk 说「无事可做」了吗。它在源文件没变时打印
+       * `Latexmk: Nothing to do for 'main.tex'.` 并且**不重写 PDF**——这是正常结局，
+       * 不是编译失败（真机：只 touch 主文件、内容没变时 mtime 比较会误判，D4）。
+       * 只认这一句，不认「All targets are up-to-date」之类的新旧版本差异：前者是
+       * 4.x 全系都有的输出。
+       */
+      let nothingToDo = false;
       /** 已经记过的最晚一轮（tail 会重复匹配同一条；轮次是 latexmk 的全局计数） */
       let recordedRun: number | null = null;
       child.stdout?.on("data", (chunk: Buffer) => {
         stdoutTail = (stdoutTail + chunk.toString("utf8")).slice(-4096);
+        if (/Nothing to do/i.test(stdoutTail)) nothingToDo = true;
         const matches = [...stdoutTail.matchAll(/Run number (\d+) of rule '([^']+)'/g)];
         for (const match of matches) {
           const run = Number(match[1]);
@@ -754,6 +785,7 @@ export class LatexRunner {
           finish({
             code: null,
             timeout,
+            nothingToDo,
             cancelled: this.cancelled.has(key),
             spawnError: null,
             stderr,
@@ -793,6 +825,8 @@ export class LatexRunner {
         finish({
           code: null,
           timeout,
+          // 起不来时 stdout 里没有 latexmk 的话，不算无事可做
+          nothingToDo: false,
           cancelled: this.cancelled.has(key),
           spawnError: error.message,
           stderr,
@@ -802,6 +836,7 @@ export class LatexRunner {
         finish({
           code,
           timeout,
+          nothingToDo,
           cancelled: this.cancelled.has(key),
           spawnError: null,
           stderr,
@@ -1126,6 +1161,8 @@ function withPdfExtension(path: string): string {
 /**
  * 「回 0 却没有 PDF」到底该说什么。区别很重要：dvi-only 的 recipe 确实编出了东西，
  * 文案要让用户知道不是白编，而不是让他以为引擎什么都没干。
+ *
+ * 文案本地化交给 i18n 分支的 `LatexIssue` 机制（本分支不另建消息表）。
  */
 function missingPdfMessage(nonPdfOutput: string | null, dirs: readonly string[]): string {
   if (nonPdfOutput === null) {
@@ -1396,10 +1433,11 @@ function seconds(ms: number): string {
 
 /**
  * 超时的合成诊断：**只陈述“我们观察到了什么”，不断言原因**。
- * 只有总时长上限这一类（静默不再杀进程，那条闸已删除）：日志可能一直在长，
- * 也可能根本没写（自定义 recipe），所以按 sawLog 分成两句，不说“它一直在写日志”。
+ * **只有 total 一种**：idle 不再杀进程（见 shared 的 LATEX_SILENT_HINT_MS），
+ * 所以日志可能一直在长，也可能根本没写（自定义 recipe），按 sawLog 分两句。
  *
- * `message` 是给模型看的英文；界面用 `timeout` 里的两个事实按语言拼（messages 表）。
+ * `message` 是给模型看的英文；界面用 `timeout` 里的两个事实按语言拼（messages 表），
+ * 本分支不另建消息表。
  */
 function timeoutIssue(timeout: TimeoutInfo): LatexIssue {
   return {
