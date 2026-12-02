@@ -182,7 +182,7 @@ export const LATEX_RECIPE_PRESETS: readonly LatexRecipePreset[] = [
   },
   {
     id: "latexmk-shell-escape",
-    label: "latexmk · xelatex（--shell-escape）",
+    label: "latexmk · xelatex (--shell-escape)",
     group: "special",
     engine: "xelatex",
     // minted / pygments 这类要在编译时起外部程序的包必须带这一旗标

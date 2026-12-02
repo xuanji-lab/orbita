@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { looksLikeWindowsPath } from "../../shared/path.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import {
   consistentBinaries,
   deriveWorkspaceName,
@@ -195,10 +196,10 @@ export class WorkspaceStore {
     try {
       resolved = await realpath(dir);
     } catch {
-      throw new Error(`附加目录不存在：${dir}`);
+      throw uiFailure({ code: "attach-missing", path: dir });
     }
     if (!(await stat(resolved)).isDirectory()) {
-      throw new Error(`附加目录不是文件夹：${dir}`);
+      throw uiFailure({ code: "attach-not-directory", path: dir });
     }
     const { workspaces, homeAttachedDirs } = await this.load();
     if (id === null) {
@@ -208,7 +209,7 @@ export class WorkspaceStore {
       return next;
     }
     const target = workspaces.find((w) => w.id === id);
-    if (target === undefined) throw new Error(`工作区不存在：${id}`);
+    if (target === undefined) throw uiFailure({ code: "workspace-missing", workspaceId: id });
     if (target.attachedDirs.includes(resolved)) return target.attachedDirs;
     const next = [...target.attachedDirs, resolved];
     await this.persist(
@@ -230,7 +231,7 @@ export class WorkspaceStore {
       return next;
     }
     const target = workspaces.find((w) => w.id === id);
-    if (target === undefined) throw new Error(`工作区不存在：${id}`);
+    if (target === undefined) throw uiFailure({ code: "workspace-missing", workspaceId: id });
     const next = target.attachedDirs.filter((d) => d !== dir);
     await this.persist(
       workspaces.map((w) => (w.id === id ? { ...w, attachedDirs: next } : w)),

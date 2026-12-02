@@ -574,11 +574,11 @@ export class LatexRunner {
 
     /** 状态判定补上的合成诊断（超时 / 起不来 / 非零退出）；追加在真诊断之后 */
     const synthetic: LatexIssue[] = [];
-    const add = (message: string): void => {
-      const entry = issue(message);
-      synthetic.push(entry);
-      if (entry.kind === "error") errors.push(entry);
-      else warnings.push(entry);
+    const add = (entry: LatexIssue | string): void => {
+      const issueEntry = typeof entry === "string" ? issue(entry) : entry;
+      synthetic.push(issueEntry);
+      if (issueEntry.kind === "error") errors.push(issueEntry);
+      else warnings.push(issueEntry);
     };
 
     let status: LatexStatus;
@@ -588,8 +588,9 @@ export class LatexRunner {
     } else if (outcome.timeout !== null) {
       status = "timeout";
       timeoutKind = outcome.timeout.kind;
-      // 静默超时与总时长封顶对模型的下一步不同，文案上就必须分开
-      add(timeoutMessage(outcome.timeout));
+      // 静默超时与总时长封顶对模型的下一步不同，文案上就必须分开；
+      // 句子留给界面拼（messages），这里只给模型英文 + 四个事实
+      add(timeoutIssue(outcome.timeout));
     } else if (outcome.spawnError !== null) {
       status = "compile-error";
       add(`${failedTool} could not be started: ${outcome.spawnError}`);
@@ -1382,28 +1383,46 @@ function seconds(ms: number): string {
 }
 
 /**
- * 超时的两句文案：只陈述“我们观察到了什么”，不断言原因。
+ * 超时的合成诊断：**只陈述“我们观察到了什么”，不断言原因**。
  * - idle：没新日志输出。可能是长时间计算、等交互输入，也可能真是死循环——
  *   日志按 4 KiB 块落盘，合法编译也会长时间不动，所以不能写成“死循环”。
  * - total：到了总时长上限。日志可能一直在长，也可能根本没写（自定义 recipe），
  *   所以按 sawLog 分成两句，不说“它一直在写日志”。
+ *
+ * `message` 是给模型看的英文；界面用 `timeout` 里的四个事实按语言拼（messages 表）。
  */
+function timeoutIssue(timeout: TimeoutInfo): LatexIssue {
+  return {
+    file: null,
+    line: null,
+    kind: "error",
+    code: "timeout",
+    message: timeoutMessage(timeout),
+    timeout: {
+      kind: timeout.kind,
+      silentMs: timeout.silentMs,
+      elapsedMs: timeout.elapsedMs,
+      sawLog: timeout.sawLog,
+    },
+  };
+}
+
 function timeoutMessage(timeout: TimeoutInfo): string {
   if (timeout.kind === "idle") {
     return (
-      `编译连续 ${seconds(timeout.silentMs)} 秒没有新的日志输出` +
-      "（可能是长时间计算、等待输入，或死循环），已终止整棵进程树。"
+      `Compilation produced no new log output for ${seconds(timeout.silentMs)} s ` +
+      "(it may be a long computation, a prompt waiting for input, or a loop); the whole process tree was terminated."
     );
   }
   if (!timeout.sawLog) {
     return (
-      `编译到达总时长上限（用时 ${seconds(timeout.elapsedMs)} 秒），且没有可用的日志输出` +
-      "（自定义 recipe 可能不写 .log），已终止整棵进程树。"
+      `Compilation hit the total time limit (${seconds(timeout.elapsedMs)} s) with no usable log output ` +
+      "(a custom recipe may not write a .log file); the whole process tree was terminated."
     );
   }
   return (
-    `编译到达总时长上限（用时 ${seconds(timeout.elapsedMs)} 秒），已终止整棵进程树：` +
-    "文档在这段时间内没有编完。拆小文档或稍后重试。"
+    `Compilation hit the total time limit (${seconds(timeout.elapsedMs)} s) and the document did not finish; ` +
+    "the whole process tree was terminated. Split the document or retry later."
   );
 }
 

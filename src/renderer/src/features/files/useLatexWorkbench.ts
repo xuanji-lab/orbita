@@ -10,6 +10,8 @@
  * 只读 stat 与几个小文件，代价远低于一个 fs.watch 树。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { pathWithin } from "../../../../shared/path.ts";
 import { api } from "../../api.ts";
 import type {
@@ -79,8 +81,6 @@ const NOTICE_MS = 6000;
 /** 项目事实的轮询间隔：够快看到 agent 改完源码，又不至于让面板一直读盘 */
 const POLL_MS = 4000;
 
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
 /** context 的身份：同一组授权 + 同一个文件才复用状态 */
 function contextKey(context: LatexFileContext | null): string {
   if (context === null) return "";
@@ -94,6 +94,8 @@ function contextKey(context: LatexFileContext | null): string {
  */
 
 export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbench {
+  const t = useT();
+  const locale = useLocale();
   const key = contextKey(context);
   const contextRef = useRef(context);
   contextRef.current = context;
@@ -160,9 +162,9 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
       if (!soft) setError(null);    } catch (cause) {
       if (id !== requestRef.current) return;
       setProject(null);
-      if (!soft) setError(failMessage(cause));
+      if (!soft) setError(failMessage(cause, t, locale));
     }
-  }, [restoreBuild]);
+  }, [restoreBuild, t, locale]);
 
   // 换文件 / 换会话：同一项目内切标签**不重置**（main.tex → main.pdf 时编译条不该
   // 闪一下、失败摘要更不能丢），只有跳出上一个项目目录才清掉这一轮的摘要。
@@ -275,7 +277,7 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
         setPdfReloadToken((token) => token + 1);
       }
     } catch (cause) {
-      setError(failMessage(cause));
+      setError(failMessage(cause, t, locale));
     } finally {
       runningRef.current = false;
       setRunning(false);
@@ -289,7 +291,7 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
         void runCompileRef.current?.(queuedMain);
       }
     }
-  }, [loadProject]);
+  }, [loadProject, t, locale]);
   runCompileRef.current = runCompile;
 
   const compile = useCallback((): void => {
@@ -343,16 +345,16 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
         setError(null);
         compileRootRef.current(path);
       } catch (cause) {
-        setError(failMessage(cause));
+        setError(failMessage(cause, t, locale));
       }
     })();
-  }, []);
+  }, [t, locale]);
 
   const cancel = useCallback((): void => {
     const ctx = contextRef.current;
     if (ctx === null) return;
-    void api.latex.cancel(ctx).catch((cause: unknown) => setError(failMessage(cause)));
-  }, []);
+    void api.latex.cancel(ctx).catch((cause: unknown) => setError(failMessage(cause, t, locale)));
+  }, [t, locale]);
 
   /**
    * 清理辅助文件（`latexmk -c`）。与编译一样按当前 context 找项目——renderer 给不出
@@ -376,12 +378,12 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
           setNotice({ kind: "clean-error", message: outcome.error });
         }
       } catch (cause) {
-        setNotice({ kind: "clean-error", message: failMessage(cause) });
+        setNotice({ kind: "clean-error", message: failMessage(cause, t, locale) });
       } finally {
         setCleaning(false);
       }
     })();
-  }, [cleaning, loadProject]);
+  }, [cleaning, loadProject, t, locale]);
 
   const configure = useCallback(
     (patch: { main?: string; activate?: string; upsertRoot?: { path: string; recipeId: string } }): void => {
@@ -398,11 +400,11 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
           setProject(outcome.project);
           setError(null);
         } catch (cause) {
-          setError(failMessage(cause));
+          setError(failMessage(cause, t, locale));
         }
       })();
     },
-    [],
+    [t, locale],
   );
 
   /**
@@ -415,9 +417,9 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
     void api.latex
       .probe({ refresh: true })
       .then((result) => setProbe(result))
-      .catch((cause: unknown) => setError(failMessage(cause)))
+      .catch((cause: unknown) => setError(failMessage(cause, t, locale)))
       .finally(() => setProbeBusy(false));
-  }, []);
+  }, [t, locale]);
 
   /**
    * 「指定位置」：系统文件选择器选 latexmk。通过 `--version` 现验才写设置（主进程
@@ -437,12 +439,12 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
         const result = await api.latex.probe({ refresh: true });
         setProbe(result);
       } catch (cause) {
-        setError(failMessage(cause));
+        setError(failMessage(cause, t, locale));
       } finally {
         setProbeBusy(false);
       }
     })();
-  }, []);
+  }, [t, locale]);
 
   /** 保存即编译的开关（写项目 `.orbita/latex.json`）；失败照旧落到 error 行 */
   const setCompileOnSave = useCallback(
@@ -461,11 +463,11 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
           setProject(outcome.project);
           setError(null);
         } catch (cause) {
-          setError(failMessage(cause));
+          setError(failMessage(cause, t, locale));
         }
       })();
     },
-    [],
+    [t, locale],
   );
 
   return {

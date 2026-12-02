@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import type { FileEntry, FileRoot } from "@shared/files";
 import type { Workspace } from "@shared/workspace";
 import { mergeRefresh, refreshTargets } from "./tree-view";
@@ -56,9 +58,6 @@ export interface FileTreeState {
   refresh: () => void;
 }
 
-const failMessage = (cause: unknown): string =>
-  cause instanceof Error ? cause.message : String(cause);
-
 export function useFileTree(
   sessionId: string | null,
   workspaceId: string | null,
@@ -70,6 +69,8 @@ export function useFileTree(
    */
   extraWorkspaceId: string | null = null,
 ): FileTreeState {
+  const t = useT();
+  const locale = useLocale();
   const [roots, setRoots] = useState<readonly FileRoot[]>([]);
   const [attachmentsRoot, setAttachmentsRoot] = useState<FileRoot | null>(null);
   const [citedRoots, setCitedRoots] = useState<readonly FileRoot[]>([]);
@@ -113,12 +114,12 @@ export function useFileTree(
         dirsRef.current = next;
         setDirs(next);
       } catch (cause) {
-        setActionError(failMessage(cause));
+        setActionError(failMessage(cause, t, locale));
       } finally {
         pendingRef.current.delete(dir);
       }
     },
-    [sessionId, workspaceId, extraWorkspaceId],
+    [sessionId, workspaceId, extraWorkspaceId, t, locale],
   );
 
   /**
@@ -143,11 +144,11 @@ export function useFileTree(
         if (root.exists) void loadDir(root.path, root.path);
       }
     } catch (cause) {
-      setRootsError(failMessage(cause));
+      setRootsError(failMessage(cause, t, locale));
     } finally {
       setRootsLoading(false);
     }
-  }, [sessionId, workspaceId, extraWorkspaceId, loadDir]);
+  }, [sessionId, workspaceId, extraWorkspaceId, loadDir, t, locale]);
 
   useEffect(() => {
     generationRef.current += 1;
@@ -178,10 +179,10 @@ export function useFileTree(
   const reveal = useCallback(
     (root: string, dir: string): void => {
       api.files.reveal({ sessionId, workspaceId, root, dir, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) }).catch((cause: unknown) => {
-        setActionError(failMessage(cause));
+        setActionError(failMessage(cause, t, locale));
       });
     },
-    [sessionId, workspaceId, extraWorkspaceId],
+    [sessionId, workspaceId, extraWorkspaceId, t, locale],
   );
 
   /**
@@ -218,7 +219,7 @@ export function useFileTree(
               results.set(dir, null);
               // 非根目录拉失败按「已被删 / 挪走」处理（mergeRefresh 剪掉，不报错）；
               // 根刚被 fs:roots 报在盘上却列不出来，是真问题，如实报
-              if (dir === root && rootFailure === null) rootFailure = failMessage(cause);
+              if (dir === root && rootFailure === null) rootFailure = failMessage(cause, t, locale);
             }
           }),
         );
@@ -242,7 +243,7 @@ export function useFileTree(
         setActionError(rootFailure);
       } catch (cause) {
         // fs:roots 失败：保留手里的根与快照（读失败 ≠ 空）
-        if (generationRef.current === generation) setRootsError(failMessage(cause));
+        if (generationRef.current === generation) setRootsError(failMessage(cause, t, locale));
       }
     };
     void (async () => {
@@ -258,7 +259,7 @@ export function useFileTree(
         setRefreshing(false);
       }
     })();
-  }, [sessionId, workspaceId, extraWorkspaceId]);
+  }, [sessionId, workspaceId, extraWorkspaceId, t, locale]);
 
   /**
    * agent 一轮跑完自动刷新：agent 写盘是面板过期的头号来源。**任何会话**的 phase

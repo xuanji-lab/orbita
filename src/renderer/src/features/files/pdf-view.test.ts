@@ -7,6 +7,7 @@ import {
   DEFAULT_PDF_PREFS,
   fitPageScale,
   fitScale,
+  jumpAction,
   locateCitation,
   locateMatch,
   matchCounts,
@@ -160,6 +161,26 @@ describe("页几何：当前页 / 跳页（输入是 DOM 实测的页位置）",
     assert.equal(scrollTopForPage(boxes, 2, 12), 792);
     assert.equal(scrollTopForPage(boxes, 99), 1608);
     assert.equal(scrollTopForPage(boxes, 0), 0);
+  });
+});
+
+describe("引用跳转：等排版就绪再滚（jumpAction）", () => {
+  it("新跳转在排版没就绪时挂起，就绪后才滚", () => {
+    // 从「PDF 没开」点引用：跳转到达的那一拍文档还在解析 / 面板还没量到宽度，
+    // 页元素 0 高——这一拍不能算完，要等下一次依赖变化再重试
+    assert.equal(jumpAction({ jumpToken: 7, appliedToken: null, ready: false }), "wait");
+    assert.equal(jumpAction({ jumpToken: 7, appliedToken: null, ready: true }), "scroll");
+  });
+
+  it("落点回报之后就定了：之后改窗口 / 缩放不再把人从原文甩到页首", () => {
+    assert.equal(jumpAction({ jumpToken: 7, appliedToken: 7, ready: true }), "idle");
+    assert.equal(jumpAction({ jumpToken: 7, appliedToken: 7, ready: false }), "idle");
+  });
+
+  it("新一跳（token 变了）照常滚；没有跳转就无事发生", () => {
+    assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: true }), "scroll");
+    assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: false }), "wait");
+    assert.equal(jumpAction({ jumpToken: null, appliedToken: 7, ready: true }), "idle");
   });
 });
 

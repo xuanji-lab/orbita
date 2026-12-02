@@ -125,7 +125,11 @@ describe("moveSessions", () => {
       moved: [],
       skipped: [{ id: "ghost", reason: "missing" }],
     });
-    await assert.rejects(moveSessions(h.deps, ["a"], "w-gone"), /工作区不存在/);
+    assert.deepEqual(await moveSessions(h.deps, ["a"], "w-gone"), {
+      moved: [],
+      skipped: [],
+      failure: { code: "workspace-missing", workspaceId: "w-gone" },
+    });
     assert.equal(h.metas.get("a")?.cwd, "/old");
   });
 });

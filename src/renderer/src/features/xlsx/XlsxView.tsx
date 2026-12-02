@@ -3,7 +3,8 @@ import { Icon } from "../../shell/Icon";
 import { Chip } from "../../shell/Chip";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { formatSize } from "../files/tree-view";
 import { xlsxColumnLabel, xlsxColumnWidths, xlsxGridRows, type XlsxGridSlot } from "./xlsx-grid.ts";
 import {
@@ -65,6 +66,7 @@ export function XlsxView(props: {
   onQuote?: (quote: TextQuote) => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   // Office 渲染（OfficeCLI）可用时就默认渲染视图；不可用 / 点了渲染却失败 → 数据网格
   const office = useOfficeStatus();
   const canRender = office?.available === true;
@@ -209,7 +211,7 @@ export function XlsxView(props: {
         setNotice(describeWriteFailure(result, t));
       })
       .catch((cause: unknown) => {
-        setNotice({ text: t.files.xlsxSaveFailed(failMessage(cause)), reload: false });
+        setNotice({ text: t.files.xlsxSaveFailed(failMessage(cause, t, locale)), reload: false });
       })
       .finally(() => {
         savingRef.current = false;
@@ -1121,8 +1123,6 @@ type XlsxState = {
   error: string | null;
 };
 
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
 /**
  * 预览的数据半边：文件 / 表号 / 刷新 token 变就重拉。竞态按 token 丢弃过期响应——
  * 快速连点工作表标签时，后发的先回也只有它落账。
@@ -1131,6 +1131,8 @@ const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.
  * 因此一直在；只有第一次打开时 data 才是 null（那时给一行「正在载入…」）。
  */
 function useXlsxPreview(request: FileListRequest, sheet: number, reloadToken: number): XlsxState {
+  const t = useT();
+  const locale = useLocale();
   const [state, setState] = useState<XlsxState>({ data: null, loading: true, error: null });
   const token = useRef(0);
   const { sessionId, workspaceId, extraWorkspaceId, root, dir } = request;
@@ -1144,7 +1146,7 @@ function useXlsxPreview(request: FileListRequest, sheet: number, reloadToken: nu
         if (token.current === id) setState({ data, loading: false, error: null });
       })
       .catch((cause: unknown) => {
-        if (token.current === id) setState((prev) => ({ data: prev.data, loading: false, error: failMessage(cause) }));
+        if (token.current === id) setState((prev) => ({ data: prev.data, loading: false, error: failMessage(cause, t, locale) }));
       });
   }, [sessionId, workspaceId, extra, root, dir, sheet, reloadToken]);
   return state;

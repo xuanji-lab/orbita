@@ -34,6 +34,8 @@ export interface EnvRowTexts {
   pandocMissing: string;
   pandocTooOld: (version: string, min: string) => string;
   pandocReady: (version: string, path: string) => string;
+  /** latexmk 找到了：路径 + 来源（path / common / setting），括号按语言换（2026-11-30 D3） */
+  latexmkSource: (bin: string, source: string) => string;
 }
 
 /**
@@ -56,7 +58,7 @@ export function envRowsOf(
         probe === null
           ? texts.probing
           : probe.ok
-            ? `${probe.latexmk ?? ""}（${probe.source ?? ""}）`
+            ? texts.latexmkSource(probe.latexmk ?? "", probe.source ?? "")
             : probe.message,
     },
   ];

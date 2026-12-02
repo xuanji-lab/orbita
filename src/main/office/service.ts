@@ -7,6 +7,9 @@
  *
  * **写盘纪律**：
  *   1. 一次编辑先备份（**这批改动的第一次**编辑时做，之后追加到同一份清单里）；
+ *      这一批一次都没改成（atomic 回滚 / 超时 / 批次被拒）就删掉刚做的空备份**并注销
+ *      这一批**——下一次编辑重新备份（否则失败之后成功的改动会落进一个 backup:null
+ *      的批次里，回退按钮永远是灰的）；
  *   2. 改前的旧值用一条独立的 `--best-effort` 读批次取（读不改盘，空格子的 get 失败
  *      不该把整批回滚）；
  *   3. 真正的写批次用 officecli 默认的 atomic（任何一项失败整批不落盘）；
@@ -33,6 +36,7 @@ import {
   type OfficeRenderResult,
   type OfficeRevertResult,
   type OfficeStatus,
+  type OfficeUnavailableReason,
 } from "../../shared/office.ts";
 import { fillMissingFormulaCaches, formulaCellKey, isNumericValue } from "./xlsx-cache.ts";
 import type { XlsxWriteResult } from "../../shared/xlsx.ts";
@@ -95,7 +99,7 @@ export class OfficeService {
   private readonly batches = new Map<string, ChangeBatch>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private probe: ProbeResult | null = null;
-  private miss: { detail: string; at: number } | null = null;
+  private miss: { failure: OfficeUnavailableReason; at: number } | null = null;
   private probedFor = "";
 
   constructor(deps: OfficeServiceDeps) {
@@ -108,8 +112,8 @@ export class OfficeService {
     this.miss = null;
   }
 
-  /** 当前二进制（已验活）；不可用时 detail 说明试过哪儿 */
-  private async current(): Promise<{ ok: true } & ProbeResult | { ok: false; detail: string }> {
+  /** 当前二进制（已验活）；不可用时 failure 说明试过哪儿 */
+  private async current(): Promise<({ ok: true } & ProbeResult) | { ok: false; failure: OfficeUnavailableReason }> {
     const configured = (await this.deps.configuredPath())?.trim() ?? "";
     if (this.probedFor !== configured) {
       this.probe = null;
@@ -118,14 +122,14 @@ export class OfficeService {
     }
     if (this.probe !== null) return { ok: true, ...this.probe };
     const now = this.now();
-    if (this.miss !== null && now - this.miss.at < 10_000) return { ok: false, detail: this.miss.detail };
+    if (this.miss !== null && now - this.miss.at < 10_000) return { ok: false, failure: this.miss.failure };
     const resolved = await resolveOfficeCli(
       this.deps.candidatesFor(configured === "" ? undefined : configured),
       this.runner,
     );
     if (!resolved.ok) {
-      this.miss = { detail: resolved.detail, at: now };
-      return { ok: false, detail: resolved.detail };
+      this.miss = { failure: resolved.failure, at: now };
+      return { ok: false, failure: resolved.failure };
     }
     this.probe = { bin: resolved.candidate.path, version: resolved.version, source: resolved.candidate.source };
     this.miss = null;
@@ -135,29 +139,30 @@ export class OfficeService {
   async status(): Promise<OfficeStatus> {
     const current = await this.current();
     if (!current.ok) {
-      return { available: false, version: null, source: null, bin: null, detail: current.detail };
+      return { available: false, version: null, source: null, bin: null, failure: current.failure };
     }
-    return { available: true, version: current.version, source: current.source, bin: current.bin, detail: null };
+    return { available: true, version: current.version, source: current.source, bin: current.bin, failure: null };
   }
 
   /**
    * 渲染一份 .xlsx / .pptx（调用方已过文件面板的白名单）。OfficeCLI 不可用 / 超时 /
-   * 输出不像 HTML 都回 `unavailable` + 一句人话——面板据此退回网格 / 大纲。
+   * 输出不像 HTML 都回 `unavailable` + 结构化原因——面板据此退回网格 / 大纲，
+   * 句子由 renderer 按界面语言拼。
    */
   async render(file: string): Promise<OfficeRenderResult> {
     const current = await this.current();
-    if (!current.ok) return { kind: "unavailable", detail: current.detail };
+    if (!current.ok) return { kind: "unavailable", failure: { code: "not-installed", reason: current.failure } };
     const rendered = await renderOfficeHtml(current.bin, file, this.runner);
-    if (!rendered.ok) return { kind: "unavailable", detail: rendered.detail };
+    if (!rendered.ok) return { kind: "unavailable", failure: rendered.failure };
     return { kind: "html", html: rendered.html, version: current.version, elapsedMs: rendered.elapsedMs };
   }
 
   /** 读一个 DOM 子树给 agent（路径语法与预览里的 data-path 同源） */
   async read(file: string, path: string, depth: number): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const current = await this.current();
-    if (!current.ok) return { ok: false, error: this.missingHint(current.detail) };
+    if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
     const result = await getOfficeText(current.bin, file, path, depth, this.runner);
-    if (!result.ok) return { ok: false, error: result.detail };
+    if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, text: result.text };
   }
 
@@ -238,7 +243,7 @@ export class OfficeService {
       const batch = await this.ensureBackup(sessionId, file, this.now());
       const result = await apply();
       if (result.kind !== "ok") {
-        await this.discardEmptyBackup(batch);
+        await this.discardEmptyBatch(sessionId, file, batch);
         return result;
       }
       await this.record(sessionId, file, batch, changes);
@@ -264,12 +269,24 @@ export class OfficeService {
     return `${sessionId}\u0000${file}`;
   }
 
-  /** 「没装 OfficeCLI」时给模型的话：说清装什么、别让它去猜路径 */
-  private missingHint(detail: string): string {
+  /** OfficeCLI 不可用时给 agent 的英文提示（工具结果，不是产品文案） */
+  private missingHint(failure: OfficeUnavailableReason): string {
+    const tried =
+      failure.code === "no-candidates"
+        ? "no candidate paths"
+        : failure.attempts
+            .map((attempt) =>
+              attempt.why === "missing"
+                ? `${attempt.path} (missing)`
+                : attempt.why === "timeout"
+                  ? `${attempt.path} (--version timed out)`
+                  : `${attempt.path} (--version failed: exit ${String(attempt.exit)})`,
+            )
+            .join("; ");
     return (
-      `${detail} Office rendering / editing needs the bundled OfficeCLI (or a path in settings.officeCliPath / ` +
-      "the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable instead of " +
-      "editing the file with other tools."
+      `OfficeCLI is not available. Tried: ${tried}. Office rendering / editing needs the bundled OfficeCLI (or a path in ` +
+      "settings.officeCliPath / the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable " +
+      "instead of editing the file with other tools."
     );
   }
 
@@ -315,7 +332,7 @@ export class OfficeService {
 
   private async applyEdits(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
     const current = await this.current();
-    if (!current.ok) return { ok: false, error: this.missingHint(current.detail) };
+    if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
     if (officeFormatOf(file) === null) {
       return { ok: false, error: `Not an Office file I can edit (only .xlsx / .pptx): ${file}` };
     }
@@ -336,19 +353,19 @@ export class OfficeService {
     // 2) 写（默认 atomic）
     const writeRun = await runOfficeBatch(current.bin, file, items, this.runner);
     if (writeRun.timedOut) {
-      await this.discardEmptyBackup(batch);
+      await this.discardEmptyBatch(sessionId, file, batch);
       return {
         ok: false,
         error:
           `OfficeCLI timed out after ${Math.round(OFFICE_BATCH_TIMEOUT_MS / 1000)}s and was killed (nothing was written; ` +
-          `a backup is still at ${batch.backup ?? "—"}).`,
+          `${batch.backup === null ? "nothing to revert" : `a backup of the earlier edits in this batch is still at ${batch.backup}`}).`,
       };
     }
     const report = parseOfficeBatchReport(writeRun.stdout);
     if (!report.parsed) {
       // 老版本 / 输出被截断：按退出码判断，逐项结果按「全成功」记（旧值仍是 null）
       if (writeRun.code !== 0) {
-        await this.discardEmptyBackup(batch);
+        await this.discardEmptyBatch(sessionId, file, batch);
         return { ok: false, error: this.describeFailure(writeRun) };
       }
       const synthetic = {
@@ -379,7 +396,7 @@ export class OfficeService {
       };
     }
     if (!report.success) {
-      await this.discardEmptyBackup(batch);
+      await this.discardEmptyBatch(sessionId, file, batch);
       return { ok: false, error: this.describeReportFailure(report) };
     }
     const { items: changes, failures } = officeChangesFromBatch(ops, report, readResults, startedAt);
@@ -431,9 +448,16 @@ export class OfficeService {
     return batch;
   }
 
-  /** 一次都没改成（atomic 回滚 / 超时）：这次新做的备份没人需要，删掉别留孤儿 */
-  private async discardEmptyBackup(batch: ChangeBatch): Promise<void> {
-    if (batch.items.length > 0 || batch.backup === null) return;
+  /**
+   * 一次都没改成（atomic 回滚 / 超时 / 批次被拒）：这次新做的备份没人需要，删掉别留孤儿；
+   * **并把这一批从 `batches` 里注销**。空批次 + 没有备份已经不再是一批——留着它，下一次
+   * 编辑会原样拿回它（backup: null），改动照记、回退却永远不可用。
+   */
+  private async discardEmptyBatch(sessionId: string, file: string, batch: ChangeBatch): Promise<void> {
+    if (batch.items.length > 0) return;
+    const key = this.key(sessionId, file);
+    if (this.batches.get(key) === batch) this.batches.delete(key);
+    if (batch.backup === null) return;
     await unlink(batch.backup).catch(() => undefined);
     batch.backup = null;
   }
@@ -454,9 +478,9 @@ export class OfficeService {
   private async revertBatch(sessionId: string, file: string): Promise<OfficeRevertResult> {
     const key = this.key(sessionId, file);
     const batch = this.batches.get(key);
-    if (batch === undefined) return { ok: false, error: "No edits to revert for this file", restored: 0 };
+    if (batch === undefined) return { ok: false, failure: { code: "no-edits" }, restored: 0 };
     if (batch.backup === null) {
-      return { ok: false, error: "This batch has no backup (backup failed or the session has no workbench), so it cannot be reverted", restored: 0 };
+      return { ok: false, failure: { code: "no-backup" }, restored: 0 };
     }
     try {
       const bytes = await readFile(batch.backup);
@@ -466,13 +490,9 @@ export class OfficeService {
       // 说清是人话，别把 errno 直接甩给用户
       const code = typeof cause === "object" && cause !== null && "code" in cause ? String((cause as { code?: unknown }).code) : "";
       if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-        return {
-          ok: false,
-          error: "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
-          restored: 0,
-        };
+        return { ok: false, failure: { code: "file-locked" }, restored: 0 };
       }
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause), restored: 0 };
+      return { ok: false, failure: { code: "io", detail: cause instanceof Error ? cause.message : String(cause) }, restored: 0 };
     }
     const restored = batch.items.length;
     this.batches.delete(key);

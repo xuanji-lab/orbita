@@ -18,7 +18,8 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { Icon } from "../../shell/Icon";
 import { PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { formatSize } from "./tree-view";
 import {
   clampPercent,
@@ -28,6 +29,7 @@ import {
   fitPageScale,
   fitScale,
   firstMatchFrom,
+  jumpAction,
   locateCitation,
   locateMatch,
   matchCounts,
@@ -185,6 +187,7 @@ export function PdfView(props: {
   initialQuery?: string;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { request, jump } = props;
   const [state, setState] = useState<DocState>({ status: "loading" });
   const [prefs, setPrefs] = useState<PdfViewPrefs>(readPrefs);
@@ -193,6 +196,8 @@ export function PdfView(props: {
   const [visible, setVisible] = useState<ReadonlySet<number>>(new Set());
   /** 跳转未完成（等页渲染）时的 token；完成滚动后清空，后续的重渲染不再抢滚动条 */
   const pendingJumpRef = useRef<number | null>(null);
+  /** 已经报回落点（高亮算完）的跳转 token：之后再重排（缩放 / 改窗口）不再把人从原文甩到页首 */
+  const appliedJumpRef = useRef<number | null>(null);
   const [missing, setMissing] = useState<number | null>(null);
   const syncJump = props.syncJump ?? null;
   const [page, setPage] = useState(1);
@@ -252,7 +257,7 @@ export function PdfView(props: {
         const name = cause instanceof Error ? cause.name : "";
         setState({
           status: "error",
-          message: name === "PasswordException" ? t.files.pdfPassword : `${t.files.pdfFailed} ${failMessage(cause)}`,
+          message: name === "PasswordException" ? t.files.pdfPassword : `${t.files.pdfFailed} ${failMessage(cause, t, locale)}`,
         });
       }
     })();
@@ -343,13 +348,28 @@ export function PdfView(props: {
   // 新的跳转：先把目标页滚进视口（页还没渲染，高亮出来后再精调到原文处）。
   // **layout effect**：子组件的 passive effect 先于父组件跑——目标页已渲染时，它的高亮
   // 回调会抢在这里登记 pending 之前到达而被丢掉；layout effect 全部先于 passive effect
+  //
+  // 依赖里必须有 size / scales：从「PDF 标签没开」点引用时，这一块面板是**这次点击**
+  // 才建出来的，跳转到达时文档还没解析、块还没量到宽度，页面是 0 高，scrollIntoView
+  // 什么也不做且不会重试（真机：第一次点停在页 1，第二次才好）。跳转因此被挂在
+  // pendingJumpRef 里，排版就绪后这一 effect 会再进来把它滚过去（jumpAction 裁决）。
   useLayoutEffect(() => {
-    if (jump === null || state.status !== "ready") return;
+    if (jump === null) return;
+    const scroller = scrollRef.current;
+    const node = scroller?.querySelector<HTMLElement>(`.pdf-page[data-page="${jump.citation.page}"]`) ?? null;
+    const ready =
+      state.status === "ready" &&
+      scroller !== null &&
+      scroller.clientHeight > 0 &&
+      node !== null &&
+      node.getBoundingClientRect().height > 0;
+    const action = jumpAction({ jumpToken: jump.token, appliedToken: appliedJumpRef.current, ready });
+    if (action === "idle") return;
     pendingJumpRef.current = jump.token;
+    if (action === "wait") return;
     setMissing(null);
-    const node = scrollRef.current?.querySelector<HTMLElement>(`.pdf-page[data-page="${jump.citation.page}"]`);
     node?.scrollIntoView({ block: "start" });
-  }, [jump?.token, state.status]);
+  }, [jump?.token, state.status, size, scales]);
 
   /**
    * SyncTeX 落点：复用「把页内矩形滚到视口上部三分之一」这同一条几何。矩形是 PDF 点，
@@ -776,6 +796,8 @@ export function PdfView(props: {
                   const token = pendingJumpRef.current;
                   if (token === null || jump === null || token !== jump.token) return;
                   pendingJumpRef.current = null;
+                  // 落点定案：这一跳之后不再跟重排（缩放 / 拖分栏）抢滚动条
+                  appliedJumpRef.current = jump.token;
                   if (rects === null) {
                     setMissing(number);
                     return;
@@ -808,8 +830,6 @@ export function PdfView(props: {
     </div>
   );
 }
-
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
 /** 全文语料：每页一份索引。只在第一次搜索时建，之后换查询只重数不重建 */
 async function buildSearchCorpus(doc: PDFDocumentProxy): Promise<PageTextIndex[]> {

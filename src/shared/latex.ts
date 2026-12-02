@@ -91,6 +91,8 @@ export type LatexDiagnosticCode =
   | "tool-failure"
   /** .blg 里的 bibtex / biber 失败（`Illegal end of database file---line 5 of file refs.bib`） */
   | "bib-error"
+  /** 编译超时（合成诊断，不是日志里解析出来的；`message` 只给模型，界面按 `timeout` 事实拼句子） */
+  | "timeout"
   | "other";
 
 /** 这条诊断是哪一份证据写的：TeX 日志 / bibtex-biber 的 .blg / chktex */
@@ -105,8 +107,21 @@ export interface LatexIssue {
   message: string;
   /** 严重度。**不改名**：13 个文件、81 处引用都读它 */
   kind: LatexIssueKind;
-  /** 类别（见 LatexDiagnosticCode）。合成出来的诊断（超时 / 起不来）没有它 */
+  /** 类别（见 LatexDiagnosticCode）。合成出来的超时诊断现在是 `"timeout"`；起不来一类仍没有它 */
   code?: LatexDiagnosticCode;
+  /**
+   * 超时的事实（`code === "timeout"` 时）。主进程不写整句中文了：`message` 是给模型看的
+   * 英文，界面按这三个数与 `kind` 用 messages 拼句子（2026-11-30 验收 D3）。
+   */
+  timeout?: {
+    kind: LatexTimeoutKind;
+    /** 日志静默了多久（kind === "idle" 时有意义） */
+    silentMs: number;
+    /** 从 spawn 到被杀的总时长 */
+    elapsedMs: number;
+    /** 被杀之前有没有看到过日志（区分「自定义 recipe 不写 .log」与「日志没了」） */
+    sawLog: boolean;
+  };
   /** 1 基列号。**只有 chktex 有**（TeX 日志不给列），其余为 null */
   column?: number | null;
   /** 谁写的这一行；合成诊断没有它 */

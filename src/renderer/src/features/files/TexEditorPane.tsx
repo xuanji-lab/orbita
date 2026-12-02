@@ -26,7 +26,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createPortal } from "react-dom";
 import { api } from "../../api.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { Icon } from "../../shell/Icon";
 import { ContextMenu } from "../../shell/ContextMenu";
 import type { MenuItem } from "../../shell/Menu";
@@ -210,6 +211,7 @@ export function TexEditorPane(props: {
   diagnostics?: { issues: readonly LatexIssue[]; projectDir: string } | null;
 }) {
   const t = useT();
+  const locale = useLocale();
   const path = props.request.dir;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -278,9 +280,7 @@ export function TexEditorPane(props: {
   const replacingRef = useRef(false);
   const dirtyRef = useRef(false);
 
-  const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
-  const setPhaseBoth = useCallback(
+    const setPhaseBoth = useCallback(
     (next: EditorPhase): void => {
       if (phaseRef.current === next) return;
       phaseRef.current = next;
@@ -369,7 +369,7 @@ export function TexEditorPane(props: {
         props.onSaved?.();
         return "saved";
       } catch (cause) {
-        const message = failMessage(cause);
+        const message = failMessage(cause, t, locale);
         if (mountedRef.current) setErrorText(message);
         setPhaseBoth("error");
         props.onError?.(path, message);
