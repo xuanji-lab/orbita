@@ -202,9 +202,14 @@ export function unwrapHarnessError(call: { name: string }, result: ToolExecution
     }
     if (diagnostic.code === "invalid_arguments") return piError(diagnostic.message);
     if (diagnostic.code === "tool_unavailable") return piError(`Tool ${call.name} not found`);
-    // 被停止：durable 在工具自己报错之前就结了这次调用，工具那句话（bash 的 "Command aborted"）拿不到；
-    // 用 pi-agent-core 对被停调用的通用说法 "Operation aborted"（报告里列为已知差别：措辞不同，形状相同）
-    if (diagnostic.code === "aborted") return piError("Operation aborted");
+    // 被停止（用户点停止、立即发送抢跑）：durable 在工具自己报错之前就结了这次调用。旧内核的 bash 这时报「已经打出的输出 + 空一行 +
+    // Command aborted」（pi 0.84.3 core/tools/bash.js 的 appendStatus），durable 把停下之前的输出留在 result.output 里，照旧拼出来；
+    // 别的工具用 pi-agent-core 对被停调用的通用说法 "Operation aborted"
+    if (diagnostic.code === "aborted") {
+      if (call.name !== "bash") return piError("Operation aborted");
+      const output = (result.output ?? []).flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+      return piError(output === "" ? "Command aborted" : `${output}\n\nCommand aborted`);
+    }
   }
   return undefined;
 }
@@ -444,13 +449,18 @@ export async function assembleTurn(
   const planGate = new PlanRoundGate(createPlanGate(planOptions), planOptions.state);
   // 工具闸门一轮一份：电脑使用的每轮预算计数跨这一轮的全部调用（口径见 shared/computer-guard.ts），硬限（第 91 次 /
   // 满 20 分钟）停下这一轮，与「停止」同一条链，**不关沙箱**。预算只在电脑使用工具组真的注册时挂上
+  // 硬限这一次调用要先以「被拒 + 硬限说明」落定（旧内核：闸门先 abortCycle 再返回 block，pi 把 block 的理由写成这次调用的结果，
+  // 模型下一次读到的是那句说明），再停轮——当场停轮的话 durable 把这次调用结成「被停止」，硬限说明就丢了。
+  // 所以闸门只记下「要停」，这次调用的结果落定之后（afterTool）再停
+  let hardLimitHit = false;
+  const stopAfter = new Set<string>();
   const gate = createToolCallGate(
     command.protectedPaths,
     command.cwd,
     flags.computerUse.tools
       ? {
           abort: (reason: string) => {
-            observer.abortTurn?.();
+            hardLimitHit = true;
             console.warn(`[computer-use] 预算硬限中断 ${command.sessionId}: ${reason}`);
           },
         }
@@ -551,7 +561,9 @@ export async function assembleTurn(
             const event: ToolCallLike = { toolCallId: call.id, toolName: call.name, input };
             const held = planGate.check(event, branch.entries);
             if (held !== null) return held.block === true ? { block: held.reason ?? "" } : undefined;
+            hardLimitHit = false;
             const verdict = gate(event);
+            if (hardLimitHit) stopAfter.add(call.id);
             if (verdict.block === true) return { block: verdict.reason ?? "Tool execution was blocked" };
             // 放行之后记「改之前」（拒掉的调用不执行，记了是假账）——与旧内核 noteAllowed 同一个时点、同一份入参
             await observer.toolAllowed?.(call.id, call.name, input);
@@ -560,10 +572,19 @@ export async function assembleTurn(
             rounds.settled(call.id);
           }
         },
-        afterTool: (call, result) =>
-          (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ?? unwrapHarnessError(call, result) ?? legacyBuiltinResult(call, result),
+        afterTool: (call, result) => {
+          const replaced =
+            (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ?? unwrapHarnessError(call, result) ?? legacyBuiltinResult(call, result);
+          return replaced;
+        },
       }),
       hook(GenerationTask, {
+        // 电脑使用硬限：这一批工具全部落定（硬限那次已经以说明落定）之后才停这一轮（与「停止」同一条链）
+        afterTools: () => {
+          if (stopAfter.size === 0) return;
+          stopAfter.clear();
+          observer.abortTurn?.();
+        },
         beforeRequest: async (request, api, context) => {
           await branch.refresh(api, context);
           return { messages: await wire.transform(request.messages, () => branch.entries, context) };

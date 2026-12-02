@@ -271,7 +271,7 @@ describe("KernelSessions：子智能体工具（编排形态的主智能体）",
 });
 
 describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
-  it("每轮预算跨这一轮的全部调用计数：第 61 次起被软限拒，第 91 次触到硬限、这一轮像点了「停止」一样停下；回执送得到在途调用", async () => {
+  it("每轮预算跨这一轮的全部调用计数：第 61 次起被软限拒，第 91 次触到硬限——这次调用的结果是硬限说明，然后这一轮像点了「停止」一样停下；回执送得到在途调用", async () => {
     const cwd = await tempDir();
     faux.setResponses([
       // 一批工具调用是先按序全部过闸、再执行（pi 的节奏，ToolRounds 复刻）：所以分两批，第二批里第 61–90 次软限、第 91 次硬限
@@ -289,10 +289,9 @@ describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
     const results = items.flatMap((item) => (item.role === "tool" ? [JSON.stringify(item.content)] : []));
     assert.equal(results.filter((text) => text.includes("MARK-computer")).length, 60, "前 60 次都送到了主进程、回执到了工具结果");
     assert.ok(results.some((text) => text.includes("used up its 60-action budget")), "第 61 次起软限拒");
-    // 第 91 次：闸门报硬限并停下这一轮；durable 把停轮时还没落定的调用结成「被停止」（kernel-turn.ts 的 CUT_OFF），
-    // 所以模型看到的是 Operation aborted 而不是硬限那句（旧内核里这一次的结果文字没核实，报告里列为已知措辞差）
+    // 第 91 次：与旧内核一样，这次调用的结果是硬限那句说明（闸门先让它以「被拒」落定，再停这一轮）
     assert.equal(results.length, 91);
-    assert.ok(/hard limit of 90 actions|Operation aborted/.test(results.at(-1) ?? ""), results.at(-1));
+    assert.match(results.at(-1) ?? "", /hard limit of 90 actions/);
     assert.ok(!JSON.stringify(items).includes("ANSWER-AFTER-LIMIT"), "硬限停下这一轮：模型不再接着回答");
   });
 });
@@ -787,17 +786,31 @@ describe("KernelSessions：被应用退出 / 崩溃打断的工具调用，如�
     assert.equal(toolItem(second), undefined, "界面早就有这一步的结果，再发消息时不重复补");
   });
 
-  it("用户点停止仍是旧内核那句 Operation aborted（不受退出 / 崩溃措辞影响）", async () => {
+  it("用户点停止正在跑的 bash：已经打出的输出留着，结尾是旧内核那句 Command aborted（界面与下一次请求里的模型都看到）", async () => {
     const cwd = await tempDir();
-    faux.setResponses([fauxAssistantMessage(fauxToolCall("bash", { command: "sleep 3" }), { stopReason: "toolUse" })]);
+    const seen: string[] = [];
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command: "for i in 1 2 3; do echo tick$i; done; sleep 5" }), { stopReason: "toolUse" }),
+      (context) => {
+        seen.push(lastToolText(context));
+        return fauxAssistantMessage("好");
+      },
+    ]);
     const r = await rig();
     void r.sessions.handle("s1", submit(cwd, { text: "跑" }));
     await r.until((event) => event.type === "progress" && event.progress.type === "item_started" && event.progress.item.role === "tool");
+    await new Promise((resolve) => setTimeout(resolve, 700));
     await r.sessions.handle("s1", { type: "abort", sessionId: "s1" });
     await r.until(idle());
     const item = toolItem(r);
-    assert.ok(item?.role === "tool" && item.status === "error" && /Operation aborted/.test(JSON.stringify(item.content)), JSON.stringify(item));
+    const text = item?.role === "tool" ? item.content.map((block) => (block.type === "text" ? block.text : "")).join("") : "";
+    assert.ok(item?.role === "tool" && item.status === "error", JSON.stringify(item));
+    assert.equal(text, "tick1\ntick2\ntick3\n\n\nCommand aborted");
+    await r.sessions.handle("s1", submit(cwd, { text: "刚才停了" }));
+    await r.until(idle());
+    assert.equal(seen[0], JSON.stringify([{ type: "text", text: "tick1\ntick2\ntick3\n\n\nCommand aborted" }]));
   });
+
 });
 
 describe("contextUsage / compactionSummary", () => {
