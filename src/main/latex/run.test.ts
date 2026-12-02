@@ -180,10 +180,14 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     assert.equal(result.timeoutKind, "idle");
     assert.ok(elapsed >= 400, `只等了 ${elapsed}ms，静默超时没生效`);
     assert.ok(elapsed < 10_000, `等了 ${elapsed}ms，静默超时没有尽快生效`);
-    // 日志按 4 KiB 块落盘，合法但耗时的编译也会长时间不动，所以不能断言“卡住”
-    assert.match(result.errors[0]?.message ?? "", /连续 \d+\.\d 秒没有新的日志输出/);
-    assert.match(result.errors[0]?.message ?? "", /可能是长时间计算/);
-    assert.doesNotMatch(result.errors[0]?.message ?? "", /编译卡住/);
+    // 日志按 4 KiB 块落盘，合法但耗时的编译也会长时间不动，所以不能断言“卡住”。
+    // message 给模型（英文）；界面用 timeout 事实按语言拼（messages 的 timeout*）。
+    assert.equal(result.errors[0]?.code, "timeout");
+    assert.equal(result.errors[0]?.timeout?.kind, "idle");
+    assert.ok((result.errors[0]?.timeout?.silentMs ?? 0) >= 400);
+    assert.match(result.errors[0]?.message ?? "", /no new log output for \d+\.\d s/);
+    assert.match(result.errors[0]?.message ?? "", /long computation/);
+    assert.doesNotMatch(result.errors[0]?.message ?? "", /Compilation is stuck/);
     // 挂死的进程被杀了：runner 手里不再有子进程（cancelAll 是幂等的空转）
     runner.cancelAll();
   });
@@ -197,9 +201,11 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     assert.equal(result.status, "timeout");
     assert.equal(result.timeoutKind, "total", "没有日志时不能按静默判卡住");
     assert.ok(elapsed >= 700, `只等了 ${elapsed}ms，总时长闸没生效`);
-    assert.match(result.errors[0]?.message ?? "", /总时长上限/);
+    assert.equal(result.errors[0]?.timeout?.kind, "total");
+    assert.equal(result.errors[0]?.timeout?.sawLog, false);
+    assert.match(result.errors[0]?.message ?? "", /total time limit/);
     // 日志一份都没生成（自定义 recipe 不写 .log）：文案要说清“没有可用的日志输出”
-    assert.match(result.errors[0]?.message ?? "", /没有可用的日志输出/);
+    assert.match(result.errors[0]?.message ?? "", /no usable log output/);
   });
 
   test("日志被轮换（删除）不等于卡住：静默不累计，只在总时长到点被杀", async () => {
@@ -237,7 +243,8 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     assert.equal(result.status, "timeout");
     assert.equal(result.timeoutKind, "total", "日志消失不等于进程卡住，只能由总时长闸收尾");
     // 见过日志（后来被轮换）：不能反过来说“没有可用的日志输出”
-    assert.doesNotMatch(result.errors[0]?.message ?? "", /没有可用的日志输出/);
+    assert.equal(result.errors[0]?.timeout?.sawLog, true);
+    assert.doesNotMatch(result.errors[0]?.message ?? "", /no usable log output/);
   });
 
   test("取消：cancelAll 杀掉在编的进程，回 cancelled 而不是挂着", async () => {

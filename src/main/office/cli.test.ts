@@ -172,8 +172,8 @@ describe("resolveOfficeCli", () => {
     }));
     assert.equal(result.ok, false);
     assert.ok(!result.ok);
-    assert.match(result.detail, /未找到可用的 OfficeCLI/);
-    assert.match(result.detail, /exit 1/);
+    // 主进程只回事实（哪个路径、为什么），句子在 renderer 拼（office-text.ts 有逐字测试）
+    assert.deepEqual(result.failure, { code: "all-failed", attempts: [{ path: bad, why: "exit", exit: 1 }] });
   });
 });
 

@@ -84,7 +84,7 @@ export function PdfAnnotationRail(props: {
             >
               <span className="pdf-annot-card-comment">{item.comment}</span>
               <span className="pdf-annot-card-quote">
-                「{item.quote.length > 80 ? `${item.quote.slice(0, 80)}…` : item.quote}」
+                {t.pdfAnnotations.quoted(item.quote.length > 80 ? `${item.quote.slice(0, 80)}…` : item.quote)}
               </span>
               <span className="pdf-annot-card-meta mono">{t.pdfAnnotations.page(item.page)}</span>
             </button>
@@ -198,7 +198,9 @@ export function PdfAnnotations(props: {
       )}
       {draftOpen && sel !== null && (
         <div className="pdf-annot-draft" style={{ left: sel.x, top: sel.y + sel.h + 8 }}>
-          <div className="annot-draft-quote">「{sel.text.slice(0, 60)}{sel.text.length > 60 ? "…" : ""}」</div>
+          <div className="annot-draft-quote">
+            {t.pdfAnnotations.quoted(`${sel.text.slice(0, 60)}${sel.text.length > 60 ? "…" : ""}`)}
+          </div>
           <textarea
             autoFocus
             rows={3}

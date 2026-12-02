@@ -12,11 +12,13 @@ import {
   xlsxRangePath,
   type OfficeChanges,
   type OfficeFormat,
+  type OfficeRenderFailure,
   type OfficeRenderResult,
   type OfficeStatus,
 } from "@shared/office";
 import type { TextQuote } from "@shared/quote";
 import { officeDocumentHtml, officeValuePreview } from "./office-frame.ts";
+import { officeProbeText, officeRenderFailureText, officeRevertFailureText } from "./office-text.ts";
 
 /**
  * Office 指哪打哪的预览体：OfficeCLI 的 HTML 进 sandbox iframe，点带 `[data-path]` 的元素
@@ -50,8 +52,11 @@ export function OfficePreview(props: {
    */
   const [html, setHtml] = useState<Extract<OfficeRenderResult, { kind: "html" }> | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
-  /** error 的 message / unavailable 的 detail（按 phase 取用） */
-  const [failure, setFailure] = useState<string | null>(null);
+  /** 降级原因：`office` 是主进程给的事实（句子按语言拼），`raw` 是 renderer 自己的异常 */
+  const [failure, setFailure] = useState<{ office: OfficeRenderFailure } | { raw: string } | null>(null);
+  /** 两种降级原因合成一句给用户看的话（主进程只回事实，句子在这里拼） */
+  const failureText =
+    failure === null ? "" : "raw" in failure ? failure.raw : officeRenderFailureText(failure.office, t.office);
   // cells：xlsx 的多格区间时是格数（chip 上显示「15 格」而不是终点格的值，B4）
   const [picked, setPicked] = useState<{ path: string; preview: string; cells: number | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -87,14 +92,14 @@ export function OfficePreview(props: {
           setAnchor(null);
         } else {
           setHtml(null);
-          setFailure(result.detail);
+          setFailure({ office: result.failure });
           setPhase("unavailable");
         }
       })
       .catch((cause: unknown) => {
         if (token.current !== id) return;
         setHtml(null);
-        setFailure(cause instanceof Error ? cause.message : String(cause));
+        setFailure({ raw: cause instanceof Error ? cause.message : String(cause) });
         setPhase("error");
       });
     // request 是每次渲染新建的对象，按它的字段列依赖（同 XlsxView 的写法）
@@ -205,7 +210,7 @@ export function OfficePreview(props: {
       )}
       {phase === "error" && (
         <div className="file-preview-error">
-          <PanelLine danger>{failure ?? ""}</PanelLine>
+          <PanelLine danger>{failureText}</PanelLine>
           {props.onFallback !== undefined && (
             <PanelButton onClick={props.onFallback}>{t.office.modeGrid}</PanelButton>
           )}
@@ -215,8 +220,8 @@ export function OfficePreview(props: {
         <div className="file-preview-empty">
           <Icon name="file-spreadsheet" size={24} style={{ color: "var(--color-text-tertiary)" }} />
           <PanelLine>{t.office.renderUnavailable}</PanelLine>
-          <p className="office-detail" title={failure ?? undefined}>
-            {failure ?? ""}
+          <p className="office-detail" title={failureText === "" ? undefined : failureText}>
+            {failureText}
           </p>
           <div className="office-error-actions">
             <PanelButton onClick={() => setRetry((value) => value + 1)}>
@@ -369,7 +374,7 @@ export function OfficeChangesPanel(props: {
           setChanges(null);
           props.onReverted();
         } else {
-          setError(result.error ?? "failed");
+          setError(result.failure === undefined ? "failed" : officeRevertFailureText(result.failure, t.office));
         }
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
@@ -418,7 +423,8 @@ export function OfficeChangesPanel(props: {
 /** 一行的「未启用 Office 渲染」说明：退回网格 / 大纲时要说清为什么（不弹错误条） */
 export function OfficeUnavailableNotice(props: { status: OfficeStatus | null; fallback: "grid" | "outline" }) {
   const t = useT();
-  const detail = props.status?.detail ?? null;
+  const reason = props.status?.failure ?? null;
+  const detail = reason === null ? null : officeProbeText(reason, t.office);
   return (
     <div className="office-notice" title={detail ?? undefined}>
       <Icon name="info" size={12} />
@@ -456,7 +462,7 @@ export function useOfficeStatus(): OfficeStatus | null {
         if (alive) setStatus(next);
       })
       .catch(() => {
-        if (alive) setStatus({ available: false, version: null, source: null, bin: null, detail: null });
+        if (alive) setStatus({ available: false, version: null, source: null, bin: null, failure: null });
       });
     return () => {
       alive = false;

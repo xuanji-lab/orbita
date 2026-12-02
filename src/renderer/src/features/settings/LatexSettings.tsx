@@ -65,6 +65,7 @@ export function LatexSettings(props: { onRepair: (item: string) => Promise<Repai
       pandocMissing: texts.pandocMissing,
       pandocTooOld: texts.pandocTooOld,
       pandocReady: texts.pandocReady,
+      latexmkSource: texts.latexmkSource,
     } satisfies EnvRowTexts,
   );
 

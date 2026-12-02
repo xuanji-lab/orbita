@@ -33,6 +33,7 @@ import {
   type OfficeRenderResult,
   type OfficeRevertResult,
   type OfficeStatus,
+  type OfficeUnavailableReason,
 } from "../../shared/office.ts";
 import { fillMissingFormulaCaches, formulaCellKey, isNumericValue } from "./xlsx-cache.ts";
 import type { XlsxWriteResult } from "../../shared/xlsx.ts";
@@ -95,7 +96,7 @@ export class OfficeService {
   private readonly batches = new Map<string, ChangeBatch>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private probe: ProbeResult | null = null;
-  private miss: { detail: string; at: number } | null = null;
+  private miss: { failure: OfficeUnavailableReason; at: number } | null = null;
   private probedFor = "";
 
   constructor(deps: OfficeServiceDeps) {
@@ -108,8 +109,8 @@ export class OfficeService {
     this.miss = null;
   }
 
-  /** 当前二进制（已验活）；不可用时 detail 说明试过哪儿 */
-  private async current(): Promise<{ ok: true } & ProbeResult | { ok: false; detail: string }> {
+  /** 当前二进制（已验活）；不可用时 failure 说明试过哪儿 */
+  private async current(): Promise<({ ok: true } & ProbeResult) | { ok: false; failure: OfficeUnavailableReason }> {
     const configured = (await this.deps.configuredPath())?.trim() ?? "";
     if (this.probedFor !== configured) {
       this.probe = null;
@@ -118,14 +119,14 @@ export class OfficeService {
     }
     if (this.probe !== null) return { ok: true, ...this.probe };
     const now = this.now();
-    if (this.miss !== null && now - this.miss.at < 10_000) return { ok: false, detail: this.miss.detail };
+    if (this.miss !== null && now - this.miss.at < 10_000) return { ok: false, failure: this.miss.failure };
     const resolved = await resolveOfficeCli(
       this.deps.candidatesFor(configured === "" ? undefined : configured),
       this.runner,
     );
     if (!resolved.ok) {
-      this.miss = { detail: resolved.detail, at: now };
-      return { ok: false, detail: resolved.detail };
+      this.miss = { failure: resolved.failure, at: now };
+      return { ok: false, failure: resolved.failure };
     }
     this.probe = { bin: resolved.candidate.path, version: resolved.version, source: resolved.candidate.source };
     this.miss = null;
@@ -135,29 +136,30 @@ export class OfficeService {
   async status(): Promise<OfficeStatus> {
     const current = await this.current();
     if (!current.ok) {
-      return { available: false, version: null, source: null, bin: null, detail: current.detail };
+      return { available: false, version: null, source: null, bin: null, failure: current.failure };
     }
-    return { available: true, version: current.version, source: current.source, bin: current.bin, detail: null };
+    return { available: true, version: current.version, source: current.source, bin: current.bin, failure: null };
   }
 
   /**
    * 渲染一份 .xlsx / .pptx（调用方已过文件面板的白名单）。OfficeCLI 不可用 / 超时 /
-   * 输出不像 HTML 都回 `unavailable` + 一句人话——面板据此退回网格 / 大纲。
+   * 输出不像 HTML 都回 `unavailable` + 结构化原因——面板据此退回网格 / 大纲，
+   * 句子由 renderer 按界面语言拼。
    */
   async render(file: string): Promise<OfficeRenderResult> {
     const current = await this.current();
-    if (!current.ok) return { kind: "unavailable", detail: current.detail };
+    if (!current.ok) return { kind: "unavailable", failure: { code: "not-installed", reason: current.failure } };
     const rendered = await renderOfficeHtml(current.bin, file, this.runner);
-    if (!rendered.ok) return { kind: "unavailable", detail: rendered.detail };
+    if (!rendered.ok) return { kind: "unavailable", failure: rendered.failure };
     return { kind: "html", html: rendered.html, version: current.version, elapsedMs: rendered.elapsedMs };
   }
 
   /** 读一个 DOM 子树给 agent（路径语法与预览里的 data-path 同源） */
   async read(file: string, path: string, depth: number): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const current = await this.current();
-    if (!current.ok) return { ok: false, error: this.missingHint(current.detail) };
+    if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
     const result = await getOfficeText(current.bin, file, path, depth, this.runner);
-    if (!result.ok) return { ok: false, error: result.detail };
+    if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, text: result.text };
   }
 
@@ -264,12 +266,24 @@ export class OfficeService {
     return `${sessionId}\u0000${file}`;
   }
 
-  /** 「没装 OfficeCLI」时给模型的话：说清装什么、别让它去猜路径 */
-  private missingHint(detail: string): string {
+  /** OfficeCLI 不可用时给 agent 的英文提示（工具结果，不是产品文案） */
+  private missingHint(failure: OfficeUnavailableReason): string {
+    const tried =
+      failure.code === "no-candidates"
+        ? "no candidate paths"
+        : failure.attempts
+            .map((attempt) =>
+              attempt.why === "missing"
+                ? `${attempt.path} (missing)`
+                : attempt.why === "timeout"
+                  ? `${attempt.path} (--version timed out)`
+                  : `${attempt.path} (--version failed: exit ${String(attempt.exit)})`,
+            )
+            .join("; ");
     return (
-      `${detail} Office rendering / editing needs the bundled OfficeCLI (or a path in settings.officeCliPath / ` +
-      "the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable instead of " +
-      "editing the file with other tools."
+      `OfficeCLI is not available. Tried: ${tried}. Office rendering / editing needs the bundled OfficeCLI (or a path in ` +
+      "settings.officeCliPath / the ORBITA_OFFICECLI environment variable). Tell the user Office editing is unavailable " +
+      "instead of editing the file with other tools."
     );
   }
 
@@ -315,7 +329,7 @@ export class OfficeService {
 
   private async applyEdits(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
     const current = await this.current();
-    if (!current.ok) return { ok: false, error: this.missingHint(current.detail) };
+    if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
     if (officeFormatOf(file) === null) {
       return { ok: false, error: `Not an Office file I can edit (only .xlsx / .pptx): ${file}` };
     }
@@ -454,9 +468,9 @@ export class OfficeService {
   private async revertBatch(sessionId: string, file: string): Promise<OfficeRevertResult> {
     const key = this.key(sessionId, file);
     const batch = this.batches.get(key);
-    if (batch === undefined) return { ok: false, error: "No edits to revert for this file", restored: 0 };
+    if (batch === undefined) return { ok: false, failure: { code: "no-edits" }, restored: 0 };
     if (batch.backup === null) {
-      return { ok: false, error: "This batch has no backup (backup failed or the session has no workbench), so it cannot be reverted", restored: 0 };
+      return { ok: false, failure: { code: "no-backup" }, restored: 0 };
     }
     try {
       const bytes = await readFile(batch.backup);
@@ -466,13 +480,9 @@ export class OfficeService {
       // 说清是人话，别把 errno 直接甩给用户
       const code = typeof cause === "object" && cause !== null && "code" in cause ? String((cause as { code?: unknown }).code) : "";
       if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-        return {
-          ok: false,
-          error: "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
-          restored: 0,
-        };
+        return { ok: false, failure: { code: "file-locked" }, restored: 0 };
       }
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause), restored: 0 };
+      return { ok: false, failure: { code: "io", detail: cause instanceof Error ? cause.message : String(cause) }, restored: 0 };
     }
     const restored = batch.items.length;
     this.batches.delete(key);

@@ -98,6 +98,8 @@ const ALLOWED_LATIN = new Set([
   // 通用缩写：代码托管与模型的 ID
   "PR",
   "ID",
+  // 会话的 id（`这条会话还没有 id`，原文逐字未改；小写是代码里的写法）
+  "id",
   // git 尾注名（原样写进提交，不能翻）
   "Co-Authored-By",
   // 迁移来源（其他应用的名字）
@@ -121,6 +123,13 @@ const ALLOWED_LATIN = new Set([
   "LaTeX",
   "latexmk",
   "tlmgr",
+  // 编译超时的说明里的三个字面量（2026-11-30 从主进程搬进 messages，原文逐字未改）：
+  // `--version` 是 OfficeCLI 的旗标、`exit N` 是进程退出码、`recipe` 是 LaTeX 配方的名字
+  "version",
+  "exit",
+  "recipe",
+  // Office 的渲染格式名（`没有输出 HTML`，与 JSON / SSE 同类）
+  "HTML",
   // LaTeX 工具链与中文模板的名字（设置页自检 / 修复提示词里要指名道姓的东西）
   "ctexart",
   "xelatex",

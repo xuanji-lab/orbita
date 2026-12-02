@@ -224,8 +224,19 @@ const clip = (text: string, max = 40): string => {
  *
  * `ordinal`（第几段，0 = 不知道）只用来补上下文：短到看不出位置的改动写成
  * 「第 12 段 · 「8」→「5」」；连段号也没有就明说「改动范围未知」，别只丢两个数字。
+ *
+ * 句子由调用方传进来的 `texts` 拼（`t.docx`）：纯函数不读 React，也不能写死中文——
+ * 英文界面的 tooltip 曾经是「第 3 段 · 「21」→「22」」（2026-11-30 验收 D3）。
  */
-export function describeRow(row: DocxChangeRow, ordinal = 0): string {
+export interface DocxDescribeTexts {
+  describeParagraph: (n: number) => string;
+  describeInsert: (text: string) => string;
+  describeDelete: (text: string) => string;
+  describeReplace: (before: string, after: string) => string;
+  describeUnknownRange: string;
+}
+
+export function describeRow(row: DocxChangeRow, texts: DocxDescribeTexts, ordinal = 0): string {
   const core =
     row.kind === "replace"
       ? `${clip(row.before)} → ${clip(row.after)}`
@@ -235,7 +246,12 @@ export function describeRow(row: DocxChangeRow, ordinal = 0): string {
           ? `- ${clip(row.before)}`
           : clip(row.before !== "" ? row.before : row.after);
   if (!rowNeedsContext(row)) return core;
-  const where = ordinal > 0 ? `第 ${ordinal} 段 · ` : "";
-  const quotes = row.kind === "insert" ? `新增「${clip(row.after)}」` : row.kind === "delete" ? `删除「${clip(row.before)}」` : `「${clip(row.before)}」→「${clip(row.after)}」`;
-  return `${where}${quotes}${ordinal > 0 ? "" : "（改动范围未知）"}`;
+  const where = ordinal > 0 ? `${texts.describeParagraph(ordinal)} · ` : "";
+  const quotes =
+    row.kind === "insert"
+      ? texts.describeInsert(clip(row.after))
+      : row.kind === "delete"
+        ? texts.describeDelete(clip(row.before))
+        : texts.describeReplace(clip(row.before), clip(row.after));
+  return `${where}${quotes}${ordinal > 0 ? "" : texts.describeUnknownRange}`;
 }

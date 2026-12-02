@@ -30,6 +30,9 @@ import {
   OFFICE_READ_TIMEOUT_MS,
   OFFICE_RENDER_TIMEOUT_MS,
   type OfficeBinSource,
+  type OfficeProbeAttempt,
+  type OfficeRenderFailure,
+  type OfficeUnavailableReason,
 } from "../../shared/office.ts";
 
 /** 一个候选：路径 + 来源（错误信息里要说清「试过哪儿」） */
@@ -260,32 +263,34 @@ export function runOfficeCli(
 
 /**
  * 逐条验活，返回第一个 `--version` 跑得通的候选。
- * 全部失败时回一句人话（列出试过哪儿），不抛异常——「没装」是正常状态。
+ * 全部失败时回**结构化原因**（试过哪些路径、各自为什么不行），不抛异常——「没装」是
+ * 正常状态。句子由 renderer 按界面语言拼（英文界面曾在底部提示条里露出整句中文）。
  */
 export async function resolveOfficeCli(
   candidates: readonly OfficeCandidate[],
   run: OfficeRunner,
-): Promise<{ ok: true; candidate: OfficeCandidate; version: string } | { ok: false; detail: string }> {
-  const tried: string[] = [];
+): Promise<{ ok: true; candidate: OfficeCandidate; version: string } | { ok: false; failure: OfficeUnavailableReason }> {
+  const attempts: OfficeProbeAttempt[] = [];
   for (const candidate of candidates) {
     if (!existsSync(candidate.path)) {
-      tried.push(`${candidate.path}（不存在）`);
+      attempts.push({ path: candidate.path, why: "missing" });
       continue;
     }
     const result = await run(candidate.path, ["--version"], { timeoutMs: OFFICE_PROBE_TIMEOUT_MS });
     const version = parseOfficeVersion(result.stdout);
     if (result.code === 0 && version !== null) return { ok: true, candidate, version };
-    tried.push(`${candidate.path}（--version 失败：${result.timedOut ? "超时" : `exit ${String(result.code)}`}）`);
+    attempts.push(result.timedOut ? { path: candidate.path, why: "timeout" } : { path: candidate.path, why: "exit", exit: result.code });
   }
   return {
     ok: false,
-    detail: `未找到可用的 OfficeCLI。试过：${tried.length === 0 ? "没有候选路径" : tried.join("；")}`,
+    failure: attempts.length === 0 ? { code: "no-candidates" } : { code: "all-failed", attempts },
   };
 }
 
 /**
  * `view <file> html` → HTML 字符串。**只认 html 模式**（screenshot / pdf 都不走这里：
- * 前者要外部浏览器，后者是给人看的成品）。失败按可读的一句话回，交给面板降级。
+ * 前者要外部浏览器，后者是给人看的成品）。失败回原因码 + 事实（数字 / 引擎原话），
+ * 句子在 renderer 拼，交给面板降级。
  *
  * **不加 `--json`**：实测 html 模式直接把文档写到 stdout，而 `--json` 会把整份 HTML
  * 再转义一遍（体积翻倍、还要多解一层）。
@@ -294,36 +299,43 @@ export async function renderOfficeHtml(
   bin: string,
   file: string,
   run: OfficeRunner,
-): Promise<{ ok: true; html: string; elapsedMs: number } | { ok: false; detail: string }> {
+): Promise<{ ok: true; html: string; elapsedMs: number } | { ok: false; failure: OfficeRenderFailure }> {
   const result = await run(bin, ["view", file, "html"], { timeoutMs: OFFICE_RENDER_TIMEOUT_MS });
   if (result.timedOut) {
-    return { ok: false, detail: `OfficeCLI 渲染超时（${Math.round(OFFICE_RENDER_TIMEOUT_MS / 1000)} 秒）` };
+    return { ok: false, failure: { code: "render-timeout", seconds: Math.round(OFFICE_RENDER_TIMEOUT_MS / 1000) } };
   }
   const html = result.stdout;
   if (result.code !== 0) {
     return {
       ok: false,
-      detail: `OfficeCLI 渲染失败（exit ${String(result.code)}）：${(result.stderr || result.stdout).trim().slice(0, 300)}`,
+      failure: {
+        code: "render-failed",
+        exit: result.code,
+        output: (result.stderr || result.stdout).trim().slice(0, 300),
+      },
     };
   }
   if (!/^\s*<(!doctype|html)/i.test(html)) {
-    return { ok: false, detail: `OfficeCLI 没有输出 HTML（前 120 字：${html.slice(0, 120)}）` };
+    return { ok: false, failure: { code: "render-no-html", preview: html.slice(0, 120) } };
   }
   return { ok: true, html, elapsedMs: result.elapsedMs };
 }
 
-/** `get <file> <path> --depth <n>` → 纯文本（agent 的 read_office 用） */
+/**
+ * `get <file> <path> --depth <n>` → 纯文本（agent 的 read_office 用）。
+ * 失败文本只给模型看，写英文：它不是产品文案，不走 messages（与 office/agent.ts 同）。
+ */
 export async function getOfficeText(
   bin: string,
   file: string,
   path: string,
   depth: number,
   run: OfficeRunner,
-): Promise<{ ok: true; text: string } | { ok: false; detail: string }> {
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const result = await run(bin, ["get", file, path, "--depth", String(depth)], { timeoutMs: OFFICE_READ_TIMEOUT_MS });
-  if (result.timedOut) return { ok: false, detail: `OfficeCLI 读取超时（${Math.round(OFFICE_READ_TIMEOUT_MS / 1000)} 秒）` };
+  if (result.timedOut) return { ok: false, error: `OfficeCLI read timed out after ${Math.round(OFFICE_READ_TIMEOUT_MS / 1000)} seconds` };
   if (result.code !== 0) {
-    return { ok: false, detail: `OfficeCLI 读取失败（exit ${String(result.code)}）：${(result.stderr || result.stdout).trim().slice(0, 300)}` };
+    return { ok: false, error: `OfficeCLI read failed (exit ${String(result.code)}): ${(result.stderr || result.stdout).trim().slice(0, 300)}` };
   }
   return { ok: true, text: result.stdout };
 }

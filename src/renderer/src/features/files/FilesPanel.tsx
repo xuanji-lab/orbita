@@ -561,9 +561,12 @@ export function FilesPanel(props: {
     });
   }, []);
 
-  const handleEditorError = useCallback((path: string, message: string): void => {
-    setEditorNotice(`${pathTail(path) || path}：${message}`);
-  }, []);
+  const handleEditorError = useCallback(
+    (path: string, message: string): void => {
+      setEditorNotice(t.editor.errorNotice(pathTail(path) || path, message));
+    },
+    [t],
+  );
 
   /** 保存成功的统一回调：清掉旧提示，并让编译条立刻看到「源码比 PDF 新」 */
   const handleEditorSaved = useCallback((): void => {
