@@ -385,6 +385,43 @@ describe("KernelSessions：工具结果在界面上的文字", () => {
     assert.match(text, /hi/);
     assert.match(text, /exited with code 3/);
   });
+
+  /** 跑一条 bash，拿下一次请求里模型看到的那条工具结果文字 */
+  const modelSees = async (command: string): Promise<string> => {
+    const cwd = await tempDir();
+    const seen: string[] = [];
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("bash", { command }), { stopReason: "toolUse" }),
+      (context) => {
+        const last = context.messages.findLast((message) => message.role === "toolResult");
+        seen.push(last === undefined || last.role !== "toolResult" ? "" : last.content.map((block) => (block.type === "text" ? block.text : "")).join(""));
+        return fauxAssistantMessage("好");
+      },
+    ]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    return seen[0] ?? "";
+  };
+
+  it("bash 输出超过 2000 行：保留最后 2000 行，提示与旧内核同一句、数字是真实总量，带完整输出的文件", async () => {
+    const text = await modelSees("seq 1 200000");
+    const expected = Array.from({ length: 2000 }, (_, index) => String(198001 + index)).join("\n");
+    assert.ok(text.startsWith(`${expected}\n\n[Showing lines 198001-200000 of 200000. Full output: `), text.slice(-300));
+    const path = /Full output: (.+)\]$/.exec(text)?.[1] ?? "";
+    assert.equal((await readFile(path, "utf8")).split("\n").length, 200001);
+  });
+
+  it("bash 输出超过 50KB（行数没超）：按字节截，提示带 (50.0KB limit)", async () => {
+    const text = await modelSees("for i in $(seq 1 1000); do printf '%099d\\n' $i; done");
+    const lines = text.split("\n");
+    assert.equal(lines[0], String(489).padStart(99, "0"));
+    assert.match(text, /\n\n\[Showing lines 489-1000 of 1000 \(50\.0KB limit\)\. Full output: [^\]]+\]$/);
+  });
+
+  it("bash 没有输出、非零退出：与旧内核一样是 (no output) 再接退出码", async () => {
+    assert.equal(await modelSees("exit 1"), "(no output)\n\nCommand exited with code 1");
+  });
 });
 
 describe("KernelSessions：一轮的事件与旧内核同形", () => {

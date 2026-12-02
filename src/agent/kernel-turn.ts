@@ -38,7 +38,7 @@ import type { AgentEvent, ContextRulesInventory } from "../shared/agent-ipc.ts";
 import { buildRulesInventory } from "../shared/context-inventory.ts";
 import type { KernelTurnCommand } from "../shared/kernel.ts";
 import { composePromptText } from "../shared/prompt-attachments.ts";
-import { builtinTools, toDurableTool, type DurableToolScope } from "./durable-tools.ts";
+import { builtinTools, legacyBashText, toDurableTool, type BashOutputTotals, type DurableToolScope } from "./durable-tools.ts";
 import { liftMessages, messageSignature, TurnWire } from "./kernel-wire.ts";
 import { LEGACY_KINDS } from "./legacy-migrate.ts";
 import { loadoutOrder, loadPiResources, offeredOrder } from "./kernel-prompt.ts";
@@ -194,7 +194,7 @@ export function interruptedResult(kind: "crash" | "quit", result: ToolExecutionR
   return piError(output === "" ? note : `${note}\n\nOutput before it was cut off:\n${output}`);
 }
 
-export function unwrapHarnessError(call: { name: string }, result: ToolExecutionResult): ToolExecutionResult | undefined {
+export function unwrapHarnessError(call: { name: string }, result: ToolExecutionResult, bashTotals?: BashOutputTotals): ToolExecutionResult | undefined {
   for (const diagnostic of result.diagnostics ?? []) {
     if (diagnostic.code === "blocked") {
       const reason = diagnostic.message.startsWith(BLOCKED_PREFIX) ? diagnostic.message.slice(BLOCKED_PREFIX.length) : diagnostic.message;
@@ -204,11 +204,11 @@ export function unwrapHarnessError(call: { name: string }, result: ToolExecution
     if (diagnostic.code === "tool_unavailable") return piError(`Tool ${call.name} not found`);
     // 被停止（用户点停止、立即发送抢跑）：durable 在工具自己报错之前就结了这次调用。旧内核的 bash 这时报「已经打出的输出 + 空一行 +
     // Command aborted」（pi 0.84.3 core/tools/bash.js 的 appendStatus），durable 把停下之前的输出留在 result.output 里，照旧拼出来；
-    // 别的工具用 pi-agent-core 对被停调用的通用说法 "Operation aborted"
+    // 别的工具用 pi-agent-core 对被停调用的通用说法 "Operation aborted"。输出超长时同样截尾、接截断提示（legacyBashText）
     if (diagnostic.code === "aborted") {
       if (call.name !== "bash") return piError("Operation aborted");
       const output = (result.output ?? []).flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-      return piError(output === "" ? "Command aborted" : `${output}\n\nCommand aborted`);
+      return piError(legacyBashText(output, bashTotals, fullOutputPathOf(result), "Command aborted", ""));
     }
   }
   return undefined;
@@ -225,11 +225,16 @@ const LEGACY_RESULT_TOOLS = new Set(["bash", "edit", "read", "write"]);
  * - 读图：说明在图前面一段文字「Read image file [image/png]」，缩放说明是旧版的「[Image: original WxH, displayed at WxH. …]」；
  * - read 的文件不存在：旧版先 access 再读，报的是「ENOENT: …, access '…'」；
  * - write 成功：旧版带「字节数」「Successfully wrote N bytes to …」（旧版数的其实是字符串长度 content.length，照旧）；
- *   bash 没有输出：旧版「(no output)」。
- * 措辞对不上的少数几种（bash 截断两句、edit 的错误码）照新内核的原文、去掉标签，见报告「预期不同」。
+ *   bash 整段照旧版拼（legacyBashResult：截断提示「[Showing lines A-B of N. Full output: …]」、没有输出是「(no output)」）。
+ * 措辞对不上的（edit 的错误码）照新内核的原文、去掉标签，见报告「预期不同」。
  */
-export function legacyBuiltinResult(call: { name: string; arguments: unknown }, result: ToolExecutionResult): ToolExecutionResult | undefined {
+export function legacyBuiltinResult(
+  call: { name: string; arguments: unknown },
+  result: ToolExecutionResult,
+  bashTotals?: BashOutputTotals,
+): ToolExecutionResult | undefined {
   if (!LEGACY_RESULT_TOOLS.has(call.name)) return undefined;
+  if (call.name === "bash") return legacyBashResult(result, bashTotals);
   const diagnostics = result.diagnostics ?? [];
   const output = result.output ?? [];
   const args = (call.arguments ?? {}) as Record<string, unknown>;
@@ -271,6 +276,29 @@ export function legacyBuiltinResult(call: { name: string; arguments: unknown }, 
   ];
   const { diagnostics: _dropped, ...rest } = result;
   return { ...rest, output: blocks };
+}
+
+/** bash 的完整输出文件（durable 的 full_output 诊断「Full output: 路径」） */
+function fullOutputPathOf(result: ToolExecutionResult): string | undefined {
+  const diagnostic = (result.diagnostics ?? []).find((item) => item.code === "full_output");
+  return diagnostic === undefined ? undefined : diagnostic.message.replace(/^Full output: /, "");
+}
+
+/**
+ * bash 的结果照旧内核拼（legacyBashText）：退出码 / 超时 / 出错是状态行，完整输出文件进截断提示；
+ * 别的诊断（不该有，有就照通用写法）接在最后。durable 的截断诊断不会到这里（它在 afterTool 之后才加，且只在输出没被改时加）。
+ */
+function legacyBashResult(result: ToolExecutionResult, totals: BashOutputTotals | undefined): ToolExecutionResult {
+  const diagnostics = result.diagnostics ?? [];
+  const window = (result.output ?? []).flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+  const exit = diagnostics.find((item) => item.code === "exit_code");
+  const failure = diagnostics.find((item) => item.severity === "error" && item.code !== "exit_code");
+  const others = diagnostics.filter((item) => item !== exit && item !== failure && item.code !== "full_output");
+  const status = failure?.message ?? exit?.message;
+  let text = legacyBashText(window, totals, fullOutputPathOf(result), status, failure === undefined ? "(no output)" : "");
+  if (others.length > 0) text += `\n${others.map((item) => (item.severity === "error" ? item.message : `[${item.message}]`)).join("\n")}`;
+  const { diagnostics: _dropped, ...rest } = result;
+  return { ...rest, output: [{ type: "text", text }] };
 }
 
 /**
@@ -486,6 +514,8 @@ export async function assembleTurn(
       replyLang: () => wire.replyLang(),
     }),
   ];
+  // bash 每次调用的整段输出总量（工具包装层记，afterTool 拼截断提示时读走）
+  const bashOutput = new Map<string, BashOutputTotals>();
   const scope: DurableToolScope = {
     cwd: command.cwd,
     autoResizeImages: resources.builtinOptions.autoResizeImages,
@@ -494,6 +524,7 @@ export async function assembleTurn(
     providerSessionId: () => target.providerSessionId,
     beforeExecute: (callId: string, signal: AbortSignal | undefined) => rounds.beforeExecute(callId, signal),
     ...(observer.toolUpdate === undefined ? {} : { onUpdate: observer.toolUpdate }),
+    bashOutput,
   };
   // 内建四件是新内核自带的实现（外面包一层 Orbita 的环境、路径折算与 PDF 指路）；其余是 Orbita 自己的工具，薄翻译一层
   const registrations = [
@@ -573,8 +604,12 @@ export async function assembleTurn(
           }
         },
         afterTool: (call, result) => {
+          const totals = bashOutput.get(call.id);
+          bashOutput.delete(call.id);
           const replaced =
-            (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ?? unwrapHarnessError(call, result) ?? legacyBuiltinResult(call, result);
+            (runtime.quitting?.() === true ? interruptedResult("quit", result) : undefined) ??
+            unwrapHarnessError(call, result, totals) ??
+            legacyBuiltinResult(call, result, totals);
           return replaced;
         },
       }),

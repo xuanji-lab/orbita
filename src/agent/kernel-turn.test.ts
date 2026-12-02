@@ -366,6 +366,25 @@ describe("legacyBuiltinResult：内建四件的结果还原成旧内核（pi 0.8
     assert.equal(text(legacyBuiltinResult({ name: "bash", arguments: { command: "true" } }, { output: [] })), JSON.stringify([{ type: "text", text: "(no output)" }]));
     assert.equal(legacyBuiltinResult({ name: "update_plan", arguments: {} }, { output: [] }), undefined);
   });
+  it("bash 超时且输出超长（工具里 600 秒以下会被抬到 600，整轮跑不出来，这里直接喂结果）：截尾 + 截断提示 + 超时那句", () => {
+    const window = Array.from({ length: 2010 }, (_, index) => String(991 + index)).join("\n") + "\n";
+    const result = legacyBuiltinResult(
+      { name: "bash", arguments: { command: "seq 1 3000; sleep 900", timeout: 600 } },
+      {
+        output: [{ type: "text", text: window }],
+        isError: true,
+        diagnostics: [
+          { severity: "info", code: "full_output", message: "Full output: /tmp/pi-output-x.log" },
+          { severity: "error", code: "tool_error", message: "Command timed out after 600 seconds" },
+        ],
+      },
+      { bytes: 13893, newlines: 3000, endsWithNewline: true, lastLineBytes: 0 },
+    );
+    const text = (result?.output?.[0] as { text: string } | undefined)?.text ?? "";
+    assert.ok(text.startsWith("1001\n1002\n"), text.slice(0, 20));
+    assert.ok(text.endsWith("\n3000\n\n[Showing lines 1001-3000 of 3000. Full output: /tmp/pi-output-x.log]\n\nCommand timed out after 600 seconds"), text.slice(-120));
+    assert.equal(result?.diagnostics, undefined);
+  });
 });
 
 describe("digestContext：本轮轮号与旧内核同口径", () => {
