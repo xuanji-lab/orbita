@@ -7,6 +7,9 @@
  *
  * **写盘纪律**：
  *   1. 一次编辑先备份（**这批改动的第一次**编辑时做，之后追加到同一份清单里）；
+ *      这一批一次都没改成（atomic 回滚 / 超时 / 批次被拒）就删掉刚做的空备份**并注销
+ *      这一批**——下一次编辑重新备份（否则失败之后成功的改动会落进一个 backup:null
+ *      的批次里，回退按钮永远是灰的）；
  *   2. 改前的旧值用一条独立的 `--best-effort` 读批次取（读不改盘，空格子的 get 失败
  *      不该把整批回滚）；
  *   3. 真正的写批次用 officecli 默认的 atomic（任何一项失败整批不落盘）；
@@ -238,7 +241,7 @@ export class OfficeService {
       const batch = await this.ensureBackup(sessionId, file, this.now());
       const result = await apply();
       if (result.kind !== "ok") {
-        await this.discardEmptyBackup(batch);
+        await this.discardEmptyBatch(sessionId, file, batch);
         return result;
       }
       await this.record(sessionId, file, batch, changes);
@@ -336,19 +339,19 @@ export class OfficeService {
     // 2) 写（默认 atomic）
     const writeRun = await runOfficeBatch(current.bin, file, items, this.runner);
     if (writeRun.timedOut) {
-      await this.discardEmptyBackup(batch);
+      await this.discardEmptyBatch(sessionId, file, batch);
       return {
         ok: false,
         error:
           `OfficeCLI timed out after ${Math.round(OFFICE_BATCH_TIMEOUT_MS / 1000)}s and was killed (nothing was written; ` +
-          `a backup is still at ${batch.backup ?? "—"}).`,
+          `${batch.backup === null ? "nothing to revert" : `a backup of the earlier edits in this batch is still at ${batch.backup}`}).`,
       };
     }
     const report = parseOfficeBatchReport(writeRun.stdout);
     if (!report.parsed) {
       // 老版本 / 输出被截断：按退出码判断，逐项结果按「全成功」记（旧值仍是 null）
       if (writeRun.code !== 0) {
-        await this.discardEmptyBackup(batch);
+        await this.discardEmptyBatch(sessionId, file, batch);
         return { ok: false, error: this.describeFailure(writeRun) };
       }
       const synthetic = {
@@ -379,7 +382,7 @@ export class OfficeService {
       };
     }
     if (!report.success) {
-      await this.discardEmptyBackup(batch);
+      await this.discardEmptyBatch(sessionId, file, batch);
       return { ok: false, error: this.describeReportFailure(report) };
     }
     const { items: changes, failures } = officeChangesFromBatch(ops, report, readResults, startedAt);
@@ -431,9 +434,16 @@ export class OfficeService {
     return batch;
   }
 
-  /** 一次都没改成（atomic 回滚 / 超时）：这次新做的备份没人需要，删掉别留孤儿 */
-  private async discardEmptyBackup(batch: ChangeBatch): Promise<void> {
-    if (batch.items.length > 0 || batch.backup === null) return;
+  /**
+   * 一次都没改成（atomic 回滚 / 超时 / 批次被拒）：这次新做的备份没人需要，删掉别留孤儿；
+   * **并把这一批从 `batches` 里注销**。空批次 + 没有备份已经不再是一批——留着它，下一次
+   * 编辑会原样拿回它（backup: null），改动照记、回退却永远不可用。
+   */
+  private async discardEmptyBatch(sessionId: string, file: string, batch: ChangeBatch): Promise<void> {
+    if (batch.items.length > 0) return;
+    const key = this.key(sessionId, file);
+    if (this.batches.get(key) === batch) this.batches.delete(key);
+    if (batch.backup === null) return;
     await unlink(batch.backup).catch(() => undefined);
     batch.backup = null;
   }
