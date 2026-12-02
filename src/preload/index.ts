@@ -21,6 +21,7 @@ import { latexApi } from "./api/latex.ts";
 import { officeApi } from "./api/office.ts";
 import { powerApi } from "./api/power.ts";
 import { importApi } from "./api/import.ts";
+import { externalSourcesApi } from "./api/external-sources.ts";
 import { intentApi } from "./api/intent.ts";
 import { notifyApi } from "./api/notify.ts";
 import { planetApi } from "./api/planet.ts";
@@ -73,6 +74,7 @@ const api = {
   usage: usageApi,
   updater: updaterApi,
   import: importApi,
+  externalSources: externalSourcesApi,
   intent: intentApi,
   browser: browserApi,
   voice: voiceApi,

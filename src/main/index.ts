@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { cpus, homedir, totalmem } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import type { SessionPhase } from "@earendil-works/pi-protocol";
+import type { SessionPhase } from "../shared/transcript.ts";
 import { resolveAvatarModel } from "../shared/planet-avatar.ts";
 import {
   effectiveAllowNetwork,
@@ -28,18 +28,20 @@ import {
   type Language,
   type ThemePreference,
 } from "../shared/settings.ts"
-import { AgentHost, resolveRuntimePath } from "./agent/host.ts";
+import { AgentHost, forkKernelRuntime, resolveRuntimePath } from "./agent/host.ts";
 import { agentEnv, bundledBinDir } from "./agent/search-bins.ts";
 import { OFFICECLI_PATH_ENV, resolveOfficecliPath } from "./agent/officecli-bin.ts";
-import { PI_PACKAGE_DIR_ENV, piPackageDir } from "./agent/pi-package.ts";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
-import { CustomRootsStore, dirsOf, mergeCustomRoots } from "./session/import-custom-roots.ts";
-import { baseDir, DATA_ROOT_SPECS, findDataRoots, hasDirectory } from "./session/import-locate.ts";
-import { createKimiExternalSessionReader, kimiWorkDataRoot } from "./session/external-session.ts";
+import { CustomRootsStore } from "./session/import-custom-roots.ts";
+import { createExternalSessionReader } from "./session/external-session.ts";
+import { locateExternalSources } from "./session/external-locate.ts";
+import { setSnapshotRoot } from "./session/sqlite-readonly.ts";
+import { registerExternalSourcesIpc } from "./session/external-ipc.ts";
+import { isExternalSourceEnabled } from "../shared/external-sources.ts";
 import { broadcastAgentEvent, registerAgentIpc, resolveProviderSecrets } from "./agent/ipc.ts";
 import type { AgentEvent } from "../shared/agent-ipc.ts";
 import { MemoryServiceHost, resolveMemoryRuntimePath } from "./memory/host.ts";
@@ -84,6 +86,9 @@ import { registerProviderIpc } from "./provider/ipc.ts";
 import { QuotaCache } from "./provider/quota-cache.ts";
 import { quotaHintOf, type QuotaExhaustedHint } from "../shared/quota.ts";
 import { registerSessionIpc } from "./session/ipc.ts";
+import { KernelHost, kernelIdleRecycleMs } from "./agent/kernel-host.ts";
+import { kernelChildTag, reapKernelChildren } from "../agent/kernel-children.ts";
+import { kernelLibraryName } from "../shared/kernel.ts";
 import { moveSessions } from "./session/move.ts";
 import { registerMcpIpc } from "./mcp/ipc.ts";
 import { McpStore } from "./mcp/store.ts";
@@ -198,7 +203,7 @@ import { resolveTurnDirectories } from "./agent/turn-directories.ts";
 import { mainWindows } from "./window/main-windows.ts";
 import { isOwnRendererPage, type RendererOriginDeps } from "./window/renderer-origin.ts";
 import { SafeStorageSecrets } from "./provider/safe-storage-secrets.ts";
-import { devDataDirs } from "./data-dirs.ts";
+import { devDataDirs, toolProtectedDirs } from "./data-dirs.ts";
 import { ProviderStore } from "./provider/store.ts";
 import { createDoubaoProtocol } from "./voice/doubao-protocol.ts";
 import { DictationSessions } from "./voice/dictation.ts";
@@ -601,23 +606,26 @@ void app.whenReady().then(async () => {
   // 工作区根：正式版沿用默认的 ~/Orbita，开发版挪到 ~/Orbita-dev（同 userData 的理由）
   const workspaces = new WorkspaceStore(configDir, devDirs?.orbitaRoot);
   const customRoots = new CustomRootsStore(configDir);
-  // read_task 的外部只读来源。每次现找目录：Migration 里添加 / 移除自定义 Kimi Code
-  // 数据根后下一次调用就生效；Kimi Work 复用同一 wire 解析器，但不共享它的数据根。
-  const externalSessions = createKimiExternalSessionReader({
+  // read_task 的外部只读来源（别家工具留在本机的聊天记录）。每次现找目录：自定义目录增删后
+  // 下一次调用就生效。只读：源目录与 orbita 的会话库都不写（session/external-session.ts）。
+  // 别家 SQLite 库的临时副本放 Orbita 自己的数据目录下（不在源目录旁、不在任何工作区里）；
+  // 读完即删，启动时清掉上次异常退出的残留（session/sqlite-readonly.ts）
+  void setSnapshotRoot(join(configDir, "external-db-snapshots")).catch((error: unknown) =>
+    console.error("[main] 清理外部库临时副本失败", error),
+  );
+  const externalSessions = createExternalSessionReader({
     defaultCwd: workspaces.defaultPath(),
+    claudeDesktopDir: join(homedir(), "Library", "Application Support", "Claude", "claude-code-sessions"),
     sources: async () => {
       const context = { platform: process.platform, home: homedir(), env: process.env };
-      const spec = DATA_ROOT_SPECS["kimi-code"];
-      const kimiCodeRoots = await mergeCustomRoots(
-        await findDataRoots(spec, context),
-        dirsOf(await customRoots.read(), "kimi-code"),
-        spec,
-      );
-      const workRoot = kimiWorkDataRoot(baseDir("appData", context));
-      return [
-        { source: "kimi-code" as const, roots: kimiCodeRoots },
-        { source: "kimi-work" as const, roots: (await hasDirectory(join(workRoot, "sessions"))) ? [workRoot] : [] },
-      ];
+      const [located, current] = await Promise.all([locateExternalSources(context, await customRoots.read()), settings.read()]);
+      return located.map((item) => ({
+        source: item.source,
+        roots: item.roots,
+        enabled: isExternalSourceEnabled(current.externalSources, item.source),
+        expected: item.expected,
+        expectedExists: item.expectedExists,
+      }));
     },
   });
   /*
@@ -1194,8 +1202,8 @@ void app.whenReady().then(async () => {
   };
   // 「生成形象」的任务表：在 agentIpc 之后才建（要它的 submitTurn），agent 事件先到的话这里是 null、不旁听
   let avatarJobs: AvatarJobs | null = null;
-  // 随包的 rg / fd 挂到 agent 进程 PATH 最前面：pi 的 grep / find 不再去 GitHub 下载（search-bins.ts）。
-  // 目录不在（开发版没跑过 fetch 脚本）就原样给环境，pi 照旧自己找
+  // 随包的 rg / fd 挂到 agent 与内核进程 PATH 最前面：bash 里直接能用（search-bins.ts）。
+  // 目录不在（开发版没跑过 fetch 脚本）就原样给环境
   const searchBins = bundledBinDir({
     packaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
@@ -1203,8 +1211,6 @@ void app.whenReady().then(async () => {
     platform: process.platform,
     arch: process.arch,
   });
-  // pi 打进 bundle 后会把 Orbita 的 package.json 当成自己的，版本号错了 pi.dev 的目录就是 404（pi-package.ts）
-  const piPackage = piPackageDir({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
   // 随包的 OfficeCLI（officecli-bin.ts）：**不进 PATH**，只把绝对路径交给 agent 进程——工具层用
   // execFile 调它，模型没法在 bash 里直接 officecli open / install 绕过「只用 batch、禁自更新」。
   // 二进制缺失（开发版没跑 fetch 脚本）就不设这个变量，工具层据此报「Office 能力未就绪」。
@@ -1222,8 +1228,29 @@ void app.whenReady().then(async () => {
     ...(officecli === null ? {} : { [OFFICECLI_PATH_ENV]: officecli }),
     // pi.dev 目录覆盖层的缓存落我们自己的数据目录（model-catalog.ts），不写 pi CLI 的 ~/.pi/agent
     [CATALOG_CACHE_ENV]: join(configDir, "model-catalog-cache.json"),
-    ...(existsSync(join(piPackage, "package.json")) ? { [PI_PACKAGE_DIR_ENV]: piPackage } : {}),
   };
+  /**
+   * 新内核（pi-durable，kernel-host.ts）：对话主循环（根会话、子会话、自动化开的轮）交给 kernel 进程
+   * （第一次有会话要跑时懒拉起，与 agent 进程同一份环境变量）。
+   */
+  const durableDir = join(configDir, "durable");
+  const kernel = new KernelHost(durableDir);
+  const kernelLane = kernel.lane({
+    readMeta: (id) => sessions.readMeta(id),
+    updateDurable: (id, change) => sessions.updateDurable(id, change),
+    fork: () => forkKernelRuntime(__dirname, agentProcessEnv),
+    idleRecycleMs: kernelIdleRecycleMs(process.env),
+    // kernel 进程被杀：它拉起的 bash 进程组不会跟着死，按库目录的标签清掉（kernel-children.ts）
+    reap: () => {
+      void reapKernelChildren(kernelChildTag(durableDir)).then((count) => {
+        if (count > 0) console.error(`[kernel] kernel 进程退出，清掉 ${count} 个留下的 shell 子进程`);
+      });
+    },
+  });
+  // 上一次连主进程一起被杀（kill -9 / 崩溃）时 kernel 拉起的 shell 留下的孤儿：启动时就清，不等 kernel 进程下次被拉起
+  void reapKernelChildren(kernelChildTag(durableDir)).then((count) => {
+    if (count > 0) console.error(`[kernel] 启动时清掉上一次留下的 ${count} 个 shell 子进程`);
+  });
   const agentHost = new AgentHost(resolveRuntimePath(__dirname), agentProcessEnv, (event) => {
     // MCP 的连接状态由 agent 进程报上来（连接是它建的），主进程缓存最后一次快照给管理面看
     if (event.type === "mcp") mcpIpc.onAgentSnapshot(event.servers);
@@ -1665,7 +1692,7 @@ void app.whenReady().then(async () => {
     record(event);
     broadcastAgentEvent(event);
     // 目录联网刷新只刷用户已添加的服务商用到的目录（审核 F-1）：每次拉起 agent 进程时现读一次
-  }, async () => catalogIdsOfProviders(await providers.load()));
+  }, async () => catalogIdsOfProviders(await providers.load()), kernelLane);
   // 急停热键此时可以真正干活了（phases / agentHost 都已就绪）
   emergencyStopReady = true;
   // MCP 的 IPC 面（1-1 起含热重载）。reload 回调闭包引用 agentHost——
@@ -1924,7 +1951,9 @@ void app.whenReady().then(async () => {
   registerPlanetIpc(workspaces, subAgentStore, (change) => broadcastAgentEvent({ type: "subAgentsChanged", ...change }));
   registerSessionIpc(
     sessions,
-    (id) => {
+    // 删的是树根就连它的库一起删（一棵树一库）；删的是树里的一条（子会话）就只从树的库里摘掉它
+    // （库关闭时清行，kernel-purge.ts）。session:delete 等这里做完才删会话文件
+    async (id) => {
       agentHost.disposeSession(id);
       // 会话删了，它在受管浏览器里的 agent tab 也一并关掉；意图存档与记忆的尾账也丢
       browserSandbox.closeSessionTab(id);
@@ -1937,6 +1966,17 @@ void app.whenReady().then(async () => {
       computerUseDispatch.forget(id);
       intentIngest.forget(id);
       memoryTurns.forget(id);
+      const meta = await sessions.readMeta(id);
+      try {
+        if (meta?.parentId !== undefined) {
+          if (meta.durable !== undefined) await agentHost.forgetKernelSession(id, meta.parentId);
+          return;
+        }
+        // kernel 进程开着就让它停轮、关库再删（不在写者手里删文件）；没开着直接删文件
+        if (!(await agentHost.dropKernelLibrary(kernelLibraryName(id)))) await kernel.drop(kernelLibraryName(id));
+      } catch (error) {
+        console.error("[kernel] 删库 / 摘会话失败", error);
+      }
     },
     agentHost,
     providers,
@@ -2049,21 +2089,10 @@ void app.whenReady().then(async () => {
     },
     workspaceRoot: async (id) => (await workspaces.list()).find((workspace) => workspace.id === id)?.path ?? null,
   });
-  // 迁移（设置 › Migration）：扫描/执行都在主进程，agent 进程不参与；skills 落进上面这个中心存储
-  registerImportIpc(
-    sessions,
-    workspaces,
-    providers,
-    settings,
-    join(configDir, "pi-sessions"),
-    join(configDir, "imports.jsonl"),
-    customRoots,
-    skills,
-    mcp,
-    async () => agentHost.mcpReload(),
-    async (model, messages) =>
-      agentHost.classifyGreetings(await resolveProviderSecrets(providers, model.providerId), model.modelId, messages),
-  );
+  registerExternalSourcesIpc(externalSessions, customRoots, settings);
+  // 设置 › 外部来源：技能 / MCP 的扫描与导入、自定义数据目录（都在主进程，agent 进程不参与）
+  registerImportIpc(workspaces, customRoots, skills, mcp, async () => agentHost.mcpReload());
+
   // Home（工作区缺席时 agent 的落脚点）先建出来，同 skills.ensureDirs 的处理：
   // 建不出来不拦启动，但要留日志——不然一个权限坏掉的 ~/Orbita 会表现成
   // 「Home 任务的文件写不进去」，那是最难查的一类
@@ -2162,8 +2191,8 @@ void app.whenReady().then(async () => {
     join(configDir, "pi-sessions"),
     // 图片字节预算的占位要拼附图原图的绝对路径（agent 进程不做路径策略）
     (sessionId) => sessions.attachmentDirOf(sessionId),
-    // 会话文件不可变（2026-09-18）：两个账本目录对工具面全档只读，含 Skip
-    [join(configDir, "sessions"), join(configDir, "pi-sessions")],
+    // 会话文件不可变（2026-09-18）：两个账本目录与新内核的库目录（durable/）对工具面全档只读，含 Skip
+    toolProtectedDirs(configDir),
     (workspaceId) => skills.linkDirs(workspaceId),
     skills,
     plugins,
@@ -2345,7 +2374,20 @@ void app.whenReady().then(async () => {
     console.warn("[更新] 初始化失败：", error instanceof Error ? error.message : String(error));
   });
 
-  app.on("before-quit", () => {
+  /**
+   * 正常退出时 kernel 进程里有轮在跑：先让它停轮、关库（最多等 3 秒），再继续退出——上下文与队列留在库里，
+   * 下次打开是「上次被中断」，由用户决定继续（shutdownKernel 对没拉起的 kernel 立即返回）。
+   */
+  let kernelDrained = false;
+  app.on("before-quit", (event) => {
+    // kernel 进程没拉起（这次没跑过新内核的会话）就不拦：一个 preventDefault 都不多
+    if (!kernelDrained && agentHost.kernelAlive()) {
+      event.preventDefault();
+      kernelDrained = true;
+      // 下一拍再 quit：在 before-quit 里同步 / 紧跟着再发起退出，SIGTERM 触发的那次退出会卡住（2026-11-14 实测）
+      void agentHost.shutdownKernel().finally(() => setTimeout(() => app.quit(), 0));
+      return;
+    }
     for (const sessionId of channelIdleTimers.keys()) cancelChannelIdleClose(sessionId);
     automationScheduler.stop();
     keepAwake.release();

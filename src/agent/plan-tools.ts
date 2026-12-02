@@ -21,7 +21,7 @@
  *
  * 纯模块：回执文案与停下的判定可被 node --test 直接测；计划的形状与校验在 shared/plan.ts。
  */
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import { diffPlans } from "../shared/plan-diff.ts";
 import {
   parsePlanCall,
@@ -175,7 +175,7 @@ export function createPlanTools(options: PlanToolOptions): ToolDefinition[] {
       "finished step done and the next one in_progress; do not save the ticks for the end. A step that is stuck " +
       "on the user or on something outside your control (the user must change a setting, approve, answer, or an " +
       "external job must finish) is `waiting`, not in_progress: set `waitingFor` to a short phrase in the user's " +
-      "language (for example \"等你改权限\" or \"waiting for your review\"), and go on to the next step you can really do. " +
+      "language (for example \"等你确认\" or \"waiting for your review\"), and go on to the next step you can really do. " +
       "If you find work the plan does not cover (a bug in " +
       "code you depend on, a missing prerequisite, a failing check), send the list again with that work as its " +
       "own step before you do it; never fold it silently into another step. Whenever you add, drop, split, " +
@@ -218,7 +218,7 @@ export function createPlanTools(options: PlanToolOptions): ToolDefinition[] {
               },
               waitingFor: {
                 type: "string",
-                description: "Only with status waiting: what the step is waiting for, a short phrase in the user's language, e.g. \"等你改权限\".",
+                description: "Only with status waiting: what the step is waiting for, a short phrase in the user's language, e.g. \"等你确认\".",
               },
             },
             required: ["text", "status"],

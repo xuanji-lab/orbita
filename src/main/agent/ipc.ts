@@ -410,7 +410,7 @@ export function registerAgentIpc(
   };
 
   /**
-   * 家务活模型（设置里的 choreModel：起名、迁移的随手一句检查）装配成
+   * 家务活模型（设置里的 choreModel：起名）装配成
    * 带密钥的载荷。没指定、指的 provider 已删、或密钥取不到，一律返回 undefined
    * 让 runtime 退回会话模型——家务是易耗品，不该因为一个删掉的 provider 就停掉；
    * 但原因要落到 dev 终端，否则「我选了模型为什么没生效」无从查起。
@@ -484,6 +484,8 @@ export function registerAgentIpc(
       providerId: input.providerId,
       modelId: input.modelId,
       thinkingLevel: input.thinkingLevel,
+      // 这一轮交给了新内核：会话从第一轮起就住在新内核里（旧内核不再续写它，见 SessionMeta.durable）
+      ...(host.durableMark(input.sessionId, now) === undefined ? {} : { durable: host.durableMark(input.sessionId, now) }),
       // 入口页「新开专门的会话」：这条会话不自动压缩，落进 meta，之后每轮都按它装配
       ...(input.autoCompact === false ? { autoCompact: false } : {}),
       createdAt: now,

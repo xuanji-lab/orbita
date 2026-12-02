@@ -13,8 +13,8 @@ import {
   applyTranscriptProgress,
   createTranscriptState,
   type TranscriptState,
-} from "@earendil-works/pi-coding-agent/client";
-import type { SessionSnapshot, ThinkingLevel as PiThinkingLevel, TranscriptItem } from "@earendil-works/pi-protocol";
+} from "../../../../shared/transcript-state.ts";
+import type { SessionSnapshot, ThinkingLevel as PiThinkingLevel, TranscriptItem } from "@shared/transcript";
 import type { AgentEvent, AgentStats, ContextRulesInventory, LiveSessionPhases, RetryStatus } from "@shared/agent-ipc";
 import type { ChannelMessage } from "@shared/channel";
 import type { PromptImage } from "@shared/prompt-images";

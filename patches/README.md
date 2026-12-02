@@ -1,12 +1,16 @@
 # pi patch 清单
 
-适用精确锁版本 `@earendil-works/*` **0.84.3**。pi 升级后 patch 打不上时 `bun install`
-会当场报错——按下面的意图在新版本上重打；重打前先确认新版是否已原生支持该行为，
-支持了就直接删 patch。
+适用精确锁版本 `@earendil-works/*` **1.5.2**（2026-11-14 从 0.84.3 重打）。pi 升级后 patch 打不上时
+`bun install` 会当场报错——按下面的意图在新版本上重打；重打前先确认新版是否已原生支持该行为，
+支持了就直接删 patch。重打方法：`bun patch <包>` → 改 `node_modules` 里的文件 → `bun patch --commit <目录>`；
+commit 后 bun 可能把 `package.json` 的缩进写乱，用 JSON 重新序列化（2 空格）还原。
+
+已删除的 patch：pi-ai `dist/api/anthropic-messages.js` 的 `claudeCodeVersion` 2.1.75 → 2.1.322——
+1.5.2 上游自带 `const claudeCodeVersion = "2.1.322"`，守卫 `src/shared/claude-code-version.test.ts` 照旧把关三处口径一致。
 
 ## @earendil-works/pi-ai — api.kimi.com 认作 Moonshot 端点
 
-`dist/api/openai-completions.js`（`detectCompat` 的 `isMoonshot`）：
+`dist/api/openai-completions.js`（`detectCompat` 的 `isMoonshot`；1.5.2 上游仍只认 `api.moonshot.`）：
 
 ```diff
 - const isMoonshot = provider === "moonshotai" || provider === "moonshotai-cn" || baseUrl.includes("api.moonshot.");
@@ -27,7 +31,7 @@
 
 ## @earendil-works/pi-ai — 错误带明确的 4xx 不重试
 
-`dist/utils/retry.js`（`isRetryableAssistantError`）：在额度名单之后、可重试正则之前插一道
+`dist/utils/retry.js`（`isRetryableAssistantError`；1.5.2 上游仍只按正则判、`server.?error` 仍在可重试名单）：在额度名单之后、可重试正则之前插一道
 `hasNonRetryableClientStatus`——错误文本里能确定的 HTTP 状态码（`API error (403):`、开头的
 `403 Forbidden`、`HTTP 403` / `status 403`）全是 4xx 且不是 408 / 429 时判为不可重试。
 认不出状态码、混有非 4xx 状态码、或文本说的是限流 / 过载时不改原判。
@@ -39,17 +43,5 @@ patch 在 pi-ai 而不在 Orbita 侧：AgentSession 的 `_isRetryableError` 是�
 订阅 `auto_retry_start` 再 `abortRetry()` 会把真错误换成 "Retry cancelled"，且盖不住压缩的
 `retryAssistantCall`。这一个函数是两条重试路径的共同判据。
 
-**行为守卫**：`src/agent/retry-4xx-patch.test.ts`（纯判定 + 真 AgentSession 走 faux provider，
-含 502 仍重试的对照组）。pi 升级后若原生按状态码判，删掉这段 patch。
-
-## @earendil-works/pi-coding-agent — 公开入口导出 `resolveToCwd`
-
-`dist/index.js` / `dist/index.d.ts`：追加一行 `export { resolveToCwd } from "./core/tools/path-utils.js"`。
-
-**为什么（2026-10-01）**：会话回退的文件账（`src/agent/file-tracker.ts` 的 `resolveToolPath`）必须与
-pi 的 write / edit 工具算出**同一个**绝对路径，而工具内部用的就是 `resolveToCwd`。它不在包的公开入口，
-deep import 又被 `exports` 拦下（`ERR_PACKAGE_PATH_NOT_EXPORTED`）。此前手抄的一份漏了 win32 的
-MSYS 路径折算（`/c/Users/x` → `C:\Users\x`）、`~\` 展开与 `file://` 转换，工具写 A、账记 B，回退静默失效。
-
-**行为守卫**：`src/agent/file-tracker.test.ts`（断言 `resolveToolPath === resolveToCwd`，并逐形态比对）。
-pi 升级后若原生导出了它，删掉这两行 patch。
+**行为守卫**：`src/agent/retry-4xx-patch.test.ts`（纯判定含 502 仍重试的对照组；另断言 pi-durable 用的正是顶层这份
+打过 patch 的 pi-ai，它的对话与压缩两条重试路径都调这个函数）。pi 升级后若原生按状态码判，删掉这段 patch。

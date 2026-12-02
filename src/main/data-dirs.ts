@@ -58,3 +58,12 @@ export function devDataDirs(input: {
   }
   return { userData: join(input.appData, DEV_USER_DATA), orbitaRoot: join(input.home, DEV_ORBITA_ROOT) };
 }
+
+/**
+ * 工具面只读的目录（protectedPaths，随每轮发给工具闸门）：会话账本两本（sessions/、pi-sessions/）与新内核的库目录
+ * （durable/：每棵会话树一个 SQLite 库及其 -wal / -shm、删除墓碑、迁到一半的半份）。三处同一条规矩（2026-09-18
+ * 会话文件不可变）：write / edit 写不进，bash 命令里不许出现；read 读不受限。
+ */
+export function toolProtectedDirs(configDir: string): string[] {
+  return [join(configDir, "sessions"), join(configDir, "pi-sessions"), join(configDir, "durable")];
+}

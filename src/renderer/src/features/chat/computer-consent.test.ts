@@ -8,7 +8,7 @@ import test, { describe } from "node:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import {
   consentRecordKind,
   firstComputerUseToolCallId,

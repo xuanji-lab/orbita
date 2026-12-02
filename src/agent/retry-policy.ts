@@ -12,7 +12,7 @@
  * 「哪些错误该重试」不在这里：那是 pi-ai 的 isRetryableAssistantError，Orbita 只能经
  * patch 改它（错误带明确的 4xx 除 408 / 429 不重试，见 patches/README.md）。
  *
- * 纯模块：不 import pi（与 branch-cut.ts 同一纪律），由 runtime.ts 消费、
+ * 纯模块：不 import pi（与 branch-cut.ts 同一纪律），由 kernel.ts（重试节奏）与 kernel-view.ts（界面可见阈值）消费、
  * retry-policy.test.ts 守卫。
  */
 
@@ -21,6 +21,13 @@ export const RETRY_MAX_ATTEMPTS = 8;
 
 /** 退避基数（毫秒）：第 n 次重试前等 base × 2^(n-1)，即 1s、2s、4s … 128s */
 export const RETRY_BASE_DELAY_MS = 1000;
+
+/**
+ * 单次退避的上限（毫秒）：pi 0.85 起给 agent 级重试加了 `retry.maxAgentDelayMs`（默认 60s），
+ * 不显式给的话第 7、8 次会从 64s / 128s 被夹成 60s，总窗口从 255s 缩到 183s。
+ * 设成最后一次的 128s，序列与总窗口与升级前一致。
+ */
+export const RETRY_MAX_DELAY_MS = 128_000;
 
 /**
  * 前 N 次重试不打扰界面：瞬时 502 / 网络抖动大多在前几次自愈，每次都弹

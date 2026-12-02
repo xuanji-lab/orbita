@@ -9,7 +9,7 @@ export type SettingsTab =
   | "general"
   | "guide"
   | "providers"
-  | "migration"
+  | "external-sources"
   | "browser"
   | "voice"
   | "plugins"
@@ -30,7 +30,8 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   // 新手引导：全屏引导的唯一常驻入口（2026-11-07 用户：「应该在设置里有个独立的 tab」）
   { id: "guide", icon: FEATURE_ICON.guide },
   { id: "providers", icon: "cpu" },
-  { id: "migration", icon: "download" },
+  // 外部来源（原「迁移」）：别的工具里的聊天记录只读 + 技能 / MCP 导入
+  { id: "external-sources", icon: FEATURE_ICON.externalSources },
   { id: "browser", icon: FEATURE_ICON.browser },
   { id: "voice", icon: "mic" },
   // 插件页的全屏版（右栏图标条的积木图标开的是右栏单列版，两处是同一个组件）

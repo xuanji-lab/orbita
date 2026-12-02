@@ -71,7 +71,7 @@ describe("waiting 状态（卡在用户 / 外部身上的一步）", () => {
   });
 });
 
-describe("parsePlanCall（v4：why / later / confirm 三个可选字段）", () => {
+describe("parsePlanCall（why / confirm 两个可选字段）", () => {
   const items = [{ text: "a", status: "in_progress" }];
 
   test("缺席 = 空：why null、later / confirm 空数组，items 校验不变", () => {

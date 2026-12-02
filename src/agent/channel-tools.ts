@@ -1,4 +1,4 @@
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import { RequestBroker } from "./request-broker.ts";
 import { DELEGATE_PLAN_STEP_MAX_CHARS, parseDelegatePlanStep, type ChannelDelivery } from "../shared/channel.ts";
 import type { ReplyLang } from "../shared/reply-language.ts";
