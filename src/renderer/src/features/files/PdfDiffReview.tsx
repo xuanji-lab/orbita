@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import { PdfView } from "./PdfView";
+import { diffPrepKey } from "./diff-review.ts";
 import type { EditorHunk } from "./editor-collab";
 import type { LatexFileContext } from "@shared/latex";
 
@@ -65,7 +66,8 @@ export function PdfDiffReview(props: {
       cancelled = true;
       document.body.dataset.diffMount = "unmounted";
     };
-  }, [props.hunk.id, props.ctx.path]);
+    // 键只看文件（diffPrepKey）：换块不重做备份与重编，只换下面两版 PdfView 的查询（按块 id 重挂）
+  }, [diffPrepKey(props.ctx, props.hunk)]);
 
   const beforeSet = new Set(props.hunk.before);
   const afterSet = new Set(props.hunk.after);
@@ -95,6 +97,7 @@ export function PdfDiffReview(props: {
             <div className="diff-title">{t.latex.diff.titleBefore}</div>
             {backup !== null && (
               <PdfView
+                key={props.hunk.id}
                 request={{ ...props.ctx, dir: backup }}
                 jump={null}
                 reloadToken={0}
@@ -107,6 +110,7 @@ export function PdfDiffReview(props: {
             <div className="diff-title">{t.latex.diff.titleAfter}</div>
             {ready && pdfPath !== null && (
               <PdfView
+                key={props.hunk.id}
                 request={{ ...props.ctx, dir: pdfPath }}
                 jump={null}
                 reloadToken={0}
