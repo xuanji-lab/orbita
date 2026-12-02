@@ -11,7 +11,13 @@ import {
   locateCitation,
   locateMatch,
   matchCounts,
+  findQueryOnOpen,
+  fitTextScale,
+  linkedScrollTop,
+  textBlockOf,
   nextSyncAnchor,
+  scrollCause,
+  scrollTopForAnchor,
   mergeLineRects,
   parsePdfPrefs,
   PDF_PAGE_GAP,
@@ -185,10 +191,15 @@ describe("引用跳转：等排版就绪再滚（jumpAction）", () => {
   });
 });
 
-describe("落点页锚：只有落点自己记页，任何导航 / 自滚都作废（nextSyncAnchor）", () => {
-  it("落地记下落点页：之后的重排停在那一页", () => {
-    assert.equal(nextSyncAnchor({ kind: "landed", page: 2 }), 2);
-    assert.equal(nextSyncAnchor({ kind: "landed", page: 1 }), 1);
+describe("落点锚：只有落点自己记位置，任何导航 / 自滚都作废（nextSyncAnchor）", () => {
+  it("落地记下落点页与页内比例：之后的重排停在那一点", () => {
+    assert.deepEqual(nextSyncAnchor({ kind: "landed", page: 2, at: 0.4 }), { page: 2, at: 0.4 });
+    assert.deepEqual(nextSyncAnchor({ kind: "landed", page: 1, at: 0 }), { page: 1, at: 0 });
+  });
+
+  it("页内比例越界 / 不是数时夹进 0–1", () => {
+    assert.deepEqual(nextSyncAnchor({ kind: "landed", page: 3, at: 1.7 }), { page: 3, at: 1 });
+    assert.deepEqual(nextSyncAnchor({ kind: "landed", page: 3, at: Number.NaN }), { page: 3, at: 0 });
   });
 
   it("页码输入 / 翻页 / 缩略图 / 搜索 / 引用这类显式跳页让锚作废", () => {
@@ -196,8 +207,68 @@ describe("落点页锚：只有落点自己记页，任何导航 / 自滚都作�
     assert.equal(nextSyncAnchor({ kind: "navigated" }), null);
   });
 
-  it("用户自己滚（滚轮 / 按下指针）也让锚作废：重排停在他最后看的那一页", () => {
+  it("用户自己滚（任何输入方式）也让锚作废：重排停在他最后看的那一页", () => {
     assert.equal(nextSyncAnchor({ kind: "user-scrolled" }), null);
+  });
+});
+
+describe("重排后把落点那一点摆回视口上部三分之一（scrollTopForAnchor）", () => {
+  const boxes = [
+    { top: 0, height: 1000 },
+    { top: 1010, height: 1000 },
+    { top: 2020, height: 1000 },
+  ];
+
+  it("记的是点不是页：页内 40% 处在视口 1/3 处，而不是停在页首", () => {
+    // 2026-12 Mac 验收：1900×1000 落点后改一次窗口再改回，按页首摆，落点那一行（rel 856）
+    // 掉出 827 的视口；按点摆，它回到视口上部三分之一
+    assert.equal(scrollTopForAnchor(boxes, { page: 2, at: 0.4 }, 900), 1010 + 400 - 300);
+  });
+
+  it("页高随缩放变了，同一个比例还是同一行：按新页高算", () => {
+    const zoomed = [
+      { top: 0, height: 500 },
+      { top: 510, height: 500 },
+    ];
+    assert.equal(scrollTopForAnchor(zoomed, { page: 2, at: 0.4 }, 300), 510 + 200 - 100);
+  });
+
+  it("越界夹住：落点在第一页顶上不会出负数；页号越界夹到首尾；没有页回 0", () => {
+    assert.equal(scrollTopForAnchor(boxes, { page: 1, at: 0.05 }, 900), 0);
+    assert.equal(scrollTopForAnchor(boxes, { page: 9, at: 0 }, 0), 2020);
+    assert.equal(scrollTopForAnchor([], { page: 2, at: 0.5 }, 900), 0);
+  });
+});
+
+describe("scroll 事件是谁滚的（scrollCause）：程序化 / 尺寸变化 / 用户", () => {
+  const at = (top: number, clientHeight = 573, clientWidth = 434, scrollHeight = 9000) => ({
+    top,
+    scrollHeight,
+    clientHeight,
+    clientWidth,
+  });
+
+  it("落点刚设的位置回来的那次事件：程序化，不作废落点锚", () => {
+    assert.equal(scrollCause(at(528), at(528), at(528)), "programmatic");
+    // 取整误差 ±1px 也算
+    assert.equal(scrollCause(at(528.5), at(528), at(528)), "programmatic");
+  });
+
+  it("键盘 PageUp 滚走：尺寸没变、位置不是我们设的——用户，作废落点锚", () => {
+    // 2026-12 Mac 验收：落点后按 3 次 PageUp 到第 1 页，改窗口被拉回第 2 页。
+    // 以前只在 wheel / pointerdown 上作废，键盘不经过这两个事件
+    assert.equal(scrollCause(at(0), null, at(528)), "user");
+    // 程序化设置还没被认领时用户就滚走了：位置对不上，同样是用户
+    assert.equal(scrollCause(at(100), at(528), at(528)), "user");
+  });
+
+  it("改窗口 / 拖分栏：滚动层尺寸变了，浏览器夹紧 scrollTop 发的事件不算用户滚", () => {
+    assert.equal(scrollCause(at(400, 827, 750), null, at(528)), "layout");
+    assert.equal(scrollCause(at(400, 573, 434, 12000), at(528), at(528)), "layout");
+  });
+
+  it("没有任何基准（刚挂载还没滚过、也没设过）：不当成用户", () => {
+    assert.equal(scrollCause(at(0), null, null), "layout");
   });
 });
 
@@ -275,5 +346,58 @@ describe("预览偏好：缩放档与缩略图状态", () => {
       ...DEFAULT_PDF_PREFS,
       percent: 400,
     });
+  });
+});
+
+describe("带着查询打开的 PDF：查询留在查找框里（findQueryOnOpen）", () => {
+  it("改动对照的两版 PDF 带着被改那一句打开：加载后照样去搜它，不被清空", () => {
+    // 2026-12 Mac 验收：以前加载时一律清空，两版 PDF 永远停在第 1 页、没有红绿高亮
+    assert.equal(findQueryOnOpen("Sentence marker 2: the effect is modest."), "Sentence marker 2: the effect is modest.");
+  });
+
+  it("普通打开（没有查询）：查找框是空的", () => {
+    assert.equal(findQueryOnOpen(undefined), "");
+  });
+});
+
+describe("改动对照：按正文版心适宽（textBlockOf / fitTextScale）", () => {
+  it("版心 = 文字条目的水平并集；空条目与越界部分不算", () => {
+    const items = [
+      { x: 126, width: 300 },
+      { x: 140, width: 345 },
+      { x: 300, width: 0 },
+      { x: 600, width: 40 },
+    ];
+    assert.deepEqual(textBlockOf(items, 612), { left: 126, width: 612 - 126 });
+    assert.deepEqual(textBlockOf([{ x: 126, width: 345 }], 612), { left: 126, width: 345 });
+  });
+
+  it("一条可用的都没有（扫描件）：null，调用方退回整页适宽", () => {
+    assert.equal(textBlockOf([], 612), null);
+    assert.equal(textBlockOf([{ x: 10, width: 0 }, { x: Number.NaN, width: 5 }], 612), null);
+  });
+
+  it("434px 的右栏里按版心适宽，正文不小于界面 xs（11px）；整页适宽只有 7.6px", () => {
+    // 2026-12 Mac 验收：右栏 434px、两版并排各 216px、适页 22%，正文读不了
+    const block = { left: 126, width: 345 };
+    const byText = fitTextScale(434, block, 612);
+    const byPage = fitTextScale(434, null, 612);
+    assert.ok(11 * byText >= 11, `版心适宽的 11pt 正文 ${11 * byText}px`);
+    assert.ok(11 * byPage < 8, `整页适宽的 11pt 正文 ${11 * byPage}px`);
+  });
+
+  it("宽面板里不超过 100%：叠放时正文不被放到 20px 以上", () => {
+    assert.equal(fitTextScale(1500, { left: 126, width: 345 }, 612), PDF_ZOOM_UNIT);
+  });
+});
+
+describe("两版联动滚动（linkedScrollTop）", () => {
+  it("一版被滚了多少，另一版跟着滚多少：两句始终停在同一高度", () => {
+    assert.equal(linkedScrollTop(1626, 1506, 1480), 1600);
+    assert.equal(linkedScrollTop(1426, 1626, 1600), 1400);
+  });
+
+  it("不滚到负数", () => {
+    assert.equal(linkedScrollTop(0, 300, 100), 0);
   });
 });

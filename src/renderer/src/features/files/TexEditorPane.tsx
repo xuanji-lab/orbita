@@ -227,6 +227,12 @@ export function TexEditorPane(props: {
   /** 宏包名表同样可能比编辑器晚到（主进程要扫一次 TeX 树） */
   const packageNamesRef = useRef<readonly string[]>(NO_PACKAGE_NAMES);
   packageNamesRef.current = props.packageNames ?? NO_PACKAGE_NAMES;
+  /**
+   * 补全弹层的说明文字（`已加载` / `本项目定义` / `目录` …）。与上面几个 ref 同一理由：
+   * 编辑器只挂载一次，而语言可能随时切——每次渲染把当前语言的文案写进去，弹层现读。
+   */
+  const suggestTextsRef = useRef(t.latexSuggest);
+  suggestTextsRef.current = t.latexSuggest;
   /** Ctrl/Cmd+单击 `\input{…}` 的处理函数：编辑器挂载只一次，闭包每轮渲染换新 */
   const includeClickRef = useRef<((at: { line: number; column: number }) => boolean) | null>(null);
   /** 基线：最后一次从盘上读到 / 成功写下去的文本指纹（按磁盘格式） */
@@ -480,6 +486,7 @@ export function TexEditorPane(props: {
             cite: () => citeRef.current,
             index: () => indexRef.current,
             packages: () => packageNamesRef.current,
+            texts: () => suggestTextsRef.current,
           }),
           EditorView.contentAttributes.of({ "aria-label": t.editor.aria, spellcheck: "false" }),
         ],
@@ -912,6 +919,33 @@ export function TexEditorPane(props: {
     view.dispatch({ effects: agentMarkEffect(ranges) });
   }, [hunks, docEpoch, locate]);
 
+  /** 对照中的块在本轮清单里的位置；块被撤 / 被接受后不在清单里了就关掉对照 */
+  const reviewIndex = reviewHunk === null ? -1 : hunks.findIndex((hunk) => hunk.id === reviewHunk.id);
+  /** 清单只在没开对照时展开：对照开着时它收成一行头，换块用对照头上的上一处 / 下一处 */
+  const listShown = hunksOpen && reviewHunk === null;
+  useEffect(() => {
+    if (reviewHunk !== null && reviewIndex < 0) setReviewHunk(null);
+  }, [reviewHunk, reviewIndex]);
+
+  /**
+   * 对照打开 / 换块时，把上方让出来的那条编辑器窄条滚到这一块并选中它：编辑器只剩几行高，
+   * 不滚过去，用户看到的是文件开头而不是被改的那几行。不抢焦点——键盘留在对照面板里。
+   */
+  useEffect(() => {
+    const view = viewRef.current;
+    if (reviewHunk === null || view === null) return;
+    const block = locate(reviewHunk);
+    if (block === null) return;
+    // 滚到第一行新写的字（不是块首的上下文行），放在窄条中间：上下各留一两行上下文
+    const span = reviewHunk.addedSpans[0];
+    const firstLine = span === undefined ? block.startLine + 1 : block.startLine + span.line + 1;
+    const target = view.state.doc.line(Math.min(Math.max(1, firstLine), view.state.doc.lines));
+    view.dispatch({
+      selection: { anchor: target.from, head: target.to },
+      effects: EditorView.scrollIntoView(target.from, { y: "center" }),
+    });
+  }, [reviewHunk, locate]);
+
   /** 撤一块：定位→换成改动前那一块。找不到说明用户自己改过，标成不可撤 */
   const undoHunk = (hunk: EditorHunk): void => {
     const view = viewRef.current;
@@ -1069,7 +1103,12 @@ export function TexEditorPane(props: {
   );
 
   return (
-    <div className="tex-editor" ref={rootRef} onContextMenu={openContextMenu}>
+    <div
+      className="tex-editor"
+      ref={rootRef}
+      onContextMenu={openContextMenu}
+      data-reviewing={reviewHunk !== null ? "true" : undefined}
+    >
       <ContextMenu
         position={menu === null ? null : { x: menu.x, y: menu.y }}
         items={contextMenuItems}
@@ -1159,15 +1198,23 @@ export function TexEditorPane(props: {
               <button
                 type="button"
                 className="quiet-control tex-editor-hunks-toggle"
-                aria-expanded={hunksOpen}
-                title={hunksOpen ? t.editor.hunksHide : t.editor.hunksShow}
-                onClick={() => setHunksOpen((open) => !open)}
+                aria-expanded={listShown}
+                title={listShown ? t.editor.hunksHide : t.editor.hunksShow}
+                onClick={() => {
+                  // 对照开着时清单是收起的（让高度给两版 PDF）：这时点它 = 回到清单
+                  if (reviewHunk !== null) {
+                    setReviewHunk(null);
+                    setHunksOpen(true);
+                    return;
+                  }
+                  setHunksOpen((open) => !open);
+                }}
               >
-                <Icon name={hunksOpen ? "chevron-down" : "chevron-up"} size={12} strokeWidth={2} />
+                <Icon name={listShown ? "chevron-down" : "chevron-up"} size={12} strokeWidth={2} />
               </button>
             </span>
           </div>
-          {hunksOpen && (
+          {listShown && (
             <ul className="tex-editor-hunk-list">
               {hunks.map((hunk) => {
                 const stale = staleIds.has(hunk.id);
@@ -1199,10 +1246,10 @@ export function TexEditorPane(props: {
                         <button
                           type="button"
                           className="quiet-control"
-                          title="看源码与 PDF 的双 diff 对照"
+                          title={t.editor.diffOpenTip}
                           onClick={() => setReviewHunk(hunk)}
                         >
-                          对照
+                          {t.editor.diffOpen}
                         </button>
                       )}
                       {stale ? (
@@ -1227,6 +1274,11 @@ export function TexEditorPane(props: {
       {reviewHunk !== null && (
         <PdfDiffReview
           hunk={reviewHunk}
+          index={reviewIndex}
+          total={hunks.length}
+          onPrev={reviewIndex > 0 ? () => setReviewHunk(hunks[reviewIndex - 1] ?? null) : null}
+          onNext={reviewIndex >= 0 && reviewIndex < hunks.length - 1 ? () => setReviewHunk(hunks[reviewIndex + 1] ?? null) : null}
+          onClose={() => setReviewHunk(null)}
           ctx={{
             sessionId: props.request.sessionId,
             workspaceId: props.request.workspaceId,

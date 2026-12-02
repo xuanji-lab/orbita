@@ -26,10 +26,15 @@ import {
   currentPageOf,
   DEFAULT_PDF_PREFS,
   fitPageScale,
+  findQueryOnOpen,
   fitScale,
+  fitTextScale,
+  textBlockOf,
   firstMatchFrom,
   jumpAction,
   nextSyncAnchor,
+  scrollCause,
+  scrollTopForAnchor,
   locateCitation,
   locateMatch,
   matchCounts,
@@ -49,7 +54,10 @@ import {
   syncRectStyle,
   type PageBox,
   type PageRect,
+  type PdfSyncAnchor,
   type PdfViewPrefs,
+  type ScrollSnapshot,
+  type TextBlock,
   type PdfZoomMode,
 } from "./pdf-view.ts";
 import {
@@ -142,6 +150,20 @@ function writePrefs(prefs: PdfViewPrefs): void {
  * `jump` 变化（点了正文里的引用）：滚到那一页 → 等那页的文本层出来 → 定位原文、
  * 画高亮 → 把高亮滚到视口上部三分之一处。
  */
+/** 改动对照视图下的一版 PDF：缩放由外层统一给，滚动层与状态报给外层 */
+export interface PdfCompareView {
+  /** 两版共用的缩放：按正文版心适宽，或自定义百分比 */
+  zoom: { mode: "fit-text" } | { mode: "custom"; percent: number };
+  /** 当前页 / 总页数 / 实际缩放百分比（共用工具条显示） */
+  onStatus: (status: { page: number; pages: number; percent: number }) => void;
+  /** 滚动层挂上（ready）/ 卸下（null）：外层用它联动两版滚动 */
+  onScroller: (node: HTMLDivElement | null) => void;
+  /** 开始程序化摆位（搜索命中、缩放后重摆）：外层先停联动，摆好（onMatchShown）再开 */
+  onPlacing: () => void;
+  /** 被改那一句已经摆到视口上部三分之一（缩放后会再摆一次、再报一次） */
+  onMatchShown: () => void;
+}
+
 export function PdfView(props: {
   request: FileListRequest;
   jump: PdfJump | null;
@@ -185,6 +207,12 @@ export function PdfView(props: {
   highlightTone?: "red" | "green";
   /** 打开时就带着的搜索词（改动对照：备份视图搜旧文本、当前视图搜新文本） */
   initialQuery?: string;
+  /**
+   * 改动对照里的一版（PdfDiffReview 给）。有它时：不画自己的工具条与缩略图（两版共用对照的
+   * 一行工具条）、缩放由外层给且**不写**用户的全局缩放偏好、按正文版心适宽并横向对齐版心、
+   * 被改那一句落到视口上部三分之一后报给外层（外层据此开始联动两版滚动）。
+   */
+  compare?: PdfCompareView;
 }) {
   const t = useT();
   const { request, jump } = props;
@@ -200,13 +228,21 @@ export function PdfView(props: {
   /** 已经滚过去的 SyncTeX 落点 token：与引用跳转同一条规则，落地后重排不再抢滚动条 */
   const appliedSyncRef = useRef<number | null>(null);
   /**
-   * 落点之后「重排停在那一页」的页锚：落点页。落点把目标滚到视口上部三分之一，
-   * 页顶落在视口 1/4 参考线之下——onScroll 会把当前页算回上一页，重排再按「当前页」
-   * 走就一屁股退回上一页页首。用户自己滚（滚轮 / 按下）时作废；程序化滚动
-   * （落点、容器因为窗口变化而夹紧 scrollTop）不清它。
+   * 落点之后「重排停在落点那里」的锚：落点页 + 页内比例（pdf-view.ts 的 PdfSyncAnchor）。
+   * 落点把目标滚到视口上部三分之一，页顶落在视口 1/4 参考线之下——onScroll 会把当前页
+   * 算回上一页，重排再按「当前页」走就一屁股退回上一页页首。
+   * 用户自己滚走就作废；程序化滚动与容器尺寸变化引起的滚动不清它——两者靠 onScroll 里的
+   * scrollCause 区分，不靠枚举输入事件（见 markProgrammaticScroll）。
    */
-  const syncAnchorPageRef = useRef<number | null>(null);
+  const syncAnchorRef = useRef<PdfSyncAnchor | null>(null);
+  /** 最近一次程序化设置 scrollTop 之后的快照；被一次 scroll 事件认领后清空 */
+  const expectedScrollRef = useRef<ScrollSnapshot | null>(null);
+  /** 最近一次 scroll 事件 / 程序化设置时的快照：判断「滚动层尺寸变没变」的基准 */
+  const lastScrollRef = useRef<ScrollSnapshot | null>(null);
   const [missing, setMissing] = useState<number | null>(null);
+  const compare = props.compare ?? null;
+  /** 对照视图：正文版心（前几页文字条目的水平并集）；算出来之前按整页适宽 */
+  const [textBlock, setTextBlock] = useState<TextBlock | null>(null);
   const syncJump = props.syncJump ?? null;
   const [page, setPage] = useState(1);
   /** 页码输入框里正在编辑的内容；null = 没在编辑（显示当前页） */
@@ -239,9 +275,10 @@ export function PdfView(props: {
     let loading: ReturnType<typeof getDocument> | null = null;
     setState({ status: "loading" });
     corpusRef.current = null;
-    syncAnchorPageRef.current = null;
+    syncAnchorRef.current = null;
     setFind(EMPTY_FIND);
-    setFindQuery("");
+    // 带着查询打开（改动对照）：查询进查找框，就绪后跳到第一处命中（findQueryOnOpen）
+    setFindQuery(findQueryOnOpen(props.initialQuery));
     setFindOpen(false);
     setPage(1);
     void (async () => {
@@ -296,6 +333,16 @@ export function PdfView(props: {
   /** 每一页的缩放比例：适宽逐页算（页宽可能不同），适页与自定义全篇同一个 */
   const scales = useMemo(() => {
     if (state.status !== "ready") return [];
+    if (compare !== null) {
+      if (compare.zoom.mode === "custom") {
+        const scale = scaleOfPercent(compare.zoom.percent);
+        return state.sizes.map(() => scale);
+      }
+      // 按版心适宽：全篇同一个比例（版心宽是同一个），页面比滚动层宽，横向对齐到版心
+      const maxWidth = Math.max(...state.sizes.map((item) => item.width));
+      const scale = fitTextScale(size.width, textBlock, maxWidth);
+      return state.sizes.map(() => scale);
+    }
     if (prefs.zoom === "custom") {
       const scale = scaleOfPercent(prefs.percent);
       return state.sizes.map(() => scale);
@@ -307,7 +354,7 @@ export function PdfView(props: {
       return state.sizes.map(() => scale);
     }
     return state.sizes.map((item) => fitScale(size.width, item.width));
-  }, [state, size, prefs.zoom, prefs.percent]);
+  }, [state, size, prefs.zoom, prefs.percent, compare?.zoom.mode, compare?.zoom.mode === "custom" ? compare.zoom.percent : null, textBlock]);
 
   /**
    * 各页在滚动内容里的真实位置（第一页顶端 = 0）。**读 DOM 而不是按缩放比例算**：
@@ -324,12 +371,27 @@ export function PdfView(props: {
     return nodes.map((node) => ({ top: node.offsetTop - base, height: node.offsetHeight }));
   };
 
+  /**
+   * 我们自己刚设过 scrollTop：记下设完的位置与尺寸，随后那次 scroll 事件据此认成程序化的，
+   * 不作废落点锚。每一处程序化滚动之后都要调它——漏调的那一处会被当成用户滚动，代价是
+   * 落点锚提前作废（重排退回当前页），不会把人拉错地方。
+   */
+  const markProgrammaticScroll = (node: HTMLElement): void => {
+    const now = snapshotScroll(node);
+    expectedScrollRef.current = now;
+    lastScrollRef.current = now;
+  };
+
   // 缩放 / 适页重排之后停在原来那一页：否则 Ctrl+滚轮一下就把人甩到别处
-  // （SyncTeX 刚落过点的那一页优先：见 syncAnchorPageRef）
+  // （SyncTeX 刚落过点的那一页优先：见 syncAnchorRef）
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (node === null) return;
-    node.scrollTop = scrollTopForPage(measureBoxes(), syncAnchorPageRef.current ?? pageRef.current);
+    const anchor = syncAnchorRef.current;
+    const boxes = measureBoxes();
+    node.scrollTop =
+      anchor !== null ? scrollTopForAnchor(boxes, anchor, node.clientHeight) : scrollTopForPage(boxes, pageRef.current);
+    markProgrammaticScroll(node);
     // 只跟着「页尺寸变了」走：state/size 变 → scales 变 → 重排完成
   }, [state, scales]);
 
@@ -379,8 +441,9 @@ export function PdfView(props: {
     if (action === "wait") return;
     setMissing(null);
     // 引用跳转也是一次显式导航：落点页锚作废，重排跟着这次引用走
-    syncAnchorPageRef.current = nextSyncAnchor({ kind: "navigated" });
+    syncAnchorRef.current = nextSyncAnchor({ kind: "navigated" });
     node?.scrollIntoView({ block: "start" });
+    if (scroller !== null) markProgrammaticScroll(scroller);
   }, [jump?.token, state.status, size, scales]);
 
   /**
@@ -420,9 +483,16 @@ export function PdfView(props: {
     // 还可能再来一次尺寸测量（容器收尾），「重排停在当前页」会拿还停在上一页的页码
     // 把人拉回页首。落点页先定下来，后续重排就停在落点那一页的页首。
     setPage(syncJump.rect.page);
-    syncAnchorPageRef.current = nextSyncAnchor({ kind: "landed", page: syncJump.rect.page });
     const scale = nodeWidth / pageSize.width;
-    scrollPageRectIntoView(scroller, node, syncRectStyle(syncJump.rect, scale));
+    const rect = syncRectStyle(syncJump.rect, scale);
+    const pageHeight = node.getBoundingClientRect().height;
+    syncAnchorRef.current = nextSyncAnchor({
+      kind: "landed",
+      page: syncJump.rect.page,
+      at: pageHeight > 0 ? rect.top / pageHeight : 0,
+    });
+    scrollPageRectIntoView(scroller, node, rect);
+    markProgrammaticScroll(scroller);
   }, [syncJump?.token, state.status, size, scales]);
 
   /*
@@ -454,7 +524,7 @@ export function PdfView(props: {
           setFind({ query: trimmed, counts, active, busy: false, failed: false });
         } catch (cause) {
           if (!alive) return;
-          console.error("[pdf] 搜索语料抽取失败", cause);
+          console.error("[pdf] search corpus extraction failed", cause);
           setFind({ query: trimmed, counts: [], active: -1, busy: false, failed: true });
         }
       })();
@@ -475,10 +545,78 @@ export function PdfView(props: {
   // 选中命中变化：跳到那一页，并把 token 交给页面——rect 算完后精调滚动
   useEffect(() => {
     if (activePage === null) return;
+    props.compare?.onPlacing();
     scrollToPage(activePage);
     findTokenRef.current += 1;
     setFindToken(findTokenRef.current);
   }, [activePage, find.active]);
+
+  /**
+   * 对照视图：页面比滚动层宽（按版心适宽），横向对齐到版心左缘——否则一屏看到的是左页边距。
+   * 只在对照里做；普通阅读的适宽 / 适页页面不比滚动层宽，用不着。
+   */
+  const alignTextBlock = (scroller: HTMLElement): void => {
+    if (compare === null || textBlock === null) return;
+    const pageNode = scroller.querySelector<HTMLElement>(".pdf-page");
+    const scale = scales[0];
+    if (pageNode === null || scale === undefined) return;
+    const pageLeft = pageNode.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft;
+    // 版心比滚动层窄（宽面板里封顶 100%）时把它放在中间，否则贴左、留一道间隙
+    const inset = Math.max(PDF_PAGE_GAP, (scroller.clientWidth - textBlock.width * scale) / 2);
+    scroller.scrollLeft = Math.max(0, pageLeft + textBlock.left * scale - inset);
+  };
+
+  // 对照视图：缩放变了（含版心算出来、改窗口）之后，把被改那一句重新摆回视口上部三分之一
+  useEffect(() => {
+    if (compare === null || activePage === null) return;
+    compare.onPlacing();
+    scrollToPage(activePage);
+    findTokenRef.current += 1;
+    setFindToken(findTokenRef.current);
+  }, [scales]);
+
+  // 对照视图：算正文版心（前四页文字条目的水平并集；论文的版心逐页相同，标题页也在版心里）
+  useEffect(() => {
+    if (compare === null || state.status !== "ready") {
+      setTextBlock(null);
+      return;
+    }
+    let alive = true;
+    const doc = state.doc;
+    void (async () => {
+      const items: { x: number; width: number }[] = [];
+      let pageWidth = 0;
+      for (let number = 1; number <= Math.min(doc.numPages, 4); number += 1) {
+        const page = await doc.getPage(number);
+        const [x0 = 0, , x1 = 0] = page.view;
+        pageWidth = Math.max(pageWidth, x1 - x0);
+        const content = await page.getTextContent();
+        for (const item of content.items) {
+          if ("str" in item && item.str.trim() !== "") items.push({ x: (item.transform[4] ?? 0) - x0, width: item.width });
+        }
+      }
+      if (alive) setTextBlock(textBlockOf(items, pageWidth));
+    })().catch((cause: unknown) => {
+      // 算不出版心不是错误：按整页适宽照样能看
+      console.warn("[pdf] text block failed", cause);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [state, compare === null]);
+
+  // 对照视图：滚动层交给外层联动；页码与实际缩放报给共用工具条
+  const compareOnScroller = compare?.onScroller;
+  useEffect(() => {
+    if (compareOnScroller === undefined) return;
+    compareOnScroller(state.status === "ready" ? scrollRef.current : null);
+    return () => compareOnScroller(null);
+  }, [state.status, compareOnScroller]);
+  const compareOnStatus = compare?.onStatus;
+  useEffect(() => {
+    if (compareOnStatus === undefined || state.status !== "ready") return;
+    compareOnStatus({ page, pages: state.sizes.length, percent: percentOfScale(scales[page - 1] ?? 1) });
+  }, [page, scales, state, compareOnStatus]);
 
   /**
    * 显式跳页的唯一入口：页码输入、上一页 / 下一页、缩略图、搜索命中都走这里。
@@ -488,9 +626,10 @@ export function PdfView(props: {
   const scrollToPage = (target: number): void => {
     const node = scrollRef.current;
     if (node === null) return;
-    syncAnchorPageRef.current = nextSyncAnchor({ kind: "navigated" });
+    syncAnchorRef.current = nextSyncAnchor({ kind: "navigated" });
     const boxes = measureBoxes();
     node.scrollTop = scrollTopForPage(boxes, target);
+    markProgrammaticScroll(node);
     setPage(Math.min(Math.max(1, target), Math.max(1, boxes.length)));
   };
 
@@ -502,7 +641,14 @@ export function PdfView(props: {
   const onScroll = (): void => {
     const node = scrollRef.current;
     if (node === null) return;
-    // 页码只表示「现在在哪一页」；落点页锚另存（见 syncAnchorPageRef），不在这里动
+    // 用户自己滚走（任何输入方式）：落点锚作废，重排停在他最后看的那一页
+    const now = snapshotScroll(node);
+    if (scrollCause(now, expectedScrollRef.current, lastScrollRef.current) === "user") {
+      syncAnchorRef.current = nextSyncAnchor({ kind: "user-scrolled" });
+    }
+    expectedScrollRef.current = null;
+    lastScrollRef.current = now;
+    // 页码只表示「现在在哪一页」；落点页锚另存（见 syncAnchorRef），不在这里动
     // 参考线在视口 1/4 处：搜索/引用把目标滚到上部三分之一，按上沿判会显示成上一页
     const next = currentPageOf(measureBoxes(), node.scrollTop, node.clientHeight * 0.25);
     setPage((current) => (current === next ? current : next));
@@ -522,7 +668,8 @@ export function PdfView(props: {
     const node = scrollRef.current;
     if (node === null) return;
     const onWheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey) return;
+      // 对照视图的缩放归共用工具条管（两版联动），不写全局偏好
+      if (!event.ctrlKey || compare !== null) return;
       event.preventDefault();
       const direction = event.deltaY < 0 ? 1 : -1;
       const base = prefs.zoom === "custom" ? prefs.percent : percentOfScale(scales[pageRef.current - 1] ?? 1);
@@ -574,6 +721,7 @@ export function PdfView(props: {
 
   return (
     <div className="pdf-shell">
+      {compare === null && (
       <div className="pdf-toolbar" role="toolbar" aria-label={t.files.pdfAria}>
         {/* 缩略图侧栏开合 */}
         <button
@@ -786,9 +934,10 @@ export function PdfView(props: {
           </div>
         )}
       </div>
+      )}
 
       <div className="pdf-body">
-        {prefs.thumbnails && (
+        {prefs.thumbnails && compare === null && (
           <PdfThumbnails
             doc={state.doc}
             sizes={state.sizes}
@@ -802,13 +951,7 @@ export function PdfView(props: {
           className="pdf-view"
           ref={scrollRef}
           onScroll={onScroll}
-          // 用户自己滚：落点页锚作废（否则改窗口大小会把人从当前阅读处拉回落点页）
-          onWheel={() => {
-            syncAnchorPageRef.current = nextSyncAnchor({ kind: "user-scrolled" });
-          }}
-          onPointerDown={() => {
-            syncAnchorPageRef.current = nextSyncAnchor({ kind: "user-scrolled" });
-          }}
+          data-compare-zoom={compare?.zoom.mode}
         >
           {missing !== null && (
             <div className="pdf-view-notice">
@@ -845,9 +988,14 @@ export function PdfView(props: {
                   if (rect === null) {
                     // 文本层里找不到这一处（语料与页面内容不同步）：留在页顶，不猜位置
                     scroller.scrollTop = scrollTopForPage(measureBoxes(), activeMatch.page);
+                    markProgrammaticScroll(scroller);
+                    compare?.onMatchShown();
                     return;
                   }
                   scrollPageRectIntoView(scroller, pageNode, rect);
+                  alignTextBlock(scroller);
+                  markProgrammaticScroll(scroller);
+                  compare?.onMatchShown();
                 }}
                 onHighlight={(rects) => {
                   const token = pendingJumpRef.current;
@@ -865,6 +1013,7 @@ export function PdfView(props: {
                   if (first === undefined || scroller == null || page == null) return;
                   // 高亮落到视口上部三分之一：上方留一点上下文，下方留出读完整段的空间
                   scrollPageRectIntoView(scroller, page, first);
+                  markProgrammaticScroll(scroller);
                 }}
               />
             );
@@ -902,6 +1051,15 @@ async function buildSearchCorpus(doc: PDFDocumentProxy): Promise<PageTextIndex[]
     out.push(indexPageText(items.map((str) => ({ str }))));
   }
   return out;
+}
+
+function snapshotScroll(node: HTMLElement): ScrollSnapshot {
+  return {
+    top: node.scrollTop,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+    clientWidth: node.clientWidth,
+  };
 }
 
 /**
@@ -1012,7 +1170,7 @@ function PdfPage(props: {
     })().catch((cause: unknown) => {
       if (cause instanceof RenderingCancelledException || cancelled) return;
       // 单页渲染失败不掀翻整份预览：这一页留白，其余页照常
-      console.error(`[pdf] 第 ${number} 页渲染失败`, cause);
+      console.error(`[pdf] page ${number} failed to render`, cause);
     });
     return () => {
       cancelled = true;
@@ -1244,7 +1402,7 @@ function PdfThumb(props: {
       await renderTask.promise;
     })().catch((cause: unknown) => {
       if (cause instanceof RenderingCancelledException || cancelled) return;
-      console.error(`[pdf] 第 ${props.number} 页缩略图失败`, cause);
+      console.error(`[pdf] page ${props.number} failed to render its thumbnail`, cause);
     });
     return () => {
       cancelled = true;
