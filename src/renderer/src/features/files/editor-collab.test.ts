@@ -9,7 +9,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "@shared/transcript";
 import {
   agentWritesInTurn,
   clampCursorLine,

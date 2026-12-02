@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { TranscriptItem } from "../../shared/transcript.ts";
 import { branchRoles, parseLogLine, SessionStore } from "./store.ts";
 import { ChannelStore } from "../channel/store.ts";
 import { UNASSIGNED_PROVIDER_ID, SESSION_INITIAL_RECORDS, SESSION_PAGE_RECORDS, isChannelMarkRecord, isCompactedRecord, sortSessions, type ChannelMarkRecord, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
@@ -96,6 +96,33 @@ describe("SessionStore", () => {
     } finally {
       await chmod(sessions, 0o700); // 不恢复的话 afterEach 的 rm 也删不掉
     }
+  });
+
+  // 回滚兼容：旧内核把缺的 mode 读成只读的计划档，新版写的 meta 必须带 mode:"skip"
+  describe("meta 的 mode 回滚兼容字段", () => {
+    const rawMeta = async (id: string): Promise<Record<string, unknown>> =>
+      JSON.parse(await readFile(join(dir, "sessions", `${id}.meta.json`), "utf8")) as Record<string, unknown>;
+
+    test("新建会话的 meta 带 mode:skip", async () => {
+      await store.ensureSession(meta());
+      assert.equal((await rawMeta(ID))["mode"], "skip");
+    });
+
+    test("旧会话 meta 是 plan，新版动过一次后改写成 skip", async () => {
+      await mkdir(join(dir, "sessions"), { recursive: true });
+      await writeFile(join(dir, "sessions", `${ID}.meta.json`), JSON.stringify({ ...meta(), mode: "plan" }), "utf8");
+      await store.setPiSessionFile(ID, null);
+      assert.equal((await rawMeta(ID))["mode"], "skip");
+    });
+
+    test("没被碰过的旧会话 meta 原样不动", async () => {
+      await mkdir(join(dir, "sessions"), { recursive: true });
+      const path = join(dir, "sessions", `${ID}.meta.json`);
+      const text = JSON.stringify({ ...meta(), mode: "manual" });
+      await writeFile(path, text, "utf8");
+      await store.list();
+      assert.equal(await readFile(path, "utf8"), text);
+    });
   });
 
   test("建了就能列出来、能读回来", async () => {
@@ -645,23 +672,6 @@ describe("SessionStore meta 索引", () => {
 
     assert.equal(await store.assignModel(ID, "zai", "glm-5.4"), true);
     assert.equal((await store.list()).find((entry) => entry.id === ID)?.providerId, "zai");
-  });
-
-  test("导入新会话与再次导入更新都进索引；删除后立即出索引", async () => {
-    await store.commitImported(meta({ id: OTHER, title: "导入", updatedAt: 2000 }), [userItem("你好")]);
-    assert.equal((await store.list()).find((entry) => entry.id === OTHER)?.title, "导入");
-
-    await store.commitImportUpdate(OTHER, [userItem("你好"), assistantItem("回答")], {
-      recentQueries: ["新的最近提问"],
-      stats: null,
-      updatedAt: 9000,
-    });
-    const updated = (await store.list()).find((entry) => entry.id === OTHER);
-    assert.equal(updated?.updatedAt, 9000);
-    assert.deepEqual(updated?.recentQueries, ["新的最近提问"]);
-
-    await store.remove(OTHER);
-    assert.equal((await store.list()).some((entry) => entry.id === OTHER), false);
   });
 
   test("commitBranch 写完新 meta 就进索引", async () => {

@@ -5,6 +5,7 @@ import type { ReviewDiffErrorReason, ReviewSource } from "../../shared/review.ts
 import type { PanelUsageKey } from "../../shared/panel-usage.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
+import type { MigrationFailureKind } from "../../shared/kernel.ts";
 import { enRevealLabel, enTrashName, type FileManagerKind } from "./file-manager.ts";
 import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 /**
@@ -21,6 +22,10 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
  */
 
 /** 目录卡说明的英文版（shared/known-providers.ts 的 note 是中文，按 id 对照） */
+/** 旧会话转不成新版格式的原因（shared/kernel.ts 的 migrationFailureKind） */
+const migrationFailureReasonEn = (kind: MigrationFailureKind): string =>
+  kind === "unreadable" ? "its record file cannot be read" : kind === "unordered" ? "its record was edited by hand and is out of order" : "its record contains something this version cannot read yet";
+
 const KNOWN_NOTES: Record<string, string> = {
   deepseek: "DeepSeek official API",
   zhipu: "Zhipu open platform standard API (billed per token)",
@@ -1512,7 +1517,7 @@ export const en = {
       guide: "Guide",
       latex: "LaTeX paper",
       providers: "Providers",
-      migration: "Migration",
+      "external-sources": "External sources",
       browser: "Browser",
       voice: "Voice",
       plugins: "Abilities",
@@ -2094,6 +2099,48 @@ export const en = {
     },
   },
 
+  externalSources: {
+    stepTitle: "Chat history in other tools",
+    readOnlyTip: "Read where it is · never copied into orbita, never changed",
+    lead: "Ask in any chat to read one of these sessions — orbita reads it where it is with read_task. Nothing is copied in.",
+    loading: "Looking for other tools on this computer…",
+    loadFailed: "Couldn't look for other tools:",
+    noneFound: "No chat history from other agent tools was found on this computer.",
+    noneFoundHint: "If a tool keeps its data somewhere else, add that folder below the list.",
+    sources: {
+      "claude-code": "Claude Code",
+      codex: "Codex",
+      "kimi-code": "Kimi Code",
+      "kimi-work": "Kimi Work",
+      opencode: "OpenCode",
+      reasonix: "Reasonix",
+      zcode: "ZCode",
+      proma: "Proma",
+    },
+    sessions: (n: number) => plural(n, "session"),
+    offNote: (n: number) => `Off · ${plural(n, "session")} not read`,
+    notFound: "Not found",
+    lookedIn: "Looked in",
+    addedByYou: "added by you",
+    noData: "no chat history here — moved or deleted?",
+    switchLabel: (name: string) => `Read ${name} sessions`,
+    pathsFor: (name: string) => `${name} data folders`,
+    chatSwitchNote: "A switch decides whether the agent may read that tool's chats. It does not affect importing skills and MCP below.",
+    dirNoSessions: "Folder found, no sessions",
+    configTitle: "Import skills and MCP from other tools",
+    configLead: "Copies skills and MCP server settings into orbita. Nothing is read until you tick a source and press Scan; chat history is never imported here.",
+    stepSources: "Sources",
+    pathsNote: "Scan reads only the paths listed under the ticked sources.",
+    tickAllFound: "Tick all found",
+    tickToScan: "Tick a source to scan it",
+    scan: "Scan",
+    configFound: "Found",
+    configNotFound: "Nothing to read",
+    stepImport: "Import",
+    importButton: "Import skills and MCP",
+    importHint: "Scan to list skills and MCP servers you can import",
+    nothingImportable: "Nothing to import — everything found is already in orbita",
+  },
   migration: {
     ranges: {
       all: "All time",
@@ -2358,6 +2405,10 @@ export const en = {
     notSentRecovered: (n: number) => `${n} message${n === 1 ? " was" : "s were"} not sent last time and ${n === 1 ? "is" : "are"} back in ${n === 1 ? "its" : "their"} input box.`,
     readOnlyTask:
       "This task was recorded before tasks could be resumed, so it can be read but not continued. Start a new task to keep working.",
+    migrationReadOnly: (kind: MigrationFailureKind) =>
+      `This task was saved by an older version and could not be converted to the new format (${migrationFailureReasonEn(kind)}), so it can be read but not continued. Its original record is untouched. Start a new task to keep working.`,
+    migrationNotSent: (kind: MigrationFailureKind) =>
+      `That message was not sent and is back in the input box. This task was saved by an older version and could not be converted to the new format (${migrationFailureReasonEn(kind)}), so it is read-only now.`,
     noMessages: "No messages yet. Send the first one to start.",
     /** 源侧分页：触顶拉更早一页那一行 */
     loadingOlder: "Loading earlier messages…",
@@ -4472,14 +4523,14 @@ export const en = {
           roles: {
             name: "Who does what",
             title: "Three jobs, one model each",
-            body: "The **main** model is the one you pick in the message box and does the real work; **sub-sessions** use theirs for helpers it sends out; **chores** — naming tasks, filtering throwaway imports — go to a small fast model.",
+            body: "The **main** model is the one you pick in the message box and does the real work; **sub-sessions** use theirs for helpers it sends out; **chores** — naming tasks and the like — go to a small fast model.",
             notes: ["Chore model: Settings › General.", "Sub-session model: left alone, it follows the main one."],
           },
-          import: {
-            name: "Import old chats",
-            title: "Bring your old conversations along",
-            body: "Used Proma, Claude Code or Kimi? Settings › **Import** finds their chat history; tick what you want and carry on where you left off.",
-            notes: ["It scans first and lists what it found.", "Import leaves the original files untouched."],
+          sources: {
+            name: "Chats in other tools",
+            title: "Read chats from other tools where they are",
+            body: "Used Claude Code, Codex, Kimi or Proma? Ask in a chat — “pick up my last Claude Code session” — and it reads that history in place and carries on here. Nothing is copied in; Settings › **External sources** lists what it found.",
+            notes: ["Each tool shows how many sessions it found; switch one off and it stops reading it.", "Read-only: the other tools' files are never changed."],
           },
         },
       },

@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { InMemoryModelsStore } from "@earendil-works/pi-ai";
+import { createModelRuntime, type ModelCatalog } from "./model-catalog.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { BuiltinProvider } from "../shared/agent-ipc.ts";
 import { CATALOG_CACHE_ENV } from "../shared/agent-ipc.ts";
@@ -281,7 +282,8 @@ describe("官方美元单价 —— 复用 officialRates，日期后缀去掉再
     const catalog = runtime.getProviders().map(toBuiltinProvider);
     const glm = tokenrhythmOfficialRates(catalog, "glm-5.3");
     assert.ok(glm.input > 0 && glm.output > 0);
-    const deepseek = tokenrhythmOfficialRates(catalog, "deepseek-v4-flash-0731");
+    // pi 1.5.2 的快照删了退役的 deepseek-v4-flash（-0731 不再命中）；还在快照里的日期后缀型号是 v4-pro
+    const deepseek = tokenrhythmOfficialRates(catalog, "deepseek-v4-pro-0813");
     assert.ok(deepseek.input > 0 && deepseek.output > 0);
     // 快照里没有 deepseek-v4.1-flash 的非零价：去后缀后落到型号白名单的官方价（DeepSeek 峰时价）
     assert.deepEqual(tokenrhythmOfficialRates(catalog, "deepseek-v4.1-flash-1017"), {
@@ -293,12 +295,9 @@ describe("官方美元单价 —— 复用 officialRates，日期后缀去掉再
   });
 });
 
-/** 真 pi 运行时（不读 ~/.pi/agent、不联网），whitelist-consistency.test 同款 */
-async function freshRuntime(): Promise<ModelRuntime> {
-  return ModelRuntime.create({
-    modelsPath: null,
-    authPath: join(mkdtempSync(join(tmpdir(), "orbita-tokenrhythm-")), "auth.json"),
-  });
+/** 真模型目录（不读 ~/.pi/agent、不联网），whitelist-consistency.test 同款 */
+async function freshRuntime(): Promise<ModelCatalog> {
+  return createModelRuntime(new InMemoryModelsStore());
 }
 
 describe("注册进 pi 运行时 —— 下游当普通目录条目用", () => {

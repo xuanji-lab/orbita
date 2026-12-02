@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { QuoteToolbar, type QuoteCandidate } from "../../shell/QuoteToolbar";
-import type { ToolTranscriptItem, TranscriptItem } from "@earendil-works/pi-protocol";
+import type { ToolTranscriptItem, TranscriptItem } from "@shared/transcript";
 import { QueueStrip } from "./QueueStrip";
 import { ChannelHoldBar } from "./ChannelHoldBar";
 import { channelHold } from "./channel-hold-store.ts";
@@ -25,7 +25,7 @@ import {
 import { useChannelMessages, useParentChannels } from "./useChannelMessages";
 import { useChannelSummaries } from "./useChannelSummaries";
 import { homeCardLine, selectHomeLog, type HomeCardLineText } from "./home-cards";
-import { selectTranscript } from "@earendil-works/pi-coding-agent/client";
+import { selectTranscript } from "../../../../shared/transcript-state.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { InlineMarks } from "../../shell/InlineMarks";
 import { isAtBottom, isBeyondScrollDown, shouldJumpToEnd, shouldLoadOlder } from "./scroll.ts";
@@ -1862,7 +1862,7 @@ function ChatViewBody(props: {
         （guideline §四把这条代价写明了）。
       */}
       {session.readOnly && (
-        <Notice icon="lock">{t.chat.readOnlyTask}</Notice>
+        <Notice icon="lock">{session.migrationFailure !== null ? t.chat.migrationReadOnly(session.migrationFailure) : t.chat.readOnlyTask}</Notice>
       )}
     </>
   );

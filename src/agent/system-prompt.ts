@@ -1,6 +1,6 @@
 /**
  * 系统提示词的段装配。抽成纯函数后，测试可以直接比较「派出 / 删除子会话前后」
- * 整份提示词的字节；prompt-stability 也吃同一份段名单，变化能归因到具体段。
+ * 整份提示词的字节。
  *
  * attached、受保护数据说明、cwd、本会话工作台与浏览器下载目录仍按原行为留在这里；
  * 父子会话清单不进系统提示词，对方工作台由 delegate 回执和通道信封告知。
@@ -24,7 +24,7 @@ import { computerUseToolsActive } from "../shared/computer-use-platform.ts";
 import type { ComputerUseTurnContext } from "../shared/agent-ipc.ts";
 
 /**
- * bash 的 timeout 指引。数字与权限闸门同源（shared 的 `gatedCommandTimeout`）：小于下限的抬到下限，
+ * bash 的 timeout 指引。数字与工具闸门同源（shared 的 `gatedCommandTimeout`）：小于下限的抬到下限，
  * 不填的补默认上限。后半句要讲：模型不知道有这条上限，就会把真要跑一小时以上的命令（长训练、
  * 大构建）也不带 timeout 发出去，到点被杀。
  */

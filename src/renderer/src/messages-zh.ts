@@ -3,6 +3,7 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 import { zhRevealLabel, zhTrashName } from "./file-manager.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
+import type { MigrationFailureKind } from "../../shared/kernel.ts";
 import type { DictationProvider } from "../../shared/voice.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import { builtinCommand } from "./features/chat/builtin-commands.ts";
@@ -25,6 +26,10 @@ const VENDOR_NAMES_ZH: Record<DictationProvider, string> = {
   doubao: "豆包",
   stepfun: "阶跃星辰",
 };
+
+/** 旧会话转不成新版格式的原因（shared/kernel.ts 的 migrationFailureKind） */
+const migrationFailureReasonZh = (kind: MigrationFailureKind): string =>
+  kind === "unreadable" ? "记录文件读不出来" : kind === "unordered" ? "记录被手动改过、顺序对不上" : "记录里有新版还读不懂的内容";
 
 const INTERVAL_UNIT_ZH: Record<AutomationIntervalUnit, string> = { minute: "分钟", hour: "小时", day: "天" };
 
@@ -1414,7 +1419,7 @@ export const zh: Messages = {
       guide: "新手引导",
       latex: "LaTeX 论文",
       providers: "模型服务",
-      migration: "迁移",
+      "external-sources": "外部来源",
       browser: "浏览器",
       voice: "语音",
       plugins: "能力",
@@ -1944,6 +1949,48 @@ export const zh: Messages = {
     },
   },
 
+  externalSources: {
+    stepTitle: "别的工具里的聊天记录",
+    readOnlyTip: "在原处读取 · 不复制进 orbita，也不改动",
+    lead: "在任意对话里让智能体读这里的会话即可——orbita 在原处读取，不会复制进来。",
+    loading: "正在查找这台电脑上的其他工具…",
+    loadFailed: "没能查找其他工具：",
+    noneFound: "这台电脑上没有发现其他智能体工具的聊天记录。",
+    noneFoundHint: "如果某个工具把数据放在别处，可以在清单下面加上那个目录。",
+    sources: {
+      "claude-code": "Claude Code",
+      codex: "Codex",
+      "kimi-code": "Kimi Code",
+      "kimi-work": "Kimi Work",
+      opencode: "OpenCode",
+      reasonix: "Reasonix",
+      zcode: "ZCode",
+      proma: "Proma",
+    },
+    sessions: (n) => `${n} 个会话`,
+    offNote: (n) => `已关闭 · ${n} 个会话不读`,
+    notFound: "没找到",
+    lookedIn: "找过",
+    addedByYou: "手动添加",
+    noData: "这里没有聊天记录，可能被挪走或删除了",
+    switchLabel: (name) => `读取 ${name} 的会话`,
+    pathsFor: (name) => `${name} 的数据目录`,
+    chatSwitchNote: "开关只管智能体能不能读这个工具的聊天记录，不影响下面导入技能与 MCP。",
+    dirNoSessions: "目录在，没有会话",
+    configTitle: "从别的工具导入技能与 MCP",
+    configLead: "把技能与 MCP 服务配置复制进 orbita。勾选来源并点扫描之前什么都不读；聊天记录不在这里导入。",
+    stepSources: "来源",
+    pathsNote: "扫描只读勾选来源下面列出的这些路径。",
+    tickAllFound: "勾选全部已找到的",
+    tickToScan: "勾选一个来源才能扫描",
+    scan: "扫描",
+    configFound: "已找到",
+    configNotFound: "没有可读的",
+    stepImport: "导入",
+    importButton: "导入技能与 MCP",
+    importHint: "扫描后列出可导入的技能与 MCP 服务",
+    nothingImportable: "没有可导入的：找到的都已经在 orbita 里了",
+  },
   migration: {
     ranges: {
       all: "全部时间",
@@ -2187,6 +2234,8 @@ export const zh: Messages = {
     notSentBecause: (reason) => `这句没发出去，已放回输入框。原因：${reason}`,
     notSentRecovered: (n) => `上次有 ${n} 句话没发出去，已放回它出发的输入框。`,
     readOnlyTask: "这个任务记录于支持续聊之前，只能读、不能接着聊。新开一个任务继续吧。",
+    migrationReadOnly: (kind) => `这个任务是旧版记下的，没能转成新版的格式（${migrationFailureReasonZh(kind)}），只能读、不能接着聊；原来的记录没动。新开一个任务继续吧。`,
+    migrationNotSent: (kind) => `这句没发出去，已放回输入框。这个任务是旧版记下的，没能转成新版的格式（${migrationFailureReasonZh(kind)}），从现在起只能读。`,
     noMessages: "还没有消息。发出第一条就开始了。",
     loadingOlder: "正在加载更早的消息…",
     backToParent: (title) => `返回「${title}」`,
@@ -4170,14 +4219,14 @@ export const zh: Messages = {
           roles: {
             name: "模型分工",
             title: "三个岗位，各\u2060配一个模型",
-            body: "**主力**是你在输入框里选的那个，干正事；**子会话**是它派出去的帮手用的；**家务活**给任务起名、导入时过滤只发了一句的会话这类小活，快模型就够。",
+            body: "**主力**是你在输入框里选的那个，干正事；**子会话**是它派出去的帮手用的；**家务活**给任务起名这类小活，快模型就够。",
             notes: ["家务活模型：设置 › 通用。", "子会话模型：不选就跟主力一样。"],
           },
-          import: {
-            name: "导入旧会话",
-            title: "旧的聊天搬过来",
-            body: "用过 Proma、Claude Code、Kimi？设置 › **迁移**会找到它们的聊天记录，勾好导进来，接着聊。",
-            notes: ["先扫描，列出找到了哪些来源。", "导入不动原来的文件。"],
+          sources: {
+            name: "别的工具里的会话",
+            title: "别的工具里的聊天记录，原地就能读",
+            body: "用过 Claude Code、Codex、Kimi、Proma？在对话里说一句「接着我上次在 Claude Code 里的那个会话做」，它就在原处读那段记录，在这里接着干，不复制进来。设置 › **外部来源**列出找到了哪些工具。",
+            notes: ["每个工具写着找到多少个会话；关掉开关就不再读它。", "只读：不会改动其他工具的文件。"],
           },
         },
       },

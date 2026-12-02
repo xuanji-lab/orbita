@@ -4,12 +4,12 @@
  * 两条边界共用这一份定义：
  *   主进程 ↔ agent utility 进程（parentPort 信封）
  *   主进程 ↔ renderer（ipcMain / contextBridge）
- * 两边搬运的载荷都是 **pi-protocol 的类型**，我们只定义信封（guideline §三）。
+ * 两边搬运的载荷都是 **src/shared/transcript.ts 的转录类型**（收编自 pi-protocol 0.84.3），我们只定义信封（guideline §三）。
  *
  * sessionId 从第一天就贯穿所有消息：一个 agent runtime 进程要托管 N 个 session，
  * 事后再补这个参数意味着每一处状态读写都要回头改。
  */
-import type { SessionPhase, ThinkingLevel as PiThinkingLevel, TranscriptProgress } from "@earendil-works/pi-protocol";
+import type { SessionPhase, ThinkingLevel as PiThinkingLevel, TranscriptProgress } from "./transcript.ts";
 import type { ThinkingLevel } from "./thinking.ts";
 import type { McpServer, McpStatus, McpStatusSnapshot } from "./mcp.ts";
 import type { ModelDecl } from "./provider.ts";
@@ -522,7 +522,7 @@ export const ipcChannels = {
   /**
    * 专注模式：剩 5 分钟起跑的收工小结（载荷 FocusSummaryRequest / FocusSummaryResult）。
    * 主进程归拢素材（时段内有活动的所有会话 + 所选工作区 U/M），家务活模型在 agent
-   * 进程里独立调用（不开会话、不落盘，同 classifyGreetings 的通道）。
+   * 进程里独立调用（不开会话、不落盘，同 summarizeFocus 的通道）。
    */
   focusSummarize: "focus:summarize",
   /**
@@ -540,17 +540,17 @@ export const ipcChannels = {
   powerState: "power:state",
   /** 电源状态变了（powerMonitor 的 on-battery / on-ac，主进程 → renderer 单向广播，载荷 PowerState） */
   powerChanged: "power:changed",
-  /** 探测迁移来源：只 stat 固定清单里的路径，不读内容（返回 ImportDetectResult） */
-  importDetect: "import:detect",
-  /** 扫描勾选的来源（dry-run，入参 ImportScanInput）：产出可导入计划与跳过明细 */
-  importScan: "import:scan",
-  /** 执行导入（入参 ImportRunInput）：主进程重新扫描，按用户的选择与去向落盘（不接收计划，理由见 shared/import.ts） */
-  importRun: "import:run",
   /**
-   * 迁移的可选检查（入参 ImportGreetingCheckInput）：用子会话模型判断哪些新会话只是随手发的一句
-   * hi / test（返回 ImportGreetingCheckResult）。只判断、不落盘
+   * 外部来源（别家工具的聊天记录，只读）：发现的来源、数据目录、会话数与开关（返回
+   * ExternalSourcesResult）。只 stat，不读会话内容。开关本身走 settingsSet 的 externalSources
    */
-  importCheckGreetings: "import:check-greetings",
+  externalSourcesList: "external-sources:list",
+  /** 技能 / MCP 导入的来源与会读的路径：只 stat，不读内容（返回 ImportDetectResult） */
+  importDetect: "import:detect",
+  /** 扫描别的工具里的技能与 MCP（dry-run，入参 ImportScanInput） */
+  importScan: "import:scan",
+  /** 导入勾选的技能与 MCP（入参 ImportRunInput）：主进程重新扫描，按用户的选择落盘（不接收计划，理由见 shared/import.ts） */
+  importRun: "import:run",
   /**
    * 自定义来源路径：添加（入参 ImportCustomRootInput）——目录经该来源 validate 过才落盘，
    * 失败抛稳定错误码 IMPORT_CUSTOM_ROOT_INVALID:*；成功返回更新后的清单（ImportCustomRoot[]）
@@ -730,7 +730,7 @@ export interface RetryStatus {
  * 一条会话到此刻的用量。**pi 的 `SessionStats` 只搬界面要显示的那几项**（D1，2026-09-03）。
  *
  * 为什么不直接透传 pi 的类型：
- * 1. 透传会把 `@earendil-works/pi-coding-agent` 漏进 shared 契约，而 AGENTS.md 的架构边界
+ * 1. 透传会把 pi 的内核包漏进 shared 契约，而 AGENTS.md 的架构边界
  *    写的是「适配层吸收内核差异，换内核时 renderer 不动」。
  * 2. 它要**落盘**（`SessionMeta.stats`）。落盘的形状必须是我们自己拥有、能逐字段校验的，
  *    不能是 pi 随时可能加字段的结构。
@@ -1155,21 +1155,9 @@ export type AgentCommand =
     }
   | {
       /**
-       * 迁移的「只说了句 hi / test」检查：messages 是一批会话各自唯一的那条用户消息（主进程已截短），
-       * 结果经 `greetingsClassified` 事件按 requestId 回传。独立的小调用，不开会话、不落盘。
-       * 模型与密钥面由主进程解好再发（同 generateTitle 的 model）。
-       */
-      type: "classifyGreetings";
-      requestId: string;
-      provider: ProviderSecrets;
-      modelId: string;
-      messages: string[];
-    }
-  | {
-      /**
        * 专注模式的收工小结：prompt 是主进程归拢好的素材正文（时段内会话流水 + 工作区
        * U/M），结果经 `focusSummarized` 事件按 requestId 回传。独立小调用，不开会话、
-       * 不落盘；模型与密钥面由主进程解好再发（同 classifyGreetings）。
+       * 不落盘；模型与密钥面由主进程解好再发（同 generateTitle 的 model）。
        */
       type: "summarizeFocus";
       requestId: string;
@@ -1465,6 +1453,28 @@ export type AgentCommand =
   /** 意图确认卡的回答（实验功能 intent-system），按 requestId 对回去；停止 / 抢跑时 runtime 侧按取消结掉 */
   | { type: "intentConfirmResult"; requestId: string; decision: IntentConfirmDecision }
   | { type: "dispose"; sessionId: string };
+
+/**
+ * 发给 agent 进程（runtime.ts）的命令：它不跑轮（对话主循环在 kernel 进程），只做家务——内建目录与联网刷新、
+ * 还没迁进库的旧会话的 pi 本子编辑与分支、没交给过 kernel 的会话换模型时的校验、MCP 热重载的回执、
+ * 专注小结、连接测试、收尾清单。
+ */
+export type AgentHouseholdCommand = Extract<
+  AgentCommand,
+  {
+    type:
+      | "listBuiltins"
+      | "refreshCatalogs"
+      | "branch"
+      | "revertPiBook"
+      | "undoPiBook"
+      | "movePiBook"
+      | "setModel"
+      | "mcpReload"
+      | "summarizeFocus"
+      | "probeProvider";
+  }
+>;
 
 /**
  * B-1：read_task 读到的「这是一条什么 task」。**只给 UI、不入模型上下文**——
@@ -1897,11 +1907,6 @@ export type AgentEvent =
    * 侧栏保留首句截断。
    */
   | { type: "title"; sessionId: string; title: string }
-  /**
-   * `classifyGreetings` 的回执：throwaway 是判为随手一句的消息下标（对应命令里的 messages）；
-   * 调用失败或回复读不懂时 throwaway 为 null、error 写原因。
-   */
-  | { type: "greetingsClassified"; requestId: string; throwaway: number[] | null; error?: string }
   | { type: "focusSummarized"; requestId: string; bullets: string[] | null; error?: string }
   /** `probeProvider` 的回执：ok = 真会话同源客户端拿到了模型响应；message 直接进 Test 的状态行 */
   | { type: "providerProbed"; requestId: string; ok: boolean; message: string }

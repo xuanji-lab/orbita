@@ -16,7 +16,7 @@
  * 这一轮：模型在这一轮里先截图再动手，跨轮要重新截。这正是我们要的纪律——
  * 每轮动手前先看一眼屏幕。
  */
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "./agent-shapes.ts";
 import { RequestBroker } from "./request-broker.ts";
 import type { ComputerUseTurnContext } from "../shared/agent-ipc.ts";
 import { computerUseToolsActive } from "../shared/computer-use-platform.ts";

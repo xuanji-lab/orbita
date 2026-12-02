@@ -15,7 +15,7 @@
  */
 import { parseFoldBook, SUBSESSION_FOLD_KEY, toggleFold, writeFold } from "./sub-sessions-fold.ts";
 import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { selectTranscript } from "@earendil-works/pi-coding-agent/client";
+import { selectTranscript } from "../../../../shared/transcript-state.ts";
 import { createPortal } from "react-dom";
 import { childSessions, type SessionMeta, type TranscriptRecord } from "@shared/session";
 import type { ChannelMessage, ChannelSummary } from "@shared/channel";

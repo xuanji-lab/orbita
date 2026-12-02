@@ -1,35 +1,26 @@
 /**
- * 工具调用闸门 —— 走 pi 官方的 `tool_call` 扩展钩子。
+ * 工具调用闸门 —— 每个工具调用执行之前过一遍（新内核的 `beforeTool` 钩子，kernel-turn.ts）。
  *
  * 2026-11-16 用户定「只留放行」：没有权限档、没有审批卡。这里只剩两件与档位无关的事：
- * 抬命令超时、拦受保护路径（会话记录与 pi 会话库）。两件都不问人。
+ * 抬命令超时、拦受保护路径（会话记录、pi 会话库与新内核的库目录 durable/）。两件都不问人。
  */
 import { gatedCommandTimeout, isComputerUseTool } from "../shared/permission.ts";
 import { judgeComputerUseBudget } from "../shared/computer-guard.ts";
 import { isAbsolute, relative, resolve } from "node:path";
-import type { ContextMessage } from "./image-byte-budget.ts";
+import { toolTargetPath } from "./tool-paths.ts";
 
 /**
- * **本会话实际启用的 pi 内建工具集**：`runtime.ts` 开轮时经
- * `settingsManager.applyOverrides({ defaultTools })` 交给 pi，决定内建工具的初始选择。
+ * **本会话实际启用的内建工具集**：`durable-tools.ts` 按这份顺序建内建工具（builtinTools），决定本会话
+ * **内建工具的清单与顺序**。
  *
- * **为什么搜索类工具必须在里面**：pi 的默认集是 `["read","bash","edit","write"]`，而 pi 的
- * system prompt 里有一条规则——**当工具集里有 bash、却一个 grep / find / ls 都没有的时候**，
- * 它给模型下一句 "Use bash for file operations like ls, rg, find"（0.84.3 与上游 1.0.0 同构，
- * 条件写死在 system-prompt 里）。于是搜索全走 shell：真实会话 33,201 次 bash 调用里
- * **52.4% 是搜索类命令**；而 `grep -rn X .` 会递归进 node_modules（本仓 34,337 个文件里
- * 30,997 个是它），实测 **5.57s** —— pi 自带的 grep 走 ripgrep、尊重 .gitignore，
- * 同一个任务 **0.08s**。
+ * 2026-11-16 起只剩四件：grep / find / ls 三个搜索工具用户定「不要」——搜索走 bash（随包的 rg / fd 挂在
+ * 内核进程 PATH 最前面，见 main/agent/search-bins.ts）。以前补它们进来，一是 pi 的 grep 走 ripgrep、尊重
+ * .gitignore（`grep -rn X .` 会递归进 node_modules），二是让 pi 系统提示里「Use bash for file operations
+ * like ls, rg, find」那句的触发条件不成立；现在系统提示的规则段直接点名用 rg / fd。
  *
- * 把这三个补进来**同时做两件事**：搜索改走 ripgrep / fd；并且上面那条把模型推向 bash 的
- * 规则的**触发条件不再成立**，那句话自动消失。这比「在提示词里劝模型别用 bash 搜索」硬：
- * 我们只能往 pi 的 system prompt 后面**追加**，删不掉它写的那句，劝也劝不过
- * （模型自填 timeout 那件事已经证明：提示词管不住模型）。
- *
- * 顺序只影响提示词里工具清单的先后（pi 拿它当「内建工具的初始选择」，顺序无功能含义），
- * 保持按名字排列。
+ * 顺序只影响提示词里工具清单的先后，保持按名字排列。
  */
-export const ENABLED_BUILTIN_TOOLS = ["bash", "edit", "find", "grep", "ls", "read", "write"] as const;
+export const ENABLED_BUILTIN_TOOLS = ["bash", "edit", "read", "write"] as const;
 
 /**
  * 讲给模型听的受保护数据说明（系统提示的 `orbita-permission` 段）。
@@ -45,7 +36,7 @@ export function describeProtectedData(): string {
   ].join("\n");
 }
 
-/** pi 的 tool_call 事件里我们用得上的部分 */
+/** 工具调用事件里闸门用得上的部分（kernel-turn.ts 的 beforeTool 拼出来的） */
 export interface ToolCallLike {
   toolCallId: string;
   toolName: string;
@@ -126,7 +117,9 @@ export function protectedPathRefusal(
   if (PATH_MUTATING_TOOLS.has(toolName)) {
     const target = input["path"];
     if (typeof target !== "string" || target === "") return null;
-    const resolved = foldPath(resolve(cwd, target));
+    // 与新内核的 write / edit 落盘前同一套规整（`~`、file:// URL、Windows 上的 /c/… 写法，tool-paths.ts），
+    // 闸门判的就是工具真正要写的那个路径
+    const resolved = foldPath(resolve(toolTargetPath(target, cwd)));
     for (const dir of protectedPaths) {
       const base = foldPath(resolve(dir));
       const rel = relative(base, resolved);
@@ -161,7 +154,7 @@ export function protectedPathRefusal(
 /**
  * 拒绝理由分两种讲法。命令串拦是字面量拦，分不出读写——`ls` 一个会话目录也会撞上。
  * 只说「不能写」模型会以为自己在写，原地重试或卡住（实测）；所以命令这一支要
- * 直说「命令里不能出现这个目录，读请换 ls / read / find / grep 工具或 read_task」，
+ * 直说「命令里不能出现这个目录，读请换 read 工具或 read_task」（grep / find / ls 三个工具 2026-11-16 删了），
  * 让它第一次撞墙就知道往哪绕。保护强度不变。
  */
 function refusalMessage(dir: string, via: "path" | "command"): string {
@@ -172,60 +165,30 @@ function refusalMessage(dir: string, via: "path" | "command"): string {
       : `Session records are immutable: "${dir}" is protected — no tool may write there. `;
   return (
     lead +
-    "To read it, use the ls / read / find / grep tools (not the shell), or read_task for a task's transcript. " +
+    "To read it, use the read tool (not the shell), or read_task for a task's transcript. " +
     "To change it, describe the change to the user instead; only the user can modify session data."
   );
 }
 
-/** pi 扩展 API 里我们用到的钩子。上游类型没导出成可直接消费的形状，这里只声明用得着的部分。 */
-export interface PiExtensionApi {
-  on(
-    event: "tool_call",
-    handler: (event: ToolCallLike) => ToolCallGateResult | Promise<ToolCallGateResult>,
-  ): void;
-  on(
-    event: "before_agent_start",
-    handler: (event: { systemPrompt: string }) => { systemPrompt: string } | void,
-  ): void;
-  /** 返回非 undefined 的值替换请求 payload（cc-billing-patch 用）；上游契约 BeforeProviderRequestEventResult = unknown */
-  on(
-    event: "before_provider_request",
-    handler: (event: { payload: unknown }) => unknown,
-  ): void;
-  /** 每次 LLM 调用前触发（transformContext）：返回 { messages } 替换发往 provider 的那份，
-   * 不写回 pi 本子（image-byte-budget 的 wire-only 替换用它）。上游契约 ContextEvent */
-  on(
-    event: "context",
-    handler: (
-      event: { type: "context"; messages: ContextBudgetMessage[] },
-    ) => { messages: ContextBudgetMessage[] } | undefined | void,
-  ): void;
-  /** 往 pi 本子追加 custom entry（不进 LLM 上下文）：跨轮持久化扩展自己的状态 */
-  appendEntry(customType: string, data?: unknown): void;
-}
-
-/** context 事件里的消息形状（AgentMessage 的结构化子集），image-byte-budget 定义 */
-export type ContextBudgetMessage = ContextMessage;
-
 /**
- * 电脑使用预算在闸门里的外部事实（runtime 注入；测试直接给假值）。
- * **闸门不认识运行中的轮**——硬限要中断本轮，那是 runtime 的事，所以只能回调。
+ * 电脑使用预算在闸门里的外部事实（开轮装配时注入；测试直接给假值）。
+ * **闸门不认识运行中的轮**——硬限要中断本轮，那是开轮那一层（kernel-turn.ts）的事，所以只能回调。
  * 2026-11-16「只留放行」后这里只剩预算：授权 / 逐次确认 / 记住一类都随审批体系删了。
  */
 export interface ComputerUseBudgetHooks {
-  /** 硬限（第 91 次 / 满 20 分钟）：中断本轮。runtime 接 abortCycle */
+  /** 硬限（第 91 次 / 满 20 分钟）：中断本轮 */
   abort: (message: string) => void;
   /** 时钟。缺省 Date.now；测试注入固定值，让 20 分钟边界可测（不 sleep 20 分钟） */
   now?: () => number;
 }
 
 /**
- * 生成 `tool_call` 处理器。纯逻辑，可被测试穷尽。
+ * 生成工具调用闸门。纯逻辑，可被测试穷尽。
  *
  * protectedPaths 缺席（旧测试、或主进程没给）= 不做禁区检查。
- * 抬超时按 pi 的约定原地改 `event.input`，跑在受保护路径判定之前。
+ * 抬超时**原地改 `event.input`**（kernel-turn.ts 给的是入参的拷贝，改了就回传新参数），跑在受保护路径判定之前。
  * computer 缺席 = 电脑使用工具组没注册（实验开关关着）：不做预算计数。
- * 一轮一份 gate（runtime 的开轮装配），所以计数天然是**按轮重置**的
+ * 一轮一份 gate（开轮装配），所以计数天然是**按轮重置**的
  * （预算口径见 shared/computer-guard.ts：读写件都计入，截图也吃上下文）。
  */
 export function createToolCallGate(
