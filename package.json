@@ -36,7 +36,6 @@
     "@microsoft/mxc-sdk": "1.1.0",
     "@modelcontextprotocol/sdk": "1.31.0",
     "@napi-rs/canvas": "1.0.9",
-    "@silvia-odwyer/photon": "0.3.3",
     "@stll/folio-core": "0.62.0",
     "@stll/folio-react": "0.30.0",
     "@tanstack/react-virtual": "3.13.23",
