@@ -255,6 +255,20 @@ describe("KernelSessions：main 分叉后新长的工具，主进程回执送得
   });
 });
 
+describe("KernelSessions：子智能体工具（编排形态的主智能体）", () => {
+  it("带 subAgentTools：list_sub_agents 的回执送到在途调用", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([fauxAssistantMessage(fauxToolCall("list_sub_agents", {}), { stopReason: "toolUse" }), fauxAssistantMessage("好")]);
+    const r = await rig((event, self) => {
+      if (event.type === "subAgentRequest") setTimeout(() => replyLikeKernelRuntime(self, { type: "subAgentResult", requestId: event.requestId, ok: true, text: "MARK-sub-agents" }), 10);
+    });
+    await r.sessions.handle("s1", submit(cwd, { subAgentTools: true }));
+    await r.until(idle());
+    const text = JSON.stringify(r.transcript().filter((item) => item.role === "tool").map((item) => (item.role === "tool" ? item.content : null)));
+    assert.ok(text.includes("MARK-sub-agents"), text.slice(0, 300));
+  });
+});
+
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
   it("回显 → phase turn → 流式回答（思考、文字）→ 工具开始 / 结束 → 最终回答 → stats 落盘 → idle，转录归约出与旧内核同样的四条", async () => {
     const cwd = await tempDir();

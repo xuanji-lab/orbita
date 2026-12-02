@@ -132,6 +132,22 @@ describe("kernel-turn：新内核跑一轮带工具的对话", () => {
     await harness.close(BACKGROUND_CONTEXT);
   });
 
+  it("子智能体：带 subAgentTools 的主智能体有 sub-agents 段与四件工具；被指名的子会话带上它的职能", async () => {
+    const cwd = await tempDir();
+    const { harness, registry, conversation: target } = await conversation();
+    const target2 = { registry, conversation: target, model: MODEL, providerSessionId: "p1" };
+    const wire = await TurnWire.open(target, join(cwd, ".att"), BACKGROUND_CONTEXT);
+    const plain = await assembleTurn(command(cwd), runtime([]), target2, [], wire, 1);
+    assert.doesNotMatch(plain.systemPrompt, /<orbita-sub-agents>/);
+    assert.ok(!plain.toolNames.includes("list_sub_agents"));
+    const main = await assembleTurn({ ...command(cwd), subAgentTools: true }, runtime([]), target2, [], wire, 1);
+    assert.match(main.systemPrompt, /<orbita-sub-agents>/);
+    assert.deepEqual(main.toolNames.slice(-4), ["create_sub_agent", "update_sub_agent", "revise_sub_agent_avatar", "list_sub_agents"]);
+    const named = await assembleTurn({ ...command(cwd), subAgent: { id: "pl1", name: "读论文的", role: "ROLE-MARK 只读论文" } }, runtime([]), target2, [], wire, 1);
+    assert.match(named.systemPrompt, /ROLE-MARK 只读论文/);
+    await harness.close(BACKGROUND_CONTEXT);
+  });
+
   it("工具清单顺序：此前看到的保持原位、新出现的接末尾；声明变了的挪到末尾（与旧内核同一组 pi-ai 回放函数）", async () => {
     const cwd = await tempDir();
     const { harness, registry, conversation: target } = await conversation();

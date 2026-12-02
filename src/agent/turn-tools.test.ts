@@ -42,11 +42,11 @@ function names(command: TurnInput): string[] {
 const CHILD = { workbench: "/tmp/wb", attached: [], related: [{ sessionId: "p", relation: "parent" as const, label: "p", path: "/tmp/p" }] };
 
 describe("turn-tools：两个内核共用的一轮工具装配", () => {
-  it("根会话：记忆 / 自动化 / 插件按命令开关装，子会话一律不装", () => {
-    const root = submit({ sessionMemory: true, automationTools: true, pluginTools: true });
-    assert.deepEqual(turnToolFlags(root), { role: "root", memoryTools: true, automationTools: true, pluginTools: true });
-    const child = submit({ sessionMemory: true, automationTools: true, pluginTools: true, directories: CHILD });
-    assert.deepEqual(turnToolFlags(child), { role: "child", memoryTools: false, automationTools: false, pluginTools: false });
+  it("根会话：记忆 / 自动化 / 插件 / 子智能体按命令开关装，子会话一律不装", () => {
+    const root = submit({ sessionMemory: true, automationTools: true, pluginTools: true, subAgentTools: true });
+    assert.deepEqual(turnToolFlags(root), { role: "root", memoryTools: true, automationTools: true, pluginTools: true, subAgentTools: true });
+    const child = submit({ sessionMemory: true, automationTools: true, pluginTools: true, subAgentTools: true, directories: CHILD });
+    assert.deepEqual(turnToolFlags(child), { role: "child", memoryTools: false, automationTools: false, pluginTools: false, subAgentTools: false });
   });
 
   it("工具清单与顺序：根会话有 delegate 一组，子会话换成 report_to_parent；可选组接在最后", () => {
@@ -82,6 +82,13 @@ const ROOT_ORDER = [
 describe("turn-tools：工具名全序（黄金名单）", () => {
   it("根会话（插件 / 记忆 / 自动化全开）", () => {
     assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true })), ROOT_ORDER);
+  });
+
+  it("编排形态的主智能体（带 subAgentTools）：子智能体四件接在最后", () => {
+    assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true, subAgentTools: true })), [
+      ...ROOT_ORDER,
+      "create_sub_agent", "update_sub_agent", "revise_sub_agent_avatar", "list_sub_agents",
+    ]);
   });
 
   it("子会话：没有插件 / 记忆 / 自动化，通道工具换成 report_to_parent", () => {

@@ -442,6 +442,9 @@ export async function assembleTurn(
     intentGuideline: command.intent !== undefined,
     memoryToolsGuideline: flags.memoryTools,
     longTaskAutomationGuideline: flags.automationTools,
+    subAgentsGuideline: flags.subAgentTools,
+    // 替哪个子智能体干活（指名派活的子会话）：主进程每轮现读档案带来；它的职能进系统提示
+    ...("subAgent" in command && command.subAgent !== undefined ? { subAgent: command.subAgent } : {}),
   });
   // 空段（Git 标识关了）不渲染：与 joinSystemPrompt 滤掉空串同效
   const sections = segments.map((segment) => section(segment.name, () => (segment.text === "" ? undefined : segment.text), { tag: false }));

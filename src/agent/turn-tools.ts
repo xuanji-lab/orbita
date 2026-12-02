@@ -24,6 +24,7 @@ import { createPluginTools } from "./plugin-tools.ts";
 import type { RequestBroker } from "./request-broker.ts";
 import { createSlidesTools } from "./slides-tools.ts";
 import { createStoreTools } from "./store-tools.ts";
+import { createSubAgentTools } from "./sub-agent-tools.ts";
 import { createTaskTools } from "./task-tools.ts";
 import { createTerminalTools } from "./terminal-tools.ts";
 
@@ -57,6 +58,11 @@ export interface TurnToolFlags {
   automationTools: boolean;
   /** 插件工具：命令带 pluginTools 才注册 install_plugin / preview_plugin / list_plugins（子会话不装插件，只有根会话注册） */
   pluginTools: boolean;
+  /**
+   * 子智能体工具（create / update / revise_avatar / list_sub_agents）：主进程只在编排形态 + 有工作区 + 根会话时带
+   * subAgentTools；这里再叠一道「只给根会话」。注册与系统提示的 sub-agents 段同用这一个判定。
+   */
+  subAgentTools: boolean;
 }
 
 export function turnToolFlags(command: TurnInput): TurnToolFlags {
@@ -66,6 +72,7 @@ export function turnToolFlags(command: TurnInput): TurnToolFlags {
     memoryTools: "sessionMemory" in command && command.sessionMemory === true && role === "root",
     automationTools: "automationTools" in command && command.automationTools === true && role === "root",
     pluginTools: command.pluginTools === true && role === "root",
+    subAgentTools: "subAgentTools" in command && command.subAgentTools === true && role === "root",
   };
 }
 
@@ -176,5 +183,6 @@ export function createTurnTools(deps: TurnToolDeps): ToolDefinition[] {
         })
       : []),
     ...(flags.automationTools ? createAutomationTools(broker, command.sessionId) : []),
+    ...(flags.subAgentTools ? createSubAgentTools(broker, command.sessionId) : []),
   ];
 }
