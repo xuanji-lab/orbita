@@ -41,7 +41,7 @@ import { TranscriptAdapter } from "./transcript-adapter.ts";
 import type { preparePromptImages } from "./prompt-images.ts";
 import { abortCycle, killCycle, startCycle, type CycleParts, type CycleSlot } from "./turn-cycle.ts";
 import { reportFileTurn, type WebArtifactWatch } from "./turn-files.ts";
-import { webScanRoots } from "./web-artifacts.ts";
+import { noteSessionWrite, ToolWindows, webScanRoots } from "./web-artifacts.ts";
 import { withOpencodeSession } from "./opencode-session.ts";
 
 type TurnCommand = Extract<AgentCommand, { type: "submit" | "interrupt" }>;
@@ -532,8 +532,14 @@ export class KernelSessions {
       this.stats.set(command.sessionId, stats);
     }
     const timing: TurnTiming = { echoedAt: null, sawAssistant: false };
-    const tracker = new TurnFileTracker(command.cwd);
-    const webWatch: WebArtifactWatch = { roots: webScanRoots(command.cwd, command.directories), startedAt: this.now() };
+    // 文件账落盘时记一笔「这条会话写了它」：别的会话轮尾扫到它不当自己的网页产物（web-artifacts.ts 的 noteSessionWrite）
+    const tracker = new TurnFileTracker(command.cwd, undefined, (path) => noteSessionWrite(command.sessionId, path));
+    const webWatch: WebArtifactWatch = {
+      sessionId: command.sessionId,
+      roots: webScanRoots(command.cwd, command.directories),
+      startedAt: this.now(),
+      windows: new ToolWindows(),
+    };
     const adapter = new TranscriptAdapter({ newId: () => randomUUID(), now: () => this.now() });
     let abortRequested = false;
     let lastAnswer: AssistantMessage | undefined;
@@ -554,6 +560,7 @@ export class KernelSessions {
         // 工具结果条目到了也算「准备完」（没走到 beforeTool 就被拒的调用），见 ToolRounds
         rounds.settled(callId);
         void tracker.noteExecutionEnd(callId);
+        webWatch.windows.finish(callId, Date.now());
       },
       compactionPlaced: (entry) => {
         const tokensBefore = statsOf.lastContextTokens ?? 0;
@@ -703,7 +710,11 @@ export class KernelSessions {
         observer: {
           toolStart: (callId, name, args) => view.toolStart(callId, name, args),
           toolUpdate: (callId, name, partial) => view.toolUpdate(callId, name, partial),
-          toolAllowed: (callId, name, input) => parts.tracker.noteAllowed(callId, name, input),
+          toolAllowed: (callId, name, input) => {
+            // 脚本类工具的执行窗口从放行那一刻起算（旧内核在 tool_execution_start；放行之后紧接着就执行），工具结果到了收口
+            parts.webWatch.windows.begin(callId, name, Date.now(), input);
+            return parts.tracker.noteAllowed(callId, name, input);
+          },
           rounds: parts.rounds,
           branch: this.branchFor(sessionId, target.conversation.id),
           abortTurn: () => parts.abort(),

@@ -20,6 +20,7 @@ import { compactionSummary, contextUsage, KernelSessions } from "./kernel-sessio
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
 import { McpHub } from "./mcp.ts";
 import { isToolReply, RequestBroker, toolReplyResult } from "./request-broker.ts";
+import { writtenByOtherSession } from "./web-artifacts.ts";
 
 const dirs: string[] = [];
 async function tempDir(): Promise<string> {
@@ -313,6 +314,43 @@ describe("KernelSessions：通道工具带上此刻用户的语言", () => {
     await r.sessions.handle("s1", submit(cwd, { text: "帮我派一个子会话去查一下这个问题的来龙去脉" }));
     await r.until(idle());
     assert.deepEqual(langs, ["zh"]);
+  });
+});
+
+describe("KernelSessions：轮尾文件账与旁路产物（与 main 的 reportFileTurn 同一份逻辑）", () => {
+  it("bash 写出的网页与音频进 webArtifacts / mediaArtifacts；write 写的进文件账、不重复算旁路产物", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("bash", { command: "mkdir -p site && printf '<html><body>hi</body></html>' > site/page.html && printf 'ID3xxxx' > site/clip.mp3" }),
+          fauxToolCall("write", { path: "notes.html", content: "<html></html>" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("好"),
+    ]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    const turn = await r.until((event) => event.type === "fileTurn");
+    assert.ok(turn.type === "fileTurn");
+    assert.deepEqual(turn.changes.map((change) => change.path), [join(cwd, "notes.html")]);
+    assert.deepEqual(turn.webArtifacts, [join(cwd, "site", "page.html")]);
+    assert.deepEqual(turn.mediaArtifacts?.map((media) => media.path), [join(cwd, "site", "clip.mp3")]);
+    // 文件账落盘时记了「s1 写了 notes.html」：别的会话轮尾扫到它不当自己的网页产物（TurnFileTracker 的 onWrite）
+    assert.equal(writtenByOtherSession("s2", join(cwd, "notes.html"), 0), true);
+    assert.equal(writtenByOtherSession("s1", join(cwd, "notes.html"), 0), false);
+  });
+
+  it("这一轮没跑过脚本类工具：不扫旁路（write 写的网页只在文件账里）", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([fauxAssistantMessage(fauxToolCall("write", { path: "a.html", content: "<html></html>" }), { stopReason: "toolUse" }), fauxAssistantMessage("好")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd));
+    await r.until(idle());
+    const turn = await r.until((event) => event.type === "fileTurn");
+    assert.ok(turn.type === "fileTurn" && turn.webArtifacts === undefined && turn.mediaArtifacts === undefined);
   });
 });
 
