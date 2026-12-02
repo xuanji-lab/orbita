@@ -3815,6 +3815,13 @@ export const en = {
       commentPreset: "Not sure about this one — leave it for now",
       backupFailed: "Backup failed",
       compileFailed: "Recompile failed",
+      region: "Compare change",
+      position: (n: number, total: number) => `Change ${n} of ${total}`,
+      prev: "Previous change",
+      next: "Next change",
+      prevTip: "Previous change (Alt + ↑)",
+      nextTip: "Next change (Alt + ↓)",
+      close: "Close compare (keep the change undecided)",
     },
   },
 

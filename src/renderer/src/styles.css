@@ -10705,16 +10705,68 @@ a.latex-setup-action {
 }
 
 
-/* ===== 改动裁决的双 diff 对照（C2） ===== */
+/* ===== 改动裁决的双 diff 对照（C2） =====
+ * 对照打开时，这一列的高度怎么分（2026-12 Mac 验收：面板只剩 56–92px 一条缝）：
+ *   编辑器让位成一条窄条（只看被改的那几行，打开 / 换块时滚到那一块）→ 改动清单收成一行头
+ *   → 对照面板吃掉剩下的全部高度（flex: 1 1 0）。面板自己不滚：源码红绿有上限、自己滚，
+ *   两版 PDF 拿面板里剩下的高度，动作条钉在底边——点「对照」之后不用滚就能同时看到
+ *   两版 PDF 与三颗动作键。
+ *   以前是编辑器 flex: 1 1 auto 不让位、面板 0 1 auto + max-height: 70vh，整列的赤字
+ *   全由面板吃掉；把 .diff-pdfs 钉成 0 0 auto 只是把挤压挪到面板外层的滚动条上。 */
+.tex-editor[data-reviewing="true"] .tex-editor-body {
+  /* 至少 5 行左右（行高 18.5px）：看得到被改的那一行与上下文；列有富余时（宽 / 高窗口）
+     面板按内容收住，多出来的高度还给编辑器，而不是让一处改动占掉整列 */
+  flex: 1 0 clamp(96px, 20%, 220px);
+}
 .pdf-diff-review {
   display: flex;
   flex-direction: column;
+  /* 按内容高（两版 PDF 的带子有一个上限高度），列不够时收缩——1200×800 这类窄高的列里
+     它仍然吃掉编辑器窄条之外的全部高度 */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
   border-top: 1px solid var(--color-border-subtle);
   background: var(--color-bg-panel);
-  max-height: 70vh;
-  overflow-y: auto;
+  /* 两版上下叠放还是左右并排，按面板自己的宽度判（见下方 @container pdfdiff） */
+  container: pdfdiff / inline-size;
+}
+/* 面板头：与改动清单头同一套（图标 + 标题 + 行尾动作），换块的上一处 / 下一处与关闭在这里 */
+.pdf-diff-review .diff-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+.pdf-diff-review .diff-head-icon {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+.pdf-diff-review .diff-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.pdf-diff-review .diff-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 .pdf-diff-review .diff-src {
+  /* 源码红绿：标题 + 一般两三行，不被列收缩挤掉（收缩交给两版 PDF 的带子）；超过约六行
+     自己滚，不跟 PDF 抢高度。面板按内容高，百分比上限解析不出来，所以写行数 */
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: calc(var(--font-size-sm) * var(--line-height-ui) * 7 + var(--space-4));
+  overflow: auto;
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-sm);
@@ -10738,31 +10790,75 @@ a.latex-setup-action {
   border-radius: 4px;
   padding: 0 var(--space-1);
 }
-.pdf-diff-review .diff-ctx {
-  color: var(--color-text-tertiary);
+/* 两版共用的一行工具条（页码 + 缩放）：沿用 .pdf-toolbar 的配方，只是不折行、页码靠左 */
+.pdf-diff-review .diff-toolbar {
+  flex-wrap: nowrap;
+  justify-content: space-between;
 }
+.pdf-diff-review .diff-page {
+  font-variant-numeric: tabular-nums;
+}
+/*
+ * 两版怎么摆：按面板自己的宽度（@container pdfdiff），不按窗口。
+ * 窄（默认）上下叠放、各占满宽：每版只需要露出被改那一句上下几行的一条带子。
+ * 宽到并排时每版仍够读才左右并排——两版按正文版心适宽（article 11pt 的版心实测约 370pt，
+ * 含节标题），每版宽 w 时正文字号 ≈ 11pt × (w − 24) / 370 px；要不小于界面 xs（11px）需要
+ * w ≥ 394px，面板 ≥ 2 × 394 + 1 ≈ 790px，取 800px。实测：750px 面板并排时正文只有 10.4px
+ * （71%），所以 750 叠放（100%，14.7px）；434px 面板叠放 12.2px（83%）。
+ */
 .pdf-diff-review .diff-pdfs {
   display: flex;
+  flex-direction: column;
+  /* 两条带子（上下叠放）合计的上限高度；列不够时一起收缩。不再钉死 320px */
+  flex: 1 1 auto;
+  height: 440px;
   min-height: 0;
 }
 .pdf-diff-review .diff-pdf-col {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-subtle);
 }
 .pdf-diff-review .diff-pdf-col:last-child {
-  border-right: none;
+  border-bottom: none;
+}
+@container pdfdiff (min-width: 800px) {
+  .pdf-diff-review .diff-pdfs {
+    flex-direction: row;
+    /* 并排时一条带子就够：被改那一句上下各十来行 */
+    height: 280px;
+  }
+  .pdf-diff-review .diff-pdf-col {
+    border-bottom: none;
+    border-right: 1px solid var(--color-border-subtle);
+  }
+  .pdf-diff-review .diff-pdf-col:last-child {
+    border-right: none;
+  }
 }
 .pdf-diff-review .diff-pdf-col .diff-title {
-  padding: var(--space-2) var(--space-3) 0;
+  margin-bottom: 0;
+  padding: var(--space-1) var(--space-3);
 }
 .pdf-diff-review .diff-pdf-col .pdf-shell {
-  height: 320px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+/* 一条带子里不需要页顶留白 */
+.pdf-diff-review .diff-pdf-col .pdf-view {
+  padding-top: 0;
+}
+/* 按版心适宽时版心已经放得下，横向不用滚：不画那条横向滚动条（叠放时两条灰条会夹在两版之间）。
+   用户放大之后版心比带子宽，横向滚动条回来 */
+.pdf-diff-review .pdf-view[data-compare-zoom="fit-text"] {
+  overflow-x: hidden;
 }
 .pdf-diff-review .diff-actions {
   display: flex;
+  flex: 0 0 auto;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--color-border-subtle);
@@ -10779,13 +10875,14 @@ a.latex-setup-action {
   font-size: var(--font-size-sm);
 }
 
+/* 改动对照的红 / 绿高亮压在 PDF 页面上——页面永远是白纸，与界面主题无关。用状态色的半透明
+   叠色（与默认搜索高亮同一配方：color-mix + multiply），不用 *-soft：玄 / 黛主题下 *-soft 是
+   深色实底，盖在白纸黑字上把那一句涂成一块黑红（2026-12 Mac 验收）。 */
 .pdf-find-mark[data-tone="red"] {
-  background: var(--color-danger-soft);
-  text-decoration: line-through;
+  background: color-mix(in srgb, var(--color-danger) 30%, transparent);
 }
 .pdf-find-mark[data-tone="green"] {
-  background: var(--color-success-soft);
-  text-decoration: underline;
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
 }
 
 /* ============================================================
@@ -10936,7 +11033,17 @@ a.latex-setup-action {
   gap: var(--space-1);
   flex: 1 1 auto;
   min-width: 0;
+  /* 它是一颗 <button>（点卡跳到原文）：不清掉浏览器默认样式，卡面就是系统按钮色——
+     玄主题下是 rgb(107,107,107) 的灰块，三级墨引文压在上面只有 1.7:1（2026-12 Mac 验收）。
+     卡底交给 .pdf-annot-card 的 --color-bg-app，字色走各行自己的 --color-text-*。 */
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
   text-align: left;
+  cursor: pointer;
 }
 .pdf-annot-card-comment {
   font-size: var(--font-size-sm);

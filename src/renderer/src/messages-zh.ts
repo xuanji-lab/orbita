@@ -3577,6 +3577,13 @@ export const zh: Messages = {
       commentPreset: "这一处还没想好，先别动",
       backupFailed: "备份失败",
       compileFailed: "重编失败",
+      region: "改动对照",
+      position: (n: number, total: number) => `第 ${n} 处，共 ${total} 处`,
+      prev: "上一处改动",
+      next: "下一处改动",
+      prevTip: "上一处改动（Alt + ↑）",
+      nextTip: "下一处改动（Alt + ↓）",
+      close: "关掉对照（这一处先不裁决）",
     },
   },
 
