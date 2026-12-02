@@ -1143,6 +1143,8 @@ export const zh: Messages = {
       ]
         .filter((part) => part !== null)
         .join(" · "),
+    /** 目标工作区在列表里找不到（菜单条目刚过期）：原因码从主进程来，句子在这里拼 */
+    moveWorkspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
     moveTasks: "迁移任务…",
     moveHeader: "移到…（工作目录一起换）",
     checkHint: "勾选要迁移的任务",

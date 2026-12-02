@@ -2620,6 +2620,10 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       void engine
         .moveSessions([id], target)
         .then((result) => {
+          if (result.failure !== undefined) {
+            engine.setError(engine.messagesRef.current.sidebar.moveWorkspaceMissing(result.failure.workspaceId));
+            return;
+          }
           if (result.skipped.length === 0) return;
           const running = result.skipped.filter((item) => item.reason === "running").length;
           engine.setError(engine.messagesRef.current.sidebar.moveSkipped(running, result.skipped.length - running));

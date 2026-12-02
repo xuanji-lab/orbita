@@ -1229,6 +1229,8 @@ export const en = {
       ]
         .filter((part) => part !== null)
         .join(" · "),
+    /** 目标工作区在列表里找不到（菜单条目刚过期）：原因码从主进程来，句子在这里拼 */
+    moveWorkspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
     moveTasks: "Move tasks…",
     moveHeader: "Move to… (the working folder moves too)",
     checkHint: "Tick the tasks to move",

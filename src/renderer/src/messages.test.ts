@@ -5,6 +5,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { en } from "./messages-en.ts";
 import { zh } from "./messages-zh.ts";
+import { visibleTexts } from "../../shared/ui-text-scan.test-util.ts";
 
 /**
  * 「纯中文」的可执行定义：zh 表里每一条（函数用样例参数调一遍）出现的拉丁字母词，
@@ -394,36 +395,12 @@ describe("「和智能体一起做一个」的预填首句", () => {
   });
 });
 
-/* ---------------- LaTeX 组件里不许写死的中文 ---------------- */
+/* ---------------- 界面组件里不许写死的中文 / 全角标点 ---------------- */
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // HERE = <repo>/src/renderer/src —— 扫的相对路径从仓库根算，失败信息里的路径会更好读
 const REPO_ROOT = join(HERE, "..", "..", "..");
 const FILES_DIR = join(HERE, "features", "files");
-/**
- * 英文界面里不该出现的东西：
- * - 汉字（U+3400–U+4DBF 扩展 A + U+4E00–U+9FFF）——写死的中文；
- * - 全角标点 / 全角 ASCII（U+3000–U+303F、U+FF01–U+FF5E）——`（）「」：，` 这些在
- *   英文句子里一眼就是中文排版（2026-11-30 验收 D3：`（--shell-escape）`、`「引文」`）。
- * 半角括号接汉字（`(path)`）不在此列：那是英文界面该有的写法，汉字本身会被前一条抓住。
- */
-const UNSAFE = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff5e]/;
-
-/**
- * 剥掉块注释（含 JSX 的 `{/* … *}{@code /}`），**保持行号**：换行留着，其余字换成空格。
- * 与 `design-tokens.test.ts` 的 `stripBlockComments` 同一手法。
- */
-function stripBlockComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, " "));
-}
-
-/**
- * 剥掉 `//` 行注释。不能见 `//` 就切——字符串里的 `https://` 不是注释，
- * 所以 `//` 前一个字符是 `:` 时不算起点（本仓实际写法都覆盖到了）。
- */
-function stripLineComments(text: string): string {
-  return text.replace(/(^|[^:])\/\/[^\n]*/gm, "$1");
-}
 
 /** 仓库相对路径，统一正斜杠（Windows 下 `relative()` 给反斜杠） */
 function relPath(path: string): string {
@@ -435,13 +412,22 @@ function relPath(path: string): string {
  * 原样露出来（2026-11-28 双 diff 对照面板整块只有中文；2026-11-30 验收 D3 又发现
  * 全角括号与「」漏过了只认汉字的旧守卫）。
  *
- * 规则：剥掉注释后，一行里出现汉字或全角标点就失败。日志（`console.warn("[pdf] …")`）
- * 不豁免：它们是开发侧的字符串，不属于产品文案。
+ * 规则：**按 AST 扫字符串 / 模板串的静态段 / JSX 文本**（与主进程守卫共用
+ * `shared/ui-text-scan.test-util.ts`），出现汉字或全角标点就失败。不按行剥注释——
+ * `const url = "https://x"; const leak = "中文";` 里的 `//` 不是注释起点，按行剥会
+ * 把后半行一起吃掉（2026-12-02 验收用这个反例打穿过旧守卫）。
+ *
+ * 日志（`console.warn("[pdf] …")`）在 renderer 里**不豁免**（#588 定的）：它们也是
+ * 开发侧字符串，不属于产品文案；主进程那边才跳过 console.*。
  *
  * 扫哪些文件是**显式清单**，不收目录通配（`features/files/*.tsx` 除外——那个目录
  * 整块都在论文工作台的界面里，加一个组件就自动进守卫）。一个文件进来只有一个理由：
  * **它里面有会直接渲染到屏幕上的文字**。加新文件时把理由写进 why；如果那段文字在
  * 主进程，先看看隔壁 `src/main/ui-text-guard.test.ts` 的两种改法，不要往这里塞例外。
+ *
+ * **专职拼句子的纯模块**（`latex-settings-rows.ts`、`office/office-text.ts`）同样在
+ * 清单里：它们不渲染组件，但产出的每个字符串都直接进屏幕，漏扫就是一类泄漏。
+ * 新增这类模块时把它加进下面的 scanned 清单，why 写清「谁把它渲染出来」。
  *
  * 主进程写进界面的文案不在这个文件里（它扫的是 renderer / shared）；那种归
  * `src/main/ui-text-guard.test.ts` 管。
@@ -457,6 +443,7 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
       { path: join(FILES_DIR, "latex-suggest.ts"), why: "补全候选的说明文字，经 latex-completion 接到 t" },
       { path: join(HERE, "features", "settings", "LatexSettings.tsx"), why: "设置页的 LaTeX 一段" },
       { path: join(HERE, "features", "settings", "latex-settings-rows.ts"), why: "自查清单右侧那一句（纯模块，按语言拼）" },
+      { path: join(HERE, "features", "office", "office-text.ts"), why: "Office 提示条 / 回退错误的句子都在这里按语言拼（纯模块）" },
       { path: join(HERE, "features", "docx", "docx-review.ts"), why: "审阅条一行说改了什么（行内文字与 tooltip）" },
       { path: join(HERE, "features", "docx", "DocxReviewBar.tsx"), why: "审阅条本身" },
       { path: join(REPO_ROOT, "src", "shared", "latex-recipes.ts"), why: "配方菜单的 9 条 label" },
@@ -464,11 +451,36 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
     ];
     const offenders: string[] = [];
     for (const { path } of scanned) {
-      const text = stripLineComments(stripBlockComments(readFileSync(path, "utf8")));
-      text.split(/\r?\n/).forEach((line, index) => {
-        if (UNSAFE.test(line)) offenders.push(`${relPath(path)}:${index + 1}: ${line.trim()}`);
-      });
+      // renderer 口径：console.* 不豁免（主进程守卫才跳过开发日志）
+      for (const hit of visibleTexts(relPath(path), readFileSync(path, "utf8"), { skipConsoleCalls: false })) {
+        offenders.push(`${relPath(path)}:${hit.line}: ${hit.text}`);
+      }
     }
     deepStrictEqual(offenders, []);
+  });
+
+  /**
+   * 守卫的自我证明：它必须能抓到「同一行里、字符串里带 `//` 之后」的中文，也不能把
+   * 注释里的中文当真。按行剥注释的旧写法在这两条上都是错的。
+   */
+  test("哨兵自检：同一行的 // 不掩盖后面的字符串；注释里的中文不算", () => {
+    const sample = [
+      'const url = "https://example.com"; const leak = "中文";',
+      "const onlyComment = 1; // 注释里的中文不算",
+      "/* 块注释里的中文也不算 */",
+      "const tpl = `前${url}后（全角）`;",
+      "const jsx = <span>中文</span>;",
+      'console.warn("renderer 的日志也要抓");',
+    ].join("\n");
+    deepStrictEqual(
+      visibleTexts("sample.tsx", sample, { skipConsoleCalls: false }).map((hit) => [hit.line, hit.text, hit.kind]),
+      [
+        [1, "中文", "string"],
+        [4, "前", "template"],
+        [4, "后（全角）", "template"],
+        [5, "中文", "jsx"],
+        [6, "renderer 的日志也要抓", "string"],
+      ],
+    );
   });
 });

@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import { visibleTexts } from "../shared/ui-text-scan.test-util.ts";
 
 /**
  * 主进程写进界面的文字：汉字与全角标点必须为零。
@@ -21,13 +21,13 @@ import ts from "typescript";
  *   2. 只给模型看的文本（agent 工具结果）写英文——它不渲染成产品文案。
  * 两种都改不掉的，不要加白名单：说明这个模块不该进来，或者先把文案搬到 messages。
  *
- * 只扫字符串 / 模板串 / JSX 文本；注释不在 AST 里，`console.*` 的参数按开发日志跳过。
+ * 扫描按 AST（与 renderer 守卫共用 `shared/ui-text-scan.test-util.ts`）：注释不在树里，
+ * `console.*` 的参数按开发日志跳过，字符串 / 模板串的静态段 / JSX 文本才是扫描对象。
+ * 清单是名字不是通配——2026-12-02 验收给过一个反例（`main/session/move.ts` 的中文
+ * throw 经 Sidebar 原样显示）；发现新的出口就把它加进来，不要指望整目录扫描。
  */
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/main
 const REPO_ROOT = join(HERE, "..", "..");
-
-/** 见 messages.test.ts 的 UNSAFE：汉字 + 全角标点 / 全角 ASCII */
-const UNSAFE = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff5e]/;
 
 const MODULES: { file: string; why: string }[] = [
   {
@@ -50,62 +50,15 @@ const MODULES: { file: string; why: string }[] = [
     file: "src/main/latex/probe.ts",
     why: "latexmk 探测失败的那句话进设置页的 latexmk 行（LatexProbeResult.message）",
   },
+  {
+    file: "src/main/session/move.ts",
+    why: "会话迁移失败的原因码（SessionMoveResult.failure）由 Sidebar 的 moveBatch / 对话里的工作区芯片拼成提示",
+  },
 ];
 
 /** 仓库相对路径，统一正斜杠（Windows 下 `relative()` 给反斜杠） */
 function relPath(path: string): string {
   return relative(REPO_ROOT, path).split(sep).join("/");
-}
-
-interface Hit {
-  line: number;
-  text: string;
-}
-
-/** 一段源码里会进界面的文字（字符串 / 模板串的静态部分 / JSX 文本），跳过 import 与 console.* */
-function visibleTexts(sourceName: string, code: string): Hit[] {
-  const kind = sourceName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const source = ts.createSourceFile(sourceName, code, ts.ScriptTarget.ES2022, true, kind);
-  const hits: Hit[] = [];
-  const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-  /** 在 console.log/warn/... 的参数里：开发日志，不是产品文案 */
-  const inConsoleCall = (node: ts.Node): boolean => {
-    for (let current: ts.Node | undefined = node.parent; current !== undefined; current = current.parent) {
-      if (!ts.isCallExpression(current)) continue;
-      const callee = current.expression;
-      if (
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(callee.expression) &&
-        callee.expression.text === "console"
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const check = (node: ts.Node, text: string): void => {
-    if (!UNSAFE.test(text)) return;
-    if (inConsoleCall(node)) return;
-    hits.push({ line: lineOf(node), text: text.trim() });
-  };
-  const visit = (node: ts.Node): void => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-      const parent = node.parent;
-      // import / export 的模块名不会渲染
-      if (!ts.isImportDeclaration(parent) && !ts.isExportDeclaration(parent) && !ts.isModuleDeclaration(parent)) {
-        check(node, node.text);
-      }
-    } else if (ts.isTemplateExpression(node)) {
-      // TemplateHead / Middle / Tail 是文案，`${}` 里的值是数据
-      check(node.head, node.head.text);
-      for (const span of node.templateSpans) check(span.literal, span.literal.text);
-    } else if (ts.isJsxText(node)) {
-      check(node, node.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return hits;
 }
 
 describe("主进程写进界面的文字走 messages / 只回事实（英文界面不露中文）", () => {

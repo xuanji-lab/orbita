@@ -447,6 +447,11 @@ export function Sidebar(props: {
     void session
       .moveSessions(ids, target)
       .then((result) => {
+        // 目标工作区在列表里找不到（菜单条目刚过期）：原因码经 IPC 回来，句子按语言拼
+        if (result.failure !== undefined) {
+          setMoveNote(t.sidebar.moveWorkspaceMissing(result.failure.workspaceId));
+          return;
+        }
         const running = result.skipped.filter((item) => item.reason === "running").length;
         setSelection({ ids: new Set(result.skipped.map((item) => item.id)), anchor: null });
         setMoveNote(result.skipped.length === 0 ? null : t.sidebar.moveSkipped(running, result.skipped.length - running));
