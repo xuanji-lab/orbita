@@ -3298,6 +3298,21 @@ export const en = {
     docExportNoPrint: "printing is not available here, so PDF export cannot run",
     docExportPagesMismatch: (pdfPages: number, deckPages: number) =>
       `the PDF has ${pdfPages} pages but the deck has ${deckPages} · nothing was saved`,
+    slidesBadFormat: (format: string) => `that export format is not supported: ${format}`,
+    slidesBadAssetPath: (src: string) => `that image path is not valid: ${src}`,
+    slidesAssetMissing: (src: string) => `that image could not be found: ${src}`,
+    slidesAssetTooLarge: "the image is too large",
+    slidesAssetTooLargeMb: (megabytes: number) => `the image is too large (${megabytes} MB, 30 MB max)`,
+    slidesAssetUnsupported: "that is not a supported image",
+    slidesAssetUnsupportedList: "that is not a supported image (PNG, JPEG, GIF or WebP only)",
+    slidesAssetEmpty: "the image file is empty",
+    slidesAssetNameConflict: "an image with that name already exists · try another name",
+    slidesConvertNotMd: "only .md decks can be converted",
+    slidesConvertNameExhausted: "too many decks already use that name · try another",
+    slidesDeckTooLarge: (bytes: number) => `the deck file is too large (${bytes} bytes)`,
+    slidesDeckEmpty: "the deck has no pages, so it cannot be exported as PDF",
+    slidesPageMissing: (page: number, total: number) =>
+      `there is no page ${page} (the deck has ${total} pages, numbered from 1)`,
   },
   files: {
     title: "Files",

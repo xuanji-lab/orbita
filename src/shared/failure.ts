@@ -33,6 +33,20 @@ export interface UiFailureParams {
   "doc-image-name-conflict": {};
   "doc-export-no-print": {};
   "doc-export-pages-mismatch": { pdfPages: number; deckPages: number };
+  "slides-bad-format": { format: string };
+  "slides-bad-asset-path": { src: string };
+  "slides-asset-missing": { src: string };
+  "slides-asset-too-large": {};
+  "slides-asset-too-large-mb": { megabytes: number };
+  "slides-asset-unsupported": {};
+  "slides-asset-unsupported-list": {};
+  "slides-asset-empty": {};
+  "slides-asset-name-conflict": {};
+  "slides-convert-not-md": {};
+  "slides-convert-name-exhausted": {};
+  "slides-deck-too-large": { bytes: number };
+  "slides-deck-empty": {};
+  "slides-page-missing": { page: number; total: number };
 }
 
 export type UiFailureCode = keyof UiFailureParams;
@@ -67,6 +81,20 @@ const UI_FAILURE_CODES = [
   "doc-image-name-conflict",
   "doc-export-no-print",
   "doc-export-pages-mismatch",
+  "slides-bad-format",
+  "slides-bad-asset-path",
+  "slides-asset-missing",
+  "slides-asset-too-large",
+  "slides-asset-too-large-mb",
+  "slides-asset-unsupported",
+  "slides-asset-unsupported-list",
+  "slides-asset-empty",
+  "slides-asset-name-conflict",
+  "slides-convert-not-md",
+  "slides-convert-name-exhausted",
+  "slides-deck-too-large",
+  "slides-deck-empty",
+  "slides-page-missing",
 ] as const satisfies readonly UiFailureCode[];
 
 type AllCodesListed = Exclude<UiFailureCode, (typeof UI_FAILURE_CODES)[number]>;

@@ -29,6 +29,7 @@ import { resolveFileRoots } from "../files/roots.ts";
 import { realpathInside } from "../path-boundary.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import { ASSET_MAX_BYTES, saveAssetBytes } from "./assets.ts";
 import { exportDeck } from "./export.ts";
 
@@ -39,7 +40,7 @@ export function registerSlidesIpc(workspaces: WorkspaceStore, sessions: SessionS
     resolveFileRoots(workspaces, sessions, { sessionId: req.sessionId, workspaceId: req.workspaceId });
 
   ipcMain.handle(ipcChannels.slidesExport, async (event, req: SlidesExportRequest): Promise<SlidesExportResult> => {
-    if (!isSlidesExportFormat(req.format)) throw new Error(`不支持的导出格式：${String(req.format)}`);
+    if (!isSlidesExportFormat(req.format)) throw uiFailure({ code: "slides-bad-format", format: String(req.format) });
     const real = await resolveDocPath(await rootsOf(req), req.path);
     // 先生成再问存哪：生成失败不必打扰用户弹对话框
     const exported = await exportDeck(real, req.format, req.page);
@@ -61,21 +62,21 @@ export function registerSlidesIpc(workspaces: WorkspaceStore, sessions: SessionS
   ipcMain.handle(ipcChannels.slidesReadAsset, async (_event, req: SlidesReadAssetRequest): Promise<SlidesAssetBytes> => {
     const deck = await resolveDocPath(await rootsOf(req), req.path);
     const src = safeRelativePath(req.src);
-    if (src === null) throw new Error(`图片路径不合法：${req.src}`);
+    if (src === null) throw uiFailure({ code: "slides-bad-asset-path", src: req.src });
     const deckDir = dirname(deck);
     const real = await realpathInside(join(deckDir, src), [deckDir]);
-    if (real === null) throw new Error(`找不到图片：${req.src}`);
-    if ((await stat(real)).size > ASSET_MAX_BYTES) throw new Error("图片太大");
+    if (real === null) throw uiFailure({ code: "slides-asset-missing", src: req.src });
+    if ((await stat(real)).size > ASSET_MAX_BYTES) throw uiFailure({ code: "slides-asset-too-large" });
     const bytes = new Uint8Array(await readFile(real));
     const info = readImageInfo(bytes);
-    if (info === null) throw new Error("不是支持的图片");
+    if (info === null) throw uiFailure({ code: "slides-asset-unsupported" });
     return { bytes, mime: IMAGE_MIME[info.format] };
   });
 
   ipcMain.handle(ipcChannels.slidesConvertMarp, async (_event, req: SlidesConvertRequest): Promise<SlidesConverted> => {
     const roots = await rootsOf(req);
     const source = await resolveDocPath(roots, req.path);
-    if (!/\.md$/i.test(source)) throw new Error("只能转换 .md 演示文稿");
+    if (!/\.md$/i.test(source)) throw uiFailure({ code: "slides-convert-not-md" });
     const text = await readFile(source, "utf8");
     const stem = basename(source).replace(/\.md$/i, "");
     const dir = dirname(source);
@@ -93,7 +94,7 @@ export function registerSlidesIpc(workspaces: WorkspaceStore, sessions: SessionS
         if (errorCode(cause) !== "EEXIST") throw cause;
       }
     }
-    if (target === "") throw new Error("同名演示文稿太多，换个名字再转");
+    if (target === "") throw uiFailure({ code: "slides-convert-name-exhausted" });
     const images = new Map<string, ConvertedImage>();
     for (const src of collectMarpImages(text)) {
       const path = resolve(isAbsolute(src) ? src : join(dir, src));

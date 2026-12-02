@@ -61,6 +61,34 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.docExportNoPrint;
     case "doc-export-pages-mismatch":
       return t.failures.docExportPagesMismatch(failure.pdfPages, failure.deckPages);
+    case "slides-bad-format":
+      return t.failures.slidesBadFormat(failure.format);
+    case "slides-bad-asset-path":
+      return t.failures.slidesBadAssetPath(failure.src);
+    case "slides-asset-missing":
+      return t.failures.slidesAssetMissing(failure.src);
+    case "slides-asset-too-large":
+      return t.failures.slidesAssetTooLarge;
+    case "slides-asset-too-large-mb":
+      return t.failures.slidesAssetTooLargeMb(failure.megabytes);
+    case "slides-asset-unsupported":
+      return t.failures.slidesAssetUnsupported;
+    case "slides-asset-unsupported-list":
+      return t.failures.slidesAssetUnsupportedList;
+    case "slides-asset-empty":
+      return t.failures.slidesAssetEmpty;
+    case "slides-asset-name-conflict":
+      return t.failures.slidesAssetNameConflict;
+    case "slides-convert-not-md":
+      return t.failures.slidesConvertNotMd;
+    case "slides-convert-name-exhausted":
+      return t.failures.slidesConvertNameExhausted;
+    case "slides-deck-too-large":
+      return t.failures.slidesDeckTooLarge(failure.bytes);
+    case "slides-deck-empty":
+      return t.failures.slidesDeckEmpty;
+    case "slides-page-missing":
+      return t.failures.slidesPageMissing(failure.page, failure.total);
   }
 }
 
