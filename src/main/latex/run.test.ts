@@ -54,6 +54,42 @@ function probe(available = true): LatexProbe {
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
+/**
+ * 假编译器等 `.stop` 的那段循环，**自带退出条件**：测试断言先红时不会写 `.stop`，
+ * `after()` 还会把项目目录删掉——原来的 `while (!existsSync(stop))` 就永远等下去，
+ * 测试进程等着它的管道不退出，整套 `bun run test` 挂死（2026-12-02 Mac 上两次）。
+ * 目录没了或等满 30 秒都自己退出（退出码 3，不写 PDF）。
+ */
+const STOP_WAIT = [
+  "const giveUpAt = Date.now() + 30_000;",
+  "while (!existsSync(stop)) {",
+  "  if (!existsSync(dir) || Date.now() > giveUpAt) process.exit(3);",
+  "  await new Promise((done) => setTimeout(done, 10));",
+  "}",
+].join("\n");
+
+/**
+ * 等到看门狗**真的看到过日志**（buildProgress 报出了静默起点）。
+ * 原来用 `sleep(150)` 赌子进程 150 ms 内起来并写出第一行：机器忙时（全量测试并发）
+ * node 子进程起得慢，看门狗还没见到日志时钟就被拨走，静默起点建不起来（180 / 223 负载下红）。
+ */
+async function untilLogSeen(runner: LatexRunner, dir: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (runner.buildProgress(dir).silentMs === null) {
+    if (Date.now() > deadline) throw new Error(`${String(ms)} ms 内看门狗没看到日志`);
+    await sleep(10);
+  }
+}
+
+/** 等一个条件成立（轮询，带硬截止）；超时抛错而不是挂着 */
+async function until(check: () => boolean, what: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`${String(ms)} ms 内没等到：${what}`);
+    await sleep(10);
+  }
+}
+
 /** 固定往回拨的时间戳：mtime 与「本轮开始时刻」的比较不能靠碰运气（见「失败时磁盘上的旧 PDF」） */
 const ago = (ms: number): Date => new Date(Date.now() - ms);
 
@@ -105,7 +141,7 @@ function silentCompiler(dir: string): void {
     'mkdirSync(join(dir, "build"), { recursive: true });',
     'writeFileSync(join(dir, "build", "main.log"), "starting…\\n");',
     'const stop = join(dir, ".stop");',
-    "while (!existsSync(stop)) await new Promise((done) => setTimeout(done, 10));",
+    STOP_WAIT,
     'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake\\n");',
   ]);
 }
@@ -150,7 +186,7 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
       "const dir = process.argv[2];",
       'mkdirSync(join(dir, "build"), { recursive: true });',
       'const stop = join(dir, ".stop");',
-      "while (!existsSync(stop)) await new Promise((done) => setTimeout(done, 10));",
+      STOP_WAIT,
       'writeFileSync(join(dir, "build", "main.log"), "Output written on build/main.pdf (2 pages, 9 bytes).\\n");',
       'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake\\n");',
     ]);
@@ -183,10 +219,10 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     let clock = 0;
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
     const pending = runner.compile({ dir });
-    // 让看门狗先看到日志（建立静默起点），再推过阈值
-    await sleep(150);
+    // 让看门狗先看到日志（建立静默起点），再推过阈值；等到它按新时钟算出静默为止
+    await untilLogSeen(runner, dir);
     clock = 301_000;
-    await sleep(100);
+    await until(() => (runner.buildProgress(dir).silentMs ?? 0) >= LATEX_SILENT_HINT_MS, "静默时长越过提示阈值");
     const progress = runner.buildProgress(dir);
     assert.equal(progress.running, true, "301 秒静默不能杀掉还在跑的编译");
     assert.ok(
@@ -207,7 +243,7 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     let clock = 0;
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
     const pending = runner.compile({ dir });
-    await sleep(150);
+    await untilLogSeen(runner, dir);
     clock = 250_000;
     await sleep(60);
     assert.equal(runner.buildProgress(dir).running, true);
@@ -230,7 +266,7 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
       now: () => clock,
     });
     const pending = runner.compile({ dir });
-    await sleep(150);
+    await untilLogSeen(runner, dir);
     clock = 600_000;
     const result = resultOf(await withDeadline(pending, 20_000, "总时长闸没有杀掉进程"));
     assert.equal(result.status, "timeout");
@@ -250,7 +286,7 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     let clock = 0;
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
     const pending = runner.compile({ dir });
-    await sleep(150);
+    await untilLogSeen(runner, dir);
     clock = 350_000;
     await sleep(60);
     assert.equal(runner.cancel(dir), true);
@@ -279,8 +315,13 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     // 编译器只挂着；日志与时间都由测试驱动，不靠“删日志耗时 300ms”去和静默阀赛跑
     fakeCompiler(dir, ["setTimeout(() => undefined, 60000);"]);
     let clock = 0;
+    /*
+     * 总时长要**大于**下面拨到的 400 秒：原来设 120 秒，拨到 400 秒时总时长闸本该触发，
+     * 断言「还没结束」只在 Windows 上碰巧成立（taskkill 慢，100 ms 内还没收尾）；Mac 上
+     * SIGKILL 立刻收尾，稳定红（2026-12-02）。
+     */
     const runner = new LatexRunner(probe(), {
-      totalTimeoutMs: 120_000,
+      totalTimeoutMs: 1_000_000,
       pollIntervalMs: 10,
       now: () => clock,
     });
@@ -289,21 +330,20 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     void pending.then(() => {
       settled = true;
     });
-    await sleep(100);
+    await until(() => runner.buildProgress(dir).running, "编译开始");
     mkdirSync(join(dir, "build"), { recursive: true });
     const log = join(dir, "build", "main.log");
     writeFileSync(log, "round one\n");
     clock += 2_000; // 先让看门狗看到一次增长
-    await sleep(50);
+    await untilLogSeen(runner, dir);
     rmSync(log, { force: true }); // 轮换：日志消失
     clock = 400_000; // 逻辑上早已超过旧的 300 秒静默阈值，但一份日志都不存在
-    await sleep(100);
+    // 给看门狗足够多轮（轮询 10 ms）看到「日志没了」：它不能因此收尾
+    await sleep(200);
     assert.equal(settled, false, "日志被删不能当成静默杀掉");
-    // 继续推逻辑时间直到总时长闸到点：无论 spawn 落在哪个逻辑时刻，都能超过总时长
-    for (let i = 0; i < 50 && !settled; i += 1) {
-      clock += 200_000;
-      await sleep(20);
-    }
+    assert.equal(runner.buildProgress(dir).running, true);
+    // 推过总时长：只有这一道闸能收尾
+    clock = 2_000_000; // spawn 落在 0 或 2 秒的逻辑时刻都无所谓：一律超过 100 万毫秒的总时长
     const result = resultOf(await withDeadline(pending, 20_000, "总时长闸没有在 20 秒内杀掉进程"));
     assert.equal(result.status, "timeout");
     assert.equal(result.timeoutKind, "total", "日志消失不等于进程卡住，只能由总时长闸收尾");
