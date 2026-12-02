@@ -4,7 +4,7 @@
  */
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -95,10 +95,11 @@ describe("builtinTools", () => {
     const previous = process.env["PI_SESSION_FILE"];
     process.env["PI_SESSION_FILE"] = "/someone/else.jsonl";
     try {
-      const result = await run(bash, { command: 'pwd; echo "$PI_SESSION_ID|$PI_PROVIDER|$PI_MODEL|$PI_REASONING_LEVEL|${PI_SESSION_FILE-unset}"' });
-      const [dir, vars] = result.text.trim().split("\n");
-      assert.equal(await realpath(dir ?? ""), await realpath(cwd));
-      assert.equal(vars, "psid-1|faux|tiny|high|unset");
+      // 「在 cwd 里跑」用相对路径写一个文件、在 cwd 下找它来验：Windows 的 Git Bash 里 pwd 给的是 MSYS 写法（/tmp/…、/c/…），
+      // 和 node 的 realpath 比不了；写文件两个平台都一样
+      const result = await run(bash, { command: 'echo here > cwd-probe.txt; echo "$PI_SESSION_ID|$PI_PROVIDER|$PI_MODEL|$PI_REASONING_LEVEL|${PI_SESSION_FILE-unset}"' });
+      assert.equal((await readFile(join(cwd, "cwd-probe.txt"), "utf8")).trim(), "here");
+      assert.equal(result.text.trim(), "psid-1|faux|tiny|high|unset");
     } finally {
       if (previous === undefined) delete process.env["PI_SESSION_FILE"];
       else process.env["PI_SESSION_FILE"] = previous;

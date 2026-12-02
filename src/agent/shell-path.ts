@@ -12,7 +12,7 @@
  * 交给它只会每条命令都失败；跳过它，接着找 PATH 里后面的 bash。
  */
 import { accessSync, constants } from "node:fs";
-import { delimiter, isAbsolute, join, win32 } from "node:path";
+import { isAbsolute, posix, win32 } from "node:path";
 
 function exists(path: string): boolean {
   try {
@@ -36,7 +36,8 @@ function isLegacyWslBash(path: string, env: NodeJS.ProcessEnv): boolean {
 
 /** 按平台的查找顺序找 bash；找不到给 undefined（Windows 没装 Git Bash 时，bash 工具在执行时报错） */
 export function findBash(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, fileExists: (path: string) => boolean = exists): string | undefined {
-  const pathDirs = (env["PATH"] ?? env["Path"] ?? "").split(platform === "win32" ? ";" : delimiter).filter((dir) => dir !== "");
+  // 按传入的 platform 拆、拼，不按宿主（在 Windows 上验其它平台的分支时，宿主的 ; 与 \\ 会把 POSIX 的 PATH 拆错）
+  const pathDirs = (env["PATH"] ?? env["Path"] ?? "").split(platform === "win32" ? win32.delimiter : posix.delimiter).filter((dir) => dir !== "");
   if (platform === "win32") {
     const candidates = [env["ProgramFiles"], env["ProgramFiles(x86)"]].flatMap((root) => (root === undefined || root === "" ? [] : [`${root}\\Git\\bin\\bash.exe`]));
     const known = candidates.find(fileExists);
@@ -44,7 +45,7 @@ export function findBash(platform: NodeJS.Platform = process.platform, env: Node
     return pathDirs.map((dir) => win32.join(dir, "bash.exe")).find((path) => !isLegacyWslBash(path, env) && fileExists(path));
   }
   if (fileExists("/bin/bash")) return "/bin/bash";
-  return pathDirs.map((dir) => join(dir, "bash")).find(fileExists);
+  return pathDirs.map((dir) => posix.join(dir, "bash")).find(fileExists);
 }
 
 /**

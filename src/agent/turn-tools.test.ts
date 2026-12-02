@@ -140,6 +140,8 @@ describe("turn-tools：show_image 拿到会话工作台（main 的 251716ab6）"
     assert.ok(showImage !== undefined);
     const result = await showImage.execute("c1", { paths: [join(elsewhere, "fig.png")] }, undefined, undefined, {} as ToolContext);
     assert.deepEqual(await readdir(join(workbench, "shots")), ["fig.png"]);
-    assert.ok(JSON.stringify(result).includes(join(workbench, "shots", "fig.png")));
+    // 在回执的正文里找路径（不在 JSON 串里找：Windows 的反斜杠在 JSON 里被转义成 \\\\，原样 includes 对不上）
+    const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+    assert.ok(text.includes(join(workbench, "shots", "fig.png")), text);
   });
 });
