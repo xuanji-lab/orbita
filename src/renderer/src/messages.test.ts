@@ -391,7 +391,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // HERE = <repo>/src/renderer/src —— 扫的相对路径从仓库根算，失败信息里的路径会更好读
 const REPO_ROOT = join(HERE, "..", "..", "..");
 const FILES_DIR = join(HERE, "features", "files");
-const CJK = /[\u4e00-\u9fff]/;
+/**
+ * 英文界面里不该出现的东西：
+ * - 汉字（U+3400–U+4DBF 扩展 A + U+4E00–U+9FFF）——写死的中文；
+ * - 全角标点 / 全角 ASCII（U+3000–U+303F、U+FF01–U+FF5E）——`（）「」：，` 这些在
+ *   英文句子里一眼就是中文排版（2026-11-30 验收 D3：`（--shell-escape）`、`「引文」`）。
+ * 半角括号接汉字（`(path)`）不在此列：那是英文界面该有的写法，汉字本身会被前一条抓住。
+ */
+const UNSAFE = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff5e]/;
 
 /**
  * 剥掉块注释（含 JSX 的 `{/* … *}{@code /}`），**保持行号**：换行留着，其余字换成空格。
@@ -415,27 +422,42 @@ function relPath(path: string): string {
 }
 
 /**
- * LaTeX 相关组件里，**用户可见的文字必须从 `t`（messages 表）来**：写死的中文在英文
- * 界面里会原样露出来（2026-11-28 的真实事故：双 diff 对照面板整块只有中文）。
+ * 用户可见的文字必须从 `t`（messages 表）来：写死的中文 / 全角标点在英文界面里会
+ * 原样露出来（2026-11-28 双 diff 对照面板整块只有中文；2026-11-30 验收 D3 又发现
+ * 全角括号与「」漏过了只认汉字的旧守卫）。
  *
- * 规则：剥掉注释后，字符串字面量、模板串、JSX 文本节点里出现汉字就失败。
- * 日志（`console.warn("[pdf] …")`）不豁免：它们是开发侧的字符串，不属于产品文案。
+ * 规则：剥掉注释后，一行里出现汉字或全角标点就失败。日志（`console.warn("[pdf] …")`）
+ * 不豁免：它们是开发侧的字符串，不属于产品文案。
  *
- * 这个守卫只拦「没走 messages」，**不评价中文该怎么写**：修法是把原中文搬进
- * `messages-zh.ts`（措辞不变），再把英文写进 `messages-en.ts`。
+ * 扫哪些文件是**显式清单**，不收目录通配（`features/files/*.tsx` 除外——那个目录
+ * 整块都在论文工作台的界面里，加一个组件就自动进守卫）。一个文件进来只有一个理由：
+ * **它里面有会直接渲染到屏幕上的文字**。加新文件时把理由写进 why；如果那段文字在
+ * 主进程，先看看隔壁 `src/main/ui-text-guard.test.ts` 的两种改法，不要往这里塞例外。
+ *
+ * 主进程写进界面的文案不在这个文件里（它扫的是 renderer / shared）；那种归
+ * `src/main/ui-text-guard.test.ts` 管。
  */
-describe("LaTeX 组件的文案走 messages（英文界面不露中文）", () => {
-  test("features/files/*.tsx、latex-suggest.ts、LatexSettings.tsx 里没有写死的中文", () => {
+describe("界面文案走 messages（英文界面不露中文与全角标点）", () => {
+  test("显式清单里的 renderer / shared 文件没有写死的汉字或全角标点", () => {
     const tsxFiles = readdirSync(FILES_DIR)
       .filter((name) => name.endsWith(".tsx") && !name.endsWith(".test.tsx"))
       .sort()
       .map((name) => join(FILES_DIR, name));
-    const scanned = [...tsxFiles, join(FILES_DIR, "latex-suggest.ts"), join(HERE, "features", "settings", "LatexSettings.tsx")];
+    const scanned: { path: string; why: string }[] = [
+      ...tsxFiles.map((path) => ({ path, why: "论文工作台的组件（features/files 整块是界面）" })),
+      { path: join(FILES_DIR, "latex-suggest.ts"), why: "补全候选的说明文字，经 latex-completion 接到 t" },
+      { path: join(HERE, "features", "settings", "LatexSettings.tsx"), why: "设置页的 LaTeX 一段" },
+      { path: join(HERE, "features", "settings", "latex-settings-rows.ts"), why: "自查清单右侧那一句（纯模块，按语言拼）" },
+      { path: join(HERE, "features", "docx", "docx-review.ts"), why: "审阅条一行说改了什么（行内文字与 tooltip）" },
+      { path: join(HERE, "features", "docx", "DocxReviewBar.tsx"), why: "审阅条本身" },
+      { path: join(REPO_ROOT, "src", "shared", "latex-recipes.ts"), why: "配方菜单的 9 条 label" },
+      { path: join(HERE, "messages-en.ts"), why: "英文表本身：一条汉字 / 全角标点就是英文界面的直接泄漏" },
+    ];
     const offenders: string[] = [];
-    for (const file of scanned) {
-      const text = stripLineComments(stripBlockComments(readFileSync(file, "utf8")));
+    for (const { path } of scanned) {
+      const text = stripLineComments(stripBlockComments(readFileSync(path, "utf8")));
       text.split(/\r?\n/).forEach((line, index) => {
-        if (CJK.test(line)) offenders.push(`${relPath(file)}:${index + 1}: ${line.trim()}`);
+        if (UNSAFE.test(line)) offenders.push(`${relPath(path)}:${index + 1}: ${line.trim()}`);
       });
     }
     deepStrictEqual(offenders, []);
