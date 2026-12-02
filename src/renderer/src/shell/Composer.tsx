@@ -521,8 +521,9 @@ export function Composer(props: {
           className="composer-input"
           rows={COMPOSER_MIN_ROWS}
           value={props.value}
-          disabled={disabled}
-          readOnly={dictating}
+          // 禁用但框里还有字（只读会话里放回来的那句没发出去的话）：只读而不是禁用——字还能选、能复制，不能改也不能发
+          disabled={disabled && props.value === ""}
+          readOnly={dictating || disabled}
           // 拼写检查的红波浪线画在 textarea 的原文上：token 不是词（`mcp`、`git` 都会被划），
           // 而且划在胶囊底边上。textarea 没法按区间关拼写，只好草稿里有 skill / MCP 胶囊时整个关掉，
           // 胶囊删光了再打开（没有胶囊时与以前一样）

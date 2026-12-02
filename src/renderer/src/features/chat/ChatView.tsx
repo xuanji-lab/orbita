@@ -1862,7 +1862,7 @@ function ChatViewBody(props: {
         （guideline §四把这条代价写明了）。
       */}
       {session.readOnly && (
-        <Notice icon="lock">{t.chat.readOnlyTask}</Notice>
+        <Notice icon="lock">{session.migrationFailure !== null ? t.chat.migrationReadOnly(session.migrationFailure) : t.chat.readOnlyTask}</Notice>
       )}
     </>
   );

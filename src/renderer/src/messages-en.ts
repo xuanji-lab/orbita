@@ -5,6 +5,7 @@ import type { ReviewDiffErrorReason, ReviewSource } from "../../shared/review.ts
 import type { PanelUsageKey } from "../../shared/panel-usage.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
+import type { MigrationFailureKind } from "../../shared/kernel.ts";
 import { enRevealLabel, enTrashName, type FileManagerKind } from "./file-manager.ts";
 import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 /**
@@ -21,6 +22,10 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
  */
 
 /** 目录卡说明的英文版（shared/known-providers.ts 的 note 是中文，按 id 对照） */
+/** 旧会话转不成新版格式的原因（shared/kernel.ts 的 migrationFailureKind） */
+const migrationFailureReasonEn = (kind: MigrationFailureKind): string =>
+  kind === "unreadable" ? "its record file cannot be read" : kind === "unordered" ? "its record was edited by hand and is out of order" : "its record contains something this version cannot read yet";
+
 const KNOWN_NOTES: Record<string, string> = {
   deepseek: "DeepSeek official API",
   zhipu: "Zhipu open platform standard API (billed per token)",
@@ -2400,6 +2405,10 @@ export const en = {
     notSentRecovered: (n: number) => `${n} message${n === 1 ? " was" : "s were"} not sent last time and ${n === 1 ? "is" : "are"} back in ${n === 1 ? "its" : "their"} input box.`,
     readOnlyTask:
       "This task was recorded before tasks could be resumed, so it can be read but not continued. Start a new task to keep working.",
+    migrationReadOnly: (kind: MigrationFailureKind) =>
+      `This task was saved by an older version and could not be converted to the new format (${migrationFailureReasonEn(kind)}), so it can be read but not continued. Its original record is untouched. Start a new task to keep working.`,
+    migrationNotSent: (kind: MigrationFailureKind) =>
+      `That message was not sent and is back in the input box. This task was saved by an older version and could not be converted to the new format (${migrationFailureReasonEn(kind)}), so it is read-only now.`,
     noMessages: "No messages yet. Send the first one to start.",
     /** 源侧分页：触顶拉更早一页那一行 */
     loadingOlder: "Loading earlier messages…",

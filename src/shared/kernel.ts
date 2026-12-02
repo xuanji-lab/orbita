@@ -38,6 +38,21 @@ export function isDurableBookRef(piSessionFile: string): boolean {
   return piSessionFile.startsWith(DURABLE_BOOK_PREFIX);
 }
 
+/**
+ * 旧会话搬不进新内核的原因（meta.durable.failed 存的是 kernel 给的原文，里面夹着条目 id 与英文的技术细节），
+ * 归成界面上能用人话说的几类：本子里有新内核还不认识的内容 / 本子读不出来 / 本子的分支顺序被手改过。
+ * 原文出自 src/agent/legacy-migrate.ts 的 planLegacyMigration*（只有这三类会让会话转成只读，见 kernel.ts 的 unmigratable）；
+ * 认不出的返回 null（调用方照原样处理）。用 includes：主进程拒绝开轮时会在原文外面再包一句。
+ */
+export type MigrationFailureKind = "unknown-content" | "unreadable" | "unordered";
+
+export function migrationFailureKind(reason: string): MigrationFailureKind | null {
+  if (reason.includes("pi 本子里有认不出的内容")) return "unknown-content";
+  if (reason.includes("pi 本子读不出来")) return "unreadable";
+  if (reason.includes("pi 本子的当前分支不是按文件顺序写的")) return "unordered";
+  return null;
+}
+
 /** 新内核一轮的开轮命令：与旧内核的 submit 同形同源 */
 export type KernelTurnCommand = Extract<AgentCommand, { type: "submit" }>;
 

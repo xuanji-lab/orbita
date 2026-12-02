@@ -336,6 +336,8 @@ describe("旧会话惰性迁移（剧本第 10、11、13 条）", () => {
     const broken = await first.open({ library: "r.sqlite", sessionId: "s1", legacy: { piSessionFile: file }, agent: AGENT });
     assert.equal(broken.ok, false);
     if (!broken.ok) assert.match(broken.reason, /disk is full|迁移失败/);
+    // 这一次的失败（库写不进去）：不把会话转只读，下一句照常再试
+    assert.ok(!broken.ok && broken.unmigratable === undefined);
     assert.equal(await readFile(file, "utf8"), COMPACTED);
     await first.closeAll().catch(() => undefined);
 
@@ -361,9 +363,13 @@ describe("旧会话惰性迁移（剧本第 10、11、13 条）", () => {
     const failed = await kernel.open({ library: "r.sqlite", sessionId: "bad", legacy: { piSessionFile: bad }, agent: AGENT });
     assert.equal(failed.ok, false);
     if (!failed.ok) assert.match(failed.reason, /context_edit/);
+    // 本子本身迁不了：换多少次都一样，会话转只读
+    assert.ok(!failed.ok && failed.unmigratable === true);
     assert.equal(await readFile(bad, "utf8"), badRaw);
     const missing = await kernel.open({ library: "r.sqlite", sessionId: "gone", legacy: { piSessionFile: join(dir, "nope.jsonl") }, agent: AGENT });
     assert.equal(missing.ok, false);
+    // 原件找不到（被挪走、引用被改坏）：这一次的失败，不转只读
+    assert.ok(!missing.ok && missing.unmigratable === undefined);
     const fine = await kernel.open({ library: "r.sqlite", sessionId: "good", legacy: { piSessionFile: good }, agent: AGENT });
     assert.ok(fine.ok);
     await kernel.closeAll();
