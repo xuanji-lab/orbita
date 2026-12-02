@@ -39,7 +39,7 @@ export type LatexStatus =
   | "warning-only"
   /** latexmk 非零退出，或退出 0 但没产出新 PDF */
   | "compile-error"
-  /** 超时被杀。**为什么超时看 `timeoutKind`**：日志静默卡住 vs 总时长封顶 */
+  /** 超时被杀：只有总时长封顶一种（日志静默不再是失败，见 LATEX_SILENT_HINT_MS） */
   | "timeout"
   /** 被取消（应用退出：runner.cancelAll） */
   | "cancelled"
@@ -110,13 +110,11 @@ export interface LatexIssue {
   /** 类别（见 LatexDiagnosticCode）。合成出来的超时诊断现在是 `"timeout"`；起不来一类仍没有它 */
   code?: LatexDiagnosticCode;
   /**
-   * 超时的事实（`code === "timeout"` 时）。主进程不写整句中文了：`message` 是给模型看的
-   * 英文，界面按这三个数与 `kind` 用 messages 拼句子（2026-11-30 验收 D3）。
+   * 超时的事实（`code === "timeout"` 时）。主进程不写整句中文：`message` 是给模型看的英文，
+   * 界面按这两个事实用 messages 拼句子（2026-11-30 验收 D3）。
+   * 只有总时长一类（静默不再杀进程），所以这里没有 kind / silentMs。
    */
   timeout?: {
-    kind: LatexTimeoutKind;
-    /** 日志静默了多久（kind === "idle" 时有意义） */
-    silentMs: number;
     /** 从 spawn 到被杀的总时长 */
     elapsedMs: number;
     /** 被杀之前有没有看到过日志（区分「自定义 recipe 不写 .log」与「日志没了」） */
@@ -321,21 +319,18 @@ export interface LatexResult {
    */
   logTail: LatexLogTail | null;
   /**
-   * 超时的具体原因，`status === "timeout"` 时非 null：
-   * - "idle"：日志连续 LATEX_IDLE_TIMEOUT_MS 没有新的落盘变化 —— 可能是长时间
-   *   计算、等交互输入，或真的死循环。**不能据此断言是死循环**：TeX 的 .log 按
-   *   4 KiB 块落盘，合法但耗时的编译可以让 stat 连续几分钟不变（见常量注释）
-   * - "total"：总时长到达 LATEX_TOTAL_TIMEOUT_MS —— 文档在这段时间内没编完；
-   *   日志可能一直在长，也可能根本没写（自定义 recipe）
+   * 超时的具体原因，`status === "timeout"` 时非 null。
    *
-   * 两者对模型的下一步动作不同（先判断是不是真卡住 vs 拆文档/换机器），
-   * 所以不能只报 timeout。
+   * **只剩 "total" 一种**：总时长到达 LATEX_TOTAL_TIMEOUT_MS —— 文档在这段时间内
+   * 没编完；日志可能一直在长，也可能根本没写（自定义 recipe）。
+   *
+   * 原先还有 "idle"（日志静默 300 秒就杀）。那条闸会杀掉**真的在计算**的编译：
+   * TeX 在算大 TikZ / Lua / shell-escape 时本来就不写日志。现在静默只用来在编译
+   * 条上显示一句中性提示（见 LATEX_SILENT_HINT_MS 与 LatexBuildProgress.silentMs），
+   * 不再是失败结局。
    */
-  timeoutKind: LatexTimeoutKind | null;
+  timeoutKind: "total" | null;
 }
-
-/** 超时的两种原因，见 LatexResult.timeoutKind */
-export type LatexTimeoutKind = "idle" | "total";
 
 /**
  * 编译请求。`dir` 是**项目目录**（.tex 所在目录）：agent 侧相对会话 cwd 解析，
@@ -481,19 +476,17 @@ export type LatexCleanOutcome =
   | { ok: false; error: string; reason?: LatexRejectReason };
 
 /**
- * 判「卡住」的静默上限：日志连续这么久没有新的落盘变化就终止整棵进程树。
+ * 「安静了多久该提示一句」的阈值（**不是超时**，不杀进程）。
  *
- * **为什么是 300 秒而不是 issue 里写的 90 秒**：90 秒已被真机实测证伪。TeX 把
- * .log 按 **4 KiB 块** 落盘（不是每行 flush），合法但耗时的编译可以在几十分钟内
- * 一直看着“没动静”：评审用真 lualatex `\directlua` 文档实测，编译期间 stat
- * 连续 **105 秒恒为 4096 字节、mtime 不动**，结束时才变；同一文档 idle=590s 时
- * **256.8 秒成功出 PDF**，idle=90s 时 **93.1 秒被杀并误报“死循环”**。
- * 所以宁可在 5 分钟后才判卡，也不误杀一次四分钟的合法编译。
+ * 原先是 idle 超时（日志静默 300 秒就终止整棵进程树）。它杀掉的是真的在计算、
+ * 只是不写日志的编译：TeX 在大 TikZ / Lua / shell-escape 计算期间可以长时间不碰
+ * .log（.log 按 4 KiB 块落盘，实测合法编译连续 105 秒 stat 不动、256.8 秒才出
+ * PDF）。现在只有两道停手闸：总时长（LATEX_TOTAL_TIMEOUT_MS）与用户的取消键。
  *
- * 判活信号仍是日志的增长 / mtime，但结论只能是“没有新输出”，不是“死循环”
- * （文案与 timeoutKind 都按这个写）；总时长闸（LATEX_TOTAL_TIMEOUT_MS）兜底。
+ * 静默超过这个阈值时，编译条显示一句中性提示（「已 5 分钟没有新输出，可能仍在
+ * 计算」），编译结束就消失。它陈述我们观察到的事实，不断言卡住 / 死循环。
  */
-export const LATEX_IDLE_TIMEOUT_MS = 300_000;
+export const LATEX_SILENT_HINT_MS = 300_000;
 
 /**
  * 单次编译的总时长上限。静默判定之外的第二道闸：一直有输出也不能永远编下去
@@ -722,6 +715,14 @@ export interface LatexBuildProgress {
   step: string | null;
   /** latexmk 报的轮次（1 基）；没有信号时 null */
   run: number | null;
+  /**
+   * 距上一次日志增长 / mtime 变化过了多久（毫秒）。`running === false`、还没有
+   * 任何日志、或看门狗还没跑过第一拍时为 null。
+   *
+   * 界面用它决定要不要显示「安静很久，可能仍在计算」——静默**不是失败**，所以
+   * 主进程只报这个数字，不在这里判死。
+   */
+  silentMs: number | null;
 }
 
 /**

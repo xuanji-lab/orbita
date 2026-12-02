@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LatexProbe } from "./probe.ts";
 import { cleanArgv, cleanResult, LatexRunner, readLogFile, tailLines } from "./run.ts";
-import { latexMaxConcurrent, LATEX_IDLE_TIMEOUT_MS, LATEX_TOTAL_TIMEOUT_MS, type LatexResult, type LatexRunOutcome } from "../../shared/latex.ts";
+import { latexMaxConcurrent, LATEX_SILENT_HINT_MS, LATEX_TOTAL_TIMEOUT_MS, type LatexResult, type LatexRunOutcome } from "../../shared/latex.ts";
 
 const roots: string[] = [];
 const nodeExe = process.execPath;
@@ -79,7 +79,7 @@ function plainProject(): string {
 
 /**
  * 在项目里装一个假编译器（`recipe[0]` = node，脚本收项目目录作 argv[2]）。
- * 超时判据只看日志文件，所以这里的脚本要能精确控制 .log 的写入节奏。
+ * “超时 / 静默”只看日志文件，所以这里的脚本要能精确控制 .log 的写入节奏。
  */
 function fakeCompiler(dir: string, lines: string[]): void {
   const script = join(dir, "fake-compiler.mjs");
@@ -90,6 +90,23 @@ function fakeCompiler(dir: string, lines: string[]): void {
     JSON.stringify({ recipe: [nodeExe, script, "%DIR%"] }),
     "utf8",
   );
+}
+
+/**
+ * 写一行日志就安静挂着的假编译器：等 `.stop` 出现后写 PDF 退出。
+ * 静默 / 总时长 / 取消三种结局都靠测试推进注入时钟来构造，不真等 5 分钟。
+ */
+function silentCompiler(dir: string): void {
+  fakeCompiler(dir, [
+    'import { existsSync, mkdirSync, writeFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "const dir = process.argv[2];",
+    'mkdirSync(join(dir, "build"), { recursive: true });',
+    'writeFileSync(join(dir, "build", "main.log"), "starting…\\n");',
+    'const stop = join(dir, ".stop");',
+    "while (!existsSync(stop)) await new Promise((done) => setTimeout(done, 10));",
+    'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake\\n");',
+  ]);
 }
 
 /** 断言 outcome 成功并取 result（失败时把 error 抛出来，别让断言变成 undefined 爆炸） */
@@ -120,7 +137,7 @@ describe("LatexRunner —— 拒绝路径", () => {
   });
 });
 
-describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () => {
+describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程）", () => {
   test("日志持续增长就不算卡住：时钟只在日志增长时前进，结果与宿主负载无关", async () => {
     const dir = plainProject();
     // 编译器只挂着等 .stop；日志由测试进程写、时间由注入时钟推。
@@ -138,7 +155,6 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     ]);
     let clock = 0;
     const runner = new LatexRunner(probe(), {
-      idleTimeoutMs: 5_000,
       totalTimeoutMs: 600_000,
       pollIntervalMs: 10,
       now: () => clock,
@@ -147,8 +163,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     await sleep(100);
     mkdirSync(join(dir, "build"), { recursive: true });
     const log = join(dir, "build", "main.log");
-    // 20 次增长、每次逻辑时间 +4 秒（< 5 秒静默阀），累计推过 80 秒：
-    // 若看门狗不认增长，第一次静默判断就会在第 2 步之后杀掉它
+    // 20 次增长、每次逻辑时间 +4 秒，累计推过 80 秒：没有增长就杀的话早被杀了
     for (let i = 0; i < 20; i += 1) {
       appendFileSync(log, `[${String(i)}] 建字体缓存…\n`);
       clock += 4_000;
@@ -161,47 +176,93 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     assert.equal(result.pages, 2);
   });
 
-  test("日志静默到点：杀进程树，status timeout + timeoutKind idle；文案不断言死循环", async () => {
+  test("静默 301 秒：进程仍在跑，buildProgress 报出静默时长（提示不是失败）", async () => {
     const dir = plainProject();
-    // 只写一行日志就挂住：之后一直没有新输出，就是死循环的样子
-    fakeCompiler(dir, [
-      'import { mkdirSync, writeFileSync } from "node:fs";',
-      'import { join } from "node:path";',
-      "const dir = process.argv[2];",
-      'mkdirSync(join(dir, "build"), { recursive: true });',
-      'writeFileSync(join(dir, "build", "main.log"), "starting…\\n");',
-      "setTimeout(() => undefined, 60000);",
-    ]);
-    const runner = new LatexRunner(probe(), { idleTimeoutMs: 400, totalTimeoutMs: 30_000, pollIntervalMs: 50 });
-    const started = Date.now();
-    const result = resultOf(await runner.compile({ dir }));
-    const elapsed = Date.now() - started;
+    silentCompiler(dir);
+    let clock = 0;
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
+    const pending = runner.compile({ dir });
+    // 让看门狗先看到日志（建立静默起点），再推过阈值
+    await sleep(150);
+    clock = 301_000;
+    await sleep(100);
+    const progress = runner.buildProgress(dir);
+    assert.equal(progress.running, true, "301 秒静默不能杀掉还在跑的编译");
+    assert.ok(
+      (progress.silentMs ?? 0) >= LATEX_SILENT_HINT_MS,
+      `silentMs 应为 ≥ ${String(LATEX_SILENT_HINT_MS)}，拿到 ${String(progress.silentMs)}`,
+    );
+    writeFileSync(join(dir, ".stop"), "");
+    const result = resultOf(await withDeadline(pending, 20_000, "静默之后编不完"));
+    assert.equal(result.status, "ok");
+    assert.equal(result.timeoutKind, null);
+    // 编完之后不再报静默（提示条自然消失）
+    assert.equal(runner.buildProgress(dir).silentMs, null);
+  });
+
+  test("静默到 400 秒才编完：成功，没有被杀；提示期间仍是 running", async () => {
+    const dir = plainProject();
+    silentCompiler(dir);
+    let clock = 0;
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
+    const pending = runner.compile({ dir });
+    await sleep(150);
+    clock = 250_000;
+    await sleep(60);
+    assert.equal(runner.buildProgress(dir).running, true);
+    clock = 400_000;
+    await sleep(60);
+    assert.equal(runner.buildProgress(dir).running, true, "400 秒还不到总时长，不该被杀");
+    writeFileSync(join(dir, ".stop"), "");
+    const result = resultOf(await withDeadline(pending, 20_000, "400 秒静默后编不完"));
+    assert.equal(result.status, "ok");
+    assert.equal(result.timeoutKind, null);
+  });
+
+  test("静默到 600 秒：总时长封顶，status timeout + timeoutKind total", async () => {
+    const dir = plainProject();
+    silentCompiler(dir);
+    let clock = 0;
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
+    const pending = runner.compile({ dir });
+    await sleep(150);
+    clock = 600_000;
+    const result = resultOf(await withDeadline(pending, 20_000, "总时长闸没有杀掉进程"));
     assert.equal(result.status, "timeout");
-    assert.equal(result.timeoutKind, "idle");
-    assert.ok(elapsed >= 400, `只等了 ${elapsed}ms，静默超时没生效`);
-    assert.ok(elapsed < 10_000, `等了 ${elapsed}ms，静默超时没有尽快生效`);
-    // 日志按 4 KiB 块落盘，合法但耗时的编译也会长时间不动，所以不能断言“卡住”。
-    // message 给模型（英文）；界面用 timeout 事实按语言拼（messages 的 timeout*）。
+    // 自动停手只剩总时长一类：静默 600 秒也不会先被 idle 闸杀掉
+    assert.equal(result.timeoutKind, "total");
+    // message 给模型（英文）；界面用 timeout 事实（elapsedMs / sawLog）按语言拼
     assert.equal(result.errors[0]?.code, "timeout");
-    assert.equal(result.errors[0]?.timeout?.kind, "idle");
-    assert.ok((result.errors[0]?.timeout?.silentMs ?? 0) >= 400);
-    assert.match(result.errors[0]?.message ?? "", /no new log output for \d+\.\d s/);
-    assert.match(result.errors[0]?.message ?? "", /long computation/);
-    assert.doesNotMatch(result.errors[0]?.message ?? "", /Compilation is stuck/);
-    // 挂死的进程被杀了：runner 手里不再有子进程（cancelAll 是幂等的空转）
+    assert.equal(result.errors[0]?.timeout?.sawLog, true);
+    assert.match(result.errors[0]?.message ?? "", /hit the total time limit/);
+    assert.doesNotMatch(result.errors[0]?.message ?? "", /no new log output/);
     runner.cancelAll();
   });
 
-  test("日志一份都没生成：不算静默，交给总时长闸（区分 timeoutKind total）", async () => {
+  test("静默 350 秒时用户取消：cancelled，不是 timeout", async () => {
+    const dir = plainProject();
+    silentCompiler(dir);
+    let clock = 0;
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 600_000, pollIntervalMs: 10, now: () => clock });
+    const pending = runner.compile({ dir });
+    await sleep(150);
+    clock = 350_000;
+    await sleep(60);
+    assert.equal(runner.cancel(dir), true);
+    const result = resultOf(await withDeadline(pending, 20_000, "取消后编译应当收尾"));
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.timeoutKind, null);
+  });
+
+  test("日志一份都没生成：静默不累计，交给总时长闸（timeoutKind total）", async () => {
     const dir = texProject([nodeExe, ...HANG]);
-    const runner = new LatexRunner(probe(), { idleTimeoutMs: 200, totalTimeoutMs: 700, pollIntervalMs: 50 });
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 700, pollIntervalMs: 50 });
     const started = Date.now();
     const result = resultOf(await runner.compile({ dir }));
     const elapsed = Date.now() - started;
     assert.equal(result.status, "timeout");
-    assert.equal(result.timeoutKind, "total", "没有日志时不能按静默判卡住");
+    assert.equal(result.timeoutKind, "total", "没有日志时静默没有依据，只能交给总时长闸");
     assert.ok(elapsed >= 700, `只等了 ${elapsed}ms，总时长闸没生效`);
-    assert.equal(result.errors[0]?.timeout?.kind, "total");
     assert.equal(result.errors[0]?.timeout?.sawLog, false);
     assert.match(result.errors[0]?.message ?? "", /total time limit/);
     // 日志一份都没生成（自定义 recipe 不写 .log）：文案要说清“没有可用的日志输出”
@@ -214,7 +275,6 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     fakeCompiler(dir, ["setTimeout(() => undefined, 60000);"]);
     let clock = 0;
     const runner = new LatexRunner(probe(), {
-      idleTimeoutMs: 5_000,
       totalTimeoutMs: 120_000,
       pollIntervalMs: 10,
       now: () => clock,
@@ -231,7 +291,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     clock += 2_000; // 先让看门狗看到一次增长
     await sleep(50);
     rmSync(log, { force: true }); // 轮换：日志消失
-    clock = 20_000; // 逻辑上已超过 idle，但一份日志都不存在
+    clock = 400_000; // 逻辑上早已超过旧的 300 秒静默阈值，但一份日志都不存在
     await sleep(100);
     assert.equal(settled, false, "日志被删不能当成静默杀掉");
     // 继续推逻辑时间直到总时长闸到点：无论 spawn 落在哪个逻辑时刻，都能超过总时长
@@ -249,7 +309,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
 
   test("取消：cancelAll 杀掉在编的进程，回 cancelled 而不是挂着", async () => {
     const dir = texProject([nodeExe, ...HANG]);
-    const runner = new LatexRunner(probe(), { idleTimeoutMs: 30_000, totalTimeoutMs: 30_000 });
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 30_000 });
     const pending = runner.compile({ dir });
     await sleep(300);
     runner.cancelAll();
@@ -318,11 +378,11 @@ describe("latexMaxConcurrent —— 内存阀值边界", () => {
     assert.equal(latexMaxConcurrent(16_000_000_000), 1);
   });
 
-  test("默认值：idle 300 秒（90 秒已被实测证伪）、总时长 10 分钟", () => {
-    assert.equal(LATEX_IDLE_TIMEOUT_MS, 300_000);
+  test("默认值：静默提示 5 分钟（不是超时）、总时长 10 分钟", () => {
+    assert.equal(LATEX_SILENT_HINT_MS, 300_000);
     assert.equal(LATEX_TOTAL_TIMEOUT_MS, 600_000);
-    // 总时长闸必须比静默闸长，否则 idle 永远轮不到
-    assert.ok(LATEX_TOTAL_TIMEOUT_MS > LATEX_IDLE_TIMEOUT_MS);
+    // 提示阈值必须比总时长闸短，否则提示永远轮不到
+    assert.ok(LATEX_TOTAL_TIMEOUT_MS > LATEX_SILENT_HINT_MS);
   });
 });
 
@@ -724,7 +784,7 @@ describe("LatexRunner —— 清理辅助文件", () => {
     // 不能把 HANG（那是 texProject 的 argv 片段：-e + 表达式）当脚本体传进来——
     // 写进 .mjs 的第一行 `-e` 是语法错误，node 立刻退出、锁随之释放，clean 会合理地放行。
     fakeCompiler(dir, ["setTimeout(() => undefined, 60_000);"]);
-    const runner = new LatexRunner(probe(), { idleTimeoutMs: 60_000, totalTimeoutMs: 60_000 });
+    const runner = new LatexRunner(probe(), { totalTimeoutMs: 60_000 });
     const compiling = runner.compile({ dir });
     await sleep(200);
     const outcome = await runner.clean(dir);

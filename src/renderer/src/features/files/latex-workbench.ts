@@ -8,7 +8,7 @@
 import type { LatexIssue, LatexResolvedPackage, LatexStatus } from "@shared/latex";
 // 值导入走相对路径（带 .ts）：`node --test` 不认 vite / tsconfig 的 @shared 别名，
 // 类型导入会被剥掉所以无所谓，函数导入会在加载时就找不到模块。
-import { miktexPendingOf } from "../../../../shared/latex.ts";
+import { LATEX_SILENT_HINT_MS, miktexPendingOf } from "../../../../shared/latex.ts";
 import { LATEX_RECIPE_PRESETS, latexRecipePreset } from "../../../../shared/latex-recipes.ts";
 import type { LatexBuildSummary } from "./latex-build-store.ts";
 
@@ -46,6 +46,18 @@ export function latexBarState(input: {
   if (input.stale) return "dirty";
   if (input.hasPdf && (input.lastStatus === "ok" || input.lastStatus === "warning-only")) return "success";
   return "idle";
+}
+
+/**
+ * 编译中安静了多久该提示一句（分钟数）；不到阈值回 null。
+ *
+ * **这是提示不是失败**：静默不杀进程（见 shared 的 LATEX_SILENT_HINT_MS），这里只
+ * 把「已 N 分钟没有新输出」交给状态行，编译结束自然消失。分钟取整向下：300 秒
+ * 整就是「已 5 分钟」。
+ */
+export function silentHintMinutes(silentMs: number | null): number | null {
+  if (silentMs === null || silentMs < LATEX_SILENT_HINT_MS) return null;
+  return Math.floor(silentMs / 60_000);
 }
 
 /**

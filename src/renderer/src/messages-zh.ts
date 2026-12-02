@@ -3298,14 +3298,13 @@ export const zh: Messages = {
     idleNoPdf: "还没有 PDF",
     dirty: "源码有改动，PDF 还是旧的",
     running: (elapsed) => `编译中… ${elapsed}`,
+    runningSilent: (minutes, elapsed) => `已 ${minutes} 分钟没有新输出，可能仍在计算 · ${elapsed}`,
     success: (pages, duration) => `成功 · ${pages} 页 · ${duration}`,
     successNoPages: (duration) => `成功 · ${duration}`,
     failed: (errors, duration) => `失败 · ${errors} · ${duration}`,
     failedShort: (duration) => `失败 · ${duration}`,
     cancelled: "编译已取消",
-    /* ---------- 编译超时（主进程只给 kind / 时长 / 有没有日志，句子在这里拼） ---------- */
-    timeoutIdle: (seconds) =>
-      `编译连续 ${seconds} 秒没有新的日志输出（可能是长时间计算、等待输入，或死循环），已终止整棵进程树。`,
+    /* ---------- 编译超时（主进程只给时长 / 有没有日志，句子在这里拼） ---------- */
     timeoutTotalNoLog: (seconds) =>
       `编译到达总时长上限（用时 ${seconds} 秒），且没有可用的日志输出（自定义 recipe 可能不写 .log），已终止整棵进程树。`,
     timeoutTotal: (seconds) =>

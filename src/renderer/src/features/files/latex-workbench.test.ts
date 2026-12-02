@@ -23,6 +23,7 @@ import {
   packageNoteKind,
   pdfStale,
   shortcutLabel,
+  silentHintMinutes,
   successStatus,
 } from "./latex-workbench.ts";
 import { zh } from "../../messages-zh.ts";
@@ -33,6 +34,20 @@ const issue = (kind: LatexIssue["kind"], file: string | null, line: number | nul
   file,
   line,
   message,
+});
+
+describe("silentHintMinutes —— 安静很久只是一句提示", () => {
+  test("不到 300 秒不提示（299 秒也是编译中）", () => {
+    assert.equal(silentHintMinutes(null), null);
+    assert.equal(silentHintMinutes(0), null);
+    assert.equal(silentHintMinutes(299_999), null);
+  });
+
+  test("到 300 秒提示「5 分钟」，超过按分钟向下取整", () => {
+    assert.equal(silentHintMinutes(300_000), 5);
+    assert.equal(silentHintMinutes(359_999), 5);
+    assert.equal(silentHintMinutes(600_000), 10);
+  });
 });
 
 describe("latexBarState", () => {
