@@ -33,6 +33,34 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.terminalRuntimeTimeout;
     case "terminal-runtime-exited":
       return t.failures.terminalRuntimeExited;
+    case "doc-unsupported":
+      return t.failures.docUnsupported(failure.path);
+    case "doc-outside":
+      return t.failures.docOutside(failure.path);
+    case "doc-not-file":
+      return t.failures.docNotFile(failure.path);
+    case "doc-too-large":
+      return t.failures.docTooLarge(failure.bytes, failure.path);
+    case "doc-write-too-large":
+      return t.failures.docWriteTooLarge;
+    case "doc-no-workspace":
+      return t.failures.docNoWorkspace;
+    case "doc-name-exhausted":
+      return t.failures.docNameExhausted;
+    case "doc-not-image":
+      return t.failures.docNotImage(failure.path);
+    case "doc-image-too-large":
+      return t.failures.docImageTooLarge;
+    case "doc-image-no-dir":
+      return t.failures.docImageNoDir;
+    case "doc-attachment-outside":
+      return t.failures.docAttachmentOutside;
+    case "doc-image-name-conflict":
+      return t.failures.docImageNameConflict;
+    case "doc-export-no-print":
+      return t.failures.docExportNoPrint;
+    case "doc-export-pages-mismatch":
+      return t.failures.docExportPagesMismatch(failure.pdfPages, failure.deckPages);
   }
 }
 

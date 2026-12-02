@@ -12,6 +12,7 @@ import type { FileRoot } from "../../shared/files.ts";
 import { attachmentDir, imageMarkdown, safeAttachmentName, uniqueAttachmentName } from "../../shared/ofm/attach.ts";
 import { isImageName } from "../../shared/ofm/syntax.ts";
 import { resolveOfmTarget } from "../../shared/ofm/resolve.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import { isInside } from "../path-boundary.ts";
 
@@ -150,29 +151,29 @@ export async function saveAttachment(
   source: { kind: "bytes"; name: string; bytes: Uint8Array } | { kind: "file"; path: string },
 ): Promise<DocInserted> {
   const owner = await rootOfDoc(roots, docReal);
-  if (owner === null) throw new Error("文档不在任何可写的目录里，无处放图片");
+  if (owner === null) throw uiFailure({ code: "doc-image-no-dir" });
   const rootBase = owner.base;
   const originalName = source.kind === "bytes" ? source.name : basename(source.path);
   const name0 = safeAttachmentName(originalName);
-  if (!isImageName(name0)) throw new Error(`不是图片文件：${originalName}`);
-  if (source.kind === "bytes" && source.bytes.byteLength > IMAGE_MAX_BYTES) throw new Error("图片太大（超过 25 MB）");
+  if (!isImageName(name0)) throw uiFailure({ code: "doc-not-image", path: originalName });
+  if (source.kind === "bytes" && source.bytes.byteLength > IMAGE_MAX_BYTES) throw uiFailure({ code: "doc-image-too-large" });
   if (source.kind === "file") {
     const info = await stat(source.path);
-    if (!info.isFile()) throw new Error(`不是文件：${source.path}`);
-    if (info.size > IMAGE_MAX_BYTES) throw new Error("图片太大（超过 25 MB）");
+    if (!info.isFile()) throw uiFailure({ code: "doc-not-file", path: source.path });
+    if (info.size > IMAGE_MAX_BYTES) throw uiFailure({ code: "doc-image-too-large" });
   }
   const { base, vault } = await findVault(rootBase, docReal);
   const setting = vault ? await readAttachmentSetting(base) : undefined;
   const docDir = toPosix(relative(base, dirname(docReal)));
   const dirRel = attachmentDir({ vault, setting, docDir });
   const targetDir = join(base, ...dirRel.split("/").filter((part) => part !== ""));
-  if (!isInside(rootBase, targetDir)) throw new Error("附件目录不在工作区内");
+  if (!isInside(rootBase, targetDir)) throw uiFailure({ code: "doc-attachment-outside" });
   await mkdir(targetDir, { recursive: true });
   const taken = new Set<string>();
   for (const entry of await readdir(targetDir)) taken.add(entry.toLowerCase());
   const name = uniqueAttachmentName(name0, (candidate) => taken.has(candidate.toLowerCase()));
   const target = join(targetDir, name);
-  if (await exists(target)) throw new Error("附件重名，请重试");
+  if (await exists(target)) throw uiFailure({ code: "doc-image-name-conflict" });
   if (source.kind === "bytes") await writeBytesAtomic(target, source.bytes);
   else await copyFile(source.path, target);
   dropIndex(rootBase);

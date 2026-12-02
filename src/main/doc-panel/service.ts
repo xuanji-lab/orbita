@@ -13,6 +13,7 @@
  *   个别平台 fs.watch 丢事件），两边撞上的重复事件由 renderer 按摘要去重。
  */
 import { createHash } from "node:crypto";
+import { uiFailure } from "../../shared/failure.ts";
 import { watch, type FSWatcher } from "node:fs";
 import { access, constants, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
@@ -64,7 +65,7 @@ const isDocFilePath = (path: string): boolean => isMarkdownPath(path) || isDeckP
  * 越界 / 不存在 / 不是 .md 一律抛——这条通道不能变成读写任意文件的后门。
  */
 export async function resolveDocPath(roots: readonly FileRoot[], path: string): Promise<string> {
-  if (!isDocFilePath(path)) throw new Error(`只能打开文档文件（.md / .markdown / .txt）或 .slides.json：${path}`);
+  if (!isDocFilePath(path)) throw uiFailure({ code: "doc-unsupported", path });
   const allowed = roots.filter((root) => root.exists && WRITABLE_KINDS.has(root.kind)).map((root) => root.path);
   const real = await realpathInside(path, allowed);
   if (real === null) {
@@ -76,11 +77,11 @@ export async function resolveDocPath(roots: readonly FileRoot[], path: string): 
       gone = isNotFound(cause) && allowed.some((root) => isInside(root, path));
     }
     if (gone) throw new Error(`${DOC_GONE}: 文件被移走或删除了`);
-    throw new Error(`「${path}」不在这条会话允许的目录里`);
+    throw uiFailure({ code: "doc-outside", path });
   }
-  if (!isDocFilePath(real)) throw new Error(`只能打开文档文件（.md / .markdown / .txt）或 .slides.json：${real}`);
+  if (!isDocFilePath(real)) throw uiFailure({ code: "doc-unsupported", path: real });
   const stats = await stat(real);
-  if (!stats.isFile()) throw new Error(`不是文件：${real}`);
+  if (!stats.isFile()) throw uiFailure({ code: "doc-not-file", path: real });
   return real;
 }
 
@@ -91,7 +92,7 @@ export function detectEol(raw: string): "lf" | "crlf" {
 
 async function readRawAt(real: string): Promise<{ file: DocFile; eol: "lf" | "crlf"; mode: number }> {
   const stats = await stat(real);
-  if (stats.size > DOC_MAX_BYTES) throw new Error(`文件太大（${stats.size} 字节），不当文档打开：${real}`);
+  if (stats.size > DOC_MAX_BYTES) throw uiFailure({ code: "doc-too-large", bytes: stats.size, path: real });
   const raw = await readFile(real, "utf8");
   const text = normalizeNewlines(raw);
   return {
@@ -126,7 +127,7 @@ export async function writeDoc(roots: readonly FileRoot[], req: DocWriteRequest)
 
 async function writeDocAt(real: string, req: DocWriteRequest): Promise<DocWriteResult> {
   const text = normalizeNewlines(req.text);
-  if (Buffer.byteLength(text) > DOC_MAX_BYTES) throw new Error("文档太大，不写");
+  if (Buffer.byteLength(text) > DOC_MAX_BYTES) throw uiFailure({ code: "doc-write-too-large" });
   const { file: current, eol, mode } = await readRawAt(real);
   if (current.hash !== req.expectedHash) return { ok: false, reason: "conflict", file: current };
   // 内容没变就不写：不白动 mtime，也不制造一次自己的回声
@@ -145,7 +146,7 @@ async function writeDocAt(real: string, req: DocWriteRequest): Promise<DocWriteR
 /** 新建：工作区根下，重名加序号（`未命名文档 2.md`）。根不存在不建，报出来 */
 export async function createDoc(roots: readonly FileRoot[], req: DocCreateRequest): Promise<DocCreated> {
   const root = roots.find((candidate) => candidate.kind === "workspace" && candidate.exists);
-  if (root === undefined) throw new Error("工作区目录不存在，无处新建文档");
+  if (root === undefined) throw uiFailure({ code: "doc-no-workspace" });
   const base = req.kind === "slides" ? NEW_DECK_NAME : NEW_DOC_NAME;
   const ext = req.kind === "slides" ? ".slides.json" : ".md";
   for (let n = 1; n < 1000; n += 1) {
@@ -168,7 +169,7 @@ export async function createDoc(roots: readonly FileRoot[], req: DocCreateReques
     const real = await realpath(path);
     return { path: real, text: initial, hash: hashText(initial), modifiedAt: (await stat(real)).mtimeMs };
   }
-  throw new Error("同名文档太多，换个名字再建");
+  throw uiFailure({ code: "doc-name-exhausted" });
 }
 
 /** 列表扫描时不进的目录：依赖与构建产物里的 .md 不是用户的文档 */

@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DOC_PICKER_LIMIT, docTitle, type DocKind, type DocListEntry } from "@shared/doc";
 import type { TextQuote } from "@shared/quote";
 import { api } from "../../api";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { failMessage } from "../../fail-message.ts";
 import { Icon } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { PanelIconButton, PanelLine, PanelTitle, RightPanelFrame } from "../../shell/RightPanel";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
 import { formatAge } from "../files/tree-view";
 import { DocEditPane } from "./DocEditPane";
 import { baseOfPath, dirOfPath, initialOpenPath, splitWhere } from "./doc-entry.ts";
@@ -50,6 +50,7 @@ export function DocsPanel(props: {
   openRequest?: { path: string; nonce: number } | null;
 }) {
   const t = useT();
+  const language = useLocale();
   const { workspaceId } = props;
   const { kind } = props;
   // 会话 id 只在挂载时取一次：从首页发第一句话、新会话诞生时面板要原地留着（App 的 panelFromHome），
@@ -86,12 +87,12 @@ export function DocsPanel(props: {
       setListError(null);
       return { rememberedExists: listing.rememberedExists };
     } catch (cause) {
-      setListError(ipcErrorText(cause));
+      setListError(failMessage(cause, t, language));
       setEntries([]);
       setMore(false);
       return { rememberedExists: false };
     }
-  }, [sessionId, workspaceId, kind, scope]);
+  }, [sessionId, workspaceId, kind, scope, t, language]);
 
   // 打开面板：列出这一类最近的几份；上次从这里打开的那份还在就接着开它，否则空态
   useEffect(() => {
@@ -143,7 +144,7 @@ export function DocsPanel(props: {
         void reload();
       })
       .catch((cause: unknown) => {
-        setActionError(t.doc.newFailed(ipcErrorText(cause)));
+        setActionError(t.doc.newFailed(failMessage(cause, t, language)));
       });
   };
 

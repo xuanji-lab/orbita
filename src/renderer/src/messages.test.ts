@@ -74,6 +74,11 @@ const ALLOWED_LATIN = new Set([
   // 文档格式名（PDF 预览与引用、docx 轻量编辑）
   "PDF",
   "docx",
+  // 文档面板「只能打开文档文件」一句里的扩展名（2026-12-02 从主进程迁进 zh 表，逐字保留）
+  "md",
+  "markdown",
+  "txt",
+  "slides.json",
   // 其他应用的名字（docx 只读 / 密码提示里指的就是 Word）
   "Word",
   // 格式记号（环境变量 / 请求头一行的写法，原样照填）

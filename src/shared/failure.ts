@@ -19,6 +19,20 @@ export interface UiFailureParams {
   "terminal-start-timeout": {};
   "terminal-runtime-timeout": {};
   "terminal-runtime-exited": {};
+  "doc-unsupported": { path: string };
+  "doc-outside": { path: string };
+  "doc-not-file": { path: string };
+  "doc-too-large": { bytes: number; path: string };
+  "doc-write-too-large": {};
+  "doc-no-workspace": {};
+  "doc-name-exhausted": {};
+  "doc-not-image": { path: string };
+  "doc-image-too-large": {};
+  "doc-image-no-dir": {};
+  "doc-attachment-outside": {};
+  "doc-image-name-conflict": {};
+  "doc-export-no-print": {};
+  "doc-export-pages-mismatch": { pdfPages: number; deckPages: number };
 }
 
 export type UiFailureCode = keyof UiFailureParams;
@@ -39,6 +53,20 @@ const UI_FAILURE_CODES = [
   "terminal-start-timeout",
   "terminal-runtime-timeout",
   "terminal-runtime-exited",
+  "doc-unsupported",
+  "doc-outside",
+  "doc-not-file",
+  "doc-too-large",
+  "doc-write-too-large",
+  "doc-no-workspace",
+  "doc-name-exhausted",
+  "doc-not-image",
+  "doc-image-too-large",
+  "doc-image-no-dir",
+  "doc-attachment-outside",
+  "doc-image-name-conflict",
+  "doc-export-no-print",
+  "doc-export-pages-mismatch",
 ] as const satisfies readonly UiFailureCode[];
 
 type AllCodesListed = Exclude<UiFailureCode, (typeof UI_FAILURE_CODES)[number]>;
@@ -100,6 +128,18 @@ export function uiFailureOf(value: unknown): UiFailure | null {
   if (value instanceof Error) return uiFailureFromText(value.message);
   if (typeof value !== "object" || value === null) return null;
   return isUiFailure(value) ? value : null;
+}
+
+/**
+ * 给**模型 / 日志**看的技术描述：码 + 参数，英文、不是界面句子。
+ * agent 的工具回执把 `uiFailure` 抛上来的东西翻成这个，模型才看得懂发生了什么
+ * （界面文案仍然只由 renderer 拼）。
+ */
+export function uiFailureText(failure: UiFailure): string {
+  const params = Object.entries(failure)
+    .filter(([key]) => key !== "code")
+    .map(([key, value]) => `${key}=${String(value)}`);
+  return params.length === 0 ? failure.code : `${failure.code} (${params.join(", ")})`;
 }
 
 /** 形状校验：码在清单里，参数只有原始值（拒绝把任意载荷当成失败对象） */

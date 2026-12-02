@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
+import { DOC_GONE } from "../../../../shared/doc.ts";
+import { failMessage } from "../../fail-message.ts";
 import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { useLocale, useT } from "../../locale.ts";
 import type { DocFile, DocTarget } from "../../../../shared/doc.ts";
 import { DocSession, type ExternalChange, type MergeFn, type SyncState } from "./doc-session.ts";
 
@@ -44,6 +47,8 @@ export function useOpenDoc(
   externalRef.current = onExternal;
   const liveRef = useRef(live);
   liveRef.current = live;
+  const t = useT();
+  const language = useLocale();
   const sessionId = target?.sessionId ?? null;
   const workspaceId = target?.workspaceId ?? null;
   const path = target?.path ?? null;
@@ -77,6 +82,7 @@ export function useOpenDoc(
           },
           file,
           {
+            describeFailure: (cause) => failMessage(cause, t, language),
             onState: (next, message) =>
               setState((prev) => (prev.session === created ? { ...prev, state: next, syncError: message } : prev)),
             onExternal: (change) => externalRef.current(change),
@@ -98,7 +104,14 @@ export function useOpenDoc(
         window.addEventListener("pagehide", flushNow);
       } catch (cause) {
         if (!cancelled) {
-          setState({ ...IDLE, phase: "error", loadError: ipcErrorText(cause) });
+          // 「文件被移走」靠 DOC_GONE 前缀判（面板要换成 goneNotice，不展示原因）；
+          // 其余失败才走统一出口，英文界面不露主进程的中文
+          const raw = ipcErrorText(cause);
+          setState({
+            ...IDLE,
+            phase: "error",
+            loadError: raw.startsWith(DOC_GONE) ? raw : failMessage(cause, t, language),
+          });
         }
       }
     })();
@@ -112,7 +125,7 @@ export function useOpenDoc(
       void api.docs.unwatch(req).catch(() => undefined);
       void session?.close();
     };
-  }, [sessionId, workspaceId, path]);
+  }, [sessionId, workspaceId, path, t, language]);
 
   return state;
 }
