@@ -10863,13 +10863,14 @@ a.latex-setup-action {
   font-size: var(--font-size-sm);
 }
 
+/* 改动对照的红 / 绿高亮压在 PDF 页面上——页面永远是白纸，与界面主题无关。用状态色的半透明
+   叠色（与默认搜索高亮同一配方：color-mix + multiply），不用 *-soft：玄 / 黛主题下 *-soft 是
+   深色实底，盖在白纸黑字上把那一句涂成一块黑红（2026-12 Mac 验收）。 */
 .pdf-find-mark[data-tone="red"] {
-  background: var(--color-danger-soft);
-  text-decoration: line-through;
+  background: color-mix(in srgb, var(--color-danger) 30%, transparent);
 }
 .pdf-find-mark[data-tone="green"] {
-  background: var(--color-success-soft);
-  text-decoration: underline;
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
 }
 
 /* ============================================================
