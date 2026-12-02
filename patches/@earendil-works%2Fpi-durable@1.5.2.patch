@@ -1,0 +1,43 @@
+diff --git a/dist/harness/generation.js b/dist/harness/generation.js
+index 27e60bb9b479b5600a7314f13bba25177a5e47d9..e0986ea9c9dcd544b9a017112a69ad02a819e2b7 100644
+--- a/dist/harness/generation.js
++++ b/dist/harness/generation.js
+@@ -1,4 +1,5 @@
+ import { copyJson } from "@earendil-works/chord/json";
++import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
+ import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
+ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+@@ -306,7 +307,9 @@ function createToolTask(tx, runtime, assistant, callId, unoffered) {
+ function thresholdCompaction(view, planned, contextWindow, policy) {
+     if (!policy.enabled || contextWindow <= 0)
+         return undefined;
+-    const tokens = estimateContext(view, planned.flatMap((entry) => entry.model ?? []));
++    // [orbita patch] The measured usage already paid for a system prompt the transcript does not record (history
++    // migrated from another runtime): the planned system entries are not new to that request, so they are not added.
++    const tokens = estimateContext(view, systemPaidByMeasured(view) ? [] : planned.flatMap((entry) => entry.model ?? []));
+     const blocking = contextWindow - policy.reserveTokens;
+     const background = blocking - policy.backgroundTokens;
+     const over = tokens > blocking ? "blocking" : policy.backgroundTokens > 0 && tokens > background ? "background" : undefined;
+@@ -314,6 +317,21 @@ function thresholdCompaction(view, planned, contextWindow, policy) {
+         return undefined;
+     return over;
+ }
++/**
++ * [orbita patch] Whether the newest measured assistant after the head marker (the one `estimateContext` counts) was
++ * answered with no system entry anywhere before it: its request carried a system prompt recorded elsewhere.
++ */
++function systemPaidByMeasured(view) {
++    const after = view.head?.id ?? Number.NEGATIVE_INFINITY;
++    for (let index = view.entries.length - 1; index >= 0; index--) {
++        if (view.entries[index].id <= after)
++            continue;
++        if (view.contributions[index].some((message) => message.role === "assistant" && calculateContextTokens(message.usage) > 0)) {
++            return !view.entries.slice(0, index).some((entry) => SystemEntry.is(entry));
++        }
++    }
++    return false;
++}
+ /** Error text for a generation whose blocking compaction ended without completing. */
+ function compactionFailure(outcome) {
+     switch (outcome.status) {

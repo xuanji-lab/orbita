@@ -18,6 +18,7 @@ import { IntentConfirmWaiter } from "./intent-confirm-wait.ts";
 import { KernelPool, SessionHistoryDoc, SessionIndexDoc } from "./kernel.ts";
 import { compactionSummary, contextUsage, KernelSessions, unansweredSinceCompaction } from "./kernel-session.ts";
 import type { KernelTurnRuntime } from "./kernel-turn.ts";
+import { book, user as bookUser } from "./legacy-book-fixture.ts";
 import { McpHub } from "./mcp.ts";
 import { isToolReply, RequestBroker, toolReplyResult } from "./request-broker.ts";
 import { writtenByOtherSession } from "./web-artifacts.ts";
@@ -713,6 +714,35 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     await r.until((event) => r.events.filter(idle()).length >= 4 && idle()(event));
     const next = r.events.filter((event) => event.type === "stats" && event.persist === true).at(-1);
     assert.ok(next?.type === "stats" && typeof next.stats.contextUsage?.tokens === "number", JSON.stringify(next));
+  });
+
+  /** 旧本子：8 轮长历史（够切出一段压缩），每次回答的真实用量都是 used；接着发一句，看有没有先压缩 */
+  const firstTurnAfterMigration = async (used: number): Promise<string[]> => {
+    const cwd = await tempDir();
+    const usage = { input: used, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: used, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const legacy = join(cwd, "old.jsonl");
+    await writeFile(
+      legacy,
+      book(
+        Array.from({ length: 8 }, (_, turn) => [
+          bookUser(`u${turn}`, `第 ${turn} 轮`.padEnd(20_000, "史")),
+          { type: "message", id: `a${turn}`, message: { role: "assistant", content: [{ type: "text", text: "答" }], api: "faux", provider: "faux", model: "tiny", usage, stopReason: "stop", timestamp: 2 } },
+        ]).flat(),
+      ),
+    );
+    faux.setResponses([fauxAssistantMessage("## Goal\n摘要"), fauxAssistantMessage("接着答"), fauxAssistantMessage("接着答")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd, { text: "接着聊", piSessionFile: legacy }));
+    await r.until(idle());
+    return phases(r.events);
+  };
+
+  it("迁移来的旧会话：第一句之前的压缩判断与旧内核同口径（旧本子最后一次回答的真实用量），系统提示与工具声明不再多算一遍", async () => {
+    // 窗口 100k、保留 20% → 线在 80k。旧本子最后一次回答实际用了 79k（含当时的系统提示与工具声明）：旧内核发送前只看这个数，不压；
+    // 以前新内核在它上面再加一遍这一轮要写的系统提示 + 工具声明（约 2 万），过线先压
+    assert.ok(!(await firstTurnAfterMigration(79_000)).includes("compaction"));
+    // 真过线（81k）：旧内核发送前也会压，这里照样压
+    assert.ok((await firstTurnAfterMigration(81_000)).includes("compaction"));
   });
 
   it("停止一次正在进行的压缩：与旧内核一样报一行 Compaction cancelled，再 idle", async () => {

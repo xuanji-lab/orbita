@@ -45,3 +45,24 @@ patch 在 pi-ai 而不在 Orbita 侧：AgentSession 的 `_isRetryableError` 是�
 
 **行为守卫**：`src/agent/retry-4xx-patch.test.ts`（纯判定含 502 仍重试的对照组；另断言 pi-durable 用的正是顶层这份
 打过 patch 的 pi-ai，它的对话与压缩两条重试路径都调这个函数）。pi 升级后若原生按状态码判，删掉这段 patch。
+
+## @earendil-works/pi-durable — 迁移来的历史：发送前的压缩判断不把系统提示多算一遍
+
+`dist/harness/generation.js`（`thresholdCompaction`，加 `systemPaidByMeasured`）：
+
+```diff
+- const tokens = estimateContext(view, planned.flatMap((entry) => entry.model ?? []));
++ const tokens = estimateContext(view, systemPaidByMeasured(view) ? [] : planned.flatMap((entry) => entry.model ?? []));
+```
+
+`systemPaidByMeasured`：`estimateContext` 拿来当基数的那条回答（head 之后最新的、usage > 0 的 assistant）之前，
+转录里一条 `pi.system` 都没有 → 它的请求带的系统提示不在转录里（历史是从旧内核的 pi 本子迁来的），
+这一轮要写的系统条目对那次请求不是新增，不再加进估算。
+
+**为什么（2026-12-03）**：旧会话迁进 durable 后，最后一次回答的 usage 是旧内核实测的（已含当时的系统提示与工具声明），
+而转录里没有系统条目，durable 第一次请求前会把整份系统提示 + 工具声明当新增再加一遍（生产约 2 万 token）。
+用户上下文接近窗口的旧会话（正式版 85–95% 的 11 条）换内核后第一句就会被阻塞式压缩一次；旧内核发送前只看
+最后一次回答的用量（pi 0.84.3 `agent-session.js` `prompt()` → `_checkCompaction`），不压。durable 原生的会话
+在第一次请求前就写了系统条目，判断照旧。
+
+**行为守卫**：`src/agent/kernel-session.test.ts`「迁移来的旧会话：第一句之前的压缩判断与旧内核同口径」（79k 不压、81k 照压）。
