@@ -107,7 +107,6 @@
   "src/main/provider/oauth.ts\t字段缺失",
   "src/main/provider/oauth.ts\t登录已取消",
   "src/main/provider/oauth.ts\t登录没有在时限内完成（浏览器授权后需要回到本机回调）",
-  "src/main/session/importer.ts\t新建工作区失败（ · ）：",
   "src/main/session/ipc.ts\tautoCompact 只认布尔",
   "src/main/session/ipc.ts\tsession:move 需要 ids 数组",
   "src/main/skill/ipc.ts\tskill 不存在：",
