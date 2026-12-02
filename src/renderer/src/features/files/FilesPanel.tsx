@@ -1368,6 +1368,16 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     // closeOne 闭包跟随本轮渲染的 tabs / activePath，依赖要跟着列全
   }, [escapeRef, tabs, activePath]);
 
+  /**
+   * 主进程给的路径是 Windows 原生反斜杠，树里拼的标签路径是正斜杠：同一个文件按字符串
+   * 比会开出第二个标签（验收实测：从 PDF 双击回源码后出现两个 intro.tex）。按 samePath
+   * 复用已开的那个标签，别让同文件活在两处；**返回标签自己的写法**，切标签才会命中。
+   */
+  const resolveTabPath = useCallback(
+    (path: string): string => tabs.find((tab) => samePath(tab.path, path))?.path ?? path,
+    [tabs],
+  );
+
   /** 单击文件行 = 打开 / 激活标签（原型裁决，取代旧的「单击选中、双击才开」）；
    * 双击 / Enter 同一动作（标签复用，幂等）。浮层里点了文件 = 挑选完成：浮层
    * 自动收起——窄侧事实来自 ResizeObserver 的缓存，不在这里量宽度做显示判定 */
@@ -1390,8 +1400,11 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     // **先建/复用标签再切**：switchTo 只改 activePath，标签本身要在这里进 tabs，
     // 否则行变选中而面板里没有标签（2026-11 集成分支的合并回归）。
     leaveActive(() => {
-      setTabs((prev) => openTab(prev, root.path, path));
-      switchTo(path);
+      // 标签身份按已经存下的写法：同一个文件的 `/` / `\` 两种拼法只复用一个标签，
+      // 激活键也得用那个标签自己的 path——否则 activePath 指向一个不存在的标签（面板空白）
+      const tabPath = resolveTabPath(path);
+      setTabs((prev) => openTab(prev, root.path, tabPath));
+      switchTo(tabPath);
       if (narrowRef.current) setTreeOn(false);
     });
   };
@@ -1433,15 +1446,8 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   };
 
   /**
-   * 主进程给的路径是 Windows 原生反斜杠，树里拼的标签路径是正斜杠：同一个文件按字符串
-   * 比会开出第二个标签（验收实测：从 PDF 双击回源码后出现两个 intro.tex）。按 samePath
-   * 复用已开的那个标签，别让同文件活在两处。
+   * 一次定位失败的提示：每种 reason 都要说出下一步该做什么，不静默
    */
-  const resolveTabPath = useCallback(
-    (path: string): string => tabs.find((tab) => samePath(tab.path, path))?.path ?? path,
-    [tabs],
-  );
-
   /** 一次定位失败的提示：每种 reason 都要说出下一步该做什么，不静默 */
   const syncFailureText = useCallback(
     (outcome: LatexSyncFailure): string => {

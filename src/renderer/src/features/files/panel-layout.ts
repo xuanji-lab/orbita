@@ -40,6 +40,11 @@ export interface FileTab {
  * 单击文件行：打开（或激活）一个标签。同一文件复用已有标签——不重复、不换位
  * （原型：标签按打开顺序排队）；返回新数组，不改传入值。name 只在新标签落队时
  * 记下（复用标签不改名，与「不换位」同一条纪律）。
+ *
+ * 「同一文件」按 samePath 判，不按字符串：渲染端拼 `/`、主进程走 `\`，Windows 上
+ * 还大小写不敏感——同一个文件按字面比会开出两个标签（2026-12 验收见到的重复
+ * main.pdf），两个都标成选中、其中一个还是 0×0 的隐形预览。复用**保留第一个标签
+ * 的写法**：activePath / closeTab 都按存下来的值比，换写法会让激活键指向不存在的标签。
  */
 export function openTab(
   tabs: readonly FileTab[],
@@ -47,7 +52,7 @@ export function openTab(
   path: string,
   name?: string,
 ): FileTab[] {
-  if (tabs.some((tab) => tab.path === path)) return [...tabs];
+  if (tabs.some((tab) => samePath(tab.path, path))) return [...tabs];
   return [...tabs, name === undefined ? { root, path } : { root, path, name }];
 }
 

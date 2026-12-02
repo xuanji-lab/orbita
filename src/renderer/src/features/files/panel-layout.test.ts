@@ -39,6 +39,25 @@ describe("openTab", () => {
     openTab(tabs, "/ws", "/ws/b.ts");
     deepStrictEqual(tabs, [tab("/ws/a.ts")]);
   });
+
+  it("同一文件两种分隔符拼法只算一个标签，保留先开那份的写法", () => {
+    // 渲染端拼 `/`、主进程走 `\`（Windows）：按字符串比会开出两个 main.pdf
+    const tabs = [tab("C:\\proj\\main.pdf", "C:\\proj")];
+    deepStrictEqual(openTab(tabs, "C:\\proj", "C:/proj/main.pdf"), tabs);
+    strictEqual(openTab(tabs, "C:\\proj", "C:/proj/main.pdf").length, 1);
+    strictEqual(openTab(tabs, "C:\\proj", "C:/proj/main.pdf")[0]?.path, "C:\\proj\\main.pdf");
+  });
+
+  it("Windows 形路径大小写不敏感：同一份文件不因盘符 / 目录大小写再开一个", () => {
+    const tabs = [tab("C:\\Proj\\Main.pdf", "C:\\Proj")];
+    strictEqual(openTab(tabs, "C:\\Proj", "c:/proj/main.pdf").length, 1);
+  });
+
+  it("POSIX 路径里名字本身带反斜杠：两种写法是两个文件，不合并", () => {
+    // macOS 上 `/Users/x/my\folder/a.pdf` 的末段就是 `my\folder`（见 shared/path.ts 顶注释）
+    const tabs = [tab("/Users/x/my\\folder/a.pdf", "/Users/x")];
+    strictEqual(openTab(tabs, "/Users/x", "/Users/x/my/folder/a.pdf").length, 2);
+  });
 });
 
 describe("closeTab", () => {

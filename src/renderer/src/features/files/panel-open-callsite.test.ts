@@ -45,7 +45,9 @@ describe("文件树点击：建标签与切标签必须成对", () => {
     const body = functionBody(readFileSync(PANEL, "utf8"), "openFile");
     assert.ok(body !== null, "FilesPanel.tsx 里找不到 openFile（函数被改名时这条守卫要跟着改）");
     assert.match(body, /openTab\(/, "openFile 丢了 setTabs(openTab(...))：点文件只会变选中，不会开出标签");
-    assert.match(body, /switchTo\(path\)/, "openFile 丢了 switchTo(path)：标签开了但不会切过去");
+    // 切的是 resolveTabPath 解析后的写法（同一个文件的 `/` / `\` 两种拼法只复用一个标签，
+    // 激活键必须用标签自己的 path）；`path` 原样切也接受，只要那一行还在
+    assert.match(body, /switchTo\((?:tabPath|path)\)/, "openFile 丢了 switchTo(path)：标签开了但不会切过去");
   });
 
   it("openSentImage：同样两件都在（附图行的第二条入口）", () => {
