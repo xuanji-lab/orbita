@@ -45,8 +45,8 @@ function command(cwd: string, skillsDir: string): TurnInput {
   };
 }
 
-describe("kernel-prompt：璇玑自写的基底", () => {
-  it("段的结构、四个内建工具的简介与规则、项目说明、技能索引、cwd", async () => {
+describe("kernel-prompt：基底与旧内核（pi-coding-agent 0.84.3）的 buildSystemPrompt 同字", () => {
+  it("身份句、Available tools、Guidelines（含删三个搜索工具配套的两行）、项目说明、技能索引、cwd 与旧内核同字", async () => {
     const cwd = join(root, "ws");
     const skillsDir = join(root, "skills");
     await mkdir(join(skillsDir, "demo"), { recursive: true });
@@ -74,39 +74,40 @@ describe("kernel-prompt：璇玑自写的基底", () => {
     const order = loadoutOrder([], [...ENABLED_BUILTIN_TOOLS, ...custom.map((definition) => definition.name)]);
     const prompt = resources.basePrompt(order, custom);
 
-    const sections = [...prompt.matchAll(/^<([a-z_]+)>$/gm)].map((match) => match[1]);
-    assert.deepEqual(sections, ["tools", "rules", "project_context", "skills", "available_skills", "cwd"]);
-    assert.ok(prompt.startsWith("You are a coding assistant running inside Orbita"));
-    for (const name of ["bash", "read", "edit", "write"]) assert.match(prompt, new RegExp(`^- ${name}: `, "m"), `${name} 有一行简介`);
+    assert.ok(prompt.startsWith("You are an expert coding assistant operating inside pi, a coding agent harness."));
+    assert.match(prompt, /\n\nAvailable tools:\n- bash: Execute bash commands \(ls, grep, find, etc\.\)\n- edit: Make precise file edits/);
+    assert.match(prompt, /^- read: Read file contents$/m);
+    assert.match(prompt, /^- write: Create or overwrite files$/m);
     assert.match(prompt, /^- update_plan: /m, "璇玑自己工具的简介照旧");
-    assert.match(prompt, /not cat, head or sed/);
-    assert.match(prompt, /give all changes to one file in a single call/);
-    assert.match(prompt, /Use write only to create a new file or to rewrite a whole file/);
-    assert.match(prompt, /Do not run `grep -r` or `find` over a whole directory/);
-    assert.match(prompt, /PI_SESSION_ID, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL/);
-    assert.match(prompt, /- Be concise in your final answers\./);
-    assert.doesNotMatch(prompt, /Pi documentation|<docs>|running inside pi/);
-    // 项目说明：外层在前、BOM 去掉
+    assert.doesNotMatch(prompt, /^- (grep|find|ls): /m);
+    assert.match(prompt, /\n\nIn addition to the tools above, you may have access to other custom tools depending on the project\.\n\nGuidelines:\n- Use bash for file operations like ls, rg, find\n- You can inspect PI_\* environment variables/);
+    assert.match(prompt, /^- Search with rg \(file contents\) and fd \(file names\)\. Do not run `grep -r` or `find` over a whole directory/m);
+    assert.match(prompt, /^- Use read to examine files instead of cat or sed\.$/m);
+    assert.match(prompt, /^- Be concise in your responses$/m, "adaptSystemPrompt 之前是 pi 的原句");
+    assert.doesNotMatch(prompt, /Pi documentation/);
+    // 项目说明：pi 的头，外层在前、BOM 去掉
+    assert.match(prompt, /\n\n<project_context>\n\nProject-specific instructions and guidelines:\n\n<project_instructions path="/);
     assert.ok(prompt.indexOf("外层说明") < prompt.indexOf("先跑测试再提交"));
     assert.match(prompt, /<project_instructions path="[^"]+AGENTS\.md">\n# 项目说明/);
-    // 技能：多行 YAML 描述读得出；disable-model-invocation 不进索引；没有描述的不算技能
+    // 技能：pi 的三句头；多行 YAML 描述读得出；disable-model-invocation 不进索引；没有描述的不算技能
+    assert.match(prompt, /<\/project_context>\n\n\nThe following skills provide specialized instructions for specific tasks\.\nUse the read tool to load a skill's file/);
     assert.match(prompt, /<description>演示技能， 测提示词用<\/description>/);
     assert.doesNotMatch(prompt, /<name>hidden<\/name>|<name>nodesc<\/name>/);
-    assert.match(prompt, /read it with the read tool/);
-    assert.ok(prompt.endsWith(`<cwd>\n${cwd.replace(/\\/g, "/")}\n</cwd>`));
+    assert.ok(prompt.endsWith(`</available_skills>\nCurrent working directory: ${cwd.replace(/\\/g, "/")}`));
     assert.deepEqual(resources.skills.map((skill) => skill.name), ["demo", "hidden"]);
   });
 
-  it("没有 read 时技能用 bash 读；没有 bash 时不出搜索与环境变量两条规则", () => {
+  it("没有 read 时不出技能索引；没有 bash 时不出 bash 那几条；一个工具都没有是 (none)", () => {
     const base = { cwd: "/w", definitions: [], contextFiles: [], skills: [{ name: "s", description: "d", filePath: "/s/SKILL.md", hidden: false }] };
     const bashOnly = buildBasePrompt({ ...base, selectedTools: ["bash"] });
-    assert.match(bashOnly, /read it with bash/);
-    assert.doesNotMatch(bashOnly, /not cat, head or sed/);
+    assert.doesNotMatch(bashOnly, /available_skills/);
+    assert.match(bashOnly, /- Use bash for file operations like ls, rg, find/);
     const readOnly = buildBasePrompt({ ...base, selectedTools: ["read"] });
-    assert.doesNotMatch(readOnly, /rg \(file contents\)|PI_SESSION_ID/);
+    assert.doesNotMatch(readOnly, /rg \(file contents\)|PI_\*|file operations/);
+    assert.match(readOnly, /<available_skills>/);
     const none = buildBasePrompt({ ...base, selectedTools: [] });
-    assert.doesNotMatch(none, /<skills>/);
-    assert.match(none, /<tools>\n\(none\)/);
+    assert.match(none, /Available tools:\n\(none\)\n/);
+    assert.ok(none.endsWith("\nCurrent working directory: /w"));
   });
 
   it("嵌在主仓里的 worktree 不重复读主仓的 AGENTS.md；兄弟 worktree 照常向上找", async () => {

@@ -68,6 +68,18 @@ describe("builtinTools", () => {
     assert.equal((await run(byName(tools, "read"), { path: "a.txt" })).text, "hello");
   });
 
+  test("发给模型的声明是旧内核（pi 0.84.3）的原文：描述、参数，连 required 在 properties 前的键序都一样", () => {
+    const tools = builtinTools(cwd, OPTIONS, scope());
+    const bash = byName(tools, "bash");
+    assert.match(bash.description, /^Execute a bash command in the current working directory\. Returns stdout and stderr\./);
+    assert.equal(
+      JSON.stringify(bash.parameters),
+      '{"type":"object","required":["command"],"properties":{"command":{"type":"string","description":"Shell command to execute"},"timeout":{"type":"number","description":"Timeout in seconds (optional, no default timeout)"}}}',
+    );
+    assert.deepEqual(Object.keys(byName(tools, "edit").parameters as object), ["type", "required", "properties"]);
+    assert.equal(byName(tools, "write").description, "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.");
+  });
+
   test("read 碰到 PDF（按魔数）/ .docx / .doc（按扩展名）改回指路，不读出乱码", async () => {
     await writeFile(join(cwd, "paper.bin"), "%PDF-1.7\n\u0000\u0001binary");
     await writeFile(join(cwd, "notes.docx"), "PK\u0003\u0004zip");

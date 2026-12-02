@@ -266,6 +266,79 @@ function wrapBuiltin(tool: ToolRegistration, env: NodeExecutionEnv, scope: Durab
 }
 
 /**
+ * 四个内建工具发给模型的声明（描述与参数 schema），用旧内核 pi-coding-agent 0.84.3 的原文——连 JSON 键的先后都照旧
+ * （required 在 properties 前）：换内核前后发给模型的工具定义要逐字节相同（parity 台子对着 main 217aa326c 比）。
+ * 执行仍是新内核自带的实现；两边的参数形状相同（bash: command / timeout，read: path / offset / limit，
+ * edit: path / edits[{ oldText, newText }]，write: path / content），新内核的实现照收。
+ */
+const LEGACY_BUILTIN_DEFINITIONS: Readonly<Record<(typeof ENABLED_BUILTIN_TOOLS)[number], { description: string; parameters: object }>> = {
+  bash: {
+    description:
+      "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+    parameters: {
+      type: "object",
+      required: ["command"],
+      properties: {
+        command: { type: "string", description: "Shell command to execute" },
+        timeout: { type: "number", description: "Timeout in seconds (optional, no default timeout)" },
+      },
+    },
+  },
+  edit: {
+    description:
+      "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+    parameters: {
+      type: "object",
+      required: ["path", "edits"],
+      properties: {
+        path: { type: "string", description: "Path to the file to edit (relative or absolute)" },
+        edits: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["oldText", "newText"],
+            properties: {
+              oldText: {
+                type: "string",
+                description:
+                  "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
+              },
+              newText: { type: "string", description: "Replacement text for this targeted edit." },
+            },
+          },
+          description:
+            "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+        },
+      },
+    },
+  },
+  read: {
+    description:
+      "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+    parameters: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        path: { type: "string", description: "Path to the file to read (relative or absolute)" },
+        offset: { type: "number", description: "Line number to start reading from (1-indexed)" },
+        limit: { type: "number", description: "Maximum number of lines to read" },
+      },
+    },
+  },
+  write: {
+    description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+    parameters: {
+      type: "object",
+      required: ["path", "content"],
+      properties: {
+        path: { type: "string", description: "Path to the file to write (relative or absolute)" },
+        content: { type: "string", description: "Content to write to the file" },
+      },
+    },
+  },
+};
+
+/**
  * 内建四件（read / write / edit / bash，新内核自带的实现），按 ENABLED_BUILTIN_TOOLS 的顺序。
  * 截断是工具与 durable 自己的事（bash 留尾、read 留头，各 2000 行 / 50KB），不另设上限。
  */
@@ -286,5 +359,5 @@ export function builtinTools(cwd: string, options: BuiltinToolOptions, scope: Du
     read: createReadTool(options.autoResizeImages ? { images: imageProcessor } : {}) as unknown as ToolRegistration,
     write: createWriteTool() as unknown as ToolRegistration,
   };
-  return ENABLED_BUILTIN_TOOLS.map((name) => wrapBuiltin(all[name], env, scope, cwd, platform));
+  return ENABLED_BUILTIN_TOOLS.map((name) => wrapBuiltin({ ...all[name], ...LEGACY_BUILTIN_DEFINITIONS[name] } as ToolRegistration, env, scope, cwd, platform));
 }

@@ -17,6 +17,7 @@ import {
   toFallbackRegistration,
   type PiModel,
   type PiProviderRegistration,
+  withLegacyCompletionsCompat,
 } from "./model-registration.ts";
 
 /** 目录条目的最小替身：只填断言要看的字段，其余靠结构断言不需要 */
@@ -1044,3 +1045,19 @@ describe("OpenCode Go —— 目录地址漂了，型号的协议与地址不跟
   });
 });
 
+describe("withLegacyCompletionsCompat：OpenAI 兼容端点的两项 compat 缺省回到旧内核（pi-ai 0.84.3）", () => {
+  const base = { id: "m", name: "m", api: "openai-completions", provider: "acme", baseUrl: "https://api.acme.dev/v1", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1, maxTokens: 1 } as unknown as Model<"openai-completions">;
+  test("未知端点：工具带 strict:false（supportsStrictMode 缺省真）、不发会话亲和头", () => {
+    const compat = withLegacyCompletionsCompat(base).compat as { supportsStrictMode?: boolean; sendSessionAffinityHeaders?: boolean };
+    assert.equal(compat.supportsStrictMode, true);
+    assert.equal(compat.sendSessionAffinityHeaders, false);
+  });
+  test("Moonshot / Kimi、NVIDIA 等旧版就不支持的照旧不支持；显式写了的不动；别的协议原样", () => {
+    const kimi = withLegacyCompletionsCompat({ ...base, baseUrl: "https://api.kimi.com/coding/v1" }).compat as { supportsStrictMode?: boolean };
+    assert.equal(kimi.supportsStrictMode, false);
+    const explicit = withLegacyCompletionsCompat({ ...base, compat: { supportsStrictMode: false, sendSessionAffinityHeaders: true } } as Model<"openai-completions">).compat as { supportsStrictMode?: boolean; sendSessionAffinityHeaders?: boolean };
+    assert.deepEqual([explicit.supportsStrictMode, explicit.sendSessionAffinityHeaders], [false, true]);
+    const anthropic = { ...base, api: "anthropic-messages" } as unknown as Model<"anthropic-messages">;
+    assert.equal(withLegacyCompletionsCompat(anthropic), anthropic);
+  });
+});

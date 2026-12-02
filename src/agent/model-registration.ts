@@ -560,3 +560,27 @@ export function registerAndResolveModel(
   }
   return model;
 }
+
+/**
+ * OpenAI 兼容（openai-completions）端点的两项缺省按旧内核（pi-ai 0.84.3 的 detectCompat）补上，发给模型的请求才与换内核
+ * 之前逐字节相同（parity 台子对着 main 217aa326c 比出来的）：
+ * - supportsStrictMode：0.84.3 对除 Moonshot / Together / Cloudflare AI Gateway / NVIDIA 外的端点默认支持，每个工具声明带
+ *   `strict: false`；1.5.2 改成未知端点一律不带。
+ * - sendSessionAffinityHeaders：0.84.3 一律不发会话亲和头；1.5.2 对 OpenRouter 默认发。
+ * 目录或用户条目里显式写了的照旧（只补缺省），其余 compat 两版相同。
+ */
+export function withLegacyCompletionsCompat<M extends PiModel>(model: M): M {
+  if (model.api !== "openai-completions") return model;
+  const compat = (model.compat ?? {}) as { supportsStrictMode?: boolean; sendSessionAffinityHeaders?: boolean };
+  const provider = model.provider;
+  const baseUrl = model.baseUrl;
+  const isTogether = provider === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
+  const isMoonshot = provider === "moonshotai" || provider === "moonshotai-cn" || baseUrl.includes("api.moonshot.") || baseUrl.includes("api.kimi.com");
+  const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
+  const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
+  const legacy = {
+    ...(compat.supportsStrictMode === undefined ? { supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia } : {}),
+    ...(compat.sendSessionAffinityHeaders === undefined ? { sendSessionAffinityHeaders: false } : {}),
+  };
+  return Object.keys(legacy).length === 0 ? model : ({ ...model, compat: { ...compat, ...legacy } } as M);
+}

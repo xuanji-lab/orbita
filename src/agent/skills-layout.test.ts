@@ -116,7 +116,7 @@ describe("skills 目录布局（中心存储 + symlink 集合）", () => {
     const storeDir = join(dir, "skills");
     const global = join(dir, "skill-links", "global");
     await writeSet(storeDir, global, "pdf-report", "把季度数据渲染成 PDF");
-    const prompt = formatSkillsIndex(loadSkillsFromDir({ dir: global }).skills, "read");
+    const prompt = formatSkillsIndex(loadSkillsFromDir({ dir: global }).skills);
     assert.match(prompt, /pdf-report/);
     assert.match(prompt, /把季度数据渲染成 PDF/);
     assert.match(prompt, /<location>.*SKILL\.md<\/location>/);

@@ -293,14 +293,17 @@ function escapeXml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-/** 技能索引段的正文；`reader` 是模型用来读技能文件的工具（read 优先，没有就 bash） */
-export function formatSkillsIndex(skills: readonly SkillEntry[], reader: "read" | "bash" | "indirect"): string {
+/**
+ * 技能索引段：与旧内核（pi-coding-agent 0.84.3 core/skills.js 的 formatSkillsForPrompt）逐字相同。
+ * 以 `\n\n` 开头，直接接在基底后面；没有可见技能返回空串。
+ */
+export function formatSkillsIndex(skills: readonly SkillEntry[]): string {
   const visible = skills.filter((skill) => !skill.hidden);
   if (visible.length === 0) return "";
-  const how = reader === "read" ? "read it with the read tool" : reader === "bash" ? "read it with bash" : "read it";
   return [
-    `Each skill below is an instruction file for one kind of task. When the task in front of you matches a skill's description, ${how} before you start.`,
-    "Relative paths inside a skill are relative to the skill's folder (the parent of SKILL.md); use absolute paths in tool calls.",
+    "\n\nThe following skills provide specialized instructions for specific tasks.",
+    "Use the read tool to load a skill's file when the task matches its description.",
+    "When a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.",
     "",
     "<available_skills>",
     ...visible.flatMap((skill) => [
@@ -315,35 +318,41 @@ export function formatSkillsIndex(skills: readonly SkillEntry[], reader: "read" 
 }
 
 // ---------- 基底 ----------
+//
+// 换内核前后发给模型的系统提示要逐字节相同（用户 12-02：「确认内核前后功能没有差异」）：基底照旧内核
+// pi-coding-agent 0.84.3 的 core/system-prompt.js（buildSystemPrompt）与 agent-session.js（_rebuildSystemPrompt）
+// 原样复刻，四个内建工具的一行简介与规则取它们在 0.84.3 里的原文（工具定义本身见 durable-tools.ts 的 LEGACY_BUILTIN_DEFINITIONS）。
+// 与旧内核只差三处：grep / find / ls 三个工具删了（用户定），pi 的规则因此照它自己的条件多出「Use bash for file operations
+// like ls, rg, find」那一行，另加一条与删除配套的搜索规则（用 rg / fd）；「Pi documentation」一段随 pi-coding-agent 一起删了
+// （它指向的本地文档已不在）。
 
-const PREAMBLE = "You are a coding assistant running inside Orbita, a desktop agent on the user's own computer. Help the user inspect files, run commands, and change code and documents.";
+const PREAMBLE = "You are an expert coding assistant operating inside pi, a coding agent harness. You help users by reading files, executing commands, editing code, and writing new files.";
 
-/** 四个内建工具在 <tools> 里的一行（它们的工具定义来自运行时，不带简介） */
+/** 四个内建工具在 Available tools 里的一行（pi 0.84.3 的 promptSnippet 原文） */
 const BUILTIN_SNIPPETS: Readonly<Record<string, string>> = {
-  bash: "Run a shell command in the working directory",
-  read: "Read a file: text with line limits, or an image sent as an attachment",
-  edit: "Change an existing file by replacing exact pieces of text, several pieces in one call",
-  write: "Create a file, or replace a file's whole contents",
+  bash: "Execute bash commands (ls, grep, find, etc.)",
+  edit: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+  read: "Read file contents",
+  write: "Create or overwrite files",
 };
 
-/** 内建工具在场时才出现的规则（按工具出现的先后） */
-function builtinRules(selected: ReadonlySet<string>): string[] {
-  const rules: string[] = [];
-  if (selected.has("read")) rules.push("Look at files with read, not cat, head or sed.");
-  if (selected.has("edit")) {
-    rules.push(
-      "Change an existing file with edit, and give all changes to one file in a single call. Each oldText must be short, match the file exactly, occur only once, and not overlap another.",
-    );
-  }
-  if (selected.has("write")) rules.push("Use write only to create a new file or to rewrite a whole file.");
-  if (selected.has("bash")) {
-    rules.push(
-      "Search with rg (file contents) and fd (file names). Do not run `grep -r` or `find` over a whole directory: they walk into node_modules and other large folders and take seconds.",
-      "In bash, PI_SESSION_ID, PI_PROVIDER, PI_MODEL and PI_REASONING_LEVEL hold this conversation's id, service provider, model and thinking level.",
-    );
-  }
-  return rules;
-}
+/** 四个内建工具的规则（pi 0.84.3 的 promptGuidelines 原文，按工具） */
+const BUILTIN_GUIDELINES: Readonly<Record<string, readonly string[]>> = {
+  bash: [
+    "You can inspect PI_* environment variables for current model and session details.",
+    // 删掉 grep / find / ls 时配套的搜索规则（不是 pi 的原文）：用户真实调用里 bash 的 `grep -r` 远多于 rg，没有它搜索会更多地落到
+    // 递归 grep 上；随包的 rg / fd 挂在 PATH 最前（main/agent/search-bins.ts）
+    "Search with rg (file contents) and fd (file names). Do not run `grep -r` or `find` over a whole directory: they walk into node_modules and other large folders and take seconds.",
+  ],
+  edit: [
+    "Use edit for precise changes (edits[].oldText must match exactly)",
+    "When changing multiple separate locations in one file, use one edit call with multiple entries in edits[] instead of multiple edit calls",
+    "Each edits[].oldText is matched against the original file, not after earlier edits are applied. Do not emit overlapping or nested edits. Merge nearby changes into one edit.",
+    "Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.",
+  ],
+  read: ["Use read to examine files instead of cat or sed."],
+  write: ["Use write only for new files or complete rewrites."],
+};
 
 function oneLine(text: string | undefined): string {
   return (text ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
@@ -359,53 +368,61 @@ export interface BasePromptInput {
   skills: readonly SkillEntry[];
 }
 
-/** 拼基底。纯函数：同样的输入出同样的字 */
+/** 拼基底（pi 0.84.3 buildSystemPrompt 的默认分支）。纯函数：同样的输入出同样的字 */
 export function buildBasePrompt(input: BasePromptInput): string {
-  const selected = new Set(input.selectedTools);
   const snippets = new Map<string, string>();
-  const guidelines = new Map<string, string[]>();
+  const toolGuidelines = new Map<string, readonly string[]>();
+  for (const [name, snippet] of Object.entries(BUILTIN_SNIPPETS)) snippets.set(name, snippet);
+  for (const [name, lines] of Object.entries(BUILTIN_GUIDELINES)) toolGuidelines.set(name, lines);
   for (const definition of input.definitions) {
     const snippet = oneLine(definition.promptSnippet);
     if (snippet !== "") snippets.set(definition.name, snippet);
-    const lines = (definition.promptGuidelines ?? []).map((line) => line.trim()).filter((line) => line !== "");
-    if (lines.length > 0) guidelines.set(definition.name, lines);
+    // pi 的 _normalizePromptGuidelines：逐条 trim、去空、同一个工具内去重
+    const lines = [...new Set((definition.promptGuidelines ?? []).map((line) => line.trim()).filter((line) => line !== ""))];
+    if (lines.length > 0) toolGuidelines.set(definition.name, lines);
   }
-  const toolLines = input.selectedTools.flatMap((name) => {
-    const snippet = BUILTIN_SNIPPETS[name] ?? snippets.get(name);
-    return snippet === undefined ? [] : [`- ${name}: ${snippet}`];
-  });
-  const rules: string[] = [];
+  const tools = input.selectedTools;
+  const visible = tools.filter((name) => snippets.has(name));
+  const toolsList = visible.length > 0 ? visible.map((name) => `- ${name}: ${snippets.get(name) ?? ""}`).join("\n") : "(none)";
+  const guidelines: string[] = [];
   const seen = new Set<string>();
-  const addRule = (rule: string): void => {
-    if (rule === "" || seen.has(rule)) return;
-    seen.add(rule);
-    rules.push(rule);
+  const addGuideline = (guideline: string): void => {
+    if (seen.has(guideline)) return;
+    seen.add(guideline);
+    guidelines.push(guideline);
   };
-  for (const rule of builtinRules(selected)) addRule(rule);
-  for (const name of input.selectedTools) for (const rule of guidelines.get(name) ?? []) addRule(rule);
-  addRule("Be concise in your final answers.");
-  addRule("Show file paths clearly when working with files.");
+  const has = (name: string): boolean => tools.includes(name);
+  if ((has("bash") || has("powershell")) && !has("grep") && !has("find") && !has("ls")) {
+    if (has("bash") && has("powershell")) addGuideline("Use bash or PowerShell for file operations like listing, searching, and finding files");
+    else if (has("powershell")) addGuideline("Use PowerShell for file operations like listing, searching, and finding files");
+    else addGuideline("Use bash for file operations like ls, rg, find");
+  }
+  for (const name of tools) {
+    for (const guideline of toolGuidelines.get(name) ?? []) {
+      const normalized = guideline.trim();
+      if (normalized.length > 0) addGuideline(normalized);
+    }
+  }
+  addGuideline("Be concise in your responses");
+  addGuideline("Show file paths clearly when working with files");
+  let prompt = `${PREAMBLE}
 
-  const sections: [string, string][] = [
-    ["tools", `${toolLines.length > 0 ? toolLines.join("\n") : "(none)"}\n\nTools without a line here are described in their own definitions.`],
-    ["rules", rules.map((rule) => `- ${rule}`).join("\n")],
-  ];
+Available tools:
+${toolsList}
+
+In addition to the tools above, you may have access to other custom tools depending on the project.
+
+Guidelines:
+${guidelines.map((guideline) => `- ${guideline}`).join("\n")}`;
   if (input.contextFiles.length > 0) {
-    sections.push([
-      "project_context",
-      [
-        "Instructions for this project, from the AGENTS.md files of the working directory and the folders above it (outer folders first):",
-        ...input.contextFiles.map((file) => `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>`),
-      ].join("\n\n"),
-    ]);
+    prompt += "\n\n<project_context>\n\n";
+    prompt += "Project-specific instructions and guidelines:\n\n";
+    for (const { path, content } of input.contextFiles) prompt += `<project_instructions path="${path}">\n${content}\n</project_instructions>\n\n`;
+    prompt += "</project_context>\n";
   }
-  const reader = selected.has("read") ? "read" : selected.has("bash") ? "bash" : undefined;
-  if (reader !== undefined) {
-    const index = formatSkillsIndex(input.skills, reader);
-    if (index !== "") sections.push(["skills", index]);
-  }
-  sections.push(["cwd", input.cwd.replace(/\\/g, "/")]);
-  return [PREAMBLE, ...sections.map(([name, body]) => `<${name}>\n${body}\n</${name}>`)].join("\n\n");
+  if (has("read")) prompt += formatSkillsIndex(input.skills);
+  prompt += `\nCurrent working directory: ${input.cwd.replace(/\\/g, "/")}`;
+  return prompt;
 }
 
 /**
