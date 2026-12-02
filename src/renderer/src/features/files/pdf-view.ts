@@ -277,6 +277,17 @@ export function nextSyncAnchor(event: PdfAnchorEvent): number | null {
   return event.kind === "landed" ? event.page : null;
 }
 
+/**
+ * PDF 打开（或换文件 / 重载）时查找框里放什么：带着查询打开的（改动对照的两版 PDF）放那句
+ * 查询，文档就绪后走同一条搜索跳到第一处命中；其余一律清空。
+ *
+ * 以前加载时无条件清空，`initialQuery` 只活到组件第一次渲染——对照的两版 PDF 永远停在
+ * 第 1 页、没有红绿高亮（2026-12 Mac 验收：8 块满载时每一块都看不到被改的那一段）。
+ */
+export function findQueryOnOpen(initialQuery: string | undefined): string {
+  return initialQuery ?? "";
+}
+
 /** 一页里的一处命中：归一化串上的 [start, end)（与引用高亮同一把尺子） */
 export interface PdfMatch {
   start: number;

@@ -11,6 +11,7 @@ import {
   locateCitation,
   locateMatch,
   matchCounts,
+  findQueryOnOpen,
   nextSyncAnchor,
   mergeLineRects,
   parsePdfPrefs,
@@ -275,5 +276,16 @@ describe("预览偏好：缩放档与缩略图状态", () => {
       ...DEFAULT_PDF_PREFS,
       percent: 400,
     });
+  });
+});
+
+describe("带着查询打开的 PDF：查询留在查找框里（findQueryOnOpen）", () => {
+  it("改动对照的两版 PDF 带着被改那一句打开：加载后照样去搜它，不被清空", () => {
+    // 2026-12 Mac 验收：以前加载时一律清空，两版 PDF 永远停在第 1 页、没有红绿高亮
+    assert.equal(findQueryOnOpen("Sentence marker 2: the effect is modest."), "Sentence marker 2: the effect is modest.");
+  });
+
+  it("普通打开（没有查询）：查找框是空的", () => {
+    assert.equal(findQueryOnOpen(undefined), "");
   });
 });
