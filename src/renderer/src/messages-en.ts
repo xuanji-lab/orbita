@@ -3588,7 +3588,8 @@ export const en = {
     syncNoSynctex: "This PDF has no SyncTeX data. Compile it again to enable jumping (the build passes -synctex for you).",
     syncNotFound: "The PDF has no record for this spot. Recompile after editing the source.",
     syncOutside: "This spot belongs to a file outside the project (a system package), not your source.",
-    syncNotInstalled: "The synctex command was not found. Your TeX distribution may be missing a component.",
+    syncNotInstalled:
+      "The synctex command was not found. Minimal installs such as TinyTeX leave it out: run tlmgr install synctex in a terminal, then try again. If tlmgr says your TeX Live is older than the repository, update TinyTeX first.",
     syncFailed: (detail: string) => `SyncTeX failed: ${detail}`,
     actionsTip: "Project actions",
     /* ---------- 配方 chip（9 条预设，见 shared/latex-recipes.ts） ---------- */
@@ -3672,7 +3673,7 @@ export const en = {
     pandoc: "pandoc ≥ 3.10.2 (Word export)",
     probing: "Checking…",
     notFound: "Not found",
-    synctexMissing: "No synctex command on this machine (the TeX distribution may be missing a component)",
+    synctexMissing: "Not installed: TinyTeX leaves it out, run tlmgr install synctex",
     chktexMissing: "Not installed (inline checks are optional)",
     pandocMissing: "Not installed",
     pandocTooOld: (version: string, min: string) =>

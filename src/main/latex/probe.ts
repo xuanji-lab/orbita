@@ -19,7 +19,7 @@
  * 跟着应用跑一整天。
  */
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readlinkSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { LATEX_ENGINES, type LatexEngine, type LatexProbeResult } from "../../shared/latex.ts";
 
@@ -43,11 +43,17 @@ export interface LatexProbeDeps {
   list(dir: string): string[];
   /** 跑 `<command> --version`：退出码 0 回 stdout，否则 null。测试注入假货，不真起 latexmk */
   version(command: string): Promise<string | null>;
+  /**
+   * 读软链的目标（原样，可能是相对路径）；不是软链 / 读不了回 null。
+   * 可选：缺席 = 不沿软链找（测试默认不造软链）。
+   */
+  readlink?(path: string): string | null;
 }
 
 export interface LatexPathApi {
   join(...parts: string[]): string;
   dirname(path: string): string;
+  resolve(...parts: string[]): string;
   /** PATH 分隔符 */
   delimiter: string;
 }
@@ -167,14 +173,22 @@ function firstExisting(deps: LatexProbeDeps, dir: string, names: readonly string
 
 /** PATH 各段。Windows 上变量名大小写不定（`Path` / `PATH` / `path`），按原名找 */
 function pathDirs(deps: LatexProbeDeps): string[] {
+  return pathDirsOf(deps.env, deps.platform);
+}
+
+/**
+ * 一份环境的 PATH 各段（探测与 synctex 的环境自检共用这一份切法）。
+ * Windows 上变量名大小写不定（`Path` / `PATH` / `path`），按原名找；分隔符跟平台走。
+ */
+export function pathDirsOf(env: Record<string, string | undefined>, platform: NodeJS.Platform): string[] {
   const key =
-    deps.platform === "win32"
-      ? Object.keys(deps.env).find((name) => name.toUpperCase() === "PATH")
+    platform === "win32"
+      ? Object.keys(env).find((name) => name.toUpperCase() === "PATH")
       : "PATH";
-  const value = key === undefined ? undefined : deps.env[key];
+  const value = key === undefined ? undefined : env[key];
   if (value === undefined || value === "") return [];
   return value
-    .split(deps.path.delimiter)
+    .split(platform === "win32" ? ";" : ":")
     .map((part) => part.trim().replace(/^"(.*)"$/, "$1"))
     .filter((part) => part !== "");
 }
@@ -250,15 +264,42 @@ function engineBinary(engine: LatexEngine): string {
  * 至少一个引擎的目录。子进程 PATH 用这个顺序前置（见 run.ts 的 latexPathEnv）。
  */
 function engineDirs(deps: LatexProbeDeps, latexmk: string): string[] {
-  const candidates = [deps.path.dirname(latexmk), ...pathDirs(deps)];
+  const candidates = [deps.path.dirname(latexmk), ...linkDirs(deps, latexmk), ...pathDirs(deps)];
   const dirs = [...new Set(candidates)];
   return dirs.filter(
     (dir) =>
       dir === deps.path.dirname(latexmk) ||
+      // kpsewhich 是每套 TeX 的 bin 目录都有的；引擎可能只装了一部分
+      firstExisting(deps, dir, executableNames(deps.platform, "kpsewhich")) !== null ||
       LATEX_ENGINES.some(
         (engine) => firstExisting(deps, dir, executableNames(deps.platform, engineBinary(engine))) !== null,
       ),
   );
+}
+
+/** 软链最多跟几跳：真实安装里是 1–2 跳（/usr/local/bin → TinyTeX/bin → scripts/latexmk.pl），8 跳是防环 */
+const MAX_LINK_HOPS = 8;
+
+/**
+ * latexmk 软链途经的目录（不含它自己所在的那一层）。
+ *
+ * 为什么要沿软链走：TinyTeX 只在 `/usr/local/bin` 放**一部分**软链（安装时有的那些；之后
+ * `tlmgr install` 装的 makeindex / biber / synctex 不会补软链）。探测在 `/usr/local/bin`
+ * 找到 latexmk 时，`dirname(latexmk)` 里就缺这些工具；真正完整的目录是软链指向的
+ * `~/Library/TinyTeX/bin/universal-darwin`。途经的每一层都返回，是否算「TeX 的 bin 目录」
+ * 由 engineDirs 按「里面有没有 kpsewhich 或引擎」过滤（最后一跳 `texmf-dist/scripts/latexmk` 会被滤掉）。
+ */
+function linkDirs(deps: LatexProbeDeps, start: string): string[] {
+  if (deps.readlink === undefined) return [];
+  const dirs: string[] = [];
+  let current = start;
+  for (let hop = 0; hop < MAX_LINK_HOPS; hop += 1) {
+    const target = deps.readlink(current);
+    if (target === null) break;
+    current = deps.path.resolve(deps.path.dirname(current), target);
+    dirs.push(deps.path.dirname(current));
+  }
+  return dirs;
 }
 
 /** 这些目录里能用的引擎 */
@@ -282,6 +323,14 @@ function realDeps(): LatexProbeDeps {
       }
     },
     version: (command) => runVersion(command),
+    readlink: (path) => {
+      try {
+        return readlinkSync(path);
+      } catch {
+        // 不是软链（EINVAL）/ 不存在：都按「到头了」处理
+        return null;
+      }
+    },
   };
 }
 

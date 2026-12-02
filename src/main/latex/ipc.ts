@@ -48,7 +48,7 @@ import { describeLatexProject, findLatexProjectDir, writeLatexProjectConfig } fr
 import { buildLatexIndex } from "./index.ts";
 import { buildLatexNav } from "./nav.ts";
 import { lintWithChktex, probeChktex } from "./chktex.ts";
-import { forwardSearch, insideProject, reverseSearch, synctexCommand } from "./synctex.ts";
+import { forwardSearch, insideProject, reverseSearch, synctexCommand, synctexSearchDirs } from "./synctex.ts";
 import { createPandocProbe } from "../docx-export/probe.ts";
 import { formatPandocVersion } from "../../shared/docx-export.ts";
 import type { LatexEnvCheckItem, LatexEnvCheckResult } from "../../shared/latex.ts";
@@ -78,9 +78,15 @@ export function registerLatexIpc(
     const probe = await runner.probeEnvironment();
     const latexmk = probe.latexmk;
     const items: LatexEnvCheckItem[] = [];
-    // synctex：latexmk 同目录的候选或 PATH 上的命令
-    const syncCandidate = synctexCommand(latexmk, process.platform, existsSync);
-    const syncOk = syncCandidate !== "synctex" && existsSync(syncCandidate);
+    // synctex：与「在 PDF 中定位」同一份查找（latexmk 同目录 → binDirs → 进程 PATH），
+    // 自检说有、定位时却找不到（或反过来）的情况不该出现
+    const syncCandidate = synctexCommand(
+      latexmk,
+      process.platform,
+      existsSync,
+      synctexSearchDirs(probe.binDirs, process.env, process.platform),
+    );
+    const syncOk = syncCandidate !== "synctex";
     items.push({
       id: "synctex",
       ok: syncOk,
@@ -351,6 +357,7 @@ export function registerLatexIpc(
         line: req.line,
         column: req.column ?? 1,
         latexmk: probe.latexmk,
+        binDirs: probe.binDirs,
       });
     },
   );
@@ -369,6 +376,7 @@ export function registerLatexIpc(
         x: req.x,
         y: req.y,
         latexmk: probe.latexmk,
+        binDirs: probe.binDirs,
       });
     },
   );

@@ -3351,7 +3351,8 @@ export const zh: Messages = {
     syncNoSynctex: "这份 PDF 里没有 SyncTeX 数据。重新编译一次就能跳转（编译时会自动带上 -synctex）。",
     syncNotFound: "PDF 里没有这一处的位置记录。源码改过之后要先重新编译。",
     syncOutside: "这一点落在项目之外的文件上（系统宏包），不是你能打开的源码。",
-    syncNotInstalled: "这台电脑上没有找到 synctex 命令，TeX 发行版可能缺组件。",
+    syncNotInstalled:
+      "没有找到 synctex 命令。TinyTeX 这类精简安装默认不带它：在终端运行 tlmgr install synctex 后再试；若 tlmgr 提示本地 TeX Live 比软件源旧，先升级 TinyTeX。",
     syncFailed: (detail) => `SyncTeX 出错：${detail}`,
     actionsTip: "项目动作",
     /* ---------- 配方 chip（9 条预设，见 shared/latex-recipes.ts） ---------- */
@@ -3432,7 +3433,7 @@ export const zh: Messages = {
     pandoc: "pandoc ≥ 3.10.2（导出 Word）",
     probing: "探测中…",
     notFound: "未找到",
-    synctexMissing: "这台电脑上没有找到 synctex 命令（TeX 发行版可能缺组件）",
+    synctexMissing: "未安装：TinyTeX 默认不带，运行 tlmgr install synctex",
     chktexMissing: "未安装（行内检查可选）",
     pandocMissing: "未安装",
     pandocTooOld: (version, min) => `${version} 太旧——导出 Word 需要 ${min} 或更新`,
