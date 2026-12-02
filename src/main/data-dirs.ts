@@ -67,3 +67,28 @@ export function devDataDirs(input: {
 export function toolProtectedDirs(configDir: string): string[] {
   return [join(configDir, "sessions"), join(configDir, "pi-sessions"), join(configDir, "durable")];
 }
+
+/**
+ * 体验包（只在 trial/*-pack 分支上，不进 main）：与正式版并存、各用各的数据。
+ *
+ * - 打包版的 userData 换成 `<appData>/orbita-trial`（里面放的是正式版数据的一份 APFS 克隆副本，
+ *   由仓外的副本脚本准备）；显式 `--user-data-dir` 仍优先（冒烟用临时目录）。
+ * - productName 不改：safeStorage 的钥匙串条目按应用名取（`orbita Safe Storage`），改了名副本里的
+ *   secrets.json 就解不开。数据目录因此只能在这里写死，不能靠改名让 Electron 自己换。
+ * - 工作区根 `~/Orbita` 不分：工作区文件夹是用户的真实工作产物，体验包就是要在它们上面试。
+ * - 正式版的数据目录对工具面只读：旧会话的历史里写着正式版的工作台路径，模型照着旧路径写文件就会写进
+ *   正式版。主进程把两个目录放进环境变量，agent / kernel 进程的工具闸门据此拦（agent/permission.ts 的
+ *   trialStableRefusal）：write / edit 哪儿都写不进；bash 里提到就拒，技能目录除外（技能正文里写死了
+ *   正式版 skills/ 的路径去跑脚本）。read 不受限。
+ */
+export function trialDataDirs(input: { packaged: boolean; appData: string; userDataSwitch?: string }): {
+  userData: string | null;
+  stableUserData: string;
+} | null {
+  if (!input.packaged) return null;
+  const given = input.userDataSwitch?.replace(/[\\/]+$/, "");
+  return {
+    userData: given !== undefined && given !== "" ? null : join(input.appData, "orbita-trial"),
+    stableUserData: join(input.appData, "orbita"),
+  };
+}

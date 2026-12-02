@@ -6,6 +6,7 @@
  */
 import { gatedCommandTimeout, isComputerUseTool } from "../shared/permission.ts";
 import { judgeComputerUseBudget } from "../shared/computer-guard.ts";
+import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 import { toolTargetPath } from "./tool-paths.ts";
 
@@ -183,6 +184,79 @@ export interface ComputerUseBudgetHooks {
 }
 
 /**
+ * 体验包（只在 trial/*-pack 分支上，不进 main）：正式版的数据目录对体验版的工具面只读。
+ *
+ * 体验版用的是正式版数据的一份副本（`orbita-trial`），旧会话的历史里写着正式版的路径（工作台、技能），
+ * 模型照着写就会写进正式版。主进程在体验版里设两个环境变量，agent / kernel 进程继承：
+ * `ORBITA_TRIAL_STABLE_DIR`（正式版数据目录）与 `ORBITA_TRIAL_DATA_DIR`（体验版自己的）。
+ *
+ * - write / edit：正式版目录里**哪儿都写不进**（含 skills/）。
+ * - bash / powershell：命令里提到正式版目录就拒，**除了** skills/、skill-links/、board-templates/——技能正文与
+ *   用户的派活提示词里写死了 `…/orbita/skills/<技能>/scripts/…` 去跑脚本，这些只会被读和执行，拦了会让人以为
+ *   「体验版里技能坏了」。会话记录、durable、工作台、记忆、通道、设置与密钥一律拦。
+ * - 比对不分大小写（APFS 默认不分），`~/`、`$HOME/`、`${HOME}/` 与 `\ ` 转义的空格先展开再比。
+ * 力度与上面的 protectedPathRefusal 一样：防误伤、防顺手，不防刻意混淆。
+ */
+export interface TrialGuard {
+  stableDir: string;
+  trialDir: string;
+  home: string;
+}
+
+const TRIAL_BASH_ALLOWED = new Set(["skills", "skill-links", "board-templates"]);
+
+export function trialGuardFromEnv(env: Readonly<Record<string, string | undefined>>, home: string): TrialGuard | null {
+  const stableDir = env["ORBITA_TRIAL_STABLE_DIR"];
+  const trialDir = env["ORBITA_TRIAL_DATA_DIR"];
+  if (stableDir === undefined || stableDir === "" || trialDir === undefined || trialDir === "") return null;
+  return { stableDir: resolve(stableDir), trialDir: resolve(trialDir), home };
+}
+
+function trialRefusalMessage(guard: TrialGuard, rest: string): string {
+  const same = rest === "" ? guard.trialDir : `${guard.trialDir}/${rest}`;
+  return (
+    `This is the Orbita trial build (体验版). The stable app's data directory "${guard.stableDir}" is read-only here: ` +
+    "no tool may write to it, and shell commands may not reference it (only its skills/, skill-links/ and board-templates/ " +
+    `folders are allowed in commands). This trial keeps its own copy of the same files under "${guard.trialDir}" — ` +
+    `the same path here is "${same}". Use that path instead. To only look at the stable copy, use the read tool.`
+  );
+}
+
+export function trialStableRefusal(toolName: string, input: Record<string, unknown>, cwd: string, guard: TrialGuard): string | null {
+  const stable = guard.stableDir.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  if (PATH_MUTATING_TOOLS.has(toolName)) {
+    const target = input["path"];
+    if (typeof target !== "string" || target === "") return null;
+    const resolved = resolve(toolTargetPath(target, cwd, { home: guard.home }));
+    const rel = relative(stable, resolved.replace(/[A-Z]/g, (c) => c.toLowerCase()));
+    if (rel.startsWith("..") || isAbsolute(rel)) return null;
+    return trialRefusalMessage(guard, resolved.slice(guard.stableDir.length + 1));
+  }
+  if (COMMAND_TOOLS.has(toolName)) {
+    const command = input["command"];
+    if (typeof command !== "string" || command === "") return null;
+    const home = guard.home.replace(/\/+$/, "");
+    const normalized = command
+      .replaceAll("\\ ", " ")
+      .replace(/(^|[\s"'=:(])(~|\$HOME|\$\{HOME\})(?=\/)/g, (_m, lead: string) => `${lead}${home}`);
+    // 只把 ASCII 字母折成小写：长度不变，下标能回到 normalized 里取原样大小写的路径
+    const haystack = normalized.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    let index = haystack.indexOf(stable);
+    while (index !== -1) {
+      const after = index + stable.length;
+      const next = haystack[after];
+      if (next === undefined || !/[a-z0-9_-]/.test(next)) {
+        const tail = next === "/" ? (/^[^\s"'`;|&)]*/.exec(normalized.slice(after + 1))?.[0] ?? "") : "";
+        if (!TRIAL_BASH_ALLOWED.has(tail.split("/")[0]?.toLowerCase() ?? "")) return trialRefusalMessage(guard, tail);
+      }
+      index = haystack.indexOf(stable, index + 1);
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
  * 生成工具调用闸门。纯逻辑，可被测试穷尽。
  *
  * protectedPaths 缺席（旧测试、或主进程没给）= 不做禁区检查。
@@ -195,6 +269,7 @@ export function createToolCallGate(
   protectedPaths: readonly string[] = [],
   cwd: string = process.cwd(),
   computer?: ComputerUseBudgetHooks,
+  trial: TrialGuard | null = trialGuardFromEnv(process.env, homedir()),
 ) {
   /** 本轮已尝试的电脑使用次数（软限挡下的重试也计数：那正是硬限要接住的情况） */
   let computerCalls = 0;
@@ -203,6 +278,8 @@ export function createToolCallGate(
   const clock = computer?.now ?? (() => Date.now());
   return (event: ToolCallLike): ToolCallGateResult => {
     raiseCommandTimeout(event.toolName, event.input);
+    const trialRefusal = trial === null ? null : trialStableRefusal(event.toolName, event.input, cwd, trial);
+    if (trialRefusal !== null) return { block: true, reason: trialRefusal };
     const refusal = protectedPathRefusal(event.toolName, event.input, protectedPaths, cwd);
     if (refusal !== null) return { block: true, reason: refusal };
     if (computer !== undefined && isComputerUseTool(event.toolName)) {

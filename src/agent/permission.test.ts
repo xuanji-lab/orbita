@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { createToolCallGate, type ToolCallLike } from "./permission.ts";
+import { createToolCallGate, trialGuardFromEnv, type ToolCallLike, type TrialGuard } from "./permission.ts";
 import { COMMAND_TIMEOUT_DEFAULT_SECONDS } from "../shared/permission.ts";
 
 function event(toolName: string, input: Record<string, unknown> = {}): ToolCallLike {
@@ -87,5 +87,64 @@ describe("命令超时兜底（经 createToolCallGate）", () => {
     const result = gate(e);
     assert.equal(result.block, true);
     assert.equal(e.input["timeout"], 600);
+  });
+});
+
+describe("体验包：正式版数据目录只读（trialStableRefusal）", () => {
+  const HOME = "/Users/me";
+  const STABLE = `${HOME}/Library/Application Support/orbita`;
+  const TRIAL = `${HOME}/Library/Application Support/orbita-trial`;
+  const guard: TrialGuard = { stableDir: STABLE, trialDir: TRIAL, home: HOME };
+  const gate = createToolCallGate([], "/work", undefined, guard);
+  const call = (toolName: string, input: Record<string, unknown>): ToolCallLike => ({ toolCallId: "c", toolName, input });
+
+  test("环境变量缺一个就不启用", () => {
+    assert.equal(trialGuardFromEnv({}, HOME), null);
+    assert.equal(trialGuardFromEnv({ ORBITA_TRIAL_STABLE_DIR: STABLE }, HOME), null);
+    assert.deepEqual(trialGuardFromEnv({ ORBITA_TRIAL_STABLE_DIR: STABLE, ORBITA_TRIAL_DATA_DIR: TRIAL }, HOME), guard);
+  });
+
+  test("write / edit：正式版里哪儿都写不进，拒绝语给出体验版里的同一路径", () => {
+    const r = gate(call("write", { path: `${STABLE}/workbenches/w1/report.md`, content: "x" }));
+    assert.equal(r.block, true);
+    assert.match(r.reason ?? "", /trial build/);
+    assert.ok((r.reason ?? "").includes(`"${TRIAL}/workbenches/w1/report.md"`));
+    assert.equal(gate(call("edit", { path: `${STABLE}/skills/x/SKILL.md`, edits: [] })).block, true);
+    assert.equal(gate(call("write", { path: "~/Library/Application Support/Orbita/settings.json", content: "x" })).block, true);
+  });
+
+  test("write / edit：体验版自己的目录与别处照常", () => {
+    assert.deepEqual(gate(call("write", { path: `${TRIAL}/workbenches/w1/report.md`, content: "x" })), {});
+    assert.deepEqual(gate(call("write", { path: "/work/a.md", content: "x" })), {});
+  });
+
+  test("bash：提到会话 / 工作台 / 设置就拒，~ 与 $HOME 与转义空格都认", () => {
+    for (const command of [
+      `cat > "${STABLE}/workbenches/w1/a.md"`,
+      "rm ~/Library/Application\\ Support/orbita/sessions/s1.jsonl",
+      'echo x >> "$HOME/Library/Application Support/orbita/settings.json"',
+      `ls "${STABLE}"`,
+      `sqlite3 "${STABLE.toUpperCase()}/durable/a.db"`,
+    ]) {
+      const r = gate(call("bash", { command }));
+      assert.equal(r.block, true, command);
+      assert.ok((r.reason ?? "").includes(TRIAL), command);
+    }
+  });
+
+  test("bash：skills/ 与 skill-links/ 里的脚本照常能跑，体验版目录照常", () => {
+    for (const command of [
+      `python3 "${STABLE}/skills/orbita-pr-acceptance/scripts/instance-data.py" seed acc --with-providers`,
+      'bash "$HOME/Library/Application Support/orbita/skills/x/scripts/run.sh"',
+      `ls "${STABLE}/skill-links/global"`,
+      `ls "${TRIAL}/workbenches"`,
+    ]) {
+      assert.deepEqual(gate(call("bash", { command })), {}, command);
+    }
+  });
+
+  test("没有 guard（正式版、开发版）：一律不拦", () => {
+    const plain = createToolCallGate([], "/work", undefined, null);
+    assert.deepEqual(plain(call("write", { path: `${STABLE}/workbenches/w1/a.md`, content: "x" })), {});
   });
 });

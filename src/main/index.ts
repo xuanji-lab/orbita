@@ -203,7 +203,7 @@ import { resolveTurnDirectories } from "./agent/turn-directories.ts";
 import { mainWindows } from "./window/main-windows.ts";
 import { isOwnRendererPage, type RendererOriginDeps } from "./window/renderer-origin.ts";
 import { SafeStorageSecrets } from "./provider/safe-storage-secrets.ts";
-import { devDataDirs, toolProtectedDirs } from "./data-dirs.ts";
+import { devDataDirs, toolProtectedDirs, trialDataDirs } from "./data-dirs.ts";
 import { ProviderStore } from "./provider/store.ts";
 import { createDoubaoProtocol } from "./voice/doubao-protocol.ts";
 import { DictationSessions } from "./voice/dictation.ts";
@@ -236,6 +236,18 @@ const devDirs = devDataDirs({
 });
 // 显式给了 `--user-data-dir`（CDP 验收用隔离目录的惯例）就听它的：不然这里会把隔离目录盖回 orbita-dev
 if (devDirs !== null && !app.commandLine.hasSwitch("user-data-dir")) app.setPath("userData", devDirs.userData);
+// 体验包：打包版改用 orbita-trial，正式版的数据目录对工具面只读（理由见 data-dirs.ts 的 trialDataDirs）
+const trialDirs = trialDataDirs({
+  packaged: app.isPackaged,
+  appData: app.getPath("appData"),
+  userDataSwitch: app.commandLine.getSwitchValue("user-data-dir"),
+});
+if (trialDirs?.userData != null) app.setPath("userData", trialDirs.userData);
+// agent / kernel 进程继承这两个变量，工具闸门据此把正式版目录当只读（agent/permission.ts 的 trialStableRefusal）
+if (trialDirs !== null) {
+  process.env["ORBITA_TRIAL_STABLE_DIR"] = trialDirs.stableUserData;
+  process.env["ORBITA_TRIAL_DATA_DIR"] = app.getPath("userData");
+}
 
 /*
  * 假麦克风（只给开发版的无人验收用）：夜里没人点系统的麦克风授权框，也不许替用户改系统设置，

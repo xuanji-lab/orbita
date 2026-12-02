@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { createToolCallGate } from "../agent/permission.ts";
-import { devDataDirs, toolProtectedDirs } from "./data-dirs.ts";
+import { devDataDirs, toolProtectedDirs, trialDataDirs } from "./data-dirs.ts";
 
 // 期望值一律用 join 拼，与产品代码同一套规则：写死 "/AS/orbita-dev" 只在 POSIX 上成立，
 // Windows 上产品代码产出的是 "\\AS\\orbita-dev"——那是分隔符差异，不是产品行为差异。
@@ -126,4 +126,25 @@ describe("toolProtectedDirs（工具面只读的目录）", () => {
     assert.equal(gate({ toolCallId: "c3", toolName: "bash", input: { command: `rm ${lib}` } }).block, true);
     assert.deepEqual(gate({ toolCallId: "c4", toolName: "write", input: { path: join("/data", "workbenches", "s1", "a.md"), content: "x" } }), {});
   });
+});
+
+describe("trialDataDirs（体验包）", () => {
+  test("开发版不管：返回 null，由 devDataDirs 决定", () => {
+    assert.equal(trialDataDirs({ packaged: false, appData: APP_DATA }), null);
+  });
+
+  test("打包版默认用 orbita-trial，正式版目录记为只读", () => {
+    assert.deepEqual(trialDataDirs({ packaged: true, appData: APP_DATA }), {
+      userData: join(APP_DATA, "orbita-trial"),
+      stableUserData: join(APP_DATA, "orbita"),
+    });
+  });
+
+  test("显式 --user-data-dir 优先：不再改 userData，正式版目录照样只读", () => {
+    assert.deepEqual(trialDataDirs({ packaged: true, appData: APP_DATA, userDataSwitch: "/tmp/smoke/" }), {
+      userData: null,
+      stableUserData: join(APP_DATA, "orbita"),
+    });
+  });
+
 });
