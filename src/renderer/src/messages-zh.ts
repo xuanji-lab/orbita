@@ -1307,6 +1307,8 @@ export const zh: Messages = {
       ]
         .filter((part) => part !== null)
         .join(" · "),
+    /** 目标工作区在列表里找不到（菜单条目刚过期）：原因码从主进程来，句子在这里拼 */
+    moveWorkspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
     moveTasks: "迁移任务…",
     moveHeader: "移到…（工作目录一起换）",
     checkHint: "勾选要迁移的任务",
@@ -3218,6 +3220,16 @@ export const zh: Messages = {
     },
   },
 
+  /**
+   * 主进程失败 → 界面的通用文案（`failMessage` 用）。
+   * 原因码 + 事实由主进程回，句子在这里按语言拼；`generic` 是「原文不可用」时的兜底。
+   */
+  failures: {
+    generic: "操作失败",
+    attachMissing: (path) => `附加目录不存在：${path}`,
+    attachNotDirectory: (path) => `附加目录不是文件夹：${path}`,
+    workspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
+  },
   files: {
     title: "文件",
     treeToggleTip: "文件树开关——宽时并排，窄时浮层；面板一拉窄就自动收起",
@@ -3411,6 +3423,23 @@ export const zh: Messages = {
     renderUnavailable: "Office 渲染不可用",
     noticeGrid: "未启用 Office 渲染，当前显示数据网格",
     noticeOutline: "未启用 Office 渲染，当前显示大纲",
+    /* ---------- 主进程回原因码 / 事实，句子在这里拼（英文界面不露中文） ---------- */
+    probeNoCandidates: "没有候选路径",
+    probeMissing: (path) => `${path}（不存在）`,
+    probeTimeout: (path) => `${path}（--version 失败：超时）`,
+    probeExit: (path, exit) => `${path}（--version 失败：exit ${exit}）`,
+    probeJoin: "；",
+    noCli: (tried) => `未找到可用的 OfficeCLI。试过：${tried}`,
+    renderUnsupportedFormat: "只有 .xlsx / .pptx 走 Office 渲染",
+    htmlTooLarge: (megabytes, limitMegabytes) =>
+      `渲染结果 ${megabytes} MB，超过 ${limitMegabytes} MB 上限（已退回数据视图）`,
+    renderTimeout: (seconds) => `OfficeCLI 渲染超时（${seconds} 秒）`,
+    renderFailed: (exit, output) => `OfficeCLI 渲染失败（exit ${exit}）：${output}`,
+    renderNoHtml: (preview) => `OfficeCLI 没有输出 HTML（前 120 字：${preview}）`,
+    revertNoSession: "这条会话还没有 id，找不到这批改动的备份",
+    revertNoEdits: "这个文件没有可回退的改动",
+    revertNoBackup: "这一批没有备份（备份失败，或这条会话没有工作台），没法回退",
+    revertFileLocked: "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
   },
   latex: {
     aria: "LaTeX 编译",
@@ -3444,6 +3473,13 @@ export const zh: Messages = {
     failed: (errors, duration) => `失败 · ${errors} · ${duration}`,
     failedShort: (duration) => `失败 · ${duration}`,
     cancelled: "编译已取消",
+    /* ---------- 编译超时（主进程只给 kind / 时长 / 有没有日志，句子在这里拼） ---------- */
+    timeoutIdle: (seconds) =>
+      `编译连续 ${seconds} 秒没有新的日志输出（可能是长时间计算、等待输入，或死循环），已终止整棵进程树。`,
+    timeoutTotalNoLog: (seconds) =>
+      `编译到达总时长上限（用时 ${seconds} 秒），且没有可用的日志输出（自定义 recipe 可能不写 .log），已终止整棵进程树。`,
+    timeoutTotal: (seconds) =>
+      `编译到达总时长上限（用时 ${seconds} 秒），已终止整棵进程树：文档在这段时间内没有编完。拆小文档或稍后重试。`,
     notInstalled: "这台电脑上没找到 latexmk",
     noMainFile: "选一个主 .tex 才能编译这个项目",
     notStarted: (detail) => `编译没能开始：${detail}`,
@@ -3580,6 +3616,7 @@ export const zh: Messages = {
     config: "配置",
     latexmkPath: "latexmk 路径",
     latexmkNotFound: "未找到（可显式指定）",
+    latexmkSource: (bin, source) => `${bin}（${source}）`,
     locate: "指定位置…",
     cnTemplate:
       "学校模板还不能导入——先用 ctexart；引擎在编译条的配方菜单里选 xelatex（或 latexmk · xelatex）。",
@@ -3610,6 +3647,8 @@ export const zh: Messages = {
     /** 交给智能体：全部 / 单条（放进输入框的引用，发不发由你决定） */
     handAll: "把全部批注交给智能体",
     handOne: "把这条批注交给智能体",
+    /** 引文的两侧（中文「」，英文弯引号）：卡片、草稿卡与 handText 共用 */
+    quoted: (text) => `「${text}」`,
     handText: (page, quote, comment) => `PDF 批注 · ${page} · 「${quote}」 → ${comment}`,
     handAllText: (n, pdfPath) =>
       `PDF 批注（共 ${n} 条）${pdfPath === "" ? "" : ` · ${pdfPath}`}——请按这些意见改稿：`,
@@ -3707,6 +3746,8 @@ export const zh: Messages = {
     cursor: (line, column) => `第 ${line} 行，第 ${column} 列`,
     conflictBanner: "你编辑期间这个文件在磁盘上被改过了。你的改动没有被写下去。",
     errorBanner: "这个文件没能保存。",
+    /** 编辑器上报的错误：`文件名：原因`（全角冒号只在中文里用） */
+    errorNotice: (file, message) => `${file}：${message}`,
     conflictAfterClose: "没保存：你编辑期间文件在磁盘上被改过了。重新打开这个标签再处理。",
     conflictBlocksCompile: "没有编译：先处理这个文件的冲突——编辑器里的和磁盘上的不一致。",
     resolveConflictFirst: "先处理这个文件的冲突（重新加载或保留我的）。",
@@ -3806,6 +3847,12 @@ export const zh: Messages = {
     reviewRejectAll: "全部拒绝",
     reviewAgent: "智能体写入",
     reviewReanchored: "已重新定位",
+    /* ---------- 审阅条一行说改了什么（docx-review.ts 的 describeRow，tooltip 与行内共用） ---------- */
+    describeParagraph: (n) => `第 ${n} 段`,
+    describeInsert: (text) => `新增「${text}」`,
+    describeDelete: (text) => `删除「${text}」`,
+    describeReplace: (before, after) => `「${before}」→「${after}」`,
+    describeUnknownRange: "（改动范围未知）",
     reviewStale: "这一组修订已经不在文档里了（可能已被单独接受或撤销）。",
     agentEditDone: (groups, skipped) =>
       skipped === 0 ? `已写入 ${groups} 组修订，在下面的审阅条里逐条裁决。` : `已写入 ${groups} 组修订，${skipped} 条没写进去（原因见工具回执）。`,

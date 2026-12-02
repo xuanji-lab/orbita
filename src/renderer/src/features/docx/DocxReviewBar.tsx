@@ -58,7 +58,7 @@ export function DocxReviewBar(props: {
             <button
               type="button"
               className="docx-review-text"
-              title={describeRow(row, ordinal)}
+              title={describeRow(row, t.docx, ordinal)}
               onClick={() => props.onLocate(row)}
             >
               {/* 改前 / 改后各一行（2026-11-15 验收 P0-3）：单行 `A → B` 在 375 的
@@ -70,7 +70,7 @@ export function DocxReviewBar(props: {
                   <span className="docx-review-new">{reviewLineText(row.after)}</span>
                 </span>
               ) : (
-                <span className="docx-review-what">{describeRow(row, ordinal)}</span>
+                <span className="docx-review-what">{describeRow(row, t.docx, ordinal)}</span>
               )}
               <span className="docx-review-meta">
                 {row.ours ? t.docx.reviewAgent : row.author === "" ? t.docx.reviewAgent : row.author}

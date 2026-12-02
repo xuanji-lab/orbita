@@ -80,6 +80,9 @@ const plural = (count: number, one: string, many: string = `${one}s`): string =>
 /** 计数的写法：千分位，与 Excel 的行号习惯一致（20000 → 20,000） */
 const grouped = (count: number): string => count.toLocaleString("en-US");
 
+/** 引文的两侧：英文用弯引号。中文表里是「」——写死这一对就会在另一种语言下露馅 */
+const wrapQuote = (text: string): string => `“${text}”`;
+
 export const en = {
   /** 花费的显示币种（utils/money.ts）：数据一律美元，英文界面原样显示 */
   currency: { symbol: "$", perUsd: 1 },
@@ -1390,6 +1393,8 @@ export const en = {
       ]
         .filter((part) => part !== null)
         .join(" · "),
+    /** 目标工作区在列表里找不到（菜单条目刚过期）：原因码从主进程来，句子在这里拼 */
+    moveWorkspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
     moveTasks: "Move tasks…",
     moveHeader: "Move to… (the working folder moves too)",
     checkHint: "Tick the tasks to move",
@@ -3436,6 +3441,16 @@ export const en = {
     },
   },
 
+  /**
+   * 主进程失败 → 界面的通用文案（`failMessage` 用）。
+   * 原因码 + 事实由主进程回，句子在这里按语言拼；`generic` 是「原文不可用」时的兜底。
+   */
+  failures: {
+    generic: "Something went wrong",
+    attachMissing: (path: string) => `The folder no longer exists: ${path}`,
+    attachNotDirectory: (path: string) => `That path is not a folder: ${path}`,
+    workspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
+  },
   files: {
     title: "Files",
     treeToggleTip: "Toggle the file tree — side by side when wide, overlay when narrow; narrowing the panel collapses it",
@@ -3639,6 +3654,24 @@ export const en = {
     renderUnavailable: "Office rendering is unavailable",
     noticeGrid: "Office rendering is off — showing the data grid",
     noticeOutline: "Office rendering is off — showing the outline",
+    /* ---------- 主进程回原因码 / 事实，句子在这里拼（英文界面不露中文） ---------- */
+    probeNoCandidates: "no candidate paths",
+    probeMissing: (path: string) => `${path} (missing)`,
+    probeTimeout: (path: string) => `${path} (--version failed: timed out)`,
+    probeExit: (path: string, exit: string) => `${path} (--version failed: exit ${exit})`,
+    probeJoin: "; ",
+    noCli: (tried: string) => `No usable OfficeCLI found. Tried: ${tried}`,
+    renderUnsupportedFormat: "Only .xlsx / .pptx files use Office rendering",
+    htmlTooLarge: (megabytes: number, limitMegabytes: number) =>
+      `The rendered HTML is ${megabytes} MB, over the ${limitMegabytes} MB limit (falling back to the data view)`,
+    renderTimeout: (seconds: number) => `OfficeCLI rendering timed out after ${seconds} seconds`,
+    renderFailed: (exit: string, output: string) => `OfficeCLI failed to render (exit ${exit}): ${output}`,
+    renderNoHtml: (preview: string) => `OfficeCLI produced no HTML (first 120 chars: ${preview})`,
+    revertNoSession: "This session has no id yet, so the backup for this batch cannot be found",
+    revertNoEdits: "There are no edits to revert for this file",
+    revertNoBackup: "This batch has no backup (the backup failed, or the session has no workbench), so it cannot be reverted",
+    revertFileLocked:
+      "The file is in use by another program (Excel / PowerPoint / Preview may have it open) — close it and revert again",
   },
   latex: {
     aria: "LaTeX build",
@@ -3673,6 +3706,13 @@ export const en = {
     failed: (errors: string, duration: string) => `Failed · ${errors} · ${duration}`,
     failedShort: (duration: string) => `Failed · ${duration}`,
     cancelled: "Build cancelled",
+    /* ---------- 编译超时（主进程只给 kind / 时长 / 有没有日志，句子在这里拼） ---------- */
+    timeoutIdle: (seconds: string) =>
+      `No new log output for ${seconds} s (a long computation, a prompt waiting for input, or a loop); the whole process tree was terminated.`,
+    timeoutTotalNoLog: (seconds: string) =>
+      `Hit the total time limit (${seconds} s) with no usable log output (a custom recipe may not write a .log file); the whole process tree was terminated.`,
+    timeoutTotal: (seconds: string) =>
+      `Hit the total time limit (${seconds} s) and the document did not finish; the whole process tree was terminated. Split the document or retry later.`,
     notInstalled: "latexmk was not found on this machine",
     noMainFile: "Pick a main .tex before compiling this project",
     notStarted: (detail: string) => `The compile did not start: ${detail}`,
@@ -3817,6 +3857,7 @@ export const en = {
     config: "Configuration",
     latexmkPath: "latexmk path",
     latexmkNotFound: "Not found (you can point at it explicitly)",
+    latexmkSource: (bin: string, source: string) => `${bin} (${source})`,
     locate: "Choose location…",
     cnTemplate:
       "School templates cannot be imported yet — start with ctexart, and pick xelatex (or latexmk · xelatex) in the compile bar's recipe menu.",
@@ -3847,12 +3888,14 @@ export const en = {
     /** 交给智能体：全部 / 单条（放进输入框的引用，发不发由你决定） */
     handAll: "Hand all comments to the agent",
     handOne: "Hand this comment to the agent",
+    /** 引文的两侧（中文「」，英文弯引号）：卡片、草稿卡与 handText 共用 */
+    quoted: wrapQuote,
     handText: (page: string, quote: string, comment: string) =>
-      `PDF comment · ${page} · 「${quote}」 → ${comment}`,
+      `PDF comment · ${page} · ${wrapQuote(quote)} → ${comment}`,
     handAllText: (n: number, pdfPath: string) =>
       `PDF comments (${n})${pdfPath === "" ? "" : ` · ${pdfPath}`} — please address them in the manuscript:`,
     handLine: (n: number, page: string, quote: string, comment: string) =>
-      `${n}. ${page} · 「${quote}」 → ${comment}`,
+      `${n}. ${page} · ${wrapQuote(quote)} → ${comment}`,
     handRest: (n: number) => `… ${n} more (see the comments rail in the PDF pane)`,
   },
 
@@ -3947,6 +3990,8 @@ export const en = {
     cursor: (line: number, column: number) => `Ln ${line}, Col ${column}`,
     conflictBanner: "This file changed on disk while you were editing. Nothing was overwritten.",
     errorBanner: "Couldn't save this file.",
+    /** 编辑器上报的错误：`文件名：原因`（全角冒号只在中文里用） */
+    errorNotice: (file: string, message: string) => `${file}: ${message}`,
     conflictAfterClose: "Not saved: the file changed on disk while you were editing. Reopen the tab to resolve it.",
     conflictBlocksCompile: "Not compiled: resolve the file conflict first — the editor's copy and the disk disagree.",
     resolveConflictFirst: "Resolve the file conflict first (reload from disk or keep mine).",
@@ -4064,6 +4109,12 @@ export const en = {
     reviewRejectAll: "Reject all",
     reviewAgent: "agent edit",
     reviewReanchored: "re-anchored",
+    /* ---------- 审阅条一行说改了什么（docx-review.ts 的 describeRow，tooltip 与行内共用） ---------- */
+    describeParagraph: (n: number) => `Paragraph ${n}`,
+    describeInsert: (text: string) => `Added ${wrapQuote(text)}`,
+    describeDelete: (text: string) => `Deleted ${wrapQuote(text)}`,
+    describeReplace: (before: string, after: string) => `${wrapQuote(before)} → ${wrapQuote(after)}`,
+    describeUnknownRange: "(change span unknown)",
     reviewStale: "This revision is no longer in the document (already accepted or rejected).",
     agentEditDone: (groups: number, skipped: number) =>
       skipped === 0

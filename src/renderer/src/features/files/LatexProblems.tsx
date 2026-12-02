@@ -20,6 +20,7 @@ import { PROBLEMS_HEIGHT } from "@shared/settings";
 import type { LatexIssue, LatexResolvedPackage } from "@shared/latex";
 import type { CiteUnusedReport, CiteVerification } from "@shared/cite";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import type { Messages } from "../../messages-en.ts";
 import {
   issueLocation,
   packageLabel,
@@ -120,13 +121,13 @@ export function LatexProblems(props: {
     rootRef.current?.getBoundingClientRect().height ?? fixedHeight ?? PROBLEMS_HEIGHT.min;
   const rows: { item: ProblemItem; pkg?: MissingPackage }[] = [
     // 引擎在等用户确认：排在缺包前面——它不是「缺了什么」，是「编译正卡在这里」
-    ...groups.pending.map((item) => ({ item: toItem(item, "pending") })),
-    ...groups.packages.map((item) => ({ item: toItem(item, "package"), pkg: item })),
-    ...groups.errors.map((item) => ({ item: toItem(item, "error") })),
-    ...groups.warnings.map((item) => ({ item: toItem(item, "warning") })),
+    ...groups.pending.map((item) => ({ item: toItem(item, "pending", t) })),
+    ...groups.packages.map((item) => ({ item: toItem(item, "package", t), pkg: item })),
+    ...groups.errors.map((item) => ({ item: toItem(item, "error", t) })),
+    ...groups.warnings.map((item) => ({ item: toItem(item, "warning", t) })),
     // 风格检查排在编译问题之后：它不影响 PDF 能不能出来
-    ...lintIssues.map((issue) => ({ item: toItem(issue, "lint") })),
-    ...groups.layout.map((item) => ({ item: toItem(item, "layout") })),
+    ...lintIssues.map((issue) => ({ item: toItem(issue, "lint", t) })),
+    ...groups.layout.map((item) => ({ item: toItem(item, "layout", t) })),
   ];
 
   return (
@@ -345,7 +346,21 @@ function packageNote(
   }
 }
 
-function toItem(issue: LatexIssue | MissingPackage, level: ProblemLevel): ProblemItem {
+function toItem(issue: LatexIssue | MissingPackage, level: ProblemLevel, t: Messages): ProblemItem {
+  // 合成诊断（超时）的 message 是给模型的英文；界面按主进程给的事实拼句子。
+  // 中文与拆文案前逐字一致（messages-zh 的 timeout*）。
+  const timeout = "timeout" in issue ? issue.timeout : undefined;
+  if (timeout !== undefined) {
+    const silent = (timeout.silentMs / 1000).toFixed(1);
+    const total = (timeout.elapsedMs / 1000).toFixed(1);
+    const message =
+      timeout.kind === "idle"
+        ? t.latex.timeoutIdle(silent)
+        : timeout.sawLog
+          ? t.latex.timeoutTotal(total)
+          : t.latex.timeoutTotalNoLog(total);
+    return { level, file: issue.file, line: issue.line, message };
+  }
   // MissingPackage 有 message / file / line，与 LatexIssue 同形（多一个 packageName）
   return { level, file: issue.file, line: issue.line, message: issue.message };
 }

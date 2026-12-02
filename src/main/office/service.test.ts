@@ -125,7 +125,7 @@ describe("status / render / read", () => {
     const office = service(run);
     const status = await office.status();
     assert.equal(status.available, false);
-    assert.match(status.detail ?? "", /OfficeCLI/);
+    assert.equal(status.failure?.code, "all-failed");
     const rendered = await office.render(file);
     assert.equal(rendered.kind, "unavailable");
   });

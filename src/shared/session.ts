@@ -348,6 +348,12 @@ export function recentQueriesFromRecords(records: readonly SessionRecord[]): str
 export interface SessionMoveResult {
   moved: string[];
   skipped: { id: string; reason: "running" | "missing" | "failed" }[];
+  /**
+   * 请求本身不能执行（不是「跳过几条」）：目标工作区在列表里找不到（多半是它刚被删掉，
+   * 菜单里那条已经过期）。原因码 + 事实，界面按语言拼——不要把整句话写在主进程
+   * （2026-12-02 验收：Sidebar 会原样显示 Error.message）。
+   */
+  failure?: { code: "workspace-missing"; workspaceId: string };
 }
 
 export interface SessionMeta {

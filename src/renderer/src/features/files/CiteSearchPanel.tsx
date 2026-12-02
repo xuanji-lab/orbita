@@ -27,7 +27,8 @@ import type {
   CiteSearchOutcome,
 } from "../../../../shared/cite.ts";
 import { api } from "../../api.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { Icon } from "../../shell/Icon.tsx";
 import { placeMenu } from "../../shell/menu-position.ts";
 import { isStaleResponse } from "./cite-search.ts";
@@ -54,6 +55,7 @@ export function CiteSearchPanel(props: {
   onClose: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
@@ -157,7 +159,7 @@ export function CiteSearchPanel(props: {
         if (!mountedRef.current) return;
         if (isStaleResponse(queryRef.current, requested, seq, requestSeqRef.current)) return;
         setPhase("idle");
-        setNotice({ tone: "error", text: t.citeSearch.failed(failMessage(cause)) });
+        setNotice({ tone: "error", text: t.citeSearch.failed(failMessage(cause, t, locale)) });
       });
   }, [phase, query, t]);
 
@@ -189,7 +191,7 @@ export function CiteSearchPanel(props: {
         .catch((cause: unknown) => {
           if (!mountedRef.current) return;
           setPhase("idle");
-          setNotice({ tone: "error", text: t.citeSearch.writeFailed(failMessage(cause)) });
+          setNotice({ tone: "error", text: t.citeSearch.writeFailed(failMessage(cause, t, locale)) });
         });
     },
     [phase, props, t],
@@ -363,8 +365,4 @@ function metaLine(candidate: CiteCandidate): string {
       ? `${names.slice(0, 3).join(", ")} +${String(names.length - 3)}`
       : names.join(", ");
   return [authors, candidate.year ?? "", candidate.venue ?? ""].filter((part) => part !== "").join(" · ");
-}
-
-function failMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
 }

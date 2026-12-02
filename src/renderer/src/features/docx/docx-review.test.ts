@@ -12,6 +12,7 @@ import type { FolioReviewChange } from "@stll/folio-core/ai-edits";
 import type { DocxEditGroup } from "@shared/docx";
 import { buildReviewRows, describeRow, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
 import { resolveRevisionGroup } from "./docx-apply.ts";
+import { zh } from "../../messages-zh.ts";
 import type { DocxEditorRef } from "@stll/folio-react";
 
 const change = (id: number, type: FolioReviewChange["type"], author: string, text: string, date = "2026-10-27T10:00:00Z"): FolioReviewChange => ({
@@ -85,17 +86,17 @@ describe("buildReviewRows", () => {
 
   it("describeRow：改成 / 插入 / 删除三种说法，长文本截断", () => {
     const [replace] = buildReviewRows([], [change(1, "deletion", "A", "旧的那句话"), change(2, "insertion", "A", "新的那句话")]);
-    assert.equal(describeRow(replace as NonNullable<typeof replace>), "旧的那句话 → 新的那句话");
+    assert.equal(describeRow(replace as NonNullable<typeof replace>, zh.docx), "旧的那句话 → 新的那句话");
     assert.match(
-      describeRow({ ...(replace as NonNullable<typeof replace>), kind: "insert", before: "", after: "这是新加的整句话" }),
+      describeRow({ ...(replace as NonNullable<typeof replace>), kind: "insert", before: "", after: "这是新加的整句话" }, zh.docx),
       /^\+ 这是新加的整句话$/,
     );
     assert.match(
-      describeRow({ ...(replace as NonNullable<typeof replace>), kind: "delete", before: "这是要删的整句话", after: "" }),
+      describeRow({ ...(replace as NonNullable<typeof replace>), kind: "delete", before: "这是要删的整句话", after: "" }, zh.docx),
       /^- 这是要删的整句话$/,
     );
     const long = "字".repeat(80);
-    assert.equal(Array.from(describeRow({ ...(replace as NonNullable<typeof replace>), kind: "insert", before: "", after: long })).length, 2 + 40 + 1);
+    assert.equal(Array.from(describeRow({ ...(replace as NonNullable<typeof replace>), kind: "insert", before: "", after: long }, zh.docx)).length, 2 + 40 + 1);
   });
 });
 
@@ -114,20 +115,20 @@ describe("describeRow —— 文字太短时补上下文（验收 O3）", () => 
   });
 
   it("看得懂的改动不加料（段号不抢位置）", () => {
-    assert.equal(describeRow(row("本章报告三组实验的结果", "本章汇报三组实验的结果"), 12), "本章报告三组实验的结果 → 本章汇报三组实验的结果");
+    assert.equal(describeRow(row("本章报告三组实验的结果", "本章汇报三组实验的结果"), zh.docx, 12), "本章报告三组实验的结果 → 本章汇报三组实验的结果");
   });
 
   it("只剩两个数字：前面补「第 N 段」并把字引起来", () => {
-    assert.equal(describeRow(row("8", "5"), 12), "第 12 段 · 「8」→「5」");
+    assert.equal(describeRow(row("8", "5"), zh.docx, 12), "第 12 段 · 「8」→「5」");
   });
 
   it("连段号都不知道：明说改动范围未知，不只丢两个数字", () => {
-    assert.equal(describeRow(row("8", "5"), 0), "「8」→「5」（改动范围未知）");
+    assert.equal(describeRow(row("8", "5"), zh.docx, 0), "「8」→「5」（改动范围未知）");
   });
 
   it("短插入 / 短删除同样补上下文", () => {
-    assert.equal(describeRow({ ...row("", "3"), kind: "insert" }, 7), "第 7 段 · 新增「3」");
-    assert.equal(describeRow({ ...row("9", ""), kind: "delete" }, 7), "第 7 段 · 删除「9」");
+    assert.equal(describeRow({ ...row("", "3"), kind: "insert" }, zh.docx, 7), "第 7 段 · 新增「3」");
+    assert.equal(describeRow({ ...row("9", ""), kind: "delete" }, zh.docx, 7), "第 7 段 · 删除「9」");
   });
 
   it("rowNeedsContext：合计 6 字以内算「看不出位置」", () => {

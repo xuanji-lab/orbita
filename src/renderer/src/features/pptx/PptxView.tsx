@@ -5,7 +5,8 @@ import { clampPptxPagesWidth } from "../../shell/split-limits.ts";
 import { PPTX_PAGES_WIDTH } from "@shared/settings";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { formatSize } from "../files/tree-view";
 import type { FileListRequest } from "@shared/files";
 import { PPTX_SLIDE_TEXT_LIMIT, type PptxParagraph, type PptxPreview, type PptxSlide } from "@shared/pptx";
@@ -392,8 +393,6 @@ type PptxState = {
   error: string | null;
 };
 
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
 /**
  * 预览的数据半边：文件 / 刷新 token 变就重拉。竞态按 token 丢弃过期响应——切换两个
  * 文件时，先发的晚回也不会盖掉后发的结果。
@@ -403,6 +402,8 @@ const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.
  * （2026-11-17 验收：回退后渲染视图空白）。保留旧数据，只有第一次打开才是 loading。
  */
 function usePptxPreview(request: FileListRequest, reloadToken: number): PptxState {
+  const t = useT();
+  const locale = useLocale();
   const [state, setState] = useState<PptxState>({ data: null, loading: true, error: null });
   const token = useRef(0);
   const { sessionId, workspaceId, extraWorkspaceId, root, dir } = request;
@@ -416,7 +417,7 @@ function usePptxPreview(request: FileListRequest, reloadToken: number): PptxStat
         if (token.current === id) setState({ data, loading: false, error: null });
       })
       .catch((cause: unknown) => {
-        if (token.current === id) setState((prev) => ({ data: prev.data, loading: false, error: failMessage(cause) }));
+        if (token.current === id) setState((prev) => ({ data: prev.data, loading: false, error: failMessage(cause, t, locale) }));
       });
   }, [sessionId, workspaceId, extra, root, dir, reloadToken]);
   return state;

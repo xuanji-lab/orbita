@@ -38,7 +38,8 @@ import { MediaView } from "./MediaView";
 import { DocEditPane } from "../doc-panel/DocEditPane";
 import { watchDocMeta } from "./doc-meta-refresh.ts";
 import { PdfView, type PdfJump, type PdfSyncJump } from "./PdfView";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 
 /** 用文档视图（阅读 / 编辑 / 源码）打开的文件：md / markdown / txt；.slides.json 由 DocEditPane 路由到演示文稿编辑器 */
 const DOC_FILE = /\.(?:md|markdown|txt|slides\.json)$/i;
@@ -617,8 +618,6 @@ type LoadState =
   | { status: "error"; message: string }
   | { status: "ready"; data: FilePreview };
 
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
 /**
  * 预览的数据半边：root/path 变就重拉；`refresh` 重拉同一个。附图模式（enabled=
  * false）不拉也不转——读走 useSentImage，这里静默待命。**竞态**：每次发起
@@ -637,6 +636,8 @@ function usePreviewData(
   root: string,
   path: string,
 ): { state: LoadState; refreshing: boolean; refresh: () => void } {
+  const t = useT();
+  const locale = useLocale();
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [refreshing, setRefreshing] = useState(false);
   const requestRef = useRef(0);
@@ -660,7 +661,7 @@ function usePreviewData(
       })
       .catch((cause: unknown) => {
         if (requestRef.current !== id) return;
-        setState({ status: "error", message: failMessage(cause) });
+        setState({ status: "error", message: failMessage(cause, t, locale) });
         setRefreshing(false);
       });
   };

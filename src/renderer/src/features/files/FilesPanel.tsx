@@ -101,7 +101,8 @@ import type { DocKind } from "@shared/doc";
 import { pathTail, pathWithin, samePath } from "../../../../shared/path.ts";
 import { isDocumentName } from "@shared/ofm/syntax";
 import { isDeckPath } from "@shared/slides";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 
 /** 占位 Session 组（还没有会话）的折叠键：真实根的键是绝对路径，常量撞不上 */
 const PLACEHOLDER_SESSION_GROUP = "session";
@@ -222,6 +223,7 @@ export function FilesPanel(props: {
   onSettingsChange: (patch: SettingsPatch) => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const session = props.session;
   /** 与 App 的 mainSessionId 同口径：活会话优先，退盘上打开的那条 */
   const sessionId = session.sessionId ?? session.opened?.id ?? null;
@@ -562,9 +564,12 @@ export function FilesPanel(props: {
     });
   }, []);
 
-  const handleEditorError = useCallback((path: string, message: string): void => {
-    setEditorNotice(`${pathTail(path) || path}：${message}`);
-  }, []);
+  const handleEditorError = useCallback(
+    (path: string, message: string): void => {
+      setEditorNotice(t.editor.errorNotice(pathTail(path) || path, message));
+    },
+    [t],
+  );
 
   /** 保存成功的统一回调：清掉旧提示，并让编译条立刻看到「源码比 PDF 新」 */
   const handleEditorSaved = useCallback((): void => {
@@ -733,9 +738,9 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
         if (rows.length > 0) setProblemsOpen(true);
       })
       .catch((cause: unknown) => {
-        setVerifyState((current) => ({ ...current, running: false, error: t.citeVerify.failed(failMessage(cause)) }));
+        setVerifyState((current) => ({ ...current, running: false, error: t.citeVerify.failed(failMessage(cause, t, locale)) }));
       });
-  }, [latexContext, t]);
+  }, [latexContext, t, locale]);
 
   const latexGroups = useMemo(
     () =>
@@ -1506,10 +1511,10 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           openPdfTab(pdfPath);
         })
         .catch((cause: unknown) => {
-          setEditorNotice(syncFailureText({ ok: false, reason: "failed", detail: failMessage(cause) }));
+          setEditorNotice(syncFailureText({ ok: false, reason: "failed", detail: failMessage(cause, t, locale) }));
         });
     },
-    [activeTab, focusWorkspaceId, latex.project, leftIsProjectPdf, readRequestFor, pdfOpenPath, openPdfTab, sessionId, syncFailureText, t, workspaceId],
+    [activeTab, focusWorkspaceId, latex.project, leftIsProjectPdf, readRequestFor, pdfOpenPath, openPdfTab, sessionId, syncFailureText, t, locale, workspaceId],
   );
 
   /**
@@ -1550,10 +1555,10 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
           switchTo(sourceTab);
         })
         .catch((cause: unknown) => {
-          setEditorNotice(syncFailureText({ ok: false, reason: "failed", detail: failMessage(cause) }));
+          setEditorNotice(syncFailureText({ ok: false, reason: "failed", detail: failMessage(cause, t, locale) }));
         });
     },
-    [activeTab, focusWorkspaceId, resolveTabPath, sessionId, splitLeftPath, switchTo, syncFailureText, workspaceId],
+    [activeTab, focusWorkspaceId, resolveTabPath, sessionId, splitLeftPath, switchTo, syncFailureText, t, locale, workspaceId],
   );
 
   /** 编辑器右键「引用到对话」：选中文字优先，没有选区时是那一行（空行不引） */
@@ -1780,19 +1785,31 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   const attach = (): void => {
     void api.workspace
       .attachDir(workspaceId)
-      .then((next) => {
+      .then((outcome) => {
         // null = 用户在选目录对话框里取消：什么都不做
-        if (next !== null) session.reloadWorkspaces();
+        if (outcome === null) return;
+        // 主进程回的是原因码 + 事实（目录没了 / 不是文件夹 / 工作区刚被删），句子在这里拼
+        if (!outcome.ok) {
+          setActionError(failMessage(outcome.failure, t, locale));
+          return;
+        }
+        session.reloadWorkspaces();
       })
-      .catch((cause: unknown) => setActionError(failMessage(cause)));
+      .catch((cause: unknown) => setActionError(failMessage(cause, t, locale)));
   };
 
   /** 摘目录：直接摘（工作区级、可随时再挂回来），不做二次确认；Home 同样 */
   const detach = (dir: string): void => {
     void api.workspace
       .detachDir(workspaceId, dir)
-      .then(() => session.reloadWorkspaces())
-      .catch((cause: unknown) => setActionError(failMessage(cause)));
+      .then((outcome) => {
+        if (!outcome.ok) {
+          setActionError(failMessage(outcome.failure, t, locale));
+          return;
+        }
+        session.reloadWorkspaces();
+      })
+      .catch((cause: unknown) => setActionError(failMessage(cause, t, locale)));
   };
 
   /** 「添加文件引用」：条目行与会话根行共用——把这一行的路径附进当前输入框（原位置引用） */
@@ -2524,9 +2541,6 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     </RightPanelFrame>
   );
 }
-
-const failMessage = (cause: unknown): string =>
-  cause instanceof Error ? cause.message : String(cause);
 
 /**
  * 行尾悬停动作键的几何（树行 / 附件行共用）：22px 方块，在 32px 行（--list-item-compact）里上下各 5；

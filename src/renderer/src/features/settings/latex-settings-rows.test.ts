@@ -15,6 +15,7 @@ const TEXTS: EnvRowTexts = {
   pandocMissing: "未安装",
   pandocTooOld: (version, min) => `${version} 太旧，需要 ${min} 或更新`,
   pandocReady: (version, path) => `${version} · ${path}`,
+  latexmkSource: (bin, source) => `${bin}（${source}）`,
 };
 
 const probeOk = (latexmk = "/usr/local/bin/latexmk"): LatexProbeResult =>

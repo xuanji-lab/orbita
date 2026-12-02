@@ -51,14 +51,33 @@ export const OFFICE_MAX_PATH_CHARS = 500;
 /** 二进制从哪儿找到的（设置页与工具错误里如实说来源） */
 export type OfficeBinSource = "settings" | "env" | "packaged" | "dev" | "common";
 
-/** OfficeCLI 的可用性快照；`available:false` 时 `detail` 是人话原因 */
+/** 探测时试过的一个候选路径，以及它为什么没用上（文案由 renderer 按语言拼） */
+export interface OfficeProbeAttempt {
+  path: string;
+  why: "missing" | "timeout" | "exit";
+  /** why === "exit" 时的退出码（进程被信号杀掉时 null） */
+  exit?: number | null;
+}
+
+/**
+ * OfficeCLI 不可用的原因。
+ *
+ * **主进程只回事实，不回整句**：这句人话会渲染在英文界面里，而主进程不知道用户选的
+ * 是哪一种语言（同 latex-settings-rows.ts 的教训：主进程写的句子总会在另一种语言下露馅）。
+ * renderer 用 `officeText.ts` 把 code / path / 数字拼成句子。
+ */
+export type OfficeUnavailableReason =
+  | { code: "no-candidates" }
+  | { code: "all-failed"; attempts: OfficeProbeAttempt[] };
+
+/** OfficeCLI 的可用性快照；`available:false` 时 `failure` 是为什么不可用 */
 export interface OfficeStatus {
   available: boolean;
   version: string | null;
   source: OfficeBinSource | null;
   /** 找到的可执行文件绝对路径 */
   bin: string | null;
-  detail: string | null;
+  failure: OfficeUnavailableReason | null;
 }
 
 /**
@@ -68,12 +87,23 @@ export interface OfficeStatus {
 export type OfficeRenderRequest = FileListRequest;
 
 /**
+ * 渲染失败的原因。同上：只回事实（格式、数字、引擎原话），句子在 renderer 按语言拼。
+ */
+export type OfficeRenderFailure =
+  | { code: "unsupported-format" }
+  | { code: "html-too-large"; megabytes: number; limitMegabytes: number }
+  | { code: "render-timeout"; seconds: number }
+  | { code: "render-failed"; exit: number | null; output: string }
+  | { code: "render-no-html"; preview: string }
+  | { code: "not-installed"; reason: OfficeUnavailableReason };
+
+/**
  * 渲染结果。`unavailable` 不是异常：OfficeCLI 没装 / 跑不动是**正常降级**，
  * 面板据此退回网格 / 大纲并显示一行说明（不弹错误条）。
  */
 export type OfficeRenderResult =
   | { kind: "html"; html: string; version: string; elapsedMs: number }
-  | { kind: "unavailable"; detail: string };
+  | { kind: "unavailable"; failure: OfficeRenderFailure };
 
 /** 一次改动：给 UI 的清单条目（path 是 officecli 的 DOM path） */
 export interface OfficeChange {
@@ -147,11 +177,19 @@ export type OfficeAgentOutcome =
     }
   | { ok: false; error: string };
 
+/** 回退失败的原因（文案由 renderer 按语言拼；`io` 是系统原话，照原样给） */
+export type OfficeRevertFailure =
+  | { code: "no-session" }
+  | { code: "no-edits" }
+  | { code: "no-backup" }
+  | { code: "file-locked" }
+  | { code: "io"; detail: string };
+
 /** 回退的回执（renderer 的「回退整批」按钮） */
 export interface OfficeRevertResult {
   ok: boolean;
   /** 失败原因（ok:false 时） */
-  error?: string;
+  failure?: OfficeRevertFailure;
   /** 还原回文件里的改动条数 */
   restored: number;
 }

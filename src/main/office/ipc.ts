@@ -99,13 +99,17 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
     const roots = await rootsOf(req);
     const path = await whitelistedPath(roots, req);
     if (officeFormatOf(path) === null) {
-      return { kind: "unavailable", detail: "只有 .xlsx / .pptx 走 Office 渲染" };
+      return { kind: "unavailable", failure: { code: "unsupported-format" } };
     }
     const rendered = await office.render(path);
     if (rendered.kind === "html" && rendered.html.length > OFFICE_HTML_MAX_BYTES) {
       return {
         kind: "unavailable",
-        detail: `渲染结果 ${Math.round(rendered.html.length / 1024 / 1024)} MB，超过 ${Math.round(OFFICE_HTML_MAX_BYTES / 1024 / 1024)} MB 上限（已退回数据视图）`,
+        failure: {
+          code: "html-too-large",
+          megabytes: Math.round(rendered.html.length / 1024 / 1024),
+          limitMegabytes: Math.round(OFFICE_HTML_MAX_BYTES / 1024 / 1024),
+        },
       };
     }
     return rendered;
@@ -121,7 +125,7 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
   ipcMain.handle(ipcChannels.officeRevert, async (_event, req: OfficeRenderRequest): Promise<OfficeRevertResult> => {
     const roots = await rootsOf(req);
     const path = await whitelistedPath(roots, req);
-    if (req.sessionId === null) return { ok: false, error: "这条会话还没有 id，找不到这批改动的备份", restored: 0 };
+    if (req.sessionId === null) return { ok: false, failure: { code: "no-session" }, restored: 0 };
     return office.revert(req.sessionId, path);
   });
 
@@ -134,7 +138,8 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
     ipcChannels.officeCapture,
     async (event, rect: { x: number; y: number; width: number; height: number }): Promise<{ ok: boolean; error?: string }> => {
       const window = BrowserWindow.fromWebContents(event.sender);
-      if (window === null) return { ok: false, error: "找不到窗口" };
+      // 这两句不进界面（面板只看 ok/fail 换图标），写英文：主进程的字符串不该有中文
+      if (window === null) return { ok: false, error: "No window for this request" };
       const size = window.getContentSize();
       const width = size[0] ?? 0;
       const height = size[1] ?? 0;
@@ -142,7 +147,7 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
       const y = Math.max(0, Math.min(height - 1, Math.round(rect.y)));
       const w = Math.max(0, Math.min(width - x, Math.round(rect.width)));
       const h = Math.max(0, Math.min(height - y, Math.round(rect.height)));
-      if (w < 8 || h < 8) return { ok: false, error: "预览区太小，没法截图" };
+      if (w < 8 || h < 8) return { ok: false, error: "The preview area is too small to capture" };
       const image = await window.webContents.capturePage({ x, y, width: w, height: h });
       clipboard.writeImage(image);
       return { ok: true };
