@@ -11,6 +11,7 @@ import type { LatexIssue, LatexResolvedPackage, LatexStatus } from "@shared/late
 import { LATEX_SILENT_HINT_MS, miktexPendingOf } from "../../../../shared/latex.ts";
 import { LATEX_RECIPE_PRESETS, latexRecipePreset } from "../../../../shared/latex-recipes.ts";
 import type { LatexBuildSummary } from "./latex-build-store.ts";
+import { samePath } from "../../../../shared/path.ts";
 
 /**
  * 编译条的显示态（原型场景 1 / 3）：
@@ -40,12 +41,66 @@ export function latexBarState(input: {
   /** PDF 不存在，或源码比它新（见 pdfStale） */
   stale: boolean;
   hasPdf: boolean;
+  /** 上一次编译写出了新 PDF 吗（摘要的 pdfFresh）；还没编过时 false */
+  lastPdfFresh: boolean;
+  /** 上一次编译结束的时刻（摘要的 finishedAt）；还没编过时 null */
+  lastFinishedAt: number | null;
+  /** 此刻源码（主文件 / .tex / .bib / .cls / .sty）的最新 mtime；不知道时 null */
+  sourceModifiedAt: number | null;
 }): LatexBarState {
   if (input.running) return "running";
   if (input.lastStatus !== null && isFailedStatus(input.lastStatus)) return "error";
-  if (input.stale) return "dirty";
+  if (input.stale) {
+    /*
+     * 「脏」有一个例外：上一次编译成功，且它自己定论过「磁盘上的 PDF 已是最新」
+     * ——没有重写 PDF（latexmk 说 Nothing to do）。这时源码 mtime 反超 PDF 只是
+     * 「用同样内容覆盖了 main.tex」（D4 的真机现场），PDF 确实不用重编，条上该
+     * 安静地说「已是最新」，不是「源码有改动，PDF 还是旧的」。
+     *
+     * 那个定论只在源码自此没再动过时才算数：编完之后改了源码、还没重编 → 仍是脏。
+     */
+    return input.hasPdf && buildStillCurrent(input) ? "idle" : "dirty";
+  }
   if (input.hasPdf && (input.lastStatus === "ok" || input.lastStatus === "warning-only")) return "success";
   return "idle";
+}
+
+/**
+ * 上一次成功编译的「已是最新」定论现在还成立吗：它没有重写 PDF，且源码 mtime
+ * 不晚于那次编译结束的时刻（编完之后没再动过）。没有源码 / 结束时刻事实时一律
+ * 不算成立——宁可报脏，也不假报「已是最新」。
+ */
+function buildStillCurrent(input: {
+  lastStatus: LatexStatus | null;
+  lastPdfFresh: boolean;
+  lastFinishedAt: number | null;
+  sourceModifiedAt: number | null;
+}): boolean {
+  if (input.lastStatus !== "ok" && input.lastStatus !== "warning-only") return false;
+  if (input.lastPdfFresh) return false;
+  if (input.lastFinishedAt === null || input.sourceModifiedAt === null) return false;
+  return input.sourceModifiedAt <= input.lastFinishedAt;
+}
+
+/**
+ * 这一份 PDF 是不是「上一次成功编译已经担保过的那一份」：那次编译没有重写 PDF
+ * （latexmk 说 Nothing to do），且源码自此没再动过。编译条的「已是最新」与 PDF
+ * 标签上的脏点用的是同一条定论——否则条上说着当前，标签上还亮着一个「比源码旧」。
+ */
+export function pdfStillCurrent(input: {
+  /** 要判断的 PDF 绝对路径 */
+  pdfPath: string;
+  sourceModifiedAt: number | null;
+  last: Pick<LatexBuildSummary, "status" | "pdfFresh" | "finishedAt" | "pdfPath"> | null;
+}): boolean {
+  if (input.last === null) return false;
+  if (input.last.pdfPath === null || !samePath(input.pdfPath, input.last.pdfPath)) return false;
+  return buildStillCurrent({
+    lastStatus: input.last.status,
+    lastPdfFresh: input.last.pdfFresh,
+    lastFinishedAt: input.last.finishedAt,
+    sourceModifiedAt: input.sourceModifiedAt,
+  });
 }
 
 /**

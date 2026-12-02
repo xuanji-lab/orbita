@@ -258,6 +258,7 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
         errors: result.errors,
         warnings: result.warnings,
         pdfPath: result.pdf,
+        pdfFresh: result.pdfFresh,
         rootPath: result.root?.path ?? null,
         outputs: result.outputs,
         outputsTruncated: result.outputsTruncated,

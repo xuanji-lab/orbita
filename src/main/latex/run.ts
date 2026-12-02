@@ -78,7 +78,7 @@ const STDERR_LIMIT = 2000;
 
 interface ProcessOutcome {
   code: number | null;
-  /** 非 null = 被总时长封顶杀掉，要带出去让结果写 timeoutKind */
+  /** 非 null = 被总时长封顶杀掉（status = timeout）；两个事实给界面拼句子 */
   timeout: TimeoutInfo | null;
   /**
    * latexmk 自己说了 `Nothing to do`（源文件没变、PDF 已是最新）。
@@ -589,11 +589,11 @@ export class LatexRunner {
     const nonPdfOutput =
       pdfPath === null ? firstNonPdf(logStale ? [] : parsed.outputs, outDirs, plan.dir) : null;
     /*
-     * 成功判据的地一面是 latexmk 自己说的话：源文件没变时它打印 `Nothing to do`、
+     * 成功判据的第一面是 latexmk 自己说的话：源文件没变时它打印 `Nothing to do`、
      * 不重写 PDF。只 touch 主文件（内容没变、mtime 变新）时 mtime 比较会把这种正常
-     * 结局误判成失败（D4）——所以先认它，mtime 只当兵底。
+     * 结局误判成失败（D4）——所以先认它，mtime 只当兜底。
      *
-     * 兵底为什么还留着：自定义 recipe（tectonic / 自写脚本）不打印 latexmk 的这句话，
+     * 兜底为什么还留着：自定义 recipe（tectonic / 自写脚本）不打印 latexmk 的这句话，
      * 那时只有「PDF 不早于主文件」这一个通用信号可用。
      */
     const upToDate =
@@ -611,13 +611,11 @@ export class LatexRunner {
     };
 
     let status: LatexStatus;
-    let timeoutKind: "total" | null = null;
     if (outcome.cancelled) {
       status = "cancelled";
     } else if (outcome.timeout !== null) {
       status = "timeout";
       // 自动停手只剩总时长这一类（静默那道闸已删除）
-      timeoutKind = "total";
       // 句子留给界面拼（messages），这里只给模型英文 + 两个事实
       add(timeoutIssue(outcome.timeout));
     } else if (outcome.spawnError !== null) {
@@ -681,7 +679,6 @@ export class LatexRunner {
       warnings,
       // 只有编译失败才带日志尾巴：成功时几千行日志进模型上下文是纯浪费
       logTail: status === "compile-error" ? tailLines(logText, LATEX_LOG_TAIL_LIMIT) : null,
-      timeoutKind,
     };
   }
 
@@ -1450,7 +1447,6 @@ function emptyResult(
     errors,
     warnings: [],
     logTail: null,
-    timeoutKind: null,
   };
 }
 

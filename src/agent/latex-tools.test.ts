@@ -53,7 +53,6 @@ function baseResult(overrides: Partial<LatexResult>): LatexResult {
     errors: [],
     warnings: [],
     logTail: null,
-    timeoutKind: null,
     ...overrides,
   };
   // 生产里 diagnostics 是真源、errors/warnings 是镜像（run.ts 建）。测试只写镜像时
@@ -227,7 +226,6 @@ describe("compile_latex —— 失败", () => {
       ok: true,
       result: baseResult({
         status: "timeout",
-        timeoutKind: "total",
         durationMs: 600_000,
         errors: [],
         logTail: null,

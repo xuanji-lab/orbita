@@ -318,18 +318,6 @@ export interface LatexResult {
    * 是纯浪费（warnings 已经足够）。
    */
   logTail: LatexLogTail | null;
-  /**
-   * 超时的具体原因，`status === "timeout"` 时非 null。
-   *
-   * **只剩 "total" 一种**：总时长到达 LATEX_TOTAL_TIMEOUT_MS —— 文档在这段时间内
-   * 没编完；日志可能一直在长，也可能根本没写（自定义 recipe）。
-   *
-   * 原先还有 "idle"（日志静默 300 秒就杀）。那条闸会杀掉**真的在计算**的编译：
-   * TeX 在算大 TikZ / Lua / shell-escape 时本来就不写日志。现在静默只用来在编译
-   * 条上显示一句中性提示（见 LATEX_SILENT_HINT_MS 与 LatexBuildProgress.silentMs），
-   * 不再是失败结局。
-   */
-  timeoutKind: "total" | null;
 }
 
 /**

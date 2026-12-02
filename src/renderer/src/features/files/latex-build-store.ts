@@ -21,6 +21,12 @@ export interface LatexBuildSummary {
   warnings: LatexIssue[];
   /** 本次结果里的 PDF 绝对路径（失败时可能是上一版的） */
   pdfPath: string | null;
+  /**
+   * 这一次编译写出新 PDF 了吗（回执的 `pdfFresh`）。false + 成功 = 它没有重写 PDF
+   * （latexmk 说 `Nothing to do`），即它认定磁盘上的 PDF 就是这份源码的产物。
+   * 编译条的「已是最新」只认这个事实，不拿 mtime 反推（D4）。
+   */
+  pdfFresh: boolean;
   /** 这一次编的根（相对项目目录）；没选出来时为 null */
   rootPath: string | null;
   /** 本次构建认定的产物（primary 在前） */

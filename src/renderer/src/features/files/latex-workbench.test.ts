@@ -5,7 +5,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import type { LatexIssue } from "../../../../shared/latex.ts";
+import type { LatexIssue, LatexStatus } from "../../../../shared/latex.ts";
 import {
   cleanAvailable,
   compileErrorKind,
@@ -22,6 +22,7 @@ import {
   packageLabel,
   packageNoteKind,
   pdfStale,
+  pdfStillCurrent,
   shortcutLabel,
   silentHintMinutes,
   successStatus,
@@ -51,7 +52,24 @@ describe("silentHintMinutes —— 安静很久只是一句提示", () => {
 });
 
 describe("latexBarState", () => {
-  const base = { running: false, lastStatus: null, stale: false, hasPdf: true };
+  const base: {
+    running: boolean;
+    lastStatus: LatexStatus | null;
+    stale: boolean;
+    hasPdf: boolean;
+    lastPdfFresh: boolean;
+    lastFinishedAt: number | null;
+    sourceModifiedAt: number | null;
+  } = {
+    running: false,
+    lastStatus: null,
+    stale: false,
+    hasPdf: true,
+    // 正常的成功编译会写出新 PDF；「无事可做」那一类才为 false
+    lastPdfFresh: true,
+    lastFinishedAt: null,
+    sourceModifiedAt: null,
+  };
 
   test("running 压过一切（编译中按钮是取消）", () => {
     assert.equal(latexBarState({ ...base, running: true, lastStatus: "compile-error", stale: true }), "running");
@@ -85,6 +103,65 @@ describe("latexBarState", () => {
   test("取消不算失败：没有 PDF 时回 dirty（按钮继续可编）", () => {
     assert.equal(latexBarState({ ...base, lastStatus: "cancelled", stale: true, hasPdf: false }), "dirty");
     assert.equal(latexBarState({ ...base, lastStatus: "cancelled", hasPdf: true }), "idle");
+  });
+
+  /**
+   * D4 的真机现场：用同样内容覆盖 main.tex（mtime 变新）后再编，latexmk 说
+   * `Nothing to do`、不重写 PDF（pdfFresh=false）。条上必须说「已是最新」，不是脏。
+   */
+  const upToDate = {
+    ...base,
+    stale: true,
+    lastStatus: "ok" as const,
+    lastPdfFresh: false,
+    lastFinishedAt: 10_000,
+    // 覆盖发生在编译之前：源码 mtime 早于编译结束
+    sourceModifiedAt: 9_000,
+  };
+
+  test("编译成功且 latexmk 说无事可做 → 当前（idle），不是脏", () => {
+    assert.equal(latexBarState(upToDate), "idle");
+    assert.equal(latexBarState({ ...upToDate, lastStatus: "warning-only" }), "idle");
+  });
+
+  test("那次编译之后又改了源码、没有重编 → 仍是脏（不拿旧定论冒充当前）", () => {
+    assert.equal(latexBarState({ ...upToDate, sourceModifiedAt: 11_000 }), "dirty");
+    // 不知道源码 mtime 时宁可报脏，也不假报「已是最新」
+    assert.equal(latexBarState({ ...upToDate, sourceModifiedAt: null }), "dirty");
+  });
+
+  test("写出了新 PDF 的编译不吃这个例外：源码又变新就是脏", () => {
+    assert.equal(latexBarState({ ...upToDate, lastPdfFresh: true }), "dirty");
+  });
+
+  test("PDF 被删了：旧定论不能把「没有 PDF」压成已是最新", () => {
+    assert.equal(latexBarState({ ...upToDate, hasPdf: false }), "dirty");
+  });
+});
+
+describe("pdfStillCurrent —— PDF 标签上的脏点用编译的同一份定论", () => {
+  const last = {
+    status: "ok" as const,
+    pdfFresh: false,
+    finishedAt: 10_000,
+    pdfPath: "C:\\p\\build\\main.pdf",
+  };
+
+  test("无事可做的编译 + 源码没再动 → 这份 PDF 是当前的（不亮脏点）", () => {
+    assert.equal(pdfStillCurrent({ pdfPath: "C:/p/build/main.pdf", sourceModifiedAt: 9_000, last }), true);
+  });
+
+  test("编完之后又改了源码 → 不算当前（脏点该亮）", () => {
+    assert.equal(pdfStillCurrent({ pdfPath: "C:\\p\\build\\main.pdf", sourceModifiedAt: 11_000, last }), false);
+  });
+
+  test("不是那次构建的 PDF / 写出过新 PDF / 没编过 → 都不算", () => {
+    assert.equal(pdfStillCurrent({ pdfPath: "C:/p/build/book.pdf", sourceModifiedAt: 9_000, last }), false);
+    assert.equal(
+      pdfStillCurrent({ pdfPath: "C:/p/build/main.pdf", sourceModifiedAt: 9_000, last: { ...last, pdfFresh: true } }),
+      false,
+    );
+    assert.equal(pdfStillCurrent({ pdfPath: "C:/p/build/main.pdf", sourceModifiedAt: 9_000, last: null }), false);
   });
 });
 

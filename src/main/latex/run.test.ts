@@ -173,7 +173,6 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     writeFileSync(join(dir, ".stop"), "");
     const result = resultOf(await withDeadline(pending, 20_000, "编译没有在 20 秒内结束"));
     assert.equal(result.status, "ok");
-    assert.equal(result.timeoutKind, null);
     assert.equal(result.pages, 2);
   });
 
@@ -196,7 +195,6 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     writeFileSync(join(dir, ".stop"), "");
     const result = resultOf(await withDeadline(pending, 20_000, "静默之后编不完"));
     assert.equal(result.status, "ok");
-    assert.equal(result.timeoutKind, null);
     // 编完之后不再报静默（提示条自然消失）
     assert.equal(runner.buildProgress(dir).silentMs, null);
   });
@@ -217,10 +215,9 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     writeFileSync(join(dir, ".stop"), "");
     const result = resultOf(await withDeadline(pending, 20_000, "400 秒静默后编不完"));
     assert.equal(result.status, "ok");
-    assert.equal(result.timeoutKind, null);
   });
 
-  test("静默到 600 秒：总时长封顶，status timeout + timeoutKind total", async () => {
+  test("静默到 600 秒：总时长封顶，status timeout", async () => {
     const dir = plainProject();
     silentCompiler(dir);
     let clock = 0;
@@ -235,7 +232,6 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     const result = resultOf(await withDeadline(pending, 20_000, "总时长闸没有杀掉进程"));
     assert.equal(result.status, "timeout");
     // 自动停手只剩总时长一类：静默 600 秒也不会先被 idle 闸杀掉
-    assert.equal(result.timeoutKind, "total");
     // message 给模型（英文）；界面用 timeout 事实（elapsedMs / sawLog）按语言拼
     assert.equal(result.errors[0]?.code, "timeout");
     assert.equal(result.errors[0]?.timeout?.sawLog, true);
@@ -256,17 +252,15 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     assert.equal(runner.cancel(dir), true);
     const result = resultOf(await withDeadline(pending, 20_000, "取消后编译应当收尾"));
     assert.equal(result.status, "cancelled");
-    assert.equal(result.timeoutKind, null);
   });
 
-  test("日志一份都没生成：静默不累计，交给总时长闸（timeoutKind total）", async () => {
+  test("日志一份都没生成：静默不累计，交给总时长闸", async () => {
     const dir = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 700, pollIntervalMs: 50 });
     const started = Date.now();
     const result = resultOf(await runner.compile({ dir }));
     const elapsed = Date.now() - started;
     assert.equal(result.status, "timeout");
-    assert.equal(result.timeoutKind, "total", "没有日志时静默没有依据，只能交给总时长闸");
     assert.ok(elapsed >= 700, `只等了 ${elapsed}ms，总时长闸没生效`);
     assert.equal(result.errors[0]?.timeout?.sawLog, false);
     assert.match(result.errors[0]?.message ?? "", /total time limit/);
@@ -306,7 +300,6 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     }
     const result = resultOf(await withDeadline(pending, 20_000, "总时长闸没有在 20 秒内杀掉进程"));
     assert.equal(result.status, "timeout");
-    assert.equal(result.timeoutKind, "total", "日志消失不等于进程卡住，只能由总时长闸收尾");
     // 见过日志（后来被轮换）：不能反过来说“没有可用的日志输出”
     assert.equal(result.errors[0]?.timeout?.sawLog, true);
     assert.doesNotMatch(result.errors[0]?.message ?? "", /no usable log output/);
@@ -320,7 +313,6 @@ describe("LatexRunner —— 超时只有总时长一道闸（静默不杀进程
     runner.cancelAll();
     const result = resultOf(await pending);
     assert.equal(result.status, "cancelled");
-    assert.equal(result.timeoutKind, null);
   });
 });
 
@@ -753,7 +745,7 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
   });
 });
 
-describe("LatexRunner —— 无事可做不是失败（D4：mtime 只是兵底）", () => {
+describe("LatexRunner —— 无事可做不是失败（D4：mtime 只是兜底）", () => {
   /** 上一轮的 PDF：比主文件旧（内容没变、只 touch 了主文件） */
   function projectWithOlderPdf(): string {
     const dir = plainProject();
@@ -779,7 +771,7 @@ describe("LatexRunner —— 无事可做不是失败（D4：mtime 只是兵底�
     assert.equal(result.logTail, null);
   });
 
-  test("退出 0 且什么都没写、也没有 Nothing to do：仍按兵底判失败", async () => {
+  test("退出 0 且什么都没写、也没有 Nothing to do：仍按兜底判失败", async () => {
     const dir = projectWithOlderPdf();
     fakeCompiler(dir, ["process.exit(0);"]);
 

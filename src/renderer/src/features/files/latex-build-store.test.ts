@@ -17,6 +17,7 @@ const summary = (status: LatexBuildSummary["status"], errors: number): LatexBuil
   })),
   warnings: [],
   pdfPath: "/p/build/main.pdf",
+  pdfFresh: true,
   rootPath: "main.tex",
   outputs: [],
   outputsTruncated: false,
