@@ -1,7 +1,6 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -32,20 +31,25 @@ import { UNSAFE_TEXT } from "../shared/ui-text-scan.test-util.ts";
  *   renderer 按语言拼句子」。
  *
  * **豁免与阈值**：验收要求「命中要么修，要么逐行 `// ui-unreachable: <理由>`；豁免
- * 超过 20 行就停下来报数」。2026-12-02 实测 218 段（updater 29 + 各面板 / agent 回执），
- * 远超 20——所以这一轮**不逐行豁免**，改为**指纹棘轮**：已知命中的 (file, text) 集合
- * 算一个 sha256；集合一变（新增、修复、改写）测试就红，必须有人把下面的常量改成新值。
+ * 超过 20 行就停下来报数」。2026-12-02 实测 218 段原始命中 / 按行去重 197 段 /
+ * 按 file+文本去重 174 条（同一文件里重复出现的同一句话只留一条），远超 20——
+ * 所以这一轮**不逐行豁免**，改为**已读快照**：已知命中的
+ * `file<TAB>归一化文本` 排序后存进 `ui-text-net.snapshot.json`；集合一变（新增、
+ * 修复、改写）测试就红，并**逐条打印新增（带文件与原文）与消失的条目**，审的人能 diff。
  * 它不认文件、不给文件豁免，任何一段新中文都会让集合变大。等集合缩到 ≤20 段时，
  * 再按验收的原话改成逐行标记（见会话报告）。
+ *
+ * 修掉一段：从快照里删掉对应行（保持排序），或跑
+ * `UI_TEXT_NET_WRITE=1 node --test --experimental-test-module-mocks src/main/ui-text-net.test.ts`
+ * 重新生成——生成后**必须看一眼 diff** 再提交。新增一段：先想清楚它该不该走
+ * failMessage，不要把「又写了一句中文」当成更新快照的理由。
  */
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/main
 const REPO_ROOT = join(HERE, "..", "..");
 const SELF = fileURLToPath(import.meta.url);
 
-/** 已知命中的 (file, text) 集合指纹（只许随着修复更新；新增一条就会变） */
-const KNOWN_SET_FINGERPRINT = "2dd4ab6f46b44df62c1cf0e29b26eeef53a9a3551d4ac9e942a27e55a8ce76d1";
-/** 已知命中数（与指纹一起变；打印出来给人看） */
-const KNOWN_HITS = 197;
+/** 已知命中的快照（排序后的 `file<TAB>文本`；新增 / 修掉 / 改写都要更新它） */
+const SNAPSHOT_PATH = join(HERE, "ui-text-net.snapshot.json");
 
 /** 归属字段：赋值 / 对象字面量里出现它们就当「这句话会进界面」 */
 const UI_FIELDS = new Set(["message", "detail", "error"]);
@@ -192,23 +196,42 @@ function allHits(): NetHit[] {
   });
 }
 
-/** 指纹只看 (file, text) 集合：挪行号不算变，新增 / 修掉 / 改写算 */
-function fingerprintOf(hits: readonly NetHit[]): string {
-  const unique = [...new Set(hits.map((hit) => `${hit.file}\u0000${hit.text}`))].sort();
-  return createHash("sha256").update(unique.join("\n")).digest("hex");
+/**
+ * 快照的键：`file<TAB>归一化文本`。归一化只折叠空白——换行 / 缩进变化不该让台账红；
+ * 行号不进键：在命中上方插一行不算「内容变了」。
+ */
+function snapshotKey(hit: NetHit): string {
+  return `${hit.file}\t${hit.text.replace(/\s+/g, " ").trim()}`;
+}
+
+/** 当前的已知集合：按 (file, text) 去重后排序 */
+function currentSnapshot(): string[] {
+  return [...new Set(allHits().map(snapshotKey))].sort();
+}
+
+function readSnapshot(): string[] {
+  return JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")) as string[];
 }
 
 describe("主进程静态网：最易上界面的中文字面量（原则见文件头）", () => {
-  test("已知集合与指纹（新增一条即红；修掉一条请把常量改小）", () => {
-    const hits = allHits();
-    if (hits.length !== KNOWN_HITS || fingerprintOf(hits) !== KNOWN_SET_FINGERPRINT) {
-      console.log(`静态网命中 ${hits.length} 段（已知 ${KNOWN_HITS}）：`);
-      for (const hit of hits) console.log(`${hit.file}:${hit.line} [${hit.kind}] ${hit.text}`);
+  test("已知集合与快照（新增一条即红；失败时打印新增与消失的条目）", () => {
+    const current = currentSnapshot();
+    const known = readSnapshot();
+    const knownSet = new Set(known);
+    const currentSet = new Set(current);
+    const added = current.filter((entry) => !knownSet.has(entry));
+    const removed = known.filter((entry) => !currentSet.has(entry));
+    if (process.env["UI_TEXT_NET_WRITE"] === "1") {
+      writeFileSync(SNAPSHOT_PATH, `${JSON.stringify(current, null, 2)}\n`, "utf8");
+      console.log(`已写入快照 ${SNAPSHOT_PATH}（${current.length} 段）——提交前看一眼 diff`);
+      return;
     }
-    deepStrictEqual(
-      { count: hits.length, fingerprint: fingerprintOf(hits) },
-      { count: KNOWN_HITS, fingerprint: KNOWN_SET_FINGERPRINT },
-    );
+    if (added.length > 0 || removed.length > 0) {
+      console.log(`静态网快照不一致：当前 ${current.length} 段，快照 ${known.length} 段`);
+      for (const entry of added) console.log(`+ ${entry.replace("\t", "  ←  ")}`);
+      for (const entry of removed) console.log(`- ${entry.replace("\t", "  ←  ")}`);
+    }
+    deepStrictEqual({ added, removed, count: current.length }, { added: [], removed: [], count: known.length });
   });
 
   test("哨兵自检：throw / 赋值 / 对象字段 / handler / send 都抓得到，console 与注释不误报", () => {
