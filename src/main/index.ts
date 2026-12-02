@@ -117,6 +117,8 @@ import { createRecentReleases } from "./updater/recent-releases.ts";
 import { applyNativeTheme, registerSettingsIpc } from "./settings/ipc.ts";
 import { SettingsStore } from "./settings/store.ts";
 import { registerWindowIpc } from "./window/ipc.ts";
+import { AppIconStore } from "./app-icon/store.ts";
+import { applyCachedAppIcon, registerAppIconIpc, windowIconOption } from "./app-icon/ipc.ts";
 import { installCloseToTray, loadTrayIcon, type AppTray } from "./window/tray.ts";
 import { registerWorkspaceIpc } from "./workspace/ipc.ts";
 import { WorkspaceStore } from "./workspace/store.ts";
@@ -335,6 +337,8 @@ function createMainWindow(
         // （标题栏上还有「复制 transcript」与「抽屉开关」，这是 right-drawer-X 的落位）。
         // resizable 的帧式窗口在 Windows 上保留系统缩放边，不受 frame:false 影响。
         { frame: false, backgroundColor: PAGE_BACKGROUNDS.light }),
+    // Windows / Linux：用户应用过的 DIY 图标（没应用过 = 打包图标）；macOS 的窗口没有图标，Dock 另走 app-icon/ipc.ts
+    ...windowIconOption(),
     webPreferences: rendererPreferences(theme, language),
   });
   mainWindows.track(window);
@@ -513,6 +517,12 @@ void app.whenReady().then(async () => {
   registerWindowIpc();
   const initialSettings = await settings.read();
   applyNativeTheme(initialSettings);
+
+  // 应用图标 DIY：renderer 画好 PNG 发来（app-icon:apply）；启动时先读缓存应用，
+  // 赶在第一扇窗口出现之前，Dock / 任务栏不会先闪一下打包图标
+  const appIconStore = new AppIconStore(configDir);
+  registerAppIconIpc(appIconStore);
+  await applyCachedAppIcon(appIconStore);
   // 电脑使用的界面文案跟界面语言走（缺省 zh 只在「没接线」时成立，真实运行不落那条）
   setComputerUseUiLanguage(effectiveLanguage(initialSettings.language));
 
