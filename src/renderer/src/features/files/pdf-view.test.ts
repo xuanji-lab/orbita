@@ -12,6 +12,9 @@ import {
   locateMatch,
   matchCounts,
   findQueryOnOpen,
+  fitTextScale,
+  linkedScrollTop,
+  textBlockOf,
   nextSyncAnchor,
   mergeLineRects,
   parsePdfPrefs,
@@ -287,5 +290,47 @@ describe("带着查询打开的 PDF：查询留在查找框里（findQueryOnOpen
 
   it("普通打开（没有查询）：查找框是空的", () => {
     assert.equal(findQueryOnOpen(undefined), "");
+  });
+});
+
+describe("改动对照：按正文版心适宽（textBlockOf / fitTextScale）", () => {
+  it("版心 = 文字条目的水平并集；空条目与越界部分不算", () => {
+    const items = [
+      { x: 126, width: 300 },
+      { x: 140, width: 345 },
+      { x: 300, width: 0 },
+      { x: 600, width: 40 },
+    ];
+    assert.deepEqual(textBlockOf(items, 612), { left: 126, width: 612 - 126 });
+    assert.deepEqual(textBlockOf([{ x: 126, width: 345 }], 612), { left: 126, width: 345 });
+  });
+
+  it("一条可用的都没有（扫描件）：null，调用方退回整页适宽", () => {
+    assert.equal(textBlockOf([], 612), null);
+    assert.equal(textBlockOf([{ x: 10, width: 0 }, { x: Number.NaN, width: 5 }], 612), null);
+  });
+
+  it("434px 的右栏里按版心适宽，正文不小于界面 xs（11px）；整页适宽只有 7.6px", () => {
+    // 2026-12 Mac 验收：右栏 434px、两版并排各 216px、适页 22%，正文读不了
+    const block = { left: 126, width: 345 };
+    const byText = fitTextScale(434, block, 612);
+    const byPage = fitTextScale(434, null, 612);
+    assert.ok(11 * byText >= 11, `版心适宽的 11pt 正文 ${11 * byText}px`);
+    assert.ok(11 * byPage < 8, `整页适宽的 11pt 正文 ${11 * byPage}px`);
+  });
+
+  it("宽面板里不超过 100%：叠放时正文不被放到 20px 以上", () => {
+    assert.equal(fitTextScale(1500, { left: 126, width: 345 }, 612), PDF_ZOOM_UNIT);
+  });
+});
+
+describe("两版联动滚动（linkedScrollTop）", () => {
+  it("一版被滚了多少，另一版跟着滚多少：两句始终停在同一高度", () => {
+    assert.equal(linkedScrollTop(1626, 1506, 1480), 1600);
+    assert.equal(linkedScrollTop(1426, 1626, 1600), 1400);
+  });
+
+  it("不滚到负数", () => {
+    assert.equal(linkedScrollTop(0, 300, 100), 0);
   });
 });

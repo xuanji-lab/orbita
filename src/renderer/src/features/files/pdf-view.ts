@@ -277,6 +277,53 @@ export function nextSyncAnchor(event: PdfAnchorEvent): number | null {
   return event.kind === "landed" ? event.page : null;
 }
 
+/* ------------------------------------------------------------------------- *
+ * 改动对照（PdfDiffReview）里的两版 PDF：按正文版心适宽 + 两版联动滚动
+ * ------------------------------------------------------------------------- */
+
+/** 一页上正文的水平范围（PDF 点，左上原点） */
+export interface TextBlock {
+  left: number;
+  width: number;
+}
+
+/**
+ * 正文版心：页上所有文字条目的水平并集。整页适宽时页边距也占宽度——article 11pt 的版心只有
+ * 页宽的 56%，434px 的右栏里正文字号只剩 7.5px（2026-12 Mac 验收量的）；按版心适宽，同一栏宽
+ * 正文能到 13px。宽度为 0 / 不是数的条目（空串、换行标记）不算；越出页面的部分夹回页内。
+ * 一条可用的都没有（扫描件、纯图片页）回 null，调用方退回整页适宽。
+ */
+export function textBlockOf(items: readonly { x: number; width: number }[], pageWidth: number): TextBlock | null {
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    if (!Number.isFinite(item.x) || !Number.isFinite(item.width) || item.width <= 0) continue;
+    left = Math.min(left, Math.max(0, item.x));
+    right = Math.max(right, Math.min(pageWidth, item.x + item.width));
+  }
+  if (!(right > left)) return null;
+  return { left, width: right - left };
+}
+
+/**
+ * 按版心适宽的缩放：版心撑满可用宽度（两侧各留间隙），但**不超过 100%**——宽面板里上下叠放
+ * 时版心撑满会把正文放到 20px 以上，一条带子只剩两三行；100% 是正常阅读的大小。
+ * 没有版心按整页适宽（同样不超过 100%）。
+ */
+export function fitTextScale(containerWidth: number, block: TextBlock | null, pageWidth: number): number {
+  const fit = fitScale(containerWidth, block === null ? pageWidth : block.width);
+  return Math.min(fit, PDF_ZOOM_UNIT);
+}
+
+/**
+ * 两版联动：一版被用户滚了 `source - sourceLast`，另一版跟着滚同样的距离。按差值而不是按绝对
+ * 位置对齐：两版的被改那一句各自停在视口上部三分之一，起点本来就不同；跟着滚同样的距离，
+ * 两句始终停在同一高度。
+ */
+export function linkedScrollTop(source: number, sourceLast: number, target: number): number {
+  return Math.max(0, target + (source - sourceLast));
+}
+
 /**
  * PDF 打开（或换文件 / 重载）时查找框里放什么：带着查询打开的（改动对照的两版 PDF）放那句
  * 查询，文档就绪后走同一条搜索跳到第一处命中；其余一律清空。

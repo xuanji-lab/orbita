@@ -28,6 +28,8 @@ import {
   fitPageScale,
   findQueryOnOpen,
   fitScale,
+  fitTextScale,
+  textBlockOf,
   firstMatchFrom,
   jumpAction,
   nextSyncAnchor,
@@ -51,6 +53,7 @@ import {
   type PageBox,
   type PageRect,
   type PdfViewPrefs,
+  type TextBlock,
   type PdfZoomMode,
 } from "./pdf-view.ts";
 import {
@@ -143,6 +146,20 @@ function writePrefs(prefs: PdfViewPrefs): void {
  * `jump` 变化（点了正文里的引用）：滚到那一页 → 等那页的文本层出来 → 定位原文、
  * 画高亮 → 把高亮滚到视口上部三分之一处。
  */
+/** 改动对照视图下的一版 PDF：缩放由外层统一给，滚动层与状态报给外层 */
+export interface PdfCompareView {
+  /** 两版共用的缩放：按正文版心适宽，或自定义百分比 */
+  zoom: { mode: "fit-text" } | { mode: "custom"; percent: number };
+  /** 当前页 / 总页数 / 实际缩放百分比（共用工具条显示） */
+  onStatus: (status: { page: number; pages: number; percent: number }) => void;
+  /** 滚动层挂上（ready）/ 卸下（null）：外层用它联动两版滚动 */
+  onScroller: (node: HTMLDivElement | null) => void;
+  /** 开始程序化摆位（搜索命中、缩放后重摆）：外层先停联动，摆好（onMatchShown）再开 */
+  onPlacing: () => void;
+  /** 被改那一句已经摆到视口上部三分之一（缩放后会再摆一次、再报一次） */
+  onMatchShown: () => void;
+}
+
 export function PdfView(props: {
   request: FileListRequest;
   jump: PdfJump | null;
@@ -186,6 +203,12 @@ export function PdfView(props: {
   highlightTone?: "red" | "green";
   /** 打开时就带着的搜索词（改动对照：备份视图搜旧文本、当前视图搜新文本） */
   initialQuery?: string;
+  /**
+   * 改动对照里的一版（PdfDiffReview 给）。有它时：不画自己的工具条与缩略图（两版共用对照的
+   * 一行工具条）、缩放由外层给且**不写**用户的全局缩放偏好、按正文版心适宽并横向对齐版心、
+   * 被改那一句落到视口上部三分之一后报给外层（外层据此开始联动两版滚动）。
+   */
+  compare?: PdfCompareView;
 }) {
   const t = useT();
   const { request, jump } = props;
@@ -208,6 +231,9 @@ export function PdfView(props: {
    */
   const syncAnchorPageRef = useRef<number | null>(null);
   const [missing, setMissing] = useState<number | null>(null);
+  const compare = props.compare ?? null;
+  /** 对照视图：正文版心（前几页文字条目的水平并集）；算出来之前按整页适宽 */
+  const [textBlock, setTextBlock] = useState<TextBlock | null>(null);
   const syncJump = props.syncJump ?? null;
   const [page, setPage] = useState(1);
   /** 页码输入框里正在编辑的内容；null = 没在编辑（显示当前页） */
@@ -298,6 +324,16 @@ export function PdfView(props: {
   /** 每一页的缩放比例：适宽逐页算（页宽可能不同），适页与自定义全篇同一个 */
   const scales = useMemo(() => {
     if (state.status !== "ready") return [];
+    if (compare !== null) {
+      if (compare.zoom.mode === "custom") {
+        const scale = scaleOfPercent(compare.zoom.percent);
+        return state.sizes.map(() => scale);
+      }
+      // 按版心适宽：全篇同一个比例（版心宽是同一个），页面比滚动层宽，横向对齐到版心
+      const maxWidth = Math.max(...state.sizes.map((item) => item.width));
+      const scale = fitTextScale(size.width, textBlock, maxWidth);
+      return state.sizes.map(() => scale);
+    }
     if (prefs.zoom === "custom") {
       const scale = scaleOfPercent(prefs.percent);
       return state.sizes.map(() => scale);
@@ -309,7 +345,7 @@ export function PdfView(props: {
       return state.sizes.map(() => scale);
     }
     return state.sizes.map((item) => fitScale(size.width, item.width));
-  }, [state, size, prefs.zoom, prefs.percent]);
+  }, [state, size, prefs.zoom, prefs.percent, compare?.zoom.mode, compare?.zoom.mode === "custom" ? compare.zoom.percent : null, textBlock]);
 
   /**
    * 各页在滚动内容里的真实位置（第一页顶端 = 0）。**读 DOM 而不是按缩放比例算**：
@@ -477,10 +513,78 @@ export function PdfView(props: {
   // 选中命中变化：跳到那一页，并把 token 交给页面——rect 算完后精调滚动
   useEffect(() => {
     if (activePage === null) return;
+    props.compare?.onPlacing();
     scrollToPage(activePage);
     findTokenRef.current += 1;
     setFindToken(findTokenRef.current);
   }, [activePage, find.active]);
+
+  /**
+   * 对照视图：页面比滚动层宽（按版心适宽），横向对齐到版心左缘——否则一屏看到的是左页边距。
+   * 只在对照里做；普通阅读的适宽 / 适页页面不比滚动层宽，用不着。
+   */
+  const alignTextBlock = (scroller: HTMLElement): void => {
+    if (compare === null || textBlock === null) return;
+    const pageNode = scroller.querySelector<HTMLElement>(".pdf-page");
+    const scale = scales[0];
+    if (pageNode === null || scale === undefined) return;
+    const pageLeft = pageNode.getBoundingClientRect().left - scroller.getBoundingClientRect().left + scroller.scrollLeft;
+    // 版心比滚动层窄（宽面板里封顶 100%）时把它放在中间，否则贴左、留一道间隙
+    const inset = Math.max(PDF_PAGE_GAP, (scroller.clientWidth - textBlock.width * scale) / 2);
+    scroller.scrollLeft = Math.max(0, pageLeft + textBlock.left * scale - inset);
+  };
+
+  // 对照视图：缩放变了（含版心算出来、改窗口）之后，把被改那一句重新摆回视口上部三分之一
+  useEffect(() => {
+    if (compare === null || activePage === null) return;
+    compare.onPlacing();
+    scrollToPage(activePage);
+    findTokenRef.current += 1;
+    setFindToken(findTokenRef.current);
+  }, [scales]);
+
+  // 对照视图：算正文版心（前四页文字条目的水平并集；论文的版心逐页相同，标题页也在版心里）
+  useEffect(() => {
+    if (compare === null || state.status !== "ready") {
+      setTextBlock(null);
+      return;
+    }
+    let alive = true;
+    const doc = state.doc;
+    void (async () => {
+      const items: { x: number; width: number }[] = [];
+      let pageWidth = 0;
+      for (let number = 1; number <= Math.min(doc.numPages, 4); number += 1) {
+        const page = await doc.getPage(number);
+        const [x0 = 0, , x1 = 0] = page.view;
+        pageWidth = Math.max(pageWidth, x1 - x0);
+        const content = await page.getTextContent();
+        for (const item of content.items) {
+          if ("str" in item && item.str.trim() !== "") items.push({ x: (item.transform[4] ?? 0) - x0, width: item.width });
+        }
+      }
+      if (alive) setTextBlock(textBlockOf(items, pageWidth));
+    })().catch((cause: unknown) => {
+      // 算不出版心不是错误：按整页适宽照样能看
+      console.warn("[pdf] text block failed", cause);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [state, compare === null]);
+
+  // 对照视图：滚动层交给外层联动；页码与实际缩放报给共用工具条
+  const compareOnScroller = compare?.onScroller;
+  useEffect(() => {
+    if (compareOnScroller === undefined) return;
+    compareOnScroller(state.status === "ready" ? scrollRef.current : null);
+    return () => compareOnScroller(null);
+  }, [state.status, compareOnScroller]);
+  const compareOnStatus = compare?.onStatus;
+  useEffect(() => {
+    if (compareOnStatus === undefined || state.status !== "ready") return;
+    compareOnStatus({ page, pages: state.sizes.length, percent: percentOfScale(scales[page - 1] ?? 1) });
+  }, [page, scales, state, compareOnStatus]);
 
   /**
    * 显式跳页的唯一入口：页码输入、上一页 / 下一页、缩略图、搜索命中都走这里。
@@ -524,7 +628,8 @@ export function PdfView(props: {
     const node = scrollRef.current;
     if (node === null) return;
     const onWheel = (event: WheelEvent): void => {
-      if (!event.ctrlKey) return;
+      // 对照视图的缩放归共用工具条管（两版联动），不写全局偏好
+      if (!event.ctrlKey || compare !== null) return;
       event.preventDefault();
       const direction = event.deltaY < 0 ? 1 : -1;
       const base = prefs.zoom === "custom" ? prefs.percent : percentOfScale(scales[pageRef.current - 1] ?? 1);
@@ -576,6 +681,7 @@ export function PdfView(props: {
 
   return (
     <div className="pdf-shell">
+      {compare === null && (
       <div className="pdf-toolbar" role="toolbar" aria-label={t.files.pdfAria}>
         {/* 缩略图侧栏开合 */}
         <button
@@ -788,9 +894,10 @@ export function PdfView(props: {
           </div>
         )}
       </div>
+      )}
 
       <div className="pdf-body">
-        {prefs.thumbnails && (
+        {prefs.thumbnails && compare === null && (
           <PdfThumbnails
             doc={state.doc}
             sizes={state.sizes}
@@ -847,9 +954,12 @@ export function PdfView(props: {
                   if (rect === null) {
                     // 文本层里找不到这一处（语料与页面内容不同步）：留在页顶，不猜位置
                     scroller.scrollTop = scrollTopForPage(measureBoxes(), activeMatch.page);
+                    compare?.onMatchShown();
                     return;
                   }
                   scrollPageRectIntoView(scroller, pageNode, rect);
+                  alignTextBlock(scroller);
+                  compare?.onMatchShown();
                 }}
                 onHighlight={(rects) => {
                   const token = pendingJumpRef.current;
