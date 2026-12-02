@@ -1117,3 +1117,22 @@ describe("parseSettings 的 galaxyBatterySaver / galaxyBatteryNoticeSeen（离�
     deepStrictEqual(parseSettings({ galaxyBatteryNoticeSeen: "yes" }).galaxyBatteryNoticeSeen, undefined);
   });
 });
+
+describe("parseSettings 的 appIcon（应用图标 DIY）", () => {
+  it("合法设计稿原样留下；缺席 = 打包图标", () => {
+    const appIcon = { planet: { kind: "agent", workspaceId: "ws-a" }, outer: "none", sizes: { none: 0.8 }, eye: "smile", eyeColor: "auto", eyeSize: 1 } as const;
+    deepStrictEqual(parseSettings({ appIcon }).appIcon, appIcon);
+    deepStrictEqual(parseSettings({}).appIcon, undefined);
+  });
+
+  it("迁移：#498 分支存过的字符串款式 id、null（「恢复默认」补丁）一律当没应用过", () => {
+    deepStrictEqual(parseSettings({ appIcon: "basic-ink" }).appIcon, undefined);
+    deepStrictEqual(parseSettings({ appIcon: "nebula-moqing" }).appIcon, undefined);
+    deepStrictEqual(parseSettings({ appIcon: null }).appIcon, undefined);
+  });
+
+  it("手改越界的球径被夹回该外圈的上限", () => {
+    const parsed = parseSettings({ appIcon: { outer: "ring", sizes: { ring: 0.85 } } }).appIcon;
+    deepStrictEqual(parsed?.sizes, { ring: 0.53 });
+  });
+});
