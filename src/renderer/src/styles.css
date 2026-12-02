@@ -11033,7 +11033,17 @@ a.latex-setup-action {
   gap: var(--space-1);
   flex: 1 1 auto;
   min-width: 0;
+  /* 它是一颗 <button>（点卡跳到原文）：不清掉浏览器默认样式，卡面就是系统按钮色——
+     玄主题下是 rgb(107,107,107) 的灰块，三级墨引文压在上面只有 1.7:1（2026-12 Mac 验收）。
+     卡底交给 .pdf-annot-card 的 --color-bg-app，字色走各行自己的 --color-text-*。 */
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
   text-align: left;
+  cursor: pointer;
 }
 .pdf-annot-card-comment {
   font-size: var(--font-size-sm);
