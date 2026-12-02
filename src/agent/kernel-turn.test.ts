@@ -132,7 +132,7 @@ describe("kernel-turn：新内核跑一轮带工具的对话", () => {
     await harness.close(BACKGROUND_CONTEXT);
   });
 
-  it("子智能体：带 subAgentTools 的主智能体有 sub-agents 段与四件工具；被指名的子会话带上它的职能", async () => {
+  it("子智能体与电脑使用的系统提示段：带 subAgentTools 的主智能体有 sub-agents 段与四件工具；被指名的子会话带上它的职能；电脑使用开着讲预算段", async () => {
     const cwd = await tempDir();
     const { harness, registry, conversation: target } = await conversation();
     const target2 = { registry, conversation: target, model: MODEL, providerSessionId: "p1" };
@@ -145,6 +145,14 @@ describe("kernel-turn：新内核跑一轮带工具的对话", () => {
     assert.deepEqual(main.toolNames.slice(-4), ["create_sub_agent", "update_sub_agent", "revise_sub_agent_avatar", "list_sub_agents"]);
     const named = await assembleTurn({ ...command(cwd), subAgent: { id: "pl1", name: "读论文的", role: "ROLE-MARK 只读论文" } }, runtime([]), target2, [], wire, 1);
     assert.match(named.systemPrompt, /ROLE-MARK 只读论文/);
+    // 电脑使用：开关 + Windows 都成立才讲出网与预算两段（工具也才注册）；只开关不讲
+    const on = { enabled: true, platformSupported: true, allowNetwork: false, networkControlled: true, uiLanguage: "en" as const };
+    const computer = await assembleTurn({ ...command(cwd), computerUse: on }, runtime([]), target2, [], wire, 1);
+    assert.match(computer.systemPrompt, /<orbita-computer-use-budget>/);
+    assert.ok(computer.toolNames.includes("computer_screenshot") && computer.toolNames.includes("sandbox_navigate"));
+    const offPlatform = await assembleTurn({ ...command(cwd), computerUse: { ...on, platformSupported: false } }, runtime([]), target2, [], wire, 1);
+    assert.doesNotMatch(offPlatform.systemPrompt, /<orbita-computer-use-budget>/);
+    assert.doesNotMatch(plain.systemPrompt, /<orbita-computer-use/);
     await harness.close(BACKGROUND_CONTEXT);
   });
 

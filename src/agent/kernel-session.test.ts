@@ -269,6 +269,33 @@ describe("KernelSessions：子智能体工具（编排形态的主智能体）",
   });
 });
 
+describe("KernelSessions：电脑使用（实验开关 + Windows）", () => {
+  it("每轮预算跨这一轮的全部调用计数：第 61 次起被软限拒，第 91 次触到硬限、这一轮像点了「停止」一样停下；回执送得到在途调用", async () => {
+    const cwd = await tempDir();
+    faux.setResponses([
+      // 一批工具调用是先按序全部过闸、再执行（pi 的节奏，ToolRounds 复刻）：所以分两批，第二批里第 61–90 次软限、第 91 次硬限
+      fauxAssistantMessage(Array.from({ length: 60 }, () => fauxToolCall("computer_screenshot", {})), { stopReason: "toolUse" }),
+      fauxAssistantMessage(Array.from({ length: 31 }, () => fauxToolCall("computer_screenshot", {})), { stopReason: "toolUse" }),
+      fauxAssistantMessage("ANSWER-AFTER-LIMIT"),
+    ]);
+    const r = await rig((event, self) => {
+      if (event.type === "computerUseRequest") replyLikeKernelRuntime(self, { type: "computerUseResult", requestId: event.requestId, ok: false, error: "MARK-computer" });
+    });
+    const computerUse = { enabled: true, platformSupported: true, allowNetwork: true, networkControlled: true, uiLanguage: "en" as const };
+    await r.sessions.handle("s1", submit(cwd, { computerUse }));
+    await r.until(idle());
+    const items = r.transcript();
+    const results = items.flatMap((item) => (item.role === "tool" ? [JSON.stringify(item.content)] : []));
+    assert.equal(results.filter((text) => text.includes("MARK-computer")).length, 60, "前 60 次都送到了主进程、回执到了工具结果");
+    assert.ok(results.some((text) => text.includes("used up its 60-action budget")), "第 61 次起软限拒");
+    // 第 91 次：闸门报硬限并停下这一轮；durable 把停轮时还没落定的调用结成「被停止」（kernel-turn.ts 的 CUT_OFF），
+    // 所以模型看到的是 Operation aborted 而不是硬限那句（旧内核里这一次的结果文字没核实，报告里列为已知措辞差）
+    assert.equal(results.length, 91);
+    assert.ok(/hard limit of 90 actions|Operation aborted/.test(results.at(-1) ?? ""), results.at(-1));
+    assert.ok(!JSON.stringify(items).includes("ANSWER-AFTER-LIMIT"), "硬限停下这一轮：模型不再接着回答");
+  });
+});
+
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
   it("回显 → phase turn → 流式回答（思考、文字）→ 工具开始 / 结束 → 最终回答 → stats 落盘 → idle，转录归约出与旧内核同样的四条", async () => {
     const cwd = await tempDir();

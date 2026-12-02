@@ -44,9 +44,10 @@ const CHILD = { workbench: "/tmp/wb", attached: [], related: [{ sessionId: "p", 
 describe("turn-tools：两个内核共用的一轮工具装配", () => {
   it("根会话：记忆 / 自动化 / 插件 / 子智能体按命令开关装，子会话一律不装", () => {
     const root = submit({ sessionMemory: true, automationTools: true, pluginTools: true, subAgentTools: true });
-    assert.deepEqual(turnToolFlags(root), { role: "root", memoryTools: true, automationTools: true, pluginTools: true, subAgentTools: true });
+    const off = { tools: false, allowNetwork: true, networkControlled: false };
+    assert.deepEqual(turnToolFlags(root), { role: "root", memoryTools: true, automationTools: true, pluginTools: true, subAgentTools: true, computerUse: off });
     const child = submit({ sessionMemory: true, automationTools: true, pluginTools: true, subAgentTools: true, directories: CHILD });
-    assert.deepEqual(turnToolFlags(child), { role: "child", memoryTools: false, automationTools: false, pluginTools: false, subAgentTools: false });
+    assert.deepEqual(turnToolFlags(child), { role: "child", memoryTools: false, automationTools: false, pluginTools: false, subAgentTools: false, computerUse: off });
   });
 
   it("工具清单与顺序：根会话有 delegate 一组，子会话换成 report_to_parent；可选组接在最后", () => {
@@ -82,6 +83,19 @@ const ROOT_ORDER = [
 describe("turn-tools：工具名全序（黄金名单）", () => {
   it("根会话（插件 / 记忆 / 自动化全开）", () => {
     assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true })), ROOT_ORDER);
+  });
+
+  it("电脑使用（实验开关 + Windows 都成立）：像素六件与沙箱浏览器十件接在宿主浏览器之后；只开关不在 Windows 不注册", () => {
+    const on = { enabled: true, platformSupported: true, allowNetwork: true, networkControlled: true, uiLanguage: "en" as const };
+    const at = ROOT_ORDER.indexOf("request_user_action") + 1;
+    assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true, computerUse: on })), [
+      ...ROOT_ORDER.slice(0, at),
+      "computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_scroll", "computer_uia",
+      "sandbox_navigate", "sandbox_observe", "sandbox_click", "sandbox_type", "sandbox_extract", "sandbox_wait",
+      "sandbox_screenshot", "sandbox_upload", "sandbox_download", "sandbox_tabs",
+      ...ROOT_ORDER.slice(at),
+    ]);
+    assert.deepEqual(names(submit({ sessionMemory: true, automationTools: true, pluginTools: true, computerUse: { ...on, platformSupported: false } })), ROOT_ORDER);
   });
 
   it("编排形态的主智能体（带 subAgentTools）：子智能体四件接在最后", () => {

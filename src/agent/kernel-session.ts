@@ -706,6 +706,7 @@ export class KernelSessions {
           toolAllowed: (callId, name, input) => parts.tracker.noteAllowed(callId, name, input),
           rounds: parts.rounds,
           branch: this.branchFor(sessionId, target.conversation.id),
+          abortTurn: () => parts.abort(),
           echoContinue: (text) => {
             for (const progress of view.userPrompt(splitEchoBlocks(text))) this.send({ type: "progress", sessionId, progress });
             view.noteEcho(text);

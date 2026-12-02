@@ -345,6 +345,8 @@ export interface TurnObserver {
   echoContinue?: (text: string) => void;
   /** 跨轮留着的这条会话的瘦条目（缺席 = 这一轮自己从头拉一份） */
   branch?: DurableBranch;
+  /** 停下这一轮（与用户点「停止」同一条链）：电脑使用每轮预算的硬限用它（旧内核的 abortCycle） */
+  abortTurn?: () => void;
 }
 
 /** 这一轮装进 durable 的东西（测试直接看它） */
@@ -381,6 +383,20 @@ export async function assembleTurn(
     state: { stopping: false },
   };
   const planGate = new PlanRoundGate(createPlanGate(planOptions), planOptions.state);
+  // 工具闸门一轮一份：电脑使用的每轮预算计数跨这一轮的全部调用（口径见 shared/computer-guard.ts），硬限（第 91 次 /
+  // 满 20 分钟）停下这一轮，与「停止」同一条链，**不关沙箱**。预算只在电脑使用工具组真的注册时挂上
+  const gate = createToolCallGate(
+    command.protectedPaths,
+    command.cwd,
+    flags.computerUse.tools
+      ? {
+          abort: (reason: string) => {
+            observer.abortTurn?.();
+            console.warn(`[computer-use] 预算硬限中断 ${command.sessionId}: ${reason}`);
+          },
+        }
+      : undefined,
+  );
   // MCP：与旧内核同一个 hub 语义（按工作区分片、ensure 幂等、连不上不拦开轮）
   const mcpScope = command.workspaceId ?? "";
   await runtime.mcpHub.ensure(mcpScope, command.mcpServers, command.workspaceId === null ? "" : command.cwd);
@@ -445,6 +461,8 @@ export async function assembleTurn(
     subAgentsGuideline: flags.subAgentTools,
     // 替哪个子智能体干活（指名派活的子会话）：主进程每轮现读档案带来；它的职能进系统提示
     ...("subAgent" in command && command.subAgent !== undefined ? { subAgent: command.subAgent } : {}),
+    // 工具没注册就不讲它们（出网、预算两段吃这同一个判定）
+    computerUse: flags.computerUse.tools ? command.computerUse : undefined,
   });
   // 空段（Git 标识关了）不渲染：与 joinSystemPrompt 滤掉空串同效
   const sections = segments.map((segment) => section(segment.name, () => (segment.text === "" ? undefined : segment.text), { tag: false }));
@@ -473,7 +491,7 @@ export async function assembleTurn(
             const event: ToolCallLike = { toolCallId: call.id, toolName: call.name, input };
             const held = planGate.check(event, branch.entries);
             if (held !== null) return held.block === true ? { block: held.reason ?? "" } : undefined;
-            const verdict = createToolCallGate(command.protectedPaths, command.cwd)(event);
+            const verdict = gate(event);
             if (verdict.block === true) return { block: verdict.reason ?? "Tool execution was blocked" };
             // 放行之后记「改之前」（拒掉的调用不执行，记了是假账）——与旧内核 noteAllowed 同一个时点、同一份入参
             await observer.toolAllowed?.(call.id, call.name, input);

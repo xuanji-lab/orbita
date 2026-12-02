@@ -10,6 +10,7 @@ import type { AgentCommand } from "../shared/agent-ipc.ts";
 import { createAutomationTools } from "./automation-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { createChannelTools } from "./channel-tools.ts";
+import { computerUseTurnPlan, createComputerUseTools, type ComputerUseTurnPlan } from "./computer-tools.ts";
 import { createDocTools } from "./doc-tools.ts";
 import { createDocxExportTools } from "./docx-export-tools.ts";
 import { createDocxTools } from "./docx-tools.ts";
@@ -21,6 +22,7 @@ import { createOfficeTools } from "./office-tools.ts";
 import { createPdfTools } from "./pdf-tools.ts";
 import { createPlanTools, type PlanToolOptions } from "./plan-tools.ts";
 import { createPluginTools } from "./plugin-tools.ts";
+import { createSandboxBrowserTools } from "./sandbox-tools.ts";
 import type { RequestBroker } from "./request-broker.ts";
 import { createSlidesTools } from "./slides-tools.ts";
 import { createStoreTools } from "./store-tools.ts";
@@ -63,6 +65,11 @@ export interface TurnToolFlags {
    * subAgentTools；这里再叠一道「只给根会话」。注册与系统提示的 sub-agents 段同用这一个判定。
    */
   subAgentTools: boolean;
+  /**
+   * 电脑使用这一轮的装配计划（computer-tools.ts 的 computerUseTurnPlan：实验开关 **与** Windows 平台都成立才注册）。
+   * 工具注册、闸门的每轮预算、系统提示的两段同用这一个返回值，与 main 的旧主循环同一个判定。
+   */
+  computerUse: ComputerUseTurnPlan;
 }
 
 export function turnToolFlags(command: TurnInput): TurnToolFlags {
@@ -73,6 +80,7 @@ export function turnToolFlags(command: TurnInput): TurnToolFlags {
     automationTools: "automationTools" in command && command.automationTools === true && role === "root",
     pluginTools: command.pluginTools === true && role === "root",
     subAgentTools: "subAgentTools" in command && command.subAgentTools === true && role === "root",
+    computerUse: computerUseTurnPlan(command.computerUse),
   };
 }
 
@@ -137,6 +145,17 @@ export function createTurnTools(deps: TurnToolDeps): ToolDefinition[] {
     ...(flags.pluginTools ? createPluginTools(broker, command.sessionId) : []),
     ...createTaskTools(broker, command.sessionId),
     ...createBrowserTools(broker, command.sessionId),
+    // 电脑使用：Windows 沙箱桌面上的像素工具组与沙箱里那份浏览器的 DOM 工具组。挂在实验开关 + Windows 平台两道上
+    // （flags.computerUse.tools）：不满足时根本不注册，模型连名字都看不到。沙箱由用户在设置页启停，工具只经 broker 下发
+    ...(flags.computerUse.tools ? createComputerUseTools(broker, command.sessionId, command.computerUse?.uiLanguage) : []),
+    ...(flags.computerUse.tools
+      ? createSandboxBrowserTools(
+          broker,
+          command.sessionId,
+          { allowNetwork: flags.computerUse.allowNetwork, networkControlled: flags.computerUse.networkControlled },
+          command.computerUse?.uiLanguage,
+        )
+      : []),
     // 演示文稿（./slides-tools.ts）：slides_create / read / write / edit / insert_image / export。
     // 文件读写在本进程直做（路径限工作区 + 附加目录），只有导出过 broker 找主进程
     ...createSlidesTools(broker, command.sessionId, {
