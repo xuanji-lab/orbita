@@ -659,7 +659,8 @@ async function runInstalled(
             !isChildSession(command),
           )
         : null;
-    const promptText = composePromptText(command.text, command.pasted ?? [], command.files ?? []);
+    // 附图张数（第 4 个参数有默认值 0，漏传不报错）：有图时正文后跟一行顺序说明，模型据此把「[图 N]」对上第 N 张（b28d54e93）
+    const promptText = composePromptText(command.text, command.pasted ?? [], command.files ?? [], images.length);
     const text = hooks.echo === undefined ? promptText : await hooks.echo(images, promptText);
     if (text === null) return { status: "skipped" };
     submission = await target.conversation.submit({ type: "input", content: [{ type: "text", text }, ...forModel(images)] }, context);

@@ -354,6 +354,24 @@ describe("KernelSessions：轮尾文件账与旁路产物（与 main 的 reportF
   });
 });
 
+describe("KernelSessions：附图编号", () => {
+  it("带图的一句：发给模型的正文后跟「附图按顺序」那一行（与旧内核同一个 composePromptText）", async () => {
+    const cwd = await tempDir();
+    const sent: string[] = [];
+    faux.setResponses([
+      (context: { messages: readonly { role: string; content: unknown }[] }) => {
+        sent.push(JSON.stringify(context.messages.filter((message) => message.role === "user").at(-1)?.content ?? ""));
+        return fauxAssistantMessage("好");
+      },
+    ]);
+    const r = await rig();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    await r.sessions.handle("s1", submit(cwd, { text: "[图 1] 是啥", images: [{ type: "image", data: png, mimeType: "image/png" }] }));
+    await r.until(idle());
+    assert.ok(sent[0]?.includes("附图按顺序：图 1"), sent[0]);
+  });
+});
+
 describe("KernelSessions：一轮的事件与旧内核同形", () => {
   it("回显 → phase turn → 流式回答（思考、文字）→ 工具开始 / 结束 → 最终回答 → stats 落盘 → idle，转录归约出与旧内核同样的四条", async () => {
     const cwd = await tempDir();
