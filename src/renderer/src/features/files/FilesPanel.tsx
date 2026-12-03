@@ -1448,7 +1448,6 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   /**
    * 一次定位失败的提示：每种 reason 都要说出下一步该做什么，不静默
    */
-  /** 一次定位失败的提示：每种 reason 都要说出下一步该做什么，不静默 */
   const syncFailureText = useCallback(
     (outcome: LatexSyncFailure): string => {
       switch (outcome.reason) {
