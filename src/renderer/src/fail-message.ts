@@ -113,6 +113,20 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.providerOauthTokenNetwork(failure.detail);
     case "provider-oauth-token-json":
       return t.failures.providerOauthTokenJson(failure.detail);
+    case "focus-workspace-missing":
+      return t.failures.focusWorkspaceMissing(failure.workspaceId);
+    case "xlsx-pack-failed":
+      return t.failures.xlsxPackFailed(failure.detail);
+    case "xlsx-read-timeout":
+      return t.failures.xlsxReadTimeout(failure.seconds);
+    case "xlsx-write-timeout":
+      return t.failures.xlsxWriteTimeout(failure.seconds);
+    case "xlsx-worker-mismatch":
+      return t.failures.xlsxWorkerMismatch;
+    case "skill-not-found":
+      return t.failures.skillNotFound(failure.slug);
+    case "workspace-name-invalid":
+      return t.failures.workspaceNameInvalid(failure.name, failure.reason, failure.char ?? "");
     case "planet-workspace-missing":
       return t.failures.planetWorkspaceMissing;
     case "avatar-not-ready":

@@ -28,9 +28,6 @@
   "src/main/files/list.ts\t「」不是这条会话允许的根目录之一",
   "src/main/files/list.ts\t根目录不存在：",
   "src/main/files/list.ts\t目录不存在：",
-  "src/main/focus/ipc.ts\t不存在（可能刚被移除）",
-  "src/main/focus/ipc.ts\t工作区",
-  "src/main/focus/ipc.ts\t工作区 不存在（可能刚被移除）",
   "src/main/mcp/ipc.ts\t\"\" 来自 工作区的 ，请编辑那个文件",
   "src/main/mcp/ipc.ts\t非法 server 名：",
   "src/main/memory/host-core.ts\t记忆服务停了",
@@ -47,7 +44,6 @@
   "src/main/session/importer.ts\t新建工作区失败（ · ）：",
   "src/main/session/ipc.ts\tautoCompact 只认布尔",
   "src/main/session/ipc.ts\tsession:move 需要 ids 数组",
-  "src/main/skill/ipc.ts\tskill 不存在：",
   "src/main/slides/agent-requests.ts\t只能导出 .slides.json 演示文稿",
   "src/main/slides/agent-requests.ts\t演示文稿不在这条会话允许的目录里：",
   "src/main/slides/agent-requests.ts\t输出文件要以 . 结尾：",
@@ -88,10 +84,5 @@
   "src/main/updater/resilient-executor.ts\t更新资产重定向响应超时（ETIMEDOUT）",
   "src/main/workspace/ipc.ts\tworkspace:set-binary 参数要是 (id: string, partner: string | null)",
   "src/main/workspace/store.ts\tworkspaces.json 读不懂：没有 workspaces 数组（）",
-  "src/main/workspace/store.ts\t「」不能用作工作区名字：",
-  "src/main/workspace/store.ts\t「」不能用作工作区名字：不能为空",
-  "src/main/xlsx/edit.ts\t打包失败：",
-  "src/main/xlsx/edit.ts\t是共享公式的组长格，往里写值会让整组公式失去定义",
-  "src/main/xlsx/service.ts\txlsx worker 的回执与请求对不上（读 / 写混了）",
-  "src/main/xlsx/service.ts\t超时（ 秒），这个工作簿可能太大了"
+  "src/main/xlsx/edit.ts\t是共享公式的组长格，往里写值会让整组公式失去定义"
 ]

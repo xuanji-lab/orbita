@@ -60,6 +60,16 @@ export interface UiFailureParams {
   "provider-oauth-token-network": { detail: string };
   "provider-oauth-token-json": { detail: string };
   /** 记忆库的写操作 / 模型下载（结果对象里的 `error: string` 载体） */
+  /** 专注 / 工作台文件：git 之外的主进程事实 */
+  "focus-workspace-missing": { workspaceId: string };
+  /** 表格（xlsx）写回 */
+  /** 工作区名 / skill 目录 */
+  "workspace-name-invalid": { name: string; reason: string; char?: string };
+  "skill-not-found": { slug: string };
+  "xlsx-pack-failed": { detail: string };
+  "xlsx-read-timeout": { seconds: number };
+  "xlsx-write-timeout": { seconds: number };
+  "xlsx-worker-mismatch": {};
   "memory-init-failed": { detail: string };
   "memory-not-running": {};
   "memory-mutate-timeout": {};
@@ -200,6 +210,13 @@ const UI_FAILURE_CODES = [
   "memory-download-interrupted",
   "memory-download-failed",
   "memory-download-not-started",
+  "focus-workspace-missing",
+  "workspace-name-invalid",
+  "skill-not-found",
+  "xlsx-pack-failed",
+  "xlsx-read-timeout",
+  "xlsx-write-timeout",
+  "xlsx-worker-mismatch",
   "memory-history-service-stopped",
   "memory-history-chore-streak",
   "memory-history-flush-stopped",

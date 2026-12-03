@@ -41,6 +41,8 @@ import {
   sameModel,
 } from "./session-states.ts";
 import { LOADING, READY, failed, type LoadState } from "./load-state.ts";
+import { failMessage } from "../../fail-message.ts";
+import { useLocale } from "../../locale.ts";
 import { createProgressCoalescer } from "./progress-coalescer.ts";
 import { recordToolFrame } from "./tool-results.ts";
 import {
@@ -555,6 +557,7 @@ export interface SessionEngine {
 }
 
 export function useChatSessionEngine(providers: ProviderDto[], t: Messages): SessionEngine {
+  const locale = useLocale();
   // 文案表的同步镜像：报错与收尾提示在异步回调里产生，要读产生那一刻的界面语言
   const messagesRef = useRef(t);
   messagesRef.current = t;
@@ -808,8 +811,8 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
    * 没必要再开一块新的报错位。
    */
   const workspaceFailed = useCallback(
-    (cause: unknown) => setLoads((prev) => ({ ...prev, workspaces: failed(cause) })),
-    [],
+    (cause: unknown) => setLoads((prev) => ({ ...prev, workspaces: { kind: "failed", message: failMessage(cause, messagesRef.current, locale) } })),
+    [locale],
   );
 
   /** 用户点了重试：先回到加载态让那一行有反应，再真的去读 */

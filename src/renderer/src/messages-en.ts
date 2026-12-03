@@ -3326,6 +3326,37 @@ export const en = {
     providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
     providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
     planetWorkspaceMissing: "That workspace no longer exists",
+    focusWorkspaceMissing: (workspaceId: string) => `The workspace ${workspaceId} no longer exists (it may have just been removed)`,
+    xlsxPackFailed: (detail: string) => `Could not pack the workbook: ${detail}`,
+    skillNotFound: (slug: string) => `That skill does not exist: ${slug}`,
+    workspaceNameInvalid: (name: string, reason: string, char: string): string => {
+      const head = `“${name}” cannot be a workspace name: `;
+      switch (reason) {
+        case "dots":
+          return `${head}it cannot be . or ..`;
+        case "slash":
+          return `${head}it cannot contain / (that would make nested folders)`;
+        case "nul":
+          return `${head}it cannot contain a null byte`;
+        case "windows-path":
+          return `${head}it cannot look like a path (a drive letter or a leading backslash)`;
+        case "backslash":
+          return `${head}it cannot contain \\ on Windows (that would make nested folders)`;
+        case "invalid-char":
+          return `${head}it cannot contain ${char} on Windows`;
+        case "control":
+          return `${head}it cannot contain control characters`;
+        case "trailing":
+          return `${head}it cannot end with a dot or a space (Windows drops it, so the folder would not match the name)`;
+        case "reserved":
+          return `${head}it cannot be a reserved Windows device name (CON / NUL / COM1 and the like)`;
+        default:
+          return `${head}it cannot be empty`;
+      }
+    },
+    xlsxReadTimeout: (seconds: number) => `Parsing timed out after ${seconds} seconds · this workbook may be too large`,
+    xlsxWriteTimeout: (seconds: number) => `Saving timed out after ${seconds} seconds · this workbook may be too large`,
+    xlsxWorkerMismatch: "The xlsx worker's reply does not match the request (a read and a write got mixed up)",
     avatarNotReady: "Avatar rendering is not ready yet",
     memoryInitFailed: (detail: string) => `The memory service failed to start: ${detail} (restart Orbita and try again)`,
     memoryNotRunning: "The memory service is not running (start it, or try again in a moment)",

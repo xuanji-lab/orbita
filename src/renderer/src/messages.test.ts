@@ -278,6 +278,9 @@ const ALLOWED_LATIN = new Set([
   "rock",
   "ice",
   "gas",
+  // 技能目录名 / xlsx 线程名（与 planet 同类：字面量）
+  "skill",
+  "worker",
 ]);
 
 type Entry = { path: string; text: string };

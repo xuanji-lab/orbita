@@ -3103,6 +3103,38 @@ export const zh: Messages = {
     providerOauthTokenNetwork: (detail) => `Claude token 请求失败：${detail}`,
     providerOauthTokenJson: (detail) => `Claude token 端点返回了无法解析的 JSON：${detail}`,
     planetWorkspaceMissing: "没有这个工作区",
+    focusWorkspaceMissing: (workspaceId) => `工作区 ${workspaceId} 不存在（可能刚被移除）`,
+    xlsxPackFailed: (detail) => `打包失败：${detail}`,
+    skillNotFound: (slug) => `skill 不存在：${slug}`,
+    workspaceNameInvalid: (name, reason, char): string => {
+      const head = `「${name}」不能用作工作区名字：`;
+      switch (reason) {
+        case "dots":
+          return `${head}不能是 . 或 ..`;
+        case "slash":
+          return `${head}不能含 /（会建出嵌套目录）`;
+        case "nul":
+          return `${head}不能含空字节`;
+        case "windows-path":
+          return `${head}不能像路径（盘符起头或反斜杠起头）`;
+        case "backslash":
+          return `${head}Windows 上不能含 \\（会建出嵌套目录）`;
+        case "invalid-char":
+          return `${head}Windows 上不能含 ${char}`;
+        case "control":
+          return `${head}不能含控制字符`;
+        case "trailing":
+          return `${head}不能以 . 或空格结尾（Windows 会把它吃掉，建出来的目录与名字对不上）`;
+        case "reserved":
+          return `${head}不能是 Windows 保留的设备名（CON / NUL / COM1 这类）`;
+        default:
+          return `${head}不能为空`;
+      }
+    },
+    xlsxReadTimeout: (seconds) => `解析超时（${seconds} 秒），这个工作簿可能太大了`,
+    xlsxWriteTimeout: (seconds) => `保存超时（${seconds} 秒），这个工作簿可能太大了`,
+
+    xlsxWorkerMismatch: "xlsx worker 的回执与请求对不上（读 / 写混了）",
     avatarNotReady: "出图还没就绪",
     memoryInitFailed: (detail) => `记忆服务初始化失败：${detail}（重启 Orbita 后重试）`,
     memoryNotRunning: "记忆服务没在跑（先拉起或稍后再试）",
