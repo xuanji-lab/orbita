@@ -991,6 +991,8 @@ export const zh: Messages = {
     readonlyNotice: "这个文件是只读的，改动没有保存。",
     goneNotice: "文件被移走或删除了。",
     saveAs: "另存为…",
+    /** 另存为对话框的默认文件名（主进程只清洗，不拼中文） */
+    saveAsCopy: (name: string) => `${name} 副本.md`,
     closeFile: "关闭",
     savedAs: (path) => `已另存为 ${path}`,
     saveAsFailed: (message) => `没能另存：${message}`,

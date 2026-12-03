@@ -55,6 +55,24 @@ export function hashText(text: string): string {
   return createHash("sha1").update(text).digest("hex");
 }
 
+/** 另存为默认文件名的长度上限（按码点）：够长，又不至于顶到系统路径上限 */
+export const SAVE_AS_NAME_MAX = 120;
+
+/** 文件名里不能出现的字符：路径分隔符、Windows 保留字符、控制字符 */
+const ILLEGAL_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
+
+/**
+ * 另存为对话框的默认文件名。句子由 renderer 按界面语言拼（`xxx 副本.md` / `xxx copy.md`），
+ * 主进程不拼中文，只做清洗：去掉路径分隔符与非法字符、收掉首尾空白、封顶长度，扩展名恒为 `.md`。
+ * 建议名缺席或清洗后为空 → 退回 `<原名>.md`（原名取自 path，绝不覆盖原文）。
+ */
+export function saveAsFileName(base: string, suggested?: string): string {
+  const stemOf = (name: string): string => name.replace(/\.md$/i, "").trim();
+  const cleaned = stemOf((suggested ?? "").replace(ILLEGAL_NAME_CHARS, "").trim());
+  if (cleaned === "") return `${stemOf(base)}.md`;
+  return `${Array.from(cleaned).slice(0, SAVE_AS_NAME_MAX).join("")}.md`;
+}
+
 /** 文档：md / markdown / txt（文件面板用文档编辑器接管的类型） */
 const isMarkdownPath = (path: string): boolean => /\.(?:md|markdown|txt)$/i.test(path);
 /** 能当「文档」打开的文件：Markdown / 纯文本文档（含旧版 .md 演示文稿），和 v2 的 .slides.json 演示文稿 */

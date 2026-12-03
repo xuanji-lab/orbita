@@ -34,7 +34,7 @@ import { buildDocExport } from "./doc-export.ts";
 import { resolveTargets, saveAttachment } from "./ofm-files.ts";
 import { printDocPdf } from "./print-doc-pdf.ts";
 import { printSlidesPdf } from "./export-pdf.ts";
-import { createDoc, DocWatchers, listDocs, normalizeNewlines, readDoc, resolveDocPath, writeDoc } from "./service.ts";
+import { createDoc, DocWatchers, listDocs, normalizeNewlines, readDoc, resolveDocPath, saveAsFileName, writeDoc } from "./service.ts";
 
 export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStore): void {
   const watchers = new DocWatchers();
@@ -87,8 +87,9 @@ export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStor
     const window = BrowserWindow.fromWebContents(event.sender);
     const name = basename(req.path).replace(/\.md$/i, "");
     const options = {
-      // 原文件被删时 dirname 仍是它原来的目录（工作区里）；只当默认值，用户想存哪都行
-      defaultPath: join(dirname(req.path), `${name} 副本.md`),
+      // 原文件被删时 dirname 仍是它原来的目录（工作区里）；只当默认值，用户想存哪都行。
+      // 文件名由 renderer 按界面语言拼好（`xxx 副本.md` / `xxx copy.md`），主进程只清洗
+      defaultPath: join(dirname(req.path), saveAsFileName(name, req.suggestedName)),
       filters: [{ name: "Markdown", extensions: ["md"] }],
     };
     const picked = await (window === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(window, options));

@@ -1073,6 +1073,8 @@ export const en = {
     readonlyNotice: "This file is read-only. Your changes are not saved.",
     goneNotice: "The file was moved or deleted.",
     saveAs: "Save as…",
+    /** Default file name offered by the save dialog (the main process only sanitises it) */
+    saveAsCopy: (name: string) => `${name} copy.md`,
     closeFile: "Close",
     savedAs: (path: string) => `Saved as ${path}`,
     saveAsFailed: (message: string) => `Couldn't save a copy: ${message}`,

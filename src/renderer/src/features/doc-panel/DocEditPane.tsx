@@ -146,7 +146,14 @@ function MarkdownEditPane(props: DocEditPaneProps) {
     if (session === null) return;
     setNote(null);
     try {
-      const result = await api.docs.saveAs({ sessionId, workspaceId, path, text: session.text });
+      const result = await api.docs.saveAs({
+        sessionId,
+        workspaceId,
+        path,
+        text: session.text,
+        // 默认文件名按界面语言拼（zh `xxx 副本.md` / en `xxx copy.md`），主进程只清洗
+        suggestedName: t.doc.saveAsCopy(docTitle(path)),
+      });
       if (result.saved === null) return;
       if (result.inside && props.onOpenPath !== undefined) props.onOpenPath(result.saved);
       else setNote({ text: t.doc.savedAs(result.saved), tone: "ok" });

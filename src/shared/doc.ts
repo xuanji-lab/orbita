@@ -55,6 +55,11 @@ export const DOC_GONE = "DOC_GONE";
 /** `doc:save-as`：把这段文字另存成一个新文件（系统保存对话框选位置；文件已被删也能用，只取目录与名字做默认值） */
 export interface DocSaveAsRequest extends DocTarget {
   text: string;
+  /**
+   * 对话框默认文件名，由 renderer 按界面语言拼（zh `xxx 副本.md` / en `xxx copy.md`）。
+   * 主进程只清洗（去路径分隔符与非法字符、封顶），缺席 / 清洗后为空 → 退回 `<原名>.md`。
+   */
+  suggestedName?: string;
 }
 
 export interface DocSaveAsResult {
