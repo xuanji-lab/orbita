@@ -74,6 +74,23 @@ describe("failMessage —— 主进程失败的唯一出口", () => {
     deepStrictEqual(failTextCarrier(uiFailurePayload({ code: "avatar-slot-exhausted" }), zh), "所有后端都试过了");
   });
 
+  test("从主进程搬进 zh 表的句子逐字不变（2026-12-03 结算的小模块）", () => {
+    const cases: [string, string][] = [
+      [uiFailurePayload({ code: "focus-workspace-missing", workspaceId: "w-1" }), "工作区 w-1 不存在（可能刚被移除）"],
+      [uiFailurePayload({ code: "xlsx-read-timeout", seconds: 30 }), "解析超时（30 秒），这个工作簿可能太大了"],
+      [uiFailurePayload({ code: "xlsx-write-timeout", seconds: 30 }), "保存超时（30 秒），这个工作簿可能太大了"],
+      [uiFailurePayload({ code: "xlsx-worker-mismatch" }), "xlsx worker 的回执与请求对不上（读 / 写混了）"],
+      [uiFailurePayload({ code: "skill-not-found", slug: "alpha" }), "skill 不存在：alpha"],
+      [uiFailurePayload({ code: "workspace-name-invalid", name: "a/b", reason: "slash" }), "「a/b」不能用作工作区名字：不能含 /（会建出嵌套目录）"],
+      [uiFailurePayload({ code: "workspace-name-invalid", name: "阶段一: 重构", reason: "invalid-char", char: ":" }), "「阶段一: 重构」不能用作工作区名字：Windows 上不能含 :"],
+      [uiFailurePayload({ code: "memory-not-running" }), "记忆服务没在跑（先拉起或稍后再试）"],
+      [uiFailurePayload({ code: "memory-stopped" }), "记忆服务停了"],
+      [uiFailurePayload({ code: "memory-download-interrupted" }), "记忆服务中途退出，下载已中断"],
+      [uiFailurePayload({ code: "memory-history-chore-streak" }), "家务活模型连续几段提取都失败了（限额或密钥问题？），已暂停；失败的段留着，下次启动会重试"],
+    ];
+    for (const [payload, expected] of cases) deepStrictEqual(failMessage(payload, zh, "zh"), expected);
+  });
+
   test("技术英文原样显示（剥掉 IPC 包装），不误判成失败码", () => {
     deepStrictEqual(failMessage(new Error("HTTP 404: latest.yml not found"), zh, "zh"), "HTTP 404: latest.yml not found");
     deepStrictEqual(
