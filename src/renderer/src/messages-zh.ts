@@ -983,6 +983,8 @@ export const zh: Messages = {
     exportPdfMenu: "PDF",
     exportMd: "Markdown",
     exportMdPlain: "Markdown（通用格式）",
+    /** 导出通用 Markdown 时默认文件名里标题后的后缀（主进程只清洗，不拼中英文） */
+    exportPlainSuffix: " (通用)",
     exportOfmHint: "导出成通用格式时会转换语法：双链变文字，提醒框变引用块。",
     linkMissing: (name: string) => `工作区里找不到「${name}」`,
     imageMissing: (name: string) => `找不到图片：${name}`,
@@ -991,6 +993,8 @@ export const zh: Messages = {
     readonlyNotice: "这个文件是只读的，改动没有保存。",
     goneNotice: "文件被移走或删除了。",
     saveAs: "另存为…",
+    /** 另存为对话框的默认文件名（主进程只清洗，不拼中文） */
+    saveAsCopy: (name: string) => `${name} 副本.md`,
     closeFile: "关闭",
     savedAs: (path) => `已另存为 ${path}`,
     saveAsFailed: (message) => `没能另存：${message}`,

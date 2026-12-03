@@ -55,6 +55,11 @@ export const DOC_GONE = "DOC_GONE";
 /** `doc:save-as`：把这段文字另存成一个新文件（系统保存对话框选位置；文件已被删也能用，只取目录与名字做默认值） */
 export interface DocSaveAsRequest extends DocTarget {
   text: string;
+  /**
+   * 对话框默认文件名，由 renderer 按界面语言拼（zh `xxx 副本.md` / en `xxx copy.md`）。
+   * 主进程只清洗（去路径分隔符与非法字符、封顶），缺席 / 清洗后为空 → 退回 `<原名>.md`。
+   */
+  suggestedName?: string;
 }
 
 export interface DocSaveAsResult {
@@ -146,6 +151,8 @@ export interface DocExportResult {
  * - pdf：主进程把 markdown 渲成自包含 HTML（图片内联、提醒框 / 属性表有样式），隐藏窗口 `printToPDF`；
  * - md：原样另存；md-plain：「转成通用 md」（OFM 语法降级，见 `shared/ofm/plain.ts`）。
  * `text`：renderer 此刻的全文（含没写进盘的）；缺席读盘。先弹保存对话框，取消回 `saved: null`。
+ * `suggestedSuffix`：保存对话框默认文件名里标题后面的后缀，由 renderer 按界面语言给
+ * （zh ` (通用)` / en ` (plain)`）；主进程只清洗并拼到标题后，缺席 / 空 = 不加后缀。
  * agent 的 `doc_export` 走同一套生成函数，只是不弹对话框（路径由参数给）。
  */
 export type DocExportDocFormat = "docx" | "pdf" | "md" | "md-plain";
@@ -158,7 +165,12 @@ export const DOC_EXPORT_EXT: Readonly<Record<DocExportDocFormat, string>> = {
   "md-plain": "md",
 };
 
-export type DocExportDocRequest = DocTarget & { format: DocExportDocFormat; text?: string };
+export type DocExportDocRequest = DocTarget & {
+  format: DocExportDocFormat;
+  text?: string;
+  /** 默认文件名里标题之后的后缀（renderer 按界面语言拼，主进程只清洗；缺席 = 不加） */
+  suggestedSuffix?: string;
+};
 
 /**
  * agent 的 `doc_export` 请求（经 agent-ipc 的 docRequest / docResult 问答通道，照 browser_* 工具的做法）：
@@ -204,8 +216,23 @@ export interface DocInserted {
 export const NEW_DOC_NAME = "未命名文档";
 export const NEW_DECK_NAME = "未命名演示文稿";
 
+/**
+ * 文档面板认识的文档扩展名（不区分大小写）。标题与另存为的默认名都按这一份剥后缀：
+ * 以后再加一种扩展名，只改这里，两处不会跑偏。
+ */
+export const DOC_EXTENSIONS: readonly string[] = [".md", ".markdown", ".txt"];
+
+/** 去掉末尾的文档扩展名（不区分大小写）；不认识的后缀原样返回 */
+export function stripDocExtension(name: string): string {
+  const lower = name.toLowerCase();
+  for (const ext of DOC_EXTENSIONS) {
+    if (lower.endsWith(ext)) return name.slice(0, -ext.length);
+  }
+  return name;
+}
+
 /** 面板上显示的名字：去掉 .md / .markdown / .txt */
 export function docTitle(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path;
-  return name.replace(/\.slides\.json$/i, "").replace(/\.(?:md|markdown|txt)$/i, "");
+  return stripDocExtension(name.replace(/\.slides\.json$/i, ""));
 }

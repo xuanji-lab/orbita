@@ -34,7 +34,17 @@ import { buildDocExport } from "./doc-export.ts";
 import { resolveTargets, saveAttachment } from "./ofm-files.ts";
 import { printDocPdf } from "./print-doc-pdf.ts";
 import { printSlidesPdf } from "./export-pdf.ts";
-import { createDoc, DocWatchers, listDocs, normalizeNewlines, readDoc, resolveDocPath, writeDoc } from "./service.ts";
+import {
+  createDoc,
+  DocWatchers,
+  exportFileName,
+  listDocs,
+  normalizeNewlines,
+  readDoc,
+  resolveDocPath,
+  saveAsFileName,
+  writeDoc,
+} from "./service.ts";
 
 export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStore): void {
   const watchers = new DocWatchers();
@@ -85,10 +95,11 @@ export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStor
   ipcMain.handle(ipcChannels.docSaveAs, async (event, req: DocSaveAsRequest): Promise<DocSaveAsResult> => {
     const roots = await rootsOf(req);
     const window = BrowserWindow.fromWebContents(event.sender);
-    const name = basename(req.path).replace(/\.md$/i, "");
+    const name = basename(req.path);
     const options = {
-      // 原文件被删时 dirname 仍是它原来的目录（工作区里）；只当默认值，用户想存哪都行
-      defaultPath: join(dirname(req.path), `${name} 副本.md`),
+      // 原文件被删时 dirname 仍是它原来的目录（工作区里）；只当默认值，用户想存哪都行。
+      // 文件名由 renderer 按界面语言拼好（`xxx 副本.md` / `xxx copy.md`），主进程只清洗
+      defaultPath: join(dirname(req.path), saveAsFileName(name, req.suggestedName)),
       filters: [{ name: "Markdown", extensions: ["md"] }],
     };
     const picked = await (window === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(window, options));
@@ -123,9 +134,9 @@ export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStor
     const title = basename(real).replace(/\.(?:md|markdown|txt)$/i, "");
     const text = req.text ?? (await readDoc(roots, real)).text;
     const built = await buildDocExport({ format: req.format, text, docReal: real, roots, title, printPdf: printDocPdf });
-    const suffix = req.format === "md-plain" ? " (通用)" : "";
+    // 默认文件名的后缀由 renderer 按界面语言给（zh ` (通用)` / en ` (plain)`），主进程只清洗后拼到标题后
     const options = {
-      defaultPath: join(dirname(real), `${title}${suffix}.${built.ext}`),
+      defaultPath: join(dirname(real), exportFileName(title, req.suggestedSuffix, built.ext)),
       filters: [{ name: built.ext.toUpperCase(), extensions: [built.ext] }],
     };
     const picked = await (window === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(window, options));

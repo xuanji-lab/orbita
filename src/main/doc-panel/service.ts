@@ -24,6 +24,7 @@ import {
   DOC_GONE,
   NEW_DECK_NAME,
   NEW_DOC_NAME,
+  stripDocExtension,
   type DocCreated,
   type DocCreateRequest,
   type DocFile,
@@ -53,6 +54,45 @@ export function normalizeNewlines(text: string): string {
 
 export function hashText(text: string): string {
   return createHash("sha1").update(text).digest("hex");
+}
+
+/** 另存为默认文件名的长度上限（按码点）：够长，又不至于顶到系统路径上限 */
+export const SAVE_AS_NAME_MAX = 120;
+
+/** 文件名里不能出现的字符：路径分隔符、Windows 保留字符、控制字符 */
+const ILLEGAL_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
+
+/** 把文件名里不能出现的字符清掉（另存为与导出默认名共用这一条，不另写第二份清洗） */
+function stripIllegalNameChars(name: string): string {
+  return name.replace(ILLEGAL_NAME_CHARS, "");
+}
+
+/**
+ * 另存为对话框的默认文件名。句子由 renderer 按界面语言拼（`xxx 副本.md` / `xxx copy.md`），
+ * 主进程不拼中文，只做清洗：去掉路径分隔符与非法字符、收掉首尾空白、封顶长度，扩展名恒为 `.md`。
+ * 建议名缺席或清洗后为空 → 退回 `<原名>.md`（原名取自 path，绝不覆盖原文）。
+ * 剥后缀与 `docTitle()` 共用 `stripDocExtension`：`.md` / `.markdown` / `.txt` 都去，不分大小写。
+ */
+export function saveAsFileName(base: string, suggested?: string): string {
+  const stemOf = (name: string): string => stripDocExtension(name.trim()).trim();
+  const cleaned = stemOf(stripIllegalNameChars(suggested ?? ""));
+  if (cleaned === "") return `${stemOf(base)}.md`;
+  return `${Array.from(cleaned).slice(0, SAVE_AS_NAME_MAX).join("")}.md`;
+}
+
+/**
+ * 导出保存对话框默认文件名里标题之后的后缀。句子由 renderer 按界面语言给
+ * （zh ` (通用)` / en ` (plain)`），主进程只清洗：去非法字符、收掉尾部的点与空格，
+ * **首部空格保留**（` (通用)` 与标题之间那个空格不能丢）。缺席 / 清洗后只有空白 = 不加后缀。
+ */
+export function exportNameSuffix(suggested?: string): string {
+  const cleaned = stripIllegalNameChars(suggested ?? "").replace(/[. ]+$/u, "");
+  return cleaned.trim() === "" ? "" : cleaned;
+}
+
+/** 导出保存对话框的默认文件名：标题 + 清洗后的后缀 + 扩展名（后缀空时与今天一样只有标题） */
+export function exportFileName(title: string, suggestedSuffix: string | undefined, ext: string): string {
+  return `${stripDocExtension(title.trim()).trim()}${exportNameSuffix(suggestedSuffix)}.${ext}`;
 }
 
 /** 文档：md / markdown / txt（文件面板用文档编辑器接管的类型） */

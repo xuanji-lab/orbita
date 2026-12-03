@@ -1065,6 +1065,8 @@ export const en = {
     exportPdfMenu: "PDF",
     exportMd: "Markdown",
     exportMdPlain: "Markdown (plain)",
+    /** Suffix after the title in the default name when exporting plain Markdown (main process only sanitises) */
+    exportPlainSuffix: " (plain)",
     exportOfmHint: "Obsidian syntax is converted for plain exports: wikilinks become text, callouts become quotes.",
     linkMissing: (name: string) => `Couldn't find "${name}" in this workspace`,
     imageMissing: (name: string) => `Image not found: ${name}`,
@@ -1073,6 +1075,8 @@ export const en = {
     readonlyNotice: "This file is read-only. Your changes are not saved.",
     goneNotice: "The file was moved or deleted.",
     saveAs: "Save as…",
+    /** Default file name offered by the save dialog (the main process only sanitises it) */
+    saveAsCopy: (name: string) => `${name} copy.md`,
     closeFile: "Close",
     savedAs: (path: string) => `Saved as ${path}`,
     saveAsFailed: (message: string) => `Couldn't save a copy: ${message}`,

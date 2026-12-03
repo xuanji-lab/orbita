@@ -361,7 +361,11 @@ describe("messages —— 中英两张表", () => {
   });
 
   test("zh 用全角标点：不出现半角逗号、问号、冒号、括号接汉字", () => {
+    // 文件名字面量：导出通用 Markdown 的后缀与主进程原来的字节完全一致（ASCII 括号 + 首部空格），
+    // 它拼进文件名、不是给人读的句子，改成全角会让今天的中文默认名变形。
+    const LITERAL_PATHS = new Set(["doc.exportPlainSuffix"]);
     const offenders = flatten(zh)
+      .filter(({ path }) => !LITERAL_PATHS.has(path))
       .filter(({ text }) => /[\u4e00-\u9fff][,?:!;()]|[,?:!;()][\u4e00-\u9fff]/.test(text))
       .map(({ path, text }) => `${path}: ${text}`);
     deepStrictEqual(offenders, []);
@@ -398,6 +402,15 @@ describe("messages —— 中英两张表", () => {
     deepStrictEqual([zh.focus.linesUnknown, zh.review.linesUnknown], ["行数未知", "行数未知"]);
     // 两处是同一个计数器的同一个结论，英文也是同一句（左栏悬停时它与文件名挤一行，长句会把文件名挤没）
     deepStrictEqual(en.focus.linesUnknown, en.review.linesUnknown);
+  });
+
+  test("另存为的默认文件名：后缀跟着界面语言，.md 的中文串逐字不变", () => {
+    deepStrictEqual([zh.doc.saveAsCopy("周报"), en.doc.saveAsCopy("weekly")], ["周报 副本.md", "weekly copy.md"]);
+  });
+
+  test("导出通用 Markdown 的默认文件名后缀：跟着界面语言，中文串逐字不变", () => {
+    // 首部空格与**半角**括号都是主进程拼名字时要保留的（原字面量就是 ASCII 括号），改一个字节都会让默认名变形
+    deepStrictEqual([zh.doc.exportPlainSuffix, en.doc.exportPlainSuffix], [" (通用)", " (plain)"]);
   });
 
   test("zh 的相对时间与数量：量词齐全，数字与汉字之间一个空格", () => {
