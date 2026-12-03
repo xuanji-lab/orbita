@@ -2,8 +2,8 @@ import { deepStrictEqual, doesNotMatch, match } from "node:assert/strict";
 import { describe, test } from "node:test";
 import { en } from "./messages-en.ts";
 import { zh } from "./messages-zh.ts";
-import { failMessage, technicalDetail } from "./fail-message.ts";
-import { UI_FAILURE_PREFIX } from "../../shared/failure.ts";
+import { failMessage, failTextCarrier, technicalDetail } from "./fail-message.ts";
+import { UI_FAILURE_PREFIX, uiFailurePayload } from "../../shared/failure.ts";
 
 /**
  * 主进程失败 → 界面文案的三条规则（2026-12-02 验收）：
@@ -33,6 +33,45 @@ describe("failMessage —— 主进程失败的唯一出口", () => {
     deepStrictEqual(failMessage(withParam, en, "en"), "The folder no longer exists: D:\gone");
     // 前缀后不是合法 JSON / 码不认识：当普通文本，不猜
     deepStrictEqual(failMessage(new Error(`${UI_FAILURE_PREFIX}not-json`), en, "en"), `${UI_FAILURE_PREFIX}not-json`);
+  });
+
+  test("字符串载体（结果对象的 error / 候选位的 reason）：码与参数原样过去，zh 逐字不变", () => {
+    // 只靠 `error: string` 报错的通道（星系设计 / 生成形象 / 子智能体档案）把码装进字符串字段。
+    // 这里的每一句都是 2026-12-03 之前由主进程直接写的中文，逐字对照。
+    deepStrictEqual(failMessage(uiFailurePayload({ code: "avatar-instruction-too-long", max: 1000 }), zh, "zh"), "修改要求最多 1000 字");
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "avatar-candidate-gone", file: "candidates/r1-s1-a1.png" }), zh, "zh"),
+      "候选图不见了：candidates/r1-s1-a1.png",
+    );
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "avatar-slot-ended", reason: "interrupted" }), zh, "zh"),
+      "上次没出完（应用退出或中断了），这一位没交图",
+    );
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "sub-agent-capacity", solar: 0.3, capacity: 3, count: 3 }), zh, "zh"),
+      "这颗主星（0.3 M☉）最多带 3 颗行星，现在已经有 3 颗，子智能体尚未创建。先删掉一颗，或在星系设计里把主星调重（主星越重带得越多，1.0 M☉ 最多 8 颗）。",
+    );
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "sub-agent-mass-cap-unknown", value: 5, cap: 4, percent: 10, floor: 0.1833, max: 4 }), zh, "zh"),
+      "massEarth 5 M⊕ 越过了上限 4 M⊕：行星质量不能超过主星的 10%（主星 未知，按 0.1833 M⊕），也不超过 4 M⊕。",
+    );
+    deepStrictEqual(failMessage(uiFailurePayload({ code: "planet-plugin-missing" }), zh, "zh"), "没装插件「行星造物」（planet-forge）：出图走它的技能与脚本，装上后再试");
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "sub-agent-name-taken", name: "鹵箴", id: "rec" }), zh, "zh"),
+      "已经有一个叫「鹵箴」的子智能体（id rec），换个名字，或用 update 改它。",
+    );
+    deepStrictEqual(
+      failMessage(uiFailurePayload({ code: "avatar-model-provider-off", modelId: "kimi-for-coding", providerName: "Kimi Code" }), zh, "zh"),
+      "出图用的模型 kimi-for-coding 所在的服务商「Kimi Code」已关闭。到设置 › 模型服务打开它，或在形象一节的模型菜单里换一个。",
+    );
+    deepStrictEqual(failMessage(uiFailurePayload({ code: "avatar-slot-ended", reason: "cancelled" }), zh, "zh"), "你停下了，这一位没交图");
+    deepStrictEqual(failMessage(uiFailurePayload({ code: "avatar-no-plan" }), zh, "zh"), "智能体没有跑插件的 plan，这一组没有开始出图");
+    deepStrictEqual(failMessage(uiFailurePayload({ code: "planet-plugin-missing" }), en, "en"), en.failures.planetPluginMissing);
+  });
+
+  test("failTextCarrier：不是载体就原样返回（插件 / git 的原话不能被通用句盖掉）", () => {
+    deepStrictEqual(failTextCarrier("插件原话：模型不在线", zh), "插件原话：模型不在线");
+    deepStrictEqual(failTextCarrier(uiFailurePayload({ code: "avatar-slot-exhausted" }), zh), "所有后端都试过了");
   });
 
   test("技术英文原样显示（剥掉 IPC 包装），不误判成失败码", () => {

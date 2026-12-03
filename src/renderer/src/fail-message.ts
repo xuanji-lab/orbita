@@ -12,7 +12,7 @@
  * 纯函数、不读 React：`node --test` 直接验三种分支与 zh 输出逐字不变。
  */
 import type { Language } from "../../shared/settings.ts";
-import { uiFailureOf, type UiFailure } from "../../shared/failure.ts";
+import { uiFailureFromText, uiFailureOf, type UiFailure } from "../../shared/failure.ts";
 import type { Messages } from "./messages-en.ts";
 import { ipcErrorText } from "./utils/ipc-error.ts";
 
@@ -113,7 +113,133 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.providerOauthTokenNetwork(failure.detail);
     case "provider-oauth-token-json":
       return t.failures.providerOauthTokenJson(failure.detail);
+    case "planet-workspace-missing":
+      return t.failures.planetWorkspaceMissing;
+    case "planet-plugin-missing":
+      return t.failures.planetPluginMissing;
+    case "avatar-body-missing":
+      return t.failures.avatarBodyMissing;
+    case "avatar-busy-generating":
+      return t.failures.avatarBusyGenerating;
+    case "avatar-busy-selecting":
+      return t.failures.avatarBusySelecting;
+    case "avatar-instruction-empty":
+      return t.failures.avatarInstructionEmpty;
+    case "avatar-instruction-too-long":
+      return t.failures.avatarInstructionTooLong(failure.max);
+    case "avatar-base-outside":
+      return t.failures.avatarBaseOutside;
+    case "avatar-base-missing":
+      return t.failures.avatarBaseMissing(failure.candidateId);
+    case "avatar-base-gone":
+      return t.failures.avatarBaseGone(failure.candidateId);
+    case "avatar-surface-outside":
+      return t.failures.avatarSurfaceOutside;
+    case "avatar-history-write":
+      return t.failures.avatarHistoryWrite(failure.detail);
+    case "avatar-session-start":
+      return t.failures.avatarSessionStart(failure.detail);
+    case "avatar-policy-write":
+      return t.failures.avatarPolicyWrite(failure.detail);
+    case "avatar-policy-exit":
+      return t.failures.avatarPolicyExit(failure.exitCode);
+    case "avatar-candidate-missing":
+      return t.failures.avatarCandidateMissing(failure.candidateId);
+    case "avatar-candidate-outside":
+      return t.failures.avatarCandidateOutside;
+    case "avatar-candidate-not-in-planet":
+      return t.failures.avatarCandidateNotInPlanet;
+    case "avatar-candidate-gone":
+      return t.failures.avatarCandidateGone(failure.file);
+    case "avatar-design-write":
+      return t.failures.avatarDesignWrite(failure.detail);
+    case "avatar-plugin-note":
+      return t.failures.avatarPluginNote;
+    case "avatar-no-plan":
+      return t.failures.avatarNoPlan;
+    case "avatar-slot-ended":
+      return t.failures.avatarSlotEnded(failure.reason);
+    case "avatar-slot-exhausted":
+      return t.failures.avatarSlotExhausted;
+    case "avatar-script-failed":
+      return t.failures.avatarScriptFailed(failure.detail);
+    case "avatar-script-garbage":
+      return t.failures.avatarScriptGarbage(failure.detail);
+    case "avatar-model-none":
+      return t.failures.avatarModelNone;
+    case "avatar-model-provider-off":
+      return t.failures.avatarModelProviderOff(failure.modelId, failure.providerName);
+    case "avatar-model-gone":
+      return t.failures.avatarModelGone(failure.providerId, failure.modelId);
+    case "avatar-model-provider-deleted":
+      return t.failures.avatarModelProviderDeleted(failure.providerId, failure.modelId);
+    case "sub-agent-not-object":
+      return t.failures.subAgentNotObject;
+    case "sub-agent-name-empty":
+      return t.failures.subAgentNameEmpty;
+    case "sub-agent-name-too-long":
+      return t.failures.subAgentNameTooLong(failure.max, failure.length);
+    case "sub-agent-name-is-star":
+      return t.failures.subAgentNameIsStar(failure.name);
+    case "sub-agent-name-taken":
+      return t.failures.subAgentNameTaken(failure.name, failure.id);
+    case "sub-agent-role-empty":
+      return t.failures.subAgentRoleEmpty;
+    case "sub-agent-role-too-long":
+      return t.failures.subAgentRoleTooLong(failure.max, failure.length);
+    case "sub-agent-model-invalid":
+      return t.failures.subAgentModelInvalid;
+    case "sub-agent-surface-path-invalid":
+      return t.failures.subAgentSurfacePathInvalid;
+    case "sub-agent-surface-ext":
+      return t.failures.subAgentSurfaceExt;
+    case "sub-agent-capacity":
+      return t.failures.subAgentCapacity(failure.solar, failure.capacity, failure.count);
+    case "sub-agent-limit":
+      return t.failures.subAgentLimit(failure.count, failure.max);
+    case "sub-agent-mass-positive":
+      return t.failures.subAgentMassPositive;
+    case "sub-agent-mass-min":
+      return t.failures.subAgentMassMin(failure.min);
+    case "sub-agent-mass-cap":
+      return t.failures.subAgentMassCap(failure.value, failure.cap, failure.percent, failure.star, failure.max);
+    case "sub-agent-mass-cap-unknown":
+      return t.failures.subAgentMassCapUnknown(failure.value, failure.cap, failure.percent, failure.floor, failure.max);
+    case "sub-agent-composition-invalid":
+      return t.failures.subAgentCompositionInvalid;
+    case "sub-agent-id-not-listed":
+      return t.failures.subAgentIdNotListed(failure.id);
+    case "sub-agent-nothing-to-change":
+      return t.failures.subAgentNothingToChange;
+    case "sub-agent-not-found":
+      return t.failures.subAgentNotFound(failure.id);
+    case "sub-agent-surface-not-absolute":
+      return t.failures.subAgentSurfaceNotAbsolute;
+    case "sub-agent-surface-not-file":
+      return t.failures.subAgentSurfaceNotFile(failure.path);
+    case "sub-agent-surface-unreadable":
+      return t.failures.subAgentSurfaceUnreadable(failure.path);
+    case "sub-agent-surface-too-large":
+      return t.failures.subAgentSurfaceTooLarge(failure.megabytes);
+    case "sub-agent-surface-outside":
+      return t.failures.subAgentSurfaceOutside;
+    case "sub-agent-no-orbit":
+      return t.failures.subAgentNoOrbit;
+    case "sub-agent-role-required":
+      return t.failures.subAgentRoleRequired;
+    case "sub-agent-name-required":
+      return t.failures.subAgentNameRequired;
   }
+}
+
+/**
+ * 结果对象 / 列表里的字符串载体（`AvatarJob.error`、候选位的 `reason`、响应里的
+ * `error: string`）：认得出 `ui-failure:` 就按原因码拼句，**认不出就原样返回**——插件、
+ * git 这类第三方原话不是我们的文案，不能拿通用句盖掉。
+ */
+export function failTextCarrier(value: string, t: Messages): string {
+  const failure = uiFailureFromText(value);
+  return failure === null ? value : failureText(failure, t);
 }
 
 /**

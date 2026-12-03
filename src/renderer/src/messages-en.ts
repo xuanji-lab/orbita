@@ -3325,6 +3325,82 @@ export const en = {
     providerOauthTokenHttp: (status: number, detail: string) => `Claude token endpoint returned ${status}: ${detail}`,
     providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
     providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
+    planetWorkspaceMissing: "That workspace no longer exists",
+    planetPluginMissing:
+      "The Planet Forge plugin (planet-forge) is not installed · avatar rendering goes through its skill and scripts, so install it and try again",
+    avatarBodyMissing: "That planet is not in this galaxy",
+    avatarBusyGenerating: "This body is already rendering · wait for this set to finish, or stop it first",
+    avatarBusySelecting: "This set is still rendering · pick one when it finishes",
+    avatarInstructionEmpty: "The change request cannot be empty",
+    avatarInstructionTooLong: (max: number) => `A change request holds up to ${max} characters`,
+    avatarBaseOutside: "That base candidate is not inside this body's surfaces/ folder",
+    avatarBaseMissing: (candidateId: string) => `There is no base candidate ${candidateId}`,
+    avatarBaseGone: (candidateId: string) => `The base candidate image is gone: ${candidateId}`,
+    avatarSurfaceOutside: "The current surface is not inside planet/, so it cannot be used as a base",
+    avatarHistoryWrite: (detail: string) => `Could not record the change request in planet/: ${detail}`,
+    avatarSessionStart: (detail: string) => `The background render session did not start: ${detail}`,
+    avatarPolicyWrite: (detail: string) => `Could not change the rendering rule: ${detail}`,
+    avatarPolicyExit: (code: number) => `Could not change the rendering rule: the plugin exited with code ${code}`,
+    avatarCandidateMissing: (candidateId: string) => `There is no candidate ${candidateId}`,
+    avatarCandidateOutside: "That candidate is not inside this body's surfaces/ folder",
+    avatarCandidateNotInPlanet: "That candidate is not inside planet/",
+    avatarCandidateGone: (file: string) => `The candidate image is gone: ${file}`,
+    avatarDesignWrite: (detail: string) => `The plugin could not write its design file: ${detail}`,
+    avatarPluginNote: "The plugin is not installed, so only galaxy.json was written and its design file was left alone",
+    avatarNoPlan: "The agent never ran the plugin's plan, so this set never started rendering",
+    avatarSlotEnded: (reason: string): string =>
+      reason === "timeout"
+        ? "It timed out and this slot never delivered an image"
+        : reason === "interrupted"
+          ? "The last run did not finish (the app quit or it was interrupted), so this slot never delivered an image"
+          : reason === "cancelled"
+            ? "You stopped it, so this slot never delivered an image"
+            : reason === "process-gone"
+              ? "The agent process went away, so this slot never delivered an image"
+              : "The agent's turn ended, so this slot never delivered an image",
+    avatarSlotExhausted: "Every backend has been tried",
+    avatarScriptFailed: (detail: string) => `The plugin's render script did not run: ${detail}`,
+    avatarScriptGarbage: (detail: string) => `The plugin's render script did not say anything usable: ${detail}`,
+    avatarModelNone:
+      "No model is available in the composer yet · pick one there, or pick one in the model menu of the Avatar section",
+    avatarModelProviderOff: (modelId: string, providerName: string) =>
+      `The provider of the avatar model ${modelId}, “${providerName}”, is turned off. Turn it back on in Settings › Model services, or pick another model in the Avatar section.`,
+    avatarModelGone: (providerId: string, modelId: string) =>
+      `The avatar model ${providerId}/${modelId} is no longer in the provider's model list. Fetch the list again in Settings › Model services, or pick another model in the Avatar section.`,
+    avatarModelProviderDeleted: (providerId: string, modelId: string) =>
+      `The provider of the avatar model ${providerId}/${modelId} was deleted. Pick another model in the Avatar section.`,
+    subAgentNotObject: "The input must be an object.",
+    subAgentNameEmpty: "name cannot be empty.",
+    subAgentNameTooLong: (max: number, length: number) => `name holds up to ${max} characters; this one has ${length}.`,
+    subAgentNameIsStar: (name: string) => `“${name}” is the name of the main star (the main agent) · give the sub-agent another name.`,
+    subAgentNameTaken: (name: string, id: string) => `A sub-agent named “${name}” already exists (id ${id}) · rename it, or change it with update.`,
+    subAgentRoleEmpty: "role (the role prompt) cannot be empty.",
+    subAgentRoleTooLong: (max: number, length: number) => `role holds up to ${max} characters; this one has ${length}.`,
+    subAgentModelInvalid: "modelId must be a non-empty model id.",
+    subAgentSurfacePathInvalid: "surfacePath must be the absolute path of an image file.",
+    subAgentSurfaceExt: "surfacePath must be a png / jpg / webp image.",
+    subAgentCapacity: (solar: number, capacity: number, count: number) =>
+      `This star (${solar} M☉) carries at most ${capacity} planets and already has ${count}, so the sub-agent was not created. Delete one, or make the star heavier in Galaxy Design (a heavier star carries more: 1.0 M☉ carries 8).`,
+    subAgentLimit: (count: number, max: number) => `This galaxy already has ${count} sub-agents and holds at most ${max}. Delete one first.`,
+    subAgentMassPositive: "massEarth must be a positive number (in M⊕).",
+    subAgentMassMin: (min: number) => `massEarth must be at least ${min} M⊕.`,
+    subAgentMassCap: (value: number, cap: number, percent: number, star: number, max: number) =>
+      `massEarth ${value} M⊕ is above the cap of ${cap} M⊕: a planet cannot exceed ${percent}% of its star (the star is ${star} M⊕), nor ${max} M⊕.`,
+    subAgentMassCapUnknown: (value: number, cap: number, percent: number, floor: number, max: number) =>
+      `massEarth ${value} M⊕ is above the cap of ${cap} M⊕: a planet cannot exceed ${percent}% of its star (the star is unknown, counted as ${floor} M⊕), nor ${max} M⊕.`,
+    subAgentCompositionInvalid: 'composition must be one of "rock" / "ice" / "gas".',
+    subAgentIdNotListed: (id: string) => `There is no sub-agent with id ${id} (use list_sub_agents to see them).`,
+    subAgentNothingToChange: "Nothing to change (give at least one of name / role / modelId / surfacePath).",
+    subAgentNotFound: (id: string) => `There is no sub-agent with id ${id}.`,
+    subAgentSurfaceNotAbsolute: "surfacePath must be an absolute path.",
+    subAgentSurfaceNotFile: (path: string) => `surfacePath is not a file: ${path}`,
+    subAgentSurfaceUnreadable: (path: string) => `surfacePath cannot be read: ${path}`,
+    subAgentSurfaceTooLarge: (megabytes: number) => `The surface image is too large (${megabytes} MB, 20 MB max).`,
+    subAgentSurfaceOutside: "The surface image would land outside the planet folder.",
+    subAgentNoOrbit:
+      "There is no room on the orbits: make the star heavier, or move the neighbouring planets outward. No valid free orbit exists at this mass, so the sub-agent was not created.",
+    subAgentRoleRequired: "This sub-agent has no role yet · the first update must give role.",
+    subAgentNameRequired: "This sub-agent has no name yet · the first update must give name.",
   },
   files: {
     title: "Files",

@@ -3102,6 +3102,79 @@ export const zh: Messages = {
     providerOauthTokenHttp: (status, detail) => `Claude token 端点返回 ${status}：${detail}`,
     providerOauthTokenNetwork: (detail) => `Claude token 请求失败：${detail}`,
     providerOauthTokenJson: (detail) => `Claude token 端点返回了无法解析的 JSON：${detail}`,
+    planetWorkspaceMissing: "没有这个工作区",
+    planetPluginMissing: "没装插件「行星造物」（planet-forge）：出图走它的技能与脚本，装上后再试",
+    avatarBodyMissing: "星系里没有这颗行星",
+    avatarBusyGenerating: "这颗星正在出图，等这一组出完或先取消",
+    avatarBusySelecting: "这一组还在出，出完再挑",
+    avatarInstructionEmpty: "修改要求不能为空",
+    avatarInstructionTooLong: (max) => `修改要求最多 ${max} 字`,
+    avatarBaseOutside: "基础候选不在这颗天体的 surfaces/ 里",
+    avatarBaseMissing: (candidateId) => `没有基础候选 ${candidateId}`,
+    avatarBaseGone: (candidateId) => `基础候选图不见了：${candidateId}`,
+    avatarSurfaceOutside: "当前地表不在 planet/ 里，不能拿它改图",
+    avatarHistoryWrite: (detail) => `修改要求没能记进 planet/：${detail}`,
+    avatarSessionStart: (detail) => `出图的幕后会话没开起来：${detail}`,
+    avatarPolicyWrite: (detail) => `没能改出图原则：${detail}`,
+    avatarPolicyExit: (code) => `没能改出图原则：退出码 ${code}`,
+    avatarCandidateMissing: (candidateId) => `没有候选 ${candidateId}`,
+    avatarCandidateOutside: "候选图不在这颗天体的 surfaces/ 里",
+    avatarCandidateNotInPlanet: "候选图不在 planet/ 里",
+    avatarCandidateGone: (file) => `候选图不见了：${file}`,
+    avatarDesignWrite: (detail) => `插件写设计稿没成：${detail}`,
+    avatarPluginNote: "没装插件，只写了 galaxy.json，插件设计稿没跟着改",
+    avatarNoPlan: "智能体没有跑插件的 plan，这一组没有开始出图",
+    avatarSlotEnded: (reason): string =>
+      reason === "timeout"
+        ? "超时了，这一位没交图"
+        : reason === "interrupted"
+          ? "上次没出完（应用退出或中断了），这一位没交图"
+          : reason === "cancelled"
+            ? "你停下了，这一位没交图"
+            : reason === "process-gone"
+              ? "智能体进程断了，这一位没交图"
+              : "智能体这一轮结束了，这一位没交图",
+    avatarSlotExhausted: "所有后端都试过了",
+    avatarScriptFailed: (detail) => `插件的出图脚本没跑起来：${detail}`,
+    avatarScriptGarbage: (detail) => `插件的出图脚本没说出一句有用的话：${detail}`,
+    avatarModelNone: "会话栏还没有可用模型：先在会话栏选一个模型，或在形象一节的模型菜单里挑一个。",
+    avatarModelProviderOff: (modelId, providerName) =>
+      `出图用的模型 ${modelId} 所在的服务商「${providerName}」已关闭。到设置 › 模型服务打开它，或在形象一节的模型菜单里换一个。`,
+    avatarModelGone: (providerId, modelId) =>
+      `出图用的模型 ${providerId}/${modelId} 已不在服务商的模型列表里。到设置 › 模型服务重新拉取，或在形象一节的模型菜单里换一个。`,
+    avatarModelProviderDeleted: (providerId, modelId) =>
+      `出图用的模型 ${providerId}/${modelId} 的服务商已被删除。在形象一节的模型菜单里换一个。`,
+    subAgentNotObject: "参数要是一个对象。",
+    subAgentNameEmpty: "name 不能为空。",
+    subAgentNameTooLong: (max, length) => `name 最多 ${max} 个字，现在 ${length} 个。`,
+    subAgentNameIsStar: (name) => `「${name}」是主星（主智能体）的名字，子智能体换一个名字。`,
+    subAgentNameTaken: (name, id) => `已经有一个叫「${name}」的子智能体（id ${id}），换个名字，或用 update 改它。`,
+    subAgentRoleEmpty: "role（职能提示词）不能为空。",
+    subAgentRoleTooLong: (max, length) => `role 最多 ${max} 个字，现在 ${length} 个。`,
+    subAgentModelInvalid: "modelId 要是非空的模型 id。",
+    subAgentSurfacePathInvalid: "surfacePath 要是图片文件的绝对路径。",
+    subAgentSurfaceExt: "surfacePath 只认 png / jpg / webp 图片。",
+    subAgentCapacity: (solar, capacity, count) =>
+      `这颗主星（${solar} M☉）最多带 ${capacity} 颗行星，现在已经有 ${count} 颗，子智能体尚未创建。先删掉一颗，或在星系设计里把主星调重（主星越重带得越多，1.0 M☉ 最多 8 颗）。`,
+    subAgentLimit: (count, max) => `这座星系已经有 ${count} 个子智能体，最多 ${max} 个。先删掉一个再建。`,
+    subAgentMassPositive: "massEarth 要是正数（单位 M⊕）。",
+    subAgentMassMin: (min) => `massEarth 至少 ${min} M⊕。`,
+    subAgentMassCap: (value, cap, percent, star, max) =>
+      `massEarth ${value} M⊕ 越过了上限 ${cap} M⊕：行星质量不能超过主星的 ${percent}%（主星 ${star} M⊕），也不超过 ${max} M⊕。`,
+    subAgentMassCapUnknown: (value, cap, percent, floor, max) =>
+      `massEarth ${value} M⊕ 越过了上限 ${cap} M⊕：行星质量不能超过主星的 ${percent}%（主星 未知，按 ${floor} M⊕），也不超过 ${max} M⊕。`,
+    subAgentCompositionInvalid: 'composition 只能是 "rock" / "ice" / "gas"。',
+    subAgentIdNotListed: (id) => `没有 id 为 ${id} 的子智能体（先用 list_sub_agents 看看有哪些）。`,
+    subAgentNothingToChange: "没有要改的字段（name / role / modelId / surfacePath 至少给一个）。",
+    subAgentNotFound: (id) => `没有 id 为 ${id} 的子智能体。`,
+    subAgentSurfaceNotAbsolute: "surfacePath 要是绝对路径。",
+    subAgentSurfaceNotFile: (path) => `surfacePath 不是文件：${path}`,
+    subAgentSurfaceUnreadable: (path) => `surfacePath 读不到：${path}`,
+    subAgentSurfaceTooLarge: (megabytes) => `地表图太大（${megabytes} MB），最多 20 MB。`,
+    subAgentSurfaceOutside: "地表图的落点越界。",
+    subAgentNoOrbit: "这组轨道排不下：请增加主星质量，或把相邻行星调远。当前质量下没有合法空轨，子智能体尚未创建。",
+    subAgentRoleRequired: "这个子智能体还没有职能，第一次改它时要给 role。",
+    subAgentNameRequired: "这个子智能体还没有名字，第一次改它时要给 name。",
   },
   files: {
     title: "文件",

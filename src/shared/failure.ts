@@ -59,6 +59,66 @@ export interface UiFailureParams {
   "provider-oauth-token-http": { status: number; detail: string };
   "provider-oauth-token-network": { detail: string };
   "provider-oauth-token-json": { detail: string };
+  /** 星系设计 / 生成形象（planet）：结果对象里的 `error: string` 装的是本表的原因码 */
+  "planet-workspace-missing": {};
+  "planet-plugin-missing": {};
+  "avatar-body-missing": { bodyId: string };
+  "avatar-busy-generating": {};
+  "avatar-busy-selecting": {};
+  "avatar-instruction-empty": {};
+  "avatar-instruction-too-long": { max: number };
+  "avatar-base-outside": {};
+  "avatar-base-missing": { candidateId: string };
+  "avatar-base-gone": { candidateId: string };
+  "avatar-surface-outside": {};
+  "avatar-history-write": { detail: string };
+  "avatar-session-start": { detail: string };
+  "avatar-policy-write": { detail: string };
+  "avatar-policy-exit": { exitCode: number };
+  "avatar-candidate-missing": { candidateId: string };
+  "avatar-candidate-outside": {};
+  "avatar-candidate-not-in-planet": {};
+  "avatar-candidate-gone": { file: string };
+  "avatar-design-write": { detail: string };
+  "avatar-plugin-note": {};
+  "avatar-no-plan": {};
+  "avatar-slot-ended": { reason: string };
+  "avatar-slot-exhausted": {};
+  "avatar-script-failed": { detail: string };
+  "avatar-script-garbage": { detail: string };
+  "avatar-model-none": {};
+  "avatar-model-provider-off": { modelId: string; providerName: string };
+  "avatar-model-gone": { providerId: string; modelId: string };
+  "avatar-model-provider-deleted": { providerId: string; modelId: string };
+  /** 子智能体档案的校验（面板与 agent 工具同一条路） */
+  "sub-agent-not-object": {};
+  "sub-agent-name-empty": {};
+  "sub-agent-name-too-long": { max: number; length: number };
+  "sub-agent-name-is-star": { name: string };
+  "sub-agent-name-taken": { name: string; id: string };
+  "sub-agent-role-empty": {};
+  "sub-agent-role-too-long": { max: number; length: number };
+  "sub-agent-model-invalid": {};
+  "sub-agent-surface-path-invalid": {};
+  "sub-agent-surface-ext": {};
+  "sub-agent-capacity": { solar: number; capacity: number; count: number };
+  "sub-agent-limit": { count: number; max: number };
+  "sub-agent-mass-positive": {};
+  "sub-agent-mass-min": { min: number };
+  "sub-agent-mass-cap": { value: number; cap: number; percent: number; star: number; max: number };
+  "sub-agent-mass-cap-unknown": { value: number; cap: number; percent: number; floor: number; max: number };
+  "sub-agent-composition-invalid": {};
+  "sub-agent-id-not-listed": { id: string };
+  "sub-agent-nothing-to-change": {};
+  "sub-agent-not-found": { id: string };
+  "sub-agent-surface-not-absolute": {};
+  "sub-agent-surface-not-file": { path: string };
+  "sub-agent-surface-unreadable": { path: string };
+  "sub-agent-surface-too-large": { megabytes: number };
+  "sub-agent-surface-outside": {};
+  "sub-agent-no-orbit": {};
+  "sub-agent-role-required": {};
+  "sub-agent-name-required": {};
 }
 
 export type UiFailureCode = keyof UiFailureParams;
@@ -119,6 +179,64 @@ const UI_FAILURE_CODES = [
   "provider-oauth-token-http",
   "provider-oauth-token-network",
   "provider-oauth-token-json",
+  "planet-workspace-missing",
+  "planet-plugin-missing",
+  "avatar-body-missing",
+  "avatar-busy-generating",
+  "avatar-busy-selecting",
+  "avatar-instruction-empty",
+  "avatar-instruction-too-long",
+  "avatar-base-outside",
+  "avatar-base-missing",
+  "avatar-base-gone",
+  "avatar-surface-outside",
+  "avatar-history-write",
+  "avatar-session-start",
+  "avatar-policy-write",
+  "avatar-policy-exit",
+  "avatar-candidate-missing",
+  "avatar-candidate-outside",
+  "avatar-candidate-not-in-planet",
+  "avatar-candidate-gone",
+  "avatar-design-write",
+  "avatar-plugin-note",
+  "avatar-no-plan",
+  "avatar-slot-ended",
+  "avatar-slot-exhausted",
+  "avatar-script-failed",
+  "avatar-script-garbage",
+  "avatar-model-none",
+  "avatar-model-provider-off",
+  "avatar-model-gone",
+  "avatar-model-provider-deleted",
+  "sub-agent-not-object",
+  "sub-agent-name-empty",
+  "sub-agent-name-too-long",
+  "sub-agent-name-is-star",
+  "sub-agent-name-taken",
+  "sub-agent-role-empty",
+  "sub-agent-role-too-long",
+  "sub-agent-model-invalid",
+  "sub-agent-surface-path-invalid",
+  "sub-agent-surface-ext",
+  "sub-agent-capacity",
+  "sub-agent-limit",
+  "sub-agent-mass-positive",
+  "sub-agent-mass-min",
+  "sub-agent-mass-cap",
+  "sub-agent-mass-cap-unknown",
+  "sub-agent-composition-invalid",
+  "sub-agent-id-not-listed",
+  "sub-agent-nothing-to-change",
+  "sub-agent-not-found",
+  "sub-agent-surface-not-absolute",
+  "sub-agent-surface-not-file",
+  "sub-agent-surface-unreadable",
+  "sub-agent-surface-too-large",
+  "sub-agent-surface-outside",
+  "sub-agent-no-orbit",
+  "sub-agent-role-required",
+  "sub-agent-name-required",
 ] as const satisfies readonly UiFailureCode[];
 
 type AllCodesListed = Exclude<UiFailureCode, (typeof UI_FAILURE_CODES)[number]>;
@@ -141,10 +259,19 @@ export class UiFailureError extends Error {
   readonly failure: UiFailure;
 
   constructor(failure: UiFailure) {
-    super(`${UI_FAILURE_PREFIX}${JSON.stringify(failure)}`);
+    super(uiFailurePayload(failure));
     this.name = "UiFailureError";
     this.failure = failure;
   }
+}
+
+/**
+ * 结构化失败的**字符串载体**：只靠 `error: string` 报错的通道（结果对象里的
+ * `{ ok:false, error }`、`AvatarJob.error`、候选位的 `reason`）把这一段放进字符串字段，
+ * renderer 的 `failMessage` 认前缀还原。字段类型不动，结果形状不动。
+ */
+export function uiFailurePayload(failure: UiFailure): string {
+  return `${UI_FAILURE_PREFIX}${JSON.stringify(failure)}`;
 }
 
 /** 在 main 里抛一个结构化失败 */
@@ -178,6 +305,8 @@ export function uiFailureFromText(text: string): UiFailure | null {
 export function uiFailureOf(value: unknown): UiFailure | null {
   if (value instanceof UiFailureError) return value.failure;
   if (value instanceof Error) return uiFailureFromText(value.message);
+  // 字符串载体（结果对象里的 `error: string`）：与 Error 的 message 同一个前缀
+  if (typeof value === "string") return uiFailureFromText(value);
   if (typeof value !== "object" || value === null) return null;
   return isUiFailure(value) ? value : null;
 }

@@ -12,6 +12,7 @@ import { execFile } from "node:child_process";
 import { mkdir, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import type { AgentEvent, SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import {
   AVATAR_JOB_TIMEOUT_MS,
@@ -47,7 +48,7 @@ export const AVATAR_PLUGIN = "planet-forge";
 export const AVATAR_SKILL = join("skills", "planet-render", "SKILL.md");
 export const AVATAR_SCRIPT = join("scripts", "render_surface.py");
 export const AVATAR_POLICY = join("data", "render-policy.json");
-const AVATAR_PLUGIN_MISSING = "没装插件「行星造物」（planet-forge）：出图走它的技能与脚本，装上后再试";
+const AVATAR_PLUGIN_MISSING = uiFailurePayload({ code: "planet-plugin-missing" });
 /** 候选目录名（主星在 planet/ 下，行星在 planet/agents/<id>/ 下）——与插件技能「planet/surfaces/」一致 */
 export const SURFACES_DIR = "surfaces";
 /** 每一轮的自然语言要求与它所对应的插件轮次；候选图本身仍在插件 manifest 里，这里不重复抄一份 */
@@ -193,7 +194,7 @@ export function slotsOf(round: ManifestRound, images: ReadonlyMap<string, string
       return { slot: slot.slot, wanted: slot.wanted, backend: cand.backend, state: "done", attempts: slot.attempts, candidateId: cand.id, image: images.get(cand.file) ?? null, reason: null };
     }
     if (slot.status === "exhausted") {
-      return { slot: slot.slot, wanted: slot.wanted, backend: slot.backend, state: "failed", attempts: slot.attempts, candidateId: null, image: null, reason: lastReason(slot, "所有后端都试过了") };
+      return { slot: slot.slot, wanted: slot.wanted, backend: slot.backend, state: "failed", attempts: slot.attempts, candidateId: null, image: null, reason: lastReason(slot, uiFailurePayload({ code: "avatar-slot-exhausted" })) };
     }
     if (ended !== null) {
       return { slot: slot.slot, wanted: slot.wanted, backend: slot.backend, state: "failed", attempts: slot.attempts, candidateId: null, image: null, reason: ended };
@@ -318,7 +319,7 @@ async function resolvePromptBase(place: BodyPlace, candidateId: string, rounds: 
     const candidate = round.candidates.find((each) => each.id === candidateId);
     if (candidate === undefined) continue;
     const path = candidateFullPath(place, candidate);
-    if (path === null) return { ok: false, error: "基础候选不在这颗天体的 surfaces/ 里" };
+    if (path === null) return { ok: false, error: uiFailurePayload({ code: "avatar-base-outside" }) };
     let prompt = candidate.prompt;
     if (prompt === null) {
       const plan = await readJson(join(place.dir, `plan-r${round.round}.json`));
@@ -326,7 +327,7 @@ async function resolvePromptBase(place: BodyPlace, candidateId: string, rounds: 
     }
     return { ok: true, base: { candidateId, path, backend: candidate.backend, prompt } };
   }
-  return { ok: false, error: `没有基础候选 ${candidateId}` };
+  return { ok: false, error: uiFailurePayload({ code: "avatar-base-missing", candidateId }) };
 }
 
 /** 聊天说「把现在的形象再暖一点」：优先用账本里当前候选（带原提示词）；老地表不在账本里也能直接以它为图生图 / SVG 修改基础 */
@@ -335,7 +336,7 @@ async function resolveCurrentSurfaceBase(place: BodyPlace, rounds: ManifestRound
   const selected = selectedCandidate(place, rounds);
   if (selected !== null) return resolvePromptBase(place, selected.id, rounds);
   const path = insidePlanetDir(place.workspace.path, place.surface);
-  if (path === null) return { ok: false, error: "当前地表不在 planet/ 里，不能拿它改图" };
+  if (path === null) return { ok: false, error: uiFailurePayload({ code: "avatar-surface-outside" }) };
   let prompt: string | null = null;
   if (place.design !== null) {
     const design = await readJson(place.design);
@@ -418,7 +419,7 @@ export class AvatarJobs {
   /** 这颗天体在盘上的位置、名字、职能、构成；工作区或行星不在为错误 */
   async place(ref: AvatarBodyRef): Promise<{ ok: true; place: BodyPlace } | { ok: false; error: string }> {
     const workspace = (await this.deps.workspaces.list()).find((each) => each.id === ref.workspaceId);
-    if (workspace === undefined) return { ok: false, error: "没有这个工作区" };
+    if (workspace === undefined) return { ok: false, error: uiFailurePayload({ code: "planet-workspace-missing" }) };
     const planetDir = join(workspace.path, PLANET_DIR);
     const companion: GalaxyCompanion = parseCompanion((await readJson(join(planetDir, PLANET_GALAXY_FILE))) ?? null);
     const designOf = async (relativePath: string | undefined): Promise<string | null> => {
@@ -450,7 +451,7 @@ export class AvatarJobs {
       };
     }
     const planet = companion.planets.find((each) => each.id === ref.bodyId);
-    if (planet === undefined) return { ok: false, error: "星系里没有这颗行星" };
+    if (planet === undefined) return { ok: false, error: uiFailurePayload({ code: "avatar-body-missing", bodyId: ref.bodyId }) };
     const design = await designOf(planet.design);
     const profile = await readProfile(workspace.path, planet.id);
     return {
@@ -471,10 +472,10 @@ export class AvatarJobs {
   /** 面板点「生成形象」/「再来一组」/「按这个改」：开一轮；同一颗正在出图时拒绝 */
   async generate(request: AvatarGenerateRequest): Promise<AvatarJobResult> {
     const key = keyOf(request);
-    if (isAvatarJobLive(this.live.get(key)?.job ?? null)) return { ok: false, error: "这颗星正在出图，等这一组出完或先取消" };
+    if (isAvatarJobLive(this.live.get(key)?.job ?? null)) return { ok: false, error: uiFailurePayload({ code: "avatar-busy-generating" }) };
     const instruction = request.instruction?.trim() ?? null;
-    if (request.instruction !== undefined && instruction === "") return { ok: false, error: "修改要求不能为空" };
-    if (instruction !== null && instruction.length > AVATAR_INSTRUCTION_MAX) return { ok: false, error: `修改要求最多 ${AVATAR_INSTRUCTION_MAX} 字` };
+    if (request.instruction !== undefined && instruction === "") return { ok: false, error: uiFailurePayload({ code: "avatar-instruction-empty" }) };
+    if (instruction !== null && instruction.length > AVATAR_INSTRUCTION_MAX) return { ok: false, error: uiFailurePayload({ code: "avatar-instruction-too-long", max: AVATAR_INSTRUCTION_MAX }) };
     const located = await this.place(request);
     if (!located.ok) return located;
     const place = located.place;
@@ -497,7 +498,7 @@ export class AvatarJobs {
     }
     if (base !== undefined) {
       const exists = await stat(base.path).then((info) => info.isFile(), () => false);
-      if (!exists) return { ok: false, error: `基础候选图不见了：${base.candidateId}` };
+      if (!exists) return { ok: false, error: uiFailurePayload({ code: "avatar-base-gone", candidateId: base.candidateId }) };
     }
     const mix = request.mix === undefined ? place.mix : (parseMix(request.mix) ?? place.mix);
     const name = request.name !== undefined && request.name.trim() !== "" ? request.name.trim() : place.name;
@@ -518,7 +519,7 @@ export class AvatarJobs {
     try {
       await appendHistoryRecord(place.dir, { id: sessionId, plannedRound: roundsBefore + 1, round: null, instruction, baseCandidateId: base?.candidateId ?? null, startedAt: now });
     } catch (cause) {
-      return { ok: false, error: `修改要求没能记进 planet/：${cause instanceof Error ? cause.message : String(cause)}` };
+      return { ok: false, error: uiFailurePayload({ code: "avatar-history-write", detail: cause instanceof Error ? cause.message : String(cause) }) };
     }
     const job: AvatarJob = {
       workspaceId: request.workspaceId,
@@ -571,10 +572,10 @@ export class AvatarJobs {
     } catch (cause) {
       await this.deps.sessions.remove(sessionId).catch(() => undefined);
       this.live.delete(key);
-      return { ok: false, error: `出图的幕后会话没开起来：${cause instanceof Error ? cause.message : String(cause)}` };
+      return { ok: false, error: uiFailurePayload({ code: "avatar-session-start", detail: cause instanceof Error ? cause.message : String(cause) }) };
     }
     live.timer = setInterval(() => void this.poll(key), this.deps.pollMs ?? POLL_MS);
-    live.deadline = setTimeout(() => void this.end(key, "超时了，这一位没交图"), this.deps.timeoutMs ?? AVATAR_JOB_TIMEOUT_MS);
+    live.deadline = setTimeout(() => void this.end(key, uiFailurePayload({ code: "avatar-slot-ended", reason: "timeout" })), this.deps.timeoutMs ?? AVATAR_JOB_TIMEOUT_MS);
     // 计时不拖住进程退出（应用退出、测试结束）
     live.timer.unref?.();
     live.deadline.unref?.();
@@ -615,7 +616,7 @@ export class AvatarJobs {
     if (!reply.ok) return reply;
     const message = isRecord(reply.value) ? reply.value["message"] : undefined;
     if (!isRecord(reply.value) || reply.value["ok"] !== true) {
-      return { ok: false, error: `没能改出图原则：${typeof message === "string" && message !== "" ? message : `退出码 ${out.code}`}` };
+      return { ok: false, error: typeof message === "string" && message !== "" ? uiFailurePayload({ code: "avatar-policy-write", detail: message }) : uiFailurePayload({ code: "avatar-policy-exit", exitCode: out.code }) };
     }
     await restorePolicyFields(file, avoid, maxAttempts);
     return this.renderPolicy();
@@ -653,7 +654,7 @@ export class AvatarJobs {
     const rounds = parseManifest(await readJson(join(place.dir, "manifest.json")));
     const last = rounds[rounds.length - 1];
     if (last === undefined) return { ok: true, job: null };
-    const slots = await this.slotsWithImages(place, last, "上次没出完（应用退出或中断了），这一位没交图");
+    const slots = await this.slotsWithImages(place, last, uiFailurePayload({ code: "avatar-slot-ended", reason: "interrupted" }));
     const chosen = selectedCandidate(place, rounds);
     const at = await stat(join(place.dir, "manifest.json")).then((info) => info.mtimeMs, () => 0);
     return {
@@ -703,28 +704,28 @@ export class AvatarJobs {
   /** 用户挑一张：写进 galaxy.json（相对 planet/）；有插件稿时跑插件的 select 写稿 */
   async select(request: AvatarSelectRequest): Promise<AvatarJobResult> {
     const key = keyOf(request);
-    if (isAvatarJobLive(this.live.get(key)?.job ?? null)) return { ok: false, error: "这一组还在出，出完再挑" };
+    if (isAvatarJobLive(this.live.get(key)?.job ?? null)) return { ok: false, error: uiFailurePayload({ code: "avatar-busy-selecting" }) };
     const located = await this.place(request);
     if (!located.ok) return located;
     const place = located.place;
     const rounds = parseManifest(await readJson(join(place.dir, "manifest.json")));
     const cand = rounds.flatMap((round) => round.candidates).find((each) => each.id === request.candidateId);
-    if (cand === undefined) return { ok: false, error: `没有候选 ${request.candidateId}` };
+    if (cand === undefined) return { ok: false, error: uiFailurePayload({ code: "avatar-candidate-missing", candidateId: request.candidateId }) };
     const full = candidateFullPath(place, cand);
-    if (full === null) return { ok: false, error: "候选图不在这颗天体的 surfaces/ 里" };
+    if (full === null) return { ok: false, error: uiFailurePayload({ code: "avatar-candidate-outside" }) };
     const surface = planetRelative(place.workspace.path, full);
-    if (surface === null) return { ok: false, error: "候选图不在 planet/ 里" };
+    if (surface === null) return { ok: false, error: uiFailurePayload({ code: "avatar-candidate-not-in-planet" }) };
     const exists = await stat(full).then((info) => info.isFile(), () => false);
-    if (!exists) return { ok: false, error: `候选图不见了：${cand.file}` };
+    if (!exists) return { ok: false, error: uiFailurePayload({ code: "avatar-candidate-gone", file: cand.file }) };
     const warnings: string[] = [];
     // 插件稿先写（它再校验一遍图；不过就不改 galaxy.json，两边不各说各的）
     if (place.design !== null) {
       const root = await this.deps.pluginRoot();
       if (root !== null) {
         const out = await this.deps.runScript(root, ["select", "--dir", place.dir, "--pick", cand.id, "--design", place.design]);
-        if (out.code !== 0) return { ok: false, error: `插件写设计稿没成：${scriptMessage(out)}` };
+        if (out.code !== 0) return { ok: false, error: uiFailurePayload({ code: "avatar-design-write", detail: scriptMessage(out) }) };
       } else {
-        warnings.push("没装插件，只写了 galaxy.json，插件设计稿没跟着改");
+        warnings.push(uiFailurePayload({ code: "avatar-plugin-note" }));
       }
     }
     await withPlanetLock(place.workspace.path, async () => {
@@ -751,17 +752,17 @@ export class AvatarJobs {
   async cancel(ref: AvatarBodyRef): Promise<AvatarJobResult> {
     const live = this.live.get(keyOf(ref));
     if (live === undefined || !isAvatarJobLive(live.job)) return { ok: true, job: live?.job ?? null };
-    await this.end(keyOf(ref), "你停下了，这一位没交图", true);
+    await this.end(keyOf(ref), uiFailurePayload({ code: "avatar-slot-ended", reason: "cancelled" }), true);
     return { ok: true, job: this.live.get(keyOf(ref))?.job ?? null };
   }
 
   /** agent 事件旁听：幕后会话这一轮停了（完成 / 出错 / 被停）→ 收尾；agent 进程整个挂了 → 全部收尾 */
   onAgentEvent(event: AgentEvent): void {
     if (event.type === "phase" && event.phase === "idle") {
-      for (const [key, live] of this.live) if (live.job.sessionId === event.sessionId && isAvatarJobLive(live.job)) void this.end(key, "智能体这一轮结束了，这一位没交图");
+      for (const [key, live] of this.live) if (live.job.sessionId === event.sessionId && isAvatarJobLive(live.job)) void this.end(key, uiFailurePayload({ code: "avatar-slot-ended", reason: "turn-end" }));
     }
     if (event.type === "failed" && event.sessionId === null) {
-      for (const [key, live] of this.live) if (isAvatarJobLive(live.job)) void this.end(key, "智能体进程断了，这一位没交图");
+      for (const [key, live] of this.live) if (isAvatarJobLive(live.job)) void this.end(key, uiFailurePayload({ code: "avatar-slot-ended", reason: "process-gone" }));
     }
   }
 
@@ -776,7 +777,7 @@ export class AvatarJobs {
       // 每一位都收下或用完了：不等会话停，直接收尾（停计时、定结局）
       if (!isAvatarJobLive(next)) {
         live.busy = false;
-        await this.end(key, "智能体这一轮结束了，这一位没交图");
+        await this.end(key, uiFailurePayload({ code: "avatar-slot-ended", reason: "turn-end" }));
         return;
       }
       if (JSON.stringify(next) !== JSON.stringify(live.job)) {
@@ -798,7 +799,7 @@ export class AvatarJobs {
         ...live.job,
         state: cancelled ? "pending" : "failed",
         slots: live.job.slots.map((slot) => ({ ...slot, state: "failed", reason: ended })),
-        error: cancelled ? null : "智能体没有跑插件的 plan，这一组没有开始出图",
+        error: cancelled ? null : uiFailurePayload({ code: "avatar-no-plan" }),
         finishedAt: this.deps.now(),
       };
     }
@@ -880,11 +881,11 @@ export function execPluginScript(root: string, args: readonly string[]): Promise
  * 打不出 JSON 的只有脚本自己没跑起来（依赖没装、被拦截……），那时 stderr 里是原因。
  */
 function scriptJson(out: ScriptResult): { ok: true; value: unknown } | { ok: false; error: string } {
-  if (out.stdout.trim() === "") return { ok: false, error: `插件的出图脚本没跑起来：${scriptMessage(out)}` };
+  if (out.stdout.trim() === "") return { ok: false, error: uiFailurePayload({ code: "avatar-script-failed", detail: scriptMessage(out) }) };
   try {
     return { ok: true, value: JSON.parse(out.stdout) };
   } catch {
-    return { ok: false, error: `插件的出图脚本没说出一句有用的话：${scriptMessage(out)}` };
+    return { ok: false, error: uiFailurePayload({ code: "avatar-script-garbage", detail: scriptMessage(out) }) };
   }
 }
 
