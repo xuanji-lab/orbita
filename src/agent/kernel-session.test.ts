@@ -759,6 +759,41 @@ describe("KernelSessions：压缩、崩溃后的继续", () => {
     assert.ok((await firstTurnAfterMigration(81_000)).includes("compaction"));
   });
 
+  it("这个判断只对「迁来、还没在新内核里答过」生效：迁来后答过一轮、以及新内核里原生的会话，下一句照常按（实测用量 + 系统条目）判", async () => {
+    // 迁来的历史本身就有约 9 万 token（8 × 4 万字），旧本子记的用量是 79k（不到 80k 的线）：第一句不压；
+    // 这一轮的回答由新内核实测（假模型按真实提示长度算用量，> 80k），下一句之前照常压
+    const cwd = await tempDir();
+    const usage = { input: 79_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 79_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    const legacy = join(cwd, "old.jsonl");
+    await writeFile(
+      legacy,
+      book(
+        Array.from({ length: 8 }, (_, turn) => [
+          bookUser(`u${turn}`, `第 ${turn} 轮`.padEnd(40_000, "史")),
+          { type: "message", id: `a${turn}`, message: { role: "assistant", content: [{ type: "text", text: "答" }], api: "faux", provider: "faux", model: "tiny", usage, stopReason: "stop", timestamp: 2 } },
+        ]).flat(),
+      ),
+    );
+    faux.setResponses([fauxAssistantMessage("接着答"), fauxAssistantMessage("## Goal\n摘要"), fauxAssistantMessage("再答")]);
+    const r = await rig();
+    await r.sessions.handle("s1", submit(cwd, { text: "接着聊", piSessionFile: legacy }));
+    await r.until(idle());
+    assert.ok(!phases(r.events).includes("compaction"), "迁来后第一句不压");
+    await r.sessions.handle("s1", submit(cwd, { text: "再来", piSessionFile: legacy }));
+    await r.until((event) => r.events.filter(idle()).length >= 2 && idle()(event));
+    assert.ok(phases(r.events).includes("compaction"), "答过一轮之后按实测用量照常压");
+
+    // 新内核里原生的会话：一句 9 万 token 的话答完，下一句之前照常压
+    const native = await rig();
+    faux.setResponses([fauxAssistantMessage("收到"), fauxAssistantMessage("## Goal\n摘要"), fauxAssistantMessage("再答")]);
+    await native.sessions.handle("s1", submit(cwd, { text: "很长".padEnd(330_000, "字") }));
+    await native.until(idle());
+    assert.ok(!phases(native.events).includes("compaction"));
+    await native.sessions.handle("s1", submit(cwd, { text: "下一句" }));
+    await native.until((event) => native.events.filter(idle()).length >= 2 && idle()(event));
+    assert.ok(phases(native.events).includes("compaction"), "原生会话照常压");
+  });
+
   it("停止一次正在进行的压缩：与旧内核一样报一行 Compaction cancelled，再 idle", async () => {
     const cwd = await tempDir();
     faux.setResponses([
