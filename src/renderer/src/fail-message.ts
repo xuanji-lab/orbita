@@ -115,6 +115,32 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.providerOauthTokenJson(failure.detail);
     case "planet-workspace-missing":
       return t.failures.planetWorkspaceMissing;
+    case "avatar-not-ready":
+      return t.failures.avatarNotReady;
+    case "memory-init-failed":
+      return t.failures.memoryInitFailed(failure.detail);
+    case "memory-not-running":
+      return t.failures.memoryNotRunning;
+    case "memory-mutate-timeout":
+      return t.failures.memoryMutateTimeout;
+    case "memory-stopped":
+      return t.failures.memoryStopped;
+    case "memory-download-interrupted":
+      return t.failures.memoryDownloadInterrupted;
+    case "memory-download-failed":
+      return t.failures.memoryDownloadFailed;
+    case "memory-download-not-started":
+      return t.failures.memoryDownloadNotStarted;
+    case "memory-history-service-stopped":
+      return t.failures.memoryHistoryServiceStopped;
+    case "memory-history-chore-streak":
+      return t.failures.memoryHistoryChoreStreak;
+    case "memory-history-flush-stopped":
+      return t.failures.memoryHistoryFlushStopped;
+    case "memory-history-no-chore":
+      return t.failures.memoryHistoryNoChore;
+    case "memory-history-service-start":
+      return t.failures.memoryHistoryServiceStart;
     case "planet-plugin-missing":
       return t.failures.planetPluginMissing;
     case "avatar-body-missing":

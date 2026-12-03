@@ -59,7 +59,21 @@ export interface UiFailureParams {
   "provider-oauth-token-http": { status: number; detail: string };
   "provider-oauth-token-network": { detail: string };
   "provider-oauth-token-json": { detail: string };
+  /** 记忆库的写操作 / 模型下载（结果对象里的 `error: string` 载体） */
+  "memory-init-failed": { detail: string };
+  "memory-not-running": {};
+  "memory-mutate-timeout": {};
+  "memory-stopped": {};
+  "memory-download-interrupted": {};
+  "memory-download-failed": {};
+  "memory-download-not-started": {};
+  "memory-history-service-stopped": {};
+  "memory-history-chore-streak": {};
+  "memory-history-flush-stopped": {};
+  "memory-history-no-chore": {};
+  "memory-history-service-start": {};
   /** 星系设计 / 生成形象（planet）：结果对象里的 `error: string` 装的是本表的原因码 */
+  "avatar-not-ready": {};
   "planet-workspace-missing": {};
   "planet-plugin-missing": {};
   "avatar-body-missing": { bodyId: string };
@@ -179,6 +193,19 @@ const UI_FAILURE_CODES = [
   "provider-oauth-token-http",
   "provider-oauth-token-network",
   "provider-oauth-token-json",
+  "memory-init-failed",
+  "memory-not-running",
+  "memory-mutate-timeout",
+  "memory-stopped",
+  "memory-download-interrupted",
+  "memory-download-failed",
+  "memory-download-not-started",
+  "memory-history-service-stopped",
+  "memory-history-chore-streak",
+  "memory-history-flush-stopped",
+  "memory-history-no-chore",
+  "memory-history-service-start",
+  "avatar-not-ready",
   "planet-workspace-missing",
   "planet-plugin-missing",
   "avatar-body-missing",

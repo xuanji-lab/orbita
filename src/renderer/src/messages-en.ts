@@ -3326,6 +3326,21 @@ export const en = {
     providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
     providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
     planetWorkspaceMissing: "That workspace no longer exists",
+    avatarNotReady: "Avatar rendering is not ready yet",
+    memoryInitFailed: (detail: string) => `The memory service failed to start: ${detail} (restart Orbita and try again)`,
+    memoryNotRunning: "The memory service is not running (start it, or try again in a moment)",
+    memoryMutateTimeout: "The memory service did not answer in time (it may be reorganising; try again in a moment)",
+    memoryStopped: "The memory service stopped",
+    memoryDownloadInterrupted: "The memory service exited during the download, so it was interrupted",
+    memoryDownloadFailed: "The model download failed",
+    memoryDownloadNotStarted: "The memory service could not be started, so the model download did not begin",
+    memoryHistoryServiceStopped:
+      "The memory service stopped partway (switched off or the process exited), so this is paused · press Continue to resume from where it stopped",
+    memoryHistoryChoreStreak:
+      "The chore model failed several extractions in a row (quota or key?), so this is paused · the failed segments are kept and retried on the next start",
+    memoryHistoryFlushStopped: "The memory service stopped partway, so the final flush did not finish; it continues on the next start",
+    memoryHistoryNoChore: "No chore model is configured (Settings › Model services › Chore model)",
+    memoryHistoryServiceStart: "The memory service could not be started",
     planetPluginMissing:
       "The Planet Forge plugin (planet-forge) is not installed · avatar rendering goes through its skill and scripts, so install it and try again",
     avatarBodyMissing: "That planet is not in this galaxy",
