@@ -313,6 +313,8 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "voice.failures.server": [["doubao"], ["stepfun"]],
   "voice.connecting": [["doubao"], ["stepfun"]],
   "voice.testOk": [["doubao"], ["stepfun"]],
+  // 登录失效：provider 是目录里的名字（白名单词），detail 是技术原话（这里只放数字）
+  "failures.agentLoginExpired": [["Claude", 401]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */

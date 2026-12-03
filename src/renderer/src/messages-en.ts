@@ -3326,6 +3326,9 @@ export const en = {
     providerOauthTokenHttp: (status: number, detail: string) => `Claude token endpoint returned ${status}: ${detail}`,
     providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
     providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
+    /** 登录续期失败：句子在 renderer 拼，主进程只给服务商名 + 技术原话 */
+    agentLoginExpired: (provider: string, detail: string) =>
+      `Your ${provider} sign-in has expired · sign in again under Settings › Providers (${detail})`,
     planetWorkspaceMissing: "That workspace no longer exists",
     focusWorkspaceMissing: (workspaceId: string) => `The workspace ${workspaceId} no longer exists (it may have just been removed)`,
     xlsxPackFailed: (detail: string) => `Could not pack the workbook: ${detail}`,

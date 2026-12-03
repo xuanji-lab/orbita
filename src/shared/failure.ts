@@ -57,6 +57,13 @@ export interface UiFailureParams {
   "provider-oauth-unexpected-callback": {};
   "provider-oauth-missing-fields": {};
   "provider-oauth-token-http": { status: number; detail: string };
+  /**
+   * 装配服务商凭据时 OAuth 续期失败（登录失效）：`agent/ipc` 的 `resolveProviderSecrets`
+   * 是**唯一**把这件事翻成界面句子的地方，所以码也只从这里出。
+   * `provider` 是目录里的服务商名（Claude / Kimi Code…），`detail` 是技术原话
+   * （嵌套的结构化失败已翻成「码 + 参数」）。
+   */
+  "agent-login-expired": { provider: string; detail: string };
   "provider-oauth-token-network": { detail: string };
   "provider-oauth-token-json": { detail: string };
   /** 记忆库的写操作 / 模型下载（结果对象里的 `error: string` 载体） */
@@ -203,6 +210,7 @@ const UI_FAILURE_CODES = [
   "provider-oauth-token-http",
   "provider-oauth-token-network",
   "provider-oauth-token-json",
+  "agent-login-expired",
   "memory-init-failed",
   "memory-not-running",
   "memory-mutate-timeout",

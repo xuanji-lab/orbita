@@ -1,5 +1,4 @@
 [
-  "src/main/agent/ipc.ts\t登录已失效，请到设置 › 模型服务里重新登录（）",
   "src/main/agent/write-requests.ts\t非法 server 名「」：只能字母 / 数字 / 连字符 / 下划线，它要拼进工具名",
   "src/main/browser/diagnostics.ts\tRingBuffer 容量必须是正整数",
   "src/main/browser/sandbox.ts\t浏览器窗口不在",

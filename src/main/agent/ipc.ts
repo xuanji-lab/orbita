@@ -28,6 +28,8 @@ import type { ThinkingLevel } from "../../shared/thinking.ts";
 import { endpointHintsOf, knownProviderOf } from "../../shared/known-providers.ts";
 import type { CompactionSetting } from "../../shared/settings.ts";
 import { providerDisabledText } from "../../shared/provider.ts";
+import { uiFailure } from "../../shared/failure.ts";
+import { agentLoginExpired } from "./login-failure.ts";
 import { effectiveLanguage, sessionCompaction, type Language } from "../../shared/settings.ts";
 import type { ChannelStore } from "../channel/store.ts";
 import { assertProviderEnabled, ProviderDisabledError, type ProviderStore } from "../provider/store.ts";
@@ -80,13 +82,12 @@ export async function resolveProviderSecrets(
   if (options.allowDisabled !== true) assertProviderEnabled(dto);
   const known = knownProviderOf(dto);
   // OAuth 凭据优先：快到点会自动续期并落盘（非 oauth provider 返回 null）。
-  // 续期失败不能静默拿旧 token 硬发一轮——换成一句用户能行动的话
+  // 续期失败不能静默拿旧 token 硬发一轮。**界面句子不在这里写**：这里只给原因码 +
+  // 服务商名 + 技术原话，句子由 renderer 按语言拼（messages 的 failures.agentLoginExpired）。
+  // 这是「登录已失效」唯一翻成界面文案的地方——下游几个消费者（开轮 / 换模型 / 专注 /
+  // 家务活 / 迁移的招呼检查）都经这一个出口，不必各自再判一次。
   const credential = await providers.resolveOauthCredential(providerId).catch((cause: unknown) => {
-    throw new Error(
-      `${known.label} 登录已失效，请到设置 › 模型服务里重新登录（${
-        cause instanceof Error ? cause.message : String(cause)
-      }）`,
-    );
+    throw uiFailure(agentLoginExpired(known.label, cause));
   });
   // 凭据 → 请求鉴权：多数就是令牌本身；Copilot 的令牌里还写着这个账号该打的地址（proxy-ep）
   const oauth = credential === null ? null : await oauthRequestAuth(known.id, credential);

@@ -91,8 +91,20 @@ describe("failMessage —— 主进程失败的唯一出口", () => {
     for (const [payload, expected] of cases) deepStrictEqual(failMessage(payload, zh, "zh"), expected);
   });
 
-  test("技术英文原样显示（剥掉 IPC 包装），不误判成失败码", () => {
-    deepStrictEqual(failMessage(new Error("HTTP 404: latest.yml not found"), zh, "zh"), "HTTP 404: latest.yml not found");
+  test("登录失效（agent-login-expired）：zh 与迁移前的句子逐字相同、en 不露中文", () => {
+    const payload = uiFailurePayload({ code: "agent-login-expired", provider: "Claude", detail: "HTTP 401" });
+    // 与 2026-12-03 之前 main/agent/ipc.ts 里那句逐字相同（包括全角括号与「设置 › 模型服务」）
+    deepStrictEqual(failMessage(payload, zh, "zh"), "Claude 登录已失效，请到设置 › 模型服务里重新登录（HTTP 401）");
+    deepStrictEqual(
+      failMessage(payload, en, "en"),
+      "Your Claude sign-in has expired · sign in again under Settings › Providers (HTTP 401)",
+    );
+    // 真到界面时 message 还套着 Electron 的包装（invoke 的 reject 只保留 message）
+    const wrapped = new Error(`Error invoking remote method 'agent:submit': Error: ${payload}`);
+    deepStrictEqual(failMessage(wrapped, en, "en"), en.failures.agentLoginExpired("Claude", "HTTP 401"));
+  });
+
+  test("技术英文原样显示（剥掉 IPC 包装），不误判成失败码", () => {    deepStrictEqual(failMessage(new Error("HTTP 404: latest.yml not found"), zh, "zh"), "HTTP 404: latest.yml not found");
     deepStrictEqual(
       failMessage(new Error("Error invoking remote method 'fs:read': Error: ENOENT: no such file"), en, "en"),
       "ENOENT: no such file",
