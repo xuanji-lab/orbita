@@ -173,7 +173,7 @@ describe("checkAvatarModel：这个型号此刻能不能用", () => {
     assert.match(off, /Kimi Code/);
     assert.match(off, /avatar-model-provider-off/);
     assert.match(off, /providerName=Kimi Code/);
-    assert.match(technical(avatarModelError({ kind: "model_gone", providerId: KIMI, modelId: "k2.7", providerName: "Kimi Code" })), /kimi-coding\/k2\.7/);
+    assert.match(technical(avatarModelError({ kind: "model_gone", providerId: KIMI, modelId: "k2.7", providerName: "Kimi Code" })), /providerId=kimi-coding, modelId=k2\.7/);
     assert.match(technical(avatarModelError({ kind: "provider_gone", providerId: KIMI, modelId: "kimi-for-coding", providerName: null })), /avatar-model-provider-deleted/);
   });
 });
@@ -210,7 +210,7 @@ describe("resolveAvatarModel：主进程开这一轮用的模型", () => {
     assert.doesNotMatch(offError, /glm/);
 
     const gone = resolve({ session: { providerId: KIMI, modelId: "k2.7" } });
-    assert.match(failure(gone), /kimi-coding\/k2\.7/);
+    assert.match(failure(gone), /providerId=kimi-coding, modelId=k2\.7/);
 
     const removed = resolve({ session: KIMI_CODE, providers: modelProviders(false) });
     assert.match(failure(removed), /avatar-model-provider-deleted/);
