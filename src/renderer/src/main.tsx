@@ -6,11 +6,17 @@ import { resolveTheme } from "@shared/theme-resolve";
 import { htmlLang } from "./locale.ts";
 import { effectiveLanguage } from "@shared/settings";
 import { watchWindowActivity } from "./shell/window-activity.ts";
+import { listenForDocxEditRequests } from "./features/docx/docx-edit-host.ts";
 import "./styles.css";
 
 // 窗口不在前台（失焦 / 标签页隐藏）时暂停持续动效（styles.css 的
 // `[data-window-inactive="true"]` 规则）——见 window-activity.ts 的理由。
 watchWindowActivity();
+
+// docx 编辑请求的订阅**常驻**：不等第一份文档打开。否则本次运行还没开过文档时
+// 主进程的 edit_docx 请求没有收件人，只能等满 10 s 回 busy——第一次用的人白等。
+// 常驻后没有宿主的路由当场回 not-open（docx-edit-host.ts 的纯核）。
+listenForDocxEditRequests();
 
 // 文件落在输入框以外的地方：Chromium 默认把窗口导航到那个 file://——整个应用被换成
 // 一张图，草稿与排队全丢。输入框自己的 drop 在冒泡到这里之前已经处理完；这里只拦默认行为。
