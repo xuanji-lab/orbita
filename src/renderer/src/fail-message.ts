@@ -113,6 +113,8 @@ function failureText(failure: UiFailure, t: Messages): string {
       return t.failures.providerOauthTokenNetwork(failure.detail);
     case "provider-oauth-token-json":
       return t.failures.providerOauthTokenJson(failure.detail);
+    case "agent-login-expired":
+      return t.failures.agentLoginExpired(failure.provider, failure.detail);
     case "focus-workspace-missing":
       return t.failures.focusWorkspaceMissing(failure.workspaceId);
     case "xlsx-pack-failed":

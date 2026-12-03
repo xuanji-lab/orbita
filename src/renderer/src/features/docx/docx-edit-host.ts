@@ -7,10 +7,16 @@
  *
  * 只登记当前可见的那一个（文件面板同一时刻只渲染激活标签的预览），所以这里是一张
  * 「路径 → 宿主」的小表，不做多窗口 / 多实例调度。
+ *
+ * **订阅是常驻的**（`listenForDocxEditRequests`，由 `main.tsx` 在首帧之前挂上）：
+ * 以前订阅跟着第一份 docx 打开才建立，本次运行还没开过文档时主进程的请求没有收件人，
+ * 只能等满 10 s 回 `busy`——第一次用 `edit_docx` 的用户就是这么白等的。常驻之后，
+ * 没有宿主的那条路（最常见：文档还没在面板里打开）当场回 `not-open`。
+ * 10 s 超时只留给「宿主已登记但不回执」的病态情况（判定在主进程，见 main/docx/ipc.ts）。
  */
-import { docxEditFailure, sameDocxPath, type DocxAgentEditRequest, type DocxEditOutcome } from "@shared/docx";
-import type { DocxEditRequestMessage } from "@shared/docx";
-import { api } from "../../api";
+import { docxEditFailure, sameDocxPath, type DocxAgentEditRequest, type DocxEditOutcome } from "../../../../shared/docx.ts";
+import type { DocxEditReplyMessage, DocxEditRequestMessage } from "../../../../shared/docx.ts";
+import { api } from "../../api.ts";
 
 export interface DocxEditHost {
   /** 宿主开着的那份文档（与 `request.dir` 同一个字符串） */
@@ -23,7 +29,7 @@ export interface DocxEditHost {
 }
 
 const hosts: DocxEditHost[] = [];
-let unsubscribe: (() => void) | null = null;
+let listening = false;
 
 function hostFor(path: string): DocxEditHost | null {
   // 后登记的优先（同一个路径重挂时旧的退订回调可能还没跑完）
@@ -34,10 +40,17 @@ function hostFor(path: string): DocxEditHost | null {
   return null;
 }
 
-async function handle(message: DocxEditRequestMessage): Promise<void> {
-  const host = hostFor(message.request.path);
+/**
+ * 处理一条编辑请求。**纯核**（查宿主与回执由调用方注入）：`node --test` 直接验
+ * 「没有宿主时立刻回 not-open、带上路径、不排任何等待」。
+ */
+export async function handleDocxEditRequest(
+  message: DocxEditRequestMessage,
+  deps: { find: (path: string) => DocxEditHost | null; reply: (message: DocxEditReplyMessage) => void },
+): Promise<void> {
+  const host = deps.find(message.request.path);
   if (host === null) {
-    api.docx.replyEdit({
+    deps.reply({
       requestId: message.requestId,
       outcome: docxEditFailure("not-open", { path: message.request.path }),
     });
@@ -49,19 +62,30 @@ async function handle(message: DocxEditRequestMessage): Promise<void> {
   } catch (cause) {
     outcome = docxEditFailure("engine", { path: message.request.path, detail: cause instanceof Error ? cause.message : String(cause) });
   }
-  api.docx.replyEdit({ requestId: message.requestId, outcome });
+  deps.reply({ requestId: message.requestId, outcome });
 }
 
-function ensureSubscribed(): void {
-  if (unsubscribe !== null) return;
-  unsubscribe = api.docx.onEditRequest((message) => {
-    void handle(message);
+/**
+ * 挂上常驻订阅。**窗口启动时调一次**（main.tsx）；重复调用是幂等的。
+ * 刻意不在模块加载时自动执行：模块级副作用会让 `node --test` 里一 import 就去碰桥。
+ */
+export function listenForDocxEditRequests(): void {
+  if (listening) return;
+  listening = true;
+  api.docx.onEditRequest((message) => {
+    void handleDocxEditRequest(message, {
+      find: hostFor,
+      reply: (reply) => {
+        api.docx.replyEdit(reply);
+      },
+    });
   });
 }
 
 /** 登记一个 host；返回值必须在该编辑器卸载时调用（否则请求会投给已经卸掉的视图） */
 export function registerDocxEditHost(host: DocxEditHost): () => void {
-  ensureSubscribed();
+  // 正常路径由 main.tsx 已经挂过；这里兜住「模块被单独 import」的路径（幂等）
+  listenForDocxEditRequests();
   const entry: DocxEditHost = host;
   hosts.push(entry);
   return () => {

@@ -30,26 +30,37 @@ import { UNSAFE_TEXT } from "../shared/ui-text-scan.test-util.ts";
  *   进了清单不等于可以绕过 `failMessage`——主修法永远是「主进程回原因码 + 事实，
  *   renderer 按语言拼句子」。
  *
- * **豁免与阈值**：验收要求「命中要么修，要么逐行 `// ui-unreachable: <理由>`；豁免
- * 超过 20 行就停下来报数」。2026-12-02 实测 218 段原始命中 / 按行去重 197 段 /
- * 按 file+文本去重 174 条（同一文件里重复出现的同一句话只留一条），远超 20——
- * 所以这一轮**不逐行豁免**，改为**已读快照**：已知命中的
- * `file<TAB>归一化文本` 排序后存进 `ui-text-net.snapshot.json`；集合一变（新增、
- * 修复、改写）测试就红，并**逐条打印新增（带文件与原文）与消失的条目**，审的人能 diff。
- * 它不认文件、不给文件豁免，任何一段新中文都会让集合变大。等集合缩到 ≤20 段时，
- * 再按验收的原话改成逐行标记（见会话报告）。
+ * **已读台账：两个桶，不是一个平铺列表**（2026-12-03 结账）。快照的每一条都必须
+ * 说清楚它是哪一种，审的人才能判断该不该动手：
  *
- * 修掉一段：从快照里删掉对应行（保持排序），或跑
+ * - `ui-reachable`：**今天仍会以这段中文出现在界面上**（原生另存为对话框的默认文件名、
+ *   页面把 `cause.message` 原样上屏、悬停 tooltip…）。这个桶应当缩到零；留下的每一条
+ *   都要写一句为什么还没修。
+ * - `not-reachable`：这段中文到不了界面（或到界面时已被换掉）。按组写理由：
+ *   模型侧工具回执 / 只进日志（含更新卡丢弃机器原文）/ 内部断言（形状校验、不变量）/
+ *   跨 IPC 抛出但 `failMessage` 丢弃 CJK 只剩通用句 / 哨兵前缀由 renderer 换成本地化
+ *   通知 / 通道已无 renderer 调用方。
+ *
+ * **豁免与阈值**：验收要求「命中要么修，要么逐行 `// ui-unreachable: <理由>`；豁免
+ * 超过 20 行就停下来报数」。2026-12-02 实测 218 段原始命中，远超 20——所以这一轮
+ * **不逐行豁免**，改用已读台账：`file<TAB>归一化文本` → 一句话理由。集合一变（新增、
+ * 修复、改写）测试就红，并**逐条打印新增（带文件与原文）与消失的条目**。任何一段
+ * 新中文都会让集合变大；新条目在写快照前必须自己归类、写理由。
+ *
+ * 修掉一段：从快照里删掉对应键（保持排序），或跑
  * `UI_TEXT_NET_WRITE=1 node --test --experimental-test-module-mocks src/main/ui-text-net.test.ts`
- * 重新生成——生成后**必须看一眼 diff** 再提交。新增一段：先想清楚它该不该走
- * failMessage，不要把「又写了一句中文」当成更新快照的理由。
+ * 重新生成——生成后**必须看一眼 diff** 再提交。新增的键会落在 `ui-reachable` 里、
+ * 理由是 `UNCLASSIFIED`，测试随即变红，直到有人真的判过它。
  */
 const HERE = dirname(fileURLToPath(import.meta.url)); // <repo>/src/main
 const REPO_ROOT = join(HERE, "..", "..");
 const SELF = fileURLToPath(import.meta.url);
 
-/** 已知命中的快照（排序后的 `file<TAB>文本`；新增 / 修掉 / 改写都要更新它） */
+/** 已读台账（两个桶；键是 `file<TAB>文本`，值是「为什么它在那儿」） */
 const SNAPSHOT_PATH = join(HERE, "ui-text-net.snapshot.json");
+
+/** 写模式给新条目留的占位理由：它让测试立刻红，逼人归类 */
+const UNCLASSIFIED = "UNCLASSIFIED";
 
 /** 归属字段：赋值 / 对象字面量里出现它们就当「这句话会进界面」 */
 const UI_FIELDS = new Set(["message", "detail", "error"]);
@@ -62,6 +73,14 @@ interface NetHit {
   kind: NetKind;
   text: string;
 }
+
+/** 快照的形状：两个桶，键 `file<TAB>文本` → 理由 */
+type Snapshot = {
+  "ui-reachable": Record<string, string>;
+  "not-reachable": Record<string, string>;
+};
+
+const BUCKETS = ["ui-reachable", "not-reachable"] as const;
 
 function* walk(dir: string): Generator<string> {
   for (const name of readdirSync(dir)) {
@@ -209,29 +228,76 @@ function currentSnapshot(): string[] {
   return [...new Set(allHits().map(snapshotKey))].sort();
 }
 
-function readSnapshot(): string[] {
-  return JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")) as string[];
+function readSnapshot(): Snapshot {
+  const parsed = JSON.parse(readFileSync(SNAPSHOT_PATH, "utf8")) as Partial<Snapshot>;
+  return {
+    "ui-reachable": parsed["ui-reachable"] ?? {},
+    "not-reachable": parsed["not-reachable"] ?? {},
+  };
+}
+
+/** 两个桶里已有的键 → 理由（写模式沿用旧理由） */
+function reasonsOf(snapshot: Snapshot): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const bucket of BUCKETS) {
+    for (const [key, reason] of Object.entries(snapshot[bucket])) out.set(key, reason);
+  }
+  return out;
+}
+
+function writeSnapshot(current: string[], previous: Snapshot): void {
+  const old = reasonsOf(previous);
+  const next: Snapshot = { "ui-reachable": {}, "not-reachable": {} };
+  for (const key of current) {
+    const reason = old.get(key);
+    // 新条目落进 ui-reachable 并标成未归类：写快照不等于批准，测试随即变红
+    next[reason === undefined ? "ui-reachable" : keepBucket(previous, key)][key] =
+      reason ?? `${UNCLASSIFIED} — 新出现的中文字面量：先判断它该不该走 failMessage，再给它一句话理由`;
+  }
+  writeFileSync(SNAPSHOT_PATH, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  console.log(`已写入台账 ${SNAPSHOT_PATH}（${current.length} 条）——提交前看一眼 diff`);
+}
+
+function keepBucket(snapshot: Snapshot, key: string): (typeof BUCKETS)[number] {
+  return key in snapshot["ui-reachable"] ? "ui-reachable" : "not-reachable";
 }
 
 describe("主进程静态网：最易上界面的中文字面量（原则见文件头）", () => {
-  test("已知集合与快照（新增一条即红；失败时打印新增与消失的条目）", () => {
+  test("已知集合与台账（新增一条即红；失败时打印新增与消失的条目）", () => {
     const current = currentSnapshot();
-    const known = readSnapshot();
+    const snapshot = readSnapshot();
+    const known = [...Object.keys(snapshot["ui-reachable"]), ...Object.keys(snapshot["not-reachable"])].sort();
     const knownSet = new Set(known);
     const currentSet = new Set(current);
     const added = current.filter((entry) => !knownSet.has(entry));
     const removed = known.filter((entry) => !currentSet.has(entry));
     if (process.env["UI_TEXT_NET_WRITE"] === "1") {
-      writeFileSync(SNAPSHOT_PATH, `${JSON.stringify(current, null, 2)}\n`, "utf8");
-      console.log(`已写入快照 ${SNAPSHOT_PATH}（${current.length} 段）——提交前看一眼 diff`);
+      writeSnapshot(current, snapshot);
       return;
     }
     if (added.length > 0 || removed.length > 0) {
-      console.log(`静态网快照不一致：当前 ${current.length} 段，快照 ${known.length} 段`);
+      console.log(`静态网台账不一致：当前 ${current.length} 段，台账 ${known.length} 段`);
       for (const entry of added) console.log(`+ ${entry.replace("\t", "  ←  ")}`);
       for (const entry of removed) console.log(`- ${entry.replace("\t", "  ←  ")}`);
     }
     deepStrictEqual({ added, removed, count: current.length }, { added: [], removed: [], count: known.length });
+  });
+
+  test("台账本身：两个桶不重叠、每条都有理由、ui-reachable 没有未归类的条目", () => {
+    const snapshot = readSnapshot();
+    const overlap = Object.keys(snapshot["ui-reachable"]).filter((key) => key in snapshot["not-reachable"]);
+    deepStrictEqual(overlap, []);
+    const unreasoned = BUCKETS.flatMap((bucket) =>
+      Object.entries(snapshot[bucket])
+        .filter(([, reason]) => reason.trim() === "")
+        .map(([key]) => `${bucket}: ${key}`),
+    );
+    deepStrictEqual(unreasoned, []);
+    // 写模式先落下 UNCLASSIFIED，这条测试随即红：新中文必须先被归类
+    const unclassified = Object.entries(snapshot["ui-reachable"])
+      .filter(([, reason]) => reason.startsWith(UNCLASSIFIED))
+      .map(([key]) => key);
+    deepStrictEqual(unclassified, []);
   });
 
   test("哨兵自检：throw / 赋值 / 对象字段 / handler / send 都抓得到，console 与注释不误报", () => {

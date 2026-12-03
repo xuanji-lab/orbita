@@ -104,7 +104,6 @@ import type { Workspace } from "@shared/workspace";
 import { pathTail } from "@shared/path";
 import { stripInvocationBlock } from "../../../../shared/invocation.ts";
 import type { Messages } from "../../messages-en.ts";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
 
 
 /**
@@ -471,6 +470,12 @@ export interface SessionEngine {
   readonly pickedThinkingRef: { current: ThinkingLevel | null };
   /** 当前界面语言的文案表（useChatSession 由 App 传入，每次渲染同步）——引擎与查看槽报给界面的句子从这里取 */
   readonly messagesRef: Readonly<{ current: Messages }>;
+  /**
+   * 主进程失败 → 界面文案。**引擎与查看槽所有 IPC catch 都走这一条**（规矩见
+   * `fail-message.ts`）：结构化失败按原因码拼句、技术英文原样、含 CJK 的原文丢弃
+   * 只进 console。`agent-login-expired` 就靠它才在英文界面显示成英文句子。
+   */
+  readonly failureTextOf: (cause: unknown) => string;
   /** 分槽状态（渲染值）。查看槽从这里按自己的 session id 取 entry。 */
   readonly states: SessionStates;
   /** 已挂载的查看槽名册：model 事件路由 / 删除通知 / meta 同步按它来 */
@@ -815,6 +820,18 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     [locale],
   );
 
+  /**
+   * 主进程失败 → 界面文案。**本文件所有 IPC catch 都走这一条**（`fail-message.ts` 的规矩，
+   * 不要各自写 `cause instanceof Error ? cause.message : String(cause)`）：结构化失败按
+   * 原因码拼句、技术英文原样、含 CJK 的原文丢弃并只进 console。
+   * `agent-login-expired` 就靠它才在英文界面显示成英文句子（主进程只发
+   * `ui-failure:{code,provider,detail}`，`cause.message` 本身是那串 JSON）。
+   */
+  const failureTextOf = useCallback(
+    (cause: unknown): string => failMessage(cause, messagesRef.current, locale),
+    [locale],
+  );
+
   /** 用户点了重试：先回到加载态让那一行有反应，再真的去读 */
   const reloadSessions = useCallback(() => {
     setLoads((prev) => ({ ...prev, sessions: LOADING }));
@@ -834,10 +851,8 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
       .then(setDefaultCwd)
       // 兜底目录读不到就不能静默落成 ""——那会让 send 报「先选工作区」，
       // 而真正的原因（磁盘 / 配置坏了）用户永远看不到
-      .catch((cause: unknown) =>
-        setError(cause instanceof Error ? cause.message : String(cause)),
-      );
-  }, []);
+      .catch((cause: unknown) => setError(failureTextOf(cause)));
+  }, [failureTextOf]);
 
   /**
    * 投递队首的一条。**一次只发一条**——发完这一轮结束会再来一次 phase 事件，
@@ -860,7 +875,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
       const dispatch = (request: () => Promise<void>): void => {
         const revert = beginOptimisticTurn(id);
         request().catch((cause: unknown) => {
-          setError(ipcErrorText(cause));
+          setError(failureTextOf(cause));
           revert();
         });
       };
@@ -959,7 +974,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
         );
       }
     },
-    [applyStates, beginOptimisticTurn, buildTurn],
+    [applyStates, beginOptimisticTurn, buildTurn, failureTextOf],
   );
 
   useEffect(() => {
@@ -1319,6 +1334,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
   return {
     catalog,
     messagesRef,
+    failureTextOf,
     pickedThinkingRef,
     states,
     answerIntentConfirm,
@@ -2161,7 +2177,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         // 新本子的首轮：submit 的开机确认（等 created → 建 meta）返回后侧栏才看得见它
         if (resume === null) engine.refreshSessions();
       } catch (cause) {
-        engine.setError(ipcErrorText(cause));
+        engine.setError(engine.failureTextOf(cause));
         // 提交没送出去本轮就没跑起来；真跑起来的失败由 failed 事件归位。
         // IPC 直接失败（provider 装配、agent 进程中途退出等）不发事件，快照在这里兑底放回输入框，
         // 并且说清是「没发出去、已放回」，不只甩一句底层原因
@@ -2170,7 +2186,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           restoreRef.current = null;
           dropOutbox(snap);
           restoreSent(snap);
-          engine.setError(engine.messagesRef.current.chat.notSentBecause(ipcErrorText(cause)));
+          engine.setError(engine.messagesRef.current.chat.notSentBecause(engine.failureTextOf(cause)));
         }
         // 归位带防踩：撞 already running 时真在跑的那一轮已报过 phase，不能把它标成空闲
         revertTurn();
@@ -2351,7 +2367,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       }
       await submitTurn(id, text, target, workspace, resume, images, { files, ...(into?.autoCompact === false ? { autoCompact: false as const } : {}) });
     } catch (cause) {
-      engine.setError(cause instanceof Error ? cause.message : String(cause));
+      engine.setError(engine.failureTextOf(cause));
     }
   }, [engine, draft, attachments, quotes, files, pasted, sessionId, model, cwd, workspaceId, opened, draftKey, writeDraft, writeAttachments, writeFiles, writeBlocks, writeQuotes, submitTurn]);
 
@@ -2515,7 +2531,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           // 已经被后点的顶替了：它的错误与用户此刻看的无关，不往界面上写
           if (!openWins.isLatest(ticket)) return false;
           setLoadingHistory(false);
-          engine.setError(cause instanceof Error ? cause.message : String(cause));
+          engine.setError(engine.failureTextOf(cause));
           return false;
         });
     },
@@ -2578,7 +2594,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           engine.refreshSessions();
           openSession(newId);
         })
-        .catch((cause: unknown) => engine.setError(cause instanceof Error ? cause.message : String(cause)));
+        .catch((cause: unknown) => engine.setError(engine.failureTextOf(cause)));
     },
     [engine, opened, openSession],
   );
@@ -2631,7 +2647,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           const running = result.skipped.filter((item) => item.reason === "running").length;
           engine.setError(engine.messagesRef.current.sidebar.moveSkipped(running, result.skipped.length - running));
         })
-        .catch((cause: unknown) => engine.setError(cause instanceof Error ? cause.message : String(cause)));
+        .catch((cause: unknown) => engine.setError(engine.failureTextOf(cause)));
     },
     [engine],
   );
@@ -2758,7 +2774,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       if (currentPhase() === "idle") {
         void api.agent
           .setThinkingLevel(id, next)
-          .catch((cause: unknown) => engine.setError(cause instanceof Error ? cause.message : String(cause)));
+          .catch((cause: unknown) => engine.setError(engine.failureTextOf(cause)));
       }
     },
     [engine, currentPhase],
@@ -2814,7 +2830,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         // 的在跑路径——两条路都是正解
         void api.agent
           .setModel(id, providerId, modelId)
-          .catch((cause: unknown) => engine.setError(cause instanceof Error ? cause.message : String(cause)));
+          .catch((cause: unknown) => engine.setError(engine.failureTextOf(cause)));
       }
       if (switched !== null) applySessionThinking(id, switched);
     },
@@ -2972,7 +2988,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           );
         })
         .catch((cause: unknown) =>
-          engine.setError(cause instanceof Error ? cause.message : String(cause)),
+          engine.setError(engine.failureTextOf(cause)),
         ),
     [engine],
   );
@@ -3004,7 +3020,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       })
       .catch((cause: unknown) => {
         engine.applyStates((prev) => setOlderLoading(prev, id, false));
-        engine.setError(ipcErrorText(cause));
+        engine.setError(engine.failureTextOf(cause));
       });
   }, [engine, opened]);
 
@@ -3029,7 +3045,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         .revertPlan(id, messageId)
         .then((plan) => setRevertDialog({ sessionId: id, targetMessageId: messageId, plan, message: item }))
         .catch((cause: unknown) =>
-          engine.setError(ipcErrorText(cause)),
+          engine.setError(engine.failureTextOf(cause)),
         );
     },
     [engine, opened],
@@ -3081,7 +3097,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       })
       .catch((cause: unknown) => {
         // 失败留在框里（计划还有效），错误亮出来
-        engine.setError(ipcErrorText(cause));
+        engine.setError(engine.failureTextOf(cause));
       })
       .finally(() => setRevertBusy(false));
   }, [revertDialog, revertBusy, engine, reloadSession, restoreToDraft, draftKey, writeBlocks]);
@@ -3101,7 +3117,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         .undoPlan(id, turnId)
         .then((plan) => setUndoDialog({ sessionId: id, turnId, plan }))
         .catch((cause: unknown) =>
-          engine.setError(ipcErrorText(cause)),
+          engine.setError(engine.failureTextOf(cause)),
         );
     },
     [engine, opened],
@@ -3120,7 +3136,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         void reloadSession(sessionId);
       })
       .catch((cause: unknown) => {
-        engine.setError(ipcErrorText(cause));
+        engine.setError(engine.failureTextOf(cause));
       })
       .finally(() => setUndoBusy(false));
   }, [undoDialog, undoBusy, engine, reloadSession]);
@@ -3174,7 +3190,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       // channel 要等 buildTurn 成功后才出队；其它类型沿用原路径。
       if (item.kind !== "channel") engine.applyStates((prev) => dequeue(prev, id, queuedId));
       const fail = (cause: unknown): void => {
-        engine.setError(ipcErrorText(cause));
+        engine.setError(engine.failureTextOf(cause));
         // IPC 直接失败（provider 装配等）不发 agent 事件，回填
         // 快照等不到兑底——与 send 直发分支同款，在这里放回输入框
         if (item.kind === "text" && restoreRef.current?.sessionId === id) {

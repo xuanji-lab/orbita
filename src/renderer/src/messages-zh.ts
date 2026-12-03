@@ -3102,6 +3102,8 @@ export const zh: Messages = {
     providerOauthTokenHttp: (status, detail) => `Claude token 端点返回 ${status}：${detail}`,
     providerOauthTokenNetwork: (detail) => `Claude token 请求失败：${detail}`,
     providerOauthTokenJson: (detail) => `Claude token 端点返回了无法解析的 JSON：${detail}`,
+    // 与 2026-12-03 之前在 main/agent/ipc.ts 里那句逐字相同（含全角括号与「设置 › 模型服务」）
+    agentLoginExpired: (provider, detail) => `${provider} 登录已失效，请到设置 › 模型服务里重新登录（${detail}）`,
     planetWorkspaceMissing: "没有这个工作区",
     focusWorkspaceMissing: (workspaceId) => `工作区 ${workspaceId} 不存在（可能刚被移除）`,
     xlsxPackFailed: (detail) => `打包失败：${detail}`,
