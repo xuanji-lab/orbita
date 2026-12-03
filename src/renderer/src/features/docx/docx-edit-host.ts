@@ -8,7 +8,7 @@
  * 只登记当前可见的那一个（文件面板同一时刻只渲染激活标签的预览），所以这里是一张
  * 「路径 → 宿主」的小表，不做多窗口 / 多实例调度。
  */
-import { sameDocxPath, type DocxAgentEditRequest, type DocxEditOutcome } from "@shared/docx";
+import { docxEditFailure, sameDocxPath, type DocxAgentEditRequest, type DocxEditOutcome } from "@shared/docx";
 import type { DocxEditRequestMessage } from "@shared/docx";
 import { api } from "../../api";
 
@@ -39,11 +39,7 @@ async function handle(message: DocxEditRequestMessage): Promise<void> {
   if (host === null) {
     api.docx.replyEdit({
       requestId: message.requestId,
-      outcome: {
-        ok: false,
-        reason: "not-open",
-        error: `这份文档现在没有在应用内打开：${message.request.path}。请让用户在文件面板里打开它再改。`,
-      },
+      outcome: docxEditFailure("not-open", { path: message.request.path }),
     });
     return;
   }
@@ -51,7 +47,7 @@ async function handle(message: DocxEditRequestMessage): Promise<void> {
   try {
     outcome = await host.apply(message.request, message.author);
   } catch (cause) {
-    outcome = { ok: false, reason: "engine", error: cause instanceof Error ? cause.message : String(cause) };
+    outcome = docxEditFailure("engine", { path: message.request.path, detail: cause instanceof Error ? cause.message : String(cause) });
   }
   api.docx.replyEdit({ requestId: message.requestId, outcome });
 }

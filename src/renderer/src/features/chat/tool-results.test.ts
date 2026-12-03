@@ -798,6 +798,29 @@ describe("toolResultText", () => {
     assert.equal(item === undefined ? "" : toolResultText(item, en), "line 1\nline 2");
   });
 
+  test("edit_docx 失败：工具卡按 details 里的码拼界面句子（两种语言），不显示给模型的英文原文", () => {
+    const item = indexToolResults([
+      toolItem({
+        toolCallId: "d1",
+        toolName: "edit_docx",
+        content: [{ type: "text", text: "edit_docx: not written (not-open). The document is not open in Orbita: /ws/a.docx" }],
+        details: { docxEditFailure: { reason: "not-open", path: "/ws/a.docx" } },
+      }),
+    ]).get("d1");
+    assert.equal(
+      item === undefined ? "" : toolResultText(item, zh),
+      "这份文档现在没有在应用内打开：/ws/a.docx。请让用户在文件面板里打开它再改。",
+    );
+    assert.equal(item === undefined ? "" : toolResultText(item, en), "The document is not open in Orbita: /ws/a.docx");
+  });
+
+  test("edit_docx 成功（details 里没有失败载荷）：正文照旧是工具结果原文", () => {
+    const item = indexToolResults([
+      toolItem({ toolCallId: "d2", toolName: "edit_docx", content: [{ type: "text", text: "edit_docx: 1 tracked change" }] }),
+    ]).get("d2");
+    assert.equal(item === undefined ? "" : toolResultText(item, zh), "edit_docx: 1 tracked change");
+  });
+
   test("answerText —— 复制按钮拷的正文：只取 text 块，thinking 与 toolCall 不进", () => {
     const record = assistantItem("a1", [
       { type: "text", text: "第一段。" },

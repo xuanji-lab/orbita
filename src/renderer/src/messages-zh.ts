@@ -3848,6 +3848,39 @@ export const zh: Messages = {
     agentEditDone: (groups, skipped) =>
       skipped === 0 ? `已写入 ${groups} 组修订，在下面的审阅条里逐条裁决。` : `已写入 ${groups} 组修订，${skipped} 条没写进去（原因见工具回执）。`,
     agentEditNothing: "这一条没有改动文档（原文与替换文本相同）。",
+    /**
+     * `edit_docx` 写不进去的句子，按 `DocxEditFailureReason` 索引（2026-12-03）。
+     * **逐字保留**原来写在各处（主进程 / renderer）的中文：这一刀只把句子从代码里搬出来，
+     * 不改一个字的措辞。
+     */
+    agentEditFailed: {
+      "path-required": (path) => `需要一个绝对路径：${path}`,
+      "not-docx": (path) => `只能编辑 Word 文档（.docx）：${path}`,
+      "file-missing": (path) => `这份文档不在磁盘上了（或无权读取）：${path}`,
+      "outside-workspace": (path) => `这份文档不在当前会话的可写目录里：${path}`,
+      "not-open": (path) => `这份文档现在没有在应用内打开：${path}。请让用户在文件面板里打开它再改。`,
+      "no-window": () => "Orbita 窗口没开着，没有可以写入的编辑器。",
+      "not-ready": () => "编辑器还没就绪（文档还在排版 / 没有可编辑视图）。稍后再试，或让用户在编辑器里点一下。",
+      "no-view": () => "编辑器还没有可编辑视图，写不进去。",
+      "editor-loading": () => "编辑器还在加载，稍后再试。",
+      "editor-stuck": () => "编辑器一直没就绪（排版卡住了？）。让用户点一下编辑器再试。",
+      "missing-evidence": () =>
+        "锚点缺文本佐证（既没有 selectedTextHash 也没有 quote / find），无法确认这一段还是不是用户选中的那一处。" +
+        "请让用户重新选中，或带上 hash / quote / find 再试。",
+      "ambiguous-block": (count) => `这段文字在这一段里出现了 ${count} 次，无法确定改哪一处。请让用户重新选中要改的位置。`,
+      "ambiguous-document": () => "这段文字在文档里出现了不止一次，无法确定改哪一处。请让用户选中要改的那一段。",
+      "no-target": () => "没有给出可以定位的段落（既没有锚点也没有 find 文字）。请让用户选中要改的地方，或给出唯一的一段原文。",
+      "target-not-found": (text) => `这段文字在文档里没有找到：${text}。请重新读一遍（read_docx）再定位。`,
+      "anchor-stale": () => "用户选中的那段文字已经被改动过了，按原文也找不到了。请让用户重新选中。",
+      "range-split": () => "这一处不能改（选中的范围切在结构原子或半个字上）。请让用户重新选中。",
+      "not-dispatched": () =>
+        "引擎接受了这条改动，但编辑器没有把它落进文档（视图只读时 dispatch 会被丢弃）。请让用户确认编辑器不在只读状态再试。",
+      "engine-refused": (skip, detail) => `引擎没有写入（${skip}${detail === "" ? "" : `：${detail}`}）。`,
+      engine: () => "编辑器写入失败，详情见控制台。",
+      busy: (seconds) => `编辑器 ${seconds} 秒内没有回执（文档可能太大或排版卡住了）。`,
+    },
+    /** 码认不出（或引擎原话是中文）：一句通用的本地化话，原文只进 console */
+    agentEditFailedOther: "这次改写没有写进文档（原因未能归类，详情见控制台）。",
     agentWriting: "智能体正在写入修订…",
     agentAuthor: "Orbita",
     stampNote: (n) => `已为文档补齐 ${n} 个段落标识（Word 兼容，不影响正文），用于精确说明改哪一段。`,

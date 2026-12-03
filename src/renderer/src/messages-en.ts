@@ -5,6 +5,7 @@ import type { ReviewDiffErrorReason, ReviewSource } from "../../shared/review.ts
 import type { PanelUsageKey } from "../../shared/panel-usage.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import type { AutomationIntervalUnit } from "../../shared/automation.ts";
+import { docxEditFailureError, type DocxEditFailureReason } from "../../shared/docx.ts";
 import { enRevealLabel, enTrashName, type FileManagerKind } from "./file-manager.ts";
 import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
 /**
@@ -4118,6 +4119,37 @@ export const en = {
         ? `${groups} revision${groups === 1 ? "" : "s"} written — decide on them in the review bar below.`
         : `${groups} revision${groups === 1 ? "" : "s"} written, ${skipped} not applied (see the tool result).`,
     agentEditNothing: "That edit changed nothing (the replacement text equals the original).",
+    /**
+     * `edit_docx` 写不进去的**界面句子**，按 `DocxEditFailureReason` 索引（2026-12-03）。
+     * 码与事实来自回执（`details.docxEditFailure`），句子只在这里按语言拼；英文这一张
+     * 直接复用给模型看的那句技术句，避免两份英文各写一套。键必须与
+     * `DOCX_EDIT_FAILURE_REASONS` 一一对应（`satisfies` 卡着）。
+     */
+    agentEditFailed: {
+      "path-required": (path: string) => docxEditFailureError("path-required", { path }),
+      "not-docx": (path: string) => docxEditFailureError("not-docx", { path }),
+      "file-missing": (path: string) => docxEditFailureError("file-missing", { path }),
+      "outside-workspace": (path: string) => docxEditFailureError("outside-workspace", { path }),
+      "not-open": (path: string) => docxEditFailureError("not-open", { path }),
+      "no-window": () => docxEditFailureError("no-window", {}),
+      "not-ready": () => docxEditFailureError("not-ready", {}),
+      "no-view": () => docxEditFailureError("no-view", {}),
+      "editor-loading": (path: string) => docxEditFailureError("editor-loading", { path }),
+      "editor-stuck": (path: string) => docxEditFailureError("editor-stuck", { path }),
+      "missing-evidence": () => docxEditFailureError("missing-evidence", {}),
+      "ambiguous-block": (count: number) => docxEditFailureError("ambiguous-block", { count }),
+      "ambiguous-document": () => docxEditFailureError("ambiguous-document", {}),
+      "no-target": () => docxEditFailureError("no-target", {}),
+      "target-not-found": (text: string) => docxEditFailureError("target-not-found", { text }),
+      "anchor-stale": () => docxEditFailureError("anchor-stale", {}),
+      "range-split": () => docxEditFailureError("range-split", {}),
+      "not-dispatched": () => docxEditFailureError("not-dispatched", {}),
+      "engine-refused": (skip: string, detail: string) => docxEditFailureError("engine-refused", { skip, detail }),
+      engine: () => docxEditFailureError("engine", {}),
+      busy: (seconds: number) => docxEditFailureError("busy", { seconds }),
+    } satisfies Record<DocxEditFailureReason, (...args: never[]) => string>,
+    /** 码认不出（或引擎原话是中文）：一句通用的本地化话，原文只进 console */
+    agentEditFailedOther: "The edit wasn't written (unclassified reason — see the console).",
     agentWriting: "The agent is writing a revision…",
     agentAuthor: "Orbita",
     stampNote: (n: number) => `Added paragraph ids to ${n} paragraph${n === 1 ? "" : "s"} (Word-compatible, body untouched) so edits can name the exact paragraph.`,

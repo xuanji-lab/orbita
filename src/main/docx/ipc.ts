@@ -16,6 +16,7 @@ import { ipcMain } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
   DOCX_EDIT_TIMEOUT_MS,
+  docxEditFailure,
   isDocxFile,
   type DocxEditOutcome,
   type DocxEditReplyMessage,
@@ -51,12 +52,13 @@ const pendingEdits = new Map<string, PendingEdit>();
 export function dispatchDocxEdit(message: DocxEditRequestMessage): Promise<DocxEditOutcome> {
   const window = mainWindows.list()[0];
   if (window === undefined || window.webContents.isDestroyed()) {
-    return Promise.resolve({ ok: false, reason: "not-open", error: "Orbita 窗口没开着，没有可以写入的编辑器。" });
+    // 窗口都没开着与「文档没打开」是两件事：码分开，界面才说得出是哪一件
+    return Promise.resolve(docxEditFailure("no-window"));
   }
   return new Promise<DocxEditOutcome>((resolve) => {
     const timer = setTimeout(() => {
       pendingEdits.delete(message.requestId);
-      resolve({ ok: false, reason: "busy", error: `编辑器 ${DOCX_EDIT_TIMEOUT_MS / 1000} 秒内没有回执（文档可能太大或排版卡住了）。` });
+      resolve(docxEditFailure("busy", { seconds: DOCX_EDIT_TIMEOUT_MS / 1000 }));
     }, DOCX_EDIT_TIMEOUT_MS);
     pendingEdits.set(message.requestId, { settle: resolve, timer });
     window.webContents.send(ipcChannels.docxEditRequest, message);

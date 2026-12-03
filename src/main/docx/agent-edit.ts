@@ -13,8 +13,11 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { systemUserName } from "./metadata.ts";
 import {
+  docxEditFailure,
   isDocxFile,
   type DocxAgentEditRequest,
+  type DocxEditFailureFacts,
+  type DocxEditFailureReason,
   type DocxEditOutcome,
   type DocxEditRequestMessage,
 } from "../../shared/docx.ts";
@@ -28,15 +31,18 @@ export interface DocxEditDeps {
   dispatch: (message: DocxEditRequestMessage) => Promise<DocxEditOutcome>;
 }
 
-/** 路径 → 白名单内的真实路径；不在根内 / 不是 docx / 不存在都回一句人话 */
-async function resolveTarget(roots: readonly FileRoot[], path: string): Promise<{ path: string } | { error: string }> {
-  if (!isAbsolute(path)) return { error: `需要一个绝对路径：${path}` };
-  if (!isDocxFile(path)) return { error: `只能编辑 Word 文档（.docx）：${path}` };
+/** 路径 → 白名单内的真实路径；不通过就回**原因码 + 事实**（句子由 renderer 按语言拼） */
+async function resolveTarget(
+  roots: readonly FileRoot[],
+  path: string,
+): Promise<{ path: string } | { reason: DocxEditFailureReason; facts: DocxEditFailureFacts }> {
+  if (!isAbsolute(path)) return { reason: "path-required", facts: { path } };
+  if (!isDocxFile(path)) return { reason: "not-docx", facts: { path } };
   let real: string;
   try {
     real = await realpath(path);
   } catch {
-    return { error: `这份文档不在磁盘上了（或无权读取）：${path}` };
+    return { reason: "file-missing", facts: { path } };
   }
   const allowed = await Promise.all(
     roots.map(async (root) => {
@@ -49,7 +55,7 @@ async function resolveTarget(roots: readonly FileRoot[], path: string): Promise<
     }),
   );
   if (!allowed.some((root) => root !== null && isInside(root, real))) {
-    return { error: `这份文档不在当前会话的可写目录里：${path}` };
+    return { reason: "outside-workspace", facts: { path } };
   }
   return { path: real };
 }
@@ -63,7 +69,7 @@ export async function applyDocxEditRequest(
   event: { sessionId: string; workspaceId: string | null; request: DocxAgentEditRequest },
 ): Promise<DocxEditOutcome> {
   const target = await resolveTarget(deps.roots, event.request.path);
-  if ("error" in target) return { ok: false, reason: "invalid", error: target.error };
+  if ("reason" in target) return docxEditFailure(target.reason, target.facts);
   const message: DocxEditRequestMessage = {
     requestId: `docx-edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     sessionId: event.sessionId,
