@@ -400,6 +400,10 @@ describe("messages —— 中英两张表", () => {
     deepStrictEqual(en.focus.linesUnknown, en.review.linesUnknown);
   });
 
+  test("另存为的默认文件名：后缀跟着界面语言，.md 的中文串逐字不变", () => {
+    deepStrictEqual([zh.doc.saveAsCopy("周报"), en.doc.saveAsCopy("weekly")], ["周报 副本.md", "weekly copy.md"]);
+  });
+
   test("zh 的相对时间与数量：量词齐全，数字与汉字之间一个空格", () => {
     deepStrictEqual(
       [zh.time.minutesAgo(5), zh.time.hoursAgo(2), zh.time.daysAgo(3), zh.chat.subSessionCount(2)],

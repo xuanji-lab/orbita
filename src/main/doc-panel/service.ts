@@ -24,6 +24,7 @@ import {
   DOC_GONE,
   NEW_DECK_NAME,
   NEW_DOC_NAME,
+  stripDocExtension,
   type DocCreated,
   type DocCreateRequest,
   type DocFile,
@@ -65,10 +66,11 @@ const ILLEGAL_NAME_CHARS = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
  * 另存为对话框的默认文件名。句子由 renderer 按界面语言拼（`xxx 副本.md` / `xxx copy.md`），
  * 主进程不拼中文，只做清洗：去掉路径分隔符与非法字符、收掉首尾空白、封顶长度，扩展名恒为 `.md`。
  * 建议名缺席或清洗后为空 → 退回 `<原名>.md`（原名取自 path，绝不覆盖原文）。
+ * 剥后缀与 `docTitle()` 共用 `stripDocExtension`：`.md` / `.markdown` / `.txt` 都去，不分大小写。
  */
 export function saveAsFileName(base: string, suggested?: string): string {
-  const stemOf = (name: string): string => name.replace(/\.md$/i, "").trim();
-  const cleaned = stemOf((suggested ?? "").replace(ILLEGAL_NAME_CHARS, "").trim());
+  const stemOf = (name: string): string => stripDocExtension(name.trim()).trim();
+  const cleaned = stemOf((suggested ?? "").replace(ILLEGAL_NAME_CHARS, ""));
   if (cleaned === "") return `${stemOf(base)}.md`;
   return `${Array.from(cleaned).slice(0, SAVE_AS_NAME_MAX).join("")}.md`;
 }

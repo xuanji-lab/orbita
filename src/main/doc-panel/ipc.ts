@@ -85,7 +85,7 @@ export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStor
   ipcMain.handle(ipcChannels.docSaveAs, async (event, req: DocSaveAsRequest): Promise<DocSaveAsResult> => {
     const roots = await rootsOf(req);
     const window = BrowserWindow.fromWebContents(event.sender);
-    const name = basename(req.path).replace(/\.md$/i, "");
+    const name = basename(req.path);
     const options = {
       // 原文件被删时 dirname 仍是它原来的目录（工作区里）；只当默认值，用户想存哪都行。
       // 文件名由 renderer 按界面语言拼好（`xxx 副本.md` / `xxx copy.md`），主进程只清洗

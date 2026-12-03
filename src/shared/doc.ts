@@ -209,8 +209,23 @@ export interface DocInserted {
 export const NEW_DOC_NAME = "未命名文档";
 export const NEW_DECK_NAME = "未命名演示文稿";
 
+/**
+ * 文档面板认识的文档扩展名（不区分大小写）。标题与另存为的默认名都按这一份剥后缀：
+ * 以后再加一种扩展名，只改这里，两处不会跑偏。
+ */
+export const DOC_EXTENSIONS: readonly string[] = [".md", ".markdown", ".txt"];
+
+/** 去掉末尾的文档扩展名（不区分大小写）；不认识的后缀原样返回 */
+export function stripDocExtension(name: string): string {
+  const lower = name.toLowerCase();
+  for (const ext of DOC_EXTENSIONS) {
+    if (lower.endsWith(ext)) return name.slice(0, -ext.length);
+  }
+  return name;
+}
+
 /** 面板上显示的名字：去掉 .md / .markdown / .txt */
 export function docTitle(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path;
-  return name.replace(/\.slides\.json$/i, "").replace(/\.(?:md|markdown|txt)$/i, "");
+  return stripDocExtension(name.replace(/\.slides\.json$/i, ""));
 }
