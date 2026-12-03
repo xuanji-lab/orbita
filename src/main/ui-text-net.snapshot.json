@@ -1,6 +1,5 @@
 {
   "ui-reachable": {
-    "src/main/doc-panel/ipc.ts\t(通用)": "原生「另存为」对话框的默认文件名：英文界面里照样出现中文文件名——真泄漏，待改成按语言取名",
     "src/main/session/importer.ts\t新建工作区失败（ · ）：": "设置 › 迁移页把 IPC 的 cause.message 原样上屏（MigrationView.errorText）——真泄漏，待收进 failMessage",
     "src/main/updater/github-client.ts\tGitHub API 返回的不是 JSON：": "更新卡「历史版本」列表的悬停 tooltip（title={result.message}）：recentReleases 的失败原文直接当 title——真泄漏",
     "src/main/updater/github-client.ts\tGitHub 响应超过 字节上限（这条通道只读 JSON / latest.yml，不该出现大响应）": "更新卡「历史版本」列表的悬停 tooltip（title={result.message}）：recentReleases 的失败原文直接当 title——真泄漏",

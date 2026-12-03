@@ -1065,6 +1065,8 @@ export const en = {
     exportPdfMenu: "PDF",
     exportMd: "Markdown",
     exportMdPlain: "Markdown (plain)",
+    /** Suffix after the title in the default name when exporting plain Markdown (main process only sanitises) */
+    exportPlainSuffix: " (plain)",
     exportOfmHint: "Obsidian syntax is converted for plain exports: wikilinks become text, callouts become quotes.",
     linkMissing: (name: string) => `Couldn't find "${name}" in this workspace`,
     imageMissing: (name: string) => `Image not found: ${name}`,

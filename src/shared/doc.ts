@@ -151,6 +151,8 @@ export interface DocExportResult {
  * - pdf：主进程把 markdown 渲成自包含 HTML（图片内联、提醒框 / 属性表有样式），隐藏窗口 `printToPDF`；
  * - md：原样另存；md-plain：「转成通用 md」（OFM 语法降级，见 `shared/ofm/plain.ts`）。
  * `text`：renderer 此刻的全文（含没写进盘的）；缺席读盘。先弹保存对话框，取消回 `saved: null`。
+ * `suggestedSuffix`：保存对话框默认文件名里标题后面的后缀，由 renderer 按界面语言给
+ * （zh ` (通用)` / en ` (plain)`）；主进程只清洗并拼到标题后，缺席 / 空 = 不加后缀。
  * agent 的 `doc_export` 走同一套生成函数，只是不弹对话框（路径由参数给）。
  */
 export type DocExportDocFormat = "docx" | "pdf" | "md" | "md-plain";
@@ -163,7 +165,12 @@ export const DOC_EXPORT_EXT: Readonly<Record<DocExportDocFormat, string>> = {
   "md-plain": "md",
 };
 
-export type DocExportDocRequest = DocTarget & { format: DocExportDocFormat; text?: string };
+export type DocExportDocRequest = DocTarget & {
+  format: DocExportDocFormat;
+  text?: string;
+  /** 默认文件名里标题之后的后缀（renderer 按界面语言拼，主进程只清洗；缺席 = 不加） */
+  suggestedSuffix?: string;
+};
 
 /**
  * agent 的 `doc_export` 请求（经 agent-ipc 的 docRequest / docResult 问答通道，照 browser_* 工具的做法）：

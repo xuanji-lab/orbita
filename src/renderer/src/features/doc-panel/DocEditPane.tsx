@@ -229,7 +229,15 @@ function MarkdownEditPane(props: DocEditPaneProps) {
       setNote(null);
       try {
         await session.flush();
-        const result = await api.docs.exportDoc({ sessionId, workspaceId, path, format, text: session.text });
+        const result = await api.docs.exportDoc({
+          sessionId,
+          workspaceId,
+          path,
+          format,
+          text: session.text,
+          // 默认文件名里标题后的后缀按界面语言给（zh ` (通用)` / en ` (plain)`），主进程只清洗
+          suggestedSuffix: format === "md-plain" ? t.doc.exportPlainSuffix : "",
+        });
         if (result.saved !== null) setNote({ text: t.doc.exported(result.saved), tone: "ok" });
       } catch (cause) {
         setNote({ text: t.doc.exportFailed(failMessage(cause, t, language)), tone: "danger" });
