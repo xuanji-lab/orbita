@@ -3850,8 +3850,12 @@ export const zh: Messages = {
     agentEditNothing: "这一条没有改动文档（原文与替换文本相同）。",
     /**
      * `edit_docx` 写不进去的句子，按 `DocxEditFailureReason` 索引（2026-12-03）。
-     * **逐字保留**原来写在各处（主进程 / renderer）的中文：这一刀只把句子从代码里搬出来，
-     * 不改一个字的措辞。
+     * 句子与旧界面一致，但**有两处有意的差异**（不要在测试里假装逐字照搬）：
+     * 1. 锚点组（missing-evidence / ambiguous-* / no-target / target-not-found / anchor-stale）
+     *    旧卡片正文前面还带机器前缀（`missing-evidence:` / `ambiguous-anchor:` /
+     *    `stale-anchor:`，来自 docx-apply 的 `${reason}: ${error}`）——新卡片只留句子；
+     * 2. `engine` 那句是**新增文案**：旧界面没有这句话，直接把异常原文（`cause.message`）
+     *    画在卡片上；新界面固定说这一句，原文只进 console。
      */
     agentEditFailed: {
       "path-required": (path) => `需要一个绝对路径：${path}`,
@@ -3876,6 +3880,7 @@ export const zh: Messages = {
       "not-dispatched": () =>
         "引擎接受了这条改动，但编辑器没有把它落进文档（视图只读时 dispatch 会被丢弃）。请让用户确认编辑器不在只读状态再试。",
       "engine-refused": (skip, detail) => `引擎没有写入（${skip}${detail === "" ? "" : `：${detail}`}）。`,
+      // 新增文案（旧界面透传异常原文）：语气与上面几句一致——先说没写成，再说去哪看
       engine: () => "编辑器写入失败，详情见控制台。",
       busy: (seconds) => `编辑器 ${seconds} 秒内没有回执（文档可能太大或排版卡住了）。`,
     },

@@ -22,6 +22,11 @@ export interface DocxEditFailureView {
   /** 认不出的码 = null（说通用句，原文进 console） */
   reason: DocxEditFailureReason | null;
   facts: DocxEditFailureFacts;
+  /**
+   * 载荷里原样的 `reason` 字符串（认得出时与 `reason` 相同）。兜底句要把**原文**打给
+   * console：只记 `null` 等于什么也没记（2026-12-03 独立验收抓到）。
+   */
+  rawReason: string;
 }
 
 const REASON_SET: ReadonlySet<string> = new Set(DOCX_EDIT_FAILURE_REASONS);
@@ -53,12 +58,14 @@ export function docxEditFailureOf(details: unknown): DocxEditFailureView | null 
   return {
     reason: typeof reason === "string" && REASON_SET.has(reason) ? (reason as DocxEditFailureReason) : null,
     facts: factsOf(value),
+    // 非字符串（缺字段 / 数字 / 对象）也留个可读的原样，兜底日志才说得出收到了什么
+    rawReason: typeof reason === "string" ? reason : JSON.stringify(reason ?? null),
   };
 }
 
 /** 回执本身（文档面板拿到的就是它，不经过工具结果）→ 失败视图 */
 export function docxEditFailureViewOf(outcome: DocxEditOutcome): DocxEditFailureView | null {
-  return outcome.ok ? null : { reason: outcome.reason, facts: outcome.facts };
+  return outcome.ok ? null : { reason: outcome.reason, facts: outcome.facts, rawReason: outcome.reason };
 }
 
 /** 失败视图 → 一句界面话（语言由 `t` 决定）；认不出的码说通用句，细节只进 console */
@@ -98,7 +105,13 @@ export function docxEditFailureText(t: Messages, failure: DocxEditFailureView): 
       if ((facts.detail ?? "") !== "") console.error(`[i18n] edit_docx engine failure detail (not shown in the UI): ${facts.detail ?? ""}`);
       return t.docx.agentEditFailed.engine();
     default:
-      console.error(`[i18n] edit_docx returned an unknown failure code: ${String(reason)}`);
+      // 认不出：原文（码 + 事实）**原样**进 console，界面只说通用句
+      console.error(
+        `[i18n] edit_docx returned an unknown failure code (not shown in the UI): ${JSON.stringify({
+          reason: failure.rawReason,
+          ...facts,
+        })}`,
+      );
       return t.docx.agentEditFailedOther;
   }
 }
