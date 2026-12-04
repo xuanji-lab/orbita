@@ -3,7 +3,7 @@ import { basename, extname, isAbsolute, join } from "node:path";
 import JSZip from "jszip";
 import mammoth from "mammoth";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { DocxAgentEditRequest, DocxAnchor, DocxAnchorTable, DocxEditOutcome } from "../shared/docx.ts";
+import type { DocxAgentEditRequest, DocxAnchor, DocxAnchorTable, DocxEditFailureReason, DocxEditOutcome } from "../shared/docx.ts";
 import type { FileRoot } from "../shared/files.ts";
 import { isInside } from "../main/path-boundary.ts";
 import type { RequestBroker } from "./request-broker.ts";
@@ -752,7 +752,11 @@ export function createDocxTools(
         { type: "docxEditRequest", sessionId, workspaceId: options.workspaceId, request },
         60_000,
       );
-      return { content: [{ type: "text" as const, text: describeOutcome(outcome, pathRaw) }], details: undefined };
+      // 失败把**码 + 事实**放进 details：工具卡与文档面板按语言拼句子（不靠解析这段英文）
+      return {
+        content: [{ type: "text" as const, text: describeOutcome(outcome, pathRaw) }],
+        details: outcome.ok ? undefined : { docxEditFailure: { reason: outcome.reason, ...outcome.facts } },
+      };
     },
   };
   return [readDocx, editDocx];
@@ -830,19 +834,47 @@ function tableOf(raw: unknown): DocxAnchorTable | null {
   };
 }
 
+/**
+ * 失败码 → 下一步怎么办（写给模型的一句话）。码在 `shared/docx.ts` 的
+ * `DocxEditFailureReason`：路径问题改路径，锚点对不上重读重选，其余如实转告用户。
+ */
+function docxEditAdvice(reason: DocxEditFailureReason): string {
+  switch (reason) {
+    case "path-required":
+    case "not-docx":
+    case "outside-workspace":
+    case "file-missing":
+      return "Fix the path: pass an absolute .docx inside the workspace or an attached folder, then retry.";
+    case "not-open":
+      return "Open the document in the Files panel first (the user may need to click it), then retry.";
+    case "no-window":
+      return "Tell the user the Orbita window is closed, so there is nowhere to write; retry once it is open.";
+    case "not-ready":
+    case "no-view":
+    case "editor-loading":
+    case "editor-stuck":
+      return "The editor is still starting up — retry in a moment; if it keeps failing, ask the user to click into the document.";
+    case "busy":
+      return "The editor did not answer in time — try again, or tell the user what could not be written.";
+    case "missing-evidence":
+    case "ambiguous-block":
+    case "ambiguous-document":
+    case "no-target":
+    case "target-not-found":
+    case "anchor-stale":
+      return "The passage cannot be located unambiguously. Re-read it (read_docx) and pass blockId + find that is unique, or ask the user to select the exact passage again.";
+    case "range-split":
+    case "not-dispatched":
+    case "engine-refused":
+    case "engine":
+      return "Report this to the user instead of guessing another anchor.";
+  }
+}
+
 /** 回执 → 给模型看的一段话。**把「下一步该怎么办」写进来**：换锚点 / 请用户打开 / 重选 */
 function describeOutcome(outcome: DocxEditOutcome, path: string): string {
   if (!outcome.ok) {
-    const advice =
-      outcome.reason === "not-open"
-        ? "Open the document in the Files panel first (the user may need to click it), then retry."
-        : outcome.reason === "stale"
-          ? "The passage no longer matches what was selected. Re-read it (read_docx) and use blockId + find, or ask the user to select it again."
-          : outcome.reason === "busy"
-            ? "The editor did not answer in time — try again, or tell the user what could not be written."
-            : outcome.reason === "readonly"
-              ? "The document is read-only right now."
-              : "Report this to the user instead of guessing another anchor.";
+    const advice = docxEditAdvice(outcome.reason);
     return `edit_docx: not written (${outcome.reason}). ${outcome.error}\n${advice}`;
   }
   if (outcome.groups.length === 0) {

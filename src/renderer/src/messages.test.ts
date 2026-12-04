@@ -104,6 +104,13 @@ const ALLOWED_LATIN = new Set([
   // 文档格式名（PDF 预览与引用、docx 轻量编辑）
   "PDF",
   "docx",
+  // edit_docx 的锚点字段名与引擎回执里的词（2026-12-03 从 renderer / 主进程的失败文案搬进 zh 表，
+  // 逐字保留；用户会在工具入参、<quoted_docx> 的属性与回执里见到它们，翻了就对不上）
+  "selectedTextHash",
+  "hash",
+  "quote",
+  "find",
+  "dispatch",
   // 文档面板「只能打开文档文件」一句里的扩展名（2026-12-02 从主进程迁进 zh 表，逐字保留）
   "md",
   "markdown",
@@ -514,6 +521,13 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
       { path: join(HERE, "features", "office", "office-text.ts"), why: "Office 提示条 / 回退错误的句子都在这里按语言拼（纯模块）" },
       { path: join(HERE, "fail-message.ts"), why: "主进程失败 → 界面文案的唯一出口（纯模块，按语言拼）" },
       { path: join(HERE, "features", "docx", "docx-review.ts"), why: "审阅条一行说改了什么（行内文字与 tooltip）" },
+      {
+        path: join(HERE, "features", "docx", "DocxView.tsx"),
+        why: "文档面板本体：状态条 / 提示条 / 编缉宿主回执的失败句（agent 写入的 note 也渲染在这里）",
+      },
+      { path: join(HERE, "features", "docx", "docx-apply.ts"), why: "edit_docx 的回执：失败的码与事实在这里产生" },
+      { path: join(HERE, "features", "docx", "docx-edit-host.ts"), why: "编辑宿主：没打开 / 引擎异常的回执" },
+      { path: join(HERE, "features", "docx", "docx-edit-failure.ts"), why: "edit_docx 失败句按语言拼在这里（工具卡与面板共用）" },
       { path: join(HERE, "features", "docx", "DocxReviewBar.tsx"), why: "审阅条本身" },
       { path: join(REPO_ROOT, "src", "shared", "latex-recipes.ts"), why: "配方菜单的 9 条 label" },
       { path: join(HERE, "messages-en.ts"), why: "英文表本身：一条汉字 / 全角标点就是英文界面的直接泄漏" },

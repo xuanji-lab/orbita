@@ -235,13 +235,155 @@ export interface DocxEditSkip {
 }
 
 /**
- * 写不进去的原因：
- * - `not-open`：那份文档此刻没在应用内打开（唯一写入口是活编辑器）；
- * - `not-ready`：编辑器正在加载 / 排版，还没有可编辑视图（宿主会重试几百毫秒）；
- * - `stale`：选中的那处对不上了（内容被改过 / 出现多次），要重新选中；
- * - `busy`：renderer 超时没回执；`invalid`：路径或参数不合法；`engine`：其余引擎侧失败。
+ * 写不进去的**原因码**——契约是码 + 事实，**不是句子**（2026-12-03）：
+ * 回执里给模型的 `error` 由 `docxEditFailureError` 拼英文技术句，界面上的句子由
+ * renderer 按语言查 `t.docx.agentEditFailed`。同一句话不再两边各写一份、也翻不了车
+ * （英文界面曾经把这些中文原样画在工具卡上）。
+ *
+ * 一个码对一处**不同**的处境——共用一个码就会让界面说错话：
+ * - 路径（主进程白名单这一层）：`path-required` / `not-docx` / `file-missing` / `outside-workspace`；
+ * - 窗口 / 文档没开着：`not-open`（文档没在应用内打开）/ `no-window`（Orbita 窗口都没开）；
+ * - 编辑器还没就绪：`not-ready`（宿主会重试几百毫秒）/ `no-view`（没有可编辑视图）/
+ *   `editor-loading`（面板还在挂载）/ `editor-stuck`（重试到底也没就绪）；
+ * - 锚点对不上：`missing-evidence` / `ambiguous-block` / `ambiguous-document` / `no-target` /
+ *   `target-not-found` / `anchor-stale` / `range-split`；
+ * - 引擎：`not-dispatched`（接受但没落地）/ `engine-refused`（拒绝，带引擎的原因）/ `engine`（其余异常）；
+ * - 回执超时：`busy`。
  */
-export type DocxEditFailureReason = "not-open" | "not-ready" | "invalid" | "stale" | "busy" | "readonly" | "engine";
+export type DocxEditFailureReason =
+  | "path-required"
+  | "not-docx"
+  | "file-missing"
+  | "outside-workspace"
+  | "not-open"
+  | "no-window"
+  | "not-ready"
+  | "no-view"
+  | "editor-loading"
+  | "editor-stuck"
+  | "missing-evidence"
+  | "ambiguous-block"
+  | "ambiguous-document"
+  | "no-target"
+  | "target-not-found"
+  | "anchor-stale"
+  | "range-split"
+  | "not-dispatched"
+  | "engine-refused"
+  | "engine"
+  | "busy";
+
+/**
+ * 全部原因码的运行时清单：消息表按它校验形状（漏一个码 = 那一条失败在界面上只剩兜底句），
+ * renderer 也拿它校验 `details` 里带回来的码（坏载荷不当成我们的失败）。
+ */
+export const DOCX_EDIT_FAILURE_REASONS = [
+  "path-required",
+  "not-docx",
+  "file-missing",
+  "outside-workspace",
+  "not-open",
+  "no-window",
+  "not-ready",
+  "no-view",
+  "editor-loading",
+  "editor-stuck",
+  "missing-evidence",
+  "ambiguous-block",
+  "ambiguous-document",
+  "no-target",
+  "target-not-found",
+  "anchor-stale",
+  "range-split",
+  "not-dispatched",
+  "engine-refused",
+  "engine",
+  "busy",
+] as const satisfies readonly DocxEditFailureReason[];
+
+/** 漏写一个码时这里编译不过（与 shared/failure.ts 的 `_ALL_CODES_LISTED` 同一个手法） */
+type DocxReasonsAllListed = Exclude<DocxEditFailureReason, (typeof DOCX_EDIT_FAILURE_REASONS)[number]>;
+const _DOCX_REASONS_ALL_LISTED: DocxReasonsAllListed extends never ? true : never = true;
+void _DOCX_REASONS_ALL_LISTED;
+
+/**
+ * 失败带的事实（原始值，跨 IPC / 跨进程都是 JSON 安全的）：界面按码拼句子时用。
+ * 只用得到的那几项，不用的省略——不把整份请求塞进来。
+ */
+export interface DocxEditFailureFacts {
+  /** 文档路径（主进程核准后的绝对路径；不知道时省略） */
+  path?: string;
+  /** 这一段里出现了几次（`ambiguous-block`） */
+  count?: number;
+  /** 没找到的那段文字（`target-not-found`，调用方已截断） */
+  text?: string;
+  /** 等回执的秒数（`busy`） */
+  seconds?: number;
+  /** 引擎给的拒绝原因（`engine-refused`，机器的枚举词，如 `preconditionFailed`） */
+  skip?: string;
+  /** 引擎给的异常原文 / 补充说明（`engine-refused` 的 message、`engine` 的 cause.message） */
+  detail?: string;
+}
+
+/**
+ * 回执里给**模型**看的技术句：英文、短、带路径 / 次数这类事实。**不是界面文案**
+ * （界面文案见 renderer 的 `t.docx.agentEditFailed`）。
+ */
+export function docxEditFailureError(reason: DocxEditFailureReason, facts: DocxEditFailureFacts): string {
+  const path = facts.path ?? "";
+  switch (reason) {
+    case "path-required":
+      return `An absolute path is required: ${path}`;
+    case "not-docx":
+      return `Not a Word document (.docx): ${path}`;
+    case "file-missing":
+      return `The file is not on disk (or not readable): ${path}`;
+    case "outside-workspace":
+      return `The file is outside this session's writable folders: ${path}`;
+    case "not-open":
+      return `The document is not open in Orbita: ${path}`;
+    case "no-window":
+      return "No Orbita window is open, so there is no editor to write into.";
+    case "not-ready":
+      return "The editor is not ready yet (still laying out, no editable view).";
+    case "no-view":
+      return "The editor has no editable view yet, so nothing was written.";
+    case "editor-loading":
+      return `The Word editor is still loading: ${path}`;
+    case "editor-stuck":
+      return `The Word editor never became ready: ${path}`;
+    case "missing-evidence":
+      return "The anchor carries no text evidence (selectedTextHash, quote or find).";
+    case "ambiguous-block":
+      return `The text occurs ${facts.count ?? 0} times in this paragraph, so the target is ambiguous.`;
+    case "ambiguous-document":
+      return "The text occurs more than once in the document, so the target is ambiguous.";
+    case "no-target":
+      return "No anchor and no find text were given.";
+    case "target-not-found":
+      return `The text was not found in the document: ${facts.text ?? ""}`;
+    case "anchor-stale":
+      return "The anchored text was edited and no longer matches.";
+    case "range-split":
+      return "The range cannot be edited (it cuts through a structural atom or half a character).";
+    case "not-dispatched":
+      return "The engine accepted the edit but the editor dropped it (read-only view).";
+    case "engine-refused": {
+      const detail = facts.detail ?? "";
+      return `The engine refused the edit: ${facts.skip ?? "unknown"}${detail === "" ? "" : `: ${detail}`}`;
+    }
+    // 只给模型：原文可能是第三方异常的中文，界面那句不含它（见 docx-edit-failure.ts）
+    case "engine":
+      return `The editor failed: ${facts.detail ?? ""}`;
+    case "busy":
+      return `The editor did not answer within ${facts.seconds ?? 0} s (document too large, or the layout is stuck).`;
+  }
+}
+
+/** 失败回执：码 + 事实 + 给模型的技术句（三者同源，不会各说一套） */
+export function docxEditFailure(reason: DocxEditFailureReason, facts: DocxEditFailureFacts = {}): DocxEditOutcome {
+  return { ok: false, reason, error: docxEditFailureError(reason, facts), facts };
+}
 
 /**
  * `edit_docx` 的回执。**成功与失败都是值**：模型要据此决定重试、换个锚点，还是回来问用户。
@@ -249,7 +391,7 @@ export type DocxEditFailureReason = "not-open" | "not-ready" | "invalid" | "stal
  */
 export type DocxEditOutcome =
   | { ok: true; path: string; groups: DocxEditGroup[]; skipped: DocxEditSkip[]; note: string | null }
-  | { ok: false; reason: DocxEditFailureReason; error: string };
+  | { ok: false; reason: DocxEditFailureReason; error: string; facts: DocxEditFailureFacts };
 
 /**
  * 主进程 → renderer 的编辑请求信封（renderer 按 requestId 回执）。

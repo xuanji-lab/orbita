@@ -26,7 +26,16 @@ import {
   resolveFolioAIBlockRange,
   type FolioAIEditSnapshot,
 } from "@stll/folio-core/ai-edits";
-import type { DocxAgentEditRequest, DocxEditGroup, DocxEditOutcome, DocxEditSkip } from "@shared/docx";
+// 值导入必须走相对路径带 .ts 后缀（本文件被 node --test 直接加载，@shared 别名只解析类型）
+import { docxEditFailure } from "../../../../shared/docx.ts";
+import type {
+  DocxAgentEditRequest,
+  DocxEditFailureFacts,
+  DocxEditFailureReason,
+  DocxEditGroup,
+  DocxEditOutcome,
+  DocxEditSkip,
+} from "@shared/docx";
 import { cleanBlockOf, type CleanBlock } from "./docx-anchor.ts";
 
 /** 一次写入需要的活编辑器与身份（DocxView 组好传进来） */
@@ -44,8 +53,15 @@ interface FoundRange {
   reanchored: boolean;
 }
 
-function failed(reason: Extract<DocxEditOutcome, { ok: false }>["reason"], error: string): DocxEditOutcome {
-  return { ok: false, reason, error };
+/** 失败回执（码 + 事实；给模型的英文技术句由 `docxEditFailure` 拼，界面句子在 messages） */
+function failed(reason: DocxEditFailureReason, facts: DocxEditFailureFacts = {}): DocxEditOutcome {
+  return docxEditFailure(reason, facts);
+}
+
+/** `resolveRange` 的拒绝：码 + 事实（数量 / 没找到的那段文字） */
+interface RangeRejection {
+  failure: DocxEditFailureReason;
+  facts: DocxEditFailureFacts;
 }
 
 /** 空白压成一格后的搜索（引文里的 nbsp / 换行常常与原文字节不同形，先按原样找、再不敏感地找） */
@@ -121,7 +137,7 @@ function resolveRange(
   snapshot: FolioAIEditSnapshot,
   doc: Node,
   request: DocxAgentEditRequest,
-): FoundRange | { error: string; reason: "stale-anchor" | "ambiguous-anchor" | "missing-block" | "missing-evidence" } {
+): FoundRange | RangeRejection {
   const anchor = request.anchor ?? null;
   /*
    * 这些字段来自跨进程的消息：**类型说是 string，运行时不保证**——模型给的 JSON、别的
@@ -143,12 +159,7 @@ function resolveRange(
    * 会把「流域出」改掉并回 ok:true）。宁可拒绝，让用户重选。
    */
   if (anchor !== null && anchorHash.trim() === "" && anchorQuote.trim() === "" && wanted.trim() === "") {
-    return {
-      error:
-        "锚点缺文本佐证（既没有 selectedTextHash 也没有 quote / find），无法确认这一段还是不是用户选中的那一处。" +
-        "请让用户重新选中，或带上 hash / quote / find 再试。",
-      reason: "missing-evidence",
-    };
+    return { failure: "missing-evidence", facts: {} };
   }
 
   // ① 锚点偏移：原样命中就用它；哈希对不上说明选区之后那段文字被改过
@@ -178,7 +189,7 @@ function resolveRange(
       if (hit !== null) return { blockId, clean, start: hit.start, end: hit.end, reanchored: anchor !== null };
       const all = searchText(clean.text, wanted);
       if (all.length > 1) {
-        return { error: `这段文字在这一段里出现了 ${all.length} 次，无法确定改哪一处。请让用户重新选中要改的位置。`, reason: "ambiguous-anchor" };
+        return { failure: "ambiguous-block", facts: { count: all.length } };
       }
     }
   }
@@ -200,19 +211,13 @@ function resolveRange(
     }
     if (matches.length === 1) return matches[0] as FoundRange;
     if (matches.length > 1) {
-      return { error: "这段文字在文档里出现了不止一次，无法确定改哪一处。请让用户选中要改的那一段。", reason: "ambiguous-anchor" };
+      return { failure: "ambiguous-document", facts: {} };
     }
   }
 
-  return {
-    error:
-      wanted === ""
-        ? "没有给出可以定位的段落（既没有锚点也没有 find 文字）。请让用户选中要改的地方，或给出唯一的一段原文。"
-        : ids.length === 0
-          ? `这段文字在文档里没有找到：${wanted.slice(0, 40)}。请重新读一遍（read_docx）再定位。`
-          : "用户选中的那段文字已经被改动过了，按原文也找不到了。请让用户重新选中。",
-    reason: "stale-anchor",
-  };
+  if (wanted === "") return { failure: "no-target", facts: {} };
+  if (ids.length === 0) return { failure: "target-not-found", facts: { text: wanted.slice(0, 40) } };
+  return { failure: "anchor-stale", facts: {} };
 }
 
 /**
@@ -222,27 +227,19 @@ function resolveRange(
 export function applyDocxEdit(context: ApplyContext, request: DocxAgentEditRequest): DocxEditOutcome {
   const ref = context.ref;
   const snapshot = ref.createAIEditSnapshot();
-  if (snapshot === null) {
-    return failed("not-ready", "编辑器还没就绪（文档还在排版 / 没有可编辑视图）。稍后再试，或让用户在编辑器里点一下。");
-  }
+  if (snapshot === null) return failed("not-ready");
   const view = ref.getEditorRef()?.getView() ?? null;
-  if (view === null) {
-    return failed("not-ready", "编辑器还没有可编辑视图，写不进去。");
-  }
+  if (view === null) return failed("no-view");
   const doc = view.state.doc;
   const found = resolveRange(snapshot, doc, request);
-  if ("error" in found) {
-    return { ok: false, reason: "stale", error: `${found.reason}: ${found.error}` };
-  }
+  if ("failure" in found) return failed(found.failure, { ...found.facts, path: request.path });
   const handle = createFolioAITextRangeHandle({
     blockId: found.blockId,
     text: found.clean.text,
     startOffset: found.start,
     endOffset: found.end,
   });
-  if (handle === null) {
-    return failed("stale", "这一处不能改（选中的范围切在结构原子或半个字上）。请让用户重新选中。");
-  }
+  if (handle === null) return failed("range-split", { path: request.path });
   const before = found.clean.text.slice(found.start, found.end);
   const result = ref.applyAIEditOperations({
     undefinedReferences: "refuse",
@@ -289,14 +286,9 @@ export function applyDocxEdit(context: ApplyContext, request: DocxAgentEditReque
   }));
   if (groups.length === 0) {
     const reason = skipped[0]?.reason ?? (result.applied.length > 0 ? "not-dispatched" : "unknown");
-    return {
-      ok: false,
-      reason: reason === "preconditionFailed" || reason === "staleRange" || reason === "changedBlock" ? "stale" : "engine",
-      error:
-        reason === "not-dispatched"
-          ? "引擎接受了这条改动，但编辑器没有把它落进文档（视图只读时 dispatch 会被丢弃）。请让用户确认编辑器不在只读状态再试。"
-          : `引擎没有写入（${reason}${skipped[0]?.message === undefined ? "" : `：${skipped[0].message}`}）。`,
-    };
+    // 视图只读时引擎照常算 applied，dispatch 却被丢掉：这一种不是「被拒」，句子也不同
+    if (reason === "not-dispatched") return failed("not-dispatched", { path: request.path });
+    return failed("engine-refused", { path: request.path, skip: reason, detail: skipped[0]?.message ?? "" });
   }
   return { ok: true, path: request.path, groups, skipped, note: request.note ?? null };
 }

@@ -29,16 +29,14 @@ import type {
   DocxInvalidReason,
   DocxParaIdStamp,
 } from "@shared/docx";
-import {
-  DOCX_AUTOSAVE_DELAY_MS,
-  DOCX_MAX_PAGES,
-  estimateDocxPages,
-  type DocxPackageStats,
-} from "@shared/docx";
+import { DOCX_AUTOSAVE_DELAY_MS, DOCX_MAX_PAGES, estimateDocxPages, type DocxPackageStats } from "@shared/docx";
+// 值导入走相对路径带 .ts（与 docx-apply 同一条纪律）
+import { docxEditFailure } from "../../../../shared/docx.ts";
 import { QUOTE_MAX_CHARS, type TextQuote } from "@shared/quote";
 import { anchorFromSelection, blockAt, blockOrdinalMap } from "./docx-anchor.ts";
 import { applyDocxEdit, resolveRevisionGroup } from "./docx-apply.ts";
 import { registerDocxEditHost } from "./docx-edit-host.ts";
+import { docxEditFailureText, docxEditFailureViewOf } from "./docx-edit-failure.ts";
 import { buildReviewRows, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
 import { DocxReviewBar } from "./DocxReviewBar.tsx";
 import { DocxCommentsBar } from "./DocxCommentsBar.tsx";
@@ -731,9 +729,7 @@ function DocxSurface(props: {
       try {
         for (let attempt = 0; attempt < 6; attempt += 1) {
           const ref = editorRef.current;
-          if (ref === null) {
-            return { ok: false as const, reason: "not-open" as const, error: "编辑器还在加载，稍后再试。" };
-          }
+          if (ref === null) return docxEditFailure("editor-loading", { path: next.path });
           // 引擎的可编辑视图是**延迟创建**的：用户还没在文档里点过，视图可能根本不存于。
           // 写入前主动要一份（同工具栏命令的做法），再等一拍让引擎把它建出来
           if (attempt > 0) ref.ensureEditorView({ focus: false });
@@ -752,12 +748,13 @@ function DocxSurface(props: {
             // 修订已经进内存：按普通编辑记账，1.5 s 后自动落盘（保存路径仍是 #308 那一条）
             markDirty();
           } else {
-            setEditNote(outcome.error);
+            const failure = docxEditFailureViewOf(outcome);
+            setEditNote(failure === null ? null : docxEditFailureText(t, failure));
           }
           refreshReview();
           return outcome;
         }
-        return { ok: false as const, reason: "engine" as const, error: "编辑器一直没就绪（排版卡住了？）。让用户点一下编辑器再试。" };
+        return docxEditFailure("editor-stuck", { path: next.path });
       } finally {
         setEditBusy(false);
       }

@@ -122,8 +122,10 @@ describe("锚点的文本佐证（R1）", () => {
     const { ref, applied } = fakeRef(doc, snapshot);
     const outcome = applyDocxEdit({ ref, author: "张三" }, request({ anchor: anchorWith({}) }));
     assert.equal(outcome.ok, false);
-    assert.equal(outcome.ok === false ? outcome.reason : "", "stale");
-    assert.match(outcome.ok === false ? outcome.error : "", /锚点缺文本佐证/);
+    assert.equal(outcome.ok === false ? outcome.reason : "", "missing-evidence");
+    assert.equal(outcome.ok === false ? outcome.facts.path : null, "/tmp/a.docx");
+    // 句子不再是回执里的中文：给模型的只有英文技术句，界面句子在 messages 表
+    assert.equal(outcome.ok === false ? outcome.error : "", "The anchor carries no text evidence (selectedTextHash, quote or find).");
     assert.deepEqual(applied, []);
   });
 
@@ -195,8 +197,7 @@ describe("锚点字段整个缺省（RV-R1a）", () => {
     } as unknown as DocxAnchor;
     const outcome = applyDocxEdit({ ref, author: "张三" }, request({ anchor: bare, find: undefined as unknown as string }));
     assert.equal(outcome.ok, false);
-    assert.equal(outcome.ok === false ? outcome.reason : "", "stale");
-    assert.match(outcome.ok === false ? outcome.error : "", /锚点缺文本佐证/);
+    assert.equal(outcome.ok === false ? outcome.reason : "", "missing-evidence");
     // 不能是运行时异常被兜成一句引擎错误
     assert.doesNotMatch(outcome.ok === false ? outcome.error : "", /trim|Cannot read|undefined/);
     assert.deepEqual(applied, []);

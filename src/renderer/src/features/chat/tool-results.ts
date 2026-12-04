@@ -33,6 +33,7 @@ import { turnArtifacts } from "./turn-artifacts.ts";
 import { isWebArtifactFile } from "../../../../shared/files.ts";
 import { skillForReadPath } from "../../../../shared/skill.ts";
 import { markdownImagePaths, resolveChatPath, samePathKey } from "./chat-paths.ts";
+import { docxEditFailureOf, docxEditFailureText } from "../docx/docx-edit-failure.ts";
 import { parseQualifiedToolName } from "../../../../shared/mcp.ts";
 import { isThinkingLevel } from "../../../../shared/thinking.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -1541,8 +1542,15 @@ export function mcpFailureLead(result: ToolTranscriptItem, t: Messages): string 
   return t.chat.unreachableLead;
 }
 
-/** 展开后要显示的正文。图片暂不渲染，只标记它存在——真正的图片渲染是后面的事。 */
+/**
+ * 展开后要显示的正文。图片暂不渲染，只标记它存在——真正的图片渲染是后面的事。
+ *
+ * `edit_docx` 失败时结果正文是**写给模型的英文**（「edit_docx: not written (…) …」）：
+ * 用户看到的是按语言拼的那一句，码与事实来自 `details.docxEditFailure`（2026-12-03）。
+ */
 export function toolResultText(result: ToolTranscriptItem, t: Messages): string {
+  const editFailure = docxEditFailureOf(result.details);
+  if (editFailure !== null) return docxEditFailureText(t, editFailure);
   return result.content
     .map((block) => (block.type === "text" ? block.text : t.chat.imageMarker(block.mimeType)))
     .join("\n");

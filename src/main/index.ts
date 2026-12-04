@@ -123,6 +123,7 @@ import { registerWorkspaceIpc } from "./workspace/ipc.ts";
 import { WorkspaceStore } from "./workspace/store.ts";
 import { registerFilesIpc } from "./files/ipc.ts";
 import { registerDocxIpc } from "./docx/ipc.ts";
+import { docxEditFailure } from "../shared/docx.ts";
 import { applyDocxEditRequest } from "./docx/agent-edit.ts";
 import { dispatchDocxEdit } from "./docx/ipc.ts";
 import { installMediaProtocol, registerMediaScheme } from "./files/media-protocol.ts";
@@ -1424,11 +1425,10 @@ void app.whenReady().then(async () => {
         .then((roots) => applyDocxEditRequest({ roots, dispatch: dispatchDocxEdit }, event))
         .then((outcome) => agentHost.answerDocxEdit(event.requestId, outcome))
         .catch((cause: unknown) =>
-          agentHost.answerDocxEdit(event.requestId, {
-            ok: false,
-            reason: "engine",
-            error: cause instanceof Error ? cause.message : String(cause),
-          }),
+          agentHost.answerDocxEdit(
+            event.requestId,
+            docxEditFailure("engine", { path: event.request.path, detail: cause instanceof Error ? cause.message : String(cause) }),
+          ),
         );
       return;
     }

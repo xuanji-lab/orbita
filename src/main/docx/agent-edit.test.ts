@@ -67,7 +67,8 @@ describe("applyDocxEditRequest", () => {
       { sessionId: "s1", workspaceId: "w1", request: request(join(outside, "elsewhere.docx")) },
     );
     assert.equal(outcome.ok, false);
-    assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
+    assert.equal(outcome.ok === false ? outcome.reason : "", "outside-workspace");
+    assert.deepEqual(outcome.ok === false ? outcome.facts : null, { path: join(outside, "elsewhere.docx") });
     assert.equal(sent.length, 0);
   });
 
@@ -76,12 +77,12 @@ describe("applyDocxEditRequest", () => {
       { roots, dispatch: capture },
       { sessionId: "s1", workspaceId: "w1", request: request(join(root, "notes.txt")) },
     );
-    assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
+    assert.equal(outcome.ok === false ? outcome.reason : "", "not-docx");
   });
 
   it("相对路径：拒绝（agent 进程负责拼绝对路径）", async () => {
     const outcome = await applyDocxEditRequest({ roots, dispatch: capture }, { sessionId: "s1", workspaceId: "w1", request: request("paper.docx") });
-    assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
+    assert.equal(outcome.ok === false ? outcome.reason : "", "path-required");
   });
 
   it("文件不在磁盘上：拒绝，并说清是哪一份", async () => {
@@ -90,6 +91,8 @@ describe("applyDocxEditRequest", () => {
       { sessionId: "s1", workspaceId: "w1", request: request(join(root, "gone.docx")) },
     );
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok === false ? outcome.error : "", /不在磁盘上/);
+    assert.equal(outcome.ok === false ? outcome.reason : "", "file-missing");
+    // 回执里给模型的句子是英文技术句（路径仍在里面），中文只在 messages 表里
+    assert.equal(outcome.ok === false ? outcome.error : "", `The file is not on disk (or not readable): ${join(root, "gone.docx")}`);
   });
 });
