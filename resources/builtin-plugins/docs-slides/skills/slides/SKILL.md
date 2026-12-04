@@ -16,6 +16,7 @@ The tools and the right-hand panel are built into Orbita; this file is the "how 
 3. **`slides_write`** — write several pages in one call, as `layout` + `slots` (see Layouts). Do not place things by coordinates unless no layout fits.
 4. **Fix by the warnings** in the `slides_write` result (title too long, too many bullets, text that does not fit, elements outside the canvas): rewrite that slide shorter or split it into two. Never shrink the font or squeeze the box.
 5. **After the user edits by hand** (they may have changed anything in the panel), `slides_read` before touching the deck again, then use `slides_edit` for small changes instead of rewriting whole slides.
+   **Every deck write takes `expected_hash`** = the `Deck hash` that `slides_read` (or the previous write) returned. Missing → `deck-hash-required`, stale → `deck-conflict`; both write nothing. On either one: `slides_read`, re-check the page numbers (the user may have added a page and shifted them), then re-apply. A successful write returns the new hash, so consecutive edits need no re-read.
 6. **Export** with `slides_export` when asked (see Export).
 
 ## Design rules
