@@ -3701,14 +3701,14 @@ export const en = {
     idleNoPdf: "No PDF yet",
     dirty: "Sources changed — the PDF is out of date",
     running: (elapsed: string) => `Building… ${elapsed}`,
+    runningSilent: (minutes: number, elapsed: string) =>
+      `No new output for ${minutes === 1 ? "1 minute" : `${minutes} minutes`} — it may still be computing · ${elapsed}`,
     success: (pages: number, duration: string) => `Succeeded · ${pages} pages · ${duration}`,
     successNoPages: (duration: string) => `Succeeded · ${duration}`,
     failed: (errors: string, duration: string) => `Failed · ${errors} · ${duration}`,
     failedShort: (duration: string) => `Failed · ${duration}`,
     cancelled: "Build cancelled",
-    /* ---------- 编译超时（主进程只给 kind / 时长 / 有没有日志，句子在这里拼） ---------- */
-    timeoutIdle: (seconds: string) =>
-      `No new log output for ${seconds} s (a long computation, a prompt waiting for input, or a loop); the whole process tree was terminated.`,
+    /* ---------- 编译超时（主进程只给时长 / 有没有日志，句子在这里拼） ---------- */
     timeoutTotalNoLog: (seconds: string) =>
       `Hit the total time limit (${seconds} s) with no usable log output (a custom recipe may not write a .log file); the whole process tree was terminated.`,
     timeoutTotal: (seconds: string) =>
