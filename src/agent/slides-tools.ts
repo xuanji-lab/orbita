@@ -433,7 +433,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     description:
       "Change part of a presentation: ops = list of { op: patch | add | delete | set_slide | delete_slide | move_slide | set_deck, slide, id, … } applied in order (id from slides_read). " +
       "Fields per operation and the element format: `slides` skill. " +
-      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing. After a successful write, call slides_read again before the next change — page numbers may have shifted and the result carries no hash.",
+      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing. No hash returned; read again.",
     parameters: {
       type: "object",
       properties: {
