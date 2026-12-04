@@ -60,10 +60,10 @@ describe("slides tools", () => {
     assert.deepEqual(Object.keys(tools).sort(), ["slides_create", "slides_edit", "slides_export", "slides_insert_image", "slides_read", "slides_write"]);
     for (const name of ["slides_create", "slides_write"]) assert.match(tools[name]?.description ?? "", /read the `slides` skill/, `${name} 的描述要指路 slides 技能`);
     for (const name of ["slides_edit", "slides_export"]) assert.match(tools[name]?.description ?? "", /`slides` skill/, `${name} 的描述要指路 slides 技能`);
-    // 瘦身守门：描述合计 ≤2300 字符（此前 11.8k，单 slides_write 5.4k）。2026-12-04 起三个写工具
-    // 各带一句 expected_hash 契约（缺版本拒写 / 版本不符 conflict），+400 左右；再往里塞版式清单这里先红
+    // 瘦身守门：描述合计 ≤2350 字符（此前 11.8k，单 slides_write 5.4k）。2026-12-04 起三个写工具
+    // 各带一句 expected_hash 契约（缺版本拒写 / 版本不符 conflict / 写类不回 hash），+440 左右；再塞版式清单这里先红
     const total = Object.values(tools).reduce((sum, tool) => sum + tool.description.length, 0);
-    assert.equal(total <= 2300, true, `slides 六个工具的描述合计 ${total} 字符，超了——细则写进 slides 技能，不写进描述`);
+    assert.equal(total <= 2350, true, `slides 六个工具的描述合计 ${total} 字符，超了——细则写进 slides 技能，不写进描述`);
     for (const tool of Object.values(tools)) assert.doesNotMatch(tool.description, /DESIGN RULES|1280×720/);
   });
 
@@ -298,14 +298,19 @@ describe("slides tools", () => {
         assert.equal(cause.result.ok, false);
         assert.equal(cause.result.reason, "conflict");
         assert.equal(cause.result.file.path, path);
-        assert.equal(cause.result.file.text, changed);
-        assert.equal(cause.result.file.hash, contentHash(changed));
         assert.equal(cause.result.file.size, Buffer.byteLength(changed));
         assert.ok(cause.result.file.modifiedAt > 0);
-        // 消息里带当前状态 + 下一步（模型不必猜）
-        assert.match(cause.message, /deck-conflict: .*hash [0-9a-f]{16}/);
+        // 载荷只有事实摘要：**不给 hash、不给全文**（给了就等于把闸门钥匙递给模型）
+        assert.deepEqual(Object.keys(cause.result.file).sort(), ["ids", "modifiedAt", "path", "size", "slideCount"]);
+        assert.deepEqual(cause.result.file.ids, parseDeck(changed).deck.slides.map((slide) => slide.id));
+        assert.equal(cause.result.file.slideCount, 1);
+        assert.equal((cause.result.file as { hash?: unknown }).hash, undefined);
+        assert.equal((cause.result.file as { text?: unknown }).text, undefined);
+        // 消息里带当前状态摘要 + 下一步；不带任何指纹
+        assert.match(cause.message, /deck-conflict: .*changed on disk after the version you passed/);
         assert.match(cause.message, /slide\(s\), ids /);
         assert.match(cause.message, /slides_read/);
+        assert.doesNotMatch(cause.message, /[0-9a-f]{16}/);
         return true;
       },
     );
@@ -343,9 +348,10 @@ describe("slides tools", () => {
         () => call(name, { ...params, expected_hash: expected }),
         (cause: unknown) => {
           assert.ok(cause instanceof DeckConflictError, `${name} 要抛 DeckConflictError`);
-          assert.equal(cause.result.file.text, external);
-          assert.equal(cause.result.file.hash, contentHash(external));
+          assert.equal((cause.result.file as { hash?: unknown }).hash, undefined);
+          assert.equal((cause.result.file as { text?: unknown }).text, undefined);
           assert.equal(cause.result.file.size, Buffer.byteLength(external));
+          assert.equal(cause.result.file.slideCount, 1);
           return true;
         },
       );
@@ -358,23 +364,23 @@ describe("slides tools", () => {
     await writeConflict("slides_edit", { path, ops: [{ op: "set_slide", slide: 1, notes: "agent 备注" }] });
   });
 
-  it("写完回新 hash：连续两笔不用重新 read，落盘字节与 applyEdit + serializeDeck 一致", async () => {
+  it("写类结果不回 hash：想再写必须重新 slides_read，落盘字节与 applyEdit + serializeDeck 一致", async () => {
     const path = join(dir, "连写.slides.json");
     await writeFile(path, serializeDeck(createDeck({ title: "连写" })));
     const before = parseDeck(await readFile(path, "utf8")).deck;
     const op1: EditOp = { op: "set_slide", slide: 1, notes: "第一笔" };
     const first = await writeDeck("slides_edit", path, { ops: [op1] });
-    const hash1 = (first.details as { hash?: unknown }).hash;
-    assert.equal(typeof hash1, "string");
-    assert.match(first.text, /Deck hash: [0-9a-f]{16}/);
+    assert.match(first.text, /Applied 1 change/);
+    // 写类工具的任何返回值都不带 hash（成功 / 冲突 / 缺版本）——拿不到凭据，就只能重读
+    assert.equal((first.details as { hash?: unknown }).hash, undefined);
+    assert.doesNotMatch(first.text, /[0-9a-f]{16}/);
+    assert.match(first.text, /Read the deck again \(slides_read\)/);
+    // 第二笔：重新 read 拿 hash 再写，字节仍与纯函数一致
     const op2: EditOp = { op: "set_deck", title: "连写·二" };
-    const second = await run("slides_edit", { path, expected_hash: hash1 as string, ops: [op2] });
+    const second = await writeDeck("slides_edit", path, { ops: [op2] });
     assert.match(second.text, /Applied 1 change/);
-    // 读时只读一次（writeDeck 里那一次）；第二笔用的就是第一笔回的 hash
     const expected = serializeDeck(applyEdit(applyEdit(before, [op1]).deck, [op2]).deck);
     assert.equal(await readFile(path, "utf8"), expected);
-    const third = await hashOf(path);
-    assert.equal((second.details as { hash?: unknown }).hash, third, "写成功回的 hash 必须等于盘上那份的指纹");
   });
 
   it("没有并发改动：写成功，盘上字节就是 serializeDeck 对改动后 Deck 的输出（happy path 不变）", async () => {

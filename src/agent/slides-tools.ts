@@ -62,46 +62,55 @@ function text(value: unknown): string | null {
 
 /**
  * 写盘被拒：**一个字节都没写**。两种，形状都照 `docs:write` 的 conflict
- * （`{ ok:false, reason:"conflict", file }`），模型拿到的都是文件现在的事实。
+ * （`{ ok:false, reason:"conflict", file }`），但载荷只有**事实摘要**：
+ * 不给 hash、也不给全文——递回 hash 等于把闸门的钥匙一起给模型，
+ * 它就能跳过 slides_read、拿旧意图再写一次（版本闸只能证明「你读过这个版本」，
+ * 证明不了「你的意图基于这个版本」）。
  *
  * 为什么要有「版本」这道闸：写入是**破坏性**动作，而模型手里的页码 / 下标是它上一次
  * slides_read 时看到的。用户在那之后加了一页，旧下标就指到了别人身上：工具这边读到的
  * 永远是最新内容，把旧下标施加到新内容上 = 静默改错（2026-12-04 真机验收：用户页被
  * `at: 5` 换掉、又被 `delete_slide` 删掉）。光靠读-写之间几毫秒的 mtime 比对抓不到它。
  */
-export interface DeckConflictFile {
+export interface DeckVersionFacts {
   path: string;
-  text: string;
-  hash: string;
   size: number;
   modifiedAt: number;
+  /** 盘上现在几页（读不出来 = 0）：让模型看出「多了一页 / 顺序变了」 */
+  slideCount: number;
+  /** 页 id 顺序：同上，只是更细；**不含**任何写回所需的凭据 */
+  ids: string[];
 }
 
 export interface DeckConflictResult {
   ok: false;
   reason: "conflict";
-  file: DeckConflictFile;
+  file: DeckVersionFacts;
 }
 
-/** 页数与页 id 的摘要：冲突消息里给模型看「盘上现在长什么样」，不必靠猜 */
-function deckSummary(text: string): string {
+/** 盘上现状的事实摘要（冲突 / 缺版本时给模型看，不带 hash、不带全文） */
+function versionFactsOf(file: { path: string; text: string; size: number; modifiedAt: number }): DeckVersionFacts {
+  let ids: string[] = [];
   try {
-    const deck = parseDeck(text).deck;
-    return `${deck.slides.length} slide(s), ids ${deck.slides.map((slide) => slide.id).join(", ")}`;
+    ids = parseDeck(file.text).deck.slides.map((slide) => slide.id);
   } catch {
-    return "the file is no longer a readable deck";
+    ids = [];
   }
+  return { path: file.path, size: file.size, modifiedAt: file.modifiedAt, slideCount: ids.length, ids };
 }
+
+const describeVersion = (file: DeckVersionFacts): string =>
+  `${file.size} bytes, ${file.slideCount} slide(s)${file.ids.length > 0 ? `, ids ${file.ids.join(", ")}` : ""}`;
 
 /** 传的 hash 不是盘上那一版（或写前重读发现变了）：不写，回 conflict */
 export class DeckConflictError extends Error {
   readonly code = "deck-conflict";
   readonly result: DeckConflictResult;
 
-  constructor(file: DeckConflictFile) {
+  constructor(file: DeckVersionFacts) {
     super(
-      `deck-conflict: ${file.path} changed on disk after the version you passed (now ${file.size} bytes, hash ${file.hash}, ${deckSummary(file.text)}) — nothing was written. ` +
-        "Call slides_read to see the current page numbers and element ids, then re-apply your change.",
+      `deck-conflict: ${file.path} changed on disk after the version you passed (now ${describeVersion(file)}) — nothing was written. ` +
+        "Call slides_read for the current page numbers and element ids, then re-apply your change.",
     );
     this.name = "DeckConflictError";
     this.result = { ok: false, reason: "conflict", file };
@@ -111,16 +120,26 @@ export class DeckConflictError extends Error {
 /** 写整份 deck 却没带 expected_hash：不写（缺版本当拒，不静默写） */
 export class DeckHashRequiredError extends Error {
   readonly code = "deck-hash-required";
-  readonly file: DeckConflictFile;
+  readonly file: DeckVersionFacts;
 
-  constructor(file: DeckConflictFile) {
+  constructor(file: DeckVersionFacts) {
     super(
       `deck-hash-required: ${file.path} was not written — a deck write replaces the whole file, so it needs the version you read. ` +
-        `Call slides_read first and pass the hash it returns as expected_hash (the deck is now ${file.size} bytes, ${deckSummary(file.text)}).`,
+        `Call slides_read and pass the hash it returns as expected_hash (the deck is now ${describeVersion(file)}).`,
     );
     this.name = "DeckHashRequiredError";
     this.file = file;
   }
+}
+
+/** 工具内部读到的盘上状态（含全文与指纹，**不外传**：冲突结果只给 DeckVersionFacts） */
+interface DeckFileState {
+  path: string;
+  text: string;
+  hash: string;
+  size: number;
+  modifiedAt: number;
+  mode: number;
 }
 
 export interface SlidesToolsOptions {
@@ -174,7 +193,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
   };
 
   /** 盘上那份 deck 的全文与指纹（写前重读用；small file，整份读一次不心疼） */
-  const readDeckFile = async (path: string): Promise<DeckConflictFile & { mode: number }> => {
+  const readDeckFile = async (path: string): Promise<DeckFileState> => {
     const info = await stat(path);
     if (info.size > DECK_MAX_BYTES) fail(`Presentation file is too large (${info.size} bytes)`);
     const text = await readFile(path, "utf8");
@@ -187,27 +206,27 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
    * 写前那次重读堵的是同一调用内的窗口（编辑器在我们算改动的这几毫秒里也存了一次）；
    * 用内容指纹而不是 mtime / size：同秒同长度的改写（自动保存常见）那两项看不出来。
    */
-  /** 版本闸：没带 hash = 拒；与盘上不同 = conflict。两者都一个字节不写 */
-  const assertDeckVersion = (file: DeckConflictFile, rawExpectedHash: unknown): void => {
+  /** 版本闸：没带 hash = 拒；与盘上不同 = conflict。两者都一个字节不写，且只回事实摘要 */
+  const assertDeckVersion = (file: DeckFileState, rawExpectedHash: unknown): void => {
     const expected = text(rawExpectedHash);
-    if (expected === null) throw new DeckHashRequiredError(file);
-    if (expected !== file.hash) throw new DeckConflictError(file);
+    if (expected === null) throw new DeckHashRequiredError(versionFactsOf(file));
+    if (expected !== file.hash) throw new DeckConflictError(versionFactsOf(file));
   };
 
   const updateDeck = async <T>(
     path: string,
     rawExpectedHash: unknown,
     mutate: (deck: Deck) => { deck: Deck; result: T },
-  ): Promise<{ deck: Deck; result: T; hash: string }> => {
+  ): Promise<{ deck: Deck; result: T }> => {
     const before = await readDeckFile(path);
     assertDeckVersion(before, rawExpectedHash);
     const changed = mutate(parseDeck(before.text).deck);
     const next = serializeDeck(changed.deck);
     await options.deckWriteHooks?.beforeVerify?.(path);
     const current = await readDeckFile(path);
-    if (current.hash !== before.hash) throw new DeckConflictError(current);
+    if (current.hash !== before.hash) throw new DeckConflictError(versionFactsOf(current));
     await writeTextAtomic(path, next, { mode: current.mode });
-    return { ...changed, hash: contentHash(next) };
+    return changed;
   };
 
   const openDetails = (path: string, force: boolean): { openPanel: OpenPanelHint } => ({
@@ -313,7 +332,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     description:
       "Add or replace slides: slides = [{ at, layout, slots, notes }] (or free-form elements); at = 1-based page (replaces; count + 1 appends) or \"append\". " +
       "Several slides per call; slots.image takes a path or \"attached\" (the user's picture). Fix the returned warnings by rewriting the slide shorter or splitting it. " +
-      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing. The result carries the new hash. " +
+      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing; writes never return a hash, so read again before the next change. " +
       SKILL_HINT,
     parameters: {
       type: "object",
@@ -380,14 +399,14 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
         const reference = cause instanceof DeckOpError && used.length > 0 ? `\nLayout reference:\n${used.map((name) => `- ${LAYOUT_GUIDE[name]}`).join("\n")}` : "";
         throw new Error(describeError(cause) + reference);
       }
-      const { deck, result, hash } = outcome;
+      const { deck, result } = outcome;
       const issues = result.pages.flatMap((page) => lintSlide(deck, page));
       const missing = await missingImages(path, deck, result.pages);
       const notes = [...result.warnings, ...issues, ...missing];
       return ok(
-        `Wrote slide(s) ${result.pages.join(", ")}; the deck now has ${deck.slides.length} slide(s). Deck hash: ${hash} (pass it as expected_hash for the next change).` +
+        `Wrote slide(s) ${result.pages.join(", ")}; the deck now has ${deck.slides.length} slide(s). Read the deck again (slides_read) before the next change — page numbers may have shifted.` +
           (notes.length > 0 ? `\nWarnings (fix by rewriting the slide shorter / splitting it, not by shrinking text):\n${notes.join("\n")}` : ""),
-        { ...openDetails(path, false), hash },
+        openDetails(path, false),
       );
     },
   };
@@ -443,12 +462,12 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
         if (cause instanceof DeckConflictError || cause instanceof DeckHashRequiredError) throw cause;
         throw new Error(describeError(cause));
       }
-      const { deck, result, hash } = outcome;
+      const { deck, result } = outcome;
       const issues = result.pages.flatMap((page) => lintSlide(deck, page));
       return ok(
-        `Applied ${ops.length} change(s)${result.pages.length > 0 ? ` (slide ${result.pages.join(", ")})` : ""}; the deck has ${deck.slides.length} slide(s). Deck hash: ${hash} (pass it as expected_hash for the next change).` +
+        `Applied ${ops.length} change(s)${result.pages.length > 0 ? ` (slide ${result.pages.join(", ")})` : ""}; the deck has ${deck.slides.length} slide(s). Read the deck again (slides_read) before the next change — page numbers may have shifted.` +
           (issues.length > 0 ? `\nLayout notes:\n${issues.join("\n")}` : ""),
-        { ...openDetails(path, false), hash },
+        openDetails(path, false),
       );
     },
   };
@@ -503,7 +522,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     description:
       "Put a picture on a slide: copies image_path (a file, or \"attached\" / \"attached:2\" for the user's chat pictures) into the deck's .assets folder as an image element, centred at its own aspect ratio by default. " +
       "Inside a layout, prefer slots.image in slides_write. " +
-      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing.",
+      "Every write needs expected_hash (from slides_read): missing → deck-hash-required, stale → deck-conflict, both write nothing; writes never return a hash, so read again before the next change.",
     parameters: {
       type: "object",
       properties: {
@@ -551,8 +570,8 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
       }
       const el = outcome.result;
       return ok(
-        `Inserted ${saved.src} (${saved.width}×${saved.height}px) on slide ${slide} as element ${el.id} at x=${Math.round(el.x)} y=${Math.round(el.y)} w=${Math.round(el.w)} h=${Math.round(el.h)}. Deck hash: ${outcome.hash} (pass it as expected_hash for the next change).`,
-        { ...openDetails(path, false), hash: outcome.hash },
+        `Inserted ${saved.src} (${saved.width}×${saved.height}px) on slide ${slide} as element ${el.id} at x=${Math.round(el.x)} y=${Math.round(el.y)} w=${Math.round(el.w)} h=${Math.round(el.h)}. Read the deck again (slides_read) before the next change — page numbers may have shifted.`,
+        openDetails(path, false),
       );
     },
   };
