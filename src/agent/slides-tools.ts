@@ -19,6 +19,7 @@ import { CANVAS_SIZE, DECK_MAX_BYTES, ElementError, isDeckPath, normalizeTheme, 
 import { imageSlotOf, isLayoutName, LAYOUT_GUIDE, LAYOUT_NAMES, type LayoutImage } from "../shared/slides-layouts.ts";
 import { DEFAULT_THEME_ID, presetTheme, THEME_BLURBS, THEME_IDS, THEME_PRESETS } from "../shared/slides-theme.ts";
 import { writeTextAtomic } from "../main/atomic-write.ts";
+import { contentHash } from "../shared/files.ts";
 import { ASSET_MAX_BYTES, saveAssetBytes } from "../main/slides/assets.ts";
 import { isInside, pathUnderRoots, realpathInside } from "../main/path-boundary.ts";
 import { resolveImageSource } from "./image-source.ts";
@@ -33,8 +34,10 @@ import type { RequestBroker } from "./request-broker.ts";
  * （shared/slides-ops.ts）——agent 能做的与用户能做的不会各写一份。
  *
  * 文件读写在 agent 进程直做（同 write / edit 的边界；**路径必须落在工作区或附加目录内**，
- * 不是通用写盘后门）。写是「读 → 改 → 比对修改时间 → 原子 rename」：用户此刻在编辑器里也改着同一份，
- * 撞上就重读重试（≤5 次）；rename 之后编辑器靠文件监听并进来（比较后交换 + 三向合并，不丢用户的改动）。
+ * 不是通用写盘后门）。写是「读 → 改 → 写前重读比内容指纹 → 原子 rename」：用户此刻在编辑器里也改着同一份，
+ * 读完之后盘上变了就**不写**，回一条 `deck-conflict` 让模型重新 read 再施加（静默重试才是事故来源：
+ * 它把按旧页码算出来的改动施加到新内容上，或者整份覆盖掉用户刚落盘的那一页——2026-12-03 验收复现）。
+ * 写成功之后编辑器靠文件监听并进来（比较后交换 + 三向合并）。
  * 只有导出要主进程（PDF / PNG 要隐藏窗口），走 requestId 问答通道（照 browser_* 工具）。
  */
 
@@ -57,6 +60,39 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
+/**
+ * 写前重读发现盘上内容变了：**一个字节都没写**。形状照 `docs:write` 的 conflict
+ * （`{ ok:false, reason:"conflict", file }`），模型拿到的是文件现在的事实，好重新施加改动。
+ */
+export interface DeckConflictFile {
+  path: string;
+  text: string;
+  hash: string;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface DeckConflictResult {
+  ok: false;
+  reason: "conflict";
+  file: DeckConflictFile;
+}
+
+/** 盘上那份 deck 在 agent 读它之后被改过。code 进错误文本开头，模型靠它认这一类失败 */
+export class DeckConflictError extends Error {
+  readonly code = "deck-conflict";
+  readonly result: DeckConflictResult;
+
+  constructor(file: DeckConflictFile) {
+    super(
+      `deck-conflict: ${file.path} changed on disk after it was read (${file.size} bytes, hash ${file.hash}, modified ${new Date(file.modifiedAt).toISOString()}) — nothing was written. ` +
+        "Read it again with slides_read, then re-apply the same change to the current slides (page numbers and element ids may have moved).",
+    );
+    this.name = "DeckConflictError";
+    this.result = { ok: false, reason: "conflict", file };
+  }
+}
+
 export interface SlidesToolsOptions {
   /** 工作区根 */
   cwd: string;
@@ -71,6 +107,8 @@ export interface SlidesToolsOptions {
   attachedImages?: () => readonly string[];
   /** 读图额外允许的根（会话工作台、本会话附件副本、浏览器下载目录）；工作区与附加目录（writeRoots）恒允许 */
   imageReadRoots?: readonly string[];
+  /** 只为测试注入：读 → 改与写前重读之间的插入点，模拟用户在这几毫秒里也在编辑器里保存了一次 */
+  deckWriteHooks?: { beforeVerify?: (path: string) => void | Promise<void> };
 }
 
 function fail(message: string): never {
@@ -105,19 +143,28 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     return absolute;
   };
 
-  /** 读 → 改 → 比对 → 原子写，撞上别的写者就重试 */
+  /** 盘上那份 deck 的全文与指纹（写前重读用；small file，整份读一次不心疼） */
+  const readDeckFile = async (path: string): Promise<DeckConflictFile & { mode: number }> => {
+    const info = await stat(path);
+    if (info.size > DECK_MAX_BYTES) fail(`Presentation file is too large (${info.size} bytes)`);
+    const text = await readFile(path, "utf8");
+    return { path, text, hash: contentHash(text), size: info.size, modifiedAt: info.mtimeMs, mode: info.mode & 0o7777 };
+  };
+
+  /**
+   * 读 → 改 → **写前重读** → 原子写。指纹不同就不写：照 `docs:write` 的 conflict 回给模型，
+   * 由它 slides_read 之后重新施加。用内容指纹而不是 mtime / size：同秒同长度的改写（编辑器自动保存
+   * 常见）用那两项看不出来，而这里判错的代价是整份覆盖掉用户刚存的一页。
+   */
   const updateDeck = async <T>(path: string, mutate: (deck: Deck) => { deck: Deck; result: T }): Promise<{ deck: Deck; result: T }> => {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const before = await stat(path);
-      if (before.size > DECK_MAX_BYTES) fail(`Presentation file is too large (${before.size} bytes)`);
-      const parsed = parseDeck(await readFile(path, "utf8"));
-      const changed = mutate(parsed.deck);
-      const after = await stat(path);
-      if (after.mtimeMs !== before.mtimeMs || after.size !== before.size) continue;
-      await writeTextAtomic(path, serializeDeck(changed.deck), { mode: before.mode & 0o7777 });
-      return changed;
-    }
-    return fail("The presentation keeps changing underneath (the user is editing it); try again in a moment");
+    const before = await readDeckFile(path);
+    const changed = mutate(parseDeck(before.text).deck);
+    const next = serializeDeck(changed.deck);
+    await options.deckWriteHooks?.beforeVerify?.(path);
+    const current = await readDeckFile(path);
+    if (current.hash !== before.hash) throw new DeckConflictError(current);
+    await writeTextAtomic(path, next, { mode: current.mode });
+    return changed;
   };
 
   const openDetails = (path: string, force: boolean): { openPanel: OpenPanelHint } => ({
@@ -218,6 +265,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     description:
       "Add or replace slides: slides = [{ at, layout, slots, notes }] (or free-form elements); at = 1-based page (replaces; count + 1 appends) or \"append\". " +
       "Several slides per call; slots.image takes a path or \"attached\" (the user's picture). Fix the returned warnings by rewriting the slide shorter or splitting it. " +
+      "A concurrent change on disk returns `deck-conflict` (nothing written): slides_read, then re-apply. " +
       SKILL_HINT,
     parameters: {
       type: "object",
@@ -273,6 +321,8 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
           return { deck: written.deck, result: written };
         });
       } catch (cause) {
+        // 冲突原样抛：模型要靠 `deck-conflict` 与 file 事实（新 hash / mtime）决定重读，别包成普通句子
+        if (cause instanceof DeckConflictError) throw cause;
         // 版式用错（缺槽位、数量不对）时把这几个版式的说明一并回给模型，不必再去翻技能
         const used = [...new Set(entries.flatMap((entry) => (entry.layout !== undefined && isLayoutName(entry.layout) ? [entry.layout] : [])))];
         const reference = cause instanceof DeckOpError && used.length > 0 ? `\nLayout reference:\n${used.map((name) => `- ${LAYOUT_GUIDE[name]}`).join("\n")}` : "";
@@ -311,7 +361,8 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     label: "slides_edit",
     description:
       "Change part of a presentation: ops = list of { op: patch | add | delete | set_slide | delete_slide | move_slide | set_deck, slide, id, … } applied in order (id from slides_read). " +
-      "Fields per operation and the element format: `slides` skill.",
+      "Fields per operation and the element format: `slides` skill. " +
+      "A concurrent change on disk returns `deck-conflict` (nothing written): slides_read, then re-apply.",
     parameters: {
       type: "object",
       properties: {
@@ -333,6 +384,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
           return { deck: edited.deck, result: edited };
         });
       } catch (cause) {
+        if (cause instanceof DeckConflictError) throw cause;
         throw new Error(describeError(cause));
       }
       const { deck, result } = outcome;
@@ -431,6 +483,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
           return { deck: placed.deck, result: placed.element };
         });
       } catch (cause) {
+        if (cause instanceof DeckConflictError) throw cause;
         throw new Error(describeError(cause));
       }
       const el = outcome.result;

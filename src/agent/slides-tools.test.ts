@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
-import { createSlidesTools } from "./slides-tools.ts";
-import { parseDeck } from "../shared/slides.ts";
+import { parseDeck, serializeDeck } from "../shared/slides.ts";
+import { applyEdit, createDeck, type EditOp } from "../shared/slides-ops.ts";
+import { contentHash } from "../shared/files.ts";
+import { createSlidesTools, DeckConflictError } from "./slides-tools.ts";
 import { LAYOUT_GUIDE } from "../shared/slides-layouts.ts";
 import { readCommandCard, readOpenPanel } from "../shared/builtin-command.ts";
 
@@ -45,9 +47,10 @@ describe("slides tools", () => {
     assert.deepEqual(Object.keys(tools).sort(), ["slides_create", "slides_edit", "slides_export", "slides_insert_image", "slides_read", "slides_write"]);
     for (const name of ["slides_create", "slides_write"]) assert.match(tools[name]?.description ?? "", /read the `slides` skill/, `${name} 的描述要指路 slides 技能`);
     for (const name of ["slides_edit", "slides_export"]) assert.match(tools[name]?.description ?? "", /`slides` skill/, `${name} 的描述要指路 slides 技能`);
-    // 瘦身守门：描述合计 ≤2500 字符（此前 11.8k，单 slides_write 5.4k）；谁往描述里塞回版式清单，这里先红
+    // 瘦身守门：描述合计 ≤1950 字符（此前 11.8k，单 slides_write 5.4k；2026-12-04 两个写工具各加了一句
+    // deck-conflict 契约，+186）。谁往描述里塞回版式清单，这里先红
     const total = Object.values(tools).reduce((sum, tool) => sum + tool.description.length, 0);
-    assert.equal(total <= 1800, true, `slides 六个工具的描述合计 ${total} 字符，超了——细则写进 slides 技能，不写进描述`);
+    assert.equal(total <= 1950, true, `slides 六个工具的描述合计 ${total} 字符，超了——细则写进 slides 技能，不写进描述`);
     for (const tool of Object.values(tools)) assert.doesNotMatch(tool.description, /DESIGN RULES|1280×720/);
   });
 
@@ -138,14 +141,20 @@ describe("slides tools", () => {
     await assert.rejects(() => run("slides_insert_image", { path, slide: 4, image_path: "attached:3" }), /Only 1 attached image/);
   });
 
-  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", async () => {
+  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", async (t) => {
     const path = "花园城市新加坡.slides.json";
     await writeFile(join(outside, "secret.png"), PNG);
-    // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟
-    const parentRelative = `../${join(outside, "secret.png").split("/").slice(-2).join("/")}`;
+    // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟（Windows 路径要按两种分隔符切）
+    const parentRelative = `../${join(outside, "secret.png").split(/[\\/]/).slice(-2).join("/")}`;
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: parentRelative }), /outside the workspace/);
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join(outside, "secret.png") }), /outside the workspace/);
-    await symlink(join(outside, "secret.png"), join(dir, "link.png"));
+    try {
+      await symlink(join(outside, "secret.png"), join(dir, "link.png"));
+    } catch (cause) {
+      // Windows 非开发者模式 / 非管理员建不了符号链接：这一条退化为未验（realpathInside 另有它自己的用例）
+      t.diagnostic(`symlink 建不出来，跳过「符号链接指到工作区外」断言：${String(cause)}`);
+      return;
+    }
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: "link.png" }), /outside the workspace/);
     await assert.rejects(
       () => run("slides_write", { path, slides: [{ layout: "image-right", slots: { title: "x", bullets: ["a"], image: join(outside, "secret.png") } }] }),
@@ -227,6 +236,69 @@ describe("slides tools", () => {
       () => run("slides_write", { path, slides: [{ layout: "two-column", slots: { title: "对比" } }] }),
       (cause: unknown) => cause instanceof Error && /needs slots\.columns/.test(cause.message) && cause.message.includes(`Layout reference:\n- ${LAYOUT_GUIDE["two-column"]}`),
     );
+  });
+
+  it("写前重读：盘上指纹变了就不写，回 deck-conflict（带新 hash / mtime），文件一个字节不动", async () => {
+    const broker = new RequestBroker(() => undefined);
+    const path = join(dir, "冲突.slides.json");
+    const base = serializeDeck(createDeck({ title: "冲突" }));
+    await writeFile(path, base);
+    // 与 base **同长度**、只差一个字符：mtime / size 比对看不出来，只有内容指纹能抓住
+    let external = base.replace("冲突", "沖突");
+    assert.equal(external.length, base.length);
+    const hooked = Object.fromEntries(
+      createSlidesTools(broker, "s3", {
+        cwd: dir,
+        writeRoots: [dir],
+        workspaceId: "w1",
+        deckWriteHooks: {
+          beforeVerify: async (target) => {
+            if (target === path) await writeFile(target, external, "utf8");
+          },
+        },
+      }).map((tool) => [tool.name, tool]),
+    );
+    const call = async (name: string, params: Record<string, unknown>) => {
+      const result = await (hooked[name] as ToolDefinition).execute("t", params as never, undefined, undefined, undefined as never);
+      const first = result.content[0];
+      return first !== undefined && first.type === "text" ? first.text : "";
+    };
+    const writeConflict = async (name: string, params: Record<string, unknown>) => {
+      await assert.rejects(
+        () => call(name, params),
+        (cause: unknown) => {
+          assert.ok(cause instanceof DeckConflictError, `${name} 要抛 DeckConflictError`);
+          assert.equal(cause.code, "deck-conflict");
+          assert.equal(cause.result.ok, false);
+          assert.equal(cause.result.reason, "conflict");
+          assert.equal(cause.result.file.path, path);
+          assert.equal(cause.result.file.text, external);
+          assert.equal(cause.result.file.hash, contentHash(external));
+          assert.equal(cause.result.file.size, Buffer.byteLength(external));
+          assert.ok(cause.result.file.modifiedAt > 0);
+          assert.match(cause.message, /deck-conflict: .*changed on disk/);
+          assert.match(cause.message, /slides_read/);
+          return true;
+        },
+      );
+      // 冲突 = 没写：盘上还是用户刚存的那一份
+      assert.equal(await readFile(path, "utf8"), external);
+    };
+    await writeConflict("slides_write", { path, slides: [{ elements: [{ kind: "text", html: "agent 新页" }] }] });
+    // 第二次外部保存（内容得真的再变一次，否则第二次就不算冲突）—— slides_edit 走同一道闸
+    external = base.replace("冲突", "衝突");
+    await writeConflict("slides_edit", { path, ops: [{ op: "set_slide", slide: 1, notes: "agent 备注" }] });
+  });
+
+  it("没有并发改动：写成功，盘上字节就是 serializeDeck 对改动后 Deck 的输出（happy path 不变）", async () => {
+    const path = join(dir, "happy.slides.json");
+    await writeFile(path, serializeDeck(createDeck({ title: "happy" })));
+    const before = parseDeck(await readFile(path, "utf8")).deck;
+    const op: EditOp = { op: "set_slide", slide: 1, notes: "没有并发" };
+    const out = await run("slides_edit", { path, ops: [op] });
+    assert.match(out.text, /Applied 1 change/);
+    // 逐字节：与「在同一个 Deck 上跑 applyEdit 再序列化」完全一致（今天的行为）
+    assert.equal(await readFile(path, "utf8"), serializeDeck(applyEdit(before, [op]).deck));
   });
 
   it("export：走 broker，带 workspaceId，返回卡片", async () => {
