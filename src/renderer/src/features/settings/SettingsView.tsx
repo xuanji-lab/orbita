@@ -60,6 +60,7 @@ import { SettingGroup, SettingRow } from "./SettingRow";
 import { WordExportSettings } from "./WordExportSettings";
 import { Segmented, SelectButton, Switch } from "./SettingControls";
 import { UpdateCard } from "./UpdateCard";
+import { AppIconSettings } from "./app-icon/AppIconSettings";
 import { useChatStatusFlag } from "../context/chat-status-flag.ts";
 import { ProvidersView } from "./ProvidersView";
 import { ThemePicker } from "./ThemeCard";
@@ -277,6 +278,7 @@ export function SettingsView(props: {
             highlightChore={highlightChore}
             onHighlightConsumed={() => setHighlightChore(false)}
             onOpenProviders={() => props.onTab("providers")}
+            workspaces={props.workspaces}
           />
         </div>
       )}
@@ -316,6 +318,8 @@ function General(props: {
   starredModels: readonly ModelPair[];
   onToggleStarModel: (pair: ModelPair) => void;
   onChange: (patch: SettingsPatch) => void;
+  /** 应用图标「用户主智能体的星球」要列各工作区的主星 */
+  workspaces: readonly Workspace[];
   /** 迁移页三步清单第②步跳过来时：滚到家务活模型行、短暂高亮、焦点落到选择器 */
   highlightChore?: boolean;
   onHighlightConsumed?: () => void;
@@ -497,6 +501,8 @@ function General(props: {
           />
         </SettingRow>
       </SettingGroup>
+      {/* 应用图标 DIY：紧跟外观，同属「它长什么样」 */}
+      <AppIconSettings applied={props.settings.appIcon} workspaces={props.workspaces} onChange={props.onChange} />
       {/* 原来的 Context / Git / Sessions 各只有一两行，三个分组标题比内容还显眼；
           它们调的都是「agent 怎么干活」，并成一组（实验开关与功能清单已搬到独立的实验功能 Tab） */}
       <SettingGroup label={t.settings.agent}>
