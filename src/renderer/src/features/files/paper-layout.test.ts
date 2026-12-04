@@ -73,6 +73,24 @@ describe("生效布局：工作台没开 / 窗口太窄时退回对话为主", (
     );
   });
 
+  test("用户在 B 里又展开侧栏：扣掉侧栏再比 1200，放不下就退回 A，侧栏收起 B 自己回来", () => {
+    // 1200 窗口 + 侧栏 288 + 缝 12：剩 900 < 1200 → A（不这样对话栏会被压到 232）
+    strictEqual(
+      effectivePaperLayout({ wanted: "paper", windowWidth: 1200, workbenchOpen: true, sidebarSpace: 300 }),
+      "chat",
+    );
+    // 1600 窗口展开侧栏仍够：B 保持
+    strictEqual(
+      effectivePaperLayout({ wanted: "paper", windowWidth: 1600, workbenchOpen: true, sidebarSpace: 300 }),
+      "paper",
+    );
+    // 侧栏收起（sidebarSpace 0）：同一扇 1200 窗口回到 B
+    strictEqual(
+      effectivePaperLayout({ wanted: "paper", windowWidth: 1200, workbenchOpen: true, sidebarSpace: 0 }),
+      "paper",
+    );
+  });
+
   test("文件面板没开 → 退回 A（B 的主位就是稿件工作台）", () => {
     strictEqual(
       effectivePaperLayout({ wanted: "paper", windowWidth: 2000, workbenchOpen: false }),

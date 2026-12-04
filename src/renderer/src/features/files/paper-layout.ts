@@ -81,16 +81,22 @@ export function recallPaperLayout(memory: PaperLayoutMemory, sessionKey: string)
  * 降级成对话为主，但不清掉选择——窗口再宽回来、工作台重新打开时 B 自己回来。
  *
  * - 没有打开文件面板：布局 B 的主位是稿件工作台，工作台不在就没有 B；
- * - 窗口窄于 PAPER_MIN_WINDOW：见该常量的注释（三块都读不了）。
+ * - 窗口窄于 PAPER_MIN_WINDOW：见该常量的注释（三块都读不了）；用户在 B 里又展开侧栏时扣掉侧栏再比。
  */
 export function effectivePaperLayout(input: {
   wanted: PaperLayout;
   windowWidth: number;
   workbenchOpen: boolean;
+  /**
+   * 用户在 B 里又展开的侧栏占掉的宽（侧栏宽 + 缝；没展开 / 是进 B 前就开着的 = 0）。
+   * B 进场时自己会收侧栏，所以「窗口 ≥ 1200」默认就是「pane ≥ 1140」；用户再把侧栏展开，
+   * 同一扇窗口里三块又放不下了（1200 窗口对话栏被压到 232），同一条理由退回对话为主。
+   */
+  sidebarSpace?: number;
 }): PaperLayout {
   if (input.wanted !== "paper") return "chat";
   if (!input.workbenchOpen) return "chat";
-  if (input.windowWidth < PAPER_MIN_WINDOW) return "chat";
+  if (input.windowWidth - (input.sidebarSpace ?? 0) < PAPER_MIN_WINDOW) return "chat";
   return "paper";
 }
 
