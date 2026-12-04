@@ -60,28 +60,54 @@ export function pdfTabFacts(input: {
  * - 一个都不剩、且**用户没关过**（collapsed=false）→ 打开全部产物：
  *   新项目 / 第一次编出 PDF 时 PDF 标签就该在场。**默认就是打开**——与窗口宽、
  *   布局无关（1200 宽的布局 A 也照样有标签，窄只影响点开时是并排还是单栏）；
- * - 用户关过 → 保持关着（哪怕又编了一版）：关掉是明确的意愿，不该被下一次编译推翻。
+ * - 用户关过 → 保持关着（哪怕又编了一版）：关掉是明确的意愿，不该被下一次编译推翻；
+ * - **已经作为文件标签开着的那份 PDF 不再开 PDF 标签**（fileTabs）：同一个文件不在
+ *   两处。点引用时面板可能还不知道项目（pdfFacts 还空）就先开了文件标签，等项目
+ *   事实到了这里，否则会长出第二个同名的标签（真机：一条引用点出一个 main.pdf
+ *   文件标签 + 一个 main.pdf PDF 标签，两个都 aria-selected，其中一个 0×0）。
  */
 export function reconcilePdfTabs(input: {
   open: readonly string[];
   facts: readonly PdfTabFact[];
   /** 这个会话里用户主动关掉过 PDF 标签 */
   collapsed: boolean;
+  /** 此刻作为**文件标签**开着的路径（这些不该再长出一个 PDF 标签） */
+  fileTabs: readonly string[];
 }): string[] {
   if (input.facts.length === 0) return [];
+  // 同一个文件不在两处：已经在文件标签里的那份不进 PDF 标签清单（反过来，如果
+  // 它本来是 PDF 标签、现在又开了文件标签，这一轮也会把 PDF 标签退掉，只留一个）
+  const openable = input.facts.filter(
+    (fact) => !input.fileTabs.some((path) => samePath(path, fact.path)),
+  );
   const kept: string[] = [];
   for (const path of input.open) {
-    const match = input.facts.find((fact) => samePath(fact.path, path));
+    const match = openable.find((fact) => samePath(fact.path, path));
     if (match !== undefined && !kept.includes(match.path)) kept.push(match.path);
   }
   if (kept.length > 0) return kept;
   if (input.collapsed) return [];
-  return input.facts.map((fact) => fact.path);
+  return openable.map((fact) => fact.path);
 }
 
 /** 关一个 PDF 标签（关掉最后一个 = 第二栏收掉）。返回新数组，不改传入值 */
 export function closePdfTab(open: readonly string[], path: string): string[] {
   return open.filter((item) => !samePath(item, path));
+}
+
+/**
+ * 去掉与「开着的 PDF 标签」同路径的**文件标签**：同一个文件不在两处。
+ *
+ * PDF 标签可能从好几条路径长出来（引用卡、SyncTeX 定位、工具条开关键），每一条都
+ * 先查一遍「文件标签里是不是已经有它」会把同一条规则抄四遍；统一在标签状态上收口。
+ * 只可能比掉 PDF 标签：文件标签由 `openTab` 建，PDF 标签在这一层不存在。
+ */
+export function withoutOpenPdfTabs<T extends { path: string }>(
+  tabs: readonly T[],
+  openPdfPaths: readonly string[],
+): T[] {
+  if (openPdfPaths.length === 0) return [...tabs];
+  return tabs.filter((tab) => !openPdfPaths.some((path) => samePath(path, tab.path)));
 }
 
 /**

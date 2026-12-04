@@ -39,6 +39,7 @@ import { declaredBibFiles } from "./bibliography.ts";
 import { collectCiteLibrary, scanBibFiles } from "./library.ts";
 import { appendBibEntry, bibKeyBase, formatBibEntry, uniqueBibKey } from "./entry.ts";
 import { parseBibtex } from "./bib.ts";
+import { unescapeTex } from "./tex-escape.ts";
 
 /** 要写的那一份：绝对路径 + 现在是否存在 */
 interface BibTarget {
@@ -241,11 +242,6 @@ export function normalizeArxiv(value: string | null): string | null {
   if (value === null) return null;
   const trimmed = unescapeTex(value).trim().replace(/^arxiv:\s*/i, "").replace(/v\d+$/i, "");
   return trimmed === "" ? null : trimmed.toLowerCase();
-}
-
-/** `\_` → `_`、`\&` → `&`：只还原我们写进 .bib 的那几个字符 */
-function unescapeTex(value: string): string {
-  return value.replace(/\\([&%_#$])/g, "$1");
 }
 
 /**

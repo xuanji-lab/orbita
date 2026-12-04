@@ -14,6 +14,7 @@ import {
   reconcilePdfTabs,
   recallPdfCollapsed,
   rememberPdfCollapsed,
+  withoutOpenPdfTabs,
 } from "./pdf-tab.ts";
 
 const output = (path: string, patch: Partial<LatexOutput> = {}): LatexOutput => ({
@@ -76,17 +77,17 @@ describe("reconcilePdfTabs —— 开 / 刷新 / 关", () => {
   });
 
   test("没开过、也没关过 → 自动打开全部产物", () => {
-    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed: false }), ["/p/main.pdf"]);
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed: false, fileTabs: [] }), ["/p/main.pdf"]);
   });
 
   test("用户关过 → 再编译也不自己重开（关掉是明确意愿）", () => {
-    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed: true }), []);
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed: true, fileTabs: [] }), []);
   });
 
   test("有 PDF 就有标签：没表过态（新会话 / 窄窗）一律默认打开", () => {
     // 默认只看记忆：没记过 = false（没关过）——与窗口宽 / 布局无关
     const collapsed = recallPdfCollapsed(new Map(), "s-new");
-    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed }), ["/p/main.pdf"]);
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed, fileTabs: [] }), ["/p/main.pdf"]);
   });
 
   test("关掉后再编译（产物换了 mtime）→ 仍然关着", () => {
@@ -94,23 +95,48 @@ describe("reconcilePdfTabs —— 开 / 刷新 / 关", () => {
       projectPdf: { path: "/p/main.pdf", modifiedAt: 2_000 },
       outputs: [output("/p/main.pdf", { primary: true, modifiedAt: 2_000 })],
     });
-    assert.deepEqual(reconcilePdfTabs({ open: [], facts: refreshed, collapsed: true }), []);
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts: refreshed, collapsed: true, fileTabs: [] }), []);
   });
 
   test("重新编译：路径没变 → 还是同一个标签（不重开、不换位）", () => {
-    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts, collapsed: false }), ["/p/main.pdf"]);
+    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts, collapsed: false, fileTabs: [] }), ["/p/main.pdf"]);
   });
 
   test("产物换成另一个路径（改了 jobname / outDir）→ 旧标签退场，新产物按记忆决定", () => {
     const next = pdfTabFacts({ projectPdf: { path: "/p/build/thesis.pdf", modifiedAt: 2 }, outputs: null });
-    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: next, collapsed: false }), [
+    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: next, collapsed: false, fileTabs: [] }), [
       "/p/build/thesis.pdf",
     ]);
-    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: next, collapsed: true }), []);
+    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: next, collapsed: true, fileTabs: [] }), []);
   });
 
   test("产物消失（清理 / 换项目）→ 标签收掉", () => {
-    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: [], collapsed: false }), []);
+    assert.deepEqual(reconcilePdfTabs({ open: ["/p/main.pdf"], facts: [], collapsed: false, fileTabs: [] }), []);
+  });
+
+  test("同一份 PDF 已经作为文件标签开着 → 不再长出第二个（同名）标签", () => {
+    // 2026-11 引用跳转验收：项目事实还没到时先开了文件标签，事实到了又开 PDF 标签，
+    // 标签条里两个 main.pdf、两个都 aria-selected，其中一个 0×0
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts, collapsed: false, fileTabs: ["/p/main.pdf"] }), []);
+    // 已经开着 PDF 标签、同一份又出现在文件标签里：留下文件标签（两边都有时只留一个）
+    assert.deepEqual(
+      reconcilePdfTabs({ open: ["/p/main.pdf"], facts, collapsed: false, fileTabs: ["/p/main.pdf"] }),
+      [],
+    );
+    // 只跳过那一份：其他产物照常打开
+    const two = pdfTabFacts({
+      projectPdf: { path: "/p/main.pdf", modifiedAt: 1 },
+      outputs: [output("/p/main.pdf", { primary: true }), output("/p/appendix.pdf")],
+    });
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts: two, collapsed: false, fileTabs: ["/p/main.pdf"] }), [
+      "/p/appendix.pdf",
+    ]);
+    // 路径写法不同（反斜杠 / 盘符大小写）也算同一份
+    const win = pdfTabFacts({
+      projectPdf: { path: "C:\\Paper\\main.pdf", modifiedAt: 1 },
+      outputs: null,
+    });
+    assert.deepEqual(reconcilePdfTabs({ open: [], facts: win, collapsed: false, fileTabs: ["c:/paper/main.pdf"] }), []);
   });
 });
 
@@ -141,6 +167,20 @@ describe("closePdfTab / pdfPanePathOf", () => {
       pdfPanePathOf({ open: ["/p/main.pdf"], facts, activePdfPath: "/p/appendix.pdf" }),
       "/p/main.pdf",
     );
+  });
+
+  test("同名文件标签给 PDF 标签让位：只删同路径的，别的标签不动", () => {
+    const tabs = [
+      { path: "/p/main.tex" },
+      { path: "/p/build/main.pdf" },
+      { path: "/p/notes.bib" },
+    ];
+    const next = withoutOpenPdfTabs(tabs, ["/p/build/main.pdf"]);
+    assert.deepEqual(next.map((tab) => tab.path), ["/p/main.tex", "/p/notes.bib"]);
+    assert.equal(tabs.length, 3, "不改传入的数组");
+    // 没有开着的 PDF 标签 / 路径写法不同：都不该乱删
+    assert.equal(withoutOpenPdfTabs(tabs, []).length, 3);
+    assert.equal(withoutOpenPdfTabs(tabs, ["/p/build/other.pdf"]).length, 3);
   });
 });
 

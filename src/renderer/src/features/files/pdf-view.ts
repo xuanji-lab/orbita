@@ -228,6 +228,34 @@ export function scrollTopForPage(boxes: readonly PageBox[], page: number, offset
   return Math.max(0, (boxes[index]?.top ?? 0) - offset);
 }
 
+/**
+ * 引用跳转这一拍该做什么（PdfView 的跳转 effect 用它裁决）。
+ *
+ * 为什么需要它：跳转到达时，面板可能刚被这一下点击创建（PDF 从「没开」变成「开着」），
+ * 文档还在解析、收件区还没量到宽度——这时页元素是 0 高，`scrollIntoView` 静默落空，
+ * 而 effect 的依赖只有 token 与 status，之后不会再跑，跳转就永远丢了（2026-11 验收：
+ * 第一次点引用停在页 1、scrollTop 0，第二次才跳对）。所以：
+ * - `wait`：还差排版（文档没 ready / 目标页还是 0 高 / 滚动层没高度）——把这一跳挂着，
+ *   等下一次依赖变化（尺寸、缩放、状态）再做；
+ * - `scroll`：现在滚到目标页；落点是 `PdfPage` 报回来的（onHighlight），它把 token
+ *   记成 applied，之后的重排不再抢滚动条（否则改一次窗口大小就把人从原文甩到页首）；
+ * - `idle`：没有跳转，或这一跳已经落地。
+ */
+export type PdfJumpAction = "idle" | "wait" | "scroll";
+
+export function jumpAction(input: {
+  /** 本次渲染请求的跳转（null = 没有） */
+  jumpToken: number | null;
+  /** 已经完成落点回报的那一跳（null = 还没落过） */
+  appliedToken: number | null;
+  /** 文档 ready 且目标页 / 滚动层都有高度 */
+  ready: boolean;
+}): PdfJumpAction {
+  if (input.jumpToken === null) return "idle";
+  if (input.jumpToken === input.appliedToken) return "idle";
+  return input.ready ? "scroll" : "wait";
+}
+
 /** 一页里的一处命中：归一化串上的 [start, end)（与引用高亮同一把尺子） */
 export interface PdfMatch {
   start: number;

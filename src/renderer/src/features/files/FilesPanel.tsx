@@ -57,6 +57,7 @@ import {
   reconcilePdfTabs,
   recallPdfCollapsed,
   rememberPdfCollapsed,
+  withoutOpenPdfTabs,
 } from "./pdf-tab.ts";
 import { latexContextOf } from "./latex-context.ts";
 import { useCiteLibrary } from "./useCiteLibrary.ts";
@@ -870,12 +871,34 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   useEffect(() => {
     // 没关过 = 打开（默认值在 recallPdfCollapsed 里：没记过就是 false）。
     // 关掉是明确的意愿，重新编译 / 换布局都不推翻它。
+    // 已作为文件标签开着的那份 PDF 不再开 PDF 标签（同一个文件不在两处），
+    // 否则「项目还没被识别时点了一条引用」会先开文件标签、事实到了再长出一个同名标签。
     const collapsed = recallPdfCollapsed(pdfMemoryRef.current, pdfMemoryKey);
+    const fileTabs = tabs.map((tab) => tab.path);
     setPdfOpen((prev) => {
-      const next = reconcilePdfTabs({ open: prev, facts: pdfFacts, collapsed });
+      const next = reconcilePdfTabs({ open: prev, facts: pdfFacts, collapsed, fileTabs });
       return samePathList(prev, next) ? prev : next;
     });
-  }, [pdfFactsKey, pdfFacts, pdfMemoryKey]);
+  }, [pdfFactsKey, pdfFacts, pdfMemoryKey, tabs]);
+
+  /**
+   * 同一个文件不在两处：PDF 标签一旦开着，同名文件标签就退场。
+   *
+   * 引用卡的跳转有自己的一条复用规则（先看文件标签，再谈 PDF 标签）；但 PDF 标签还
+   * 会从 SyncTeX 定位 / 工具条开关键长出来，那几条路径不查文件标签，于是在「先开了
+   * main.pdf 文件标签、再点一次在 PDF 中定位」时会多出一个同名标签（两个都选中、
+   * 其中一个 0×0）。统一在标签状态上收口：不管谁开的 PDF 标签，文件标签都让位。
+   * 文件标签里的 PDF 没有编辑器（没有未保存内容），直接收不会丢字。
+   */
+  useEffect(() => {
+    if (pdfOpen.length === 0 || tabs.length === 0) return;
+    const next = withoutOpenPdfTabs(tabs, pdfOpen);
+    if (next.length === tabs.length) return;
+    setTabs(next);
+    setActivePath((current) =>
+      current !== null && next.some((tab) => tab.path === current) ? current : (next[0]?.path ?? null),
+    );
+  }, [pdfOpen, tabs]);
 
   const closePdfTabAt = useCallback(
     (path: string): void => {
@@ -1354,6 +1377,13 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
    * 双击 / Enter 同一动作（标签复用，幂等）。浮层里点了文件 = 挑选完成：浮层
    * 自动收起——窄侧事实来自 ResizeObserver 的缓存，不在这里量宽度做显示判定 */
   const openFile = (root: FileRoot, path: string): void => {
+    // 已经是开着的 PDF 标签：点它 = 看那份 PDF（单栏 / 并排由既有的焦点规则管），
+    // 不再为它多开一个同名文件标签（同一个文件不在两处；两个标签都标成选中、
+    // 其中一个还是 0×0 的隐形预览——2026-11 引用跳转验收抓到的形态）。
+    if (pdfOpen.some((item) => samePath(item, path))) {
+      openPdfTab(path);
+      return;
+    }
     if (path === activePath) {
       // 再点已激活的文件 = 从浮层里挑完了：收起树（2026-10-11 的既有行为，
       // 加切走闸门时一度被 `return` 吞掉——评审 R4）；也是从单栏 PDF 点回源码
@@ -1685,7 +1715,17 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     }
     setActionError(null);
     // 跳到的是这个项目产出的 PDF：开它的 **PDF 标签**（右栏），而不是再开一个
-    // 与 PDF 标签重复的文件标签——同一个文件不该活在两处
+    // 与 PDF 标签重复的文件标签——同一个文件不在两处。
+    // 但它**已经作为文件标签开着**时就复用那个标签（不再长第二个标签：同一个文件
+    // 两边各一份、两个都标成选中，其中一个还是 0×0 的隐形预览）。切换用**标签自己的
+    // 路径写法**：activeTab 按字面比路径，引用给的写法可能反斜杠 / 正斜杠不同，拿它去
+    // 切会切到一个不存在的键（标签全不选中、右栏空白）。
+    const asFileTab = tabs.find((tab) => samePath(tab.path, path));
+    if (asFileTab !== undefined) {
+      switchTo(asFileTab.path);
+      setJump(citeFocus);
+      return;
+    }
     if (pdfFacts.some((fact) => samePath(fact.path, path))) {
       openPdfTab(path);
       setJump(citeFocus);
@@ -1695,7 +1735,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     switchTo(path);
     if (narrowRef.current) setTreeOn(false);
     setJump(citeFocus);
-  }, [citeFocus, sessionId, hostRoots, tree.rootsLoading, t, pdfFacts, openPdfTab]);
+  }, [citeFocus, sessionId, hostRoots, tree.rootsLoading, t, pdfFacts, openPdfTab, tabs, switchTo]);
 
   // 左栏（专注 / 浏览态的文件树）双击打开：与 citeFocus 同一套——找到路径所在的根
   // （额外预览根让专注工作区总在清单里），开它的标签；根清单没回来先等

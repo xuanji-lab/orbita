@@ -23,6 +23,7 @@ import {
   type CiteVerifyIdentifier,
 } from "../../shared/cite.ts";
 import { searchCite } from "./search.ts";
+import { unescapeTex } from "./tex-escape.ts";
 
 /** 核验依赖：测试注入 `search`（不打网络）；默认就是在线检索那一条通道 */
 export interface CiteVerifyDeps {
@@ -60,11 +61,19 @@ export function titlesAgree(left: string | null, right: string | null): boolean 
   return longer.includes(shorter);
 }
 
-/** 用哪个标识查：DOI > arXiv 号 > 标题。都没有时 null（无从查起） */
+/**
+ * 用哪个标识查：DOI > arXiv 号 > 标题。都没有时 null（无从查起）。
+ *
+ * **值先还原 TeX 转义**：`.bib` 里的字段是盘上的原文，而我们自己写条目时就把
+ * `_ & % # $` 转义了（`escapeBib`）。原样送给 Crossref 就是把 `10.…6\_13` 当成
+ * DOI——那不是一个 DOI，接口只会回 404，界面却报「Crossref 与 arXiv 都没有这条
+ * 记录」，让用户删掉一条**正确**的文献（2026-11 验收）。还原放在这里、只做一次：
+ * 这是标识产生的地方；`search.ts` 的 HTTP 层不该知道 BibTeX 的转义规则。
+ */
 export function verifyIdentifierOf(entry: CiteEntry): CiteVerifyIdentifier | null {
-  if (entry.doi !== null && entry.doi.trim() !== "") return { kind: "doi", value: entry.doi.trim() };
-  if (entry.eprint !== null && entry.eprint.trim() !== "") return { kind: "arxiv", value: entry.eprint.trim() };
-  if (entry.title !== null && entry.title.trim() !== "") return { kind: "title", value: entry.title.trim() };
+  if (entry.doi !== null && entry.doi.trim() !== "") return { kind: "doi", value: unescapeTex(entry.doi.trim()) };
+  if (entry.eprint !== null && entry.eprint.trim() !== "") return { kind: "arxiv", value: unescapeTex(entry.eprint.trim()) };
+  if (entry.title !== null && entry.title.trim() !== "") return { kind: "title", value: unescapeTex(entry.title.trim()) };
   return null;
 }
 
