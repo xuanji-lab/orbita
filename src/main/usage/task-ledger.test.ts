@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,12 @@ import { taskRecordOf, type StoredTask } from "./task-cost.ts";
 const TZ = "Asia/Singapore";
 const DAY1 = Date.UTC(2026, 9, 20, 4); // 2026-10-20 12:00 SGT
 const DAY2 = Date.UTC(2026, 9, 21, 4);
+/**
+ * 测试里的「现在」钉在夹具日期之后几天。账本的去重表只留「现在」往前 14 天（pruneSeen 读 Date.now），
+ * 夹具写死在 2026-10-20 / 21；不钉的话，真实日期一过 2026-11-04 这些消息就落到窗口外、刚记下就被剪掉，
+ * 重复的那一条又记一次——测的是窗口，不是去重。只 mock Date，不碰 setImmediate（回填的时间片要真让）。
+ */
+const NOW = Date.UTC(2026, 9, 24, 4);
 
 function reply(id: string, timestamp: number, model: string, level: ThinkingLevel, cost = 0.01, provider = "p"): SessionRecord {
   return {
@@ -76,9 +82,11 @@ function bySession(tasks: readonly StoredTask[]): Record<string, StoredTask[]> {
 
 let dir = "";
 beforeEach(async () => {
+  mock.timers.enable({ apis: ["Date"], now: NOW });
   dir = await mkdtemp(join(tmpdir(), "orbita-task-ledger-"));
 });
 afterEach(async () => {
+  mock.timers.reset();
   await rm(dir, { recursive: true, force: true });
 });
 
