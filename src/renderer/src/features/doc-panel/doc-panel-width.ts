@@ -1,3 +1,5 @@
+import { CHAT_COLUMN_ABS_MIN, CHAT_COLUMN_MIN } from "../../../../shared/settings.ts";
+
 /**
  * 右栏显示文档 / 演示文稿时的宽度规则（纯函数，单测钉）。
  *
@@ -9,17 +11,17 @@
  * 输入框按钮不重叠、引用芯片有正文）；还不够就把面板挤窄到 300 为止（聊天输入框完整可用）；
  * 面板 300 之后聊天列还可以再让到 330（输入框仍完整可用）；连「面板 300 + 聊天 330」都放不下（pane < 630，
  * 窗口约 < 710，低于应用最小窗口宽，实际出不来）才转右侧覆盖层——覆盖层会盖住输入框右半、发送键在那边。
- * 覆盖层会盖住聊天列右侧——所以打开面板时 App 先自动收起左侧栏（见 App 的 docSidebar 逻辑），收完还放不下才到这一步。
- * 其它右栏页不走这里（它们的规则在 clampRightPanelWidth）。
+ * 覆盖层会盖住聊天列右侧——所以打开面板时 App 先自动收起左侧栏（见 App 的 panelSidebar 逻辑，普通右栏页同一条），收完还放不下才到这一步。
+ * 其它右栏页不走这里（它们的规则在 shell/right-panel-layout.ts，对话列的两条底线与这里共用同一组数）。
  */
 export const DOC_PANEL_FRACTION = 0.58;
-export const DOC_CHAT_MIN = 480;
+export const DOC_CHAT_MIN = CHAT_COLUMN_MIN;
 export const DOC_CHAT_HARD_MIN = 410;
 export const DOC_PANEL_FLOOR = 420;
 /** 窗口再窄时面板可以被挤到的最窄宽（聊天列守硬底线 410 不动）；再窄才转覆盖层 */
 export const DOC_PANEL_SQUEEZE = 300;
 /** 聊天列的绝对底线：再窄输入框放不下（发送键会被挤没）。面板已挤到 300 时聊天列可以让到这里 */
-export const DOC_CHAT_ABS_MIN = 330;
+export const DOC_CHAT_ABS_MIN = CHAT_COLUMN_ABS_MIN;
 export const DOC_OVERLAY_MAX = 640;
 /** 覆盖层态下聊天输入框要露出来的最小宽（输入框按钮不重叠的实测下限）+ 右栏图标条与边距 */
 export const DOC_INPUT_MIN = 410;
