@@ -10,7 +10,8 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { TerminalInfo } from "@shared/terminal";
 import { api } from "../../api.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { CONSERVATIVE_CONPTY_BUILD, readTerminalMetrics, readTerminalTheme } from "./terminal-theme.ts";
 import { shouldTerminalTakeFocus } from "./terminal-tabs.ts";
 
@@ -37,6 +38,7 @@ export function TerminalView(props: {
   onPasted?: () => void;
 }) {
   const t = useT();
+  const language = useLocale();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   /** 已经画完 snapshot、可以接收粘贴了（create + 重放都完成） */
@@ -189,7 +191,7 @@ export function TerminalView(props: {
       } catch (error) {
         if (disposed) return;
         restoring = false;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = failMessage(error, t, language);
         terminal.write(`\r\n\x1b[31m${t.terminal.spawnFailed(message)}\x1b[0m\r\n`);
       }
     })();

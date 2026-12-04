@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { MemoryEntryType, MemoryEntryView } from "@shared/memory";
 import { Icon, type IconName } from "../../shell/Icon";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { formatMemoryDate, isRevertMuted, memoryUndoActions } from "./memory-view.ts";
 import { mutateMemory } from "./useMemory.ts";
 import "./memory.css";
@@ -39,6 +40,7 @@ export function MemoryEntryCard(props: {
   showTypeIcon?: boolean;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { entry, token } = props.view;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(entry.text);
@@ -57,7 +59,7 @@ export function MemoryEntryCard(props: {
     setProblem(null);
     const outcome = await mutateMemory(mutation);
     setBusy(false);
-    if (!outcome.ok) setProblem(t.memory.failed(outcome.error));
+    if (!outcome.ok) setProblem(t.memory.failed(failMessage(outcome.error, t, locale)));
     return outcome.ok;
   };
 

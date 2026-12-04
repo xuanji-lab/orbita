@@ -1,4 +1,5 @@
 import { describe, it, before, after } from "node:test";
+import { uiFailureOf } from "../../shared/failure.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,8 +44,20 @@ describe("saveAssetBytes", () => {
 
   it("不是图片 / 空文件 / 超大 → 拒绝", async () => {
     const deck = join(dir, "d.slides.json");
-    await assert.rejects(() => saveAssetBytes(deck, "a.png", Buffer.from("hello world, not an image at all....")), /不是支持的图片/);
-    await assert.rejects(() => saveAssetBytes(deck, "a.png", new Uint8Array(0)), /空的/);
-    await assert.rejects(() => saveAssetBytes(deck, "a.png", { length: 40 * 1024 * 1024 } as unknown as Uint8Array), /太大/);
+    // 主进程只回原因码（句子在 renderer 拼）
+    const codeOf = async (run: () => Promise<unknown>): Promise<string | null> => {
+      try {
+        await run();
+        return null;
+      } catch (cause) {
+        return uiFailureOf(cause)?.code ?? null;
+      }
+    };
+    assert.equal(await codeOf(() => saveAssetBytes(deck, "a.png", Buffer.from("hello world, not an image at all...."))), "slides-asset-unsupported-list");
+    assert.equal(await codeOf(() => saveAssetBytes(deck, "a.png", new Uint8Array(0))), "slides-asset-empty");
+    assert.equal(
+      await codeOf(() => saveAssetBytes(deck, "a.png", { length: 40 * 1024 * 1024 } as unknown as Uint8Array)),
+      "slides-asset-too-large-mb",
+    );
   });
 });

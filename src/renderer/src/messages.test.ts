@@ -104,6 +104,14 @@ const ALLOWED_LATIN = new Set([
   // 文档格式名（PDF 预览与引用、docx 轻量编辑）
   "PDF",
   "docx",
+  // 文档面板「只能打开文档文件」一句里的扩展名（2026-12-02 从主进程迁进 zh 表，逐字保留）
+  "md",
+  "markdown",
+  "txt",
+  "slides.json",
+  // 模型服务页：pi 的 OAuth 登录（产品名，2026-12-02 从主进程迁进 zh 表，逐字保留）
+  "pi",
+  "OAuth",
   // 其他应用的名字（docx 只读 / 密码提示里指的就是 Word）
   "Word",
   // 格式记号（环境变量 / 请求头一行的写法，原样照填）
@@ -288,6 +296,28 @@ const ALLOWED_LATIN = new Set([
   "Esc",
   "Tab",
   "Cmd",
+  // 星系设计 / 生成形象与子智能体档案（2026-12-03 从主进程搬进 messages，原文逐字未改）：
+  // 插件名、planet/ 下的目录与文件名、插件账本的 plan、以及用户会在工具入参里照写的字段名与枚举值。
+  // 这些是字面量而不是名词：翻成中文，用户照着改了反而不认。
+  "planet-forge",
+  "planet",
+  "surfaces",
+  "galaxy.json",
+  "plan",
+  "role",
+  "modelId",
+  "surfacePath",
+  "massEarth",
+  "composition",
+  "png",
+  "jpg",
+  "webp",
+  "rock",
+  "ice",
+  "gas",
+  // 技能目录名 / xlsx 线程名（与 planet 同类：字面量）
+  "skill",
+  "worker",
 ]);
 
 type Entry = { path: string; text: string };
@@ -348,7 +378,8 @@ describe("messages —— 中英两张表", () => {
     const offenders: string[] = [];
     for (const { path, text } of flatten(zh)) {
       // 路径（/v1/messages、/compact）与带单位的数（128k、1M）先剔掉：它们是字面量不是词
-      const bare = text.replace(/\/[\w./-]+/g, " ").replace(/\d+(?:\.\d+)?[kKM]\b/g, " ");
+      // snake_case 是工具名 / 字段名（list_sub_agents），与路径同类：是字面量不是词
+      const bare = text.replace(/\/[\w./-]+/g, " ").replace(/\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b/g, " ").replace(/\d+(?:\.\d+)?[kKM]\b/g, " ");
       // 带点、连字符的算一个词（mcp.json、SKILL.md）；单个大写字母是按键（Ctrl+Alt+D）
       const words = bare.match(/[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*/g) ?? [];
       const bad = words.filter((word) => !ALLOWED_LATIN.has(word) && !/^[A-Z]$/.test(word));

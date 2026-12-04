@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { ipcMain, nativeImage } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import { isAvatarBodyRef, isAvatarGenerateRequest, isAvatarRenderPolicySetRequest, isAvatarSelectRequest, type AvatarHistoryResult, type AvatarJob, type AvatarJobEvent, type AvatarJobResult, type AvatarRenderPolicyResult } from "../../shared/planet-avatar.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import type { AvatarJobs } from "./avatar.ts";
@@ -63,7 +64,7 @@ export function registerPlanetIpc(workspaces: WorkspaceStore, subAgents: SubAgen
   };
   ipcMain.handle(ipcChannels.planetRead, async (_event, workspaceId: unknown): Promise<PlanetReadResult> => {
     const path = await pathOf(workspaceId);
-    if (path === null) return { ok: false, error: "没有这个工作区" };
+    if (path === null) return { ok: false, error: uiFailurePayload({ code: "planet-workspace-missing" }) };
     try {
       const planets = await store.read(path);
       if (planets !== null && planets.warnings.length > 0) console.warn(`[planet] ${path}: ${planets.warnings.join("；")}`);
@@ -79,7 +80,7 @@ export function registerPlanetIpc(workspaces: WorkspaceStore, subAgents: SubAgen
     run: (path: string, workspaceId: string) => Promise<{ ok: true; value: { id: string } } | { ok: false; error: string }>,
   ): Promise<SubAgentMutationResult> => {
     const path = await pathOf(workspaceId);
-    if (path === null || typeof workspaceId !== "string") return { ok: false, error: "没有这个工作区" };
+    if (path === null || typeof workspaceId !== "string") return { ok: false, error: uiFailurePayload({ code: "planet-workspace-missing" }) };
     try {
       const result = await run(path, workspaceId);
       if (!result.ok) return result;
@@ -105,7 +106,7 @@ export function registerPlanetIpc(workspaces: WorkspaceStore, subAgents: SubAgen
   ipcMain.handle(ipcChannels.planetWrite, async (_event, request: unknown): Promise<PlanetWriteResult> => {
     if (!isPlanetWriteRequest(request)) return { ok: false, error: "写回请求的形状不对" };
     const path = await pathOf(request.workspaceId);
-    if (path === null) return { ok: false, error: "没有这个工作区" };
+    if (path === null) return { ok: false, error: uiFailurePayload({ code: "planet-workspace-missing" }) };
     try {
       await store.write(path, request);
       return { ok: true };

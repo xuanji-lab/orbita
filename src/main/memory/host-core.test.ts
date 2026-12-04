@@ -368,7 +368,7 @@ test("initFailed：停掉服务并记住失败，之后不再每轮重拉；stop
   assert.equal(forks(), 1);
   const outcome = await h.mutate({ op: "remove", token: "user", entryId: "mem_1" });
   assert.equal(outcome.ok, false);
-  assert.match(outcome.ok ? "" : outcome.error, /初始化失败：EACCES/);
+  assert.equal(outcome.ok ? "" : outcome.error, 'ui-failure:{"code":"memory-init-failed","detail":"EACCES"}');
   h.stop();
   assert.equal(await h.ensureStarted(), true);
   assert.equal(forks(), 2);

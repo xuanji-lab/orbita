@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, rename, stat } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import {
   parseCompanion,
   pluginDesignFields,
@@ -103,19 +104,19 @@ export class SubAgentStore {
 
   /** 拷地表图进 planet/agents/<id>/，回相对 planet/ 的路径 */
   private async copySurface(workspacePath: string, id: string, source: string): Promise<Checked<string>> {
-    if (!isAbsolute(source)) return { ok: false, error: "surfacePath 要是绝对路径。" };
+    if (!isAbsolute(source)) return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-not-absolute" }) };
     let size: number;
     try {
       const info = await stat(source);
-      if (!info.isFile()) return { ok: false, error: `surfacePath 不是文件：${source}` };
+      if (!info.isFile()) return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-not-file", path: source }) };
       size = info.size;
     } catch {
-      return { ok: false, error: `surfacePath 读不到：${source}` };
+      return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-unreadable", path: source }) };
     }
-    if (size > SURFACE_MAX_BYTES) return { ok: false, error: `地表图太大（${Math.round(size / 1024 / 1024)} MB），最多 20 MB。` };
+    if (size > SURFACE_MAX_BYTES) return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-too-large", megabytes: Math.round(size / 1024 / 1024) }) };
     const relative = `${SUB_AGENTS_DIR}/${id}/surface${extname(source).toLowerCase()}`;
     const target = insidePlanetDir(workspacePath, relative);
-    if (target === null) return { ok: false, error: "地表图的落点越界。" };
+    if (target === null) return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-outside" }) };
     await mkdir(join(workspacePath, PLANET_DIR, SUB_AGENTS_DIR, id), { recursive: true });
     // 先拷到临时名再 rename：半张图比没有图更难排查（同 writeBytesAtomic 的理由）
     const temp = `${target}.${randomUUID().slice(0, 8)}.tmp`;
@@ -135,7 +136,7 @@ export class SubAgentStore {
       if (!checked.ok) return checked;
       const input = checked.value;
       const orbit = findSubAgentOrbit(galaxy.context.starMassEarth, galaxy.agents.map((agent) => ({ massEarth: agent.massEarth, orbit: agent.planet.orbit ?? null, ...(agent.planet.eccentricity === undefined ? {} : { eccentricity: agent.planet.eccentricity }), ...(agent.planet.periapsisDeg === undefined ? {} : { periapsisDeg: agent.planet.periapsisDeg }) })), input.massEarth, input.composition);
-      if (orbit === null) return { ok: false, error: "这组轨道排不下：请增加主星质量，或把相邻行星调远。当前质量下没有合法空轨，子智能体尚未创建。" };
+      if (orbit === null) return { ok: false, error: uiFailurePayload({ code: "sub-agent-no-orbit" }) };
       const id = this.uniqueId(galaxy);
       const surface = input.surfacePath === undefined ? null : await this.copySurface(workspacePath, id, input.surfacePath);
       if (surface !== null && !surface.ok) return surface;
@@ -174,14 +175,14 @@ export class SubAgentStore {
       if (!checked.ok) return checked;
       const input = checked.value;
       const agent = galaxy.agents.find((each) => each.planet.id === input.id);
-      if (agent === undefined) return { ok: false, error: `没有 id 为 ${input.id} 的子智能体。` };
+      if (agent === undefined) return { ok: false, error: uiFailurePayload({ code: "sub-agent-not-found", id: input.id }) };
       const now = this.now();
       // 没有档案（导入的、面板老版本加的行星）：改它时补一份；补的这一份必须有职能
       const base: SubAgentProfile = agent.profile ?? { id: input.id, name: agent.name, role: "", createdAt: now, updatedAt: now, source };
       const role = input.role ?? base.role;
-      if (role.trim() === "") return { ok: false, error: "这个子智能体还没有职能，第一次改它时要给 role。" };
+      if (role.trim() === "") return { ok: false, error: uiFailurePayload({ code: "sub-agent-role-required" }) };
       const name = input.name ?? (base.name.trim() === "" ? agent.name : base.name);
-      if (name.trim() === "") return { ok: false, error: "这个子智能体还没有名字，第一次改它时要给 name。" };
+      if (name.trim() === "") return { ok: false, error: uiFailurePayload({ code: "sub-agent-name-required" }) };
       const { modelId: _old, ...rest } = base;
       const modelId = input.modelId === null ? undefined : (input.modelId ?? base.modelId);
       const profile: SubAgentProfile = { ...rest, name, role, updatedAt: now, ...(modelId === undefined ? {} : { modelId }) };
@@ -208,7 +209,7 @@ export class SubAgentStore {
     return withPlanetLock(workspacePath, async () => {
       const galaxy = await this.galaxy(workspacePath);
       const agent = galaxy.agents.find((each) => each.planet.id === id);
-      if (agent === undefined) return { ok: false, error: `没有 id 为 ${JSON.stringify(id)} 的子智能体。` };
+      if (agent === undefined) return { ok: false, error: uiFailurePayload({ code: "sub-agent-not-found", id: String(JSON.stringify(id)) }) };
       await writeJsonAtomic(join(workspacePath, PLANET_DIR, PLANET_GALAXY_FILE), {
         ...galaxy.companion,
         planets: galaxy.companion.planets.filter((planet) => planet.id !== id),

@@ -18,6 +18,13 @@ import {
   type AvatarJob,
 } from "./planet-avatar.ts";
 import { parseSessionMeta, rootSessions, type SessionMeta } from "./session.ts";
+import { uiFailureOf, uiFailureText } from "./failure.ts";
+
+/** 结果对象里的 error 是原因码载体：翻成「码 + 参数」（与模型看到的技术行同一句），断言码与事实 */
+const technical = (error: string): string => {
+  const failure = uiFailureOf(error);
+  return failure === null ? error : uiFailureText(failure);
+};
 
 describe("planet-avatar 契约", () => {
   it("生成请求：主星 / 行星 id 都认，越界的 id 与超长名字不认", () => {
@@ -107,7 +114,7 @@ const resolve = (input: Partial<Parameters<typeof resolveAvatarModel>[0]> = {}) 
 /** 解析失败时的那句错误（成功就是测试写错了） */
 function failure(result: ReturnType<typeof resolveAvatarModel>): string {
   if (result.ok) assert.fail(`expected a failure, got ${result.providerId}/${result.modelId}`);
-  return result.error;
+  return technical(result.error);
 }
 
 describe("pickAvatarModel：取法落到哪个型号（只挑不校验）", () => {
@@ -162,12 +169,12 @@ describe("checkAvatarModel：这个型号此刻能不能用", () => {
   });
 
   it("主进程的错误句说清是哪一种、怎么办", () => {
-    const off = avatarModelError({ kind: "provider_off", providerId: KIMI, modelId: "kimi-for-coding", providerName: "Kimi Code" });
+    const off = technical(avatarModelError({ kind: "provider_off", providerId: KIMI, modelId: "kimi-for-coding", providerName: "Kimi Code" }));
     assert.match(off, /Kimi Code/);
-    assert.match(off, /已关闭/);
-    assert.match(off, /模型服务/);
-    assert.match(avatarModelError({ kind: "model_gone", providerId: KIMI, modelId: "k2.7", providerName: "Kimi Code" }), /kimi-coding\/k2\.7/);
-    assert.match(avatarModelError({ kind: "provider_gone", providerId: KIMI, modelId: "kimi-for-coding", providerName: null }), /已被删除/);
+    assert.match(off, /avatar-model-provider-off/);
+    assert.match(off, /providerName=Kimi Code/);
+    assert.match(technical(avatarModelError({ kind: "model_gone", providerId: KIMI, modelId: "k2.7", providerName: "Kimi Code" })), /providerId=kimi-coding, modelId=k2\.7/);
+    assert.match(technical(avatarModelError({ kind: "provider_gone", providerId: KIMI, modelId: "kimi-for-coding", providerName: null })), /avatar-model-provider-deleted/);
   });
 });
 
@@ -198,25 +205,25 @@ describe("resolveAvatarModel：主进程开这一轮用的模型", () => {
     const off = resolve({ session: KIMI_CODE, providers: kimiOff() });
     const offError = failure(off);
     assert.match(offError, /Kimi Code/);
-    assert.match(offError, /已关闭/);
+    assert.match(offError, /avatar-model-provider-off/);
     // 报错里不许出现别家型号
     assert.doesNotMatch(offError, /glm/);
 
     const gone = resolve({ session: { providerId: KIMI, modelId: "k2.7" } });
-    assert.match(failure(gone), /kimi-coding\/k2\.7/);
+    assert.match(failure(gone), /providerId=kimi-coding, modelId=k2\.7/);
 
     const removed = resolve({ session: KIMI_CODE, providers: modelProviders(false) });
-    assert.match(failure(removed), /已被删除/);
+    assert.match(failure(removed), /avatar-model-provider-deleted/);
   });
 
   it("选了具体型号但它已不可用：同样报错不换", () => {
     const r = resolve({ settings: { avatarModel: KIMI_CODE, ...userSettings }, providers: modelProviders(false) });
-    assert.match(failure(r), /已被删除/);
+    assert.match(failure(r), /avatar-model-provider-deleted/);
   });
 
   it("挑不出任何模型（会话栏没有、也没选）：报错引导去选", () => {
     const r = resolve({ session: undefined });
-    assert.match(failure(r), /选一个模型/);
+    assert.match(failure(r), /avatar-model-none/);
   });
 
   it("请求里带了型号就以请求为准，设置里的取法管不着它", () => {
@@ -231,7 +238,7 @@ describe("resolveAvatarModel：主进程开这一轮用的模型", () => {
 
   it("请求带的型号不可用：报错不换，也不回头看设置里别的取法", () => {
     const r = resolve({ requested: KIMI_CODE, providers: modelProviders(false), settings: { avatarModel: GLM, ...userSettings } });
-    assert.match(failure(r), /已被删除/);
+    assert.match(failure(r), /avatar-model-provider-deleted/);
   });
 });
 

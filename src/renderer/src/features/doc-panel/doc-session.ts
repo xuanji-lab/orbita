@@ -40,6 +40,11 @@ export type MergeFn = (base: string, local: string, disk: string) => { text: str
 
 export interface DocSessionHooks {
   onState(state: SyncState, error: string | null): void;
+  /**
+   * 失败 → 界面文案。默认 `ipcErrorText`（只剥 Electron 包装）；界面传 `failMessage`，
+   * 让主进程回的中文句子按语言在这里被拦下（英文界面不露中文）。
+   */
+  describeFailure?(cause: unknown): string;
   onExternal(change: ExternalChange): void;
   /** 全文变了（用户编辑或外部合并）：演示文稿的缩略条靠它重画；文档编辑器不需要 */
   onText?(text: string): void;
@@ -192,7 +197,7 @@ export class DocSession {
   }
 
   private fail(cause: unknown): void {
-    const message = ipcErrorText(cause);
+    const message = (this.hooks.describeFailure ?? ipcErrorText)(cause);
     if (message.startsWith(DOC_GONE)) {
       this.gone = true;
       this.error = null;

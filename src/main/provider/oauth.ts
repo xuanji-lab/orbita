@@ -15,6 +15,7 @@
  * 两者等价）；token 在 platform.claude.com。回调用 loopback（RFC 8252），
  * 端口由操作系统分配——固定端口在 53692 撞上别的进程时登录会无声失败。
  */
+import { uiFailure } from "../../shared/failure.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
@@ -113,21 +114,24 @@ async function postToken(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (cause) {
-    throw new Error(`Claude token 请求失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    throw uiFailure({
+      code: "provider-oauth-token-network",
+      detail: cause instanceof Error ? cause.message : String(cause),
+    });
   }
   const text = await response.text();
   if (!response.ok) {
     // invalid_grant 等 OAuth 错误在 body 里；带出来才能区分「网络问题」与「登录已失效」
-    throw new Error(`Claude token 端点返回 ${response.status}：${text.slice(0, 300)}`);
+    throw uiFailure({ code: "provider-oauth-token-http", status: response.status, detail: text.slice(0, 300) });
   }
   try {
     const data = JSON.parse(text) as { access_token: string; refresh_token: string; expires_in: number };
     if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string" || typeof data.expires_in !== "number") {
-      throw new Error("字段缺失");
+      throw uiFailure({ code: "provider-oauth-missing-fields" });
     }
     return { accessToken: data.access_token, refreshToken: data.refresh_token, expiresIn: data.expires_in };
   } catch {
-    throw new Error(`Claude token 端点返回了无法解析的 JSON：${text.slice(0, 300)}`);
+    throw uiFailure({ code: "provider-oauth-token-json", detail: text.slice(0, 300) });
   }
 }
 
@@ -252,7 +256,7 @@ export function listenForCallback(expectedState: string): Promise<CallbackServer
       const address = server.address();
       if (address === null || typeof address === "string") {
         server.close();
-        reject(new Error("回调服务器拿到了意外的地址"));
+        reject(uiFailure({ code: "provider-oauth-unexpected-callback" }));
         return;
       }
       resolve({
@@ -296,8 +300,8 @@ export async function runClaudeLogin(ports: LoginPorts): Promise<OauthCredential
         ports.signal?.addEventListener("abort", () => resolve(null), { once: true });
       }),
     ]);
-    if (ports.signal?.aborted === true) throw new Error("登录已取消");
-    if (result === null) throw new Error("登录没有在时限内完成（浏览器授权后需要回到本机回调）");
+    if (ports.signal?.aborted === true) throw uiFailure({ code: "provider-oauth-cancelled" });
+    if (result === null) throw uiFailure({ code: "provider-oauth-timeout-callback" });
     const credential = await exchangeCodeForCredential(
       { code: result.code, verifier, state: result.state, redirectUri: server.redirectUri },
       ports.fetchImpl ?? globalThis.fetch,

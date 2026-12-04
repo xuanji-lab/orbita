@@ -6,6 +6,7 @@ import { OutboxStore } from "./session/outbox.ts";
 import { registerOutboxIpc } from "./session/outbox-ipc.ts";
 import { broadcastAvatarJob, loadSurface, registerAvatarIpc, registerPlanetIpc } from "./planet/ipc.ts";
 import { AVATAR_PLUGIN, AVATAR_SKILL, AvatarJobs, execPluginScript } from "./planet/avatar.ts";
+import { uiFailurePayload } from "../shared/failure.ts";
 import { SubAgentStore } from "./planet/sub-agents.ts";
 import { applySubAgentRequest } from "./planet/sub-agent-requests.ts";
 import { preferIPv4 } from "../shared/dial-v4.ts";
@@ -1324,7 +1325,7 @@ void app.whenReady().then(async () => {
           broadcast: (change) => broadcastAgentEvent({ type: "subAgentsChanged", ...change }),
           // 聊天里建的子智能体没带地表图：走面板同一套出图（候选进同一个挑选面板）
           startAvatar: async (workspaceId, bodyId, instruction) =>
-            avatarJobs === null ? { ok: false, error: "出图还没就绪" } : avatarJobs.generate({ workspaceId, bodyId, ...(instruction === undefined ? {} : { instruction, useCurrentSurface: true }) }),
+            avatarJobs === null ? { ok: false, error: uiFailurePayload({ code: "avatar-not-ready" }) } : avatarJobs.generate({ workspaceId, bodyId, ...(instruction === undefined ? {} : { instruction, useCurrentSurface: true }) }),
         },
         event,
       )
@@ -1743,7 +1744,7 @@ void app.whenReady().then(async () => {
       } else if (progress.phase === "verifying") {
         memoryDownloadState = { state: "verifying" };
       } else if (progress.phase === "failed") {
-        memoryDownloadState = { state: "failed", error: progress.error ?? "模型下载失败" };
+        memoryDownloadState = { state: "failed", error: progress.error ?? uiFailurePayload({ code: "memory-download-failed" }) };
       } else if (progress.phase === "cancelled") {
         // 用户取消：回到「没下载」，界面收起进度（不当失败报）
         memoryDownloadState = null;
@@ -1842,9 +1843,9 @@ void app.whenReady().then(async () => {
     },
     prepare: async () => {
       const chore = await choreModelPayload(settings, providers);
-      if (chore === undefined) return "没配家务活模型（设置 › 模型服务 › 家务活模型）";
+      if (chore === undefined) return uiFailurePayload({ code: "memory-history-no-chore" });
       memoryHost.setChore(chore);
-      return (await ensureMemoryService()) ? null : "记忆服务没能拉起";
+      return (await ensureMemoryService()) ? null : uiFailurePayload({ code: "memory-history-service-start" });
     },
     step: (input) => memoryHost.historyStep(input),
     readState: async () => {
@@ -1899,7 +1900,7 @@ void app.whenReady().then(async () => {
       downloadState: () => memoryDownloadState,
       startDownload: async (model) => {
         if (!(await ensureMemoryService())) {
-          return { ok: false, error: "记忆服务没能拉起，模型下载未开始" };
+          return { ok: false, error: uiFailurePayload({ code: "memory-download-not-started" }) };
         }
         const sources = modelDownloadSources(model);
         memoryDownloadState = {

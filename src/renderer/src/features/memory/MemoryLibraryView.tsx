@@ -8,7 +8,8 @@ import {
 import { Icon, type IconName } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { MEMORY_TYPE_ICON, MemoryEntryCard } from "./MemoryEntryCard";
 import { VectorModelView } from "./VectorModelView";
 import {
@@ -279,6 +280,7 @@ function ScopePage(props: {
 /** 手动添加：类型 + 一句话 + 理由（偏好 / 经验必填）。落在当前范围；「全部」下落在所有工作区层。 */
 function ManualForm(props: { token: string; scopeName: string; onDone: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const [type, setType] = useState<MemoryEntryType>("preference");
   const [text, setText] = useState("");
   const [reason, setReason] = useState("");
@@ -301,7 +303,7 @@ function ManualForm(props: { token: string; scopeName: string; onDone: () => voi
     });
     setBusy(false);
     if (!outcome.ok) {
-      setProblem(t.memory.failed(outcome.error));
+      setProblem(t.memory.failed(failMessage(outcome.error, t, locale)));
       return;
     }
     props.onDone();
