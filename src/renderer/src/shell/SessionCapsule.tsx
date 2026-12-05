@@ -18,6 +18,11 @@ export function SessionCapsule(props: {
   onRename?: (title: string) => void;
   /** 左端面包屑「↑ 父标题」（子会话被 Open as main 时才有） */
   crumb: { title: string; onClick: () => void } | null;
+  /**
+   * 左端的「在哪」（远程会话：共享工作区名 · 云电脑名）：只是说明，不可点；与 crumb 互斥（远程会话没有父会话）。
+   * 缺席 = 不画。
+   */
+  where?: { label: string; title: string };
 }) {
   const t = useT();
 
@@ -25,6 +30,12 @@ export function SessionCapsule(props: {
     <div className="cap-sess" style={{ width: "100%", height: "100%" }}>
       {/* 左端：父会话面包屑；没有就留空（不占位） */}
       <div className="cap-sl">
+        {props.where !== undefined && (
+          <span className="cap-crumb cap-where" title={props.where.title}>
+            <Icon name="server" size={11} strokeWidth={1.8} />
+            <span>{props.where.label}</span>
+          </span>
+        )}
         {props.crumb !== null && (
           <button
             type="button"

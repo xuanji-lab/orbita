@@ -111,6 +111,11 @@ export function Composer(props: {
   disabled?: boolean;
   running?: boolean;
   bottomSlot?: React.ReactNode;
+  /**
+   * 只收文字：不出附件（回形针）与听写（麦克风）。远程会话（云电脑上的 Claude Code）这一版只能发文字，
+   * 用不了的控件不摆出来。
+   */
+  plainText?: boolean;
   /** 麦克风左边的一枚键（编排对话页的「通话」）。不传就没有 */
   callSlot?: React.ReactNode;
   /** 有文件正拖在聊天面板上方：亮起落点虚线。拖放由外层 ChatView 接（整个面板都是落点） */
@@ -766,6 +771,8 @@ export function Composer(props: {
           overflow:hidden 兜底——窄到连图标态都装不下时裁掉多出来的，而不是把
           发送键挤出可见区（`.composer-bottom-bar` 的容器查询规则见 styles.css）。
         */}
+        {props.plainText !== true && (
+          <>
         <Menu
           items={[
             {
@@ -809,10 +816,13 @@ export function Composer(props: {
             event.target.value = "";
           }}
         />
+          </>
+        )}
         <div className="composer-bottom-bar">{props.bottomSlot}</div>
         {props.callSlot !== undefined && (
           <span style={{ marginInlineStart: "auto", flex: "0 0 auto", display: "inline-flex" }}>{props.callSlot}</span>
         )}
+        {props.plainText !== true && (
         <IconButton
           label={dictating ? t.voice.dictateFinish : t.voice.dictate}
           size={28}
@@ -827,6 +837,7 @@ export function Composer(props: {
             <Icon name="mic" size={15} strokeWidth={1.8} className={dictation.phase === "listening" ? "orbita-breath" : undefined} />
           )}
         </IconButton>
+        )}
         <button
           type="button"
           className="btn-accent"

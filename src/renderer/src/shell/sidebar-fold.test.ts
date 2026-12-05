@@ -1,9 +1,12 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  SHARED_SECTION_FOLD_KEY,
   TASKS_FOLD_KEY,
   WORKSPACES_FOLD_KEY,
   defaultGroupFolded,
+  foldKeyForPerson,
+  foldKeyForShared,
   foldKeyForWorkspace,
   isGroupFolded,
   groupVisibleLimit,
@@ -33,6 +36,20 @@ describe("默认折叠态", () => {
     deepStrictEqual(isGroupFolded(toggleGroupFold(folded, WORKSPACES_FOLD_KEY), WORKSPACES_FOLD_KEY), false);
     // 工作区 id 恰好叫 "workspaces" 也撞不上节的 key（组 key 带 workspace: 前缀）
     deepStrictEqual(foldKeyForWorkspace("workspaces") === WORKSPACES_FOLD_KEY, false);
+  });
+
+  it("「共享工作区」节与共享工作区组默认展开；小组里只有「我」默认展开，别人与未署名默认收起", () => {
+    deepStrictEqual(isGroupFolded(empty(), SHARED_SECTION_FOLD_KEY), false);
+    const shared = foldKeyForShared("gpubox", "/srv/ddpm");
+    deepStrictEqual(isGroupFolded(empty(), shared), false);
+    deepStrictEqual(isGroupFolded(empty(), foldKeyForPerson(shared, "me")), false);
+    deepStrictEqual(isGroupFolded(empty(), foldKeyForPerson(shared, "person:a@x")), true);
+    deepStrictEqual(isGroupFolded(empty(), foldKeyForPerson(shared, "unsigned")), true);
+    // 身份键恰好以 me 结尾也不会被当成「我」（只认 |me 整段）
+    deepStrictEqual(isGroupFolded(empty(), foldKeyForPerson(shared, "person:someme")), true);
+    // 展开别人再收起，回到默认（overrides 里不留 key）
+    const key = foldKeyForPerson(shared, "person:a@x");
+    deepStrictEqual(toggleGroupFold(toggleGroupFold(empty(), key), key).overrides.size, 0);
   });
 });
 

@@ -37,9 +37,28 @@ export function foldKeyForWorkspace(workspaceId: string): string {
   return `workspace:${workspaceId}`;
 }
 
-/** 一组的默认折叠态：单个工作区组默认折叠；TASKS 与「工作区」整节默认展开。 */
+/** 共享工作区组的 key（主机 + 服务器上的目录）。 */
+export function foldKeyForShared(host: string, dir: string): string {
+  return `shared:${host}:${dir}`;
+}
+
+/** 共享工作区里某个人的小组的 key（personKey 见 remote-groups.ts：me / person:<名字> / unsigned）。 */
+export function foldKeyForPerson(sharedKey: string, personKey: string): string {
+  return `${sharedKey}|${personKey}`;
+}
+
+/** 「共享工作区」整节的固定 key（在「工作区」节上面，2026-12-05）。 */
+export const SHARED_SECTION_FOLD_KEY = "shared-section";
+
+/**
+ * 一组的默认折叠态：单个工作区组默认折叠；TASKS、「工作区」「共享工作区」两节默认展开。
+ * 共享工作区组默认展开；组里按人的小组**只有「我」默认展开，别人的与「未署名」默认收起**
+ * （2026-12-05 用户：「默认折叠他人的，展开自己的」）——别人的小组收起时那一行照样报几条在跑 /
+ * 等回复 / 出错与多久之前，进度看得到，行让给自己的活。手动开合过的照旧记在 overrides 里。
+ */
 export function defaultGroupFolded(key: string): boolean {
-  return key !== TASKS_FOLD_KEY && key !== WORKSPACES_FOLD_KEY;
+  if (key.startsWith("shared:")) return key.includes("|") && !key.endsWith("|me");
+  return key !== TASKS_FOLD_KEY && key !== WORKSPACES_FOLD_KEY && key !== SHARED_SECTION_FOLD_KEY;
 }
 
 export interface SidebarGroupState {

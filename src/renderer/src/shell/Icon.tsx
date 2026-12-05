@@ -162,6 +162,8 @@ import star from "../../../../design-system/assets/icons/lucide/star.svg?raw";
 import triangleAlert from "../../../../design-system/assets/icons/lucide/triangle-alert.svg?raw";
 import undo2 from "../../../../design-system/assets/icons/lucide/undo-2.svg?raw";
 import user from "../../../../design-system/assets/icons/lucide/user.svg?raw";
+import server from "../../../../design-system/assets/icons/lucide/server.svg?raw";
+import serverOff from "../../../../design-system/assets/icons/lucide/server-off.svg?raw";
 import unlink from "../../../../design-system/assets/icons/lucide/unlink.svg?raw";
 import workflow from "../../../../design-system/assets/icons/lucide/workflow.svg?raw";
 import x from "../../../../design-system/assets/icons/lucide/x.svg?raw";
@@ -328,6 +330,9 @@ const ICONS = {
   "triangle-alert": triangleAlert,
   "undo-2": undo2,
   user,
+  // 共享工作区组头的主机标记（在线 / 连不上，2026-12-05）
+  server,
+  "server-off": serverOff,
   unlink,
   workflow,
   wrench,

@@ -223,7 +223,12 @@
   }
 }
 @container (max-width: 300px) {
-  .cap-sess .cap-crumb > span {
+  .cap-sess /* 远程会话的「在哪」：同面包屑的字号与墨色，只是不可点 */
+.cap-where {
+  cursor: default;
+  max-width: 240px;
+}
+.cap-crumb > span {
     display: none;
   }
 }
