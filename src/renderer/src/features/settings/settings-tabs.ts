@@ -9,6 +9,8 @@ export type SettingsTab =
   | "general"
   | "guide"
   | "providers"
+  /** 云电脑：共享工作区连的那些机器（SSH 目标、登录目录、测试连接）与「我的名字」 */
+  | "cloud"
   | "migration"
   | "browser"
   | "voice"
@@ -30,6 +32,8 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   // 新手引导：全屏引导的唯一常驻入口（2026-11-07 用户：「应该在设置里有个独立的 tab」）
   { id: "guide", icon: FEATURE_ICON.guide },
   { id: "providers", icon: "cpu" },
+  // 云电脑（2026-12-05）：共享工作区要用；不用这个功能的人这一页是空态，不影响别的
+  { id: "cloud", icon: "server" },
   { id: "migration", icon: "download" },
   { id: "browser", icon: FEATURE_ICON.browser },
   { id: "voice", icon: "mic" },

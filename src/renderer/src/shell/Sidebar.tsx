@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { PanelEmpty } from "./PanelEmpty";
@@ -28,6 +28,10 @@ import { useExperimentalFeature } from "../experimental.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
 import { childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
+import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
+import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import type { CloudComputer, CloudListDirsResult } from "@shared/remote-setup";
+import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -44,12 +48,15 @@ import { rowStatusIcon } from "./row-status.ts";
 import { aggregateRunStates, runStateLabel, runStateOf } from "../features/notify/completion-notice.ts";
 import { StatusPie } from "./StatusPie";
 import { ageCounts, filterByAge } from "./sidebar-age.ts";
-import { sessionAgeLabel } from "./relative-time.ts";
+import { relativeTime, sessionAgeLabel } from "./relative-time.ts";
 import { useMinuteTick } from "./use-minute-tick.ts";
 import { effectiveSidebarFilters } from "./sidebar-filters.ts";
 import {
   TASKS_FOLD_KEY,
   WORKSPACES_FOLD_KEY,
+  SHARED_SECTION_FOLD_KEY,
+  foldKeyForPerson,
+  foldKeyForShared,
   foldKeyForWorkspace,
   groupVisibleLimit,
   isGroupFolded,
@@ -58,6 +65,7 @@ import {
   showMoreInGroup,
   toggleGroupFold,
   unfoldGroup,
+  WORKSPACE_PAGE_SIZE,
   type SidebarGroupState,
 } from "./sidebar-fold.ts";
 import { useT } from "../locale.ts";
@@ -107,8 +115,22 @@ function filterEmptyText(
  * 处理（透明、hover 中性、选中加重），右边还是同一张内容面。设置因此和聊天是
  * 同一个壳的两种内容，而不是叠在壳上的另一层。
  */
+/** 侧栏与主对话区之间的远程会话导航：正开着哪条、打开 / 新开哪条（App 持有状态） */
+export interface RemoteChatNav {
+  activeId: string | null;
+  onOpen: (target: RemoteChatTarget) => void;
+  /** 回到本地会话（点了本地会话行）：主对话区收起远程会话 */
+  onClose: () => void;
+  /** 快照里打开着的那条的标题变了（新开的会话发出第一句后有了标题）：主对话区的胶囊跟着换 */
+  onTitle: (sessionId: string, title: string) => void;
+}
+
 export function Sidebar(props: {
   session: ChatSession;
+  /** 共享工作区里的远程会话在主对话区打开（App 持有状态） */
+  remoteChat: RemoteChatNav;
+  /** 去设置 › 云电脑（一台云电脑都没配时，共享工作区节头的「+」带过去） */
+  onOpenCloudSettings: () => void;
   /**
    * 中卡现在盖着哪个面。**三者互斥是事实，所以用一个联合类型而不是两个 boolean**
    * ——两个 boolean 能表达「同时打开」这种不存在的状态，而那正是 bug 的住处。
@@ -221,6 +243,29 @@ export function Sidebar(props: {
     overrides: new Set<string>(),
     pages: new Map<string, number>(),
   });
+  /**
+   * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）。
+   * 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；组头的「重试」走 retry 换一份新的。
+   * fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
+   */
+  const [remote, setRemote] = useState<RemoteSnapshot | null | "loading">("loading");
+  /**
+   * 读了超过 400ms 还没回才画「读取中」：没配云电脑的人那边订阅即推 null，
+   * 不能让一节「共享工作区」在他们的侧栏里闪一下。
+   */
+  const [remoteSlow, setRemoteSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setRemoteSlow(true), 400);
+    // 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；第一份快照（含 null）结束「读取中」
+    const unsubscribe = api.remote.subscribe((snapshot) => {
+      clearTimeout(timer);
+      setRemote(snapshot);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, []);
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -237,7 +282,9 @@ export function Sidebar(props: {
 
   const width = props.width;
   /** 高亮哪一条：盖着别的面时谁也不高亮；否则在看历史就是那条，不然是活着的那条 */
-  const openId = props.overlay !== null ? null : (session.sessionId ?? session.opened?.id ?? null);
+  // 主对话区开着远程会话时本地会话行都不亮（亮的是共享工作区里那一行）
+  const openId =
+    props.overlay !== null || props.remoteChat.activeId !== null ? null : (session.sessionId ?? session.opened?.id ?? null);
   /**
    * 打开的会话落在收着的工作区组里（工作区默认折叠：从首页卡片 / 引用跳转等入口打开时
    * 常见），就把那组展开——不然左栏没有一行是高亮的，用户看不出自己在哪。
@@ -325,6 +372,7 @@ export function Sidebar(props: {
   // TASKS 的超长截断：默认列前 N 条，其余收进「Show N more」
   const looseVisible = visibleWithOpen(loose, limitFor(TASKS_FOLD_KEY), openId);
   const open = (id: string) => {
+    props.remoteChat.onClose();
     props.onOverlay(null);
     session.openSession(id);
   };
@@ -795,6 +843,22 @@ export function Sidebar(props: {
           </>
         ) : (
           <>
+            {/*
+              「共享工作区」节：在「工作区」节上面（2026-12-05 用户定），同一套节标题。
+              没开数据源（remote === null，不用这个功能的人）时整节不出现，不占一行。
+              筛选（星标 / 时间范围）只管本地会话，开着时整节不出现，免得「筛过的列表」里混着没筛的东西。
+            */}
+            {remote !== null && (remote !== "loading" || remoteSlow) && !filtered && (
+              <SharedSection
+                chat={props.remoteChat}
+                onChanged={() => void api.remote.list().then((next) => setRemote(next))}
+                onOpenCloudSettings={props.onOpenCloudSettings}
+                snapshot={remote}
+                groups={groups}
+                onGroups={setGroups}
+                onRetry={(ref) => api.remote.retry(ref).then((next) => setRemote(next))}
+              />
+            )}
             {workspacesHeader}
             {!workspacesFolded && (!filtered || workspaceMatches.length > 0) && (
               <>
@@ -1268,6 +1332,654 @@ function WorkspaceGroup(props: {
   );
 }
 
+/**
+ * 「共享工作区」节（在「工作区」节上面）：节标题与「工作区」「任务」同一套 NodeHeader（可开合、悬停出新建键），
+ * 下面是一个个共享工作区组。一个共享工作区 = 某台服务器上的一个目录 + 一起用它的人，名字由用户起
+ * （「orbita」和周航、「意图系统」和 Sam）。
+ * 新建（选服务器、选目录、起名）还没接上：点了在节里写一句「原型未接上」，不假装成功。
+ * 一个都没有时只留一句空态——整节是否出现由调用方按「开没开数据源」定，不用这个功能的人看不到它。
+ */
+/** 新建共享工作区那一串的状态（菜单里选云电脑 → 选文件夹；菜单外起名） */
+type NewSharedStage =
+  | { stage: "idle" }
+  | { stage: "computers" }
+  | { stage: "folder"; computer: CloudComputer; path: string | null; listing: CloudListDirsResult | null };
+
+/**
+ * 新建共享工作区：菜单内容随阶段换（同会话行「移到…」那种 keepOpen 的二段式），起名在菜单外就地一行。
+ * 云电脑名单在挂载时读一次（决定「+」是开菜单还是去设置），每次打开菜单再读一次。
+ */
+function useNewSharedFlow(onNote: (message: string | null) => void, onChanged: () => void, onAdded: (key: string) => void) {
+  const t = useT();
+  const [computers, setComputers] = useState<CloudComputer[] | null>(null);
+  const [stage, setStage] = useState<NewSharedStage>({ stage: "idle" });
+  const [naming, setNaming] = useState<{ computer: CloudComputer; dir: string } | null>(null);
+  const loadComputers = (): Promise<CloudComputer[]> =>
+    api.remoteSetup.get().then((settings) => {
+      setComputers(settings.computers);
+      return settings.computers;
+    });
+  useEffect(() => {
+    void loadComputers().catch(() => setComputers([]));
+  }, []);
+  const openFolder = (computer: CloudComputer, path: string | null): void => {
+    setStage({ stage: "folder", computer, path, listing: null });
+    void api.remoteSetup
+      .listDirs({ computerId: computer.id, path })
+      .then((listing) =>
+        setStage((current) =>
+          current.stage === "folder" && current.computer.id === computer.id && current.path === path
+            ? { stage: "folder", computer, path: listing.ok ? listing.path : path, listing }
+            : current,
+        ),
+      )
+      .catch((cause: unknown) =>
+        setStage({ stage: "folder", computer, path, listing: { ok: false, failure: "offline", detail: cause instanceof Error ? cause.message : String(cause) } }),
+      );
+  };
+  // Menu 把 onOpenChange 放进 effect 依赖：每次渲染换一个新函数会让它每次渲染都回声一次 open=true，
+  // 把菜单拨回第一步。所以给一个稳定的回调，实际处理走 ref 里最新的那份
+  const openChangeRef = useRef<(open: boolean) => void>(() => undefined);
+  openChangeRef.current = (open: boolean): void => {
+    if (!open) {
+      setStage({ stage: "idle" });
+      return;
+    }
+    onNote(null);
+    setStage({ stage: "computers" });
+    void loadComputers().then((list) => {
+      const only = list[0];
+      if (list.length === 1 && only !== undefined) openFolder(only, null);
+    });
+  };
+  const onOpenChange = useCallback((open: boolean) => openChangeRef.current(open), []);
+  const parentOf = (path: string): string => (path.lastIndexOf("/") <= 0 ? "/" : path.slice(0, path.lastIndexOf("/")));
+  let items: MenuItem[];
+  if (stage.stage === "folder") {
+    const { computer, path, listing } = stage;
+    const multi = (computers?.length ?? 0) > 1;
+    items = [
+      { id: "where", label: `${computer.name} · ${path ?? "~"}`, header: true },
+      ...(multi ? [{ id: "back", label: t.cloud.pickComputer, icon: "chevron-left" as const, keepOpen: true, onSelect: () => setStage({ stage: "computers" }) }] : []),
+    ];
+    if (listing === null) items.push({ id: "loading", label: t.cloud.loadingDirs, icon: "loader-circle", fact: true });
+    else if (!listing.ok) {
+      items.push({ id: "failed", label: t.cloud.dirsFailed[listing.failure], icon: "triangle-alert", fact: true, danger: true });
+      if (path !== null && path !== "/") items.push({ id: "up", label: t.cloud.up, icon: "arrow-up", keepOpen: true, onSelect: () => openFolder(computer, parentOf(path)) });
+    } else {
+      const here = listing.path;
+      items.push(
+        {
+          id: "choose",
+          label: t.cloud.chooseHere,
+          icon: "check",
+          hint: here.slice(here.lastIndexOf("/") + 1) || "/",
+          onSelect: () => {
+            setNaming({ computer, dir: here });
+            setStage({ stage: "idle" });
+          },
+        },
+        ...(here !== "/" ? [{ id: "up", label: t.cloud.up, icon: "arrow-up" as const, keepOpen: true, onSelect: () => openFolder(computer, parentOf(here)) }] : []),
+        { id: "rule", label: "", rule: true },
+        ...(listing.dirs.length === 0 ? [{ id: "none", label: t.cloud.noSubdirs, fact: true }] : []),
+        ...listing.dirs.map(
+          (dir): MenuItem => ({
+            id: `dir:${dir.name}`,
+            label: dir.name,
+            icon: "folder",
+            ...(dir.registered
+              ? { disabled: true, hint: t.cloud.registered }
+              : { keepOpen: true, onSelect: () => openFolder(computer, `${here === "/" ? "" : here}/${dir.name}`) }),
+          }),
+        ),
+        ...(listing.truncated ? [{ id: "truncated", label: t.cloud.dirsTruncated(listing.dirs.length), fact: true }] : []),
+      );
+    }
+  } else {
+    items = [
+      { id: "pick", label: t.cloud.pickComputer, header: true },
+      ...(computers === null
+        ? [{ id: "loading", label: t.cloud.checking, icon: "loader-circle" as const, fact: true }]
+        : computers.map(
+            (computer): MenuItem => ({
+              id: `c:${computer.id}`,
+              label: computer.name,
+              subLabel: computer.ssh,
+              subLabelMono: true,
+              icon: "server",
+              keepOpen: true,
+              onSelect: () => openFolder(computer, null),
+            }),
+          )),
+    ];
+  }
+  const commitName = (raw: string): void => {
+    const target = naming;
+    setNaming(null);
+    const name = raw.trim();
+    if (target === null || name === "") return;
+    void api.remoteSetup
+      .addWorkspace({ computerId: target.computer.id, dir: target.dir, name })
+      .then((result) => {
+        if (result.ok) {
+          onChanged();
+          onAdded(foldKeyForShared(target.computer.name, target.dir));
+        } else onNote(t.cloud.addFailed[result.failure]);
+      })
+      .catch((cause: unknown) => onNote(cause instanceof Error ? cause.message : String(cause)));
+  };
+  return {
+    computers,
+    items,
+    searchable: stage.stage === "folder",
+    onOpenChange,
+    naming,
+    commitName,
+    cancelName: () => setNaming(null),
+  };
+}
+
+function SharedSection(props: {
+  /** loading = 还在读（只在读得慢时才会画到这里） */
+  snapshot: RemoteSnapshot | "loading";
+  groups: SidebarGroupState;
+  onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
+  onRetry: (ref: { host: string; dir: string }) => Promise<void>;
+  /** 主对话区正开着哪条远程会话（行高亮）与打开 / 新开它 */
+  chat: RemoteChatNav;
+  /** 新建 / 移除共享工作区之后：重读一次快照，让这一组出现 / 消失 */
+  onChanged: () => void;
+  /** 一台云电脑都没配时「+」去设置 › 云电脑 */
+  onOpenCloudSettings: () => void;
+}) {
+  const t = useT();
+  const [note, setNote] = useState<string | null>(null);
+  const folded = isGroupFolded(props.groups, SHARED_SECTION_FOLD_KEY);
+  const snapshot = props.snapshot;
+  /** 刚登记的那一组（快照重读后滚进视野一次，新组排在节的末尾、可能在屏外） */
+  const [justAdded, setJustAdded] = useState<string | null>(null);
+  const flow = useNewSharedFlow((message) => setNote(message), props.onChanged, setJustAdded);
+  useEffect(() => {
+    if (justAdded === null) return;
+    const el = document.querySelector(`[data-shared-key="${CSS.escape(justAdded)}"]`);
+    if (el === null) return;
+    el.scrollIntoView({ block: "nearest" });
+    setJustAdded(null);
+  }, [justAdded, snapshot]);
+  /**
+   * 主对话区打开了一条远程会话：它在侧栏里要看得见（同本地 openWorkspaceId 那条纪律）——节、所在共享工作区、
+   * 所在的人的小组各展开一次，再把那一行滚进视野。只在打开的会话变的时候做一次：之后用户再折上，尊重用户。
+   */
+  const activeId = props.chat.activeId;
+  const { onGroups } = props;
+  useEffect(() => {
+    if (activeId === null || snapshot === "loading") return;
+    for (const workspace of snapshot.workspaces) {
+      const group = groupByPerson(workspace.sessions, snapshot.me).find((g) => g.sessions.some((s) => s.id === activeId));
+      if (group === undefined) continue;
+      const wsKey = foldKeyForShared(workspace.host, workspace.dir);
+      onGroups((current) => unfoldGroup(unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey), foldKeyForPerson(wsKey, group.key)));
+      const frame = requestAnimationFrame(() =>
+        document.querySelector(`[data-remote-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" }),
+      );
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+    // 只认「打开的是哪条」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
+  }, [activeId]);
+  // 打开着的那条在快照里的标题：变了就告诉主对话区（新开的会话第一句发出去后，快照里才有它和它的标题）
+  const { onTitle } = props.chat;
+  const activeTitle =
+    activeId === null || snapshot === "loading"
+      ? null
+      : (snapshot.workspaces.flatMap((w) => w.sessions).find((s) => s.id === activeId)?.title ?? null);
+  useEffect(() => {
+    if (activeId !== null && activeTitle !== null && activeTitle !== "") onTitle(activeId, activeTitle);
+  }, [activeId, activeTitle, onTitle]);
+  return (
+    <div style={{ marginBottom: "var(--space-3)" }}>
+      {/*
+        新建（2026-12-05）：「+」菜单里选云电脑（只有一台就跳过）→ 同一个菜单换成那台云电脑上的文件夹（从家目录起，
+        能进子目录、回上一级，已登记的灰掉，菜单顶上可筛选）→ 菜单关上、在节里就地起名（预填目录名）→ 回车完成。
+        一台云电脑都没配时「+」直接去设置 › 云电脑。
+      */}
+      <NodeHeader
+        label={t.remote.section}
+        addLabel={t.remote.newShared}
+        addIcon="folder-plus"
+        {...(flow.computers !== null && flow.computers.length === 0
+          ? { onAdd: props.onOpenCloudSettings }
+          : {
+              addMenu: flow.items,
+              addMenuSearchable: flow.searchable,
+              addMenuSearchPlaceholder: t.cloud.filter,
+              onAddMenuOpenChange: flow.onOpenChange,
+            })}
+        folded={folded}
+        onToggleFold={() => props.onGroups((current) => toggleGroupFold(current, SHARED_SECTION_FOLD_KEY))}
+      />
+      {flow.naming !== null && (
+        // 就地起名：同本地「新建工作区」那一行（InlineName，Enter 提交、Esc 放弃、失焦提交，空名不提交）
+        <div className="shared-naming" title={`${flow.naming.computer.name}:${flow.naming.dir}`}>
+          <span className="shared-naming-glyph">
+            <Icon name="folder" size={14} strokeWidth={1.8} />
+          </span>
+          <InlineName
+            editing
+            value={flow.naming.dir.slice(flow.naming.dir.lastIndexOf("/") + 1)}
+            placeholder={t.cloud.namePrompt}
+            onCommit={flow.commitName}
+            onCancel={flow.cancelName}
+          />
+          <span className="ws-host">
+            <Icon name="server" size={12} strokeWidth={1.8} />
+            {flow.naming.computer.name}
+          </span>
+        </div>
+      )}
+      {note !== null && (
+        <p className="sidebar-move-note" role="status">
+          <Icon name="triangle-alert" size={13} strokeWidth={1.8} />
+          {note}
+        </p>
+      )}
+      {!folded &&
+        (snapshot === "loading" ? (
+          <Empty busy>{t.remote.loading}</Empty>
+        ) : snapshot.workspaces.length === 0 ? (
+          // 配了云电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
+          <Empty icon="server" hint={t.remote.noneHint}>
+            {t.remote.noneYet}
+          </Empty>
+        ) : (
+          snapshot.workspaces.map((shared) => {
+            const key = foldKeyForShared(shared.host, shared.dir);
+            return (
+              <SharedWorkspaceGroup
+                key={key}
+                sharedKey={key}
+                workspace={shared}
+                me={snapshot.me}
+                foldKey={key}
+                groups={props.groups}
+                onGroups={props.onGroups}
+                onRetry={() => props.onRetry({ host: shared.host, dir: shared.dir })}
+                chat={props.chat}
+                fixture={snapshot.fixture === true}
+                onRemoved={props.onChanged}
+                onNote={setNote}
+              />
+            );
+          })
+        ))}
+    </div>
+  );
+}
+
+/**
+ * 一个共享工作区：服务器上的一个项目目录，和本地工作区排在同一张列表里、用同一套组头（.ws-head）。
+ * 区别只在组头：行尾一个主机标记（服务器图标 + 主机名，一组只写一次——Orca 每行重复一遍 IP）
+ * 与连接状态（在线不出声，同步旧了写多久前，连不上转红）。
+ *
+ * 组里按人分小组（我 / 其他人 / 未署名），每个小组能折叠；收起时小组头那一行自己说清进度
+ * （SharedPersonGroup）。整组收起时组头汇总全部会话的运行态（与本地工作区折叠时同一个 aggregateRunStates）。
+ * 没接上的动作（打开远程会话、在服务器上新开）只在组里写一句「原型未接上」，不假装成功。
+ */
+function SharedWorkspaceGroup(props: {
+  workspace: RemoteWorkspace;
+  me: string;
+  foldKey: string;
+  groups: SidebarGroupState;
+  onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
+  onRetry: () => Promise<void>;
+  chat: RemoteChatNav;
+  /** 快照是开发用合成数据 */
+  fixture: boolean;
+  /** 从名单里移除之后（重读快照） */
+  onRemoved: () => void;
+  /** 组的稳定 key（新建后滚进视野用） */
+  sharedKey: string;
+  /** 移除失败的一句话（写在节里） */
+  onNote: (message: string) => void;
+}) {
+  const t = useT();
+  const { workspace } = props;
+  /** 更多操作菜单里「移除」按下了一次（第二下才真移除） */
+  const [removeStep, setRemoveStep] = useState(false);
+  /** 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键） */
+  const openChat = (sessionId: string, title: string, isNew: boolean): void =>
+    props.chat.onOpen({
+      host: workspace.host,
+      dir: workspace.dir,
+      sessionId,
+      isNew,
+      title,
+      workspaceName: workspace.name,
+      me: props.me,
+      fixture: props.fixture,
+    });
+  /** 「原型未接上」的那句话；点下一处没接上的动作时换掉 */
+  const [note, setNote] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const folded = isGroupFolded(props.groups, props.foldKey);
+  const now = Date.now();
+  const conn = workspace.connection;
+  const offline = conn.status === "offline";
+  const agg = folded ? aggregateRunStates(workspace.sessions.map((s) => remotePieState(s, props.me))) : [];
+  const people = groupByPerson(workspace.sessions, props.me);
+  /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
+  const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
+  const hostTitle =
+    conn.status === "online"
+      ? t.remote.hostOnline(workspace.host, relativeTime(conn.syncedAt, t))
+      : `${workspace.host} · ${t.remote.hostOffline}`;
+  const toggle = (): void => props.onGroups((current) => toggleGroupFold(current, props.foldKey));
+  const retry = (): void => {
+    setRetrying(true);
+    void props.onRetry().finally(() => setRetrying(false));
+  };
+  return (
+    <div className="workspace-group" data-shared-key={props.sharedKey}>
+      <div
+        className="ws-head"
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("button") !== null) return;
+          toggle();
+        }}
+        title={t.remote.workspaceTip(workspace.host, workspace.dir)}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "22px minmax(0,1fr) auto",
+          alignItems: "center",
+          gap: "var(--space-1)",
+          minHeight: "var(--control-height-md)",
+        }}
+      >
+        <button
+          type="button"
+          className="ws-fold"
+          aria-label={folded ? t.sidebar.expandGroup : t.sidebar.collapseGroup}
+          aria-expanded={!folded}
+          title={folded ? t.sidebar.expandGroup : t.sidebar.collapseGroup}
+          onClick={toggle}
+        >
+          <Icon name={folded ? "folder" : "folder-open"} size={14} strokeWidth={1.8} />
+        </button>
+        <strong
+          style={{
+            minWidth: 0,
+            fontSize: "var(--font-size-base)",
+            fontWeight: "var(--weight-semibold)",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {workspace.name}
+        </strong>
+        <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "var(--space-1-5)" }}>
+          {agg.length > 0 && (
+            <span className="run-agg ws-agg" aria-label={agg.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
+              {agg.map((a) => (
+                <span key={a.state} title={runStateLabel(a.state, t)}>
+                  <StatusPie state={a.state} />
+                  {a.count}
+                </span>
+              ))}
+            </span>
+          )}
+          <span className="ws-head-acts">
+            {/* 更多操作：从共享工作区里移除（菜单内二段式确认，同会话行的删除 / 归档） */}
+            <Menu
+              items={
+                removeStep
+                  ? [
+                      { id: "ask", label: t.cloud.removeWorkspaceAsk, fact: true },
+                      { id: "cancel", label: t.cloud.cancel, icon: "x", keepOpen: true, onSelect: () => setRemoveStep(false) },
+                      {
+                        id: "confirm",
+                        label: t.cloud.removeWorkspace,
+                        icon: "trash-2",
+                        danger: true,
+                        onSelect: () =>
+                          void api.remoteSetup
+                            .removeWorkspace({ host: workspace.host, dir: workspace.dir })
+                            .then((result) => (result.ok ? props.onRemoved() : props.onNote(t.cloud.addFailed[result.failure])))
+                            .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
+                      },
+                    ]
+                  : [{ id: "remove", label: t.cloud.removeWorkspace, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setRemoveStep(true) }]
+              }
+              align="end"
+              placement="right"
+              panelMinWidth={220}
+              panelMaxWidth={280}
+              onOpenChange={(open) => {
+                if (!open) setRemoveStep(false);
+              }}
+              trigger={({ open, toggle }) => (
+                <IconButton
+                  label={t.cloud.moreActions}
+                  title={t.cloud.moreActions}
+                  size={20}
+                  ariaExpanded={open}
+                  onClick={toggle}
+                  style={{ borderRadius: "var(--radius-xs)", color: "var(--color-text-tertiary)" }}
+                >
+                  <Icon name="ellipsis-vertical" size={13} />
+                </IconButton>
+              )}
+            />
+            <IconButton
+              label={t.remote.newHere}
+              title={t.remote.newHere}
+              size={20}
+              // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
+              onClick={() => openChat(crypto.randomUUID(), "", true)}
+              style={{ borderRadius: "var(--radius-xs)" }}
+            >
+              <Icon name="plus" size={14} />
+            </IconButton>
+          </span>
+          {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前 */}
+          <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
+            <Icon name={offline ? "server-off" : "server"} size={12} strokeWidth={1.8} />
+            {workspace.host}
+            {offline && <span>{t.remote.hostOffline}</span>}
+            {stale && <span>{t.remote.hostStale(relativeTime(conn.syncedAt, t))}</span>}
+          </span>
+        </span>
+      </div>
+
+      {!folded && (
+        <div className="tree-children">
+          {note !== null && (
+            <p className="sidebar-move-note" role="status">
+              <Icon name="triangle-alert" size={13} strokeWidth={1.8} />
+              {note}
+            </p>
+          )}
+          {conn.status === "offline" ? (
+            <PanelEmpty
+              tone="danger"
+              icon="server-off"
+              busy={retrying}
+              className="sidebar-empty"
+              exit={retrying ? undefined : { label: t.remote.retry, onClick: retry }}
+            >
+              {retrying
+                ? t.remote.retrying
+                : `${t.remote.offline(workspace.host, t.remote.reason[conn.reason])}${
+                    conn.syncedAt === null ? t.remote.offlineNever : t.remote.offlineSince(relativeTime(conn.syncedAt, t))
+                  }`}
+            </PanelEmpty>
+          ) : people.length === 0 ? (
+            <PanelEmpty icon="message-square-dashed" hint={t.remote.emptyHint} className="sidebar-empty">
+              {t.remote.empty}
+            </PanelEmpty>
+          ) : (
+            people.map((group) => {
+              const key = foldKeyForPerson(props.foldKey, group.key);
+              return (
+                <SharedPersonGroup
+                  key={key}
+                  group={group}
+                  me={props.me}
+                  now={now}
+                  folded={isGroupFolded(props.groups, key)}
+                  onToggle={() => props.onGroups((current) => toggleGroupFold(current, key))}
+                  limit={groupVisibleLimit(props.groups, key)}
+                  expanded={props.groups.pages.has(key)}
+                  onMore={() => props.onGroups((current) => showMoreInGroup(current, key))}
+                  onLess={() => props.onGroups((current) => showLessInGroup(current, key))}
+                  onOpen={(session) => openChat(session.id, session.title, false)}
+                  activeId={props.chat.activeId}
+                />
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 共享工作区里一个人的小组。小组头和会话行同一套几何（行首 14px 槽 + 名字线），层级靠字（sm 半粗次级墨，
+ * 与「工作区」「任务」节标题同一种组标签）读，不另加缩进——侧栏只有两条左起线。
+ *
+ * **收起不等于看不见进度**：收起时小组头那一行写最近动的是哪一条、各档亮着几条、多久之前。
+ * 展开时这些由行自己说，小组头只剩名字和条数。亮着的行（在跑 / 等回复 / 出错）全部列出，
+ * 空闲的只列到上限，其余收进「再显示 N 条」——做完且看过的旧会话自己退到后面。
+ */
+function SharedPersonGroup(props: {
+  group: PersonGroup;
+  me: string;
+  now: number;
+  folded: boolean;
+  onToggle: () => void;
+  limit: number;
+  expanded: boolean;
+  onMore: () => void;
+  onLess: () => void;
+  onOpen: (session: RemoteSessionSummary) => void;
+  /** 主对话区正开着的那条（行高亮） */
+  activeId: string | null;
+}) {
+  const t = useT();
+  const { group } = props;
+  const who = group.who;
+  const name = who.kind === "me" ? t.remote.me : who.kind === "unsigned" ? t.remote.unsigned : who.name;
+  const devices = [...new Set(group.sessions.map((s) => s.author?.device ?? "").filter((d) => d !== ""))].join("、");
+  const headTip = who.kind === "unsigned" ? t.remote.unsignedTip : devices === "" ? name : t.remote.personTip(name, devices);
+  const summary = props.folded ? summarizePerson(group.sessions, props.me) : null;
+  // 打开着的那条排在「再显示」后面时单独补在末尾（同 visibleWithOpen：不然组展开了、高亮的那行却藏着）
+  const shown = props.folded ? [] : visibleRemote(group.sessions, props.limit, props.me);
+  const opened = props.activeId === null ? undefined : group.sessions.find((s) => s.id === props.activeId);
+  const visible = opened !== undefined && !shown.includes(opened) ? [...shown, opened] : shown;
+  const hidden = group.sessions.length - visible.length;
+  // 等回复分两种：最后一轮是我发的 = 在等我（橙）；否则是别人那一轮停下了，等的是那个人
+  const waitingLabel = (session: RemoteSessionSummary): string =>
+    waitingForMe(session, props.me)
+      ? t.remote.stateWaitingMe
+      : session.lastDrivenBy === null
+        ? t.remote.stateWaitingAnyone
+        : t.remote.stateWaitingOther(session.lastDrivenBy.name);
+  const stateLabel = (session: RemoteSessionSummary): string =>
+    session.state === "running"
+      ? t.remote.stateRunning
+      : session.state === "waiting"
+        ? waitingLabel(session)
+        : session.state === "failed"
+          ? t.remote.stateFailed
+          : t.remote.stateIdle;
+  return (
+    <div className="shared-person">
+      <button
+        type="button"
+        className="option-row shared-person-head"
+        aria-expanded={!props.folded}
+        title={
+          summary === null || summary.latest === null
+            ? headTip
+            : `${headTip}\n${t.remote.latestTip(summary.latest.title, sessionAgeLabel(summary.latest.lastActiveAt, props.now, t))}`
+        }
+        onClick={props.onToggle}
+      >
+        {/* 行首槽放开合 chevron（同「再显示 N 条」那一行的槽），不另挂人像：收起时这一行要留给进度，288px 里每 20px 都要省 */}
+        <span className="shared-person-glyph">
+          <FoldChevron folded={props.folded} />
+        </span>
+        <span className="shared-person-name">{name}</span>
+        {summary === null ? (
+          <span className="shared-person-count">{group.sessions.length}</span>
+        ) : (
+          <>
+            {/* 收起时只留人名、各档条数与多久之前（2026-12-05 用户定：最近那条的标题在窄侧栏里只剩几个字，去掉）；
+                最近那条的标题进悬停说明 */}
+            <span className="shared-person-spacer" />
+            {summary.states.length > 0 && (
+              <span className="run-agg" aria-label={summary.states.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
+                {summary.states.map((a) => (
+                  <span key={a.state} title={runStateLabel(a.state, t)}>
+                    <StatusPie state={a.state} />
+                    {a.count}
+                  </span>
+                ))}
+              </span>
+            )}
+            {summary.latest !== null && (
+              <span className="task-row-age">{sessionAgeLabel(summary.latest.lastActiveAt, props.now, t)}</span>
+            )}
+          </>
+        )}
+      </button>
+      {!props.folded && (
+        <>
+          {visible.map((session) => {
+            const pie = remotePieState(session, props.me);
+            const driver = drivenByLabel(session, who, props.me);
+            return (
+              // 与本地会话行同一套行（.task-row + NavRow + 行尾静止层）；没有悬停动作，行尾时间常显（data-remote）
+              <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                <NavRow
+                  icon={null}
+                  label={session.title}
+                  // 不亮饼的行（空闲、别人停下了）没有饼的悬停说明：状态写进整行的悬停说明
+                  hint={pie === null ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}` : t.time.lastActiveAt(session.lastActiveAt)}
+                  active={session.id === props.activeId}
+                  bar={pie ?? undefined}
+                  barTitle={stateLabel(session)}
+                  onClick={() => props.onOpen(session)}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <span className="task-row-tail">
+                  <span className="task-row-rest" aria-hidden="true">
+                    {driver !== null && (
+                      <span className="shared-driver" title={t.remote.drivenByTip(driver)}>
+                        <Icon name="user" size={12} strokeWidth={1.8} />
+                        {t.remote.drivenBy(driver)}
+                      </span>
+                    )}
+                    <span className="task-row-age">{sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
+                  </span>
+                </span>
+              </div>
+            );
+          })}
+          <ShowMoreRow
+            hidden={hidden}
+            next={Math.min(WORKSPACE_PAGE_SIZE, hidden)}
+            expanded={props.expanded}
+            onMore={props.onMore}
+            onLess={props.onLess}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 时间范围开着时组头的命中条数：sm、tabular、tertiary（与已归档视图的 WsGroupHead 计数同一写法） */
 function GroupCount(props: { n: number }) {
   return (
@@ -1323,6 +2035,12 @@ function NodeHeader(props: {
   extra?: React.ReactNode;
   /** 标题字缩进一格（--space-1），落在行首图标 / 头像的左缘那条线上（编排的「智能体」节：头像 28px 在 4px 内边距之后） */
   inset?: boolean;
+  /** 「+」菜单顶上带搜索框（共享工作区新建：文件夹很多时筛选） */
+  addMenuSearchable?: boolean;
+  /** 「+」菜单开合的回声（共享工作区新建：打开时去读云电脑名单，关上时复位） */
+  onAddMenuOpenChange?: (open: boolean) => void;
+  /** 「+」菜单搜索框的占位字 */
+  addMenuSearchPlaceholder?: string;
 }) {
   // 「+」静止时不露也不占位、悬停标题行 / 键盘聚焦 / 菜单开着才出现（styles.css 的 .node-header）：
   // 两节标题静止时只剩一个词，和 Kimi 的「项目 ⌄ / 任务 ⌄」一样干净（2026-11-23）
@@ -1373,6 +2091,9 @@ function NodeHeader(props: {
           // 「+」贴着侧栏右缘：菜单右缘对齐按钮，向左展开（窄侧栏放不下会回落）
           align="end"
           panelMinWidth={200}
+          searchable={props.addMenuSearchable}
+          searchPlaceholder={props.addMenuSearchPlaceholder}
+          onOpenChange={props.onAddMenuOpenChange}
           trigger={({ open, toggle }) => addButton(toggle, open)}
         />
       ) : props.onAdd !== undefined ? (
@@ -2032,11 +2753,12 @@ function WsGroupHead(props: { workspace: Workspace | null; count: number }) {
 function Empty(props: {
   icon?: IconName;
   busy?: boolean;
+  hint?: React.ReactNode;
   exit?: { label: string; onClick: () => void };
   children: React.ReactNode;
 }) {
   return (
-    <PanelEmpty icon={props.icon} busy={props.busy} exit={props.exit} className="sidebar-empty">
+    <PanelEmpty icon={props.icon} busy={props.busy} hint={props.hint} exit={props.exit} className="sidebar-empty">
       {props.children}
     </PanelEmpty>
   );

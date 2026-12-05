@@ -146,6 +146,8 @@ export function Menu(props: {
   hoverOpen?: boolean;
   /** 顶部渲染搜索框，按键实时过滤（模型菜单这类长清单）。打开即聚焦，关闭即清空 */
   searchable?: boolean;
+  /** 搜索框的占位字；不给就是模型菜单那句（「搜索模型或服务商…」） */
+  searchPlaceholder?: string;
   /** 开合的回声。给调用方复位自己的两段式状态用（菜单关了，确认态不该留着） */
   onOpenChange?: (open: boolean) => void;
   /**
@@ -600,7 +602,7 @@ export function Menu(props: {
                 <input
                   ref={searchRef}
                   value={query}
-                  placeholder={t.menu.searchModels}
+                  placeholder={props.searchPlaceholder ?? t.menu.searchModels}
                   spellCheck={false}
                   onChange={(e) => {
                     setQuery(e.target.value);

@@ -40,6 +40,8 @@ import { Sidebar, type Overlay } from "./shell/Sidebar";
 import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
+import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
+import type { RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
@@ -719,6 +721,18 @@ export function App() {
    * 通道数据还在算。
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
+  /**
+   * 主对话区开着的远程会话（共享工作区里云电脑上的 Claude Code）；null = 主对话区是本地会话 / 首页。
+   * 本地这边换了会话（侧栏点开、新任务、首页卡片…）就收起它——主对话区同一时刻只放一条。
+   */
+  const [remoteChat, setRemoteChat] = useState<RemoteChatTarget | null>(null);
+  useEffect(() => {
+    setRemoteChat(null);
+  }, [mainOpenId]);
+  /** 快照里这条会话的标题变了（新开的第一句发出去后才有标题）：胶囊跟着换；不是正开着的那条不理 */
+  const remoteTitleChanged = useCallback((sessionId: string, title: string) => {
+    setRemoteChat((current) => (current === null || current.sessionId !== sessionId || current.title === title ? current : { ...current, title, isNew: false }));
+  }, []);
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
 
   // 切会话那一拍：把离开会话此刻的布局记下，再恢复目标会话的（没记过 = 对话为主）。
@@ -1788,6 +1802,17 @@ export function App() {
           />
         );
       })()
+    ) : remoteChat !== null ? (
+      // 远程会话：标题 + 左端「共享工作区 · 云电脑」（沿用会话胶囊，不新造一条栏）；不给改名（标题是云电脑上的）
+      <SessionCapsule
+        title={remoteChat.title === "" ? t.remoteChat.newTitle : remoteChat.title}
+        shortId={remoteChat.isNew ? null : remoteChat.sessionId.slice(0, 6)}
+        crumb={null}
+        where={{
+          label: t.remoteChat.where(remoteChat.workspaceName, remoteChat.host),
+          title: t.remoteChat.whereTip(remoteChat.workspaceName, remoteChat.host, remoteChat.dir),
+        }}
+      />
     ) : mainOpenId === "" && session.opened === null ? null : (
       <SessionCapsule
         title={capsuleTitle}
@@ -1919,6 +1944,19 @@ export function App() {
         />
         <Sidebar
           session={session}
+          remoteChat={{
+            activeId: remoteChat?.sessionId ?? null,
+            onOpen: (target) => {
+              setOverlay(null);
+              setRemoteChat(target);
+            },
+            onClose: () => setRemoteChat(null),
+            onTitle: remoteTitleChanged,
+          }}
+          onOpenCloudSettings={() => {
+            setSettingsTab("cloud");
+            setOverlay("settings");
+          }}
           overlay={overlay}
           settingsTab={settingsTab}
           onSettingsTab={setSettingsTab}
@@ -2058,6 +2096,17 @@ export function App() {
                   return { ok };
                 }}
               />
+            ) : remoteChat !== null ? (
+              <RemoteChat
+                key={`${remoteChat.host}:${remoteChat.dir}:${remoteChat.sessionId}`}
+                base={session}
+                target={remoteChat}
+                onCreated={() => setRemoteChat((current) => (current === null ? null : { ...current, isNew: false }))}
+                onOpenCloudSettings={() => {
+                  setSettingsTab("cloud");
+                  setOverlay("settings");
+                }}
+              />
             ) : (
               <ChatView
                 session={session}
@@ -2134,7 +2183,9 @@ export function App() {
                   （不会把上一条会话停的那一层原样带过去）；淡入动画仍只跟面板种类走。
                   文件 / 终端 / 辅助对话不重挂（它们的状态本就全局共用或另有清理） */}
               <Fragment key={hasSubLayer(shownPanel) ? `${railCtx.owner ?? ""}#${railCtx.epoch}` : "-"}>
-              {shownPanel === "files" ? (
+              {remoteChat !== null && (shownPanel === "files" || shownPanel === "review" || shownPanel === "context") ? (
+                <RemoteLocalPanelNote host={remoteChat.host} kind={shownPanel} />
+              ) : shownPanel === "files" ? (
                 <FilesPanel
                 session={session}
                 escapeRef={filesEscapeRef}

@@ -1,0 +1,122 @@
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@shared/remote-sessions";
+import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
+
+/** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
+const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}`, device: "mac", verified: true });
+
+let seq = 0;
+/** last = 最后一轮是谁发的；缺省同开它的人 */
+function s(author: string | null, state: RemoteSessionState, at: number, drivenBy: string | null = null, last: string | null = author): RemoteSessionSummary {
+  seq += 1;
+  return {
+    host: "gpubox",
+    dir: "/srv/p",
+    id: `s${seq}`,
+    title: `t${seq}`,
+    author: author === null ? null : who(author),
+    state,
+    lastActiveAt: at,
+    drivenBy: drivenBy === null ? null : who(drivenBy),
+    lastDrivenBy: last === null ? null : who(last),
+  };
+}
+
+describe("groupByPerson", () => {
+  it("我在最前、其他人按最近动静、未署名垫底；空的人不出小组", () => {
+    const groups = groupByPerson(
+      [s(null, "idle", 900), s("Ann", "idle", 100), s("Me", "idle", 50), s("Sam", "idle", 500)],
+      "Me",
+    );
+    deepStrictEqual(
+      groups.map((g) => g.key),
+      ["me", "person:Sam", "person:Ann", "unsigned"],
+    );
+    deepStrictEqual(groupByPerson([s("Sam", "idle", 1)], "Me").map((g) => g.key), ["person:Sam"]);
+  });
+
+  it("按身份键分，不按名字：同名不同人分开，小组名取最近一条上的显示名", () => {
+    const a = s("a@x", "idle", 10);
+    const b = s("b@x", "idle", 20);
+    const renamed = { ...s("a@x", "idle", 30), author: { id: "a@x", name: "新名字", device: "", verified: false } };
+    const groups = groupByPerson([a, b, { ...b, id: "b2", author: { ...who("b@x"), name: "显示名-a@x" } }, renamed], "me@x");
+    deepStrictEqual(groups.map((g) => g.key), ["person:a@x", "person:b@x"]);
+    const first = groups[0]?.who;
+    strictEqual(first?.kind === "person" ? first.name : null, "新名字");
+  });
+
+  it("小组内：等回复 > 出错 > 在跑 > 空闲，同档新的在前", () => {
+    const [group] = groupByPerson(
+      [s("Me", "idle", 99), s("Me", "running", 10), s("Me", "failed", 5), s("Me", "waiting", 1), s("Me", "running", 20)],
+      "Me",
+    );
+    deepStrictEqual(
+      group?.sessions.map((x) => `${x.state}@${x.lastActiveAt}`),
+      ["waiting@1", "failed@5", "running@20", "running@10", "idle@99"],
+    );
+  });
+});
+
+describe("visibleRemote", () => {
+  it("亮着的全列，空闲的补到 limit", () => {
+    const sorted = [s("M", "running", 1), s("M", "idle", 9), s("M", "idle", 8)];
+    strictEqual(visibleRemote(sorted, 2, "Me").length, 2);
+  });
+
+  it("亮着的比 limit 多时不藏（7 条亮着、limit 5 → 列 7 条）", () => {
+    const sorted = [
+      ...Array.from({ length: 7 }, (_, i) => s("M", "running", i)),
+      ...Array.from({ length: 11 }, (_, i) => s("M", "idle", i)),
+    ];
+    strictEqual(visibleRemote(sorted, 5, "Me").length, 7);
+  });
+});
+
+describe("summarizePerson", () => {
+  it("各档条数按等回复 > 出错 > 在跑，最近动的是活动时间最大的那条", () => {
+    const list = [s("M", "running", 10), s("M", "idle", 30), s("M", "waiting", 5), s("M", "running", 1), s("M", "failed", 2)];
+    const summary = summarizePerson(list, "M");
+    deepStrictEqual(summary.states, [
+      { state: "waiting", count: 1 },
+      { state: "failed", count: 1 },
+      { state: "running", count: 2 },
+    ]);
+    strictEqual(summary.latest?.lastActiveAt, 30);
+  });
+
+  it("全空闲：没有亮着的档；空小组没有最近一条", () => {
+    deepStrictEqual(summarizePerson([s("M", "idle", 1)], "Me").states, []);
+    strictEqual(summarizePerson([], "Me").latest, null);
+  });
+});
+
+describe("等我 / 别人停下了", () => {
+  it("停在等回复、最后一轮是我发的才算等我（橙）；别人发的、或账本里没有，都不亮", () => {
+    strictEqual(waitingForMe(s("Bei", "waiting", 1, null, "Me"), "Me"), true);
+    strictEqual(remotePieState(s("Bei", "waiting", 1, null, "Me"), "Me"), "waiting");
+    strictEqual(remotePieState(s("Bei", "waiting", 1), "Me"), null);
+    strictEqual(remotePieState(s(null, "waiting", 1, null, null), "Me"), null);
+  });
+
+  it("别人停下了不进计数、不算亮着（可以退到「再显示」后面），排在亮着的后面", () => {
+    const list = [s("Bei", "waiting", 50), s("Bei", "running", 10), s("Bei", "waiting", 5, null, "Me")];
+    deepStrictEqual(summarizePerson(list, "Me").states, [
+      { state: "waiting", count: 1 },
+      { state: "running", count: 1 },
+    ]);
+    const [group] = groupByPerson(list, "Me");
+    deepStrictEqual(group?.sessions.map((x) => x.lastActiveAt), [5, 10, 50]);
+    strictEqual(visibleRemote(group?.sessions ?? [], 1, "Me").length, 2);
+  });
+});
+
+describe("drivenByLabel", () => {
+  it("小组主人自己在用不写，别人在用写名字；未署名有人在用就写", () => {
+    strictEqual(drivenByLabel(s("Sam", "running", 1, "Sam"), { kind: "person", id: "Sam", name: "Bei" }, "Me"), null);
+    strictEqual(drivenByLabel(s("Me", "running", 1, "Sam"), { kind: "me" }, "Me"), "显示名-Sam");
+    strictEqual(drivenByLabel(s("Me", "running", 1, "Me"), { kind: "me" }, "Me"), null);
+    strictEqual(drivenByLabel(s(null, "running", 1, "Me"), { kind: "unsigned" }, "Me"), "显示名-Me");
+    strictEqual(drivenByLabel(s(null, "idle", 1), { kind: "unsigned" }, "Me"), null);
+  });
+});
