@@ -165,11 +165,25 @@ describe("step 的型号口径（2026-10-10 按官方模型页与 API 参考核�
     assert.equal(params.defaultThinkingLevel, "medium");
   });
 
+  test("step-5 正式版：1M / 64k、五档思考、默认 medium、显示名与官方价齐全（2026-12-05 官方文档）", () => {
+    const params = knownModelParams("step-5");
+    assert.equal(params.contextWindow, 1_000_000);
+    assert.equal(params.maxTokens, 65_536);
+    assert.equal(params.reasoning, true);
+    assert.deepEqual(params.thinkingLevels, ["low", "medium", "high", "xhigh", "max"]);
+    assert.equal(params.defaultThinkingLevel, "medium");
+    assert.equal(params.thinkingLevels?.includes("off"), false);
+    assert.equal("input" in params, false); // 收图，沿用兜底的 text + image
+    assert.deepEqual(params.officialCost, { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 });
+    assert.equal(knownDisplayName("step-5"), "Step 5");
+  });
+
   test("识图只纠纯文本：3.5 系（含 2603）写 [\"text\"]，能收图的型号不写（落兜底 image）", () => {
     assert.deepEqual(knownModelParams("step-3.5-flash").input, ["text"]);
     assert.deepEqual(knownModelParams("step-3.5-flash-2603").input, ["text"]);
     assert.equal("input" in knownModelParams("step-3.7-flash"), false);
     assert.equal("input" in knownModelParams("step-5-preview"), false);
+    assert.equal("input" in knownModelParams("step-5"), false);
   });
 
   test("档位按型号：2603 只兼容 low / high，其余三条是 low / medium / high", () => {
