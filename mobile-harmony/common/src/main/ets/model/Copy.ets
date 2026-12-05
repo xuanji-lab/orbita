@@ -1,0 +1,188 @@
+/**
+ * 界面文字（中文），逐条照安卓端 `mobile/src/copy.ts`——那份是设计稿里用户认可的那一版。
+ * 改文案先改那边，这里跟；不要在这边另编说法。
+ *
+ * 规矩同桌面：全角标点；中文与数字 / 拉丁字母之间留一个空格。
+ */
+export class Copy {
+  // —————————————————— 配对 ——————————————————
+  static readonly pairTitle: string = '连上你的电脑';
+  static readonly pairLead: string =
+    '这块屏幕只用来看和回：智能体、任务记录和密钥都留在电脑上。它和电脑要在同一个局域网里，或者都连到同一个远程通道。';
+  static readonly hostLabel: string = '主机地址';
+  static readonly hostPlaceholder: string = '例如 100.64.0.12，或 wss://xxx.example.com';
+  static readonly codeLabel: string = '配对码';
+  static readonly codePlaceholder: string = '000 000';
+  static readonly codeWhere: string = '地址和配对码都在电脑的 设置 › 手机 里，配对码 3 分钟内有效。';
+  static readonly connect: string = '配对';
+  static readonly connecting: string = '正在配对…';
+  static readonly expired: string = '配对码已过期。';
+  static readonly expiredHint: string = '在电脑的 设置 › 手机 里再生成一组，再输一次。';
+  static readonly wrongCode: string = '配对码不对。';
+  static readonly wrongCodeHint: string = '对一下电脑上 设置 › 手机 里的 6 位数字。';
+  static readonly offlineHint: string = '电脑可能睡着了，或者不在同一个网络里。';
+  static readonly hijacked: string = '没连上你的电脑，地址可能被劫持。';
+  static readonly hijackedHint: string = '这次配对没有保存。确认地址是你自己的电脑，再生成一组配对码。';
+  static readonly busy: string = '配对试得太频繁了。';
+  static readonly busyHint: string = '等一分钟再试。';
+  static readonly protocol: string = '对面不像是璇玑。';
+  static readonly protocolHint: string = '确认地址和端口是电脑 设置 › 手机 里写的那一个。';
+  static readonly badAddress: string = '地址的写法不对。';
+  static readonly badAddressHint: string = '写 IP 或主机名，端口不是默认的 47620 时写成 地址:端口；远程通道写 wss://域名。';
+  static readonly retry: string = '重试';
+
+  static deriving(percent: number): string {
+    return `正在核对配对码… ${percent}%`;
+  }
+
+  static offline(host: string): string {
+    return `连不上 ${host}。`;
+  }
+
+  // —————————————————— 主机条 ——————————————————
+  static readonly online: string = '在线';
+  static readonly viaTailscale: string = '经 Tailscale';
+  static readonly viaLan: string = '经局域网';
+  static readonly viaLoopback: string = '经本机回环';
+  static readonly viaHostname: string = '经主机名';
+  static readonly reconnecting: string = '正在重连…';
+  static readonly hostStopped: string = '电脑没开，点一下再连';
+  static readonly rejected: string = '电脑认不出这台手机了。';
+  static readonly rejectedHint: string = '它可能在电脑上被忘掉了。重新配对一次就好。';
+  static readonly rePair: string = '重新配对';
+
+  static lastSync(clock: string): string {
+    return `最后同步 ${clock}`;
+  }
+
+  // —————————————————— 清单 ——————————————————
+  static readonly workspaces: string = '工作区';
+  static readonly tasks: string = '任务';
+  static readonly less: string = '收起';
+  static readonly olderOnHost: string = '更早的任务在电脑上。';
+  static readonly listEmpty: string = '这台电脑上还没有任务。';
+  static readonly listEmptyHint: string = '在电脑上开个任务，这里就有了。';
+  static readonly listLoading: string = '正在读任务清单…';
+  static readonly listFailed: string = '没读到任务清单。';
+  /** 本地搜索：占位、清除 / 收起、没有结果 */
+  static readonly search: string = '搜索';
+  static readonly searchPlaceholder: string = '搜任务、工作区';
+  static readonly searchClear: string = '清除搜索';
+  static readonly searchClose: string = '收起搜索';
+  static readonly listNoMatch: string = '没有匹配的任务';
+  /** 未读点（读屏用：视觉上只是一枚小圆点） */
+  static readonly unread: string = '未读';
+  /** 平板双栏：右栏还没选中会话的一句话 */
+  static readonly splitEmpty: string = '从左边挑一条任务。';
+
+  static groupLabel(id: string): string {
+    if (id === 'waiting') {
+      return '等你';
+    }
+    if (id === 'running') {
+      return '在跑';
+    }
+    if (id === 'done') {
+      return '跑完没看';
+    }
+    return '出错';
+  }
+
+  static more(count: number): string {
+    return `还有 ${count} 件`;
+  }
+
+  static older(count: number): string {
+    return `更早的 ${count} 条`;
+  }
+
+  static subRunning(count: number): string {
+    return `${count} 个子会话在跑`;
+  }
+
+  static above(count: number): string {
+    return `另有 ${count} 件在上面`;
+  }
+
+  // —————————————————— 对话 ——————————————————
+  static readonly back: string = '返回';
+  static readonly loadEarlier: string = '载入更早的';
+  static readonly chatLoading: string = '正在读最近的消息…';
+  static readonly chatLoadFailed: string = '没读到这条任务的消息。';
+  static readonly chatEmpty: string = '这条任务还没有消息。';
+  static readonly chatReconnecting: string = '和电脑断开了，正在重连…';
+  static readonly chatReconnectingHint: string = '你写的话先留在手机上，连上后再发。';
+  static readonly placeholder: string = '回一句';
+  static readonly placeholderRunning: string = '回一句，这一轮跑完后发出';
+  static readonly placeholderOffline: string = '回一句，连上后再发';
+  static readonly send: string = '发送';
+  /** 外接键盘的发送键：只在输入框里有字时露一行小字 */
+  static readonly sendShortcut: string = 'Ctrl + Enter 发送';
+  static readonly stop: string = '停止';
+  static readonly queued: string = '这一轮跑完后发出';
+  static readonly sending: string = '正在发…';
+  static readonly dismiss: string = '知道了';
+  static readonly beforeDisconnect: string = '断线前';
+  static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
+  static readonly stopFailed: string = '没停下来，再按一次试试。';
+  /** 发送没交出去：断线时先提示重连，不再静默丢掉那句草稿 */
+  static readonly sendOffline: string = '未连接，先重连';
+  /** 发送没交出去（其余原因）：输入台上方一条红字 + 重试 */
+  static readonly sendFailed: string = '发送失败';
+  static readonly tailCount: number = 60;
+  // 正文里的代码块右上角那颗复制键
+  static readonly codeCopy: string = '复制';
+  static readonly codeCopied: string = '已复制';
+
+  static stateWord(state: string): string {
+    if (state === 'running') {
+      return '在跑';
+    }
+    if (state === 'waiting') {
+      return '等你';
+    }
+    if (state === 'done') {
+      return '跑完了';
+    }
+    if (state === 'failed') {
+      return '出错';
+    }
+    return '空闲';
+  }
+
+  static tail(count: number): string {
+    return `只显示最近 ${count} 条。`;
+  }
+
+  static replyFailed(message: string): string {
+    return `没发出去：${message}`;
+  }
+
+  static images(count: number): string {
+    return `带了 ${count} 张图`;
+  }
+
+  static steps(count: number): string {
+    return `做了 ${count} 步`;
+  }
+
+  static stepsFailed(count: number): string {
+    return `${count} 步没成`;
+  }
+
+  // —————————————————— 时间 ——————————————————
+  static readonly timeNow: string = '刚刚';
+  static readonly yesterday: string = '昨天';
+
+  static minutes(n: number): string {
+    return `${n} 分钟`;
+  }
+
+  static hours(n: number): string {
+    return `${n} 小时`;
+  }
+
+  static days(n: number): string {
+    return `${n} 天`;
+  }
+}
