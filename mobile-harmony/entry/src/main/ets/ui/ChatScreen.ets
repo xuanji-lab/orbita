@@ -73,8 +73,8 @@ export struct ChatScreen {
   @Prop sessionState: string = '';
   /** 这一轮在不在跑（顶栏的停止键只看它） */
   @Prop running: boolean = false;
-  /** 尾部（从旧到新） */
-  @Prop entries: TailEntry[] = [];
+  /** 尾部（从旧到新）；本来停在底部时，新消息到了跟着下滑，翻旧记录时不抢位置 */
+  @Prop @Watch('onEntriesChanged') entries: TailEntry[] = [];
   /** 电脑那头还有更早的 */
   @Prop hasMore: boolean = false;
   /** 首屏还在读（尾部还没到） */
@@ -295,6 +295,12 @@ export struct ChatScreen {
 
   private textOf(item: TailEntry): string {
     return item.text === null ? '' : item.text;
+  }
+
+  private onEntriesChanged(): void {
+    if (this.scroller.isAtEnd()) {
+      this.scrollToBottom();
+    }
   }
 
   private scrollToBottom(): void {
