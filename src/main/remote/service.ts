@@ -1,0 +1,217 @@
+/**
+ * 共享工作区的常驻服务：持有最近一次快照，有订阅者时每 5 秒同步一次，变了才推。
+ *
+ * 订阅按订阅者（IPC 层传 webContents 来）逐个记，不用裸计数——页面重载 / 崩溃不会跑
+ * renderer 的清理函数，裸计数会只涨不降（2026-12-05 联合实例实测：Cmd+R 后侧栏卡在
+ * 「读取中」直到下一次心跳）。规矩：
+ * - 同一个 key 重复订阅不重复计数，但会把当前快照再推它一次（新页面就靠这个立刻有数据）；
+ * - 订阅者死了 / 页面导航走了，由 IPC 层监听到后调 unsubscribe（sender destroyed、
+ *   主框架 did-start-navigation、render-process-gone）；
+ * - 推送逐个发给仍登记着的订阅者，不假设只有一个窗口；
+ * - 没有订阅者不轮询；第一个订阅者触发立刻同步 + 开表，最后一个走了就停表。
+ *
+ * list（IPC）：没配置回 null；同步过就直接回最近快照（轮询在保鲜），没同步过就现同步一次。
+ * retry（IPC）：清掉对应主机的身份缓存，立刻全量同步一次，回新快照。
+ * 配置文件每次同步现读：手改 remote.json 不用重启。文件被删 → 推一次 null，之后继续等它回来。
+ * 同步去重：上一次还没完就又到点了，共享同一个 Promise（ssh 有连接复用，但没必要叠着跑）。
+ */
+import { hostname as osHostname } from "node:os";
+import type { RemoteAuthor, RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
+import { loadRemoteConfig, type RemoteConfig } from "./config.ts";
+import { syncRemote } from "./source.ts";
+import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
+
+/** 推送一份快照给一个订阅者（IPC 层实现里自己挡已销毁的 sender） */
+export type SnapshotSink = (snapshot: RemoteSnapshot | null) => void;
+
+export interface RemoteServiceDeps {
+  /** remote.json 的路径（<configDir>/remote.json） */
+  configPath: string;
+  exec?: SshExecutor;
+  hostname?: string;
+  now?: () => number;
+  intervalMs?: number;
+  /** 测试注入；默认 loadRemoteConfig(configPath) */
+  loadConfig?: () => Promise<RemoteConfig | null>;
+  /** 内容没变时也推一次的心跳间隔（刷新「上次同步」的显示）；默认 60 秒 */
+  heartbeatMs?: number;
+}
+
+export class RemoteService {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec">> & {
+    exec: SshExecutor;
+    loadConfig: () => Promise<RemoteConfig | null>;
+  };
+  private snapshot: RemoteSnapshot | null = null;
+  /** 区分「还没同步过」与「同步过、结果是 null（配置没了）」 */
+  private synced = false;
+  /** 上一次推送时的内容指纹与时刻：变了才推；没变太久也推一次心跳（见 doSync） */
+  private lastKey: string | null = null;
+  private lastPushAt = 0;
+  private inFlight: Promise<RemoteSnapshot | null> | null = null;
+  /** 订阅者：key 是 IPC 层的 webContents（对象身份），value 是推快照的口子 */
+  private readonly subscribers = new Map<object, SnapshotSink>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly whoamiCache = new Map<string, RemoteAuthor>();
+
+  constructor(deps: RemoteServiceDeps) {
+    this.deps = {
+      exec: deps.exec ?? createSystemSshExecutor(),
+      hostname: deps.hostname ?? osHostname(),
+      now: deps.now ?? (() => Date.now()),
+      intervalMs: deps.intervalMs ?? 5000,
+      heartbeatMs: deps.heartbeatMs ?? 60_000,
+      configPath: deps.configPath,
+      loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
+    };
+  }
+
+  /** IPC list：没配置 → null；有最近快照 → 直接回；还没同步过 → 现同步 */
+  async list(): Promise<RemoteSnapshot | null> {
+    const config = await this.deps.loadConfig();
+    if (config === null) {
+      this.snapshot = null;
+      this.synced = true;
+      return null;
+    }
+    if (this.synced) return this.snapshot;
+    return this.sync();
+  }
+
+  /** IPC retry：立刻全量同步；ref 里的主机顺便重查身份（用户可能就是来修身份的） */
+  async retry(ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
+    const config = await this.deps.loadConfig();
+    if (config === null) return null;
+    for (const host of config.hosts) {
+      if (host.name === ref.host || host.id === ref.host) this.whoamiCache.delete(host.id);
+    }
+    return this.sync();
+  }
+
+  /**
+   * 订阅：key 标识一个订阅者（webContents）。重复订阅不重复计数；只要已经同步出过
+   * 快照，立刻把它只推给这个订阅者——页面重载后的新订阅就靠这一口立刻有数据，
+   * 不用等下一次变化或心跳。
+   */
+  subscribe(key: object, sink: SnapshotSink): void {
+    const isNew = !this.subscribers.has(key);
+    this.subscribers.set(key, sink);
+    if (isNew && this.subscribers.size === 1) {
+      void this.sync();
+      this.timer = setInterval(() => void this.sync(), this.deps.intervalMs);
+      // 不挡进程退出（开发时 Ctrl+C、测试收尾）
+      if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+    }
+    // 每次订阅都立刻把当前快照推给它（只推给它，不广播）：页面重载 / React 重挂
+    // 都靠这一口立刻有数据，不用等下一次变化或心跳
+    if (this.synced) sink(this.snapshot);
+  }
+
+  /** 退订（手动 unsubscribe IPC，或 IPC 层听到 sender 销毁 / 页面导航）；最后一个走了停表 */
+  unsubscribe(key: object): void {
+    if (!this.subscribers.delete(key)) return;
+    if (this.subscribers.size === 0 && this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** 应用退出 / 测试收尾 */
+  stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+    this.subscribers.clear();
+  }
+
+  /** 订阅者数（测试与日志用） */
+  get subscriberCount(): number {
+    return this.subscribers.size;
+  }
+
+  /** 当前快照（对话区服务拿它校验「工作区必须在当前快照里」）；还没同步过是 null */
+  get currentSnapshot(): RemoteSnapshot | null {
+    return this.synced ? this.snapshot : null;
+  }
+
+  /** 同步一次；变了才推。并发调用共享同一次同步 */
+  sync(): Promise<RemoteSnapshot | null> {
+    this.inFlight ??= this.doSync().finally(() => {
+      this.inFlight = null;
+    });
+    return this.inFlight;
+  }
+
+  /** 逐个发给仍登记着的订阅者；一个订阅者的 sink 炸了不拖累别人 */
+  private broadcast(snapshot: RemoteSnapshot | null): void {
+    for (const sink of this.subscribers.values()) {
+      try {
+        sink(snapshot);
+      } catch (error) {
+        console.warn(`[remote] 推快照给一个订阅者失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private async doSync(): Promise<RemoteSnapshot | null> {
+    let config: RemoteConfig | null;
+    try {
+      config = await this.deps.loadConfig();
+    } catch (error) {
+      // 读配置本身失败（磁盘错误等）：保留现状，本轮不推
+      console.warn(`[remote] 读 remote.json 失败：${error instanceof Error ? error.message : String(error)}`);
+      return this.snapshot;
+    }
+    if (config === null) {
+      if (!this.synced || this.snapshot !== null) {
+        this.snapshot = null;
+        this.synced = true;
+        this.lastKey = null; // 配置回来时下一份快照算「变了」，要推
+        this.broadcast(null);
+      }
+      return null;
+    }
+    let next: RemoteSnapshot;
+    try {
+      next = await syncRemote(this.deps.exec, {
+        config,
+        hostname: this.deps.hostname,
+        now: this.deps.now(),
+        previous: this.snapshot,
+        whoamiCache: this.whoamiCache,
+      });
+    } catch (error) {
+      // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug：保留现状，本轮不推，
+      // 别让定时器每 5 秒抛一次未处理的 rejection
+      console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
+      return this.snapshot;
+    }
+    const changed = !this.synced || contentKey(next) !== this.lastKey;
+    // 内容没变就不推——但 syncedAt 每次同步都在走，光靠它会每 5 秒推一次空更新；
+    // 太久没推就推一次心跳，让界面上的「上次同步于…」不落灰
+    const heartbeatDue = this.deps.now() - this.lastPushAt >= this.deps.heartbeatMs;
+    this.snapshot = next;
+    this.synced = true;
+    this.lastKey = contentKey(next);
+    if (changed || heartbeatDue) {
+      this.lastPushAt = this.deps.now();
+      this.broadcast(next);
+    }
+    return next;
+  }
+}
+
+/** 内容指纹：连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */
+function contentKey(snapshot: RemoteSnapshot): string {
+  return JSON.stringify({
+    me: snapshot.me,
+    workspaces: snapshot.workspaces.map((workspace) => ({
+      host: workspace.host,
+      dir: workspace.dir,
+      name: workspace.name,
+      missing: workspace.missing === true,
+      status: workspace.connection.status,
+      reason: workspace.connection.status === "offline" ? workspace.connection.reason : null,
+      sessions: workspace.sessions,
+    })),
+  });
+}

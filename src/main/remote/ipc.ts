@@ -1,0 +1,262 @@
+/**
+ * 共享工作区的 IPC —— 四层契约的第 2 层（契约在 shared/remote-sessions.ts）。
+ *
+ * 数据源二选一：
+ * - ORBITA_REMOTE_FIXTURE=<场景名> 打开 fixture（原型 / 截图用），优先于真实数据源；
+ * - 否则走 RemoteService（经 SSH 读服务器，service.ts）。没配置 remote.json 时 list 回 null，
+ *   侧栏不出现共享工作区，行为与没有这个功能时一样。
+ *
+ * 推送（remotePushChannels）：订阅按 webContents 记（service 不 import electron，这里把
+ * sender 的生命周期翻成退订）：sender 销毁、主框架整页导航（重载 / Cmd+R）、渲染进程没了，
+ * 都自动退订——页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
+ */
+import { ipcMain, type WebContents } from "electron";
+import {
+  isRemoteReadArgs,
+  isRemoteSendArgs,
+  isRemoteSessionRef,
+  isRemoteStopArgs,
+  isRemoteWorkspaceRef,
+  remoteChannels,
+  remoteChatChannels,
+  remotePushChannels,
+  type RemoteReadResult,
+  type RemoteSendResult,
+  type RemoteSnapshot,
+  type RemoteStopResult,
+  type RemoteTranscriptUpdate,
+} from "../../shared/remote-sessions.ts";
+import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteSetupFixture, type RemoteFixtureScene } from "./fixture.ts";
+import {
+  isCloudAddWorkspaceArgs,
+  isCloudComputerDraft,
+  isCloudComputerId,
+  isCloudComputerUpdate,
+  isCloudListDirsArgs,
+  isCloudProbeArgs,
+  isCloudRemoveWorkspaceArgs,
+  isMeName,
+  remoteSetupChannels,
+  type CloudListDirsResult,
+  type CloudProbe,
+  type CloudSettings,
+  type CloudWorkspaceResult,
+} from "../../shared/remote-setup.ts";
+import type { RemoteChatService } from "./chat-service.ts";
+import type { CloudSetupService } from "./setup-service.ts";
+import type { RemoteService } from "./service.ts";
+
+/** 读环境变量里的场景名；不认识的当没开，并在主进程日志里说一句（不静默吞掉拼错的名字） */
+export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
+  if (raw === undefined || raw === "") return null;
+  if (isRemoteFixtureScene(raw)) return raw;
+  console.warn(`[remote] ORBITA_REMOTE_FIXTURE=${raw} 不认识，共享工作区不开（可选 full / typical / empty / offline）`);
+  return null;
+}
+
+export function registerRemoteIpc(
+  scene: RemoteFixtureScene | null,
+  service: RemoteService | null,
+  chat: RemoteChatService | null,
+  setup: CloudSetupService | null = null,
+): void {
+  // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
+  const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
+  const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
+  /** sender → 它的退订清理（摘监听 + 从 service 退订）。同一个 sender 只挂一份 */
+  const subscriberCleanups = new Map<WebContents, () => void>();
+
+  ipcMain.handle(remoteChannels.list, async (): Promise<RemoteSnapshot | null> => {
+    if (scene === null) return service?.list() ?? null;
+    if (fixtureDelay > 0) await new Promise((resolve) => setTimeout(resolve, fixtureDelay));
+    return remoteFixture(scene, Date.now());
+  });
+  ipcMain.handle(remoteChannels.retry, (_event, raw: unknown): Promise<RemoteSnapshot | null> | RemoteSnapshot | null => {
+    if (!isRemoteWorkspaceRef(raw)) throw new Error("invalid remote workspace ref");
+    if (scene !== null) return remoteFixture(scene, Date.now());
+    return service?.retry(raw) ?? null;
+  });
+  ipcMain.handle(remotePushChannels.subscribe, (event): void => {
+    if (scene !== null) {
+      // fixture：订阅即推一份给这个窗口（延迟同样生效，与 list 一致）
+      const send = (): void => event.sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
+      if (fixtureDelay > 0) setTimeout(send, fixtureDelay);
+      else send();
+      return;
+    }
+    if (service === null) return;
+    const sender = event.sender;
+    if (!subscriberCleanups.has(sender)) {
+      const drop = (): void => {
+        subscriberCleanups.delete(sender);
+        sender.removeListener("did-start-navigation", onNavigation);
+        sender.removeListener("render-process-gone", onGone);
+        service.unsubscribe(sender);
+      };
+      const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
+        // 整页导航（重载 / 跳转）= 旧页面死了：退订。同文档导航（isInPlace）不算
+        if (isMainFrame && !isInPlace) drop();
+      };
+      const onGone = (): void => drop();
+      subscriberCleanups.set(sender, drop);
+      sender.on("did-start-navigation", onNavigation);
+      sender.on("render-process-gone", onGone);
+      sender.once("destroyed", onGone);
+    }
+    service.subscribe(sender, (snapshot) => {
+      if (!sender.isDestroyed()) sender.send(remotePushChannels.snapshot, snapshot);
+    });
+  });
+  ipcMain.handle(remotePushChannels.unsubscribe, (event): void => {
+    if (scene !== null) return;
+    subscriberCleanups.get(event.sender)?.();
+  });
+
+  registerRemoteChatIpc(scene, chat);
+  registerRemoteSetupIpc(scene, setup);
+}
+
+/**
+ * 云电脑设置 / 新建共享工作区（remoteSetupChannels）：fixture 开时（ORBITA_REMOTE_FIXTURE，初始名单由
+ * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
+ * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
+ */
+function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null): void {
+  const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
+  const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
+  const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind);
+  /** 真实一支：没有设置服务（理论上不会，index.ts 恒建）时抛，界面按调用失败处理 */
+  const real = (): CloudSetupService => {
+    if (setup === null) throw new Error(SETUP_OFF);
+    return setup;
+  };
+  ipcMain.handle(remoteSetupChannels.get, (): CloudSettings | Promise<CloudSettings> =>
+    fixture !== null ? fixture.get() : setup === null ? { computers: [], meName: null } : setup.get(),
+  );
+  ipcMain.handle(remoteSetupChannels.add, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+    if (!isCloudComputerDraft(raw)) throw new Error("invalid cloud computer draft");
+    return fixture !== null ? fixture.add(raw) : real().add(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.update, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+    if (!isCloudComputerUpdate(raw)) throw new Error("invalid cloud computer update");
+    return fixture !== null ? fixture.update(raw) : real().update(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.remove, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    return fixture !== null ? fixture.remove(raw) : real().remove(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.setMeName, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
+    if (!isMeName(raw)) throw new Error("invalid name");
+    return fixture !== null ? fixture.setMeName(raw) : real().setMeName(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
+    if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
+    if (fixture === null) return setup === null ? { reachable: false, reason: "unknown", detail: SETUP_OFF } : setup.probe(raw);
+    // 一次网络往返的样子：fixture 也停半秒，界面的「正在测试」看得见
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return fixture.probe(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.listDirs, async (_e, raw: unknown): Promise<CloudListDirsResult> => {
+    if (!isCloudListDirsArgs(raw)) throw new Error("invalid list-dirs args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.listDirs(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.listDirs(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.addWorkspace, (_e, raw: unknown): CloudWorkspaceResult | Promise<CloudWorkspaceResult> => {
+    if (!isCloudAddWorkspaceArgs(raw)) throw new Error("invalid add-workspace args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.addWorkspace(raw);
+    return fixture.addWorkspace(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.removeWorkspace, (_e, raw: unknown): CloudWorkspaceResult | Promise<CloudWorkspaceResult> => {
+    if (!isCloudRemoveWorkspaceArgs(raw)) throw new Error("invalid remove-workspace args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
+    return fixture.removeWorkspace(raw);
+  });
+}
+
+/** 设置服务没建（理论上不会）时回这句（英文技术事实） */
+const SETUP_OFF = "cloud computer setup service not available";
+
+/** 对话区没开（没配 remote.json）时读 / 发 / 停都回这句（英文技术事实，句子由 renderer 按语言拼） */
+const CHAT_OFF = "remote chat not available (no remote.json)";
+
+/**
+ * 对话区（remoteChatChannels）：fixture 开时走 RemoteChatFixture（合成数据、假响应），否则走
+ * RemoteChatService（真实数据源，chat-service.ts）。入参一律当不可信（UUID、游标、文本字节上限、
+ * turnId 形状由 shared 的校验函数查；「工作区必须在当前快照里」fixture 查它的快照、真实服务查
+ * 侧栏快照）。订阅按 webContents 记，一个窗口同时只看一条，watch 新的即退订旧的；页面导航 /
+ * 渲染进程没了自动退订。
+ */
+function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null): void {
+  const fixture = scene === null ? null : new RemoteChatFixture(scene);
+  if (fixture !== null) console.log(`[remote] 对话区用 fixture 合成数据（ORBITA_REMOTE_FIXTURE=${scene}），发话 / 停都是假响应`);
+  const watching = new Map<WebContents, () => void>();
+  const known = (ref: { host: string; dir: string }): boolean => fixture !== null && fixture.knowsWorkspace(ref);
+
+  ipcMain.handle(remoteChatChannels.read, (_event, raw: unknown): RemoteReadResult | Promise<RemoteReadResult> => {
+    if (!isRemoteReadArgs(raw)) throw new Error("invalid remote read args");
+    if (fixture === null) return chat?.read(raw, raw.cursor) ?? { ok: false, failure: "offline", detail: CHAT_OFF };
+    if (!known(raw)) throw new Error("unknown shared workspace");
+    return fixture.read(raw, raw.cursor);
+  });
+  ipcMain.handle(remoteChatChannels.send, (_event, raw: unknown): RemoteSendResult | Promise<RemoteSendResult> => {
+    if (!isRemoteSendArgs(raw)) throw new Error("invalid remote send args");
+    if (fixture === null) return chat?.send(raw) ?? { started: false, failure: "offline", detail: CHAT_OFF };
+    if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
+    return fixture.send(raw);
+  });
+  ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
+    if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");
+    if (fixture === null) return chat?.stop(raw) ?? { stopped: false, reason: "offline", detail: CHAT_OFF };
+    if (!known(raw)) throw new Error("unknown shared workspace");
+    return fixture.stop(raw);
+  });
+  ipcMain.handle(remoteChatChannels.watch, (event, raw: unknown): void => {
+    if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");
+    const sender = event.sender;
+    watching.get(sender)?.();
+    const ref = { host: raw.host, dir: raw.dir, sessionId: raw.sessionId };
+    if (fixture === null && chat === null) {
+      const update: RemoteTranscriptUpdate = { ...ref, result: { ok: false, failure: "offline", detail: CHAT_OFF } };
+      sender.send(remoteChatChannels.transcript, update);
+      return;
+    }
+    let stopTicking: () => void;
+    if (fixture === null) {
+      // 真实数据源：chat.watch 订阅即推全量，之后经 follow 长连接实时推（连不上时退回 2 秒轮询）；
+      // watcher 登记在 chat 里按 sender 记，退订时同一条会话没人看了就停掉 follow
+      void chat?.watch(sender, ref, (update) => {
+        if (!sender.isDestroyed()) sender.send(remoteChatChannels.transcript, update);
+      });
+      stopTicking = () => chat?.unwatch(sender);
+    } else {
+      if (!known(ref)) {
+        const update: RemoteTranscriptUpdate = {
+          ...ref,
+          result: { ok: false, failure: "offline", detail: "unknown shared workspace (fixture)" },
+        };
+        sender.send(remoteChatChannels.transcript, update);
+        return;
+      }
+      stopTicking = fixture.watch(ref, (result) => {
+        if (!sender.isDestroyed()) sender.send(remoteChatChannels.transcript, { ...ref, result });
+      });
+    }
+    const onNavigation = (_e: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
+      if (isMainFrame && !isInPlace) drop();
+    };
+    const drop = (): void => {
+      stopTicking();
+      watching.delete(sender);
+      sender.removeListener("did-start-navigation", onNavigation);
+      sender.removeListener("render-process-gone", drop);
+    };
+    watching.set(sender, drop);
+    sender.on("did-start-navigation", onNavigation);
+    sender.on("render-process-gone", drop);
+    sender.once("destroyed", drop);
+  });
+  ipcMain.handle(remoteChatChannels.unwatch, (event): void => {
+    watching.get(event.sender)?.();
+  });
+}
