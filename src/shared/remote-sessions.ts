@@ -1,0 +1,317 @@
+/**
+ * 共享工作区（服务器上的 Claude Code 会话）的契约 —— IPC 四层契约的第 1 层。
+ *
+ * 一台服务器上的一个项目目录 = 侧栏里的一个共享工作区组；组里的会话来自同一台机器，
+ * 但可能是不同的人开的（我 / 朋友 / 经 Orca 或命令行开、账本里没有署名的）。
+ * 主进程只回**摘要**（标题、状态、最后活动、谁开的、谁正在让它干活），不回对话内容。
+ *
+ * 现阶段数据源只有 fixture（环境变量 ORBITA_REMOTE_FIXTURE 打开）；没开时 list 回 null，
+ * 侧栏不出现共享工作区，行为与没有这个功能时一样。
+ */
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+
+/**
+ * 远程会话的状态（Claude Code 一侧的口径，不是本地 SessionRunState）：
+ * - running：正在跑一轮
+ * - waiting：一轮跑完、轮到人说话，还没有人回（是不是在等我看 lastDrivenBy；很久没人回由数据源降成 idle）
+ * - failed：最近一轮出错停下
+ * - idle：没在跑、也不在等（做完且看过，或很久没动）
+ */
+export type RemoteSessionState = "running" | "waiting" | "failed" | "idle";
+
+/**
+ * 会话的署名。服务器上没有登录系统，身份靠 SSH 连接的来源反查 Tailscale 账号；
+ * 查不到时退回客户端自报的名字。null = 账本里没有（经 Orca / 命令行开的）。
+ */
+export interface RemoteAuthor {
+  /** 稳定的身份键：Tailscale 登录名（邮箱）；查不到 Tailscale 身份时是 `claimed:<自报的名字>` */
+  id: string;
+  /** 显示名：Tailscale 里的名字，或自报的名字 */
+  name: string;
+  /** 设备名：客户端自报（Tailscale 对共享进来的设备不给名字）；没有就是空串 */
+  device: string;
+  /** true = 服务器按连接来源查出来的；false = 客户端自报 */
+  verified: boolean;
+}
+
+export interface RemoteSessionSummary {
+  /** 主机名（与所属工作区相同；冗余一份，单条摘要拿出去也能自述来源） */
+  host: string;
+  /** 服务器上的项目目录（绝对路径） */
+  dir: string;
+  /** Claude Code 的会话 id */
+  id: string;
+  title: string;
+  author: RemoteAuthor | null;
+  state: RemoteSessionState;
+  /** 最后活动时间（epoch ms） */
+  lastActiveAt: number;
+  /** 此刻正在让它干活的人；null = 没人在用 */
+  drivenBy: RemoteAuthor | null;
+  /**
+   * 最后一轮是谁发的话；账本里没有就是 null。用来判断「等回复」是不是在等我：
+   * state === "waiting" 且 lastDrivenBy.id === RemoteSnapshot.me 才算等我（橙色只给等我的）；
+   * 别人发的那一轮停下了不算等我，null 一律不算。
+   */
+  lastDrivenBy: RemoteAuthor | null;
+}
+
+/**
+ * 连不上的原因码（句子由 renderer 按语言拼，主进程不出界面文案）：
+ * timeout = 连接超时；refused = 主机拒绝连接；auth = 认证没过；unknown = 其他。
+ */
+export type RemoteOfflineReason = "timeout" | "refused" | "auth" | "unknown";
+
+/**
+ * 与服务器的连接状态。online 带上次同步的时刻；offline 带上次尝试的时刻与原因码，
+ * 以及上一次成功同步的时刻（从没连上过是 null）。
+ */
+export type RemoteConnection =
+  | { status: "online"; syncedAt: number }
+  | { status: "offline"; triedAt: number; reason: RemoteOfflineReason; syncedAt: number | null };
+
+export interface RemoteWorkspace {
+  host: string;
+  dir: string;
+  /** 工作区的名字：服务器名单（~/.orbita-shared/workspaces.json）里登记的那个，两边的人看到同一个 */
+  name: string;
+  /**
+   * true = 名单里登记的目录在服务器上已经不存在（被删 / 挪走）。会话列表恒为空；
+   * 工作区照样回、照样显示——悄悄吞掉会让人以为数据丢了（2026-12-05 主会话定的口径）。
+   * 缺席 = 目录在。
+   */
+  missing?: true;
+  connection: RemoteConnection;
+  /** 连不上时是上一次同步到的那份（可能为空） */
+  sessions: RemoteSessionSummary[];
+}
+
+export interface RemoteSnapshot {
+  /** 本机用户的身份键（RemoteAuthor.id 的口径）：author.id 等于它的会话归进「我」 */
+  me: string;
+  workspaces: RemoteWorkspace[];
+  /**
+   * true = 开发用合成数据（ORBITA_REMOTE_FIXTURE）。对话区在还没读过任何记录时（新开、第一句还没发）
+   * 靠它标出「合成数据」；真实数据源不给这个字段。
+   */
+  fixture?: true;
+}
+
+export const remoteChannels = {
+  /** 读一次全部共享工作区的摘要；没开数据源回 null */
+  list: "remote:list",
+  /** 重新连一次某个共享工作区（host + dir）；回整份新快照 */
+  retry: "remote:retry",
+} as const;
+
+/**
+ * 真实数据源的订阅与推送（fixture 模式不用这两个半）：
+ * - subscribe / unsubscribe：renderer 订阅 / 退订。有订阅者时主进程每 5 秒同步一次，没有就不轮询。
+ * - snapshot：同步结果有变化时推给所有主窗口，载荷是整份 RemoteSnapshot；配置文件被删掉时推 null。
+ *   fixture 模式下 subscribe 立即给订阅的那个窗口推一份 fixture。
+ */
+export const remotePushChannels = {
+  subscribe: "remote:subscribe",
+  unsubscribe: "remote:unsubscribe",
+  snapshot: "remote:snapshot",
+} as const;
+
+/** retry 的入参：哪一台主机上的哪个目录 */
+export interface RemoteWorkspaceRef {
+  host: string;
+  dir: string;
+}
+
+/** IPC 入参当不可信数据：retry 只认两个非空字符串 */
+export function isRemoteWorkspaceRef(value: unknown): value is RemoteWorkspaceRef {
+  if (typeof value !== "object" || value === null) return false;
+  const host: unknown = Reflect.get(value, "host");
+  const dir: unknown = Reflect.get(value, "dir");
+  return typeof host === "string" && host !== "" && typeof dir === "string" && dir !== "";
+}
+
+// ———————————————————— 对话区：读记录 / 发话 / 停 / 订阅增量（2026-12-05） ————————————————————
+//
+// 点开一条远程会话 = 在主对话区用本地会话同一套渲染组件看它的记录；在里面发话 = 在云电脑上起一个
+// Claude Code 回合（免确认模式，无界面没法弹确认）。同一条会话同一时间只能一个人发；任何人都能停
+// 任何人的回合（服务器记下是谁停的）。主进程只在有人看着某条会话时轮询它（约 2 秒一次增量）。
+
+/** Claude Code 会话 id 的形状：UUID（新开时由客户端生成） */
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** 回合 id 的形状：12 位小写十六进制（服务器生成） */
+const TURN_ID_RE = /^[0-9a-f]{12}$/;
+/** 一次发话的文本上限（UTF-8 字节；服务器端同一个上限） */
+export const REMOTE_PROMPT_MAX_BYTES = 64 * 1024;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
+}
+
+/** 指到某个共享工作区里的某条会话 */
+export interface RemoteSessionRef extends RemoteWorkspaceRef {
+  /** Claude Code 会话 id（UUID） */
+  sessionId: string;
+}
+
+/** 此刻在跑的回合：谁发的、从什么时候 */
+export interface RemoteTurn {
+  /** 服务器生成的回合 id（停的时候要带上） */
+  turnId: string;
+  /** 发这一轮的人；经 Orca / 命令行起的没有署名，是 null */
+  by: RemoteAuthor | null;
+  startedAt: number;
+}
+
+/**
+ * 一条用户消息的署名。键是记录里那条用户消息的 id。
+ * 经 Orbita 发的都有署名；经 Orca / 命令行发的没有（null），界面上不标、也不当成「我」。
+ */
+export interface RemoteUserAuthor {
+  recordId: string;
+  author: RemoteAuthor | null;
+}
+
+/** 读不出记录的原因码（句子由 renderer 拼） */
+export type RemoteReadFailure =
+  /** 连不上这台云电脑 */
+  | "offline"
+  /** 会话文件不在了（被删 / 被挪走） */
+  | "missing"
+  /** 会话文件在，但解析不了（格式不认识 / 写坏了） */
+  | "unreadable";
+
+/**
+ * 一次读到的记录（读一次 / 订阅推送共用这个形状）。
+ *
+ * - records：可渲染的往来记录，就是本地会话用的 pi `TranscriptItem`（`SessionRecord` 里往来消息那一支），
+ *   渲染组件不用改。Claude Code 的 jsonl 由数据源翻成这个形状：用户消息 → user，助手的文字 / 思考 /
+ *   工具调用 → assistant 的块，工具结果 → tool。压缩界碑、通道标记等 Orbita 自己的记录类型远程没有。
+ * - reset：true = records 是从头开始的全量（第一次读、或文件被改写到游标对不上），渲染方整份替换；
+ *   false = 只是游标之后新增的，接在后面。同一个 id 再出现 = 那条更新了（如流式中的助手消息补全），按 id 覆盖。
+ * - cursor：不透明的游标（数据源自己定含义，比如文件字节偏移），下次读「这之后新增的」时原样带回。
+ */
+export interface RemoteTranscriptChunk {
+  records: TranscriptItem[];
+  /** records 里用户消息的署名（只列这一批里出现的） */
+  authors: RemoteUserAuthor[];
+  reset: boolean;
+  cursor: string;
+  /** 此刻在跑的回合；null = 没有 */
+  turn: RemoteTurn | null;
+  /**
+   * true = 这是开发用的合成数据（ORBITA_REMOTE_FIXTURE），界面要标出来，不让人以为真的连着云电脑。
+   * 真实数据源不给这个字段。
+   */
+  fixture?: true;
+  /**
+   * 最近一个已结束回合的失败；没有或正常结束是 null。auth = 云电脑上的 Claude 登录失效（没配登录目录 /
+   * 登录过期），界面给单独指引；failed = 其他以出错结束的回合。detail 是 Claude Code 给的原话（已截断）。
+   * 新回合起来时数据源会清掉它；一次性的 read 也会带（不依赖赶上「在跑 → 结束」那一下跳变）。
+   */
+  turnFailure?: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  /**
+   * 正在写、还没落进 records 的那条回复（逐字增量攒出来的）；没有就是 null。只有从 Orbita 发起的回合才有
+   * （经 Orca / 命令行起的回合，Claude Code 的会话文件只按整条消息落盘，没有逐字）。
+   * 主进程节流后（约 100ms）推送；整条消息进了 records 之后它被清成 null，或换成下一条的内容。
+   * text = 已经写出来的正文，thinking = 已经写出来的思考过程（都是从头累积的全文，不是增量片段）。
+   */
+  partial?: { turnId: string; text: string; thinking: string } | null;
+}
+
+export type RemoteReadResult =
+  | ({ ok: true } & RemoteTranscriptChunk)
+  | {
+      ok: false;
+      failure: RemoteReadFailure;
+      /** 原话（ssh / 解析器的报错），界面上照原样给人看 */
+      detail: string;
+      /** 同 RemoteTranscriptChunk.fixture：开发用合成数据时为 true，失败时界面也要标出来 */
+      fixture?: true;
+    };
+
+/** read 的入参：cursor 缺席 = 从头读全量 */
+export interface RemoteReadArgs extends RemoteSessionRef {
+  cursor?: string;
+}
+
+/** 发话的入参。新开时 sessionId 是客户端生成的 UUID、isNew = true，第一句话发出去才真正在服务器上建会话 */
+export interface RemoteSendArgs extends RemoteSessionRef {
+  isNew: boolean;
+  text: string;
+}
+
+/** 发话失败的原因码 */
+export type RemoteSendFailure =
+  /** 连不上云电脑 */
+  | "offline"
+  /** 连上了，但回合没起来（claude 不在 / 退出码非 0 / 助手脚本报错），detail 里是原话 */
+  | "spawn"
+  /** 这个目录不是登记过的共享工作区（名单在云电脑上，可能刚被删掉） */
+  | "unknown-workspace"
+  /**
+   * 云电脑上没有可用的 Claude Code 登录（登录目录设成自动、却一个可用的都没有）：数据源**不起回合**
+   * （硬跑会把凭据文件清空），界面与 turnFailure.code === "auth" 同一处、同一句指引，并带去设置 › 云电脑的入口。
+   */
+  | "no-login";
+
+export type RemoteSendResult =
+  | { started: true; turnId: string }
+  /** 有人的回合正在跑（busy = 那个人；经 Orca / 命令行起的是 null），这一句没发出去 */
+  | { started: false; busy: RemoteAuthor | null }
+  | { started: false; failure: RemoteSendFailure; detail: string };
+
+/** 停的入参：停哪一个回合（turnId 对不上就不停，防止停掉别人刚起的新一轮） */
+export interface RemoteStopArgs extends RemoteSessionRef {
+  turnId: string;
+}
+
+export type RemoteStopResult = { stopped: true } | { stopped: false; reason: "not-running" | "offline"; detail: string };
+
+/** 订阅推送的载荷：哪一条会话、读到了什么 */
+export interface RemoteTranscriptUpdate extends RemoteSessionRef {
+  result: RemoteReadResult;
+}
+
+/**
+ * 对话区的通道。watch / unwatch 照 remotePushChannels 那一套：订阅按 webContents 记（页面重载、
+ * 渲染进程没了自动退订），订阅即推一份当前全量（reset），之后有新增才推；没人看就不轮询。
+ * 一个窗口同时只看一条：watch 新的一条即隐式退订旧的。
+ */
+export const remoteChatChannels = {
+  read: "remote:read",
+  send: "remote:send",
+  stop: "remote:stop",
+  watch: "remote:watch",
+  unwatch: "remote:unwatch",
+  /** 主进程 → renderer：RemoteTranscriptUpdate */
+  transcript: "remote:transcript",
+} as const;
+
+/**
+ * IPC 入参当不可信数据：形状对、会话 id 是 UUID。
+ * 「工作区必须在当前快照里」只有主进程知道，由 handler 再查一遍（不在就回 unknown-workspace / 抛）。
+ */
+export function isRemoteSessionRef(value: unknown): value is RemoteSessionRef {
+  return isRemoteWorkspaceRef(value) && isUuid(Reflect.get(value, "sessionId"));
+}
+
+export function isRemoteReadArgs(value: unknown): value is RemoteReadArgs {
+  if (!isRemoteSessionRef(value)) return false;
+  const cursor: unknown = Reflect.get(value, "cursor");
+  return cursor === undefined || (typeof cursor === "string" && cursor.length <= 256);
+}
+
+/** 文本非空（去掉首尾空白后）且不超过 REMOTE_PROMPT_MAX_BYTES 字节 */
+export function isRemoteSendArgs(value: unknown): value is RemoteSendArgs {
+  if (!isRemoteSessionRef(value)) return false;
+  const isNew: unknown = Reflect.get(value, "isNew");
+  const text: unknown = Reflect.get(value, "text");
+  if (typeof isNew !== "boolean" || typeof text !== "string" || text.trim() === "") return false;
+  return new TextEncoder().encode(text).length <= REMOTE_PROMPT_MAX_BYTES;
+}
+
+export function isRemoteStopArgs(value: unknown): value is RemoteStopArgs {
+  if (!isRemoteSessionRef(value)) return false;
+  const turnId: unknown = Reflect.get(value, "turnId");
+  return typeof turnId === "string" && TURN_ID_RE.test(turnId);
+}

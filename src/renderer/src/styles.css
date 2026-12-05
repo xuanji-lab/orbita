@@ -1581,6 +1581,84 @@ button.ws-fold {
   opacity: 0;
 }
 
+/*
+ * 共享工作区（服务器上的会话，Sidebar.tsx 的 SharedWorkspaceGroup）。
+ * 远程会话行没有悬停动作（星标 / 菜单还没接上），行尾的「多久没动」与「谁在用」悬停时也留着。
+ */
+.task-row[data-remote] .task-row-rest {
+  opacity: 1;
+}
+/* 「谁正在让它干活」：小人图标 + 名字，xs 次级墨（比时间重一档：它是此刻的事实，时间是背景） */
+.shared-driver {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  margin-inline-end: var(--space-1-5);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+/* 组头的主机标记：服务器图标 + 主机名，一组只写一次；等宽小字三级墨，右缘对齐会话行的时间 */
+.ws-host {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-1);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+.ws-host[data-offline] {
+  color: var(--color-danger);
+}
+/*
+ * 按人的小组头：与会话行同一套几何（左内边距 --space-1 + 14px 槽 + --space-2），名字落在会话标题那条线上；
+ * 名字是安静的组标签（sm 半粗次级墨）。右内边距 --space-1：收起时行尾的时间与会话行的时间落在同一条血线上。
+ */
+.shared-person-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-md);
+  margin: var(--space-0-5) 0;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-family-base);
+  text-align: left;
+  cursor: pointer;
+}
+.shared-person-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-tertiary);
+}
+.shared-person + .shared-person {
+  margin-top: var(--space-2);
+}
+.shared-person-name {
+  flex: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.shared-person-count {
+  flex: 1;
+  text-align: right;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+.shared-person-spacer {
+  flex: 1;
+}
+
 /* ===== 聊天面板：行级 hover / 悬停浮现 ===== */
 
 /* 计划卡（PlanConfirmCard）：停在「等你确认」上时画在过程行下面，骨架同离开卡（ExitCard） */
@@ -10995,4 +11073,89 @@ a.latex-setup-action {
     box-shadow: var(--shadow-popover);
     z-index: 6;
   }
+}
+
+/*
+ * 远程会话（共享工作区里云电脑上的 Claude Code，features/remote/RemoteChat.tsx）。
+ * 输入框底栏：固定标记替换本地的模型芯片——同芯片的字号与次级墨，但不是按钮（点不开、不换）；
+ * 「发出去直接执行」常驻但不吵：三级墨小字 + 一枚闪电；合成数据的角标只在 fixture 下出现，警示色描边小字。
+ */
+.remote-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+.remote-marker,
+.remote-autoexec {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  white-space: nowrap;
+}
+.remote-marker {
+  padding-inline-start: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.remote-autoexec {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+.remote-fixture {
+  flex: none;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+/* 窄输入框：说明先让位，只留标记 */
+@container (max-width: 360px) {
+  .remote-autoexec {
+    display: none;
+  }
+}
+/* 出错行展开的原话：等宽、三级墨、限高可滚，对齐提示行的字 */
+.remote-detail {
+  margin: 0 0 var(--space-1) var(--content-hem);
+  max-height: 160px;
+  overflow: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 远程会话里别人发的话：气泡上方一行名字（· 设备名），靠右对齐气泡，三级墨小字 */
+.user-author {
+  max-width: var(--bubble-max-width);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 新建共享工作区：起名那一行（同本地「新建工作区」的就地命名行：文件夹槽 + InlineName；行尾是哪台云电脑） */
+.shared-naming {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height-md);
+}
+.shared-naming-glyph {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 24px;
+  color: var(--color-text-secondary);
 }

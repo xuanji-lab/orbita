@@ -1,0 +1,124 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadRemoteConfig, parseRemoteConfig } from "./config.ts";
+
+function collectWarns(): { warns: string[]; warn: (message: string) => void } {
+  const warns: string[] = [];
+  return { warns, warn: (message) => warns.push(message) };
+}
+
+const GOOD = {
+  hosts: [
+    { id: "gpubox", name: "gpubox", ssh: "100.64.0.10" },
+    {
+      id: "labbox",
+      name: "labbox",
+      ssh: "dev2@100.64.0.11",
+      claudeConfigDir: "/home/dev2/.config/claude-profile/home",
+      claudePath: "/home/dev2/.local/bin/claude",
+    },
+  ],
+  me: { name: "Alex" },
+};
+
+describe("parseRemoteConfig", () => {
+  test("好配置原样进来，可选字段缺席是 null（各主机登录用户 / 家目录可以不同）", () => {
+    const { warns, warn } = collectWarns();
+    const config = parseRemoteConfig(GOOD, warn);
+    assert.deepEqual(config, {
+      hosts: [
+        { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null },
+        {
+          id: "labbox",
+          name: "labbox",
+          ssh: "dev2@100.64.0.11",
+          claudeConfigDir: "/home/dev2/.config/claude-profile/home",
+          claudePath: "/home/dev2/.local/bin/claude",
+        },
+      ],
+      meName: "Alex",
+    });
+    assert.equal(warns.length, 0);
+  });
+
+  test("坏条目丢掉并记日志，好条目不受影响", () => {
+    const { warns, warn } = collectWarns();
+    const config = parseRemoteConfig(
+      {
+        hosts: [
+          { id: "gpubox", name: "gpubox", ssh: "100.64.0.10" },
+          { id: "", name: "没 id", ssh: "x" }, // 空 id
+          { id: "gpubox", name: "重复 id", ssh: "10.0.0.1" }, // id 撞车
+          { id: "evil", name: "注入", ssh: "host; rm -rf ~" }, // ssh 目标带 shell 元字符
+          "not-an-object",
+          { id: "badcfg", name: "坏可选字段", ssh: "10.0.0.3", claudeConfigDir: "relative/path" },
+        ],
+      },
+      warn,
+    );
+    assert.deepEqual(
+      config.hosts.map((host) => host.id),
+      ["gpubox"],
+    );
+    assert.equal(warns.length, 5);
+  });
+
+  test("本地配置里的 workspaces 键：忽略并记日志（名单已挪到服务器上）", () => {
+    const { warns, warn } = collectWarns();
+    const config = parseRemoteConfig({ hosts: [], workspaces: [{ hostId: "gpubox", dir: "/x" }] }, warn);
+    assert.deepEqual(config, { hosts: [], meName: null });
+    assert.equal(warns.length, 1);
+    assert.match(warns[0] ?? "", /workspaces/);
+  });
+
+  test("整个不是对象 / hosts 不是数组：空配置 + 记日志", () => {
+    const { warns, warn } = collectWarns();
+    assert.deepEqual(parseRemoteConfig([1, 2], warn), { hosts: [], meName: null });
+    assert.deepEqual(parseRemoteConfig({ hosts: "gpubox" }, warn), { hosts: [], meName: null });
+    assert.equal(warns.length, 2);
+  });
+
+  test("me.name 缺席或坏：meName 是 null", () => {
+    assert.equal(parseRemoteConfig({ hosts: [] }, () => undefined).meName, null);
+    assert.equal(parseRemoteConfig({ me: { name: 42 } }, () => undefined).meName, null);
+  });
+});
+
+describe("loadRemoteConfig", () => {
+  test("文件不存在回 null（功能没开）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-config-"));
+    try {
+      assert.equal(await loadRemoteConfig(join(dir, "remote.json")), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("文件在但 JSON 坏了：空配置（功能开着、零主机），不是 null", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-config-"));
+    try {
+      const path = join(dir, "remote.json");
+      await writeFile(path, "{ 写了一半", "utf8");
+      const { warns, warn } = collectWarns();
+      assert.deepEqual(await loadRemoteConfig(path, warn), { hosts: [], meName: null });
+      assert.equal(warns.length, 1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("好文件读出好配置", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-remote-config-"));
+    try {
+      const path = join(dir, "remote.json");
+      await writeFile(path, JSON.stringify(GOOD), "utf8");
+      const config = await loadRemoteConfig(path);
+      assert.equal(config?.hosts.length, 2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

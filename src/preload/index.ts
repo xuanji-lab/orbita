@@ -36,6 +36,8 @@ import { voiceApi } from "./api/voice.ts";
 import { mcpApi, skillApi } from "./api/skill.ts";
 import { memoryApi } from "./api/memory.ts";
 import { panelUsageApi } from "./api/panel-usage.ts";
+import { remoteApi } from "./api/remote.ts";
+import { remoteSetupApi } from "./api/remote-setup.ts";
 import { rightPanelMemoryApi } from "./api/right-panel-memory.ts";
 import { windowApi } from "./api/window.ts";
 import { workspaceApi } from "./api/workspace.ts";
@@ -78,6 +80,8 @@ const api = {
   voice: voiceApi,
   computerUse: computerUseApi,
   panelUsage: panelUsageApi,
+  remote: remoteApi,
+  remoteSetup: remoteSetupApi,
   rightPanelMemory: rightPanelMemoryApi,
   /**
    * 宿主平台。**不是 IPC 通道**，是个同步常量——渲染层需要它，因为

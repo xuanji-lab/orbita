@@ -309,6 +309,8 @@ import { Segmented } from "../settings/SettingControls";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { scopeChipAction } from "./scope-chip.ts";
+import { RemoteAuthorsContext } from "../remote/remote-authors-context.ts";
+import { authorLabelOf } from "../remote/remote-chat.ts";
 
 /**
  * 展开体的贴底跟随：chat 级滚动（上方 ChatView）同款语义的缩小版——内容增长
@@ -342,6 +344,21 @@ function useFollowScroll(enabled: boolean) {
  * 输入框从居中落到底部，别的都不动。
  */
 type ChatViewProps = Parameters<typeof ChatViewBody>[0];
+
+/** 远程会话的输入区（RemoteChat 算好交进来）：ChatView 只管摆，不懂远程会话的规矩 */
+export interface RemoteComposerSpec {
+  placeholder: string;
+  /** 停用（别人的回合在跑 / 连不上 / 读不出来 / 我的回合在跑时不排队） */
+  disabled: boolean;
+  /** 有回合在跑：发送键变「停」 */
+  running: boolean;
+  onSend: () => void;
+  onStop: () => void;
+  /** 输入框底栏：Claude Code · 云电脑名、免确认的说明、fixture 角标 */
+  bar: React.ReactNode;
+  /** 输入框上方的提示行（谁在用、出错、登录失效…），替换本地会话那几行 */
+  notices: React.ReactNode;
+}
 
 /** 摘抄跳回原文的一次性请求（App 发起，ChatView 消费后滚到原文并闪一下）。 */
 export interface ExcerptJumpRequest {
@@ -756,6 +773,12 @@ const scrollMemory = createScrollMemory();
 function ChatViewBody(props: {
   /** 有文件正拖在这个面板上方：输入框亮起落点虚线（拖放本身由外层 ChatView 接） */
   dropActive?: boolean;
+  /**
+   * 远程会话（共享工作区里云电脑上的 Claude Code）：记录照本地会话同一套渲染，只换输入区——
+   * 不走本地模型（模型芯片换成 bar 里的固定标记）、不出附件 / 语音、提示行换成远程自己的那几行。
+   * 缺席 = 本地会话，一切照旧。
+   */
+  remote?: RemoteComposerSpec;
   session: ChatSession;
   providersError?: string | null;
   /**
@@ -1749,7 +1772,37 @@ function ChatViewBody(props: {
     ],
   );
 
-  const composer = (
+  const remote = props.remote;
+  const composer = remote !== undefined ? (
+    <Composer
+      value={session.draft}
+      onChange={session.setDraft}
+      onSubmit={() => {
+        forceFollowLatest(followTrackerRef.current);
+        remote.onSend();
+      }}
+      onStop={remote.onStop}
+      placeholder={remote.placeholder}
+      disabled={remote.disabled}
+      running={remote.running}
+      plainText
+      bottomSlot={remote.bar}
+      quotes={[]}
+      onRemoveQuote={() => {}}
+      jumpToQuote={() => undefined}
+      attachments={[]}
+      onAttach={async () => null}
+      tasks={[]}
+      onRemoveAttachment={() => {}}
+      onPickFolders={() => {}}
+      files={[]}
+      pasted={[]}
+      onRemoveFile={() => {}}
+      onAddPasteBlock={session.addPasteBlock}
+      onExpandPaste={session.expandPaste}
+      onCollapsePaste={session.collapsePaste}
+    />
+  ) : (
     <Composer
       value={session.draft}
       onChange={session.setDraft}
@@ -1834,7 +1887,7 @@ function ChatViewBody(props: {
     />
   );
 
-  const notices = (
+  const notices = remote !== undefined ? <>{remote.notices}</> : (
     <>
       {providersError != null ? (
         // 加载失败 ≠ 没有 provider：原因说清楚，去设置面重试（打开设置会重新拉取）
@@ -4650,8 +4703,12 @@ function UserBubble(props: {
     observer.observe(el);
     return () => observer.disconnect();
   }, [text, expanded]);
+  // 远程会话（共享工作区）：别人发的话在气泡上方写名字（有设备名带上）；我发的、经 Orca / 命令行发的（没署名）不标
+  const remoteAuthors = useContext(RemoteAuthorsContext);
+  const authorLabel = remoteAuthors === null ? null : authorLabelOf(remoteAuthors.authors.get(props.item.id), remoteAuthors.me);
   return (
     <div className="user-turn" data-clamped={!expanded && overflowing ? "true" : undefined}>
+      {authorLabel !== null && <div className="user-author">{authorLabel}</div>}
       {images.length > 0 && <UserImages images={images} />}
       {quotes.length > 0 && (
         <div className="user-mat user-mat-grid">
@@ -4819,7 +4876,7 @@ function UserBubble(props: {
           <Icon name={copied ? "check" : "copy"} size={12} strokeWidth={1.8} />
         </button>
         )}
-        {props.onRevertTo !== undefined && (
+        {props.onRevertTo !== undefined && remoteAuthors === null && (
           <button
             type="button"
             title={props.revertDisabled ? (props.revertDisabledWhy ?? t.chat.revertHere) : t.chat.revertHere}
@@ -5030,6 +5087,7 @@ function BranchRow(props: {
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const remote = useContext(RemoteAuthorsContext) !== null;
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1200);
@@ -5067,6 +5125,8 @@ function BranchRow(props: {
       >
         <Icon name={copied ? "check" : "copy"} size={12} strokeWidth={1.8} />
       </button>
+      {/* 远程会话（云电脑上的 Claude Code）没有「从这里分叉」：记录不在本机，分不出一条本地会话 */}
+      {!remote && (
       <button
         type="button"
         disabled={props.disabled}
@@ -5086,6 +5146,7 @@ function BranchRow(props: {
       >
         <Icon name="git-branch" size={12} strokeWidth={1.8} />
       </button>
+      )}
       {props.speed !== null && (
         <span
           style={{
@@ -7851,7 +7912,7 @@ function Retrying(props: { status: RetryStatus }) {
  * 阻塞类提示带一个**出口**（exit）：句尾一个文字按钮，说下一步去哪——只说「不行」
  * 不说往哪走，读的人只能自己找（2026-10-29 精装第六笔）。
  */
-function Notice(props: {
+export function Notice(props: {
   tone?: "bad";
   /** 挂在血线外的图标；bad 档缺省 triangle-alert */
   icon?: IconName;

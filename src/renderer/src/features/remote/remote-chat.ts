@@ -1,0 +1,163 @@
+/**
+ * 远程会话对话区的纯逻辑（useRemoteChat 用）：读到的增量怎么并进已有记录、输入框此刻能不能用。
+ * 和 React 无关，配了测试（remote-chat.test.ts）。
+ */
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { RemoteAuthor, RemoteReadFailure, RemoteReadResult, RemoteTurn } from "@shared/remote-sessions";
+
+/** 在主对话区打开的那条远程会话 */
+export interface RemoteChatTarget {
+  host: string;
+  dir: string;
+  sessionId: string;
+  /** true = 刚点了「新开」、还没发第一句：服务器上还没有这条会话，不去读 */
+  isNew: boolean;
+  /** 侧栏那一行的标题（新开时为空） */
+  title: string;
+  /** 所属共享工作区的显示名（用户起的） */
+  workspaceName: string;
+  /** 本机用户的身份键（快照的 me）：署名等于它的不标名字 */
+  me: string;
+  /** 快照是开发用合成数据：还没读过记录（新开）时也要标「合成数据」 */
+  fixture: boolean;
+}
+
+/** 已经读到的样子 */
+export interface RemoteChatData {
+  records: TranscriptItem[];
+  /** 用户消息 id → 署名（null = 经 Orca / 命令行发的，没有署名） */
+  authors: ReadonlyMap<string, RemoteAuthor | null>;
+  cursor: string | undefined;
+  turn: RemoteTurn | null;
+  turnFailure: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  /** 最近一次读失败（读成功就清掉）；有它时记录保留上一次读到的 */
+  failure: { failure: RemoteReadFailure; detail: string } | null;
+  /** 第一份结果还没到 */
+  loading: boolean;
+  /** 读结果带 fixture 标记：界面标出这是合成数据 */
+  fixture: boolean;
+  /** 正在写、还没落进 records 的那条回复（契约的 partial）；没有就是 null */
+  partial: { turnId: string; text: string; thinking: string } | null;
+}
+
+export const EMPTY_REMOTE_CHAT: RemoteChatData = {
+  records: [],
+  authors: new Map(),
+  cursor: undefined,
+  turn: null,
+  turnFailure: null,
+  failure: null,
+  loading: true,
+  fixture: false,
+  partial: null,
+};
+
+/**
+ * 并进一份读结果：reset = 整份替换；否则接在后面，同一个 id 再出现就原地覆盖（流式中的助手消息补全）。
+ * 读失败只记下原因，手里的记录不清空（失败不该让已经看到的东西消失）。
+ */
+export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResult): RemoteChatData {
+  if (!result.ok) {
+    return {
+      ...current,
+      failure: { failure: result.failure, detail: result.detail },
+      loading: false,
+      fixture: current.fixture || result.fixture === true,
+      // 读失败时正在写的那段已经无从续上，不再画
+      partial: null,
+    };
+  }
+  let records: TranscriptItem[];
+  if (result.reset) records = [...result.records];
+  else {
+    records = [...current.records];
+    const index = new Map(records.map((record, i) => [record.id, i]));
+    for (const record of result.records) {
+      const at = index.get(record.id);
+      if (at === undefined) {
+        index.set(record.id, records.length);
+        records.push(record);
+      } else records[at] = record;
+    }
+  }
+  const authors = new Map(result.reset ? [] : current.authors);
+  for (const entry of result.authors) authors.set(entry.recordId, entry.author);
+  return {
+    records,
+    authors,
+    cursor: result.cursor,
+    turn: result.turn,
+    turnFailure: result.turnFailure ?? null,
+    failure: null,
+    loading: false,
+    fixture: result.fixture === true,
+    partial: result.partial ?? null,
+  };
+}
+
+type AssistantItem = Extract<TranscriptItem, { role: "assistant" }>;
+
+/**
+ * 记录 + 正在写的那段 → 交给对话区的往来流。正在写的那段装成一条 status: "streaming" 的 assistant——
+ * 本地会话流式输出就是这个形状（最后一条 streaming），于是走同一套渲染：正文逐步变长、思考走「在想…」、
+ * 流式帧不排公式不高亮、贴底跟随。
+ *
+ * id 带上「它之前有几条记录」：一段写完落成记录后，下一段是新的一条（不复用上一段的条目，测速也从头算）。
+ * 防重复：契约说整条进 records 时 partial 同一次推送里就清掉；万一数据源慢了一拍，最后一条记录已经是
+ * 这段话（正文以它开头）就不再画，同一段话不出现两遍。
+ */
+export function transcriptWithPartial(
+  records: readonly TranscriptItem[],
+  partial: RemoteChatData["partial"],
+  /** 在跑那一轮的开始时刻（turn.startedAt）；没有就是 null */
+  turnStartedAt: number | null = null,
+): readonly TranscriptItem[] {
+  if (partial === null || (partial.text === "" && partial.thinking === "")) return records;
+  const last = records.at(-1);
+  if (last !== undefined && last.role === "assistant" && partial.text !== "") {
+    const landed = last.content.some((block) => block.type === "text" && block.text.startsWith(partial.text));
+    if (landed) return records;
+  }
+  const model = [...records].reverse().find((item): item is AssistantItem => item.role === "assistant")?.model ?? {
+    provider: "anthropic",
+    id: "claude-code",
+  };
+  const content: AssistantItem["content"] = [
+    ...(partial.thinking === "" ? [] : [{ type: "thinking" as const, thinking: partial.thinking }]),
+    ...(partial.text === "" ? [] : [{ type: "text" as const, text: partial.text }]),
+  ];
+  const streaming: AssistantItem = {
+    id: `partial:${partial.turnId}:${records.length}`,
+    role: "assistant",
+    content,
+    model,
+    // 「回应中 / 工作了 N 秒」从这一轮最早的回答时刻算：借上一条记录（通常是这一轮的提问）的时间，
+    // 但不早于回合开始——提问那条还没落进记录时，上一条是很久以前的旧回答，借它会算出离谱的计时
+    timestamp: Math.max(last?.timestamp ?? 0, turnStartedAt ?? 0),
+    status: "streaming",
+  };
+  return [...records, streaming];
+}
+
+/** 输入框此刻的样子 */
+export type RemoteComposerState =
+  /** 能发 */
+  | { kind: "ready" }
+  /** 我的回合在跑：运行态 + 停 */
+  | { kind: "mine"; turn: RemoteTurn }
+  /** 别人（或经命令行）的回合在跑：停用 + 写明是谁 + 停 */
+  | { kind: "other"; turn: RemoteTurn }
+  /** 连不上 / 读不出来：停用（记录读不到就无从续） */
+  | { kind: "blocked" };
+
+export function remoteComposerState(data: RemoteChatData, me: string): RemoteComposerState {
+  if (data.failure !== null) return { kind: "blocked" };
+  if (data.turn !== null) return data.turn.by !== null && data.turn.by.id === me ? { kind: "mine", turn: data.turn } : { kind: "other", turn: data.turn };
+  return { kind: "ready" };
+}
+
+/** 一条用户消息要不要在气泡上方写名字：有署名、且不是我 */
+export function authorLabelOf(author: RemoteAuthor | null | undefined, me: string): string | null {
+  if (author === null || author === undefined || author.id === me) return null;
+  return author.device === "" ? author.name : `${author.name} · ${author.device}`;
+}

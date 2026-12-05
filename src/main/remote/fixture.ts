@@ -1,0 +1,873 @@
+/**
+ * 共享工作区的 fixture 数据源（原型阶段唯一的数据源）。
+ *
+ * 由环境变量 ORBITA_REMOTE_FIXTURE=<场景名> 打开：full（满载）/ typical（平常）/ empty（连上了没会话）/
+ * none（开了这个功能、还没有任何共享工作区）/ offline（连不上）。**全部是合成数据**：不读真实会话、不连服务器、不碰密钥。时间都按「现在往前推」造，
+ * 截图任何时候拍，行尾的「多久没动」都对得上场景。
+ *
+ * 量级照真实数字造（2026-12-05 服务器 gpubox：8 个目录、32 条 Claude Code 会话，最多的一个目录 16 条）：
+ * 满载 = 三个共享工作区（名字是用户起的，按一起用它的人分）：「orbita」我 + 周航（labbox）、「意图系统」我 + Sam Lee
+ * （gpubox；我 12 条、Sam Lee 18 条（4 在跑、2 停在等回复、1 出错）、未署名 6 条）、「游戏开发」我 + jordan（gpubox）。
+ * 「等我」的（停在等回复且最后一轮是我发的）全场只有 2 条：意图系统里我自己的一条、Sam Lee 小组里我问过的一条。
+ */
+import { createHash } from "node:crypto";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type {
+  CloudAddWorkspaceArgs,
+  CloudComputer,
+  CloudComputerDraft,
+  CloudComputerUpdate,
+  CloudListDirsArgs,
+  CloudListDirsResult,
+  CloudLoginDir,
+  CloudProbe,
+  CloudProbeArgs,
+  CloudRemoveWorkspaceArgs,
+  CloudSettings,
+  CloudWorkspaceResult,
+} from "../../shared/remote-setup.ts";
+import type {
+  RemoteAuthor,
+  RemoteReadResult,
+  RemoteSendArgs,
+  RemoteSendResult,
+  RemoteSessionRef,
+  RemoteSessionState,
+  RemoteSessionSummary,
+  RemoteSnapshot,
+  RemoteStopArgs,
+  RemoteStopResult,
+  RemoteTurn,
+  RemoteUserAuthor,
+  RemoteWorkspace,
+} from "../../shared/remote-sessions.ts";
+
+/** 由一个稳定的字符串造一个 UUID 形状的 id（fixture 里的会话 id 要过契约的 UUID 校验，且每次启动一样） */
+function fixtureUuid(seed: string): string {
+  const hex = createHash("sha1").update(`orbita-remote-fixture:${seed}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export const REMOTE_FIXTURE_SCENES = ["full", "typical", "empty", "none", "offline"] as const;
+export type RemoteFixtureScene = (typeof REMOTE_FIXTURE_SCENES)[number];
+
+export function isRemoteFixtureScene(value: string): value is RemoteFixtureScene {
+  return (REMOTE_FIXTURE_SCENES as readonly string[]).includes(value);
+}
+
+const HOST = "gpubox";
+// 身份键是 Tailscale 登录名，显示名取 Tailscale 里的名字（界面小组名直接用它，本地昵称以后再做）
+const ME: RemoteAuthor = { id: "me@example.com", name: "Alex Lin", device: "MacBook Air", verified: true };
+const SAM: RemoteAuthor = { id: "partner@example.com", name: "Sam Lee", device: "MacBook Pro", verified: true };
+// 另外两位协作者的身份键是合成的
+const XIAO: RemoteAuthor = { id: "xiaozf@example.com", name: "周航", device: "Windows 台式机", verified: true };
+const JORDAN: RemoteAuthor = { id: "jordan@example.com", name: "jordan", device: "MacBook Pro", verified: true };
+type Who = "me" | "sam" | "xiao" | "jordan";
+const PEOPLE: Readonly<Record<Who, RemoteAuthor>> = { me: ME, sam: SAM, xiao: XIAO, jordan: JORDAN };
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+/** 一条会话的造法：标题、状态、多久之前动的、谁正在让它干活 */
+interface Row {
+  title: string;
+  state?: RemoteSessionState;
+  ago: number;
+  /** 谁正在让它干活 */
+  drivenBy?: Who;
+  /** 最后一轮是谁发的；缺省 = 正在用它的人，没人在用就是开它的人 */
+  last?: Who;
+}
+
+function rows(host: string, dir: string, author: RemoteAuthor | null, list: readonly Row[], now: number, prefix: string): RemoteSessionSummary[] {
+  return list.map((row, index) => ({
+    host,
+    dir,
+    id: fixtureUuid(`${prefix}-${String(index + 1).padStart(2, "0")}`),
+    title: row.title,
+    author,
+    state: row.state ?? "idle",
+    lastActiveAt: now - row.ago,
+    drivenBy: row.drivenBy === undefined ? null : PEOPLE[row.drivenBy],
+    lastDrivenBy: row.last !== undefined ? PEOPLE[row.last] : row.drivenBy !== undefined ? PEOPLE[row.drivenBy] : author,
+  }));
+}
+
+const INTENT = "/home/shared/intent-lab";
+const ORBITA = "/home/shared/orbita";
+const GAME = "/home/shared/game-dev";
+/** 「orbita」和周航共用的是另一台云电脑 */
+const HOST_ORBITA = "labbox";
+
+/** 满载那组（放在「意图系统」里）：「我」的 12 条 */
+const DDPM_ME: readonly Row[] = [
+  { title: "推第 3 节的泛化界：把 score matching 误差拆成两项", state: "waiting", ago: 4 * MIN },
+  { title: "跑 CIFAR-10 记忆化实验，n=500 到 50k 五档", state: "running", ago: 1 * MIN },
+  { title: "核对 Kadkhodaie 2024 的几何自适应论证", state: "running", ago: 6 * MIN, drivenBy: "sam" },
+  { title: "整理附录 B 的引理编号", ago: 52 * MIN },
+  { title: "画训练集大小与 FID 的关系图", ago: 3 * HOUR },
+  { title: "写 related work 的扩散模型记忆化一段", ago: 5 * HOUR },
+  { title: "排查 sampler 步长导致的 NaN", ago: 20 * HOUR },
+  { title: "把 Lemma 4 的常数写清楚", ago: 1 * DAY + 2 * HOUR },
+  { title: "复现 Yoon 2023 的 memorization 指标", ago: 2 * DAY },
+  { title: "配 gpubox 的 conda 环境", ago: 3 * DAY },
+  { title: "读 Song 2021 的 SDE 推导", ago: 5 * DAY },
+  { title: "初始化项目结构", ago: 9 * DAY },
+];
+
+/** 朋友（Sam Lee，用户口中的 Sam）的 18 条：4 在跑、2 等回复、1 出错 */
+const DDPM_SAM: readonly Row[] = [
+  { title: "Ablation: remove time embedding, rerun 3 seeds", state: "running", ago: 1 * MIN },
+  { title: "把 U-Net 换成 DiT-S，对比泛化差距", state: "running", ago: 2 * MIN },
+  { title: "Sweep learning rate for the 50k split", state: "running", ago: 3 * MIN },
+  { title: "生成 1 万张样本算最近邻距离", state: "running", ago: 8 * MIN },
+  { title: "Draft section 5 experiments text", state: "waiting", ago: 12 * MIN },
+  // Sam Lee 开的会话，但最后一轮是我问的：在等我（橙色），落在 Sam Lee 的小组里
+  { title: "确认最近邻用 DINOv2 还是像素空间", state: "waiting", ago: 35 * MIN, last: "me" },
+  { title: "Fix OOM in eval loop on 4090", state: "failed", ago: 18 * MIN },
+  { title: "合并两份实验日志的表头", ago: 1 * HOUR },
+  { title: "Check seeds are logged per run", ago: 2 * HOUR },
+  { title: "Plot memorization ratio vs dataset size", ago: 4 * HOUR },
+  { title: "把 wandb 项目改成共享", ago: 6 * HOUR },
+  { title: "Write data loader for CelebA 64", ago: 22 * HOUR },
+  { title: "Profile training step time", ago: 1 * DAY + 3 * HOUR },
+  { title: "整理 checkpoints 目录", ago: 2 * DAY },
+  { title: "Reproduce baseline numbers from paper", ago: 3 * DAY },
+  { title: "Set up tmux layout on gpubox", ago: 4 * DAY },
+  { title: "Literature: diffusion generalization 2025", ago: 6 * DAY },
+  { title: "Install flash-attn", ago: 8 * DAY },
+];
+
+/** 未署名的 6 条（经 Orca 或命令行开的） */
+const DDPM_UNSIGNED: readonly Row[] = [
+  { title: "claude -p 'summarize logs/run_0412'", state: "running", ago: 5 * MIN, drivenBy: "sam" },
+  { title: "检查 GPU 占用", ago: 40 * MIN },
+  { title: "Resume: fix flaky test", ago: 7 * HOUR },
+  { title: "批量重命名 figures", ago: 1 * DAY },
+  { title: "Untitled", ago: 2 * DAY },
+  { title: "看一下 disk usage", ago: 5 * DAY },
+];
+
+/** 「orbita」（labbox）：我 4 条、周航 6 条（1 在跑、1 停在等他自己回复） */
+const ORBITA_ME: readonly Row[] = [
+  { title: "共享工作区侧栏原型：按人分组", state: "running", ago: 2 * MIN },
+  { title: "审 #603 应用图标缓存", ago: 2 * HOUR },
+  { title: "整理 12 月验收清单", ago: 1 * DAY },
+  { title: "复现 Windows 上的字体回退", ago: 4 * DAY },
+];
+const ORBITA_XIAO: readonly Row[] = [
+  { title: "Windows 验收：16 个面回归", state: "running", ago: 3 * MIN },
+  { title: "acc.mjs 截图对比阈值要不要放宽", state: "waiting", ago: 20 * MIN },
+  { title: "修 NSIS 卸载残留", ago: 3 * HOUR },
+  { title: "终端面板在 PowerShell 下的编码", ago: 1 * DAY },
+  { title: "合并 main 冲突", ago: 2 * DAY },
+  { title: "排查 node-pty 在 ARM 上编译失败", ago: 6 * DAY },
+];
+/** 「游戏开发」（gpubox）：我 2 条、jordan 5 条（2 在跑）、未署名 1 条 */
+const GAME_ME: readonly Row[] = [
+  { title: "关卡生成的种子怎么存", ago: 5 * HOUR },
+  { title: "读一遍 jordan 的战斗系统设计", ago: 3 * DAY },
+];
+const GAME_JORDAN: readonly Row[] = [
+  { title: "Godot 导出 Web 版本", state: "running", ago: 1 * MIN },
+  { title: "敌人 AI 的寻路换成 A*", state: "running", ago: 9 * MIN },
+  { title: "Tune jump arc and coyote time", ago: 1 * HOUR },
+  { title: "做 3 个测试关卡", ago: 1 * DAY },
+  { title: "Set up asset pipeline", ago: 5 * DAY },
+];
+const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 * DAY }];
+
+function workspace(name: string, dir: string, sessions: RemoteSessionSummary[], now: number, host: string = HOST): RemoteWorkspace {
+  return {
+    host,
+    dir,
+    name,
+    connection: { status: "online", syncedAt: now - 8_000 },
+    sessions,
+  };
+}
+
+/** 按场景造一份快照；now 由调用方给（测试可控） */
+export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
+  // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
+  // 新建 / 移除共享工作区（RemoteSetupFixture）改的是模块里的名单增减，这里合进去
+  const base = remoteFixtureBase(scene, now);
+  const workspaces = [
+    ...base.workspaces.filter((w) => !FIXTURE_REMOVED.has(`${w.host}\u0000${w.dir}`)),
+    ...FIXTURE_ADDED.map((w) => ({ ...w, connection: { status: "online" as const, syncedAt: now - 2_000 } })),
+  ];
+  return { ...base, workspaces, fixture: true };
+}
+
+/** fixture 下新建的共享工作区（RemoteSetupFixture.addWorkspace 写入） */
+const FIXTURE_ADDED: RemoteWorkspace[] = [];
+/** fixture 下移除的共享工作区（host + NUL + dir） */
+const FIXTURE_REMOVED = new Set<string>();
+
+function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
+  if (scene === "full") {
+    return {
+      me: ME.id,
+      workspaces: [
+        workspace(
+          "orbita",
+          ORBITA,
+          [
+            ...rows(HOST_ORBITA, ORBITA, ME, ORBITA_ME, now, "orbita-me"),
+            ...rows(HOST_ORBITA, ORBITA, XIAO, ORBITA_XIAO, now, "orbita-xiao"),
+          ],
+          now,
+          HOST_ORBITA,
+        ),
+        // 「意图系统」沿用原来那组满载数据（我 12 / Sam Lee 18 / 未署名 6）
+        workspace(
+          "意图系统",
+          INTENT,
+          [
+            ...rows(HOST, INTENT, ME, DDPM_ME, now, "intent-me"),
+            ...rows(HOST, INTENT, SAM, DDPM_SAM, now, "intent-sam"),
+            ...rows(HOST, INTENT, null, DDPM_UNSIGNED, now, "intent-anon"),
+          ],
+          now,
+        ),
+        workspace(
+          "游戏开发",
+          GAME,
+          [
+            ...rows(HOST, GAME, ME, GAME_ME, now, "game-me"),
+            ...rows(HOST, GAME, JORDAN, GAME_JORDAN, now, "game-jordan"),
+            ...rows(HOST, GAME, null, GAME_UNSIGNED, now, "game-anon"),
+          ],
+          now,
+        ),
+      ],
+    };
+  }
+  if (scene === "typical") {
+    // 平常：我 3 条、朋友 4 条（1 条在跑）
+    const mine: Row[] = [
+      { title: "推第 3 节的泛化界：把 score matching 误差拆成两项", ago: 40 * MIN },
+      { title: "画训练集大小与 FID 的关系图", ago: 3 * HOUR },
+      { title: "配 gpubox 的 conda 环境", ago: 3 * DAY },
+    ];
+    const sam: Row[] = [
+      { title: "把 U-Net 换成 DiT-S，对比泛化差距", state: "running", ago: 2 * MIN },
+      { title: "Check seeds are logged per run", ago: 2 * HOUR },
+      { title: "Write data loader for CelebA 64", ago: 22 * HOUR },
+      { title: "Set up tmux layout on gpubox", ago: 4 * DAY },
+    ];
+    return {
+      me: ME.id,
+      workspaces: [
+        workspace("意图系统", INTENT, [...rows(HOST, INTENT, ME, mine, now, "intent-me"), ...rows(HOST, INTENT, SAM, sam, now, "intent-sam")], now),
+      ],
+    };
+  }
+  if (scene === "empty") {
+    return { me: ME.id, workspaces: [workspace("意图系统", INTENT, [], now)] };
+  }
+  if (scene === "none") {
+    // 开了这个功能（数据源在），但一个共享工作区都还没建
+    return { me: ME.id, workspaces: [] };
+  }
+  // offline：连不上。不留上次同步到的会话——在跑 / 等回复是会过期的事实，拿旧的画出来会误导
+  return {
+    me: ME.id,
+    workspaces: [
+      {
+        host: HOST,
+        dir: INTENT,
+        name: "意图系统",
+        connection: { status: "offline", triedAt: now, reason: "timeout", syncedAt: now - 2 * HOUR },
+        sessions: [],
+      },
+    ],
+  };
+}
+
+// ———————————————————— 对话区 fixture：合成记录、发话、停、进展 ————————————————————
+//
+// 只在 ORBITA_REMOTE_FIXTURE 开着时用（ipc.ts 的 fixture 分支）。记录全是合成的，不读真实会话；
+// 每份读结果都带 fixture: true，界面据此标一枚「fixture」角标，不让人以为真的发到了云电脑上。
+// 场景按会话标题挑（标题都在上面的满载 / 平常数据里）：
+// - 「推第 3 节的泛化界…」：长记录（220 条以上，含工具行、代码块、长输出），停在等我
+// - 「确认最近邻用 DINOv2 还是像素空间」：我和 Sam Lee 交替发话，最后一轮是我的，停在等我
+// - 「把 U-Net 换成 DiT-S…」：Sam Lee 的回合在跑，逐字增量（partial 每 100ms 长一截，写完落成记录再写下一段）
+// - 「Sweep learning rate for the 50k split」：经命令行起的回合在跑，没有逐字，每 1.5 秒多一条整消息（对照）
+// - 「跑 CIFAR-10 记忆化实验…」：我的回合在跑，同样会长
+// - 「Resume: fix flaky test」：未署名（经命令行发的），用户消息没有署名
+// - 「Untitled」：会话文件读不出来（unreadable）
+// - 「检查 GPU 占用」：读的时候连不上云电脑（offline）
+// - 「Fix OOM in eval loop…」：上一个回合以出错结束（turnFailure failed）
+// - 「合并两份实验日志的表头」：云电脑上的 Claude 登录失效（turnFailure auth）
+// 发话：文本里带「离线」→ offline；带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；
+// 有人在跑 → busy。
+
+const MODEL = { provider: "anthropic", id: "claude-opus-4-5" } as const;
+const BEI = SAM;
+
+type Item = TranscriptItem;
+
+function userItem(id: string, text: string, at: number): Item {
+  return { id, role: "user", content: [{ type: "text", text }], timestamp: at };
+}
+function assistantText(id: string, text: string, at: number): Item {
+  return { id, role: "assistant", content: [{ type: "text", text }], model: MODEL, timestamp: at, status: "complete", stopReason: "stop" };
+}
+function assistantCall(id: string, lead: string, callId: string, toolName: string, input: Record<string, string>, at: number): Item {
+  return {
+    id,
+    role: "assistant",
+    content: [...(lead === "" ? [] : [{ type: "text" as const, text: lead }]), { type: "toolCall", toolCallId: callId, toolName, input }],
+    model: MODEL,
+    timestamp: at,
+    status: "complete",
+    stopReason: "toolUse",
+  };
+}
+function toolItem(id: string, callId: string, toolName: string, input: Record<string, string>, text: string, at: number, failed = false): Item {
+  return failed
+    ? { id, role: "tool", toolCallId: callId, toolName, input, content: [{ type: "text", text }], timestamp: at, status: "error", isError: true }
+    : { id, role: "tool", toolCallId: callId, toolName, input, content: [{ type: "text", text }], timestamp: at, status: "complete", isError: false };
+}
+
+const LONG_OUTPUT = Array.from({ length: 40 }, (_, i) => `epoch ${String(i + 1).padStart(3, " ")}  loss=${(2.31 - i * 0.041).toFixed(4)}  fid=${(48.2 - i * 0.6).toFixed(2)}  mem_ratio=${(0.012 + i * 0.0031).toFixed(4)}`).join("\n");
+
+/** 一轮：我问 → 读文件 → 跑命令（长输出）→ 带代码块的回答。6 条记录 */
+function longRound(seed: string, n: number, at: number): { items: Item[]; authors: RemoteUserAuthor[] } {
+  const topics = ["score matching 误差的第二项", "Lemma 4 的常数", "n=5k 时的记忆化比例", "DiT-S 与 U-Net 的泛化差距", "最近邻距离的分布", "附录 B 的证明顺序"];
+  const topic = topics[n % topics.length] ?? "";
+  const u = `${seed}-u${n}`;
+  const items: Item[] = [
+    userItem(u, `第 ${n + 1} 轮：看一下${topic}，把推导写清楚，必要时跑一下 scripts/eval_mem.py 验证。`, at),
+    assistantCall(`${seed}-a${n}a`, `先读一下现在的推导。`, `${seed}-c${n}a`, "read", { path: "paper/sec3_bound.tex" }, at + 2_000),
+    toolItem(`${seed}-t${n}a`, `${seed}-c${n}a`, "read", { path: "paper/sec3_bound.tex" }, `\\begin{lemma}\\label{lem:split}\n  \\mathbb{E}\\|s_\\theta - \\nabla\\log p_t\\|^2 \\le \\epsilon_{\\text{train}} + \\epsilon_{\\text{gen}}(n)\n\\end{lemma}\n% TODO: ${topic}`, at + 3_000),
+    assistantCall(`${seed}-a${n}b`, "", `${seed}-c${n}b`, "bash", { command: `python scripts/eval_mem.py --n ${(n % 5 + 1) * 1000} --seeds 3` }, at + 5_000),
+    toolItem(`${seed}-t${n}b`, `${seed}-c${n}b`, "bash", { command: `python scripts/eval_mem.py --n ${(n % 5 + 1) * 1000} --seeds 3` }, LONG_OUTPUT, at + 40_000, n % 9 === 4),
+    assistantText(
+      `${seed}-a${n}c`,
+      `${topic}的结论：误差上界里第二项随 n 以 $O(n^{-1/2})$ 下降，和实验里 mem_ratio 的走势一致。\n\n改动如下：\n\n\`\`\`latex\n\\epsilon_{\\text{gen}}(n) \\le C \\sqrt{\\frac{d \\log n}{n}}\n\\end{lemma}\n\`\`\`\n\n- 常数 $C$ 只依赖于数据流形的曲率上界\n- n=${(n % 5 + 1) * 1000} 时实测比例 ${(0.012 + n * 0.003).toFixed(3)}，在界内`,
+      at + 60_000,
+    ),
+  ];
+  return { items, authors: [{ recordId: u, author: ME }] };
+}
+
+interface ChatState {
+  records: Item[];
+  authors: RemoteUserAuthor[];
+  turn: RemoteTurn | null;
+  /** 在跑的回合每一拍追加什么（按序取，取完就不再长） */
+  script: Item[];
+  failure?: { failure: "offline" | "missing" | "unreadable"; detail: string };
+  /** 最近一个已结束回合的失败（契约的 turnFailure） */
+  turnFailure?: { turnId: string; code: "auth" | "failed"; detail: string } | null;
+  /** 自增：增量读时对比游标 */
+  version: number;
+  /** 逐字增量的模拟（只有「把 U-Net 换成 DiT-S」那条）：要逐字写出来的几段回复，与写到哪了 */
+  stream?: StreamSim;
+  /** 正在写、还没落进 records 的那条（契约的 partial） */
+  partial?: { turnId: string; text: string; thinking: string } | null;
+}
+
+/** 逐字模拟：一段一段地写（先思考、再正文），每 100ms 长一截；写完落成一条记录，停 0.7 秒再写下一段 */
+interface StreamSim {
+  messages: { thinking: string; text: string }[];
+  at: number;
+  phase: "thinking" | "text";
+  pos: number;
+  pauseUntil: number;
+  written: number;
+}
+
+const STREAM_MESSAGES: { thinking: string; text: string }[] = [
+  {
+    thinking: "seed 1 的 DiT-S 已经跑完，先对比两边的 FID 与最近邻比例，再决定要不要加第 4 个 seed。",
+    text: "seed 1 跑完了。DiT-S 的 FID 是 18.4，U-Net 是 21.7；按 DINOv2 最近邻算的记忆化比例，DiT-S 为 3.1%，U-Net 为 4.6%。差距方向和第 3 节的界一致：参数共享更强的结构，泛化项更小。\n\n接着跑 seed 2，同样的设置。",
+  },
+  {
+    thinking: "seed 2 的曲线前 2000 步和 seed 1 几乎重合，可以直接看最终数。",
+    text: "seed 2 结果：DiT-S FID 18.9 / 记忆化 3.4%，U-Net FID 22.0 / 记忆化 4.9%。两个 seed 的差距都在 1.5 个百分点左右，比 seed 间的波动（约 0.3）大得多。\n\n下面写进 results/dit_vs_unet.md，表格按 seed 列。",
+  },
+  {
+    thinking: "表格要带均值和标准差，正文只引用均值。",
+    text: "| seed | DiT-S FID | DiT-S 记忆化 | U-Net FID | U-Net 记忆化 |\n|---|---|---|---|---|\n| 1 | 18.4 | 3.1% | 21.7 | 4.6% |\n| 2 | 18.9 | 3.4% | 22.0 | 4.9% |\n\n已写进 results/dit_vs_unet.md。第 3 个 seed 开始跑了，大约 6 分钟。",
+  },
+];
+
+function scriptFor(seed: string, at: number, count: number): Item[] {
+  const out: Item[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = at + i * 1_500;
+    if (i % 2 === 0) out.push(assistantCall(`${seed}-live-a${i}`, i === 0 ? "接着跑下一个 seed。" : "", `${seed}-live-c${i}`, "bash", { command: `python train.py --arch dit-s --seed ${i / 2 + 1}` }, t));
+    else out.push(toolItem(`${seed}-live-t${i}`, `${seed}-live-c${i - 1}`, "bash", { command: `python train.py --arch dit-s --seed ${(i - 1) / 2 + 1}` }, `step ${i * 500}  loss=${(1.9 - i * 0.03).toFixed(3)}  fid=${(31 - i * 0.4).toFixed(1)}`, t));
+  }
+  return out;
+}
+
+/** 按标题造一条会话的初始对话状态；没有专门场景的给一段短的通用记录 */
+function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
+  const seed = summary.id.slice(0, 8);
+  const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
+  const title = summary.title;
+  if (title.startsWith("推第 3 节的泛化界")) {
+    const rounds = 37;
+    for (let n = 0; n < rounds; n++) {
+      const r = longRound(seed, n, now - (rounds - n) * 3 * 60_000);
+      base.records.push(...r.items);
+      base.authors.push(...r.authors);
+    }
+    return base;
+  }
+  if (title.startsWith("确认最近邻用 DINOv2")) {
+    const lines: [RemoteAuthor, string, string][] = [
+      [BEI, "最近邻距离用 DINOv2 特征还是像素空间？我倾向 DINOv2，像素空间对平移太敏感。", "两种都可以算。DINOv2 特征对语义近似更稳，像素空间 L2 更容易解释。我先各跑 1000 张看分布。"],
+      [ME, "两种都跑，画在一张图里，横轴是距离分位数。", "已跑完：DINOv2 下记忆化样本在 0.02 分位以内明显聚集，像素空间几乎分不开。图在 figs/nn_dist.pdf。"],
+      [BEI, "那正文就用 DINOv2，附录放像素空间的对照。阈值怎么定？", "建议用训练集内部最近邻距离的 1% 分位作阈值，这样不依赖生成样本。"],
+      [ME, "阈值按你说的定。把 1% 分位的具体数值和对应的记忆化比例列个表给我。", "| n | 阈值 | 记忆化比例 |\n|---|---|---|\n| 1k | 0.183 | 41.2% |\n| 5k | 0.201 | 12.7% |\n| 50k | 0.214 | 0.8% |\n\n比例随 n 下降的速度和第 3 节的界一致。"],
+    ];
+    lines.forEach(([who, ask, answer], i) => {
+      const at = now - (lines.length - i) * 9 * 60_000;
+      const id = `${seed}-u${i}`;
+      base.records.push(userItem(id, ask, at), assistantText(`${seed}-a${i}`, answer, at + 30_000));
+      base.authors.push({ recordId: id, author: who });
+    });
+    return base;
+  }
+  if (title.startsWith("把 U-Net 换成 DiT-S") || title.startsWith("跑 CIFAR-10 记忆化实验")) {
+    const who = summary.author ?? ME;
+    const id = `${seed}-u0`;
+    const started = now - 2 * 60_000;
+    base.records.push(
+      userItem(id, title.startsWith("把 U-Net") ? "把 U-Net 换成 DiT-S，3 个 seed，和 U-Net 的泛化差距对比，结果写进 results/dit_vs_unet.md。" : "跑 CIFAR-10 记忆化实验，n 从 500 到 50k 五档，每档 3 个 seed。", started),
+      assistantCall(`${seed}-a0`, "先确认环境和数据。", `${seed}-c0`, "bash", { command: "nvidia-smi --query-gpu=name,memory.used --format=csv" }, started + 3_000),
+      toolItem(`${seed}-t0`, `${seed}-c0`, "bash", { command: "nvidia-smi --query-gpu=name,memory.used --format=csv" }, "name, memory.used [MiB]\nNVIDIA GeForce RTX 4090, 1203 MiB\nNVIDIA GeForce RTX 4090, 988 MiB", started + 5_000),
+    );
+    base.authors.push({ recordId: id, author: who });
+    base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: who, startedAt: started };
+    if (title.startsWith("把 U-Net")) {
+      // 从 Orbita 发起的回合：逐字增量（partial）
+      base.stream = { messages: STREAM_MESSAGES, at: 0, phase: "thinking", pos: 0, pauseUntil: 0, written: 0 };
+      base.partial = null;
+    } else base.script = scriptFor(seed, started + 10_000, 40);
+    return base;
+  }
+  if (title.startsWith("Sweep learning rate for the 50k split")) {
+    // 对照：Sam Lee 经命令行起的回合，没有逐字，按整条消息长（每 1.5 秒一条）
+    const id = `${seed}-u0`;
+    const started = now - 4 * 60_000;
+    base.records.push(userItem(id, "Sweep lr in {1e-4, 2e-4, 5e-4} for the 50k split, 2 seeds each, report best FID.", started));
+    base.authors.push({ recordId: id, author: null });
+    base.turn = { turnId: fixtureUuid(`${seed}-turn`).replace(/-/g, "").slice(0, 12), by: null, startedAt: started };
+    base.script = scriptFor(seed, started + 10_000, 40);
+    return base;
+  }
+  if (title.startsWith("Resume: fix flaky test")) {
+    const id = `${seed}-u0`;
+    const at = now - 7 * 3_600_000;
+    base.records.push(
+      userItem(id, "tests/test_sampler.py::test_ddim_shapes 偶尔失败，修一下", at),
+      assistantCall(`${seed}-a0`, "先跑几次复现。", `${seed}-c0`, "bash", { command: "pytest tests/test_sampler.py -k ddim -x --count 20" }, at + 4_000),
+      toolItem(`${seed}-t0`, `${seed}-c0`, "bash", { command: "pytest tests/test_sampler.py -k ddim -x --count 20" }, "FAILED tests/test_sampler.py::test_ddim_shapes[13] - AssertionError: torch.Size([4, 3, 32, 32]) != torch.Size([4, 3, 31, 32])\n1 failed, 19 passed in 41.2s", at + 50_000),
+      assistantText(`${seed}-a1`, "原因是随机裁剪在奇数尺寸上少了一行。已在 `sampler.py` 里把裁剪改成先 pad 再 crop，连跑 50 次全过。", at + 120_000),
+    );
+    // 经命令行发的：账本里没有署名
+    base.authors.push({ recordId: id, author: null });
+    return base;
+  }
+  if (title.startsWith("Fix OOM in eval loop")) {
+    const id = `${seed}-u0`;
+    const at = summary.lastActiveAt - 90_000;
+    base.records.push(
+      userItem(id, "eval loop 在 4090 上 OOM，修一下", at),
+      assistantCall(`${seed}-a0`, "先复现。", `${seed}-c0`, "bash", { command: "python eval.py --batch 256" }, at + 3_000),
+      toolItem(`${seed}-t0`, `${seed}-c0`, "bash", { command: "python eval.py --batch 256" }, "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 3.00 GiB", at + 30_000, true),
+    );
+    base.authors.push({ recordId: id, author: summary.author });
+    base.turnFailure = { turnId: "a1b2c3d4e5f6", code: "failed", detail: "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}" };
+    return base;
+  }
+  if (title.startsWith("合并两份实验日志的表头")) {
+    const id = `${seed}-u0`;
+    const at = summary.lastActiveAt - 30_000;
+    base.records.push(userItem(id, "把 logs/a.csv 和 logs/b.csv 的表头对齐后合并", at));
+    base.authors.push({ recordId: id, author: summary.author });
+    base.turnFailure = {
+      turnId: "0f1e2d3c4b5a",
+      code: "auth",
+      detail: "Invalid API key · Please run /login\nOAuth token has expired. Please obtain a new token or refresh your existing token.",
+    };
+    return base;
+  }
+  if (title === "Untitled") {
+    return { ...base, failure: { failure: "unreadable", detail: "第 1 行：Unexpected token '\\u0000' in JSON at position 0（会话文件可能写到一半被截断）" } };
+  }
+  if (title === "检查 GPU 占用") {
+    return { ...base, failure: { failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" } };
+  }
+  // 其余：一问一答
+  const id = `${seed}-u0`;
+  const at = summary.lastActiveAt - 60_000;
+  base.records.push(userItem(id, title, at), assistantText(`${seed}-a0`, `好的，已处理：${title}。`, summary.lastActiveAt));
+  base.authors.push({ recordId: id, author: summary.author });
+  return base;
+}
+
+/**
+ * 逐字模拟走一拍（100ms）：思考每拍长 8 个字、正文每拍长 5 个字（约每秒 50 字，接近真实输出）；
+ * 一段写完落成一条 assistant 记录（思考 + 正文，与 partial 同一个组成），partial 清空，停 0.7 秒写下一段。
+ * 三段写完从头循环（id 不重复），截图任何时候拍都在写。返回这一拍有没有变化。
+ */
+function stepStream(state: ChatState, sessionId: string): boolean {
+  const sim = state.stream;
+  const turn = state.turn;
+  if (sim === undefined || turn === null) return false;
+  const now = Date.now();
+  if (now < sim.pauseUntil) return false;
+  const message = sim.messages[sim.at % sim.messages.length];
+  if (message === undefined) return false;
+  if (sim.phase === "thinking") {
+    sim.pos = Math.min(message.thinking.length, sim.pos + 8);
+    if (sim.pos >= message.thinking.length) {
+      sim.phase = "text";
+      sim.pos = 0;
+    }
+  } else {
+    sim.pos = Math.min(message.text.length, sim.pos + 5);
+  }
+  const text = sim.phase === "text" ? message.text.slice(0, sim.pos) : "";
+  const thinking = sim.phase === "text" ? message.thinking : message.thinking.slice(0, sim.pos);
+  if (sim.phase === "text" && sim.pos >= message.text.length) {
+    // 整条写完：落成记录，partial 清空（同一次推送里，不会出现两遍）
+    sim.written += 1;
+    state.records.push({
+      id: `${sessionId.slice(0, 8)}-stream-${sim.written}`,
+      role: "assistant",
+      content: [{ type: "thinking", thinking: message.thinking }, { type: "text", text: message.text }],
+      model: MODEL,
+      timestamp: now,
+      status: "complete",
+      stopReason: "stop",
+    });
+    state.partial = null;
+    sim.at += 1;
+    sim.phase = "thinking";
+    sim.pos = 0;
+    sim.pauseUntil = now + 700;
+    return true;
+  }
+  state.partial = { turnId: turn.turnId, text, thinking };
+  return true;
+}
+
+/**
+ * 对话区 fixture 的状态：每条会话一份（第一次读时按标题造），有人看着的在跑回合每 1.5 秒长一条。
+ * 游标就是「已经给过的记录条数」，增量读回游标之后的部分。
+ */
+export class RemoteChatFixture {
+  private readonly scene: RemoteFixtureScene;
+  private readonly chats = new Map<string, ChatState>();
+  private readonly summaries = new Map<string, RemoteSessionSummary>();
+  /** 每条会话的追加计时器（有人看着才开） */
+  private readonly timers = new Map<string, ReturnType<typeof setInterval>>();
+
+  constructor(scene: RemoteFixtureScene) {
+    this.scene = scene;
+    for (const workspace of remoteFixture(scene, Date.now()).workspaces) {
+      for (const summary of workspace.sessions) this.summaries.set(summary.id, summary);
+    }
+  }
+
+  /** 这个目录是不是 fixture 快照里的共享工作区（契约要求 handler 再查一遍） */
+  knowsWorkspace(ref: { host: string; dir: string }): boolean {
+    return remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === ref.host && w.dir === ref.dir);
+  }
+
+  private chat(ref: RemoteSessionRef): ChatState {
+    let state = this.chats.get(ref.sessionId);
+    if (state === undefined) {
+      const summary = this.summaries.get(ref.sessionId);
+      state =
+        summary === undefined
+          ? // 新开的（客户端生成的 UUID）或找不到的：空记录
+            { records: [], authors: [], turn: null, script: [], version: 1 }
+          : initialChat(summary, Date.now());
+      this.chats.set(ref.sessionId, state);
+    }
+    return state;
+  }
+
+  read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
+    const state = this.chat(ref);
+    if (state.failure !== undefined) return { ok: false, failure: state.failure.failure, detail: state.failure.detail, fixture: true };
+    const from = cursor === undefined ? 0 : Number.parseInt(cursor, 10);
+    const reset = cursor === undefined || !Number.isFinite(from) || from > state.records.length;
+    const start = reset ? 0 : from;
+    const records = state.records.slice(start);
+    const ids = new Set(records.map((r) => r.id));
+    return {
+      ok: true,
+      records,
+      authors: state.authors.filter((a) => ids.has(a.recordId)),
+      reset,
+      cursor: String(state.records.length),
+      turn: state.turn,
+      turnFailure: state.turnFailure ?? null,
+      partial: state.partial ?? null,
+      fixture: true,
+    };
+  }
+
+  /** 有人看着：在跑的回合开始长；返回停表函数 */
+  watch(ref: RemoteSessionRef, push: (result: RemoteReadResult) => void): () => void {
+    this.unwatch(ref.sessionId);
+    let cursor: string | undefined;
+    const emit = (): void => {
+      const result = this.read(ref, cursor);
+      if (result.ok) cursor = result.cursor;
+      push(result);
+    };
+    emit();
+    const streaming = this.chat(ref).stream;
+    if (streaming !== undefined) {
+      const timer = setInterval(() => {
+        const state = this.chat(ref);
+        if (state.turn === null || state.stream === undefined) return;
+        if (stepStream(state, ref.sessionId)) emit();
+      }, 100);
+      this.timers.set(ref.sessionId, timer);
+      return () => this.unwatch(ref.sessionId);
+    }
+    const timer = setInterval(() => {
+      const state = this.chat(ref);
+      if (state.turn === null) return;
+      const next = state.script.shift();
+      if (next === undefined) {
+        // 脚本放完：我自己起的回合收尾（Sam Lee 那条一直跑，截图要它在跑）
+        if (state.turn.by?.id === ME.id) {
+          state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, "这一轮做完了。结果已写进 results/，需要我接着做什么？", Date.now()));
+          state.turn = null;
+          emit();
+        }
+        return;
+      }
+      state.records.push({ ...next, timestamp: Date.now() });
+      emit();
+    }, 1_500);
+    this.timers.set(ref.sessionId, timer);
+    return () => this.unwatch(ref.sessionId);
+  }
+
+  private unwatch(sessionId: string): void {
+    const timer = this.timers.get(sessionId);
+    if (timer !== undefined) clearInterval(timer);
+    this.timers.delete(sessionId);
+  }
+
+  send(args: RemoteSendArgs): RemoteSendResult {
+    if (args.text.includes("离线")) return { started: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
+    if (args.text.includes("没登录")) {
+      return { started: false, failure: "no-login", detail: "no-login: no usable Claude Code login under /home/dev (.claude expired 2026-12-02)" };
+    }
+    if (args.text.includes("起不来")) {
+      return { started: false, failure: "spawn", detail: "bash: line 1: claude: command not found（退出码 127）" };
+    }
+    const state = this.chat(args);
+    if (state.turn !== null) return { started: false, busy: state.turn.by };
+    const id = `${args.sessionId.slice(0, 8)}-sent-${state.records.length}`;
+    const now = Date.now();
+    state.records.push(userItem(id, args.text, now));
+    state.authors.push({ recordId: id, author: ME });
+    const turnId = createHash("sha1").update(id).digest("hex").slice(0, 12);
+    state.turn = { turnId, by: ME, startedAt: now };
+    // 新回合起来，上一回合的失败清掉（契约语义）
+    state.turnFailure = null;
+    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4);
+    return { started: true, turnId };
+  }
+
+  stop(args: RemoteStopArgs): RemoteStopResult {
+    const state = this.chat(args);
+    if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
+    state.turn = null;
+    state.script = [];
+    state.partial = null;
+    delete state.stream;
+    return { stopped: true };
+  }
+}
+
+
+// ———————————————————— 云电脑设置与新建共享工作区的 fixture（2026-12-05） ————————————————————
+//
+// ORBITA_CLOUD_FIXTURE=empty|typical|full 定初始的云电脑名单（缺省：满载场景给 6 台，其余 2 台）。
+// 全是合成数据：不读 remote.json、不发 ssh。测试连接（按草稿探测）按 SSH 目标确定地给结果：
+// - 用户名是 alice → no-key（主机连上了，这台电脑还不能免密登录）
+// - 主机名里带 old → timeout（主机连不上）
+// - 主机名里带 nohost → not-found
+// - 其余 → 通了
+// 列目录：家目录 /home/dev；/home/dev/datasets 下有 320 个子目录（截断在 200）；/root 与
+// /home/dev/private 没有权限；连不上的那台一律 offline。
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOME = "/home/dev";
+
+interface FixtureComputer {
+  computer: CloudComputer;
+  probe: CloudProbe;
+}
+
+function okProbe(identity: { id: string; name: string; verified: boolean }, loginDirs: CloudLoginDir[], extra?: { claudePath?: string | null; python3?: boolean }): CloudProbe {
+  return {
+    reachable: true,
+    identity,
+    home: HOME,
+    claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
+    python3: extra?.python3 ?? true,
+    loginDirs,
+    loginDir: loginDirs.find((d) => d.usable) ?? null,
+  };
+}
+
+function fixtureComputers(kind: "empty" | "typical" | "full", now: number): FixtureComputer[] {
+  const meVerified = { id: ME.id, name: ME.name, verified: true };
+  const good = (dir: string, days: number): CloudLoginDir => ({ dir, usable: true, expiresAt: now + days * DAY_MS });
+  const gpubox: FixtureComputer = {
+    computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null },
+    probe: okProbe(meVerified, [good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }]),
+  };
+  const labbox: FixtureComputer = {
+    computer: { id: "labbox", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null },
+    probe: okProbe(meVerified, [good(`${HOME}/.claude`, 9)]),
+  };
+  if (kind === "empty") return [];
+  if (kind === "typical") return [gpubox, labbox];
+  return [
+    gpubox,
+    labbox,
+    {
+      computer: { id: "gpu-lab", name: "gpu-lab", ssh: "dev@gpu-lab", claudeConfigDir: null },
+      probe: { reachable: false, reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" },
+    },
+    {
+      computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null },
+      probe: okProbe(meVerified, [{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }]),
+    },
+    {
+      computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null },
+      // Tailscale 查不到（局域网直连）：自报的名字
+      probe: okProbe({ id: "claimed:Alex Lin", name: "Alex Lin", verified: false }, [good("/home/render/.claude", 30)]),
+    },
+    {
+      computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null },
+      probe: okProbe(meVerified, [], { claudePath: null, python3: false }),
+    },
+  ];
+}
+
+function draftProbe(draft: CloudComputerDraft): CloudProbe {
+  const [user, host] = draft.ssh.includes("@") ? draft.ssh.split("@") : ["", draft.ssh];
+  if (user === "alice") return { reachable: false, reason: "no-key", detail: `${draft.ssh}: Permission denied (publickey).` };
+  if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
+  if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
+  const now = Date.now();
+  return okProbe({ id: ME.id, name: ME.name, verified: true }, [{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }]);
+}
+
+const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "intent-lab", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
+
+export class RemoteSetupFixture {
+  private readonly computers: FixtureComputer[];
+  private meName: string | null = "Alex Lin";
+  private seq = 0;
+  private readonly scene: RemoteFixtureScene;
+
+  constructor(scene: RemoteFixtureScene, kind: "empty" | "typical" | "full" | null) {
+    this.scene = scene;
+    this.computers = fixtureComputers(kind ?? (scene === "full" ? "full" : "typical"), Date.now());
+  }
+
+  get(): CloudSettings {
+    return { computers: this.computers.map((c) => c.computer), meName: this.meName };
+  }
+
+  add(draft: CloudComputerDraft): CloudSettings {
+    this.seq += 1;
+    const id = `${draft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 40) || "cloud"}-${this.seq}`;
+    this.computers.push({ computer: { id, name: draft.name.trim(), ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir }, probe: draftProbe(draft) });
+    return this.get();
+  }
+
+  update(next: CloudComputerUpdate): CloudSettings {
+    const at = this.computers.find((c) => c.computer.id === next.id);
+    if (at !== undefined) {
+      const sshChanged = at.computer.ssh !== next.ssh;
+      at.computer = { id: next.id, name: next.name.trim(), ssh: next.ssh, claudeConfigDir: next.claudeConfigDir };
+      if (sshChanged) at.probe = draftProbe(next);
+      if (at.probe.reachable) {
+        const dir = next.claudeConfigDir;
+        const chosen = dir === null ? (at.probe.loginDirs.find((d) => d.usable) ?? null) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
+        at.probe = { ...at.probe, loginDir: chosen };
+      }
+    }
+    return this.get();
+  }
+
+  remove(id: string): CloudSettings {
+    const index = this.computers.findIndex((c) => c.computer.id === id);
+    if (index >= 0) this.computers.splice(index, 1);
+    return this.get();
+  }
+
+  setMeName(name: string | null): CloudSettings {
+    this.meName = name === null ? null : name.trim();
+    return this.get();
+  }
+
+  probe(args: CloudProbeArgs): CloudProbe {
+    if ("draft" in args) return draftProbe(args.draft);
+    return this.computers.find((c) => c.computer.id === args.id)?.probe ?? { reachable: false, reason: "unknown", detail: "no such computer" };
+  }
+
+  listDirs(args: CloudListDirsArgs): CloudListDirsResult {
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined || !entry.probe.reachable) {
+      return { ok: false, failure: "offline", detail: entry !== undefined && !entry.probe.reachable ? entry.probe.detail : "no such computer" };
+    }
+    const path = args.path ?? HOME;
+    if (path === "/root" || path === `${HOME}/private`) return { ok: false, failure: "permission", detail: `ls: cannot open directory '${path}': Permission denied` };
+    const host = entry.computer.name;
+    const registered = new Set(remoteFixture(this.scene, Date.now()).workspaces.filter((w) => w.host === host).map((w) => w.dir));
+    let names: string[];
+    if (path === HOME) names = LIGHT_DIRS;
+    else if (path === `${HOME}/datasets`) names = Array.from({ length: 320 }, (_, i) => `run-${String(i + 1).padStart(3, "0")}`);
+    else if (path === "/") names = ["home", "opt", "srv", "tmp"];
+    else if (path === "/home") names = ["dev", "sam"];
+    else names = ["src", "results", "figs"];
+    const truncated = names.length > 200;
+    const dirs = names.slice(0, 200).map((name) => {
+      const full = `${path === "/" ? "" : path}/${name}`;
+      return { name, registered: registered.has(full) || registered.has(full.replace(`${HOME}/`, "/home/shared/")) };
+    });
+    return { ok: true, path, dirs, truncated };
+  }
+
+  addWorkspace(args: CloudAddWorkspaceArgs): CloudWorkspaceResult {
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const host = entry.computer.name;
+    if (remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
+      return { ok: false, failure: "duplicate", detail: args.dir };
+    }
+    FIXTURE_ADDED.push({ host, dir: args.dir, name: args.name.trim(), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
+    return { ok: true };
+  }
+
+  removeWorkspace(args: CloudRemoveWorkspaceArgs): CloudWorkspaceResult {
+    const added = FIXTURE_ADDED.findIndex((w) => w.host === args.host && w.dir === args.dir);
+    if (added >= 0) FIXTURE_ADDED.splice(added, 1);
+    else FIXTURE_REMOVED.add(`${args.host}\u0000${args.dir}`);
+    return { ok: true };
+  }
+}

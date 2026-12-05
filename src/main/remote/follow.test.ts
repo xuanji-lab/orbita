@@ -1,0 +1,634 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { RemoteReadResult, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
+import { RemoteChatService, persistedBlocksOf } from "./chat-service.ts";
+import type { RemoteConfig } from "./config.ts";
+import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
+import { ensureHelper } from "./helper-client.ts";
+import type { SshStream, SshStreamer } from "./ssh-exec.ts";
+import { installStreamingFakeClaude, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { addRemoteWorkspace } from "./workspaces.ts";
+
+const SID = "cccccccc-3333-4333-8333-cccccccccccc";
+const SID2 = "dddddddd-3333-4333-8333-dddddddddddd";
+const HOST = "本地扮演的服务器";
+/** 测试里的 follow：30ms 一轮、0.3 秒心跳 */
+const FAST = { pollMs: 30, heartbeatSec: 0.3 };
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitGone(pid: number, what: string): Promise<void> {
+  await waitFor(async () => !alive(pid), 5000, what);
+}
+
+/** 包一层流式执行器：记下每条连接的句柄与远端 follow 的 pid（来自 hello） */
+function tapStreamer(inner: SshStreamer): { streamer: SshStreamer; handles: SshStream[]; pids: number[]; connects: () => number } {
+  const handles: SshStream[] = [];
+  const pids: number[] = [];
+  let connects = 0;
+  const streamer: SshStreamer = (request) => {
+    connects += 1;
+    const handle = inner({
+      ...request,
+      onLine: (line) => {
+        const event = parseFollowEvent(line);
+        if (event?.kind === "hello") pids.push(event.pid);
+        request.onLine(line);
+      },
+    });
+    handles.push(handle);
+    return handle;
+  };
+  return { streamer, handles, pids, connects: () => connects };
+}
+
+interface Rig {
+  rig: TestRig;
+  workDir: string;
+  sessionFile: (sid: string) => string;
+  syncs: () => number;
+  makeChat: (streamer: SshStreamer | null, extra?: { partialThrottleMs?: number; backoffMs?: number[] }) => RemoteChatService;
+}
+
+async function makeRig(): Promise<Rig> {
+  const rig = await makeTestRig();
+  const workDir = join(rig.root, "proj");
+  await mkdir(workDir, { recursive: true });
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", claimedName: "Alex", device: "test-mac" });
+  const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
+  const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath }], meName: "Alex" };
+  const snapshot: RemoteSnapshot = {
+    me: "claimed:Alex",
+    workspaces: [{ host: HOST, dir: workDir, name: "ddpm", connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+  };
+  let syncs = 0;
+  return {
+    rig,
+    workDir,
+    sessionFile: (sid) => join(rig.home, ".claude", "projects", "-proj", `${sid}.jsonl`),
+    syncs: () => syncs,
+    makeChat: (streamer, extra) =>
+      new RemoteChatService({
+        exec: rig.exec,
+        streamer,
+        loadConfig: () => Promise.resolve(config),
+        getSnapshot: () => snapshot,
+        requestSidebarSync: () => {
+          syncs += 1;
+        },
+        hostname: "test-mac",
+        intervalMs: 150,
+        partialThrottleMs: extra?.partialThrottleMs ?? 100,
+        followOptions: { backoffMs: extra?.backoffMs ?? [50, 100, 200], helperArgs: FAST },
+      }),
+  };
+}
+
+let uuidCounter = 0;
+/** Claude Code 会话行（带 uuid 链 / 时间 / cwd） */
+async function sessionRow(rig: Rig, row: Record<string, unknown>): Promise<Record<string, unknown>> {
+  uuidCounter += 1;
+  return {
+    uuid: `r${String(uuidCounter)}`,
+    parentUuid: uuidCounter === 1 ? null : `r${String(uuidCounter - 1)}`,
+    timestamp: new Date(1_800_000_000_000 + uuidCounter * 1000).toISOString(),
+    cwd: await realpath(rig.workDir),
+    ...row,
+  };
+}
+
+async function appendRows(rig: Rig, sid: string, rows: Record<string, unknown>[]): Promise<void> {
+  const path = rig.sessionFile(sid);
+  await mkdir(join(rig.rig.home, ".claude", "projects", "-proj"), { recursive: true });
+  let existing = "";
+  try {
+    existing = await readFile(path, "utf8");
+  } catch {
+    existing = "";
+  }
+  const lines = await Promise.all(rows.map(async (row) => JSON.stringify(await sessionRow(rig, row))));
+  await writeFile(path, existing + lines.map((line) => `${line}\n`).join(""), "utf8");
+}
+
+const userRow = (text: string): Record<string, unknown> => ({ type: "user", message: { role: "user", content: text } });
+const assistantRow = (id: string, block: Record<string, unknown>): Record<string, unknown> => ({
+  type: "assistant",
+  message: { id, role: "assistant", model: "claude-opus-5-5", content: [block] },
+});
+
+function streamEvent(event: Record<string, unknown>): Record<string, unknown> {
+  return { out: { type: "stream_event", event, parent_tool_use_id: null, session_id: "x", uuid: "e" } };
+}
+
+function textOf(record: TranscriptItem): string {
+  if (record.role === "tool") return "";
+  return record.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+}
+
+function okResults(pushes: RemoteTranscriptUpdate[]): Extract<RemoteReadResult, { ok: true }>[] {
+  return pushes.map((push) => push.result).filter((result): result is Extract<RemoteReadResult, { ok: true }> => result.ok);
+}
+
+/** 按推送序列把界面看到的记录攒起来（reset 整份替换、否则按 id 覆盖） */
+function mergedRecords(pushes: RemoteTranscriptUpdate[]): TranscriptItem[] {
+  let records: TranscriptItem[] = [];
+  for (const result of okResults(pushes)) {
+    if (result.reset) records = [...result.records];
+    else {
+      for (const record of result.records) {
+        const index = records.findIndex((existing) => existing.id === record.id);
+        if (index >= 0) records[index] = record;
+        else records.push(record);
+      }
+    }
+  }
+  return records;
+}
+
+describe("助手 follow（真 python 跑内嵌源码）", () => {
+  test("hello → 新行 → 心跳；本机断开（kill）后远端 follow 自己退出", async () => {
+    const rig = await makeRig();
+    try {
+      await appendRows(rig, SID, [userRow("第一句")]);
+      const helperPath = await ensureHelper(rig.rig.exec, "local");
+      const events: FollowEvent[] = [];
+      let exited = false;
+      const handle = rig.rig.stream({
+        target: "local",
+        command: followCommand(helperPath, { sessionId: SID, offset: 0, extra: FAST }),
+        onLine: (line) => {
+          const event = parseFollowEvent(line);
+          if (event !== null) events.push(event);
+        },
+        onExit: () => {
+          exited = true;
+        },
+      });
+      await waitFor(async () => events.some((event) => event.kind === "lines"), 5000, "首批行");
+      const hello = events[0];
+      assert.ok(hello?.kind === "hello" && hello.offset === 0 && hello.live === null);
+      await appendRows(rig, SID, [assistantRow("m1", { type: "text", text: "回了" })]);
+      await waitFor(async () => events.filter((event) => event.kind === "lines").length >= 2, 5000, "第二批行");
+      const batches = events.filter((event): event is Extract<FollowEvent, { kind: "lines" }> => event.kind === "lines");
+      assert.equal(batches[1]?.from, batches[0]?.offset); // 首尾相接，不重不丢
+      await waitFor(async () => events.some((event) => event.kind === "hb"), 3000, "心跳");
+      handle.kill();
+      await waitFor(async () => exited, 5000, "本机子进程退出");
+      await waitGone(hello.pid, "远端 follow 退出（stdin EOF）");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("空闲上限到了吐 bye 正常退出；会话不在名单吐 error；不存在的会话 not-found", async () => {
+    const rig = await makeRig();
+    try {
+      await appendRows(rig, SID, [userRow("在")]);
+      const helperPath = await ensureHelper(rig.rig.exec, "local");
+      const run = (sid: string, extra: Record<string, unknown>): Promise<FollowEvent[]> =>
+        new Promise((resolve) => {
+          const events: FollowEvent[] = [];
+          rig.rig.stream({
+            target: "local",
+            command: followCommand(helperPath, { sessionId: sid, offset: 0, extra: { ...FAST, ...extra } }),
+            onLine: (line) => {
+              const event = parseFollowEvent(line);
+              if (event !== null) events.push(event);
+            },
+            onExit: () => resolve(events),
+          });
+        });
+      const idle = await run(SID, { idleSec: 0.6 });
+      assert.equal(idle.at(-1)?.kind, "bye");
+      const missing = await run(SID2, {});
+      assert.deepEqual(missing.map((event) => (event.kind === "error" ? event.code : event.kind)), ["not-found"]);
+      // 会话的 cwd 不在任何登记目录里
+      const outsider = "eeeeeeee-3333-4333-8333-eeeeeeeeeeee";
+      await writeFile(rig.sessionFile(outsider), `${JSON.stringify({ type: "user", cwd: "/elsewhere", message: { content: "x" } })}\n`, "utf8");
+      const forbidden = await run(outsider, {});
+      assert.deepEqual(forbidden.map((event) => (event.kind === "error" ? event.code : event.kind)), ["forbidden"]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("follow 解析是宽容的", () => {
+  test("坏行 / 不认识的 kind / 缺字段 → null，不抛", () => {
+    assert.equal(parseFollowEvent("not json"), null);
+    assert.equal(parseFollowEvent('{"kind":"wat"}'), null);
+    assert.equal(parseFollowEvent('{"kind":"delta","turnId":"t"}'), null);
+    assert.deepEqual(parseFollowEvent('{"kind":"hb","t":1}'), { kind: "hb" });
+  });
+
+  test("落盘块计数：只数主线程 assistant 的非空正文 / 思考块", () => {
+    const line = (content: unknown[], extra: Record<string, unknown> = {}): string =>
+      JSON.stringify({ type: "assistant", message: { id: "m", content }, ...extra });
+    assert.deepEqual(persistedBlocksOf(line([{ type: "text", text: "a" }])), { messageId: "m", text: 1, thinking: 0 });
+    assert.deepEqual(persistedBlocksOf(line([{ type: "thinking", thinking: "t" }])), { messageId: "m", text: 0, thinking: 1 });
+    assert.deepEqual(persistedBlocksOf(line([{ type: "text", text: "  " }])), { messageId: "m", text: 0, thinking: 0 });
+    assert.equal(persistedBlocksOf(line([{ type: "text", text: "a" }], { isSidechain: true })), null);
+    assert.equal(persistedBlocksOf(JSON.stringify({ type: "user", message: { content: "assistant" } })), null);
+  });
+});
+
+/** 一轮逐字回复的假 claude 剧本：思考 → 落盘思考 → 正文逐字 → 落盘正文 → result */
+async function writePlan(rig: Rig, steps: Record<string, unknown>[]): Promise<void> {
+  await writeFile(join(rig.rig.home, "fake-plan.json"), JSON.stringify(steps), "utf8");
+}
+
+async function replyPlan(rig: Rig, pieces: string[], options: { gap?: number; thinking?: string } = {}): Promise<Record<string, unknown>[]> {
+  const gap = options.gap ?? 0.06;
+  const steps: Record<string, unknown>[] = [
+    { out: { type: "system", subtype: "init" } },
+    { sleep: 0.4 }, // 让 follow 先看见活回合
+    streamEvent({ type: "message_start", message: { id: "msg_1", role: "assistant", content: [] } }),
+  ];
+  if (options.thinking !== undefined) {
+    steps.push(streamEvent({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }));
+    steps.push(streamEvent({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: options.thinking } }));
+    steps.push({ sleep: 0.3 });
+    steps.push({ session: await sessionRow(rig, assistantRow("msg_1", { type: "thinking", thinking: options.thinking, signature: "s" })) });
+    steps.push(streamEvent({ type: "content_block_stop", index: 0 }));
+  }
+  const index = options.thinking === undefined ? 0 : 1;
+  steps.push(streamEvent({ type: "content_block_start", index, content_block: { type: "text", text: "" } }));
+  for (const piece of pieces) {
+    steps.push(streamEvent({ type: "content_block_delta", index, delta: { type: "text_delta", text: piece } }));
+    steps.push({ sleep: gap });
+  }
+  steps.push({ sleep: 0.3 });
+  steps.push({ session: await sessionRow(rig, assistantRow("msg_1", { type: "text", text: pieces.join("") })) });
+  steps.push(streamEvent({ type: "content_block_stop", index }));
+  steps.push(streamEvent({ type: "message_stop" }));
+  steps.push({ out: { type: "result", subtype: "success", is_error: false, result: pieces.join(""), num_turns: 1 } });
+  steps.push({ sleep: 0.3 });
+  return steps;
+}
+
+describe("RemoteChatService 流式跟随", () => {
+  test("逐字增量按序攒成全文经 partial 推出；整条落盘那次推送里 partial 清掉，同一段话不出现两遍", async () => {
+    const rig = await makeRig();
+    const tap = tapStreamer(rig.rig.stream);
+    const chat = rig.makeChat(tap.streamer);
+    try {
+      await appendRows(rig, SID, [userRow("讲个故事")]);
+      const pieces = ["从前", "有座山，", "山里", "有座庙。"];
+      await writePlan(rig, await replyPlan(rig, pieces, { thinking: "先想想" }));
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
+      const record = await readFile(join(rig.rig.root, "record.txt"), "utf8").catch(() => "");
+      assert.equal(record, ""); // 还没发话
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "讲个故事" });
+      assert.ok(sent.started);
+      assert.ok(rig.syncs() >= 1, "发话后立刻触发侧栏同步（新开会话的标题靠它）");
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null && mergedRecords(pushes).some((r) => textOf(r) === pieces.join("")), 10_000, "回合结束且正文落盘");
+      assert.match(await readFile(join(rig.rig.root, "record.txt"), "utf8"), /--include-partial-messages/);
+      const results = okResults(pushes);
+      // 正文的 partial：每次都是从头累积的全文，按序只增不减，最后一次就是完整的那段
+      const texts = results.map((result) => result.partial?.text ?? "").filter((text) => text !== "");
+      assert.ok(texts.length >= 2, `至少看到两次逐字推送：${JSON.stringify(texts)}`);
+      for (let i = 1; i < texts.length; i += 1) assert.ok(texts[i]?.startsWith(texts[i - 1] ?? ""), `全文只增：${JSON.stringify(texts)}`);
+      assert.equal(texts.at(-1), pieces.join(""));
+      // 思考落盘之后 partial 不再带思考（落盘的那块从 partial 扣掉）
+      const thinkingSeen = results.some((result) => result.partial?.thinking === "先想想");
+      const afterThinkingPersisted = results.filter((result) => mergedRecords(pushes.slice(0, pushes.findIndex((p) => p.result === result) + 1)).some((r) => r.role === "assistant" && JSON.stringify(r).includes("先想想")));
+      assert.ok(afterThinkingPersisted.every((result) => (result.partial?.thinking ?? "") === ""), "思考块落盘后不再出现在 partial 里");
+      assert.ok(thinkingSeen, "思考过程逐字推过");
+      assert.ok(afterThinkingPersisted.length > 0);
+      // 同一段话不出现两遍：任何一次推送之后，界面上的记录里有完整正文时 partial 里不再有它
+      for (let i = 0; i < pushes.length; i += 1) {
+        const merged = mergedRecords(pushes.slice(0, i + 1));
+        const result = pushes[i]?.result;
+        if (result?.ok !== true) continue;
+        if (merged.some((r) => r.role === "assistant" && textOf(r) === pieces.join(""))) {
+          assert.equal(result.partial?.text ?? "", "", `第 ${String(i)} 次推送重复了正文`);
+        }
+      }
+      const final = mergedRecords(pushes);
+      assert.equal(final.filter((r) => textOf(r) === pieces.join("")).length, 1);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("节流：一阵密集增量只推少数几次，最后一次是全文", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(rig.rig.stream, { partialThrottleMs: 100 });
+    try {
+      await appendRows(rig, SID, [userRow("快说")]);
+      const pieces = Array.from({ length: 60 }, (_, i) => `字${String(i)}`);
+      await writePlan(rig, await replyPlan(rig, pieces, { gap: 0.01 }));
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "快说" });
+      assert.ok(sent.started);
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null && mergedRecords(pushes).some((r) => textOf(r) === pieces.join("")), 10_000, "回合结束");
+      const partials = okResults(pushes).filter((result) => (result.partial?.text ?? "") !== "");
+      // 60 片 × 10ms ≈ 0.6 秒（加上 python 30ms 一轮）：100ms 节流下推送次数远少于片数
+      assert.ok(partials.length <= 15, `推送太多：${String(partials.length)}`);
+      assert.equal(partials.at(-1)?.partial?.text, pieces.join(""));
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("被 stop 过再续：一次运行先吐 num_turns=0 的空 result 再跑真回合——第一个 result 不算结束", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(rig.rig.stream);
+    try {
+      await appendRows(rig, SID, [userRow("继续")]);
+      const reply = await replyPlan(rig, ["第二", "个结果"]);
+      // 开头插一个空 result（真机行为），之后才是真回合
+      reply.splice(1, 0, { out: { type: "result", subtype: "success", is_error: false, result: "", num_turns: 0 } }, { sleep: 0.5 });
+      await writePlan(rig, reply);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
+      const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "继续" });
+      assert.ok(sent.started);
+      await waitFor(async () => okResults(pushes).some((result) => result.partial?.text === "第二个结果"), 10_000, "第二个 result 之前的逐字");
+      // 那一刻回合仍是在跑（第一个 result 没把它判成结束）
+      const streaming = okResults(pushes).find((result) => result.partial?.text === "第二个结果");
+      assert.equal(streaming?.turn?.turnId, sent.started ? sent.turnId : "");
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null, 10_000, "进程退出后才结束");
+      assert.equal(okResults(pushes).at(-1)?.turnFailure ?? null, null);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("回合以认证失败结束：结束事件直接带出 turnFailure = auth", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(rig.rig.stream);
+    try {
+      await appendRows(rig, SID, [userRow("你好")]);
+      await writePlan(rig, [
+        { sleep: 0.4 },
+        { out: { type: "result", subtype: "success", is_error: true, result: "Failed to authenticate. API Error: 401 OAuth token expired" } },
+      ]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
+      assert.ok((await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "你好" })).started);
+      await waitFor(async () => okResults(pushes).some((result) => result.turnFailure?.code === "auth"), 10_000, "auth 失败");
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("断线重连：从上次偏移续上，期间新增的行不重不丢；旧的远端 follow 已退出", async () => {
+    const rig = await makeRig();
+    const tap = tapStreamer(rig.rig.stream);
+    const chat = rig.makeChat(tap.streamer);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      await appendRows(rig, SID, [userRow("二"), assistantRow("a2", { type: "text", text: "答二" })]);
+      await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "流式推来第二轮");
+      // 网络断了：kill 当前连接（等同 ssh 断）
+      const firstPid = tap.pids[0] ?? 0;
+      tap.handles[0]?.kill();
+      await appendRows(rig, SID, [userRow("三"), assistantRow("a3", { type: "text", text: "答三" })]);
+      await waitFor(async () => tap.pids.length >= 2 && chat.followState(ref) === "live", 5000, "重连");
+      await appendRows(rig, SID, [userRow("四"), assistantRow("a4", { type: "text", text: "答四" })]);
+      await waitFor(async () => mergedRecords(pushes).length === 8, 5000, "重连后全部到齐");
+      await waitGone(firstPid, "断开的那条远端 follow 已退出");
+      const texts = mergedRecords(pushes).map(textOf);
+      assert.deepEqual(texts, ["一", "答一", "二", "答二", "三", "答三", "四", "答四"]);
+      // 每条记录在推送里只「新增」过一次（覆盖不算重复，但同 id 的内容不该变）
+      const seen = new Map<string, string>();
+      for (const result of okResults(pushes)) {
+        for (const record of result.records) {
+          const prev = seen.get(record.id);
+          if (prev !== undefined && !result.reset) assert.equal(JSON.stringify(record), prev, "同一条记录被重复推且内容变了");
+          seen.set(record.id, JSON.stringify(record));
+        }
+      }
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("流连不上：退回 2 秒轮询照样推新行；流恢复后轮询停", async () => {
+    const rig = await makeRig();
+    let broken = true;
+    let attempts = 0;
+    const flaky: SshStreamer = (request) => {
+      attempts += 1;
+      if (broken) {
+        // 扮演连不上：ssh 直接 255 退出
+        queueMicrotask(() => request.onExit({ code: 255, signal: null, stderr: "ssh: connect to host x port 22: Connection refused", spawnError: null, killed: false }));
+        return { kill: () => undefined };
+      }
+      return rig.rig.stream(request);
+    };
+    const chat = rig.makeChat(flaky, { backoffMs: [100, 200, 300] });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一")]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await appendRows(rig, SID, [assistantRow("a1", { type: "text", text: "答一" })]);
+      await waitFor(async () => mergedRecords(pushes).length === 2, 5000, "轮询推来新行");
+      assert.notEqual(chat.followState(ref), "live");
+      assert.ok(attempts >= 2, "按退避在重试");
+      broken = false;
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "流恢复");
+      await appendRows(rig, SID, [userRow("二")]);
+      await waitFor(async () => mergedRecords(pushes).length === 3, 5000, "流推来新行");
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "二"]);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("不留孤儿：退订、换看另一条、stopAll 三种方式，远端 follow 都退出", async () => {
+    const rig = await makeRig();
+    const tap = tapStreamer(rig.rig.stream);
+    const chat = rig.makeChat(tap.streamer);
+    try {
+      await appendRows(rig, SID, [userRow("一")]);
+      await appendRows(rig, SID2, [userRow("二")]);
+      const key = {};
+      const refA = { host: HOST, dir: rig.workDir, sessionId: SID };
+      const refB = { host: HOST, dir: rig.workDir, sessionId: SID2 };
+      // 1. 退订
+      await chat.watch(key, refA, () => undefined);
+      await waitFor(async () => tap.pids.length === 1, 5000, "A 的 follow");
+      chat.unwatch(key);
+      await waitGone(tap.pids[0] ?? 0, "退订后 A 的 follow 退出");
+      // 2. 同一窗口换看另一条（隐式退订旧的）
+      await chat.watch(key, refA, () => undefined);
+      await waitFor(async () => tap.pids.length === 2, 5000, "A 的 follow（第二次）");
+      await chat.watch(key, refB, () => undefined);
+      await waitFor(async () => tap.pids.length === 3, 5000, "B 的 follow");
+      await waitGone(tap.pids[1] ?? 0, "换看后 A 的 follow 退出");
+      assert.ok(alive(tap.pids[2] ?? 0));
+      // 3. 应用退出
+      chat.stopAll();
+      await waitGone(tap.pids[2] ?? 0, "stopAll 后 B 的 follow 退出");
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("两个窗口看同一条：共用一条 follow；后来的窗口第一推是全量", async () => {
+    const rig = await makeRig();
+    const tap = tapStreamer(rig.rig.stream);
+    const chat = rig.makeChat(tap.streamer);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      const first: RemoteTranscriptUpdate[] = [];
+      const second: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => first.push(update));
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      await appendRows(rig, SID, [userRow("二")]);
+      await waitFor(async () => mergedRecords(first).length === 3, 5000, "窗口一收到");
+      await chat.watch({}, ref, (update) => second.push(update));
+      assert.ok(second[0]?.result.ok && second[0].result.reset && second[0].result.records.length === 3);
+      await appendRows(rig, SID, [assistantRow("a2", { type: "text", text: "答二" })]);
+      await waitFor(async () => mergedRecords(first).length === 4 && mergedRecords(second).length === 4, 5000, "两个窗口都收到");
+      assert.equal(tap.connects(), 1);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("停过再续时 Claude Code 注入的一来一回，走流式路径同样被剔掉", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(rig.rig.stream);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      // 续跑注入：isMeta 提示行 + 指向它的「No response requested.」应答行（形状同 transcript.test.ts 的回归用例）
+      const prompt = await sessionRow(rig, {
+        type: "user",
+        isMeta: true,
+        message: { role: "user", content: [{ type: "text", text: "Continue from where you left off." }] },
+      });
+      const answer = await sessionRow(rig, assistantRow("a-resume", { type: "text", text: "No response requested." }));
+      answer["parentUuid"] = prompt["uuid"];
+      const path = rig.sessionFile(SID);
+      await writeFile(path, (await readFile(path, "utf8")) + `${JSON.stringify(prompt)}\n${JSON.stringify(answer)}\n`, "utf8");
+      await appendRows(rig, SID, [userRow("二"), assistantRow("a2", { type: "text", text: "答二" })]);
+      await waitFor(async () => mergedRecords(pushes).some((r) => textOf(r) === "答二"), 5000, "流推来续跑之后的行");
+      const texts = mergedRecords(pushes).map(textOf);
+      assert.ok(!texts.includes("No response requested."), JSON.stringify(texts));
+      assert.ok(!texts.includes("Continue from where you left off."), JSON.stringify(texts));
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("FollowStream 退避", () => {
+  test("连不上按阶梯退避（1s 2s 5s 15s 封顶的缩小版）；stop 后不再重连", async () => {
+    const times: number[] = [];
+    const states: string[] = [];
+    const stream = new FollowStream({
+      exec: () => Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null }),
+      streamer: (request) => {
+        times.push(Date.now());
+        queueMicrotask(() => request.onExit({ code: 255, signal: null, stderr: "Connection refused", spawnError: null, killed: false }));
+        return { kill: () => undefined };
+      },
+      target: "x",
+      sessionId: SID,
+      getOffset: () => 0,
+      onEvent: () => undefined,
+      onState: (state) => states.push(state),
+      backoffMs: [40, 80, 160],
+    });
+    stream.start();
+    await waitFor(async () => times.length >= 5, 3000, "重试五次");
+    stream.stop();
+    const gaps = times.slice(1).map((time, i) => time - (times[i] ?? 0));
+    assert.ok((gaps[0] ?? 0) >= 35 && (gaps[1] ?? 0) >= 75 && (gaps[2] ?? 0) >= 150 && (gaps[3] ?? 0) >= 150, JSON.stringify(gaps));
+    const count = times.length;
+    await sleep(400);
+    assert.equal(times.length, count);
+    assert.equal(states.at(-1), "stopped");
+  });
+});
+
+describe("回合结束 / 被停之后跟随仍在", () => {
+  test("界面式流程（发话后重看、停后重看）：回合正常结束与被停之后，follow 都还连着、新行照推", async () => {
+    const rig = await makeRig();
+    const tap = tapStreamer(rig.rig.stream);
+    const chat = rig.makeChat(tap.streamer);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    const key = {};
+    const pushes: RemoteTranscriptUpdate[] = [];
+    const rewatch = async (): Promise<void> => {
+      chat.unwatch(key); // 界面 watchNonce+1：先退订再订阅
+      await chat.watch(key, ref, (update) => pushes.push(update));
+    };
+    try {
+      await appendRows(rig, SID, [userRow("一")]);
+      await rewatch();
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      // 1. 正常结束的回合
+      await writePlan(rig, await replyPlan(rig, ["答", "一"]));
+      const first = await chat.send({ ...ref, isNew: false, text: "一" });
+      assert.ok(first.started);
+      await rewatch();
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null && mergedRecords(pushes).some((r) => textOf(r) === "答一"), 10_000, "第一轮结束");
+      await sleep(1500);
+      assert.equal(chat.followState(ref), "live", "回合结束后 follow 仍在线");
+      const pidAfterEnd = tap.pids.at(-1) ?? 0;
+      assert.ok(alive(pidAfterEnd), "回合结束后远端 follow 进程还活着");
+      // 2. 被停的回合
+      await writePlan(rig, [{ sleep: 0.3 }, streamEvent({ type: "message_start", message: { id: "msg_s" } }), streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "写到一半" } }), { sleep: 30 }]);
+      const second = await chat.send({ ...ref, isNew: false, text: "二" });
+      assert.ok(second.started);
+      await rewatch();
+      await waitFor(async () => okResults(pushes).some((result) => result.partial?.text === "写到一半"), 10_000, "逐字");
+      const stopped = await chat.stop({ ...ref, turnId: second.started ? second.turnId : "" });
+      assert.equal(stopped.stopped, true);
+      await rewatch();
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null, 10_000, "停后回合结束");
+      await sleep(1500);
+      assert.equal(chat.followState(ref), "live", "停后 follow 仍在线");
+      const pidAfterStop = tap.pids.at(-1) ?? 0;
+      assert.ok(alive(pidAfterStop), "停后远端 follow 进程还活着");
+      // 3. 之后的新行照样经 follow 推来（不是轮询）
+      await appendRows(rig, SID, [userRow("三")]);
+      await waitFor(async () => mergedRecords(pushes).some((r) => textOf(r) === "三"), 3000, "停后新行");
+      // 只活着一个 follow（重看时旧的都退了）
+      const living = tap.pids.filter(alive);
+      assert.equal(living.length, 1, `活着的 follow：${JSON.stringify(living)}`);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+});

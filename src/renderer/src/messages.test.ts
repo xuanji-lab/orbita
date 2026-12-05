@@ -28,6 +28,12 @@ const ALLOWED_LATIN = new Set([
   "OfficeCLI",
   "ORBITA",
   "OFFICECLI",
+  // 其他应用的名字：共享工作区里「未署名」会话的来源（经 Orca 开的，2026-12-05）
+  "Orca",
+  // 设置 › 云电脑（2026-12-05）：连云电脑的协议、身份核实用的组网产品、助手脚本要的程序名——用户照着排查要认得出
+  "SSH",
+  "Tailscale",
+  "python3",
   // 品牌
   "orbita",
   "GitHub",

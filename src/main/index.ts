@@ -154,6 +154,11 @@ import { registerNotifyIpc } from "./notify/ipc.ts";
 import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
+import { registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { RemoteChatService } from "./remote/chat-service.ts";
+import { CloudSetupService } from "./remote/setup-service.ts";
+import { loadRemoteConfig } from "./remote/config.ts";
+import { RemoteService } from "./remote/service.ts";
 import { PanelUsageStore } from "./panel-usage/store.ts";
 import { registerRightPanelMemoryIpc } from "./right-panel-memory/ipc.ts";
 import { RightPanelMemoryStore } from "./right-panel-memory/store.ts";
@@ -593,6 +598,27 @@ void app.whenReady().then(async () => {
   // 面板打开次数（panel-usage:*）：只在本机、不上传，
   // 设置 › 实验功能里给一行只读统计
   registerPanelUsageIpc(new PanelUsageStore(join(configDir, "panel-usage.json")));
+  // 共享工作区（remote:*）：数据源二选一——ORBITA_REMOTE_FIXTURE 开 fixture（优先）；
+  // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
+  // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
+  const remoteService = new RemoteService({ configPath: join(configDir, "remote.json") });
+  // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
+  // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
+  // 设置 › 云电脑与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
+  // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
+  const cloudSetup = new CloudSetupService({
+    configPath: join(configDir, "remote.json"),
+    requestSidebarSync: () => void remoteService.sync(),
+  });
+  const remoteChat = new RemoteChatService({
+    loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
+    getSnapshot: () => remoteService.currentSnapshot,
+    requestSidebarSync: () => void remoteService.sync(),
+    resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
+  });
+  registerRemoteIpc(remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]), remoteService, remoteChat, cloudSetup);
+  // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
+  app.on("before-quit", () => remoteChat.stopAll());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，
   // 只存路径数据；跨重启保留。独立小文件而不挤进 settings：整份几百条、改得勤，不该走设置的广播
   registerRightPanelMemoryIpc(new RightPanelMemoryStore(join(configDir, "right-panel-memory.json")));
