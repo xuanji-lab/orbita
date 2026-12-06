@@ -51,6 +51,12 @@ const REPLY_TEXT_MAX: number = 4000;
 const MAX_QUEUED_REPLIES: number = 5;
 /** 发出去的那句留多久等迟到的 `reply.failed`（与电脑侧 replyDedupMs 同长） */
 const SENT_KEEP_MS: number = 600000;
+/** 已关闭的会话最多留几个对话槽（超出的整条丢掉，再点开时重拉；打开着的那条永远留着） */
+const CHAT_KEEP_CLOSED: number = 8;
+/** 一个留下的槽最多留多少条消息；打开着的槽不裁（用户可能正在往上翻） */
+const CHAT_TAIL_MAX: number = 240;
+/** 超出上限时一次丢一页（与 `tail.load` 一页同量级，免得每来一条都裁） */
+const CHAT_TAIL_PAGE: number = 60;
 
 // ————————————————————————————————————————————————————————————————
 // 连接
@@ -212,6 +218,8 @@ export class AppState {
   order: string[] = [];
   /** loading | ready | failed */
   listState: string = 'loading';
+  /** 清单每刷新成功一次（`sessions.list` / `sessions.changed`）就 +1；回前台补报等它前进 */
+  listSeq: number = 0;
   truncated: boolean = false;
   /** 这次在手机上打开过的「跑完没看 / 出错」（选中时只清饼、行不动） */
   viewed: Set<string> = new Set<string>();
@@ -235,6 +243,7 @@ export class AppState {
     next.sessions = cloneSessions(this.sessions);
     next.order = this.order.slice();
     next.listState = this.listState;
+    next.listSeq = this.listSeq;
     next.truncated = this.truncated;
     next.viewed = cloneSet(this.viewed);
     next.openId = this.openId;
@@ -324,6 +333,67 @@ export function mergeOlder(current: TailLoadResult, page: TailLoadResult): TailL
     entries.push(current.entries[i]);
   }
   return { entries, hasMore: page.hasMore, rev: current.rev };
+}
+
+/**
+ * 裁剪对话槽缓存（返回新 Map，不改入参）：
+ * - 打开着的那条永远留着，也不裁它的消息——用户可能正往上翻，刚由 `loadEarlier` 接上的更早一页
+ *   会被立刻裁掉，看起来就是「按了没反应」；
+ * - 已关闭的按最近打开 / 关闭的次序（Map 的插入次序）只留 `CHAT_KEEP_CLOSED` 条，超出的整条丢掉，
+ *   再点开时重拉尾部；
+ * - 留下的已关闭槽每条只留最新 `CHAT_TAIL_MAX` 条，一次丢一页；裁过就把 `hasMore` 置真，
+ *   更早的还在电脑上，重新打开后「载入更早的」还能取回来。
+ */
+export function pruneChats(chats: Map<string, ChatSlot>, openId: string): Map<string, ChatSlot> {
+  const ids: string[] = [];
+  chats.forEach((slot: ChatSlot, id: string): void => {
+    ids.push(id);
+  });
+  const closed: string[] = [];
+  for (let i = 0; i < ids.length; i += 1) {
+    if (ids[i] !== openId) {
+      closed.push(ids[i]);
+    }
+  }
+  const dropped: Set<string> = new Set<string>();
+  for (let i = 0; i + CHAT_KEEP_CLOSED < closed.length; i += 1) {
+    dropped.add(closed[i]);
+  }
+  const next: Map<string, ChatSlot> = new Map<string, ChatSlot>();
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    const slot = chats.get(id);
+    if (slot === undefined || dropped.has(id) || id === openId) {
+      continue;
+    }
+    next.set(id, trimTail(slot));
+  }
+  // 打开着的那条最后放：Map 的次序就是「最近用过」的次序，下一次裁时它排在最前
+  const openSlot = chats.get(openId);
+  if (openSlot !== undefined) {
+    next.set(openId, openSlot);
+  }
+  return next;
+}
+
+/** 一个已关闭的槽：消息多了就丢最旧的一页，留最新的 */
+function trimTail(slot: ChatSlot): ChatSlot {
+  const tail = slot.tail;
+  if (tail === null || tail.entries.length <= CHAT_TAIL_MAX) {
+    return slot;
+  }
+  const over: number = tail.entries.length - CHAT_TAIL_MAX;
+  let drop: number = Math.ceil(over / CHAT_TAIL_PAGE) * CHAT_TAIL_PAGE;
+  if (drop >= tail.entries.length) {
+    drop = tail.entries.length - 1;
+  }
+  const entries: TailEntry[] = [];
+  for (let i = drop; i < tail.entries.length; i += 1) {
+    entries.push(tail.entries[i]);
+  }
+  const next = slot.copy();
+  next.tail = { entries: entries, hasMore: true, rev: tail.rev };
+  return next;
 }
 
 /**
@@ -642,6 +712,14 @@ export class Controller {
       this.tailTimer = -1;
     }
     this.watchedTail = '';
+    // 换电脑 / 重新配对：缓存里一条对话都不留（凭据换了，旧数据不该跟着）
+    if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '') {
+      const s = this.stateValue.copy();
+      s.chats = new Map<string, ChatSlot>();
+      s.openId = '';
+      s.openedState = '';
+      this.commit(s);
+    }
   }
 
   retry(): void {
@@ -728,6 +806,7 @@ export class Controller {
       s.order = orderOf(sessions);
       s.truncated = result.truncated;
       s.listState = 'ready';
+      s.listSeq = s.listSeq + 1;
       this.commit(s);
       return true;
     } catch (cause) {
@@ -768,6 +847,7 @@ export class Controller {
       s.sessions = sessions;
       s.order = orderOf(sessions);
       s.listState = 'ready';
+      s.listSeq = s.listSeq + 1;
       this.commit(s);
       return;
     }
@@ -800,6 +880,15 @@ export class Controller {
     }
     const unread = session.state === 'done' || session.state === 'failed';
     const s = this.stateValue.copy();
+    const previous = s.openId;
+    if (previous !== '' && previous !== id) {
+      const stale = s.chats.get(previous);
+      if (stale !== undefined && stale.open) {
+        const closed = stale.copy();
+        closed.open = false;
+        s.chats.set(previous, closed);
+      }
+    }
     s.openId = id;
     s.openedState = session.state;
     s.stopFailed = false;
@@ -813,6 +902,7 @@ export class Controller {
     const slot = current === undefined ? new ChatSlot() : current.copy();
     slot.open = true;
     s.chats.set(id, slot);
+    s.chats = pruneChats(s.chats, id);
     this.commit(s);
     if (unread) {
       this.forgetCall(this.call('unread.clear', RequestParams.session(id)));
@@ -842,6 +932,7 @@ export class Controller {
       slot.open = false;
       s.chats.set(id, slot);
     }
+    s.chats = pruneChats(s.chats, '');
     this.commit(s);
   }
 
@@ -934,6 +1025,8 @@ export class Controller {
   private setSlot(id: string, slot: ChatSlot): void {
     const s = this.stateValue.copy();
     s.chats.set(id, slot);
+    // 迟到的 tail.load 可能落在一条已经丢掉 / 关掉的会话上：这里再裁一次，别让缓存越界
+    s.chats = pruneChats(s.chats, s.openId);
     this.commit(s);
   }
 

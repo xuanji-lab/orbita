@@ -74,6 +74,10 @@ struct Index {
   @State viewed: string[] = [];
   /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
   @State unreadIds: string[] = [];
+  /** 通知权限确定没开：清单底部一条安静提示（点了重新申请 / 打开系统设置） */
+  @State notifyBlocked: boolean = false;
+  /** 回前台的一句补报（'' = 不显示）：离开期间跑完 / 出错 / 等你各有几件 */
+  @State recap: string = '';
   /** 配对页：正在配对 / 失败分型 / 上次输的地址 */
   @State pairingBusy: boolean = false;
   @State pairingProblem: string = '';
@@ -116,6 +120,10 @@ struct Index {
   private visible: boolean = true;
   /** 通知冷启动 / 热启动带进来的会话，等清单里出现后再打开 */
   private pendingNotifySession: string = '';
+  /** 回前台等清单刷新：记下离开时的 `listSeq`，前进后才做补报（-1 = 不在等） */
+  private recapFromSeq: number = -1;
+  /** 等清单刷新的截止时刻：过了就不再补报（免得几分钟后才到的一次推送被当成「离开期间」） */
+  private recapUntil: number = 0;
 
   aboutToAppear(): void {
     // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
@@ -207,7 +215,7 @@ struct Index {
     }
     this.attend.start(ctx).then((): void => {
       if (this.phase === 'main' && this.visible) {
-        this.attend.ensurePermission();
+        this.checkNotifyPermission();
       }
     }, (): void => {
     });
@@ -233,21 +241,32 @@ struct Index {
   /**
    * 前台恢复：已配对就交给 `Controller.resume()`——
    * 断着时立刻重连（连上后自己重放清单与订阅），还开着时只轻量重拉一次清单。
+   * 补报等清单真刷新过（`listSeq` 前进）再算，否则拿的是离开前的旧快照。
    */
   private onAppForeground(): void {
     this.visible = true;
-    if (this.controller === null || this.phase !== 'main') {
+    const controller = this.controller;
+    if (controller === null || this.phase !== 'main') {
       return;
     }
     // 回到前台：正在看的那条已经算「看到」，把它的提醒收起；再让已读位置跟上
     this.attend.clear(this.openId);
+    this.recap = '';
+    this.recapFromSeq = -1;
     this.reapplyState();
-    this.attend.ensurePermission();
-    this.controller.resume();
+    this.recapFromSeq = controller.getState().listSeq;
+    this.recapUntil = Date.now() + 10000;
+    this.refreshNotifyPermission();
+    controller.resume();
   }
 
   private onAppBackground(): void {
     this.visible = false;
+    const controller = this.controller;
+    if (controller !== null && this.phase === 'main') {
+      // 记下离开时的会话状态：回来时拿它算一句「离开期间…」
+      this.attend.markLeave(controller.getState());
+    }
   }
 
   aboutToDisappear(): void {
@@ -338,9 +357,44 @@ struct Index {
       this.attend.clear(state.openId);
     }
     this.consumePendingNotify(state);
-    if (this.phase === 'main' && this.visible) {
-      this.attend.ensurePermission();
+    this.notifyBlocked = this.attend.needsAttention();
+    // 回前台后第一份刷新过的清单到了：和离开时的状态比一比，说一句「离开期间…」
+    if (this.recapFromSeq >= 0) {
+      if (state.listSeq > this.recapFromSeq) {
+        this.recapFromSeq = -1;
+        const summary: string = this.attend.returnSummary(state);
+        if (summary !== '') {
+          this.recap = summary;
+        }
+      } else if (state.link.kind === 'open' && Date.now() > this.recapUntil) {
+        // 连着却迟迟没刷新（比如被限速挡回去）：不再把之后才到的推送当成「离开期间」
+        this.recapFromSeq = -1;
+      }
     }
+    if (this.phase === 'main' && this.visible) {
+      this.checkNotifyPermission();
+    }
+  }
+
+  /** 首次查 / 弹出通知权限（页面只需在首帧与前台各推一次；查过之后自己不再弹） */
+  private checkNotifyPermission(): void {
+    this.attend.ensurePermission().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+    });
+  }
+
+  /** 前台安静重查（用户在系统设置里改过，回来就跟上），不弹窗 */
+  private refreshNotifyPermission(): void {
+    this.attend.refreshPermission().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+    });
+  }
+
+  /** 通知开着 → 清单底部那条提示自己收起；没开 → 露出来 */
+  private applyNotifyHint(): void {
+    this.notifyBlocked = this.attend.needsAttention();
   }
 
   /** 这一轮又开始跑了：上一轮的完成 / 等你提醒已经过时 */
@@ -525,6 +579,19 @@ struct Index {
     return this.controller.sendReply(text);
   }
 
+  /** 用户主动点「开启通知」：重新拉起系统弹窗；系统不再弹就打开通知设置页 */
+  private enableNotify(): void {
+    this.attend.requestPermissionNow().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+      this.applyNotifyHint();
+    });
+  }
+
+  private dismissRecap(): void {
+    this.recap = '';
+  }
+
   private stop(): void {
     if (this.controller !== null) {
       this.controller.stop();
@@ -560,6 +627,8 @@ struct Index {
           sessions: this.sessions,
           viewed: this.viewed,
           unread: this.unreadIds,
+          notifyBlocked: this.notifyBlocked,
+          recap: this.recap,
           pairingBusy: this.pairingBusy,
           pairingProblem: this.pairingProblem,
           pairingAddress: this.pairingAddress,
@@ -599,6 +668,12 @@ struct Index {
           },
           onDismiss: (requestId: string): void => {
             this.dismissReply(requestId);
+          },
+          onEnableNotify: (): void => {
+            this.enableNotify();
+          },
+          onDismissRecap: (): void => {
+            this.dismissRecap();
           },
         })
         .width('100%')

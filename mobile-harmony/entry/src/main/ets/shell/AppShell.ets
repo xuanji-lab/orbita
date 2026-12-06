@@ -69,6 +69,10 @@ export struct AppShell {
   @Prop viewed: string[] = [];
   /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
   @Prop unread: string[] = [];
+  /** 通知确定没开：清单底部一句安静提示 + 「开启通知」 */
+  @Prop notifyBlocked: boolean = false;
+  /** 回前台的一句补报（'' = 不显示） */
+  @Prop recap: string = '';
 
   // —————————————————— 配对页 ——————————————————
   @Prop pairingBusy: boolean = false;
@@ -112,6 +116,12 @@ export struct AppShell {
   onLoadEarlier: () => void = () => {
   };
   onDismiss: (requestId: string) => void = () => {
+  };
+  /** 用户主动点「开启通知」 */
+  onEnableNotify: () => void = () => {
+  };
+  /** 收起回前台的补报 */
+  onDismissRecap: () => void = () => {
   };
 
   private stack: NavPathStack = new NavPathStack();
@@ -277,6 +287,8 @@ export struct AppShell {
         sessions: this.sessions,
         viewed: this.viewed,
         unread: this.unread,
+        notifyBlocked: this.notifyBlocked,
+        recap: this.recap,
         small: this.small,
         hostName: this.hostName,
         address: this.address,
@@ -289,6 +301,12 @@ export struct AppShell {
         },
         onRePair: () => {
           this.onRePair();
+        },
+        onEnableNotify: () => {
+          this.onEnableNotify();
+        },
+        onDismissRecap: () => {
+          this.onDismissRecap();
         },
       })
     } else if (this.phase === 'pair') {

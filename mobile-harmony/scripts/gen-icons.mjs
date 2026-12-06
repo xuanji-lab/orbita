@@ -24,6 +24,7 @@ const OUT = join(HERE, '..', 'entry', 'src', 'main', 'ets', 'ui', 'Icons.gen.ets
 const ICONS = [
   'arrow-down',
   'arrow-up',
+  'bell-off',
   'bot',
   'chevron-down',
   'chevron-left',

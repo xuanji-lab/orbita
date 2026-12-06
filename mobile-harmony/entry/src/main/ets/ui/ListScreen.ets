@@ -88,6 +88,10 @@ export struct ListScreen {
   @Prop viewed: string[] = [];
   /** 未读（本地「读到哪儿」派生的会话 id）：标题前一枚 6vp 中性点，不占行尾 */
   @Prop unread: string[] = [];
+  /** 通知确定没开：清单一头露一句安静提示 + 「开启通知」出口（同一条行内提示配方） */
+  @Prop notifyBlocked: boolean = false;
+  /** 回前台的一句补报（'' = 不显示）：离开期间跑完 / 出错 / 等你各有几件 */
+  @Prop recap: string = '';
   @Prop hostName: string = '';
   @Prop address: string = '';
   @Prop lastSyncAt: number = 0;
@@ -97,6 +101,12 @@ export struct ListScreen {
   };
   /** 电脑认不出这台手机了：重新配对 */
   onRePair: () => void = () => {
+  };
+  /** 用户主动点「开启通知」：重新申请权限 / 打开系统设置 */
+  onEnableNotify: () => void = () => {
+  };
+  /** 收起回前台的补报 */
+  onDismissRecap: () => void = () => {
   };
 
   /** 展开过的注意力组 id */
@@ -707,6 +717,24 @@ export struct ListScreen {
 
       Scroll(this.scroller) {
         Column() {
+          // 回前台的补报：离开期间跑完 / 出错 / 等你各有几件（一句汇总，不逐条）
+          if (this.recap !== '') {
+            Column() {
+              PanelEmpty({
+                dark: this.dark,
+                text: this.recap,
+                icon: 'clock',
+                iconSize: Metrics.iconSm,
+                exitLabel: Copy.dismiss,
+                onExit: () => {
+                  this.onDismissRecap();
+                },
+              })
+            }
+            .width('100%')
+            .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s1 })
+          }
+
           // 电脑把这台手机忘了：清单上面一条红字 +「重新配对」
           if (this.linkKind === 'rejected') {
             Column() {
@@ -872,6 +900,24 @@ export struct ListScreen {
               .width('100%')
               .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
             }
+          }
+
+          // 通知没开：清单底部一句安静提示 + 「开启通知」（不新增卡片、不新增色）
+          if (this.notifyBlocked && !this.searching()) {
+            Column() {
+              PanelEmpty({
+                dark: this.dark,
+                text: Copy.notifyOff,
+                icon: 'bell-off',
+                iconSize: Metrics.iconSm,
+                exitLabel: Copy.notifyEnable,
+                onExit: () => {
+                  this.onEnableNotify();
+                },
+              })
+            }
+            .width('100%')
+            .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
           }
         }
         .width('100%')

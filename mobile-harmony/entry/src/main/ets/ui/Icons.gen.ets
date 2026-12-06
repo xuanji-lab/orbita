@@ -27,6 +27,8 @@ const ARROW_DOWN: string = 'M 12 5 v 14 M 19 12 l -7 7 l -7 -7';
 
 const ARROW_UP: string = 'M 5 12 l 7 -7 l 7 7 M 12 19 V 5';
 
+const BELL_OFF: string = 'M 10.268 21 a 2 2 0 0 0 3.464 0 M 17 17 H 4 a 1 1 0 0 1 -.74 -1.673 C 4.59 13.956 6 12.499 6 8 a 6 6 0 0 1 .258 -1.742 M 2 2 l 20 20 M 8.668 3.01 A 6 6 0 0 1 18 8 c 0 2.687 .77 4.653 1.707 6.05';
+
 const BOT: string = 'M 12 8 V 4 H 8 M 2 14 h 2 M 20 14 h 2 M 15 13 v 2 M 9 13 v 2';
 
 const CHEVRON_DOWN: string = 'M 6 9 l 6 6 l 6 -6';
@@ -64,6 +66,9 @@ export function iconPath(name: string): string {
   }
   if (name === 'arrow-up') {
     return ARROW_UP;
+  }
+  if (name === 'bell-off') {
+    return BELL_OFF;
   }
   if (name === 'bot') {
     return BOT;

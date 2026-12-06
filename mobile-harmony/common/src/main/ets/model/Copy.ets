@@ -134,6 +134,9 @@ export class Copy {
   static readonly notifyFailed: string = '这轮出错了';
   static readonly notifyWaiting: string = '计划等你确认';
   static readonly notifyNoLine: string = '打开看看。';
+  /** 通知没开：清单底部一条安静提示（告诉人为什么跑完没提醒，并给一个出口） */
+  static readonly notifyOff: string = '通知没开，跑完不会提醒';
+  static readonly notifyEnable: string = '开启通知';
   static readonly tailCount: number = 60;
   // 正文里的代码块右上角那颗复制键
   static readonly codeCopy: string = '复制';
@@ -177,6 +180,27 @@ export class Copy {
 
   static stepsFailed(count: number): string {
     return `${count} 步没成`;
+  }
+
+  /**
+   * 回前台的一句补报：离开期间有几件跑完 / 出错 / 等人（0 项不写；全 0 回空串 = 不显示）。
+   * 不要逐条列任务名——后台已经发过逐条通知，这句只说「总共错过了什么」。
+   */
+  static returnSummary(done: number, failed: number, waiting: number): string {
+    const parts: string[] = [];
+    if (done > 0) {
+      parts.push(`${done} 件跑完`);
+    }
+    if (failed > 0) {
+      parts.push(`${failed} 件出错`);
+    }
+    if (waiting > 0) {
+      parts.push(`${waiting} 件等你`);
+    }
+    if (parts.length === 0) {
+      return '';
+    }
+    return `离开期间：${parts.join('、')}`;
   }
 
   // —————————————————— 时间 ——————————————————
