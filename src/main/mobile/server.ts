@@ -1,9 +1,9 @@
 /**
- * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十一个方法的分发。
+ * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十二个方法的分发。
  *
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
- *   列出的十一个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
+ *   列出的十二个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
  * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手一律拒
  *   （浏览器网页能跨源连 WebSocket）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
  *   （不分来源的话一台主机就能把 8 条占满，真手机连不上——2026-11-25 审查 S1）；10 秒内没过握手
@@ -51,6 +51,7 @@ import { PairingBook } from "./pairing.ts";
 import type { HostCrypto } from "./host-keys.ts";
 import type { MobileCatalog } from "./summaries.ts";
 import type { MobileTails } from "./tails.ts";
+import type { MobileSearch } from "./search.ts";
 import type { MobileStore } from "./store.ts";
 import { mobileSettingsOf, toMobileDevice } from "./store.ts";
 import type { ReplyQueue, ReplySubmit } from "./replies.ts";
@@ -59,6 +60,7 @@ export interface MobileServerDeps {
   store: MobileStore;
   catalog: MobileCatalog;
   tails: MobileTails;
+  search: MobileSearch;
   replies: ReplyQueue;
   isRunning(sessionId: string): boolean;
   abort(sessionId: string): Promise<void>;
@@ -522,7 +524,7 @@ export class MobileServer {
     this.startLoopMonitor();
   }
 
-  // ———————————————————— 十一个方法 ————————————————————
+  // ———————————————————— 十二个方法 ————————————————————
 
   private async dispatch(conn: Connection, request: MobileRequest): Promise<void> {
     const deviceId = conn.deviceId;
@@ -540,6 +542,11 @@ export class MobileServer {
         if (!this.admit(deviceId, "sessions.list")) return errorReply(id, "busy", "清单刷得太勤了，两秒一次");
         const result = await this.deps.catalog.list();
         return okReply(id, result);
+      }
+      case "sessions.search": {
+        if (!this.admit(deviceId, "sessions.search")) return errorReply(id, "busy", "搜索太勤了，一分钟六次");
+        const outcome = await this.deps.search.search(request.params);
+        return outcome.ok ? okReply(id, outcome.result) : errorReply(id, outcome.code, outcome.message);
       }
       case "sessions.watch": {
         conn.unwatchCatalog ??= this.deps.catalog.subscribe((changed, removed) => {

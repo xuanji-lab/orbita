@@ -181,8 +181,9 @@ describe("帧的解析：超长", () => {
 });
 
 describe("加密段里的请求", () => {
-  test("十一个方法都认；无参方法的 params 可以不给或给空对象", () => {
+  test("十二个方法都认；无参方法的 params 可以不给或给空对象", () => {
     assert.ok(parseRequest({ id: 1, method: "sessions.list" }).ok);
+    assert.ok(parseRequest({ id: 1, method: "sessions.search", params: { query: "协议" } }).ok);
     assert.ok(parseRequest({ id: 1, method: "ping", params: {} }).ok);
     assert.ok(parseRequest({ id: 0, method: "sessions.watch", params: {} }).ok);
     assert.ok(parseRequest({ id: 0, method: "reply.cancel", params: { sessionId: SESSION, requestId: "r" } }).ok);
@@ -274,6 +275,42 @@ describe("加密段里的请求", () => {
       failure(parseRequest({ id: 2, method: "tail.load", params: { sessionId: SESSION, anchor: "x".repeat(MOBILE_LIMITS.recordId + 1) } })),
       `too_large: "anchor" is longer than ${MOBILE_LIMITS.recordId} characters`,
     );
+  });
+
+  test("sessions.search：query trim 后 2–64 码点，cursor ≤512，limit 1–10 整数，未知字段拒", () => {
+    const good = parseRequest({ id: 9, method: "sessions.search", params: { query: "  协议   设计 ", limit: 3, cursor: "abc.def" } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, { id: 9, method: "sessions.search", params: { query: "协议   设计", limit: 3, cursor: "abc.def" } });
+    // 只有 query 也行：cursor / limit 缺席就是首屏、默认条数
+    assert.deepEqual(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议" } }).ok, true);
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: {} })), 'bad_request: missing "query"');
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "  " } })), 'bad_request: "query" is too short');
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: " 协 " } })), 'bad_request: "query" is too short');
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: 7 } })), 'bad_request: "query" must be a string');
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", extra: 1 } })), 'bad_request: unknown field "extra"');
+    // 64 个码点可以，65 个 too_large（emoji 按 1 个码点算）
+    assert.ok(parseRequest({ id: 9, method: "sessions.search", params: { query: "协".repeat(MOBILE_LIMITS.searchQuery) } }).ok);
+    assert.ok(parseRequest({ id: 9, method: "sessions.search", params: { query: "🙂".repeat(MOBILE_LIMITS.searchQuery) } }).ok);
+    assert.equal(
+      failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协".repeat(MOBILE_LIMITS.searchQuery + 1) } })),
+      `too_large: "query" is longer than ${MOBILE_LIMITS.searchQuery} characters`,
+    );
+    // cursor 不透明，只卡长度；limit 必须是 1–10 的整数
+    assert.ok(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", cursor: "x".repeat(MOBILE_LIMITS.searchCursor) } }).ok);
+    assert.equal(
+      failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", cursor: "x".repeat(MOBILE_LIMITS.searchCursor + 1) } })),
+      `too_large: "cursor" is longer than ${MOBILE_LIMITS.searchCursor} characters`,
+    );
+    for (const limit of [0, 11]) {
+      assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", limit } })), 'bad_request: "limit" is out of range', String(limit));
+    }
+    for (const limit of [1.5, "6", null]) {
+      assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", limit } })), 'bad_request: "limit" must be an integer', String(limit));
+    }
+    for (const limit of [1, 6, 10]) {
+      assert.ok(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", limit } }).ok);
+    }
+    assert.equal(failure(parseRequest({ id: 9, method: "sessions.search", params: { query: "协议", cursor: "" } })), 'bad_request: "cursor" is too short');
   });
 
   test("其余带 sessionId 的方法；请求 id 的范围", () => {

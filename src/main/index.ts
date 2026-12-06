@@ -135,6 +135,7 @@ import { HostKeys } from "./mobile/host-keys.ts";
 import { registerMobileIpc } from "./mobile/ipc.ts";
 import { bindCandidates } from "./mobile/net.ts";
 import { ReplyQueue } from "./mobile/replies.ts";
+import { MobileSearch } from "./mobile/search.ts";
 import { MobileCatalog } from "./mobile/summaries.ts";
 import { MobileServer } from "./mobile/server.ts";
 import { MobileStore } from "./mobile/store.ts";
@@ -1404,6 +1405,13 @@ void app.whenReady().then(async () => {
     tailWindow: (id, options) => sessions.tailWindow(id, options),
     tailStat: (id) => sessions.tailStat(id),
   });
+  const mobileSearch = new MobileSearch({
+    listMetas: () => sessions.list(),
+    tailWindow: (id, options) => sessions.tailWindow(id, options),
+    listWorkspaces: () => workspaces.list(),
+    now: Date.now,
+    log: (line) => console.warn(line),
+  });
   // 观察者要按「谁发起的」把回执发回那台手机；server 晚一拍才建好，先留个活口
   let mobileServerRef: MobileServer | null = null;
   const mobileReplies = new ReplyQueue(
@@ -1422,6 +1430,7 @@ void app.whenReady().then(async () => {
     store: mobileStore,
     catalog: mobileCatalog,
     tails: mobileTails,
+    search: mobileSearch,
     replies: mobileReplies,
     isRunning: (id) => phases.isRunning(id),
     abort: (sessionId) => agentHost.abort(sessionId),

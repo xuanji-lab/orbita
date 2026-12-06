@@ -26,6 +26,7 @@ import {
   MOBILE_METHODS,
   MOBILE_PROTOCOL_VERSION,
   MOBILE_REQUEST_ID_MAX,
+  MOBILE_SEARCH,
   isBindableAddress,
   isMobilePort,
 } from "./mobile.ts";
@@ -345,6 +346,25 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
       if (!requestId.ok) return requestId;
       return ok({ id, method, params: { sessionId: sessionId.value, requestId: requestId.value } });
+    }
+    case "sessions.search": {
+      // `query` 先 trim 再按码点卡 2–64：单字搜索太宽，先拦；`cursor` 不透明，只卡长度
+      const fields = fieldsOf(raw, ["query"], ["cursor", "limit"]);
+      if (!fields.ok) return fields;
+      const query = stringOf(fields.value["query"], "query", { max: MOBILE_LIMITS.searchQuery, min: 2, trim: true });
+      if (!query.ok) return query;
+      const params: { query: string; cursor?: string; limit?: number } = { query: query.value };
+      if (fields.value["cursor"] !== undefined) {
+        const cursor = stringOf(fields.value["cursor"], "cursor", { max: MOBILE_LIMITS.searchCursor, min: 1 });
+        if (!cursor.ok) return cursor;
+        params.cursor = cursor.value;
+      }
+      if (fields.value["limit"] !== undefined) {
+        const limit = intOf(fields.value["limit"], "limit", 1, MOBILE_SEARCH.pageHitsMax);
+        if (!limit.ok) return limit;
+        params.limit = limit.value;
+      }
+      return ok({ id, method, params });
     }
   }
   return bad("unknown method");

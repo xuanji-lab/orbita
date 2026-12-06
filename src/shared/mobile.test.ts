@@ -16,6 +16,7 @@ import {
   MOBILE_OUTBOUND_PLAINTEXT_MAX_BYTES,
   MOBILE_OUTBOUND_WIRE_MAX_BYTES,
   MOBILE_REQUEST_ID_MAX,
+  MOBILE_SEARCH,
   okReply,
   sortBindCandidates,
   type MobileBindCandidate,
@@ -111,7 +112,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十一个方法，手机只能调这些", () => {
+  test("十二个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -121,20 +122,41 @@ describe("方法名单与出站构造", () => {
       "tail.unwatch",
       "reply",
       "reply.cancel",
+      "sessions.search",
       "stop",
       "unread.clear",
       "ping",
     ]);
   });
 
-  test("能力位：本次只 advertise reply.cancel 与 tail.anchor；限速按设计写死", () => {
-    assert.deepEqual(Object.values(MOBILE_FEATURES), ["reply.cancel", "tail.anchor"]);
-    assert.deepEqual([...MOBILE_HOST_FEATURES], ["reply.cancel", "tail.anchor"]);
+  test("能力位：reply.cancel / tail.anchor / sessions.search；限速按设计写死", () => {
+    assert.deepEqual(Object.values(MOBILE_FEATURES), ["reply.cancel", "tail.anchor", "sessions.search"]);
+    assert.deepEqual([...MOBILE_HOST_FEATURES], ["reply.cancel", "tail.anchor", "sessions.search"]);
     // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
     assert.equal(MOBILE_FEATURES.tailAnchor, "tail.anchor");
+    assert.equal(MOBILE_FEATURES.sessionsSearch, "sessions.search");
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.replyCancel));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsSearch));
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
+  });
+
+  test("搜索的上限与预算写死在契约里（手机照抄）", () => {
+    assert.equal(MOBILE_LIMITS.searchQuery, 64);
+    assert.equal(MOBILE_LIMITS.searchCursor, 512);
+    assert.deepEqual(MOBILE_SEARCH, {
+      pageHitsDefault: 6,
+      pageHitsMax: 10,
+      matchesPerSession: 3,
+      sessionsPerRequest: 10,
+      windowsPerSession: 8,
+      windowBytes: 256 * 1024,
+      bytesPerRequest: 4 * 1024 * 1024,
+      deadlineMs: 8_000,
+      snippetChars: 160,
+      countMax: 100,
+    });
   });
 
   test("应答与通知的形状", () => {

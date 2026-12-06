@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, type RawData } from "ws";
-import type { SessionMeta } from "../../shared/session.ts";
+import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
 import type { HostInfo, PairProveResult, PairStartResult } from "../../shared/mobile.ts";
 import { MOBILE_CRYPTO, MOBILE_PATH, MOBILE_PROTOCOL_VERSION } from "../../shared/mobile.ts";
 import {
@@ -28,6 +28,8 @@ import { MobileCatalog } from "./summaries.ts";
 import { MobileServer, admitsUnauthenticated } from "./server.ts";
 import { MobileStore } from "./store.ts";
 import { MobileTails } from "./tails.ts";
+import { MobileSearch } from "./search.ts";
+import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
@@ -173,7 +175,28 @@ interface Fixture {
   cleared: string[];
 }
 
-async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture> {
+/** 一行一条记录、一个窗口 8 条（真实实现按字节，这里是它的等价模型） */
+function windowModel(records: Map<string, SessionRecord[]>) {
+  return async (id: string, options: TailReadOptions): Promise<TailWindow | null> => {
+    const all = records.get(id) ?? [];
+    const end = options.endByte ?? all.length;
+    const start = Math.max(0, end - 8);
+    return { records: all.slice(start, end), start, next: start, end: all.length };
+  };
+}
+
+const userRecord = (id: string, at: number, text: string): SessionRecord => ({ id, role: "user", timestamp: at, content: [{ type: "text", text }] });
+const assistantRecord = (id: string, at: number, text: string): SessionRecord => ({
+  id,
+  role: "assistant",
+  timestamp: at,
+  status: "complete",
+  stopReason: "stop",
+  model: { provider: "p", id: "m" },
+  content: [{ type: "text", text }],
+});
+
+async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, SessionRecord[]> } = {}): Promise<Fixture> {
   const port = await freePort();
   const store = new MobileStore(dir);
   await store.setBind({ address: "127.0.0.1", port });
@@ -190,9 +213,14 @@ async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture
     phaseOf: () => undefined,
     now: () => Date.now(),
   });
-  const tails = new MobileTails({
-    tailWindow: async () => ({ records: [], start: 0, next: 0, end: 0 }),
-    tailStat: async () => null,
+  const tailWindow = windowModel(options.records ?? new Map());
+  const tails = new MobileTails({ tailWindow, tailStat: async () => null });
+  const search = new MobileSearch({
+    listMetas: async () => metas,
+    listWorkspaces: async () => [{ id: "ws", name: "测试工作区" }],
+    tailWindow,
+    now: Date.now,
+    log: () => undefined,
   });
   let serverRef: MobileServer | null = null;
   const replies = new ReplyQueue(
@@ -213,6 +241,7 @@ async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture
     store,
     catalog,
     tails,
+    search,
     replies,
     isRunning: () => false,
     abort: async (id) => {
@@ -321,8 +350,8 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     assert.equal(proveReply["ok"], true);
     const paired = proveReply["result"] as PairProveResult;
     assert.equal((paired.host as HostInfo).name, "集成测试电脑");
-    // 能力位：配对完成就知道电脑支不支持撤回 / 锚点定位（旧手机忽略多余字段）
-    assert.deepEqual((paired.host as HostInfo).features, ["reply.cancel", "tail.anchor"]);
+    // 能力位：配对完成就知道电脑支不支持撤回 / 锚点定位 / 全文搜索（旧手机忽略多余字段）
+    assert.deepEqual((paired.host as HostInfo).features, ["reply.cancel", "tail.anchor", "sessions.search"]);
     assert.equal(paired.hostProof, hostProofOf(seed, message, paired.deviceId).toString("base64"));
 
     const shared = sharedSecret(boxPrivateKeyFromRaw(device.privateRaw), HOST.publicRaw);
@@ -343,7 +372,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     const helloBody = JSON.parse(helloPlain) as { ok: boolean; result: { host: HostInfo } };
     assert.equal(helloBody.ok, true);
     // 每次重连以握手为准：host.features 也在 hello 的应答里
-    assert.deepEqual(helloBody.result.host.features, ["reply.cancel", "tail.anchor"]);
+    assert.deepEqual(helloBody.result.host.features, ["reply.cancel", "tail.anchor", "sessions.search"]);
     const key = channelKey(shared, nonce, pn, paired.deviceId);
 
     const request = (n: number, id: number, method: string, params?: object): void => {
@@ -467,6 +496,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
       store: disabledStore,
       catalog: new MobileCatalog({ listMetas: async () => [], listWorkspaces: async () => [], tailRecords: async () => [], tailStat: async () => null, phaseOf: () => undefined, now: Date.now }),
       tails: new MobileTails({ tailWindow: async () => null, tailStat: async () => null }),
+      search: new MobileSearch({ listMetas: async () => [], listWorkspaces: async () => [], tailWindow: async () => null, now: Date.now }),
       replies: new ReplyQueue({ readMeta: async () => null, submitTurn: async () => undefined, isRunning: () => false }, { sent: () => undefined, failed: () => undefined }),
       isRunning: () => false,
       abort: async () => undefined,
@@ -749,5 +779,69 @@ describe("reply.cancel 与 tail.anchor", () => {
     session.request(4, 3, "tail.load", { sessionId: SESSION });
     const plain = await session.next();
     assert.deepEqual(plain?.body["result"], { entries: [], hasMore: false, rev: 0 });
+  });
+});
+
+describe("sessions.search 走整条协议", () => {
+  const OTHER = "0199a0aa-6bb0-7cc0-8000-0000000000b1";
+
+  test("标题命中 + 正文命中 + 分页；应答只带片段，不塞整份转录", async () => {
+    const at = Date.now();
+    const fx = await fixture({
+      metas: [
+        { ...meta, title: "协议 设计", updatedAt: at },
+        { ...meta, id: OTHER, title: "协议 别的会话", updatedAt: at - 1_000 },
+      ],
+      records: new Map<string, SessionRecord[]>([
+        [SESSION, [userRecord("u1", at - 3, "协议 的正文"), assistantRecord("a1", at - 2, "讲协议的答复")]],
+        [OTHER, [assistantRecord("b1", at - 1_000, `协议 ${"甲".repeat(30_000)} 秘密尾巴`)]],
+      ]),
+    });
+    const phone = await openAuthenticated(fx.port, fx.store, 3);
+    const seq = { n: 0 };
+
+    const first = await ask(phone, seq, "sessions.search", { query: "协议", limit: 1 });
+    assert.equal(first["ok"], true);
+    const page1 = first["result"] as {
+      hits: { sessionId: string; titleMatch: boolean; matches: { entryId: string; snippet: string }[]; partial: boolean }[];
+      cursor: string | null;
+      truncated: boolean;
+      partialSessions: number;
+    };
+    assert.deepEqual(page1.hits.map((hit) => hit.sessionId), [SESSION]);
+    assert.equal(page1.hits[0]?.titleMatch, true);
+    assert.deepEqual(page1.hits[0]?.matches.map((match) => match.entryId), ["a1", "u1"]);
+    assert.equal(page1.truncated, false);
+    assert.equal(page1.partialSessions, 0);
+    assert.ok(page1.cursor !== null);
+
+    const second = await ask(phone, seq, "sessions.search", { query: "协议", limit: 1, cursor: page1.cursor });
+    assert.equal(second["ok"], true);
+    const page2 = second["result"] as typeof page1;
+    assert.deepEqual(page2.hits.map((hit) => hit.sessionId), [OTHER]);
+    assert.equal(page2.cursor, null);
+    const snippet = page2.hits[0]?.matches[0]?.snippet ?? "";
+    assert.ok(snippet.includes("协议"));
+    assert.equal([...snippet].length <= 160, true);
+    // 应答里只有片段：30 KB 的正文没有被塞进这一帧
+    const plaintext = JSON.stringify(second);
+    assert.equal(plaintext.includes("秘密尾巴"), false);
+    assert.ok(plaintext.length < 4_000, `应答 ${plaintext.length} 字节，超了`);
+  });
+
+  test("限速：每设备每分钟 6 次，第 7 次 busy；单字查询在 wire 层就拒", async () => {
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 3);
+    const seq = { n: 0 };
+    const oneChar = await ask(phone, seq, "sessions.search", { query: "协" });
+    assert.equal(oneChar["ok"], false);
+    assert.equal((oneChar["error"] as { code: string }).code, "bad_request");
+    for (let i = 0; i < 6; i += 1) {
+      const reply = await ask(phone, seq, "sessions.search", { query: `协议${i}` });
+      assert.equal(reply["ok"], true, `第 ${i + 1} 次搜索`);
+    }
+    const seventh = await ask(phone, seq, "sessions.search", { query: "协议" });
+    assert.equal(seventh["ok"], false);
+    assert.equal((seventh["error"] as { code: string }).code, "busy");
   });
 });
