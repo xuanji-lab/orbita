@@ -13,7 +13,12 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的十一个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ *
+ * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
+ * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
+ * 多一个字段就拒，手机要先看 `HostInfo.features` 再决定发不发。改义、删字段、改已有字段的类型、
+ * 改通知形状才抬 `MOBILE_PROTOCOL_VERSION`（抬版本仍是「握手不相等就失败」，不做区间协商）。
  *
  * 配对与信道的形状按 2026-11-25 的安全审查改过（原规格的初稿在 git 历史里）：设备的长期私钥
  * 不再从配对码加密的种子里派生、配对要双向确认、每条连接一把信道密钥。理由见第五节。
@@ -191,7 +196,28 @@ export interface HostInfo {
   /** 电脑的名字 */
   name: string;
   protocol: number;
+  /**
+   * 这台电脑支持的可选能力（`MOBILE_FEATURES` 里的名字）。旧电脑不带这个字段，新手机按空数组处理。
+   * 它不是协议版本：同一个 `protocol` 之下，能力只会越加越多。
+   */
+  features?: readonly string[];
 }
+
+/**
+ * 能力位——只有真的实现了才列进来，host 在 `pair.prove` / `hello` 里 advertise 的就是这一份。
+ * 手机据此决定入口出不出现、新方法发不发；旧手机不认识的多余字段直接忽略。
+ */
+export const MOBILE_FEATURES = {
+  /** `reply.cancel` 方法：撤回一条还没开始的排队回复 */
+  replyCancel: "reply.cancel",
+  /** `tail.load` 的 `anchor` 参数：从搜索结果定位到那条消息 */
+  tailAnchor: "tail.anchor",
+} as const;
+
+export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
+
+/** host advertise 的能力位（与 `MOBILE_FEATURES` 同一个名单，顺序固定便于两端比对） */
+export const MOBILE_HOST_FEATURES: readonly MobileFeature[] = Object.values(MOBILE_FEATURES);
 
 /** 协议版本。两边对不上就握手失败——形状变了抬这个数，不在线上兼容旧形状 */
 export const MOBILE_PROTOCOL_VERSION = 1;
@@ -235,6 +261,11 @@ export type MobileErrorCode =
   | "too_large"
   /** 这会儿做不了：服务关着、会话续不了、回复被停止清掉 */
   | "unavailable"
+  /**
+   * 目标已经被别的动作占住 / 已经开始，不能再改：撤回一条已经交给 agent 的回复，或用已经撤回的
+   * requestId 再发一次 `reply`。手机按终态处理，不重试同一个动作
+   */
+  | "conflict"
   /** 电脑这边出错 */
   | "internal";
 
@@ -422,8 +453,13 @@ export interface HelloResult {
 
 export interface TailLoadParams {
   sessionId: string;
-  /** 上一页第一条的 id；不给 = 从尾部开始 */
+  /** 上一页第一条的 id；不给 = 从尾部开始。与 `anchor` 互斥 */
   before?: string;
+  /**
+   * 要定位到的条目 id（搜索片段里的 `entryId`）；返回以它开头的一页。与 `before` 互斥。
+   * 只有 `tail.anchor` 能力位在场时手机才发；旧 host 会当成未知字段拒掉。
+   */
+  anchor?: string;
 }
 
 /** 每个方法的参数。无参的方法 params 缺席或空对象 */
@@ -435,6 +471,8 @@ export interface MobileMethodParams {
   "tail.watch": { sessionId: string };
   "tail.unwatch": { sessionId: string };
   "reply": { sessionId: string; text: string; requestId: string };
+  /** 撤回一条还没开始的排队回复；`requestId` 就是当初 `reply` 带的那个（没有单独的撤回 id） */
+  "reply.cancel": { sessionId: string; requestId: string };
   "stop": { sessionId: string };
   "unread.clear": { sessionId: string };
   "ping": Record<string, never>;
@@ -449,6 +487,8 @@ export interface MobileMethodResults {
   "tail.watch": null;
   "tail.unwatch": null;
   "reply": { queued: boolean; position: number };
+  /** `cancelled: false` 不是错误：这条现在不在队列里了（已发出 / 已被 stop 清掉 / 从没排上） */
+  "reply.cancel": { cancelled: boolean };
   "stop": null;
   "unread.clear": null;
   "ping": { now: number };
@@ -463,6 +503,7 @@ export const MOBILE_METHODS = [
   "tail.watch",
   "tail.unwatch",
   "reply",
+  "reply.cancel",
   "stop",
   "unread.clear",
   "ping",
@@ -633,6 +674,7 @@ export const MOBILE_CRYPTO = {
     "tail.load": [2, 1_000],
     "tail.watch": [5, Number.POSITIVE_INFINITY],
     reply: [10, 60_000],
+    "reply.cancel": [20, 60_000],
   } as const,
   /** 每台设备的出站上限（字节 / 秒），超出先攒着，超太久就断 */
   outboundBytesPerSecond: 512 * 1024,

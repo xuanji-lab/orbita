@@ -293,14 +293,25 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       return params.ok ? ok({ id, method, params: params.value }) : params;
     }
     case "tail.load": {
-      const fields = fieldsOf(raw, ["sessionId"], ["before"]);
+      const fields = fieldsOf(raw, ["sessionId"], ["before", "anchor"]);
       if (!fields.ok) return fields;
       const sessionId = sessionIdOf(fields.value["sessionId"]);
       if (!sessionId.ok) return sessionId;
-      if (fields.value["before"] === undefined) return ok({ id, method, params: { sessionId: sessionId.value } });
-      const before = stringOf(fields.value["before"], "before", { max: MOBILE_LIMITS.recordId, min: 1 });
-      if (!before.ok) return before;
-      return ok({ id, method, params: { sessionId: sessionId.value, before: before.value } });
+      const rawBefore = fields.value["before"];
+      const rawAnchor = fields.value["anchor"];
+      // 两个翻页方向二选一：同时给不知道听哪个，直接拒
+      if (rawBefore !== undefined && rawAnchor !== undefined) return bad('"before" and "anchor" cannot be used together');
+      if (rawBefore !== undefined) {
+        const before = stringOf(rawBefore, "before", { max: MOBILE_LIMITS.recordId, min: 1 });
+        if (!before.ok) return before;
+        return ok({ id, method, params: { sessionId: sessionId.value, before: before.value } });
+      }
+      if (rawAnchor !== undefined) {
+        const anchor = stringOf(rawAnchor, "anchor", { max: MOBILE_LIMITS.recordId, min: 1 });
+        if (!anchor.ok) return anchor;
+        return ok({ id, method, params: { sessionId: sessionId.value, anchor: anchor.value } });
+      }
+      return ok({ id, method, params: { sessionId: sessionId.value } });
     }
     case "tail.watch":
     case "tail.unwatch":
@@ -324,6 +335,16 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
       if (!requestId.ok) return requestId;
       return ok({ id, method, params: { sessionId: sessionId.value, text: text.value, requestId: requestId.value } });
+    }
+    case "reply.cancel": {
+      // 与 `reply` 同一套 requestId 校验：撤回只能撤当初那条回复
+      const fields = fieldsOf(raw, ["sessionId", "requestId"]);
+      if (!fields.ok) return fields;
+      const sessionId = sessionIdOf(fields.value["sessionId"]);
+      if (!sessionId.ok) return sessionId;
+      const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
+      if (!requestId.ok) return requestId;
+      return ok({ id, method, params: { sessionId: sessionId.value, requestId: requestId.value } });
     }
   }
   return bad("unknown method");

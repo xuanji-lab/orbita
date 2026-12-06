@@ -9,6 +9,8 @@ import {
   mobileNotification,
   MOBILE_CRYPTO,
   MOBILE_FRAME_MAX_BYTES,
+  MOBILE_FEATURES,
+  MOBILE_HOST_FEATURES,
   MOBILE_LIMITS,
   MOBILE_METHODS,
   MOBILE_OUTBOUND_PLAINTEXT_MAX_BYTES,
@@ -109,7 +111,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十个方法，手机只能调这些", () => {
+  test("十一个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -118,10 +120,21 @@ describe("方法名单与出站构造", () => {
       "tail.watch",
       "tail.unwatch",
       "reply",
+      "reply.cancel",
       "stop",
       "unread.clear",
       "ping",
     ]);
+  });
+
+  test("能力位：本次只 advertise reply.cancel 与 tail.anchor；限速按设计写死", () => {
+    assert.deepEqual(Object.values(MOBILE_FEATURES), ["reply.cancel", "tail.anchor"]);
+    assert.deepEqual([...MOBILE_HOST_FEATURES], ["reply.cancel", "tail.anchor"]);
+    // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
+    assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
+    assert.equal(MOBILE_FEATURES.tailAnchor, "tail.anchor");
+    assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.replyCancel));
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
   });
 
   test("应答与通知的形状", () => {

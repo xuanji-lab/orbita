@@ -345,6 +345,84 @@ describe("回一句：停止", () => {
   });
 });
 
+describe("撤回一条排队的回复", () => {
+  test("排队的那一条撤得掉；撤后 idle 只投剩下的；重复撤回回 gone；不发通知", async () => {
+    const world = new World();
+    feed(world, running(A));
+    await world.queue.submit(A, reply("r1"));
+    await world.queue.submit(A, reply("r2"));
+    await world.queue.submit(A, reply("r3"));
+    assert.equal(await world.queue.cancelOne(A, "r2", PHONE), "cancelled");
+    assert.equal(world.queue.pendingCount(A), 2);
+    assert.equal(await world.queue.cancelOne(A, "r2", PHONE), "gone");
+    feed(world, idle(A));
+    await flush();
+    assert.deepEqual(world.sent.map((entry) => entry.reply.requestId), ["r1"]);
+    feed(world, running(A));
+    feed(world, idle(A));
+    await flush();
+    assert.deepEqual(world.sent.map((entry) => entry.reply.requestId), ["r1", "r3"]);
+    // 撤回是调用方自己发起的：结果在应答里，不再补一条 reply.failed
+    assert.deepEqual(world.failed, []);
+  });
+
+  test("已经交给 agent 的那一条：自己撤回 started，别的设备撤 foreign；都没被移出队列", async () => {
+    const world = new World();
+    // 空闲：这一条直接发出，停在飞槽里
+    assert.deepEqual(await world.queue.submit(A, reply("r1")), { queued: false, position: 0 });
+    await flush();
+    assert.equal(world.queue.pendingCount(A), 1);
+    assert.equal(await world.queue.cancelOne(A, "r1", PHONE), "started");
+    assert.equal(await world.queue.cancelOne(A, "r1", OTHER_PHONE), "foreign");
+    assert.equal(world.queue.pendingCount(A), 1);
+    assert.deepEqual(world.failed, []);
+  });
+
+  test("别的设备排的那一条：foreign，队列不动；它自己撤得掉", async () => {
+    const world = new World();
+    feed(world, running(A));
+    await world.queue.submit(A, reply("p1", "第一台的话", PHONE));
+    await world.queue.submit(A, reply("p2", "第二台的话", OTHER_PHONE));
+    assert.equal(await world.queue.cancelOne(A, "p2", PHONE), "foreign");
+    assert.equal(world.queue.pendingCount(A), 2);
+    assert.equal(await world.queue.cancelOne(A, "p2", OTHER_PHONE), "cancelled");
+    assert.equal(world.queue.pendingCount(A), 1);
+    feed(world, idle(A));
+    await flush();
+    assert.deepEqual(world.sent.map((entry) => entry.reply.requestId), ["p1"]);
+  });
+
+  test("队列里没有这一条、或这条会话根本没有队列：gone", async () => {
+    const world = new World();
+    assert.equal(await world.queue.cancelOne(A, "nope", PHONE), "gone");
+    feed(world, running(A));
+    await world.queue.submit(A, reply("r1"));
+    assert.equal(await world.queue.cancelOne(A, "nope", PHONE), "gone");
+    assert.equal(await world.queue.cancelOne(B, "r1", PHONE), "gone");
+    assert.equal(world.queue.pendingCount(A), 1);
+  });
+
+  test("退出之后（dispose）：unavailable，队列也不会被重新拉起来", async () => {
+    const world = new World();
+    feed(world, running(A));
+    await world.queue.submit(A, reply("r1"));
+    world.queue.cancelAll({ code: "unavailable", message: "电脑要退出了" });
+    assert.equal(await world.queue.cancelOne(A, "r1", PHONE), "unavailable");
+    assert.equal(world.queue.pendingCount(A), 0);
+  });
+
+  test("撤回后再按 stop：只把还在队列里的判失败，撤过的那条不再回失败", async () => {
+    const world = new World();
+    feed(world, running(A));
+    await world.queue.submit(A, reply("r1"));
+    await world.queue.submit(A, reply("r2"));
+    await world.queue.submit(A, reply("r3"));
+    assert.equal(await world.queue.cancelOne(A, "r2", PHONE), "cancelled");
+    assert.equal(await world.queue.cancel(A, { code: "unavailable", message: "停" }), 2);
+    assert.deepEqual(world.failed.map((entry) => entry.reply.requestId), ["r1", "r3"]);
+  });
+});
+
 describe("回一句：退出与杂项", () => {
   test("退出：待发的与在飞的都回失败，之后不再接新的", async () => {
     const world = new World();

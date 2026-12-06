@@ -10,6 +10,9 @@
  * - agent 那头的失败走广播事件、不带调用方：按会话对回给发起的手机（`reply.failed`）；发成功了
  *   `reply.sent`。
  * - 停止：清掉这条会话的待发队列，逐条回 `unavailable`；已经发出去的那一条不动（它是被用户停的）。
+ * - 撤回一条（`reply.cancel`）：只撤还没交给 agent 的、由同一台设备发起的那一条；在飞（已交给
+ *   agent）的撤不回（`started`），同一条 `requestId` 属于别的设备的是 `foreign`。与 submit / idle /
+ *   stop 在同一把 lane 锁里，谁先到谁生效。撤回不发通知——结果在应答里。
  * - 手机断线不丢队列；璇玑退出才清（`cancelAll`）。
  *
  * **为什么在飞的那一条要单独记**：`submitTurn` 返回只说明命令发给了 agent 进程，这一轮真正开起来
@@ -58,6 +61,16 @@ export interface ReplyOutcome {
 }
 
 export type ReplySubmit = ReplyOutcome | { error: MobileError };
+
+/**
+ * `cancelOne` 的判定（与设计第 3.2 节一致）：
+ * - `cancelled`：在队列里、来源对上了，已移出队列；
+ * - `started`：目标已经交给 agent（在飞），撤不回；
+ * - `gone`：队列里没有这一条（已发出 / 被 stop 清掉 / 从没排上 / 没有 lane）；
+ * - `foreign`：这一条是别的设备发的；
+ * - `unavailable`：队列已经 `dispose`（电脑正在退出）。
+ */
+export type ReplyCancelOutcome = "cancelled" | "started" | "gone" | "foreign" | "unavailable";
 
 /** 每条会话最多排几条 */
 export const REPLY_QUEUE_MAX = 5;
@@ -148,6 +161,24 @@ export class ReplyQueue {
       const dropped = lane.queue.splice(0);
       for (const reply of dropped) this.notifyFailed(reply, sessionId, error);
       return dropped.length;
+    });
+  }
+
+  /**
+   * 撤回一条还没开始的排队回复。判定在 lane 的串行锁里做，与 submit / idle / stop 原子；
+   * 只认发起它的那台设备（`source`），别的设备撤别人的回 `foreign`。不发通知。
+   */
+  cancelOne(sessionId: string, requestId: string, source: string): Promise<ReplyCancelOutcome> {
+    return this.exclusive<ReplyCancelOutcome>(sessionId, (lane) => {
+      if (this.disposed) return "unavailable";
+      if (lane.inFlight !== null && lane.inFlight.requestId === requestId) {
+        return lane.inFlight.source === source ? "started" : "foreign";
+      }
+      const at = lane.queue.findIndex((entry) => entry.requestId === requestId);
+      if (at < 0) return "gone";
+      if (lane.queue[at]?.source !== source) return "foreign";
+      lane.queue.splice(at, 1);
+      return "cancelled";
     });
   }
 

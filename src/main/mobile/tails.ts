@@ -2,7 +2,9 @@
  * 手机读尾部：`tail.load` 的翻页与 `tail.changed` 的推送。
  *
  * - 首页从文件尾读；往更早翻按窗口的「续读点」走，最多 8 个窗口（常规 2 MB），找不到锚点回
- *   `not_found`，绝不从头扫整份。多个窗口的记录先拼回文件序，再统一折叠回退与过程条目——
+ *   `not_found`，绝不从头扫整份。`anchor`（从搜索结果定位到那条）也是同样的 8 个窗口：找到就给
+ *   以它开头的一页，找不到同样是 `not_found`。
+ *   多个窗口的记录先拼回文件序，再统一折叠回退与过程条目——
  *   不能让一次工具调用串在窗口边界被切成两条。
  * - `rev` 是转录文件的字节数：文件只追加，落一条终态记录就变，跨重启也稳定，不需要另存计数器。
  *   手机只拿它判「变了没有」。推送在终态记录事件后攒 400 ms，再 stat 一次；文件没变不推。
@@ -12,7 +14,7 @@
  */
 import type { AgentEvent } from "../../shared/agent-ipc.ts";
 import type { SessionRecord } from "../../shared/session.ts";
-import { tailEntriesOf, tailPageOf } from "../../shared/mobile-tail.ts";
+import { tailAnchorPageOf, tailEntriesOf, tailPageOf } from "../../shared/mobile-tail.ts";
 import { MOBILE_TAIL_PAGE, type TailEntry } from "../../shared/mobile.ts";
 import { foldRevertRecords, type TailReadOptions, type TailWindow } from "../session/store.ts";
 
@@ -51,9 +53,12 @@ export class MobileTails {
     return this.revs.get(sessionId) ?? 0;
   }
 
-  /** 一页尾部。文件不存在且不给锚点是空页；锚点找不到返回 null（调用方回 not_found） */
-  load(sessionId: string, before?: string): Promise<TailPage | null> {
-    const next = this.loads.then(() => this.loadPage(sessionId, before), () => this.loadPage(sessionId, before));
+  /**
+   * 一页尾部。文件不存在且不给锚点是空页；`before` / `anchor` 找不到返回 null（调用方回 not_found）。
+   * `before`（上一页第一条的 id）与 `anchor`（要定位到的条目 id）互斥，两者由 wire 层保证不同时出现。
+   */
+  load(sessionId: string, before?: string, anchor?: string): Promise<TailPage | null> {
+    const next = this.loads.then(() => this.loadPage(sessionId, before, anchor), () => this.loadPage(sessionId, before, anchor));
     this.loads = next.then(
       () => undefined,
       () => undefined,
@@ -61,7 +66,7 @@ export class MobileTails {
     return next;
   }
 
-  private async loadPage(sessionId: string, before?: string): Promise<TailPage | null> {
+  private async loadPage(sessionId: string, before?: string, anchor?: string): Promise<TailPage | null> {
     let records: SessionRecord[] = [];
     let endByte: number | undefined;
     let rev = 0;
@@ -72,24 +77,31 @@ export class MobileTails {
         maxRecords: Number.POSITIVE_INFINITY,
         ...(endByte === undefined ? {} : { endByte }),
       });
-      if (window === null) return before === undefined && back === 0 ? { entries: [], hasMore: false, rev: 0 } : null;
+      if (window === null) return before === undefined && anchor === undefined && back === 0 ? { entries: [], hasMore: false, rev: 0 } : null;
       if (back === 0) {
         rev = window.end;
         this.revs.set(sessionId, rev);
       }
       records = [...window.records, ...records];
       const entries = tailEntriesOf(foldRevertRecords(records));
-      const page = tailPageOf(entries, before);
-      if (page !== null) {
-        lastPage = page;
-        // 满一页 / 页内还有更早条目 / 已到文件头就回；否则再往前凑满一页，避免手机原地翻空页
-        if (page.entries.length >= MOBILE_TAIL_PAGE || page.hasMore || window.start === 0) {
-          return { entries: page.entries, hasMore: page.hasMore || window.start > 0, rev };
+      if (anchor !== undefined) {
+        // 从搜索结果定位：找到就以锚点开头给一页；整个文件读完还没找到才是 not_found
+        const anchored = tailAnchorPageOf(entries, anchor, window.start > 0);
+        if (anchored !== null) return { entries: anchored.entries, hasMore: anchored.hasMore, rev };
+        if (window.start === 0) return null;
+      } else {
+        const page = tailPageOf(entries, before);
+        if (page !== null) {
+          lastPage = page;
+          // 满一页 / 页内还有更早条目 / 已到文件头就回；否则再往前凑满一页，避免手机原地翻空页
+          if (page.entries.length >= MOBILE_TAIL_PAGE || page.hasMore || window.start === 0) {
+            return { entries: page.entries, hasMore: page.hasMore || window.start > 0, rev };
+          }
+        } else if (window.start === 0) {
+          return null;
         }
-      } else if (window.start === 0) {
-        return null;
+        if (window.start === 0) return page === null ? null : { entries: page.entries, hasMore: page.hasMore, rev };
       }
-      if (window.start === 0) return page === null ? null : { entries: page.entries, hasMore: page.hasMore, rev };
       const until = endByte ?? window.end;
       // 一行比窗口还大时 next 可能没前进；退到本窗起点找它之前的完整行，不原地打转
       endByte = window.next < until ? window.next : window.start;

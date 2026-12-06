@@ -206,3 +206,30 @@ export function tailPageOf(
   }
   return { entries: entries.slice(start, end), hasMore: start > 0 };
 }
+
+/**
+ * 从锚点（搜索片段里的条目 id）开始的一页：条目从锚点那条起到新的一头，同样受
+ * `MOBILE_TAIL_PAGE` 条 / `MOBILE_TAIL_PAGE_MAX_BYTES` 字节夹住。
+ *
+ * `hasMore` 沿用 `before` 那一套的意思——**锚点之前还有条目**（不是「后面还有」）：手机拿这页第一条
+ * 的 id 当 `before` 接着往前翻，正好接上。锚点不在这一段里返回 null，调用方接着往更早的记录里找。
+ * `hasEarlier` 是调用方已经知道的事：这段之外（更早的窗口）还有记录。
+ */
+export function tailAnchorPageOf(
+  entries: readonly TailEntry[],
+  anchor: string,
+  hasEarlier: boolean,
+): { entries: TailEntry[]; hasMore: boolean } | null {
+  const start = entries.findIndex((entry) => entry.id === anchor);
+  if (start < 0) return null;
+  let end = start;
+  let bytes = 0;
+  while (end < entries.length && end - start < MOBILE_TAIL_PAGE) {
+    const size = byteLength(JSON.stringify(entries[end]));
+    // 锚点那一条无论如何都给（它自己已被单条上限夹住）；再加一条就超页时停
+    if (end > start && bytes + size > MOBILE_TAIL_PAGE_MAX_BYTES) break;
+    bytes += size;
+    end += 1;
+  }
+  return { entries: entries.slice(start, end), hasMore: start > 0 || hasEarlier };
+}

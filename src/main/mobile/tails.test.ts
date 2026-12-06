@@ -111,6 +111,66 @@ describe("手机尾部分页（真实 JSONL）", () => {
   });
 });
 
+describe("tail.anchor：从搜索结果定位到那条", () => {
+  test("锚点命中：以它开头给一页；hasMore 是「锚点之前还有条目」", async () => {
+    const records = Array.from({ length: 180 }, (_, index) => user(`u${index}`, `第 ${index} 条 ${"内容".repeat(300)}`));
+    await put(records);
+    const middle = await tails.load(ID, undefined, "u100");
+    assert.ok(middle);
+    assert.equal(middle.entries[0]?.id, "u100");
+    assert.equal(middle.entries.length, 60);
+    assert.equal(middle.entries.at(-1)?.id, "u159");
+    assert.equal(middle.hasMore, true);
+    assert.equal(middle.rev, (await store.tailStat(ID))?.size);
+
+    // 锚点靠尾：这一页到最新一条为止，条数不足 60；它之前仍有条目
+    const nearTail = await tails.load(ID, undefined, "u130");
+    assert.ok(nearTail);
+    assert.equal(nearTail.entries[0]?.id, "u130");
+    assert.equal(nearTail.entries.at(-1)?.id, "u179");
+    assert.equal(nearTail.entries.length, 50);
+    assert.equal(nearTail.hasMore, true);
+
+    // 最老那一条：前面没有条目了
+    const oldest = await tails.load(ID, undefined, "u0");
+    assert.ok(oldest);
+    assert.equal(oldest.entries[0]?.id, "u0");
+    assert.equal(oldest.entries.length, 60);
+    assert.equal(oldest.hasMore, false);
+  });
+
+  test("锚点落在过程条目上（一串工具调用的折叠 id）也给同一页", async () => {
+    const calls = Array.from({ length: 10 }, (_, index) => tool(`t${index}`));
+    await put([user("u1"), assistant("a1", "", 10), ...calls, assistant("a2", "做完了")]);
+    const page = await tails.load(ID, undefined, "t9");
+    assert.ok(page);
+    assert.deepEqual(page.entries.map((entry) => [entry.kind, entry.id]), [["process", "t9"], ["assistant", "a2"]]);
+    assert.equal(page.hasMore, true);
+  });
+
+  test("找不到锚点、文件不存在：都回 null（server 映射 not_found）", async () => {
+    assert.equal(await tails.load(ID, undefined, "u0"), null, "文件不存在");
+    const records = Array.from({ length: 180 }, (_, index) => user(`u${index}`, `第 ${index} 条 ${"内容".repeat(300)}`));
+    await put(records);
+    assert.equal(await tails.load(ID, undefined, "不存在的锚点"), null);
+    // 回退掉的旧对话不在折叠后的条目里
+    await put([user("old"), assistant("old-answer", "已撤回"), { role: "revert", id: "revert-1", targetMessageId: "old", restored: [], timestamp: 2 }, user("new")]);
+    assert.equal(await tails.load(ID, undefined, "old"), null);
+    assert.ok(await tails.load(ID, undefined, "new"));
+  });
+
+  test("锚点在 8 个窗口之外：不从头扫，回 null", async () => {
+    // 每条约 12 KB，一窗（256 KB）只收得下二十几条；8 窗到不了文件头
+    const records = Array.from({ length: 300 }, (_, index) => user(`u${index}`, `第 ${index} 条 ${"内容".repeat(2000)}`));
+    await put(records);
+    assert.equal(await tails.load(ID, undefined, "u0"), null);
+    // 最近的那一窗里找得到
+    const recent = await tails.load(ID, undefined, "u299");
+    assert.ok(recent);
+    assert.equal(recent.entries[0]?.id, "u299");
+  });
+});
+
 describe("tail.changed：只对真正落盘的尾部变化推新 rev", () => {
   test("title / stats 不造 rev；终态记录后按文件大小推；重复事件不重复推", async () => {
     await put([user("u1")]);
