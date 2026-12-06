@@ -45,6 +45,7 @@ import {
 } from '../shell/Breakpoint';
 import { AppShell } from '../shell/AppShell';
 import { AppEvent } from '../shell/AppEvents';
+import { Attend } from '../shell/Attend';
 import { ReadMarks } from '../store/ReadMarks';
 import { QueueView } from '../ui/ChatScreen';
 
@@ -103,8 +104,18 @@ struct Index {
   private hostContext: common.UIAbilityContext | null = null;
   /** 前台事件的处理函数（存住引用，`eventHub.off` 要同一个） */
   private foregroundHandler: (() => void) | null = null;
+  /** 后台事件的处理函数 */
+  private backgroundHandler: (() => void) | null = null;
+  /** 点通知进来的处理函数；参数是 sessionId */
+  private openSessionHandler: ((sessionId: string) => void) | null = null;
   /** 「读到哪儿」（preferences）：未读点由它派生 */
   private read: ReadMarks | null = null;
+  /** 本地通知：策略 + 平台发布 */
+  private attend: Attend = new Attend();
+  /** 本页是否在前台：后台到达的完成才允许提醒，已读位置也不在后台推进 */
+  private visible: boolean = true;
+  /** 通知冷启动 / 热启动带进来的会话，等清单里出现后再打开 */
+  private pendingNotifySession: string = '';
 
   aboutToAppear(): void {
     // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
@@ -169,6 +180,37 @@ struct Index {
     } catch (e) {
       this.foregroundHandler = null;
     }
+    const background = (): void => {
+      this.onAppBackground();
+    };
+    this.backgroundHandler = background;
+    try {
+      ctx.eventHub.on(AppEvent.Background, background);
+    } catch (e) {
+      this.backgroundHandler = null;
+    }
+    const openSession = (sessionId: string): void => {
+      this.pendingNotifySession = sessionId;
+      this.reapplyState();
+    };
+    this.openSessionHandler = openSession;
+    try {
+      ctx.eventHub.on(AppEvent.OpenSession, openSession);
+    } catch (e) {
+      this.openSessionHandler = null;
+    }
+    // 通知：冷启动从 AppStorage 取一次 sessionId；没有就让页面正常起来
+    const pending: string = AppStorage.get<string>('orbita.notify.session') ?? '';
+    if (pending !== '') {
+      this.pendingNotifySession = pending;
+      AppStorage.setOrCreate('orbita.notify.session', '');
+    }
+    this.attend.start(ctx).then((): void => {
+      if (this.phase === 'main' && this.visible) {
+        this.attend.ensurePermission();
+      }
+    }, (): void => {
+    });
     const read = new ReadMarks();
     read.load(ctx).then((): void => {
       // 读到盘之后才把 read 交给 applyState：否则第一帧会拿空表 `seed` 出错的基线，
@@ -193,10 +235,19 @@ struct Index {
    * 断着时立刻重连（连上后自己重放清单与订阅），还开着时只轻量重拉一次清单。
    */
   private onAppForeground(): void {
+    this.visible = true;
     if (this.controller === null || this.phase !== 'main') {
       return;
     }
+    // 回到前台：正在看的那条已经算「看到」，把它的提醒收起；再让已读位置跟上
+    this.attend.clear(this.openId);
+    this.reapplyState();
+    this.attend.ensurePermission();
     this.controller.resume();
+  }
+
+  private onAppBackground(): void {
+    this.visible = false;
   }
 
   aboutToDisappear(): void {
@@ -206,15 +257,31 @@ struct Index {
       this.unsubscribe = null;
     }
     const ctx = this.hostContext;
-    const handler = this.foregroundHandler;
-    if (ctx !== null && handler !== null) {
+    const foreground = this.foregroundHandler;
+    if (ctx !== null && foreground !== null) {
       try {
-        ctx.eventHub.off(AppEvent.Foreground, handler);
+        ctx.eventHub.off(AppEvent.Foreground, foreground);
       } catch (e) {
         // 退订失败只意味着将来多收一条前台事件（幂等：resume 自己看状态），不报错
       }
     }
+    const background = this.backgroundHandler;
+    if (ctx !== null && background !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.Background, background);
+      } catch (e) {
+      }
+    }
+    const openSession = this.openSessionHandler;
+    if (ctx !== null && openSession !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.OpenSession, openSession);
+      } catch (e) {
+      }
+    }
     this.foregroundHandler = null;
+    this.backgroundHandler = null;
+    this.openSessionHandler = null;
   }
 
   /** `AppState` → 本页的可观察字段（每次都整份覆盖；旧快照不改） */
@@ -263,6 +330,39 @@ struct Index {
     this.openId = state.openId;
     this.chatStopFailed = state.stopFailed;
     this.applyOpenSession(state);
+
+    // 通知：先观察这次状态（后台完成 / 等你 / 出错），再把已经不再需要的槽收掉
+    this.attend.observe(state, this.visible);
+    this.clearRunningNotices(state);
+    if (this.visible && state.openId !== '') {
+      this.attend.clear(state.openId);
+    }
+    this.consumePendingNotify(state);
+    if (this.phase === 'main' && this.visible) {
+      this.attend.ensurePermission();
+    }
+  }
+
+  /** 这一轮又开始跑了：上一轮的完成 / 等你提醒已经过时 */
+  private clearRunningNotices(state: AppState): void {
+    for (let i = 0; i < state.order.length; i += 1) {
+      const row = state.sessions.get(state.order[i]);
+      if (row !== undefined && row.state === 'running') {
+        this.attend.clear(row.id);
+      }
+    }
+  }
+
+  /** 点通知进来时清单可能还没到：等这条会话出现再打开 */
+  private consumePendingNotify(state: AppState): void {
+    if (this.pendingNotifySession === '') {
+      return;
+    }
+    if (state.sessions.has(this.pendingNotifySession)) {
+      const id: string = this.pendingNotifySession;
+      this.pendingNotifySession = '';
+      this.openSession(id);
+    }
   }
 
   /**
@@ -279,7 +379,10 @@ struct Index {
       return;
     }
     read.seed(list);
-    read.trackOpen(list, openId);
+    // 只在 App 真在前台时推进已读位置：后台完成的任务回前台后仍应有一枚未读点
+    if (this.visible) {
+      read.trackOpen(list, openId);
+    }
     const ids: string[] = [];
     for (let i = 0; i < list.length; i += 1) {
       if (read.isUnread(list[i])) {
@@ -401,6 +504,7 @@ struct Index {
 
   /** 清单里点了一条：只开数据；导航（单栏 push / 双栏进右栏）由 AppShell 决定 */
   private openSession(id: string): void {
+    this.attend.clear(id);
     if (this.controller !== null) {
       this.controller.openSession(id);
     }

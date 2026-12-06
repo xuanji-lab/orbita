@@ -7,6 +7,7 @@
  * 目录分工：
  * - `protocol/` 线格式与握手（Bytes / Crypto / Wire / Channel / Pair / Socket / Link / Vectors）
  * - `store/` 状态机与启动装配（Controller / Credentials / Boot）
+ * - `attend/` 任务提醒的纯策略（快照差分，不碰平台通知）
  * - `model/` 文案与时间格式（Copy / Time；Fixture 是历史假数据，界面已不引用，故不导出）
  * - `theme/` 设计 token（Tokens）
  *
@@ -28,6 +29,9 @@ export { Boot } from './src/main/ets/store/Boot';
 export { Copy } from './src/main/ets/model/Copy';
 // 时间：清单的相对时间、对话的钟点
 export { ageLabel, clockOf } from './src/main/ets/model/Time';
+
+// 任务提醒：纯策略，entry 负责平台通知
+export { AttendKind, AttendNotice, AttendSnapshot, diffAttend } from './src/main/ets/attend/Policy';
 
 // 设计 token：色板、字号/间距/圆角、触控边长、行高换算、等宽字体名
 export { Metrics, Palette, paletteOf, LIGHT, TOUCH, lineHeight, MONO } from './src/main/ets/theme/Tokens';

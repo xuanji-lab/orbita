@@ -10,4 +10,8 @@
 export class AppEvent {
   /** 回到前台（`EntryAbility.onForeground`）：页面据此调 `Controller.resume()` */
   static readonly Foreground: string = 'orbita.app.foreground';
+  /** 进入后台（`EntryAbility.onBackground`）：页面据此停止推进已读位置、允许后台完成提醒 */
+  static readonly Background: string = 'orbita.app.background';
+  /** 点通知进来（`EntryAbility.onNewWant`）：参数是 sessionId */
+  static readonly OpenSession: string = 'orbita.app.open-session';
 }

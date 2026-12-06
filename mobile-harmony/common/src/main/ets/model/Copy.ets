@@ -129,6 +129,11 @@ export class Copy {
   static readonly sendOffline: string = '未连接，先重连';
   /** 发送没交出去（其余原因）：输入台上方一条红字 + 重试 */
   static readonly sendFailed: string = '发送失败';
+  /** 本地通知：一条会话一个槽 */
+  static readonly notifyDone: string = '跑完了';
+  static readonly notifyFailed: string = '这轮出错了';
+  static readonly notifyWaiting: string = '计划等你确认';
+  static readonly notifyNoLine: string = '打开看看。';
   static readonly tailCount: number = 60;
   // 正文里的代码块右上角那颗复制键
   static readonly codeCopy: string = '复制';

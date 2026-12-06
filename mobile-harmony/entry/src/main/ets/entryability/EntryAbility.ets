@@ -19,6 +19,18 @@ import { window } from '@kit.ArkUI';
 import { AppEvent } from '../shell/AppEvents';
 
 const DOMAIN = 0x0000;
+/** 通知冷启动带进来的 sessionId；Index 读到后自己打开并清掉 */
+const NOTIFY_SESSION_KEY: string = 'orbita.notify.session';
+
+/** 从通知的 Want 里取 sessionId（没有 / 类型不对都当空串） */
+function sessionIdOf(want: Want): string {
+  const params = want.parameters;
+  if (params === undefined) {
+    return '';
+  }
+  const raw = params['sessionId'];
+  return typeof raw === 'string' ? raw as string : '';
+}
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -27,7 +39,23 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
     }
+    const sessionId: string = sessionIdOf(want);
+    if (sessionId !== '') {
+      AppStorage.setOrCreate(NOTIFY_SESSION_KEY, sessionId);
+    }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    const sessionId: string = sessionIdOf(want);
+    if (sessionId === '') {
+      return;
+    }
+    try {
+      this.context.eventHub.emit(AppEvent.OpenSession, sessionId);
+    } catch (err) {
+      AppStorage.setOrCreate(NOTIFY_SESSION_KEY, sessionId);
+    }
   }
 
   onDestroy(): void {
@@ -67,5 +95,10 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    try {
+      this.context.eventHub.emit(AppEvent.Background);
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to emit background. Cause: %{public}s', JSON.stringify(err));
+    }
   }
 }
