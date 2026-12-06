@@ -13,7 +13,7 @@
  * scrypt 阶段拿不到真实百分比（`pairWithHost` 不回调进度），所以按键下面只写一句
  * 「正在核对配对码…」加转圈——宁可不给数字，也不放一条按时间编出来的假进度。
  *
- * 页脚的「预览错误态」只是设计检查用：点它逐条换出七种失败文案，不参与真实流程。
+ * 表单在平板上收窄到舒适阅读宽度，手机上仍铺满可用宽度。
  */
 import { Copy, MONO, Metrics, Palette, TOUCH, lineHeight, paletteOf } from 'common';
 import { PanelEmpty } from './PanelEmpty';
@@ -36,8 +36,6 @@ export struct PairScreen {
 
   @State address: string = '';
   @State code: string = '';
-  /** 页脚的预览：'' = 不预览 */
-  @State preview: string = '';
 
   aboutToAppear(): void {
     if (this.initialAddress !== '' && this.address === '') {
@@ -53,60 +51,12 @@ export struct PairScreen {
     if (!this.ready()) {
       return;
     }
-    this.preview = '';
     this.onSubmit(this.address.trim(), this.code);
   }
 
-  /** 界面上真正显示的那一条：真错误优先，其次才是页脚预览的 */
+  /** 界面上真正显示的那一条：只认真实配对错误 */
   private shown(): string {
-    return this.problem !== '' ? this.problem : this.preview;
-  }
-
-  /** 页脚的预览：七种失败文案循环（设计检查用） */
-  private cyclePreview(): void {
-    if (this.preview === '') {
-      this.preview = 'expired';
-    } else if (this.preview === 'expired') {
-      this.preview = 'wrongCode';
-    } else if (this.preview === 'wrongCode') {
-      this.preview = 'offline';
-    } else if (this.preview === 'offline') {
-      this.preview = 'hijacked';
-    } else if (this.preview === 'hijacked') {
-      this.preview = 'busy';
-    } else if (this.preview === 'busy') {
-      this.preview = 'protocol';
-    } else if (this.preview === 'protocol') {
-      this.preview = 'badAddress';
-    } else {
-      this.preview = '';
-    }
-  }
-
-  private problemName(): string {
-    const shown: string = this.shown();
-    if (shown === 'expired') {
-      return '配对码已过期';
-    }
-    if (shown === 'wrongCode') {
-      return '配对码不对';
-    }
-    if (shown === 'offline') {
-      return '连不上电脑';
-    }
-    if (shown === 'hijacked') {
-      return '地址可能被劫持';
-    }
-    if (shown === 'busy') {
-      return '试得太频繁';
-    }
-    if (shown === 'protocol') {
-      return '对面不像璇玑';
-    }
-    if (shown === 'badAddress') {
-      return '地址写法不对';
-    }
-    return '无';
+    return this.problem;
   }
 
   private problemText(): string {
@@ -185,7 +135,9 @@ export struct PairScreen {
 
   build() {
     Scroll() {
-      Column({ space: Metrics.s5 }) {
+      Row() {
+        Blank().layoutWeight(1)
+        Column({ space: Metrics.s5 }) {
         Text(Copy.pairTitle)
           .fontSize(Metrics.fontSizeXl)
           .lineHeight(lineHeight(Metrics.fontSizeXl, 'tight'))
@@ -309,31 +261,20 @@ export struct PairScreen {
           })
         }
 
-        // 页脚的预览行（不是设计稿的一部分：只用来逐条看七种失败文案）
-        Row({ space: Metrics.s2 }) {
-          Text('预览错误态：')
-            .fontSize(Metrics.fontSizeXs)
-            .fontColor(paletteOf(this.dark).textTertiary)
-          Text(this.problemName())
-            .fontSize(Metrics.fontSizeXs)
-            .fontColor(paletteOf(this.dark).textSecondary)
-            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-            .onClick(() => {
-              this.cyclePreview();
-            })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Start)
-        .padding({ top: Metrics.s6 })
       }
       .width('100%')
+      .constraintSize({ maxWidth: 520 })
       .alignItems(HorizontalAlign.Start)
       .padding({
         left: Metrics.s6,
-        right: Metrics.s6,
-        top: Metrics.s8 * 2,
-        bottom: Metrics.s6,
-      })
+          right: Metrics.s6,
+          top: Metrics.s8 * 2,
+          bottom: Metrics.s6,
+        })
+        Blank().layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
     }
     .width('100%')
     .height('100%')

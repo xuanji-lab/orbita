@@ -1,5 +1,5 @@
 /**
- * 鸿蒙端的设计 token（手写，数值与安卓端 `mobile/src/theme/tokens.gen.ts` 逐项一致）。
+ * 鸿蒙端的设计 token（手写，数值对齐 `design-system/tokens/colors.css` 的 light / black）。
  *
  * 为什么不直接 import tokens.gen.ts：那是给 RN 生成的 TS（带 `as const`、索引访问），
  * ArkTS 不能吃；这里改成显式 interface + 常量对象，字段名与取值不变。
@@ -24,6 +24,7 @@ export interface Palette {
   borderStrong: string;
   borderSubtle: string;
   chatCardBg: string;
+  chatLink: string;
   textPrimary: string;
   textSecondary: string;
   textTertiary: string;
@@ -38,22 +39,23 @@ export interface Palette {
 
 /** 浅色：tokens.gen.ts 的 `light` */
 export const LIGHT: Palette = {
-  bgApp: '#f5f5f5',
-  bgPanel: '#fefefe',
-  bgMuted: '#f1f1f1',
-  bgHover: 'rgba(73,73,73,0.12)',
+  bgApp: '#e7ebef',
+  bgPanel: '#fbfcfd',
+  bgMuted: '#eef1f4',
+  bgHover: 'rgba(63,74,87,0.12)',
   glassBg: '#ffffff',
-  glassBorder: '#dadada',
+  glassBorder: '#d5dbe1',
   accent: '#1d4ed8',
   accentFg: '#ffffff',
   accentStrong: '#16379c',
-  borderDefault: '#dadada',
-  borderStrong: '#cacaca',
-  borderSubtle: '#e6e6e6',
-  chatCardBg: '#f1f1f1',
-  textPrimary: '#1f1f1f',
-  textSecondary: '#494949',
-  textTertiary: '#666666',
+  borderDefault: '#d5dbe1',
+  borderStrong: '#c3cbd3',
+  borderSubtle: '#e3e7eb',
+  chatCardBg: '#eef1f4',
+  chatLink: '#2762ea',
+  textPrimary: '#18202a',
+  textSecondary: '#3f4a57',
+  textTertiary: '#5d6774',
   success: '#1a7f37',
   warning: '#b7791f',
   danger: '#b42318',
@@ -78,6 +80,7 @@ export const BLACK: Palette = {
   borderStrong: 'rgba(255,255,255,0.16)',
   borderSubtle: 'rgba(255,255,255,0.07)',
   chatCardBg: '#1f232a',
+  chatLink: '#52a8ff',
   textPrimary: '#e4e7eb',
   textSecondary: '#b4bac3',
   textTertiary: '#8d95a0',

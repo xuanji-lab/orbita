@@ -110,7 +110,7 @@ struct Index {
     // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
     // （返回 / 标题 / 停止键）推出屏幕外（2026-11-29 真机联调发现）
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
-    // 一上来跟随系统深浅色；底部「开发」抽屉里的主题键可以手动覆盖它
+    // 一上来跟随系统深浅色
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.dark = ctx.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
@@ -482,9 +482,6 @@ struct Index {
           },
           onRePair: (): void => {
             this.rePair();
-          },
-          onToggleDark: (): void => {
-            this.dark = !this.dark;
           },
           onPair: (address: string, code: string): void => {
             this.pair(address, code);

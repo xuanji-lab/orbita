@@ -2,7 +2,7 @@
  * 会话运行态的状态饼（桌面 StatusPie 的手机版，照安卓端 `ui/StatusPie.tsx`）。
  *
  * 份数与桌面 `status-pie.ts` 同一套：1/3 在跑、2/3 等你、满圆跑完 / 出错。
- * 几何与 `wedgePath` 同一算法（10×10 坐标，从 12 点顺时针，半径 4.25）。
+ * 几何与 `wedgePath` 同一算法（14×14 坐标，从 12 点顺时针，半径 6）。
  *
  * 为什么用 Canvas 而不是 Path：ArkUI 的 `Path` 在 Shape/viewPort 下只出描边，
  * `fill()` 对该路径不生效（2026-11-29 在 Pura 90 模拟器实测，扇形变成月牙）。
@@ -12,6 +12,10 @@
  * 断线时它已经不是此刻。
  */
 import { Palette, paletteOf } from 'common';
+
+const PIE_SIDE: number = 14;
+const PIE_CENTER: number = 7;
+const PIE_RADIUS: number = 6;
 
 @Component
 export struct StatusPie {
@@ -55,11 +59,11 @@ export struct StatusPie {
   private draw(): void {
     const c: CanvasRenderingContext2D = this.ctx;
     const t: string = this.tone();
-    c.clearRect(0, 0, 10, 10);
+    c.clearRect(0, 0, PIE_SIDE, PIE_SIDE);
 
     if (this.fraction() >= 1) {
       c.beginPath();
-      c.arc(5, 5, 4.25, 0, Math.PI * 2);
+      c.arc(PIE_CENTER, PIE_CENTER, PIE_RADIUS, 0, Math.PI * 2);
       c.fillStyle = t;
       c.fill();
       return;
@@ -67,15 +71,15 @@ export struct StatusPie {
 
     // 扇形：圆心 → 12 点 → 顺时针到 fraction 的角度
     c.beginPath();
-    c.moveTo(5, 5);
-    c.arc(5, 5, 4.25, -Math.PI / 2, -Math.PI / 2 + this.fraction() * Math.PI * 2, false);
+    c.moveTo(PIE_CENTER, PIE_CENTER);
+    c.arc(PIE_CENTER, PIE_CENTER, PIE_RADIUS, -Math.PI / 2, -Math.PI / 2 + this.fraction() * Math.PI * 2, false);
     c.closePath();
     c.fillStyle = t;
     c.fill();
 
     // 外圈保持与安卓端同一观感
     c.beginPath();
-    c.arc(5, 5, 4.25, 0, Math.PI * 2);
+    c.arc(PIE_CENTER, PIE_CENTER, PIE_RADIUS, 0, Math.PI * 2);
     c.strokeStyle = t;
     c.lineWidth = 1.5;
     c.stroke();
@@ -83,8 +87,8 @@ export struct StatusPie {
 
   build() {
     Canvas(this.ctx)
-      .width(10)
-      .height(10)
+      .width(PIE_SIDE)
+      .height(PIE_SIDE)
       .onReady(() => {
         this.draw();
       })

@@ -18,8 +18,8 @@
  * 没做（第一版刻意不做，别在渲染层偷偷补）：链接打开（只上样式，见 `richText` 的注释）、表格、
  * 图片、引用块 `>`、删除线、嵌套列表、粗体里再套行内代码、围栏代码块里再围栏。
  *
- * 字色与底：行内代码照设计系统——等宽 + 灰底药丸 + 链接蓝（桌面 `--color-chat-link`；这里的
- * `Palette.info` 深色同值 #52a8ff，浅色 #2563eb 与 #2762ea 差一档，暂不新增 token）；
+ * 字色与底：行内代码照设计系统——等宽 + 灰底药丸 + 链接蓝（`Palette.chatLink`，与桌面
+ * `--color-chat-link` 同值）；
  * 代码块照桌面 2026-11-22 的裁决——纸色底 + 发丝线，不用 muted 灰（灰块读起来像「你的消息」）。
  */
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -453,8 +453,8 @@ export function parseMarkdown(text: string): MdBlock[] {
 /**
  * 正文（assistant 回话、用户气泡）的 Markdown 渲染。
  *
- * 宽度交给外面：根 Column 不写死宽度，正文按父给的约束换行——用户气泡因此仍然收缩到内容宽
- * （`.constraintSize({ maxWidth: '85%' })` 在气泡上），助手正文在 720vp 限宽里铺满。代码块例外，
+ * 宽度交给外面：根 Column 不写死宽度，正文按父给的约束换行——用户消息是与助手正文同宽的
+ * 左对齐纸签，助手正文在 720vp 限宽里铺满。代码块例外，
  * 它写 `width('100%')`，要在气泡里也拿到整行宽度做横向滚动。
  */
 @Component
@@ -521,13 +521,13 @@ export struct Markdown {
         if (s.code) {
           Span(s.text)
             .fontFamily(MONO)
-            .fontColor(paletteOf(this.dark).info)
+            .fontColor(paletteOf(this.dark).chatLink)
             .textBackgroundStyle(this.pillOf())
         } else if (s.href !== '') {
           Span(s.text)
-            .fontColor(paletteOf(this.dark).info)
+            .fontColor(paletteOf(this.dark).chatLink)
             .fontWeight(weight)
-            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).info })
+            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).chatLink })
         } else {
           Span(s.text)
             .fontColor(ink)

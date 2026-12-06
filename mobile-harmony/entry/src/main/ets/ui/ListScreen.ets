@@ -12,9 +12,7 @@
  * （与 `Controller.openSession` 的口径一致：选中时只清饼、行不动，返回清单后才离组）。
  * 加载 / 读失败 / 空 / 断线 / truncated 全部看真状态，`stale` 时所有饼退灰。
  *
- * 底部的「开发」抽屉不是设计稿的一部分：留着「主题」与「协议探针」两颗（探针排障要用），
- * 数据集 / 链接状态那两颗演示键已随真数据删掉。
- *
+
  * 本地搜索（外接键盘 / 触控都可用）：顶部一条搜索框，输入即过滤——只比任务标题、最后一句、
  * 工作区名，不区分大小写，不请求服务端。有搜索词时四组 / 工作区 / 任务收起，改画一条平铺的结果列；
  * 没搜到写「没有匹配的任务」。窄屏（手机）默认只露一颗放大镜，点开才展开；平板（lg / xl）常驻。
@@ -100,10 +98,6 @@ export struct ListScreen {
   /** 电脑认不出这台手机了：重新配对 */
   onRePair: () => void = () => {
   };
-  onToggleDark: () => void = () => {
-  };
-  onProbe: () => void = () => {
-  };
 
   /** 展开过的注意力组 id */
   @State expandedGroups: string[] = [];
@@ -113,8 +107,6 @@ export struct ListScreen {
   @State pages: number = 1;
   /** 窗口内容高度（vp）是否 < 800：由根页面按窗口尺寸算好送进来（不是整屏高度） */
   @Prop small: boolean = false;
-  /** 底部「开发」抽屉 */
-  @State devOpen: boolean = false;
   /** 本地搜索词（'' = 不搜） */
   @State query: string = '';
   /** 窄屏：搜索框展开了没有（宽屏不看它） */
@@ -698,49 +690,6 @@ export struct ListScreen {
     .accessibilityText(label)
   }
 
-  /** 底部「开发」抽屉：只留主题与协议探针（探针排障要用） */
-  @Builder
-  devStrip() {
-    Column({ space: Metrics.s2 }) {
-      Row({ space: Metrics.s1_5 }) {
-        Icon({ name: this.devOpen ? 'chevron-down' : 'chevron-right', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
-        Text('开发（真机验证用）')
-          .fontSize(Metrics.fontSizeXs)
-          .fontColor(paletteOf(this.dark).textTertiary)
-      }
-      .width('100%')
-      .constraintSize({ minHeight: TOUCH })
-      .onClick(() => {
-        this.devOpen = !this.devOpen;
-      })
-
-      if (this.devOpen) {
-        Row({ space: Metrics.s4 }) {
-          Text(this.dark ? '主题：玄' : '主题：浅色')
-            .fontSize(Metrics.fontSizeXs)
-            .fontColor(paletteOf(this.dark).textSecondary)
-            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-            .constraintSize({ minHeight: TOUCH })
-            .onClick(() => {
-              this.onToggleDark();
-            })
-          Text('协议探针')
-            .fontSize(Metrics.fontSizeXs)
-            .fontColor(paletteOf(this.dark).textSecondary)
-            .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textSecondary })
-            .constraintSize({ minHeight: TOUCH })
-            .onClick(() => {
-              this.onProbe();
-            })
-        }
-        .width('100%')
-        .justifyContent(FlexAlign.Start)
-      }
-    }
-    .width('100%')
-    .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s6, bottom: Metrics.s8 })
-  }
-
   build() {
     Column() {
       HostBar({
@@ -924,8 +873,6 @@ export struct ListScreen {
               .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
             }
           }
-
-          this.devStrip()
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

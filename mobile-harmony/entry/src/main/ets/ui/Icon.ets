@@ -10,8 +10,9 @@
  * 显示列表里一个图标有多个图元（圆 + 手柄），但 `Shape` 只接受静态子节点（不能用 ForEach），
  * 所以生成器在构建期就把每个图标合并成**一条 path**，这里只画一条 `Path`。
  *
- * 描边按 `side` 补偿：视觉粗细 = strokeWidth × side / 24，小记号沿用 1.8 会淡到看不见；
- * ≤28 用 2.0、30–40 用 1.8、更大用 1.6。显式传 `strokeWidth` 可覆盖。
+ * 描边按 `side` 反算：Path 在 24 坐标系里，外层再缩放 `side / 24`，所以要让最终视觉线宽
+ * 固定为 1.5vp，24 坐标系里的值必须是 `1.5 × 24 / side`。手机与平板因此同一粗细，
+ * 不会因为图标档位不同而出现「大图标更粗」。显式传 `strokeWidth` 可覆盖。
  *
  * 宽屏降档：平板 / 2in1 / 平板分屏（窗口宽 ≥ 840vp，即 `shell/Breakpoint.ets` 的 lg 及以上）上，
  * 图标缩到 0.8×（28→22、40→32、44→35、56→45）——同一档位在平板视距下发抢。手机宽度下原值不动。
@@ -29,6 +30,9 @@ import { breakpointOf, isSplitBreakpoint } from '../shell/Breakpoint';
 
 /** 宽屏（lg 及以上）上的降档比例 */
 const WIDE_SCALE: number = 0.8;
+/** 设计系统规定的最终视觉线宽（vp）；Path 的 24 坐标系会随外盒缩放 */
+const TARGET_STROKE_VP: number = 1.5;
+const ICON_COORD: number = 24;
 
 @Component
 export struct Icon {
@@ -58,19 +62,13 @@ export struct Icon {
     return Math.round(this.side * WIDE_SCALE);
   }
 
-  /** 按尺寸取描边：小图标要更粗才和大图标一样看得见 */
+  /** 按最终边长反算 24 坐标系里的描边，让缩放后所有档位都是 1.5vp */
   private pen(): number {
     if (this.strokeWidth > 0) {
       return this.strokeWidth;
     }
     const side: number = this.realSide();
-    if (side <= 28) {
-      return 2.0;
-    }
-    if (side <= 40) {
-      return 1.8;
-    }
-    return 1.6;
+    return side > 0 ? TARGET_STROKE_VP * ICON_COORD / side : TARGET_STROKE_VP;
   }
 
   private ink(): string {

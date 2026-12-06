@@ -1,10 +1,10 @@
 /**
  * 空态、加载、出错的一句话（桌面 `PanelEmpty` 的手机版，照安卓端 `ui/PanelEmpty.tsx`）：
- * 行首一枚记号（空态 iconXl / 错误条 iconBase / 行内提示 iconSm）、一句说现在是什么（sm 次级墨）、
+ * 行首一枚记号（空态 / 错误条 iconBase、行内提示 iconSm）、一句说现在是什么（sm 次级墨）、
  * 可选的提示（三级墨）、至多一个出口（主墨、半粗、下划线）。
  * 靠左，不居中、不放大图标；加载时换成转圈，出错时整行变红。
  */
-import { Metrics, Palette, lineHeight, paletteOf } from 'common';
+import { Metrics, TOUCH, lineHeight, paletteOf } from 'common';
 import { Icon } from './Icon';
 
 @Component
@@ -18,8 +18,8 @@ export struct PanelEmpty {
   @Prop tone: string = 'normal';
   /** 行首图标名（见 Icons.gen.ets）；空串 = 不画 */
   @Prop icon: string = '';
-  /** 行首记号的边长（vp）：空态默认 iconXl，错误条传 iconBase、行内提示传 iconSm */
-  @Prop iconSize: number = Metrics.iconXl;
+  /** 行首记号的边长（vp）：空态与错误条用 iconBase，行内提示传 iconSm */
+  @Prop iconSize: number = Metrics.iconBase;
   /** 加载中：记号换成转圈 */
   @Prop busy: boolean = false;
   /** 出口的文字（空串 = 没有出口） */
@@ -72,7 +72,7 @@ export struct PanelEmpty {
           .fontWeight(Metrics.weightSemibold)
           .fontColor(paletteOf(this.dark).textPrimary)
           .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).textPrimary })
-          .height(44)
+          .height(TOUCH)
           .padding({ left: Metrics.s1_5, right: Metrics.s1 })
           .textAlign(TextAlign.Center)
           .onClick(() => {

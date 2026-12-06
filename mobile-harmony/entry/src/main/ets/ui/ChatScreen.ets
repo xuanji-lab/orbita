@@ -327,19 +327,20 @@ export struct ChatScreen {
               .textAlign(TextAlign.Start)
           }
         }
+        .width('100%')
         .padding({ left: Metrics.s3, right: Metrics.s3, top: Metrics.s2 + 1, bottom: Metrics.s2 + 1 })
         .backgroundColor(paletteOf(this.dark).chatCardBg)
-        .border({ width: 1, color: paletteOf(this.dark).borderSubtle })
-        .borderRadius(Metrics.radiusBubble)
-        .constraintSize({ maxWidth: '85%' })
+        .borderRadius(Metrics.radiusMd)
         .alignItems(HorizontalAlign.Start)
         Text(clockOf(item.at))
           .fontFamily(MONO)
           .fontSize(Metrics.fontSizeXs)
           .fontColor(paletteOf(this.dark).textTertiary)
+          .padding({ left: Metrics.s3 })
+          .textAlign(TextAlign.Start)
       }
       .width('100%')
-      .alignItems(HorizontalAlign.End)
+      .alignItems(HorizontalAlign.Start)
     } else if (item.kind === KIND_PROCESS) {
       Row() {
         Text() {
@@ -475,8 +476,8 @@ export struct ChatScreen {
 
         Column({ space: Metrics.s0_5 }) {
           Text(this.title)
-            .fontSize(Metrics.fontSizeBase)
-            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontSize(Metrics.fontSizeXl)
+            .lineHeight(lineHeight(Metrics.fontSizeXl, 'tight'))
             .fontWeight(Metrics.weightSemibold)
             .fontColor(paletteOf(this.dark).textPrimary)
             .maxLines(1)
@@ -704,9 +705,8 @@ export struct ChatScreen {
           .width('100%')
           .alignItems(VerticalAlign.Bottom)
           .padding({ left: Metrics.s3, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
-          .backgroundColor(paletteOf(this.dark).glassBg)
-          .border({ width: 1, color: paletteOf(this.dark).glassBorder })
-          .borderRadius(Metrics.radiusXl)
+          .backgroundColor(paletteOf(this.dark).bgPanel)
+          .border({ width: { top: 1 }, color: paletteOf(this.dark).borderSubtle })
         }
         .width('100%')
         .constraintSize({ maxWidth: this.capWidth() })

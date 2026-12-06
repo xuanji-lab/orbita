@@ -101,8 +101,6 @@ export struct AppShell {
   };
   onRePair: () => void = () => {
   };
-  onToggleDark: () => void = () => {
-  };
   onPair: (address: string, code: string) => void = () => {
   };
   /** 发一句：'' = 交给电脑了；其余是没交出去的原因（断线 / 队列满 …），对话页据此提示并留草稿 */
@@ -292,12 +290,6 @@ export struct AppShell {
         onRePair: () => {
           this.onRePair();
         },
-        onToggleDark: () => {
-          this.onToggleDark();
-        },
-        onProbe: () => {
-          this.stack.pushPath({ name: ShellRoute.Probe });
-        },
       })
     } else if (this.phase === 'pair') {
       PairScreen({
@@ -359,17 +351,14 @@ export struct AppShell {
   @Builder
   emptyPane() {
     Column() {
-      Column() {
-        PanelEmpty({ dark: this.dark, text: Copy.splitEmpty, icon: 'list' })
-      }
-      .width('100%')
-      .constraintSize({ maxWidth: 320 })
-      .padding({ left: Metrics.s4, right: Metrics.s4 })
+      PanelEmpty({ dark: this.dark, text: Copy.splitEmpty, icon: 'list' })
     }
     .width('100%')
     .height('100%')
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
+    .constraintSize({ maxWidth: 320 })
+    .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s6 })
+    .justifyContent(FlexAlign.Start)
+    .alignItems(HorizontalAlign.Start)
     .backgroundColor(paletteOf(this.dark).bgApp)
   }
 
