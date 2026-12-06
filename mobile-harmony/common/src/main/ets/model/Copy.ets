@@ -121,6 +121,17 @@ export class Copy {
   static readonly stop: string = '停止';
   static readonly queued: string = '这一轮跑完后发出';
   static readonly sending: string = '正在发…';
+  /** 排队条的撤回（只在电脑支持 `reply.cancel` 时出现） */
+  static readonly cancelReply: string = '撤回';
+  static readonly cancellingReply: string = '正在撤回…';
+  static readonly cancelledReply: string = '已撤回';
+  /** 撤回后把那句原文放回输入框（输入框有字时追加到末尾） */
+  static readonly restoreDraft: string = '放回输入框';
+  static readonly cancelAppended: string = '已追加到草稿';
+  static readonly cancelStarted: string = '已经在发出去了，撤不回；要停按停止';
+  static readonly cancelOffline: string = '未连接，撤回不了';
+  static readonly cancelBusy: string = '撤回太频繁了，稍后再试';
+  static readonly cancelFailed: string = '没撤回来，稍后再试';
   static readonly dismiss: string = '知道了';
   static readonly beforeDisconnect: string = '断线前';
   static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
@@ -145,6 +156,44 @@ export class Copy {
   static readonly replyCopied: string = '已复制';
   /** 往上翻之后那颗圆形按钮（读屏用；视觉上只有一枚向下箭头） */
   static readonly backToBottom: string = '回到底部';
+
+  // —————————————————— 全部消息里的搜索（`sessions.search`） ——————————————————
+  static readonly searchAllHint: string = '搜索任务标题与全部消息';
+  static readonly searchNeedMore: string = '至少 2 个字';
+  static readonly searchLoading: string = '正在搜全部消息…';
+  static readonly searchFailed: string = '搜索没成。';
+  static readonly searchMore: string = '载入更多';
+  static readonly searchStale: string = '有新变化，结果可能已过时';
+  static readonly searchRefresh: string = '刷新';
+  /** 结果分组上：「这条会话只扫了最近约 2MB」 */
+  static readonly searchPartial: string = '只搜了最近的消息';
+  static readonly searchOffline: string = '未连接，搜不了全部消息。重连后再试。';
+  static readonly searchOldHost: string = '这台电脑不支持搜全部消息。';
+  static readonly searchFromHit: string = '来自搜索结果';
+  static readonly searchAnchorMiss: string = '这条消息不在最近可读范围里，已回到最新。';
+  static readonly newMessages: string = '有新消息';
+
+  /** 清单搜索结果末尾那一行：「在全部消息里搜「…」」 */
+  static searchAll(query: string): string {
+    return `在全部消息里搜「${query}」`;
+  }
+
+  static searchNoResult(query: string): string {
+    return `没有找到包含「${query}」的任务`;
+  }
+
+  /** 某条会话还有几条命中没列出来（99 = 「99+」） */
+  static searchMoreMatches(count: number): string {
+    return `另有 ${count >= 99 ? '99+' : String(count)} 条命中`;
+  }
+
+  /** 结果底部汇总：有几条任务只扫了最近的消息 */
+  static searchPartialSummary(count: number): string {
+    return `有 ${count} 条任务只搜了最近的消息`;
+  }
+
+  /** 清单窗口被截断：更早的任务没搜 */
+  static readonly searchTruncated: string = '更早的任务不在搜索范围（30 天 / 200 条）';
 
   static stateWord(state: string): string {
     if (state === 'running') {

@@ -75,6 +75,17 @@ export interface PairOutcome {
   /** ok 为 false 时才有意义 */
   reason: string;
   credentials: Credentials | null;
+  /**
+   * 电脑在 `pair.prove` 里自报的能力位（旧电脑 = 空数组）。**只作初始值**：
+   * 逐次重连以 `hello` 握手为准（`HostLink.features`），因为电脑升级 / 降级后这份就过期了。
+   */
+  features: string[];
+}
+
+/** 一次成功配对的内部产物：凭据 + 当时看到的能力位 */
+interface PairMade {
+  credentials: Credentials;
+  features: string[];
 }
 
 export interface PairInput {
@@ -102,17 +113,17 @@ class PairError extends Error {
 
 export async function pairWithHost(input: PairInput): Promise<PairOutcome> {
   try {
-    const credentials = await runPairing(input);
-    return { ok: true, reason: '', credentials };
+    const made = await runPairing(input);
+    return { ok: true, reason: '', credentials: made.credentials, features: made.features };
   } catch (cause) {
     if (cause instanceof PairError) {
-      return { ok: false, reason: cause.reason, credentials: null };
+      return { ok: false, reason: cause.reason, credentials: null, features: [] };
     }
-    return { ok: false, reason: 'offline', credentials: null };
+    return { ok: false, reason: 'offline', credentials: null, features: [] };
   }
 }
 
-async function runPairing(input: PairInput): Promise<Credentials> {
+async function runPairing(input: PairInput): Promise<PairMade> {
   // 1. 拿提议（这条连接用完就关）
   const first = await openClear(input);
   let offer: PairStartResult;
@@ -196,13 +207,16 @@ async function runPairing(input: PairInput): Promise<Credentials> {
       throw new PairError('hijacked');
     }
     return {
-      address: input.address,
-      port: input.port,
-      deviceId: result.deviceId,
-      devicePrivate: toBase64(device.privateRaw),
-      hostPublic: offer.hostBoxPublic,
-      hostName: result.host.name,
-      pairedAt: input.now()
+      credentials: {
+        address: input.address,
+        port: input.port,
+        deviceId: result.deviceId,
+        devicePrivate: toBase64(device.privateRaw),
+        hostPublic: offer.hostBoxPublic,
+        hostName: result.host.name,
+        pairedAt: input.now()
+      },
+      features: result.host.features
     };
   } finally {
     seed.fill(0);

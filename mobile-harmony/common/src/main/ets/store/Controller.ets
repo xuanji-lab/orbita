@@ -21,17 +21,21 @@
  * `requestId` 把 `reply.sent` / `reply.failed` 对回本地那条排队条；本地也按 5 句卡一道，
  * 超了直接变红（`busy`），不必等一个来回。
  */
-import { toHex } from '../protocol/Bytes';
+import { countChars, toHex } from '../protocol/Bytes';
 import { secureRandom } from '../protocol/Crypto';
 import { LinkKind, LinkStatus, RequestError, RequestParams, stoppedStatus } from '../protocol/Link';
 import { Credentials, PairOutcome } from '../protocol/Pair';
 import { MOBILE_DEFAULT_PORT } from '../protocol/Socket';
 import {
+  Feature,
   MobileError,
+  replyCancelOf,
   replyQueuedOf,
+  SearchHit,
   SealedPayload,
   SessionSummary,
   sessionsListOf,
+  sessionsSearchOf,
   TailEntry,
   TailLoadResult,
   tailLoadOf
@@ -57,6 +61,16 @@ const CHAT_KEEP_CLOSED: number = 8;
 const CHAT_TAIL_MAX: number = 240;
 /** 超出上限时一次丢一页（与 `tail.load` 一页同量级，免得每来一条都裁） */
 const CHAT_TAIL_PAGE: number = 60;
+/** 搜索输入防抖（电脑侧要读盘，手机端不每敲一个字就发） */
+const SEARCH_DEBOUNCE_MS: number = 350;
+/** 一页几条会话命中（契约 `pageHitsDefault`） */
+const SEARCH_PAGE_LIMIT: number = 6;
+/** 至少几个码点才发（单字太宽，电脑会回 `bad_request`） */
+const SEARCH_MIN_CHARS: number = 2;
+/** 查询词上限（契约 `MOBILE_LIMITS.searchQuery`） */
+const SEARCH_QUERY_MAX: number = 64;
+/** 被 `busy` 挡回来时退避多久再试（设计 4.3） */
+const SEARCH_BUSY_RETRY_MS: number = 2000;
 
 // ————————————————————————————————————————————————————————————————
 // 连接
@@ -68,6 +82,8 @@ export interface Transport {
   stop(): void;
   retryNow(): void;
   request(method: string, params: RequestParams | null): Promise<Object | null>;
+  /** 本次握手电脑自报的能力位（旧电脑 = 空数组） */
+  features(): string[];
 }
 
 export interface TransportCallbacks {
@@ -94,6 +110,18 @@ export class SendProblem {
   static readonly Full: string = 'full';
 }
 
+/**
+ * 撤回一条排队回复的结果（`''` = 已经处理完，条子自己变了状态）：
+ * `offline` 断线 / 电脑正在退出（条子保持 queued，重连后可再点）、`busy` 限速、其余回 `failed`。
+ */
+export class CancelOutcome {
+  static readonly Done: string = '';
+  static readonly Offline: string = 'offline';
+  static readonly Busy: string = 'busy';
+  static readonly Failed: string = 'failed';
+  static readonly NotQueued: string = 'notQueued';
+}
+
 export interface ControllerDeps {
   loadCredentials: () => Promise<Credentials | null>;
   saveCredentials: (credentials: Credentials) => Promise<boolean>;
@@ -110,7 +138,9 @@ export interface ControllerDeps {
 // 状态
 // ————————————————————————————————————————————————————————————————
 
-/** 一条会话的对话槽 */
+/**
+ * 一条会话的对话槽
+ */
 export class ChatSlot {
   /** 尾部（从旧到新）；null = 还没拉到 */
   tail: TailLoadResult | null = null;
@@ -119,6 +149,20 @@ export class ChatSlot {
   failed: boolean = false;
   /** 此刻打开着的是不是这条 */
   open: boolean = false;
+  /**
+   * 从搜索结果打开时的那条消息 id：还没到货时界面据此跳过阅读位置恢复；
+   * 锚点页一到就清（用一次就清，不拿它当后续重拉的参数）。
+   */
+  anchorId: string = '';
+  /**
+   * 正停在一页旧消息上（锚点页不包含最新一条）：`tail.changed` 只标「有新消息」，
+   * 不自动重拉；用户点「回到底部」或重新从清单打开时清。
+   */
+  anchored: boolean = false;
+  /** 锚点不在最近可读范围里（已回到底部）：界面提示一句「这条消息不在最近可读范围里」 */
+  anchorMiss: boolean = false;
+  /** 锚点模式下下面有新消息到了（只提示，不自动拉） */
+  newBelow: boolean = false;
 
   copy(): ChatSlot {
     const next = new ChatSlot();
@@ -127,13 +171,58 @@ export class ChatSlot {
     next.loadingOlder = this.loadingOlder;
     next.failed = this.failed;
     next.open = this.open;
+    next.anchorId = this.anchorId;
+    next.anchored = this.anchored;
+    next.anchorMiss = this.anchorMiss;
+    next.newBelow = this.newBelow;
+    return next;
+  }
+}
+
+/**
+ * 搜索页的状态（一页搜索的结果 + 翻页 + 陈旧标记）。
+ * `state`：idle（没输 / 不够 2 字）/ loading（首屏或换词）/ more（翻页）/ ready / failed。
+ * `generation` 是轮次号：换词 / 关页 / 重连都 +1，旧应答回来时对不上就丢掉。
+ */
+export class SearchState {
+  /** 搜索页开着没有（开着但输入为空也算） */
+  open: boolean = false;
+  /** 当前查询词（trim 后） */
+  query: string = '';
+  hits: SearchHit[] = [];
+  state: string = 'idle';
+  /** null = 没有下一页 */
+  cursor: string | null = null;
+  /** '' = 没有失败；其余是 `offline | busy | failed | badCursor` */
+  error: string = '';
+  /** 结果可能已陈旧（收到 `sessions.changed` / `tail.changed`）：只标，不自动重搜 */
+  stale: boolean = false;
+  generation: number = 0;
+  /** 清单窗口本身被截断（30 天 / 200 条外没搜） */
+  truncated: boolean = false;
+  /** 有几条会话只扫了最近约 2MB */
+  partialSessions: number = 0;
+
+  copy(): SearchState {
+    const next = new SearchState();
+    next.open = this.open;
+    next.query = this.query;
+    next.hits = this.hits.slice();
+    next.state = this.state;
+    next.cursor = this.cursor;
+    next.error = this.error;
+    next.stale = this.stale;
+    next.generation = this.generation;
+    next.truncated = this.truncated;
+    next.partialSessions = this.partialSessions;
     return next;
   }
 }
 
 /**
  * 手机上发出去的那句话（直到它确定发出去、或确定没发出去）。
- * `status`：sending（等电脑回「排没排上」）/ queued（在跑，这一轮跑完后发出）/ sent（已发出，
+ * `status`：sending（等电脑回「排没排上」）/ queued（在跑，这一轮跑完后发出）/ cancelling（撤回的
+ * 请求在路上）/ cancelled（已撤回，条子留着等用户「放回输入框」或「知道了」）/ sent（已发出，
  * 不画，留 10 分钟等迟到的 `reply.failed`）/ failed（没发出去或这一轮没跑成）。
  */
 export class PendingReply {
@@ -158,7 +247,7 @@ export class PendingReply {
 
 /** 排队条的一次改动 */
 export class ReplyEvent {
-  /** accepted | sent | failed | dismiss */
+  /** accepted | sent | failed | cancelled | conflict | dismiss */
   readonly kind: string;
   readonly requestId: string;
   readonly queued: boolean;
@@ -181,6 +270,16 @@ export class ReplyEvent {
 
   static failed(requestId: string, error: MobileError): ReplyEvent {
     return new ReplyEvent('failed', requestId, false, error);
+  }
+
+  /** 撤回成了（`{cancelled:true}` 或 `false` 都是「已离队」） */
+  static cancelled(requestId: string): ReplyEvent {
+    return new ReplyEvent('cancelled', requestId, false, null);
+  }
+
+  /** 已经在交给 agent 了，撤不回：终态失败，不给「重试」（再试也晚了） */
+  static conflict(requestId: string, error: MobileError): ReplyEvent {
+    return new ReplyEvent('conflict', requestId, false, error);
   }
 
   static dismiss(requestId: string): ReplyEvent {
@@ -212,6 +311,11 @@ export class AppState {
   pairing: PairingState = new PairingState();
   link: LinkStatus = stoppedStatus();
   hostName: string = '';
+  /**
+   * 电脑自报的能力位（旧的 = 空数组）。每次重连以 `hello` 握手为准；配对刚完成时先用
+   * `pair.prove` 的那份垫一下。空数组 = 入口全部隐藏、新方法一个不发。
+   */
+  features: string[] = [];
   /** 按 id 取；顺序真源是 `order` */
   sessions: Map<string, SessionSummary> = new Map<string, SessionSummary>();
   /** 清单顺序（按最近活动排，见 `orderOf`） */
@@ -232,6 +336,7 @@ export class AppState {
   stopFailed: boolean = false;
   /** 断线中、屏上是上一次连着的快照 */
   stale: boolean = false;
+  search: SearchState = new SearchState();
 
   copy(): AppState {
     const next = new AppState();
@@ -240,6 +345,7 @@ export class AppState {
     next.pairing = this.pairing.copy();
     next.link = this.link;
     next.hostName = this.hostName;
+    next.features = this.features.slice();
     next.sessions = cloneSessions(this.sessions);
     next.order = this.order.slice();
     next.listState = this.listState;
@@ -252,6 +358,7 @@ export class AppState {
     next.replies = this.replies.slice();
     next.stopFailed = this.stopFailed;
     next.stale = this.stale;
+    next.search = this.search.copy();
     return next;
   }
 }
@@ -399,9 +506,13 @@ function trimTail(slot: ChatSlot): ChatSlot {
 /**
  * 回执怎么改排队条：
  * - 电脑说「没排队、直接发了」或 `reply.sent`：条子收起（记成 sent）；
- * - 「排上了」：灰条留着（queued）；
+ * - 「排上了」：灰条留着（queued）；但条子已经 `cancelling` / `cancelled` 时不被它改回去
+ *   （用户已经决定撤回，只是 host 那边入队完成得晚一点）；
+ * - 撤回成功：变 `cancelled`（条子留着，等用户把原文放回输入框或点「知道了」）；
+ *   已是 `sent` / `failed` 的不动——那已经是终态；
+ * - `conflict`（已经在交给 agent 了）：变红的终态失败，不给「重试」；
  * - 被拒或 `reply.failed`：变红（failed）。`reply.failed` 可能在 sent 之后才到——话发出去了、
- *   这一轮没跑成——照样显示，所以 sent 的不立刻删，留 10 分钟；
+ *   这一轮没跑成——照样显示，所以 sent 的不立刻删，留 10 分钟；`cancelled` 也不被它盖掉；
  * - 用户点「知道了」：删掉。
  */
 export function applyReplyEvent(replies: PendingReply[], event: ReplyEvent, now: number): PendingReply[] {
@@ -431,15 +542,31 @@ export function applyReplyEvent(replies: PendingReply[], event: ReplyEvent, now:
     }
     const next = item.copy();
     if (event.kind === 'accepted') {
-      next.status = event.queued ? 'queued' : 'sent';
+      if (item.status !== 'cancelling' && item.status !== 'cancelled') {
+        next.status = event.queued ? 'queued' : 'sent';
+      }
     } else if (event.kind === 'sent') {
-      // 已经因为别的原因失败的，不被一条迟到的 sent 盖掉
+      // 已经因为别的原因失败的，不被一条迟到的 sent 盖掉；撤回了但话又进了转录，以 sent 为准
       if (item.status !== 'failed') {
         next.status = 'sent';
       }
     } else if (event.kind === 'failed') {
-      next.status = 'failed';
-      next.error = event.error;
+      // 撤回过的不再变红（「撤回了又变红」会让人以为撤回没成）
+      if (item.status !== 'cancelled' && item.status !== 'sent') {
+        next.status = 'failed';
+        next.error = event.error;
+      }
+    } else if (event.kind === 'cancelled') {
+      if (item.status === 'queued' || item.status === 'cancelling' || item.status === 'sending') {
+        next.status = 'cancelled';
+        next.error = null;
+      }
+    } else if (event.kind === 'conflict') {
+      // 终态：话已经交给 agent 了，撤不回也不该重发
+      if (item.status !== 'sent' && item.status !== 'cancelled') {
+        next.status = 'failed';
+        next.error = event.error;
+      }
     }
     out.push(next);
   }
@@ -563,6 +690,8 @@ export class Controller {
   /** -1 = 没有定时器 */
   private listTimer: number = -1;
   private tailTimer: number = -1;
+  /** 搜索的防抖定时器（-1 = 没有） */
+  private searchTimer: number = -1;
   /** 已经 `tail.watch` 过的那条；'' = 没有 */
   private watchedTail: string = '';
 
@@ -589,6 +718,14 @@ export class Controller {
     return this.stateValue;
   }
 
+  /**
+   * 电脑支持某个能力位吗？旧的电脑（`features` 缺席）与还没握手时一律 false——入口隐藏、
+   * 新方法不发（旧 host 对不认识的方法回 `bad_request`）。
+   */
+  hasFeature(name: string): boolean {
+    return this.stateValue.features.includes(name);
+  }
+
   private commit(next: AppState): void {
     this.stateValue = next;
     const current = this.listeners.slice();
@@ -608,7 +745,7 @@ export class Controller {
       this.commit(s);
       return;
     }
-    this.enterMain(credentials);
+    this.enterMain(credentials, []);
   }
 
   /** 配对：地址 + 6 位码 → 存凭据 → 进 main 并启动连接 */
@@ -658,7 +795,7 @@ export class Controller {
       // 这一次会话照常用；下次启动会回配对页（见 Credentials.ets 的写入口径）
       this.deps.log('[app] 配对凭据没存住');
     }
-    this.enterMain(credentials);
+    this.enterMain(credentials, outcome.features);
   }
 
   /** 电脑认不出这台手机了：丢掉凭据，回配对页 */
@@ -673,11 +810,16 @@ export class Controller {
     this.commit(fresh);
   }
 
-  private enterMain(credentials: Credentials): void {
+  /**
+   * 进 main 并起常驻连接。`features` 是**初始**能力位（配对时从 `pair.prove` 拿到的；
+   * 从凭据启动时不知道，先空着）——连上后 `onLinkOpen` 一律换成握手报的，以握手为准。
+   */
+  private enterMain(credentials: Credentials, features: string[]): void {
     const s = this.stateValue.copy();
     s.phase = 'main';
     s.credentials = credentials;
     s.hostName = credentials.hostName;
+    s.features = features.slice();
     s.listState = 'loading';
     s.stale = false;
     this.commit(s);
@@ -711,13 +853,19 @@ export class Controller {
       clearTimeout(this.tailTimer);
       this.tailTimer = -1;
     }
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
     this.watchedTail = '';
-    // 换电脑 / 重新配对：缓存里一条对话都不留（凭据换了，旧数据不该跟着）
-    if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '') {
+    // 换电脑 / 重新配对：缓存里一条对话、一页搜索结果都不留（凭据换了，旧数据不该跟着）
+    if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '' ||
+      this.stateValue.search.open) {
       const s = this.stateValue.copy();
       s.chats = new Map<string, ChatSlot>();
       s.openId = '';
       s.openedState = '';
+      s.search = new SearchState();
       this.commit(s);
     }
   }
@@ -772,15 +920,28 @@ export class Controller {
 
   private async onLinkOpen(): Promise<void> {
     this.watchedTail = '';
+    // 能力位以本次握手为准（旧的电脑一个也没有，入口随之隐藏；配对时的那份只在重连前生效）
+    const features = this.transport === null ? [] : this.transport.features();
+    const withFeatures = this.stateValue.copy();
+    withFeatures.features = features.slice();
+    this.commit(withFeatures);
     const listed = await this.refreshList();
     if (!listed) {
       return;
     }
     await this.call('sessions.watch', null);
     const openId = this.stateValue.openId;
-    if (openId !== '') {
-      await this.loadTail(openId);
+    if (openId !== '' && !this.isAnchored(openId)) {
+      await this.loadTail(openId, '');
       await this.watchTail(openId);
+    } else if (openId !== '') {
+      // 锚点页停在旧消息上：重连不把它踢回末尾（照样重新订阅，新消息只标「有新消息」）
+      await this.watchTail(openId);
+    }
+    // 搜索页还开着：用当前词重搜第一页（旧游标作废，generation +1 旧应答自然丢弃）
+    const search = this.stateValue.search;
+    if (search.open && search.query !== '') {
+      this.beginSearch(search.query);
     }
   }
 
@@ -848,11 +1009,22 @@ export class Controller {
       s.order = orderOf(sessions);
       s.listState = 'ready';
       s.listSeq = s.listSeq + 1;
+      s.search.stale = s.search.stale || s.search.open;
       this.commit(s);
       return;
     }
     if (payload.event === 'tail.changed') {
-      if (payload.sessionId === this.stateValue.openId) {
+      const s = this.stateValue.copy();
+      s.search.stale = s.search.stale || s.search.open;
+      const slot = s.chats.get(payload.sessionId);
+      if (slot !== undefined && slot.anchored) {
+        // 停在一页旧消息上：不自动重拉（否则用户会被瞬间带到末尾），只标「有新消息」
+        const marked = slot.copy();
+        marked.newBelow = true;
+        s.chats.set(payload.sessionId, marked);
+      }
+      this.commit(s);
+      if (payload.sessionId === this.stateValue.openId && !this.isAnchored(payload.sessionId)) {
         this.scheduleTailReload(payload.sessionId);
       }
       return;
@@ -873,11 +1045,45 @@ export class Controller {
 
   // ———————————————————— 清单与对话 ————————————————————
 
-  openSession(id: string): void {
+  /**
+   * 从搜索结果打开一条命中：会话不在当前清单快照里时（清单刚变 / 被 200 条截断）先用搜索结果里
+   * 的标题 / 工作区 / 时间造一条临时摘要——否则整页是空白；`tail.load` 仍可能被 host 的准入集合
+   * 拒成 `not_found`，那时界面会回到底部并提示。
+   */
+  openSearchHit(hit: SearchHit, anchor: string): void {
+    if (!this.stateValue.sessions.has(hit.sessionId)) {
+      const s = this.stateValue.copy();
+      const sessions = cloneSessions(s.sessions);
+      const summary: SessionSummary = {
+        id: hit.sessionId,
+        title: hit.title,
+        workspaceId: hit.workspaceId,
+        workspaceName: hit.workspaceName,
+        state: 'idle',
+        lastLine: null,
+        updatedAt: hit.updatedAt,
+        childrenRunning: 0
+      };
+      sessions.set(hit.sessionId, summary);
+      s.sessions = sessions;
+      s.order = orderOf(sessions);
+      this.commit(s);
+    }
+    this.openSession(hit.sessionId, anchor);
+  }
+
+  /**
+   * 打开一条会话。`anchor` 非空 = 从搜索结果来的：先拉锚点那页（需要 `tail.anchor` 能力位），
+   * 锚点那条停到顶部；找不到就回到底部并提示。没给锚点时清掉上一次的锚点模式（重新从清单进来
+   * 就该回到普通行为）。
+   */
+  openSession(id: string, anchor: string): void {
     const session = this.stateValue.sessions.get(id);
     if (session === undefined) {
       return;
     }
+    // 旧电脑不认 `anchor`（会回 bad_request）：没有能力位就当普通打开
+    const target = anchor !== '' && this.hasFeature(Feature.TailAnchor) ? anchor : '';
     const unread = session.state === 'done' || session.state === 'failed';
     const s = this.stateValue.copy();
     const previous = s.openId;
@@ -901,13 +1107,17 @@ export class Controller {
     const current = s.chats.get(id);
     const slot = current === undefined ? new ChatSlot() : current.copy();
     slot.open = true;
+    slot.anchorId = target;
+    slot.anchored = false;
+    slot.anchorMiss = false;
+    slot.newBelow = false;
     s.chats.set(id, slot);
     s.chats = pruneChats(s.chats, id);
     this.commit(s);
     if (unread) {
       this.forgetCall(this.call('unread.clear', RequestParams.session(id)));
     }
-    this.forget(this.openTail(id));
+    this.forget(this.openTail(id, target));
   }
 
   closeSession(): void {
@@ -936,23 +1146,82 @@ export class Controller {
     this.commit(s);
   }
 
-  private async openTail(id: string): Promise<void> {
-    await this.loadTail(id);
+  private async openTail(id: string, anchor: string): Promise<void> {
+    await this.loadTail(id, anchor);
     await this.watchTail(id);
   }
 
-  private async loadTail(id: string): Promise<void> {
+  private isAnchored(id: string): boolean {
+    const slot = this.stateValue.chats.get(id);
+    return slot !== undefined && slot.anchored;
+  }
+
+  /**
+   * 拉尾部。`anchor` 非空 = 先读锚点那页（读失败不是错：落回最新页并标 `anchorMiss`）。
+   * 锚点页一到，再拉一次最新页比最后一条 id：一样就说明这页已经含着最新（不置 anchored），
+   * 否则置 anchored——之后 `tail.changed` 只提示，不自动重拉。
+   */
+  private async loadTail(id: string, anchor: string): Promise<void> {
+    // 能力位没了（重连到旧电脑 / 降级）：不发 anchor，按普通打开
+    const target = anchor !== '' && this.hasFeature(Feature.TailAnchor) ? anchor : '';
+    anchor = target;
     const start = this.slotOf(id);
     start.loading = start.tail === null;
     start.failed = false;
+    start.anchorMiss = false;
     this.setSlot(id, start);
     try {
+      if (anchor !== '') {
+        let anchored: TailLoadResult | null = null;
+        try {
+          anchored = tailLoadOf(await this.request('tail.load', RequestParams.tailAnchor(id, anchor)));
+        } catch (cause) {
+          if (cause instanceof RequestError && cause.error.code === 'not_found') {
+            // 锚点不在最近可读范围：回到底部，并让界面提示一句
+            const missed = this.slotOf(id);
+            missed.anchorId = '';
+            missed.anchorMiss = true;
+            this.setSlot(id, missed);
+            anchored = null;
+          } else {
+            // ArkTS 只允许 throw Error 子类：RequestError 本身就是 Error，原样抛
+            if (cause instanceof Error) {
+              throw cause;
+            }
+            throw new Error(describe(cause));
+          }
+        }
+        if (anchored !== null) {
+          // 拿最新页只看最后一条 id（判断这页是不是已经到最新）；不用它覆盖锚点页
+          let latestId: string = '';
+          try {
+            const latest = tailLoadOf(await this.request('tail.load', RequestParams.session(id)));
+            if (latest !== null && latest.entries.length > 0) {
+              latestId = latest.entries[latest.entries.length - 1].id;
+            }
+          } catch (cause) {
+            this.deps.log('[app] 参照页没读到：' + describe(cause));
+          }
+          const after = this.slotOf(id);
+          after.tail = anchored;
+          after.anchorId = '';
+          // 参照页没读到（限速 / 断线）时按「停在旧消息上」处理：宁可多一颗「回到底部」，
+          // 也不要让下一条 tail.changed 把人从命中那条踢回末尾
+          after.anchored = anchored.entries.length > 0 &&
+            (latestId === '' || anchored.entries[anchored.entries.length - 1].id !== latestId);
+          after.loading = false;
+          after.failed = false;
+          this.setSlot(id, after);
+          return;
+        }
+      }
       const page = tailLoadOf(await this.request('tail.load', RequestParams.session(id)));
       if (page === null) {
         throw new Error('bad tail.load result');
       }
       const after = this.slotOf(id);
       after.tail = mergeLatest(after.tail, page);
+      after.anchorId = '';
       after.loading = false;
       after.failed = false;
       this.setSlot(id, after);
@@ -961,8 +1230,23 @@ export class Controller {
       const after = this.slotOf(id);
       after.loading = false;
       after.failed = after.tail === null;
+      after.anchorId = '';
       this.setSlot(id, after);
     }
+  }
+
+  /** 「回到底部」（锚点模式下的出口）：拉最新页，并恢复 `tail.changed` 的自动重拉 */
+  async backToBottom(): Promise<void> {
+    const id = this.stateValue.openId;
+    if (id === '') {
+      return;
+    }
+    const slot = this.slotOf(id);
+    slot.anchored = false;
+    slot.newBelow = false;
+    slot.anchorId = '';
+    this.setSlot(id, slot);
+    await this.loadTail(id, '');
   }
 
   private async watchTail(id: string): Promise<void> {
@@ -981,7 +1265,7 @@ export class Controller {
     this.tailTimer = setTimeout(() => {
       this.tailTimer = -1;
       if (this.stateValue.openId === id) {
-        this.forget(this.loadTail(id));
+        this.forget(this.loadTail(id, ''));
       }
     }, TAIL_DEBOUNCE_MS);
   }
@@ -1086,6 +1370,86 @@ export class Controller {
     this.replyEvent(ReplyEvent.dismiss(requestId));
   }
 
+  private replyOf(requestId: string): PendingReply | null {
+    const replies = this.stateValue.replies;
+    for (let i = 0; i < replies.length; i += 1) {
+      if (replies[i].requestId === requestId) {
+        return replies[i];
+      }
+    }
+    return null;
+  }
+
+  /** 只改一条排队条的状态（不动别的） */
+  private setReplyStatus(requestId: string, status: string): void {
+    const s = this.stateValue.copy();
+    const replies: PendingReply[] = [];
+    for (let i = 0; i < s.replies.length; i += 1) {
+      const item = s.replies[i];
+      if (item.requestId === requestId) {
+        const next = item.copy();
+        next.status = status;
+        replies.push(next);
+      } else {
+        replies.push(item);
+      }
+    }
+    s.replies = replies;
+    this.commit(s);
+  }
+
+  /**
+   * 撤回一条还在排队的回复（`reply.cancel`）：
+   * - 只有 `queued` 能撤（`sending` 时电脑可能还没排上，点了可能白点）；
+   * - 条子先变 `cancelling`（转圈、禁用重复点击）；
+   * - `{cancelled:true|false}` 都按「已离队」处理成 `cancelled`（条子留着，等用户放回输入框 / 知道了）；
+   * - `conflict`：话已经在 agent 手里，终态失败（不可重试）；
+   * - 断线 / 电脑在退出（`unavailable`）：条子留在队列里，返回 `offline`，重连后可再点；
+   *   限速（`busy`）同样留着，返回 `busy`。
+   * 返回 `CancelOutcome` 的码（界面只拿它挑 `Copy` 里的提示，不在这里拼句子）。
+   */
+  async cancelQueued(requestId: string): Promise<string> {
+    const item = this.replyOf(requestId);
+    if (item === null || item.status !== 'queued') {
+      return CancelOutcome.NotQueued;
+    }
+    if (!this.hasFeature(Feature.ReplyCancel)) {
+      return CancelOutcome.Failed;
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return CancelOutcome.Offline;
+    }
+    this.setReplyStatus(requestId, 'cancelling');
+    try {
+      const result = replyCancelOf(await this.request('reply.cancel', RequestParams.cancel(item.sessionId, requestId)));
+      if (result === null) {
+        throw new Error('bad reply.cancel result');
+      }
+      this.replyEvent(ReplyEvent.cancelled(requestId));
+      return CancelOutcome.Done;
+    } catch (cause) {
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      if (error.code === 'conflict') {
+        this.replyEvent(ReplyEvent.conflict(requestId, error));
+        return CancelOutcome.Done;
+      }
+      // 没撤到：条子留在队列里，不把一个「本来就在排队」的句子画成失败
+      if (this.replyOf(requestId) !== null) {
+        this.setReplyStatus(requestId, 'queued');
+      }
+      if (error.code === 'unavailable' || this.stateValue.link.kind !== LinkKind.Open) {
+        return CancelOutcome.Offline;
+      }
+      if (error.code === 'busy') {
+        return CancelOutcome.Busy;
+      }
+      this.deps.log('[app] 撤回没成：' + describe(cause));
+      return CancelOutcome.Failed;
+    }
+  }
+
   private addReply(pending: PendingReply): void {
     const s = this.stateValue.copy();
     const replies = s.replies.slice();
@@ -1099,7 +1463,7 @@ export class Controller {
     const replies = this.stateValue.replies;
     for (let i = 0; i < replies.length; i += 1) {
       const item = replies[i];
-      if (item.sessionId === sessionId && item.status !== 'sent' && item.status !== 'failed') {
+      if (item.sessionId === sessionId && item.status !== 'sent' && item.status !== 'failed' && item.status !== 'cancelled') {
         count += 1;
       }
     }
@@ -1110,6 +1474,152 @@ export class Controller {
     const s = this.stateValue.copy();
     s.replies = applyReplyEvent(s.replies, event, this.deps.now());
     this.commit(s);
+  }
+
+  // ———————————————————— 全文搜索 ————————————————————
+
+  /**
+   * 搜索页的输入变化 / 重入 / 重连后重搜：
+   * - 输完 350ms 才真发（同一时刻只有一个请求；旧应答按 `generation` 丢弃）；
+   * - 换词清空旧命中与游标；同一个词再调（点刷新 / 重连）保留命中只重拉第一页；
+   * - 不足 2 个码点不发（`idle`，界面提示「至少 2 个字」）；
+   * - 旧电脑（无 `sessions.search`）直接标 `failed/oldHost`（入口本来就不该出现）。
+   */
+  beginSearch(query: string): void {
+    const text = trimToChars(query.trim(), SEARCH_QUERY_MAX);
+    const s = this.stateValue.copy();
+    const changing = text !== s.search.query;
+    s.search.open = true;
+    s.search.query = text;
+    s.search.generation = s.search.generation + 1;
+    s.search.error = '';
+    if (changing) {
+      s.search.hits = [];
+      s.search.cursor = null;
+      s.search.truncated = false;
+      s.search.partialSessions = 0;
+      s.search.stale = false;
+    }
+    s.search.state = countChars(text) >= SEARCH_MIN_CHARS ? 'loading' : 'idle';
+    const generation = s.search.generation;
+    this.commit(s);
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
+    if (s.search.state !== 'loading') {
+      return;
+    }
+    if (!this.hasFeature(Feature.SessionsSearch)) {
+      const failed = this.stateValue.copy();
+      failed.search.state = 'failed';
+      failed.search.error = 'oldHost';
+      this.commit(failed);
+      return;
+    }
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = -1;
+      this.forget(this.runSearch(text, '', generation, 0));
+    }, SEARCH_DEBOUNCE_MS);
+  }
+
+  /** 结果可能陈旧（清单 / 尾部变了）：只标，不自动重搜 */
+  refreshSearch(): void {
+    const st = this.stateValue.search;
+    if (!st.open || st.query === '') {
+      return;
+    }
+    this.beginSearch(st.query);
+  }
+
+  /** 载入更多：拿游标再要一页；没有游标 / 正在读 / 断线都不发 */
+  async searchMore(): Promise<void> {
+    const st = this.stateValue.search;
+    if (!st.open || st.cursor === null || st.state === 'loading' || st.state === 'more') {
+      return;
+    }
+    if (!this.hasFeature(Feature.SessionsSearch)) {
+      return;
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      const offline = this.stateValue.copy();
+      offline.search.state = 'failed';
+      offline.search.error = 'offline';
+      this.commit(offline);
+      return;
+    }
+    const s = this.stateValue.copy();
+    s.search.state = 'more';
+    s.search.error = '';
+    this.commit(s);
+    await this.runSearch(st.query, st.cursor, st.generation, 0);
+  }
+
+  /** 关掉搜索页：丢掉未回来的应答（generation +1），清掉全部结果与查询词 */
+  closeSearch(): void {
+    if (this.searchTimer !== -1) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = -1;
+    }
+    const s = this.stateValue.copy();
+    const generation = s.search.generation + 1;
+    s.search = new SearchState();
+    s.search.generation = generation;
+    this.commit(s);
+  }
+
+  /**
+   * 跑一页搜索。`cursor === ''` 是第一页（替换命中），否则接在后面。
+   * `busy` 退避 2 秒重试一次；游标失效（`bad_request`）从第一页重搜一次；其余按失败显示。
+   */
+  private async runSearch(query: string, cursor: string, generation: number, retry: number): Promise<void> {
+    if (this.stateValue.search.generation !== generation) {
+      return;
+    }
+    try {
+      const result = sessionsSearchOf(
+        await this.request('sessions.search', RequestParams.search(query, cursor, SEARCH_PAGE_LIMIT)));
+      if (result === null) {
+        throw new Error('bad sessions.search result');
+      }
+      const s = this.stateValue.copy();
+      if (s.search.generation !== generation) {
+        return; // 换词 / 关页之后的迟到应答：丢掉
+      }
+      s.search.hits = cursor === '' ? result.hits : s.search.hits.concat(result.hits);
+      s.search.cursor = result.cursor;
+      s.search.truncated = s.search.truncated || result.truncated;
+      s.search.partialSessions = Math.max(s.search.partialSessions, result.partialSessions);
+      s.search.state = 'ready';
+      s.search.error = '';
+      s.search.stale = false;
+      this.commit(s);
+    } catch (cause) {
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      if (this.stateValue.search.generation !== generation) {
+        return;
+      }
+      if (error.code === 'busy' && retry === 0) {
+        setTimeout((): void => {
+          this.forget(this.runSearch(query, cursor, generation, 1));
+        }, SEARCH_BUSY_RETRY_MS);
+        return;
+      }
+      if (error.code === 'bad_request' && cursor !== '' && retry === 0) {
+        // 游标过期（电脑重启 / 换了查询哈希）：从第一页重搜一次
+        this.forget(this.runSearch(query, '', generation, 1));
+        return;
+      }
+      this.deps.log('[app] 搜索没成：' + describe(cause));
+      const s = this.stateValue.copy();
+      s.search.state = 'failed';
+      s.search.error = error.code === 'unavailable'
+        ? 'offline'
+        : (error.code === 'busy' ? 'busy' : 'failed');
+      this.commit(s);
+    }
   }
 
   // ———————————————————— 直通动作 ————————————————————

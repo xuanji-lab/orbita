@@ -36,31 +36,61 @@ const OFFER_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 /** 设备 id：同上 */
 const DEVICE_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 
-/** 手机能调的方法——只有这些 */
+/** 手机能调的方法——只有这些（`reply.cancel` / `sessions.search` 要能力位放行才发） */
 export const MOBILE_METHODS: string[] = [
   'sessions.list',
   'sessions.watch',
   'sessions.unwatch',
+  'sessions.search',
   'tail.load',
   'tail.watch',
   'tail.unwatch',
   'reply',
+  'reply.cancel',
   'stop',
   'unread.clear',
   'ping'
 ];
 
-/** 错误码（不认识的按 internal 处理：电脑比手机新时可能多出一种） */
-const ERROR_CODES: string[] = ['bad_request', 'unauthorized', 'not_found', 'busy', 'too_large', 'unavailable', 'internal'];
+/**
+ * 错误码（不认识的按 internal 处理：电脑比手机新时可能多出一种）。
+ * `conflict`：目标已经被别的动作占住、不能再改（撤回一条已经交给 agent 的回复）。
+ */
+const ERROR_CODES: string[] = [
+  'bad_request',
+  'unauthorized',
+  'not_found',
+  'busy',
+  'too_large',
+  'unavailable',
+  'conflict',
+  'internal'
+];
 
 export interface MobileError {
   code: string;
   message: string;
 }
 
+/**
+ * 电脑自报的身份与能力。`features` 是**加法**：旧电脑不带这个字段，新手机按空数组处理
+ * （入口隐藏、不发送新方法）；新电脑多给几个不认识的名字也不拒。
+ * `pair.prove` 与 `hello` 两处都有，每次重连以 `hello` 为准。
+ */
 export interface HostInfo {
   name: string;
   protocol: number;
+  features: string[];
+}
+
+/** 能力位名（与电脑侧 `MOBILE_FEATURES` 一致） */
+export class Feature {
+  /** 撤回一条还没开始的排队回复 */
+  static readonly ReplyCancel: string = 'reply.cancel';
+  /** 全部消息里的搜索 */
+  static readonly SessionsSearch: string = 'sessions.search';
+  /** 从搜索结果定位到那条消息 */
+  static readonly TailAnchor: string = 'tail.anchor';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
@@ -127,6 +157,48 @@ export interface ReplyQueuedResult {
 
 export interface PingResult {
   now: number;
+}
+
+/** `reply.cancel` 的结果：`false` 不是错误，代表「现在队列里没有它了」 */
+export interface ReplyCancelResult {
+  cancelled: boolean;
+}
+
+/** 一条命中片段（搜索）：`entryId` 可直接当 `tail.load` 的 `anchor` */
+export interface SearchMatch {
+  entryId: string;
+  at: number;
+  kind: string;
+  /** 单行纯文本，两端可能带 `…`；没有偏移，高亮由手机自己找 */
+  snippet: string;
+}
+
+/** 一条会话命中（搜索） */
+export interface SearchHit {
+  sessionId: string;
+  title: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  updatedAt: number;
+  /** 标题命中（正文没命中时 `matches` 为空） */
+  titleMatch: boolean;
+  /** 命中的消息片段，最多 3 条，时间倒序 */
+  matches: SearchMatch[];
+  /** 已扫描范围内还有多少条匹配消息没列出来（== 99 表示「更多」）；**不是**全历史总数 */
+  moreMatches: number;
+  /** 这条会话只扫了最近约 2MB，更早的没扫 */
+  partial: boolean;
+}
+
+/** `sessions.search` 的结果 */
+export interface SessionsSearchResult {
+  hits: SearchHit[];
+  /** null = 没有下一页 */
+  cursor: string | null;
+  /** 清单窗口本身被截断（>200 条 / 30 天外没搜） */
+  truncated: boolean;
+  /** 有几条会话只扫到了最近约 2MB */
+  partialSessions: number;
 }
 
 /**
@@ -222,6 +294,19 @@ interface RawFields {
   images?: Object;
   steps?: Object;
   failed?: Object;
+  features?: Object;
+  cancelled?: Object;
+  query?: Object;
+  cursor?: Object;
+  limit?: Object;
+  hits?: Object;
+  titleMatch?: Object;
+  matches?: Object;
+  snippet?: Object;
+  entryId?: Object;
+  moreMatches?: Object;
+  partial?: Object;
+  partialSessions?: Object;
   pn?: Object;
   N?: Object;
   r?: Object;
@@ -270,6 +355,25 @@ function boolOf(value: Object | null | undefined): boolean | null {
 
 function arrayOf(value: Object | null | undefined): Object[] | null {
   return Array.isArray(value) ? value as Object[] : null;
+}
+
+/**
+ * 能力位：缺席 = 空数组（旧电脑）；非字符串 / 空串的条目丢掉，好的照收。
+ * 能力位只用来放行入口，形状不对最多是「入口不出现」，不该让握手失败。
+ */
+function featuresOf(value: Object | null | undefined): string[] {
+  const list = arrayOf(value);
+  if (list === null) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const name = stringOf(list[i]);
+    if (name !== null && name !== '' && !out.includes(name)) {
+      out.push(name);
+    }
+  }
+  return out;
 }
 
 /** 定长 base64：写法不是规范形、解码后长度不对，都算不认 */
@@ -672,6 +776,121 @@ export function pingOf(value: Object | null | undefined): PingResult | null {
   return now === null ? null : { now };
 }
 
+/** `reply.cancel` 的结果：`{ cancelled }` */
+export function replyCancelOf(value: Object | null | undefined): ReplyCancelResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const cancelled = boolOf(fields.cancelled);
+  return cancelled === null ? null : { cancelled };
+}
+
+/** 一条命中片段；形状不对回 null（由调用方丢掉这一条，不拖垮整页） */
+export function searchMatchOf(value: Object | null | undefined): SearchMatch | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const entryId = stringOf(fields.entryId);
+  const at = nonNegIntOf(fields.at);
+  const kind = stringOf(fields.kind);
+  const snippet = stringOf(fields.snippet);
+  if (entryId === null || entryId === '' || at === null || kind === null || snippet === null) {
+    return null;
+  }
+  return { entryId, at, kind, snippet };
+}
+
+function searchMatchesOf(values: Object[]): SearchMatch[] {
+  const out: SearchMatch[] = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const match = searchMatchOf(values[i]);
+    if (match !== null) {
+      out.push(match);
+    }
+  }
+  return out;
+}
+
+/** 一条会话命中；形状不对回 null（丢掉这一条，其余照收） */
+export function searchHitOf(value: Object | null | undefined): SearchHit | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const sessionId = stringOf(fields.sessionId);
+  const title = stringOf(fields.title);
+  if (sessionId === null || sessionId === '' || title === null) {
+    return null;
+  }
+  let workspaceId: string | null = null;
+  if (fields.workspaceId !== undefined && fields.workspaceId !== null) {
+    workspaceId = stringOf(fields.workspaceId);
+    if (workspaceId === null) {
+      return null;
+    }
+  }
+  let workspaceName: string | null = null;
+  if (fields.workspaceName !== undefined && fields.workspaceName !== null) {
+    workspaceName = stringOf(fields.workspaceName);
+    if (workspaceName === null) {
+      return null;
+    }
+  }
+  const updatedAt = nonNegIntOf(fields.updatedAt);
+  const titleMatch = boolOf(fields.titleMatch);
+  const rawMatches = arrayOf(fields.matches);
+  const moreMatches = nonNegIntOf(fields.moreMatches);
+  const partial = boolOf(fields.partial);
+  if (updatedAt === null || titleMatch === null || rawMatches === null || moreMatches === null || partial === null) {
+    return null;
+  }
+  return {
+    sessionId,
+    title,
+    workspaceId,
+    workspaceName,
+    updatedAt,
+    titleMatch,
+    matches: searchMatchesOf(rawMatches),
+    moreMatches,
+    partial
+  };
+}
+
+/**
+ * `sessions.search` 的结果。外层字段缺一个就整页不认（没有 cursor 就没法翻页）；
+ * 里面坏掉的命中 / 片段只丢那一条——搜索页宁可少一行，也不该整页变成失败。
+ */
+export function sessionsSearchOf(value: Object | null | undefined): SessionsSearchResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const rawHits = arrayOf(fields.hits);
+  const truncated = boolOf(fields.truncated);
+  const partialSessions = nonNegIntOf(fields.partialSessions);
+  if (rawHits === null || truncated === null || partialSessions === null) {
+    return null;
+  }
+  let cursor: string | null = null;
+  if (fields.cursor !== undefined && fields.cursor !== null) {
+    cursor = stringOf(fields.cursor);
+    if (cursor === null) {
+      return null;
+    }
+  }
+  const hits: SearchHit[] = [];
+  for (let i = 0; i < rawHits.length; i += 1) {
+    const hit = searchHitOf(rawHits[i]);
+    if (hit !== null) {
+      hits.push(hit);
+    }
+  }
+  return { hits, cursor, truncated, partialSessions };
+}
+
 // ————————————————————————————————————————————————————————————————
 // 明文段：配对提议 / 证明的结果，hello 的密文
 // ————————————————————————————————————————————————————————————————
@@ -722,7 +941,7 @@ export function pairProveOf(value: Object | null | undefined): PairProveResult |
   if (name === null || protocol === null) {
     return null;
   }
-  return { deviceId, hostProof, host: { name, protocol } };
+  return { deviceId, hostProof, host: { name, protocol, features: featuresOf(hostFields.features) } };
 }
 
 /**
@@ -766,7 +985,9 @@ export function handshakeBodyOf(plain: string): HandshakeReplyResult | null {
   if (name === null || hostProtocol === null) {
     return null;
   }
-  return { ok: true, code: '', message: '', host: { name, protocol: hostProtocol }, protocol };
+  // 旧电脑不带 features → 空数组：入口隐藏、新方法不发，其余照旧
+  const features = featuresOf(hostFields.features);
+  return { ok: true, code: '', message: '', host: { name, protocol: hostProtocol, features }, protocol };
 }
 
 /** `hello` 的密文里解开的东西：`{ pn, name? }`；名字想改才带，可以是空串 */

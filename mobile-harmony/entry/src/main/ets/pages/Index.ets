@@ -26,9 +26,12 @@ import { KeyboardAvoidMode } from '@kit.ArkUI';
 import {
   AppState,
   Boot,
+  CancelOutcome,
   ChatSlot,
   Controller,
+  Feature,
   PendingReply,
+  SearchHit,
   SendProblem,
   SessionSummary,
   TailEntry,
@@ -95,9 +98,29 @@ struct Index {
   @State chatLoading: boolean = false;
   @State chatLoadingOlder: boolean = false;
   @State chatFailed: boolean = false;
-  /** 这条会话的排队条（sending | queued | failed；sent 的由界面自己收起来） */
+  /** 这条会话的排队条（sending | queued | cancelling | cancelled | failed；sent 的由界面自己收起来） */
   @State chatReplies: QueueView[] = [];
   @State chatStopFailed: boolean = false;
+  /** 电脑支持 `reply.cancel`（旧电脑不画撤回入口） */
+  @State canCancel: boolean = false;
+  /** 从搜索结果打开的那条消息 / 正停在旧消息上 / 锚点没找到 / 下面有新消息 */
+  @State chatAnchorId: string = '';
+  @State chatAnchored: boolean = false;
+  @State chatAnchorMiss: boolean = false;
+  @State chatNewBelow: boolean = false;
+  /** 能力位：能搜全部消息 / 能按锚点定位 */
+  @State canSearchAll: boolean = false;
+  @State canTailAnchor: boolean = false;
+  /** 搜索页：开关、词、结果、状态、游标、失败、陈旧、窗口截断 */
+  @State searchOpen: boolean = false;
+  @State searchQuery: string = '';
+  @State searchHits: SearchHit[] = [];
+  @State searchState: string = 'idle';
+  @State searchHasMore: boolean = false;
+  @State searchError: string = '';
+  @State searchStale: boolean = false;
+  @State searchTruncated: boolean = false;
+  @State searchPartialSessions: number = 0;
   /** 窗口内容尺寸（vp）；拿不到窗口时按大屏兜底（900 高 = 不收紧组上限） */
   @State windowWidth: number = 360;
   @State windowHeight: number = 900;
@@ -348,6 +371,19 @@ struct Index {
 
     this.openId = state.openId;
     this.chatStopFailed = state.stopFailed;
+    this.canCancel = state.features.includes(Feature.ReplyCancel);
+    this.canSearchAll = state.features.includes(Feature.SessionsSearch);
+    this.canTailAnchor = state.features.includes(Feature.TailAnchor);
+    // 搜索页：只读 Controller 的那一份（防抖 / 分页 / 陈旧都在那边）
+    this.searchOpen = state.search.open;
+    this.searchQuery = state.search.query;
+    this.searchHits = state.search.hits;
+    this.searchState = state.search.state;
+    this.searchHasMore = state.search.cursor !== null;
+    this.searchError = state.search.error;
+    this.searchStale = state.search.stale;
+    this.searchTruncated = state.search.truncated;
+    this.searchPartialSessions = state.search.partialSessions;
     this.applyOpenSession(state);
 
     // 通知：先观察这次状态（后台完成 / 等你 / 出错），再把已经不再需要的槽收掉
@@ -459,6 +495,10 @@ struct Index {
       this.chatLoadingOlder = false;
       this.chatFailed = false;
       this.chatReplies = [];
+      this.chatAnchorId = '';
+      this.chatAnchored = false;
+      this.chatAnchorMiss = false;
+      this.chatNewBelow = false;
       return;
     }
 
@@ -487,6 +527,10 @@ struct Index {
       this.chatLoading = false;
       this.chatLoadingOlder = false;
       this.chatFailed = false;
+      this.chatAnchorId = '';
+      this.chatAnchored = false;
+      this.chatAnchorMiss = false;
+      this.chatNewBelow = false;
     } else {
       if (slot.tail === null) {
         this.chatEntries = [];
@@ -498,6 +542,10 @@ struct Index {
       this.chatLoading = slot.loading;
       this.chatLoadingOlder = slot.loadingOlder;
       this.chatFailed = slot.failed;
+      this.chatAnchorId = slot.anchorId;
+      this.chatAnchored = slot.anchored;
+      this.chatAnchorMiss = slot.anchorMiss;
+      this.chatNewBelow = slot.newBelow;
     }
 
     // 只取这条会话的排队条：别的会话留在后台，切回来还在
@@ -510,6 +558,7 @@ struct Index {
           text: item.text,
           status: item.status,
           error: item.error === null ? '' : item.error.message,
+          retryable: item.error === null || item.error.code !== 'conflict',
         };
         queue.push(view);
       }
@@ -558,9 +607,14 @@ struct Index {
 
   /** 清单里点了一条：只开数据；导航（单栏 push / 双栏进右栏）由 AppShell 决定 */
   private openSession(id: string): void {
+    this.openAt(id, '');
+  }
+
+  /** 打开一条会话；`anchor` 非空 = 从搜索结果定位到那条消息 */
+  private openAt(id: string, anchor: string): void {
     this.attend.clear(id);
     if (this.controller !== null) {
-      this.controller.openSession(id);
+      this.controller.openSession(id, anchor);
     }
   }
 
@@ -610,6 +664,72 @@ struct Index {
     }
   }
 
+  /** 撤回一条排队回复：结果码交给对话页挑提示（断线 / 限速 / 已交给 agent） */
+  private cancelQueued(requestId: string): Promise<string> {
+    if (this.controller === null) {
+      return Promise.resolve(CancelOutcome.Offline);
+    }
+    return this.controller.cancelQueued(requestId);
+  }
+
+  /** 锚点模式下「回到底部」：拉最新一页、恢复 tail.changed 的自动重拉 */
+  private backToBottom(): void {
+    if (this.controller !== null) {
+      this.controller.backToBottom();
+    }
+  }
+
+  /** 搜索页输入（防抖在 Controller：350ms） */
+  private beginSearch(text: string): void {
+    if (this.controller !== null) {
+      this.controller.beginSearch(text);
+    }
+  }
+
+  /** 清单里点「在全部消息里搜」：查询词带进搜索页 */
+  private searchAll(query: string): void {
+    if (this.controller !== null) {
+      this.controller.beginSearch(query);
+    }
+  }
+
+  private searchMore(): void {
+    if (this.controller !== null) {
+      this.controller.searchMore();
+    }
+  }
+
+  private searchRefresh(): void {
+    if (this.controller !== null) {
+      this.controller.refreshSearch();
+    }
+  }
+
+  private searchClose(): void {
+    if (this.controller !== null) {
+      this.controller.closeSearch();
+    }
+  }
+
+  /**
+   * 打开搜索结果：命中可能不在清单快照里（清单被 200 条截断 / 刚变），交给 Controller 用结果里的
+   * 标题造临时条目；没有 `tail.anchor` 能力位就普通打开（不发旧 host 不认的字段）。
+   */
+  private searchOpenHit(sessionId: string, entryId: string): void {
+    const anchor: string = entryId !== '' && this.canTailAnchor ? entryId : '';
+    if (this.controller === null) {
+      return;
+    }
+    for (let i = 0; i < this.searchHits.length; i += 1) {
+      if (this.searchHits[i].sessionId === sessionId) {
+        this.attend.clear(sessionId);
+        this.controller.openSearchHit(this.searchHits[i], anchor);
+        return;
+      }
+    }
+    this.openAt(sessionId, anchor);
+  }
+
   build() {
     Stack() {
       Column() {
@@ -625,6 +745,7 @@ struct Index {
           listState: this.listState,
           truncated: this.truncated,
           sessions: this.sessions,
+          canSearchAll: this.canSearchAll,
           viewed: this.viewed,
           unread: this.unreadIds,
           notifyBlocked: this.notifyBlocked,
@@ -644,6 +765,20 @@ struct Index {
           chatFailed: this.chatFailed,
           chatReplies: this.chatReplies,
           chatStopFailed: this.chatStopFailed,
+          canCancel: this.canCancel,
+          chatAnchorId: this.chatAnchorId,
+          chatAnchored: this.chatAnchored,
+          chatAnchorMiss: this.chatAnchorMiss,
+          chatNewBelow: this.chatNewBelow,
+          searchOpen: this.searchOpen,
+          searchQuery: this.searchQuery,
+          searchHits: this.searchHits,
+          searchState: this.searchState,
+          searchHasMore: this.searchHasMore,
+          searchError: this.searchError,
+          searchStale: this.searchStale,
+          searchTruncated: this.searchTruncated,
+          searchPartialSessions: this.searchPartialSessions,
           onSelect: (id: string): void => {
             this.openSession(id);
           },
@@ -668,6 +803,28 @@ struct Index {
           },
           onDismiss: (requestId: string): void => {
             this.dismissReply(requestId);
+          },
+          onCancel: (requestId: string): Promise<string> => this.cancelQueued(requestId),
+          onBackToBottom: (): void => {
+            this.backToBottom();
+          },
+          onSearchAll: (query: string): void => {
+            this.searchAll(query);
+          },
+          onSearchQuery: (text: string): void => {
+            this.beginSearch(text);
+          },
+          onSearchMore: (): void => {
+            this.searchMore();
+          },
+          onSearchRefresh: (): void => {
+            this.searchRefresh();
+          },
+          onSearchClose: (): void => {
+            this.searchClose();
+          },
+          onSearchOpen: (sessionId: string, entryId: string): void => {
+            this.searchOpenHit(sessionId, entryId);
           },
           onEnableNotify: (): void => {
             this.enableNotify();

@@ -93,48 +93,77 @@ export function stoppedStatus(): LinkStatus {
 // ————————————————————————————————————————————————————————————————
 
 /**
- * 一个请求的参数。契约里十个方法的参数只有四种形状：
- * 无参（`sessions.list` / `sessions.watch` / `ping` …）、只有 sessionId、带翻页锚点、回复三件套。
+ * 一个请求的参数。契约里方法的参数只有六种形状：
+ * 无参（`sessions.list` / `sessions.watch` / `ping` …）、只有 sessionId、带翻页锚点（`before`）、
+ * 带消息锚点（`anchor`）、回复三件套、撤回、搜索。
  * 用 `kind` 分派而不是索引签名（ArkTS 不支持索引签名）。
  */
 export class RequestParams {
-  /** none | session | tail | reply */
+  /** none | session | tail | anchor | reply | cancel | search */
   readonly kind: string;
   readonly sessionId: string;
   readonly text: string;
   readonly requestId: string;
   readonly before: string;
+  readonly anchor: string;
+  readonly query: string;
+  readonly cursor: string;
+  /** 0 = 不带（电脑按默认 6 条） */
+  readonly limit: number;
 
-  private constructor(kind: string, sessionId: string, text: string, requestId: string, before: string) {
+  private constructor(kind: string, sessionId: string, text: string, requestId: string, before: string,
+    anchor: string, query: string, cursor: string, limit: number) {
     this.kind = kind;
     this.sessionId = sessionId;
     this.text = text;
     this.requestId = requestId;
     this.before = before;
+    this.anchor = anchor;
+    this.query = query;
+    this.cursor = cursor;
+    this.limit = limit;
   }
 
   /** 无参方法：params 缺席（不写空对象） */
   static none(): RequestParams {
-    return new RequestParams('none', '', '', '', '');
+    return new RequestParams('none', '', '', '', '', '', '', '', 0);
   }
 
   /** `{ sessionId }`：`tail.load` 的第一页、`tail.watch`、`tail.unwatch`、`stop`、`unread.clear` */
   static session(sessionId: string): RequestParams {
-    return new RequestParams('session', sessionId, '', '', '');
+    return new RequestParams('session', sessionId, '', '', '', '', '', '', 0);
   }
 
   /** `{ sessionId, before }`：往上翻一页 */
   static tail(sessionId: string, before: string): RequestParams {
-    return new RequestParams('tail', sessionId, '', '', before);
+    return new RequestParams('tail', sessionId, '', '', before, '', '', '', 0);
+  }
+
+  /**
+   * `{ sessionId, anchor }`：从搜索结果那条消息开始读一页（`tail.anchor` 能力位才发；
+   * **不与 `before` 同时发**——新 host 会把两个都给判成 `bad_request`）。
+   */
+  static tailAnchor(sessionId: string, anchor: string): RequestParams {
+    return new RequestParams('anchor', sessionId, '', '', '', anchor, '', '', 0);
   }
 
   /** `{ sessionId, text, requestId }`：回一句 */
   static reply(sessionId: string, text: string, requestId: string): RequestParams {
-    return new RequestParams('reply', sessionId, text, requestId, '');
+    return new RequestParams('reply', sessionId, text, requestId, '', '', '', '', 0);
+  }
+
+  /** `{ sessionId, requestId }`：撤回一条还没开始的排队回复（`requestId` 就是当初 `reply` 的那个） */
+  static cancel(sessionId: string, requestId: string): RequestParams {
+    return new RequestParams('cancel', sessionId, '', requestId, '', '', '', '', 0);
+  }
+
+  /** `{ query, cursor?, limit? }`：在全部消息里搜（换词必须丢旧游标） */
+  static search(query: string, cursor: string, limit: number): RequestParams {
+    return new RequestParams('search', '', '', '', '', '', query, cursor, limit);
   }
 }
 
-// 请求体的四种形状（`JSON.stringify` 要一个声明过的类型）
+// 请求体的各形状（`JSON.stringify` 要一个声明过的类型）
 interface BodyOfNone {
   id: number;
   method: string;
@@ -149,10 +178,26 @@ interface TailParamsBody {
   before: string;
 }
 
+interface AnchorParamsBody {
+  sessionId: string;
+  anchor: string;
+}
+
 interface ReplyParamsBody {
   sessionId: string;
   text: string;
   requestId: string;
+}
+
+interface CancelParamsBody {
+  sessionId: string;
+  requestId: string;
+}
+
+interface SearchParamsBody {
+  query: string;
+  cursor?: string;
+  limit?: number;
 }
 
 interface BodyOfSession {
@@ -167,10 +212,28 @@ interface BodyOfTail {
   params: TailParamsBody;
 }
 
+interface BodyOfAnchor {
+  id: number;
+  method: string;
+  params: AnchorParamsBody;
+}
+
 interface BodyOfReply {
   id: number;
   method: string;
   params: ReplyParamsBody;
+}
+
+interface BodyOfCancel {
+  id: number;
+  method: string;
+  params: CancelParamsBody;
+}
+
+interface BodyOfSearch {
+  id: number;
+  method: string;
+  params: SearchParamsBody;
 }
 
 function requestBodyOf(id: number, method: string, params: RequestParams | null): string {
@@ -186,11 +249,39 @@ function requestBodyOf(id: number, method: string, params: RequestParams | null)
     };
     return JSON.stringify(body);
   }
+  if (params.kind === 'cancel') {
+    const body: BodyOfCancel = {
+      id,
+      method,
+      params: { sessionId: params.sessionId, requestId: params.requestId }
+    };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'search') {
+    // cursor / limit 缺席就不写（旧 host 拒未知字段，空串游标是 `bad_request`）
+    const query: SearchParamsBody = { query: params.query };
+    if (params.cursor !== '') {
+      query.cursor = params.cursor;
+    }
+    if (params.limit > 0) {
+      query.limit = params.limit;
+    }
+    const body: BodyOfSearch = { id, method, params: query };
+    return JSON.stringify(body);
+  }
   if (params.kind === 'tail') {
     const body: BodyOfTail = {
       id,
       method,
       params: { sessionId: params.sessionId, before: params.before }
+    };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'anchor') {
+    const body: BodyOfAnchor = {
+      id,
+      method,
+      params: { sessionId: params.sessionId, anchor: params.anchor }
     };
     return JSON.stringify(body);
   }
@@ -285,6 +376,8 @@ export class HostLink {
   private readonly devicePrivate: Uint8Array;
   private readonly hostPublic: Uint8Array;
   private live: Live | null = null;
+  /** 本次握手拿到的能力位（断开时清空，下次握手重新写） */
+  private hostFeatures: string[] = [];
   private stopped: boolean = true;
   private attempt: number = 0;
   private silentRejects: number = 0;
@@ -316,6 +409,14 @@ export class HostLink {
 
   get isOpen(): boolean {
     return this.live !== null;
+  }
+
+  /**
+   * 本次握手电脑自报的能力位（旧电脑 = 空数组）。每次重连以握手为准：连上时写、断开时清，
+   * 界面拿它决定入口显不显、新字段发不发（`Controller.hasFeature`）。
+   */
+  get features(): string[] {
+    return this.hostFeatures;
   }
 
   start(): void {
@@ -501,6 +602,7 @@ export class HostLink {
         this.ping(live);
       }, this.timing.pingEveryMs);
       const hostName = outcome.host === null ? '' : outcome.host.name;
+      this.hostFeatures = outcome.host === null ? [] : outcome.host.features;
       this.setStatus(openStatus(hostName, this.lastSeenAt));
       this.deps.onOpen();
     } catch (cause) {
@@ -620,6 +722,7 @@ export class HostLink {
   private drop(reason: string): void {
     const live = this.live;
     this.live = null;
+    this.hostFeatures = [];
     if (live === null) {
       return;
     }

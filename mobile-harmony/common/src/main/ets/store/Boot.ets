@@ -70,6 +70,11 @@ export class HostLinkTransport implements Transport {
   request(method: string, params: RequestParams | null): Promise<Object | null> {
     return this.link.request(method, params);
   }
+
+  /** 本次握手（`hello` 应答）电脑自报的能力位；旧电脑是空数组 */
+  features(): string[] {
+    return this.link.features;
+  }
 }
 
 /** 启动入口：组装依赖，交给界面一个 `Controller` */
