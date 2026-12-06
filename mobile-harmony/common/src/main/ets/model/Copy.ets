@@ -138,6 +138,10 @@ export class Copy {
   // 正文里的代码块右上角那颗复制键
   static readonly codeCopy: string = '复制';
   static readonly codeCopied: string = '已复制';
+  /** 长按整条回答复制后的轻提示（正文右下角的小药丸，1.6 秒后自己收） */
+  static readonly replyCopied: string = '已复制';
+  /** 往上翻之后那颗圆形按钮（读屏用；视觉上只有一枚向下箭头） */
+  static readonly backToBottom: string = '回到底部';
 
   static stateWord(state: string): string {
     if (state === 'running') {

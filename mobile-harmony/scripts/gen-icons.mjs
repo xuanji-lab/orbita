@@ -22,6 +22,7 @@ const OUT = join(HERE, '..', 'entry', 'src', 'main', 'ets', 'ui', 'Icons.gen.ets
 
 /** 这一版 app 用到的图标（都用得上，少一个都会画不出来） */
 const ICONS = [
+  'arrow-down',
   'arrow-up',
   'bot',
   'chevron-down',
@@ -143,6 +144,21 @@ function literal(el) {
   return `  { ${parts.join(', ')} },`;
 }
 
+/**
+ * 合并子路径时把每段的首个指令改成绝对指令。
+ *
+ * 一个 SVG 图标的多个 `<path>` 会被拼成一条 commands，而每段 `<path>` 自己的起点是 (0,0)：
+ * 所以段首的 `m19 12` 等价于绝对 `M 19 12`。拼在一起后若还留着小写 m，它就变成相对
+ * **上一段终点** 的位移（arrow-down 的箭头会画到画布外、x 的第二笔也会跑掉）。
+ * 段首指令相对原点就是绝对坐标，统一大写不改变几何。
+ */
+function absoluteStart(d) {
+  if (d === '') return d;
+  const first = d.charAt(0);
+  const upper = first.toUpperCase();
+  return first === upper ? d : upper + d.slice(1);
+}
+
 function build() {
   const table = ICONS.map((name) => ({ name, elements: parseIcon(readFileSync(sourceOf(name), 'utf8'), name) }));
   const lines = [];
@@ -176,7 +192,7 @@ function build() {
     // 合并成一条 path：Shape 只接受静态子节点（不能用 ForEach），
     // 而多子节点又要按 viewPort 缩放，唯一稳的写法是单条 commands + viewPort。
     const merged = entry.elements
-      .map((el) => el.d ?? '')
+      .map((el) => absoluteStart(el.d ?? ''))
       .filter((d) => d !== '')
       .join(' ')
       .replace(/'/g, "\\'");
