@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Orbita 鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "查看和回复电脑上的任务"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Orbita"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "common",
+  "version": "1.0.0",
+  "description": "Orbita 鸿蒙端公共层：协议、状态、模型与设计 token（HAR）。",
+  // 包名与模块名保持一致：hvigor 用「本地依赖名 ∈ 项目模块名」来认领本地 HAR 模块，
+  // 带 scope（@orbita/common）会被判 Missing module info，且 module.json5 的 module.name 不接受 "/"。
+  "main": "Index.ets",
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+  }
+}
