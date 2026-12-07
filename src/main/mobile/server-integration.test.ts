@@ -74,12 +74,12 @@ class Phone {
     socket.on("close", () => this.closeResolve?.());
   }
 
-  static async open(port: number, attempts = 30): Promise<Phone> {
+  static async open(port: number, attempts = 30, headers?: Record<string, string>): Promise<Phone> {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         return await new Promise<Phone>((resolve, reject) => {
-          const socket = new WebSocket(`ws://127.0.0.1:${port}${MOBILE_PATH}`);
+          const socket = new WebSocket(`ws://127.0.0.1:${port}${MOBILE_PATH}`, headers === undefined ? undefined : { headers });
           socket.once("open", () => resolve(new Phone(socket)));
           socket.once("error", reject);
         });
@@ -615,6 +615,56 @@ describe("未认证的连接：全局最多 8 条，同一个来源地址最多�
   });
 });
 
+
+describe("握手的 Origin：只有原生客户端能带非空 Origin 进来", () => {
+  // 鸿蒙实测带的 Origin：@ohos.net.webSocket 强制携带，清不掉
+  const ORIGIN = "http://10.253.103.202";
+
+  /** 不重试：被拒就是被拒，重试只会把「403」拖成别的错 */
+  const handshake = (port: number, headers?: Record<string, string>): Promise<Phone> => Phone.open(port, 1, headers);
+
+  test("非空 Origin、没有 x-orbita-client：403（原有关门不变）", async () => {
+    const { port } = await fixture();
+    await assert.rejects(handshake(port, { Origin: ORIGIN }), /403/);
+    await assert.rejects(handshake(port, { Origin: "https://evil.example" }), /403/);
+  });
+
+  test("非空 Origin + 别的头值：403——放行的依据只有 harmony 这一个精确值", async () => {
+    const { port } = await fixture();
+    // 浏览器也能带自定义握手头（例如 fetch/XHR 的预检头），所以「有头就放」等于放开全部 Origin；
+    // 这几个反例就是把「只认 harmony」钉死的证据
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "other" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "Harmony" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "harmony2" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "" }), /403/);
+  });
+
+  test("非空 Origin + x-orbita-client: harmony：握手成功，直接收到 host.hello，协议照常起步", async () => {
+    const { port } = await fixture();
+    const phone = await handshake(port, { Origin: ORIGIN, "x-orbita-client": "harmony" });
+    phones.push(phone);
+    const hello = await phone.next();
+    assert.equal(hello["type"], "host.hello");
+    assert.equal(hello["v"], MOBILE_PROTOCOL_VERSION);
+    assert.equal(typeof hello["nonce"], "string");
+    assert.equal(Buffer.from(hello["nonce"] as string, "base64").length, MOBILE_CRYPTO.nonceBytes);
+  });
+
+  test("没有 Origin：不带任何头仍然连得上（回归）", async () => {
+    const { port } = await fixture();
+    const phone = await Phone.open(port);
+    phones.push(phone);
+    const hello = await phone.next();
+    assert.equal(hello["type"], "host.hello");
+  });
+
+  test("空串 Origin + harmony：仍按「没有 Origin」放行", async () => {
+    const { port } = await fixture();
+    const phone = await handshake(port, { Origin: "", "x-orbita-client": "harmony" });
+    phones.push(phone);
+    assert.equal((await phone.next())["type"], "host.hello");
+  });
+});
 
 describe("契约备注：形状不对的请求带回自己的 id；hello 之后要等握手应答", () => {
   test("形状不对的请求，应答带请求自己的 id（空文本、多带字段、未知方法）；读不出 id 才是 0，连接不断", async () => {

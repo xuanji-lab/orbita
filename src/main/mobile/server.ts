@@ -4,8 +4,9 @@
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
  *   列出的十二个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
- * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手一律拒
- *   （浏览器网页能跨源连 WebSocket）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
+ * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手只认原生
+ *   客户端（见 `verifyClient` 的注释：浏览器网页能跨源连 WebSocket，鸿蒙原生客户端清不掉
+ *   Origin，用自定义握手头区分）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
  *   （不分来源的话一台主机就能把 8 条占满，真手机连不上——2026-11-25 审查 S1）；10 秒内没过握手
  *   就断；总连接最多 16 条；一台设备只留一条连接（重连顶掉旧的）。
  * - 每个连接的回调整体 try/catch：主进程没有 uncaughtException 兜底，一处抛错整个应用退出。
@@ -103,6 +104,14 @@ interface Connection {
 
 /** 每条连接每秒最多收几帧（契约常量） */
 const FRAME_LIMIT = MOBILE_CRYPTO.maxFramesPerSecond;
+
+/**
+ * 原生客户端在握手里自报身份的请求头：只有原生 app 能加，网页 JS 加不了。
+ * 鸿蒙的 WebSocket 强制带非空 Origin 且清不掉，靠这个头放行；值见下一条。
+ */
+const MOBILE_NATIVE_CLIENT_HEADER = "x-orbita-client";
+/** 鸿蒙原生客户端（`Socket.ets` 里设的同一个值） */
+const MOBILE_NATIVE_CLIENT_HARMONY = "harmony";
 
 /** 对端的来源地址。只绑 IPv4，正常就是点分四段；个别系统把 IPv4 写成 IPv4 映射的 IPv6，按里面的 IPv4 算 */
 function addressOf(request: IncomingMessage): string {
@@ -268,10 +277,15 @@ export class MobileServer {
    * 到 onConnection 把连接记进表之间不让出，所以这里数出来的数是准的
    */
   private verifyClient(info: { origin: string; req: IncomingMessage }, cb: (result: boolean, code?: number, message?: string) => void): void {
-    // 浏览器网页能跨源连 WebSocket：带 Origin 的一律拒（手机端是原生 app，不带）
+    // 浏览器网页能跨源连 WebSocket，所以带 Origin 的握手默认拒。
+    // 例外只有鸿蒙原生客户端：@ohos.net.webSocket 会强制带上非空 Origin 且清不掉，而网页 JS
+    // 无法给 WebSocket 追加自定义请求头——于是 `X-Orbita-Client: harmony` 只能由原生客户端发出，
+    // 可以当作「这是原生 app、不是网页」的标记。缺这个头时行为不变：非空 Origin 一律 403。
     if (info.origin !== undefined && info.origin !== "") {
-      cb(false, 403, "Forbidden");
-      return;
+      if (info.req.headers[MOBILE_NATIVE_CLIENT_HEADER] !== MOBILE_NATIVE_CLIENT_HARMONY) {
+        cb(false, 403, "Forbidden");
+        return;
+      }
     }
     if (this.connections.size >= MOBILE_CRYPTO.maxConnections) {
       cb(false, 503, "Too Many Connections");
