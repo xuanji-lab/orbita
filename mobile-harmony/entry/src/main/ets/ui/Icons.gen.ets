@@ -39,6 +39,8 @@ const CHEVRON_RIGHT: string = 'M 9 18 l 6 -6 l -6 -6';
 
 const CHEVRON_UP: string = 'M 18 15 l -6 -6 l -6 6';
 
+const CHECK: string = 'M 20 6 L 9 17 l -5 -5';
+
 const CIRCLE_STOP: string = 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0';
 
 const CLOCK: string = 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0 M 12 6 v 6 l 4 2';
@@ -54,6 +56,8 @@ const LIST: string = 'M 3 5 h .01 M 3 12 h .01 M 3 19 h .01 M 8 5 h 13 M 8 12 h 
 const SEARCH: string = 'M 21 21 l -4.34 -4.34 M 3 11 a 8 8 0 1 0 16 0 a 8 8 0 1 0 -16 0';
 
 const TRIANGLE_ALERT: string = 'M 21.73 18 l -8 -14 a 2 2 0 0 0 -3.48 0 l -8 14 A 2 2 0 0 0 4 21 h 16 a 2 2 0 0 0 1.73 -3 M 12 9 v 4 M 12 17 h .01';
+
+const UNDO_2: string = 'M 9 14 L 4 9 l 5 -5 M 4 9 h 10.5 a 5.5 5.5 0 0 1 5.5 5.5 a 5.5 5.5 0 0 1 -5.5 5.5 H 11';
 
 const WIFI_OFF: string = 'M 12 20 h .01 M 8.5 16.429 a 5 5 0 0 1 7 0 M 5 12.859 a 10 10 0 0 1 5.17 -2.69 M 19 12.859 a 10 10 0 0 0 -2.007 -1.523 M 2 8.82 a 15 15 0 0 1 4.177 -2.643 M 22 8.82 a 15 15 0 0 0 -11.288 -3.764 M 2 2 l 20 20';
 
@@ -85,6 +89,9 @@ export function iconPath(name: string): string {
   if (name === 'chevron-up') {
     return CHEVRON_UP;
   }
+  if (name === 'check') {
+    return CHECK;
+  }
   if (name === 'circle-stop') {
     return CIRCLE_STOP;
   }
@@ -108,6 +115,9 @@ export function iconPath(name: string): string {
   }
   if (name === 'triangle-alert') {
     return TRIANGLE_ALERT;
+  }
+  if (name === 'undo-2') {
+    return UNDO_2;
   }
   if (name === 'wifi-off') {
     return WIFI_OFF;

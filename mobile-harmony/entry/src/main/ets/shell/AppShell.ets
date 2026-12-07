@@ -22,18 +22,29 @@
  * 宽 → 窄时栈顶的 `chat` 自然成为「push 到对话」的等价状态；窄 → 宽时栈顶的 `chat` 落到右栏。
  */
 import { common } from '@kit.AbilityKit';
-import { Copy, Metrics, SendProblem, SessionSummary, TailEntry, paletteOf } from 'common';
+import {
+  CancelOutcome,
+  Copy,
+  Metrics,
+  SearchHit,
+  SendProblem,
+  SessionSummary,
+  TailEntry,
+  paletteOf
+} from 'common';
 import { BreakpointName, isSplitBreakpoint, readWidthOf } from './Breakpoint';
 import { isEscape } from './Keys';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
 import { ListScreen } from '../ui/ListScreen';
 import { PairScreen } from '../ui/PairScreen';
 import { PanelEmpty } from '../ui/PanelEmpty';
+import { SearchScreen } from '../ui/SearchScreen';
 import { Probe } from '../pages/Probe';
 
 /** 路由名：只在 shell 里用，不写进别处 */
 class ShellRoute {
   static readonly Chat: string = 'chat';
+  static readonly Search: string = 'search';
   static readonly Probe: string = 'probe';
 }
 
@@ -65,6 +76,8 @@ export struct AppShell {
   @Prop listState: string = 'loading';
   @Prop truncated: boolean = false;
   @Prop sessions: SessionSummary[] = [];
+  /** 电脑支持 `sessions.search`（清单末尾的「在全部消息里搜」入口） */
+  @Prop canSearchAll: boolean = false;
   /** 这次打开过的「跑完 / 出错」 */
   @Prop viewed: string[] = [];
   /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
@@ -93,6 +106,29 @@ export struct AppShell {
   @Prop chatFailed: boolean = false;
   @Prop chatReplies: QueueView[] = [];
   @Prop chatStopFailed: boolean = false;
+  /** 电脑支持 `reply.cancel`（旧电脑不画撤回入口） */
+  @Prop canCancel: boolean = false;
+  /** 从搜索结果打开的那条消息（'' = 不是） */
+  @Prop chatAnchorId: string = '';
+  /** 正停在一页旧消息上（`tail.changed` 只提示，不自动重拉） */
+  @Prop chatAnchored: boolean = false;
+  /** 锚点不在最近可读范围（已回到底部） */
+  @Prop chatAnchorMiss: boolean = false;
+  /** 锚点模式下下面有新消息到了 */
+  @Prop chatNewBelow: boolean = false;
+
+  // —————————————————— 搜索页 ——————————————————
+  /** 搜索页开着没有（开着但输入为空也算） */
+  @Prop @Watch('onLayoutChanged') searchOpen: boolean = false;
+  @Prop searchQuery: string = '';
+  @Prop searchHits: SearchHit[] = [];
+  /** idle | loading | more | ready | failed */
+  @Prop searchState: string = 'idle';
+  @Prop searchHasMore: boolean = false;
+  @Prop searchError: string = '';
+  @Prop searchStale: boolean = false;
+  @Prop searchTruncated: boolean = false;
+  @Prop searchPartialSessions: number = 0;
 
   // —————————————————— 动作（数据仍在父页面的 Controller） ——————————————————
   /** 选一条会话：父页面只开数据（`Controller.openSession`） */
@@ -116,6 +152,28 @@ export struct AppShell {
   onLoadEarlier: () => void = () => {
   };
   onDismiss: (requestId: string) => void = () => {
+  };
+  /** 撤回一条排队回复；回 `CancelOutcome` 的码（'' = 已处理） */
+  onCancel: (requestId: string) => Promise<string> = (): Promise<string> => {
+    return Promise.resolve(CancelOutcome.Done);
+  };
+  /** 锚点模式下「回到底部」：拉最新一页并恢复自动重拉 */
+  onBackToBottom: () => void = () => {
+  };
+  /** 清单里点「在全部消息里搜」 */
+  onSearchAll: (query: string) => void = () => {
+  };
+  /** 搜索页输入变化（防抖在 Controller） */
+  onSearchQuery: (text: string) => void = () => {
+  };
+  onSearchMore: () => void = () => {
+  };
+  onSearchRefresh: () => void = () => {
+  };
+  onSearchClose: () => void = () => {
+  };
+  /** 打开搜索结果（`entryId` 空 = 只开会话） */
+  onSearchOpen: (sessionId: string, entryId: string) => void = () => {
   };
   /** 用户主动点「开启通知」 */
   onEnableNotify: () => void = () => {
@@ -175,6 +233,9 @@ export struct AppShell {
     if (this.topName() === ShellRoute.Chat) {
       return;
     }
+    if (this.topName() === ShellRoute.Chat) {
+      return; // 已经是右栏这一页：不重推，免得对话页重建
+    }
     if (this.stack.size() === 0) {
       this.stack.pushPath({ name: ShellRoute.Chat }, false);
     } else {
@@ -196,7 +257,11 @@ export struct AppShell {
     }
   }
 
-  /** 收敛到目标状态；所有入口（选中、关掉、断点变化、配对状态变化）都调它 */
+  /**
+   * 收敛到目标状态；所有入口（选中、关掉、断点变化、配对状态变化、搜索开合）都调它。
+   * 搜索页是**底座**：开着时单栏是「清单 → 搜索」，双栏是右栏；从搜索结果打开的对话叠在搜索之上，
+   * 返回先回搜索结果，而不是直接回清单。
+   */
   private sync(): void {
     if (!this.isPaired()) {
       // 没配对：清单之外的东西都不该留着（重新配对时 phase 会退回 pair）
@@ -205,17 +270,71 @@ export struct AppShell {
       }
       return;
     }
+    if (this.topName() === ShellRoute.Probe) {
+      return; // 探针叠在最上层，不动它
+    }
     if (this.split()) {
-      if (this.topName() === ShellRoute.Probe) {
-        return; // 探针叠在最上层，不动它
-      }
-      this.showChat();
+      this.syncSplitView();
+    } else {
+      this.syncStackView();
+    }
+  }
+
+  /** 栈收敛成「[search] 或 [search, chat]」；不需要 search 的那一页去掉 */
+  private settleSearchStack(): void {
+    let names: string[] = this.stack.getAllPathName();
+    if (names.length === 0 || names[0] !== ShellRoute.Search) {
+      this.stack.clear(false);
+      this.stack.pushPath({ name: ShellRoute.Search }, false);
+      names = this.stack.getAllPathName();
+    }
+    // 已经是目标形态就别重推（重推会让对话页重建，草稿与阅读位置全丢）
+    if (this.openId === '' && names.length === 1) {
+      return;
+    }
+    if (this.openId !== '' && names.length === 2 && names[1] === ShellRoute.Chat) {
+      return;
+    }
+    while (names.length > 1) {
+      this.stack.pop(false);
+      names = this.stack.getAllPathName();
+    }
+    if (this.openId !== '') {
+      this.stack.pushPath({ name: ShellRoute.Chat }, false);
+    }
+  }
+
+  /** 单栏：清单是 Navigation 的根；搜索开着时推搜索，对话再推在搜索上面 */
+  private syncStackView(): void {
+    if (this.searchOpen) {
+      this.settleSearchStack();
       return;
     }
     if (this.openId === '') {
-      this.dropChat();
+      const top: string = this.topName();
+      if (top === ShellRoute.Chat || top === ShellRoute.Search) {
+        this.stack.pop();
+      }
+      return;
+    }
+    if (this.topName() !== ShellRoute.Chat) {
+      this.stack.pushPath({ name: ShellRoute.Chat });
+    }
+  }
+
+  /** 双栏：右栏永远有一页（搜索 / 对话 / 空态）；搜索在底、对话叠在它上面 */
+  private syncSplitView(): void {
+    if (this.searchOpen) {
+      this.settleSearchStack();
+      return;
+    }
+    if (this.topName() === ShellRoute.Chat) {
+      return; // 已经是右栏这一页：不重推，免得对话页重建
+    }
+    if (this.stack.size() === 0) {
+      this.stack.pushPath({ name: ShellRoute.Chat }, false);
     } else {
-      this.pushChat();
+      this.stack.replacePath({ name: ShellRoute.Chat }, false);
     }
   }
 
@@ -237,6 +356,11 @@ export struct AppShell {
   /** 清单里点了一条：先开数据，再按模式导航（不等 @Watch，同一拍里就完成） */
   private select(id: string): void {
     this.onSelect(id);
+    if (this.searchOpen) {
+      // 搜索占着底：等 @Watch 收敛成 [search, chat]，不能把搜索页 replace 掉
+      this.later();
+      return;
+    }
     if (this.split()) {
       this.showChat();
     } else {
@@ -244,14 +368,27 @@ export struct AppShell {
     }
   }
 
-  /** 对话页返回：双栏只清右栏（不退出清单），单栏退回清单 */
+  /** 对话页返回：搜索开着回搜索结果；双栏只清右栏（不退出清单）；单栏退回清单 */
   private backFromChat(): void {
     this.onClose();
+    if (this.searchOpen) {
+      this.later();
+      return;
+    }
     if (this.split()) {
       this.showChat(); // 栈不动：chat 页在没有 openId 时画空态
       return;
     }
     this.dropChat();
+  }
+
+  /** 搜索页返回：关搜索（双栏里开着的对话一并收起），回到清单 */
+  private backFromSearch(): void {
+    if (this.openId !== '') {
+      this.onClose();
+    }
+    this.onSearchClose();
+    this.later();
   }
 
   /** 探针返回：退回下面那一层（双栏里是对话页 / 空态，单栏里是清单） */
@@ -293,8 +430,13 @@ export struct AppShell {
         hostName: this.hostName,
         address: this.address,
         lastSyncAt: this.lastSyncAt,
+        canSearchAll: this.canSearchAll,
         onOpenSession: (id: string) => {
           this.select(id);
+        },
+        onSearchAll: (query: string) => {
+          this.onSearchAll(query);
+          this.later();
         },
         onRetry: () => {
           this.onRetry();
@@ -345,6 +487,11 @@ export struct AppShell {
       failed: this.chatFailed,
       replies: this.chatReplies,
       stopFailed: this.chatStopFailed,
+      canCancel: this.canCancel,
+      anchorId: this.chatAnchorId,
+      anchored: this.chatAnchored,
+      anchorMiss: this.chatAnchorMiss,
+      newBelow: this.chatNewBelow,
       contentMaxWidth: this.chatMaxWidth(),
       onBack: () => {
         this.backFromChat();
@@ -361,6 +508,10 @@ export struct AppShell {
       },
       onDismiss: (requestId: string) => {
         this.onDismiss(requestId);
+      },
+      onCancel: (requestId: string): Promise<string> => this.onCancel(requestId),
+      onBackToBottom: () => {
+        this.onBackToBottom();
       },
     })
   }
@@ -398,6 +549,43 @@ export struct AppShell {
         } else {
           this.backFromChat();
         }
+        return true;
+      })
+    } else if (name === ShellRoute.Search) {
+      NavDestination() {
+        SearchScreen({
+          dark: this.dark,
+          wide: this.split(),
+          linkKind: this.linkKind,
+          query: this.searchQuery,
+          hits: this.searchHits,
+          state: this.searchState,
+          hasMore: this.searchHasMore,
+          error: this.searchError,
+          stale: this.searchStale,
+          truncated: this.searchTruncated,
+          partialSessions: this.searchPartialSessions,
+          onQuery: (text: string) => {
+            this.onSearchQuery(text);
+          },
+          onMore: () => {
+            this.onSearchMore();
+          },
+          onRefresh: () => {
+            this.onSearchRefresh();
+          },
+          onClose: () => {
+            this.backFromSearch();
+          },
+          onOpen: (sessionId: string, entryId: string) => {
+            this.onSearchOpen(sessionId, entryId);
+            this.later();
+          },
+        })
+      }
+      .hideTitleBar(true)
+      .onBackPressed((): boolean => {
+        this.backFromSearch();
         return true;
       })
     } else if (name === ShellRoute.Probe) {

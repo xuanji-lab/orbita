@@ -15,13 +15,13 @@
  * 混淆后符号名也会漂），这里按显式清单导出，新增符号要在这里登记一行。
  */
 
-// 协议：清单与尾部的线格式（界面直接渲染这两类结构）
-export { SessionSummary, TailEntry } from './src/main/ets/protocol/Wire';
+// 协议：清单与尾部的线格式（界面直接渲染这两类结构）；能力位名（入口按它显示）
+export { Feature, SearchHit, SearchMatch, SessionSummary, TailEntry } from './src/main/ets/protocol/Wire';
 // 协议探针：Probe 页跑的那组已知答案
 export { runVectors, VectorResult } from './src/main/ets/protocol/Vectors';
 
 // 状态：界面只读 AppState、只发动作给 Controller
-export { AppState, ChatSlot, Controller, PendingReply, SendProblem } from './src/main/ets/store/Controller';
+export { AppState, CancelOutcome, ChatSlot, Controller, PendingReply, SearchState, SendProblem } from './src/main/ets/store/Controller';
 // 启动装配：new Boot(...) 拿到唯一的 Controller
 export { Boot } from './src/main/ets/store/Boot';
 

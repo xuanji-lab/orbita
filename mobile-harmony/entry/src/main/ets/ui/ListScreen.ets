@@ -71,6 +71,19 @@ const ROW_ID_PREFIX: string = 'list-row-';
 /** 滚动容器 id：同上，比上下边用 */
 const SCROLL_ID: string = 'list-scroll';
 
+/** 码点数（不按 UTF-16 单元数：emoji 算一个） */
+function codePoints(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
 @Component
 export struct ListScreen {
   @Prop dark: boolean = false;
@@ -95,7 +108,12 @@ export struct ListScreen {
   @Prop hostName: string = '';
   @Prop address: string = '';
   @Prop lastSyncAt: number = 0;
+  /** 电脑支持 `sessions.search`：本地查询≥ 2 字时在结果末尾给一个「在全部消息里搜」 */
+  @Prop canSearchAll: boolean = false;
   onOpenSession: (id: string) => void = () => {
+  };
+  /** 进搜索页，用当前本地查询词去搜电脑上的全部消息 */
+  onSearchAll: (query: string) => void = () => {
   };
   onRetry: () => void = () => {
   };
@@ -795,6 +813,12 @@ export struct ListScreen {
               ForEach(this.results(), (row: SessionSummary) => {
                 this.rowItem(row)
               }, (row: SessionSummary) => row.id)
+            }
+            // 本地只搜标题 / 最后一句 / 工作区名；不够时去电脑上搜全部消息（旧电脑不显示这个入口）
+            if (this.canSearchAll && codePoints(this.query.trim()) >= 2) {
+              this.foldRow('search', Copy.searchAll(this.query.trim()), () => {
+                this.onSearchAll(this.query.trim());
+              })
             }
           } else {
             // 四组

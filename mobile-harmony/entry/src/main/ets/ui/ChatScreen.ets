@@ -33,6 +33,7 @@
  */
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  CancelOutcome,
   Copy,
   MONO,
   Metrics,
@@ -56,10 +57,12 @@ import { ReadPos, sessionMemory } from '../store/SessionMemory';
 export interface QueueView {
   requestId: string;
   text: string;
-  /** sending | queued | sent | failed */
+  /** sending | queued | cancelling | cancelled | sent | failed */
   status: string;
   /** failed 时的原因（'' = 没有） */
   error: string;
+  /** failed 时还能不能重发（`conflict` = 已经交给 agent，撤不回也不该重发，终态） */
+  retryable: boolean;
 }
 
 /** 尾部一条的种类（契约值，见 `protocol/Wire.ets` 的 `TailEntry.kind`） */
@@ -98,6 +101,16 @@ export struct ChatScreen {
   @Prop failed: boolean = false;
   /** 这条会话的排队条（sent 的不画，由这里过滤） */
   @Prop replies: QueueView[] = [];
+  /** 电脑支持 `reply.cancel` 吗（父页面按能力位算好；旧电脑不画撤回入口） */
+  @Prop canCancel: boolean = false;
+  /** 从搜索结果打开的锚点那条消息（'' = 不是锚点模式；到货后由 Controller 清掉） */
+  @Prop @Watch('onAnchorChanged') anchorId: string = '';
+  /** 正停在一页旧消息上：`tail.changed` 只标「有新消息」，不自动重拉 */
+  @Prop @Watch('onAnchoredChanged') anchored: boolean = false;
+  /** 锚点不在最近可读范围（已回到底部）：顶部提示一句 */
+  @Prop @Watch('onAnchorMissChanged') anchorMiss: boolean = false;
+  /** 锚点模式下下面有新消息到了 */
+  @Prop newBelow: boolean = false;
   /** 停止没成功的那句红字（Controller 里只在再停一次 / 换会话时清，这里点「知道了」先收起） */
   @Prop @Watch('onStopFailedChanged') stopFailed: boolean = false;
   /** 正文与输入台的宽上限（vp；0 = 不限，手机上就是窗宽）；平板双栏里右栏很宽时用它居中 */
@@ -116,6 +129,13 @@ export struct ChatScreen {
   };
   onDismiss: (requestId: string) => void = () => {
   };
+  /** 撤回一条排队回复；回 `CancelOutcome` 的码（'' = 已处理） */
+  onCancel: (requestId: string) => Promise<string> = (): Promise<string> => {
+    return Promise.resolve(CancelOutcome.Done);
+  };
+  /** 锚点模式下「回到底部」：拉最新一页、恢复自动重拉 */
+  onBackToBottom: () => void = () => {
+  };
 
   @State draft: string = '';
   /** 输入台上方那条「发送失败 · 重试」的文字（'' = 没有） */
@@ -128,6 +148,20 @@ export struct ChatScreen {
   @State copyHint: boolean = false;
   /** 往上翻了、不在底部：正文右下角露一枚「回到底部」 */
   @State jumpVisible: boolean = false;
+  /** 撤回没成的一条轻提示（'' = 不显示；断线 / 限速 / 其余失败各一句） */
+  @State cancelHint: string = '';
+  /** 轻提示的收起定时器（-1 = 没有） */
+  private cancelHintTimer: number = -1;
+  /** 锚点页还没到：这期间不恢复上次阅读位置 */
+  private anchorPending: boolean = false;
+  /** 锚点页到了之后已经滚到顶部（只滚一次） */
+  private anchorScrolled: boolean = false;
+  /** 顶部「锚点没找到」提示的收起定时器（-1 = 没有） */
+  private anchorMissTimer: number = -1;
+  /** 顶部那句「这条消息不在最近可读范围」还显不显 */
+  @State anchorMissHint: boolean = false;
+  /** 刚刚离开锚点模式（点了「回到底部」）：拉完最新页要滚到末尾 */
+  private wasAnchored: boolean = false;
   private scroller: Scroller = new Scroller();
   /** 现在这一屏的草稿 / 阅读位置记在哪条会话名下（'' = 没有会话） */
   private boundSession: string = '';
@@ -146,6 +180,123 @@ export struct ChatScreen {
     if (this.copyTimer >= 0) {
       clearTimeout(this.copyTimer);
       this.copyTimer = -1;
+    }
+    if (this.cancelHintTimer >= 0) {
+      clearTimeout(this.cancelHintTimer);
+      this.cancelHintTimer = -1;
+    }
+    if (this.anchorMissTimer >= 0) {
+      clearTimeout(this.anchorMissTimer);
+      this.anchorMissTimer = -1;
+    }
+  }
+
+  /** 锚点模式（还没到货 / 正停在旧消息上）：跳过阅读位置恢复，新消息不自动拉 */
+  private anchorMode(): boolean {
+    return this.anchorId !== '' || this.anchored;
+  }
+
+  /**
+   * 锚点变了（从搜索结果打开）：压住阅读位置恢复（否则会被滚到上次读到的位置而不是命中那条），
+   * 并把「还没滚过」的标记重新立起来。
+   */
+  private onAnchorChanged(): void {
+    if (this.anchorId !== '') {
+      this.anchorPending = true;
+      this.anchorScrolled = false;
+      this.pendingRestore = false;
+      this.restoreScheduled = false;
+      this.jumpVisible = false;
+      this.scrollToAnchor();
+    }
+  }
+
+  /**
+   * 离开锚点模式（点「回到底部」或重新打开）：最新页到了以后滚到末尾。
+   * 这里不直接判 `isAtEnd`——从旧页换到最新页时高度先变，这一拍还看不出到底。
+   */
+  private onAnchoredChanged(): void {
+    if (this.anchored) {
+      this.wasAnchored = true;
+      return;
+    }
+    if (this.wasAnchored) {
+      this.wasAnchored = false;
+      this.scrollToBottom();
+    }
+  }
+
+  /** 锚点没找到（已回到底部）：顶部提示几秒，并把视图带到最新 */
+  private onAnchorMissChanged(): void {
+    if (!this.anchorMiss) {
+      return;
+    }
+    this.anchorMissHint = true;
+    if (this.anchorMissTimer >= 0) {
+      clearTimeout(this.anchorMissTimer);
+    }
+    this.anchorMissTimer = setTimeout((): void => {
+      this.anchorMissHint = false;
+      this.anchorMissTimer = -1;
+    }, 4000);
+    setTimeout((): void => {
+      this.scrollToBottom();
+    }, 80);
+  }
+
+  /** 撤回没成 / 断线时那一行轻提示：只露几秒，不占常驻位置 */
+  private showCancelHint(text: string): void {
+    this.cancelHint = text;
+    if (this.cancelHintTimer >= 0) {
+      clearTimeout(this.cancelHintTimer);
+    }
+    this.cancelHintTimer = setTimeout((): void => {
+      this.cancelHint = '';
+      this.cancelHintTimer = -1;
+    }, 2600);
+  }
+
+  /**
+   * 点「撤回」：条子先由 Controller 变成 `cancelling`（转圈、不重复点），结果回来时按码提醒。
+   * 已经切到别的会话时，把原文记回那句自己的会话名下（没草稿才写，不盖用户新写的字）。
+   */
+  private cancel(item: QueueView): void {
+    const sessionId: string = this.sessionId;
+    this.onCancel(item.requestId).then((outcome: string): void => {
+      if (outcome === CancelOutcome.Offline) {
+        this.showCancelHint(Copy.cancelOffline);
+      } else if (outcome === CancelOutcome.Busy) {
+        this.showCancelHint(Copy.cancelBusy);
+      } else if (outcome === CancelOutcome.Failed) {
+        this.showCancelHint(Copy.cancelFailed);
+      } else if (outcome === CancelOutcome.Done && this.boundSession !== sessionId) {
+        // 已经切走了：原文回它自己那条会话的草稿（回来还能接着发）
+        if (sessionId !== '' && sessionMemory.draftOf(sessionId) === '') {
+          sessionMemory.setDraft(sessionId, item.text);
+        }
+      }
+    }, (): void => {
+      this.showCancelHint(Copy.cancelFailed);
+    });
+  }
+
+  /**
+   * 「放回输入框」：输入框为空就整句放回；已经有字就追加到末尾（空一行），绝不覆盖用户刚写的。
+   * 已经因为切走而被自动放回过的（草稿就是这句），再点不多加一份。
+   */
+  private restore(item: QueueView): void {
+    const text: string = item.text;
+    if (text === '' || this.draft === text) {
+      return;
+    }
+    if (this.draft.trim() === '') {
+      this.draft = text;
+    } else {
+      this.draft = `${this.draft.replace(/\s+$/, '')}\n\n${text}`;
+      this.showCancelHint(Copy.cancelAppended);
+    }
+    if (this.boundSession !== '') {
+      sessionMemory.setDraft(this.boundSession, this.draft);
     }
   }
 
@@ -334,7 +485,10 @@ export struct ChatScreen {
     this.copyHint = false;
     this.jumpVisible = false;
     this.draft = sessionMemory.draftOf(next);
-    this.pendingRestore = next !== '';
+    // 锚点模式（从搜索结果打开）不恢复上次阅读位置：先停在命中那条
+    this.anchorPending = this.anchorId !== '';
+    this.anchorScrolled = false;
+    this.pendingRestore = next !== '' && this.anchorId === '';
     this.restoreScheduled = false;
     if (next !== '') {
       this.applyRestore();
@@ -352,7 +506,7 @@ export struct ChatScreen {
     }
   }
 
-  /** 已经发出去的（sent）不画：那句话已经进了转录，条子收起 */
+  /** 已发出去的（sent）不画：那句话已经进了转录，条子收起 */
   private queued(): QueueView[] {
     return this.replies.filter((item: QueueView) => item.status !== 'sent');
   }
@@ -426,6 +580,10 @@ export struct ChatScreen {
     if (this.boundSession === '' || this.boundSession !== this.sessionId || this.entries.length === 0) {
       return;
     }
+    // 锚点页停在旧消息上：这里的位置与「最新一页」不是一套坐标，不拿它去覆盖下次的恢复
+    if (this.anchorMode()) {
+      return;
+    }
     const y: number = this.scroller.currentOffset().yOffset;
     sessionMemory.setPos(this.boundSession, this.scroller.isAtEnd() ? -1 : y, this.entries.length, this.lastId());
   }
@@ -451,6 +609,12 @@ export struct ChatScreen {
    * 把恢复的位置压到底）。
    */
   private applyRestore(): void {
+    if (this.anchorMode()) {
+      // 锚点模式：恢复阅读位置会把用户从命中那条带走，直接放弃
+      this.pendingRestore = false;
+      this.restoreScheduled = false;
+      return;
+    }
     if (!this.pendingRestore || this.restoreScheduled || this.loading || this.failed) {
       return;
     }
@@ -506,6 +670,21 @@ export struct ChatScreen {
     }
   }
 
+  /** 锚点页第一条就是命中那条：滚到顶部，只滚一次 */
+  private scrollToAnchor(): void {
+    if (this.anchorScrolled || this.entries.length === 0 || this.entries[0].id !== this.anchorId) {
+      return;
+    }
+    this.anchorScrolled = true;
+    this.anchorPending = false;
+    this.jumpVisible = false;
+    try {
+      this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    } catch (e) {
+      // 还没排版完就算了：`onAppear` / 下一次 entries 变化会再来一次
+    }
+  }
+
   /** 尾部读完了：刚换会话时压着的恢复在这里做 */
   private onLoadingChanged(): void {
     if (!this.loading && this.pendingRestore) {
@@ -514,6 +693,26 @@ export struct ChatScreen {
   }
 
   private onEntriesChanged(): void {
+    if (this.anchorId !== '') {
+      // 锚点页到了：把命中那条（页首）滚到顶部
+      this.scrollToAnchor();
+      return;
+    }
+    if (this.anchored) {
+      // 锚点页到了（`anchorId` 已由 Controller 清掉）：页首就是命中那条，滚到顶部（只滚一次）
+      if (!this.anchorScrolled && this.entries.length > 0) {
+        this.anchorScrolled = true;
+        this.anchorPending = false;
+        this.jumpVisible = false;
+        try {
+          this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+        } catch (e) {
+          // 还没排版完：下一次 entries 变化或 onAppear 再来
+        }
+      }
+      // 停在旧消息上：后面到了新消息也不自动拉、不抢位置
+      return;
+    }
     if (this.pendingRestore) {
       this.applyRestore();
       return;
@@ -538,6 +737,10 @@ export struct ChatScreen {
   }
 
   private scrollToBottom(): void {
+    // 锚点页停在旧消息上：不要因为新消息 / 发送成功就把人带离命中那条
+    if (this.anchorMode()) {
+      return;
+    }
     // 定时器里再确认一次还停在同一条会话：输完字立刻切走时，这两个补滚不能把新会话的
     // 阅读位置撞掉（它可能正在恢复中途）
     const target: string = this.sessionId;
@@ -619,15 +822,22 @@ export struct ChatScreen {
     }
   }
 
-  /** 排队条：在跑时回的那句「这一轮跑完后发出」；正在发时转圈；没发出去变红，点「知道了」收起 */
+  /**
+   * 排队条：在跑时回的那句「这一轮跑完后发出」；正在发 / 正在撤回时转圈；
+   * `queued` 行尾一颗「撤回」（电脑支持 `reply.cancel` 时才有）；
+   * `cancelled` 写「已撤回」+「放回输入框」/「知道了」；`failed` 变红，能重发的才给「重试」
+   * （`conflict` = 已经交给 agent，终态，只给「知道了」）。
+   */
   @Builder
   queueBar(item: QueueView) {
     Row({ space: Metrics.s2 }) {
-      if (item.status === 'sending') {
+      if (item.status === 'sending' || item.status === 'cancelling') {
         LoadingProgress()
           .width(14)
           .height(14)
           .color(paletteOf(this.dark).textTertiary)
+      } else if (item.status === 'cancelled') {
+        Icon({ name: 'check', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
       } else {
         Icon({
           name: item.status === 'failed' ? 'triangle-alert' : 'clock',
@@ -635,7 +845,7 @@ export struct ChatScreen {
           color: item.status === 'failed' ? paletteOf(this.dark).danger : paletteOf(this.dark).textTertiary,
         })
       }
-      Text(item.status === 'failed' ? Copy.replyFailed(item.error) : item.text)
+      Text(this.queueText(item))
         .fontSize(Metrics.fontSizeSm)
         .fontColor(item.status === 'failed' ? paletteOf(this.dark).danger : paletteOf(this.dark).textSecondary)
         .maxLines(1)
@@ -643,38 +853,100 @@ export struct ChatScreen {
         .layoutWeight(1)
         .textAlign(TextAlign.Start)
       if (item.status === 'failed') {
-        Text(Copy.retry)
-          .fontSize(Metrics.fontSizeSm)
-          .fontWeight(Metrics.weightSemibold)
-          .fontColor(paletteOf(this.dark).danger)
-          .height(TOUCH)
-          .padding({ left: Metrics.s2, right: Metrics.s2 })
-          .textAlign(TextAlign.Center)
-          .onClick(() => {
-            this.retryQueued(item);
-          })
-          .accessibilityText(Copy.retry)
+        if (item.retryable) {
+          Text(Copy.retry)
+            .fontSize(Metrics.fontSizeSm)
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(paletteOf(this.dark).danger)
+            .height(TOUCH)
+            .padding({ left: Metrics.s2, right: Metrics.s2 })
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.retryQueued(item);
+            })
+            .accessibilityText(Copy.retry)
+        }
         Text(Copy.dismiss)
           .fontSize(Metrics.fontSizeSm)
           .fontWeight(Metrics.weightSemibold)
           .fontColor(paletteOf(this.dark).danger)
           .height(TOUCH)
+          .padding({ left: Metrics.s1_5, right: Metrics.s1 })
           .textAlign(TextAlign.Center)
           .onClick(() => {
             this.onDismiss(item.requestId);
           })
-      } else {
-        Text(item.status === 'sending' ? Copy.sending : Copy.queued)
+      } else if (item.status === 'cancelled') {
+        Text(Copy.restoreDraft)
+          .fontSize(Metrics.fontSizeSm)
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textPrimary)
+          .height(TOUCH)
+          .padding({ left: Metrics.s2, right: Metrics.s2 })
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.restore(item);
+          })
+          .accessibilityText(Copy.restoreDraft)
+        Text(Copy.dismiss)
+          .fontSize(Metrics.fontSizeSm)
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .height(TOUCH)
+          .padding({ left: Metrics.s1_5, right: Metrics.s1 })
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.onDismiss(item.requestId);
+          })
+      } else if (item.status === 'queued' && this.canCancel) {
+        // 行尾血线：这是这一行的最后一个元素，右缘钉在行右内边距
+        Row({ space: Metrics.s1_5 }) {
+          Icon({ name: 'undo-2', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+          Text(Copy.cancelReply)
+            .fontSize(Metrics.fontSizeSm)
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(paletteOf(this.dark).textSecondary)
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.cancel(item);
+        })
+        .accessibilityText(Copy.cancelReply)
+      } else if (item.status !== 'cancelling') {
+        // 撤回中转圈已经说明在干什么，不再挂一句「这一轮跑完后发出」
+        Text(this.queueStateWord(item.status))
           .fontSize(Metrics.fontSizeSm)
           .fontColor(paletteOf(this.dark).textTertiary)
       }
     }
     .width('100%')
     .constraintSize({ minHeight: 32 })
+    // 行尾动作自己带 44vp 热区，右边的内边距由它自己出（最后一项的 padding 就是血线）
     .padding({ left: Metrics.s3, right: Metrics.s3 })
     .backgroundColor(item.status === 'failed' ? paletteOf(this.dark).dangerSoft : paletteOf(this.dark).bgMuted)
     .borderRadius(Metrics.radiusMd)
     .alignItems(VerticalAlign.Center)
+  }
+
+  /** 排队条上那一句（`failed` 分「能重试」与 `conflict` 终态两种说法） */
+  private queueText(item: QueueView): string {
+    if (item.status === 'failed') {
+      return item.retryable ? Copy.replyFailed(item.error) : Copy.cancelStarted;
+    }
+    if (item.status === 'cancelled') {
+      return Copy.cancelledReply;
+    }
+    if (item.status === 'cancelling') {
+      return Copy.cancellingReply;
+    }
+    return item.text;
+  }
+
+  /** 没有撤回动作时右侧的状态词（正在发 / 排队中） */
+  private queueStateWord(status: string): string {
+    return status === 'sending' ? Copy.sending : Copy.queued;
   }
 
   /** 输入台上方的「发送失败 · 重试」：没交出去的那段字还在，点重试用同一段原文再发一次 */
@@ -729,7 +1001,26 @@ export struct ChatScreen {
           .backgroundColor(paletteOf(this.dark).bgMuted)
           .borderRadius(Metrics.radiusPill)
       }
-      if (this.jumpVisible) {
+      if (this.anchored) {
+        // 锚点模式的唯一出口：点它才拉最新并恢复自动重拉（新消息只在这里标一下）
+        Row({ space: Metrics.s1_5 }) {
+          Icon({ name: 'arrow-down', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+          Text(this.newBelow ? Copy.newMessages : Copy.backToBottom)
+            .fontSize(Metrics.fontSizeSm)
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(paletteOf(this.dark).textSecondary)
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s3, right: Metrics.s3 })
+        .backgroundColor(paletteOf(this.dark).bgPanel)
+        .border({ width: 1, color: paletteOf(this.dark).borderDefault })
+        .borderRadius(Metrics.radiusPill)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.onBackToBottom();
+        })
+        .accessibilityText(this.newBelow ? `${Copy.newMessages}，${Copy.backToBottom}` : Copy.backToBottom)
+      } else if (this.jumpVisible) {
         Row() {
           Icon({ name: 'arrow-down', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
         }
@@ -846,6 +1137,37 @@ export struct ChatScreen {
           .border({ width: { bottom: 1 }, color: paletteOf(this.dark).borderSubtle })
         }
 
+        // 从搜索结果打开：命中那条就在顶部；与「只能点回到底部才走」的提示同一处
+        if (this.anchorMode()) {
+          Row({ space: Metrics.s2 }) {
+            Icon({ name: 'search', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+            Text(Copy.searchFromHit)
+              .fontSize(Metrics.fontSizeSm)
+              .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+              .fontColor(paletteOf(this.dark).textSecondary)
+              .layoutWeight(1)
+              .textAlign(TextAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s3, bottom: Metrics.s3 })
+          .border({ width: { bottom: 1 }, color: paletteOf(this.dark).borderSubtle })
+        }
+
+        if (this.anchorMissHint) {
+          Row({ space: Metrics.s2 }) {
+            Icon({ name: 'triangle-alert', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+            Text(Copy.searchAnchorMiss)
+              .fontSize(Metrics.fontSizeSm)
+              .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+              .fontColor(paletteOf(this.dark).textSecondary)
+              .layoutWeight(1)
+              .textAlign(TextAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s2, bottom: Metrics.s2 })
+          .border({ width: { bottom: 1 }, color: paletteOf(this.dark).borderSubtle })
+        }
+
         if (this.loading) {
           Column() {
             PanelEmpty({ dark: this.dark, text: Copy.chatLoading, busy: true })
@@ -906,7 +1228,9 @@ export struct ChatScreen {
             .align(Alignment.Top)
             .scrollBar(BarState.Off)
             .onAppear(() => {
-              if (this.pendingRestore) {
+              if (this.anchorId !== '' || this.anchored) {
+                this.scrollToAnchor();
+              } else if (this.pendingRestore) {
                 this.applyRestore();
               } else {
                 this.scrollToBottom();
@@ -961,9 +1285,28 @@ export struct ChatScreen {
             this.problemBar()
           }
 
+          // 撤回没成 / 断线：一行轻提示，几秒后自己收
+          if (this.cancelHint !== '') {
+            Row({ space: Metrics.s2 }) {
+              Icon({ name: 'wifi-off', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+              Text(this.cancelHint)
+                .fontSize(Metrics.fontSizeSm)
+                .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                .fontColor(paletteOf(this.dark).textSecondary)
+                .layoutWeight(1)
+                .textAlign(TextAlign.Start)
+            }
+            .width('100%')
+            .padding({ left: Metrics.s1, right: Metrics.s1 })
+            .alignItems(VerticalAlign.Center)
+          }
+
+          // 键里必须带 status：ForEach 只按键判断要不要重建行，键没变就复用旧节点、不会用新数据
+          // 重跑 itemBuilder。只用 requestId 时电脑回了 `{queued:true}` 条子仍停在「正在发…」、
+          // 撤回入口永远不出来（`reply.sent` 到货把条子从数组里删掉时才会消失）。
           ForEach(this.queued(), (item: QueueView) => {
             this.queueBar(item)
-          }, (item: QueueView) => item.requestId)
+          }, (item: QueueView) => `${item.requestId}|${item.status}`)
 
           // 外接键盘的发送提示：只在有草稿时露一行极小字，不铺底
           if (this.draft !== '') {

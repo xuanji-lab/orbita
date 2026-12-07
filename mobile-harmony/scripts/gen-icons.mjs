@@ -30,6 +30,7 @@ const ICONS = [
   'chevron-left',
   'chevron-right',
   'chevron-up',
+  'check',
   'circle-stop',
   'clock',
   'folder',
@@ -38,6 +39,7 @@ const ICONS = [
   'list',
   'search',
   'triangle-alert',
+  'undo-2',
   'wifi-off',
   'x',
 ];
