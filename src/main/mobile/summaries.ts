@@ -28,9 +28,9 @@ import { deriveMobileSessionState, type SessionSummary } from "../../shared/mobi
 /** 一次清单刷新最多现读几条会话的尾部 */
 const TAIL_READS_PER_LIST = 40;
 /** 只列最近多少天内动过的根会话 */
-const LIST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+export const LIST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 /** 清单最多多少条 */
-const LIST_MAX = 200;
+export const LIST_MAX = 200;
 /** 脏会话攒多久一起重算（毫秒） */
 const FLUSH_DELAY_MS = 400;
 
@@ -342,8 +342,9 @@ function countRunningChildren(metas: readonly SessionMeta[], isRunning: (id: str
 
 /**
  * 这条 meta 进不进清单——同时就是四个「点会话」的方法的准入判据（安全审查第 7 条）：
- * 根会话、没归档、30 天内动过的。`sessions.list` 的全量构建与增量刷新都只调它，别处不再判一遍。
+ * 根会话、没归档、30 天内动过的。`sessions.list` 的全量构建、增量刷新与 `sessions.search` 的
+ * 候选集（`search.ts`）都只调它，别处不再判一遍。
  */
-function isListableSession(meta: SessionMeta, now: number): boolean {
+export function isListableSession(meta: SessionMeta, now: number): boolean {
   return isRootSession(meta) && !meta.archived && now - meta.updatedAt <= LIST_WINDOW_MS;
 }

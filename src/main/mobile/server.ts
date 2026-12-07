@@ -1,18 +1,21 @@
 /**
- * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十个方法的分发。
+ * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十二个方法的分发。
  *
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
- *   列出的十个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
- * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手一律拒
- *   （浏览器网页能跨源连 WebSocket）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
+ *   列出的十二个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
+ * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手只认原生
+ *   客户端（见 `verifyClient` 的注释：浏览器网页能跨源连 WebSocket，鸿蒙原生客户端清不掉
+ *   Origin，用自定义握手头区分）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
  *   （不分来源的话一台主机就能把 8 条占满，真手机连不上——2026-11-25 审查 S1）；10 秒内没过握手
  *   就断；总连接最多 16 条；一台设备只留一条连接（重连顶掉旧的）。
  * - 每个连接的回调整体 try/catch：主进程没有 uncaughtException 兜底，一处抛错整个应用退出。
  * - 撤销立刻断：先 terminate 连接，再清这台设备的待发回复，最后落盘；每个 `await` 之后、
  *   往连接写东西之前，都复查这条连接是不是还活着。
  * - `reply` 按设备去重：10 分钟内同一个 `requestId` 回上次的结果，不再发一轮（断线重连的
- *   手机会重发）。`tail.load` / `reply` / `stop` / `unread.clear` 只认 `sessions.list` 清单里
+ *   手机会重发）。`reply.cancel` 撤回成功后把那条换成墓碑：10 分钟内同一个 `requestId` 再
+ *   `reply` 回 `conflict`，不重新排队（否则重连重发会把「撤回」又变成一次发送）。
+ *   `tail.load` / `reply` / `reply.cancel` / `stop` / `unread.clear` 只认 `sessions.list` 清单里
  *   的会话（安全审查第 7 条）。
  * - `stop` 只对「在跑或有待发的」会话调 `abort`——对空闲会话调 abort 会白白拉起 agent 进程
  *   （`abort` 先 `ensure()`）。
@@ -28,6 +31,7 @@ import {
   mobileNotification,
   MOBILE_CRYPTO,
   MOBILE_FRAME_MAX_BYTES,
+  MOBILE_HOST_FEATURES,
   MOBILE_OUTBOUND_PLAINTEXT_MAX_BYTES,
   MOBILE_PATH,
   MOBILE_PROTOCOL_VERSION,
@@ -48,6 +52,7 @@ import { PairingBook } from "./pairing.ts";
 import type { HostCrypto } from "./host-keys.ts";
 import type { MobileCatalog } from "./summaries.ts";
 import type { MobileTails } from "./tails.ts";
+import type { MobileSearch } from "./search.ts";
 import type { MobileStore } from "./store.ts";
 import { mobileSettingsOf, toMobileDevice } from "./store.ts";
 import type { ReplyQueue, ReplySubmit } from "./replies.ts";
@@ -56,6 +61,7 @@ export interface MobileServerDeps {
   store: MobileStore;
   catalog: MobileCatalog;
   tails: MobileTails;
+  search: MobileSearch;
   replies: ReplyQueue;
   isRunning(sessionId: string): boolean;
   abort(sessionId: string): Promise<void>;
@@ -98,6 +104,14 @@ interface Connection {
 
 /** 每条连接每秒最多收几帧（契约常量） */
 const FRAME_LIMIT = MOBILE_CRYPTO.maxFramesPerSecond;
+
+/**
+ * 原生客户端在握手里自报身份的请求头：只有原生 app 能加，网页 JS 加不了。
+ * 鸿蒙的 WebSocket 强制带非空 Origin 且清不掉，靠这个头放行；值见下一条。
+ */
+const MOBILE_NATIVE_CLIENT_HEADER = "x-orbita-client";
+/** 鸿蒙原生客户端（`Socket.ets` 里设的同一个值） */
+const MOBILE_NATIVE_CLIENT_HARMONY = "harmony";
 
 /** 对端的来源地址。只绑 IPv4，正常就是点分四段；个别系统把 IPv4 写成 IPv4 映射的 IPv6，按里面的 IPv4 算 */
 function addressOf(request: IncomingMessage): string {
@@ -263,10 +277,15 @@ export class MobileServer {
    * 到 onConnection 把连接记进表之间不让出，所以这里数出来的数是准的
    */
   private verifyClient(info: { origin: string; req: IncomingMessage }, cb: (result: boolean, code?: number, message?: string) => void): void {
-    // 浏览器网页能跨源连 WebSocket：带 Origin 的一律拒（手机端是原生 app，不带）
+    // 浏览器网页能跨源连 WebSocket，所以带 Origin 的握手默认拒。
+    // 例外只有鸿蒙原生客户端：@ohos.net.webSocket 会强制带上非空 Origin 且清不掉，而网页 JS
+    // 无法给 WebSocket 追加自定义请求头——于是 `X-Orbita-Client: harmony` 只能由原生客户端发出，
+    // 可以当作「这是原生 app、不是网页」的标记。缺这个头时行为不变：非空 Origin 一律 403。
     if (info.origin !== undefined && info.origin !== "") {
-      cb(false, 403, "Forbidden");
-      return;
+      if (info.req.headers[MOBILE_NATIVE_CLIENT_HEADER] !== MOBILE_NATIVE_CLIENT_HARMONY) {
+        cb(false, 403, "Forbidden");
+        return;
+      }
     }
     if (this.connections.size >= MOBILE_CRYPTO.maxConnections) {
       cb(false, 503, "Too Many Connections");
@@ -469,7 +488,7 @@ export class MobileServer {
     });
     if (conn.closed) return;
     conn.provenDeviceId = deviceId;
-    const result = { deviceId, hostProof: verdict.hostProof.toString("base64"), host: { name: this.deps.hostName(), protocol: MOBILE_PROTOCOL_VERSION } };
+    const result = { deviceId, hostProof: verdict.hostProof.toString("base64"), host: { name: this.deps.hostName(), protocol: MOBILE_PROTOCOL_VERSION, features: MOBILE_HOST_FEATURES } };
     this.sendPlain(conn, { v: MOBILE_PROTOCOL_VERSION, id: frame.id, ok: true, result });
   }
 
@@ -506,7 +525,7 @@ export class MobileServer {
       v: MOBILE_PROTOCOL_VERSION,
       id: frame.id,
       ok: true,
-      result: { host: { name: this.deps.hostName(), protocol: MOBILE_PROTOCOL_VERSION }, protocol: MOBILE_PROTOCOL_VERSION },
+      result: { host: { name: this.deps.hostName(), protocol: MOBILE_PROTOCOL_VERSION, features: MOBILE_HOST_FEATURES }, protocol: MOBILE_PROTOCOL_VERSION },
     };
     this.sendPlain(conn, conn.channel.sealHandshakeReply(reply, frame.d));
     conn.pingTimer = setInterval(() => {
@@ -519,7 +538,7 @@ export class MobileServer {
     this.startLoopMonitor();
   }
 
-  // ———————————————————— 十个方法 ————————————————————
+  // ———————————————————— 十二个方法 ————————————————————
 
   private async dispatch(conn: Connection, request: MobileRequest): Promise<void> {
     const deviceId = conn.deviceId;
@@ -538,6 +557,11 @@ export class MobileServer {
         const result = await this.deps.catalog.list();
         return okReply(id, result);
       }
+      case "sessions.search": {
+        if (!this.admit(deviceId, "sessions.search")) return errorReply(id, "busy", "搜索太勤了，一分钟六次");
+        const outcome = await this.deps.search.search(request.params);
+        return outcome.ok ? okReply(id, outcome.result) : errorReply(id, outcome.code, outcome.message);
+      }
       case "sessions.watch": {
         conn.unwatchCatalog ??= this.deps.catalog.subscribe((changed, removed) => {
           this.sendNotification(conn, "sessions.changed", { sessions: changed, removed });
@@ -554,8 +578,14 @@ export class MobileServer {
         if (!this.deps.catalog.snapshotIds().has(request.params.sessionId)) {
           return errorReply(id, "not_found", "这条任务不在你的清单里");
         }
-        const page = await this.deps.tails.load(request.params.sessionId, request.params.before);
-        if (page === null) return errorReply(id, "not_found", "没找到这个位置，重新拉一次尾部");
+        const page = await this.deps.tails.load(request.params.sessionId, request.params.before, request.params.anchor);
+        if (page === null) {
+          return errorReply(
+            id,
+            "not_found",
+            request.params.anchor === undefined ? "没找到这个位置，重新拉一次尾部" : "这条消息不在最近可读范围里，已回到最新",
+          );
+        }
         // 手机已经打开这条会话：本次运行的「刚跑完」不再继续算没看过（meta 未读另有 unread.clear）
         this.deps.catalog.clearSettled(request.params.sessionId);
         return okReply(id, page);
@@ -610,6 +640,28 @@ export class MobileServer {
         return "error" in outcome
           ? errorReply(id, outcome.error.code, outcome.error.message)
           : okReply(id, { queued: outcome.queued, position: outcome.position });
+      }
+      case "reply.cancel": {
+        const { sessionId, requestId } = request.params;
+        if (!this.deps.catalog.snapshotIds().has(sessionId)) return errorReply(id, "not_found", "这条任务不在你的清单里");
+        if (!this.admit(deviceId, "reply.cancel")) return errorReply(id, "busy", "撤得太勤了，歇一分钟");
+        const outcome = await this.deps.replies.cancelOne(sessionId, requestId, deviceId);
+        switch (outcome) {
+          case "cancelled": {
+            // 墓碑：重连后手机把当初那条 reply 再发一遍时回 conflict，不能把它重新排回队列
+            const tombstone: ReplySubmit = { error: { code: "conflict", message: "这条回复已经撤回了，要再发就重新发一句" } };
+            this.dedup(deviceId).set(requestId, { at: this.deps.now(), outcome: Promise.resolve(tombstone) });
+            return okReply(id, { cancelled: true });
+          }
+          case "started":
+            return errorReply(id, "conflict", "这条已经在发出去了，撤不回；要停就按停止");
+          case "foreign":
+            return errorReply(id, "unauthorized", "这句不是你发的");
+          case "unavailable":
+            return errorReply(id, "unavailable", "电脑正在退出，撤不回这条了");
+          case "gone":
+            return okReply(id, { cancelled: false });
+        }
       }
       case "stop": {
         const sessionId = request.params.sessionId;

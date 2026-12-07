@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, type RawData } from "ws";
-import type { SessionMeta } from "../../shared/session.ts";
+import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
 import type { HostInfo, PairProveResult, PairStartResult } from "../../shared/mobile.ts";
 import { MOBILE_CRYPTO, MOBILE_PATH, MOBILE_PROTOCOL_VERSION } from "../../shared/mobile.ts";
 import {
@@ -28,6 +28,8 @@ import { MobileCatalog } from "./summaries.ts";
 import { MobileServer, admitsUnauthenticated } from "./server.ts";
 import { MobileStore } from "./store.ts";
 import { MobileTails } from "./tails.ts";
+import { MobileSearch } from "./search.ts";
+import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
@@ -72,12 +74,12 @@ class Phone {
     socket.on("close", () => this.closeResolve?.());
   }
 
-  static async open(port: number, attempts = 30): Promise<Phone> {
+  static async open(port: number, attempts = 30, headers?: Record<string, string>): Promise<Phone> {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         return await new Promise<Phone>((resolve, reject) => {
-          const socket = new WebSocket(`ws://127.0.0.1:${port}${MOBILE_PATH}`);
+          const socket = new WebSocket(`ws://127.0.0.1:${port}${MOBILE_PATH}`, headers === undefined ? undefined : { headers });
           socket.once("open", () => resolve(new Phone(socket)));
           socket.once("error", reject);
         });
@@ -166,13 +168,35 @@ interface Fixture {
   port: number;
   store: MobileStore;
   catalog: MobileCatalog;
+  replies: ReplyQueue;
   /** 手机的话真的交给了 agent 的那几条（文本） */
   submitted: string[];
   aborted: string[];
   cleared: string[];
 }
 
-async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture> {
+/** 一行一条记录、一个窗口 8 条（真实实现按字节，这里是它的等价模型） */
+function windowModel(records: Map<string, SessionRecord[]>) {
+  return async (id: string, options: TailReadOptions): Promise<TailWindow | null> => {
+    const all = records.get(id) ?? [];
+    const end = options.endByte ?? all.length;
+    const start = Math.max(0, end - 8);
+    return { records: all.slice(start, end), start, next: start, end: all.length };
+  };
+}
+
+const userRecord = (id: string, at: number, text: string): SessionRecord => ({ id, role: "user", timestamp: at, content: [{ type: "text", text }] });
+const assistantRecord = (id: string, at: number, text: string): SessionRecord => ({
+  id,
+  role: "assistant",
+  timestamp: at,
+  status: "complete",
+  stopReason: "stop",
+  model: { provider: "p", id: "m" },
+  content: [{ type: "text", text }],
+});
+
+async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, SessionRecord[]> } = {}): Promise<Fixture> {
   const port = await freePort();
   const store = new MobileStore(dir);
   await store.setBind({ address: "127.0.0.1", port });
@@ -189,9 +213,14 @@ async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture
     phaseOf: () => undefined,
     now: () => Date.now(),
   });
-  const tails = new MobileTails({
-    tailWindow: async () => ({ records: [], start: 0, next: 0, end: 0 }),
-    tailStat: async () => null,
+  const tailWindow = windowModel(options.records ?? new Map());
+  const tails = new MobileTails({ tailWindow, tailStat: async () => null });
+  const search = new MobileSearch({
+    listMetas: async () => metas,
+    listWorkspaces: async () => [{ id: "ws", name: "测试工作区" }],
+    tailWindow,
+    now: Date.now,
+    log: () => undefined,
   });
   let serverRef: MobileServer | null = null;
   const replies = new ReplyQueue(
@@ -212,6 +241,7 @@ async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture
     store,
     catalog,
     tails,
+    search,
     replies,
     isRunning: () => false,
     abort: async (id) => {
@@ -227,7 +257,7 @@ async function fixture(options: { metas?: SessionMeta[] } = {}): Promise<Fixture
   });
   serverRef = server;
   await server.start(hostCrypto);
-  return { port, store, catalog, submitted, aborted, cleared };
+  return { port, store, catalog, replies, submitted, aborted, cleared };
 }
 
 /** 一个已经过了握手的手机会话：能发请求、按序号解开电脑的应答与通知 */
@@ -320,6 +350,8 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     assert.equal(proveReply["ok"], true);
     const paired = proveReply["result"] as PairProveResult;
     assert.equal((paired.host as HostInfo).name, "集成测试电脑");
+    // 能力位：配对完成就知道电脑支不支持撤回 / 锚点定位 / 全文搜索（旧手机忽略多余字段）
+    assert.deepEqual((paired.host as HostInfo).features, ["reply.cancel", "tail.anchor", "sessions.search"]);
     assert.equal(paired.hostProof, hostProofOf(seed, message, paired.deviceId).toString("base64"));
 
     const shared = sharedSecret(boxPrivateKeyFromRaw(device.privateRaw), HOST.publicRaw);
@@ -337,7 +369,10 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     assert.equal(handshake["d"], paired.deviceId);
     const helloPlain = openFrame(kh, "hostToDevice", 1, paired.deviceId, Buffer.from(handshake["ct"] as string, "base64"));
     assert.ok(helloPlain);
-    assert.equal((JSON.parse(helloPlain) as { ok: boolean }).ok, true);
+    const helloBody = JSON.parse(helloPlain) as { ok: boolean; result: { host: HostInfo } };
+    assert.equal(helloBody.ok, true);
+    // 每次重连以握手为准：host.features 也在 hello 的应答里
+    assert.deepEqual(helloBody.result.host.features, ["reply.cancel", "tail.anchor", "sessions.search"]);
     const key = channelKey(shared, nonce, pn, paired.deviceId);
 
     const request = (n: number, id: number, method: string, params?: object): void => {
@@ -461,6 +496,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
       store: disabledStore,
       catalog: new MobileCatalog({ listMetas: async () => [], listWorkspaces: async () => [], tailRecords: async () => [], tailStat: async () => null, phaseOf: () => undefined, now: Date.now }),
       tails: new MobileTails({ tailWindow: async () => null, tailStat: async () => null }),
+      search: new MobileSearch({ listMetas: async () => [], listWorkspaces: async () => [], tailWindow: async () => null, now: Date.now }),
       replies: new ReplyQueue({ readMeta: async () => null, submitTurn: async () => undefined, isRunning: () => false }, { sent: () => undefined, failed: () => undefined }),
       isRunning: () => false,
       abort: async () => undefined,
@@ -580,6 +616,56 @@ describe("未认证的连接：全局最多 8 条，同一个来源地址最多�
 });
 
 
+describe("握手的 Origin：只有原生客户端能带非空 Origin 进来", () => {
+  // 鸿蒙实测带的 Origin：@ohos.net.webSocket 强制携带，清不掉
+  const ORIGIN = "http://10.253.103.202";
+
+  /** 不重试：被拒就是被拒，重试只会把「403」拖成别的错 */
+  const handshake = (port: number, headers?: Record<string, string>): Promise<Phone> => Phone.open(port, 1, headers);
+
+  test("非空 Origin、没有 x-orbita-client：403（原有关门不变）", async () => {
+    const { port } = await fixture();
+    await assert.rejects(handshake(port, { Origin: ORIGIN }), /403/);
+    await assert.rejects(handshake(port, { Origin: "https://evil.example" }), /403/);
+  });
+
+  test("非空 Origin + 别的头值：403——放行的依据只有 harmony 这一个精确值", async () => {
+    const { port } = await fixture();
+    // 浏览器也能带自定义握手头（例如 fetch/XHR 的预检头），所以「有头就放」等于放开全部 Origin；
+    // 这几个反例就是把「只认 harmony」钉死的证据
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "other" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "Harmony" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "harmony2" }), /403/);
+    await assert.rejects(handshake(port, { Origin: ORIGIN, "x-orbita-client": "" }), /403/);
+  });
+
+  test("非空 Origin + x-orbita-client: harmony：握手成功，直接收到 host.hello，协议照常起步", async () => {
+    const { port } = await fixture();
+    const phone = await handshake(port, { Origin: ORIGIN, "x-orbita-client": "harmony" });
+    phones.push(phone);
+    const hello = await phone.next();
+    assert.equal(hello["type"], "host.hello");
+    assert.equal(hello["v"], MOBILE_PROTOCOL_VERSION);
+    assert.equal(typeof hello["nonce"], "string");
+    assert.equal(Buffer.from(hello["nonce"] as string, "base64").length, MOBILE_CRYPTO.nonceBytes);
+  });
+
+  test("没有 Origin：不带任何头仍然连得上（回归）", async () => {
+    const { port } = await fixture();
+    const phone = await Phone.open(port);
+    phones.push(phone);
+    const hello = await phone.next();
+    assert.equal(hello["type"], "host.hello");
+  });
+
+  test("空串 Origin + harmony：仍按「没有 Origin」放行", async () => {
+    const { port } = await fixture();
+    const phone = await handshake(port, { Origin: "", "x-orbita-client": "harmony" });
+    phones.push(phone);
+    assert.equal((await phone.next())["type"], "host.hello");
+  });
+});
+
 describe("契约备注：形状不对的请求带回自己的 id；hello 之后要等握手应答", () => {
   test("形状不对的请求，应答带请求自己的 id（空文本、多带字段、未知方法）；读不出 id 才是 0，连接不断", async () => {
     const { port, store } = await fixture();
@@ -640,5 +726,172 @@ describe("契约备注：形状不对的请求带回自己的 id；hello 之后�
     const outcome = await Promise.race([phone.closed.then(() => "closed"), sleep(2_000).then(() => "still-open")]);
     assert.equal(outcome, "closed");
     assert.equal(server?.isConnected(deviceId), false);
+  });
+});
+
+/** 发一个请求并等它自己的应答：先到的 reply.sent / reply.failed 通知跳过 */
+async function ask(session: Authenticated, seq: { n: number }, method: string, params?: object): Promise<Record<string, unknown>> {
+  seq.n += 1;
+  const id = seq.n;
+  session.request(seq.n, id, method, params);
+  for (let i = 0; i < 12; i += 1) {
+    const frame = await session.next();
+    assert.ok(frame !== null, `${method} 等应答超时`);
+    if (frame.body["id"] === id) return frame.body;
+  }
+  throw new Error(`${method} 没等到 id=${id} 的应答`);
+}
+
+describe("reply.cancel 与 tail.anchor", () => {
+  test("排队项撤回、重复撤回、在飞 conflict、跨设备 unauthorized、墓碑阻止同 id 重放、dispose unavailable", async () => {
+    const fx = await fixture();
+    const a = await openAuthenticated(fx.port, fx.store, 3);
+    const b = await openAuthenticated(fx.port, fx.store, 10);
+    const seqA = { n: 0 };
+    const seqB = { n: 0 };
+
+    // 准入清单先得拉一次（catalog 的 snapshotIds 由 sessions.list 建）
+    await ask(a, seqA, "sessions.list");
+
+    // 会话不在清单里：与 reply / tail.load / stop 同一道准入
+    const unknown = await ask(a, seqA, "reply.cancel", { sessionId: "0199a0aa-6bb0-7cc0-8000-999999999999", requestId: "x" });
+    assert.equal(unknown["ok"], false);
+    assert.equal((unknown["error"] as { code: string }).code, "not_found");
+
+    // A 回一句（空闲直发，停在飞槽里），再回一句排队；B 也排一句
+    const first = await ask(a, seqA, "reply", { sessionId: SESSION, text: "第一条", requestId: "a-r1" });
+    assert.deepEqual(first["result"], { queued: false, position: 0 });
+    const second = await ask(a, seqA, "reply", { sessionId: SESSION, text: "第二条", requestId: "a-r2" });
+    assert.deepEqual(second["result"], { queued: true, position: 1 });
+    const other = await ask(b, seqB, "reply", { sessionId: SESSION, text: "另一台的", requestId: "b-r1" });
+    assert.deepEqual(other["result"], { queued: true, position: 2 });
+
+    // 只撤自己的：A 撤 B 的那条 → unauthorized
+    const foreign = await ask(a, seqA, "reply.cancel", { sessionId: SESSION, requestId: "b-r1" });
+    assert.equal(foreign["ok"], false);
+    assert.equal((foreign["error"] as { code: string }).code, "unauthorized");
+
+    // 排队的那一条撤得掉；重复撤回回 {cancelled:false}，都不是错误
+    const cancelled = await ask(a, seqA, "reply.cancel", { sessionId: SESSION, requestId: "a-r2" });
+    assert.deepEqual(cancelled["result"], { cancelled: true });
+    const again = await ask(a, seqA, "reply.cancel", { sessionId: SESSION, requestId: "a-r2" });
+    assert.deepEqual(again["result"], { cancelled: false });
+
+    // 已经交给 agent 的那一条撤不回
+    const inFlight = await ask(a, seqA, "reply.cancel", { sessionId: SESSION, requestId: "a-r1" });
+    assert.equal(inFlight["ok"], false);
+    assert.equal((inFlight["error"] as { code: string }).code, "conflict");
+
+    // 墓碑：同一 requestId 再 reply 回 conflict，不重新排队；换新 id 正常排队（排在 B 那条之后）
+    const replay = await ask(a, seqA, "reply", { sessionId: SESSION, text: "第二条", requestId: "a-r2" });
+    assert.equal(replay["ok"], false);
+    assert.equal((replay["error"] as { code: string }).code, "conflict");
+    await sleep(10);
+    assert.deepEqual(fx.submitted, ["第一条"], "撤回的那条和重放的都没交给 agent");
+
+    const fresh = await ask(a, seqA, "reply", { sessionId: SESSION, text: "第三条", requestId: "a-r3" });
+    assert.deepEqual(fresh["result"], { queued: true, position: 2 });
+
+    // B 自己撤得掉
+    const bOwn = await ask(b, seqB, "reply.cancel", { sessionId: SESSION, requestId: "b-r1" });
+    assert.deepEqual(bOwn["result"], { cancelled: true });
+
+    // 主机退出（队列已 dispose）：unavailable
+    fx.replies.cancelAll({ code: "unavailable", message: "电脑要退出了" });
+    const disposed = await ask(a, seqA, "reply.cancel", { sessionId: SESSION, requestId: "a-r3" });
+    assert.equal(disposed["ok"], false);
+    assert.equal((disposed["error"] as { code: string }).code, "unavailable");
+  });
+
+  test("tail.load 的 anchor 找不到回 not_found；before 与 anchor 同时给在 wire 层就拒（带回请求自己的 id）", async () => {
+    const fx = await fixture();
+    const session = await openAuthenticated(fx.port, fx.store, 7);
+    // 准入清单先拉一次（catalog 的 snapshotIds 由 sessions.list 建）
+    session.request(1, 100, "sessions.list");
+    assert.equal((await session.next())?.body["ok"], true);
+
+    // 桩里的 tailWindow 恒为空：任何锚点都找不到
+    session.request(2, 1, "tail.load", { sessionId: SESSION, anchor: "missing" });
+    const missed = await session.next();
+    assert.equal(missed?.body["id"], 1);
+    assert.equal(missed?.body["ok"], false);
+    assert.equal((missed?.body["error"] as { code: string }).code, "not_found");
+    assert.match((missed?.body["error"] as { message: string }).message, /不在最近可读范围/);
+
+    session.request(3, 2, "tail.load", { sessionId: SESSION, before: "a", anchor: "b" });
+    const both = await session.next();
+    assert.equal(both?.body["id"], 2);
+    assert.equal(both?.body["ok"], false);
+    assert.equal((both?.body["error"] as { code: string }).code, "bad_request");
+
+    // 连接不断：普通尾页照常（tail.load 每秒两次的额度上面用掉了，等一秒再问）
+    await sleep(1_050);
+    session.request(4, 3, "tail.load", { sessionId: SESSION });
+    const plain = await session.next();
+    assert.deepEqual(plain?.body["result"], { entries: [], hasMore: false, rev: 0 });
+  });
+});
+
+describe("sessions.search 走整条协议", () => {
+  const OTHER = "0199a0aa-6bb0-7cc0-8000-0000000000b1";
+
+  test("标题命中 + 正文命中 + 分页；应答只带片段，不塞整份转录", async () => {
+    const at = Date.now();
+    const fx = await fixture({
+      metas: [
+        { ...meta, title: "协议 设计", updatedAt: at },
+        { ...meta, id: OTHER, title: "协议 别的会话", updatedAt: at - 1_000 },
+      ],
+      records: new Map<string, SessionRecord[]>([
+        [SESSION, [userRecord("u1", at - 3, "协议 的正文"), assistantRecord("a1", at - 2, "讲协议的答复")]],
+        [OTHER, [assistantRecord("b1", at - 1_000, `协议 ${"甲".repeat(30_000)} 秘密尾巴`)]],
+      ]),
+    });
+    const phone = await openAuthenticated(fx.port, fx.store, 3);
+    const seq = { n: 0 };
+
+    const first = await ask(phone, seq, "sessions.search", { query: "协议", limit: 1 });
+    assert.equal(first["ok"], true);
+    const page1 = first["result"] as {
+      hits: { sessionId: string; titleMatch: boolean; matches: { entryId: string; snippet: string }[]; partial: boolean }[];
+      cursor: string | null;
+      truncated: boolean;
+      partialSessions: number;
+    };
+    assert.deepEqual(page1.hits.map((hit) => hit.sessionId), [SESSION]);
+    assert.equal(page1.hits[0]?.titleMatch, true);
+    assert.deepEqual(page1.hits[0]?.matches.map((match) => match.entryId), ["a1", "u1"]);
+    assert.equal(page1.truncated, false);
+    assert.equal(page1.partialSessions, 0);
+    assert.ok(page1.cursor !== null);
+
+    const second = await ask(phone, seq, "sessions.search", { query: "协议", limit: 1, cursor: page1.cursor });
+    assert.equal(second["ok"], true);
+    const page2 = second["result"] as typeof page1;
+    assert.deepEqual(page2.hits.map((hit) => hit.sessionId), [OTHER]);
+    assert.equal(page2.cursor, null);
+    const snippet = page2.hits[0]?.matches[0]?.snippet ?? "";
+    assert.ok(snippet.includes("协议"));
+    assert.equal([...snippet].length <= 160, true);
+    // 应答里只有片段：30 KB 的正文没有被塞进这一帧
+    const plaintext = JSON.stringify(second);
+    assert.equal(plaintext.includes("秘密尾巴"), false);
+    assert.ok(plaintext.length < 4_000, `应答 ${plaintext.length} 字节，超了`);
+  });
+
+  test("限速：每设备每分钟 6 次，第 7 次 busy；单字查询在 wire 层就拒", async () => {
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 3);
+    const seq = { n: 0 };
+    const oneChar = await ask(phone, seq, "sessions.search", { query: "协" });
+    assert.equal(oneChar["ok"], false);
+    assert.equal((oneChar["error"] as { code: string }).code, "bad_request");
+    for (let i = 0; i < 6; i += 1) {
+      const reply = await ask(phone, seq, "sessions.search", { query: `协议${i}` });
+      assert.equal(reply["ok"], true, `第 ${i + 1} 次搜索`);
+    }
+    const seventh = await ask(phone, seq, "sessions.search", { query: "协议" });
+    assert.equal(seventh["ok"], false);
+    assert.equal((seventh["error"] as { code: string }).code, "busy");
   });
 });

@@ -13,7 +13,12 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的十二个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ *
+ * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
+ * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
+ * 多一个字段就拒，手机要先看 `HostInfo.features` 再决定发不发。改义、删字段、改已有字段的类型、
+ * 改通知形状才抬 `MOBILE_PROTOCOL_VERSION`（抬版本仍是「握手不相等就失败」，不做区间协商）。
  *
  * 配对与信道的形状按 2026-11-25 的安全审查改过（原规格的初稿在 git 历史里）：设备的长期私钥
  * 不再从配对码加密的种子里派生、配对要双向确认、每条连接一把信道密钥。理由见第五节。
@@ -191,7 +196,30 @@ export interface HostInfo {
   /** 电脑的名字 */
   name: string;
   protocol: number;
+  /**
+   * 这台电脑支持的可选能力（`MOBILE_FEATURES` 里的名字）。旧电脑不带这个字段，新手机按空数组处理。
+   * 它不是协议版本：同一个 `protocol` 之下，能力只会越加越多。
+   */
+  features?: readonly string[];
 }
+
+/**
+ * 能力位——只有真的实现了才列进来，host 在 `pair.prove` / `hello` 里 advertise 的就是这一份。
+ * 手机据此决定入口出不出现、新方法发不发；旧手机不认识的多余字段直接忽略。
+ */
+export const MOBILE_FEATURES = {
+  /** `reply.cancel` 方法：撤回一条还没开始的排队回复 */
+  replyCancel: "reply.cancel",
+  /** `tail.load` 的 `anchor` 参数：从搜索结果定位到那条消息 */
+  tailAnchor: "tail.anchor",
+  /** `sessions.search` 方法：在清单窗口内按标题与消息正文全文搜索 */
+  sessionsSearch: "sessions.search",
+} as const;
+
+export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
+
+/** host advertise 的能力位（与 `MOBILE_FEATURES` 同一个名单，顺序固定便于两端比对） */
+export const MOBILE_HOST_FEATURES: readonly MobileFeature[] = Object.values(MOBILE_FEATURES);
 
 /** 协议版本。两边对不上就握手失败——形状变了抬这个数，不在线上兼容旧形状 */
 export const MOBILE_PROTOCOL_VERSION = 1;
@@ -235,6 +263,11 @@ export type MobileErrorCode =
   | "too_large"
   /** 这会儿做不了：服务关着、会话续不了、回复被停止清掉 */
   | "unavailable"
+  /**
+   * 目标已经被别的动作占住 / 已经开始，不能再改：撤回一条已经交给 agent 的回复，或用已经撤回的
+   * requestId 再发一次 `reply`。手机按终态处理，不重试同一个动作
+   */
+  | "conflict"
   /** 电脑这边出错 */
   | "internal";
 
@@ -258,6 +291,39 @@ export const MOBILE_LIMITS = {
   replyText: 4000,
   /** 记录 id（翻页的 `before` 锚点） */
   recordId: 128,
+  /** `sessions.search` 的查询词（字符 / 码点；trim 后 2–64） */
+  searchQuery: 64,
+  /** `sessions.search` 的不透明游标 */
+  searchCursor: 512,
+} as const;
+
+/**
+ * `sessions.search` 的预算与上限。为什么这些数是这些数，见设计文档 4.2 / 4.3：
+ * 一页最多 10 条会话命中、每条最多 3 段片段、最多倒读 10 条会话 / 4MB / 8 秒；
+ * 一条会话最多倒读 8 个窗口（默认 256KB），更早的没扫到就用 `partial` 如实标出。
+ * `countMax` 是 `moreMatches` 的计数上限（到顶按 `countMax - 1` 显示成 99+）。
+ */
+export const MOBILE_SEARCH = {
+  /** 手机默认 `limit` */
+  pageHitsDefault: 6,
+  /** 一次最多回几条会话命中（也是 `limit` 的上限） */
+  pageHitsMax: 10,
+  /** 每条会话最多几段片段 */
+  matchesPerSession: 3,
+  /** 一页最多扫描几条会话 */
+  sessionsPerRequest: 10,
+  /** 每条会话最多倒读几个窗口 */
+  windowsPerSession: 8,
+  /** 一个窗口默认多少字节（`tailWindow` 的 `maxBytes`） */
+  windowBytes: 256 * 1024,
+  /** 一页读盘总量预算 */
+  bytesPerRequest: 4 * 1024 * 1024,
+  /** 一页的墙钟预算（毫秒）；到点返回已有结果 + 游标 */
+  deadlineMs: 8_000,
+  /** 片段上限（码点） */
+  snippetChars: 160,
+  /** `moreMatches` 的计数上限 */
+  countMax: 100,
 } as const;
 
 /**
@@ -422,8 +488,64 @@ export interface HelloResult {
 
 export interface TailLoadParams {
   sessionId: string;
-  /** 上一页第一条的 id；不给 = 从尾部开始 */
+  /** 上一页第一条的 id；不给 = 从尾部开始。与 `anchor` 互斥 */
   before?: string;
+  /**
+   * 要定位到的条目 id（搜索片段里的 `entryId`）；返回以它开头的一页。与 `before` 互斥。
+   * 只有 `tail.anchor` 能力位在场时手机才发；旧 host 会当成未知字段拒掉。
+   */
+  anchor?: string;
+}
+
+/** `sessions.search` 的参数 */
+export interface SearchParams {
+  /** 查询词（trim 后 2–64 个码点） */
+  query: string;
+  /** 上一页的 `cursor` 原样回传；首屏不带。换查询词必须丢弃旧游标 */
+  cursor?: string;
+  /** 这一页最多几条会话命中，1–10；缺席按 `pageHitsDefault` */
+  limit?: number;
+}
+
+/** 一条命中消息的片段 */
+export interface SearchMatch {
+  /** 转录记录 id，可直接当 `tail.load` 的 `anchor` */
+  entryId: string;
+  /** Unix 毫秒 */
+  at: number;
+  kind: "user" | "assistant";
+  /** 纯文本、单行、最多 `MOBILE_SEARCH.snippetChars` 个码点，两端可能带 `…` */
+  snippet: string;
+}
+
+/** 一条命中的会话 */
+export interface SearchHit {
+  sessionId: string;
+  title: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  /** Unix 毫秒 */
+  updatedAt: number;
+  /** 标题命中（大小写不敏感）。标题命中但正文没命中时 `matches` 是空数组 */
+  titleMatch: boolean;
+  /** 命中的消息片段，按时间倒序，最多 `matchesPerSession` 条 */
+  matches: SearchMatch[];
+  /** 已扫描范围里还有多少条匹配消息没列出来（按记录数，上限 99） */
+  moreMatches: number;
+  /** 这条会话只扫了最近 `windowsPerSession` 个窗口，更早的没扫 */
+  partial: boolean;
+}
+
+/** `sessions.search` 的结果 */
+export interface SearchResult {
+  /** 按会话最近活动时间倒序；同一条会话只出现一次 */
+  hits: SearchHit[];
+  /** 下一页的游标；null = 没有下一页 */
+  cursor: string | null;
+  /** 清单窗口本身被截断（超过 200 条 / 30 天外没搜） */
+  truncated: boolean;
+  /** 本页命中里有几条会话只扫到了最近 `windowsPerSession` 个窗口 */
+  partialSessions: number;
 }
 
 /** 每个方法的参数。无参的方法 params 缺席或空对象 */
@@ -435,6 +557,9 @@ export interface MobileMethodParams {
   "tail.watch": { sessionId: string };
   "tail.unwatch": { sessionId: string };
   "reply": { sessionId: string; text: string; requestId: string };
+  /** 撤回一条还没开始的排队回复；`requestId` 就是当初 `reply` 带的那个（没有单独的撤回 id） */
+  "reply.cancel": { sessionId: string; requestId: string };
+  "sessions.search": SearchParams;
   "stop": { sessionId: string };
   "unread.clear": { sessionId: string };
   "ping": Record<string, never>;
@@ -449,6 +574,9 @@ export interface MobileMethodResults {
   "tail.watch": null;
   "tail.unwatch": null;
   "reply": { queued: boolean; position: number };
+  /** `cancelled: false` 不是错误：这条现在不在队列里了（已发出 / 已被 stop 清掉 / 从没排上） */
+  "reply.cancel": { cancelled: boolean };
+  "sessions.search": SearchResult;
   "stop": null;
   "unread.clear": null;
   "ping": { now: number };
@@ -463,6 +591,8 @@ export const MOBILE_METHODS = [
   "tail.watch",
   "tail.unwatch",
   "reply",
+  "reply.cancel",
+  "sessions.search",
   "stop",
   "unread.clear",
   "ping",
@@ -633,6 +763,8 @@ export const MOBILE_CRYPTO = {
     "tail.load": [2, 1_000],
     "tail.watch": [5, Number.POSITIVE_INFINITY],
     reply: [10, 60_000],
+    "reply.cancel": [20, 60_000],
+    "sessions.search": [6, 60_000],
   } as const,
   /** 每台设备的出站上限（字节 / 秒），超出先攒着，超太久就断 */
   outboundBytesPerSecond: 512 * 1024,
