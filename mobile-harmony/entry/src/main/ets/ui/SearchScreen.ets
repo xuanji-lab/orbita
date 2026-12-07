@@ -12,7 +12,8 @@
  * 不能据此说「没有更多」。
  *
  * 键盘：Enter 打开选中的那条（没选就第一条），Esc 先清输入、再按一次关页，↑ / ↓ 移动选中。
- * 输入框有焦点时 ↑ / ↓ 归光标，不抢。
+ * 输入框有焦点时 ↑ / ↓ 归光标，不抢；Esc 由输入框自己的 `onKeyPreIme` 拦下来（页面层的
+ * `onKeyEvent` 收不到焦点在文本框里的按键，否则第一次 Esc 会被吞掉）。
  *
  * 数据与动作全在 `pages/Index.ets` / `Controller`（本页只读 props、只回调）；字号、间距、颜色全部
  * 取设计 token，图标只用 lucide。
@@ -252,6 +253,19 @@ export struct SearchScreen {
       return;
     }
     this.selected = nextIndex(this.selected, count, delta);
+  }
+
+  /**
+   * 输入框里的按键（`onKeyPreIme`：在输入法处理之前拦一道）：
+   * Esc 走与页面层同一套 `escape()`；其余键（Enter / ↑ / ↓）一律返回 false，交回输入框自己处理，
+   * 免得改掉回车提交与上下键移光标。
+   */
+  private onInputKey(event: KeyEvent): boolean {
+    if (isEscape(event)) {
+      this.escape();
+      return true;
+    }
+    return false;
   }
 
   private onSearchKey(event: KeyEvent): boolean {
@@ -515,6 +529,7 @@ export struct SearchScreen {
             .onSubmit(() => {
               this.openSelected();
             })
+            .onKeyPreIme((event: KeyEvent): boolean => this.onInputKey(event))
             .onFocus(() => {
               this.focused = true;
             })
