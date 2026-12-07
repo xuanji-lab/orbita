@@ -1301,9 +1301,12 @@ export struct ChatScreen {
             .alignItems(VerticalAlign.Center)
           }
 
+          // 键里必须带 status：ForEach 只按键判断要不要重建行，键没变就复用旧节点、不会用新数据
+          // 重跑 itemBuilder。只用 requestId 时电脑回了 `{queued:true}` 条子仍停在「正在发…」、
+          // 撤回入口永远不出来（`reply.sent` 到货把条子从数组里删掉时才会消失）。
           ForEach(this.queued(), (item: QueueView) => {
             this.queueBar(item)
-          }, (item: QueueView) => item.requestId)
+          }, (item: QueueView) => `${item.requestId}|${item.status}`)
 
           // 外接键盘的发送提示：只在有草稿时露一行极小字，不铺底
           if (this.draft !== '') {
