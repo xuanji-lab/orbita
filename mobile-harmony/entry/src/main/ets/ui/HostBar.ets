@@ -42,6 +42,9 @@ export struct HostBar {
   @Prop lastSyncAt: number = 0;
   onRetry: () => void = () => {
   };
+  /** 右端齿轮：进设置页（从清单可进入，不占主机条的点击语义） */
+  onOpenSettings: () => void = () => {
+  };
 
   private sub(): string {
     if (this.linkKind === 'stopped') {
@@ -57,49 +60,70 @@ export struct HostBar {
 
   build() {
     Row() {
+      // 主机区（可点：停止态点一下重连）。齿轮是它的兄弟，不是子节点——
+      // 点齿轮不会顺带触发一次重连。
       Row() {
-        Icon({
-          name: isStale(this.linkKind) ? 'wifi-off' : 'laptop',
-          side: Metrics.iconBase,
-          color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary,
-        })
-      }
-      .width(Metrics.iconBase)
-      .justifyContent(FlexAlign.Start)
-      .alignItems(VerticalAlign.Center)
+        Row() {
+          Icon({
+            name: isStale(this.linkKind) ? 'wifi-off' : 'laptop',
+            side: Metrics.iconBase,
+            color: isStale(this.linkKind) ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).textSecondary,
+          })
+        }
+        .width(Metrics.iconBase)
+        .justifyContent(FlexAlign.Start)
+        .alignItems(VerticalAlign.Center)
 
-      Column() {
-        Text(this.hostName)
-          .fontSize(Metrics.fontSizeBase)
-          .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
-          .fontWeight(Metrics.weightSemibold)
-          .fontColor(paletteOf(this.dark).textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Start)
-        Text(this.sub())
-          .fontSize(Metrics.fontSizeSm)
-          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
-          .fontColor(paletteOf(this.dark).textTertiary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .textAlign(TextAlign.Start)
+        Column() {
+          Text(this.hostName)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(paletteOf(this.dark).textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(this.sub())
+            .fontSize(Metrics.fontSizeSm)
+            .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+            .fontColor(paletteOf(this.dark).textTertiary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.Center)
       }
       .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .constraintSize({ minHeight: TOUCH + Metrics.s3 })
+      .padding({ left: Metrics.s4, right: Metrics.s2 })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (this.linkKind === 'stopped') {
+          this.onRetry();
+        }
+      })
+      .accessibilityText(`${this.hostName}，${this.sub()}`)
+
+      // 行尾：设置（钉右内缘，44 触控盒，图标 24）
+      Row() {
+        Icon({ name: 'settings', side: Metrics.iconLg, color: paletteOf(this.dark).textSecondary })
+      }
+      .width(TOUCH)
+      .height(TOUCH)
       .justifyContent(FlexAlign.Center)
+      .borderRadius(Metrics.radiusPill)
+      .margin({ right: Metrics.s2 })
+      .onClick(() => {
+        this.onOpenSettings();
+      })
+      .accessibilityText(Copy.settings)
     }
     .width('100%')
-    .constraintSize({ minHeight: TOUCH + Metrics.s3 })
-    .padding({ left: Metrics.s4, right: Metrics.s4 })
+    .alignItems(VerticalAlign.Center)
     .backgroundColor(paletteOf(this.dark).bgApp)
-    .onClick(() => {
-      if (this.linkKind === 'stopped') {
-        this.onRetry();
-      }
-    })
-    .accessibilityText(`${this.hostName}，${this.sub()}`)
   }
 }

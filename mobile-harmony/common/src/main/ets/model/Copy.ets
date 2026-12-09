@@ -55,6 +55,39 @@ export class Copy {
     return `最后同步 ${clock}`;
   }
 
+  // —————————————————— 设置（清单右上齿轮） ——————————————————
+  static readonly settings: string = '设置';
+  static readonly settingsComputer: string = '电脑';
+  static readonly settingsNoHost: string = '未配对';
+  static readonly settingsAddressUnknown: string = '地址未知';
+  static readonly settingsLinkOff: string = '未连接';
+  static readonly settingsLinkRejected: string = '需要重新配对';
+  static readonly settingsNotify: string = '通知';
+  static readonly settingsNotifyPermission: string = '通知权限';
+  static readonly settingsNotifyDesc: string = '跑完、出错或等你确认时提醒你。';
+  static readonly settingsNotifyOn: string = '已开启';
+  static readonly settingsNotifyOff: string = '未开启';
+  static readonly settingsNotifyUnknown: string = '未知';
+  /** 对话缓存：统计与清理（只甩手机内存里缓存的尾部，不动凭据 / 已读 / 草稿） */
+  static readonly settingsCache: string = '对话缓存';
+  static readonly settingsCacheDesc: string = '清理不影响配对凭据、已读记录与草稿。';
+  static readonly settingsCacheEmpty: string = '没有缓存的对话';
+  static readonly settingsClear: string = '清理';
+  static readonly settingsCleared: string = '已清理';
+  static readonly settingsVersion: string = '应用版本';
+  static readonly settingsStorage: string = '存储';
+  static readonly settingsVersionUnknown: string = '未知';
+  static readonly settingsPairing: string = '配对';
+  static readonly settingsUnpair: string = '解除配对';
+  static readonly settingsUnpairDesc: string =
+    '只清这台手机上的配对凭据，回到配对页。电脑上的设备记录仍需在电脑 设置 › 手机 里撤销。';
+  static readonly settingsUnpairConfirm: string = '清掉这台手机上的配对凭据？';
+  static readonly settingsUnpairKeep: string = '取消';
+
+  static settingsCacheStats(sessions: number, entries: number): string {
+    return `${sessions} 条会话 · ${entries} 条消息`;
+  }
+
   // —————————————————— 清单 ——————————————————
   static readonly workspaces: string = '工作区';
   static readonly tasks: string = '任务';

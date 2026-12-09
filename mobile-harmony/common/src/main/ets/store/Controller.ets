@@ -1151,6 +1151,32 @@ export class Controller {
     await this.watchTail(id);
   }
 
+  /**
+   * 设置页「清理对话缓存」：只丢掉手机内存里缓存的尾部与搜索快照，**不动凭据、已读记录、草稿**。
+   * 正开着的会话按 `closeSession` 的口径先退订尾部（电脑不用再往这台推），再整份清空。
+   */
+  clearChatCache(): void {
+    const id = this.stateValue.openId;
+    if (this.tailTimer !== -1) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = -1;
+    }
+    if (id !== '' && this.watchedTail === id) {
+      this.watchedTail = '';
+      this.forgetCall(this.call('tail.unwatch', RequestParams.session(id)));
+    }
+    if (this.stateValue.chats.size === 0 && id === '' && this.stateValue.openedState === '' &&
+      !this.stateValue.search.open) {
+      return;
+    }
+    const s = this.stateValue.copy();
+    s.chats = new Map<string, ChatSlot>();
+    s.openId = '';
+    s.openedState = '';
+    s.search = new SearchState();
+    this.commit(s);
+  }
+
   private isAnchored(id: string): boolean {
     const slot = this.stateValue.chats.get(id);
     return slot !== undefined && slot.anchored;

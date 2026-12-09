@@ -38,6 +38,7 @@ const ICONS = [
   'laptop',
   'list',
   'search',
+  'settings',
   'triangle-alert',
   'undo-2',
   'wifi-off',

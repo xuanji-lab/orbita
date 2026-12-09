@@ -18,10 +18,13 @@
  * → `Controller.resume()`；未读点 → `store/ReadMarks.ets`（preferences 里的「读到哪儿」）
  * 按清单派生出 `unreadIds`，再交给清单画那一枚小圆点。
  *
+ * 草稿与阅读位置（`store/SessionMemory.ets`）同样在这里读盘：启动时 `sessionMemory.load(ctx)`，
+ * 回后台时 `sessionMemory.save()` 立刻落一次；设置页展示的缓存统计也从 `AppState.chats` 派生。
+ *
  * 开发入口只剩两颗：「主题」与「协议探针」——探针排障要用，主题用来核对深浅色。
  * 数据集 / 链接状态那两颗演示键随真数据一起来掉了（`model/` 下的假数据不再被界面引用）。
  */
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import {
   AppState,
@@ -50,7 +53,18 @@ import { AppShell } from '../shell/AppShell';
 import { AppEvent } from '../shell/AppEvents';
 import { Attend } from '../shell/Attend';
 import { ReadMarks } from '../store/ReadMarks';
+import { sessionMemory } from '../store/SessionMemory';
 import { QueueView } from '../ui/ChatScreen';
+
+/** 真实的 `versionName`；拿不到就回空串（设置页写「未知」，不编版本号） */
+function appVersionOf(): string {
+  try {
+    const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+    return info.versionName;
+  } catch (e) {
+    return '';
+  }
+}
 
 @Entry
 @Component
@@ -121,6 +135,16 @@ struct Index {
   @State searchStale: boolean = false;
   @State searchTruncated: boolean = false;
   @State searchPartialSessions: number = 0;
+  /** 设置页开着没有（导航在 AppShell 里收敛） */
+  @State settingsOpen: boolean = false;
+  /** 通知权限：查到了没有 / 开着没有（设置页展示状态） */
+  @State notifyKnown: boolean = false;
+  @State notifyOn: boolean = false;
+  /** 对话缓存：有尾部的会话数 / 消息条数（设置页统计） */
+  @State cacheSessions: number = 0;
+  @State cacheEntries: number = 0;
+  /** 应用版本：真实 `versionName`（'' = 拿不到） */
+  @State appVersion: string = '';
   /** 窗口内容尺寸（vp）；拿不到窗口时按大屏兜底（900 高 = 不收紧组上限） */
   @State windowWidth: number = 360;
   @State windowHeight: number = 900;
@@ -152,6 +176,8 @@ struct Index {
     // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
     // （返回 / 标题 / 停止键）推出屏幕外（2026-11-29 真机联调发现）
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    // 设置页的版本行：读一次真实的 bundle 信息（拿不到就留空，界面写「未知」）
+    this.appVersion = appVersionOf();
     // 一上来跟随系统深浅色
     try {
       const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -251,6 +277,12 @@ struct Index {
     }, (): void => {
       // 理论上走不到（`ReadMarks.load` 自己吞了异常、只会 resolve）；留着不让人以为漏了分支
     });
+    // 草稿与阅读位置：读盘是异步的（读接口保持同步，读到之前返回空），读完由对话页自己补那一次的绑定
+    sessionMemory.load(ctx).then((): void => {
+      // 读完不需要重放界面：对话页订阅了 `onLoaded`，没绑上的那次草稿由它自己补
+    }, (): void => {
+      // `load` 自己吞了异常、只会 resolve；留着不让人以为漏了分支
+    });
   }
 
   /** 重放一次当前状态（读盘完成 / 异步补充后刷界面） */
@@ -290,6 +322,8 @@ struct Index {
       // 记下离开时的会话状态：回来时拿它算一句「离开期间…」
       this.attend.markLeave(controller.getState());
     }
+    // 草稿 / 阅读位置：回到后台立刻落一次盘（进程被系统回收也不丢最后几笔）
+    sessionMemory.save();
   }
 
   aboutToDisappear(): void {
@@ -385,6 +419,12 @@ struct Index {
     this.searchTruncated = state.search.truncated;
     this.searchPartialSessions = state.search.partialSessions;
     this.applyOpenSession(state);
+    // 设置页的缓存统计：从当前状态派生（没有后台任务，随便数）
+    this.countCache(state);
+    // 没配对（解除配对 / 电脑踢掉）：设置页不该留在屏幕上
+    if (state.phase !== 'main') {
+      this.settingsOpen = false;
+    }
 
     // 通知：先观察这次状态（后台完成 / 等你 / 出错），再把已经不再需要的槽收掉
     this.attend.observe(state, this.visible);
@@ -431,6 +471,9 @@ struct Index {
   /** 通知开着 → 清单底部那条提示自己收起；没开 → 露出来 */
   private applyNotifyHint(): void {
     this.notifyBlocked = this.attend.needsAttention();
+    // 设置页的两行状态：查到了没有（unknown 不等于没开）/ 开着没有
+    this.notifyKnown = this.attend.statusKnown();
+    this.notifyOn = this.attend.isAvailable();
   }
 
   /** 这一轮又开始跑了：上一轮的完成 / 等你提醒已经过时 */
@@ -634,16 +677,58 @@ struct Index {
   }
 
   /** 用户主动点「开启通知」：重新拉起系统弹窗；系统不再弹就打开通知设置页 */
-  private enableNotify(): void {
-    this.attend.requestPermissionNow().then((): void => {
+  /** 用户主动点「开启通知」：返回查完之后「通知开着吗」（设置页拿它就地刷新那一行） */
+  private enableNotify(): Promise<boolean> {
+    return this.attend.requestPermissionNow().then((on: boolean): boolean => {
       this.applyNotifyHint();
-    }, (): void => {
+      return on;
+    }, (): boolean => {
       this.applyNotifyHint();
+      return false;
     });
   }
 
   private dismissRecap(): void {
     this.recap = '';
+  }
+
+  /** 数一下对话缓存：有尾部的会话数 + 尾部里的消息条数（设置页「存储 › 对话缓存」） */
+  private countCache(state: AppState): void {
+    let sessions: number = 0;
+    let entries: number = 0;
+    state.chats.forEach((slot: ChatSlot): void => {
+      if (slot.tail !== null) {
+        sessions += 1;
+        entries += slot.tail.entries.length;
+      }
+    });
+    this.cacheSessions = sessions;
+    this.cacheEntries = entries;
+  }
+
+  /** 清单主机条右端的齿轮：打开设置页 */
+  private openSettings(): void {
+    this.settingsOpen = true;
+  }
+
+  /** 设置页返回 */
+  private closeSettings(): void {
+    this.settingsOpen = false;
+  }
+
+  /** 只清手机内存里的对话缓存（凭据 / 已读记录 / 草稿都不动，由 Controller 保证） */
+  private clearCache(): void {
+    if (this.controller !== null) {
+      this.controller.clearChatCache();
+    }
+  }
+
+  /** 解除配对：只清这台手机上的凭据并回配对页；电脑端设备记录不在这里撤销 */
+  private unpair(): void {
+    this.settingsOpen = false;
+    if (this.controller !== null) {
+      this.controller.rePair();
+    }
   }
 
   private stop(): void {
@@ -779,6 +864,12 @@ struct Index {
           searchStale: this.searchStale,
           searchTruncated: this.searchTruncated,
           searchPartialSessions: this.searchPartialSessions,
+          settingsOpen: this.settingsOpen,
+          notifyKnown: this.notifyKnown,
+          notifyOn: this.notifyOn,
+          cacheSessions: this.cacheSessions,
+          cacheEntries: this.cacheEntries,
+          appVersion: this.appVersion,
           onSelect: (id: string): void => {
             this.openSession(id);
           },
@@ -826,8 +917,18 @@ struct Index {
           onSearchOpen: (sessionId: string, entryId: string): void => {
             this.searchOpenHit(sessionId, entryId);
           },
-          onEnableNotify: (): void => {
-            this.enableNotify();
+          onEnableNotify: (): Promise<boolean> => this.enableNotify(),
+          onOpenSettings: (): void => {
+            this.openSettings();
+          },
+          onCloseSettings: (): void => {
+            this.closeSettings();
+          },
+          onClearCache: (): void => {
+            this.clearCache();
+          },
+          onUnpair: (): void => {
+            this.unpair();
           },
           onDismissRecap: (): void => {
             this.dismissRecap();

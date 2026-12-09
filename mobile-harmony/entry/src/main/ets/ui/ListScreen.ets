@@ -117,6 +117,9 @@ export struct ListScreen {
   };
   onRetry: () => void = () => {
   };
+  /** 主机条右端齿轮：进设置页 */
+  onOpenSettings: () => void = () => {
+  };
   /** 电脑认不出这台手机了：重新配对 */
   onRePair: () => void = () => {
   };
@@ -728,6 +731,9 @@ export struct ListScreen {
         lastSyncAt: this.lastSyncAt,
         onRetry: () => {
           this.onRetry();
+        },
+        onOpenSettings: () => {
+          this.onOpenSettings();
         },
       })
 

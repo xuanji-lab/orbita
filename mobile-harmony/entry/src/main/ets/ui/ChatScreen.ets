@@ -19,7 +19,7 @@
  * + 重试——重试用同一段原文（`deliver`），成功再收起来；那句草稿同时也还回输入框。
  * 排队条里 `failed` 的那条也带「重试」：它也代表电脑没收下 / 这一轮没跑成的句子。
  *
- * 每条会话各记各的（`store/SessionMemory.ets`，首版只在内存里）：输入草稿与阅读位置。换会话时这个
+ * 每条会话各记各的（`store/SessionMemory.ets`，落 preferences，进程退出后还在）：输入草稿与阅读位置。换会话时这个
  * 组件不一定重建（双栏里是同一个实例换 props），所以「存回旧会话」不能等卸载再做——滚动一停就记；
  * 回来时按「尾部长度 + 最后一条 id」对得上才恢复位置，对不上（新消息到了 / 尾部换过窗口）就回到底部：
  * 宁可回底，也不要停在一段接不上的旧段落上。往上翻之后右下角浮一颗「回到底部」，它和「已复制」
@@ -171,12 +171,40 @@ export struct ChatScreen {
   private restoreScheduled: boolean = false;
   /** 「已复制」药丸的收起定时器（-1 = 没有） */
   private copyTimer: number = -1;
+  /** 页面还在不在：读盘回调可能晚于卸载，卸载后不再写 @State */
+  private alive: boolean = true;
+  /** 读盘回调只登记一次（同一实例被复用、再次 `aboutToAppear` 时不重复注册，避免一次读盘多次写 @State） */
+  private memoryHookBound: boolean = false;
 
   aboutToAppear(): void {
+    // 实例可能被复用（返回后重新进到同一页）：卸载时置 false 的活标记要在重新出现时复位
+    this.alive = true;
     this.bindSession(this.sessionId);
+    // 读盘可能晚于这次绑定（冷启动很快点进一条会话）：补上这次没读到的那份草稿 / 阅读位置。
+    // 只登记一次：回调里读的是当时的 `boundSession`，与哪一次出现无关
+    if (this.memoryHookBound) {
+      return;
+    }
+    this.memoryHookBound = true;
+    sessionMemory.onLoaded((): void => {
+      const id: string = this.boundSession;
+      if (!this.alive || id === '') {
+        return;
+      }
+      if (this.draft === '') {
+        const saved: string = sessionMemory.draftOf(id);
+        if (saved !== '') {
+          this.draft = saved;
+        }
+      }
+      if (this.pendingRestore) {
+        this.applyRestore();
+      }
+    });
   }
 
   aboutToDisappear(): void {
+    this.alive = false;
     if (this.copyTimer >= 0) {
       clearTimeout(this.copyTimer);
       this.copyTimer = -1;
@@ -570,7 +598,7 @@ export struct ChatScreen {
     if (this.pendingRestore) {
       return;
     }
-    const y: number = this.scroller.currentOffset().yOffset;
+    const y: number = Math.round(this.scroller.currentOffset().yOffset);
     this.jumpVisible = y > Metrics.s1 && !this.scroller.isAtEnd();
     this.rememberPos();
   }
@@ -584,7 +612,8 @@ export struct ChatScreen {
     if (this.anchorMode()) {
       return;
     }
-    const y: number = this.scroller.currentOffset().yOffset;
+    // 存整数：`yOffset` 是小数，盘上按整数存（读侧也再取整一次，旧盘上的小数照样能救回来）
+    const y: number = Math.round(this.scroller.currentOffset().yOffset);
     sessionMemory.setPos(this.boundSession, this.scroller.isAtEnd() ? -1 : y, this.entries.length, this.lastId());
   }
 

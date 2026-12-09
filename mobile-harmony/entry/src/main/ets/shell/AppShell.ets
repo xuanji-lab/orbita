@@ -14,7 +14,8 @@
  * 里面的 `this` 绑定与父页面的状态订阅都依赖框架的实现细节；而三屏（清单 / 配对 / 对话）本来就是
  * props 进、回调出的纯展示组件。这里照原样把 props 转给它们，跨组件边界只有数据，没有隐式绑定。
  *
- * 栈里只有两页：`chat`（右栏 / 推出来的对话页）与 `probe`（协议探针，两种模式都叠在最上层）。
+ * 栈里只有两页：`chat`（右栏 / 推出来的对话页）与 `probe`（协议探针，两种模式都叠在最上层），
+ * 外加一页 `settings`（从清单主机条右端的齿轮进入，叠在对话页 / 空态之上；它开着时不清算返回栈）。
  * 「右栏空态」不是单独一页——`chat` 页在没有打开会话时画空态，所以双栏里关掉会话只换内容、
  * 不动返回栈：返回键只清右栏，不退出清单。
  *
@@ -39,12 +40,14 @@ import { ListScreen } from '../ui/ListScreen';
 import { PairScreen } from '../ui/PairScreen';
 import { PanelEmpty } from '../ui/PanelEmpty';
 import { SearchScreen } from '../ui/SearchScreen';
+import { SettingsScreen } from '../ui/SettingsScreen';
 import { Probe } from '../pages/Probe';
 
 /** 路由名：只在 shell 里用，不写进别处 */
 class ShellRoute {
   static readonly Chat: string = 'chat';
   static readonly Search: string = 'search';
+  static readonly Settings: string = 'settings';
   static readonly Probe: string = 'probe';
 }
 
@@ -130,6 +133,18 @@ export struct AppShell {
   @Prop searchTruncated: boolean = false;
   @Prop searchPartialSessions: number = 0;
 
+  // —————————————————— 设置页 ——————————————————
+  /** 开着没有（导航在这里收敛：单栏叠加、双栏进右栏） */
+  @Prop @Watch('onLayoutChanged') settingsOpen: boolean = false;
+  /** 通知权限查到了没有 / 开着没有 */
+  @Prop notifyKnown: boolean = false;
+  @Prop notifyOn: boolean = false;
+  /** 对话缓存：有尾部的会话数 / 消息条数 */
+  @Prop cacheSessions: number = 0;
+  @Prop cacheEntries: number = 0;
+  /** 应用版本（'' = 拿不到，界面写「未知」） */
+  @Prop appVersion: string = '';
+
   // —————————————————— 动作（数据仍在父页面的 Controller） ——————————————————
   /** 选一条会话：父页面只开数据（`Controller.openSession`） */
   onSelect: (id: string) => void = () => {
@@ -175,8 +190,21 @@ export struct AppShell {
   /** 打开搜索结果（`entryId` 空 = 只开会话） */
   onSearchOpen: (sessionId: string, entryId: string) => void = () => {
   };
-  /** 用户主动点「开启通知」 */
-  onEnableNotify: () => void = () => {
+  /** 用户主动点「开启通知」：返回查完之后「通知开着吗」（设置页据此就地刷状态） */
+  onEnableNotify: () => Promise<boolean> = (): Promise<boolean> => {
+    return Promise.resolve(false);
+  };
+  /** 清单主机条右端的齿轮：进设置页 */
+  onOpenSettings: () => void = () => {
+  };
+  /** 设置页返回：关掉导航 */
+  onCloseSettings: () => void = () => {
+  };
+  /** 设置页「清理对话缓存」（只动内存里的尾部） */
+  onClearCache: () => void = () => {
+  };
+  /** 设置页「解除配对」（只清本地凭据，回配对页） */
+  onUnpair: () => void = () => {
   };
   /** 收起回前台的补报 */
   onDismissRecap: () => void = () => {
@@ -216,6 +244,10 @@ export struct AppShell {
    * 两处的「返回」是同一件事；清单页（没开会话）上 Esc 不动作。
    */
   private onKey(event: KeyEvent): boolean {
+    if (isEscape(event) && this.topName() === ShellRoute.Settings) {
+      this.onCloseSettings();
+      return true;
+    }
     if (isEscape(event) && this.isPaired() && this.openId !== '' && this.topName() === ShellRoute.Chat) {
       this.backFromChat();
       return true;
@@ -269,6 +301,16 @@ export struct AppShell {
         this.stack.clear(false);
       }
       return;
+    }
+    // 设置是叠在最上面的一页（单栏盖住清单 / 对话，双栏落在右栏）；开着时不让下面的收敛逻辑改返回栈
+    if (this.settingsOpen) {
+      if (this.topName() !== ShellRoute.Settings) {
+        this.stack.pushPath({ name: ShellRoute.Settings });
+      }
+      return;
+    }
+    if (this.topName() === ShellRoute.Settings) {
+      this.stack.pop();
     }
     if (this.topName() === ShellRoute.Probe) {
       return; // 探针叠在最上层，不动它
@@ -355,6 +397,10 @@ export struct AppShell {
 
   /** 清单里点了一条：先开数据，再按模式导航（不等 @Watch，同一拍里就完成） */
   private select(id: string): void {
+    if (this.settingsOpen) {
+      // 双栏里清单还在左边：点一条会话就先收起设置，别让两页抢右栏
+      this.onCloseSettings();
+    }
     this.onSelect(id);
     if (this.searchOpen) {
       // 搜索占着底：等 @Watch 收敛成 [search, chat]，不能把搜索页 replace 掉
@@ -435,17 +481,25 @@ export struct AppShell {
           this.select(id);
         },
         onSearchAll: (query: string) => {
+          if (this.settingsOpen) {
+            this.onCloseSettings();
+          }
           this.onSearchAll(query);
           this.later();
         },
         onRetry: () => {
           this.onRetry();
         },
+        onOpenSettings: () => {
+          this.onOpenSettings();
+        },
         onRePair: () => {
           this.onRePair();
         },
         onEnableNotify: () => {
-          this.onEnableNotify();
+          this.onEnableNotify().then((): void => {
+          }, (): void => {
+          });
         },
         onDismissRecap: () => {
           this.onDismissRecap();
@@ -600,6 +654,36 @@ export struct AppShell {
       .hideTitleBar(true)
       .onBackPressed((): boolean => {
         this.backFromProbe();
+        return true;
+      })
+    } else if (name === ShellRoute.Settings) {
+      NavDestination() {
+        SettingsScreen({
+          dark: this.dark,
+          hostName: this.hostName,
+          address: this.address,
+          linkKind: this.linkKind,
+          notifyKnown: this.notifyKnown,
+          notifyOn: this.notifyOn,
+          cacheSessions: this.cacheSessions,
+          cacheEntries: this.cacheEntries,
+          appVersion: this.appVersion,
+          contentMaxWidth: this.chatMaxWidth(),
+          onBack: () => {
+            this.onCloseSettings();
+          },
+          onEnableNotify: (): Promise<boolean> => this.onEnableNotify(),
+          onClearCache: () => {
+            this.onClearCache();
+          },
+          onUnpair: () => {
+            this.onUnpair();
+          },
+        })
+      }
+      .hideTitleBar(true)
+      .onBackPressed((): boolean => {
+        this.onCloseSettings();
         return true;
       })
     }
