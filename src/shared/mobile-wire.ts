@@ -289,6 +289,7 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
     case "sessions.list":
     case "sessions.watch":
     case "sessions.unwatch":
+    case "workspaces.list":
     case "ping": {
       const params = noParams(raw);
       return params.ok ? ok({ id, method, params: params.value }) : params;
@@ -336,6 +337,22 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
       if (!requestId.ok) return requestId;
       return ok({ id, method, params: { sessionId: sessionId.value, text: text.value, requestId: requestId.value } });
+    }
+    case "sessions.start": {
+      // 与 `reply` 同一套正文校验：trim 后 1–4000 码点、多行允许、不接子会话投递信封
+      const fields = fieldsOf(raw, ["text", "requestId"], ["workspaceId"]);
+      if (!fields.ok) return fields;
+      const text = stringOf(fields.value["text"], "text", { max: MOBILE_LIMITS.replyText, min: 1, trim: true, multiline: true });
+      if (!text.ok) return text;
+      if (CHANNEL_ENVELOPE.test(text.value)) return bad('"text" looks like a channel delivery envelope');
+      const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
+      if (!requestId.ok) return requestId;
+      if (fields.value["workspaceId"] === undefined) {
+        return ok({ id, method, params: { text: text.value, requestId: requestId.value } });
+      }
+      const workspaceId = stringOf(fields.value["workspaceId"], "workspaceId", { max: MOBILE_LIMITS.workspaceId, min: 1 });
+      if (!workspaceId.ok) return workspaceId;
+      return ok({ id, method, params: { text: text.value, requestId: requestId.value, workspaceId: workspaceId.value } });
     }
     case "reply.cancel": {
       // 与 `reply` 同一套 requestId 校验：撤回只能撤当初那条回复

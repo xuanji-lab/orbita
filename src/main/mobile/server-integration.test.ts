@@ -31,6 +31,9 @@ import { MobileTails } from "./tails.ts";
 import { MobileSearch } from "./search.ts";
 import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
+import { MobileTasks } from "./tasks.ts";
+import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
+import type { ProviderDto } from "../../shared/provider.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
 const HOST = boxKeyPairFromRaw(Buffer.from("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", "hex"));
@@ -171,6 +174,8 @@ interface Fixture {
   replies: ReplyQueue;
   /** 手机的话真的交给了 agent 的那几条（文本） */
   submitted: string[];
+  /** 手机新建任务开的轮（完整输入） */
+  started: SubmitAgentInput[];
   aborted: string[];
   cleared: string[];
 }
@@ -202,6 +207,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
   await store.setBind({ address: "127.0.0.1", port });
   await store.setEnabled(true);
   const submitted: string[] = [];
+  const started: SubmitAgentInput[] = [];
   const aborted: string[] = [];
   const cleared: string[] = [];
   const metas = options.metas ?? [meta];
@@ -237,12 +243,34 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
     },
   );
   const hostCrypto: HostCrypto = { privateKey: HOST.privateKey, publicRaw: HOST.publicRaw };
+  const providers: ProviderDto[] = [
+    {
+      id: "zai",
+      displayName: "Z.ai",
+      endpoint: { baseUrl: "https://example.com", api: "openai-completions" },
+      auth: { scheme: "none" },
+      models: { declared: [{ id: "glm-5.3" }] },
+    },
+  ];
+  const tasks = new MobileTasks({
+    listWorkspaces: async () => [{ id: "ws", name: "测试工作区", path: "/repo" }],
+    defaultPath: () => "/home/default",
+    listMetas: async () => metas,
+    readSettings: async () => ({}),
+    listProviders: async () => providers,
+    submitTurn: async (input) => {
+      started.push(input);
+    },
+    newId: () => "0199a0aa-6bb0-7cc0-8000-0000000000aa",
+    log: () => undefined,
+  });
   server = new MobileServer({
     store,
     catalog,
     tails,
     search,
     replies,
+    tasks,
     isRunning: () => false,
     abort: async (id) => {
       aborted.push(id);
@@ -257,7 +285,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
   });
   serverRef = server;
   await server.start(hostCrypto);
-  return { port, store, catalog, replies, submitted, aborted, cleared };
+  return { port, store, catalog, replies, submitted, started, aborted, cleared };
 }
 
 /** 一个已经过了握手的手机会话：能发请求、按序号解开电脑的应答与通知 */
@@ -498,6 +526,14 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
       tails: new MobileTails({ tailWindow: async () => null, tailStat: async () => null }),
       search: new MobileSearch({ listMetas: async () => [], listWorkspaces: async () => [], tailWindow: async () => null, now: Date.now }),
       replies: new ReplyQueue({ readMeta: async () => null, submitTurn: async () => undefined, isRunning: () => false }, { sent: () => undefined, failed: () => undefined }),
+      tasks: new MobileTasks({
+        listWorkspaces: async () => [],
+        defaultPath: () => "/home/default",
+        listMetas: async () => [],
+        readSettings: async () => ({}),
+        listProviders: async () => [],
+        submitTurn: async () => undefined,
+      }),
       isRunning: () => false,
       abort: async () => undefined,
       setUnread: async () => undefined,
@@ -893,5 +929,53 @@ describe("sessions.search 走整条协议", () => {
     const seventh = await ask(phone, seq, "sessions.search", { query: "协议" });
     assert.equal(seventh["ok"], false);
     assert.equal((seventh["error"] as { code: string }).code, "busy");
+  });
+});
+
+describe("新建任务走整条协议", () => {
+  test("workspaces.list 只给 id 与名字；sessions.start 按默认工作区与模型开根会话，同一 requestId 重发不重复建", async () => {
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 5);
+    const seq = { n: 0 };
+
+    const list = await ask(phone, seq, "workspaces.list");
+    assert.deepEqual(list["result"], { workspaces: [{ id: "ws", name: "测试工作区" }] });
+
+    const first = await ask(phone, seq, "sessions.start", { text: "第一句话\n第二行", requestId: "s-1" });
+    assert.deepEqual(first["result"], { sessionId: "0199a0aa-6bb0-7cc0-8000-0000000000aa" });
+    assert.equal(fx.started.length, 1);
+    const input = fx.started[0];
+    assert.equal(input?.cwd, "/repo");
+    assert.equal(input?.workspaceId, "ws");
+    assert.equal(input?.resume, null);
+    assert.equal(input?.providerId, "zai");
+    assert.equal(input?.modelId, "glm-5.3");
+    assert.equal(input?.thinkingLevel, "medium");
+    assert.equal(input?.text, "第一句话\n第二行");
+
+    // 断线重发同一个 requestId：回同一个 sessionId，不再开第二轮
+    const again = await ask(phone, seq, "sessions.start", { text: "第一句话\n第二行", requestId: "s-1" });
+    assert.deepEqual(again["result"], first["result"]);
+    assert.equal(fx.started.length, 1);
+
+    // 工作区不在了：not_found，不开轮
+    const missing = await ask(phone, seq, "sessions.start", { text: "你好", requestId: "s-2", workspaceId: "nope" });
+    assert.equal(missing["ok"], false);
+    assert.equal((missing["error"] as { code: string }).code, "not_found");
+    assert.equal(fx.started.length, 1);
+  });
+
+  test("限速：每设备每分钟 6 条，第 7 条 busy", async () => {
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 7);
+    const seq = { n: 0 };
+    for (let i = 0; i < 6; i += 1) {
+      const reply = await ask(phone, seq, "sessions.start", { text: `第 ${i + 1} 条`, requestId: `r-${i}` });
+      assert.equal(reply["ok"], true, `第 ${i + 1} 条`);
+    }
+    const seventh = await ask(phone, seq, "sessions.start", { text: "第七条", requestId: "r-6" });
+    assert.equal(seventh["ok"], false);
+    assert.equal((seventh["error"] as { code: string }).code, "busy");
+    assert.equal(fx.started.length, 6);
   });
 });

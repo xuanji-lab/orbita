@@ -112,7 +112,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十二个方法，手机只能调这些", () => {
+  test("十四个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -123,17 +123,21 @@ describe("方法名单与出站构造", () => {
       "reply",
       "reply.cancel",
       "sessions.search",
+      "workspaces.list",
+      "sessions.start",
       "stop",
       "unread.clear",
       "ping",
     ]);
   });
 
-  test("能力位：reply.cancel / tail.anchor / sessions.search + 只读加法；限速按设计写死", () => {
+  test("能力位：reply.cancel / tail.anchor / sessions.search / 新建任务 + 只读加法；限速按设计写死", () => {
     assert.deepEqual(Object.values(MOBILE_FEATURES), [
       "reply.cancel",
       "tail.anchor",
       "sessions.search",
+      "workspaces.list",
+      "sessions.start",
       "summary.model",
       "summary.usage",
       "tail.plan",
@@ -144,6 +148,8 @@ describe("方法名单与出站构造", () => {
       "reply.cancel",
       "tail.anchor",
       "sessions.search",
+      "workspaces.list",
+      "sessions.start",
       "summary.model",
       "summary.usage",
       "tail.plan",
@@ -154,6 +160,8 @@ describe("方法名单与出站构造", () => {
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
     assert.equal(MOBILE_FEATURES.tailAnchor, "tail.anchor");
     assert.equal(MOBILE_FEATURES.sessionsSearch, "sessions.search");
+    assert.equal(MOBILE_FEATURES.workspacesList, "workspaces.list");
+    assert.equal(MOBILE_FEATURES.sessionsStart, "sessions.start");
     // 只读加法：这些不是方法，不进 MOBILE_METHODS（旧手机不认识直接忽略）
     assert.equal(MOBILE_FEATURES.summaryModel, "summary.model");
     assert.equal(MOBILE_FEATURES.summaryUsage, "summary.usage");
@@ -165,8 +173,12 @@ describe("方法名单与出站构造", () => {
     }
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.replyCancel));
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsSearch));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.workspacesList));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsStart));
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["workspaces.list"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.start"], [6, 60_000]);
   });
 
   test("只读加法的事件形状：assistant.delta 带 sessionId / messageId / seq / delta", () => {
