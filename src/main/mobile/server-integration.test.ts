@@ -153,6 +153,16 @@ const meta: SessionMeta = {
   unread: { at: 2, failed: false },
 };
 
+/** 列表的补标出口留个观察口：确认只有成功的 `sessions.start` 调了 `noteStarted` */
+class NotingCatalog extends MobileCatalog {
+  readonly noted: string[] = [];
+
+  override noteStarted(sessionId: string): void {
+    this.noted.push(sessionId);
+    super.noteStarted(sessionId);
+  }
+}
+
 let dir = "";
 let server: MobileServer | null = null;
 const phones: Phone[] = [];
@@ -176,6 +186,10 @@ interface Fixture {
   submitted: string[];
   /** 手机新建任务开的轮（完整输入） */
   started: SubmitAgentInput[];
+  /** 测试自己往清单里补的 meta（模拟 settleFirstTurn 延迟落盘） */
+  metas: SessionMeta[];
+  /** `noteStarted` 被调用的会话 id */
+  noted: string[];
   aborted: string[];
   cleared: string[];
 }
@@ -211,7 +225,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
   const aborted: string[] = [];
   const cleared: string[] = [];
   const metas = options.metas ?? [meta];
-  const catalog = new MobileCatalog({
+  const catalog = new NotingCatalog({
     listMetas: async () => metas,
     listWorkspaces: async () => [{ id: "ws", name: "测试工作区" }],
     tailRecords: async () => [],
@@ -285,7 +299,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
   });
   serverRef = server;
   await server.start(hostCrypto);
-  return { port, store, catalog, replies, submitted, started, aborted, cleared };
+  return { port, store, catalog, replies, submitted, started, metas, noted: catalog.noted, aborted, cleared };
 }
 
 /** 一个已经过了握手的手机会话：能发请求、按序号解开电脑的应答与通知 */

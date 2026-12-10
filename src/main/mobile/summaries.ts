@@ -14,7 +14,10 @@
  * - 变了才推：`sessions.changed` 只带变过的会话与消失了的 id。哪条会话脏了由 agent 事件说了算
  *   （phase / stats / fileTurn / title / compaction），攒 400 毫秒一起重算。
  * - `settledRecently` 只在这次运行里记（重启就丢）：刚从在跑变成空闲、还没人点进这条会话时，把它
- *   显示成「跑完没看」而不是「空闲」；`unread.clear` 时清掉。
+ *   显示成「跑完没看」而不是「空闲」；`unread.clear` 时清掉。手机正开着（`tail.watch`）的会话不标
+ *   ——它就在用户眼前，标了会让同一条会话同时出现在「跑完没看」与「任务」（2026-12-10 P2-1）。
+ * - 手机新建任务成功时调 `noteStarted`：开轮命令先回、meta 后落盘，要补标几次才能进快照，
+ *   否则第一条 flush 读到空 meta 之后没人再标脏，新会话要重启手机才出现（2026-12-10 P2-2）。
  *
  * 纯核 + 依赖注入：不 import electron，`node --test` 直测。
  */
@@ -33,6 +36,12 @@ export const LIST_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 export const LIST_MAX = 200;
 /** 脏会话攒多久一起重算（毫秒） */
 const FLUSH_DELAY_MS = 400;
+/**
+ * `noteStarted` 补标的时刻（毫秒，从 start 返回算起）：开轮命令先回、`settleFirstTurn` 与
+ * 工作区能力装配（MCP 启动慢）之后 meta 才落盘，第一次 flush 很可能读到空。补到 3 秒为止，
+ * 进快照就提前停；每次 `noteStarted` 只有一颗活定时器，反复调不会叠加。
+ */
+const STARTED_REMARK_MS = [600, 1_500, 3_000] as const;
 
 export interface CatalogDeps {
   listMetas(): Promise<SessionMeta[]>;
@@ -71,6 +80,10 @@ export class MobileCatalog {
   /** 最近一次 stats 事件里的用量（比 meta.stats 新）；没收到过就用 meta.stats */
   private readonly statsCache = new Map<string, AgentStats>();
   private readonly settled = new Set<string>();
+  /** 手机正开着（`tail.watch`）的会话 → 连接数；它跑完时不算「跑完没看」 */
+  private readonly tailWatchers = new Map<string, number>();
+  /** `noteStarted` 还没走完的补标：一条会话只有一颗活定时器 */
+  private readonly startedTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly dirty = new Set<string>();
   private readonly watches = new Set<Watch>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,8 +129,10 @@ export class MobileCatalog {
     if (event.type === "phase") {
       const before = this.deps.phaseOf(sessionId);
       if (event.phase === "idle") {
-        // 刚从在跑变成空闲：还没人看之前显示「跑完没看」。before 是 undefined（从没跑过）不算
-        if (before !== undefined && before !== "idle") this.settled.add(sessionId);
+        // 刚从在跑变成空闲：还没人看之前显示「跑完没看」。before 是 undefined（从没跑过）不算。
+        // 手机正开着这条会话（tail.watch）时不算：它就在用户眼前，标成「跑完没看」会让同一条会话
+        // 同时出现在「跑完没看」与「任务」（2026-12-10 PR-5 验收 P2-1），重启后又自愈（settled 只在内存里）。
+        if (before !== undefined && before !== "idle" && !this.tailWatchers.has(sessionId)) this.settled.add(sessionId);
       } else {
         this.settled.delete(sessionId);
       }
@@ -145,6 +160,12 @@ export class MobileCatalog {
 
   /** 会话被删：标脏后从快照拿掉，并给在看清单的手机推 removed */
   drop(sessionId: string): void {
+    const timer = this.startedTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.startedTimers.delete(sessionId);
+    }
+    this.tailWatchers.delete(sessionId);
     this.tailCache.delete(sessionId);
     this.statsCache.delete(sessionId);
     this.settled.delete(sessionId);
@@ -160,6 +181,49 @@ export class MobileCatalog {
   clearSettled(sessionId: string): void {
     this.settled.delete(sessionId);
     this.markDirty(sessionId);
+  }
+
+  /**
+   * 手机新建任务成功了：此刻 meta 可能还没落盘（`sessions.start` 只管把开轮命令交出去，
+   * `settleFirstTurn` 在 agent 进程应答之后才写 meta）。先立刻标脏，再在 0.6s / 1.5s / 3s 补标，
+   * 直到这条会话真的进了快照——否则第一次 flush 读到暂未落盘的 meta，之后又没有事件再标脏，
+   * 这条会话就永远不出现，直到手机重启重拉全量（2026-12-10 PR-5 验收 P2-2）。
+   * 同一条会话重复调用只保留一颗活定时器，定时器自己退出，不会无限增长。
+   */
+  noteStarted(sessionId: string): void {
+    const pending = this.startedTimers.get(sessionId);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      this.startedTimers.delete(sessionId);
+    }
+    this.markDirty(sessionId);
+    const schedule = (index: number): void => {
+      const delay = STARTED_REMARK_MS[index];
+      if (delay === undefined) return;
+      const timer = setTimeout(() => {
+        if (this.startedTimers.get(sessionId) === timer) this.startedTimers.delete(sessionId);
+        // 已经进快照了（下一次 flush 会推给在看清单的手机）就不再补
+        if (this.snapshot.has(sessionId)) return;
+        this.markDirty(sessionId);
+        schedule(index + 1);
+      }, delay);
+      // 不拖住主进程退出（测试里也不让这个定时器把进程拖住）
+      timer.unref?.();
+      this.startedTimers.set(sessionId, timer);
+    };
+    schedule(0);
+  }
+
+  /** 手机开始看这条会话（`tail.watch`）：记一笔，跑完时不算「跑完没看」 */
+  noteTailWatched(sessionId: string): void {
+    this.tailWatchers.set(sessionId, (this.tailWatchers.get(sessionId) ?? 0) + 1);
+  }
+
+  /** 手机不再看这条会话（`tail.unwatch` / 断连）：配对地减一 */
+  noteTailUnwatched(sessionId: string): void {
+    const count = this.tailWatchers.get(sessionId) ?? 0;
+    if (count <= 1) this.tailWatchers.delete(sessionId);
+    else this.tailWatchers.set(sessionId, count - 1);
   }
 
   /** 有会话脏了，400 毫秒内一起重算。没有观看者时只更新快照，什么都不发 */

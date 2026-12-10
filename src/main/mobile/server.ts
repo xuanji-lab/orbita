@@ -373,6 +373,7 @@ export class MobileServer {
     if (conn.handshakeTimer !== null) clearTimeout(conn.handshakeTimer);
     if (conn.pingTimer !== null) clearInterval(conn.pingTimer);
     conn.unwatchCatalog?.();
+    for (const sessionId of conn.unwatchTails.keys()) this.deps.catalog.noteTailUnwatched(sessionId);
     for (const unwatch of conn.unwatchTails.values()) unwatch();
     conn.unwatchTails.clear();
     this.connections.delete(conn);
@@ -597,7 +598,11 @@ export class MobileServer {
           table.delete(request.params.requestId);
           throw cause;
         }
-        return outcome.ok ? okReply(id, { sessionId: outcome.sessionId }) : errorReply(id, outcome.code, outcome.message);
+        if (!outcome.ok) return errorReply(id, outcome.code, outcome.message);
+        // 此刻 meta 可能还没落盘（settleFirstTurn 在 agent 应答之后）：让清单补标几次，
+        // 不靠后续 agent 事件碰运气（2026-12-10 PR-5 验收 P2-2）
+        this.deps.catalog.noteStarted(outcome.sessionId);
+        return okReply(id, { sessionId: outcome.sessionId });
       }
       case "sessions.watch": {
         conn.unwatchCatalog ??= this.deps.catalog.subscribe((changed, removed) => {
@@ -647,6 +652,8 @@ export class MobileServer {
               },
             ),
           );
+          // 手机正开着这条：它这一轮跑完不标「跑完没看」
+          this.deps.catalog.noteTailWatched(sessionId);
         }
         this.deps.catalog.clearSettled(sessionId);
         return okReply(id, null);
@@ -656,6 +663,7 @@ export class MobileServer {
         if (unwatch !== undefined) {
           unwatch();
           conn.unwatchTails.delete(request.params.sessionId);
+          this.deps.catalog.noteTailUnwatched(request.params.sessionId);
         }
         return okReply(id, null);
       }
