@@ -17,6 +17,12 @@
  * 工作区名，不区分大小写，不请求服务端。有搜索词时四组 / 工作区 / 任务收起，改画一条平铺的结果列；
  * 没搜到写「没有匹配的任务」。窄屏（手机）默认只露一颗放大镜，点开才展开；平板（lg / xl）常驻。
  *
+ * 全局搜索入口：电脑支持 `sessions.search` 时，清单顶部常驻一行「搜索全部消息」（不要求先有本地
+ * 查询词，空输入也能进搜索页）；本地搜索有词时那一行带上当前词。
+ *
+ * 下拉刷新：清单顶部下拉触发一次 `Controller.refreshSessions`（同一套 2.1s 限速，不另发请求）；
+ * 断线 / 失败 / 已有一次在跑各给一行轻提示，不假装成功。
+ *
  * 未读点：`unread`（父页面按本地「读到哪儿」派生好的 id 表）里的行在标题前画一枚 6vp 中性点——
  * 行首记号，不占行尾血线；一眼看过去仍先读状态词 / 饼，点是第二信号。
  *
@@ -29,6 +35,7 @@ import {
   MONO,
   Metrics,
   Palette,
+  RefreshOutcome,
   SessionSummary,
   TOUCH,
   ageLabel,
@@ -71,18 +78,8 @@ const ROW_ID_PREFIX: string = 'list-row-';
 /** 滚动容器 id：同上，比上下边用 */
 const SCROLL_ID: string = 'list-scroll';
 
-/** 码点数（不按 UTF-16 单元数：emoji 算一个） */
-function codePoints(text: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      i += 1;
-    }
-    count += 1;
-  }
-  return count;
-}
+/** 刷新提示显示多久（ms） */
+const REFRESH_HINT_MS: number = 3200;
 
 @Component
 export struct ListScreen {
@@ -129,6 +126,10 @@ export struct ListScreen {
   /** 收起回前台的补报 */
   onDismissRecap: () => void = () => {
   };
+  /** 下拉刷新：父页面交给 `Controller.refreshSessions`（同一套限速），回结果码 */
+  onRefreshSessions: () => Promise<string> = (): Promise<string> => {
+    return Promise.resolve(RefreshOutcome.Offline);
+  };
 
   /** 展开过的注意力组 id */
   @State expandedGroups: string[] = [];
@@ -146,10 +147,63 @@ export struct ListScreen {
   @State searchFocused: boolean = false;
   /** 键盘 / 触控选中的那一行（'' = 没选） */
   @State selectedId: string = '';
+  /** 下拉刷新转圈（Refresh 组件的双向绑定） */
+  @State refreshing: boolean = false;
+  /** 刷新结果的轻提示（'' = 不显示；断线 / 失败 / 刚刷过各一句，几秒后自己收） */
+  @State refreshHint: string = '';
+  private refreshHintTimer: number = -1;
   private scroller: Scroller = new Scroller();
 
   private now(): number {
     return Date.now();
+  }
+
+  aboutToDisappear(): void {
+    if (this.refreshHintTimer >= 0) {
+      clearTimeout(this.refreshHintTimer);
+      this.refreshHintTimer = -1;
+    }
+  }
+
+  // —————————————————— 下拉刷新 ——————————————————
+
+  /**
+   * 用户在清单顶部下拉：交给父页面（Controller）刷一次 `sessions.list`。
+   * 断线直接给提示、不发请求；结果码决定这一行轻提示；`busy` 说明已经有一次在路上，不重复发。
+   */
+  private async pullRefresh(): Promise<void> {
+    if (this.linkKind !== 'open') {
+      this.refreshing = false;
+      this.showRefreshHint(Copy.listRefreshOffline);
+      return;
+    }
+    this.refreshing = true;
+    let outcome: string = RefreshOutcome.Failed;
+    try {
+      outcome = await this.onRefreshSessions();
+    } catch (e) {
+      outcome = RefreshOutcome.Failed;
+    }
+    this.refreshing = false;
+    if (outcome === RefreshOutcome.Offline) {
+      this.showRefreshHint(Copy.listRefreshOffline);
+    } else if (outcome === RefreshOutcome.Busy) {
+      this.showRefreshHint(Copy.listRefreshBusy);
+    } else if (outcome === RefreshOutcome.Failed) {
+      this.showRefreshHint(Copy.listRefreshFailed);
+    }
+  }
+
+  /** 刷新结果的轻提示：只露几秒，不占常驻位置，不摭住清单 */
+  private showRefreshHint(text: string): void {
+    this.refreshHint = text;
+    if (this.refreshHintTimer >= 0) {
+      clearTimeout(this.refreshHintTimer);
+    }
+    this.refreshHintTimer = setTimeout((): void => {
+      this.refreshHint = '';
+      this.refreshHintTimer = -1;
+    }, REFRESH_HINT_MS);
   }
 
   // —————————————————— 本地搜索 ——————————————————
@@ -721,6 +775,37 @@ export struct ListScreen {
     .accessibilityText(label)
   }
 
+  /** 刷新结果的一行轻提示（断线 / 失败 / 刚刷过） */
+  @Builder
+  refreshHintRow() {
+    Row({ space: Metrics.s2 }) {
+      Icon({
+        name: this.linkKind === 'open' ? 'triangle-alert' : 'wifi-off',
+        side: Metrics.iconSm,
+        color: paletteOf(this.dark).textTertiary,
+      })
+      Text(this.refreshHint)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontColor(paletteOf(this.dark).textSecondary)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+      Row() {
+        Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+      }
+      .width(TOUCH)
+      .height(TOUCH)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.refreshHint = '';
+      })
+      .accessibilityText(Copy.dismiss)
+    }
+    .width('100%')
+    .padding({ left: Metrics.s4, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column() {
       HostBar({
@@ -739,9 +824,21 @@ export struct ListScreen {
 
       this.searchStrip()
 
-      Scroll(this.scroller) {
-        Column() {
-          // 回前台的补报：离开期间跑完 / 出错 / 等你各有几件（一句汇总，不逐条）
+      if (this.refreshHint !== '') {
+        this.refreshHintRow()
+      }
+
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll(this.scroller) {
+          Column() {
+            // 全局搜索常驻入口：不要求先有本地查询词，空输入也能进去
+            if (this.canSearchAll && !this.searching()) {
+              this.foldRow('search', Copy.searchAllEntry, () => {
+                this.onSearchAll('');
+              })
+            }
+
+            // 回前台的补报：离开期间跑完 / 出错 / 等你各有几件（一句汇总，不逐条）
           if (this.recap !== '') {
             Column() {
               PanelEmpty({
@@ -820,8 +917,8 @@ export struct ListScreen {
                 this.rowItem(row)
               }, (row: SessionSummary) => row.id)
             }
-            // 本地只搜标题 / 最后一句 / 工作区名；不够时去电脑上搜全部消息（旧电脑不显示这个入口）
-            if (this.canSearchAll && codePoints(this.query.trim()) >= 2) {
+            // 本地只比标题 / 最后一句 / 工作区名；全局搜索入口不卡字数（空输入也进）
+            if (this.canSearchAll) {
               this.foldRow('search', Copy.searchAll(this.query.trim()), () => {
                 this.onSearchAll(this.query.trim());
               })
@@ -954,10 +1051,16 @@ export struct ListScreen {
         .alignItems(HorizontalAlign.Start)
       }
       .id(SCROLL_ID)
-      .layoutWeight(1)
       .width('100%')
+      .height('100%')
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .onRefreshing(() => {
+        this.pullRefresh();
+      })
     }
     .width('100%')
     .height('100%')

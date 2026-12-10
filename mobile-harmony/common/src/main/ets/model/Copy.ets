@@ -103,6 +103,12 @@ export class Copy {
   static readonly searchClear: string = '清除搜索';
   static readonly searchClose: string = '收起搜索';
   static readonly listNoMatch: string = '没有匹配的任务';
+  /** 进全局搜索页的常驻入口（空输入也进；不要求先有本地查询词） */
+  static readonly searchAllEntry: string = '搜索全部消息';
+  /** 下拉刷新清单：断线 / 失败 / 刚刷过各一句，不假装成功 */
+  static readonly listRefreshOffline: string = '未连接，刷新不了清单；重连后再试。';
+  static readonly listRefreshFailed: string = '没刷新成，稍后再试。';
+  static readonly listRefreshBusy: string = '正在刷新，稍等一下。';
   /** 未读点（读屏用：视觉上只是一枚小圆点） */
   static readonly unread: string = '未读';
   /** 平板双栏：右栏还没选中会话的一句话 */
@@ -190,6 +196,22 @@ export class Copy {
   /** 往上翻之后那颗圆形按钮（读屏用；视觉上只有一枚向下箭头） */
   static readonly backToBottom: string = '回到底部';
 
+  // —————————————————— 会话内查找 ——————————————————
+  static readonly findInChat: string = '查找';
+  static readonly findPlaceholder: string = '在已载入的消息里查找';
+  static readonly findPrev: string = '上一个';
+  static readonly findNext: string = '下一个';
+  static readonly findClose: string = '关闭查找';
+
+  static findNoHit(query: string): string {
+    return `没有找到「${query}」`;
+  }
+
+  /** 第几条 / 共几处（读屏用；屏幕上只写 `2 / 5`） */
+  static findCount(current: number, total: number): string {
+    return `第 ${current} 条，共 ${total} 处`;
+  }
+
   // —————————————————— 全部消息里的搜索（`sessions.search`） ——————————————————
   static readonly searchAllHint: string = '搜索任务标题与全部消息';
   static readonly searchNeedMore: string = '至少 2 个字';
@@ -205,6 +227,9 @@ export class Copy {
   static readonly searchFromHit: string = '来自搜索结果';
   static readonly searchAnchorMiss: string = '这条消息不在最近可读范围里，已回到最新。';
   static readonly newMessages: string = '有新消息';
+  /** 最近搜索（preferences 里 LRU 5；点词即搜，可清空） */
+  static readonly recentSearches: string = '最近搜索';
+  static readonly recentClear: string = '清空';
 
   /** 清单搜索结果末尾那一行：「在全部消息里搜「…」」 */
   static searchAll(query: string): string {

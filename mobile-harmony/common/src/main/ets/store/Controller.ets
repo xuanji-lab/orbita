@@ -122,6 +122,17 @@ export class CancelOutcome {
   static readonly NotQueued: string = 'notQueued';
 }
 
+/**
+ * 下拉刷新清单的结果（`done` = 真拉到最新；其余是没刷成的原因，界面据此给提示）：
+ * `offline` 断线 / 电脑没开着、`busy` 已经有一次刷新在路上、`failed` 刷了但失败。
+ */
+export class RefreshOutcome {
+  static readonly Done: string = 'done';
+  static readonly Offline: string = 'offline';
+  static readonly Busy: string = 'busy';
+  static readonly Failed: string = 'failed';
+}
+
 export interface ControllerDeps {
   loadCredentials: () => Promise<Credentials | null>;
   saveCredentials: (credentials: Credentials) => Promise<boolean>;
@@ -687,6 +698,8 @@ export class Controller {
   private listeners: ((state: AppState) => void)[] = [];
   private transport: Transport | null = null;
   private lastListAt: number = 0;
+  /** 下拉刷新是不是已经有一次在路上（同一下手势不重复发 `sessions.list`） */
+  private pullInFlight: boolean = false;
   /** -1 = 没有定时器 */
   private listTimer: number = -1;
   private tailTimer: number = -1;
@@ -898,6 +911,29 @@ export class Controller {
     }
     if (this.transport !== null) {
       this.transport.retryNow();
+    }
+  }
+
+  /**
+   * 下拉刷新清单（用户在清单页手动触发一次）：
+   * - 断线 / 未配对：直接回 `offline`，不白发一条请求；
+   * - 已经有一次刷新在路上：回 `busy`，不重复发；
+   * - 其余复用 `refreshList()`：**同一套 `LIST_GAP_MS` 限速与 busy 退避**，不在这里另开一条捷径。
+   * 失败原因不在这里拼人话，界面按结果码选文案（与 `SendProblem` 同一套口径）。
+   */
+  async refreshSessions(): Promise<string> {
+    if (this.stateValue.phase !== 'main' || this.stateValue.link.kind !== LinkKind.Open) {
+      return RefreshOutcome.Offline;
+    }
+    if (this.pullInFlight) {
+      return RefreshOutcome.Busy;
+    }
+    this.pullInFlight = true;
+    try {
+      const listed: boolean = await this.refreshList();
+      return listed ? RefreshOutcome.Done : RefreshOutcome.Failed;
+    } finally {
+      this.pullInFlight = false;
     }
   }
 

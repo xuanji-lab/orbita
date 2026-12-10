@@ -28,9 +28,15 @@
  * 长按助手的一整条回答复制原文（`priorityGesture`：长按优先给复制，不让正文的选词菜单先吃掉这一下），
  * 只在正文右下角露一枚「已复制」小药丸 1.6 秒，不弹提示、不加卡片。用户自己说的话不参与。
  *
+ * 会话内查找（顶栏放大镜）：在**当前已载入的 entries** 的纯文本里不区分大小写地找，
+ * 显示「第几条 / 共几处」，上一个 / 下一个跳到对应条目（条目级滚动，不是行内精确偏移）——
+ * 所有命中都在正文里染色（当前那条用警示色，其余用信息色）；关掉查找回到打开前的阅读位置。
+ * 没命中的空态写明确一句；代码块里的文字不高亮（Markdown 那层不做代码内染色）。
+ *
  * 外接键盘：输入框里 Ctrl / ⌘ + Enter 发送（走 `onKeyPreIme`，不让它变成换行；草稿为空时不发），
- * Esc 返回。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
+ * Esc 返回（查找开着时 Esc 先关查找）。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
  */
+import { componentUtils } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   CancelOutcome,
@@ -50,7 +56,7 @@ import { Icon } from './Icon';
 import { Markdown } from './Markdown';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
-import { isEscape, isSendCombo } from '../shell/Keys';
+import { isEscape, isEnter, isSendCombo } from '../shell/Keys';
 import { ReadPos, sessionMemory } from '../store/SessionMemory';
 
 /** 排队条的一条（`AppState.replies` 里属于这条会话的那几条，错误只留一句字） */
@@ -65,6 +71,13 @@ export interface QueueView {
   retryable: boolean;
 }
 
+/** 一处查找命中：在哪条 entry、第几个 UTF-16 偏移（偏移只用于计数，不用于精确定位） */
+interface FindHit {
+  entryId: string;
+  entryIndex: number;
+  offset: number;
+}
+
 /** 尾部一条的种类（契约值，见 `protocol/Wire.ets` 的 `TailEntry.kind`） */
 const KIND_USER: string = 'user';
 const KIND_PROCESS: string = 'process';
@@ -72,6 +85,11 @@ const KIND_PROCESS: string = 'process';
 const STATE_WAITING: string = 'waiting';
 /** 「已复制」药丸显示多久（ms） */
 const COPY_HINT_MS: number = 1600;
+/** 会话内查找：输入框焦点 id / 条目 id 前缀 / 滚动容器 id / 最多记多少处命中 */
+const FIND_INPUT_ID: string = 'chat-find-input';
+const ENTRY_ID_PREFIX: string = 'chat-entry-';
+const CHAT_SCROLL_ID: string = 'chat-scroll';
+const FIND_MAX_HITS: number = 500;
 
 const MAX_REPLY: number = 4000;
 
@@ -150,6 +168,15 @@ export struct ChatScreen {
   @State jumpVisible: boolean = false;
   /** 撤回没成的一条轻提示（'' = 不显示；断线 / 限速 / 其余失败各一句） */
   @State cancelHint: string = '';
+  /** 会话内查找：开着没有 / 查询词 / 当前第几处（0 起） */
+  @State findOpen: boolean = false;
+  @State findText: string = '';
+  @State findPos: number = 0;
+  /** 当前已载入 entries 的命中表（查询词或 entries 变时才重算，不在 build 里反复算） */
+  @State findHitsList: FindHit[] = [];
+  /** 打开查找前的阅读位置（关掉时回到这里） */
+  private findSavedY: number = 0;
+  private findSavedEnd: boolean = false;
   /** 轻提示的收起定时器（-1 = 没有） */
   private cancelHintTimer: number = -1;
   /** 锚点页还没到：这期间不恢复上次阅读位置 */
@@ -497,7 +524,175 @@ export struct ChatScreen {
 
   /** 换了会话：上一条的失败 / 重试不再属于这里，草稿与阅读位置也换成这条的 */
   private onSessionChanged(): void {
+    // 换会话只清查找状态，不执行「关查找回原位」：那个位置属于上一条会话，
+    // 这里的滚动由 bindSession 的阅读位置恢复接管
+    this.resetFind();
     this.bindSession(this.sessionId);
+  }
+
+  // —————————————————— 会话内查找 ——————————————————
+
+  /** 查找词（去掉两端空白）；'' = 不高亮 */
+  private findNeedle(): string {
+    return this.findText.trim();
+  }
+
+  /** 在当前已载入 entries 的纯文本里不区分大小写地扫一遍命中（上限 500 处，防止病态长文卡住） */
+  private computeFindHits(): FindHit[] {
+    const needle: string = this.findNeedle().toLowerCase();
+    const hits: FindHit[] = [];
+    if (needle === '') {
+      return hits;
+    }
+    for (let i = 0; i < this.entries.length && hits.length < FIND_MAX_HITS; i += 1) {
+      const item: TailEntry = this.entries[i];
+      const text: string = this.textOf(item);
+      if (text === '') {
+        continue;
+      }
+      const lower: string = text.toLowerCase();
+      let from: number = 0;
+      let at: number = lower.indexOf(needle, from);
+      while (at >= 0 && hits.length < FIND_MAX_HITS) {
+        const hit: FindHit = { entryId: item.id, entryIndex: i, offset: at };
+        hits.push(hit);
+        from = at + needle.length;
+        at = lower.indexOf(needle, from);
+      }
+    }
+    return hits;
+  }
+
+  /** 重算命中表（查询词 / entries 变化时调）；挪回第一条 */
+  private refreshFindHits(): void {
+    this.findHitsList = this.computeFindHits();
+    this.findPos = 0;
+  }
+
+  /** 当前那一条命中的 entry id（'' = 没有命中；只用于正文染色） */
+  private strongHitId(): string {
+    const hits: FindHit[] = this.findHitsList;
+    if (hits.length === 0) {
+      return '';
+    }
+    const at: number = this.findPos < 0 ? 0 : (this.findPos >= hits.length ? hits.length - 1 : this.findPos);
+    return hits[at].entryId;
+  }
+
+  /** 屏幕上的「2 / 5」（读屏另有整句） */
+  private findLabel(): string {
+    const total: number = this.findHitsList.length;
+    if (total === 0) {
+      return '0 / 0';
+    }
+    const at: number = this.findPos < 0 ? 0 : (this.findPos >= total ? total - 1 : this.findPos);
+    return `${at + 1} / ${total}`;
+  }
+
+  /** 打开查找：先记住现在的阅读位置（关掉时回去） */
+  private openFind(): void {
+    if (this.findOpen) {
+      return;
+    }
+    this.findSavedY = Math.round(this.scroller.currentOffset().yOffset);
+    this.findSavedEnd = this.scroller.isAtEnd();
+    this.findOpen = true;
+    this.findText = '';
+    this.findHitsList = [];
+    this.findPos = 0;
+    setTimeout((): void => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(FIND_INPUT_ID);
+      } catch (e) {
+        // 拿不到焦点就让用户自己点一下输入框
+      }
+    }, 60);
+  }
+
+  /** 关掉查找：清染色，回到打开前的阅读位置（本来在底部就回到底部） */
+  private closeFind(): void {
+    if (!this.findOpen) {
+      return;
+    }
+    const savedY: number = this.findSavedY;
+    const savedEnd: boolean = this.findSavedEnd;
+    this.resetFind();
+    if (savedEnd) {
+      this.scrollToBottom();
+    } else {
+      this.scrollTo(savedY);
+    }
+  }
+
+  /** 只清查找状态、不动滚动（换会话时用：新会话的阅读位置由 bindSession 恢复） */
+  private resetFind(): void {
+    this.findOpen = false;
+    this.findText = '';
+    this.findHitsList = [];
+    this.findPos = 0;
+  }
+
+  /** 输入查找词：重算命中、回到第一处，并滚到那条 entry */
+  private onFindChanged(value: string): void {
+    this.findText = value;
+    this.refreshFindHits();
+    if (this.findHitsList.length > 0) {
+      this.scrollToFind();
+    }
+  }
+
+  /** 上一个 / 下一个：绕回；命中数为 0 时不动 */
+  private stepFind(delta: number): void {
+    const total: number = this.findHitsList.length;
+    if (total === 0) {
+      return;
+    }
+    const current: number = this.findPos < 0 ? 0 : (this.findPos >= total ? total - 1 : this.findPos);
+    this.findPos = ((current + delta) % total + total) % total;
+    this.scrollToFind();
+  }
+
+  /**
+   * 把当前命中的 **条目** 滚进视野（拿两块的窗口矩形比上下边）。
+   * 限制：只到条目级，不保证精确到命中那一行（条目内部可能是长段落 / 表格）——
+   * 本条会话的所有命中都已在正文里染色，所以停到条目就能看见具体位置。
+   */
+  private scrollToFind(): void {
+    const id: string = this.strongHitId();
+    if (id === '') {
+      return;
+    }
+    setTimeout((): void => {
+      try {
+        const utils = this.getUIContext().getComponentUtils();
+        const box: componentUtils.ComponentInfo = utils.getRectangleById(`${ENTRY_ID_PREFIX}${id}`);
+        const view: componentUtils.ComponentInfo = utils.getRectangleById(CHAT_SCROLL_ID);
+        const top: number = this.getUIContext().px2vp(box.windowOffset.y);
+        const viewTop: number = this.getUIContext().px2vp(view.windowOffset.y);
+        const current: number = this.scroller.currentOffset().yOffset;
+        const target: number = current + (top - viewTop) - Metrics.s3;
+        this.scroller.scrollTo({
+          xOffset: 0,
+          yOffset: target > 0 ? target : 0,
+          animation: { duration: 120 },
+        });
+      } catch (e) {
+        // 抓不到矩形（刚渲染 / 条目已被回收）：这一下不滚，染色本身已经说明在哪
+      }
+    }, 40);
+  }
+
+  /** 查找框里的按键：Esc 关查找，Enter 找下一处；其余交回输入框 */
+  private onFindKey(event: KeyEvent): boolean {
+    if (isEscape(event)) {
+      this.closeFind();
+      return true;
+    }
+    if (isEnter(event)) {
+      this.stepFind(1);
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -544,6 +739,10 @@ export struct ChatScreen {
    * Ctrl / ⌘ + Enter 发送（草稿为空也吃掉，不让它落成换行），Esc 返回。
    */
   private onComposerKey(event: KeyEvent): boolean {
+    if (this.findOpen && isEscape(event)) {
+      this.closeFind();
+      return true;
+    }
     if (isSendCombo(event)) {
       this.send();
       return true;
@@ -555,10 +754,14 @@ export struct ChatScreen {
     return false;
   }
 
-  /** 对话页上的按键：焦点不在输入框（比如刚点过正文）时 Esc 也能返回 */
+  /** 对话页上的按键：焦点不在输入框（比如刚点过正文）时 Esc 也能返回；查找开着时先关查找 */
   private onChatKey(event: KeyEvent): boolean {
     if (isEscape(event)) {
-      this.onBack();
+      if (this.findOpen) {
+        this.closeFind();
+      } else {
+        this.onBack();
+      }
       return true;
     }
     return false;
@@ -596,6 +799,10 @@ export struct ChatScreen {
   /** 滚了一下 / 滚完了：更新「回到底部」显不显，并把位置记到当前会话名下 */
   private onScrolled(): void {
     if (this.pendingRestore) {
+      return;
+    }
+    // 查找期间上下跳会大幅改位置：不拿它去覆盖真正的阅读位置，也不露「回到底部」
+    if (this.findOpen) {
       return;
     }
     const y: number = Math.round(this.scroller.currentOffset().yOffset);
@@ -722,6 +929,10 @@ export struct ChatScreen {
   }
 
   private onEntriesChanged(): void {
+    // 查找开着时尾部变了：命中表跟着重算（保持当前第几处，不强行跳）
+    if (this.findOpen) {
+      this.findHitsList = this.computeFindHits();
+    }
     if (this.anchorId !== '') {
       // 锚点页到了：把命中那条（页首）滚到顶部
       this.scrollToAnchor();
@@ -794,7 +1005,12 @@ export struct ChatScreen {
     if (item.kind === KIND_USER) {
       Column({ space: Metrics.s1 }) {
         Column({ space: Metrics.s0_5 }) {
-          Markdown({ text: this.textOf(item), dark: this.dark })
+          Markdown({
+            text: this.textOf(item),
+            dark: this.dark,
+            highlight: this.findOpen ? this.findNeedle() : '',
+            hitStrong: this.findOpen && this.strongHitId() === item.id,
+          })
           if (item.images > 0) {
             Text(Copy.images(item.images))
               .fontSize(Metrics.fontSizeBase)
@@ -817,6 +1033,7 @@ export struct ChatScreen {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .id(`${ENTRY_ID_PREFIX}${item.id}`)
     } else if (item.kind === KIND_PROCESS) {
       Row() {
         Text() {
@@ -834,12 +1051,19 @@ export struct ChatScreen {
       .width('100%')
       .constraintSize({ minHeight: 28 })
       .alignItems(VerticalAlign.Center)
+      .id(`${ENTRY_ID_PREFIX}${item.id}`)
     } else {
       Column() {
-        Markdown({ text: this.textOf(item), dark: this.dark })
+        Markdown({
+          text: this.textOf(item),
+          dark: this.dark,
+          highlight: this.findOpen ? this.findNeedle() : '',
+          hitStrong: this.findOpen && this.strongHitId() === item.id,
+        })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .id(`${ENTRY_ID_PREFIX}${item.id}`)
       // 长按整条回答 = 复制原文。用 `priorityGesture`：正文里的选词菜单也是长按，
       // 不把这一下抢过来，这条功能在真机上就会被选词吃掉（选了半句、整条没复制）。
       .priorityGesture(
@@ -1049,7 +1273,7 @@ export struct ChatScreen {
           this.onBackToBottom();
         })
         .accessibilityText(this.newBelow ? `${Copy.newMessages}，${Copy.backToBottom}` : Copy.backToBottom)
-      } else if (this.jumpVisible) {
+      } else if (this.jumpVisible && !this.findOpen) {
         Row() {
           Icon({ name: 'arrow-down', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
         }
@@ -1119,6 +1343,26 @@ export struct ChatScreen {
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Center)
 
+        // 会话内查找：顶栏一颗放大镜（没载入消息 / 还在读时不可点）
+        Row() {
+          Icon({
+            name: 'search',
+            side: Metrics.iconLg,
+            color: this.entries.length > 0 && !this.loading && !this.failed
+              ? paletteOf(this.dark).textSecondary
+              : paletteOf(this.dark).textTertiary,
+          })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(Metrics.radiusPill)
+        .enabled(this.entries.length > 0 && !this.loading && !this.failed)
+        .onClick(() => {
+          this.openFind();
+        })
+        .accessibilityText(Copy.findInChat)
+
         // 在跑时才有的停止键：只有记号是红的，不铺底；断线时退灰、不能点
         if (this.running) {
           Row() {
@@ -1144,6 +1388,90 @@ export struct ChatScreen {
       .padding({ left: Metrics.s1, right: Metrics.s2 })
       .alignItems(VerticalAlign.Center)
       .backgroundColor(paletteOf(this.dark).bgApp)
+
+      // 会话内查找条：搜索框 + 第几处 / 共几处 + 上一个 / 下一个 / 关闭。
+      // 只在当前已载入的消息里找（不请求电脑）；滚到的是条目，不是行内精确偏移（见 `scrollToFind`）。
+      if (this.findOpen) {
+        Column({ space: Metrics.s1 }) {
+          Row({ space: Metrics.s2 }) {
+            Icon({ name: 'search', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+            TextInput({ text: this.findText, placeholder: Copy.findPlaceholder })
+              .id(FIND_INPUT_ID)
+              .fontSize(Metrics.fontSizeBase)
+              .fontColor(paletteOf(this.dark).textPrimary)
+              .placeholderColor(paletteOf(this.dark).textTertiary)
+              .backgroundColor(Color.Transparent)
+              .border({ width: 0 })
+              .padding({ left: 0, right: 0 })
+              .layoutWeight(1)
+              .constraintSize({ minHeight: TOUCH })
+              .onChange((value: string) => {
+                this.onFindChanged(value);
+              })
+              .onKeyPreIme((event: KeyEvent): boolean => this.onFindKey(event))
+
+            Text(this.findLabel())
+              .fontFamily(MONO)
+              .fontSize(Metrics.fontSizeXs)
+              .fontColor(paletteOf(this.dark).textTertiary)
+              .accessibilityText(Copy.findCount(
+                this.findHitsList.length === 0 ? 0 : Math.min(this.findPos + 1, this.findHitsList.length),
+                this.findHitsList.length))
+
+            Row() {
+              Icon({ name: 'chevron-up', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+            }
+            .width(TOUCH)
+            .height(TOUCH)
+            .justifyContent(FlexAlign.Center)
+            .enabled(this.findHitsList.length > 0)
+            .onClick(() => {
+              this.stepFind(-1);
+            })
+            .accessibilityText(Copy.findPrev)
+
+            Row() {
+              Icon({ name: 'chevron-down', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+            }
+            .width(TOUCH)
+            .height(TOUCH)
+            .justifyContent(FlexAlign.Center)
+            .enabled(this.findHitsList.length > 0)
+            .onClick(() => {
+              this.stepFind(1);
+            })
+            .accessibilityText(Copy.findNext)
+
+            Row() {
+              Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+            }
+            .width(TOUCH)
+            .height(TOUCH)
+            .justifyContent(FlexAlign.Center)
+            .onClick(() => {
+              this.closeFind();
+            })
+            .accessibilityText(Copy.findClose)
+          }
+          .width('100%')
+          .padding({ left: Metrics.s3, right: Metrics.s1 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.findNeedle() !== '' && this.findHitsList.length === 0) {
+            Text(Copy.findNoHit(this.findNeedle()))
+              .fontSize(Metrics.fontSizeSm)
+              .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+              .fontColor(paletteOf(this.dark).textTertiary)
+              .width('100%')
+              .textAlign(TextAlign.Start)
+              .padding({ left: Metrics.s3, right: Metrics.s3, bottom: Metrics.s1 })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .backgroundColor(paletteOf(this.dark).bgApp)
+        .border({ width: { bottom: 1 }, color: paletteOf(this.dark).borderSubtle })
+      }
 
       // 纸面井（顶部圆角）
       Column() {
@@ -1256,6 +1584,7 @@ export struct ChatScreen {
             .height('100%')
             .align(Alignment.Top)
             .scrollBar(BarState.Off)
+            .id(CHAT_SCROLL_ID)
             .onAppear(() => {
               if (this.anchorId !== '' || this.anchored) {
                 this.scrollToAnchor();

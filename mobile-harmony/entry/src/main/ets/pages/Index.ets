@@ -53,6 +53,7 @@ import { AppShell } from '../shell/AppShell';
 import { AppEvent } from '../shell/AppEvents';
 import { Attend } from '../shell/Attend';
 import { ReadMarks } from '../store/ReadMarks';
+import { recentSearch } from '../store/RecentSearch';
 import { sessionMemory } from '../store/SessionMemory';
 import { QueueView } from '../ui/ChatScreen';
 
@@ -135,6 +136,8 @@ struct Index {
   @State searchStale: boolean = false;
   @State searchTruncated: boolean = false;
   @State searchPartialSessions: number = 0;
+  /** 最近搜过的词（最近在前，最多 5 个）：搜索页空输入时列出来，点词即搜 */
+  @State recentSearches: string[] = [];
   /** 设置页开着没有（导航在 AppShell 里收敛） */
   @State settingsOpen: boolean = false;
   /** 通知权限：查到了没有 / 开着没有（设置页展示状态） */
@@ -169,6 +172,8 @@ struct Index {
   private pendingNotifySession: string = '';
   /** 回前台等清单刷新：记下离开时的 `listSeq`，前进后才做补报（-1 = 不在等） */
   private recapFromSeq: number = -1;
+  /** 已经记进「最近搜索」的查询词（同一份结果不重复插） */
+  private lastRecentQuery: string = '';
   /** 等清单刷新的截止时刻：过了就不再补报（免得几分钟后才到的一次推送被当成「离开期间」） */
   private recapUntil: number = 0;
 
@@ -280,6 +285,12 @@ struct Index {
     // 草稿与阅读位置：读盘是异步的（读接口保持同步，读到之前返回空），读完由对话页自己补那一次的绑定
     sessionMemory.load(ctx).then((): void => {
       // 读完不需要重放界面：对话页订阅了 `onLoaded`，没绑上的那次草稿由它自己补
+    }, (): void => {
+      // `load` 自己吞了异常、只会 resolve；留着不让人以为漏了分支
+    });
+    // 最近搜索：读盘完成后把历史铺进搜索页（读盘前搜索页照常可用，只是没有历史）
+    recentSearch.load(ctx).then((): void => {
+      this.recentSearches = recentSearch.list();
     }, (): void => {
       // `load` 自己吞了异常、只会 resolve；留着不让人以为漏了分支
     });
@@ -418,6 +429,7 @@ struct Index {
     this.searchStale = state.search.stale;
     this.searchTruncated = state.search.truncated;
     this.searchPartialSessions = state.search.partialSessions;
+    this.recordSearchTerm(state);
     this.applyOpenSession(state);
     // 设置页的缓存统计：从当前状态派生（没有后台任务，随便数）
     this.countCache(state);
@@ -764,6 +776,43 @@ struct Index {
     }
   }
 
+  /**
+   * 一次搜索真跑出了结果（ready）就把词记进「最近搜索」。
+   * 不在输入时记：防抖期间打得半截的词没有真正发出去，不该占名额；失败（断线 / 旧电脑）也不记。
+   */
+  private recordSearchTerm(state: AppState): void {
+    const query: string = state.search.query;
+    if (!state.search.open || query === '' || state.search.state !== 'ready') {
+      return;
+    }
+    if (query === this.lastRecentQuery) {
+      return;
+    }
+    this.lastRecentQuery = query;
+    recentSearch.record(query);
+    this.recentSearches = recentSearch.list();
+  }
+
+  /** 点「最近搜索」里的词：带进搜索页直接搜（与列表里「在全部消息里搜」同一条路） */
+  private pickRecent(query: string): void {
+    this.beginSearch(query);
+  }
+
+  /** 清空最近搜索（只动本地 preferences，不动电脑上的任何东西） */
+  private clearRecents(): void {
+    recentSearch.clear();
+    this.recentSearches = [];
+    this.lastRecentQuery = '';
+  }
+
+  /** 清单下拉刷新：交给 Controller（同一套 2.1s 限速，不在这里另发请求） */
+  private refreshSessions(): Promise<string> {
+    if (this.controller === null) {
+      return Promise.resolve('offline');
+    }
+    return this.controller.refreshSessions();
+  }
+
   /** 搜索页输入（防抖在 Controller：350ms） */
   private beginSearch(text: string): void {
     if (this.controller !== null) {
@@ -864,6 +913,7 @@ struct Index {
           searchStale: this.searchStale,
           searchTruncated: this.searchTruncated,
           searchPartialSessions: this.searchPartialSessions,
+          recentSearches: this.recentSearches,
           settingsOpen: this.settingsOpen,
           notifyKnown: this.notifyKnown,
           notifyOn: this.notifyOn,
@@ -917,6 +967,13 @@ struct Index {
           onSearchOpen: (sessionId: string, entryId: string): void => {
             this.searchOpenHit(sessionId, entryId);
           },
+          onPickRecent: (query: string): void => {
+            this.pickRecent(query);
+          },
+          onClearRecents: (): void => {
+            this.clearRecents();
+          },
+          onRefreshSessions: (): Promise<string> => this.refreshSessions(),
           onEnableNotify: (): Promise<boolean> => this.enableNotify(),
           onOpenSettings: (): void => {
             this.openSettings();

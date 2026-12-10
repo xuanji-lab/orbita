@@ -132,6 +132,8 @@ export struct AppShell {
   @Prop searchStale: boolean = false;
   @Prop searchTruncated: boolean = false;
   @Prop searchPartialSessions: number = 0;
+  /** 最近搜索（最近在前，最多 5 个）：搜索页空输入时列出来 */
+  @Prop recentSearches: string[] = [];
 
   // —————————————————— 设置页 ——————————————————
   /** 开着没有（导航在这里收敛：单栏叠加、双栏进右栏） */
@@ -189,6 +191,16 @@ export struct AppShell {
   };
   /** 打开搜索结果（`entryId` 空 = 只开会话） */
   onSearchOpen: (sessionId: string, entryId: string) => void = () => {
+  };
+  /** 点「最近搜索」里的词：带进搜索页直接搜 */
+  onPickRecent: (query: string) => void = () => {
+  };
+  /** 清空最近搜索 */
+  onClearRecents: () => void = () => {
+  };
+  /** 清单下拉刷新：一次受 2.1s 限速的 `sessions.list`；回结果码 */
+  onRefreshSessions: () => Promise<string> = (): Promise<string> => {
+    return Promise.resolve('offline');
   };
   /** 用户主动点「开启通知」：返回查完之后「通知开着吗」（设置页据此就地刷状态） */
   onEnableNotify: () => Promise<boolean> = (): Promise<boolean> => {
@@ -504,6 +516,7 @@ export struct AppShell {
         onDismissRecap: () => {
           this.onDismissRecap();
         },
+        onRefreshSessions: (): Promise<string> => this.onRefreshSessions(),
       })
     } else if (this.phase === 'pair') {
       PairScreen({
@@ -619,8 +632,15 @@ export struct AppShell {
           stale: this.searchStale,
           truncated: this.searchTruncated,
           partialSessions: this.searchPartialSessions,
+          recent: this.recentSearches,
           onQuery: (text: string) => {
             this.onSearchQuery(text);
+          },
+          onPickRecent: (query: string) => {
+            this.onPickRecent(query);
+          },
+          onClearRecent: () => {
+            this.onClearRecents();
           },
           onMore: () => {
             this.onSearchMore();

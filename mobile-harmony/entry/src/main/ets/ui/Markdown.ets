@@ -12,16 +12,23 @@
  * - 无序列表 `-` / `*` / `+`，有序列表 `1.` / `1)`；空行后仍是同类项时并回同一个列表（宽松列表），
  *   缩进两格以上的续行并进上一项
  * - 代码块 ``` 围栏（带语言名时显示在块头），行内代码 `` `...` ``
- * - 粗体 `**...**`、斜体 `*...*`、链接 `[文字](地址)`、水平线 `---` / `***` / `___`
+ * - 粗体 `**...**`、斜体 `*...*`、删除线 `~~...~~`、链接 `[文字](地址)`、水平线 `---` / `***` / `___`
+ * - 引用块 `>`（左侧竖线 + 次级墨色，连续多行并成一块）
+ * - GFM 管道表（表头 + `|---|:--:|` 分隔行 + 数据行；整表横向滚动，列宽固定不串行）
  * - 段落：段内的单个换行**保留成换行**（对话里人常拿换行排版，压成空格等于改人家原话）
  *
- * 没做（第一版刻意不做，别在渲染层偷偷补）：链接打开（只上样式，见 `richText` 的注释）、表格、
- * 图片、引用块 `>`、删除线、嵌套列表、粗体里再套行内代码、围栏代码块里再围栏。
+ * 链接**可点**：只认 `http://` / `https://`，交给系统浏览器（`startAbility` + `viewData`）；
+ * 其它协议（`file:` / `javascript:` / 相对路径）一律不上样式也不打开。
+ * 图片 `![alt](url)` 仍是**占位**：显示「图片：alt」，不加载真实图片（没走网络权限，也不该在这层偷偷拉图）。
+ *
+ * 没做（第一版刻意不做，别在渲染层偷偷补）：嵌套列表、粗体里再套行内代码、围栏代码块里再围栏；
+ * 表格单元格里不嵌块级语法（只认行内标记，行内代码里的 `|` 也会被当分隔符），围栏代码块里不做查找高亮。
  *
  * 字色与底：行内代码照设计系统——等宽 + 灰底药丸 + 链接蓝（`Palette.chatLink`，与桌面
  * `--color-chat-link` 同值）；
  * 代码块照桌面 2026-11-22 的裁决——纸色底 + 发丝线，不用 muted 灰（灰块读起来像「你的消息」）。
  */
+import { common, Want } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { Copy, MONO, Metrics, TOUCH, lineHeight, paletteOf } from 'common';
 
@@ -36,6 +43,11 @@ const BULLET_SIDE: number = 3;
 const BULLET_COLUMN: number = 14;
 /** 有序列表的序号列宽（vp）：两位数也放得下 */
 const NUMBER_COLUMN: number = 22;
+/** 表格一列的最小 / 最大宽度（vp）：太窄读不出，太宽一屏只放得下一列 */
+const TABLE_CELL_MIN: number = 76;
+const TABLE_CELL_MAX: number = 220;
+/** 表格单元格的左右内边距（vp） */
+const TABLE_CELL_PAD: number = 8;
 
 /** 块种类（字符串常量，ArkTS 不用 enum） */
 export class BlockKind {
@@ -47,6 +59,8 @@ export class BlockKind {
   static readonly NumberList: string = 'ol';
   static readonly Code: string = 'code';
   static readonly Rule: string = 'hr';
+  static readonly Quote: string = 'quote';
+  static readonly Table: string = 'table';
 }
 
 /** 行内的一段同风格文字（段落 / 标题 / 列表项都由它拼出来） */
@@ -56,8 +70,16 @@ export interface MdSpan {
   italic: boolean;
   /** 行内代码：等宽 + 灰底药丸 + 链接蓝 */
   code: boolean;
-  /** 链接目标（'' = 不是链接）；第一版不打开它 */
+  /** 链接目标（'' = 不是链接）；只认 http(s)，见 `openLink` */
   href: string;
+  /** 删除线 `~~...~~` */
+  strike: boolean;
+}
+
+/** 表格的一格：原文 + 行内片段（格内只认行内标记，不认块级语法） */
+export interface MdCell {
+  text: string;
+  spans: MdSpan[];
 }
 
 /** 列表的一项 */
@@ -78,10 +100,19 @@ export interface MdBlock {
   lang: string;
   /** 代码块的源码，原样（含换行） */
   code: string;
+  /** 表格表头（kind = table 时用） */
+  head: MdCell[];
+  /** 表格数据行（kind = table 时用） */
+  rows: MdCell[][];
 }
 
 function spanOf(text: string, href: string, bold: boolean, italic: boolean, code: boolean): MdSpan {
-  const span: MdSpan = { text: text, href: href, bold: bold, italic: italic, code: code };
+  const span: MdSpan = { text: text, href: href, bold: bold, italic: italic, code: code, strike: false };
+  return span;
+}
+
+function strikeSpan(text: string): MdSpan {
+  const span: MdSpan = { text: text, href: '', bold: false, italic: false, code: false, strike: true };
   return span;
 }
 
@@ -90,22 +121,27 @@ function plainSpan(text: string): MdSpan {
 }
 
 function textBlock(kind: string, spans: MdSpan[]): MdBlock {
-  const block: MdBlock = { kind: kind, spans: spans, items: [], lang: '', code: '' };
+  const block: MdBlock = { kind: kind, spans: spans, items: [], lang: '', code: '', head: [], rows: [] };
   return block;
 }
 
 function listBlock(kind: string, items: MdItem[]): MdBlock {
-  const block: MdBlock = { kind: kind, spans: [], items: items, lang: '', code: '' };
+  const block: MdBlock = { kind: kind, spans: [], items: items, lang: '', code: '', head: [], rows: [] };
   return block;
 }
 
 function codeBlock(lang: string, code: string): MdBlock {
-  const block: MdBlock = { kind: BlockKind.Code, spans: [], items: [], lang: lang, code: code };
+  const block: MdBlock = { kind: BlockKind.Code, spans: [], items: [], lang: lang, code: code, head: [], rows: [] };
   return block;
 }
 
 function ruleBlock(): MdBlock {
-  const block: MdBlock = { kind: BlockKind.Rule, spans: [], items: [], lang: '', code: '' };
+  const block: MdBlock = { kind: BlockKind.Rule, spans: [], items: [], lang: '', code: '', head: [], rows: [] };
+  return block;
+}
+
+function tableBlock(head: MdCell[], rows: MdCell[][]): MdBlock {
+  const block: MdBlock = { kind: BlockKind.Table, spans: [], items: [], lang: '', code: '', head: head, rows: rows };
   return block;
 }
 
@@ -195,6 +231,116 @@ function listItemText(line: string, ordered: boolean): string | null {
   }
   const rest: string = line.substring(2).trim();
   return rest === '' ? null : rest;
+}
+
+/** 表格一格的原文 → 单元格（行内标记照常解析） */
+function cellOf(raw: string): MdCell {
+  const cell: MdCell = { text: raw, spans: parseInline(raw) };
+  return cell;
+}
+
+/**
+ * 拆一行的单元格：两端各一根 `|` 去掉，`\|` 当字面竖线；不处理代码里的 `|`（第一版够用）。
+ */
+function splitCells(line: string): string[] {
+  let body: string = line.trim();
+  if (body.startsWith('|')) {
+    body = body.substring(1);
+  }
+  if (body.endsWith('|')) {
+    body = body.substring(0, body.length - 1);
+  }
+  const cells: string[] = [];
+  let current: string = '';
+  let i: number = 0;
+  while (i < body.length) {
+    const ch: string = body.charAt(i);
+    if (ch === '\\' && body.charAt(i + 1) === '|') {
+      current += '|';
+      i += 2;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      i++;
+      continue;
+    }
+    current += ch;
+    i++;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+/** 分隔行的一格：`-` / `:--` / `--:` / `:-:`；GFM 只要求至少一根短横（不把 3 根当门槛） */
+function isSeparatorCell(cell: string): boolean {
+  let s: string = cell.trim();
+  if (s.startsWith(':')) {
+    s = s.substring(1);
+  }
+  if (s.endsWith(':')) {
+    s = s.substring(0, s.length - 1);
+  }
+  if (s.length < 1) {
+    return false;
+  }
+  for (let i = 0; i < s.length; i++) {
+    if (s.charAt(i) !== '-') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 这一行是不是 GFM 表格的分隔行（表头下面那一行） */
+function isTableSeparator(line: string): boolean {
+  const trimmed: string = line.trim();
+  if (trimmed.indexOf('|') < 0) {
+    return false;
+  }
+  const cells: string[] = splitCells(trimmed);
+  if (cells.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < cells.length; i++) {
+    if (!isSeparatorCell(cells[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 引用块一行去掉 `>` 与紧跟的一个空格 */
+function quoteLine(raw: string): string {
+  const trimmed: string = raw.trim();
+  let body: string = trimmed.substring(1);
+  if (body.startsWith(' ')) {
+    body = body.substring(1);
+  }
+  return body;
+}
+
+/** 估算一段文字的显示宽度（以字号为单位）：中文 / 全角按 1，空白 0.4，拉丁与数字 0.55 */
+function visualLength(text: string): number {
+  let width: number = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code: number = text.charCodeAt(i);
+    if (code >= 0x2e80) {
+      width += 1;
+    } else if (code === 0x20) {
+      width += 0.4;
+    } else {
+      width += 0.55;
+    }
+  }
+  return Math.ceil(width);
+}
+
+/** 链接只认 http / https（大小写不敏感）；其余一律不打开 */
+export function isWebLink(href: string): boolean {
+  const lower: string = href.trim().toLowerCase();
+  return lower.startsWith('http://') || lower.startsWith('https://');
 }
 
 /** 有序列表项的序号（不是有序项时返回 0） */
@@ -288,6 +434,41 @@ function parseInline(text: string): MdSpan[] {
       }
     }
 
+    // 删除线：~~...~~
+    if (ch === '~' && text.charAt(i + 1) === '~') {
+      const end: number = text.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        if (buffer !== '') {
+          spans.push(plainSpan(buffer));
+          buffer = '';
+        }
+        spans.push(strikeSpan(text.substring(i + 2, end)));
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 图片：![alt](url) —— 第一版不加载，只给占位文字（与桌面同一口径：图不上屏）
+    if (ch === '!' && text.charAt(i + 1) === '[') {
+      const middle: number = text.indexOf('](', i + 2);
+      if (middle >= i + 2) {
+        const end: number = text.indexOf(')', middle + 2);
+        if (end > middle + 2) {
+          const alt: string = text.substring(i + 2, middle).trim();
+          const href: string = text.substring(middle + 2, end).trim();
+          if (href !== '') {
+            if (buffer !== '') {
+              spans.push(plainSpan(buffer));
+              buffer = '';
+            }
+            spans.push(plainSpan(alt !== '' ? `图片：${alt}` : '图片'));
+            i = end + 1;
+            continue;
+          }
+        }
+      }
+    }
+
     // 链接：[文字](地址)
     if (ch === '[') {
       const middle: number = text.indexOf('](', i + 1);
@@ -301,7 +482,9 @@ function parseInline(text: string): MdSpan[] {
               spans.push(plainSpan(buffer));
               buffer = '';
             }
-            spans.push(spanOf(label, href, false, false, false));
+            // 只把 http(s) 当链接：其余（file: / javascript: / 相对路径）只留标签文字，
+            // 不上链接色、不挂点击（不打开任何非网页目标）
+            spans.push(spanOf(label, isWebLink(href) ? href : '', false, false, false));
             i = end + 1;
             continue;
           }
@@ -372,6 +555,43 @@ export function parseMarkdown(text: string): MdBlock[] {
       continue;
     }
 
+    // 表格：表头行 + 分隔行 + 数据行（GFM 管道表）
+    if (trimmed.indexOf('|') >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const head: MdCell[] = [];
+      const headRaw: string[] = splitCells(trimmed);
+      for (let c = 0; c < headRaw.length; c++) {
+        head.push(cellOf(headRaw[c]));
+      }
+      const rows: MdCell[][] = [];
+      i += 2;
+      while (i < lines.length) {
+        const line: string = lines[i].trim();
+        if (line === '' || line.indexOf('|') < 0) {
+          break;
+        }
+        const raw: string[] = splitCells(line);
+        const row: MdCell[] = [];
+        for (let c = 0; c < head.length; c++) {
+          row.push(cellOf(c < raw.length ? raw[c] : ''));
+        }
+        rows.push(row);
+        i++;
+      }
+      blocks.push(tableBlock(head, rows));
+      continue;
+    }
+
+    // 引用块：连续的 `>` 行并成一块（多行保留换行）
+    if (trimmed.startsWith('>')) {
+      const quoted: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoted.push(quoteLine(lines[i]));
+        i++;
+      }
+      blocks.push(textBlock(BlockKind.Quote, parseInline(quoted.join('\n'))));
+      continue;
+    }
+
     // 列表：同类项并成一个块，空行后仍是同类项也并回来
     const bullet: string | null = listItemText(trimmed, false);
     const numbered: string | null = listItemText(trimmed, true);
@@ -435,10 +655,13 @@ export function parseMarkdown(text: string): MdBlock[] {
     i++;
     while (i < lines.length) {
       const line: string = lines[i].trim();
-      if (line === '' || line.startsWith('```') || headingLevel(line) > 0 || isRule(line)) {
+      if (line === '' || line.startsWith('```') || headingLevel(line) > 0 || isRule(line) || line.startsWith('>')) {
         break;
       }
       if (listItemText(line, false) !== null || listItemText(line, true) !== null) {
+        break;
+      }
+      if (line.indexOf('|') >= 0 && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
         break;
       }
       para.push(lines[i].trimEnd());
@@ -457,11 +680,39 @@ export function parseMarkdown(text: string): MdBlock[] {
  * 左对齐纸签，助手正文在 720vp 限宽里铺满。代码块例外，
  * 它写 `width('100%')`，要在气泡里也拿到整行宽度做横向滚动。
  */
+/** 渲染用的一段字：命中高亮把一段切成多段后，样式位仍跟原来的 span 走 */
+interface RichSeg {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  code: boolean;
+  href: string;
+  strike: boolean;
+  hit: boolean;
+}
+
+function segOf(text: string, span: MdSpan, hit: boolean): RichSeg {
+  const seg: RichSeg = {
+    text: text,
+    bold: span.bold,
+    italic: span.italic,
+    code: span.code,
+    href: span.href,
+    strike: span.strike,
+    hit: hit,
+  };
+  return seg;
+}
+
 @Component
 export struct Markdown {
   /** Markdown 原文（电脑侧存的就是这个） */
   @Prop @Watch('onTextChanged') text: string = '';
   @Prop dark: boolean = false;
+  /** 会话内查找的查询词（'' = 不高亮）；只高亮行内文字，代码块原样不染 */
+  @Prop highlight: string = '';
+  /** 这一段是不是「当前命中那一条」（true 用警示色，其余命中用信息色） */
+  @Prop hitStrong: boolean = false;
 
   /** 解析结果（只在原文变化时重算，不放在 build 里：复制状态一变会重跑整个 build） */
   @State blocks: MdBlock[] = [];
@@ -490,6 +741,73 @@ export struct Markdown {
     return pill;
   }
 
+  /** 命中高亮的底色（当前条用悬停底，其余命中同一种，只靠字色区分主次） */
+  private hitPill(): TextBackgroundStyle {
+    const pill: TextBackgroundStyle = { color: paletteOf(this.dark).bgHover, radius: PILL_RADIUS };
+    return pill;
+  }
+
+  /**
+   * 把一段 span 按查找词切成多段（大小写不敏感）；没有查找词就原样一段。
+   * 只影响显示，不改 `blocks`（原文变化才重新解析）。
+   */
+  private segments(spans: MdSpan[]): RichSeg[] {
+    const out: RichSeg[] = [];
+    const needle: string = this.highlight.trim().toLowerCase();
+    if (needle === '') {
+      for (let i = 0; i < spans.length; i++) {
+        out.push(segOf(spans[i].text, spans[i], false));
+      }
+      return out;
+    }
+    for (let i = 0; i < spans.length; i++) {
+      const span: MdSpan = spans[i];
+      if (span.text === '') {
+        continue;
+      }
+      const lower: string = span.text.toLowerCase();
+      let from: number = 0;
+      let at: number = lower.indexOf(needle, from);
+      if (at < 0) {
+        out.push(segOf(span.text, span, false));
+        continue;
+      }
+      while (at >= 0) {
+        if (at > from) {
+          out.push(segOf(span.text.substring(from, at), span, false));
+        }
+        out.push(segOf(span.text.substring(at, at + needle.length), span, true));
+        from = at + needle.length;
+        at = lower.indexOf(needle, from);
+      }
+      if (from < span.text.length) {
+        out.push(segOf(span.text.substring(from), span, false));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 用系统浏览器打开链接：只放行 http / https（`isWebLink` 已挡掉 `file:` / `javascript:` / 相对路径），
+   * 通过 `viewData` + `startAbility` 交给系统。失败只留一条日志，不弹提示、不把正文撑乱。
+   */
+  private async openLink(href: string): Promise<void> {
+    if (!isWebLink(href)) {
+      return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: href,
+      };
+      await ctx.startAbility(want);
+    } catch (cause) {
+      console.warn(`markdown: 打不开链接 ${cause}`);
+    }
+  }
+
   /** 写剪贴板：成功后那颗键变「已复制」1.6 秒；失败就保持原样（不弹提示，别打断阅读） */
   private async copyCode(code: string, index: number): Promise<void> {
     try {
@@ -511,42 +829,58 @@ export struct Markdown {
 
   /**
    * 一段带行内样式的文字。字号 / 行高按调用方给的档（标题按角色取档，正文 reading）。
-   * 链接只上样式（下划线 + 链接蓝），**不打开浏览器**：手机端打开外部链接要走系统浏览器或应用内页，
-   * 等 `browser.open` 那条通道接上再在这里加 onClick，别在这一版悄悄跳走。
+   * 链接下划线 + 链接蓝，**可点**（只放行 http / https，走系统浏览器）；`leftBar` = 引用块的左侧竖线。
    */
   @Builder
-  richText(spans: MdSpan[], size: number, kind: string, ink: string, weight: number) {
+  richText(spans: MdSpan[], size: number, kind: string, ink: string, weight: number, leftBar: boolean) {
     Text() {
-      ForEach(spans, (s: MdSpan) => {
-        if (s.code) {
-          Span(s.text)
+      ForEach(this.segments(spans), (seg: RichSeg, index: number) => {
+        if (seg.code) {
+          Span(seg.text)
             .fontFamily(MONO)
             .fontColor(paletteOf(this.dark).chatLink)
             .textBackgroundStyle(this.pillOf())
-        } else if (s.href !== '') {
-          Span(s.text)
+        } else if (seg.href !== '') {
+          Span(seg.text)
             .fontColor(paletteOf(this.dark).chatLink)
             .fontWeight(weight)
             .decoration({ type: TextDecorationType.Underline, color: paletteOf(this.dark).chatLink })
-        } else {
-          Span(s.text)
+            .onClick(() => {
+              this.openLink(seg.href);
+            })
+        } else if (seg.hit) {
+          Span(seg.text)
+            .fontColor(this.hitStrong ? paletteOf(this.dark).warning : paletteOf(this.dark).info)
+            .fontWeight(Metrics.weightSemibold)
+            .fontStyle(seg.italic ? FontStyle.Italic : FontStyle.Normal)
+            .textBackgroundStyle(this.hitPill())
+        } else if (seg.strike) {
+          Span(seg.text)
             .fontColor(ink)
-            .fontWeight(s.bold ? Metrics.weightBold : weight)
-            .fontStyle(s.italic ? FontStyle.Italic : FontStyle.Normal)
+            .fontWeight(seg.bold ? Metrics.weightBold : weight)
+            .fontStyle(seg.italic ? FontStyle.Italic : FontStyle.Normal)
+            .decoration({ type: TextDecorationType.LineThrough, color: ink })
+        } else {
+          Span(seg.text)
+            .fontColor(ink)
+            .fontWeight(seg.bold ? Metrics.weightBold : weight)
+            .fontStyle(seg.italic ? FontStyle.Italic : FontStyle.Normal)
         }
-      }, (s: MdSpan, index: number) => `${index}-${s.text}`)
+      }, (seg: RichSeg, index: number) => `${index}-${seg.hit ? 1 : 0}-${seg.text}`)
     }
     .fontSize(size)
     .lineHeight(lineHeight(size, kind))
     .fontColor(ink)
     .textAlign(TextAlign.Start)
     .copyOption(CopyOptions.LocalDevice)
+    .border({ width: { left: leftBar ? 3 : 0 }, color: paletteOf(this.dark).borderStrong })
+    .padding({ left: leftBar ? Metrics.s3 : 0 })
   }
 
   /** 标题：h1 xl / h2 lg / h3 base，靠字重与字号分档（设计系统 Type roles） */
   @Builder
   heading(block: MdBlock, size: number) {
-    this.richText(block.spans, size, 'tight', paletteOf(this.dark).textPrimary, Metrics.weightSemibold)
+    this.richText(block.spans, size, 'tight', paletteOf(this.dark).textPrimary, Metrics.weightSemibold, false)
   }
 
   /** 列表：记号与正文分两列，项内换行因此自动缩进在正文列里 */
@@ -576,7 +910,7 @@ export struct Markdown {
             .margin({ right: Metrics.s1 })
           }
           this.richText(item.spans, Metrics.fontSizeBase, 'reading', paletteOf(this.dark).textPrimary,
-            Metrics.weightRegular)
+            Metrics.weightRegular, false)
         }
         .alignItems(VerticalAlign.Top)
       }, (item: MdItem, index: number) => `${index}`)
@@ -642,6 +976,76 @@ export struct Markdown {
     .borderRadius(Metrics.radiusMd)
   }
 
+  /**
+   * 引用块：左侧竖线 + 次级墨色。竖线画在文字自身的左边框上（跟着多行内容一起长高），
+   * 不另起一条高度猜不准的 Column。
+   */
+  @Builder
+  quoteView(block: MdBlock) {
+    this.richText(block.spans, Metrics.fontSizeBase, 'reading', paletteOf(this.dark).textSecondary,
+      Metrics.weightRegular, true)
+  }
+
+  /** 表格一列的宽度（vp）：按这一列最长的一格估（中文按整字宽，拉丁按 0.55），夹在最小 / 最大之间 */
+  private tableWidthOf(block: MdBlock, column: number): number {
+    let widest: number = 4;
+    if (column < block.head.length) {
+      widest = Math.max(widest, visualLength(block.head[column].text));
+    }
+    for (let r = 0; r < block.rows.length; r++) {
+      if (column < block.rows[r].length) {
+        widest = Math.max(widest, visualLength(block.rows[r][column].text));
+      }
+    }
+    const guessed: number = widest * Metrics.fontSizeBase + TABLE_CELL_PAD * 2;
+    return Math.min(TABLE_CELL_MAX, Math.max(TABLE_CELL_MIN, guessed));
+  }
+
+  @Builder
+  tableCell(cell: MdCell, width: number, head: boolean) {
+    Column() {
+      this.richText(cell.spans, Metrics.fontSizeBase, 'ui', paletteOf(this.dark).textPrimary,
+        head ? Metrics.weightSemibold : Metrics.weightRegular, false)
+    }
+    .width(width)
+    .padding({ left: TABLE_CELL_PAD, right: TABLE_CELL_PAD, top: Metrics.s1_5, bottom: Metrics.s1_5 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /**
+   * GFM 管道表：整表横向滚动（长表不撑破气泡），每列固定宽度（列与列不会串行）；
+   * 表头铺一层浅底 + 一条下边线，数据行之间只画一条发丝上边线。单元格文字可选中复制。
+   */
+  @Builder
+  tableView(block: MdBlock) {
+    Scroll() {
+      Column() {
+        Row() {
+          ForEach(block.head, (cell: MdCell, column: number) => {
+            this.tableCell(cell, this.tableWidthOf(block, column), true)
+          }, (cell: MdCell, column: number) => `h-${column}-${cell.text}`)
+        }
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor(paletteOf(this.dark).bgMuted)
+        .borderRadius(Metrics.radiusSm)
+
+        ForEach(block.rows, (row: MdCell[], rowIndex: number) => {
+          Row() {
+            ForEach(row, (cell: MdCell, column: number) => {
+              this.tableCell(cell, this.tableWidthOf(block, column), false)
+            }, (cell: MdCell, column: number) => `r${rowIndex}-${column}-${cell.text}`)
+          }
+          .alignItems(VerticalAlign.Top)
+          .border({ width: { top: 1 }, color: paletteOf(this.dark).borderSubtle })
+        }, (row: MdCell[], rowIndex: number) => `row-${rowIndex}`)
+      }
+      .alignItems(HorizontalAlign.Start)
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Auto)
+    .width('100%')
+  }
+
   @Builder
   blockView(block: MdBlock, index: number) {
     if (block.kind === BlockKind.Heading1) {
@@ -658,9 +1062,13 @@ export struct Markdown {
       Divider()
         .color(paletteOf(this.dark).borderSubtle)
         .strokeWidth(1)
+    } else if (block.kind === BlockKind.Quote) {
+      this.quoteView(block)
+    } else if (block.kind === BlockKind.Table) {
+      this.tableView(block)
     } else {
       this.richText(block.spans, Metrics.fontSizeBase, 'reading', paletteOf(this.dark).textPrimary,
-        Metrics.weightRegular)
+        Metrics.weightRegular, false)
     }
   }
 

@@ -7,6 +7,8 @@
  *
  * 五态都照真状态画：没输入 / 不到 2 字 / 搜索中 / 没有结果 / 失败（断线、旧电脑各一句），
  * 另有「结果可能已过时」与「只搜了最近的消息」「更早的任务不在搜索范围」两句如实标注。
+ * 空输入时若本地有「最近搜索」（preferences 里 LRU 5），列出来：点词即搜，右侧「清空」清历史；
+ * 没有历史就还是那句范围说明。历史只在搜索真跑出结果（ready）时记，不在每次敲字时记。
  *
  * 分页：`cursor !== null` 才有「载入更多」；一页 0 条命中但仍有游标是正常的（那一页扫的会话都没命中），
  * 不能据此说「没有更多」。
@@ -133,8 +135,16 @@ export struct SearchScreen {
   @Prop truncated: boolean = false;
   /** 有几条会话只扫了最近约 2MB */
   @Prop partialSessions: number = 0;
+  /** 最近搜过的词（最近在前，最多 5 个）：空输入时列出来，点词即搜 */
+  @Prop recent: string[] = [];
   /** 输入变化（防抖在 Controller 里做） */
   onQuery: (text: string) => void = () => {
+  };
+  /** 点「最近搜索」里的词：把词交上去并就地刷新输入框 */
+  onPickRecent: (query: string) => void = () => {
+  };
+  /** 清空最近搜索（只清本地 preferences） */
+  onClearRecent: () => void = () => {
   };
   onMore: () => void = () => {
   };
@@ -493,6 +503,71 @@ export struct SearchScreen {
     .alignItems(HorizontalAlign.Start)
   }
 
+  /** 空输入时的最近搜索：标题行（右侧「清空」）+ 每个词一行；点词即搜 */
+  @Builder
+  recentPane() {
+    Column() {
+      Row() {
+        Text(Copy.recentSearches)
+          .fontSize(Metrics.fontSizeSm)
+          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+        Text(Copy.recentClear)
+          .fontSize(Metrics.fontSizeSm)
+          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .height(TOUCH)
+          .padding({ left: Metrics.s2, right: Metrics.s1 })
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.onClearRecent();
+          })
+          .accessibilityText(Copy.recentClear)
+      }
+      .width('100%')
+      .padding({ left: Metrics.s4, right: Metrics.s3, top: Metrics.s3 })
+      .alignItems(VerticalAlign.Center)
+
+      ForEach(this.recent, (term: string) => {
+        Row({ space: Metrics.s2 }) {
+          Icon({ name: 'clock', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+          Text(term)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontColor(paletteOf(this.dark).textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .textAlign(TextAlign.Start)
+          Icon({ name: 'chevron-right', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        }
+        .width('100%')
+        .constraintSize({ minHeight: TOUCH })
+        .padding({ left: Metrics.s4, right: Metrics.s4 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.selected = -1;
+          this.text = term;
+          this.onPickRecent(term);
+        })
+        .accessibilityText(term)
+      }, (term: string) => term)
+
+      Text(Copy.searchAllHint)
+        .fontSize(Metrics.fontSizeXs)
+        .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+        .fontColor(paletteOf(this.dark).textTertiary)
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s2, bottom: Metrics.s3 })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
   build() {
     Column() {
       // 顶栏：返回 · 输入框 · 清除
@@ -606,7 +681,9 @@ export struct SearchScreen {
 
       Scroll() {
         Column() {
-          if (this.query === '' || this.short() ||
+          if (this.query === '' && this.recent.length > 0) {
+            this.recentPane()
+          } else if (this.query === '' || this.short() ||
             this.state === 'loading' || this.state === 'failed' || this.hits.length === 0) {
             this.statusPane()
           } else {
