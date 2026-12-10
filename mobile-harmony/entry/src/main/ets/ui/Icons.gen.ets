@@ -1,5 +1,5 @@
 // 由 mobile-harmony/scripts/gen-icons.mjs 生成，**不要手改**。
-// 源：design-system/assets/icons/lucide/（lucide-static@1.33.0）+ mobile-harmony/assets/icons/ 里补的三个。
+// 源：design-system/assets/icons/lucide/（lucide-static） + mobile-harmony/assets/icons/ 里补的几个。
 // 重跑：在 mobile-harmony/ 下 node scripts/gen-icons.mjs
 
 /** 一个 SVG 图元：tag 决定画什么，其余字段是按 viewBox 0 0 24 24 的坐标 */
@@ -29,7 +29,9 @@ const ARROW_UP: string = 'M 5 12 l 7 -7 l 7 7 M 12 19 V 5';
 
 const BELL_OFF: string = 'M 10.268 21 a 2 2 0 0 0 3.464 0 M 17 17 H 4 a 1 1 0 0 1 -.74 -1.673 C 4.59 13.956 6 12.499 6 8 a 6 6 0 0 1 .258 -1.742 M 2 2 l 20 20 M 8.668 3.01 A 6 6 0 0 1 18 8 c 0 2.687 .77 4.653 1.707 6.05';
 
-const BOT: string = 'M 12 8 V 4 H 8 M 2 14 h 2 M 20 14 h 2 M 15 13 v 2 M 9 13 v 2';
+const BOOKMARK: string = 'M 17 3 a 2 2 0 0 1 2 2 v 15 a 1 1 0 0 1 -1.496 .868 l -4.512 -2.578 a 2 2 0 0 0 -1.984 0 l -4.512 2.578 A 1 1 0 0 1 5 20 V 5 a 2 2 0 0 1 2 -2 z';
+
+const BOT: string = 'M 12 8 V 4 H 8 M 6 8 H 18 A 2 2 0 0 1 20 10 V 18 A 2 2 0 0 1 18 20 H 6 A 2 2 0 0 1 4 18 V 10 A 2 2 0 0 1 6 8 Z M 2 14 h 2 M 20 14 h 2 M 15 13 v 2 M 9 13 v 2';
 
 const CHEVRON_DOWN: string = 'M 6 9 l 6 6 l 6 -6';
 
@@ -41,9 +43,11 @@ const CHEVRON_UP: string = 'M 18 15 l -6 -6 l -6 6';
 
 const CHECK: string = 'M 20 6 L 9 17 l -5 -5';
 
-const CIRCLE_STOP: string = 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0';
+const CIRCLE_STOP: string = 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0 M 10 9 H 14 A 1 1 0 0 1 15 10 V 14 A 1 1 0 0 1 14 15 H 10 A 1 1 0 0 1 9 14 V 10 A 1 1 0 0 1 10 9 Z';
 
 const CLOCK: string = 'M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0 M 12 6 v 6 l 4 2';
+
+const COPY: string = 'M 10 8 H 20 A 2 2 0 0 1 22 10 V 20 A 2 2 0 0 1 20 22 H 10 A 2 2 0 0 1 8 20 V 10 A 2 2 0 0 1 10 8 Z M 4 16 c -1.1 0 -2 -.9 -2 -2 V 4 c 0 -1.1 .9 -2 2 -2 h 10 c 1.1 0 2 .9 2 2';
 
 const FOLDER: string = 'M 20 20 a 2 2 0 0 0 2 -2 V 8 a 2 2 0 0 0 -2 -2 h -7.9 a 2 2 0 0 1 -1.69 -.9 L 9.6 3.9 A 2 2 0 0 0 7.93 3 H 4 a 2 2 0 0 0 -2 2 v 13 a 2 2 0 0 0 2 2 Z';
 
@@ -53,9 +57,15 @@ const LAPTOP: string = 'M 18 5 a 2 2 0 0 1 2 2 v 8.526 a 2 2 0 0 0 .212 .897 l 1
 
 const LIST: string = 'M 3 5 h .01 M 3 12 h .01 M 3 19 h .01 M 8 5 h 13 M 8 12 h 13 M 8 19 h 13';
 
+const QUOTE: string = 'M 16 3 a 2 2 0 0 0 -2 2 v 6 a 2 2 0 0 0 2 2 a 1 1 0 0 1 1 1 v 1 a 2 2 0 0 1 -2 2 a 1 1 0 0 0 -1 1 v 2 a 1 1 0 0 0 1 1 a 6 6 0 0 0 6 -6 V 5 a 2 2 0 0 0 -2 -2 z M 5 3 a 2 2 0 0 0 -2 2 v 6 a 2 2 0 0 0 2 2 a 1 1 0 0 1 1 1 v 1 a 2 2 0 0 1 -2 2 a 1 1 0 0 0 -1 1 v 2 a 1 1 0 0 0 1 1 a 6 6 0 0 0 6 -6 V 5 a 2 2 0 0 0 -2 -2 z';
+
 const SEARCH: string = 'M 21 21 l -4.34 -4.34 M 3 11 a 8 8 0 1 0 16 0 a 8 8 0 1 0 -16 0';
 
 const SETTINGS: string = 'M 9.671 4.136 a 2.34 2.34 0 0 1 4.659 0 a 2.34 2.34 0 0 0 3.319 1.915 a 2.34 2.34 0 0 1 2.33 4.033 a 2.34 2.34 0 0 0 0 3.831 a 2.34 2.34 0 0 1 -2.33 4.033 a 2.34 2.34 0 0 0 -3.319 1.915 a 2.34 2.34 0 0 1 -4.659 0 a 2.34 2.34 0 0 0 -3.32 -1.915 a 2.34 2.34 0 0 1 -2.33 -4.033 a 2.34 2.34 0 0 0 0 -3.831 A 2.34 2.34 0 0 1 6.35 6.051 a 2.34 2.34 0 0 0 3.319 -1.915 M 9 12 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0';
+
+const SHARE_2: string = 'M 8.59 13.51 l 6.83 3.98 M 15.41 6.51 l -6.82 3.98 M 15 5 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0 M 3 12 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0 M 15 19 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0';
+
+const TRASH_2: string = 'M 10 11 v 6 M 14 11 v 6 M 19 6 v 14 a 2 2 0 0 1 -2 2 H 7 a 2 2 0 0 1 -2 -2 V 6 M 3 6 h 18 M 8 6 V 4 a 2 2 0 0 1 2 -2 h 4 a 2 2 0 0 1 2 2 v 2';
 
 const TRIANGLE_ALERT: string = 'M 21.73 18 l -8 -14 a 2 2 0 0 0 -3.48 0 l -8 14 A 2 2 0 0 0 4 21 h 16 a 2 2 0 0 0 1.73 -3 M 12 9 v 4 M 12 17 h .01';
 
@@ -75,6 +85,9 @@ export function iconPath(name: string): string {
   }
   if (name === 'bell-off') {
     return BELL_OFF;
+  }
+  if (name === 'bookmark') {
+    return BOOKMARK;
   }
   if (name === 'bot') {
     return BOT;
@@ -100,6 +113,9 @@ export function iconPath(name: string): string {
   if (name === 'clock') {
     return CLOCK;
   }
+  if (name === 'copy') {
+    return COPY;
+  }
   if (name === 'folder') {
     return FOLDER;
   }
@@ -112,11 +128,20 @@ export function iconPath(name: string): string {
   if (name === 'list') {
     return LIST;
   }
+  if (name === 'quote') {
+    return QUOTE;
+  }
   if (name === 'search') {
     return SEARCH;
   }
   if (name === 'settings') {
     return SETTINGS;
+  }
+  if (name === 'share-2') {
+    return SHARE_2;
+  }
+  if (name === 'trash-2') {
+    return TRASH_2;
   }
   if (name === 'triangle-alert') {
     return TRIANGLE_ALERT;
