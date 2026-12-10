@@ -50,6 +50,18 @@ const tool = (id: string, output = "ok"): ToolTranscriptItem => ({
   isError: false,
   timestamp: 1,
 });
+/** 指定名字 / 入参 / 输出的一条工具记录（计划与脱敏测试用） */
+const toolOf = (id: string, toolName: string, output = "ok", input: unknown = {}, isError = false): ToolTranscriptItem => ({
+  id,
+  role: "tool",
+  toolCallId: id,
+  toolName,
+  input: input as ToolTranscriptItem["input"],
+  content: [{ type: "text", text: output }],
+  status: "complete",
+  isError: isError as false,
+  timestamp: 1,
+});
 const put = async (records: readonly SessionRecord[]): Promise<void> => {
   await writeFile(log, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
 };
@@ -168,6 +180,127 @@ describe("tail.anchor：从搜索结果定位到那条", () => {
     const recent = await tails.load(ID, undefined, "u299");
     assert.ok(recent);
     assert.equal(recent.entries[0]?.id, "u299");
+  });
+});
+
+describe("只读加法：计划清单与工具短摘要", () => {
+  test("process 条目带最近一次 update_plan 的清单；steps / failed 语义不变", async () => {
+    const planInput = {
+      items: [
+        { text: "读一下现有实现", status: "done" },
+        { text: "改契约", status: "in_progress" },
+        { text: "等你确认端口", status: "waiting", waitingFor: "等你确认" },
+        { text: "补测试", status: "bogus" },
+      ],
+    };
+    await put([
+      user("u1"),
+      assistant("a1", "", 3),
+      toolOf("t1", "read", "读取完成"),
+      toolOf("t2", "update_plan", "已更新计划", planInput),
+      toolOf("t3", "bash", "命令失败了", {}, true),
+      assistant("a2", "计划写好了"),
+    ]);
+    const page = await tails.load(ID);
+    assert.ok(page);
+    const process = page.entries.find((entry) => entry.kind === "process");
+    assert.ok(process !== undefined);
+    assert.equal(process.steps, 3, "工具条数不变");
+    assert.equal(process.failed, 1, "失败数不变");
+    assert.deepEqual(process.plan, {
+      items: [
+        { text: "读一下现有实现", status: "done" },
+        { text: "改契约", status: "in_progress" },
+        { text: "等你确认端口", status: "waiting", waitingFor: "等你确认" },
+      ],
+      waitingFor: "等你确认",
+    });
+  });
+
+  test("工具摘要：只给名字 / 状态 / 安全首行；路径、URL、密钥字样一律不给", async () => {
+    await put([
+      user("u1"),
+      assistant("a1", "", 5),
+      toolOf("t1", "read_pdf", "读了 12 页，没有图表"),
+      toolOf("t2", "read", "打开 /Users/dama/secret.txt 失败"),
+      toolOf("t3", "browser_navigate", "打开 https://example.com 完成"),
+      toolOf("t4", "bash", "export API_KEY=sk-live-123 成功"),
+      toolOf("t5", "grep", "没找到匹配项".repeat(30)),
+      assistant("a2", "好了"),
+    ]);
+    const page = await tails.load(ID);
+    assert.ok(page);
+    const tools = page.entries.find((entry) => entry.kind === "process")?.tools;
+    assert.ok(tools !== undefined);
+    assert.deepEqual(tools[0], { name: "read_pdf", status: "done", summary: "读了 12 页，没有图表" });
+    assert.deepEqual(tools[1], { name: "read", status: "done" }, "带路径：只给 name / status");
+    assert.deepEqual(tools[2], { name: "browser_navigate", status: "done" }, "带 URL：不给摘要");
+    assert.deepEqual(tools[3], { name: "bash", status: "done" }, "带 key 字样：不给摘要");
+    const long = tools[4]?.summary ?? "";
+    assert.equal([...long].length, 60, "超长截到 60 个字符（含省略号）");
+    assert.ok(long.endsWith("…"));
+    // 原始结果正文一个字都不该出现在条目里
+    const serialized = JSON.stringify(page.entries);
+    assert.ok(!serialized.includes("secret.txt"));
+    assert.ok(!serialized.includes("sk-live-123"));
+  });
+});
+
+describe("assistant.delta：只给 tail.watch 了这条会话的连接", () => {
+  const delta = (messageId: string, text: string): AgentEvent => ({
+    type: "progress",
+    sessionId: ID,
+    progress: { type: "assistant_delta", messageId, contentIndex: 0, kind: "text", delta: text },
+  });
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  test("50ms 合并：一次窗口只发一帧，seq 从 1 起；换 messageId 重置 seq", async () => {
+    const frames: { messageId: string; seq: number; delta: string }[] = [];
+    const unwatch = tails.watch(ID, () => undefined, (_id, messageId, seq, text) => frames.push({ messageId, seq, delta: text }));
+    tails.onAgentEvent(delta("m1", "你"));
+    tails.onAgentEvent(delta("m1", "好"));
+    tails.onAgentEvent(delta("m1", "呀"));
+    await wait(80);
+    assert.deepEqual(frames, [{ messageId: "m1", seq: 1, delta: "你好呀" }], "三帧合并成一帧");
+    tails.onAgentEvent(delta("m1", "再"));
+    await wait(80);
+    assert.deepEqual(frames[1], { messageId: "m1", seq: 2, delta: "再" });
+    tails.onAgentEvent(delta("m2", "新"));
+    await wait(80);
+    assert.deepEqual(frames[2], { messageId: "m2", seq: 1, delta: "新" }, "换了一条回答，seq 重新从 1 起");
+    unwatch();
+  });
+
+  test("没人看这条会话、或只是 thinking 增量：都不发", async () => {
+    const frames: number[] = [];
+    // 没有任何 watch：不攒、不发
+    tails.onAgentEvent(delta("m1", "没人看"));
+    await wait(80);
+    assert.equal(frames.length, 0);
+    const unwatch = tails.watch(ID, () => undefined, () => frames.push(1));
+    tails.onAgentEvent({ type: "progress", sessionId: ID, progress: { type: "assistant_delta", messageId: "m1", contentIndex: 0, kind: "thinking", delta: "想" } });
+    await wait(80);
+    assert.equal(frames.length, 0, "思考增量不发");
+    unwatch();
+  });
+
+  test("回答落定时先把攒着的尾巴发掉（不等 50ms），终态仍以 tail.changed 为准", async () => {
+    const frames: string[] = [];
+    const revs: number[] = [];
+    const unwatch = tails.watch(
+      ID,
+      (_id, rev) => revs.push(rev),
+      (_id, _messageId, _seq, text) => frames.push(text),
+    );
+    await put([user("u1")]);
+    const settled = assistant("a1", "最终回答");
+    await appendFile(log, `${JSON.stringify(settled)}\n`);
+    tails.onAgentEvent(delta("m1", "最终回"));
+    tails.onAgentEvent({ type: "progress", sessionId: ID, progress: { type: "item_finished", item: settled } });
+    assert.deepEqual(frames, ["最终回"], "不等 50ms，落定前先发掉");
+    await wait(500);
+    assert.equal(revs.length, 1, "tail.changed 照旧发一次真实的 rev");
+    unwatch();
   });
 });
 

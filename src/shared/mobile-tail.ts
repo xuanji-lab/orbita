@@ -15,7 +15,10 @@ import {
   MOBILE_TAIL_PAGE,
   MOBILE_TAIL_PAGE_MAX_BYTES,
   type TailEntry,
+  type TailPlan,
+  type TailToolSummary,
 } from "./mobile.ts";
+import { parsePlanItemsLoose, PLAN_TOOL_NAME } from "./plan.ts";
 import { stripInvocationBlock } from "./invocation.ts";
 import { splitUserTextBlocks } from "./prompt-attachments.ts";
 import { withoutQuotes } from "./quote.ts";
@@ -62,19 +65,35 @@ const TRUNCATED_NOTE = "\n\n…（这条太长，手机上只显示开头；完�
 
 export function tailEntriesOf(records: readonly SessionRecord[]): TailEntry[] {
   const entries: TailEntry[] = [];
-  let process: { steps: number; failed: number; id: string; at: number } | null = null;
+  let process: ProcessBucket | null = null;
   const closeProcess = (): void => {
     if (process === null) return;
-    entries.push({ id: process.id, at: process.at, kind: "process", steps: process.steps, failed: process.failed });
+    entries.push({
+      id: process.id,
+      at: process.at,
+      kind: "process",
+      steps: process.steps,
+      failed: process.failed,
+      ...(process.tools.length > 0 ? { tools: process.tools } : {}),
+      ...(process.plan === null ? {} : { plan: process.plan }),
+    });
     process = null;
   };
   for (const record of records) {
     // 坏记录当没有这条：不打断正在进行的过程，也不产出一条没有 id 的条目
     if (isMalformedMessage(record)) continue;
     if (record.role === "tool") {
-      if (process === null) process = { steps: 0, failed: 0, id: record.id, at: record.timestamp };
+      if (process === null) process = { steps: 0, failed: 0, id: record.id, at: record.timestamp, tools: [], plan: null };
       process.steps += 1;
       if (record.isError) process.failed += 1;
+      // 只读摘要：工具名 + 状态 +（有安全短句时）结果首行；原始 input / result 永不过线
+      process.tools.push(toolSummaryOf(record));
+      if (process.tools.length > MOBILE_PROCESS_TOOLS_MAX) process.tools.shift();
+      // 计划不另存：最近一次 update_plan 的清单就在这条工具记录的入参里（宽松读，坏条目跳过）
+      if (record.toolName === PLAN_TOOL_NAME && record.status === "complete") {
+        const plan = planOf(record.input);
+        if (plan !== null) process.plan = plan;
+      }
       // id 与时刻取这一串的最后一条：以它做翻页锚点时，它之前的条目正好是这一串之前的
       process.id = record.id;
       process.at = record.timestamp;
@@ -156,6 +175,67 @@ function clipText(text: string): string {
     end += 1;
   }
   return `${chars.slice(0, end).join("")}${TRUNCATED_NOTE}`;
+}
+
+/** 一次过程条目最多列几个工具（再多 steps 还有总数，手机不需要整段流水） */
+export const MOBILE_PROCESS_TOOLS_MAX = 12;
+
+/** 工具名上限（字符） */
+const TOOL_NAME_MAX_CHARS = 48;
+/** 工具摘要上限（字符） */
+const TOOL_SUMMARY_MAX_CHARS = 60;
+
+/** 摘要里一出现这些就不给摘要：路径、URL、密钥 / 令牌字样、邮箱 / 提及、环境变量式赋值 */
+const UNSAFE_SUMMARY = /[\\/]|:\/\/|sk-|Bearer\s|-----BEGIN|(?<![A-Za-z])token(?![A-Za-z])|password|api[-_]?key|@|\b[A-Za-z_][A-Za-z0-9_]{2,}=/i;
+
+interface ProcessBucket {
+  steps: number;
+  failed: number;
+  id: string;
+  at: number;
+  tools: TailToolSummary[];
+  plan: TailPlan | null;
+}
+
+/** 一条工具记录 → 手机上的短摘要。结果正文绝不透传，只取首行、过安全筛查、截短 */
+function toolSummaryOf(record: Extract<SessionRecord, { role: "tool" }>): TailToolSummary {
+  const name = clipChars(record.toolName, TOOL_NAME_MAX_CHARS);
+  const status = record.isError ? "failed" : record.status === "running" ? "running" : "done";
+  const summary = safeToolSummary(record.content);
+  return summary === null ? { name, status } : { name, status, summary };
+}
+
+/** 结果的第一行短句；空、或含不安全信息（路径 / URL / 密钥 / 邮件…）就整条不给，不做半红半黑 */
+export function safeToolSummary(content: readonly LooseBlock[]): string | null {
+  for (const block of content) {
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    for (const line of block.text.split("\n")) {
+      const text = line.replace(/\s+/g, " ").trim();
+      if (text === "") continue;
+      if (UNSAFE_SUMMARY.test(text)) return null;
+      return clipChars(text, TOOL_SUMMARY_MAX_CHARS);
+    }
+  }
+  return null;
+}
+
+/** 最近一次 update_plan 的入参 → 计划；没有可选条目就是 null */
+function planOf(input: unknown): TailPlan | null {
+  const items = parsePlanItemsLoose(input);
+  if (items.length === 0) return null;
+  const waiting = items.find((item) => item.status === "waiting" && item.waitingFor !== undefined);
+  return {
+    items: items.map((item) =>
+      item.waitingFor === undefined ? { text: item.text, status: item.status } : { text: item.text, status: item.status, waitingFor: item.waitingFor },
+    ),
+    ...(waiting?.waitingFor === undefined ? {} : { waitingFor: waiting.waitingFor }),
+  };
+}
+
+/** 按字符边界截断，超长接省略号 */
+function clipChars(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
 }
 
 /**

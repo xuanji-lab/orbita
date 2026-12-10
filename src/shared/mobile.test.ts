@@ -129,17 +129,51 @@ describe("方法名单与出站构造", () => {
     ]);
   });
 
-  test("能力位：reply.cancel / tail.anchor / sessions.search；限速按设计写死", () => {
-    assert.deepEqual(Object.values(MOBILE_FEATURES), ["reply.cancel", "tail.anchor", "sessions.search"]);
-    assert.deepEqual([...MOBILE_HOST_FEATURES], ["reply.cancel", "tail.anchor", "sessions.search"]);
+  test("能力位：reply.cancel / tail.anchor / sessions.search + 只读加法；限速按设计写死", () => {
+    assert.deepEqual(Object.values(MOBILE_FEATURES), [
+      "reply.cancel",
+      "tail.anchor",
+      "sessions.search",
+      "summary.model",
+      "summary.usage",
+      "tail.plan",
+      "tail.stream",
+      "process.tools",
+    ]);
+    assert.deepEqual([...MOBILE_HOST_FEATURES], [
+      "reply.cancel",
+      "tail.anchor",
+      "sessions.search",
+      "summary.model",
+      "summary.usage",
+      "tail.plan",
+      "tail.stream",
+      "process.tools",
+    ]);
     // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
     assert.equal(MOBILE_FEATURES.tailAnchor, "tail.anchor");
     assert.equal(MOBILE_FEATURES.sessionsSearch, "sessions.search");
+    // 只读加法：这些不是方法，不进 MOBILE_METHODS（旧手机不认识直接忽略）
+    assert.equal(MOBILE_FEATURES.summaryModel, "summary.model");
+    assert.equal(MOBILE_FEATURES.summaryUsage, "summary.usage");
+    assert.equal(MOBILE_FEATURES.tailPlan, "tail.plan");
+    assert.equal(MOBILE_FEATURES.tailStream, "tail.stream");
+    assert.equal(MOBILE_FEATURES.processTools, "process.tools");
+    for (const feature of [MOBILE_FEATURES.summaryModel, MOBILE_FEATURES.summaryUsage, MOBILE_FEATURES.tailPlan, MOBILE_FEATURES.tailStream, MOBILE_FEATURES.processTools]) {
+      assert.ok(!(MOBILE_METHODS as readonly string[]).includes(feature), `${feature} 不是方法`);
+    }
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.replyCancel));
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsSearch));
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
+  });
+
+  test("只读加法的事件形状：assistant.delta 带 sessionId / messageId / seq / delta", () => {
+    assert.deepEqual(mobileNotification("assistant.delta", { sessionId: "s1", messageId: "m1", seq: 1, delta: "你" }), {
+      event: "assistant.delta",
+      params: { sessionId: "s1", messageId: "m1", seq: 1, delta: "你" },
+    });
   });
 
   test("搜索的上限与预算写死在契约里（手机照抄）", () => {

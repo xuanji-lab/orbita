@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { WebSocket, type RawData } from "ws";
 import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
 import type { HostInfo, PairProveResult, PairStartResult } from "../../shared/mobile.ts";
-import { MOBILE_CRYPTO, MOBILE_PATH, MOBILE_PROTOCOL_VERSION } from "../../shared/mobile.ts";
+import { MOBILE_CRYPTO, MOBILE_HOST_FEATURES, MOBILE_PATH, MOBILE_PROTOCOL_VERSION } from "../../shared/mobile.ts";
 import {
   boxKeyPairFromRaw,
   boxPrivateKeyFromRaw,
@@ -350,8 +350,8 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     assert.equal(proveReply["ok"], true);
     const paired = proveReply["result"] as PairProveResult;
     assert.equal((paired.host as HostInfo).name, "集成测试电脑");
-    // 能力位：配对完成就知道电脑支不支持撤回 / 锚点定位 / 全文搜索（旧手机忽略多余字段）
-    assert.deepEqual((paired.host as HostInfo).features, ["reply.cancel", "tail.anchor", "sessions.search"]);
+    // 能力位：配对完成就知道电脑支不支持这些只读加法（旧手机忽略多余字段）
+    assert.deepEqual((paired.host as HostInfo).features, [...MOBILE_HOST_FEATURES]);
     assert.equal(paired.hostProof, hostProofOf(seed, message, paired.deviceId).toString("base64"));
 
     const shared = sharedSecret(boxPrivateKeyFromRaw(device.privateRaw), HOST.publicRaw);
@@ -372,7 +372,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
     const helloBody = JSON.parse(helloPlain) as { ok: boolean; result: { host: HostInfo } };
     assert.equal(helloBody.ok, true);
     // 每次重连以握手为准：host.features 也在 hello 的应答里
-    assert.deepEqual(helloBody.result.host.features, ["reply.cancel", "tail.anchor", "sessions.search"]);
+    assert.deepEqual(helloBody.result.host.features, [...MOBILE_HOST_FEATURES]);
     const key = channelKey(shared, nonce, pn, paired.deviceId);
 
     const request = (n: number, id: number, method: string, params?: object): void => {

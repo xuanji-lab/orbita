@@ -599,9 +599,16 @@ export class MobileServer {
           }
           conn.unwatchTails.set(
             sessionId,
-            this.deps.tails.watch(sessionId, (watchedId, rev) => {
-              this.sendNotification(conn, "tail.changed", { sessionId: watchedId, rev });
-            }),
+            this.deps.tails.watch(
+              sessionId,
+              (watchedId, rev) => {
+                this.sendNotification(conn, "tail.changed", { sessionId: watchedId, rev });
+              },
+              // 流式增量只给这条连接（它 tail.watch 了这条会话）；旧手机不认识这个通知就忽略
+              (watchedId, messageId, seq, delta) => {
+                this.sendNotification(conn, "assistant.delta", { sessionId: watchedId, messageId, seq, delta });
+              },
+            ),
           );
         }
         this.deps.catalog.clearSettled(sessionId);
