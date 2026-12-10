@@ -174,6 +174,44 @@ export class Copy {
   static readonly dismiss: string = '知道了';
   static readonly beforeDisconnect: string = '断线前';
   static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
+  /** 计划里某一项正在等的短语（host 给什么写什么，不另编一句） */
+  static planWaitingFor(text: string): string {
+    return text;
+  }
+
+  /** 计划项状态词（done / in_progress / waiting / pending；不认识的按待办） */
+  static planStatus(status: string): string {
+    if (status === 'done') {
+      return '完成';
+    }
+    if (status === 'in_progress') {
+      return '进行中';
+    }
+    if (status === 'waiting') {
+      return '等你';
+    }
+    return '待办';
+  }
+
+  /** 工具摘要的状态词（done / failed / running） */
+  static toolStatus(status: string): string {
+    if (status === 'done') {
+      return '完成';
+    }
+    if (status === 'failed') {
+      return '出错';
+    }
+    if (status === 'running') {
+      return '在跑';
+    }
+    return '';
+  }
+
+  /** 工具清单展开 / 收起（也当无障碍文案） */
+  static readonly toolsShow: string = '展开工具';
+  static readonly toolsHide: string = '收起工具';
+  /** 流式回答上方的轻提示 */
+  static readonly liveAnswer: string = '正在写…';
   /** 计划等你时输入台下的两个文字动作：只插进草稿，不替用户按发送 */
   static readonly planGo: string = '开工';
   static readonly planGoText: string = '开工';

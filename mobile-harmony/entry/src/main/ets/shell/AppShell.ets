@@ -103,6 +103,15 @@ export struct AppShell {
   @Prop chatState: string = '';
   @Prop chatRunning: boolean = false;
   @Prop chatEntries: TailEntry[] = [];
+  /** 顶栏小行的型号 / 上下文用量（'' = 不知道）与流式回答（'' = 没有） */
+  @Prop chatModel: string = '';
+  /** 纯型号（不含 provider）：窄屏顶栏用 */
+  @Prop chatModelName: string = '';
+  @Prop chatUsage: string = '';
+  @Prop chatLive: string = '';
+  /** 电脑支持 `tail.plan` / `process.tools`（旧电脑不画这两块） */
+  @Prop canPlan: boolean = false;
+  @Prop canTools: boolean = false;
   @Prop chatHasMore: boolean = false;
   @Prop chatLoading: boolean = false;
   @Prop chatLoadingOlder: boolean = false;
@@ -548,6 +557,12 @@ export struct AppShell {
       sessionState: this.chatState,
       running: this.chatRunning,
       entries: this.chatEntries,
+      modelLabel: this.chatModel,
+      modelName: this.chatModelName,
+      usageLabel: this.chatUsage,
+      liveText: this.chatLive,
+      canPlan: this.canPlan,
+      canTools: this.canTools,
       hasMore: this.chatHasMore,
       loading: this.chatLoading,
       loadingOlder: this.chatLoadingOlder,

@@ -48,6 +48,11 @@
  *
  * 外接键盘：输入框里 Ctrl / ⌘ + Enter 发送（走 `onKeyPreIme`，不让它变成换行；草稿为空时不发），
  * Esc 返回（查找开着时 Esc 先关查找）。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
+ *
+ * 只读可观测（能力位把关，旧电脑一概不显示）：顶栏小行的型号与上下文用量（`Observe.ets` 的纯函数
+ * 派生，不知道的项不写）；「等你」提示下的计划清单（只读，不新增审批按钮）；过程条目点开后的
+ * 工具名 / 状态 / 安全摘要（默认收起）；以及 `assistant.delta` 攒出来的流式回答——它只是临时演示，
+ * 最终 tail 一到就由 Controller 清掉，不把它当事实。
  */
 import { componentUtils } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
@@ -63,7 +68,11 @@ import {
   SendProblem,
   TOUCH,
   TailEntry,
+  TailPlan,
+  TailPlanItem,
+  TailToolSummary,
   clockOf,
+  latestPlan,
   lineHeight,
   paletteOf,
 } from 'common';
@@ -118,6 +127,9 @@ const ENTRY_ID_PREFIX: string = 'chat-entry-';
 const CHAT_SCROLL_ID: string = 'chat-scroll';
 const FIND_MAX_HITS: number = 500;
 
+/** 顶栏小行在这个宽度以下只留用量百分数（把宽度让给型号；与 Icon.ets 同一个窗口宽度键，0 = 还没量到也按窄屏） */
+const NARROW_META_VP: number = 600;
+
 const MAX_REPLY: number = 4000;
 
 @Component
@@ -130,6 +142,17 @@ export struct ChatScreen {
   @Prop title: string = '';
   /** 工作区名（'' = 不属于任何工作区） */
   @Prop workspace: string = '';
+  /** 当前模型（`provider/model` 或 `model`；'' = 不知道 / 旧电脑） */
+  @Prop modelLabel: string = '';
+  /** 纯型号（不含 provider）：窄屏顶栏优先它，'' = 没有 */
+  @Prop modelName: string = '';
+  /** 上下文用量（`42% · 12k/200k`；'' = 不知道） */
+  @Prop usageLabel: string = '';
+  /** 正在流式输出的那条回答（能力位 `tail.stream`；'' = 没有 / 旧电脑 / 最终页已到） */
+  @Prop @Watch('onLiveChanged') liveText: string = '';
+  /** 电脑支持 `tail.plan` / `process.tools`：旧电脑不画这两块（字段本身也不会有） */
+  @Prop canPlan: boolean = false;
+  @Prop canTools: boolean = false;
   /** 会话状态（已把「打开那一刻的跑完 / 出错」算进去） */
   @Prop sessionState: string = '';
   /** 这一轮在不在跑（顶栏的停止键只看它） */
@@ -182,6 +205,11 @@ export struct ChatScreen {
   onBackToBottom: () => void = () => {
   };
 
+  /**
+   * 当前窗口内容宽度（vp），键与 `ui/Icon.ets` 的 `WINDOW_WIDTH_KEY` 一致（装饰器参数只能是字面量）；
+   * 写入方只有 `pages/Index.ets` 一处。0 = 还没量到，顶栏小行按窄屏处理。
+   */
+  @StorageProp('windowWidthVp') windowWidthVp: number = 0;
   @State draft: string = '';
   /** 输入台上方那条「发送失败 · 重试」的文字（'' = 没有） */
   @State sendProblem: string = '';
@@ -216,6 +244,8 @@ export struct ChatScreen {
   @State findPos: number = 0;
   /** 当前已载入 entries 的命中表（查询词或 entries 变时才重算，不在 build 里反复算） */
   @State findHitsList: FindHit[] = [];
+  /** 展开着工具清单的 process 条目 id（默认全部收起，点条目展开 / 再点收起） */
+  @State openToolsList: string[] = [];
   /** 打开查找前的阅读位置（关掉时回到这里） */
   private findSavedY: number = 0;
   private findSavedEnd: boolean = false;
@@ -431,6 +461,137 @@ export struct ChatScreen {
     return this.sessionState === 'idle' || this.sessionState === '' ? '' : this.sessionState;
   }
 
+  /** 顶栏小行只写知道的东西：两样都没有时整行不出现 */
+  private hasMeta(): boolean {
+    return this.modelText() !== '' || this.usageLabel !== '';
+  }
+
+  /**
+   * 顶栏上真的写出来的型号：窄屏（< 600vp，未量到按 0 算）优先纯 model——运行态多了停止键后
+   * 标题列变窄，`provider/model` 会被截成只剩 provider；宽屏仍是 `provider/model`。
+   * 纯 model 也没有时才用完整标签；只是展示取舍，`Observe.ets` 与 host 数据都不改。
+   */
+  private modelText(): string {
+    if (this.windowWidthVp < NARROW_META_VP && this.modelName !== '') {
+      return this.modelName;
+    }
+    return this.modelLabel;
+  }
+
+  /**
+   * 顶栏上真的写出来的用量：宽屏是完整 `27% · 272k/1M`；窄屏（< 600vp，未量到按 0 算）
+   * 只留百分数 `27%`，没有百分数（只有 token）时保留 token 部分。只是截短展示，
+   * `Observe.ets` 的完整标签与 host 数据都不改。
+   */
+  private usageText(): string {
+    if (this.windowWidthVp >= NARROW_META_VP || this.usageLabel === '') {
+      return this.usageLabel;
+    }
+    // `usageLabel` 的段序固定是「百分数 · token」；段数 > 1 说明百分数在前
+    const parts: string[] = this.usageLabel.split(' · ');
+    return parts.length > 1 ? parts[0] : this.usageLabel;
+  }
+
+  /**
+   * 输入台上方的计划清单（只读）：尾部最近一条带 plan 的 process。
+   * 没有 / 旧电脑没有能力位 → 空数组，整块不出现。
+   */
+  private planItems(): TailPlanItem[] {
+    if (!this.canPlan) {
+      return [];
+    }
+    const plan: TailPlan | null = latestPlan(this.entries);
+    return plan === null ? [] : plan.items;
+  }
+
+  /** 计划级的 waitingFor：host 只给第一个 waiting 项的那句；'' = 没有 */
+  private planWaitingForText(): string {
+    if (!this.canPlan) {
+      return '';
+    }
+    const plan: TailPlan | null = latestPlan(this.entries);
+    return plan === null ? '' : plan.waitingFor;
+  }
+
+  /** 计划项的状态记号：完成 / 进行中 / 等你 / 待办 */
+  private planIcon(status: string): string {
+    if (status === 'done') {
+      return 'check';
+    }
+    if (status === 'in_progress') {
+      return 'arrow-up';
+    }
+    if (status === 'waiting') {
+      return 'clock';
+    }
+    return 'chevron-right';
+  }
+
+  /** 计划项状态的颜色：进行中是一级墨，其余退后 */
+  private planColor(status: string): string {
+    if (status === 'in_progress') {
+      return paletteOf(this.dark).textPrimary;
+    }
+    if (status === 'waiting') {
+      return paletteOf(this.dark).textSecondary;
+    }
+    return paletteOf(this.dark).textTertiary;
+  }
+
+  /** 工具清单展开着没有 */
+  private toolsOpen(id: string): boolean {
+    return this.openToolsList.includes(id);
+  }
+
+  /** 点 process 条目：展开 / 收起它的工具清单（不动其它条目） */
+  private toggleTools(id: string): void {
+    const next: string[] = [];
+    let found: boolean = false;
+    for (let i = 0; i < this.openToolsList.length; i += 1) {
+      if (this.openToolsList[i] === id) {
+        found = true;
+      } else {
+        next.push(this.openToolsList[i]);
+      }
+    }
+    if (!found) {
+      next.push(id);
+    }
+    this.openToolsList = next;
+  }
+
+  private toolIcon(status: string): string {
+    if (status === 'failed') {
+      return 'triangle-alert';
+    }
+    if (status === 'running') {
+      return 'clock';
+    }
+    return 'check';
+  }
+
+  private toolColor(status: string): string {
+    if (status === 'failed') {
+      return paletteOf(this.dark).danger;
+    }
+    return status === 'running' ? paletteOf(this.dark).textSecondary : paletteOf(this.dark).textTertiary;
+  }
+
+  /** 流式回答什么时候出现在尾部：只有当前页就是最新页时才写（锚点页 / 旧消息上不插） */
+  private liveVisible(): boolean {
+    return this.liveText !== '' && !this.anchorMode() && !this.loading && !this.failed;
+  }
+
+  /** 流式文字长了一截：本来就停在底部时跟着下滑，往上翻时不抢位置 */
+  private onLiveChanged(): void {
+    if (!this.liveVisible()) {
+      return;
+    }
+    if (this.scroller.isAtEnd()) {
+      this.scrollToBottom();
+    }
+  }
+
   /** 正文 / 输入台的宽上限（0 = 不限，按窗宽）；平板双栏里右栏很宽时用它限宽居中 */
   private capWidth(): string {
     return this.contentMaxWidth > 0 ? `${this.contentMaxWidth}vp` : '100%';
@@ -578,6 +739,8 @@ export struct ChatScreen {
     // 换会话只清查找状态，不执行「关查找回原位」：那个位置属于上一条会话，
     // 这里的滚动由 bindSession 的阅读位置恢复接管
     this.resetFind();
+    // 工具清单的展开状态属于上一条会话的消息，不继承到这一条
+    this.openToolsList = [];
     this.bindSession(this.sessionId);
   }
 
@@ -1284,22 +1447,77 @@ export struct ChatScreen {
       .alignItems(HorizontalAlign.Start)
       .id(`${ENTRY_ID_PREFIX}${item.id}`)
     } else if (item.kind === KIND_PROCESS) {
-      Row() {
-        Text() {
-          Span(Copy.steps(item.steps))
-            .fontColor(paletteOf(this.dark).textTertiary)
-          if (item.failed > 0) {
-            Span(` · ${Copy.stepsFailed(item.failed)}`)
-              .fontColor(paletteOf(this.dark).danger)
+      Column({ space: Metrics.s1 }) {
+        Row({ space: Metrics.s1 }) {
+          Text() {
+            Span(Copy.steps(item.steps))
+              .fontColor(paletteOf(this.dark).textTertiary)
+            if (item.failed > 0) {
+              Span(` · ${Copy.stepsFailed(item.failed)}`)
+                .fontColor(paletteOf(this.dark).danger)
+            }
+          }
+          .fontSize(Metrics.fontSizeSm)
+          .fontWeight(Metrics.weightMedium)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+          // 有工具摘要时才给展开入口（旧电脑没有这一位，条目跟原来一样不可点）
+          if (this.canTools && item.tools.length > 0) {
+            Icon({
+              name: this.toolsOpen(item.id) ? 'chevron-up' : 'chevron-down',
+              side: Metrics.iconSm,
+              color: paletteOf(this.dark).textTertiary,
+            })
           }
         }
-        .fontSize(Metrics.fontSizeSm)
-        .fontWeight(Metrics.weightMedium)
-        .textAlign(TextAlign.Start)
+        .width('100%')
+        .constraintSize({ minHeight: this.canTools && item.tools.length > 0 ? TOUCH : 28 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.canTools && item.tools.length > 0) {
+            this.toggleTools(item.id);
+          }
+        })
+        .accessibilityText(this.canTools && item.tools.length > 0
+          ? `${Copy.steps(item.steps)}，${this.toolsOpen(item.id) ? Copy.toolsHide : Copy.toolsShow}`
+          : Copy.steps(item.steps))
+
+        // 展开后只列 host 给的 name / status / summary，不画原始参数与结果
+        if (this.canTools && item.tools.length > 0 && this.toolsOpen(item.id)) {
+          Column({ space: Metrics.s1 }) {
+            ForEach(item.tools, (tool: TailToolSummary, index: number) => {
+              Row({ space: Metrics.s1_5 }) {
+                Icon({ name: this.toolIcon(tool.status), side: Metrics.iconSm, color: this.toolColor(tool.status) })
+                Text(tool.name)
+                  .fontFamily(MONO)
+                  .fontSize(Metrics.fontSizeSm)
+                  .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                  .fontColor(paletteOf(this.dark).textSecondary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 160 })
+                  .textAlign(TextAlign.Start)
+                Text(tool.summary)
+                  .fontSize(Metrics.fontSizeSm)
+                  .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                  .fontColor(paletteOf(this.dark).textTertiary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: Metrics.s3, right: Metrics.s1 })
+              .alignItems(VerticalAlign.Center)
+              .accessibilityText(`${tool.name}，${Copy.toolStatus(tool.status)}`)
+            }, (tool: TailToolSummary, index: number) => `${item.id}|${index}|${tool.status}`)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
       }
       .width('100%')
-      .constraintSize({ minHeight: 28 })
-      .alignItems(VerticalAlign.Center)
+      .alignItems(HorizontalAlign.Start)
       .id(`${ENTRY_ID_PREFIX}${item.id}`)
     } else {
       Column() {
@@ -1854,6 +2072,40 @@ export struct ChatScreen {
               .textAlign(TextAlign.Start)
           }
           .width('100%')
+
+          // 型号与上下文用量：只写知道的那几项；窄屏只写百分数（没百分数才写 token），
+          // 把宽度让给型号；型号仍优先完整，挤不下才省略号；不挤返回 / 分享 / 查找 / 停止键
+          if (this.hasMeta()) {
+            Row({ space: Metrics.s1_5 }) {
+              if (this.modelText() !== '') {
+                Text(this.modelText())
+                  .fontFamily(MONO)
+                  .fontSize(Metrics.fontSizeXs)
+                  .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                  .fontColor(paletteOf(this.dark).textTertiary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Start)
+              } else {
+                // 只有用量时把它推到右缘（两段都在时型号占满左侧、用量自然在右）
+                Blank()
+              }
+              if (this.usageText() !== '') {
+                Text(this.usageText())
+                  .fontFamily(MONO)
+                  .fontSize(Metrics.fontSizeXs)
+                  .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                  .fontColor(paletteOf(this.dark).textTertiary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(0)
+                  .textAlign(TextAlign.End)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -2109,6 +2361,26 @@ export struct ChatScreen {
                 ForEach(this.entries, (item: TailEntry) => {
                   this.entryItem(item)
                 }, (item: TailEntry) => item.id)
+
+                // 流式回答：只在最新页上、且 host 真的在推时出现。它不是事实，
+                // 最终 tail 一到就清槽（`Controller`），这里不会与正式条目重复。
+                if (this.liveVisible()) {
+                  Column({ space: Metrics.s1 }) {
+                    Row({ space: Metrics.s1 }) {
+                      Icon({ name: 'clock', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+                      Text(Copy.liveAnswer)
+                        .fontSize(Metrics.fontSizeXs)
+                        .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                        .fontColor(paletteOf(this.dark).textTertiary)
+                        .textAlign(TextAlign.Start)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+                    Markdown({ text: this.liveText, dark: this.dark, highlight: '', hitStrong: false })
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -2164,6 +2436,56 @@ export struct ChatScreen {
               .width('100%')
               .padding({ left: Metrics.s1, right: Metrics.s1 })
               .alignItems(VerticalAlign.Top)
+
+              // 计划清单（只读）：尾部最近一条带 plan 的 process。不新增审批按钮，
+              // 「开工 / 要改」仍然只是往草稿里放一句话
+              if (this.planWaitingForText() !== '') {
+                Row({ space: Metrics.s1_5 }) {
+                  Icon({ name: 'clock', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+                  Text(Copy.planWaitingFor(this.planWaitingForText()))
+                    .fontSize(Metrics.fontSizeSm)
+                    .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                    .fontColor(paletteOf(this.dark).textTertiary)
+                    .layoutWeight(1)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .textAlign(TextAlign.Start)
+                }
+                .width('100%')
+                .padding({ left: Metrics.s1, right: Metrics.s1 })
+                .alignItems(VerticalAlign.Top)
+              }
+
+              if (this.planItems().length > 0) {
+                Column({ space: Metrics.s1 }) {
+                  ForEach(this.planItems(), (step: TailPlanItem, index: number) => {
+                    Row({ space: Metrics.s1_5 }) {
+                      Icon({ name: this.planIcon(step.status), side: Metrics.iconSm, color: this.planColor(step.status) })
+                      Text(step.text)
+                        .fontSize(Metrics.fontSizeSm)
+                        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                        .fontColor(step.status === 'in_progress'
+                          ? paletteOf(this.dark).textPrimary
+                          : paletteOf(this.dark).textSecondary)
+                        .maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                        .textAlign(TextAlign.Start)
+                      Text(Copy.planStatus(step.status))
+                        .fontSize(Metrics.fontSizeXs)
+                        .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                        .fontColor(this.planColor(step.status))
+                        .padding({ left: Metrics.s1 })
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Top)
+                    .accessibilityText(`${Copy.planStatus(step.status)}，${step.text}`)
+                  }, (step: TailPlanItem, index: number) => `${index}|${step.status}|${step.text}`)
+                }
+                .width('100%')
+                .padding({ left: Metrics.s1, right: Metrics.s1 })
+                .alignItems(HorizontalAlign.Start)
+              }
 
               // 两个文字动作：只把一句短话放进草稿，不自动发送、不是审批按钮
               Row({ space: Metrics.s1_5 }) {

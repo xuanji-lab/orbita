@@ -63,6 +63,8 @@ const CHAT_TAIL_MAX: number = 240;
 const CHAT_TAIL_PAGE: number = 60;
 /** 搜索输入防抖（电脑侧要读盘，手机端不每敲一个字就发） */
 const SEARCH_DEBOUNCE_MS: number = 350;
+/** 一条流式回答最多在手机里攒多少字符（超过就不再追加，等最终 tail 落定；防一条跑飞的回答吃内存） */
+const LIVE_TEXT_MAX: number = 20000;
 /** 一页几条会话命中（契约 `pageHitsDefault`） */
 const SEARCH_PAGE_LIMIT: number = 6;
 /** 至少几个码点才发（单字太宽，电脑会回 `bad_request`） */
@@ -150,6 +152,25 @@ export interface ControllerDeps {
 // ————————————————————————————————————————————————————————————————
 
 /**
+ * 正在流式输出的回答（能力位 `tail.stream`）的本地缓冲区。**它不是事实**：
+ * 回答落定后照旧以 `tail.changed` + 重新拉的 tail 为准，最终页一到就丢掉。
+ * `seq` 是同一条回答内的序号（host 从 1 严格加 1），换 `messageId` 就重新起一条。
+ */
+export class LiveAnswer {
+  messageId: string = '';
+  seq: number = 0;
+  text: string = '';
+
+  copy(): LiveAnswer {
+    const next = new LiveAnswer();
+    next.messageId = this.messageId;
+    next.seq = this.seq;
+    next.text = this.text;
+    return next;
+  }
+}
+
+/**
  * 一条会话的对话槽
  */
 export class ChatSlot {
@@ -160,6 +181,8 @@ export class ChatSlot {
   failed: boolean = false;
   /** 此刻打开着的是不是这条 */
   open: boolean = false;
+  /** 流式回答的本地缓冲区；null = 现在没有（旧 host / 断线 / 最终页已到） */
+  live: LiveAnswer | null = null;
   /**
    * 从搜索结果打开时的那条消息 id：还没到货时界面据此跳过阅读位置恢复；
    * 锚点页一到就清（用一次就清，不拿它当后续重拉的参数）。
@@ -182,6 +205,7 @@ export class ChatSlot {
     next.loadingOlder = this.loadingOlder;
     next.failed = this.failed;
     next.open = this.open;
+    next.live = this.live;
     next.anchorId = this.anchorId;
     next.anchored = this.anchored;
     next.anchorMiss = this.anchorMiss;
@@ -950,6 +974,10 @@ export class Controller {
       s.stale = s.sessions.size > 0;
     }
     this.commit(s);
+    if (status.kind !== LinkKind.Open) {
+      // 断线 / 正在重连：流式回答没有后续了，别让一段写到一半的字停在屏上
+      this.clearLive();
+    }
   }
 
   // ———————————————————— 连上之后 ————————————————————
@@ -1065,6 +1093,10 @@ export class Controller {
       }
       return;
     }
+    if (payload.event === 'assistant.delta') {
+      this.onDelta(payload);
+      return;
+    }
     if (payload.event === 'reply.sent') {
       this.replyEvent(ReplyEvent.sent(payload.requestId));
       return;
@@ -1098,7 +1130,10 @@ export class Controller {
         state: 'idle',
         lastLine: null,
         updatedAt: hit.updatedAt,
-        childrenRunning: 0
+        childrenRunning: 0,
+        model: '',
+        provider: '',
+        usage: null
       };
       sessions.set(hit.sessionId, summary);
       s.sessions = sessions;
@@ -1128,6 +1163,8 @@ export class Controller {
       if (stale !== undefined && stale.open) {
         const closed = stale.copy();
         closed.open = false;
+        // 切会话：上一条的流式缓冲区清掉（它已经不在屏上，回来时以最终 tail 为准）
+        closed.live = null;
         s.chats.set(previous, closed);
       }
     }
@@ -1176,6 +1213,7 @@ export class Controller {
     if (current !== undefined) {
       const slot = current.copy();
       slot.open = false;
+      slot.live = null;
       s.chats.set(id, slot);
     }
     s.chats = pruneChats(s.chats, '');
@@ -1286,6 +1324,8 @@ export class Controller {
       after.anchorId = '';
       after.loading = false;
       after.failed = false;
+      // 最终页到了：流式缓冲区作废（同一条回答已经在 entries 里，留着就重了）
+      after.live = null;
       this.setSlot(id, after);
     } catch (cause) {
       this.deps.log('[app] 尾部没读到：' + describe(cause));
@@ -1330,6 +1370,64 @@ export class Controller {
         this.forget(this.loadTail(id, ''));
       }
     }, TAIL_DEBOUNCE_MS);
+  }
+
+  /**
+   * 流式增量（能力位 `tail.stream`）：只接当前打开着的那条会话。
+   * - 换 `messageId` = 换了一条回答：从 `seq === 1` 重新起一条，`seq` 不是 1 的丢（接不上头）；
+   * - 同一条回答内 `seq` 必须正好是上一条 +1；跳号 / 倒退整帧丢（宁可少一段，也不拼错）。
+   * 攒到上限就不再加，等最终页——这里的内容从不当成事实，最终页一到就清。
+   */
+  private onDelta(payload: SealedPayload): void {
+    if (!this.hasFeature(Feature.TailStream) || payload.sessionId !== this.stateValue.openId) {
+      return;
+    }
+    const current = this.stateValue.chats.get(payload.sessionId);
+    if (current === undefined) {
+      return;
+    }
+    const live = current.live;
+    let next: LiveAnswer | null = null;
+    if (live !== null && live.messageId === payload.messageId) {
+      if (payload.seq !== live.seq + 1) {
+        return;
+      }
+      next = live.copy();
+      next.seq = payload.seq;
+      if (next.text.length < LIVE_TEXT_MAX) {
+        next.text = trimToChars(next.text + payload.delta, LIVE_TEXT_MAX);
+      }
+    } else if (payload.seq === 1) {
+      next = new LiveAnswer();
+      next.messageId = payload.messageId;
+      next.seq = 1;
+      next.text = trimToChars(payload.delta, LIVE_TEXT_MAX);
+    } else {
+      // 半路加入（打开时回答已经在写）：拿不到前缀，不拼一段没头的字，等最终页
+      return;
+    }
+    const s = this.stateValue.copy();
+    const slot = current.copy();
+    slot.live = next;
+    s.chats.set(payload.sessionId, slot);
+    this.commit(s);
+  }
+
+  /** 清掉所有槽里的流式缓冲区（断线 / 退出对话时用；不改尾部与阅读位置） */
+  private clearLive(): void {
+    let changed = false;
+    const s = this.stateValue.copy();
+    s.chats.forEach((slot: ChatSlot, id: string): void => {
+      if (slot.live !== null) {
+        const next = slot.copy();
+        next.live = null;
+        s.chats.set(id, next);
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.commit(s);
+    }
   }
 
   /** 往上翻一页 */
