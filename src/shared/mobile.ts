@@ -13,7 +13,7 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十二个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的十四个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
  *
  * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
  * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
@@ -270,6 +270,10 @@ export const MOBILE_FEATURES = {
   tailAnchor: "tail.anchor",
   /** `sessions.search` 方法：在清单窗口内按标题与消息正文全文搜索 */
   sessionsSearch: "sessions.search",
+  /** `workspaces.list` 方法：手机「新建任务」时列出可选的工作区 */
+  workspacesList: "workspaces.list",
+  /** `sessions.start` 方法：手机新建一条根会话并开第一轮 */
+  sessionsStart: "sessions.start",
   /** `SessionSummary.model` / `provider`：这条会话用的型号 */
   summaryModel: "summary.model",
   /** `SessionSummary.usage`：用量快照 */
@@ -351,8 +355,8 @@ export const MOBILE_LIMITS = {
   /** 手机给一次「回一句」铸的 id，用来对 `reply.sent` / `reply.failed` */
   requestId: 64,
   /**
-   * 回复的正文（字符）。四个字节一个的 emoji 写满也才 16 KB，加 base64 的膨胀与外壳远不到
-   * 单帧上限。手机是回一句，不是写文章。
+   * `reply` 的正文 / `sessions.start` 的首句（字符）。四个字节一个的 emoji 写满也才 16 KB，
+   * 加 base64 的膨胀与外壳远不到单帧上限。手机是回一句 / 开一条任务，不是写文章。
    */
   replyText: 4000,
   /** 记录 id（翻页的 `before` 锚点） */
@@ -361,6 +365,8 @@ export const MOBILE_LIMITS = {
   searchQuery: 64,
   /** `sessions.search` 的不透明游标 */
   searchCursor: 512,
+  /** 工作区 id（本机的 randomUUID，导入的工作区原样保留来源 id，留宽一点） */
+  workspaceId: 128,
 } as const;
 
 /**
@@ -614,6 +620,23 @@ export interface SearchResult {
   partialSessions: number;
 }
 
+/** 一个可选的工作区（`workspaces.list` 的条目）：只有 id 与显示名，不下发路径 */
+export interface WorkspaceOption {
+  id: string;
+  /** 用户起的名字；没起过就是路径的最后一段 */
+  name: string;
+}
+
+/** `sessions.start` 的参数 */
+export interface StartTaskParams {
+  /** 第一条消息的正文（trim 后 1–4000 个码点，多行允许）——就是这条会话的第一句话 */
+  text: string;
+  /** 在哪个工作区里开；缺席按「最近一条根会话」的工作区，再没有就是 Home */
+  workspaceId?: string;
+  /** 手机给这次新建铸的 id：10 分钟内同一个 id 只建一条（断线重发不会开两条） */
+  requestId: string;
+}
+
 /** 每个方法的参数。无参的方法 params 缺席或空对象 */
 export interface MobileMethodParams {
   "sessions.list": Record<string, never>;
@@ -626,6 +649,8 @@ export interface MobileMethodParams {
   /** 撤回一条还没开始的排队回复；`requestId` 就是当初 `reply` 带的那个（没有单独的撤回 id） */
   "reply.cancel": { sessionId: string; requestId: string };
   "sessions.search": SearchParams;
+  "workspaces.list": Record<string, never>;
+  "sessions.start": StartTaskParams;
   "stop": { sessionId: string };
   "unread.clear": { sessionId: string };
   "ping": Record<string, never>;
@@ -643,6 +668,8 @@ export interface MobileMethodResults {
   /** `cancelled: false` 不是错误：这条现在不在队列里了（已发出 / 已被 stop 清掉 / 从没排上） */
   "reply.cancel": { cancelled: boolean };
   "sessions.search": SearchResult;
+  "workspaces.list": { workspaces: WorkspaceOption[] };
+  "sessions.start": { sessionId: string };
   "stop": null;
   "unread.clear": null;
   "ping": { now: number };
@@ -659,6 +686,8 @@ export const MOBILE_METHODS = [
   "reply",
   "reply.cancel",
   "sessions.search",
+  "workspaces.list",
+  "sessions.start",
   "stop",
   "unread.clear",
   "ping",
@@ -829,7 +858,7 @@ export const MOBILE_CRYPTO = {
   heartbeatMs: 30_000,
   /** 多久没收到任何帧（含 pong）就断开 */
   idleTimeoutMs: 90_000,
-  /** 同一台设备重复发同一个 `reply` 的 `requestId`：这段时间内回上次的结果，不再发一轮 */
+  /** 同一台设备重复发同一个 `reply` / `sessions.start` 的 `requestId`：这段时间内回上次的结果，不再开一轮 */
   replyDedupMs: 10 * 60_000,
   /** 每台设备各方法的重活限速：`[次数, 窗口毫秒]` */
   methodLimits: {
@@ -839,6 +868,9 @@ export const MOBILE_CRYPTO = {
     reply: [10, 60_000],
     "reply.cancel": [20, 60_000],
     "sessions.search": [6, 60_000],
+    "workspaces.list": [6, 60_000],
+    /** 新建任务是重活（真起一轮）：一分钟六条，手机上连点也不会灌爆电脑 */
+    "sessions.start": [6, 60_000],
   } as const,
   /** 每台设备的出站上限（字节 / 秒），超出先攒着，超太久就断 */
   outboundBytesPerSecond: 512 * 1024,

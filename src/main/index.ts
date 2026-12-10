@@ -140,6 +140,7 @@ import { MobileCatalog } from "./mobile/summaries.ts";
 import { MobileServer } from "./mobile/server.ts";
 import { MobileStore } from "./mobile/store.ts";
 import { MobileTails } from "./mobile/tails.ts";
+import { MobileTasks } from "./mobile/tasks.ts";
 import { devDataDirs } from "./data-dirs.ts";
 import { ProviderStore } from "./provider/store.ts";
 import { createDoubaoProtocol } from "./voice/doubao-protocol.ts";
@@ -1426,12 +1427,23 @@ void app.whenReady().then(async () => {
         mobileServerRef?.notifyReply("reply.failed", reply.source, { requestId: reply.requestId, error }),
     },
   );
+  // 手机「新建任务」：列工作区与开一条新的根会话，冷路径，不经过队列
+  const mobileTasks = new MobileTasks({
+    listWorkspaces: () => workspaces.list(),
+    defaultPath: () => workspaces.defaultPath(),
+    listMetas: () => sessions.list(),
+    readSettings: () => settings.read(),
+    listProviders: () => providers.list(),
+    submitTurn: (input) => agentIpc.submitTurn(input),
+    log: (line) => console.warn(line),
+  });
   const mobileServer = new MobileServer({
     store: mobileStore,
     catalog: mobileCatalog,
     tails: mobileTails,
     search: mobileSearch,
     replies: mobileReplies,
+    tasks: mobileTasks,
     isRunning: (id) => phases.isRunning(id),
     abort: (sessionId) => agentHost.abort(sessionId),
     setUnread: (id, unread) => sessions.setUnread(id, unread),

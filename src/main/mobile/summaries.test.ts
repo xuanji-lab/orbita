@@ -233,6 +233,77 @@ describe("只读加法：型号与用量", () => {
   });
 });
 
+describe("新建任务与「跑完没看」的时序", () => {
+  const A = "50000000-0000-7000-8000-00000000000a";
+  const B = "50000000-0000-7000-8000-00000000000b";
+
+  const flushAfter = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 500));
+
+  test("noteStarted：meta 延迟落盘时补标，最终进快照并推给观看者", async () => {
+    const world = worldOf([metaOf(A)]);
+    const catalog = new MobileCatalog(depsOf(world));
+    await catalog.list();
+    const pushes: { changed: SessionSummary[]; removed: string[] }[] = [];
+    catalog.subscribe((changed, removed) => pushes.push({ changed, removed }));
+
+    // 刚 start：磁盘上还没有这条 meta（settleFirstTurn 还没跑）
+    catalog.noteStarted(B);
+    await flushAfter();
+    assert.equal(catalog.snapshotIds().has(B), false, "meta 没落盘前不进清单");
+
+    // meta 落盘了：600ms 的补标会把这条再标脏一次，下一次 flush 就能看到
+    world.metas.push(metaOf(B, { updatedAt: NOW }));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.ok(catalog.snapshotIds().has(B), "补标之后要进清单");
+    assert.ok(pushes.some((push) => push.changed.some((session) => session.id === B)), "要推给在看清单的手机");
+  });
+
+  test("noteStarted 反复调用只有一颗活定时器，进快照后不再补", async () => {
+    const world = worldOf([metaOf(A)]);
+    const catalog = new MobileCatalog(depsOf(world));
+    await catalog.list();
+    const timersOf = (): Map<string, unknown> =>
+      (catalog as unknown as { startedTimers: Map<string, unknown> }).startedTimers;
+    catalog.noteStarted(B);
+    for (let i = 0; i < 5; i += 1) catalog.noteStarted(B);
+    assert.equal(timersOf().size, 1, "同一条会话不叠定时器");
+
+    world.metas.push(metaOf(B, { updatedAt: NOW }));
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.ok(catalog.snapshotIds().has(B));
+    // 再等过 3 秒那一档：已经进快照，不再排新的补标
+    await new Promise((resolve) => setTimeout(resolve, 2_400));
+    assert.equal(timersOf().has(B), false, "进快照后定时器自己退出");
+  });
+
+  test("手机正开着（tail.watch）的会话跑完：不标「跑完没看」；不看了再跑完照常标", async () => {
+    const world = worldOf([metaOf(A)]);
+    const catalog = new MobileCatalog(depsOf(world));
+    await catalog.list();
+    const pushes: { changed: SessionSummary[]; removed: string[] }[] = [];
+    catalog.subscribe((changed, removed) => pushes.push({ changed, removed }));
+
+    catalog.noteTailWatched(A);
+    world.phases.set(A, "turn");
+    catalog.onAgentEvent({ type: "phase", sessionId: A, phase: "turn" } as AgentEvent);
+    await flushAfter();
+    catalog.onAgentEvent({ type: "phase", sessionId: A, phase: "idle" } as AgentEvent);
+    world.phases.delete(A);
+    await flushAfter();
+    assert.equal(pushes.at(-1)?.changed.find((session) => session.id === A)?.state, "idle", "开着看的会话不算没看");
+
+    // 手机离开了这条会话：再跑完一轮就恢复「跑完没看」
+    catalog.noteTailUnwatched(A);
+    world.phases.set(A, "turn");
+    catalog.onAgentEvent({ type: "phase", sessionId: A, phase: "turn" } as AgentEvent);
+    await flushAfter();
+    catalog.onAgentEvent({ type: "phase", sessionId: A, phase: "idle" } as AgentEvent);
+    world.phases.delete(A);
+    await flushAfter();
+    assert.equal(pushes.at(-1)?.changed.find((session) => session.id === A)?.state, "done");
+  });
+});
+
 describe("sessions.changed：增量推送", () => {
   const A = "40000000-0000-7000-8000-00000000000a";
   const B = "40000000-0000-7000-8000-00000000000b";

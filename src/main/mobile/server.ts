@@ -1,9 +1,9 @@
 /**
- * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十二个方法的分发。
+ * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十四个方法的分发。
  *
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
- *   列出的十二个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
+ *   列出的十四个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
  * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手只认原生
  *   客户端（见 `verifyClient` 的注释：浏览器网页能跨源连 WebSocket，鸿蒙原生客户端清不掉
  *   Origin，用自定义握手头区分）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
@@ -13,7 +13,8 @@
  * - 撤销立刻断：先 terminate 连接，再清这台设备的待发回复，最后落盘；每个 `await` 之后、
  *   往连接写东西之前，都复查这条连接是不是还活着。
  * - `reply` 按设备去重：10 分钟内同一个 `requestId` 回上次的结果，不再发一轮（断线重连的
- *   手机会重发）。`reply.cancel` 撤回成功后把那条换成墓碑：10 分钟内同一个 `requestId` 再
+ *   手机会重发）。`sessions.start` 同一套：断线重发不会在电脑上多开一条任务、多起一轮。
+ *   `reply.cancel` 撤回成功后把那条换成墓碑：10 分钟内同一个 `requestId` 再
  *   `reply` 回 `conflict`，不重新排队（否则重连重发会把「撤回」又变成一次发送）。
  *   `tail.load` / `reply` / `reply.cancel` / `stop` / `unread.clear` 只认 `sessions.list` 清单里
  *   的会话（安全审查第 7 条）。
@@ -56,6 +57,7 @@ import type { MobileSearch } from "./search.ts";
 import type { MobileStore } from "./store.ts";
 import { mobileSettingsOf, toMobileDevice } from "./store.ts";
 import type { ReplyQueue, ReplySubmit } from "./replies.ts";
+import type { MobileTasks, StartTaskOutcome } from "./tasks.ts";
 
 export interface MobileServerDeps {
   store: MobileStore;
@@ -63,6 +65,8 @@ export interface MobileServerDeps {
   tails: MobileTails;
   search: MobileSearch;
   replies: ReplyQueue;
+  /** 新建任务（`workspaces.list` / `sessions.start`）：独立冷路径，热路径不碰它 */
+  tasks: MobileTasks;
   isRunning(sessionId: string): boolean;
   abort(sessionId: string): Promise<void>;
   setUnread(id: string, unread: null): Promise<void>;
@@ -74,6 +78,9 @@ export interface MobileServerDeps {
   /** 配对码派生的注入：测试换轻量版（生产走 scrypt，一次 128 MiB） */
   derivePinKey?: (code: Buffer, salt: Buffer) => Promise<Buffer>;
 }
+
+/** 每台设备一张去重表：`requestId` → 首次调用的 Promise（并发重发也只开一轮） */
+type DedupTable<T> = Map<string, Map<string, { at: number; outcome: Promise<T> }>>;
 
 interface Connection {
   socket: WebSocket;
@@ -139,7 +146,9 @@ export class MobileServer {
   private readonly connections = new Set<Connection>();
   private readonly byDevice = new Map<string, Connection>();
   /** `reply` 去重：每台设备最近 10 分钟的 requestId → 首次调用的 Promise（并发重发也只开一轮） */
-  private readonly replyDedup = new Map<string, Map<string, { at: number; outcome: Promise<ReplySubmit> }>>();
+  private readonly replyDedup: DedupTable<ReplySubmit> = new Map();
+  /** `sessions.start` 去重：同一套——同一个 requestId 10 分钟内只建一条任务 */
+  private readonly startDedup: DedupTable<StartTaskOutcome> = new Map();
   private listenError: string | null = null;
   private loopMonitor: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private loopTimer: ReturnType<typeof setInterval> | null = null;
@@ -364,6 +373,7 @@ export class MobileServer {
     if (conn.handshakeTimer !== null) clearTimeout(conn.handshakeTimer);
     if (conn.pingTimer !== null) clearInterval(conn.pingTimer);
     conn.unwatchCatalog?.();
+    for (const sessionId of conn.unwatchTails.keys()) this.deps.catalog.noteTailUnwatched(sessionId);
     for (const unwatch of conn.unwatchTails.values()) unwatch();
     conn.unwatchTails.clear();
     this.connections.delete(conn);
@@ -538,7 +548,7 @@ export class MobileServer {
     this.startLoopMonitor();
   }
 
-  // ———————————————————— 十二个方法 ————————————————————
+  // ———————————————————— 十四个方法 ————————————————————
 
   private async dispatch(conn: Connection, request: MobileRequest): Promise<void> {
     const deviceId = conn.deviceId;
@@ -561,6 +571,38 @@ export class MobileServer {
         if (!this.admit(deviceId, "sessions.search")) return errorReply(id, "busy", "搜索太勤了，一分钟六次");
         const outcome = await this.deps.search.search(request.params);
         return outcome.ok ? okReply(id, outcome.result) : errorReply(id, outcome.code, outcome.message);
+      }
+      case "workspaces.list": {
+        if (!this.admit(deviceId, "workspaces.list")) return errorReply(id, "busy", "刷得太勤了，一分钟六次");
+        return okReply(id, await this.deps.tasks.listWorkspaces());
+      }
+      case "sessions.start": {
+        // 断线重发：10 分钟内同一个 requestId 直接回当初那条的 sessionId，不再开第二条
+        const table = this.dedup(this.startDedup, deviceId);
+        const seen = table.get(request.params.requestId);
+        if (seen !== undefined) {
+          const previous = await seen.outcome;
+          return previous.ok
+            ? okReply(id, { sessionId: previous.sessionId })
+            : errorReply(id, previous.code, previous.message);
+        }
+        if (!this.admit(deviceId, "sessions.start")) return errorReply(id, "busy", "开任务太勤了，歇一分钟");
+        const { text, workspaceId } = request.params;
+        // Promise 在第一次调用时就进表：两帧背靠背到达也不会各开一条
+        const pending = this.deps.tasks.start(workspaceId === undefined ? { text } : { text, workspaceId });
+        table.set(request.params.requestId, { at: this.deps.now(), outcome: pending });
+        let outcome: StartTaskOutcome;
+        try {
+          outcome = await pending;
+        } catch (cause) {
+          table.delete(request.params.requestId);
+          throw cause;
+        }
+        if (!outcome.ok) return errorReply(id, outcome.code, outcome.message);
+        // 此刻 meta 可能还没落盘（settleFirstTurn 在 agent 应答之后）：让清单补标几次，
+        // 不靠后续 agent 事件碰运气（2026-12-10 PR-5 验收 P2-2）
+        this.deps.catalog.noteStarted(outcome.sessionId);
+        return okReply(id, { sessionId: outcome.sessionId });
       }
       case "sessions.watch": {
         conn.unwatchCatalog ??= this.deps.catalog.subscribe((changed, removed) => {
@@ -610,6 +652,8 @@ export class MobileServer {
               },
             ),
           );
+          // 手机正开着这条：它这一轮跑完不标「跑完没看」
+          this.deps.catalog.noteTailWatched(sessionId);
         }
         this.deps.catalog.clearSettled(sessionId);
         return okReply(id, null);
@@ -619,14 +663,15 @@ export class MobileServer {
         if (unwatch !== undefined) {
           unwatch();
           conn.unwatchTails.delete(request.params.sessionId);
+          this.deps.catalog.noteTailUnwatched(request.params.sessionId);
         }
         return okReply(id, null);
       }
       case "reply": {
         const { sessionId, text, requestId } = request.params;
         // 去重（安全审查第 7 条）：断线重连的手机会重发同一条；10 分钟内回上次的结果
-        const seen = this.dedup(deviceId).get(requestId);
-        if (seen !== undefined && this.deps.now() - seen.at < MOBILE_CRYPTO.replyDedupMs) {
+        const seen = this.dedup(this.replyDedup, deviceId).get(requestId);
+        if (seen !== undefined) {
           const previous = await seen.outcome;
           return "error" in previous
             ? errorReply(id, previous.error.code, previous.error.message)
@@ -636,12 +681,12 @@ export class MobileServer {
         if (!this.admit(deviceId, "reply")) return errorReply(id, "busy", "回得太勤了，歇一分钟");
         // Promise 在第一次调用时就进表：两帧背靠背到达也不会各自开一轮
         const pending = this.deps.replies.submit(sessionId, { requestId, text, source: deviceId });
-        this.dedup(deviceId).set(requestId, { at: this.deps.now(), outcome: pending });
+        this.dedup(this.replyDedup, deviceId).set(requestId, { at: this.deps.now(), outcome: pending });
         let outcome: ReplySubmit;
         try {
           outcome = await pending;
         } catch (cause) {
-          this.dedup(deviceId).delete(requestId);
+          this.dedup(this.replyDedup, deviceId).delete(requestId);
           throw cause;
         }
         return "error" in outcome
@@ -657,7 +702,7 @@ export class MobileServer {
           case "cancelled": {
             // 墓碑：重连后手机把当初那条 reply 再发一遍时回 conflict，不能把它重新排回队列
             const tombstone: ReplySubmit = { error: { code: "conflict", message: "这条回复已经撤回了，要再发就重新发一句" } };
-            this.dedup(deviceId).set(requestId, { at: this.deps.now(), outcome: Promise.resolve(tombstone) });
+            this.dedup(this.replyDedup, deviceId).set(requestId, { at: this.deps.now(), outcome: Promise.resolve(tombstone) });
             return okReply(id, { cancelled: true });
           }
           case "started":
@@ -713,12 +758,12 @@ export class MobileServer {
     return true;
   }
 
-  /** `reply` 的去重表（每台设备一张，顺手清过期的）。存的是 Promise：两帧背靠背到达也只会开一轮 */
-  private dedup(deviceId: string): Map<string, { at: number; outcome: Promise<ReplySubmit> }> {
-    let table = this.replyDedup.get(deviceId);
+  /** 某台设备的去重表（每台设备一张，顺手清过期的）。存的是 Promise：两帧背靠背到达也只会开一轮 */
+  private dedup<T>(tables: DedupTable<T>, deviceId: string): Map<string, { at: number; outcome: Promise<T> }> {
+    let table = tables.get(deviceId);
     if (table === undefined) {
       table = new Map();
-      this.replyDedup.set(deviceId, table);
+      tables.set(deviceId, table);
     }
     const now = this.deps.now();
     for (const [key, entry] of table) {
