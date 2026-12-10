@@ -26,7 +26,20 @@
  * 都画在正文区里，不压在输入台、排队条、错误条上（那几条在正文下面，不在这个 Stack 里）。
  *
  * 长按助手的一整条回答复制原文（`priorityGesture`：长按优先给复制，不让正文的选词菜单先吃掉这一下），
- * 只在正文右下角露一枚「已复制」小药丸 1.6 秒，不弹提示、不加卡片。用户自己说的话不参与。
+ * 只在正文右下角露一枚小药丸，几秒后自己收，不弹提示、不加卡片。用户自己说的话不参与。
+ * 药丸上带第二个动作「引用」：把这条原文（超过 800 字截断加省略号）做成 `> ` 开头的引用块**插进草稿**，
+ * 由用户改完自己按发送；复制本身仍然是长按就发生，不因为多了这一步而变成两下。
+ *
+ * 提示词收藏（输入框左侧那颗书签）：常用的句子存在本地（`store/PromptBook.ets`，preferences），
+ * 面板就地在输入台上方展开（不是弹窗）：收藏当前草稿（空草稿不存、重复内容只挪到最前）、点一条插进草稿、
+ * 单条删除、清空（两下，第二下才真清）。插入不自动发送。
+ *
+ * 计划等你时（`waiting`）在那句提示下面多两个文字动作「开工」「要改」：只是把 `开工` / `要改：` 放进草稿，
+ * 不引入审批语义，发不发还是用户按发送键。
+ *
+ * 导出 / 分享（顶栏那颗分享键）：把**当前已加载的 entries** 拼成 Markdown（`model/ChatExport.ets`，纯函数），
+ * 开头写明「仅已加载范围」；优先拉起 HarmonyOS 系统分享（ShareKit 的 `systemShare`），拉不起来就退化成
+ * 复制 Markdown 并明说退化——不假装分享成功，也不引第三方分享库。不导出未加载的历史、不碰 host。
  *
  * 会话内查找（顶栏放大镜）：在**当前已载入的 entries** 的纯文本里不区分大小写地找，
  * 显示「第几条 / 共几处」，上一个 / 下一个跳到对应条目（条目级滚动，不是行内精确偏移）——
@@ -37,7 +50,10 @@
  * Esc 返回（查找开着时 Esc 先关查找）。提示只在输入框里有字时露一行小字（`Ctrl + Enter 发送`），不铺满界面。
  */
 import { componentUtils } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import {
   CancelOutcome,
   Copy,
@@ -56,7 +72,9 @@ import { Icon } from './Icon';
 import { Markdown } from './Markdown';
 import { PanelEmpty } from './PanelEmpty';
 import { StatusPie } from './StatusPie';
+import { chatMarkdown, quoteOf } from '../model/ChatExport';
 import { isEscape, isEnter, isSendCombo } from '../shell/Keys';
+import { PROMPT_DUPLICATE, PROMPT_SAVED, promptBook } from '../store/PromptBook';
 import { ReadPos, sessionMemory } from '../store/SessionMemory';
 
 /** 排队条的一条（`AppState.replies` 里属于这条会话的那几条，错误只留一句字） */
@@ -83,8 +101,17 @@ const KIND_USER: string = 'user';
 const KIND_PROCESS: string = 'process';
 /** 会话状态：等你 */
 const STATE_WAITING: string = 'waiting';
-/** 「已复制」药丸显示多久（ms） */
-const COPY_HINT_MS: number = 1600;
+/** 「已复制」药丸显示多久（ms）：比原先的 1.6 秒长一点，够拇指移到旁边的「引用」 */
+const COPY_HINT_MS: number = 3000;
+/** 清空收藏的两下之间的宽限（ms）：没再点就收回「再点一次」 */
+const CLEAR_ARM_MS: number = 3000;
+/** 提示词面板里列表最多占多高（vp）：再多的行在里面滚，不把正文压没 */
+const PROMPT_LIST_MAX: number = 200;
+/** 输入框的 id：插入草稿后把焦点交回去 */
+const COMPOSER_ID: string = 'chat-composer';
+/** 输入台上就地展开的面板（'' = 没有） */
+const PANEL_PROMPTS: string = 'prompts';
+const PANEL_SHARE: string = 'share';
 /** 会话内查找：输入框焦点 id / 条目 id 前缀 / 滚动容器 id / 最多记多少处命中 */
 const FIND_INPUT_ID: string = 'chat-find-input';
 const ENTRY_ID_PREFIX: string = 'chat-entry-';
@@ -162,12 +189,27 @@ export struct ChatScreen {
   @State retryText: string = '';
   /** 这一条「没停下来」看过、先收起（下一次停止失败时重新露出来） */
   @State stopAcknowledged: boolean = false;
-  /** 长按复制之后的那枚「已复制」（只显示一下，不是常驻状态） */
+  /** 长按复制之后的那枚药丸（只显示一下，不是常驻状态） */
   @State copyHint: boolean = false;
+  /** 刚刚长按那条的原文（药丸上「引用」用；'' = 没有）。
+   * 不是 @State：整条回答可能有几千字，它一变整个页面就会重画，而屏幕上看不到它本身 */
+  private quoteText: string = '';
+  /** 输入台上就地面板：'' | 'prompts' | 'share' */
+  @State panel: string = '';
+  /** 收藏夹（`promptBook.list()` 的副本：面板铺列表用） */
+  @State promptList: string[] = [];
+  /** 收藏动作的结果一句话（'' = 不说） */
+  @State promptHint: string = '';
+  /** 清空已经点了第一下（按钮变红，等第二下） */
+  @State clearArmed: boolean = false;
+  /** 导出 / 分享的结果一句话（复制成功、退化成复制等） */
+  @State shareHint: string = '';
   /** 往上翻了、不在底部：正文右下角露一枚「回到底部」 */
   @State jumpVisible: boolean = false;
-  /** 撤回没成的一条轻提示（'' = 不显示；断线 / 限速 / 其余失败各一句） */
-  @State cancelHint: string = '';
+  /** 一行轻提示的字（'' = 不显示；撤回没成 / 断线 / 已插入草稿各一句） */
+  @State hintText: string = '';
+  /** 这行轻提示前面的记号（跟文案一起给，不固定成断线） */
+  @State hintIcon: string = 'wifi-off';
   /** 会话内查找：开着没有 / 查询词 / 当前第几处（0 起） */
   @State findOpen: boolean = false;
   @State findText: string = '';
@@ -178,7 +220,7 @@ export struct ChatScreen {
   private findSavedY: number = 0;
   private findSavedEnd: boolean = false;
   /** 轻提示的收起定时器（-1 = 没有） */
-  private cancelHintTimer: number = -1;
+  private hintTimer: number = -1;
   /** 锚点页还没到：这期间不恢复上次阅读位置 */
   private anchorPending: boolean = false;
   /** 锚点页到了之后已经滚到顶部（只滚一次） */
@@ -198,6 +240,10 @@ export struct ChatScreen {
   private restoreScheduled: boolean = false;
   /** 「已复制」药丸的收起定时器（-1 = 没有） */
   private copyTimer: number = -1;
+  /** 清空收藏的第二下宽限定时器（-1 = 没有） */
+  private clearTimer: number = -1;
+  /** 收藏夹读盘过没有（第一次打开面板才读） */
+  private promptsLoaded: boolean = false;
   /** 页面还在不在：读盘回调可能晚于卸载，卸载后不再写 @State */
   private alive: boolean = true;
   /** 读盘回调只登记一次（同一实例被复用、再次 `aboutToAppear` 时不重复注册，避免一次读盘多次写 @State） */
@@ -236,9 +282,13 @@ export struct ChatScreen {
       clearTimeout(this.copyTimer);
       this.copyTimer = -1;
     }
-    if (this.cancelHintTimer >= 0) {
-      clearTimeout(this.cancelHintTimer);
-      this.cancelHintTimer = -1;
+    if (this.clearTimer >= 0) {
+      clearTimeout(this.clearTimer);
+      this.clearTimer = -1;
+    }
+    if (this.hintTimer >= 0) {
+      clearTimeout(this.hintTimer);
+      this.hintTimer = -1;
     }
     if (this.anchorMissTimer >= 0) {
       clearTimeout(this.anchorMissTimer);
@@ -299,15 +349,16 @@ export struct ChatScreen {
     }, 80);
   }
 
-  /** 撤回没成 / 断线时那一行轻提示：只露几秒，不占常驻位置 */
-  private showCancelHint(text: string): void {
-    this.cancelHint = text;
-    if (this.cancelHintTimer >= 0) {
-      clearTimeout(this.cancelHintTimer);
+  /** 一行轻提示（撤回没成 / 断线 / 已插入草稿）：只露几秒，不占常驻位置 */
+  private showHint(text: string, icon: string = 'wifi-off'): void {
+    this.hintText = text;
+    this.hintIcon = icon;
+    if (this.hintTimer >= 0) {
+      clearTimeout(this.hintTimer);
     }
-    this.cancelHintTimer = setTimeout((): void => {
-      this.cancelHint = '';
-      this.cancelHintTimer = -1;
+    this.hintTimer = setTimeout((): void => {
+      this.hintText = '';
+      this.hintTimer = -1;
     }, 2600);
   }
 
@@ -319,11 +370,11 @@ export struct ChatScreen {
     const sessionId: string = this.sessionId;
     this.onCancel(item.requestId).then((outcome: string): void => {
       if (outcome === CancelOutcome.Offline) {
-        this.showCancelHint(Copy.cancelOffline);
+        this.showHint(Copy.cancelOffline);
       } else if (outcome === CancelOutcome.Busy) {
-        this.showCancelHint(Copy.cancelBusy);
+        this.showHint(Copy.cancelBusy);
       } else if (outcome === CancelOutcome.Failed) {
-        this.showCancelHint(Copy.cancelFailed);
+        this.showHint(Copy.cancelFailed);
       } else if (outcome === CancelOutcome.Done && this.boundSession !== sessionId) {
         // 已经切走了：原文回它自己那条会话的草稿（回来还能接着发）
         if (sessionId !== '' && sessionMemory.draftOf(sessionId) === '') {
@@ -331,7 +382,7 @@ export struct ChatScreen {
         }
       }
     }, (): void => {
-      this.showCancelHint(Copy.cancelFailed);
+      this.showHint(Copy.cancelFailed);
     });
   }
 
@@ -348,7 +399,7 @@ export struct ChatScreen {
       this.draft = text;
     } else {
       this.draft = `${this.draft.replace(/\s+$/, '')}\n\n${text}`;
-      this.showCancelHint(Copy.cancelAppended);
+      this.showHint(Copy.cancelAppended, 'check');
     }
     if (this.boundSession !== '') {
       sessionMemory.setDraft(this.boundSession, this.draft);
@@ -706,6 +757,8 @@ export struct ChatScreen {
     this.sendProblem = '';
     this.retryText = '';
     this.copyHint = false;
+    this.quoteText = '';
+    this.panel = '';
     this.jumpVisible = false;
     this.draft = sessionMemory.draftOf(next);
     // 锚点模式（从搜索结果打开）不恢复上次阅读位置：先停在命中那条
@@ -772,7 +825,7 @@ export struct ChatScreen {
   }
 
   /**
-   * 长按助手的一整条回答：原文写进剪贴板，正文右下角露一枚「已复制」1.6 秒。
+   * 长按助手的一整条回答：原文写进剪贴板，正文右下角露一枚药丸（「已复制」+「引用」）。
    * 写失败只留一条日志（同 `Markdown` 的代码块复制）：这一下没有别的能做的事，不弹提示。
    */
   private async copyReply(item: TailEntry): Promise<void> {
@@ -780,19 +833,215 @@ export struct ChatScreen {
     if (text === '') {
       return;
     }
+    const ok: boolean = await this.writeClipboard(text);
+    if (!ok) {
+      return;
+    }
+    this.quoteText = text;
+    this.copyHint = true;
+    if (this.copyTimer >= 0) {
+      clearTimeout(this.copyTimer);
+    }
+    this.copyTimer = setTimeout((): void => {
+      this.copyHint = false;
+      this.quoteText = '';
+      this.copyTimer = -1;
+    }, COPY_HINT_MS);
+  }
+
+  /** 写剪贴板：成功 true；失败只留日志（调用方决定要不要再给一句文案） */
+  private async writeClipboard(text: string): Promise<boolean> {
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
-      this.copyHint = true;
-      if (this.copyTimer >= 0) {
-        clearTimeout(this.copyTimer);
-      }
-      this.copyTimer = setTimeout((): void => {
-        this.copyHint = false;
-        this.copyTimer = -1;
-      }, COPY_HINT_MS);
+      return true;
     } catch (err) {
-      console.warn(`chat: 复制整条回答失败 ${err}`);
+      console.warn(`chat: 写剪贴板失败 ${err}`);
+      return false;
+    }
+  }
+
+  // —————————————————— 提示词收藏 / 引用 / 导出分享 ——————————————————
+
+  /** 有没有可导出的东西（顶栏那颗分享键据此可点） */
+  private exportable(): boolean {
+    return this.entries.length > 0 && !this.loading && !this.failed;
+  }
+
+  /** 草稿里有没有能收藏的字（空草稿不能收藏） */
+  private canSavePrompt(): boolean {
+    return this.draft.trim() !== '';
+  }
+
+  /**
+   * 打开 / 收起输入台上的就地面板。同一颗键再点一次收起，换另一块直接换。
+   * 面板不是弹窗：不挡正文、不抢滚动、键盘弹起时也留在原位。
+   */
+  private togglePanel(kind: string): void {
+    if (this.panel === kind) {
+      this.closePanel();
+      return;
+    }
+    this.panel = kind;
+    this.promptHint = '';
+    this.clearArmed = false;
+    this.shareHint = '';
+    if (kind === PANEL_PROMPTS) {
+      this.loadPrompts();
+    }
+  }
+
+  private closePanel(): void {
+    this.panel = '';
+    this.promptHint = '';
+    this.clearArmed = false;
+    this.shareHint = '';
+  }
+
+  /** 第一次打开面板才读盘（懒读：多数人一次也不开这张表），读完把列表铺进面板 */
+  private loadPrompts(): void {
+    if (this.promptsLoaded) {
+      this.promptList = promptBook.list();
+      return;
+    }
+    const ctx = this.getUIContext().getHostContext() as common.Context;
+    promptBook.load(ctx).then((): void => {
+      this.promptsLoaded = true;
+      if (this.alive) {
+        this.promptList = promptBook.list();
+      }
+    });
+  }
+
+  /** 收藏当前草稿：空草稿不存、重复内容只挪到最前，并给一句明确说法 */
+  private savePrompt(): void {
+    const outcome: string = promptBook.save(this.draft);
+    if (outcome === PROMPT_SAVED) {
+      this.promptHint = Copy.promptsSaved;
+    } else if (outcome === PROMPT_DUPLICATE) {
+      this.promptHint = Copy.promptsDuplicate;
+    } else {
+      this.promptHint = Copy.promptsEmptyDraft;
+    }
+    this.promptList = promptBook.list();
+  }
+
+  private removePrompt(text: string): void {
+    promptBook.remove(text);
+    this.promptList = promptBook.list();
+  }
+
+  /** 清空要两下：第一下变成红字「再点一次清空」，3 秒内不再点就收回 */
+  private clearPrompts(): void {
+    if (!this.clearArmed) {
+      this.clearArmed = true;
+      if (this.clearTimer >= 0) {
+        clearTimeout(this.clearTimer);
+      }
+      this.clearTimer = setTimeout((): void => {
+        this.clearArmed = false;
+        this.clearTimer = -1;
+      }, CLEAR_ARM_MS);
+      return;
+    }
+    if (this.clearTimer >= 0) {
+      clearTimeout(this.clearTimer);
+      this.clearTimer = -1;
+    }
+    this.clearArmed = false;
+    promptBook.clear();
+    this.promptList = promptBook.list();
+    this.promptHint = Copy.promptsCleared;
+  }
+
+  /**
+   * 把一段字放进输入框（收藏的提示词、计划快回、引用都走这里）：**不替用户发送**。
+   * 输入框是空的就整句放进；已经有字就空一行接在末尾（和「放回输入框」同一口径，绝不覆盖用户刚写的）。
+   * 放完把焦点给输入框——用户还要改一两个字才能发。
+   */
+  private insertIntoDraft(text: string): void {
+    if (text === '') {
+      return;
+    }
+    if (this.draft.trim() === '') {
+      this.draft = text;
+    } else {
+      this.draft = `${this.draft.replace(/\s+$/, '')}\n\n${text}`;
+      this.showHint(Copy.cancelAppended, 'check');
+    }
+    if (this.boundSession !== '') {
+      sessionMemory.setDraft(this.boundSession, this.draft);
+    }
+    this.closePanel();
+    this.focusComposer();
+  }
+
+  private focusComposer(): void {
+    setTimeout((): void => {
+      try {
+        this.getUIContext().getFocusController().requestFocus(COMPOSER_ID);
+      } catch (e) {
+        // 拿不到焦点就让用户自己点一下输入框
+      }
+    }, 60);
+  }
+
+  /** 药丸上的「引用」：长按那条的原文 → 引用块（超长 800 字截断），插进草稿由用户改 */
+  private insertQuote(): void {
+    const text: string = this.quoteText;
+    this.copyHint = false;
+    this.quoteText = '';
+    if (text === '') {
+      return;
+    }
+    this.insertIntoDraft(quoteOf(text));
+    this.showHint(Copy.quoteInserted, 'quote');
+  }
+
+  /** 当前已加载的对谈 → Markdown（范围写在正文开头，两种出口共用这一段字） */
+  private markdownOfChat(): string {
+    return chatMarkdown(this.title, this.workspace, this.entries);
+  }
+
+  /** 「复制 Markdown」：成功 / 失败都给一句，不默默什么都不发生 */
+  private async copyMarkdown(): Promise<void> {
+    if (!this.exportable()) {
+      this.shareHint = Copy.exportEmpty;
+      return;
+    }
+    const ok: boolean = await this.writeClipboard(this.markdownOfChat());
+    this.shareHint = ok ? Copy.exportCopied : Copy.exportCopyFailed;
+  }
+
+  /**
+   * 「系统分享」：拉起 HarmonyOS 系统分享面板（ShareKit 的 `systemShare`，纯文本一条）。
+   * 拉不起来（设备 / 模拟器不支持、IPC 过大等）就退化成「复制 Markdown」，并把降级说出来——
+   * 不假装分享成功。这里不引入任何第三方分享库。
+   */
+  private async shareToSystem(): Promise<void> {
+    if (!this.exportable()) {
+      this.shareHint = Copy.exportEmpty;
+      return;
+    }
+    const markdown: string = this.markdownOfChat();
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const record: systemShare.SharedRecord = {
+        utd: uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+        content: markdown,
+        title: this.title,
+      };
+      const data = new systemShare.SharedData(record);
+      const controller = new systemShare.ShareController(data);
+      await controller.show(ctx, {
+        selectionMode: systemShare.SelectionMode.SINGLE,
+        previewMode: systemShare.SharePreviewMode.DETAIL,
+      });
+      this.closePanel();
+    } catch (err) {
+      console.warn(`chat: 系统分享没拉起来 ${err}`);
+      const ok: boolean = await this.writeClipboard(markdown);
+      this.shareHint = ok ? Copy.exportFallbackCopied : Copy.exportFallbackFailed;
     }
   }
 
@@ -1246,13 +1495,35 @@ export struct ChatScreen {
   floaters() {
     Column({ space: Metrics.s2 }) {
       if (this.copyHint) {
-        Text(Copy.replyCopied)
-          .fontSize(Metrics.fontSizeXs)
-          .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
-          .fontColor(paletteOf(this.dark).textSecondary)
-          .padding({ left: Metrics.s2_5, right: Metrics.s2_5, top: Metrics.s1_5, bottom: Metrics.s1_5 })
-          .backgroundColor(paletteOf(this.dark).bgMuted)
+        // 一枚药丸两个动作：左边是结果（已复制），右边是「引用」——长按已经把原文复制走了，
+        // 想引到草稿里再点这一下；两个都不占常驻位置，几秒后整枚一起收。
+        Row({ space: Metrics.s2 }) {
+          Text(Copy.replyCopied)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(paletteOf(this.dark).textSecondary)
+          Row({ space: Metrics.s0_5 }) {
+            Icon({ name: 'quote', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+            Text(Copy.quote)
+              .fontSize(Metrics.fontSizeXs)
+              .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+              .fontColor(paletteOf(this.dark).textSecondary)
+          }
+          .height(32)
+          .padding({ left: Metrics.s1_5, right: Metrics.s1_5 })
           .borderRadius(Metrics.radiusPill)
+          .backgroundColor(paletteOf(this.dark).bgHover)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.insertQuote();
+          })
+          .accessibilityText(Copy.quote)
+        }
+        .constraintSize({ minHeight: 36 })
+        .padding({ left: Metrics.s2_5, right: Metrics.s1 })
+        .backgroundColor(paletteOf(this.dark).bgMuted)
+        .borderRadius(Metrics.radiusPill)
+        .alignItems(VerticalAlign.Center)
       }
       if (this.anchored) {
         // 锚点模式的唯一出口：点它才拉最新并恢复自动重拉（新消息只在这里标一下）
@@ -1292,6 +1563,251 @@ export struct ChatScreen {
     .alignItems(HorizontalAlign.End)
     .padding({ right: Metrics.s4, bottom: Metrics.s4 })
     .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  /**
+   * 提示词收藏面板（输入台上方就地展开，不是弹窗）：
+   * 收藏当前草稿 / 点一条插进草稿 / 单条删除（行尾）/ 清空（两下）。
+   */
+  @Builder
+  promptPanel() {
+    Column({ space: Metrics.s1 }) {
+      Row({ space: Metrics.s1_5 }) {
+        Icon({ name: 'bookmark', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        Text(Copy.promptsTitle)
+          .fontSize(Metrics.fontSizeSm)
+          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+        Row() {
+          Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.closePanel();
+        })
+        .accessibilityText(Copy.exportClose)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 收藏当前草稿：空草稿退灰（点了也只说一句），重复内容只挪到最前
+      Row({ space: Metrics.s2 }) {
+        Icon({
+          name: 'bookmark',
+          side: Metrics.iconSm,
+          color: this.canSavePrompt() ? paletteOf(this.dark).textPrimary : paletteOf(this.dark).textTertiary,
+        })
+        Text(Copy.promptsSave)
+          .fontSize(Metrics.fontSizeBase)
+          .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+          .fontWeight(Metrics.weightMedium)
+          .fontColor(this.canSavePrompt() ? paletteOf(this.dark).textPrimary : paletteOf(this.dark).textTertiary)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+        if (this.promptHint !== '') {
+          Text(this.promptHint)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(paletteOf(this.dark).textTertiary)
+            .padding({ left: Metrics.s1 })
+        }
+      }
+      .width('100%')
+      .constraintSize({ minHeight: TOUCH })
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
+      .backgroundColor(paletteOf(this.dark).bgPanel)
+      .borderRadius(Metrics.radiusMd)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.savePrompt();
+      })
+      .accessibilityText(Copy.promptsSave)
+
+      if (this.promptList.length === 0) {
+        Column({ space: Metrics.s0_5 }) {
+          Text(Copy.promptsEmpty)
+            .fontSize(Metrics.fontSizeSm)
+            .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+            .fontColor(paletteOf(this.dark).textSecondary)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+          Text(Copy.promptsEmptyHint)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(paletteOf(this.dark).textTertiary)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: Metrics.s1, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
+      } else {
+        // 用 Scroll 包一列，不用 List：面板高度跟着内容走，超过上限才在里面滚——
+        // List 在 Column 里没有明确高度时量不出自己的高度（会撑满 / 拿 0）
+        Scroll() {
+          Column({ space: Metrics.s1 }) {
+            ForEach(this.promptList, (text: string) => {
+              Row({ space: Metrics.s1 }) {
+                Text(text)
+                  .fontSize(Metrics.fontSizeBase)
+                  .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+                  .fontColor(paletteOf(this.dark).textPrimary)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Start)
+                // 行尾血线：删除是这一行的最后一个元素，右缘钉在行右内边距
+                Row() {
+                  Icon({ name: 'trash-2', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+                }
+                .width(TOUCH)
+                .height(TOUCH)
+                .justifyContent(FlexAlign.Center)
+                .onClick(() => {
+                  this.removePrompt(text);
+                })
+                .accessibilityText(Copy.promptsDelete)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: TOUCH })
+              .padding({ left: Metrics.s2, right: Metrics.s0_5 })
+              .backgroundColor(paletteOf(this.dark).bgPanel)
+              .borderRadius(Metrics.radiusMd)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.insertIntoDraft(text);
+              })
+            }, (text: string) => text)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: PROMPT_LIST_MAX })
+        .scrollBar(BarState.Off)
+
+        Row() {
+          Text(this.clearArmed ? Copy.promptsClearConfirm : Copy.promptsClear)
+            .fontSize(Metrics.fontSizeSm)
+            .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(this.clearArmed ? paletteOf(this.dark).danger : paletteOf(this.dark).textSecondary)
+            .height(TOUCH)
+            .padding({ left: Metrics.s2, right: Metrics.s1 })
+            .textAlign(TextAlign.Center)
+            .onClick(() => {
+              this.clearPrompts();
+            })
+            .accessibilityText(this.clearArmed ? Copy.promptsClearConfirm : Copy.promptsClear)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+      }
+    }
+    .width('100%')
+    .padding(Metrics.s2)
+    .backgroundColor(paletteOf(this.dark).bgMuted)
+    .borderRadius(Metrics.radiusLg)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 导出 / 分享面板：范围先写清楚，两个出口都只针对已加载的这一段 */
+  @Builder
+  sharePanel() {
+    Column({ space: Metrics.s1_5 }) {
+      Row({ space: Metrics.s1_5 }) {
+        Icon({ name: 'share-2', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        Text(Copy.exportTitle)
+          .fontSize(Metrics.fontSizeSm)
+          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+        Row() {
+          Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.closePanel();
+        })
+        .accessibilityText(Copy.exportClose)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text(this.exportable() ? Copy.exportScope(this.entries.length) : Copy.exportEmpty)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontColor(paletteOf(this.dark).textTertiary)
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .padding({ left: Metrics.s1, right: Metrics.s1 })
+
+      if (this.shareHint !== '') {
+        Text(this.shareHint)
+          .fontSize(Metrics.fontSizeXs)
+          .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .padding({ left: Metrics.s1, right: Metrics.s1 })
+      }
+
+      // 行尾血线：两个动作钉在右内缘；不用 accent 铺底，发送键才是这一屏的主操作
+      Row({ space: Metrics.s1_5 }) {
+        Row({ space: Metrics.s1_5 }) {
+          Icon({ name: 'share-2', side: Metrics.iconSm, color: paletteOf(this.dark).textPrimary })
+          Text(Copy.exportSystem)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontWeight(Metrics.weightSemibold)
+            .fontColor(paletteOf(this.dark).textPrimary)
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s2_5, right: Metrics.s2_5 })
+        .backgroundColor(paletteOf(this.dark).bgPanel)
+        .borderRadius(Metrics.radiusPill)
+        .alignItems(VerticalAlign.Center)
+        .enabled(this.exportable())
+        .onClick(() => {
+          this.shareToSystem();
+        })
+        .accessibilityText(Copy.exportSystem)
+
+        Row({ space: Metrics.s1_5 }) {
+          Icon({ name: 'copy', side: Metrics.iconSm, color: paletteOf(this.dark).textSecondary })
+          Text(Copy.exportCopy)
+            .fontSize(Metrics.fontSizeBase)
+            .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+            .fontWeight(Metrics.weightMedium)
+            .fontColor(paletteOf(this.dark).textSecondary)
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s2_5, right: Metrics.s1 })
+        .alignItems(VerticalAlign.Center)
+        .enabled(this.exportable())
+        .onClick(() => {
+          this.copyMarkdown();
+        })
+        .accessibilityText(Copy.exportCopy)
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding(Metrics.s2)
+    .backgroundColor(paletteOf(this.dark).bgMuted)
+    .borderRadius(Metrics.radiusLg)
+    .alignItems(HorizontalAlign.Start)
   }
 
   build() {
@@ -1342,6 +1858,24 @@ export struct ChatScreen {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Center)
+
+        // 分享 / 导出：只针对当前已加载的这一段（面板里写明范围）
+        Row() {
+          Icon({
+            name: 'share-2',
+            side: Metrics.iconLg,
+            color: this.exportable() ? paletteOf(this.dark).textSecondary : paletteOf(this.dark).textTertiary,
+          })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(Metrics.radiusPill)
+        .enabled(this.exportable())
+        .onClick(() => {
+          this.togglePanel(PANEL_SHARE);
+        })
+        .accessibilityText(Copy.share)
 
         // 会话内查找：顶栏一颗放大镜（没载入消息 / 还在读时不可点）
         Row() {
@@ -1610,19 +2144,67 @@ export struct ChatScreen {
 
         // 输入台
         Column({ space: Metrics.s2 }) {
+          if (this.panel === PANEL_PROMPTS) {
+            this.promptPanel()
+          } else if (this.panel === PANEL_SHARE) {
+            this.sharePanel()
+          }
+
           if (this.sessionState === STATE_WAITING) {
-            Row({ space: Metrics.s2 }) {
-              Icon({ name: 'list', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
-              Text(Copy.planWaiting)
-                .fontSize(Metrics.fontSizeSm)
-                .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
-                .fontColor(paletteOf(this.dark).textSecondary)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Start)
+            Column({ space: Metrics.s1 }) {
+              Row({ space: Metrics.s2 }) {
+                Icon({ name: 'list', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+                Text(Copy.planWaiting)
+                  .fontSize(Metrics.fontSizeSm)
+                  .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                  .fontColor(paletteOf(this.dark).textSecondary)
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.Start)
+              }
+              .width('100%')
+              .padding({ left: Metrics.s1, right: Metrics.s1 })
+              .alignItems(VerticalAlign.Top)
+
+              // 两个文字动作：只把一句短话放进草稿，不自动发送、不是审批按钮
+              Row({ space: Metrics.s1_5 }) {
+                Row() {
+                  Text(Copy.planGo)
+                    .fontSize(Metrics.fontSizeSm)
+                    .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                    .fontWeight(Metrics.weightSemibold)
+                    .fontColor(paletteOf(this.dark).textPrimary)
+                }
+                .height(TOUCH)
+                .padding({ left: Metrics.s3, right: Metrics.s3 })
+                .backgroundColor(paletteOf(this.dark).bgMuted)
+                .borderRadius(Metrics.radiusPill)
+                .justifyContent(FlexAlign.Center)
+                .onClick(() => {
+                  this.insertIntoDraft(Copy.planGoText);
+                })
+                .accessibilityText(Copy.planGo)
+                Row() {
+                  Text(Copy.planRevise)
+                    .fontSize(Metrics.fontSizeSm)
+                    .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+                    .fontWeight(Metrics.weightMedium)
+                    .fontColor(paletteOf(this.dark).textSecondary)
+                }
+                .height(TOUCH)
+                .padding({ left: Metrics.s3, right: Metrics.s3 })
+                .backgroundColor(paletteOf(this.dark).bgMuted)
+                .borderRadius(Metrics.radiusPill)
+                .justifyContent(FlexAlign.Center)
+                .onClick(() => {
+                  this.insertIntoDraft(Copy.planReviseText);
+                })
+                .accessibilityText(Copy.planRevise)
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.End)
             }
             .width('100%')
-            .padding({ left: Metrics.s1, right: Metrics.s1 })
-            .alignItems(VerticalAlign.Top)
+            .alignItems(HorizontalAlign.Start)
           }
 
           if (this.stopFailed && !this.stopAcknowledged) {
@@ -1643,11 +2225,11 @@ export struct ChatScreen {
             this.problemBar()
           }
 
-          // 撤回没成 / 断线：一行轻提示，几秒后自己收
-          if (this.cancelHint !== '') {
+          // 一行轻提示（撤回没成 / 断线 / 已插入草稿）：几秒后自己收
+          if (this.hintText !== '') {
             Row({ space: Metrics.s2 }) {
-              Icon({ name: 'wifi-off', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
-              Text(this.cancelHint)
+              Icon({ name: this.hintIcon, side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+              Text(this.hintText)
                 .fontSize(Metrics.fontSizeSm)
                 .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
                 .fontColor(paletteOf(this.dark).textSecondary)
@@ -1676,8 +2258,28 @@ export struct ChatScreen {
               .padding({ right: Metrics.s1 })
           }
 
-          Row({ space: Metrics.s2 }) {
+          Row({ space: Metrics.s1 }) {
+            // 输入框左侧的书签：打开提示词收藏（再点一次收起）
+            Row() {
+              Icon({
+                name: 'bookmark',
+                side: Metrics.iconBase,
+                color: this.panel === PANEL_PROMPTS
+                  ? paletteOf(this.dark).textPrimary
+                  : paletteOf(this.dark).textTertiary,
+              })
+            }
+            .width(TOUCH)
+            .height(TOUCH)
+            .justifyContent(FlexAlign.Center)
+            .borderRadius(Metrics.radiusPill)
+            .onClick(() => {
+              this.togglePanel(PANEL_PROMPTS);
+            })
+            .accessibilityText(Copy.promptsTitle)
+
             TextArea({ text: this.draft, placeholder: this.placeholder() })
+              .id(COMPOSER_ID)
               .maxLength(MAX_REPLY)
               .fontSize(Metrics.fontSizeBase)
               .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
@@ -1716,7 +2318,7 @@ export struct ChatScreen {
           }
           .width('100%')
           .alignItems(VerticalAlign.Bottom)
-          .padding({ left: Metrics.s3, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
+          .padding({ left: Metrics.s1, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
           .backgroundColor(paletteOf(this.dark).bgPanel)
           .border({ width: { top: 1 }, color: paletteOf(this.dark).borderSubtle })
         }
