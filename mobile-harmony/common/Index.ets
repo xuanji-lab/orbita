@@ -16,7 +16,7 @@
  */
 
 // 协议：清单与尾部的线格式（界面直接渲染这两类结构）；能力位名（入口按它显示）
-export { Feature, SearchHit, SearchMatch, SessionSummary, TailEntry } from './src/main/ets/protocol/Wire';
+export { Feature, SearchHit, SearchMatch, SessionSummary, SessionUsage, TailEntry, TailPlan, TailPlanItem, TailToolSummary } from './src/main/ets/protocol/Wire';
 // 协议探针：Probe 页跑的那组已知答案
 export { runVectors, VectorResult } from './src/main/ets/protocol/Vectors';
 
@@ -29,6 +29,8 @@ export { Boot } from './src/main/ets/store/Boot';
 export { Copy } from './src/main/ets/model/Copy';
 // 时间：清单的相对时间、对话的钟点
 export { ageLabel, clockOf } from './src/main/ets/model/Time';
+// 只读可观测字段的派生：型号、上下文用量、最近计划
+export { latestPlan, modelLabel, usageLabel } from './src/main/ets/model/Observe';
 
 // 任务提醒：纯策略，entry 负责平台通知
 export { AttendKind, AttendNotice, AttendSnapshot, diffAttend } from './src/main/ets/attend/Policy';

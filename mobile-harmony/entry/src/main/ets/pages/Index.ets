@@ -38,7 +38,9 @@ import {
   SendProblem,
   SessionSummary,
   TailEntry,
+  modelLabel,
   paletteOf,
+  usageLabel,
 } from 'common';
 import {
   breakpointOf,
@@ -109,6 +111,13 @@ struct Index {
   @State chatRunning: boolean = false;
   /** 尾部（停在最后一条；往上翻会接在头里） */
   @State chatEntries: TailEntry[] = [];
+  /** 顶栏小行的型号与上下文用量（'' = 不知道 / 旧电脑不带） */
+  @State chatModel: string = '';
+  /** 纯型号（不含 provider）：窄屏顶栏优先它，别把宽度花在 provider 上 */
+  @State chatModelName: string = '';
+  @State chatUsage: string = '';
+  /** 正在流式输出的回答（'' = 没有 / 旧电脑）/ 旧电脑不支持时 Controller 不会攒 */
+  @State chatLive: string = '';
   @State chatHasMore: boolean = false;
   @State chatLoading: boolean = false;
   @State chatLoadingOlder: boolean = false;
@@ -123,9 +132,13 @@ struct Index {
   @State chatAnchored: boolean = false;
   @State chatAnchorMiss: boolean = false;
   @State chatNewBelow: boolean = false;
-  /** 能力位：能搜全部消息 / 能按锚点定位 */
+  /** 能力位：能搜全部消息 / 能按锚点定位 / 计划与工具摘要 */
   @State canSearchAll: boolean = false;
   @State canTailAnchor: boolean = false;
+  @State canModel: boolean = false;
+  @State canUsage: boolean = false;
+  @State canPlan: boolean = false;
+  @State canTools: boolean = false;
   /** 搜索页：开关、词、结果、状态、游标、失败、陈旧、窗口截断 */
   @State searchOpen: boolean = false;
   @State searchQuery: string = '';
@@ -419,6 +432,10 @@ struct Index {
     this.canCancel = state.features.includes(Feature.ReplyCancel);
     this.canSearchAll = state.features.includes(Feature.SessionsSearch);
     this.canTailAnchor = state.features.includes(Feature.TailAnchor);
+    this.canModel = state.features.includes(Feature.SummaryModel);
+    this.canUsage = state.features.includes(Feature.SummaryUsage);
+    this.canPlan = state.features.includes(Feature.TailPlan);
+    this.canTools = state.features.includes(Feature.ProcessTools);
     // 搜索页：只读 Controller 的那一份（防抖 / 分页 / 陈旧都在那边）
     this.searchOpen = state.search.open;
     this.searchQuery = state.search.query;
@@ -545,6 +562,10 @@ struct Index {
       this.chatState = '';
       this.chatRunning = false;
       this.chatEntries = [];
+      this.chatModel = '';
+      this.chatModelName = '';
+      this.chatUsage = '';
+      this.chatLive = '';
       this.chatHasMore = false;
       this.chatLoading = false;
       this.chatLoadingOlder = false;
@@ -563,6 +584,9 @@ struct Index {
       this.chatWorkspace = '';
       this.chatState = '';
       this.chatRunning = false;
+      this.chatModel = '';
+      this.chatModelName = '';
+      this.chatUsage = '';
     } else {
       this.chatTitle = row.title;
       this.chatWorkspace = row.workspaceName === null ? '' : row.workspaceName;
@@ -573,6 +597,10 @@ struct Index {
         this.chatState = row.state;
       }
       this.chatRunning = row.state === 'running';
+      // 只读可观测字段：能力位在、字段非空才显示；未知不编
+      this.chatModel = this.canModel ? modelLabel(row) : '';
+      this.chatModelName = this.canModel ? row.model : '';
+      this.chatUsage = this.canUsage ? usageLabel(row.usage) : '';
     }
 
     const slot: ChatSlot | undefined = state.chats.get(state.openId);
@@ -586,6 +614,7 @@ struct Index {
       this.chatAnchored = false;
       this.chatAnchorMiss = false;
       this.chatNewBelow = false;
+      this.chatLive = '';
     } else {
       if (slot.tail === null) {
         this.chatEntries = [];
@@ -601,6 +630,7 @@ struct Index {
       this.chatAnchored = slot.anchored;
       this.chatAnchorMiss = slot.anchorMiss;
       this.chatNewBelow = slot.newBelow;
+      this.chatLive = slot.live === null ? '' : slot.live.text;
     }
 
     // 只取这条会话的排队条：别的会话留在后台，切回来还在
@@ -893,6 +923,12 @@ struct Index {
           chatState: this.chatState,
           chatRunning: this.chatRunning,
           chatEntries: this.chatEntries,
+          chatModel: this.chatModel,
+          chatModelName: this.chatModelName,
+          chatUsage: this.chatUsage,
+          chatLive: this.chatLive,
+          canPlan: this.canPlan,
+          canTools: this.canTools,
           chatHasMore: this.chatHasMore,
           chatLoading: this.chatLoading,
           chatLoadingOlder: this.chatLoadingOlder,

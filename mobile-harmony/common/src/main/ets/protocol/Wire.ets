@@ -91,9 +91,63 @@ export class Feature {
   static readonly SessionsSearch: string = 'sessions.search';
   /** 从搜索结果定位到那条消息 */
   static readonly TailAnchor: string = 'tail.anchor';
+  /** `SessionSummary.model` / `provider`：这条会话用的型号 */
+  static readonly SummaryModel: string = 'summary.model';
+  /** `SessionSummary.usage`：用量快照 */
+  static readonly SummaryUsage: string = 'summary.usage';
+  /** `TailEntry.plan`：过程条目上的计划清单 */
+  static readonly TailPlan: string = 'tail.plan';
+  /** `assistant.delta` 通知：正在流式输出的回答增量 */
+  static readonly TailStream: string = 'tail.stream';
+  /** `TailEntry.tools`：过程条目里每个工具的短摘要 */
+  static readonly ProcessTools: string = 'process.tools';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
+
+/**
+ * 一条会话的用量快照（能力位 `summary.usage`）。**缺数据就不给**：整个 `usage` 缺席，
+ * 而不是填 0——0 在这里会被读成「真的没花」。`contextPercent` / `contextTokens` 为 null
+ * 表示不知道（压缩后到下一次模型响应之前是 null），界面不编。
+ */
+export interface SessionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  /** 累计花费（美元）。provider 没有价目表时是 0——0 不是免费，是不知道 */
+  cost: number;
+  contextTokens: number | null;
+  /** 上下文窗口；0 = 不知道（别拿它算百分比） */
+  contextWindow: number;
+  contextPercent: number | null;
+}
+
+/** 过程条目里一个工具的只读摘要（绝不下发原始 input / result） */
+export interface TailToolSummary {
+  name: string;
+  /** done / failed / running */
+  status: string;
+  /** 首行短摘要；host 没给安全摘要时是 '' */
+  summary: string;
+}
+
+/** 计划清单里的一项 */
+export interface TailPlanItem {
+  text: string;
+  /** done / in_progress / waiting / pending（不认识的按 pending 显示） */
+  status: string;
+  /** 这一项自己等的短语；'' = 没有 */
+  waitingFor: string;
+}
+
+/** 过程条目上挂着的一张计划（只读） */
+export interface TailPlan {
+  items: TailPlanItem[];
+  /** 有哪一步卡在「等」上时，它就是那一步等的短语；'' = 没有 */
+  waitingFor: string;
+}
 
 export interface SessionSummary {
   id: string;
@@ -105,6 +159,12 @@ export interface SessionSummary {
   lastLine: string | null;
   updatedAt: number;
   childrenRunning: number;
+  /** 型号 id（能力位 `summary.model`）；'' = 没有 / 旧 host 不带 */
+  model: string;
+  /** 服务商 id；与 model 同进同出，'' = 没有 */
+  provider: string;
+  /** 用量快照（能力位 `summary.usage`）；null = 没有账本 / 旧 host 不带 */
+  usage: SessionUsage | null;
 }
 
 export interface TailEntry {
@@ -115,6 +175,10 @@ export interface TailEntry {
   images: number;
   steps: number;
   failed: number;
+  /** process：这一串里跑过的工具（能力位 `process.tools`）；空数组 = 没有 */
+  tools: TailToolSummary[];
+  /** process：最近一次 `update_plan` 的清单（能力位 `tail.plan`）；null = 没有 */
+  plan: TailPlan | null;
 }
 
 export interface HelloBody {
@@ -233,6 +297,10 @@ export interface SealedPayload {
   sessionId: string;
   rev: number;
   requestId: string;
+  /** `assistant.delta`：同一条回答的 id / 一条回答内从 1 严格加 1 的序号 / 增量文本 */
+  messageId: string;
+  seq: number;
+  delta: string;
 }
 
 // ————————————————————————————————————————————————————————————————
@@ -314,6 +382,27 @@ interface RawFields {
   deviceBoxPublic?: Object;
   deviceName?: Object;
   proof?: Object;
+  model?: Object;
+  provider?: Object;
+  usage?: Object;
+  tools?: Object;
+  plan?: Object;
+  messageId?: Object;
+  seq?: Object;
+  delta?: Object;
+  items?: Object;
+  waitingFor?: Object;
+  contextTokens?: Object;
+  contextWindow?: Object;
+  contextPercent?: Object;
+  totalTokens?: Object;
+  inputTokens?: Object;
+  outputTokens?: Object;
+  cacheReadTokens?: Object;
+  cacheWriteTokens?: Object;
+  cost?: Object;
+  summary?: Object;
+  status?: Object;
 }
 
 function parseObject(text: string): RawFields | null {
@@ -351,6 +440,15 @@ function nonNegIntOf(value: Object | null | undefined): number | null {
 
 function boolOf(value: Object | null | undefined): boolean | null {
   return typeof value === 'boolean' ? value as boolean : null;
+}
+
+/** 非负有限数（token 计数与花费允许小数；NaN / Infinity / 负数都不认） */
+function amountOf(value: Object | null | undefined): number | null {
+  if (typeof value !== 'number') {
+    return null;
+  }
+  const n = value as number;
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 function arrayOf(value: Object | null | undefined): Object[] | null {
@@ -512,7 +610,10 @@ export function parseSealedPayload(plain: string): SealedPayload | null {
     removed: [],
     sessionId: '',
     rev: 0,
-    requestId: ''
+    requestId: '',
+    messageId: '',
+    seq: 0,
+    delta: ''
   };
   if (boolOf(fields.ok) === true) {
     payload.ok = true;
@@ -542,7 +643,10 @@ function emptyPayload(event: string): SealedPayload {
     removed: [],
     sessionId: '',
     rev: 0,
-    requestId: ''
+    requestId: '',
+    messageId: '',
+    seq: 0,
+    delta: ''
   };
 }
 
@@ -578,6 +682,21 @@ function notificationOf(event: string, params: Object | null | undefined): Seale
     const payload = emptyPayload(event);
     payload.sessionId = sessionId;
     payload.rev = rev;
+    return payload;
+  }
+  if (event === 'assistant.delta') {
+    const sessionId = stringOf(fields.sessionId);
+    const messageId = stringOf(fields.messageId);
+    const seq = nonNegIntOf(fields.seq);
+    const delta = stringOf(fields.delta);
+    if (sessionId === null || messageId === null || messageId === '' || seq === null || seq < 1 || delta === null) {
+      return null;
+    }
+    const payload = emptyPayload(event);
+    payload.sessionId = sessionId;
+    payload.messageId = messageId;
+    payload.seq = seq;
+    payload.delta = delta;
     return payload;
   }
   if (event === 'reply.sent') {
@@ -653,6 +772,9 @@ export function sessionOf(value: Object | null | undefined): SessionSummary | nu
   if (updatedAt === null || childrenRunning === null) {
     return null;
   }
+  // 可选字段（能力位把关的加法）：坏了只丢那一个字段，不拖垮整条会话——旧 host 干脆不带
+  const model = fields.model === undefined || fields.model === null ? '' : stringOf(fields.model);
+  const provider = fields.provider === undefined || fields.provider === null ? '' : stringOf(fields.provider);
   return {
     id,
     title,
@@ -661,7 +783,54 @@ export function sessionOf(value: Object | null | undefined): SessionSummary | nu
     state: state as MobileSessionState,
     lastLine,
     updatedAt,
-    childrenRunning
+    childrenRunning,
+    model: model === null ? '' : model,
+    provider: provider === null ? '' : provider,
+    usage: usageOf(fields.usage)
+  };
+}
+
+/** 用量快照：字段类型不对就当没有账本，不伪造 0 */
+export function usageOf(value: Object | null | undefined): SessionUsage | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const inputTokens = nonNegIntOf(fields.inputTokens);
+  const outputTokens = nonNegIntOf(fields.outputTokens);
+  const cacheReadTokens = nonNegIntOf(fields.cacheReadTokens);
+  const cacheWriteTokens = nonNegIntOf(fields.cacheWriteTokens);
+  const totalTokens = nonNegIntOf(fields.totalTokens);
+  const cost = amountOf(fields.cost);
+  const contextWindow = nonNegIntOf(fields.contextWindow);
+  if (inputTokens === null || outputTokens === null || cacheReadTokens === null ||
+    cacheWriteTokens === null || totalTokens === null || cost === null || contextWindow === null) {
+    return null;
+  }
+  let contextTokens: number | null = null;
+  if (fields.contextTokens !== undefined && fields.contextTokens !== null) {
+    contextTokens = nonNegIntOf(fields.contextTokens);
+    if (contextTokens === null) {
+      return null;
+    }
+  }
+  let contextPercent: number | null = null;
+  if (fields.contextPercent !== undefined && fields.contextPercent !== null) {
+    contextPercent = amountOf(fields.contextPercent);
+    if (contextPercent === null || contextPercent > 100) {
+      return null;
+    }
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+    cost,
+    contextTokens,
+    contextWindow,
+    contextPercent
   };
 }
 
@@ -711,7 +880,61 @@ export function tailEntryOf(value: Object | null | undefined): TailEntry | null 
     }
     counts.push(count);
   }
-  return { id, at, kind, text, images: counts[0], steps: counts[1], failed: counts[2] };
+  return { id, at, kind, text, images: counts[0], steps: counts[1], failed: counts[2], tools: toolsOf(fields.tools), plan: planOf(fields.plan) };
+}
+
+/** 工具短摘要：坏的那条丢掉，其余照收（旧 host 不带 = 空数组） */
+function toolsOf(value: Object | null | undefined): TailToolSummary[] {
+  const list = arrayOf(value);
+  if (list === null) {
+    return [];
+  }
+  const out: TailToolSummary[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const fields = objectOf(list[i]);
+    if (fields === null) {
+      continue;
+    }
+    const name = stringOf(fields.name);
+    const status = stringOf(fields.status);
+    if (name === null || name === '' || status === null || status === '') {
+      continue;
+    }
+    const summary = fields.summary === undefined || fields.summary === null ? '' : stringOf(fields.summary);
+    out.push({ name, status, summary: summary === null ? '' : summary });
+  }
+  return out;
+}
+
+/** 计划：没有任何可显示的项 = null（与 host 的 `planOf` 同一口径） */
+function planOf(value: Object | null | undefined): TailPlan | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const list = arrayOf(fields.items);
+  if (list === null || list.length === 0) {
+    return null;
+  }
+  const items: TailPlanItem[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const item = objectOf(list[i]);
+    if (item === null) {
+      continue;
+    }
+    const text = stringOf(item.text);
+    const status = stringOf(item.status);
+    if (text === null || text === '' || status === null || status === '') {
+      continue;
+    }
+    const waitingFor = item.waitingFor === undefined || item.waitingFor === null ? '' : stringOf(item.waitingFor);
+    items.push({ text, status, waitingFor: waitingFor === null ? '' : waitingFor });
+  }
+  if (items.length === 0) {
+    return null;
+  }
+  const waitingFor = fields.waitingFor === undefined || fields.waitingFor === null ? '' : stringOf(fields.waitingFor);
+  return { items, waitingFor: waitingFor === null ? '' : waitingFor };
 }
 
 // ————————————————————————————————————————————————————————————————
