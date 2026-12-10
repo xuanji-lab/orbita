@@ -102,6 +102,11 @@ export class Attend {
     return this.known && !this.ready;
   }
 
+  /** 权限查到了没有（设置页的「未知」靠它区分：没查到不等于没开） */
+  statusKnown(): boolean {
+    return this.known;
+  }
+
   /**
    * 用户主动点了「开启通知」：不受 `asked` 阻止——再请求一次系统弹窗（用户可能在系统设置里改过、
    * 也可能想重新授权）；系统不再弹（拒绝过）就直接打开本应用的通知设置页，最终仍由用户自己定。

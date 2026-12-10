@@ -55,6 +55,39 @@ export class Copy {
     return `最后同步 ${clock}`;
   }
 
+  // —————————————————— 设置（清单右上齿轮） ——————————————————
+  static readonly settings: string = '设置';
+  static readonly settingsComputer: string = '电脑';
+  static readonly settingsNoHost: string = '未配对';
+  static readonly settingsAddressUnknown: string = '地址未知';
+  static readonly settingsLinkOff: string = '未连接';
+  static readonly settingsLinkRejected: string = '需要重新配对';
+  static readonly settingsNotify: string = '通知';
+  static readonly settingsNotifyPermission: string = '通知权限';
+  static readonly settingsNotifyDesc: string = '跑完、出错或等你确认时提醒你。';
+  static readonly settingsNotifyOn: string = '已开启';
+  static readonly settingsNotifyOff: string = '未开启';
+  static readonly settingsNotifyUnknown: string = '未知';
+  /** 对话缓存：统计与清理（只甩手机内存里缓存的尾部，不动凭据 / 已读 / 草稿） */
+  static readonly settingsCache: string = '对话缓存';
+  static readonly settingsCacheDesc: string = '清理不影响配对凭据、已读记录与草稿。';
+  static readonly settingsCacheEmpty: string = '没有缓存的对话';
+  static readonly settingsClear: string = '清理';
+  static readonly settingsCleared: string = '已清理';
+  static readonly settingsVersion: string = '应用版本';
+  static readonly settingsStorage: string = '存储';
+  static readonly settingsVersionUnknown: string = '未知';
+  static readonly settingsPairing: string = '配对';
+  static readonly settingsUnpair: string = '解除配对';
+  static readonly settingsUnpairDesc: string =
+    '只清这台手机上的配对凭据，回到配对页。电脑上的设备记录仍需在电脑 设置 › 手机 里撤销。';
+  static readonly settingsUnpairConfirm: string = '清掉这台手机上的配对凭据？';
+  static readonly settingsUnpairKeep: string = '取消';
+
+  static settingsCacheStats(sessions: number, entries: number): string {
+    return `${sessions} 条会话 · ${entries} 条消息`;
+  }
+
   // —————————————————— 清单 ——————————————————
   static readonly workspaces: string = '工作区';
   static readonly tasks: string = '任务';
@@ -70,6 +103,12 @@ export class Copy {
   static readonly searchClear: string = '清除搜索';
   static readonly searchClose: string = '收起搜索';
   static readonly listNoMatch: string = '没有匹配的任务';
+  /** 进全局搜索页的常驻入口（空输入也进；不要求先有本地查询词） */
+  static readonly searchAllEntry: string = '搜索全部消息';
+  /** 下拉刷新清单：断线 / 失败 / 刚刷过各一句，不假装成功 */
+  static readonly listRefreshOffline: string = '未连接，刷新不了清单；重连后再试。';
+  static readonly listRefreshFailed: string = '没刷新成，稍后再试。';
+  static readonly listRefreshBusy: string = '正在刷新，稍等一下。';
   /** 未读点（读屏用：视觉上只是一枚小圆点） */
   static readonly unread: string = '未读';
   /** 平板双栏：右栏还没选中会话的一句话 */
@@ -135,6 +174,11 @@ export class Copy {
   static readonly dismiss: string = '知道了';
   static readonly beforeDisconnect: string = '断线前';
   static readonly planWaiting: string = '计划写好了，等你确认。回一句「开工」，或者说要改哪里。';
+  /** 计划等你时输入台下的两个文字动作：只插进草稿，不替用户按发送 */
+  static readonly planGo: string = '开工';
+  static readonly planGoText: string = '开工';
+  static readonly planRevise: string = '要改';
+  static readonly planReviseText: string = '要改：';
   static readonly stopFailed: string = '没停下来，再按一次试试。';
   /** 发送没交出去：断线时先提示重连，不再静默丢掉那句草稿 */
   static readonly sendOffline: string = '未连接，先重连';
@@ -152,10 +196,57 @@ export class Copy {
   // 正文里的代码块右上角那颗复制键
   static readonly codeCopy: string = '复制';
   static readonly codeCopied: string = '已复制';
-  /** 长按整条回答复制后的轻提示（正文右下角的小药丸，1.6 秒后自己收） */
+  /** 长按整条回答复制后的轻提示（正文右下角的小药丸，几秒后自己收） */
   static readonly replyCopied: string = '已复制';
+  /** 同一枚药丸上的第二个动作：把这条回答引到草稿里（`> ` 开头的引用块） */
+  static readonly quote: string = '引用';
+  static readonly quoteInserted: string = '已插入草稿';
+  /** 输入台左侧那颗书签：提示词收藏 */
+  static readonly promptsTitle: string = '提示词收藏';
+  static readonly promptsSave: string = '收藏当前草稿';
+  static readonly promptsSaved: string = '已收藏';
+  static readonly promptsDuplicate: string = '已经收藏过了';
+  static readonly promptsEmptyDraft: string = '先写一句，再收藏';
+  static readonly promptsEmpty: string = '还没有收藏的提示词。';
+  static readonly promptsEmptyHint: string = '在输入框里写一句，点上面「收藏当前草稿」。';
+  static readonly promptsDelete: string = '删除';
+  static readonly promptsClear: string = '清空';
+  static readonly promptsClearConfirm: string = '再点一次清空';
+  static readonly promptsCleared: string = '已清空收藏';
+  /** 导出 / 分享当前已加载的对谈（Markdown） */
+  static readonly share: string = '分享';
+  static readonly exportTitle: string = '导出这段对话';
+  static readonly exportUntitled: string = '未命名任务';
+  static readonly exportWorkspace: string = '工作区：';
+  static readonly exportRoleUser: string = '你';
+  static readonly exportRoleAssistant: string = '助手';
+  static readonly exportSystem: string = '系统分享';
+  static readonly exportCopy: string = '复制 Markdown';
+  static readonly exportCopied: string = '已复制 Markdown';
+  static readonly exportCopyFailed: string = '没复制成，再试一次';
+  static readonly exportFallbackCopied: string = '系统分享没拉起来，已复制 Markdown';
+  static readonly exportFallbackFailed: string = '系统分享没拉起来，也没复制成';
+  static readonly exportEmpty: string = '还没有载入消息，没什么可导出的。';
+  static readonly exportClose: string = '收起';
+  static readonly exportTruncated: string = '…（已按长度截断）';
   /** 往上翻之后那颗圆形按钮（读屏用；视觉上只有一枚向下箭头） */
   static readonly backToBottom: string = '回到底部';
+
+  // —————————————————— 会话内查找 ——————————————————
+  static readonly findInChat: string = '查找';
+  static readonly findPlaceholder: string = '在已载入的消息里查找';
+  static readonly findPrev: string = '上一个';
+  static readonly findNext: string = '下一个';
+  static readonly findClose: string = '关闭查找';
+
+  static findNoHit(query: string): string {
+    return `没有找到「${query}」`;
+  }
+
+  /** 第几条 / 共几处（读屏用；屏幕上只写 `2 / 5`） */
+  static findCount(current: number, total: number): string {
+    return `第 ${current} 条，共 ${total} 处`;
+  }
 
   // —————————————————— 全部消息里的搜索（`sessions.search`） ——————————————————
   static readonly searchAllHint: string = '搜索任务标题与全部消息';
@@ -172,6 +263,9 @@ export class Copy {
   static readonly searchFromHit: string = '来自搜索结果';
   static readonly searchAnchorMiss: string = '这条消息不在最近可读范围里，已回到最新。';
   static readonly newMessages: string = '有新消息';
+  /** 最近搜索（preferences 里 LRU 5；点词即搜，可清空） */
+  static readonly recentSearches: string = '最近搜索';
+  static readonly recentClear: string = '清空';
 
   /** 清单搜索结果末尾那一行：「在全部消息里搜「…」」 */
   static searchAll(query: string): string {
@@ -225,6 +319,19 @@ export class Copy {
 
   static steps(count: number): string {
     return `做了 ${count} 步`;
+  }
+
+  /** 导出范围：只说已加载的这一段，不假装是全量 */
+  static exportScope(count: number): string {
+    return `仅导出已加载的 ${count} 条消息，更早的在电脑上。`;
+  }
+
+  static exportProcess(count: number): string {
+    return `[过程 ${count} 步]`;
+  }
+
+  static exportImages(count: number): string {
+    return `[图片 ${count} 张]`;
   }
 
   static stepsFailed(count: number): string {
