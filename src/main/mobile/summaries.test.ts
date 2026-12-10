@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent } from "../../shared/agent-ipc.ts";
+import type { AgentEvent, AgentStats } from "../../shared/agent-ipc.ts";
 import type { SessionMeta, SessionRecord } from "../../shared/session.ts";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { MobileCatalog, type CatalogDeps } from "./summaries.ts";
@@ -165,6 +165,71 @@ describe("sessions.list：清单的构建", () => {
     const third = await catalog.list();
     assert.deepEqual(world.tailReads, [touched]);
     assert.equal(byId(third.sessions, touched).lastLine, "新的最近一句");
+  });
+});
+
+describe("只读加法：型号与用量", () => {
+  const A = "50000000-0000-7000-8000-00000000000a";
+  const stats: AgentStats = {
+    tokens: { input: 100, output: 20, cacheRead: 30, cacheWrite: 5, total: 155 },
+    cost: 0.25,
+    contextUsage: { tokens: 1200, contextWindow: 200000, percent: 0.6 },
+  };
+
+  test("meta 有型号：summary 带 model / provider；导出会话的占位 provider 不给", async () => {
+    const world = worldOf([metaOf(A), metaOf("50000000-0000-7000-8000-00000000000b", { providerId: "orbita:unassigned", modelId: "unknown" })]);
+    const catalog = new MobileCatalog(depsOf(world));
+    const { sessions } = await catalog.list();
+    const mine = byId(sessions, A);
+    assert.equal(mine.model, "glm-5.3");
+    assert.equal(mine.provider, "zai");
+    const imported = byId(sessions, "50000000-0000-7000-8000-00000000000b");
+    assert.equal(imported.model, "unknown");
+    assert.equal("provider" in imported, false, "导入会话还没选渠道，不给 provider");
+  });
+
+  test("没有账本就不带 usage（不伪造 0）；有 meta.stats 就映射", async () => {
+    const withStats = metaOf(A, { stats });
+    const withoutStats = metaOf("50000000-0000-7000-8000-00000000000c");
+    const catalog = new MobileCatalog(depsOf(worldOf([withStats, withoutStats])));
+    const { sessions } = await catalog.list();
+    assert.deepEqual(byId(sessions, A).usage, {
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 5,
+      totalTokens: 155,
+      cost: 0.25,
+      contextTokens: 1200,
+      contextWindow: 200000,
+      contextPercent: 0.6,
+    });
+    const bare = byId(sessions, withoutStats.id);
+    assert.equal("usage" in bare, false, "没有账本就不带这个字段");
+  });
+
+  test("stats 事件比 meta.stats 新：增量推送里用事件里的那份", async () => {
+    const meta = metaOf(A, { stats: null });
+    const world = worldOf([meta]);
+    const catalog = new MobileCatalog(depsOf(world));
+    await catalog.list();
+    const pushes: { changed: SessionSummary[]; removed: string[] }[] = [];
+    catalog.subscribe((changed, removed) => pushes.push({ changed, removed }));
+    catalog.onAgentEvent({ type: "stats", sessionId: A, stats } as AgentEvent);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const pushed = pushes.at(-1)?.changed.find((session) => session.id === A);
+    assert.equal(pushed?.usage?.totalTokens, 155);
+    assert.equal(pushed?.usage?.contextPercent, 0.6);
+  });
+
+  test("上下文不知道：contextTokens / contextPercent 是 null，contextWindow 是 0（不编数）", async () => {
+    const unknown: AgentStats = { tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 }, cost: 0, contextUsage: null };
+    const catalog = new MobileCatalog(depsOf(worldOf([metaOf(A, { stats: unknown })])));
+    const usage = byId((await catalog.list()).sessions, A).usage;
+    assert.ok(usage !== undefined);
+    assert.equal(usage.contextTokens, null);
+    assert.equal(usage.contextWindow, 0);
+    assert.equal(usage.contextPercent, null);
   });
 });
 

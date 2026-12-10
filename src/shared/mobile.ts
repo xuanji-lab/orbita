@@ -171,6 +171,38 @@ export interface SessionSummary {
   updatedAt: number;
   /** 派出去的子会话里有几个还在跑 */
   childrenRunning: number;
+  /**
+   * 这条会话此刻用的模型 id（`SessionMeta.modelId`）；能力位 `summary.model`。
+   * 只是型号名，不带密钥、不带 provider 配置。旧 host 不带这个字段。
+   */
+  model?: string;
+  /**
+   * 服务商 id（`SessionMeta.providerId`）；与 `model` 同进同出。导入的会话还没选渠道时
+   * 是占位 id，不给这个字段（手机只显示「没有模型」）。
+   */
+  provider?: string;
+  /** 最近一份用量快照；能力位 `summary.usage`。没有账本（还没跑过 / 旧会话）就不带这个字段，不伪造 0 */
+  usage?: SessionUsage;
+}
+
+/**
+ * 一条会话的用量快照（从主进程缓存的 `AgentStats` 映射）。**缺数据就不给**：
+ * 整份 `usage` 不带，而不是填 0——0 在这里会被读成「真的没花」。
+ */
+export interface SessionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  /** 累计花费（美元）。provider 没有价目表时是 0——0 不是免费，是不知道 */
+  cost: number;
+  /** 上下文已用 token；压缩后到下一次模型响应之前是 null */
+  contextTokens: number | null;
+  /** 上下文窗口；0 = 不知道（别拿它算百分比） */
+  contextWindow: number;
+  /** 上下文占用百分比；null = 不知道 */
+  contextPercent: number | null;
 }
 
 /** 「agent 最近一句」的首行上限（字符） */
@@ -190,6 +222,30 @@ export interface TailEntry {
   steps?: number;
   /** process：其中几步没成 */
   failed?: number;
+  /** process：这一串里跑过的工具（短摘要，见 `TailToolSummary`）；能力位 `process.tools` */
+  tools?: TailToolSummary[];
+  /** process：这一串里最近一次 `update_plan` 的清单；能力位 `tail.plan` */
+  plan?: TailPlan;
+}
+
+/**
+ * 过程条目里一个工具的只读摘要。**绝不下发原始 input / result**：`summary` 只取结果的首行短句，
+ * 含路径、URL、密钥字样、@、环境变量赋值之类的一律不给（只有 name / status）。
+ */
+export interface TailToolSummary {
+  /** 工具名（截到 48 个字符） */
+  name: string;
+  /** `done`（跑完）/ `failed`（报错）/ `running`（还没落终态） */
+  status: string;
+  /** 首行短摘要，最多 60 个字符；没有安全摘要时缺席 */
+  summary?: string;
+}
+
+/** 过程条目上挂着的一张计划（只读；与桌面的计划面板同一份判据，不改 `steps` / `failed` 的语义） */
+export interface TailPlan {
+  items: { text: string; status: string; waitingFor?: string }[];
+  /** 有哪一步卡在「等」上时，它就是那一步等的短语（第一个 waiting 的项） */
+  waitingFor?: string;
 }
 
 export interface HostInfo {
@@ -214,6 +270,16 @@ export const MOBILE_FEATURES = {
   tailAnchor: "tail.anchor",
   /** `sessions.search` 方法：在清单窗口内按标题与消息正文全文搜索 */
   sessionsSearch: "sessions.search",
+  /** `SessionSummary.model` / `provider`：这条会话用的型号 */
+  summaryModel: "summary.model",
+  /** `SessionSummary.usage`：用量快照 */
+  summaryUsage: "summary.usage",
+  /** `TailEntry.plan`：过程条目上的计划清单 */
+  tailPlan: "tail.plan",
+  /** `assistant.delta` 通知：正在流式输出的回答增量 */
+  tailStream: "tail.stream",
+  /** `TailEntry.tools`：过程条目里每个工具的短摘要 */
+  processTools: "process.tools",
 } as const;
 
 export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
@@ -631,6 +697,14 @@ export interface MobileNotifications {
   "reply.sent": { requestId: string };
   /** 回复没发出去，或者 agent 那头这一轮没跑成 */
   "reply.failed": { requestId: string; error: MobileError };
+  /**
+   * 正在流式输出的回答增量（能力位 `tail.stream`），只发给 `tail.watch` 了这条会话的连接。
+   *
+   * `messageId` 是同一条回答的 id，`seq` 在一条回答内从 1 严格加 1，换一条回答（messageId 变了）
+   * 就重新从 1 起。增量按 50ms 合并，**可能丢帧的是中间过程，不是终态**：回答落定后照旧以
+   * `tail.changed` + 重新拉的 tail 为准，手机不该把增量缓冲区当成事实。
+   */
+  "assistant.delta": { sessionId: string; messageId: string; seq: number; delta: string };
   /** 电脑要退出了，别再重连 */
   "host.shutdown": Record<string, never>;
 }

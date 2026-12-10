@@ -18,12 +18,12 @@
  *
  * 纯核 + 依赖注入：不 import electron，`node --test` 直测。
  */
-import type { AgentEvent } from "../../shared/agent-ipc.ts";
-import { isRootSession, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
+import type { AgentEvent, AgentStats } from "../../shared/agent-ipc.ts";
+import { isRootSession, UNASSIGNED_PROVIDER_ID, type SessionMeta, type SessionRecord } from "../../shared/session.ts";
 import { planAwaitingIn } from "../../shared/plan.ts";
 import { lastAssistantLineOf, malformedMessageCount } from "../../shared/mobile-tail.ts";
 import { foldRevertRecords } from "../session/store.ts";
-import { deriveMobileSessionState, type SessionSummary } from "../../shared/mobile.ts";
+import { deriveMobileSessionState, type SessionSummary, type SessionUsage } from "../../shared/mobile.ts";
 
 /** 一次清单刷新最多现读几条会话的尾部 */
 const TAIL_READS_PER_LIST = 40;
@@ -68,6 +68,8 @@ export class MobileCatalog {
   private snapshot = new Map<string, SessionSummary>();
   private truncated = false;
   private readonly tailCache = new Map<string, TailFacts>();
+  /** 最近一次 stats 事件里的用量（比 meta.stats 新）；没收到过就用 meta.stats */
+  private readonly statsCache = new Map<string, AgentStats>();
   private readonly settled = new Set<string>();
   private readonly dirty = new Set<string>();
   private readonly watches = new Set<Watch>();
@@ -122,7 +124,12 @@ export class MobileCatalog {
       this.markDirty(sessionId);
       return;
     }
-    if (event.type === "stats" || event.type === "fileTurn" || event.type === "title" || event.type === "compaction") {
+    if (event.type === "stats") {
+      this.statsCache.set(sessionId, event.stats);
+      this.markDirty(sessionId);
+      return;
+    }
+    if (event.type === "fileTurn" || event.type === "title" || event.type === "compaction") {
       this.markDirty(sessionId);
       return;
     }
@@ -139,6 +146,7 @@ export class MobileCatalog {
   /** 会话被删：标脏后从快照拿掉，并给在看清单的手机推 removed */
   drop(sessionId: string): void {
     this.tailCache.delete(sessionId);
+    this.statsCache.delete(sessionId);
     this.settled.delete(sessionId);
     this.markDirty(sessionId);
   }
@@ -294,6 +302,7 @@ export class MobileCatalog {
   ): SessionSummary {
     const children = this.childRunningCount(meta.id);
     const ownPhase = this.deps.phaseOf(meta.id);
+    const usage = usageOf(this.statsCache.get(meta.id) ?? meta.stats);
     return {
       id: meta.id,
       title: meta.title,
@@ -309,6 +318,10 @@ export class MobileCatalog {
       lastLine: facts.lastLine,
       updatedAt: meta.updatedAt,
       childrenRunning: children,
+      // 只给型号名：不带密钥、不带 provider 配置。导入会话的占位 provider 不给（手机显示「没有模型」）
+      model: meta.modelId,
+      ...(meta.providerId === UNASSIGNED_PROVIDER_ID ? {} : { provider: meta.providerId }),
+      ...(usage === null ? {} : { usage }),
     };
   }
 
@@ -328,6 +341,25 @@ export class MobileCatalog {
     );
     return next;
   }
+}
+
+/**
+ * `AgentStats` → 手机的 `SessionUsage`。null 原样返回（不伪造 0）；上下文不知道时 `contextWindow` 给 0，
+ * 与 `contextTokens` / `contextPercent` 的 null 一起表示「不知道」。
+ */
+function usageOf(stats: AgentStats | null): SessionUsage | null {
+  if (stats === null) return null;
+  return {
+    inputTokens: stats.tokens.input,
+    outputTokens: stats.tokens.output,
+    cacheReadTokens: stats.tokens.cacheRead,
+    cacheWriteTokens: stats.tokens.cacheWrite,
+    totalTokens: stats.tokens.total,
+    cost: stats.cost,
+    contextTokens: stats.contextUsage?.tokens ?? null,
+    contextWindow: stats.contextUsage?.contextWindow ?? 0,
+    contextPercent: stats.contextUsage?.percent ?? null,
+  };
 }
 
 /** 每条根会话有几个子会话此刻在跑 */

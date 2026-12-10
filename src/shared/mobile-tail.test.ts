@@ -58,7 +58,18 @@ describe("尾部折成条目", () => {
     assert.deepEqual(entries, [
       { id: "u1", at: 1, kind: "user", text: "帮我看一下这个文件" },
       { id: "a1", at: 2, kind: "assistant", text: "我先读一下" },
-      { id: "t3", at: 5, kind: "process", steps: 3, failed: 1 },
+      {
+        id: "t3",
+        at: 5,
+        kind: "process",
+        steps: 3,
+        failed: 1,
+        tools: [
+          { name: "read", status: "done" },
+          { name: "read", status: "done" },
+          { name: "read", status: "failed" },
+        ],
+      },
       { id: "a2", at: 6, kind: "assistant", text: "看完了，第二行有个错别字。" },
     ]);
   });
@@ -83,9 +94,20 @@ describe("尾部折成条目", () => {
     ]);
     assert.deepEqual(entries, [
       { id: "u1", at: 1, kind: "user", text: "看看这个" },
-      { id: "t3", at: 6, kind: "process", steps: 3, failed: 0 },
+      {
+        id: "t3",
+        at: 6,
+        kind: "process",
+        steps: 3,
+        failed: 0,
+        tools: [
+          { name: "read", status: "done" },
+          { name: "read", status: "done" },
+          { name: "read", status: "done" },
+        ],
+      },
       { id: "a3", at: 7, kind: "assistant", text: "先到这里，我再查一下" },
-      { id: "t4", at: 8, kind: "process", steps: 1, failed: 0 },
+      { id: "t4", at: 8, kind: "process", steps: 1, failed: 0, tools: [{ name: "read", status: "done" }] },
       { id: "a4", at: 9, kind: "assistant", text: "查完了。" },
     ]);
   });
@@ -101,8 +123,8 @@ describe("尾部折成条目", () => {
     const entries = tailEntriesOf([user("u1", 1), ran("t1", 2), ...skipped, compacted("c1", 15), ran("t2", 16), said("a1", 17, "好")]);
     assert.deepEqual(entries, [
       { id: "u1", at: 1, kind: "user", text: "看看这个" },
-      { id: "t1", at: 2, kind: "process", steps: 1, failed: 0 },
-      { id: "t2", at: 16, kind: "process", steps: 1, failed: 0 },
+      { id: "t1", at: 2, kind: "process", steps: 1, failed: 0, tools: [{ name: "read", status: "done" }] },
+      { id: "t2", at: 16, kind: "process", steps: 1, failed: 0, tools: [{ name: "read", status: "done" }] },
       { id: "a1", at: 17, kind: "assistant", text: "好" },
     ]);
   });
@@ -160,7 +182,7 @@ describe("转录里的坏记录", () => {
     assert.deepEqual(tailEntriesOf(records), [
       { id: "u1", at: 1, kind: "user", text: "看看这个" },
       { id: "a1", at: 2, kind: "assistant", text: "好的那句" },
-      { id: "t2", at: 4, kind: "process", steps: 2, failed: 0 },
+      { id: "t2", at: 4, kind: "process", steps: 2, failed: 0, tools: [{ name: "read", status: "done" }, { name: "read", status: "done" }] },
       { id: "a2", at: 5, kind: "assistant", text: "做完了" },
     ]);
   });

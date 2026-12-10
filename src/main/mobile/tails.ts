@@ -20,6 +20,11 @@ import { foldRevertRecords, type TailReadOptions, type TailWindow } from "../ses
 
 const MAX_BACK_WINDOWS = 8;
 const FLUSH_DELAY_MS = 400;
+/**
+ * 流式增量的合并窗口（毫秒）：50ms = 最多 20 帧/秒。中间帧可以丢，
+ * 终态永远以 `tail.changed` + 重拉的 tail 为准。
+ */
+const DELTA_FLUSH_MS = 50;
 
 export interface TailsDeps {
   tailWindow(id: string, options: TailReadOptions): Promise<TailWindow | null>;
@@ -35,6 +40,17 @@ export interface TailPage {
 
 interface Watch {
   send(sessionId: string, rev: number): void;
+  /** 流式增量（能力位 `tail.stream`）；不给就是不收这条会话的增量 */
+  delta?: (sessionId: string, messageId: string, seq: number, delta: string) => void;
+}
+
+/** 一条正在流式输出的回答在当前合并窗口里攒下的东西 */
+interface StreamState {
+  messageId: string;
+  /** 已发出的增量帧数（下一条的 seq） */
+  seq: number;
+  pending: string;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 export class MobileTails {
@@ -42,6 +58,8 @@ export class MobileTails {
   private readonly revs = new Map<string, number>();
   private readonly dirty = new Set<string>();
   private readonly watches = new Map<string, Set<Watch>>();
+  /** 每条会话的流式合并状态（只在有人看这条会话时存在） */
+  private readonly streams = new Map<string, StreamState>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private loads: Promise<unknown> = Promise.resolve();
 
@@ -113,8 +131,8 @@ export class MobileTails {
   }
 
   /** 同一条连接对同一条会话重复 watch 由调用方幂等；这里每个 Watch 是一份独立订阅 */
-  watch(sessionId: string, send: Watch["send"]): () => void {
-    const watch: Watch = { send };
+  watch(sessionId: string, send: Watch["send"], delta?: Watch["delta"]): () => void {
+    const watch: Watch = delta === undefined ? { send } : { send, delta };
     let set = this.watches.get(sessionId);
     if (set === undefined) {
       set = new Set();
@@ -123,7 +141,13 @@ export class MobileTails {
     set.add(watch);
     return () => {
       set.delete(watch);
-      if (set.size === 0) this.watches.delete(sessionId);
+      if (set.size === 0) {
+        this.watches.delete(sessionId);
+        // 没人看了：未发的那一段丢掉，定时器也收掉（它只服务于流式展示）
+        const state = this.streams.get(sessionId);
+        if (state?.timer != null) clearTimeout(state.timer);
+        this.streams.delete(sessionId);
+      }
     };
   }
 
@@ -131,6 +155,14 @@ export class MobileTails {
   onAgentEvent(event: AgentEvent): void {
     if (!("sessionId" in event) || event.sessionId === null) return;
     const sessionId = event.sessionId;
+    // 流式回答的文字增量：只收敛给正在看这条会话的连接，没人看就不攒
+    if (event.type === "progress" && event.progress.type === "assistant_delta") {
+      const delta = event.progress;
+      if (delta.kind !== "text" || delta.delta === "") return;
+      if (!this.watches.has(sessionId)) return;
+      this.pushDelta(sessionId, delta.messageId, delta.delta);
+      return;
+    }
     const terminalRecord =
       event.type === "fileTurn" ||
       event.type === "compaction" ||
@@ -139,12 +171,61 @@ export class MobileTails {
         ((event.progress.type === "item_finished" && event.progress.item.role === "assistant") ||
           (event.progress.type === "item_started" && event.progress.item.role === "user")));
     if (!terminalRecord || !this.watches.has(sessionId)) return;
+    // 一条回答落定了：先把攒着的最后一段增量发掉，再让 tail.changed 收拾终态
+    const state = this.streams.get(sessionId);
+    if (state !== undefined) {
+      if (state.timer != null) clearTimeout(state.timer);
+      state.timer = null;
+      this.flushDelta(sessionId, state);
+    }
     this.dirty.add(sessionId);
     if (this.flushTimer !== null) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.flush().catch((cause: unknown) => console.error("[mobile] tail.changed 刷新失败", cause));
     }, FLUSH_DELAY_MS);
+  }
+
+  /** 攒一段增量；50ms 合并成一帧发（seq 按 messageId 重置） */
+  private pushDelta(sessionId: string, messageId: string, delta: string): void {
+    let state = this.streams.get(sessionId);
+    if (state === undefined) {
+      state = { messageId, seq: 0, pending: "", timer: null };
+      this.streams.set(sessionId, state);
+    } else if (state.messageId !== messageId) {
+      // 换了一条回答：旧的那条先把尾巴发完，seq 从 1 重新起
+      if (state.timer != null) clearTimeout(state.timer);
+      state.timer = null;
+      this.flushDelta(sessionId, state);
+      state.messageId = messageId;
+      state.seq = 0;
+    }
+    state.pending += delta;
+    if (state.timer !== null) return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      this.flushDelta(sessionId, state);
+    }, DELTA_FLUSH_MS);
+    state.timer.unref?.();
+  }
+
+  private flushDelta(sessionId: string, state: StreamState): void {
+    const delta = state.pending;
+    if (delta === "") return;
+    state.pending = "";
+    state.seq += 1;
+    const seq = state.seq;
+    const messageId = state.messageId;
+    const set = this.watches.get(sessionId);
+    if (set === undefined) return;
+    for (const watch of set) {
+      if (watch.delta === undefined) continue;
+      try {
+        watch.delta(sessionId, messageId, seq, delta);
+      } catch (cause) {
+        console.error("[mobile] assistant.delta 没送出去", cause);
+      }
+    }
   }
 
   private async flush(): Promise<void> {
