@@ -20,6 +20,9 @@
  * 全局搜索入口：电脑支持 `sessions.search` 时，清单顶部常驻一行「搜索全部消息」（不要求先有本地
  * 查询词，空输入也能进搜索页）；本地搜索有词时那一行带上当前词。
  *
+ * 新建任务入口：电脑支持 `sessions.start` 时，清单顶部（本地搜索收起）有一行 lucide plus +
+ * 「新建任务」；旧电脑不出现。超时（电脑建好了、清单还没推到）的一句话由父页面传进来，可收起。
+ *
  * 下拉刷新：清单顶部下拉触发一次 `Controller.refreshSessions`（同一套 2.1s 限速，不另发请求）；
  * 断线 / 失败 / 已有一次在跑各给一行轻提示，不假装成功。
  *
@@ -107,7 +110,17 @@ export struct ListScreen {
   @Prop lastSyncAt: number = 0;
   /** 电脑支持 `sessions.search`：本地查询≥ 2 字时在结果末尾给一个「在全部消息里搜」 */
   @Prop canSearchAll: boolean = false;
+  /** 电脑支持 `sessions.start`：清单顶部给「新建任务」入口（旧电脑不出现） */
+  @Prop canStartTask: boolean = false;
+  /** 新建任务超时后的一句提示（'' = 不显示）：已建好、清单刷新后出现 */
+  @Prop newTaskPending: string = '';
   onOpenSession: (id: string) => void = () => {
+  };
+  /** 点「新建任务」：父页面打开新建页 */
+  onNewTask: () => void = () => {
+  };
+  /** 收起新建任务的超时提示 */
+  onDismissNewTaskPending: () => void = () => {
   };
   /** 进搜索页，用当前本地查询词去搜电脑上的全部消息 */
   onSearchAll: (query: string) => void = () => {
@@ -806,6 +819,59 @@ export struct ListScreen {
     .alignItems(VerticalAlign.Center)
   }
 
+  /** 新建任务入口：lucide plus + 主墨文字（只在电脑支持 `sessions.start` 时出现） */
+  @Builder
+  newTaskRow() {
+    Row({ space: Metrics.s2 }) {
+      Row() {
+        Icon({ name: 'plus', side: Metrics.iconBase, color: paletteOf(this.dark).textSecondary })
+      }
+      .width(Metrics.iconBase).justifyContent(FlexAlign.Start).alignItems(VerticalAlign.Center)
+      Text(Copy.newTask)
+        .fontSize(Metrics.fontSizeBase)
+        .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+        .fontWeight(Metrics.weightMedium)
+        .fontColor(paletteOf(this.dark).textPrimary)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: TOUCH })
+    .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s1, bottom: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.onNewTask();
+    })
+    .accessibilityText(Copy.newTask)
+  }
+
+  /** 新建任务超时（电脑建了、清单还没推到）：回清单后留一句，可收起 */
+  @Builder
+  newTaskPendingRow() {
+    Row({ space: Metrics.s2 }) {
+      Icon({ name: 'clock', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+      Text(this.newTaskPending)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontColor(paletteOf(this.dark).textSecondary)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+      Row() {
+        Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+      }
+      .width(TOUCH)
+      .height(TOUCH)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onDismissNewTaskPending();
+      })
+      .accessibilityText(Copy.dismiss)
+    }
+    .width('100%')
+    .padding({ left: Metrics.s4, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column() {
       HostBar({
@@ -831,6 +897,16 @@ export struct ListScreen {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroller) {
           Column() {
+            // 新建任务的超时提示（一行；清单刷新过或点 x 收起）
+            if (this.newTaskPending !== '') {
+              this.newTaskPendingRow()
+            }
+
+            // 新建任务入口（能力位 `sessions.start`；本地搜索时收起，不抢结果）
+            if (this.canStartTask && !this.searching()) {
+              this.newTaskRow()
+            }
+
             // 全局搜索常驻入口：不要求先有本地查询词，空输入也能进去
             if (this.canSearchAll && !this.searching()) {
               this.foldRow('search', Copy.searchAllEntry, () => {

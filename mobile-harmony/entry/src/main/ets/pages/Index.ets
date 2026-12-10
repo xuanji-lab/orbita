@@ -32,12 +32,15 @@ import {
   CancelOutcome,
   ChatSlot,
   Controller,
+  Copy,
   Feature,
   PendingReply,
   SearchHit,
   SendProblem,
   SessionSummary,
+  StartResult,
   TailEntry,
+  WorkspaceOption,
   modelLabel,
   paletteOf,
   usageLabel,
@@ -153,6 +156,16 @@ struct Index {
   @State recentSearches: string[] = [];
   /** 设置页开着没有（导航在 AppShell 里收敛） */
   @State settingsOpen: boolean = false;
+  /** 新建任务页开着没有（导航在 AppShell 里收敛） */
+  @State newTaskOpen: boolean = false;
+  /** 新建任务超时后清单上的一句提示（'' = 不显示） */
+  @State newTaskNotice: string = '';
+  /** 电脑支持 `sessions.start` / `workspaces.list`（旧电脑两个入口都隐藏） */
+  @State canStartTask: boolean = false;
+  @State canPickWorkspace: boolean = false;
+  @State newTaskWorkspaces: WorkspaceOption[] = [];
+  @State newTaskWorkspacesState: string = 'idle';
+  @State newTaskWorkspacesError: string = '';
   /** 通知权限：查到了没有 / 开着没有（设置页展示状态） */
   @State notifyKnown: boolean = false;
   @State notifyOn: boolean = false;
@@ -185,6 +198,8 @@ struct Index {
   private pendingNotifySession: string = '';
   /** 回前台等清单刷新：记下离开时的 `listSeq`，前进后才做补报（-1 = 不在等） */
   private recapFromSeq: number = -1;
+  /** 新建任务超时提示在一个 `listSeq` 之前设下：清单真刷过就把提示收起（-1 = 没有提示） */
+  private newTaskNoticeSeq: number = -1;
   /** 已经记进「最近搜索」的查询词（同一份结果不重复插） */
   private lastRecentQuery: string = '';
   /** 等清单刷新的截止时刻：过了就不再补报（免得几分钟后才到的一次推送被当成「离开期间」） */
@@ -436,6 +451,16 @@ struct Index {
     this.canUsage = state.features.includes(Feature.SummaryUsage);
     this.canPlan = state.features.includes(Feature.TailPlan);
     this.canTools = state.features.includes(Feature.ProcessTools);
+    this.canStartTask = state.features.includes(Feature.SessionsStart);
+    this.canPickWorkspace = state.features.includes(Feature.WorkspacesList);
+    this.newTaskWorkspaces = state.workspaces;
+    this.newTaskWorkspacesState = state.workspacesState;
+    this.newTaskWorkspacesError = state.workspacesError;
+    // 新建任务超时提示：清单真刷过一次（新会话已经进来）就收起，不再挂着旧话
+    if (this.newTaskNotice !== '' && this.newTaskNoticeSeq >= 0 && state.listSeq > this.newTaskNoticeSeq) {
+      this.newTaskNotice = '';
+      this.newTaskNoticeSeq = -1;
+    }
     // 搜索页：只读 Controller 的那一份（防抖 / 分页 / 陈旧都在那边）
     this.searchOpen = state.search.open;
     this.searchQuery = state.search.query;
@@ -453,6 +478,7 @@ struct Index {
     // 没配对（解除配对 / 电脑踢掉）：设置页不该留在屏幕上
     if (state.phase !== 'main') {
       this.settingsOpen = false;
+      this.newTaskOpen = false;
     }
 
     // 通知：先观察这次状态（后台完成 / 等你 / 出错），再把已经不再需要的槽收掉
@@ -758,6 +784,47 @@ struct Index {
     this.settingsOpen = false;
   }
 
+  /** 清单顶部「新建任务」：打开新建页（设置开着时先收起，别让两页抢右栏） */
+  private openNewTask(): void {
+    this.settingsOpen = false;
+    this.newTaskOpen = true;
+  }
+
+  /** 新建页返回 / 成功 / 超时后关页 */
+  private closeNewTask(): void {
+    this.newTaskOpen = false;
+  }
+
+  /** 新建任务：交给 Controller（trim、requestId、等新会话、超时刷新都在那边） */
+  private startTask(text: string, workspaceId: string): Promise<StartResult> {
+    if (this.controller === null) {
+      return Promise.resolve(StartResult.fail('offline'));
+    }
+    // 上一轮的超时提示不再挂着（这次要么进新会话，要么会换一句新的）
+    this.newTaskNotice = '';
+    this.newTaskNoticeSeq = -1;
+    return this.controller.startTask(text, workspaceId);
+  }
+
+  /** 新建任务超时（电脑建了、清单还没推到）：回清单并留一句提示（刷新由 Controller 触发） */
+  private newTaskPending(): void {
+    this.newTaskOpen = false;
+    this.newTaskNotice = Copy.newTaskPending;
+    this.newTaskNoticeSeq = this.controller === null ? -1 : this.controller.getState().listSeq;
+  }
+
+  private dismissNewTaskNotice(): void {
+    this.newTaskNotice = '';
+    this.newTaskNoticeSeq = -1;
+  }
+
+  /** 重读工作区清单（新建页里的「重试」） */
+  private retryWorkspaces(): void {
+    if (this.controller !== null) {
+      this.controller.listWorkspaces();
+    }
+  }
+
   /** 只清手机内存里的对话缓存（凭据 / 已读记录 / 草稿都不动，由 Controller 保证） */
   private clearCache(): void {
     if (this.controller !== null) {
@@ -929,6 +996,12 @@ struct Index {
           chatLive: this.chatLive,
           canPlan: this.canPlan,
           canTools: this.canTools,
+          canStartTask: this.canStartTask,
+          newTaskPending: this.newTaskNotice,
+          canPickWorkspace: this.canPickWorkspace,
+          newTaskWorkspaces: this.newTaskWorkspaces,
+          newTaskWorkspacesState: this.newTaskWorkspacesState,
+          newTaskWorkspacesError: this.newTaskWorkspacesError,
           chatHasMore: this.chatHasMore,
           chatLoading: this.chatLoading,
           chatLoadingOlder: this.chatLoadingOlder,
@@ -951,6 +1024,7 @@ struct Index {
           searchPartialSessions: this.searchPartialSessions,
           recentSearches: this.recentSearches,
           settingsOpen: this.settingsOpen,
+          newTaskOpen: this.newTaskOpen,
           notifyKnown: this.notifyKnown,
           notifyOn: this.notifyOn,
           cacheSessions: this.cacheSessions,
@@ -1025,6 +1099,22 @@ struct Index {
           },
           onDismissRecap: (): void => {
             this.dismissRecap();
+          },
+          onNewTask: (): void => {
+            this.openNewTask();
+          },
+          onNewTaskClose: (): void => {
+            this.closeNewTask();
+          },
+          onStartTask: (text: string, workspaceId: string): Promise<StartResult> => this.startTask(text, workspaceId),
+          onNewTaskPending: (): void => {
+            this.newTaskPending();
+          },
+          onRetryWorkspaces: (): void => {
+            this.retryWorkspaces();
+          },
+          onDismissNewTaskPending: (): void => {
+            this.dismissNewTaskNotice();
           },
         })
         .width('100%')

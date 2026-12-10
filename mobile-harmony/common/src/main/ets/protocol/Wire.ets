@@ -36,12 +36,17 @@ const OFFER_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 /** 设备 id：同上 */
 const DEVICE_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 
-/** 手机能调的方法——只有这些（`reply.cancel` / `sessions.search` 要能力位放行才发） */
+/**
+ * 手机能调的方法——只有这些（`reply.cancel` / `sessions.search` / `workspaces.list` /
+ * `sessions.start` 要能力位放行才发）
+ */
 export const MOBILE_METHODS: string[] = [
   'sessions.list',
   'sessions.watch',
   'sessions.unwatch',
   'sessions.search',
+  'workspaces.list',
+  'sessions.start',
   'tail.load',
   'tail.watch',
   'tail.unwatch',
@@ -101,6 +106,10 @@ export class Feature {
   static readonly TailStream: string = 'tail.stream';
   /** `TailEntry.tools`：过程条目里每个工具的短摘要 */
   static readonly ProcessTools: string = 'process.tools';
+  /** `workspaces.list`：新建任务时能选的工作区清单 */
+  static readonly WorkspacesList: string = 'workspaces.list';
+  /** `sessions.start`：新建一条根会话并开第一轮 */
+  static readonly SessionsStart: string = 'sessions.start';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
@@ -226,6 +235,22 @@ export interface PingResult {
 /** `reply.cancel` 的结果：`false` 不是错误，代表「现在队列里没有它了」 */
 export interface ReplyCancelResult {
   cancelled: boolean;
+}
+
+/** 一个可选的工作区（`workspaces.list` 的条目）：只有 id 与显示名，没有路径 */
+export interface WorkspaceOption {
+  id: string;
+  name: string;
+}
+
+/** `workspaces.list` 的结果 */
+export interface WorkspacesListResult {
+  workspaces: WorkspaceOption[];
+}
+
+/** `sessions.start` 的结果：新会话的 id（首句已经在开轮时发出去了） */
+export interface StartTaskResult {
+  sessionId: string;
 }
 
 /** 一条命中片段（搜索）：`entryId` 可直接当 `tail.load` 的 `anchor` */
@@ -403,6 +428,7 @@ interface RawFields {
   cost?: Object;
   summary?: Object;
   status?: Object;
+  workspaces?: Object;
 }
 
 function parseObject(text: string): RawFields | null {
@@ -1007,6 +1033,53 @@ export function replyCancelOf(value: Object | null | undefined): ReplyCancelResu
   }
   const cancelled = boolOf(fields.cancelled);
   return cancelled === null ? null : { cancelled };
+}
+
+/** 一个工作区选项；id / 名字缺一个就丢掉这一条（其余照收，不拖垮整页） */
+export function workspaceOptionOf(value: Object | null | undefined): WorkspaceOption | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const id = stringOf(fields.id);
+  const name = stringOf(fields.name);
+  if (id === null || id === '' || name === null || name === '') {
+    return null;
+  }
+  return { id, name };
+}
+
+/** `workspaces.list` 的结果：容器形状不对回 null；条目坏一条只丢一条 */
+export function workspacesListOf(value: Object | null | undefined): WorkspacesListResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const raw = arrayOf(fields.workspaces);
+  if (raw === null) {
+    return null;
+  }
+  const workspaces: WorkspaceOption[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const option = workspaceOptionOf(raw[i]);
+    if (option !== null) {
+      workspaces.push(option);
+    }
+  }
+  return { workspaces };
+}
+
+/** `sessions.start` 的结果：`sessionId` 非空才算数 */
+export function startTaskOf(value: Object | null | undefined): StartTaskResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const sessionId = stringOf(fields.sessionId);
+  if (sessionId === null || sessionId === '') {
+    return null;
+  }
+  return { sessionId };
 }
 
 /** 一条命中片段；形状不对回 null（由调用方丢掉这一条，不拖垮整页） */
