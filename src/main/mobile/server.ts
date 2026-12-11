@@ -1,9 +1,9 @@
 /**
- * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十六个方法的分发。
+ * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十八个方法的分发。
  *
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
- *   列出的十六个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
+ *   列出的十八个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
  * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手只认原生
  *   客户端（见 `verifyClient` 的注释：浏览器网页能跨源连 WebSocket，鸿蒙原生客户端清不掉
  *   Origin，用自定义握手头区分）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
@@ -57,8 +57,9 @@ import type { MobileSearch } from "./search.ts";
 import type { MobileStore } from "./store.ts";
 import { mobileSettingsOf, toMobileDevice } from "./store.ts";
 import type { ReplyQueue, ReplySubmit } from "./replies.ts";
-import type { MobileTasks, StartTaskOutcome } from "./tasks.ts";
+import type { MobileTasks, StartTaskInput, StartTaskOutcome } from "./tasks.ts";
 import type { MobileAttachments } from "./attachments.ts";
+import type { MobileUploads, StagedUpload } from "./uploads.ts";
 
 export interface MobileServerDeps {
   store: MobileStore;
@@ -70,6 +71,8 @@ export interface MobileServerDeps {
   tasks: MobileTasks;
   /** 会话附件（`attachments.list` / `attachments.chunk`）：只读，分片读图片 */
   attachments: MobileAttachments;
+  /** 新会话首轮的上传暂存（`uploads.create` / `uploads.chunk` + `sessions.start` 的 uploadIds） */
+  uploads: MobileUploads;
   isRunning(sessionId: string): boolean;
   abort(sessionId: string): Promise<void>;
   setUnread(id: string, unread: null): Promise<void>;
@@ -551,7 +554,7 @@ export class MobileServer {
     this.startLoopMonitor();
   }
 
-  // ———————————————————— 十六个方法 ————————————————————
+  // ———————————————————— 十八个方法 ————————————————————
 
   private async dispatch(conn: Connection, request: MobileRequest): Promise<void> {
     const deviceId = conn.deviceId;
@@ -590,9 +593,20 @@ export class MobileServer {
             : errorReply(id, previous.code, previous.message);
         }
         if (!this.admit(deviceId, "sessions.start")) return errorReply(id, "busy", "开任务太勤了，歇一分钟");
-        const { text, workspaceId } = request.params;
+        const { text, workspaceId, uploadIds } = request.params;
+        // 去重检查之后、tasks.start 之前 claim：全部存在、都属于这台设备、都已收齐才往下走。
+        // claim 失败（not_found / too_large / bad_request）不落去重表，手机修好之后可以重试同一个 requestId
+        let uploads: StagedUpload[] = [];
+        if (uploadIds !== undefined && uploadIds.length > 0) {
+          const claimed = await this.deps.uploads.claim(deviceId, uploadIds);
+          if (!claimed.ok) return errorReply(id, claimed.code, claimed.message);
+          uploads = claimed.uploads;
+        }
+        const startInput: StartTaskInput = { text };
+        if (workspaceId !== undefined) startInput.workspaceId = workspaceId;
+        if (uploads.length > 0) startInput.uploads = uploads;
         // Promise 在第一次调用时就进表：两帧背靠背到达也不会各开一条
-        const pending = this.deps.tasks.start(workspaceId === undefined ? { text } : { text, workspaceId });
+        const pending = this.deps.tasks.start(startInput);
         table.set(request.params.requestId, { at: this.deps.now(), outcome: pending });
         let outcome: StartTaskOutcome;
         try {
@@ -602,10 +616,28 @@ export class MobileServer {
           throw cause;
         }
         if (!outcome.ok) return errorReply(id, outcome.code, outcome.message);
+        // 开轮成功才丢暂存；失败保留，手机可以重试。丢失败不影响已经开起来的那一轮
+        if (uploadIds !== undefined && uploadIds.length > 0) {
+          try {
+            await this.deps.uploads.discard(uploadIds);
+          } catch (cause) {
+            console.warn("[mobile] 暂存文件没删干净", cause);
+          }
+        }
         // 此刻 meta 可能还没落盘（settleFirstTurn 在 agent 应答之后）：让清单补标几次，
         // 不靠后续 agent 事件碰运气（2026-12-10 PR-5 验收 P2-2）
         this.deps.catalog.noteStarted(outcome.sessionId);
         return okReply(id, { sessionId: outcome.sessionId });
+      }
+      case "uploads.create": {
+        if (!this.admit(deviceId, "uploads.create")) return errorReply(id, "busy", "开始上传太勤了，歇一分钟");
+        const outcome = await this.deps.uploads.create(deviceId, request.params);
+        return outcome.ok ? okReply(id, { uploadId: outcome.uploadId }) : errorReply(id, outcome.code, outcome.message);
+      }
+      case "uploads.chunk": {
+        if (!this.admit(deviceId, "uploads.chunk")) return errorReply(id, "busy", "传得太快了，缓一下");
+        const outcome = await this.deps.uploads.chunk(deviceId, request.params);
+        return outcome.ok ? okReply(id, { received: outcome.received }) : errorReply(id, outcome.code, outcome.message);
       }
       case "attachments.list": {
         const sessionId = request.params.sessionId;

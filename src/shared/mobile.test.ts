@@ -112,7 +112,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十六个方法，手机只能调这些", () => {
+  test("十八个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -125,6 +125,8 @@ describe("方法名单与出站构造", () => {
       "sessions.search",
       "workspaces.list",
       "sessions.start",
+      "uploads.create",
+      "uploads.chunk",
       "attachments.list",
       "attachments.chunk",
       "stop",
@@ -133,7 +135,7 @@ describe("方法名单与出站构造", () => {
     ]);
   });
 
-  test("能力位：reply.cancel / tail.anchor / sessions.search / 新建任务 + 只读加法；限速按设计写死", () => {
+  test("能力位：reply.cancel / tail.anchor / sessions.search / 新建任务 / 上传 + 只读加法；限速按设计写死", () => {
     assert.deepEqual(Object.values(MOBILE_FEATURES), [
       "reply.cancel",
       "tail.anchor",
@@ -146,6 +148,7 @@ describe("方法名单与出站构造", () => {
       "tail.stream",
       "process.tools",
       "session.attachments",
+      "attachments.upload",
     ]);
     assert.deepEqual([...MOBILE_HOST_FEATURES], [
       "reply.cancel",
@@ -159,6 +162,7 @@ describe("方法名单与出站构造", () => {
       "tail.stream",
       "process.tools",
       "session.attachments",
+      "attachments.upload",
     ]);
     // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
@@ -166,6 +170,7 @@ describe("方法名单与出站构造", () => {
     assert.equal(MOBILE_FEATURES.sessionsSearch, "sessions.search");
     assert.equal(MOBILE_FEATURES.workspacesList, "workspaces.list");
     assert.equal(MOBILE_FEATURES.sessionsStart, "sessions.start");
+    assert.equal(MOBILE_FEATURES.attachmentsUpload, "attachments.upload");
     // 只读加法：这些不是方法，不进 MOBILE_METHODS（旧手机不认识直接忽略）
     assert.equal(MOBILE_FEATURES.summaryModel, "summary.model");
     assert.equal(MOBILE_FEATURES.summaryUsage, "summary.usage");
@@ -179,10 +184,14 @@ describe("方法名单与出站构造", () => {
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsSearch));
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.workspacesList));
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsStart));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes("uploads.create"));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes("uploads.chunk"));
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["workspaces.list"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.start"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["uploads.create"], [10, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["uploads.chunk"], [12, 1_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.list"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.chunk"], [5, 1_000]);
   });

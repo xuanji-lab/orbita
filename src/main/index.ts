@@ -142,6 +142,7 @@ import { MobileServer } from "./mobile/server.ts";
 import { MobileStore } from "./mobile/store.ts";
 import { MobileTails } from "./mobile/tails.ts";
 import { MobileTasks } from "./mobile/tasks.ts";
+import { MobileUploads } from "./mobile/uploads.ts";
 import { devDataDirs } from "./data-dirs.ts";
 import { ProviderStore } from "./provider/store.ts";
 import { createDoubaoProtocol } from "./voice/doubao-protocol.ts";
@@ -1446,6 +1447,7 @@ void app.whenReady().then(async () => {
     replies: mobileReplies,
     tasks: mobileTasks,
     attachments: new MobileAttachments({ attachmentsRoot: (id) => sessions.attachmentsPath(id) }),
+    uploads: new MobileUploads({ rootDir: join(configDir, "mobile-uploads") }),
     isRunning: (id) => phases.isRunning(id),
     abort: (sessionId) => agentHost.abort(sessionId),
     setUnread: (id, unread) => sessions.setUnread(id, unread),

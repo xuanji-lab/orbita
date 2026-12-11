@@ -28,9 +28,11 @@ import {
   MOBILE_PROTOCOL_VERSION,
   MOBILE_REQUEST_ID_MAX,
   MOBILE_SEARCH,
+  MOBILE_UPLOAD,
   isBindableAddress,
   isMobilePort,
   isSafeAttachmentName,
+  isSafeUploadName,
 } from "./mobile.ts";
 import { SESSION_ID_PATTERN } from "./session.ts";
 
@@ -164,6 +166,20 @@ const deviceIdOf = (value: unknown, name = "d"): Checked<string> =>
   stringOf(value, name, { max: 32, pattern: MOBILE_CRYPTO.deviceIdPattern });
 /** 解码后恰好 `bytes` 字节的 base64（定长，长度不对是形状错） */
 const fixedB64 = (value: unknown, name: string, bytes: number): Checked<string> => b64Of(value, name, { exactly: bytes });
+
+/** `uploadIds`：0–10 个 32 位小写十六进制，不能重复。空数组合法（等价于不带） */
+function uploadIdsOf(raw: unknown): Checked<string[]> {
+  if (!Array.isArray(raw)) return bad('"uploadIds" must be an array');
+  if (raw.length > MOBILE_UPLOAD.maxIdsPerStart) return tooLarge(`"uploadIds" has more than ${MOBILE_UPLOAD.maxIdsPerStart} entries`);
+  const ids: string[] = [];
+  for (const value of raw) {
+    const id = stringOf(value, "uploadIds[]", { max: 32, pattern: MOBILE_UPLOAD.idPattern });
+    if (!id.ok) return id;
+    if (ids.includes(id.value)) return bad('"uploadIds" contains duplicates');
+    ids.push(id.value);
+  }
+  return { ok: true, value: ids };
+}
 
 // ————————————————————————————————————————————————————————————————
 // 帧
@@ -341,20 +357,63 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       return ok({ id, method, params: { sessionId: sessionId.value, text: text.value, requestId: requestId.value } });
     }
     case "sessions.start": {
-      // 与 `reply` 同一套正文校验：trim 后 1–4000 码点、多行允许、不接子会话投递信封
-      const fields = fieldsOf(raw, ["text", "requestId"], ["workspaceId"]);
+      // 与 `reply` 同一套正文校验：trim 后 1–4000 码点、多行允许、不接子会话投递信封。
+      // **带 uploadIds 时 text 允许空串**——只发一张图 / 一个文件也是一句完整的话；两者都空拒。
+      const fields = fieldsOf(raw, ["text", "requestId"], ["workspaceId", "uploadIds"]);
       if (!fields.ok) return fields;
-      const text = stringOf(fields.value["text"], "text", { max: MOBILE_LIMITS.replyText, min: 1, trim: true, multiline: true });
+      let uploadIds: string[] | undefined;
+      if (fields.value["uploadIds"] !== undefined) {
+        const ids = uploadIdsOf(fields.value["uploadIds"]);
+        if (!ids.ok) return ids;
+        uploadIds = ids.value;
+      }
+      const hasUploads = uploadIds !== undefined && uploadIds.length > 0;
+      const text = stringOf(fields.value["text"], "text", {
+        max: MOBILE_LIMITS.replyText,
+        min: hasUploads ? 0 : 1,
+        trim: true,
+        multiline: true,
+      });
       if (!text.ok) return text;
-      if (CHANNEL_ENVELOPE.test(text.value)) return bad('"text" looks like a channel delivery envelope');
+      if (text.value !== "" && CHANNEL_ENVELOPE.test(text.value)) return bad('"text" looks like a channel delivery envelope');
       const requestId = stringOf(fields.value["requestId"], "requestId", { max: MOBILE_LIMITS.requestId, min: 1 });
       if (!requestId.ok) return requestId;
-      if (fields.value["workspaceId"] === undefined) {
-        return ok({ id, method, params: { text: text.value, requestId: requestId.value } });
+      const params: { text: string; requestId: string; workspaceId?: string; uploadIds?: string[] } = {
+        text: text.value,
+        requestId: requestId.value,
+      };
+      if (uploadIds !== undefined) params.uploadIds = uploadIds;
+      if (fields.value["workspaceId"] !== undefined) {
+        const workspaceId = stringOf(fields.value["workspaceId"], "workspaceId", { max: MOBILE_LIMITS.workspaceId, min: 1 });
+        if (!workspaceId.ok) return workspaceId;
+        params.workspaceId = workspaceId.value;
       }
-      const workspaceId = stringOf(fields.value["workspaceId"], "workspaceId", { max: MOBILE_LIMITS.workspaceId, min: 1 });
-      if (!workspaceId.ok) return workspaceId;
-      return ok({ id, method, params: { text: text.value, requestId: requestId.value, workspaceId: workspaceId.value } });
+      return ok({ id, method, params });
+    }
+    case "uploads.create": {
+      const fields = fieldsOf(raw, ["name", "mime", "size"]);
+      if (!fields.ok) return fields;
+      const name = stringOf(fields.value["name"], "name", { max: MOBILE_UPLOAD.nameMax, min: 1 });
+      if (!name.ok) return name;
+      // 只允许文件名：拒绝 `/`、`\`、`..`、控制字符、绝对路径、盘符（核心再查一遍）
+      if (!isSafeUploadName(name.value)) return bad('"name" is not a safe file name');
+      const mime = stringOf(fields.value["mime"], "mime", { max: MOBILE_UPLOAD.mimeMax });
+      if (!mime.ok) return mime;
+      const size = intOf(fields.value["size"], "size", 1, MOBILE_UPLOAD.maxBytes);
+      if (!size.ok) return size;
+      return ok({ id, method, params: { name: name.value, mime: mime.value, size: size.value } });
+    }
+    case "uploads.chunk": {
+      const fields = fieldsOf(raw, ["uploadId", "offset", "bytes"]);
+      if (!fields.ok) return fields;
+      const uploadId = stringOf(fields.value["uploadId"], "uploadId", { max: 32, pattern: MOBILE_UPLOAD.idPattern });
+      if (!uploadId.ok) return uploadId;
+      const offset = intOf(fields.value["offset"], "offset", 0, Number.MAX_SAFE_INTEGER);
+      if (!offset.ok) return offset;
+      // 标准 base64；解码后 1–64 KiB（超过回 too_large，不是形状错）
+      const bytes = b64Of(fields.value["bytes"], "bytes", { min: 1, max: MOBILE_UPLOAD.chunkBytes });
+      if (!bytes.ok) return bytes;
+      return ok({ id, method, params: { uploadId: uploadId.value, offset: offset.value, bytes: bytes.value } });
     }
     case "attachments.list": {
       const fields = fieldsOf(raw, ["sessionId"]);

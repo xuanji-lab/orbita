@@ -14,7 +14,7 @@ import {
   type InboundFrame,
   type Wire,
 } from "./mobile-wire.ts";
-import { MOBILE_ATTACHMENT, MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX } from "./mobile.ts";
+import { MOBILE_ATTACHMENT, MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX, MOBILE_UPLOAD } from "./mobile.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
 const DEVICE = "0123456789abcdef0123456789abcdef";
@@ -181,10 +181,12 @@ describe("帧的解析：超长", () => {
 });
 
 describe("加密段里的请求", () => {
-  test("十六个方法都认；无参方法的 params 可以不给或给空对象", () => {
+  test("十八个方法都认；无参方法的 params 可以不给或给空对象", () => {
     assert.ok(parseRequest({ id: 1, method: "sessions.list" }).ok);
     assert.ok(parseRequest({ id: 1, method: "sessions.search", params: { query: "协议" } }).ok);
     assert.ok(parseRequest({ id: 1, method: "workspaces.list", params: {} }).ok);
+    assert.ok(parseRequest({ id: 1, method: "uploads.create", params: { name: "a.png", mime: "image/png", size: 10 } }).ok);
+    assert.ok(parseRequest({ id: 1, method: "uploads.chunk", params: { uploadId: "0".repeat(32), offset: 0, bytes: "YQ==" } }).ok);
     assert.ok(parseRequest({ id: 1, method: "ping", params: {} }).ok);
     assert.ok(parseRequest({ id: 0, method: "sessions.watch", params: {} }).ok);
     assert.ok(parseRequest({ id: 0, method: "reply.cancel", params: { sessionId: SESSION, requestId: "r" } }).ok);
@@ -228,6 +230,60 @@ describe("加密段里的请求", () => {
     assert.equal(bad({ ...base, length: MOBILE_ATTACHMENT.chunkBytes + 1 }), `too_large: "length" is longer than ${MOBILE_ATTACHMENT.chunkBytes} bytes`);
     assert.equal(bad({ ...base, path: "x" }), 'bad_request: unknown field "path"');
     assert.equal(bad({ ...base, sessionId: "../../etc/passwd" }), 'bad_request: "sessionId" has an unexpected format');
+  });
+
+  test("uploads.create：文件名只是一个名字，mime 0–128，size 1 字节–100 MB", () => {
+    const good = parseRequest({ id: 21, method: "uploads.create", params: { name: "截图 1.png", mime: "image/png", size: 1 } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, { id: 21, method: "uploads.create", params: { name: "截图 1.png", mime: "image/png", size: 1 } });
+    // mime 可以是空串（不知道类型）
+    assert.ok(parseRequest({ id: 21, method: "uploads.create", params: { name: "a", mime: "", size: MOBILE_UPLOAD.maxBytes } }).ok);
+    const bad = (params: Record<string, unknown>): string => failure(parseRequest({ id: 21, method: "uploads.create", params }));
+    const base = { name: "a.png", mime: "image/png", size: 10 };
+    for (const name of ["../a.png", "..\\a.png", "dir/a.png", "dir\\a.png", "/etc/passwd", "C:\\a.png", "C:/a.png", "..", "."]) {
+      assert.equal(bad({ ...base, name }), 'bad_request: "name" is not a safe file name', JSON.stringify(name));
+    }
+    assert.equal(bad({ ...base, name: "" }), 'bad_request: "name" is too short');
+    for (const name of ["a\u0000b", "a\nb"]) {
+      assert.equal(bad({ ...base, name }), 'bad_request: "name" contains control characters', JSON.stringify(name));
+    }
+    assert.equal(bad({ ...base, name: "x".repeat(MOBILE_UPLOAD.nameMax + 1) }), `too_large: "name" is longer than ${MOBILE_UPLOAD.nameMax} characters`);
+    assert.equal(bad({ ...base, name: 7 }), 'bad_request: "name" must be a string');
+    assert.equal(bad({ ...base, mime: 7 }), 'bad_request: "mime" must be a string');
+    assert.equal(bad({ ...base, mime: "x".repeat(MOBILE_UPLOAD.mimeMax + 1) }), `too_large: "mime" is longer than ${MOBILE_UPLOAD.mimeMax} characters`);
+    assert.equal(bad({ ...base, mime: "image/png\n" }), 'bad_request: "mime" contains control characters');
+    for (const size of [0, -1, MOBILE_UPLOAD.maxBytes + 1]) {
+      assert.equal(bad({ ...base, size }), 'bad_request: "size" is out of range', String(size));
+    }
+    for (const size of [1.5, "10"]) {
+      assert.equal(bad({ ...base, size }), 'bad_request: "size" must be an integer', String(size));
+    }
+    assert.equal(bad({ ...base, cwd: "/" }), 'bad_request: unknown field "cwd"');
+    assert.equal(bad({ name: "a", mime: "" }), 'bad_request: missing "size"');
+  });
+
+  test("uploads.chunk：uploadId 32 位十六进制，offset ≥ 0，bytes 解码后 1–32 KiB 的规范 base64", () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const good = parseRequest({ id: 22, method: "uploads.chunk", params: { uploadId: id, offset: 4096, bytes: Buffer.from("abc").toString("base64") } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, { id: 22, method: "uploads.chunk", params: { uploadId: id, offset: 4096, bytes: "YWJj" } });
+    const bad = (params: Record<string, unknown>): string => failure(parseRequest({ id: 22, method: "uploads.chunk", params }));
+    const base = { uploadId: id, offset: 0, bytes: "YQ==" };
+    for (const uploadId of [id.toUpperCase(), id.slice(1), "0".repeat(31), "g".repeat(32), ""]) {
+      assert.ok(bad({ ...base, uploadId }).startsWith("bad_request: "), uploadId);
+    }
+    assert.equal(bad({ ...base, offset: -1 }), 'bad_request: "offset" is out of range');
+    assert.equal(bad({ ...base, offset: 1.5 }), 'bad_request: "offset" must be an integer');
+    assert.equal(bad({ ...base, offset: "0" }), 'bad_request: "offset" must be an integer');
+    assert.equal(bad({ ...base, bytes: "" }), 'bad_request: "bytes" is too short');
+    assert.equal(bad({ ...base, bytes: "!!!" }), 'bad_request: "bytes" is not valid base64');
+    assert.equal(bad({ ...base, bytes: "AB==" }), 'bad_request: "bytes" is not canonical base64');
+    assert.ok(parseRequest({ id: 22, method: "uploads.chunk", params: { ...base, bytes: Buffer.alloc(MOBILE_UPLOAD.chunkBytes).toString("base64") } }).ok);
+    assert.equal(
+      bad({ ...base, bytes: Buffer.alloc(MOBILE_UPLOAD.chunkBytes + 1).toString("base64") }),
+      `too_large: "bytes" is longer than ${MOBILE_UPLOAD.chunkBytes} bytes`,
+    );
+    assert.equal(bad({ ...base, length: 1 }), 'bad_request: unknown field "length"');
   });
 
   test("reply.cancel：sessionId + requestId，同一套 requestId 校验（不认别的字段）", () => {
@@ -358,6 +414,48 @@ describe("加密段里的请求", () => {
     assert.equal(
       failure(parseRequest({ id: 12, method: "sessions.start", params: { text: '<channel from="parent">x', requestId: "s" } })),
       'bad_request: "text" looks like a channel delivery envelope',
+    );
+  });
+
+  test("sessions.start 的 uploadIds：0–10 个 32 位十六进制、不能重复；带上传时 text 允许空串", () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    const other = "fedcba9876543210fedcba9876543210";
+    const good = parseRequest({ id: 13, method: "sessions.start", params: { text: "", requestId: "s-3", uploadIds: [id, other] } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, {
+      id: 13,
+      method: "sessions.start",
+      params: { text: "", requestId: "s-3", uploadIds: [id, other] },
+    });
+    // 只有图、没有正文：trim 后空串也放行；有正文照常
+    assert.ok(parseRequest({ id: 13, method: "sessions.start", params: { text: "  \n ", requestId: "s", uploadIds: [id] } }).ok);
+    assert.ok(parseRequest({ id: 13, method: "sessions.start", params: { text: "看图", requestId: "s", uploadIds: [id] } }).ok);
+    // 空数组 = 没带上传：正文仍必须有
+    assert.equal(
+      failure(parseRequest({ id: 13, method: "sessions.start", params: { text: "", requestId: "s", uploadIds: [] } })),
+      'bad_request: "text" is too short',
+    );
+    assert.equal(
+      failure(parseRequest({ id: 13, method: "sessions.start", params: { text: "", requestId: "s" } })),
+      'bad_request: "text" is too short',
+    );
+    // 重复、坏形状、超出 10 个
+    const bad = (uploadIds: unknown): string => failure(parseRequest({ id: 13, method: "sessions.start", params: { text: "", requestId: "s", uploadIds } }));
+    assert.equal(bad([id, id]), 'bad_request: "uploadIds" contains duplicates');
+    assert.equal(bad(id), 'bad_request: "uploadIds" must be an array');
+    assert.equal(bad(["NOT-AN-ID"]), 'bad_request: "uploadIds[]" has an unexpected format');
+    assert.equal(bad(["0".repeat(33)]), 'too_large: "uploadIds[]" is longer than 32 characters');
+    assert.equal(
+      bad(Array.from({ length: MOBILE_UPLOAD.maxIdsPerStart + 1 }, (_, index) => index.toString(16).padStart(32, "0"))),
+      `too_large: "uploadIds" has more than ${MOBILE_UPLOAD.maxIdsPerStart} entries`,
+    );
+    // 10 个正好放行
+    assert.ok(
+      parseRequest({
+        id: 13,
+        method: "sessions.start",
+        params: { text: "", requestId: "s", uploadIds: Array.from({ length: MOBILE_UPLOAD.maxIdsPerStart }, (_, index) => index.toString(16).padStart(32, "0")) },
+      }).ok,
     );
   });
 
