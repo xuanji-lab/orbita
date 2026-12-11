@@ -1,57 +1,76 @@
 /**
- * 划选浮条收起时，替「摘抄」收尾（纯逻辑，node:test 直接测）。
+ * 转录划选「什么时候清」（纯逻辑，node:test 直接测）。
  *
- * 规矩只有一条：**这次划选点过「摘抄」，浮条一收，选区就清。**
+ * 规矩：**对话里的划选只在划选浮条挂着的时候有效。** 浮条一收，或者鼠标左键在浮条以外的
+ * 任何地方按下，选区当刻清掉——不等界面下一拍，也不看这次划选有没有点过「摘抄」。
  *
- * 为什么需要它：「摘抄」存好之后浮条原地变「已摘抄」，停一拍半才收起并清掉选区——
- * 那一步是挂在浮条组件上的定时器。而划选层的规定是在别处一按下 / 一滚动就把浮条收起，
- * 浮条一卸载定时器跟着没了，清选区那一步永远不会来，选区就留在页面上（实测：摘抄后
- * 0.7 秒点右栏图标即复现）。留在页面上的划选不只是看着别扭：浏览器在处理鼠标松开时，
- * 只要页面上有一段没折叠的文字选区，就会走「提交选区绘制 → 判断选区是否有焦点 →
- * 强制重算样式与布局」这条路；那一刻文档若恰好还没干净，浏览器进程会直接被一条内部
- * 断言打死——整个窗口灰掉，只能重启应用（2026-12-11 实机崩溃报告）。
+ * 为什么这么急（2026-12-11 实机崩溃，同一条路径复现 5 次）：浏览器处理鼠标松开时，只要页面上
+ * 还留着一段没折叠的文字选区，就会走「提交选区绘制 → 判断选区是否有焦点 → 强制重算样式与
+ * 布局」这条路；那一刻文档若恰好不干净（实测要一次样式过渡与常驻动画同时在场，概率性出现），
+ * 渲染进程会被一条内部断言打死——窗口全灰，只能重启应用。
+ * 实测（隔离实例，Electron 43.7.9）：带着划选去点右栏页签 10 次崩 5 次；改成左键按下的
+ * 那一刻就清，6 次 0 崩；页面上没有划选从不崩。
  *
- * 所以收尾不能只靠浮条活着：划选层常驻，由它在浮条收起的那一刻补上这一步。
- * - 没点过「摘抄」的划选（只看了一眼 / 点了复制）照旧：收起不清选区；
- * - 浮条自己走完收尾（「已摘抄」停一拍半后清了选区）之后，再收起不重复清——
- *   更不能误清用户已经重新划的下一段；
- * - 没有浮条挂着时，任何按下 / 滚动都不清。
+ * - 归不归这里管看选区的两端（见 {@link isTranscriptSelection}）：焦点在输入框 / 编辑器里，
+ *   或选区牵扯到输入框 / 编辑器的，都不碰；否则只要有一端落在对话面板里就管，
+ *   跨消息的划选、端点落在块外层的也算；
+ * - 右键 / 中键不清：右键菜单里的「复制」还要用这段选区；
+ * - 浮条自己收起（复制后约一秒、滚动）同样清——浮条都没了，复制 / 引用 / 摘抄的入口
+ *   也就没了，留着选区只是给浏览器留一个崩溃条件。
  */
 
-/** 一次划选从头到尾里，划选层会告诉它的四件事 */
-export interface ExcerptGuard {
-  /** 捕获到一次新的划选（浮条即将出现）：上一次的账清零 */
-  captured(): void;
-  /** 用户点了「摘抄」，请求已发出（结果还没回来） */
-  excerptStarted(): void;
-  /** 浮条自己清掉了选区（「已摘抄」停一拍半后，或点了「引用」）：这笔账销掉 */
-  excerptClearedByToolbar(): void;
-  /** 浮条收起（在别处按下 / 滚动 / 复制后收起 / 任何原因） */
-  dismissed(): void;
+/**
+ * 这段选区归不归转录划选管。两种情况不归：
+ * - 焦点在输入框 / 编辑器里（focusEditable）——此时页面的选区就是它自己的选区；
+ * - 选区的某一端在输入框 / 编辑器里——那是用户正在编辑的东西，点工具栏加粗之类全靠它。
+ * 否则只要有一端落在对话面板里就归。
+ */
+export function isTranscriptSelection(
+  ends: readonly { inPane: boolean; editable: boolean }[],
+  focusEditable = false,
+): boolean {
+  if (focusEditable || ends.some((end) => end.editable)) return false;
+  return ends.some((end) => end.inPane);
 }
 
-export function createExcerptGuard(clearSelection: () => void): ExcerptGuard {
-  /** 此刻有浮条挂着（没有浮条时收起是空操作，更不能清选区） */
+export interface QuoteSelectionGuard {
+  /** 捕获到一次新的划选（浮条即将出现） */
+  captured(): void;
+  /** 浮条收起（复制后约一秒 / 滚动 / 选区已不成立）。开着才清选区。返回有没有清 */
+  dismiss(): boolean;
+  /** 鼠标在浮条以外的地方按下（button = PointerEvent.button）。返回有没有清选区 */
+  pressedElsewhere(button: number): boolean;
+}
+
+export function createQuoteSelectionGuard(deps: {
+  clearSelection: () => void;
+  /** 转录正文里此刻有没有留着一段没折叠的划选 */
+  hasTranscriptSelection: () => boolean;
+}): QuoteSelectionGuard {
+  /** 此刻有浮条挂着 */
   let toolbarOpen = false;
-  /** 这次划选点过「摘抄」且还没人清过选区 */
-  let pendingClear = false;
+  const clear = (): boolean => {
+    deps.clearSelection();
+    return true;
+  };
   return {
     captured() {
       toolbarOpen = true;
-      pendingClear = false;
     },
-    excerptStarted() {
-      pendingClear = true;
-    },
-    excerptClearedByToolbar() {
-      pendingClear = false;
-    },
-    dismissed() {
-      if (!toolbarOpen) return;
+    dismiss() {
+      if (!toolbarOpen) return false;
       toolbarOpen = false;
-      if (!pendingClear) return;
-      pendingClear = false;
-      clearSelection();
+      return clear();
+    },
+    pressedElsewhere(button) {
+      if (button !== 0) return false;
+      if (toolbarOpen) {
+        toolbarOpen = false;
+        return clear();
+      }
+      // 浮条没开着：跨消息的划选不出浮条、或之前没收干净——正文里只要还留着划选就清
+      if (deps.hasTranscriptSelection()) return clear();
+      return false;
     },
   };
 }
