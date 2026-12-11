@@ -25,6 +25,8 @@
  */
 import { common } from '@kit.AbilityKit';
 import {
+  AttachmentImage,
+  AttachmentInfo,
   CancelOutcome,
   Copy,
   Metrics,
@@ -39,6 +41,7 @@ import {
 import { BreakpointName, isSplitBreakpoint, readWidthOf } from './Breakpoint';
 import { isEscape } from './Keys';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
+import { AttachmentViewerGate } from '../ui/AttachmentViewer';
 import { ListScreen } from '../ui/ListScreen';
 import { NewTaskScreen } from '../ui/NewTaskScreen';
 import { PairScreen } from '../ui/PairScreen';
@@ -121,6 +124,12 @@ export struct AppShell {
   /** 电脑支持 `tail.plan` / `process.tools`（旧电脑不画这两块） */
   @Prop canPlan: boolean = false;
   @Prop canTools: boolean = false;
+  /** 电脑支持 `session.attachments`（旧电脑不画附件入口） */
+  @Prop canAttachments: boolean = false;
+  @Prop attachments: AttachmentInfo[] = [];
+  @Prop attachmentsLoading: boolean = false;
+  @Prop attachmentsTruncated: boolean = false;
+  @Prop attachmentsProblem: string = '';
   @Prop chatHasMore: boolean = false;
   @Prop chatLoading: boolean = false;
   @Prop chatLoadingOlder: boolean = false;
@@ -206,6 +215,17 @@ export struct AppShell {
   /** 锚点模式下「回到底部」：拉最新一页并恢复自动重拉 */
   onBackToBottom: () => void = () => {
   };
+  /** 重拉附件列表（面板打开 / 重试） */
+  onRefreshAttachments: () => void = () => {
+  };
+  /** 读一张附件图片（分片拼好）；回 null = 被取消 */
+  onLoadAttachmentImage: (name: string, onProgress: (done: number, total: number) => void) =>
+    Promise<AttachmentImage | null> = (): Promise<AttachmentImage | null> => {
+      return Promise.resolve(AttachmentImage.failed('failed'));
+    };
+  /** 叫停还在跑的拼图 */
+  onCancelAttachmentLoad: () => void = () => {
+  };
   /** 清单里点「在全部消息里搜」 */
   onSearchAll: (query: string) => void = () => {
   };
@@ -272,6 +292,8 @@ export struct AppShell {
   };
 
   private stack: NavPathStack = new NavPathStack();
+  /** 大图查看器的开关桥：系统返回 / Esc 先关图，不退出会话 */
+  private readonly viewerGate: AttachmentViewerGate = new AttachmentViewerGate();
 
   aboutToAppear(): void {
     // 首帧就可能是宽窗口（父页面在自己的 aboutToAppear 里已经拿到窗口尺寸），
@@ -314,7 +336,11 @@ export struct AppShell {
       return true;
     }
     if (isEscape(event) && this.isPaired() && this.openId !== '' && this.topName() === ShellRoute.Chat) {
-      this.backFromChat();
+      if (this.viewerGate.open) {
+        this.viewerGate.close();
+      } else {
+        this.backFromChat();
+      }
       return true;
     }
     return false;
@@ -639,6 +665,11 @@ export struct AppShell {
       liveText: this.chatLive,
       canPlan: this.canPlan,
       canTools: this.canTools,
+      canAttachments: this.canAttachments,
+      attachments: this.attachments,
+      attachmentsLoading: this.attachmentsLoading,
+      attachmentsTruncated: this.attachmentsTruncated,
+      attachmentsProblem: this.attachmentsProblem,
       hasMore: this.chatHasMore,
       loading: this.chatLoading,
       loadingOlder: this.chatLoadingOlder,
@@ -650,6 +681,7 @@ export struct AppShell {
       anchored: this.chatAnchored,
       anchorMiss: this.chatAnchorMiss,
       newBelow: this.chatNewBelow,
+      gate: this.viewerGate,
       contentMaxWidth: this.chatMaxWidth(),
       onBack: () => {
         this.backFromChat();
@@ -670,6 +702,14 @@ export struct AppShell {
       onCancel: (requestId: string): Promise<string> => this.onCancel(requestId),
       onBackToBottom: () => {
         this.onBackToBottom();
+      },
+      onRefreshAttachments: () => {
+        this.onRefreshAttachments();
+      },
+      onLoadAttachmentImage: (name: string, onProgress: (done: number, total: number) => void):
+        Promise<AttachmentImage | null> => this.onLoadAttachmentImage(name, onProgress),
+      onCancelAttachmentLoad: () => {
+        this.onCancelAttachmentLoad();
       },
     })
   }
@@ -702,7 +742,9 @@ export struct AppShell {
       }
       .hideTitleBar(true)
       .onBackPressed((): boolean => {
-        if (this.split() && this.openId === '') {
+        if (this.viewerGate.open) {
+          this.viewerGate.close();
+        } else if (this.split() && this.openId === '') {
           this.toBackground();
         } else {
           this.backFromChat();

@@ -93,13 +93,14 @@ export function stoppedStatus(): LinkStatus {
 // ————————————————————————————————————————————————————————————————
 
 /**
- * 一个请求的参数。契约里方法的参数只有七种形状：
+ * 一个请求的参数。契约里方法的参数只有这几种形状：
  * 无参（`sessions.list` / `sessions.watch` / `workspaces.list` / `ping` …）、只有 sessionId、
- * 带翻页锚点（`before`）、带消息锚点（`anchor`）、回复三件套、撤回、搜索、新建任务。
+ * 带翻页锚点（`before`）、带消息锚点（`anchor`）、回复三件套、撤回、搜索、新建任务、
+ * 列附件（只有 sessionId）、读附件分片（name + offset + length）。
  * 用 `kind` 分派而不是索引签名（ArkTS 不支持索引签名）。
  */
 export class RequestParams {
-  /** none | session | tail | anchor | reply | cancel | search | start */
+  /** none | session | tail | anchor | reply | cancel | search | start | attachments | chunk */
   readonly kind: string;
   readonly sessionId: string;
   readonly text: string;
@@ -112,9 +113,16 @@ export class RequestParams {
   readonly limit: number;
   /** `sessions.start` 的工作区；'' = 不带（电脑按最近根会话 / Home） */
   readonly workspaceId: string;
+  /** `attachments.chunk` 的附件相对路径；'' = 不用 */
+  readonly name: string;
+  /** `attachments.chunk` 的起始字节（0 = 从头读）；只在 kind === 'chunk' 时用 */
+  readonly offset: number;
+  /** `attachments.chunk` 要读多少字节；0 = 不用（电脑最多 64 KiB） */
+  readonly length: number;
 
   private constructor(kind: string, sessionId: string, text: string, requestId: string, before: string,
-    anchor: string, query: string, cursor: string, limit: number, workspaceId: string) {
+    anchor: string, query: string, cursor: string, limit: number, workspaceId: string,
+    name: string, offset: number, length: number) {
     this.kind = kind;
     this.sessionId = sessionId;
     this.text = text;
@@ -125,21 +133,24 @@ export class RequestParams {
     this.cursor = cursor;
     this.limit = limit;
     this.workspaceId = workspaceId;
+    this.name = name;
+    this.offset = offset;
+    this.length = length;
   }
 
   /** 无参方法：params 缺席（不写空对象） */
   static none(): RequestParams {
-    return new RequestParams('none', '', '', '', '', '', '', '', 0, '');
+    return new RequestParams('none', '', '', '', '', '', '', '', 0, '', '', 0, 0);
   }
 
   /** `{ sessionId }`：`tail.load` 的第一页、`tail.watch`、`tail.unwatch`、`stop`、`unread.clear` */
   static session(sessionId: string): RequestParams {
-    return new RequestParams('session', sessionId, '', '', '', '', '', '', 0, '');
+    return new RequestParams('session', sessionId, '', '', '', '', '', '', 0, '', '', 0, 0);
   }
 
   /** `{ sessionId, before }`：往上翻一页 */
   static tail(sessionId: string, before: string): RequestParams {
-    return new RequestParams('tail', sessionId, '', '', before, '', '', '', 0, '');
+    return new RequestParams('tail', sessionId, '', '', before, '', '', '', 0, '', '', 0, 0);
   }
 
   /**
@@ -147,22 +158,22 @@ export class RequestParams {
    * **不与 `before` 同时发**——新 host 会把两个都给判成 `bad_request`）。
    */
   static tailAnchor(sessionId: string, anchor: string): RequestParams {
-    return new RequestParams('anchor', sessionId, '', '', '', anchor, '', '', 0, '');
+    return new RequestParams('anchor', sessionId, '', '', '', anchor, '', '', 0, '', '', 0, 0);
   }
 
   /** `{ sessionId, text, requestId }`：回一句 */
   static reply(sessionId: string, text: string, requestId: string): RequestParams {
-    return new RequestParams('reply', sessionId, text, requestId, '', '', '', '', 0, '');
+    return new RequestParams('reply', sessionId, text, requestId, '', '', '', '', 0, '', '', 0, 0);
   }
 
   /** `{ sessionId, requestId }`：撤回一条还没开始的排队回复（`requestId` 就是当初 `reply` 的那个） */
   static cancel(sessionId: string, requestId: string): RequestParams {
-    return new RequestParams('cancel', sessionId, '', requestId, '', '', '', '', 0, '');
+    return new RequestParams('cancel', sessionId, '', requestId, '', '', '', '', 0, '', '', 0, 0);
   }
 
   /** `{ query, cursor?, limit? }`：在全部消息里搜（换词必须丢旧游标） */
   static search(query: string, cursor: string, limit: number): RequestParams {
-    return new RequestParams('search', '', '', '', '', '', query, cursor, limit, '');
+    return new RequestParams('search', '', '', '', '', '', query, cursor, limit, '', '', 0, 0);
   }
 
   /**
@@ -170,7 +181,17 @@ export class RequestParams {
    * `requestId` 是同一个动作的重发凭据（10 分钟内同一个 id 只建一条）。
    */
   static start(text: string, workspaceId: string, requestId: string): RequestParams {
-    return new RequestParams('start', '', text, requestId, '', '', '', '', 0, workspaceId);
+    return new RequestParams('start', '', text, requestId, '', '', '', '', 0, workspaceId, '', 0, 0);
+  }
+
+  /** `{ sessionId }`：列出这条会话的附件（`attachments.list`，能力位 `session.attachments`） */
+  static attachmentsList(sessionId: string): RequestParams {
+    return new RequestParams('attachments', sessionId, '', '', '', '', '', '', 0, '', '', 0, 0);
+  }
+
+  /** `{ sessionId, name, offset, length }`：读附件的一片（`attachments.chunk`，最多 64 KiB） */
+  static attachmentChunk(sessionId: string, name: string, offset: number, length: number): RequestParams {
+    return new RequestParams('chunk', sessionId, '', '', '', '', '', '', 0, '', name, offset, length);
   }
 }
 
@@ -259,9 +280,44 @@ interface BodyOfStart {
   params: StartParamsBody;
 }
 
+interface AttachmentsListParamsBody {
+  sessionId: string;
+}
+
+interface AttachmentChunkParamsBody {
+  sessionId: string;
+  name: string;
+  offset: number;
+  length: number;
+}
+
+interface BodyOfAttachmentsList {
+  id: number;
+  method: string;
+  params: AttachmentsListParamsBody;
+}
+
+interface BodyOfAttachmentChunk {
+  id: number;
+  method: string;
+  params: AttachmentChunkParamsBody;
+}
+
 function requestBodyOf(id: number, method: string, params: RequestParams | null): string {
   if (params === null || params.kind === 'none') {
     const body: BodyOfNone = { id, method };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'attachments') {
+    const body: BodyOfAttachmentsList = { id, method, params: { sessionId: params.sessionId } };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'chunk') {
+    const body: BodyOfAttachmentChunk = {
+      id,
+      method,
+      params: { sessionId: params.sessionId, name: params.name, offset: params.offset, length: params.length }
+    };
     return JSON.stringify(body);
   }
   if (params.kind === 'reply') {

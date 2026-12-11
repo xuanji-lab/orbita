@@ -21,12 +21,18 @@
  * `requestId` 把 `reply.sent` / `reply.failed` 对回本地那条排队条；本地也按 5 句卡一道，
  * 超了直接变红（`busy`），不必等一个来回。
  */
-import { countChars, toHex } from '../protocol/Bytes';
+import { util } from '@kit.ArkTS';
+import { countChars, concatBytes, toHex } from '../protocol/Bytes';
 import { secureRandom } from '../protocol/Crypto';
 import { LinkKind, LinkStatus, RequestError, RequestParams, stoppedStatus } from '../protocol/Link';
 import { Credentials, PairOutcome } from '../protocol/Pair';
 import { MOBILE_DEFAULT_PORT } from '../protocol/Socket';
 import {
+  AttachmentChunkResult,
+  AttachmentInfo,
+  attachmentChunkOf,
+  AttachmentsListResult,
+  attachmentsListOf,
   Feature,
   MobileError,
   replyCancelOf,
@@ -80,6 +86,16 @@ const SEARCH_BUSY_RETRY_MS: number = 2000;
 const START_WAIT_MS: number = 8000;
 /** 工作区清单多新鲜算够（过期后重开面板重拉一次；电脑那头限速 6 次/分） */
 const WORKSPACES_TTL_MS: number = 60000;
+/** 附件分片大小（契约 `MOBILE_ATTACHMENT.chunkBytes`）：一次最多 64 KiB */
+const ATTACHMENT_CHUNK_BYTES: number = 64 * 1024;
+/** 能预览的图片上限（契约 `MOBILE_ATTACHMENT.imageMaxBytes`）：10 MB，超过就只看列表 */
+const ATTACHMENT_IMAGE_MAX: number = 10 * 1024 * 1024;
+/** host 限速（5 次/秒）挡回来时等多久再试 */
+const ATTACHMENT_BUSY_RETRY_MS: number = 250;
+/** 一片被 `busy` 挡回来最多再试几次（不含第一次） */
+const ATTACHMENT_BUSY_RETRIES: number = 3;
+/** 拼一张图最多多少片（10 MB / 64 KiB 向上留余量）：防 host 一直回空片时死循环 */
+const ATTACHMENT_MAX_CHUNKS: number = 200;
 
 // ————————————————————————————————————————————————————————————————
 // 连接
@@ -253,6 +269,67 @@ export class ChatSlot {
 }
 
 /**
+ * 一条会话的附件列表（能力位 `session.attachments`）。只留**当前打开那条**的一份：
+ * 换会话 / 关闭时整份换掉，旧回包靠 `sessionId` + 序号守卫丢弃。
+ * `problem` 是失败原因词（'' | offline | busy | failed），界面拼文案；已有 `items` 不清，
+ * 失败时仍显示上一次的列表，再给一条重试入口。
+ */
+export class AttachmentState {
+  /** 这一份属于哪条会话（'' = 没有） */
+  sessionId: string = '';
+  items: AttachmentInfo[] = [];
+  loading: boolean = false;
+  truncated: boolean = false;
+  problem: string = '';
+
+  copy(): AttachmentState {
+    const next = new AttachmentState();
+    next.sessionId = this.sessionId;
+    next.items = this.items.slice();
+    next.loading = this.loading;
+    next.truncated = this.truncated;
+    next.problem = this.problem;
+    return next;
+  }
+}
+
+/**
+ * 一张读完的图片（只给当次的查看器，不做长期缓存）。
+ * `problem` 非空 = 没读成；`null`（整个 Promise）只表示「被取消」（换会话 / 关查看器）。
+ * 原因词：`offline | busy | tooLarge | unavailable | notFound | failed | oldHost`。
+ */
+export class AttachmentImage {
+  readonly mime: string;
+  readonly bytes: Uint8Array;
+  readonly problem: string;
+
+  private constructor(mime: string, bytes: Uint8Array, problem: string) {
+    this.mime = mime;
+    this.bytes = bytes;
+    this.problem = problem;
+  }
+
+  static ready(mime: string, bytes: Uint8Array): AttachmentImage {
+    return new AttachmentImage(mime, bytes, '');
+  }
+
+  static failed(problem: string): AttachmentImage {
+    return new AttachmentImage('', new Uint8Array(0), problem);
+  }
+}
+
+/** base64 → 字节；坏文本回 null（host 只发标准 base64，坏了一片就整张不拼） */
+const BASE64: util.Base64Helper = new util.Base64Helper();
+
+function decodeBase64(text: string): Uint8Array | null {
+  try {
+    return BASE64.decodeSync(text);
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
  * 搜索页的状态（一页搜索的结果 + 翻页 + 陈旧标记）。
  * `state`：idle（没输 / 不够 2 字）/ loading（首屏或换词）/ more（翻页）/ ready / failed。
  * `generation` 是轮次号：换词 / 关页 / 重连都 +1，旧应答回来时对不上就丢掉。
@@ -410,6 +487,8 @@ export class AppState {
   /** 断线中、屏上是上一次连着的快照 */
   stale: boolean = false;
   search: SearchState = new SearchState();
+  /** 当前打开那条会话的附件（能力位 `session.attachments`；旧 host 恒为空态） */
+  attachments: AttachmentState = new AttachmentState();
   /** 新建任务可选的工作区（`workspaces.list`；能力位不在时一律空数组） */
   workspaces: WorkspaceOption[] = [];
   /** idle | loading | ready | failed */
@@ -440,6 +519,7 @@ export class AppState {
     next.stopFailed = this.stopFailed;
     next.stale = this.stale;
     next.search = this.search.copy();
+    next.attachments = this.attachments.copy();
     next.workspaces = this.workspaces.slice();
     next.workspacesState = this.workspacesState;
     next.workspacesError = this.workspacesError;
@@ -783,6 +863,10 @@ export class Controller {
   private watchedTail: string = '';
   /** 工作区清单是不是已经在路上（同一下不重复发） */
   private workspacesInFlight: boolean = false;
+  /** 附件列表的序号：每次拉 / 清都 +1，旧回包对不上就丢 */
+  private attachmentsSeq: number = 0;
+  /** 图片分片的序号：每开一张图 +1，关查看器 / 换会话再 +1（取消在跑的拼图） */
+  private imageSeq: number = 0;
 
   constructor(deps: ControllerDeps) {
     this.deps = deps;
@@ -949,16 +1033,20 @@ export class Controller {
     this.watchedTail = '';
     // 换电脑 / 重新配对：缓存里一条对话、一页搜索结果都不留（凭据换了，旧数据不该跟着）
     if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '' ||
-      this.stateValue.search.open || this.stateValue.workspaces.length > 0) {
+      this.stateValue.search.open || this.stateValue.workspaces.length > 0 ||
+      this.stateValue.attachments.sessionId !== '') {
       const s = this.stateValue.copy();
       s.chats = new Map<string, ChatSlot>();
       s.openId = '';
       s.openedState = '';
       s.search = new SearchState();
+      s.attachments = new AttachmentState();
       s.workspaces = [];
       s.workspacesState = 'idle';
       s.workspacesError = '';
       s.workspacesAt = 0;
+      this.attachmentsSeq += 1;
+      this.imageSeq += 1;
       this.commit(s);
     }
   }
@@ -1237,6 +1325,18 @@ export class Controller {
     if (search.open && search.query !== '') {
       this.beginSearch(search.query);
     }
+    // 重连后重列一次附件（期间可能有新附件）；旧 host 把上一次的列表清掉，不留一个点不开的入口
+    const openIdNow = this.stateValue.openId;
+    if (this.hasFeature(Feature.SessionAttachments)) {
+      if (openIdNow !== '') {
+        this.forget(this.loadAttachments(openIdNow));
+      }
+    } else if (this.stateValue.attachments.sessionId !== '') {
+      this.attachmentsSeq += 1;
+      const cleared = this.stateValue.copy();
+      cleared.attachments = new AttachmentState();
+      this.commit(cleared);
+    }
   }
 
   /** 拉清单；false = 没拉到（界面按 stale 显示旧快照） */
@@ -1401,6 +1501,12 @@ export class Controller {
     s.openId = id;
     s.openedState = session.state;
     s.stopFailed = false;
+    // 换会话：上一条的附件列表不再属于眼前这条；旧回包靠序号 + sessionId 守卫丢弃
+    const attachmentState = new AttachmentState();
+    attachmentState.sessionId = id;
+    s.attachments = attachmentState;
+    this.attachmentsSeq += 1;
+    this.imageSeq += 1;
     if (unread) {
       // 选中时只清饼、行不动；返回清单后才离组（`viewed` 由界面用）
       const viewed = cloneSet(s.viewed);
@@ -1421,6 +1527,10 @@ export class Controller {
       this.forgetCall(this.call('unread.clear', RequestParams.session(id)));
     }
     this.forget(this.openTail(id, target));
+    // 附件只在这台电脑支持时拉（旧 host 不发新方法、也不画入口）
+    if (this.hasFeature(Feature.SessionAttachments)) {
+      this.forget(this.loadAttachments(id));
+    }
   }
 
   closeSession(): void {
@@ -1439,6 +1549,9 @@ export class Controller {
     const s = this.stateValue.copy();
     s.openId = '';
     s.openedState = '';
+    s.attachments = new AttachmentState();
+    this.attachmentsSeq += 1;
+    this.imageSeq += 1;
     const current = s.chats.get(id);
     if (current !== undefined) {
       const slot = current.copy();
@@ -1470,7 +1583,7 @@ export class Controller {
       this.forgetCall(this.call('tail.unwatch', RequestParams.session(id)));
     }
     if (this.stateValue.chats.size === 0 && id === '' && this.stateValue.openedState === '' &&
-      !this.stateValue.search.open) {
+      !this.stateValue.search.open && this.stateValue.attachments.sessionId === '') {
       return;
     }
     const s = this.stateValue.copy();
@@ -1478,6 +1591,9 @@ export class Controller {
     s.openId = '';
     s.openedState = '';
     s.search = new SearchState();
+    s.attachments = new AttachmentState();
+    this.attachmentsSeq += 1;
+    this.imageSeq += 1;
     this.commit(s);
   }
 
@@ -2010,6 +2126,218 @@ export class Controller {
         : (error.code === 'busy' ? 'busy' : 'failed');
       this.commit(s);
     }
+  }
+
+  // ———————————————————— 会话附件（只读） ————————————————————
+
+  /** 重列当前打开那条的附件（面板里的「重试」/ 打开面板时）；断线 / 旧 host 不发 */
+  refreshAttachments(): void {
+    const id = this.stateValue.openId;
+    if (id === '' || !this.hasFeature(Feature.SessionAttachments)) {
+      return;
+    }
+    this.forget(this.loadAttachments(id));
+  }
+
+  /**
+   * 拉一次 `attachments.list`（能力位 `session.attachments`）。
+   * - 只给当前打开的那条拉：换了会话就不再发；回包靠序号 + `sessionId` 守卫丢弃；
+   * - 断线不白发请求，直接标 `offline`；
+   * - 失败时保留上一次的列表（`items` 不动），只多一个可重试的原因。
+   */
+  async loadAttachments(sessionId: string): Promise<void> {
+    if (!this.hasFeature(Feature.SessionAttachments)) {
+      return;
+    }
+    if (this.stateValue.openId !== sessionId) {
+      return;
+    }
+    this.attachmentsSeq += 1;
+    const seq = this.attachmentsSeq;
+    const loading = this.stateValue.copy();
+    const state = loading.attachments.copy();
+    state.sessionId = sessionId;
+    state.loading = true;
+    state.problem = '';
+    loading.attachments = state;
+    this.commit(loading);
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      this.failAttachments(seq, sessionId, 'offline');
+      return;
+    }
+    try {
+      const result = attachmentsListOf(
+        await this.request('attachments.list', RequestParams.attachmentsList(sessionId)));
+      if (result === null) {
+        throw new Error('bad attachments.list result');
+      }
+      this.applyAttachments(seq, sessionId, result);
+    } catch (cause) {
+      this.deps.log('[app] 附件列表没读到：' + describe(cause));
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      let problem = 'failed';
+      if (error.code === 'busy') {
+        problem = 'busy';
+      } else if (error.code === 'unavailable' || this.stateValue.link.kind !== LinkKind.Open) {
+        problem = 'offline';
+      }
+      this.failAttachments(seq, sessionId, problem);
+    }
+  }
+
+  private applyAttachments(seq: number, sessionId: string, result: AttachmentsListResult): void {
+    if (seq !== this.attachmentsSeq || this.stateValue.openId !== sessionId) {
+      return;
+    }
+    const s = this.stateValue.copy();
+    const state = s.attachments.copy();
+    state.sessionId = sessionId;
+    state.items = result.attachments;
+    state.truncated = result.truncated;
+    state.loading = false;
+    state.problem = '';
+    s.attachments = state;
+    this.commit(s);
+  }
+
+  private failAttachments(seq: number, sessionId: string, problem: string): void {
+    if (seq !== this.attachmentsSeq || this.stateValue.openId !== sessionId) {
+      return;
+    }
+    const s = this.stateValue.copy();
+    const state = s.attachments.copy();
+    state.sessionId = sessionId;
+    state.loading = false;
+    state.problem = problem;
+    s.attachments = state;
+    this.commit(s);
+  }
+
+  /** 关闭查看器 / 换会话时叫停在跑的拼图（已经发出的那一片请求不再管） */
+  cancelAttachmentLoad(): void {
+    this.imageSeq += 1;
+  }
+
+  /**
+   * 按 64 KiB 分片读完一张图（只给当前查看器，不缓存）。
+   * - 顺序请求，一片接一片，不并发打满 host 的 5 次/秒限速；
+   * - `busy` 等 250 ms 再试，一片最多重试 3 次；
+   * - 回 `null` = 被取消（换会话 / 关查看器），其余失败回 `AttachmentImage.problem`；
+   * - `offset` 对不上 / `eof` 时没拼齐 / 超过 10 MB / 不是图片：都按失败处理，不伪造一张图。
+   */
+  async loadAttachmentImage(sessionId: string, name: string,
+    onProgress: ((done: number, total: number) => void) | null = null): Promise<AttachmentImage | null> {
+    if (!this.hasFeature(Feature.SessionAttachments)) {
+      return AttachmentImage.failed('oldHost');
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return AttachmentImage.failed('offline');
+    }
+    if (this.stateValue.openId !== sessionId) {
+      return null;
+    }
+    const token = this.imageSeq + 1;
+    this.imageSeq = token;
+    const parts: Uint8Array[] = [];
+    let offset = 0;
+    let size = -1;
+    let mime = '';
+    for (let n = 0; n < ATTACHMENT_MAX_CHUNKS; n += 1) {
+      if (token !== this.imageSeq || this.stateValue.openId !== sessionId) {
+        return null;
+      }
+      let chunk: AttachmentChunkResult | null = null;
+      let retry = 0;
+      while (true) {
+        try {
+          chunk = attachmentChunkOf(await this.request('attachments.chunk',
+            RequestParams.attachmentChunk(sessionId, name, offset, ATTACHMENT_CHUNK_BYTES)));
+          break;
+        } catch (cause) {
+          if (token !== this.imageSeq || this.stateValue.openId !== sessionId) {
+            return null;
+          }
+          const error: MobileError = cause instanceof RequestError
+            ? cause.error
+            : { code: 'internal', message: describe(cause) };
+          if (error.code === 'busy' && retry < ATTACHMENT_BUSY_RETRIES) {
+            retry += 1;
+            await sleep(ATTACHMENT_BUSY_RETRY_MS);
+            continue;
+          }
+          return AttachmentImage.failed(this.chunkProblemOf(error));
+        }
+      }
+      if (chunk === null) {
+        return AttachmentImage.failed('failed');
+      }
+      // host 会把 offset 夹到文件末尾；对不上说明我们在拼的位置已经错了，宁可失败也不拼错
+      if (chunk.offset !== offset || chunk.name !== name) {
+        return AttachmentImage.failed('failed');
+      }
+      if (mime === '') {
+        mime = chunk.mime;
+      } else if (chunk.mime !== mime) {
+        return AttachmentImage.failed('failed');
+      }
+      if (size < 0) {
+        size = chunk.size;
+      } else if (chunk.size !== size) {
+        return AttachmentImage.failed('failed');
+      }
+      if (size > ATTACHMENT_IMAGE_MAX) {
+        return AttachmentImage.failed('tooLarge');
+      }
+      if (!mime.startsWith('image/')) {
+        return AttachmentImage.failed('unavailable');
+      }
+      const bytes = decodeBase64(chunk.bytes);
+      if (bytes === null) {
+        return AttachmentImage.failed('failed');
+      }
+      parts.push(bytes);
+      offset += bytes.length;
+      if (offset > ATTACHMENT_IMAGE_MAX) {
+        return AttachmentImage.failed('tooLarge');
+      }
+      if (onProgress !== null) {
+        const totalChunks = Math.max(1, Math.ceil(size / ATTACHMENT_CHUNK_BYTES));
+        onProgress(Math.min(totalChunks, Math.ceil(offset / ATTACHMENT_CHUNK_BYTES)), totalChunks);
+      }
+      if (chunk.eof) {
+        if (offset !== size) {
+          return AttachmentImage.failed('failed');
+        }
+        if (offset === 0) {
+          return AttachmentImage.failed('unavailable');
+        }
+        return AttachmentImage.ready(mime, concatBytes(parts));
+      }
+      if (bytes.length === 0) {
+        // 没到 eof 却给空片：再要也是同一片，不空转
+        return AttachmentImage.failed('failed');
+      }
+    }
+    return AttachmentImage.failed('failed');
+  }
+
+  /** 分片失败码 → 界面用的原因词 */
+  private chunkProblemOf(error: MobileError): string {
+    if (error.code === 'unavailable') {
+      return this.stateValue.link.kind === LinkKind.Open ? 'unavailable' : 'offline';
+    }
+    if (error.code === 'too_large') {
+      return 'tooLarge';
+    }
+    if (error.code === 'busy') {
+      return 'busy';
+    }
+    if (error.code === 'not_found') {
+      return 'notFound';
+    }
+    return 'failed';
   }
 
   // ———————————————————— 直通动作 ————————————————————

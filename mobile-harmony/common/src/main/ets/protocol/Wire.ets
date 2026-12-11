@@ -47,6 +47,8 @@ export const MOBILE_METHODS: string[] = [
   'sessions.search',
   'workspaces.list',
   'sessions.start',
+  'attachments.list',
+  'attachments.chunk',
   'tail.load',
   'tail.watch',
   'tail.unwatch',
@@ -110,6 +112,8 @@ export class Feature {
   static readonly WorkspacesList: string = 'workspaces.list';
   /** `sessions.start`：新建一条根会话并开第一轮 */
   static readonly SessionsStart: string = 'sessions.start';
+  /** `attachments.list` / `attachments.chunk`：只读列出会话附件并分片读图片 */
+  static readonly SessionAttachments: string = 'session.attachments';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
@@ -253,6 +257,42 @@ export interface StartTaskResult {
   sessionId: string;
 }
 
+/**
+ * 一条会话附件（`attachments.list` 的条目，能力位 `session.attachments`）。
+ * `name` 是附件目录内的相对路径（统一 `/`，外部文件的副本是 `<uuid>/原文件名`），host 不下发绝对路径。
+ * `kind` 只看扩展名认不认得出 png / jpg / gif / webp；认不出的都算 `file`，这版不读。
+ */
+export interface AttachmentInfo {
+  name: string;
+  displayName: string;
+  /** image | file */
+  kind: string;
+  /** 图片的 mime；文件 / 认不出时 null */
+  mime: string | null;
+  size: number;
+  modifiedAt: number;
+}
+
+/** `attachments.list` 的结果：坏条目丢掉，好的照收 */
+export interface AttachmentsListResult {
+  attachments: AttachmentInfo[];
+  /** 文件数 / 目录层数到上限，列表不完整 */
+  truncated: boolean;
+}
+
+/** `attachments.chunk` 的结果（一次最多 64 KiB） */
+export interface AttachmentChunkResult {
+  name: string;
+  mime: string;
+  size: number;
+  /** 实际开始读的位置（越界时 host 夹到文件末尾） */
+  offset: number;
+  /** 标准 base64（不带 `data:` 前缀） */
+  bytes: string;
+  /** 这一片读到了文件末尾 */
+  eof: boolean;
+}
+
 /** 一条命中片段（搜索）：`entryId` 可直接当 `tail.load` 的 `anchor` */
 export interface SearchMatch {
   entryId: string;
@@ -356,6 +396,15 @@ interface RawFields {
   sessions?: Object;
   removed?: Object;
   truncated?: Object;
+  attachments?: Object;
+  displayName?: Object;
+  mime?: Object;
+  size?: Object;
+  modifiedAt?: Object;
+  offset?: Object;
+  length?: Object;
+  bytes?: Object;
+  eof?: Object;
   entries?: Object;
   hasMore?: Object;
   rev?: Object;
@@ -1067,6 +1116,76 @@ export function workspacesListOf(value: Object | null | undefined): WorkspacesLi
     }
   }
   return { workspaces };
+}
+
+/**
+ * 一条附件；形状不对回 null（由调用方丢掉这一条，不拖垮整张列表）。
+ * `name` / `displayName` 为空、`kind` 不认识、大小 / 时间不是非负整数都算坏条目。
+ */
+export function attachmentOf(value: Object | null | undefined): AttachmentInfo | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const name = stringOf(fields.name);
+  const displayName = stringOf(fields.displayName);
+  const kind = stringOf(fields.kind);
+  const size = nonNegIntOf(fields.size);
+  const modifiedAt = nonNegIntOf(fields.modifiedAt);
+  if (name === null || name === '' || displayName === null || size === null || modifiedAt === null) {
+    return null;
+  }
+  if (kind !== 'image' && kind !== 'file') {
+    return null;
+  }
+  let mime: string | null = null;
+  if (fields.mime !== undefined && fields.mime !== null) {
+    mime = stringOf(fields.mime);
+    if (mime === null) {
+      return null;
+    }
+  }
+  return { name, displayName, kind, mime, size, modifiedAt };
+}
+
+/** `attachments.list` 的结果：外层形状不对回 null；条目坏一条只丢一条 */
+export function attachmentsListOf(value: Object | null | undefined): AttachmentsListResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const raw = arrayOf(fields.attachments);
+  const truncated = boolOf(fields.truncated);
+  if (raw === null || truncated === null) {
+    return null;
+  }
+  const attachments: AttachmentInfo[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = attachmentOf(raw[i]);
+    if (item !== null) {
+      attachments.push(item);
+    }
+  }
+  return { attachments, truncated };
+}
+
+/** `attachments.chunk` 的结果：字段缺一个 / 类型不对就整片不认（拼错一片整张图就坏了） */
+export function attachmentChunkOf(value: Object | null | undefined): AttachmentChunkResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const name = stringOf(fields.name);
+  const mime = stringOf(fields.mime);
+  const size = nonNegIntOf(fields.size);
+  const offset = nonNegIntOf(fields.offset);
+  const bytes = stringOf(fields.bytes);
+  const eof = boolOf(fields.eof);
+  if (name === null || name === '' || mime === null || mime === '' || size === null ||
+    offset === null || bytes === null || eof === null) {
+    return null;
+  }
+  return { name, mime, size, offset, bytes, eof };
 }
 
 /** `sessions.start` 的结果：`sessionId` 非空才算数 */
