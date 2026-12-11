@@ -100,6 +100,11 @@ export interface SandboxProvider extends ComputerUseGuest {
    */
   desktopKey(sessionId: string): string;
   /**
+   * 可选：通知 guest 桥取消这一轮（桥 0.17.0 的 cancel 标记）。
+   * 没实现 = 这一档只做宿主侧取消（旧行为）。
+   */
+  cancelGuest?(sessionId: string): Promise<void>;
+  /**
    * 带 `resp` 原样回执的那条命令道。CDP 车道（cdp-*）走它：桥回的字段要一字不改地
    * 交给上层，不能在这一层被解释。`guestCommand` 是它的「只要成功/失败」版本。
    */

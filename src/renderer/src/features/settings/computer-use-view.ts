@@ -7,6 +7,8 @@
 import type { IconName } from "../../shell/Icon";
 import type { Messages } from "../../messages-en.ts";
 import {
+  COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+  COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BACKEND,
   COMPUTER_USE_DEFAULT_BROWSER,
@@ -164,6 +166,29 @@ export function allowNetworkPatch(enabled: boolean): Pick<SettingsPatch, "comput
 }
 
 /**
+ * 剪贴板共享的当前值：**缺席 = 不允许**（与主进程 `effectiveAllowClipboard`、.wsb 渲染同一份缺省）。
+ * 解析层只在用户真的动过开关时落这个键，所以 UI 必须自己兜这一层。
+ */
+export function allowClipboardEnabled(settings: AppSettings): boolean {
+  return settings.computerUse?.allowClipboard ?? COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD;
+}
+
+/** 点一下剪贴板开关要发的补丁：只发自己改的那个键（按键合并，不冲掉其它键）。 */
+export function allowClipboardPatch(enabled: boolean): Pick<SettingsPatch, "computerUse"> {
+  return { computerUse: { allowClipboard: enabled } };
+}
+
+/** 麦克风输入的当前值：**缺席 = 不允许**（同上）。 */
+export function allowAudioInputEnabled(settings: AppSettings): boolean {
+  return settings.computerUse?.allowAudioInput ?? COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT;
+}
+
+/** 点一下麦克风开关要发的补丁：只发自己改的那个键。 */
+export function allowAudioInputPatch(enabled: boolean): Pick<SettingsPatch, "computerUse"> {
+  return { computerUse: { allowAudioInput: enabled } };
+}
+
+/**
  * 「允许沙箱出网」这一行在这只后端上能不能动——派生层，不碰组件。
  *
  * 为什么要有这一格：这个开关连着三个后端，其中 L2b（isolation-session）做不到断网
@@ -182,6 +207,21 @@ export type AllowNetworkRow =
 export function allowNetworkRow(backend: ComputerUseBackend, t: Messages): AllowNetworkRow {
   if (backendNetworkControl(backend) === "enforced") return { editable: true };
   return { editable: false, reason: t.computerUse.allowNetworkLocked };
+}
+
+/**
+ * 「只有 Windows 沙箱后端读这一项」的行（剪贴板 / 麦克风）。
+ *
+ * 为什么单独一格：这两项写进 .wsb 的 ClipboardRedirection / AudioInput，多会话隔离（L2b）
+ * 与 QEMU 都根本不读那份配置。以前设置页在 L2b 下仍可点，点完却什么也不变——与出网开关
+ * 同一类「设置骗人」。现在非 wsb 后端不可操作，行底说明原因；**已存的值一个字节也不改**，
+ * 换回 wsb 时用户原来的选择还在。
+ */
+export type WsbOnlyRow = { editable: true } | { editable: false; reason: string };
+
+export function wsbOnlyRow(backend: ComputerUseBackend, t: Messages): WsbOnlyRow {
+  if (backend === "wsb") return { editable: true };
+  return { editable: false, reason: t.computerUse.allowWsbOnlyLocked };
 }
 
 /**

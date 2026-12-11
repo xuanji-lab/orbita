@@ -99,6 +99,14 @@ private const int ShotCopyWaitMs = 2000;
     private static readonly object Gate = new object();
     private static readonly Dictionary<string, WorkerHandle> Workers =
         new Dictionary<string, WorkerHandle>(StringComparer.Ordinal);
+    /**
+     * 每个会话正在飞的宿主命令（主 cmd\ 目录里的 baseName）。取消时要给它们逐个写
+     * cancelled 回执——否则宿主只能等到自己的超时，模型会以为那条命令还在跑。
+     */
+    private static readonly Dictionary<string, List<string>> PendingHost =
+        new Dictionary<string, List<string>>(StringComparer.Ordinal);
+    /** 已经由 CancelSession 回过 cancelled 的宿主命令：后台等待线程见到就闭嘴 */
+    private static readonly HashSet<string> CancelledHost = new HashSet<string>(StringComparer.Ordinal);
 
     // ── 主桥入口 ────────────────────────────────────────────────────────────────
 
@@ -135,12 +143,19 @@ private const int ShotCopyWaitMs = 2000;
         // 与 0.6.0 的「临时实例」同义——参数校验照旧发生在碰 CDP 之前，
         // 而且**不占名额、不起进程**（一条 cdp-status 不该为了一次查询拉起一个 worker）。
         if (worker != null || command == "cdp-start") return Dispatch(key, command, raw, baseName);
+        // 没有 worker 时命令在本进程直接执行：同样先按 sentAt / cancelledAt 判新旧，
+        // 避免 req 已排队、cancel 后到、桥此刻才处理时把本轮取消吃掉。
+        if (Program.BeginPixelCommand(key, raw)) return Program.CancelledReceipt();
         return new CdpSession(key).Execute(command, raw, baseName, Program.CmdDir);
     }
 
     /** 把命令写进该会话的 worker 目录，并在后台线程等回执。返回 null = 已交给后台 */
     private static string Dispatch(string key, string command, string raw, string baseName)
     {
+        // 新命令开始：登记这个会话让取消 watcher 盯它，并**按时间戳**判断取消标记是
+        // 这一轮还是上一轮遗留（cancelledAt >= sentAt = 本轮 → 不下发给 worker）。
+        // test-hooks 的 worker-* 也走这里。
+        if (Program.BeginPixelCommand(key, raw)) return Program.CancelledReceipt();
         WorkerHandle worker = Find(key);
         if (worker == null)
         {
@@ -162,6 +177,8 @@ private const int ShotCopyWaitMs = 2000;
 
         int seq = TakeSeq(worker);
         string workerBase = WorkerBase(key, seq);
+        // 记的是**宿主命令名**（主 cmd 目录里的 baseName），取消回执要写到宿主读的那一份。
+        RegisterPending(key, baseName);
         try
         {
             Program.AtomicWrite(Path.Combine(worker.CmdDir, workerBase + ReqSuffix), Encoding.UTF8.GetBytes(raw));
@@ -192,6 +209,14 @@ private const int ShotCopyWaitMs = 2000;
         Stopwatch clock = Stopwatch.StartNew();
         string respText = WaitWorkerResp(worker, workerBase, CommandTimeoutMs);
         long waitMs = clock.ElapsedMilliseconds;
+        if (TakeCancelledHost(hostBaseName))
+        {
+            // 取消已经替这条命令回过 cancelled：不要再写「超时 / 意外退出」盖掉它。
+            Program.Log("CDP 命令因取消结束：会话 " + worker.Key + "，" + command);
+            CleanupWorkerFiles(worker.CmdDir, workerBase);
+            UnregisterPending(worker.Key, hostBaseName);
+            return;
+        }
         if (respText != null)
         {
             long visibleStartMs = clock.ElapsedMilliseconds;
@@ -205,7 +230,12 @@ private const int ShotCopyWaitMs = 2000;
             // 顺序与桥自己的协议一致：**截图先落盘、resp 后落盘**；有没有图看 resp（见 CopySiblingFileIfAny）
             long copyMs = CopySiblingFileIfAny(worker.CmdDir, Program.CmdDir, respText, workerBase);
             long writeStartMs = clock.ElapsedMilliseconds;
-            WriteHostResp(hostBaseName, respText);
+            if (!WriteHostRespUnlessCancelled(hostBaseName, respText))
+            {
+                CleanupWorkerFiles(worker.CmdDir, workerBase);
+                UnregisterPending(worker.Key, hostBaseName);
+                return;
+            }
             long writeMs = clock.ElapsedMilliseconds - writeStartMs;
             LogBridgeHop(command, waitMs, visibleMs, visibleNote, copyMs, writeMs);
             if (HasExited(worker))
@@ -219,7 +249,7 @@ private const int ShotCopyWaitMs = 2000;
             Forget(worker.Key, worker.Pid);
             CleanupWorkerInfo(worker);
             Program.Log("CDP worker 已退出且没有回执：会话 " + worker.Key + "，pid " + worker.Pid + "，" + command);
-            WriteHostResp(hostBaseName, Fail("沙箱里的浏览器通道意外退出（" + command + " 没有回执），"
+            WriteHostRespUnlessCancelled(hostBaseName, Fail("沙箱里的浏览器通道意外退出（" + command + " 没有回执），"
                 + "这个会话的下一条命令会自动重新拉起——可以用 cdp-status 确认会话状态，或改用像素工具"));
         }
         else
@@ -230,10 +260,11 @@ private const int ShotCopyWaitMs = 2000;
             WaitExit(worker, KillWaitMs);
             Forget(worker.Key, worker.Pid);
             CleanupWorkerInfo(worker);
-            WriteHostResp(hostBaseName, Fail("沙箱里的浏览器没有响应（" + command + " 超时），"
+            WriteHostRespUnlessCancelled(hostBaseName, Fail("沙箱里的浏览器没有响应（" + command + " 超时），"
                 + "已重启该会话的浏览器通道——可以用 cdp-status 确认，或改用像素工具"));
         }
         CleanupWorkerFiles(worker.CmdDir, workerBase);
+        UnregisterPending(worker.Key, hostBaseName);
     }
 
     /**
@@ -255,6 +286,96 @@ private const int ShotCopyWaitMs = 2000;
             .Append("；轮询节奏 ").Append(RespPollIntervalMs).Append("ms） + 搬图 ").Append(copyMs)
             .Append("ms + 写宿主回执 ").Append(writeMs).Append("ms");
         Program.Log(sb.ToString());
+    }
+
+    // ── 取消（0.17.0）────────────────────────────────────────────────────────
+
+    private static void RegisterPending(string key, string hostBase)
+    {
+        lock (Gate)
+        {
+            List<string> list;
+            if (!PendingHost.TryGetValue(key, out list))
+            {
+                list = new List<string>();
+                PendingHost[key] = list;
+            }
+            list.Add(hostBase);
+        }
+    }
+
+    private static void UnregisterPending(string key, string hostBase)
+    {
+        lock (Gate)
+        {
+            List<string> list;
+            if (PendingHost.TryGetValue(key, out list)) list.Remove(hostBase);
+            CancelledHost.Remove(hostBase);
+        }
+    }
+
+    /** 取走「已取消」标记：true = 这条命令已由 CancelSession 回过 cancelled，等待线程别再写 */
+    private static bool TakeCancelledHost(string hostBase)
+    {
+        lock (Gate) { return CancelledHost.Remove(hostBase); }
+    }
+
+    /**
+     * 写回执，但「已取消」优先：写动作与 CancelSession 在同一把 Gate 下串行。
+     * 返回 false = 这条命令已被取消（调用方不要再写别的回执）。
+     */
+    private static bool WriteHostRespUnlessCancelled(string hostBaseName, string json)
+    {
+        lock (Gate)
+        {
+            if (CancelledHost.Contains(hostBaseName)) return false;
+            WriteHostResp(hostBaseName, json);
+            return true;
+        }
+    }
+
+    private static string CancelledHostResp()
+    {
+        return "{\"ok\":false,\"cancelled\":true,\"error\":"
+            + Program.JsonQuote("用户撤销了这一轮：浏览通道已停止（已经发生的动作不会回滚）") + "}";
+    }
+
+    /**
+     * 宿主取消标记落到这个会话：按 pid 杀 worker 整棵树（仓规：不按镜像名杀），并给所有
+     * 在飞的宿主命令回 cancelled。**不删 profile**——与超时 / 崩溃路径一致，下一条命令
+     * 重新拉起 worker 时登录态还在。下一条命令会重新拉起。
+     */
+    internal static void CancelSession(string key)
+    {
+        WorkerHandle worker = null;
+        List<string> pending = null;
+        lock (Gate)
+        {
+            Workers.TryGetValue(key, out worker);
+            List<string> list;
+            if (PendingHost.TryGetValue(key, out list) && list.Count > 0)
+            {
+                pending = new List<string>(list);
+                list.Clear();
+            }
+            if (pending != null)
+            {
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    CancelledHost.Add(pending[i]);
+                    // 在 Gate 里写：与等待线程的 TakeCancelledHost 串行，cancelled 不会被后写的
+                    // 「超时 / 意外退出」盖掉。
+                    WriteHostResp(pending[i], CancelledHostResp());
+                }
+            }
+        }
+        if (worker == null) return;
+        Program.Log("取消 CDP worker：会话 " + key + "，pid " + worker.Pid);
+        KillTree(worker.Pid);
+        WaitExit(worker, KillWaitMs);
+        Forget(key, worker.Pid);
+        CleanupWorkerInfo(worker);
+        CleanupWorkerFiles(worker.CmdDir, null);
     }
 
     /**
@@ -435,6 +556,8 @@ private const int ShotCopyWaitMs = 2000;
         // 测试模式必须传下去：worker 才是真正会 Process.Start msedge.exe 的那个进程
         if (Program.BrowserDisabled) args.Append(" --no-browser");
         if (TestHooks) args.Append(" --test-hooks");
+        // 后端也要传给 worker（0.16.0）：真正做 no-sandbox 重试的是它，不传就退回安全默认（禁止）。
+        if (Program.Backend.Length > 0) args.Append(" --backend=").Append(Program.Backend);
 
         ProcessStartInfo info = new ProcessStartInfo(ExecutablePath(), args.ToString());
         info.UseShellExecute = false;
@@ -1173,6 +1296,61 @@ private const int ShotCopyWaitMs = 2000;
             Program.CheckTrue(failures, ref cases, "⑤ 没有 worker 时汇总 status = 0 个会话",
                 status != null && status.IndexOf("\"count\":0", StringComparison.Ordinal) >= 0);
             Program.CheckTrue(failures, ref cases, "⑤ 汇总 status 不拉起新 worker", ReadWorkerPid(tmp, "st") == 0);
+
+            // ⑤' 宿主取消标记：worker-hang 在飞时写 out\cancel\st.json → 桥杀 worker、
+            //     给在飞命令回 cancelled，而不是让宿主等到 2.5s 超时；下一条命令能重启。
+            string ping4 = Ask(cmdDir, ref seq, "{\"command\":\"worker-ping\",\"session\":\"st\"}");
+            int pid4 = ReadWorkerPid(tmp, "st");
+            Program.CheckTrue(failures, ref cases, "⑤' 取消场景先拉起一个 worker",
+                ping4 != null && pid4 > 0);
+            seq++;
+            string hangBase = "cmd-" + seq.ToString("000000");
+            string hangReq = Path.Combine(cmdDir, hangBase + ReqSuffix);
+            Program.AtomicWrite(hangReq,
+                Encoding.UTF8.GetBytes("{\"command\":\"worker-hang\",\"session\":\"st\"}"));
+            // 等主桥把 req 吃掉（= 已转给 worker，PendingHost 里才有这条在飞记录）。
+            // 只 sleep 固定时间会在慢映射目录 / 慢轮询上偶发地早于转发，取消就找不到在飞命令。
+            DateTime forwardDeadline = DateTime.UtcNow.AddMilliseconds(5000);
+            while (File.Exists(hangReq) && DateTime.UtcNow < forwardDeadline) Thread.Sleep(50);
+            string cancelDir = Path.Combine(tmp, Program.CancelDirName);
+            Directory.CreateDirectory(cancelDir);
+            Stopwatch cancelClock = Stopwatch.StartNew();
+            Program.AtomicWrite(Path.Combine(cancelDir, "st.json"),
+                Encoding.UTF8.GetBytes("{\"session\":\"st\"}"));
+            string cancelledResp = WaitForFile(Path.Combine(cmdDir, hangBase + RespSuffix), 5000)
+                ? TryReadText(Path.Combine(cmdDir, hangBase + RespSuffix)) : null;
+            long cancelMs = cancelClock.ElapsedMilliseconds;
+            Program.CheckTrue(failures, ref cases, "⑤' 取消后宿主收到 cancelled 回执（不必等到超时）",
+                cancelledResp != null && cancelledResp.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && cancelMs < CommandTimeoutMs);
+            DateTime killDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (ProcessAlive(pid4) && DateTime.UtcNow < killDeadline) Thread.Sleep(100);
+            Program.CheckTrue(failures, ref cases, "⑤' 取消把 worker 整棵树杀掉了", !ProcessAlive(pid4));
+            string ping5 = Ask(cmdDir, ref seq, "{\"command\":\"worker-ping\",\"session\":\"st\"}");
+            int pid5 = ReadWorkerPid(tmp, "st");
+            Program.CheckTrue(failures, ref cases, "⑤' 取消之后的下一条命令能重新拉起 worker",
+                ping5 != null && pid5 > 0 && pid5 != pid4);
+            if (pid5 > 0) { KillTree(pid5); }
+
+            // ⑤'' 已排队但还没转给 worker 的 CDP 命令：sentAt 早于 cancel → Dispatch 层直接
+            //     回 cancelled，不拉 worker；旧标记（cancelledAt < sentAt）消费后下一条正常。
+            string queueCancel = Path.Combine(cancelDir, "q.json");
+            Program.AtomicWrite(queueCancel,
+                Encoding.UTF8.GetBytes("{\"session\":\"q\",\"cancelledAt\":2000}"));
+            string queuedCancelled = Ask(cmdDir, ref seq,
+                "{\"command\":\"worker-ping\",\"session\":\"q\",\"sentAt\":1000}");
+            Program.CheckTrue(failures, ref cases,
+                "⑤'' 已排队命令遇到本轮取消：回 cancelled 且不拉起 worker",
+                queuedCancelled != null
+                && queuedCancelled.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && ReadWorkerPid(tmp, "q") == 0);
+            string queuedNext = Ask(cmdDir, ref seq,
+                "{\"command\":\"worker-ping\",\"session\":\"q\",\"sentAt\":3000}");
+            int pidQ = ReadWorkerPid(tmp, "q");
+            Program.CheckTrue(failures, ref cases,
+                "⑤'' 取消之后的下一轮（sentAt 更大）正常转给 worker",
+                queuedNext != null && pidQ > 0);
+            if (pidQ > 0) { KillTree(pidQ); }
 
             // ⑥ 超时杀掉 worker 之后重开同一个会话：**旧的 DevToolsActivePort 不许被复用**。
             //

@@ -119,6 +119,12 @@ export interface ComputerUseReceiptTexts {
 
   // ── 遮罩（shared/computer-use.ts 的 captureNote / shotgun 说明）─────
   rcptCaptureMasked(fields: number): string;
+  /** 宿主侧 fail-closed：老桥没有 capture 字段，图没有发出 */
+  rcptCaptureUnavailableOldBridge: string;
+  /** 宿主侧 fail-closed：还没枚举过密码框（maskListed=false），图没有发出 */
+  rcptCaptureUnavailableNotListed: string;
+  /** 宿主侧 fail-closed：控件清单已过期，图没有发出 */
+  rcptCaptureUnavailableStale(ageSeconds: number, ttlSeconds: number): string;
   rcptCaptureStale(ageSeconds: number, ttlSeconds: number): string;
   rcptCaptureNotListed: string;
   rcptCaptureDesktopLane: string;
@@ -367,6 +373,16 @@ const ZH: ComputerUseReceiptTexts = {
   rcptCaptureNotListed:
     " 警告：这张图没有遮罩——还没有用 computer_uia 列过任何窗口，所以找不到也盖不住密码框。" +
     "如果图里有密码框，不要读它。先对这个窗口跑一次 computer_uia list，再重新截图。",
+  rcptCaptureUnavailableOldBridge:
+    "这张截图没有发出去：沙箱桥没有回报遮罩状态（capture 字段），无法确认图里有没有未遮的密码框。" +
+    "先用 computer_uia list 刷新控件清单再截图；仍然如此就升级 / 重启 Orbita，让桥与宿主版本一致。" +
+    "不要凭未遮的图猜测密码框内容。",
+  rcptCaptureUnavailableNotListed:
+    "这张截图没有发出去：还没有枚举过密码框（maskListed=false），所以不能保证它没漏密码。" +
+    "先对目标窗口跑一次 computer_uia list，再重新截图（那之后 30 秒内截图会带上遮罩状态）。",
+  rcptCaptureUnavailableStale: (ageSeconds, ttlSeconds) =>
+    `这张截图没有发出去：控件清单已过期（上次列表是 ${ageSeconds}s 前，密码框位置只记 ${ttlSeconds}s），` +
+    "不能保证它没漏密码。重新跑一次 computer_uia list，再重新截图。",
   rcptCaptureDesktopLane:
     " 这是桌面车道：它只从最近一次 computer_uia list 认识密码框，所以网页里在此之前就点了「显示密码」的输入框它看不见——" +
     "网页请用 sandbox_screenshot，它按 DOM 遮。",
@@ -584,6 +600,19 @@ const EN: ComputerUseReceiptTexts = {
     " WARNING: this image is NOT masked — nothing has been listed with computer_uia yet, so password fields " +
     "could not be found and covered. If a password field is visible in this image, do not read it. " +
     "Run computer_uia list on that window first, then take the screenshot again.",
+  rcptCaptureUnavailableOldBridge:
+    "This screenshot was not sent: the sandbox bridge did not report its mask state (no capture field), so " +
+    "there is no way to tell whether an unmasked password field is in the image. Run computer_uia list to " +
+    "refresh the control list and take the screenshot again; if that still fails, upgrade or restart Orbita so " +
+    "the bridge and host versions match. Do not guess password contents from an unmasked image.",
+  rcptCaptureUnavailableNotListed:
+    "This screenshot was not sent: password fields have not been enumerated yet (maskListed=false), so the " +
+    "image cannot be trusted to be free of passwords. Run computer_uia list on the target window first, then " +
+    "take the screenshot again (mask state is available for 30 seconds after a list).",
+  rcptCaptureUnavailableStale: (ageSeconds, ttlSeconds) =>
+    `This screenshot was not sent: the control list is stale (last listed ${ageSeconds}s ago, password ` +
+    `rectangles are only kept for ${ttlSeconds}s), so the image cannot be trusted to be free of passwords. ` +
+    "Run computer_uia list again, then take the screenshot again.",
   rcptCaptureDesktopLane:
     " This is the desktop lane: it knows password fields only from the last computer_uia list, so a web page " +
     'field already switched to plain text by "show password" before that list is invisible to it — for web ' +

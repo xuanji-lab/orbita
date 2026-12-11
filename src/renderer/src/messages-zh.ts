@@ -1156,6 +1156,21 @@ export const zh: Messages = {
     allowNetworkLocked:
       "这个后端跑在你自己这台电脑上的独立登录会话里，断不了网：它用的就是你现在的网络，开关开或关都不会改变它。",
     allowNetworkAria: "沙箱网络访问",
+    // 剪贴板 / 麦克风只写 .wsb；L2b 与 QEMU 不读它，那一档置灰并说明
+    allowWsbOnlyLocked:
+      "仅 Windows 沙箱档生效：多会话隔离与 QEMU 都不读这份配置，改了也不会改变它们。",
+    allowClipboard: "与沙箱共享剪贴板",
+    allowClipboardInfo:
+      "关掉后宿主的剪贴板不进沙箱：你刚复制的密码、令牌、文件都不能在沙箱里粘贴。需要传文件时走上传工具的显式路径（有读盘边界）。",
+    allowClipboardBelow:
+      "默认关闭（Windows 沙箱自己的默认是开）；改动在下次启动沙箱时生效。只有 Windows 沙箱后端读这一项，多会话隔离与 QEMU 不读这份配置。",
+    allowClipboardAria: "沙箱剪贴板共享",
+    allowAudioInput: "允许沙箱使用麦克风",
+    allowAudioInputInfo:
+      "关掉后宿主的麦克风不进沙箱：里面的网页与应用录不了音。智能体不需要录音。",
+    allowAudioInputBelow:
+      "默认关闭（Windows 沙箱自己的默认是开）；改动在下次启动沙箱时生效。只有 Windows 沙箱后端读这一项，多会话隔离与 QEMU 不读这份配置。",
+    allowAudioInputAria: "沙箱麦克风访问",
     browser: "沙箱浏览器",
     browserInfo:
       "智能体在沙箱里用哪个浏览器打开网页。默认 Edge——沙箱镜像自带它，不用额外准备，启动到 CDP 就绪也比从宿主映射进来的 Chrome 快一秒左右。",

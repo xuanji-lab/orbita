@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import type { ComputerUseProbeResult, ComputerUseScreenshotResult, SandboxState } from "../../../../shared/computer-use.ts";
 import {
   COMPUTER_USE_BROWSER_CHOICES,
+  COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+  COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BROWSER,
   computerUseBackendChoices,
@@ -12,12 +14,17 @@ import { computerUseUiTexts } from "../../../../shared/computer-use-texts.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
+  allowAudioInputEnabled,
+  allowAudioInputPatch,
+  allowClipboardEnabled,
+  allowClipboardPatch,
   allowNetworkEnabled,
   allowNetworkPatch,
   backendChoice,
   backendChoicesView,
   backendPatch,
   allowNetworkRow,
+  wsbOnlyRow,
   browserChoice,
   browserLabel,
   browserPatch,
@@ -203,6 +210,41 @@ describe("电脑使用 · 出网开关", () => {
     assert.deepEqual(allowNetworkPatch(true), { computerUse: { allowNetwork: true } });
   });
 
+  test("剪贴板 / 麦克风：旧设置文件没有这两个键 → 界面显示关（与 .wsb 的安全缺省一致）", () => {
+    const base: AppSettings = { theme: "system", drawer: { width: 320, docked: [] } };
+    assert.equal(allowClipboardEnabled(base), false);
+    assert.equal(allowAudioInputEnabled(base), false);
+    assert.equal(COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD, false);
+    assert.equal(COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT, false);
+  });
+
+  test("剪贴板 / 麦克风：显式开 / 关都按盘上的来，补丁只改自己那个键", () => {
+    const on: AppSettings = {
+      theme: "system",
+      drawer: { width: 320, docked: [] },
+      computerUse: { allowClipboard: true, allowAudioInput: true },
+    };
+    assert.equal(allowClipboardEnabled(on), true);
+    assert.equal(allowAudioInputEnabled(on), true);
+    assert.equal(allowClipboardEnabled({ ...on, computerUse: { allowClipboard: false } }), false);
+    assert.deepEqual(allowClipboardPatch(true), { computerUse: { allowClipboard: true } });
+    assert.deepEqual(allowAudioInputPatch(false), { computerUse: { allowAudioInput: false } });
+  });
+
+  test("两个新开关的文案写清缺省与生效时机", () => {
+    for (const table of [en, zh] as const) {
+      assert.ok(table.computerUse.allowClipboard.length > 0);
+      assert.ok(table.computerUse.allowAudioInput.length > 0);
+      assert.ok(table.computerUse.allowClipboardBelow.length > 0);
+      assert.ok(table.computerUse.allowAudioInputBelow.length > 0);
+    }
+    assert.match(zh.computerUse.allowClipboardBelow, /默认关闭/);
+    assert.match(zh.computerUse.allowClipboardBelow, /下次启动/);
+    assert.match(zh.computerUse.allowAudioInputBelow, /默认关闭/);
+    assert.match(en.computerUse.allowClipboardBelow, /Off by default/i);
+    assert.match(en.computerUse.allowAudioInputBelow, /Off by default/i);
+  });
+
   test("info 写清「不能上网」（hover 里的完整解释）", () => {
     assert.match(zh.computerUse.allowNetworkInfo, /不能上网/);
     assert.match(zh.computerUse.allowNetworkInfo, /网页自动化需要开着/);
@@ -263,6 +305,37 @@ describe("电脑使用 · 出网开关在三个后端上能不能动", () => {
     assert.equal(row.reason, en.computerUse.allowNetworkLocked);
     assert.match(row.reason, /cannot block the network/);
     assert.doesNotMatch(row.reason, /no outbound network/i);
+  });
+});
+
+describe("电脑使用 · 剪贴板 / 麦克风只在 Windows 沙箱后端可操作", () => {
+  test("wsb：两行可操作", () => {
+    assert.deepEqual(wsbOnlyRow("wsb", zh), { editable: true });
+    assert.deepEqual(wsbOnlyRow("wsb", en), { editable: true });
+  });
+
+  test("L2b（isolation-session）：不可操作，并说明只有 Windows 沙箱档生效", () => {
+    const row = wsbOnlyRow("isolation-session", zh);
+    assert.equal(row.editable, false);
+    if (row.editable) assert.fail("L2b 上这两行必须是不可操作的");
+    assert.ok(row.reason.length > 0, "置灰必顶说清为什么");
+    assert.match(row.reason, /仅 Windows 沙箱档生效/);
+    assert.equal(row.reason, zh.computerUse.allowWsbOnlyLocked);
+  });
+
+  test("qemu 也不读 .wsb：同样不可操作（同一句原因，不各写一套）", () => {
+    const row = wsbOnlyRow("qemu", zh);
+    assert.equal(row.editable, false);
+    if (row.editable) assert.fail("qemu 上这两行也必须是不可操作的");
+    assert.equal(row.reason, zh.computerUse.allowWsbOnlyLocked);
+  });
+
+  test("英文口径同义", () => {
+    const row = wsbOnlyRow("isolation-session", en);
+    if (row.editable) assert.fail("L2b 上这两行必须是不可操作的");
+    assert.equal(row.reason, en.computerUse.allowWsbOnlyLocked);
+    assert.match(row.reason, /Windows Sandbox/);
+    assert.doesNotMatch(row.reason, /only records what you want/);
   });
 });
 

@@ -5,7 +5,7 @@
  * 字段等有真实消费者再加，不提前占位。
  */
 import { PRICE_CHART_CATEGORIES, type PriceChartCategory } from "./price-chart.ts";
-import { COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPUTER_USE_BROWSER_CHOICES, COMPUTER_USE_DEFAULT_BACKEND, isComputerUseBackend, isComputerUseBrowser, mergeGuestAllowExe, normalizeGuestAppName, type ComputerUseBackend, type ComputerUseBrowser } from "./computer-use.ts";
+import { COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT, COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD, COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPUTER_USE_BROWSER_CHOICES, COMPUTER_USE_DEFAULT_BACKEND, isComputerUseBackend, isComputerUseBrowser, mergeGuestAllowExe, normalizeGuestAppName, type ComputerUseBackend, type ComputerUseBrowser } from "./computer-use.ts";
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 import { MEMORY_VECTOR_MODELS, type MemoryVectorSettings } from "./memory.ts";
 import { isDocxTemplateMode, type DocxTemplateMode } from "./docx-export.ts";
@@ -187,6 +187,18 @@ export interface ComputerUseSettings {
    */
   allowNetwork?: boolean;
   /**
+   * 沙箱是否允许与宿主共享剪贴板（.wsb 的 ClipboardRedirection）。**缺席 = 不允许**：
+   * 平台缺省是 Enable，但 computer use 不需要剪贴板（上传走 sandbox_upload 的显式路径）。
+   * 默认关掉，宿主复制的密码 / 令牌就不会直接落进 agent 能看的那块桌面。
+   * 与 allowNetwork 同一条生效时机：只在 start() 读一次，**下次启动沙箱时生效**。
+   */
+  allowClipboard?: boolean;
+  /**
+   * 沙箱是否允许麦克风输入（.wsb 的 AudioInput）。**缺席 = 不允许**（平台缺省是 Enable）。
+   * 同样只在 start() 读一次，下次启动生效。
+   */
+  allowAudioInput?: boolean;
+  /**
    * 应用级准入的 exe 白名单（追加在内置默认 msedge.exe 之上）。缺省 / 空表 = 只认 Edge——
    * 空白名单就是出厂状态，不需要写入任何东西。
    *
@@ -227,6 +239,16 @@ export interface ComputerUseSettings {
  */
 export function effectiveAllowNetwork(settings: { computerUse?: ComputerUseSettings } | undefined): boolean {
   return settings?.computerUse?.allowNetwork ?? COMPUTER_USE_DEFAULT_ALLOW_NETWORK;
+}
+
+/** 剪贴板共享的生效值：缺席 / 坏值按缺省（不允许）。与 effectiveAllowNetwork 同一条纪律。 */
+export function effectiveAllowClipboard(settings: { computerUse?: ComputerUseSettings } | undefined): boolean {
+  return settings?.computerUse?.allowClipboard ?? COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD;
+}
+
+/** 麦克风输入的生效值：缺席 / 坏值按缺省（不允许）。与 effectiveAllowNetwork 同一条纪律。 */
+export function effectiveAllowAudioInput(settings: { computerUse?: ComputerUseSettings } | undefined): boolean {
+  return settings?.computerUse?.allowAudioInput ?? COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT;
 }
 
 /**
@@ -273,14 +295,34 @@ export function effectiveComputerUseBackend(
  */
 export function parseComputerUse(raw: unknown): ComputerUseSettings | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
-  const record = raw as { allowNetwork?: unknown; allowedApps?: unknown; browser?: unknown; backend?: unknown };
+  const record = raw as {
+    allowNetwork?: unknown;
+    allowClipboard?: unknown;
+    allowAudioInput?: unknown;
+    allowedApps?: unknown;
+    browser?: unknown;
+    backend?: unknown;
+  };
   const allowedApps = parseAllowedApps(record.allowedApps);
   const browser = parseComputerUseBrowser(record.browser);
   const backend = parseComputerUseBackend(record.backend);
   const hasNetwork = typeof record.allowNetwork === "boolean";
-  if (!hasNetwork && allowedApps === undefined && browser === undefined && backend === undefined) return undefined;
+  const hasClipboard = typeof record.allowClipboard === "boolean";
+  const hasAudio = typeof record.allowAudioInput === "boolean";
+  if (
+    !hasNetwork &&
+    !hasClipboard &&
+    !hasAudio &&
+    allowedApps === undefined &&
+    browser === undefined &&
+    backend === undefined
+  ) {
+    return undefined;
+  }
   return {
     ...(hasNetwork ? { allowNetwork: record.allowNetwork as boolean } : {}),
+    ...(hasClipboard ? { allowClipboard: record.allowClipboard as boolean } : {}),
+    ...(hasAudio ? { allowAudioInput: record.allowAudioInput as boolean } : {}),
     ...(allowedApps === undefined ? {} : { allowedApps }),
     ...(browser === undefined ? {} : { browser }),
     ...(backend === undefined ? {} : { backend }),

@@ -106,6 +106,8 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   capabilities(): SandboxCapabilities | null;
   /** 桌面租约键（L2 = 全局独占；L2b = 每会话一个） */
   desktopKey(sessionId: string): string;
+  /** 通知桥取消这一轮（后端不支持时是 no-op） */
+  cancelGuest(sessionId: string): Promise<void>;
   guestCommandReply(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestCommandReply>;
   guestShot(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestShotReply>;
   dispose(): Promise<void>;
@@ -294,6 +296,11 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       // 没在跑：全局独占键（保守——让人排队，总比两个人同时点同一个不存在的桌面强）
       if (provider === null) return COMPUTER_USE_DESKTOP_KEY;
       return provider.desktopKey(sessionId);
+    },
+    cancelGuest: async (sessionId: string): Promise<void> => {
+      const provider = runningProvider();
+      if (provider === null || provider.cancelGuest === undefined) return;
+      await provider.cancelGuest(sessionId);
     },
     screenshot: async (maxWidth?: number): Promise<ComputerUseScreenshotResult> => {
       const target = lane();

@@ -25,6 +25,7 @@ import type {
 import type { GuestCommandReply } from "./sandbox.ts";
 import type { SandboxCapabilities } from "./provider.ts";
 import { QEMU_CAPABILITIES } from "./qemu.ts";
+import { WSB_CAPABILITIES } from "./sandbox.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
 
 /** 这些用例写的是英文回执（改动前的样子）：先把界面语言固定成 en；中文那一套另有专门的用例 */
@@ -207,6 +208,10 @@ function fakeGuest(options: {
 const run = (guest: ComputerUseGuest, request: ComputerUseToolRequest) =>
   applyComputerUseRequest(guest, "s1", request);
 
+/** 带 WSB 能力声明（uia=true）的调用：首图 fail-closed 只对有 UIA 的后端生效 */
+const runUia = (guest: ComputerUseGuest, request: ComputerUseToolRequest) =>
+  applyComputerUseRequest(guest, "s1", request, WSB_CAPABILITIES);
+
 describe("applyComputerUseRequest", () => {
   test("screenshot：正文带两套尺寸与「动手前先看屏幕」的指引，shot 带上图与几何", async () => {
     const { guest, calls } = fakeGuest({});
@@ -236,13 +241,13 @@ describe("applyComputerUseRequest", () => {
     const outcome = await run(guest, { action: "click", x: 200, y: 400 });
     assert.equal(outcome.ok, true);
     assert.deepEqual(calls.commands, [
-      { command: "click", fields: { x: 200, y: 400, button: "left", double: false } },
+      { command: "click", fields: { session: "s1", x: 200, y: 400, button: "left", double: false } },
     ]);
     if (outcome.ok) assert.match(outcome.text, /left click at \(200, 400\)/);
 
     const right = fakeGuest({});
     await run(right.guest, { action: "click", x: 1, y: 2, button: "right", double: true });
-    assert.deepEqual(right.calls.commands[0]?.fields, { x: 1, y: 2, button: "right", double: true });
+    assert.deepEqual(right.calls.commands[0]?.fields, { session: "s1", x: 1, y: 2, button: "right", double: true });
   });
 
   test("type / key / scroll：字段一一对上 guest 桥认的名字", async () => {
@@ -251,9 +256,9 @@ describe("applyComputerUseRequest", () => {
     await run(guest, { action: "key", key: "ctrl+a" });
     await run(guest, { action: "scroll", x: 640, y: 360, deltaY: -120 });
     assert.deepEqual(calls.commands, [
-      { command: "type", fields: { text: "你好" } },
-      { command: "key", fields: { key: "ctrl+a" } },
-      { command: "scroll", fields: { x: 640, y: 360, deltaY: -120 } },
+      { command: "type", fields: { session: "s1", text: "你好" } },
+      { command: "key", fields: { session: "s1", key: "ctrl+a" } },
+      { command: "scroll", fields: { session: "s1", x: 640, y: 360, deltaY: -120 } },
     ]);
   });
 
@@ -820,7 +825,7 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     assert.deepEqual(outcome.capture, capture);
   });
 
-  test("整桌面截图：清单过期 → 正文必须写明「这张图没遮」", async () => {
+  test("整桌面截图：清单过期 → 不出图（fail-closed），回一句「先重新 list」", async () => {
     const { guest } = fakeGuest({
       shot: {
         ok: true,
@@ -830,15 +835,55 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
         nativeWidth: 2560,
         nativeHeight: 1440,
         takenAt: 1,
-        capture: { maskedRegions: 0, maskListed: false, maskStale: true, maskCacheAgeMs: 61_000, userTyping: false },
+        capture: { maskedRegions: 0, maskListed: true, maskStale: true, maskCacheAgeMs: 61_000, userTyping: false },
       },
     });
-    const outcome = await run(guest, { action: "screenshot" });
+    const outcome = await runUia(guest, { action: "screenshot" });
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /was not sent/);
+    assert.match(outcome.error, /61s ago/);
+    assert.match(outcome.error, /computer_uia list/);
+    assert.equal("shot" in outcome, false, "fail-closed 不能把未遮的图附在回执里");
+  });
+
+  test("整桌面截图：从未 list 过（maskListed=false）→ 不出图", async () => {
+    const { guest } = fakeGuest({
+      shot: {
+        ok: true,
+        jpegBase64: "anBlZw==",
+        width: 1280,
+        height: 720,
+        nativeWidth: 2560,
+        nativeHeight: 1440,
+        takenAt: 1,
+        capture: { maskedRegions: 0, maskListed: false, maskStale: false, maskCacheAgeMs: -1, userTyping: false },
+      },
+    });
+    const outcome = await runUia(guest, { action: "screenshot" });
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /not been enumerated yet/);
+    assert.match(outcome.error, /computer_uia list/);
+  });
+
+  test("整桌面截图：清单新鲜且没有密码框 → 正常出图（不误杀本就很干净的画面）", async () => {
+    const { guest } = fakeGuest({
+      shot: {
+        ok: true,
+        jpegBase64: "anBlZw==",
+        width: 1280,
+        height: 720,
+        nativeWidth: 2560,
+        nativeHeight: 1440,
+        takenAt: 1,
+        capture: { maskedRegions: 0, maskListed: true, maskStale: false, maskCacheAgeMs: 900, userTyping: false },
+      },
+    });
+    const outcome = await runUia(guest, { action: "screenshot" });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /WARNING: this image is NOT masked/);
-    assert.match(outcome.text, /61s old/);
-    assert.match(outcome.text, /computer_uia list on that window again/);
+    assert.equal(outcome.shot?.data, "anBlZw==");
   });
 
   test("整桌面截图：用户在打字 → 正文添一句「图可能已经过时」", async () => {
@@ -859,13 +904,44 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     assert.match(outcome.text, /A person was typing in the sandbox/);
   });
 
-  test("老桥回执没有 capture：正文一个字不加、outcome 也不编一个 capture 出来", async () => {
+  test("老桥回执没有 capture：有 UIA 的后端不出未遮图，并明说升级 / 重启", async () => {
     const { guest } = fakeGuest({});
-    const outcome = await run(guest, { action: "screenshot" });
+    const outcome = await runUia(guest, { action: "screenshot" });
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /did not report its mask state/);
+    assert.match(outcome.error, /upgrade or restart Orbita/);
+  });
+
+  test("没有 UIA 的后端（L3）不受首图 fail-closed 影响：没有 capture 也照常出图", async () => {
+    const { guest } = fakeGuest({});
+    const outcome = await applyComputerUseRequest(guest, "s1", { action: "screenshot" }, QEMU_CAPABILITIES);
+    assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.doesNotMatch(outcome.text, /NOT masked/);
-    assert.doesNotMatch(outcome.text, /blacked out/);
     assert.equal(outcome.capture, undefined);
+  });
+
+  test("窗口截图同样 fail-closed（两条截图车道共用一份判据）", async () => {
+    const { guest } = fakeGuest({
+      windowShot: {
+        ok: true,
+        jpegBase64: "d2luZG93",
+        width: 800,
+        height: 600,
+        nativeWidth: 800,
+        nativeHeight: 600,
+        hwnd: 4321,
+        title: "登录 - Edge",
+        restoredFromMinimized: false,
+        takenAt: 2,
+        capture: { maskedRegions: 0, maskListed: false, maskStale: false, maskCacheAgeMs: -1, userTyping: false },
+      },
+    });
+    const outcome = await runUia(guest, { action: "screenshot", window: 4321 });
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /not been enumerated yet/);
+    assert.equal("shot" in outcome, false);
   });
 
   test("窗口截图同样带遮罩说明（两条截图车道共用一份拼法）", async () => {

@@ -17,7 +17,7 @@
  * shared/computer-use.ts 与 guest-bridge/Cdp.cs 的头部注释里（跟着代码走，别在仓外找）。
  */
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
-import { join, win32 } from "node:path";
+import { isAbsolute, join, win32 } from "node:path";
 import {
   COMPUTER_USE_BROWSER_MAX,
   COMPUTER_USE_BROWSER_PROFILE_ROOT,
@@ -40,6 +40,7 @@ import {
   type SandboxElement,
 } from "../../shared/computer-use.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
+import { isInside, realpathInside } from "../path-boundary.ts";
 import { cuTexts } from "./ui-language.ts";
 
 /**
@@ -53,6 +54,31 @@ export interface CdpGuest {
 }
 
 /**
+ * `sandbox_upload` 的宿主侧读盘边界。**上传是唯一让宿主任意文件进入沙箱的入口**，所以它必须
+ * 和 read / doc / image 工具守同一条纪律：只读本会话能看到的根（工作台、cwd、附加目录、下载），
+ * 并且两侧都 realpath 解析过 symlink / junction 之后再判一次。
+ *
+ * 另有一份**保守的文件名 / 扩展名名单**（不宣称任何目录整棵不可读）：`secrets.json`、
+ * `providers.json`、`settings.json`、`auth.json`、`credentials.json`、`cookies.json`、
+ * `mcp.json`、`.env` / `.env.*`、`id_rsa`、`id_ed25519`、`*.pem` / `*.key` / `*.pfx` / `*.p12`
+ * （大小写不敏感），任何 `.ssh` 目录，外加调用方给的禁读路径（index.ts 传 userData 下的
+ * secrets.json）。这些可能恰好落在某个根里（用户把工作区设在 home 下、或 cwd 就是 home），
+ * 光靠“在根内”放行是不够的。
+ *
+ * **不整棵禁 userData / 应用配置目录**：会话工作台就在 `<userData>/workbenches` 下，它是
+ * sandbox_upload 的正常来源；把整棵目录拒掉会让「上传工作台里的文件」永远失败。所以禁读
+ * 只按文件名与扩展名判断，同目录下其它普通文件照常放行。
+ *
+ * 不注入 guard 时不上边界（单测里的窄面用法）：生产在 index.ts 一律注入。
+ */
+export interface CdpUploadGuard {
+  /** 本会话可读的根（与浏览器车道、read 工具同一来源：resolveTurnDirectories）。 */
+  roots(sessionId: string): Promise<string[]>;
+  /** 明确禁读的路径（文件或目录，如 userData 下的 secrets.json）；落在里面直接拒。 */
+  denied?: readonly string[];
+}
+
+/**
  * 沙箱里的 Edge 没有在运行（桥 / 状态机都可能这么说）。
  *
  * 用文案判定而不是错误码：其中一半来自 **guest 桥**（C#，回的是中文），宿主这边的闸门文案
@@ -60,6 +86,27 @@ export interface CdpGuest {
  * 丢掉「清缓存 + 重试一次」这条自愈路径（用户看到一条本可自愈的失败，模型还去换窗口名）。
  */
 const NOT_RUNNING_MARKERS = ["没有在运行", "没有启动", "is not running", "is not started"] as const;
+
+/**
+ * `sandbox_upload` 的保守敏感名单：凭据 / 会话 / 私钥 / 应用配置文件名一律不许从宿主送进沙箱。
+ * 只按**文件名与扩展名**判（大小写不敏感），目录树由 `.ssh` 段与调用方 denied 管。
+ * `.env` 系列单独判前缀：`.env`、`.env.local`、`.env.production` 都是。
+ * 这不是完整清单——宁可比真实需要严一点，模型要传时换一份工作台里的普通文件即可。
+ */
+const FORBIDDEN_UPLOAD_NAMES = new Set([
+  "secrets.json",
+  "providers.json",
+  "settings.json",
+  "auth.json",
+  "credentials.json",
+  "cookies.json",
+  "mcp.json",
+  "id_rsa",
+  "id_ed25519",
+]);
+const FORBIDDEN_UPLOAD_EXTENSIONS = new Set([".pem", ".key", ".pfx", ".p12"]);
+/** `.env` / `.env.local` / `.env.*`：环境变量文件里是 API key 那一类东西 */
+const isEnvFile = (name: string): boolean => name === ".env" || name.startsWith(".env.");
 
 function isNotRunning(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : String(cause);
@@ -123,17 +170,21 @@ export class CdpSession {
    * 那行字画在用户网页里，英文界面下露出中文就是夹生字。每次截图现读一次，改语言立刻跟上。
    */
   private readonly language: (() => string | Promise<string>) | undefined;
+  /** 上传读盘边界（缺省不注入 = 不判；生产一律注入，见 CdpUploadGuard） */
+  private readonly uploadGuard: CdpUploadGuard | undefined;
 
   constructor(
     guest: CdpGuest,
     outDir: string,
     browser?: () => string | Promise<string>,
     language?: () => string | Promise<string>,
+    uploadGuard?: CdpUploadGuard,
   ) {
     this.guest = guest;
     this.outDir = outDir;
     this.browser = browser;
     this.language = language;
+    this.uploadGuard = uploadGuard;
   }
 
   /** 现在的界面语言（读不到 / 没注入都按 en：与 effectiveLanguage 的兜底一致） */
@@ -350,16 +401,21 @@ export class CdpSession {
   }
 
   /**
-   * 上传前的搬运：把宿主文件拷进映射目录的 upload/ 子目录，回 guest 侧绝对路径。
+   * 上传前的搬运：先按本会话的读盘边界校验宿主路径，再把文件拷进映射目录的 upload/ 子目录，
+   * 回 guest 侧绝对路径。
    *
    * 为什么由宿主搬而不是直接用 guest 路径：`DOM.setFileInputFiles` 能读 guest 里任意文件，
    * 桥的白名单只认 `C:\orbita-out\upload\`；宿主的映射目录就是那个目录，所以「拷进去」
    * 同时完成了白名单与「模型给的宿主任意路径」这两件事。文件名带时间戳，避免同名覆盖。
+   *
+   * **边界在拷贝之前**：越界 / 禁读的路径不落盘、不 stat、不发命令——只回一句模型能读的话。
+   * 用 realpath 之后的路径去 stat / copy，避免 symlink 检查与实际读盘看的不是同一个文件。
    */
-  async prepareUpload(hostPath: string): Promise<{ guestPath: string; fileName: string }> {
+  async prepareUpload(sessionId: string, hostPath: string): Promise<{ guestPath: string; fileName: string }> {
+    const source = await this.checkUploadPath(sessionId, hostPath);
     let info;
     try {
-      info = await stat(hostPath);
+      info = await stat(source);
     } catch {
       throw new Error(cuTexts().browserUploadNotFound(hostPath));
     }
@@ -373,8 +429,38 @@ export class CdpSession {
     const name = `${Date.now()}-${safe}`;
     const dir = join(this.outDir, "upload");
     await mkdir(dir, { recursive: true });
-    await copyFile(hostPath, join(dir, name));
+    await copyFile(source, join(dir, name));
     return { guestPath: `${COMPUTER_USE_GUEST_UPLOAD_DIR}\\${name}`, fileName: base };
+  }
+
+  /**
+   * 上传路径的宿主边界。没注入 guard 时原样返回（只有单测的窄面构造会这样）；
+   * 生产注入后：必须绝对路径 → realpath 后落在本会话某个根里 → 不在禁读名单里。
+   */
+  private async checkUploadPath(sessionId: string, hostPath: string): Promise<string> {
+    const guard = this.uploadGuard;
+    if (guard === undefined) return hostPath;
+    if (!isAbsolute(hostPath)) throw new Error(cuTexts().browserUploadOutside(hostPath));
+    const roots = await guard.roots(sessionId).catch(() => [] as string[]);
+    const real = await realpathInside(hostPath, roots);
+    if (real === null) throw new Error(cuTexts().browserUploadOutside(hostPath));
+    if (await this.isForbiddenUpload(real, guard.denied ?? [])) {
+      throw new Error(cuTexts().browserUploadForbidden(hostPath));
+    }
+    return real;
+  }
+
+  /** 保守的敏感文件名 / 扩展名 + 任意 `.ssh` 目录段——都算禁读（大小写不敏感） */
+  private async isForbiddenUpload(real: string, denied: readonly string[]): Promise<boolean> {
+    const base = win32.basename(real).toLowerCase();
+    if (FORBIDDEN_UPLOAD_NAMES.has(base) || isEnvFile(base)) return true;
+    if (FORBIDDEN_UPLOAD_EXTENSIONS.has(win32.extname(base))) return true;
+    if (real.split(/[\\/]/).some((part) => part.toLowerCase() === ".ssh")) return true;
+    for (const root of denied) {
+      const realRoot = await realpathInside(root, [root]);
+      if (realRoot !== null && isInside(realRoot, real)) return true;
+    }
+    return false;
   }
 
   /**
@@ -623,7 +709,7 @@ async function dispatchSandboxBrowserRequest(
         };
       }
       case "sandbox-upload": {
-        const prepared = await cdp.prepareUpload(request.path);
+        const prepared = await cdp.prepareUpload(sessionId, request.path);
         const resp = await cdp.call(
           session,
           computerUseGuestCommands.cdpUpload,

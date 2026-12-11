@@ -24,6 +24,8 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   COMPUTER_USE_CMD_DIR,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
+  COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+  COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_GUEST_BRIDGE_DIR,
   COMPUTER_USE_GUEST_OUT_DIR,
   COMPUTER_USE_SHUTDOWN_REQUEST_FILE,
@@ -31,6 +33,7 @@ import {
   type ComputerUseDelivery,
   mergeGuestAllowExe,
   parseComputerUseAdmission,
+  safeBrowserSessionId,
   type ComputerUseAdmission,
   type ComputerUseGuestCommand,
   type ComputerUseProbeResult,
@@ -149,6 +152,18 @@ export interface WsbRenderInput {
    * 都读同一份，改默认只改那里。
    */
   allowNetwork?: boolean;
+  /**
+   * 沙箱是否允许与宿主共享剪贴板（`.wsb` 的 ClipboardRedirection）。缺省 =
+   * `COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD`（不允许）。只在 start() 读一次，下次启动生效。
+   */
+  allowClipboard?: boolean;
+  /**
+   * 沙箱是否允许麦克风输入（`.wsb` 的 AudioInput）。缺省 =
+   * `COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT`（不允许）。只在 start() 读一次，下次启动生效。
+   */
+  allowAudioInput?: boolean;
+  /** 架构（只在 vGPU 的缺省值上有意义：Arm64 上 WSB 默认关）。缺省 `process.arch`，测试可注入 */
+  arch?: string;
 }
 
 /**
@@ -214,9 +229,16 @@ export function renderWsbXml(input: WsbRenderInput): string {
     appDir === undefined || appDir === ""
       ? ""
       : `\n    <MappedFolder>\n      <HostFolder>${escapeXml(appDir)}</HostFolder>\n      <SandboxFolder>${escapeXml(GUEST_APP_SANDBOX_FOLDER)}</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>`;
-  // 出网开关直接落在官方 schema 的两个字面值上；元素顺序不动（Networking 在 MemoryInMB 之前，
-  // 顺序错了 WSB 直接报配置文件格式错误）。缺省取 shared 的常量，与控制器 / 设置页同源
+  // 出网开关直接落在官方 schema 的两个字面值上；元素顺序与微软文档一致（vGPU → Networking →
+  // AudioInput → VideoInput → ProtectedClient → PrinterRedirection → ClipboardRedirection →
+  // MemoryInMB → MappedFolders → LogonCommand），MemoryInMB 仍在 MappedFolders 之前。
+  // 缺省取 shared 的常量，与控制器 / 设置页同源。
   const networking = (input.allowNetwork ?? COMPUTER_USE_DEFAULT_ALLOW_NETWORK) ? "Default" : "Disable";
+  // 安全键**全部显式写出**，不依赖平台缺省（微软文档：剪贴板 / 音频缺省 Enable，
+  // vGPU 非 Arm64 缺省 Enable、Arm64 缺省 Disable）。平台缺省随版本漂移时，这里仍是一份可验收的契约。
+  const audioInput = (input.allowAudioInput ?? COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT) ? "Enable" : "Disable";
+  const clipboard = (input.allowClipboard ?? COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD) ? "Enable" : "Disable";
+  const vgpu = (input.arch ?? process.arch) === "arm64" ? "Disable" : "Enable";
   const guestCommand = [
     "cmd.exe /c \"",
     `mklink /J ${COMPUTER_USE_GUEST_BRIDGE_DIR} ${bridgeOnDesktop}`,
@@ -224,12 +246,18 @@ export function renderWsbXml(input: WsbRenderInput): string {
     `mklink /J ${COMPUTER_USE_GUEST_OUT_DIR} ${outOnDesktop}`,
     "&&",
     // 桥的标准输出/错误重定向进 out 目录：桥的日志自动落在宿主侧，沙箱出问题不用猜
-    `${COMPUTER_USE_GUEST_BRIDGE_DIR}\\${GUEST_BRIDGE_EXE} --out-dir ${COMPUTER_USE_GUEST_OUT_DIR} 1> ${COMPUTER_USE_GUEST_OUT_DIR}\\bridge.log 2>&1`,
+    `${COMPUTER_USE_GUEST_BRIDGE_DIR}\\${GUEST_BRIDGE_EXE} --out-dir ${COMPUTER_USE_GUEST_OUT_DIR} --backend=wsb 1> ${COMPUTER_USE_GUEST_OUT_DIR}\\bridge.log 2>&1`,
     "\"",
   ].join(" ");
   return `<?xml version="1.0" encoding="utf-8"?>
 <Configuration>
+  <vGPU>${vgpu}</vGPU>
   <Networking>${networking}</Networking>
+  <AudioInput>${audioInput}</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <ProtectedClient>Disable</ProtectedClient>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <ClipboardRedirection>${clipboard}</ClipboardRedirection>
   <MemoryInMB>${WSB_MEMORY_IN_MB}</MemoryInMB>
   <MappedFolders>
     <MappedFolder>
@@ -327,7 +355,16 @@ export interface SandboxDeps {
    */
   allowNetwork?: () => boolean | Promise<boolean>;
   /**
-   * 读 allowNetwork 的上限，缺省 2_000ms。超时按缺省（允许）并留日志。
+   * 沙箱能否与宿主共享剪贴板（`.wsb` 的 ClipboardRedirection）。缺省 = shared 的
+   * `COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD`（不允许）。与 allowNetwork 同一读法：只在 start()
+   * 读一次，运行中改设置不影响已在跑的 VM。
+   */
+  allowClipboard?: () => boolean | Promise<boolean>;
+  /** 沙箱能否用麦克风（`.wsb` 的 AudioInput）。缺省 = 不允许。同一条生效时机。 */
+  allowAudioInput?: () => boolean | Promise<boolean>;
+  /**
+   * 读启动开关（allowNetwork / allowClipboard / allowAudioInput）的上限，缺省 2_000ms。
+   * 超时按各自缺省并留日志。
    *
    * 为什么要有顶：这次读取卡在 start() 的启动路径上、且在 `deadline` 建立之前——
    * getter 悬挂（settings.read() 碰上被锁住的文件、未来换成远程读）会让状态机永远停在
@@ -538,6 +575,26 @@ export class SandboxController {
     return COMPUTER_USE_DESKTOP_KEY;
   }
 
+  /**
+   * 宿主 cancel → guest 桥的取消标记（桥 0.17.0）。
+   *
+   * 写在 `out/cancel/<安全化会话 id>.json`：与 `shutdown.request` 同一条映射目录通道，
+   * 不依赖 TCP 是否活着。**不等待桥回执**，也不看沙箱状态（没在跑时写下去也只是落在
+   * 下一局会被清掉的目录里；桥起来时会先清 cancel 目录）。幂等：重复 cancel 覆盖同一个文件。
+   *
+   * 会话 id 是外部输入，必须按桥的同一把尺子安全化（`safeBrowserSessionId` 与 guest 的
+   * `CdpSessions.SafeSessionId` 逐字一致），否则 `..\` 能把标记写出 out 目录。
+   */
+  async cancelGuest(sessionId: string): Promise<void> {
+    const key = safeBrowserSessionId(sessionId);
+    // cancelledAt 是**发出时刻**（毫秒）：桥拿它和命令请求里的 sentAt 比，
+    // cancelledAt >= sentAt = 取消的是这一轮；更小 = 上一轮遗留，开始新命令时吃掉。
+    await writeTextAtomic(
+      join(this.outDir(), "cancel", `${key}.json`),
+      `${JSON.stringify({ session: sessionId, at: new Date().toISOString(), cancelledAt: Date.now() })}\n`,
+    );
+  }
+
   status(): SandboxStatus {
     switch (this.state) {
       case "off":
@@ -649,6 +706,8 @@ export class SandboxController {
           outputDir,
           ...(appMapped ? { appDir } : {}),
           allowNetwork: await this.allowNetwork(),
+          allowClipboard: await this.allowClipboard(),
+          allowAudioInput: await this.allowAudioInput(),
         }),
       );
       if (appMapped) this.log(`打包产物已只读映射进沙箱：${appDir} → ${COMPUTER_USE_GUEST_APP_EXE}`);
@@ -1059,8 +1118,41 @@ export class SandboxController {
    * 上限见 deps.allowNetworkTimeoutMs：这里是启动路径，不能无上限地等。
    */
   private async allowNetwork(): Promise<boolean> {
-    const read = this.deps.allowNetwork;
-    if (read === undefined) return COMPUTER_USE_DEFAULT_ALLOW_NETWORK;
+    return this.readStartupToggle("出网开关", this.deps.allowNetwork, COMPUTER_USE_DEFAULT_ALLOW_NETWORK, "允许出网");
+  }
+
+  /** 这一局能不能共享剪贴板。没注入 / 读失败 / 读超时都按缺省（不允许）。 */
+  private async allowClipboard(): Promise<boolean> {
+    return this.readStartupToggle(
+      "剪贴板开关",
+      this.deps.allowClipboard,
+      COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
+      "不允许剪贴板",
+    );
+  }
+
+  /** 这一局能不能用麦克风。没注入 / 读失败 / 读超时都按缺省（不允许）。 */
+  private async allowAudioInput(): Promise<boolean> {
+    return this.readStartupToggle(
+      "音频开关",
+      this.deps.allowAudioInput,
+      COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+      "不允许麦克风",
+    );
+  }
+
+  /**
+   * 启动时读一个布尔开关：没注入 / 读失败 / 读超时都按缺省。
+   * 上限见 deps.allowNetworkTimeoutMs（三个开关共用同一条启动预算）：这里是启动路径，
+   * 不能无上限地等；读不动设置也不该让沙箱起不来。
+   */
+  private async readStartupToggle(
+    label: string,
+    read: (() => boolean | Promise<boolean>) | undefined,
+    fallback: boolean,
+    fallbackText: string,
+  ): Promise<boolean> {
+    if (read === undefined) return fallback;
     const timeoutMs = this.deps.allowNetworkTimeoutMs ?? ALLOW_NETWORK_READ_TIMEOUT_MS;
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -1072,15 +1164,15 @@ export class SandboxController {
         }),
       ]);
       if (outcome === "timeout") {
-        this.log(`读出网开关超过 ${timeoutMs}ms 没有返回，本次按缺省启动（允许出网）`);
-        return COMPUTER_USE_DEFAULT_ALLOW_NETWORK;
+        this.log(`读${label}超过 ${timeoutMs}ms 没有返回，本次按缺省启动（${fallbackText}）`);
+        return fallback;
       }
-      return outcome ?? COMPUTER_USE_DEFAULT_ALLOW_NETWORK;
+      return outcome ?? fallback;
     } catch (cause: unknown) {
       this.log(
-        `读出网开关失败（${cause instanceof Error ? cause.message : String(cause)}），本次按缺省启动（允许出网）`,
+        `读${label}失败（${cause instanceof Error ? cause.message : String(cause)}），本次按缺省启动（${fallbackText}）`,
       );
-      return COMPUTER_USE_DEFAULT_ALLOW_NETWORK;
+      return fallback;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

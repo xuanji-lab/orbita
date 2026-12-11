@@ -139,7 +139,7 @@ test(
       const infoPath = path.join(outDir, "bridge.json");
       assert.ok(await waitForFile(infoPath), `桥应在超时前写出 bridge.json。桥日志：\n${bridgeLog}`);
       const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
-      assert.equal(info.version, "0.15.1");
+      assert.equal(info.version, "0.17.0");
       assert.ok(Number.isInteger(info.pid) && info.pid > 0, "bridge.json 应带 pid");
       // 0.8.0 起通告 TCP 通道（宿主优先走它）：端口由系统分配、令牌 32 位十六进制
       assert.ok(Number.isInteger(info.port) && info.port > 0, "bridge.json 应带 TCP 端口");
@@ -526,6 +526,27 @@ test(
       assert.equal(noText.delivery, "failed");
       assert.match(noText.error, /text 字段/);
 
+      // ---- 取消标记（0.17.0）：watcher 消费标记；下一条命令开始前清旧标记 ----
+      const cancelDir = path.join(outDir, "cancel");
+      fs.mkdirSync(cancelDir, { recursive: true });
+      const cancelFile = path.join(cancelDir, "sx.json");
+      fs.writeFileSync(cancelFile, JSON.stringify({ session: "sx" }), "utf8");
+      // 先让 sx 成为「已知会话」（命令里出现一次），watcher 才会盯它的标记
+      const afterMarker = await ask({ command: "type", session: "sx", text: "", dryRun: true });
+      assert.equal(afterMarker.ok, true);
+      assert.equal(fs.existsSync(cancelFile), false, "新命令开始时应把旧取消标记一次性消费掉");
+      // 命令执行后写标记：watcher 应在 ~200ms 内消费（不许留到下一轮误伤）
+      fs.writeFileSync(cancelFile, JSON.stringify({ session: "sx" }), "utf8");
+      let consumed = false;
+      for (let i = 0; i < 50; i += 1) {
+        if (!fs.existsSync(cancelFile)) { consumed = true; break; }
+        await sleep(100);
+      }
+      assert.equal(consumed, true, "取消标记应被桥的 watcher 消费");
+      // 消费之后的下一条命令不受影响（旧 cancel 不追杀新轮）
+      const afterCancel = await ask({ command: "type", session: "sx", text: "", dryRun: true });
+      assert.equal(afterCancel.ok, true);
+
       // ---- scroll（与 click 同一条准入路径：滚动作用于指针下面的窗口）----
       const scroll = await ask({ command: "scroll", x: 10, y: 20, deltaY: -3, dryRun: true });
       assert.equal(scroll.ok, true);
@@ -549,6 +570,89 @@ test(
         [],
         "req 应全部由桥删掉",
       );
+    } finally {
+      bridge.kill();
+      await new Promise((r) => bridge.once("exit", r));
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  },
+);
+
+// ── 取消标记的新旧判别（0.17.0 竞态回归）──────────────────────────────────
+//
+// 真实顺序：宿主写 req（带 sentAt）→ 用户点「停止」→ 宿主写 cancel（带 cancelledAt）
+// → 桥这才轮询到那条 req。旧实现无条件消费标记，把**本轮取消**当旧标记吃掉，命令仍会注入。
+// 这里用远前序号（快路径只直探 next seq）让桥只能靠 ~4s 的对齐枚举处理，保证 cancel
+// 在它处理 req 之前落盘；命令本身是 type + dryRun，就算 dryRun 失效也不会注入任何东西。
+test(
+  "取消标记：req 先写 / cancel 后写 / 桥随后处理 → cancelled；旧标记消费后放行",
+  { skip: !isWindows && "仅在 Windows 上运行", timeout: 120_000 },
+  async () => {
+    assert.ok(fs.existsSync(exePath), "exe 应已由 build 测试生成：" + exePath);
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbita-bridge-cancel-race-test-"));
+    const cmdDir = path.join(outDir, "cmd");
+    const cancelDir = path.join(outDir, "cancel");
+    const name = (seq) => "cmd-" + String(seq).padStart(6, "0");
+    const respPath = (seq) => path.join(cmdDir, name(seq) + ".resp.json");
+    const readResp = async (seq) => {
+      assert.ok(await waitForFile(respPath(seq), 20_000), "应收到 seq=" + seq + " 的响应");
+      return JSON.parse(fs.readFileSync(respPath(seq), "utf8"));
+    };
+
+    const bridge = spawn(exePath, ["--out-dir", outDir, "--no-firewall"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let bridgeLog = "";
+    bridge.stdout.on("data", (d) => (bridgeLog += d));
+    bridge.stderr.on("data", (d) => (bridgeLog += d));
+
+    try {
+      assert.ok(await waitForFile(path.join(outDir, "bridge.json")), "桥应就绪");
+      fs.mkdirSync(cancelDir, { recursive: true });
+
+      // ① 本轮取消：sentAt 在 req 里，cancelledAt 更大（cancel 后落盘）
+      const raceSeq = 60;
+      const sentAt = Date.now();
+      writeRequest(
+        cmdDir,
+        name(raceSeq),
+        JSON.stringify({ seq: raceSeq, command: "type", session: "race", text: "x", dryRun: true, sentAt }),
+      );
+      // req 已落盘；桥的快路径还停在下一个序号，只能等对齐枚举（~4s），cancel 先到
+      const raceCancel = path.join(cancelDir, "race.json");
+      fs.writeFileSync(raceCancel, JSON.stringify({ session: "race", cancelledAt: sentAt + 5 }), "utf8");
+      const race = await readResp(raceSeq);
+      assert.equal(race.cancelled, true, "本轮取消必须回 cancelled。桥日志：\n" + bridgeLog);
+      assert.notEqual(race.ok, true, "本轮取消的命令不能被当成 dryRun 成功放行");
+      assert.equal(race.dryRun, undefined, "取消的命令不应执行到 dryRun 分支");
+      assert.equal(fs.existsSync(raceCancel), false, "本轮取消的标记也应被一次性消费");
+
+      // ② 旧标记：cancelledAt 早于 sentAt → 消费后放行，dryRun 正常
+      const oldSeq = 120;
+      const oldSentAt = Date.now();
+      writeRequest(
+        cmdDir,
+        name(oldSeq),
+        JSON.stringify({ seq: oldSeq, command: "type", session: "old", text: "x", dryRun: true, sentAt: oldSentAt }),
+      );
+      const oldCancel = path.join(cancelDir, "old.json");
+      fs.writeFileSync(oldCancel, JSON.stringify({ session: "old", cancelledAt: oldSentAt - 60_000 }), "utf8");
+      const old = await readResp(oldSeq);
+      assert.equal(old.ok, true, "旧标记不应误伤新命令。桥日志：\n" + bridgeLog);
+      assert.equal(old.dryRun, true);
+      assert.equal(fs.existsSync(oldCancel), false, "旧标记应被一次性消费");
+
+      // ③ 旧标记消费后的下一条正常
+      const nextSeq = 121;
+      writeRequest(
+        cmdDir,
+        name(nextSeq),
+        JSON.stringify({ seq: nextSeq, command: "type", session: "old", text: "x", dryRun: true, sentAt: Date.now() }),
+      );
+      const next = await readResp(nextSeq);
+      assert.equal(next.ok, true, "旧标记被消费后，下一条应正常执行");
+      assert.equal(next.dryRun, true);
     } finally {
       bridge.kill();
       await new Promise((r) => bridge.once("exit", r));

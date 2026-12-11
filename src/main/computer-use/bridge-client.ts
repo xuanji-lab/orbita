@@ -1106,7 +1106,11 @@ async function sendGuestCommandRaw(
   fields: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<GuestReply> {
-  const attempt = await sendGuestCommandOverTcp(outDir, command, fields, timeoutMs);
+  // 发出时刻（毫秒，内部字段，不进 shared 契约）：桥用它和取消标记的 cancelledAt 比较，
+  // 判断收到的标记是「本轮取消」还是上一轮遗留。必须在两条通道（TCP / 文件）之前盖戳，
+  // 否则 request 先落盘、cancel 后落盘、桥稍后才处理时，这枚取消会被当成旧标记吃掉。
+  const stamped: Record<string, unknown> = { ...fields, sentAt: Date.now() };
+  const attempt = await sendGuestCommandOverTcp(outDir, command, stamped, timeoutMs);
   if (attempt.kind === "failed") throw attempt.error;
   if (attempt.kind === "reply") {
     if (attempt.resp.ok === false) {
@@ -1134,7 +1138,7 @@ async function sendGuestCommandRaw(
   // tmp + rename：桥轮询读目录，不许它读到半截请求
   await mkdir(cmdDir, { recursive: true });
   // tmp + rename：桥轮询读目录，不许它读到半截请求
-  await writeFile(reqTmp, JSON.stringify({ seq: commandSeq, command, ...fields }), "utf8");
+  await writeFile(reqTmp, JSON.stringify({ seq: commandSeq, command, ...stamped }), "utf8");
   await rename(reqTmp, reqPath);
 
   const cleanup = async (jpgName?: string): Promise<void> => {

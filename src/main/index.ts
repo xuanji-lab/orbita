@@ -19,6 +19,8 @@ import { spawn, spawnSync } from "node:child_process";
 import type { SessionPhase } from "@earendil-works/pi-protocol";
 import { resolveAvatarModel } from "../shared/planet-avatar.ts";
 import {
+  effectiveAllowAudioInput,
+  effectiveAllowClipboard,
   effectiveAllowNetwork,
   effectiveComputerUseBackend,
   effectiveGuestAllowExe,
@@ -176,7 +178,6 @@ import {
   devBackendsEnabled,
   parseComputerUseConsent,
   parseComputerUseConsentSource,
-  type ComputerUseTurnOrigin,
   type SandboxStatus,
 } from "../shared/computer-use.ts";
 import { ComputerUseConsentWaiter, createComputerUseConsentGate } from "./computer-use/consent.ts";
@@ -190,6 +191,7 @@ import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
 import { createComputerUseLease } from "./computer-use/lease.ts";
+import { createComputerUseTurnGate } from "./computer-use/turn-gate.ts";
 import { PAGE_BACKGROUNDS, pageBackgroundColor } from "./browser/page-background.ts";
 import { applyBrowserRequest } from "./browser/agent-requests.ts";
 import { applyTerminalRequest } from "./terminal/agent-requests.ts";
@@ -536,11 +538,15 @@ void app.whenReady().then(async () => {
    * `computer-use:consent-answer`（registerComputerUseIpc 注册）。
    */
   /**
-   * 每条会话**当前这一轮**是谁发起的（2026-11-27 验收后）。值只由开轮处写（registerAgentIpc 的
-   * submitTurn / interrupt），闸门只读——发起者是主进程本来就知道的事实，不需要另开一条 IPC。
-   * 缺席按 `user` 算：用户手点的轮是默认路径，自动化会在开轮时显式写 `automation`。
+   * 每条会话**当前这一轮**是谁发起的（2026-11-27 验收后），以及开轮挂号 / 弃轮解封的胶水。
+   * 值只由开轮处写（registerAgentIpc 的 submitTurn / interrupt），闸门只读——发起者是主进程
+   * 本来就知道的事实，不需要另开一条 IPC。缺席按 `user` 算：用户手点的轮是默认路径，
+   * 自动化会在开轮时显式写 `automation`。语义与顺序的说明见 computer-use/turn-gate.ts。
    */
-  const computerUseTurnOrigins = new Map<string, ComputerUseTurnOrigin>();
+  const computerUseTurnGate = createComputerUseTurnGate({
+    cancel: (sessionId) => computerUseDispatch.cancel(sessionId),
+    resume: (sessionId) => computerUseDispatch.resume(sessionId),
+  });
   const computerUseConsentWaiter = new ComputerUseConsentWaiter({
     send: (event) => broadcastAgentEvent(event),
     // 本轮结束 / 会话删除：把确认行从界面上撤下（不是拒绝，没有写 meta）
@@ -556,7 +562,7 @@ void app.whenReady().then(async () => {
       return {
         consent: parseComputerUseConsent(meta.computerUseConsent),
         source: parseComputerUseConsentSource(meta.computerUseConsentSource),
-        blocked: computerUseBlockedReason(meta, computerUseTurnOrigins.get(sessionId) ?? "user"),
+        blocked: computerUseBlockedReason(meta, computerUseTurnGate.originOf(sessionId)),
       };
     },
     // write 回「真的落下了没」：`update` 对已删会话静默 no-op，不能把它当成功
@@ -836,6 +842,12 @@ void app.whenReady().then(async () => {
      */
     allowNetwork: async () => effectiveAllowNetwork(await settings.read()),
     /**
+     * 剪贴板 / 麦克风（设置 › 实验功能 › 电脑使用 的两个安全开关）。**缺省关**：
+     * WSB 平台缺省是开，这里刻意收紧；与出网开关同一条生效时机（下次启动沙箱时生效）。
+     */
+    allowClipboard: async () => effectiveAllowClipboard(await settings.read()),
+    allowAudioInput: async () => effectiveAllowAudioInput(await settings.read()),
+    /**
      * 应用级准入白名单（intra-guest 判定用）：内置 msedge.exe ∪ 设置里的 allowedApps。
      * **每条做准入判定的命令现读一次**（不写 .wsb、不用重启沙箱）：改设置下一条点击就生效。
      * SettingsStore 有缓存，命中时只是一次对象读取。
@@ -1006,6 +1018,12 @@ void app.whenReady().then(async () => {
     async () => effectiveGuestBrowser(await settings.read()),
     // 遮罩标签跟界面语言走（overlay 画在用户网页里：英文界面不许露中文）
     async () => effectiveLanguage((await settings.read()).language),
+    // 上传的宿主读盘边界：与 read / doc / 浏览器本地页同一份会话根；
+    // 另外显式禁读 userData 根下的 secrets.json（工作台本身在 userData 里，不能整棵禁）
+    {
+      roots: (sessionId) => browserSandbox.sessionRoots(sessionId),
+      denied: [join(configDir, "secrets.json")],
+    },
   );
 
   /**
@@ -1058,6 +1076,11 @@ void app.whenReady().then(async () => {
     },
     // 桌面租约的粒度跟着后端：L2 一块共享屏幕（全局），L2b 每会话一个桌面（见 runtime.ts）
     desktopKey: (sessionId) => computerUse.desktopKey(sessionId),
+    /**
+     * 桥端取消（0.17.0）：写一枚 `out/cancel/<会话>.json`，桥会停止后续像素 chunk、
+     * 杀掉该会话的 CDP worker 并回 cancelled。不 await 回执——宿主侧取消位不依赖它。
+     */
+    cancelGuest: (sessionId) => computerUse.cancelGuest(sessionId),
   });
   /**
    * 急停热键（computer use PR4）：`Control+Alt+Shift+Escape`。沙箱窗口在前台时用户够不到
@@ -1091,6 +1114,9 @@ void app.whenReady().then(async () => {
         .filter(([, phase]) => phase !== "idle")
         .map(([id]) => id);
       for (const sessionId of runningSessions) agentHost.abortIfRunning(sessionId);
+      // 急停的第二刀（宿主侧）：立刻放掉这些会话占着的桌面 / 浏览器租约，并把正在飞的那条
+      // 标成取消——否则被急停的那条命令会继续等到桥回执，模型还以为它做到了。
+      for (const sessionId of runningSessions) computerUseDispatch.cancel(sessionId);
       /*
        * 急停要**彻底撕掉电脑使用授权**（2026-11-27；验收后修正）：
        *   1. 挂起的提问先按 **cancelled** 结掉（不写 meta）——把 cancel 放在 reset 之后写、
@@ -1378,6 +1404,8 @@ void app.whenReady().then(async () => {
        * 等到 idle 线 60s 或硬上限 15min。浏览器键下一次 sandbox_* 再 acquire 是立刻成功的。
        */
       computerUseLease.releaseSession(event.sessionId);
+      // 取消位也清：新一轮开始时，上一轮停止 / 急停留下的标记不能误伤第一条命令。
+      computerUseTurnGate.onTurnIdle(event.sessionId);
     }
     if (event.type === "failed" && event.sessionId === null) {
       // agent 进程整个没了：所有租约持有者与等待者都不存在了（工具调用已随进程消失），
@@ -1930,7 +1958,7 @@ void app.whenReady().then(async () => {
       browserSandbox.closeSessionTab(id);
       // 正在等授权的提问也跟着作废（按 cancelled 结，不写 meta——会话都没了）
       computerUseConsentWaiter.cancel(id);
-      computerUseTurnOrigins.delete(id);
+      computerUseTurnGate.forget(id);
       // 沙箱资源：它是持有者就让出来，还在排队就把位置撤掉（否则队列名额白白被占了）；
       // 桌面键与这个会话的浏览器键一起放。硬上限标记也一并忘掉。
       computerUseLease.releaseSession(id);
@@ -2186,10 +2214,18 @@ void app.whenReady().then(async () => {
      * 这条路——挂起的授权提问会活到新一轮里，用户点“允许”就能让一个已经不存在的动作
      * 真的下发（2026-11-27 验收 P1）。这里与会话删除同一条语义：按 cancelled 结掉。
      */
-    (sessionId) => computerUseConsentWaiter.cancel(sessionId),
+    (sessionId) => {
+      computerUseConsentWaiter.cancel(sessionId);
+      // 停止 / interrupt 抢跑 / 新 submit 抢跑同一条链：在飞的那条 computer_* 也得结掉，
+      // 否则它会继续等一条已经不属于任何人的桥回执。
+      // 新轮开轮（submit / interrupt / compact）此时已经 `setTurnOrigin` 挂过号：cancel 之后
+      // 消费挂号、清掉取消标记，新轮第一条命令才放行；单纯 abort（没有挂号）只 cancel。
+      computerUseTurnGate.onTurnAbandoned(sessionId);
+    },
     // 这一轮是谁发起的（闸门据此判「用户此刻能不能回答」）：自动化开轮时写 automation，
     // 其余（renderer 手点 submit / interrupt / compact）写 user。
-    (sessionId, origin) => computerUseTurnOrigins.set(sessionId, origin),
+    // 同时挂号「开轮后清取消标记」：interrupt / preempt 不发 idle，不能只靠 idle 那条线解封。
+    (sessionId, origin) => computerUseTurnGate.setTurnOrigin(sessionId, origin),
   );
   // 子会话：派出 / 发信 / 代父发言 / 终止的依赖注入（channel/requests.ts 的纯核 + 这里的胶水）。
   // submitTurn 拿 agentIpc 刚返回的那个函数——子首轮与父→子空闲投递不重新拼一遍

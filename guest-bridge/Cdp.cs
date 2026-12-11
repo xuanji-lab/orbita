@@ -419,15 +419,21 @@ internal sealed class CdpSession
         _edge = Process.Start(new ProcessStartInfo(exe, args));
         if (_edge == null) throw new Exception("启动 " + choice.Label + " 失败（进程没有起来）");
 
-        // 首启偶尔会因为沙箱里嵌套的 Chromium sandbox 冲突秒退：给一次 --no-sandbox 重试
-        //（沙箱本身已是 VM 隔离，这一层可接受）。
+        // 首启偶尔会因为沙箱里嵌套的 Chromium sandbox 冲突秒退：重试一次。
+        // **只有 WSB 允许带 --no-sandbox**（它本身就是一台 VM）；L2b（isolation-session）跑在用户
+        // 自己的 Windows 上，拆掉 Chromium 沙箱等于把宿主上的一层隔离也拆了，所以它只做一次
+        // 不带 --no-sandbox 的普通重试；旧启动脚本未声明后端同样按安全默认禁止。
         if (!WaitForPortFile(8000))
         {
             if (_edge.HasExited || !PortFileReady())
             {
-                Program.Log("CDP 首启未就绪，带 --no-sandbox 重试一次");
+                bool noSandbox = AllowNoSandboxRetry;
+                Program.Log(noSandbox
+                    ? "CDP 首启未就绪，带 --no-sandbox 重试一次"
+                    : "CDP 首启未就绪，不带 --no-sandbox 重试一次（后端："
+                        + (Program.Backend.Length > 0 ? Program.Backend : "未声明") + "）");
                 KillOurEdge();
-                _edge = Process.Start(new ProcessStartInfo(exe, BuildArgs(port, headless, true)));
+                _edge = Process.Start(new ProcessStartInfo(exe, BuildArgs(port, headless, noSandbox)));
                 if (_edge == null) throw new Exception("启动 " + choice.Label + " 失败（重试也没有起来）");
             }
         }
@@ -439,6 +445,7 @@ internal sealed class CdpSession
             throw new Exception(
                 choice.Label + " 进程起来了，但 " + portWaitMs / 1000 + " 秒内没有打开调试端口（"
                 + Path.Combine(_profileDir, "DevToolsActivePort") + " 没出现）。"
+                + BackendRetryHint()
                 + "可以再试一次 sandbox_navigate；连续失败就改用 computer_screenshot / computer_click 像素工具");
         }
         string[] lines = content.Replace("\r", "").Split('\n');
@@ -491,6 +498,35 @@ internal sealed class CdpSession
             Program.Log("删除旧的 DevToolsActivePort 失败（" + path + "）：" + ex.Message);
             return false;
         }
+    }
+
+    /**
+     * 首启未就绪时能不能带 `--no-sandbox` 重试。**纯函数**：自测在宿主上直接验它，不碰 Edge。
+     * 只有 WSB（它本身就是一台 VM）允许；`isolation`（L2b 跑在用户自己的内核上）与未声明
+     * 后端（旧启动脚本）都不允许。
+     */
+    internal static bool ShouldRetryWithNoSandbox(string backend)
+    {
+        return string.Equals(backend, "wsb", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /** 这只桥现在允不允许 no-sandbox 重试（读 Program.Backend，进程级参数） */
+    internal static bool AllowNoSandboxRetry
+    {
+        get { return ShouldRetryWithNoSandbox(Program.Backend); }
+    }
+
+    /** 端口一直不出现时，按后端补一句「为什么没有再用 no-sandbox / 下一步能做什么」 */
+    private static string BackendRetryHint()
+    {
+        if (string.Equals(Program.Backend, "wsb", StringComparison.OrdinalIgnoreCase)) return "";
+        if (string.Equals(Program.Backend, "isolation", StringComparison.OrdinalIgnoreCase))
+        {
+            return "已在不带 --no-sandbox 的情况下重试过一次——L2b 后端运行在你自己的 Windows 上，"
+                + "不能为了拉起浏览器拆掉它的沙箱。建议在设置 › 电脑使用 › 隔离后端里切回 Windows 沙箱档（L2）再试。";
+        }
+        return "已在不带 --no-sandbox 的情况下重试过一次——启动参数没有声明后端，按安全默认不再带 "
+            + "--no-sandbox（旧启动脚本请补上 --backend=wsb 或 --backend=isolation）。";
     }
 
     private string BuildArgs(int port, bool headless, bool noSandbox)

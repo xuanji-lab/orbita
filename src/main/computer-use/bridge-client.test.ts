@@ -240,6 +240,8 @@ describe("bridge-client（文件协议）", () => {
       assert.deepEqual(resp, { ok: true, dryRun: true, vks: [17, 65] });
       assert.equal(bridge.requests[0]?.command, "key");
       assert.equal(bridge.requests[0]?.["key"], "ctrl+a");
+      // 内部字段：宿主发往桥的每条命令都盖发出时刻戳，桥用它给取消标记判新旧
+      assert.equal(typeof bridge.requests[0]?.sentAt, "number");
       assert.deepEqual(await readdir(join(dir, COMPUTER_USE_CMD_DIR)), []);
     } finally {
       bridge.stop();

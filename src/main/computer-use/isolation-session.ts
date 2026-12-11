@@ -51,6 +51,7 @@ import {
   computerUseIsolationErrors,
   isPixelInputCommand,
   parseComputerUseAdmission,
+  safeBrowserSessionId,
   type ComputerUseAdmission,
   type ComputerUseDelivery,
   type ComputerUseGuestCommand,
@@ -199,7 +200,7 @@ export function renderLauncherCmd(): string {
     "@echo off",
     'mkdir "%~dp0out" 2>nul',
     'cd /d "%~dp0"',
-    `"%~dp0${STAGED_EXE}" --out-dir "%~dp0${OUT_DIR_NAME}" --loopback 1>"%~dp0${OUT_DIR_NAME}\\bridge.log" 2>&1`,
+    `"%~dp0${STAGED_EXE}" --out-dir "%~dp0${OUT_DIR_NAME}" --loopback --backend=isolation 1>"%~dp0${OUT_DIR_NAME}\\bridge.log" 2>&1`,
     "",
   ].join("\r\n");
 }
@@ -305,6 +306,18 @@ export class IsolationSessionController {
   /** 每会话一个桌面：租约键带 sessionId，两个会话各用各的、不互相排队 */
   desktopKey(sessionId: string): string {
     return sessionDesktopKey(sessionId);
+  }
+
+  /** 同 WSB：取消标记写进本会话工作区的 out/cancel/，桥 0.17.0 负责消费 */
+  async cancelGuest(sessionId: string): Promise<void> {
+    const outDir = this.outDir();
+    if (outDir === null) return;
+    const key = safeBrowserSessionId(sessionId);
+    // cancelledAt 与 WSB 同义：毫秒时刻，桥用它和命令请求的 sentAt 判断是不是本轮取消。
+    await writeTextAtomic(
+      join(outDir, "cancel", `${key}.json`),
+      `${JSON.stringify({ session: sessionId, at: new Date().toISOString(), cancelledAt: Date.now() })}\n`,
+    );
   }
 
   /** 当前工作区（宿主侧 = 会话侧同一路径）。没在跑 / 已停时为 null */

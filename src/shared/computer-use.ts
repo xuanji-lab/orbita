@@ -548,6 +548,24 @@ export function computerUseShotMaskNote(
  */
 export const COMPUTER_USE_DEFAULT_ALLOW_NETWORK = true;
 
+/**
+ * 沙箱是否允许与宿主共享剪贴板（`.wsb` 的 `ClipboardRedirection`）。**缺省 = 不允许**。
+ *
+ * WSB 平台缺省是 Enable（宿主复制的文字 / 文件可以直接粘进沙箱），这等于把用户刚复制的
+ * 密码 / 令牌 / 私密文件无条件交给 agent 能看到的那块桌面。computer use 不需要它——
+ * 上传走 `sandbox_upload` 的显式路径与读盘边界。默认关、给显式 opt-in，是安全方向上的
+ * 刻意偏离平台缺省（与 `allowNetwork` 缺省开的方向相反，理由就写在这里）。
+ */
+export const COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD = false;
+
+/**
+ * 沙箱是否允许麦克风输入（`.wsb` 的 `AudioInput`）。**缺省 = 不允许**。
+ *
+ * 平台缺省同样是 Enable：沙箱里的网页 / 应用能直接拿到宿主麦克风。agent 不需要录音，
+ * 默认关；只有用户明确要“在沙箱里试录音 / 开会”时才在设置里打开。
+ */
+export const COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT = false;
+
 // ── 应用级准入（guest 桥内判定）────────────────────────────────────────
 
 /**
