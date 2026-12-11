@@ -425,10 +425,17 @@ struct Index {
     this.pairingProblem = state.pairing.problem;
     this.pairingAddress = state.pairing.address;
 
-    // 清单：顺序真源是 order，Map 只按 id 取
+    // 清单：顺序真源是 order，Map 只按 id 取。order 若意外重复（客户端合并残留），
+    // 这里按 id 去重——同一条会话不能生成两行（验收：同一条同时出现在「跑完没看」与工作区）
     const list: SessionSummary[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < state.order.length; i += 1) {
-      const row = state.sessions.get(state.order[i]);
+      const id: string = state.order[i];
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const row = state.sessions.get(id);
       if (row !== undefined) {
         list.push(row);
       }
