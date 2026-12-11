@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { QuoteToolbar, type QuoteCandidate } from "../../shell/QuoteToolbar";
+import { createExcerptGuard } from "./quote-selection-guard.ts";
 import type { ToolTranscriptItem, TranscriptItem } from "@earendil-works/pi-protocol";
 import { QueueStrip } from "./QueueStrip";
 import { ChannelHoldBar } from "./ChannelHoldBar";
@@ -566,7 +567,7 @@ function highlightQuote(pane: HTMLElement, messageId: string, text: string, beha
  * 「摘抄」存进摘抄（审查面板的「摘抄」页签里翻）。
  *
  * 摘抄只是收藏、不进模型，所以点一下就存，不问态度；存完原地变「已摘抄」（同一段已经
- * 摘过则是「已经摘过」），停一拍后收起并清掉选区——这段话已经处理完了。
+ * 摘过则是「已经摘过」），停一拍后收起并清掉选区——这段话已经处理完了（收尾见下方末条）。
  *
  * 复制拷的是**选区原文**（`selection.toString()`，保留换行），不是引用用的规整版：
  * 引用要压空白、截上限是为了进 prompt，拷到别处的东西应该和用户看到的一样。
@@ -577,6 +578,10 @@ function highlightQuote(pane: HTMLElement, messageId: string, text: string, beha
  * - 监听挂在 document 上、判断时再看是不是本面板：首页没有转录容器，挂在转录根上的话
  *   从首页进聊天页之后监听就不在了。主槽与抽屉各自只认落在自己面板里的选区。
  * - 按下浮层时 preventDefault，选区不丢；在别处按下、滚动都收起浮层。
+ * - **收尾不只靠浮条活着**（quote-selection-guard.ts）：浮条一收，挂在它身上的「一拍半后清选区」
+ *   定时器跟着没了；这次划选点过「摘抄」的，收起那一刻由这里补清。留在页面上的划选会让浏览器
+ *   在每次松开鼠标时走一条「强制重算样式与布局」的内部路径，文档那一刻若不干净，渲染进程
+ *   会被内部断言打死（2026-12-11：摘抄后去右栏点「摘抄」页签，窗口全灰、只能重启）。
  */
 function QuoteSelectionLayer(props: {
   paneRef: React.RefObject<HTMLDivElement | null>;
@@ -591,14 +596,22 @@ function QuoteSelectionLayer(props: {
   const transcriptRef = useRef(props.transcript);
   transcriptRef.current = props.transcript;
   const { paneRef } = props;
+  const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
+  /** 替「摘抄」收尾的账（见 quote-selection-guard.ts）：浮条一收，点过摘抄的划选就把选区清掉 */
+  const [guard] = useState(() => createExcerptGuard(clearSelection));
 
   useEffect(() => {
     let timer: number | undefined;
+    /** 浮条收起（选区本身不动；要不要清由 guard 按这次划选点没点过摘抄决定） */
+    const dismiss = (): void => {
+      setCandidate(null);
+      guard.dismissed();
+    };
     const capture = (): void => {
       const pane = paneRef.current;
       const selection = window.getSelection();
       if (pane === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const range = selection.getRangeAt(0);
@@ -606,16 +619,18 @@ function QuoteSelectionLayer(props: {
         (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-quote-id]") ?? null;
       const block = blockOf(range.startContainer);
       if (block === null || block !== blockOf(range.endContainer) || !pane.contains(block)) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const role = block.dataset["quoteRole"] === "user" ? "user" : "assistant";
       const quote = quoteFromSelection(transcriptRef.current, block.dataset["quoteId"] ?? "", role, selection.toString());
       if (quote === null) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const rect = range.getBoundingClientRect();
+      // 一次新的划选：上一次「点过摘抄」的账不带过来
+      guard.captured();
       setCandidate({ quote, raw: selection.toString(), x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
     };
     const schedule = (event: Event): void => {
@@ -633,9 +648,9 @@ function QuoteSelectionLayer(props: {
     };
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Element && event.target.closest("[data-quote-popover]") !== null) return;
-      setCandidate(null);
+      dismiss();
     };
-    const onScroll = (): void => setCandidate(null);
+    const onScroll = (): void => dismiss();
     document.addEventListener("pointerup", schedule);
     document.addEventListener("keyup", onKeyUp);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -648,18 +663,40 @@ function QuoteSelectionLayer(props: {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("scroll", onScroll, true);
     };
-  }, [paneRef]);
+  }, [paneRef, guard]);
 
-  const dismiss = useCallback(() => setCandidate(null), []);
-  const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
+  /** 浮条自己清选区（「已摘抄」停一拍半后 / 点了「引用」）：这笔账销掉，收起时不再补清 */
+  const toolbarClearSelection = useCallback((): void => {
+    clearSelection();
+    guard.excerptClearedByToolbar();
+  }, [clearSelection, guard]);
+  /** 浮条自己收起（复制后约一秒 / 摘抄后一拍半）：与在别处按下走同一条收起路径 */
+  const dismissToolbar = useCallback((): void => {
+    setCandidate(null);
+    guard.dismissed();
+  }, [guard]);
+  const saveExcerpt = props.onExcerpt;
+  const excerpt = useMemo(
+    ():
+      | ((quote: TextQuote, raw: string) => Promise<"saved" | "duplicate">)
+      | undefined =>
+      saveExcerpt === undefined
+        ? undefined
+        : async (quote: TextQuote, raw: string) => {
+            // 点了就记账：请求还没回来浮条就被收起的话，收尾由上面的收起路径补
+            guard.excerptStarted();
+            return saveExcerpt(quote, raw);
+          },
+    [saveExcerpt, guard],
+  );
   if (candidate === null) return null;
   return (
     <QuoteToolbar
       candidate={candidate}
-      onDismiss={dismiss}
-      onClearSelection={clearSelection}
+      onDismiss={dismissToolbar}
+      onClearSelection={toolbarClearSelection}
       {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
-      {...(props.onExcerpt === undefined ? {} : { onExcerpt: props.onExcerpt })}
+      {...(excerpt === undefined ? {} : { onExcerpt: excerpt })}
     />
   );
 }
