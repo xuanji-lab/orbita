@@ -15,7 +15,8 @@
  * props 进、回调出的纯展示组件。这里照原样把 props 转给它们，跨组件边界只有数据，没有隐式绑定。
  *
  * 栈里只有两页：`chat`（右栏 / 推出来的对话页）与 `probe`（协议探针，两种模式都叠在最上层），
- * 外加一页 `settings`（从清单主机条右端的齿轮进入，叠在对话页 / 空态之上；它开着时不清算返回栈）。
+ * 外加一页 `settings`（从清单主机条右端的齿轮进入）与一页 `new-task`（清单顶部的「新建任务」，
+ * 只在电脑支持 `sessions.start` 时出现）。这两页都叠在对话页 / 空态之上；开着时不清算返回栈。
  * 「右栏空态」不是单独一页——`chat` 页在没有打开会话时画空态，所以双栏里关掉会话只换内容、
  * 不动返回栈：返回键只清右栏，不退出清单。
  *
@@ -30,13 +31,16 @@ import {
   SearchHit,
   SendProblem,
   SessionSummary,
+  StartResult,
   TailEntry,
+  WorkspaceOption,
   paletteOf
 } from 'common';
 import { BreakpointName, isSplitBreakpoint, readWidthOf } from './Breakpoint';
 import { isEscape } from './Keys';
 import { ChatScreen, QueueView } from '../ui/ChatScreen';
 import { ListScreen } from '../ui/ListScreen';
+import { NewTaskScreen } from '../ui/NewTaskScreen';
 import { PairScreen } from '../ui/PairScreen';
 import { PanelEmpty } from '../ui/PanelEmpty';
 import { SearchScreen } from '../ui/SearchScreen';
@@ -48,6 +52,7 @@ class ShellRoute {
   static readonly Chat: string = 'chat';
   static readonly Search: string = 'search';
   static readonly Settings: string = 'settings';
+  static readonly NewTask: string = 'new-task';
   static readonly Probe: string = 'probe';
 }
 
@@ -81,6 +86,10 @@ export struct AppShell {
   @Prop sessions: SessionSummary[] = [];
   /** 电脑支持 `sessions.search`（清单末尾的「在全部消息里搜」入口） */
   @Prop canSearchAll: boolean = false;
+  /** 电脑支持 `sessions.start`（清单顶部的「新建任务」入口；旧电脑不出现） */
+  @Prop canStartTask: boolean = false;
+  /** 新建任务超时后留的一句提示（'' = 不显示） */
+  @Prop newTaskPending: string = '';
   /** 这次打开过的「跑完 / 出错」 */
   @Prop viewed: string[] = [];
   /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
@@ -147,6 +156,17 @@ export struct AppShell {
   // —————————————————— 设置页 ——————————————————
   /** 开着没有（导航在这里收敛：单栏叠加、双栏进右栏） */
   @Prop @Watch('onLayoutChanged') settingsOpen: boolean = false;
+
+  // —————————————————— 新建任务 ——————————————————
+  /** 新建任务页开着没有（同上：单栏叠加、双栏进右栏） */
+  @Prop @Watch('onLayoutChanged') newTaskOpen: boolean = false;
+  /** 电脑支持 `workspaces.list`：新建页才画工作区选择器 */
+  @Prop canPickWorkspace: boolean = false;
+  @Prop newTaskWorkspaces: WorkspaceOption[] = [];
+  /** idle | loading | ready | failed */
+  @Prop newTaskWorkspacesState: string = 'idle';
+  /** '' = 没有；其余是 `offline | busy | failed | oldHost` */
+  @Prop newTaskWorkspacesError: string = '';
   /** 通知权限查到了没有 / 开着没有 */
   @Prop notifyKnown: boolean = false;
   @Prop notifyOn: boolean = false;
@@ -230,6 +250,26 @@ export struct AppShell {
   /** 收起回前台的补报 */
   onDismissRecap: () => void = () => {
   };
+  /** 清单顶部「新建任务」：父页面打开新建页 */
+  onNewTask: () => void = () => {
+  };
+  /** 新建页返回 / 超时后关页 */
+  onNewTaskClose: () => void = () => {
+  };
+  /** 新建任务（`sessions.start`）：父页面交给 Controller，回结果 */
+  onStartTask: (text: string, workspaceId: string) => Promise<StartResult> = (text: string,
+    workspaceId: string): Promise<StartResult> => {
+    return Promise.resolve(StartResult.fail('failed'));
+  };
+  /** 新建任务超时（已建好）：父页面关页并在清单上留一句提示 */
+  onNewTaskPending: () => void = () => {
+  };
+  /** 新建页重读工作区清单 */
+  onRetryWorkspaces: () => void = () => {
+  };
+  /** 收起清单上的新建任务超时提示 */
+  onDismissNewTaskPending: () => void = () => {
+  };
 
   private stack: NavPathStack = new NavPathStack();
 
@@ -267,6 +307,10 @@ export struct AppShell {
   private onKey(event: KeyEvent): boolean {
     if (isEscape(event) && this.topName() === ShellRoute.Settings) {
       this.onCloseSettings();
+      return true;
+    }
+    if (isEscape(event) && this.isPaired() && this.topName() === ShellRoute.NewTask) {
+      this.backFromNewTask();
       return true;
     }
     if (isEscape(event) && this.isPaired() && this.openId !== '' && this.topName() === ShellRoute.Chat) {
@@ -311,7 +355,7 @@ export struct AppShell {
   }
 
   /**
-   * 收敛到目标状态；所有入口（选中、关掉、断点变化、配对状态变化、搜索开合）都调它。
+   * 收敛到目标状态；所有入口（选中、关掉、断点变化、配对状态变化、搜索 / 设置 / 新建任务开合）都调它。
    * 搜索页是**底座**：开着时单栏是「清单 → 搜索」，双栏是右栏；从搜索结果打开的对话叠在搜索之上，
    * 返回先回搜索结果，而不是直接回清单。
    */
@@ -331,6 +375,16 @@ export struct AppShell {
       return;
     }
     if (this.topName() === ShellRoute.Settings) {
+      this.stack.pop();
+    }
+    // 新建任务与设置同一层：开着时不让下面的收敛逻辑改返回栈
+    if (this.newTaskOpen) {
+      if (this.topName() !== ShellRoute.NewTask) {
+        this.stack.pushPath({ name: ShellRoute.NewTask });
+      }
+      return;
+    }
+    if (this.topName() === ShellRoute.NewTask) {
       this.stack.pop();
     }
     if (this.topName() === ShellRoute.Probe) {
@@ -422,6 +476,10 @@ export struct AppShell {
       // 双栏里清单还在左边：点一条会话就先收起设置，别让两页抢右栏
       this.onCloseSettings();
     }
+    if (this.newTaskOpen) {
+      // 同上：新建页开着时点清单里的一条，就放弃这次新建
+      this.onNewTaskClose();
+    }
     this.onSelect(id);
     if (this.searchOpen) {
       // 搜索占着底：等 @Watch 收敛成 [search, chat]，不能把搜索页 replace 掉
@@ -455,6 +513,12 @@ export struct AppShell {
       this.onClose();
     }
     this.onSearchClose();
+    this.later();
+  }
+
+  /** 新建任务页返回：只关页，不提交 */
+  private backFromNewTask(): void {
+    this.onNewTaskClose();
     this.later();
   }
 
@@ -498,6 +562,8 @@ export struct AppShell {
         address: this.address,
         lastSyncAt: this.lastSyncAt,
         canSearchAll: this.canSearchAll,
+        canStartTask: this.canStartTask,
+        newTaskPending: this.newTaskPending,
         onOpenSession: (id: string) => {
           this.select(id);
         },
@@ -524,6 +590,16 @@ export struct AppShell {
         },
         onDismissRecap: () => {
           this.onDismissRecap();
+        },
+        onNewTask: () => {
+          if (this.settingsOpen) {
+            this.onCloseSettings();
+          }
+          this.onNewTask();
+          this.later();
+        },
+        onDismissNewTaskPending: () => {
+          this.onDismissNewTaskPending();
         },
         onRefreshSessions: (): Promise<string> => this.onRefreshSessions(),
       })
@@ -689,6 +765,36 @@ export struct AppShell {
       .hideTitleBar(true)
       .onBackPressed((): boolean => {
         this.backFromProbe();
+        return true;
+      })
+    } else if (name === ShellRoute.NewTask) {
+      NavDestination() {
+        NewTaskScreen({
+          dark: this.dark,
+          linkKind: this.linkKind,
+          canPickWorkspace: this.canPickWorkspace,
+          workspaces: this.newTaskWorkspaces,
+          workspacesState: this.newTaskWorkspacesState,
+          workspacesError: this.newTaskWorkspacesError,
+          contentMaxWidth: this.chatMaxWidth(),
+          onSubmit: (text: string, workspaceId: string): Promise<StartResult> => {
+            return this.onStartTask(text, workspaceId);
+          },
+          onClose: () => {
+            this.backFromNewTask();
+          },
+          onPending: () => {
+            this.onNewTaskPending();
+            this.later();
+          },
+          onRetryWorkspaces: () => {
+            this.onRetryWorkspaces();
+          },
+        })
+      }
+      .hideTitleBar(true)
+      .onBackPressed((): boolean => {
+        this.backFromNewTask();
         return true;
       })
     } else if (name === ShellRoute.Settings) {

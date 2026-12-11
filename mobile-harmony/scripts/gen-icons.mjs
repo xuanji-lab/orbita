@@ -39,6 +39,7 @@ const ICONS = [
   'folder-open',
   'laptop',
   'list',
+  'plus',
   'quote',
   'search',
   'settings',

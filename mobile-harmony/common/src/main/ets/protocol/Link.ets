@@ -93,13 +93,13 @@ export function stoppedStatus(): LinkStatus {
 // ————————————————————————————————————————————————————————————————
 
 /**
- * 一个请求的参数。契约里方法的参数只有六种形状：
- * 无参（`sessions.list` / `sessions.watch` / `ping` …）、只有 sessionId、带翻页锚点（`before`）、
- * 带消息锚点（`anchor`）、回复三件套、撤回、搜索。
+ * 一个请求的参数。契约里方法的参数只有七种形状：
+ * 无参（`sessions.list` / `sessions.watch` / `workspaces.list` / `ping` …）、只有 sessionId、
+ * 带翻页锚点（`before`）、带消息锚点（`anchor`）、回复三件套、撤回、搜索、新建任务。
  * 用 `kind` 分派而不是索引签名（ArkTS 不支持索引签名）。
  */
 export class RequestParams {
-  /** none | session | tail | anchor | reply | cancel | search */
+  /** none | session | tail | anchor | reply | cancel | search | start */
   readonly kind: string;
   readonly sessionId: string;
   readonly text: string;
@@ -110,9 +110,11 @@ export class RequestParams {
   readonly cursor: string;
   /** 0 = 不带（电脑按默认 6 条） */
   readonly limit: number;
+  /** `sessions.start` 的工作区；'' = 不带（电脑按最近根会话 / Home） */
+  readonly workspaceId: string;
 
   private constructor(kind: string, sessionId: string, text: string, requestId: string, before: string,
-    anchor: string, query: string, cursor: string, limit: number) {
+    anchor: string, query: string, cursor: string, limit: number, workspaceId: string) {
     this.kind = kind;
     this.sessionId = sessionId;
     this.text = text;
@@ -122,21 +124,22 @@ export class RequestParams {
     this.query = query;
     this.cursor = cursor;
     this.limit = limit;
+    this.workspaceId = workspaceId;
   }
 
   /** 无参方法：params 缺席（不写空对象） */
   static none(): RequestParams {
-    return new RequestParams('none', '', '', '', '', '', '', '', 0);
+    return new RequestParams('none', '', '', '', '', '', '', '', 0, '');
   }
 
   /** `{ sessionId }`：`tail.load` 的第一页、`tail.watch`、`tail.unwatch`、`stop`、`unread.clear` */
   static session(sessionId: string): RequestParams {
-    return new RequestParams('session', sessionId, '', '', '', '', '', '', 0);
+    return new RequestParams('session', sessionId, '', '', '', '', '', '', 0, '');
   }
 
   /** `{ sessionId, before }`：往上翻一页 */
   static tail(sessionId: string, before: string): RequestParams {
-    return new RequestParams('tail', sessionId, '', '', before, '', '', '', 0);
+    return new RequestParams('tail', sessionId, '', '', before, '', '', '', 0, '');
   }
 
   /**
@@ -144,22 +147,30 @@ export class RequestParams {
    * **不与 `before` 同时发**——新 host 会把两个都给判成 `bad_request`）。
    */
   static tailAnchor(sessionId: string, anchor: string): RequestParams {
-    return new RequestParams('anchor', sessionId, '', '', '', anchor, '', '', 0);
+    return new RequestParams('anchor', sessionId, '', '', '', anchor, '', '', 0, '');
   }
 
   /** `{ sessionId, text, requestId }`：回一句 */
   static reply(sessionId: string, text: string, requestId: string): RequestParams {
-    return new RequestParams('reply', sessionId, text, requestId, '', '', '', '', 0);
+    return new RequestParams('reply', sessionId, text, requestId, '', '', '', '', 0, '');
   }
 
   /** `{ sessionId, requestId }`：撤回一条还没开始的排队回复（`requestId` 就是当初 `reply` 的那个） */
   static cancel(sessionId: string, requestId: string): RequestParams {
-    return new RequestParams('cancel', sessionId, '', requestId, '', '', '', '', 0);
+    return new RequestParams('cancel', sessionId, '', requestId, '', '', '', '', 0, '');
   }
 
   /** `{ query, cursor?, limit? }`：在全部消息里搜（换词必须丢旧游标） */
   static search(query: string, cursor: string, limit: number): RequestParams {
-    return new RequestParams('search', '', '', '', '', '', query, cursor, limit);
+    return new RequestParams('search', '', '', '', '', '', query, cursor, limit, '');
+  }
+
+  /**
+   * `{ text, workspaceId?, requestId }`：新建任务（`workspaceId` 为空就不写，电脑按默认走）。
+   * `requestId` 是同一个动作的重发凭据（10 分钟内同一个 id 只建一条）。
+   */
+  static start(text: string, workspaceId: string, requestId: string): RequestParams {
+    return new RequestParams('start', '', text, requestId, '', '', '', '', 0, workspaceId);
   }
 }
 
@@ -236,6 +247,18 @@ interface BodyOfSearch {
   params: SearchParamsBody;
 }
 
+interface StartParamsBody {
+  text: string;
+  workspaceId?: string;
+  requestId: string;
+}
+
+interface BodyOfStart {
+  id: number;
+  method: string;
+  params: StartParamsBody;
+}
+
 function requestBodyOf(id: number, method: string, params: RequestParams | null): string {
   if (params === null || params.kind === 'none') {
     const body: BodyOfNone = { id, method };
@@ -267,6 +290,15 @@ function requestBodyOf(id: number, method: string, params: RequestParams | null)
       query.limit = params.limit;
     }
     const body: BodyOfSearch = { id, method, params: query };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'start') {
+    // workspaceId 缺席就不写（空串不是合法 id，旧 host 会把未知字段判成 bad_request）
+    const start: StartParamsBody = { text: params.text, requestId: params.requestId };
+    if (params.workspaceId !== '') {
+      start.workspaceId = params.workspaceId;
+    }
+    const body: BodyOfStart = { id, method, params: start };
     return JSON.stringify(body);
   }
   if (params.kind === 'tail') {

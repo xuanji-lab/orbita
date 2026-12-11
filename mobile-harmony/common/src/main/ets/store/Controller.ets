@@ -36,9 +36,12 @@ import {
   SessionSummary,
   sessionsListOf,
   sessionsSearchOf,
+  startTaskOf,
   TailEntry,
   TailLoadResult,
-  tailLoadOf
+  tailLoadOf,
+  WorkspaceOption,
+  workspacesListOf
 } from '../protocol/Wire';
 
 // ————————————————————————————————————————————————————————————————
@@ -73,6 +76,10 @@ const SEARCH_MIN_CHARS: number = 2;
 const SEARCH_QUERY_MAX: number = 64;
 /** 被 `busy` 挡回来时退避多久再试（设计 4.3） */
 const SEARCH_BUSY_RETRY_MS: number = 2000;
+/** 新建任务：等新会话出现在清单里最多多久（过了就按 pending 处理，不重复 start） */
+const START_WAIT_MS: number = 8000;
+/** 工作区清单多新鲜算够（过期后重开面板重拉一次；电脑那头限速 6 次/分） */
+const WORKSPACES_TTL_MS: number = 60000;
 
 // ————————————————————————————————————————————————————————————————
 // 连接
@@ -133,6 +140,37 @@ export class RefreshOutcome {
   static readonly Offline: string = 'offline';
   static readonly Busy: string = 'busy';
   static readonly Failed: string = 'failed';
+}
+
+/**
+ * 新建任务的结果（界面按它挑文案，不在这里拼句子）：
+ * - `status`：`started`（新会话已到，已经打开）/ `pending`（电脑建了，但清单还没刷到，
+ *   已触发一次受 `LIST_GAP_MS` 限速的刷新）/ `''`（没建起来，看 `error`）；
+ * - `error`：`offline | oldHost | empty | random | busy | tooLarge | notFound | unavailable | failed`。
+ */
+export class StartResult {
+  readonly status: string;
+  readonly sessionId: string;
+  readonly error: string;
+
+  private constructor(status: string, sessionId: string, error: string) {
+    this.status = status;
+    this.sessionId = sessionId;
+    this.error = error;
+  }
+
+  static started(sessionId: string): StartResult {
+    return new StartResult('started', sessionId, '');
+  }
+
+  /** 电脑已经建好了，只是清单还没推过来；不重发 `sessions.start`，不伪造一条会话 */
+  static pending(sessionId: string): StartResult {
+    return new StartResult('pending', sessionId, '');
+  }
+
+  static fail(error: string): StartResult {
+    return new StartResult('', '', error);
+  }
 }
 
 export interface ControllerDeps {
@@ -372,6 +410,14 @@ export class AppState {
   /** 断线中、屏上是上一次连着的快照 */
   stale: boolean = false;
   search: SearchState = new SearchState();
+  /** 新建任务可选的工作区（`workspaces.list`；能力位不在时一律空数组） */
+  workspaces: WorkspaceOption[] = [];
+  /** idle | loading | ready | failed */
+  workspacesState: string = 'idle';
+  /** '' = 没有错误；其余是 `offline | busy | failed | oldHost` */
+  workspacesError: string = '';
+  /** 上次拉到工作区清单的时刻（0 = 没拉过）；过期后重开面板会重拉 */
+  workspacesAt: number = 0;
 
   copy(): AppState {
     const next = new AppState();
@@ -394,6 +440,10 @@ export class AppState {
     next.stopFailed = this.stopFailed;
     next.stale = this.stale;
     next.search = this.search.copy();
+    next.workspaces = this.workspaces.slice();
+    next.workspacesState = this.workspacesState;
+    next.workspacesError = this.workspacesError;
+    next.workspacesAt = this.workspacesAt;
     return next;
   }
 }
@@ -731,6 +781,8 @@ export class Controller {
   private searchTimer: number = -1;
   /** 已经 `tail.watch` 过的那条；'' = 没有 */
   private watchedTail: string = '';
+  /** 工作区清单是不是已经在路上（同一下不重复发） */
+  private workspacesInFlight: boolean = false;
 
   constructor(deps: ControllerDeps) {
     this.deps = deps;
@@ -897,12 +949,16 @@ export class Controller {
     this.watchedTail = '';
     // 换电脑 / 重新配对：缓存里一条对话、一页搜索结果都不留（凭据换了，旧数据不该跟着）
     if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '' ||
-      this.stateValue.search.open) {
+      this.stateValue.search.open || this.stateValue.workspaces.length > 0) {
       const s = this.stateValue.copy();
       s.chats = new Map<string, ChatSlot>();
       s.openId = '';
       s.openedState = '';
       s.search = new SearchState();
+      s.workspaces = [];
+      s.workspacesState = 'idle';
+      s.workspacesError = '';
+      s.workspacesAt = 0;
       this.commit(s);
     }
   }
@@ -959,6 +1015,180 @@ export class Controller {
     } finally {
       this.pullInFlight = false;
     }
+  }
+
+  // ———————————————————— 新建任务 ————————————————————
+
+  /**
+   * 拉一次可选工作区（`workspaces.list`）并缓存。
+   * - 没有能力位（旧电脑）：不发现新方法，标 `failed/oldHost`，界面本来也不该显示选择器；
+   * - 断线：直接回 `offline`，不白发一条请求；
+   * - 缓存还新鲜（`WORKSPACES_TTL_MS`）：回 `ready`，不再发；
+   * - 已经有一次在路上：回 `busy`（界面保留旧列表）。
+   * 返回结果码（`ready | offline | busy | failed | oldHost`），界面据此挑文案。
+   */
+  async listWorkspaces(): Promise<string> {
+    if (!this.hasFeature(Feature.WorkspacesList)) {
+      this.markWorkspaces('failed', 'oldHost');
+      return 'oldHost';
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      if (this.stateValue.workspacesState !== 'ready') {
+        this.markWorkspaces('failed', 'offline');
+      }
+      return 'offline';
+    }
+    const now = this.deps.now();
+    if (this.stateValue.workspacesState === 'ready' &&
+      now - this.stateValue.workspacesAt < WORKSPACES_TTL_MS) {
+      return 'ready';
+    }
+    if (this.workspacesInFlight) {
+      return 'busy';
+    }
+    this.workspacesInFlight = true;
+    const loading = this.stateValue.copy();
+    if (loading.workspaces.length === 0) {
+      loading.workspacesState = 'loading';
+      loading.workspacesError = '';
+      this.commit(loading);
+    }
+    try {
+      const result = workspacesListOf(await this.request('workspaces.list', RequestParams.none()));
+      if (result === null) {
+        throw new Error('bad workspaces.list result');
+      }
+      const s = this.stateValue.copy();
+      s.workspaces = result.workspaces;
+      s.workspacesState = 'ready';
+      s.workspacesError = '';
+      s.workspacesAt = this.deps.now();
+      this.commit(s);
+      return 'ready';
+    } catch (cause) {
+      this.deps.log('[app] 工作区清单没读到：' + describe(cause));
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      let code = 'failed';
+      if (error.code === 'unavailable' || this.stateValue.link.kind !== LinkKind.Open) {
+        code = 'offline';
+      } else if (error.code === 'busy') {
+        code = 'busy';
+      }
+      this.markWorkspaces('failed', code);
+      return code;
+    } finally {
+      this.workspacesInFlight = false;
+    }
+  }
+
+  private markWorkspaces(state: string, error: string): void {
+    const s = this.stateValue.copy();
+    s.workspacesState = state;
+    s.workspacesError = error;
+    this.commit(s);
+  }
+
+  /**
+   * 新建一条根会话（`sessions.start`）：首句就是 `text`。
+   * - 正文 trim 后 1–4000 个码点（与回一句同一个上限，超出按码点截断；空文本不发）；
+   * - `requestId` 用 16 字节随机数：断线重发同一个 id 时电脑不会开第二条（这里不重发，
+   *   但是同一下双击 / 重试也不该变成两条）；
+   * - 成功后等这条会话出现在 `state.sessions`（`sessions.changed` 推到就开，最多 `START_WAIT_MS`）；
+   *   到了就 `openSession(id, '')`；超时返回 `pending`（已触发一次受限速的 `sessions.list`，
+   *   不重复 start、不伪造会话）。
+   */
+  async startTask(text: string, workspaceId: string): Promise<StartResult> {
+    if (!this.hasFeature(Feature.SessionsStart)) {
+      return StartResult.fail('oldHost');
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return StartResult.fail('offline');
+    }
+    const body = trimToChars(text.trim(), REPLY_TEXT_MAX);
+    if (body === '') {
+      return StartResult.fail('empty');
+    }
+    const random = await secureRandom(16);
+    if (random === null) {
+      return StartResult.fail('random');
+    }
+    const requestId = toHex(random);
+    let sessionId = '';
+    try {
+      const result = startTaskOf(
+        await this.request('sessions.start', RequestParams.start(body, workspaceId, requestId)));
+      if (result === null) {
+        throw new Error('bad sessions.start result');
+      }
+      sessionId = result.sessionId;
+    } catch (cause) {
+      this.deps.log('[app] 新建任务没成：' + describe(cause));
+      if (this.stateValue.link.kind !== LinkKind.Open) {
+        return StartResult.fail('offline');
+      }
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      if (error.code === 'busy') {
+        return StartResult.fail('busy');
+      }
+      if (error.code === 'too_large') {
+        return StartResult.fail('tooLarge');
+      }
+      if (error.code === 'not_found') {
+        // 选中的工作区在电脑上已经不在了（没有按默认退）：让用户重新选
+        return StartResult.fail('notFound');
+      }
+      if (error.code === 'unavailable') {
+        return StartResult.fail('unavailable');
+      }
+      return StartResult.fail('failed');
+    }
+    const appeared = await this.awaitSession(sessionId, START_WAIT_MS);
+    if (appeared) {
+      this.openSession(sessionId, '');
+      return StartResult.started(sessionId);
+    }
+    // 清单还没推到：让它出现（同一套 2.1s 限速 + busy 退避）；不重复 start
+    this.forgetCall(this.refreshList());
+    return StartResult.pending(sessionId);
+  }
+
+  /** 等一条会话出现在清单里（订阅状态；到货或超时就收订阅与定时器） */
+  private awaitSession(id: string, timeoutMs: number): Promise<boolean> {
+    if (this.stateValue.sessions.has(id)) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve: (value: boolean) => void): void => {
+      let settled: boolean = false;
+      let timer: number = -1;
+      let unsubscribe: (() => void) | null = null;
+      const finish = (appeared: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer !== -1) {
+          clearTimeout(timer);
+          timer = -1;
+        }
+        if (unsubscribe !== null) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+        resolve(appeared);
+      };
+      unsubscribe = this.subscribe((state: AppState): void => {
+        if (state.sessions.has(id)) {
+          finish(true);
+        }
+      });
+      timer = setTimeout((): void => {
+        finish(false);
+      }, timeoutMs);
+    });
   }
 
   // ———————————————————— 连接状态 ————————————————————

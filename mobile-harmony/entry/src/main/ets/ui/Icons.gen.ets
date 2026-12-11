@@ -57,6 +57,8 @@ const LAPTOP: string = 'M 18 5 a 2 2 0 0 1 2 2 v 8.526 a 2 2 0 0 0 .212 .897 l 1
 
 const LIST: string = 'M 3 5 h .01 M 3 12 h .01 M 3 19 h .01 M 8 5 h 13 M 8 12 h 13 M 8 19 h 13';
 
+const PLUS: string = 'M 5 12 h 14 M 12 5 v 14';
+
 const QUOTE: string = 'M 16 3 a 2 2 0 0 0 -2 2 v 6 a 2 2 0 0 0 2 2 a 1 1 0 0 1 1 1 v 1 a 2 2 0 0 1 -2 2 a 1 1 0 0 0 -1 1 v 2 a 1 1 0 0 0 1 1 a 6 6 0 0 0 6 -6 V 5 a 2 2 0 0 0 -2 -2 z M 5 3 a 2 2 0 0 0 -2 2 v 6 a 2 2 0 0 0 2 2 a 1 1 0 0 1 1 1 v 1 a 2 2 0 0 1 -2 2 a 1 1 0 0 0 -1 1 v 2 a 1 1 0 0 0 1 1 a 6 6 0 0 0 6 -6 V 5 a 2 2 0 0 0 -2 -2 z';
 
 const SEARCH: string = 'M 21 21 l -4.34 -4.34 M 3 11 a 8 8 0 1 0 16 0 a 8 8 0 1 0 -16 0';
@@ -127,6 +129,9 @@ export function iconPath(name: string): string {
   }
   if (name === 'list') {
     return LIST;
+  }
+  if (name === 'plus') {
+    return PLUS;
   }
   if (name === 'quote') {
     return QUOTE;

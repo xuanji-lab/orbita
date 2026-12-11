@@ -20,6 +20,9 @@
  * 全局搜索入口：电脑支持 `sessions.search` 时，清单顶部常驻一行「搜索全部消息」（不要求先有本地
  * 查询词，空输入也能进搜索页）；本地搜索有词时那一行带上当前词。
  *
+ * 新建任务入口：电脑支持 `sessions.start` 时，清单顶部（本地搜索收起）有一行 lucide plus +
+ * 「新建任务」；旧电脑不出现。超时（电脑建好了、清单还没推到）的一句话由父页面传进来，可收起。
+ *
  * 下拉刷新：清单顶部下拉触发一次 `Controller.refreshSessions`（同一套 2.1s 限速，不另发请求）；
  * 断线 / 失败 / 已有一次在跑各给一行轻提示，不假装成功。
  *
@@ -58,6 +61,8 @@ interface GroupView {
   id: string;
   rows: SessionSummary[];
   cap: number;
+  /** ForEach 的容器键：组 id + 条数 + 成员状态摘要（见 `groupKeyOf`） */
+  key: string;
 }
 
 /** 工作区：按最近一次活动排（不按名字） */
@@ -66,6 +71,8 @@ interface WorkspaceView {
   name: string;
   latest: number;
   sessions: SessionSummary[];
+  /** ForEach 的容器键：工作区 id + 条数 + 成员状态摘要（见 `workspaceKeyOf`） */
+  key: string;
 }
 
 const GROUP_ORDER: string[] = ['waiting', 'running', 'done', 'failed'];
@@ -107,7 +114,17 @@ export struct ListScreen {
   @Prop lastSyncAt: number = 0;
   /** 电脑支持 `sessions.search`：本地查询≥ 2 字时在结果末尾给一个「在全部消息里搜」 */
   @Prop canSearchAll: boolean = false;
+  /** 电脑支持 `sessions.start`：清单顶部给「新建任务」入口（旧电脑不出现） */
+  @Prop canStartTask: boolean = false;
+  /** 新建任务超时后的一句提示（'' = 不显示）：已建好、清单刷新后出现 */
+  @Prop newTaskPending: string = '';
   onOpenSession: (id: string) => void = () => {
+  };
+  /** 点「新建任务」：父页面打开新建页 */
+  onNewTask: () => void = () => {
+  };
+  /** 收起新建任务的超时提示 */
+  onDismissNewTaskPending: () => void = () => {
   };
   /** 进搜索页，用当前本地查询词去搜电脑上的全部消息 */
   onSearchAll: (query: string) => void = () => {
@@ -402,10 +419,50 @@ export struct ListScreen {
         .filter((row: SessionSummary) => this.shownState(row) === id)
         .sort((a: SessionSummary, b: SessionSummary) => b.updatedAt - a.updatedAt);
       if (rows.length > 0) {
-        list.push({ id: id, rows: rows, cap: this.capFor(id) });
+        list.push({ id: id, rows: rows, cap: this.capFor(id), key: this.groupKeyOf(id, rows) });
       }
     }
     return list;
+  }
+
+  /**
+   * 键的哈希（FNV 风格的小整数哈希，只用来区分内容，不做安全用途）。
+   * 拼进 ForEach 的键里，让「同一批组件换了内容」时键也跟着变。
+   */
+  private mixKey(seed: number, text: string): number {
+    let hash: number = seed;
+    for (let i = 0; i < text.length; i += 1) {
+      hash = (hash * 31 + text.charCodeAt(i)) % 1000000007;
+    }
+    return hash;
+  }
+
+  /**
+   * 组容器的键：带上这一组当前**数据**的状态摘要（id + 归类）与条数。
+   *
+   * 为什么不用 `viewed` 数组直接拼键：每打开一条会话它都会变，整页白重绘。
+   * 为什么必须比「组 id」更细：ArkUI 的 ForEach 只按键对子节点做复用/移动，
+   * 会话从「跑完没看」落到工作区任务后，两处的行键都是 `row.id`，复用会把旧节点搬到新段里，
+   * 出现「同一行同时出现在两段」「新跑完的行不显示但计入工作区计数」这类残留
+   * （验收复现：重启即自愈，host 侧 id 不重复）。这里让组内容一变整组重建，从根上断开复用。
+   */
+  private groupKeyOf(id: string, rows: SessionSummary[]): string {
+    let hash: number = 7;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row: SessionSummary = rows[i];
+      hash = this.mixKey(hash, row.id + ':' + this.shownState(row));
+    }
+    return 'group|' + id + '|' + rows.length.toString() + '|' + hash.toString(16);
+  }
+
+  /** 工作区块的容器键：同上（块内「另有 N 件」与任务行都按它重算） */
+  private workspaceKeyOf(id: string, sessions: SessionSummary[]): string {
+    let hash: number = 7;
+    for (let i = 0; i < sessions.length; i += 1) {
+      const row: SessionSummary = sessions[i];
+      hash = this.mixKey(hash, row.id + ':' + this.shownState(row));
+    }
+    return 'wsbox|' + id + '|' + sessions.length.toString() + '|' + hash.toString(16);
   }
 
   private visibleRows(group: GroupView): SessionSummary[] {
@@ -443,10 +500,14 @@ export struct ListScreen {
       }
       if (!found) {
         const name: string = row.workspaceName !== null ? row.workspaceName : row.workspaceId;
-        result.push({ id: row.workspaceId, name: name, latest: row.updatedAt, sessions: [row] });
+        result.push({ id: row.workspaceId, name: name, latest: row.updatedAt, sessions: [row], key: '' });
       }
     }
     result.sort((a: WorkspaceView, b: WorkspaceView) => b.latest - a.latest);
+    // 成员收齐后再算键（分组过程中数组还在长）
+    for (let i = 0; i < result.length; i += 1) {
+      result[i].key = this.workspaceKeyOf(result[i].id, result[i].sessions);
+    }
     return result;
   }
 
@@ -806,6 +867,59 @@ export struct ListScreen {
     .alignItems(VerticalAlign.Center)
   }
 
+  /** 新建任务入口：lucide plus + 主墨文字（只在电脑支持 `sessions.start` 时出现） */
+  @Builder
+  newTaskRow() {
+    Row({ space: Metrics.s2 }) {
+      Row() {
+        Icon({ name: 'plus', side: Metrics.iconBase, color: paletteOf(this.dark).textSecondary })
+      }
+      .width(Metrics.iconBase).justifyContent(FlexAlign.Start).alignItems(VerticalAlign.Center)
+      Text(Copy.newTask)
+        .fontSize(Metrics.fontSizeBase)
+        .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+        .fontWeight(Metrics.weightMedium)
+        .fontColor(paletteOf(this.dark).textPrimary)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: TOUCH })
+    .padding({ left: Metrics.s4, right: Metrics.s4, top: Metrics.s1, bottom: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.onNewTask();
+    })
+    .accessibilityText(Copy.newTask)
+  }
+
+  /** 新建任务超时（电脑建了、清单还没推到）：回清单后留一句，可收起 */
+  @Builder
+  newTaskPendingRow() {
+    Row({ space: Metrics.s2 }) {
+      Icon({ name: 'clock', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+      Text(this.newTaskPending)
+        .fontSize(Metrics.fontSizeSm)
+        .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+        .fontColor(paletteOf(this.dark).textSecondary)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Start)
+      Row() {
+        Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+      }
+      .width(TOUCH)
+      .height(TOUCH)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onDismissNewTaskPending();
+      })
+      .accessibilityText(Copy.dismiss)
+    }
+    .width('100%')
+    .padding({ left: Metrics.s4, right: Metrics.s1, top: Metrics.s1, bottom: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Column() {
       HostBar({
@@ -831,6 +945,16 @@ export struct ListScreen {
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll(this.scroller) {
           Column() {
+            // 新建任务的超时提示（一行；清单刷新过或点 x 收起）
+            if (this.newTaskPending !== '') {
+              this.newTaskPendingRow()
+            }
+
+            // 新建任务入口（能力位 `sessions.start`；本地搜索时收起，不抢结果）
+            if (this.canStartTask && !this.searching()) {
+              this.newTaskRow()
+            }
+
             // 全局搜索常驻入口：不要求先有本地查询词，空输入也能进去
             if (this.canSearchAll && !this.searching()) {
               this.foldRow('search', Copy.searchAllEntry, () => {
@@ -915,7 +1039,7 @@ export struct ListScreen {
             } else {
               ForEach(this.results(), (row: SessionSummary) => {
                 this.rowItem(row)
-              }, (row: SessionSummary) => row.id)
+              }, (row: SessionSummary) => 'search|' + row.id)
             }
             // 本地只比标题 / 最后一句 / 工作区名；全局搜索入口不卡字数（空输入也进）
             if (this.canSearchAll) {
@@ -930,7 +1054,7 @@ export struct ListScreen {
                 this.sectionHead(Copy.groupLabel(group.id))
                 ForEach(this.visibleRows(group), (row: SessionSummary) => {
                   this.rowItem(row)
-                }, (row: SessionSummary) => row.id)
+                }, (row: SessionSummary) => 'group|' + group.id + '|' + row.id)
                 if (group.rows.length > group.cap) {
                   this.foldRow(
                     this.expandedGroups.includes(group.id) ? 'chevron-up' : 'chevron-down',
@@ -942,7 +1066,7 @@ export struct ListScreen {
                 }
               }
               .width('100%')
-            }, (group: GroupView) => group.id)
+            }, (group: GroupView) => group.key)
 
             // 工作区（默认收起）
             if (this.workspaces().length > 0) {
@@ -985,7 +1109,7 @@ export struct ListScreen {
                       }
                       ForEach(this.taskRows(ws.sessions), (row: SessionSummary) => {
                         this.plainRow(row)
-                      }, (row: SessionSummary) => row.id)
+                      }, (row: SessionSummary) => 'wsrow|' + ws.id + '|' + row.id)
                       if (this.olderCount(ws.sessions) > 0) {
                         this.foldRow('clock', Copy.older(this.olderCount(ws.sessions)), () => {
                           this.pages = this.pages + 1;
@@ -994,7 +1118,7 @@ export struct ListScreen {
                     }
                   }
                   .width('100%')
-                }, (ws: WorkspaceView) => ws.id)
+                }, (ws: WorkspaceView) => ws.key)
               }
               .width('100%')
             }
@@ -1009,7 +1133,7 @@ export struct ListScreen {
                 }
                 ForEach(this.taskRows(this.loose()), (row: SessionSummary) => {
                   this.plainRow(row)
-                }, (row: SessionSummary) => row.id)
+                }, (row: SessionSummary) => 'task|' + row.id)
                 if (this.olderCount(this.loose()) > 0) {
                   this.foldRow('clock', Copy.older(this.olderCount(this.loose())), () => {
                     this.pages = this.pages + 1;

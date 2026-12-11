@@ -94,7 +94,7 @@ export class Copy {
   static readonly less: string = '收起';
   static readonly olderOnHost: string = '更早的任务在电脑上。';
   static readonly listEmpty: string = '这台电脑上还没有任务。';
-  static readonly listEmptyHint: string = '在电脑上开个任务，这里就有了。';
+  static readonly listEmptyHint: string = '在电脑上开一个，或点上面的「新建任务」。';
   static readonly listLoading: string = '正在读任务清单…';
   static readonly listFailed: string = '没读到任务清单。';
   /** 本地搜索：占位、清除 / 收起、没有结果 */
@@ -141,6 +141,60 @@ export class Copy {
 
   static above(count: number): string {
     return `另有 ${count} 件在上面`;
+  }
+
+  // —————————————————— 新建任务 ——————————————————
+  /** 清单顶部 / 空态的入口（能力位 `sessions.start` 在时才出现） */
+  static readonly newTask: string = '新建任务';
+  static readonly newTaskPlaceholder: string = '让这台电脑做点什么…';
+  static readonly newTaskStart: string = '开始';
+  static readonly newTaskCancel: string = '取消';
+  /** 工作区选择器：默认项 = 不传 workspaceId（电脑用最近一条根会话 / Home） */
+  static readonly newTaskWorkspace: string = '工作区';
+  static readonly newTaskDefaultWorkspace: string = '最近使用 / Home';
+  static readonly newTaskDefaultHint: string = '在最近用过的工作区里开；都没有就走 Home。';
+  static readonly newTaskWorkspacesLoading: string = '正在读工作区…';
+  static readonly newTaskWorkspacesFailed: string = '没读到工作区清单。';
+  static readonly newTaskWorkspacesOffline: string = '未连接电脑，读不到工作区；先按默认开也行。';
+  static readonly newTaskWorkspacesRetry: string = '重试';
+  /** 正文为空时的提示（开始键同时是禁用的） */
+  static readonly newTaskEmptyHint: string = '先写一句要它做什么。';
+  /** 输入框右下角的字数（只写当前字数 / 上限，不拦输入） */
+  static newTaskCount(length: number): string {
+    return `${length} / 4000`;
+  }
+  /** 超时（电脑建了、清单还没推到）：回清单后在此多留一句，不重复建 */
+  static readonly newTaskPending: string = '任务已在电脑上建好，清单刷新后就会出现。';
+  /**
+   * 失败原因（与 `StartResult.error` 一一对应）。不拼电脑的原话：错误码是契约，
+   * 在界面上给用户一句能做下一步的交代。
+   */
+  static newTaskError(code: string): string {
+    if (code === 'offline') {
+      return '未连接电脑，建不了任务；重连后再试。';
+    }
+    if (code === 'oldHost') {
+      return '这台电脑还不支持从手机新建任务。';
+    }
+    if (code === 'empty') {
+      return Copy.newTaskEmptyHint;
+    }
+    if (code === 'random') {
+      return '手机这边取不到随机数，建不了任务。';
+    }
+    if (code === 'busy') {
+      return '建得太勤了，等一分钟再试。';
+    }
+    if (code === 'tooLarge') {
+      return '这句话太长了。';
+    }
+    if (code === 'notFound') {
+      return '这个工作区在电脑上已经不在了，重新选一个。';
+    }
+    if (code === 'unavailable') {
+      return '电脑上这会儿开不了任务（可能还没有可用模型）：在电脑上发一句或选好模型再试。';
+    }
+    return '没建起来，稍后再试。';
   }
 
   // —————————————————— 对话 ——————————————————
