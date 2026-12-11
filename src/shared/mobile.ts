@@ -13,7 +13,7 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十四个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的十六个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
  *
  * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
  * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
@@ -248,6 +248,49 @@ export interface TailPlan {
   waitingFor?: string;
 }
 
+/**
+ * 一条会话的附件（`attachments.list` 的条目）。
+ *
+ * `name` 是附件目录内的相对路径、统一用 `/`（外部文件的副本是 `<uuid>/原文件名`），
+ * **不下发绝对路径、会话目录或任何盘上位置**。`kind` 只看扩展名能不能认出四种图片
+ * （`image/png|jpeg|gif|webp`）；认不出的都算 `file`，这版不读。
+ */
+export interface AttachmentInfo {
+  name: string;
+  displayName: string;
+  kind: "image" | "file";
+  mime: string | null;
+  size: number;
+  /** Unix 毫秒 */
+  modifiedAt: number;
+}
+
+/** `attachments.list` 的结果。`truncated` = 文件数 / 目录层数到上限，列表不完整 */
+export interface AttachmentListResult {
+  attachments: AttachmentInfo[];
+  truncated: boolean;
+}
+
+/** `attachments.chunk` 的参数：从 `name` 的第 `offset` 字节起读 `length` 字节（最多 `MOBILE_ATTACHMENT.chunkBytes`） */
+export interface AttachmentChunkParams {
+  sessionId: string;
+  name: string;
+  offset: number;
+  length: number;
+}
+
+/** `attachments.chunk` 的结果。`bytes` 是标准 base64（不带 `data:` 前缀），单帧远低于明文上限 */
+export interface AttachmentChunkResult {
+  name: string;
+  mime: string;
+  size: number;
+  /** 实际开始读的位置（越界时夹到文件末尾） */
+  offset: number;
+  bytes: string;
+  /** 这一片读到了文件末尾 */
+  eof: boolean;
+}
+
 export interface HostInfo {
   /** 电脑的名字 */
   name: string;
@@ -284,6 +327,8 @@ export const MOBILE_FEATURES = {
   tailStream: "tail.stream",
   /** `TailEntry.tools`：过程条目里每个工具的短摘要 */
   processTools: "process.tools",
+  /** `attachments.list` / `attachments.chunk`：列出会话附件并分片读图片 */
+  sessionAttachments: "session.attachments",
 } as const;
 
 export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
@@ -368,6 +413,40 @@ export const MOBILE_LIMITS = {
   /** 工作区 id（本机的 randomUUID，导入的工作区原样保留来源 id，留宽一点） */
   workspaceId: 128,
 } as const;
+
+/**
+ * 附件（`attachments.list` / `attachments.chunk`）的限额。
+ *
+ * - `maxFiles` / `maxDepth`：一次最多列 200 个文件、目录最多三层；到上限就把 `truncated`
+ *   置真，**不静默假装完整**。外部文件的副本是 `<uuid>/<原文件名>`，两层就够。
+ * - `nameMax`：附件相对路径的字符上限（含 `/`），挡住把整段奇怪字符串当路径的请求。
+ * - `chunkBytes`：一次分片最多 64 KiB；base64 后约 87 KiB，远低于 256 KB 的明文帧上限，
+ *   按 5 次/秒限速也不会把 512 KB/s 的出站打满。
+ * - `imageMaxBytes`：能预览的图片上限 10 MB（与用户确认的图片限额一致）；更大的图片
+ *   这版不读，回 `too_large`。单文件 50 MB / 单次 100 MB 是上传与产物的配额，读取这刀用不到。
+ */
+export const MOBILE_ATTACHMENT = {
+  maxFiles: 200,
+  maxDepth: 3,
+  nameMax: 512,
+  chunkBytes: 64 * 1024,
+  imageMaxBytes: 10 * 1024 * 1024,
+} as const;
+
+/**
+ * 附件相对路径的合法形状：非空、不超过 `nameMax`、只用 `/` 分段、没有空段 / `.` / `..`、
+ * 不是绝对路径（不以 `/` 起、不以盘符起，也不带 `\` 或 NUL——Windows 上 `\` 是分隔符，
+ * 一律不接受）。`mobile-wire.ts` 的入参校验与附件的实现共用这一份，别在别处再写一条。
+ */
+export function isSafeAttachmentName(name: string): boolean {
+  if (name.length === 0 || name.length > MOBILE_ATTACHMENT.nameMax) return false;
+  if (name.includes("\\") || name.includes("\0")) return false;
+  if (name.startsWith("/") || /^[A-Za-z]:/.test(name)) return false;
+  for (const segment of name.split("/")) {
+    if (segment === "" || segment === "." || segment === "..") return false;
+  }
+  return true;
+}
 
 /**
  * `sessions.search` 的预算与上限。为什么这些数是这些数，见设计文档 4.2 / 4.3：
@@ -651,6 +730,8 @@ export interface MobileMethodParams {
   "sessions.search": SearchParams;
   "workspaces.list": Record<string, never>;
   "sessions.start": StartTaskParams;
+  "attachments.list": { sessionId: string };
+  "attachments.chunk": AttachmentChunkParams;
   "stop": { sessionId: string };
   "unread.clear": { sessionId: string };
   "ping": Record<string, never>;
@@ -670,6 +751,8 @@ export interface MobileMethodResults {
   "sessions.search": SearchResult;
   "workspaces.list": { workspaces: WorkspaceOption[] };
   "sessions.start": { sessionId: string };
+  "attachments.list": AttachmentListResult;
+  "attachments.chunk": AttachmentChunkResult;
   "stop": null;
   "unread.clear": null;
   "ping": { now: number };
@@ -688,6 +771,8 @@ export const MOBILE_METHODS = [
   "sessions.search",
   "workspaces.list",
   "sessions.start",
+  "attachments.list",
+  "attachments.chunk",
   "stop",
   "unread.clear",
   "ping",
@@ -871,6 +956,10 @@ export const MOBILE_CRYPTO = {
     "workspaces.list": [6, 60_000],
     /** 新建任务是重活（真起一轮）：一分钟六条，手机上连点也不会灌爆电脑 */
     "sessions.start": [6, 60_000],
+    /** 列附件要递归 stat 目录：一分钟六次，够手机进会话时拉一次 */
+    "attachments.list": [6, 60_000],
+    /** 分片：64 KiB × 5/秒 ≈ 320 KiB/s，加 base64 后仍在 512 KB/s 出站上限内 */
+    "attachments.chunk": [5, 1_000],
   } as const,
   /** 每台设备的出站上限（字节 / 秒），超出先攒着，超太久就断 */
   outboundBytesPerSecond: 512 * 1024,
