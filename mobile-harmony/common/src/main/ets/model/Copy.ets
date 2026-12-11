@@ -451,6 +451,77 @@ export class Copy {
     return `离开期间：${parts.join('、')}`;
   }
 
+  // —————————————————— 会话附件（只读） ——————————————————
+  static readonly attachmentsTitle: string = '附件';
+  static readonly attachmentsLoading: string = '正在读附件…';
+  static readonly attachmentsEmpty: string = '这条任务还没有附件。';
+  static readonly attachmentsEmptyHint: string = '在电脑上发给它的图片与文件会出现在这里。';
+  static readonly attachmentsRetry: string = '重试';
+  /** 失败的一句话（原因词 → 文案；不认识的按「没读到」） */
+  static attachmentsProblem(problem: string): string {
+    if (problem === 'offline') {
+      return '未连接，读不到附件。';
+    }
+    if (problem === 'busy') {
+      return '读得太勤了，歇一下再试。';
+    }
+    if (problem === 'oldHost') {
+      return '这台电脑不支持看附件。';
+    }
+    return '没读到附件。';
+  }
+
+  /** 列表被截断（host 只列前 200 个 / 三层目录） */
+  static readonly attachmentsTruncated: string = '只显示前 200 个';
+  /** 图片行读屏文案（行上视觉只有名字与大小） */
+  static attachmentOpen(name: string): string {
+    return `查看图片 ${name}`;
+  }
+
+  static readonly attachmentFileSoon: string = '文件下载下个版本';
+
+  /** 大小：B / KB / MB，一位小数（0 B 就是 0 B） */
+  static attachmentSize(bytes: number): string {
+    if (bytes < 1024) {
+      return `${bytes} B`;
+    }
+    if (bytes < 1024 * 1024) {
+      return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /** 查看器进度：「正在读取 3/12 片」（片数按 64 KiB 估） */
+  static attachmentProgress(done: number, total: number): string {
+    return `正在读取 ${done}/${total} 片`;
+  }
+
+  static readonly attachmentViewerLoading: string = '正在读取图片…';
+  static readonly attachmentViewerClose: string = '关闭';
+
+  /** 查看器失败的一句话（原因词 → 文案） */
+  static attachmentViewerProblem(problem: string): string {
+    if (problem === 'offline') {
+      return '未连接，读不到这张图。';
+    }
+    if (problem === 'tooLarge') {
+      return '图片超过 10MB，这版看不了。';
+    }
+    if (problem === 'unavailable') {
+      return '这张图这版看不了。';
+    }
+    if (problem === 'notFound') {
+      return '这张图在电脑上已经不在了。';
+    }
+    if (problem === 'busy') {
+      return '读得太勤了，稍后再试。';
+    }
+    if (problem === 'oldHost') {
+      return '这台电脑不支持看图片。';
+    }
+    return '没读到这张图。';
+  }
+
   // —————————————————— 时间 ——————————————————
   static readonly timeNow: string = '刚刚';
   static readonly yesterday: string = '昨天';

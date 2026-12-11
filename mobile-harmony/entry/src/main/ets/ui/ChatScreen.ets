@@ -60,6 +60,8 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import {
+  AttachmentImage,
+  AttachmentInfo,
   CancelOutcome,
   Copy,
   MONO,
@@ -76,6 +78,7 @@ import {
   lineHeight,
   paletteOf,
 } from 'common';
+import { AttachmentViewer, AttachmentViewerGate } from './AttachmentViewer';
 import { isStale } from './HostBar';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
@@ -121,6 +124,9 @@ const COMPOSER_ID: string = 'chat-composer';
 /** 输入台上就地展开的面板（'' = 没有） */
 const PANEL_PROMPTS: string = 'prompts';
 const PANEL_SHARE: string = 'share';
+const PANEL_ATTACHMENTS: string = 'attachments';
+/** 附件面板里列表最多占多高（vp）：与提示词面板同一上限，不把正文压没 */
+const ATTACHMENT_LIST_MAX: number = 200;
 /** 会话内查找：输入框焦点 id / 条目 id 前缀 / 滚动容器 id / 最多记多少处命中 */
 const FIND_INPUT_ID: string = 'chat-find-input';
 const ENTRY_ID_PREFIX: string = 'chat-entry-';
@@ -153,6 +159,14 @@ export struct ChatScreen {
   /** 电脑支持 `tail.plan` / `process.tools`：旧电脑不画这两块（字段本身也不会有） */
   @Prop canPlan: boolean = false;
   @Prop canTools: boolean = false;
+  /** 电脑支持 `session.attachments`：旧电脑不画顶栏纸夹、也不发新方法 */
+  @Prop canAttachments: boolean = false;
+  /** 这条会话的附件（只读；换会话 / 关闭时 Controller 清掉） */
+  @Prop attachments: AttachmentInfo[] = [];
+  @Prop attachmentsLoading: boolean = false;
+  @Prop attachmentsTruncated: boolean = false;
+  /** '' = 没有；其余是 `offline | busy | failed` */
+  @Prop attachmentsProblem: string = '';
   /** 会话状态（已把「打开那一刻的跑完 / 出错」算进去） */
   @Prop sessionState: string = '';
   /** 这一轮在不在跑（顶栏的停止键只看它） */
@@ -204,6 +218,19 @@ export struct ChatScreen {
   /** 锚点模式下「回到底部」：拉最新一页、恢复自动重拉 */
   onBackToBottom: () => void = () => {
   };
+  /** 重新拉一次附件列表（打开面板 / 面板里的重试）；旧 host 不发 */
+  onRefreshAttachments: () => void = () => {
+  };
+  /** 读一张图（按 64 KiB 分片拼）；回 null = 被取消 */
+  onLoadAttachmentImage: (name: string, onProgress: (done: number, total: number) => void) =>
+    Promise<AttachmentImage | null> = (): Promise<AttachmentImage | null> => {
+      return Promise.resolve(AttachmentImage.failed('failed'));
+    };
+  /** 关查看器 / 换会话时叫停在跑的拼图 */
+  onCancelAttachmentLoad: () => void = () => {
+  };
+  /** 外壳的返回键用：盖着图时先关图，不退出会话 */
+  gate: AttachmentViewerGate = new AttachmentViewerGate();
 
   /**
    * 当前窗口内容宽度（vp），键与 `ui/Icon.ets` 的 `WINDOW_WIDTH_KEY` 一致（装饰器参数只能是字面量）；
@@ -232,6 +259,9 @@ export struct ChatScreen {
   @State clearArmed: boolean = false;
   /** 导出 / 分享的结果一句话（复制成功、退化成复制等） */
   @State shareHint: string = '';
+  /** 打开着的图片查看器（附件相对路径；'' = 没开）与给人看的名字 */
+  @State viewerName: string = '';
+  @State viewerTitle: string = '';
   /** 往上翻了、不在底部：正文右下角露一枚「回到底部」 */
   @State jumpVisible: boolean = false;
   /** 一行轻提示的字（'' = 不显示；撤回没成 / 断线 / 已插入草稿各一句） */
@@ -282,6 +312,11 @@ export struct ChatScreen {
   aboutToAppear(): void {
     // 实例可能被复用（返回后重新进到同一页）：卸载时置 false 的活标记要在重新出现时复位
     this.alive = true;
+    // 返回键的桥：出现时接上，外壳在系统返回里只调它（不会再退到清单）
+    this.gate.close = (): void => {
+      this.closeViewer();
+    };
+    this.gate.open = this.viewerName !== '';
     this.bindSession(this.sessionId);
     // 读盘可能晚于这次绑定（冷启动很快点进一条会话）：补上这次没读到的那份草稿 / 阅读位置。
     // 只登记一次：回调里读的是当时的 `boundSession`，与哪一次出现无关
@@ -308,6 +343,7 @@ export struct ChatScreen {
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.gate.open = false;
     if (this.copyTimer >= 0) {
       clearTimeout(this.copyTimer);
       this.copyTimer = -1;
@@ -916,7 +952,15 @@ export struct ChatScreen {
    * 位置是一路滚一路记的（`rememberPos`），这里只负责换。
    */
   private bindSession(next: string): void {
+    const changed = this.boundSession !== next;
     this.boundSession = next;
+    if (changed) {
+      // 换会话：上一张图 / 上一个面板都不再属于眼前这条；查看器卸载时释放 PixelMap、取消拼图
+      if (this.viewerName !== '') {
+        this.closeViewer();
+      }
+      this.closePanel();
+    }
     this.sendProblem = '';
     this.retryText = '';
     this.copyHint = false;
@@ -955,6 +999,10 @@ export struct ChatScreen {
    * Ctrl / ⌘ + Enter 发送（草稿为空也吃掉，不让它落成换行），Esc 返回。
    */
   private onComposerKey(event: KeyEvent): boolean {
+    if (this.viewerName !== '' && isEscape(event)) {
+      this.closeViewer();
+      return true;
+    }
     if (this.findOpen && isEscape(event)) {
       this.closeFind();
       return true;
@@ -973,7 +1021,9 @@ export struct ChatScreen {
   /** 对话页上的按键：焦点不在输入框（比如刚点过正文）时 Esc 也能返回；查找开着时先关查找 */
   private onChatKey(event: KeyEvent): boolean {
     if (isEscape(event)) {
-      if (this.findOpen) {
+      if (this.viewerName !== '') {
+        this.closeViewer();
+      } else if (this.findOpen) {
         this.closeFind();
       } else {
         this.onBack();
@@ -1051,7 +1101,33 @@ export struct ChatScreen {
     this.shareHint = '';
     if (kind === PANEL_PROMPTS) {
       this.loadPrompts();
+    } else if (kind === PANEL_ATTACHMENTS) {
+      // 打开面板时补拉一次（进会话时已经拉过；空列表 / 上次失败才重发，不白耗 6 次/分 的限额）
+      if (!this.attachmentsLoading && (this.attachments.length === 0 || this.attachmentsProblem !== '')) {
+        this.onRefreshAttachments();
+      }
     }
+  }
+
+  /** 点图片行：打开大图查看器（文件行不可点，只标「下个版本」） */
+  private openAttachment(item: AttachmentInfo): void {
+    if (item.kind !== 'image') {
+      return;
+    }
+    this.viewerName = item.name;
+    this.viewerTitle = item.displayName;
+    this.gate.open = true;
+    this.gate.close = (): void => {
+      this.closeViewer();
+    };
+    this.closePanel();
+  }
+
+  /** 关闭查看器（右上角 / Esc / 返回）；释放 PixelMap 与取消拼图在子组件的 `aboutToDisappear` 里 */
+  private closeViewer(): void {
+    this.viewerName = '';
+    this.viewerTitle = '';
+    this.gate.open = false;
   }
 
   private closePanel(): void {
@@ -1934,6 +2010,171 @@ export struct ChatScreen {
     .alignItems(HorizontalAlign.Start)
   }
 
+  /**
+   * 附件面板（沿用输入台上方就地展开的那套 `panel`，不新造弹窗）：
+   * 图片行可点开大图，文件行只标注「下个版本」不可点；加载 / 空态 / 失败 / 截断各一句话。
+   */
+  @Builder
+  attachmentsPanel() {
+    Column({ space: Metrics.s1_5 }) {
+      Row({ space: Metrics.s1_5 }) {
+        Icon({ name: 'paperclip', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        Text(Copy.attachmentsTitle)
+          .fontSize(Metrics.fontSizeSm)
+          .lineHeight(lineHeight(Metrics.fontSizeSm, 'ui'))
+          .fontWeight(Metrics.weightSemibold)
+          .fontColor(paletteOf(this.dark).textSecondary)
+          .layoutWeight(1)
+          .textAlign(TextAlign.Start)
+        if (this.attachments.length > 0) {
+          Text(String(this.attachments.length))
+            .fontFamily(MONO)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(paletteOf(this.dark).textTertiary)
+        }
+        Row() {
+          Icon({ name: 'x', side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        }
+        .width(TOUCH)
+        .height(TOUCH)
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.closePanel();
+        })
+        .accessibilityText(Copy.exportClose)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.attachmentsLoading && this.attachments.length === 0) {
+        PanelEmpty({ dark: this.dark, text: Copy.attachmentsLoading, busy: true })
+      } else if (this.attachments.length === 0) {
+        if (this.attachmentsProblem !== '') {
+          PanelEmpty({
+            dark: this.dark,
+            text: Copy.attachmentsProblem(this.attachmentsProblem),
+            tone: 'danger',
+            icon: 'triangle-alert',
+            iconSize: Metrics.iconSm,
+            exitLabel: Copy.attachmentsRetry,
+            onExit: () => {
+              this.onRefreshAttachments();
+            },
+          })
+        } else {
+          PanelEmpty({
+            dark: this.dark,
+            text: Copy.attachmentsEmpty,
+            hint: Copy.attachmentsEmptyHint,
+            icon: 'paperclip',
+            iconSize: Metrics.iconSm,
+          })
+        }
+      } else {
+        // 行多时在面板里滚（上限见 `ATTACHMENT_LIST_MAX`），不把正文压没
+        Scroll() {
+          Column({ space: Metrics.s1 }) {
+            ForEach(this.attachments, (item: AttachmentInfo) => {
+              Row({ space: Metrics.s2 }) {
+                Row() {
+                  Icon({
+                    name: item.kind === 'image' ? 'image' : 'file',
+                    side: Metrics.iconSm,
+                    color: paletteOf(this.dark).textTertiary,
+                  })
+                }
+                .width(Metrics.iconBase)
+                .height(TOUCH)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+
+                Column({ space: Metrics.s0_5 }) {
+                  Text(item.displayName)
+                    .fontSize(Metrics.fontSizeBase)
+                    .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
+                    .fontColor(item.kind === 'image'
+                      ? paletteOf(this.dark).textPrimary
+                      : paletteOf(this.dark).textSecondary)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                  Text(Copy.attachmentSize(item.size))
+                    .fontFamily(MONO)
+                    .fontSize(Metrics.fontSizeXs)
+                    .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                    .fontColor(paletteOf(this.dark).textTertiary)
+                    .width('100%')
+                    .textAlign(TextAlign.Start)
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+
+                // 行尾血线：文件行的「下个版本」钉在行右内缘，不挤图片 / 文件名
+                if (item.kind !== 'image') {
+                  Text(Copy.attachmentFileSoon)
+                    .fontSize(Metrics.fontSizeXs)
+                    .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+                    .fontColor(paletteOf(this.dark).textTertiary)
+                    .maxLines(1)
+                    .padding({ left: Metrics.s1 })
+                    .textAlign(TextAlign.End)
+                }
+              }
+              .width('100%')
+              .constraintSize({ minHeight: TOUCH })
+              .padding({ left: Metrics.s2, right: Metrics.s2 })
+              .backgroundColor(paletteOf(this.dark).bgPanel)
+              .borderRadius(Metrics.radiusMd)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.openAttachment(item);
+              })
+              .accessibilityText(item.kind === 'image'
+                ? Copy.attachmentOpen(item.displayName)
+                : `${item.displayName}，${Copy.attachmentFileSoon}`)
+            }, (item: AttachmentInfo) => item.name)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: ATTACHMENT_LIST_MAX })
+        .scrollBar(BarState.Off)
+
+        if (this.attachmentsProblem !== '') {
+          PanelEmpty({
+            dark: this.dark,
+            text: Copy.attachmentsProblem(this.attachmentsProblem),
+            tone: 'danger',
+            icon: 'triangle-alert',
+            iconSize: Metrics.iconSm,
+            exitLabel: Copy.attachmentsRetry,
+            onExit: () => {
+              this.onRefreshAttachments();
+            },
+          })
+        }
+
+        if (this.attachmentsTruncated) {
+          Text(Copy.attachmentsTruncated)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(paletteOf(this.dark).textTertiary)
+            .width('100%')
+            .textAlign(TextAlign.Start)
+            .padding({ left: Metrics.s1, right: Metrics.s1 })
+        }
+      }
+    }
+    .width('100%')
+    .padding(Metrics.s2)
+    .backgroundColor(paletteOf(this.dark).bgMuted)
+    .borderRadius(Metrics.radiusLg)
+    .alignItems(HorizontalAlign.Start)
+  }
+
   /** 导出 / 分享面板：范围先写清楚，两个出口都只针对已加载的这一段 */
   @Builder
   sharePanel() {
@@ -2029,7 +2270,8 @@ export struct ChatScreen {
   }
 
   build() {
-    Column() {
+    Stack() {
+      Column() {
       // 顶栏
       Row({ space: Metrics.s2 }) {
         Row() {
@@ -2110,6 +2352,37 @@ export struct ChatScreen {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Center)
+
+        // 附件：只在这台电脑支持时出现，带当前会话的附件数；点开在输入台上方展开面板
+        if (this.canAttachments) {
+          Row({ space: Metrics.s0_5 }) {
+            Icon({
+              name: 'paperclip',
+              side: Metrics.iconLg,
+              color: this.panel === PANEL_ATTACHMENTS
+                ? paletteOf(this.dark).textPrimary
+                : paletteOf(this.dark).textSecondary,
+            })
+            if (this.attachments.length > 0 || (!this.attachmentsLoading && this.attachmentsProblem === '')) {
+              Text(String(this.attachments.length))
+                .fontFamily(MONO)
+                .fontSize(Metrics.fontSizeXs)
+                .fontColor(paletteOf(this.dark).textTertiary)
+            }
+          }
+          .height(TOUCH)
+          .constraintSize({ minWidth: TOUCH })
+          .padding({ left: Metrics.s1, right: Metrics.s1 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(Metrics.radiusPill)
+          .onClick(() => {
+            this.togglePanel(PANEL_ATTACHMENTS);
+          })
+          .accessibilityText(this.attachments.length > 0
+            ? `${Copy.attachmentsTitle} ${this.attachments.length}`
+            : Copy.attachmentsTitle)
+        }
 
         // 分享 / 导出：只针对当前已加载的这一段（面板里写明范围）
         Row() {
@@ -2420,6 +2693,8 @@ export struct ChatScreen {
             this.promptPanel()
           } else if (this.panel === PANEL_SHARE) {
             this.sharePanel()
+          } else if (this.panel === PANEL_ATTACHMENTS) {
+            this.attachmentsPanel()
           }
 
           if (this.sessionState === STATE_WAITING) {
@@ -2657,6 +2932,27 @@ export struct ChatScreen {
     .width('100%')
     .height('100%')
     .backgroundColor(paletteOf(this.dark).bgApp)
+
+      // 大图查看器：盖住整页；关闭 / 卸载时释放 PixelMap、取消还在跑的拼图
+      if (this.viewerName !== '') {
+        AttachmentViewer({
+          dark: this.dark,
+          name: this.viewerName,
+          displayName: this.viewerTitle,
+          loadImage: (name: string, onProgress: (done: number, total: number) => void): Promise<AttachmentImage | null> => {
+            return this.onLoadAttachmentImage(name, onProgress);
+          },
+          onCancel: (): void => {
+            this.onCancelAttachmentLoad();
+          },
+          onClose: (): void => {
+            this.closeViewer();
+          },
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
     .focusable(true)
     .onKeyEvent((event: KeyEvent): boolean => this.onChatKey(event))
   }

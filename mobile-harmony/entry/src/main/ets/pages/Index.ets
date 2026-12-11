@@ -28,6 +28,8 @@ import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
 import {
   AppState,
+  AttachmentImage,
+  AttachmentInfo,
   Boot,
   CancelOutcome,
   ChatSlot,
@@ -142,6 +144,12 @@ struct Index {
   @State canUsage: boolean = false;
   @State canPlan: boolean = false;
   @State canTools: boolean = false;
+  /** 电脑支持 `session.attachments`；这条会话的附件列表（只读） */
+  @State canAttachments: boolean = false;
+  @State chatAttachments: AttachmentInfo[] = [];
+  @State chatAttachmentsLoading: boolean = false;
+  @State chatAttachmentsTruncated: boolean = false;
+  @State chatAttachmentsProblem: string = '';
   /** 搜索页：开关、词、结果、状态、游标、失败、陈旧、窗口截断 */
   @State searchOpen: boolean = false;
   @State searchQuery: string = '';
@@ -458,6 +466,13 @@ struct Index {
     this.canUsage = state.features.includes(Feature.SummaryUsage);
     this.canPlan = state.features.includes(Feature.TailPlan);
     this.canTools = state.features.includes(Feature.ProcessTools);
+    this.canAttachments = state.features.includes(Feature.SessionAttachments);
+    // 附件只属于当前打开的那条；换会话的空档里宁可先空，别把上一条的列表贴到新会话下
+    const attachmentIsCurrent = state.attachments.sessionId === state.openId && state.openId !== '';
+    this.chatAttachments = attachmentIsCurrent ? state.attachments.items : [];
+    this.chatAttachmentsLoading = attachmentIsCurrent ? state.attachments.loading : false;
+    this.chatAttachmentsTruncated = attachmentIsCurrent ? state.attachments.truncated : false;
+    this.chatAttachmentsProblem = attachmentIsCurrent ? state.attachments.problem : '';
     this.canStartTask = state.features.includes(Feature.SessionsStart);
     this.canPickWorkspace = state.features.includes(Feature.WorkspacesList);
     this.newTaskWorkspaces = state.workspaces;
@@ -880,6 +895,33 @@ struct Index {
     }
   }
 
+  /** 附件面板打开 / 重试：重拉当前会话的附件列表 */
+  private refreshAttachments(): void {
+    if (this.controller !== null) {
+      this.controller.refreshAttachments();
+    }
+  }
+
+  /** 读一张附件图片：分片拼在 Controller 里，查看器只拿结果 */
+  private loadAttachmentImage(name: string,
+    onProgress: (done: number, total: number) => void): Promise<AttachmentImage | null> {
+    if (this.controller === null) {
+      return Promise.resolve(null);
+    }
+    const id: string = this.controller.getState().openId;
+    if (id === '') {
+      return Promise.resolve(null);
+    }
+    return this.controller.loadAttachmentImage(id, name, onProgress);
+  }
+
+  /** 关查看器 / 换会话：叫停 Controller 里还在跑的拼图 */
+  private cancelAttachmentLoad(): void {
+    if (this.controller !== null) {
+      this.controller.cancelAttachmentLoad();
+    }
+  }
+
   /**
    * 一次搜索真跑出了结果（ready）就把词记进「最近搜索」。
    * 不在输入时记：防抖期间打得半截的词没有真正发出去，不该占名额；失败（断线 / 旧电脑）也不记。
@@ -1003,6 +1045,11 @@ struct Index {
           chatLive: this.chatLive,
           canPlan: this.canPlan,
           canTools: this.canTools,
+          canAttachments: this.canAttachments,
+          attachments: this.chatAttachments,
+          attachmentsLoading: this.chatAttachmentsLoading,
+          attachmentsTruncated: this.chatAttachmentsTruncated,
+          attachmentsProblem: this.chatAttachmentsProblem,
           canStartTask: this.canStartTask,
           newTaskPending: this.newTaskNotice,
           canPickWorkspace: this.canPickWorkspace,
@@ -1065,6 +1112,14 @@ struct Index {
           onCancel: (requestId: string): Promise<string> => this.cancelQueued(requestId),
           onBackToBottom: (): void => {
             this.backToBottom();
+          },
+          onRefreshAttachments: (): void => {
+            this.refreshAttachments();
+          },
+          onLoadAttachmentImage: (name: string, onProgress: (done: number, total: number) => void):
+            Promise<AttachmentImage | null> => this.loadAttachmentImage(name, onProgress),
+          onCancelAttachmentLoad: (): void => {
+            this.cancelAttachmentLoad();
           },
           onSearchAll: (query: string): void => {
             this.searchAll(query);
