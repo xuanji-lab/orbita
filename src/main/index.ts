@@ -131,6 +131,7 @@ import { resolveTurnDirectories } from "./agent/turn-directories.ts";
 import { mainWindows } from "./window/main-windows.ts";
 import { isOwnRendererPage, type RendererOriginDeps } from "./window/renderer-origin.ts";
 import { SafeStorageSecrets } from "./provider/safe-storage-secrets.ts";
+import { MobileAttachments } from "./mobile/attachments.ts";
 import { HostKeys } from "./mobile/host-keys.ts";
 import { registerMobileIpc } from "./mobile/ipc.ts";
 import { bindCandidates } from "./mobile/net.ts";
@@ -1444,6 +1445,7 @@ void app.whenReady().then(async () => {
     search: mobileSearch,
     replies: mobileReplies,
     tasks: mobileTasks,
+    attachments: new MobileAttachments({ attachmentsRoot: (id) => sessions.attachmentsPath(id) }),
     isRunning: (id) => phases.isRunning(id),
     abort: (sessionId) => agentHost.abort(sessionId),
     setUnread: (id, unread) => sessions.setUnread(id, unread),

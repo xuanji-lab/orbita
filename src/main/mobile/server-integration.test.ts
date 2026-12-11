@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, type RawData } from "ws";
@@ -32,6 +32,7 @@ import { MobileSearch } from "./search.ts";
 import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
 import { MobileTasks } from "./tasks.ts";
+import { MobileAttachments } from "./attachments.ts";
 import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import type { ProviderDto } from "../../shared/provider.ts";
 
@@ -285,6 +286,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
     search,
     replies,
     tasks,
+    attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
     isRunning: () => false,
     abort: async (id) => {
       aborted.push(id);
@@ -548,6 +550,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
         listProviders: async () => [],
         submitTurn: async () => undefined,
       }),
+      attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
       isRunning: () => false,
       abort: async () => undefined,
       setUnread: async () => undefined,
@@ -612,6 +615,8 @@ describe("准入：四个口只认清单，增量刷新也只认根会话", () =
       await expectNotFound("stop", { sessionId: id });
       await expectNotFound("unread.clear", { sessionId: id });
       await expectNotFound("reply", { sessionId: id, text: "从手机塞进去的一句话", requestId: `sneak-${id}` });
+      await expectNotFound("attachments.list", { sessionId: id });
+      await expectNotFound("attachments.chunk", { sessionId: id, name: "x.png", offset: 0, length: 16 });
     }
     await sleep(50);
     assert.deepEqual(fx.submitted, [], "一句话都没交给 agent");
@@ -625,6 +630,51 @@ describe("准入：四个口只认清单，增量刷新也只认根会话", () =
     session.request(seq, seq, "unread.clear", { sessionId: SESSION });
     assert.equal((await session.next())?.body["ok"], true);
     assert.deepEqual(fx.cleared, [SESSION]);
+  });
+});
+
+describe("附件：只看本会话目录，非图片不读", () => {
+  test("目录不存在是空列表；列图 + 分片读图；非图片回 unavailable", async () => {
+    const fx = await fixture();
+    const session = await openAuthenticated(fx.port, fx.store, 4);
+
+    // 先拉一次清单：准入集合从 sessions.list 建起来（与其他口一致）
+    session.request(1, 1, "sessions.list");
+    assert.equal((await session.next())?.body["ok"], true);
+
+    session.request(2, 2, "attachments.list", { sessionId: SESSION });
+    const empty = await session.next();
+    assert.equal(empty?.body["ok"], true);
+    assert.deepEqual(empty?.body["result"], { attachments: [], truncated: false });
+
+    const root = join(dir, `${SESSION}.attachments`);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "shot.png"), Buffer.alloc(1024, 7));
+    await writeFile(join(root, "notes.txt"), "hello");
+
+    session.request(3, 3, "attachments.list", { sessionId: SESSION });
+    const listed = await session.next();
+    assert.equal(listed?.body["ok"], true);
+    const result = listed?.body["result"] as { attachments: { name: string; kind: string; mime: string | null }[]; truncated: boolean };
+    assert.equal(result.truncated, false);
+    assert.deepEqual(result.attachments.map((entry) => [entry.name, entry.kind, entry.mime]), [
+      ["notes.txt", "file", null],
+      ["shot.png", "image", "image/png"],
+    ]);
+
+    session.request(4, 4, "attachments.chunk", { sessionId: SESSION, name: "shot.png", offset: 0, length: 1024 });
+    const chunk = await session.next();
+    assert.equal(chunk?.body["ok"], true);
+    const chunkResult = chunk?.body["result"] as { mime: string; size: number; bytes: string; eof: boolean };
+    assert.equal(chunkResult.mime, "image/png");
+    assert.equal(chunkResult.size, 1024);
+    assert.equal(chunkResult.eof, true);
+    assert.equal(Buffer.from(chunkResult.bytes, "base64").length, 1024);
+
+    session.request(5, 5, "attachments.chunk", { sessionId: SESSION, name: "notes.txt", offset: 0, length: 16 });
+    const text = await session.next();
+    assert.equal(text?.body["ok"], false);
+    assert.equal((text?.body["error"] as { code: string }).code, "unavailable");
   });
 });
 

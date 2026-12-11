@@ -14,7 +14,7 @@ import {
   type InboundFrame,
   type Wire,
 } from "./mobile-wire.ts";
-import { MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX } from "./mobile.ts";
+import { MOBILE_ATTACHMENT, MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX } from "./mobile.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
 const DEVICE = "0123456789abcdef0123456789abcdef";
@@ -181,7 +181,7 @@ describe("帧的解析：超长", () => {
 });
 
 describe("加密段里的请求", () => {
-  test("十四个方法都认；无参方法的 params 可以不给或给空对象", () => {
+  test("十六个方法都认；无参方法的 params 可以不给或给空对象", () => {
     assert.ok(parseRequest({ id: 1, method: "sessions.list" }).ok);
     assert.ok(parseRequest({ id: 1, method: "sessions.search", params: { query: "协议" } }).ok);
     assert.ok(parseRequest({ id: 1, method: "workspaces.list", params: {} }).ok);
@@ -208,6 +208,26 @@ describe("加密段里的请求", () => {
     assert.equal(failure(parseRequest({ id: 5, method: "reply", params: { sessionId: SESSION, text: "x", requestId: "r", cwd: "/" } })), 'bad_request: unknown field "cwd"');
     // 回复正文允许换行、回车、制表
     assert.ok(parseRequest({ id: 5, method: "reply", params: { sessionId: SESSION, text: "第一行\n\t缩进\r\n第三行", requestId: "r" } }).ok);
+  });
+
+  test("attachments.chunk：路径语义、offset / length 的范围都在入参里卡死", () => {
+    const good = parseRequest({ id: 7, method: "attachments.chunk", params: { sessionId: SESSION, name: "0b1f/photo.png", offset: 4096, length: MOBILE_ATTACHMENT.chunkBytes } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, { id: 7, method: "attachments.chunk", params: { sessionId: SESSION, name: "0b1f/photo.png", offset: 4096, length: MOBILE_ATTACHMENT.chunkBytes } });
+    const bad = (params: Record<string, unknown>): string => failure(parseRequest({ id: 8, method: "attachments.chunk", params }));
+    const base = { sessionId: SESSION, name: "photo.png", offset: 0, length: 1024 };
+    assert.equal(bad({ ...base, name: "../photo.png" }), 'bad_request: "name" is not a safe attachment path');
+    assert.equal(bad({ ...base, name: "/etc/photo.png" }), 'bad_request: "name" is not a safe attachment path');
+    assert.equal(bad({ ...base, name: "dir\\photo.png" }), 'bad_request: "name" is not a safe attachment path');
+    assert.equal(bad({ ...base, name: "a//photo.png" }), 'bad_request: "name" is not a safe attachment path');
+    assert.equal(bad({ ...base, name: "a/./photo.png" }), 'bad_request: "name" is not a safe attachment path');
+    assert.equal(bad({ ...base, name: "x".repeat(MOBILE_ATTACHMENT.nameMax + 1) }), `too_large: "name" is longer than ${MOBILE_ATTACHMENT.nameMax} characters`);
+    assert.equal(bad({ ...base, offset: -1 }), 'bad_request: "offset" is out of range');
+    assert.equal(bad({ ...base, offset: 1.5 }), 'bad_request: "offset" must be an integer');
+    assert.equal(bad({ ...base, length: 0 }), 'bad_request: "length" is out of range');
+    assert.equal(bad({ ...base, length: MOBILE_ATTACHMENT.chunkBytes + 1 }), `too_large: "length" is longer than ${MOBILE_ATTACHMENT.chunkBytes} bytes`);
+    assert.equal(bad({ ...base, path: "x" }), 'bad_request: unknown field "path"');
+    assert.equal(bad({ ...base, sessionId: "../../etc/passwd" }), 'bad_request: "sessionId" has an unexpected format');
   });
 
   test("reply.cancel：sessionId + requestId，同一套 requestId 校验（不认别的字段）", () => {

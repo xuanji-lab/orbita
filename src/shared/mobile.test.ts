@@ -112,7 +112,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十四个方法，手机只能调这些", () => {
+  test("十六个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -125,6 +125,8 @@ describe("方法名单与出站构造", () => {
       "sessions.search",
       "workspaces.list",
       "sessions.start",
+      "attachments.list",
+      "attachments.chunk",
       "stop",
       "unread.clear",
       "ping",
@@ -143,6 +145,7 @@ describe("方法名单与出站构造", () => {
       "tail.plan",
       "tail.stream",
       "process.tools",
+      "session.attachments",
     ]);
     assert.deepEqual([...MOBILE_HOST_FEATURES], [
       "reply.cancel",
@@ -155,6 +158,7 @@ describe("方法名单与出站构造", () => {
       "tail.plan",
       "tail.stream",
       "process.tools",
+      "session.attachments",
     ]);
     // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
@@ -179,6 +183,8 @@ describe("方法名单与出站构造", () => {
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["workspaces.list"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.start"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.list"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.chunk"], [5, 1_000]);
   });
 
   test("只读加法的事件形状：assistant.delta 带 sessionId / messageId / seq / delta", () => {
