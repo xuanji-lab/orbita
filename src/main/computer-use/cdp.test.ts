@@ -905,6 +905,58 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       rmSync(outDir, { recursive: true, force: true });
     }
   });
+  test("download：高风险扩展名被隔离，回执不把它当可直接读的文件", { skip: process.platform !== "win32" && "Windows only" }, async () => {
+    const outDir = tempOutDir();
+    const downloadDir = path.join(outDir, "downloads", "run1");
+    mkdirSync(downloadDir, { recursive: true });
+    writeFileSync(path.join(downloadDir, "setup.exe"), "MZ");
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpDownload]: () => ({
+          ok: true,
+          resp: { ok: true, dir: "C:\\orbita-out\\downloads\\run1", files: ["setup.exe"] },
+        }),
+      },
+    });
+    const cdp = new CdpSession(guest, outDir);
+    try {
+      const outcome = await run(cdp, { action: "sandbox-download", selector: "#setup", dir: "run1" });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      const text = outcome.ok ? outcome.text : "";
+      assert.match(text, /quarantine|隔离/, text);
+      assert.doesNotMatch(text, /Use them directly|直接用文件工具/, text);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  test("sandbox_type：桥拒绝密码框 → refused，正文不回显输入的密码", async () => {
+    const outDir = tempOutDir();
+    const secret = "hunter2-should-not-leak";
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpType]: () => ({
+          ok: false,
+          error: "这是密码框，已拒绝输入",
+          delivery: "refused",
+          errorCode: "password-field",
+        }),
+      },
+    });
+    const cdp = new CdpSession(guest, outDir);
+    try {
+      const outcome = await run(cdp, { action: "sandbox-type", selector: "#pw", text: secret });
+      const text = outcome.ok ? outcome.text : outcome.error;
+      assert.equal(outcome.ok, false);
+      assert.equal(outcome.ok ? undefined : outcome.delivery, "refused", "密码拒绝必须是确定没发生");
+      assert.doesNotMatch(text, new RegExp(secret), "回执不能回显密码原文");
+      assert.doesNotMatch(text, /computer_screenshot|computer_click/, "密码拒绝不能叫人退回像素工具（那边也拒）");
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("停浏览器", () => {

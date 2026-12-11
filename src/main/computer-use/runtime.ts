@@ -21,6 +21,8 @@
  *      dispatch 按它算键。
  */
 import {
+  COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+  COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DESKTOP_KEY,
   devBackendsEnabled,
@@ -72,6 +74,9 @@ export interface ComputerUseRuntimeDeps {
    * 缺省 = 允许（与 effectiveAllowNetwork 同缺省；不传它的调用方是单测 / 不关心网络的环境）。
    */
   allowNetwork?: () => boolean | Promise<boolean>;
+  /** 当前设置里的剪贴板 / 麦克风开关（每次 start 现读；只对 wsb 写进 .wsb，其它后端不读）。 */
+  allowClipboard?: () => boolean | Promise<boolean>;
+  allowAudioInput?: () => boolean | Promise<boolean>;
   /** L3 的后端（QEMU）。不传就用默认配置自己造一个——单测与不关心镜像路径的调用方不必给 */
   qemu?: SandboxProvider;
   /**
@@ -184,9 +189,23 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     // 启动前读一次开关：这就是这一局真正生效的那个值（WSB 的 .wsb / QEMU 的 -netdev 都在
     // start 里各读一次同一个 SettingsStore；同一时刻同一个值）。记下来给模型用。
     const allowNetwork = await readAllowNetwork();
+    // 剪贴板 / 麦克风同一条纪律：**启动时读一次**，运行中改设置只影响下一局。
+    // 设置页拿这组值区分「已保存」与「运行中生效」，所以即使非 wsb 也记一份（它不读 .wsb，
+    // 但 UI 要能说「这个后端不用这两项」，而不是拿设置冒充运行值）。
+    const allowClipboard = await readStartupToggle(
+      "剪贴板开关",
+      deps.allowClipboard,
+      COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
+    );
+    const allowAudioInput = await readStartupToggle(
+      "音频开关",
+      deps.allowAudioInput,
+      COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+    );
     const result = await controllerOf(wanted).start();
     // 只有真的起来了才记账：失败时 started 必须清空，否则下一轮会拿一个不存在的沙箱的事实
-    startedFacts = result.ok === false ? null : { backend: wanted, allowNetwork };
+    startedFacts =
+      result.ok === false ? null : { backend: wanted, allowNetwork, allowClipboard, allowAudioInput };
     return result;
   };
 
@@ -269,6 +288,22 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     }
   };
 
+  /** 剪贴板 / 麦克风：缺注入 / 读失败 / 读超时都按缺省（关）——与各自控制器同一条纪律。 */
+  const readStartupToggle = async (
+    label: string,
+    read: (() => boolean | Promise<boolean>) | undefined,
+    fallback: boolean,
+  ): Promise<boolean> => {
+    if (read === undefined) return fallback;
+    try {
+      const value = await read();
+      return typeof value === "boolean" ? value : fallback;
+    } catch (cause: unknown) {
+      log(`读不到${label}，启动按缺省：${cause instanceof Error ? cause.message : String(cause)}`);
+      return fallback;
+    }
+  };
+
   return {
     runningFacts: async (): Promise<ComputerUseRunningFacts | null> => {
       const current = runningProvider();
@@ -284,7 +319,13 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     status: (): SandboxStatus => {
       const backend = running();
       if (backend === null) return { state: "off" };
-      return controllerOf(backend).status();
+      const status = controllerOf(backend).status();
+      // 运行中把**启动时**生效的隐私开关带上（设置页区分「已保存 / 运行中生效」）。
+      // 只在 running 且账本对得上时附：老记录 / 不是经这里启动的一局，宁可不报也不冒充。
+      if (status.state !== "running" || startedFacts === null || startedFacts.backend !== backend) {
+        return status;
+      }
+      return { ...status, runningFacts: startedFacts };
     },
     start,
     stop,

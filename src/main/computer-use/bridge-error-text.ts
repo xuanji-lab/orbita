@@ -228,6 +228,16 @@ const RULES: readonly Rule[] = [
       "page again and make sure the target element is still a file input / download link.",
   },
 
+  // ── 密码框拒绝（P0：密码只属于用户）──────────────────────────────
+  // 新桥走 errorCode = password-field（bridge-client 直接取文案）；这条规则是给**只带中文原文**的
+  // 老桥 / 手工回执兜底，保证英文界面不夹中文，也不会把「拒绝」读成「重试」。
+  {
+    match: /密码框/,
+    en: () =>
+      "That control is a password field: the sandbox refused to type into it and left the page / control " +
+      "unchanged. An agent must not fill in or read passwords; ask the user to type it themselves, then continue.",
+  },
+
   // ── 输入（像素车道）─────────────────────────────────────────────
   {
     match: /SendInput 只送达|补发松开|点击失败|输入失败|按键失败|滚动失败|错误码 5 = 拒绝访问/,

@@ -1159,6 +1159,11 @@ export const zh: Messages = {
     // 剪贴板 / 麦克风只写 .wsb；L2b 与 QEMU 不读它，那一档置灰并说明
     allowWsbOnlyLocked:
       "仅 Windows 沙箱档生效：多会话隔离与 QEMU 都不读这份配置，改了也不会改变它们。",
+    /** 运行中沙箱的实际生效值（与「已保存」区分）：state 传入 开/关 */
+    privacyRunning: (state: string) => `运行中生效：${state}。`,
+    /** 已保存与运行中不一致：必须明确说「重启后生效」，不能只显示已保存 */
+    privacyPendingRestart: (saved: string, running: string) =>
+      `已保存：${saved}；运行中仍是 ${running}。改动在重启沙箱后生效。`,
     allowClipboard: "与沙箱共享剪贴板",
     allowClipboardInfo:
       "关掉后宿主的剪贴板不进沙箱：你刚复制的密码、令牌、文件都不能在沙箱里粘贴。需要传文件时走上传工具的显式路径（有读盘边界）。",

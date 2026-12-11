@@ -25,6 +25,7 @@ import {
   COMPUTER_USE_GUEST_DOWNLOAD_DIR,
   COMPUTER_USE_GUEST_UPLOAD_DIR,
   COMPUTER_USE_SHOT_MAX_WIDTH,
+  COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseBrowserErrors,
   computerUseGuestCommands,
   computerUseMaskLabel,
@@ -40,6 +41,11 @@ import {
   type SandboxElement,
 } from "../../shared/computer-use.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
+import { GuestCommandRejected } from "./bridge-client.ts";
+import {
+  applyDownloadQuarantine,
+  type DownloadQuarantineReason,
+} from "./download-quarantine.ts";
 import { isInside, realpathInside } from "../path-boundary.ts";
 import { cuTexts } from "./ui-language.ts";
 
@@ -331,7 +337,10 @@ export class CdpSession {
   ): Promise<Record<string, unknown>> {
     // **每条 cdp-* 都带 session**：桥按它选实例，缺省 `default`（向后兼容单浏览器行为）
     const resp = await this.guest.guestCommandReply(command, { ...fields, session });
-    if (!resp.ok) throw new Error(resp.error);
+    // 失败也带上桥的档位 / 错误码：密码框拒绝是 refused，模型不该原样重试。
+    if (!resp.ok) {
+      throw new GuestCommandRejected(resp.error, resp.delivery, resp.errorCode);
+    }
     return resp.resp;
   }
 
@@ -735,13 +744,35 @@ async function dispatchSandboxBrowserRequest(
         if (paths.length === 0) {
           return { ok: true, text: texts.rcptDownloadNone(request.selector, target.hostDir) };
         }
+        // 宿主侧收尾（P0-4）：每个文件先写 MOTW；高风险 / 超限 / MOTW 失败 → 隔离。
+        // 隔离是**交付语义**的一部分：不能把不可信文件写进「直接用文件工具读它们」那句话里。
+        const allowed: string[] = [];
+        const quarantined: { path: string; reason: DownloadQuarantineReason }[] = [];
+        for (const path of paths) {
+          const outcome = await applyDownloadQuarantine(path);
+          if (outcome.action === "allowed") allowed.push(outcome.path);
+          else quarantined.push({ path: outcome.path, reason: outcome.reason ?? "high-risk-type" });
+        }
+        const reasonLine = (): string =>
+          [...new Set(quarantined.map((item) => texts.rcptDownloadQuarantineReason(item.reason)))].join("; ");
+        const quarantinedLines = quarantined.map((item) => `- ${item.path}`).join("\n");
+        if (allowed.length === 0) {
+          return {
+            ok: true,
+            text: texts.rcptDownloadQuarantined(request.selector, quarantinedLines, reasonLine()),
+          };
+        }
+        const done = texts.rcptDownloadDone(
+          allowed.length,
+          request.selector,
+          allowed.map((path) => `- ${path}`).join("\n"),
+        );
         return {
           ok: true,
-          text: texts.rcptDownloadDone(
-            paths.length,
-            request.selector,
-            paths.map((path) => `- ${path}`).join("\n"),
-          ),
+          text:
+            quarantined.length === 0
+              ? done
+              : `${done}\n\n${texts.rcptDownloadQuarantineNote(quarantined.length, quarantinedLines, reasonLine())}`,
         };
       }
       case "sandbox-tabs": {
@@ -775,7 +806,21 @@ async function dispatchSandboxBrowserRequest(
         };
     }
   } catch (cause: unknown) {
-    return { ok: false, error: browserFailure(cause) };
+    // 桥**明确拒绝**时把档位一起带出去（密码框拒绝 = refused，模型不应该重试）：
+    // 这是 cdp-type 车道唯一会产出 refused 的失败形态。没有档位（超时 / 通道断了）保持缺省。
+    if (
+      cause instanceof GuestCommandRejected &&
+      cause.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE
+    ) {
+      // 密码拒绝已经是完整句，**不能**再拼「退回像素工具」——像素车道也拒绝密码框。
+      return { ok: false, error: cause.message, delivery: "refused" };
+    }
+    const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
+    return {
+      ok: false,
+      error: browserFailure(cause),
+      ...(delivery === undefined ? {} : { delivery }),
+    };
   }
 }
 

@@ -102,14 +102,20 @@ export function sandboxStatusPollMs(state: SandboxState, pending: boolean): numb
  */
 export function sameSandboxStatus(a: SandboxStatus, b: SandboxStatus): boolean {
   if (a.state !== b.state) return false;
-  const left = a as { message?: string; startedAt?: number; bridgeVersion?: string; backend?: string; agentUserName?: string };
+  const left = a as { message?: string; startedAt?: number; bridgeVersion?: string; backend?: string; agentUserName?: string; runningFacts?: { backend?: string; allowNetwork?: boolean; allowClipboard?: boolean; allowAudioInput?: boolean } };
   const right = b as typeof left;
   return (
     left.message === right.message &&
     left.startedAt === right.startedAt &&
     left.bridgeVersion === right.bridgeVersion &&
     left.backend === right.backend &&
-    left.agentUserName === right.agentUserName
+    left.agentUserName === right.agentUserName &&
+    // 运行中生效值也可能变（事件先到、带 runningFacts 的轮询后到）：不比较的话
+    // 设置页会一直停在「已保存」那一句，永远等不到「运行中生效」。
+    left.runningFacts?.backend === right.runningFacts?.backend &&
+    left.runningFacts?.allowNetwork === right.runningFacts?.allowNetwork &&
+    left.runningFacts?.allowClipboard === right.runningFacts?.allowClipboard &&
+    left.runningFacts?.allowAudioInput === right.runningFacts?.allowAudioInput
   );
 }
 
@@ -222,6 +228,20 @@ export type WsbOnlyRow = { editable: true } | { editable: false; reason: string 
 export function wsbOnlyRow(backend: ComputerUseBackend, t: Messages): WsbOnlyRow {
   if (backend === "wsb") return { editable: true };
   return { editable: false, reason: t.computerUse.allowWsbOnlyLocked };
+}
+
+/** 运行中沙箱的隐私开关与已保存值的关系（P0-5） */
+export type PrivacyToggleRuntime = "applied" | "pending-restart" | "unknown";
+
+/**
+ * 已保存值 vs 运行中生效值。
+ *   unknown         没有运行记录（沙箱没在跑 / 老记录）→ 只说已保存 + 下次启动生效
+ *   applied         两者一致 → 可以说「运行中生效」
+ *   pending-restart 不一致 → 必须提示「重启沙箱后生效」，不能把已保存值冒充成运行值
+ */
+export function privacyToggleRuntime(saved: boolean, effective: boolean | undefined): PrivacyToggleRuntime {
+  if (effective === undefined) return "unknown";
+  return saved === effective ? "applied" : "pending-restart";
 }
 
 /**

@@ -252,6 +252,11 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   guestErrorGeneric: string;
   /** 同上，但原文里有网络错误码（`ERR_*`）——那个码是「为什么打不开」的证据，留着 */
   guestErrorGenericCode(code: string): string;
+  /**
+   * 密码框被拒绝的模型口径（P0：密码只属于用户）。三条车道（CDP / UIA / 像素）共用这一句，
+   * 中英一致，且**不回显任何输入内容**。
+   */
+  passwordFieldRefused: string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -544,6 +549,9 @@ const ZH: ComputerUseBaseTexts = {
   devBackendRefusal: computerUseDevBackendRefusal(),
   guestErrorGeneric: "沙箱报了一个错误，细节见应用日志。",
   guestErrorGenericCode: (code) => `沙箱报了一个错误（${code}），细节见应用日志。`,
+  passwordFieldRefused:
+    "这个控件是密码框：沙箱已经拒绝输入，页面 / 控件内容没有任何改动。密码不应该由 agent 填写或读取；" +
+    "请让用户自己输入，再继续后面的步骤。",
 };
 
 const EN: ComputerUseBaseTexts = {
@@ -879,6 +887,9 @@ const EN: ComputerUseBaseTexts = {
   guestErrorGeneric: "The sandbox reported an error. Details are in the application log.",
   guestErrorGenericCode: (code) =>
     `The sandbox reported an error (${code}). Details are in the application log.`,
+  passwordFieldRefused:
+    "That control is a password field: the sandbox refused to type into it and left the page / control " +
+    "unchanged. An agent must not fill in or read passwords; ask the user to type it themselves, then continue.",
 };
 
 /**

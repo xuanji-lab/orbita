@@ -11,6 +11,7 @@ import {
   fetchGuestWindowList,
   fetchGuestWindowShot,
   guestTimeoutMessage,
+  GuestCommandRejected,
   isPlainScreenshotFileName,
   resetGuestCommandSeq,
   sendGuestCommand,
@@ -20,6 +21,7 @@ import { parseBridgeInfo } from "./bridge-ready.ts";
 import {
   COMPUTER_USE_CDP_TIMEOUT_MS,
   COMPUTER_USE_CMD_DIR,
+  COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseGuestTimeoutMs,
   GUEST_COMMAND_TIMEOUT_MS,
 } from "../../shared/computer-use.ts";
@@ -112,6 +114,32 @@ describe("bridge-client（文件协议）", () => {
     const bridge = startFakeBridge(dir, () => ({ resp: { ok: false, error: "截图失败：显示器没就绪" } }));
     try {
       await assert.rejects(fetchGuestScreenshot(dir, 1280), /截图失败：显示器没就绪/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("errorCode=password-field → 本地化句 + refused，且不回显原文", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+        error: "这是密码框，已拒绝输入",
+      },
+    }));
+    try {
+      const rejection = await sendGuestCommand(dir, "type", { text: "hunter2" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.delivery, "refused");
+      assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.doesNotMatch(rejection.message, /hunter2/);
+      assert.match(rejection.message, /密码框|password field/);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

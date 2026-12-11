@@ -313,7 +313,7 @@ export type GuestCommandReply =
       /** 实际推迟了多少毫秒（只有 yielded 时才有意义） */
       waitedMs?: number;
     }
-  | { ok: false; error: string; delivery?: ComputerUseDelivery };
+  | { ok: false; error: string; delivery?: ComputerUseDelivery; /** 桥的机器可读错误码（目前只有 password-field） */ errorCode?: string };
 
 /**
  * 让路字段：桥只在自己推迟过动作时才写 `yielded:true`（连带 `waitedMs`）。
@@ -1040,12 +1040,14 @@ export class SandboxController {
    * 超时 / 桥没响应时不带那一档——那时我们真的不知道那一下有没有生效，
    * 说成 `refused` 会让模型放心重试，而它可能已经点下去了。
    */
-  private rejected(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery } {
+  private rejected(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery; errorCode?: string } {
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
+    const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
     return {
       ok: false,
       error: cause instanceof Error ? cause.message : String(cause),
       ...(delivery === undefined ? {} : { delivery }),
+      ...(errorCode === undefined ? {} : { errorCode }),
     };
   }
 
