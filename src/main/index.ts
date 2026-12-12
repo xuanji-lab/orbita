@@ -174,6 +174,7 @@ import {
   computerUseConsentTexts,
   computerUseGuestCommands,
   devBackendsEnabled,
+  microsandboxEnabled,
   parseComputerUseConsent,
   parseComputerUseConsentSource,
   type ComputerUseTurnOrigin,
@@ -961,11 +962,17 @@ void app.whenReady().then(async () => {
    * 运行时门面的 start 闸门与设置页拿到的可选列表，不能一处开一处关。
    */
   const computerUseDevBackends = devBackendsEnabled(process.env);
+  /**
+   * microsandbox（L4）的开关：与 devBackends 同一套纪律——启动时读一次，本次运行里不变。
+   * 关闭时 runtime 连 provider 都不造，列表与启动路径都回到改动前。
+   */
+  const computerUseMicrosandbox = microsandboxEnabled(process.env);
   const computerUse = createComputerUseRuntime({
     wsb: wsbComputerUse,
     isolation: computerUseIsolation,
     backend: async () => effectiveComputerUseBackend(await settings.read()),
     devBackends: () => computerUseDevBackends,
+    microsandboxEnabled: () => computerUseMicrosandbox,
     /**
      * L3（QEMU）的断网：同一份设置、同一个读取点（WSB 的那份在控制器自身）。
      * L2b 读不读它都一样——它断不了网（shared/computer-use.ts 的 backendNetworkControl），
@@ -1035,12 +1042,14 @@ void app.whenReady().then(async () => {
     runPixels: (sessionId, request) =>
       applyComputerUseRequest(computerUse, sessionId, request, computerUse.capabilities()),
     /**
-     * 浏览器通道。**L2b 里上传/下载目前不支持**：桥把映射目录写死在 `C:\orbita-out`，而
-     * 独立会话里没有那个目录（它的映射目录是自己的工作区）。让它发下去会「成功」——
+     * 浏览器通道。**有的后端没有宿主文件映射**：桥把映射目录写死在 `C:\orbita-out`，
+     * 而独立会话里没有那个目录（它的映射目录是自己的工作区）。让它发下去会「成功」——
      * 文件落在会话内部、宿主永远拿不到——所以在这里就拒，并告诉模型换路。
+     * 原因按**后端 id** 说（不再是写死的「多会话隔离」）：microsandbox 走 bridge `/files/*`，
+     * 能力声明是 true，不经过这条；以后再加一个 `sandboxFiles: false` 的后端也不会被误标。
      */
     runBrowser: (sessionId, request) => {
-      // 按后端声明判断，不按 id 猜：`sandboxFiles: false` 的后端（L2b）guest 里没有宿主那份
+      // 按后端声明判断，不按 id 猜：`sandboxFiles: false` 的后端 guest 里没有宿主那份
       // 映射目录，发下去会「成功」而文件落在 guest 内部、宿主永远拿不到。没在跑时 capabilities
       // 为 null，闸门不拦（与改动前一致：那时 cdp 自己会回「沙箱没在跑」）。
       if (
@@ -1049,9 +1058,7 @@ void app.whenReady().then(async () => {
       ) {
         return Promise.resolve({
           ok: false,
-          error:
-            "这个隔离档位（多会话隔离）暂不支持文件上传/下载：会话里的映射目录与宿主不同路径。" +
-            "导航、点击、输入、截图与读页面都可用；要传文件请改用内置浏览器，或切回 Windows 沙箱档。",
+          error: cuTexts().sandboxFilesUnsupported(computerUse.runningBackend() ?? "?"),
         });
       }
       return applySandboxBrowserRequest(cdp, sessionId, request);
@@ -1122,7 +1129,13 @@ void app.whenReady().then(async () => {
       beforeStop: () => {
         void cdp.stopAll();
       },
-      backends: () => computerUseBackendChoices(computerUseDevBackends),
+      backends: () => computerUseBackendChoices(computerUseDevBackends, computerUseMicrosandbox),
+      // Viewer 是回环 http URL：走内置浏览器（“你的”tab），不交给系统、也不新开内核
+      openViewer: (url) => {
+        void browserSandbox.open(url).catch((cause: unknown) =>
+          console.error("[computer-use] Viewer 打开失败", url, cause),
+        );
+      },
     },
     emergencyStop,
     computerUseLease,

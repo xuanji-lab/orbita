@@ -23,6 +23,7 @@ import {
   COMPUTER_USE_BROWSER_IDLE_MS,
   COMPUTER_USE_DEV_BACKENDS_ENV,
   COMPUTER_USE_LEASE,
+  COMPUTER_USE_MICROSANDBOX_ENV,
   COMPUTER_USE_NO_EVIDENCE_HINT,
   computerUseBrowserErrors,
   computerUseDevBackendRefusal,
@@ -211,6 +212,64 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   rfbAuthTypes(types: string): string;
   rfbNoneRejected: string;
 
+  // ── L4 microVM（microsandbox*.ts / runtime.openViewer）─────────────────
+  // 这些回执会进工具结果与设置页，所以跟 qemu 同一套纪律：主进程按界面语言取句子。
+  msbStarting: string;
+  msbTemplateUnavailable: string;
+  msbTemplateMissing(detail: string): string;
+  /** manifest 校验的失败细节（模板读取层；会拼进模板 error / 探测 facts） */
+  msbManifestNotObject: string;
+  msbManifestMissingFields(fields: string): string;
+  msbManifestBadHealthStatus: string;
+  msbManifestMissingCheckedAt: string;
+  msbTemplateCorrupt(detail: string): string;
+  msbTemplateUnhealthy(status: string, detail: string): string;
+  /** start 前的复核：把 blocker 代码串进一句能行动的话 */
+  msbNotReady(blockers: string): string;
+  msbShotFailed(detail: string): string;
+  msbShotShape: string;
+  msbShotPngShape: string;
+  msbShotBlack(mean: string, ratio: string): string;
+  msbRefuseWindowShot: string;
+  msbRefuseUia: string;
+  msbRefuseLane: string;
+  msbClickMissing: string;
+  msbTypeEmpty: string;
+  msbKeyEmpty: string;
+  msbScrollMissing: string;
+  msbKillPid: string;
+  msbShutdownRefused: string;
+  msbUnknownCommand(command: string): string;
+  msbGuestShotCommand: string;
+  msbGuestShotBytes: string;
+  msbViewerNotRunning: string;
+  msbBridgeMissing: string;
+  msbBridgeNoReply: string;
+  msbBridgeHealthNotOk: string;
+  msbBridgeNotReady(detail: string): string;
+  msbBridgeNotJson(status: number, snippet: string): string;
+  msbBridgeHttpTimeout(ms: number): string;
+  msbBridgeTokenMissing(detail: string): string;
+  msbStepFailed(step: string, detail: string): string;
+  msbNoFreePort: string;
+  msbUploadHostPath: string;
+  msbUploadPathEscape(path: string): string;
+  msbUploadReadFailed(path: string, cause: string): string;
+  msbUploadPushFailed(cause: string): string;
+  msbDownloadDirMissing: string;
+  /** guest 等完了却一个文件也没落进下载目录（不能当成功回） */
+  msbDownloadNoFiles(dir: string, ms: number): string;
+  msbDownloadFetchFailed(name: string, cause: string): string;
+  /** 上传/下载闸门：这个后端没有宿主文件映射（isolation-session；microsandbox 已有 bridge /files） */
+  sandboxFilesUnsupported(backend: string): string;
+  /** runtime.openViewer：一个后端都没在跑 / 那个后端没有 Viewer */
+  viewerNotRunning: string;
+  viewerNoBackend(backend: string): string;
+  /** Viewer 回环代理直接回给内置浏览器页面的三句 */
+  viewerTicketInvalid: string;
+  viewerTicketRequired: string;
+  viewerUpstreamUnreachable(cause: string): string;
+
   // ── 后端切换 / 急停 / 租约（runtime.ts / emergency-stop.ts / ipc.ts / lease.ts）─
   backendSwitchStopFailed(backend: string, error: string): string;
   emergencyHotkeyTaken(attempts: string): string;
@@ -239,6 +298,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   deliveryRefused: string;
   noEvidenceHint: string;
   devBackendRefusal: string;
+  /** microsandbox 后端被 feature flag 挡住时给**人**看的一句话（设置页原样显示） */
+  microsandboxRefusal: string;
   /**
    * guest 桥（C#）报了一个认不出的错误：英文界面只给这句通用话，原文进日志
    * （见 main/computer-use/bridge-error-text.ts 的兜底）。
@@ -496,6 +557,67 @@ const ZH: ComputerUseBaseTexts = {
     `guest 的 RFB 只接受 None 认证之外的方案（${types}），本机镜像应该用 -SecurityTypes None`,
   rfbNoneRejected: "RFB 的 None 认证被拒（SecurityResult != 0）",
 
+  msbStarting: "microsandbox 正在启动，请等它结束",
+  msbTemplateUnavailable: "microsandbox 模板不可用",
+  msbTemplateMissing: (detail) =>
+    `microsandbox 模板不存在（${detail}）：先在仓库里运行 scripts/microsandbox/build-template.mjs 构建模板`,
+  msbTemplateCorrupt: (detail) => `microsandbox 模板 manifest 损坏（${detail}）：重新构建模板`,
+  msbManifestNotObject: "manifest 不是对象",
+  msbManifestMissingFields: (fields) => `缺字段或类型不对：${fields}`,
+  msbManifestBadHealthStatus: "health.status 不是 passed / failed / unknown",
+  msbManifestMissingCheckedAt: "health.checkedAt 缺失",
+  msbTemplateUnhealthy: (status, detail) =>
+    `microsandbox 模板健康检查未通过（${status}）${detail === "" ? "" : `：${detail}`}`,
+  msbNotReady: (blockers) =>
+    `microsandbox 还不能启动：${blockers}。先在「设置 › 电脑使用 › microVM 准备状态」里把这几项补齐`,
+  msbShotFailed: (detail) => `microsandbox 的 guest 桥截图失败：${detail}`,
+  msbShotShape: "microsandbox 的 guest 桥截图回执缺少几何/亮度字段",
+  msbShotPngShape: "microsandbox 的 guest 桥截图回执缺少 png_b64 或尺寸",
+  msbShotBlack: (mean, ratio) =>
+    `microsandbox 的 guest 桥已就绪但截图接近全黑（mean_luma=${mean}, nonblack_ratio=${ratio}）`,
+  msbRefuseWindowShot:
+    "microsandbox 后端没有按窗口截图：Linux guest 里没有对应的系统调用。" +
+    "请用不带 window 的 computer_screenshot 拍整块桌面。",
+  msbRefuseUia: "microsandbox 后端没有 UIA 控件树；请用 computer_screenshot + 像素工具，或 sandbox_* 的 CDP 车道。",
+  msbRefuseLane: "microsandbox 后端不支持这条车道；请用截图 / 像素工具 / sandbox_*（CDP）。",
+  msbClickMissing: "click 缺少 x / y 坐标",
+  msbTypeEmpty: "type 的 text 为空",
+  msbKeyEmpty: "key 为空",
+  msbScrollMissing: "scroll 缺少 x / y / deltaY",
+  msbKillPid: "kill 的 pid 不合法",
+  msbShutdownRefused: "microsandbox 的停止由宿主执行 `msb stop`，不接受 guest 内的 shutdown 命令。",
+  msbUnknownCommand: (command) => `microsandbox 不认这条命令：${command}`,
+  msbGuestShotCommand: "microsandbox 只有 cdp-shot 走截图兄弟文件通道",
+  msbGuestShotBytes: "cdp-shot 回执缺少图片字节",
+  msbViewerNotRunning: "microsandbox 没有在运行，先启动实例再打开 Viewer。",
+  msbBridgeMissing: "microsandbox 的 guest 桥客户端没有初始化",
+  msbBridgeNoReply: "guest 桥未响应",
+  msbBridgeHealthNotOk: "guest 桥的 health 没有回 ok",
+  msbBridgeNotReady: (detail) => `guest 桥在超时前没有就绪：${detail}`,
+  msbBridgeNotJson: (status, snippet) => `guest 桥回了非 JSON（HTTP ${status}）：${snippet}`,
+  msbBridgeHttpTimeout: (ms) => `guest 桥请求超时（${ms} ms）`,
+  msbBridgeTokenMissing: (detail) =>
+    "模板里的 guest 桥没有写出鉴权 token（模板太旧）：重新运行 scripts/microsandbox/build-template.mjs 构建模板" +
+    (detail === "" ? "" : `（${detail}）`),
+  msbStepFailed: (step, detail) => `microsandbox ${step} 失败${detail === "" ? "" : `：${detail}`}`,
+  msbNoFreePort: "找不到空闲端口（microsandbox 要给 guest 桥与 Viewer 各一个宿主端口）",
+  msbUploadHostPath: "文件上传缺少宿主路径（CDP 层没有给出暂存文件的位置）",
+  msbUploadPathEscape: (path) => `上传路径逃出了会话根：${path}`,
+  msbUploadReadFailed: (path, cause) => `读不到要上传的宿主文件（${path}）：${cause}`,
+  msbUploadPushFailed: (cause) => `把文件送进 microsandbox 失败：${cause}`,
+  msbDownloadDirMissing: "下载缺少宿主的落点目录",
+  msbDownloadNoFiles: (dir, ms) =>
+    `下载没有落到文件：guest 等了 ${ms} ms，${dir} 里还是空的（链接可能不是下载、被拦截，或页面还没开始下载）`,
+  msbDownloadFetchFailed: (name, cause) => `从 microsandbox 取回 ${name} 失败：${cause}`,
+  sandboxFilesUnsupported: (backend) =>
+    `这个隔离后端（${backend}）没有宿主文件映射，暂不支持文件上传/下载：` +
+    "导航、点击、输入、截图与读页面都可用；要传文件请改用内置浏览器，或切回 Windows 沙箱档。",
+  viewerNotRunning: "没有在运行的沙箱，先启动再打开 Viewer。",
+  viewerNoBackend: (backend) => `${backend} 后端没有 Viewer；只有 microsandbox 在 guest 里带 VNC 网页。`,
+  viewerTicketInvalid: "Viewer 的一次性 ticket 无效或已过期：回设置页重新点「打开 Viewer」。",
+  viewerTicketRequired: "Viewer 需要一次性 ticket：从设置页的「打开 Viewer」进入。",
+  viewerUpstreamUnreachable: (cause) => `Viewer 的 guest 端不可达：${cause}`,
+
   backendSwitchStopFailed: (backend, error) => `切换后端前停不掉 ${backend}：${error}`,
   emergencyHotkeyTaken: (attempts) =>
     `急停快捷键 ${attempts} 都被其它应用占用，急停不可用——请关掉占用这些组合的应用后重启本应用`,
@@ -526,6 +648,9 @@ const ZH: ComputerUseBaseTexts = {
   deliveryRefused: "没有发出去（参数不合法、发送失败或后端明确拒绝）：可以修参数后重试。",
   noEvidenceHint: COMPUTER_USE_NO_EVIDENCE_HINT,
   devBackendRefusal: computerUseDevBackendRefusal(),
+  microsandboxRefusal:
+    "microsandbox 后端（WHP microVM）默认关闭：它需要你自备 msb.exe + libkrunfw.dll 与一个构建好的模板。" +
+    `要启用它，请以环境变量 ${COMPUTER_USE_MICROSANDBOX_ENV}=1 启动本应用，再回来启动。`,
   guestErrorGeneric: "沙箱报了一个错误，细节见应用日志。",
   guestErrorGenericCode: (code) => `沙箱报了一个错误（${code}），细节见应用日志。`,
 };
@@ -783,6 +908,74 @@ const EN: ComputerUseBaseTexts = {
     "-SecurityTypes None",
   rfbNoneRejected: "The RFB None authentication was rejected (SecurityResult != 0)",
 
+  msbStarting: "microsandbox is starting; wait for it to finish",
+  msbTemplateUnavailable: "The microsandbox template is unavailable",
+  msbTemplateMissing: (detail) =>
+    `The microsandbox template does not exist (${detail}): run scripts/microsandbox/build-template.mjs in the ` +
+    "repository to build it",
+  msbTemplateCorrupt: (detail) =>
+    `The microsandbox template manifest is corrupt (${detail}): rebuild the template`,
+  msbManifestNotObject: "the manifest is not an object",
+  msbManifestMissingFields: (fields) => `missing fields or wrong types: ${fields}`,
+  msbManifestBadHealthStatus: "health.status is not passed / failed / unknown",
+  msbManifestMissingCheckedAt: "health.checkedAt is missing",
+  msbTemplateUnhealthy: (status, detail) =>
+    `The microsandbox template failed its health check (${status})${detail === "" ? "" : `: ${detail}`}`,
+  msbNotReady: (blockers) =>
+    `microsandbox cannot start yet: ${blockers}. Fill these in under Settings › Computer use › microVM readiness first`,
+  msbShotFailed: (detail) => `The microsandbox guest bridge failed to take a screenshot: ${detail}`,
+  msbShotShape: "The microsandbox guest bridge screenshot reply is missing its geometry/brightness fields",
+  msbShotPngShape: "The microsandbox guest bridge screenshot reply is missing png_b64 or a size",
+  msbShotBlack: (mean, ratio) =>
+    `The microsandbox guest bridge is up but the screenshot is almost black (mean_luma=${mean}, ` +
+    `nonblack_ratio=${ratio})`,
+  msbRefuseWindowShot:
+    "The microsandbox backend cannot take per-window screenshots: the Linux guest has no equivalent system call. " +
+    "Use computer_screenshot without a window to capture the whole desktop.",
+  msbRefuseUia:
+    "The microsandbox backend has no UIA control tree; use computer_screenshot plus the pixel tools, or the " +
+    "sandbox_* CDP lane.",
+  msbRefuseLane: "The microsandbox backend does not support this lane; use screenshots, the pixel tools, or sandbox_* (CDP).",
+  msbClickMissing: "click is missing x / y coordinates",
+  msbTypeEmpty: "type was given empty text",
+  msbKeyEmpty: "key is empty",
+  msbScrollMissing: "scroll is missing x / y / deltaY",
+  msbKillPid: "kill was given an invalid pid",
+  msbShutdownRefused: "microsandbox is stopped by the host with `msb stop`; an in-guest shutdown command is not accepted.",
+  msbUnknownCommand: (command) => `microsandbox does not recognise this command: ${command}`,
+  msbGuestShotCommand: "microsandbox only routes cdp-shot through the screenshot side channel",
+  msbGuestShotBytes: "The cdp-shot reply is missing the image bytes",
+  msbViewerNotRunning: "microsandbox is not running; start the instance before opening the Viewer.",
+  msbBridgeMissing: "The microsandbox guest bridge client was not initialised",
+  msbBridgeNoReply: "the guest bridge did not reply",
+  msbBridgeHealthNotOk: "the guest bridge health reply did not say ok",
+  msbBridgeNotReady: (detail) => `The guest bridge was not ready before the timeout: ${detail}`,
+  msbBridgeNotJson: (status, snippet) => `The guest bridge replied with non-JSON (HTTP ${status}): ${snippet}`,
+  msbBridgeHttpTimeout: (ms) => `The guest bridge request timed out (${ms} ms)`,
+  msbBridgeTokenMissing: (detail) =>
+    "The guest bridge inside the template did not write an auth token (the template is too old): run " +
+    `scripts/microsandbox/build-template.mjs to rebuild it${detail === "" ? "" : ` (${detail})`}`,
+  msbStepFailed: (step, detail) => `microsandbox ${step} failed${detail === "" ? "" : `: ${detail}`}`,
+  msbNoFreePort: "No free port (microsandbox needs one host port for the guest bridge and one for the Viewer)",
+  msbUploadHostPath: "The upload is missing its host path (the CDP layer did not report where it staged the file)",
+  msbUploadPathEscape: (path) => `The upload path escapes the session root: ${path}`,
+  msbUploadReadFailed: (path, cause) => `Cannot read the host file to upload (${path}): ${cause}`,
+  msbUploadPushFailed: (cause) => `Sending the file into microsandbox failed: ${cause}`,
+  msbDownloadDirMissing: "The download is missing its host destination directory",
+  msbDownloadNoFiles: (dir, ms) =>
+    `The download produced no file: the guest waited ${ms} ms and ${dir} stayed empty (the link may not be a download, may be blocked, or the page has not started one)`,
+  msbDownloadFetchFailed: (name, cause) => `Fetching ${name} from microsandbox failed: ${cause}`,
+  sandboxFilesUnsupported: (backend) =>
+    `This isolation backend (${backend}) has no host file mapping, so upload and download are not supported: ` +
+    "navigation, clicks, typing, screenshots and page reading still work. To move files, use the built-in " +
+    "browser or switch to the Windows sandbox tier.",
+  viewerNotRunning: "No sandbox is running; start one before opening the Viewer.",
+  viewerNoBackend: (backend) =>
+    `The ${backend} backend has no Viewer; only microsandbox ships a VNC page inside the guest.`,
+  viewerTicketInvalid: "The viewer's one-time ticket is invalid or expired: go back to Settings and press Open viewer again.",
+  viewerTicketRequired: "The viewer needs a one-time ticket: open it from Settings with Open viewer.",
+  viewerUpstreamUnreachable: (cause) => `The viewer's guest side is unreachable: ${cause}`,
+
   backendSwitchStopFailed: (backend, error) => `Could not stop ${backend} before switching backends: ${error}`,
   emergencyHotkeyTaken: (attempts) =>
     `Every emergency-stop hotkey (${attempts}) is taken by another application, so emergency stop is unavailable — ` +
@@ -848,6 +1041,10 @@ const EN: ComputerUseBaseTexts = {
     "repository), and it only does screenshots, clicks and typing — no UIA control tree, no browser debug port, no " +
     "host file mapping, no snapshots. To enable it, start this application with the environment variable " +
     `${COMPUTER_USE_DEV_BACKENDS_ENV}=1 and then start it again.`,
+  microsandboxRefusal:
+    "The microsandbox backend (WHP microVM) is off by default: it needs your own msb.exe + libkrunfw.dll and a " +
+    `built template. To enable it, start this application with the environment variable ${COMPUTER_USE_MICROSANDBOX_ENV}=1 ` +
+    "and then start it again.",
   guestErrorGeneric: "The sandbox reported an error. Details are in the application log.",
   guestErrorGenericCode: (code) =>
     `The sandbox reported an error (${code}). Details are in the application log.`,
