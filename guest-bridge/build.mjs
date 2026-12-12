@@ -80,6 +80,8 @@ const args = [
   path.join(scriptDir, "CdpShotMask.cs"),
   // 命令幂等（0.18.0）：有界 LRU（commandId → 原回执）+ 取消终态；纯逻辑、不碰文件
   path.join(scriptDir, "CommandLedger.cs"),
+  // 感知补齐（0.18.0）：像素 ROI diff / 安全预检 / 窗口动作 / 文件对话框 / 剪贴板
+  path.join(scriptDir, "Perception.cs"),
 ];
 
 console.log(`[build] csc: ${csc}`);

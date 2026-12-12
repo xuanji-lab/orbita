@@ -1603,6 +1603,43 @@ describe("新沙箱架构：启动器退出与基线差集收尾", () => {
     }
   });
 
+  test("②b running 阶段启动器退出但 VM 进程仍在 → 不宣布 off，转收尾链", async () => {
+    let processes: Array<{ image: string; pid: number }> = [];
+    const harness = await makeHarness({
+      listSandboxProcesses: () => processes,
+      requestGuestShutdown: async () => {},
+      stopSettleMs: 60,
+      stopObserveIntervalMs: 10,
+      guestShutdownMs: 80,
+      stopTotalTimeoutMs: 2_000,
+      killFallbackMs: 60,
+      killEscalationMs: 60,
+      gracefulCloseMs: 60,
+    });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawned[0] ?? null);
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+      assert.equal(harness.controller.status().state, "running");
+
+      // 桥已 running，启动器这时才退出（新架构里它随时可能退），而 VM 进程还在。
+      processes = [{ image: "vmmemWindowsSandbox", pid: 501 }];
+      requireProc(harness).emitExit(0);
+      await waitFor(() => (harness.controller.status().state === "stopping" ? true : null), {
+        what: "running 阶段的启动器退出应转入收尾链，而不是直接 off",
+      });
+      assert.notEqual(harness.controller.status().state, "off", "VM 进程还在时不允许宣布 off");
+
+      // VM 真的退出之后才允许 off。
+      processes = [];
+      await waitFor(() => (harness.controller.status().state === "off" ? true : null), 3_000);
+      assert.equal(harness.controller.status().state, "off");
+    } finally {
+      await harness.close();
+    }
+  });
+
   test("② starting 阶段启动器 exit 非 0 → 仍是真失败（原话带出）", async () => {
     const harness = await makeHarness({ listSandboxProcesses: () => [] });
     try {

@@ -8,6 +8,7 @@ import {
   fetchGuestScreenshot,
   fetchGuestUiaAct,
   fetchGuestUiaList,
+  fetchGuestUiaWait,
   fetchGuestWindowList,
   fetchGuestWindowShot,
   guestTimeoutMessage,
@@ -1596,6 +1597,38 @@ describe("bridge-client：遮罩字段的解析（桥 0.12.0）", () => {
     }
   });
 
+  test("screenshot：桥 0.18.0 的 maskEnumerated / maskDurationMs / maskFallback 原样透传", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-maskfb-"));
+    const bridge = startFakeBridge(dir, (req) => ({
+      resp: {
+        ok: true,
+        nativeWidth: 1280,
+        nativeHeight: 720,
+        width: 1280,
+        height: 720,
+        jpeg: `cmd-${String(req.seq).padStart(6, "0")}.jpg`,
+        maskedRegions: 1,
+        maskListed: true,
+        maskStale: false,
+        maskCacheAgeMs: 0,
+        userTyping: false,
+        maskEnumerated: true,
+        maskDurationMs: 398,
+        maskFallback: true,
+      },
+      jpg: FAKE_JPEG,
+    }));
+    try {
+      const shot = await fetchGuestScreenshot(dir, 1280);
+      assert.equal(shot.capture?.maskEnumerated, true);
+      assert.equal(shot.capture?.maskDurationMs, 398);
+      assert.equal(shot.capture?.maskFallback, true);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("screenshot：老桥没有这几个字段 → capture 缺失（不编 false）", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge = startFakeBridge(dir, (req) => ({
@@ -1701,6 +1734,96 @@ describe("bridge-client：遮罩字段的解析（桥 0.12.0）", () => {
       // 老桥条目没有这个键 → false（遮罩在那种桥上根本不会发生，不能对模型说「已遮」）
       assert.equal(reply.items[1]?.isPassword, false);
       assert.equal(reply.passwordFields, 1);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+
+  test("桥 0.18.0：uia-list 带上 value/readOnly/toggle 等状态，密码框只给长度", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-uia-states-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 77,
+        generation: 3,
+        mode: "full",
+        window: { title: "设置", className: "Win32" },
+        items: [
+          {
+            ref: "g3:r1",
+            name: "用户名",
+            controlType: "edit",
+            patterns: ["value"],
+            value: "alice",
+            readOnly: false,
+          },
+          {
+            ref: "g3:r2",
+            name: "密码",
+            controlType: "edit",
+            patterns: ["value"],
+            isPassword: true,
+            valueMasked: true,
+            valueLength: 12,
+          },
+          {
+            ref: "g3:r3",
+            name: "记住我",
+            controlType: "check-box",
+            patterns: ["toggle"],
+            toggleState: "on",
+            selected: true,
+          },
+          {
+            ref: "g3:r4",
+            name: "音量",
+            controlType: "slider",
+            patterns: ["rangeValue"],
+            range: { value: 42, min: 0, max: 100 },
+          },
+        ],
+        removed: [],
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaList(dir, { hwnd: 77 });
+      assert.equal(reply.items[0]?.value, "alice");
+      assert.equal(reply.items[0]?.readOnly, false);
+      assert.equal(reply.items[1]?.value, undefined, "密码框的明文绝不能进回执");
+      assert.equal(reply.items[1]?.valueMasked, true);
+      assert.equal(reply.items[1]?.valueLength, 12);
+      assert.equal(reply.items[2]?.toggleState, "on");
+      assert.equal(reply.items[2]?.selected, true);
+      assert.deepEqual(reply.items[3]?.range, { value: 42, min: 0, max: 100 });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("桥 0.18.0：uia-wait 超时是正常回执（matched=false + 最后状态）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-uia-wait-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 11,
+        condition: "checked",
+        matched: false,
+        timedOut: true,
+        polls: 4,
+        elapsedMs: 602,
+        state: { exists: true, toggleState: "off" },
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaWait(dir, { hwnd: 11, name: "记住我", condition: "checked" });
+      assert.equal(reply.matched, false);
+      assert.equal(reply.timedOut, true);
+      assert.equal(reply.polls, 4);
+      assert.equal(reply.state["toggleState"], "off");
+      assert.equal(bridge.requests[0]?.command, "uia-wait");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

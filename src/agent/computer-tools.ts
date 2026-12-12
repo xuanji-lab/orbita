@@ -17,6 +17,7 @@
  * 每轮动手前先看一眼屏幕。
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ComputerUseUiaAction } from "../shared/computer-use.ts";
 import { RequestBroker } from "./request-broker.ts";
 import type { ComputerUseTurnContext } from "../shared/agent-ipc.ts";
 import { computerUseToolsActive } from "../shared/computer-use-platform.ts";
@@ -50,6 +51,7 @@ export const COMPUTER_USE_TOOL_NAMES = [
   "computer_key",
   "computer_scroll",
   "computer_uia",
+  "computer_window",
 ] as const;
 
 /**
@@ -530,10 +532,37 @@ export function createComputerUseTools(
       properties: {
         action: {
           type: "string",
-          enum: ["list", "invoke", "setValue", "selection"],
+          enum: [
+            "list",
+            "invoke",
+            "setValue",
+            "selection",
+            "toggle",
+            "expand",
+            "collapse",
+            "rangeValue",
+            "select",
+            "deselect",
+            "addToSelection",
+            "scroll",
+            "scrollIntoView",
+            "realize",
+            "windowMinimize",
+            "windowMaximize",
+            "windowRestore",
+            "windowClose",
+            "wait",
+            "wmType",
+            "wmClick",
+            "find",
+          ],
           description:
             "list = read the window's controls (read-only); invoke / setValue / selection act on the control given " +
-            "by ref or name. There is no focus action: use computer_click on the target for that.",
+            "by ref or name. Second batch: toggle, expand / collapse, rangeValue (needs value), select / deselect / " +
+            "addToSelection, scroll (value down|up|left|right), scrollIntoView, realize (virtualized list item), " +
+            "windowMinimize / windowMaximize / windowRestore / windowClose. wait polls a condition (condition + " +
+            "optional value + timeoutMs) until it holds or the time is up. wmType / wmClick use PostMessage when " +
+            "the control has no UIA pattern (text for wmType). There is no focus action: use computer_click.",
         },
         window: {
           type: "string",
@@ -555,7 +584,9 @@ export function createComputerUseTools(
         },
         value: {
           type: "string",
-          description: "New text for action setValue (empty string clears the field).",
+          description:
+            "setValue: the new text (empty string clears). wait: the expected value — exact text for condition " +
+            "value, true/false for checked, and a number (at least this much) for range.",
         },
         maxItems: {
           type: "number",
@@ -567,14 +598,42 @@ export function createComputerUseTools(
             "Only with action \"list\": the generation of your last list of this window. Returns just the " +
             "changes since then (added / gone / edited controls + an unchanged count). Omit for a full list.",
         },
+        condition: {
+          type: "string",
+          enum: ["exists", "value", "checked", "expanded", "selected", "range"],
+          description: "Only with action wait: which condition to poll.",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Only with action wait: how long to poll (default 5000, max 20000).",
+        },
+        text: {
+          type: "string",
+          description: "Only with action wmType: the text to post into the control.",
+        },
+        property: {
+          type: "string",
+          enum: ["name", "automationId", "controlType", "className"],
+          description: "Only with action find: which property of the virtualized item to match.",
+        },
       },
       required: ["action"],
     } as never,
     async execute(_toolCallId, params, signal) {
       const args = (params ?? {}) as Record<string, unknown>;
       const spelled = typeof args["action"] === "string" ? args["action"].trim().toLowerCase() : "";
-      // setValue 的规范写法是小驼峰：比较前先还原（否则它会被当成未知动作拒掉）
-      const rawAction = spelled === "setvalue" ? "setValue" : spelled;
+      // 规范写法是小驼峰：比较前先还原（否则它会被当成未知动作拒掉）
+      const canonical: Record<string, string> = {
+        setvalue: "setValue",
+        rangevalue: "rangeValue",
+        scrollintoview: "scrollIntoView",
+        addtoselection: "addToSelection",
+        windowminimize: "windowMinimize",
+        windowmaximize: "windowMaximize",
+        windowrestore: "windowRestore",
+        windowclose: "windowClose",
+      };
+      const rawAction = canonical[spelled] ?? spelled;
       const hwnd = numberOf(args["hwnd"]);
       const title = typeof args["window"] === "string" ? args["window"].trim() : "";
       const target = hwnd !== undefined ? hwnd : title === "" ? undefined : title;
@@ -601,11 +660,105 @@ export function createComputerUseTools(
         );
         return { content: [{ type: "text" as const, text: result.text }], details: undefined };
       }
+      if (rawAction === "find") {
+        const property = typeof args["property"] === "string" ? args["property"].trim() : "";
+        if (
+          property !== "name" &&
+          property !== "automationId" &&
+          property !== "controlType" &&
+          property !== "className"
+        ) {
+          throw new Error("action find needs property = name | automationId | controlType | className.");
+        }
+        if (typeof args["value"] !== "string" || args["value"] === "") {
+          throw new Error("action find needs value (the property value to match).");
+        }
+        const result = await call(
+          {
+            action: "uia-find",
+            window: target,
+            property,
+            value: args["value"],
+            ...(refArg(args) === undefined ? {} : { ref: refArg(args) }),
+            ...(nameArg(args) === "" ? {} : { name: nameArg(args) }),
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
+      if (rawAction === "wait") {
+        const condition = typeof args["condition"] === "string" ? args["condition"].trim() : "";
+        if (
+          condition !== "exists" &&
+          condition !== "value" &&
+          condition !== "checked" &&
+          condition !== "expanded" &&
+          condition !== "selected" &&
+          condition !== "range"
+        ) {
+          throw new Error("action wait needs condition = exists | value | checked | expanded | selected | range.");
+        }
+        const timeout = numberOf(args["timeoutMs"]);
+        const result = await call(
+          {
+            action: "uia-wait",
+            window: target,
+            condition,
+            ...(refArg(args) === undefined ? {} : { ref: refArg(args) }),
+            ...(nameArg(args) === "" ? {} : { name: nameArg(args) }),
+            ...(typeof args["value"] === "string" ? { value: args["value"] } : {}),
+            ...(timeout === undefined ? {} : { timeoutMs: Math.round(timeout) }),
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
+      if (rawAction === "wmtype" || rawAction === "wmclick") {
+        const ref = refArg(args);
+        const name = nameArg(args);
+        if (ref === undefined && name === "") throw new Error(ui.vldRefOrName);
+        const perform = rawAction === "wmtype" ? "type" : "click";
+        const text = args["text"];
+        if (perform === "type" && typeof text !== "string") {
+          throw new Error("action wmType needs text (the string to post into the control).");
+        }
+        const result = await call(
+          {
+            action: "uia-wm",
+            window: target,
+            ...(ref === undefined ? {} : { ref }),
+            ...(name === "" ? {} : { name }),
+            perform,
+            ...(typeof text === "string" ? { text } : {}),
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
       // focus 已从动作集里删掉（桥 0.11.0，见 shared/computer-use.ts 里 UIA 动作的说明）：
       // 它动的是桌面级键盘焦点。模型偶尔会凭旧记忆发它，所以这里单独给一句换路提示，
       // 不把它当成「打错字」跟其他未知动作混在一起。
       if (rawAction === "focus") throw new Error(computerUseUiaErrors.focusRemoved);
-      if (rawAction !== "invoke" && rawAction !== "setValue" && rawAction !== "selection") {
+      const extended = new Set([
+        "invoke",
+        "setValue",
+        "selection",
+        "toggle",
+        "expand",
+        "collapse",
+        "rangeValue",
+        "select",
+        "deselect",
+        "addToSelection",
+        "scroll",
+        "scrollIntoView",
+        "realize",
+        "windowMinimize",
+        "windowMaximize",
+        "windowRestore",
+        "windowClose",
+      ]);
+      if (!extended.has(rawAction)) {
         throw new Error(ui.vldActionEnum);
       }
       const refRaw = args["ref"];
@@ -635,7 +788,7 @@ export function createComputerUseTools(
           window: target,
           ...(ref === undefined ? {} : { ref }),
           ...(name === "" ? {} : { name }),
-          perform: rawAction,
+          perform: rawAction as ComputerUseUiaAction,
           ...(typeof value === "string" ? { value } : {}),
         },
         signal,
@@ -659,10 +812,132 @@ export function createComputerUseTools(
     },
   };
 
-  return [screenshot, click, type, key, scroll, uia];
+  /**
+   * 窗口 / 文件对话框 / 剪贴板（桥 0.18.0，P0-6）。三类都不是「点一个控件」，所以单独一个工具：
+   * 参数只有窗口 + 动作，不会和 computer_uia 的 ref/name 语义混在一起。
+   */
+  const windowTool: ToolDefinition = {
+    name: "computer_window",
+    label: "computer_window",
+    description:
+      SCOPE +
+      "Window and dialog plumbing on the sandbox desktop: activate / minimize / maximize / restore / close a window " +
+      "(and see which new windows appeared), fill and confirm or cancel a native file dialog, and read or write the " +
+      "sandbox clipboard when clipboard sharing is enabled in settings. " +
+      "clipboard read returns exactly what is on the sandbox clipboard; when sharing is off it refuses and returns " +
+      "nothing. New windows are reported because activating / opening a dialog often spawns one — list windows or take " +
+      "a screenshot before acting on it. " +
+      CONSEQUENCES +
+      " " +
+      HANDOFF_HINT,
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: [
+            "activate",
+            "minimize",
+            "maximize",
+            "restore",
+            "close",
+            "fill-dialog",
+            "accept-dialog",
+            "cancel-dialog",
+            "clipboard-read",
+            "clipboard-write",
+          ],
+          description:
+            "Window actions move the foreground, so they take the shared desktop; dialog and clipboard actions do not.",
+        },
+        window: {
+          type: "string",
+          description: "Part of the target window's title (case-insensitive). Needed for window actions.",
+        },
+        hwnd: { type: "number", description: "Target window handle (wins over window)." },
+        path: { type: "string", description: "Only with action fill-dialog: the full path to type into the file name box." },
+        text: { type: "string", description: "Only with action clipboard-write: the text to put on the sandbox clipboard." },
+      },
+      required: ["action"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const action = typeof args["action"] === "string" ? args["action"].trim().toLowerCase() : "";
+      const hwnd = numberOf(args["hwnd"]);
+      const title = typeof args["window"] === "string" ? args["window"].trim() : "";
+      if (
+        action === "activate" ||
+        action === "minimize" ||
+        action === "maximize" ||
+        action === "restore" ||
+        action === "close"
+      ) {
+        if (hwnd === undefined && title === "") throw new Error(ui.rcptWindowOrHwnd);
+        const result = await call(
+          {
+            action: "win-act",
+            ...(hwnd === undefined ? { window: title } : { window: hwnd }),
+            perform: action,
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
+      if (action === "fill-dialog" || action === "accept-dialog" || action === "cancel-dialog") {
+        const perform = action === "fill-dialog" ? "fill" : action === "accept-dialog" ? "accept" : "cancel";
+        if (perform === "fill" && typeof args["path"] !== "string") {
+          throw new Error("action fill-dialog needs path (the full path to type into the file name box).");
+        }
+        const result = await call(
+          {
+            action: "dialog",
+            perform,
+            ...(typeof args["path"] === "string" ? { path: args["path"] } : {}),
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
+      if (action === "clipboard-read" || action === "clipboard-write") {
+        const perform = action === "clipboard-read" ? "read" : "write";
+        if (perform === "write" && typeof args["text"] !== "string") {
+          throw new Error("action clipboard-write needs text.");
+        }
+        const result = await call(
+          {
+            action: "clipboard",
+            perform,
+            ...(typeof args["text"] === "string" ? { text: args["text"] } : {}),
+          },
+          signal,
+        );
+        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      }
+      throw new Error("Unknown action — use a window, dialog or clipboard action from the list.");
+    },
+  };
+
+  return [screenshot, click, type, key, scroll, uia, windowTool];
 }
 
 /** 模型偶尔把数字写成字符串（"120"）：认；其余一律当没给 */
+/** UIA 工具里的 ref 提取（与下方 uia-act 分支同一套形状检查） */
+function refArg(args: Record<string, unknown>): string | undefined {
+  const raw = args["ref"];
+  const text =
+    typeof raw === "string" && raw.trim() !== ""
+      ? raw.trim()
+      : typeof raw === "number"
+        ? String(raw)
+        : undefined;
+  return text !== undefined && /^g[1-9][0-9]*:r[1-9][0-9]*$/.test(text) ? text : undefined;
+}
+
+/** UIA 工具里的 name 提取 */
+function nameArg(args: Record<string, unknown>): string {
+  return typeof args["name"] === "string" ? args["name"].trim() : "";
+}
+
 function numberOf(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);

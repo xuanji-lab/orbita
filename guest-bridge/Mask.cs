@@ -32,6 +32,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 
 /** 一个矩形（物理像素）。MaskRect 而不是 System.Drawing.Rectangle：那个的可变性与语义都不合用 */
@@ -110,10 +111,46 @@ internal sealed class MaskPlan
      * 「0 个密码框」已经是实话。
      */
     public int Hidden;
+    /** 出图前是否真的做过一次轻量枚举（0.18.0 的 EnsureFresh） */
+    public bool Enumerated;
+    /** 那次枚举花了多少毫秒（没枚举为 0） */
+    public int DurationMs;
+    /**
+     * 枚举超时 / 失败 → 走了 fail-closed 降级：把**前台窗口客户区整块涂黑**。
+     * 这不等于「找到了密码框」，回执必须区分开（maskFallback=true），否则宿主会以为
+     * 这张图是精确遮罩过的。普通无密码桌面不会走到这里（枚举成功、0 个密码框）。
+     */
+    public bool Fallback;
 }
 
 internal static class Mask
 {
+    // ---- 降级用的 Win32（只在 EnsureFresh 超时 / 失败后取前台客户区）--------
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     // ---- 阈值（依据写在旁边，改之前先想清楚后果）----------------------------
 
     /**
@@ -432,7 +469,55 @@ internal static class Mask
     }
 
     /**
-     * 回执里的五个字段（screenshot 与 win-shot 共用一份拼法：两处各拼一遍迟早拼出两种形状）。
+     * fail-closed 降级用：前台窗口的客户区矩形（屏幕物理像素）。
+     *
+     * 为什么降级是**整块前台客户区**而不是「不遮」：枚举超时意味着我们没能证明屏幕上
+     * 没有明文密码，而这张图要进模型上下文。宁可让模型拿到一块黑，也不能让它拿到一张
+     * 可能含着密码的图。普通无密码桌面不会走到这里（枚举成功、0 个密码框 → 不降级）。
+     * 拿不到前台窗口回 null（那就退回「没有清单」的原语义，由宿主 fail-closed 拦图）。
+     */
+    internal static MaskRect ForegroundClientRect()
+    {
+        IntPtr hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return null;
+        RECT client;
+        if (!GetClientRect(hwnd, out client)) return null;
+        int w = client.Right - client.Left;
+        int h = client.Bottom - client.Top;
+        if (w <= 0 || h <= 0) return null;
+        POINT origin;
+        origin.X = 0;
+        origin.Y = 0;
+        if (!ClientToScreen(hwnd, ref origin)) return null;
+        return new MaskRect(origin.X, origin.Y, w, h);
+    }
+
+    /** 前台窗口 hwnd（0 = 没有）；截图路径用它决定「该刷新 / 降级哪个窗口」 */
+    internal static long ForegroundHwnd()
+    {
+        return GetForegroundWindow().ToInt64();
+    }
+
+    /**
+     * 一次「降级计划」：把前台客户区当成一块要涂黑的矩形，并标 Fallback。
+     * 截图路径在 EnsureFresh 超时 / 失败时用它；rect 为 null 时回一个空计划
+     * （Enumerated=false、Fallback=true——回执仍然说清「这次没遮成」）。
+     */
+    internal static MaskPlan FallbackPlan(int imageWidth, int imageHeight, int originX, int originY, MaskRect rect)
+    {
+        MaskPlan plan = new MaskPlan();
+        plan.Fallback = true;
+        plan.Enumerated = true;
+        if (rect == null) return plan;
+        List<MaskRect> one = new List<MaskRect>();
+        one.Add(rect);
+        plan.Rects.AddRange(Clip(imageWidth, imageHeight, Translate(one, originX, originY)));
+        plan.Listed = plan.Rects.Count > 0;
+        return plan;
+    }
+
+    /**
+     * 回执里的字段（screenshot 与 win-shot 共用一份拼法：两处各拼一遍迟早拼出两种形状）。
      * 宿主的 parse 按这几个字段名取值，改名字就是两端脱钩。
      */
     internal static string CaptureFields(MaskPlan plan)
@@ -442,6 +527,9 @@ internal static class Mask
         json.Append(",\"maskListed\":").Append(plan.Listed ? "true" : "false");
         json.Append(",\"maskStale\":").Append(plan.Stale ? "true" : "false");
         json.Append(",\"maskCacheAgeMs\":").Append(plan.AgeMs);
+        json.Append(",\"maskEnumerated\":").Append(plan.Enumerated ? "true" : "false");
+        json.Append(",\"maskDurationMs\":").Append(plan.DurationMs);
+        json.Append(",\"maskFallback\":").Append(plan.Fallback ? "true" : "false");
         json.Append(",\"userTyping\":").Append(UserTyping(InputHook.RealInputAgeMs()) ? "true" : "false");
         return json.ToString();
     }
@@ -449,8 +537,12 @@ internal static class Mask
     /** bridge.log 的一行（现场排查要能回答「那张图遮了没有、为什么没遮」） */
     internal static string LogLine(string command, MaskPlan plan)
     {
+        if (plan.Fallback && plan.Rects.Count > 0)
+            return command + "：枚举超时 / 失败 → fail-closed 降级，前台客户区整块涂黑（"
+                + plan.DurationMs + "ms）；回执已标明 maskFallback";
         if (plan.Rects.Count > 0)
-            return command + "：遮住 " + plan.Rects.Count + " 个密码框（清单 " + plan.AgeMs + "ms 前）"
+            return command + "：遮住 " + plan.Rects.Count + " 个密码框（清单 " + plan.AgeMs + "ms 前"
+                + (plan.Enumerated ? "，本次枚举 " + plan.DurationMs + "ms" : "")
                 + (plan.Hidden > 0 ? "；另有 " + plan.Hidden + " 块因被遮挡 / 页面已换未遮" : "");
         if (plan.Stale)
             return command + "：**没有遮罩**——最近一份控件清单已 " + plan.AgeMs + "ms（> " + CacheMaxAgeMs
@@ -666,6 +758,9 @@ internal static class Mask
         CheckTrue(failures, ref cases, "回执字段含 maskListed", fields.IndexOf("\"maskListed\":true") >= 0);
         CheckTrue(failures, ref cases, "回执字段含 maskStale", fields.IndexOf("\"maskStale\":false") >= 0);
         CheckTrue(failures, ref cases, "回执字段含 maskCacheAgeMs", fields.IndexOf("\"maskCacheAgeMs\":") >= 0);
+        CheckTrue(failures, ref cases, "回执字段含 maskEnumerated", fields.IndexOf("\"maskEnumerated\":") >= 0);
+        CheckTrue(failures, ref cases, "回执字段含 maskDurationMs", fields.IndexOf("\"maskDurationMs\":") >= 0);
+        CheckTrue(failures, ref cases, "回执字段含 maskFallback", fields.IndexOf("\"maskFallback\":false") >= 0);
         CheckTrue(failures, ref cases, "回执字段含 userTyping", fields.IndexOf("\"userTyping\":") >= 0);
         PasswordRects.Clear();
 
@@ -681,6 +776,23 @@ internal static class Mask
         CheckTrue(failures, ref cases, "日志：看过没有密码框时说明无需遮罩", logNoPwd.IndexOf("无需遮罩") >= 0);
         CheckTrue(failures, ref cases, "日志：遮住时给出块数与年龄",
             LogLine("screenshot", fresh).IndexOf("1 个密码框") >= 0);
+
+        // Ⓓ fail-closed 降级（P0-1，0.18.0）：枚举超时 / 失败 → 前台客户区整块涂黑。
+        MaskPlan fb = FallbackPlan(1280, 720, 0, 0, new MaskRect(100, 100, 400, 300));
+        CheckTrue(failures, ref cases, "降级计划：Fallback=true", fb.Fallback);
+        CheckTrue(failures, ref cases, "降级计划：Enumerated=true（尝试过）", fb.Enumerated);
+        CheckInt(failures, ref cases, "降级计划：涂一块（整个客户区）", 1, fb.Rects.Count);
+        CheckRect(failures, ref cases, "降级计划：客户区加上 padding 后被裁剪", 98, 98, 404, 304, fb.Rects, 0);
+        MaskPlan fbNull = FallbackPlan(1280, 720, 0, 0, null);
+        CheckTrue(failures, ref cases, "降级计划：拿不到客户区时仍标 Fallback", fbNull.Fallback);
+        CheckInt(failures, ref cases, "降级计划：拿不到客户区时不涂", 0, fbNull.Rects.Count);
+        CheckTrue(failures, ref cases, "日志：降级时写明整块涂黑",
+            LogLine("screenshot", fb).IndexOf("整块涂黑") >= 0);
+        // 普通无密码桌面：枚举成功、0 个密码框 → 不降级（否则正常桌面会被误涂黑）
+        MaskPlan noPwdEnumerated = Plan(1280, 720, 0, 0, Entries(Entry(7, 0, new List<MaskRect>())), CacheMaxAgeMs);
+        noPwdEnumerated.Enumerated = true;
+        CheckTrue(failures, ref cases, "无密码桌面：不触发降级", !noPwdEnumerated.Fallback);
+        CheckInt(failures, ref cases, "无密码桌面：不涂黑", 0, noPwdEnumerated.Rects.Count);
 
         Console.WriteLine(Program.BuildSelfTestJson(failures, cases));
         return failures.Count == 0 ? 0 : 1;

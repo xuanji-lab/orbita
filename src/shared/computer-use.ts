@@ -223,6 +223,30 @@ export const computerUseGuestCommands = {
    * （拒绝文案见 computerUseUiaErrors.focusRemoved）。
    */
   uiaAct: "uia-act",
+  /**
+   * 条件等待（桥 0.18.0，P0-2）：按 exists / value / checked / expanded / selected / range
+   * 轮询到命中或到点。超时回最后状态（ok:true + matched:false），不是命令失败。
+   */
+  uiaWait: "uia-wait",
+  /**
+   * 虚拟列表按属性找一项（桥 0.18.0，P0-3）：ItemContainerPattern.FindItemByProperty +
+   * ScrollIntoView。回执不带 ref——要动作它请重新 uia-list。
+   */
+  uiaFind: "uia-find",
+  /**
+   * 会话内 PostMessage 车道（桥 0.18.0 接到宿主，P0-4）：UIA 有元素但没有模式时，
+   * 把字符 / 鼠标消息直接投给那个控件的 HWND。**不抢前台**，所以不占桌面租约。
+   */
+  wmAct: "wm-act",
+  /** 窗口动作（桥 0.18.0，P0-6）：activate / minimize / maximize / restore / close + 新窗口检测 */
+  winAct: "win-act",
+  /** 文件对话框助手（桥 0.18.0，P0-6）：填路径 / 确认 / 取消 */
+  dialog: "dialog",
+  /**
+   * 剪贴板（桥 0.18.0，P0-6）：**只有设置里开了剪贴板共享才可用**；关着时桥明确拒绝，
+   * 不回传任何剪贴板内容。
+   */
+  clipboard: "clipboard",
   /** 移动指针并按键（SendInput 绝对坐标，沙箱原生物理像素） */
   click: "click",
   /** 逐字符 Unicode 注入（KEYEVENTF_UNICODE，中文可用），落在当前焦点窗口 */
@@ -1240,6 +1264,18 @@ export interface ComputerUseCaptureInfo {
   maskCacheAgeMs: number;
   /** 拍这张图的那一刻用户是不是正在输入（桥的 input-status：lastRealAgeMs < 400ms） */
   userTyping: boolean;
+  /**
+   * 出图前是否真的跑了一次轻量枚举（桥 0.18.0）。undefined = 老桥没这个字段。
+   * 与 maskFallback 一起看：false + fallback=true 表示「尝试过但没成，走了降级」。
+   */
+  maskEnumerated?: boolean;
+  /** 那次枚举花了多少毫秒（桥 0.18.0） */
+  maskDurationMs?: number;
+  /**
+   * **关键区别**：true = 枚举超时 / 失败，桥把前台客户区**整块涂黑**（fail-closed 降级），
+   * 而不是「精确遮住了 N 个密码框」。这时 maskedRegions 的 1 只代表一整块，不代表一个密码框。
+   */
+  maskFallback?: boolean;
 }
 
 /**
@@ -1355,7 +1391,24 @@ export type ComputerUseWindowListResult =
  * 「点击」不在这里：UIA 的 InvokePattern 是「执行这个控件的默认动作」，比在坐标上按下
  * 更稳（不依赖控件位置、不被遮挡影响）。需要真的按坐标就仍用 computer_click。
  */
-export type ComputerUseUiaAction = "invoke" | "setValue" | "selection";
+export type ComputerUseUiaAction =
+  | "invoke"
+  | "setValue"
+  | "selection"
+  | "select"
+  | "deselect"
+  | "addToSelection"
+  | "toggle"
+  | "expand"
+  | "collapse"
+  | "rangeValue"
+  | "scroll"
+  | "scrollIntoView"
+  | "realize"
+  | "windowMinimize"
+  | "windowMaximize"
+  | "windowRestore"
+  | "windowClose";
 
 /**
  * uia-list 的一项：一个**可动作**的控件。字段名与 guest 的 UiaItemInfo 序列化结果一一对应。
@@ -1410,6 +1463,26 @@ export interface ComputerUseUiaItem {
   change?: "added" | "changed";
   /** `change: "changed"` 时，具体变了哪些字段（name / patterns / enabled / offscreen / rect / …） */
   changed?: string[];
+  /**
+   * 输入框当前值（桥 0.18.0，P0-2）。**密码框永远不会出现在这里**：改看 valueMasked /
+   * valueLength（只有长度，没有明文）。
+   */
+  value?: string;
+  /** 密码框：值已被遮罩，只给长度 */
+  valueMasked?: boolean;
+  valueLength?: number;
+  /** 设值是只读的（ValuePattern.CurrentIsReadOnly） */
+  readOnly?: boolean;
+  /** TogglePattern 状态：off / on / indeterminate */
+  toggleState?: "off" | "on" | "indeterminate";
+  /** ExpandCollapsePattern 状态：collapsed / expanded / partial / leaf */
+  expandState?: "collapsed" | "expanded" | "partial" | "leaf";
+  /** SelectionItemPattern 的当前选中态 */
+  selected?: boolean;
+  /** RangeValuePattern 的当前值与范围 */
+  range?: { value: number; min: number; max: number };
+  /** WindowPattern 的可视状态 */
+  windowVisualState?: "normal" | "maximized" | "minimized";
 }
 
 /**
@@ -1533,6 +1606,120 @@ export type ComputerUseUiaActResult =
   | ({ ok: true } & ComputerUseUiaActReply)
   | { ok: false; error: string; delivery?: ComputerUseDelivery };
 
+/** uia-find 的回执载荷（桥 0.18.0，P0-3） */
+export interface ComputerUseUiaFindReply {
+  hwnd: number;
+  found: boolean;
+  property: string;
+  value: string;
+  name?: string;
+  controlType?: string;
+  stableId?: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  scrolledIntoView?: boolean;
+  elapsedMs: number;
+  note?: string;
+}
+
+export type ComputerUseUiaFindResult =
+  | ({ ok: true } & ComputerUseUiaFindReply)
+  | { ok: false; error: string };
+
+/** uia-wait 的回执载荷（桥 0.18.0，P0-2） */
+export interface ComputerUseUiaWaitReply {
+  hwnd: number;
+  condition: string;
+  /** 命中 = 条件成立 */
+  matched: boolean;
+  /** 到点仍未命中（**不是错误**；state 是最后一次读到的真实状态） */
+  timedOut: boolean;
+  polls: number;
+  elapsedMs: number;
+  /** 最后一次读到的状态（exists / value / toggleState / expandState / selected / range …） */
+  state: Record<string, unknown>;
+}
+
+export type ComputerUseUiaWaitResult =
+  | ({ ok: true } & ComputerUseUiaWaitReply)
+  | { ok: false; error: string };
+
+/** uia-wm（PostMessage 车道）的回执载荷（桥 0.18.0，P0-4） */
+export interface ComputerUseUiaWmReply {
+  hwnd: number;
+  action: "type" | "click";
+  targetHwnd: number;
+  name: string;
+  controlType: string;
+  /** type：实际投出去的 WM_CHAR 条数 / 期望条数 */
+  posted?: number;
+  expected?: number;
+  /** click：屏幕坐标与客户区坐标 */
+  x?: number;
+  y?: number;
+  clientX?: number;
+  clientY?: number;
+  elapsedMs: number;
+}
+
+export type ComputerUseUiaWmResult =
+  | ({ ok: true } & ComputerUseUiaWmReply)
+  | { ok: false; error: string };
+
+/** 窗口动作的回执（桥 0.18.0，P0-6） */
+export interface ComputerUseWinActReply {
+  action: string;
+  hwnd: number;
+  title: string;
+  /** activate 专用：现在是不是真的在前台 */
+  activated?: boolean;
+  frontHwnd?: number;
+  /** close 专用 */
+  closed?: boolean;
+  /** minimize / maximize / restore：API 返回值 */
+  applied?: boolean;
+  minimized?: boolean;
+  /** 动作之后新出现的可见顶层窗口标题（新窗口检测） */
+  newWindows: string[];
+  newWindowCount: number;
+  note?: string;
+}
+
+export type ComputerUseWinActResult =
+  | ({ ok: true } & ComputerUseWinActReply)
+  | { ok: false; error: string };
+
+/** 文件对话框助手的回执（桥 0.18.0，P0-6） */
+export interface ComputerUseDialogReply {
+  action: "fill" | "accept" | "cancel";
+  dialogKind: "open" | "save" | "folder" | "unknown";
+  title: string;
+  pathSet?: boolean;
+  closed?: boolean;
+  note?: string;
+}
+
+export type ComputerUseDialogResult =
+  | ({ ok: true } & ComputerUseDialogReply)
+  | { ok: false; error: string };
+
+/** 剪贴板的回执（桥 0.18.0，P0-6） */
+export interface ComputerUseClipboardReply {
+  action: "read" | "write";
+  hasText?: boolean;
+  truncated?: boolean;
+  length?: number;
+  /** read 才有；**只有设置里开了剪贴板共享才会出现** */
+  text?: string;
+  note?: string;
+}
+
+export type ComputerUseClipboardResult =
+  | ({ ok: true } & ComputerUseClipboardReply)
+  | { ok: false; error: string };
+
 /**
  * UIA 调用的看门狗上限（毫秒，桥的默认值；guest-bridge/Uia.cs 里有同一个数字）。
  *
@@ -1556,7 +1743,13 @@ export const COMPUTER_USE_UIA_TIMEOUT_MS = 5_000;
  * 会变成一个假的陈述。
  */
 export function isUiaRequest(request: ComputerUseToolRequest): boolean {
-  return request.action === "uia-list" || request.action === "uia-act";
+  return (
+    request.action === "uia-list" ||
+    request.action === "uia-act" ||
+    request.action === "uia-wait" ||
+    request.action === "uia-find" ||
+    request.action === "uia-wm"
+  );
 }
 
 /**
@@ -1672,6 +1865,54 @@ export type ComputerUseToolRequest =
       /** 桥的看门狗上限（缺省 COMPUTER_USE_UIA_TIMEOUT_MS） */
       timeoutMs?: number;
     }
+  /**
+   * 条件等待（桥 0.18.0，P0-2）：轮询目标控件，命中回事实，超时回最后状态。
+   * ref 与 name 至少给一个。
+   */
+  | {
+      action: "uia-find";
+      window?: string | number;
+      /** 容器（列表本身）；缺省 = 整个窗口 */
+      ref?: string;
+      name?: string;
+      property: "name" | "automationId" | "controlType" | "className";
+      value: string;
+      timeoutMs?: number;
+    }
+  | {
+      action: "uia-wait";
+      window?: string | number;
+      ref?: string;
+      name?: string;
+      condition: "exists" | "value" | "checked" | "expanded" | "selected" | "range";
+      /** 期望值（value / checked 等条件可带；缺省按「有值 / 已勾上 / 已展开 / 已选中」） */
+      value?: string;
+      timeoutMs?: number;
+    }
+  /**
+   * 会话内 PostMessage（桥 0.18.0，P0-4）：UIA 控件没有 Invoke/Value 模式时，向它的 HWND
+   * 投字符或一对鼠标消息。**不抢前台**，所以不占桌面租约。
+   */
+  | {
+      action: "uia-wm";
+      window?: string | number;
+      ref?: string;
+      name?: string;
+      perform: "type" | "click";
+      /** perform=type 时要写进控件的文本 */
+      text?: string;
+      timeoutMs?: number;
+    }
+  /** 窗口动作（桥 0.18.0，P0-6）：会移动前台，因此占桌面租约 */
+  | {
+      action: "win-act";
+      window: string | number;
+      perform: "activate" | "minimize" | "maximize" | "restore" | "close";
+    }
+  /** 文件对话框助手（桥 0.18.0，P0-6） */
+  | { action: "dialog"; perform: "fill" | "accept" | "cancel"; path?: string }
+  /** 剪贴板（桥 0.18.0，P0-6）：只会在设置里开启共享时下发 */
+  | { action: "clipboard"; perform: "read" | "write"; text?: string }
   // ── sandbox_* 浏览器工具（PR3）。**动作名带 `sandbox-` 前缀**：像素组的
   // screenshot / click / type 已经占用了那几个动词，同一个联合里不能重名。
   // 每个动作由主进程翻成一条 cdp-* guest 命令（一次文件往返）。
@@ -2206,7 +2447,9 @@ export function captureNote(
 ): string {
   if (capture === undefined) return "";
   let note = "";
-  if (capture.maskedRegions > 0) {
+  if (capture.maskFallback === true) {
+    note += texts.rcptCaptureFallback(capture.maskDurationMs ?? 0);
+  } else if (capture.maskedRegions > 0) {
     note += texts.rcptCaptureMasked(capture.maskedRegions);
   } else if (capture.maskStale) {
     const ageSeconds = Math.max(0, Math.round(capture.maskCacheAgeMs / 1000));

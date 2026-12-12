@@ -167,12 +167,20 @@ describe("isUiaRequest（UIA 车道不占桌面租约的判据）", () => {
     assert.equal(isUiaRequest({ action: "uia-act", perform: "invoke", ref: "g1:r3" }), true);
     assert.equal(isUiaRequest({ action: "uia-act", perform: "setValue", name: "Search", value: "orbita" }), true);
     assert.equal(isUiaRequest({ action: "uia-act", perform: "selection", ref: "g1:r3" }), true);
+    // 第二批动作同样不占桌面（它们调的是控件模式，不移动焦点）
+    assert.equal(isUiaRequest({ action: "uia-act", perform: "toggle", ref: "g1:r3" }), true);
+    assert.equal(isUiaRequest({ action: "uia-act", perform: "scrollIntoView", ref: "g1:r3" }), true);
+    // 条件等待与会话内 PostMessage 也不抢前台
+    assert.equal(isUiaRequest({ action: "uia-wait", condition: "exists", ref: "g1:r3" }), true);
+    assert.equal(isUiaRequest({ action: "uia-wm", perform: "type", ref: "g1:r3", text: "x" }), true);
   });
 
   test("像素输入 / 整桌面截图 / 窗口截图 / 浏览器：都不是 UIA 车道", () => {
     assert.equal(isUiaRequest({ action: "click", x: 1, y: 2 }), false);
     assert.equal(isUiaRequest({ action: "screenshot" }), false);
     assert.equal(isUiaRequest({ action: "screenshot", window: 7 }), false);
+    // 窗口动作会移动前台：必须走桌面租约，不能借 UIA 的直通道
+    assert.equal(isUiaRequest({ action: "win-act", window: 7, perform: "activate" }), false);
     assert.equal(isUiaRequest({ action: "sandbox-click", selector: "#a" }), false);
   });
 
@@ -474,6 +482,28 @@ describe("captureNote（截图回执里那句「遮了 / 没遮」）", () => {
     assert.match(note, /sandbox_screenshot/);
     assert.doesNotMatch(note, /WARNING/);
     assert.doesNotMatch(note, /blacked out/);
+  });
+
+  test("降级遮罩：必须说「整块客户区」而不是「遮住 1 个密码框」", () => {
+    const note = captureNote({
+      ...masked,
+      maskedRegions: 1,
+      maskEnumerated: true,
+      maskDurationMs: 398,
+      maskFallback: true,
+    });
+    assert.match(note, /FALLBACK masking/);
+    assert.match(note, /whole client area/);
+    assert.match(note, /398ms/);
+    assert.match(note, /does NOT mean/);
+    // 不能把降级说成精确遮罩
+    assert.doesNotMatch(note, /1 password field in this image was blacked out/);
+  });
+
+  test("精确遮罩仍走原句（fallback=false）", () => {
+    const note = captureNote({ ...masked, maskEnumerated: true, maskDurationMs: 63, maskFallback: false });
+    assert.match(note, /1 password field in this image was blacked out/);
+    assert.doesNotMatch(note, /FALLBACK/);
   });
 
   test("老桥不报 capture：不添话、也不编造「已遮」", () => {
