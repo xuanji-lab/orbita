@@ -22,7 +22,7 @@
  * 超了直接变红（`busy`），不必等一个来回。
  */
 import { util } from '@kit.ArkTS';
-import { countChars, concatBytes, toHex } from '../protocol/Bytes';
+import { countChars, concatBytes, fromBase64, toHex } from '../protocol/Bytes';
 import { secureRandom } from '../protocol/Crypto';
 import { LinkKind, LinkStatus, RequestError, RequestParams, stoppedStatus } from '../protocol/Link';
 import { Credentials, PairOutcome } from '../protocol/Pair';
@@ -46,6 +46,8 @@ import {
   TailEntry,
   TailLoadResult,
   tailLoadOf,
+  uploadChunkOf,
+  uploadCreatedOf,
   WorkspaceOption,
   workspacesListOf
 } from '../protocol/Wire';
@@ -86,6 +88,16 @@ const SEARCH_BUSY_RETRY_MS: number = 2000;
 const START_WAIT_MS: number = 8000;
 /** 工作区清单多新鲜算够（过期后重开面板重拉一次；电脑那头限速 6 次/分） */
 const WORKSPACES_TTL_MS: number = 60000;
+/** 上传分片大小（契约 `MOBILE_UPLOAD.chunkBytes`）：解码后最多 32 KiB（64 KiB 会超出 64KB 入站帧） */
+const UPLOAD_CHUNK_BYTES: number = 32 * 1024;
+/** 单个上传的字节上限（契约 `MOBILE_UPLOAD.maxBytes`）：100 MB */
+const UPLOAD_FILE_MAX: number = 100 * 1024 * 1024;
+/** 一条 `sessions.start` 最多带几个暂存上传（契约 `MOBILE_UPLOAD.maxIdsPerStart`） */
+const UPLOAD_MAX_IDS: number = 10;
+/** 上传被 `busy` 挡回来时等多久再试（与附件读取同口径） */
+const UPLOAD_BUSY_RETRY_MS: number = 250;
+/** 一次上传请求被 `busy` 挡回来最多再试几次（不含第一次） */
+const UPLOAD_BUSY_RETRIES: number = 3;
 /** 附件分片大小（契约 `MOBILE_ATTACHMENT.chunkBytes`）：一次最多 64 KiB */
 const ATTACHMENT_CHUNK_BYTES: number = 64 * 1024;
 /** 能预览的图片上限（契约 `MOBILE_ATTACHMENT.imageMaxBytes`）：10 MB，超过就只看列表 */
@@ -186,6 +198,50 @@ export class StartResult {
 
   static fail(error: string): StartResult {
     return new StartResult('', '', error);
+  }
+}
+
+/**
+ * `uploads.create` 的结果（界面按 `error` 挑文案）：
+ * 成功看 `uploadId`；失败 `error` 是 `offline | oldHost | busy | tooLarge | unavailable | failed`。
+ */
+export class CreatedUpload {
+  readonly uploadId: string;
+  readonly error: string;
+
+  private constructor(uploadId: string, error: string) {
+    this.uploadId = uploadId;
+    this.error = error;
+  }
+
+  static ready(uploadId: string): CreatedUpload {
+    return new CreatedUpload(uploadId, '');
+  }
+
+  static fail(error: string): CreatedUpload {
+    return new CreatedUpload('', error);
+  }
+}
+
+/**
+ * `uploads.chunk` 的结果：成功看 `received`（已经收下的总字节数）；
+ * 失败 `error` 与 `CreatedUpload` 同口径，另多一个 `failed`（电脑回的 `received` 对不上）。
+ */
+export class UploadedChunk {
+  readonly received: number;
+  readonly error: string;
+
+  private constructor(received: number, error: string) {
+    this.received = received;
+    this.error = error;
+  }
+
+  static ready(received: number): UploadedChunk {
+    return new UploadedChunk(received, '');
+  }
+
+  static fail(error: string): UploadedChunk {
+    return new UploadedChunk(-1, error);
   }
 }
 
@@ -1179,23 +1235,34 @@ export class Controller {
   }
 
   /**
-   * 新建一条根会话（`sessions.start`）：首句就是 `text`。
-   * - 正文 trim 后 1–4000 个码点（与回一句同一个上限，超出按码点截断；空文本不发）；
+   * 新建一条根会话（`sessions.start`）：首句就是 `text`，可带 0–10 个暂存上传（`uploadIds`）。
+   * - 正文 trim 后 0–4000 个码点；**带 `uploadIds` 时允许空串**，两者都空才回 `empty`；
+   * - `uploadIds` 去重、最多 10 个；旧 host 不支持 `attachments.upload` 时不发明新字段，回 `oldHost`；
    * - `requestId` 用 16 字节随机数：断线重发同一个 id 时电脑不会开第二条（这里不重发，
    *   但是同一下双击 / 重试也不该变成两条）；
    * - 成功后等这条会话出现在 `state.sessions`（`sessions.changed` 推到就开，最多 `START_WAIT_MS`）；
    *   到了就 `openSession(id, '')`；超时返回 `pending`（已触发一次受限速的 `sessions.list`，
    *   不重复 start、不伪造会话）。
    */
-  async startTask(text: string, workspaceId: string): Promise<StartResult> {
+  async startTask(text: string, workspaceId: string, uploadIds: string[]): Promise<StartResult> {
     if (!this.hasFeature(Feature.SessionsStart)) {
       return StartResult.fail('oldHost');
     }
     if (this.stateValue.link.kind !== LinkKind.Open) {
       return StartResult.fail('offline');
     }
+    const ids: string[] = [];
+    for (let i = 0; i < uploadIds.length && ids.length < UPLOAD_MAX_IDS; i += 1) {
+      const id = uploadIds[i];
+      if (id !== '' && !ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+    if (ids.length > 0 && !this.hasFeature(Feature.AttachmentsUpload)) {
+      return StartResult.fail('oldHost');
+    }
     const body = trimToChars(text.trim(), REPLY_TEXT_MAX);
-    if (body === '') {
+    if (body === '' && ids.length === 0) {
       return StartResult.fail('empty');
     }
     const random = await secureRandom(16);
@@ -1206,7 +1273,7 @@ export class Controller {
     let sessionId = '';
     try {
       const result = startTaskOf(
-        await this.request('sessions.start', RequestParams.start(body, workspaceId, requestId)));
+        await this.request('sessions.start', RequestParams.start(body, workspaceId, requestId, ids)));
       if (result === null) {
         throw new Error('bad sessions.start result');
       }
@@ -1277,6 +1344,108 @@ export class Controller {
         finish(false);
       }, timeoutMs);
     });
+  }
+
+  // ———————————————————— 上传（新会话首轮附件） ————————————————————
+
+  /**
+   * 占一块上传暂存（`uploads.create`，能力位 `attachments.upload`）。
+   * - 旧 host 不发现状态位就不发这条新方法，回 `oldHost`；断线不白发，回 `offline`；
+   * - 大小越界本地先拦（0 或 > 100 MB）回 `tooLarge`；
+   * - `busy` 等 250 ms 再试，最多 3 次；其余失败映射成原因词。
+   */
+  async createUpload(name: string, mime: string, size: number): Promise<CreatedUpload> {
+    if (!this.hasFeature(Feature.AttachmentsUpload)) {
+      return CreatedUpload.fail('oldHost');
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return CreatedUpload.fail('offline');
+    }
+    if (size <= 0 || size > UPLOAD_FILE_MAX) {
+      return CreatedUpload.fail('tooLarge');
+    }
+    let retry = 0;
+    while (true) {
+      try {
+        const result = uploadCreatedOf(await this.request('uploads.create',
+          RequestParams.uploadsCreate(name, mime, size)));
+        if (result === null) {
+          throw new Error('bad uploads.create result');
+        }
+        return CreatedUpload.ready(result.uploadId);
+      } catch (cause) {
+        const error: MobileError = cause instanceof RequestError
+          ? cause.error
+          : { code: 'internal', message: describe(cause) };
+        if (error.code === 'busy' && retry < UPLOAD_BUSY_RETRIES) {
+          retry += 1;
+          await sleep(UPLOAD_BUSY_RETRY_MS);
+          continue;
+        }
+        this.deps.log('[app] 上传暂存没占到：' + describe(cause));
+        return CreatedUpload.fail(this.uploadProblemOf(error));
+      }
+    }
+  }
+
+  /**
+   * 追加一片（`uploads.chunk`，解码后最多 32 KiB）。`offset` 必须等于电脑已经收下的字节数。
+   * - 本地先校验 base64 与片长，省一次往返；`received` 对不上期望值就当失败（不拼错位置）；
+   * - `busy` 等 250 ms 再试，最多 3 次；原因词同 `createUpload`。
+   */
+  async uploadChunk(uploadId: string, offset: number, bytes: string): Promise<UploadedChunk> {
+    if (!this.hasFeature(Feature.AttachmentsUpload)) {
+      return UploadedChunk.fail('oldHost');
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return UploadedChunk.fail('offline');
+    }
+    const raw = fromBase64(bytes);
+    if (raw === null || raw.length === 0 || raw.length > UPLOAD_CHUNK_BYTES) {
+      return UploadedChunk.fail('failed');
+    }
+    const expected = offset + raw.length;
+    let retry = 0;
+    while (true) {
+      try {
+        const result = uploadChunkOf(await this.request('uploads.chunk',
+          RequestParams.uploadChunk(uploadId, offset, bytes)));
+        if (result === null) {
+          throw new Error('bad uploads.chunk result');
+        }
+        if (result.received !== expected) {
+          this.deps.log('[app] 上传位置对不上：期望 ' + expected.toString() + '，电脑说 ' +
+            result.received.toString());
+          return UploadedChunk.fail('failed');
+        }
+        return UploadedChunk.ready(result.received);
+      } catch (cause) {
+        const error: MobileError = cause instanceof RequestError
+          ? cause.error
+          : { code: 'internal', message: describe(cause) };
+        if (error.code === 'busy' && retry < UPLOAD_BUSY_RETRIES) {
+          retry += 1;
+          await sleep(UPLOAD_BUSY_RETRY_MS);
+          continue;
+        }
+        this.deps.log('[app] 上传分片没成：' + describe(cause));
+        return UploadedChunk.fail(this.uploadProblemOf(error));
+      }
+    }
+  }
+
+  /** 上传失败码 → 界面用的原因词 */
+  private uploadProblemOf(error: MobileError): string {
+    if (error.code === 'unavailable') {
+      return this.stateValue.link.kind === LinkKind.Open ? 'unavailable' : 'offline';
+    }
+    if (error.code === 'too_large') {
+      return 'tooLarge';
+    }
+    if (error.code === 'busy') {
+      return 'busy';
+    }
+    return 'failed';
   }
 
   // ———————————————————— 连接状态 ————————————————————

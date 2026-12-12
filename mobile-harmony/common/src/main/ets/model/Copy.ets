@@ -197,6 +197,63 @@ export class Copy {
     return '没建起来，稍后再试。';
   }
 
+  // —————— 新建任务的附件（能力位 `attachments.upload`） ——————
+  /** 附件区的标题（只有电脑支持上传时才出现） */
+  static readonly newTaskAttach: string = '附件';
+  static readonly newTaskAddImage: string = '添加图片';
+  static readonly newTaskAddFile: string = '添加文件';
+  static readonly newTaskRemoveAttach: string = '移除';
+  /** 数量上限（契约 `MOBILE_UPLOAD.maxIdsPerStart`：一次最多 10 个） */
+  static readonly newTaskAttachLimit: string = '最多 10 个附件，先去掉几个再加。';
+  /** 单文件 100 MB / 图片 10 MB（契约 `MOBILE_UPLOAD.maxBytes` / `imageMaxBytes`） */
+  static readonly newTaskFileTooLarge: string = '这个文件超过 100 MB，传不了。';
+  static readonly newTaskImageTooLarge: string = '这张图片超过 10 MB，换一张小一点的。';
+  static readonly newTaskPickFailed: string = '没读到选中的文件，换一个再试。';
+  /** 已上传过的附件被增删：旧的 uploadId 作废，点开始会重新上传 */
+  static readonly newTaskUploadStale: string = '附件改过了，点开始会重新上传。';
+
+  /** 上传进度：第几个附件 + 这一个的百分比 */
+  static newTaskUploading(index: number, total: number, percent: number): string {
+    return `正在上传第 ${index} / ${total} 个 · ${percent}%`;
+  }
+
+  /** 附件大小：B / KB / MB（只到一位小数，不编精度） */
+  static fileSize(bytes: number): string {
+    if (bytes < 1024) {
+      return `${bytes} B`;
+    }
+    if (bytes < 1024 * 1024) {
+      return `${(bytes / 1024).toFixed(1)} KB`;
+    }
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /**
+   * 上传失败原因（与 `CreatedUpload.error` / `UploadedChunk.error` 一一对应）。
+   * 不拼电脑原话：能给下一步就给一句能做的事。
+   */
+  static uploadError(code: string): string {
+    if (code === 'offline') {
+      return '未连接电脑，附件传不上去；重连后再试。';
+    }
+    if (code === 'oldHost') {
+      return '这台电脑还不支持从手机传附件。';
+    }
+    if (code === 'tooLarge') {
+      return '这个附件超过电脑的上限，换一个小一点的。';
+    }
+    if (code === 'busy') {
+      return '电脑正忙，稍等一下再试。';
+    }
+    if (code === 'read') {
+      return '没读到手机上的这个文件，换一个再试。';
+    }
+    if (code === 'unavailable') {
+      return '传到一半和电脑断开了；点开始重试。';
+    }
+    return '附件没传完，点开始重试。';
+  }
+
   // —————————————————— 对话 ——————————————————
   static readonly back: string = '返回';
   static readonly loadEarlier: string = '载入更早的';
@@ -407,6 +464,11 @@ export class Copy {
 
   static images(count: number): string {
     return `带了 ${count} 张图`;
+  }
+
+  /** 用户消息只有文件附件、没有正文：至少给一行可读的说明，不留空气泡 */
+  static attachmentOnly(): string {
+    return '附件';
   }
 
   static steps(count: number): string {

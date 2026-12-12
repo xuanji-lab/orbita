@@ -29,12 +29,14 @@ import {
   AttachmentInfo,
   CancelOutcome,
   Copy,
+  CreatedUpload,
   Metrics,
   SearchHit,
   SendProblem,
   SessionSummary,
   StartResult,
   TailEntry,
+  UploadedChunk,
   WorkspaceOption,
   paletteOf
 } from 'common';
@@ -171,6 +173,8 @@ export struct AppShell {
   @Prop @Watch('onLayoutChanged') newTaskOpen: boolean = false;
   /** 电脑支持 `workspaces.list`：新建页才画工作区选择器 */
   @Prop canPickWorkspace: boolean = false;
+  /** 电脑支持 `attachments.upload`：新建页才画添加附件入口 */
+  @Prop canAttach: boolean = false;
   @Prop newTaskWorkspaces: WorkspaceOption[] = [];
   /** idle | loading | ready | failed */
   @Prop newTaskWorkspacesState: string = 'idle';
@@ -277,10 +281,20 @@ export struct AppShell {
   onNewTaskClose: () => void = () => {
   };
   /** 新建任务（`sessions.start`）：父页面交给 Controller，回结果 */
-  onStartTask: (text: string, workspaceId: string) => Promise<StartResult> = (text: string,
-    workspaceId: string): Promise<StartResult> => {
+  onStartTask: (text: string, workspaceId: string, uploadIds: string[]) => Promise<StartResult> = (
+    text: string, workspaceId: string, uploadIds: string[]): Promise<StartResult> => {
     return Promise.resolve(StartResult.fail('failed'));
   };
+  /** 占一块上传暂存（`uploads.create`） */
+  onCreateUpload: (name: string, mime: string, size: number) => Promise<CreatedUpload> =
+    (name: string, mime: string, size: number): Promise<CreatedUpload> => {
+      return Promise.resolve(CreatedUpload.fail('failed'));
+    };
+  /** 追加一片（`uploads.chunk`） */
+  onUploadChunk: (uploadId: string, offset: number, bytes: string) => Promise<UploadedChunk> =
+    (uploadId: string, offset: number, bytes: string): Promise<UploadedChunk> => {
+      return Promise.resolve(UploadedChunk.fail('failed'));
+    };
   /** 新建任务超时（已建好）：父页面关页并在清单上留一句提示 */
   onNewTaskPending: () => void = () => {
   };
@@ -815,12 +829,19 @@ export struct AppShell {
           dark: this.dark,
           linkKind: this.linkKind,
           canPickWorkspace: this.canPickWorkspace,
+          canAttach: this.canAttach,
           workspaces: this.newTaskWorkspaces,
           workspacesState: this.newTaskWorkspacesState,
           workspacesError: this.newTaskWorkspacesError,
           contentMaxWidth: this.chatMaxWidth(),
-          onSubmit: (text: string, workspaceId: string): Promise<StartResult> => {
-            return this.onStartTask(text, workspaceId);
+          onSubmit: (text: string, workspaceId: string, uploadIds: string[]): Promise<StartResult> => {
+            return this.onStartTask(text, workspaceId, uploadIds);
+          },
+          onCreateUpload: (name: string, mime: string, size: number): Promise<CreatedUpload> => {
+            return this.onCreateUpload(name, mime, size);
+          },
+          onUploadChunk: (uploadId: string, offset: number, bytes: string): Promise<UploadedChunk> => {
+            return this.onUploadChunk(uploadId, offset, bytes);
           },
           onClose: () => {
             this.backFromNewTask();
