@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>璇玑手机版 · 各尺寸适配预览</title>
+<style>
+  /* 这一圈外壳刻意中性、不引设计系统：被看的是每个框里真实部署的预览 */
+  :root { --ink: #1f2328; --muted: #59636e; --line: #d1d9e0; --bg: #f6f8fa; --card: #ffffff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.65 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--card); border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  header .meta { color: var(--muted); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+  nav a { font-size: 13px; color: var(--ink); text-decoration: none; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); }
+  nav a:hover { background: var(--ink); color: #fff; }
+  main { padding: 8px 24px 64px; max-width: 1900px; margin: 0 auto; }
+  section { padding: 40px 0 8px; border-top: 1px solid var(--line); }
+  section:first-of-type { border-top: 0; }
+  section h2 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  section .lead { margin: 0 0 22px; color: var(--muted); max-width: 860px; }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px; margin-bottom: 30px; }
+  figure { margin: 0; }
+  figcaption { margin-bottom: 8px; }
+  figcaption b { font-weight: 600; display: block; }
+  figcaption span { color: var(--muted); font-size: 13px; display: block; max-width: 640px; }
+  .shell { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .shell iframe { display: block; border: 0; width: 100%; height: 100%; }
+  .sizes { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 14px 0 0; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+  .sizes table { border-collapse: collapse; }
+  .sizes th, .sizes td { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+  .sizes th { color: var(--muted); font-size: 12px; }
+  .sizes tr:last-child td { border-bottom: 0; }
+  .sizes td.num { font-variant-numeric: tabular-nums; }
+  .note { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin: 18px 0; max-width: 900px; }
+  .note h3 { font-size: 15px; margin: 0 0 6px; }
+  .note p, .note li { margin: 4px 0; }
+  .note ul { padding-left: 20px; margin: 6px 0 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #eef1f4; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>璇玑手机版 · 各尺寸适配预览</h1>
+  <span class="meta">proto/mobile-fold@1f9fe4179 · 14 帧 · 每个框里是真实部署的 renderer（生产组件 + fixture），能点、能滚</span>
+  <nav><a href="#wide">阔折叠</a><a href="#fold">大折叠</a><a href="#slabs">直板</a><a href="#ipad">iPad mini</a><a href="#list">任务清单</a><a href="#dark">玄</a></nav>
+</header>
+<main>
+
+<div class="sizes">
+<table>
+  <tr><th>屏</th><th>逻辑宽 × 高</th><th>版式</th><th>清单宽</th><th>正文宽</th><th>顶栏高</th><th>来源</th></tr>
+  <tr><td>Pura X Max 外屏（合上）</td><td class="num">459 × 672</td><td>单栏</td><td>—</td><td class="num">425</td><td class="num">44</td><td>华为开发者文档 vp</td></tr>
+  <tr><td>Pura X Max 内屏（展开）</td><td class="num">939 × 664</td><td>分栏 · 横窗</td><td class="num">280</td><td class="num">560</td><td class="num">44</td><td>华为开发者文档 vp</td></tr>
+  <tr><td>X Fold6 外屏（合上）</td><td class="num">392 × 886</td><td>单栏</td><td>—</td><td class="num">358</td><td class="num">56</td><td>官方 2528×1120 / 20.31:9 推算</td></tr>
+  <tr><td>X Fold6 内屏（展开）</td><td class="num">744 × 805</td><td>分栏</td><td class="num">320</td><td class="num">390</td><td class="num">56</td><td>官方 4:3.69 推算</td></tr>
+  <tr><td>vivo X300 Pro</td><td class="num">459 × 1021</td><td>单栏</td><td>—</td><td class="num">425</td><td class="num">56</td><td>官方 2800×1260 / 20:9 推算</td></tr>
+  <tr><td>iPhone 16 Pro Max</td><td class="num">440 × 956</td><td>单栏</td><td>—</td><td class="num">406</td><td class="num">56</td><td>CSS 视口</td></tr>
+  <tr><td>iPad mini</td><td class="num">744 × 1133</td><td>分栏</td><td class="num">320</td><td class="num">390</td><td class="num">56</td><td>CSS 视口</td></tr>
+</table>
+</div>
+
+
+<section id="wide">
+  <h2>阔折叠 · 华为 Pura X Max</h2>
+  <p class="lead">合上是一块 459×672 的宽矮屏，展开是一块 939×664 的横窗。这是最不像手机的一台，也是你担心的那台。</p>
+  
+  <figure>
+    <figcaption><b>合上 ↔ 展开 · 两三轮对话</b><span>同一条任务。合上：单栏、推入；展开：左清单 280 + 右对话，正文限到 560 宽靠左起。</span></figcaption>
+    <div class="shell" style="width:1502px;height:760px;max-width:100%"><iframe loading="lazy" title="合上 ↔ 展开 · 两三轮对话" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=wide&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>满载 · 长回复、表格、代码、在跑的现场块</b><span>外屏矮：占位文字单行省略、顶栏收到 44；内屏横窗：正文限宽，一行约 40 个汉字。</span></figcaption>
+    <div class="shell" style="width:1502px;height:760px;max-width:100%"><iframe loading="lazy" title="满载 · 长回复、表格、代码、在跑的现场块" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=full&amp;device=wide&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>在跑时回一句 · 排队条与草稿</b><span>输入台上面压一条「这一轮跑完后发出」。外屏 672 高时输入台占 150，键盘弹起后要靠滑走时收顶栏补回来。</span></figcaption>
+    <div class="shell" style="width:1502px;height:760px;max-width:100%"><iframe loading="lazy" title="在跑时回一句 · 排队条与草稿" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=reply-running&amp;device=wide&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>计划等你确认</b><span>代码块在外屏横向滚动，不折成一字一行。</span></figcaption>
+    <div class="shell" style="width:1502px;height:760px;max-width:100%"><iframe loading="lazy" title="计划等你确认" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=waiting&amp;device=wide&amp;theme=light"></iframe></div>
+  </figure>
+</section>
+<section id="fold">
+  <h2>大折叠 · vivo X Fold6</h2>
+  <p class="lead">外屏 392×886 是一根窄长条，内屏 744×805 近方。内屏和 iPad mini 是同一档版式。</p>
+  
+  <figure>
+    <figcaption><b>合上 ↔ 展开 · 两三轮对话</b><span>外屏比 412 的安卓还窄 20；内屏：左清单 320 + 右对话，与 iPad mini 一样。</span></figcaption>
+    <div class="shell" style="width:1240px;height:974px;max-width:100%"><iframe loading="lazy" title="合上 ↔ 展开 · 两三轮对话" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=fold&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>满载</b><span>内屏右栏 422 宽，表格横向滚动。</span></figcaption>
+    <div class="shell" style="width:1240px;height:974px;max-width:100%"><iframe loading="lazy" title="满载" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=full&amp;device=fold&amp;theme=light"></iframe></div>
+  </figure>
+</section>
+<section id="slabs">
+  <h2>直板 · 你现在的手机和 iPhone</h2>
+  <p class="lead">X300 Pro（459×1021）是最宽的直板，iPhone 16 Pro Max（440×956）其次。阔折叠外屏和它们同宽，只是矮。</p>
+  
+  <figure>
+    <figcaption><b>vivo X300 Pro · 459×1021</b></figcaption>
+    <div class="shell" style="width:523px;height:1109px;max-width:100%"><iframe loading="lazy" title="vivo X300 Pro · 459×1021" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=x300pro&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>iPhone 16 Pro Max · 440×956</b></figcaption>
+    <div class="shell" style="width:504px;height:1044px;max-width:100%"><iframe loading="lazy" title="iPhone 16 Pro Max · 440×956" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=iphone&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>安卓 412×915</b><span>手机稿 11-25 定的基准档。</span></figcaption>
+    <div class="shell" style="width:476px;height:1003px;max-width:100%"><iframe loading="lazy" title="安卓 412×915" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=android&amp;theme=light"></iframe></div>
+  </figure>
+</section>
+<section id="ipad">
+  <h2>iPad mini · 744×1133</h2>
+  <p class="lead">大折叠内屏（744×805）就是它截短的样子。</p>
+  
+  <figure>
+    <figcaption><b>iPad mini</b></figcaption>
+    <div class="shell" style="width:808px;height:1221px;max-width:100%"><iframe loading="lazy" title="iPad mini" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=ipad&amp;theme=light"></iframe></div>
+  </figure>
+</section>
+<section id="list">
+  <h2>任务清单 · 满载</h2>
+  <p class="lead">12 个工作区、1973 条会话、一晚十几件在跑。阔折叠外屏比直板矮两百多，四组要滚；内屏横窗下清单收到 280。</p>
+  
+  <figure>
+    <figcaption><b>阔折叠 外屏</b><span>顶栏与记录行各收一点。</span></figcaption>
+    <div class="shell" style="width:523px;height:760px;max-width:100%"><iframe loading="lazy" title="阔折叠 外屏" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=list&amp;scene=full&amp;device=wide&amp;fold=out&amp;theme=light"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>阔折叠 内屏</b><span>分栏；没选任务时纸面井顶到顶，右边空着是实话。</span></figcaption>
+    <div class="shell" style="width:1003px;height:752px;max-width:100%"><iframe loading="lazy" title="阔折叠 内屏" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=list&amp;scene=full&amp;device=wide&amp;fold=in&amp;theme=light"></iframe></div>
+  </figure>
+</section>
+<section id="dark">
+  <h2>玄</h2>
+  <p class="lead">同一套规则在暗色下的样子。</p>
+  
+  <figure>
+    <figcaption><b>阔折叠 · 玄</b></figcaption>
+    <div class="shell" style="width:1502px;height:760px;max-width:100%"><iframe loading="lazy" title="阔折叠 · 玄" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=wide&amp;theme=black"></iframe></div>
+  </figure>
+  <figure>
+    <figcaption><b>大折叠 · 玄</b></figcaption>
+    <div class="shell" style="width:1240px;height:974px;max-width:100%"><iframe loading="lazy" title="大折叠 · 玄" src="preview.html?surface=mobile&amp;lang=zh&amp;screen=chat&amp;state=typical&amp;device=fold&amp;theme=black"></iframe></div>
+  </figure>
+</section>
+
+<section id="how">
+  <h2>规则只有三条</h2>
+  <p class="lead">版式不看是哪台设备，只看这一块屏的宽、高、宽高比。真机上折叠 ↔ 展开就是容器变大变小，规则不变。</p>
+  <div class="note">
+    <h3>写在 mobile.css 里的容器查询</h3>
+    <ul>
+      <li><b>宽 ≥ 720</b>：左清单、右对话。iPad、X Fold6 内屏、Pura X Max 内屏命中。</li>
+      <li><b>宽高比 ≥ 5:4（横窗）</b>：只有阔折叠内屏。清单收到 280、正文与输入台限到 560 靠左起、顶栏收到触控高度本身。</li>
+      <li><b>高 &lt; 720（矮屏）</b>：阔折叠两块屏。顶栏与记录行各收一点，把高度让给清单。</li>
+    </ul>
+  </div>
+</section>
+</main>
+</body>
+</html>
