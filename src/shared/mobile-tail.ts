@@ -140,7 +140,12 @@ function spokenText(content: readonly LooseBlock[]): string | null {
  * 粘贴与文件附件块）。引用的原文与附件全文是给模型看的，手机上没有可点的入口。
  */
 function userVisibleText(content: readonly LooseBlock[]): string | null {
-  const joined = content.flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : [])).join("\n\n");
+  // **先按块解析附件，再拼正文**：转录把正文与 `<attached-files>` 分成两个 text 块；
+  // 先 join 会把文件块粘在正文后面，`splitUserTextBlocks` 只认“整块以标签开头”，
+  // 于是绝对路径会原样漏到手机气泡里（2026-12-12 PR-7 验收）。
+  const blocks = content.flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []));
+  if (blocks.length === 0) return null;
+  const joined = splitUserTextBlocks(blocks).body;
   if (joined === "") return null;
   const invocationStripped = stripInvocationBlock(joined);
   const segments = parseSkillSegments(invocationStripped);
@@ -151,7 +156,7 @@ function userVisibleText(content: readonly LooseBlock[]): string | null {
           .filter((segment) => segment.kind === "text")
           .map((segment) => (segment.kind === "text" ? segment.text : ""))
           .join("\n\n");
-  const body = splitUserTextBlocks([withoutQuotes(skillStripped)]).body.trim();
+  const body = withoutQuotes(skillStripped).trim();
   return body === "" ? null : body;
 }
 
