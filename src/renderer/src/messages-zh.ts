@@ -103,10 +103,19 @@ export const zh: Messages = {
       state: { running: "在跑", waiting: "等你", done: "跑完了", failed: "出错", idle: "空闲" },
     },
     stage: {
-      android: "安卓",
-      "android-s": "安卓小屏",
-      ipad: "iPad mini",
       offline: "断线",
+      /** 折叠屏的两块屏（图注用） */
+      outer: "合上 · 外屏",
+      inner: "展开 · 内屏",
+      devices: {
+        android: "安卓",
+        "android-s": "安卓小屏",
+        x300pro: "vivo X300 Pro",
+        iphone: "iPhone 16 Pro Max",
+        fold: "vivo X Fold6",
+        wide: "华为 Pura X Max",
+        ipad: "iPad mini",
+      },
       expanded: (name) => `展开 ${name}`,
       screen: { pair: "配对", list: "任务清单", chat: "对话", overview: "总览" },
       desktop: "桌面，同一主题",

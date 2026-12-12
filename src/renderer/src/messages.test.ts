@@ -142,6 +142,14 @@ const ALLOWED_LATIN = new Set([
   "iPhone",
   "iPad",
   "mini",
+  // 折叠屏设计稿（2026-12-12）：机型名原样照写——vivo X300 Pro / X Fold6、华为 Pura X Max
+  "vivo",
+  "X300",
+  "Pro",
+  "Max",
+  "Pura",
+  "X",
+  "Fold6",
   // 价格 · 能力图的分数出处（榜单名、数据集名、授权名、数据集版本号——署名义务，原样照写）
   "Arena",
   "arena.ai",

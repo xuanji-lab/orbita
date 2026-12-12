@@ -147,10 +147,19 @@ export const en = {
       state: { running: "Running", waiting: "Waiting for you", done: "Done", failed: "Error", idle: "Idle" },
     },
     stage: {
-      android: "Android",
-      "android-s": "Small Android",
-      ipad: "iPad mini",
       offline: "Disconnected",
+      /** The two screens of a foldable (figure captions) */
+      outer: "Folded · cover screen",
+      inner: "Open · inner screen",
+      devices: {
+        android: "Android",
+        "android-s": "Small Android",
+        x300pro: "vivo X300 Pro",
+        iphone: "iPhone 16 Pro Max",
+        fold: "vivo X Fold6",
+        wide: "Huawei Pura X Max",
+        ipad: "iPad mini",
+      },
       expanded: (name: string) => `${name} expanded`,
       screen: { pair: "Pairing", list: "Tasks", chat: "Conversation", overview: "Overview" },
       desktop: "Desktop, same theme",

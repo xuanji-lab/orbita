@@ -33,7 +33,10 @@ import {
   CHAT_STATES,
   MOBILE_SCENES,
   PAIR_STATES,
+  isInnerScreen,
+  screensOf,
   type ChatState,
+  type DeviceSize,
   type MobileDevice,
   type MobileOptions,
   type PairState,
@@ -85,11 +88,9 @@ interface Knobs {
   open: string | null;
 }
 
-const DEVICE_SIZE: Readonly<Record<MobileDevice, string>> = {
-  android: "412 × 915",
-  "android-s": "360 × 780",
-  ipad: "744 × 1133",
-};
+function labelOf(size: DeviceSize): string {
+  return `${size.width} × ${size.height}`;
+}
 
 function Stage(props: { options: MobileOptions }) {
   const { options } = props;
@@ -116,10 +117,22 @@ function Stage(props: { options: MobileOptions }) {
         ];
   const knobs: Knobs = { tall: options.tall, offline: options.offline, open: options.open };
   const first = shown[0];
+  // 折叠屏一块屏一台「设备」地画：合上的外屏、展开的内屏各是一个完整的外框，并排看开合前后内容怎么重排
+  const screens = shown.flatMap((item) =>
+    screensOf(options.device, options.fold).map((size, index) => ({ item, size, index })),
+  );
   return (
-    <main className="m-stage">
-      {shown.map((item) => (
-        <Figure key={JSON.stringify(item)} device={options.device} shown={item} knobs={knobs} />
+    <main className="m-stage" data-device={options.device}>
+      {screens.map(({ item, size, index }) => (
+        <Figure
+          key={JSON.stringify(item) + ":" + index}
+          device={options.device}
+          size={size}
+          inner={isInnerScreen(options.device, index)}
+          twoScreens={screens.length > 1}
+          shown={item}
+          knobs={knobs}
+        />
       ))}
       {options.compare && first !== undefined && first.screen !== "pair" && (
         <DesktopFigure theme={options.theme} open={first.screen === "chat" ? mobileChat(first.state).session : null} />
@@ -128,7 +141,14 @@ function Stage(props: { options: MobileOptions }) {
   );
 }
 
-function Figure(props: { device: MobileDevice; shown: Shown; knobs: Knobs }) {
+function Figure(props: {
+  device: MobileDevice;
+  size: DeviceSize;
+  inner: boolean;
+  twoScreens: boolean;
+  shown: Shown;
+  knobs: Knobs;
+}) {
   const t = useT();
   const { shown, knobs } = props;
   const state =
@@ -143,29 +163,51 @@ function Figure(props: { device: MobileDevice; shown: Shown; knobs: Knobs }) {
     knobs.open !== null && shown.screen === "list" ? t.mobile.stage.expanded(knobs.open.replace(/^ws-/, "")) : null,
     tall ? t.mobile.stage.tall : null,
   ].filter((item) => item !== null);
+  const { size, inner, twoScreens } = props;
+  // 图注一行读得完：设备 · 逻辑尺寸 · 合上 / 展开（折叠屏才有）· 哪一屏 · 状态
+  const caption = [
+    t.mobile.stage.devices[props.device],
+    labelOf(size),
+    twoScreens ? (inner ? t.mobile.stage.inner : t.mobile.stage.outer) : null,
+    t.mobile.stage.screen[shown.screen],
+    state,
+    ...extra,
+  ].filter((part) => part !== null).join(" · ");
   return (
-    <figure className="m-figure">
-      <figcaption className="m-caption">
-        {t.mobile.stage[props.device]} {DEVICE_SIZE[props.device]} · {t.mobile.stage.screen[shown.screen]} · {state}
-        {extra.map((item) => ` · ${item}`).join("")}
-      </figcaption>
-      <Device device={props.device} tall={tall}>
-        <PhoneApp device={props.device} shown={shown} knobs={knobs} />
+    <figure className="m-figure" data-two={twoScreens || undefined}>
+      <figcaption className="m-caption">{caption}</figcaption>
+      <Device size={size} inner={inner} tall={tall}>
+        <PhoneApp device={props.device} size={size} inner={inner} shown={shown} knobs={knobs} />
       </Device>
     </figure>
   );
 }
 
-/** 手机外框：状态栏（刘海安全区）+ 屏幕 + 手势条安全区。外框本身是预览道具，不是界面 */
-function Device(props: { device: MobileDevice; tall: boolean; children: React.ReactNode }) {
+/**
+ * 手机外框：状态栏（刘海安全区）+ 屏幕 + 手势条安全区。外框本身是预览道具，不是界面。
+ *
+ * 两层：外面 .m-frame 是容器（量这一块屏的宽高），里面 .m-device 才是外框与界面。
+ * 为什么要两层：容器查询只能改「容器的后代」，不能改容器自己——而分栏宽度、阅读宽度、顶栏高度这几条
+ * 规则写的是 .m-device 上的自定义属性。把容器套在外面，@container 里的 .m-device 规则才落得下来
+ * （实测：只挂一层时 min-width 那条「生效」是 React 按宽度判断的巧合，按高和按宽高比的三条全不生效）。
+ *
+ * 宽高直接取这一块屏的逻辑尺寸（内联在这里，因为它是「哪台设备」的事实，不是一条版式规则）。
+ */
+function Device(props: { size: DeviceSize; inner: boolean; tall: boolean; children: React.ReactNode }) {
   return (
-    <div className="m-device" data-device={props.device} data-tall={props.tall || undefined}>
-      <div className="m-statusbar" aria-hidden="true">
-        <span className="m-clock">{MOBILE_CLOCK}</span>
-      </div>
-      <div className="m-viewport">{props.children}</div>
-      <div className="m-gesture" aria-hidden="true">
-        <span />
+    <div
+      className="m-frame"
+      data-tall={props.tall || undefined}
+      style={{ width: props.size.width, height: props.size.height }}
+    >
+      <div className="m-device" data-inner={props.inner || undefined}>
+        <div className="m-statusbar" aria-hidden="true">
+          <span className="m-clock">{MOBILE_CLOCK}</span>
+        </div>
+        <div className="m-viewport">{props.children}</div>
+        <div className="m-gesture" aria-hidden="true">
+          <span />
+        </div>
       </div>
     </div>
   );
@@ -238,8 +280,17 @@ function unreadKind(row: MobileSession): boolean {
   return row.state === "done" || row.state === "failed";
 }
 
-function PhoneApp(props: { device: MobileDevice; shown: Shown; knobs: Knobs }) {
-  const { shown, knobs } = props;
+/**
+ * 手机应用。版式按**这一块屏的逻辑尺寸**走，不按设备 id 特判：
+ * - 窄竖屏（直板、折叠屏外屏）：一屏一页，清单 → 对话是推入；
+ * - 宽屏（宽 ≥ 720：iPad、X Fold6 内屏、Pura X Max 内屏）：左清单、右对话——与鸿蒙壳 AppShell 的
+ *   「lg 及以上分栏」同一条线（官方 vp 口径下 X Fold6 内屏是 md 档的近方屏，这里按像素宽取 720，
+ *   它 805 宽自然命中；真机上分栏与否以壳的断点为准，这里只画出来看效果）。
+ * 两个屏各自是独立的 Router 状态：合上时看的那条，展开后还是那条（开合连续靠「同一份选中态」，不靠重新导航）。
+ */
+function PhoneApp(props: { device: MobileDevice; size: DeviceSize; inner: boolean; shown: Shown; knobs: Knobs }) {
+  const { shown, knobs, size } = props;
+  const split = size.width >= 720;
   // 对话屏的清单（iPad 左栏）跟对话同一份数据：满载的对话配满载的清单，选中行才对得上
   const list = mobileList(
     shown.screen === "list"
@@ -254,7 +305,7 @@ function PhoneApp(props: { device: MobileDevice; shown: Shown; knobs: Knobs }) {
   const [viewed, setViewed] = useState<ReadonlySet<string>>(
     () => new Set(initialChat !== null && unreadKind(initialChat.session) ? [initialChat.session.id] : []),
   );
-  if (shown.screen === "pair") return <PairScreen state={shown.state} wide={props.device === "ipad"} />;
+  if (shown.screen === "pair") return <PairScreen state={shown.state} wide={split} />;
   const chatState: ChatState | null = shown.screen === "chat" ? shown.state : null;
   const offline = knobs.offline || chatState === "reconnecting";
   const open = (row: MobileSession, wsName: string | null) => {
@@ -271,7 +322,7 @@ function PhoneApp(props: { device: MobileDevice; shown: Shown; knobs: Knobs }) {
     />
   );
 
-  if (props.device === "ipad") {
+  if (split) {
     const empty = list.workspaces.length === 0 && list.loose.length === 0;
     return (
       <div className="m-split">
@@ -761,11 +812,21 @@ function ChatScreen(props: { chat: MobileChat; state: ChatState; offline: boolea
             </div>
           ))}
           <div className="glass-card m-composer">
+            {/*
+             * 单行占位：textarea 的 ::placeholder 会跟着折行，rows=1 的框只装得下一行，第二行被裁掉半个字
+             * （阔折叠外屏 459 宽、在跑时那句「回一句，这一轮跑完后发出」实测折成两行）。
+             * 这里换成一层只在草稿为空时显示的单行文字，超出宽度打省略号——占位是邀请，一行读得完就够。
+             */}
+            {draft === "" && !loading && (
+              <span className="m-ph" aria-hidden="true">
+                {placeholder}
+              </span>
+            )}
             <textarea
               className="m-input"
               rows={draft === "" ? 1 : 2}
               value={draft}
-              placeholder={placeholder}
+              aria-label={placeholder}
               disabled={loading}
               onChange={(event) => setDraft(event.target.value)}
             />

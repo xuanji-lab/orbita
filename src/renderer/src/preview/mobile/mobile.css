@@ -7,6 +7,20 @@
  * - --m-touch：触控目标的最小边长 44（手指，不是鼠标；桌面的 24 / 28 / 32 台阶在这里都太小）；
  * - --m-safe-top / --m-safe-bottom：刘海与手势条的安全区（实现时由 React Native 的 SafeAreaView 给真值）；
  * - --m-radius：外框圆角，属于预览道具，不是界面。
+ *
+ * 多尺寸（2026-12-12）：.m-frame 是容器（container-type: size），宽高由 MobilePreview 按这一块屏的
+ * 逻辑尺寸内联给出；.m-device 是它的子元素。**版式只看容器的宽、高、宽高比，不看是哪台设备**——所以同一套
+ * 规则同时管住直板
+ * （412×915、459×1021、440×956）、大折叠（X Fold6 外屏 392×886、内屏 805×744）、阔折叠
+ * （Pura X Max 外屏 459×672、内屏 939×664）与 iPad mini（744×1133）。真机上换一块屏就是容器变大变小，
+ * 规则不变。三档：
+ * - 单栏（默认）：窄竖屏。一屏一页，清单 → 对话是推入。
+ * - 分栏（宽 ≥ 720）：左清单、右对话。iPad（744）、X Fold6 内屏（744×805）、Pura X Max 内屏（939×664）命中——
+ *   与鸿蒙壳 AppShell「lg 及以上分栏」同一条线（官方 vp 口径下 Pura X Max 内屏是 lg，X Fold6 内屏是 md 近方屏；
+ *   预览按像素宽取 720，它 744 宽命中——真机上分栏与否以壳的断点为准，这里只画出来看效果）。
+ * - 横窗（宽高比 ≥ 1.25）：分栏之上再把清单收窄、正文的阅读宽度限住，不让一行字拉到七百多像素。
+ * 矮屏（高 < 720，Pura X Max 外屏 672、内屏 664）另有一条：顶栏与清单行各收一点，键盘弹起时输入台才不至于占掉半屏。
+ * 内屏上它与「横窗」叠在一起，两者给顶栏的值相同（触控高度本身），不互相打架。
  */
 
 .m-stage {
@@ -36,38 +50,44 @@
 
 /* ---- 外框 ------------------------------------------------------------- */
 
+/*
+ * 外框的宽高由 MobilePreview 按这一块屏的逻辑尺寸内联给 .m-frame（那是「哪台设备」的事实）；
+ * .m-frame 是容器，量自己的宽高；.m-device 是它的子元素，@container 里的规则改的就是它——
+ * 容器查询改不了容器自己，所以必须两层（见 MobilePreview 的 Device）。
+ */
+.m-frame {
+  position: relative;
+  flex: none;
+  width: 412px;
+  height: 915px;
+  container-type: size;
+  container-name: m;
+}
+
+.m-frame[data-tall] {
+  height: auto;
+  /* 整列：高度交给内容。size 容器要有确定高度，降成只量宽（整列只用来看清单，不涉及按高的两条规则） */
+  container-type: inline-size;
+}
+
 .m-device {
   --m-touch: 44px;
   --m-safe-top: 32px;
   --m-safe-bottom: 24px;
   --m-radius: 32px;
-  position: relative;
-  flex: none;
-  width: 412px;
-  height: 915px;
+  /* 下面三条由容器查询按尺寸改写（见文件末尾「多尺寸」），这里先给单栏竖屏的值 */
+  --m-nav: 320px;
+  --m-measure: none;
+  --m-bar: calc(var(--m-touch) + var(--space-3));
+  --m-row: calc(var(--m-touch) + var(--space-3));
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--m-radius);
   background: var(--color-bg-app);
-}
-
-.m-device[data-device="android-s"] {
-  width: 360px;
-  height: 780px;
-}
-
-.m-device[data-device="ipad"] {
-  --m-safe-top: 24px;
-  --m-safe-bottom: 20px;
-  --m-radius: 24px;
-  width: 744px;
-  height: 1133px;
-}
-
-.m-device[data-tall] {
-  height: auto;
 }
 
 .m-statusbar {
@@ -127,7 +147,7 @@
   scrollbar-width: none;
 }
 
-.m-device[data-tall] .m-scroll {
+.m-frame[data-tall] .m-scroll {
   overflow: visible;
 }
 
@@ -140,7 +160,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: calc(var(--m-touch) + var(--space-3));
+  min-height: var(--m-bar);
   padding: 0 var(--space-4);
 }
 
@@ -217,7 +237,7 @@
 }
 
 .m-row {
-  min-height: calc(var(--m-touch) + var(--space-3));
+  min-height: var(--m-row);
   padding-block: var(--space-2);
 }
 
@@ -319,13 +339,13 @@
   padding: var(--space-4);
 }
 
-/* ---- iPad：左清单、右对话 -------------------------------------------- */
+/* ---- 宽屏：左清单、右对话（iPad、折叠屏内屏）--------------------------- */
 
 .m-split {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: var(--m-nav) minmax(0, 1fr);
 }
 
 .m-split > .m-list .m-bar {
@@ -341,6 +361,18 @@
   padding-top: var(--space-4);
 }
 
+/*
+ * 横窗里还没选任务：纸面井直接顶到状态栏下面。上面那 56 的空气是给竖屏留的，横窗高度本来就紧
+ * （664），再让出一条就是华为适配清单里说的「留白」。空态那句仍左对齐在纸面井里（设计系统：空态永不居中），
+ * 右边空着是实话——还没选东西，没有东西可画。
+ */
+@container m (min-aspect-ratio: 5 / 4) {
+  .m-pane-empty .m-well {
+    margin-top: 0;
+    border-radius: 0;
+  }
+}
+
 /* ---- 对话：壳上的顶栏，下面是顶部圆角的纸面井，井底是输入台 ------------ */
 
 .m-chat-bar {
@@ -349,6 +381,14 @@
 
 .m-split .m-chat-bar {
   padding-left: var(--space-4);
+}
+
+/* 对话正文与输入台共用一条阅读宽度：宽屏上一行字不拉到七百多像素 */
+.m-transcript > *,
+.m-ledge > * {
+  width: var(--m-measure);
+  min-width: 0;
+  margin-inline: auto;
 }
 
 .m-back {
@@ -519,6 +559,32 @@
 }
 
 .m-input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+/*
+ * 单行占位层：压在 textarea 上面、不接事件（pointer-events: none，点下去还是落到输入框）。
+ * 位置与盒模型照着 .m-input 抄：左缘 = 输入台左内边距，右缘 = 右内边距 + 发送键 + 间距，
+ * 上下内边距与行高同 .m-input——两层文字才落在同一条基线上。字色同三级墨，所以看起来就是原来的占位，只是永远一行。
+ */
+.m-composer {
+  position: relative;
+}
+
+.m-ph {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--space-3);
+  right: calc(var(--space-1) + var(--m-touch) + var(--space-2));
+  box-sizing: border-box;
+  padding: var(--space-2-5) 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-ui);
   color: var(--color-text-tertiary);
 }
 
@@ -770,4 +836,76 @@
 .m-ov-off {
   font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
+}
+
+/* ---- 多尺寸：只看容器的宽、高、宽高比（头注有三档的说明）------------------ */
+
+/* 宽屏：左清单、右对话。iPad mini 竖屏 744、X Fold6 内屏 805、Pura X Max 内屏 939 都在这里 */
+@container m (min-width: 720px) {
+  .m-device {
+    --m-radius: 24px;
+  }
+}
+
+/* 平板与近方屏的内屏（竖向持握、宽高比 < 1.25）：清单 320，正文与输入台不限宽——扣掉清单后 424–460 的列宽正好 */
+@container m (min-width: 720px) and (max-aspect-ratio: 5 / 4) {
+  .m-device {
+    --m-nav: 320px;
+    --m-safe-top: 24px;
+    --m-safe-bottom: 20px;
+  }
+}
+
+/*
+ * 横窗（宽高比 ≥ 1.25）：Pura X Max 内屏 939×664。高度才是紧的那一边——
+ * - 清单收到 280，把宽度让给对话；
+ * - 正文与输入台限到 560 宽居中（一行约 40 个汉字）：不限的话一行 650+，眼睛回行会丢；
+ * - 顶栏收到触控高度本身（44），不多留那 12 的空气。
+ */
+@container m (min-aspect-ratio: 5 / 4) {
+  .m-device {
+    --m-nav: 280px;
+    --m-measure: 560px;
+    --m-bar: var(--m-touch);
+    --m-safe-top: 20px;
+    --m-safe-bottom: 16px;
+  }
+}
+
+/* 横窗里正文不居中而是靠左起（输入台也在同一条左缘上）：手指在右下角够得到发送键，视线不用来回找 */
+@container m (min-aspect-ratio: 5 / 4) {
+  .m-transcript > *,
+  .m-ledge > * {
+    margin-inline: 0 auto;
+  }
+}
+
+/*
+ * 矮屏（内容高 < 720）：Pura X Max 外屏 459×672——比直板宽 47、矮两百多。
+ * 直板上一屏放得下的四组，这里会滚；顶栏与记录行各收一点，把高度让给清单。
+ * 阔折叠内屏（664 高）也落在这里，和上面的「横窗」叠加：两者给顶栏的值一样，清单行只在非横窗时才收。
+ * 实现时（RN / ArkUI）对应的是：滑走时收起顶栏（华为对阔折叠外屏的官方建议）。
+ */
+@container m (max-height: 720px) {
+  .m-device {
+    --m-bar: var(--m-touch);
+    --m-row: var(--m-touch);
+    --m-safe-top: 28px;
+  }
+  .m-group-head {
+    padding-block: var(--space-3) 0;
+  }
+  .m-row {
+    padding-block: 0;
+  }
+}
+
+/* 横窗里的清单行不收：左栏 280 宽的清单本来就窄，行再变矮就只剩一行字的高度，两行的记录行放不下 */
+@container m (max-height: 720px) and (min-aspect-ratio: 5 / 4) {
+  .m-device {
+    --m-row: calc(var(--m-touch) + var(--space-3));
+  }
+  .m-row {
+    padding-block: var(--space-2);
+  }
 }
