@@ -318,7 +318,7 @@ export function IconLab() {
 
         <div className="icon-lab-controls set-page">
           <SettingGroup label="眼神">
-            <SettingRow name="基础眼型" info="眼型只是起点；右侧预览随所有滑杆实时重画。">
+            <SettingRow name="基础眼型" info="眼型只是起点；预览随所有滑杆实时重画。">
               <div className="aic-tiles aic-eyes icon-lab-eyes">
                 {EYES.map(({ value, label }) => (
                   <button key={value} type="button" className="aic-tile" aria-pressed={config.eye === value} title={label} onClick={() => patch({ eye: value })}>
@@ -380,7 +380,17 @@ export function IconLab() {
               <LabRange label="高光垂直位置" value={config.adjust.highlightY} {...HORIZON_RANGES.highlightY} disabled={!supportsEyeHighlight(config.eye)} format={(v) => v.toFixed(2)} onChange={(highlightY) => patchAdjust({ highlightY })} />
               <LabRange label="光照方向" info="裁切球冠不会改变光向。" value={config.lightDirection} {...HORIZON_RANGES.lightDirection} format={(v) => `${v}°`} onChange={(lightDirection) => patch({ lightDirection })} />
               <LabRange label="球冠高度" value={config.cap} {...HORIZON_RANGES.cap} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
-              <LabRange label="自然星空 seed" value={config.seed} min={1} max={999999} step={1} format={(v) => String(Math.round(v))} onChange={(seed) => patch({ seed: Math.round(seed) })} />
+              <LabRange
+                label="自然星空 seed"
+                info={config.sky === "natural" ? "自然星点按 seed 确定性生成，可复制参数重现。" : "仅自然星点可调整；切到北斗时由七点结构决定"}
+                value={config.seed}
+                min={1}
+                max={999999}
+                step={1}
+                disabled={config.sky !== "natural"}
+                format={(v) => String(Math.round(v))}
+                onChange={(seed) => patch({ seed: Math.round(seed) })}
+              />
             </div>
           </details>
 
