@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { QuoteToolbar, type QuoteCandidate } from "../../shell/QuoteToolbar";
+import { createQuoteSelectionGuard, isTranscriptSelection } from "./quote-selection-guard.ts";
 import type { ToolTranscriptItem, TranscriptItem } from "@earendil-works/pi-protocol";
 import { QueueStrip } from "./QueueStrip";
 import { ChannelHoldBar } from "./ChannelHoldBar";
@@ -577,6 +578,10 @@ function highlightQuote(pane: HTMLElement, messageId: string, text: string, beha
  * - 监听挂在 document 上、判断时再看是不是本面板：首页没有转录容器，挂在转录根上的话
  *   从首页进聊天页之后监听就不在了。主槽与抽屉各自只认落在自己面板里的选区。
  * - 按下浮层时 preventDefault，选区不丢；在别处按下、滚动都收起浮层。
+ * - **划选只在浮条挂着的时候有效**（quote-selection-guard.ts）：浮条一收，或左键在浮条以外的
+ *   任何地方按下，选区当刻清掉。留在页面上的划选会让浏览器在松开鼠标时走一条「强制重算
+ *   样式与布局」的内部路径，那一刻文档若不干净，渲染进程会被内部断言打死——窗口全灰、
+ *   只能重启（2026-12-11 实机崩溃：划选后去右栏点页签，同一路径复现 5 次）。
  */
 function QuoteSelectionLayer(props: {
   paneRef: React.RefObject<HTMLDivElement | null>;
@@ -591,14 +596,36 @@ function QuoteSelectionLayer(props: {
   const transcriptRef = useRef(props.transcript);
   transcriptRef.current = props.transcript;
   const { paneRef } = props;
+  const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
+  /** 输入框、文档编辑器这类正在编辑的地方：里面的选区不归转录划选管 */
+  const EDITABLE_SELECTOR = "input, textarea, [contenteditable]:not([contenteditable=\"false\"]), [role=\"textbox\"]";
+  /** 转录正文里此刻有没有留着一段没折叠的划选（输入框里的选区不算；判定见 isTranscriptSelection） */
+  const hasTranscriptSelection = useCallback((): boolean => {
+    const pane = paneRef.current;
+    const selection = window.getSelection();
+    if (pane === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed) return false;
+    const describe = (node: Node | null): { inPane: boolean; editable: boolean } => ({
+      inPane: node !== null && pane.contains(node),
+      editable: (node instanceof Element ? node : node?.parentElement)?.closest(EDITABLE_SELECTOR) != null,
+    });
+    // 焦点在输入框 / 编辑器里时，页面的选区就是它自己的选区
+    const focusEditable = document.activeElement?.closest(EDITABLE_SELECTOR) != null;
+    return isTranscriptSelection([describe(selection.anchorNode), describe(selection.focusNode)], focusEditable);
+  }, [paneRef]);
+  const [guard] = useState(() => createQuoteSelectionGuard({ clearSelection, hasTranscriptSelection }));
 
   useEffect(() => {
     let timer: number | undefined;
+    /** 浮条收起：开着的话连选区一起清 */
+    const dismiss = (): void => {
+      setCandidate(null);
+      guard.dismiss();
+    };
     const capture = (): void => {
       const pane = paneRef.current;
       const selection = window.getSelection();
       if (pane === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const range = selection.getRangeAt(0);
@@ -606,16 +633,17 @@ function QuoteSelectionLayer(props: {
         (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-quote-id]") ?? null;
       const block = blockOf(range.startContainer);
       if (block === null || block !== blockOf(range.endContainer) || !pane.contains(block)) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const role = block.dataset["quoteRole"] === "user" ? "user" : "assistant";
       const quote = quoteFromSelection(transcriptRef.current, block.dataset["quoteId"] ?? "", role, selection.toString());
       if (quote === null) {
-        setCandidate(null);
+        dismiss();
         return;
       }
       const rect = range.getBoundingClientRect();
+      guard.captured();
       setCandidate({ quote, raw: selection.toString(), x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
     };
     const schedule = (event: Event): void => {
@@ -633,9 +661,12 @@ function QuoteSelectionLayer(props: {
     };
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Element && event.target.closest("[data-quote-popover]") !== null) return;
+      // 别处按下：当刻清掉划选（同步的，不等这一拍的状态更新落下去）——松开鼠标时页面上
+      // 就没有选区了，浏览器那条会崩的路走不到
       setCandidate(null);
+      guard.pressedElsewhere(event.button);
     };
-    const onScroll = (): void => setCandidate(null);
+    const onScroll = (): void => dismiss();
     document.addEventListener("pointerup", schedule);
     document.addEventListener("keyup", onKeyUp);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -648,15 +679,18 @@ function QuoteSelectionLayer(props: {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("scroll", onScroll, true);
     };
-  }, [paneRef]);
+  }, [paneRef, guard]);
 
-  const dismiss = useCallback(() => setCandidate(null), []);
-  const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
+  /** 浮条自己收起（复制后约一秒 / 摘抄后一拍半）：与滚动走同一条收起路径 */
+  const dismissToolbar = useCallback((): void => {
+    setCandidate(null);
+    guard.dismiss();
+  }, [guard]);
   if (candidate === null) return null;
   return (
     <QuoteToolbar
       candidate={candidate}
-      onDismiss={dismiss}
+      onDismiss={dismissToolbar}
       onClearSelection={clearSelection}
       {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
       {...(props.onExcerpt === undefined ? {} : { onExcerpt: props.onExcerpt })}
