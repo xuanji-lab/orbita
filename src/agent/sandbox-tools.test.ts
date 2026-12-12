@@ -55,10 +55,10 @@ const setup = (allowNetwork = true, networkControlled = true, uiLanguage: "zh" |
 };
 
 describe("sandbox_* 工具注册", () => {
-  test("十个工具一个不少，名字与导出清单一致", () => {
+  test("十六个工具一个不少，名字与导出清单一致", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...SANDBOX_BROWSER_TOOL_NAMES].sort());
-    assert.equal(SANDBOX_BROWSER_TOOL_NAMES.length, 10);
+    assert.equal(SANDBOX_BROWSER_TOOL_NAMES.length, 16);
   });
 
   test("只读桶：observe / extract / screenshot / wait 是读件；navigate / click / type / upload / download / tabs 是写件", () => {
@@ -72,6 +72,12 @@ describe("sandbox_* 工具注册", () => {
       "sandbox_upload",
       "sandbox_download",
       "sandbox_tabs",
+      "sandbox_key",
+      "sandbox_reload",
+      "sandbox_scroll",
+      "sandbox_select",
+      "sandbox_dialog",
+      "sandbox_pdf",
     ]) {
       assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes(name), false, name);
     }
@@ -236,6 +242,37 @@ describe("sandbox_* → computerUseRequest", () => {
       index: 2,
     });
     await assert.rejects(run("sandbox_tabs", { op: "close" }), /op must be/);
+  });
+
+  test("PR5：key / scroll / select / dialog / pdf 的参数映射与校验", async () => {
+    const { requestOf, run } = setup();
+    assert.deepEqual(await requestOf("sandbox_key", { key: "Control+A", repeat: 99 }), {
+      action: "sandbox-key",
+      key: "Control+A",
+      repeat: 20,
+    });
+    assert.deepEqual(await requestOf("sandbox_scroll", { selector: "#list", deltaY: -300 }), {
+      action: "sandbox-scroll",
+      selector: "#list",
+      deltaY: -300,
+    });
+    assert.deepEqual(await requestOf("sandbox_select", { selector: "#country", label: "China" }), {
+      action: "sandbox-select",
+      selector: "#country",
+      label: "China",
+    });
+    assert.deepEqual(await requestOf("sandbox_dialog", { perform: "input", text: "yes" }), {
+      action: "sandbox-dialog",
+      perform: "input",
+      text: "yes",
+    });
+    assert.deepEqual(await requestOf("sandbox_pdf", { fileName: "report" }), {
+      action: "sandbox-pdf",
+      fileName: "report",
+    });
+    await assert.rejects(run("sandbox_select", { selector: "#s" }), /value, label or index/);
+    await assert.rejects(run("sandbox_pdf", { fileName: "../evil.pdf" }), /plain file name/);
+    await assert.rejects(run("sandbox_dialog", { perform: "explode" }), /accept, dismiss, input or policy/);
   });
 
   test("失败回执翻成工具错误（pi 侧 throw），错误原话不吞", async () => {

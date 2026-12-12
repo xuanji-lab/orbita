@@ -51,6 +51,12 @@ export const SANDBOX_BROWSER_TOOL_NAMES = [
   "sandbox_upload",
   "sandbox_download",
   "sandbox_tabs",
+  "sandbox_key",
+  "sandbox_reload",
+  "sandbox_scroll",
+  "sandbox_select",
+  "sandbox_dialog",
+  "sandbox_pdf",
 ] as const;
 
 /**
@@ -269,6 +275,16 @@ export function createSandboxBrowserTools(
           type: "string",
           description: "CSS selector from sandbox_observe, e.g. \"#submit\" or \"button:nth-of-type(2)\".",
         },
+        double: { type: "boolean", description: "Double-click instead of a single click. Defaults to false." },
+        hover: {
+          type: "boolean",
+          description: "Only move the pointer over the element (no press), e.g. to open hover menus. Defaults to false.",
+        },
+        button: {
+          type: "string",
+          enum: ["left", "right", "middle"],
+          description: "Mouse button. Defaults to left; use right for context menus.",
+        },
         element: ELEMENT_PARAM,
       },
       required: ["selector"],
@@ -277,12 +293,26 @@ export function createSandboxBrowserTools(
       const args = (params ?? {}) as Record<string, unknown>;
       const selector = requiredSelector(args, ui);
       const element = optionalString(args["element"]);
+      const button = args["button"];
+      if (button !== undefined && button !== "left" && button !== "right" && button !== "middle") {
+        throw new Error("button must be left, right or middle.");
+      }
       const result = await call(
-        { action: "sandbox-click", selector, ...(element === undefined ? {} : { element }) },
+        {
+          action: "sandbox-click",
+          selector,
+          ...(button === undefined ? {} : { button }),
+          ...(args["double"] === true ? { double: true } : {}),
+          ...(args["hover"] === true ? { hover: true } : {}),
+          ...(element === undefined ? {} : { element }),
+        },
         signal,
       );
       return writeOnly(result, "sandbox-click", {
         selector,
+        ...(button === undefined ? {} : { button }),
+        ...(args["double"] === true ? { double: true } : {}),
+        ...(args["hover"] === true ? { hover: true } : {}),
         ...(element === undefined ? {} : { element }),
       });
     },
@@ -582,10 +612,270 @@ export function createSandboxBrowserTools(
     },
   };
 
+  const keyTool: ToolDefinition = {
+    name: "sandbox_key",
+    label: "sandbox_key",
+    description:
+      SCOPE +
+      BUSY +
+      "Press a key or key combination on the page (Enter, Tab, Escape, ArrowDown, Control+A, " +
+      "ControlOrMeta+A, Shift+Tab …). It goes to the focused element. Use sandbox_type to enter text; use this " +
+      "for keys that are not text (submit, move through a list, select-all, shortcuts). " +
+      CONSEQUENCES +
+      " " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        key: {
+          type: "string",
+          description: "Key name, modifiers joined by \"+\": Enter, Tab, Control+A, ArrowDown.",
+        },
+        repeat: { type: "number", description: "Press it this many times (1-20). Defaults to 1." },
+      },
+      required: ["key"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const key = optionalString(args["key"]);
+      if (key === undefined) throw new Error(ui.vldKeyRequired);
+      const repeat = numberOf(args["repeat"]);
+      const result = await call(
+        {
+          action: "sandbox-key",
+          key,
+          ...(repeat === undefined ? {} : { repeat: Math.min(20, Math.max(1, Math.round(repeat))) }),
+        },
+        signal,
+      );
+      return writeOnly(result, "sandbox-key", { key, ...(repeat === undefined ? {} : { repeat }) });
+    },
+  };
+
+  const reload: ToolDefinition = {
+    name: "sandbox_reload",
+    label: "sandbox_reload",
+    description:
+      SCOPE +
+      BUSY +
+      "Reload the current page and wait for it to finish loading. After a reload every selector from before is " +
+      "gone — call sandbox_observe again. Set ignoreCache to bypass the HTTP cache. " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        ignoreCache: { type: "boolean", description: "Reload bypassing the cache. Defaults to false." },
+      },
+      required: [],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const result = await call(
+        { action: "sandbox-reload", ...(args["ignoreCache"] === true ? { ignoreCache: true } : {}) },
+        signal,
+      );
+      return textOnly(result);
+    },
+  };
+
+  const scroll: ToolDefinition = {
+    name: "sandbox_scroll",
+    label: "sandbox_scroll",
+    description:
+      SCOPE +
+      BUSY +
+      "Scroll the page with a real wheel event. Pass a selector to scroll with the pointer over that element, or " +
+      "leave it out to scroll at the viewport centre. deltaY is in CSS pixels; positive scrolls down. " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "Optional: scroll with the pointer over this element." },
+        deltaY: { type: "number", description: "Vertical scroll in CSS pixels; positive scrolls down." },
+        deltaX: { type: "number", description: "Horizontal scroll in CSS pixels; positive scrolls right." },
+      },
+      required: ["deltaY"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const deltaY = numberOf(args["deltaY"]);
+      if (deltaY === undefined) throw new Error(ui.vldDeltaRequired);
+      const deltaX = numberOf(args["deltaX"]);
+      const selector = optionalString(args["selector"]);
+      const result = await call(
+        {
+          action: "sandbox-scroll",
+          deltaY: Math.round(deltaY),
+          ...(deltaX === undefined ? {} : { deltaX: Math.round(deltaX) }),
+          ...(selector === undefined ? {} : { selector }),
+        },
+        signal,
+      );
+      return textOnly(result);
+    },
+  };
+
+  const select: ToolDefinition = {
+    name: "sandbox_select",
+    label: "sandbox_select",
+    description:
+      SCOPE +
+      BUSY +
+      "Choose an option in a native <select> dropdown by value, visible label or zero-based index; it dispatches " +
+      "input and change. For custom (div-based) dropdowns use sandbox_click instead. Call sandbox_observe after " +
+      "to see the page react. " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        selector: { type: "string", description: "CSS selector of the <select> element." },
+        value: { type: "string", description: "Option value to select." },
+        label: { type: "string", description: "Visible option text to select (exact match after trimming)." },
+        index: { type: "number", description: "Zero-based option index." },
+      },
+      required: ["selector"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const selector = requiredSelector(args, ui);
+      const value = optionalString(args["value"]);
+      const label = optionalString(args["label"]);
+      const index = numberOf(args["index"]);
+      if (value === undefined && label === undefined && index === undefined) {
+        throw new Error(ui.vldSelectNeedsChoice);
+      }
+      const result = await call(
+        {
+          action: "sandbox-select",
+          selector,
+          ...(value === undefined ? {} : { value }),
+          ...(label === undefined ? {} : { label }),
+          ...(index === undefined ? {} : { index: Math.round(index) }),
+        },
+        signal,
+      );
+      return writeOnly(result, "sandbox-select", {
+        selector,
+        ...(value === undefined ? {} : { value }),
+        ...(label === undefined ? {} : { label }),
+        ...(index === undefined ? {} : { index: Math.round(index) }),
+      });
+    },
+  };
+
+  const dialog: ToolDefinition = {
+    name: "sandbox_dialog",
+    label: "sandbox_dialog",
+    description:
+      SCOPE +
+      BUSY +
+      "Handle a JavaScript dialog (alert / confirm / prompt / beforeunload). By default dialogs are handled " +
+      "automatically so the page cannot hang (prompt is dismissed without input); if you need to type into a " +
+      "prompt, first call perform=policy with auto=false, trigger the dialog again, then perform=input with text. " +
+      "The receipt reports the dialog type, message and whether it was handled; prompt text is never echoed. " +
+      CONSEQUENCES +
+      " " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        perform: {
+          type: "string",
+          enum: ["accept", "dismiss", "input", "policy"],
+          description: "accept / dismiss / input handle the current dialog; policy changes the automatic mode.",
+        },
+        text: { type: "string", description: "prompt answer for perform=input. Never echoed back." },
+        auto: {
+          type: "boolean",
+          description: "With perform=policy: true (default) handles dialogs automatically, false waits for you.",
+        },
+      },
+      required: ["perform"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const perform = args["perform"];
+      if (perform !== "accept" && perform !== "dismiss" && perform !== "input" && perform !== "policy") {
+        throw new Error("perform must be accept, dismiss, input or policy.");
+      }
+      const text = typeof args["text"] === "string" ? args["text"] : undefined;
+      if (perform === "input" && text === undefined) throw new Error(ui.vldTextRequired);
+      const result = await call(
+        {
+          action: "sandbox-dialog",
+          perform,
+          ...(text === undefined ? {} : { text }),
+          ...(typeof args["auto"] === "boolean" ? { auto: args["auto"] } : {}),
+        },
+        signal,
+      );
+      return textOnly(result);
+    },
+  };
+
+  const pdf: ToolDefinition = {
+    name: "sandbox_pdf",
+    label: "sandbox_pdf",
+    description:
+      SCOPE +
+      BUSY +
+      "Print the current page to a PDF in the sandbox's mapped download folder and return the host path. Use " +
+      "read_pdf on that path. fileName must be a plain name (no path separators); .pdf is appended. " +
+      UNTRUSTED,
+    parameters: {
+      type: "object",
+      properties: {
+        dir: {
+          type: "string",
+          description: "Optional sub-folder under downloads (letters, digits, dot, dash, underscore).",
+        },
+        fileName: { type: "string", description: "Optional plain file name; defaults to page-<timestamp>.pdf." },
+        landscape: { type: "boolean", description: "Landscape orientation. Defaults to false." },
+        printBackground: { type: "boolean", description: "Print background graphics. Defaults to true." },
+      },
+      required: [],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const dir = optionalString(args["dir"]);
+      const fileName = optionalString(args["fileName"]);
+      if (fileName !== undefined && /[\\/:*?"<>|]/.test(fileName)) throw new Error(ui.vldPdfFileName);
+      const result = await call(
+        {
+          action: "sandbox-pdf",
+          ...(dir === undefined ? {} : { dir }),
+          ...(fileName === undefined ? {} : { fileName }),
+          ...(args["landscape"] === true ? { landscape: true } : {}),
+          ...(args["printBackground"] === false ? { printBackground: false } : {}),
+        },
+        signal,
+        BROKER_TIMEOUT_MS + 15_000,
+      );
+      return textOnly(result);
+    },
+  };
+
   // 出网确实被关掉时，把「这是设置，不是网站」拼到**每个**描述的末尾（一处拼漏，模型就可能
   // 在那个工具上把一个设置的错当成网站的错）；开关关着但后端断不了网时拼的是另一句短话。
   // 开着时 note 是空串、原样返回（零变化）
-  const tools = [navigate, observe, click, type, extract, wait, screenshot, upload, download, tabs];
+  const tools = [
+    navigate,
+    observe,
+    click,
+    type,
+    extract,
+    wait,
+    screenshot,
+    upload,
+    download,
+    tabs,
+    keyTool,
+    reload,
+    scroll,
+    select,
+    dialog,
+    pdf,
+  ];
   const note = sandboxNetworkNote(network);
   return note === ""
     ? tools

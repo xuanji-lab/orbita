@@ -28,7 +28,39 @@ export interface ComputerUseReceiptTexts {
   /** 一条可交互元素 */
   rcptElementLine(tag: string, role: string, editable: boolean, selector: string, label: string, x: number, y: number): string;
   rcptClickDone(tag: string, label: string, selector: string, x: string, y: string, url: string): string;
+  /** PR5：右键 / 中键 / 双击 / 悬停的点击回执（action = right / middle / double / hover） */
+  rcptClickVariant(action: string, tag: string, label: string, selector: string, x: string, y: string, url: string): string;
+  /** PR5：按键回执（key 是模型给的键名，times > 1 时说明连按） */
+  rcptPageKeySent(key: string, times: number): string;
+  /** PR5：页面重新加载完成 */
+  rcptReloaded(ms: string): string;
+  /** PR5：页面滚动（deltaY 为正向下，where 是「元素 selector」或「视口」） */
+  rcptPageScrolled(deltaY: number, where: string): string;
+  /** 滚动的落点是视口中心（而不是某个元素） */
+  rcptScrollViewport: string;
+  /** PR5：原生 select 选完一项（value 是要提交的值，label 是页面上显示的文本） */
+  rcptSelectDone(selector: string, value: string, label: string): string;
+  /** PR5：JS 对话框被处理（type = alert / confirm / prompt / beforeunload） */
+  rcptDialogHandled(type: string, message: string, action: string): string;
+  /** PR5：命令路上自动处理了一个对话框（拼在 click / navigate 回执后面） */
+  rcptDialogAutoNote(type: string, message: string, action: string): string;
+  /** PR5：手动模式下对话框仍挂着（页面被它挡住，等 sandbox_dialog 处理） */
+  rcptDialogPendingNote(type: string, message: string): string;
+  /** PR5：当前没有对话框，也没有最近处理过的 */
+  rcptDialogNone: string;
+  /** PR5：策略已切换（auto=true 自动处理，false 停住等人处理） */
+  rcptDialogPolicy(auto: boolean): string;
+  /** PR5：printToPDF 完成 */
+  rcptPdfDone(path: string, bytes: string): string;
+  /** PDF 回执带回了文件名，但宿主映射目录里没看到它 */
+  rcptPdfMissing(hostDir: string): string;
+  /** PR5：下载还在进行，没有在期限内等到 completed */
+  rcptDownloadStillRunning(seconds: number): string;
   rcptTypeDone(chars: number, selector: string, appended: boolean, fieldChars: number | undefined, submitted: boolean): string;
+  /** PR5：读回长度与请求一致（交付档位升为 confirmed 的那一句） */
+  rcptTypeConfirmed(fieldChars: number): string;
+  /** PR5：读回长度与请求不一致（可能被页面格式化 / 提交后跳转） */
+  rcptTypeMismatch(fieldChars: number, expected: number): string;
   rcptExtractNoText: string;
   rcptExtractNothingMatched: string;
   rcptExtractTotal(total: number): string;
@@ -161,6 +193,10 @@ export interface ComputerUseReceiptTexts {
   vldPathRequired: string;
   vldWaitNeedsSelectorOrMs: string;
   vldTabsOp: string;
+  /** PR5：sandbox_select 必须给 value / label / index 之一 */
+  vldSelectNeedsChoice: string;
+  /** PR5：PDF 文件名必须是一个单纯文件名 */
+  vldPdfFileName: string;
   rcptBrowserShotMissingImage: string;
   rcptNeedsScreenshot: string;
   rcptWindowOrHwnd: string;
@@ -246,6 +282,52 @@ const ZH: ComputerUseReceiptTexts = {
   rcptClickDone: (tag, label, selector, x, y, url) =>
     `已点击 ${tag === "" ? "这个元素" : `<${tag}>`}${label === "" ? "" : `「${label}」`}（选择器 ${selector}），` +
     `位置 (${x}, ${y})。页面现在在 ${url}。用 sandbox_observe 看看变了什么——点击之前拿到的选择器可能已经匹配不上了。`,
+  rcptClickVariant: (action, tag, label, selector, x, y, url) => {
+    const verb =
+      action === "right"
+        ? "右键点击"
+        : action === "middle"
+          ? "中键点击"
+          : action === "double"
+            ? "双击"
+            : action === "hover"
+              ? "悬停到"
+              : "点击";
+    return (
+      `已${verb} ${tag === "" ? "这个元素" : `<${tag}>`}${label === "" ? "" : `「${label}」`}（选择器 ${selector}），` +
+      `位置 (${x}, ${y})。页面现在在 ${url}。用 sandbox_observe 看看变了什么。`
+    );
+  },
+  rcptPageKeySent: (key, times) =>
+    `已在页面上按下 ${key}${times > 1 ? `，连按 ${times} 次` : ""}。用 sandbox_observe 看页面反应；` +
+    "组合键（Ctrl+A / ControlOrMeta+A 等）落到当前聚焦的元素上。",
+  rcptReloaded: (ms) => `已重新加载当前页${ms === "" ? "" : `，用时 ${ms}`}。用 sandbox_observe 看新页面（旧选择器全部失效）。`,
+  rcptPageScrolled: (deltaY, where) =>
+    `已在${where}滚动 ${deltaY}（正值向下）。用 sandbox_observe 看新位置上的元素——选择器仍然有效，坐标会变。`,
+  rcptScrollViewport: "页面视口中心",
+  rcptSelectDone: (selector, value, label) =>
+    `已选中 ${selector} 里的「${label === "" ? value : label}」（value=${value}），并派发了 input + change 事件。` +
+    "用 sandbox_observe 或 sandbox_wait 看页面反应。",
+  rcptDialogHandled: (type, message, action) =>
+    `对话框（${type}）已${action === "dismiss" ? "取消" : "接受"}${message === "" ? "" : `：${message}`}。` +
+    "如果它阻塞了页面，现在已恢复；继续之前先 sandbox_observe 看当前状态。",
+  rcptDialogAutoNote: (type, message, action) =>
+    ` 页面弹出了 ${type} 对话框${message === "" ? "" : `「${message}」`}，已自动${action === "dismiss" ? "取消" : "接受"}（否则页面会卡住）。`,
+  rcptDialogPendingNote: (type, message) =>
+    ` 页面弹出了 ${type} 对话框${message === "" ? "" : `「${message}」`}，正**等你处理**（手动模式，页面被它挡住）：` +
+    "用 sandbox_dialog 的 accept / dismiss / input。",
+  rcptDialogNone: "当前没有打开的 JS 对话框（也没有最近处理过的）。如果页面看起来卡住，先 sandbox_screenshot 看一眼。",
+  rcptDialogPolicy: (auto) =>
+    auto
+      ? "之后弹出的 alert / confirm / prompt 会自动处理（prompt 无输入时取消），页面不会卡住。"
+      : "之后的对话框会停住等你：用 sandbox_dialog 的 accept / dismiss / input 处理当前这一个。",
+  rcptPdfDone: (path, bytes) =>
+    `已把当前页打印成 PDF（${bytes}）：${path}。用 read_pdf 直接读它；标题与页面内容都在里面。`,
+  rcptPdfMissing: (hostDir) =>
+    `PDF 已经写进沙箱，但宿主这边的映射目录（${hostDir}）里还没看到它：映射同步可能落后，稍等再列一次目录。`,
+  rcptDownloadStillRunning: (seconds) =>
+    `下载在 ${seconds} 秒内没有完成（大文件还在写）。这不是完成：等它写完后到下载目录里找文件，` +
+    "或者再点一次链接重新下载；不要拿半成品当结果。",
   rcptTypeDone: (chars, selector, appended, fieldChars, submitted) =>
     `已向 ${selector} 输入 ${chars} 个字符${appended ? "（追加，旧内容保留）" : ""}。` +
     (fieldChars === undefined || fieldChars < 0
@@ -253,6 +335,11 @@ const ZH: ComputerUseReceiptTexts = {
       : `输入框现在装着 ${fieldChars} 个字符（内容不回显）。`) +
     (submitted ? "已按回车提交。" : "") +
     " 用 sandbox_observe（或用 sandbox_wait 等下一页）看结果。",
+  rcptTypeConfirmed: (fieldChars) =>
+    ` 读回核对：控件里的字符数（${fieldChars}）与请求完全一致，输入已确认生效。`,
+  rcptTypeMismatch: (fieldChars, expected) =>
+    ` 读回核对：控件里现在是 ${fieldChars} 个字符，请求是 ${expected} 个——页面可能重排了内容或提交后已跳转；` +
+    "先 sandbox_observe 看一眼再决定要不要重输。",
   rcptExtractNoText: "页面上没有可见文字（可能还在加载——试试 sandbox_wait）。",
   rcptExtractNothingMatched: "（没有匹配到文字）",
   rcptExtractTotal: (total) => `[共 ${total} 个字符]`,
@@ -435,6 +522,8 @@ const ZH: ComputerUseReceiptTexts = {
   vldPathRequired: "path 是必填的（要上传的宿主机文件路径）。",
   vldWaitNeedsSelectorOrMs: "给 selector，或者给 ms 只等时间。两者都不给就没有可等的东西。",
   vldTabsOp: "op 只能是 \"list\" 或 \"switch\"。",
+  vldSelectNeedsChoice: "sandbox_select 需要 value、label 或 index 之一：要选哪一项。",
+  vldPdfFileName: "fileName 只能是单纯文件名（不能带路径分隔符或 ..），扩展名 .pdf 会自动补上。",
   rcptBrowserShotMissingImage: "sandbox-screenshot 回执里没有图（主进程与契约不一致）。",
   vldSetValueNeedsValue: "setValue 需要 value：要写进控件里的文本（空串 = 清空）。",
   rcptNeedsScreenshot: "先调一次 computer_screenshot：没有它就没有可供换算的图像坐标。",
@@ -471,6 +560,57 @@ const EN: ComputerUseReceiptTexts = {
     `Clicked ${tag === "" ? "the element" : `<${tag}>`}${label === "" ? "" : ` "${label}"`} ` +
     `(selector ${selector}) at (${x}, ${y}). The page is now at ${url}. Call sandbox_observe to see what ` +
     "changed — selectors from before the click may no longer match.",
+  rcptClickVariant: (action, tag, label, selector, x, y, url) => {
+    const verb =
+      action === "right"
+        ? "Right-clicked"
+        : action === "middle"
+          ? "Middle-clicked"
+          : action === "double"
+            ? "Double-clicked"
+            : action === "hover"
+              ? "Hovered over"
+              : "Clicked";
+    return (
+      `${verb} ${tag === "" ? "the element" : `<${tag}>`}${label === "" ? "" : ` "${label}"`} ` +
+      `(selector ${selector}) at (${x}, ${y}). The page is now at ${url}. Call sandbox_observe to see what changed.`
+    );
+  },
+  rcptPageKeySent: (key, times) =>
+    `Pressed ${key} on the page${times > 1 ? ` ${times} times` : ""}. Call sandbox_observe to see the reaction; ` +
+    "combinations (Ctrl+A / ControlOrMeta+A …) go to the focused element.",
+  rcptReloaded: (ms) =>
+    `Reloaded the current page${ms === "" ? "" : ` in ${ms}`}. Call sandbox_observe for the new page (old selectors are gone).`,
+  rcptPageScrolled: (deltaY, where) =>
+    `Scrolled ${deltaY} at ${where} (positive scrolls down). Call sandbox_observe for the elements now in view — ` +
+    "selectors still work, coordinates change.",
+  rcptScrollViewport: "the viewport centre",
+  rcptSelectDone: (selector, value, label) =>
+    `Selected "${label === "" ? value : label}" (value=${value}) in ${selector} and dispatched input + change. ` +
+    "Call sandbox_observe or sandbox_wait to see the page react.",
+  rcptDialogHandled: (type, message, action) =>
+    `The ${type} dialog was ${action === "dismiss" ? "dismissed" : "accepted"}` +
+    `${message === "" ? "" : `: ${message}`}. If it blocked the page, that has cleared — sandbox_observe before continuing.`,
+  rcptDialogAutoNote: (type, message, action) =>
+    ` A ${type} dialog${message === "" ? "" : ` ("${message}")`} appeared and was automatically ` +
+    `${action === "dismiss" ? "dismissed" : "accepted"} so the page would not hang.`,
+  rcptDialogPendingNote: (type, message) =>
+    ` A ${type} dialog${message === "" ? "" : ` (\"${message}\")`} is waiting for you (manual mode, the page is ` +
+    "blocked by it): handle it with sandbox_dialog accept / dismiss / input.",
+  rcptDialogNone:
+    "There is no open JS dialog right now (and none was handled recently). If the page looks stuck, sandbox_screenshot first.",
+  rcptDialogPolicy: (auto) =>
+    auto
+      ? "From now on alert / confirm / prompt are handled automatically (prompt is dismissed without input) so the page cannot hang."
+      : "From now on dialogs wait for you: use sandbox_dialog accept / dismiss / input to handle the current one.",
+  rcptPdfDone: (path, bytes) =>
+    `Printed the current page to PDF (${bytes}): ${path}. Read it with read_pdf — the title and page content are inside.`,
+  rcptPdfMissing: (hostDir) =>
+    `The PDF was written inside the sandbox but is not visible in the host mapped folder (${hostDir}) yet — ` +
+    "sync can lag; list the folder again in a moment.",
+  rcptDownloadStillRunning: (seconds) =>
+    `The download did not finish within ${seconds} s (a large file is still being written). This is not a completed ` +
+    "download: look in the download folder once it finishes, or click the link again — do not use a partial file.",
   rcptTypeDone: (chars, selector, appended, fieldChars, submitted) =>
     `Typed ${chars} character(s) into ${selector}${appended ? " (appended, the old value was kept)" : ""}. ` +
     (fieldChars === undefined || fieldChars < 0
@@ -478,6 +618,11 @@ const EN: ComputerUseReceiptTexts = {
       : `The field now holds ${fieldChars} character(s) (the content is not echoed back).`) +
     (submitted ? " Enter was pressed to submit." : "") +
     " Call sandbox_observe (or sandbox_wait for the next page) to see the result.",
+  rcptTypeConfirmed: (fieldChars) =>
+    ` Read-back: the field holds exactly the ${fieldChars} character(s) requested — the input is confirmed.`,
+  rcptTypeMismatch: (fieldChars, expected) =>
+    ` Read-back: the field holds ${fieldChars} character(s) but ${expected} were requested — the page may have ` +
+    "reformatted it or navigated after submit; sandbox_observe before typing again.",
   rcptExtractNoText: "The page has no visible text (it may still be loading — try sandbox_wait).",
   rcptExtractNothingMatched: "(no text matched)",
   rcptExtractTotal: (total) => `[${total} character(s) in total]`,
@@ -690,6 +835,8 @@ const EN: ComputerUseReceiptTexts = {
   vldPathRequired: "path is required (the host file to upload).",
   vldWaitNeedsSelectorOrMs: "Pass a selector, or ms to just wait. Without either there is nothing to wait for.",
   vldTabsOp: 'op must be "list" or "switch".',
+  vldSelectNeedsChoice: "sandbox_select needs one of value, label or index: which option to select.",
+  vldPdfFileName: "fileName must be a plain file name (no path separators or ..); .pdf is appended automatically.",
   rcptBrowserShotMissingImage:
     "The sandbox-screenshot reply carried no image (the main process and the contract disagree).",
   vldSetValueNeedsValue: "setValue needs value: the text to write into the control (empty string clears it).",

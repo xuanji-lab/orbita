@@ -1083,7 +1083,9 @@ void app.whenReady().then(async () => {
       // 为 null，闸门不拦（与改动前一致：那时 cdp 自己会回「沙箱没在跑」）。
       if (
         computerUse.capabilities()?.sandboxFiles === false &&
-        (request.action === "sandbox-upload" || request.action === "sandbox-download")
+        (request.action === "sandbox-upload" ||
+          request.action === "sandbox-download" ||
+          request.action === "sandbox-pdf")
       ) {
         return Promise.resolve({
           ok: false,

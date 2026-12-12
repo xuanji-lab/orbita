@@ -1576,3 +1576,164 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
     }
   });
 });
+
+describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
+  test("click：right / double / hover 原样下发，回执用对应动词", async () => {
+    const cases: Array<[Record<string, unknown>, string, Record<string, unknown>]> = [
+      [{ button: "right" }, "Right-clicked", { button: "right" }],
+      [{ double: true }, "Double-clicked", { double: true }],
+      [{ hover: true }, "Hovered over", { hover: true }],
+    ];
+    for (const [extra, verb, expected] of cases) {
+      const action = typeof extra.button === "string" ? extra.button : extra.double === true ? "double" : "hover";
+      const { guest, calls } = fakeGuest({
+        running: true,
+        replies: {
+          [computerUseGuestCommands.cdpClick]: () => ({
+            ok: true,
+            resp: { ok: true, tag: "a", text: "Docs", x: 10, y: 20, url: "https://e/", action },
+          }),
+        },
+      });
+      const outcome = await run(new CdpSession(guest, tempOutDir()), {
+        action: "sandbox-click",
+        selector: "#a",
+        ...extra,
+      } as ComputerUseToolRequest);
+      assert.equal(outcome.ok, true);
+      assert.ok(outcome.ok && outcome.text.includes(verb), outcome.ok ? outcome.text : "");
+      const fields = calls.find((c) => c.command === computerUseGuestCommands.cdpClick)?.fields;
+      for (const [key, value] of Object.entries(expected)) {
+        assert.equal(fields?.[key], value, `cdp-click 要带 ${key}=${String(value)}`);
+      }
+    }
+  });
+
+  test("key：key / repeat 下发；reload / scroll / select 走各自的 cdp-* 命令", async () => {
+    const { guest, calls } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpKey]: () => ({ ok: true, resp: { ok: true, key: "Control+A", repeat: 2 } }),
+        [computerUseGuestCommands.cdpReload]: () => ({ ok: true, resp: { ok: true, ms: 120 } }),
+        [computerUseGuestCommands.cdpScroll]: () => ({ ok: true, resp: { ok: true, deltaY: 300, where: "viewport" } }),
+        [computerUseGuestCommands.cdpSelect]: () => ({ ok: true, resp: { ok: true, value: "cn", label: "China" } }),
+      },
+    });
+    const cdp = new CdpSession(guest, tempOutDir());
+    assert.equal((await run(cdp, { action: "sandbox-key", key: "Control+A", repeat: 2 })).ok, true);
+    assert.equal((await run(cdp, { action: "sandbox-reload", ignoreCache: true })).ok, true);
+    assert.equal((await run(cdp, { action: "sandbox-scroll", deltaY: 300 })).ok, true);
+    const selected = await run(cdp, { action: "sandbox-select", selector: "#country", value: "cn" });
+    assert.ok(selected.ok && selected.text.includes("China"));
+    const byCommand = (name: string) => calls.find((c) => c.command === name)?.fields;
+    assert.equal(byCommand(computerUseGuestCommands.cdpKey)?.["key"], "Control+A");
+    assert.equal(byCommand(computerUseGuestCommands.cdpKey)?.["repeat"], 2);
+    assert.equal(byCommand(computerUseGuestCommands.cdpReload)?.["ignoreCache"], true);
+    assert.equal(byCommand(computerUseGuestCommands.cdpScroll)?.["deltaY"], 300);
+    assert.equal(byCommand(computerUseGuestCommands.cdpSelect)?.["value"], "cn");
+  });
+
+  test("P0-5：type 的 fieldChars 与请求一致 → confirmed + evidence；不一致 → suspected_noop", async () => {
+    const matching = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpType]: () => ({ ok: true, resp: { ok: true, chars: 5, fieldChars: 5 } }),
+      },
+    });
+    const good = await run(new CdpSession(matching.guest, tempOutDir()), {
+      action: "sandbox-type",
+      selector: "#q",
+      text: "hello",
+    });
+    assert.equal(good.ok, true);
+    assert.equal(good.ok ? good.delivery : undefined, "confirmed");
+    assert.equal(good.ok ? good.evidence?.kind : undefined, "value");
+    assert.match(good.ok ? (good.evidence?.detail ?? "") : "", /fieldChars=5/);
+
+    const mismatch = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpType]: () => ({ ok: true, resp: { ok: true, chars: 5, fieldChars: 3 } }),
+      },
+    });
+    const bad = await run(new CdpSession(mismatch.guest, tempOutDir()), {
+      action: "sandbox-type",
+      selector: "#q",
+      text: "hello",
+    });
+    assert.equal(bad.ok, true);
+    assert.equal(bad.ok ? bad.delivery : undefined, "suspected_noop");
+    assert.equal(bad.ok ? bad.evidence : undefined, undefined);
+  });
+
+  test("P0-1：回执里的 dialog 被翻成一句人话（自动处理过的那一个）", async () => {
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpClick]: () => ({
+          ok: true,
+          resp: {
+            ok: true,
+            tag: "button",
+            text: "Delete",
+            x: 1,
+            y: 2,
+            url: "https://e/",
+            action: "left",
+            dialog: { type: "confirm", message: "Really delete?", action: "accept", handled: true },
+          },
+        }),
+      },
+    });
+    const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-click", selector: "#del" });
+    assert.ok(outcome.ok);
+    assert.match(outcome.ok ? outcome.text : "", /confirm/);
+    assert.match(outcome.ok ? outcome.text : "", /Really delete\?/);
+  });
+
+  test("P0-1：手动模式下回执说「等你处理」，不说已自动接受", async () => {
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpClick]: () => ({
+          ok: true,
+          resp: {
+            ok: true,
+            tag: "button",
+            text: "confirm",
+            x: 1,
+            y: 2,
+            url: "",
+            action: "left",
+            dialog: { type: "confirm", message: "sure?", action: "", handled: false },
+          },
+        }),
+      },
+    });
+    const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-click", selector: "#confirm" });
+    assert.ok(outcome.ok);
+    assert.match(outcome.ok ? outcome.text : "", /waiting for you/);
+    assert.match(outcome.ok ? outcome.text : "", /sandbox_dialog/);
+    assert.doesNotMatch(outcome.ok ? outcome.text : "", /automatically/);
+  });
+
+  test("P0-6：cdp-pdf 落到本会话下载目录，回执带宿主绝对路径；文件名不合法时桥拒", async () => {
+    const outDir = tempOutDir();
+    const { guest, calls } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpPdf]: () => ({ ok: true, resp: { ok: true, file: "report.pdf", bytes: 2048 } }),
+      },
+    });
+    const pdfDir = path.join(outDir, "downloads", "run1");
+    mkdirSync(pdfDir, { recursive: true });
+    writeFileSync(path.join(pdfDir, "report.pdf"), "%PDF-1.4");
+    const outcome = await run(new CdpSession(guest, outDir), { action: "sandbox-pdf", dir: "run1", fileName: "report" });
+    assert.ok(outcome.ok);
+    assert.match(outcome.ok ? outcome.text : "", /report\.pdf/);
+    assert.match(outcome.ok ? outcome.text : "", /downloads/);
+    const fields = calls.find((c) => c.command === computerUseGuestCommands.cdpPdf)?.fields;
+    assert.equal(fields?.["fileName"], "report");
+    assert.match(String(fields?.["dir"]), /C:\\orbita-out\\downloads\\/);
+  });
+});

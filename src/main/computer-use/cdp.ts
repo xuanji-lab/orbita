@@ -136,6 +136,20 @@ function browserFailure(cause: unknown): string {
 }
 
 /**
+ * 回执里带 `dialog` 时补一句（PR5）：页面弹过 alert / confirm / prompt，桥已按策略处理。
+ * 模型需要知道刚才那一���被框拦过——否则它看到的页面变化会莫名其妙。
+ */
+function dialogNote(resp: Record<string, unknown>): string {
+  const raw = resp["dialog"];
+  if (typeof raw !== "object" || raw === null) return "";
+  const record = raw as Record<string, unknown>;
+  const type = text(record["type"]);
+  if (type === "") return "";
+  if (record["handled"] === false) return cuTexts().rcptDialogPendingNote(type, text(record["message"]));
+  return cuTexts().rcptDialogAutoNote(type, text(record["message"]), text(record["action"]));
+}
+
+/**
  * 沙箱里每个会话各自一份浏览器（v1.5-1：一个会话一个实例，不再共用一个）。
  *
  * 宿主这一层仍然是**按会话路由的那一层**：会话键由 safeBrowserSessionId 归一化（与 guest 桥
@@ -571,12 +585,13 @@ async function dispatchSandboxBrowserRequest(
         const ms = number(resp["ms"]);
         return {
           ok: true,
-          text: cuTexts().rcptNavOpened(
-            url === "" ? request.url : url,
-            title,
-            ms === undefined ? "" : `${ms} ms`,
-            warning,
-          ),
+          text:
+            cuTexts().rcptNavOpened(
+              url === "" ? request.url : url,
+              title,
+              ms === undefined ? "" : `${ms} ms`,
+              warning,
+            ) + dialogNote(resp),
         };
       }
       case "sandbox-observe": {
@@ -603,19 +618,24 @@ async function dispatchSandboxBrowserRequest(
         };
       }
       case "sandbox-click": {
-        const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, { selector: request.selector }, "open");
+        const fields: Record<string, unknown> = { selector: request.selector };
+        if (request.button !== undefined && request.button !== "left") fields["button"] = request.button;
+        if (request.double === true) fields["double"] = true;
+        if (request.hover === true) fields["hover"] = true;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, fields, "open");
         const tag = text(resp["tag"]);
         const label = text(resp["text"]);
+        const texts = cuTexts();
+        const action = text(resp["action"]);
+        const x = String(number(resp["x"]) ?? "?");
+        const y = String(number(resp["y"]) ?? "?");
+        const url = text(resp["url"]);
         return {
           ok: true,
-          text: cuTexts().rcptClickDone(
-            tag,
-            label,
-            request.selector,
-            String(number(resp["x"]) ?? "?"),
-            String(number(resp["y"]) ?? "?"),
-            text(resp["url"]),
-          ),
+          text:
+            (action === "" || action === "left"
+              ? texts.rcptClickDone(tag, label, request.selector, x, y, url)
+              : texts.rcptClickVariant(action, tag, label, request.selector, x, y, url)) + dialogNote(resp),
         };
       }
       case "sandbox-type": {
@@ -635,9 +655,26 @@ async function dispatchSandboxBrowserRequest(
         const chars = number(resp["chars"]) ?? request.text.length;
         const fieldChars = number(resp["fieldChars"]);
         const submitted = resp["submitted"] === true;
+        const texts = cuTexts();
+        // PR5（P0-5）：clear=true 时期望值就是请求的长度；读回一致才算证据。
+        // 只比长度不比内容——原文（登录页上就是密码）绝不进回执。
+        const expected = request.clear === false ? undefined : request.text.length;
+        const matches = expected !== undefined && fieldChars !== undefined && fieldChars === expected;
+        const mismatch = expected !== undefined && fieldChars !== undefined && fieldChars !== expected;
+        const delivery = matches ? "confirmed" : mismatch ? (submitted ? "unverifiable" : "suspected_noop") : undefined;
+        const evidence = matches ? { kind: "value" as const, detail: `fieldChars=${fieldChars}` } : undefined;
         return {
           ok: true,
-          text: cuTexts().rcptTypeDone(chars, request.selector, request.clear === false, fieldChars, submitted),
+          text:
+            texts.rcptTypeDone(chars, request.selector, request.clear === false, fieldChars, submitted) +
+            (matches
+              ? texts.rcptTypeConfirmed(fieldChars)
+              : mismatch
+                ? texts.rcptTypeMismatch(fieldChars, expected)
+                : "") +
+            dialogNote(resp),
+          ...(delivery === undefined ? {} : { delivery }),
+          ...(evidence === undefined ? {} : { evidence }),
         };
       }
       case "sandbox-extract": {
@@ -797,6 +834,145 @@ async function dispatchSandboxBrowserRequest(
             `${lines.length === 0 ? texts.rcptTabsNone : lines.join("\n")}\n` +
             (op === "switch" ? texts.rcptTabsSwitched(String(active ?? "?")) : "") +
             texts.rcptTabsFooter,
+        };
+      }
+      case "sandbox-key": {
+        const fields: Record<string, unknown> = { key: request.key };
+        if (request.repeat !== undefined && request.repeat > 1) fields["repeat"] = request.repeat;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpKey, fields, "open");
+        return {
+          ok: true,
+          text: cuTexts().rcptPageKeySent(text(resp["key"]) || request.key, number(resp["repeat"]) ?? 1) + dialogNote(resp),
+        };
+      }
+      case "sandbox-reload": {
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpReload,
+          request.ignoreCache === true ? { ignoreCache: true } : {},
+          "open",
+        );
+        const ms = number(resp["ms"]);
+        const warning = text(resp["warning"]);
+        return {
+          ok: true,
+          text:
+            cuTexts().rcptReloaded(ms === undefined ? "" : `${ms} ms`) +
+            (warning === "" ? "" : ` ${warning}`) +
+            dialogNote(resp),
+        };
+      }
+      case "sandbox-scroll": {
+        const fields: Record<string, unknown> = { deltaY: request.deltaY };
+        if (request.selector !== undefined) fields["selector"] = request.selector;
+        if (request.deltaX !== undefined) fields["deltaX"] = request.deltaX;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpScroll, fields, "open");
+        const where = text(resp["where"]);
+        return {
+          ok: true,
+          text:
+            cuTexts().rcptPageScrolled(
+              number(resp["deltaY"]) ?? request.deltaY,
+              where === "viewport" || where === "" ? cuTexts().rcptScrollViewport : where,
+            ) + dialogNote(resp),
+        };
+      }
+      case "sandbox-select": {
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpSelect,
+          {
+            selector: request.selector,
+            ...(request.value === undefined ? {} : { value: request.value }),
+            ...(request.label === undefined ? {} : { label: request.label }),
+            ...(request.index === undefined ? {} : { index: request.index }),
+          },
+          "open",
+        );
+        return {
+          ok: true,
+          text: cuTexts().rcptSelectDone(
+            request.selector,
+            text(resp["value"]),
+            text(resp["label"]),
+          ) + dialogNote(resp),
+        };
+      }
+      case "sandbox-dialog": {
+        const fields: Record<string, unknown> = { perform: request.perform };
+        if (request.text !== undefined) fields["text"] = request.text;
+        if (request.auto !== undefined) fields["auto"] = request.auto;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpDialog, fields, "open");
+        const perform = request.perform;
+        const texts = cuTexts();
+        if (perform === "policy") {
+          return { ok: true, text: texts.rcptDialogPolicy(resp["auto"] !== false) };
+        }
+        const open = resp["open"] === true;
+        const handled = resp["handled"] === true;
+        if (!open && !handled) {
+          const last = text(resp["lastType"]);
+          return {
+            ok: true,
+            text:
+              last === ""
+                ? texts.rcptDialogNone
+                : texts.rcptDialogHandled(last, text(resp["lastMessage"]), text(resp["lastAction"])),
+          };
+        }
+        return {
+          ok: true,
+          text: texts.rcptDialogHandled(
+            text(resp["type"]),
+            text(resp["message"]),
+            text(resp["action"]) === "" ? (perform === "dismiss" ? "dismiss" : "accept") : text(resp["action"]),
+          ),
+          ...(handled ? { delivery: "confirmed" as const } : {}),
+        };
+      }
+      case "sandbox-pdf": {
+        const target = await cdp.prepareDownload(request.dir);
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpPdf,
+          {
+            dir: target.guestDir,
+            ...(request.fileName === undefined ? {} : { fileName: request.fileName }),
+            ...(request.landscape === true ? { landscape: true } : {}),
+            ...(request.printBackground === false ? { printBackground: false } : {}),
+          },
+          "open",
+        );
+        const name = text(resp["file"]);
+        const paths = await cdp.resolveDownloads(target.hostDir, name === "" ? [] : [name]);
+        const path = paths[0];
+        if (path === undefined) {
+          return {
+            ok: false,
+            error: cuTexts().rcptPdfMissing(target.hostDir),
+          };
+        }
+        // 文件可能还没同步到宿主（映射目录有延迟）：看不到就如实说，而不是把它判成“隔离”
+        let visible = false;
+        try { visible = (await stat(path)).isFile(); } catch { visible = false; }
+        if (!visible) {
+          return { ok: false, error: cuTexts().rcptPdfMissing(target.hostDir) };
+        }
+        // 与下载同一条宿主收尾：PDF 也是网页内容，照样打 MOTW（高风险 / 超限时离开不可用路径）
+        const quarantine = await applyDownloadQuarantine(path);
+        if (quarantine.action !== "allowed") {
+          return {
+            ok: false,
+            error: cuTexts().rcptDownloadQuarantined(
+              "sandbox_pdf",
+              `- ${quarantine.path}`,
+              cuTexts().rcptDownloadQuarantineReason(quarantine.reason ?? "high-risk-type"),
+            ),
+          };
+        }
+        return {
+          ok: true,
+          text: cuTexts().rcptPdfDone(quarantine.path, `${number(resp["bytes"]) ?? 0} bytes`),
         };
       }
       default:

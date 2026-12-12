@@ -274,6 +274,40 @@ const RULES: readonly Rule[] = [
       "switch to one of the indexes it returned.",
   },
 
+  // ── PR5：键盘 / 滚动 / 原生 select / 对话框 / PDF ───────────────
+  {
+    match: /cdp-key 需要|cdp-scroll 需要|cdp-select 需要|cdp-dialog 的 perform|cdp-click 的 button/,
+    en: () =>
+      "The sandbox rejected that browser command because an argument is missing or invalid. Use sandbox_key with " +
+      "a key name (Enter, Tab, Control+A …), sandbox_scroll with deltaY, sandbox_select with value / label / " +
+      "index, and sandbox_dialog with perform = accept / dismiss / input / policy. Check the tool description and retry.",
+  },
+  {
+    match: /PDF 目录必须是映射目录|建 PDF 目录失败|打印 PDF 失败|写 PDF 失败|fileName 只能是单纯文件名/,
+    en: () =>
+      "Printing the page to PDF failed. Keep the target inside the sandbox's mapped download folder (leave dir " +
+      "empty), use a plain fileName without path separators, and make sure the page has finished loading; then retry.",
+  },
+  {
+    match: /没有匹配到要选的那一项/,
+    en: () =>
+      "No option in that <select> matches the value / label / index you gave. Call sandbox_observe to see the " +
+      "options that exist, then retry with one of them.",
+  },
+  {
+    match: /重新加载失败/,
+    en: () =>
+      "Reloading the page failed. Call sandbox_observe to check the page is still there; if the browser is gone, " +
+      "sandbox_navigate the address again.",
+  },
+  {
+    match: /下载被浏览器取消|下载在 \d+ 秒内没有完成/,
+    en: () =>
+      "The download did not complete (cancelled, or still being written when the wait ended). Do not treat any " +
+      "partial file as the result: check the page state with sandbox_observe and retry the link, or download a " +
+      "smaller file.",
+  },
+
   // ── 参数校验（兜底里最具体的一类）──────────────────────────────
   {
     match: /需要 .*(字段|其中一个)|必须是|只能是|不能是 0/,

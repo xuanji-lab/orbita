@@ -840,6 +840,43 @@ test(
       assert.equal(badOp.ok, false);
       assert.match(badOp.error, /list 或 switch/);
 
+      // PR5：新命令的参数闸门都在「碰 CDP」之前
+      const noKey = await ask({ command: "cdp-key", session: "agent-1" });
+      assert.equal(noKey.ok, false);
+      assert.match(noKey.error, /需要 key/);
+
+      const noDelta = await ask({ command: "cdp-scroll", session: "agent-1" });
+      assert.equal(noDelta.ok, false);
+      assert.match(noDelta.error, /deltaY 或 deltaX/);
+
+      const noChoice = await ask({ command: "cdp-select", selector: "#s" });
+      assert.equal(noChoice.ok, false);
+      assert.match(noChoice.error, /value、label 或 index/);
+
+      const badDialog = await ask({ command: "cdp-dialog", perform: "explode" });
+      assert.equal(badDialog.ok, false);
+      assert.match(badDialog.error, /accept \/ dismiss \/ input \/ policy/);
+
+      // PR5 P1：布尔 auto 必须按原始 JSON 解析（裸 false 不能静默回落 true）。
+      // policy 分支不碰 CDP，--no-browser 下也能验到真实回执。
+      const policyOff = await ask({ command: "cdp-dialog", perform: "policy", auto: false });
+      assert.equal(policyOff.ok, true);
+      assert.equal(policyOff.auto, false, "裸 false 必须回 auto:false");
+      const policyOn = await ask({ command: "cdp-dialog", perform: "policy", auto: true });
+      assert.equal(policyOn.auto, true);
+      const policyDefault = await ask({ command: "cdp-dialog", perform: "policy" });
+      assert.equal(policyDefault.auto, true, "缺省 true");
+      const policyOffString = await ask({ command: "cdp-dialog", perform: "policy", auto: "false" });
+      assert.equal(policyOffString.auto, false, "字符串 false 也兼容");
+
+      const badPdfDir = await ask({ command: "cdp-pdf", dir: "C:\\Windows\\Temp" });
+      assert.equal(badPdfDir.ok, false);
+      assert.match(badPdfDir.error, /orbita-out/);
+
+      const badPdfName = await ask({ command: "cdp-pdf", fileName: "..\\evil.pdf" });
+      assert.equal(badPdfName.ok, false);
+      assert.match(badPdfName.error, /fileName/);
+
       const unknown = await ask({ command: "cdp-eval", expression: "1+1", session: "agent-1" });
       assert.equal(unknown.ok, false);
       assert.match(unknown.error, /未知的 CDP 命令/);
@@ -861,6 +898,11 @@ test(
         { command: "cdp-observe" },
         { command: "cdp-shot" },
         { command: "cdp-extract" },
+        { command: "cdp-key", key: "Enter" },
+        { command: "cdp-reload" },
+        { command: "cdp-scroll", deltaY: 300 },
+        { command: "cdp-select", selector: "#s", value: "a" },
+        { command: "cdp-pdf" },
       ]) {
         const resp = await ask(body);
         assert.equal(resp.ok, false, `${body.command} 在 --no-browser 下不许成功`);
@@ -1781,6 +1823,31 @@ test("截图遮罩接在 cdp-shot 里：注入脚本含三个选择器 + 打标�
 // 桥这边能钉住两件事（都把值换成「长度 / 打码」）：
 //   ① cdp-type 的读回只回长度（chars / fieldChars），不回 value；
 //   ② uia-act setValue 的 evidence 只描述形状（••••（N 字符）），不回显期望/读回值。
+
+test("PR5 修复：fieldChars 读回走字符串、dialog auto 用布尔解析、switch 后 bringToFront（源码级）", { skip: !isWindows && "仅在 Windows 上运行" }, () => {
+  const cdp = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  // ① fieldChars：EvalString 只解带引号字符串；读回 JS 必须 String(...) 包一层，否则恒为 -1
+  assert.match(cdp, /return String\(n\);/, "fieldChars 读回必须返回字符串");
+  assert.doesNotMatch(cdp, /return \(el\.value !== undefined && el\.value !== null\) \? String\(el\.value\)\.length/,
+    "不许再返回裸数字（EvalString 读不到）");
+  // ② dialog auto：必须判字段存在再用 ExtractBool；不能再拿 ExtractString 读布尔
+  assert.match(cdp, /HasField\(raw, "auto"\)/, "auto 缺省 true 必须先判字段存在");
+  assert.match(cdp, /ExtractBool\(raw, "auto"\)/, "auto 必须用布尔取值器");
+  assert.doesNotMatch(cdp, /ExtractString\(raw, "auto"\)/, "不许用字符串取值器读布尔");
+  // ③ 切标签页只换 attach 不够：后台页输入会被节流，必须 bringToFront
+  const switchAt = cdp.indexOf("ConnectAndAttachWithRetry(switchTarget)");
+  const frontAt = cdp.indexOf('"Page.bringToFront"');
+  assert.ok(switchAt > 0 && frontAt > switchAt, "switch 之后必须调 Page.bringToFront");
+  // ④ 同一 target 只准 attach 一次：双 attach 会让 dialogOpening 投递两次，
+  //    手动对话框（dismiss/accept/input）将永久 5s 无回执（真机 HIGH 回归）。
+  assert.equal(cdp.indexOf("Attach(pages[index].Id)"), -1, "switch 不许在 ConnectAndAttach 之后再显式 Attach 一次");
+  assert.match(cdp, /string switchTarget = pages\[index\]\.Id;/);
+  assert.match(cdp, /_targetId = switchTarget;[\s\S]{0,400}ConnectAndAttachWithRetry\(switchTarget\);/,
+    "显式切换必须把目标交给 ConnectAndAttachWithRetry（只 attach 一次）");
+  // 显式 target 必须绕过 ChooseTargetId（错误页过滤不能把「切到 chrome-error://」挪走）
+  assert.match(cdp, /AttachPage\(string forcedTargetId\)[\s\S]{0,400}Attach\(forcedTargetId\);/,
+    "forcedTargetId 必须精确 attach，不过 ChooseTargetId");
+});
 
 test("输入原文不进回执：cdp-type 只回长度，setValue 证据只说形状（源码级 + selftest）", { skip: !isWindows && "仅在 Windows 上运行" }, () => {
   const cdp = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");

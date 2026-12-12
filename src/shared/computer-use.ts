@@ -315,6 +315,20 @@ export const computerUseGuestCommands = {
   cdpDownload: "cdp-download",
   /** 标签页清单 / 切换（Target.getTargets + attachToTarget） */
   cdpTabs: "cdp-tabs",
+
+  // ── PR5：键盘 / 刷新 / 滚动 / 原生 select / JS 对话框 / PDF ──────────────
+  /** 按键或组合键（Input.dispatchKeyEvent；键名与像素组的 computer_key 同一套） */
+  cdpKey: "cdp-key",
+  /** 重新加载当前页并等到 readyState=complete */
+  cdpReload: "cdp-reload",
+  /** 在元素中心（或视口中心）发滚轮事件 */
+  cdpScroll: "cdp-scroll",
+  /** 给原生 <select> 选一项（value / label / index），并派发 input+change */
+  cdpSelect: "cdp-select",
+  /** JS 对话框：accept / dismiss / input，或设置后续自动处理策略 */
+  cdpDialog: "cdp-dialog",
+  /** Page.printToPDF，写到映射下载目录 */
+  cdpPdf: "cdp-pdf",
 } as const;
 
 export type ComputerUseGuestCommand = (typeof computerUseGuestCommands)[keyof typeof computerUseGuestCommands];
@@ -1950,8 +1964,18 @@ export type ComputerUseToolRequest =
   | { action: "sandbox-navigate"; url: string; timeoutMs?: number }
   /** 正文 + 可交互元素清单。返回的是**给模型读的文本**，不是 DOM 树 */
   | { action: "sandbox-observe"; maxElements?: number }
-  /** 按 sandbox_observe 给的选择器点击。element 是一句人话，审批卡上给用户看 */
-  | { action: "sandbox-click"; selector: string; element?: string }
+  /**
+   * 按 sandbox_observe 给的选择器点击。void 按钮默认左键单击；button / double / hover 覆盖右键、
+   * 双击与悬停（PR5）。element 是一句人话，审批卡上给用户看
+   */
+  | {
+      action: "sandbox-click";
+      selector: string;
+      button?: "left" | "right" | "middle";
+      double?: boolean;
+      hover?: boolean;
+      element?: string;
+    }
   /** 聚焦选择器并输入；submit = 输入后回车。clear 缺省 true（换掉旧值而不是追加） */
   | { action: "sandbox-type"; selector: string; text: string; submit?: boolean; clear?: boolean; element?: string }
   /** 取页面正文（或某个选择器的）文本 */
@@ -1965,7 +1989,23 @@ export type ComputerUseToolRequest =
   /** 点一个下载链接，文件落映射目录，回执带宿主侧落点与文件名。dir = 可选子目录名（相对 downloads/） */
   | { action: "sandbox-download"; selector: string; dir?: string; element?: string }
   /** 标签页：list = 看有哪些（弹窗 / target=_blank 会新开一个），switch = 切到第 index 个 */
-  | { action: "sandbox-tabs"; op?: "list" | "switch"; index?: number };
+  | { action: "sandbox-tabs"; op?: "list" | "switch"; index?: number }
+  /** 按键 / 组合键（如 Enter、Tab、Control+A、ArrowDown），repeat 最多 20 次 */
+  | { action: "sandbox-key"; key: string; repeat?: number }
+  /** 重新加载当前页并等加载完成 */
+  | { action: "sandbox-reload"; ignoreCache?: boolean }
+  /** 滚动：selector = 在那个元素中心滚，不给 = 视口中心；deltaY 为正向下 */
+  | { action: "sandbox-scroll"; selector?: string; deltaY: number; deltaX?: number }
+  /** 原生 <select>：按 value / label / index 选一项 */
+  | { action: "sandbox-select"; selector: string; value?: string; label?: string; index?: number }
+  /**
+   * JS 对话框（alert / confirm / prompt / beforeunload）。
+   * perform=accept / dismiss / input 处理**当前**对话框；policy 只改后续的自动策略
+   * （auto=false 时下一条对话框会停住等这个命令）。text 只给 prompt 用；回执只报长度，不回显原文。
+   */
+  | { action: "sandbox-dialog"; perform: "accept" | "dismiss" | "input" | "policy"; text?: string; auto?: boolean }
+  /** 把当前页打印成 PDF 落到映射下载目录；fileName 只允许单纯文件名 */
+  | { action: "sandbox-pdf"; dir?: string; fileName?: string; landscape?: boolean; printBackground?: boolean };
 
 /**
  * 这个动作走 CDP 通道（sandbox_*）还是像素通道（computer_*）。主进程按它分流：
@@ -2385,6 +2425,11 @@ export type ComputerUseToolOutcome =
        * 主进程从桥的回执里取；桥没说时按 `unverifiable` 兜底（SendInput 成功入队就是这个含义）。
        */
       delivery?: ComputerUseDelivery;
+      /**
+       * 像素输入的读回证据（PR5 起 sandbox-type 也会给）：只有精确读回才算证据。
+       * 模型看不到这个字段；它看到的是 text 里那句人话。
+       */
+      evidence?: ComputerUseEvidence;
       /**
        * 只有截图带：遮罩结果与用户是否正在输入（桥 0.12.0）。
        * 工具层拿它写审计（`details.computerUse` 的 maskedRegions / userTypingAtCapture）；

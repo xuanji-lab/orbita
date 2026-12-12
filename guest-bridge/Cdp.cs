@@ -211,6 +211,41 @@ internal sealed class CdpSession
     /** 本次实际用哪个浏览器（Launch 里解析；还没起过 = null） */
     private BrowserChoice _browserChoice;
 
+    // ── PR5：JS 对话框 / 自动附着 / 下载完成事件（都是连接内状态，CloseSocket 清空）────────
+    /** 是否自动处理 JS 对话框（缺省 true：不处理就会把页面卡死） */
+    private bool _autoDialog = true;
+    /** 当前是否有一个已打开、尚未处理的对话框 */
+    private bool _dialogOpen = false;
+    /** 最近一次见到的对话框（类型 / 消息摘录 / 处理动作 / 是否已处理） */
+    private string _lastDialogType = "";
+    private string _lastDialogMessage = "";
+    private string _lastDialogAction = "";
+    private bool _lastDialogHandled = false;
+    /** 每见一次对话框 +1：命令回执据此判断「这条命令路上弹过框」 */
+    private int _dialogSerial = 0;
+    /** 正在处理对话框（防止处理过程中又收到事件造成重入） */
+    private bool _handlingDialog = false;
+    /** 本条命令开始时的对话框序号：回执只报“这条命令路上”弹过的框 */
+    private int _dialogStartSerial = 0;
+    /** 这条命令期间是否允许自动处理（Dialog 命令会临时关掉，先看清再按模型说的做） */
+    private bool _allowAutoThisCall = true;
+    /** Target.setAutoAttach 这连接上是否已经设过 */
+    private bool _autoAttachSet = false;
+    /** popup target → 它在连接上的 flatten sessionId（只用于诊断 / 续跑） */
+    private readonly Dictionary<string, string> _popupSessions = new Dictionary<string, string>();
+    /** 收件箱：Inline 调用期间收到的、不属于自己的消息（外层命令的回执 / 事件） */
+    private readonly List<string> _queuedMessages = new List<string>();
+    /** 是否见过下载事件（见过就必须等 completed，不能拿「文件出现」冒充完成） */
+    private bool _sawDownloadEvent = false;
+    /** 已完成的下载文件名（按事件顺序；同一批下载可能多个） */
+    private readonly List<string> _completedDownloads = new List<string>();
+    /** completed 事件计数（Download 循环靠它判断「等到完成」而不是「文件出现」） */
+    private int _downloadCompletedTicks = 0;
+    /** 下载被取消（canceled 事件） */
+    private bool _downloadCanceled = false;
+    /** download guid → 页面建议的文件名 */
+    private readonly Dictionary<string, string> _downloadNames = new Dictionary<string, string>();
+
     public CdpSession(string key)
     {
         Key = key;
@@ -226,6 +261,9 @@ internal sealed class CdpSession
         _channelDeadline = DateTime.UtcNow.AddMilliseconds(ChannelBudgetMs);
         _channelRetries = 0;
         _edgeRestarted = false;
+        // 每条命令重新允许自动处理对话框（cdp-dialog 自己会在内部临时关掉）
+        _allowAutoThisCall = true;
+        _dialogStartSerial = _dialogSerial;
         try
         {
             if (command == "cdp-start") return Start(raw);
@@ -240,6 +278,13 @@ internal sealed class CdpSession
             if (command == "cdp-upload") return Upload(raw);
             if (command == "cdp-download") return Download(raw);
             if (command == "cdp-tabs") return Tabs(raw);
+            // ── PR5 ─────────────────────────────────────────────────────────
+            if (command == "cdp-key") return PressKey(raw);
+            if (command == "cdp-reload") return Reload(raw);
+            if (command == "cdp-scroll") return Scroll(raw);
+            if (command == "cdp-select") return SelectOption(raw);
+            if (command == "cdp-dialog") return Dialog(raw);
+            if (command == "cdp-pdf") return PrintPdf(raw);
             return Fail("未知的 CDP 命令：" + command);
         }
         catch (Exception ex)
@@ -919,6 +964,10 @@ internal sealed class CdpSession
         ClientWebSocket ws = _ws;
         _ws = null;
         _iframeSessions.Clear();
+        // popup 的 session / 收件箱 / 自动附着标记都绑在这条连接上：断开就全作废
+        _popupSessions.Clear();
+        _queuedMessages.Clear();
+        _autoAttachSet = false;
         if (ws == null) return;
         try { ws.Dispose(); } catch { }
     }
@@ -1046,6 +1095,17 @@ internal sealed class CdpSession
 
     private void ConnectAndAttach()
     {
+        ConnectAndAttach(null);
+    }
+
+    /**
+     * **显式指定 target** 时不用 ChooseTargetId 再挑一次：模型刚点了「切到第 N 个标签页」，
+     * 目标就是那一个（包括 chrome-error:// 页面——它的 URL 不能成为「换一个标签页」的理由）。
+     * 同一 target 被 attach 两次会让 Page 域事件投递两遍（真机：对话框事件两份、
+     * Page.handleJavaScriptDialog 5s 无回执、页面永久卡住），所以切换路径只准 attach 一次。
+     */
+    private void ConnectAndAttach(string forcedTargetId)
+    {
         if (_ws != null && _ws.State == WebSocketState.Open && _sessionId.Length > 0) return;
         if (_edge == null || _edge.HasExited)
             throw new Exception("沙箱里的 " + BrowserLabel() + " 没有在运行（或已经退出）。先发 sandbox_navigate 打开网页，"
@@ -1056,7 +1116,7 @@ internal sealed class CdpSession
         {
             if (_port <= 0) throw new Exception("不知道 CDP 端口（DevToolsActivePort 没读到）");
             OpenSocket();
-            AttachPage();
+            AttachPage(forcedTargetId);
         }
         finally
         {
@@ -1162,11 +1222,17 @@ internal sealed class CdpSession
      */
     private void ConnectAndAttachWithRetry()
     {
+        ConnectAndAttachWithRetry(null);
+    }
+
+    /** 带重试版本；forcedTargetId 在每一次重连都保持同一个目标（切换标签页的语义） */
+    private void ConnectAndAttachWithRetry(string forcedTargetId)
+    {
         while (true)
         {
             try
             {
-                ConnectAndAttach();
+                ConnectAndAttach(forcedTargetId);
                 return;
             }
             catch (Exception ex)
@@ -1189,6 +1255,17 @@ internal sealed class CdpSession
      */
     private void AttachPage()
     {
+        AttachPage(null);
+    }
+
+    private void AttachPage(string forcedTargetId)
+    {
+        if (forcedTargetId != null && forcedTargetId.Length > 0)
+        {
+            // 显式切换：**精确 attach 这一次**（不过 ChooseTargetId 的错误页 / 已知页过滤）
+            Attach(forcedTargetId);
+            return;
+        }
         List<TargetInfo> pages = PageTargets();
         string chosen = ChooseTargetId(pages, _targetId, _deadTargetId);
         if (chosen == null)
@@ -1272,6 +1349,22 @@ internal sealed class CdpSession
         _targetId = targetId;
         // Page 域要先 enable 才有事件与 captureScreenshot 的完整能力；每个新 session 一次
         CallSession(true, "Page.enable", "{}", 8000);
+        // PR5：新 page / popup 自动附着并续跑（waitForDebuggerOnStart + flatten）。
+        // 不设它，target=_blank 弹出的是**停在调试器上的**空窗口，模型看不到也操作不了。
+        if (!_autoAttachSet)
+        {
+            try
+            {
+                CallBrowser("Target.setAutoAttach",
+                    "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}", 8000);
+                _autoAttachSet = true;
+            }
+            catch (Exception ex)
+            {
+                // 设不上不阻碍主车道：popup 仍可在 cdp-tabs 里切过去；只记一行
+                Program.Log("CDP Target.setAutoAttach 失败（popup 不会自动续跑）：" + Snippet(ex.Message));
+            }
+        }
         Program.Log("CDP 已附着 target " + targetId + " session " + sessionId);
     }
 
@@ -1677,18 +1770,225 @@ internal sealed class CdpSession
         DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (DateTime.UtcNow < deadline)
         {
-            int left = (int)Math.Max(1, (deadline - DateTime.UtcNow).TotalMilliseconds);
-            string text = ReceiveMessage(left);
-            if (text == null) break;
-            // **没有 id 的是事件**（Page.loadEventFired / Network.* 等）：只有调用方点名要
-            // 收集时（遮罩车道的 Runtime.enable）才留下，其余一律丢掉
+            string text = TakeQueued();
+            if (text == null)
+            {
+                int left = (int)Math.Max(1, (deadline - DateTime.UtcNow).TotalMilliseconds);
+                text = ReceiveMessage(left);
+                if (text == null) break;
+            }
+            // **没有 id 的是事件**（Page.loadEventFired / 浏览器事件等）：
             if (HasId(text, id)) return text;
+            // PR5：事件不再一律丢掉。对话框事件**必须当场处理**（否则 renderer 一直挂着，
+            // 后面每条 evaluate 都超时）；下载 / 自动附着事件记进会话状态。
+            NoteEvent(text);
             if (events != null) events.Add(text);
+            // 手动模式下对话框**保持打开**，页面 JS 被它挡住：这条 CDP 命令的回执可能永远不来
+            // （真机：Input.dispatchMouseEvent 5s 超时，连带 session 作废）。对话框已经记在
+            // _lastDialog 里，合成一条空回执让调用方继续走「回执 + pending dialog」那条路；
+            // 真正的回执之后到达时会被当成无主消息丢掉（幂等命令不依赖它）。
+            if (_dialogOpen && (!_autoDialog || !_allowAutoThisCall))
+                return "{\"id\":" + id + ",\"result\":{}}";
         }
         // 超时之后这条 session 也可能已经废了（真机：下一条命令会撞 Session not found），
         // 连同 socket 一起丢掉；_targetId 留着，重连时回到同一个标签页。
         InvalidateSession();
         throw new Exception("CDP 命令超时（" + method + "，" + timeoutMs + "ms 内没有回执）");
+    }
+
+    /** 取一条 Inline 期间攒下的消息（先到先得）；没有就回 null */
+    private string TakeQueued()
+    {
+        if (_queuedMessages.Count == 0) return null;
+        string text = _queuedMessages[0];
+        _queuedMessages.RemoveAt(0);
+        return text;
+    }
+
+    /** 消息里有没有顶层 `id` 字段（事件没有 id，命令回执有） */
+    private static bool HasAnyId(string json)
+    {
+        if (json == null) return false;
+        int at = json.IndexOf("\"id\":", StringComparison.Ordinal);
+        return at >= 0 && at < 2;
+    }
+
+    /**
+     * **连接内部的同步调用**（PR5）：在事件处理进行中再发一条 CDP 消息（处理对话框 /
+     * 续跑 popup）。与外层 Exchange 的区别：不回重连、不解释错误；收到的其它消息（包括
+     * 外层命令的回执）放进 `_queuedMessages`，外层循环会自己取到。
+     */
+    private string CallInline(string sessionId, string method, string paramsJson, int timeoutMs)
+    {
+        if (_ws == null || _ws.State != WebSocketState.Open) return null;
+        int id = ++_nextId;
+        StringBuilder m = new StringBuilder();
+        m.Append("{\"id\":").Append(id).Append(",\"method\":\"").Append(method).Append("\",\"params\":").Append(paramsJson);
+        if (sessionId != null && sessionId.Length > 0)
+            m.Append(",\"sessionId\":").Append(Program.JsonQuote(sessionId));
+        m.Append("}");
+        try
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(m.ToString());
+            Task send = _ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+            if (!send.Wait(timeoutMs) || send.IsFaulted) return null;
+        }
+        catch
+        {
+            return null;
+        }
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            string text = TakeQueued();
+            if (text == null)
+            {
+                int left = (int)Math.Max(1, (deadline - DateTime.UtcNow).TotalMilliseconds);
+                text = ReceiveMessage(left);
+                if (text == null) return null;
+            }
+            if (HasId(text, id)) return text;
+            // 外层命令的回执（有 id 但不是我们的）：放回收件箱，外层循环自己取
+            if (HasAnyId(text)) _queuedMessages.Add(text);
+            else NoteEvent(text); // 事件在这里就消费掉，不再入队（否则会被处理两遍）
+        }
+        return null;
+    }
+
+    /**
+     * 一条**事件**消息的处理（PR5）。只有三类需要动作：
+     *   ① `Page.javascriptDialogOpening` —— **必须当场处理**，否则 renderer 一直挂着（模型
+     *      下一条 evaluate 只会超时，看起来像「浏览器坏了」）；
+     *   ② `Target.attachedToTarget` —— popup / target=_blank 自动附着，等调试器时立刻续跑；
+     *   ③ `Browser.downloadProgress` / `downloadWillBegin` —— 下载完成判定（大文件不能拿
+     *      「文件出现了」冒充完成）。
+     * 其余事件照旧忽略。
+     */
+    private void NoteEvent(string text)
+    {
+        string method = Program.ExtractString(text, "method");
+        if (method == null) return;
+        if (method == "Page.javascriptDialogOpening")
+        {
+            string type = Program.ExtractString(text, "type");
+            string message = Program.ExtractString(text, "message");
+            if (type == null) type = "alert";
+            if (message == null) message = "";
+            _dialogOpen = true;
+            _dialogSerial++;
+            _lastDialogType = type;
+            // 消息摘要进回执：网页自己写的字，不是用户的输入；仍截短（resp 是一整个文件）
+            _lastDialogMessage = Snippet(message);
+            _lastDialogHandled = false;
+            _lastDialogAction = "";
+            bool auto = _allowAutoThisCall && _autoDialog;
+            Program.Log("CDP 对话框：" + type + "（" + _lastDialogMessage + "），" + (auto ? "自动处理" : "等待模型处理"));
+            if (auto && !_handlingDialog)
+            {
+                // alert / confirm 接受；prompt / beforeunload 取消（不带输入，永不把输入当密码记）
+                bool accept = type != "prompt" && type != "beforeunload";
+                // 事件里带 sessionId（popup 的对话框也得在它自己的 session 上处理）
+                string evSession = Program.ExtractString(text, "sessionId");
+                HandleDialogInternal(evSession == null ? _sessionId : evSession, accept, null);
+            }
+            return;
+        }
+        if (method == "Page.javascriptDialogClosed")
+        {
+            _dialogOpen = false;
+            return;
+        }
+        if (method == "Target.attachedToTarget")
+        {
+            string targetId = Program.ExtractString(text, "targetId");
+            string sid = Program.ExtractString(text, "sessionId");
+            string targetType = Program.ExtractString(text, "type");
+            bool waiting = text.IndexOf("\"waitingForDebugger\":true", StringComparison.Ordinal) >= 0;
+            if (targetId == null) targetId = "";
+            if (sid != null && sid.Length > 0)
+            {
+                _popupSessions[targetId] = sid;
+                if (waiting)
+                {
+                    CallInline(sid, "Runtime.runIfWaitingForDebugger", "{}", 4000);
+                    Program.Log("CDP popup 已自动附着并续跑：target " + SafeLogId(targetId)
+                        + "（type " + (targetType == null ? "?" : targetType) + "）");
+                }
+            }
+            return;
+        }
+        if (method == "Target.detachedFromTarget")
+        {
+            string targetId = Program.ExtractString(text, "targetId");
+            if (targetId != null) _popupSessions.Remove(targetId);
+            return;
+        }
+        if (method == "Browser.downloadWillBegin")
+        {
+            _sawDownloadEvent = true;
+            string guid = Program.ExtractString(text, "guid");
+            string name = Program.ExtractString(text, "suggestedFilename");
+            if (guid != null && name != null) _downloadNames[guid] = name;
+            return;
+        }
+        if (method == "Browser.downloadProgress")
+        {
+            _sawDownloadEvent = true;
+            string state = Program.ExtractString(text, "state");
+            string guid = Program.ExtractString(text, "guid");
+            if (state == "completed")
+            {
+                _downloadCompletedTicks++;
+                string name;
+                if (guid != null && _downloadNames.TryGetValue(guid, out name) && name != null) _completedDownloads.Add(name);
+                return;
+            }
+            if (state == "canceled") _downloadCanceled = true;
+            return;
+        }
+    }
+
+    /** 处理当前对话框（accept / 带 prompt 输入的 accept）。回 true = 浏览器接受了这条命令 */
+    private bool HandleDialogInternal(string sessionId, bool accept, string promptText)
+    {
+        _handlingDialog = true;
+        try
+        {
+            string paramsJson = "{\"accept\":" + (accept ? "true" : "false");
+            // promptText 只在 accept=true 且给了文本时出现；**永不写日志原文**
+            if (accept && promptText != null)
+                paramsJson += ",\"promptText\":" + Program.JsonQuote(promptText);
+            paramsJson += "}";
+            string reply = CallInline(sessionId, "Page.handleJavaScriptDialog", paramsJson, 5000);
+            bool ok = reply != null && CdpError(reply) == null;
+            if (ok)
+            {
+                _dialogOpen = false;
+                _lastDialogHandled = true;
+                _lastDialogAction = accept ? (promptText != null ? "input" : "accept") : "dismiss";
+            }
+            else
+            {
+                Program.Log("CDP 处理对话框失败：" + Snippet(CdpErrorOrNull(reply)));
+            }
+            return ok;
+        }
+        finally
+        {
+            _handlingDialog = false;
+        }
+    }
+
+    /**
+     * 把「这条命令路上弹过对话框」写进回执（`dialog` 对象）。只在 _dialogSerial 变了时才写：
+     * 模型需要知道“刚才那一下被一个 alert 拦过”，而不是每次都在回执里重复一段旧消息。
+     */
+    private void AppendDialog(JObj o)
+    {
+        if (_dialogSerial <= _dialogStartSerial) return;
+        JObj d = new JObj().Str("type", _lastDialogType).Str("message", _lastDialogMessage)
+            .Str("action", _lastDialogAction).Bool("handled", _lastDialogHandled);
+        o.Raw("dialog", d.ToString());
     }
 
     /**
@@ -1697,10 +1997,12 @@ internal sealed class CdpSession
      */
     private void InvalidateSession()
     {
-        // iframe 的 flatten session 由 CloseSocket 一并清掉（它们绑在这条连接上）
+        // iframe / popup 的 flatten session 由 CloseSocket 一并清掉（它们绑在这条连接上）
         CloseSocket();
         _sessionId = "";
     }
+
+
 
     /**
      * 回执里是不是「这个 flatten session 已经不存在了」。真机原文：
@@ -2232,6 +2534,7 @@ internal sealed class CdpSession
         if (timing != null) timing.ResultMs = sw.ElapsedMilliseconds - readStartMs;
         JObj o = new JObj().Bool("ok", true).Str("url", href).Str("title", title).Num("ms", sw.ElapsedMilliseconds);
         if (warning != null) o.Str("warning", warning);
+        AppendDialog(o);
         LogNavTrace(timing, sw.ElapsedMilliseconds);
         return o.ToString();
     }
@@ -2688,13 +2991,33 @@ internal sealed class CdpSession
         string[] parts = point.Split((char)2);
         int x = (int)ParseLong(parts[0], 0);
         int y = (int)ParseLong(parts[1], 0);
-        DispatchClick(x, y);
+        // PR5：右键 / 中键 / 双击 / 悬停。缺省行为与改前逐字一致（左键单击）
+        string button = Program.ExtractJsonString(raw, "button");
+        if (button == null || button.Trim().Length == 0) button = "left";
+        button = button.Trim().ToLowerInvariant();
+        if (button != "left" && button != "right" && button != "middle")
+            return Fail("cdp-click 的 button 只能是 left / right / middle，收到：" + button);
+        bool dbl = Program.ExtractBool(raw, "double");
+        bool hover = Program.ExtractBool(raw, "hover");
+        string action = hover ? "hover" : (dbl ? "double" : button);
+        DispatchClick(x, y, button, dbl, hover);
         Thread.Sleep(250);
-        string href = EvalString("location.href", 5000);
-        string title = EvalString("document.title", 5000);
-        return new JObj().Bool("ok", true).Num("x", x).Num("y", y)
+        // 先把这期间到达的事件读出来：手动模式下对话框**不会被自动处理**，
+        // 后面再去页面里求值就会被它一直挡住（整条 click 超时）。所以先泵一次事件，
+        // 再决定要不要读页面。
+        PumpEvents(2000);
+        string href = "";
+        string title = "";
+        if (!_dialogOpen)
+        {
+            href = EvalString("location.href", 5000);
+            title = EvalString("document.title", 5000);
+        }
+        JObj o = new JObj().Bool("ok", true).Num("x", x).Num("y", y)
             .Str("tag", parts.Length > 2 ? parts[2] : "").Str("text", parts.Length > 3 ? parts[3] : "")
-            .Str("url", href).Str("title", title).ToString();
+            .Str("url", href).Str("title", title).Str("action", action);
+        AppendDialog(o);
+        return o.ToString();
     }
 
     /** 滚动到元素可见并回它的中心点 / 标签 / 文本；没匹配到回 null��JS 侧分开返回（避免多一次往返） */
@@ -2715,11 +3038,25 @@ internal sealed class CdpSession
 
     private void DispatchClick(int x, int y)
     {
-        Call("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":" + x + ",\"y\":" + y + "}", 5000);
-        string press = "{\"type\":\"mousePressed\",\"x\":" + x + ",\"y\":" + y + ",\"button\":\"left\",\"clickCount\":1}";
-        string release = "{\"type\":\"mouseReleased\",\"x\":" + x + ",\"y\":" + y + ",\"button\":\"left\",\"clickCount\":1}";
-        Call("Input.dispatchMouseEvent", press, 5000);
-        Call("Input.dispatchMouseEvent", release, 5000);
+        DispatchClick(x, y, "left", false, false);
+    }
+
+    /** PR5：button / double / hover 都走同一条真实输入管线（CDP Input.dispatchMouseEvent） */
+    private void DispatchClick(int x, int y, string button, bool dbl, bool hover)
+    {
+        string moved = "{\"type\":\"mouseMoved\",\"x\":" + x + ",\"y\":" + y + "}";
+        Call("Input.dispatchMouseEvent", moved, 5000);
+        if (hover) return;
+        int clicks = dbl ? 2 : 1;
+        for (int i = 1; i <= clicks; i++)
+        {
+            string press = "{\"type\":\"mousePressed\",\"x\":" + x + ",\"y\":" + y
+                + ",\"button\":\"" + button + "\",\"clickCount\":" + i + "}";
+            string release = "{\"type\":\"mouseReleased\",\"x\":" + x + ",\"y\":" + y
+                + ",\"button\":\"" + button + "\",\"clickCount\":" + i + "}";
+            Call("Input.dispatchMouseEvent", press, 5000);
+            Call("Input.dispatchMouseEvent", release, 5000);
+        }
     }
 
     // ── cdp-type ─────────────────────────────────────────────────────────────────
@@ -2780,15 +3117,23 @@ internal sealed class CdpSession
             Thread.Sleep(250);
         }
         Thread.Sleep(120);
+        // 提交可能弹确认框（手动模式下会一直挂着）：先泵事件，挂着就别去读输入框
+        PumpEvents(2000);
 
         // 读回只取**长度**：这是模型 / 用户打进去的原文（登录页上就是密码），回执会进会话 JSONL，
         // 落盘就收不回来。要回答的是「打进去了没有」——字符数对得上就够，值本身一个字都不回。
+        // **必须回字符串**：EvalString 用 ExtractJsonString 读 `result.value`，裸数字（return 9）
+        // 会被读成 null，fieldChars 恒为 -1（2026-12-12 真机 P1）。String(...) 包一层。
         string readJs = "(function(){var el=document.querySelector(" + Program.JsonQuote(selector) + ");"
-            + "if(!el) return -1; return (el.value !== undefined && el.value !== null) ? String(el.value).length : String(el.innerText||'').length;})()";
-        long fieldChars = ParseLong(EvalString(readJs, 5000), -1);
-        return new JObj().Bool("ok", true).Bool("typed", true)
+            + "if(!el) return String(-1);"
+            + "var n=(el.value !== undefined && el.value !== null) ? String(el.value).length : String(el.innerText||'').length;"
+            + "return String(n);})()";
+        long fieldChars = _dialogOpen ? -1 : ParseLong(EvalString(readJs, 5000), -1);
+        JObj o = new JObj().Bool("ok", true).Bool("typed", true)
             .Num("chars", text.Length).Num("fieldChars", fieldChars)
-            .Bool("submitted", submitted).ToString();
+            .Bool("submitted", submitted);
+        AppendDialog(o);
+        return o.ToString();
     }
 
     private void DispatchEnter()
@@ -3423,31 +3768,37 @@ internal sealed class CdpSession
         string point = ResolvePoint(selector);
         if (point == null) return Fail("选择器「" + selector + "」没有匹配到可点击的下载链接");
         string[] parts = point.Split((char)2);
+        // 先记下计数：这次点击之后新完成的下载才算数
+        int completedBefore = _downloadCompletedTicks;
+        bool sawEventBefore = _sawDownloadEvent;
+        _downloadCanceled = false;
         DispatchClick((int)ParseLong(parts[0], 0), (int)ParseLong(parts[1], 0));
 
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(20000);
-        List<string> landed = new List<string>();
+        // PR5：等 `Browser.downloadProgress.state=completed`，**不是**等「目录里出现文件」。
+        // 大文件在写的时候同样会在目录里出现（.crdownload），拿“文件出现”冒充完成是
+        // 本 PR 要消灭的那类谎报。每轮用一条廉价的 browser 级命令把已有事件读出来。
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(DownloadWaitMs);
+        bool completed = false;
+        Exception pumpFailure = null;
         while (DateTime.UtcNow < deadline)
         {
-            landed.Clear();
-            try
-            {
-                string[] files = Directory.GetFiles(dir);
-                for (int i = 0; i < files.Length; i++)
-                {
-                    string name = Path.GetFileName(files[i]);
-                    if (name.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
-                    landed.Add(name);
-                }
-            }
-            catch
-            {
-                // 目录同步抖动，下一轮再看
-            }
-            if (landed.Count > 0) break;
-            Thread.Sleep(300);
+            try { CallBrowser("Browser.getVersion", "{}", 2500); pumpFailure = null; }
+            catch (Exception ex) { pumpFailure = ex; /* 读事件的副作用，失败就下一轮 */ }
+            if (_downloadCompletedTicks > completedBefore) { completed = true; break; }
+            if (_downloadCanceled) break;
+            Thread.Sleep(250);
         }
+
+        List<string> landed = ScanDownloaded(dir);
+        // 没收到任何下载事件（老 Edge / 不是 Browser 域事件）时保留改前的目录轮询兼容：
+        // 目录扫描已经跳过了 .crdownload / .tmp，只认写完整的文件。
+        if (!completed && !_downloadCanceled) completed = !sawEventBefore && !_sawDownloadEvent && landed.Count > 0;
+        if (completed) landed = ScanDownloaded(dir);
+        // 浏览器中途没了：把「没有在运行」原样抛出去（宿主的缓存自愈靠这句话），
+        // 不能让模型等满 25 秒后收到一条下载失败。
+        if (!completed && !_downloadCanceled && pumpFailure != null && landed.Count == 0
+            && pumpFailure.Message.IndexOf("没有在运行", StringComparison.Ordinal) >= 0)
+            throw pumpFailure;
 
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < landed.Count; i++)
@@ -3456,11 +3807,342 @@ internal sealed class CdpSession
             sb.Append(Program.JsonQuote(landed[i]));
         }
         sb.Append("]");
-        bool ok = landed.Count > 0;
-        JObj o = new JObj().Bool("ok", ok).Str("dir", dir).Raw("files", sb.ToString());
-        if (!ok) o.Str("error", "20 秒内没有文件落到下载目录。链接可能不是下载（而是打开了新页面），"
-            + "或者页面还在准备文件——先 sandbox_observe 看看页面状态再重试");
+        bool ok = completed;
+        JObj o = new JObj().Bool("ok", ok).Str("dir", dir).Raw("files", sb.ToString())
+            .Bool("completed", completed);
+        if (!ok)
+        {
+            o.Str("error", _downloadCanceled
+                ? "下载被浏览器取消了（链接可能失效 / 服务器拒绝），没有完整文件。先 sandbox_observe 看页面状态"
+                : "下载在 " + (DownloadWaitMs / 1000) + " 秒内没有完成（大文件还在写）。这不是完成："
+                    + "稍后到下载目录里找写完整的文件，或重新点一次链接；不要拿半成品当结果");
+        }
         return o.ToString();
+    }
+
+    /** 下载等待上限：仍在 worker 的 40s 杀线内（34s 通道预算之下） */
+    private const int DownloadWaitMs = 25000;
+
+    /** 列出目录里“写完整”的文件（放过 Chromium 的中间产物） */
+    private List<string> ScanDownloaded(string dir)
+    {
+        List<string> landed = new List<string>();
+        try
+        {
+            string[] files = Directory.GetFiles(dir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string name = Path.GetFileName(files[i]);
+                if (name.EndsWith(".crdownload", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+                landed.Add(name);
+            }
+        }
+        catch
+        {
+            // 目录同步抖动：回空列表，由调用方按未完成处理
+        }
+        return landed;
+    }
+
+    // ── cdp-key（PR5）──────────────────────────────────────────────────
+
+    /** 键名 → CDP 的 key / code / windowsVirtualKeyCode（纯函数，--selftest-cdp 可验） */
+    internal static void MapKey(string name, out string key, out string code, out int vk)
+    {
+        string n = name == null ? "" : name.Trim().ToLowerInvariant();
+        key = n; code = ""; vk = 0;
+        if (n == "enter" || n == "return") { key = "Enter"; code = "Enter"; vk = 13; return; }
+        if (n == "tab") { key = "Tab"; code = "Tab"; vk = 9; return; }
+        if (n == "escape" || n == "esc") { key = "Escape"; code = "Escape"; vk = 27; return; }
+        if (n == "backspace") { key = "Backspace"; code = "Backspace"; vk = 8; return; }
+        if (n == "delete" || n == "del") { key = "Delete"; code = "Delete"; vk = 46; return; }
+        if (n == "space") { key = " "; code = "Space"; vk = 32; return; }
+        if (n == "home") { key = "Home"; code = "Home"; vk = 36; return; }
+        if (n == "end") { key = "End"; code = "End"; vk = 35; return; }
+        if (n == "pageup") { key = "PageUp"; code = "PageUp"; vk = 33; return; }
+        if (n == "pagedown") { key = "PageDown"; code = "PageDown"; vk = 34; return; }
+        if (n == "insert") { key = "Insert"; code = "Insert"; vk = 45; return; }
+        if (n == "up" || n == "arrowup") { key = "ArrowUp"; code = "ArrowUp"; vk = 38; return; }
+        if (n == "down" || n == "arrowdown") { key = "ArrowDown"; code = "ArrowDown"; vk = 40; return; }
+        if (n == "left" || n == "arrowleft") { key = "ArrowLeft"; code = "ArrowLeft"; vk = 37; return; }
+        if (n == "right" || n == "arrowright") { key = "ArrowRight"; code = "ArrowRight"; vk = 39; return; }
+        if (n.Length >= 2 && n[0] == 'f')
+        {
+            int fn;
+            if (int.TryParse(n.Substring(1), out fn) && fn >= 1 && fn <= 12)
+            {
+                key = "F" + fn; code = "F" + fn; vk = 111 + fn; return;
+            }
+        }
+        if (n.Length == 1)
+        {
+            char c = n[0];
+            key = c.ToString(); code = "";
+            if (c >= 'a' && c <= 'z') { code = "Key" + char.ToUpperInvariant(c); vk = char.ToUpperInvariant(c); return; }
+            if (c >= '0' && c <= '9') { code = "Digit" + c; vk = c; return; }
+            vk = c; return;
+        }
+    }
+
+    /** 修饰键位掩码：Alt=1, Ctrl=2, Meta=4, Shift=8（CDP 约定） */
+    private static int ModifierBit(string token)
+    {
+        if (token == "alt") return 1;
+        if (token == "ctrl" || token == "control" || token == "controlormeta" || token == "meta" || token == "cmd" || token == "command") return 2;
+        if (token == "shift") return 8;
+        return 0;
+    }
+
+    private string PressKey(string raw)
+    {
+        string combo = Program.ExtractJsonString(raw, "key");
+        if (combo == null || combo.Trim().Length == 0) return Fail("cdp-key 需要 key 字段（如 Enter / Tab / Control+A）");
+        int repeat = ReadInt(raw, "repeat", 1, 1, 20);
+        string[] tokens = combo.Split('+');
+        int modifiers = 0;
+        string keyName = null;
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            string t = tokens[i].Trim().ToLowerInvariant();
+            if (t.Length == 0) continue;
+            if (i < tokens.Length - 1) modifiers |= ModifierBit(t);
+            else keyName = t;
+        }
+        if (keyName == null) keyName = combo.Trim().ToLowerInvariant();
+        string key, code;
+        int vk;
+        MapKey(keyName, out key, out code, out vk);
+        bool printable = keyName.Length == 1 && (modifiers & 7) == 0;
+        string json = "{\"type\":\"rawKeyDown\",\"key\":" + Program.JsonQuote(key)
+            + (code.Length > 0 ? ",\"code\":" + Program.JsonQuote(code) : "")
+            + (vk > 0 ? ",\"windowsVirtualKeyCode\":" + vk + ",\"nativeVirtualKeyCode\":" + vk : "")
+            + ",\"modifiers\":" + modifiers
+            + (printable ? ",\"text\":" + Program.JsonQuote(key) : "") + "}";
+        string up = "{\"type\":\"keyUp\",\"key\":" + Program.JsonQuote(key)
+            + (code.Length > 0 ? ",\"code\":" + Program.JsonQuote(code) : "")
+            + (vk > 0 ? ",\"windowsVirtualKeyCode\":" + vk + ",\"nativeVirtualKeyCode\":" + vk : "")
+            + ",\"modifiers\":" + modifiers + "}";
+        for (int i = 0; i < repeat; i++)
+        {
+            Call("Input.dispatchKeyEvent", json, 5000);
+            Call("Input.dispatchKeyEvent", up, 5000);
+        }
+        Thread.Sleep(120);
+        PumpEvents(2000);
+        JObj o = new JObj().Bool("ok", true).Str("key", combo).Num("repeat", repeat);
+        AppendDialog(o);
+        return o.ToString();
+    }
+
+    // ── cdp-reload（PR5）────────────────────────────────────────────────
+
+    private string Reload(string raw)
+    {
+        bool ignoreCache = Program.ExtractBool(raw, "ignoreCache");
+        Stopwatch sw = Stopwatch.StartNew();
+        string reply = Call("Page.reload", ignoreCache ? "{\"ignoreCache\":true}" : "{}", 12000);
+        string err = CdpError(reply);
+        if (err != null) return Fail("重新加载失败：" + err);
+        int ready = WaitForReady(null, 15000, null, null);
+        JObj o = new JObj().Bool("ok", true).Num("ms", sw.ElapsedMilliseconds)
+            .Str("url", SafeEvalString("location.href", 4000))
+            .Str("title", SafeEvalString("document.title", 4000));
+        if (ready != ReadyOk)
+            o.Str("warning", "页面在 15 秒内没有报告加载完成，可能还在渲染。先 sandbox_wait 或 sandbox_observe 看看");
+        AppendDialog(o);
+        return o.ToString();
+    }
+
+    // ── cdp-scroll（PR5）────────────────────────────────────────────────
+
+    private string Scroll(string raw)
+    {
+        string selector = Program.ExtractJsonString(raw, "selector");
+        int deltaY = (int)ParseLong(Program.ExtractNumber(raw, "deltaY"), 0);
+        int deltaX = (int)ParseLong(Program.ExtractNumber(raw, "deltaX"), 0);
+        if (deltaY == 0 && deltaX == 0) return Fail("cdp-scroll 需要 deltaY 或 deltaX（非 0；正值向下 / 向右）");
+        int x, y;
+        if (selector != null && selector.Trim().Length > 0)
+        {
+            string point = ResolvePoint(selector);
+            if (point == null) return Fail("选择器「" + selector + "」没有匹配到可见元素；先 sandbox_observe 确认它还在");
+            string[] parts = point.Split((char)2);
+            x = (int)ParseLong(parts[0], 0);
+            y = (int)ParseLong(parts[1], 0);
+        }
+        else
+        {
+            x = (int)ParseLong(SafeEvalString("String(Math.round(window.innerWidth/2))", 4000), 400);
+            y = (int)ParseLong(SafeEvalString("String(Math.round(window.innerHeight/2))", 4000), 300);
+        }
+        string json = "{\"type\":\"mouseWheel\",\"x\":" + x + ",\"y\":" + y
+            + ",\"deltaX\":" + deltaX + ",\"deltaY\":" + deltaY + "}";
+        Call("Input.dispatchMouseEvent", json, 8000);
+        Thread.Sleep(150);
+        JObj o = new JObj().Bool("ok", true).Num("x", x).Num("y", y)
+            .Num("deltaY", deltaY).Num("deltaX", deltaX)
+            .Str("where", selector == null ? "viewport" : selector);
+        AppendDialog(o);
+        return o.ToString();
+    }
+
+    // ── cdp-select（PR5）────────────────────────────────────────────────
+
+    private string SelectOption(string raw)
+    {
+        string selector = Program.ExtractJsonString(raw, "selector");
+        if (selector == null || selector.Trim().Length == 0) return Fail("cdp-select 需要 selector 字段");
+        string value = Program.ExtractJsonString(raw, "value");
+        string label = Program.ExtractJsonString(raw, "label");
+        string indexText = Program.ExtractNumber(raw, "index");
+        if (value == null && label == null && indexText == null)
+            return Fail("cdp-select 需要 value、label 或 index 之一：要选哪一项");
+        string js = "(function(){var el=document.querySelector(" + Program.JsonQuote(selector) + ");"
+            + "if(!el) return 'NOTFOUND';"
+            + "if(String(el.tagName).toLowerCase()!=='select') return 'NOTSELECT';"
+            + "var idx=-1;"
+            + (value != null ? "for(var i=0;i<el.options.length;i++){if(el.options[i].value===" + Program.JsonQuote(value) + "){idx=i;break;}}" : "")
+            + (label != null ? "if(idx<0){for(var j=0;j<el.options.length;j++){if(String(el.options[j].text).trim()===" + Program.JsonQuote(label) + "){idx=j;break;}}}" : "")
+            + (indexText != null ? "if(idx<0)idx=" + ParseLong(indexText, -1) + ";" : "")
+            + "if(idx<0||idx>=el.options.length) return 'NOOPTION';"
+            + "el.selectedIndex=idx;"
+            + "try{el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}"
+            + "return [el.options[idx].value,String(el.options[idx].text),String(idx)].join('\\u0002');})()";
+        string result = EvalString(js, 8000);
+        if (result == "NOTFOUND") return Fail("选择器「" + selector + "」没有匹配到元素；先 sandbox_observe 确认它是那个 <select>");
+        if (result == "NOTSELECT") return Fail("选择器「" + selector + "」不是 <select>（原生下拉框）。自绘下拉菜单请用 sandbox_click");
+        if (result == "NOOPTION") return Fail("没有匹配到要选的那一项：检查 value / label / index 是否真的存在（sandbox_observe 看页面）");
+        PumpEvents(2000);
+        string[] f = result.Split((char)2);
+        JObj o = new JObj().Bool("ok", true).Str("selector", selector)
+            .Str("value", f.Length > 0 ? f[0] : "").Str("label", f.Length > 1 ? f[1] : "")
+            .Num("index", (int)ParseLong(f.Length > 2 ? f[2] : "-1", -1));
+        AppendDialog(o);
+        return o.ToString();
+    }
+
+    /**
+     * 把 socket 里已经到达的事件读出来（下载 / 对话框 / popup 附着）。
+     * 用一条 browser 级命令当泵：事件会在它的回执之前被 Exchange 读到并处理。
+     * 失败吞掉（通道坏了由后续命令按「没有在运行」自愈）。
+     */
+    private void PumpEvents(int timeoutMs)
+    {
+        try { CallBrowser("Browser.getVersion", "{}", timeoutMs); }
+        catch { }
+    }
+
+    // ── cdp-dialog（PR5）────────────────────────────────────────────────
+
+    private string Dialog(string raw)
+    {
+        string perform = Program.ExtractJsonString(raw, "perform");
+        if (perform == null || perform.Trim().Length == 0) perform = "policy";
+        perform = perform.Trim().ToLowerInvariant();
+        if (perform != "accept" && perform != "dismiss" && perform != "input" && perform != "policy")
+            return Fail("cdp-dialog 的 perform 只能是 accept / dismiss / input / policy，收到：" + perform);
+
+        // policy：只改后续策略；不碰当前对话框
+        if (perform == "policy")
+        {
+            // auto 是布尔字段：缺省 true，给了就必须按 true/false/1/0/yes/no/on/off 解析。
+            // 以前用 ExtractString 读它：裸 false 读成 null → 静默回落 true，手动模式整个失效。
+            bool auto = true;
+            if (Program.HasField(raw, "auto")) auto = Program.ExtractBool(raw, "auto");
+            _autoDialog = auto;
+            Program.Log("CDP 对话框策略：" + (auto ? "自动处理" : "等待手动处理"));
+            return new JObj().Bool("ok", true).Str("perform", "policy").Bool("auto", auto).ToString();
+        }
+
+        // 先把已经到达的事件读出来（可能就有一条 dialogOpening 躺在 socket 里），
+        // 但**不自动处理**：模型明确说要自己处理这一个。
+        _allowAutoThisCall = false;
+        try { CallBrowser("Browser.getVersion", "{}", 2500); }
+        catch { }
+        finally { _allowAutoThisCall = true; }
+
+        if (!_dialogOpen)
+        {
+            JObj none = new JObj().Bool("ok", true).Bool("open", false).Bool("handled", false)
+                .Str("perform", perform).Bool("auto", _autoDialog)
+                .Str("lastType", _lastDialogType).Str("lastMessage", _lastDialogMessage)
+                .Str("lastAction", _lastDialogAction)
+                .Num("lastInputChars", _lastDialogAction == "input" ? -1 : 0);
+            return none.ToString();
+        }
+
+        string text = Program.ExtractJsonString(raw, "text");
+        bool ok;
+        if (perform == "dismiss") ok = HandleDialogInternal(_sessionId, false, null);
+        else if (perform == "input") ok = HandleDialogInternal(_sessionId, true, text == null ? "" : text);
+        else ok = HandleDialogInternal(_sessionId, true, null);
+        JObj o = new JObj().Bool("ok", ok).Bool("open", false).Bool("handled", ok)
+            .Str("perform", perform).Bool("auto", _autoDialog)
+            .Str("type", _lastDialogType).Str("message", _lastDialogMessage)
+            .Str("action", _lastDialogAction)
+            // prompt 输入的**长度**可以回，原文一个字都不回（可能被当成密码）
+            .Num("inputChars", perform == "input" && text != null ? text.Length : 0);
+        if (!ok) o.Str("error", "浏览器没有接受处理这个对话框（可能它已经不在 / 页面已导航）。先 sandbox_screenshot 看一眼");
+        return o.ToString();
+    }
+
+    // ── cdp-pdf（PR5）───────────────────────────────────────────────────
+
+    private string PrintPdf(string raw)
+    {
+        string dir = Program.ExtractJsonString(raw, "dir");
+        if (dir == null || dir.Trim().Length == 0) dir = DownloadRoot;
+        if (!dir.StartsWith(@"C:\orbita-out\", StringComparison.OrdinalIgnoreCase))
+            return Fail("PDF 目录必须是映射目录（C:\\orbita-out\\）之下，宿主才能拿到文件");
+        try { Directory.CreateDirectory(dir); }
+        catch (Exception ex) { return Fail("建 PDF 目录失败：" + ex.Message); }
+
+        string name = Program.ExtractJsonString(raw, "fileName");
+        string checkedName = CheckPdfName(name);
+        if (checkedName == null)
+            return Fail("fileName 只能是单纯文件名（不能带路径分隔符、.. 或保留字符），扩展名 .pdf 会自动补上");
+        bool landscape = Program.ExtractBool(raw, "landscape");
+        bool background = true;
+        string bg = Program.ExtractString(raw, "printBackground");
+        if (bg != null) background = bg.Trim().ToLowerInvariant() != "false";
+
+        string paramsJson = "{\"printBackground\":" + (background ? "true" : "false")
+            + ",\"landscape\":" + (landscape ? "true" : "false")
+            + ",\"paperWidth\":8.27,\"paperHeight\":11.69"
+            + ",\"marginTop\":0.4,\"marginBottom\":0.4,\"marginLeft\":0.4,\"marginRight\":0.4,"
+            + "\"preferCSSPageSize\":false}";
+        string reply = Call("Page.printToPDF", paramsJson, 20000);
+        string err = CdpError(reply);
+        if (err != null) return Fail("打印 PDF 失败：" + err);
+        string b64 = Program.ExtractJsonString(reply, "data");
+        if (b64 == null || b64.Length < 100)
+            return Fail("打印 PDF 失败：回执里没有 PDF 数据（页面可能还在加载，稍等重试一次）");
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(b64); }
+        catch (Exception ex) { return Fail("打印 PDF 失败：回执数据不是合法 base64（" + ex.Message + "）"); }
+        string full = Path.Combine(dir, checkedName);
+        try { Program.AtomicWrite(full, bytes); }
+        catch (Exception ex) { return Fail("写 PDF 失败：" + ex.Message); }
+        Program.Log("CDP 打印 PDF 完成：" + checkedName + "，" + bytes.Length + " 字节");
+        return new JObj().Bool("ok", true).Str("dir", dir).Str("file", checkedName)
+            .Str("path", full).Num("bytes", bytes.Length)
+            .Str("url", SafeEvalString("location.href", 3000))
+            .Str("title", SafeEvalString("document.title", 3000)).ToString();
+    }
+
+    /** PDF 文件名校验（纯函数）：只允许单纯名字，不合法回 null；缺省补 .pdf */
+    internal static string CheckPdfName(string name)
+    {
+        string n = name == null ? "" : name.Trim();
+        if (n.Length == 0) n = "page-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".pdf";
+        if (n.Length > 120) return null;
+        if (n.IndexOf('\\') >= 0 || n.IndexOf('/') >= 0 || n.IndexOf(':') >= 0) return null;
+        if (n.IndexOf("..", StringComparison.Ordinal) >= 0) return null;
+        char[] bad = new char[] { '<', '>', '"', '|', '?', '*' };
+        for (int i = 0; i < bad.Length; i++) if (n.IndexOf(bad[i]) >= 0) return null;
+        if (!n.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) n += ".pdf";
+        return n;
     }
 
     // ── cdp-tabs ─────────────────────────────────────────────────────────────────
@@ -3479,11 +4161,27 @@ internal sealed class CdpSession
             int index = ReadInt(raw, "index", 0, 0, 100);
             if (index >= pages.Count)
                 return Fail("没有第 " + index + " 个标签页（当前一共 " + pages.Count + " 个）");
+            string switchTarget = pages[index].Id;
             CloseSocket();
             _sessionId = "";
             _deadTargetId = ""; // 模型显式要换到这个标签页：它就不再被剔除了
-            ConnectAndAttachWithRetry();
-            Attach(pages[index].Id);
+            // 只 attach 一次：把目标交给 ConnectAndAttachWithRetry，不要紧跟着再 Attach 一遍。
+            // 同一 target 双 attach 会让 dialogOpening 投递两次，手动对话框从此处理不掉。
+            _targetId = switchTarget;
+            ConnectAndAttachWithRetry(switchTarget);
+            // 把目标标签页**带到前台**：后台页的 Input.dispatchMouseEvent / wheel 会被 Blink
+            // 节流（真机：切回主页面后 scroll/right/double 5–8s 超时且不生效）。
+            // 失败不阻断切换（attach 已经成功），只记一行。
+            try
+            {
+                string frontReply = Call("Page.bringToFront", "{}", 5000);
+                string frontErr = CdpError(frontReply);
+                if (frontErr != null) Program.Log("CDP 切换标签页后 bringToFront 返回错误：" + Snippet(frontErr));
+            }
+            catch (Exception ex)
+            {
+                Program.Log("CDP 切换标签页后 bringToFront 失败：" + Snippet(ex.Message));
+            }
             pages = PageTargets();
         }
 
@@ -3610,7 +4308,9 @@ internal static class CdpSessions
             || command == "cdp-nav" || command == "cdp-observe" || command == "cdp-click"
             || command == "cdp-type" || command == "cdp-extract" || command == "cdp-wait"
             || command == "cdp-shot" || command == "cdp-upload" || command == "cdp-download"
-            || command == "cdp-tabs";
+            || command == "cdp-tabs" || command == "cdp-key" || command == "cdp-reload"
+            || command == "cdp-scroll" || command == "cdp-select" || command == "cdp-dialog"
+            || command == "cdp-pdf";
     }
 
     /**
