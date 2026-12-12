@@ -1,0 +1,169 @@
+/*
+ * icon-lab.html 的真实 React 入口。行 / 滑杆 / 眼型格 / 桌面条复用 settings-view.css 与 app-icon.css；
+ * 这里只登记「左实时预览、右固定配置器」的新页面布局——现有 aic-stage 无法同时容纳 4 档实际像素。
+ */
+.icon-lab-page {
+  min-height: 100vh;
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+}
+.icon-lab-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: min(100%, 1180px);
+  margin: 0 auto;
+  padding: var(--space-6);
+}
+.icon-lab-heading {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 560px;
+}
+.icon-lab-kicker {
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-tertiary);
+}
+.icon-lab-heading h1 {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  font-weight: var(--weight-medium);
+  line-height: var(--line-height-tight);
+}
+.icon-lab-heading p {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+}
+.icon-lab-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.icon-lab-header-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.icon-lab-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(360px, 0.9fr);
+  gap: var(--space-6);
+  width: min(100%, 1180px);
+  margin: 0 auto;
+  padding: 0 var(--space-6) var(--space-6);
+}
+.icon-lab-preview {
+  position: sticky;
+  top: var(--space-4);
+  display: grid;
+  align-self: start;
+  justify-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.icon-lab-big {
+  width: min(100%, 440px);
+  height: auto;
+  aspect-ratio: 1;
+}
+.icon-lab-loading {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.icon-lab-desktops {
+  display: grid;
+  gap: var(--space-3);
+  width: 100%;
+}
+.icon-lab-desktops .aic-desktop-strip {
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+  overflow-x: auto;
+}
+.icon-lab-metrics {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--color-text-tertiary);
+}
+.icon-lab-controls {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  align-content: start;
+}
+.icon-lab-controls .set-row-ctl {
+  max-width: 100%;
+}
+.icon-lab-eyes {
+  grid-template-columns: repeat(4, 64px);
+}
+.icon-lab-advanced {
+  border-top: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.icon-lab-advanced summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--list-item-rich);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.icon-lab-advanced[open] summary {
+  color: var(--color-text-primary);
+}
+.icon-lab-feedback {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height-md);
+}
+
+@media (max-width: 900px) {
+  .icon-lab-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .icon-lab-preview {
+    position: static;
+  }
+  .icon-lab-big {
+    width: min(100%, 360px);
+  }
+}
+
+@media (max-width: 560px) {
+  .icon-lab-header,
+  .icon-lab-layout {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
+  .icon-lab-header-actions {
+    justify-content: flex-start;
+  }
+  .icon-lab-controls .set-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .icon-lab-controls .set-row-ctl {
+    justify-items: start;
+  }
+  .icon-lab-controls .aic-tiles {
+    justify-content: start;
+  }
+  .icon-lab-controls .aic-slider {
+    width: min(100%, 280px);
+  }
+}
