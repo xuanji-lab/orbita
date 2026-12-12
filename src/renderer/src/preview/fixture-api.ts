@@ -268,7 +268,6 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
       workspaceId: input.workspaceId,
       providerId: input.providerId,
       modelId: input.modelId,
-      mode: input.mode,
       thinkingLevel: input.thinkingLevel,
       piSessionFile: `/fixtures/pi/${input.sessionId}.jsonl`,
       pinned: false,
@@ -351,13 +350,29 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
       onEvent: (listener) => {
         agentListeners.add(listener);
         // 开场就亮着的会话（mirror=mobile）：第一个监听者挂上后点亮一次——在跑 = phase turn，
-        // 等你 = 一条待批准的请示。走生产归约器，侧栏与首页记录的状态饼由真实推导算出
+        // 等你 = 一条意图确认（intentAsk）。走生产归约器，侧栏与首页记录的状态饼由真实推导算出
         if (!litOnce && (fixture.live.running.length > 0 || fixture.live.waiting.length > 0)) {
           litOnce = true;
           setTimeout(() => {
             for (const sessionId of fixture.live.running) emitAgent({ type: "phase", sessionId, phase: "turn" });
             for (const sessionId of fixture.live.waiting) {
-              emitAgent({ type: "permission", sessionId, requestId: `fixture-plan-${sessionId}`, toolName: "update_plan", input: {} });
+              emitAgent({
+                type: "intentAsk",
+                sessionId,
+                requestId: `fixture-plan-${sessionId}`,
+                runId: `fixture-run-${sessionId}`,
+                turnId: `fixture-turn-${sessionId}`,
+                ask: [{
+                  askId: `fixture-ask-${sessionId}`,
+                  qaId: "fixture-qa",
+                  slot: "方案",
+                  statement: "按这份计划开工",
+                  quote: "计划写好了，等你确认后开工",
+                  when: "",
+                  title: "",
+                  whyUncertain: "开工前要你点头",
+                }],
+              });
             }
           }, 300);
         }
@@ -395,7 +410,7 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
       detachDir: async (id, dir) => {
         const item = fixture.workspaces.find((candidate) => candidate.id === id);
         if (item !== undefined) item.attachedDirs = item.attachedDirs.filter((entry) => entry !== dir);
-        return [...(item?.attachedDirs ?? [])];
+        return { ok: true, dirs: [...(item?.attachedDirs ?? [])] };
       },
     }),
     session: fixtureDomain("session", {

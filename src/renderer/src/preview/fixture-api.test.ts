@@ -96,7 +96,6 @@ test("发送走生产 agent 事件序列并留下确定性回答，不触碰模�
     resume: { piSessionFile: "/fixtures/pi/task-sidebar.jsonl" },
     providerId: "kimi-coding",
     modelId: "k3.1-pro",
-    mode: "skip",
     thinkingLevel: "high",
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -243,7 +242,7 @@ test("组2 终端与自动化：终端走生产 spawn-failure 文案；自动化
   const deleted = await api.automation.act("auto-fixture-cleanup", { type: "delete" });
   assert.equal(deleted.ok, true);
   assert.equal((await api.automation.list()).length, 2);
-  const create = await api.automation.create({ workspaceId: null, title: "x", prompt: "y", schedule: { kind: "once", at: Date.now() + 60_000 }, mode: "skip" });
+  const create = await api.automation.create({ workspaceId: null, title: "x", prompt: "y", schedule: { kind: "once", at: Date.now() + 60_000 } });
   assert.equal(create.ok, false);
 });
 
@@ -338,7 +337,7 @@ test("mirror=mobile：手机稿的同一批任务进桌面 fixture，在跑与�
   await new Promise<void>((resolve) => setTimeout(resolve, 400));
   off();
   assert.ok(events.some((event) => event.type === "phase" && event.sessionId === "orbita-night-2" && event.phase === "turn"));
-  assert.ok(events.some((event) => event.type === "permission" && event.sessionId === "m-plan"));
+  assert.ok(events.some((event) => event.type === "intentAsk" && event.sessionId === "m-plan"));
   const full = await api.session.load("orbita-night-2");
   assert.ok((full?.transcript.length ?? 0) >= 8);
 });
