@@ -5,13 +5,16 @@
 import { APP_ICON_EYE_STYLES, type AppIconEyeColor, type AppIconEyeStyle, isAppIconEyeColor } from "../../../../../shared/app-icon.ts";
 import { HORIZON_SKY_BOTTOM, HORIZON_SKY_MID, HORIZON_SKY_TOP, type Rgb } from "./graphics.ts";
 import type { EyeAdjust } from "./eyes.ts";
+import { experimentalPupilX, isExperimentalEyeStyle, type ExperimentalEyeParams, type ExperimentalEyeStyle } from "./lab-eyes.ts";
+
+export type LabEyeStyle = AppIconEyeStyle | ExperimentalEyeStyle;
 
 export type HorizonEyeAdjust = EyeAdjust;
 
 export type HorizonSky = "natural" | "dipper";
 
 export interface HorizonConfig {
-  eye: AppIconEyeStyle;
+  eye: LabEyeStyle;
   eyeSize: number;
   eyeColor: AppIconEyeColor;
   /** 球冠中央露出高度 / 底板宽 */
@@ -22,6 +25,14 @@ export interface HorizonConfig {
   lightDirection: number;
   sky: HorizonSky;
   seed: number;
+  /** 瞳孔在眼睑参照内的垂直位置；不是 eyeY / highlightY */
+  pupilY: number;
+  lidArc: number;
+  lidThickness: number;
+  lidY: number;
+  socketOpen: number;
+  /** 自然主亮星相对双眼中线的水平偏移；实验眼的 pupilX 与它联动 */
+  targetX: number;
   adjust: HorizonEyeAdjust;
 }
 
@@ -36,10 +47,16 @@ export const HORIZON_RANGES = {
   highlight: { min: 0, max: 1.8, step: 0.05 },
   highlightX: { min: -1, max: 1, step: 0.05 },
   highlightY: { min: -1, max: 1, step: 0.05 },
+  pupilY: { min: -0.35, max: 0.15, step: 0.01 },
+  lidArc: { min: 0.04, max: 0.32, step: 0.01 },
+  lidThickness: { min: 0.025, max: 0.1, step: 0.005 },
+  lidY: { min: 0.35, max: 0.65, step: 0.01 },
+  socketOpen: { min: 0.35, max: 0.85, step: 0.01 },
+  targetX: { min: -0.16, max: 0.16, step: 0.01 },
 } as const;
 
 export const DEFAULT_HORIZON_CONFIG: HorizonConfig = {
-  eye: "dots",
+  eye: "lidDot",
   eyeSize: 0.8,
   eyeColor: "auto",
   cap: 0.33,
@@ -47,6 +64,12 @@ export const DEFAULT_HORIZON_CONFIG: HorizonConfig = {
   lightDirection: -35,
   sky: "natural",
   seed: 20261212,
+  pupilY: -0.18,
+  lidArc: 0.12,
+  lidThickness: 0.05,
+  lidY: 0.38,
+  socketOpen: 0.55,
+  targetX: 0,
   adjust: { spacing: 1, aspect: 1.05, rotation: 0, highlight: 0.8, highlightX: 0.2, highlightY: -0.2 },
 };
 
@@ -67,7 +90,10 @@ export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
   const sky = raw["sky"];
   const seed = raw["seed"];
   return {
-    eye: typeof eye === "string" && (APP_ICON_EYE_STYLES as readonly string[]).includes(eye) ? (eye as AppIconEyeStyle) : d.eye,
+    eye:
+      typeof eye === "string" && ((APP_ICON_EYE_STYLES as readonly string[]).includes(eye) || isExperimentalEyeStyle(eye))
+        ? (eye as LabEyeStyle)
+        : d.eye,
     eyeSize: numberIn(raw["eyeSize"], d.eyeSize, HORIZON_RANGES.eyeSize.min, HORIZON_RANGES.eyeSize.max),
     eyeColor: isAppIconEyeColor(raw["eyeColor"]) ? raw["eyeColor"] : d.eyeColor,
     cap: numberIn(raw["cap"], d.cap, HORIZON_RANGES.cap.min, HORIZON_RANGES.cap.max),
@@ -75,6 +101,12 @@ export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
     lightDirection: numberIn(raw["lightDirection"], d.lightDirection, HORIZON_RANGES.lightDirection.min, HORIZON_RANGES.lightDirection.max),
     sky: sky === "natural" || sky === "dipper" ? sky : d.sky,
     seed: typeof seed === "number" && Number.isSafeInteger(seed) ? seed : d.seed,
+    pupilY: numberIn(raw["pupilY"], d.pupilY, HORIZON_RANGES.pupilY.min, HORIZON_RANGES.pupilY.max),
+    lidArc: numberIn(raw["lidArc"], d.lidArc, HORIZON_RANGES.lidArc.min, HORIZON_RANGES.lidArc.max),
+    lidThickness: numberIn(raw["lidThickness"], d.lidThickness, HORIZON_RANGES.lidThickness.min, HORIZON_RANGES.lidThickness.max),
+    lidY: numberIn(raw["lidY"], d.lidY, HORIZON_RANGES.lidY.min, HORIZON_RANGES.lidY.max),
+    socketOpen: numberIn(raw["socketOpen"], d.socketOpen, HORIZON_RANGES.socketOpen.min, HORIZON_RANGES.socketOpen.max),
+    targetX: numberIn(raw["targetX"], d.targetX, HORIZON_RANGES.targetX.min, HORIZON_RANGES.targetX.max),
     adjust: {
       spacing: numberIn(adjust["spacing"], d.adjust.spacing, HORIZON_RANGES.spacing.min, HORIZON_RANGES.spacing.max),
       aspect: numberIn(adjust["aspect"], d.adjust.aspect, HORIZON_RANGES.aspect.min, HORIZON_RANGES.aspect.max),
@@ -160,11 +192,11 @@ function topAt(x: number, geo: HorizonGeometry): number {
 }
 
 /** 92 颗自然星：宽的疏密带 + 两片空区，不用均匀噪点。 */
-export function naturalHorizonStars(seed: number, cap = DEFAULT_HORIZON_CONFIG.cap): readonly HorizonStar[] {
+export function naturalHorizonStars(seed: number, cap = DEFAULT_HORIZON_CONFIG.cap, targetX = 0): readonly HorizonStar[] {
   const rng = random01(seed);
   const geo = horizonGeometry(cap);
   const stars: HorizonStar[] = [
-    { x: 675 / 824 - 100 / 824, y: 175 / 824, r: 5.5 / 824, alpha: 0.96, cross: true },
+    { x: 0.5 + targetX, y: 175 / 824, r: 5.5 / 824, alpha: 0.96, cross: true },
     { x: 150 / 824, y: 120 / 824, r: 3.1 / 824, alpha: 0.8, cross: true },
     { x: 730 / 824, y: 330 / 824, r: 2.8 / 824, alpha: 0.8, cross: true },
     { x: 405 / 824, y: 65 / 824, r: 2.6 / 824, alpha: 0.78, cross: true },
@@ -212,6 +244,24 @@ export const BIG_DIPPER_SEGMENTS: readonly (readonly [number, number])[] = [
   [5, 6],
 ];
 
-export function supportsEyeHighlight(style: AppIconEyeStyle): boolean {
+export function supportsEyeHighlight(style: string): boolean {
   return style === "dots" || style === "shiny";
+}
+
+/** 北斗没有单颗主亮星；旧眼型也没有实验瞳孔，因此这些状态都回 0，禁用控件不留暗效果。 */
+export function effectiveTargetX(config: HorizonConfig): number {
+  return config.sky === "natural" && isExperimentalEyeStyle(config.eye) ? config.targetX : 0;
+}
+
+/** 只取实验瞳孔真正需要的参数：cap / eyeY 与 highlightY 改动不会影响这份相对几何。 */
+export function experimentalParamsOf(config: HorizonConfig): ExperimentalEyeParams {
+  return {
+    pupilX: experimentalPupilX(effectiveTargetX(config)),
+    pupilY: config.pupilY,
+    lidArc: config.lidArc,
+    lidThickness: config.lidThickness,
+    lidY: config.lidY,
+    socketOpen: config.socketOpen,
+    aspect: config.adjust.aspect,
+  };
 }

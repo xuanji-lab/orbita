@@ -2,7 +2,7 @@ import "./app-icon.css";
 import "./icon-lab.css";
 import "../settings-view.css";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_APP_ICON_DESIGN, type AppIconDesign, type AppIconEyeStyle } from "@shared/app-icon";
+import { DEFAULT_APP_ICON_DESIGN, type AppIconDesign } from "@shared/app-icon";
 import { Icon } from "../../../shell/Icon";
 import { SettingGroup, SettingRow } from "../SettingRow";
 import { Segmented } from "../SettingControls";
@@ -15,10 +15,13 @@ import {
   type HorizonConfig,
   type HorizonEyeAdjust,
   type HorizonSky,
+  type LabEyeStyle,
 } from "./horizon.ts";
+import { isExperimentalEyeStyle } from "./lab-eyes.ts";
 import { BUILTIN_SOURCES, planetPixels } from "./planets.ts";
 import {
   eyeSwatch,
+  experimentalEyeSwatch,
   horizonPngBytes,
   iconParamsOf,
   renderHorizonPreview,
@@ -27,7 +30,9 @@ import {
 
 const STORAGE_KEY = "orbita-icon-upward-lab-v3";
 const SMALL_SIZES = [128, 64, 32, 16] as const;
-const EYES: readonly { value: AppIconEyeStyle; label: string }[] = [
+const EYES: readonly { value: LabEyeStyle; label: string }[] = [
+  { value: "lidDot", label: "托豆实验" },
+  { value: "crescentGaze", label: "月牙实验" },
   { value: "dots", label: "豆豆" },
   { value: "capsule", label: "胶囊" },
   { value: "shiny", label: "圆亮" },
@@ -130,9 +135,19 @@ export function IconLab() {
   const bigRef = useRef<HTMLCanvasElement>(null);
   const smallRefs = useRef(new Map<string, HTMLCanvasElement>());
 
-  const swatches = useMemo(() => new Map(EYES.map(({ value }) => [value, eyeSwatch(value, 88)])), []);
+  const swatches = useMemo(
+    () => new Map(EYES.map(({ value }) => [value, isExperimentalEyeStyle(value) ? experimentalEyeSwatch(value, 88) : eyeSwatch(value, 88)])),
+    [],
+  );
   const design = useMemo<AppIconDesign>(
-    () => ({ ...DEFAULT_APP_ICON_DESIGN, outer: "none", eye: config.eye, eyeSize: config.eyeSize, eyeColor: config.eyeColor }),
+    () => ({
+      ...DEFAULT_APP_ICON_DESIGN,
+      outer: "none",
+      // lab-only 类型只给 IconParams 一个安全占位；horizon 分支实际读 config.eye。
+      eye: isExperimentalEyeStyle(config.eye) ? "dots" : config.eye,
+      eyeSize: config.eyeSize,
+      eyeColor: config.eyeColor,
+    }),
     [config.eye, config.eyeSize, config.eyeColor],
   );
 
@@ -239,6 +254,12 @@ export function IconLab() {
       ...current,
       eye: choice.value,
       eyeSize: between(0.7, 1.4, 0.02),
+      pupilY: between(-0.28, 0.06, 0.01),
+      lidArc: between(0.08, 0.26, 0.01),
+      lidThickness: between(0.04, 0.075, 0.005),
+      lidY: between(0.4, 0.56, 0.01),
+      socketOpen: between(0.43, 0.67, 0.01),
+      targetX: between(-0.08, 0.08, 0.01),
       adjust: {
         spacing: between(0.82, 1.35, 0.02),
         aspect: between(0.78, 1.35, 0.02),
@@ -344,6 +365,44 @@ export function IconLab() {
             <LabRange label="眼睛间距" value={config.adjust.spacing} {...HORIZON_RANGES.spacing} format={(v) => `${Math.round(v * 100)}%`} onChange={(spacing) => patchAdjust({ spacing })} />
             <LabRange label="眼睛纵横比" info="小于 1 更扁，大于 1 更修长。" value={config.adjust.aspect} {...HORIZON_RANGES.aspect} format={(v) => v.toFixed(2)} onChange={(aspect) => patchAdjust({ aspect })} />
           </SettingGroup>
+
+          {isExperimentalEyeStyle(config.eye) && (
+            <SettingGroup label="真仰望实验">
+              <LabRange
+                label="瞳孔垂直位置"
+                info="pupilY 只让瞳孔在眼睑参照内上下移动；负值向上，不搬动整只眼睛。"
+                value={config.pupilY}
+                {...HORIZON_RANGES.pupilY}
+                format={(v) => v.toFixed(2)}
+                onChange={(pupilY) => patch({ pupilY })}
+              />
+              <LabRange
+                label="上方目标水平位置"
+                info={config.sky === "natural" ? "主亮星与实验瞳孔水平方向联动。" : "仅自然星点有单颗主目标；北斗由七点结构决定，瞳孔水平偏移归零。"}
+                value={config.targetX}
+                {...HORIZON_RANGES.targetX}
+                disabled={config.sky !== "natural"}
+                format={(v) => v.toFixed(2)}
+                onChange={(targetX) => patch({ targetX })}
+              />
+              {config.eye === "lidDot" ? (
+                <>
+                  <LabRange label="下眼睑弧度" info="短而开放的 U 形；过长或过平会分别像嘴或困。" value={config.lidArc} {...HORIZON_RANGES.lidArc} format={(v) => v.toFixed(2)} onChange={(lidArc) => patch({ lidArc })} />
+                  <LabRange label="下眼睑厚度" value={config.lidThickness} {...HORIZON_RANGES.lidThickness} format={(v) => v.toFixed(3)} onChange={(lidThickness) => patch({ lidThickness })} />
+                  <LabRange label="下眼睑位置" info="只移动眼睑参照，不跟瞳孔整体搬。" value={config.lidY} {...HORIZON_RANGES.lidY} format={(v) => v.toFixed(2)} onChange={(lidY) => patch({ lidY })} />
+                </>
+              ) : (
+                <LabRange
+                  label="半眼眶开合"
+                  info="只改变下方眼白月牙的高度；开太大或缩小瞳孔会惊呆。"
+                  value={config.socketOpen}
+                  {...HORIZON_RANGES.socketOpen}
+                  format={(v) => v.toFixed(2)}
+                  onChange={(socketOpen) => patch({ socketOpen })}
+                />
+              )}
+            </SettingGroup>
+          )}
 
           <SettingGroup label="白球与星空">
             <LabRange label="球面明暗" info="生产白球采样后，按球面法线连续打光；不是平面白灰渐变。" value={config.shade} {...HORIZON_RANGES.shade} format={(v) => `${Math.round((v / 1.5) * 100)}%`} onChange={(shade) => patch({ shade })} />

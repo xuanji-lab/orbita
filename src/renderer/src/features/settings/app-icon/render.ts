@@ -38,6 +38,9 @@ import {
 import {
   BIG_DIPPER_SEGMENTS,
   BIG_DIPPER_STARS,
+  DEFAULT_HORIZON_CONFIG,
+  effectiveTargetX,
+  experimentalParamsOf,
   horizonGeometry,
   horizonLightVector,
   horizonSkyColor,
@@ -46,6 +49,12 @@ import {
   type HorizonConfig,
   type HorizonStar,
 } from "./horizon.ts";
+import {
+  experimentalEyeGeometry,
+  isExperimentalEyeStyle,
+  type ExperimentalEyeStyle,
+  type LabPoint,
+} from "./lab-eyes.ts";
 
 // ── 星球 ─────────────────────────────────────────────────────────────
 
@@ -926,7 +935,7 @@ function paintHorizonStars(g: CanvasRenderingContext2D, n: number, config: Horiz
       g.stroke();
     }
   }
-  const stars = config.sky === "natural" ? naturalHorizonStars(config.seed, config.cap) : BIG_DIPPER_STARS;
+  const stars = config.sky === "natural" ? naturalHorizonStars(config.seed, config.cap, effectiveTargetX(config)) : BIG_DIPPER_STARS;
   for (const star of stars) {
     g.globalAlpha = star.alpha;
     if (star.cross) horizonStarPath(g, star, n);
@@ -937,6 +946,74 @@ function paintHorizonStars(g: CanvasRenderingContext2D, n: number, config: Horiz
     }
   }
   g.restore();
+}
+
+function labPointPath(g: CanvasRenderingContext2D, points: readonly LabPoint[], unit: number): void {
+  g.beginPath();
+  points.forEach(([x, y], index) => {
+    if (index === 0) g.moveTo(x * unit, y * unit);
+    else g.lineTo(x * unit, y * unit);
+  });
+}
+
+function drawExperimentalPair(
+  g: CanvasRenderingContext2D,
+  config: HorizonConfig,
+  ink: Rgb,
+  centerX: number,
+  centerY: number,
+  eyeUnit: number,
+  centerGap: number,
+): void {
+  if (!isExperimentalEyeStyle(config.eye)) return;
+  const params = experimentalParamsOf(config);
+  const geometry = experimentalEyeGeometry(config.eye, params);
+  for (const side of [-1, 1]) {
+    g.save();
+    g.translate(centerX + side * centerGap, centerY);
+    g.rotate((config.adjust.rotation * Math.PI) / 180);
+    if (geometry.whiteBowl !== undefined) {
+      labPointPath(g, geometry.whiteBowl, eyeUnit);
+      g.closePath();
+      g.fillStyle = css(RING_WHITE);
+      g.fill();
+    }
+    g.fillStyle = css(ink);
+    if (geometry.clip !== undefined) {
+      g.save();
+      g.beginPath();
+      g.ellipse(geometry.clip.cx * eyeUnit, geometry.clip.cy * eyeUnit, geometry.clip.rx * eyeUnit, geometry.clip.ry * eyeUnit, 0, 0, Math.PI * 2);
+      g.clip();
+    }
+    g.beginPath();
+    g.ellipse(geometry.pupil.cx * eyeUnit, geometry.pupil.cy * eyeUnit, geometry.pupil.rx * eyeUnit, geometry.pupil.ry * eyeUnit, 0, 0, Math.PI * 2);
+    g.fill();
+    if (geometry.clip !== undefined) g.restore();
+    labPointPath(g, geometry.lid.points, eyeUnit);
+    g.strokeStyle = css(ink);
+    g.lineWidth = Math.max(1, geometry.lid.thickness * eyeUnit);
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.stroke();
+    g.restore();
+  }
+}
+
+/** 新实验眼的选择格也由同一几何生成，不是两张手写静态缩略图。 */
+export function experimentalEyeSwatch(kind: ExperimentalEyeStyle, size: number): string {
+  const cv = canvas(size);
+  const g = ctx(cv);
+  g.fillStyle = css(BOARD);
+  g.beginPath();
+  g.roundRect(0, 0, size, size, size * 0.23);
+  g.fill();
+  g.fillStyle = css(RING_WHITE);
+  g.beginPath();
+  g.arc(size / 2, size / 2, size * 0.39, 0, Math.PI * 2);
+  g.fill();
+  const config: HorizonConfig = { ...DEFAULT_HORIZON_CONFIG, eye: kind };
+  drawExperimentalPair(g, config, DARK_INK, size / 2, size * 0.51, size * 0.24, size * 0.12);
+  return cv.toDataURL();
 }
 
 /**
@@ -971,13 +1048,26 @@ function renderHorizonTile(p: IconParams, config: HorizonConfig, n: number): HTM
   }
   g.putImageData(image, 0, 0);
   paintHorizonStars(g, n, config);
-  if (p.eye !== "none") {
+  if (config.eye !== "none") {
     const stats = planetStats(p.planet);
     g.save();
     g.beginPath();
     g.arc(geo.cx * n, geo.cy * n, geo.r * n, 0, Math.PI * 2);
     g.clip();
-    drawEyesAt(g, 0.5 * n, (1 - config.cap + 0.078) * n, 0.72 * n, p.eye, p.eyeSize, stats, p.eyeColor, config.adjust);
+    if (isExperimentalEyeStyle(config.eye)) {
+      const ink = eyePalette(stats.lum, "dots", p.eyeColor).ink;
+      drawExperimentalPair(
+        g,
+        config,
+        ink,
+        0.5 * n,
+        (1 - config.cap + 0.088) * n,
+        0.16 * n * p.eyeSize,
+        0.095 * n * p.eyeSize * config.adjust.spacing,
+      );
+    } else {
+      drawEyesAt(g, 0.5 * n, (1 - config.cap + 0.078) * n, 0.72 * n, config.eye, p.eyeSize, stats, p.eyeColor, config.adjust);
+    }
     g.restore();
   }
   return cv;
