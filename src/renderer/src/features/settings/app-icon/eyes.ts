@@ -30,15 +30,31 @@ const BASE: Readonly<Record<AppIconEyeStyle, number>> = {
   squint: 1.35,
 };
 
+export interface EyeAdjust {
+  spacing: number;
+  aspect: number;
+  rotation: number;
+  highlight: number;
+  highlightX: number;
+  highlightY: number;
+}
+
+interface EyeTransform {
+  rotation?: number;
+  pivotX?: number;
+  pivotY?: number;
+}
+
 /** 一笔形状画成什么颜色：ink 主色 / hi 高光 / glow 发光芯 / halo 光晕 */
 export type EyeRole = "ink" | "hi" | "glow" | "halo";
 export type Point = readonly [number, number];
-export type EyeShape =
+export type EyeShape = (
   | { kind: "ell"; cx: number; cy: number; rx: number; ry: number; role: EyeRole }
   | { kind: "rrect"; x0: number; y0: number; x1: number; y1: number; radius: number; role: EyeRole }
   | { kind: "poly"; points: Point[]; role: EyeRole }
   | { kind: "stroke"; points: Point[]; width: number; role: EyeRole }
-  | { kind: "halo"; cx: number; cy: number; r: number; role: EyeRole };
+  | { kind: "halo"; cx: number; cy: number; r: number; role: EyeRole }
+) & EyeTransform;
 
 /** 内凹四角星（超椭圆，p < 1 时四边往里凹） */
 function superstar(cx: number, cy: number, R: number, p = 0.55, N = 96): Point[] {
@@ -139,6 +155,65 @@ export function eyeShapes(style: AppIconEyeStyle, size: number): EyeShape[] {
       break;
   }
   return out;
+}
+
+function shapeCenter(shape: EyeShape): Point {
+  if (shape.kind === "ell" || shape.kind === "halo") return [shape.cx, shape.cy];
+  if (shape.kind === "rrect") return [(shape.x0 + shape.x1) / 2, (shape.y0 + shape.y1) / 2];
+  const xs = shape.points.map((p) => p[0]);
+  const ys = shape.points.map((p) => p[1]);
+  return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+}
+
+/**
+ * 仰望实验室的眼形精调。生产默认 adjust=undefined，直接返回原形状，连对象也不复制。
+ * 旋转信息挂在每一笔上，render.ts 的 paint 统一绕同一只眼的主墨中心旋转；高光不会各自乱转。
+ */
+export function eyeShapesAdjusted(style: AppIconEyeStyle, size: number, adjust?: EyeAdjust): EyeShape[] {
+  const original = eyeShapes(style, size);
+  if (adjust === undefined) return original;
+  const withHighlights = [...original];
+  if (style === "dots" && adjust.highlight > 0) {
+    for (const shape of original) {
+      if (shape.kind !== "ell" || shape.role !== "ink") continue;
+      withHighlights.push({
+        kind: "ell",
+        cx: shape.cx - shape.rx * 0.28,
+        cy: shape.cy - shape.ry * 0.35,
+        rx: shape.rx * 0.22,
+        ry: shape.ry * 0.22,
+        role: "hi",
+      });
+    }
+  }
+  const ink = withHighlights.filter((shape) => shape.role === "ink");
+  const first = ink[0] ?? withHighlights[0];
+  if (first === undefined) return [];
+  const left = ink.find((shape) => shapeCenter(shape)[0] < 0) ?? first;
+  const right = ink.find((shape) => shapeCenter(shape)[0] >= 0) ?? left;
+  const angle = (adjust.rotation * Math.PI) / 180;
+  return withHighlights.flatMap((shape): EyeShape[] => {
+    if (shape.role === "hi" && adjust.highlight <= 0) return [];
+    const center = shapeCenter(shape);
+    const side = center[0] < 0 ? -1 : 1;
+    const pivotShape = side < 0 ? left : right;
+    const pivot = shapeCenter(pivotShape);
+    const shift = side * (adjust.spacing - 1) * 0.105 * size;
+    const hiK = shape.role === "hi" ? adjust.highlight : 1;
+    const hiX = shape.role === "hi" ? adjust.highlightX * 0.04 * size : 0;
+    const hiY = shape.role === "hi" ? adjust.highlightY * 0.04 * size : 0;
+    const tx = (x: number): number => x + shift + hiX;
+    const ty = (y: number): number => pivot[1] + (y - pivot[1] + hiY) * adjust.aspect;
+    const transform = { rotation: angle, pivotX: pivot[0] + shift, pivotY: pivot[1] };
+    if (shape.kind === "ell") {
+      return [{ ...shape, cx: tx(shape.cx), cy: ty(shape.cy), rx: shape.rx * hiK, ry: shape.ry * hiK * adjust.aspect, ...transform }];
+    }
+    if (shape.kind === "halo") return [{ ...shape, cx: tx(shape.cx), cy: ty(shape.cy), ...transform }];
+    if (shape.kind === "rrect") {
+      return [{ ...shape, x0: tx(shape.x0), x1: tx(shape.x1), y0: ty(shape.y0), y1: ty(shape.y1), ...transform }];
+    }
+    return [{ ...shape, points: shape.points.map(([x, y]) => [tx(x), ty(y)] as const), ...transform }];
+  });
 }
 
 export interface EyePalette {
