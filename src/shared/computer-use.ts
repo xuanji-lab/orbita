@@ -90,6 +90,17 @@ export const computerUseChannels = {
    * 主进程广播通道（renderer 只有这一条订阅）。
    */
   computerUseConsentAnswer: "computer-use:consent-answer",
+  /**
+   * microsandbox 的详细探测（平台 / WHP / msb 版本与 SHA-256 / 模板 manifest 健康）。
+   * 设置页在选中这一档时问一次；返回原因码 + 事实，文案由 renderer 拼。
+   * feature flag 关闭时主进程仍可回答（用于诊断），但这一档不会出现在后端列表里。
+   */
+  computerUseMicrosandboxProbe: "computer-use:microsandbox-probe",
+  /**
+   * 打开 Viewer（noVNC）。主进程发一次性 ticket 并把 URL 交给内置浏览器；
+   * 只有 microsandbox 后端实现了它，其余后端回一条明确的原因。
+   */
+  computerUseViewer: "computer-use:viewer",
 } as const;
 
 export type ComputerUseChannel = (typeof computerUseChannels)[keyof typeof computerUseChannels];
@@ -109,6 +120,60 @@ export type ComputerUseLeaseStatus = {
   /** 从 acquire 成功那一刻算起的毫秒数 */
   heldMs: number;
 } | null;
+
+// ── microsandbox（L4）的探测与 Viewer 契约 ─────────────────────
+
+/** microsandbox 不可用的原因码。**文案不在这里**：renderer 按 code + facts 拼界面语言。 */
+export type MicrosandboxBlockerCode =
+  | "feature-disabled"
+  | "unsupported-platform"
+  | "whp-unavailable"
+  | "whp-unknown"
+  | "msb-missing"
+  | "libkrunfw-missing"
+  | "msb-version-mismatch"
+  | "msb-hash-mismatch"
+  | "template-missing"
+  | "template-corrupt"
+  | "template-unhealthy";
+
+/** 一条阻塞原因 + 可复核的事实（路径 / 版本 / 哈希 / 期望值）。 */
+export interface MicrosandboxBlocker {
+  code: MicrosandboxBlockerCode;
+  facts: Record<string, string>;
+}
+
+/** microsandbox 的能力探测回执（只读；不自动下载/提权/构建模板）。 */
+export interface MicrosandboxProbe {
+  /** 全部阻塞项为空 = 可以创建实例 */
+  ready: boolean;
+  platform: string;
+  /** WHP（Windows Hypervisor Platform）的三态；非 Windows 上是 unknown */
+  whp: "enabled" | "disabled" | "unknown";
+  msb: {
+    present: boolean;
+    path: string;
+    version: string | null;
+    sha256: string | null;
+    /** 模板 manifest 锁定的版本（没有模板时为 null） */
+    expectedVersion: string | null;
+    expectedSha256: string | null;
+  };
+  template: {
+    present: boolean;
+    healthy: boolean;
+    manifestPath: string;
+    snapshot: string | null;
+    bridgeVersion: string | null;
+    error: string | null;
+  };
+  blockers: MicrosandboxBlocker[];
+}
+
+/** 打开 Viewer 的回执：URL 只在主进程交给内置浏览器用，ticket 已是一次性的。 */
+export type ComputerUseViewerResult =
+  | { ok: true; url: string; expiresAt: number }
+  | { ok: false; error: string };
 
 // ── 协议常量（宿主与 guest 桥共用的数字/路径，改动即破坏两端）──────────────
 
@@ -989,11 +1054,14 @@ export type IsolationTier = "l1" | "l2" | "l2b";
  *                         宿主经 HTTP over hostfwd 让 agent 截屏与注入输入。
  *                         **没有 UIA 控件树、没有按窗口截图、没接 CDP**——它自己会明说
  *                         （见 main/computer-use/qemu.ts 的 QEMU_REFUSALS 与 capabilities）。
+ *   microsandbox          L4：microsandbox（msb）WHP microVM，从不可变模板克隆 Debian
+ *                         桌面。只有 feature flag 打开时才出现在设置页/可启动；关闭时
+ *                         这一档不在列表里、主进程 start 也拒。
  *
- * 两端字符串必须一致（settings.json 里存的就是这些字面值）。默认 wsb——P2/P3 都是
+ * 两端字符串必须一致（settings.json 里存的就是这些字面值）。默认 wsb——P2/P3/L4 都是
  * **可选后端**，不是默认路径：它们的输入设备与能力边界都不同。
  */
-export type ComputerUseBackend = "wsb" | "isolation-session" | "qemu";
+export type ComputerUseBackend = "wsb" | "isolation-session" | "qemu" | "microsandbox";
 
 export const COMPUTER_USE_DEFAULT_BACKEND: ComputerUseBackend = "wsb";
 
@@ -1010,6 +1078,24 @@ export const COMPUTER_USE_DEFAULT_BACKEND: ComputerUseBackend = "wsb";
  * **缺席必须等于关**，这是这条门默认安全的前提。
  */
 export const COMPUTER_USE_DEV_BACKENDS_ENV = "ORBITA_CU_DEV_BACKENDS";
+
+/**
+ * microsandbox 后端的开关（**默认关**）。缺席 = 关；`1` / `true` / `yes` / `on` 才算开。
+ *
+ * 为什么要单独一道门而不是复用 `ORBITA_CU_DEV_BACKENDS`：microsandbox 需要用户自备
+ * `msb.exe` + `libkrunfw.dll` 与一个构建好的模板（都要在应用数据目录里准备），还没到
+ * 默认可用的程度。关闭时现有 WSB / IsolationSession / QEMU 的列表、工具与状态机必须
+ * 完全不变——这是 PR1-1 的冻结断言。
+ */
+export const COMPUTER_USE_MICROSANDBOX_ENV = "ORBITA_CU_MICROSANDBOX";
+
+/** 环境变量 → microsandbox 开关（纯函数，主进程与单测共用；默认关） */
+export function microsandboxEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  const raw = env[COMPUTER_USE_MICROSANDBOX_ENV];
+  if (typeof raw !== "string") return false;
+  const value = raw.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
 
 /** 环境变量 → 开发者后端的开关（纯函数，主进程与单测共用；默认关） */
 export function devBackendsEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
@@ -1035,12 +1121,16 @@ export interface ComputerUseBackendChoice {
  * 开发者后端放进来并标成实验。renderer 不再硬编码这三档——列表从主进程拿，
  * 免得「UI 能选、主进程不认」这种两处各说各话。
  */
-export function computerUseBackendChoices(devEnabled: boolean): readonly ComputerUseBackendChoice[] {
+export function computerUseBackendChoices(
+  devEnabled: boolean,
+  microsandboxOn = false,
+): readonly ComputerUseBackendChoice[] {
   const base: readonly ComputerUseBackendChoice[] = [
     { id: "wsb", experimental: false },
     { id: "isolation-session", experimental: false },
   ];
-  return devEnabled ? [...base, { id: "qemu", experimental: true }] : base;
+  const withDev = devEnabled ? [...base, { id: "qemu" as const, experimental: true }] : base;
+  return microsandboxOn ? [...withDev, { id: "microsandbox" as const, experimental: true }] : withDev;
 }
 
 /**
@@ -1060,7 +1150,7 @@ export function computerUseDevBackendRefusal(): string {
 }
 
 export function isComputerUseBackend(value: unknown): value is ComputerUseBackend {
-  return value === "wsb" || value === "isolation-session" || value === "qemu";
+  return value === "wsb" || value === "isolation-session" || value === "qemu" || value === "microsandbox";
 }
 
 /**

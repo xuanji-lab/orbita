@@ -18,6 +18,8 @@ import {
   type EmergencyStopStatus,
   type SandboxStatus,
   type ComputerUseLeaseStatus,
+  type ComputerUseViewerResult,
+  type MicrosandboxProbe,
 } from "../../shared/computer-use.ts";
 import { EMERGENCY_STOP_ACCELERATOR, type EmergencyStopController } from "./emergency-stop.ts";
 import { cuTexts } from "./ui-language.ts";
@@ -34,6 +36,10 @@ export interface ComputerUseIpcController {
   start(): Promise<ComputerUseStartResult>;
   stop(): Promise<ComputerUseStopResult>;
   screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult>;
+  /** microsandbox 详细探测（可选：旧测试 / 未接该后端时没有） */
+  microsandboxProbe?(): Promise<MicrosandboxProbe>;
+  /** 打开 Viewer（可选：只有 microsandbox 实现） */
+  openViewer?(): Promise<ComputerUseViewerResult>;
 }
 
 /**
@@ -48,6 +54,11 @@ export interface ComputerUseIpcHooks {
    * 主进程在接线处显式传一份，单测与其它调用方不必给。
    */
   backends?: () => readonly ComputerUseBackendChoice[];
+  /**
+   * Viewer URL 的打开方式。缺省是「什么都不做」——IPC 只回执，不 import 浏览器模块；
+   * 生产由 index.ts 注入内置浏览器（web 链接进「你的」tab）。
+   */
+  openViewer?: (url: string) => void;
 }
 
 /**
@@ -127,6 +138,21 @@ export function registerComputerUseIpc(
    * 会话授权的回答（确认行 / 输入框上方状态行）。入口只认两个字符串：别的值当坏载荷丢掉。
    * 返回 void：不管结没结，界面都听 `computerUseConsentState`（按 requestId 清挂起行）。
    */
+  ipcMain.handle(
+    computerUseChannels.computerUseMicrosandboxProbe,
+    (): Promise<MicrosandboxProbe | null> => controller.microsandboxProbe?.() ?? Promise.resolve(null),
+  );
+  ipcMain.handle(
+    computerUseChannels.computerUseViewer,
+    async (): Promise<ComputerUseViewerResult> => {
+      if (controller.openViewer === undefined) {
+        return { ok: false, error: cuTexts().microsandboxRefusal };
+      }
+      const result = await controller.openViewer();
+      if (result.ok) hooks.openViewer?.(result.url);
+      return result;
+    },
+  );
   ipcMain.handle(
     computerUseChannels.computerUseConsentAnswer,
     (_event, requestId: unknown, decision: unknown): void => {

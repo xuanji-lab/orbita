@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import type { ComputerUseProbeResult, ComputerUseScreenshotResult, SandboxState } from "../../../../shared/computer-use.ts";
+import type { ComputerUseProbeResult, ComputerUseScreenshotResult, MicrosandboxProbe, SandboxState } from "../../../../shared/computer-use.ts";
 import {
   COMPUTER_USE_BROWSER_CHOICES,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
@@ -22,6 +22,16 @@ import {
   browserLabel,
   browserPatch,
   computerUsePage,
+  backendBlockedStartText,
+  backendBlockedText,
+  fallbackBackendChoices,
+  microsandboxBlocksStart,
+  microsandboxProbeLines,
+  sandboxFeatureInfoFor,
+  sandboxFeatureLabelFor,
+  sandboxStateInfoFor,
+  stopConfirmFor,
+  stoppingNoteFor,
   probeBlocksStart,
   probeVisual,
   sandboxControl,
@@ -264,6 +274,27 @@ describe("电脑使用 · 出网开关在三个后端上能不能动", () => {
     assert.match(row.reason, /cannot block the network/);
     assert.doesNotMatch(row.reason, /no outbound network/i);
   });
+
+  test("microsandbox：归因是独立 VM，不套 L2b 的「独立登录会话」那句话", () => {
+    for (const texts of [zh, en]) {
+      const row = allowNetworkRow("microsandbox", texts);
+      if (row.editable) assert.fail("microsandbox 这一轮断不了网，这一行必须是不可操作的");
+      assert.equal(row.reason, texts.computerUse.allowNetworkLockedMicrosandbox);
+      assert.equal(row.info, texts.computerUse.allowNetworkInfoLockedMicrosandbox);
+    }
+    const zhRow = allowNetworkRow("microsandbox", zh);
+    if (!zhRow.editable) {
+      assert.doesNotMatch(zhRow.reason, /登录会话/);
+      assert.doesNotMatch(zhRow.info, /登录会话/);
+      assert.match(zhRow.reason, /microVM/);
+    }
+    const enRow = allowNetworkRow("microsandbox", en);
+    if (!enRow.editable) {
+      assert.doesNotMatch(enRow.reason, /logon session/i);
+      assert.doesNotMatch(enRow.info, /logon session/i);
+      assert.match(enRow.reason, /Linux VM/);
+    }
+  });
 });
 
 /**
@@ -504,5 +535,107 @@ describe("设置页派生层：guidance 跟界面语言走", () => {
     );
     const lines = visual.kind === "not-ready" ? visual.guidance : [];
     assert.deepEqual(lines, [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff]);
+  });
+});
+
+
+/**
+ * microsandbox 的探测行：原因码由 messages 翻成界面语言，facts 只拼机器事实。
+ * 同时钉住「flag 关 + 存的是 microsandbox」时它画成选中且锁住（与 qemu 同一形态）。
+ */
+describe("设置页派生层：microsandbox 探测与后端锁", () => {
+  const probe = (overrides: Partial<MicrosandboxProbe> = {}): MicrosandboxProbe => ({
+    ready: false,
+    platform: "win32",
+    whp: "enabled",
+    msb: {
+      present: false,
+      path: "C:\Users\me\AppData\Roaming\orbita\microsandbox\bin\msb.exe",
+      version: null,
+      sha256: null,
+      expectedVersion: null,
+      expectedSha256: null,
+    },
+    template: { present: false, healthy: false, manifestPath: "", snapshot: null, bridgeVersion: null, error: null },
+    blockers: [{ code: "msb-missing", facts: { expectedPath: "C:\msb.exe" } }],
+    ...overrides,
+  });
+
+  test("ready 时只说一句已通过", () => {
+    assert.deepEqual(microsandboxProbeLines(probe({ ready: true, blockers: [] }), zh), [zh.computerUse.microsandboxReady]);
+    assert.deepEqual(microsandboxProbeLines(probe({ ready: true, blockers: [] }), en), [en.computerUse.microsandboxReady]);
+  });
+
+  test("原因码翻成界面语言，事实（路径）原样拼在后面", () => {
+    const zhLines = microsandboxProbeLines(probe(), zh);
+    assert.equal(zhLines.length, 1);
+    assert.match(zhLines[0] ?? "", /没有找到可用的 msb\.exe/);
+    assert.match(zhLines[0] ?? "", /C:\msb\.exe/);
+    const enLines = microsandboxProbeLines(probe(), en);
+    assert.match(enLines[0] ?? "", /No usable msb\.exe/);
+    assert.doesNotMatch(enLines[0] ?? "", /[一-鿿]/);
+  });
+
+  test("flag 关 + 存的是 microsandbox：画成选中且锁住，启动被拦", () => {
+    const view = backendChoicesView("microsandbox", computerUseBackendChoices(false, false));
+    assert.equal(view.devBlocked, true);
+    assert.equal(view.options.some((option) => option.id === "microsandbox" && option.locked), true);
+    assert.equal(microsandboxBlocksStart("microsandbox", probe()), true);
+    assert.equal(microsandboxBlocksStart("wsb", probe()), false);
+  });
+
+  test("探测还没完成 / 读取失败时也不许启动（只有拿到 ready 才放行）", () => {
+    assert.equal(microsandboxBlocksStart("microsandbox", undefined), true);
+    assert.equal(microsandboxBlocksStart("microsandbox", null), true);
+    assert.equal(microsandboxBlocksStart("microsandbox", probe({ ready: false })), true);
+    assert.equal(microsandboxBlocksStart("microsandbox", probe({ ready: true, blockers: [] })), false);
+    assert.equal(microsandboxBlocksStart("wsb", undefined), false);
+  });
+
+  test("flag 关 + 存的是 microsandbox：警示说的是它自己的开关，不套 qemu 那句", () => {
+    for (const texts of [zh, en]) {
+      const blocked = backendBlockedText("microsandbox", texts);
+      assert.equal(blocked, texts.computerUse.backendMicrosandboxBlocked);
+      assert.match(blocked, /ORBITA_CU_MICROSANDBOX/);
+      assert.doesNotMatch(blocked, /ORBITA_CU_DEV_BACKENDS/);
+      assert.equal(backendBlockedText("qemu", texts), texts.computerUse.backendDevBlocked);
+      assert.equal(
+        backendBlockedStartText("microsandbox", texts),
+        texts.computerUse.backendMicrosandboxBlockedStart,
+      );
+      assert.equal(backendBlockedStartText("qemu", texts), texts.computerUse.backendDevBlockedStart);
+    }
+  });
+
+  test("停止语义按后端分支：microsandbox 说磁盘保留，WSB 的「关闭即丢弃」一个字不改", () => {
+    for (const texts of [zh, en]) {
+      assert.equal(stopConfirmFor("microsandbox", texts), texts.computerUse.stopConfirmMicrosandbox);
+      assert.equal(stopConfirmFor("wsb", texts), texts.computerUse.stopConfirm);
+      assert.equal(sandboxStateInfoFor("microsandbox", texts), texts.computerUse.sandboxStateInfoMicrosandbox);
+      assert.equal(sandboxStateInfoFor("wsb", texts), texts.computerUse.sandboxStateInfo);
+      assert.equal(sandboxFeatureInfoFor("microsandbox", texts), texts.computerUse.sandboxFeatureInfoMicrosandbox);
+      assert.equal(sandboxFeatureInfoFor("wsb", texts), texts.computerUse.sandboxFeatureInfo);
+      // 能力卡标题也按后端取：microsandbox 不能顶着「Windows Sandbox」这个标题
+      assert.equal(sandboxFeatureLabelFor("microsandbox", texts), texts.computerUse.sandboxFeatureMicrosandbox);
+      assert.equal(sandboxFeatureLabelFor("wsb", texts), texts.computerUse.sandboxFeature);
+      assert.doesNotMatch(sandboxFeatureLabelFor("microsandbox", texts), /Windows/);
+      assert.equal(stoppingNoteFor("stopping", "microsandbox", texts), texts.computerUse.stoppingNoteMicrosandbox);
+      assert.equal(stoppingNoteFor("stopping", "wsb", texts), texts.computerUse.stoppingNote);
+      assert.equal(stoppingNoteFor("running", "microsandbox", texts), null);
+    }
+  });
+
+  test("后端列表拉取失败的回退：microsandbox 已启用（非 feature-disabled）时补进列表", () => {
+    assert.deepEqual(fallbackBackendChoices(null).map((choice) => choice.id), ["wsb", "isolation-session"]);
+    assert.deepEqual(
+      fallbackBackendChoices(
+        probe({ blockers: [{ code: "feature-disabled", facts: { env: "ORBITA_CU_MICROSANDBOX" } }] }),
+      ).map((choice) => choice.id),
+      ["wsb", "isolation-session"],
+    );
+    assert.deepEqual(
+      fallbackBackendChoices(probe({ blockers: [{ code: "msb-missing", facts: {} }] })).map((choice) => choice.id),
+      ["wsb", "isolation-session", "microsandbox"],
+    );
   });
 });

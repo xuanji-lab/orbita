@@ -13,6 +13,8 @@ import {
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
+  type ComputerUseViewerResult,
+  type MicrosandboxProbe,
   type EmergencyStopStatus,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
@@ -60,6 +62,12 @@ export const computerUseApi = {
    */
   answerConsent: (requestId: string, decision: "allowed" | "denied"): Promise<void> =>
     ipcRenderer.invoke(computerUseChannels.computerUseConsentAnswer, requestId, decision),
+  /** microsandbox 的详细探测（只读）；feature flag 关闭时回 null */
+  microsandboxProbe: (): Promise<MicrosandboxProbe | null> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseMicrosandboxProbe),
+  /** 打开当前沙箱的 Viewer；主进程把 URL 交给内置浏览器，renderer 只拿回执 */
+  openViewer: (): Promise<ComputerUseViewerResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseViewer),
   onStatus: (listener: (status: SandboxStatus) => void): (() => void) => {
     const handler = (_event: unknown, status: SandboxStatus): void => listener(status);
     ipcRenderer.on(computerUseChannels.computerUseStatus, handler);

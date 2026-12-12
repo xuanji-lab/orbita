@@ -203,6 +203,36 @@ describe("运行时门面", () => {
     assert.equal(runtime.runningBackend(), "isolation-session");
   });
 
+  it("microsandbox 探测没通过：在停别的后端之前就拒（不拆正在跑的 WSB）", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const msb = fakeController("qemu");
+    const microsandbox = {
+      ...msb.controller,
+      id: "microsandbox" as const,
+      probe: async () => ({
+        ready: false,
+        platform: "win32",
+        whp: "enabled" as const,
+        msb: { present: true, path: "msb.exe", version: "0.8.5", sha256: "x", expectedVersion: "0.8.5", expectedSha256: "x" },
+        template: { present: false, healthy: false, manifestPath: "manifest.json", snapshot: null, bridgeVersion: null, error: null },
+        blockers: [{ code: "template-missing" as const, facts: {} }],
+      }),
+    };
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const started = await runtime.start();
+    assert.equal(started.ok, false);
+    assert.match(started.ok === false ? started.error : "", /template-missing/);
+    assert.deepEqual(wsb.calls, []);
+  });
+
   it("停不掉旧后端就不启动新的（两个隔离同时活着比启动失败更难解释）", async () => {
     const wsb = fakeController("wsb", "running");
     wsb.controller.stop = async () => ({ ok: false, error: "VM 还留着" });

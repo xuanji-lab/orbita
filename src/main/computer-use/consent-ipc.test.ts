@@ -114,3 +114,42 @@ test("preload 面：撤销与回答都走共享通道常量（第 3 层与第 1 
     { channel: computerUseChannels.computerUseConsentAnswer, args: ["s1:consent:1", "allowed"] },
   ]);
 });
+
+/**
+ * microsandbox 的两条新 IPC：探测回执原样回到 preload；Viewer 成功时 URL 交给注入的
+ * 打开函数（生产是内置浏览器），失败时不打开任何东西。
+ */
+test("microsandbox 探测 / Viewer：handler 与 preload 用同一个通道", async () => {
+  const opened: string[] = [];
+  const probe = {
+    ready: false,
+    platform: "win32",
+    whp: "enabled",
+    msb: { present: false, path: "", version: null, sha256: null, expectedVersion: null, expectedSha256: null },
+    template: { present: false, healthy: false, manifestPath: "", snapshot: null, bridgeVersion: null, error: null },
+    blockers: [{ code: "msb-missing", facts: { expectedPath: "C:\msb.exe" } }],
+  } as never;
+  registerComputerUseIpc(
+    {
+      ...controller,
+      microsandboxProbe: async () => probe,
+      openViewer: async () => ({ ok: true, url: "http://127.0.0.1:9/vnc.html?ticket=t", expiresAt: 1 }) as never,
+    } as never,
+    { openViewer: (url) => opened.push(url) },
+  );
+
+  const probeHandler = handlers.get(computerUseChannels.computerUseMicrosandboxProbe);
+  assert.ok(probeHandler !== undefined);
+  assert.deepEqual(await probeHandler(), probe);
+
+  const viewerHandler = handlers.get(computerUseChannels.computerUseViewer);
+  assert.ok(viewerHandler !== undefined);
+  const result = await viewerHandler();
+  assert.deepEqual(result, { ok: true, url: "http://127.0.0.1:9/vnc.html?ticket=t", expiresAt: 1 });
+  assert.deepEqual(opened, ["http://127.0.0.1:9/vnc.html?ticket=t"]);
+
+  await computerUseApi.microsandboxProbe();
+  await computerUseApi.openViewer();
+  assert.ok(invoked.some((entry) => entry.channel === computerUseChannels.computerUseMicrosandboxProbe));
+  assert.ok(invoked.some((entry) => entry.channel === computerUseChannels.computerUseViewer));
+});
