@@ -13,7 +13,7 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十八个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的二十个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
  *
  * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
  * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
@@ -291,6 +291,51 @@ export interface AttachmentChunkResult {
   eof: boolean;
 }
 
+/**
+ * 一条**会话工作台产物**（`artifacts.list` 的条目）。
+ *
+ * 产物指会话工作台（`<userData>/workbenches/<sessionId>/`）里的文件：agent 自己写出的 plan /
+ * 草稿 / 报告。**不列工作区、不列附件目录、不列任意路径。**
+ *
+ * `name` 是工作台内的相对路径、统一用 `/`；`displayName` 是末段；**不下发绝对路径**。
+ * `kind` 按扩展名分：四种图片是 `image`，认得出的文本是 `text`，其余是 `file`（这版也能分片读）。
+ */
+export interface ArtifactInfo {
+  name: string;
+  displayName: string;
+  kind: "text" | "image" | "file";
+  mime: string | null;
+  size: number;
+  /** Unix 毫秒 */
+  modifiedAt: number;
+}
+
+/** `artifacts.list` 的结果。`truncated` = 文件数 / 目录层数到上限，列表不完整 */
+export interface ArtifactListResult {
+  artifacts: ArtifactInfo[];
+  truncated: boolean;
+}
+
+/** `artifacts.chunk` 的参数：从 `name` 的第 `offset` 字节起读 `length` 字节（最多 `MOBILE_ARTIFACT.chunkBytes`） */
+export interface ArtifactChunkParams {
+  sessionId: string;
+  name: string;
+  offset: number;
+  length: number;
+}
+
+/** `artifacts.chunk` 的结果。`bytes` 是标准 base64（不带 `data:` 前缀），单帧远低于明文上限 */
+export interface ArtifactChunkResult {
+  name: string;
+  mime: string;
+  size: number;
+  /** 实际开始读的位置（越界时夹到文件末尾） */
+  offset: number;
+  bytes: string;
+  /** 这一片读到了文件末尾 */
+  eof: boolean;
+}
+
 export interface HostInfo {
   /** 电脑的名字 */
   name: string;
@@ -331,6 +376,8 @@ export const MOBILE_FEATURES = {
   sessionAttachments: "session.attachments",
   /** `uploads.create` / `uploads.chunk` + `sessions.start` 的 `uploadIds`：新会话首轮带图片 / 文件 */
   attachmentsUpload: "attachments.upload",
+  /** `artifacts.list` / `artifacts.chunk`：列出会话工作台的产物并分片下载 */
+  sessionArtifacts: "session.artifacts",
 } as const;
 
 export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
@@ -433,6 +480,26 @@ export const MOBILE_ATTACHMENT = {
   nameMax: 512,
   chunkBytes: 64 * 1024,
   imageMaxBytes: 10 * 1024 * 1024,
+} as const;
+
+/**
+ * 会话工作台产物（`artifacts.list` / `artifacts.chunk`）的限额。
+ *
+ * - `maxFiles` / `maxDepth`：一次最多列 200 个文件、目录最多下探四层；到上限就把 `truncated`
+ *   置真，**不静默假装完整**。工作台里 agent 会按 `plans/` / `shots/` 这类子目录铺开，比附件深一层。
+ * - `nameMax`：产物相对路径的字符上限（含 `/`），与附件同一个值。
+ * - `chunkBytes`：一次分片最多 64 KiB，base64 后约 87 KiB，仍低于 256 KB 的**出站**明文上限。
+ *   这是电脑→手机方向；与上传的 32 KiB（手机→电脑，受 64 KB 入站帧限制）不同，也与附件读取的
+ *   64 KiB 是同向同值的两套配额（附件只读图片，产物任意文件都能读）。
+ * - `maxFileBytes`：单个产物 50 MB（用户确认的文件限额）。更大的不读，回 `too_large`；
+ *   附件读取的 10 MB 是「能预览的图片」上限，不是这条。
+ */
+export const MOBILE_ARTIFACT = {
+  maxFiles: 200,
+  maxDepth: 4,
+  nameMax: 512,
+  chunkBytes: 64 * 1024,
+  maxFileBytes: 50 * 1024 * 1024,
 } as const;
 
 /**
@@ -817,6 +884,8 @@ export interface MobileMethodParams {
   "uploads.chunk": UploadChunkParams;
   "attachments.list": { sessionId: string };
   "attachments.chunk": AttachmentChunkParams;
+  "artifacts.list": { sessionId: string };
+  "artifacts.chunk": ArtifactChunkParams;
   "stop": { sessionId: string };
   "unread.clear": { sessionId: string };
   "ping": Record<string, never>;
@@ -840,6 +909,8 @@ export interface MobileMethodResults {
   "uploads.chunk": UploadChunkResult;
   "attachments.list": AttachmentListResult;
   "attachments.chunk": AttachmentChunkResult;
+  "artifacts.list": ArtifactListResult;
+  "artifacts.chunk": ArtifactChunkResult;
   "stop": null;
   "unread.clear": null;
   "ping": { now: number };
@@ -862,6 +933,8 @@ export const MOBILE_METHODS = [
   "uploads.chunk",
   "attachments.list",
   "attachments.chunk",
+  "artifacts.list",
+  "artifacts.chunk",
   "stop",
   "unread.clear",
   "ping",
@@ -1053,6 +1126,10 @@ export const MOBILE_CRYPTO = {
     "attachments.list": [6, 60_000],
     /** 分片：64 KiB × 5/秒 ≈ 320 KiB/s，加 base64 后仍在 512 KB/s 出站上限内 */
     "attachments.chunk": [5, 1_000],
+    /** 列产物要递归 stat 工作台：一分钟六次，够手机进会话时拉一次 */
+    "artifacts.list": [6, 60_000],
+    /** 分片下载：与附件读取同一口径（64 KiB × 5/秒 ≈ 320 KiB/s，出站上限 512 KB/s） */
+    "artifacts.chunk": [5, 1_000],
   } as const,
   /** 每台设备的出站上限（字节 / 秒），超出先攒着，超太久就断 */
   outboundBytesPerSecond: 512 * 1024,

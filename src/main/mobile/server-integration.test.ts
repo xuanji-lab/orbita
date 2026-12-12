@@ -33,6 +33,7 @@ import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
 import { MobileTasks } from "./tasks.ts";
 import { MobileAttachments } from "./attachments.ts";
+import { MobileArtifacts } from "./artifacts.ts";
 import { MobileUploads } from "./uploads.ts";
 import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import type { ProviderDto } from "../../shared/provider.ts";
@@ -291,6 +292,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
     replies,
     tasks,
     attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
+    artifacts: new MobileArtifacts({ workbenchPath: (id) => join(dir, "workbenches", id) }),
     uploads,
     isRunning: () => false,
     abort: async (id) => {
@@ -556,6 +558,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
         submitTurn: async () => undefined,
       }),
       attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
+      artifacts: new MobileArtifacts({ workbenchPath: (id) => join(dir, "workbenches", id) }),
       uploads: new MobileUploads({ rootDir: join(dir, "mobile-uploads-disabled") }),
       isRunning: () => false,
       abort: async () => undefined,
@@ -623,6 +626,8 @@ describe("准入：四个口只认清单，增量刷新也只认根会话", () =
       await expectNotFound("reply", { sessionId: id, text: "从手机塞进去的一句话", requestId: `sneak-${id}` });
       await expectNotFound("attachments.list", { sessionId: id });
       await expectNotFound("attachments.chunk", { sessionId: id, name: "x.png", offset: 0, length: 16 });
+      await expectNotFound("artifacts.list", { sessionId: id });
+      await expectNotFound("artifacts.chunk", { sessionId: id, name: "plan.md", offset: 0, length: 16 });
     }
     await sleep(50);
     assert.deepEqual(fx.submitted, [], "一句话都没交给 agent");
@@ -681,6 +686,76 @@ describe("附件：只看本会话目录，非图片不读", () => {
     const text = await session.next();
     assert.equal(text?.body["ok"], false);
     assert.equal((text?.body["error"] as { code: string }).code, "unavailable");
+  });
+});
+
+describe("产物：只读会话工作台，分片下载任意文件", () => {
+  test("空是空列表；列文本产物 + 分片下载；越界与超长取到正确错误", async () => {
+    // 新能力位随 hello 广告出去，旧手机不认识就忽略
+    assert.ok(MOBILE_HOST_FEATURES.includes("session.artifacts"));
+    const fx = await fixture();
+    const session = await openAuthenticated(fx.port, fx.store, 6);
+
+    // 先拉一次清单：准入集合从 sessions.list 建起来（与其它口一致）
+    session.request(1, 1, "sessions.list");
+    assert.equal((await session.next())?.body["ok"], true);
+
+    session.request(2, 2, "artifacts.list", { sessionId: SESSION });
+    const empty = await session.next();
+    assert.equal(empty?.body["ok"], true);
+    assert.deepEqual(empty?.body["result"], { artifacts: [], truncated: false });
+
+    const root = join(dir, "workbenches", SESSION);
+    await mkdir(join(root, "plans"), { recursive: true });
+    const body = Buffer.from("0123456789abcdef");
+    await writeFile(join(root, "report.md"), body);
+    await writeFile(join(root, "plans", "plan.md"), "# 计划\n");
+
+    session.request(3, 3, "artifacts.list", { sessionId: SESSION });
+    const listed = await session.next();
+    assert.equal(listed?.body["ok"], true);
+    const result = listed?.body["result"] as { artifacts: { name: string; displayName: string; kind: string; mime: string | null; size: number }[]; truncated: boolean };
+    assert.equal(result.truncated, false);
+    assert.deepEqual(
+      result.artifacts.map((entry) => [entry.name, entry.displayName, entry.kind, entry.mime, entry.size]),
+      [
+        ["plans/plan.md", "plan.md", "text", "text/markdown", 9],
+        ["report.md", "report.md", "text", "text/markdown", 16],
+      ],
+    );
+    // 不下发绝对路径
+    for (const entry of result.artifacts) assert.ok(!entry.name.includes(dir), entry.name);
+
+    session.request(4, 4, "artifacts.chunk", { sessionId: SESSION, name: "report.md", offset: 0, length: 8 });
+    const first = await session.next();
+    assert.equal(first?.body["ok"], true);
+    const firstResult = first?.body["result"] as { name: string; mime: string; size: number; offset: number; bytes: string; eof: boolean };
+    assert.deepEqual(
+      { name: firstResult.name, mime: firstResult.mime, size: firstResult.size, offset: firstResult.offset, eof: firstResult.eof },
+      { name: "report.md", mime: "text/markdown", size: 16, offset: 0, eof: false },
+    );
+    assert.deepEqual(Buffer.from(firstResult.bytes, "base64"), body.subarray(0, 8));
+
+    // offset 越界夹到末尾；一片读完 eof = true
+    session.request(5, 5, "artifacts.chunk", { sessionId: SESSION, name: "report.md", offset: 8, length: 1024 });
+    const rest = await session.next();
+    assert.equal(rest?.body["ok"], true);
+    const restResult = rest?.body["result"] as { offset: number; bytes: string; eof: boolean };
+    assert.equal(restResult.offset, 8);
+    assert.equal(restResult.eof, true);
+    assert.deepEqual(Buffer.from(restResult.bytes, "base64"), body.subarray(8));
+
+    // 路径穿越在入站就拒
+    session.request(6, 6, "artifacts.chunk", { sessionId: SESSION, name: "../report.md", offset: 0, length: 8 });
+    const escape = await session.next();
+    assert.equal(escape?.body["ok"], false);
+    assert.equal((escape?.body["error"] as { code: string }).code, "bad_request");
+
+    // 一片超过 64 KiB：too_large（入站拦，不进核心也不占限速）
+    session.request(7, 7, "artifacts.chunk", { sessionId: SESSION, name: "report.md", offset: 0, length: 65_537 });
+    const tooBig = await session.next();
+    assert.equal(tooBig?.body["ok"], false);
+    assert.equal((tooBig?.body["error"] as { code: string }).code, "too_large");
   });
 });
 
