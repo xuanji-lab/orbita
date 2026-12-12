@@ -19,6 +19,8 @@ import { MOBILE_TAIL_PAGE, type TailEntry } from "../../shared/mobile.ts";
 import { foldRevertRecords, type TailReadOptions, type TailWindow } from "../session/store.ts";
 
 const MAX_BACK_WINDOWS = 8;
+/** 窗口里一条完整行都没有时翻倍重读的上限：单条附图记录可能 1–2 MB，16 MB 足够覆盖 */
+const MAX_WINDOW_BYTES = 16 * 1024 * 1024;
 const FLUSH_DELAY_MS = 400;
 /**
  * 流式增量的合并窗口（毫秒）：50ms = 最多 20 帧/秒。中间帧可以丢，
@@ -89,16 +91,24 @@ export class MobileTails {
     let endByte: number | undefined;
     let rev = 0;
     let lastPage: { entries: TailEntry[]; hasMore: boolean } | null = null;
+    // 单条记录可能比默认 256 KB 窗口还大（首轮带图时 JSONL 一行 1.5 MB 很常见）。
+    // 窗口里一条完整行都没有时不能只是往更早退——那条巨行永远跨不过去；原地翻倍重读。
+    let maxBytes = 256 * 1024;
 
     for (let back = 0; back < MAX_BACK_WINDOWS; back += 1) {
       const window = await this.deps.tailWindow(sessionId, {
         maxRecords: Number.POSITIVE_INFINITY,
+        maxBytes,
         ...(endByte === undefined ? {} : { endByte }),
       });
       if (window === null) return before === undefined && anchor === undefined && back === 0 ? { entries: [], hasMore: false, rev: 0 } : null;
       if (back === 0) {
         rev = window.end;
         this.revs.set(sessionId, rev);
+      }
+      if (window.records.length === 0 && window.start > 0 && maxBytes < MAX_WINDOW_BYTES) {
+        maxBytes = Math.min(MAX_WINDOW_BYTES, maxBytes * 2);
+        continue;
       }
       records = [...window.records, ...records];
       const entries = tailEntriesOf(foldRevertRecords(records));
