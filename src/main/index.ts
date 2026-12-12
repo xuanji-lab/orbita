@@ -11,7 +11,7 @@ import { applySubAgentRequest } from "./planet/sub-agent-requests.ts";
 import { preferIPv4 } from "../shared/dial-v4.ts";
 import { CATALOG_CACHE_ENV } from "../shared/agent-ipc.ts";
 import { catalogIdsOfProviders } from "../shared/known-providers.ts";
-import { app, BrowserWindow, globalShortcut, nativeTheme, powerMonitor, powerSaveBlocker, shell, type WebPreferences } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, powerMonitor, powerSaveBlocker, shell, type WebPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { cpus, homedir, totalmem } from "node:os";
 import { join } from "node:path";
@@ -197,6 +197,7 @@ import { browserDownloadDir } from "./browser/download-dir.ts";
 import { resolveTurnDirectories } from "./agent/turn-directories.ts";
 import { mainWindows } from "./window/main-windows.ts";
 import { isOwnRendererPage, type RendererOriginDeps } from "./window/renderer-origin.ts";
+import { createRendererRecovery, recoveryLabels } from "./window/renderer-recovery.ts";
 import { SafeStorageSecrets } from "./provider/safe-storage-secrets.ts";
 import { devDataDirs } from "./data-dirs.ts";
 import { ProviderStore } from "./provider/store.ts";
@@ -316,6 +317,9 @@ const MAC_WINDOW = {
  */
 let appTray: AppTray | null = null;
 
+/** 真退出开始了（before-quit）：这时界面进程被收走是正常的，不许再自动重载 */
+let appQuitting = false;
+
 function createMainWindow(
   theme: ThemePreference,
   language: Language | undefined,
@@ -338,6 +342,30 @@ function createMainWindow(
     webPreferences: rendererPreferences(theme, language),
   });
   mainWindows.track(window);
+
+  /*
+   * 界面进程没了（崩溃 / 被系统回收）→ 自动重新加载页面，别让用户对着灰窗口重启整个应用。
+   * 会话、智能体、设置都在主进程，一样没丢；实测重载 1.5 秒就回来。
+   * 为什么要这一刀（2026-12-11）：页面上留着一段选区时松开鼠标，Chromium 的一条内部断言
+   * 会把界面进程打死，同一路径用户一天里撞了三次。短时间一再崩就停手并说清楚（防崩溃循环，
+   * 规矩与文案在 renderer-recovery.ts）；应用正在退出时界面进程被收走是正常的，不重载。
+   */
+  const recoverRenderer = createRendererRecovery();
+  window.webContents.on("render-process-gone", (_event, details) => {
+    if (appQuitting || window.isDestroyed() || window.webContents.isDestroyed()) return;
+    const decision = recoverRenderer(details);
+    if (decision.action === "reload") {
+      console.error(`[window] 界面进程没了（${details.reason}，退出码 ${details.exitCode}），重新加载页面`);
+      // 让出一拍：事件回调里立刻 reload 偶发不生效
+      setImmediate(() => {
+        if (!appQuitting && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.reload();
+      });
+      return;
+    }
+    const labels = recoveryLabels(effectiveLanguage(language));
+    console.error(`[window] 界面进程一再出问题（${details.reason}），不再自动重载`);
+    void dialog.showMessageBox(window, { type: "warning", message: labels.title, detail: labels.body }).catch(() => undefined);
+  });
 
   // 只在内容就绪后显示，避免空窗口先出现
   window.once("ready-to-show", () => window.show());
@@ -2346,6 +2374,7 @@ void app.whenReady().then(async () => {
   });
 
   app.on("before-quit", () => {
+    appQuitting = true;
     for (const sessionId of channelIdleTimers.keys()) cancelChannelIdleClose(sessionId);
     automationScheduler.stop();
     keepAwake.release();
