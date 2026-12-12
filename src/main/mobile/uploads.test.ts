@@ -98,7 +98,7 @@ describe("chunk", () => {
     assert.deepEqual(first, { ok: true, received: 3 });
     const second = await uploads.chunk(DEVICE, { uploadId: id, offset: 3, bytes: Buffer.from("def").toString("base64") });
     assert.deepEqual(second, { ok: true, received: 6 });
-    assert.equal(await readFile(join(dir, "mobile-uploads", id, "data"), "utf8"), "abcdef");
+    assert.equal(await readFile(join(dir, "mobile-uploads", id, "a.txt"), "utf8"), "abcdef");
   });
 
   test("偏移不对（乱序 / 空洞）回 bad_request，字节不落盘", async () => {
@@ -108,7 +108,7 @@ describe("chunk", () => {
     assert.equal(wrong.ok === false ? wrong.code : null, "bad_request");
     const restart = await uploads.chunk(DEVICE, { uploadId: id, offset: 0, bytes: Buffer.from("xy").toString("base64") });
     assert.equal(restart.ok === false ? restart.code : null, "bad_request");
-    assert.equal(await readFile(join(dir, "mobile-uploads", id, "data"), "utf8"), "abc");
+    assert.equal(await readFile(join(dir, "mobile-uploads", id, "a.txt"), "utf8"), "abc");
   });
 
   test("超过 create 时报的 size 回 too_large", async () => {
@@ -170,12 +170,12 @@ describe("claim 与 discard", () => {
       { name: "shot.png", mime: "image/png", size: png.length, kind: "image" },
     );
     assert.equal(image?.data, png.toString("base64"));
-    assert.equal(image?.path, join(dir, "mobile-uploads", imageId, "data"));
+    assert.equal(image?.path, join(dir, "mobile-uploads", imageId, "shot.png"));
     assert.deepEqual(
       { name: file?.name, mime: file?.mime, size: file?.size, kind: file?.kind, data: file?.data },
       { name: "notes.txt", mime: "text/plain", size: 5, kind: "file", data: undefined },
     );
-    assert.equal(file?.path, join(dir, "mobile-uploads", textId, "data"));
+    assert.equal(file?.path, join(dir, "mobile-uploads", textId, "notes.txt"));
     assert.equal(await readFile(file?.path ?? "", "utf8"), "hello");
   });
 

@@ -3,8 +3,8 @@
  *
  * 手机要在新会话的第一轮带图片 / 文件，但文件是二进制、一帧又只有 64 KB，所以分两步：
  *
- * 1. `create` 占一块暂存：目录 `<rootDir>/<uploadId>/`，数据固定写 `data`（**不用手机给的
- *    文件名拼路径**——`name` 只进内存元数据，最后作为附件的显示名）。
+ * 1. `create` 占一块暂存：目录 `<rootDir>/<uploadId>/`，数据写 `<uploadId>/<name>`（`name` 已按
+ *    文件名规则校验、不含分隔符；目录隔离保证同名不冲突）。
  * 2. `chunk` 按 offset 顺序追加；只认「offset == 已收字节数」，乱序 / 空洞 / 超出声明大小一律拒。
  * 3. `claim` 在 `sessions.start` 前把暂存变成 `StagedUpload[]`：全部存在、都属于这台设备、
  *    都已收齐；图片读出 base64 放进 `data`，文件只给路径（发送时由 `saveExternalFiles`
@@ -18,8 +18,8 @@
  *
  * **安全边界**：
  * - `uploadId` 是 32 个小写十六进制（UUID 去连字符），拼路径前先按正则验一遍。
- * - 暂存目录固定为 `<id>/data`，`name` 不参与路径；名字本身也在入站校验里按文件名规则拒过
- *   路径分隔符 / 控制字符 / `..` / 绝对路径，这里再查一遍。
+ * - 暂存目录为 `<id>/<name>`；`name` 只允许单纯文件名（入站与核心各按文件名规则拒过
+ *   路径分隔符 / 控制字符 / `..` / 绝对路径），目录 id 隔离同名。
  * - 跨设备一律 `not_found`：不告诉对方「这个 id 存在但不是你的」。
  * - 图片超过 `MOBILE_UPLOAD.imageMaxBytes`（10 MB）在 claim 时回 `too_large`（与读回来预览的
  *   上限一致）。
@@ -132,7 +132,7 @@ export class MobileUploads {
     const uploadId = randomUUID().replace(/-/g, "");
     const dir = join(this.rootDir, uploadId);
     await mkdir(dir, { recursive: true });
-    const path = join(dir, "data");
+    const path = join(dir, input.name);
     this.entries.set(uploadId, {
       deviceId,
       name: input.name,

@@ -441,9 +441,8 @@ export const MOBILE_ATTACHMENT = {
  * 手机先 `create` 占到一块暂存，再按 offset 顺序 `chunk` 把字节推上来，最后在
  * `sessions.start` 里带 `uploadIds` 让电脑把它们装配成新会话的第一轮附件。
  *
- * - `nameMax` / `mimeMax`：文件名与 MIME 的字符上限。`name` **只进元数据、不拼路径**，
- *   暂存文件固定叫 `<uploadId>/data`；即便如此也按文件名规则拒掉路径分隔符与控制字符，
- *   免得同一个名字在会话附件目录里落成奇怪的东西。
+ * - `nameMax` / `mimeMax`：文件名与 MIME 的字符上限。`name` 会作为暂存文件名
+ *   （`<uploadId>/<name>`），所以按文件名规则拒掉路径分隔符与控制字符；目录 id 隔离同名。
  * - `maxBytes`：单个上传的总字节上限（100 MB），与外部文件复制上限同一口径。
  * - `chunkBytes`：一片解码后的字节上限 32 KiB。手机→电脑的单帧上限是 64 KB（明文约 48 KB），
  *   32 KiB base64 后约 43.7 KB，加 JSON 外壳与密封仍在这一帧之内；64 KiB 会放大到约 87 KB，

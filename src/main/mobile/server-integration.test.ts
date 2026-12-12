@@ -1078,7 +1078,7 @@ describe("首轮带附件：uploads.create → uploads.chunk → sessions.start(
     assert.equal(input?.text, "");
     assert.deepEqual(input?.images, [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }]);
     assert.deepEqual(input?.files, [
-      { path: join(dir, "mobile-uploads", fileId, "data"), name: "notes.txt", kind: "file", origin: "external" },
+      { path: join(dir, "mobile-uploads", fileId, "notes.txt"), name: "notes.txt", kind: "file", origin: "external" },
     ]);
     // 开轮成功之后暂存丢掉
     assert.equal(fx.uploads.pendingCount, 0);
