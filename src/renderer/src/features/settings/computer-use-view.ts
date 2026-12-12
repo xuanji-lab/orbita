@@ -12,6 +12,7 @@ import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BACKEND,
   COMPUTER_USE_DEFAULT_BROWSER,
+  COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   backendNetworkControl,
   type ComputerUseBackend,
   type ComputerUseBackendChoice,
@@ -255,6 +256,46 @@ export function browserChoice(settings: AppSettings): ComputerUseBrowser {
 /** 选一个浏览器：同样只发 browser 这一个键（不碰 allowNetwork / allowedApps） */
 export function browserPatch(browser: ComputerUseBrowser): Pick<SettingsPatch, "computerUse"> {
   return { computerUse: { browser } };
+}
+
+/**
+ * 空闲自动停止的预设档位（分钟）：0 = 关闭，其余按 15 / 30 / 60。
+ * 只是**界面预设**，不是合法值白名单——设置层接受任意非负有限数（Dock / 命令行改的
+ * 自定义值必须原样保留并可选，见 `idleTimeoutOptions`）。
+ */
+export const IDLE_TIMEOUT_CHOICES = [0, 15, 30, 60] as const;
+
+/**
+ * 当前值：缺席 / 坏值 = 缺省 30（与主进程 `effectiveComputerUseIdleTimeoutMinutes` 同源）。
+ * **不夹取、不归一**：用户存了 45 就显示 45，绝不悄悄改成 30。
+ */
+export function idleTimeoutChoice(settings: AppSettings): number {
+  const raw = settings.computerUse?.idleTimeoutMinutes;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+    return COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+  }
+  return raw;
+}
+
+/**
+ * 要画出来的档位。已存的自定义值（不在预设里）**插进列表并保持选中**：只画预设会让
+ * 用户看到「一个都没选」而实际值是 45；下一次点预设又会把 45 冲掉——先展示，才有选择。
+ */
+export function idleTimeoutOptions(settings: AppSettings): number[] {
+  const current = idleTimeoutChoice(settings);
+  const choices: number[] = [...IDLE_TIMEOUT_CHOICES];
+  if (!choices.includes(current) && current > 0) choices.push(current);
+  return choices.sort((left, right) => left - right);
+}
+
+/** 选一个档位：只发 idleTimeoutMinutes 一个键（按键合并，不冲掉其它设置） */
+export function idleTimeoutPatch(minutes: number): Pick<SettingsPatch, "computerUse"> {
+  return { computerUse: { idleTimeoutMinutes: minutes } };
+}
+
+/** 档位文案：0 用通用的「关」，其余按分钟数（英文单复数由文案表处理） */
+export function idleTimeoutLabel(minutes: number, t: Messages): string {
+  return minutes <= 0 ? t.common.off : t.computerUse.idleTimeoutMinutes(minutes);
 }
 
 /**

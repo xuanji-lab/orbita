@@ -45,7 +45,7 @@
  */
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import {
   computerUseGuestCommands,
   computerUseIsolationErrors,
@@ -145,11 +145,44 @@ export interface IsolationSessionProvision {
   workspacePath: string;
 }
 
+/**
+ * 落盘的会话状态（`isolation-state.json`）。用途只有一个：**下次启动时对账**——
+ * 上一次进程崩溃 / 被强杀时内存里的 containerId 没了，但 OS 账号、工作区、桥进程
+ * 还留在机器上；没有这份记录就只能盲目再 provision 一个（每重试一次多一个账号）。
+ *
+ * `bridgePid` 只用于诊断与日志（**不按它杀**：进程可能已退出、PID 可能被复用）；
+ * 真正回收用的是 containerId 的 stop / deprovision。
+ */
+export interface IsolationStateRecord {
+  version: 1;
+  backend: "isolation-session";
+  /** 为空 = 还没有会话（例如上一局已停或从未 provision 成功） */
+  containerId: string | null;
+  agentUserName: string | null;
+  workspacePath: string | null;
+  bridgePid: number | null;
+  /** 会话里的启动器文件名（诊断用；容器删了它就不存在了） */
+  launcher: string;
+  startedAt: number;
+  updatedAt: number;
+  state: "starting" | "running" | "stopping" | "error" | "off";
+  /** state = error 时的一句话原因（对账失败时给人看） */
+  error?: string;
+}
+
+const ISOLATION_STATE_FILE = "isolation-state.json";
+
 export interface IsolationSessionDeps {
   /** 宿主侧的桥目录（内含 orbita-guest-bridge.exe）。开发 = 仓库 guest-bridge/bin */
   bridgeDir: string;
   sdk: IsolationSessionSdk;
   platform?: NodeJS.Platform;
+  /**
+   * 会话状态文件（isolation-state.json）的目录。**生产 = `<userData>/computer-use`**：
+   * 不能放工作区（工作区随会话被删，崩溃后就没有对账依据了）。
+   * 不传 = 不落盘（单测的纯状态机用例不需要磁盘）。
+   */
+  stateDir?: string;
   /**
    * `C:\Users` 这类账号根目录。清理验证用它判「agent 账号真的没了」。
    * 不传 = 只验工作区消失（测试默认走这条）。
@@ -325,6 +358,155 @@ export class IsolationSessionController {
     return this.workspacePath === null ? null : workspaceLayout(this.workspacePath).outDir;
   }
 
+  // ── 会话状态落盘与启动对账（PR3 可靠性）──────────────────────────────
+
+  /** 状态文件路径；未配置 stateDir 时为 null（单测的纯状态机用例） */
+  private statePath(): string | null {
+    return this.deps.stateDir === undefined ? null : join(this.deps.stateDir, ISOLATION_STATE_FILE);
+  }
+
+  /**
+   * 原子写一份当前会话状态。**不抛**：状态文件是可靠性的辅助证据，写不进去不能把
+   * 启动 / 停止本身拖垮（但留日志，因为下一次启动就少了这份对账依据）。
+   */
+  private async writeIsolationState(
+    state: IsolationStateRecord["state"],
+    overrides: Partial<Pick<IsolationStateRecord, "containerId" | "workspacePath" | "agentUserName" | "bridgePid" | "error">> = {},
+  ): Promise<void> {
+    const path = this.statePath();
+    if (path === null) return;
+    const record: IsolationStateRecord = {
+      version: 1,
+      backend: "isolation-session",
+      containerId: overrides.containerId !== undefined ? overrides.containerId : this.containerId,
+      agentUserName:
+        overrides.agentUserName !== undefined
+          ? overrides.agentUserName
+          : this.agentUserName === ""
+            ? null
+            : this.agentUserName,
+      workspacePath: overrides.workspacePath !== undefined ? overrides.workspacePath : this.workspacePath,
+      bridgePid: overrides.bridgePid !== undefined ? overrides.bridgePid : (this.bridgeProc?.pid ?? null),
+      launcher: LAUNCHER_NAME,
+      startedAt: this.startedAt,
+      updatedAt: Date.now(),
+      state,
+      ...(overrides.error === undefined ? {} : { error: overrides.error }),
+    };
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      await writeTextAtomic(path, `${JSON.stringify(record)}\n`);
+    } catch (cause: unknown) {
+      this.log(`写会话状态失败（${state}）：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  /** 读上一局的状态。没有 / 损坏 / 形状不对都当**无记录**（留日志），不阻止启动 */
+  private async readIsolationState(): Promise<IsolationStateRecord | null> {
+    const path = this.statePath();
+    if (path === null) return null;
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (cause: unknown) {
+      this.log(`isolation-state.json 损坏，按无记录处理：${cause instanceof Error ? cause.message : String(cause)}`);
+      return null;
+    }
+    // 先判「是不是一个非 null 的对象」再碰字段：JSON 字面量 `null` 也是合法 JSON，
+    // 先读 record.state 会直接 TypeError（验收 acc/nulltest.mjs 复现的就是这一步）。
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      const kind = parsed === null ? "null" : Array.isArray(parsed) ? "数组" : typeof parsed;
+      this.log(`isolation-state.json 不是对象（${kind}），按无记录处理`);
+      return null;
+    }
+    const record = parsed as Partial<IsolationStateRecord>;
+    const validState =
+      record.state === "starting" ||
+      record.state === "running" ||
+      record.state === "stopping" ||
+      record.state === "error" ||
+      record.state === "off";
+    if (
+      record.version !== 1 ||
+      record.backend !== "isolation-session" ||
+      !validState ||
+      (record.containerId !== null && typeof record.containerId !== "string") ||
+      (record.workspacePath !== null && typeof record.workspacePath !== "string")
+    ) {
+      this.log("isolation-state.json 形状不对，按无记录处理");
+      return null;
+    }
+    return record as IsolationStateRecord;
+  }
+
+  /**
+   * 启动前对账：上一次留下 running / starting / stopping / error 的会话先按记录清掉。
+   * **不重复 provision** 的前提就是这一步：容器还在时必须先 stop + deprovision，而不是
+   * 直接再建一个（每个残留都是一个 OS 账号 + 一个工作区）。
+   *
+   * 返回 null = 干净（或没有记录）；返回字符串 = 清不掉的原因（调用方明确报错，不启动）。
+   *
+   * 不按记录里的 bridgePid 杀进程：PID 会被复用，按 PID 杀别人的进程是红线；
+   * deprovision 会连带把会话里的桥进程一起带走。
+   */
+  private async reconcileLeftovers(): Promise<string | null> {
+    const record = await this.readIsolationState();
+    if (record === null || record.state === "off") return null;
+    const containerId = record.containerId;
+    this.log(
+      `发现上次残留的隔离会话：state=${record.state} container=${containerId ?? "(无)"} ` +
+        `workspace=${record.workspacePath ?? "(无)"} bridgePid=${record.bridgePid ?? "(无)"}`,
+    );
+    if (containerId === null || containerId === "") {
+      const fileExists = this.deps.fileExists ?? existsSync;
+      const workspace = record.workspacePath;
+      if (workspace !== null && workspace !== "" && fileExists(workspace)) {
+        // 没有 containerId 就删不掉会话；工作区还在 = 明确报错，让人工处理（不假装干净）
+        return cuTexts().isolationReleaseFailed(cuTexts().isolationResidue(workspace));
+      }
+      await this.writeIsolationState("off", { containerId: null, workspacePath: null, agentUserName: null });
+      return null;
+    }
+
+    let failure: string | null = null;
+    try {
+      await this.deps.sdk.stop(containerId);
+    } catch (cause: unknown) {
+      // stop 失败不挡住 deprovision：真正删账号的是后者
+      this.log(`对账：stop 上一局会话失败（${containerId}）：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    try {
+      await this.deps.sdk.deprovision(containerId);
+    } catch (cause: unknown) {
+      failure = cuTexts().isolationReleaseFailed(cause instanceof Error ? cause.message : String(cause));
+    }
+    const fileExists = this.deps.fileExists ?? existsSync;
+    if (record.workspacePath !== null && record.workspacePath !== "" && fileExists(record.workspacePath)) {
+      failure = cuTexts().isolationReleaseFailed(
+        failure === null ? cuTexts().isolationResidue(record.workspacePath) : failure,
+      );
+    }
+    if (failure !== null) {
+      // 保留容器 id：下一次启动还要再清一次，不能把唯一的线索抹掉
+      await this.writeIsolationState("error", {
+        containerId,
+        workspacePath: record.workspacePath,
+        agentUserName: record.agentUserName,
+        bridgePid: record.bridgePid,
+        error: failure,
+      });
+      return failure;
+    }
+    await this.writeIsolationState("off", { containerId: null, workspacePath: null, agentUserName: null, bridgePid: null });
+    return null;
+  }
+
   /** 只读探测（设置页与 start 的前置闸门共用同一份结论） */
   async probe(): Promise<IsolationSessionProbe> {
     const platform = this.deps.platform ?? process.platform;
@@ -368,6 +550,15 @@ export class IsolationSessionController {
     this.tcp = null;
     this.transition("starting");
 
+    // 启动前对账（PR3 可靠性）：上一次进程崩溃 / 被强杀留下的会话必须先用记录里的
+    // containerId 清掉。清不掉就明确报错，而不是再 provision 一个（每重试一次多一个账号）。
+    const reconcileError = await this.reconcileLeftovers();
+    if (reconcileError !== null) {
+      this.errorMessage = reconcileError;
+      if (generation === this.generation) this.transition("error");
+      return { ok: false, error: reconcileError };
+    }
+
     // 上一局的失败态可能留了容器（start 失败但 provision 成功）：先清掉再建，
     // 否则每重试一次就多一个 OS 账号。
     await this.releaseIfAny();
@@ -391,6 +582,8 @@ export class IsolationSessionController {
       this.agentUserName = provision.agentUserName;
       this.workspacePath = provision.workspacePath;
       this.log(`已 provision：agent=${provision.agentUserName} 工作区=${provision.workspacePath}`);
+      // 先落盘再 start：start 成功而进程随后崩溃时，下一局至少知道该回收哪个容器。
+      await this.writeIsolationState("starting");
 
       await this.deps.sdk.start(provision.containerId);
       if (generation !== this.generation) {
@@ -405,9 +598,16 @@ export class IsolationSessionController {
 
       const proc = await this.deps.sdk.spawn(provision.containerId, LAUNCHER_NAME, provision.workspacePath);
       this.bridgeProc = proc;
+      // 桥进程 pid 只用于诊断（不按 PID 杀）；刷新状态文件，让崩溃后的对账看到完整现场。
+      await this.writeIsolationState("starting");
       this.log(`已在会话里起桥：启动器=${LAUNCHER_NAME}`);
 
       const info = await this.waitForBridge(layout.outDir, generation);
+      // 桥自报的 guest PID（MxcProcess 没有宿主 PID，之前这里只能写 0）。拿到通告就回填
+      // 状态文件：诊断「残留的是哪个进程」要靠它；老桥 / 字段缺失就写 null，不编 0。
+      const bridgePid =
+        typeof info?.pid === "number" && Number.isFinite(info.pid) && info.pid > 0 ? info.pid : null;
+      if (info !== null) await this.writeIsolationState("starting", { bridgePid });
       if (info === null) {
         if (this.phase() === "error") return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
         if (generation !== this.generation) return { ok: false, error: cuTexts().startCancelled };
@@ -438,6 +638,7 @@ export class IsolationSessionController {
       if (generation === this.generation && this.phase() === "starting") {
         this.bridgeVersion = info.version;
         this.transition("running");
+        await this.writeIsolationState("running", { bridgePid });
         this.log(`已就绪：桥 ${info.version}，agent=${this.agentUserName}`);
       }
       return { ok: true };
@@ -542,6 +743,12 @@ export class IsolationSessionController {
     }
     if (containerId === null) {
       this.finishStopped(generation);
+      await this.writeIsolationState("off", {
+        containerId: null,
+        workspacePath: null,
+        agentUserName: null,
+        bridgePid: null,
+      });
       return { ok: true };
     }
 
@@ -564,6 +771,13 @@ export class IsolationSessionController {
       failure = (failure === null ? "" : `${failure}；`) + residual;
     }
     if (failure !== null) {
+      // 先把残留现场写进状态文件（容器 id 是下一次对账的唯一线索），再清内存字段。
+      await this.writeIsolationState("error", {
+        containerId,
+        workspacePath: this.workspacePath,
+        agentUserName: this.agentUserName,
+        error: failure,
+      });
       this.containerId = null;
       this.workspacePath = null;
       this.tcp = null;
@@ -572,6 +786,12 @@ export class IsolationSessionController {
       return { ok: false, error: failure };
     }
     this.finishStopped(generation);
+    await this.writeIsolationState("off", {
+      containerId: null,
+      workspacePath: null,
+      agentUserName: null,
+      bridgePid: null,
+    });
     return { ok: true };
   }
 

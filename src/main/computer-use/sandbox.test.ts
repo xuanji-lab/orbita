@@ -23,6 +23,7 @@ import {
   type SandboxProcess,
 } from "./sandbox.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
+import type { WsbInstance } from "./wsb-cli.ts";
 
 // ── 假沙箱进程：只实现状态机用到的 on / kill，exit / error 由测试手动发射 ─────────
 
@@ -2087,6 +2088,8 @@ describe("guest 命令下发", () => {
   const fieldsOf = (harness: Harness, index: number): Record<string, unknown> => {
     const rest = { ...(harness.requests[index] as unknown as Record<string, unknown>) };
     delete rest.sentAt;
+    // commandId（命令幂等，0.18.0）是每条内部请求都盖的，形状见下一条断言
+    delete rest.commandId;
     return rest;
   };
 
@@ -2131,6 +2134,14 @@ describe("guest 命令下发", () => {
       assert.ok(
         harness.requests.every((req) => typeof (req as unknown as Record<string, unknown>)["sentAt"] === "number"),
         "每条 guest 命令都应带 sentAt",
+      );
+      // 命令幂等（0.18.0）：每条内部请求都带一个宿主生成的 commandId（模型工具契约里没有它）
+      assert.ok(
+        harness.requests.every((req) => {
+          const id = (req as unknown as Record<string, unknown>)["commandId"];
+          return typeof id === "string" && id.startsWith("cid-");
+        }),
+        "每条 guest 命令都应带 commandId",
       );
       // 序号从 1 起：start() 把上一局的序号归零，桥的快路径（直探 cmd-000001）第一条即命中
       assert.deepEqual(harness.requests.map((req) => req.seq), [1, 2, 3, 4, 5]);
@@ -2379,6 +2390,123 @@ describe("取消标记：路径安全与会话归一化", () => {
       // 同一个会话重复取消是幂等的：覆盖同一个文件，不新增
       await harness.controller.cancelGuest("..\\evil/中文会话");
       assert.deepEqual(await readdir(cancelDir), [expected]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+// ── Windows Sandbox CLI（24H2+，PR3 可靠性）──────────────────────────────
+//
+// CLI 是**可选的更准信息源**：能 list 就用它认「有没有别的沙箱 / 哪只是我们的」，
+// 停的时候只按记录到的 id 发 wsb stop；探测不到 / 旧版 / 命令失败任何时候都回退到
+// 现有的 .wsb + tasklist + PID 收尾。这里用假 CLI（不真起 wsb.exe / 沙箱）。
+
+function fakeWsbCli(options: {
+  available?: boolean;
+  commands?: Array<"list" | "stop" | "connect" | "share" | "exec">;
+  listAnswers?: WsbInstance[][];
+  failList?: boolean;
+} = {}) {
+  const calls: string[] = [];
+  const answers = [...(options.listAnswers ?? [])];
+  const port = {
+    probe: async () => ({
+      available: options.available ?? true,
+      version: "10.0.26100.1",
+      commands: options.commands ?? (["list", "stop", "connect", "share", "exec"] as const).slice(),
+      reason: null,
+    }),
+    supports: (command: string) =>
+      (options.commands ?? ["list", "stop", "connect", "share", "exec"]).includes(command as never),
+    list: async (): Promise<WsbInstance[]> => {
+      calls.push("list");
+      if (options.failList === true) throw new Error("wsb list 失败：0x80070005");
+      const next = answers.shift();
+      return next ?? [];
+    },
+    stop: async (id: string): Promise<void> => {
+      calls.push(`stop:${id}`);
+    },
+    connect: async (id: string): Promise<void> => {
+      calls.push(`connect:${id}`);
+    },
+    share: async (id: string, path: string, options?: { sandboxPath?: string; allowWrite?: boolean }): Promise<void> => {
+      calls.push(`share:${id}:${path}:${options?.sandboxPath ?? ""}:${options?.allowWrite === true ? "w" : "r"}`);
+    },
+    exec: async (
+      id: string,
+      command: string,
+      runAs: "ExistingLogin" | "System",
+      options?: { workingDirectory?: string },
+    ): Promise<{ stdout: string; stderr: string }> => {
+      calls.push(`exec:${id}:${runAs}:${options?.workingDirectory ?? ""}:${command}`);
+      return { stdout: "", stderr: "" };
+    },
+  };
+  return { port, calls };
+}
+
+describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
+  test("启动前 CLI list 看到别的实例 → 直接拒，不 spawn（比 tasklist 更准）", async () => {
+    const cli = fakeWsbCli({ listAnswers: [[{ id: "wsb-other", name: "other sandbox" }]] });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      const result = await harness.controller.start();
+      assert.equal(result.ok, false);
+      assert.match(result.ok === false ? result.error : "", /other sandbox/);
+      assert.equal(harness.spawned.length, 0, "有别的沙箱在时不该 spawn");
+      assert.deepEqual(cli.calls, ["list"]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("启动记录唯一实例的 id，停止只按这个 id 发 wsb stop", async () => {
+    // 两次 list：启动前为空；启动成功后恰好一只（我们自己的）
+    const cli = fakeWsbCli({ listAnswers: [[], [{ id: "wsb-mine" }]] });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.deepEqual(cli.calls, ["list", "list"]);
+
+      const proc = requireProc(harness);
+      const stopped = await harness.controller.stop();
+      assert.equal(stopped.ok, true);
+      assert.ok(cli.calls.includes("stop:wsb-mine"), `应按记录的 id 停：${cli.calls.join(",")}`);
+      // CLI 之后仍走原有收尾链：进程被 kill（off 要等退出证据，由既有的 stop 链负责）
+      assert.equal(proc.killCount > 0, true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("CLI list 失败 → 回退 tasklist；启动照常（旧路径不受影响）", async () => {
+    const cli = fakeWsbCli({ failList: true });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.equal(harness.spawned.length, 1);
+      assert.ok(harness.logs.some((line) => line.includes("CLI list 失败")), harness.logs.join("\n"));
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("CLI 探测不可用 → 完全走旧路径（不执行 list / stop）", async () => {
+    const cli = fakeWsbCli({ available: false });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      await harness.controller.stop();
+      assert.equal(cli.calls.includes("stop:undefined"), false);
+      assert.ok(harness.logs.some((line) => line.includes("CLI 未启用")), harness.logs.join("\n"));
     } finally {
       await harness.close();
     }

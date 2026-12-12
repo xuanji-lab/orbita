@@ -1264,6 +1264,13 @@ export const en = {
       "Off by default (the Windows Sandbox default is On). Takes effect the next time the sandbox starts. "
       + "Only the Windows Sandbox backend reads this; the isolated-session and QEMU backends do not use a .wsb file.",
     allowAudioInputAria: "Sandbox microphone access",
+    idleTimeout: "Stop when idle",
+    idleTimeoutInfo:
+      "Stops the isolated desktop after this long with no commands and no session holding it, returning the VM / OS session resources. Off keeps it running until you stop it.",
+    idleTimeoutBelow:
+      "Applies to the next idle period; a running sandbox is not restarted. Any command or a held desktop lease resets the timer.",
+    idleTimeoutAria: "Idle auto-stop timeout",
+    idleTimeoutMinutes: (minutes: number) => (minutes === 1 ? "1 min" : `${minutes} min`),
     browser: "Sandbox browser",
     browserInfo:
       "Which browser the agent drives inside the sandbox. Edge is the default because the sandbox image already has it: nothing extra to prepare, and it reaches CDP about a second faster than Chrome installed from the host.",

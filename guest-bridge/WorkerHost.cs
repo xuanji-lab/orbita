@@ -758,6 +758,9 @@ private const int ShotCopyWaitMs = 2000;
     {
         try
         {
+            // 命令幂等（0.18.0）：worker 的回梳是这条宿主命令的终态，写盘前先记进账本。
+            // 取消回梳也走这里——CompleteForwarded 会把它标成 cancelled，同 id 重试不会复活。
+            json = Program.CompleteForwarded(hostBaseName, json);
             Program.AtomicWrite(Path.Combine(Program.CmdDir, hostBaseName + RespSuffix),
                 Encoding.UTF8.GetBytes(json));
         }

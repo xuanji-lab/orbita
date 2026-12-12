@@ -918,7 +918,7 @@ internal static class TcpChannel
         string respJson;
         lock (Program.ExecuteGate)
         {
-            respJson = Program.Execute(line, baseName);
+            respJson = Program.ExecuteWithIdempotency(line, baseName);
         }
         long executeMs = clock.ElapsedMilliseconds;
         bool forwarded = respJson == null;
@@ -932,10 +932,14 @@ internal static class TcpChannel
             waitMs = clock.ElapsedMilliseconds - executeMs;
             if (waited != null)
             {
-                respJson = waited;
+                // worker 写回执时已经记过终态（CompleteForwarded 是幂等的）：这里再对一次号，
+                // 保证取消 / 正常回执都以账本里的那条为准。
+                respJson = Program.CompleteForwarded(baseName, waited);
             }
             else
             {
+                // 没有回执 = 没有终态可缓存：只撤掉在飞登记，同 id 重试仍会重新执行。
+                Program.AbandonForwarded(baseName);
                 respJson = "{\"ok\":false,\"error\":\"沙箱里的浏览器没有响应（" + Program.JsonEscape(command)
                     + " 超时）——可以再试一次，或用 computer_screenshot 看桌面\"}";
             }

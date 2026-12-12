@@ -44,3 +44,18 @@ describe("设置页内部 grid 的列宽可收", () => {
     assert.match(ruleBody(providersCss, ".pv-wall-group"), /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   });
 });
+
+/**
+ * 空闲自动停止的设置行（PR3）：控件必须走派生层（缺省 30 / 自定义值保留），
+ * 不能在 JSX 里写死档位数组——写死就绕过了 idleTimeoutOptions 的「自定义值插队」。
+ */
+describe("设置页：空闲自动停止行", () => {
+  it("渲染 t.computerUse.idleTimeout，档位来自 idleTimeoutOptions，点击走 idleTimeoutPatch", () => {
+    assert.match(source, /name=\{t\.computerUse\.idleTimeout\}/);
+    assert.match(source, /idleTimeoutOptions\(props\.settings\)\.map/);
+    assert.match(source, /idleTimeoutPatch\(minutes\)/);
+    assert.match(source, /idleTimeoutChoice\(props\.settings\)/);
+    // 不把 15 / 30 / 60 直接写进 JSX（预设表只在 computer-use-view.ts 里）
+    assert.doesNotMatch(source, /idleTimeoutMinutes:\s*(0|15|30|60)/);
+  });
+});

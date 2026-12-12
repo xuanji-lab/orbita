@@ -24,6 +24,7 @@ import {
   COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
   COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
+  COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   COMPUTER_USE_DESKTOP_KEY,
   devBackendsEnabled,
   type ComputerUseRunningFacts,
@@ -89,7 +90,27 @@ export interface ComputerUseRuntimeDeps {
   onStatus?: (status: SandboxStatus) => void;
   /** 能力探测里的 L2b 依赖检查 */
   probeIsolation: () => Promise<IsolationSessionProbe>;
+  /**
+   * 空闲自动停止的分钟数（0 = 关闭；缺省 30）。每次计时开始时现读——改了设置，
+   * 下一次空闲计时就用新值，不需要重启。
+   */
+  idleTimeoutMinutes?: () => number | Promise<number>;
+  /**
+   * 现在有没有人持有桌面租约。**持有期间不自动停**：那可能是用户正在操作 / 一个会话
+   * 刚拿到桌面还没下发命令；到点看到租约就重新计时，等它放开。
+   * 不传 = 视为没有租约（单测 / 不关心租约的环境）。
+   */
+  leaseHeld?: () => boolean;
+  /** 假时钟（单测）：now / setTimeout / clearTimeout 可注入。缺省 = 真实定时器 */
+  timers?: ComputerUseIdleTimers;
   log?: (message: string) => void;
+}
+
+/** 空闲计时用的时钟面（测试注入假实现来验 30 分钟边界，不真等半小时） */
+export interface ComputerUseIdleTimers {
+  now(): number;
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
 }
 
 export interface ComputerUseRuntime extends ComputerUseGuest {
@@ -143,6 +164,68 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
 
   /** 本门面亲手启动的那一局的两个事实；没在跑 = null。见 ComputerUseRunningFacts 的理由 */
   let startedFacts: ComputerUseRunningFacts | null = null;
+
+  // ── 空闲自动停止（PR3 可靠性）────────────────────────────────────────
+  //
+  // 一台隔离桌面是几 GB 的常驻资源。running 且**没有在飞命令、没有持有桌面租约**时开始
+  // 计时；任何命令活动都会重置计时（见 withActivity），到点走正常 stop。0 = 关闭。
+  const idleTimers: ComputerUseIdleTimers =
+    deps.timers ?? {
+      now: () => Date.now(),
+      setTimeout: (callback, ms) => {
+        const handle = setTimeout(callback, ms);
+        // 空闲计时器不该把进程留在事件循环里（测试 / 退出时的自然行为都靠这一下）
+        (handle as { unref?: () => void }).unref?.();
+        return handle;
+      },
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    };
+  /** 正在执行的命令数（包住所有 guest 车道方法；start/stop 自己的握手不算） */
+  let inFlightCommands = 0;
+  /** 当前这一轮空闲计时的世代：重置 / 取消时 +1，迟到的定时器回调据此作废 */
+  let idleGeneration = 0;
+  let idleHandle: unknown = null;
+  let idleMinutesInEffect = COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+
+  const clearIdleTimer = (): void => {
+    idleGeneration += 1;
+    if (idleHandle !== null) {
+      idleTimers.clearTimeout(idleHandle);
+      idleHandle = null;
+    }
+  };
+
+  const readIdleMinutes = async (): Promise<number> => {
+    const read = deps.idleTimeoutMinutes;
+    if (read === undefined) return COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+    try {
+      const value = await read();
+      return typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? value
+        : COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+    } catch (cause: unknown) {
+      log(
+        `读不到空闲自动停止设置，按缺省 ${COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES} 分钟：` +
+          (cause instanceof Error ? cause.message : String(cause)),
+      );
+      return COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+    }
+  };
+
+  /**
+   * 命令活动包一层：活动期间清掉空闲计时（在飞不自动停），结束时重新开始计。
+   * 只包车道方法——`start()` 内部的 ping / 等通告是启动本身的一部分，不应该重置计时。
+   */
+  const withActivity = async <T>(run: () => Promise<T> | T): Promise<T> => {
+    inFlightCommands += 1;
+    clearIdleTimer();
+    try {
+      return await run();
+    } finally {
+      inFlightCommands = Math.max(0, inFlightCommands - 1);
+      if (inFlightCommands === 0) void armIdle();
+    }
+  };
 
   /**
    * 「现在在跑的是谁」。**不缓存**：后端自己的状态机就是真值，缓存一份迟早与它分叉
@@ -206,10 +289,13 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     // 只有真的起来了才记账：失败时 started 必须清空，否则下一轮会拿一个不存在的沙箱的事实
     startedFacts =
       result.ok === false ? null : { backend: wanted, allowNetwork, allowClipboard, allowAudioInput };
+    if (result.ok === true) void armIdle();
     return result;
   };
 
   const stop = async (): Promise<ComputerUseStopResult> => {
+    // 不管停的是哪只 / 停没停成，计时器先清：停完之后没有「空闲」可计
+    clearIdleTimer();
     const current = running();
     if (current === null) {
       startedFacts = null;
@@ -219,6 +305,49 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     // 停失败时那只可能还在跑：只在一只都不剩时才把账清掉
     if (runningProvider() === null) startedFacts = null;
     return result;
+  };
+
+  /** 开始（或重新开始）空闲计时。没在跑 / 关了 / 正在执行命令时都不排定时器 */
+  const armIdle = async (): Promise<void> => {
+    clearIdleTimer();
+    const current = runningProvider();
+    if (current === null || current.status().state !== "running") return;
+    if (inFlightCommands > 0) return;
+    // 世代必须在 **await 之前** 取：读设置期间来了命令 / 停了沙箱，都会 clearIdleTimer
+    // 并把 idleGeneration +1；取晚了就看不出来，会排一枚本该死掉的定时器。
+    const generation = idleGeneration;
+    const minutes = await readIdleMinutes();
+    if (idleGeneration !== generation) return;
+    idleMinutesInEffect = minutes;
+    if (!(minutes > 0)) return;
+    const handle = idleTimers.setTimeout(() => {
+      void onIdleFire(generation);
+    }, minutes * 60_000);
+    // 读设置期间可能又重置过：这一枚定时器已经作废就立刻清掉
+    if (idleGeneration !== generation) {
+      idleTimers.clearTimeout(handle);
+      return;
+    }
+    idleHandle = handle;
+  };
+
+  /**
+   * 到点：只有「真的还 running + 没有在飞命令 + 没有持有租约」才停。
+   * 后两种情况的处理是**重新计时**（不能停，也不该丢掉计时器——否则租约释放后就再也不会停）。
+   */
+  const onIdleFire = async (generation: number): Promise<void> => {
+    if (generation !== idleGeneration) return;
+    idleHandle = null;
+    const current = runningProvider();
+    if (current === null || current.status().state !== "running") return;
+    if (inFlightCommands > 0 || deps.leaseHeld?.() === true) {
+      log(`空闲自动停止到点，但有命令在跑 / 桌面租约仍被持有，重新计时 ${idleMinutesInEffect} 分钟`);
+      void armIdle();
+      return;
+    }
+    log(`空闲 ${idleMinutesInEffect} 分钟，自动停止隔离桌面（${current.id}）`);
+    const result = await stop();
+    if (result.ok === false) log(`空闲自动停止失败：${result.error}`);
   };
 
   /**
@@ -346,22 +475,22 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     screenshot: async (maxWidth?: number): Promise<ComputerUseScreenshotResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
-      return target.provider.screenshot(maxWidth);
+      return withActivity(() => target.provider.screenshot(maxWidth));
     },
     windowShot: async (options): Promise<ComputerUseWindowShotResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseWindowShotResult>(target.error);
-      return target.provider.windowShot(options);
+      return withActivity(() => target.provider.windowShot(options));
     },
     listWindows: async (timeoutMs?: number): Promise<ComputerUseWindowListResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseWindowListResult>(target.error);
-      return target.provider.listWindows(timeoutMs);
+      return withActivity(() => target.provider.listWindows(timeoutMs));
     },
     uiaList: async (options): Promise<ComputerUseUiaListResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseUiaListResult>(target.error);
-      return target.provider.uiaList(options);
+      return withActivity(() => target.provider.uiaList(options));
     },
     uiaAct: async (options: {
       hwnd?: number;
@@ -374,24 +503,25 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     }): Promise<ComputerUseUiaActResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseUiaActResult>(target.error);
-      return target.provider.uiaAct(options);
+      return withActivity(() => target.provider.uiaAct(options));
     },
     guestCommand: async (command, fields) => {
       const target = lane();
       if ("error" in target) return notRunning<GuestCommandReply>(target.error);
-      return target.provider.guestCommand(command, fields);
+      return withActivity(() => target.provider.guestCommand(command, fields));
     },
     guestCommandReply: async (command, fields) => {
       const target = lane();
       if ("error" in target) return notRunning<GuestCommandReply>(target.error);
-      return target.provider.guestCommandReply(command, fields);
+      return withActivity(() => target.provider.guestCommandReply(command, fields));
     },
     guestShot: async (command, fields) => {
       const target = lane();
       if ("error" in target) return notRunning<GuestShotReply>(target.error);
-      return target.provider.guestShot(command, fields);
+      return withActivity(() => target.provider.guestShot(command, fields));
     },
     dispose: async (): Promise<void> => {
+      clearIdleTimer();
       // 全部都收：一只可能停在 error（资源还在），另一只可能是上一局残留
       for (const provider of providers) {
         await Promise.resolve(provider.dispose()).catch(() => undefined);

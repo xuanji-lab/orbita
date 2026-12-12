@@ -139,7 +139,7 @@ test(
       const infoPath = path.join(outDir, "bridge.json");
       assert.ok(await waitForFile(infoPath), `桥应在超时前写出 bridge.json。桥日志：\n${bridgeLog}`);
       const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
-      assert.equal(info.version, "0.17.0");
+      assert.equal(info.version, "0.18.0");
       assert.ok(Number.isInteger(info.pid) && info.pid > 0, "bridge.json 应带 pid");
       // 0.8.0 起通告 TCP 通道（宿主优先走它）：端口由系统分配、令牌 32 位十六进制
       assert.ok(Number.isInteger(info.port) && info.port > 0, "bridge.json 应带 TCP 端口");
@@ -1115,6 +1115,78 @@ test(
     assert.ok(parsed.cases >= 8, `用例数应 >= 8，实际 ${parsed.cases}`);
   },
 );
+
+// ── 命令幂等（--selftest-command-id / 文件协议）────────────────────────────────
+//
+// 同一个 commandId 重试必须回原回执且不重复执行；账本有界；取消过的 id 不复活。
+// 纯逻辑在 --selftest-command-id 里验，文件协议这里套一遍真实请求（type + dryRun）。
+test(
+  "commandId 幂等 selftest：命中 / LRU 淘汰 / 取消终态 / 坏 id",
+  { skip: !isWindows && "仅在 Windows 上运行" },
+  () => {
+    assert.ok(fs.existsSync(exePath), "exe 应已由 build 测试生成：" + exePath);
+    const r = spawnSync(exePath, ["--selftest-command-id"], { encoding: "utf8", windowsHide: true });
+    assert.equal(r.status, 0, `selftest 应成功退出\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    const parsed = JSON.parse(r.stdout.trim());
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.ok(parsed.cases >= 8, `用例数应 >= 8，实际 ${parsed.cases}`);
+    assert.equal(parsed.failures, undefined, "ok 时不该有 failures");
+  },
+);
+
+test(
+  "commandId 幂等（文件协议）：同 id 第二次回 cached、回执同源、不重复执行",
+  { skip: !isWindows && "仅在 Windows 上运行", timeout: 120_000 },
+  async () => {
+    assert.ok(fs.existsSync(exePath), "exe 应已由 build 测试生成：" + exePath);
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbita-bridge-commandid-"));
+    const cmdDir = path.join(outDir, "cmd");
+    const bridge = spawn(exePath, ["--out-dir", outDir, "--no-firewall"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let bridgeLog = "";
+    bridge.stdout.on("data", (d) => (bridgeLog += d));
+    bridge.stderr.on("data", (d) => (bridgeLog += d));
+    let seq = 0;
+    const ask = async (body) => {
+      seq += 1;
+      const name = "cmd-" + String(seq).padStart(6, "0");
+      writeRequest(cmdDir, name, JSON.stringify({ seq, ...body }));
+      const respPath = path.join(cmdDir, name + ".resp.json");
+      assert.ok(await waitForFile(respPath), `应收到响应。桥日志：\n${bridgeLog}`);
+      const resp = JSON.parse(fs.readFileSync(respPath, "utf8"));
+      fs.rmSync(respPath, { force: true });
+      return resp;
+    };
+    try {
+      assert.ok(await waitForFile(path.join(outDir, "bridge.json")), "桥应就绪");
+      const image = { command: "type", session: "s1", text: "x", dryRun: true, commandId: "cid-int-1" };
+      const first = await ask(image);
+      const second = await ask(image);
+      assert.equal(first.ok, true);
+      assert.equal(first.dryRun, true);
+      assert.equal(first.cached, undefined, "第一次不能标 cached");
+      assert.equal(second.cached, true, "同 commandId 第二次必须标 cached");
+      assert.equal(second.dryRun, true);
+      assert.equal(second.text, first.text);
+      // 命中要留一行诊断日志：commandId + 会话，不回显命令载荷（dryRun 文本也别出现）
+      assert.match(bridgeLog, /命令幂等命中（cached）：commandId=cid-int-1，会话=s1/);
+    } finally {
+      try { bridge.kill(); } catch { }
+      killLeftoverWorkers(outDir);
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("命令幂等命中日志在源码里接上了（cached / 等待在飞 / cancelled 三支，不回显 raw）", () => {
+  const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  assert.match(src, /命令幂等命中（cached）：commandId=/);
+  assert.match(src, /命令幂等命中（cached，等待在飞结束）：commandId=/);
+  assert.match(src, /命令幂等命中（cancelled）：commandId=/);
+  assert.doesNotMatch(src, /命令幂等命中[^;]*\+\s*raw/, "日志不能把原始请求拼进去");
+});
 
 // ── 按窗口截图（win-list / win-shot，0.9.0）────────────────────────────────────
 //

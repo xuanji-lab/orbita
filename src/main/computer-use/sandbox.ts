@@ -69,6 +69,7 @@ import {
 } from "./bridge-client.ts";
 import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
 import { isRemoteSessionImage, isSandboxMemoryImage, type SandboxProcessInfo } from "./process-list.ts";
+import type { WsbCliPort, WsbInstance } from "./wsb-cli.ts";
 
 /** guest 桥 exe 的文件名（guest-bridge 子代理的产物，宿主只按这个名字找） */
 const GUEST_BRIDGE_EXE = "orbita-guest-bridge.exe";
@@ -384,6 +385,12 @@ export interface SandboxDeps {
   allowedApps?: () => readonly string[] | Promise<readonly string[]>;
   /** 默认 process.platform，测试可注入。非 win32 时 start() 直接拒——先报平台，再谈文件 */
   platform?: NodeJS.Platform;
+  /**
+   * Windows Sandbox CLI（24H2+，可选）。探测不到 / 不支持的子命令时**整体回退**到现有的
+   * `.wsb` + PID 路径：CLI 只是更准的观测与停止方式，不是新的必需依赖。
+   * 不传 = 完全走旧路径（单测默认）。
+   */
+  wsbCli?: WsbCliPort;
   /** 真 spawn 在 index.ts 接线；测试注入假进程。**测试绝不许传真 spawn**（沙箱窗口是用户可见面） */
   spawnSandbox: (wsbPath: string) => SandboxProcess;
   /** 默认 existsSync */
@@ -565,6 +572,12 @@ export class SandboxController {
    * 一条就够：收尾链自己会等。
    */
   private stopChainGeneration = -1;
+  /**
+   * 我们这只沙箱在 Windows Sandbox CLI 里的 id（24H2+；拿不到 = null）。
+   * 只在「启动前 list 为空、启动后 list 恰好一只」时记录——那才确定是我们的，
+   * **绝不按镜像名 / 进程名猜**。停止时只按这个 id 发 wsb stop。
+   */
+  private cliInstanceId: string | null = null;
 
   constructor(deps: SandboxDeps) {
     this.deps = deps;
@@ -669,7 +682,16 @@ export class SandboxController {
       };
     }
 
+    // CLI（24H2+）能 list 时先用它看一眼：它比 tasklist 更能区分「是不是同一只沙箱」。
+    // 探测不到 / 旧版 / 命令失败 → null（完全回退到下面的进程检查，行为与改前一致）。
+    const cliLive = await this.listViaWsbCli();
+    if (cliLive !== null && cliLive.length > 0) {
+      const names = cliLive.map((instance) => instance.name ?? instance.id).join(" / ");
+      return { ok: false, error: cuTexts().anotherSandboxRunning(names) };
+    }
+
     const generation = ++this.generation;
+    this.cliInstanceId = null;
     // 新一局开始：上一局可能还有没走完的收尾链（兜底 / 升级窗口 / 退出轮询），先全清
     this.clearTimers();
     this.bridge = null;
@@ -746,6 +768,8 @@ export class SandboxController {
         return { ok: false, error: cuTexts().startCancelled };
       }
       this.bridge = info;
+      // CLI 口径的 id（只在启动前 list 为空、现在恰好一只时记录）：停的时候按它发 wsb stop。
+      await this.rememberCliInstance();
       // 等到之后 stop() 可能已经把状态改走；只有还停在 starting 才轮得到我们宣布 running
       if (generation === this.generation && this.phase() === "starting") {
         this.transition("running");
@@ -762,6 +786,47 @@ export class SandboxController {
     }
   }
 
+  /**
+   * 用 CLI 列实例。探测不可用 / 没有 list 能力 / 命令失败都回 null——**null 与空数组不同**：
+   * null = 这条信息源不可用（调用方回退到 tasklist），[] = CLI 明确说没有实例。
+   */
+  private async listViaWsbCli(): Promise<WsbInstance[] | null> {
+    const cli = this.deps.wsbCli;
+    if (cli === undefined) return null;
+    try {
+      const probe = await cli.probe();
+      if (!probe.available || !cli.supports("list")) {
+        this.log(`Windows Sandbox CLI 未启用：${probe.reason ?? "不支持 list 命令"}（继续用进程观测）`);
+        return null;
+      }
+      return await cli.list();
+    } catch (cause: unknown) {
+      this.log(
+        `Windows Sandbox CLI list 失败，回退到进程观测：` +
+          (cause instanceof Error ? cause.message : String(cause)),
+      );
+      return null;
+    }
+  }
+
+  /**
+   * 启动成功后记下 CLI 里的实例 id。只在「恰好一只」时记：启动前已经确认 list 为空，
+   * 这一只就是我们自己的。多于一只说明期间有别人的沙箱起来了——不猜，留给 PID 收尾。
+   */
+  private async rememberCliInstance(): Promise<void> {
+    const live = await this.listViaWsbCli();
+    if (live === null || live.length !== 1) {
+      if (live !== null && live.length > 1) {
+        this.log(`Windows Sandbox CLI 看到 ${live.length} 只实例，无法确定哪只是我们的，停止时走 PID 收尾`);
+      }
+      return;
+    }
+    const instance = live[0];
+    if (instance === undefined) return;
+    this.cliInstanceId = instance.id;
+    this.log(`Windows Sandbox CLI 记录实例 id=${instance.id}（停止时只按它发 wsb stop）`);
+  }
+
   async stop(): Promise<ComputerUseStopResult> {
     if (this.state === "off" || this.state === "stopping") return { ok: true };
     if (this.state === "error" && !this.canObserveSandboxProcesses()) {
@@ -773,6 +838,21 @@ export class SandboxController {
       return { ok: true };
     }
     const generation = this.generation;
+    // CLI（24H2+）优先：`wsb stop <我们记录的 id>` 是唯一能区分「我们这只 / 用户另一只」的
+    // 停止方式。失败不挡住后面的收尾链——**收尾的确定性仍由原有的退出证据保证**。
+    const cliId = this.cliInstanceId;
+    this.cliInstanceId = null;
+    if (cliId !== null && this.deps.wsbCli?.supports("stop") === true) {
+      try {
+        await this.deps.wsbCli.stop(cliId);
+        this.log(`Windows Sandbox CLI 已停止实例 ${cliId}`);
+      } catch (cause: unknown) {
+        this.log(
+          `Windows Sandbox CLI 停止失败（${cliId}），退回 PID / 关窗收尾：` +
+            (cause instanceof Error ? cause.message : String(cause)),
+        );
+      }
+    }
     // 「刚起就关」要走另一套预算：桥还没登入，命令通道是断的，只能靠 shutdown.request 文件
     this.stopRequestedWhileStarting = this.state === "starting";
     this.transition("stopping");

@@ -557,3 +557,208 @@ describe("provider 面（P3 的空位与能力声明）", () => {
     );
   });
 });
+
+// ── 空闲自动停止（PR3 可靠性）──────────────────────────────────────────
+//
+// 假时钟：不真等 30 分钟。验四条边界——30 分钟到点停一次、0 = 关闭、在飞命令 / 持有租约
+// 不触发（重新计时）、stop 之后计时器清掉。
+
+function fakeIdleClock() {
+  let now = 0;
+  let nextId = 1;
+  const pending = new Map<number, { at: number; callback: () => void }>();
+  const timers = {
+    now: () => now,
+    setTimeout: (callback: () => void, ms: number): unknown => {
+      const id = nextId++;
+      pending.set(id, { at: now + ms, callback });
+      return id;
+    },
+    clearTimeout: (handle: unknown): void => {
+      pending.delete(handle as number);
+    },
+  };
+  return {
+    timers,
+    pending: () => pending.size,
+    advance(ms: number): void {
+      now += ms;
+      // 回调里可能再排新定时器（例如「租约还持有 → 重新计时」）
+      for (;;) {
+        const due = [...pending.entries()].filter(([, entry]) => entry.at <= now);
+        if (due.length === 0) return;
+        for (const [id, entry] of due) {
+          pending.delete(id);
+          entry.callback();
+        }
+      }
+    },
+  };
+}
+
+/** 让已排队的 Promise 回调跑完（armIdle 读设置是异步的） */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function makeIdleRuntime(options: {
+  minutes?: number | (() => number);
+  leaseHeld?: () => boolean;
+  clock: ReturnType<typeof fakeIdleClock>;
+  /** 让 guestCommand 挂在一条可控的 Promise 上（验「在飞不自动停」） */
+  gate?: { release: () => void };
+}) {
+  const wsb = fakeController("wsb");
+  if (options.gate !== undefined) {
+    const gate = options.gate;
+    wsb.controller.guestCommand = async () => {
+      await new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+      return { ok: true, resp: { ok: true } };
+    };
+  }
+  const iso = fakeController("iso");
+  const runtime = createComputerUseRuntime({
+    wsb: { ...wsb.controller, probe: async () => probeResult() },
+    isolation: iso.controller as unknown as IsolationSessionController,
+    backend: () => "wsb",
+    probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    idleTimeoutMinutes:
+      typeof options.minutes === "function"
+        ? (options.minutes as () => number)
+        : () => (options.minutes as number | undefined) ?? 30,
+    ...(options.leaseHeld === undefined ? {} : { leaseHeld: options.leaseHeld }),
+    timers: options.clock.timers,
+    log: () => undefined,
+  });
+  return { runtime, wsb, iso };
+}
+
+describe("空闲自动停止", () => {
+  it("running 且空闲 30 分钟 → 自动 stop 一次；29:59 时不触发", async () => {
+    const clock = fakeIdleClock();
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock });
+    assert.deepEqual(await runtime.start(), { ok: true });
+    await flush();
+    assert.equal(clock.pending(), 1, "启动成功后应排一个空闲定时器");
+
+    clock.advance(30 * 60_000 - 1);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start"], "还差 1ms 不该停");
+
+    clock.advance(1);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start", "stop"], "到点应自动停一次");
+    assert.equal(runtime.status().state, "off");
+    assert.equal(clock.pending(), 0, "停完不该再留定时器");
+  });
+
+  it("idleTimeoutMinutes = 0 → 关闭：不排定时器，推进一天也不停", async () => {
+    const clock = fakeIdleClock();
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 0, clock });
+    await runtime.start();
+    await flush();
+    assert.equal(clock.pending(), 0);
+
+    clock.advance(24 * 60 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start"]);
+  });
+
+  it("缺省（不注入设置）按 30 分钟", async () => {
+    const clock = fakeIdleClock();
+    const wsb = fakeController("wsb");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: fakeController("iso").controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+      timers: clock.timers,
+      log: () => undefined,
+    });
+    await runtime.start();
+    await flush();
+    clock.advance(29 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start"]);
+    clock.advance(60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start", "stop"]);
+  });
+
+  it("有命令在飞 → 到点不停，重新计时（命令结束后再从整段开始）", async () => {
+    const clock = fakeIdleClock();
+    const gate: { release: () => void } = { release: () => undefined };
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock, gate });
+    await runtime.start();
+    await flush();
+
+    const inFlight = runtime.guestCommand("type", { text: "x" });
+    await flush();
+    clock.advance(30 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), [], "命令在飞时不该停");
+
+    gate.release();
+    await inFlight;
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), [], "命令刚结束也不该立刻停");
+    clock.advance(30 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), ["stop"], "从命令结束重新计时满 30 分钟才停");
+  });
+
+  it("持有桌面租约 → 到点不停；租约放开后重新计时才停", async () => {
+    const clock = fakeIdleClock();
+    let held = true;
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock, leaseHeld: () => held });
+    await runtime.start();
+    await flush();
+
+    clock.advance(30 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start"], "租约被持有不该停");
+    assert.equal(clock.pending(), 1, "不停止时应重新排一个定时器");
+
+    held = false;
+    clock.advance(30 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start", "stop"]);
+  });
+
+  it("手动 stop 之后清掉定时器：不再有第二次 stop", async () => {
+    const clock = fakeIdleClock();
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock });
+    await runtime.start();
+    await flush();
+    assert.equal(clock.pending(), 1);
+
+    await runtime.stop();
+    await flush();
+    assert.deepEqual(wsb.calls, ["start", "stop"]);
+    assert.equal(clock.pending(), 0, "stop 必须清掉空闲定时器");
+
+    clock.advance(24 * 60 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls, ["start", "stop"], "停完之后不该再自动停一次");
+  });
+
+  it("命令活动重置计时：第 20 分钟发一条命令，下一次到点从命令结束算", async () => {
+    const clock = fakeIdleClock();
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock });
+    await runtime.start();
+    await flush();
+
+    clock.advance(20 * 60_000);
+    await runtime.guestCommand("type", { text: "x" });
+    await flush();
+    clock.advance(20 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), [], "命令后只过了 20 分钟，不该停");
+    clock.advance(10 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), ["stop"]);
+  });
+});

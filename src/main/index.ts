@@ -20,6 +20,7 @@ import type { SessionPhase } from "@earendil-works/pi-protocol";
 import { resolveAvatarModel } from "../shared/planet-avatar.ts";
 import {
   effectiveAllowAudioInput,
+  effectiveComputerUseIdleTimeoutMinutes,
   effectiveAllowClipboard,
   effectiveAllowNetwork,
   effectiveComputerUseBackend,
@@ -184,6 +185,7 @@ import { ComputerUseConsentWaiter, createComputerUseConsentGate } from "./comput
 
 import { parseSandboxProcesses, type SandboxProcessInfo } from "./computer-use/process-list.ts";
 import { SandboxController } from "./computer-use/sandbox.ts";
+import { WsbCli, createWsbCliRunner } from "./computer-use/wsb-cli.ts";
 import { IsolationSessionController } from "./computer-use/isolation-session.ts";
 import { createMxcSdk } from "./computer-use/mxc-sdk.ts";
 import { createComputerUseRuntime } from "./computer-use/runtime.ts";
@@ -812,6 +814,11 @@ void app.whenReady().then(async () => {
       : join(app.getAppPath(), "guest-bridge", "bin"),
     sandboxExePath,
     /**
+     * Windows Sandbox CLI（24H2+）：探测不到 / 旧版 / 命令失败都不影响现有路径——
+     * 控制器内部整体回退到 tasklist + PID 收尾。list/stop 只按 CLI 返回的 id 操作。
+     */
+    wsbCli: new WsbCli({ run: createWsbCliRunner() }),
+    /**
      * 沙箱进程适配。**关闭必须杀整棵树**：spawn 出来的 WindowsSandbox.exe 是 launcher，
      * 看得见的沙箱窗口是它的子进程 WindowsSandboxClient.exe——只杀 launcher 会留下
      * 孤儿窗口，VM 一拆它就弹「与沙盒的连接已丢失 0x80072746」（2026-10-12 实测）。
@@ -957,6 +964,9 @@ void app.whenReady().then(async () => {
       ? join(process.resourcesPath, "guest-bridge")
       : join(app.getAppPath(), "guest-bridge", "bin"),
     sdk: createMxcSdk(),
+    // 会话状态落盘（PR3 可靠性）：与 computer-use 的其它状态同目录，不随会话工作区被删。
+    // 启动时用它对账，避免崩溃后重复 provision 出一个新 OS 账号。
+    stateDir: join(configDir, "computer-use"),
     // 清理验证要判「agent 账号真的没了」：工作区之外，profile 目录也必须消失
     usersRoot: join(process.env.SystemDrive ?? "C:", "Users"),
     allowedApps: async () => effectiveGuestAllowExe(await settings.read()),
@@ -987,6 +997,13 @@ void app.whenReady().then(async () => {
     /** 剪贴板 / 麦克风：运行时门面也记一份启动值，设置页用它区分「已保存」与「运行中生效」。 */
     allowClipboard: async () => effectiveAllowClipboard(await settings.read()),
     allowAudioInput: async () => effectiveAllowAudioInput(await settings.read()),
+    /**
+     * 空闲自动停止（PR3 可靠性）：默认 30 分钟，0 = 关闭。运行时门面在「running 且没有
+     * 在飞命令、没有持有桌面租约」时计时；停的是正常 stop（VM / OS 会话完整回收）。
+     */
+    idleTimeoutMinutes: async () => effectiveComputerUseIdleTimeoutMinutes(await settings.read()),
+    /** 桌面键有人持有 = 用户正在操作 / 有会话刚拿到桌面：到点也不自动停，重新计时 */
+    leaseHeld: () => computerUseLease.stats().some((entry) => entry.owner !== null),
     /**
      * QEMU（L3）的状态迁移也走同一个出口。**以前这一行不存在**：VM 起来了设置页还显示
      * 「未启动」、「关闭」还是灰的 —— 真机上用户停不掉那台 VM（P0）。
