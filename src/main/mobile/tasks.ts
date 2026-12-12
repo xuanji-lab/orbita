@@ -14,18 +14,22 @@
  * - 只建根会话：不写 parentId / automationId，meta 由 `submitTurn` 首轮落盘时建（标题照常由
  *   第一条消息派生 / 自动生成），因此它自然出现在 `sessions.list` 的根清单里、由 `sessions.changed` 推送。
  * - 开轮照 `agentIpc.submitTurn`（`resume: null`、随机 UUID），首条 text 就是手机发来的那一句；
- *   不带 images / files（附件留给后续 PR）。
+ *   带 `uploads` 时把它们转成 `SubmitAgentInput.images`（图片，base64 已在暂存里读好）与
+ *   `files`（文件，`origin: "external"`，发送时由主进程复制进会话附件目录）。**不在这里读盘**。
  *
  * 纯核 + 依赖注入：不 import electron，`node --test` 用假 submitTurn 直测。
  */
 import { randomUUID } from "node:crypto";
 import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import type { MobileErrorCode } from "../../shared/mobile.ts";
+import type { PromptFileRef } from "../../shared/prompt-attachments.ts";
+import type { PromptImage } from "../../shared/prompt-images.ts";
 import { defaultThinkingLevel } from "../../shared/model-defaults.ts";
 import { isProviderEnabled, type ProviderDto } from "../../shared/provider.ts";
 import type { AppSettings } from "../../shared/settings.ts";
 import { isRootSession, UNASSIGNED_PROVIDER_ID, type SessionMeta } from "../../shared/session.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
+import type { StagedUpload } from "./uploads.ts";
 
 /** 一处工作区（只取开轮要用的三样；不把整条记录往下传） */
 export interface TaskWorkspace {
@@ -50,6 +54,8 @@ export interface MobileTaskDeps {
 export interface StartTaskInput {
   text: string;
   workspaceId?: string;
+  /** 已经 claim 好的暂存附件；其 data 已由 `MobileUploads` 读成 base64 */
+  uploads?: StagedUpload[];
 }
 
 export type StartTaskOutcome =
@@ -87,6 +93,10 @@ export class MobileTasks {
 
   /** `sessions.start`：选好工作区与模型，开一条新的根会话并把第一句话发出去 */
   async start(input: StartTaskInput): Promise<StartTaskOutcome> {
+    // 与 wire 层同一个条件再判一次：正文为空时必须有附件（“只发一张图”也是一句完整的话）
+    if (input.text === "" && (input.uploads === undefined || input.uploads.length === 0)) {
+      return { ok: false, code: "bad_request", message: "说点什么，或者带一个附件" };
+    }
     const workspaces = await this.deps.listWorkspaces();
     const latest = latestRootSession(await this.deps.listMetas());
 
@@ -104,22 +114,43 @@ export class MobileTasks {
     }
 
     const sessionId = (this.deps.newId ?? randomUUID)();
+    const payload: SubmitAgentInput = {
+      sessionId,
+      cwd: place.cwd,
+      workspaceId: place.workspaceId,
+      resume: null,
+      providerId: model.providerId,
+      modelId: model.modelId,
+      thinkingLevel: model.thinkingLevel,
+      text: input.text,
+    };
+    this.attachUploads(payload, input.uploads);
     try {
-      await this.deps.submitTurn({
-        sessionId,
-        cwd: place.cwd,
-        workspaceId: place.workspaceId,
-        resume: null,
-        providerId: model.providerId,
-        modelId: model.modelId,
-        thinkingLevel: model.thinkingLevel,
-        text: input.text,
-      });
+      await this.deps.submitTurn(payload);
     } catch (cause) {
       this.log(`[mobile] 新建任务没能开轮：${cause instanceof Error ? cause.message : String(cause)}`);
       return { ok: false, code: "internal", message: "电脑这边没能开起这条任务，稍后再试" };
     }
     return { ok: true, sessionId };
+  }
+
+  /**
+   * 暂存附件 → `SubmitAgentInput.images` / `files`。图片用 `PromptImage`（base64 已在 claim
+   * 时读好），其余按 external 文件引用发路径；`kind` 已在 claim 时定好，这里不再看扩展名。
+   */
+  private attachUploads(input: SubmitAgentInput, uploads: StagedUpload[] | undefined): void {
+    if (uploads === undefined || uploads.length === 0) return;
+    const images: PromptImage[] = [];
+    const files: PromptFileRef[] = [];
+    for (const upload of uploads) {
+      if (upload.kind === "image" && upload.data !== undefined) {
+        images.push({ type: "image", data: upload.data, mimeType: upload.mime });
+      } else {
+        files.push({ path: upload.path, name: upload.name, kind: "file", origin: "external" });
+      }
+    }
+    if (images.length > 0) input.images = images;
+    if (files.length > 0) input.files = files;
   }
 
   /** 工作区与 cwd 的三条默认规则；显式给的 id 不在了就是 `not_found`，不静默换到别处 */

@@ -129,6 +129,28 @@ describe("尾部折成条目", () => {
     ]);
   });
 
+  test("附件块先按块剥离：正文保留，纯附件/图片不留路径", () => {
+    const attached = "<attached-files>\nThe user attached these files.\n- C:\\Users\\secret\\data\n</attached-files>";
+    const withText: TranscriptItem = {
+      id: "uf",
+      role: "user",
+      timestamp: 4,
+      content: [{ type: "text", text: "看这个" }, { type: "text", text: attached }],
+    };
+    const onlyFile: TranscriptItem = {
+      id: "uo",
+      role: "user",
+      timestamp: 5,
+      content: [{ type: "text", text: "" }, { type: "text", text: attached }],
+    };
+    const onlyImage = user("ui", 6, "", 1);
+    assert.deepEqual(tailEntriesOf([withText, onlyFile, onlyImage]), [
+      { id: "uf", at: 4, kind: "user", text: "看这个" },
+      { id: "uo", at: 5, kind: "user" },
+      { id: "ui", at: 6, kind: "user", images: 1 },
+    ]);
+  });
+
   test("用户消息只给自己打的那部分，并数清带了几张图", () => {
     const quoted = `<quoted_context index="1" role="user" turn="3">
 <before>x</before>

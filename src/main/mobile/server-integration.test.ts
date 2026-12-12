@@ -33,6 +33,7 @@ import type { TailReadOptions, TailWindow } from "../session/store.ts";
 import { ReplyQueue } from "./replies.ts";
 import { MobileTasks } from "./tasks.ts";
 import { MobileAttachments } from "./attachments.ts";
+import { MobileUploads } from "./uploads.ts";
 import type { SubmitAgentInput } from "../../shared/agent-ipc.ts";
 import type { ProviderDto } from "../../shared/provider.ts";
 
@@ -193,6 +194,8 @@ interface Fixture {
   noted: string[];
   aborted: string[];
   cleared: string[];
+  /** 上传暂存（`uploads.*` 用它） */
+  uploads: MobileUploads;
 }
 
 /** 一行一条记录、一个窗口 8 条（真实实现按字节，这里是它的等价模型） */
@@ -257,6 +260,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
       failed: (reply, _sessionId, error) => serverRef?.notifyReply("reply.failed", reply.source, { requestId: reply.requestId, error }),
     },
   );
+  const uploads = new MobileUploads({ rootDir: join(dir, "mobile-uploads") });
   const hostCrypto: HostCrypto = { privateKey: HOST.privateKey, publicRaw: HOST.publicRaw };
   const providers: ProviderDto[] = [
     {
@@ -287,6 +291,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
     replies,
     tasks,
     attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
+    uploads,
     isRunning: () => false,
     abort: async (id) => {
       aborted.push(id);
@@ -301,7 +306,7 @@ async function fixture(options: { metas?: SessionMeta[]; records?: Map<string, S
   });
   serverRef = server;
   await server.start(hostCrypto);
-  return { port, store, catalog, replies, submitted, started, metas, noted: catalog.noted, aborted, cleared };
+  return { port, store, catalog, replies, submitted, started, metas, noted: catalog.noted, aborted, cleared, uploads };
 }
 
 /** 一个已经过了握手的手机会话：能发请求、按序号解开电脑的应答与通知 */
@@ -551,6 +556,7 @@ describe("手机服务：真 WebSocket 走整条协议", () => {
         submitTurn: async () => undefined,
       }),
       attachments: new MobileAttachments({ attachmentsRoot: (id) => join(dir, `${id}.attachments`) }),
+      uploads: new MobileUploads({ rootDir: join(dir, "mobile-uploads-disabled") }),
       isRunning: () => false,
       abort: async () => undefined,
       setUnread: async () => undefined,
@@ -1041,5 +1047,67 @@ describe("新建任务走整条协议", () => {
     assert.equal(seventh["ok"], false);
     assert.equal((seventh["error"] as { code: string }).code, "busy");
     assert.equal(fx.started.length, 6);
+  });
+});
+
+describe("首轮带附件：uploads.create → uploads.chunk → sessions.start(uploadIds)", () => {
+  test("图片与文件都进 submitTurn；成功后暂存丢弃；claim 失败 not_found 不开轮", async () => {
+    // 能力位就是 host advertise 的那一份：新方法在场时手机才显示「添加附件」
+    assert.ok(MOBILE_HOST_FEATURES.includes("attachments.upload"));
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 9);
+    const seq = { n: 0 };
+
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const image = await ask(phone, seq, "uploads.create", { name: "shot.png", mime: "image/png", size: png.length });
+    assert.equal(image["ok"], true);
+    const imageId = (image["result"] as { uploadId: string }).uploadId;
+    assert.match(imageId, /^[0-9a-f]{32}$/);
+    const imageChunk = await ask(phone, seq, "uploads.chunk", { uploadId: imageId, offset: 0, bytes: png.toString("base64") });
+    assert.deepEqual(imageChunk["result"], { received: png.length });
+
+    const fileId = ((await ask(phone, seq, "uploads.create", { name: "notes.txt", mime: "text/plain", size: 5 }))["result"] as { uploadId: string }).uploadId;
+    const fileChunk = await ask(phone, seq, "uploads.chunk", { uploadId: fileId, offset: 0, bytes: Buffer.from("hello").toString("base64") });
+    assert.deepEqual(fileChunk["result"], { received: 5 });
+
+    // 正文为空也行：只发附件同样是一句完整的话
+    const started = await ask(phone, seq, "sessions.start", { text: "", requestId: "up-1", uploadIds: [imageId, fileId] });
+    assert.equal(started["ok"], true);
+    assert.equal(fx.started.length, 1);
+    const input = fx.started[0];
+    assert.equal(input?.text, "");
+    assert.deepEqual(input?.images, [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }]);
+    assert.deepEqual(input?.files, [
+      { path: join(dir, "mobile-uploads", fileId, "notes.txt"), name: "notes.txt", kind: "file", origin: "external" },
+    ]);
+    // 开轮成功之后暂存丢掉
+    assert.equal(fx.uploads.pendingCount, 0);
+
+    // 不存在的 uploadId：claim 失败 not_found，不开轮、不落去重表
+    const missing = await ask(phone, seq, "sessions.start", { text: "你好", requestId: "up-2", uploadIds: ["0".repeat(32)] });
+    assert.equal(missing["ok"], false);
+    assert.equal((missing["error"] as { code: string }).code, "not_found");
+    assert.equal(fx.started.length, 1);
+  });
+
+  test("没传完 / 跨设备的上传不能 claim：bad_request / not_found", async () => {
+    const fx = await fixture();
+    const phone = await openAuthenticated(fx.port, fx.store, 11);
+    const other = await openAuthenticated(fx.port, fx.store, 12);
+    const seq = { n: 0 };
+    const otherSeq = { n: 0 };
+
+    const created = await ask(phone, seq, "uploads.create", { name: "a.bin", mime: "application/octet-stream", size: 4 });
+    const id = (created["result"] as { uploadId: string }).uploadId;
+    await ask(phone, seq, "uploads.chunk", { uploadId: id, offset: 0, bytes: Buffer.from("ab").toString("base64") });
+
+    const incomplete = await ask(phone, seq, "sessions.start", { text: "x", requestId: "u-1", uploadIds: [id] });
+    assert.equal(incomplete["ok"], false);
+    assert.equal((incomplete["error"] as { code: string }).code, "bad_request");
+
+    const foreign = await ask(other, otherSeq, "sessions.start", { text: "x", requestId: "u-2", uploadIds: [id] });
+    assert.equal(foreign["ok"], false);
+    assert.equal((foreign["error"] as { code: string }).code, "not_found");
+    assert.equal(fx.started.length, 0);
   });
 });

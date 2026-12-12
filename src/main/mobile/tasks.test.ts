@@ -5,6 +5,7 @@ import { defaultThinkingLevel } from "../../shared/model-defaults.ts";
 import type { ProviderDto } from "../../shared/provider.ts";
 import { UNASSIGNED_PROVIDER_ID, type SessionMeta } from "../../shared/session.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
+import type { StagedUpload } from "./uploads.ts";
 import { MobileTasks, type MobileTaskDeps, type TaskWorkspace } from "./tasks.ts";
 
 const provider = (id: string, models: readonly string[], disabled = false): ProviderDto => ({
@@ -212,5 +213,66 @@ describe("sessions.start", () => {
       await tasks.start({ text: "x" });
       assert.equal(submitted[0]?.thinkingLevel, level);
     }
+  });
+});
+
+describe("sessions.start 带上传", () => {
+  const uploads: StagedUpload[] = [
+    { name: "shot.png", mime: "image/png", size: 3, kind: "image", path: "/staging/1/data", data: "AAEC" },
+    { name: "notes.txt", mime: "text/plain", size: 5, kind: "file", path: "/staging/2/data" },
+  ];
+
+  test("图片进 images（base64 + mime）；文件进 files（external 引用，指向暂存路径）", async () => {
+    const { tasks, submitted } = harness();
+    const outcome = await tasks.start({ text: "看这两个", uploads });
+    assert.deepEqual(outcome, { ok: true, sessionId: "new-session-id" });
+    assert.deepEqual(submitted[0]?.images, [{ type: "image", data: "AAEC", mimeType: "image/png" }]);
+    assert.deepEqual(submitted[0]?.files, [
+      { path: "/staging/2/data", name: "notes.txt", kind: "file", origin: "external" },
+    ]);
+    assert.equal(submitted[0]?.text, "看这两个");
+  });
+
+  test("正文为空时照常开轮（首句只有附件）", async () => {
+    const { tasks, submitted } = harness();
+    const outcome = await tasks.start({ text: "", uploads });
+    assert.equal(outcome.ok, true);
+    assert.equal(submitted[0]?.text, "");
+    assert.equal(submitted[0]?.images?.length, 1);
+  });
+
+  test("只有图片不产 files；只有文件不产 images；不带 uploads 时两个字段都不出现", async () => {
+    const imageHarness = harness();
+    await imageHarness.tasks.start({ text: "", uploads: [uploads[0] as StagedUpload] });
+    assert.equal(imageHarness.submitted[0]?.files, undefined);
+
+    const fileHarness = harness();
+    await fileHarness.tasks.start({ text: "", uploads: [uploads[1] as StagedUpload] });
+    assert.equal(fileHarness.submitted[0]?.images, undefined);
+    assert.equal(fileHarness.submitted[0]?.files?.length, 1);
+
+    const none = harness();
+    await none.tasks.start({ text: "纯文字" });
+    assert.equal("images" in (none.submitted[0] ?? {}), false);
+    assert.equal("files" in (none.submitted[0] ?? {}), false);
+  });
+
+  test("正文为空且没有上传：核心也拒（bad_request），不开轮", async () => {
+    const { tasks, submitted } = harness();
+    const outcome = await tasks.start({ text: "" });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok === false ? outcome.code : null, "bad_request");
+    assert.equal(submitted.length, 0);
+    // 空数组等同于没带
+    assert.equal((await tasks.start({ text: "", uploads: [] })).ok, false);
+    assert.equal(submitted.length, 0);
+  });
+
+  test("claim 出来的图片若没有 data（异常形状），退回成文件引用而不丢附件", async () => {
+    const { tasks, submitted } = harness();
+    const broken: StagedUpload = { name: "shot.png", mime: "image/png", size: 3, kind: "image", path: "/staging/3/data" };
+    await tasks.start({ text: "", uploads: [broken] });
+    assert.equal(submitted[0]?.images, undefined);
+    assert.deepEqual(submitted[0]?.files, [{ path: "/staging/3/data", name: "shot.png", kind: "file", origin: "external" }]);
   });
 });

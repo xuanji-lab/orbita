@@ -13,7 +13,7 @@
  * 只见 `SessionSummary` / `TailEntry` 这些，不见内核的类型。
  *
  * **安全边界**：现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——手机的连接不桥接它们，
- * 只开下面列出的十六个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
+ * 只开下面列出的十八个方法。所有从网络进来的对象都要过 `mobile-wire.ts` 的手写校验。
  *
  * **协议版本**：加法不抬版本——新增方法、可选字段、能力位（`MOBILE_FEATURES`）都留在 1 上。
  * 但新增方法 / 新增可选字段必须同时有对应的能力位把关：旧 host 的 `mobile-wire.ts` 逐字段校验，
@@ -329,6 +329,8 @@ export const MOBILE_FEATURES = {
   processTools: "process.tools",
   /** `attachments.list` / `attachments.chunk`：列出会话附件并分片读图片 */
   sessionAttachments: "session.attachments",
+  /** `uploads.create` / `uploads.chunk` + `sessions.start` 的 `uploadIds`：新会话首轮带图片 / 文件 */
+  attachmentsUpload: "attachments.upload",
 } as const;
 
 export type MobileFeature = (typeof MOBILE_FEATURES)[keyof typeof MOBILE_FEATURES];
@@ -420,8 +422,8 @@ export const MOBILE_LIMITS = {
  * - `maxFiles` / `maxDepth`：一次最多列 200 个文件、目录最多三层；到上限就把 `truncated`
  *   置真，**不静默假装完整**。外部文件的副本是 `<uuid>/<原文件名>`，两层就够。
  * - `nameMax`：附件相对路径的字符上限（含 `/`），挡住把整段奇怪字符串当路径的请求。
- * - `chunkBytes`：一次分片最多 64 KiB；base64 后约 87 KiB，远低于 256 KB 的明文帧上限，
- *   按 5 次/秒限速也不会把 512 KB/s 的出站打满。
+ * - `chunkBytes`：一次分片最多 64 KiB；base64 后约 87 KiB，仍低于 256 KB 的**出站**明文上限，
+ *   按 5 次/秒限速也不会把 512 KB/s 的出站打满。这是电脑→手机的方向，与上传的 32 KiB 不同。
  * - `imageMaxBytes`：能预览的图片上限 10 MB（与用户确认的图片限额一致）；更大的图片
  *   这版不读，回 `too_large`。单文件 50 MB / 单次 100 MB 是上传与产物的配额，读取这刀用不到。
  */
@@ -432,6 +434,48 @@ export const MOBILE_ATTACHMENT = {
   chunkBytes: 64 * 1024,
   imageMaxBytes: 10 * 1024 * 1024,
 } as const;
+
+/**
+ * 手机 → 电脑的上传（`uploads.create` / `uploads.chunk`，能力位 `attachments.upload`）。
+ *
+ * 手机先 `create` 占到一块暂存，再按 offset 顺序 `chunk` 把字节推上来，最后在
+ * `sessions.start` 里带 `uploadIds` 让电脑把它们装配成新会话的第一轮附件。
+ *
+ * - `nameMax` / `mimeMax`：文件名与 MIME 的字符上限。`name` 会作为暂存文件名
+ *   （`<uploadId>/<name>`），所以按文件名规则拒掉路径分隔符与控制字符；目录 id 隔离同名。
+ * - `maxBytes`：单个上传的总字节上限（100 MB），与外部文件复制上限同一口径。
+ * - `chunkBytes`：一片解码后的字节上限 32 KiB。手机→电脑的单帧上限是 64 KB（明文约 48 KB），
+ *   32 KiB base64 后约 43.7 KB，加 JSON 外壳与密封仍在这一帧之内；64 KiB 会放大到约 87 KB，
+ *   根本发不出去，所以这里直接把上限定在 32 KiB。
+ * - `maxPendingPerDevice`：同一台设备同时最多 10 个未完成的上传，超出回 `busy`。
+ * - `maxIdsPerStart`：一条 `sessions.start` 最多带 10 个 `uploadIds`。
+ * - `imageMaxBytes`：图片超过 10 MB 在 claim 时回 `too_large`（与读取上限一致）；
+ *   文件不设这条，仍受 `maxBytes` 约束。
+ * - `idPattern`：`uploadId` 是 UUID 去掉连字符后的 32 个小写十六进制。
+ */
+export const MOBILE_UPLOAD = {
+  nameMax: 255,
+  mimeMax: 128,
+  maxBytes: 100 * 1024 * 1024,
+  chunkBytes: 32 * 1024,
+  maxPendingPerDevice: 10,
+  maxIdsPerStart: 10,
+  imageMaxBytes: 10 * 1024 * 1024,
+  idPattern: /^[0-9a-f]{32}$/,
+} as const;
+
+/**
+ * 上传的文件名是否合法：1–255 个字符、只是一个文件名——不含 `/` / `\` / NUL / 其它控制字符，
+ * 不是 `.` / `..`、不是绝对路径、不带盘符。入站校验与 `MobileUploads` 共用这一份。
+ */
+export function isSafeUploadName(name: string): boolean {
+  if (name.length === 0 || name.length > MOBILE_UPLOAD.nameMax) return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  if (/[\u0000-\u001f\u007f]/u.test(name)) return false;
+  if (name === "." || name === "..") return false;
+  if (name.startsWith("/") || /^[A-Za-z]:/.test(name)) return false;
+  return true;
+}
 
 /**
  * 附件相对路径的合法形状：非空、不超过 `nameMax`、只用 `/` 分段、没有空段 / `.` / `..`、
@@ -708,12 +752,51 @@ export interface WorkspaceOption {
 
 /** `sessions.start` 的参数 */
 export interface StartTaskParams {
-  /** 第一条消息的正文（trim 后 1–4000 个码点，多行允许）——就是这条会话的第一句话 */
+  /**
+   * 第一条消息的正文（trim 后 1–4000 个码点，多行允许）。**带 `uploadIds` 时允许空串**——
+   * 只发一张图 / 一个文件也是一句完整的话；两者都空是 `bad_request`。
+   */
   text: string;
   /** 在哪个工作区里开；缺席按「最近一条根会话」的工作区，再没有就是 Home */
   workspaceId?: string;
+  /**
+   * 新会话首轮要带的暂存上传（`uploads.create` 铸的 id），0–10 个、不能重复。
+   * 只有能力位 `attachments.upload` 在场时手机才发；旧 host 会当成未知字段拒掉。
+   */
+  uploadIds?: string[];
   /** 手机给这次新建铸的 id：10 分钟内同一个 id 只建一条（断线重发不会开两条） */
   requestId: string;
+}
+
+/** `uploads.create` 的参数：先声明名字 / MIME / 总字节数，拿到一个暂存 id */
+export interface UploadCreateParams {
+  /** 文件名（1–255 个字符，只是一个名字：不含路径分隔符、不是绝对路径） */
+  name: string;
+  /** MIME（0–128 个字符）；只有 `image/png|jpeg|gif|webp` 会被当成图片 */
+  mime: string;
+  /** 总字节数（1–100 MB） */
+  size: number;
+}
+
+/** `uploads.create` 的结果 */
+export interface UploadCreateResult {
+  /** 32 个小写十六进制字符 */
+  uploadId: string;
+}
+
+/** `uploads.chunk` 的参数：从 `offset` 起按顺序追加一片 */
+export interface UploadChunkParams {
+  uploadId: string;
+  /** 必须是已收字节数（顺序上传；不接受乱序 / 空洞） */
+  offset: number;
+  /** 标准 base64；解码后 1–32 KiB */
+  bytes: string;
+}
+
+/** `uploads.chunk` 的结果 */
+export interface UploadChunkResult {
+  /** 到现在为止已经收下的总字节数 */
+  received: number;
 }
 
 /** 每个方法的参数。无参的方法 params 缺席或空对象 */
@@ -730,6 +813,8 @@ export interface MobileMethodParams {
   "sessions.search": SearchParams;
   "workspaces.list": Record<string, never>;
   "sessions.start": StartTaskParams;
+  "uploads.create": UploadCreateParams;
+  "uploads.chunk": UploadChunkParams;
   "attachments.list": { sessionId: string };
   "attachments.chunk": AttachmentChunkParams;
   "stop": { sessionId: string };
@@ -751,6 +836,8 @@ export interface MobileMethodResults {
   "sessions.search": SearchResult;
   "workspaces.list": { workspaces: WorkspaceOption[] };
   "sessions.start": { sessionId: string };
+  "uploads.create": UploadCreateResult;
+  "uploads.chunk": UploadChunkResult;
   "attachments.list": AttachmentListResult;
   "attachments.chunk": AttachmentChunkResult;
   "stop": null;
@@ -771,6 +858,8 @@ export const MOBILE_METHODS = [
   "sessions.search",
   "workspaces.list",
   "sessions.start",
+  "uploads.create",
+  "uploads.chunk",
   "attachments.list",
   "attachments.chunk",
   "stop",
@@ -956,6 +1045,10 @@ export const MOBILE_CRYPTO = {
     "workspaces.list": [6, 60_000],
     /** 新建任务是重活（真起一轮）：一分钟六条，手机上连点也不会灌爆电脑 */
     "sessions.start": [6, 60_000],
+    /** 开始一次上传：一分钟十次，够手机一次挑十张图 */
+    "uploads.create": [10, 60_000],
+    /** 推一片：每秒十二次（每连接每秒最多二十帧，留出应答与其它请求的余量） */
+    "uploads.chunk": [12, 1_000],
     /** 列附件要递归 stat 目录：一分钟六次，够手机进会话时拉一次 */
     "attachments.list": [6, 60_000],
     /** 分片：64 KiB × 5/秒 ≈ 320 KiB/s，加 base64 后仍在 512 KB/s 出站上限内 */

@@ -79,6 +79,15 @@ describe("手机尾部分页（真实 JSONL）", () => {
     assert.equal(tails.revOf(ID), page.rev);
   });
 
+  test("单条记录比默认窗口还大：翻倍窗口后仍能读到，不丢首轮", async () => {
+    // 首轮带图时 user 行会内联 base64；这里用 2 MB 文本模拟同一形状
+    await put([user("u1", "图".repeat(700_000)), assistant("a1", "答")]);
+    const page = await tails.load(ID);
+    assert.ok(page);
+    assert.deepEqual(page.entries.map((entry) => entry.id), ["u1", "a1"]);
+    assert.equal(page.hasMore, false);
+  });
+
   test("180 条跨多个窗口：每页 60 条，before 不重叠、不回空页", async () => {
     const records = Array.from({ length: 180 }, (_, index) => user(`u${index}`, `第 ${index} 条 ${"内容".repeat(300)}`));
     await put(records);
