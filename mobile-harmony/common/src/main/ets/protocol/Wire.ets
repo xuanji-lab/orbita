@@ -35,6 +35,8 @@ export const LIMIT_DEVICE_NAME: number = 80;
 const OFFER_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 /** 设备 id：同上 */
 const DEVICE_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
+/** 上传暂存 id：UUID 去掉连字符后的 32 个小写十六进制（契约 `MOBILE_UPLOAD.idPattern`） */
+const UPLOAD_ID_SHAPE: RegExp = /^[0-9a-f]{32}$/;
 
 /**
  * 手机能调的方法——只有这些（`reply.cancel` / `sessions.search` / `workspaces.list` /
@@ -47,6 +49,8 @@ export const MOBILE_METHODS: string[] = [
   'sessions.search',
   'workspaces.list',
   'sessions.start',
+  'uploads.create',
+  'uploads.chunk',
   'attachments.list',
   'attachments.chunk',
   'tail.load',
@@ -114,6 +118,8 @@ export class Feature {
   static readonly SessionsStart: string = 'sessions.start';
   /** `attachments.list` / `attachments.chunk`：只读列出会话附件并分片读图片 */
   static readonly SessionAttachments: string = 'session.attachments';
+  /** `uploads.create` / `uploads.chunk` + `sessions.start` 的 `uploadIds`：新会话首轮带图片 / 文件 */
+  static readonly AttachmentsUpload: string = 'attachments.upload';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
@@ -257,6 +263,17 @@ export interface StartTaskResult {
   sessionId: string;
 }
 
+/** `uploads.create` 的结果：一块暂存（能力位 `attachments.upload`） */
+export interface UploadCreated {
+  /** 32 个小写十六进制字符 */
+  uploadId: string;
+}
+
+/** `uploads.chunk` 的结果：到这一片为止电脑已经收下的总字节数 */
+export interface UploadChunkResult {
+  received: number;
+}
+
 /**
  * 一条会话附件（`attachments.list` 的条目，能力位 `session.attachments`）。
  * `name` 是附件目录内的相对路径（统一 `/`，外部文件的副本是 `<uuid>/原文件名`），host 不下发绝对路径。
@@ -393,6 +410,8 @@ interface RawFields {
   message?: Object;
   name?: Object;
   protocol?: Object;
+  uploadId?: Object;
+  received?: Object;
   sessions?: Object;
   removed?: Object;
   truncated?: Object;
@@ -1199,6 +1218,32 @@ export function startTaskOf(value: Object | null | undefined): StartTaskResult |
     return null;
   }
   return { sessionId };
+}
+
+/** `uploads.create` 的结果：`uploadId` 必须是 32 个小写十六进制，否则整条不认 */
+export function uploadCreatedOf(value: Object | null | undefined): UploadCreated | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const uploadId = stringOf(fields.uploadId);
+  if (uploadId === null || !UPLOAD_ID_SHAPE.test(uploadId)) {
+    return null;
+  }
+  return { uploadId };
+}
+
+/** `uploads.chunk` 的结果：`received` 是非负整数（调用方再核对它是不是 offset + 这一片长度） */
+export function uploadChunkOf(value: Object | null | undefined): UploadChunkResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const received = nonNegIntOf(fields.received);
+  if (received === null) {
+    return null;
+  }
+  return { received };
 }
 
 /** 一条命中片段；形状不对回 null（由调用方丢掉这一条，不拖垮整页） */

@@ -1493,14 +1493,23 @@ export struct ChatScreen {
     if (item.kind === KIND_USER) {
       Column({ space: Metrics.s1 }) {
         Column({ space: Metrics.s0_5 }) {
-          Markdown({
-            text: this.textOf(item),
-            dark: this.dark,
-            highlight: this.findOpen ? this.findNeedle() : '',
-            hitStrong: this.findOpen && this.strongHitId() === item.id,
-          })
+          if (this.textOf(item) !== '') {
+            Markdown({
+              text: this.textOf(item),
+              dark: this.dark,
+              highlight: this.findOpen ? this.findNeedle() : '',
+              hitStrong: this.findOpen && this.strongHitId() === item.id,
+            })
+          }
           if (item.images > 0) {
             Text(Copy.images(item.images))
+              .fontSize(Metrics.fontSizeBase)
+              .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
+              .fontColor(paletteOf(this.dark).textSecondary)
+              .textAlign(TextAlign.Start)
+          } else if (this.textOf(item) === '') {
+            // 只有文件附件：host 的 TailEntry 没有正文，也没有图片计数，给一行可读说明
+            Text(Copy.attachmentOnly())
               .fontSize(Metrics.fontSizeBase)
               .lineHeight(lineHeight(Metrics.fontSizeBase, 'reading'))
               .fontColor(paletteOf(this.dark).textSecondary)

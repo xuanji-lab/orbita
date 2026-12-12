@@ -35,6 +35,7 @@ import {
   ChatSlot,
   Controller,
   Copy,
+  CreatedUpload,
   Feature,
   PendingReply,
   SearchHit,
@@ -42,6 +43,7 @@ import {
   SessionSummary,
   StartResult,
   TailEntry,
+  UploadedChunk,
   WorkspaceOption,
   modelLabel,
   paletteOf,
@@ -171,6 +173,8 @@ struct Index {
   /** 电脑支持 `sessions.start` / `workspaces.list`（旧电脑两个入口都隐藏） */
   @State canStartTask: boolean = false;
   @State canPickWorkspace: boolean = false;
+  /** 电脑支持 `attachments.upload`：新建页才画添加附件入口 */
+  @State canAttach: boolean = false;
   @State newTaskWorkspaces: WorkspaceOption[] = [];
   @State newTaskWorkspacesState: string = 'idle';
   @State newTaskWorkspacesError: string = '';
@@ -475,6 +479,7 @@ struct Index {
     this.chatAttachmentsProblem = attachmentIsCurrent ? state.attachments.problem : '';
     this.canStartTask = state.features.includes(Feature.SessionsStart);
     this.canPickWorkspace = state.features.includes(Feature.WorkspacesList);
+    this.canAttach = state.features.includes(Feature.AttachmentsUpload);
     this.newTaskWorkspaces = state.workspaces;
     this.newTaskWorkspacesState = state.workspacesState;
     this.newTaskWorkspacesError = state.workspacesError;
@@ -818,14 +823,30 @@ struct Index {
   }
 
   /** 新建任务：交给 Controller（trim、requestId、等新会话、超时刷新都在那边） */
-  private startTask(text: string, workspaceId: string): Promise<StartResult> {
+  private startTask(text: string, workspaceId: string, uploadIds: string[]): Promise<StartResult> {
     if (this.controller === null) {
       return Promise.resolve(StartResult.fail('offline'));
     }
     // 上一轮的超时提示不再挂着（这次要么进新会话，要么会换一句新的）
     this.newTaskNotice = '';
     this.newTaskNoticeSeq = -1;
-    return this.controller.startTask(text, workspaceId);
+    return this.controller.startTask(text, workspaceId, uploadIds);
+  }
+
+  /** 占一块上传暂存：Controller 负责能力位 / 断线 / busy 重试 */
+  private createUpload(name: string, mime: string, size: number): Promise<CreatedUpload> {
+    if (this.controller === null) {
+      return Promise.resolve(CreatedUpload.fail('offline'));
+    }
+    return this.controller.createUpload(name, mime, size);
+  }
+
+  /** 追加一片：Controller 负责 base64 校验、received 核对与 busy 重试 */
+  private uploadChunk(uploadId: string, offset: number, bytes: string): Promise<UploadedChunk> {
+    if (this.controller === null) {
+      return Promise.resolve(UploadedChunk.fail('offline'));
+    }
+    return this.controller.uploadChunk(uploadId, offset, bytes);
   }
 
   /** 新建任务超时（电脑建了、清单还没推到）：回清单并留一句提示（刷新由 Controller 触发） */
@@ -1053,6 +1074,7 @@ struct Index {
           canStartTask: this.canStartTask,
           newTaskPending: this.newTaskNotice,
           canPickWorkspace: this.canPickWorkspace,
+          canAttach: this.canAttach,
           newTaskWorkspaces: this.newTaskWorkspaces,
           newTaskWorkspacesState: this.newTaskWorkspacesState,
           newTaskWorkspacesError: this.newTaskWorkspacesError,
@@ -1168,7 +1190,12 @@ struct Index {
           onNewTaskClose: (): void => {
             this.closeNewTask();
           },
-          onStartTask: (text: string, workspaceId: string): Promise<StartResult> => this.startTask(text, workspaceId),
+          onStartTask: (text: string, workspaceId: string, uploadIds: string[]): Promise<StartResult> =>
+            this.startTask(text, workspaceId, uploadIds),
+          onCreateUpload: (name: string, mime: string, size: number): Promise<CreatedUpload> =>
+            this.createUpload(name, mime, size),
+          onUploadChunk: (uploadId: string, offset: number, bytes: string): Promise<UploadedChunk> =>
+            this.uploadChunk(uploadId, offset, bytes),
           onNewTaskPending: (): void => {
             this.newTaskPending();
           },

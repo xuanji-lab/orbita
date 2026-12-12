@@ -96,11 +96,12 @@ export function stoppedStatus(): LinkStatus {
  * 一个请求的参数。契约里方法的参数只有这几种形状：
  * 无参（`sessions.list` / `sessions.watch` / `workspaces.list` / `ping` …）、只有 sessionId、
  * 带翻页锚点（`before`）、带消息锚点（`anchor`）、回复三件套、撤回、搜索、新建任务、
- * 列附件（只有 sessionId）、读附件分片（name + offset + length）。
+ * 列附件（只有 sessionId）、读附件分片（name + offset + length）、
+ * 上传（create 的 name / mime / size，chunk 的 uploadId + offset + bytes）。
  * 用 `kind` 分派而不是索引签名（ArkTS 不支持索引签名）。
  */
 export class RequestParams {
-  /** none | session | tail | anchor | reply | cancel | search | start | attachments | chunk */
+  /** none | session | tail | anchor | reply | cancel | search | start | attachments | chunk | uploadCreate | uploadChunk */
   readonly kind: string;
   readonly sessionId: string;
   readonly text: string;
@@ -119,10 +120,23 @@ export class RequestParams {
   readonly offset: number;
   /** `attachments.chunk` 要读多少字节；0 = 不用（电脑最多 64 KiB） */
   readonly length: number;
+  /** `uploads.create` 的文件名 / MIME / 总字节数；只在 kind === 'uploadCreate' 时用 */
+  readonly uploadName: string;
+  readonly uploadMime: string;
+  readonly uploadSize: number;
+  /** `uploads.chunk` 的暂存 id / 起始字节 / 标准 base64；只在 kind === 'uploadChunk' 时用 */
+  readonly uploadId: string;
+  readonly uploadOffset: number;
+  readonly uploadBytes: string;
+  /** `sessions.start` 要带的新会话首轮暂存上传；空数组 = 不带字段（旧 host 不认） */
+  readonly uploadIds: string[];
 
   private constructor(kind: string, sessionId: string, text: string, requestId: string, before: string,
     anchor: string, query: string, cursor: string, limit: number, workspaceId: string,
-    name: string, offset: number, length: number) {
+    name: string, offset: number, length: number,
+    uploadName: string = '', uploadMime: string = '', uploadSize: number = 0,
+    uploadId: string = '', uploadOffset: number = 0, uploadBytes: string = '',
+    uploadIds: string[] = []) {
     this.kind = kind;
     this.sessionId = sessionId;
     this.text = text;
@@ -136,6 +150,13 @@ export class RequestParams {
     this.name = name;
     this.offset = offset;
     this.length = length;
+    this.uploadName = uploadName;
+    this.uploadMime = uploadMime;
+    this.uploadSize = uploadSize;
+    this.uploadId = uploadId;
+    this.uploadOffset = uploadOffset;
+    this.uploadBytes = uploadBytes;
+    this.uploadIds = uploadIds.slice();
   }
 
   /** 无参方法：params 缺席（不写空对象） */
@@ -177,11 +198,13 @@ export class RequestParams {
   }
 
   /**
-   * `{ text, workspaceId?, requestId }`：新建任务（`workspaceId` 为空就不写，电脑按默认走）。
-   * `requestId` 是同一个动作的重发凭据（10 分钟内同一个 id 只建一条）。
+   * `{ text, workspaceId?, requestId, uploadIds? }`：新建任务（`workspaceId` 为空就不写，电脑按默认走）。
+   * `requestId` 是同一个动作的重发凭据（10 分钟内同一个 id 只建一条）；
+   * `uploadIds` 空数组不写字段（旧 host 会当成未知字段拒掉）。
    */
-  static start(text: string, workspaceId: string, requestId: string): RequestParams {
-    return new RequestParams('start', '', text, requestId, '', '', '', '', 0, workspaceId, '', 0, 0);
+  static start(text: string, workspaceId: string, requestId: string, uploadIds: string[]): RequestParams {
+    return new RequestParams('start', '', text, requestId, '', '', '', '', 0, workspaceId, '', 0, 0,
+      '', '', 0, '', 0, '', uploadIds);
   }
 
   /** `{ sessionId }`：列出这条会话的附件（`attachments.list`，能力位 `session.attachments`） */
@@ -192,6 +215,18 @@ export class RequestParams {
   /** `{ sessionId, name, offset, length }`：读附件的一片（`attachments.chunk`，最多 64 KiB） */
   static attachmentChunk(sessionId: string, name: string, offset: number, length: number): RequestParams {
     return new RequestParams('chunk', sessionId, '', '', '', '', '', '', 0, '', name, offset, length);
+  }
+
+  /** `{ name, mime, size }`：先占一块暂存（`uploads.create`，能力位 `attachments.upload`） */
+  static uploadsCreate(name: string, mime: string, size: number): RequestParams {
+    return new RequestParams('uploadCreate', '', '', '', '', '', '', '', 0, '', '', 0, 0,
+      name, mime, size);
+  }
+
+  /** `{ uploadId, offset, bytes }`：按顺序追加一片（`uploads.chunk`，解码后最多 32 KiB） */
+  static uploadChunk(uploadId: string, offset: number, bytes: string): RequestParams {
+    return new RequestParams('uploadChunk', '', '', '', '', '', '', '', 0, '', '', 0, 0,
+      '', '', 0, uploadId, offset, bytes);
   }
 }
 
@@ -272,6 +307,7 @@ interface StartParamsBody {
   text: string;
   workspaceId?: string;
   requestId: string;
+  uploadIds?: string[];
 }
 
 interface BodyOfStart {
@@ -303,6 +339,30 @@ interface BodyOfAttachmentChunk {
   params: AttachmentChunkParamsBody;
 }
 
+interface UploadCreateParamsBody {
+  name: string;
+  mime: string;
+  size: number;
+}
+
+interface UploadChunkParamsBody {
+  uploadId: string;
+  offset: number;
+  bytes: string;
+}
+
+interface BodyOfUploadCreate {
+  id: number;
+  method: string;
+  params: UploadCreateParamsBody;
+}
+
+interface BodyOfUploadChunk {
+  id: number;
+  method: string;
+  params: UploadChunkParamsBody;
+}
+
 function requestBodyOf(id: number, method: string, params: RequestParams | null): string {
   if (params === null || params.kind === 'none') {
     const body: BodyOfNone = { id, method };
@@ -317,6 +377,22 @@ function requestBodyOf(id: number, method: string, params: RequestParams | null)
       id,
       method,
       params: { sessionId: params.sessionId, name: params.name, offset: params.offset, length: params.length }
+    };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'uploadCreate') {
+    const body: BodyOfUploadCreate = {
+      id,
+      method,
+      params: { name: params.uploadName, mime: params.uploadMime, size: params.uploadSize }
+    };
+    return JSON.stringify(body);
+  }
+  if (params.kind === 'uploadChunk') {
+    const body: BodyOfUploadChunk = {
+      id,
+      method,
+      params: { uploadId: params.uploadId, offset: params.uploadOffset, bytes: params.uploadBytes }
     };
     return JSON.stringify(body);
   }
@@ -349,10 +425,14 @@ function requestBodyOf(id: number, method: string, params: RequestParams | null)
     return JSON.stringify(body);
   }
   if (params.kind === 'start') {
-    // workspaceId 缺席就不写（空串不是合法 id，旧 host 会把未知字段判成 bad_request）
+    // workspaceId 缺席就不写（空串不是合法 id，旧 host 会把未知字段判成 bad_request）；
+    // uploadIds 只在非空时写——旧 host 不认这个字段
     const start: StartParamsBody = { text: params.text, requestId: params.requestId };
     if (params.workspaceId !== '') {
       start.workspaceId = params.workspaceId;
+    }
+    if (params.uploadIds.length > 0) {
+      start.uploadIds = params.uploadIds.slice();
     }
     const body: BodyOfStart = { id, method, params: start };
     return JSON.stringify(body);
