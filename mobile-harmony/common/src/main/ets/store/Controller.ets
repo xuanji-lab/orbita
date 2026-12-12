@@ -22,12 +22,17 @@
  * 超了直接变红（`busy`），不必等一个来回。
  */
 import { util } from '@kit.ArkTS';
-import { countChars, concatBytes, fromBase64, toHex } from '../protocol/Bytes';
+import { countChars, concatBytes, fromBase64, fromUtf8, toHex } from '../protocol/Bytes';
 import { secureRandom } from '../protocol/Crypto';
 import { LinkKind, LinkStatus, RequestError, RequestParams, stoppedStatus } from '../protocol/Link';
 import { Credentials, PairOutcome } from '../protocol/Pair';
 import { MOBILE_DEFAULT_PORT } from '../protocol/Socket';
 import {
+  ArtifactChunkResult,
+  ArtifactInfo,
+  artifactChunkOf,
+  ArtifactListResult,
+  artifactsListOf,
   AttachmentChunkResult,
   AttachmentInfo,
   attachmentChunkOf,
@@ -108,6 +113,20 @@ const ATTACHMENT_BUSY_RETRY_MS: number = 250;
 const ATTACHMENT_BUSY_RETRIES: number = 3;
 /** 拼一张图最多多少片（10 MB / 64 KiB 向上留余量）：防 host 一直回空片时死循环 */
 const ATTACHMENT_MAX_CHUNKS: number = 200;
+/** 产物分片大小（契约 `MOBILE_ARTIFACT.chunkBytes`）：一次最多 64 KiB */
+const ARTIFACT_CHUNK_BYTES: number = 64 * 1024;
+/** 文本预览上限：2 MB，超过就先保存到手机再看 */
+const ARTIFACT_TEXT_MAX: number = 2 * 1024 * 1024;
+/** 图片预览上限（与附件图片同一个 10 MB，超过就只看列表） */
+const ARTIFACT_IMAGE_MAX: number = 10 * 1024 * 1024;
+/** 单个产物的字节上限（契约 `MOBILE_ARTIFACT.maxFileBytes`）：50 MB */
+const ARTIFACT_FILE_MAX: number = 50 * 1024 * 1024;
+/** host 限速（5 次/秒）挡回来时等多久再试 */
+const ARTIFACT_BUSY_RETRY_MS: number = 250;
+/** 一片被 `busy` 挡回来最多再试几次（不含第一次） */
+const ARTIFACT_BUSY_RETRIES: number = 3;
+/** 拼一个产物最多多少片（50 MB / 64 KiB 向上留余量）：防 host 一直回空片时死循环 */
+const ARTIFACT_MAX_CHUNKS: number = 801;
 
 // ————————————————————————————————————————————————————————————————
 // 连接
@@ -374,6 +393,73 @@ export class AttachmentImage {
   }
 }
 
+/**
+ * 当前打开那条会话的产物列表（能力位 `session.artifacts`）。与附件同一套守卫：
+ * 换会话 / 关闭时整份换掉，旧回包靠 `sessionId` + 序号丢弃；失败时保留上一次的列表。
+ */
+export class ArtifactState {
+  /** 这一份属于哪条会话（'' = 没有） */
+  sessionId: string = '';
+  items: ArtifactInfo[] = [];
+  loading: boolean = false;
+  truncated: boolean = false;
+  problem: string = '';
+
+  copy(): ArtifactState {
+    const next = new ArtifactState();
+    next.sessionId = this.sessionId;
+    next.items = this.items.slice();
+    next.loading = this.loading;
+    next.truncated = this.truncated;
+    next.problem = this.problem;
+    return next;
+  }
+}
+
+/**
+ * 一个读完的产物（只给当次的预览器 / 保存，不做长期缓存）。
+ * `problem` 非空 = 没读成；整个 Promise 回 `null` 只表示「被取消」。
+ * 原因词：`offline | busy | tooLarge | unavailable | notFound | failed | oldHost`。
+ * `text` 是文本预览的 UTF-8 解码结果（非文本 / 二进制为 ''，解码失败也给 ''）。
+ */
+export class ArtifactBlob {
+  readonly mime: string;
+  readonly size: number;
+  readonly bytes: Uint8Array;
+  readonly text: string;
+  readonly problem: string;
+
+  private constructor(mime: string, size: number, bytes: Uint8Array, text: string, problem: string) {
+    this.mime = mime;
+    this.size = size;
+    this.bytes = bytes;
+    this.text = text;
+    this.problem = problem;
+  }
+
+  static ready(mime: string, size: number, bytes: Uint8Array, text: string): ArtifactBlob {
+    return new ArtifactBlob(mime, size, bytes, text, '');
+  }
+
+  static failed(problem: string): ArtifactBlob {
+    return new ArtifactBlob('', 0, new Uint8Array(0), '', problem);
+  }
+}
+
+/** 保存时一片一片写出去：返回 false = 这一片没写进去（磁盘满 / URI 失效），整次保存失败 */
+export type ArtifactWriter = (bytes: Uint8Array) => boolean;
+
+/** 一片产物分片的结果：`problem` 非空 = 这一片没读到（'' = 读到了） */
+class ArtifactChunkOutcome {
+  readonly chunk: ArtifactChunkResult | null;
+  readonly problem: string;
+
+  constructor(chunk: ArtifactChunkResult | null, problem: string) {
+    this.chunk = chunk;
+    this.problem = problem;
+  }
+}
+
 /** base64 → 字节；坏文本回 null（host 只发标准 base64，坏了一片就整张不拼） */
 const BASE64: util.Base64Helper = new util.Base64Helper();
 
@@ -545,6 +631,8 @@ export class AppState {
   search: SearchState = new SearchState();
   /** 当前打开那条会话的附件（能力位 `session.attachments`；旧 host 恒为空态） */
   attachments: AttachmentState = new AttachmentState();
+  /** 当前打开那条会话的产物（能力位 `session.artifacts`；旧 host 恒为空态） */
+  artifacts: ArtifactState = new ArtifactState();
   /** 新建任务可选的工作区（`workspaces.list`；能力位不在时一律空数组） */
   workspaces: WorkspaceOption[] = [];
   /** idle | loading | ready | failed */
@@ -576,6 +664,7 @@ export class AppState {
     next.stale = this.stale;
     next.search = this.search.copy();
     next.attachments = this.attachments.copy();
+    next.artifacts = this.artifacts.copy();
     next.workspaces = this.workspaces.slice();
     next.workspacesState = this.workspacesState;
     next.workspacesError = this.workspacesError;
@@ -923,6 +1012,12 @@ export class Controller {
   private attachmentsSeq: number = 0;
   /** 图片分片的序号：每开一张图 +1，关查看器 / 换会话再 +1（取消在跑的拼图） */
   private imageSeq: number = 0;
+  /** 产物列表的序号：每次拉 / 清都 +1，旧回包对不上就丢 */
+  private artifactsSeq: number = 0;
+  /** 预览分片的序号：每开一次预览 +1，关预览 / 换会话再 +1（取消在跑的读取） */
+  private artifactReadSeq: number = 0;
+  /** 保存分片的序号：每开始一次保存 +1，关面板 / 换会话再 +1（取消在跑的写入） */
+  private artifactSaveSeq: number = 0;
 
   constructor(deps: ControllerDeps) {
     this.deps = deps;
@@ -1090,19 +1185,23 @@ export class Controller {
     // 换电脑 / 重新配对：缓存里一条对话、一页搜索结果都不留（凭据换了，旧数据不该跟着）
     if (this.stateValue.chats.size > 0 || this.stateValue.openId !== '' || this.stateValue.openedState !== '' ||
       this.stateValue.search.open || this.stateValue.workspaces.length > 0 ||
-      this.stateValue.attachments.sessionId !== '') {
+      this.stateValue.attachments.sessionId !== '' || this.stateValue.artifacts.sessionId !== '') {
       const s = this.stateValue.copy();
       s.chats = new Map<string, ChatSlot>();
       s.openId = '';
       s.openedState = '';
       s.search = new SearchState();
       s.attachments = new AttachmentState();
+      s.artifacts = new ArtifactState();
       s.workspaces = [];
       s.workspacesState = 'idle';
       s.workspacesError = '';
       s.workspacesAt = 0;
       this.attachmentsSeq += 1;
       this.imageSeq += 1;
+      this.artifactsSeq += 1;
+      this.artifactReadSeq += 1;
+      this.artifactSaveSeq += 1;
       this.commit(s);
     }
   }
@@ -1506,6 +1605,17 @@ export class Controller {
       cleared.attachments = new AttachmentState();
       this.commit(cleared);
     }
+    // 产物同理：新 host 重列，旧 host / 失去能力位就清掉入口与列表
+    if (this.hasFeature(Feature.SessionArtifacts)) {
+      if (openIdNow !== '') {
+        this.forget(this.loadArtifacts(openIdNow));
+      }
+    } else if (this.stateValue.artifacts.sessionId !== '') {
+      this.artifactsSeq += 1;
+      const cleared = this.stateValue.copy();
+      cleared.artifacts = new ArtifactState();
+      this.commit(cleared);
+    }
   }
 
   /** 拉清单；false = 没拉到（界面按 stale 显示旧快照） */
@@ -1676,6 +1786,13 @@ export class Controller {
     s.attachments = attachmentState;
     this.attachmentsSeq += 1;
     this.imageSeq += 1;
+    // 产物同理：换会话就整份换掉，旧回包与还在跑的分片都按序号丢弃
+    const artifactState = new ArtifactState();
+    artifactState.sessionId = id;
+    s.artifacts = artifactState;
+    this.artifactsSeq += 1;
+    this.artifactReadSeq += 1;
+    this.artifactSaveSeq += 1;
     if (unread) {
       // 选中时只清饼、行不动；返回清单后才离组（`viewed` 由界面用）
       const viewed = cloneSet(s.viewed);
@@ -1700,6 +1817,9 @@ export class Controller {
     if (this.hasFeature(Feature.SessionAttachments)) {
       this.forget(this.loadAttachments(id));
     }
+    if (this.hasFeature(Feature.SessionArtifacts)) {
+      this.forget(this.loadArtifacts(id));
+    }
   }
 
   closeSession(): void {
@@ -1721,6 +1841,10 @@ export class Controller {
     s.attachments = new AttachmentState();
     this.attachmentsSeq += 1;
     this.imageSeq += 1;
+    s.artifacts = new ArtifactState();
+    this.artifactsSeq += 1;
+    this.artifactReadSeq += 1;
+    this.artifactSaveSeq += 1;
     const current = s.chats.get(id);
     if (current !== undefined) {
       const slot = current.copy();
@@ -1752,7 +1876,8 @@ export class Controller {
       this.forgetCall(this.call('tail.unwatch', RequestParams.session(id)));
     }
     if (this.stateValue.chats.size === 0 && id === '' && this.stateValue.openedState === '' &&
-      !this.stateValue.search.open && this.stateValue.attachments.sessionId === '') {
+      !this.stateValue.search.open && this.stateValue.attachments.sessionId === '' &&
+      this.stateValue.artifacts.sessionId === '') {
       return;
     }
     const s = this.stateValue.copy();
@@ -1761,8 +1886,12 @@ export class Controller {
     s.openedState = '';
     s.search = new SearchState();
     s.attachments = new AttachmentState();
+    s.artifacts = new ArtifactState();
     this.attachmentsSeq += 1;
     this.imageSeq += 1;
+    this.artifactsSeq += 1;
+    this.artifactReadSeq += 1;
+    this.artifactSaveSeq += 1;
     this.commit(s);
   }
 
@@ -2507,6 +2636,294 @@ export class Controller {
       return 'notFound';
     }
     return 'failed';
+  }
+
+  // ———————————————————— 会话产物（只读） ————————————————————
+
+  /** 重列当前打开那条的产物（面板里的「重试」/ 打开面板时）；断线 / 旧 host 不发 */
+  refreshArtifacts(): void {
+    const id = this.stateValue.openId;
+    if (id === '' || !this.hasFeature(Feature.SessionArtifacts)) {
+      return;
+    }
+    this.forget(this.loadArtifacts(id));
+  }
+
+  /**
+   * 拉一次 `artifacts.list`（能力位 `session.artifacts`）。语义与 `loadAttachments` 同一套：
+   * 只给当前打开的那条拉，回包靠序号 + `sessionId` 守卫丢弃；断线不白发请求；
+   * 失败时保留上一次的列表，只多一个可重试的原因。
+   */
+  async loadArtifacts(sessionId: string): Promise<void> {
+    if (!this.hasFeature(Feature.SessionArtifacts)) {
+      return;
+    }
+    if (this.stateValue.openId !== sessionId) {
+      return;
+    }
+    this.artifactsSeq += 1;
+    const seq = this.artifactsSeq;
+    const loading = this.stateValue.copy();
+    const state = loading.artifacts.copy();
+    state.sessionId = sessionId;
+    state.loading = true;
+    state.problem = '';
+    loading.artifacts = state;
+    this.commit(loading);
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      this.failArtifacts(seq, sessionId, 'offline');
+      return;
+    }
+    try {
+      const result = artifactsListOf(
+        await this.request('artifacts.list', RequestParams.artifactsList(sessionId)));
+      if (result === null) {
+        throw new Error('bad artifacts.list result');
+      }
+      this.applyArtifacts(seq, sessionId, result);
+    } catch (cause) {
+      this.deps.log('[app] 产物列表没读到：' + describe(cause));
+      const error: MobileError = cause instanceof RequestError
+        ? cause.error
+        : { code: 'internal', message: describe(cause) };
+      let problem = 'failed';
+      if (error.code === 'busy') {
+        problem = 'busy';
+      } else if (error.code === 'unavailable' || this.stateValue.link.kind !== LinkKind.Open) {
+        problem = 'offline';
+      }
+      this.failArtifacts(seq, sessionId, problem);
+    }
+  }
+
+  private applyArtifacts(seq: number, sessionId: string, result: ArtifactListResult): void {
+    if (seq !== this.artifactsSeq || this.stateValue.openId !== sessionId) {
+      return;
+    }
+    const s = this.stateValue.copy();
+    const state = s.artifacts.copy();
+    state.sessionId = sessionId;
+    state.items = result.artifacts;
+    state.truncated = result.truncated;
+    state.loading = false;
+    state.problem = '';
+    s.artifacts = state;
+    this.commit(s);
+  }
+
+  private failArtifacts(seq: number, sessionId: string, problem: string): void {
+    if (seq !== this.artifactsSeq || this.stateValue.openId !== sessionId) {
+      return;
+    }
+    const s = this.stateValue.copy();
+    const state = s.artifacts.copy();
+    state.sessionId = sessionId;
+    state.loading = false;
+    state.problem = problem;
+    s.artifacts = state;
+    this.commit(s);
+  }
+
+  /** 关闭预览 / 换会话时叫停正在读的预览（已经发出的那一片请求不再管） */
+  cancelArtifactLoad(): void {
+    this.artifactReadSeq += 1;
+  }
+
+  /** 关闭面板 / 换会话时叫停正在写盘的保存 */
+  cancelArtifactSave(): void {
+    this.artifactSaveSeq += 1;
+  }
+
+  /**
+   * 按 64 KiB 分片读一个产物（只给当次预览，不缓存）。
+   * - 顺序请求，一片接一片，不并发打满 host 的 5 次/秒限速；
+   * - `busy` 等 250 ms 再试，一片最多重试 3 次；
+   * - 回 `null` = 被取消（关预览 / 换会话），其余失败回 `ArtifactBlob.problem`；
+   * - `maxBytes` 由调用方给（文本 2 MB / 图片 10 MB）；实际大小超了回 `tooLarge`，
+   *   不拼接、不伪造。`offset` / `mime` / `size` 对不上也按失败处理。
+   */
+  async readArtifact(sessionId: string, name: string, maxBytes: number,
+    onProgress: ((done: number, total: number) => void) | null = null): Promise<ArtifactBlob | null> {
+    if (!this.hasFeature(Feature.SessionArtifacts)) {
+      return ArtifactBlob.failed('oldHost');
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return ArtifactBlob.failed('offline');
+    }
+    if (this.stateValue.openId !== sessionId) {
+      return null;
+    }
+    const token = this.artifactReadSeq + 1;
+    this.artifactReadSeq = token;
+    const parts: Uint8Array[] = [];
+    let offset = 0;
+    let size = -1;
+    let mime = '';
+    for (let n = 0; n < ARTIFACT_MAX_CHUNKS; n += 1) {
+      if (token !== this.artifactReadSeq || this.stateValue.openId !== sessionId) {
+        return null;
+      }
+      const outcome = await this.artifactChunkAt(sessionId, name, offset);
+      if (token !== this.artifactReadSeq || this.stateValue.openId !== sessionId) {
+        return null;
+      }
+      if (outcome.problem !== '') {
+        return ArtifactBlob.failed(outcome.problem);
+      }
+      const chunk = outcome.chunk;
+      if (chunk === null) {
+        return ArtifactBlob.failed('failed');
+      }
+      // host 会把 offset 夹到文件末尾；对不上说明我们在拼的位置已经错了，宁可失败也不拼错
+      if (chunk.offset !== offset || chunk.name !== name) {
+        return ArtifactBlob.failed('failed');
+      }
+      if (mime === '') {
+        mime = chunk.mime;
+      } else if (chunk.mime !== mime) {
+        return ArtifactBlob.failed('failed');
+      }
+      if (size < 0) {
+        size = chunk.size;
+      } else if (chunk.size !== size) {
+        return ArtifactBlob.failed('failed');
+      }
+      if (size > maxBytes) {
+        return ArtifactBlob.failed('tooLarge');
+      }
+      const bytes = decodeBase64(chunk.bytes);
+      if (bytes === null) {
+        return ArtifactBlob.failed('failed');
+      }
+      parts.push(bytes);
+      offset += bytes.length;
+      if (offset > maxBytes) {
+        return ArtifactBlob.failed('tooLarge');
+      }
+      if (onProgress !== null) {
+        const totalChunks = Math.max(1, Math.ceil(size / ARTIFACT_CHUNK_BYTES));
+        onProgress(Math.min(totalChunks, Math.ceil(offset / ARTIFACT_CHUNK_BYTES)), totalChunks);
+      }
+      if (chunk.eof) {
+        if (offset !== size) {
+          return ArtifactBlob.failed('failed');
+        }
+        const all = concatBytes(parts);
+        const text = fromUtf8(all);
+        return ArtifactBlob.ready(mime, size, all, text === null ? '' : text);
+      }
+      if (bytes.length === 0) {
+        // 没到 eof 却给空片：再要也是同一片，不空转
+        return ArtifactBlob.failed('failed');
+      }
+    }
+    return ArtifactBlob.failed('failed');
+  }
+
+  /**
+   * 把产物一片一片交给 `write` 写出去（保存到手机），全程只保留当前这一片：
+   * **不把 50 MB 一次读进内存**。回 `''` = 写完；`cancelled` = 被取消；其余是原因词
+   * （`offline | busy | tooLarge | notFound | unavailable | writeFailed | failed | oldHost`）。
+   */
+  async downloadArtifact(sessionId: string, name: string, expectedSize: number,
+    write: ArtifactWriter, onProgress: ((done: number, total: number) => void) | null = null): Promise<string> {
+    if (!this.hasFeature(Feature.SessionArtifacts)) {
+      return 'oldHost';
+    }
+    if (this.stateValue.link.kind !== LinkKind.Open) {
+      return 'offline';
+    }
+    if (this.stateValue.openId !== sessionId) {
+      return 'cancelled';
+    }
+    if (expectedSize > ARTIFACT_FILE_MAX) {
+      return 'tooLarge';
+    }
+    const token = this.artifactSaveSeq + 1;
+    this.artifactSaveSeq = token;
+    let offset = 0;
+    let size = -1;
+    let mime = '';
+    for (let n = 0; n < ARTIFACT_MAX_CHUNKS; n += 1) {
+      if (token !== this.artifactSaveSeq || this.stateValue.openId !== sessionId) {
+        return 'cancelled';
+      }
+      const outcome = await this.artifactChunkAt(sessionId, name, offset);
+      if (token !== this.artifactSaveSeq || this.stateValue.openId !== sessionId) {
+        return 'cancelled';
+      }
+      if (outcome.problem !== '') {
+        return outcome.problem;
+      }
+      const chunk = outcome.chunk;
+      if (chunk === null) {
+        return 'failed';
+      }
+      if (chunk.offset !== offset || chunk.name !== name) {
+        return 'failed';
+      }
+      if (mime === '') {
+        mime = chunk.mime;
+      } else if (chunk.mime !== mime) {
+        return 'failed';
+      }
+      if (size < 0) {
+        size = chunk.size;
+        if (size > ARTIFACT_FILE_MAX) {
+          return 'tooLarge';
+        }
+      } else if (chunk.size !== size) {
+        return 'failed';
+      }
+      const bytes = decodeBase64(chunk.bytes);
+      if (bytes === null) {
+        return 'failed';
+      }
+      if (bytes.length > 0 && !write(bytes)) {
+        return 'writeFailed';
+      }
+      offset += bytes.length;
+      if (onProgress !== null) {
+        const totalChunks = Math.max(1, Math.ceil(size / ARTIFACT_CHUNK_BYTES));
+        onProgress(Math.min(totalChunks, Math.ceil(offset / ARTIFACT_CHUNK_BYTES)), totalChunks);
+      }
+      if (chunk.eof) {
+        if (offset !== size) {
+          return 'failed';
+        }
+        return '';
+      }
+      if (bytes.length === 0) {
+        return 'failed';
+      }
+    }
+    return 'failed';
+  }
+
+  /** 取一片产物；`busy` 等 250 ms 再试（最多 3 次），其余失败直接回原因词 */
+  private async artifactChunkAt(sessionId: string, name: string,
+    offset: number): Promise<ArtifactChunkOutcome> {
+    let retry = 0;
+    while (true) {
+      try {
+        const chunk = artifactChunkOf(await this.request('artifacts.chunk',
+          RequestParams.artifactChunk(sessionId, name, offset, ARTIFACT_CHUNK_BYTES)));
+        if (chunk === null) {
+          return new ArtifactChunkOutcome(null, 'failed');
+        }
+        return new ArtifactChunkOutcome(chunk, '');
+      } catch (cause) {
+        const error: MobileError = cause instanceof RequestError
+          ? cause.error
+          : { code: 'internal', message: describe(cause) };
+        if (error.code === 'busy' && retry < ARTIFACT_BUSY_RETRIES) {
+          retry += 1;
+          await sleep(ARTIFACT_BUSY_RETRY_MS);
+          continue;
+        }
+        return new ArtifactChunkOutcome(null, this.chunkProblemOf(error));
+      }
+    }
   }
 
   // ———————————————————— 直通动作 ————————————————————

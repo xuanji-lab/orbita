@@ -25,6 +25,8 @@
  */
 import { common } from '@kit.AbilityKit';
 import {
+  ArtifactBlob,
+  ArtifactInfo,
   AttachmentImage,
   AttachmentInfo,
   CancelOutcome,
@@ -132,6 +134,12 @@ export struct AppShell {
   @Prop attachmentsLoading: boolean = false;
   @Prop attachmentsTruncated: boolean = false;
   @Prop attachmentsProblem: string = '';
+  /** 电脑支持 `session.artifacts`（旧电脑不画产物入口） */
+  @Prop canArtifacts: boolean = false;
+  @Prop artifacts: ArtifactInfo[] = [];
+  @Prop artifactsLoading: boolean = false;
+  @Prop artifactsTruncated: boolean = false;
+  @Prop artifactsProblem: string = '';
   @Prop chatHasMore: boolean = false;
   @Prop chatLoading: boolean = false;
   @Prop chatLoadingOlder: boolean = false;
@@ -229,6 +237,24 @@ export struct AppShell {
     };
   /** 叫停还在跑的拼图 */
   onCancelAttachmentLoad: () => void = () => {
+  };
+  /** 重拉产物列表（面板打开 / 重试） */
+  onRefreshArtifacts: () => void = () => {
+  };
+  /** 读一个产物（文本 / 图片预览）；回 null = 被取消 */
+  onLoadArtifact: (name: string, maxBytes: number, onProgress: (done: number, total: number) => void) =>
+    Promise<ArtifactBlob | null> = (): Promise<ArtifactBlob | null> => {
+      return Promise.resolve(ArtifactBlob.failed('failed'));
+    };
+  /** 保存一个产物到手机（选位置 + 分片写盘在页面层） */
+  onSaveArtifact: (item: ArtifactInfo, onProgress: (done: number, total: number) => void) => Promise<string> =
+    (): Promise<string> => {
+      return Promise.resolve('failed');
+    };
+  /** 叫停还在跑的产物读取 / 保存 */
+  onCancelArtifactLoad: () => void = () => {
+  };
+  onCancelArtifactSave: () => void = () => {
   };
   /** 清单里点「在全部消息里搜」 */
   onSearchAll: (query: string) => void = () => {
@@ -684,6 +710,11 @@ export struct AppShell {
       attachmentsLoading: this.attachmentsLoading,
       attachmentsTruncated: this.attachmentsTruncated,
       attachmentsProblem: this.attachmentsProblem,
+      canArtifacts: this.canArtifacts,
+      artifacts: this.artifacts,
+      artifactsLoading: this.artifactsLoading,
+      artifactsTruncated: this.artifactsTruncated,
+      artifactsProblem: this.artifactsProblem,
       hasMore: this.chatHasMore,
       loading: this.chatLoading,
       loadingOlder: this.chatLoadingOlder,
@@ -724,6 +755,19 @@ export struct AppShell {
         Promise<AttachmentImage | null> => this.onLoadAttachmentImage(name, onProgress),
       onCancelAttachmentLoad: () => {
         this.onCancelAttachmentLoad();
+      },
+      onRefreshArtifacts: () => {
+        this.onRefreshArtifacts();
+      },
+      onLoadArtifact: (name: string, maxBytes: number, onProgress: (done: number, total: number) => void):
+        Promise<ArtifactBlob | null> => this.onLoadArtifact(name, maxBytes, onProgress),
+      onSaveArtifact: (item: ArtifactInfo, onProgress: (done: number, total: number) => void): Promise<string> =>
+        this.onSaveArtifact(item, onProgress),
+      onCancelArtifactLoad: () => {
+        this.onCancelArtifactLoad();
+      },
+      onCancelArtifactSave: () => {
+        this.onCancelArtifactSave();
       },
     })
   }

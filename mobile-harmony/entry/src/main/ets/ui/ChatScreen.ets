@@ -60,6 +60,8 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { systemShare } from '@kit.ShareKit';
 import {
+  ArtifactBlob,
+  ArtifactInfo,
   AttachmentImage,
   AttachmentInfo,
   CancelOutcome,
@@ -79,6 +81,8 @@ import {
   paletteOf,
 } from 'common';
 import { AttachmentViewer, AttachmentViewerGate } from './AttachmentViewer';
+import { ArtifactPanel } from './ArtifactPanel';
+import { ArtifactTextViewer } from './ArtifactTextViewer';
 import { isStale } from './HostBar';
 import { Icon } from './Icon';
 import { Markdown } from './Markdown';
@@ -125,8 +129,12 @@ const COMPOSER_ID: string = 'chat-composer';
 const PANEL_PROMPTS: string = 'prompts';
 const PANEL_SHARE: string = 'share';
 const PANEL_ATTACHMENTS: string = 'attachments';
+const PANEL_ARTIFACTS: string = 'artifacts';
 /** 附件面板里列表最多占多高（vp）：与提示词面板同一上限，不把正文压没 */
 const ATTACHMENT_LIST_MAX: number = 200;
+/** 产物预览上限：文本 2 MB / 图片 10 MB（与 Controller 同一口径） */
+const ARTIFACT_TEXT_MAX: number = 2 * 1024 * 1024;
+const ARTIFACT_IMAGE_MAX: number = 10 * 1024 * 1024;
 /** 会话内查找：输入框焦点 id / 条目 id 前缀 / 滚动容器 id / 最多记多少处命中 */
 const FIND_INPUT_ID: string = 'chat-find-input';
 const ENTRY_ID_PREFIX: string = 'chat-entry-';
@@ -167,6 +175,14 @@ export struct ChatScreen {
   @Prop attachmentsTruncated: boolean = false;
   /** '' = 没有；其余是 `offline | busy | failed` */
   @Prop attachmentsProblem: string = '';
+  /** 电脑支持 `session.artifacts`：旧电脑不画顶栏产物入口 */
+  @Prop canArtifacts: boolean = false;
+  /** 这条会话工作台的产物（只读；换会话 / 关闭时 Controller 清掉） */
+  @Prop artifacts: ArtifactInfo[] = [];
+  @Prop artifactsLoading: boolean = false;
+  @Prop artifactsTruncated: boolean = false;
+  /** '' = 没有；其余是 `offline | busy | failed` */
+  @Prop artifactsProblem: string = '';
   /** 会话状态（已把「打开那一刻的跑完 / 出错」算进去） */
   @Prop sessionState: string = '';
   /** 这一轮在不在跑（顶栏的停止键只看它） */
@@ -229,6 +245,25 @@ export struct ChatScreen {
   /** 关查看器 / 换会话时叫停在跑的拼图 */
   onCancelAttachmentLoad: () => void = () => {
   };
+  /** 重新拉一次产物列表（打开面板 / 面板里的重试）；旧 host 不发 */
+  onRefreshArtifacts: () => void = () => {
+  };
+  /** 读一个产物（文本 / 图片预览，分片拼在 Controller 里）；回 null = 被取消 */
+  onLoadArtifact: (name: string, maxBytes: number, onProgress: (done: number, total: number) => void) =>
+    Promise<ArtifactBlob | null> = (): Promise<ArtifactBlob | null> => {
+      return Promise.resolve(ArtifactBlob.failed('failed'));
+    };
+  /** 保存一个产物到手机（选位置 + 分片写盘都在页面层）；回 '' = 成功，`cancelled` = 取消 */
+  onSaveArtifact: (item: ArtifactInfo, onProgress: (done: number, total: number) => void) => Promise<string> =
+    (): Promise<string> => {
+      return Promise.resolve('failed');
+    };
+  /** 关预览 / 换会话时叫停在跑的读取 */
+  onCancelArtifactLoad: () => void = () => {
+  };
+  /** 关面板 / 换会话时叫停在跑的保存 */
+  onCancelArtifactSave: () => void = () => {
+  };
   /** 外壳的返回键用：盖着图时先关图，不退出会话 */
   gate: AttachmentViewerGate = new AttachmentViewerGate();
 
@@ -262,6 +297,12 @@ export struct ChatScreen {
   /** 打开着的图片查看器（附件相对路径；'' = 没开）与给人看的名字 */
   @State viewerName: string = '';
   @State viewerTitle: string = '';
+  /** 这一张是产物图片（走 `artifacts.chunk`）还是会话附件（走 `attachments.chunk`） */
+  @State viewerArtifact: boolean = false;
+  /** 打开着的产物文本查看器（'' = 没开） */
+  @State textViewerName: string = '';
+  @State textViewerTitle: string = '';
+  @State textViewerSize: number = 0;
   /** 往上翻了、不在底部：正文右下角露一枚「回到底部」 */
   @State jumpVisible: boolean = false;
   /** 一行轻提示的字（'' = 不显示；撤回没成 / 断线 / 已插入草稿各一句） */
@@ -316,7 +357,7 @@ export struct ChatScreen {
     this.gate.close = (): void => {
       this.closeViewer();
     };
-    this.gate.open = this.viewerName !== '';
+    this.gate.open = this.anyViewerOpen();
     this.bindSession(this.sessionId);
     // 读盘可能晚于这次绑定（冷启动很快点进一条会话）：补上这次没读到的那份草稿 / 阅读位置。
     // 只登记一次：回调里读的是当时的 `boundSession`，与哪一次出现无关
@@ -339,6 +380,18 @@ export struct ChatScreen {
         this.applyRestore();
       }
     });
+  }
+
+  /**
+   * 有图象 / 文本大图层盖在上面吗（外壳的系统返回只关它、不退出会话）。
+   * 关闭之后要把 `gate.open` 改回 false，否则下一次返回会白白吃掉一下。
+   */
+  private anyViewerOpen(): boolean {
+    return this.viewerName !== '' || this.textViewerName !== '';
+  }
+
+  private setGate(): void {
+    this.gate.open = this.anyViewerOpen();
   }
 
   aboutToDisappear(): void {
@@ -955,8 +1008,8 @@ export struct ChatScreen {
     const changed = this.boundSession !== next;
     this.boundSession = next;
     if (changed) {
-      // 换会话：上一张图 / 上一个面板都不再属于眼前这条；查看器卸载时释放 PixelMap、取消拼图
-      if (this.viewerName !== '') {
+      // 换会话：上一张图 / 上一段文本 / 上一个面板都不再属于眼前这条；查看器卸载时释放 PixelMap、取消分片
+      if (this.anyViewerOpen()) {
         this.closeViewer();
       }
       this.closePanel();
@@ -999,7 +1052,7 @@ export struct ChatScreen {
    * Ctrl / ⌘ + Enter 发送（草稿为空也吃掉，不让它落成换行），Esc 返回。
    */
   private onComposerKey(event: KeyEvent): boolean {
-    if (this.viewerName !== '' && isEscape(event)) {
+    if (this.anyViewerOpen() && isEscape(event)) {
       this.closeViewer();
       return true;
     }
@@ -1021,7 +1074,7 @@ export struct ChatScreen {
   /** 对话页上的按键：焦点不在输入框（比如刚点过正文）时 Esc 也能返回；查找开着时先关查找 */
   private onChatKey(event: KeyEvent): boolean {
     if (isEscape(event)) {
-      if (this.viewerName !== '') {
+      if (this.anyViewerOpen()) {
         this.closeViewer();
       } else if (this.findOpen) {
         this.closeFind();
@@ -1106,6 +1159,11 @@ export struct ChatScreen {
       if (!this.attachmentsLoading && (this.attachments.length === 0 || this.attachmentsProblem !== '')) {
         this.onRefreshAttachments();
       }
+    } else if (kind === PANEL_ARTIFACTS) {
+      // 产物同理：进会话时已经拉过，只有空列表 / 上次失败才补拉
+      if (!this.artifactsLoading && (this.artifacts.length === 0 || this.artifactsProblem !== '')) {
+        this.onRefreshArtifacts();
+      }
     }
   }
 
@@ -1114,6 +1172,7 @@ export struct ChatScreen {
     if (item.kind !== 'image') {
       return;
     }
+    this.viewerArtifact = false;
     this.viewerName = item.name;
     this.viewerTitle = item.displayName;
     this.gate.open = true;
@@ -1123,11 +1182,54 @@ export struct ChatScreen {
     this.closePanel();
   }
 
-  /** 关闭查看器（右上角 / Esc / 返回）；释放 PixelMap 与取消拼图在子组件的 `aboutToDisappear` 里 */
+  /** 点产物行：文本开文本查看器，图片复用附件大图查看器（数据换成 `artifacts.chunk`） */
+  private openArtifact(item: ArtifactInfo): void {
+    if (item.kind === 'text') {
+      this.textViewerName = item.name;
+      this.textViewerTitle = item.displayName;
+      this.textViewerSize = item.size;
+      this.setGate();
+      this.gate.close = (): void => {
+        this.closeViewer();
+      };
+      this.closePanel();
+      return;
+    }
+    if (item.kind === 'image') {
+      this.viewerArtifact = true;
+      this.viewerName = item.name;
+      this.viewerTitle = item.displayName;
+      this.setGate();
+      this.gate.close = (): void => {
+        this.closeViewer();
+      };
+      this.closePanel();
+    }
+  }
+
+  /** 关闭查看器（右上角 / Esc / 返回）；释放 PixelMap 与取消分片在子组件的 `aboutToDisappear` 里 */
   private closeViewer(): void {
     this.viewerName = '';
     this.viewerTitle = '';
+    this.viewerArtifact = false;
+    this.textViewerName = '';
+    this.textViewerTitle = '';
+    this.textViewerSize = 0;
     this.gate.open = false;
+  }
+
+  /** 文本查看器只给了名字 / 大小（不再持有列表条目）：拼回一条最小的 `ArtifactInfo` 交给页面层保存 */
+  private saveArtifactByName(name: string, displayName: string, size: number,
+    onProgress: (done: number, total: number) => void): Promise<string> {
+    const item: ArtifactInfo = {
+      name: name,
+      displayName: displayName,
+      kind: 'text',
+      mime: null,
+      size: size,
+      modifiedAt: 0,
+    };
+    return this.onSaveArtifact(item, onProgress);
   }
 
   private closePanel(): void {
@@ -2362,6 +2464,37 @@ export struct ChatScreen {
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Center)
 
+        // 产物：只在这台电脑支持时出现，带当前会话的产物数；点开在输入台上方展开面板
+        if (this.canArtifacts) {
+          Row({ space: Metrics.s0_5 }) {
+            Icon({
+              name: 'folder',
+              side: Metrics.iconLg,
+              color: this.panel === PANEL_ARTIFACTS
+                ? paletteOf(this.dark).textPrimary
+                : paletteOf(this.dark).textSecondary,
+            })
+            if (this.artifacts.length > 0 || (!this.artifactsLoading && this.artifactsProblem === '')) {
+              Text(String(this.artifacts.length))
+                .fontFamily(MONO)
+                .fontSize(Metrics.fontSizeXs)
+                .fontColor(paletteOf(this.dark).textTertiary)
+            }
+          }
+          .height(TOUCH)
+          .constraintSize({ minWidth: TOUCH })
+          .padding({ left: Metrics.s1, right: Metrics.s1 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .borderRadius(Metrics.radiusPill)
+          .onClick(() => {
+            this.togglePanel(PANEL_ARTIFACTS);
+          })
+          .accessibilityText(this.artifacts.length > 0
+            ? `${Copy.artifactsTitle} ${this.artifacts.length}`
+            : Copy.artifactsTitle)
+        }
+
         // 附件：只在这台电脑支持时出现，带当前会话的附件数；点开在输入台上方展开面板
         if (this.canAttachments) {
           Row({ space: Metrics.s0_5 }) {
@@ -2704,6 +2837,28 @@ export struct ChatScreen {
             this.sharePanel()
           } else if (this.panel === PANEL_ATTACHMENTS) {
             this.attachmentsPanel()
+          } else if (this.panel === PANEL_ARTIFACTS) {
+            ArtifactPanel({
+              dark: this.dark,
+              artifacts: this.artifacts,
+              loading: this.artifactsLoading,
+              truncated: this.artifactsTruncated,
+              problem: this.artifactsProblem,
+              onOpen: (item: ArtifactInfo): void => {
+                this.openArtifact(item);
+              },
+              onSave: (item: ArtifactInfo, onProgress: (done: number, total: number) => void):
+                Promise<string> => this.onSaveArtifact(item, onProgress),
+              onRetry: (): void => {
+                this.onRefreshArtifacts();
+              },
+              onClose: (): void => {
+                this.closePanel();
+              },
+              onCancelSave: (): void => {
+                this.onCancelArtifactSave();
+              },
+            })
           }
 
           if (this.sessionState === STATE_WAITING) {
@@ -2942,17 +3097,56 @@ export struct ChatScreen {
     .height('100%')
     .backgroundColor(paletteOf(this.dark).bgApp)
 
-      // 大图查看器：盖住整页；关闭 / 卸载时释放 PixelMap、取消还在跑的拼图
+      // 大图查看器：盖住整页；关闭 / 卸载时释放 PixelMap、取消还在跑的分片。
+      // 产物图片与会话附件共用这一套显示能力，只把数据来源换成 `artifacts.chunk`。
       if (this.viewerName !== '') {
         AttachmentViewer({
           dark: this.dark,
           name: this.viewerName,
           displayName: this.viewerTitle,
-          loadImage: (name: string, onProgress: (done: number, total: number) => void): Promise<AttachmentImage | null> => {
-            return this.onLoadAttachmentImage(name, onProgress);
-          },
+          loadImage: (name: string, onProgress: (done: number, total: number) => void):
+            Promise<AttachmentImage | null> => {
+              if (this.viewerArtifact) {
+                return this.onLoadArtifact(name, ARTIFACT_IMAGE_MAX, onProgress).then(
+                  (blob: ArtifactBlob | null): AttachmentImage | null => {
+                    if (blob === null) {
+                      return null;
+                    }
+                    if (blob.problem !== '') {
+                      return AttachmentImage.failed(blob.problem);
+                    }
+                    return AttachmentImage.ready(blob.mime, blob.bytes);
+                  });
+              }
+              return this.onLoadAttachmentImage(name, onProgress);
+            },
           onCancel: (): void => {
+            // 两个序号各自独立：两边都叫停一次，不依赖卸载时机与 `viewerArtifact` 的先后
+            this.onCancelArtifactLoad();
             this.onCancelAttachmentLoad();
+          },
+          onClose: (): void => {
+            this.closeViewer();
+          },
+        })
+      }
+
+      // 产物文本查看器：超过 2 MB / 二进制只给保存；Esc / 返回只关预览
+      if (this.textViewerName !== '') {
+        ArtifactTextViewer({
+          dark: this.dark,
+          name: this.textViewerName,
+          displayName: this.textViewerTitle,
+          byteSize: this.textViewerSize,
+          loadText: (name: string, onProgress: (done: number, total: number) => void):
+            Promise<ArtifactBlob | null> => this.onLoadArtifact(name, ARTIFACT_TEXT_MAX, onProgress),
+          onSave: (onProgress: (done: number, total: number) => void): Promise<string> =>
+            this.saveArtifactByName(this.textViewerName, this.textViewerTitle, this.textViewerSize, onProgress),
+          onCancel: (): void => {
+            this.onCancelArtifactLoad();
+          },
+          onCancelSave: (): void => {
+            this.onCancelArtifactSave();
           },
           onClose: (): void => {
             this.closeViewer();

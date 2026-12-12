@@ -16,12 +16,12 @@
  */
 
 // 协议：清单与尾部的线格式（界面直接渲染这两类结构）；能力位名（入口按它显示）
-export { Feature, AttachmentInfo, SearchHit, SearchMatch, SessionSummary, SessionUsage, TailEntry, TailPlan, TailPlanItem, TailToolSummary, WorkspaceOption } from './src/main/ets/protocol/Wire';
+export { Feature, ArtifactInfo, AttachmentInfo, SearchHit, SearchMatch, SessionSummary, SessionUsage, TailEntry, TailPlan, TailPlanItem, TailToolSummary, WorkspaceOption } from './src/main/ets/protocol/Wire';
 // 协议探针：Probe 页跑的那组已知答案
 export { runVectors, VectorResult } from './src/main/ets/protocol/Vectors';
 
 // 状态：界面只读 AppState、只发动作给 Controller
-export { AppState, AttachmentImage, AttachmentState, CancelOutcome, ChatSlot, Controller, CreatedUpload, PendingReply, RefreshOutcome, SearchState, SendProblem, StartResult, UploadedChunk } from './src/main/ets/store/Controller';
+export { AppState, ArtifactBlob, ArtifactState, AttachmentImage, AttachmentState, CancelOutcome, ChatSlot, Controller, CreatedUpload, PendingReply, RefreshOutcome, SearchState, SendProblem, StartResult, UploadedChunk } from './src/main/ets/store/Controller';
 // 启动装配：new Boot(...) 拿到唯一的 Controller
 export { Boot } from './src/main/ets/store/Boot';
 
