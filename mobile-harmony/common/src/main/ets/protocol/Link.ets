@@ -99,9 +99,10 @@ export function stoppedStatus(): LinkStatus {
  * 列附件（只有 sessionId）、读附件分片（name + offset + length）、
  * 上传（create 的 name / mime / size，chunk 的 uploadId + offset + bytes）。
  * 用 `kind` 分派而不是索引签名（ArkTS 不支持索引签名）。
+ * 产物（`artifacts.*`）与附件同形，但分开一套 kind：两边的限额与用处不同，将来改一边不牵动另一边。
  */
 export class RequestParams {
-  /** none | session | tail | anchor | reply | cancel | search | start | attachments | chunk | uploadCreate | uploadChunk */
+  /** none | session | tail | anchor | reply | cancel | search | start | attachments | chunk | uploadCreate | uploadChunk | artifacts | artifactChunk */
   readonly kind: string;
   readonly sessionId: string;
   readonly text: string;
@@ -215,6 +216,16 @@ export class RequestParams {
   /** `{ sessionId, name, offset, length }`：读附件的一片（`attachments.chunk`，最多 64 KiB） */
   static attachmentChunk(sessionId: string, name: string, offset: number, length: number): RequestParams {
     return new RequestParams('chunk', sessionId, '', '', '', '', '', '', 0, '', name, offset, length);
+  }
+
+  /** `{ sessionId }`：列出当前会话工作台的产物（`artifacts.list`，能力位 `session.artifacts`） */
+  static artifactsList(sessionId: string): RequestParams {
+    return new RequestParams('artifacts', sessionId, '', '', '', '', '', '', 0, '', '', 0, 0);
+  }
+
+  /** `{ sessionId, name, offset, length }`：读产物的一片（`artifacts.chunk`，最多 64 KiB） */
+  static artifactChunk(sessionId: string, name: string, offset: number, length: number): RequestParams {
+    return new RequestParams('artifactChunk', sessionId, '', '', '', '', '', '', 0, '', name, offset, length);
   }
 
   /** `{ name, mime, size }`：先占一块暂存（`uploads.create`，能力位 `attachments.upload`） */
@@ -368,11 +379,11 @@ function requestBodyOf(id: number, method: string, params: RequestParams | null)
     const body: BodyOfNone = { id, method };
     return JSON.stringify(body);
   }
-  if (params.kind === 'attachments') {
+  if (params.kind === 'attachments' || params.kind === 'artifacts') {
     const body: BodyOfAttachmentsList = { id, method, params: { sessionId: params.sessionId } };
     return JSON.stringify(body);
   }
-  if (params.kind === 'chunk') {
+  if (params.kind === 'chunk' || params.kind === 'artifactChunk') {
     const body: BodyOfAttachmentChunk = {
       id,
       method,

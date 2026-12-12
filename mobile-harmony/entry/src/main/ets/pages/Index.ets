@@ -26,8 +26,11 @@
  */
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
+import { fileIo, picker } from '@kit.CoreFileKit';
 import {
   AppState,
+  ArtifactBlob,
+  ArtifactInfo,
   AttachmentImage,
   AttachmentInfo,
   Boot,
@@ -152,6 +155,12 @@ struct Index {
   @State chatAttachmentsLoading: boolean = false;
   @State chatAttachmentsTruncated: boolean = false;
   @State chatAttachmentsProblem: string = '';
+  /** 电脑支持 `session.artifacts`；这条会话工作台的产物列表（只读） */
+  @State canArtifacts: boolean = false;
+  @State chatArtifacts: ArtifactInfo[] = [];
+  @State chatArtifactsLoading: boolean = false;
+  @State chatArtifactsTruncated: boolean = false;
+  @State chatArtifactsProblem: string = '';
   /** 搜索页：开关、词、结果、状态、游标、失败、陈旧、窗口截断 */
   @State searchOpen: boolean = false;
   @State searchQuery: string = '';
@@ -477,6 +486,13 @@ struct Index {
     this.chatAttachmentsLoading = attachmentIsCurrent ? state.attachments.loading : false;
     this.chatAttachmentsTruncated = attachmentIsCurrent ? state.attachments.truncated : false;
     this.chatAttachmentsProblem = attachmentIsCurrent ? state.attachments.problem : '';
+    this.canArtifacts = state.features.includes(Feature.SessionArtifacts);
+    // 产物同理：只属于当前打开的那条
+    const artifactIsCurrent = state.artifacts.sessionId === state.openId && state.openId !== '';
+    this.chatArtifacts = artifactIsCurrent ? state.artifacts.items : [];
+    this.chatArtifactsLoading = artifactIsCurrent ? state.artifacts.loading : false;
+    this.chatArtifactsTruncated = artifactIsCurrent ? state.artifacts.truncated : false;
+    this.chatArtifactsProblem = artifactIsCurrent ? state.artifacts.problem : '';
     this.canStartTask = state.features.includes(Feature.SessionsStart);
     this.canPickWorkspace = state.features.includes(Feature.WorkspacesList);
     this.canAttach = state.features.includes(Feature.AttachmentsUpload);
@@ -943,6 +959,99 @@ struct Index {
     }
   }
 
+  /** 产物面板打开 / 重试：重拉当前会话的产物列表 */
+  private refreshArtifacts(): void {
+    if (this.controller !== null) {
+      this.controller.refreshArtifacts();
+    }
+  }
+
+  /** 读一个产物的预览（文本 / 图片）：分片拼在 Controller 里，查看器只拿结果 */
+  private loadArtifact(name: string, maxBytes: number,
+    onProgress: (done: number, total: number) => void): Promise<ArtifactBlob | null> {
+    if (this.controller === null) {
+      return Promise.resolve(null);
+    }
+    const id: string = this.controller.getState().openId;
+    if (id === '') {
+      return Promise.resolve(null);
+    }
+    return this.controller.readArtifact(id, name, maxBytes, onProgress);
+  }
+
+  /** 关预览 / 换会话：叫停在跑的产物读取 */
+  private cancelArtifactLoad(): void {
+    if (this.controller !== null) {
+      this.controller.cancelArtifactLoad();
+    }
+  }
+
+  /** 关面板 / 换会话：叫停在跑的保存 */
+  private cancelArtifactSave(): void {
+    if (this.controller !== null) {
+      this.controller.cancelArtifactSave();
+    }
+  }
+
+  /**
+   * 保存一个产物到手机：先选位置（用户取消不报错），再按 64 KiB 分片拉、分片写。
+   * 全程只留当前这一片，**不把 50 MB 一次读进内存**；写失败保留可重试（回 `writeFailed`）。
+   */
+  private async saveArtifact(item: ArtifactInfo,
+    onProgress: (done: number, total: number) => void): Promise<string> {
+    if (this.controller === null) {
+      return 'offline';
+    }
+    const sessionId: string = this.controller.getState().openId;
+    if (sessionId === '') {
+      return 'offline';
+    }
+    // 超过 50 MB 不去选位置、也不建一个空文件：直接如实说不能保存
+    if (item.size > 50 * 1024 * 1024) {
+      return 'tooLarge';
+    }
+    let uris: string[] = [];
+    try {
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [item.displayName];
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      uris = await new picker.DocumentViewPicker(context).save(options);
+    } catch (e) {
+      // 选择器没起来（或设备把取消当成异常）：「没选成保存位置」，不伪造成功
+      return 'noPicker';
+    }
+    if (uris.length === 0 || uris[0] === '') {
+      return 'cancelled';
+    }
+    let file: fileIo.File | null = null;
+    try {
+      file = fileIo.openSync(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    } catch (e) {
+      return 'writeFailed';
+    }
+    const fd: number = file.fd;
+    try {
+      return await this.controller.downloadArtifact(sessionId, item.name, item.size,
+        (bytes: Uint8Array): boolean => {
+          try {
+            // writeSync 要一段紧贴的 ArrayBuffer：分片拼出来的 Uint8Array 不一定从 buffer 的 0 位开始
+            const copy = new Uint8Array(bytes.length);
+            copy.set(bytes);
+            const written: number = fileIo.writeSync(fd, copy.buffer as ArrayBuffer);
+            return written === bytes.length;
+          } catch (e) {
+            return false;
+          }
+        }, onProgress);
+    } finally {
+      try {
+        fileIo.closeSync(fd);
+      } catch (e) {
+        // 关不上不影响已写进去的部分；下一次保存会重新开一个
+      }
+    }
+  }
+
   /**
    * 一次搜索真跑出了结果（ready）就把词记进「最近搜索」。
    * 不在输入时记：防抖期间打得半截的词没有真正发出去，不该占名额；失败（断线 / 旧电脑）也不记。
@@ -1071,6 +1180,11 @@ struct Index {
           attachmentsLoading: this.chatAttachmentsLoading,
           attachmentsTruncated: this.chatAttachmentsTruncated,
           attachmentsProblem: this.chatAttachmentsProblem,
+          canArtifacts: this.canArtifacts,
+          artifacts: this.chatArtifacts,
+          artifactsLoading: this.chatArtifactsLoading,
+          artifactsTruncated: this.chatArtifactsTruncated,
+          artifactsProblem: this.chatArtifactsProblem,
           canStartTask: this.canStartTask,
           newTaskPending: this.newTaskNotice,
           canPickWorkspace: this.canPickWorkspace,
@@ -1142,6 +1256,19 @@ struct Index {
             Promise<AttachmentImage | null> => this.loadAttachmentImage(name, onProgress),
           onCancelAttachmentLoad: (): void => {
             this.cancelAttachmentLoad();
+          },
+          onRefreshArtifacts: (): void => {
+            this.refreshArtifacts();
+          },
+          onLoadArtifact: (name: string, maxBytes: number, onProgress: (done: number, total: number) => void):
+            Promise<ArtifactBlob | null> => this.loadArtifact(name, maxBytes, onProgress),
+          onSaveArtifact: (item: ArtifactInfo, onProgress: (done: number, total: number) => void):
+            Promise<string> => this.saveArtifact(item, onProgress),
+          onCancelArtifactLoad: (): void => {
+            this.cancelArtifactLoad();
+          },
+          onCancelArtifactSave: (): void => {
+            this.cancelArtifactSave();
           },
           onSearchAll: (query: string): void => {
             this.searchAll(query);

@@ -584,6 +584,104 @@ export class Copy {
     return '没读到这张图。';
   }
 
+  // —————————————————— 会话产物（只读，能力位 `session.artifacts`） ——————————————————
+  static readonly artifactsTitle: string = '产物';
+  static readonly artifactsLoading: string = '正在读产物…';
+  static readonly artifactsEmpty: string = '这条任务还没有产物。';
+  static readonly artifactsEmptyHint: string = '它在会话工作台里写出的报告与文件会出现在这里。';
+  /** 失败的一句话（原因词 → 文案；不认识的按「没读到」） */
+  static artifactsProblem(problem: string): string {
+    if (problem === 'offline') {
+      return '未连接，读不到产物。';
+    }
+    if (problem === 'busy') {
+      return '读得太勤了，歇一下再试。';
+    }
+    if (problem === 'oldHost') {
+      return '这台电脑不支持看产物。';
+    }
+    return '没读到产物。';
+  }
+
+  /** 列表被截断（host 只列前 200 个 / 四层目录） */
+  static readonly artifactsTruncated: string = '只显示前 200 个';
+
+  /** 产物类型的一字词（行上的副标题） */
+  static artifactKind(kind: string): string {
+    if (kind === 'text') {
+      return '文本';
+    }
+    if (kind === 'image') {
+      return '图片';
+    }
+    return '文件';
+  }
+
+  /** 行读屏文案 */
+  static artifactOpen(name: string): string {
+    return `查看 ${name}`;
+  }
+
+  static readonly artifactSave: string = '保存';
+  static readonly artifactSaved: string = '已保存到手机';
+  /** 还没拿到片数（选择器刚关掉、还没读到第一片） */
+  static readonly artifactSavingStart: string = '正在保存…';
+  /** 保存进度：「正在保存 3/12 片」 */
+  static artifactSaving(done: number, total: number): string {
+    return `正在保存 ${done}/${total} 片`;
+  }
+
+  /** 保存失败的一句话（原因词 → 文案，'' = 没有） */
+  static artifactSaveProblem(problem: string): string {
+    if (problem === 'offline') {
+      return '未连接，没保存成。';
+    }
+    if (problem === 'tooLarge') {
+      return '文件超过 50MB，这版不保存。';
+    }
+    if (problem === 'notFound') {
+      return '这个文件在电脑上已经不在了。';
+    }
+    if (problem === 'busy') {
+      return '读得太勤了，稍后再试。';
+    }
+    if (problem === 'writeFailed') {
+      return '写不进选好的位置，换个位置再试。';
+    }
+    if (problem === 'noPicker') {
+      return '没选成保存位置，再试一次。';
+    }
+    if (problem === 'oldHost') {
+      return '这台电脑不支持看产物。';
+    }
+    return '没保存成。';
+  }
+
+  // —————————————————— 产物预览（文本） ——————————————————
+  static readonly artifactViewerLoading: string = '正在读取文本…';
+  static readonly artifactViewerTooLarge: string = '超过 2MB，这版不预览；保存到手机后查看。';
+  static readonly artifactViewerBinary: string = '这个文件不是 UTF-8 文本，存到手机上看。';
+
+  /** 文本预览失败的一句话（原因词 → 文案） */
+  static artifactViewerProblem(problem: string): string {
+    if (problem === 'offline') {
+      return '未连接，读不到这个文件。';
+    }
+    if (problem === 'tooLarge') {
+      return '超过 2MB，这版不预览。';
+    }
+    if (problem === 'notFound') {
+      return '这个文件在电脑上已经不在了。';
+    }
+    if (problem === 'busy') {
+      return '读得太勤了，稍后再试。';
+    }
+    if (problem === 'oldHost') {
+      return '这台电脑不支持看产物。';
+    }
+    return '没读到这个文件。';
+  }
+
   // —————————————————— 时间 ——————————————————
   static readonly timeNow: string = '刚刚';
   static readonly yesterday: string = '昨天';

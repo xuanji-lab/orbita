@@ -53,6 +53,8 @@ export const MOBILE_METHODS: string[] = [
   'uploads.chunk',
   'attachments.list',
   'attachments.chunk',
+  'artifacts.list',
+  'artifacts.chunk',
   'tail.load',
   'tail.watch',
   'tail.unwatch',
@@ -120,6 +122,8 @@ export class Feature {
   static readonly SessionAttachments: string = 'session.attachments';
   /** `uploads.create` / `uploads.chunk` + `sessions.start` 的 `uploadIds`：新会话首轮带图片 / 文件 */
   static readonly AttachmentsUpload: string = 'attachments.upload';
+  /** `artifacts.list` / `artifacts.chunk`：列出会话工作台的产物并分片下载 */
+  static readonly SessionArtifacts: string = 'session.artifacts';
 }
 
 export type MobileSessionState = 'waiting' | 'running' | 'done' | 'failed' | 'idle';
@@ -310,6 +314,40 @@ export interface AttachmentChunkResult {
   eof: boolean;
 }
 
+/**
+ * 一条会话工作台的产物（`artifacts.list` 的条目，能力位 `session.artifacts`）。
+ * `name` 是工作台内的相对路径（统一 `/`），`displayName` 是末段；host 不下发绝对路径。
+ * `kind`：四种图片是 `image`，认得出的文本是 `text`，其余是 `file`（也按分片读）。
+ */
+export interface ArtifactInfo {
+  name: string;
+  displayName: string;
+  /** text | image | file */
+  kind: string;
+  mime: string | null;
+  size: number;
+  modifiedAt: number;
+}
+
+/** `artifacts.list` 的结果：坏条目丢掉，好的照收；`truncated` = 列表不完整 */
+export interface ArtifactListResult {
+  artifacts: ArtifactInfo[];
+  truncated: boolean;
+}
+
+/** `artifacts.chunk` 的结果（一次最多 64 KiB） */
+export interface ArtifactChunkResult {
+  name: string;
+  mime: string;
+  size: number;
+  /** 实际开始读的位置（越界时 host 夹到文件末尾） */
+  offset: number;
+  /** 标准 base64（不带 `data:` 前缀） */
+  bytes: string;
+  /** 这一片读到了文件末尾 */
+  eof: boolean;
+}
+
 /** 一条命中片段（搜索）：`entryId` 可直接当 `tail.load` 的 `anchor` */
 export interface SearchMatch {
   entryId: string;
@@ -416,6 +454,7 @@ interface RawFields {
   removed?: Object;
   truncated?: Object;
   attachments?: Object;
+  artifacts?: Object;
   displayName?: Object;
   mime?: Object;
   size?: Object;
@@ -1190,6 +1229,76 @@ export function attachmentsListOf(value: Object | null | undefined): Attachments
 
 /** `attachments.chunk` 的结果：字段缺一个 / 类型不对就整片不认（拼错一片整张图就坏了） */
 export function attachmentChunkOf(value: Object | null | undefined): AttachmentChunkResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const name = stringOf(fields.name);
+  const mime = stringOf(fields.mime);
+  const size = nonNegIntOf(fields.size);
+  const offset = nonNegIntOf(fields.offset);
+  const bytes = stringOf(fields.bytes);
+  const eof = boolOf(fields.eof);
+  if (name === null || name === '' || mime === null || mime === '' || size === null ||
+    offset === null || bytes === null || eof === null) {
+    return null;
+  }
+  return { name, mime, size, offset, bytes, eof };
+}
+
+/**
+ * 一条产物；形状不对回 null（由调用方丢掉这一条，不拖垮整张列表）。
+ * `name` / `displayName` 为空、`kind` 不认识、大小 / 时间不是非负整数都算坏条目。
+ */
+export function artifactOf(value: Object | null | undefined): ArtifactInfo | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const name = stringOf(fields.name);
+  const displayName = stringOf(fields.displayName);
+  const kind = stringOf(fields.kind);
+  const size = nonNegIntOf(fields.size);
+  const modifiedAt = nonNegIntOf(fields.modifiedAt);
+  if (name === null || name === '' || displayName === null || size === null || modifiedAt === null) {
+    return null;
+  }
+  if (kind !== 'text' && kind !== 'image' && kind !== 'file') {
+    return null;
+  }
+  let mime: string | null = null;
+  if (fields.mime !== undefined && fields.mime !== null) {
+    mime = stringOf(fields.mime);
+    if (mime === null) {
+      return null;
+    }
+  }
+  return { name, displayName, kind, mime, size, modifiedAt };
+}
+
+/** `artifacts.list` 的结果：外层形状不对回 null；条目坏一条只丢一条 */
+export function artifactsListOf(value: Object | null | undefined): ArtifactListResult | null {
+  const fields = objectOf(value);
+  if (fields === null) {
+    return null;
+  }
+  const raw = arrayOf(fields.artifacts);
+  const truncated = boolOf(fields.truncated);
+  if (raw === null || truncated === null) {
+    return null;
+  }
+  const artifacts: ArtifactInfo[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = artifactOf(raw[i]);
+    if (item !== null) {
+      artifacts.push(item);
+    }
+  }
+  return { artifacts, truncated };
+}
+
+/** `artifacts.chunk` 的结果：字段缺一个 / 类型不对就整片不认（拼错一片整个文件就坏了） */
+export function artifactChunkOf(value: Object | null | undefined): ArtifactChunkResult | null {
   const fields = objectOf(value);
   if (fields === null) {
     return null;
