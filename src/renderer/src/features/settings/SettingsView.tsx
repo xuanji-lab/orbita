@@ -2394,7 +2394,10 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
         </SettingRow>
         {/* 沙箱归属：多会话时用户要知道现在是谁占着那块桌面（租约状态，每秒刷新）。
             没人持有时说「空闲」；有主时说标题与已持有的时长——用户据此判断要不要等。 */}
-        <SettingRow name={t.computerUse.leaseRow} info={t.computerUse.leaseRowInfo}>
+        <SettingRow
+          name={t.computerUse.leaseRow}
+          info={backend === "microsandbox" ? t.computerUse.leaseRowInfoMicrosandbox : t.computerUse.leaseRowInfo}
+        >
           <span className="cu-state">
             <Icon
               name={lease === null ? "circle" : "monitor"}

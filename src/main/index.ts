@@ -190,6 +190,7 @@ import { createComputerUseRuntime } from "./computer-use/runtime.ts";
 import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
+import { createBrowserRouteGate } from "./computer-use/browser-route.ts";
 import { createComputerUseLease } from "./computer-use/lease.ts";
 import { PAGE_BACKGROUNDS, pageBackgroundColor } from "./browser/page-background.ts";
 import { applyBrowserRequest } from "./browser/agent-requests.ts";
@@ -1000,6 +1001,10 @@ void app.whenReady().then(async () => {
    * guest 的 `C:\orbita-out`。
    * 用闭包转一道而不是直接传 controller：CdpGuest 只需要两个方法，测试注入假桥足够。
    *
+   * `forSession`（PR3）：microsandbox 后端每会话一台微 VM，CDP 命令要落到**这个会话自己**
+   * 那台的 guest 桥（运行时门面的 forSession 会按会话选实例）；其它后端返回的就是同一只，
+   * 与改之前逐字一致。
+   *
    * 第三个参数是沙箱浏览器的选择（设置 › 电脑使用 › 沙箱浏览器）：与 allowedApps 同一条路——
    * 每条 cdp-start 现读一次设置（SettingsStore 有缓存），改了下一次拉起就生效。
    * 不写 .wsb、不用重启沙箱：浏览器是在 guest 里被拉起来的，不属于 VM 的网络/配置。
@@ -1008,6 +1013,7 @@ void app.whenReady().then(async () => {
     {
       guestCommandReply: (command, fields) => computerUse.guestCommandReply(command, fields),
       guestShot: (command, fields) => computerUse.guestShot(command, fields),
+      forSession: (sessionId) => computerUse.forSession(sessionId),
     },
     join(configDir, "computer-use", "out"),
     async () => effectiveGuestBrowser(await settings.read()),
@@ -1028,8 +1034,21 @@ void app.whenReady().then(async () => {
    * （「被占据了」而不说是谁，用户也没法处置）。读不出 meta（会话刚建、已删）就退成空串，
    * 租约那边不会塞一对空引号。
    */
+  /**
+   * 浏览器路由门（PR3）：一个会话这一轮只用一个浏览器后端——可信网页用内置浏览器
+   * （browser_*），不可信网页用隔离浏览器（sandbox_*）。两条下发路都过它：
+   * browserRequest 申报 embedded，sandbox-* 的 computerUseRequest 在 dispatch 里申报 sandbox。
+   * 进程内一张表；会话删了跟着 forget（下面 disposeSession 里）。
+   */
+  const browserRouteGate = createBrowserRouteGate();
   const computerUseDispatch = createComputerUseDispatcher({
     lease: computerUseLease,
+    /**
+     * 浏览器路由门（PR3）：同一个会话第一次浏览器调用就锁定后端。`browser_*` 在
+     * browserRequest 那条路上申报 `embedded`（不到这里），`sandbox_*` 到这里申报
+     * `sandbox`；冲突时回一句带原因的话且不执行。
+     */
+    claimBrowserRoute: (sessionId, route) => browserRouteGate.claim(sessionId, route),
     titleOf: async (sessionId) => {
       const meta = await sessions.readMeta(sessionId).catch(() => null);
       return meta?.title ?? "";
@@ -1039,8 +1058,11 @@ void app.whenReady().then(async () => {
      * （没有读回的后端——L3 的 Linux 桌面——永不出 confirmed / suspected_noop）。没在跑时
      * capabilities() 为 null，闸门不拦也不猜（与改之前一致）。
      */
-    runPixels: (sessionId, request) =>
-      applyComputerUseRequest(computerUse, sessionId, request, computerUse.capabilities()),
+    runPixels: (sessionId, request) => {
+      // 按会话路由（PR3）：microsandbox 是这个会话自己那台；其它后端与会话无关。
+      const lane = computerUse.forSession(sessionId);
+      return applyComputerUseRequest(lane, sessionId, request, lane.capabilities());
+    },
     /**
      * 浏览器通道。**有的后端没有宿主文件映射**：桥把映射目录写死在 `C:\orbita-out`，
      * 而独立会话里没有那个目录（它的映射目录是自己的工作区）。让它发下去会「成功」——
@@ -1406,6 +1428,19 @@ void app.whenReady().then(async () => {
     // read_task 调用永远挂着
     // 受管浏览器：agent 的浏览器工具——浏览器在主进程（browser/sandbox.ts）。同样任何路径都回执
     if (event.type === "browserRequest") {
+      /**
+       * 路由门（PR3）：这个会话第一次浏览器调用锁后端。内置浏览器申报 embedded；
+       * 同一会话若已经在用 sandbox_*（隔离浏览器），这里直接回原因句、**不打开任何页**——
+       * 混用两个后端会让「刚才看到的页面」与「现在操作的页面」不是同一个东西。
+       */
+      const route = browserRouteGate.claim(event.sessionId, "embedded");
+      if (!route.ok) {
+        agentHost.answerBrowser(event.requestId, {
+          ok: false,
+          error: cuTexts().browserRouteConflict(route.facts.chosen, route.facts.requested),
+        });
+        return;
+      }
       void applyBrowserRequest(browserSandbox, event.sessionId, event.request)
         .then((outcome) => agentHost.answerBrowser(event.requestId, outcome))
         .catch((cause: unknown) =>
@@ -1948,6 +1983,7 @@ void app.whenReady().then(async () => {
       // 桌面键与这个会话的浏览器键一起放。硬上限标记也一并忘掉。
       computerUseLease.releaseSession(id);
       computerUseDispatch.forget(id);
+      browserRouteGate.forget(id);
       intentIngest.forget(id);
       memoryTurns.forget(id);
     },

@@ -409,6 +409,25 @@ describe("computer_* 的工具描述：交付口径写进模型读得到的地�
     assert.match(screenshot, /This tool is how you check/);
   });
 
+  test("PR3-2：描述说清两条浏览器路（browser_* 可信 / sandbox_* 不可信），像素工具只是隔离桌面兜底", () => {
+    const { tools } = setup();
+    for (const [name, tool] of tools) {
+      const description = tool.description;
+      // 可信 / 不可信的分工必须在每个像素工具的描述里（模型不会自己去读另一组工具的说明）
+      assert.match(description, /\*\*browser_\* drives Orbita's built-in browser\*\*/, name);
+      assert.match(description, /trusted path/, name);
+      assert.match(description, /\*\*sandbox_\* drives the isolated browser inside this session's sandbox\*\*/, name);
+      assert.match(description, /untrusted path/, name);
+      assert.match(description, /fallback when the DOM is unavailable/, name);
+      // 不写死平台 / 浏览器 / 一块共享桌面
+      for (const banned of [/Windows sandbox/i, /bare Windows/, /win\+r/i, /taskbar/, /msedge/, /single screen/, /one session at a time/]) {
+        assert.doesNotMatch(description, banned, `${name} 不该写死「${banned}」`);
+      }
+    }
+    // 截图描述不再说「隔离的 Windows 副本」
+    assert.match(tools.get("computer_screenshot")!.description, /this session's isolated desktop/);
+  });
+
   test("UIA 通道（不走 SendInput）不背这套：它的失败文案自己点名路", () => {
     const { tools } = setup();
     const description = tools.get("computer_uia")?.description ?? "";

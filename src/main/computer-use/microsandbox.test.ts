@@ -260,9 +260,11 @@ describe("MicrosandboxSandboxProvider", () => {
     assert.equal(h.cdpCalls[0]?.command, "cdp-nav");
     assert.equal(h.cdpCalls[0]?.fields["url"], "https://example.com");
 
-    const shot = await h.provider.guestShot(computerUseGuestCommands.cdpShot);
+    // PR3：页面截图的 session / maxWidth 必须原样到桥（漏 session 就拍成默认页 about:blank）
+    const shot = await h.provider.guestShot(computerUseGuestCommands.cdpShot, { session: "s-1", maxWidth: 900 });
     assert.equal(shot.ok, true);
     if (shot.ok) assert.equal(shot.jpeg.toString(), "hello");
+    assert.deepEqual(h.cdpCalls.at(-1), { command: "cdp-shot", fields: { session: "s-1", maxWidth: 900 }, timeoutMs: undefined });
   });
 
   it("没在跑时车道方法与 Viewer 都明确拒绝", async () => {

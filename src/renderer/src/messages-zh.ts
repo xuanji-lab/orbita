@@ -1272,6 +1272,10 @@ export const zh: Messages = {
     leaseRow: "桌面占用",
     leaseRowInfo:
       "沙箱桌面是应用级共享的：同一时间只有一个会话能操作它（像素点击、输入、按键、滚动）。新一轮动作会等前面的会话做完再接上，所以这里显示的是此刻真正持有桌面的那条会话。",
+    /* microsandbox 每会话一台微 VM：各有自己的桌面，不共享也不排队（PR3 验收）。
+       数据源（租约状态）只回答共享桌面键，所以这句话指向实例列表。 */
+    leaseRowInfoMicrosandbox:
+      "每台 microVM 有自己的桌面：不同会话在各自那台里同时操作，互不排队。这一行只用于共享一块桌面的后端，microsandbox 下请在上面的实例列表看各台归谁用。",
     leaseIdle: "空闲",
     leaseBusy: (title, minutes, seconds) => `正在被「${title}」使用（已 ${minutes} 分 ${seconds} 秒）`,
     leaseUntitled: "未命名会话",

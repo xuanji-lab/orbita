@@ -11,12 +11,15 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   SANDBOX_INSTANCE_BYTES,
+  sessionDesktopKey,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
   type ComputerUseViewerResult,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import type { MicrosandboxInstanceRef } from "./microsandbox.ts";
+import { createFakeLane } from "./fake-lane.test-util.ts";
+import type { SandboxProvider } from "./provider.ts";
 import {
   MicrosandboxFarm,
   parseMsbInspection,
@@ -102,6 +105,8 @@ class FakeProvider implements FarmProvider {
   readonly instanceId: string;
   ref: MicrosandboxInstanceRef;
   state: SandboxStatus = { state: "off" };
+  /** PR3：同一件 provider 的车道面（按会话路由的测试用它验「落到哪台」） */
+  sandbox?: SandboxProvider;
   starts = 0;
   stops = 0;
   destroys = 0;
@@ -170,6 +175,8 @@ interface HarnessOptions {
   pickPortDelayMs?: number;
   /** 造出 provider 后摆布它（例如让头一台启动失败） */
   configureProvider?: (provider: FakeProvider) => void;
+  /** PR3：给每台 provider 挂一个车道面（按会话路由的断言要看「哪个假件收到了动作」） */
+  lane?: (provider: FakeProvider) => SandboxProvider;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -199,6 +206,7 @@ function harness(options: HarnessOptions = {}): Harness {
     log: () => undefined,
     providerFor: ({ instanceId, ref }) => {
       const provider = new FakeProvider({ instanceId, ref });
+      if (options.lane !== undefined) provider.sandbox = options.lane(provider);
       options.configureProvider?.(provider);
       providers.push(provider);
       return provider;
@@ -628,5 +636,60 @@ describe("MicrosandboxFarm 孤儿 adopt / delete", () => {
       assert.equal(adopted.facts["reason"], "instance-missing");
     }
     assert.equal((await h.farm.registry.list())[0]?.state, "missing");
+  });
+});
+
+describe("MicrosandboxFarm 按会话路由（PR3-1）", () => {
+  it("两个会话各拿自己那台 provider；同一会话再取一次不多建不多起", async () => {
+    const h = harness({ lane: (provider) => createFakeLane(provider.instanceId) });
+    const a = await h.farm.providerForSession("session-a");
+    const b = await h.farm.providerForSession("session-b");
+    assert.equal(a.ok, true, a.ok ? "" : JSON.stringify(a));
+    assert.equal(b.ok, true, b.ok ? "" : JSON.stringify(b));
+    if (!a.ok || !b.ok) return;
+    assert.equal(h.providers.length, 2);
+    assert.notEqual(a.instanceId, b.instanceId);
+    assert.notEqual(a.provider, b.provider, "两个会话不能拿到同一台实例的车道面");
+    assert.deepEqual(h.providers.map((p) => p.starts), [1, 1]);
+
+    const again = await h.farm.providerForSession("session-a");
+    assert.equal(again.ok, true);
+    if (again.ok) {
+      assert.equal(again.instanceId, a.instanceId);
+      assert.equal(again.provider, a.provider);
+    }
+    assert.equal(h.providers.length, 2, "同一会话是幂等的：不克隆第二台");
+    assert.deepEqual(h.providers.map((p) => p.starts), [1, 1], "在跑就复用，不重复启动");
+  });
+
+  it("会话实例被停掉之后：下一次取会把它重新拉起来（ensure 幂等复用同一条记录）", async () => {
+    const h = harness({ lane: (provider) => createFakeLane(provider.instanceId) });
+    const first = await h.farm.providerForSession("session-a");
+    assert.equal(first.ok, true);
+    if (!first.ok) return;
+    const stopped = await h.farm.stopInstance(first.instanceId);
+    assert.equal(stopped.ok, true);
+    const second = await h.farm.providerForSession("session-a");
+    assert.equal(second.ok, true);
+    if (!second.ok) return;
+    assert.equal(second.instanceId, first.instanceId, "还是同一条记录，不新建实例");
+    assert.equal(h.providers.length, 1);
+    // 停过就再起一次（同一条记录）：这是「在跑就复用、停了就拉起」，不是又建了一台
+    assert.deepEqual(h.providers[0]?.starts, 2);
+  });
+
+  it("会话 id 非法（空串）回原因码，不建实例", async () => {
+    const h = harness({ lane: (provider) => createFakeLane(provider.instanceId) });
+    const result = await h.farm.providerForSession("   ");
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.code, "session-invalid");
+    assert.equal(h.providers.length, 0);
+  });
+
+  it("桌面租约是每会话一个（PR3：两台微 VM 不该在同一把锁上排队）", () => {
+    const h = harness();
+    assert.equal(h.farm.capabilities.desktopScope, "per-session");
+    assert.equal(h.farm.desktopKey("session-a"), sessionDesktopKey("session-a"));
+    assert.notEqual(h.farm.desktopKey("session-a"), h.farm.desktopKey("session-b"));
   });
 });

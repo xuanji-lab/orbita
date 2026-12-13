@@ -12,7 +12,12 @@
  *                          不移动前台焦点、不依赖桌面现状——写操作也不占桌面
  *                          动作集里没有 focus（桥 0.11.0 删）：Element.SetFocus 动的是
  *                          桌面级焦点，车道不提供它，求到就当场拒并给替代方案
- *   sandbox_*   → browser:<session>  每会话自己的 Edge，永远立刻可用，不占桌面
+ *   sandbox_*   → browser:<session>  每会话自己的浏览器，永远立刻可用，不占桌面
+ *
+ * **浏览器路由门（PR3）**：sandbox_* 在取租约之前先向门申报「这一轮用隔离浏览器」。
+ * 同一个会话第一次做浏览器调用就锁定后端（内置 / 隔离），之后换后端直接回原因句、不取
+ * 租约也不下发——混用两个后端会让「刚才看到的页面」与「现在操作的页面」不是同一个东西。
+ * `browser_*` 不过这一层，它在 index.ts 的 browserRequest 那条路上申报内置浏览器。
  *
  * **硬上限的收尾也在这里**：桌面键被 15 分钟强制收回之后，那个会话的下一条命令不该因为
  * 「锁空着」就静默拿到——它已经在一个被判为「占得太久」的轮次里，要让它把这句话转告用户。
@@ -47,6 +52,7 @@ import {
 import { cuLanguage, cuTexts } from "./ui-language.ts";
 import { guestErrorText } from "./bridge-error-text.ts";
 import { runWithLease, type ComputerUseLease } from "./lease.ts";
+import type { BrowserRoute, BrowserRouteClaim } from "./browser-route.ts";
 
 export interface ComputerUseDispatcherDeps {
   lease: ComputerUseLease;
@@ -66,6 +72,14 @@ export interface ComputerUseDispatcherDeps {
    * 不传就是旧行为——单测不需要知道档位这回事，生产在 index.ts 一律传。
    */
   desktopKey?: (sessionId: string) => string;
+  /**
+   * 浏览器后端路由门（PR3）。`sandbox_*` 请求走到这里时申报 `sandbox`：同一个会话第一次
+   * 浏览器调用锁定后端，之后换后端直接拒（原因码 + 两个事实），**不取租约、不下发**。
+   *
+   * 不传就是旧行为（单测不需要知道路由这回事）；生产在 index.ts 一律传同一个门，
+   * `browser_*` 那条路（不过这里）在 index.ts 申报 `embedded`。
+   */
+  claimBrowserRoute?: (sessionId: string, route: BrowserRoute) => BrowserRouteClaim;
 }
 
 export interface ComputerUseDispatcher {
@@ -96,6 +110,21 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     sessionId: string,
     request: ComputerUseToolRequest,
   ): Promise<ComputerUseToolOutcome> => {
+    const browser = isSandboxBrowserAction(request.action);
+    /**
+     * 路由门（PR3）放在**所有**取租约 / 下发之前：这个会话这一轮已经选了内置浏览器，
+     * 就不该先拿一把租约、再回一句「不执行」——那会让另一个会话白白排队，也会让模型
+     * 以为「等一会儿再试就行」。
+     */
+    if (browser && deps.claimBrowserRoute !== undefined) {
+      const claim = deps.claimBrowserRoute(sessionId, "sandbox");
+      if (!claim.ok) {
+        return {
+          ok: false,
+          error: cuTexts().browserRouteConflict(claim.facts.chosen, claim.facts.requested),
+        };
+      }
+    }
     // 按窗口截图**不占桌面租约**：PrintWindow 读的是目标窗口自己的合成 surface，
     // 被别人完全遮住也拍得到（2026-10-25 真沙箱实测与可见时逐像素一致），也不移动焦点、
     // 不改变前后台。它和「唯一一块屏幕」没有冲突，所以不进队列——这正是本 PR 的产品收益：
@@ -116,13 +145,12 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     if (isUiaRequest(request)) {
       return await deps.runPixels(sessionId, request);
     }
-    const browser = isSandboxBrowserAction(request.action);
-    const key = browser ? browserKey(sessionId) : (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
+    const title = await deps.titleOf(sessionId);
     if (expiredSessions.has(sessionId)) {
       expiredSessions.delete(sessionId);
       return { ok: false, error: cuTexts().leaseHoldExpired(COMPUTER_USE_LEASE.holdMaxMs / 60_000) };
     }
-    const title = await deps.titleOf(sessionId);
+    const key = browser ? browserKey(sessionId) : (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
     // 这里**只是预检**（拿得到就立刻拿到，拿不到就是排队 / 报错），真正的 acquire 在
     // runWithLease 里——两处都要读同一个标题，所以先读一次 meta 交下去。预检拿到的锁
     // 紧接着被 runWithLease 的 acquire 命中（同一会话幂等续期），不会多占一个位置。

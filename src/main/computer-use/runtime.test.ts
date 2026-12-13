@@ -7,9 +7,13 @@
  *   3. 一个后端都没跑时，车道方法回同一句能转告用户的话。
  */
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   COMPUTER_USE_DESKTOP_KEY,
+  SANDBOX_MAX_INSTANCES_DEFAULT,
   sessionDesktopKey,
   type ComputerUseProbeResult,
   type ComputerUseStartResult,
@@ -18,6 +22,10 @@ import {
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
+import { MicrosandboxFarm, MICROSANDBOX_DEFAULT_SESSION_KEY, type FarmProvider } from "./microsandbox-farm.ts";
+import type { MicrosandboxInstanceRef } from "./microsandbox.ts";
+import type { MsbResult, MsbRunner } from "./microsandbox-msb.ts";
+import { createFakeLane, type FakeLane } from "./fake-lane.test-util.ts";
 import { QemuSandboxProvider, QEMU_CAPABILITIES } from "./qemu.ts";
 import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
@@ -562,5 +570,250 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       [WSB_CAPABILITIES, ISOLATION_SESSION_CAPABILITIES, QEMU_CAPABILITIES].map((c) => c.sandboxFiles),
       [true, false, false],
     );
+  });
+});
+
+/**
+ * PR3 的工具路由：microsandbox 每会话一台微 VM，`forSession(sessionId)` 必须落到
+ * **这个会话自己那台**，不是默认键那一台。farm 用假 runner + 假 provider：不起 VM。
+ */
+function fakeFarm(options: { maxInstances?: number } = {}): {
+  farm: MicrosandboxFarm;
+  lanes: Map<string, FakeLane>;
+  starts: Map<string, number>;
+} {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "orbita-runtime-farm-"));
+  const lanes = new Map<string, FakeLane>();
+  const starts = new Map<string, number>();
+  const runner: MsbRunner = {
+    async run(args: readonly string[]): Promise<MsbResult> {
+      return { ok: true, code: 0, stdout: args[0] === "list" ? "[]" : "", stderr: "", timedOut: false, ms: 1 };
+    },
+  };
+  let port = 52_000;
+  const farm = new MicrosandboxFarm({
+    registryFile: path.join(dir, "instances.json"),
+    runner,
+    // start 前的探测复核：单测不让它因为「本机没装 msb」被拦下
+    probe: async () => ({
+      ready: true,
+      platform: "win32",
+      whp: "enabled",
+      msb: { present: true, path: "msb.exe", version: "0.8.5", sha256: "x", expectedVersion: "0.8.5", expectedSha256: "x" },
+      template: { present: true, healthy: true, manifestPath: "manifest.json", snapshot: "s", bridgeVersion: "1", error: null },
+      blockers: [],
+    }),
+    memory: () => ({ totalBytes: 64 * 1024 ** 3, availableBytes: 32 * 1024 ** 3 }),
+    maxInstances: () => options.maxInstances ?? 4,
+    pickPort: async () => (port += 1),
+    instanceName: () => `orbita-rt-${port}`,
+    log: () => undefined,
+    providerFor: ({ instanceId, ref }: { instanceId: string; ref: MicrosandboxInstanceRef }) => {
+      // 新实例从 off 开始（与真 provider 一致）：这样 `#startEntry` 会真的调一次 start，
+      // 「同会话只启动一次」才有可断言的东西。lanes.calls 只记车道动作，不含 start。
+      const lane = createFakeLane(instanceId, { state: { state: "off" } });
+      lanes.set(instanceId, lane);
+      starts.set(instanceId, 0);
+      const provider: FarmProvider = {
+        sandbox: lane,
+        start: async (): Promise<ComputerUseStartResult> => {
+          starts.set(instanceId, (starts.get(instanceId) ?? 0) + 1);
+          lane.state = { state: "running", startedAt: 1, bridgeVersion: "fake", backend: "microsandbox" };
+          return { ok: true };
+        },
+        stop: async (): Promise<ComputerUseStopResult> => {
+          lane.state = { state: "off" };
+          return { ok: true };
+        },
+        destroy: async (): Promise<ComputerUseStopResult> => {
+          lane.state = { state: "off" };
+          return { ok: true };
+        },
+        status: () => lane.status(),
+        openViewer: async () => ({ ok: true, url: "http://127.0.0.1:1/vnc.html", expiresAt: Date.now() + 30_000 }),
+        dispose: () => undefined,
+        // ref 只用于 adoptInstance（这里用不到），显式 void 掉避免被当成未用参数
+        adoptInstance: (instanceRef: MicrosandboxInstanceRef) => void instanceRef,
+      };
+      void ref;
+      return provider;
+    },
+  });
+  return { farm, lanes, starts };
+}
+
+describe("运行时门面 · 按会话路由（PR3-1）", () => {
+  it("microsandbox：A 的动作只落到 A 那台实例，B 只落到 B 那台；默认键那台不参与", async () => {
+    const { farm, lanes } = fakeFarm();
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.start(), { ok: true });
+    const defaultId = farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY)?.instanceId ?? "";
+
+    const a = runtime.forSession("session-a");
+    const b = runtime.forSession("session-b");
+    const shotA = await a.screenshot(800);
+    const shotB = await b.screenshot(800);
+    assert.equal(shotA.ok, true);
+    assert.equal(shotB.ok, true);
+    await a.guestCommandReply("cdp-status" as never, {});
+    await b.guestShot("cdp-shot" as never, {});
+
+    const aId = farm.registry.findBySession("session-a")?.instanceId ?? "";
+    const bId = farm.registry.findBySession("session-b")?.instanceId ?? "";
+    assert.notEqual(aId, bId, "两个会话各一台实例");
+    assert.notEqual(aId, defaultId);
+    assert.notEqual(bId, defaultId);
+    assert.deepEqual(lanes.get(aId)?.calls, ["screenshot:800", "guestCommandReply:cdp-status"]);
+    assert.deepEqual(lanes.get(bId)?.calls, ["screenshot:800", "guestShot"]);
+    assert.deepEqual(lanes.get(defaultId)?.calls, [], "默认键那台没有收到任何会话的动作");
+    await runtime.dispose();
+  });
+
+  it("其它后端（WSB）：forSession 还是同一只控制器，会话 id 只进日志", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    await runtime.forSession("session-a").screenshot(640);
+    await runtime.forSession("session-b").screenshot(640);
+    assert.deepEqual(wsb.calls, ["screenshot", "screenshot"]);
+    assert.deepEqual(iso.calls, []);
+  });
+
+  it("一个后端都没跑：forSession 的车道方法回同一句能转告用户的话（不抛）", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const shot = await runtime.forSession("session-a").screenshot(640);
+    assert.equal(shot.ok, false);
+    if (!shot.ok) assert.match(shot.error, /隔离桌面没有在运行/);
+    assert.deepEqual(wsb.calls, []);
+  });
+
+  /** 会话在 Registry 里的实例 id（断言「动作落在哪一台」） */
+  const instanceOf = (farm: MicrosandboxFarm, sessionId: string): string =>
+    farm.registry.findBySession(sessionId)?.instanceId ?? "";
+
+  it("没有 default 实例：forSession(A) 第一次调用就按需建出 A 那台并工作（不必先点启动）", async () => {
+    const { farm, lanes } = fakeFarm();
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const shot = await runtime.forSession("session-a").screenshot(640);
+    assert.equal(shot.ok, true, shot.ok ? "" : shot.error);
+    assert.equal(farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY), null, "没有 default 不该妨碍会话自己的实例");
+    assert.equal(farm.registry.findBySession("session-a")?.state, "running");
+    assert.deepEqual(lanes.get(instanceOf(farm, "session-a"))?.calls, ["screenshot:640"]);
+    assert.deepEqual(wsb.calls, []);
+    await runtime.dispose();
+  });
+
+  it("default 停了、A 那台还在跑：A 的 screenshot / guestCommandReply 仍可用，且不回到 default", async () => {
+    const { farm, lanes } = fakeFarm();
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.start(), { ok: true });
+    const a = runtime.forSession("session-a");
+    assert.equal((await a.screenshot(800)).ok, true);
+    const defaultId = instanceOf(farm, MICROSANDBOX_DEFAULT_SESSION_KEY);
+    const aId = instanceOf(farm, "session-a");
+
+    assert.deepEqual(await runtime.stop(), { ok: true });
+    assert.equal(farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY)?.state, "stopped");
+    assert.equal(farm.registry.findBySession("session-a")?.state, "running", "关闭只停 default，会话那台不动");
+
+    const shot = await a.screenshot(640);
+    assert.equal(shot.ok, true, shot.ok ? "" : shot.error);
+    const reply = await a.guestCommandReply("cdp-status" as never, {});
+    assert.equal(reply.ok, true);
+    assert.deepEqual(lanes.get(aId)?.calls, ["screenshot:800", "screenshot:640", "guestCommandReply:cdp-status"]);
+    assert.deepEqual(lanes.get(defaultId)?.calls, [], "default 那台没收到 A 的动作");
+    await runtime.dispose();
+  });
+
+  it("默认额度 = default + 两个会话：三台各归其位，第二个会话不再被 instance-limit 拒", async () => {
+    const { farm, lanes } = fakeFarm({ maxInstances: SANDBOX_MAX_INSTANCES_DEFAULT });
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.start(), { ok: true });
+    const shotA = await runtime.forSession("session-a").screenshot(640);
+    const shotB = await runtime.forSession("session-b").screenshot(641);
+    assert.equal(shotA.ok, true, shotA.ok ? "" : shotA.error);
+    assert.equal(shotB.ok, true, shotB.ok ? "" : shotB.error);
+
+    const ids = [
+      instanceOf(farm, MICROSANDBOX_DEFAULT_SESSION_KEY),
+      instanceOf(farm, "session-a"),
+      instanceOf(farm, "session-b"),
+    ];
+    const [defaultId, aId, bId] = ids;
+    assert.equal(ids.every((id) => id !== ""), true, "三台都要真建出来");
+    assert.equal(new Set(ids).size, 3, "default / A / B 各一台，不共用");
+    assert.deepEqual(lanes.get(aId ?? "")?.calls, ["screenshot:640"]);
+    assert.deepEqual(lanes.get(bId ?? "")?.calls, ["screenshot:641"]);
+    assert.notEqual(defaultId, aId);
+    await runtime.dispose();
+  });
+
+  it("同一会话连续两次取车道：同一个实例、只启动一次（不多克隆）", async () => {
+    const { farm, lanes, starts } = fakeFarm();
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    await runtime.forSession("session-a").screenshot(640);
+    await runtime.forSession("session-a").screenshot(641);
+    assert.equal(lanes.size, 1, "只有一台实例");
+    const aId = instanceOf(farm, "session-a");
+    assert.equal(starts.get(aId), 1, "在跑就复用，不重复启动");
+    assert.deepEqual(lanes.get(aId)?.calls, ["screenshot:640", "screenshot:641"]);
+    await runtime.dispose();
   });
 });

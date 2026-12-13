@@ -27,6 +27,16 @@ describe("sandboxAdmission", () => {
     assert.equal(SANDBOX_INSTANCE_BYTES, (SANDBOX_INSTANCE_RAM_MB + SANDBOX_INSTANCE_OVERHEAD_MB) * 1024 ** 2);
   });
 
+  it("默认额度 = 设置页那台 + 两个会话：已有 2 台时第 3 台放行，已有 3 台时第 4 台拒", () => {
+    const memory = { totalBytes: 64 * GB, availableBytes: 60 * GB };
+    const third = sandboxAdmission({ instances: 2, memory });
+    assert.equal(third.ok, true, "default + A + B 三台里第三台必须能建（PR3 验收的场景）");
+    if (third.ok) assert.equal(third.facts.maxInstances, SANDBOX_MAX_INSTANCES_DEFAULT);
+    const fourth = sandboxAdmission({ instances: SANDBOX_MAX_INSTANCES_DEFAULT, memory });
+    assert.equal(fourth.ok, false);
+    if (!fourth.ok) assert.equal(fourth.code, "instance-limit");
+  });
+
   it("台数到顶：instance-limit（内存再宽裕也拒）", () => {
     const admission = sandboxAdmission({
       instances: SANDBOX_MAX_INSTANCES_DEFAULT,

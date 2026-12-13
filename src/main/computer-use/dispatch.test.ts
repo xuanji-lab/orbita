@@ -11,6 +11,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createComputerUseDispatcher } from "./dispatch.ts";
+import { createBrowserRouteGate } from "./browser-route.ts";
 import { createComputerUseLease, type LeaseClock } from "./lease.ts";
 import { COMPUTER_USE_DESKTOP_KEY, sessionDesktopKey } from "../../shared/computer-use.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
@@ -420,5 +421,65 @@ describe("接线：回执出口的语言闸", () => {
     } finally {
       setComputerUseUiLanguage("zh");
     }
+  });
+});
+
+describe("接线：浏览器路由门（PR3-3）", () => {
+  function routed(titles: Record<string, string> = {}) {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    const gate = createBrowserRouteGate();
+    const calls: string[] = [];
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: titled(titles),
+      claimBrowserRoute: (sessionId, route) => gate.claim(sessionId, route),
+      runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`pixels:${sessionId}`);
+        return { ok: true, text: "点完了" };
+      },
+      runBrowser: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`browser:${sessionId}`);
+        return { ok: true, text: "页面打开了" };
+      },
+    });
+    return { clock, lease, gate, dispatcher, calls };
+  }
+
+  test("session 已经选了内置浏览器：sandbox_* 回原因句、不取租约、不下发", async () => {
+    const { gate, dispatcher, calls, lease } = routed({ A: "任务甲" });
+    gate.claim("A", "embedded");
+    const outcome = await dispatcher.dispatch("A", NAVIGATE);
+    assert.equal(outcome.ok, false);
+    const message = outcome.ok === false ? outcome.error : "";
+    assert.match(message, /内置浏览器/);
+    assert.match(message, /隔离浏览器/);
+    assert.deepEqual(calls, [], "冲突时一条命令都不该下发");
+    // 门在取租约之前：这个会话没有留下任何租约
+    assert.equal(lease.owner("browser:A"), null);
+  });
+
+  test("同一会话第二次 sandbox_* 照常放行（幂等，不因为门而变慢）", async () => {
+    const { dispatcher, calls } = routed({ A: "任务甲" });
+    const first = await dispatcher.dispatch("A", NAVIGATE);
+    const second = await dispatcher.dispatch("A", NAVIGATE);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.deepEqual(calls, ["browser:A", "browser:A"]);
+  });
+
+  test("会话之间互不影响：A 选了 sandbox，B 的 sandbox_* 还是照常", async () => {
+    const { dispatcher, calls } = routed({ A: "甲", B: "乙" });
+    await dispatcher.dispatch("A", NAVIGATE);
+    await dispatcher.dispatch("B", NAVIGATE);
+    assert.deepEqual(calls, ["browser:A", "browser:B"]);
+  });
+
+  test("像素动作不经过浏览器路由门（它们属于隔离桌面，不属于浏览器选择）", async () => {
+    const { gate, dispatcher, calls } = routed();
+    gate.claim("A", "sandbox");
+    const outcome = await dispatcher.dispatch("A", SCREENSHOT);
+    assert.equal(outcome.ok, true);
+    assert.deepEqual(calls, ["pixels:A"]);
   });
 });

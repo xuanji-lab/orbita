@@ -47,6 +47,19 @@ export type ComputerUseUiAction =
   | "pixels"
   | "browser";
 
+/**
+ * 浏览器路由门里两个后端的名字（只用于把原因码翻成人话）。
+ * 键是 `BrowserRoute`（main/computer-use/browser-route.ts）；这里不 import 它——shared 不引主进程。
+ */
+const BROWSER_ROUTE_ZH: Record<string, string> = {
+  embedded: "内置浏览器",
+  sandbox: "隔离浏览器",
+};
+const BROWSER_ROUTE_EN: Record<string, string> = {
+  embedded: "the built-in browser",
+  sandbox: "the isolated browser",
+};
+
 export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   // ── 动作名词（拼进「没有在运行」那类句子）──────────────────────────────
   /** 「…不可用」里的那个动作（`screenshot` → 截图 / take a screenshot） */
@@ -105,6 +118,11 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   sandboxStoppingHint: string;
   sandboxErrorStateHint: string;
   sandboxNotImplemented: string;
+  /**
+   * PR3 的浏览器路由门：这个会话这一轮已经选了另一个浏览器后端，这次调用没有执行。
+   * chosen / requested 是后端名（`embedded` = 内置浏览器，`sandbox` = 隔离浏览器）。
+   */
+  browserRouteConflict(chosen: string, requested: string): string;
 
   // ── 隔离会话（isolation-session.ts）─────────────────────────────────
   isolationStartingOrStopping: string;
@@ -428,6 +446,11 @@ const ZH: ComputerUseBaseTexts = {
     "隔离桌面处于错误状态、没有在运行——这次命令没有执行。先去「设置 › 电脑使用」里" +
     "点停止复位、再启动；起不来时看设置页那几行提示",
   sandboxNotImplemented: "这个隔离后端还没接上（P3-2 才实现）",
+  browserRouteConflict: (chosen, requested) =>
+    `这个会话这一轮已经选了「${BROWSER_ROUTE_ZH[chosen] ?? chosen}」作为浏览器后端，` +
+    `不再切换到「${BROWSER_ROUTE_ZH[requested] ?? requested}」——这次调用没有执行。` +
+    "可信网页用内置浏览器（browser_*），不可信网页用隔离浏览器（sandbox_*），一次任务只用一个；" +
+    "要换后端请新开一个会话（或等这一轮任务结束）。",
 
   isolationStartingOrStopping: "隔离会话正在启动或停止中，等它结束再试",
   isolationBridgeNoAnnouncement: "隔离会话起来了，但桥没有通告（等 bridge.json 超时）——看会话里的 bridge.log",
@@ -770,6 +793,11 @@ const EN: ComputerUseBaseTexts = {
     "Computer use, press Stop to reset it, then start it again; if it will not start, read the notes on that " +
     "settings page",
   sandboxNotImplemented: "This isolation backend is not connected yet (it lands in P3-2)",
+  browserRouteConflict: (chosen, requested) =>
+    `This session already picked ${BROWSER_ROUTE_EN[chosen] ?? chosen} as its browser for this task, so it will ` +
+    `not switch to ${BROWSER_ROUTE_EN[requested] ?? requested} — this call did not run. ` +
+    "Use the built-in browser (browser_*) for trusted pages and the isolated browser (sandbox_*) for untrusted " +
+    "ones; one task uses one backend. To switch, open a new session (or finish this task first).",
 
   isolationStartingOrStopping: "The isolated session is starting or stopping; try again once it has finished",
   isolationBridgeNoAnnouncement:
