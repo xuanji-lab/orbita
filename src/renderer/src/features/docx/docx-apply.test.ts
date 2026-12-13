@@ -57,6 +57,7 @@ describe("pickOccurrence", () => {
 
 import { schema } from "@stll/folio-core/prosemirror/schema";
 import { createFolioAIEditSnapshot, hashFolioAIBlockText } from "@stll/folio-core/ai-edits";
+import type { Node } from "prosemirror-model";
 import type { DocxEditorRef } from "@stll/folio-react";
 import type { DocxAgentEditRequest, DocxAnchor } from "@shared/docx";
 import { applyDocxEdit } from "./docx-apply.ts";
@@ -66,11 +67,60 @@ const docType = schema.nodes["doc"];
 const PARAGRAPH_ID = "AAAA1111";
 const BLOCK_TEXT = "今天我去了公园，流域出了结果。";
 
+function makeParagraph(paraId: string, text: string): Node {
+  if (paragraphType === undefined) throw new Error("folio schema 变了");
+  return paragraphType.create({ paraId }, [schema.text(text)]);
+}
+
+/** 多段文档：第 i 段的 paraId 由 i 生成，文字由调用方给 */
+function makeDoc(count: number, textAt: (index: number) => string): { doc: Node; paraIds: string[] } {
+  if (docType === undefined || paragraphType === undefined) throw new Error("folio schema 变了");
+  const paraIds: string[] = [];
+  const paragraphs: Node[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const paraId = i.toString(16).toUpperCase().padStart(8, "0");
+    paraIds.push(paraId);
+    paragraphs.push(makeParagraph(paraId, textAt(i)));
+  }
+  return { doc: docType.create(null, paragraphs), paraIds };
+}
+
 /** 一份只有一个段落的文档 + 它的快照 */
 function fixture(): { doc: unknown; snapshot: unknown } {
   if (paragraphType === undefined || docType === undefined) throw new Error("folio schema 变了");
   const doc = docType.create(null, [paragraphType.create({ paraId: PARAGRAPH_ID }, [schema.text(BLOCK_TEXT)])]);
   return { doc, snapshot: createFolioAIEditSnapshot(doc) };
+}
+
+interface TraversalStats {
+  /** `doc.descendants`（全文遍历）被调用了几次 */
+  calls: number;
+  /** 这些遍历一共访问了多少个节点 */
+  visits: number;
+}
+
+/**
+ * 包一层 `doc.descendants` 来数全文遍历。节点本身不变：`nodeAt` / 子节点都还是真节点，
+ * 所以 `applyDocxEdit` 的行为不受影响。P0-3 靠它做结构性断言，而不是只看耗时。
+ */
+function countingDoc(doc: Node): { doc: Node; stats: TraversalStats } {
+  const stats: TraversalStats = { calls: 0, visits: 0 };
+  const wrapped = new Proxy(doc, {
+    get(target, prop) {
+      if (prop === "descendants") {
+        return (callback: (node: Node, pos: number) => boolean | void): void => {
+          stats.calls += 1;
+          target.descendants((node, pos) => {
+            stats.visits += 1;
+            return callback(node, pos);
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+  return { doc: wrapped, stats };
 }
 
 /** 假编辑器：只实现 applyDocxEdit 用到的那几处；`applied` 记下引擎被调用过几次 */
@@ -223,5 +273,82 @@ describe("锚点字段整个缺省（RV-R1a）", () => {
     const outcome = applyDocxEdit({ ref, author: "张三" }, request({ anchor, find: undefined as unknown as string }));
     assert.equal(outcome.ok, true);
     assert.equal(applied.length, 1);
+  });
+});
+
+/* ── 全文降级定位（只给 find）：正确性 + 线性 ─────────────────────────────
+ *
+ * 只给 find 时走 resolveRange 分支③。三件事不能用「看起来快」代替：
+ *   1. 唯一命中写到正确的块，多处命中拒绝（绝不猜）；
+ *   2. 20,000 段仍要在 100 ms 内完成（O(n²) 版本在这里是秒级）；
+ *   3. 全文遍历次数与块数无关，总访问节点数随块数线性（结构性，不靠计时）。
+ */
+
+describe("全文降级定位（只给 find）", () => {
+  const UNIQUE = "只在这一段出现的流域结论句。";
+
+  it("P0-1 唯一命中：定位到正确块并写入", () => {
+    const { doc, paraIds } = makeDoc(5, (i) => (i === 3 ? `第 ${i} 段：${UNIQUE}` : `第 ${i} 段：普通文字。`));
+    const snapshot = createFolioAIEditSnapshot(doc);
+    const { ref, applied } = fakeRef(doc, snapshot);
+    const outcome = applyDocxEdit({ ref, author: "张三" }, request({ find: UNIQUE }));
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.ok === true ? outcome.groups[0]?.blockId : "", paraIds[3]);
+    assert.equal(outcome.ok === true ? outcome.groups[0]?.before : "", UNIQUE);
+    assert.equal(outcome.ok === true ? outcome.groups[0]?.reanchored : false, true);
+    assert.equal(applied.length, 1);
+  });
+
+  it("P0-1 多处命中：拒绝，一条 op 都不交给引擎", () => {
+    const { doc } = makeDoc(6, (i) => (i === 1 || i === 4 ? `第 ${i} 段：${UNIQUE}` : `第 ${i} 段：普通文字。`));
+    const snapshot = createFolioAIEditSnapshot(doc);
+    const { ref, applied } = fakeRef(doc, snapshot);
+    const outcome = applyDocxEdit({ ref, author: "张三" }, request({ find: UNIQUE }));
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok === false ? outcome.reason : "", "stale");
+    assert.match(outcome.ok === false ? outcome.error : "", /不止一次/);
+    assert.deepEqual(applied, []);
+  });
+
+  it("P0-3 全文遍历次数与块数无关，总访问节点数线性增长", () => {
+    const run = (count: number): { stats: TraversalStats; hits: number } => {
+      // 唯一命中放在最后一段：逼着降级查找扫完全文，不能提前收工
+      const { doc } = makeDoc(count, (i) => (i === count - 1 ? `末段：${UNIQUE}` : `第 ${i} 段：普通文字。`));
+      const snapshot = createFolioAIEditSnapshot(doc);
+      const counted = countingDoc(doc);
+      const { ref } = fakeRef(counted.doc, snapshot);
+      const outcome = applyDocxEdit({ ref, author: "张三" }, request({ find: UNIQUE }));
+      assert.equal(outcome.ok, true);
+      return { stats: counted.stats, hits: outcome.ok === true ? outcome.groups.length : 0 };
+    };
+    const small = run(200);
+    const big = run(20_000);
+    assert.equal(small.hits, 1);
+    assert.equal(big.hits, 1);
+    // 结构：全文只遍历少数几次（旧实现对每个块各扫一遍，这里是 20,000 次）
+    assert.ok(small.stats.calls <= 2, `200 段的全文遍历次数：${small.stats.calls}`);
+    assert.equal(big.stats.calls, small.stats.calls, "全文遍历次数不能随块数增长");
+    // 结构：访问节点数 ≤ 每段 3 个节点（段落 + 文字 + 余量），不是 n²
+    assert.ok(big.stats.visits <= 3 * 20_000 + 10, `20,000 段的遍历访问节点数：${big.stats.visits}`);
+    assert.ok(small.stats.visits <= 3 * 200 + 10, `200 段的遍历访问节点数：${small.stats.visits}`);
+  });
+
+  it("P0-2 20,000 段只给 find：applyDocxEdit 定位低于 100 ms", (t) => {
+    const { doc, paraIds } = makeDoc(20_000, (i) => (i === 19_999 ? `末段：${UNIQUE}` : `第 ${i} 段：这一段的普通文字，用来把全文撑到两万段。`));
+    const snapshot = createFolioAIEditSnapshot(doc);
+    const { ref } = fakeRef(doc, snapshot);
+    const samples: number[] = [];
+    let last: ReturnType<typeof applyDocxEdit> | null = null;
+    for (let round = 0; round < 3; round += 1) {
+      const started = performance.now();
+      last = applyDocxEdit({ ref, author: "张三" }, request({ find: UNIQUE }));
+      samples.push(performance.now() - started);
+    }
+    assert.equal(last?.ok, true);
+    assert.equal(last?.ok === true ? last.groups[0]?.blockId : "", paraIds[19_999]);
+    // 取 3 次的最好成绩：机器抖动（杀毒 / GC）不该单独判失败；O(n²) 版本是秒级，怎么取都过不了
+    const best = Math.min(...samples);
+    t.diagnostic(`20,000 段只给 find：${samples.map((s) => s.toFixed(1)).join(" / ")} ms`);
+    assert.ok(best < 100, `20,000 段只给 find 的最快一次：${best.toFixed(1)} ms（3 次：${samples.map((s) => s.toFixed(1)).join(" / ")} ms）`);
   });
 });
