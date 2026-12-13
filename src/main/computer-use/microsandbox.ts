@@ -108,15 +108,26 @@ export interface MicrosandboxProviderDeps {
   readyTimeoutMs?: number;
   /** 读 guest 桥 token 的上限（缺省 20s；测试可缩短） */
   bridgeTokenTimeoutMs?: number;
+  /** 等第一张可用截图（含重试）的上限（缺省 45s；测试可缩短） */
+  shotTimeoutMs?: number;
+  /** 第一张截图失败/全黑时的重试间隔（缺省 500ms；测试可缩短） */
+  shotRetryDelayMs?: number;
   /** 启动失败时是否删除实例（缺省 true；测试可关掉以检查清理调用） */
   removeOnStartFailure?: boolean;
   memMiB?: number;
   smp?: number;
+  /**
+   * 固定的实例身份（PR2 的 Farm 预先分配名字与宿主端口后传进来；不传就自己生成）。
+   * 为什么要从外面给：名字与端口要先写进 Registry 再创建——崩在两者之间时，
+   * 下一次启动才能按名字对账，而不是再建一台。
+   */
+  instance?: MicrosandboxInstanceRef;
 }
 
 interface RunningInstance {
   ref: MicrosandboxInstanceRef;
-  manifest: MicrosandboxTemplateManifest;
+  /** 创建时用的模板；接管来的实例是 null（下次 start 会现读 manifest） */
+  manifest: MicrosandboxTemplateManifest | null;
 }
 
 export class MicrosandboxSandboxProvider implements SandboxProvider {
@@ -131,6 +142,8 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
   #bridge: MicrosandboxBridge | null = null;
   #viewer: MicrosandboxViewerProxy | null = null;
   #screen: { width: number; height: number } | null = null;
+  /** 接管的实例本来就在跑：下一次 start 不重跑 start-desktop（会起第二套 Xvfb），先重连 */
+  #adoptedRunning = false;
   #version = "unknown";
   readonly #listeners: Array<(status: SandboxStatus) => void> = [];
 
@@ -165,11 +178,12 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
    */
   async createFromTemplate(): Promise<MicrosandboxInstanceRef> {
     const manifest = this.#manifest();
-    const bridgePort = await this.#pickPort();
-    let viewerPort = await this.#pickPort();
+    const fixed = this.#deps.instance;
+    const bridgePort = fixed?.bridgePort ?? (await this.#pickPort());
+    let viewerPort = fixed?.viewerPort ?? (await this.#pickPort());
     // 两次 listen(0) 可能拿回同一个临时端口；两个 hostfwd 不能撞。
     while (viewerPort === bridgePort) viewerPort = await this.#pickPort();
-    const name = (this.#deps.instanceName ?? defaultInstanceName)();
+    const name = fixed?.name ?? (this.#deps.instanceName ?? defaultInstanceName)();
     const created = await this.#runner.run(
       [
         "create",
@@ -228,19 +242,33 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
 
     this.#setState({ state: "starting", startedAt: Date.now(), backend: "microsandbox" });
     let ref: MicrosandboxInstanceRef | null = this.#instance?.ref ?? null;
+    /** 本轮 start 是否**刚克隆**了这台实例：只有它能自清理 remove，已存在的只停不删 */
+    let createdThisAttempt = false;
     try {
       if (ref === null) {
         ref = await this.createFromTemplate();
+        createdThisAttempt = true;
         this.#instance = { ref, manifest };
+        const boot = await this.#runner.run(
+          ["exec", ref.name, "--", "/bin/sh", "-c", "/opt/orbita/start-desktop.sh"],
+          { timeoutMs: 120_000 },
+        );
+        if (!boot.ok) throw new Error(microsandboxError("start-desktop", boot.stderr || boot.stdout));
+      } else if (this.#adoptedRunning) {
+        /**
+         * 接管一台**本来就在跑**的实例（应用崩溃 / 重启后的孤儿 adopt）：
+         * 桌面栈与 guest 桥都已经在跑，再执行一次 start-desktop 会起第二套 Xvfb。
+         * 先拿现成的 token 试一次 health；桥不通（比如上轮桌面栈自己挂了）才补启动脚本。
+         */
+        this.#adoptedRunning = false;
+        const incumbent = await this.#existingBridge(ref);
+        if (incumbent !== null) this.#bridge = incumbent;
+        else await this.#bootDesktop(ref);
       } else {
         const started = await this.#runner.run(["start", ref.name], { timeoutMs: 120_000 });
         if (!started.ok) throw new Error(microsandboxError("start", started.stderr || started.stdout));
+        await this.#bootDesktop(ref);
       }
-      const boot = await this.#runner.run(
-        ["exec", ref.name, "--", "/bin/sh", "-c", "/opt/orbita/start-desktop.sh"],
-        { timeoutMs: 120_000 },
-      );
-      if (!boot.ok) throw new Error(microsandboxError("start-desktop", boot.stderr || boot.stdout));
       // 桥每次启动现生成 token；先读到它，health 才过得去（旧模板不写 token = 如实拒绝）。
       const token = await this.#readBridgeToken(ref.name);
       this.#bridge = (
@@ -248,19 +276,7 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
         ((port: number, bridgeToken: string) => new MicrosandboxBridgeClient({ port, token: bridgeToken }))
       )(ref.bridgePort, token);
       await this.#waitForBridge();
-      const shot = await this.#bridge.screenshot();
-      if (!shot.ok) throw new Error(cuTexts().msbShotFailed(shot.error));
-      const width = intField(shot.body["width"]);
-      const height = intField(shot.body["height"]);
-      const ratio = numberField(shot.body["nonblack_ratio"]);
-      const mean = numberField(shot.body["mean_luma"]);
-      if (width === null || height === null || ratio === null || mean === null) {
-        throw new Error(cuTexts().msbShotShape);
-      }
-      if (mean <= 8 || ratio <= 0.01) {
-        throw new Error(cuTexts().msbShotBlack(String(mean), String(ratio)));
-      }
-      this.#screen = { width, height };
+      this.#screen = await this.#waitForFirstShot();
       this.#setState({
         state: "running",
         startedAt: Date.now(),
@@ -272,15 +288,33 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
       const message = cause instanceof Error ? cause.message : String(cause);
       console.warn(`[computer-use] microsandbox 启动失败：${message}`);
       if (ref !== null) {
-        if (this.#deps.removeOnStartFailure !== false) await this.#destroyInstance(ref.name);
-        else await this.#stopInstance(ref);
+        /**
+         * 自清理只针对**本轮 start 刚克隆的半成品**；已存在的实例（接管 / stop 后恢复）是
+         * 用户的数据，失败时只停并保留磁盘，绝不 remove（真机曾把 stopped 实例连同磁盘删掉）。
+         * 不是本轮创建的失败也保留 `#instance`：直接重试还复用这台，不会再克隆一台。
+         */
+        if (createdThisAttempt && this.#deps.removeOnStartFailure !== false) {
+          await this.#destroyInstance(ref.name).catch(() => undefined);
+          this.#instance = null;
+        } else {
+          await this.#stopInstance(ref).catch(() => undefined);
+        }
       }
-      this.#instance = null;
       this.#bridge = null;
       this.#screen = null;
       this.#setState({ state: "error", message, backend: "microsandbox" });
       return { ok: false, error: message };
     }
+  }
+
+  /**
+   * 接管一台已经存在的实例（崩溃恢复 / 孤儿 adopt）。
+   * `running` 表示调用方已经从 `msb list` 读到它正在跑：下一次 start() 不重新 clone，
+   * 也不重跑 start-desktop（那会起第二套 Xvfb），只重连 guest 桥；桥不通时再补一次启动脚本。
+   */
+  adoptInstance(ref: MicrosandboxInstanceRef, options: { running: boolean } = { running: false }): void {
+    this.#instance = { ref, manifest: null };
+    this.#adoptedRunning = options.running;
   }
 
   async stop(): Promise<ComputerUseStopResult> {
@@ -676,6 +710,41 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
     throw new Error(cuTexts().msbBridgeTokenMissing(lastError));
   }
 
+  /** 单次尝试读 guest 桥 token（不做等待）。读不到 = null，不抛 */
+  async #tryReadBridgeToken(name: string): Promise<string | null> {
+    const read = await this.#runner
+      .run(["exec", name, "--", "/bin/sh", "-c", `cat ${MICROSANDBOX_BRIDGE_TOKEN_PATH}`], { timeoutMs: 15_000 })
+      .catch(() => null);
+    if (read === null || !read.ok) return null;
+    const token = read.stdout.trim();
+    return /^[A-Za-z0-9_-]{16,128}$/.test(token) ? token : null;
+  }
+
+  /**
+   * 接管一台本来就在跑的实例：拿现成 token 试一次 health。
+   * 成功返回可用的 bridge；失败（没 token / 桥不通）返回 null，由调用方补启动脚本。
+   */
+  async #existingBridge(ref: MicrosandboxInstanceRef): Promise<MicrosandboxBridge | null> {
+    const token = await this.#tryReadBridgeToken(ref.name);
+    if (token === null) return null;
+    const bridge = (
+      this.#deps.bridgeFor ??
+      ((port: number, bridgeToken: string) => new MicrosandboxBridgeClient({ port, token: bridgeToken }))
+    )(ref.bridgePort, token);
+    const health = await bridge.health().catch(() => null);
+    if (health === null || !health.ok || health.body["ok"] !== true) return null;
+    return bridge;
+  }
+
+  /** 在 guest 里起桌面栈（Xvfb/openbox/Chromium/x11vnc/bridge） */
+  async #bootDesktop(ref: MicrosandboxInstanceRef): Promise<void> {
+    const boot = await this.#runner.run(
+      ["exec", ref.name, "--", "/bin/sh", "-c", "/opt/orbita/start-desktop.sh"],
+      { timeoutMs: 120_000 },
+    );
+    if (!boot.ok) throw new Error(microsandboxError("start-desktop", boot.stderr || boot.stdout));
+  }
+
   async #waitForBridge(): Promise<void> {
     const bridge = this.#bridge;
     if (bridge === null) throw new Error(cuTexts().msbBridgeMissing);
@@ -692,6 +761,39 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
       await sleep(400);
     }
     throw new Error(cuTexts().msbBridgeNotReady(lastError));
+  }
+
+  /**
+   * 等第一张可用截图（PR2 真机：stop→start 恢复时 Xvfb/maim 比 bridge health 慢半拍，
+   * 偶发 `maim failed`）。截图失败 / 回执缺字段 / 全黑都做**有界重试**，
+   * 超过 `shotTimeoutMs` 才判启动失败——不能第一次 maim 失败就把恢复判死。
+   */
+  async #waitForFirstShot(): Promise<{ width: number; height: number }> {
+    const bridge = this.#bridge;
+    if (bridge === null) throw new Error(cuTexts().msbBridgeMissing);
+    const deadline = Date.now() + (this.#deps.shotTimeoutMs ?? 45_000);
+    const retryDelayMs = Math.max(0, this.#deps.shotRetryDelayMs ?? 500);
+    let lastError = cuTexts().msbShotFailed(cuTexts().msbBridgeNoReply);
+    while (true) {
+      const shot = await bridge.screenshot();
+      if (shot.ok) {
+        const width = intField(shot.body["width"]);
+        const height = intField(shot.body["height"]);
+        const ratio = numberField(shot.body["nonblack_ratio"]);
+        const mean = numberField(shot.body["mean_luma"]);
+        if (width === null || height === null || ratio === null || mean === null) {
+          lastError = cuTexts().msbShotShape;
+        } else if (mean <= 8 || ratio <= 0.01) {
+          lastError = cuTexts().msbShotBlack(String(mean), String(ratio));
+        } else {
+          return { width, height };
+        }
+      } else {
+        lastError = cuTexts().msbShotFailed(shot.error);
+      }
+      if (Date.now() >= deadline) throw new Error(lastError);
+      await sleep(retryDelayMs);
+    }
   }
 
   async #stopInstance(ref: MicrosandboxInstanceRef): Promise<void> {

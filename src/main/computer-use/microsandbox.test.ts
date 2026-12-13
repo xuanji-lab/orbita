@@ -24,6 +24,8 @@ interface Harness {
   inputs: Record<string, unknown>[];
   cdpCalls: Array<{ command: string; fields: Record<string, unknown>; timeoutMs?: number }>;
   states: SandboxState[];
+  /** 每次 bridge.screenshot 实际走到的模式（按序），用来断言重试次数 */
+  shots: Array<"ok" | "fail" | "black">;
 }
 
 const manifest: TemplateReadResult = {
@@ -90,6 +92,11 @@ interface HarnessOptions {
   probe?: MicrosandboxProbe;
   /** 桥不在 guest 写 token（旧模板）：host 读 token 一直失败 */
   tokenMissing?: boolean;
+  /**
+   * 每次 bridge.screenshot 的行为（按序消费；用完后沿用最后一项，缺省按 screenshotOk）。
+   * `fail` = guest 回 maim 失败；`black` = 全黑；`ok` = 可用桌面。
+   */
+  shotPlan?: Array<"ok" | "fail" | "black">;
   filesGet?: (relativePath: string) => { ok: true; status: number; body: Buffer } | { ok: false; status: number; error: string };
   cdpReply?: (command: string) => { ok: true; status: number; body: Record<string, unknown> } | { ok: false; status: number; error: string };
 }
@@ -100,6 +107,14 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
   const cdpCalls: Array<{ command: string; fields: Record<string, unknown>; timeoutMs?: number }> = [];
   const puts: Array<{ path: string; bytes: Buffer }> = [];
   const states: SandboxState[] = [];
+  const shots: Array<"ok" | "fail" | "black"> = [];
+  const nextShot = (): "ok" | "fail" | "black" => {
+    const plan = options.shotPlan;
+    if (plan === undefined || plan.length === 0) return options.screenshotOk === false ? "black" : "ok";
+    const mode = plan[Math.min(shots.length, plan.length - 1)] ?? "ok";
+    shots.push(mode);
+    return mode;
+  };
   const runner: MsbRunner = {
     async run(args) {
       calls.push([...args]);
@@ -116,7 +131,9 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
         : { ok: true, status: 200, body: { ok: true, bridge: "0.2.0-p1" } };
     },
     async screenshot() {
-      if (options.screenshotOk === false) {
+      const mode = nextShot();
+      if (mode === "fail") return { ok: false, status: 503, error: "maim failed" };
+      if (mode === "black") {
         return { ok: true, status: 200, body: { ok: true, width: 1280, height: 800, mean_luma: 1, nonblack_ratio: 0.001 } };
       }
       return {
@@ -169,9 +186,11 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
     instanceName: () => "orbita-test",
     readyTimeoutMs: 400,
     bridgeTokenTimeoutMs: 60,
+    shotTimeoutMs: 400,
+    shotRetryDelayMs: 5,
     onStatus: (status) => states.push(status.state),
   });
-  return { provider, calls, inputs, cdpCalls, puts, states };
+  return { provider, calls, inputs, cdpCalls, puts, states, shots };
 }
 
 describe("MicrosandboxSandboxProvider", () => {
@@ -262,6 +281,59 @@ describe("MicrosandboxSandboxProvider", () => {
     assert.equal(viewer.ok, true);
     if (viewer.ok) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:\d+\/vnc\.html\?.*ticket=/);
     await h.provider.stop();
+  });
+
+  it("接管一台在跑的实例：不 create、不重跑 start-desktop，直接重连桥", async () => {
+    const h = harness();
+    h.provider.adoptInstance({ name: "orbita-adopted", bridgePort: 50_011, viewerPort: 50_012 }, { running: true });
+    const started = await h.provider.start();
+    assert.equal(started.ok, true, started.ok ? "" : started.error);
+    assert.equal(h.calls.some((args) => args[0] === "create"), false);
+    assert.equal(h.calls.some((args) => args[0] === "start"), false);
+    assert.equal(
+      h.calls.some((args) => args[0] === "exec" && args.some((arg) => arg.includes("start-desktop.sh"))),
+      false,
+      "桌面栈已经在跑，不能再起第二套",
+    );
+    assert.equal(h.provider.status().state, "running");
+  });
+
+  it("接管来的实例启动失败：只停，不自清理 remove（那是用户的数据）", async () => {
+    const h = harness({ screenshotOk: false });
+    h.provider.adoptInstance({ name: "orbita-adopted", bridgePort: 50_013, viewerPort: 50_014 }, { running: false });
+    const started = await h.provider.start();
+    assert.equal(started.ok, false);
+    assert.equal(h.calls.some((args) => args[0] === "remove"), false);
+    assert.ok(h.calls.some((args) => args[0] === "stop" && args.includes("orbita-adopted")));
+  });
+
+  it("首张截图 maim 失败 → 有界重试后成功，不判启动失败", async () => {
+    const h = harness({ shotPlan: ["fail", "ok"] });
+    const started = await h.provider.start();
+    assert.equal(started.ok, true, started.ok ? "" : started.error);
+    assert.deepEqual(h.shots, ["fail", "ok"], "第一次失败应当重试到第二次成功");
+    assert.equal(h.calls.some((args) => args[0] === "remove"), false);
+    assert.equal(h.provider.status().state, "running");
+  });
+
+  it("stop→start 恢复：首张截图一直失败 → 只 stop（保留磁盘），不 remove，也不重新克隆", async () => {
+    const h = harness({ shotPlan: ["ok", "fail"] });
+    const first = await h.provider.start();
+    assert.equal(first.ok, true, first.ok ? "" : first.error);
+    const stopped = await h.provider.stop();
+    assert.equal(stopped.ok, true);
+    const removesBefore = h.calls.filter((args) => args[0] === "remove").length;
+    const again = await h.provider.start();
+    assert.equal(again.ok, false);
+    if (!again.ok) assert.match(again.error, /maim failed/);
+    assert.equal(
+      h.calls.filter((args) => args[0] === "remove").length,
+      removesBefore,
+      "已存在实例恢复失败只能 stop，绝不能 remove 掉保留磁盘的实例",
+    );
+    assert.equal(h.calls.filter((args) => args[0] === "create").length, 1, "恢复不该再克隆一台");
+    assert.ok(h.calls.some((args) => args[0] === "stop" && args.includes("orbita-test")));
+    assert.equal(h.provider.status().state, "error");
   });
 
   it("探测没通过 → 启动前就拒（回原因码，不叫 msb）", async () => {

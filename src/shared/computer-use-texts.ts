@@ -243,6 +243,12 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   msbGuestShotCommand: string;
   msbGuestShotBytes: string;
   msbViewerNotRunning: string;
+  /**
+   * PR2 实例操作失败（runtime 门面要一句能显示的句子；设置页的列表操作走原因码 + 事实，
+   * 不经过这里）。facts 里的键来自主进程：instances / maxInstances / availableBytes /
+   * reserveBytes / instanceBytes / instanceId / msbName / reason / stage。
+   */
+  msbFarmFailure(code: string, facts: Record<string, string>): string;
   msbBridgeMissing: string;
   msbBridgeNoReply: string;
   msbBridgeHealthNotOk: string;
@@ -590,6 +596,22 @@ const ZH: ComputerUseBaseTexts = {
   msbGuestShotCommand: "microsandbox 只有 cdp-shot 走截图兄弟文件通道",
   msbGuestShotBytes: "cdp-shot 回执缺少图片字节",
   msbViewerNotRunning: "microsandbox 没有在运行，先启动实例再打开 Viewer。",
+  msbFarmFailure: (code, facts) => {
+    const megabytes = (key: string): string => {
+      const value = Number(facts[key]);
+      return Number.isFinite(value) && value >= 0 ? `${Math.round(value / (1024 * 1024))} MB` : "?";
+    };
+    if (code === "instance-limit") {
+      return `已达实例上限（${facts["instances"] ?? "?"} / ${facts["maxInstances"] ?? "?"} 台）：先停止并销毁一台，或调高上限。`;
+    }
+    if (code === "insufficient-memory") {
+      return `宿主可用内存不足：可用 ${megabytes("availableBytes")}，预留 ${megabytes("reserveBytes")}，单实例需要 ${megabytes("instanceBytes")}。`;
+    }
+    if (code === "session-invalid") return "会话键不合法（空或过长），没有分配实例。";
+    if (code === "not-found") return `找不到这台实例（${facts["instanceId"] ?? facts["msbName"] ?? "?"}）。`;
+    const detail = facts["reason"] ?? facts["stage"] ?? "";
+    return `microsandbox 实例操作失败（${code}）：${detail}`.trim();
+  },
   msbBridgeMissing: "microsandbox 的 guest 桥客户端没有初始化",
   msbBridgeNoReply: "guest 桥未响应",
   msbBridgeHealthNotOk: "guest 桥的 health 没有回 ok",
@@ -946,6 +968,22 @@ const EN: ComputerUseBaseTexts = {
   msbGuestShotCommand: "microsandbox only routes cdp-shot through the screenshot side channel",
   msbGuestShotBytes: "The cdp-shot reply is missing the image bytes",
   msbViewerNotRunning: "microsandbox is not running; start the instance before opening the Viewer.",
+  msbFarmFailure: (code, facts) => {
+    const megabytes = (key: string): string => {
+      const value = Number(facts[key]);
+      return Number.isFinite(value) && value >= 0 ? `${Math.round(value / (1024 * 1024))} MB` : "?";
+    };
+    if (code === "instance-limit") {
+      return `The instance limit is reached (${facts["instances"] ?? "?"} / ${facts["maxInstances"] ?? "?"}): stop and destroy one first, or raise the limit.`;
+    }
+    if (code === "insufficient-memory") {
+      return `Not enough free host memory: ${megabytes("availableBytes")} available, ${megabytes("reserveBytes")} reserved, ${megabytes("instanceBytes")} needed per instance.`;
+    }
+    if (code === "session-invalid") return "The session key is invalid (empty or too long); no instance was allocated.";
+    if (code === "not-found") return `This instance was not found (${facts["instanceId"] ?? facts["msbName"] ?? "?"}).`;
+    const detail = facts["reason"] ?? facts["stage"] ?? "";
+    return `microsandbox instance operation failed (${code}): ${detail}`.trim();
+  },
   msbBridgeMissing: "The microsandbox guest bridge client was not initialised",
   msbBridgeNoReply: "the guest bridge did not reply",
   msbBridgeHealthNotOk: "the guest bridge health reply did not say ok",

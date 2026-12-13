@@ -101,6 +101,26 @@ export const computerUseChannels = {
    * 只有 microsandbox 后端实现了它，其余后端回一条明确的原因。
    */
   computerUseViewer: "computer-use:viewer",
+  /**
+   * 实例列表（PR2）：Registry 里的每台微 VM + 当前准入事实 + 对账时间。
+   * 只读；设置页挂载时问一次、每次实例操作后再问一次。
+   */
+  computerUseInstances: "computer-use:instances",
+  /**
+   * 为一条会话键分配实例（sessionId 由调用方给；主会话与子会话是否共享由调用方决定）。
+   * 同一 sessionId 幂等：已有实例就复用它，不重复克隆。
+   */
+  computerUseInstanceCreate: "computer-use:instance-create",
+  /** 停止一台实例（保留磁盘）。 */
+  computerUseInstanceStop: "computer-use:instance-stop",
+  /** 重置：销毁旧实例并从模板重建（磁盘清空）。 */
+  computerUseInstanceReset: "computer-use:instance-reset",
+  /** 销毁：停 + 删除实例与磁盘。 */
+  computerUseInstanceDestroy: "computer-use:instance-destroy",
+  /** 接管一台孤儿实例（msb 里有、Registry 里没有）。 */
+  computerUseInstanceAdopt: "computer-use:instance-adopt",
+  /** 打开某台实例的 Viewer（只有 running 的实例有）。 */
+  computerUseInstanceViewer: "computer-use:instance-viewer",
 } as const;
 
 export type ComputerUseChannel = (typeof computerUseChannels)[keyof typeof computerUseChannels];
@@ -174,6 +194,123 @@ export interface MicrosandboxProbe {
 export type ComputerUseViewerResult =
   | { ok: true; url: string; expiresAt: number }
   | { ok: false; error: string };
+
+// ── 每会话实例（PR2）：Registry 行、准入与操作回执 ───────────────────
+
+/**
+ * 实例在 Registry 里的状态。前五档是**生命周期**（主进程正在做什么），
+ * 后三档是**对账结果**：
+ *   orphan   msb 里有这台、Registry 里没有（或应用重启后失去内存态）——等用户 adopt 或 destroy
+ *   missing  Registry 有记录、msb 里已经没有这台（盘被手删 / remove 失败）
+ *   stopped  停着但磁盘还在（stop 的语义；与 destroy 相对）
+ *
+ * 为什么 stopped 与 orphan 分开：stopped 是「我们停的、记录还在、下一次 start 能接着用」；
+ * orphan 是「进程早没了、内存态丢了、要重新读 msb 才知道现状」——两者的下一步不同。
+ */
+export type SandboxInstanceState =
+  | "creating"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "stopped"
+  | "error"
+  | "orphan"
+  | "missing";
+
+/** 设置页实例列表的一行。字段是 Registry 的持久字段 + 内存里现算的 error。 */
+export interface SandboxInstanceRow {
+  instanceId: string;
+  /** 分配键：调用方给的会话 id（主会话/子会话是否共享由调用方决定） */
+  sessionId: string;
+  /** msb 里的实例名（停/删只按它） */
+  msbName: string;
+  /** 宿主侧 bridge 端口（127.0.0.1） */
+  hostPort: number;
+  /** 宿主侧 Viewer 端口（127.0.0.1） */
+  viewerPort: number;
+  state: SandboxInstanceState;
+  /** ISO 时间串，落盘原样 */
+  createdAt: string;
+  lastActive: string;
+  /** 建实例时用的模板（manifest.template）；换模板后重建会更新它 */
+  templateId: string;
+  /** 最近一次失败的原因（主进程的原文，只用于 error 行）；null = 没有 */
+  error: string | null;
+}
+
+/**
+ * 资源准入的事实。全部是原始数字（字节 / 台数），**不是文案**：
+ * 界面按自己的语言拼句子，主进程不替它说话。
+ */
+export interface SandboxAdmissionFacts {
+  /** 现在 Registry 里占着的台数（不含 missing） */
+  instances: number;
+  maxInstances: number;
+  /** 宿主物理内存总量 */
+  totalBytes: number;
+  /** 宿主当前可用物理内存 */
+  availableBytes: number;
+  /** 宿主预留：max(6GB, 25% total) */
+  reserveBytes: number;
+  /** 单实例要的字节数（RAM + 运行时开销） */
+  instanceBytes: number;
+}
+
+export type SandboxAdmissionReason = "instance-limit" | "insufficient-memory";
+
+/** 准入：能再建一台？不能时给原因码 + 上面那组事实。 */
+export type SandboxAdmission =
+  | { ok: true; facts: SandboxAdmissionFacts }
+  | { ok: false; code: SandboxAdmissionReason; facts: SandboxAdmissionFacts };
+
+/** 设置页一次问到的全部：实例行 + 现在还能不能再建 + 上次对账时间。 */
+export interface SandboxInstanceListResult {
+  instances: SandboxInstanceRow[];
+  admission: SandboxAdmission;
+  /** 启动对账的时间（毫秒）；null = 本次运行还没对过账 */
+  reconciledAt: number | null;
+}
+
+/**
+ * 实例操作失败的原因码。**主进程不回句子**：`facts` 只装可复核的事实
+ * （instanceId / state / msb 的原文尾部），renderer 按界面语言拼文案（见
+ * `features/settings/computer-use-view.ts` 的 `instanceFailureText`）。
+ */
+export type SandboxInstanceErrorCode =
+  | "feature-disabled"
+  | "session-invalid"
+  /** IPC 入参形状不对（空串 / 过长 / 类型不对）：不落到控制器 */
+  | "argument-invalid"
+  | "not-found"
+  | "instance-limit"
+  | "insufficient-memory"
+  | "start-failed"
+  | "stop-failed"
+  | "reset-failed"
+  | "destroy-failed"
+  | "adopt-failed"
+  | "viewer-unavailable";
+
+export type SandboxInstanceOpResult =
+  | { ok: true; row: SandboxInstanceRow }
+  | { ok: false; code: SandboxInstanceErrorCode; facts: Record<string, string> };
+
+/**
+ * 资源硬上限（PR2-4）。三个数字只在这里写一次：主进程准入与设置页文案读同一份。
+ *
+ * 为什么是 2 台 / 1536 MB / 512 MB 开销：Phase 0 实测单实例 guest 内存 343–383 MiB、
+ * 宿主 RSS 767–790 MB，两台并发 30 分钟稳定；这是「先能跑两台」的硬上限，不是调优结果。
+ * 暖池、自动扩缩容、公平调度都**不做**（计划 §9）。
+ */
+export const SANDBOX_MAX_INSTANCES_DEFAULT = 2;
+export const SANDBOX_INSTANCE_RAM_MB = 1536;
+export const SANDBOX_INSTANCE_OVERHEAD_MB = 512;
+/** 宿主预留的下限：6 GiB（与 25% 取大者） */
+export const SANDBOX_HOST_RESERVE_MIN_BYTES = 6 * 1024 ** 3;
+export const SANDBOX_HOST_RESERVE_RATIO = 0.25;
+
+/** 单实例准入要的字节数（RAM + 运行时开销） */
+export const SANDBOX_INSTANCE_BYTES = (SANDBOX_INSTANCE_RAM_MB + SANDBOX_INSTANCE_OVERHEAD_MB) * 1024 ** 2;
 
 // ── 协议常量（宿主与 guest 桥共用的数字/路径，改动即破坏两端）──────────────
 

@@ -18,6 +18,10 @@ import {
   type ComputerUseProbeResult,
   type ComputerUseScreenshotResult,
   type MicrosandboxProbe,
+  type SandboxAdmission,
+  type SandboxInstanceErrorCode,
+  type SandboxInstanceRow,
+  type SandboxInstanceState,
   type SandboxState,
   type SandboxStatus,
 } from "../../../../shared/computer-use.ts";
@@ -416,4 +420,143 @@ export function shotFromResult(result: ComputerUseScreenshotResult): ShotView {
 /** 截图元信息（机器事实）：原始桌面尺寸 + 拍摄时间。mono 字形由组件的样式管。 */
 export function shotMeta(width: number, height: number, takenAt: number, t: Messages): string {
   return `${width} × ${height} · ${t.time.dateTime(takenAt)}`;
+}
+
+// ── 每会话实例列表（PR2）─────────────────────────────────────────
+
+export interface SandboxInstanceStateVisual {
+  icon: IconName;
+  label: string;
+  /** CSS 变量名（设计系统：颜色是第二信号，tone 只装变量） */
+  tone: string;
+  spin: boolean;
+}
+
+/**
+ * 实例状态 → 图标 / 文字 / 色调。与主徽标（五态）分开：这里是八档，
+ * orphan / missing 是对账结果，不是生命周期迁移，文案必须说得出区别。
+ */
+export function instanceStateVisual(state: SandboxInstanceState, t: Messages): SandboxInstanceStateVisual {
+  const labels = t.computerUse.instanceStates;
+  switch (state) {
+    case "creating":
+      return { icon: "loader-circle", label: labels.creating, tone: "var(--color-text-secondary)", spin: true };
+    case "starting":
+      return { icon: "loader-circle", label: labels.starting, tone: "var(--color-text-secondary)", spin: true };
+    case "running":
+      return { icon: "monitor", label: labels.running, tone: "var(--color-accent)", spin: false };
+    case "stopping":
+      return { icon: "loader-circle", label: labels.stopping, tone: "var(--color-text-secondary)", spin: true };
+    case "stopped":
+      return { icon: "square", label: labels.stopped, tone: "var(--color-text-tertiary)", spin: false };
+    case "error":
+      return { icon: "triangle-alert", label: labels.error, tone: "var(--color-danger)", spin: false };
+    case "orphan":
+      return { icon: "circle-help", label: labels.orphan, tone: "var(--color-warning)", spin: false };
+    case "missing":
+      return { icon: "circle-off", label: labels.missing, tone: "var(--color-danger)", spin: false };
+  }
+}
+
+/** 接管来的实例没有用户会话键，用「接管自 <msb 名>」；普通实例显示分配键 */
+export function instanceRowTitle(row: SandboxInstanceRow, t: Messages): string {
+  if (row.sessionId.startsWith("adopted:")) return t.computerUse.instanceSessionAdopted(row.msbName);
+  if (row.sessionId === "") return row.msbName;
+  return row.sessionId;
+}
+
+/** 端口行：孤儿实例的端口要 inspect 才知道（列表里还没读过），别编一个 0 给用户看 */
+export function instanceRowInfo(row: SandboxInstanceRow, t: Messages): string {
+  if (row.hostPort <= 0 || row.viewerPort <= 0) return t.computerUse.instancePortsUnknown;
+  return t.computerUse.instancePorts(row.hostPort, row.viewerPort);
+}
+
+/** 字节 → MB（整数）；非数字给 0 */
+function megabytes(value: string | number): number {
+  const number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.round(number / (1024 * 1024)) : 0;
+}
+
+/** 准入一句话：还能建几台，或为什么不能建。 */
+export function instanceAdmissionLine(admission: SandboxAdmission, t: Messages): string {
+  if (admission.ok) return t.computerUse.instanceCapacity(admission.facts.instances, admission.facts.maxInstances);
+  if (admission.code === "instance-limit") {
+    return t.computerUse.instanceLimit(admission.facts.instances, admission.facts.maxInstances);
+  }
+  return t.computerUse.instanceMemoryShort(
+    megabytes(admission.facts.availableBytes),
+    megabytes(admission.facts.reserveBytes),
+    megabytes(admission.facts.instanceBytes),
+  );
+}
+
+/**
+ * 操作失败 → 一句界面语言的话。主进程只回原因码 + 事实（四层契约的纪律），
+ * 句子在这里按界面语言拼；`facts.reason` 只是主进程日志里的原文，附在括号里帮助排查。
+ */
+export function instanceFailureText(
+  failure: { code: SandboxInstanceErrorCode; facts: Record<string, string> },
+  t: Messages,
+): string {
+  const sentence = t.computerUse.instanceError[failure.code];
+  if (failure.code === "instance-limit") {
+    return t.computerUse.instanceLimit(
+      Number(failure.facts["instances"] ?? 0),
+      Number(failure.facts["maxInstances"] ?? 0),
+    );
+  }
+  if (failure.code === "insufficient-memory") {
+    return t.computerUse.instanceMemoryShort(
+      megabytes(failure.facts["availableBytes"] ?? 0),
+      megabytes(failure.facts["reserveBytes"] ?? 0),
+      megabytes(failure.facts["instanceBytes"] ?? 0),
+    );
+  }
+  const detail = failure.facts["reason"]?.trim() ?? "";
+  return detail === "" ? sentence : `${sentence}${t.computerUse.instanceDetail(detail)}`;
+}
+
+/**
+ * 实例列表错误条的生命周期（PR2 F3）。
+ *
+ * 操作失败的那句话必须活到用户**下一次操作开始**：操作后的刷新（pull）成功不能清它，
+ * 否则错误存在不超过一帧，用户只看到“按钮没反应”。刷新自己失败时换成刷新失败的话。
+ */
+export type InstanceErrorEvent =
+  | { kind: "operation-started" }
+  | { kind: "operation-failed"; text: string }
+  | { kind: "refresh-failed"; text: string }
+  | { kind: "refresh-succeeded" };
+
+export function instanceErrorAfter(current: string | null, event: InstanceErrorEvent): string | null {
+  switch (event.kind) {
+    case "operation-started":
+      return null;
+    case "operation-failed":
+    case "refresh-failed":
+      return event.text;
+    case "refresh-succeeded":
+      return current;
+  }
+}
+
+/** 这台实例的按钮可用性（与主进程语义同源：忙的档位不许再叠一个动作） */
+export interface SandboxInstanceActions {
+  canStop: boolean;
+  canReset: boolean;
+  canDestroy: boolean;
+  canViewer: boolean;
+  canAdopt: boolean;
+}
+
+export function instanceActions(row: SandboxInstanceRow): SandboxInstanceActions {
+  const busy = row.state === "creating" || row.state === "starting" || row.state === "stopping";
+  const orphan = row.state === "orphan";
+  return {
+    canStop: !busy && !orphan && row.state !== "missing",
+    canReset: !busy && !orphan && row.state !== "missing",
+    canDestroy: !busy,
+    canViewer: row.state === "running" && !orphan,
+    canAdopt: orphan,
+  };
 }

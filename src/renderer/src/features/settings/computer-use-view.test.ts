@@ -1,6 +1,17 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import type { ComputerUseProbeResult, ComputerUseScreenshotResult, MicrosandboxProbe, SandboxState } from "../../../../shared/computer-use.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  ComputerUseProbeResult,
+  ComputerUseScreenshotResult,
+  MicrosandboxProbe,
+  SandboxAdmission,
+  SandboxInstanceRow,
+  SandboxInstanceState,
+  SandboxState,
+} from "../../../../shared/computer-use.ts";
 import {
   COMPUTER_USE_BROWSER_CHOICES,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
@@ -32,6 +43,13 @@ import {
   sandboxStateInfoFor,
   stopConfirmFor,
   stoppingNoteFor,
+  instanceActions,
+  instanceAdmissionLine,
+  instanceErrorAfter,
+  instanceFailureText,
+  instanceRowInfo,
+  instanceRowTitle,
+  instanceStateVisual,
   probeBlocksStart,
   probeVisual,
   sandboxControl,
@@ -637,5 +655,157 @@ describe("设置页派生层：microsandbox 探测与后端锁", () => {
       fallbackBackendChoices(probe({ blockers: [{ code: "msb-missing", facts: {} }] })).map((choice) => choice.id),
       ["wsb", "isolation-session", "microsandbox"],
     );
+  });
+});
+
+// ── 实例列表（PR2）──────────────────────────────────────────────
+
+function instanceRow(overrides: Partial<SandboxInstanceRow> = {}): SandboxInstanceRow {
+  return {
+    instanceId: "msb-1",
+    sessionId: "session-a",
+    msbName: "orbita-test",
+    hostPort: 51001,
+    viewerPort: 51002,
+    state: "running",
+    createdAt: "2026-12-12T00:00:00.000Z",
+    lastActive: "2026-12-12T00:00:00.000Z",
+    templateId: "orbita-linux-desktop",
+    error: null,
+    ...overrides,
+  };
+}
+
+describe("实例列表视图派生", () => {
+  test("八档状态各有图标与文字，running / error 的色调是 accent / danger", () => {
+    const states: SandboxInstanceState[] = [
+      "creating",
+      "starting",
+      "running",
+      "stopping",
+      "stopped",
+      "error",
+      "orphan",
+      "missing",
+    ];
+    for (const language of [en, zh]) {
+      const labels = new Set(states.map((state) => instanceStateVisual(state, language).label));
+      assert.equal(labels.size, states.length);
+    }
+    const running = instanceStateVisual("running", en);
+    assert.equal(running.icon, "monitor");
+    assert.equal(running.tone, "var(--color-accent)");
+    const error = instanceStateVisual("error", en);
+    assert.equal(error.icon, "triangle-alert");
+    assert.equal(error.tone, "var(--color-danger)");
+    assert.equal(instanceStateVisual("starting", en).spin, true);
+  });
+
+  test("接管来的实例标题说「接管自」，普通实例显示会话键", () => {
+    assert.equal(instanceRowTitle(instanceRow(), en), "session-a");
+    assert.equal(instanceRowTitle(instanceRow(), zh), "session-a");
+    assert.equal(
+      instanceRowTitle(instanceRow({ sessionId: "adopted:user-box", msbName: "user-box" }), en),
+      "Adopted from user-box",
+    );
+    assert.match(instanceRowTitle(instanceRow({ sessionId: "adopted:user-box", msbName: "user-box" }), zh), /接管自/);
+  });
+
+  test("端口未知（孤儿行是 0）不给用户看 0", () => {
+    assert.match(instanceRowInfo(instanceRow({ hostPort: 0, viewerPort: 0 }), zh), /端口未知/);
+    assert.equal(instanceRowInfo(instanceRow(), zh), "桥端口 51001 · Viewer 端口 51002");
+    assert.equal(instanceRowInfo(instanceRow(), en), "Bridge port 51001 · Viewer port 51002");
+  });
+
+  test("准入一句话：可用台数 / 台数到顶 / 内存不足（字节换 MB）", () => {
+    const ok: SandboxAdmission = {
+      ok: true,
+      facts: { instances: 1, maxInstances: 2, totalBytes: 0, availableBytes: 0, reserveBytes: 0, instanceBytes: 0 },
+    };
+    assert.equal(instanceAdmissionLine(ok, en), "1 / 2 instances in use.");
+    const limit: SandboxAdmission = { ok: false, code: "instance-limit", facts: { ...ok.facts, instances: 2 } };
+    assert.match(instanceAdmissionLine(limit, en), /limit is reached/);
+    const memory: SandboxAdmission = {
+      ok: false,
+      code: "insufficient-memory",
+      facts: {
+        instances: 0,
+        maxInstances: 2,
+        totalBytes: 64 * 1024 ** 3,
+        availableBytes: 8 * 1024 ** 3,
+        reserveBytes: 6 * 1024 ** 3,
+        instanceBytes: 2048 * 1024 ** 2,
+      },
+    };
+    const line = instanceAdmissionLine(memory, zh);
+    assert.match(line, /可用 8192 MB/);
+    assert.match(line, /预留 6144 MB/);
+    assert.match(line, /需要 2048 MB/);
+  });
+
+  test("操作失败按原因码拼句子，reason 只作括注", () => {
+    assert.equal(instanceFailureText({ code: "not-found", facts: {} }, en), "This instance was not found.");
+    assert.equal(
+      instanceFailureText({ code: "start-failed", facts: { reason: "msb: no such snapshot" } }, en),
+      "Starting it failed. (msb: no such snapshot)",
+    );
+    assert.equal(
+      instanceFailureText({ code: "instance-limit", facts: { instances: "2", maxInstances: "2" } }, en),
+      "The instance limit is reached (2 / 2): destroy one first, or raise the limit.",
+    );
+  });
+
+  test("按钮可用性：忙的档位不许叠动作，孤儿只能接管 / 销毁", () => {
+    assert.deepEqual(instanceActions(instanceRow()), {
+      canStop: true,
+      canReset: true,
+      canDestroy: true,
+      canViewer: true,
+      canAdopt: false,
+    });
+    assert.deepEqual(instanceActions(instanceRow({ state: "orphan", instanceId: "orphan:x", hostPort: 0, viewerPort: 0 })), {
+      canStop: false,
+      canReset: false,
+      canDestroy: true,
+      canViewer: false,
+      canAdopt: true,
+    });
+    const busy = instanceActions(instanceRow({ state: "creating" }));
+    assert.equal(busy.canStop || busy.canReset || busy.canDestroy || busy.canViewer, false);
+    const stopped = instanceActions(instanceRow({ state: "stopped" }));
+    assert.equal(stopped.canViewer, false);
+    assert.equal(stopped.canStop, true);
+    const missing = instanceActions(instanceRow({ state: "missing" }));
+    assert.equal(missing.canStop, false);
+    assert.equal(missing.canReset, false);
+    assert.equal(missing.canDestroy, true);
+  });
+
+  test("操作失败后刷新列表：错误仍可见，直到下一次操作开始（PR2 F3）", () => {
+    const failed = instanceErrorAfter(null, { kind: "operation-failed", text: "接管失败。" });
+    assert.equal(failed, "接管失败。");
+    // 操作后的 pull 成功不能把它抹掉（缺陷现场：60 ms 内就被清空）
+    const afterRefresh = instanceErrorAfter(failed, { kind: "refresh-succeeded" });
+    assert.equal(afterRefresh, "接管失败。");
+    // 刷新自己失败：换成「读取失败」的句子，不是两个都丢
+    assert.equal(instanceErrorAfter(afterRefresh, { kind: "refresh-failed", text: "读取实例列表失败。" }), "读取实例列表失败。");
+    // 下一次操作开始才清
+    assert.equal(instanceErrorAfter("读取实例列表失败。", { kind: "operation-started" }), null);
+  });
+
+  test("实例列表的刷新成功不清错误（源码守卫）", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const view = readFileSync(join(here, "SettingsView.tsx"), "utf8");
+    const start = view.indexOf("function InstancesGroup");
+    const end = view.indexOf("function GuardGroup");
+    assert.ok(start > 0 && end > start, "找不到 InstancesGroup");
+    const group = view.slice(start, end);
+    assert.ok(!group.includes("setError(null)"), "InstancesGroup 里又出现了 setError(null)：错误会被刷新清掉");
+    assert.equal(
+      group.split('{ kind: "refresh-succeeded" }').length - 1,
+      1,
+      "pull 成功只走 refresh-succeeded（保留错误）",
+    );
+    assert.match(group, /kind: "operation-started"/, "用户下一次操作开始时清错误");
   });
 });

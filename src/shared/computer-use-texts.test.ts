@@ -166,6 +166,12 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   rcptShotMaskMissing: [["sample"]],
   rcptShotMaskBridgeSaid: [["sample"]],
   rcptPointOutside: [["sample", 1, true, "sample"]],
+  // PR2：实例操作失败（原因码 + 事实）
+  msbFarmFailure: [
+    ["instance-limit", { instances: "1", maxInstances: "2" }],
+    ["insufficient-memory", { availableBytes: "1073741824", reserveBytes: "6442450944", instanceBytes: "2147483648" }],
+    ["start-failed", { reason: "msb: boom" }],
+  ],
 };
 
 /** 把一份表摊成 `键 → 该键产出的全部文本`（函数按样本实参调一遍） */
