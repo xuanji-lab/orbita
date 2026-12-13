@@ -1,9 +1,9 @@
 /**
- * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 十八个方法的分发。
+ * 手机的监听服务：WebSocket 服务器 + 每条连接的状态机 + 二十个方法的分发。
  *
  * 安全边界（规格 + 2026-11-25 安全审查第 4 / 5 / 6 条）：
  * - 现有 IPC 通道没有调用方鉴权，其中一条能取回明文密钥——**手机不桥接它们**，只开契约里
- *   列出的十八个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
+ *   列出的二十个方法，每个方法的入参都过 `mobile-wire.ts` 的手写校验。
  * - 单帧上限 64 KB（`maxPayload`，`ws` 默认是 100 MiB）、关压缩、带 `Origin` 的握手只认原生
  *   客户端（见 `verifyClient` 的注释：浏览器网页能跨源连 WebSocket，鸿蒙原生客户端清不掉
  *   Origin，用自定义握手头区分）；未认证的连接最多 8 条，**其中同一个来源地址最多 2 条**
@@ -59,6 +59,7 @@ import { mobileSettingsOf, toMobileDevice } from "./store.ts";
 import type { ReplyQueue, ReplySubmit } from "./replies.ts";
 import type { MobileTasks, StartTaskInput, StartTaskOutcome } from "./tasks.ts";
 import type { MobileAttachments } from "./attachments.ts";
+import type { MobileArtifacts } from "./artifacts.ts";
 import type { MobileUploads, StagedUpload } from "./uploads.ts";
 
 export interface MobileServerDeps {
@@ -71,6 +72,8 @@ export interface MobileServerDeps {
   tasks: MobileTasks;
   /** 会话附件（`attachments.list` / `attachments.chunk`）：只读，分片读图片 */
   attachments: MobileAttachments;
+  /** 会话工作台产物（`artifacts.list` / `artifacts.chunk`）：只读，分片下载任意文件 */
+  artifacts: MobileArtifacts;
   /** 新会话首轮的上传暂存（`uploads.create` / `uploads.chunk` + `sessions.start` 的 uploadIds） */
   uploads: MobileUploads;
   isRunning(sessionId: string): boolean;
@@ -554,7 +557,7 @@ export class MobileServer {
     this.startLoopMonitor();
   }
 
-  // ———————————————————— 十八个方法 ————————————————————
+  // ———————————————————— 二十个方法 ————————————————————
 
   private async dispatch(conn: Connection, request: MobileRequest): Promise<void> {
     const deviceId = conn.deviceId;
@@ -650,6 +653,19 @@ export class MobileServer {
         if (!this.deps.catalog.snapshotIds().has(sessionId)) return errorReply(id, "not_found", "这条任务不在你的清单里");
         if (!this.admit(deviceId, "attachments.chunk")) return errorReply(id, "busy", "读得太快了，缓一下");
         const outcome = await this.deps.attachments.chunk(sessionId, request.params);
+        return outcome.ok ? okReply(id, outcome.result) : errorReply(id, outcome.code, outcome.message);
+      }
+      case "artifacts.list": {
+        const sessionId = request.params.sessionId;
+        if (!this.deps.catalog.snapshotIds().has(sessionId)) return errorReply(id, "not_found", "这条任务不在你的清单里");
+        if (!this.admit(deviceId, "artifacts.list")) return errorReply(id, "busy", "产物刷得太勤了，歇一分钟");
+        return okReply(id, await this.deps.artifacts.list(sessionId));
+      }
+      case "artifacts.chunk": {
+        const sessionId = request.params.sessionId;
+        if (!this.deps.catalog.snapshotIds().has(sessionId)) return errorReply(id, "not_found", "这条任务不在你的清单里");
+        if (!this.admit(deviceId, "artifacts.chunk")) return errorReply(id, "busy", "下载得太快了，缓一下");
+        const outcome = await this.deps.artifacts.chunk(sessionId, request.params);
         return outcome.ok ? okReply(id, outcome.result) : errorReply(id, outcome.code, outcome.message);
       }
       case "sessions.watch": {

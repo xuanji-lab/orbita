@@ -14,7 +14,7 @@ import {
   type InboundFrame,
   type Wire,
 } from "./mobile-wire.ts";
-import { MOBILE_ATTACHMENT, MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX, MOBILE_UPLOAD } from "./mobile.ts";
+import { MOBILE_ARTIFACT, MOBILE_ATTACHMENT, MOBILE_CRYPTO, MOBILE_FRAME_MAX_BYTES, MOBILE_LIMITS, MOBILE_PROTOCOL_VERSION, MOBILE_REQUEST_ID_MAX, MOBILE_UPLOAD } from "./mobile.ts";
 
 const SESSION = "0199a0aa-6bb0-7cc0-8000-123456789012";
 const DEVICE = "0123456789abcdef0123456789abcdef";
@@ -181,7 +181,7 @@ describe("帧的解析：超长", () => {
 });
 
 describe("加密段里的请求", () => {
-  test("十八个方法都认；无参方法的 params 可以不给或给空对象", () => {
+  test("二十个方法都认；无参方法的 params 可以不给或给空对象", () => {
     assert.ok(parseRequest({ id: 1, method: "sessions.list" }).ok);
     assert.ok(parseRequest({ id: 1, method: "sessions.search", params: { query: "协议" } }).ok);
     assert.ok(parseRequest({ id: 1, method: "workspaces.list", params: {} }).ok);
@@ -228,6 +228,29 @@ describe("加密段里的请求", () => {
     assert.equal(bad({ ...base, offset: 1.5 }), 'bad_request: "offset" must be an integer');
     assert.equal(bad({ ...base, length: 0 }), 'bad_request: "length" is out of range');
     assert.equal(bad({ ...base, length: MOBILE_ATTACHMENT.chunkBytes + 1 }), `too_large: "length" is longer than ${MOBILE_ATTACHMENT.chunkBytes} bytes`);
+    assert.equal(bad({ ...base, path: "x" }), 'bad_request: unknown field "path"');
+    assert.equal(bad({ ...base, sessionId: "../../etc/passwd" }), 'bad_request: "sessionId" has an unexpected format');
+  });
+
+  test("artifacts.chunk：与附件同一套路径语义，offset / length 范围卡死", () => {
+    const good = parseRequest({ id: 9, method: "artifacts.chunk", params: { sessionId: SESSION, name: "plans/plan.md", offset: 4096, length: MOBILE_ARTIFACT.chunkBytes } });
+    assert.ok(good.ok);
+    assert.deepEqual(good.value, { id: 9, method: "artifacts.chunk", params: { sessionId: SESSION, name: "plans/plan.md", offset: 4096, length: MOBILE_ARTIFACT.chunkBytes } });
+    // list 只有 sessionId，多一个字段就拒
+    assert.ok(parseRequest({ id: 9, method: "artifacts.list", params: { sessionId: SESSION } }).ok);
+    assert.equal(failure(parseRequest({ id: 9, method: "artifacts.list", params: { sessionId: SESSION, name: "x" } })), 'bad_request: unknown field "name"');
+    const bad = (params: Record<string, unknown>): string => failure(parseRequest({ id: 10, method: "artifacts.chunk", params }));
+    const base = { sessionId: SESSION, name: "plan.md", offset: 0, length: 1024 };
+    assert.equal(bad({ ...base, name: "../plan.md" }), 'bad_request: "name" is not a safe artifact path');
+    assert.equal(bad({ ...base, name: "/etc/plan.md" }), 'bad_request: "name" is not a safe artifact path');
+    assert.equal(bad({ ...base, name: "dir\\plan.md" }), 'bad_request: "name" is not a safe artifact path');
+    assert.equal(bad({ ...base, name: "a//plan.md" }), 'bad_request: "name" is not a safe artifact path');
+    assert.equal(bad({ ...base, name: "a/./plan.md" }), 'bad_request: "name" is not a safe artifact path');
+    assert.equal(bad({ ...base, name: "x".repeat(MOBILE_ARTIFACT.nameMax + 1) }), `too_large: "name" is longer than ${MOBILE_ARTIFACT.nameMax} characters`);
+    assert.equal(bad({ ...base, offset: -1 }), 'bad_request: "offset" is out of range');
+    assert.equal(bad({ ...base, offset: 1.5 }), 'bad_request: "offset" must be an integer');
+    assert.equal(bad({ ...base, length: 0 }), 'bad_request: "length" is out of range');
+    assert.equal(bad({ ...base, length: MOBILE_ARTIFACT.chunkBytes + 1 }), `too_large: "length" is longer than ${MOBILE_ARTIFACT.chunkBytes} bytes`);
     assert.equal(bad({ ...base, path: "x" }), 'bad_request: unknown field "path"');
     assert.equal(bad({ ...base, sessionId: "../../etc/passwd" }), 'bad_request: "sessionId" has an unexpected format');
   });

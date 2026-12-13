@@ -151,6 +151,30 @@ describe("尾部折成条目", () => {
     ]);
   });
 
+  test("assistant 文本里被拼进的 user 信封：从信封起点截断，不留用户原话", () => {
+    const polluted: TranscriptItem = {
+      id: "a-bad",
+      role: "assistant",
+      timestamp: 7,
+      status: "complete",
+      stopReason: "stop",
+      model: { provider: "p", id: "m" },
+      content: [
+        {
+          type: "text",
+          text: `正经营养答案。
+
+user<user_context>
+sent_at: 2026-12-13 11:02 Sun
+</user_context>你是谁？<reply_language lang="zh">中文</reply_language>`,
+        },
+      ],
+    };
+    assert.deepEqual(tailEntriesOf([polluted]), [
+      { id: "a-bad", at: 7, kind: "assistant", text: "正经营养答案。" },
+    ]);
+  });
+
   test("用户消息只给自己打的那部分，并数清带了几张图", () => {
     const quoted = `<quoted_context index="1" role="user" turn="3">
 <before>x</before>

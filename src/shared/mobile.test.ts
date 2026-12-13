@@ -112,7 +112,7 @@ describe("deriveMobileSessionState：五种状态与优先级", () => {
 });
 
 describe("方法名单与出站构造", () => {
-  test("十八个方法，手机只能调这些", () => {
+  test("二十个方法，手机只能调这些", () => {
     assert.deepEqual([...MOBILE_METHODS], [
       "sessions.list",
       "sessions.watch",
@@ -129,6 +129,8 @@ describe("方法名单与出站构造", () => {
       "uploads.chunk",
       "attachments.list",
       "attachments.chunk",
+      "artifacts.list",
+      "artifacts.chunk",
       "stop",
       "unread.clear",
       "ping",
@@ -149,6 +151,7 @@ describe("方法名单与出站构造", () => {
       "process.tools",
       "session.attachments",
       "attachments.upload",
+      "session.artifacts",
     ]);
     assert.deepEqual([...MOBILE_HOST_FEATURES], [
       "reply.cancel",
@@ -163,6 +166,7 @@ describe("方法名单与出站构造", () => {
       "process.tools",
       "session.attachments",
       "attachments.upload",
+      "session.artifacts",
     ]);
     // 能力位名称就是方法名 / 参数语义，手机靠它而不是协议版本判入口
     assert.equal(MOBILE_FEATURES.replyCancel, "reply.cancel");
@@ -171,6 +175,7 @@ describe("方法名单与出站构造", () => {
     assert.equal(MOBILE_FEATURES.workspacesList, "workspaces.list");
     assert.equal(MOBILE_FEATURES.sessionsStart, "sessions.start");
     assert.equal(MOBILE_FEATURES.attachmentsUpload, "attachments.upload");
+    assert.equal(MOBILE_FEATURES.sessionArtifacts, "session.artifacts");
     // 只读加法：这些不是方法，不进 MOBILE_METHODS（旧手机不认识直接忽略）
     assert.equal(MOBILE_FEATURES.summaryModel, "summary.model");
     assert.equal(MOBILE_FEATURES.summaryUsage, "summary.usage");
@@ -186,6 +191,9 @@ describe("方法名单与出站构造", () => {
     assert.ok((MOBILE_METHODS as readonly string[]).includes(MOBILE_FEATURES.sessionsStart));
     assert.ok((MOBILE_METHODS as readonly string[]).includes("uploads.create"));
     assert.ok((MOBILE_METHODS as readonly string[]).includes("uploads.chunk"));
+    // 能力位 `session.artifacts` 对应两个方法；名字不同，手机看能力位再发 `artifacts.*`
+    assert.ok((MOBILE_METHODS as readonly string[]).includes("artifacts.list"));
+    assert.ok((MOBILE_METHODS as readonly string[]).includes("artifacts.chunk"));
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["reply.cancel"], [20, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["sessions.search"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["workspaces.list"], [6, 60_000]);
@@ -194,6 +202,8 @@ describe("方法名单与出站构造", () => {
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["uploads.chunk"], [12, 1_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.list"], [6, 60_000]);
     assert.deepEqual(MOBILE_CRYPTO.methodLimits["attachments.chunk"], [5, 1_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["artifacts.list"], [6, 60_000]);
+    assert.deepEqual(MOBILE_CRYPTO.methodLimits["artifacts.chunk"], [5, 1_000]);
   });
 
   test("只读加法的事件形状：assistant.delta 带 sessionId / messageId / seq / delta", () => {

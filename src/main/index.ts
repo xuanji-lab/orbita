@@ -132,6 +132,7 @@ import { mainWindows } from "./window/main-windows.ts";
 import { isOwnRendererPage, type RendererOriginDeps } from "./window/renderer-origin.ts";
 import { SafeStorageSecrets } from "./provider/safe-storage-secrets.ts";
 import { MobileAttachments } from "./mobile/attachments.ts";
+import { MobileArtifacts } from "./mobile/artifacts.ts";
 import { HostKeys } from "./mobile/host-keys.ts";
 import { registerMobileIpc } from "./mobile/ipc.ts";
 import { bindCandidates } from "./mobile/net.ts";
@@ -1447,6 +1448,7 @@ void app.whenReady().then(async () => {
     replies: mobileReplies,
     tasks: mobileTasks,
     attachments: new MobileAttachments({ attachmentsRoot: (id) => sessions.attachmentsPath(id) }),
+    artifacts: new MobileArtifacts({ workbenchPath: (id) => sessions.workbenchPath(id) }),
     uploads: new MobileUploads({ rootDir: join(configDir, "mobile-uploads") }),
     isRunning: (id) => phases.isRunning(id),
     abort: (sessionId) => agentHost.abort(sessionId),

@@ -20,6 +20,7 @@ import type {
   SealedFrame,
 } from "./mobile.ts";
 import {
+  MOBILE_ARTIFACT,
   MOBILE_ATTACHMENT,
   MOBILE_CRYPTO,
   MOBILE_FRAME_MAX_BYTES,
@@ -421,6 +422,29 @@ function paramsOf(method: MobileMethod, raw: unknown, id: number): Wire<MobileRe
       const sessionId = sessionIdOf(fields.value["sessionId"]);
       if (!sessionId.ok) return sessionId;
       return ok({ id, method, params: { sessionId: sessionId.value } });
+    }
+    case "artifacts.list": {
+      const fields = fieldsOf(raw, ["sessionId"]);
+      if (!fields.ok) return fields;
+      const sessionId = sessionIdOf(fields.value["sessionId"]);
+      if (!sessionId.ok) return sessionId;
+      return ok({ id, method, params: { sessionId: sessionId.value } });
+    }
+    case "artifacts.chunk": {
+      const fields = fieldsOf(raw, ["sessionId", "name", "offset", "length"]);
+      if (!fields.ok) return fields;
+      const sessionId = sessionIdOf(fields.value["sessionId"]);
+      if (!sessionId.ok) return sessionId;
+      const name = stringOf(fields.value["name"], "name", { max: MOBILE_ARTIFACT.nameMax, min: 1 });
+      if (!name.ok) return name;
+      // 路径语义在这里就拒：绝对路径、`..`、`\`、空段、`.` 都不进核心；核心再按 resolve / realpath 查一遍
+      if (!isSafeAttachmentName(name.value)) return bad('"name" is not a safe artifact path');
+      const offset = intOf(fields.value["offset"], "offset", 0, Number.MAX_SAFE_INTEGER);
+      if (!offset.ok) return offset;
+      const length = intOf(fields.value["length"], "length", 1, Number.MAX_SAFE_INTEGER);
+      if (!length.ok) return length;
+      if (length.value > MOBILE_ARTIFACT.chunkBytes) return tooLarge(`"length" is longer than ${MOBILE_ARTIFACT.chunkBytes} bytes`);
+      return ok({ id, method, params: { sessionId: sessionId.value, name: name.value, offset: offset.value, length: length.value } });
     }
     case "attachments.chunk": {
       const fields = fieldsOf(raw, ["sessionId", "name", "offset", "length"]);
