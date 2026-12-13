@@ -1691,3 +1691,108 @@ describe("SessionStore · 窗口分页", () => {
     assert.equal(detail?.window.hasMore, true);
   });
 });
+
+describe("SessionStore · 回退折叠与压缩界碑", () => {
+  const boundary = (id: string, timestamp: number): SessionRecord => ({
+    role: "compacted",
+    id,
+    summary: `摘要 ${id}`,
+    tokensBefore: 900_000,
+    tokensAfter: 9_000,
+    timestamp,
+  });
+  const revertTo = (targetMessageId: string): SessionRecord => ({
+    role: "revert",
+    id: `r-${targetMessageId}`,
+    targetMessageId,
+    restored: [],
+    timestamp: 99_000,
+  });
+  const at = (records: readonly SessionRecord[], timestamp: number): SessionRecord[] =>
+    records.map((record) => ({ ...record, timestamp }));
+  const shape = (records: readonly SessionRecord[]): string[] =>
+    records.map((record) => (record.role === "compacted" || record.role === "revert" ? `${record.role}:${record.id}` : record.id));
+
+  test("预检压缩的界碑（盘上排在它服务的那句之后、同一毫秒）：回退到那句，界碑留在生效视图里", async () => {
+    // 盘上顺序 = 落盘顺序：回显先落、界碑后落；界碑的时间戳盖的是回显的那一毫秒
+    // （compactionBoundaryTimestamp），渲染靠「同刻界碑排前」画在那句上方。
+    // 摘要不含那句，回退之后仍然成立——pi 本子里界碑也排在那句之前。
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      boundary("c1", 5000),
+      ...turnBlock(1, 0).slice(1),
+      ...turnBlock(2, 0),
+      revertTo("u1"),
+    ]);
+    const detail = await store.load(ID);
+    assert.deepEqual(shape(detail?.transcript ?? []), ["u0", "a0", "compacted:c1", "revert:r-u1"]);
+  });
+
+  test("轮内压缩（界碑晚于那句）在被撤范围里：随被撤消息一起折掉", async () => {
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      ...turnBlock(1, 0).slice(1),
+      boundary("c1", 7000),
+      ...turnBlock(2, 0),
+      revertTo("u1"),
+    ]);
+    const detail = await store.load(ID);
+    assert.deepEqual(shape(detail?.transcript ?? []), ["u0", "a0", "revert:r-u1"]);
+  });
+
+  test("回退到更早的消息：界碑一并折掉（它摘要的范围里有被撤的内容）", async () => {
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      boundary("c1", 5000),
+      ...turnBlock(1, 0).slice(1),
+      revertTo("u0"),
+    ]);
+    const detail = await store.load(ID);
+    assert.deepEqual(shape(detail?.transcript ?? []), ["revert:r-u0"]);
+  });
+
+  test("回退到界碑之后的消息：界碑照旧留在原位（折叠规则不变）", async () => {
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      boundary("c1", 5000),
+      ...turnBlock(1, 0).slice(1),
+      ...turnBlock(2, 0),
+      revertTo("u2"),
+    ]);
+    const detail = await store.load(ID);
+    assert.deepEqual(shape(detail?.transcript ?? []), ["u0", "a0", "u1", "compacted:c1", "a1", "revert:r-u2"]);
+  });
+
+  test("回退、重发、再回退：先前留下的界碑还在，重发的那轮被第二次回退折掉", async () => {
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      boundary("c1", 5000),
+      ...turnBlock(1, 0).slice(1),
+      revertTo("u1"),
+      ...at(turnBlock(3, 0), 20_000),
+      revertTo("u3"),
+    ]);
+    const detail = await store.load(ID);
+    assert.deepEqual(shape(detail?.transcript ?? []), ["u0", "a0", "compacted:c1", "revert:r-u1", "revert:r-u3"]);
+  });
+
+  test("分页窗口也带着留下的界碑：compactionsBefore 数的是生效视图里的", async () => {
+    await seedLog(ID, [
+      ...turnBlock(0, 0),
+      ...at(turnBlock(1, 0).slice(0, 1), 5000),
+      boundary("c1", 5000),
+      ...turnBlock(1, 0).slice(1),
+      ...turnBlock(2, 0),
+      revertTo("u1"),
+    ]);
+    const window = await store.loadWindow(ID, 2);
+    // 尾窗 2 条（切点对齐轮边界后仍只装得下界碑桩这一侧）：界碑与界碑桩都在窗里
+    assert.equal(window?.window.total, 4);
+    assert.deepEqual(shape(window?.transcript ?? []).filter((id) => id.startsWith("compacted") || id.startsWith("revert")), ["compacted:c1", "revert:r-u1"]);
+  });
+});
