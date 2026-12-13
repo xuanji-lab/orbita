@@ -124,16 +124,18 @@ export class Metrics {
   // （四周留 2–3 单位内边距）。所以 20 的图标看起来只有 15。手机视距 30cm，图形
   // 小于 16vp 就显小、小于 14vp 就发虚；档位按「图形边长 ≈ 目标」反算：
   // sm 18 → 图形 ~13.5 · base 22 → ~16.5 · lg 24 → ~18 · xl 32 → ~24
-  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）上 `ui/Icon.ets` 会统一缩到 0.8×，这里的档位只按手机定
+  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）不再缩小，手机与平板同档（见 `ui/Icon.ets`）
   static readonly iconSm: number = 28;
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
   static readonly iconXl: number = 56;
-  // 方案 A（2026-12-13）：移动端顶栏 / 输入台按角色再分三档。顶栏导航与搜索 22，
-  // 输入台上方工具条 17，发送箭头 20；其余旧档位留给列表行、空态与过程条目。
-  static readonly iconNav: number = 22;
-  static readonly iconTool: number = 17;
-  static readonly iconSend: number = 20;
+  // 方案 A（2026-12-13）：移动端顶栏 / 输入台按角色再分三档。顶栏导航与搜索 28，
+  // 输入台上方工具条 24，发送箭头 24；其余旧档位留给列表行、空态与过程条目。
+  // 这组值按“手机手指操作 + 30cm 视距”取，图形约 18–21vp；不要照搬电脑端的 16px 盒，
+  // 那是鼠标/大屏视距的尺寸（2026-12-13 真机反馈图标偏小后上调）。
+  static readonly iconNav: number = 28;
+  static readonly iconTool: number = 24;
+  static readonly iconSend: number = 24;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;

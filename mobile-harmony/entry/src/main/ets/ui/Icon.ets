@@ -14,8 +14,8 @@
  * 固定为 1.5vp，24 坐标系里的值必须是 `1.5 × 24 / side`。手机与平板因此同一粗细，
  * 不会因为图标档位不同而出现「大图标更粗」。显式传 `strokeWidth` 可覆盖。
  *
- * 宽屏降档：平板 / 2in1 / 平板分屏（窗口宽 ≥ 840vp，即 `shell/Breakpoint.ets` 的 lg 及以上）上，
- * 图标缩到 0.8×（28→22、40→32、44→35、56→45）——同一档位在平板视距下发抢。手机宽度下原值不动。
+ * 宽屏（平板 / 2in1 / 平板分屏，窗口宽 ≥ 840vp，即 `shell/Breakpoint.ets` 的 lg 及以上）上
+ * **不再缩小**：手机与平板同一档位（2026-12-13 真机反馈平板图标偏小后取消 0.8 降档）。
  * 窗口宽度从 AppStorage 取（键 = `WINDOW_WIDTH_KEY`，唯一写入方是 `pages/Index.ets` 的
  * `WindowSizeWatcher`），`@StorageProp` 单向同步：窗口变宽 / 变窄 / 旋转 / 分屏都触发重绘重算，
  * Icon 自己不写回、也不自己去调 display、不自己挂窗口监听。16 个调用点因此一行不用改。
@@ -28,8 +28,9 @@ import { iconPath } from './Icons.gen';
 import { LIGHT } from 'common';
 import { breakpointOf, isSplitBreakpoint } from '../shell/Breakpoint';
 
-/** 宽屏（lg 及以上）上的降档比例 */
-const WIDE_SCALE: number = 0.8;
+/** 宽屏（lg 及以上）上的缩放比例。2026-12-13 真机反馈平板图标偏小，取消原先的 0.8 降档；
+ *  保留这个比例位，以后若要大屏再调只需改这一处。 */
+const WIDE_SCALE: number = 1.0;
 /** 设计系统规定的最终视觉线宽（vp）；Path 的 24 坐标系会随外盒缩放 */
 const TARGET_STROKE_VP: number = 1.5;
 const ICON_COORD: number = 24;
@@ -52,7 +53,7 @@ export struct Icon {
   @StorageProp('windowWidthVp') windowWidthVp: number = 0;
 
   /**
-   * 实际边长：宽屏（lg 及以上）降一档到 0.8×，手机保持调用方给的原值。
+   * 实际边长：宽屏保持与手机相同（WIDE_SCALE=1）；手机也保持调用方给的原值。
    * 取整到整数 vp——半像素会让描边发虚。
    */
   private realSide(): number {
