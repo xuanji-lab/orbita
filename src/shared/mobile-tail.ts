@@ -131,8 +131,25 @@ function spokenText(content: readonly LooseBlock[]): string | null {
   for (const block of content) {
     if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
   }
-  const text = parts.join("\n\n").trim();
+  const text = stripAssistantEnvelopes(parts.join("\n\n"));
   return text === "" ? null : text;
+}
+
+/** 手机显示时不应该看到的系统信封块（与 agent/reply-language 同一份名单；这里只做显示剥离） */
+const ENVELOPE_BLOCK = /<(user_context|orbita-memory|reply_language|referenced_task|system-reminder)\b[^>]*>[\s\S]*?<\/\1>/g;
+const ENVELOPE_SELF_CLOSING = /<(?:referenced_task|reply_language)\b[^>]*\/>/g;
+
+/**
+ * assistant 文本里偶尔会被并发输入拼进下一句用户话（`答案\n\nuser<user_context>…`）。
+ * 手机不该把这段机器信封与用户原话当成回答正文：从 `user<user_context>` / `<user_context>` 起截断，
+ * 再剥掉残留的回复语言标记。只影响手机显示，不改转录与电脑端。
+ */
+function stripAssistantEnvelopes(text: string): string {
+  const cut = text.search(/(?:^|\n{1,2})user\s*<user_context\b/);
+  let body = cut >= 0 ? text.slice(0, cut) : text;
+  const loose = body.search(/<user_context\b/);
+  if (loose >= 0) body = body.slice(0, loose);
+  return body.replace(ENVELOPE_BLOCK, "").replace(ENVELOPE_SELF_CLOSING, "").trim();
 }
 
 /**
