@@ -49,8 +49,8 @@ export function gatedCommandTimeout(raw: unknown): unknown {
 }
 
 /**
- * computer use 的只读件：`computer_screenshot`（沙箱桌面）+ `sandbox_observe` /
- * `sandbox_extract` / `sandbox_screenshot` / `sandbox_wait`（沙箱里的网页）。
+ * computer use 的只读件：`computer_screenshot`（沙箱桌面）+ `computer_verify`（结构化核对）
+ * + `sandbox_observe` / `sandbox_extract` / `sandbox_screenshot` / `sandbox_wait`（沙箱里的网页）。
  *
  * 它们只向沙箱要图 / 要文本，不往沙箱里送任何输入，也不碰用户的文件与 shell。
  * `sandbox_wait` 只是等某个选择器出现（或等一段时间），不改变页面、不注入输入。
@@ -58,6 +58,7 @@ export function gatedCommandTimeout(raw: unknown): unknown {
  */
 export const COMPUTER_USE_READ_TOOLS = [
   "computer_screenshot",
+  "computer_verify",
   "sandbox_observe",
   "sandbox_extract",
   "sandbox_screenshot",

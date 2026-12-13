@@ -26,6 +26,7 @@ import {
   type ComputerUseToolRequest,
 } from "../../shared/computer-use.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { classifyComputerUseFailure } from "./failure.ts";
 
 /** 这些用例写的是英文回执（改动前的样子）：先把界面语言固定成 en；中文那一套另有专门的用例 */
 beforeEach(() => setComputerUseUiLanguage("en"));
@@ -1065,6 +1066,20 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       const text = outcome.ok ? outcome.text : outcome.error;
       assert.equal(outcome.ok, false);
       assert.equal(outcome.ok ? undefined : outcome.delivery, "refused", "密码拒绝必须是确定没发生");
+      assert.equal(
+        outcome.ok ? undefined : outcome.errorCode,
+        "password-field",
+        "errorCode 必须透传：dispatch 的结构化分类靠它",
+      );
+      const verdict = outcome.ok
+        ? null
+        : classifyComputerUseFailure({
+            action: "sandbox-type",
+            error: outcome.error,
+            errorCode: outcome.errorCode,
+            delivery: outcome.delivery,
+          });
+      assert.deepEqual(verdict, { kind: "permission", nextRung: "user" }, "密码拒绝 → permission / user");
       assert.doesNotMatch(text, new RegExp(secret), "回执不能回显密码原文");
       assert.doesNotMatch(text, /computer_screenshot|computer_click/, "密码拒绝不能叫人退回像素工具（那边也拒）");
     } finally {

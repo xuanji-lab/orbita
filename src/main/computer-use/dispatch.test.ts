@@ -14,7 +14,13 @@ import { createComputerUseDispatcher } from "./dispatch.ts";
 import { createComputerUseLease, type ComputerUseLease, type LeaseClock } from "./lease.ts";
 import { COMPUTER_USE_DESKTOP_KEY, sessionDesktopKey } from "../../shared/computer-use.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
-import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../shared/computer-use.ts";
+import type {
+  ComputerUseExpectation,
+  ComputerUseToolOutcome,
+  ComputerUseToolRequest,
+  ComputerUseVerification,
+} from "../../shared/computer-use.ts";
+import type { ComputerUseAuditRecord } from "./audit.ts";
 
 /** 假时钟（同 lease.test.ts：手动推进，触发期间新挂的定时器也参与本次推进） */
 function fakeClock(): LeaseClock & { advance(ms: number): void } {
@@ -49,6 +55,21 @@ function fakeClock(): LeaseClock & { advance(ms: number): void } {
       current = target;
     },
   };
+}
+
+/**
+ * 回执比对：traceId 每轮随机生成，单独校验它存在，其余字段逐字比。
+ * 旧回执别的字段一个字都不许变——这是 PR6「旧请求行为不变」在接线层的钉子。
+ */
+function assertOutcome(outcome: ComputerUseToolOutcome, expected: Record<string, unknown>): void {
+  assert.equal(typeof outcome.traceId, "string");
+  const record = outcome as unknown as Record<string, unknown>;
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "traceId") continue;
+    rest[key] = value;
+  }
+  assert.deepEqual(rest, expected);
 }
 
 const SCREENSHOT: ComputerUseToolRequest = { action: "screenshot", maxWidth: 1280 };
@@ -446,7 +467,7 @@ describe("接线：回执出口的语言闸", () => {
     try {
       const { dispatcher } = setup({ A: "任务甲" });
       const outcome = await dispatcher.dispatch("A", SCREENSHOT);
-      assert.deepEqual(outcome, { ok: true, text: "点完了" });
+      assertOutcome(outcome, { ok: true, text: "点完了" });
     } finally {
       setComputerUseUiLanguage("zh");
     }
@@ -590,7 +611,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assert.deepEqual(await resumed, { ok: true, text: "点完了" });
+    assertOutcome(await resumed, { ok: true, text: "点完了" });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -634,7 +655,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assert.deepEqual(await resumed, { ok: true, text: "点完了" });
+    assertOutcome(await resumed, { ok: true, text: "点完了" });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -650,7 +671,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assert.deepEqual(await second, { ok: true, text: "点完了" });
+    assertOutcome(await second, { ok: true, text: "点完了" });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -671,7 +692,7 @@ describe("接线：取消位（cancel / resume）", () => {
     pending[0]?.();
     pending[1]?.();
     assert.equal((await old).ok, false, "旧在飞命令属于被取消的那一轮");
-    assert.deepEqual(await fresh, { ok: true, text: "点完了" });
+    assertOutcome(await fresh, { ok: true, text: "点完了" });
     assert.deepEqual(calls, ["pixels:A", "pixels:A"]);
   });
 
@@ -755,7 +776,7 @@ describe("接线：取消位（cancel / resume）", () => {
 
     // 新轮正常收尾
     pending[1]?.();
-    assert.deepEqual(await fresh, { ok: true, text: "点完了" });
+    assertOutcome(await fresh, { ok: true, text: "点完了" });
   });
 
   test("sandbox_* 同样受取消位约束（浏览器车道也在下发口后面）", async () => {
@@ -824,5 +845,247 @@ describe("接线：取消位（cancel / resume）", () => {
     assert.doesNotMatch(outcome.ok ? "" : outcome.error, /点完了/);
     assert.deepEqual(calls, [], "取消态下命令一次都不许下发");
     assert.equal(realLease.owner("desktop:exclusive"), null, "被重新拿到的锁要放掉，不留给下一轮");
+  });
+});
+
+// ── PR6：traceId / expect / 失败分类 / safe stop / 审计 ─────────────────────
+describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", () => {
+  /** 假审计器：只记内存，不碰盘（真实写盘在 audit.test.ts） */
+  function fakeAudit() {
+    const records: ComputerUseAuditRecord[] = [];
+    const shots: { traceId: string; seq: number; mime: string | undefined }[] = [];
+    return {
+      records,
+      shots,
+      async append(record: ComputerUseAuditRecord) {
+        records.push(record);
+      },
+      async archiveShot(_sessionId: string, traceId: string, seq: number, _data: string, mime: string | undefined) {
+        shots.push({ traceId, seq, mime });
+        return `/tmp/${traceId}/${seq}.jpg`;
+      },
+      async flush() {},
+    };
+  }
+
+  function pr6Setup(
+    options: {
+      pixels?: (request: ComputerUseToolRequest) => ComputerUseToolOutcome;
+      verify?: (expect: ComputerUseExpectation) => Promise<ComputerUseVerification>;
+    } = {},
+  ) {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    const calls: string[] = [];
+    const audit = fakeAudit();
+    let counter = 0;
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => "任务甲",
+      runPixels: async (sessionId, request) => {
+        calls.push(`pixels:${sessionId}:${request.action}`);
+        return options.pixels?.(request) ?? { ok: true, text: "点完了" };
+      },
+      runBrowser: async (sessionId, request) => {
+        calls.push(`browser:${sessionId}:${request.action}`);
+        return { ok: true, text: "页面打开了" };
+      },
+      ...(options.verify === undefined ? {} : { runVerify: async (_sessionId, expect) => options.verify!(expect) }),
+      audit,
+      newTraceId: () => `trace-${++counter}`,
+      now: () => 1_000,
+    });
+    return { dispatcher, lease, calls, audit };
+  }
+
+  test("traceId：同一轮所有动作共享；resume 开新 trace；审计按 seq 记录", async () => {
+    const { dispatcher, audit } = pr6Setup();
+    const first = await dispatcher.dispatch("A", SCREENSHOT);
+    const second = await dispatcher.dispatch("A", { action: "click", x: 3, y: 4 });
+    assert.equal(typeof first.traceId, "string");
+    assert.equal(second.traceId, first.traceId);
+    assert.deepEqual(audit.records.map((record) => record.seq), [1, 2]);
+    assert.deepEqual(audit.records.map((record) => record.action), ["screenshot", "click"]);
+
+    dispatcher.resume("A");
+    const third = await dispatcher.dispatch("A", SCREENSHOT);
+    assert.notEqual(third.traceId, first.traceId, "resume 开新 trace");
+    assert.equal(audit.records[2]?.seq, 1, "新 trace 的序号从 1 开始");
+  });
+
+  test("expect：核对通过 → expectMatched=true + verification；未通过 → failureKind=noop", async () => {
+    const pass = pr6Setup({
+      pixels: () => ({ ok: true, text: "点完了", delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
+      verify: async () => ({ kind: "element-exists", matched: true, detail: "selector=\"#ok\" appeared=true expected=true" }),
+    });
+    const ok = await pass.dispatcher.dispatch("A", {
+      action: "click",
+      x: 1,
+      y: 2,
+      intent: "点确定",
+      expect: { kind: "element-exists", selector: "#ok" },
+    });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.expectMatched, true);
+      assert.equal(ok.verification?.kind, "element-exists");
+      assert.equal(ok.evidence?.kind, "text", "核对证据跟着回执走");
+      assert.match(ok.text, /核对通过/);
+    }
+
+    const denied = pr6Setup({
+      pixels: () => ({ ok: true, text: "点完了", delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
+      verify: async () => ({
+        kind: "element-exists",
+        matched: false,
+        detail: "selector=\"#ok\" appeared=false expected=true",
+        nextRung: "observe",
+      }),
+    });
+    const missed = await denied.dispatcher.dispatch("A", {
+      action: "click",
+      x: 1,
+      y: 2,
+      expect: { kind: "element-exists", selector: "#ok" },
+    });
+    assert.equal(missed.ok, true);
+    if (missed.ok) {
+      assert.equal(missed.expectMatched, false);
+      assert.equal(missed.failureKind, "noop");
+      assert.equal(missed.nextRung, "observe");
+      assert.ok(missed.evidence !== undefined, "未命中也要给读到的证据");
+      assert.match(missed.text, /核对未通过/);
+    }
+  });
+
+  test("失败动作带 expect：回执补 expectMatched=false，且不发核对命令；审计也带上", async () => {
+    let verifyCalls = 0;
+    const { dispatcher, audit } = pr6Setup({
+      pixels: () => ({ ok: false, error: "没有找到目标" }),
+      verify: async () => {
+        verifyCalls += 1;
+        return { kind: "element-exists", matched: true, detail: "unexpected" };
+      },
+    });
+    const outcome = await dispatcher.dispatch("A", {
+      action: "click",
+      x: 1,
+      y: 1,
+      expect: { kind: "element-exists", selector: "#ok" },
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.expectMatched, false);
+    assert.equal(verifyCalls, 0, "失败动作不许为 expect 额外发读取命令");
+    assert.equal(audit.records[0]?.expectMatched, false);
+  });
+
+  test("密码拒绝的 errorCode 透传到分类：permission / user（不看中文词根）", async () => {
+    const { dispatcher } = pr6Setup({
+      pixels: () => ({
+        ok: false,
+        error: "选择器「#pw」是密码框：已拒绝输入",
+        delivery: "refused",
+        errorCode: "password-field",
+      }),
+    });
+    const outcome = await dispatcher.dispatch("A", { action: "type", text: "hunter2" });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) {
+      assert.equal(outcome.errorCode, "password-field", "errorCode 要留在失败回执上");
+      assert.equal(outcome.failureKind, "permission");
+      assert.equal(outcome.nextRung, "user");
+    }
+  });
+
+  test("失败分类上到回执：超时 → failureKind=timeout / nextRung=observe", async () => {
+    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, error: "命令超时（45s）" }) });
+    const outcome = await dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
+    assert.equal(outcome.ok, false);
+    if (!outcome.ok) {
+      assert.equal(outcome.failureKind, "timeout");
+      assert.equal(outcome.nextRung, "observe");
+    }
+  });
+
+  test("同一无效写动作连续 3 次：第 3 次正常完成并回 safeStop；之后写动作被拦、只读件照常；resume 解封", async () => {
+    const { dispatcher, calls, lease } = pr6Setup({
+      pixels: () => ({ ok: true, text: "已送出", delivery: "suspected_noop" }),
+    });
+    const click: ComputerUseToolRequest = { action: "click", x: 9, y: 9 };
+    const one = await dispatcher.dispatch("A", click);
+    const two = await dispatcher.dispatch("A", click);
+    const three = await dispatcher.dispatch("A", click);
+    assert.equal(one.ok, true);
+    assert.equal(one.safeStop, undefined);
+    assert.equal(two.safeStop, undefined);
+    assert.equal(three.ok, true, "第 3 次本身正常完成");
+    assert.equal(three.safeStop?.blockedUntilResume, true);
+    assert.equal(three.safeStop?.invalidCount, 3);
+    assert.match(three.ok ? three.text : "", /卡住检测/);
+    assert.equal(lease.owner("desktop:exclusive"), null, "触发后租约按现有路径释放");
+
+    const before = calls.length;
+    const blocked = await dispatcher.dispatch("A", { action: "click", x: 9, y: 9 });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.match(blocked.error, /写操作已停/);
+      assert.equal(blocked.failureKind, "noop");
+      assert.equal(blocked.nextRung, "stop");
+      assert.equal(blocked.safeStop?.blockedUntilResume, true);
+    }
+    assert.equal(calls.length, before, "被拦的写动作不许下发");
+
+    // 只读件照常（诊断通道不能被停掉）
+    const shot = await dispatcher.dispatch("A", SCREENSHOT);
+    assert.equal(shot.ok, true);
+    assert.equal(calls[calls.length - 1], "pixels:A:screenshot");
+
+    dispatcher.resume("A");
+    const afterResume = await dispatcher.dispatch("A", { action: "click", x: 9, y: 9 });
+    assert.equal(afterResume.ok, true);
+    assert.equal(afterResume.safeStop, undefined);
+  });
+
+  test("失败同样计数：连续 3 次同一目标失败也触发 safe stop", async () => {
+    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, error: "没有找到目标" }) });
+    const click: ComputerUseToolRequest = { action: "click", x: 1, y: 1 };
+    await dispatcher.dispatch("A", click);
+    await dispatcher.dispatch("A", click);
+    const third = await dispatcher.dispatch("A", click);
+    assert.equal(third.safeStop?.blockedUntilResume, true);
+  });
+
+  test("verify 动作走 runVerify：只读、不占桌面、回 matched + 证据", async () => {
+    const { dispatcher, calls } = pr6Setup({
+      verify: async (expect) => ({ kind: expect.kind, matched: true, detail: "ok" }),
+    });
+    const outcome = await dispatcher.dispatch("A", {
+      action: "verify",
+      expect: { kind: "url-contains", contains: "/done" },
+    });
+    assert.equal(outcome.ok, true);
+    if (outcome.ok) {
+      assert.equal(outcome.expectMatched, true);
+      assert.equal(outcome.verification?.matched, true);
+    }
+    assert.deepEqual(calls, [], "verify 不经过像素 / 浏览器下发口");
+  });
+
+  test("审计：截图归档写路径、shot.data 不进记录；text 已脱敏", async () => {
+    const { dispatcher, audit } = pr6Setup({
+      pixels: () => ({
+        ok: true,
+        text: "打完了",
+        shot: { width: 10, height: 8, nativeWidth: 20, nativeHeight: 16, data: "c2VjcmV0" },
+      }),
+    });
+    await dispatcher.dispatch("A", { action: "type", text: "hunter2", intent: "输入密码" });
+    const record = audit.records[0];
+    assert.ok(record !== undefined);
+    assert.deepEqual(audit.shots, [{ traceId: record.traceId, seq: record.seq, mime: undefined }]);
+    assert.equal(record.shot?.path, `/tmp/${record.traceId}/${record.seq}.jpg`);
+    assert.equal(JSON.stringify(record).includes("hunter2"), false, "text 原文不进审计");
+    assert.equal(record.args["textChars"], "hunter2".length);
+    assert.equal(JSON.stringify(record).includes("c2VjcmV0"), false, "shot.data 不进审计");
   });
 });

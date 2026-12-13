@@ -51,6 +51,7 @@ using System.IO;
 using System.Net;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -275,6 +276,7 @@ internal sealed class CdpSession
             if (command == "cdp-click") return Click(raw);
             if (command == "cdp-type") return TypeText(raw);
             if (command == "cdp-extract") return ExtractText(raw);
+            if (command == "cdp-value") return ReadValue(raw);
             if (command == "cdp-wait") return WaitFor(raw);
             if (command == "cdp-shot") return Shot(raw, baseName, cmdDir);
             if (command == "cdp-upload") return Upload(raw);
@@ -3269,6 +3271,116 @@ internal sealed class CdpSession
             .Num("totalLength", total).Bool("truncated", truncated).ToString();
     }
 
+    // ── cdp-value（PR6 验收补充）────────────────────────────────────────────────
+
+    /**
+     * 一个控件能不能被读 value。**纯函数**：--selftest-cdp 直接验（不启 Edge、不碰页面）。
+     *
+     * 规则只有三条：input / textarea / select 有 value；input 的 password 先拒；
+     * 其余控件（div / contenteditable / 按钮）不是「可读值控件」。
+     * autocomplete 单列：站点的「显示密码」只翻 type、不动 autocomplete。
+     */
+    internal enum ValueGateKind
+    {
+        Ok,
+        Password,
+        NotValue
+    }
+
+    internal static ValueGateKind ValueGateFor(string tag, string type, string autocomplete)
+    {
+        if (tag == "textarea" || tag == "select") return ValueGateKind.Ok;
+        if (tag != "input") return ValueGateKind.NotValue;
+        if (type == "password") return ValueGateKind.Password;
+        if (autocomplete != null && autocomplete.IndexOf("password", StringComparison.Ordinal) >= 0)
+            return ValueGateKind.Password;
+        // file 的 value 是浏览器的假路径，不是用户输入的内容；按「没有可读值」处理
+        if (type == "file") return ValueGateKind.NotValue;
+        return ValueGateKind.Ok;
+    }
+
+    /** SHA-256 over UTF-8（.NET 4.0 / C# 5：SHA256Managed） */
+    private static string Sha256Hex(string value)
+    {
+        using (SHA256Managed sha = new SHA256Managed())
+        {
+            byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(value));
+            StringBuilder text = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++) text.Append(bytes[i].ToString("x2"));
+            return text.ToString();
+        }
+    }
+
+    /**
+     * 只读一个表单控件的 value，回执**只有长度与 SHA-256**：原文不返回、不记日志。
+     *
+     * 两段式：先取标签 / type / autocomplete（**不碰 value**），C# 侧判定密码框；
+     * 只有判定为可读才发第二条 JS 读 value，且那条 JS 再查一次密码门（防探测与读取之间
+     * 页面把 type 翻成 password 的竞态）。这样密码框在任何路径上都不会被读出来。
+     */
+    private string ReadValue(string raw)
+    {
+        string selector = Program.ExtractJsonString(raw, "selector");
+        if (selector == null || selector.Trim().Length == 0) return Fail("cdp-value 需要 selector 字段");
+
+        string probeJs = "(function(){var el=document.querySelector(" + Program.JsonQuote(selector) + ");"
+            + "if(!el) return 'NOTFOUND';"
+            + "var tag=String(el.tagName||'').toLowerCase();"
+            + "var t=String((el.getAttribute&&el.getAttribute('type'))||el.type||'').toLowerCase();"
+            + "var ac=String((el.getAttribute&&el.getAttribute('autocomplete'))||'').toLowerCase();"
+            + "return 'META\u0002'+tag+'\u0002'+t+'\u0002'+ac;})()";
+        string probe = EvalString(probeJs, 8000);
+        if (probe == "NOTFOUND")
+            return Fail("选择器「" + selector + "」在页面上没有匹配到元素；先 sandbox_observe 确认它还在");
+        string[] parts = probe.Split((char)2);
+        if (parts.Length < 4 || parts[0] != "META")
+            return Fail("cdp-value 读取控件信息失败（页面返回了意外结果）；先 sandbox_observe 再看一眼");
+
+        ValueGateKind gate = ValueGateFor(parts[1], parts[2], parts[3]);
+        if (gate == ValueGateKind.Password)
+        {
+            // 只在日志里记 selector：值没有读，也不许出现。
+            Program.Log("cdp-value 拒绝：目标是密码框（未读取 value）");
+            return PasswordRefusal(selector);
+        }
+        if (gate == ValueGateKind.NotValue)
+        {
+            return new JObj().Bool("ok", false).Str("errorCode", "not-value-field")
+                .Str("error", "选择器「" + selector + "」不是可读值控件（只有 input / textarea / select 有 value）")
+                .ToString();
+        }
+
+        string valueJs = "(function(){var el=document.querySelector(" + Program.JsonQuote(selector) + ");"
+            + "if(!el) return 'NOTFOUND';"
+            + "var t=String((el.getAttribute&&el.getAttribute('type'))||el.type||'').toLowerCase();"
+            + "var ac=String((el.getAttribute&&el.getAttribute('autocomplete'))||'').toLowerCase();"
+            + "if(t==='password'||ac.indexOf('password')>=0) return 'PASSWORD';"
+            + "return 'OK\u0002'+String(el.value);})()";
+        string result = EvalString(valueJs, 8000);
+        if (result == "NOTFOUND")
+            return Fail("选择器「" + selector + "」在页面上没有匹配到元素；先 sandbox_observe 确认它还在");
+        if (result == "PASSWORD")
+        {
+            Program.Log("cdp-value 拒绝：读取前页面把目标翻成了密码框（未读取 value）");
+            return PasswordRefusal(selector);
+        }
+        if (result == null || result.Length < 3 || !result.StartsWith("OK", StringComparison.Ordinal))
+            return Fail("cdp-value 读取失败（页面返回了意外结果）；先 sandbox_observe 再看一眼");
+        string value = result.Substring(3);
+        string hash = Sha256Hex(value);
+        // 日志只记 selector / 长度 / 哈希——永远不记 value。
+        Program.Log("cdp-value：" + selector + "（" + value.Length + " 字符，sha256 " + hash + "）");
+        return new JObj().Bool("ok", true).Num("chars", value.Length).Str("sha256", hash).ToString();
+    }
+
+    private static string PasswordRefusal(string selector)
+    {
+        return new JObj().Bool("ok", false).Str("delivery", "refused").Str("errorCode", "password-field")
+            .Str("error", "选择器「" + selector + "」是密码框：已拒绝读取，页面内容没有任何改动。"
+                + "不要读取或填写密码，让用户自己输入。")
+            .ToString();
+    }
+
     // ── cdp-wait ─────────────────────────────────────────────────────────────────
 
     private string WaitFor(string raw)
@@ -4413,7 +4525,7 @@ internal static class CdpSessions
     {
         return command == "cdp-start" || command == "cdp-stop" || command == "cdp-status"
             || command == "cdp-nav" || command == "cdp-observe" || command == "cdp-click"
-            || command == "cdp-type" || command == "cdp-extract" || command == "cdp-wait"
+            || command == "cdp-type" || command == "cdp-extract" || command == "cdp-value" || command == "cdp-wait"
             || command == "cdp-shot" || command == "cdp-upload" || command == "cdp-download"
             || command == "cdp-tabs" || command == "cdp-key" || command == "cdp-reload"
             || command == "cdp-scroll" || command == "cdp-select" || command == "cdp-dialog"

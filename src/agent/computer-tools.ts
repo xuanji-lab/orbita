@@ -31,10 +31,12 @@ import {
   computerUseAudit,
   GUEST_COMMAND_TIMEOUT_MS,
   computerUseUiaErrors,
+  parseComputerUseExpectation,
   screenshotPointToNative,
   type ComputerUseAudit,
   type ComputerUseButton,
   type ComputerUseCaptureInfo,
+  type ComputerUsePlanFields,
   type ComputerUseShotGeometry,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
@@ -52,6 +54,7 @@ export const COMPUTER_USE_TOOL_NAMES = [
   "computer_scroll",
   "computer_uia",
   "computer_window",
+  "computer_verify",
 ] as const;
 
 /**
@@ -111,6 +114,80 @@ const DELIVERY_TIERS =
 
 /** 截图是「没拿到证据」之后的核验入口，口径同源（它就是 unverifiable 那句里的「先截一张图」） */
 const DELIVERY_VERIFY_HINT = `This tool is how you check: ${COMPUTER_USE_DELIVERY_HINTS.unverifiable}`;
+
+/**
+ * 写动作的两个**可选计划字段**（P0-1 / P0-4）。`expect` 是结构化断言：动作之后主进程会去
+ * 读沙箱现状并回 `expectMatched` + 证据；没给就一个字都不变（旧请求的文案与行为不变）。
+ * 各 kind 要带的字段见 `parseComputerUseExpectation`（shared）——工具层提前拦下明显的错值。
+ */
+/**
+ * intent 的硬约束（工具描述与参数描述共用一份）：它是**非秘密的动作描述**。
+ * 原文会留在审计里便于回放，所以绝不能把密码 / 令牌 / 验证码 / 输入值写进去；
+ * 需要核对值一律用 expect（那条路径只落长度与 SHA-256）。
+ */
+const INTENT_RULE =
+  "intent describes only the goal of this action. Never include passwords, tokens, one-time codes, typed " +
+  "values, or any other secret in it — use expect to check a value instead.";
+
+const PLAN_PARAMETERS = {
+  intent: {
+    type: "string",
+    description:
+      "One sentence on what this action is meant to achieve — for the audit trail and replay, not shown back to you. " +
+      INTENT_RULE,
+  },
+  expect: {
+    type: "object",
+    description:
+      "Optional structured expectation checked right after the action. kind = url-contains (contains) / " +
+      "text-contains (contains, optional selector) / element-exists (selector, optional exists=false) / " +
+      "value-equals (equals + selector or window+ref/name) / window-title-contains (contains). " +
+      "The result is reported as expectMatched with evidence; the expected value itself is never echoed.",
+    properties: {
+      kind: {
+        type: "string",
+        enum: ["url-contains", "text-contains", "element-exists", "value-equals", "window-title-contains"],
+      },
+      selector: { type: "string" },
+      contains: { type: "string" },
+      equals: { type: "string" },
+      exists: { type: "boolean" },
+      window: { type: "string" },
+      name: { type: "string" },
+      ref: { type: "string" },
+    },
+    required: ["kind"],
+  },
+} as const;
+
+/** 有 intent 参数的工具：顶层描述也带上同一句约束（参数描述与工具描述两处都能被模型看到） */
+function withIntentRule(tool: ToolDefinition): ToolDefinition {
+  const properties = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
+  if (properties === undefined || properties["intent"] === undefined) return tool;
+  return { ...tool, description: `${tool.description} ${INTENT_RULE}` };
+}
+
+/** 模型给的计划字段 → 请求上的 intent / expect（无效期望当作没给，不抛错） */
+function planOf(args: Record<string, unknown>): ComputerUsePlanFields {
+  const intentRaw = args["intent"];
+  const intent = typeof intentRaw === "string" && intentRaw.trim() !== "" ? intentRaw.trim() : undefined;
+  const expectation = parseComputerUseExpectation(args["expect"]);
+  return {
+    ...(intent === undefined ? {} : { intent }),
+    ...(expectation === null ? {} : { expect: expectation }),
+  };
+}
+
+/**
+ * 失败回执 → 抛给模型的 Error。结构化字段（failureKind / nextRung）在主进程回执里，
+ * **模型只看得到 error 正文**，所以在这里补一行机器可读的归类；旧回执没有这两个字段时
+ * 一个字都不加。
+ */
+function failureError(outcome: Extract<ComputerUseToolOutcome, { ok: false }>): string {
+  if (outcome.failureKind === undefined) return outcome.error;
+  return `${outcome.error}
+[failureKind=${outcome.failureKind} nextRung=${outcome.nextRung ?? "observe"}]`;
+}
 
 /**
  * 分工与抢占：这两句进**每个** computer_* 的描述，因为模型看不到 UI、也想不到「另一个会话
@@ -213,7 +290,7 @@ export function createComputerUseTools(
               signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
             ),
           ]);
-    if (!result.ok) throw new Error(result.error);
+    if (!result.ok) throw new Error(failureError(result));
     return result;
   };
 
@@ -337,6 +414,7 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         x: { type: "number", description: "Horizontal pixel in your latest computer_screenshot." },
         y: { type: "number", description: "Vertical pixel in your latest computer_screenshot." },
         button: {
@@ -364,6 +442,7 @@ export function createComputerUseTools(
           y: point.y,
           ...(button === undefined ? {} : { button }),
           ...(args["double"] === true ? { double: true } : {}),
+          ...planOf(args),
         },
         signal,
       );
@@ -393,13 +472,14 @@ export function createComputerUseTools(
       CONSEQUENCES,
     parameters: {
       type: "object",
-      properties: { text: { type: "string", description: "The text to type." } },
+      properties: { ...PLAN_PARAMETERS, text: { type: "string", description: "The text to type." } },
       required: ["text"],
     } as never,
     async execute(_toolCallId, params, signal) {
-      const text = (params as Record<string, unknown> | undefined)?.["text"];
+      const args = (params ?? {}) as Record<string, unknown>;
+      const text = args["text"];
       if (typeof text !== "string") throw new Error(ui.vldTextRequired);
-      const result = await call({ action: "type", text }, signal);
+      const result = await call({ action: "type", text, ...planOf(args) }, signal);
       return {
         content: [{ type: "text" as const, text: result.text }],
         // 正文**不进 details**（computerUseAudit 只留字符数）：details 会写进会话 JSONL，
@@ -428,14 +508,16 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         key: { type: "string", description: 'Key name, with modifiers joined by "+": "enter", "ctrl+a", "alt+f4".' },
       },
       required: ["key"],
     } as never,
     async execute(_toolCallId, params, signal) {
-      const keyName = (params as Record<string, unknown> | undefined)?.["key"];
+      const args = (params ?? {}) as Record<string, unknown>;
+      const keyName = args["key"];
       if (typeof keyName !== "string" || keyName.trim() === "") throw new Error(ui.vldKeyRequired);
-      const result = await call({ action: "key", key: keyName.trim() }, signal);
+      const result = await call({ action: "key", key: keyName.trim(), ...planOf(args) }, signal);
       return {
         content: [{ type: "text" as const, text: result.text }],
         details: { computerUse: audit({ key: keyName.trim() }, "key") },
@@ -457,6 +539,7 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         deltaY: { type: "number", description: "Wheel notches; positive scrolls down (3 ≈ nine lines)." },
         x: { type: "number", description: "Horizontal pixel in your latest computer_screenshot. Defaults to the middle." },
         y: { type: "number", description: "Vertical pixel in your latest computer_screenshot. Defaults to the middle." },
@@ -469,7 +552,7 @@ export function createComputerUseTools(
       if (deltaY === undefined) throw new Error(ui.vldDeltaRequired);
       const notches = Math.round(deltaY);
       const target = scrollTarget(args);
-      const result = await call({ action: "scroll", ...target, deltaY: notches }, signal);
+      const result = await call({ action: "scroll", ...target, deltaY: notches, ...planOf(args) }, signal);
       return {
         content: [{ type: "text" as const, text: result.text }],
         // 入参里没有 x/y = 滚屏幕正中（工具层的缺省），审计照实记缺省
@@ -530,6 +613,7 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         action: {
           type: "string",
           enum: [
@@ -790,6 +874,7 @@ export function createComputerUseTools(
           ...(name === "" ? {} : { name }),
           perform: rawAction as ComputerUseUiaAction,
           ...(typeof value === "string" ? { value } : {}),
+          ...planOf(args),
         },
         signal,
       );
@@ -833,6 +918,7 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         action: {
           type: "string",
           enum: [
@@ -878,6 +964,7 @@ export function createComputerUseTools(
             action: "win-act",
             ...(hwnd === undefined ? { window: title } : { window: hwnd }),
             perform: action,
+            ...planOf(args),
           },
           signal,
         );
@@ -893,6 +980,7 @@ export function createComputerUseTools(
             action: "dialog",
             perform,
             ...(typeof args["path"] === "string" ? { path: args["path"] } : {}),
+            ...planOf(args),
           },
           signal,
         );
@@ -908,6 +996,7 @@ export function createComputerUseTools(
             action: "clipboard",
             perform,
             ...(typeof args["text"] === "string" ? { text: args["text"] } : {}),
+            ...planOf(args),
           },
           signal,
         );
@@ -917,7 +1006,54 @@ export function createComputerUseTools(
     },
   };
 
-  return [screenshot, click, type, key, scroll, uia, windowTool];
+
+  /**
+   * computer_verify（PR6）：五类结构化核对。只读、不占桌面租约、不受 safe stop 拦截。
+   * 与写动作的 expect 走**同一份主进程实现**（verify.ts）——两处不可能给出不同答案。
+   */
+  const verify: ToolDefinition = {
+    name: "computer_verify",
+    label: "computer_verify",
+    description:
+      SCOPE +
+      "Check a fact about the sandbox instead of guessing from a screenshot: is the sandbox browser on a URL that " +
+      "contains X (url-contains), does the page (or one selector) contain text X (text-contains), does a selector " +
+      "exist (element-exists), does a control hold a value (value-equals), is a window title containing X open " +
+      "(window-title-contains). Read-only: it changes nothing and takes no desktop. The result is matched / " +
+      "mismatch / unsupported with evidence and a suggested next route. Values you compare are never echoed back. " +
+      "Use it after an action whose effect you cannot see, instead of repeating the action.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["url-contains", "text-contains", "element-exists", "value-equals", "window-title-contains"],
+        },
+        selector: { type: "string", description: "CSS selector (text-contains / element-exists / value-equals)." },
+        contains: { type: "string", description: "The text / URL fragment / title fragment to look for." },
+        equals: { type: "string", description: "value-equals: the exact expected value (never echoed back)." },
+        exists: { type: "boolean", description: "element-exists: expected presence (default true)." },
+        window: { type: "string", description: "value-equals (UIA): window title fragment; or the hwnd as a string." },
+        name: { type: "string", description: "value-equals (UIA): control name fragment." },
+        ref: { type: "string", description: "value-equals (UIA): ref token from uia-list." },
+      },
+      required: ["kind"],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const expectation = parseComputerUseExpectation(args);
+      if (expectation === null) {
+        throw new Error(
+          "computer_verify needs a valid expectation: kind plus contains (url / text / window title), " +
+            "selector (element-exists), or equals and a selector / window+ref or name (value-equals).",
+        );
+      }
+      const result = await call({ action: "verify", expect: expectation }, signal);
+      return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+    },
+  };
+
+  return [screenshot, click, type, key, scroll, uia, windowTool, verify].map(withIntentRule);
 }
 
 /** 模型偶尔把数字写成字符串（"120"）：认；其余一律当没给 */

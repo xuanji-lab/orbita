@@ -38,16 +38,29 @@ import {
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   COMPUTER_USE_LEASE,
   browserKey,
+  isComputerUseWriteAction,
   isUiaFocusRequest,
   isUiaRequest,
   isSandboxBrowserAction,
   isWindowScreenshotRequest,
+  type ComputerUseExpectation,
+  type ComputerUseFailureKind,
+  type ComputerUseNextRung,
+  type ComputerUseSafeStop,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
+  type ComputerUseVerification,
 } from "../../shared/computer-use.ts";
+import { computerUseClosureTexts } from "../../shared/computer-use-closure-texts.ts";
+import { randomUUID } from "node:crypto";
 import { cuLanguage, cuTexts } from "./ui-language.ts";
 import { guestErrorText } from "./bridge-error-text.ts";
 import { runWithLease, type ComputerUseLease } from "./lease.ts";
+import { expectationOf, expectationSummary, intentSummary, redactRequestForAudit } from "./expectation.ts";
+import { classifyComputerUseFailure } from "./failure.ts";
+import { COMPUTER_USE_STUCK_LIMIT, createComputerUseStuckDetector, writeActionSignature } from "./stuck.ts";
+import { createComputerUseAuditWriter, type ComputerUseAuditAppend } from "./audit.ts";
+import { verificationEvidence } from "./verify.ts";
 
 export interface ComputerUseDispatcherDeps {
   lease: ComputerUseLease;
@@ -73,6 +86,23 @@ export interface ComputerUseDispatcherDeps {
    * 桥没在跑 / 映射目录抖一下就退化成「宿主侧不再等结果」，与旧行为一致。
    */
   cancelGuest?: (sessionId: string) => void | Promise<void>;
+  /**
+   * 会话工作台根（sessions.workbenchPath）。给了就开审计：
+   * `<workbench>/computer-use/audit.jsonl` + `screenshots/<traceId>/<seq>.jpg`。
+   * 不给（单测）就不写盘——审计是观测，不影响回执。
+   */
+  workbenchPath?: (sessionId: string) => string | null | undefined;
+  /** 注入审计器（测试用；生产由 workbenchPath 建） */
+  audit?: ComputerUseAuditAppend;
+  /**
+   * 核对入口（computer_verify / 写动作的 expect）。由 index.ts 用 CDP + UIA + win-list 实现；
+   * 不给时核对如实回 unsupported（不猜 matched）。
+   */
+  runVerify?: (sessionId: string, expect: ComputerUseExpectation) => Promise<ComputerUseVerification>;
+  /** 本轮追踪号生成器（测试固定值；缺省 crypto.randomUUID） */
+  newTraceId?: () => string;
+  /** 审计 / 耗时用的时钟（测试注入） */
+  now?: () => number;
 }
 
 export interface ComputerUseDispatcher {
@@ -124,6 +154,203 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
    * 只有 >0 时 cancel 才通知桥——桥端取消会杀 CDP worker，空闲轮不该付这个代价。
    */
   const inFlight = new Map<string, number>();
+  /**
+   * 每会话的**本轮 traceId**（P0-5）：resume 开新的一枚，同轮所有 computer/sandbox 动作
+   * （含读件与 verify）共享它。懒生成：resume 之前就来了第一条命令也能有一个 trace。
+   */
+  const traceIds = new Map<string, string>();
+  /** 每 trace 的动作序号：键是 `${sessionId}\u0000${traceId}` */
+  const traceSeqs = new Map<string, number>();
+  /** 卡住检测（P0-3）：只记写动作的同一目标签名，resume 清零 */
+  const stuckDetector = createComputerUseStuckDetector();
+  /** 已触发 safe stop 的会话：写动作一律拦，只读件照常 */
+  const safeStopped = new Set<string>();
+  const newTraceId = deps.newTraceId ?? (() => randomUUID());
+  const now = deps.now ?? (() => Date.now());
+  const audit: ComputerUseAuditAppend | null =
+    deps.audit ??
+    (deps.workbenchPath === undefined
+      ? null
+      : createComputerUseAuditWriter({ workbenchPath: deps.workbenchPath, now }));
+  const traceFor = (sessionId: string): string => {
+    const existing = traceIds.get(sessionId);
+    if (existing !== undefined) return existing;
+    const fresh = newTraceId();
+    traceIds.set(sessionId, fresh);
+    return fresh;
+  };
+  const nextSeq = (sessionId: string, traceId: string): number => {
+    const key = `${sessionId}\u0000${traceId}`;
+    const seq = (traceSeqs.get(key) ?? 0) + 1;
+    traceSeqs.set(key, seq);
+    return seq;
+  };
+
+  /**
+   * 动作之后的两件收口（P0-1 / P0-2 / P0-3）：核对 expect、失败分类、卡住检测。
+   * 返回的是**要交给模型的**回执（已带上新字段与一两人话）。
+   *
+   * "无效"的定义只在这里写一次（验收断言与审计都读它）：失败 / suspected_noop /
+   * expectMatched=false 都算；读动作永远不算。
+   */
+  const settleOutcome = async (
+    sessionId: string,
+    request: ComputerUseToolRequest,
+    outcome: ComputerUseToolOutcome,
+  ): Promise<ComputerUseToolOutcome> => {
+    const texts = computerUseClosureTexts(cuLanguage());
+    let result = outcome;
+    const writeAction = isComputerUseWriteAction(request.action);
+    // computer_verify 本身就是核对：它的 request.expect 是「要查什么」，不能再被当成写动作的
+    // 事后期望去核对第二遍（那会多一条命令、正文多一句重复的话）。
+    const expect = request.action === "verify" ? null : expectationOf(request);
+    // 写动作的 expect：成功了才核对（失败已经说明了原因，再跑一次读只会白花一条命令）
+    if (expect !== null && result.ok === true) {
+      const verification = await verifyExpectation(sessionId, expect);
+      const matchedFlag = verification.matched === null ? {} : { expectMatched: verification.matched };
+      const line =
+        verification.matched === null
+          ? texts.verifyUnsupported(expect.kind, verification.detail, verification.nextRung ?? "observe")
+          : verification.matched
+            ? texts.expectMatched(expect.kind, verification.detail)
+            : texts.expectMismatch(expect.kind, verification.detail, verification.nextRung ?? "observe");
+      // 证据跟着核对走：matched 时是精确读回，mismatch 时是「读到了什么」——两者都要进回执。
+      result = {
+        ...result,
+        verification,
+        ...matchedFlag,
+        evidence: verification.evidence ?? verificationEvidence(verification),
+        text: `${result.text} ${line}`,
+      };
+    }
+    // 失败动作带 expect：动作没成，期望按未命中记。**不发读取命令**——失败本身已经是结论，
+    // 再花一条命令去读只会让模型多等（P0-1，2026-12-13 验收）。
+    if (result.ok === false && expect !== null && result.expectMatched === undefined) {
+      result = { ...result, expectMatched: false };
+    }
+    // 「无效」只对**写动作**成立：核对未命中的 verify 是事实汇报，不是一次失败的动作。
+    const invalid =
+      result.ok === false ||
+      (writeAction &&
+        (result.delivery === "suspected_noop" ||
+          (result.ok === true && (result.expectMatched === false || result.verification?.matched === false))));
+    if (invalid) {
+      const verdict = classifyComputerUseFailure({
+        action: request.action,
+        error: result.ok === true ? "" : result.error,
+        ...(result.ok === true ? {} : { delivery: result.delivery }),
+        ...(result.ok === true || result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
+        ...(result.ok === true
+          ? { expectMatched: result.expectMatched, verification: result.verification }
+          : {}),
+      });
+      const failureKind: ComputerUseFailureKind = verdict.kind;
+      const nextRung: ComputerUseNextRung = verdict.nextRung;
+      result =
+        result.ok === true
+          ? { ...result, failureKind, nextRung, text: `${result.text}${texts.failureLine(failureKind, nextRung)}` }
+          : { ...result, failureKind, nextRung };
+    }
+    // 卡住检测：只统计写动作的同一目标签名；第 3 次本身正常完成，之后才拦
+    if (writeAction) {
+      const signature = writeActionSignature(request);
+      const count = stuckDetector.record(sessionId, signature, invalid);
+      if (invalid && count >= COMPUTER_USE_STUCK_LIMIT && !safeStopped.has(sessionId)) {
+        safeStopped.add(sessionId);
+        const safeStop: ComputerUseSafeStop = {
+          blockedUntilResume: true,
+          invalidCount: count,
+          signature,
+        };
+        result =
+          result.ok === true
+            ? { ...result, safeStop, text: `${result.text} ${texts.safeStopTriggered(count)}` }
+            : { ...result, safeStop, error: `${result.error} ${texts.safeStopTriggered(count)}` };
+        // 锁按现有路径先放：这一轮已经不能再写，留着只会堵住别的会话
+        deps.lease.releaseSession(sessionId);
+      }
+    }
+    return result;
+  };
+
+  /** 核对入口的兜底：没接 runVerify / 它抛错，都如实回 unsupported（不猜 matched） */
+  const verifyExpectation = async (
+    sessionId: string,
+    expect: ComputerUseExpectation,
+  ): Promise<ComputerUseVerification> => {
+    if (deps.runVerify === undefined) {
+      return { kind: expect.kind, matched: null, detail: "no verify lane wired", nextRung: "user" };
+    }
+    try {
+      return await deps.runVerify(sessionId, expect);
+    } catch (cause: unknown) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      return { kind: expect.kind, matched: null, detail: `verify failed: ${message}`, nextRung: "observe" };
+    }
+  };
+
+  /** 一条动作的审计（P0-5）：失败不影响回执；shot.data 只进文件，不进 JSONL */
+  const recordAudit = async (
+    sessionId: string,
+    request: ComputerUseToolRequest,
+    traceId: string,
+    seq: number,
+    outcome: ComputerUseToolOutcome,
+    startedAt: number,
+  ): Promise<void> => {
+    if (audit === null) return;
+    const shot = outcome.ok === true ? outcome.shot : undefined;
+    let shotRecord: { path: string; width: number; height: number; nativeWidth: number; nativeHeight: number; mime?: string } | undefined;
+    if (shot !== undefined) {
+      const path = await audit.archiveShot(sessionId, traceId, seq, shot.data, shot.mime);
+      if (path !== null) {
+        shotRecord = {
+          path,
+          width: shot.width,
+          height: shot.height,
+          nativeWidth: shot.nativeWidth,
+          nativeHeight: shot.nativeHeight,
+          ...(shot.mime === undefined ? {} : { mime: shot.mime }),
+        };
+      }
+    }
+    const expect = expectationOf(request);
+    const evidence = outcome.ok === true ? outcome.evidence : undefined;
+    const verification = outcome.ok === true ? outcome.verification : undefined;
+    const expectMatched = outcome.expectMatched;
+    const record = {
+      traceId,
+      sessionId,
+      seq,
+      at: now(),
+      action: request.action,
+      ...(intentSummary(request.intent) === undefined ? {} : { intent: intentSummary(request.intent) }),
+      args: redactRequestForAudit(request),
+      ...(expect === null ? {} : { expect: expectationSummary(expect) }),
+      ok: outcome.ok,
+      ...(outcome.delivery === undefined ? {} : { delivery: outcome.delivery }),
+      ...(expectMatched === undefined ? {} : { expectMatched }),
+      ...(outcome.failureKind === undefined ? {} : { failureKind: outcome.failureKind }),
+      ...(outcome.nextRung === undefined ? {} : { nextRung: outcome.nextRung }),
+      ...(evidence === undefined ? {} : { evidence: { kind: evidence.kind, detail: evidence.detail } }),
+      ...(verification === undefined
+        ? {}
+        : {
+            verification: {
+              kind: verification.kind,
+              matched: verification.matched,
+              detail: verification.detail,
+              ...(verification.nextRung === undefined ? {} : { nextRung: verification.nextRung }),
+            },
+          }),
+      ...(outcome.ok === true ? {} : { error: outcome.error }),
+      durationMs: Math.max(0, now() - startedAt),
+      ...(shotRecord === undefined ? {} : { shot: shotRecord }),
+      ...(outcome.safeStop === undefined ? {} : { safeStop: true }),
+    };
+    await audit.append(record);
+  };
+
   const beginFlight = (sessionId: string): void => {
     inFlight.set(sessionId, (inFlight.get(sessionId) ?? 0) + 1);
   };
@@ -165,6 +392,25 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     return { ...outcome, error: guestErrorText(outcome.error, cuLanguage()) };
   };
 
+  /** 核对回执 → 给模型的一句话（匹配 / 未匹配 / 做不到，三支都要说清下一步） */
+  const verificationOutcome = (verification: ComputerUseVerification): ComputerUseToolOutcome => {
+    const texts = computerUseClosureTexts(cuLanguage());
+    const rung = verification.nextRung ?? "observe";
+    const text =
+      verification.matched === null
+        ? texts.verifyUnsupported(verification.kind, verification.detail, rung)
+        : verification.matched
+          ? texts.verifyMatched(verification.kind, verification.detail)
+          : texts.verifyFailed(verification.kind, verification.detail, rung);
+    return {
+      ok: true,
+      text,
+      verification,
+      evidence: verification.evidence ?? verificationEvidence(verification),
+      ...(verification.matched === null ? {} : { expectMatched: verification.matched }),
+    };
+  };
+
   const dispatchInner = async (
     sessionId: string,
     request: ComputerUseToolRequest,
@@ -194,6 +440,10 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     // 「上一轮占得太久」拦掉一把它没用过的锁（理由同按窗口截图）。
     if (isUiaRequest(request)) {
       return await deps.runPixels(sessionId, request);
+    }
+    // computer_verify（PR6）：只读核对，不取租约、不受 safe stop 拦截。
+    if (request.action === "verify") {
+      return verificationOutcome(await verifyExpectation(sessionId, request.expect));
     }
     const browser = isSandboxBrowserAction(request.action);
     const key = browser ? browserKey(sessionId) : (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
@@ -254,10 +504,33 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     // 在飞计数覆盖**整条** dispatch（含入口拦截与所有提前返回）：cancel 判断的是「这一刻
     // 是否真的有条命令在跑」，不是「这个会话本轮有没有用过电脑」。
     beginFlight(sessionId);
+    const startedAt = now();
     try {
       // 取消标记在**下发前**看一次：撤销 / 急停可能落在工具调用已经到达、还没排上租约的那一刻。
       // 不是消费式——在 resume 之前到达的每一条命令都拦，否则会漏掉后面紧跟的那几条。
       if (cancelled.has(sessionId)) return localized(cancelledOutcome());
+      // traceId 在本轮第一次动作时生成，之后同轮所有动作共享（resume 开新的一枚）
+      const traceId = traceFor(sessionId);
+      const seq = nextSeq(sessionId, traceId);
+      // safe stop（P0-3）：只拦写动作；读件（截图 / observe / verify）继续可诊断。
+      // 第 3 次触发时**本身正常完成**，所以这里只拦第 4 次及以后。
+      if (isComputerUseWriteAction(request.action) && safeStopped.has(sessionId)) {
+        const texts = computerUseClosureTexts(cuLanguage());
+        const blocked: ComputerUseToolOutcome = {
+          ok: false,
+          error: texts.safeStopBlocked(COMPUTER_USE_STUCK_LIMIT),
+          failureKind: "noop",
+          nextRung: "stop",
+          traceId,
+          safeStop: {
+            blockedUntilResume: true,
+            invalidCount: COMPUTER_USE_STUCK_LIMIT,
+            signature: writeActionSignature(request),
+          },
+        };
+        await recordAudit(sessionId, request, traceId, seq, blocked, startedAt);
+        return localized(blocked);
+      }
       const entryEpoch = epochOf(sessionId);
       const outcome = await dispatchInner(sessionId, request, entryEpoch);
       // 下发**后**再对一次代号：跑的过程中被取消，就把这一次的结果丢掉——桥端取消是 best-effort
@@ -268,7 +541,10 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
         releaseIfStillCancelled(sessionId);
         return localized(cancelledOutcome());
       }
-      return localized(outcome);
+      const settled = await settleOutcome(sessionId, request, outcome);
+      const withTrace: ComputerUseToolOutcome = { ...settled, traceId };
+      await recordAudit(sessionId, request, traceId, seq, withTrace, startedAt);
+      return localized(withTrace);
     } finally {
       endFlight(sessionId);
     }
@@ -281,6 +557,9 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       expiredSessions.delete(sessionId);
       cancelled.delete(sessionId);
       cancelEpoch.delete(sessionId);
+      traceIds.delete(sessionId);
+      stuckDetector.reset(sessionId);
+      safeStopped.delete(sessionId);
     },
     cancel: (sessionId) => {
       // 通知桥先发（不 await）：写标记是磁盘操作，但取消的语义必须是同步生效的，
@@ -305,6 +584,15 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     resume: (sessionId) => {
       // 只清标记，不动代号：旧在飞命令仍按代号作废，新命令按当前代号放行。
       cancelled.delete(sessionId);
+      // 新一轮 = 新的 traceId；上一轮的卡住账与 safe stop 一并清零（第 4 次及以后的写
+      // 动作才被拦，resume 是唯一的解封点）。
+      traceIds.delete(sessionId);
+      stuckDetector.reset(sessionId);
+      safeStopped.delete(sessionId);
+      const prefix = `${sessionId}\u0000`;
+      for (const key of [...traceSeqs.keys()]) {
+        if (key.startsWith(prefix)) traceSeqs.delete(key);
+      }
     },
   };
 }
