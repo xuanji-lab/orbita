@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { planBranchCut, type BranchCutEntry } from "./branch-cut.ts";
+import { planBranchCut, planCutEntry, type BranchCutEntry } from "./branch-cut.ts";
 
 /** 造一条 pi 文件条目；type 默认 message，role 必填。 */
 const entry = (id: string, role: string, type = "message"): BranchCutEntry => ({
@@ -136,5 +136,110 @@ describe("planBranchCut", () => {
       entry("a1", "assistant"),
     ];
     assert.equal(planBranchCut(file, ["user", "assistant"]), "a1");
+  });
+});
+
+describe("planCutEntry 的两个口径（through）", () => {
+  /** 回退场景的典型路径：… 锚点 → 界碑（可能还夹着别的非消息条目）→ 被撤的 user 消息。 */
+  const REVERT: BranchCutEntry[] = [
+    { id: "h", type: "session" },
+    entry("u1", "user"),
+    entry("a1", "assistant"),
+    { id: "c1", type: "compaction" },
+    entry("u2", "user"),
+    entry("a2", "assistant"),
+  ];
+  const THROUGH = { through: "beforeNextMessage" } as const;
+
+  test("缺省（分支口径）：锚点后是界碑就停——从压缩之前的回答分叉，不带界碑", () => {
+    assert.equal(planCutEntry(REVERT, ["user", "assistant"]), "a1");
+    assert.equal(planCutEntry(REVERT, ["user", "assistant"], { through: "anchor" }), "a1");
+  });
+
+  test("回退口径：锚点后紧跟界碑，裁点推进到界碑——摘要留在路径上", () => {
+    assert.equal(planCutEntry(REVERT, ["user", "assistant"], THROUGH), "c1");
+  });
+
+  test("回退口径：界碑之后还夹着别的非消息条目（旧回退界碑桩、换模型），一并留下", () => {
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      { id: "c1", type: "compaction" },
+      { id: "m", type: "model_change" },
+      { id: "r", type: "custom" },
+      entry("u2", "user"),
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant"], THROUGH), "r");
+  });
+
+  test("回退口径：连压两次，推进到最后一个界碑", () => {
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      { id: "c1", type: "compaction" },
+      entry("u2", "user"),
+      entry("a2", "assistant"),
+      { id: "c2", type: "compaction" },
+      { id: "c3", type: "compaction" },
+      entry("u3", "user"),
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant", "user", "assistant"], THROUGH), "c3");
+  });
+
+  test("回退口径：锚点的 toolResult 与界碑之间不隔着消息时，两者都留下", () => {
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      entry("r1", "toolResult"),
+      entry("r2", "toolResult"),
+      { id: "c1", type: "compaction" },
+      entry("u2", "user"),
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant"], THROUGH), "c1");
+    // 分支口径停在 toolResult
+    assert.equal(planCutEntry(file, ["user", "assistant"]), "r2");
+  });
+
+  test("回退口径：路径上再没有下一条消息（目标还没写进本子）就停在末尾", () => {
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      { id: "c1", type: "compaction" },
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant"], THROUGH), "c1");
+  });
+
+  test("回退口径：消息条目仍只连吃 toolResult——空 error 回答之后的界碑不吃", () => {
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      emptyError("e1"),
+      { id: "c1", type: "compaction" },
+      entry("u2", "user"),
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant"], THROUGH), "a1");
+  });
+
+  test("回退口径：目标在界碑之前时界碑留在被撤范围里（锚点后没有非消息条目，裁点不动）", () => {
+    //   u1 a1 u2 a2 → c1 → u3：回退到 u2，前缀只到 a1，c1 是 a2 的后代
+    const file: BranchCutEntry[] = [
+      entry("u1", "user"),
+      entry("a1", "assistant"),
+      entry("u2", "user"),
+      entry("a2", "assistant"),
+      { id: "c1", type: "compaction" },
+      entry("u3", "user"),
+    ];
+    assert.equal(planCutEntry(file, ["user", "assistant"], THROUGH), "a1");
+  });
+
+  test("两个口径对账失败同样拒绝（宁拒不切错）", () => {
+    assert.throws(() => planCutEntry(REVERT, ["user", "user"], THROUGH), /order mismatch/);
+    // REVERT 只有 4 条计入对账的消息（u1 a1 u2 a2），要 5 条即数量不符
+    assert.throws(
+      () => planCutEntry(REVERT, ["user", "assistant", "user", "assistant", "user"], THROUGH),
+      /Ledger mismatch/,
+    );
+    assert.equal(planCutEntry(REVERT, [], THROUGH), null);
   });
 });
