@@ -8,6 +8,16 @@ export ORBITA_SESSION_ROOT="${ORBITA_SESSION_ROOT:-/workspace/session}"
 mkdir -p "$ORBITA_SESSION_ROOT/upload" "$ORBITA_SESSION_ROOT/downloads"
 mkdir -p /tmp/orbita-run
 
+# 显示锁必须在动 pid 文件之前清：live 锁时本脚本要原样退出，不能顺手删掉在跑那套的
+# pid 文件（那是 stop-desktop.sh 停进程的唯一依据）。
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+. "$SCRIPT_DIR/x-display.sh"
+command -v orbita_clear_stale_x >/dev/null 2>&1 || {
+  echo "缺少 $SCRIPT_DIR/x-display.sh（它必须与本脚本同目录）" >&2
+  exit 1
+}
+orbita_clear_stale_x "$DISPLAY"
+
 # 上一轮（同一台实例 stop/start）的 PID 文件与桥 token 先清掉：进程已随 VM 停止消失，
 # token 若留着，宿主可能在新桥写好之前读到旧值（health 会 401，启动被误判为失败）。
 rm -f /tmp/orbita-run/*.pid /tmp/orbita-run/bridge.token

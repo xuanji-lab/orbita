@@ -2,7 +2,7 @@
 """Orbita Linux guest bridge（PR1 最小实现，stdlib only）。
 
 端点（除 /health 外全部要求 `Authorization: Bearer <token>`）：
-  GET  /health                  只公开 bridge 版本（不泄漏桌面/路径/能力细节）
+  GET  /health                  只公开 bridge 版本 + X 显示是否可用（不泄漏桌面/路径/能力细节）
   GET  /screenshot              PNG + 亮度统计（maim）
   POST /input                   点击 / 双击 / 拖拽 / 滚动 / 按键 / 文字（xdotool）
   GET  /clipboard               读剪贴板（xclip）
@@ -67,6 +67,26 @@ def run(cmd, timeout=20, input_bytes=None):
 
 def sh(script, timeout=30):
     return run(["/bin/sh", "-c", script], timeout=timeout)
+
+
+def display_probe():
+    """轻量确认 X 真的可用：health 不能只证明「HTTP 起来了」。
+
+    为什么：stop→start 恢复时 Xvfb 可能没起来（stale lock）而 bridge 已在响应；
+    宿主若把这种 health 当就绪，就会对着死桌面反复截屏。
+    优先 xdpyinfo（x11-utils），其次 xdotool getdisplaygeometry（模板自带）；
+    两个工具都不存在时只报 unverified、不判死——不能因为缺工具把老模板挡在门外。
+    """
+    for tool, cmd in (("xdpyinfo", ["xdpyinfo", "-display", DISPLAY]),
+                      ("xdotool", ["xdotool", "getdisplaygeometry"])):
+        r = run(cmd, timeout=3)
+        if r["rc"] == 127:  # 工具没装：换下一个
+            continue
+        if r["rc"] == 0:
+            return {"ok": True, "tool": tool}
+        return {"ok": False, "tool": tool, "rc": r["rc"],
+                "detail": (r["stderr"] or r["stdout"]).strip()[:200]}
+    return {"ok": True, "tool": None, "unverified": True}
 
 
 def png_stats(path):
@@ -760,8 +780,10 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = u.path
         if p == "/health":
-            # 唯一不需要 token 的端点：只回版本，够宿主判断「桥起来了没有」。
-            return self._json({"ok": True, "bridge": BRIDGE_VERSION})
+            # 唯一不需要 token 的端点：版本 + X 是否真的可用，够宿主判断「桥起来了没有」。
+            probe = display_probe()
+            status = 200 if probe["ok"] else 503
+            return self._json({"ok": probe["ok"], "bridge": BRIDGE_VERSION, "display": probe}, status)
         if not self._authorized():
             return self._unauthorized()
         try:

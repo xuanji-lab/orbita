@@ -15,6 +15,8 @@ import {
   type ComputerUseStopResult,
   type ComputerUseViewerResult,
   type MicrosandboxProbe,
+  type SandboxInstanceListResult,
+  type SandboxInstanceOpResult,
   type EmergencyStopStatus,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
@@ -68,6 +70,26 @@ export const computerUseApi = {
   /** 打开当前沙箱的 Viewer；主进程把 URL 交给内置浏览器，renderer 只拿回执 */
   openViewer: (): Promise<ComputerUseViewerResult> =>
     ipcRenderer.invoke(computerUseChannels.computerUseViewer),
+  /**
+   * 实例列表（PR2）：Registry 的每台微 VM + 准入事实 + 对账时间。
+   * 每次操作后再拉一次（状态以主进程为准，不在 renderer 里自己猜）。
+   */
+  instances: (): Promise<SandboxInstanceListResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstances),
+  /** 为一条会话键分配实例（幂等）；「新建实例」按钮用一个新键调它 */
+  createInstance: (sessionId: string): Promise<SandboxInstanceOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceCreate, sessionId),
+  stopInstance: (instanceId: string): Promise<SandboxInstanceOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceStop, instanceId),
+  resetInstance: (instanceId: string): Promise<SandboxInstanceOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceReset, instanceId),
+  destroyInstance: (instanceId: string): Promise<SandboxInstanceOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceDestroy, instanceId),
+  adoptInstance: (msbName: string): Promise<SandboxInstanceOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceAdopt, msbName),
+  /** 打开某台实例的 Viewer（主进程发一次性 ticket 并交给内置浏览器） */
+  instanceViewer: (instanceId: string): Promise<ComputerUseViewerResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseInstanceViewer, instanceId),
   onStatus: (listener: (status: SandboxStatus) => void): (() => void) => {
     const handler = (_event: unknown, status: SandboxStatus): void => listener(status);
     ipcRenderer.on(computerUseChannels.computerUseStatus, handler);

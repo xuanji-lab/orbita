@@ -23,6 +23,8 @@
 import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DESKTOP_KEY,
+  SANDBOX_INSTANCE_BYTES,
+  SANDBOX_MAX_INSTANCES_DEFAULT,
   devBackendsEnabled,
   microsandboxEnabled,
   type ComputerUseRunningFacts,
@@ -33,6 +35,11 @@ import {
   type ComputerUseStopResult,
   type ComputerUseViewerResult,
   type MicrosandboxProbe,
+  type SandboxAdmission,
+  type SandboxInstanceErrorCode,
+  type SandboxInstanceListResult,
+  type SandboxInstanceOpResult,
+  type SandboxInstanceRow,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -42,7 +49,7 @@ import {
 } from "../../shared/computer-use.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
-import { MicrosandboxSandboxProvider } from "./microsandbox.ts";
+import { MICROSANDBOX_DEFAULT_SESSION_KEY, MicrosandboxFarm } from "./microsandbox-farm.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
   sandboxNotRunningText,
@@ -112,6 +119,15 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   microsandboxProbe(): Promise<MicrosandboxProbe>;
   /** 打开当前后端的 Viewer（只有 microsandbox 实现） */
   openViewer(): Promise<ComputerUseViewerResult>;
+  /** 实例列表（PR2）：只有 microsandbox farm 在时才非空；其余时候回 feature-disabled 的空表 */
+  instances(): Promise<SandboxInstanceListResult>;
+  /** 为一条会话键分配实例（幂等） */
+  instanceCreate(sessionId: string): Promise<SandboxInstanceOpResult>;
+  instanceStop(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceReset(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceDestroy(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceAdopt(msbName: string): Promise<SandboxInstanceOpResult>;
+  instanceViewer(instanceId: string): Promise<ComputerUseViewerResult>;
   /**
    * 正在跑的那只启动时定下来的事实；一只都没跑 = null。**agent 那边一律以它为准**：
    * 设置是「下一次启动」的意图，不是现在这个沙箱的样子。
@@ -127,6 +143,39 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   guestCommandReply(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestCommandReply>;
   guestShot(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestShotReply>;
   dispose(): Promise<void>;
+}
+
+/** feature 关 / 后端不是 farm 时的空实例表（设置页不会显示这一组，但接口形状要完整） */
+function emptyInstanceList(): SandboxInstanceListResult {
+  const admission: SandboxAdmission = {
+    ok: true,
+    facts: {
+      instances: 0,
+      maxInstances: SANDBOX_MAX_INSTANCES_DEFAULT,
+      totalBytes: 0,
+      availableBytes: 0,
+      reserveBytes: 0,
+      instanceBytes: SANDBOX_INSTANCE_BYTES,
+    },
+  };
+  return { instances: [], admission, reconciledAt: null };
+}
+
+function instanceFailure(code: SandboxInstanceErrorCode): SandboxInstanceOpResult {
+  return { ok: false, code, facts: {} };
+}
+
+/** 实例行 → 设置页主徽标用的 SandboxStatus（只映射会改变主徽标的几档） */
+function sandboxStatusOfRow(row: SandboxInstanceRow): SandboxStatus | null {
+  const startedAt = Date.parse(row.lastActive);
+  const since = Number.isFinite(startedAt) ? startedAt : Date.now();
+  if (row.state === "starting") return { state: "starting", startedAt: since, backend: "microsandbox" };
+  if (row.state === "running") {
+    return { state: "running", startedAt: since, bridgeVersion: "", backend: "microsandbox" };
+  }
+  if (row.state === "stopping") return { state: "stopping" };
+  if (row.state === "error") return { state: "error", message: row.error ?? "", backend: "microsandbox" };
+  return null;
 }
 
 export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): ComputerUseRuntime {
@@ -152,8 +201,20 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   const microsandbox: SandboxProvider | null =
     deps.microsandbox ??
     (microsandboxOn()
-      ? new MicrosandboxSandboxProvider({
-          ...(onStatus === undefined ? {} : { onStatus }),
+      ? new MicrosandboxFarm({
+          /**
+           * 只有默认键那台的状态推给设置页：其它会话的实例状态也走同一条广播的话，
+           * 别人那台 stopping 会把设置页的主徽标刷成「未启动」——那是另一个实例的事实。
+           */
+          ...(onStatus === undefined
+            ? {}
+            : {
+                onStatus: (row) => {
+                  if (row.sessionId !== MICROSANDBOX_DEFAULT_SESSION_KEY) return;
+                  const mapped = sandboxStatusOfRow(row);
+                  if (mapped !== null) onStatus(mapped);
+                },
+              }),
         })
       : null);
   /**
@@ -163,6 +224,8 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    */
   if (deps.qemu !== undefined && onStatus !== undefined) qemu.subscribeStatus?.(onStatus);
   if (deps.microsandbox !== undefined && onStatus !== undefined) microsandbox?.subscribeStatus?.(onStatus);
+  /** farm 是多实例调度器；注入进来的 provider（单测假件）不是 farm，实例接口对它回 feature-disabled */
+  const farm: MicrosandboxFarm | null = microsandbox instanceof MicrosandboxFarm ? microsandbox : null;
   const providers: readonly SandboxProvider[] = [
     deps.isolation,
     deps.wsb,
@@ -373,6 +436,34 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
         };
       }
       return provider.probe();
+    },
+    instances: async (): Promise<SandboxInstanceListResult> => {
+      if (farm === null) return emptyInstanceList();
+      return await farm.listInstances();
+    },
+    instanceCreate: async (sessionId: string): Promise<SandboxInstanceOpResult> => {
+      if (farm === null) return instanceFailure("feature-disabled");
+      return await farm.ensure(sessionId);
+    },
+    instanceStop: async (instanceId: string): Promise<SandboxInstanceOpResult> => {
+      if (farm === null) return instanceFailure("feature-disabled");
+      return await farm.stopInstance(instanceId);
+    },
+    instanceReset: async (instanceId: string): Promise<SandboxInstanceOpResult> => {
+      if (farm === null) return instanceFailure("feature-disabled");
+      return await farm.resetInstance(instanceId);
+    },
+    instanceDestroy: async (instanceId: string): Promise<SandboxInstanceOpResult> => {
+      if (farm === null) return instanceFailure("feature-disabled");
+      return await farm.destroyInstance(instanceId);
+    },
+    instanceAdopt: async (msbName: string): Promise<SandboxInstanceOpResult> => {
+      if (farm === null) return instanceFailure("feature-disabled");
+      return await farm.adopt(msbName);
+    },
+    instanceViewer: async (instanceId: string): Promise<ComputerUseViewerResult> => {
+      if (farm === null) return { ok: false, error: cuTexts().microsandboxRefusal };
+      return await farm.viewer(instanceId);
     },
     openViewer: async (): Promise<ComputerUseViewerResult> => {
       const provider = runningProvider();

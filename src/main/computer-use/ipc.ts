@@ -20,6 +20,8 @@ import {
   type ComputerUseLeaseStatus,
   type ComputerUseViewerResult,
   type MicrosandboxProbe,
+  type SandboxInstanceListResult,
+  type SandboxInstanceOpResult,
 } from "../../shared/computer-use.ts";
 import { EMERGENCY_STOP_ACCELERATOR, type EmergencyStopController } from "./emergency-stop.ts";
 import { cuTexts } from "./ui-language.ts";
@@ -40,6 +42,14 @@ export interface ComputerUseIpcController {
   microsandboxProbe?(): Promise<MicrosandboxProbe>;
   /** 打开 Viewer（可选：只有 microsandbox 实现） */
   openViewer?(): Promise<ComputerUseViewerResult>;
+  /** 实例列表（可选：只有 microsandbox farm 在时实现） */
+  instances?(): Promise<SandboxInstanceListResult>;
+  instanceCreate?(sessionId: string): Promise<SandboxInstanceOpResult>;
+  instanceStop?(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceReset?(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceDestroy?(instanceId: string): Promise<SandboxInstanceOpResult>;
+  instanceAdopt?(msbName: string): Promise<SandboxInstanceOpResult>;
+  instanceViewer?(instanceId: string): Promise<ComputerUseViewerResult>;
 }
 
 /**
@@ -149,6 +159,62 @@ export function registerComputerUseIpc(
         return { ok: false, error: cuTexts().microsandboxRefusal };
       }
       const result = await controller.openViewer();
+      if (result.ok) hooks.openViewer?.(result.url);
+      return result;
+    },
+  );
+  /**
+   * 实例列表（PR2）。只读；`instances` 缺省（没接 farm）时回 feature-disabled 的空表，
+   * 而不是抛错——设置页在非 microsandbox 后端下也会拉它（挂载时一次），不该因此弹红字。
+   */
+  ipcMain.handle(
+    computerUseChannels.computerUseInstances,
+    async (): Promise<SandboxInstanceListResult> => {
+      if (controller.instances === undefined) {
+        return {
+          instances: [],
+          admission: {
+            ok: true,
+            facts: { instances: 0, maxInstances: 0, totalBytes: 0, availableBytes: 0, reserveBytes: 0, instanceBytes: 0 },
+          },
+          reconciledAt: null,
+        };
+      }
+      return await controller.instances();
+    },
+  );
+  /**
+   * 实例操作。入参只认非空字符串（renderer 发来的任何东西），方法缺省时回
+   * feature-disabled——与 runtime 的闸门同一句原因码，不让 renderer 自己猜。
+   */
+  const instanceHandler = (
+    channel: string,
+    pick: (controller: ComputerUseIpcController) => ((id: string) => Promise<SandboxInstanceOpResult>) | undefined,
+  ): void => {
+    ipcMain.handle(channel, async (_event, id: unknown): Promise<SandboxInstanceOpResult> => {
+      if (typeof id !== "string" || id.trim() === "" || id.length > 400) {
+        return { ok: false, code: "argument-invalid", facts: {} };
+      }
+      const handle = pick(controller);
+      if (handle === undefined) return { ok: false, code: "feature-disabled", facts: {} };
+      return await handle(id.trim());
+    });
+  };
+  instanceHandler(computerUseChannels.computerUseInstanceCreate, (c) => c.instanceCreate);
+  instanceHandler(computerUseChannels.computerUseInstanceStop, (c) => c.instanceStop);
+  instanceHandler(computerUseChannels.computerUseInstanceReset, (c) => c.instanceReset);
+  instanceHandler(computerUseChannels.computerUseInstanceDestroy, (c) => c.instanceDestroy);
+  instanceHandler(computerUseChannels.computerUseInstanceAdopt, (c) => c.instanceAdopt);
+  ipcMain.handle(
+    computerUseChannels.computerUseInstanceViewer,
+    async (_event, instanceId: unknown): Promise<ComputerUseViewerResult> => {
+      if (typeof instanceId !== "string" || instanceId.trim() === "") {
+        return { ok: false, error: cuTexts().msbViewerNotRunning };
+      }
+      if (controller.instanceViewer === undefined) {
+        return { ok: false, error: cuTexts().microsandboxRefusal };
+      }
+      const result = await controller.instanceViewer(instanceId.trim());
       if (result.ok) hooks.openViewer?.(result.url);
       return result;
     },

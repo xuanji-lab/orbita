@@ -364,7 +364,16 @@ async function main() {
 
     log("copy guest bridge ...");
     const guestDir = path.join(import.meta.dirname, "guest");
-    for (const file of ["bridge.py", "start-desktop.sh", "stop-desktop.sh"]) {
+    // 遍历 guest/ 下的脚本与桥：不再写死清单（2026-12-13 曾漏拷 x-display.sh，模板里的
+    // start-desktop.sh source 不到它而恢复失败）。新增文件只要放进 `scripts/microsandbox/guest/`
+    // 就会被拷进来；清单守卫测试 `scripts/microsandbox-build-template.test.mjs` 盯住这一点。
+    const guestFiles = fs
+      .readdirSync(guestDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.(sh|py)$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+    if (guestFiles.length === 0) throw new Error(`guest 目录里没有可拷贝的脚本：${guestDir}`);
+    for (const file of guestFiles) {
       await copyToGuest(buildName, path.join(guestDir, file), `/opt/orbita/${file}`);
     }
     await msbRun(["exec", buildName, "--", "/bin/sh", "-c", "chmod +x /opt/orbita/*.sh"], 30_000);

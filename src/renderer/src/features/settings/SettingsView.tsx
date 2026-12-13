@@ -23,7 +23,20 @@ import type {
 } from "@shared/browser";
 import type { Workspace } from "@shared/workspace";
 import type { DoubaoVoiceConfig, ElevenlabsVoiceConfig, StepfunVoiceConfig, VoiceFailure, DictationProvider, DictationSelection } from "@shared/voice";
-import type { ComputerUseBackend, ComputerUseBackendChoice, ComputerUseLeaseStatus, ComputerUseProbeResult, EmergencyStopStatus, MicrosandboxProbe, SandboxStatus, WslState } from "@shared/computer-use";
+import type {
+  ComputerUseBackend,
+  ComputerUseBackendChoice,
+  ComputerUseLeaseStatus,
+  ComputerUseProbeResult,
+  EmergencyStopStatus,
+  MicrosandboxProbe,
+  SandboxAdmission,
+  SandboxInstanceListResult,
+  SandboxInstanceOpResult,
+  SandboxInstanceRow,
+  SandboxStatus,
+  WslState,
+} from "@shared/computer-use";
 import { COMPUTER_USE_BROWSER_CHOICES, type ComputerUseBrowser } from "@shared/computer-use";
 import type { ComputerUsePlatformSupport } from "@shared/computer-use-platform";
 import { playSpeech } from "../voice/speech-playback.ts";
@@ -44,6 +57,13 @@ import {
   browserPatch,
   computerUsePage,
   fallbackBackendChoices,
+  instanceActions,
+  instanceAdmissionLine,
+  instanceErrorAfter,
+  instanceFailureText,
+  instanceRowInfo,
+  instanceRowTitle,
+  instanceStateVisual,
   microsandboxBlocksStart,
   microsandboxProbeLines,
   probeBlocksStart,
@@ -2520,9 +2540,225 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
           </SettingRow>
         )}
       </SettingGroup>
+      {backend === "microsandbox" && (
+        <InstancesGroup enabled={microProbe !== null && microProbe !== undefined} />
+      )}
       <LookGroup canScreenshot={control.canScreenshot} running={status.state === "running"} />
       <GuardGroup />
     </div>
+  );
+}
+
+/**
+ * 实例列表（PR2）：每会话一台微 VM 的查看与回收。
+ *
+ * 数据源只有主进程（Registry + msb 的真实状态）：这里不猜、不缓存第二份状态——
+ * 每次操作后重新拉一次，另外每 15 秒拉一次（别人 / 别的会话可能刚起停过）。
+ * 失败只显示原因，不把列表清空成「一台都没有」。
+ */
+function InstancesGroup(props: { enabled: boolean }) {
+  const t = useT();
+  const [list, setList] = useState<SandboxInstanceListResult | null>(null);
+  /** 在途动作：instanceId，或 "new"。只压按钮，不压列表 */
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  /** 销毁要按两次：第一次只是亮出「再点一次确认」 */
+  const [confirmDestroy, setConfirmDestroy] = useState<string | null>(null);
+
+  const pull = (): void => {
+    void api.computerUse
+      .instances()
+      .then((next) => {
+        setList(next);
+        // 刷新成功**不抹**错误提示：操作失败的话要留到用户下一次操作开始（PR2 F3）。
+        setError((current) => instanceErrorAfter(current, { kind: "refresh-succeeded" }));
+      })
+      .catch(() =>
+        setError((current) =>
+          instanceErrorAfter(current, { kind: "refresh-failed", text: t.computerUse.backendListFailed }),
+        ),
+      );
+  };
+
+  useEffect(() => {
+    if (!props.enabled) {
+      setList(null);
+      return;
+    }
+    let alive = true;
+    const read = (): void => {
+      void api.computerUse
+        .instances()
+        .then((next) => {
+          if (alive) setList(next);
+        })
+        .catch(() => undefined);
+    };
+    read();
+    const timer = setInterval(read, 15_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [props.enabled]);
+
+  const run = (key: string, call: () => Promise<SandboxInstanceOpResult>): void => {
+    setPending(key);
+    setError((current) => instanceErrorAfter(current, { kind: "operation-started" }));
+    setConfirmDestroy(null);
+    void call()
+      .then((result) => {
+        if (!result.ok) {
+          setError((current) =>
+            instanceErrorAfter(current, { kind: "operation-failed", text: instanceFailureText(result, t) }),
+          );
+        }
+      })
+      .catch((cause: unknown) =>
+        setError((current) =>
+          instanceErrorAfter(current, {
+            kind: "operation-failed",
+            text: cause instanceof Error ? cause.message : String(cause),
+          }),
+        ),
+      )
+      .finally(() => {
+        setPending(null);
+        pull();
+      });
+  };
+
+  const create = (): void => {
+    // 每次「新建实例」用一个新的会话键：这是调用方给的分配键，与真实会话 id 不冲突。
+    const sessionKey = `manual-${new Date().toISOString()}`;
+    run("new", () => api.computerUse.createInstance(sessionKey));
+  };
+
+  const openViewer = (row: SandboxInstanceRow): void => {
+    setError((current) => instanceErrorAfter(current, { kind: "operation-started" }));
+    void api.computerUse
+      .instanceViewer(row.instanceId)
+      .then((result) => {
+        if (!result.ok) {
+          setError((current) => instanceErrorAfter(current, { kind: "operation-failed", text: result.error }));
+        }
+      })
+      .catch((cause: unknown) =>
+        setError((current) =>
+          instanceErrorAfter(current, {
+            kind: "operation-failed",
+            text: cause instanceof Error ? cause.message : String(cause),
+          }),
+        ),
+      );
+  };
+
+  const rows = list?.instances ?? [];
+  return (
+    <SettingGroup label={t.computerUse.instancesGroup}>
+      <SettingRow
+        name={t.computerUse.instancesGroup}
+        info={t.computerUse.instancesInfo}
+        note={
+          error !== null ? (
+            <span role="alert" className="set-row-error">
+              {error}
+            </span>
+          ) : list === null ? undefined : (
+            <span role="status" className="set-row-hint">
+              {instanceAdmissionLine(list.admission, t)}
+            </span>
+          )
+        }
+      >
+        <span className="set-inline">
+          <PanelButton
+            onClick={() => {
+              // 刷新是用户的一次操作：错误条在这一刻清，之后刷新成功不会把它变回来。
+              setError((current) => instanceErrorAfter(current, { kind: "operation-started" }));
+              pull();
+            }}
+            disabled={pending !== null}
+          >
+            <Icon name="refresh-cw" size={13} /> {t.computerUse.instancesRefresh}
+          </PanelButton>
+          <PanelButton onClick={create} disabled={pending !== null || list?.admission.ok === false}>
+            <Icon name="plus" size={13} /> {t.computerUse.instancesNew}
+          </PanelButton>
+        </span>
+      </SettingRow>
+      {list !== null && rows.length === 0 && <p className="cu-hint">{t.computerUse.instancesEmpty}</p>}
+      {rows.map((row) => {
+        const visual = instanceStateVisual(row.state, t);
+        const actions = instanceActions(row);
+        const busy = pending === row.instanceId;
+        return (
+          <SettingRow
+            key={row.instanceId}
+            name={instanceRowTitle(row, t)}
+            info={`${row.msbName} · ${instanceRowInfo(row, t)}`}
+            note={
+              <>
+                <span className="cu-state">
+                  <Icon name={visual.icon} size={14} spin={visual.spin} style={{ color: visual.tone }} />
+                  <span role="status">{visual.label}</span>
+                </span>
+                {confirmDestroy === row.instanceId && (
+                  <span className="set-row-hint">{t.computerUse.instanceDestroyConfirm}</span>
+                )}
+                {row.error !== null && row.error !== "" && (
+                  <span className="set-row-error">{row.error}</span>
+                )}
+              </>
+            }
+          >
+            <span className="set-inline">
+              {actions.canAdopt && (
+                <PanelButton
+                  disabled={pending !== null}
+                  onClick={() => run(row.instanceId, () => api.computerUse.adoptInstance(row.msbName))}
+                >
+                  <Icon name="log-in" size={13} /> {t.computerUse.instanceAdopt}
+                </PanelButton>
+              )}
+              <PanelButton disabled={!actions.canViewer || pending !== null} onClick={() => openViewer(row)}>
+                <Icon name="monitor" size={13} /> {t.computerUse.microsandboxViewer}
+              </PanelButton>
+              <PanelButton
+                disabled={!actions.canStop || pending !== null}
+                onClick={() => run(row.instanceId, () => api.computerUse.stopInstance(row.instanceId))}
+              >
+                <Icon name="square" size={13} /> {t.computerUse.instanceStop}
+              </PanelButton>
+              <PanelButton
+                disabled={!actions.canReset || pending !== null}
+                onClick={() => run(row.instanceId, () => api.computerUse.resetInstance(row.instanceId))}
+              >
+                <Icon name="rotate-ccw" size={13} /> {t.computerUse.instanceReset}
+              </PanelButton>
+              <PanelButton
+                danger
+                disabled={!actions.canDestroy || pending !== null}
+                onClick={() => {
+                  if (confirmDestroy !== row.instanceId) {
+                    setConfirmDestroy(row.instanceId);
+                    return;
+                  }
+                  run(row.instanceId, () => api.computerUse.destroyInstance(row.instanceId));
+                }}
+              >
+                <Icon name="trash-2" size={13} /> {t.computerUse.instanceDestroy}
+              </PanelButton>
+              {busy && (
+                <span className="set-row-hint">
+                  <Icon name="loader-circle" size={12} spin /> {t.computerUse.instancesBusy}
+                </span>
+              )}
+            </span>
+          </SettingRow>
+        );
+      })}
+    </SettingGroup>
   );
 }
 
