@@ -396,6 +396,11 @@ export const ipcChannels = {
    */
   docxSave: "docx:save",
   /**
+   * 把编辑器当前的整份内容另存为一份副本（冲突 / 写盘失败时的出口）：主进程弹原生
+   * 保存对话框，写当前内存字节，走原子写；拒绝存回原文件（那是覆盖，不是副本）。
+   */
+  docxSaveAs: "docx:save-as",
+  /**
    * agent 的 `edit_docx`：主进程把请求转给 renderer 里**活的** docx 编辑器（`docx.ts` 的
    * `DocxEditRequestMessage`），由它按锚点写 tracked-changes 修订。renderer 用
    * `docxEditReply` 回执——写入口只能是一个（活的编辑器），agent 不碰磁盘。

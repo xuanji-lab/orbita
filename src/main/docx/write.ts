@@ -15,11 +15,11 @@
  * 每个文件一个子目录、保留最近 keepBackups 份。它不进工作区——工作区是用户的，
  * 多出来的备份文件会出现在文件面板与 git 状态里。
  */
-import { mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { DOCX_MAX_BYTES, type DocxSaveResult } from "../../shared/docx.ts";
+import { DOCX_MAX_BYTES, isDocxFile, sameDocxPath, type DocxSaveAsResult, type DocxSaveResult } from "../../shared/docx.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
-import { sha256Hex } from "./read.ts";
+import { docxPackageProblem, sha256Hex } from "./read.ts";
 import { stampDocxAuthor, systemUserName } from "./metadata.ts";
 
 export interface DocxSaveOptions {
@@ -128,4 +128,64 @@ export async function saveDocxFile(options: DocxSaveOptions): Promise<DocxSaveRe
       backupPath,
     };
   });
+}
+
+export interface DocxSaveCopyOptions {
+  /** 副本要写到哪（必须已经带 .docx；对话框那边补扩展名） */
+  path: string;
+  /** 原文件路径：副本不能是它（那是覆盖，走 saveDocxFile），作者戳也以它为「上一版」 */
+  sourcePath: string;
+  /** 引擎序列化出来的当前内存版本 */
+  data: Uint8Array;
+  authorName?: string;
+  now?: () => number;
+}
+
+/**
+ * 路径是不是同一份文件。先比字符串（分隔符 / 盘符大小写），文件已存在时再比 realpath
+ * ——用户把保存对话框选到指向原文件的软链接上也是「存回原文件」。文件不存在（这副本
+ * 还没写过）时 realpath 拿不到，只靠字符串判。
+ */
+async function sameFile(a: string, b: string): Promise<boolean> {
+  if (sameDocxPath(a, b)) return true;
+  const [left, right] = await Promise.all([realpath(a).catch(() => null), realpath(b).catch(() => null)]);
+  return left !== null && right !== null && sameDocxPath(left, right);
+}
+
+/**
+ * 把当前内存版本另存为一份副本（`docx:save-as` 的实做）。四条纪律：
+ *
+ * 1. **不接受存回原文件**：那是覆盖，必须走带冲突检测的 `saveDocxFile`——否则「冲突时
+ *    另存副本」会变成绕过冲突检测的写盘后门。
+ * 2. **只写合法 docx**：字节先过 `docxPackageProblem`（zip + `word/document.xml`），
+ *    半截包不落成 .docx 交给用户。
+ * 3. **原子写**：同一套临时文件 + rename。
+ * 4. **不改原文件状态**：只回副本的位置与 hash；调用方据此说「副本已存」，
+ *    不得把原文件的未保存状态说成已保存。
+ */
+export async function saveDocxCopy(options: DocxSaveCopyOptions): Promise<DocxSaveAsResult> {
+  const { path, sourcePath, data } = options;
+  const now = options.now ?? Date.now;
+  if (!isDocxFile(path)) return { kind: "invalid", reason: "extension" };
+  if (await sameFile(path, sourcePath)) return { kind: "same-path", path };
+  if (data.byteLength > DOCX_MAX_BYTES) {
+    throw new Error(`Refusing to write a ${data.byteLength}-byte docx (limit ${DOCX_MAX_BYTES})`);
+  }
+  if ((await docxPackageProblem(data)) !== null) return { kind: "invalid", reason: "not-docx" };
+  // 作者身份与原文件同一道（上一版 = 原文件；它已被外部删掉时按「没有上一版」处理）
+  const previous = await readFile(sourcePath).catch(() => null);
+  const stamped = stampDocxAuthor(data, {
+    name: options.authorName ?? systemUserName(),
+    now: now(),
+    previous,
+  });
+  await writeBytesAtomic(path, stamped);
+  const written = await stat(path);
+  return {
+    kind: "saved",
+    path,
+    size: written.size,
+    modifiedAt: written.mtimeMs,
+    hash: sha256Hex(stamped),
+  };
 }

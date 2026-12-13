@@ -11,16 +11,22 @@
  *   2. **agent 的 `edit_docx` 中转**：请求转给 renderer 里活的编辑器，renderer 用
  *      `docxEditReply` 回执。主进程在这里只判白名单 + 找窗口 + 超时兜底——docx 的
  *      唯一写入口必须是那个活着的编辑器（见 shared/docx.ts 顶注释）。
+ *   3. **冲突 / 写盘失败的另存副本**（`docx:save-as`）：原生保存对话框 + 原子写，
+ *      拒绝存回原文件（覆盖只走带冲突检测的 `docx:save`）。
  */
-import { ipcMain } from "electron";
+import { BrowserWindow, dialog, ipcMain } from "electron";
+import { dirname, join } from "node:path";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
   DOCX_EDIT_TIMEOUT_MS,
+  docxCopyFileName,
   isDocxFile,
   type DocxEditOutcome,
   type DocxEditReplyMessage,
   type DocxEditRequestMessage,
   type DocxOpenResult,
+  type DocxSaveAsRequest,
+  type DocxSaveAsResult,
   type DocxSaveRequest,
   type DocxSaveResult,
 } from "../../shared/docx.ts";
@@ -32,7 +38,7 @@ import { resolveFileRoots } from "../files/roots.ts";
 import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
-import { saveDocxFile } from "./write.ts";
+import { saveDocxCopy, saveDocxFile } from "./write.ts";
 
 /** 在途的 docx 编辑请求：按 requestId 对号，renderer 回执时结账 */
 interface PendingEdit {
@@ -99,6 +105,28 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
       data: req.data,
       backupDir,
     });
+  });
+
+  // 冲突 / 写盘失败时的出口：把编辑器当前的整份内容另存为副本。写入口仍是「活的编辑器」
+  // 序列化出来的字节，主进程只负责对话框、.docx 校验与原子写；原文件一个字节都不动。
+  ipcMain.handle(ipcChannels.docxSaveAs, async (event, req: DocxSaveAsRequest): Promise<DocxSaveAsResult> => {
+    const roots = await resolveFileRoots(workspaces, sessions, req.target);
+    const source = await whitelistedTargetPath(roots, req.target);
+    // 「缺失」也允许另存（冲突原因就是磁盘上没了）：此时只能拿请求里的路径当参照，
+    // 它用于默认文件名与「不能存回原文件」的字符串比较
+    const sourcePath = "missing" in source ? req.target.dir : source.path;
+    if (!isDocxFile(sourcePath)) throw new Error(`Not a Word document: ${sourcePath}`);
+    if (!(req.data instanceof Uint8Array)) throw new Error("docx:save-as expects the serialized document bytes");
+    const window = BrowserWindow.fromWebContents(event.sender);
+    // 默认文件名是 renderer 按界面语言拼好的建议值；主进程不造文案，缺席时回退 ASCII
+    const options = {
+      defaultPath: join(dirname(sourcePath), docxCopyFileName(req.suggestedName, sourcePath)),
+      filters: [{ name: "Word", extensions: ["docx"] }],
+    };
+    const picked = await (window === null ? dialog.showSaveDialog(options) : dialog.showSaveDialog(window, options));
+    if (picked.canceled || picked.filePath === "") return { kind: "cancelled" };
+    const target = /\.docx$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.docx`;
+    return saveDocxCopy({ path: target, sourcePath, data: req.data });
   });
 
   // renderer 对 agent 编辑请求的回执。迟到的回执（已超时）直接丢弃——丢弃比结算两次安全

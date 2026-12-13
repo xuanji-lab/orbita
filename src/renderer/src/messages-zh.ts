@@ -3798,6 +3798,18 @@ export const zh: Messages = {
     conflictMissing: "磁盘上的这个文件已被删除。本次没有写入任何内容。",
     reload: "重新读盘",
     dismiss: "知道了",
+    /* 冲突 / 写盘失败时的出口：把当前内存版本另存为一份副本（不动原文件） */
+    saveCopy: "另存副本",
+    /* 另存副本对话框里的默认文件名（界面文案归 renderer，主进程只用这个值） */
+    saveCopyDefaultName: (stem) => `${stem} 副本.docx`,
+    saveCopyDone: (path) => `副本已存为 ${path}。原文件仍未保存，改动还在编辑器里。`,
+    saveCopySamePath: "副本不能存回原文件——请换一个文件名或位置。",
+    saveCopyNotDocx: "编辑器给的内容不是完整的 Word 包，副本没有写成。",
+    saveCopyUnavailable: "编辑器没能给出当前的文档内容，副本没有写成。",
+    saveCopyFailed: (message) => `副本没有存成：${message}`,
+    /* 重新读盘前必须确认：它会把没保存的改动丢掉 */
+    reloadConfirm: "重新读盘会丢掉这次没保存的改动。要留下就先另存副本。",
+    reloadConfirmAction: "确认重新读盘",
     repackLead: (reasons) => `本次保存会把整份文档重新生成（${reasons}）。`,
     repackReason: {
       structure: "段落或表格有增减",
