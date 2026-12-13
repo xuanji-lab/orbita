@@ -75,9 +75,11 @@ describe("叶片＋spiral 组合", () => {
     equal(leaf.spiralScale, 1.35);
     equal(leaf.spiralDensity, 0);
     equal(leaf.eye, DEFAULT_HORIZON_CONFIG.eye);
-    const planet = normalizeHorizonConfig({ ...leaf, subject: "planet", eye: "crescentGaze" });
+    equal(normalizeHorizonConfig({ ...leaf, cap: 0.5 }).cap, 0.45);
+    const planet = normalizeHorizonConfig({ ...leaf, subject: "planet", eye: "crescentGaze", cap: 0.5 });
     equal(planet.subject, "planet");
     equal(planet.eye, "crescentGaze");
+    equal(planet.cap, 0.36);
     equal(effectiveTargetX({ ...leaf, sky: "natural", targetX: 0.16 }), 0);
   });
 });

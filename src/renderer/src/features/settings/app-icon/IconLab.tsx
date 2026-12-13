@@ -505,7 +505,7 @@ export function IconLab() {
               />
                 </>
               )}
-              <LabRange label="主体裁切高度" value={config.cap} {...HORIZON_RANGES.cap} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
+              <LabRange label="主体裁切高度" value={config.cap} {...(config.subject === "planet" ? HORIZON_RANGES.cap : { ...HORIZON_RANGES.cap, max: 0.45 })} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
             </div>
           </details>
 

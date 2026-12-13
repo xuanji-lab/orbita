@@ -18,6 +18,7 @@ describe("仰望布局参数", () => {
   it("坏值回默认，越界与眼神参数夹到边界", () => {
     equal(normalizeHorizonConfig(null), DEFAULT_HORIZON_CONFIG);
     const next = normalizeHorizonConfig({
+      subject: "planet",
       eye: "not-an-eye",
       cap: 9,
       shade: -2,

@@ -1092,20 +1092,20 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
   ctx(layerCanvas).putImageData(layer, 0, 0);
   g.drawImage(layerCanvas, 0, 0);
   g.save();
-  g.strokeStyle = "rgba(24, 105, 66, 0.28)";
+  g.strokeStyle = "rgba(24, 105, 66, 0.38)";
   g.lineWidth = Math.max(1, n * 0.002);
   g.stroke(path);
   g.clip(path);
   const veins = natureLeafVeins(params);
   const main = leafPathOf(veins.main, config, n);
-  g.strokeStyle = config.leafMode === "back" ? "rgba(208, 235, 170, 0.64)" : "rgba(20, 93, 51, 0.55)";
-  g.lineWidth = Math.max(1, n * 0.0035);
+  g.strokeStyle = config.leafMode === "back" ? "rgba(208, 235, 170, 0.64)" : "rgba(20, 93, 51, 0.82)";
+  g.lineWidth = Math.max(1, n * (config.leafMode === "back" ? 0.0035 : 0.0042));
   g.lineCap = "round";
   g.lineJoin = "round";
   g.stroke(main);
   for (const branch of veins.branches) {
-    g.strokeStyle = config.leafMode === "branches" ? "rgba(211, 235, 172, 0.76)" : "rgba(24, 105, 66, 0.42)";
-    g.lineWidth = Math.max(1, n * 0.0024);
+    g.strokeStyle = config.leafMode === "branches" ? "rgba(211, 235, 172, 0.76)" : "rgba(24, 105, 66, 0.66)";
+    g.lineWidth = Math.max(1, n * (config.leafMode === "branches" ? 0.0024 : 0.003));
     g.stroke(leafPathOf(branch, config, n));
   }
   g.restore();
@@ -1129,8 +1129,8 @@ function paintNatureSpiral(g: CanvasRenderingContext2D, n: number, config: Horiz
       if (pointIndex === 0) g.moveTo(x * n, y * n);
       else g.lineTo(x * n, y * n);
     });
-    g.strokeStyle = index === 0 ? "rgba(229, 238, 228, 0.52)" : "rgba(207, 225, 224, 0.28)";
-    g.lineWidth = Math.max(1, n * 0.003 * config.spiralScale);
+    g.strokeStyle = index === 0 ? "rgba(229, 238, 228, 0.74)" : "rgba(207, 225, 224, 0.44)";
+    g.lineWidth = Math.max(1, n * 0.0042 * config.spiralScale);
     g.stroke();
   });
   g.fillStyle = "rgba(235, 240, 231, 0.52)";

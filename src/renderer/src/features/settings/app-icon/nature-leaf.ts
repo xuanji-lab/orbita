@@ -1,5 +1,5 @@
 /**
- * natureLeaf 的独立几何：薄荷侧弧、少量大圆齿、有限层级叶脉与叶面透光。
+ * natureLeaf 的独立几何：长椭圆叶片侧弧、少量大圆齿、有限层级叶脉与叶面透光。
  * 不读 AppIconEyeStyle / 球面法线；叶片不是 planet-white 的材质。
  */
 import type { Rgb } from "./graphics.ts";
@@ -111,9 +111,9 @@ export function natureLeafShadeAt(x: number, y: number, params: NatureLeafParams
   const central = params.mode === "back" ? 0.86 + 0.14 * centered : params.mode === "branches" ? 0.78 + 0.22 * centered : 0.76 + 0.24 * centered;
   const light = Math.max(0.42, central * edge * long);
   const colorT = clamp(0.28 + 0.42 * centered + 0.18 * t, 0, 1);
-  const dark: Rgb = params.mode === "back" ? [24, 105, 66] : [32, 119, 69];
-  const bright: Rgb = params.mode === "back" ? [117, 196, 108] : [142, 213, 133];
-  const alpha = params.mode === "front" ? 0.42 + 0.3 * centered : params.mode === "branches" ? 0.94 : 1;
+  const dark: Rgb = params.mode === "back" ? [24, 105, 66] : [24, 110, 64];
+  const bright: Rgb = params.mode === "back" ? [117, 196, 108] : [125, 205, 125];
+  const alpha = params.mode === "front" ? 0.68 + 0.24 * centered : params.mode === "branches" ? 0.94 : 1;
   const shaded = mix(dark, bright, colorT);
   return { rgb: [shaded[0] * light, shaded[1] * light, shaded[2] * light], alpha };
 }
@@ -137,7 +137,7 @@ export interface NatureSpiralParams {
 
 /** 旋臂焦点跟叶尖走，不另放亮核；单位是底板宽。 */
 export function natureSpiralFocus(tip: LeafPoint): LeafPoint {
-  return [clamp(tip[0] + 0.03, 0.2, 0.8), clamp(tip[1] - 0.18, 0.16, 0.45)];
+  return [clamp(tip[0] + 0.03, 0.2, 0.8), clamp(tip[1] - 0.22, 0.16, 0.45)];
 }
 
 /** 两条非闭合对数螺旋，外侧只附少量小点；没有数字 6、中心亮核或粒子墙。 */
