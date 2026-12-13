@@ -7,6 +7,7 @@ import type { Rgb } from "./graphics.ts";
 export type NatureLeafMode = "front" | "back" | "branches";
 
 export interface NatureLeafParams {
+  layout: NatureLeafLayout;
   angle: number;
   width: number;
   teeth: number;
@@ -164,4 +165,97 @@ export function natureSpiralArcs(params: NatureSpiralParams): { paths: LeafPoint
     if (point !== undefined) points.push(point);
   }
   return { paths, points };
+}
+
+export type NatureLeafLayout = "whole" | "arc";
+
+/** 巨大叶面的中轴：不是整叶缩放，而是一条横跨下方的长弧。 */
+function arcCenter(t: number, params: NatureLeafParams): LeafPoint {
+  return [-0.15 + 1.3 * t, 1.35 - params.cap - 0.82 * t + 0.42 * t * t];
+}
+
+function arcNormal(t: number): LeafPoint {
+  const dx = 1.3;
+  const dy = -0.82 + 0.84 * t;
+  const length = Math.hypot(dx, dy);
+  return [-dy / length, dx / length];
+}
+
+function arcWidthAt(t: number, side: "left" | "right", params: NatureLeafParams): number {
+  if (t <= 0 || t >= 1) return 0;
+  let teeth = 0;
+  for (const center of toothCenters(side, params.teeth)) {
+    teeth += 0.028 * Math.exp(-(((t - center) / 0.08) ** 2));
+  }
+  return (0.16 * Math.sin(Math.PI * t) ** 0.55 + teeth) * params.width;
+}
+
+export function arcLeafOutline(params: NatureLeafParams): { left: LeafPoint[]; right: LeafPoint[]; midrib: LeafPoint[] } {
+  const left: LeafPoint[] = [];
+  const right: LeafPoint[] = [];
+  const midrib: LeafPoint[] = [];
+  for (let i = 0; i <= 96; i += 1) {
+    const t = i / 96;
+    const [cx, cy] = arcCenter(t, params);
+    const [nx, ny] = arcNormal(t);
+    midrib.push([cx, cy]);
+    left.push([cx - nx * arcWidthAt(t, "left", params), cy - ny * arcWidthAt(t, "left", params)]);
+    right.push([cx + nx * arcWidthAt(t, "right", params), cy + ny * arcWidthAt(t, "right", params)]);
+  }
+  return { left, right: right.reverse(), midrib };
+}
+
+function arcProjection(x: number, y: number, params: NatureLeafParams): { t: number; side: number } {
+  const t = clamp((x + 0.15) / 1.3, 0, 1);
+  const [cx, cy] = arcCenter(t, params);
+  const [nx, ny] = arcNormal(t);
+  const width = Math.max(0.025, arcWidthAt(t, "left", params));
+  return { t, side: ((x - cx) * nx + (y - cy) * ny) / width };
+}
+
+export function arcLeafContains(x: number, y: number, params: NatureLeafParams): boolean {
+  if (x < -0.15 || x > 1.15) return false;
+  return Math.abs(arcProjection(x, y, params).side) <= 1;
+}
+
+export function arcLeafVeins(params: NatureLeafParams): { main: LeafPoint[]; branches: LeafPoint[][] } {
+  const { midrib } = arcLeafOutline(params);
+  const count = params.mode === "back" ? 0 : params.mode === "front" ? Math.min(2, params.veins) : params.veins;
+  const branches: LeafPoint[][] = [];
+  for (let index = 0; index < count; index += 1) {
+    const from = index === 0 ? 0.3 : 0.46;
+    const to = index === 0 ? 0.58 : 0.74;
+    const side = index === 0 ? -1 : 1;
+    const branch: LeafPoint[] = [];
+    for (let i = 0; i <= 20; i += 1) {
+      const u = i / 20;
+      const t = from + (to - from) * u;
+      const [cx, cy] = arcCenter(t, params);
+      const [nx, ny] = arcNormal(t);
+      const width = arcWidthAt(t, index === 0 ? "left" : "right", params);
+      branch.push([cx + side * width * u * nx, cy + side * width * u * ny]);
+    }
+    branches.push(branch);
+  }
+  return { main: midrib, branches };
+}
+
+export function arcLeafShadeAt(x: number, y: number, params: NatureLeafParams): LeafShade {
+  const { t, side } = arcProjection(x, y, params);
+  const centered = Math.exp(-Math.abs(side) * 1.4);
+  const edge = 1 - 0.18 * params.shade * Math.abs(side) ** 1.2;
+  const long = 0.82 + 0.18 * t;
+  const light = Math.max(0.42, (0.78 + 0.22 * centered) * edge * long);
+  const colorT = clamp(0.26 + 0.44 * centered + 0.18 * t, 0, 1);
+  const dark: Rgb = params.mode === "back" ? [24, 105, 66] : [32, 118, 72];
+  const bright: Rgb = params.mode === "back" ? [117, 196, 108] : [145, 213, 136];
+  const shaded = mix(dark, bright, colorT);
+  const alpha = params.mode === "front" ? 0.68 + 0.24 * centered : params.mode === "branches" ? 0.94 : 1;
+  return { rgb: [shaded[0] * light, shaded[1] * light, shaded[2] * light], alpha };
+}
+
+/** arc 的焦点只由可见中轴决定，不再引用可能已出画的叶尖。 */
+export function natureArcFocus(params: NatureLeafParams): LeafPoint {
+  const [x, y] = arcCenter(0.62, params);
+  return [clamp(x + 0.03, 0.2, 0.8), clamp(y - 0.22, 0.16, 0.45)];
 }

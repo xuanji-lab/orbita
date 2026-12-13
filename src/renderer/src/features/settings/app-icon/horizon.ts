@@ -6,7 +6,7 @@ import { APP_ICON_EYE_STYLES, type AppIconEyeColor, type AppIconEyeStyle, isAppI
 import { HORIZON_SKY_BOTTOM, HORIZON_SKY_MID, HORIZON_SKY_TOP, type Rgb } from "./graphics.ts";
 import type { EyeAdjust } from "./eyes.ts";
 import { experimentalPupilX, isExperimentalEyeStyle, type ExperimentalEyeParams, type ExperimentalEyeStyle } from "./lab-eyes.ts";
-import type { NatureLeafMode } from "./nature-leaf.ts";
+import type { NatureLeafLayout, NatureLeafMode } from "./nature-leaf.ts";
 
 export type HorizonSubject = "planet" | "natureLeaf" | "leafSpiral";
 
@@ -19,6 +19,7 @@ export type HorizonSky = "natural" | "dipper";
 export interface HorizonConfig {
   subject: HorizonSubject;
   leafMode: NatureLeafMode;
+  leafLayout: NatureLeafLayout;
   leafAngle: number;
   leafWidth: number;
   leafTeeth: number;
@@ -77,6 +78,7 @@ export const HORIZON_RANGES = {
 export const DEFAULT_HORIZON_CONFIG: HorizonConfig = {
   subject: "natureLeaf",
   leafMode: "front",
+  leafLayout: "arc",
   leafAngle: 28,
   leafWidth: 1.1,
   leafTeeth: 2,
@@ -129,8 +131,10 @@ export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
   const seed = raw["seed"];
   const subject = raw["subject"];
   const leafMode = raw["leafMode"];
+  const leafLayout = raw["leafLayout"];
   return {
     subject: subject === "planet" || subject === "natureLeaf" || subject === "leafSpiral" ? subject : d.subject,
+    leafLayout: leafLayout === "whole" || leafLayout === "arc" ? leafLayout : d.leafLayout,
     leafMode: leafMode === "front" || leafMode === "back" || leafMode === "branches" ? leafMode : d.leafMode,
     spiralScale: numberIn(raw["spiralScale"], d.spiralScale, HORIZON_RANGES.spiralScale.min, HORIZON_RANGES.spiralScale.max),
     spiralDensity: numberIn(raw["spiralDensity"], d.spiralDensity, HORIZON_RANGES.spiralDensity.min, HORIZON_RANGES.spiralDensity.max),

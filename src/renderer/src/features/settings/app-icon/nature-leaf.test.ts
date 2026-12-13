@@ -15,10 +15,14 @@ import {
   natureLeafVeins,
   natureSpiralArcs,
   natureSpiralFocus,
+  arcLeafContains,
+  arcLeafOutline,
+  arcLeafVeins,
+  natureArcFocus,
   type NatureLeafParams,
 } from "./nature-leaf.ts";
 
-const base: NatureLeafParams = { angle: 25, width: 1, teeth: 2, veins: 2, shade: 0.85, cap: 0.33, mode: "front" };
+const base: NatureLeafParams = { layout: "whole", angle: 25, width: 1, teeth: 2, veins: 2, shade: 0.85, cap: 0.33, mode: "front" };
 
 describe("natureLeaf 叶形与透光", () => {
   it("叶尖与叶基收拢，长椭圆轮廓随叶宽 / 大齿真实变化", () => {
@@ -104,5 +108,30 @@ describe("主体切换的有效 cap", () => {
     equal(horizonCapOf(expanded), 0.45);
     equal(horizonGeometry(horizonCapOf(expanded), expanded.subject).cy, 1 + 670 / 824 - 0.45);
     equal(horizonGeometry(horizonCapOf(planet), planet.subject).cy, 1 + 670 / 824 - 0.36);
+  });
+});
+
+describe("巨大叶面局部弧 leafLayout=arc", () => {
+  it("leafLayout 归一化且与 whole 正交，arc 轮廓有长弧与连续中轴", () => {
+    const whole = normalizeHorizonConfig({ ...DEFAULT_HORIZON_CONFIG, leafLayout: "whole" });
+    equal(whole.leafLayout, "whole");
+    equal(normalizeHorizonConfig({ ...whole, leafLayout: "arc" }).leafLayout, "arc");
+    equal(normalizeHorizonConfig({ ...whole, leafLayout: "not-a-layout" }).leafLayout, DEFAULT_HORIZON_CONFIG.leafLayout);
+    const arc = arcLeafOutline({ ...base, layout: "arc", cap: 0.4 });
+    equal(arc.left.length, arc.right.length);
+    equal(arc.midrib.length, 97);
+    equal(arcLeafContains(0.5, 0.7, { ...base, layout: "arc", cap: 0.4 }), true);
+    equal(arcLeafContains(4, 4, { ...base, layout: "arc", cap: 0.4 }), false);
+    equal(arcLeafContains(1.4, 0.5, { ...base, layout: "arc", cap: 0.4 }), false);
+    equal(arcLeafVeins({ ...base, layout: "arc", mode: "front" }).branches.length, 2);
+  });
+
+  it("arc 焦点只由可见中轴决定，whole 叶尖路径不变", () => {
+    const arc = natureArcFocus({ ...base, layout: "arc", cap: 0.4 });
+    const whole = natureSpiralFocus([0.6, 0.7]);
+    notDeepStrictEqual(arc, whole);
+    equal(arcLeafVeins({ ...base, layout: "arc", mode: "branches" }).branches.length, 2);
+    equal(arcLeafVeins({ ...base, layout: "arc", mode: "back" }).branches.length, 0);
+    equal(natureLeafOutline(base).left.length, 97);
   });
 });

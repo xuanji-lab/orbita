@@ -19,7 +19,7 @@ import {
   type LabEyeStyle,
 } from "./horizon.ts";
 import { isExperimentalEyeStyle } from "./lab-eyes.ts";
-import type { NatureLeafMode } from "./nature-leaf.ts";
+import type { NatureLeafLayout, NatureLeafMode } from "./nature-leaf.ts";
 import { BUILTIN_SOURCES, planetPixels } from "./planets.ts";
 import {
   eyeSwatch,
@@ -429,6 +429,17 @@ export function IconLab() {
 
           {config.subject !== "planet" && (
             <SettingGroup label="叶片">
+              <SettingRow name="构图" info="whole 是斜举整叶；arc 是巨大叶面的局部长弧，不是把整叶继续放大。">
+                <Segmented<NatureLeafLayout>
+                  label="叶片构图"
+                  value={config.leafLayout}
+                  options={[
+                    { value: "whole", label: "斜举整叶" },
+                    { value: "arc", label: "巨大叶面局部弧" },
+                  ]}
+                  onChange={(leafLayout) => patch({ leafLayout })}
+                />
+              </SettingRow>
               <SettingRow name="表现方式" info="透光写实与干净矢量使用同一叶形数据；组合只加局部稀疏旋臂，不加亮核或数字 6。">
                 <Segmented<NatureLeafMode>
                   label="叶片表现方式"
@@ -448,7 +459,7 @@ export function IconLab() {
               <LabRange label="叶面透光强度" info="中轴亮带与叶缘衰减连续变化，不是简单降低绿色透明度。" value={config.leafShade} {...HORIZON_RANGES.leafShade} format={(v) => `${Math.round((v / 1.5) * 100)}%`} onChange={(leafShade) => patch({ leafShade })} />
               {config.subject === "leafSpiral" && (
                 <>
-                  <LabRange label="旋臂尺度" info="旋臂焦点跟叶尖移动；非闭合、非对称、无亮核。" value={config.spiralScale} {...HORIZON_RANGES.spiralScale} format={(v) => v.toFixed(2)} onChange={(spiralScale) => patch({ spiralScale })} />
+                  <LabRange label="旋臂尺度" info={config.leafLayout === "arc" ? "旋臂焦点由可见中轴决定；非闭合、非对称、无亮核。" : "旋臂焦点跟叶尖移动；非闭合、非对称、无亮核。"} value={config.spiralScale} {...HORIZON_RANGES.spiralScale} format={(v) => v.toFixed(2)} onChange={(spiralScale) => patch({ spiralScale })} />
                   <LabRange label="稀疏星点" info="只增减沿外旋臂的小点；不生成 Astra 式粒子墙。" value={config.spiralDensity} {...HORIZON_RANGES.spiralDensity} format={(v) => v.toFixed(1)} onChange={(spiralDensity) => patch({ spiralDensity })} />
                 </>
               )}
@@ -506,7 +517,8 @@ export function IconLab() {
               />
                 </>
               )}
-              <LabRange label="主体裁切高度" value={config.cap} {...(config.subject === "planet" ? HORIZON_RANGES.cap : { ...HORIZON_RANGES.cap, max: 0.45 })} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
+              {/* 主体切换会改变 cap 的合法上限；重挂载避免 range value tracker 吞掉切回后的再次调整。 */}
+              <LabRange key={config.subject} label="主体裁切高度" value={config.cap} {...(config.subject === "planet" ? HORIZON_RANGES.cap : { ...HORIZON_RANGES.cap, max: 0.45 })} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
             </div>
           </details>
 

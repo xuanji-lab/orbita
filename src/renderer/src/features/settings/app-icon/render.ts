@@ -66,6 +66,11 @@ import {
   natureSpiralArcs,
   natureSpiralFocus,
   natureSpiralSkyColor,
+  arcLeafContains,
+  arcLeafOutline,
+  arcLeafShadeAt,
+  arcLeafVeins,
+  natureArcFocus,
   type LeafPoint,
   type NatureLeafParams,
 } from "./nature-leaf.ts";
@@ -1031,7 +1036,7 @@ export function experimentalEyeSwatch(kind: ExperimentalEyeStyle, size: number):
 }
 
 function leafParamsOfConfig(config: HorizonConfig): NatureLeafParams {
-  return { angle: config.leafAngle, width: config.leafWidth, teeth: config.leafTeeth, veins: config.leafVeins, shade: config.leafShade, cap: config.cap, mode: config.leafMode };
+  return { layout: config.leafLayout, angle: config.leafAngle, width: config.leafWidth, teeth: config.leafTeeth, veins: config.leafVeins, shade: config.leafShade, cap: config.cap, mode: config.leafMode };
 }
 
 function leafTransform(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
@@ -1044,21 +1049,37 @@ function leafTransform(point: LeafPoint, config: HorizonConfig, n: number): Leaf
   return [originX + x * Math.cos(angle) - y * Math.sin(angle), originY + x * Math.sin(angle) + y * Math.cos(angle)];
 }
 
+function arcPointTransform(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
+  const angle = (config.leafAngle * Math.PI) / 180;
+  const cx = 0.5 * n;
+  const cy = 0.75 * n;
+  const x = (point[0] - 0.5) * n;
+  const y = (point[1] - 0.75) * n;
+  return [cx + x * Math.cos(angle) - y * Math.sin(angle), cy + x * Math.sin(angle) + y * Math.cos(angle)];
+}
+
 function leafPathOf(points: readonly LeafPoint[], config: HorizonConfig, n: number): Path2D {
   const path = new Path2D();
   points.forEach((point, index) => {
-    const [x, y] = leafTransform(point, config, n);
+    const [x, y] = config.leafLayout === "arc" ? arcPointTransform(point, config, n) : leafTransform(point, config, n);
     if (index === 0) path.moveTo(x, y);
     else path.lineTo(x, y);
   });
   return path;
 }
 
+function arcPointInverse(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
+  const angle = (config.leafAngle * Math.PI) / 180;
+  const x = point[0] / n - 0.5;
+  const y = point[1] / n - 0.75;
+  return [0.5 + x * Math.cos(angle) + y * Math.sin(angle), 0.75 - x * Math.sin(angle) + y * Math.cos(angle)];
+}
+
 function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: HorizonConfig): void {
   const params = leafParamsOfConfig(config);
-  const outline = natureLeafOutline(params);
+  const arc = config.leafLayout === "arc";
+  const outline = arc ? arcLeafOutline(params) : natureLeafOutline(params);
   const path = leafPathOf([...outline.left, ...outline.right], config, n);
-  // 用同一条轮廓做连续透光填充，避免只靠一块平绿色。
   const layer = g.createImageData(n, n);
   const unit = config.cap * 0.85;
   const originX = 0.5;
@@ -1069,7 +1090,7 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
   let maxX = 0;
   let maxY = 0;
   for (const point of [...outline.left, ...outline.right]) {
-    const [x, y] = leafTransform(point, config, n);
+    const [x, y] = arc ? arcPointTransform(point, config, n) : leafTransform(point, config, n);
     minX = Math.min(minX, x);
     minY = Math.min(minY, y);
     maxX = Math.max(maxX, x);
@@ -1077,12 +1098,15 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
   }
   for (let j = Math.max(0, Math.floor(minY)); j < Math.min(n, Math.ceil(maxY)); j += 1) {
     for (let i = Math.max(0, Math.floor(minX)); i < Math.min(n, Math.ceil(maxX)); i += 1) {
-      const X = (i + 0.5) / n - originX;
-      const Y = (j + 0.5) / n - originY;
-      const localX = (X * Math.cos(angle) + Y * Math.sin(angle)) / unit / config.leafWidth;
-      const localY = (-X * Math.sin(angle) + Y * Math.cos(angle)) / unit;
-      if (!natureLeafContains(localX, localY, params)) continue;
-      const shade = natureLeafShadeAt(localX, localY, params);
+      const local = arc
+        ? arcPointInverse([(i + 0.5), (j + 0.5)], config, n)
+        : [
+            (((i + 0.5) / n - originX) * Math.cos(angle) + ((j + 0.5) / n - originY) * Math.sin(angle)) / (unit * config.leafWidth),
+            (-((i + 0.5) / n - originX) * Math.sin(angle) + ((j + 0.5) / n - originY) * Math.cos(angle)) / unit,
+          ] satisfies LeafPoint;
+      const inside = arc ? arcLeafContains(local[0], local[1], params) : natureLeafContains(local[0], local[1], params);
+      if (!inside) continue;
+      const shade = arc ? arcLeafShadeAt(local[0], local[1], params) : natureLeafShadeAt(local[0], local[1], params);
       const q = (j * n + i) * 4;
       layer.data[q] = shade.rgb[0];
       layer.data[q + 1] = shade.rgb[1];
@@ -1098,7 +1122,7 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
   g.lineWidth = Math.max(1, n * 0.002);
   g.stroke(path);
   g.clip(path);
-  const veins = natureLeafVeins(params);
+  const veins = arc ? arcLeafVeins(params) : natureLeafVeins(params);
   const main = leafPathOf(veins.main, config, n);
   g.strokeStyle = config.leafMode === "back" ? "rgba(208, 235, 170, 0.64)" : "rgba(20, 93, 51, 0.82)";
   g.lineWidth = Math.max(1, n * (config.leafMode === "back" ? 0.0035 : 0.0042));
@@ -1106,8 +1130,8 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
   g.lineJoin = "round";
   g.stroke(main);
   for (const branch of veins.branches) {
-    g.strokeStyle = config.leafMode === "branches" ? "rgba(211, 235, 172, 0.76)" : "rgba(24, 105, 66, 0.66)";
-    g.lineWidth = Math.max(1, n * (config.leafMode === "branches" ? 0.0024 : 0.003));
+    g.strokeStyle = config.leafMode === "branches" ? "rgba(211, 235, 172, 0.76)" : arc ? "rgba(181, 224, 164, 0.52)" : "rgba(24, 105, 66, 0.66)";
+    g.lineWidth = Math.max(1, n * (config.leafMode === "branches" ? 0.0024 : arc ? 0.0028 : 0.003));
     g.stroke(leafPathOf(branch, config, n));
   }
   g.restore();
@@ -1115,11 +1139,16 @@ function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: Horizon
 
 function paintNatureSpiral(g: CanvasRenderingContext2D, n: number, config: HorizonConfig): void {
   const params = leafParamsOfConfig(config);
-  const outline = natureLeafOutline(params);
-  const tip = outline.left[outline.left.length - 1];
-  if (tip === undefined) return;
-  const [tipX, tipY] = leafTransform(tip, config, n);
-  const focus = natureSpiralFocus([tipX / n, tipY / n]);
+  let focus: LeafPoint;
+  if (config.leafLayout === "arc") {
+    focus = natureArcFocus(params);
+  } else {
+    const outline = natureLeafOutline(params);
+    const tip = outline.left[outline.left.length - 1];
+    if (tip === undefined) return;
+    const [tipX, tipY] = leafTransform(tip, config, n);
+    focus = natureSpiralFocus([tipX / n, tipY / n]);
+  }
   const spiral = natureSpiralArcs({ scale: config.spiralScale, density: config.spiralDensity });
   g.save();
   g.translate(focus[0] * n, focus[1] * n);
