@@ -14,7 +14,8 @@
  *                                          guest 的 Chromium 读这个路径；下载反过来 GET 回宿主。
  *                                          两边都受会话根 realpath 前缀约束（逃逸 = 403）。
  *   evidence                       none   像素动作没有精确读回（回执一律 unverifiable）
- *   desktopScope                   shared 本期一台 VM 一块桌面
+ *   desktopScope                   per-session  每会话一台实例（PR3 工具按会话路由）：桌面、租约、
+ *                                  像素焦点都跟着会话走
  *   snapshot                       none   模板快照不是「每实例快照」能力
  *
  * 红线：实例只按**自己记录的名字**停/删（`msb stop/remove <name>`），绝不按进程名杀，
@@ -74,7 +75,7 @@ export const MICROSANDBOX_CAPABILITIES: SandboxCapabilities = {
   evidence: "none",
   cdp: true,
   sandboxFiles: true,
-  desktopScope: "shared",
+  desktopScope: "per-session",
   snapshot: "none",
 };
 
@@ -634,13 +635,21 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
     return { ok: true, resp: { ...reply.body, files: saved } };
   }
 
-  async guestShot(command: ComputerUseGuestCommand): Promise<GuestShotReply> {
+  /**
+   * 页面截图（cdp-shot）。**fields 必须原样转给桥**（PR3 修）：cdp-shot 靠 `session` 决定
+   * 拍哪个会话的标签页、`maxWidth` 决定缩放——以前这里只传 `{}`，于是漏掉 session、桥回落到
+   * 默认页（about:blank），截图永远是一张空白页。segmentation：车道方法签名本来就有 fields。
+   */
+  async guestShot(
+    command: ComputerUseGuestCommand,
+    fields: Record<string, unknown> = {},
+  ): Promise<GuestShotReply> {
     const bridge = this.#bridge;
     if (bridge === null || this.#state.state !== "running") return { ok: false, error: sandboxNotRunningText() };
     if (command !== computerUseGuestCommands.cdpShot) {
       return { ok: false, error: cuTexts().msbGuestShotCommand };
     }
-    const reply = await bridge.cdp(command, {});
+    const reply = await bridge.cdp(command, fields);
     if (!reply.ok) return { ok: false, error: reply.error };
     const b64 = reply.body["jpeg_b64"] ?? reply.body["png_b64"];
     if (typeof b64 !== "string" || b64 === "") return { ok: false, error: cuTexts().msbGuestShotBytes };

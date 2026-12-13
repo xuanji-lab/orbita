@@ -3,10 +3,11 @@
  *
  * **沙箱与文件协议全在主进程**（SandboxController，browserRequest 同一条边界）：
  * agent 进程不碰沙箱、不碰 out/cmd，它那边只剩「工具定义 → requestId 问答」一层薄包装。
- * 沙箱是应用级一份（不按会话分）——多个会话同时使唤它时，事件按到达顺序注入，这正是
- * 「一个桌面」的语义。**浏览器车道不同**：sandbox_* 在 v1.5-1 起按会话各用一个 Edge 实例
- * （main/computer-use/cdp.ts），会话 id 在那里是路由键，不只是日志。宿主侧仍然按轮拿租约，
- * 本刀不动租约的资源切分。
+ * 哪个桌面收这条命令由调用方传进来的控制器决定（index.ts 传 `computerUse.forSession(sessionId)`）：
+ * WSB / L2b / QEMU 是应用级一份，多个会话同时使唤它时事件按到达顺序注入；microsandbox 是
+ * **每会话一台微 VM**（PR3），会话 id 在那里就是实例路由键，不只是日志。**浏览器车道同理**：
+ * sandbox_* 在 v1.5-1 起按会话各用一个浏览器实例（main/computer-use/cdp.ts），PR3 起它的
+ * guest 也按会话路由到对应实例。
  *
  * **坐标换算不在这里**：模型给的是它看到的那张截图的像素，换算在工具层做
  * （agent/computer-tools.ts 存下最近一次截图的几何），到这一层全是沙箱物理像素。

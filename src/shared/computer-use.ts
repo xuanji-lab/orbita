@@ -298,11 +298,16 @@ export type SandboxInstanceOpResult =
 /**
  * 资源硬上限（PR2-4）。三个数字只在这里写一次：主进程准入与设置页文案读同一份。
  *
- * 为什么是 2 台 / 1536 MB / 512 MB 开销：Phase 0 实测单实例 guest 内存 343–383 MiB、
- * 宿主 RSS 767–790 MB，两台并发 30 分钟稳定；这是「先能跑两台」的硬上限，不是调优结果。
+ * 为什么是 3 台 / 1536 MB / 512 MB 开销：Phase 0 实测单实例 guest 内存 343–383 MiB、
+ * 宿主 RSS 767–790 MB，两台并发 30 分钟稳定；3 台只在 PR3 验收里短时并发跑过
+ * （导航 / 截图 / 销毁，数十秒），30 分钟长跑仍只覆盖到 2 台。
+ * 3 = 设置页那一台（`default`）+ 两个会话各自一台（PR3 每会话一台微 VM）——这是
+ * 「默认配置下两个 agent 会话能同时各用一台、不串台」的最小额度，不是调优结果。
  * 暖池、自动扩缩容、公平调度都**不做**（计划 §9）。
+ *
+ * 台数只是上限之一：宿主内存不够时 `sandboxAdmission` 仍会拒（两条上限各自出原因码）。
  */
-export const SANDBOX_MAX_INSTANCES_DEFAULT = 2;
+export const SANDBOX_MAX_INSTANCES_DEFAULT = 3;
 export const SANDBOX_INSTANCE_RAM_MB = 1536;
 export const SANDBOX_INSTANCE_OVERHEAD_MB = 512;
 /** 宿主预留的下限：6 GiB（与 25% 取大者） */

@@ -31,6 +31,7 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   nodeTooOld: [["22.0.0"]],
   sandboxNotRunning: [["screenshot", "off"], ["uiaAct", "error"]],
   anotherSandboxRunning: [["WindowsSandboxClient.exe"]],
+  browserRouteConflict: [["embedded", "sandbox"], ["sandbox", "embedded"]],
   bridgeExeMissing: [["C:\bridge.exe"]],
   sandboxExeMissing: [["C:\WindowsSandbox.exe"]],
   bridgeReadyTimeout: [[60]],

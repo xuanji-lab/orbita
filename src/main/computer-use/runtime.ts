@@ -16,9 +16,13 @@
  *      同时起来就是两份隔离同时跑，设置页说不清现在用的是哪个，租约也说不对。
  *   2. **status 只报真话**：报「正在跑的那只」，两只都没跑就是 off。设置改了但没重启时，
  *      UI 上显示的还是真的在跑那只（设置页那一行常驻说明「下次启动生效」）。
- *   3. **桌面租约的粒度跟着后端变**：L2 是一块共享屏幕（全局独占键），L2b 是每会话一个桌面
- *      （`desktop:session:<id>`），L3 现在只有一台 VM 所以也是共享屏幕。这里给出状态真值，
- *      dispatch 按它算键。
+ *   3. **桌面租约的粒度跟着后端变**：L2 是一块共享屏幕（全局独占键），L2b 与 microsandbox
+ *      是每会话一个桌面（`desktop:session:<id>`），L3 现在只有一台 VM 所以也是共享屏幕。
+ *      这里给出状态真值，dispatch 按它算键。
+ *   4. **工具按会话路由（PR3）**：microsandbox 每会话一台微 VM，所以 `computer_*` /
+ *      `sandbox_*` 走 `forSession(sessionId)` 落到这个会话自己那台；其它后端本来就是
+ *      「一份隔离」，`forSession` 返回同一只，行为与改之前逐字一致。**闸门也不看 default
+ *      键那台**：default 只是设置页「启动 / 关闭」那一台，会话实例在跑就该能用（PR3 验收）。
  */
 import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
@@ -108,7 +112,28 @@ export interface ComputerUseRuntimeDeps {
   log?: (message: string) => void;
 }
 
+/**
+ * 按会话路由的 guest 面（PR3）：与 `ComputerUseGuest` 同一套车道方法，另带 CDP 车道要的
+ * `guestCommandReply` / `guestShot` 与当前后端的能力声明。
+ *
+ * 为什么要这一层：`computer_*` 与 `sandbox_*` 都是**会话**发起的，而 microsandbox 后端
+ * 每会话一台微 VM——工具必须落到这个会话自己那台，而不是默认键那一台（PR3-1）。
+ * 其它后端（WSB / L2b / QEMU）本来就是「一份隔离」，会话 id 只影响租约与日志，
+ * `forSession` 对它们返回的就是同一只 provider，行为与改之前逐字一致。
+ */
+export interface ComputerUseSessionLane extends ComputerUseGuest {
+  guestCommandReply(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestCommandReply>;
+  guestShot(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestShotReply>;
+  /** 当前后端的能力声明（与 `runtime.capabilities()` 同一个答案；没在跑 = null） */
+  capabilities(): SandboxCapabilities | null;
+}
+
 export interface ComputerUseRuntime extends ComputerUseGuest {
+  /**
+   * 按会话取车道入口（PR3）：microsandbox 落到该会话自己的实例（default 键那台在不在跑
+   * 都不影响）；其它后端与全局一致。每次调用现算（实例可能刚被起 / 停），不缓存 provider。
+   */
+  forSession(sessionId: string): ComputerUseSessionLane;
   status(): SandboxStatus;
   start(): Promise<ComputerUseStartResult>;
   stop(): Promise<ComputerUseStopResult>;
@@ -245,6 +270,9 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   /** 对外仍报 backend id（三个都能在设置里选到）。 */
   const running = (): ComputerUseBackend | null => runningProvider()?.id ?? null;
 
+  /** 能力声明（没在跑 = null）。门面与「按会话车道」读同一份。 */
+  const capabilitiesNow = (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null;
+
   const controllerOf = (backend: ComputerUseBackend): SandboxProvider => {
     if (backend === "wsb") return deps.wsb;
     if (backend === "isolation-session") return deps.isolation;
@@ -376,6 +404,114 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     return { provider };
   };
 
+  /** 读当前设置的后端；读不到按「没选」处理（与 readAllowNetwork 同一条纪律：一次读失败不炸车道） */
+  const selectedBackend = async (): Promise<ComputerUseBackend | null> => {
+    try {
+      return await deps.backend();
+    } catch (cause: unknown) {
+      log(`读不到当前后端设置，按「没选」处理：${cause instanceof Error ? cause.message : String(cause)}`);
+      return null;
+    }
+  };
+
+  /**
+   * 这一局该不该按会话路由到 microsandbox 的实例上；该 = 返回 farm（调用方直接 `providerForSession`）。
+   *
+   * **不看 default 键那台的状态**（PR3 验收失败的那一条）：每会话一台微 VM 之后，default
+   * 只是设置页「启动 / 关闭」那一台，用户关了它、或从没点过启动，别的会话自己的实例仍可能在跑。
+   * 所以「这个会话能不能用」由它自己那台决定，只看三种情况：
+   *   1. 别的后端在跑（WSB / L2b / QEMU）→ 不是它（一份隔离，会话 id 不参与选择，旧行为）；
+   *   2. 设置选的就是 microsandbox（feature 闸门在构造时已过）→ 是它，第一次工具调用按需
+   *      `ensure` 这个会话的实例（用户不必先去设置页点一下启动）；
+   *   3. 设置不是它、但 default 那台在跑（上一局留下的）→ 仍是它，沿用旧行为。
+   * farm 为 null（注入的是非 farm 假件）时返回 null：microsandbox 退回「一份隔离」的旧语义。
+   */
+  const microsandboxSessionFarm = async (): Promise<MicrosandboxFarm | null> => {
+    if (microsandbox === null || farm === null || !microsandboxOn()) return null;
+    const running = runningProvider();
+    if (running !== null) return running === microsandbox ? farm : null;
+    return (await selectedBackend()) === "microsandbox" ? farm : null;
+  };
+
+  /**
+   * 这个会话真正要下发到哪个 provider（PR3-1）。
+   *
+   * 其它后端：就是 `lane()` 那一只（一份隔离，会话 id 不参与选择）。
+   * microsandbox：不走 `lane()`（那只问 default），按 `microsandboxSessionFarm()` 的判断给
+   * 这个会话 `providerForSession`（内部 ensure 幂等，没实例就建，不是默认那台）。
+   * 失败时回一句能转告用户的话（原因码 → 文案，码本身进日志）。
+   */
+  const sessionProvider = async (
+    sessionId: string,
+  ): Promise<{ provider: SandboxProvider } | { error: string }> => {
+    const sessionFarm = await microsandboxSessionFarm();
+    if (sessionFarm !== null) {
+      try {
+        const routed = await sessionFarm.providerForSession(sessionId);
+        if (!routed.ok) {
+          log(`会话 ${sessionId} 取实例失败：${routed.code}`);
+          return { error: cuTexts().msbFarmFailure(routed.code, routed.facts) };
+        }
+        return { provider: routed.provider };
+      } catch (cause: unknown) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        log(`会话 ${sessionId} 取实例抛错：${message}`);
+        return { error: message };
+      }
+    }
+    const target = lane();
+    if ("error" in target) return target;
+    return { provider: target.provider };
+  };
+
+  /**
+   * 按会话路由的门面（PR3）：“每条车道都先问这个会话该用哪台”，问完才下发。
+   * 不缓存 provider：实例可能刚被停 / 重置 / 销毁，缓存一份就是一张会说旧话的表。
+   */
+  const forSession = (sessionId: string): ComputerUseSessionLane => ({
+    capabilities: capabilitiesNow,
+    screenshot: async (maxWidth?: number) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
+      return target.provider.screenshot(maxWidth);
+    },
+    windowShot: async (options) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<ComputerUseWindowShotResult>(target.error);
+      return target.provider.windowShot(options);
+    },
+    listWindows: async (timeoutMs?: number) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<ComputerUseWindowListResult>(target.error);
+      return target.provider.listWindows(timeoutMs);
+    },
+    uiaList: async (options) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<ComputerUseUiaListResult>(target.error);
+      return target.provider.uiaList(options);
+    },
+    uiaAct: async (options) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<ComputerUseUiaActResult>(target.error);
+      return target.provider.uiaAct(options);
+    },
+    guestCommand: async (command, fields) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      return target.provider.guestCommand(command, fields);
+    },
+    guestCommandReply: async (command, fields) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      return target.provider.guestCommandReply(command, fields);
+    },
+    guestShot: async (command, fields) => {
+      const target = await sessionProvider(sessionId);
+      if ("error" in target) return notRunning<GuestShotReply>(target.error);
+      return target.provider.guestShot(command, fields);
+    },
+  });
+
   /**
    * 启动时读一次出网开关。读不到按缺省（允许）——与 WSB 控制器「读超时就按缺省并留日志」
    * 同一条纪律：一次读设置失败不该让沙箱起不来。
@@ -473,7 +609,8 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       }
       return provider.openViewer();
     },
-    capabilities: (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null,
+    capabilities: capabilitiesNow,
+    forSession,
     desktopKey: (sessionId: string): string => {
       const provider = runningProvider();
       // 没在跑：全局独占键（保守——让人排队，总比两个人同时点同一个不存在的桌面强）

@@ -1,14 +1,16 @@
 /**
- * agent 的沙箱浏览器工具组（PR3）—— 操作**沙箱里那份 Edge**，DOM 级。
+ * agent 的沙箱浏览器工具组（PR3）—— 操作**沙箱里的浏览器**（不可信网页那条路），DOM 级。
  *
  * 这一层**只是翻译**：参数 → computerUseRequest（action = sandbox-*）→ 等 computerUseResult
- * → pi 工具结果。Edge、CDP、WebSocket、选择器表全在主进程与 guest 桥里
+ * → pi 工具结果。浏览器、CDP、WebSocket、选择器表全在主进程与 guest 桥里
  * （main/computer-use/cdp.ts、guest-bridge/Cdp.cs），agent 进程碰不到。
  *
- * 与像素工具组（PR2 的 computer_*）的分工写在**每个工具描述的第一句**里：
- * 网页操作用 sandbox_*（DOM 级：选择器、坐标、页面结构都是真的），像素工具只在
- * DOM 不可用（页面用了 canvas / 跨域 iframe、CDP 起不来）时兜底。两套同时在线的
- * 时候模型必须能分清「在操作哪个东西」，所以名字前缀 + 描述第一句都要点名沙箱。
+ * 与另外两组工具的分工写在**每个工具描述的第一句**里，PR3 起按信任度分两条浏览器路：
+ *   browser_*  可信网页 —— Orbita 的内置浏览器，带用户自己的登录态；
+ *   sandbox_*  不可信网页 —— 沙箱里这台会话自己的浏览器（这里），DOM 级；
+ *   computer_* 隔离桌面的兜底 —— 只在 DOM 不可用（canvas / 跨域 iframe / CDP 起不来）时用。
+ * 两套浏览器同时在线的时模型必须能分清「在操作哪个东西」，所以名字前缀 + 描述第一句都要点明
+ * 这条是**隔离的、不可信的**那一条。
  *
  * 权限：observe / extract / screenshot 是只读件（shared/permission.ts 的
  * COMPUTER_USE_READ_TOOLS，三档一律放行）；click / type / upload / download / wait /
@@ -93,9 +95,9 @@ const ELEMENT_PARAM = {
 
 /** 每个工具描述的第一句都从这句开始：它回答「这是哪个浏览器」 */
 const SCOPE =
-  "Operates the sandbox's browser (Edge by default; configurable in Settings › Computer use) **inside the isolated " +
-  "Windows sandbox** (DOM level, via CDP) — not the user's own " +
-  "browser and not Orbita's built-in browser tab. " +
+  "Operates **this session's isolated browser inside the sandbox** — the untrusted web backend (DOM level, via " +
+  "CDP), with none of the user's sign-in state. Not the user's own browser and not Orbita's built-in browser " +
+  "(browser_*), which is the trusted path for pages that need the user's accounts. " +
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE + " ";
 
 /**
@@ -103,13 +105,13 @@ const SCOPE =
  * 模型看不见 UI，不写明“另一个会话在持桌面时你也能用”的话，它会在网页任务里白白等或被拒后重试。
  */
 const BUSY =
-  "This browser instance belongs to your session alone: it never queues, and another session holding the " +
-  "sandbox desktop does not block it. Only the pixel tools (computer_*) share the single desktop and wait " +
-  "for each other — for web tasks stay in sandbox_* instead of waiting on the desktop. ";
+  "This browser instance belongs to your session alone: it never queues, and another session using its own " +
+  "isolated desktop does not block it. Only the pixel tools (computer_*) act on a desktop and wait for its " +
+  "foreground focus — for web tasks stay in sandbox_* instead of waiting on the desktop. ";
 
 const PIXEL_FALLBACK =
   "If this fails with a CDP / browser error, fall back to the pixel tools (computer_screenshot, computer_click, " +
-  "computer_type) which drive the sandbox desktop without the browser's debugging port.";
+  "computer_type) which drive the isolated desktop without the browser's debugging port.";
 
 /**
  * 一个会话一个浏览器（v1.5-1）：模型得知道「我这一轮看不见的页面还在不在」与「名额用完怎么办」。
@@ -432,8 +434,8 @@ export function createSandboxBrowserTools(
       "Screenshot the page as it is rendered inside the sandbox browser. Use it when layout or images matter " +
       "(charts, figures, what a page actually looks like) or when the DOM tools cannot answer — for reading text " +
       "sandbox_extract is cheaper and more accurate, and for acting on the page sandbox_observe gives you " +
-      "selectors. This is the page viewport, not the sandbox desktop: use computer_screenshot to see the whole " +
-      "Windows desktop. " +
+      "selectors. This is the page viewport, not the isolated desktop: use computer_screenshot to see the whole " +
+      "desktop. " +
       "Before the capture it covers every password field it finds with an opaque overlay (main document, " +
       "same-process frames and, by attaching to them, cross-origin iframes and frames nested inside those), " +
       "then removes the overlay again. The result text says how many frames it checked, how many fields it " +

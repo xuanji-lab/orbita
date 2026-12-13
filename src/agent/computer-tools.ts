@@ -1,6 +1,7 @@
 /**
- * agent 的 computer use 工具组 —— Windows 沙箱桌面上的像素操作（截图 / 点击 / 打字 /
- * 按键 / 滚动）。PR2 的 agent 侧那一半。
+ * agent 的 computer use 工具组 —— 隔离桌面上的像素操作（截图 / 点击 / 打字 / 按键 / 滚动）。
+ * PR2 的 agent 侧那一半；PR3 起后端不再假定是 Windows 或一块共享屏幕（后端可换，桌面可
+ * 每会话一块），描述只说事实：这是**隔离桌面**的兜底车道。
  *
  * 这一层**只是翻译**：参数 → computerUseRequest → 等 computerUseResult → pi 工具结果。
  * 沙箱、文件协议、SendInput 全在主进程与 guest 桥里（main/computer-use/），agent 进程
@@ -116,17 +117,19 @@ const DELIVERY_VERIFY_HINT = `This tool is how you check: ${COMPUTER_USE_DELIVER
  * （正是 lease.ts 最不该发生的事）。
  */
 const SCOPE =
-  "Use this for **desktop GUI tasks** on the sandbox desktop. For web pages prefer the sandbox_* tools (DOM " +
-  "level, they drive the sandbox's browser) or the host browser_* tools — they are faster and steadier than " +
-  "pixels. " +
+  "Use this for **desktop GUI tasks** on the isolated desktop that belongs to your session — the untrusted side " +
+  "of the sandbox, which has none of the user's sign-in state. For web pages pick the browser by trust: " +
+  "**browser_* drives Orbita's built-in browser** (the trusted path, shared with the user's own sign-in), " +
+  "while **sandbox_* drives the isolated browser inside this session's sandbox** (the untrusted path). Both " +
+  "are faster and steadier than pixels; computer_* is only the fallback when the DOM is unavailable (canvas, " +
+  "cross-origin iframe, a debugging port that will not start). " +
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE + " ";
 
 const BUSY =
-  "The sandbox desktop belongs to **one session at a time** (pixel tools share the single screen and the " +
-  "foreground focus): if the result says another session holds it, do not retry — wait for that session's " +
-  "turn to end, or ask the user which session should drive the sandbox. **The sandbox_* web tools do not " +
-  "queue**: each session drives its own browser instance, so for web tasks use sandbox_* instead of waiting on " +
-  "the desktop. ";
+  "Pixel tools act on the isolated desktop for your session and share its foreground focus: if the result " +
+  "says another session holds that desktop, do not retry — wait for that session's turn to end, or ask the " +
+  "user which session should drive it. **The sandbox_* web tools do not queue**: each session drives its own " +
+  "browser instance, so for web tasks use sandbox_* instead of waiting on the desktop. ";
 
 /** 「先截图」的拒绝语：模型只有这一条路看见沙箱，说清楚它该先干什么 */
 const NEEDS_SCREENSHOT =
@@ -253,14 +256,14 @@ export function createComputerUseTools(
     description:
       SCOPE +
       BUSY +
-      "Take a screenshot of the Windows sandbox desktop (an isolated copy of Windows that the user started " +
-      "for you). **Start here and come back here after every action**: this image is the only way you can see " +
+      "Take a screenshot of this session's isolated desktop (a separate machine the user started for you). " +
+      "**Start here and come back here after every action**: this image is the only way you can see " +
       "the sandbox, and the coordinates you pass to computer_click / computer_scroll are pixels of this image. " +
       "The image is scaled down (its size is in the result); do not assume it is the physical screen size. " +
       "**Pass window (part of a window title) or hwnd to capture only that window**: that works even when other " +
       "windows cover it and it does not take focus, so it is the cheap way to check on a window you are not " +
       "driving. A window image's pixels are window pixels, not desktop pixels: take a normal screenshot (no " +
-      "window) before clicking. Native (Win32) password fields are blacked out in the image, but only after " +
+      "window) before clicking. Native password fields are blacked out in the image, but only after " +
       "listing that window once with computer_uia (list records where they are). **Browser page content is NOT " +
       "exposed to UI Automation**: this lane knows a web password field only if it still was one at the last " +
       "computer_uia list. A field the page already switched to plain text with its own \"show password\" control " +
@@ -268,9 +271,9 @@ export function createComputerUseTools(
       "For anything on a web page use sandbox_screenshot — it masks by DOM, including after the type was " +
       "flipped. If the result warns that the image is NOT masked, that is normal unless you listed the window " +
       "first. " +
-      "The sandbox starts empty: no user data, no sign-in state, and its image is a bare Windows — notepad is " +
-      "not installed (cmd.exe and msedge are). If the result says the sandbox is not running, tell the user to " +
-      "start it in Settings › Computer use; do not retry. " +
+      "The isolated desktop starts empty: no user data, no sign-in state, and the image only carries the basics " +
+      "— take a screenshot to see which apps are there instead of assuming any particular one. If the result " +
+      "says the desktop is not running, tell the user to start it in Settings › Computer use; do not retry. " +
       DELIVERY_VERIFY_HINT,
     parameters: {
       type: "object",
@@ -324,7 +327,7 @@ export function createComputerUseTools(
     description:
       SCOPE +
       BUSY +
-      "Click a point on the sandbox desktop, by x, y pixels of your latest computer_screenshot. It moves the " +
+      "Click a point on the isolated desktop, by x, y pixels of your latest computer_screenshot. It moves the " +
       "pointer there and presses — whatever is under that point receives it, so take a screenshot first and " +
       "click on what you actually see. " +
       DELIVERY_TIERS +
@@ -378,12 +381,12 @@ export function createComputerUseTools(
     description:
       SCOPE +
       BUSY +
-      "Type text into whatever has focus on the sandbox desktop. **Click the target first** with " +
+      "Type text into whatever has focus on the isolated desktop. **Click the target first** with " +
       "computer_click — a window or dialog that just opened does not always have focus, and text typed into " +
       "an unfocused desktop is silently dropped. " +
       "Goes in as Unicode, so Chinese and symbols work. If typed characters do not appear at all, do not keep " +
-      "retrying the same box: the win+r Run box in this sandbox swallows them (its Cancel button does not " +
-      "respond either) — press escape and use the taskbar search box instead (click it, type the name, enter). " +
+      "retrying the same box: a launcher or search dialog that swallows typed characters will not start " +
+      "working — press escape and open the target through the desktop's own launcher or file manager instead. " +
       "Keys that are not text (Enter, Tab, arrows, shortcuts) go through computer_key instead. " +
       DELIVERY_TIERS +
       " Never type passwords, one-time " +
@@ -413,15 +416,14 @@ export function createComputerUseTools(
     description:
       SCOPE +
       BUSY +
-      "Press a key or a key combination on the sandbox desktop: enter, tab, escape, backspace, delete, home, " +
+      "Press a key or a key combination on the isolated desktop: enter, tab, escape, backspace, delete, home, " +
       "end, pageup, pagedown, up / down / left / right, f1–f12, ctrl+a, alt+f4, ctrl+shift+s… " +
       "It goes to the focused window — click the window first. " +
       DELIVERY_TIERS +
-      " This is how you open things from the desktop itself. **Prefer the taskbar search box**: click it, type " +
-      "the program name (cmd, msedge — the image is a bare Windows and notepad is not installed), press " +
-      "enter. **Do not use the win+r Run box**: in this sandbox click reaches it but typed characters do not " +
-      "land in it (and its Cancel button does not respond). If you already opened it and typing did nothing, " +
-      "do not retry that box — press escape and use the taskbar search box instead. " +
+      " This is how you open things from the desktop itself. **Prefer the desktop's own launcher / search**: " +
+      "click it, type the program name, press enter. If a dialog reaches for the keyboard but typed characters " +
+      "never land in it (and its Cancel button does not respond either), do not retry that box — press escape " +
+      "and open the target another way. " +
       CONSEQUENCES,
     parameters: {
       type: "object",
@@ -447,7 +449,7 @@ export function createComputerUseTools(
     description:
       SCOPE +
       BUSY +
-      "Scroll at a point on the sandbox desktop, by x, y pixels of your latest computer_screenshot. The point " +
+      "Scroll at a point on the isolated desktop, by x, y pixels of your latest computer_screenshot. The point " +
       "decides which pane scrolls — pass the x, y of the list or page you mean (omitted = the middle of the " +
       "screen). deltaY is a number of wheel notches: positive scrolls down, negative up (3 is about nine " +
       "lines). " +
@@ -488,7 +490,7 @@ export function createComputerUseTools(
       SCOPE +
       "Drive a window's controls through UI Automation instead of pixels: list them, then invoke a button, set an " +
       "input's text, or select a list/tab item. **This does not need the window in the foreground and does not " +
-      "take the sandbox desktop away from another session** (the bridge turns AutoSetFocus off), so it is " +
+      "take the isolated desktop away from another session** (the bridge turns AutoSetFocus off), so it is " +
       "the right way to drive a background window. Start with action \"list\" (read-only) to get refs and names, then " +
       "act on one by ref (or name). " +
       "**List once, then watch for changes instead of re-reading everything**: every list answers with a " +

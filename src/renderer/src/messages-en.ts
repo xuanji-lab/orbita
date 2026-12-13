@@ -1354,6 +1354,10 @@ export const en = {
     leaseRow: "Desktop in use",
     leaseRowInfo:
       "The sandbox desktop is shared app-wide: only one session can drive it at a time (pixel clicks, typing, keys, scrolling). New actions wait for the session ahead of them, so this shows the session that actually holds the desktop right now.",
+    /* microsandbox 每会话一台微 VM、各有自己的桌面：不再「应用级共享」，这一行也不该说
+       排队。数据源（leaseStatus）只看共享桌面键，所以在这里指向实例列表。 */
+    leaseRowInfoMicrosandbox:
+      "Each microVM has its own desktop: sessions drive their own sandbox at the same time and never queue for one another. This row covers the shared desktop (other backends), so under microsandbox the instance list above is the place to see who is using what.",
     leaseIdle: "Idle",
     leaseBusy: (title: string, minutes: number, seconds: number) =>
       `In use by “${title}” (${minutes} min ${seconds} s)`,

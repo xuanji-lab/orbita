@@ -77,13 +77,18 @@ describe("sandbox_* 工具注册", () => {
     }
   });
 
-  test("每个描述都说清「操作的是隔离沙箱里的浏览器」，navigate/observe 还写明网页优先 sandbox_*、像素工具兜底", () => {
+  test("每个描述都说清「操作的是这台会话的隔离浏览器、不可信那条路」，且不写死某个平台（PR3-2）", () => {
     const { tools } = setup();
     for (const [name, tool] of tools) {
-      assert.match(tool.description, /Operates the sandbox's browser/, name);
-      assert.match(tool.description, /Edge by default/, name);
-      assert.match(tool.description, /inside the isolated Windows sandbox/, name);
+      assert.match(tool.description, /Operates \*\*this session's isolated browser inside the sandbox\*\*/, name);
+      assert.match(tool.description, /untrusted web backend/, name);
+      assert.match(tool.description, /none of the user's sign-in state/, name);
+      assert.match(tool.description, /built-in browser \(browser_\*\)/, name);
       assert.match(tool.description, /DOM level/, name);
+      // 描述不再写死 Windows Sandbox / Edge / 一块桌面（后端换成 microVM 后这些就是假话）
+      for (const banned of [/Windows Sandbox/i, /Windows sandbox/, /Edge by default/, /single screen/, /single desktop/]) {
+        assert.doesNotMatch(tool.description, banned, `${name} 不该写死「${banned}」`);
+      }
     }
     assert.match(tools.get("sandbox_navigate")!.description, /Prefer these sandbox_\* tools over computer_\*/);
     assert.match(tools.get("sandbox_observe")!.description, /computer_screenshot/);
@@ -283,7 +288,7 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
       assert.match(tool.description, /\"Allow network access\" is off/, name);
       assert.match(tool.description, /Do not retry the navigation/, name);
       // 描述的第一句仍是「这是哪个浏览器」：拼在末尾，不能打乱原有的开场
-      assert.match(tool.description, /^Operates the sandbox's browser/, name);
+      assert.match(tool.description, /^Operates \*\*this session's isolated browser/, name);
     }
   });
 
@@ -300,7 +305,7 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
     for (const [name, tool] of tools) {
       assert.match(tool.description, /cannot block its network/, name);
       assert.doesNotMatch(tool.description, /no outbound network/, name);
-      assert.match(tool.description, /^Operates the sandbox's browser/, name);
+      assert.match(tool.description, /^Operates \*\*this session's isolated browser/, name);
     }
   });
 

@@ -18,14 +18,16 @@
  * 孤儿（PR2-5）：`msb list` 里有、Registry 里没有的实例，作为 `orphan:<msbName>` 行进列表；
  * 用户 adopt 之后才写进 Registry。**不自动删用户的实例**——哪怕名字不像我们起的。
  *
- * 与门面的关系：本类实现 `SandboxProvider`，但手上是**多台**实例——`start()` 只操作默认键
- * （`default`）那一台，其余方法也转发到它；设置页通过 IPC 管理其它会话的实例。PR3 再把
- * 工具按会话路由过来（计划 §11），本期不假装已经按会话路由了。
+ * 与门面的关系：本类实现 `SandboxProvider`，但手上是**多台**实例——`start()` / `status()` 那套
+ * 旧接口只操作默认键（`default`）那一台；工具按会话路由走 `providerForSession(sessionId)`
+ * （PR3），它内部 `ensure` 幂等，返回**这个会话自己那台**实例的 provider。设置页通过 IPC
+ * 管理所有会话的实例。
  */
 import net from "node:net";
 import { join } from "node:path";
 import {
   COMPUTER_USE_DESKTOP_KEY,
+  sessionDesktopKey,
   type MicrosandboxProbe,
   type ComputerUseBackend,
   type ComputerUseGuestCommand,
@@ -99,6 +101,12 @@ export interface FarmProvider {
   destroy(): Promise<ComputerUseStopResult>;
   status(): SandboxStatus;
   openViewer(): Promise<ComputerUseViewerResult>;
+  /**
+   * PR3：同一件 provider 的**车道面**（截图 / 像素 / UIA / guest 命令）。生产工厂给的就是
+   * PR1 的 `MicrosandboxSandboxProvider`（结构上自带）；单测的假件可以显式给一个，
+   * 这样按会话路由这件事不必起真 VM 也能测。没有它 = 这个假件只能管生命周期。
+   */
+  sandbox?: SandboxProvider;
   adoptInstance?(ref: MicrosandboxInstanceRef, options: { running: boolean }): void;
   subscribeStatus?(listener: (status: SandboxStatus) => void): void;
   dispose(): void | Promise<void>;
@@ -109,6 +117,11 @@ export type FarmProviderFactory = (input: {
   ref: MicrosandboxInstanceRef;
   onStatus: (status: SandboxStatus) => void;
 }) => FarmProvider;
+
+/** `providerForSession` 的结果：成功给这个会话那台的 provider，失败给原因码 + 事实 */
+export type FarmSessionProvider =
+  | { ok: true; provider: SandboxProvider; instanceId: string }
+  | { ok: false; code: SandboxInstanceErrorCode; facts: Record<string, string> };
 
 export interface MicrosandboxFarmDeps {
   paths?: MicrosandboxPaths;
@@ -280,6 +293,36 @@ export class MicrosandboxFarm implements SandboxProvider {
     return this.#entries.get(record.instanceId)?.provider ?? null;
   }
 
+  /**
+   * 按会话取实例的车道 provider（PR3 的工具路由）。
+   *
+   * 顺序：已经在跑就直接给；否则 `ensure(sessionId)`（幂等：已有记录则复用 / 在 msb 里
+   * 找回来，没有才创建）再取。为什么先看「在跑」：`ensure` 对一个已经在跑的实例也会 patch
+   * 一次 lastActive（一次原子写盘），而 sandbox_* 的每个 DOM 动作都会走这里——每下点一次
+   * 页面写一次盘是白花。
+   *
+   * 返回 null 的情况只有「假件没有车道面」（单测），生产不会出现：真工厂造的都是
+   * `MicrosandboxSandboxProvider`。
+   */
+  async providerForSession(sessionId: string): Promise<FarmSessionProvider> {
+    const key = sessionId.trim();
+    if (key === "" || key.length > 200) return sessionFailure("session-invalid", { sessionId });
+    await this.init();
+    const existing = this.#registry.findBySession(key);
+    if (existing !== null) {
+      const entry = this.#entries.get(existing.instanceId);
+      if (entry?.sandbox != null && entry.provider.status().state === "running") {
+        return { ok: true, provider: entry.sandbox, instanceId: existing.instanceId };
+      }
+    }
+    const result = await this.ensure(key);
+    if (!result.ok) return { ok: false, code: result.code, facts: result.facts };
+    const record = this.#registry.get(result.row.instanceId);
+    const sandbox = record === null ? null : (this.#entries.get(record.instanceId)?.sandbox ?? null);
+    if (record === null || sandbox === null) return sessionFailure("not-found", { instanceId: result.row.instanceId });
+    return { ok: true, provider: sandbox, instanceId: record.instanceId };
+  }
+
   // ── SandboxProvider：门面只操作默认键那一台 ───────────────────
 
   async start(): Promise<ComputerUseStartResult> {
@@ -315,9 +358,11 @@ export class MicrosandboxFarm implements SandboxProvider {
     return provider === null ? { state: "off" } : provider.status();
   }
 
-  desktopKey(): string {
-    // 门面还没有按会话路由工具（PR3），默认那一台对所有人是同一块桌面：保守起见用全局键。
-    return COMPUTER_USE_DESKTOP_KEY;
+  desktopKey(sessionId: string): string {
+    // PR3：工具按会话路由到各自那台实例，所以桌面粒度是**每会话一个**（见
+    // MICROSANDBOX_CAPABILITIES.desktopScope）。不再用全局独占键——那会让两个各用自己
+    // 微 VM 的会话在一把锁上互相排队。
+    return this.capabilities.desktopScope === "shared" ? COMPUTER_USE_DESKTOP_KEY : sessionDesktopKey(sessionId);
   }
 
   async openViewer(): Promise<ComputerUseViewerResult> {
@@ -657,7 +702,7 @@ export class MicrosandboxFarm implements SandboxProvider {
     const entry: InstanceEntry = {
       record,
       provider,
-      sandbox: provider instanceof MicrosandboxSandboxProvider ? provider : null,
+      sandbox: provider.sandbox ?? (provider instanceof MicrosandboxSandboxProvider ? provider : null),
     };
     this.#entries.set(instanceId, entry);
     return await this.#startEntry(entry, failureCode);
@@ -704,7 +749,7 @@ export class MicrosandboxFarm implements SandboxProvider {
     const entry: InstanceEntry = {
       record,
       provider,
-      sandbox: provider instanceof MicrosandboxSandboxProvider ? provider : null,
+      sandbox: provider.sandbox ?? (provider instanceof MicrosandboxSandboxProvider ? provider : null),
     };
     this.#entries.set(record.instanceId, entry);
     return entry;
@@ -915,6 +960,11 @@ function randomHex(bytes: number): string {
 }
 
 function failure(code: SandboxInstanceErrorCode, facts: Record<string, string>): SandboxInstanceOpResult {
+  return { ok: false, code, facts };
+}
+
+/** 会话路由失败（shape 与实例操作失败一致，但只用于 providerForSession） */
+function sessionFailure(code: SandboxInstanceErrorCode, facts: Record<string, string>): FarmSessionProvider {
   return { ok: false, code, facts };
 }
 

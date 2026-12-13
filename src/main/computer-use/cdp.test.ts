@@ -1334,3 +1334,83 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
     }
   });
 });
+
+// ── PR3：按原始会话 id 路由 ────────────────────────────────────────────────
+//
+// microsandbox 每会话一台微 VM，CDP 的 guest 也要按会话选实例。这里钉住两件事：
+//   ① 路由拿到的必须是**原始** sessionId，不是 safeBrowserSessionId 归一化后的桥侧键
+//      （`Session/A` 归一化会变成 `Session_A`，拿归一化键去查实例表就找不到这台会话）；
+//   ② stopAll 也按原始 id 路由（先清表就会落到默认那台，等于没停）。
+describe("CDP 按原始会话 id 路由（PR3）", () => {
+  test("归一化字符不参与路由；stopAll 也落到同一台实例", async () => {
+    const bridges = new Map<string, FakeBrowserBridge>();
+    const router: CdpGuest = {
+      guestCommandReply: () => {
+        throw new Error("默认 guest 不该被这条命令用到");
+      },
+      guestShot: () => {
+        throw new Error("默认 guest 不该被这条命令用到");
+      },
+      forSession: (raw) => {
+        const existing = bridges.get(raw);
+        if (existing !== undefined) return existing;
+        const created = new FakeBrowserBridge();
+        bridges.set(raw, created);
+        return created;
+      },
+    };
+    const cdp = new CdpSession(router, tempOutDir());
+    const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://a.example/" }, "Session/A");
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    assert.deepEqual([...bridges.keys()], ["Session/A"], "路由键必须是原始会话 id");
+    const instance = bridges.get("Session/A");
+    assert.ok(instance !== undefined);
+    assert.equal(instance.live.has("Session_A"), true, "桥内部仍是归一化键，那是它自己的事");
+
+    await cdp.stopAll();
+    assert.equal(instance.live.size, 0, "stopAll 按原始 id 停到了这台会话的实例");
+  });
+});
+
+// ── PR3：汇总修剪也必须按会话路由 ────────────────────────────────────────
+//
+// microsandbox 每会话一台微 VM，每台 VM 里的浏览器上限是各自的。宿主缓存在不同 VM 的
+// 会话之间共享，所以「到 5 个了去问桥」必须问**当前这个会话自己那台**；去问 default 那台
+// 会拿到另一台 VM 的汇总，要么误清缓存，要么在那台 VM 真有 4 个浏览器时误报 tooManyBrowsers。
+describe("CDP 汇总修剪按会话路由（PR3）", () => {
+  test("default 那台真有 4 个浏览器时，第 5 个会话仍能起：修剪问的是它自己那台", async () => {
+    const defaultBridge = new FakeBrowserBridge();
+    for (let i = 1; i <= COMPUTER_USE_BROWSER_MAX; i += 1) defaultBridge.live.add(`old${i}`);
+    const bridges = new Map<string, FakeBrowserBridge>();
+    const perSession = (raw: string): FakeBrowserBridge => {
+      const existing = bridges.get(raw);
+      if (existing !== undefined) return existing;
+      const created = new FakeBrowserBridge();
+      bridges.set(raw, created);
+      return created;
+    };
+    const router: CdpGuest = {
+      guestCommandReply: (command, fields) => defaultBridge.guestCommandReply(command, fields),
+      guestShot: (command, fields) => defaultBridge.guestShot(command, fields),
+      forSession: perSession,
+    };
+    const cdp = new CdpSession(router, tempOutDir());
+    for (let i = 1; i <= COMPUTER_USE_BROWSER_MAX; i += 1) {
+      const outcome = await run(cdp, { action: "sandbox-navigate", url: `https://s${i}.example/` }, `s${i}`);
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+    }
+
+    const fifth = await run(cdp, { action: "sandbox-navigate", url: "https://s5.example/" }, "s5");
+    assert.equal(fifth.ok, true, fifth.ok ? "" : fifth.error);
+    const s5 = bridges.get("s5");
+    assert.ok(s5 !== undefined);
+    const summaries = (bridge: FakeBrowserBridge): number =>
+      bridge.calls.filter(
+        (call) => call.command === computerUseGuestCommands.cdpStatus && call.fields["session"] === undefined,
+      ).length;
+    assert.equal(summaries(s5), 1, "汇总问的是 s5 自己那台 VM");
+    assert.equal(summaries(defaultBridge), 0, "不该去问 default 那台");
+    assert.equal(s5.live.size, 1, "s5 的浏览器在它自己那台里起来了");
+    assert.equal(defaultBridge.live.size, COMPUTER_USE_BROWSER_MAX, "默认那台的 4 个不受影响");
+  });
+});

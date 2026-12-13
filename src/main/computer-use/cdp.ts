@@ -1,10 +1,14 @@
 /**
- * 沙箱内 Edge 的 CDP 通道 —— 宿主侧那一层（PR3）。
+ * 沙箱内浏览器的 CDP 通道 —— 宿主侧那一层（PR3）。
  *
- * 分工：**CDP 的 WebSocket 只在 guest 里**（桥 ↔ 同机的 Edge），宿主看不见 socket。
+ * PR3 起浏览器不再假定是 Edge，也不再假定沙箱只有一只：后端可换（设置里的沙箱浏览器），
+ * microsandbox 后端则是**每会话一台微 VM**——所以每一次 guest 调用都按原始会话 id 路由
+ * （`CdpGuest.forSession`），而不是落到默认那台。
+ *
+ * 分工：**CDP 的 WebSocket 只在 guest 里**（桥 ↔ 同机的浏览器），宿主看不见 socket。
  * 宿主这一层的活只有三件：
  *   ① 把 `sandbox_*` 动作翻成一条 `cdp-*` 语义命令（`guestCommandReply`，一次文件往返）；
- *   ② 管「这一局沙箱里 Edge 起没起」的会话级缓存（`started`）——桥是真相，这里只是
+ *   ② 管「这一局沙箱里浏览器起没起」的会话级缓存（`started`）——桥是真相，这里只是
  *      省掉每条命令前的一次 cdp-status 往返；缓存错了会自愈（命令报「没有在运行」时清掉重试一次）；
  *   ③ 上传 / 下载的文件搬运：宿主把用户文件拷进映射目录、把下载落点（映射目录的宿主侧）
  *      翻成模型能直接读的路径。二进制从不进 resp JSON。
@@ -50,6 +54,14 @@ import { cuTexts } from "./ui-language.ts";
 export interface CdpGuest {
   guestCommandReply(command: ComputerUseGuestCommand, fields: Record<string, unknown>): Promise<GuestCommandReply>;
   guestShot(command: ComputerUseGuestCommand, fields: Record<string, unknown>): Promise<GuestShotReply>;
+  /**
+   * PR3：按会话路由的 guest。microsandbox 后端每会话一台微 VM，CDP 命令必须落到
+   * 这个会话自己那台，而不是默认键那一台。
+   *
+   * 传给它的必须是**原始**会话 id（未经 `safeBrowserSessionId` 归一化）：路由键是实例表
+   * 里的会话 id，不是桥侧那个截断过的键。不实现这个方法 = 一份隔离（旧行为）。
+   */
+  forSession?(sessionId: string): CdpGuest;
 }
 
 /**
@@ -117,6 +129,12 @@ export class CdpSession {
    * Edge 时，回执 / 日志是唯一能看出这件事的地方（模型看不见设置页）。
    */
   private readonly browsers = new Map<string, { browser: string; fallbackFrom?: string; announced?: boolean }>();
+
+  /**
+   * 归一化会话键 → 原始会话 id（PR3）：`guest.forSession` 要的是原始 id，而下面的
+   * 内部方法手上只有归一化后的 `session`。只是缓存——归一是确定性的，丢了也能重建。
+   */
+  private readonly rawSessions = new Map<string, string>();
 
   /**
    * 界面语言的读取口（缺省 = en）。它只影响 overlay 上那行字（`maskLabel`）：
@@ -212,6 +230,12 @@ export class CdpSession {
     return note;
   }
 
+  /** 这个归一化会话键要用的 guest（PR3）：有路由就用路由，没有就是同一只。 */
+  private guestFor(session: string): CdpGuest {
+    const raw = this.rawSessions.get(session) ?? session;
+    return this.guest.forSession?.(raw) ?? this.guest;
+  }
+
   /**
    * 起一个会话的 Edge（幂等，桥那边已起就直接回现状）。只有 navigate 会走它。
    *
@@ -221,8 +245,8 @@ export class CdpSession {
    */
   private async ensureStarted(session: string): Promise<void> {
     if (this.started.has(session)) return;
-    if (this.started.size >= COMPUTER_USE_BROWSER_MAX) await this.pruneAgainstBridge();
-    const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
+    if (this.started.size >= COMPUTER_USE_BROWSER_MAX) await this.pruneAgainstBridge(session);
+    const status = await this.guestFor(session).guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
     if (!status.ok) throw new Error(status.error);
     if (status.resp.running === true) {
       this.started.add(session);
@@ -231,19 +255,23 @@ export class CdpSession {
     console.log(`[computer-use] 会话 ${session} 拉起沙箱浏览器（profile 在 guest 的 ${COMPUTER_USE_BROWSER_PROFILE_ROOT}\\${session}）`);
     // browser 字段必须进 cdp-start：这条命令在 worker 子进程里执行，参数不过去就等于没改设置
     const fields: ComputerUseCdpStartFields = { session, browser: await this.browserForGuest() };
-    const start = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStart, fields);
+    const start = await this.guestFor(session).guestCommandReply(computerUseGuestCommands.cdpStart, fields);
     if (!start.ok) throw new Error(start.error);
     this.rememberBrowser(session, start.resp);
     this.started.add(session);
   }
 
   /**
-   * 按**桥的真值**修剪宿主缓存（cdp-status 不带 session = 汇总所有会话）。
+   * 按**桥的真值**修剪宿主缓存（cdp-status 不带 session = 汇总这台 guest 上的所有会话）。
    * 真到上限就回一句模型能照着做的话（先 cdp-stop 一个）；否则把已经不在的会话从缓存里剔掉，
    * 让这一次启动能真的走下去。
+   *
+   * **必须问这个会话自己的 guest**（PR3）：microsandbox 每会话一台微 VM，每台 VM 里的浏览器
+   * 上限是各自的。去问默认 guest 会拿到另一台 VM（甚至根本没在跑）的汇总——那会误清宿主缓存，
+   * 或者在 5 个会话之后误报 tooManyBrowsers（default 的 VM 里真有 4 个时）。
    */
-  private async pruneAgainstBridge(): Promise<void> {
-    const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, {});
+  private async pruneAgainstBridge(session: string): Promise<void> {
+    const status = await this.guestFor(session).guestCommandReply(computerUseGuestCommands.cdpStatus, {});
     if (!status.ok) throw new Error(status.error);
     const live = new Set<string>();
     const sessions = status.resp["sessions"];
@@ -264,7 +292,7 @@ export class CdpSession {
   /** 要求这个会话已经打开过页面：任何非导航命令都先过这一关（不去替模型起一个 about:blank） */
   private async ensureOpen(session: string): Promise<void> {
     if (this.started.has(session)) return;
-    const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
+    const status = await this.guestFor(session).guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
     if (!status.ok) throw new Error(status.error);
     if (status.resp.running === true) {
       this.started.add(session);
@@ -279,7 +307,7 @@ export class CdpSession {
     fields: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     // **每条 cdp-* 都带 session**：桥按它选实例，缺省 `default`（向后兼容单浏览器行为）
-    const resp = await this.guest.guestCommandReply(command, { ...fields, session });
+    const resp = await this.guestFor(session).guestCommandReply(command, { ...fields, session });
     if (!resp.ok) throw new Error(resp.error);
     return resp.resp;
   }
@@ -298,6 +326,9 @@ export class CdpSession {
     mode: "nav" | "open",
   ): Promise<Record<string, unknown>> {
     const session = safeBrowserSessionId(sessionId);
+    // 原始 id 记下来：guest 的按会话路由（microsandbox）要的是实例表里的会话键，
+    // 不是归一化后的桥侧键。
+    this.rawSessions.set(session, sessionId);
     if (mode === "nav") await this.ensureStarted(session);
     else await this.ensureOpen(session);
     try {
@@ -323,9 +354,11 @@ export class CdpSession {
     const sessions = [...this.started];
     this.started.clear();
     this.browsers.clear();
+    // rawSessions **停完再清**：下面每条 cdp-stop 都要按原始会话 id 找到该会话那台实例
+    // （microsandbox 每会话一台）；先清掉就会落到默认那台上，等于没停。
     for (const session of sessions) {
       try {
-        await this.guest.guestCommandReply(computerUseGuestCommands.cdpStop, { session });
+        await this.guestFor(session).guestCommandReply(computerUseGuestCommands.cdpStop, { session });
       } catch (cause: unknown) {
         // 停沙箱的过程中桥不响应是常态：只留一条日志（文案里已写明沙箱销毁会兜底）
         console.warn(
@@ -333,14 +366,16 @@ export class CdpSession {
         );
       }
     }
+    this.rawSessions.clear();
   }
 
   /** 页面截图（走兄弟 .jpg，回执里只有文件名；字节经 IPC 送出去是 base64） */
   async shot(sessionId: string, maxWidth: number): Promise<{ jpeg: Uint8Array; resp: Record<string, unknown> }> {
     const session = safeBrowserSessionId(sessionId);
+    this.rawSessions.set(session, sessionId);
     await this.ensureOpen(session);
     // 标签由宿主给（桥不猜语言）：中文界面「已遮罩」，英文界面 "Masked"
-    const result = await this.guest.guestShot(computerUseGuestCommands.cdpShot, {
+    const result = await this.guestFor(session).guestShot(computerUseGuestCommands.cdpShot, {
       maxWidth,
       session,
       maskLabel: computerUseMaskLabel(await this.languageNow()),
@@ -455,18 +490,19 @@ async function dispatchSandboxBrowserRequest(
   cdp: CdpSession,
   /**
    * 发起这次请求的 agent 会话。**这一层不再只是日志素材**：sandbox_* 按会话各用一个浏览器
-   * 实例（v1.5-1），会话 id 经 safeBrowserSessionId 归一化后就是桥侧的路由键。
+   * 实例（v1.5-1），会话 id 归一化后是桥侧的路由键；而 PR3 起 guest 还要按**原始** id
+   * 选实例（microsandbox 每会话一台微 VM），所以交给 `cdp.call` / `cdp.shot` 的是原始值，
+   * 归一化在 CdpSession 内部做一次。
    * 缺省 / 空串回落到 `default`——单会话场景与改动前的行为一致。
    */
   sessionId: string,
   request: ComputerUseToolRequest,
 ): Promise<ComputerUseToolOutcome> {
-  const session = safeBrowserSessionId(sessionId);
   try {
     switch (request.action) {
       case "sandbox-navigate": {
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpNav,
           {
             url: request.url,
@@ -490,7 +526,7 @@ async function dispatchSandboxBrowserRequest(
       }
       case "sandbox-observe": {
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpObserve,
           request.maxElements === undefined ? {} : { maxElements: request.maxElements },
           "open",
@@ -512,7 +548,7 @@ async function dispatchSandboxBrowserRequest(
         };
       }
       case "sandbox-click": {
-        const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, { selector: request.selector }, "open");
+        const resp = await cdp.call(sessionId, computerUseGuestCommands.cdpClick, { selector: request.selector }, "open");
         const tag = text(resp["tag"]);
         const label = text(resp["text"]);
         return {
@@ -529,7 +565,7 @@ async function dispatchSandboxBrowserRequest(
       }
       case "sandbox-type": {
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpType,
           {
             selector: request.selector,
@@ -551,7 +587,7 @@ async function dispatchSandboxBrowserRequest(
       }
       case "sandbox-extract": {
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpExtract,
           request.selector === undefined ? {} : { selector: request.selector },
           "open",
@@ -579,7 +615,7 @@ async function dispatchSandboxBrowserRequest(
         if (request.selector !== undefined) fields["selector"] = request.selector;
         if (request.ms !== undefined) fields["ms"] = request.ms;
         if (request.timeoutMs !== undefined) fields["timeoutMs"] = request.timeoutMs;
-        const resp = await cdp.call(session, computerUseGuestCommands.cdpWait, fields, "open");
+        const resp = await cdp.call(sessionId, computerUseGuestCommands.cdpWait, fields, "open");
         const appeared = resp["appeared"] === true;
         const waitedMs = number(resp["waitedMs"]);
         const waited = waitedMs === undefined ? "a while" : `${waitedMs} ms`;
@@ -594,7 +630,7 @@ async function dispatchSandboxBrowserRequest(
       }
       case "sandbox-screenshot": {
         const maxWidth = request.maxWidth ?? COMPUTER_USE_SHOT_MAX_WIDTH;
-        const shot = await cdp.shot(session, maxWidth);
+        const shot = await cdp.shot(sessionId, maxWidth);
         const width = number(shot.resp["width"]);
         const height = number(shot.resp["height"]);
         const nativeWidth = number(shot.resp["nativeWidth"]);
@@ -629,7 +665,7 @@ async function dispatchSandboxBrowserRequest(
       case "sandbox-upload": {
         const prepared = await cdp.prepareUpload(request.path);
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpUpload,
           { selector: request.selector, path: prepared.guestPath, hostPath: prepared.hostPath },
           "open",
@@ -642,7 +678,7 @@ async function dispatchSandboxBrowserRequest(
       case "sandbox-download": {
         const target = await cdp.prepareDownload(request.dir);
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpDownload,
           { selector: request.selector, dir: target.guestDir, hostDir: target.hostDir },
           "open",
@@ -666,7 +702,7 @@ async function dispatchSandboxBrowserRequest(
         // 切换标签页会改「当前页面」，所以没起过浏览器时也要求先 navigate（不开空白页）
         const op = request.op ?? "list";
         const resp = await cdp.call(
-          session,
+          sessionId,
           computerUseGuestCommands.cdpTabs,
           { op, ...(request.index === undefined ? {} : { index: request.index }) },
           "open",
