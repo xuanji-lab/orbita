@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import {
   LATEX_RECIPE_GROUPS,
   LATEX_RECIPE_PRESETS,
+  checkLatexExtraArgs,
   latexEngineTool,
   latexRecipePreset,
 } from "./latex-recipes.ts";
@@ -121,5 +122,67 @@ describe("引擎工具名", () => {
     assert.equal(latexEngineTool("pdf"), "pdflatex");
     assert.equal(latexEngineTool("xelatex"), "xelatex");
     assert.equal(latexEngineTool("lualatex"), "lualatex");
+  });
+});
+
+describe("额外参数的白名单（args / magic options）", () => {
+  test("危险旗标逐项命中对应规则（带 =值 与 -- 写法也算）", () => {
+    const cases: [string, string][] = [
+      ["-e", "perl-eval"],
+      ["-e=print 1", "perl-eval"],
+      ["-eval=system('x')", "perl-eval"],
+      ["-shell-escape", "shell-escape"],
+      ["--shell-escape", "shell-escape"],
+      ["-outdir=../x", "output-dir"],
+      ["-output-directory", "output-dir"],
+      ["-auxdir=x", "aux-dir"],
+      ["--aux-directory=x", "aux-dir"],
+      ["-jobname=evil", "job-name"],
+      ["-cd", "change-dir"],
+      ["-usepretex", "pretex"],
+      ["-pretex=1", "pretex"],
+      ["-r=evil.pl", "runtime-file"],
+    ];
+    for (const [token, rule] of cases) {
+      const rejected = checkLatexExtraArgs([token], "magic-options");
+      assert.equal(rejected.length, 1, `${token} 应当被拒`);
+      assert.equal(rejected[0]?.rule, rule, `${token} 的规则不对`);
+      assert.equal(rejected[0]?.source, "magic-options");
+      assert.equal(rejected[0]?.token, token);
+    }
+  });
+
+  test("安全排版旗标全部放行（P0-1 的「不回归」那一半）", () => {
+    const safe = [
+      "-interaction=batchmode",
+      "-interaction=nonstopmode",
+      "-file-line-error",
+      "-halt-on-error",
+      "-no-shell-escape",
+      "-synctex=1",
+      "-synctex=-1",
+      "-quiet",
+      "-pdf",
+      "-xelatex",
+      "-lualatex",
+    ];
+    assert.deepEqual(checkLatexExtraArgs(safe, "config-args"), []);
+  });
+
+  test("白名单外的旗标、裸值、空串：不认就不放行", () => {
+    assert.deepEqual(checkLatexExtraArgs(["-frobnicate"], "config-args"), [
+      { source: "config-args", token: "-frobnicate", rule: "not-allowed" },
+    ]);
+    assert.deepEqual(checkLatexExtraArgs(["main.tex"], "config-args"), [
+      { source: "config-args", token: "main.tex", rule: "not-allowed" },
+    ]);
+    // 空片段不是一个参数，没什么可拒（splitOptions / stringList 已经先滤过）
+    assert.deepEqual(checkLatexExtraArgs(["", "  "], "magic-options"), []);
+  });
+
+  test("同前缀的其它旗标不误杀：-emulate-aux-dir / -recorder", () => {
+    // 这两条不在白名单里，应当是 not-allowed，而不是被 -e / -r 的正则错当成危险项
+    assert.equal(checkLatexExtraArgs(["-emulate-aux-dir"], "config-args")[0]?.rule, "not-allowed");
+    assert.equal(checkLatexExtraArgs(["-recorder"], "config-args")[0]?.rule, "not-allowed");
   });
 });

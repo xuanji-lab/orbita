@@ -581,8 +581,10 @@ export function FilesPanel(props: {
     // 保存即编译（项目级开关，缺省关）：自动保存落定后触一发。
     // 显式编译前的那次 flush 也要走到这里，由 compileWithSave 的抑制标记挡掉，
     // 否则一次点击会变成「先编一轮、排队再编一轮」。
+    // 走 compileFromSave：自定义配方未经用户确认时主进程会拦，这里不提供确认
+    // 机会（自动保存不等于用户看过那条命令），只提示手动编译。
     if (suppressSaveCompileRef.current) return;
-    if (latex.project?.compileOnSave === true) latex.compile();
+    if (latex.project?.compileOnSave === true) latex.compileFromSave();
   }, [latex]);
 
   /**
@@ -2206,6 +2208,9 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
             progress={latex.progress}
             cleaning={latex.cleaning}
             cleanable={latex.project.cleanable}
+            recipePending={latex.recipePending}
+            onConfirmRecipe={latex.confirmRecipe}
+            onDismissRecipe={latex.dismissRecipe}
             onCompile={compileWithSave}
             onCancel={latex.cancel}
             onClean={latex.clean}

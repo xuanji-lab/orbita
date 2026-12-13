@@ -36,9 +36,11 @@ import {
   type LatexRootConfig,
   type LatexRootRef,
   type LatexRootSource,
+  type LatexUnsafeArgument,
 } from "../../shared/latex.ts";
 import { isInside } from "../path-boundary.ts";
 import {
+  checkLatexExtraArgs,
   latexEngineTool,
   latexRecipePreset,
   type LatexRecipePreset,
@@ -149,6 +151,16 @@ export interface LatexPlan {
   steps: LatexPlanStep[];
   /** 这次生效的配方预设；null = 默认链 / 自定义 recipe */
   preset: LatexRecipePreset | null;
+  /**
+   * 自定义配方（`.orbita/latex.json` 的 `recipe`）要用户确认才能在界面上跑。
+   * 预设 / 默认链不需确认：那些 argv 是代码里的常量，不是仓库里能改写的东西。
+   */
+  requiresRecipeConfirmation: boolean;
+  /**
+   * 额外参数（配置的 args / magic options）里被拒绝的项。非空时 run.ts **不 spawn**
+   * （见 shared/latex-recipes.ts 的白名单）。描述项目时它不影响 root 的展示。
+   */
+  unsafeArgs: LatexUnsafeArgument[];
   /** `latexmk -c` 能不能用（只有 latexmk 系）。手写链与单次编译为 false */
   cleanable: boolean;
   magic: LatexMagic;
@@ -540,6 +552,15 @@ export function resolveLatexPlan(
     jobname,
     engine: picked.engine,
   });
+  /*
+   * 信任闸的事实算在计划里（不在这里拒绝）：project.ts 还要用这份计划描述 root
+   * （编译条得能显示、用户得能去改配置），而 spawn 是 run.ts 的事。
+   * args 与 magic options 无论当前跑哪条链都查：写在那里的危险旗标不该被静默无视。
+   */
+  const unsafeArgs = [
+    ...checkLatexExtraArgs(rootConfig.args ?? [], "config-args"),
+    ...checkLatexExtraArgs(magic.options, "magic-options"),
+  ];
 
   return {
     status: "ok",
@@ -564,6 +585,8 @@ export function resolveLatexPlan(
     argv: built.argv,
     steps: built.steps,
     preset,
+    requiresRecipeConfirmation: preset === null && rootConfig.recipe !== undefined,
+    unsafeArgs,
     cleanable: preset === null ? true : preset.cleanable,
     magic,
     config,
@@ -1046,6 +1069,8 @@ interface BuiltSteps {
  *   占位符只在参数里展开。这正是「整条命令」的字面语义（评审 M1：以前把
  *   recipe[0] 也当参数传给 latexmk，写 `["latexmk", …]` 的配置必挂）。
  * - `args` / magic options 叠在默认参数之后、主文件名之前（latexmk 的选项都在文件前）。
+ *   这两处要过 shared/latex-recipes.ts 的白名单（结论在 `LatexPlan.unsafeArgs`）：
+ *   写在那里的 `-shell-escape` / `-outdir` / `-e` 之类不能靠「反正会被叠加」放行。
  * - outdir 用**绝对路径**：magic root 会把工作目录改到别处，相对路径的含义
  *   随 cwd 漂移。run.ts 先按 outDir 找 log/pdf，找不到再回退到主文件目录与
  *   日志里的 `Output written on`（自定义 recipe 可以不带 -outdir）。

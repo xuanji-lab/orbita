@@ -216,16 +216,23 @@ export function registerLatexIpc(
    * 编一次。**当前文件（`path`）参与解析**：子文件里的 `% !TEX root` 从这里生效
    * （以前面板不传文件，那一行 magic 一个字都没被读）。`main` 只给「忽略 magic、
    * 编我点的那个 root」用——它是本次请求的显式覆盖，优先级最高。
+   *
+   * `confirmationToken` 只有本通道的确认条会传（用户在界面上看过的那条命令的指纹）；
+   * 自定义配方未确认 / 确认后被改过时主进程回 `blocked: "recipe-confirmation-required"`
+   * + 完整命令 + 新指纹，不 spawn。
    */
   ipcMain.handle(latexChannels.compile, async (_event, req: LatexCompileIpcRequest): Promise<LatexRunOutcome> => {
     const located = await locateLatexProject(req, workspaces, sessions);
     if (located === null) return { ok: false, error: "This file is not inside a LaTeX project." };
     const source = sourceFileOf(located.file);
+    const token = typeof req.confirmationToken === "string" ? req.confirmationToken.trim() : "";
     return runner.compile({
       dir: located.dir,
       ...(source === null ? {} : { file: source }),
       boundary: [located.boundary],
       ...(typeof req.main === "string" && req.main.trim() !== "" ? { main: req.main } : {}),
+      // 只接受非空字符串：布尔 / 数字（老界面或手写 IPC）不会被当成一次确认
+      ...(token === "" ? {} : { confirmationToken: token }),
     });
   });
 
