@@ -129,6 +129,11 @@ export class Metrics {
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
   static readonly iconXl: number = 56;
+  // 方案 A（2026-12-13）：移动端顶栏 / 输入台按角色再分三档。顶栏导航与搜索 22，
+  // 输入台上方工具条 17，发送箭头 20；其余旧档位留给列表行、空态与过程条目。
+  static readonly iconNav: number = 22;
+  static readonly iconTool: number = 17;
+  static readonly iconSend: number = 20;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;
