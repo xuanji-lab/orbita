@@ -6,6 +6,9 @@ import { APP_ICON_EYE_STYLES, type AppIconEyeColor, type AppIconEyeStyle, isAppI
 import { HORIZON_SKY_BOTTOM, HORIZON_SKY_MID, HORIZON_SKY_TOP, type Rgb } from "./graphics.ts";
 import type { EyeAdjust } from "./eyes.ts";
 import { experimentalPupilX, isExperimentalEyeStyle, type ExperimentalEyeParams, type ExperimentalEyeStyle } from "./lab-eyes.ts";
+import type { NatureLeafMode } from "./nature-leaf.ts";
+
+export type HorizonSubject = "planet" | "natureLeaf" | "leafSpiral";
 
 export type LabEyeStyle = AppIconEyeStyle | ExperimentalEyeStyle;
 
@@ -14,6 +17,15 @@ export type HorizonEyeAdjust = EyeAdjust;
 export type HorizonSky = "natural" | "dipper";
 
 export interface HorizonConfig {
+  subject: HorizonSubject;
+  leafMode: NatureLeafMode;
+  leafAngle: number;
+  leafWidth: number;
+  leafTeeth: number;
+  leafVeins: number;
+  leafShade: number;
+  spiralScale: number;
+  spiralDensity: number;
   eye: LabEyeStyle;
   eyeSize: number;
   eyeColor: AppIconEyeColor;
@@ -53,9 +65,25 @@ export const HORIZON_RANGES = {
   lidY: { min: 0.35, max: 0.65, step: 0.01 },
   socketOpen: { min: 0.35, max: 0.85, step: 0.01 },
   targetX: { min: -0.16, max: 0.16, step: 0.01 },
+  leafAngle: { min: -40, max: 40, step: 1 },
+  leafWidth: { min: 0.75, max: 1.3, step: 0.01 },
+  leafTeeth: { min: 1, max: 3, step: 1 },
+  leafVeins: { min: 0, max: 2, step: 1 },
+  leafShade: { min: 0, max: 1.5, step: 0.05 },
+  spiralScale: { min: 0.65, max: 1.35, step: 0.05 },
+  spiralDensity: { min: 0, max: 2, step: 0.1 },
 } as const;
 
 export const DEFAULT_HORIZON_CONFIG: HorizonConfig = {
+  subject: "natureLeaf",
+  leafMode: "front",
+  leafAngle: 25,
+  leafWidth: 1,
+  leafTeeth: 2,
+  leafVeins: 2,
+  leafShade: 0.85,
+  spiralScale: 1,
+  spiralDensity: 0.7,
   eye: "lidDot",
   eyeSize: 0.8,
   eyeColor: "auto",
@@ -89,7 +117,18 @@ export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
   const eye = raw["eye"];
   const sky = raw["sky"];
   const seed = raw["seed"];
+  const subject = raw["subject"];
+  const leafMode = raw["leafMode"];
   return {
+    subject: subject === "planet" || subject === "natureLeaf" || subject === "leafSpiral" ? subject : d.subject,
+    leafMode: leafMode === "front" || leafMode === "back" || leafMode === "branches" ? leafMode : d.leafMode,
+    spiralScale: numberIn(raw["spiralScale"], d.spiralScale, HORIZON_RANGES.spiralScale.min, HORIZON_RANGES.spiralScale.max),
+    spiralDensity: numberIn(raw["spiralDensity"], d.spiralDensity, HORIZON_RANGES.spiralDensity.min, HORIZON_RANGES.spiralDensity.max),
+    leafAngle: numberIn(raw["leafAngle"], d.leafAngle, HORIZON_RANGES.leafAngle.min, HORIZON_RANGES.leafAngle.max),
+    leafWidth: numberIn(raw["leafWidth"], d.leafWidth, HORIZON_RANGES.leafWidth.min, HORIZON_RANGES.leafWidth.max),
+    leafTeeth: Math.round(numberIn(raw["leafTeeth"], d.leafTeeth, HORIZON_RANGES.leafTeeth.min, HORIZON_RANGES.leafTeeth.max)),
+    leafVeins: Math.round(numberIn(raw["leafVeins"], d.leafVeins, HORIZON_RANGES.leafVeins.min, HORIZON_RANGES.leafVeins.max)),
+    leafShade: numberIn(raw["leafShade"], d.leafShade, HORIZON_RANGES.leafShade.min, HORIZON_RANGES.leafShade.max),
     eye:
       typeof eye === "string" && ((APP_ICON_EYE_STYLES as readonly string[]).includes(eye) || isExperimentalEyeStyle(eye))
         ? (eye as LabEyeStyle)
@@ -250,7 +289,7 @@ export function supportsEyeHighlight(style: string): boolean {
 
 /** 北斗没有单颗主亮星；旧眼型也没有实验瞳孔，因此这些状态都回 0，禁用控件不留暗效果。 */
 export function effectiveTargetX(config: HorizonConfig): number {
-  return config.sky === "natural" && isExperimentalEyeStyle(config.eye) ? config.targetX : 0;
+  return config.sky === "natural" && config.subject === "planet" && isExperimentalEyeStyle(config.eye) ? config.targetX : 0;
 }
 
 /** 只取实验瞳孔真正需要的参数：cap / eyeY 与 highlightY 改动不会影响这份相对几何。 */

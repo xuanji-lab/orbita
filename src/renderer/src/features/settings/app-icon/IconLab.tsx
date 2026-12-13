@@ -18,6 +18,7 @@ import {
   type LabEyeStyle,
 } from "./horizon.ts";
 import { isExperimentalEyeStyle } from "./lab-eyes.ts";
+import type { NatureLeafMode } from "./nature-leaf.ts";
 import { BUILTIN_SOURCES, planetPixels } from "./planets.ts";
 import {
   eyeSwatch,
@@ -338,6 +339,29 @@ export function IconLab() {
         </section>
 
         <div className="icon-lab-controls set-page">
+          <SettingGroup label="主体">
+            <SettingRow name="主体类型" info={config.subject === "planet" ? "白球使用原眼神与星空配置。" : "叶片没有眼睛、瞳孔目标或星空 seed；这些配置在白球模式原样保留。"}>
+              <Segmented<HorizonConfig["subject"]>
+                label="主体类型"
+                value={config.subject}
+                options={[
+                  { value: "planet", label: "白球" },
+                  { value: "natureLeaf", label: "叶片" },
+                  { value: "leafSpiral", label: "叶片＋spiral" },
+                ]}
+                onChange={(subject) => patch({ subject })}
+              />
+            </SettingRow>
+            <SettingRow name="重置">
+              <button type="button" className="upd-btn quiet-control" onClick={() => setConfig(DEFAULT_HORIZON_CONFIG)}>
+                <Icon name="rotate-ccw" size={14} />
+                回到初始
+              </button>
+            </SettingRow>
+          </SettingGroup>
+
+          {config.subject === "planet" && (
+            <>
           <SettingGroup label="眼神">
             <SettingRow name="基础眼型" info="眼型只是起点；预览随所有滑杆实时重画。">
               <div className="aic-tiles aic-eyes icon-lab-eyes">
@@ -354,10 +378,6 @@ export function IconLab() {
                 <button type="button" className="upd-btn quiet-control" onClick={randomEyes}>
                   <Icon name="shuffle" size={14} />
                   随机眼神
-                </button>
-                <button type="button" className="upd-btn quiet-control" onClick={() => setConfig(DEFAULT_HORIZON_CONFIG)}>
-                  <Icon name="rotate-ccw" size={14} />
-                  回到初始
                 </button>
               </span>
             </SettingRow>
@@ -403,8 +423,39 @@ export function IconLab() {
               )}
             </SettingGroup>
           )}
+          </>
+          )}
 
-          <SettingGroup label="白球与星空">
+          {config.subject !== "planet" && (
+            <SettingGroup label="叶片">
+              <SettingRow name="表现方式" info="透光写实与干净矢量使用同一叶形数据；组合只加局部稀疏旋臂，不加亮核或数字 6。">
+                <Segmented<NatureLeafMode>
+                  label="叶片表现方式"
+                  value={config.leafMode}
+                  options={[
+                    { value: "front", label: "透光写实" },
+                    { value: "back", label: "干净矢量" },
+                    { value: "branches", label: "主脉分支" },
+                  ]}
+                  onChange={(leafMode) => patch({ leafMode })}
+                />
+              </SettingRow>
+              <LabRange label="叶片倾角" value={config.leafAngle} {...HORIZON_RANGES.leafAngle} format={(v) => `${v}°`} onChange={(leafAngle) => patch({ leafAngle })} />
+              <LabRange label="叶宽" value={config.leafWidth} {...HORIZON_RANGES.leafWidth} format={(v) => v.toFixed(2)} onChange={(leafWidth) => patch({ leafWidth })} />
+              <LabRange label="大齿数量" info="每侧 1–3 个宽圆齿；不是密集三角齿轮。" value={config.leafTeeth} {...HORIZON_RANGES.leafTeeth} format={(v) => `${v} 个`} onChange={(leafTeeth) => patch({ leafTeeth })} />
+              <LabRange label="叶脉分支档" info="最多 1 主脉＋2 条二级分支；重复分支只作有限自相似视觉语言。" value={config.leafVeins} {...HORIZON_RANGES.leafVeins} format={(v) => `${v} 条`} onChange={(leafVeins) => patch({ leafVeins })} />
+              <LabRange label="叶面透光强度" info="中轴亮带与叶缘衰减连续变化，不是简单降低绿色透明度。" value={config.leafShade} {...HORIZON_RANGES.leafShade} format={(v) => `${Math.round((v / 1.5) * 100)}%`} onChange={(leafShade) => patch({ leafShade })} />
+              {config.subject === "leafSpiral" && (
+                <>
+                  <LabRange label="旋臂尺度" info="旋臂焦点跟叶尖移动；非闭合、非对称、无亮核。" value={config.spiralScale} {...HORIZON_RANGES.spiralScale} format={(v) => v.toFixed(2)} onChange={(spiralScale) => patch({ spiralScale })} />
+                  <LabRange label="稀疏星点" info="只增减沿外旋臂的小点；不生成 Astra 式粒子墙。" value={config.spiralDensity} {...HORIZON_RANGES.spiralDensity} format={(v) => v.toFixed(1)} onChange={(spiralDensity) => patch({ spiralDensity })} />
+                </>
+              )}
+            </SettingGroup>
+          )}
+
+          {config.subject === "planet" && (
+            <SettingGroup label="白球与星空">
             <LabRange label="球面明暗" info="生产白球采样后，按球面法线连续打光；不是平面白灰渐变。" value={config.shade} {...HORIZON_RANGES.shade} format={(v) => `${Math.round((v / 1.5) * 100)}%`} onChange={(shade) => patch({ shade })} />
             <SettingRow name="星空" info="藏蓝三段渐变始终保留；星座数据与星球是独立参数方向。">
               <Segmented<HorizonSky>
@@ -418,13 +469,16 @@ export function IconLab() {
               />
             </SettingRow>
           </SettingGroup>
+          )}
 
           <details className="icon-lab-advanced">
             <summary>
               <Icon name="sliders" size={14} />
-              高级：倾角、高光、光向与裁切
+              {config.subject === "planet" ? "高级：倾角、高光、光向与裁切" : "高级：主体裁切"}
             </summary>
             <div className="set-group">
+              {config.subject === "planet" && (
+                <>
               <LabRange label="眼睛倾角" value={config.adjust.rotation} {...HORIZON_RANGES.rotation} format={(v) => `${v}°`} onChange={(rotation) => patchAdjust({ rotation })} />
               <LabRange
                 label="高光大小"
@@ -438,7 +492,6 @@ export function IconLab() {
               <LabRange label="高光水平位置" value={config.adjust.highlightX} {...HORIZON_RANGES.highlightX} disabled={!supportsEyeHighlight(config.eye)} format={(v) => v.toFixed(2)} onChange={(highlightX) => patchAdjust({ highlightX })} />
               <LabRange label="高光垂直位置" value={config.adjust.highlightY} {...HORIZON_RANGES.highlightY} disabled={!supportsEyeHighlight(config.eye)} format={(v) => v.toFixed(2)} onChange={(highlightY) => patchAdjust({ highlightY })} />
               <LabRange label="光照方向" info="裁切球冠不会改变光向。" value={config.lightDirection} {...HORIZON_RANGES.lightDirection} format={(v) => `${v}°`} onChange={(lightDirection) => patch({ lightDirection })} />
-              <LabRange label="球冠高度" value={config.cap} {...HORIZON_RANGES.cap} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
               <LabRange
                 label="自然星空 seed"
                 info={config.sky === "natural" ? "自然星点按 seed 确定性生成，可复制参数重现。" : "仅自然星点可调整；切到北斗时由七点结构决定"}
@@ -450,6 +503,9 @@ export function IconLab() {
                 format={(v) => String(Math.round(v))}
                 onChange={(seed) => patch({ seed: Math.round(seed) })}
               />
+                </>
+              )}
+              <LabRange label="主体裁切高度" value={config.cap} {...HORIZON_RANGES.cap} format={(v) => `${Math.round(v * 100)}%`} onChange={(cap) => patch({ cap })} />
             </div>
           </details>
 

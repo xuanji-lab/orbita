@@ -14,7 +14,7 @@ import {
 } from "./lab-eyes.ts";
 
 function config(raw: Record<string, unknown> = {}) {
-  return normalizeHorizonConfig({ ...DEFAULT_HORIZON_CONFIG, ...raw });
+  return normalizeHorizonConfig({ ...DEFAULT_HORIZON_CONFIG, subject: "planet", ...raw });
 }
 
 describe("v4 实验眼配置", () => {
