@@ -42,10 +42,12 @@ import {
   effectiveTargetX,
   experimentalParamsOf,
   horizonGeometry,
+  horizonCapOf,
   horizonLightVector,
   horizonSkyColor,
   horizonSphereShade,
   naturalHorizonStars,
+  normalizeHorizonConfig,
   type HorizonConfig,
   type HorizonStar,
 } from "./horizon.ts";
@@ -1147,10 +1149,12 @@ function paintNatureSpiral(g: CanvasRenderingContext2D, n: number, config: Horiz
  * 不经过 renderTile 的星环 / 日冕路径，因此原设置页默认输出完全不变。
  */
 function renderHorizonTile(p: IconParams, config: HorizonConfig, n: number): HTMLCanvasElement {
+  // 即使调用方绕过 UI 归一化，几何、眼睛、叶片和导出也先得到同一份有效配置。
+  config = normalizeHorizonConfig(config);
   const cv = canvas(n);
   const g = ctx(cv);
   const image = g.createImageData(n, n);
-  const geo = horizonGeometry(config.cap);
+  const geo = horizonGeometry(horizonCapOf(config), config.subject);
   const light = horizonLightVector(config.lightDirection);
   for (let j = 0; j < n; j += 1) {
     const Y = (j + 0.5) / n;

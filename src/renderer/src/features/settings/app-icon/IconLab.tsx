@@ -11,6 +11,7 @@ import {
   DEFAULT_HORIZON_CONFIG,
   HORIZON_RANGES,
   normalizeHorizonConfig,
+  horizonSubjectChange,
   supportsEyeHighlight,
   type HorizonConfig,
   type HorizonEyeAdjust,
@@ -349,7 +350,7 @@ export function IconLab() {
                   { value: "natureLeaf", label: "叶片" },
                   { value: "leafSpiral", label: "叶片＋spiral" },
                 ]}
-                onChange={(subject) => patch({ subject })}
+                onChange={(subject) => setConfig((current) => horizonSubjectChange(current, subject))}
               />
             </SettingRow>
             <SettingRow name="重置">

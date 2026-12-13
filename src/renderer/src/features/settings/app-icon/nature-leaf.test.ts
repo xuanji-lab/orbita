@@ -3,6 +3,9 @@ import { describe, it } from "node:test";
 import {
   DEFAULT_HORIZON_CONFIG,
   effectiveTargetX,
+  horizonCapOf,
+  horizonGeometry,
+  horizonSubjectChange,
   normalizeHorizonConfig,
 } from "./horizon.ts";
 import {
@@ -81,5 +84,25 @@ describe("叶片＋spiral 组合", () => {
     equal(planet.eye, "crescentGaze");
     equal(planet.cap, 0.36);
     equal(effectiveTargetX({ ...leaf, sky: "natural", targetX: 0.16 }), 0);
+  });
+});
+
+describe("主体切换的有效 cap", () => {
+  it("leafSpiral 0.45 切 planet 当次变 0.36，叶片允许再调 0.45，眼神与星空不丢", () => {
+    const start = normalizeHorizonConfig({ ...DEFAULT_HORIZON_CONFIG, subject: "leafSpiral", cap: 0.45, eye: "crescentGaze", sky: "dipper" });
+    const planet = horizonSubjectChange(start, "planet");
+    equal(planet.cap, 0.36);
+    equal(planet.eye, "crescentGaze");
+    equal(planet.sky, "dipper");
+    equal(horizonCapOf(planet), 0.36);
+    const leaf = horizonSubjectChange(planet, "natureLeaf");
+    equal(leaf.cap, 0.36);
+    const expanded = horizonSubjectChange({ ...leaf, cap: 0.45 }, "natureLeaf");
+    equal(expanded.cap, 0.45);
+    equal(leaf.eye, "crescentGaze");
+    equal(leaf.sky, "dipper");
+    equal(horizonCapOf(expanded), 0.45);
+    equal(horizonGeometry(horizonCapOf(expanded), expanded.subject).cy, 1 + 670 / 824 - 0.45);
+    equal(horizonGeometry(horizonCapOf(planet), planet.subject).cy, 1 + 670 / 824 - 0.36);
   });
 });

@@ -109,6 +109,16 @@ function numberIn(raw: unknown, fallback: number, min: number, max: number): num
   return typeof raw === "number" && Number.isFinite(raw) ? Math.min(max, Math.max(min, raw)) : fallback;
 }
 
+/** 唯一有效裁切值：主体切换、URL / 存储归一化与 render 几何都从这里取。 */
+export function horizonCapOf(config: Pick<HorizonConfig, "subject" | "cap">): number {
+  return numberIn(config.cap, DEFAULT_HORIZON_CONFIG.cap, HORIZON_RANGES.cap.min, config.subject === "planet" ? HORIZON_RANGES.cap.max : 0.45);
+}
+
+/** 当次切换就归一化，保证 hash / localStorage / 复制配置与画面使用同一份状态。 */
+export function horizonSubjectChange(current: HorizonConfig, subject: HorizonSubject): HorizonConfig {
+  return normalizeHorizonConfig({ ...current, subject });
+}
+
 /** URL / localStorage 的坏值逐字段回默认，不让整枚图标作废。 */
 export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
   if (!isRecord(raw)) return DEFAULT_HORIZON_CONFIG;
@@ -135,7 +145,7 @@ export function normalizeHorizonConfig(raw: unknown): HorizonConfig {
         : d.eye,
     eyeSize: numberIn(raw["eyeSize"], d.eyeSize, HORIZON_RANGES.eyeSize.min, HORIZON_RANGES.eyeSize.max),
     eyeColor: isAppIconEyeColor(raw["eyeColor"]) ? raw["eyeColor"] : d.eyeColor,
-    cap: numberIn(raw["cap"], d.cap, HORIZON_RANGES.cap.min, subject === "planet" ? HORIZON_RANGES.cap.max : 0.45),
+    cap: horizonCapOf({ cap: typeof raw["cap"] === "number" ? raw["cap"] : d.cap, subject: subject === "planet" ? "planet" : subject === "natureLeaf" || subject === "leafSpiral" ? subject : d.subject }),
     shade: numberIn(raw["shade"], d.shade, HORIZON_RANGES.shade.min, HORIZON_RANGES.shade.max),
     lightDirection: numberIn(raw["lightDirection"], d.lightDirection, HORIZON_RANGES.lightDirection.min, HORIZON_RANGES.lightDirection.max),
     sky: sky === "natural" || sky === "dipper" ? sky : d.sky,
@@ -164,8 +174,8 @@ export interface HorizonGeometry {
 }
 
 /** 球径固定，球冠高度只决定同一个球被窗口裁到哪里。 */
-export function horizonGeometry(capRaw: number): HorizonGeometry {
-  const cap = numberIn(capRaw, DEFAULT_HORIZON_CONFIG.cap, HORIZON_RANGES.cap.min, HORIZON_RANGES.cap.max);
+export function horizonGeometry(capRaw: number, subject: HorizonSubject = "planet"): HorizonGeometry {
+  const cap = horizonCapOf({ cap: capRaw, subject });
   const r = 670 / 824;
   return { cx: 0.5, cy: 1 + r - cap, r };
 }
