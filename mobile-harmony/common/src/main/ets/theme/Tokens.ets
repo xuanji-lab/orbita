@@ -129,13 +129,13 @@ export class Metrics {
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
   static readonly iconXl: number = 56;
-  // 方案 A（2026-12-13）：移动端顶栏 / 输入台按角色再分三档。顶栏导航与搜索 28，
-  // 输入台上方工具条 24，发送箭头 24；其余旧档位留给列表行、空态与过程条目。
-  // 这组值按“手机手指操作 + 30cm 视距”取，图形约 18–21vp；不要照搬电脑端的 16px 盒，
-  // 那是鼠标/大屏视距的尺寸（2026-12-13 真机反馈图标偏小后上调）。
-  static readonly iconNav: number = 28;
-  static readonly iconTool: number = 24;
-  static readonly iconSend: number = 24;
+  // 方案 A（2026-12-13）：移动端顶栏 / 输入台按角色再分三档。顶栏导航与搜索 30，
+  // 输入台上方工具条 32，发送箭头 32；其余旧档位留给列表行、空态与过程条目。
+  // 这组值按“手机手指操作 + 30cm 视距”取，图形约 23–26vp；不要照搬电脑端的 16px 盒，
+  // 那是鼠标/大屏视距的尺寸（2026-12-13 真机反馈图标偏小后连续上调）。
+  static readonly iconNav: number = 30;
+  static readonly iconTool: number = 32;
+  static readonly iconSend: number = 32;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;
