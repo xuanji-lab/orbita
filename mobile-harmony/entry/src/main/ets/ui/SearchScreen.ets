@@ -335,7 +335,7 @@ export struct SearchScreen {
   hitGroup(hit: SearchHit, hitIndex: number) {
     Column({ space: Metrics.s1 }) {
       Row({ space: Metrics.s2 }) {
-        Text(hit.title)
+        Text(hit.title.trim() === '' ? Copy.exportUntitled : hit.title)
           .fontSize(Metrics.fontSizeBase)
           .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
           .fontWeight(Metrics.weightMedium)

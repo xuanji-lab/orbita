@@ -236,7 +236,7 @@ export struct ListScreen {
     if (needle === '') {
       return true;
     }
-    if (row.title.toLowerCase().includes(needle)) {
+    if (this.titleOf(row).toLowerCase().includes(needle)) {
       return true;
     }
     if (this.lineOf(row).toLowerCase().includes(needle)) {
@@ -548,6 +548,11 @@ export struct ListScreen {
     return idle - this.taskRows(sessions).length;
   }
 
+  /** 标题为空（只发附件、首轮没有文字）时给一个可读名字，不留空白行 */
+  private titleOf(row: SessionSummary): string {
+    return row.title.trim() === '' ? Copy.exportUntitled : row.title;
+  }
+
   /** 未读：本地记录说这条的改动晚于读到的地方（在跑的已在 Controller 侧排除） */
   private isUnread(row: SessionSummary): boolean {
     return this.unread.includes(row.id);
@@ -556,7 +561,7 @@ export struct ListScreen {
   /** 读屏用：标题 + 状态词 + 未读（视觉上只是一枚小圆点） */
   private a11yOf(row: SessionSummary): string {
     const state: string = this.shownState(row);
-    let text: string = state === STATE_IDLE ? row.title : `${row.title}，${Copy.stateWord(state)}`;
+    let text: string = state === STATE_IDLE ? this.titleOf(row) : `${this.titleOf(row)}，${Copy.stateWord(state)}`;
     if (this.isUnread(row)) {
       text = `${text}，${Copy.unread}`;
     }
@@ -687,7 +692,7 @@ export struct ListScreen {
             Circle({ width: 6, height: 6 })
               .fill(paletteOf(this.dark).textTertiary)
           }
-          Text(row.title)
+          Text(this.titleOf(row))
             .fontSize(Metrics.fontSizeBase)
             .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
             .fontWeight(Metrics.weightMedium)
@@ -765,7 +770,7 @@ export struct ListScreen {
             Circle({ width: 6, height: 6 })
               .fill(paletteOf(this.dark).textTertiary)
           }
-          Text(row.title)
+          Text(this.titleOf(row))
             .fontSize(Metrics.fontSizeBase)
             .lineHeight(lineHeight(Metrics.fontSizeBase, 'ui'))
             .fontColor(paletteOf(this.dark).textPrimary)
