@@ -78,6 +78,11 @@ export const LIGHT_PLANET_LUM = 0.56;
 /** 32 px 像素眼只在球不大时用（点阵按定稿球径手调）；更大的球用矢量眼缩下来 */
 export const STAMP_MAX_DIAMETER = 0.55;
 
+/** 「仰望」显式布局的藏蓝三段天空；与 BOARD 一样，是图标像素色，不随 UI 主题变 */
+export const HORIZON_SKY_TOP: Rgb = [7, 19, 33];
+export const HORIZON_SKY_MID: Rgb = [13, 35, 58];
+export const HORIZON_SKY_BOTTOM: Rgb = [25, 59, 84];
+
 /** 预览条里模拟的深色 / 浅色桌面壁纸（不随主题变：看的是图标在别人桌面上的样子） */
 export const DESKTOP_DARK: Rgb = [38, 52, 79];
 export const DESKTOP_LIGHT: Rgb = [196, 214, 232];

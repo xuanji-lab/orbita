@@ -13,7 +13,7 @@ import mask512 from "../../../../../../design-system/assets/app-icon/mask-512.pn
 import mask128 from "../../../../../../design-system/assets/app-icon/mask-128.png";
 import mask64 from "../../../../../../design-system/assets/app-icon/mask-64.png";
 import mask32 from "../../../../../../design-system/assets/app-icon/mask-32.png";
-import { contrastInk, eyePalette, eyeShapes, STAMPS32, type EyeShape } from "./eyes.ts";
+import { contrastInk, eyePalette, eyeShapesAdjusted, STAMPS32, type EyeAdjust, type EyeShape } from "./eyes.ts";
 import {
   BASE_DIAMETER,
   BASE_F,
@@ -35,6 +35,45 @@ import {
   lumOf,
   type Rgb,
 } from "./graphics.ts";
+import {
+  BIG_DIPPER_SEGMENTS,
+  BIG_DIPPER_STARS,
+  DEFAULT_HORIZON_CONFIG,
+  effectiveTargetX,
+  experimentalParamsOf,
+  horizonGeometry,
+  horizonCapOf,
+  horizonLightVector,
+  horizonSkyColor,
+  horizonSphereShade,
+  naturalHorizonStars,
+  normalizeHorizonConfig,
+  type HorizonConfig,
+  type HorizonStar,
+} from "./horizon.ts";
+import {
+  experimentalEyeGeometry,
+  isExperimentalEyeStyle,
+  type ExperimentalEyeStyle,
+  type LabPoint,
+} from "./lab-eyes.ts";
+import {
+  natureLeafContains,
+  natureLeafOutline,
+  natureLeafShadeAt,
+  natureLeafSkyColor,
+  natureLeafVeins,
+  natureSpiralArcs,
+  natureSpiralFocus,
+  natureSpiralSkyColor,
+  arcLeafContains,
+  arcLeafOutline,
+  arcLeafShadeAt,
+  arcLeafVeins,
+  natureArcFocus,
+  type LeafPoint,
+  type NatureLeafParams,
+} from "./nature-leaf.ts";
 
 // ── 星球 ─────────────────────────────────────────────────────────────
 
@@ -501,12 +540,20 @@ export function drawEyesAt(
   size: number,
   stats: PlanetStats,
   custom: Rgb | null,
+  adjust?: EyeAdjust,
 ): void {
-  const shapes = eyeShapes(style, size);
+  const shapes = eyeShapesAdjusted(style, size, adjust);
   if (shapes.length === 0) return;
   const P = (x: number, y: number): [number, number] => [ex + x * D, ey + y * D];
   const pal = eyePalette(stats.lum, style, custom);
   const paint = (sh: EyeShape, color: Rgb, extra = 0): void => {
+    g.save();
+    if (sh.rotation !== undefined && sh.rotation !== 0) {
+      const [px, py] = P(sh.pivotX ?? 0, sh.pivotY ?? 0);
+      g.translate(px, py);
+      g.rotate(sh.rotation);
+      g.translate(-px, -py);
+    }
     pathShape(g, sh, P, D);
     if (sh.kind === "stroke") {
       g.strokeStyle = css(color);
@@ -524,6 +571,7 @@ export function drawEyesAt(
         g.stroke();
       }
     }
+    g.restore();
   };
   const ink = shapes.filter((s) => s.role === "ink");
   if (stats.sd > BUSY && ink.length > 0) {
@@ -867,6 +915,359 @@ export async function renderSmallIcons(p: IconParams): Promise<Record<128 | 64 |
   const i32 = toIcon(t32.canvas, 32, maskSet);
   if (t32.stampEyes) stamp32(i32, t32.stats, p);
   return { 128: toIcon(t128.canvas, 128, maskSet), 64: toIcon(t64.canvas, 64, maskSet), 32: i32 };
+}
+
+/** 仰望布局的四角星；只画图形资产，不是 UI 图标。 */
+function horizonStarPath(g: CanvasRenderingContext2D, star: HorizonStar, n: number): void {
+  const cx = star.x * n;
+  const cy = star.y * n;
+  const r = star.r * n;
+  g.beginPath();
+  for (let i = 0; i < 96; i += 1) {
+    const t = (2 * Math.PI * i) / 96;
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    const power = 2 / 0.55;
+    const x = r * Math.sign(c) * Math.abs(c) ** power;
+    const y = r * 1.15 * Math.sign(s) * Math.abs(s) ** power;
+    if (i === 0) g.moveTo(cx + x, cy + y);
+    else g.lineTo(cx + x, cy + y);
+  }
+  g.closePath();
+  g.fill();
+}
+
+function paintHorizonStars(g: CanvasRenderingContext2D, n: number, config: HorizonConfig): void {
+  g.save();
+  g.fillStyle = css(RING_WHITE);
+  if (config.sky === "dipper") {
+    g.strokeStyle = css(RING_WHITE);
+    g.globalAlpha = 0.13;
+    g.lineWidth = Math.max(1, n * 0.0014);
+    for (const [a, b] of BIG_DIPPER_SEGMENTS) {
+      const from = BIG_DIPPER_STARS[a];
+      const to = BIG_DIPPER_STARS[b];
+      if (from === undefined || to === undefined) continue;
+      g.beginPath();
+      g.moveTo(from.x * n, from.y * n);
+      g.lineTo(to.x * n, to.y * n);
+      g.stroke();
+    }
+  }
+  const stars = config.sky === "natural" ? naturalHorizonStars(config.seed, config.cap, effectiveTargetX(config)) : BIG_DIPPER_STARS;
+  for (const star of stars) {
+    g.globalAlpha = star.alpha;
+    if (star.cross) horizonStarPath(g, star, n);
+    else {
+      g.beginPath();
+      g.arc(star.x * n, star.y * n, Math.max(0.45, star.r * n), 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.restore();
+}
+
+function labPointPath(g: CanvasRenderingContext2D, points: readonly LabPoint[], unit: number): void {
+  g.beginPath();
+  points.forEach(([x, y], index) => {
+    if (index === 0) g.moveTo(x * unit, y * unit);
+    else g.lineTo(x * unit, y * unit);
+  });
+}
+
+function drawExperimentalPair(
+  g: CanvasRenderingContext2D,
+  config: HorizonConfig,
+  ink: Rgb,
+  centerX: number,
+  centerY: number,
+  eyeUnit: number,
+  centerGap: number,
+): void {
+  if (!isExperimentalEyeStyle(config.eye)) return;
+  const params = experimentalParamsOf(config);
+  const geometry = experimentalEyeGeometry(config.eye, params);
+  for (const side of [-1, 1]) {
+    g.save();
+    g.translate(centerX + side * centerGap, centerY);
+    g.rotate((config.adjust.rotation * Math.PI) / 180);
+    if (geometry.whiteBowl !== undefined) {
+      labPointPath(g, geometry.whiteBowl, eyeUnit);
+      g.closePath();
+      g.fillStyle = css(RING_WHITE);
+      g.fill();
+    }
+    g.fillStyle = css(ink);
+    if (geometry.clip !== undefined) {
+      g.save();
+      g.beginPath();
+      g.ellipse(geometry.clip.cx * eyeUnit, geometry.clip.cy * eyeUnit, geometry.clip.rx * eyeUnit, geometry.clip.ry * eyeUnit, 0, 0, Math.PI * 2);
+      g.clip();
+    }
+    g.beginPath();
+    g.ellipse(geometry.pupil.cx * eyeUnit, geometry.pupil.cy * eyeUnit, geometry.pupil.rx * eyeUnit, geometry.pupil.ry * eyeUnit, 0, 0, Math.PI * 2);
+    g.fill();
+    if (geometry.clip !== undefined) g.restore();
+    labPointPath(g, geometry.lid.points, eyeUnit);
+    g.strokeStyle = css(ink);
+    g.lineWidth = Math.max(1, geometry.lid.thickness * eyeUnit);
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.stroke();
+    g.restore();
+  }
+}
+
+/** 新实验眼的选择格也由同一几何生成，不是两张手写静态缩略图。 */
+export function experimentalEyeSwatch(kind: ExperimentalEyeStyle, size: number): string {
+  const cv = canvas(size);
+  const g = ctx(cv);
+  g.fillStyle = css(BOARD);
+  g.beginPath();
+  g.roundRect(0, 0, size, size, size * 0.23);
+  g.fill();
+  g.fillStyle = css(RING_WHITE);
+  g.beginPath();
+  g.arc(size / 2, size / 2, size * 0.39, 0, Math.PI * 2);
+  g.fill();
+  const config: HorizonConfig = { ...DEFAULT_HORIZON_CONFIG, eye: kind };
+  drawExperimentalPair(g, config, DARK_INK, size / 2, size * 0.51, size * 0.24, size * 0.12);
+  return cv.toDataURL();
+}
+
+function leafParamsOfConfig(config: HorizonConfig): NatureLeafParams {
+  return { layout: config.leafLayout, angle: config.leafAngle, width: config.leafWidth, teeth: config.leafTeeth, veins: config.leafVeins, shade: config.leafShade, cap: config.cap, mode: config.leafMode };
+}
+
+function leafTransform(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
+  const unit = config.cap * 0.85 * n;
+  const originX = 0.5 * n;
+  const originY = (1 - config.cap + 0.85 * config.cap * 0.85) * n;
+  const angle = (config.leafAngle * Math.PI) / 180;
+  const x = point[0] * config.leafWidth * unit;
+  const y = point[1] * unit;
+  return [originX + x * Math.cos(angle) - y * Math.sin(angle), originY + x * Math.sin(angle) + y * Math.cos(angle)];
+}
+
+function arcPointTransform(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
+  const angle = (config.leafAngle * Math.PI) / 180;
+  const cx = 0.5 * n;
+  const cy = 0.75 * n;
+  const x = (point[0] - 0.5) * n;
+  const y = (point[1] - 0.75) * n;
+  return [cx + x * Math.cos(angle) - y * Math.sin(angle), cy + x * Math.sin(angle) + y * Math.cos(angle)];
+}
+
+function leafPathOf(points: readonly LeafPoint[], config: HorizonConfig, n: number): Path2D {
+  const path = new Path2D();
+  points.forEach((point, index) => {
+    const [x, y] = config.leafLayout === "arc" ? arcPointTransform(point, config, n) : leafTransform(point, config, n);
+    if (index === 0) path.moveTo(x, y);
+    else path.lineTo(x, y);
+  });
+  return path;
+}
+
+function arcPointInverse(point: LeafPoint, config: HorizonConfig, n: number): LeafPoint {
+  const angle = (config.leafAngle * Math.PI) / 180;
+  const x = point[0] / n - 0.5;
+  const y = point[1] / n - 0.75;
+  return [0.5 + x * Math.cos(angle) + y * Math.sin(angle), 0.75 - x * Math.sin(angle) + y * Math.cos(angle)];
+}
+
+function paintNatureLeaf(g: CanvasRenderingContext2D, n: number, config: HorizonConfig): void {
+  const params = leafParamsOfConfig(config);
+  const arc = config.leafLayout === "arc";
+  const outline = arc ? arcLeafOutline(params) : natureLeafOutline(params);
+  const path = leafPathOf([...outline.left, ...outline.right], config, n);
+  const layer = g.createImageData(n, n);
+  const unit = config.cap * 0.85;
+  const originX = 0.5;
+  const originY = 1 - config.cap + 0.85 * config.cap * 0.85;
+  const angle = (config.leafAngle * Math.PI) / 180;
+  let minX = n;
+  let minY = n;
+  let maxX = 0;
+  let maxY = 0;
+  for (const point of [...outline.left, ...outline.right]) {
+    const [x, y] = arc ? arcPointTransform(point, config, n) : leafTransform(point, config, n);
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  for (let j = Math.max(0, Math.floor(minY)); j < Math.min(n, Math.ceil(maxY)); j += 1) {
+    for (let i = Math.max(0, Math.floor(minX)); i < Math.min(n, Math.ceil(maxX)); i += 1) {
+      const local = arc
+        ? arcPointInverse([(i + 0.5), (j + 0.5)], config, n)
+        : [
+            (((i + 0.5) / n - originX) * Math.cos(angle) + ((j + 0.5) / n - originY) * Math.sin(angle)) / (unit * config.leafWidth),
+            (-((i + 0.5) / n - originX) * Math.sin(angle) + ((j + 0.5) / n - originY) * Math.cos(angle)) / unit,
+          ] satisfies LeafPoint;
+      const inside = arc ? arcLeafContains(local[0], local[1], params) : natureLeafContains(local[0], local[1], params);
+      if (!inside) continue;
+      const shade = arc ? arcLeafShadeAt(local[0], local[1], params) : natureLeafShadeAt(local[0], local[1], params);
+      const q = (j * n + i) * 4;
+      layer.data[q] = shade.rgb[0];
+      layer.data[q + 1] = shade.rgb[1];
+      layer.data[q + 2] = shade.rgb[2];
+      layer.data[q + 3] = Math.round(shade.alpha * 255);
+    }
+  }
+  const layerCanvas = canvas(n);
+  ctx(layerCanvas).putImageData(layer, 0, 0);
+  g.drawImage(layerCanvas, 0, 0);
+  g.save();
+  g.strokeStyle = "rgba(24, 105, 66, 0.38)";
+  g.lineWidth = Math.max(1, n * 0.002);
+  g.stroke(path);
+  g.clip(path);
+  const veins = arc ? arcLeafVeins(params) : natureLeafVeins(params);
+  const main = leafPathOf(veins.main, config, n);
+  g.strokeStyle = config.leafMode === "back" ? "rgba(208, 235, 170, 0.64)" : "rgba(20, 93, 51, 0.82)";
+  g.lineWidth = Math.max(1, n * (config.leafMode === "back" ? 0.0035 : 0.0042));
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  g.stroke(main);
+  for (const branch of veins.branches) {
+    g.strokeStyle = config.leafMode === "branches" ? "rgba(211, 235, 172, 0.76)" : arc ? "rgba(181, 224, 164, 0.52)" : "rgba(24, 105, 66, 0.66)";
+    g.lineWidth = Math.max(1, n * (config.leafMode === "branches" ? 0.0024 : arc ? 0.0028 : 0.003));
+    g.stroke(leafPathOf(branch, config, n));
+  }
+  g.restore();
+}
+
+function paintNatureSpiral(g: CanvasRenderingContext2D, n: number, config: HorizonConfig): void {
+  const params = leafParamsOfConfig(config);
+  let focus: LeafPoint;
+  if (config.leafLayout === "arc") {
+    focus = natureArcFocus(params);
+  } else {
+    const outline = natureLeafOutline(params);
+    const tip = outline.left[outline.left.length - 1];
+    if (tip === undefined) return;
+    const [tipX, tipY] = leafTransform(tip, config, n);
+    focus = natureSpiralFocus([tipX / n, tipY / n]);
+  }
+  const spiral = natureSpiralArcs({ scale: config.spiralScale, density: config.spiralDensity });
+  g.save();
+  g.translate(focus[0] * n, focus[1] * n);
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  spiral.paths.forEach((path, index) => {
+    g.beginPath();
+    path.forEach(([x, y], pointIndex) => {
+      if (pointIndex === 0) g.moveTo(x * n, y * n);
+      else g.lineTo(x * n, y * n);
+    });
+    g.strokeStyle = index === 0 ? "rgba(229, 238, 228, 0.74)" : "rgba(207, 225, 224, 0.44)";
+    g.lineWidth = Math.max(1, n * 0.0042 * config.spiralScale);
+    g.stroke();
+  });
+  g.fillStyle = "rgba(235, 240, 231, 0.52)";
+  for (const [x, y] of spiral.points) {
+    g.beginPath();
+    g.arc(x * n, y * n, Math.max(0.6, n * 0.0022 * config.spiralScale), 0, Math.PI * 2);
+    g.fill();
+  }
+  g.restore();
+}
+
+/**
+ * 显式「仰望」布局：复用同一 PlanetPixels、眼睛形状 / 调色、蒙版与 toIcon。
+ * 不经过 renderTile 的星环 / 日冕路径，因此原设置页默认输出完全不变。
+ */
+function renderHorizonTile(p: IconParams, config: HorizonConfig, n: number): HTMLCanvasElement {
+  // 即使调用方绕过 UI 归一化，几何、眼睛、叶片和导出也先得到同一份有效配置。
+  config = normalizeHorizonConfig(config);
+  const cv = canvas(n);
+  const g = ctx(cv);
+  const image = g.createImageData(n, n);
+  const geo = horizonGeometry(horizonCapOf(config), config.subject);
+  const light = horizonLightVector(config.lightDirection);
+  for (let j = 0; j < n; j += 1) {
+    const Y = (j + 0.5) / n;
+    const sky = config.subject === "leafSpiral" ? natureSpiralSkyColor(Y) : config.subject === "natureLeaf" ? natureLeafSkyColor(Y) : horizonSkyColor(Y);
+    for (let i = 0; i < n; i += 1) {
+      const X = (i + 0.5) / n;
+      const q = (j * n + i) * 4;
+      const nx = (X - geo.cx) / geo.r;
+      const ny = (Y - geo.cy) / geo.r;
+      let color = sky;
+      if (config.subject === "planet" && nx * nx + ny * ny <= 1) {
+        const sample = p.planet.sample(nx, ny);
+        const shade = horizonSphereShade(nx, ny, config.shade, config.lightDirection, light);
+        color = [sample[0] * shade, sample[1] * shade, sample[2] * shade];
+      }
+      image.data[q] = color[0];
+      image.data[q + 1] = color[1];
+      image.data[q + 2] = color[2];
+      image.data[q + 3] = 255;
+    }
+  }
+  g.putImageData(image, 0, 0);
+  if (config.subject === "natureLeaf" || config.subject === "leafSpiral") {
+    paintNatureLeaf(g, n, config);
+    if (config.subject === "leafSpiral") paintNatureSpiral(g, n, config);
+    return cv;
+  }
+  paintHorizonStars(g, n, config);
+  if (config.eye !== "none") {
+    const stats = planetStats(p.planet);
+    g.save();
+    g.beginPath();
+    g.arc(geo.cx * n, geo.cy * n, geo.r * n, 0, Math.PI * 2);
+    g.clip();
+    if (isExperimentalEyeStyle(config.eye)) {
+      const ink = eyePalette(stats.lum, "dots", p.eyeColor).ink;
+      drawExperimentalPair(
+        g,
+        config,
+        ink,
+        0.5 * n,
+        (1 - config.cap + 0.088) * n,
+        0.16 * n * p.eyeSize,
+        0.095 * n * p.eyeSize * config.adjust.spacing,
+      );
+    } else {
+      drawEyesAt(g, 0.5 * n, (1 - config.cap + 0.078) * n, 0.72 * n, config.eye, p.eyeSize, stats, p.eyeColor, config.adjust);
+    }
+    g.restore();
+  }
+  return cv;
+}
+
+export interface HorizonPreviewResult {
+  master: HTMLCanvasElement;
+  smalls: Record<128 | 64 | 32 | 16, HTMLCanvasElement>;
+  mainMs: number;
+  smallMs: number;
+}
+
+/** 主图 512；128 / 64 / 32 / 16 全部从这张同稿直缩，界面如实标注，不冒称像素手调。 */
+export async function renderHorizonPreview(p: IconParams, config: HorizonConfig): Promise<HorizonPreviewResult> {
+  const masks = await loadMasks();
+  const start = performance.now();
+  const master = toIcon(renderHorizonTile(p, config, 824), 512, masks);
+  const middle = performance.now();
+  const smalls = {} as Record<128 | 64 | 32 | 16, HTMLCanvasElement>;
+  for (const px of [128, 64, 32, 16] as const) {
+    const target = canvas(px);
+    const g = ctx(target);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(downscale(master, px), 0, 0, px, px);
+    smalls[px] = target;
+  }
+  return { master, smalls, mainMs: middle - start, smallMs: performance.now() - middle };
+}
+
+/** 下载当前 512 / 1024 PNG；只有用户点击时画大母版，不在每次滑杆输入时白算。 */
+export async function horizonPngBytes(p: IconParams, config: HorizonConfig, px: 512 | 1024): Promise<Uint8Array> {
+  const masks = await loadMasks();
+  const target = toIcon(renderHorizonTile(p, config, 824), px, masks);
+  const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, "image/png"));
+  if (blob === null) throw new Error("PNG 编码失败");
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 /** 交给主进程的 PNG 字节 */
