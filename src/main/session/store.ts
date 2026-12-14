@@ -1205,13 +1205,27 @@ export class SessionStore {
    * 回退界碑折叠：界碑把生效列表截到它的 targetMessageId 之前（该消息及之后全部
    * 撤出），界碑自己留下（界面画「已回退」+ 还原卡）。目标不在列表里（自身已被更早
    * 的回退折掉）只留界碑、不折叠——坏记录不该连带丢掉后面的真历史。
+   *
+   * **预检压缩的界碑例外**：发消息那一刻触发的压缩，界碑在盘上排在那句**之后**
+   * （回显先落、界碑后落），时间戳却盖的是回显的同一毫秒（compactionBoundaryTimestamp，
+   * 渲染靠「同刻界碑排前」画在那句上方），pi 本子里它也排在那句之前。摘要不含那句，
+   * 回退到那句之后仍然成立——与目标同刻的界碑要留下来，否则模型带着摘要（pi 侧的
+   * 裁点留在界碑上，branch-cut.ts），界面上却看不到它（2026-12-13 回退丢失摘要的另一半）。
+   * 晚于目标的界碑（轮内压缩、手动压缩）不受影响：它们摘要的范围里有被撤的内容，照常折掉。
    */
   private foldReverts(records: readonly SessionRecord[]): SessionRecord[] {
     const effective: SessionRecord[] = [];
     for (const record of records) {
       if (isRevertRecord(record)) {
         const target = effective.findIndex((item) => item.id === record.targetMessageId);
-        if (target >= 0) effective.length = target;
+        const targetRecord = target >= 0 ? effective[target] : undefined;
+        if (target >= 0 && targetRecord !== undefined) {
+          const kept = effective
+            .slice(target + 1)
+            .filter((item) => isCompactedRecord(item) && item.timestamp <= targetRecord.timestamp);
+          effective.length = target;
+          effective.push(...kept);
+        }
       }
       effective.push(record);
     }
