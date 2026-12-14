@@ -87,6 +87,7 @@ const VERB_OF_TOOL: Readonly<Record<string, keyof Omit<StepVerbWords, "mcp">>> =
   list_plugins: "plugin",
   show_plugin_board: "pluginBoard",
   request_user_action: "askUser",
+  computer_request_user_action: "askUser",
   report_to_parent: "report",
   delegate: "delegate",
   reply_subsession: "reply",

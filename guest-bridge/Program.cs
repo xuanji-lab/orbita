@@ -144,7 +144,9 @@ internal static class Program
     //   （原子写，不等待回执）。桥的轻量 watcher 消费它：像素命令在 chunk / 注入之间停止，
     //   CDP worker 按 pid 整棵树杀掉并给在飞的宿主命令回 cancelled；下一条命令会自动重新拉起。
     //   标记一次性消费，新命令开始前先清掉该会话的旧标记——旧 cancel 不许误伤下一轮。
-    private const string Version = "0.18.0";
+    // 0.19.0（局部截图 + 完整性）：screenshot 多 regionX/regionY/regionWidth/regionHeight，
+    // 回执带 regionX/regionY；宿主据它把点击坐标补回整屏。桥完整性由宿主按 bridge-pin.json 校验。
+    private const string Version = "0.19.0";
     private const string CmdDirName = "cmd";          // out 下的命令目录
     internal const string CancelDirName = "cancel";   // out 下的取消标记目录（0.17.0）
     internal const string ReqSuffix = ".req.json";    // 宿主写：命令请求
@@ -1639,19 +1641,44 @@ internal static class Program
         if (maxWidthRaw != null && (!int.TryParse(maxWidthRaw, out maxWidth) || maxWidth <= 0))
             return "{\"ok\":false,\"error\":\"maxWidth 必须是正整数\"}";
 
+        // 局部截图（PR7）：四个字段必须一起给。坐标是**物理屏像素**，越界当场拒并把屏尺寸说清楚
+        int regionX = 0;
+        int regionY = 0;
+        int regionW = 0;
+        int regionH = 0;
+        bool hasRegion = false;
+        string rxRaw = ExtractNumber(raw, "regionX");
+        string ryRaw = ExtractNumber(raw, "regionY");
+        string rwRaw = ExtractNumber(raw, "regionWidth");
+        string rhRaw = ExtractNumber(raw, "regionHeight");
+        if (rxRaw != null || ryRaw != null || rwRaw != null || rhRaw != null)
+        {
+            hasRegion = true;
+            if (rxRaw == null || ryRaw == null || rwRaw == null || rhRaw == null
+                || !int.TryParse(rxRaw, out regionX) || !int.TryParse(ryRaw, out regionY)
+                || !int.TryParse(rwRaw, out regionW) || !int.TryParse(rhRaw, out regionH)
+                || regionX < 0 || regionY < 0 || regionW <= 0 || regionH <= 0)
+                return "{\"ok\":false,\"error\":\"region 必须是四个非负整数 {x,y,width,height} 且宽高至少 1\"}";
+        }
+
         try
         {
             byte[] jpeg;
             int nativeW, nativeH, outW, outH;
             MaskPlan mask;
-            CaptureJpeg(maxWidth, out jpeg, out nativeW, out nativeH, out outW, out outH, out mask);
+            int originX = 0;
+            int originY = 0;
+            CaptureJpeg(maxWidth, hasRegion, regionX, regionY, regionW, regionH,
+                out jpeg, out nativeW, out nativeH, out outW, out outH, out mask, out originX, out originY);
             string jpgName = baseName + ".jpg";
             AtomicWrite(Path.Combine(_cmdDir, jpgName), jpeg);
             Log("截图完成：原始 " + nativeW + "x" + nativeH + "，输出 " + outW + "x" + outH + "，" + jpeg.Length + " 字节"
+                + (hasRegion ? "，region " + originX + "," + originY + " " + nativeW + "x" + nativeH : "")
                 + "；" + Mask.LogLine("screenshot", mask));
             // 遮罩/归属的五个字段（Mask.CaptureFields 一份拼法，与 win-shot 共用）
             return "{\"ok\":true,\"nativeWidth\":" + nativeW + ",\"nativeHeight\":" + nativeH
                 + ",\"width\":" + outW + ",\"height\":" + outH + ",\"jpeg\":\"" + jpgName + "\""
+                + (hasRegion ? ",\"regionX\":" + originX + ",\"regionY\":" + originY : "")
                 + "," + Mask.CaptureFields(mask) + "}";
         }
         catch (Exception ex)
@@ -4558,22 +4585,40 @@ internal static class Program
 
     // ---- 截图（BitBlt 主屏 → 等比缩放 → JPEG q80） ----
 
-    private static void CaptureJpeg(int maxWidth, out byte[] jpeg, out int nativeW, out int nativeH, out int outW, out int outH,
-        out MaskPlan mask)
+    private static void CaptureJpeg(int maxWidth, bool hasRegion, int regionX, int regionY, int regionW, int regionH,
+        out byte[] jpeg, out int nativeW, out int nativeH, out int outW, out int outH,
+        out MaskPlan mask, out int originX, out int originY)
     {
-        nativeW = GetSystemMetrics(SM_CXSCREEN);
-        nativeH = GetSystemMetrics(SM_CYSCREEN);
+        int screenW = GetSystemMetrics(SM_CXSCREEN);
+        int screenH = GetSystemMetrics(SM_CYSCREEN);
         mask = new MaskPlan();
-        if (nativeW <= 0 || nativeH <= 0)
+        originX = 0;
+        originY = 0;
+        if (screenW <= 0 || screenH <= 0)
             throw new InvalidOperationException("无法获取主屏尺寸（可能不在交互式桌面会话中）");
+        if (hasRegion)
+        {
+            if (regionX + regionW > screenW || regionY + regionH > screenH)
+                throw new InvalidOperationException("region 超出屏幕：" + regionW + "x" + regionH + " + " +
+                    regionX + "," + regionY + " 超出台面 " + screenW + "x" + screenH);
+            originX = regionX;
+            originY = regionY;
+            nativeW = regionW;
+            nativeH = regionH;
+        }
+        else
+        {
+            nativeW = screenW;
+            nativeH = screenH;
+        }
 
-        Bitmap full = new Bitmap(nativeW, nativeH);
+        Bitmap full = new Bitmap(screenW, screenH);
         try
         {
             Graphics g = Graphics.FromImage(full);
             try
             {
-                g.CopyFromScreen(0, 0, 0, 0, new Size(nativeW, nativeH));
+                g.CopyFromScreen(0, 0, 0, 0, new Size(screenW, screenH));
             }
             finally { g.Dispose(); }
 
@@ -4599,24 +4644,38 @@ internal static class Program
             if (refresh.Attempted && !refresh.Succeeded)
             {
                 // fail-closed：证明不了「屏幕上没有明文密码」→ 整块前台客户区涂黑。
-                mask = Mask.FallbackPlan(nativeW, nativeH, 0, 0, Mask.ForegroundClientRect());
+                mask = Mask.FallbackPlan(screenW, screenH, 0, 0, Mask.ForegroundClientRect());
                 mask.DurationMs = refresh.DurationMs;
                 Log("截图：遮罩枚举超时 / 失败（" + refresh.DurationMs + "ms），降级涂黑前台客户区");
             }
             else
             {
-                mask = Mask.Plan(nativeW, nativeH, 0, 0, entries, Mask.CacheMaxAgeMs);
+                mask = Mask.Plan(screenW, screenH, 0, 0, entries, Mask.CacheMaxAgeMs);
                 mask.Hidden = hidden;
                 mask.Enumerated = refresh.Attempted;
                 mask.DurationMs = refresh.DurationMs;
             }
             Mask.Paint(full, mask.Rects);
 
+            // 裁剪（PR7）：先在整屏上遮罩，再裁——遮罩矩形是屏幕坐标，反过来做会错位
+            Bitmap cropped = full;
+            if (hasRegion)
+            {
+                cropped = new Bitmap(nativeW, nativeH);
+                Graphics gc = Graphics.FromImage(cropped);
+                try
+                {
+                    gc.DrawImage(full, new Rectangle(0, 0, nativeW, nativeH),
+                        new Rectangle(originX, originY, nativeW, nativeH), GraphicsUnit.Pixel);
+                }
+                finally { gc.Dispose(); }
+            }
+
             // 缩放规则与窗口截图（win-shot）共用一份纯函数：两处算出不同的图宽，
             // 模型给的坐标就会莫名其妙地偏
             WinShot.FitLongEdge(nativeW, nativeH, maxWidth, out outW, out outH);
 
-            Bitmap target = full;
+            Bitmap target = cropped;
             if (outW != nativeW || outH != nativeH)
             {
                 target = new Bitmap(outW, outH);
@@ -4624,13 +4683,17 @@ internal static class Program
                 try
                 {
                     g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g2.DrawImage(full, new Rectangle(0, 0, outW, outH),
+                    g2.DrawImage(cropped, new Rectangle(0, 0, outW, outH),
                         new Rectangle(0, 0, nativeW, nativeH), GraphicsUnit.Pixel);
                 }
                 finally { g2.Dispose(); }
             }
             try { jpeg = EncodeJpeg(target, 80); }
-            finally { if (!ReferenceEquals(target, full)) target.Dispose(); }
+            finally
+            {
+                if (!ReferenceEquals(target, cropped)) target.Dispose();
+                if (!ReferenceEquals(cropped, full)) cropped.Dispose();
+            }
         }
         finally { full.Dispose(); }
     }

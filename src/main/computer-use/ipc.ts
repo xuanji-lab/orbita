@@ -6,12 +6,21 @@
  */
 import { ipcMain } from "electron";
 import { mainWindows } from "../window/main-windows.ts";
+import type {
+  ComputerUseDiagnosticsResult,
+  ComputerUseHandoffAnswer,
+  ComputerUseOpenFileResult,
+  ComputerUseSandboxFilesResult,
+  ComputerUseTraceListResult,
+  ComputerUseTraceReadResult,
+} from "../../shared/computer-use-ops.ts";
 import {
   computerUseBackendChoices,
   computerUseChannels,
   devBackendsEnabled,
   type ComputerUseBackendChoice,
   type ComputerUseProbeResult,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
@@ -33,7 +42,7 @@ export interface ComputerUseIpcController {
   status(): SandboxStatus;
   start(): Promise<ComputerUseStartResult>;
   stop(): Promise<ComputerUseStopResult>;
-  screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult>;
+  screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult>;
 }
 
 /**
@@ -48,6 +57,17 @@ export interface ComputerUseIpcHooks {
    * 主进程在接线处显式传一份，单测与其它调用方不必给。
    */
   backends?: () => readonly ComputerUseBackendChoice[];
+  /** 沙箱产物清单（设置页 P0-1） */
+  files?: () => Promise<ComputerUseSandboxFilesResult>;
+  /** 安全打开一个产物（主进程判路径边界） */
+  openFile?: (path: string) => Promise<ComputerUseOpenFileResult>;
+  /** 审计回放：清单与单条 trace（P0-6）。sessionId 为空 = 没有打开的会话 */
+  traceList?: (sessionId: string) => Promise<ComputerUseTraceListResult>;
+  traceRead?: (sessionId: string, traceId: string) => Promise<ComputerUseTraceReadResult>;
+  /** 一键诊断 zip（P0-4） */
+  diagnostics?: (sessionId: string | null) => Promise<ComputerUseDiagnosticsResult>;
+  /** 交接卡回答（P0-2）；返回是否真的结掉了一张挂起的卡 */
+  answerHandoff?: (handoffId: string, answer: ComputerUseHandoffAnswer) => boolean;
 }
 
 /**
@@ -102,8 +122,18 @@ export function registerComputerUseIpc(
   });
   ipcMain.handle(
     computerUseChannels.computerUseScreenshot,
-    (_event, maxWidth: unknown): Promise<ComputerUseScreenshotResult> =>
-      controller.screenshot(typeof maxWidth === "number" ? maxWidth : undefined),
+    (_event, options: unknown): Promise<ComputerUseScreenshotResult> => {
+      // 旧调用方还传一个数字：照旧当 maxWidth。新调用方传 { maxWidth?, region? }。
+      if (typeof options === "number") return controller.screenshot(options);
+      if (typeof options !== "object" || options === null) return controller.screenshot();
+      const record = options as { maxWidth?: unknown; region?: unknown };
+      const maxWidth = typeof record.maxWidth === "number" ? record.maxWidth : undefined;
+      const region = parseScreenshotRegion(record.region);
+      return controller.screenshot({
+        ...(maxWidth === undefined ? {} : { maxWidth }),
+        ...(region === null ? {} : { region }),
+      });
+    },
   );
   ipcMain.handle(
     computerUseChannels.computerUseEmergencyStopState,
@@ -135,6 +165,68 @@ export function registerComputerUseIpc(
       consent.answer(requestId, decision);
     },
   );
+  /**
+   * 沙箱产物（P0-1）：清单与安全打开。**路径只在主进程判**，renderer 拿结果。
+   * 没接线时回 read-failed / open-failed——不假装成功，也不抛到界面上。
+   */
+  ipcMain.handle(
+    computerUseChannels.computerUseFiles,
+    async (): Promise<ComputerUseSandboxFilesResult> =>
+      hooks.files === undefined ? { ok: false, code: "read-failed" } : hooks.files(),
+  );
+  ipcMain.handle(
+    computerUseChannels.computerUseFileOpen,
+    async (_event, path: unknown): Promise<ComputerUseOpenFileResult> => {
+      if (hooks.openFile === undefined || typeof path !== "string" || path === "") {
+        return { ok: false, code: "missing" };
+      }
+      return hooks.openFile(path);
+    },
+  );
+  /**
+   * 审计回放（P0-6）：sessionId 是 renderer 当前打开的会话。空串 = 没开会话，
+   * 回 no-session（界面说「先打开一个会话」而不是「没有记录」——两件事不一样）。
+   */
+  ipcMain.handle(
+    computerUseChannels.computerUseTraceList,
+    async (_event, sessionId: unknown): Promise<ComputerUseTraceListResult> => {
+      if (hooks.traceList === undefined || typeof sessionId !== "string" || sessionId === "") {
+        return { ok: false, code: "no-session" };
+      }
+      return hooks.traceList(sessionId);
+    },
+  );
+  ipcMain.handle(
+    computerUseChannels.computerUseTraceRead,
+    async (_event, sessionId: unknown, traceId: unknown): Promise<ComputerUseTraceReadResult> => {
+      if (
+        hooks.traceRead === undefined ||
+        typeof sessionId !== "string" ||
+        sessionId === "" ||
+        typeof traceId !== "string" ||
+        traceId === ""
+      ) {
+        return { ok: false, code: "not-found" };
+      }
+      return hooks.traceRead(sessionId, traceId);
+    },
+  );
+  ipcMain.handle(
+    computerUseChannels.computerUseDiagnostics,
+    async (_event, sessionId: unknown): Promise<ComputerUseDiagnosticsResult> => {
+      if (hooks.diagnostics === undefined) return { ok: false, code: "write-failed" };
+      return hooks.diagnostics(typeof sessionId === "string" && sessionId !== "" ? sessionId : null);
+    },
+  );
+  /** 交接卡回答：只认 done / cancelled；陈旧 id 由 waiter 丢弃（回 false） */
+  ipcMain.handle(
+    computerUseChannels.computerUseHandoffAnswer,
+    (_event, handoffId: unknown, answer: unknown): boolean => {
+      if (hooks.answerHandoff === undefined || typeof handoffId !== "string" || handoffId === "") return false;
+      if (answer !== "done" && answer !== "cancelled") return false;
+      return hooks.answerHandoff(handoffId, answer);
+    },
+  );
 }
 
 /** 主进程 → 所有主窗口：沙箱状态迁移。renderer 冷启动按 off 画（沙箱不跨应用存活）。 */
@@ -142,4 +234,19 @@ export function broadcastComputerUseStatus(status: SandboxStatus): void {
   for (const window of mainWindows.list()) {
     window.webContents.send(computerUseChannels.computerUseStatus, status);
   }
+}
+
+/** IPC 边界上的 region 洗白：只认四个非负整数；坏形状当没给（不把坏载荷下发） */
+function parseScreenshotRegion(value: unknown): { x: number; y: number; width: number; height: number } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const pick = (key: string): number | null => (typeof record[key] === "number" ? (record[key] as number) : null);
+  const x = pick("x");
+  const y = pick("y");
+  const width = pick("width");
+  const height = pick("height");
+  if (x === null || y === null || width === null || height === null) return null;
+  if (![x, y, width, height].every((part) => Number.isInteger(part))) return null;
+  if (x < 0 || y < 0 || width < 1 || height < 1) return null;
+  return { x, y, width, height };
 }

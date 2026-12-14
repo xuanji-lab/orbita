@@ -30,6 +30,7 @@ import {
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
@@ -90,6 +91,11 @@ export interface ComputerUseRuntimeDeps {
   onStatus?: (status: SandboxStatus) => void;
   /** 能力探测里的 L2b 依赖检查 */
   probeIsolation: () => Promise<IsolationSessionProbe>;
+  /** 预检：桥文件与完整性（P0-4）；不传 = 这一项「未检查」 */
+  bridgeCheck?: () => { ok: boolean; detail?: string };
+  bridgeIntegrityCheck?: () => Promise<{ ok: boolean; detail?: string }>;
+  /** 预检：映射目录可写性（P0-4）；不传 = 这一项「未检查」 */
+  mappedDirCheck?: () => { ok: boolean; detail?: string };
   /**
    * 空闲自动停止的分钟数（0 = 关闭；缺省 30）。每次计时开始时现读——改了设置，
    * 下一次空闲计时就用新值，不需要重启。
@@ -120,6 +126,8 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   probe(): Promise<ComputerUseProbeResult>;
   /** 现在实际在跑哪个后端（两个都没跑 = null）。只用于日志与状态文案 */
   runningBackend(): ComputerUseBackend | null;
+  /** 空闲自动停止的预定时刻（毫秒）；null = 不计时（没在跑 / 关了 / 正忙 / 有租约） */
+  idleStopAt(): number | null;
   /**
    * 正在跑的那只启动时定下来的事实；一只都没跑 = null。**agent 那边一律以它为准**：
    * 设置是「下一次启动」的意图，不是现在这个沙箱的样子。
@@ -186,8 +194,10 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   let idleGeneration = 0;
   let idleHandle: unknown = null;
   let idleMinutesInEffect = COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+  let idleDueAt: number | null = null;
 
   const clearIdleTimer = (): void => {
+    idleDueAt = null;
     idleGeneration += 1;
     if (idleHandle !== null) {
       idleTimers.clearTimeout(idleHandle);
@@ -320,6 +330,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     if (idleGeneration !== generation) return;
     idleMinutesInEffect = minutes;
     if (!(minutes > 0)) return;
+    idleDueAt = idleTimers.now() + minutes * 60_000;
     const handle = idleTimers.setTimeout(() => {
       void onIdleFire(generation);
     }, minutes * 60_000);
@@ -356,7 +367,12 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    */
   const probe = async (): Promise<ComputerUseProbeResult> => {
     try {
-      return await deps.wsb.probe({ isolationProbe: deps.probeIsolation });
+      return await deps.wsb.probe({
+        isolationProbe: deps.probeIsolation,
+        ...(deps.bridgeCheck === undefined ? {} : { bridgeCheck: deps.bridgeCheck }),
+        ...(deps.bridgeIntegrityCheck === undefined ? {} : { bridgeIntegrityCheck: deps.bridgeIntegrityCheck }),
+        ...(deps.mappedDirCheck === undefined ? {} : { mappedDirCheck: deps.mappedDirCheck }),
+      });
     } catch (cause: unknown) {
       // 探测自己挂了也要给出一份「什么都不知道」的结果：设置页不能因为探测失败而空白
       log(`能力探测失败：${cause instanceof Error ? cause.message : String(cause)}`);
@@ -460,6 +476,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     stop,
     probe,
     runningBackend: running,
+    idleStopAt: (): number | null => idleDueAt,
     capabilities: (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null,
     desktopKey: (sessionId: string): string => {
       const provider = runningProvider();
@@ -472,10 +489,10 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       if (provider === null || provider.cancelGuest === undefined) return;
       await provider.cancelGuest(sessionId);
     },
-    screenshot: async (maxWidth?: number): Promise<ComputerUseScreenshotResult> => {
+    screenshot: async (options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
-      return withActivity(() => target.provider.screenshot(maxWidth));
+      return withActivity(() => target.provider.screenshot(options));
     },
     windowShot: async (options): Promise<ComputerUseWindowShotResult> => {
       const target = lane();

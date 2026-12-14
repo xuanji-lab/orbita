@@ -31,6 +31,7 @@ import {
   computerUseUiaErrors,
 } from "./computer-use.ts";
 import { computerUseReceiptTexts, type ComputerUseReceiptTexts } from "./computer-use-receipt-texts.ts";
+import type { ComputerUseStatusFacts } from "./computer-use-ops.ts";
 
 /**
  * 「哪个动作」——`…没有在运行，X 不可用` 这类句子里要填的那个名词。
@@ -262,6 +263,17 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
    * 先 sandbox_dialog accept / dismiss / input，再重试刚才的操作。
    */
   dialogPendingBlocked(type: string): string;
+  /** guest 桥完整性被拒（P0-5）：reason 是机器码，detail 是路径 / 版本 / 哈希 */
+  bridgeIntegrityRefused(reason: string, detail: string): string;
+  /** `computer_status` 的事实包 → 一句给模型读的话（只讲事实，不猜） */
+  rcptStatus(facts: ComputerUseStatusFacts): string;
+  /** 交接完成 / 取消 / 超时后给模型的那句话 */
+  rcptHandoffDone(waitedSeconds: number): string;
+  rcptHandoffCancelled(source: "answered" | "cancelled" | "timeout"): string;
+  /** 后端做不到局部截图（L3 Linux 桌面）：明确说换整屏，不要静默忽略 region */
+  screenshotRegionUnsupported: string;
+  /** region 参数形状不对（负数 / 小数 / 0 宽高） */
+  invalidScreenshotRegion: string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -562,6 +574,60 @@ const ZH: ComputerUseBaseTexts = {
   dialogPendingBlocked: (type) =>
     `当前标签页还有一个未处理的 JS 对话框（${type}）：先调用 sandbox_dialog（accept / dismiss / input）` +
     "处理它，再重试刚才的操作；当前会话与标签页保持不变。",
+  bridgeIntegrityRefused: (reason, detail) => {
+    const reasons: Record<string, string> = {
+      missing: "找不到 guest 桥可执行文件",
+      "pinned-mismatch": "桥的 SHA-256 与钉住的哈希不一致（文件被替换过）",
+      "version-too-old": "桥版本低于最低要求",
+      unpinned: "打包版里没有可用的桥哈希 / 签名",
+      "signature-invalid": "桥的签名无效",
+      "read-failed": "桥文件读不出来",
+    };
+    return `拒绝启动沙箱：${reasons[reason] ?? reason}（${detail}）。请重新安装应用或重新构建 guest 桥。`;
+  },
+  rcptStatus: (facts) => {
+    const state: Record<string, string> = {
+      off: "未启动",
+      starting: "启动中",
+      running: "运行中",
+      stopping: "正在停止",
+      error: "出错",
+    };
+    const caps = facts.capabilities;
+    const capability = caps === null
+      ? "未知"
+      : [
+          caps.screenshot ? "截图" : null,
+          caps.windows ? "窗口" : null,
+          caps.uia ? "UIA" : null,
+          caps.cdp ? "CDP" : null,
+          caps.sandboxFiles ? "文件映射" : null,
+          caps.realPointer ? "真实指针" : "无真实指针",
+        ].filter((item): item is string => item !== null).join(" / ");
+    const idle = facts.idleStopInMs === null
+      ? "不计时"
+      : `约 ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} 分钟后自动停止`;
+    const lease = facts.lease === null ? "空闲" : `被「${facts.lease.title || "未命名会话"}」持有`;
+    return [
+      `后端：${facts.backend}`,
+      `状态：${state[facts.state] ?? facts.state}`,
+      `桥版本：${facts.bridgeVersion ?? "未通告"}`,
+      `能力：${capability}`,
+      `桌面归属：${lease}`,
+      `空闲自动停止：${idle}`,
+    ].join("；") + "。";
+  },
+  rcptHandoffDone: (waitedSeconds) =>
+    `用户已在沙箱里完成这一步（等待 ${waitedSeconds} 秒）。先用 computer_screenshot 看一眼现状，再继续。`,
+  screenshotRegionUnsupported:
+    "这个后端（Linux 桌面）不支持局部截图：去掉 region 改用整屏截图，再按整屏坐标点击。",
+  invalidScreenshotRegion:
+    "region 必须是四个非负整数 {x, y, width, height} 且宽高至少 1：先用 computer_screenshot 看一眼，再按那张图的像素给区域。",
+  rcptHandoffCancelled: (source) =>
+    source === "timeout"
+      ? "等用户操作超时（没有回答）。先截图看现状，不要重试同一个动作；需要的话再发一次交接。"
+      : "用户取消了这一步。先截图看现状，不要重试同一个动作。",
+
 };
 
 const EN: ComputerUseBaseTexts = {
@@ -904,6 +970,60 @@ const EN: ComputerUseBaseTexts = {
   dialogPendingBlocked: (type) =>
     `This tab still has an open JavaScript dialog (${type}). Handle it first with sandbox_dialog ` +
     "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+  bridgeIntegrityRefused: (reason, detail) => {
+    const reasons: Record<string, string> = {
+      missing: "the guest bridge executable is missing",
+      "pinned-mismatch": "the bridge SHA-256 does not match the pinned hash (the file was replaced)",
+      "version-too-old": "the bridge version is below the minimum",
+      unpinned: "the packaged build has no usable bridge hash or signature",
+      "signature-invalid": "the bridge signature is invalid",
+      "read-failed": "the bridge file could not be read",
+    };
+    return `Refusing to start the sandbox: ${reasons[reason] ?? reason} (${detail}). Reinstall the app or rebuild the guest bridge.`;
+  },
+  rcptStatus: (facts) => {
+    const state: Record<string, string> = {
+      off: "not started",
+      starting: "starting",
+      running: "running",
+      stopping: "stopping",
+      error: "error",
+    };
+    const caps = facts.capabilities;
+    const capability = caps === null
+      ? "unknown"
+      : [
+          caps.screenshot ? "screenshot" : null,
+          caps.windows ? "windows" : null,
+          caps.uia ? "UIA" : null,
+          caps.cdp ? "CDP" : null,
+          caps.sandboxFiles ? "file mapping" : null,
+          caps.realPointer ? "real pointer" : "no real pointer",
+        ].filter((item): item is string => item !== null).join(" / ");
+    const idle = facts.idleStopInMs === null
+      ? "not timed"
+      : `auto-stop in about ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} min`;
+    const lease = facts.lease === null ? "idle" : `held by "${facts.lease.title || "untitled session"}"`;
+    return [
+      `backend: ${facts.backend}`,
+      `state: ${state[facts.state] ?? facts.state}`,
+      `bridge version: ${facts.bridgeVersion ?? "not announced"}`,
+      `capabilities: ${capability}`,
+      `desktop: ${lease}`,
+      `idle stop: ${idle}`,
+    ].join("; ") + ".";
+  },
+  rcptHandoffDone: (waitedSeconds) =>
+    `The user finished that step in the sandbox (waited ${waitedSeconds}s). Take a fresh computer_screenshot before continuing.`,
+  screenshotRegionUnsupported:
+    "This backend (the Linux desktop VM) cannot capture a region: drop region and take the full screen, then click in full-screen coordinates.",
+  invalidScreenshotRegion:
+    "region must be four non-negative integers {x, y, width, height} with width and height at least 1: take a computer_screenshot first and give the region in that image's pixels.",
+  rcptHandoffCancelled: (source) =>
+    source === "timeout"
+      ? "Timed out waiting for the user. Take a screenshot to see the current state, do not repeat the same action; ask again if needed."
+      : "The user cancelled this step. Take a screenshot to see the current state and do not repeat the same action.",
+
 };
 
 /**

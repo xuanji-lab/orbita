@@ -25,6 +25,8 @@ import type {
   ComputerUseConsentAskCancelledEvent,
   ComputerUseConsentAskEvent,
   ComputerUseConsentStateEvent,
+  ComputerUseHandoffAskEvent,
+  ComputerUseHandoffStateEvent,
   EmergencyStopBroadcast,
 } from "./computer-use.ts";
 import type { SlidesAgentRequest, SlidesOutcome } from "./slides-export.ts";
@@ -2006,6 +2008,13 @@ export type AgentEvent =
    * 带着 requestId 时，renderer 按它清掉那张挂起的确认行。
    */
   | ComputerUseConsentStateEvent
+  /**
+   * 主进程 → renderer：一轮内出现了一次沙箱交接（computer_request_user_action）。
+   * 输入框上方的全局 banner 按它对号；不依赖转录 ToolLine。
+   */
+  | ComputerUseHandoffAskEvent
+  /** 主进程 → renderer：交接结掉了（done / cancelled；带 handoffId 只清同一张卡）。 */
+  | ComputerUseHandoffStateEvent
   /* ---------- 意图系统（实验功能 intent-system）的三条事件 ---------- */
   /**
    * /recall 流式事件的原样透传（心跳除外）：renderer 用 applyRecallEvent 归约成

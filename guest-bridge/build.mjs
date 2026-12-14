@@ -3,6 +3,7 @@
 // 用法：node build.mjs（在任意工作目录运行都可以，路径基于脚本位置解析）。
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,3 +96,21 @@ if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
 console.log(`[build] 已生成 ${outFile}`);
+
+// 桥完整性（PR7）：把版本与 SHA-256 钉进 sidecar，宿主启动前按它校验。
+// 每次重新编译都必须重写——「被替换的桥」就是 exe 变了、pin 没变（或反过来）。
+const programSource = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+const versionMatch = /private const string Version = "([^"]+)";/.exec(programSource);
+if (!versionMatch) {
+  console.error("[build] 读不到 Program.cs 的 Version 常量，无法生成 bridge-pin.json");
+  process.exit(1);
+}
+const sha256 = createHash("sha256").update(fs.readFileSync(outFile)).digest("hex");
+const pinFile = path.join(outDir, "bridge-pin.json");
+fs.writeFileSync(
+  pinFile,
+  `${JSON.stringify({ version: versionMatch[1], sha256 }, null, 2)}
+`,
+  "utf8",
+);
+console.log(`[build] 已钉住桥 ${versionMatch[1]}：${sha256.slice(0, 16)}… → ${pinFile}`);

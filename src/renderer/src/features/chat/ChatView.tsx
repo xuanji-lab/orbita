@@ -112,6 +112,7 @@ import {
   delegateCard,
   pluginBoardOf,
   pluginInstallRowOf,
+  computerHandoffOutcome,
   handoffOutcome,
   editDiffText,
   failedFoldKey,
@@ -238,6 +239,7 @@ import {
   type ComputerUseConsentContextValue,
 } from "./ComputerUseConsent";
 import { firstComputerUseToolCallId, groupHoldsPendingAsk, pendingComputerUseToolCallId } from "./computer-consent.ts";
+import { ComputerUseHandoffBanner } from "./ComputerUseHandoffBanner";
 import { AutomationRunBar } from "../automation/AutomationRunBar";
 import { AutomationToolLine } from "../automation/AutomationToolLine";
 import { AutomationWakeLine } from "../automation/AutomationWakeLine";
@@ -2185,6 +2187,12 @@ function ChatViewBody(props: {
               <>
                 {/* 电脑使用授权（乙，2026-11-27）：已允许时输入框上方一条低对比状态行，撤销永远在手边；
                     未授权不出现（那一条由流里的确认行负责，不两处同时喊） */}
+                {/* 沙箱交接（PR7）：输入框上方的全局 banner，不依赖转录里的工具行 */}
+                <ComputerUseHandoffBanner
+                  handoff={session.computerUseHandoff}
+                  result={session.computerUseHandoffResult}
+                  onAnswer={session.answerComputerUseHandoff}
+                />
                 <ComputerUseConsentStatusLine />
                 {/* 确认行的兜底位：转录里找不到在跑的电脑工具调用时（重开 / 工具行已折走），
                     让用户仍然答得上——否则主进程要等到 120s 超时才按拒绝收口 */}
@@ -6477,6 +6485,17 @@ function ToolLine(props: {
       />
     );
   }
+  // 沙箱交接（PR7）：同一个离开卡骨架，按钮改成「我已完成 / 取消这一步」。
+  if (props.toolName === "computer_request_user_action" && !failed) {
+    return (
+      <ComputerHandoffToolLine
+        toolCallId={props.toolCallId}
+        input={props.input}
+        result={result}
+        interrupted={interrupted}
+      />
+    );
+  }
   if ((props.toolName === "reply_subsession" || props.toolName === "report_to_parent") && !failed) {
     return (
       <ChannelSendToolLine
@@ -6952,6 +6971,72 @@ function HandoffToolLine(props: {
                 </button>
                 <button type="button" className="card-btn" onClick={() => void api.browser.resolveHandoff(props.toolCallId, "cancelled")}>
                   {t.common.cancel}
+                </button>
+              </>
+            ),
+          }
+        : {})}
+    />
+  );
+}
+
+/**
+ * 沙箱交接卡（computer_request_user_action）：agent 请用户去沙箱窗口里亲手做一步
+ * （登录 / 验证码 / 授权）。与浏览器交接同一个「离开卡」骨架，回答按工具调用 id 回到主进程。
+ *
+ * 等待中：两个动作——我已完成 / 取消。结束后显示已交还 / 已取消。
+ * 中断且结果帧永远不会来时不给动作（那会去 resolve 一张不存在的卡），退成静止状态卡。
+ */
+function ComputerHandoffToolLine(props: {
+  toolCallId: string;
+  input: unknown;
+  result: ToolTranscriptItem | undefined;
+  interrupted: boolean;
+}) {
+  const t = useT();
+  const reason = toolCallSummary("computer_request_user_action", props.input) ?? "";
+  const outcome = computerHandoffOutcome(props.result);
+  if (props.interrupted && props.result === undefined) {
+    return (
+      <ExitCard
+        kicker={t.computerUse.handoffKicker}
+        icon="user"
+        title={reason}
+        status={{ text: t.chat.toolInterrupted, color: "var(--color-text-tertiary)", active: false }}
+        preview={t.computerUse.handoffNote}
+      />
+    );
+  }
+  const waiting = outcome === null && props.result === undefined;
+  const status = waiting
+    ? { text: t.computerUse.handoffWaiting, color: "var(--color-accent)", active: true }
+    : outcome === "done"
+      ? { text: t.computerUse.handoffHandedBack, color: "var(--color-success)", active: false }
+      : { text: t.computerUse.handoffStopped, color: "var(--color-text-tertiary)", active: false };
+  return (
+    <ExitCard
+      kicker={t.computerUse.handoffKicker}
+      icon="user"
+      title={reason}
+      status={status}
+      preview={t.computerUse.handoffNote}
+      {...(waiting
+        ? {
+            actions: (
+              <>
+                <button
+                  type="button"
+                  className="card-btn"
+                  onClick={() => void api.computerUse.answerHandoff(props.toolCallId, "done")}
+                >
+                  {t.computerUse.handoffDone}
+                </button>
+                <button
+                  type="button"
+                  className="card-btn"
+                  onClick={() => void api.computerUse.answerHandoff(props.toolCallId, "cancelled")}
+                >
+                  {t.computerUse.handoffCancelled}
                 </button>
               </>
             ),

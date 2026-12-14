@@ -147,3 +147,23 @@
   font-weight: var(--weight-medium);
   color: var(--color-text-secondary);
 }
+
+/* ===== 输入框上方的全局交接 banner（PR7，方案 1） =====
+   复用 ExitCard 白卡：不新造一层视觉语言，只给它一个贴着输入框的宿主位。
+   窄屏时按钮换行，不把标题挤掉；键盘焦点走原生 button 的 focus-visible。 */
+.cu-handoff-banner {
+  padding: var(--space-1) 0 var(--space-2);
+  min-width: 0;
+}
+.cu-handoff-card {
+  width: 100%;
+  flex-wrap: wrap;
+}
+.cu-handoff-card .exit-card-side {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+.cu-handoff-card .exit-card-side > .card-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}

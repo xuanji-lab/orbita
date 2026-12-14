@@ -44,7 +44,9 @@ import {
   type ComputerUseDelivery,
   type ComputerUseDialogResult,
   type ComputerUseGuestCommand,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
+  validScreenshotRegion,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
   type ComputerUseUiaAction,
@@ -68,7 +70,7 @@ import { guestNoteText } from "./bridge-error-text.ts";
  * 不必碰文件协议（SandboxController 结构上满足它，生产环境直接传实例）。
  */
 export interface ComputerUseGuest {
-  screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult>;
+  screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult>;
   /**
    * 像素命令的下发（click / type / key / scroll）。成功时**带 resp**：交付档位（confirmed /
    * unverifiable / refused …）就在里面，这一层不替桥猜。
@@ -196,7 +198,13 @@ export async function applyComputerUseRequest(
         if (request.window !== undefined) {
           return await windowShot(controller, request.window, request.maxWidth, uiaCapableOf(controller, capabilities));
         }
-        const shot = await controller.screenshot(request.maxWidth);
+        if (request.region !== undefined && !validScreenshotRegion(request.region)) {
+          return { ok: false, error: cuTexts().invalidScreenshotRegion, failureKind: "parameter", nextRung: "observe" };
+        }
+        const shot = await controller.screenshot({
+          ...(request.maxWidth === undefined ? {} : { maxWidth: request.maxWidth }),
+          ...(request.region === undefined ? {} : { region: request.region }),
+        });
         if (!shot.ok) return { ok: false, error: shot.error };
         // 首图 fail-closed：遮罩状态不可信就不出图（见文件头）。
         const blocked = maskUnavailable(shot.capture, uiaCapableOf(controller, capabilities));
@@ -211,6 +219,8 @@ export async function applyComputerUseRequest(
             height: shot.height,
             nativeWidth: shot.nativeWidth,
             nativeHeight: shot.nativeHeight,
+            ...(shot.originX === undefined ? {} : { originX: shot.originX }),
+            ...(shot.originY === undefined ? {} : { originY: shot.originY }),
             data: shot.jpegBase64,
             ...(shot.mime === undefined ? {} : { mime: shot.mime }),
           },

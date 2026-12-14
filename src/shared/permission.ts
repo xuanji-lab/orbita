@@ -59,6 +59,8 @@ export function gatedCommandTimeout(raw: unknown): unknown {
 export const COMPUTER_USE_READ_TOOLS = [
   "computer_screenshot",
   "computer_verify",
+  "computer_status",
+  "computer_request_user_action",
   "sandbox_observe",
   "sandbox_extract",
   "sandbox_screenshot",

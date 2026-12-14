@@ -55,6 +55,7 @@ import {
   type ComputerUseAdmission,
   type ComputerUseDelivery,
   type ComputerUseGuestCommand,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
@@ -95,6 +96,8 @@ import {
   startGuestTcpProbe,
 } from "./bridge-client.ts";
 import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
+import { announcedVersionAcceptable } from "./bridge-integrity.ts";
+import type { ComputerUseBridgeVerdict } from "../../shared/computer-use-ops.ts";
 import type { SandboxCapabilities, SandboxProviderId } from "./provider.ts";
 import type { GuestCommandReply, GuestShotReply, SandboxProcess } from "./sandbox.ts";
 import { clampMaxWidth } from "./sandbox.ts";
@@ -210,6 +213,8 @@ export interface IsolationSessionDeps {
   allowedApps?: () => readonly string[] | Promise<readonly string[]>;
   onStatus?: (status: SandboxStatus) => void;
   log?: (message: string) => void;
+  /** guest 桥完整性（P0-5）：与 WSB 同一条校验，不注入 = 跳过（单测） */
+  bridgeIntegrity?: () => Promise<ComputerUseBridgeVerdict>;
 }
 
 /** 我们起的那只桥进程（MxcProcess 结构上满足它；测试注入假的） */
@@ -552,6 +557,12 @@ export class IsolationSessionController {
     if (platform !== "win32") {
       return { ok: false, error: cuTexts().isolationWindowsOnly(platform) };
     }
+    if (this.deps.bridgeIntegrity !== undefined) {
+      const verdict = await this.deps.bridgeIntegrity();
+      if (!verdict.ok) {
+        return { ok: false, error: cuTexts().bridgeIntegrityRefused(verdict.reason, verdict.detail) };
+      }
+    }
 
     const generation = ++this.generation;
     this.errorMessage = null;
@@ -648,6 +659,11 @@ export class IsolationSessionController {
       }
 
       if (generation === this.generation && this.phase() === "starting") {
+        if (!announcedVersionAcceptable(info.version)) {
+          const message = cuTexts().bridgeIntegrityRefused("version-too-old", info.version);
+          this.fail(message);
+          return { ok: false, error: message };
+        }
         this.bridgeVersion = info.version;
         this.transition("running");
         await this.writeIsolationState("running", { bridgePid });
@@ -948,11 +964,19 @@ export class IsolationSessionController {
     }
   }
 
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
     const gate = this.notRunning<{ ok: false; error: string }>("screenshot");
     if (gate !== null) return gate;
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
     try {
-      const shot = await fetchGuestScreenshot(this.requireOutDir(), clampMaxWidth(maxWidth), this.deps.guestTimeoutMs);
+      const shot = await fetchGuestScreenshot(
+        this.requireOutDir(),
+        {
+          maxWidth: clampMaxWidth(normalized.maxWidth),
+          ...(normalized.region === undefined ? {} : { region: normalized.region }),
+        },
+        this.deps.guestTimeoutMs,
+      );
       return {
         ok: true,
         jpegBase64: Buffer.from(shot.jpeg).toString("base64"),
@@ -960,6 +984,8 @@ export class IsolationSessionController {
         height: shot.height,
         nativeWidth: shot.nativeWidth,
         nativeHeight: shot.nativeHeight,
+        ...(shot.originX === undefined ? {} : { originX: shot.originX }),
+        ...(shot.originY === undefined ? {} : { originY: shot.originY }),
         takenAt: Date.now(),
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),
       };

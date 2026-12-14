@@ -211,7 +211,7 @@ async function makeHarness(options: { withBridgeJson?: boolean; bridgePid?: numb
         await writeFile(
           layout.bridgeInfo,
           JSON.stringify({
-            version: "0.14.0",
+            version: "0.19.0",
             pid: options.bridgePid ?? 4242,
             port: bridge.port,
             token: "test-token",

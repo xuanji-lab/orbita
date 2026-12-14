@@ -24,6 +24,7 @@ import {
   computerUseGuestCommands,
   sessionDesktopKey,
   type ComputerUseGuestCommand,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
@@ -267,9 +268,14 @@ export class QemuSandboxProvider implements SandboxProvider {
     return this.capabilities.desktopScope === "shared" ? COMPUTER_USE_DESKTOP_KEY : sessionDesktopKey(sessionId);
   }
 
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
     const channel = this.#channel();
     if (channel === null) return { ok: false, error: sandboxNotRunningText() };
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
+    if (normalized.region !== undefined) {
+      return { ok: false, error: cuTexts().screenshotRegionUnsupported };
+    }
+    const maxWidth = normalized.maxWidth;
     try {
       const screen = this.#screen;
       // scrot 的缩放单位是百分比（会取整，1280 的 50% 是 640）。回图真实尺寸一律以

@@ -1,4 +1,5 @@
 import { computerUseReceiptTexts, type ComputerUseReceiptTexts } from "./computer-use-receipt-texts.ts";
+import type { ComputerUseStatusFacts } from "./computer-use-ops.ts";
 
 /**
  * computer use（Windows 沙箱隔离环境）契约 —— IPC 四层的第 1 层。
@@ -90,6 +91,18 @@ export const computerUseChannels = {
    * 主进程广播通道（renderer 只有这一条订阅）。
    */
   computerUseConsentAnswer: "computer-use:consent-answer",
+  /** 设置页：列出沙箱产物（下载 / 隔离）。只读；路径边界在主进程判 */
+  computerUseFiles: "computer-use:files",
+  /** 设置页：安全打开一个沙箱产物（真实路径必须落在 downloads 根内） */
+  computerUseFileOpen: "computer-use:file-open",
+  /** 设置页：本次会话的审计 trace 清单（PR6 的 listComputerUseTraces） */
+  computerUseTraceList: "computer-use:trace-list",
+  /** 设置页：按 traceId 读回放步骤（含截图 data URL；截图缺失可恢复） */
+  computerUseTraceRead: "computer-use:trace-read",
+  /** 设置页：生成一键诊断 zip（脱敏状态 / 日志 / 审计摘要），返回落点 */
+  computerUseDiagnostics: "computer-use:diagnostics",
+  /** 交接卡（computer_request_user_action）的回答：requestId 是工具调用 id */
+  computerUseHandoffAnswer: "computer-use:handoff-answer",
 } as const;
 
 export type ComputerUseChannel = (typeof computerUseChannels)[keyof typeof computerUseChannels];
@@ -1256,8 +1269,23 @@ export interface ComputerUseProbeResult {
   wsl2: WslState;
   /** 四项全过（hypervisorState 为 unknown 也算过）。false 时看 guidance */
   ready: boolean;
+  /**
+   * 启动前资源预检的逐项结果（P0-4）。**只读事实**：id / ok / 可选细节。
+   * 文案在 renderer 拼（`computerUse.preflight.items.<id>`）；老调用方没有这一项也能工作。
+   */
+  checks?: readonly ComputerUsePreflightCheck[];
+  /** 本次探测实际花了多少毫秒（设置页显示「已用时」） */
+  durationMs?: number;
   /** 不能就绪时的手动操作指引（含「启用或关闭 Windows 功能」路径与提权命令文本——只给文案，绝不代跑） */
   guidance: string | null;
+}
+
+/** 预检项：id 是稳定的机器键，界面按它取文案 */
+export interface ComputerUsePreflightCheck {
+  id: "platform" | "edition" | "sandbox-feature" | "virtualization" | "bridge" | "bridge-integrity" | "mapped-dir";
+  ok: boolean;
+  /** 机器可读的补充（路径 / 版本 / 原因码）；不要放用户可见句子 */
+  detail?: string;
 }
 
 // ── 四个 IPC 入口的载荷 ───────────────────────────────────────────────
@@ -1318,9 +1346,12 @@ export type ComputerUseScreenshotResult =
       /** 回图尺寸（模型看到的像素） */
       width: number;
       height: number;
-      /** 沙箱物理屏尺寸 */
+      /** 沙箱物理屏尺寸；region 截图时是**裁剪区域**的尺寸（不是整屏） */
       nativeWidth: number;
       nativeHeight: number;
+      /** region 截图时裁剪区域左上角在整屏物理像素里的位置；缺省 = (0,0) */
+      originX?: number;
+      originY?: number;
       takenAt: number;
       /**
        * 密码框遮罩与用户在场（桥 0.12.0）。缺省 = 老桥（< 0.12.0）没这条信息：
@@ -1968,6 +1999,13 @@ type ComputerUseToolAction =
       action: "screenshot";
       maxWidth?: number;
       /**
+       * 只拍屏幕的一块（物理像素，左上 + 宽高）。**坐标必须是沙箱物理屏像素**：
+       * 工具层拿最近一次整桌面截图的几何把模型给的图像坐标换算过来。region 与 window
+       * 互斥；给了 region 就按裁剪后的图回几何（nativeWidth/Height = 裁剪区域大小，
+       * 偏移在 regionX/regionY 里，工具层点击时补回去）。
+       */
+      region?: { x: number; y: number; width: number; height: number };
+      /**
        * 只拍这一个窗口（桥 0.9.0）：数字 = hwnd（win-list 回执里的那个），字符串 = 标题的
        * 不区分大小写包含匹配。缺省 = 整块桌面（与改动前逐字同行为）。
        *
@@ -2086,7 +2124,7 @@ type ComputerUseToolAction =
   /** 等选择器出现（timeoutMs 上限 10s）或等固定毫秒数 */
   | { action: "sandbox-wait"; selector?: string; ms?: number; timeoutMs?: number }
   /** 页面截图（JPEG 兄弟文件）；width/height 是图，nativeWidth/Height 是视口 CSS 像素 */
-  | { action: "sandbox-screenshot"; maxWidth?: number }
+  | { action: "sandbox-screenshot"; maxWidth?: number; fullPage?: boolean }
   /** 把宿主文件拷进映射目录再喂给 <input type=file>。path 是**宿主**绝对路径 */
   | { action: "sandbox-upload"; selector: string; path: string; element?: string }
   /** 点一个下载链接，文件落映射目录，回执带宿主侧落点与文件名。dir = 可选子目录名（相对 downloads/） */
@@ -2113,7 +2151,18 @@ type ComputerUseToolAction =
    * 只读核对（PR6）：按一条结构化期望去读沙箱现状，回 matched / 证据 / 失败升级建议。
    * 不改页面、不碰桌面租约；五类断言共用同一套判据（与写动作的 expect 完全同源）。
    */
-  | { action: "verify"; expect: ComputerUseExpectation };
+  | { action: "verify"; expect: ComputerUseExpectation }
+  /**
+   * 后端事实（P0-2）：只读，不占桌面租约、不改变沙箱。回 facts，文案在工具层拼。
+   * 仍走授权闸门（与其它电脑工具同一条路）：它说得出会话里正在操作什么。
+   */
+  | { action: "status" }
+  /**
+   * 交接（P0-2）：沙箱里撞上登录墙 / 验证码 / 授权，请用户亲手做一步。
+   * `handoffId` 是工具调用 id（renderer 的交接卡按它回答）；主进程挂起等回答，
+   * 超时 / 停轮按 cancelled 结。**reason 会显示给用户，不写进审计原文**。
+   */
+  | { action: "request-user-action"; handoffId: string; reason: string };
 
 /**
  * 请求的全集 = 动作联合 ∩ 计划字段。交叉类型让 `action` 的窄化照旧，同时让**每个**动
@@ -2179,9 +2228,12 @@ export interface ComputerUseShot {
   /** 回图尺寸（模型看到的像素） */
   width: number;
   height: number;
-  /** 沙箱物理屏尺寸 */
+  /** 沙箱物理屏尺寸；region 截图时是裁剪区域 */
   nativeWidth: number;
   nativeHeight: number;
+  /** region 截图裁剪框左上角的整屏物理像素（缺省 = 整屏） */
+  originX?: number;
+  originY?: number;
   data: string;
   /** 图的 MIME（缺省 = image/jpeg；L3 的 Linux 桌面出 PNG，见 ComputerUseScreenshotResult.mime） */
   mime?: string;
@@ -2607,6 +2659,34 @@ export interface ComputerUseConsentAskCancelledEvent {
 }
 
 /**
+ * 主进程 → renderer：一轮内出现了一次**沙箱交接**（computer_request_user_action）。
+ * 这是输入框上方全局 banner 的数据源——**不依赖转录里的 ToolLine**：工具行还没进流程带 /
+ * 被折叠时，用户仍然看得到「这一步要你来」。
+ */
+export interface ComputerUseHandoffAskEvent {
+  type: "computerUseHandoffAsk";
+  sessionId: string;
+  /** 工具调用 id（回答时原样带回；renderer 按它对号） */
+  handoffId: string;
+  /** 给用户看的一句话（工具参数，不含秘密） */
+  reason: string;
+  askedAt: number;
+}
+
+/**
+ * 主进程 → renderer：交接被结掉（用户点了 / 停轮 / 会话删除 / 超时）。
+ * 带着 handoffId：renderer 只清**同一张**卡；陈旧 id 不动新卡。
+ */
+export interface ComputerUseHandoffStateEvent {
+  type: "computerUseHandoffState";
+  sessionId: string;
+  handoffId: string;
+  decision: "done" | "cancelled";
+  source: "answered" | "cancelled" | "timeout";
+  at: number;
+}
+
+/**
  * 主进程 → renderer：授权状态变了（回答 / 超时 / 撤销 / 急停）。
  * `requestId` 只在它由一次提问结出来时带着——renderer 按它清挂起的确认行。
  */
@@ -2644,6 +2724,13 @@ export type ComputerUseToolOutcome =
       capture?: ComputerUseCaptureInfo;
       /** 本轮的追踪号（主进程生成，同轮所有动作共享） */
       traceId?: string;
+      /**
+       * computer_status 的事实包（只有这个动作用）。主进程只回事实，
+       * 工具层按界面语言拼成一句话再交给模型。
+       */
+      facts?: ComputerUseStatusFacts;
+      /** computer_request_user_action 的结局（交接卡据此显示「已交还 / 已取消」） */
+      handoff?: { decision: "done" | "cancelled"; source: "answered" | "cancelled" | "timeout" };
       /**
        * 动作后对 `expect` 的核对结果：true = 对上，false = 没对上，**缺席 = 没有期望 / 这条车道
        * 做不到**（unsupported 时看 verification）。
@@ -2860,6 +2947,32 @@ export interface ComputerUseShotGeometry {
   height: number;
   nativeWidth: number;
   nativeHeight: number;
+  /** region 截图裁剪框左上角的整屏物理像素；缺省 = 整屏 */
+  originX?: number;
+  originY?: number;
+}
+
+/**
+ * region 的宿主侧形状校验：四个非负整数、宽高 >= 1。**不裁到屏幕内**——宿主还不知道
+ * 屏幕大小（guest 知道），越界由桥拒绝并把真实尺寸回给模型。这里只挡明显坏参数
+ * （负数 / 小数 / 0 宽），免得把一条注定失败的请求发下去。
+ */
+export function validScreenshotRegion(region: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): boolean {
+  const integers = [region.x, region.y, region.width, region.height];
+  if (!integers.every((value) => Number.isInteger(value))) return false;
+  return region.x >= 0 && region.y >= 0 && region.width >= 1 && region.height >= 1;
+}
+
+/** 整桌面截图的选项（renderer 手动截图只给 maxWidth；agent 可再给 region） */
+export interface ComputerUseScreenshotOptions {
+  maxWidth?: number;
+  /** 屏幕物理像素的裁剪框；坐标由工具层从图像坐标换算 */
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 /**
@@ -2880,8 +2993,8 @@ export function screenshotPointToNative(
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   if (x < 0 || y < 0 || x > shot.width || y > shot.height) return null;
   return {
-    x: clamp(Math.round((x * shot.nativeWidth) / shot.width), 0, shot.nativeWidth - 1),
-    y: clamp(Math.round((y * shot.nativeHeight) / shot.height), 0, shot.nativeHeight - 1),
+    x: clamp(Math.round((x * shot.nativeWidth) / shot.width), 0, shot.nativeWidth - 1) + (shot.originX ?? 0),
+    y: clamp(Math.round((y * shot.nativeHeight) / shot.height), 0, shot.nativeHeight - 1) + (shot.originY ?? 0),
   };
 }
 

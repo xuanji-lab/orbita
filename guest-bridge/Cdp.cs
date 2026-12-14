@@ -3844,9 +3844,58 @@ internal sealed class CdpSession
         return v;
     }
 
+    /**
+     * 从 layout metrics 的某个对象里取一个整数字段（cssContentSize 的 width / height）。
+     * 只在本文件用：整页截图需要页面内容尺寸，`ExtractNumber` 按字段名取会先撞上
+     * layoutViewport 的 width。
+     */
+    private static int ExtractSizeField(string json, string section, string field)
+    {
+        if (json == null) return 0;
+        int at = json.IndexOf("\"" + section + "\"", StringComparison.Ordinal);
+        if (at < 0) return 0;
+        int end = json.IndexOf('}', at);
+        if (end < 0) end = json.Length;
+        int fieldAt = json.IndexOf("\"" + field + "\"", at, StringComparison.Ordinal);
+        if (fieldAt < 0 || fieldAt > end) return 0;
+        int colon = json.IndexOf(':', fieldAt);
+        if (colon < 0 || colon > end) return 0;
+        int start = colon + 1;
+        while (start < end && (json[start] == ' ' || json[start] == '	')) start++;
+        int stop = start;
+        while (stop < end && (char.IsDigit(json[stop]) || json[stop] == '.' || json[stop] == '-')) stop++;
+        string text = json.Substring(start, stop - start);
+        double value;
+        if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value))
+            return 0;
+        return (int)Math.Round(value);
+    }
+
     private string Shot(string raw, string baseName, string cmdDir)
     {
         int maxWidth = ReadInt(raw, "maxWidth", ShotMaxWidth, 320, 4096);
+        // 整页截图（PR7）：captureBeyondViewport + clip = 页面内容尺寸。默认 false，逐字同旧行为。
+        bool fullPage = raw != null && raw.IndexOf("\"fullPage\":true", StringComparison.Ordinal) >= 0;
+        string captureArgs = "{\"format\":\"jpeg\",\"quality\":70}";
+        int contentW = 0;
+        int contentH = 0;
+        if (fullPage)
+        {
+            try
+            {
+                string metrics = Call("Page.getLayoutMetrics", "{}", 8000);
+                contentW = ExtractSizeField(metrics, "cssContentSize", "width");
+                contentH = ExtractSizeField(metrics, "cssContentSize", "height");
+                if (contentW <= 0 || contentH <= 0)
+                    return Fail("整页截图失败：Page.getLayoutMetrics 没有给出 cssContentSize");
+                captureArgs = "{\"format\":\"jpeg\",\"quality\":70,\"captureBeyondViewport\":true"
+                    + ",\"clip\":{\"x\":0,\"y\":0,\"width\":" + contentW + ",\"height\":" + contentH + ",\"scale\":1}}";
+            }
+            catch (Exception ex)
+            {
+                return Fail("整页截图失败：取页面尺寸失败（" + Snippet(ex.Message) + "）");
+            }
+        }
         // 先遮、再拍、后撤：遮罩失败也要把图画出来（见 MaskForShot 的硬规矩）
         // overlay 上那行字由宿主按界面语言给（桥不猜语言；见 ShotMask.DefaultMaskLabel）。
         // 它拼进脚本之前会过 NormalizeMaskLabel + JsSingleQuote：长度截到 32 字，引号/反斜杠转义，
@@ -3858,7 +3907,7 @@ internal sealed class CdpSession
         string reply;
         try
         {
-            reply = Call("Page.captureScreenshot", "{\"format\":\"jpeg\",\"quality\":70}", 25000);
+            reply = Call("Page.captureScreenshot", captureArgs, 30000);
         }
         finally
         {
@@ -3907,8 +3956,12 @@ internal sealed class CdpSession
         string jpgName = baseName + ".jpg";
         Program.AtomicWrite(Path.Combine(cmdDir, jpgName), jpeg);
 
-        int viewW = (int)ParseLong(EvalString("String(window.innerWidth)", 5000), width);
-        int viewH = (int)ParseLong(EvalString("String(window.innerHeight)", 5000), height);
+        int viewW = fullPage && contentW > 0
+            ? contentW
+            : (int)ParseLong(EvalString("String(window.innerWidth)", 5000), width);
+        int viewH = fullPage && contentH > 0
+            ? contentH
+            : (int)ParseLong(EvalString("String(window.innerHeight)", 5000), height);
         Program.Log("CDP 截图完成：" + width + "x" + height + "，" + jpeg.Length + " 字节");
         JObj o = new JObj().Bool("ok", true).Str("jpeg", jpgName).Num("width", width).Num("height", height)
             .Num("nativeWidth", viewW).Num("nativeHeight", viewH)

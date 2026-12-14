@@ -40,12 +40,12 @@ const setup = () => {
 };
 
 describe("computer_* 工具", () => {
-  test("八个工具一个不少；截图与核对是只读件，其余六件照写操作过闸", () => {
+  test("十个工具一个不少；截图 / 核对 / 状态 / 交接是只读件，其余六件照写操作过闸", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...COMPUTER_USE_TOOL_NAMES].sort());
     // 只读桶里也有 sandbox_* 的读取件（见 sandbox-tools.test.ts），这里只查像素组自己：
-    // 八个里 screenshot / verify 免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
-    const readOnly = new Set(["computer_screenshot", "computer_verify"]);
+    // 十个里 screenshot / verify / status / 交接免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
+    const readOnly = new Set(["computer_screenshot", "computer_verify", "computer_status", "computer_request_user_action"]);
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_screenshot"), true);
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_verify"), true);
     for (const name of COMPUTER_USE_TOOL_NAMES) {
@@ -684,6 +684,118 @@ describe("PR6：intent / expect / computer_verify / 失败归类", () => {
       nextRung: "observe",
     });
     await assert.rejects(pending, /failureKind=timeout nextRung=observe/);
+  });
+});
+
+describe("PR7：截图 region", () => {
+  test("region 用上一张图的坐标换算成物理像素，并把裁剪图设为新的几何", async () => {
+    const { sent, run, answer, takeScreenshot } = setup();
+    await takeScreenshot();
+    const pending = run("computer_screenshot", { region: { x: 100, y: 50, width: 200, height: 100 } });
+    const request = sent[sent.length - 1] as {
+      request?: { action?: string; region?: { x: number; y: number; width: number; height: number } };
+    };
+    assert.equal(request.request?.action, "screenshot");
+    assert.deepEqual(request.request?.region, { x: 200, y: 100, width: 400, height: 200 });
+    answer(sent.length - 1, {
+      ok: true,
+      text: "cropped",
+      shot: {
+        width: 400,
+        height: 200,
+        nativeWidth: 400,
+        nativeHeight: 200,
+        originX: 200,
+        originY: 100,
+        data: "anBlZw==",
+      },
+    });
+    await pending;
+    // 新几何带原点：下一次点击 (0,0) 应落在裁剪框左上角 (200,100)
+    const click = run("computer_click", { x: 0, y: 0 });
+    const clickRequest = sent[sent.length - 1] as { request?: { x?: number; y?: number } };
+    assert.deepEqual({ x: clickRequest.request?.x, y: clickRequest.request?.y }, { x: 200, y: 100 });
+    answer(sent.length - 1, { ok: true, text: "clicked", delivery: "unverifiable" });
+    await click;
+  });
+
+  test("region 越界：不发请求，直接报这张图多大", async () => {
+    const { sent, run, takeScreenshot } = setup();
+    await takeScreenshot();
+    await assert.rejects(
+      run("computer_screenshot", { region: { x: 1200, y: 700, width: 200, height: 100 } }),
+      /outside the 1280×720 screenshot/,
+    );
+    assert.equal(sent.length, 1, "只有截图那一条请求");
+  });
+});
+
+describe("PR7：状态与交接", () => {
+  test("computer_status：主进程回 facts，工具层按界面语言拼正文", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_status", {});
+    const request = sent[sent.length - 1] as { request?: { action?: string } };
+    assert.equal(request.request?.action, "status");
+    answer(sent.length - 1, {
+      ok: true,
+      text: "",
+      facts: {
+        backend: "wsb",
+        state: "running",
+        running: true,
+        bridgeVersion: "0.19.0",
+        capabilities: {
+          gui: true,
+          realPointer: true,
+          screenshot: true,
+          windows: true,
+          uia: true,
+          evidence: "value",
+          cdp: true,
+          sandboxFiles: true,
+          desktopScope: "shared",
+          snapshot: "none",
+        },
+        isolationTier: "l2",
+        idleStopInMs: 60_000,
+        lease: null,
+        probeReady: true,
+      },
+    });
+    const result = await pending;
+    const text = (result.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    assert.match(text, /backend: wsb/);
+    assert.match(text, /bridge version: 0\.19\.0/);
+    assert.match(text, /UIA/);
+    assert.match(text, /idle stop/);
+  });
+
+  test("computer_request_user_action：带工具调用 id 挂起，回答后回执带 handoff 结局", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_request_user_action", { reason: "sign in to the site" });
+    const request = sent[sent.length - 1] as {
+      request?: { action?: string; handoffId?: string; reason?: string };
+    };
+    assert.equal(request.request?.action, "request-user-action");
+    assert.equal(request.request?.handoffId, "call");
+    assert.equal(request.request?.reason, "sign in to the site");
+    answer(sent.length - 1, {
+      ok: true,
+      text: "The user finished that step.",
+      handoff: { decision: "done", source: "answered" },
+    });
+    const result = await pending;
+    assert.match((result.content as Array<{ text?: string }>)[0]?.text ?? "", /finished/);
+    assert.deepEqual((result.details as { computerHandoff?: unknown }).computerHandoff, {
+      decision: "done",
+      source: "answered",
+    });
+  });
+
+  test("computer_request_user_action：空 reason 当场拒绝，不发请求", async () => {
+    const { sent, run } = setup();
+    await assert.rejects(run("computer_request_user_action", { reason: "   " }), /reason is required/);
+    assert.equal(sent.length, 0);
   });
 });
 

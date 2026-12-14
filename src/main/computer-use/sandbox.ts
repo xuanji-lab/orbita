@@ -38,6 +38,7 @@ import {
   type ComputerUseAdmission,
   type ComputerUseGuestCommand,
   type ComputerUseProbeResult,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
@@ -81,6 +82,8 @@ import {
   startGuestTcpProbe,
 } from "./bridge-client.ts";
 import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
+import { announcedVersionAcceptable } from "./bridge-integrity.ts";
+import type { ComputerUseBridgeVerdict } from "../../shared/computer-use-ops.ts";
 import { isRemoteSessionImage, isSandboxMemoryImage, type SandboxProcessInfo } from "./process-list.ts";
 import type { WsbCliPort, WsbInstance } from "./wsb-cli.ts";
 
@@ -409,6 +412,11 @@ export interface SandboxDeps {
   /** 默认 process.platform，测试可注入。非 win32 时 start() 直接拒——先报平台，再谈文件 */
   platform?: NodeJS.Platform;
   /**
+   * guest 桥完整性校验（P0-5）。index.ts 接 verifyBridge（开发 = pin sidecar，打包 = pin / 签名）。
+   * 不注入 = 跳过（单测与旧调用方），生产必须接。
+   */
+  bridgeIntegrity?: () => Promise<ComputerUseBridgeVerdict>;
+  /**
    * Windows Sandbox CLI（24H2+，可选）。探测不到 / 不支持的子命令时**整体回退**到现有的
    * `.wsb` + PID 路径：CLI 只是更准的观测与停止方式，不是新的必需依赖。
    * 不传 = 完全走旧路径（单测默认）。
@@ -668,6 +676,15 @@ export class SandboxController {
     if ((this.deps.platform ?? process.platform) !== "win32") {
       return { ok: false, error: platformGuidance(this.deps.platform ?? process.platform) };
     }
+    if (this.deps.bridgeIntegrity !== undefined) {
+      const verdict = await this.deps.bridgeIntegrity();
+      if (!verdict.ok) {
+        return { ok: false, error: cuTexts().bridgeIntegrityRefused(verdict.reason, verdict.detail) };
+      }
+      if (verdict.devUnverified) {
+        console.warn("[computer-use] 开发构建：guest 桥没有钉住哈希，按未校验运行（生产包会拒绝）");
+      }
+    }
     if (this.state === "starting") return { ok: false, error: cuTexts().sandboxAlreadyStarting };
     if (this.state === "running") return { ok: false, error: cuTexts().sandboxAlreadyRunning };
     if (this.state === "stopping") return { ok: false, error: cuTexts().sandboxAlreadyStopping };
@@ -789,6 +806,11 @@ export class SandboxController {
       if (!pinged) {
         if (this.phase() === "error") return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
         return { ok: false, error: cuTexts().startCancelled };
+      }
+      if (!announcedVersionAcceptable(info.version)) {
+        const message = cuTexts().bridgeIntegrityRefused("version-too-old", info.version);
+        this.failLocal(message);
+        return { ok: false, error: message };
       }
       this.bridge = info;
       // CLI 口径的 id（只在启动前 list 为空、现在恰好一只时记录）：停的时候按它发 wsb stop。
@@ -918,13 +940,17 @@ export class SandboxController {
   }
 
   /** 手动「看一眼」：向 guest 桥要一张沙箱桌面截图（文件协议）。只在 running 可用。 */
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
     const gate = this.notRunning("screenshot");
     if (gate !== null) return gate;
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
     try {
       const shot = await fetchGuestScreenshot(
         this.outDir(),
-        clampMaxWidth(maxWidth),
+        {
+          maxWidth: clampMaxWidth(normalized.maxWidth),
+          ...(normalized.region === undefined ? {} : { region: normalized.region }),
+        },
         this.deps.guestTimeoutMs,
       );
       return {
@@ -934,6 +960,8 @@ export class SandboxController {
         height: shot.height,
         nativeWidth: shot.nativeWidth,
         nativeHeight: shot.nativeHeight,
+        ...(shot.originX === undefined ? {} : { originX: shot.originX }),
+        ...(shot.originY === undefined ? {} : { originY: shot.originY }),
         takenAt: Date.now(),
         // 密码框遮罩与用户在场（桥 0.12.0）：原样透传，老桥没有就不写
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),

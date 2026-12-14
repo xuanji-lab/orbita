@@ -499,7 +499,11 @@ export class CdpSession {
   }
 
   /** 页面截图（走兄弟 .jpg，回执里只有文件名；字节经 IPC 送出去是 base64） */
-  async shot(sessionId: string, maxWidth: number): Promise<{ jpeg: Uint8Array; resp: Record<string, unknown> }> {
+  async shot(
+    sessionId: string,
+    maxWidth: number,
+    fullPage = false,
+  ): Promise<{ jpeg: Uint8Array; resp: Record<string, unknown> }> {
     const session = safeBrowserSessionId(sessionId);
     await this.ensureOpen(session);
     // 标签由宿主给（桥不猜语言）：中文界面「已遮罩」，英文界面 "Masked"
@@ -507,6 +511,7 @@ export class CdpSession {
       maxWidth,
       session,
       maskLabel: computerUseMaskLabel(await this.languageNow()),
+      ...(fullPage ? { fullPage: true } : {}),
     });
     if (!result.ok) {
       if (isNotRunning(result.error)) {
@@ -818,7 +823,7 @@ async function dispatchSandboxBrowserRequest(
       }
       case "sandbox-screenshot": {
         const maxWidth = request.maxWidth ?? COMPUTER_USE_SHOT_MAX_WIDTH;
-        const shot = await cdp.shot(session, maxWidth);
+        const shot = await cdp.shot(session, maxWidth, request.fullPage === true);
         const width = number(shot.resp["width"]);
         const height = number(shot.resp["height"]);
         const nativeWidth = number(shot.resp["nativeWidth"]);

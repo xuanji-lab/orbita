@@ -29,6 +29,7 @@ import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 import type {
+  ComputerUsePreflightCheck,
   ComputerUseProbeResult,
   HypervisorState,
   IsolationSessionCapability,
@@ -207,6 +208,14 @@ export interface ProbeDeps {
    * 不注入时结果显式写 `available:false` + 一句「本次没检查」，而不是静默当成不可用。
    */
   isolationProbe?: () => Promise<IsolationSessionProbe> | IsolationSessionProbe;
+  /**
+   * 启动资源预检（P0-4）的两项外部信号。不注入 = 这一项标「未检查」（ok:false + detail "not-wired"），
+   * 而不是假装通过。index.ts 接桥完整性结论与映射目录可写性。
+   */
+  bridgeCheck?: () => { ok: boolean; detail?: string };
+  /** 桥哈希 / 版本完整性（异步：要读 exe 算 SHA-256）；不注入 = 未检查 */
+  bridgeIntegrityCheck?: () => Promise<{ ok: boolean; detail?: string }>;
+  mappedDirCheck?: () => { ok: boolean; detail?: string };
 }
 
 /** 能力探测：五项全只读，任何一查失败都按「unknown / 未找到」处理并给指引，绝不抛。
@@ -214,6 +223,7 @@ export interface ProbeDeps {
  * 三条命令（reg / powershell / wsl）互不依赖，**并行发**：串行时最坏 3×5s，设置页的
  * 「检测中」会转 15 秒。它们各自在内部 catch，任何一条失败都不会拖垮另外两条。 */
 export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResult> {
+  const startedAt = Date.now();
   const platform = deps.platform ?? process.platform;
   const run =
     deps.run ??
@@ -259,11 +269,12 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
     }
   };
 
-  const [edition, hypervisorState, wsl2, isolationSession] = await Promise.all([
+  const [edition, hypervisorState, wsl2, isolationSession, bridgeIntegrity] = await Promise.all([
     probeEdition(),
     probeHypervisor(),
     probeWsl(),
     probeIsolationSession(platform, deps.isolationProbe),
+    runIntegrityCheck(deps.bridgeIntegrityCheck),
   ]);
 
   const featureState = featureStateFromExe(sandboxExeFound);
@@ -276,7 +287,18 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
   // 两档都在时显示 l2：WSB 是默认后端（像素输入可用），L2b 是设置里显式选的升级。
   const isolationTier: IsolationTier = ready ? "l2" : isolationSession.available ? "l2b" : "l1";
   const facts = { platform, platformOk, edition, sandboxExeFound, hypervisorState };
+  const checks: ComputerUsePreflightCheck[] = [
+    { id: "platform", ok: platformOk },
+    { id: "edition", ok: editionOk, detail: edition },
+    { id: "sandbox-feature", ok: sandboxExeFound, detail: windowsSandboxExePath(deps.systemRoot) },
+    { id: "virtualization", ok: hypervisorState !== "absent", detail: hypervisorState },
+    ...bridgeChecks(deps.bridgeCheck),
+    { id: "bridge-integrity", ok: bridgeIntegrity.ok, ...(bridgeIntegrity.detail === undefined ? {} : { detail: bridgeIntegrity.detail }) },
+    ...mappedDirChecks(deps.mappedDirCheck),
+  ];
   return {
+    checks,
+    durationMs: Math.max(0, Date.now() - startedAt),
     platformOk,
     edition,
     editionOk,
@@ -289,6 +311,37 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
     ready,
     guidance: ready ? null : buildGuidance(facts),
   };
+}
+
+function bridgeChecks(check: ProbeDeps["bridgeCheck"]): ComputerUsePreflightCheck[] {
+  if (check === undefined) return [{ id: "bridge", ok: false, detail: "not-wired" }];
+  try {
+    const result = check();
+    return [{ id: "bridge", ok: result.ok, ...(result.detail === undefined ? {} : { detail: result.detail }) }];
+  } catch {
+    return [{ id: "bridge", ok: false, detail: "read-failed" }];
+  }
+}
+
+async function runIntegrityCheck(
+  check: ProbeDeps["bridgeIntegrityCheck"],
+): Promise<{ ok: boolean; detail?: string }> {
+  if (check === undefined) return { ok: false, detail: "not-wired" };
+  try {
+    return await check();
+  } catch {
+    return { ok: false, detail: "read-failed" };
+  }
+}
+
+function mappedDirChecks(check: ProbeDeps["mappedDirCheck"]): ComputerUsePreflightCheck[] {
+  if (check === undefined) return [{ id: "mapped-dir", ok: false, detail: "not-wired" }];
+  try {
+    const result = check();
+    return [{ id: "mapped-dir", ok: result.ok, ...(result.detail === undefined ? {} : { detail: result.detail }) }];
+  } catch {
+    return [{ id: "mapped-dir", ok: false, detail: "read-failed" }];
+  }
 }
 
 /**

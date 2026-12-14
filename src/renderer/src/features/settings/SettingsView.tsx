@@ -61,6 +61,7 @@ import {
   statusVisual,
   type ShotView,
 } from "./computer-use-view.ts";
+import { AllowedAppsGroup, DiagnosticsGroup, PreflightRows, ReplayGroup, SandboxFilesGroup } from "./ComputerUseOps.tsx";
 import { allShownTicked, importedFirst, setShown } from "./login-sites.ts";
 import { formatDay } from "./migration-groups.ts";
 import { MigrationView } from "./MigrationView";
@@ -119,6 +120,8 @@ import { playCompletionChime } from "../notify/chime.ts";
  */
 export function SettingsView(props: {
   tab: SettingsTab;
+  /** 当前打开的会话（审计回放按会话读；没有 = null）。 */
+  sessionId: string | null;
   settings: AppSettings;
   /** 全部厂商（含没填 key 的）；命名模型菜单自己过 usableProviders */
   providers: readonly ProviderDto[];
@@ -234,7 +237,7 @@ export function SettingsView(props: {
             <ComputerUseUnsupported support={cuPage.support} />
           ) : (
             /* 出网开关读写同一份设置（App 的 changeSettings → api.settings.set），不另开通道 */
-            <ComputerUseView settings={props.settings} onChange={props.onSettingsChange} />
+            <ComputerUseView settings={props.settings} onChange={props.onSettingsChange} sessionId={props.sessionId} />
           )}
         </div>
       ) : props.tab === "guide" ? (
@@ -2103,7 +2106,11 @@ function pullSandboxStatus(set: (update: (prev: SandboxStatus) => SandboxStatus)
  * 画（shared/computer-use.ts 的契约说明——沙箱不跨应用存活）。五态 → 按钮/图标/
  * 文字的全部换算在 computer-use-view.ts（纯函数层，node --test 直接测）。
  */
-function ComputerUseView(props: { settings: AppSettings; onChange: (patch: SettingsPatch) => void }) {
+function ComputerUseView(props: {
+  settings: AppSettings;
+  onChange: (patch: SettingsPatch) => void;
+  sessionId: string | null;
+}) {
   const t = useT();
   const [status, setStatus] = useState<SandboxStatus>({ state: "off" });
   /** 在途的那次点击。只压自己那颗按钮：starting 的 60 秒里 stop 必须随时可点（取消启动） */
@@ -2502,7 +2509,11 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
           </span>
         </SettingRow>
       </SettingGroup>
+      <SandboxFilesGroup />
+      <AllowedAppsGroup settings={props.settings} onChange={props.onChange} />
+      <DiagnosticsGroup sessionId={props.sessionId} />
       <LookGroup canScreenshot={control.canScreenshot} running={status.state === "running"} />
+      <ReplayGroup sessionId={props.sessionId} />
       <GuardGroup />
     </div>
   );
@@ -2602,6 +2613,12 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
   const t = useT();
   const [failed, setFailed] = useState(false);
   const [probing, setProbing] = useState(false);
+  /**
+   * 首次打开这一页自动跑一次预检（P0-4）：资源预检与「已用时」要在用户还没点按钮时就能看见。
+   * 只跑一次（ref 挡住 StrictMode 的双执行与后续重渲染），失败按「检测没跑成」显示；
+   * 用户仍可点「检测能力」重试。
+   */
+  const autoRan = useRef(false);
 
   const run = () => {
     setProbing(true);
@@ -2617,6 +2634,14 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
         setFailed(true);
       });
   };
+
+  useEffect(() => {
+    if (autoRan.current || props.result !== null) return;
+    autoRan.current = true;
+    run();
+    // 只在挂载时跑一次：run 每次渲染都是新函数，把它列进依赖会无限重跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const visual = props.result === null ? null : probeVisual(props.result);
   const note =
@@ -2646,6 +2671,7 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
           <Icon name="shield-check" size={13} /> {t.computerUse.probe}
         </PanelButton>
       </SettingRow>
+      <PreflightRows result={props.result} />
       {/* 指引紧跟在探针那一行下面：它是那一行的结果，也是下面「隔离档位」为什么到不了更高档的原因 */}
       {visual?.kind === "not-ready" && visual.guidance.length > 0 && (
         <ul className="cu-guidance">

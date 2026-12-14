@@ -58,6 +58,7 @@ interface UiaActFields {
 
 interface Calls {
   screenshot: number[];
+  screenshotOptions: Array<{ maxWidth?: number; region?: { x: number; y: number; width: number; height: number } }>;
   commands: Array<{ command: ComputerUseGuestCommand; fields: Record<string, unknown> }>;
   windowShots: WindowShotFields[];
   /** 每次 listWindows 收到的超时（未传 = undefined） */
@@ -77,11 +78,21 @@ function fakeGuest(options: {
   commandResult?: GuestCommandReply;
   throwOn?: "screenshot" | "command";
 }): { guest: ComputerUseGuest; calls: Calls } {
-  const calls: Calls = { screenshot: [], commands: [], windowShots: [], listWindows: [], uiaLists: [], uiaActs: [] };
+  const calls: Calls = {
+    screenshot: [],
+    screenshotOptions: [],
+    commands: [],
+    windowShots: [],
+    listWindows: [],
+    uiaLists: [],
+    uiaActs: [],
+  };
   const guest: ComputerUseGuest = {
-    async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+    async screenshot(shotOptions?: number | { maxWidth?: number; region?: { x: number; y: number; width: number; height: number } }): Promise<ComputerUseScreenshotResult> {
       if (options.throwOn === "screenshot") throw new Error("文件协议炸了");
-      calls.screenshot.push(maxWidth ?? 0);
+      const normalized = typeof shotOptions === "number" ? { maxWidth: shotOptions } : (shotOptions ?? {});
+      calls.screenshot.push(normalized.maxWidth ?? 0);
+      calls.screenshotOptions.push(normalized);
       return (
         options.shot ?? {
           ok: true,
@@ -256,6 +267,52 @@ describe("applyComputerUseRequest", () => {
       nativeHeight: 1440,
       data: "anBlZw==",
     });
+  });
+
+  test("screenshot + region：物理像素原样下发，几何带原点（工具层点击时补回去）", async () => {
+    const { guest, calls } = fakeGuest({
+      shot: {
+        ok: true,
+        jpegBase64: "anBlZw==",
+        width: 320,
+        height: 200,
+        nativeWidth: 640,
+        nativeHeight: 400,
+        originX: 100,
+        originY: 50,
+        takenAt: 1,
+      },
+    });
+    const outcome = await run(guest, {
+      action: "screenshot",
+      maxWidth: 320,
+      region: { x: 100, y: 50, width: 640, height: 400 },
+    });
+    assert.equal(outcome.ok, true);
+    if (!outcome.ok) return;
+    assert.deepEqual(calls.screenshotOptions[0], {
+      maxWidth: 320,
+      region: { x: 100, y: 50, width: 640, height: 400 },
+    });
+    assert.deepEqual(outcome.shot, {
+      width: 320,
+      height: 200,
+      nativeWidth: 640,
+      nativeHeight: 400,
+      originX: 100,
+      originY: 50,
+      data: "anBlZw==",
+    });
+  });
+
+  test("screenshot + 坏 region：当场拒绝，不发命令", async () => {
+    const { guest, calls } = fakeGuest({});
+    const outcome = await run(guest, {
+      action: "screenshot",
+      region: { x: -1, y: 0, width: 10, height: 10 },
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(calls.screenshot.length, 0);
   });
 
   test("screenshot：沙箱没在跑的错误原话带出（工具层负责翻给模型）", async () => {

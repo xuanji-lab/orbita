@@ -223,6 +223,8 @@ const CHANNEL_TOOL_NAMES: ReadonlySet<string> = new Set([
  * 折进组里用户就看不见，agent 会一直等下去。
  */
 const HANDOFF_TOOL_NAME = "request_user_action";
+/** 沙箱交接与浏览器交接同待遇：独立成卡，不折进工具组 */
+const COMPUTER_HANDOFF_TOOL_NAME = "computer_request_user_action";
 
 /**
  * install_plugin 同样独立成行、不进折叠：它留下的那一行（「已装上 X · [卸载]」或「装上 X　[安装] [看详情]」）
@@ -363,6 +365,7 @@ export function groupToolUnits(
       !skillRead &&
       !CHANNEL_TOOL_NAMES.has(unit.toolName) &&
       unit.toolName !== HANDOFF_TOOL_NAME &&
+      unit.toolName !== COMPUTER_HANDOFF_TOOL_NAME &&
       unit.toolName !== PLUGIN_INSTALL_TOOL_NAME &&
       // 内置命令（slides_* …）各自一行、各带摘要：并成「slides_write 3 calls」就看不到每次写了哪几页
       !isBuiltinCommand(unit.toolName) &&
@@ -1357,6 +1360,20 @@ export function unreferencedShowImages(
  * 交接（request_user_action）的结局：details.browser.handoff（主进程写的，不解析给模型的文字）。
  * 还在等 / 结果还没到 / 形状不对都是 null——交接卡按「等你」画。
  */
+/**
+ * 沙箱交接卡（computer_request_user_action）的结局。与浏览器交接分开读：
+ * 主进程把 `details.computerHandoff` 写在工具结果上（不解析给模型的文字）。
+ */
+export function computerHandoffOutcome(result: ToolTranscriptItem | undefined): "done" | "cancelled" | null {
+  if (result === undefined || result.status === "running") return null;
+  const details = result.details;
+  if (typeof details !== "object" || details === null) return null;
+  const raw = (details as Record<string, unknown>)["computerHandoff"];
+  if (typeof raw !== "object" || raw === null) return null;
+  const decision = (raw as Record<string, unknown>)["decision"];
+  return decision === "done" || decision === "cancelled" ? decision : null;
+}
+
 export function handoffOutcome(result: ToolTranscriptItem | undefined): "done" | "cancelled" | null {
   if (result === undefined || result.status === "running") return null;
   const details = result.details;
@@ -1789,6 +1806,7 @@ export function toolCallSummary(toolName: string, input: unknown): string | null
     }
     // 交接：摘要就是 agent 说的原因（交接卡的标题）
     case "request_user_action":
+    case "computer_request_user_action":
       return str("reason");
     // 电脑使用（agent/computer-tools.ts）：坐标是模型给的截图像素（工具层下发前才换算成
     // 物理像素），对用户它就是「点了图的哪里」；数字也可能被模型写成字符串，工具层认，这里也认

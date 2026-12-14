@@ -2018,6 +2018,7 @@ export function App() {
             ) : overlay === "settings" ? (
               <SettingsView
                 tab={settingsTab}
+                sessionId={mainSessionId}
                 settings={settings}
                 providers={providers}
                 starredModels={settings.starredModels ?? []}

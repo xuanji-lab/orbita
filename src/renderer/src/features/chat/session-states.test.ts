@@ -1363,6 +1363,105 @@ describe("seedUnderLive / applyLivePhases —— 中途起来的窗口接上在�
   });
 });
 
+describe("沙箱交接 banner 的槽位（PR7）", () => {
+  test("ask 挂上，state 同 id 清掉并留下结局", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "call-1",
+      reason: "sign in",
+      askedAt: 10,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "call-1");
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "call-1",
+      decision: "done",
+      source: "answered",
+      at: 20,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff, null);
+    assert.equal(states.get("s1")?.computerUseHandoffResult?.decision, "done");
+  });
+
+  test("陈旧 handoffId 不清新卡、不覆盖新卡的结局", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "new",
+      reason: "captcha",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "old",
+      decision: "done",
+      source: "answered",
+      at: 20,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "new");
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+  });
+
+  test("session 切换不串卡：另一条会话的 state 不动这一条", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "A",
+      handoffId: "a1",
+      reason: "A 的登录",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffAsk",
+      sessionId: "B",
+      handoffId: "b1",
+      reason: "B 的验证码",
+      askedAt: 11,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "B",
+      handoffId: "b1",
+      decision: "cancelled",
+      source: "cancelled",
+      at: 12,
+    });
+    assert.equal(states.get("A")?.computerUseHandoff?.handoffId, "a1");
+    assert.equal(states.get("B")?.computerUseHandoff, null);
+  });
+
+  test("新卡出现时收起上一张的结局尾巴", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "first",
+      reason: "x",
+      askedAt: 1,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "first",
+      decision: "done",
+      source: "answered",
+      at: 2,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "second",
+      reason: "y",
+      askedAt: 3,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "second");
+  });
+});
+
 describe("电脑使用授权的槽位（2026-11-27）", () => {
   test("确认行的进与出：ask 事件挂上，带同一 requestId 的状态事件把它清掉", () => {
     let states = createSessionStates();

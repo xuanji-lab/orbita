@@ -5,6 +5,14 @@
  * agent 进程驱动沙箱是 PR2/3 的事，不经这条桥（同 browser 域：agent 走自己的直连）。
  */
 import { ipcRenderer } from "electron";
+import type {
+  ComputerUseDiagnosticsResult,
+  ComputerUseHandoffAnswer,
+  ComputerUseOpenFileResult,
+  ComputerUseSandboxFilesResult,
+  ComputerUseTraceListResult,
+  ComputerUseTraceReadResult,
+} from "../../shared/computer-use-ops.ts";
 import {
   computerUseChannels,
   type ComputerUseBackendChoice,
@@ -60,6 +68,27 @@ export const computerUseApi = {
    */
   answerConsent: (requestId: string, decision: "allowed" | "denied"): Promise<void> =>
     ipcRenderer.invoke(computerUseChannels.computerUseConsentAnswer, requestId, decision),
+  /** 沙箱产物清单（设置页「沙箱文件」组）：下载与隔离两类 */
+  files: (): Promise<ComputerUseSandboxFilesResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseFiles),
+  /** 安全打开一个产物；主进程判真实路径必须落在 downloads 根内 */
+  openFile: (path: string): Promise<ComputerUseOpenFileResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseFileOpen, path),
+  /** 审计回放：当前会话的 trace 清单 */
+  traceList: (sessionId: string): Promise<ComputerUseTraceListResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseTraceList, sessionId),
+  /** 审计回放：按 traceId 读步骤与截图 */
+  traceRead: (sessionId: string, traceId: string): Promise<ComputerUseTraceReadResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseTraceRead, sessionId, traceId),
+  /** 一键诊断 zip（脱敏状态 / 日志 / 审计摘要），返回落点与条目清单 */
+  diagnostics: (sessionId: string | null): Promise<ComputerUseDiagnosticsResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseDiagnostics, sessionId),
+  /** 回答交接卡（computer_request_user_action）：requestId 就是那次工具调用 id */
+  answerHandoff: (handoffId: string, answer: ComputerUseHandoffAnswer): Promise<boolean> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseHandoffAnswer, handoffId, answer),
+  /**
+   * 订阅沙箱状态机的每次迁移，返回退订函数。
+   */
   onStatus: (listener: (status: SandboxStatus) => void): (() => void) => {
     const handler = (_event: unknown, status: SandboxStatus): void => listener(status);
     ipcRenderer.on(computerUseChannels.computerUseStatus, handler);

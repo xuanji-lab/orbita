@@ -65,6 +65,9 @@ export interface GuestScreenshot {
   /** 沙箱物理屏尺寸 */
   nativeWidth: number;
   nativeHeight: number;
+  /** region 截图裁剪框左上角的整屏物理像素（缺省 = 整屏） */
+  originX?: number;
+  originY?: number;
   /** 密码框遮罩与用户在场（桥 0.12.0；缺省 = 老桥不报） */
   capture?: ComputerUseCaptureInfo;
 }
@@ -1546,13 +1549,22 @@ export async function pingGuest(outDir: string, timeoutMs: number): Promise<void
  */
 export async function fetchGuestScreenshot(
   outDir: string,
-  maxWidth: number,
+  options: number | { maxWidth?: number; region?: { x: number; y: number; width: number; height: number } },
   timeoutMs: number = GUEST_COMMAND_TIMEOUT_MS,
 ): Promise<GuestScreenshot> {
+  const normalized = typeof options === "number" ? { maxWidth: options } : options;
+  const fields: Record<string, unknown> = {};
+  if (normalized.maxWidth !== undefined) fields["maxWidth"] = normalized.maxWidth;
+  if (normalized.region !== undefined) {
+    fields["regionX"] = normalized.region.x;
+    fields["regionY"] = normalized.region.y;
+    fields["regionWidth"] = normalized.region.width;
+    fields["regionHeight"] = normalized.region.height;
+  }
   const shot = await fetchGuestShot(
     outDir,
     computerUseGuestCommands.screenshot,
-    { maxWidth },
+    fields,
     timeoutMs,
   );
 
@@ -1574,12 +1586,16 @@ export async function fetchGuestScreenshot(
   }
 
   const capture = captureFrom(shot.resp);
+  const originX = typeof shot.resp.regionX === "number" ? shot.resp.regionX : undefined;
+  const originY = typeof shot.resp.regionY === "number" ? shot.resp.regionY : undefined;
   return {
     jpeg: shot.jpeg,
     width,
     height,
     nativeWidth,
     nativeHeight,
+    ...(originX === undefined ? {} : { originX }),
+    ...(originY === undefined ? {} : { originY }),
     ...(capture === undefined ? {} : { capture }),
   };
 }

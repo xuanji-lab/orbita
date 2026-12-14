@@ -35,7 +35,7 @@ import { AgentHost, resolveRuntimePath } from "./agent/host.ts";
 import { agentEnv, bundledBinDir } from "./agent/search-bins.ts";
 import { OFFICECLI_PATH_ENV, resolveOfficecliPath } from "./agent/officecli-bin.ts";
 import { PI_PACKAGE_DIR_ENV, piPackageDir } from "./agent/pi-package.ts";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
@@ -182,6 +182,12 @@ import {
   type SandboxStatus,
 } from "../shared/computer-use.ts";
 import { ComputerUseConsentWaiter, createComputerUseConsentGate } from "./computer-use/consent.ts";
+import { ComputerUseHandoffWaiter } from "./computer-use/handoff.ts";
+import { verifyBridge } from "./computer-use/bridge-integrity.ts";
+import { buildDiagnosticsZip } from "./computer-use/diagnostics.ts";
+import { listSandboxFiles, openSandboxFile } from "./computer-use/sandbox-files.ts";
+import { listTraceSummaries, readTraceSteps } from "./computer-use/trace-replay.ts";
+import { buildStatusFacts } from "./computer-use/status-facts.ts";
 
 import { parseSandboxProcesses, type SandboxProcessInfo } from "./computer-use/process-list.ts";
 import { SandboxController } from "./computer-use/sandbox.ts";
@@ -193,7 +199,7 @@ import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
 import { verifyComputerUseExpectation } from "./computer-use/verify.ts";
-import { createComputerUseLease } from "./computer-use/lease.ts";
+import { createComputerUseLease, desktopLeaseStatus } from "./computer-use/lease.ts";
 import { createComputerUseTurnGate } from "./computer-use/turn-gate.ts";
 import { PAGE_BACKGROUNDS, pageBackgroundColor } from "./browser/page-background.ts";
 import { applyBrowserRequest } from "./browser/agent-requests.ts";
@@ -555,6 +561,15 @@ void app.whenReady().then(async () => {
     // 本轮结束 / 会话删除：把确认行从界面上撤下（不是拒绝，没有写 meta）
     notifyCancelled: (event) => broadcastAgentEvent(event),
   });
+  /**
+   * 沙箱交接卡（P0-2）：computer_request_user_action 挂起等用户点「已完成 / 取消」。
+   * 不广播事件——renderer 看得到那条正在跑的工具调用行，卡片按 toolCallId 回答。
+   */
+  const computerUseHandoffWaiter = new ComputerUseHandoffWaiter({
+    // 输入框上方的全局 banner 只认这两条广播：工具行还在流程带 / 被折叠时也看得见
+    onAsk: (event) => broadcastAgentEvent(event),
+    onState: (event) => broadcastAgentEvent(event),
+  });
   const computerUseConsentGate = createComputerUseConsentGate({
     // 一次读盘拿齐「授权值 + 用户能不能看到并回答」：后者由 shared 的唯一判据
     // computerUseBlockedReason(会话身份, 这一轮的发起者) 算。发起者由开轮处记在
@@ -808,11 +823,36 @@ void app.whenReady().then(async () => {
   };
 
 
+  /**
+   * guest 桥目录与完整性校验（P0-5）。**每次 start 现算**：桥文件可能在两次启动之间被
+   * 替换 / 重建（开发机上 bun run build:bridge 就会换哈希），缓存一份结论会让第二次启动
+   * 拿到第一次的判决。打包版没有 pin 又没有签名验证器时直接拒绝（不静默放行）。
+   */
+  const computerUseBridgeDir = app.isPackaged
+    ? join(process.resourcesPath, "guest-bridge")
+    : join(app.getAppPath(), "guest-bridge", "bin");
+  const computerUseBridgeIntegrity = () =>
+    verifyBridge({ bridgeDir: computerUseBridgeDir, packaged: app.isPackaged });
+  /** 预检的桥项：文件在不在（完整性另有异步结论，不阻塞探测） */
+  const computerUseBridgeCheck = () => ({
+    ok: existsSync(join(computerUseBridgeDir, "orbita-guest-bridge.exe")),
+    detail: computerUseBridgeDir,
+  });
+  /** 预检的映射目录项：out/ 必须建得出来（第一次启动前也允许建） */
+  const computerUseMappedDirCheck = () => {
+    const dir = join(configDir, "computer-use", "out");
+    try {
+      mkdirSync(dir, { recursive: true });
+      return { ok: true, detail: dir };
+    } catch {
+      return { ok: false, detail: dir };
+    }
+  };
+
   const wsbComputerUse = new SandboxController({
     computerUseDir: join(configDir, "computer-use"),
-    bridgeDir: app.isPackaged
-      ? join(process.resourcesPath, "guest-bridge")
-      : join(app.getAppPath(), "guest-bridge", "bin"),
+    bridgeDir: computerUseBridgeDir,
+    bridgeIntegrity: computerUseBridgeIntegrity,
     sandboxExePath,
     /**
      * Windows Sandbox CLI（24H2+）：探测不到 / 旧版 / 命令失败都不影响现有路径——
@@ -961,9 +1001,8 @@ void app.whenReady().then(async () => {
    * 运行中的隔离环境改不了形态，只能下次启动生效）。
    */
   const computerUseIsolation = new IsolationSessionController({
-    bridgeDir: app.isPackaged
-      ? join(process.resourcesPath, "guest-bridge")
-      : join(app.getAppPath(), "guest-bridge", "bin"),
+    bridgeDir: computerUseBridgeDir,
+    bridgeIntegrity: computerUseBridgeIntegrity,
     sdk: createMxcSdk(),
     // 会话状态落盘（PR3 可靠性）：与 computer-use 的其它状态同目录，不随会话工作区被删。
     // 启动时用它对账，避免崩溃后重复 provision 出一个新 OS 账号。
@@ -1016,6 +1055,14 @@ void app.whenReady().then(async () => {
         errored: cuTexts().leaseReasonSandboxError,
       }),
     probeIsolation: () => computerUseIsolation.probe(),
+    bridgeCheck: computerUseBridgeCheck,
+    bridgeIntegrityCheck: async () => {
+      const verdict = await computerUseBridgeIntegrity();
+      return verdict.ok
+        ? { ok: true, detail: verdict.version ?? verdict.sha256.slice(0, 16) }
+        : { ok: false, detail: `${verdict.reason}:${verdict.detail}` };
+    },
+    mappedDirCheck: computerUseMappedDirCheck,
   });
   /**
    * CDP 浏览器通道（PR3）：沙箱里有几个浏览器实例的会话级状态。
@@ -1186,6 +1233,11 @@ void app.whenReady().then(async () => {
   // 里面的浏览器逐个会话停掉（best effort、不等待：不能用一串浏览器命令拖住停沙箱按钮；
   // 桥已经死了就算了，VM 销毁会带走整个进程树）。
   // 租约也交给它：设置页「沙箱归属」一行读的是 dispatch 拿锁用的同一份桌面租约。
+  /** 沙箱产物与诊断共用的 out 目录（下载 / 隔离 / bridge.log 都在这下面） */
+  const computerUseOutDir = join(configDir, "computer-use", "out");
+  const computerUseFilesDeps = { outDir: computerUseOutDir };
+  const computerUseTraceDeps = { workbenchPath: (sessionId: string) => sessions.workbenchPath(sessionId) };
+
   registerComputerUseIpc(
     computerUse,
     {
@@ -1193,6 +1245,55 @@ void app.whenReady().then(async () => {
         void cdp.stopAll();
       },
       backends: () => computerUseBackendChoices(computerUseDevBackends),
+      // ── P0-1 沙箱文件：清单与安全打开（路径边界在这一层判，renderer 只拿结果）──
+      files: () => listSandboxFiles(computerUseFilesDeps),
+      openFile: (path) =>
+        openSandboxFile(
+          {
+            ...computerUseFilesDeps,
+            // 隔离区的文件不执行：只定位到文件夹让用户自己决定（高风险类型 / 超限 / MOTW 失败）
+            openPath: async (target) => {
+              if (/[/\\]quarantine[/\\]/i.test(target)) {
+                shell.showItemInFolder(target);
+                return "";
+              }
+              return shell.openPath(target);
+            },
+          },
+          path,
+        ),
+      // ── P0-6 审计回放 ──
+      traceList: (sessionId) => listTraceSummaries(computerUseTraceDeps, sessionId),
+      traceRead: (sessionId, traceId) => readTraceSteps(computerUseTraceDeps, sessionId, traceId),
+      // ── P0-4 一键诊断（白名单打包，逐行脱敏；secrets.json / token / 原始输入都不进包）──
+      diagnostics: async (sessionId) => {
+        const current = await settings.read();
+        const verdict = await computerUseBridgeIntegrity().catch(() => null);
+        const computerUseSettings = current.computerUse ?? {};
+        return buildDiagnosticsZip({
+          configDir,
+          appVersion: app.getVersion(),
+          platform: process.platform,
+          packaged: app.isPackaged,
+          backend: () => computerUse.runningBackend() ?? effectiveComputerUseBackend(current),
+          status: () => computerUse.status(),
+          probe: () => computerUse.probe(),
+          bridge: { dir: computerUseBridgeDir, verdict },
+          settings: () => ({
+            backend: effectiveComputerUseBackend(current),
+            allowNetwork: effectiveAllowNetwork(current),
+            allowClipboard: effectiveAllowClipboard(current),
+            allowAudioInput: effectiveAllowAudioInput(current),
+            idleTimeoutMinutes: effectiveComputerUseIdleTimeoutMinutes(current),
+            allowedApps: computerUseSettings.allowedApps ?? [],
+          }),
+          sessionId,
+          traces: computerUseTraceDeps,
+          files: computerUseFilesDeps,
+        });
+      },
+      // ── P0-2 交接卡回答 ──
+      answerHandoff: (handoffId, answer) => computerUseHandoffWaiter.answer(handoffId, answer),
     },
     emergencyStop,
     computerUseLease,
@@ -1441,6 +1542,7 @@ void app.whenReady().then(async () => {
        * 动作，并会在 120s 后把从没拒绝过的会话永久写成 denied。
        */
       computerUseConsentWaiter.cancel(event.sessionId);
+      computerUseHandoffWaiter.cancelSession(event.sessionId);
       /*
        * 沙箱资源也一并让出来：轮次结束 = 这一轮不再需要它们了。abort 与急停走的都是这里
        * （abortCycle 的收尾最终发 idle，非 preempt 的预抢跑才不发），所以不需要在三条
@@ -1457,6 +1559,7 @@ void app.whenReady().then(async () => {
       computerUseLease.revoke(cuTexts().leaseReasonAgentExited);
       // 挂起的授权提问也没人再回答了：按 cancelled 结掉（不写 meta），renderer 收行
       computerUseConsentWaiter.cancelAll();
+      computerUseHandoffWaiter.cancelAll();
       closeChannelsForLostProcess();
     }
     // B-1：agent 的 read_task——读盘在主进程（SessionStore），回执带简报全文与任务卡。
@@ -1538,6 +1641,63 @@ void app.whenReady().then(async () => {
     // 人话给模型——它看不见 UI，不会自己想到「另一个会话占着」。
     // 同样任何路径都回执：挂着不回，agent 进程里那次工具调用永远等下去。
     if (event.type === "computerUseRequest") {
+      /*
+       * 两个不进授权闸门的动作（P0-2）：
+       *   · status —— 只读后端事实，不碰桌面、不把画面交给模型；问一次授权是过度询问。
+       *   · request-user-action —— 交接本身不执行任何桌面动作，用户点的是自己去看。
+       * 其余动作照旧先过闸门。
+       */
+      if (event.request.action === "status") {
+        void (async () => {
+          const current = await settings.read();
+          const backend = computerUse.runningBackend() ?? effectiveComputerUseBackend(current);
+          const facts = buildStatusFacts({
+            status: computerUse.status(),
+            backend,
+            capabilities: computerUse.capabilities(),
+            lease: desktopLeaseStatus(computerUseLease),
+            idleStopAt: computerUse.idleStopAt(),
+            probeReady: null,
+          });
+          // 正文由工具层按界面语言从 facts 拼（主进程不写句子）
+          return { ok: true as const, text: "", facts };
+        })()
+          .then((outcome) => agentHost.answerComputerUse(event.requestId, outcome))
+          .catch((cause: unknown) =>
+            agentHost.answerComputerUse(event.requestId, {
+              ok: false,
+              error: cause instanceof Error ? cause.message : String(cause),
+            }),
+          );
+        return;
+      }
+      if (event.request.action === "request-user-action") {
+        void computerUseHandoffWaiter
+          .ask(event.sessionId, event.request.handoffId, event.request.reason)
+          .then((outcome) => {
+            const texts = cuTexts();
+            if (outcome.decision === "done") {
+              return {
+                ok: true as const,
+                text: texts.rcptHandoffDone(Math.round(outcome.waitedMs / 1000)),
+                handoff: { decision: "done" as const, source: outcome.source },
+              };
+            }
+            return {
+              ok: true as const,
+              text: texts.rcptHandoffCancelled(outcome.source === "timeout" ? "timeout" : "cancelled"),
+              handoff: { decision: "cancelled" as const, source: outcome.source },
+            };
+          })
+          .then((outcome) => agentHost.answerComputerUse(event.requestId, outcome))
+          .catch((cause: unknown) =>
+            agentHost.answerComputerUse(event.requestId, {
+              ok: false,
+              error: cause instanceof Error ? cause.message : String(cause),
+            }),
+          );
+        return;
+      }
       // 授权栅门（2026-11-27）：**所有**电脑工具（computer_* 像素/UIA + sandbox_* 浏览器）
       // 下发前先过会话授权——包括只读截图（它把用户沙箱桌面上的画面交给模型）。
       // unset → 问一次并挂起；denied → 当场回那句固定文本，不执行；没人能回答按 denied 落库。
@@ -2002,6 +2162,7 @@ void app.whenReady().then(async () => {
       browserSandbox.closeSessionTab(id);
       // 正在等授权的提问也跟着作废（按 cancelled 结，不写 meta——会话都没了）
       computerUseConsentWaiter.cancel(id);
+      computerUseHandoffWaiter.cancelSession(id);
       computerUseTurnGate.forget(id);
       // 沙箱资源：它是持有者就让出来，还在排队就把位置撤掉（否则队列名额白白被占了）；
       // 桌面键与这个会话的浏览器键一起放。硬上限标记也一并忘掉。
@@ -2261,6 +2422,7 @@ void app.whenReady().then(async () => {
      */
     (sessionId) => {
       computerUseConsentWaiter.cancel(sessionId);
+      computerUseHandoffWaiter.cancelSession(sessionId);
       // 停止 / interrupt 抢跑 / 新 submit 抢跑同一条链：在飞的那条 computer_* 也得结掉，
       // 否则它会继续等一条已经不属于任何人的桥回执。
       // 新轮开轮（submit / interrupt / compact）此时已经 `setTurnOrigin` 挂过号：cancel 之后

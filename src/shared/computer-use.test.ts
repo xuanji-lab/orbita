@@ -28,6 +28,7 @@ import {
   computerUseDevBackendRefusal,
   computerUseMaskLabel,
   computerUseShotMask,
+  validScreenshotRegion,
   computerUseShotMaskNote,
   computerUseUiaErrors,
   devBackendsEnabled,
@@ -802,5 +803,24 @@ describe("computerUseBlockedReason —— 用户此刻能不能看到并回答",
     assert.equal(computerUseBlockedReason({ automationId: "au1", promoted: true }, "automation"), "unattended");
     // 编排投递同理（子会话在身份那条已经挡了，这里只是不为 machine-origin 开口子）
     assert.equal(computerUseBlockedReason({}, "channel"), "unattended");
+  });
+});
+
+
+describe("截图 region（PR7）", () => {
+  test("形状校验：四个非负整数、宽高至少 1", () => {
+    assert.equal(validScreenshotRegion({ x: 0, y: 0, width: 10, height: 10 }), true);
+    assert.equal(validScreenshotRegion({ x: 1, y: 2, width: 1, height: 1 }), true);
+    assert.equal(validScreenshotRegion({ x: -1, y: 0, width: 10, height: 10 }), false);
+    assert.equal(validScreenshotRegion({ x: 0, y: 0, width: 0, height: 10 }), false);
+    assert.equal(validScreenshotRegion({ x: 0.5, y: 0, width: 10, height: 10 }), false);
+  });
+
+  test("region 截图：回图坐标先换算到裁剪区域，再加回整屏原点", () => {
+    const shot = { width: 320, height: 200, nativeWidth: 640, nativeHeight: 400, originX: 100, originY: 50 };
+    assert.deepEqual(screenshotPointToNative(shot, 0, 0), { x: 100, y: 50 });
+    assert.deepEqual(screenshotPointToNative(shot, 160, 100), { x: 420, y: 250 });
+    // 越界仍按回图尺寸判，不因 origin 变大而放宽
+    assert.equal(screenshotPointToNative(shot, 321, 0), null);
   });
 });

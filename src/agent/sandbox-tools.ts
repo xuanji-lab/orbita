@@ -573,9 +573,33 @@ export function createSandboxBrowserTools(
       "visible in the image. Two gaps stay open: a field that was turned from type=password into " +
       "text and carries no autocomplete / data attribute is not recognised, and the overlay only hides pixels — " +
       "sandbox_extract still reads the value from the DOM.",
-    parameters: { type: "object", properties: {}, required: [] } as never,
-    async execute(_toolCallId, _params, signal) {
-      const result = await call({ action: "sandbox-screenshot" }, signal);
+    parameters: {
+      type: "object",
+      properties: {
+        maxWidth: {
+          type: "number",
+          description: "Long-edge pixel budget of the returned image (default 1280, clamped 320–4096).",
+        },
+        fullPage: {
+          type: "boolean",
+          description:
+            "Capture the whole scrollable page instead of the viewport. The image can be tall; the text reports " +
+            "the returned size. Clicks still use page coordinates from sandbox_observe, not image pixels.",
+        },
+      },
+      required: [],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const maxWidth = numberOf(args["maxWidth"]);
+      const result = await call(
+        {
+          action: "sandbox-screenshot",
+          ...(maxWidth === undefined ? {} : { maxWidth: Math.round(maxWidth) }),
+          ...(args["fullPage"] === true ? { fullPage: true } : {}),
+        },
+        signal,
+      );
       const shot = result.shot;
       if (shot === undefined) throw new Error(ui.rcptBrowserShotMissingImage);
       return {
