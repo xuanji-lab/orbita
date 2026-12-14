@@ -25,7 +25,10 @@ import type { Comment } from "@stll/folio-core/types/document";
 import type {
   DocxAgentEditRequest,
   DocxAnchor,
+  DocxEditAnswer,
   DocxEditGroup,
+  DocxEditDeadlines,
+  DocxEditOutcome,
   DocxInvalidReason,
   DocxParaIdStamp,
 } from "@shared/docx";
@@ -39,6 +42,17 @@ import { QUOTE_MAX_CHARS, type TextQuote } from "@shared/quote";
 import { anchorFromSelection, blockAt, blockOrdinalMap } from "./docx-anchor.ts";
 import { applyDocxEdit, resolveRevisionGroup } from "./docx-apply.ts";
 import { registerDocxEditHost } from "./docx-edit-host.ts";
+import {
+  createAgentChangeShield,
+  decideAgentApply,
+  expiredEditOutcome,
+  rollbackAgentGroups,
+  rollbackFailedEditOutcome,
+  rolledBackEditOutcome,
+  softDeadlinePassed,
+  type AgentChangeShield,
+  type RollbackReport,
+} from "./docx-edit-deadline.ts";
 import { buildReviewRows, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
 import { DocxReviewBar } from "./DocxReviewBar.tsx";
 import { DocxCommentsBar } from "./DocxCommentsBar.tsx";
@@ -423,6 +437,23 @@ function DocxSurface(props: {
   const [editNote, setEditNote] = useState<string | null>(null);
   /** 一条编辑请求在途：界面显示「正在写入」并把裁决按钮禁掉，免得半途点 */
   const [editBusy, setEditBusy] = useState(false);
+  /**
+   * agent 的 apply / rollback 之后，引擎的 onChange 要**防抖 250 ms** 才来（见
+   * docx-edit-deadline.ts 的 createAgentChangeShield）。拿「同步深度」盖不住它：回调到达时
+   * 深度早就归零了，硬过期回滚后的那次通知会把文档标脏、1.5 s 后自动保存，把回滚后的
+   * 内容写回磁盘（2026-12-14 验收的 P0）。所以用可消费的 pending 计数 + 复位定时器；
+   * 用户自己的输入信号会 disarm，正常编辑照旧标脏。
+   */
+  const agentChangeShieldRef = useRef<AgentChangeShield | null>(null);
+  const getAgentChangeShield = useCallback((): AgentChangeShield => {
+    if (agentChangeShieldRef.current === null) {
+      agentChangeShieldRef.current = createAgentChangeShield({
+        setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimeout: (handle) => window.clearTimeout(handle as number),
+      });
+    }
+    return agentChangeShieldRef.current;
+  }, []);
 
   /** 磁盘内容的 hash：保存时的冲突判据，保存成功后更新 */
   const hashRef = useRef(opened.hash);
@@ -720,58 +751,163 @@ function DocxSurface(props: {
   );
 
   /**
-   * 一条 agent 写入请求（主进程转过来的）：写进活编辑器，回执交给登记表。
+   * 一条 agent 写入请求（主进程转过来的）：**只把修订写进内存**，回执交给登记表。
    *
    * **刚打开的那几百毫秒里引擎还没有可编辑视图**（`createAIEditSnapshot()` 回 null）：
    * `not-ready` 不是失败，等一拍重试（最多 6 × 150 ms）。真等不到再如实回给模型。
+   *
+   * 两道时限（见 docx-edit-deadline.ts）：
+   *   - 每次尝试（含重试之间）先判软 deadline：过了就一个字都不写，回「未写入」；
+   *   - apply 回来再判硬 deadline：过了就把刚写进去的修订整组回滚，报 busy。
+   *
+   * 这里**不记账、不 markDirty、不排自动保存**：那些是 `commitAgentEdit` 的事，只有
+   * 主进程结算后发来 `accepted: true` 的 ack 才会发生（提交握手，见 docx-edit-host.ts）。
    */
   const runAgentEdit = useCallback(
-    async (next: DocxAgentEditRequest, author: string) => {
+    async (next: DocxAgentEditRequest, author: string, deadlines: DocxEditDeadlines): Promise<DocxEditAnswer> => {
       setEditBusy(true);
+      /** 回执要带上「做出结论的时刻」：主进程按它判这次写入算不算数（见 shared/docx.ts） */
+      const answer = (outcome: DocxEditOutcome, decidedAt: number): DocxEditAnswer => ({ outcome, decidedAt });
       try {
         for (let attempt = 0; attempt < 6; attempt += 1) {
+          if (softDeadlinePassed(deadlines)) {
+            return answer(expiredEditOutcome(), Date.now());
+          }
           const ref = editorRef.current;
           if (ref === null) {
-            return { ok: false as const, reason: "not-open" as const, error: "编辑器还在加载，稍后再试。" };
+            return answer({ ok: false, reason: "not-open", error: "编辑器还在加载，稍后再试。" }, Date.now());
           }
           // 引擎的可编辑视图是**延迟创建**的：用户还没在文档里点过，视图可能根本不存于。
           // 写入前主动要一份（同工具栏命令的做法），再等一拍让引擎把它建出来
           if (attempt > 0) ref.ensureEditorView({ focus: false });
-          const outcome = applyDocxEdit({ ref, author: author === "" ? t.docx.agentAuthor : author }, next);
+          let outcome: DocxEditOutcome;
+          try {
+            outcome = applyDocxEdit({ ref, author: author === "" ? t.docx.agentAuthor : author }, next);
+          } catch (cause) {
+            return answer(
+              { ok: false, reason: "engine", error: cause instanceof Error ? cause.message : String(cause) },
+              Date.now(),
+            );
+          }
           if (outcome.ok === false && outcome.reason === "not-ready") {
             await sleep(150);
             continue;
           }
-          if (outcome.ok) {
-            groupsRef.current = [...groupsRef.current, ...outcome.groups];
-            setEditNote(
-              outcome.groups.length === 0
-                ? t.docx.agentEditNothing
-                : t.docx.agentEditDone(outcome.groups.length, outcome.skipped.length),
-            );
-            // 修订已经进内存：按普通编辑记账，1.5 s 后自动落盘（保存路径仍是 #308 那一条）
-            markDirty();
-          } else {
-            setEditNote(outcome.error);
+          // 真动过文档（写了修订）才会在 250 ms 后收到一次延迟的 onChange：举盾，
+          // 免得那次通知被当成用户编辑（未提交 / 回滚时尤其致命：会触发自动保存）。
+          if (outcome.ok && outcome.groups.length > 0) getAgentChangeShield().expect();
+          const decidedAt = Date.now();
+          const decision = decideAgentApply(outcome, deadlines, decidedAt);
+          if (decision.kind === "rollback") {
+            // 硬 deadline 已过：刚写进去的那一组（删除 + 插入）整组拒掉，文档回到原样。
+            // 不记账、不标脏；主进程会按失败回执结算并回 ack accepted=false。
+            getAgentChangeShield().expect();
+            const liveRef = editorRef.current;
+            if (liveRef === null) {
+              const closed: RollbackReport = {
+                ok: false,
+                attempted: decision.groups.length,
+                rolledBack: 0,
+                remaining: decision.groups.flatMap((group) => group.revisionIds),
+                failedRejects: 0,
+                error: "编辑器已经关闭",
+              };
+              return answer(rollbackFailedEditOutcome(closed), decidedAt);
+            }
+            const report = rollbackAgentGroups(liveRef, decision.groups);
+            refreshReview();
+            return answer(report.ok ? decision.outcome : rollbackFailedEditOutcome(report), decidedAt);
           }
-          refreshReview();
-          return outcome;
+          if (decision.kind === "report") return answer(decision.outcome, decidedAt);
+          return answer(outcome, decidedAt);
         }
-        return { ok: false as const, reason: "engine" as const, error: "编辑器一直没就绪（排版卡住了？）。让用户点一下编辑器再试。" };
-      } finally {
-        setEditBusy(false);
+        return answer(
+          { ok: false, reason: "engine", error: "编辑器一直没就绪（排版卡住了？）。让用户点一下编辑器再试。" },
+          Date.now(),
+        );
+      } catch (cause) {
+        return answer(
+          { ok: false, reason: "engine", error: cause instanceof Error ? cause.message : String(cause) },
+          Date.now(),
+        );
       }
     },
-    [markDirty, refreshReview, t],
+    [getAgentChangeShield, refreshReview, t],
   );
   const runAgentEditRef = useRef(runAgentEdit);
   runAgentEditRef.current = runAgentEdit;
+
+  /**
+   * 主进程采信了这次写入（ack accepted）：这时才记账、标脏、刷新审阅条——
+   * `markDirty` 排的 1.5 s 自动保存是正常路径唯一的落盘入口。
+   */
+  const commitAgentEdit = useCallback(
+    (outcome: DocxEditOutcome): void => {
+      setEditBusy(false);
+      if (outcome.ok === false) return;
+      groupsRef.current = [...groupsRef.current, ...outcome.groups];
+      setEditNote(
+        outcome.groups.length === 0
+          ? t.docx.agentEditNothing
+          : t.docx.agentEditDone(outcome.groups.length, outcome.skipped.length),
+      );
+      markDirty();
+      refreshReview();
+    },
+    [markDirty, refreshReview, t],
+  );
+  const commitAgentEditRef = useRef(commitAgentEdit);
+  commitAgentEditRef.current = commitAgentEdit;
+
+  /**
+   * 没得到许可（ack accepted=false / 最终超时 cancel / ack 丢失）：整组回滚，
+   * **不 markDirty**，因此不会排自动保存。回滚本身也会引起一次延迟的 onChange，
+   * 再举一次盾把它吞掉；失败如实说「不确定」，不冒充「已全部回滚」。
+   */
+  const rollbackAgentEdit = useCallback(
+    (outcome: DocxEditOutcome): void => {
+      setEditBusy(false);
+      if (outcome.ok === false) {
+        setEditNote(outcome.error);
+        refreshReview();
+        return;
+      }
+      if (outcome.groups.length === 0) {
+        setEditNote(t.docx.agentEditNothing);
+        refreshReview();
+        return;
+      }
+      getAgentChangeShield().expect();
+      const ref = editorRef.current;
+      const report: RollbackReport =
+        ref === null
+          ? {
+              ok: false,
+              attempted: outcome.groups.length,
+              rolledBack: 0,
+              remaining: outcome.groups.flatMap((group) => group.revisionIds),
+              failedRejects: 0,
+              error: "编辑器已经关闭",
+            }
+          : rollbackAgentGroups(ref, outcome.groups);
+      refreshReview();
+      const note = report.ok
+        ? rolledBackEditOutcome(outcome.groups.length)
+        : rollbackFailedEditOutcome(report);
+      setEditNote(note.ok === false ? note.error : null);
+    },
+    [getAgentChangeShield, refreshReview, t],
+  );
+  const rollbackAgentEditRef = useRef(rollbackAgentEdit);
+  rollbackAgentEditRef.current = rollbackAgentEdit;
 
   // 登记成「这份文档的编辑宿主」：主进程推来的 edit_docx 请求按路径找到这里
   useEffect(() => {
     return registerDocxEditHost({
       path: request.dir,
-      apply: (next, author) => runAgentEditRef.current(next, author),
+      apply: (next, author, deadlines) => runAgentEditRef.current(next, author, deadlines),
+      commit: (outcome) => commitAgentEditRef.current(outcome),
+      rollback: (outcome) => rollbackAgentEditRef.current(outcome),
     });
   }, [request.dir]);
 
@@ -867,6 +1003,7 @@ function DocxSurface(props: {
     return () => {
       if (anchorTimerRef.current !== null) window.clearTimeout(anchorTimerRef.current);
       if (reviewTimerRef.current !== null) window.clearTimeout(reviewTimerRef.current);
+      agentChangeShieldRef.current?.dispose();
     };
   }, []);
 
@@ -880,9 +1017,10 @@ function DocxSurface(props: {
    * （`onCommentsChange`），列表靠它显示；我们不自作主张播种。
    */
   const onChange = useCallback(() => {
-    markDirty();
+    // agent 的 apply / rollback 触发的 onChange 迟到 250 ms，不算用户编辑（见盾的注释）
+    if (!getAgentChangeShield().consume()) markDirty();
     refreshReviewLater();
-  }, [markDirty, refreshReviewLater]);
+  }, [getAgentChangeShield, markDirty, refreshReviewLater]);
   const onEngineError = useCallback((error: Error) => {
     // 保真回退是「需要确认」，不是「坏了」：交给保存流程里的闸门处理
     if (/fidelity fallback/i.test(error.message)) {
@@ -1153,12 +1291,16 @@ function DocxSurface(props: {
         return;
       }
       if (command || event.altKey) return;
-      if (event.key.length === 1 || EDIT_KEYS.has(event.key)) markDirty();
+      if (event.key.length === 1 || EDIT_KEYS.has(event.key)) {
+        // 用户真的在打字：之前的盾作废，这次（以及随后的）onChange 都算用户改动
+        getAgentChangeShield().disarm();
+        markDirty();
+      }
     };
     // capture：引擎自己的快捷键监听在窗口内，抢在它前面拦下 Cmd/Ctrl+S
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [flushNow, markDirty]);
+  }, [flushNow, getAgentChangeShield, markDirty]);
 
   /**
    * 不走 keydown 的编辑路径同样立刻标脏：粘贴 / 剪切、输入法组字、程序化写入
@@ -1171,6 +1313,8 @@ function DocxSurface(props: {
       const root = rootRef.current;
       const inside = root !== null && event.target instanceof Node && root.contains(event.target);
       if (!focused && !inside) return;
+      // 粘贴 / 输入法 / 程序化用户输入：盾作废，这次 onChange 要如实标脏
+      getAgentChangeShield().disarm();
       markDirty();
     };
     const types = ["beforeinput", "input", "paste", "cut", "compositionstart"] as const;
@@ -1178,7 +1322,7 @@ function DocxSurface(props: {
     return () => {
       for (const type of types) window.removeEventListener(type, onEdit, true);
     };
-  }, [markDirty]);
+  }, [getAgentChangeShield, markDirty]);
 
   /**
    * 关窗口的兜底：有没落盘的改动就先拦下这次卸载，flush 完再关。
@@ -1215,6 +1359,8 @@ function DocxSurface(props: {
   const runCommand = (command: Command): void => {
     const view = getView();
     if (view === null) return;
+    // 工具栏 / 菜单是用户操作：它的 onChange 不能被 agent 写入的盾吞掉
+    getAgentChangeShield().disarm();
     command(view.state, view.dispatch, view);
     view.focus();
     syncFormat();

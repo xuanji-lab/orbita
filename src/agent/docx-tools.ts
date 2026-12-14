@@ -4,6 +4,7 @@ import JSZip from "jszip";
 import mammoth from "mammoth";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { DocxAgentEditRequest, DocxAnchor, DocxAnchorTable, DocxEditOutcome } from "../shared/docx.ts";
+import { DOCX_EDIT_BROKER_TIMEOUT_MS } from "../shared/docx.ts";
 import type { FileRoot } from "../shared/files.ts";
 import { isInside } from "../main/path-boundary.ts";
 import type { RequestBroker } from "./request-broker.ts";
@@ -750,7 +751,9 @@ export function createDocxTools(
       };
       const outcome = await broker.request<DocxEditOutcome>(
         { type: "docxEditRequest", sessionId, workspaceId: options.workspaceId, request },
-        60_000,
+        // 主进程的最终结算时刻是 hard deadline + 宽限（60 s + 30 s）；broker 必须比它宽，
+        // 否则自己先超时，模型就看不到「迟到成功 / 已回滚」这两种真实结论
+        DOCX_EDIT_BROKER_TIMEOUT_MS,
       );
       return { content: [{ type: "text" as const, text: describeOutcome(outcome, pathRaw) }], details: undefined };
     },
@@ -839,11 +842,13 @@ function describeOutcome(outcome: DocxEditOutcome, path: string): string {
         : outcome.reason === "stale"
           ? "The passage no longer matches what was selected. Re-read it (read_docx) and use blockId + find, or ask the user to select it again."
           : outcome.reason === "busy"
-            ? "The editor did not answer in time — try again, or tell the user what could not be written."
+            ? outcome.notWritten === true
+              ? "Nothing was written: the request expired before the editor started. Read the document (read_docx) to confirm, then retry — or ask the user to retry."
+              : "The editor did not answer within the hard deadline. Whether the edit landed is uncertain (a late write is rolled back): check the document (read_docx) before doing anything else. Do not blindly retry."
             : outcome.reason === "readonly"
               ? "The document is read-only right now."
               : "Report this to the user instead of guessing another anchor.";
-    return `edit_docx: not written (${outcome.reason}). ${outcome.error}\n${advice}`;
+    return `edit_docx: ${outcome.reason === "busy" && outcome.notWritten !== true ? "outcome unknown" : "not written"} (${outcome.reason}). ${outcome.error}\n${advice}`;
   }
   if (outcome.groups.length === 0) {
     return `edit_docx: nothing was written (${outcome.skipped.map((skip) => skip.reason).join(", ") || "empty"}).`;
@@ -858,8 +863,9 @@ function describeOutcome(outcome: DocxEditOutcome, path: string): string {
       ? ""
       : `\nNot applied: ${outcome.skipped.map((skip) => `${skip.id}: ${skip.reason}`).join("; ")}.`;
   return (
-    `edit_docx: ${outcome.groups.length} tracked change${outcome.groups.length === 1 ? "" : "s"} written into ${path}.\n` +
-    `${lines.join("\n")}\n` +
+    `edit_docx: ${outcome.groups.length} tracked change${outcome.groups.length === 1 ? "" : "s"} written into ${path}.` +
+    (outcome.late === true ? " The editor's receipt arrived late (已写入，但回执迟到) — the write is real, do not send it again." : "") +
+    `\n${lines.join("\n")}\n` +
     "It is a tracked revision: the user accepts or rejects it in the review bar (not you). " +
     "Do not save the file yourself — the editor autosaves." +
     skipped

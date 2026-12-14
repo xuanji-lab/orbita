@@ -248,8 +248,39 @@ export type DocxEditFailureReason = "not-open" | "not-ready" | "invalid" | "stal
  * `groups` 为空且 `skipped` 非空 = 一条也没写进去（一个字都没动）。
  */
 export type DocxEditOutcome =
-  | { ok: true; path: string; groups: DocxEditGroup[]; skipped: DocxEditSkip[]; note: string | null }
-  | { ok: false; reason: DocxEditFailureReason; error: string };
+  | {
+      ok: true;
+      path: string;
+      groups: DocxEditGroup[];
+      skipped: DocxEditSkip[];
+      note: string | null;
+      /** 回执晚于软 deadline（主进程补）：写入是真的，只是编辑器回得慢 */
+      late?: boolean;
+    }
+  | {
+      ok: false;
+      reason: DocxEditFailureReason;
+      error: string;
+      /** 可以断言「一个字都没写」（请求在开始写入前就已过期）——与「状态不确定」区分 */
+      notWritten?: boolean;
+    };
+
+/**
+ * 一条 agent 编辑请求的两道时限（**绝对 epoch 毫秒**，随信封过进程边界）。
+ *
+ * 软 deadline（10 s）只判「迟到」：超过它才回来的成功回执标 `late: true`，窗口内照常结算；
+ * 不在软 deadline 上结束等待——文档可能已经改好了，回 busy 会让模型以为没写而重复写一遍。
+ *
+ * 硬 deadline（60 s）是 **renderer 允不允许接受这次写入** 的界线：apply 回来时已经越过它，
+ * renderer 就整组回滚（见 DocxView 的 runAgentEdit）。主进程不在这一刻结算，而是继续等
+ * 最终宽限（`DOCX_EDIT_REPLY_GRACE_MS`）：回执带 `decidedAt`（renderer 做出结论的绝对时刻），
+ * `decidedAt <= hardDeadline` 的成功回执即使到达晚于硬 deadline，也按「迟到成功」如实结算。
+ * 只有超过最终宽限才回 busy / 丢弃回执。
+ */
+export interface DocxEditDeadlines {
+  softDeadline: number;
+  hardDeadline: number;
+}
 
 /**
  * 主进程 → renderer 的编辑请求信封（renderer 按 requestId 回执）。
@@ -257,22 +288,102 @@ export type DocxEditOutcome =
  * `author` 由主进程给，**模型不能选**：docx 里的修订署名是「用户本人改的」——与保存时
  * 套用的作者戳（main/docx/metadata.ts）同一口径。谁改的（agent / 人）由我们自己的
  * 改动账（`revisionIds` 分组）区分，不靠作者名。
+ *
+ * 两道时限一起过边界：renderer 在动编辑器之前判软 deadline，在回执之前判硬 deadline
+ * （两者都用同一台机器的时钟，不需要换算）。
  */
-export interface DocxEditRequestMessage {
+export interface DocxEditRequestMessage extends DocxEditDeadlines {
   requestId: string;
   sessionId: string;
   author: string;
   request: DocxAgentEditRequest;
 }
 
-/** renderer → 主进程的回执信封 */
+/**
+ * renderer → 主进程的回执信封。
+ *
+ * `decidedAt` 是 renderer **做出结论**（accept / rollback / expired）那一刻的绝对 epoch 毫秒，
+ * 与 envelope 里的两道 deadline 同一台机器的时钟。主进程用它而不是「到达时刻」判这次
+ * 写入算不算数：决定发生在硬 deadline 之前、回执走到主进程时已经越线的成功，不能因为
+ * 跨进程那几毫秒被丢掉（那是真写进文档的修订，丢弃就与 renderer 的保留决定相反）。
+ */
 export interface DocxEditReplyMessage {
   requestId: string;
+  /** renderer 做出结论的绝对时刻（epoch ms） */
+  decidedAt: number;
   outcome: DocxEditOutcome;
 }
 
-/** 主进程等 renderer 回执的上限：大文档 apply + 排版实测 0.1–1 s，10 s 是给病态文档留的余量 */
-export const DOCX_EDIT_TIMEOUT_MS = 10_000;
+/**
+ * renderer 对一条编辑请求的完整回答：结论 + 做出结论的时刻。宿主（docx-edit-host）
+ * 只把它塞进回执信封，不自己另取时间——结论在 `runAgentEdit` 里，晚一步取就会把
+ * 硬 deadline 前 1 ms 的决定推过线。
+ */
+export interface DocxEditAnswer {
+  outcome: DocxEditOutcome;
+  decidedAt: number;
+}
+
+/**
+ * 主进程 → renderer 的**提交许可证**：收到回执并结算之后才发。
+ *
+ * 为什么要有这一步（2026-12-14 第三轮验收）：renderer 在 hardDeadline-1 ms 决定保留、
+ * 主进程在最终宽限之后才收到回执时，主进程按超时回了 busy，而 renderer 已经把修订写进
+ * 内存、标脏、排了自动保存——「写内存」和「提交标脏 / 自动保存」必须分两步，只有主进程
+ * 明确采信之后才允许后者发生。
+ *
+ * `accepted: true` = 这次写入被采信（含软 deadline 之后的迟到成功），renderer 应当 commit；
+ * `accepted: false` = 回执被结算成失败 / 越线不采信，renderer 应当 rollback（不标脏）。
+ */
+export interface DocxEditAckMessage {
+  requestId: string;
+  accepted: boolean;
+}
+
+/**
+ * 主进程 → renderer 的**取消令**：最终宽限到点仍没有回执时发一次。
+ *
+ * 主进程在这之后回模型 busy（状态不确定），renderer 收到后要把这次写入整组回滚，
+ * 并且不标脏、不自动保存。它与 ack 互斥：同一请求只会收到其中一条。
+ */
+export interface DocxEditCancelMessage {
+  requestId: string;
+}
+
+/**
+ * 软 deadline：大文档 apply + 排版实测 0.1–1 s，10 s 是给病态文档留的余量。
+ * 过了它**不结束等待**，只把随后才回来的成功回执标成 `late`（见 DocxEditDeadlines）。
+ */
+export const DOCX_EDIT_SOFT_DEADLINE_MS = 10_000;
+
+/**
+ * 硬 deadline：apply 回来时越过它就整组回滚、不标脏、不自动保存。它**不是**主进程
+ * 结束等待的时刻——主进程还要留最终宽限把回执收完（见 DOCX_EDIT_REPLY_GRACE_MS）。
+ */
+export const DOCX_EDIT_HARD_DEADLINE_MS = 60_000;
+
+/**
+ * 最终宽限：硬 deadline 之后再等这么久收回执。
+ *
+ * 回执里带 `decidedAt`，所以「决定发生在硬 deadline 之前、回执晚到几毫秒」不再被误丢：
+ * 主进程一直等到 hardDeadline + 这个宽限，期间到达的回执按 decidedAt 结算。超过它才
+ * 真的回 busy / 丢弃——那时 renderer 那边也已经按硬 deadline 回滚（或已保留并回了执，
+ * 只是跨进程走了 30 秒，实际不会发生）。
+ */
+export const DOCX_EDIT_REPLY_GRACE_MS = 30_000;
+
+/**
+ * agent 侧 broker 的等待上限：必须比主进程的最终结算时刻（hard + 宽限 = 90 s）更宽，
+ * 否则 broker 自己先超时，模型就永远看不到「迟到成功 / 已回滚」这两种真实结论。
+ */
+export const DOCX_EDIT_BROKER_TIMEOUT_MS = 120_000;
+
+/**
+ * renderer 等 ack 的短时限。ack 走的是同一对进程、同一条 IPC，正常情况下几毫秒就到；
+ * 5 s 收不到就说明 ack 丢了（主进程崩溃 / 消息被吞），renderer 必须自己回滚——
+ * 宁可这次编辑白做，也不能留下「改了内存却没得到许可」的修订被自动保存。
+ */
+export const DOCX_EDIT_ACK_TIMEOUT_MS = 5_000;
 
 export interface DocxSaveRequest {
   target: DocxTarget;
