@@ -24,6 +24,7 @@ import {
   backendChoicesView,
   backendPatch,
   allowNetworkRow,
+  privacyToggleRuntime,
   wsbOnlyRow,
   browserChoice,
   browserLabel,
@@ -245,6 +246,23 @@ describe("电脑使用 · 出网开关", () => {
     assert.match(en.computerUse.allowAudioInputBelow, /Off by default/i);
   });
 
+  test("运行中生效值与已保存值的三种关系（P0-5）", () => {
+    assert.equal(privacyToggleRuntime(true, undefined), "unknown");
+    assert.equal(privacyToggleRuntime(false, undefined), "unknown");
+    assert.equal(privacyToggleRuntime(true, true), "applied");
+    assert.equal(privacyToggleRuntime(false, false), "applied");
+    assert.equal(privacyToggleRuntime(true, false), "pending-restart");
+    assert.equal(privacyToggleRuntime(false, true), "pending-restart");
+  });
+
+  test("运行中文案区分「已保存」与「运行中生效」，且两边都提重启", () => {
+    assert.match(zh.computerUse.privacyRunning("开"), /运行中生效/);
+    assert.match(en.computerUse.privacyRunning("On"), /running sandbox/i);
+    assert.match(zh.computerUse.privacyPendingRestart("开", "关"), /已保存/);
+    assert.match(zh.computerUse.privacyPendingRestart("开", "关"), /重启沙箱后生效/);
+    assert.match(en.computerUse.privacyPendingRestart("On", "Off"), /Restart the sandbox/i);
+  });
+
   test("info 写清「不能上网」（hover 里的完整解释）", () => {
     assert.match(zh.computerUse.allowNetworkInfo, /不能上网/);
     assert.match(zh.computerUse.allowNetworkInfo, /网页自动化需要开着/);
@@ -390,6 +408,21 @@ describe("电脑使用 · 状态兜底轮询", () => {
       sameSandboxStatus({ state: "error", message: "a" }, { state: "error", message: "b" }),
       false,
       "错误原话换了（重试失败的原因不同）也要刷",
+    );
+    // 事件先到（没有 runningFacts），轮询后到（带了启动值）：必须刷，否则界面永远停在「已保存」
+    const withFacts = {
+      state: "running" as const,
+      startedAt: 1,
+      bridgeVersion: "x",
+      backend: "wsb" as const,
+      runningFacts: { backend: "wsb" as const, allowNetwork: true, allowClipboard: false, allowAudioInput: false },
+    };
+    assert.equal(sameSandboxStatus({ state: "running", startedAt: 1, bridgeVersion: "x", backend: "wsb" }, withFacts), false);
+    assert.equal(sameSandboxStatus(withFacts, { ...withFacts }), true);
+    assert.equal(
+      sameSandboxStatus(withFacts, { ...withFacts, runningFacts: { ...withFacts.runningFacts, allowClipboard: true } }),
+      false,
+      "运行中生效值变了也要刷",
     );
   });
 });

@@ -27,6 +27,7 @@ import {
   BRIDGE_TCP_COOLDOWN_MS,
   bridgeTcpHello,
   COMPUTER_USE_CMD_DIR,
+  COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseGuestCommands,
   computerUseGuestTimeoutMs,
   GUEST_COMMAND_TIMEOUT_MS,
@@ -422,12 +423,36 @@ type Resp = Record<string, unknown>;
  */
 export class GuestCommandRejected extends Error {
   readonly delivery: ComputerUseDelivery | undefined;
+  /**
+   * 桥回执里的机器可读错误码（目前只有 `password-field`）。缺省 = 老桥 / 普通参数错误。
+   * 有了它，宿主不需要靠中文正则认密码拒绝，中英文案也不会漂。
+   */
+  readonly errorCode: string | undefined;
 
-  constructor(message: string, delivery: ComputerUseDelivery | undefined) {
+  constructor(message: string, delivery: ComputerUseDelivery | undefined, errorCode?: string) {
     super(message);
     this.name = "GuestCommandRejected";
     this.delivery = delivery;
+    this.errorCode = errorCode;
   }
+}
+
+/**
+ * 一条 `ok:false` 回执 → 给模型读的那句话。
+ *
+ * 密码拒绝走 errorCode：桥的中文原文只进日志，界面拿到的是当前界面语言的完整句
+ * （不依赖 bridge-error-text 的规则是否认得出这次的新说法）。其余错误照旧走 guestErrorText。
+ */
+function rejectionMessage(
+  resp: Record<string, unknown>,
+  raw: string | undefined,
+  language: ReturnType<typeof cuLanguage>,
+): string {
+  if (resp["errorCode"] === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
+    if (raw !== undefined && raw !== "") console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
+    return cuTexts().passwordFieldRefused;
+  }
+  return raw === undefined ? cuTexts().bridgeNoReason : guestErrorText(raw, language);
 }
 
 function parseResp(raw: string): Resp | null {
@@ -1114,11 +1139,13 @@ async function sendGuestCommandRaw(
   if (attempt.kind === "failed") throw attempt.error;
   if (attempt.kind === "reply") {
     if (attempt.resp.ok === false) {
-      const message =
-        typeof attempt.resp.error === "string"
-          ? guestErrorText(attempt.resp.error, cuLanguage())
-          : cuTexts().bridgeNoReason;
-      throw new GuestCommandRejected(message, parseComputerUseDelivery(attempt.resp["delivery"]));
+      const raw = typeof attempt.resp.error === "string" ? attempt.resp.error : undefined;
+      const message = rejectionMessage(attempt.resp, raw, cuLanguage());
+      throw new GuestCommandRejected(
+        message,
+        parseComputerUseDelivery(attempt.resp["delivery"]),
+        typeof attempt.resp["errorCode"] === "string" ? attempt.resp["errorCode"] : undefined,
+      );
     }
     return {
       resp: attempt.resp,
@@ -1160,10 +1187,14 @@ async function sendGuestCommandRaw(
       const resp = parseResp(raw);
       if (resp !== null) {
         if (resp.ok === false) {
-          const message =
-            typeof resp.error === "string" ? guestErrorText(resp.error, cuLanguage()) : cuTexts().bridgeNoReason;
+          const raw = typeof resp.error === "string" ? resp.error : undefined;
+          const message = rejectionMessage(resp, raw, cuLanguage());
           await cleanup();
-          throw new GuestCommandRejected(message, parseComputerUseDelivery(resp["delivery"]));
+          throw new GuestCommandRejected(
+            message,
+            parseComputerUseDelivery(resp["delivery"]),
+            typeof resp["errorCode"] === "string" ? resp["errorCode"] : undefined,
+          );
         }
         return { resp, file: { cmdDir, baseName } };
       }

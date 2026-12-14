@@ -984,6 +984,9 @@ void app.whenReady().then(async () => {
      * 提示词也因此不会对它说「你没网」。
      */
     allowNetwork: async () => effectiveAllowNetwork(await settings.read()),
+    /** 剪贴板 / 麦克风：运行时门面也记一份启动值，设置页用它区分「已保存」与「运行中生效」。 */
+    allowClipboard: async () => effectiveAllowClipboard(await settings.read()),
+    allowAudioInput: async () => effectiveAllowAudioInput(await settings.read()),
     /**
      * QEMU（L3）的状态迁移也走同一个出口。**以前这一行不存在**：VM 起来了设置页还显示
      * 「未启动」、「关闭」还是灰的 —— 真机上用户停不掉那台 VM（P0）。

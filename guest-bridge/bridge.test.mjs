@@ -1070,6 +1070,34 @@ test("uia-act setValue 的读回证据在源码里真的接上了（两种读回
   assert.match(uia, /已截断/);
 });
 
+test("密码框三车道拒绝在源码里都接上了（CDP 先于 clear / UIA 先于写 / 像素先查焦点）", () => {
+  const cdp = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  assert.ok(cdp.includes("password-field"), "CDP 回执要带机器可读的 errorCode");
+  assert.ok(cdp.includes("PasswordGateJs()"), "密码判定必须来自唯一的 JS 片段");
+  assert.ok(
+    cdp.indexOf("PasswordGateJs()") < cdp.indexOf("el.value=''"),
+    "密码判定必须在清空旧值之前（否则页面值已经变了）",
+  );
+
+  const uia = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
+  assert.ok(uia.includes("SlotGetFocusedElement"), "焦点控件走 IUIAutomation.GetFocusedElement（槽 8）");
+  assert.ok(uia.includes("PasswordState("), "焦点判定要收成可自测的三档纯函数");
+  assert.ok(
+    uia.indexOf("ReadIsPassword(target)") < uia.indexOf("Slot<SetValueFn>"),
+    "UIA setValue 必须在真正写入之前判 IsPassword",
+  );
+  assert.ok(uia.includes('\\"errorCode\\":\\"password-field\\"'), "UIA 拒绝也要带同一个 errorCode");
+
+  const program = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const typeBody = program.slice(program.indexOf("private static string ExecuteType"), program.indexOf("private static string ExecuteKey"));
+  assert.ok(typeBody.includes("FocusedPasswordState"), "像素 type 注入前要读焦点控件");
+  assert.ok(
+    typeBody.indexOf("FocusedPasswordState") < typeBody.indexOf("SendInputsFirst"),
+    "判定必须先于任何 SendInput",
+  );
+  assert.ok(typeBody.includes("passwordStateUnknown"), "UIA 不可用要记录 unknown，不改现有行为");
+});
+
 // ── launch 路径闸门的纯函数自测（--selftest-launch）────────────────────────────
 //
 // launch 能 Process.Start 任意 exe，边界就是那道路径闸门；它是纯函数，宿主上就能测，

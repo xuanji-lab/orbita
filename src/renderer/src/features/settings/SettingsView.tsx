@@ -38,6 +38,7 @@ import {
   allowNetworkEnabled,
   allowNetworkPatch,
   allowNetworkRow,
+  privacyToggleRuntime,
   wsbOnlyRow,
   backendChoice,
   backendChoicesView,
@@ -2227,6 +2228,22 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   /** 剪贴板 / 麦克风只写进 .wsb：非 Windows 沙箱后端不读它们，所以那一档两行不可操作并给出原因。
       已存的值不动——换回 wsb 时用户原来的选择还在。 */
   const wsbOnly = wsbOnlyRow(backend, t);
+  /** 这一局**启动时**生效的隐私开关（P0-5）：只认真在跑且有记录的那份，没记录就不冒充。 */
+  const runningFacts = status.state === "running" ? status.runningFacts : undefined;
+  const onOff = (value: boolean): string => (value ? t.common.on : t.common.off);
+  /**
+   * 剪贴板 / 麦克风行底：不可编辑时说原因；能编辑时区分「已保存」与「运行中生效」，
+   * 两者不一致就明确写「重启沙箱后生效」——运行中的 VM 不会因为改了设置而改变。
+   */
+  const privacyBelow = (saved: boolean, effective: boolean | undefined, fallback: string): string => {
+    if (!wsbOnly.editable) return wsbOnly.reason;
+    const runtime = privacyToggleRuntime(saved, effective);
+    if (runtime === "applied") return t.computerUse.privacyRunning(onOff(effective === true));
+    if (runtime === "pending-restart") {
+      return t.computerUse.privacyPendingRestart(onOff(saved), onOff(effective === true));
+    }
+    return fallback;
+  };
   /** 错误行：在途调用的失败原话优先（更新），其次是状态机停在 error 时的 message。
       用户中途「关闭」取消启动时主进程回「启动已取消」——如实显示，它解释了为什么
       沙箱回到了未启动；下一次动作即清掉。 */
@@ -2367,7 +2384,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
         <SettingRow
           name={t.computerUse.allowClipboard}
           info={t.computerUse.allowClipboardInfo}
-          below={<p className="cu-hint">{wsbOnly.editable ? t.computerUse.allowClipboardBelow : wsbOnly.reason}</p>}
+          below={<p className="cu-hint">{privacyBelow(allowClipboard, runningFacts?.allowClipboard, t.computerUse.allowClipboardBelow)}</p>}
         >
           <span className="set-chips" role="group" aria-label={t.computerUse.allowClipboardAria}>
             <Chip active={allowClipboard} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowClipboardPatch(true))}>
@@ -2381,7 +2398,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
         <SettingRow
           name={t.computerUse.allowAudioInput}
           info={t.computerUse.allowAudioInputInfo}
-          below={<p className="cu-hint">{wsbOnly.editable ? t.computerUse.allowAudioInputBelow : wsbOnly.reason}</p>}
+          below={<p className="cu-hint">{privacyBelow(allowAudioInput, runningFacts?.allowAudioInput, t.computerUse.allowAudioInputBelow)}</p>}
         >
           <span className="set-chips" role="group" aria-label={t.computerUse.allowAudioInputAria}>
             <Chip active={allowAudioInput} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowAudioInputPatch(true))}>

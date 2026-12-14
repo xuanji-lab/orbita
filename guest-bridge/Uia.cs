@@ -419,6 +419,49 @@ internal static class Uia
         return InterpretPassword(hr >= 0, hr < 0 ? 0 : value);
     }
 
+    /**
+     * 焦点控件是不是密码框（**纯函数**，selftest 直接验）：像素输入前的拒绝判据。
+     *
+     * 三档：
+     *   yes      IsPassword = true → 拒绝注入
+     *   no       读到了且为 false → 照旧输入
+     *   unknown  拿不到焦点元素 / HRESULT 失败 / UIA 不可用 → **不改变现有行为**（继续输入），
+     *            但记录 passwordStateUnknown，不能再声称「已检查过焦点」。
+     */
+    internal static string PasswordState(bool readOk, bool hasElement, bool isPassword)
+    {
+        if (!readOk || !hasElement) return "unknown";
+        return isPassword ? "yes" : "no";
+    }
+
+    /**
+     * 像素输入前读焦点控件：yes / no / unknown。走已有的 STA UIA 线程（COM 对象不跨单元）。
+     * 任何异常都归 unknown：桥装不上 UIA 不能让像素输入整体不可用。
+     */
+    internal static string FocusedPasswordState(int timeoutMs)
+    {
+        bool timedOut;
+        try
+        {
+            string state = Run(delegate
+            {
+                IntPtr automation = EnsureAutomation();
+                IntPtr focused;
+                int hr = Slot<GetFocusedElementFn>(automation, SlotGetFocusedElement)(automation, out focused);
+                if (hr < 0 || focused == IntPtr.Zero)
+                    return PasswordState(hr >= 0, false, false);
+                try { return PasswordState(true, true, ReadIsPassword(focused)); }
+                finally { Release(focused); }
+            }, timeoutMs, out timedOut);
+            return timedOut || state == null ? "unknown" : state;
+        }
+        catch (Exception ex)
+        {
+            Program.Log("像素输入：读焦点控件的 IsPassword 失败（按 passwordStateUnknown 处理）：" + ex.Message);
+            return "unknown";
+        }
+    }
+
     /** ref 是 1 基的（0 留给「没给」/ 解析失败），与模型的直觉一致 */
     internal static int RefOf(int zeroBasedIndex)
     {
@@ -939,6 +982,8 @@ internal static class Uia
     private const int SlotRelease = 2;
     /** IUIAutomation 第 4 个方法 ElementFromHandle(HWND, IUIAutomationElement**) */
     private const int SlotElementFromHandle = 3 + 4 - 1;
+    /** IUIAutomation 第 6 个方法 GetFocusedElement(IUIAutomationElement**)：像素输入前的密码判定 */
+    private const int SlotGetFocusedElement = 3 + 6 - 1;
     /** IUIAutomation 第 16 个方法 get_ControlViewCondition(IUIAutomationCondition**) */
     private const int SlotControlViewCondition = 3 + 16 - 1;
     /** IUIAutomation2 第 2 个方法 put_AutoSetFocus（前面是 IUIAutomation 的 55 个方法） */
@@ -1140,6 +1185,8 @@ internal static class Uia
     private delegate int ReleaseFn(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ElementFromHandleFn(IntPtr self, IntPtr hwnd, out IntPtr element);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetFocusedElementFn(IntPtr self, out IntPtr element);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetConditionFn(IntPtr self, out IntPtr condition);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -2403,6 +2450,18 @@ internal static class Uia
             string controlType = ControlTypeName(ReadInt(target, SlotCurrentControlType));
             List<string> patterns = ProbePatterns(target);
 
+            // 密码框三车道统一拒绝（UIA 车道）：**在写之前**判，命中就一个字都不写。
+            // 只对 setValue 拦：invoke / selection 不把文本送进控件，不构成密码外泄。
+            // 回执不回显 value（它可能是密码原文）。
+            if (action == "setValue" && ReadIsPassword(target))
+            {
+                Program.Log("uia-act setValue 拒绝：目标是密码框（IsPassword=true，未写入）");
+                return "{\"ok\":false,\"delivery\":\"refused\",\"errorCode\":\"password-field\",\"error\":"
+                    + Program.JsonQuote("这个控件是密码框（UIA IsPassword=true）：已拒绝写入，控件内容没有任何改动。"
+                        + "不要尝试读取或填写密码，让用户自己输入。")
+                    + "}";
+            }
+
             int hr;
             string usedPattern;
             int patternId = PatternIdForAction(action);
@@ -2795,6 +2854,18 @@ internal static class Uia
             && SlotCurrentIsPassword < SlotCurrentIsOffscreen);
         CheckNumber(failures, ref cases, "IsPassword 槽号 = 3 + 33 - 1",
             "35", SlotCurrentIsPassword.ToString(CultureInfo.InvariantCulture));
+
+        // 像素输入前的焦点密码判定（纯函数）：三档，unknown 不能当成 no
+        CheckString(failures, ref cases, "焦点密码判定：IsPassword=true → yes",
+            "yes", PasswordState(true, true, true));
+        CheckString(failures, ref cases, "焦点密码判定：普通控件 → no",
+            "no", PasswordState(true, true, false));
+        CheckString(failures, ref cases, "焦点密码判定：HRESULT 失败 → unknown",
+            "unknown", PasswordState(false, true, true));
+        CheckString(failures, ref cases, "焦点密码判定：拿不到焦点元素 → unknown",
+            "unknown", PasswordState(true, false, true));
+        CheckNumber(failures, ref cases, "GetFocusedElement 槽号 = 3 + 6 - 1",
+            "8", SlotGetFocusedElement.ToString(CultureInfo.InvariantCulture));
 
         UiaItemInfo plain = new UiaItemInfo();
         plain.Ref = 1;

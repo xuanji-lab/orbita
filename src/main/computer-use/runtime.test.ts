@@ -254,10 +254,33 @@ describe("运行时门面", () => {
     });
     assert.equal(await runtime.runningFacts(), null, "没在跑时没有事实可说");
     assert.deepEqual(await runtime.start(), { ok: true });
-    assert.deepEqual(await runtime.runningFacts(), { backend: "isolation-session", allowNetwork: false });
+    assert.deepEqual(await runtime.runningFacts(), {
+      backend: "isolation-session",
+      allowNetwork: false,
+      allowClipboard: false,
+      allowAudioInput: false,
+    });
+    // 状态里带上同一份启动值（P0-5：设置页用它区分「已保存」与「运行中生效」）
+    assert.deepEqual(runtime.status(), {
+      state: "running",
+      startedAt: 1,
+      bridgeVersion: "0.14.0",
+      backend: "isolation-session",
+      runningFacts: {
+        backend: "isolation-session",
+        allowNetwork: false,
+        allowClipboard: false,
+        allowAudioInput: false,
+      },
+    });
     // 运行中改开关不影响这一局：事实仍是启动时那份（设置页文案也说「下次启动生效」）
     allowNetwork = true;
-    assert.deepEqual(await runtime.runningFacts(), { backend: "isolation-session", allowNetwork: false });
+    assert.deepEqual(await runtime.runningFacts(), {
+      backend: "isolation-session",
+      allowNetwork: false,
+      allowClipboard: false,
+      allowAudioInput: false,
+    });
     await runtime.stop();
     assert.equal(await runtime.runningFacts(), null);
   });

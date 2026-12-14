@@ -2724,6 +2724,18 @@ internal sealed class CdpSession
 
     // ── cdp-type ─────────────────────────────────────────────────────────────────
 
+    /**
+     * 密码框判定的 JS 片段（**唯一出处**，--selftest-cdp 直接验）。
+     * 必须在 clear 之前执行：页面值不变是这条拒绝的硬要求。
+     * autocomplete 单列：站点的「显示密码」只翻 type，不动 autocomplete。
+     */
+    internal static string PasswordGateJs()
+    {
+        return "var t=(el.getAttribute&&el.getAttribute('type')||'').toLowerCase();"
+            + "var ac=(el.getAttribute&&el.getAttribute('autocomplete')||'').toLowerCase();"
+            + "if(t==='password'||ac.indexOf('password')>=0) return 'PASSWORD';";
+    }
+
     private string TypeText(string raw)
     {
         string selector = Program.ExtractJsonString(raw, "selector");
@@ -2735,12 +2747,26 @@ internal sealed class CdpSession
         bool clear = raw.IndexOf("\"clear\":false", StringComparison.Ordinal) < 0;
 
         string focusJs = "(function(){var el=document.querySelector(" + Program.JsonQuote(selector) + ");"
-            + "if(!el) return 'NOTFOUND'; el.focus();"
+            + "if(!el) return 'NOTFOUND';"
+            // 密码框三车道统一拒绝的第一步：**在清空旧值之前**判。先 clear 再判 = 页面已经被改过，
+            // 「页面值不变」这条断言当场就破了。
+            + PasswordGateJs()
+            + "el.focus();"
             + (clear
                 ? "if('value' in el){el.value='';} else if(el.isContentEditable){el.textContent='';}"
                 : "")
             + "return 'OK';})()";
         string focused = EvalString(focusJs, 8000);
+        if (focused == "PASSWORD")
+        {
+            // 不回显 text：这条回执会进会话 JSONL，密码原文一个字都不能出现。
+            Program.Log("cdp-type 拒绝：目标是密码框（未清空、未发送文本）");
+            return new JObj().Bool("ok", false).Str("delivery", "refused")
+                .Str("errorCode", "password-field")
+                .Str("error", "选择器「" + selector + "」是密码框（type=password 或 autocomplete 含 password）："
+                    + "已拒绝输入，页面内容没有任何改动。不要尝试读取或填写密码，让用户自己输入。")
+                .ToString();
+        }
         if (focused == "NOTFOUND" || focused.Length == 0)
             return Fail("选择器「" + selector + "」在页面上没有匹配到输入框。"
                 + "先 sandbox_observe 确认哪个元素可以输入（它会在输入控件上标 editable）");

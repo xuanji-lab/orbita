@@ -694,12 +694,14 @@ export class IsolationSessionController {
     }
   }
 
-  private rejected(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery } {
+  private rejected(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery; errorCode?: string } {
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
+    const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
     return {
       ok: false,
       error: cause instanceof Error ? cause.message : String(cause),
       ...(delivery === undefined ? {} : { delivery }),
+      ...(errorCode === undefined ? {} : { errorCode }),
     };
   }
 

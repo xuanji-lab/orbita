@@ -1942,6 +1942,18 @@ internal static class Program
         try
         {
             if (IsPixelCancelled(key)) return CancelledReceipt();
+            // 密码框三车道统一拒绝（像素车道）：注入前用 UIA 读焦点控件。
+            // yes → 不注入；unknown（UIA 不可用 / 读不到焦点）→ 记录 passwordStateUnknown 并按原行为继续。
+            string passwordState = Uia.FocusedPasswordState(1500);
+            if (passwordState == "yes")
+            {
+                Log("像素输入拒绝：焦点在密码框上（IsPassword=true，未注入任何字符）");
+                return "{\"ok\":false,\"delivery\":\"refused\",\"errorCode\":\"password-field\",\"error\":"
+                    + JsonQuote("焦点在一个密码框上：已拒绝输入，桌面内容没有任何改动。不要尝试读取或填写密码，让用户自己输入。")
+                    + "}";
+            }
+            if (passwordState == "unknown")
+                Log("像素输入：无法判定焦点是否为密码框（passwordStateUnknown），按原行为继续注入");
             InputHook.GateResult gate = InputHook.GateForPixelAction("type");
             if (!gate.Allowed) return gate.GiveUpJson;
             int at = 0;
@@ -3584,6 +3596,15 @@ internal static class Program
         CheckString(failures, ref cases, "两张牌都没有时回 null", null,
             CdpSession.NavErrorReason("[body.innerText=0]", null));
         CheckString(failures, ref cases, "errorText 是空串时不编造码", null, CdpSession.NavErrorReason("", ""));
+
+        // ── 密码框拒绝（P0-1）：JS 判定必须在 clear 之前、两条属性都看 ─────────
+        string passwordGate = CdpSession.PasswordGateJs();
+        CheckTrue(failures, ref cases, "密码闸门包含 type=password",
+            passwordGate.IndexOf("t==='password'", StringComparison.Ordinal) >= 0);
+        CheckTrue(failures, ref cases, "密码闸门包含 autocomplete 含 password",
+            passwordGate.IndexOf("ac.indexOf('password')", StringComparison.Ordinal) >= 0);
+        CheckTrue(failures, ref cases, "密码闸门先于清空执行（返回 PASSWORD 时不碰 value）",
+            passwordGate.IndexOf("return 'PASSWORD'", StringComparison.Ordinal) >= 0);
 
         // ── 连接层自愈：挑 target 的规则（2026-10-25 真机三次故障形态的根因之一）──────────
         // `'Page.navigate' wasn't found` = 会话被挂到了没有 Page 域的 target 上；

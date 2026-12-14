@@ -949,6 +949,12 @@ export type SandboxStatus =
       backend?: ComputerUseBackend;
       /** L2b：OS 为这个会话现造的 agent 账号（日志与设置页展示用，不是凭据） */
       agentUserName?: string;
+      /**
+       * 这一局**启动时实际生效**的隐私开关（P0-5）。设置页拿它区分「已保存」与「运行中生效」：
+       * 开关只在下一次启动时读，运行中改设置不会改变正在跑的 VM。
+       * 可选：老记录 / 后端没记录时没有——那时设置页只说「已保存」，不冒充运行值。
+       */
+      runningFacts?: ComputerUseRunningFacts;
     }
   | { state: "stopping" }
   | { state: "error"; message: string; backend?: ComputerUseBackend };
@@ -1098,6 +1104,13 @@ export interface ComputerUseRunningFacts {
    * 提示词靠它说「你要求断网，但这个后端断不了」。
    */
   allowNetwork: boolean;
+  /**
+   * 启动时读到的剪贴板 / 麦克风开关（只对 wsb 有意义）。设置页用它们显示「运行中生效」；
+   * 与已保存值不同时明确提示「重启沙箱后生效」。
+   * 可选：老记录 / 非 wsb 后端没有这两项（非 wsb 不读 .wsb，说了也是假话）。
+   */
+  allowClipboard?: boolean;
+  allowAudioInput?: boolean;
 }
 
 /**
@@ -1755,6 +1768,13 @@ export const COMPUTER_USE_DELIVERIES = [
 
 /** 一条像素输入命令的交付档位（guest 桥写在回执的 `delivery` 上） */
 export type ComputerUseDelivery = (typeof COMPUTER_USE_DELIVERIES)[number];
+
+/**
+ * 密码框拒绝的错误码（桥回执的 `errorCode`）。
+ * 三车道（CDP / UIA / 像素）统一用这一个值：宿主据此选一段与语言一致的完整文案，
+ * 而不依赖中文原文的正则；回执里只出现这个码，**绝不带输入的密码原文**。
+ */
+export const COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE = "password-field";
 
 /** 是不是五档之一（运行时收窄用；老值不算，归一交给 parseComputerUseDelivery） */
 function isComputerUseDelivery(raw: unknown): raw is ComputerUseDelivery {

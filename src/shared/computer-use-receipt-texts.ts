@@ -41,6 +41,12 @@ export interface ComputerUseReceiptTexts {
   rcptUploadAttached(fileName: string, selector: string, guestName: string): string;
   rcptDownloadNone(selector: string, hostDir: string): string;
   rcptDownloadDone(count: number, selector: string, paths: string): string;
+  /** 全部文件都被隔离（高风险 / 超限 / MOTW 写失败）：没有任何文件可直接当资料读 */
+  rcptDownloadQuarantined(selector: string, paths: string, reasons: string): string;
+  /** 同一次下载里被隔离的那一部分（与 rcptDownloadDone 拼在一起用） */
+  rcptDownloadQuarantineNote(count: number, paths: string, reasons: string): string;
+  /** 隔离原因的一句话（三个机器码共用） */
+  rcptDownloadQuarantineReason(reason: string): string;
   rcptTabsHeader(count: number): string;
   rcptTabsUntitled: string;
   rcptTabsNone: string;
@@ -268,6 +274,17 @@ const ZH: ComputerUseReceiptTexts = {
     "这个链接可能是打开一个页面而不是下载——用 sandbox_observe 看看它，或者 sandbox_screenshot 看一眼。",
   rcptDownloadDone: (count, selector, paths) =>
     `点击 ${selector} 下载了 ${count} 个文件，它们现在在宿主机上：\n${paths}\n直接用文件工具读它们（read_pdf、read 等）。`,
+  rcptDownloadQuarantined: (selector, paths, reasons) =>
+    `点击 ${selector} 下载的文件已隔离，没有可直接使用的文件：\n${paths}\n原因：${reasons}。` +
+    "隔离文件已标记为来自 Internet，不要当作可信资料打开；确实需要时先让用户检查来源。",
+  rcptDownloadQuarantineNote: (count, paths, reasons) =>
+    `另有 ${count} 个下载文件被隔离（不要直接打开）：\n${paths}\n原因：${reasons}。`,
+  rcptDownloadQuarantineReason: (reason) => {
+    if (reason === "high-risk-type") return "可执行文件 / 脚本 / 快捷方式等高风险类型";
+    if (reason === "too-large") return "超过下载大小上限";
+    if (reason === "motw-failed") return "未能标记为来自 Internet（MOTW 写入失败）";
+    return reason;
+  },
   rcptTabsHeader: (count) => `沙箱浏览器里有 ${count} 个标签页（* 是你正在操作的那个）：`,
   rcptTabsUntitled: "（无标题）",
   rcptTabsNone: "（没有标签页）",
@@ -482,6 +499,19 @@ const EN: ComputerUseReceiptTexts = {
   rcptDownloadDone: (count, selector, paths) =>
     `Downloaded ${count} file(s) by clicking ${selector}. They are on the host at:\n${paths}\n` +
     "Use them directly with your file tools (read_pdf, read, …).",
+  rcptDownloadQuarantined: (selector, paths, reasons) =>
+    `The file(s) downloaded by clicking ${selector} were quarantined; none is ready to use:\n${paths}\n` +
+    `Reason: ${reasons}. They are marked as coming from the Internet — do not open them as trusted ` +
+    "material; ask the user to check the source first if you really need them.",
+  rcptDownloadQuarantineNote: (count, paths, reasons) =>
+    `${count} more downloaded file(s) were quarantined (do not open them directly):\n${paths}\n` +
+    `Reason: ${reasons}.`,
+  rcptDownloadQuarantineReason: (reason) => {
+    if (reason === "high-risk-type") return "high-risk type (executable / script / shortcut)";
+    if (reason === "too-large") return "larger than the download size limit";
+    if (reason === "motw-failed") return "could not be marked as coming from the Internet (MOTW write failed)";
+    return reason;
+  },
   rcptTabsHeader: (count) => `${count} tab(s) in the sandbox browser (the * is the one you are acting on):`,
   rcptTabsUntitled: "(untitled)",
   rcptTabsNone: "(none)",

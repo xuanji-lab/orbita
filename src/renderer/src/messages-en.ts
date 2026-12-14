@@ -1245,6 +1245,11 @@ export const en = {
     /** Clipboard / microphone are written into the .wsb only; L2b and QEMU ignore them. */
     allowWsbOnlyLocked:
       "Takes effect only with the Windows Sandbox backend: the isolated-session and QEMU backends do not read these settings, so changing them there does nothing.",
+    /** The value the running sandbox actually started with (kept apart from "saved") */
+    privacyRunning: (state: string) => `Active in the running sandbox: ${state}.`,
+    /** Saved and running differ: say "restart to apply", do not show the saved value as if it were live */
+    privacyPendingRestart: (saved: string, running: string) =>
+      `Saved: ${saved}; the running sandbox is still ${running}. Restart the sandbox to apply this change.`,
     allowClipboard: "Share clipboard with the sandbox",
     allowClipboardInfo:
       "Off keeps the host clipboard out of the sandbox: nothing you copy (passwords, tokens, files) can be pasted inside. The agent uploads files explicitly through sandbox_upload instead.",
