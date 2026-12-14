@@ -13,6 +13,8 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { systemUserName } from "./metadata.ts";
 import {
+  DOCX_EDIT_HARD_DEADLINE_MS,
+  DOCX_EDIT_SOFT_DEADLINE_MS,
   isDocxFile,
   type DocxAgentEditRequest,
   type DocxEditOutcome,
@@ -26,6 +28,8 @@ export interface DocxEditDeps {
   roots: readonly FileRoot[];
   /** 把请求交给 renderer（测试注入一个假的） */
   dispatch: (message: DocxEditRequestMessage) => Promise<DocxEditOutcome>;
+  /** 注入时钟（测试钉两道 deadline；默认 Date.now） */
+  now?: () => number;
 }
 
 /** 路径 → 白名单内的真实路径；不在根内 / 不是 docx / 不存在都回一句人话 */
@@ -64,6 +68,7 @@ export async function applyDocxEditRequest(
 ): Promise<DocxEditOutcome> {
   const target = await resolveTarget(deps.roots, event.request.path);
   if ("error" in target) return { ok: false, reason: "invalid", error: target.error };
+  const now = deps.now?.() ?? Date.now();
   const message: DocxEditRequestMessage = {
     requestId: `docx-edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     sessionId: event.sessionId,
@@ -71,6 +76,10 @@ export async function applyDocxEditRequest(
     author: systemUserName(),
     // 路径已在主进程核准（realpath 之后），renderer 拿它去认「是不是我这份文档」
     request: { ...event.request, path: target.path, sessionId: event.sessionId, workspaceId: event.workspaceId },
+    // 两道时限随信封一起过边界：renderer 在动编辑器前判软的，回执前判硬的；
+    // 主进程的状态机用同两个绝对时刻排定时器（见 edit-pending.ts）
+    softDeadline: now + DOCX_EDIT_SOFT_DEADLINE_MS,
+    hardDeadline: now + DOCX_EDIT_HARD_DEADLINE_MS,
   };
   return deps.dispatch(message);
 }

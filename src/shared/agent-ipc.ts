@@ -403,6 +403,10 @@ export const ipcChannels = {
   docxEditRequest: "docx:edit-request",
   /** renderer 对 docxEditRequest 的回执（`DocxEditReplyMessage`） */
   docxEditReply: "docx:edit-reply",
+  /** 主进程对回执的提交许可证（`DocxEditAckMessage`；采信后才允许 renderer 标脏 / 自动保存） */
+  docxEditAck: "docx:edit-ack",
+  /** 主进程的取消令（`DocxEditCancelMessage`；最终超时后让 renderer 整组回滚） */
+  docxEditCancel: "docx:edit-cancel",
   /** 文档 / 演示文稿面板（契约在 `doc.ts`）：读一份 .md，回内容 + 摘要。白名单同文件面板，只认 .md */
   docRead: "doc:read",
   /** 写回（原子写）：带 expectedHash，盘上已被改过就不写、回盘上的现状（比较后交换） */

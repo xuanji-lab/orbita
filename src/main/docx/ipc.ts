@@ -15,7 +15,8 @@
 import { ipcMain } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
-  DOCX_EDIT_TIMEOUT_MS,
+  DOCX_EDIT_HARD_DEADLINE_MS,
+  DOCX_EDIT_REPLY_GRACE_MS,
   isDocxFile,
   type DocxEditOutcome,
   type DocxEditReplyMessage,
@@ -33,17 +34,17 @@ import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
 import { saveDocxFile } from "./write.ts";
+import { createPendingDocxEdit, systemClock, type PendingDocxEdit } from "./edit-pending.ts";
 
-/** 在途的 docx 编辑请求：按 requestId 对号，renderer 回执时结账 */
-interface PendingEdit {
-  settle: (outcome: DocxEditOutcome) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-const pendingEdits = new Map<string, PendingEdit>();
+/** 在途的 docx 编辑请求：按 requestId 对号，renderer 回执时交给状态机结账 */
+const pendingEdits = new Map<string, PendingDocxEdit>();
 
 /**
  * 把一条编辑请求交给 renderer 里活的编辑器，等它回执。
+ *
+ * 两道时限都在 `createPendingDocxEdit` 里：软 deadline 只标迟到（回执如实结算、成功带
+ * `late`），硬 deadline 由 renderer 决定是否保留写入，主进程则等到 hardDeadline + 最终宽限
+ * 再收不到回执才回 busy（回执里的 `decidedAt` 判这次写入算不算数）。这里只负责找窗口 + 收发。
  *
  * 三个失败面都回**值**不回异常：没窗口 / renderer 没回 / 超时——模型据此说一句人话，
  * 不需要理解 Electron 的进程边界。
@@ -54,11 +55,24 @@ export function dispatchDocxEdit(message: DocxEditRequestMessage): Promise<DocxE
     return Promise.resolve({ ok: false, reason: "not-open", error: "Orbita 窗口没开着，没有可以写入的编辑器。" });
   }
   return new Promise<DocxEditOutcome>((resolve) => {
-    const timer = setTimeout(() => {
+    // 硬超时的文案留在这一层（与调用点同一处）：状态是**不确定**的，不能写「没写」——
+    // 晚到的写入会由 renderer 整组回滚，所以也不建议模型原样重发
+    const waitSeconds = (DOCX_EDIT_HARD_DEADLINE_MS + DOCX_EDIT_REPLY_GRACE_MS) / 1000;
+    const hardTimeout: DocxEditOutcome = {
+      ok: false,
+      reason: "busy",
+      error: `编辑器 ${waitSeconds} 秒内没有回执（文档可能太大或排版卡住了）。`,
+    };
+    const pending = createPendingDocxEdit(systemClock, message, (outcome, source) => {
       pendingEdits.delete(message.requestId);
-      resolve({ ok: false, reason: "busy", error: `编辑器 ${DOCX_EDIT_TIMEOUT_MS / 1000} 秒内没有回执（文档可能太大或排版卡住了）。` });
-    }, DOCX_EDIT_TIMEOUT_MS);
-    pendingEdits.set(message.requestId, { settle: resolve, timer });
+      if (source === "timeout" && !window.webContents.isDestroyed()) {
+        // 最终宽限到点仍无回执：不发 ack（没有可采信的结论），发 cancel 让 renderer
+        // 把可能已写进内存的修订整组回滚，并且不标脏、不自动保存
+        window.webContents.send(ipcChannels.docxEditCancel, { requestId: message.requestId });
+      }
+      resolve(outcome);
+    }, hardTimeout);
+    pendingEdits.set(message.requestId, pending);
     window.webContents.send(ipcChannels.docxEditRequest, message);
   });
 }
@@ -101,12 +115,20 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     });
   });
 
-  // renderer 对 agent 编辑请求的回执。迟到的回执（已超时）直接丢弃——丢弃比结算两次安全
-  ipcMain.handle(ipcChannels.docxEditReply, (_event, reply: DocxEditReplyMessage): void => {
+  // renderer 对 agent 编辑请求的回执。迟到的回执由状态机判：按回执里的 `decidedAt`
+  // 结算（硬 deadline 之前决定保留的就是真写入），超过最终宽限才丢弃——丢弃比结算两次安全。
+  // **结算之后才发 ack**：只有 `accepted: true` 时 renderer 才允许 commit（记账 / 标脏 /
+  // 自动保存）；拒绝（失败回执 / 越线不采信）发 `accepted: false`，renderer 整组回滚。
+  ipcMain.handle(ipcChannels.docxEditReply, (event, reply: DocxEditReplyMessage): void => {
     const pending = pendingEdits.get(reply.requestId);
     if (pending === undefined) return;
-    pendingEdits.delete(reply.requestId);
-    clearTimeout(pending.timer);
-    pending.settle(reply.outcome);
+    const verdict = pending.reply(reply.outcome, reply.decidedAt);
+    if (!event.sender.isDestroyed()) {
+      event.sender.send(ipcChannels.docxEditAck, {
+        requestId: reply.requestId,
+        // settled / late 才是采信；dropped 是决定越线、已被按超时结算——必须回滚
+        accepted: verdict !== "dropped" && reply.outcome.ok,
+      });
+    }
   });
 }

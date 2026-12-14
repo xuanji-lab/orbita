@@ -8,6 +8,8 @@
 import { ipcRenderer } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import type {
+  DocxEditAckMessage,
+  DocxEditCancelMessage,
   DocxEditReplyMessage,
   DocxEditRequestMessage,
   DocxOpenResult,
@@ -32,5 +34,24 @@ export const docxApi = {
   /** 回执一条编辑请求（主进程按 requestId 结账；超时后的回执会被丢弃） */
   replyEdit: (message: DocxEditReplyMessage): void => {
     void ipcRenderer.invoke(ipcChannels.docxEditReply, message);
+  },
+  /**
+   * 订阅主进程的提交许可证（`accepted` 才允许把修订记账 / 标脏 / 自动保存）。
+   * 返回值取消订阅（编辑器卸载时与 onEditRequest 一起调）。
+   */
+  onEditAck: (handler: (message: DocxEditAckMessage) => void): (() => void) => {
+    const listener = (_event: unknown, message: DocxEditAckMessage): void => handler(message);
+    ipcRenderer.on(ipcChannels.docxEditAck, listener);
+    return () => {
+      ipcRenderer.removeListener(ipcChannels.docxEditAck, listener);
+    };
+  },
+  /** 订阅主进程的取消令（最终超时后整组回滚，不标脏、不自动保存），返回值取消订阅 */
+  onEditCancel: (handler: (message: DocxEditCancelMessage) => void): (() => void) => {
+    const listener = (_event: unknown, message: DocxEditCancelMessage): void => handler(message);
+    ipcRenderer.on(ipcChannels.docxEditCancel, listener);
+    return () => {
+      ipcRenderer.removeListener(ipcChannels.docxEditCancel, listener);
+    };
   },
 } as const;
