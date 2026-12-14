@@ -353,6 +353,33 @@ describe("接线：L2b 的桌面键是「每会话一个」", () => {
     // 空 id 退回全局键：调用方 bug 时宁可拿一把保守的共享锁
     assert.equal(sessionDesktopKey("  "), COMPUTER_USE_DESKTOP_KEY);
   });
+
+  /**
+   * PR4-2：microsandbox 下桌面键要现读一次当前后端才定得下来（default 没跑也要按会话切），
+   * 所以 dispatcher 必须接受异步 desktopKey；解析结果才是真正的租约键。
+   */
+  test("desktopKey 可以是异步的：等它解析完再取租约", async () => {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    const resolved: string[] = [];
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => "",
+      desktopKey: async (sessionId) => {
+        await Promise.resolve();
+        resolved.push(sessionId);
+        return sessionDesktopKey(sessionId);
+      },
+      runPixels: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "点完了" }),
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "页面打开了" }),
+    });
+    const [a, b] = await Promise.all([dispatcher.dispatch("A", SCREENSHOT), dispatcher.dispatch("B", SCREENSHOT)]);
+    assert.equal(a.ok && b.ok, true);
+    assert.deepEqual(resolved.sort(), ["A", "B"]);
+    assert.equal(lease.owner(sessionDesktopKey("A"))?.sessionId, "A");
+    assert.equal(lease.owner(sessionDesktopKey("B"))?.sessionId, "B");
+    assert.equal(lease.owner(COMPUTER_USE_DESKTOP_KEY), null, "没有会话用过全局独占键");
+  });
 });
 
 

@@ -69,9 +69,12 @@ export interface ComputerUseDispatcherDeps {
    * 桌面租约键。**默认 = 全局独占键**（L2 的一块共享屏幕）；L2b（每会话一个桌面）时
    * 运行时门面传 `desktop:session:<id>`，于是两个会话的像素/截图不再互相排队。
    *
+   * 可以返回 Promise：microsandbox 下要现读一次「当前后端」才决定是不是按会话切键
+   * （PR4-2：default 没跑也要给 sessionDesktopKey），所以这里统一 await。
+   *
    * 不传就是旧行为——单测不需要知道档位这回事，生产在 index.ts 一律传。
    */
-  desktopKey?: (sessionId: string) => string;
+  desktopKey?: (sessionId: string) => string | Promise<string>;
   /**
    * 浏览器后端路由门（PR3）。`sandbox_*` 请求走到这里时申报 `sandbox`：同一个会话第一次
    * 浏览器调用锁定后端，之后换后端直接拒（原因码 + 两个事实），**不取租约、不下发**。
@@ -150,7 +153,9 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       expiredSessions.delete(sessionId);
       return { ok: false, error: cuTexts().leaseHoldExpired(COMPUTER_USE_LEASE.holdMaxMs / 60_000) };
     }
-    const key = browser ? browserKey(sessionId) : (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
+    const key = browser
+      ? browserKey(sessionId)
+      : await (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
     // 这里**只是预检**（拿得到就立刻拿到，拿不到就是排队 / 报错），真正的 acquire 在
     // runWithLease 里——两处都要读同一个标题，所以先读一次 meta 交下去。预检拿到的锁
     // 紧接着被 runWithLease 的 acquire 命中（同一会话幂等续期），不会多占一个位置。

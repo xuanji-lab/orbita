@@ -27,6 +27,11 @@ import {
   type FarmProvider,
 } from "./microsandbox-farm.ts";
 import type { MsbResult, MsbRunOptions, MsbRunner } from "./microsandbox-msb.ts";
+import { createMicrosandboxDiagnostics } from "./microsandbox-diagnostics.ts";
+import type {
+  MicrosandboxDiagnosticEvent,
+  MicrosandboxDiagnostics,
+} from "./microsandbox-diagnostics.ts";
 import type { SandboxRegistryRecord } from "./sandbox-registry.ts";
 
 const GB = 1024 ** 3;
@@ -162,8 +167,23 @@ interface Harness {
   farm: MicrosandboxFarm;
   msb: FakeMsb;
   providers: FakeProvider[];
+  diag: FakeDiagnostics;
   file: string;
   dir: string;
+}
+
+/** 诊断日志的假件：只收事件，不落盘（单测不往真实 APPDATA 里写） */
+class FakeDiagnostics implements MicrosandboxDiagnostics {
+  readonly events: MicrosandboxDiagnosticEvent[] = [];
+  record(event: MicrosandboxDiagnosticEvent): void {
+    this.events.push(event);
+  }
+  async flush(): Promise<void> {
+    // 无队列
+  }
+  actions(): string[] {
+    return this.events.map((event) => event.action);
+  }
 }
 
 interface HarnessOptions {
@@ -188,12 +208,14 @@ function harness(options: HarnessOptions = {}): Harness {
   }
   const msb = new FakeMsb();
   const providers: FakeProvider[] = [];
+  const diag = new FakeDiagnostics();
   let port = 51_000;
   let nameIndex = 0;
   const names = options.names ?? [];
   const farm = new MicrosandboxFarm({
     registryFile: file,
     runner: msb,
+    diagnostics: diag,
     memory: () => options.memory ?? { totalBytes: 64 * GB, availableBytes: 32 * GB },
     maxInstances: () => options.maxInstances ?? 2,
     pickPort: async () => {
@@ -212,7 +234,7 @@ function harness(options: HarnessOptions = {}): Harness {
       return provider;
     },
   });
-  return { farm, msb, providers, file, dir };
+  return { farm, msb, providers, diag, file, dir };
 }
 
 function seedRecord(overrides: Partial<SandboxRegistryRecord> = {}): SandboxRegistryRecord {
@@ -328,6 +350,8 @@ describe("MicrosandboxFarm 准入", () => {
     const farm = new MicrosandboxFarm({
       registryFile: path.join(dir, "instances.json"),
       runner: msb,
+      // 诊断日志写到临时目录（单测不往用户 %APPDATA% 里写）
+      diagnostics: createMicrosandboxDiagnostics({ file: path.join(dir, "diagnostics.jsonl"), log: () => undefined }),
       memory: () => ({ totalBytes: 64 * GB, availableBytes: 32 * GB }),
       maxInstances: () => 2,
       // 同一个端口永远给回来：第二个 hostfwd 会撞上，10 次后放弃
@@ -691,5 +715,247 @@ describe("MicrosandboxFarm 按会话路由（PR3-1）", () => {
     assert.equal(h.farm.capabilities.desktopScope, "per-session");
     assert.equal(h.farm.desktopKey("session-a"), sessionDesktopKey("session-a"));
     assert.notEqual(h.farm.desktopKey("session-a"), h.farm.desktopKey("session-b"));
+  });
+});
+
+describe("MicrosandboxFarm 主状态 / 主关闭 / Viewer 回退（PR4-1）", () => {
+  it("任意一台实例在跑，主状态就是运行中（default 那台缺席也一样）", async () => {
+    const h = harness();
+    assert.deepEqual(h.farm.status(), { state: "off" });
+    const created = await h.farm.ensure("session-a");
+    assert.equal(created.ok, true);
+    // default 键那台从来没有被创建过：旧实现此时会回 off，设置页徽标说「未启动」
+    assert.equal(h.farm.registry.findBySession("default"), null);
+    const status = h.farm.status();
+    assert.equal(status.state, "running");
+    if (status.state === "running") assert.equal(status.backend, "microsandbox");
+  });
+
+  it("状态优先级：running > starting > stopping > error", async () => {
+    const h = harness();
+    const a = await h.farm.ensure("session-a");
+    const b = await h.farm.ensure("session-b");
+    assert.equal(a.ok && b.ok, true);
+    if (!a.ok || !b.ok) return;
+    const [first, second] = h.providers;
+    assert.ok(first !== undefined && second !== undefined);
+    first.state = { state: "error", message: "boom", backend: "microsandbox" };
+    second.state = { state: "stopping" };
+    assert.equal(h.farm.status().state, "stopping");
+    second.state = { state: "starting", startedAt: 1, backend: "microsandbox" };
+    assert.equal(h.farm.status().state, "starting");
+    second.state = { state: "running", startedAt: 1, bridgeVersion: "x", backend: "microsandbox" };
+    assert.equal(h.farm.status().state, "running");
+    first.state = { state: "off" };
+    second.state = { state: "off" };
+    assert.equal(h.farm.status().state, "off");
+  });
+
+  it("主 stop() 停掉全部实例，保留记录与磁盘", async () => {
+    const h = harness();
+    const a = await h.farm.ensure("session-a");
+    const b = await h.farm.ensure("session-b");
+    assert.equal(a.ok && b.ok, true);
+    if (!a.ok || !b.ok) return;
+    const stopped = await h.farm.stop();
+    assert.equal(stopped.ok, true);
+    assert.deepEqual(h.providers.map((provider) => provider.stops), [1, 1]);
+    assert.equal(h.msb.count("remove"), 0, "主关闭只停不删：磁盘留给下次启动");
+    const list = await h.farm.listInstances();
+    assert.deepEqual(list.instances.map((row) => row.state), ["stopped", "stopped"]);
+    assert.equal((await h.farm.registry.list()).length, 2);
+    assert.equal(h.farm.status().state, "off");
+  });
+
+  it("Viewer：default 缺席时回退到第一个 running 实例", async () => {
+    const h = harness();
+    const created = await h.farm.ensure("session-a");
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const viewer = await h.farm.openViewer();
+    assert.equal(viewer.ok, true, viewer.ok ? "" : viewer.error);
+    if (viewer.ok) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:/);
+  });
+
+  it("Viewer：default 有记录但没在跑时回退到另一台在跑的受管实例", async () => {
+    const dflt = seedRecord({
+      instanceId: "msb-default",
+      sessionId: "default",
+      msbName: "orbita-default",
+      state: "stopped",
+    });
+    const other = seedRecord({ state: "running" });
+    const h = harness({ seed: [dflt, other] });
+    h.msb.entries.set(dflt.msbName, { status: "Stopped" });
+    h.msb.entries.set(other.msbName, { status: "Running" });
+
+    const viewer = await h.farm.openViewer();
+    assert.equal(viewer.ok, true, viewer.ok ? "" : viewer.error);
+    assert.equal(h.providers.length, 1);
+    assert.equal(h.providers[0]?.ref.name, other.msbName, "回退到在跑的那台，不是 default");
+  });
+
+  it("Viewer：一台都没在跑时如实回「没在运行」", async () => {
+    const dflt = seedRecord({ sessionId: "default", state: "stopped" });
+    const h = harness({ seed: dflt });
+    h.msb.entries.set(dflt.msbName, { status: "Stopped" });
+    const viewer = await h.farm.openViewer();
+    assert.equal(viewer.ok, false);
+  });
+});
+
+describe("MicrosandboxFarm 崩溃重启（强杀后 VM 仍 Running，PR4-1 第 2 轮）", () => {
+  it("主状态：受管记录被对账标 orphan 后仍是 running（runtime.status/runningBackend 跟着它）", async () => {
+    const seed = seedRecord({ state: "running" });
+    const h = harness({ seed });
+    h.msb.entries.set(seed.msbName, { status: "Running" });
+    const list = await h.farm.listInstances();
+    assert.equal(list.instances[0]?.state, "orphan", "重启后没有内存态，只能靠对账标 orphan");
+
+    const status = h.farm.status();
+    assert.equal(status.state, "running", "msb 里在跑的受管实例不能报 off");
+    if (status.state === "running") assert.equal(status.backend, "microsandbox");
+    assert.equal(h.providers.length, 0, "只读状态不该 attach / 启动任何实例");
+  });
+
+  it("Viewer：回退到受管 orphan，先 attach（adopt running）再开，不重建", async () => {
+    const seed = seedRecord({ state: "running" });
+    const h = harness({ seed });
+    h.msb.entries.set(seed.msbName, { status: "Running" });
+    await h.farm.listInstances();
+    assert.equal(h.farm.registry.findBySession("default"), null);
+
+    const viewer = await h.farm.openViewer();
+    assert.equal(viewer.ok, true, viewer.ok ? "" : viewer.error);
+    assert.equal(h.providers.length, 1);
+    assert.equal(h.providers[0]?.ref.name, seed.msbName);
+    assert.deepEqual(h.providers[0]?.adoptCalls, [{ running: true }], "按「在跑」接管，不重跑桌面");
+    assert.equal(h.providers[0]?.starts, 1);
+    assert.equal(h.msb.count("create"), 0, "崩溃重启的 Viewer 不该新建实例");
+    assert.equal((await h.farm.registry.list())[0]?.state, "running");
+  });
+
+  it("Viewer：msb 里有、Registry 没有的孤儿不被冒名打开", async () => {
+    const h = harness();
+    h.msb.entries.set("user-box", { status: "Running" });
+    await h.farm.listInstances();
+    assert.equal(h.farm.status().state, "running");
+    const viewer = await h.farm.openViewer();
+    assert.equal(viewer.ok, false, "没接管过的实例不归任何会话，不能替他打开");
+    assert.equal(h.providers.length, 0);
+  });
+
+  it("主 stop()：崩溃重启、#entries 为空时也能 attach 后停掉受管 orphan，保留记录与磁盘", async () => {
+    const seed = seedRecord({ state: "running" });
+    const h = harness({ seed });
+    h.msb.entries.set(seed.msbName, { status: "Running" });
+    await h.farm.listInstances();
+    assert.equal(h.farm.status().state, "running");
+
+    const stopped = await h.farm.stop();
+    assert.equal(stopped.ok, true, stopped.ok ? "" : stopped.error);
+    assert.equal(h.providers.length, 1);
+    assert.deepEqual(h.providers[0]?.adoptCalls, [{ running: true }], "先 attach 再 stop");
+    assert.equal(h.providers[0]?.stops, 1);
+    assert.equal(h.msb.count("remove"), 0, "主关闭只停不删：磁盘留给下次启动");
+
+    const records = await h.farm.registry.list();
+    assert.equal(records.length, 1, "记录保留");
+    assert.equal(records[0]?.state, "stopped");
+    assert.equal(h.farm.status().state, "off");
+  });
+});
+
+describe("MicrosandboxFarm 生命周期诊断日志（PR4-3）", () => {
+  it("create / stop / destroy 都记一条：实例 + 会话 + 耗时 + 结果", async () => {
+    const h = harness();
+    const created = await h.farm.ensure("session-a");
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const stopped = await h.farm.stopInstance(created.row.instanceId);
+    assert.equal(stopped.ok, true);
+    const destroyed = await h.farm.destroyInstance(created.row.instanceId);
+    assert.equal(destroyed.ok, true);
+
+    const actions = h.diag.actions();
+    for (const action of ["create", "stop", "destroy"]) assert.ok(actions.includes(action), `缺 ${action} 事件`);
+    const create = h.diag.events.find((event) => event.action === "create");
+    assert.ok(create !== undefined);
+    assert.equal(create.result, "ok");
+    assert.equal(create.instanceId, created.row.instanceId);
+    assert.equal(create.sessionId, "session-a");
+    assert.equal(create.msbName, created.row.msbName);
+    assert.equal(typeof create.durationMs, "number");
+    assert.match(create.timestamp, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("启动失败记一条 error，别的实例的会话也进日志", async () => {
+    const h = harness({ configureProvider: (provider) => (provider.failStart = true) });
+    const failed = await h.farm.ensure("session-a");
+    assert.equal(failed.ok, false);
+    const event = h.diag.events.find((item) => item.action === "error");
+    assert.ok(event !== undefined, "启动失败必须有 error 事件");
+    assert.equal(event.result, "failed");
+    assert.equal(event.code, "start-failed");
+    assert.equal(event.sessionId, "session-a");
+  });
+
+  it("对账发现孤儿只记一次（不是每次都刷一行）", async () => {
+    const h = harness();
+    h.msb.entries.set("orbita-loose", { status: "Running" });
+    await h.farm.listInstances();
+    await h.farm.listInstances();
+    const orphans = h.diag.events.filter((event) => event.action === "orphan");
+    assert.equal(orphans.length, 1);
+    assert.equal(orphans[0]?.msbName, "orbita-loose");
+    assert.equal(orphans[0]?.result, "observed");
+    // 在跑的孤儿也算主状态（PR4-1：任意运行实例）
+    assert.equal(h.farm.status().state, "running");
+  });
+
+  it("事件字段是白名单：不带路径 / 提示词 / 文件内容", async () => {
+    const h = harness();
+    const created = await h.farm.ensure("session-a");
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    await h.farm.stopInstance(created.row.instanceId);
+    const allowed = new Set([
+      "timestamp",
+      "action",
+      "result",
+      "instanceId",
+      "sessionId",
+      "msbName",
+      "durationMs",
+      "code",
+    ]);
+    for (const event of h.diag.events) {
+      for (const key of Object.keys(event)) assert.ok(allowed.has(key), `诊断事件混进了 ${key}`);
+      const text = JSON.stringify(event);
+      assert.doesNotMatch(text, /[A-Za-z]:\\|\/Users\/|secret|apiKey|prompt/i);
+    }
+  });
+});
+
+describe("MicrosandboxFarm 回归：主关闭不动孤儿（PR4-5）", () => {
+  it("msb 里有、Registry 没有的实例：主 stop() 不为它下发 stop/remove", async () => {
+    const h = harness();
+    const created = await h.farm.ensure("session-a");
+    assert.equal(created.ok, true);
+    h.msb.entries.set("orbita-loose", { status: "Running" });
+    await h.farm.listInstances();
+    assert.ok((await h.farm.listInstances()).instances.some((row) => row.msbName === "orbita-loose"));
+
+    const stopped = await h.farm.stop();
+    assert.equal(stopped.ok, true);
+    assert.equal(
+      h.msb.calls.some((args) => args[0] === "stop" && args.includes("orbita-loose")),
+      false,
+      "孤儿还没被 adopt，主关闭不能替用户停它",
+    );
+    const list = await h.farm.listInstances();
+    assert.ok(list.instances.some((row) => row.msbName === "orbita-loose"), "孤儿行还在，等用户决定 adopt/destroy");
+    // 受管那台照常停了
+    assert.equal(list.instances.find((row) => row.msbName === created.row.msbName)?.state, "stopped");
   });
 });

@@ -1334,7 +1334,7 @@ export const en = {
     sandboxStateInfo:
       "Starting waits for the sandbox to register itself (up to three minutes; the first start prepares the base image and takes noticeably longer — if it times out, just retry); stopping closes it and discards everything inside. After an error, Start retries and Stop resets.",
     sandboxStateInfoMicrosandbox:
-      "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); stopping only stops the instance and keeps its disk, so the next start reuses it. After an error, Start retries and Stop resets.",
+      "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); this state reflects any instance that is running. Stop stops every instance at once — it only stops them and keeps their disks, so the next start reuses them. After an error, Start retries.",
     states: {
       off: "Off",
       starting: "Starting…",
@@ -1345,11 +1345,11 @@ export const en = {
     // Stopping is a wrap-up, not a failure: the guest shuts itself down and the VM goes away
     // (19s+ in real testing; closing right after start also waits for the sandbox to log in).
     stoppingNote: "Wrapping up: up to 1–2 minutes. The sandbox is destroyed, its window closes by itself — no need to press Stop again.",
-    stoppingNoteMicrosandbox: "Stopping this microVM: the disk is kept, so the next start picks up where it left off.",
+    stoppingNoteMicrosandbox: "Stopping all microVMs: each disk is kept, so the next start picks up where it left off.",
     start: "Start",
     stop: "Stop",
     stopConfirm: "Close the sandbox?",
-    stopConfirmMicrosandbox: "Stop this microVM? The disk is kept, so the next start continues from here.",
+    stopConfirmMicrosandbox: "Stop all microVMs? Each keeps its disk, so the next start continues from here.",
     stopConfirmAction: "Stop anyway",
     leaseRow: "Desktop in use",
     leaseRowInfo:

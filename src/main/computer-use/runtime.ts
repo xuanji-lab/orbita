@@ -43,7 +43,6 @@ import {
   type SandboxInstanceErrorCode,
   type SandboxInstanceListResult,
   type SandboxInstanceOpResult,
-  type SandboxInstanceRow,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -53,7 +52,7 @@ import {
 } from "../../shared/computer-use.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
-import { MICROSANDBOX_DEFAULT_SESSION_KEY, MicrosandboxFarm } from "./microsandbox-farm.ts";
+import { MicrosandboxFarm } from "./microsandbox-farm.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
   sandboxNotRunningText,
@@ -163,8 +162,8 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
    * 上层按它判断「这件事这个后端做不做得到」，不要再认 id（见 index.ts 的上传/下载闸门）。
    */
   capabilities(): SandboxCapabilities | null;
-  /** 桌面租约键（L2 = 全局独占；L2b = 每会话一个） */
-  desktopKey(sessionId: string): string;
+  /** 桌面租约键（L2 = 全局独占；L2b = 每会话一个；microsandbox = 每会话一台微 VM） */
+  desktopKey(sessionId: string): Promise<string>;
   guestCommandReply(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestCommandReply>;
   guestShot(...args: Parameters<ComputerUseGuest["guestCommand"]>): Promise<GuestShotReply>;
   dispose(): Promise<void>;
@@ -190,19 +189,6 @@ function instanceFailure(code: SandboxInstanceErrorCode): SandboxInstanceOpResul
   return { ok: false, code, facts: {} };
 }
 
-/** 实例行 → 设置页主徽标用的 SandboxStatus（只映射会改变主徽标的几档） */
-function sandboxStatusOfRow(row: SandboxInstanceRow): SandboxStatus | null {
-  const startedAt = Date.parse(row.lastActive);
-  const since = Number.isFinite(startedAt) ? startedAt : Date.now();
-  if (row.state === "starting") return { state: "starting", startedAt: since, backend: "microsandbox" };
-  if (row.state === "running") {
-    return { state: "running", startedAt: since, bridgeVersion: "", backend: "microsandbox" };
-  }
-  if (row.state === "stopping") return { state: "stopping" };
-  if (row.state === "error") return { state: "error", message: row.error ?? "", backend: "microsandbox" };
-  return null;
-}
-
 export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): ComputerUseRuntime {
   const log = deps.log ?? ((message: string) => console.log(`[computer-use] ${message}`));
 
@@ -223,24 +209,25 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 现有三档的行为与列表完全不变（PR1-1）。构造本身只读路径，不 spawn / 不建目录。
    */
   const microsandboxOn = deps.microsandboxEnabled ?? (() => microsandboxEnabled(process.env));
+  /**
+   * 设置页主徽标接到 farm 的**聚合**状态（PR4-1）：任意一台实例在跑就显示运行中，不再只看
+   * default 那一台。farm 造好之前这个绑定还是 null（TDZ），而 onStatus 只在实例真正迁移时
+   * 才被调用——那时已经赋值。
+   */
+  let ownFarm: MicrosandboxFarm | null = null;
   const microsandbox: SandboxProvider | null =
     deps.microsandbox ??
     (microsandboxOn()
-      ? new MicrosandboxFarm({
-          /**
-           * 只有默认键那台的状态推给设置页：其它会话的实例状态也走同一条广播的话，
-           * 别人那台 stopping 会把设置页的主徽标刷成「未启动」——那是另一个实例的事实。
-           */
+      ? (ownFarm = new MicrosandboxFarm({
           ...(onStatus === undefined
             ? {}
             : {
-                onStatus: (row) => {
-                  if (row.sessionId !== MICROSANDBOX_DEFAULT_SESSION_KEY) return;
-                  const mapped = sandboxStatusOfRow(row);
-                  if (mapped !== null) onStatus(mapped);
+                onStatus: () => {
+                  const status = ownFarm?.status();
+                  if (status !== undefined) onStatus(status);
                 },
               }),
-        })
+        }))
       : null);
   /**
    * 注入进来的 provider（单测的真 provider + 假 VM、或将来的换实现）不走上面的构造参数，
@@ -513,6 +500,23 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   });
 
   /**
+   * 桌面租约键（PR4-2）。
+   *
+   * 其它后端：跟着**正在跑的那只**（L2 = 全局独占；L2b = 每会话一个）。
+   * microsandbox：即使 default 那台没跑，只要是它（或设置就选的它），就按会话切键——
+   * 每台微 VM 有自己的一块桌面，两个会话各用自己那台时不该在同一把 `desktop:exclusive` 上排队。
+   * 返回 Promise 是为了能现读一次设置（dispatcher 已经 await 它）。
+   */
+  const desktopKey = async (sessionId: string): Promise<string> => {
+    const provider = runningProvider();
+    if (provider !== null) return provider.desktopKey(sessionId);
+    if (microsandbox !== null && microsandboxOn() && (await selectedBackend()) === "microsandbox") {
+      return microsandbox.desktopKey(sessionId);
+    }
+    return COMPUTER_USE_DESKTOP_KEY;
+  };
+
+  /**
    * 启动时读一次出网开关。读不到按缺省（允许）——与 WSB 控制器「读超时就按缺省并留日志」
    * 同一条纪律：一次读设置失败不该让沙箱起不来。
    */
@@ -611,12 +615,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     },
     capabilities: capabilitiesNow,
     forSession,
-    desktopKey: (sessionId: string): string => {
-      const provider = runningProvider();
-      // 没在跑：全局独占键（保守——让人排队，总比两个人同时点同一个不存在的桌面强）
-      if (provider === null) return COMPUTER_USE_DESKTOP_KEY;
-      return provider.desktopKey(sessionId);
-    },
+    desktopKey,
     screenshot: async (maxWidth?: number): Promise<ComputerUseScreenshotResult> => {
       const target = lane();
       if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
