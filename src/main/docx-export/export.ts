@@ -22,6 +22,7 @@ import {
   DOCX_EXPORT_TIMEOUT_MS,
   formatPandocVersion,
   type DocxExportOutcome,
+  type DocxExportResourceRef,
   type DocxTemplateMode,
   type DocxTemplateReport,
   type DocxExportStats,
@@ -30,6 +31,7 @@ import { writeBytesAtomic } from "../atomic-write.ts";
 import { buildPandocArgs, detectInputFormat, latexTableEnvironments } from "./argv.ts";
 import { ensureDefaultTemplate } from "./default-template.ts";
 import { postProcessDocx } from "./postprocess.ts";
+import { findDocumentViolations } from "./resources.ts";
 import { inspectDocxTemplate } from "./template.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
 
@@ -52,6 +54,8 @@ export interface DocxExportDeps {
   /** `pandoc --print-default-data-file reference.docx` */
   printReference: (pandocPath: string) => Promise<Uint8Array | null>;
   cacheDir: string;
+  /** 资源越界检查的 realpath（测试注入；生产用 fs.realpath） */
+  realpath?: (path: string) => Promise<string>;
 }
 
 export interface DocxExportOptions {
@@ -65,6 +69,11 @@ export interface DocxExportOptions {
   templateMode: DocxTemplateMode;
   /** 设置里的学校模板绝对路径（mode=custom 时用） */
   customTemplatePath?: string | null;
+  /**
+   * 会话授权根（已 realpath）：源里引用的图片 / 被 include 的文件 / .bib 必须落在其中。
+   * 空 = 以源文件所在目录为唯一根（没有会话上下文的调用方）。
+   */
+  resourceRoots?: readonly string[];
 }
 
 /** 把 pandoc 的 stderr 切成「一条 warning」——多行续行到空行为止 */
@@ -107,6 +116,50 @@ function degradationMessage(snippets: readonly string[], warnings: readonly stri
   if (warnings.length > 0) parts.push(`pandoc said: ${warnings.join(" | ")}`);
   parts.push(
     "Rewrite those formulas with the supported subset (display math `$$ ... $$`, `aligned` / `cases` / `matrix`, `\\text{}` for Chinese) and export again. Nothing was written.",
+  );
+  return parts.join(" ");
+}
+
+function resourceViolationMessage(violations: readonly DocxExportResourceRef[]): string {
+  const parts: string[] = [];
+  // 超深度 / 超文件数、循环 include 与「根外路径」是三种原因：分开说，否则模型会去改路径
+  const limit = violations.filter((item) => item.source === "latex-include-limit");
+  const cycle = violations.filter((item) => item.source === "latex-include-cycle");
+  const outside = violations.filter(
+    (item) => item.source !== "latex-include-limit" && item.source !== "latex-include-cycle",
+  );
+  if (outside.length > 0) {
+    const shown = outside.slice(0, 5).map((item) => `${item.ref} → ${item.path}`);
+    const rest = outside.length - shown.length;
+    parts.push(
+      "The source references files outside this session's authorized directories: " +
+        shown.join("; ") +
+        (rest > 0 ? `; and ${rest} more` : "") +
+        ".",
+    );
+  }
+  if (cycle.length > 0) {
+    const shown = cycle.slice(0, 5).map((item) => `${item.ref} → ${item.path}`);
+    const rest = cycle.length - shown.length;
+    parts.push(
+      "The LaTeX source includes files in a loop (a file, directly or indirectly, includes itself): " +
+        shown.join("; ") +
+        (rest > 0 ? `; and ${rest} more` : "") +
+        ". pandoc would recurse forever, so the export was stopped before it ran.",
+    );
+  }
+  if (limit.length > 0) {
+    const shown = limit.slice(0, 5).map((item) => `${item.ref} → ${item.path}`);
+    const rest = limit.length - shown.length;
+    parts.push(
+      "The LaTeX source nests \\input / \\include too deeply (or includes too many files) to be checked safely: " +
+        shown.join("; ") +
+        (rest > 0 ? `; and ${rest} more` : "") +
+        ".",
+    );
+  }
+  parts.push(
+    "Copy those files into the workspace (or flatten the includes) and export again. Nothing was written.",
   );
   return parts.join(" ");
 }
@@ -171,6 +224,28 @@ export function createDocxExporter(deps: DocxExportDeps) {
             warnings: [],
           };
         }
+      }
+
+      // 资源边界：pandoc 会按源里的引用读盘，越界的图 / .bib / 被 include 的文件 / 根外的
+      // `\graphicspath` 会在产物里被嵌进来（被 include 文件里的引用也算）。必须在 spawn
+      // 之前拦，且不碰目标文件。
+      const resourceRoots =
+        options.resourceRoots !== undefined && options.resourceRoots.length > 0
+          ? options.resourceRoots
+          : [dirname(options.sourcePath)];
+      const violations = await findDocumentViolations(format, text, {
+        roots: resourceRoots,
+        sourcePath: options.sourcePath,
+        realpath: deps.realpath,
+      });
+      if (violations.length > 0) {
+        return {
+          ok: false,
+          code: "resource-outside-workspace",
+          error: resourceViolationMessage(violations),
+          warnings: [],
+          resources: violations,
+        };
       }
 
       const template = await resolveTemplate(deps, options, probe, warnings);

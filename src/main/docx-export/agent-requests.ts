@@ -67,6 +67,8 @@ export async function applyDocxExportRequest(
 
     const current = await settings();
     const mode = isDocxTemplateMode(current.templateMode) ? current.templateMode : "default";
+    // 资源边界用 realpath 后的根：源里的相对路径按源目录解析，判的是同一套授权目录
+    const resourceRoots = await realRootsOf(roots);
     return await exporter.export({
       sourcePath: source.path,
       outPath: out.path,
@@ -74,6 +76,7 @@ export async function applyDocxExportRequest(
       explicitTemplate,
       templateMode: mode,
       customTemplatePath: current.customTemplatePath,
+      resourceRoots,
     });
   } catch (cause) {
     return {

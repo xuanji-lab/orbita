@@ -144,9 +144,11 @@ export function createDocxExportTools(
             ? "Formula gate: "
             : result.code === "table-degraded"
               ? "Table gate: "
-              : result.code === "pandoc-too-old" || result.code === "pandoc-missing"
-                ? "pandoc: "
-                : "Word export failed: ";
+              : result.code === "resource-outside-workspace"
+                ? "Resource boundary: "
+                : result.code === "pandoc-too-old" || result.code === "pandoc-missing"
+                  ? "pandoc: "
+                  : "Word export failed: ";
         throw new Error(
           `${prefix}${result.error}` +
             (result.warnings.length === 0

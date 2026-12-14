@@ -246,6 +246,8 @@ export interface DocxExportSuccess {
 
 /**
  * 失败的分类。**公式降级单独一码**：模型看到它应该改公式，而不是去改路径。
+ * `resource-outside-workspace`：源里引用的图片 / 被 include 的文件 / .bib 落在会话
+ * 授权根之外——不是用户该改公式，也不是路径写错，而是把导出当成了读盘后门。
  */
 export type DocxExportErrorCode =
   | "source-missing"
@@ -255,14 +257,45 @@ export type DocxExportErrorCode =
   | "template-invalid"
   | "formula-degraded"
   | "table-degraded"
+  | "resource-outside-workspace"
   | "pandoc-failed"
   | "write-failed";
+
+/** 一处资源引用是在源的哪种语法里出现的（结构化事实，句子由上层拼） */
+export type DocxExportResourceSource =
+  | "markdown-image"
+  | "markdown-image-reference"
+  | "yaml-bibliography"
+  /** YAML front matter 的 `csl`（citeproc 样式文件，pandoc 会读盘） */
+  | "yaml-csl"
+  /** YAML front matter 的 `citation-abbreviations`（缩写表，pandoc 会读盘） */
+  | "yaml-citation-abbreviations"
+  | "latex-includegraphics"
+  | "latex-input"
+  | "latex-bibliography"
+  | "latex-graphicspath"
+  /** 递归 include 超出深度 / 文件数上限：不是路径越界，但同样失败关闭 */
+  | "latex-include-limit"
+  /** 循环 include（a → b → a / 自环）：pandoc 会无限递归，spawn 前拒 */
+  | "latex-include-cycle";
+
+/**
+ * 一处越界资源：`ref` 是源文本里那段原样引用（模型能 grep 到），`path` 是解析后的
+ * 绝对路径，`source` 说明它写成了哪种语法。
+ */
+export interface DocxExportResourceRef {
+  ref: string;
+  path: string;
+  source: DocxExportResourceSource;
+}
 
 export interface DocxExportFailure {
   ok: false;
   code: DocxExportErrorCode;
   error: string;
   warnings: string[];
+  /** code = resource-outside-workspace 时给出全部命中（其余失败不带） */
+  resources?: DocxExportResourceRef[];
 }
 
 export type DocxExportOutcome = DocxExportSuccess | DocxExportFailure;
