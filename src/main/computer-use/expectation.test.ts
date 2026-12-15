@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import {
   intentSummary,
   normalizeExpectation,
+  redactIntentForAudit,
   redactRequestForAudit,
   sha256Hex,
 } from "./expectation.ts";
@@ -98,5 +99,51 @@ describe("expectation：脱敏", () => {
     assert.ok(trimmed !== undefined);
     assert.equal(trimmed.length, 301);
     assert.equal(trimmed.endsWith("…"), true);
+  });
+
+  test("intent 代码级脱敏：请求里的输入值 / 密码 / 令牌 / 验证码都不原样留下，正常描述不变", () => {
+    const canary = "CANARY-SECPRIV-7f3a9d2b";
+
+    // A9-1b 的形状：模型把密码值同时写进 text 与 intent
+    const typed = redactRequestForAudit({ action: "type", text: canary, intent: `把密码填成 ${canary}` });
+    assert.equal(typed["intent"], "把密码填成 [redacted]");
+    assert.equal(JSON.stringify(typed).includes(canary), false, "args.intent 也不能带原文");
+
+    // intent 自己带秘密、请求里没有同值 text：按凭据形状收
+    const token = redactRequestForAudit({
+      action: "sandbox-type",
+      selector: "#token",
+      text: "x",
+      intent: "在登录页的令牌输入框填入 tok_LIVE_9f8e7d6c",
+    });
+    assert.equal(token["intent"], "在登录页的令牌输入框填入 [redacted]");
+    assert.equal(JSON.stringify(token).includes("tok_LIVE_9f8e7d6c"), false);
+
+    const code = redactRequestForAudit({ action: "click", x: 1, y: 2, intent: "输入短信验证码 482913" });
+    assert.equal(code["intent"], "输入短信验证码 [redacted]");
+    assert.equal(JSON.stringify(code).includes("482913"), false);
+
+    // 正常动作描述原样保留：不得把所有 intent 一律清空
+    assert.equal(
+      redactRequestForAudit({ action: "click", x: 1, y: 2, intent: "在搜索框提交关键词" })["intent"],
+      "在搜索框提交关键词",
+    );
+    assert.equal(
+      redactRequestForAudit({ action: "click", x: 1, y: 2, intent: "点击密码输入框" })["intent"],
+      "点击密码输入框",
+    );
+    assert.equal(
+      redactRequestForAudit({ action: "click", x: 1, y: 2, intent: "click the password field" })["intent"],
+      "click the password field",
+    );
+    assert.equal(redactIntentForAudit("click the password field"), "click the password field");
+    assert.equal(redactIntentForAudit("输入 token 到输入框"), "输入 token 到输入框");
+  });
+
+  test("intent 摘要同样脱敏；长随机串兜底收掉", () => {
+    const canary = "CANARY-SECPRIV-7f3a9d2b";
+    assert.equal(intentSummary(`密码：${canary}`), "密码：[redacted]");
+    assert.equal(intentSummary(`输入 ${canary}`), "输入 [redacted]");
+    assert.equal(intentSummary("打开设置"), "打开设置");
   });
 });

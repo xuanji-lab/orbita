@@ -315,6 +315,8 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       }
     }
     const expect = expectationOf(request);
+    // intent 是审计里唯一保留的可读正文：先过代码级秘密处理（请求输入值 + 常见凭据形状）
+    const intent = intentSummary(request.intent, request);
     const evidence = outcome.ok === true ? outcome.evidence : undefined;
     const verification = outcome.ok === true ? outcome.verification : undefined;
     const expectMatched = outcome.expectMatched;
@@ -324,7 +326,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       seq,
       at: now(),
       action: request.action,
-      ...(intentSummary(request.intent) === undefined ? {} : { intent: intentSummary(request.intent) }),
+      ...(intent === undefined ? {} : { intent }),
       args: redactRequestForAudit(request),
       ...(expect === null ? {} : { expect: expectationSummary(expect) }),
       ok: outcome.ok,

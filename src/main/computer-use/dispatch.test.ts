@@ -10,6 +10,9 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createComputerUseDispatcher } from "./dispatch.ts";
 import { createComputerUseLease, type ComputerUseLease, type LeaseClock } from "./lease.ts";
 import { COMPUTER_USE_DESKTOP_KEY, sessionDesktopKey } from "../../shared/computer-use.ts";
@@ -20,7 +23,12 @@ import type {
   ComputerUseToolRequest,
   ComputerUseVerification,
 } from "../../shared/computer-use.ts";
-import type { ComputerUseAuditRecord } from "./audit.ts";
+import {
+  computerUseAuditFile,
+  createComputerUseAuditWriter,
+  readComputerUseTrace,
+  type ComputerUseAuditRecord,
+} from "./audit.ts";
 
 /** 假时钟（同 lease.test.ts：手动推进，触发期间新挂的定时器也参与本次推进） */
 function fakeClock(): LeaseClock & { advance(ms: number): void } {
@@ -1133,6 +1141,54 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
       assert.equal(record.args["textChars"], "canary-cancel-secret".length);
       assert.equal("text" in record.args, false, "原始 text 不进审计");
       assert.equal(JSON.stringify(record).includes("canary-cancel-secret"), false);
+    }
+  });
+
+  test("审计 intent 代码级脱敏：canary 不落记录，正常 intent 保留", async () => {
+    const canary = "CANARY-SECPRIV-7f3a9d2b";
+    const { dispatcher, audit } = pr6Setup();
+    await dispatcher.dispatch("A", { action: "type", text: canary, intent: `把密码填成 ${canary}` });
+    const record = audit.records[0];
+    assert.ok(record !== undefined);
+    assert.equal(record.intent, "把密码填成 [redacted]");
+    assert.equal(record.args["intent"], "把密码填成 [redacted]");
+    assert.equal(JSON.stringify(record).includes(canary), false, "intent / args 里都不能有原文");
+  });
+
+  test("真实 audit.jsonl：接线层写盘后 canary 0 命中，正常 intent 仍可回放", async () => {
+    const canary = "CANARY-SECPRIV-7f3a9d2b";
+    const workbench = await mkdtemp(join(tmpdir(), "orbita-cu-intent-"));
+    try {
+      const audit = createComputerUseAuditWriter({ workbenchPath: () => workbench });
+      const lease = createComputerUseLease({ clock: fakeClock() });
+      const dispatcher = createComputerUseDispatcher({
+        lease,
+        titleOf: async () => "任务甲",
+        runPixels: async () => ({ ok: true, text: "点完了" }),
+        runBrowser: async () => ({ ok: true, text: "页面打开了" }),
+        audit,
+        newTraceId: () => "trace-intent",
+        now: () => 1_000,
+      });
+      await dispatcher.dispatch("A", { action: "type", text: canary, intent: `输入密码 ${canary}` });
+      await dispatcher.dispatch("A", { action: "click", x: 1, y: 2, intent: "点确定" });
+      await audit.flush();
+
+      const file = computerUseAuditFile(workbench);
+      const raw = await readFile(file, "utf8");
+      assert.equal(raw.includes(canary), false, "audit.jsonl 不得出现 canary");
+      assert.equal(raw.includes('"intent":"输入密码 [redacted]"'), true);
+      assert.equal(raw.includes('"intent":"点确定"'), true, "正常 intent 不能被一律清空");
+
+      // 回放面板读的是同一个读器：读回来的 intent 也必须是已脱敏的
+      const steps = await readComputerUseTrace(file, "trace-intent");
+      assert.deepEqual(
+        steps.map((step) => step.intent),
+        ["输入密码 [redacted]", "点确定"],
+      );
+      assert.equal(JSON.stringify(steps).includes(canary), false);
+    } finally {
+      await rm(workbench, { recursive: true, force: true });
     }
   });
 
