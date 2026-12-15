@@ -37,8 +37,22 @@ const SAMPLES: ReadonlyArray<{ source: string; raw: string }> = [
   { source: "Cdp.cs 沙箱里看不到这个文件", raw: "沙箱里看不到这个文件：C:\\orbita-out\\upload\\a.pdf（映射目录可能还没同步完，稍等重试）" },
   // Cdp.cs 浏览器额度
   { source: "Cdp.cs 浏览器名额定满", raw: "沙箱里同时最多 4 个浏览器，先 cdp-stop 一个再开新的（不用的实例在空闲 5 分钟后自动回收）" },
-  // WorkerHost.cs：通道挂了
-  { source: "WorkerHost.cs 通道意外退出", raw: "沙箱里的浏览器通道意外退出（0 没有回执），这个会话的下一条命令会自动重新拉起" },
+  // WorkerHost.cs：通道挂了（A5：页面已重置，必须重新 navigate）
+  {
+    source: "WorkerHost.cs 通道意外退出",
+    raw:
+      "沙箱里的浏览器通道意外退出（0 没有回执）：当前页面已重置，需要重新 sandbox_navigate 打开网址——" +
+      "旧页面和旧选择器都已失效，在重新 navigate 之前不要发送选择器命令；CDP 一直起不来时改用 " +
+      "computer_screenshot / computer_click 像素工具",
+  },
+  {
+    source: "宿主 browserNoPage（A5 页面已重置）",
+    raw:
+      "当前页面已重置（浏览器没有在运行，或刚被重建），需要重新 sandbox_navigate 打开网址。" +
+      "旧页面和旧选择器都已失效：在重新 navigate 之前不要发送 sandbox_observe / sandbox_extract / " +
+      "sandbox_click / sandbox_type 等选择器命令。如果 CDP 一直失败，改用 computer_screenshot / " +
+      "computer_click 像素工具。",
+  },
   // WorkerHost.cs / Cdp.cs：浏览器没在运行
   { source: "Cdp.cs 浏览器没有在运行", raw: "沙箱里的 Edge 没有在运行（或已经退出）" },
   // Uia.cs：控件树拿不到
@@ -54,6 +68,13 @@ const SAMPLES: ReadonlyArray<{ source: string; raw: string }> = [
   {
     source: "Program.cs 错误码 5",
     raw: "错误码 5 = 拒绝访问：系统拒绝了这次注入——沙箱会话可能还没就绪或已经失效，先截图确认沙箱状态，再决定重试还是重启沙箱",
+  },
+  // Cdp.cs：pending dialog 挡 switch（D11）
+  {
+    source: "Cdp.cs pending dialog 挡 switch",
+    raw:
+      "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它，" +
+      "再执行 cdp-tabs switch；当前会话与标签页保持不变",
   },
   // Program.cs：参数校验
   { source: "Program.cs button 非法", raw: "button 只能是 left / right / middle，收到：super" },

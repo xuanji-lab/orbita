@@ -27,6 +27,7 @@ import {
   BRIDGE_TCP_COOLDOWN_MS,
   bridgeTcpHello,
   COMPUTER_USE_CMD_DIR,
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseGuestCommands,
   computerUseGuestTimeoutMs,
@@ -34,8 +35,10 @@ import {
   parseComputerUseAdmission,
   parseComputerUseDelivery,
   parseComputerUseEvidence,
+  parseComputerUsePendingDialog,
   type ComputerUseCaptureInfo,
   type ComputerUseDelivery,
+  type ComputerUsePendingDialog,
   type ComputerUseClipboardReply,
   type ComputerUseDialogReply,
   type ComputerUseUiaActReply,
@@ -659,16 +662,28 @@ type Resp = Record<string, unknown>;
 export class GuestCommandRejected extends Error {
   readonly delivery: ComputerUseDelivery | undefined;
   /**
-   * 桥回执里的机器可读错误码（目前只有 `password-field`）。缺省 = 老桥 / 普通参数错误。
-   * 有了它，宿主不需要靠中文正则认密码拒绝，中英文案也不会漂。
+   * 桥回执里的机器可读错误码（`password-field` / `dialog-pending`）。缺省 = 老桥 / 普通参数错误。
+   * 有了它，宿主不需要靠中文正则认密码拒绝或 pending dialog，中英文案也不会漂。
    */
   readonly errorCode: string | undefined;
+  /** 桥声明这个失败之后会话仍可用（dialog-pending：先 sandbox_dialog 再重试） */
+  readonly recoverable: boolean;
+  /** dialog-pending 时桥附带的对话框事实（type / message / handled） */
+  readonly dialog: ComputerUsePendingDialog | undefined;
 
-  constructor(message: string, delivery: ComputerUseDelivery | undefined, errorCode?: string) {
+  constructor(
+    message: string,
+    delivery: ComputerUseDelivery | undefined,
+    errorCode?: string,
+    recoverable?: boolean,
+    dialog?: ComputerUsePendingDialog,
+  ) {
     super(message);
     this.name = "GuestCommandRejected";
     this.delivery = delivery;
     this.errorCode = errorCode;
+    this.recoverable = recoverable === true;
+    this.dialog = dialog;
   }
 }
 
@@ -686,6 +701,11 @@ function rejectionMessage(
   if (resp["errorCode"] === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
     if (raw !== undefined && raw !== "") console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
     return cuTexts().passwordFieldRefused;
+  }
+  if (resp["errorCode"] === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
+    if (raw !== undefined && raw !== "") console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
+    const dialog = parseComputerUsePendingDialog(resp["dialog"]);
+    return cuTexts().dialogPendingBlocked(dialog?.type ?? "dialog");
   }
   return raw === undefined ? cuTexts().bridgeNoReason : guestErrorText(raw, language);
 }
@@ -1404,6 +1424,8 @@ async function sendGuestCommandRaw(
         message,
         parseComputerUseDelivery(attempt.resp["delivery"]),
         typeof attempt.resp["errorCode"] === "string" ? attempt.resp["errorCode"] : undefined,
+        attempt.resp["recoverable"] === true,
+        parseComputerUsePendingDialog(attempt.resp["dialog"]),
       );
     }
     return {
@@ -1453,6 +1475,8 @@ async function sendGuestCommandRaw(
             message,
             parseComputerUseDelivery(resp["delivery"]),
             typeof resp["errorCode"] === "string" ? resp["errorCode"] : undefined,
+            resp["recoverable"] === true,
+            parseComputerUsePendingDialog(resp["dialog"]),
           );
         }
         return { resp, file: { cmdDir, baseName } };

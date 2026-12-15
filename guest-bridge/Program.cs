@@ -3160,14 +3160,43 @@ internal static class Program
     }
 
     /**
-     * 布尔字段：跳过空白后必须是字面量 true。`"dryRun": true` 与紧凑写法都吃；
-     * false / 缺失 / 别的类型一律 false（调用方都是「缺省 false」的开关）。
+     * 布尔字段。**兼容多种写法**（2026-12-12 真机 P1）：
+     *   - 裸字面量：true / false（大小写不敏感）、1 / 0；
+     *   - 字符串：\"true\" / \"false\" / \"1\" / \"0\" / \"yes\" / \"no\" / \"on\" / \"off\"（大小写不敏感）。
+     * 缺失 / 别的类型一律 false（调用方都是「缺省 false」的开关）；需要「缺失 = true」的
+     * 调用方先用 HasField 判存在。
+     *
+     * 为什么不再只认字面量 true：模型与服务端都可能把布尔写成字符串或 1/0，
+     * 只认 true 会让 `auto:false` 静默变成默认值（PR5 dialog 手动模式就是这么坏的）。
      */
     internal static bool ExtractBool(string json, string field)
     {
         int start = FieldValueStart(json, field);
-        if (start < 0 || start + 4 > json.Length) return false;
-        return string.CompareOrdinal(json, start, "true", 0, 4) == 0;
+        if (start < 0 || start >= json.Length) return false;
+        if (json[start] == '"')
+        {
+            int end = json.IndexOf('"', start + 1);
+            if (end < 0) return false;
+            return TruthyToken(json.Substring(start + 1, end - start - 1).Trim().ToLowerInvariant());
+        }
+        int wordEnd = start;
+        while (wordEnd < json.Length && !IsJsonSpace(json[wordEnd]) && json[wordEnd] != ','
+            && json[wordEnd] != '}' && json[wordEnd] != ']') wordEnd++;
+        string token = json.Substring(start, wordEnd - start).Trim().ToLowerInvariant();
+        return TruthyToken(token);
+    }
+
+    /** 布尔词的唯一判定表（自测直接验它） */
+    internal static bool TruthyToken(string token)
+    {
+        if (token == "true" || token == "1" || token == "yes" || token == "on") return true;
+        return false; // false / 0 / no / off / 不认识
+    }
+
+    /** 这个字段在不在（值本身不读）。用于「缺省 true」的开关。 */
+    internal static bool HasField(string json, string field)
+    {
+        return FieldValueStart(json, field) >= 0;
     }
 
 
@@ -3230,6 +3259,17 @@ internal static class Program
         CheckBool(failures, ref cases, "false", false, ExtractBool("{\"submit\": false}", "submit"));
         CheckBool(failures, ref cases, "缺失布尔", false, ExtractBool("{\"a\":\"b\"}", "nope"));
         CheckBool(failures, ref cases, "字符串里的 true 不算", false, ExtractBool("{\"text\":\"dryRun: true\"}", "dryRun"));
+        // PR5 P1：auto 这类布尔可能被写成 1/0 或字符串；false 必须读成 false，不能静默回落默认值
+        CheckBool(failures, ref cases, "裸 false（dialog auto）", false, ExtractBool("{\"perform\":\"policy\",\"auto\":false}", "auto"));
+        CheckBool(failures, ref cases, "裸 1 为真", true, ExtractBool("{\"auto\":1}", "auto"));
+        CheckBool(failures, ref cases, "裸 0 为假", false, ExtractBool("{\"auto\":0}", "auto"));
+        CheckBool(failures, ref cases, "字符串 \"false\" 为假", false, ExtractBool("{\"auto\":\"false\"}", "auto"));
+        CheckBool(failures, ref cases, "字符串 \"no\" 为假", false, ExtractBool("{\"auto\":\"no\"}", "auto"));
+        CheckBool(failures, ref cases, "字符串 \"ON\" 为真", true, ExtractBool("{\"auto\":\"ON\"}", "auto"));
+        CheckBool(failures, ref cases, "带空格裸 false", false, ExtractBool("{\"auto\": false}", "auto"));
+        CheckBool(failures, ref cases, "HasField: 存在 false", true, HasField("{\"auto\":false}", "auto"));
+        CheckBool(failures, ref cases, "HasField: 缺失", false, HasField("{\"a\":1}", "auto"));
+        CheckBool(failures, ref cases, "TruthyToken: yes/off", true, TruthyToken("yes") && !TruthyToken("off"));
 
         Console.WriteLine(BuildSelfTestJson(failures, cases));
         return failures.Count == 0 ? 0 : 1;
@@ -4062,12 +4102,59 @@ internal static class Program
         CheckTrue(failures, ref cases, "不是结构性错误：普通超时",
             !CdpSession.IsStructuralChannelError("CDP 命令超时（Page.enable，8000ms 内没有回执）"));
 
+        // ── D11：pending dialog 只挡当前 session 的页面命令，绝不吞 Target.attachedToTarget ──
+        CheckTrue(failures, ref cases, "pending dialog：手动模式挡住当前 session 的页面命令",
+            CdpSession.DialogBlocksSession(true, false, true, "S1", "S1"));
+        CheckTrue(failures, ref cases, "pending dialog：自动模式不算 pending（已被处理）",
+            !CdpSession.DialogBlocksSession(true, true, true, "S1", "S1"));
+        CheckTrue(failures, ref cases, "pending dialog：browser 级命令（session 空）永不挡",
+            !CdpSession.DialogBlocksSession(true, false, true, "S1", "")
+            && !CdpSession.DialogBlocksSession(true, false, true, "S1", null));
+        CheckTrue(failures, ref cases, "pending dialog：挡别的 session 不影响各自页面",
+            !CdpSession.DialogBlocksSession(true, false, true, "S1", "S2"));
+        CheckTrue(failures, ref cases, "pending dialog：没有对话框时不挡",
+            !CdpSession.DialogBlocksSession(false, false, true, "", "S1"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Runtime.evaluate / Input / Page.navigate 挡",
+            CdpSession.IsDialogBlockedMethod("Runtime.evaluate")
+            && CdpSession.IsDialogBlockedMethod("Input.dispatchMouseEvent")
+            && CdpSession.IsDialogBlockedMethod("Page.navigate"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Page.enable / bringToFront / handleJavaScriptDialog 放行",
+            !CdpSession.IsDialogBlockedMethod("Page.enable")
+            && !CdpSession.IsDialogBlockedMethod("Page.bringToFront")
+            && !CdpSession.IsDialogBlockedMethod("Page.handleJavaScriptDialog"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Target.* / Browser.* 放行（attachToTarget 不能再被短路）",
+            !CdpSession.IsDialogBlockedMethod("Target.attachToTarget")
+            && !CdpSession.IsDialogBlockedMethod("Target.getTargets")
+            && !CdpSession.IsDialogBlockedMethod("Browser.getVersion"));
+
         // 预算与 worker 的杀线：34s 预算 + 6s 收尾 < 40s 杀线（一个在 Cdp.cs，一个在 WorkerHost.cs）
         CheckTrue(failures, ref cases, "连接层预算 + 收尾余量不越过 worker 的 40s 杀线",
             CdpSession.ChannelBudgetMsForTest + 6000 <= 40000);
         // 导航超时那一轮的预算：12s（navigate 等回执）+ 18s（重启 + attach + 验过）< 40s
         CheckTrue(failures, ref cases, "导航超时 + 判死重启装得进 worker 的 40s 杀线",
             CdpSession.PageNavigateTimeoutMsForTest + CdpSession.RestartRoomMsForTest <= 40000);
+
+        // ── PR5：键名映射 / PDF 文件名闸门（纯函数，不启 Edge）──────────────────
+        string k, c;
+        int vk;
+        CdpSession.MapKey("enter", out k, out c, out vk);
+        CheckTrue(failures, ref cases, "MapKey: Enter → key/code/vk 都对",
+            k == "Enter" && c == "Enter" && vk == 13);
+        CdpSession.MapKey("arrowdown", out k, out c, out vk);
+        CheckTrue(failures, ref cases, "MapKey: ArrowDown", k == "ArrowDown" && vk == 40);
+        CdpSession.MapKey("f5", out k, out c, out vk);
+        CheckTrue(failures, ref cases, "MapKey: F5", k == "F5" && vk == 116);
+        CdpSession.MapKey("a", out k, out c, out vk);
+        CheckTrue(failures, ref cases, "MapKey: 字母 a → KeyA", k == "a" && c == "KeyA" && vk == 'A');
+        CdpSession.MapKey("1", out k, out c, out vk);
+        CheckTrue(failures, ref cases, "MapKey: 数字 1 → Digit1", k == "1" && c == "Digit1" && vk == '1');
+        CheckTrue(failures, ref cases, "CheckPdfName: 缺省补 .pdf", CdpSession.CheckPdfName(null) != null
+            && CdpSession.CheckPdfName(null).EndsWith(".pdf", StringComparison.Ordinal));
+        CheckTrue(failures, ref cases, "CheckPdfName: 不带扩展名自动补", CdpSession.CheckPdfName("report") == "report.pdf");
+        CheckTrue(failures, ref cases, "CheckPdfName: 路径分隔符拒", CdpSession.CheckPdfName(@"a\b.pdf") == null
+            && CdpSession.CheckPdfName("a/b.pdf") == null);
+        CheckTrue(failures, ref cases, "CheckPdfName: .. 拒", CdpSession.CheckPdfName("..evil.pdf") == null);
+        CheckTrue(failures, ref cases, "CheckPdfName: 保留字符拒", CdpSession.CheckPdfName("a:b.pdf") == null);
 
         // ── 导航分段计量（2026-10-25 真机：warm 导航总 2649ms，worker 回执自报 ms=343）────────
         // 分段日志的规矩：任一段 ≥ 200ms 或整条 ≥ 500ms 才打一行。快导航不能刷日志，

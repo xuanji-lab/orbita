@@ -1083,7 +1083,9 @@ void app.whenReady().then(async () => {
       // 为 null，闸门不拦（与改动前一致：那时 cdp 自己会回「沙箱没在跑」）。
       if (
         computerUse.capabilities()?.sandboxFiles === false &&
-        (request.action === "sandbox-upload" || request.action === "sandbox-download")
+        (request.action === "sandbox-upload" ||
+          request.action === "sandbox-download" ||
+          request.action === "sandbox-pdf")
       ) {
         return Promise.resolve({
           ok: false,
@@ -1100,7 +1102,12 @@ void app.whenReady().then(async () => {
      * 桥端取消（0.17.0）：写一枚 `out/cancel/<会话>.json`，桥会停止后续像素 chunk、
      * 杀掉该会话的 CDP worker 并回 cancelled。不 await 回执——宿主侧取消位不依赖它。
      */
-    cancelGuest: (sessionId) => computerUse.cancelGuest(sessionId),
+    cancelGuest: (sessionId) => {
+      // 桥端取消会杀掉该会话的 CDP worker（连带 Edge）：宿主同步记下页面已重置，
+      // 下一条非导航命令直接回「需要重新 sandbox_navigate」，不再对空页面发选择器命令。
+      cdp.noteCancelled(sessionId);
+      return computerUse.cancelGuest(sessionId);
+    },
   });
   /**
    * 急停热键（computer use PR4）：`Control+Alt+Shift+Escape`。沙箱窗口在前台时用户够不到
@@ -1983,6 +1990,7 @@ void app.whenReady().then(async () => {
       // 桌面键与这个会话的浏览器键一起放。硬上限标记也一并忘掉。
       computerUseLease.releaseSession(id);
       computerUseDispatch.forget(id);
+      cdp.forget(id);
       intentIngest.forget(id);
       memoryTurns.forget(id);
     },

@@ -23,7 +23,7 @@ const CJK = /[\u4e00-\u9fff]/;
 /** 网络错误码：这类 ASCII 串是「为什么打不开」的关键证据（networkFailureError 也要它），必须留着 */
 const NET_CODE = /\b(ERR_[A-Z_]+|net::ERR_[A-Z_]+)\b/;
 /** 提到「没有在运行」的说法：cdp.ts 的自愈判据靠它（英文侧认 `is not running`） */
-const NOT_RUNNING = /没有在运行|没有启动|通道起不来|通道意外退出|没有响应/;
+const NOT_RUNNING = /没有在运行|没有启动|页面已重置/;
 
 /**
  * 一个错误家族 → 英文那句话。`match` 只负责「认出来」，`en` 负责把话说完整。
@@ -158,19 +158,23 @@ const RULES: readonly Rule[] = [
     },
   },
 
-  // ── 通道 / 浏览器没起来 ─────────────────────────────────────────
+  // ── 通道 / 浏览器没起来 / 页面已重置 ─────────────────────────────
+  // 取消杀 worker、浏览器重建、或缓存发现会话已不在：统一指向「当前页面已重置，先重新 navigate」，
+  // 不再说「下一条命令会自动拉起」或「可以重试」——重试选择器只会打在空页面上。
   {
-    match: /浏览器通道起不来|把命令交给沙箱里的浏览器通道失败|浏览器通道意外退出|浏览器没有响应/,
-    en: () =>
-      "The sandbox browser's command channel is not usable right now (it is down or not answering). The next " +
-      "command starts a fresh channel automatically; you can retry, check the session with cdp-status, or fall " +
-      "back to the pixel tools (computer_screenshot / computer_click).",
+    match: /当前页面已重置|页面已重置|浏览器通道意外退出/,
+    en: () => computerUseUiTexts("en").browserNoPage,
   },
   {
     match: NOT_RUNNING,
+    en: () => computerUseUiTexts("en").browserNoPage,
+  },
+  {
+    match: /浏览器通道起不来|把命令交给沙箱里的浏览器通道失败|浏览器没有响应/,
     en: () =>
-      "The browser in the sandbox is not running (or has exited). It has been cleared from the host's cache; " +
-      "calling sandbox_navigate again starts a fresh one.",
+      "The sandbox browser's command channel is not usable right now (it is down or not answering). The current " +
+      "page may have been reset: call sandbox_navigate again before sending selector commands. You can also check " +
+      "the session with cdp-status, or fall back to the pixel tools (computer_screenshot / computer_click).",
   },
 
   // ── 超时 ────────────────────────────────────────────────────────
@@ -272,6 +276,46 @@ const RULES: readonly Rule[] = [
     en: () =>
       "That tab does not exist (or the operation name is wrong). List the tabs with sandbox_tabs first, then " +
       "switch to one of the indexes it returned.",
+  },
+  {
+    match: /未处理的 JS 对话框|先 cdp-dialog accept \/ dismiss/,
+    en: () =>
+      "This tab still has an open JavaScript dialog. Handle it first with sandbox_dialog (accept / dismiss / " +
+      "input), then retry; the current tab session is unchanged.",
+  },
+
+  // ── PR5：键盘 / 滚动 / 原生 select / 对话框 / PDF ───────────────
+  {
+    match: /cdp-key 需要|cdp-scroll 需要|cdp-select 需要|cdp-dialog 的 perform|cdp-click 的 button/,
+    en: () =>
+      "The sandbox rejected that browser command because an argument is missing or invalid. Use sandbox_key with " +
+      "a key name (Enter, Tab, Control+A …), sandbox_scroll with deltaY, sandbox_select with value / label / " +
+      "index, and sandbox_dialog with perform = accept / dismiss / input / policy. Check the tool description and retry.",
+  },
+  {
+    match: /PDF 目录必须是映射目录|建 PDF 目录失败|打印 PDF 失败|写 PDF 失败|fileName 只能是单纯文件名/,
+    en: () =>
+      "Printing the page to PDF failed. Keep the target inside the sandbox's mapped download folder (leave dir " +
+      "empty), use a plain fileName without path separators, and make sure the page has finished loading; then retry.",
+  },
+  {
+    match: /没有匹配到要选的那一项/,
+    en: () =>
+      "No option in that <select> matches the value / label / index you gave. Call sandbox_observe to see the " +
+      "options that exist, then retry with one of them.",
+  },
+  {
+    match: /重新加载失败/,
+    en: () =>
+      "Reloading the page failed. Call sandbox_observe to check the page is still there; if the browser is gone, " +
+      "sandbox_navigate the address again.",
+  },
+  {
+    match: /下载被浏览器取消|下载在 \d+ 秒内没有完成/,
+    en: () =>
+      "The download did not complete (cancelled, or still being written when the wait ended). Do not treat any " +
+      "partial file as the result: check the page state with sandbox_observe and retry the link, or download a " +
+      "smaller file.",
   },
 
   // ── 参数校验（兜底里最具体的一类）──────────────────────────────

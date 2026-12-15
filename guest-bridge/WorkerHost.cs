@@ -201,7 +201,7 @@ private const int ShotCopyWaitMs = 2000;
      *
      * 三条出口都是「给模型一句能照着做的话」：
      *   有回执 → 原样转交（宿主的协议没变）；
-     *   没回执且进程已退 → 崩了，下一条命令会自动重新拉起；
+     *   没回执且进程已退 → 崩了，页面已重置（下一条 navigate 会重新拉起浏览器）；
      *   没回执且进程还活着 → 卡住了，**杀掉**（连带它的 Edge），下一条命令重新拉起。
      */
     private static void CompleteInBackground(WorkerHandle worker, string command, string workerBase, string hostBaseName)
@@ -249,8 +249,9 @@ private const int ShotCopyWaitMs = 2000;
             Forget(worker.Key, worker.Pid);
             CleanupWorkerInfo(worker);
             Program.Log("CDP worker 已退出且没有回执：会话 " + worker.Key + "，pid " + worker.Pid + "，" + command);
-            WriteHostRespUnlessCancelled(hostBaseName, Fail("沙箱里的浏览器通道意外退出（" + command + " 没有回执），"
-                + "这个会话的下一条命令会自动重新拉起——可以用 cdp-status 确认会话状态，或改用像素工具"));
+            WriteHostRespUnlessCancelled(hostBaseName, Fail("沙箱里的浏览器通道意外退出（" + command + " 没有回执）："
+                + "当前页面已重置，需要重新 sandbox_navigate 打开网址——旧页面和旧选择器都已失效，"
+                + "在重新 navigate 之前不要发送选择器命令；CDP 一直起不来时改用 computer_screenshot / computer_click 像素工具"));
         }
         else
         {

@@ -257,6 +257,11 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
    * 中英一致，且**不回显任何输入内容**。
    */
   passwordFieldRefused: string;
+  /**
+   * 手动模式下还有 pending 的 JS 对话框（桥 errorCode=dialog-pending）：会话与当前标签页都还活着，
+   * 先 sandbox_dialog accept / dismiss / input，再重试刚才的操作。
+   */
+  dialogPendingBlocked(type: string): string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -441,8 +446,10 @@ const ZH: ComputerUseBaseTexts = {
     "先用 computer_screenshot 确认桌面状态，必要时重启沙箱",
 
   browserNoPage:
-    "沙箱里的浏览器还没有打开任何页面。先调用 sandbox_navigate 打开一个网址——它会把浏览器拉起来，" +
-    "之后 sandbox_observe / sandbox_click 才能用。CDP 起不来时再退回 computer_screenshot 像素工具",
+    "当前页面已重置（浏览器没有在运行，或刚被重建），需要重新 sandbox_navigate 打开网址。" +
+    "旧页面和旧选择器都已失效：在重新 navigate 之前不要发送 sandbox_observe / sandbox_extract / " +
+    "sandbox_click / sandbox_type 等选择器命令。如果 CDP 一直失败，改用 computer_screenshot / " +
+    "computer_click 像素工具。",
   browserUploadNotFound: (path) => `找不到要上传的文件：${path}`,
   browserUploadNotFile: (path) => `这不是一个文件：${path}`,
   browserUploadEmpty: (path) => `这个文件是空的（0 字节）：${path}`,
@@ -552,6 +559,9 @@ const ZH: ComputerUseBaseTexts = {
   passwordFieldRefused:
     "这个控件是密码框：沙箱已经拒绝输入，页面 / 控件内容没有任何改动。密码不应该由 agent 填写或读取；" +
     "请让用户自己输入，再继续后面的步骤。",
+  dialogPendingBlocked: (type) =>
+    `当前标签页还有一个未处理的 JS 对话框（${type}）：先调用 sandbox_dialog（accept / dismiss / input）` +
+    "处理它，再重试刚才的操作；当前会话与标签页保持不变。",
 };
 
 const EN: ComputerUseBaseTexts = {
@@ -732,9 +742,10 @@ const EN: ComputerUseBaseTexts = {
     "or resetting: take a computer_screenshot to check the desktop, and restart the sandbox if needed",
 
   browserNoPage:
-    "The sandbox browser has not opened any page yet. Call sandbox_navigate with a URL first — that starts the browser, " +
-    "and only then do sandbox_observe / sandbox_click work. If CDP cannot start, fall back to the pixel tools " +
-    "(computer_screenshot).",
+    "The current page has been reset (the browser is not running, or it was just rebuilt) — call sandbox_navigate " +
+    "again to reopen the URL. The old page and its selectors are gone: do not send selector commands " +
+    "(sandbox_observe / sandbox_extract / sandbox_click / sandbox_type) until you have navigated again. If CDP keeps " +
+    "failing, fall back to the pixel tools (computer_screenshot / computer_click).",
   browserUploadNotFound: (path) => `The file to upload was not found: ${path}`,
   browserUploadNotFile: (path) => `That is not a file: ${path}`,
   browserUploadEmpty: (path) => `That file is empty (0 bytes): ${path}`,
@@ -890,6 +901,9 @@ const EN: ComputerUseBaseTexts = {
   passwordFieldRefused:
     "That control is a password field: the sandbox refused to type into it and left the page / control " +
     "unchanged. An agent must not fill in or read passwords; ask the user to type it themselves, then continue.",
+  dialogPendingBlocked: (type) =>
+    `This tab still has an open JavaScript dialog (${type}). Handle it first with sandbox_dialog ` +
+    "(accept / dismiss / input), then retry; the current tab session is unchanged.",
 };
 
 /**

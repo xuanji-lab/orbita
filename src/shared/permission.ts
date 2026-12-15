@@ -101,10 +101,16 @@ export const COMPUTER_USE_WRITE_TIERS = {
      * 分类测试（computer-gate.test.ts）就是为了让下一次漏归类当场红。
      */
     "sandbox_tabs",
+    "sandbox_key",
+    "sandbox_reload",
+    "sandbox_scroll",
+    "sandbox_select",
+    "sandbox_dialog",
     "computer_uia",
+    "computer_window",
   ],
   /** 能把宿主的东西带进 / 带出沙箱：结果不随 VM 消失 */
-  escaping: ["sandbox_upload", "sandbox_download"],
+  escaping: ["sandbox_upload", "sandbox_download", "sandbox_pdf"],
 } as const;
 
 /** 沙箱内的写件（像素四件 + 网页导航 / 点击 / 打字 + UIA 动作） */

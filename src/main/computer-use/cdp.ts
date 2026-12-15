@@ -25,6 +25,7 @@ import {
   COMPUTER_USE_GUEST_DOWNLOAD_DIR,
   COMPUTER_USE_GUEST_UPLOAD_DIR,
   COMPUTER_USE_SHOT_MAX_WIDTH,
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseBrowserErrors,
   computerUseGuestCommands,
@@ -91,7 +92,17 @@ export interface CdpUploadGuard {
  * 从 2026-11-28 起跟界面语言走——所以两种语言的说法都要认，少一种就会在英文界面下
  * 丢掉「清缓存 + 重试一次」这条自愈路径（用户看到一条本可自愈的失败，模型还去换窗口名）。
  */
-const NOT_RUNNING_MARKERS = ["没有在运行", "没有启动", "is not running", "is not started"] as const;
+const NOT_RUNNING_MARKERS = [
+  "没有在运行",
+  "没有启动",
+  "通道意外退出",
+  "页面已重置",
+  "is not running",
+  "is not started",
+  "channel exited",
+  "page has been reset",
+  "page was reset",
+] as const;
 
 /**
  * `sandbox_upload` 的保守敏感名单：凭据 / 会话 / 私钥 / 应用配置文件名一律不许从宿主送进沙箱。
@@ -119,6 +130,12 @@ function isNotRunning(cause: unknown): boolean {
   return NOT_RUNNING_MARKERS.some((marker) => message.includes(marker));
 }
 
+/** 取消回执（桥端用户撤销那一轮）：不是页面错误，不该被当成「重新 navigate 就能恢复」。 */
+function isCancelledError(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return message.includes("撤销了这一轮") || message.includes("cancelled");
+}
+
 /**
  * 把底层失败翻成带下一步的人话（已经带了指引就不再叠一遍）。
  *
@@ -133,6 +150,20 @@ function browserFailure(cause: unknown): string {
   return /[.。！？!?]$/.test(message)
     ? `${message} ${cuTexts().cdpFallbackHint}`
     : `${message}. ${cuTexts().cdpFallbackHint}`;
+}
+
+/**
+ * 回执里带 `dialog` 时补一句（PR5）：页面弹过 alert / confirm / prompt，桥已按策略处理。
+ * 模型需要知道刚才那一���被框拦过——否则它看到的页面变化会莫名其妙。
+ */
+function dialogNote(resp: Record<string, unknown>): string {
+  const raw = resp["dialog"];
+  if (typeof raw !== "object" || raw === null) return "";
+  const record = raw as Record<string, unknown>;
+  const type = text(record["type"]);
+  if (type === "") return "";
+  if (record["handled"] === false) return cuTexts().rcptDialogPendingNote(type, text(record["message"]));
+  return cuTexts().rcptDialogAutoNote(type, text(record["message"]), text(record["action"]));
 }
 
 /**
@@ -164,6 +195,12 @@ export class CdpSession {
    * call() 清掉它重试一次——所以这里不需要任何生命周期钩子。
    */
   private readonly started = new Set<string>();
+  /**
+   * 页面已被（或可能已被）重置：取消杀 worker / 缓存自愈发现浏览器没在运行后再拉起的是一条空浏览器。
+   * 在重新 navigate 之前，非导航命令一律回「页面已重置、需要重新 navigate」——绝不对空页面重试选择器，
+   * 也不让模型以为旧页面还在。成功的 navigate、stopAll、forget 会清掉它。
+   */
+  private readonly pageReset = new Set<string>();
 
   /**
    * 桥这次实际用的浏览器（来自 cdp-start 的回执）。**只为“说清楚”用**：配了 Chrome 却回退
@@ -320,6 +357,7 @@ export class CdpSession {
 
   /** 要求这个会话已经打开过页面：任何非导航命令都先过这一关（不去替模型起一个 about:blank） */
   private async ensureOpen(session: string): Promise<void> {
+    if (this.pageReset.has(session)) throw new Error(cuTexts().browserNoPage);
     if (this.started.has(session)) return;
     const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
     if (!status.ok) throw new Error(status.error);
@@ -327,6 +365,9 @@ export class CdpSession {
       this.started.add(session);
       return;
     }
+    // 桥层不重拉：没有在跑的会话浏览器（例如取消 / 空闲回收之后），返回与其他路径完全一致的下一步。
+    this.started.delete(session);
+    this.pageReset.add(session);
     throw new Error(cuTexts().browserNoPage);
   }
 
@@ -339,7 +380,13 @@ export class CdpSession {
     const resp = await this.guest.guestCommandReply(command, { ...fields, session });
     // 失败也带上桥的档位 / 错误码：密码框拒绝是 refused，模型不该原样重试。
     if (!resp.ok) {
-      throw new GuestCommandRejected(resp.error, resp.delivery, resp.errorCode);
+      throw new GuestCommandRejected(
+        resp.error,
+        resp.delivery,
+        resp.errorCode,
+        resp.recoverable,
+        resp.dialog,
+      );
     }
     return resp.resp;
   }
@@ -358,17 +405,72 @@ export class CdpSession {
     mode: "nav" | "open",
   ): Promise<Record<string, unknown>> {
     const session = safeBrowserSessionId(sessionId);
-    if (mode === "nav") await this.ensureStarted(session);
-    else await this.ensureOpen(session);
+    if (mode === "nav") return await this.callNav(session, command, fields, true);
     try {
+      await this.ensureOpen(session);
       return await this.send(session, command, fields);
     } catch (cause: unknown) {
       if (!isNotRunning(cause)) throw cause;
+      // 非导航命令绝不自动重试到空页面（那会返回空正文/失败，模型可能继续发选择器）
       this.started.delete(session);
-      if (mode === "nav") await this.ensureStarted(session);
-      else await this.ensureOpen(session);
-      return await this.send(session, command, fields);
+      this.pageReset.add(session);
+      throw new Error(cuTexts().browserNoPage);
     }
+  }
+
+  /**
+   * 导航的一次尝试。取消后紧跟下一条 navigate 时，桥端 watcher 可能还在杀旧 worker：
+   * `cdp-status` / `cdp-nav` 都会报「通道意外退出」或「没有在运行」。允许重试一次（等杀线走完，
+   * 下次 status 看到 running=false 就会 cdp-start 拉起新浏览器）；再失败就给统一的页面重置文案。
+   */
+  private async callNav(
+    session: string,
+    command: ComputerUseGuestCommand,
+    fields: Record<string, unknown>,
+    allowRetry: boolean,
+  ): Promise<Record<string, unknown>> {
+    try {
+      await this.ensureStarted(session);
+      try {
+        const resp = await this.send(session, command, fields);
+        this.pageReset.delete(session);
+        return resp;
+      } catch (cause: unknown) {
+        if (!isNotRunning(cause)) {
+          // 浏览器响应了（例如导航落在错误页）：当前浏览器已有页面状态，不再算「重置待 navigate」
+          if (!isCancelledError(cause)) this.pageReset.delete(session);
+          throw cause;
+        }
+        throw cause;
+      }
+    } catch (cause: unknown) {
+      if (!isNotRunning(cause)) throw cause;
+      this.started.delete(session);
+      this.pageReset.add(session);
+      if (!allowRetry) throw new Error(cuTexts().browserNoPage);
+      // 取消 watcher 的杀线有 200ms 轮询节奏；等它把旧 worker 摘掉，避免重试又打到同一具尸体
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
+      return await this.callNav(session, command, fields, false);
+    }
+  }
+
+  /**
+   * 取消（撤销 / 急停）会通知桥杀掉该会话的 CDP worker（连带 Edge）——页面随之丢失。
+   * 宿主同步记下「页面已重置」：下一条非导航命令直接回统一的「当前页面已重置，需要重新
+   * sandbox_navigate」，不把空浏览器上的选择器命令发出去；下一条 navigate 会重新拉起并恢复。
+   */
+  noteCancelled(sessionId: string): void {
+    const session = safeBrowserSessionId(sessionId);
+    this.started.delete(session);
+    this.pageReset.add(session);
+  }
+
+  /** 会话删除 / 重开：忘掉页面重置标记（与 dispatch.forget 同一条清理纪律） */
+  forget(sessionId: string): void {
+    const session = safeBrowserSessionId(sessionId);
+    this.started.delete(session);
+    this.pageReset.delete(session);
+    this.browsers.delete(session);
   }
 
   /**
@@ -382,6 +484,7 @@ export class CdpSession {
   async stopAll(): Promise<void> {
     const sessions = [...this.started];
     this.started.clear();
+    this.pageReset.clear();
     this.browsers.clear();
     for (const session of sessions) {
       try {
@@ -405,7 +508,14 @@ export class CdpSession {
       session,
       maskLabel: computerUseMaskLabel(await this.languageNow()),
     });
-    if (!result.ok) throw new Error(result.error);
+    if (!result.ok) {
+      if (isNotRunning(result.error)) {
+        this.started.delete(session);
+        this.pageReset.add(session);
+        throw new Error(cuTexts().browserNoPage);
+      }
+      throw new Error(result.error);
+    }
     return { jpeg: result.jpeg, resp: result.resp };
   }
 
@@ -571,12 +681,13 @@ async function dispatchSandboxBrowserRequest(
         const ms = number(resp["ms"]);
         return {
           ok: true,
-          text: cuTexts().rcptNavOpened(
-            url === "" ? request.url : url,
-            title,
-            ms === undefined ? "" : `${ms} ms`,
-            warning,
-          ),
+          text:
+            cuTexts().rcptNavOpened(
+              url === "" ? request.url : url,
+              title,
+              ms === undefined ? "" : `${ms} ms`,
+              warning,
+            ) + dialogNote(resp),
         };
       }
       case "sandbox-observe": {
@@ -603,19 +714,24 @@ async function dispatchSandboxBrowserRequest(
         };
       }
       case "sandbox-click": {
-        const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, { selector: request.selector }, "open");
+        const fields: Record<string, unknown> = { selector: request.selector };
+        if (request.button !== undefined && request.button !== "left") fields["button"] = request.button;
+        if (request.double === true) fields["double"] = true;
+        if (request.hover === true) fields["hover"] = true;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, fields, "open");
         const tag = text(resp["tag"]);
         const label = text(resp["text"]);
+        const texts = cuTexts();
+        const action = text(resp["action"]);
+        const x = String(number(resp["x"]) ?? "?");
+        const y = String(number(resp["y"]) ?? "?");
+        const url = text(resp["url"]);
         return {
           ok: true,
-          text: cuTexts().rcptClickDone(
-            tag,
-            label,
-            request.selector,
-            String(number(resp["x"]) ?? "?"),
-            String(number(resp["y"]) ?? "?"),
-            text(resp["url"]),
-          ),
+          text:
+            (action === "" || action === "left"
+              ? texts.rcptClickDone(tag, label, request.selector, x, y, url)
+              : texts.rcptClickVariant(action, tag, label, request.selector, x, y, url)) + dialogNote(resp),
         };
       }
       case "sandbox-type": {
@@ -635,9 +751,26 @@ async function dispatchSandboxBrowserRequest(
         const chars = number(resp["chars"]) ?? request.text.length;
         const fieldChars = number(resp["fieldChars"]);
         const submitted = resp["submitted"] === true;
+        const texts = cuTexts();
+        // PR5（P0-5）：clear=true 时期望值就是请求的长度；读回一致才算证据。
+        // 只比长度不比内容——原文（登录页上就是密码）绝不进回执。
+        const expected = request.clear === false ? undefined : request.text.length;
+        const matches = expected !== undefined && fieldChars !== undefined && fieldChars === expected;
+        const mismatch = expected !== undefined && fieldChars !== undefined && fieldChars !== expected;
+        const delivery = matches ? "confirmed" : mismatch ? (submitted ? "unverifiable" : "suspected_noop") : undefined;
+        const evidence = matches ? { kind: "value" as const, detail: `fieldChars=${fieldChars}` } : undefined;
         return {
           ok: true,
-          text: cuTexts().rcptTypeDone(chars, request.selector, request.clear === false, fieldChars, submitted),
+          text:
+            texts.rcptTypeDone(chars, request.selector, request.clear === false, fieldChars, submitted) +
+            (matches
+              ? texts.rcptTypeConfirmed(fieldChars)
+              : mismatch
+                ? texts.rcptTypeMismatch(fieldChars, expected)
+                : "") +
+            dialogNote(resp),
+          ...(delivery === undefined ? {} : { delivery }),
+          ...(evidence === undefined ? {} : { evidence }),
         };
       }
       case "sandbox-extract": {
@@ -799,6 +932,145 @@ async function dispatchSandboxBrowserRequest(
             texts.rcptTabsFooter,
         };
       }
+      case "sandbox-key": {
+        const fields: Record<string, unknown> = { key: request.key };
+        if (request.repeat !== undefined && request.repeat > 1) fields["repeat"] = request.repeat;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpKey, fields, "open");
+        return {
+          ok: true,
+          text: cuTexts().rcptPageKeySent(text(resp["key"]) || request.key, number(resp["repeat"]) ?? 1) + dialogNote(resp),
+        };
+      }
+      case "sandbox-reload": {
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpReload,
+          request.ignoreCache === true ? { ignoreCache: true } : {},
+          "open",
+        );
+        const ms = number(resp["ms"]);
+        const warning = text(resp["warning"]);
+        return {
+          ok: true,
+          text:
+            cuTexts().rcptReloaded(ms === undefined ? "" : `${ms} ms`) +
+            (warning === "" ? "" : ` ${warning}`) +
+            dialogNote(resp),
+        };
+      }
+      case "sandbox-scroll": {
+        const fields: Record<string, unknown> = { deltaY: request.deltaY };
+        if (request.selector !== undefined) fields["selector"] = request.selector;
+        if (request.deltaX !== undefined) fields["deltaX"] = request.deltaX;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpScroll, fields, "open");
+        const where = text(resp["where"]);
+        return {
+          ok: true,
+          text:
+            cuTexts().rcptPageScrolled(
+              number(resp["deltaY"]) ?? request.deltaY,
+              where === "viewport" || where === "" ? cuTexts().rcptScrollViewport : where,
+            ) + dialogNote(resp),
+        };
+      }
+      case "sandbox-select": {
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpSelect,
+          {
+            selector: request.selector,
+            ...(request.value === undefined ? {} : { value: request.value }),
+            ...(request.label === undefined ? {} : { label: request.label }),
+            ...(request.index === undefined ? {} : { index: request.index }),
+          },
+          "open",
+        );
+        return {
+          ok: true,
+          text: cuTexts().rcptSelectDone(
+            request.selector,
+            text(resp["value"]),
+            text(resp["label"]),
+          ) + dialogNote(resp),
+        };
+      }
+      case "sandbox-dialog": {
+        const fields: Record<string, unknown> = { perform: request.perform };
+        if (request.text !== undefined) fields["text"] = request.text;
+        if (request.auto !== undefined) fields["auto"] = request.auto;
+        const resp = await cdp.call(session, computerUseGuestCommands.cdpDialog, fields, "open");
+        const perform = request.perform;
+        const texts = cuTexts();
+        if (perform === "policy") {
+          return { ok: true, text: texts.rcptDialogPolicy(resp["auto"] !== false) };
+        }
+        const open = resp["open"] === true;
+        const handled = resp["handled"] === true;
+        if (!open && !handled) {
+          const last = text(resp["lastType"]);
+          return {
+            ok: true,
+            text:
+              last === ""
+                ? texts.rcptDialogNone
+                : texts.rcptDialogHandled(last, text(resp["lastMessage"]), text(resp["lastAction"])),
+          };
+        }
+        return {
+          ok: true,
+          text: texts.rcptDialogHandled(
+            text(resp["type"]),
+            text(resp["message"]),
+            text(resp["action"]) === "" ? (perform === "dismiss" ? "dismiss" : "accept") : text(resp["action"]),
+          ),
+          ...(handled ? { delivery: "confirmed" as const } : {}),
+        };
+      }
+      case "sandbox-pdf": {
+        const target = await cdp.prepareDownload(request.dir);
+        const resp = await cdp.call(
+          session,
+          computerUseGuestCommands.cdpPdf,
+          {
+            dir: target.guestDir,
+            ...(request.fileName === undefined ? {} : { fileName: request.fileName }),
+            ...(request.landscape === true ? { landscape: true } : {}),
+            ...(request.printBackground === false ? { printBackground: false } : {}),
+          },
+          "open",
+        );
+        const name = text(resp["file"]);
+        const paths = await cdp.resolveDownloads(target.hostDir, name === "" ? [] : [name]);
+        const path = paths[0];
+        if (path === undefined) {
+          return {
+            ok: false,
+            error: cuTexts().rcptPdfMissing(target.hostDir),
+          };
+        }
+        // 文件可能还没同步到宿主（映射目录有延迟）：看不到就如实说，而不是把它判成“隔离”
+        let visible = false;
+        try { visible = (await stat(path)).isFile(); } catch { visible = false; }
+        if (!visible) {
+          return { ok: false, error: cuTexts().rcptPdfMissing(target.hostDir) };
+        }
+        // 与下载同一条宿主收尾：PDF 也是网页内容，照样打 MOTW（高风险 / 超限时离开不可用路径）
+        const quarantine = await applyDownloadQuarantine(path);
+        if (quarantine.action !== "allowed") {
+          return {
+            ok: false,
+            error: cuTexts().rcptDownloadQuarantined(
+              "sandbox_pdf",
+              `- ${quarantine.path}`,
+              cuTexts().rcptDownloadQuarantineReason(quarantine.reason ?? "high-risk-type"),
+            ),
+          };
+        }
+        return {
+          ok: true,
+          text: cuTexts().rcptPdfDone(quarantine.path, `${number(resp["bytes"]) ?? 0} bytes`),
+        };
+      }
       default:
         return {
           ok: false,
@@ -818,6 +1090,20 @@ async function dispatchSandboxBrowserRequest(
         error: cause.message,
         delivery: "refused",
         errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+      };
+    }
+    if (
+      cause instanceof GuestCommandRejected &&
+      cause.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE
+    ) {
+      // pending dialog 是可恢复错误：文案已经在 bridge-client 本地化成「先 sandbox_dialog」，
+      // 不再叠像素工具兜底；会话与当前标签页都还活着，结构化字段原样透传。
+      return {
+        ok: false,
+        error: cause.message,
+        errorCode: cause.errorCode,
+        ...(cause.recoverable ? { recoverable: true } : {}),
+        ...(cause.dialog === undefined ? {} : { dialog: cause.dialog }),
       };
     }
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;

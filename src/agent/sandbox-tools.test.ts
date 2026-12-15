@@ -8,7 +8,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
-import { SANDBOX_BROWSER_TOOL_NAMES, createSandboxBrowserTools } from "./sandbox-tools.ts";
+import { SANDBOX_BROWSER_TOOL_NAMES, SandboxToolError, createSandboxBrowserTools } from "./sandbox-tools.ts";
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
 import {
   COMPUTER_USE_CDP_TIMEOUT_MS,
@@ -55,10 +55,10 @@ const setup = (allowNetwork = true, networkControlled = true, uiLanguage: "zh" |
 };
 
 describe("sandbox_* 工具注册", () => {
-  test("十个工具一个不少，名字与导出清单一致", () => {
+  test("十六个工具一个不少，名字与导出清单一致", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...SANDBOX_BROWSER_TOOL_NAMES].sort());
-    assert.equal(SANDBOX_BROWSER_TOOL_NAMES.length, 10);
+    assert.equal(SANDBOX_BROWSER_TOOL_NAMES.length, 16);
   });
 
   test("只读桶：observe / extract / screenshot / wait 是读件；navigate / click / type / upload / download / tabs 是写件", () => {
@@ -72,6 +72,12 @@ describe("sandbox_* 工具注册", () => {
       "sandbox_upload",
       "sandbox_download",
       "sandbox_tabs",
+      "sandbox_key",
+      "sandbox_reload",
+      "sandbox_scroll",
+      "sandbox_select",
+      "sandbox_dialog",
+      "sandbox_pdf",
     ]) {
       assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes(name), false, name);
     }
@@ -236,6 +242,37 @@ describe("sandbox_* → computerUseRequest", () => {
       index: 2,
     });
     await assert.rejects(run("sandbox_tabs", { op: "close" }), /op must be/);
+  });
+
+  test("PR5：key / scroll / select / dialog / pdf 的参数映射与校验", async () => {
+    const { requestOf, run } = setup();
+    assert.deepEqual(await requestOf("sandbox_key", { key: "Control+A", repeat: 99 }), {
+      action: "sandbox-key",
+      key: "Control+A",
+      repeat: 20,
+    });
+    assert.deepEqual(await requestOf("sandbox_scroll", { selector: "#list", deltaY: -300 }), {
+      action: "sandbox-scroll",
+      selector: "#list",
+      deltaY: -300,
+    });
+    assert.deepEqual(await requestOf("sandbox_select", { selector: "#country", label: "China" }), {
+      action: "sandbox-select",
+      selector: "#country",
+      label: "China",
+    });
+    assert.deepEqual(await requestOf("sandbox_dialog", { perform: "input", text: "yes" }), {
+      action: "sandbox-dialog",
+      perform: "input",
+      text: "yes",
+    });
+    assert.deepEqual(await requestOf("sandbox_pdf", { fileName: "report" }), {
+      action: "sandbox-pdf",
+      fileName: "report",
+    });
+    await assert.rejects(run("sandbox_select", { selector: "#s" }), /value, label or index/);
+    await assert.rejects(run("sandbox_pdf", { fileName: "../evil.pdf" }), /plain file name/);
+    await assert.rejects(run("sandbox_dialog", { perform: "explode" }), /accept, dismiss, input or policy/);
   });
 
   test("失败回执翻成工具错误（pi 侧 throw），错误原话不吞", async () => {
@@ -406,5 +443,28 @@ describe("sandbox_* 写件的审计归属（inputOrigin）", () => {
       const result = await runWith(name, params);
       assert.equal(result.details, undefined, name);
     }
+  });
+});
+
+describe("sandbox_* 结构化失败透传", () => {
+  test("dialog-pending 的 errorCode / recoverable / dialog 挂到 SandboxToolError 上", async () => {
+    const { runWith } = setup();
+    const pending = runWith("sandbox_tabs", { op: "switch", index: 0 }, {
+      ok: false,
+      error:
+        "This tab still has an open JavaScript dialog (alert). Handle it first with sandbox_dialog " +
+        "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+      errorCode: "dialog-pending",
+      recoverable: true,
+      dialog: { type: "alert", message: "ALERT-CANARY-1", handled: false },
+    });
+    await assert.rejects(pending, (cause: unknown) => {
+      assert.ok(cause instanceof SandboxToolError);
+      assert.equal(cause.errorCode, "dialog-pending");
+      assert.equal(cause.recoverable, true);
+      assert.deepEqual(cause.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
+      assert.match(cause.message, /sandbox_dialog/);
+      return true;
+    });
   });
 });
