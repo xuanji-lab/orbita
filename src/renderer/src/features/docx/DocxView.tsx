@@ -43,6 +43,7 @@ import { buildReviewRows, rowNeedsContext, type DocxChangeRow } from "./docx-rev
 import { DocxReviewBar } from "./DocxReviewBar.tsx";
 import { DocxCommentsBar } from "./DocxCommentsBar.tsx";
 import {
+  commentBaseForSubmit,
   commentDraftToComment,
   commentRows,
   nextCommentId,
@@ -359,6 +360,14 @@ function DocxSurface(props: {
    * 只有用户**自己新建**一条时，才带着一份完整的数组切到受控（见 submitComment）。
    */
   const [comments, setComments] = useState<Comment[]>([]);
+  /**
+   * 引擎回报过的**整份**批注数组（`null` = 本份文档还没回报过全量）。
+   * 新建批注时以它做基底；没有它时绝不能拿本地空数组当全量（见 docx-comments.ts
+   * 的 `commentBaseForSubmit`）。受控模式下我们自己新增的那条也要同步写回来。
+   */
+  const commentsFullRef = useRef<Comment[] | null>(null);
+  /** 新建批注提交在途：等全量 / 等写 mark 时禁用重复提交，避免同一条加两遍 */
+  const commentSubmitRef = useRef(false);
   /** 是否已切到受控 comments（用户本会话里加过批注） */
   const [controlComments, setControlComments] = useState(false);
   const [commentAnchors, setCommentAnchors] = useState<CommentAnchorLike[]>([]);
@@ -1249,6 +1258,8 @@ function DocxSurface(props: {
    * 都会用一份内容相同的新数组让本组件重渲染一轮。
    */
   const onCommentsChange = useCallback((next: Comment[]) => {
+    // 引擎回报的就是此刻的全量：记下来给 submitComment 做基底（受控模式下也走这里）
+    commentsFullRef.current = next;
     setComments((prev) => (sameComments(prev, next) ? prev : next));
   }, []);
   const commentRowsView = useMemo(
@@ -1342,46 +1353,90 @@ function DocxSurface(props: {
     setCommentNote(null);
   };
 
+  /** 等批注全量的轮询：6 × 100 ms 还没到就按「未就绪」拒绝，不拿空数组当全量 */
+  const COMMENT_READY_WAIT_MS = 100;
+  const COMMENT_READY_ROUNDS = 6;
+
+  /**
+   * 当前能当作基底的整份批注数组；`null` = 有既有批注但全量还没到。
+   * `getCommentAnchors()` 由引擎从活文档读：有锚点却没拿到元数据，就不能提交。
+   */
+  const readCommentBase = (): Comment[] | null =>
+    commentBaseForSubmit({
+      snapshot: commentsFullRef.current,
+      live: editorRef.current?.getDocument()?.package.document.comments,
+      anchorCount: editorRef.current?.getCommentAnchors().length ?? 0,
+    });
+
   /**
    * 提交批注：校验选区仍指向同一段文字 → 把 mark 写进活文档 → 追加同 id 的元数据。
    * 两步必须同 id：mark 是锚点，元数据是作者 / 时间 / 正文（见 docx-comments.ts 顶注释）。
+   *
+   * **全量未就绪时延后 / 拒绝**：打开后引擎要过一拍才把既有批注回报过来。此时直接
+   * 用空数组当基底，保存时会把旧批注全部覆盖掉。所以先等几拍（最多 600 ms），
+   * 还拿不到全量就保持原样并提示；绝不拿空数组提交。
    */
   const submitComment = (): void => {
-    if (commentDraft === null) return;
-    const view = getView();
-    const body = commentText.trim();
-    if (view === null || body === "") {
-      setCommentNote(t.docx.commentWriteFailed);
-      return;
-    }
-    const current = view.state.doc.textBetween(commentDraft.from, commentDraft.to, "\n");
-    if (!sameCommentQuote(current, commentDraft.quote)) {
-      setCommentNote(t.docx.commentStaleSelection);
-      return;
-    }
-    // 新建这条要连元数据一起落进去：切到受控 comments，数组必须**完整**（含文档里
-    // 已有的那几条）。以 controller 的文档为准——它是引擎此刻真正拥有的全量。
-    const owned = editorRef.current?.getEditor()?.getDocument()?.package.document.comments ?? comments;
-    const id = nextCommentId(owned);
-    try {
-      view.dispatch(
-        view.state.tr.setSelection(TextSelection.create(view.state.doc, commentDraft.from, commentDraft.to)),
-      );
-    } catch {
-      setCommentNote(t.docx.commentStaleSelection);
-      return;
-    }
-    if (!addCommentMark(id)(view.state, view.dispatch)) {
-      setCommentNote(t.docx.commentWriteFailed);
-      return;
-    }
-    setComments([...owned, commentDraftToComment(body, docxAuthor, id, new Date().toISOString())]);
-    setControlComments(true);
-    setCommentDraft(null);
-    setCommentText("");
-    setCommentNote(t.docx.commentAdded);
-    refreshCommentAnchors();
-    view.focus();
+    if (commentDraft === null || commentSubmitRef.current) return;
+    commentSubmitRef.current = true;
+    void (async () => {
+      try {
+        const body = commentText.trim();
+        if (body === "") {
+          setCommentNote(t.docx.commentWriteFailed);
+          return;
+        }
+        // 引擎回报 / 当前文档 / 锚点三处取证：只有能证明「这就是全量」才拿得到数组。
+        // 快照还没到时**先等一拍再读**：零批注的文档不会触发 onCommentsChange，
+        // 而「有批注但锚点不在活节点上」的文档从锚点看不出差别——100 ms 足够让
+        // 引擎把载入通知发出来，避免把这两种情形当成「本来就没有批注」。
+        let base: Comment[] | null = commentsFullRef.current !== null ? readCommentBase() : null;
+        for (let round = 0; base === null && round < COMMENT_READY_ROUNDS; round += 1) {
+          await sleep(COMMENT_READY_WAIT_MS);
+          base = readCommentBase();
+        }
+        if (base === null) {
+          setCommentNote(t.docx.commentNotReady);
+          return;
+        }
+        const view = getView();
+        if (view === null) {
+          setCommentNote(t.docx.commentWriteFailed);
+          return;
+        }
+        // 等待期间用户可能改了选中的文字：以提交这一刻的文档复核
+        const current = view.state.doc.textBetween(commentDraft.from, commentDraft.to, "\n");
+        if (!sameCommentQuote(current, commentDraft.quote)) {
+          setCommentNote(t.docx.commentStaleSelection);
+          return;
+        }
+        const id = nextCommentId(base);
+        try {
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, commentDraft.from, commentDraft.to)),
+          );
+        } catch {
+          setCommentNote(t.docx.commentStaleSelection);
+          return;
+        }
+        if (!addCommentMark(id)(view.state, view.dispatch)) {
+          setCommentNote(t.docx.commentWriteFailed);
+          return;
+        }
+        const next = [...base, commentDraftToComment(body, docxAuthor, id, new Date().toISOString())];
+        // 受控数组与「全量快照」同步推进：下一次新增以这份为准，不会把刚加的丢掉
+        commentsFullRef.current = next;
+        setComments(next);
+        setControlComments(true);
+        setCommentDraft(null);
+        setCommentText("");
+        setCommentNote(t.docx.commentAdded);
+        refreshCommentAnchors();
+        view.focus();
+      } finally {
+        commentSubmitRef.current = false;
+      }
+    })();
   };
 
   /** 点批注行：用引擎的 passage 高亮跳到锚点；锚点没了就明说，不假装跳了 */

@@ -163,6 +163,29 @@ export function sameComments(left: readonly Comment[], right: readonly Comment[]
   return true;
 }
 
+/**
+ * 新建批注时的「基底数组」：只有拿到**全量**才返回，拿不到就返回 `null`（拒绝提交）。
+ *
+ * 为什么需要它：新增批注必须切到受控 comments（见本文件顶注释），而受控数组会整份
+ * 替换引擎里的批注元数据——如果打开后引擎还没回报全量、我们拿空数组当基底，保存时
+ * 就把文件里原有的批注全部覆盖掉了（2026-12 验收复现）。所以：
+ * - `snapshot`：引擎回报过的整份数组（受控模式下也包含我们自己刚加的那条）；
+ * - `live`：引擎当前文档里的数组。**只有非空时才能当全量**：空数组分不清「这份文档
+ *   本来没有批注」与「还没加载完」，不能用来证明任何事；
+ * - 一个批注锚点都没有 = 这份文档确实没有批注，空数组就是全量；
+ * - 有锚点却拿不到上面两份 → `null`，调用方保持原地不动并提示稍后再试。
+ */
+export function commentBaseForSubmit(input: {
+  snapshot: readonly Comment[] | null;
+  live: readonly Comment[] | null | undefined;
+  anchorCount: number;
+}): Comment[] | null {
+  if (input.snapshot !== null) return [...input.snapshot];
+  if (input.live !== null && input.live !== undefined && input.live.length > 0) return [...input.live];
+  if (input.anchorCount === 0) return [];
+  return null;
+}
+
 /** 下一个可用的批注 id：现有最大 id + 1（引擎的 id 从 0 起，负数留给待定标记） */
 export function nextCommentId(comments: readonly Pick<Comment, "id">[]): number {
   let max = -1;

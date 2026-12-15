@@ -4147,6 +4147,7 @@ export const en = {
     commentAdded: "Comment added.",
     commentStaleSelection: "The selected text changed — select the sentence you want to annotate again.",
     commentWriteFailed: "This comment wasn't written (the editor is still loading).",
+    commentNotReady: "Existing comments are still loading — try again in a moment so they aren't overwritten.",
     commentAuthor: "Me",
   },
 

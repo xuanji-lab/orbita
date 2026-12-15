@@ -11,6 +11,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Comment } from "@stll/folio-core/types/document";
 import {
+  commentBaseForSubmit,
   commentBodyText,
   commentDraftToComment,
   commentRows,
@@ -232,5 +233,38 @@ describe("新建批注", () => {
       ]),
       false,
     );
+  });
+});
+
+describe("新建批注的基底：全量未就绪时拒绝提交", () => {
+  const existing = [
+    commentDraftToComment("既有批注", "张三", 0, "2026-11-20T09:30:00Z"),
+    commentDraftToComment("另一条", "李四", 1, "2026-11-21T09:30:00Z"),
+  ];
+
+  it("引擎回报过的快照就是全量：原样拿来做基底（新批注后面追加）", () => {
+    const base = commentBaseForSubmit({ snapshot: existing, live: undefined, anchorCount: 2 });
+    assert.notEqual(base, null);
+    assert.deepEqual(base, existing);
+  });
+
+  it("快照为空数组也算已加载（这份文档确实没有批注）", () => {
+    assert.deepEqual(commentBaseForSubmit({ snapshot: [], live: undefined, anchorCount: 0 }), []);
+  });
+
+  it("没有快照但引擎当前文档里有非空数组：它就是全量", () => {
+    const base = commentBaseForSubmit({ snapshot: null, live: existing, anchorCount: 2 });
+    assert.deepEqual(base, existing);
+  });
+
+  it("有锚点却拿不到任何全量：返回 null（绝不用空数组覆盖旧批注）", () => {
+    assert.equal(commentBaseForSubmit({ snapshot: null, live: undefined, anchorCount: 2 }), null);
+    assert.equal(commentBaseForSubmit({ snapshot: null, live: [], anchorCount: 2 }), null);
+    assert.equal(commentBaseForSubmit({ snapshot: null, live: null, anchorCount: 2 }), null);
+  });
+
+  it("一个锚点都没有：空数组就是全量（新文档第一次加批注不该被拦）", () => {
+    assert.deepEqual(commentBaseForSubmit({ snapshot: null, live: [], anchorCount: 0 }), []);
+    assert.deepEqual(commentBaseForSubmit({ snapshot: null, live: undefined, anchorCount: 0 }), []);
   });
 });
