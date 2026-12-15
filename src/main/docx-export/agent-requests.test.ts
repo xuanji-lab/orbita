@@ -5,12 +5,13 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyDocxExportRequest, type DocxExportSettings } from "./agent-requests.ts";
-import type { DocxExportOptions, DocxExporter } from "./export.ts";
-import type { DocxExportOutcome } from "../../shared/docx-export.ts";
+import { createDocxExporter } from "./export.ts";
+import type { DocxExportOptions, DocxExporter, PandocRunResult } from "./export.ts";
+import type { DocxExportOutcome, PandocProbeResult } from "../../shared/docx-export.ts";
 
 function fakeExporter(): { exporter: Pick<DocxExporter, "export">; calls: DocxExportOptions[] } {
   const calls: DocxExportOptions[] = [];
@@ -94,6 +95,8 @@ describe("导出请求授权", () => {
       assert.equal(calls.length, 1);
       assert.equal(calls[0]?.sourcePath, join(root, "paper.md"));
       assert.equal(calls[0]?.outPath, join(root, "out", "paper.docx"));
+      // 资源边界用 realpath 后的授权根：pandoc 会照源里的引用读盘
+      assert.deepEqual(calls[0]?.resourceRoots, [root]);
     } finally {
       await cleanup();
     }
@@ -133,8 +136,7 @@ describe("导出请求授权", () => {
     }
   });
 
-  test("源在授权目录外 → 拒绝（symlink realpath 之后判）", async () => {
-    const { root, other, cleanup } = await roots();
+  test("源在授权目录外 → 拒绝（symlink realpath 之后判）", async () => {    const { root, other, cleanup } = await roots();
     try {
       await writeFile(join(other, "secret.md"), "secret");
       const { exporter, calls } = fakeExporter();
@@ -240,6 +242,180 @@ describe("导出请求授权", () => {
       });
       assert.equal(second.ok, false);
       if (!second.ok) assert.equal(second.code, "template-invalid");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("源里的 ../ 资源越出授权根 → 授权层拿到结构化拒绝，pandoc 未启动", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      const docs = join(root, "docs");
+      await mkdir(docs);
+      await writeFile(join(docs, "paper.md"), "![x](../../secret.png)\n");
+      const pandocCalls: string[] = [];
+      const probe: PandocProbeResult = {
+        ok: true,
+        path: "pandoc",
+        version: { major: 3, minor: 12, patch: 1 },
+        versionText: "3.12.1",
+        supported: true,
+        minVersion: "3.10.2",
+        recommendedVersion: "3.12.1",
+        message: "pandoc 3.12.1",
+        searched: [],
+      };
+      const exporter = createDocxExporter({
+        probe: async () => probe,
+        runPandoc: async (): Promise<PandocRunResult> => {
+          pandocCalls.push("run");
+          return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+        },
+        printReference: async () => null,
+        cacheDir: join(root, "cache"),
+      });
+
+      const outcome = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), {
+        sessionId: "s",
+        request: { source: "docs/paper.md", out: "paper.docx" },
+      });
+      assert.equal(outcome.ok, false);
+      if (outcome.ok) return;
+      assert.equal(outcome.code, "resource-outside-workspace");
+      assert.equal(outcome.resources?.[0]?.source, "markdown-image");
+      assert.equal(outcome.resources?.[0]?.ref, "![x](../../secret.png)");
+      assert.equal(pandocCalls.length, 0);
+      assert.equal(await readFile(join(root, "paper.docx")).catch(() => null), null);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("被 include 的子文件里的根外绝对图片 → 授权层同样拒绝，pandoc 未启动", async () => {
+    const { root, other, cleanup } = await roots();
+    try {
+      const docs = join(root, "docs");
+      await mkdir(join(docs, "chapters"), { recursive: true });
+      await writeFile(join(docs, "main.tex"), "\\input{chapters/ch}\n");
+      await writeFile(join(docs, "chapters", "ch.tex"), `\\includegraphics{${join(other, "secret.png")}}\n`);
+      const pandocCalls: string[] = [];
+      const probe: PandocProbeResult = {
+        ok: true,
+        path: "pandoc",
+        version: { major: 3, minor: 12, patch: 1 },
+        versionText: "3.12.1",
+        supported: true,
+        minVersion: "3.10.2",
+        recommendedVersion: "3.12.1",
+        message: "pandoc 3.12.1",
+        searched: [],
+      };
+      const exporter = createDocxExporter({
+        probe: async () => probe,
+        runPandoc: async (): Promise<PandocRunResult> => {
+          pandocCalls.push("run");
+          return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+        },
+        printReference: async () => null,
+        cacheDir: join(root, "cache"),
+      });
+
+      const outcome = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), {
+        sessionId: "s",
+        request: { source: "docs/main.tex", out: "paper.docx" },
+      });
+      assert.equal(outcome.ok, false);
+      if (outcome.ok) return;
+      assert.equal(outcome.code, "resource-outside-workspace");
+      assert.equal(outcome.resources?.[0]?.source, "latex-includegraphics");
+      assert.equal(outcome.resources?.[0]?.path, join(other, "secret.png"));
+      assert.equal(pandocCalls.length, 0);
+      assert.equal(await readFile(join(root, "paper.docx")).catch(() => null), null);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("agent 入口的 file: 相对图片 URI → 同样在 spawn 前拒（pandoc 会嵌根外图）", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      const docs = join(root, "docs");
+      await mkdir(docs);
+      await writeFile(join(docs, "paper.md"), "![x](file:../../outside/secret.png)\n");
+      const pandocCalls: string[] = [];
+      const exporter = createDocxExporter({
+        probe: async () => ({
+          ok: true,
+          path: "pandoc",
+          version: { major: 3, minor: 12, patch: 1 },
+          versionText: "3.12.1",
+          supported: true,
+          minVersion: "3.10.2",
+          recommendedVersion: "3.12.1",
+          message: "pandoc 3.12.1",
+          searched: [],
+        }),
+        runPandoc: async (): Promise<PandocRunResult> => {
+          pandocCalls.push("run");
+          return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+        },
+        printReference: async () => null,
+        cacheDir: join(root, "cache"),
+      });
+
+      const outcome = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), {
+        sessionId: "s",
+        request: { source: "docs/paper.md", out: "paper.docx" },
+      });
+      assert.equal(outcome.ok, false);
+      if (outcome.ok) return;
+      assert.equal(outcome.code, "resource-outside-workspace");
+      assert.equal(outcome.resources?.[0]?.source, "markdown-image");
+      assert.equal(pandocCalls.length, 0);
+      assert.equal(await readFile(join(root, "paper.docx")).catch(() => null), null);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("agent 入口的循环 include → 立即 latex-include-cycle，pandoc 未启动", async () => {
+    const { root, cleanup } = await roots();
+    try {
+      const docs = join(root, "docs");
+      await mkdir(docs);
+      await writeFile(join(docs, "main.tex"), "\\input{a}\n");
+      await writeFile(join(docs, "a.tex"), "A \\input{b}\n");
+      await writeFile(join(docs, "b.tex"), "B \\input{a}\n");
+      const pandocCalls: string[] = [];
+      const exporter = createDocxExporter({
+        probe: async () => ({
+          ok: true,
+          path: "pandoc",
+          version: { major: 3, minor: 12, patch: 1 },
+          versionText: "3.12.1",
+          supported: true,
+          minVersion: "3.10.2",
+          recommendedVersion: "3.12.1",
+          message: "pandoc 3.12.1",
+          searched: [],
+        }),
+        runPandoc: async (): Promise<PandocRunResult> => {
+          pandocCalls.push("run");
+          return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+        },
+        printReference: async () => null,
+        cacheDir: join(root, "cache"),
+      });
+
+      const outcome = await applyDocxExportRequest(exporter, sessions(root), workspaces, settings(), {
+        sessionId: "s",
+        request: { source: "docs/main.tex", out: "paper.docx" },
+      });
+      assert.equal(outcome.ok, false);
+      if (outcome.ok) return;
+      assert.equal(outcome.code, "resource-outside-workspace");
+      assert.equal(outcome.resources?.[0]?.source, "latex-include-cycle");
+      assert.equal(pandocCalls.length, 0);
     } finally {
       await cleanup();
     }

@@ -4,9 +4,9 @@
  */
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import JSZip from "jszip";
 import { createDocxExporter, parsePandocWarnings, isMathWarning, type DocxExportDeps, type PandocRunResult } from "./export.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
@@ -288,5 +288,274 @@ describe("导出", () => {
     });
     assert.equal(wrong.ok, false);
     if (!wrong.ok) assert.equal(wrong.code, "out-of-scope");
+  });
+});
+
+describe("资源边界（授权根外不读不嵌）", () => {
+  test("Markdown 的 ../ 资源越出授权根：spawn 前拒，目标一个字节不动", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const source = join(docs, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, "![x](../../secret.png)\n");
+    await writeFile(out, "OLD CONTENT");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: out,
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "markdown-image");
+    assert.equal(result.resources?.[0]?.ref, "![x](../../secret.png)");
+    assert.equal(result.resources?.[0]?.path, resolve(dirname(h.dir), "secret.png"));
+    assert.equal(h.calls.length, 0);
+    assert.equal(await readFile(out, "utf8"), "OLD CONTENT");
+    assert.deepEqual(
+      (await readdir(h.dir)).filter((name) => name.includes(".tmp.docx")),
+      [],
+    );
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("LaTeX 的 \\includegraphics 越出授权根：同样在 spawn 前拒", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const source = join(docs, "paper.tex");
+    await writeFile(source, "\\includegraphics{../../secret.png}\n");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "latex-includegraphics");
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("根外绝对路径资源：拒绝且不读", async () => {
+    const h = await harness({});
+    const outsideDir = await mkdtemp(join(tmpdir(), "orbita-docx-outside-"));
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const secret = join(outsideDir, "secret.png");
+    await writeFile(secret, "PNG");
+    const source = join(docs, "paper.md");
+    await writeFile(source, `![x](${secret})\n`);
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.path, secret);
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
+    await rm(outsideDir, { recursive: true, force: true });
+  });
+
+  test("根内图片与 .bib 正常导出；根内缺失资源仍交给 pandoc", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(join(docs, "figs"), { recursive: true });
+    await writeFile(join(docs, "figs", "a.png"), "PNG");
+    await writeFile(join(docs, "refs.bib"), "@book{x, title={T}}");
+    const source = join(docs, "paper.md");
+    await writeFile(
+      source,
+      "---\nbibliography: refs.bib\n---\n\n![a](figs/a.png)\n\n![missing](figs/missing.png)\n\n[@x]\n",
+    );
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(h.calls.length, 1);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("子文件里的越界图片：主源只是 \\input，同样 spawn 前拒", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(join(docs, "chapters"), { recursive: true });
+    await writeFile(join(docs, "main.tex"), "\\input{chapters/ch}\n");
+    await writeFile(join(docs, "chapters", "ch.tex"), "\\includegraphics{../../secret.png}\n");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(out, "OLD CONTENT");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: join(docs, "main.tex"),
+      outPath: out,
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "latex-includegraphics");
+    assert.equal(result.resources?.[0]?.path, resolve(dirname(h.dir), "secret.png"));
+    assert.equal(h.calls.length, 0);
+    assert.equal(await readFile(out, "utf8"), "OLD CONTENT");
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("\\graphicspath 指向根外：同样 spawn 前拒（pandoc 会按它读图）", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const source = join(docs, "paper.tex");
+    await writeFile(source, "\\graphicspath{{../../../}}\n\\includegraphics{secret.png}\n");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: source,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "latex-graphicspath");
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("正常嵌套 include + 根内图片：照常导出", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(join(docs, "chapters"), { recursive: true });
+    await mkdir(join(docs, "figs"), { recursive: true });
+    await writeFile(join(docs, "figs", "a.png"), "PNG");
+    await writeFile(join(docs, "main.tex"), "\\input{chapters/ch}\n");
+    await writeFile(join(docs, "chapters", "ch.tex"), "\\includegraphics{figs/a.png}\n");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: join(docs, "main.tex"),
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(h.calls.length, 1);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("Markdown 的 file: 相对 URI 越界：spawn 前拒，pandoc 没被启动", async () => {
+    for (const source of [
+      "![x](file:../../secret.png)\n",
+      "![x](<file:../../secret.png>)\n",
+      "![x](file:%2e%2e/%2e%2e/secret.png)\n",
+    ]) {
+      const h = await harness({});
+      const docs = join(h.dir, "docs");
+      await mkdir(docs, { recursive: true });
+      const path = join(docs, "paper.md");
+      await writeFile(path, source);
+      const out = join(h.dir, "paper.docx");
+      await writeFile(out, "OLD CONTENT");
+
+      const result = await createDocxExporter(h.deps).export({
+        sourcePath: path,
+        outPath: out,
+        templateMode: "project",
+        resourceRoots: [h.dir],
+      });
+      assert.equal(result.ok, false, source);
+      if (result.ok) return;
+      assert.equal(result.code, "resource-outside-workspace", source);
+      assert.equal(result.resources?.[0]?.source, "markdown-image", source);
+      assert.equal(result.resources?.[0]?.path, resolve(dirname(h.dir), "secret.png"), source);
+      assert.equal(h.calls.length, 0, source);
+      assert.equal(await readFile(out, "utf8"), "OLD CONTENT");
+      await rm(h.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("LaTeX 的 file: 相对图片越界：spawn 前拒", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const path = join(docs, "paper.tex");
+    await writeFile(path, "\\includegraphics{file:../../secret.png}\n");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: path,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "latex-includegraphics");
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("YAML 的 csl / citation-abbreviations 指向根外：spawn 前拒（不读也不回显）", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    const path = join(docs, "paper.md");
+    await writeFile(
+      path,
+      "---\ntitle: x\ncsl: ../../outside/evil.csl\ncitation-abbreviations: ../../outside/abbr.json\n---\n\n正文\n",
+    );
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: path,
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.deepEqual(
+      result.resources?.map((item) => item.source),
+      ["yaml-csl", "yaml-citation-abbreviations"],
+    );
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
+  });
+
+  test("循环 include（a → b → a）：spawn 前拒（不等 pandoc 300 秒）", async () => {
+    const h = await harness({});
+    const docs = join(h.dir, "docs");
+    await mkdir(docs, { recursive: true });
+    await writeFile(join(docs, "main.tex"), "\\input{a}\n");
+    await writeFile(join(docs, "a.tex"), "A \\input{b}\n");
+    await writeFile(join(docs, "b.tex"), "B \\input{a}\n");
+
+    const result = await createDocxExporter(h.deps).export({
+      sourcePath: join(docs, "main.tex"),
+      outPath: join(h.dir, "paper.docx"),
+      templateMode: "project",
+      resourceRoots: [h.dir],
+    });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "resource-outside-workspace");
+    assert.equal(result.resources?.[0]?.source, "latex-include-cycle");
+    assert.match(result.error, /loop/i);
+    assert.equal(h.calls.length, 0);
+    await rm(h.dir, { recursive: true, force: true });
   });
 });
