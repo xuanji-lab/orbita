@@ -283,6 +283,73 @@ export interface DocxSaveRequest {
 }
 
 /**
+ * `docx:watch`：开始监听一份已经打开的文档。
+ *
+ * `expectedHash` 是 renderer 此刻认为盘上是什么 —— watcher 拿它当基线，第一次轮询就知道
+ * 「打开与开始监听之间」是否已经变过。监听的是**所在目录**（原子写是 rename 换 inode，
+ * 直接监听文件在第一次保存后就聋了），另有 1.5 秒一次的内容 hash 轮询兜底：
+ * 只比 mtime / size 会漏掉「内容被替换、时间戳与原大小都没变」这一种覆盖。
+ */
+export interface DocxWatchRequest extends DocxTarget {
+  expectedHash: string;
+  /**
+   * 这一次监听的 id（renderer 每次 mount 生成一个）。**必须带**：重新打开同一份文档时，
+   * 旧 mount 的 `docx:unwatch` 与新 mount 的 `docx:watch` 是两条并发 IPC，两个 handler
+   * 各自 await 白名单解析，完成顺序不保证；不带 id 的话晚到的 unwatch 会把刚建好的
+   * 监听删掉，之后的外部改动再也报不出来（实测：关标签再打开，一半概率静默）。
+   */
+  watchId: string;
+}
+
+/**
+ * `docx:unwatch`：只收掉**自己那一次**监听。
+ *
+ * **不带路径**：监听的身份是「窗口 + watchId」（见 main/docx/ipc.ts）——文件被外部删掉后
+ * realpath 解析不出来，按 req.dir 回退又会与 watch 时的 realpath 键不同形（Windows 分隔符），
+ * watcher 就漏在表里。watchId 每次 mount 唯一，按它对号即可，不碰文件系统。
+ */
+export interface DocxUnwatchRequest {
+  watchId: string;
+}
+
+/**
+ * `docx:changed` 事件（主进程 → renderer）：被监听的文档在盘上变了。
+ *
+ * 主进程只回事实：新内容的 hash、大小、修改时间，以及这份新内容**能不能当 docx 打开**
+ * （`invalid` 非空 = 外部把它换成了坏包 / 加密包 / 别的格式）。文案由 renderer 按语言拼。
+ * 文件被外部删除时 `kind` 是 `missing`、`hash` 为 null。
+ *
+ * **超过 `DOCX_MAX_BYTES` 时不读字节**：`tooLarge` 是那个大小、`hash` 为 null。
+ * 轮询每 1.5 秒一轮，把 60 MB 整份读进内存会让主进程 RSS 常年锯齿；「太大」本身
+ * 就是结论（不是 corrupt / not-docx，那两个结论要看字节才敢下）。
+ *
+ * watcher 在报告一次之后把基线换成新 hash —— 同一份内容不会重复报；Orbita 自己保存后
+ * 由保存通道 `acknowledge` 新 hash，自己的写入不会被当成外部改动。
+ *
+ * **0 字节不是「还在写」的专属信号**：短暂写入中的 0 字节会被复检挡掉（见 watch.ts），
+ * 两次读都是 0 字节时它就是一份稳定的空文件，按打不开的包报 `changed` + `invalid`。
+ */
+export interface DocxChangedEvent {
+  /** 文档绝对路径（与 `docx:open` 的 dir 同口径，realpath 之后） */
+  path: string;
+  kind: "changed" | "missing";
+  /** 新内容的 sha256；`missing` 与 `tooLarge` 时为 null（那两种情况没读字节） */
+  hash: string | null;
+  size: number;
+  modifiedAt: number;
+  /** 新内容打不开的原因（password / not-docx / corrupt）；能打开时为 null */
+  invalid: DocxInvalidReason | null;
+  /** 新内容超过 DOCX_MAX_BYTES 时是它的大小（没读一个字节）；否则 null */
+  tooLarge: number | null;
+}
+
+/**
+ * watcher 的兜底轮询间隔。比 2 秒的验收上限短一档：轮询本身要读一遍文件算 hash，
+ * 留出这段开销后仍能在 2 秒内报出来。
+ */
+export const DOCX_WATCH_POLL_MS = 1500;
+
+/**
  * `docx:save` 的回执。**冲突是值不是异常**：外部改了文件是正常会发生的事，
  * renderer 要拿它弹出「重新加载 / 放弃保存」，不能走 catch 混进「保存失败」。
  */
@@ -292,5 +359,22 @@ export type DocxSaveResult =
    * 原本没有文件时是 null）；`hash` 是新内容的 hash，renderer 拿它做下一次的 expectedHash。
    */
   | { kind: "saved"; size: number; modifiedAt: number; hash: string; backupPath: string | null }
-  /** 磁盘内容与 expectedHash 不一致（`missing` = 文件在外部被删了）：一个字节都没写 */
-  | { kind: "conflict"; reason: "changed" | "missing"; modifiedAt: number | null };
+  /**
+   * 磁盘内容与 expectedHash 不一致：一个字节都没写。`hash` 是**磁盘现状**的 sha256——
+   * 用户明确选「保留我的版本并覆盖」时，renderer 拿它当下一次的 expectedHash；不带这项
+   * 就只能让用户先重新读盘（丢掉自己的改动），那条路正是评审复现的死胡同。
+   */
+  | { kind: "conflict"; reason: "changed"; modifiedAt: number; hash: string }
+  /** 文件在外部被删了：没有可覆盖的基线（不悄悄重建），只能重新读盘 */
+  | { kind: "conflict"; reason: "missing"; modifiedAt: null }
+  /**
+   * 磁盘上的文件已经超过 `DOCX_MAX_BYTES`：**先 stat 判大小，一个字节都不读**回到这里
+   * （不是 changed——那份 60 MB 的字节读进来只为比一次 hash，RSS 会白涨 60 MB）。
+   * renderer 按 `size` 显示同一条「太大」提示并拦住保存。
+   */
+  | { kind: "conflict"; reason: "too-large"; size: number; modifiedAt: number }
+  /**
+   * Word 的 `~$` 占用文件还在：一个字节都没写。`lockName` 是那个文件的文件名，
+   * renderer 拼成「先在 Word 里关闭它」的提示；锁文件消失后重试即可保存。
+   */
+  | { kind: "conflict"; reason: "locked"; lockName: string; modifiedAt: number | null };

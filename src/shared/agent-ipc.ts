@@ -403,6 +403,15 @@ export const ipcChannels = {
   docxEditRequest: "docx:edit-request",
   /** renderer 对 docxEditRequest 的回执（`DocxEditReplyMessage`） */
   docxEditReply: "docx:edit-reply",
+  /**
+   * 监听一份已打开的 docx（契约见 `docx.ts` 的 DocxWatchRequest）：监听它所在目录，
+   * 并用 2 秒内的内容 hash 兜底——外部覆盖（含 mtime / size 不变的替换）都要报出来。
+   */
+  docxWatch: "docx:watch",
+  /** 停止监听（面板关掉 / 切文件时必须调，别留一份死 watcher）；按 watchId 只收自己那一次（`DocxUnwatchRequest`） */
+  docxUnwatch: "docx:unwatch",
+  /** 主进程 → renderer：被监听的 docx 在盘上变了（`DocxChangedEvent`） */
+  docxChanged: "docx:changed",
   /** 文档 / 演示文稿面板（契约在 `doc.ts`）：读一份 .md，回内容 + 摘要。白名单同文件面板，只认 .md */
   docRead: "doc:read",
   /** 写回（原子写）：带 expectedHash，盘上已被改过就不写、回盘上的现状（比较后交换） */
