@@ -1,0 +1,7 @@
+设置 › 外观 › 应用图标（src/renderer/src/features/settings/app-icon/）用的位图素材。都是图标画布的输入数据，不是界面图标。
+
+planet-white.jpg — 纯白素球：图标 DIY 原型（engine.py 的 pl_white，F3 定稿的白球，带光照与月牙）按球为全画幅渲染出的 560 px 圆盘
+planet-star.jpg — 日冕恒星：同上，engine.py 的 pl_star（自发光、临边偏暖）
+planet-gas-texture.jpg — 类木星：engine.py 的 gas_color 生成的 2:1 平面纹理，运行时按「赤道 = 环平面」包到球上
+planet-rock.jpg — 岩石星：用户 trx40 工作区主智能体的 Qwen-Image 地表（玄武岩），经原型渲染成 560 px 圆盘；用户本人的素材
+mask-1024.png / mask-512.png / mask-128.png / mask-64.png / mask-32.png — 底板圆角蒙版：F3 定稿的 macOS 图标网格（824/1024 底板、连续曲率圆角），小尺寸逐档手调过

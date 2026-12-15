@@ -32,6 +32,7 @@ import {
   type SubSessionsView,
 } from "./features/chat/sub-sessions-state";
 import { SettingsView } from "./features/settings/SettingsView";
+import { useAppIconFollow } from "./features/settings/app-icon/useAppIconFollow.ts";
 import { BoardWeekView } from "./features/board/BoardWeekView";
 import type { SettingsTab } from "./features/settings/settings-tabs.ts";
 import { OnboardingView } from "./features/onboarding/OnboardingView";
@@ -506,6 +507,8 @@ export function App() {
   const [newTaskSignal, setNewTaskSignal] = useState(0);
   // 星系设计稿的真源是各工作区的 planet/（与插件 planet-forge 同一份）：工作区列表一变就读一遍
   usePlanetFiles(session.workspaces);
+  // 应用图标继承了某个主智能体的星：那颗星换了形象就自动重画应用（启动时读到星系稿也比一次）
+  useAppIconFollow(settingsLoaded ? settings.appIcon : undefined, changeSettings);
   useEffect(() => {
     if (!orchestrate) {
       landedRef.current = false;

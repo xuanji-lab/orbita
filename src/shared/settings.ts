@@ -9,6 +9,7 @@ import { COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPU
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 import { MEMORY_VECTOR_MODELS, type MemoryVectorSettings } from "./memory.ts";
 import { isDocxTemplateMode, type DocxTemplateMode } from "./docx-export.ts";
+import { parseAppIconDesign, type AppIconDesign } from "./app-icon.ts";
 
 /**
  * 主题偏好。"system" 是真正的默认，不是「light 的别名」：
@@ -357,6 +358,13 @@ export function parseProcessView(view: unknown, legacyLayout: unknown): ProcessV
 
 export interface AppSettings {
   theme: ThemePreference;
+  /**
+   * 用户 DIY 并「应用」过的应用图标（设置 › 外观 › 应用图标，见 shared/app-icon.ts）。
+   * 缺席 = 打包图标（没应用过，或点了「恢复默认」）。这里只记「怎么画」；Dock / 任务栏上的实际图标是
+   * renderer 画好 PNG 经 `app-icon:apply` 交给主进程的，主进程把 PNG 缓存在 userData，下次启动先读缓存再开窗。
+   * 上传的星球图另存 userData，不进这份 JSON。
+   */
+  appIcon?: AppIconDesign;
   /**
    * 界面语言偏好。缺席 = "en"。
    */
@@ -772,7 +780,7 @@ export const isDocPaper = (value: unknown): value is DocPaper =>
 export type SettingsPatch = Partial<
   Omit<
     AppSettings,
-    "drawer" | "lastUsed" | "choreModel" | "subSessionModel" | "subSessionThinking" | "sidebarAgeDays" | "latexProblemsHeight" | "avatarModel"
+    "drawer" | "lastUsed" | "choreModel" | "subSessionModel" | "subSessionThinking" | "sidebarAgeDays" | "latexProblemsHeight" | "avatarModel" | "appIcon"
   >
 > & {
   /** `null` = 清除，退回「不限」（同 choreModel：undefined 在补丁里是「没改」，选不回默认） */
@@ -793,6 +801,8 @@ export type SettingsPatch = Partial<
   subSessionThinking?: ThinkingLevel | null;
   /** 同 choreModel 的 null 语义：清除后退回「跟会话栏」（undefined 在补丁里是「这个键没改」，选不回默认） */
   avatarModel?: AvatarModelChoice | null;
+  /** `null` = 清除，回到打包图标（「恢复默认」）；同 choreModel 的 null 语义 */
+  appIcon?: AppIconDesign | null;
 };
 
 /** 抽屉宽度的合法区间（与渲染层拖拽钳制同一对数字）。 */
@@ -980,6 +990,8 @@ export function parseSettings(raw: unknown): AppSettings {
   const record = raw as {
     theme?: unknown;
     language?: unknown;
+    /** 应用图标 DIY；#498 分支（没进 main）存过字符串款式 id，parseAppIconDesign 把它当没选过 */
+    appIcon?: unknown;
     drawer?: unknown;
     rightPanelWidth?: unknown;
     docPanelWidth?: unknown;
@@ -1070,8 +1082,10 @@ export function parseSettings(raw: unknown): AppSettings {
   const vector = parseVectorSettings(record.vector);
   const providersPage = parseProvidersPage(record.providersPage, record.providerCardSize);
   const pluginsPage = parsePluginsPage(record.pluginsPage);
+  const appIcon = parseAppIconDesign(record.appIcon);
   return {
     theme,
+    ...(appIcon === undefined ? {} : { appIcon }),
     // 不认识的语言当作「没选过」丢掉，同 gitAttribution 的纪律
     ...((LANGUAGES as readonly unknown[]).includes(record.language) ? { language: record.language as Language } : {}),
     // 右栏只做 ≥ 地板的硬校验：上界随 pane 宽度变，存储层判不了，渲染层每次夹
