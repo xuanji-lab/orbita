@@ -53,7 +53,6 @@ function baseResult(overrides: Partial<LatexResult>): LatexResult {
     errors: [],
     warnings: [],
     logTail: null,
-    timeoutKind: null,
     ...overrides,
   };
   // 生产里 diagnostics 是真源、errors/warnings 是镜像（run.ts 建）。测试只写镜像时
@@ -222,28 +221,11 @@ describe("compile_latex —— 失败", () => {
     assert.doesNotMatch(text, /pages/);
   });
 
-  test("静默超时：说清是日志不再输出、被杀掉了；不断言死循环", async () => {
+  test("总时长封顶：告诉我该拆文档 / 等机器空闲（静默超时已不存在，不再谎报「没有新日志」）", async () => {
     const text = await runTool({
       ok: true,
       result: baseResult({
         status: "timeout",
-        timeoutKind: "idle",
-        durationMs: 305_200,
-        errors: [],
-        logTail: null,
-      }),
-    });
-    assert.match(text, /no new log output for 300 seconds/);
-    assert.match(text, /killed after 305\.2s/);
-    assert.match(text, /long computation/);
-  });
-
-  test("总时长封顶：与静默卡住的下一步不同（拆文档 / 等机器空闲）", async () => {
-    const text = await runTool({
-      ok: true,
-      result: baseResult({
-        status: "timeout",
-        timeoutKind: "total",
         durationMs: 600_000,
         errors: [],
         logTail: null,
@@ -251,9 +233,9 @@ describe("compile_latex —— 失败", () => {
     });
     assert.match(text, /total time limit \(10 minutes\)/);
     assert.match(text, /split it into smaller parts/);
-    // 不再断言“它一直在写日志”（日志可能根本不存在）
-    assert.doesNotMatch(text, /still writing log output/);
+    // 静默不再是失败：不要在这里提「没有新日志输出」或「死循环」
     assert.doesNotMatch(text, /no new log output/);
+    assert.doesNotMatch(text, /infinite loop/);
   });
 
   test("并发被拒（reason busy）：明确告诉模型“稍后重试、不要排队”", async () => {

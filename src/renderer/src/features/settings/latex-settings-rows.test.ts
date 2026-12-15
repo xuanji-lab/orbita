@@ -27,6 +27,7 @@ const probeOk = (latexmk = "/usr/local/bin/latexmk"): LatexProbeResult =>
     source: "path",
     message: "",
     searched: [],
+    binDirs: [],
   }) as LatexProbeResult;
 
 const envOf = (items: LatexEnvCheckResult["items"]): LatexEnvCheckResult => ({ items });

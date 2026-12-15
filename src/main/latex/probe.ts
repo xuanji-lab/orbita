@@ -111,6 +111,7 @@ async function probeOnce(deps: LatexProbeDeps, explicit: string | undefined): Pr
     engines: [],
     source: null,
     searched: dirs,
+    binDirs: [],
     message:
       "latexmk was not found. Install TeX Live (Windows: https://tug.org/texlive/, macOS: MacTeX) " +
       "or MiKTeX, then retry.",
@@ -124,16 +125,20 @@ function found(
   source: LatexProbeResult["source"],
   searched: string[],
 ): LatexProbeResult {
+  // TeX 的 bin 目录：latexmk 自己那一个永远算（它就是 LaTeX 的入口），再加 PATH 上
+  // 真能找到引擎的目录（MiKTeX / TeX Live 分开装时引擎不一定跟 latexmk 同目录）。
+  const binDirs = engineDirs(deps, latexmk);
   return {
     ok: true,
     latexmk,
     version: versionLine(output),
-    // 可用引擎 = 与 latexmk 同目录（PATH 命中时再扫一遍 PATH）里真有那个可执行文件。
-    // 不逐个跑 --version：三个引擎各起一次 Perl 是白等，而缺引擎时 latexmk 自己会报
-    // "Rule 'xelatex' not found"，那条错比探测时的猜测更准确。
-    engines: detectEngines(deps, latexmk),
+    // 可用引擎 = 上面这些目录里真有那个可执行文件。不逐个跑 --version：三个引擎
+    // 各起一次 Perl 是白等，而缺引擎时 latexmk 自己会报 "Rule 'xelatex' not found"，
+    // 那条错比探测时的猜测更准确。
+    engines: enginesIn(deps, binDirs),
     source,
     searched,
+    binDirs,
     message: "",
   };
 }
@@ -235,13 +240,32 @@ function yearDirs(deps: LatexProbeDeps, texlive: string): string[] {
     .reverse();
 }
 
-/** 找与 latexmk 同目录的引擎；PATH 上的 latexmk 再从 PATH 找一遍 */
-function detectEngines(deps: LatexProbeDeps, latexmk: string): LatexEngine[] {
-  const dirs = [deps.path.dirname(latexmk), ...pathDirs(deps)];
-  return LATEX_ENGINES.filter((engine) => {
-    const binary = engine === "pdf" ? "pdflatex" : engine;
-    return dirs.some((dir) => firstExisting(deps, dir, executableNames(deps.platform, binary)) !== null);
-  });
+/** 引擎可执行文件名（pdf 引擎叫 pdflatex，其余同名） */
+function engineBinary(engine: LatexEngine): string {
+  return engine === "pdf" ? "pdflatex" : engine;
+}
+
+/**
+ * TeX 的 bin 目录（去重、保序）：`dirname(latexmk)` 在前，然后是 PATH 上真能找到
+ * 至少一个引擎的目录。子进程 PATH 用这个顺序前置（见 run.ts 的 latexPathEnv）。
+ */
+function engineDirs(deps: LatexProbeDeps, latexmk: string): string[] {
+  const candidates = [deps.path.dirname(latexmk), ...pathDirs(deps)];
+  const dirs = [...new Set(candidates)];
+  return dirs.filter(
+    (dir) =>
+      dir === deps.path.dirname(latexmk) ||
+      LATEX_ENGINES.some(
+        (engine) => firstExisting(deps, dir, executableNames(deps.platform, engineBinary(engine))) !== null,
+      ),
+  );
+}
+
+/** 这些目录里能用的引擎 */
+function enginesIn(deps: LatexProbeDeps, dirs: readonly string[]): LatexEngine[] {
+  return LATEX_ENGINES.filter((engine) =>
+    dirs.some((dir) => firstExisting(deps, dir, executableNames(deps.platform, engineBinary(engine))) !== null),
+  );
 }
 
 function realDeps(): LatexProbeDeps {

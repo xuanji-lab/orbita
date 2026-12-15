@@ -45,7 +45,6 @@ const OK_RESULT: LatexResult = {
   errors: [],
   warnings: [],
   logTail: null,
-  timeoutKind: null,
 };
 
 /** 记录 runner 实际收到的请求 */

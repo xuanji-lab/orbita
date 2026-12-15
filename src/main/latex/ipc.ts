@@ -232,7 +232,7 @@ export function registerLatexIpc(
   /** 编译中的进度（当前跑到哪一轮引擎）。1 秒轮询一次，不进项目描述（它是热路径） */
   ipcMain.handle(latexChannels.progress, async (_event, req: LatexFileContext): Promise<LatexBuildProgress> => {
     const located = await locateLatexProject(req, workspaces, sessions);
-    if (located === null) return { running: false, step: null, run: null };
+    if (located === null) return { running: false, step: null, run: null, silentMs: null };
     return runner.buildProgress(located.dir);
   });
 

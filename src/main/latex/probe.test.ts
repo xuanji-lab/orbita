@@ -75,6 +75,8 @@ describe("createLatexProbe —— PATH", () => {
     assert.equal(result.latexmk, `${bin}/latexmk`);
     assert.match(result.version ?? "", /4\.86a/);
     assert.deepEqual(result.engines, ["xelatex", "lualatex"]);
+    // 子进程 PATH 的前置目录：latexmk 所在的那个 bin 目录
+    assert.deepEqual(result.binDirs, [bin]);
   });
 
   test("PATH 上只有名字、验活不过：继续找，不把它当装好了", async () => {
@@ -151,6 +153,21 @@ describe("createLatexProbe —— 设置里的显式路径", () => {
     assert.equal(result.source, "setting");
     assert.equal(result.latexmk, custom);
     assert.match(result.version ?? "", /9\.99/);
+  });
+
+  test("binDirs：latexmk 目录在前，PATH 上真有引擎的目录在后（子进程 PATH 的顺序）", async () => {
+    // 设置里的 latexmk 不在 PATH 上；引擎装在另一个 PATH 目录（MiKTeX 与 TeX Live 分开装的样子）
+    const custom = "/opt/custom/latexmk";
+    const enginesDir = "/opt/engines";
+    const { deps } = fakeDeps({
+      platform: "linux",
+      env: { PATH: `/usr/bin:${enginesDir}` },
+      files: [custom, `${enginesDir}/pdflatex`],
+      versions: { [custom]: "Latexmk ... Version 9.99" },
+    });
+    const result = await createLatexProbe(deps).probe(custom);
+    assert.deepEqual(result.engines, ["pdf"]);
+    assert.deepEqual(result.binDirs, ["/opt/custom", enginesDir], "latexmk 目录在前，引擎目录在后");
   });
 
   test("显式路径坏掉时退回 PATH（不把用户的一次手误变成编译不了）", async () => {
