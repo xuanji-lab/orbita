@@ -305,6 +305,12 @@ export const computerUseGuestCommands = {
   cdpType: "cdp-type",
   /** 取正文（或某个选择器的）文本，超长截断并回报总长 */
   cdpExtract: "cdp-extract",
+  /**
+   * 只读一个表单控件的 value（PR6 验收补充）：回执只有 `{chars, sha256}`，**绝不回原文**。
+   * 密码框在读取之前就拒绝（errorCode=password-field），非 value 控件回 errorCode=not-value-field。
+   * 宿主用它做 value-equals 核对；不要把它接到模型可调用的工具面。
+   */
+  cdpValue: "cdp-value",
   /** 在 guest 内部等：选择器出现（轮询）或固定毫秒数；一次往返搞定 */
   cdpWait: "cdp-wait",
   /** 页面截图：JPEG 写同名兄弟文件，回执只带文件名与两套尺寸（同 screenshot 通道） */
@@ -1856,11 +1862,108 @@ export function isUiaFocusRequest(request: ComputerUseToolRequest): boolean {
 export type ComputerUseButton = "left" | "right" | "middle";
 
 /**
+ * 一次动作的**意图**（自由文本，审计用；不回显给模型）。模型写「我要做什么」，
+ * 事后回放的人才能判断「这一下做对了没有」。
+ */
+export type ComputerUseIntent = string;
+
+/**
+ * 结构化期望的五类（P0-1 / P0-4）。**原文（value）绝不进审计与回执**：
+ * 登录页上的字段值就是密码，审计只留长度与 SHA-256。
+ */
+export const COMPUTER_USE_EXPECT_KINDS = [
+  "url-contains",
+  "text-contains",
+  "element-exists",
+  "value-equals",
+  "window-title-contains",
+] as const;
+
+export type ComputerUseExpectKind = (typeof COMPUTER_USE_EXPECT_KINDS)[number];
+
+/**
+ * 动作之后要核对的东西。字段按 kind 取用：
+ *   · url-contains / text-contains / window-title-contains → `contains`
+ *   · text-contains 可带 `selector`（只看那一块）；window-title-contains 可带 `window`
+ *   · element-exists → `selector`，`exists` 缺省 true
+ *   · value-equals → `equals`，目标用浏览器 `selector` 或 UIA `window` + `ref` / `name`
+ */
+export interface ComputerUseExpectation {
+  kind: ComputerUseExpectKind;
+  selector?: string;
+  contains?: string;
+  exists?: boolean;
+  /** 期望的字段值/文本（原文只用于当场比对，绝不落盘） */
+  equals?: string;
+  window?: string | number;
+  name?: string;
+  ref?: string;
+}
+
+/**
+ * 写动作可选的计划字段（旧请求不带它们时行为与文案不变）。
+ *
+ * **intent 是非秘密的动作描述**：只写「要达成什么」（例如「在搜索框提交关键词」），
+ * 便于审计与回放保留原文。**严禁把密码、令牌、验证码、输入值或任何秘密写进 intent**
+ * ——要核对值请用 `expect`（那种路径只落长度与 SHA-256）。工具描述里写着同一条约束。
+ */
+export interface ComputerUsePlanFields {
+  intent?: ComputerUseIntent;
+  expect?: ComputerUseExpectation;
+}
+
+/**
+ * 期望的**形状校验**（纯函数，工具层与主进程共用）：不认识 / 缺关键字段一律 null
+ * （= 没有期望）。工具层提前拦下明显的错值，主进程再校验一次（跨进程输入不可信）。
+ */
+export function parseComputerUseExpectation(raw: unknown): ComputerUseExpectation | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const record = raw as Record<string, unknown>;
+  const kind = record["kind"];
+  if (typeof kind !== "string" || !(COMPUTER_USE_EXPECT_KINDS as readonly string[]).includes(kind)) return null;
+  const nonEmpty = (value: unknown): string | undefined =>
+    typeof value === "string" && value !== "" ? value : undefined;
+  const selector = nonEmpty(record["selector"]);
+  const contains = nonEmpty(record["contains"]);
+  const equals = typeof record["equals"] === "string" ? record["equals"] : undefined;
+  const name = nonEmpty(record["name"]);
+  const ref = nonEmpty(record["ref"]);
+  const window =
+    typeof record["window"] === "number" && Number.isFinite(record["window"])
+      ? record["window"]
+      : nonEmpty(record["window"]);
+  const exists = record["exists"] === false ? false : true;
+  if (kind === "element-exists") {
+    if (selector === undefined) return null;
+    return { kind, selector, exists };
+  }
+  if (kind === "value-equals") {
+    if (equals === undefined) return null;
+    if (selector === undefined && name === undefined && ref === undefined) return null;
+    return {
+      kind,
+      equals,
+      ...(selector === undefined ? {} : { selector }),
+      ...(name === undefined ? {} : { name }),
+      ...(ref === undefined ? {} : { ref }),
+      ...(window === undefined ? {} : { window }),
+    };
+  }
+  if (contains === undefined) return null;
+  return {
+    kind: kind as ComputerUseExpectKind,
+    contains,
+    ...(selector === undefined ? {} : { selector }),
+    ...(window === undefined ? {} : { window }),
+  };
+}
+
+/**
  * agent 工具 → 主进程的请求。**坐标一律是沙箱物理屏像素**：换算在工具层做
  * （computer-tools.ts 拿最近一次截图的几何把模型给的图像坐标还原），主进程与桥
  * 只认物理像素——这两端不该各自再猜一遍缩放。
  */
-export type ComputerUseToolRequest =
+type ComputerUseToolAction =
   | {
       action: "screenshot";
       maxWidth?: number;
@@ -2005,7 +2108,18 @@ export type ComputerUseToolRequest =
    */
   | { action: "sandbox-dialog"; perform: "accept" | "dismiss" | "input" | "policy"; text?: string; auto?: boolean }
   /** 把当前页打印成 PDF 落到映射下载目录；fileName 只允许单纯文件名 */
-  | { action: "sandbox-pdf"; dir?: string; fileName?: string; landscape?: boolean; printBackground?: boolean };
+  | { action: "sandbox-pdf"; dir?: string; fileName?: string; landscape?: boolean; printBackground?: boolean }
+  /**
+   * 只读核对（PR6）：按一条结构化期望去读沙箱现状，回 matched / 证据 / 失败升级建议。
+   * 不改页面、不碰桌面租约；五类断言共用同一套判据（与写动作的 expect 完全同源）。
+   */
+  | { action: "verify"; expect: ComputerUseExpectation };
+
+/**
+ * 请求的全集 = 动作联合 ∩ 计划字段。交叉类型让 `action` 的窄化照旧，同时让**每个**动
+ * 都可以带 intent / expect；是否真的被采用由主进程按动作判断（读动作忽略它们）。
+ */
+export type ComputerUseToolRequest = ComputerUseToolAction & ComputerUsePlanFields;
 
 /**
  * 这个动作走 CDP 通道（sandbox_*）还是像素通道（computer_*）。主进程按它分流：
@@ -2013,6 +2127,32 @@ export type ComputerUseToolRequest =
  */
 export function isSandboxBrowserAction(action: ComputerUseToolRequest["action"]): boolean {
   return action.startsWith("sandbox-");
+}
+
+/**
+ * **只读动作**（不改变沙箱状态、不往沙箱送输入）：截图 / UIA 读 / 网页读 / 核对。
+ * 卡住检测与 safe stop 只拦写动作，只读件必须继续可用——否则模型连「看一眼现在什么状态」
+ * 都做不到，只能把问题原样转给用户。
+ */
+export const COMPUTER_USE_READ_ACTIONS = [
+  "screenshot",
+  "uia-list",
+  "uia-find",
+  "uia-wait",
+  "sandbox-observe",
+  "sandbox-extract",
+  "sandbox-wait",
+  "sandbox-screenshot",
+  "verify",
+] as const;
+
+export function isComputerUseReadAction(action: ComputerUseToolRequest["action"]): boolean {
+  return (COMPUTER_USE_READ_ACTIONS as readonly string[]).includes(action);
+}
+
+/** 写动作（有副作用的那一类）；卡住检测、safe stop 与审计的「无效」判定只看它 */
+export function isComputerUseWriteAction(action: ComputerUseToolRequest["action"]): boolean {
+  return !isComputerUseReadAction(action);
 }
 
 /**
@@ -2125,6 +2265,39 @@ export function parseComputerUsePendingDialog(raw: unknown): ComputerUsePendingD
     handled: record["handled"] === true,
   };
 }
+
+/**
+ * 失败分类（P0-2）。**先看结构化字段**（errorCode / delivery / 车道），文本只作兜底：
+ * 桥的中文原句会随版本改，拿它做整句正则必然有一天全部判错。
+ */
+export const COMPUTER_USE_FAILURE_KINDS = [
+  "parameter",
+  "selector",
+  "timeout",
+  "channel",
+  "permission",
+  "noop",
+  "cancel",
+  "unknown",
+] as const;
+
+export type ComputerUseFailureKind = (typeof COMPUTER_USE_FAILURE_KINDS)[number];
+
+/**
+ * 失败之后的**下一档动作**（升级阶梯）：从最轻的 retry 到 stop。
+ * 模型只有这一句能照着做——只告诉它「失败了」它会原样重试。
+ */
+export const COMPUTER_USE_NEXT_RUNGS = [
+  "retry",
+  "observe",
+  "uia",
+  "pixel",
+  "browser",
+  "user",
+  "stop",
+] as const;
+
+export type ComputerUseNextRung = (typeof COMPUTER_USE_NEXT_RUNGS)[number];
 
 /** 是不是五档之一（运行时收窄用；老值不算，归一交给 parseComputerUseDelivery） */
 function isComputerUseDelivery(raw: unknown): raw is ComputerUseDelivery {
@@ -2469,6 +2642,23 @@ export type ComputerUseToolOutcome =
        * **模型看不到这些字段**——它看到的是 text 里那句人话。
        */
       capture?: ComputerUseCaptureInfo;
+      /** 本轮的追踪号（主进程生成，同轮所有动作共享） */
+      traceId?: string;
+      /**
+       * 动作后对 `expect` 的核对结果：true = 对上，false = 没对上，**缺席 = 没有期望 / 这条车道
+       * 做不到**（unsupported 时看 verification）。
+       */
+      expectMatched?: boolean;
+      /** expect / computer_verify 的完整核对结果（证据、未命中原因、升级建议） */
+      verification?: ComputerUseVerification;
+      /** 卡住检测触发的 safe stop：本轮写操作已停，直到 resume */
+      safeStop?: ComputerUseSafeStop;
+      /**
+       * 成功回执也可能是「无效动作」（suspected_noop / expect 未命中）：这两个字段与失败
+       * 回执同一个含义（P0-2），让模型知道该换哪一档。
+       */
+      failureKind?: ComputerUseFailureKind;
+      nextRung?: ComputerUseNextRung;
     }
   | {
       ok: false;
@@ -2484,7 +2674,48 @@ export type ComputerUseToolOutcome =
       recoverable?: boolean;
       /** `dialog-pending` 时附带的对话框事实 */
       dialog?: ComputerUsePendingDialog;
+      /** 本轮的追踪号（与成功回执同源） */
+      traceId?: string;
+      /** 失败分类（P0-2）：parameter / selector / timeout / channel / permission / noop / unknown */
+      failureKind?: ComputerUseFailureKind;
+      /** 下一档建议：retry / observe / uia / pixel / browser / user / stop */
+      nextRung?: ComputerUseNextRung;
+      /** 卡住检测已把写操作拦下（后续写动作会一直回这条，直到 resume） */
+      safeStop?: ComputerUseSafeStop;
+      /**
+       * 失败动作带 expect 时：动作没成，期望按未命中记（**不额外发读取命令**）。
+       * verify 动作自身不会走到失败分支（mismatch 也是 ok:true）。
+       */
+      expectMatched?: boolean;
     };
+
+/**
+ * 一次核对的结论（computer_verify 的回执，也是写动作 expect 的核对结果）。
+ * `matched: null` = 这条车道做不到（unsupported）——不是「没对上」，模型该换档而不是重试。
+ */
+export interface ComputerUseVerification {
+  kind: ComputerUseExpectKind;
+  matched: boolean | null;
+  /** 可对照的证据（只看形状/长度/标题这类可公开的事实） */
+  evidence?: ComputerUseEvidence;
+  /** 一句给模型的核对说明（**不回显 value 原文**） */
+  detail: string;
+  /** 没对上是下一步该试什么；对上时缺省 */
+  nextRung?: ComputerUseNextRung;
+}
+
+/**
+ * 卡住检测的 safe stop（P0-3）：同一个无效写动作连续 3 次后，本轮写操作停住。
+ * 只读截图 / observe / verify 仍可诊断；沙箱不销毁、VM 不动，租约按现有路径释放。
+ */
+export interface ComputerUseSafeStop {
+  /** true = 后续写动作已被拦（本次触发的那一下本身正常完成） */
+  blockedUntilResume: boolean;
+  /** 触发时的连续无效次数（3） */
+  invalidCount: number;
+  /** 动作签名（目标 + 动作）；审计回放用，不含正文 */
+  signature: string;
+}
 
 /**
  * 一次 computer_* 调用的审计载荷（pi 工具结果的 `details.computerUse`）。

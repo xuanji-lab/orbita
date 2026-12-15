@@ -853,6 +853,11 @@ test(
       assert.equal(noChoice.ok, false);
       assert.match(noChoice.error, /value、label 或 index/);
 
+      // cdp-value（P0-4）：缺 selector 在碰 CDP 之前就拒（--no-browser 下也能验）
+      const noValueSelector = await ask({ command: "cdp-value", session: "agent-1" });
+      assert.equal(noValueSelector.ok, false);
+      assert.match(noValueSelector.error, /需要 selector/);
+
       const badDialog = await ask({ command: "cdp-dialog", perform: "explode" });
       assert.equal(badDialog.ok, false);
       assert.match(badDialog.error, /accept \/ dismiss \/ input \/ policy/);
@@ -902,6 +907,7 @@ test(
         { command: "cdp-reload" },
         { command: "cdp-scroll", deltaY: 300 },
         { command: "cdp-select", selector: "#s", value: "a" },
+        { command: "cdp-value", selector: "#q" },
         { command: "cdp-pdf" },
       ]) {
         const resp = await ask(body);
@@ -1557,6 +1563,27 @@ test("准入内置白名单：guest-bridge/Admission.cs 与 shared/computer-use.
   const host = [...sharedMatch[1].matchAll(/"([a-z0-9._-]+\.exe)"/g)].map((m) => m[1]);
   assert.deepEqual(guest, host, "桥与宿主的准入默认必须逐字一致（含顺序）");
   assert.deepEqual(guest, ["msedge.exe", "chrome.exe", "brave.exe", "chromium.exe"]);
+});
+
+// ── cdp-value 的源码级门禁（P0-4）───────────────────────────────────────────────
+//
+// 这条命令的**唯一**硬要求是「密码框在读 value 之前就拒绝、回执只有 chars + sha256」。
+// 它要真页面才能端到端验，这里只钉源码层面的四条：命令接通、密码门、哈希、回执不含原文。
+
+test("cdp-value 源码门：命令接通、密码框读前拒绝、回执只有 chars/sha256、没有 raw value", () => {
+  const source = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  assert.match(source, /command == "cdp-value"/, "Execute 分派里要有 cdp-value");
+  assert.match(source, /command == "cdp-value" \|\| command == "cdp-wait"/, "IsKnown 白名单里要有 cdp-value");
+  assert.match(source, /\"errorCode\", \"password-field\"/, "密码框要回 errorCode=password-field");
+  const selftestSource = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  assert.match(selftestSource, /ValueGateFor\(\"input\", \"password\"/, "自测里有 password 门用例");
+  assert.match(source, /SHA256Managed/, "用 .NET 4.0 的 SHA256Managed");
+  assert.match(source, /Num\(\"chars\"/, "回执要有 chars");
+  assert.match(source, /Str\(\"sha256\"/, "回执要有 sha256");
+  assert.doesNotMatch(source, /Str\(\"value\", value\)/, "回执绝不能回 value 原文");
+  // 日志行只拼 value.Length 与哈希，不许直接拼 value
+  assert.doesNotMatch(source, /\+ value(?!\.Length)/, "日志不许直接拼 value 原文");
+  assert.match(source, /\+ value\.Length/, "日志应记长度");
 });
 
 // ── 浏览器错误页判定的纯函数自测（--selftest-cdp）──────────────────────────────────

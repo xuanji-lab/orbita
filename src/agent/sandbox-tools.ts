@@ -32,6 +32,8 @@ import {
   COMPUTER_USE_CONSENT_TIMEOUT_MS,
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE,
   computerUseAudit,
+  parseComputerUseExpectation,
+  type ComputerUseExpectation,
   type ComputerUsePendingDialog,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
@@ -188,8 +190,12 @@ export function createSandboxBrowserTools(
             ),
           ]);
     if (!result.ok) {
+      const hint =
+        result.failureKind === undefined
+          ? ""
+          : `\n[failureKind=${result.failureKind} nextRung=${result.nextRung ?? "observe"}]`;
       throw new SandboxToolError(
-        networkFailureError(result.error, network, uiLanguage),
+        networkFailureError(result.error, network, uiLanguage) + hint,
         result.errorCode,
         result.recoverable,
         result.dialog,
@@ -213,6 +219,61 @@ export function createSandboxBrowserTools(
     details: { computerUse: computerUseAudit(action, args) },
   });
 
+  /**
+   * 写动作的可选计划字段（PR6）：intent 与结构化 expect。旧请求不带它们时行为与文案不变；
+   * 期望形状不合法就当没给（工具层不替模型猜，主进程还会再校验一次）。
+   */
+  const planOf = (args: Record<string, unknown>): { intent?: string; expect?: ComputerUseExpectation } => {
+    const intentRaw = args["intent"];
+    const intent = typeof intentRaw === "string" && intentRaw.trim() !== "" ? intentRaw.trim() : undefined;
+    const expectation = parseComputerUseExpectation(args["expect"]);
+    return {
+      ...(intent === undefined ? {} : { intent }),
+      ...(expectation === null ? {} : { expect: expectation }),
+    };
+  };
+
+  /**
+   * 写动作的两个参数（每个写工具的 properties 里展开一次）。与 computer_* 同一份字段语义：
+   * kind 五类，原值不回显。
+   */
+  /**
+   * intent 的硬约束：非秘密的动作描述。原文进审计便于回放，绝不能夹带密码 / 令牌 /
+   * 验证码 / 输入值；需要核对值用 expect（只落长度与 SHA-256）。
+   */
+  const INTENT_RULE =
+    "intent describes only the goal of this action. Never include passwords, tokens, one-time codes, typed " +
+    "values, or any other secret in it — use expect to check a value instead.";
+  const PLAN_PARAMETERS = {
+    intent: {
+      type: "string",
+      description:
+        "One sentence on what this action is meant to achieve — for the audit trail and replay, not shown back to you. " +
+        INTENT_RULE,
+    },
+    expect: {
+      type: "object",
+      description:
+        "Optional structured expectation checked right after the action (url-contains / text-contains / " +
+        "element-exists / value-equals / window-title-contains). The result comes back as expectMatched with " +
+        "evidence; the compared value itself is never echoed.",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["url-contains", "text-contains", "element-exists", "value-equals", "window-title-contains"],
+        },
+        selector: { type: "string" },
+        contains: { type: "string" },
+        equals: { type: "string" },
+        exists: { type: "boolean" },
+        window: { type: "string" },
+        name: { type: "string" },
+        ref: { type: "string" },
+      },
+      required: ["kind"],
+    },
+  } as const;
+
   const navigate: ToolDefinition = {
     name: "sandbox_navigate",
     label: "sandbox_navigate",
@@ -232,6 +293,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         url: {
           type: "string",
           description: 'http(s) URL, a bare domain such as example.com, or "back" / "forward".',
@@ -240,9 +302,14 @@ export function createSandboxBrowserTools(
       required: ["url"],
     } as never,
     async execute(_toolCallId, params, signal) {
-      const url = (params as Record<string, unknown> | undefined)?.["url"];
+      const args = (params ?? {}) as Record<string, unknown>;
+      const url = args["url"];
       if (typeof url !== "string" || url.trim() === "") throw new Error(ui.vldUrlRequired);
-      const result = await call({ action: "sandbox-navigate", url: url.trim() }, signal, NAVIGATE_TIMEOUT_MS);
+      const result = await call(
+        { action: "sandbox-navigate", url: url.trim(), ...planOf(args) },
+        signal,
+        NAVIGATE_TIMEOUT_MS,
+      );
       return textOnly(result);
     },
   };
@@ -302,6 +369,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: {
           type: "string",
           description: "CSS selector from sandbox_observe, e.g. \"#submit\" or \"button:nth-of-type(2)\".",
@@ -336,6 +404,7 @@ export function createSandboxBrowserTools(
           ...(args["double"] === true ? { double: true } : {}),
           ...(args["hover"] === true ? { hover: true } : {}),
           ...(element === undefined ? {} : { element }),
+          ...planOf(args),
         },
         signal,
       );
@@ -369,6 +438,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: { type: "string", description: "CSS selector of the input / textarea / contenteditable." },
         text: { type: "string", description: "The text to put into the field." },
         submit: { type: "boolean", description: "Press Enter after typing (submits the form). Defaults to false." },
@@ -394,6 +464,7 @@ export function createSandboxBrowserTools(
           submit: args["submit"] === true,
           clear: args["clear"] !== false,
           ...(element === undefined ? {} : { element }),
+          ...planOf(args),
         },
         signal,
       );
@@ -534,6 +605,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: { type: "string", description: "CSS selector of the <input type=file> element." },
         path: { type: "string", description: "Absolute path of the file on the host to upload." },
         element: ELEMENT_PARAM,
@@ -552,6 +624,7 @@ export function createSandboxBrowserTools(
           selector,
           path: filePath.trim(),
           ...(element === undefined ? {} : { element }),
+          ...planOf(args),
         },
         signal,
       );
@@ -580,6 +653,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: { type: "string", description: "CSS selector of the download link / button." },
         dir: {
           type: "string",
@@ -596,7 +670,13 @@ export function createSandboxBrowserTools(
       const element = optionalString(args["element"]);
       // 下载是「guest 点一下 + 等文件落盘（20s）+ 宿主等同步（5s）」，比普通命令长
       const result = await call(
-        { action: "sandbox-download", selector, ...(dir === undefined ? {} : { dir }), ...(element === undefined ? {} : { element }) },
+        {
+          action: "sandbox-download",
+          selector,
+          ...(dir === undefined ? {} : { dir }),
+          ...(element === undefined ? {} : { element }),
+          ...planOf(args),
+        },
         signal,
         BROKER_TIMEOUT_MS + 15_000,
       );
@@ -617,6 +697,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         op: {
           type: "string",
           enum: ["list", "switch"],
@@ -636,6 +717,7 @@ export function createSandboxBrowserTools(
           action: "sandbox-tabs",
           op,
           ...(index === undefined ? {} : { index: Math.round(index) }),
+          ...planOf(args),
         },
         signal,
       );
@@ -658,6 +740,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         key: {
           type: "string",
           description: "Key name, modifiers joined by \"+\": Enter, Tab, Control+A, ArrowDown.",
@@ -676,6 +759,7 @@ export function createSandboxBrowserTools(
           action: "sandbox-key",
           key,
           ...(repeat === undefined ? {} : { repeat: Math.min(20, Math.max(1, Math.round(repeat))) }),
+          ...planOf(args),
         },
         signal,
       );
@@ -695,6 +779,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         ignoreCache: { type: "boolean", description: "Reload bypassing the cache. Defaults to false." },
       },
       required: [],
@@ -702,7 +787,7 @@ export function createSandboxBrowserTools(
     async execute(_toolCallId, params, signal) {
       const args = (params ?? {}) as Record<string, unknown>;
       const result = await call(
-        { action: "sandbox-reload", ...(args["ignoreCache"] === true ? { ignoreCache: true } : {}) },
+        { action: "sandbox-reload", ...(args["ignoreCache"] === true ? { ignoreCache: true } : {}), ...planOf(args) },
         signal,
       );
       return textOnly(result);
@@ -721,6 +806,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: { type: "string", description: "Optional: scroll with the pointer over this element." },
         deltaY: { type: "number", description: "Vertical scroll in CSS pixels; positive scrolls down." },
         deltaX: { type: "number", description: "Horizontal scroll in CSS pixels; positive scrolls right." },
@@ -739,6 +825,7 @@ export function createSandboxBrowserTools(
           deltaY: Math.round(deltaY),
           ...(deltaX === undefined ? {} : { deltaX: Math.round(deltaX) }),
           ...(selector === undefined ? {} : { selector }),
+          ...planOf(args),
         },
         signal,
       );
@@ -759,6 +846,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         selector: { type: "string", description: "CSS selector of the <select> element." },
         value: { type: "string", description: "Option value to select." },
         label: { type: "string", description: "Visible option text to select (exact match after trimming)." },
@@ -782,6 +870,7 @@ export function createSandboxBrowserTools(
           ...(value === undefined ? {} : { value }),
           ...(label === undefined ? {} : { label }),
           ...(index === undefined ? {} : { index: Math.round(index) }),
+          ...planOf(args),
         },
         signal,
       );
@@ -810,6 +899,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         perform: {
           type: "string",
           enum: ["accept", "dismiss", "input", "policy"],
@@ -837,6 +927,7 @@ export function createSandboxBrowserTools(
           perform,
           ...(text === undefined ? {} : { text }),
           ...(typeof args["auto"] === "boolean" ? { auto: args["auto"] } : {}),
+          ...planOf(args),
         },
         signal,
       );
@@ -856,6 +947,7 @@ export function createSandboxBrowserTools(
     parameters: {
       type: "object",
       properties: {
+        ...PLAN_PARAMETERS,
         dir: {
           type: "string",
           description: "Optional sub-folder under downloads (letters, digits, dot, dash, underscore).",
@@ -878,6 +970,7 @@ export function createSandboxBrowserTools(
           ...(fileName === undefined ? {} : { fileName }),
           ...(args["landscape"] === true ? { landscape: true } : {}),
           ...(args["printBackground"] === false ? { printBackground: false } : {}),
+          ...planOf(args),
         },
         signal,
         BROKER_TIMEOUT_MS + 15_000,
@@ -907,10 +1000,16 @@ export function createSandboxBrowserTools(
     dialog,
     pdf,
   ];
+  // 有 intent 参数的工具：顶层描述也带上同一句约束（与 computer_* 同一份口径）
+  const withRule = tools.map((tool) => {
+    const properties = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
+    if (properties === undefined || properties["intent"] === undefined) return tool;
+    return { ...tool, description: `${tool.description} ${INTENT_RULE}` };
+  });
   const note = sandboxNetworkNote(network);
   return note === ""
-    ? tools
-    : tools.map((tool) => ({ ...tool, description: `${tool.description}\n\n${note}` }));
+    ? withRule
+    : withRule.map((tool) => ({ ...tool, description: `${tool.description}\n\n${note}` }));
 }
 
 /** 模型偶尔把数字写成字符串（"120"）：认；其余一律当没给 */

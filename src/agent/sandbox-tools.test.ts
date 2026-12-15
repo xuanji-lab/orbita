@@ -468,3 +468,61 @@ describe("sandbox_* 结构化失败透传", () => {
     });
   });
 });
+
+describe("PR6：sandbox_* 的 intent / expect", () => {
+  test("navigate 与 type 把 intent / expect 带到请求上", async () => {
+    const { requestOf } = setup();
+    const navigate = await requestOf("sandbox_navigate", {
+      url: "file:///C:/orbita-out/probe.html",
+      intent: "打开探针页",
+      expect: { kind: "url-contains", contains: "probe.html" },
+    });
+    assert.equal(navigate["intent"], "打开探针页");
+    assert.deepEqual(navigate["expect"], { kind: "url-contains", contains: "probe.html" });
+
+    const typed = await requestOf("sandbox_type", {
+      selector: "#edit",
+      text: "beta",
+      expect: { kind: "value-equals", selector: "#edit", equals: "beta" },
+    });
+    assert.deepEqual(typed["expect"], { kind: "value-equals", selector: "#edit", equals: "beta" });
+  });
+
+  test("失败回执带 failureKind / nextRung 时，错误正文也带一行归类", async () => {
+    const { runWith } = setup();
+    await assert.rejects(
+      runWith("sandbox_click", { selector: "#go" }, {
+        ok: false,
+        error: "no such element: #go",
+        failureKind: "selector",
+        nextRung: "observe",
+      }),
+      /failureKind=selector nextRung=observe/,
+    );
+  });
+});
+
+describe("PR6 收尾：intent 是「非秘密的动作描述」", () => {
+  test("每个接受 intent 的 sandbox_* 工具，顶层描述与参数描述都写明严禁秘密", () => {
+    const { tools } = setup();
+    let count = 0;
+    for (const tool of tools.values()) {
+      const properties = (tool.parameters as { properties?: Record<string, unknown> }).properties;
+      if (properties === undefined || properties["intent"] === undefined) continue;
+      count += 1;
+      assert.match(
+        tool.description,
+        /intent describes only the goal of this action\. Never include passwords, tokens, one-time codes, typed values, or any other secret/,
+        tool.name,
+      );
+      assert.match(
+        tool.description,
+        /use expect to check a value instead/,
+        `${tool.name} 要给出核对值的替代路径`,
+      );
+      const intent = properties["intent"] as { description?: string };
+      assert.match(intent.description ?? "", /Never include passwords, tokens, one-time codes/, tool.name);
+    }
+    assert.equal(count, 12, "sandbox_* 里接受 intent 的写工具数");
+  });
+});

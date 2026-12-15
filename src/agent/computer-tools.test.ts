@@ -40,16 +40,18 @@ const setup = () => {
 };
 
 describe("computer_* 工具", () => {
-  test("七个工具一个不少；截图是免审批的只读件，其余六件照写操作过闸", () => {
+  test("八个工具一个不少；截图与核对是只读件，其余六件照写操作过闸", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...COMPUTER_USE_TOOL_NAMES].sort());
     // 只读桶里也有 sandbox_* 的读取件（见 sandbox-tools.test.ts），这里只查像素组自己：
-    // 七个里只有 screenshot 免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
+    // 八个里 screenshot / verify 免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
+    const readOnly = new Set(["computer_screenshot", "computer_verify"]);
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_screenshot"), true);
+    assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_verify"), true);
     for (const name of COMPUTER_USE_TOOL_NAMES) {
       assert.equal(
         (COMPUTER_USE_READ_TOOLS as readonly string[]).includes(name),
-        name === "computer_screenshot",
+        readOnly.has(name),
         name,
       );
     }
@@ -619,5 +621,93 @@ describe("computerUseTurnPlan（这一轮装配什么）", () => {
     // 缺席不能按 true（wsb 能断）：同一轮的提示词把缺格当「做不到」、工具描述若按 true 就会说
     // 「This sandbox has no outbound network」——两个消费者当场互相打脸（验收实测过）。
     assert.deepEqual(computerUseTurnPlan(undefined), { tools: false, allowNetwork: true, networkControlled: false });
+  });
+});
+
+describe("PR6：intent / expect / computer_verify / 失败归类", () => {
+  test("写工具带 intent 与合法 expect：请求原样带上；形状不合法当没给", async () => {
+    const { sent, run, answer, takeScreenshot } = setup();
+    await takeScreenshot();
+    const pending = run("computer_click", {
+      x: 10,
+      y: 20,
+      intent: "点确定",
+      expect: { kind: "element-exists", selector: "#ok" },
+    });
+    answer(sent.length - 1, { ok: true, text: "点完了" });
+    await pending;
+    const request = sent[sent.length - 1]?.["request"] as Record<string, unknown>;
+    assert.equal(request["intent"], "点确定");
+    assert.deepEqual(request["expect"], { kind: "element-exists", selector: "#ok", exists: true });
+
+    const pending2 = run("computer_click", {
+      x: 11,
+      y: 21,
+      intent: "  ",
+      expect: { kind: "value-equals", selector: "#q" }, // 缺 equals
+    });
+    answer(sent.length - 1, { ok: true, text: "点完了" });
+    await pending2;
+    const request2 = sent[sent.length - 1]?.["request"] as Record<string, unknown>;
+    assert.equal("intent" in request2, false);
+    assert.equal("expect" in request2, false);
+  });
+
+  test("computer_verify 只读：发 action=verify 的请求，expect 已校验", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_verify", { kind: "url-contains", contains: "/done" });
+    answer(sent.length - 1, {
+      ok: true,
+      text: "核对通过（url-contains）：url=\"https://x/done\" contains-match=true",
+      expectMatched: true,
+      verification: { kind: "url-contains", matched: true, detail: "url=\"https://x/done\" contains-match=true" },
+    });
+    const result = await pending;
+    const request = sent[sent.length - 1]?.["request"] as Record<string, unknown>;
+    assert.equal(request["action"], "verify");
+    assert.deepEqual(request["expect"], { kind: "url-contains", contains: "/done" });
+    assert.match(JSON.stringify(result.content), /核对通过/);
+
+    await assert.rejects(
+      run("computer_verify", { kind: "element-exists" }),
+      /computer_verify needs a valid expectation/,
+    );
+  });
+
+  test("失败回执的 failureKind / nextRung 进模型读到的错误正文", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_screenshot", {});
+    answer(sent.length - 1, {
+      ok: false,
+      error: "命令超时（45s）",
+      failureKind: "timeout",
+      nextRung: "observe",
+    });
+    await assert.rejects(pending, /failureKind=timeout nextRung=observe/);
+  });
+});
+
+describe("PR6 收尾：intent 是「非秘密的动作描述」", () => {
+  test("每个接受 intent 的 computer_* 工具，顶层描述与参数描述都写明严禁秘密", () => {
+    const { tools } = setup();
+    let count = 0;
+    for (const tool of tools.values()) {
+      const properties = (tool.parameters as { properties?: Record<string, unknown> }).properties;
+      if (properties === undefined || properties["intent"] === undefined) continue;
+      count += 1;
+      assert.match(
+        tool.description,
+        /intent describes only the goal of this action\. Never include passwords, tokens, one-time codes, typed values, or any other secret/,
+        tool.name,
+      );
+      assert.match(
+        tool.description,
+        /use expect to check a value instead/,
+        `${tool.name} 要给出核对值的替代路径`,
+      );
+      const intent = properties["intent"] as { description?: string };
+      assert.match(intent.description ?? "", /Never include passwords, tokens, one-time codes/, tool.name);
+    }
+    assert.equal(count, 6, "computer_* 里接受 intent 的工具：click / type / key / scroll / uia / window");
   });
 });

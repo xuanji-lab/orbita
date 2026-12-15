@@ -3994,6 +3994,22 @@ internal static class Program
         CheckTrue(failures, ref cases, "密码闸门先于清空执行（返回 PASSWORD 时不碰 value）",
             passwordGate.IndexOf("return 'PASSWORD'", StringComparison.Ordinal) >= 0);
 
+        // ── cdp-value（P0-4）：value 读取的控件判定（纯函数，不启 Edge）──────────────
+        // 密码门必须在读 value 之前：type=password 或 autocomplete 含 password 都拒绝。
+        CheckTrue(failures, ref cases, "cdp-value：input/text 可读",
+            CdpSession.ValueGateFor("input", "text", "") == CdpSession.ValueGateKind.Ok);
+        CheckTrue(failures, ref cases, "cdp-value：textarea / select 可读",
+            CdpSession.ValueGateFor("textarea", "", "") == CdpSession.ValueGateKind.Ok
+            && CdpSession.ValueGateFor("select", "", "") == CdpSession.ValueGateKind.Ok);
+        CheckTrue(failures, ref cases, "cdp-value：input[type=password] 拒绝",
+            CdpSession.ValueGateFor("input", "password", "") == CdpSession.ValueGateKind.Password);
+        CheckTrue(failures, ref cases, "cdp-value：autocomplete 含 password 也拒绝",
+            CdpSession.ValueGateFor("input", "text", "current-password") == CdpSession.ValueGateKind.Password);
+        CheckTrue(failures, ref cases, "cdp-value：div / contenteditable 不是可读值控件",
+            CdpSession.ValueGateFor("div", "", "") == CdpSession.ValueGateKind.NotValue);
+        CheckTrue(failures, ref cases, "cdp-value：file 的假路径不算值",
+            CdpSession.ValueGateFor("input", "file", "") == CdpSession.ValueGateKind.NotValue);
+
         // ── 连接层自愈：挑 target 的规则（2026-10-25 真机三次故障形态的根因之一）──────────
         // `'Page.navigate' wasn't found` = 会话被挂到了没有 Page 域的 target 上；
         // 而挂回一个卡死的标签页，会把 Page.enable 拖到 8s 超时（下一条命令又白失败一次）。

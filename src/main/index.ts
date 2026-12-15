@@ -192,6 +192,7 @@ import { createComputerUseRuntime } from "./computer-use/runtime.ts";
 import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
+import { verifyComputerUseExpectation } from "./computer-use/verify.ts";
 import { createComputerUseLease } from "./computer-use/lease.ts";
 import { createComputerUseTurnGate } from "./computer-use/turn-gate.ts";
 import { PAGE_BACKGROUNDS, pageBackgroundColor } from "./browser/page-background.ts";
@@ -1072,6 +1073,22 @@ void app.whenReady().then(async () => {
      */
     runPixels: (sessionId, request) =>
       applyComputerUseRequest(computerUse, sessionId, request, computerUse.capabilities()),
+    /**
+     * 结构化核对（PR6）：url / text / element 走沙箱里的 CDP，value 走 UIA（原生控件）或
+     * CDP 元素文本，window 走宿主的 win-list。只读，不取租约。
+     */
+    runVerify: (sessionId, expect) =>
+      verifyComputerUseExpectation(
+        {
+          cdp: { call: (id, command, fields, mode) => cdp.call(id, command, fields, mode) },
+          uia: { list: (options) => computerUse.uiaList(options) },
+          windows: { list: (timeoutMs) => computerUse.listWindows(timeoutMs) },
+        },
+        sessionId,
+        expect,
+      ),
+    /** 审计写到会话工作台：<workbench>/computer-use/audit.jsonl + screenshots/<traceId>/ */
+    workbenchPath: (sessionId) => sessions.workbenchPath(sessionId),
     /**
      * 浏览器通道。**L2b 里上传/下载目前不支持**：桥把映射目录写死在 `C:\orbita-out`，而
      * 独立会话里没有那个目录（它的映射目录是自己的工作区）。让它发下去会「成功」——
