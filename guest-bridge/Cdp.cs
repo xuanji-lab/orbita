@@ -216,6 +216,8 @@ internal sealed class CdpSession
     private bool _autoDialog = true;
     /** 当前是否有一个已打开、尚未处理的对话框 */
     private bool _dialogOpen = false;
+    /** 这个待处理对话框属于哪个 flatten session（popup 的对话框要回到它自己的 session 上处理） */
+    private string _dialogSessionId = "";
     /** 最近一次见到的对话框（类型 / 消息摘录 / 处理动作 / 是否已处理） */
     private string _lastDialogType = "";
     private string _lastDialogMessage = "";
@@ -287,6 +289,10 @@ internal sealed class CdpSession
             if (command == "cdp-pdf") return PrintPdf(raw);
             return Fail("未知的 CDP 命令：" + command);
         }
+        catch (DialogPendingException)
+        {
+            return DialogPendingFail(command);
+        }
         catch (Exception ex)
         {
             // **任何失败都不能弄死桥**：回一句人话，命令循环继续。模型看不见 UI，
@@ -294,6 +300,57 @@ internal sealed class CdpSession
             Program.Log("CDP " + command + " 失败：" + ex.Message);
             return Fail(Describe(command, ex.Message));
         }
+    }
+
+    /**
+     * 手动模式下还有未处理对话框时，哪些路径会让页面 JS 一直挂着：返回 true 的命令当场回
+     * 可恢复错误（保留 `_sessionId`，不白等超时、不把 session 作废）。`cdp-dialog` / `cdp-tabs`
+     * 不走这里（它们要么处理对话框，要么先只读列标签页 / 单独判 pending）。
+     */
+    private bool PendingDialogBlocksSession(string sessionId)
+    {
+        return DialogBlocksSession(_dialogOpen, _autoDialog, _allowAutoThisCall, _dialogSessionId, sessionId);
+    }
+
+    /** 纯判定（--selftest-cdp 直接验）：只有手动待处理且属于当前 session 才挡。 */
+    internal static bool DialogBlocksSession(bool dialogOpen, bool autoDialog, bool allowAuto,
+        string dialogSessionId, string sessionId)
+    {
+        if (!dialogOpen) return false;
+        if (autoDialog && allowAuto) return false;
+        if (sessionId == null || sessionId.Length == 0) return false; // browser 级命令永远不挡
+        if (dialogSessionId != null && dialogSessionId.Length > 0
+            && !string.Equals(sessionId, dialogSessionId, StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    /**
+     * 哪些 session 级 CDP 方法在 pending dialog 时会被 renderer 卡住。**纯函数**（--selftest-cdp）。
+     * `Page.enable` / `bringToFront` / `handleJavaScriptDialog` 与 browser 级 Target/Browser 永远放行：
+     * 否则重连后的 `Target.attachToTarget` 会被附带的 `Target.attachedToTarget` 事件短路成空回执——
+     * 真机 D11 的 `Target.attachToTarget 没有回 sessionId` 就是这么来的。
+     */
+    internal static bool IsDialogBlockedMethod(string method)
+    {
+        if (method == null || method.Length == 0) return false;
+        if (method == "Page.enable" || method == "Page.bringToFront" || method == "Page.handleJavaScriptDialog") return false;
+        if (method.StartsWith("Target.", StringComparison.Ordinal)) return false;
+        if (method.StartsWith("Browser.", StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    /** 结构化、可恢复的 dialog-pending 回执（宿主按 errorCode / recoverable / dialog 透传）。 */
+    private string DialogPendingFail(string action)
+    {
+        JObj d = new JObj().Str("type", _lastDialogType).Str("message", _lastDialogMessage)
+            .Str("action", _lastDialogAction).Bool("handled", false);
+        return new JObj().Bool("ok", false)
+            .Str("errorCode", "dialog-pending")
+            .Bool("recoverable", true)
+            .Str("error", "当前标签页还有一个未处理的 JS 对话框（" + _lastDialogType
+                + "）：先 cdp-dialog accept / dismiss 处理它，再执行 " + action
+                + "；当前会话与标签页保持不变")
+            .Raw("dialog", d.ToString()).ToString();
     }
 
     /** 把底层异常翻成模型能照着做的句子（裸异常名对模型没有信息量） */
@@ -339,6 +396,7 @@ internal sealed class CdpSession
         _headless = headless;
         _launchPort = port;
         _deadTargetId = ""; // 新的一只 Edge，旧的 target id 全都作废
+        ResetDialogState();
         Launch(headless, port, LaunchTimeoutMs);
         try
         {
@@ -909,6 +967,7 @@ internal sealed class CdpSession
         _deadTargetId = "";
         _product = "";
         _port = 0;
+        ResetDialogState();
         KillOurEdge();
     }
 
@@ -999,6 +1058,11 @@ internal sealed class CdpSession
                 // 回执里也带上「这次跑的是谁」：配了 Chrome 却回退 Edge 时，cdp-status 是模型自查的那一眼
                 AppendBrowserFields(o, _browserChoice);
                 return o.ToString();
+            }
+            catch (DialogPendingException)
+            {
+                // 查询状态也不能把 session 作废：pending 对话框还挂着，先回可恢复错误。
+                return DialogPendingFail("cdp-status");
             }
             catch (Exception ex)
             {
@@ -1345,8 +1409,16 @@ internal sealed class CdpSession
         string sessionId = Program.ExtractString(attached, "sessionId");
         if (sessionId == null || sessionId.Length == 0)
             throw new Exception("Target.attachToTarget 没有回 sessionId（这个 " + BrowserLabel() + " 的 flatten 拓扑可能不同）");
+        bool sameTarget = string.Equals(_targetId, targetId, StringComparison.Ordinal);
         _sessionId = sessionId;
         _targetId = targetId;
+        // 对话框挂在 page/target 上，不随 CDP session 重建而消失：同一 target 重连时把属主
+        // 换到新 session；换到别的 target（旧 target 没了）就清掉旧状态，避免 stale 挡住新页。
+        if (_dialogOpen)
+        {
+            if (sameTarget) _dialogSessionId = sessionId;
+            else { _dialogOpen = false; _dialogSessionId = ""; }
+        }
         // Page 域要先 enable 才有事件与 captureScreenshot 的完整能力；每个新 session 一次
         CallSession(true, "Page.enable", "{}", 8000);
         // PR5：新 page / popup 自动附着并续跑（waitForDebuggerOnStart + flatten）。
@@ -1505,6 +1577,10 @@ internal sealed class CdpSession
                     {
                         useSession = _sessionId;
                         if (useSession == null || useSession.Length == 0) throw new Exception("CDP 连接已断开（没有 session）");
+                        // 手动 pending dialog 会卡住 renderer：别发出去白等超时（那会把 session 作废），
+                        // 直接回可恢复错误，保留 session 让 accept / dismiss 还能用。
+                        if (IsDialogBlockedMethod(method) && PendingDialogBlocksSession(useSession))
+                            throw new DialogPendingException();
                     }
                     reply = Exchange(useSession, method, paramsJson, timeoutMs, events);
                 }
@@ -1639,6 +1715,7 @@ internal sealed class CdpSession
         _deadTargetId = "";
         _port = 0;
         _product = "";
+        ResetDialogState(); // 旧 Edge 已被杀：挂在旧页面上的对话框也一起没了
         // 等端口文件的窗口按剩余预算压：冷启动实测 2.5s，但也不能让 Launch 吃光预算撞上杀线
         //（留 12s 给后面的 attach + 验过；它们自己也会被 Exchange 的预算夹住）
         int wait = RemainingMs() - 12000;
@@ -1787,7 +1864,7 @@ internal sealed class CdpSession
             // （真机：Input.dispatchMouseEvent 5s 超时，连带 session 作废）。对话框已经记在
             // _lastDialog 里，合成一条空回执让调用方继续走「回执 + pending dialog」那条路；
             // 真正的回执之后到达时会被当成无主消息丢掉（幂等命令不依赖它）。
-            if (_dialogOpen && (!_autoDialog || !_allowAutoThisCall))
+            if (IsDialogBlockedMethod(method) && !_handlingDialog && PendingDialogBlocksSession(sessionId))
                 return "{\"id\":" + id + ",\"result\":{}}";
         }
         // 超时之后这条 session 也可能已经废了（真机：下一条命令会撞 Session not found），
@@ -1874,7 +1951,9 @@ internal sealed class CdpSession
             string message = Program.ExtractString(text, "message");
             if (type == null) type = "alert";
             if (message == null) message = "";
+            string eventSession = Program.ExtractString(text, "sessionId");
             _dialogOpen = true;
+            _dialogSessionId = (eventSession == null || eventSession.Length == 0) ? _sessionId : eventSession;
             _dialogSerial++;
             _lastDialogType = type;
             // 消息摘要进回执：网页自己写的字，不是用户的输入；仍截短（resp 是一整个文件）
@@ -1888,14 +1967,14 @@ internal sealed class CdpSession
                 // alert / confirm 接受；prompt / beforeunload 取消（不带输入，永不把输入当密码记）
                 bool accept = type != "prompt" && type != "beforeunload";
                 // 事件里带 sessionId（popup 的对话框也得在它自己的 session 上处理）
-                string evSession = Program.ExtractString(text, "sessionId");
-                HandleDialogInternal(evSession == null ? _sessionId : evSession, accept, null);
+                HandleDialogInternal(_dialogSessionId, accept, null);
             }
             return;
         }
         if (method == "Page.javascriptDialogClosed")
         {
             _dialogOpen = false;
+            _dialogSessionId = "";
             return;
         }
         if (method == "Target.attachedToTarget")
@@ -1964,6 +2043,7 @@ internal sealed class CdpSession
             if (ok)
             {
                 _dialogOpen = false;
+                _dialogSessionId = "";
                 _lastDialogHandled = true;
                 _lastDialogAction = accept ? (promptText != null ? "input" : "accept") : "dismiss";
             }
@@ -1977,6 +2057,17 @@ internal sealed class CdpSession
         {
             _handlingDialog = false;
         }
+    }
+
+    /** 丢掉对话框状态（旧连接 / 旧 Edge / 换 target 之后；_dialogSerial 保留单调递增） */
+    private void ResetDialogState()
+    {
+        _dialogOpen = false;
+        _dialogSessionId = "";
+        _lastDialogType = "";
+        _lastDialogMessage = "";
+        _lastDialogAction = "";
+        _lastDialogHandled = false;
     }
 
     /**
@@ -2258,6 +2349,7 @@ internal sealed class CdpSession
         if (lower == "back" || lower == "forward")
         {
             try { EvalString("(function(){history." + lower + "();return 'ok';})()", 5000); }
+            catch (DialogPendingException) { throw; }
             catch
             {
                 // 导航会把执行上下文销毁，Runtime.evaluate 可能就在那一刻回不来了；
@@ -3192,6 +3284,7 @@ internal sealed class CdpSession
             while (DateTime.UtcNow < deadline)
             {
                 try { appeared = EvalBool(js, 4000); }
+                catch (DialogPendingException) { throw; }
                 catch { appeared = false; }
                 if (appeared) break;
                 Thread.Sleep(250);
@@ -4073,10 +4166,11 @@ internal sealed class CdpSession
         }
 
         string text = Program.ExtractJsonString(raw, "text");
+        string dialogSession = _dialogSessionId.Length > 0 ? _dialogSessionId : _sessionId;
         bool ok;
-        if (perform == "dismiss") ok = HandleDialogInternal(_sessionId, false, null);
-        else if (perform == "input") ok = HandleDialogInternal(_sessionId, true, text == null ? "" : text);
-        else ok = HandleDialogInternal(_sessionId, true, null);
+        if (perform == "dismiss") ok = HandleDialogInternal(dialogSession, false, null);
+        else if (perform == "input") ok = HandleDialogInternal(dialogSession, true, text == null ? "" : text);
+        else ok = HandleDialogInternal(dialogSession, true, null);
         JObj o = new JObj().Bool("ok", ok).Bool("open", false).Bool("handled", ok)
             .Str("perform", perform).Bool("auto", _autoDialog)
             .Str("type", _lastDialogType).Str("message", _lastDialogMessage)
@@ -4161,6 +4255,11 @@ internal sealed class CdpSession
             int index = ReadInt(raw, "index", 0, 0, 100);
             if (index >= pages.Count)
                 return Fail("没有第 " + index + " 个标签页（当前一共 " + pages.Count + " 个）");
+            // D11：手动 pending dialog 时**不能** CloseSocket + 清 _sessionId 重建：
+            // 旧页面的对话框还在，重连时 Target.attachedToTarget 事件会让新 attach 丢掉回执，
+            // 之后每条命令都死在同一句。直接回可恢复错误、原样保留 session，模型先 accept/dismiss。
+            if (_dialogOpen)
+                return DialogPendingFail("cdp-tabs switch");
             string switchTarget = pages[index].Id;
             CloseSocket();
             _sessionId = "";
@@ -4212,6 +4311,12 @@ internal sealed class CdpSession
     {
         return new JObj().Bool("ok", false).Str("error", message).ToString();
     }
+}
+
+/** pending dialog 挡住了本次 session 级命令（由 Execute 转成结构化可恢复回执）。 */
+internal sealed class DialogPendingException : Exception
+{
+    public DialogPendingException() : base("页面还有未处理的 JS 对话框") { }
 }
 
 /**

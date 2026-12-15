@@ -4102,6 +4102,31 @@ internal static class Program
         CheckTrue(failures, ref cases, "不是结构性错误：普通超时",
             !CdpSession.IsStructuralChannelError("CDP 命令超时（Page.enable，8000ms 内没有回执）"));
 
+        // ── D11：pending dialog 只挡当前 session 的页面命令，绝不吞 Target.attachedToTarget ──
+        CheckTrue(failures, ref cases, "pending dialog：手动模式挡住当前 session 的页面命令",
+            CdpSession.DialogBlocksSession(true, false, true, "S1", "S1"));
+        CheckTrue(failures, ref cases, "pending dialog：自动模式不算 pending（已被处理）",
+            !CdpSession.DialogBlocksSession(true, true, true, "S1", "S1"));
+        CheckTrue(failures, ref cases, "pending dialog：browser 级命令（session 空）永不挡",
+            !CdpSession.DialogBlocksSession(true, false, true, "S1", "")
+            && !CdpSession.DialogBlocksSession(true, false, true, "S1", null));
+        CheckTrue(failures, ref cases, "pending dialog：挡别的 session 不影响各自页面",
+            !CdpSession.DialogBlocksSession(true, false, true, "S1", "S2"));
+        CheckTrue(failures, ref cases, "pending dialog：没有对话框时不挡",
+            !CdpSession.DialogBlocksSession(false, false, true, "", "S1"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Runtime.evaluate / Input / Page.navigate 挡",
+            CdpSession.IsDialogBlockedMethod("Runtime.evaluate")
+            && CdpSession.IsDialogBlockedMethod("Input.dispatchMouseEvent")
+            && CdpSession.IsDialogBlockedMethod("Page.navigate"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Page.enable / bringToFront / handleJavaScriptDialog 放行",
+            !CdpSession.IsDialogBlockedMethod("Page.enable")
+            && !CdpSession.IsDialogBlockedMethod("Page.bringToFront")
+            && !CdpSession.IsDialogBlockedMethod("Page.handleJavaScriptDialog"));
+        CheckTrue(failures, ref cases, "dialog 阻塞方法：Target.* / Browser.* 放行（attachToTarget 不能再被短路）",
+            !CdpSession.IsDialogBlockedMethod("Target.attachToTarget")
+            && !CdpSession.IsDialogBlockedMethod("Target.getTargets")
+            && !CdpSession.IsDialogBlockedMethod("Browser.getVersion"));
+
         // 预算与 worker 的杀线：34s 预算 + 6s 收尾 < 40s 杀线（一个在 Cdp.cs，一个在 WorkerHost.cs）
         CheckTrue(failures, ref cases, "连接层预算 + 收尾余量不越过 worker 的 40s 杀线",
             CdpSession.ChannelBudgetMsForTest + 6000 <= 40000);

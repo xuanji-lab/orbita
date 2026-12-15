@@ -32,12 +32,36 @@ import {
   COMPUTER_USE_CONSENT_TIMEOUT_MS,
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE,
   computerUseAudit,
+  type ComputerUsePendingDialog,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
 } from "../shared/computer-use.ts";
 
 /** call 成功时的回执形状：失败在 call 里就抛成 Error 了，工具拿到的一定是这一支 */
 type SandboxSuccess = Extract<ComputerUseToolOutcome, { ok: true }>;
+
+/**
+ * sandbox_* 的失败不只是一句人话：桥明确拒绝时可带 errorCode / recoverable / dialog
+ * （如 dialog-pending：先 sandbox_dialog 再重试）。挂成 Error 上的字段，不塞进正文。
+ */
+export class SandboxToolError extends Error {
+  readonly errorCode: string | undefined;
+  readonly recoverable: boolean;
+  readonly dialog: ComputerUsePendingDialog | undefined;
+
+  constructor(
+    message: string,
+    errorCode?: string,
+    recoverable?: boolean,
+    dialog?: ComputerUsePendingDialog,
+  ) {
+    super(message);
+    this.name = "SandboxToolError";
+    this.errorCode = errorCode;
+    this.recoverable = recoverable === true;
+    this.dialog = dialog;
+  }
+}
 
 /** 工具名（权限档描述与测试认这一份；runtime 在开轮时把它讲给模型听） */
 export const SANDBOX_BROWSER_TOOL_NAMES = [
@@ -163,7 +187,14 @@ export function createSandboxBrowserTools(
               signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
             ),
           ]);
-    if (!result.ok) throw new Error(networkFailureError(result.error, network, uiLanguage));
+    if (!result.ok) {
+      throw new SandboxToolError(
+        networkFailureError(result.error, network, uiLanguage),
+        result.errorCode,
+        result.recoverable,
+        result.dialog,
+      );
+    }
     return result;
   };
 

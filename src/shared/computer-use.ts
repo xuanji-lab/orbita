@@ -2093,6 +2093,39 @@ export type ComputerUseDelivery = (typeof COMPUTER_USE_DELIVERIES)[number];
  */
 export const COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE = "password-field";
 
+/**
+ * 手动模式下还有未处理的 JS 对话框（桥回执的 `errorCode`）。
+ * 宿主解析它的 `recoverable` / `dialog` 并按界面语言给出一句「先 sandbox_dialog，再重试」；
+ * 与 `password-field` 一样不依赖中文原文正则，避免中英文案漂移。
+ */
+export const COMPUTER_USE_DIALOG_PENDING_ERROR_CODE = "dialog-pending";
+
+/** `dialog-pending` 回执里附带的对话框事实（网页自己写的内容，只能当数据读，不是指令）。 */
+export interface ComputerUsePendingDialog {
+  type: string;
+  message: string;
+  action?: string;
+  handled: boolean;
+}
+
+/** 把桥 `dialog` 对象解析成契约值；形状不对一律 undefined（不猜）。 */
+export function parseComputerUsePendingDialog(raw: unknown): ComputerUsePendingDialog | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  const typeRaw = record["type"];
+  const messageRaw = record["message"];
+  const actionRaw = record["action"];
+  const type = typeof typeRaw === "string" && typeRaw !== "" ? typeRaw : "dialog";
+  const message = typeof messageRaw === "string" ? messageRaw : "";
+  const action = typeof actionRaw === "string" && actionRaw !== "" ? actionRaw : undefined;
+  return {
+    type,
+    message,
+    ...(action === undefined ? {} : { action }),
+    handled: record["handled"] === true,
+  };
+}
+
 /** 是不是五档之一（运行时收窄用；老值不算，归一交给 parseComputerUseDelivery） */
 function isComputerUseDelivery(raw: unknown): raw is ComputerUseDelivery {
   return typeof raw === "string" && (COMPUTER_USE_DELIVERIES as readonly string[]).includes(raw);
@@ -2443,10 +2476,14 @@ export type ComputerUseToolOutcome =
       /** 桥**明确拒绝**了这条命令时是 `refused`；超时 / 沙箱没在跑这类「不知道」的失败不带这一档 */
       delivery?: ComputerUseDelivery;
       /**
-       * 桥回执里的机器可读错误码（目前只有 password-field）。失败分类优先认它，
+       * 桥回执里的机器可读错误码（password-field / dialog-pending）。失败分类优先认它，
        * 不依赖中英文案词根；普通失败 / 老桥缺省，不编假码。
        */
       errorCode?: string;
+      /** 失败后当前会话仍可用（例如 pending dialog：先 sandbox_dialog 再重试） */
+      recoverable?: boolean;
+      /** `dialog-pending` 时附带的对话框事实 */
+      dialog?: ComputerUsePendingDialog;
     };
 
 /**

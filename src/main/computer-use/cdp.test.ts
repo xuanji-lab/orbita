@@ -18,6 +18,7 @@ import { applySandboxBrowserRequest, CdpSession, type CdpGuest } from "./cdp.ts"
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
 import {
   COMPUTER_USE_BROWSER_MAX,
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   computerUseBrowserErrors,
   computerUseGuestCommands,
   safeBrowserSessionId,
@@ -998,6 +999,31 @@ describe("停浏览器", () => {
 });
 
 describe("标签页", () => {
+  test("D11：pending dialog 的 switch 回结构化可恢复错误，不假装切过去", async () => {
+    const { guest, calls } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpTabs]: () => ({
+          ok: false,
+          error: "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它",
+          errorCode: COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
+          recoverable: true,
+          dialog: { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false },
+        }),
+      },
+    });
+    const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-tabs", op: "switch", index: 0 });
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.equal(outcome.errorCode, COMPUTER_USE_DIALOG_PENDING_ERROR_CODE);
+    assert.equal(outcome.recoverable, true);
+    assert.deepEqual(outcome.dialog, { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false });
+    assert.match(outcome.error, /sandbox_dialog|cdp-dialog/);
+    // 结构化错误不叠像素兜底（下一步是处理 dialog，不是换车道）
+    assert.doesNotMatch(outcome.error, /computer_screenshot/);
+    assert.equal(calls.filter((c) => c.command === computerUseGuestCommands.cdpTabs).length, 1);
+  });
+
   test("tabs：list 回清单并标出 active；switch 说清「切过去了，要重新 observe」", async () => {
     const { guest, calls } = fakeGuest({
       running: true,

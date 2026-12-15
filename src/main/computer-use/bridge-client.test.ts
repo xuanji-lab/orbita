@@ -21,9 +21,11 @@ import {
   startGuestTcpProbe,
 } from "./bridge-client.ts";
 import { parseBridgeInfo } from "./bridge-ready.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
 import {
   COMPUTER_USE_CDP_TIMEOUT_MS,
   COMPUTER_USE_CMD_DIR,
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseGuestTimeoutMs,
   GUEST_COMMAND_TIMEOUT_MS,
@@ -229,6 +231,47 @@ describe("bridge-client（文件协议）", () => {
       assert.ok(rejection instanceof GuestCommandRejected);
       assert.equal(rejection.errorCode, undefined);
     } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("errorCode=dialog-pending → 本地化句 + recoverable/dialog 结构透传（中英一致）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        errorCode: COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
+        recoverable: true,
+        dialog: { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false },
+        error: "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它",
+      },
+    }));
+    try {
+      setComputerUseUiLanguage("en");
+      const rejectionEn = await sendGuestCommand(dir, "cdp-tabs", { op: "switch", index: 0 }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejectionEn instanceof GuestCommandRejected);
+      assert.equal(rejectionEn.errorCode, COMPUTER_USE_DIALOG_PENDING_ERROR_CODE);
+      assert.equal(rejectionEn.recoverable, true);
+      assert.deepEqual(rejectionEn.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
+      assert.match(rejectionEn.message, /sandbox_dialog/);
+      assert.doesNotMatch(rejectionEn.message, /[一-鿿]/);
+
+      setComputerUseUiLanguage("zh");
+      const rejectionZh = await sendGuestCommand(dir, "cdp-tabs", { op: "switch", index: 0 }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejectionZh instanceof GuestCommandRejected);
+      assert.match(rejectionZh.message, /当前标签页还有一个未处理的 JS 对话框（alert）/);
+      assert.match(rejectionZh.message, /sandbox_dialog/);
+      assert.equal(rejectionZh.recoverable, true);
+      assert.deepEqual(rejectionZh.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
+    } finally {
+      resetComputerUseUiLanguageForTests();
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
     }

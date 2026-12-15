@@ -38,6 +38,7 @@ import {
   normalizeGuestAppName,
   parseComputerUseAdmission,
   parseComputerUseDelivery,
+  parseComputerUsePendingDialog,
   parseComputerUseEvidence,
   screenshotPointToNative,
   settleComputerUseDelivery,
@@ -233,6 +234,26 @@ describe("computerUseChannels（IPC 契约真源）", () => {
 });
 
 // ── 像素输入的交付语义（五档）─────────────────────────────────────────
+
+describe("parseComputerUsePendingDialog", () => {
+  test("合法 dialog 对象解析出 type/message/action/handled；空 action 省略", () => {
+    assert.deepEqual(
+      parseComputerUsePendingDialog({ type: "confirm", message: "ok?", action: "accept", handled: true }),
+      { type: "confirm", message: "ok?", action: "accept", handled: true },
+    );
+    assert.deepEqual(parseComputerUsePendingDialog({ type: "alert", message: "x", action: "", handled: false }), {
+      type: "alert",
+      message: "x",
+      handled: false,
+    });
+  });
+
+  test("形状不对就回 undefined；缺 type 用 dialog 兜底，缺 message 用空串", () => {
+    assert.equal(parseComputerUsePendingDialog(null), undefined);
+    assert.equal(parseComputerUsePendingDialog("alert"), undefined);
+    assert.deepEqual(parseComputerUsePendingDialog({}), { type: "dialog", message: "", handled: false });
+  });
+});
 
 describe("parseComputerUseDelivery", () => {
   test("五档各自认对：原样返回", () => {

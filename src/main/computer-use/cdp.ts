@@ -25,6 +25,7 @@ import {
   COMPUTER_USE_GUEST_DOWNLOAD_DIR,
   COMPUTER_USE_GUEST_UPLOAD_DIR,
   COMPUTER_USE_SHOT_MAX_WIDTH,
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   computerUseBrowserErrors,
   computerUseGuestCommands,
@@ -353,7 +354,13 @@ export class CdpSession {
     const resp = await this.guest.guestCommandReply(command, { ...fields, session });
     // 失败也带上桥的档位 / 错误码：密码框拒绝是 refused，模型不该原样重试。
     if (!resp.ok) {
-      throw new GuestCommandRejected(resp.error, resp.delivery, resp.errorCode);
+      throw new GuestCommandRejected(
+        resp.error,
+        resp.delivery,
+        resp.errorCode,
+        resp.recoverable,
+        resp.dialog,
+      );
     }
     return resp.resp;
   }
@@ -994,6 +1001,20 @@ async function dispatchSandboxBrowserRequest(
         error: cause.message,
         delivery: "refused",
         errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+      };
+    }
+    if (
+      cause instanceof GuestCommandRejected &&
+      cause.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE
+    ) {
+      // pending dialog 是可恢复错误：文案已经在 bridge-client 本地化成「先 sandbox_dialog」，
+      // 不再叠像素工具兜底；会话与当前标签页都还活着，结构化字段原样透传。
+      return {
+        ok: false,
+        error: cause.message,
+        errorCode: cause.errorCode,
+        ...(cause.recoverable ? { recoverable: true } : {}),
+        ...(cause.dialog === undefined ? {} : { dialog: cause.dialog }),
       };
     }
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;

@@ -273,6 +273,12 @@ const RULES: readonly Rule[] = [
       "That tab does not exist (or the operation name is wrong). List the tabs with sandbox_tabs first, then " +
       "switch to one of the indexes it returned.",
   },
+  {
+    match: /未处理的 JS 对话框|先 cdp-dialog accept \/ dismiss/,
+    en: () =>
+      "This tab still has an open JavaScript dialog. Handle it first with sandbox_dialog (accept / dismiss / " +
+      "input), then retry; the current tab session is unchanged.",
+  },
 
   // ── PR5：键盘 / 滚动 / 原生 select / 对话框 / PDF ───────────────
   {

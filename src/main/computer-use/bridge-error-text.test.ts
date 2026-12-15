@@ -55,6 +55,13 @@ const SAMPLES: ReadonlyArray<{ source: string; raw: string }> = [
     source: "Program.cs 错误码 5",
     raw: "错误码 5 = 拒绝访问：系统拒绝了这次注入——沙箱会话可能还没就绪或已经失效，先截图确认沙箱状态，再决定重试还是重启沙箱",
   },
+  // Cdp.cs：pending dialog 挡 switch（D11）
+  {
+    source: "Cdp.cs pending dialog 挡 switch",
+    raw:
+      "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它，" +
+      "再执行 cdp-tabs switch；当前会话与标签页保持不变",
+  },
   // Program.cs：参数校验
   { source: "Program.cs button 非法", raw: "button 只能是 left / right / middle，收到：super" },
 ];

@@ -92,6 +92,7 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   leaseRevoked: [["stopped"]],
   leaseBusy: [["Kimi"]],
   guestErrorGenericCode: [["net::ERR_CONNECTION_RESET"]],
+  dialogPendingBlocked: [["alert"]],
   // ── 回执正文（computer-use-receipt-texts.ts）：样本实参由脚本按参数个数生成 ──
   rcptNavOpened: [["sample", 1, true, "sample"]],
   rcptObserveTitleLine: [["sample", 1]],

@@ -257,6 +257,11 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
    * 中英一致，且**不回显任何输入内容**。
    */
   passwordFieldRefused: string;
+  /**
+   * 手动模式下还有 pending 的 JS 对话框（桥 errorCode=dialog-pending）：会话与当前标签页都还活着，
+   * 先 sandbox_dialog accept / dismiss / input，再重试刚才的操作。
+   */
+  dialogPendingBlocked(type: string): string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -552,6 +557,9 @@ const ZH: ComputerUseBaseTexts = {
   passwordFieldRefused:
     "这个控件是密码框：沙箱已经拒绝输入，页面 / 控件内容没有任何改动。密码不应该由 agent 填写或读取；" +
     "请让用户自己输入，再继续后面的步骤。",
+  dialogPendingBlocked: (type) =>
+    `当前标签页还有一个未处理的 JS 对话框（${type}）：先调用 sandbox_dialog（accept / dismiss / input）` +
+    "处理它，再重试刚才的操作；当前会话与标签页保持不变。",
 };
 
 const EN: ComputerUseBaseTexts = {
@@ -890,6 +898,9 @@ const EN: ComputerUseBaseTexts = {
   passwordFieldRefused:
     "That control is a password field: the sandbox refused to type into it and left the page / control " +
     "unchanged. An agent must not fill in or read passwords; ask the user to type it themselves, then continue.",
+  dialogPendingBlocked: (type) =>
+    `This tab still has an open JavaScript dialog (${type}). Handle it first with sandbox_dialog ` +
+    "(accept / dismiss / input), then retry; the current tab session is unchanged.",
 };
 
 /**

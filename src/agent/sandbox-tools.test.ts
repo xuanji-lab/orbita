@@ -8,7 +8,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
-import { SANDBOX_BROWSER_TOOL_NAMES, createSandboxBrowserTools } from "./sandbox-tools.ts";
+import { SANDBOX_BROWSER_TOOL_NAMES, SandboxToolError, createSandboxBrowserTools } from "./sandbox-tools.ts";
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
 import {
   COMPUTER_USE_CDP_TIMEOUT_MS,
@@ -443,5 +443,28 @@ describe("sandbox_* 写件的审计归属（inputOrigin）", () => {
       const result = await runWith(name, params);
       assert.equal(result.details, undefined, name);
     }
+  });
+});
+
+describe("sandbox_* 结构化失败透传", () => {
+  test("dialog-pending 的 errorCode / recoverable / dialog 挂到 SandboxToolError 上", async () => {
+    const { runWith } = setup();
+    const pending = runWith("sandbox_tabs", { op: "switch", index: 0 }, {
+      ok: false,
+      error:
+        "This tab still has an open JavaScript dialog (alert). Handle it first with sandbox_dialog " +
+        "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+      errorCode: "dialog-pending",
+      recoverable: true,
+      dialog: { type: "alert", message: "ALERT-CANARY-1", handled: false },
+    });
+    await assert.rejects(pending, (cause: unknown) => {
+      assert.ok(cause instanceof SandboxToolError);
+      assert.equal(cause.errorCode, "dialog-pending");
+      assert.equal(cause.recoverable, true);
+      assert.deepEqual(cause.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
+      assert.match(cause.message, /sandbox_dialog/);
+      return true;
+    });
   });
 });

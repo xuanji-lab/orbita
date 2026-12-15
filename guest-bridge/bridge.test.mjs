@@ -1836,7 +1836,7 @@ test("PR5 修复：fieldChars 读回走字符串、dialog auto 用布尔解析�
   assert.doesNotMatch(cdp, /ExtractString\(raw, "auto"\)/, "不许用字符串取值器读布尔");
   // ③ 切标签页只换 attach 不够：后台页输入会被节流，必须 bringToFront
   const switchAt = cdp.indexOf("ConnectAndAttachWithRetry(switchTarget)");
-  const frontAt = cdp.indexOf('"Page.bringToFront"');
+  const frontAt = cdp.indexOf('"Page.bringToFront"', switchAt > 0 ? switchAt : 0);
   assert.ok(switchAt > 0 && frontAt > switchAt, "switch 之后必须调 Page.bringToFront");
   // ④ 同一 target 只准 attach 一次：双 attach 会让 dialogOpening 投递两次，
   //    手动对话框（dismiss/accept/input）将永久 5s 无回执（真机 HIGH 回归）。
@@ -1847,6 +1847,34 @@ test("PR5 修复：fieldChars 读回走字符串、dialog auto 用布尔解析�
   // 显式 target 必须绕过 ChooseTargetId（错误页过滤不能把「切到 chrome-error://」挪走）
   assert.match(cdp, /AttachPage\(string forcedTargetId\)[\s\S]{0,400}Attach\(forcedTargetId\);/,
     "forcedTargetId 必须精确 attach，不过 ChooseTargetId");
+});
+
+test("D11：pending dialog 下 cdp-tabs switch 不清 session、返回结构化可恢复错误（源码级 + selftest）", { skip: !isWindows && "仅在 Windows 上运行" }, () => {
+  const cdp = fs.readFileSync(path.join(scriptDir, "Cdp.cs"), "utf8");
+  // ① switch 的 pending 分支必须在 CloseSocket / 清 _sessionId 之前返回
+  const pendingMatch = /if \(_dialogOpen\)\r?\n\s+return DialogPendingFail\("cdp-tabs switch"\);/.exec(cdp);
+  assert.ok(pendingMatch !== null, "switch 必须有 pending dialog 早退分支");
+  const pendingGuard = pendingMatch !== null ? pendingMatch.index : -1;
+  const closeAfter = cdp.indexOf("CloseSocket();", pendingGuard > 0 ? pendingGuard : 0);
+  const clearAfter = cdp.indexOf("_sessionId = \"\";", pendingGuard > 0 ? pendingGuard : 0);
+  assert.ok(closeAfter > pendingGuard && clearAfter > pendingGuard, "pending 早退必须在 CloseSocket / 清 _sessionId 之前");
+  // ② 结构化可恢复回执三件套：errorCode / recoverable / dialog
+  assert.match(cdp, /\.Str\("errorCode", "dialog-pending"\)/);
+  assert.match(cdp, /\.Bool\("recoverable", true\)/);
+  assert.match(cdp, /\.Raw\("dialog", d\.ToString\(\)\)/);
+  // ③ 短路只允许 dialog 相关：Target.* / Browser.* / Page.enable 放行，且 session 级阻塞走可恢复错误
+  assert.match(cdp, /IsDialogBlockedMethod\(method\) && !_handlingDialog && PendingDialogBlocksSession\(sessionId\)/);
+  assert.match(cdp, /method\.StartsWith\("Target\.", StringComparison\.Ordinal\)\) return false;/);
+  assert.match(cdp, /if \(IsDialogBlockedMethod\(method\) && PendingDialogBlocksSession\(useSession\)\)\r?\n\s+throw new DialogPendingException\(\);/);
+  // ④ 重启 / 新 Edge 必须清 dialog 状态（否则下一轮 attach 继续被 stale 状态打死）
+  assert.match(cdp, /ResetDialogState\(\); \/\/ 旧 Edge 已被杀/);
+  assert.match(cdp, /ResetDialogState\(\);\r?\n\s+Launch\(headless/);
+
+  assert.ok(fs.existsSync(exePath), "exe 应已由 build 测试生成：" + exePath);
+  const r = spawnSync(exePath, ["--selftest-cdp"], { encoding: "utf8", windowsHide: true });
+  assert.equal(r.status, 0, `--selftest-cdp 应成功退出\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+  const parsed = JSON.parse(r.stdout.trim());
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
 });
 
 test("输入原文不进回执：cdp-type 只回长度，setValue 证据只说形状（源码级 + selftest）", { skip: !isWindows && "仅在 Windows 上运行" }, () => {
