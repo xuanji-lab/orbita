@@ -2277,6 +2277,7 @@ export const COMPUTER_USE_FAILURE_KINDS = [
   "channel",
   "permission",
   "noop",
+  "cancel",
   "unknown",
 ] as const;
 

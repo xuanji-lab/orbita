@@ -372,7 +372,12 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
   const releaseIfStillCancelled = (sessionId: string): void => {
     if (cancelled.has(sessionId)) deps.lease.releaseSession(sessionId);
   };
-  const cancelledOutcome = (): ComputerUseToolOutcome => ({ ok: false, error: cuTexts().requestCancelled });
+  const cancelledOutcome = (): ComputerUseToolOutcome => ({
+    ok: false,
+    error: cuTexts().requestCancelled,
+    failureKind: "cancel",
+    nextRung: "stop",
+  });
 
   /**
    * 出口的**最后一道语言闸**（2026-11-28）：回执里的错误串只要是中文、而界面是英文，就换成
@@ -506,12 +511,20 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     beginFlight(sessionId);
     const startedAt = now();
     try {
-      // 取消标记在**下发前**看一次：撤销 / 急停可能落在工具调用已经到达、还没排上租约的那一刻。
-      // 不是消费式——在 resume 之前到达的每一条命令都拦，否则会漏掉后面紧跟的那几条。
-      if (cancelled.has(sessionId)) return localized(cancelledOutcome());
-      // traceId 在本轮第一次动作时生成，之后同轮所有动作共享（resume 开新的一枚）
+      // traceId 在本轮第一次动作时生成，之后同轮所有动作共享（resume 开新的一枚）。
+      // 入口已取消也要写审计行，所以 traceId / seq 在取消判断之前就分配。
       const traceId = traceFor(sessionId);
       const seq = nextSeq(sessionId, traceId);
+      // 取消出口的审计：两条（入口已取消 / 在飞被取消）共用同一形状，
+      // ok:false + failureKind:"cancel" + nextRung:"stop"，args 走统一脱敏。
+      const recordCancelled = async (): Promise<ComputerUseToolOutcome> => {
+        const outcome: ComputerUseToolOutcome = { ...cancelledOutcome(), traceId };
+        await recordAudit(sessionId, request, traceId, seq, outcome, startedAt);
+        return localized(outcome);
+      };
+      // 取消标记在**下发前**看一次：撤销 / 急停可能落在工具调用已经到达、还没排上租约的那一刻。
+      // 不是消费式——在 resume 之前到达的每一条命令都拦，否则会漏掉后面紧跟的那几条。
+      if (cancelled.has(sessionId)) return await recordCancelled();
       // safe stop（P0-3）：只拦写动作；读件（截图 / observe / verify）继续可诊断。
       // 第 3 次触发时**本身正常完成**，所以这里只拦第 4 次及以后。
       if (isComputerUseWriteAction(request.action) && safeStopped.has(sessionId)) {
@@ -539,9 +552,14 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       // 同上：epoch 不匹配不意味着现在仍被取消（中间可能已经 resume），只有仍在取消态才放锁。
       if (invalidated(sessionId, entryEpoch)) {
         releaseIfStillCancelled(sessionId);
-        return localized(cancelledOutcome());
+        return await recordCancelled();
       }
       const settled = await settleOutcome(sessionId, request, outcome);
+      // 核对 / 分类也是异步的：期间被取消同样作废并补审计行（不留一条成功假象）。
+      if (invalidated(sessionId, entryEpoch)) {
+        releaseIfStillCancelled(sessionId);
+        return await recordCancelled();
+      }
       const withTrace: ComputerUseToolOutcome = { ...settled, traceId };
       await recordAudit(sessionId, request, traceId, seq, withTrace, startedAt);
       return localized(withTrace);

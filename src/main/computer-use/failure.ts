@@ -107,6 +107,8 @@ function rungFor(action: ComputerUseToolRequest["action"], kind: ComputerUseFail
       return "user";
     case "noop":
       return action.startsWith("sandbox-") ? "observe" : "observe";
+    case "cancel":
+      return "stop";
     case "unknown":
       return "observe";
   }

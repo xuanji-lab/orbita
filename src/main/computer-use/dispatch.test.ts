@@ -870,7 +870,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
 
   function pr6Setup(
     options: {
-      pixels?: (request: ComputerUseToolRequest) => ComputerUseToolOutcome;
+      pixels?: (request: ComputerUseToolRequest) => ComputerUseToolOutcome | Promise<ComputerUseToolOutcome>;
       verify?: (expect: ComputerUseExpectation) => Promise<ComputerUseVerification>;
     } = {},
   ) {
@@ -1069,6 +1069,92 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
       assert.equal(outcome.verification?.matched, true);
     }
     assert.deepEqual(calls, [], "verify 不经过像素 / 浏览器下发口");
+  });
+
+  test("取消出口写审计：入口已取消与在飞被取消都落 ok:false / cancel / stop / traceId / seq，且不记录原文", async () => {
+    // 入口已取消：不进入下发，但审计仍要有一行可回放
+    {
+      const { dispatcher, audit } = pr6Setup();
+      dispatcher.cancel("A");
+      const blocked = await dispatcher.dispatch("A", {
+        action: "uia-act",
+        window: 4321,
+        ref: "g1:r2",
+        perform: "setValue",
+        value: "hunter2-token-secret",
+        intent: "填密码",
+      });
+      assert.equal(blocked.ok, false);
+      if (!blocked.ok) {
+        assert.equal(blocked.failureKind, "cancel");
+        assert.equal(blocked.nextRung, "stop");
+      }
+      const record = audit.records[0];
+      assert.ok(record !== undefined, "入口取消也必须写审计行");
+      assert.equal(record.ok, false);
+      assert.equal(record.failureKind, "cancel");
+      assert.equal(record.nextRung, "stop");
+      assert.equal(record.seq, 1);
+      assert.equal(typeof record.traceId, "string");
+      assert.equal(record.traceId, blocked.traceId);
+      assert.equal(record.action, "uia-act");
+      assert.equal(record.intent, "填密码");
+      assert.equal(record.args["valueChars"], "hunter2-token-secret".length);
+      assert.equal("value" in record.args, false, "原始 value 不进审计");
+      assert.equal(JSON.stringify(record).includes("hunter2-token-secret"), false);
+    }
+    // 在飞被取消：结果丢掉并补一行取消审计
+    {
+      let release: (() => void) | undefined;
+      const { dispatcher, audit } = pr6Setup({
+        pixels: () =>
+          new Promise<ComputerUseToolOutcome>((resolve) => {
+            release = () => resolve({ ok: true, text: "点完了" });
+          }),
+      });
+      const flight = dispatcher.dispatch("A", { action: "type", text: "canary-cancel-secret", intent: "输入内容" });
+      await flush();
+      await flush();
+      dispatcher.cancel("A");
+      release?.();
+      const outcome = await flight;
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) {
+        assert.equal(outcome.failureKind, "cancel");
+        assert.equal(outcome.nextRung, "stop");
+      }
+      const record = audit.records[0];
+      assert.ok(record !== undefined, "在飞取消也必须写审计行");
+      assert.equal(record.ok, false);
+      assert.equal(record.failureKind, "cancel");
+      assert.equal(record.nextRung, "stop");
+      assert.equal(record.seq, 1);
+      assert.equal(record.traceId, outcome.traceId);
+      assert.equal(record.args["textChars"], "canary-cancel-secret".length);
+      assert.equal("text" in record.args, false, "原始 text 不进审计");
+      assert.equal(JSON.stringify(record).includes("canary-cancel-secret"), false);
+    }
+  });
+
+  test("超时与 safe stop 审计不回归", async () => {
+    const timeout = pr6Setup({ pixels: () => ({ ok: false, error: "命令超时（30s）" }) });
+    await timeout.dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
+    const timeoutRecord = timeout.audit.records[0];
+    assert.equal(timeoutRecord?.ok, false);
+    assert.equal(timeoutRecord?.failureKind, "timeout");
+    assert.equal(timeoutRecord?.nextRung, "observe");
+
+    const stop = pr6Setup({ pixels: () => ({ ok: true, text: "已送出", delivery: "suspected_noop" }) });
+    for (let index = 0; index < 4; index += 1) {
+      await stop.dispatcher.dispatch("A", { action: "click", x: 9, y: 9 });
+    }
+    assert.equal(stop.audit.records.length, 4, "触发行与被拦行都要进审计");
+    assert.equal(stop.audit.records[2]?.safeStop, true);
+    const blocked = stop.audit.records[3];
+    assert.equal(blocked?.ok, false);
+    assert.equal(blocked?.failureKind, "noop");
+    assert.equal(blocked?.nextRung, "stop");
+    assert.equal(blocked?.safeStop, true);
   });
 
   test("审计：截图归档写路径、shot.data 不进记录；text 已脱敏", async () => {
