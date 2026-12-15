@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
   APP_MODE_DEFAULT,
@@ -7,7 +7,9 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   sessionCompaction,
   BOARD_DAYS_DEFAULT,
   effectiveLanguage,
+  CHAT_COLUMN_MIN,
   clampRightPanelWidth,
+  RIGHT_PANEL_WIDTH_FLOOR,
   COMPACTION_DEFAULT,
   COMPACTION_PERCENT,
   effectiveIntentSettings,
@@ -114,15 +116,13 @@ describe("parseSettings: drawer 字段", () => {
   });
 });
 
-describe("clampRightPanelWidth：区间是 pane 的 1/3–2/3（P = chat 主区 + 右栏）", () => {
+describe("clampRightPanelWidth：区间是 pane 的 1/3–2/3，且给对话列留 480（P = chat 主区 + 右栏）", () => {
   // 2026-09-22 wafo 澄清：这条比例规则只管 chat 与右栏这一对，左侧栏不在其中
-  it("区间两端就是 P/3 与 2P/3", () => {
-    deepStrictEqual(clampRightPanelWidth(400, 1200), 400);
-    deepStrictEqual(clampRightPanelWidth(800, 1200), 800);
-    // 下端：右栏 400 = P/3，chat 拿走剩下的 800
-    deepStrictEqual(400, 1200 / 3);
-    // 上端：右栏 800 = 2P/3，chat 只剩 400
-    deepStrictEqual(800, (1200 * 2) / 3);
+  it("pane 够宽时区间两端就是 P/3 与 2P/3（对话列底线不起作用）", () => {
+    deepStrictEqual(clampRightPanelWidth(500, 1500), 500);
+    deepStrictEqual(clampRightPanelWidth(1000, 1500), 1000);
+    deepStrictEqual(clampRightPanelWidth(100, 1500), 500);
+    deepStrictEqual(clampRightPanelWidth(5000, 1500), 1000);
   });
 
   it("区间内原样收下并取整", () => {
@@ -130,22 +130,30 @@ describe("clampRightPanelWidth：区间是 pane 的 1/3–2/3（P = chat 主区 
     deepStrictEqual(clampRightPanelWidth(500.4, 1200), 500);
   });
 
-  it("越界两头都夹回来", () => {
+  it("上限取 2P/3 与 P − 480 中较小的：对话列不再被挤到 P/3", () => {
+    // D6 现场：1200 窗口、侧栏展开，P = 840；记住的宽度 1387。旧规则给 560、对话列只剩 280
+    deepStrictEqual(clampRightPanelWidth(1387, 840), 360);
+    deepStrictEqual(840 - clampRightPanelWidth(1387, 840), CHAT_COLUMN_MIN);
+    // P = 1200：2P/3 = 800，P − 480 = 720 → 720
+    deepStrictEqual(clampRightPanelWidth(1100, 1200), 720);
+    // P = 1440：两条上限正好相等（960）
+    deepStrictEqual(clampRightPanelWidth(5000, 1440), 960);
+  });
+
+  it("下端照旧：P/3 与地板 260 取大", () => {
     deepStrictEqual(clampRightPanelWidth(320, 1200), 400);
-    deepStrictEqual(clampRightPanelWidth(1100, 1200), 800);
-  });
-
-  it("pane 小到 P/3 落在地板以下时地板接管（上限仍按 2P/3）", () => {
-    // P = 900：P/3 = 300 > 260；P = 780：P/3 = 260 = 地板 → 下界 260；上界 2P/3 = 520
     deepStrictEqual(clampRightPanelWidth(100, 780), 260);
-    deepStrictEqual(clampRightPanelWidth(320, 780), 320);
-    deepStrictEqual(clampRightPanelWidth(600, 780), 520);
+    // P = 780：上限 min(520, 300) = 300
+    deepStrictEqual(clampRightPanelWidth(600, 780), 300);
   });
 
-  it("地板压过上限的退化情况：返回地板，宁可挤 chat 也不把右栏收成一条线", () => {
-    // P = 360：上界 2P/3 = 240 < 地板 260（2026-10-19 顶部工具栏方案 B v2：右栏最窄 260）
-    deepStrictEqual(clampRightPanelWidth(320, 360), 260);
-    deepStrictEqual(clampRightPanelWidth(100, 360), 260);
+  it("地板压过对话列底线：P < 740 时返回地板，不把右栏收成一条线（再挤由调用方收侧栏 / 转覆盖层）", () => {
+    deepStrictEqual(clampRightPanelWidth(1387, 700), RIGHT_PANEL_WIDTH_FLOOR);
+    deepStrictEqual(clampRightPanelWidth(320, 360), RIGHT_PANEL_WIDTH_FLOOR);
+    deepStrictEqual(clampRightPanelWidth(100, 360), RIGHT_PANEL_WIDTH_FLOOR);
+    // 恰好 740：地板与底线同时满足
+    deepStrictEqual(clampRightPanelWidth(1387, 740), 260);
+    deepStrictEqual(740 - 260, CHAT_COLUMN_MIN);
   });
 
   it("量不到 P（元素未挂载）时只保地板，不拿假的 P 去夹", () => {
@@ -156,6 +164,16 @@ describe("clampRightPanelWidth：区间是 pane 的 1/3–2/3（P = chat 主区 
 
   it("非数的宽度退到地板，再按 P 夹", () => {
     deepStrictEqual(clampRightPanelWidth(Number.NaN, 1200), 400);
+  });
+
+  it("任何 P ≥ 740 下对话列都不低于 480（逐 10px 扫，记住的宽度取极端值）", () => {
+    for (let pane = 740; pane <= 3000; pane += 10) {
+      for (const wanted of [0, 320, 1387, 4096]) {
+        const width = clampRightPanelWidth(wanted, pane);
+        strictEqual(pane - width >= CHAT_COLUMN_MIN, true, `pane ${pane} wanted ${wanted} → ${width}`);
+        strictEqual(width >= RIGHT_PANEL_WIDTH_FLOOR, true);
+      }
+    }
   });
 });
 

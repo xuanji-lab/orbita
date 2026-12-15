@@ -824,9 +824,27 @@ export const PPTX_PAGES_WIDTH = { min: 140, max: 360, default: 184 } as const;
 
 /**
  * 右栏宽度的硬地板（px）。小窗口保护：窗口再窄，右栏也不能收成一条看不出内容的缝。
- * 它会压过下面按比例算出的上限——挤到 chat 也比右栏消失好。
+ * 它会压过下面按比例算出的上限，也压过对话列的首选宽（CHAT_COLUMN_MIN）——右栏让到这里就不再让，
+ * 再不够由调用方收侧栏 / 转覆盖层（见 renderer 的 rightPanelLayout）。
  */
-const RIGHT_PANEL_WIDTH_FLOOR = 260;
+export const RIGHT_PANEL_WIDTH_FLOOR = 260;
+
+/**
+ * 对话列（chat 主区）的首选底线（px）。右栏宽度无论记成多少，渲染时都先给对话列留出这么宽，
+ * 不够就由右栏让（让到 RIGHT_PANEL_WIDTH_FLOOR 为止）。
+ * 依据（2026-12-02 Mac 实测，对话列宽 → 输入框底栏）：≥ 440 起底栏的思考档位芯片才露出来，
+ * 480 时附件 / 目录 / 模型名 / 档位 / 用量环 / 语音 / 发送全在、互不重叠；410–430 档位芯片按
+ * `@container (max-width: 260px)` 让出；330 以下模型名被省略、8 列宽表格溢出对话列。
+ * 与文档面板的 DOC_CHAT_MIN（2026-11-07 独立验收定的 480）同一个数，后者直接取这里。
+ */
+export const CHAT_COLUMN_MIN = 480;
+
+/**
+ * 对话列的绝对底线（px）：再窄发送键会被挤没、表格溢出对话列。右栏已经让到地板、
+ * 侧栏也收了还放不下时对话列最多让到这里；连这都守不住，右栏转覆盖层。
+ * 与文档面板的 DOC_CHAT_ABS_MIN 同一个数。
+ */
+export const CHAT_COLUMN_ABS_MIN = 330;
 
 /**
  * 把右栏宽度夹进合法区间。**区间是相对 pane 的比例，不是固定像素**——
@@ -838,7 +856,13 @@ const RIGHT_PANEL_WIDTH_FLOOR = 260;
  * 右栏拿多少它就让多少）。区间直接就是 **[P/3, 2P/3]**——这一对本身各占 pane 的
  * 三分之一到三分之二，不需要再换算。
  *
- * 地板与上限撞车（P 小到 2P/3 < 260）时**地板胜出**，见 RIGHT_PANEL_WIDTH_FLOOR。
+ * 2026-12-02 起上限再加一条**对话列底线**：右栏 ≤ P − CHAT_COLUMN_MIN。原先只有 2P/3，
+ * 于是对话列最窄可以是 P/3——1200 窗口、侧栏展开、记住的宽度 1387 时 P = 840，对话列只剩
+ * 280、输入框 229（D6「对话列被挤成一条缝」）。比例规则管的是「右栏可以占多大比例」，
+ * 没人管「对话列至少多宽」；P 小的时候 P/3 远小于能打字的宽度。P ≥ 740 时
+ * P/3 ≤ P − 480，两条规则不打架，用户定的 1/3–2/3 原样成立。
+ *
+ * 地板与上限撞车（P < 740，即 P − 480 < 260）时**地板胜出**，见 RIGHT_PANEL_WIDTH_FLOOR。
  * `paneTotal` 量不到（元素未挂载，为 0 或非数）时只保地板——不拿一个假的 P 去夹。
  */
 export function clampRightPanelWidth(width: number, paneTotal: number): number {
@@ -847,7 +871,7 @@ export function clampRightPanelWidth(width: number, paneTotal: number): number {
     return Math.max(RIGHT_PANEL_WIDTH_FLOOR, wanted);
   }
   const floor = Math.max(RIGHT_PANEL_WIDTH_FLOOR, Math.round(paneTotal / 3));
-  const ceiling = Math.round((paneTotal * 2) / 3);
+  const ceiling = Math.min(Math.round((paneTotal * 2) / 3), Math.round(paneTotal) - CHAT_COLUMN_MIN);
   return Math.max(floor, Math.min(ceiling, wanted));
 }
 

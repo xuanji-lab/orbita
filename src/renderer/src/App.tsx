@@ -48,6 +48,7 @@ import { GalaxyActionsContext, type DesignerFocus, type GalaxyActions } from "./
 import { GalaxyTiltContext, GalaxyTiltSetterContext, GalaxyViewContext } from "./features/chat/galaxy-tilt.ts";
 import { useFocusShell } from "./features/focus/use-focus-shell.tsx";
 import { docPanelLayout } from "./features/doc-panel/doc-panel-width.ts";
+import { rightPanelLayout, SIDEBAR_GAP, sidebarFitsBack } from "./shell/right-panel-layout.ts";
 import { DocPaperContext, effectivePaper } from "./features/doc-panel/doc-paper.ts";
 import { RightRail, type RailEntry, type RightPanelKind } from "./shell/RightRail";
 import {
@@ -199,14 +200,6 @@ export function App() {
    * 状态跟着入口住在 App，Sidebar 受控渲染子视图本体。
    */
   const [showArchived, setShowArchived] = useState(false);
-  /** 窄窗（<960px）：并排分屏守不住 chat ≥480px 的底线，面板转右侧锚定覆盖层 */
-  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 959px)").matches);
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 959px)");
-    const sync = () => setNarrow(query.matches);
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
-  }, []);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   // 初始 state 的主题跟 main.tsx 首帧写的 data-theme 对齐（api.initialTheme），
   // 否则这里先落 DEFAULT_SETTINGS 的 "system"，useTheme 首次 apply 会把主题切到
@@ -360,11 +353,11 @@ export function App() {
 
   /** 右侧面板宽度（4-0 拖宽）：拖动中只改本地，松手才落 settings */
   const [panelWidth, setPanelWidth] = useState(RIGHT_PANEL_WIDTH_DEFAULT);
-  /** 右栏实际渲染宽（RightPanelSlot 夹过 1/3–2/3 后报上来）：工具栏右栏胶囊只认它 */
+  /** 右栏实际渲染宽（RightPanelSlot 按版式规则夹过后报上来）：工具栏右栏胶囊只认它 */
   const [panelRenderedWidth, setPanelRenderedWidth] = useState(RIGHT_PANEL_WIDTH_DEFAULT);
-  /** 右栏此刻是不是覆盖层（窄窗，或文档面板按聊天列底线判定放不下）：工具栏的右栏胶囊跟它 */
+  /** 右栏此刻是不是覆盖层（按对话列底线判定放不下）：工具栏的右栏胶囊跟它 */
   const [panelOverlay, setPanelOverlay] = useState(false);
-  /** 文档面板并排但被挤得比下限还窄 */
+  /** 右栏并排但太挤（普通页：对话列低于首选 480；文档面板：被挤得比下限还窄或被压窄）：App 据此先收侧栏 */
   const [panelTight, setPanelTight] = useState(false);
   useEffect(() => {
     if (settings.rightPanelWidth !== undefined) setPanelWidth(settings.rightPanelWidth);
@@ -389,38 +382,31 @@ export function App() {
    */
   const [sidebarCollapsed, setSidebarCollapsedRaw] = useState(false);
   /**
-   * 文档 / 演示文稿面板放不下并排时先自动收起左侧栏（docSidebar）：
-   * none = 这次打开面板还没动过；auto = 是我们收的（关面板时恢复）；user = 用户在此期间手动开合过（不再替他收、也不替他恢复）
+   * 右栏放不下并排（或对话列被挤到首选宽以下）时先自动收起左侧栏（panelSidebar）。
+   * 起先只管文档 / 演示文稿（2026-11-07），2026-12-02 起所有右栏页同一条（D6：对话列被挤成一条缝）：
+   * none = 这次打开面板还没动过；auto = 是我们收的（关面板、或窗口宽回来不再挤时恢复）；
+   * user = 用户在此期间手动开合过（不再替他收、也不替他恢复）
    */
-  const docSidebar = useRef<"none" | "auto" | "user">("none");
+  const panelSidebar = useRef<"none" | "auto" | "user">("none");
   const setSidebarCollapsed = useCallback((next: boolean | ((current: boolean) => boolean)): void => {
-    if (docSidebar.current === "auto") docSidebar.current = "user";
+    // 面板开着时任何一次主动开合都算用户表态（不只「是我们收的」那一种）：否则窄窗里用户点展开侧栏 →
+    // 太挤 → 又被自动收回去，侧栏怎么都展不开（2026-12-02 实测）。没开面板时下面的 effect 会把它清回 none
+    panelSidebar.current = "user";
     setSidebarCollapsedRaw(next);
   }, []);
   useEffect(() => {
     const query = window.matchMedia(`(max-width: ${COLLAPSE_BREAKPOINT - 1}px)`);
-    const sync = () => setSidebarCollapsedRaw(query.matches);
+    const sync = () => {
+      // 断点展开侧栏时，面板那边的「是我们收的」作废：展开后若又挤了，下面的 effect 重新判一次
+      if (!query.matches) panelSidebar.current = "none";
+      setSidebarCollapsedRaw(query.matches);
+    };
     sync();
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);
   }, []);
   /** 文件面板此刻显示的是一份文档（md / txt）：与「演示文稿」面板同一套宽面板规则（写东西的面板 320 太局促） */
   const [filesShowsDoc, setFilesShowsDoc] = useState(false);
-  const docPanelOpen = rightPanel === "docs" || rightPanel === "slides" || (rightPanel === "files" && filesShowsDoc);
-  useEffect(() => {
-    if (!docPanelOpen) {
-      // 关面板：是我们收的就还原；用户动过就不碰
-      if (docSidebar.current === "auto") setSidebarCollapsedRaw(false);
-      docSidebar.current = "none";
-      return;
-    }
-    // 打开着、放不下并排（覆盖层态）、侧栏还展开着、这次还没动过：先收侧栏腾地方
-    // （或者能并排但被挤得比下限还窄：收了侧栏面板就能宽松些）
-    if ((panelOverlay || panelTight) && !sidebarCollapsed && docSidebar.current === "none") {
-      docSidebar.current = "auto";
-      setSidebarCollapsedRaw(true);
-    }
-  }, [docPanelOpen, panelOverlay, panelTight, sidebarCollapsed]);
 
   const { session, engine } = useChatSession(providers, t);
 
@@ -568,7 +554,21 @@ export function App() {
   const paperSessionKeyRef = useRef<string | null>(null);
 
   const workbenchOpen = rightPanel === "files";
-  const paperColumn = effectivePaperLayout({ wanted: paperLayout, windowWidth, workbenchOpen });
+  /**
+   * 布局 B 里用户又把侧栏展开了（B 已经生效之后的那次展开才算；进 B 的那一拍侧栏还没收起，不算）。
+   * 窗口放不下「侧栏 + 对话栏 + 稿件区并排」时 B 退回对话为主（effectivePaperLayout 的 sidebarSpace），
+   * 侧栏收起就清掉、B 自己回来。不这样的话 1200 窗口里对话栏会被「100% − 稿件区最小宽」压到 232
+   * （D6 同一类：对话列被挤成一条缝）。
+   */
+  const [sidebarOverPaper, setSidebarOverPaper] = useState(false);
+  const sidebarOverPaperRef = useRef(sidebarOverPaper);
+  sidebarOverPaperRef.current = sidebarOverPaper;
+  const paperColumn = effectivePaperLayout({
+    wanted: paperLayout,
+    windowWidth,
+    workbenchOpen,
+    sidebarSpace: sidebarOverPaper ? sidebarWidth + SIDEBAR_GAP : 0,
+  });
   const paperMode = paperColumn === "paper";
   /**
    * 布局 B 的对话栏宽（settings.paperChatWidth，默认沿用 paper-layout.ts 的 340）。
@@ -676,8 +676,16 @@ export function App() {
     const before = sidebarBeforePaperRef.current;
     if (before === null) return;
     sidebarBeforePaperRef.current = null;
+    // 是用户在 B 里展开侧栏把 B 挤退的：侧栏就该开着，不按「进 B 之前」收回去（收回去 B 又回来，侧栏永远展不开）
+    if (sidebarOverPaperRef.current) return;
     setSidebarCollapsed(before || window.innerWidth < COLLAPSE_BREAKPOINT);
   }, [paperMode]);
+  const paperModeBeforeRef = useRef(paperMode);
+  useEffect(() => {
+    if (sidebarCollapsed) setSidebarOverPaper(false);
+    else if (paperMode && paperModeBeforeRef.current) setSidebarOverPaper(true);
+    paperModeBeforeRef.current = paperMode;
+  }, [paperMode, sidebarCollapsed]);
 
   /**
    * 切换布局（页头最右那颗键与 Ctrl+\\ 同一个入口）。工作台没开时切换无处落脚：
@@ -1401,6 +1409,34 @@ export function App() {
   /** 壳里此刻渲染的内容：active 优先，收起窗口里保持原面板直到收完 */
   const shownPanel = rightPanel ?? mountedPanel;
   const isDocPanel = shownPanel === "docs" || shownPanel === "slides" || (shownPanel === "files" && filesShowsDoc);
+  /** 右栏的版式规则：文档 / 演示文稿自带一套（面板默认占大半），其余页共用 rightPanelLayout */
+  const resolvePanelLayout = isDocPanel ? docPanelLayout : rightPanelLayout;
+  const panelWanted = isDocPanel ? docPanelWidth : panelWidth;
+  /** 右栏量到的 pane 宽（对话主区 + 右栏）：判断自动收起的侧栏能不能还原 */
+  const [paneWidth, setPaneWidth] = useState(0);
+  useEffect(() => {
+    if (rightPanel === null) {
+      // 关面板：是我们收的就还原；用户动过就不碰
+      if (panelSidebar.current === "auto") setSidebarCollapsedRaw(false);
+      panelSidebar.current = "none";
+      return;
+    }
+    // 打开着、放不下并排（覆盖层态）或对话列被挤到首选宽以下、侧栏还展开着、这次还没动过：先收侧栏腾地方
+    if ((panelOverlay || panelTight) && !sidebarCollapsed && panelSidebar.current === "none") {
+      panelSidebar.current = "auto";
+      setSidebarCollapsedRaw(true);
+      return;
+    }
+    // 窗口宽回来了：侧栏是我们收的，按「展开之后的 pane」再判一次，不挤了就还原（不等关面板）。
+    if (
+      panelSidebar.current === "auto" &&
+      sidebarCollapsed &&
+      sidebarFitsBack(resolvePanelLayout, paneWidth, sidebarWidth, panelWanted, windowWidth)
+    ) {
+      panelSidebar.current = "none";
+      setSidebarCollapsedRaw(false);
+    }
+  }, [rightPanel, panelOverlay, panelTight, sidebarCollapsed, paneWidth, sidebarWidth, resolvePanelLayout, panelWanted, windowWidth]);
   /**
    * 「和智能体一起做一个」（插件页）：在当前工作区（没有则 Home）新开一条任务，输入框预填一句引导，
    * 开头的 `/skill:plugin-creator` 点名内置的做插件技能（发送时由主进程展开成指令块）。
@@ -1910,7 +1946,7 @@ export function App() {
           windowWidth={windowWidth}
           panelOpen={rightPanel !== null}
           panelWidth={panelRenderedWidth}
-          narrow={docPanelOpen ? panelOverlay : narrow || panelOverlay}
+          narrow={panelOverlay}
           paper={paperMode}
           sessionSlot={sessionSlot}
           onPanelSlot={setPanelSlot}
@@ -2110,12 +2146,12 @@ export function App() {
           {/* 右侧面板壳：三菜单共用的常驻分栏。展开/收起/切换只有一条动画路径 */}
           <RightPanelSlot
             open={rightPanel !== null}
-            width={isDocPanel ? docPanelWidth : panelWidth}
-            {...(isDocPanel ? { resolveLayout: docPanelLayout } : {})}
-            narrow={narrow}
+            width={panelWanted}
+            resolveLayout={resolvePanelLayout}
             fill={paperMode}
             onOverlay={setPanelOverlay}
             onTight={setPanelTight}
+            onPaneWidth={setPaneWidth}
             onWidthChange={isDocPanel ? setDocPanelWidth : setPanelWidth}
             onWidthCommit={(width) =>
               changeSettings(isDocPanel ? { docPanelWidth: width } : { rightPanelWidth: width })
