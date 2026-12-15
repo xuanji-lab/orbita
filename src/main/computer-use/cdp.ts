@@ -92,7 +92,17 @@ export interface CdpUploadGuard {
  * 从 2026-11-28 起跟界面语言走——所以两种语言的说法都要认，少一种就会在英文界面下
  * 丢掉「清缓存 + 重试一次」这条自愈路径（用户看到一条本可自愈的失败，模型还去换窗口名）。
  */
-const NOT_RUNNING_MARKERS = ["没有在运行", "没有启动", "is not running", "is not started"] as const;
+const NOT_RUNNING_MARKERS = [
+  "没有在运行",
+  "没有启动",
+  "通道意外退出",
+  "页面已重置",
+  "is not running",
+  "is not started",
+  "channel exited",
+  "page has been reset",
+  "page was reset",
+] as const;
 
 /**
  * `sandbox_upload` 的保守敏感名单：凭据 / 会话 / 私钥 / 应用配置文件名一律不许从宿主送进沙箱。
@@ -118,6 +128,12 @@ const isEnvFile = (name: string): boolean => name === ".env" || name.startsWith(
 function isNotRunning(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : String(cause);
   return NOT_RUNNING_MARKERS.some((marker) => message.includes(marker));
+}
+
+/** 取消回执（桥端用户撤销那一轮）：不是页面错误，不该被当成「重新 navigate 就能恢复」。 */
+function isCancelledError(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return message.includes("撤销了这一轮") || message.includes("cancelled");
 }
 
 /**
@@ -179,6 +195,12 @@ export class CdpSession {
    * call() 清掉它重试一次——所以这里不需要任何生命周期钩子。
    */
   private readonly started = new Set<string>();
+  /**
+   * 页面已被（或可能已被）重置：取消杀 worker / 缓存自愈发现浏览器没在运行后再拉起的是一条空浏览器。
+   * 在重新 navigate 之前，非导航命令一律回「页面已重置、需要重新 navigate」——绝不对空页面重试选择器，
+   * 也不让模型以为旧页面还在。成功的 navigate、stopAll、forget 会清掉它。
+   */
+  private readonly pageReset = new Set<string>();
 
   /**
    * 桥这次实际用的浏览器（来自 cdp-start 的回执）。**只为“说清楚”用**：配了 Chrome 却回退
@@ -335,6 +357,7 @@ export class CdpSession {
 
   /** 要求这个会话已经打开过页面：任何非导航命令都先过这一关（不去替模型起一个 about:blank） */
   private async ensureOpen(session: string): Promise<void> {
+    if (this.pageReset.has(session)) throw new Error(cuTexts().browserNoPage);
     if (this.started.has(session)) return;
     const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
     if (!status.ok) throw new Error(status.error);
@@ -342,6 +365,9 @@ export class CdpSession {
       this.started.add(session);
       return;
     }
+    // 桥层不重拉：没有在跑的会话浏览器（例如取消 / 空闲回收之后），返回与其他路径完全一致的下一步。
+    this.started.delete(session);
+    this.pageReset.add(session);
     throw new Error(cuTexts().browserNoPage);
   }
 
@@ -379,17 +405,72 @@ export class CdpSession {
     mode: "nav" | "open",
   ): Promise<Record<string, unknown>> {
     const session = safeBrowserSessionId(sessionId);
-    if (mode === "nav") await this.ensureStarted(session);
-    else await this.ensureOpen(session);
+    if (mode === "nav") return await this.callNav(session, command, fields, true);
     try {
+      await this.ensureOpen(session);
       return await this.send(session, command, fields);
     } catch (cause: unknown) {
       if (!isNotRunning(cause)) throw cause;
+      // 非导航命令绝不自动重试到空页面（那会返回空正文/失败，模型可能继续发选择器）
       this.started.delete(session);
-      if (mode === "nav") await this.ensureStarted(session);
-      else await this.ensureOpen(session);
-      return await this.send(session, command, fields);
+      this.pageReset.add(session);
+      throw new Error(cuTexts().browserNoPage);
     }
+  }
+
+  /**
+   * 导航的一次尝试。取消后紧跟下一条 navigate 时，桥端 watcher 可能还在杀旧 worker：
+   * `cdp-status` / `cdp-nav` 都会报「通道意外退出」或「没有在运行」。允许重试一次（等杀线走完，
+   * 下次 status 看到 running=false 就会 cdp-start 拉起新浏览器）；再失败就给统一的页面重置文案。
+   */
+  private async callNav(
+    session: string,
+    command: ComputerUseGuestCommand,
+    fields: Record<string, unknown>,
+    allowRetry: boolean,
+  ): Promise<Record<string, unknown>> {
+    try {
+      await this.ensureStarted(session);
+      try {
+        const resp = await this.send(session, command, fields);
+        this.pageReset.delete(session);
+        return resp;
+      } catch (cause: unknown) {
+        if (!isNotRunning(cause)) {
+          // 浏览器响应了（例如导航落在错误页）：当前浏览器已有页面状态，不再算「重置待 navigate」
+          if (!isCancelledError(cause)) this.pageReset.delete(session);
+          throw cause;
+        }
+        throw cause;
+      }
+    } catch (cause: unknown) {
+      if (!isNotRunning(cause)) throw cause;
+      this.started.delete(session);
+      this.pageReset.add(session);
+      if (!allowRetry) throw new Error(cuTexts().browserNoPage);
+      // 取消 watcher 的杀线有 200ms 轮询节奏；等它把旧 worker 摘掉，避免重试又打到同一具尸体
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
+      return await this.callNav(session, command, fields, false);
+    }
+  }
+
+  /**
+   * 取消（撤销 / 急停）会通知桥杀掉该会话的 CDP worker（连带 Edge）——页面随之丢失。
+   * 宿主同步记下「页面已重置」：下一条非导航命令直接回统一的「当前页面已重置，需要重新
+   * sandbox_navigate」，不把空浏览器上的选择器命令发出去；下一条 navigate 会重新拉起并恢复。
+   */
+  noteCancelled(sessionId: string): void {
+    const session = safeBrowserSessionId(sessionId);
+    this.started.delete(session);
+    this.pageReset.add(session);
+  }
+
+  /** 会话删除 / 重开：忘掉页面重置标记（与 dispatch.forget 同一条清理纪律） */
+  forget(sessionId: string): void {
+    const session = safeBrowserSessionId(sessionId);
+    this.started.delete(session);
+    this.pageReset.delete(session);
+    this.browsers.delete(session);
   }
 
   /**
@@ -403,6 +484,7 @@ export class CdpSession {
   async stopAll(): Promise<void> {
     const sessions = [...this.started];
     this.started.clear();
+    this.pageReset.clear();
     this.browsers.clear();
     for (const session of sessions) {
       try {
@@ -426,7 +508,14 @@ export class CdpSession {
       session,
       maskLabel: computerUseMaskLabel(await this.languageNow()),
     });
-    if (!result.ok) throw new Error(result.error);
+    if (!result.ok) {
+      if (isNotRunning(result.error)) {
+        this.started.delete(session);
+        this.pageReset.add(session);
+        throw new Error(cuTexts().browserNoPage);
+      }
+      throw new Error(result.error);
+    }
     return { jpeg: result.jpeg, resp: result.resp };
   }
 

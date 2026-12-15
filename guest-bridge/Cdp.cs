@@ -1092,7 +1092,8 @@ internal sealed class CdpSession
     private string NotRunningStatus()
     {
         return new JObj().Bool("ok", true).Str("session", Key).Bool("running", false).Num("port", _port)
-            .Str("hint", "沙箱里的 " + BrowserLabel() + " 没有在运行。sandbox_navigate 会自动把它拉起来；"
+            .Str("hint", "沙箱里的 " + BrowserLabel() + " 没有在运行，当前页面已重置。"
+                + "sandbox_navigate 会自动把它拉起来并重新打开网址——重新 navigate 之前不要发选择器命令；"
                 + "如果拉不起来，改用 computer_screenshot / computer_click 像素工具").ToString();
     }
 
@@ -1172,8 +1173,9 @@ internal sealed class CdpSession
     {
         if (_ws != null && _ws.State == WebSocketState.Open && _sessionId.Length > 0) return;
         if (_edge == null || _edge.HasExited)
-            throw new Exception("沙箱里的 " + BrowserLabel() + " 没有在运行（或已经退出）。先发 sandbox_navigate 打开网页，"
-                + "它会把浏览器拉起来；连续失败就改用 computer_screenshot / computer_click 像素工具");
+            throw new Exception("沙箱里的 " + BrowserLabel() + " 没有在运行（或已经退出）：当前页面已重置，"
+                + "需要重新 sandbox_navigate 打开网址（旧页面和旧选择器都已失效，重新 navigate 之前不要发选择器命令）；"
+                + "连续失败就改用 computer_screenshot / computer_click 像素工具");
         if (_connecting) throw new Exception("CDP 连接正在建立中（上一条命令还没收尾）");
         _connecting = true;
         try

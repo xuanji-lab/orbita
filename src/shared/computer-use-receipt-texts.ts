@@ -534,8 +534,10 @@ const ZH: ComputerUseReceiptTexts = {
   rcptKeyEmpty: "按键名是空的。",
   rcptShotMissingImage: "截图回执里没有图（主进程与契约不一致）。",
   rcptBrowserNoPage:
-    "沙箱里的浏览器还没有打开任何页面。先调用 sandbox_navigate 打开一个网址——它会把 Edge 拉起来，" +
-    "之后 sandbox_observe / sandbox_click 才能用。CDP 起不来时再退回 computer_screenshot 像素工具。",
+    "当前页面已重置（浏览器没有在运行，或刚被重建），需要重新 sandbox_navigate 打开网址。" +
+    "旧页面和旧选择器都已失效：在重新 navigate 之前不要发送 sandbox_observe / sandbox_extract / " +
+    "sandbox_click / sandbox_type 等选择器命令。如果 CDP 一直失败，改用 computer_screenshot / " +
+    "computer_click 像素工具。",
 };
 
 const EN: ComputerUseReceiptTexts = {
@@ -850,9 +852,10 @@ const EN: ComputerUseReceiptTexts = {
   rcptKeyEmpty: "The key name is empty.",
   rcptShotMissingImage: "The screenshot reply carried no image (the main process and the contract disagree).",
   rcptBrowserNoPage:
-    "The sandbox browser has not opened any page yet. Call sandbox_navigate with a URL first — that starts Edge, " +
-    "and only then do sandbox_observe / sandbox_click work. If CDP cannot start, fall back to the pixel tools " +
-    "(computer_screenshot).",
+    "The current page has been reset (the browser is not running, or it was just rebuilt) — call sandbox_navigate " +
+    "again to reopen the URL. The old page and its selectors are gone: do not send selector commands " +
+    "(sandbox_observe / sandbox_extract / sandbox_click / sandbox_type) until you have navigated again. If CDP keeps " +
+    "failing, fall back to the pixel tools (computer_screenshot / computer_click).",
 };
 
 /** 回执正文的那一份（zh / en）。认不出的语言按英文，与整张表的兜底一致 */

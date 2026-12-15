@@ -23,7 +23,7 @@ const CJK = /[\u4e00-\u9fff]/;
 /** 网络错误码：这类 ASCII 串是「为什么打不开」的关键证据（networkFailureError 也要它），必须留着 */
 const NET_CODE = /\b(ERR_[A-Z_]+|net::ERR_[A-Z_]+)\b/;
 /** 提到「没有在运行」的说法：cdp.ts 的自愈判据靠它（英文侧认 `is not running`） */
-const NOT_RUNNING = /没有在运行|没有启动|通道起不来|通道意外退出|没有响应/;
+const NOT_RUNNING = /没有在运行|没有启动|页面已重置/;
 
 /**
  * 一个错误家族 → 英文那句话。`match` 只负责「认出来」，`en` 负责把话说完整。
@@ -158,19 +158,23 @@ const RULES: readonly Rule[] = [
     },
   },
 
-  // ── 通道 / 浏览器没起来 ─────────────────────────────────────────
+  // ── 通道 / 浏览器没起来 / 页面已重置 ─────────────────────────────
+  // 取消杀 worker、浏览器重建、或缓存发现会话已不在：统一指向「当前页面已重置，先重新 navigate」，
+  // 不再说「下一条命令会自动拉起」或「可以重试」——重试选择器只会打在空页面上。
   {
-    match: /浏览器通道起不来|把命令交给沙箱里的浏览器通道失败|浏览器通道意外退出|浏览器没有响应/,
-    en: () =>
-      "The sandbox browser's command channel is not usable right now (it is down or not answering). The next " +
-      "command starts a fresh channel automatically; you can retry, check the session with cdp-status, or fall " +
-      "back to the pixel tools (computer_screenshot / computer_click).",
+    match: /当前页面已重置|页面已重置|浏览器通道意外退出/,
+    en: () => computerUseUiTexts("en").browserNoPage,
   },
   {
     match: NOT_RUNNING,
+    en: () => computerUseUiTexts("en").browserNoPage,
+  },
+  {
+    match: /浏览器通道起不来|把命令交给沙箱里的浏览器通道失败|浏览器没有响应/,
     en: () =>
-      "The browser in the sandbox is not running (or has exited). It has been cleared from the host's cache; " +
-      "calling sandbox_navigate again starts a fresh one.",
+      "The sandbox browser's command channel is not usable right now (it is down or not answering). The current " +
+      "page may have been reset: call sandbox_navigate again before sending selector commands. You can also check " +
+      "the session with cdp-status, or fall back to the pixel tools (computer_screenshot / computer_click).",
   },
 
   // ── 超时 ────────────────────────────────────────────────────────

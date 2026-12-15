@@ -179,7 +179,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     );
   });
 
-  test("自愈只重试一次：第二次仍报没有运行就把人话抛出去，不无限打转", async () => {
+  test("自愈只重试一次：第二次仍报没有运行就给统一的「页面已重置、重新 navigate」文案，不无限打转", async () => {
     const { guest, calls } = fakeGuest({
       running: true,
       replies: {
@@ -190,10 +190,123 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
 
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok ? "" : outcome.error, /没有在运行/);
+    const text = outcome.ok ? "" : outcome.error;
+    assert.match(text, /current page has been reset/i);
+    assert.match(text, /sandbox_navigate/);
+    assert.match(text, /not running/);
     assert.equal(
       calls.filter((call) => call.command === computerUseGuestCommands.cdpNav).length,
       2,
+    );
+  });
+
+  test("A5：取消后（noteCancelled）非导航命令立即回「页面已重置、重新 navigate」，不对空页面发选择器，navigate 后恢复", async () => {
+    const { guest, calls } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpNav]: () => ({
+          ok: true,
+          resp: { ok: true, url: "https://example.com/", title: "Example", ms: 10 },
+        }),
+        [computerUseGuestCommands.cdpObserve]: () => ({
+          ok: true,
+          resp: { ok: true, url: "https://example.com/", title: "Example", text: "ok", elements: [] },
+        }),
+        [computerUseGuestCommands.cdpExtract]: () => ({ ok: true, resp: { ok: true, text: "ready" } }),
+      },
+    });
+    const cdp = new CdpSession(guest, tempOutDir());
+    const first = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
+    assert.equal(first.ok, true);
+    const before = calls.length;
+
+    // 在飞取消：桥会杀掉 CDP worker / Edge，宿主同步记下页面已重置
+    cdp.noteCancelled("default");
+    const extract = await run(cdp, { action: "sandbox-extract", selector: "#out" });
+    assert.equal(extract.ok, false);
+    const reset = extract.ok ? "" : extract.error;
+    assert.match(reset, /current page has been reset/i);
+    assert.match(reset, /sandbox_navigate/);
+    assert.match(reset, /do not send selector commands/i);
+    assert.equal(calls.length, before, "空页面上不该再发选择器命令（cdp-extract）");
+
+    // 下一条 navigate 重新拉起并清掉重置标记，之后 observe 正常
+    const nav = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/again" });
+    assert.equal(nav.ok, true, nav.ok ? "" : nav.error);
+    const observe = await run(cdp, { action: "sandbox-observe" });
+    assert.equal(observe.ok, true, observe.ok ? "" : observe.error);
+  });
+
+  test("A5：宿主自动重拉路径（通道意外退出 → 重新拉起）与桥层不重拉路径（status running=false）给同一句重置文案", async () => {
+    // 路径 1：宿主侧先收到「通道意外退出」（桥层没重拉），随后下一条非导航命令不重试选择器
+    let extractCalls = 0;
+    const exited = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpExtract]: () => {
+          extractCalls += 1;
+          if (extractCalls === 1) {
+            return {
+              ok: false,
+              error:
+                "沙箱里的浏览器通道意外退出（cdp-extract 没有回执）：当前页面已重置，需要重新 sandbox_navigate 打开网址",
+            };
+          }
+          return { ok: true, resp: { ok: true, text: "ready" } };
+        },
+      },
+    });
+    const cdpExited = new CdpSession(exited.guest, tempOutDir());
+    const exitedOutcome = await run(cdpExited, { action: "sandbox-extract" });
+    assert.equal(exitedOutcome.ok, false);
+    const exitedMessage = exitedOutcome.ok ? "" : exitedOutcome.error;
+    assert.match(exitedMessage, /current page has been reset/i);
+    assert.match(exitedMessage, /sandbox_navigate/);
+    assert.doesNotMatch(exitedMessage, /自动重新拉起|starts a fresh channel automatically/);
+    assert.equal(extractCalls, 1, "非导航命令不能自动重试到空页面");
+
+    // 路径 2：桥层不重拉（会话浏览器不在了）——报同一句重置文案，也不发 cdp-start（那是 navigate 的事）
+    const gone = fakeGuest({ running: false });
+    const cdpGone = new CdpSession(gone.guest, tempOutDir());
+    const goneOutcome = await run(cdpGone, { action: "sandbox-extract" });
+    assert.equal(goneOutcome.ok, false);
+    const goneMessage = goneOutcome.ok ? "" : goneOutcome.error;
+    assert.equal(goneMessage, exitedMessage, "两条路径给同一句可操作下一步");
+    assert.deepEqual(
+      gone.calls.map((call) => call.command),
+      [computerUseGuestCommands.cdpStatus],
+      "不替模型起空页、也不重试选择器",
+    );
+
+    // 宿主自动重拉的导航路径：通道退后再发 navigate → cdp-start / status 后重试一次成功
+    let navCalls = 0;
+    let statusCalls = 0;
+    const navHeal = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpStatus]: () => {
+          statusCalls += 1;
+          return { ok: true, resp: { ok: true, running: statusCalls === 1, port: 12345 } };
+        },
+        [computerUseGuestCommands.cdpNav]: () => {
+          navCalls += 1;
+          if (navCalls === 1) {
+            return {
+              ok: false,
+              error: "沙箱里的浏览器通道意外退出（cdp-nav 没有回执）：当前页面已重置，需要重新 sandbox_navigate",
+            };
+          }
+          return { ok: true, resp: { ok: true, url: "https://example.com/", title: "Example", ms: 10 } };
+        },
+      },
+    });
+    const cdpHeal = new CdpSession(navHeal.guest, tempOutDir());
+    const healed = await run(cdpHeal, { action: "sandbox-navigate", url: "https://example.com/" });
+    assert.equal(healed.ok, true, healed.ok ? "" : healed.error);
+    assert.equal(navCalls, 2, "导航自动重拉后重试一次");
+    assert.ok(
+      navHeal.calls.some((call) => call.command === computerUseGuestCommands.cdpStart),
+      "自动重拉走 cdp-start",
     );
   });
 
@@ -1571,11 +1684,11 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
   test("中文句以「。」结尾：只加一个空格，不补半角句号", async () => {
     setComputerUseUiLanguage("zh");
     try {
-      const { guest } = failureWith("沙箱里的 Edge 没有在运行。");
+      const { guest } = failureWith("沙箱里的浏览器没有响应。");
       const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
       const text = outcome.ok ? "" : outcome.error;
       assert.doesNotMatch(text, /。。|\. /, text);
-      assert.match(text, /没有在运行。 如果 CDP 一直失败/, text);
+      assert.match(text, /没有响应。 如果 CDP 一直失败/, text);
     } finally {
       setComputerUseUiLanguage("en");
     }
@@ -1583,11 +1696,11 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
 
   test("英文句以「.」结尾：同样不重复", async () => {
     setComputerUseUiLanguage("en");
-    const { guest } = failureWith("The browser is not running.");
+    const { guest } = failureWith("The browser is not responding.");
     const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
     const text = outcome.ok ? "" : outcome.error;
     assert.doesNotMatch(text, /\.\./, text);
-    assert.match(text, /not running\. If CDP keeps failing/, text);
+    assert.match(text, /not responding\. If CDP keeps failing/, text);
   });
 
   test("没有句末标点的句子：照旧补一个英文句号（两种语言都是）", async () => {
