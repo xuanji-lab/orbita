@@ -444,7 +444,7 @@ export const zh: Messages = {
     },
     night: {
       title: "夜间工作台",
-      defaultHint: "在跑与失败优先，完成项自动收起",
+      defaultHint: "在跑、失败与今晚到期优先，完成项自动收起",
       allHint: "已展开全部，含已完成",
       empty: "今晚没有需要注意的事",
       showRest: (count) => `查看其余 ${count} 件`,
@@ -453,7 +453,9 @@ export const zh: Messages = {
     dispatch: {
       kicker: "派发前确认",
       pending: "待你确认",
-      taskType: "WebDev · 按任务约定给首选，派发前由你定",
+      taskType: "WebDev Arena 分数接近，DeepSeek 的实测中位成本更低",
+      scoreTip: "WebDev 任务的 Arena 分数",
+      costTip: "每个已完成任务的实测中位成本，单位为美元",
       who: "谁来做",
       preferred: "首选",
       fallback: "替补",
@@ -463,7 +465,6 @@ export const zh: Messages = {
       when: "什么时候做",
       now: "现在",
       tonight: (time) => `今晚 ${time}`,
-      nightHint: "今晚的安排会收进夜间工作台。",
       nowHint: "现在派出也会先等你确认。",
       confirmNow: "确认现在派出",
       confirmTonight: "确认今晚派出",

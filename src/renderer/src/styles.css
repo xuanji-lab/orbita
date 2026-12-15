@@ -3317,6 +3317,23 @@ button.ssp-group-toggle:hover {
   min-height: var(--space-1);
 }
 
+/* 收纳标记抵达：中性底短促亮一次，不自动开面板，也不引入循环装饰。 */
+.right-rail [data-receiving="true"] {
+  animation: automation-receive var(--duration-exit) var(--ease-out-quint);
+}
+
+@keyframes automation-receive {
+  50% {
+    background: var(--color-bg-active);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .right-rail [data-receiving="true"] {
+    animation: none;
+  }
+}
+
 /* 铃铛入口的未读角标：常驻在方块右上角，0 时不渲染（RightRail） */
 .rail-badge {
   position: absolute;

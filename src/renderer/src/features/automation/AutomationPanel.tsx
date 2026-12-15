@@ -131,7 +131,7 @@ export function AutomationPanel(props: {
   };
 
   const groups = groupAutomations(state.automations, scope, { workspaceId: props.workspaceId, sessionId: props.sessionId });
-  const night = nightAutomationGroups(groups, showAll);
+  const night = nightAutomationGroups(groups, showAll, now);
 
   // 一把尺只按当前显示出来的那些行算（「本工作区 / 全部」切换时跟着变）
   const sparkMax = sparkScale(
@@ -317,16 +317,18 @@ export function AutomationPanel(props: {
 
       {night.groups.map((group) => (
         <div key={group.key}>
-          <PanelGroupHead
-            label={
-              group.kind === "thisSession"
-                ? a.groupThisSession
-                : scope === "all"
-                  ? nameOf(group.workspaceId ?? null)
-                  : a.groupWorkspace
-            }
-            detail={group.kind === "thisSession" ? a.groupThisSessionHint : scope === "all" ? "" : a.groupWorkspaceHint}
-          />
+          {(scope === "all" || night.groups.length > 1 || group.kind === "thisSession") && (
+            <PanelGroupHead
+              label={
+                group.kind === "thisSession"
+                  ? a.groupThisSession
+                  : scope === "all"
+                    ? nameOf(group.workspaceId ?? null)
+                    : a.groupWorkspace
+              }
+              detail={group.kind === "thisSession" ? a.groupThisSessionHint : scope === "all" ? "" : a.groupWorkspaceHint}
+            />
+          )}
           <div className="auto-list">
             {group.items.map((automation) => {
               const bound = automation.target.kind === "this_session" ? sessionById.get(automation.target.sessionId) : undefined;

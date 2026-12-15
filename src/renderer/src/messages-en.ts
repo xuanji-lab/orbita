@@ -519,7 +519,7 @@ export const en = {
     },
     night: {
       title: "Night workbench",
-      defaultHint: "Running and failed first; finished items fold away",
+      defaultHint: "Running, failed and due tonight first; finished items fold away",
       allHint: "Everything is expanded, including finished items",
       empty: "Nothing needs your attention tonight",
       showRest: (count: number) => `Show ${count} more`,
@@ -528,7 +528,9 @@ export const en = {
     dispatch: {
       kicker: "Before dispatch",
       pending: "Confirm",
-      taskType: "WebDev · the task convention suggests a first choice; you decide before it goes",
+      taskType: "Close WebDev Arena scores; DeepSeek has lower measured median cost",
+      scoreTip: "Arena score for WebDev tasks",
+      costTip: "Measured median cost per completed task, in USD",
       who: "Who should do it",
       preferred: "First choice",
       fallback: "Fallback",
@@ -538,7 +540,6 @@ export const en = {
       when: "When should it run",
       now: "Now",
       tonight: (time: string) => `Tonight ${time}`,
-      nightHint: "Tonight's run goes into the night workbench.",
       nowHint: "An immediate run still waits for this confirmation.",
       confirmNow: "Confirm and dispatch now",
       confirmTonight: "Confirm for tonight",

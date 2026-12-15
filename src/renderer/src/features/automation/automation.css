@@ -193,6 +193,14 @@
   color: var(--color-text-secondary);
 }
 
+/* 一次性未运行：释放空图与累计的位置；副行最多两行，保留下次时间，不缩字号。 */
+.auto-item[data-fresh-once="true"] .auto-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
 /* 悬停动作簇：绝对定位盖在行尾，静止时不占位；▶ 出现时右侧那块整体左让 */
 .auto-acts {
   position: absolute;

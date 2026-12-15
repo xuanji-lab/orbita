@@ -14,6 +14,8 @@ export interface AutomationUi {
   openPanel: (automationId?: string) => void;
   /** 派发前确认复用现有自动化创建契约，不另开调度 IPC。 */
   create: (input: AutomationCreateInput) => Promise<AutomationOutcome>;
+  /** 收纳标记抵达 rail 时给入口一次接收反馈，不自动打开面板。 */
+  notifyStored: () => void;
   act: (id: string, action: AutomationAction) => Promise<AutomationOutcome>;
 }
 
@@ -22,6 +24,7 @@ const EMPTY: AutomationUi = {
   loaded: false,
   openPanel: () => undefined,
   create: async () => ({ ok: false, error: "Automations are unavailable here." }),
+  notifyStored: () => undefined,
   act: async () => ({ ok: false, error: "Automations are unavailable here." }),
 };
 

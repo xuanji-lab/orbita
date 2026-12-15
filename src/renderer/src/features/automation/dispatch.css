@@ -9,6 +9,15 @@
   align-items: flex-start !important;
 }
 
+.dispatch-proposal .exit-card-text {
+  flex-basis: 0;
+}
+
+.dispatch-proposal .exit-card-sub,
+.dispatch-proposal .exit-card-preview {
+  white-space: normal;
+}
+
 .dispatch-body {
   display: grid;
   gap: var(--space-3);
@@ -135,7 +144,22 @@
   font-weight: var(--weight-semibold);
 }
 
-/* 确认后向右侧的夜间入口移出，再留下同一位置的一行回执；没有循环装饰。 */
+/* 整卡只淡出；由一个小闹钟标记沿真实 rail 坐标表达去向，不飞整张大卡。 */
+.dispatch-travel-mark {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: grid;
+  place-items: center;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  animation: dispatch-travel var(--duration-exit) var(--ease-in-out) forwards;
+}
+
 .dispatch-card[data-storing="true"] {
   pointer-events: none;
   animation: dispatch-store var(--duration-exit) var(--ease-in-out) forwards;
@@ -148,7 +172,17 @@
 @keyframes dispatch-store {
   to {
     opacity: 0;
-    transform: translateX(var(--space-6));
+  }
+}
+
+@keyframes dispatch-travel {
+  from {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dispatch-dx)), calc(-50% + var(--dispatch-dy))) scale(0.75);
   }
 }
 
@@ -198,5 +232,9 @@
 
   .dispatch-card[data-storing="true"] {
     visibility: hidden;
+  }
+
+  .dispatch-travel-mark {
+    display: none;
   }
 }

@@ -4,7 +4,7 @@ import { useT } from "../../locale.ts";
 import type { AutomationMessages } from "./automation-view.ts";
 import type { Automation, AutomationAction } from "../../../../shared/automation.ts";
 import { SPARK_DAYS, sparkBarHeight, sparkDays, showsSpark } from "./automation-spark.ts";
-import { ROW_STATE_ICON, canRunNow, countLabel, noteOf, rowStateOf, subtitleOf } from "./automation-view.ts";
+import { ROW_STATE_ICON, canRunNow, countLabel, isFreshOnce, noteOf, rowStateOf, subtitleOf } from "./automation-view.ts";
 
 /**
  * 自动化面板里的一行：状态图标 + 标题 + 次数，第二行是调度人话与下次运行。单击整行进详情视图
@@ -25,8 +25,9 @@ export function AutomationRow(props: {
   const a = t.automation;
   const { automation } = props;
   const state = rowStateOf(automation);
+  const freshOnce = isFreshOnce(automation);
   const note = noteOf(automation, a);
-  const count = countLabel(automation, a);
+  const count = freshOnce ? null : countLabel(automation, a);
   const runnable = canRunNow(automation);
   const where =
     automation.target.kind === "this_session"
@@ -36,16 +37,18 @@ export function AutomationRow(props: {
       : null;
 
   return (
-    <div className="auto-item" data-state={state} data-runnable={runnable || undefined}>
+    <div className="auto-item" data-state={state} data-runnable={runnable || undefined} data-fresh-once={freshOnce || undefined}>
       <button type="button" className="auto-row" aria-label={a.detail.openLabel(automation.title)} onClick={props.onOpen}>
         <span className="auto-ico">
           <Icon name={ROW_STATE_ICON[state]} size={14} strokeWidth={1.8} spin={state === "running"} />
         </span>
         <span className="auto-title">{automation.title}</span>
-        <span className="auto-trail row-trailing">
-          <Spark automation={automation} now={props.now} max={props.sparkMax} label={a.spark} weekdays={a.weekdays} />
-          <span className="auto-count">{count}</span>
-        </span>
+        {count !== null && (
+          <span className="auto-trail row-trailing">
+            <Spark automation={automation} now={props.now} max={props.sparkMax} label={a.spark} weekdays={a.weekdays} />
+            <span className="auto-count">{count}</span>
+          </span>
+        )}
         <span className="auto-sub" title={where ?? undefined}>
           {subtitleOf(automation, props.now, a)}
           {where !== null ? ` · ${where}` : ""}

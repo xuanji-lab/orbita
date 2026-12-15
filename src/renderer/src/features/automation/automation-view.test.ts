@@ -16,6 +16,7 @@ import {
   formatTokens,
   formatWhen,
   groupAutomations,
+  isFreshOnce,
   joinWakeText,
   modelOptionValue,
   nightAutomationGroups,
@@ -163,7 +164,7 @@ describe("groupAutomations", () => {
 });
 
 describe("nightAutomationGroups", () => {
-  test("默认最多五件：在跑与失败优先，完成项自动退场；展开后全部找得回", () => {
+  test("默认只在跑、未解决失败与今晚到期；日常未来项、暂停与完成进入展开", () => {
     const items = [
       auto({ id: "active-old", nextRunAt: NOW + 90 * MIN }),
       auto({ id: "done", status: "completed", nextRunAt: null }),
@@ -171,17 +172,28 @@ describe("nightAutomationGroups", () => {
       auto({ id: "failed", status: "failed", nextRunAt: null }),
       auto({ id: "active-soon", nextRunAt: NOW + 5 * MIN }),
       auto({ id: "running", runs: [run({ id: "r", status: "running" })] }),
-      auto({ id: "active-later", nextRunAt: NOW + 120 * MIN }),
+      auto({ id: "tonight", schedule: { kind: "once", at: local(2026, 10, 31, 23) }, nextRunAt: local(2026, 10, 31, 23) }),
     ];
-    const night = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], false);
-    assert.deepEqual(night.groups[0]?.items.map((item) => item.id), ["active-old", "failed", "active-soon", "running", "active-later"]);
-    // 行内保持原组顺序；paused 与 done 收进「其余两件」。
-    assert.equal(night.groups[0]?.items.length, 5);
-    assert.equal(night.hidden, 2);
+    const night = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], false, NOW);
+    assert.deepEqual(night.groups[0]?.items.map((item) => item.id), ["failed", "running", "tonight"]);
+    assert.equal(night.hidden, 4);
     assert.equal(night.total, 7);
-    const all = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], true);
+    const all = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], true, NOW);
     assert.equal(all.groups[0]?.items.length, 7);
     assert.equal(all.hidden, 0);
+  });
+
+  test("今晚 23:00 的新派发不被六件白天例行任务挤掉", () => {
+    const daily = Array.from({ length: 6 }, (_, index) => auto({
+      id: `daily-${index}`,
+      schedule: { kind: "daily", time: "13:00" },
+      nextRunAt: local(2026, 10, 31, 13),
+    }));
+    const tonightAt = local(2026, 10, 31, 23);
+    const fresh = auto({ id: "new-dispatch", schedule: { kind: "once", at: tonightAt }, nextRunAt: tonightAt });
+    const night = nightAutomationGroups([{ key: "workspace", kind: "workspace", items: [...daily, fresh] }], false, NOW);
+    assert.deepEqual(night.groups[0]?.items.map((item) => item.id), ["new-dispatch"]);
+    assert.equal(night.hidden, 6);
   });
 });
 
@@ -232,6 +244,14 @@ describe("时间与调度的人话", () => {
     assert.equal(countLabel(auto({ id: "a", runCount: 1 }), T), "1 run total");
     assert.equal(countLabel(auto({ id: "a", runCount: 6 }), Z), "累计 6 次");
     assert.equal(countLabel(auto({ id: "a" }), Z), "累计 0 次");
+  });
+
+  test("一次性未运行让位：例行、已运行与正在运行保持原口径", () => {
+    assert.equal(isFreshOnce(auto({ id: "fresh", schedule: { kind: "once", at: NOW + 60 * MIN } })), true);
+    assert.equal(isFreshOnce(auto({ id: "routine" })), false);
+    assert.equal(isFreshOnce(auto({ id: "ran", schedule: { kind: "once", at: NOW + 60 * MIN }, runCount: 1 })), false);
+    assert.equal(isFreshOnce(auto({ id: "running", schedule: { kind: "once", at: NOW + 60 * MIN }, runs: [run({ id: "r", status: "running" })] })), false);
+    assert.equal(subtitleOf(auto({ id: "fresh-subtitle", schedule: { kind: "once", at: NOW + 60 * MIN } }), NOW, Z), "一次性 · 今天 11:00");
   });
 
   test("noteOf：失败态给原因；最近一次失败给提示；正常无（绑会话的不再提醒会卡在审批：没有审批了）", () => {

@@ -37,7 +37,9 @@ export function DispatchConfirmCard(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [automationId, setAutomationId] = useState<string | null>(null);
+  const [travel, setTravel] = useState<{ left: number; top: number; dx: number; dy: number } | null>(null);
   const mounted = useRef(true);
+  const cardRoot = useRef<HTMLDivElement | null>(null);
   const timer = useRef<number | null>(null);
   const storedAction = useRef<HTMLButtonElement | null>(null);
   const isPreview = document.documentElement.dataset["previewScene"] !== undefined;
@@ -75,6 +77,9 @@ export function DispatchConfirmCard(props: {
 
   const selected = options.find((option) => option.modelId === selectedId) ?? options[0];
   const selectedName = selected?.name ?? props.modelNameOf(selectedId);
+  const note = [when === "now" ? d.nowHint : null, isPreview ? d.previewNotice : null]
+    .filter((part): part is string => part !== null)
+    .join(" ");
   const confirm = async (): Promise<void> => {
     if (selected === undefined || phase !== "editing" || busy) return;
     setError(null);
@@ -101,10 +106,27 @@ export function DispatchConfirmCard(props: {
       return;
     }
     setAutomationId(outcome.automation.id);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const start = cardRoot.current?.querySelector(".exit-card-icon")?.getBoundingClientRect();
+    const destination = document.querySelector("[data-rail-entry='automation']")?.getBoundingClientRect();
+    if (!reduced && start !== undefined && destination !== undefined) {
+      const x = start.left + start.width / 2;
+      const y = start.top + start.height / 2;
+      setTravel({
+        left: x,
+        top: y,
+        dx: destination.left + destination.width / 2 - x,
+        dy: destination.top + destination.height / 2 - y,
+      });
+    } else {
+      setTravel(null);
+    }
     setPhase("storing");
     timer.current = window.setTimeout(() => {
-      if (mounted.current) setPhase("stored");
-    }, STORE_MOTION_MS);
+      if (!mounted.current) return;
+      ui.notifyStored();
+      setPhase("stored");
+    }, reduced ? 0 : STORE_MOTION_MS);
   };
 
   if (phase === "stored") {
@@ -154,7 +176,11 @@ export function DispatchConfirmCard(props: {
                   <span>{index === 0 ? d.preferred : d.fallback} · {thinkingLevelLabel("max", option.modelId)}</span>
                 </span>
                 <span className="dispatch-evidence">
-                  <span>{d.score(Math.round(option.score))} · {d.cost(option.cost)}</span>
+                  <span>
+                    <span title={d.scoreTip}>{d.score(Math.round(option.score))}</span>
+                    {" · "}
+                    <span title={d.costTip}>{d.cost(option.cost)}</span>
+                  </span>
                   <span>{d.samples(option.samples)}</span>
                 </span>
               </button>
@@ -175,10 +201,7 @@ export function DispatchConfirmCard(props: {
         </div>
       </div>
 
-      <p className="dispatch-note">
-        {when === "tonight" ? d.nightHint : d.nowHint}
-        {isPreview ? ` ${d.previewNotice}` : ""}
-      </p>
+      {note !== "" && <p className="dispatch-note">{note}</p>}
       {error !== null && <p className="dispatch-error" role="alert">{error}</p>}
       <div className="dispatch-foot">
         <span className="dispatch-return">
@@ -198,7 +221,7 @@ export function DispatchConfirmCard(props: {
   );
 
   return (
-    <div className="dispatch-card" data-storing={phase === "storing" || undefined}>
+    <div ref={cardRoot} className="dispatch-card" data-storing={phase === "storing" || undefined}>
       <ExitCard
         className="dispatch-proposal"
         kicker={d.kicker}
@@ -208,6 +231,20 @@ export function DispatchConfirmCard(props: {
         preview={d.taskType}
         below={body}
       />
+      {phase === "storing" && travel !== null && (
+        <span
+          className="dispatch-travel-mark"
+          aria-hidden="true"
+          style={{
+            left: travel.left,
+            top: travel.top,
+            "--dispatch-dx": `${travel.dx}px`,
+            "--dispatch-dy": `${travel.dy}px`,
+          } as React.CSSProperties}
+        >
+          <Icon name={FEATURE_ICON.automation} size={14} />
+        </span>
+      )}
     </div>
   );
 }
