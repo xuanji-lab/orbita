@@ -25,9 +25,24 @@ import type {
 } from "@shared/latex";
 
 import { recallBuild, rememberBuild, type LatexBuildSummary } from "./latex-build-store.ts";
-import { COMPILE_NO_CONTEXT } from "./latex-workbench.ts";
+import {
+  COMPILE_NO_CONTEXT,
+  recipeConfirmationMode,
+  type LatexRecipePending,
+} from "./latex-workbench.ts";
 
 export type { LatexBuildSummary } from "./latex-build-store.ts";
+
+/**
+ * 一次编译的触发方式。`auto` = 编辑器自动保存落定的那一发：它**不提供配方确认
+ * 机会**（自动保存不该等价于「用户看过了那条命令」），遇到未确认的自定义配方
+ * 只提示手动编译。`confirmationToken` 只由确认条的按钮回传，且必须是用户看到的
+ * 那条命令的指纹。
+ */
+interface CompileTrigger {
+  confirmationToken?: string;
+  auto?: boolean;
+}
 
 export interface LatexWorkbench {
   project: LatexProjectInfo | null;
@@ -50,7 +65,21 @@ export interface LatexWorkbench {
   notice: LatexNotice | null;
   /** 编译成功后自增：PDF 标签据此重载（失败不动，保留上一版） */
   pdfReloadToken: number;
+  /**
+   * 自定义配方待确认：主进程回的完整命令（executable / args / cwd 原样）与它的
+   * 指纹。非 null 时 compile() 没有起任何进程，界面要拿它展示一次确认条。
+   */
+  recipePending: LatexRecipePending | null;
   compile: () => void;
+  /**
+   * 保存即编译的触发。**不提供确认机会**：遇到未确认的自定义配方只提示手动编译，
+   * 不弹确认条——自动保存不该等价于「用户看过了那条命令」。
+   */
+  compileFromSave: () => void;
+  /** 用户点了确认条：回传他看过的那条命令的指纹，重试一次（危险参数闸仍会再审一遍） */
+  confirmRecipe: () => void;
+  /** 关掉确认条，这次不编 */
+  dismissRecipe: () => void;
   /** 切到另一个 root：写 activeRoot，然后立刻编它（显式 main，优先于文件里的 magic） */
   selectRoot: (path: string) => void;
   cancel: () => void;
@@ -107,6 +136,8 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
   const queuedRef = useRef(false);
   /** 排队那一轮要编的 root（null = 按当前解析；undefined = 没排队） */
   const queuedMainRef = useRef<string | null | undefined>(undefined);
+  /** 排队那一轮的触发方式（保存即编译排进来的不能变成一条确认弹窗） */
+  const queuedTriggerRef = useRef<CompileTrigger>({});
   /** 请求代次：切文件后晚到的项目响应不许覆盖新文件的 */
   const requestRef = useRef(0);
 
@@ -129,6 +160,11 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
   const [error, setError] = useState<string | null>(null);
   const [pdfReloadToken, setPdfReloadToken] = useState(0);
   const [cleaning, setCleaning] = useState(false);
+  /**
+   * 自定义配方待确认的完整命令。非 null = 上一轮编译在 spawn 前被拦下，
+   * 界面要把它原样展示（executable / args / cwd）并让用户决定。
+   */
+  const [recipePending, setRecipePending] = useState<LatexRecipePending | null>(null);
   const [notice, setNotice] = useState<LatexNotice | null>(null);
   const [probeBusy, setProbeBusy] = useState(false);
   const [locateInvalid, setLocateInvalid] = useState<string | null>(null);
@@ -170,6 +206,8 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
   // 闪一下、失败摘要更不能丢），只有跳出上一个项目目录才清掉这一轮的摘要。
   useEffect(() => {
     setError(null);
+    // 换文件 / 换项目：上一条待确认的命令属于上一个上下文，不能带回新面板
+    setRecipePending(null);
     runningRef.current = false;
     // 上一份项目的排队不留到新项目：它那张 PDF 与新文件无关
     queuedRef.current = false;
@@ -235,18 +273,56 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
   }, [key, loadProject]);
 
   /** 真正跑一轮。自引用（结束时补跑排队的那一轮）走 ref，不为递归加依赖 */
-  const runCompileRef = useRef<((main?: string) => Promise<void>) | null>(null);
+  const runCompileRef = useRef<((main?: string, trigger?: CompileTrigger) => Promise<void>) | null>(null);
 
-  const runCompile = useCallback(async (main?: string): Promise<void> => {
+  const runCompile = useCallback(async (main?: string, trigger: CompileTrigger = {}): Promise<void> => {
     const ctx = contextRef.current;
     if (ctx === null) return;
     runningRef.current = true;
     setRunning(true);
     setStartedAt(Date.now());
     setError(null);
+    // 新一轮开始了：上一条待确认的命令已经不作数（用户没点它，或点的就是这一轮）
+    setRecipePending(null);
     try {
-      const outcome = await api.latex.compile({ ...ctx, ...(main === undefined ? {} : { main }) });
+      const outcome = await api.latex.compile({
+        ...ctx,
+        ...(main === undefined ? {} : { main }),
+        ...(trigger.confirmationToken === undefined ? {} : { confirmationToken: trigger.confirmationToken }),
+      });
       if (!outcome.ok) {
+        /*
+         * 信任闸：主进程只回原因码 + 事实，句子在这里拼。
+         * - 未确认的自定义配方：手动编译弹确认条；保存即编译**不弹**（自动保存
+         *   不等于用户看过了那条命令），只提示需手动编译。
+         * - 不安全参数：点名删掉哪个（全为英文 token，拼在中文句子后面，不进 messages）。
+         */
+        if (outcome.blocked === "recipe-confirmation-required") {
+          if (outcome.command === undefined || outcome.confirmationToken === undefined) {
+            setError(outcome.error);
+          } else if (recipeConfirmationMode(trigger) === "hint") {
+            setError(t.latex.recipeNeedsManualCompile);
+          } else {
+            /*
+             * 每次都用主进程这一次回的命令 + 指纹覆盖确认条：确认过 A 之后配置被改
+             * 成 B，这里会变成 B，用户得再看一眼并重新确认（不继承旧确认）。
+             * `main` 也要跟着存：确认重试得编**同一个** root，否则重新解析可能落到
+             * 另一个 root，命令一变指纹就对不上。
+             */
+            setRecipePending({
+              command: outcome.command,
+              token: outcome.confirmationToken,
+              ...(main === undefined ? {} : { main }),
+            });
+          }
+          return;
+        }
+        if (outcome.blocked === "unsafe-args") {
+          const refused = outcome.unsafeArgs ?? [];
+          const tokens = refused.map((entry) => entry.token).join(" ");
+          setError(`${t.latex.unsafeArgs(refused.length)}${tokens === "" ? "" : ` ${tokens}`}`);
+          return;
+        }
         setError(outcome.error);
         return;
       }
@@ -287,14 +363,20 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
       if (queuedRef.current) {
         queuedRef.current = false;
         const queuedMain = queuedMainRef.current ?? undefined;
+        const queuedTrigger = queuedTriggerRef.current;
         queuedMainRef.current = undefined;
-        void runCompileRef.current?.(queuedMain);
+        queuedTriggerRef.current = {};
+        void runCompileRef.current?.(queuedMain, queuedTrigger);
       }
     }
   }, [loadProject, t, locale]);
   runCompileRef.current = runCompile;
 
-  const compile = useCallback((): void => {
+  /**
+   * 统一的触发入口：没有上下文 / 在编时排队，否则起一轮。
+   * 排队的触发方式跟着一起存：保存即编译排进来的那一轮也不会弹确认条。
+   */
+  const beginCompile = useCallback((main: string | undefined, trigger: CompileTrigger): void => {
     // 没有上下文（没绑会话 / 没有激活文件）：不能静默返回——那正是「点了没反应」
     if (contextRef.current === null) {
       setError(COMPILE_NO_CONTEXT);
@@ -302,29 +384,35 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
     }
     if (runningRef.current) {
       queuedRef.current = true;
-      queuedMainRef.current = null;
+      queuedMainRef.current = main ?? null;
+      queuedTriggerRef.current = trigger;
       return;
     }
-    void runCompileRef.current?.();
+    void runCompileRef.current?.(main, trigger);
   }, []);
+
+  const compile = useCallback((): void => beginCompile(undefined, {}), [beginCompile]);
+
+  /** 保存即编译：不提供配方确认机会（见 LatexWorkbench.compileFromSave） */
+  const compileFromSave = useCallback((): void => beginCompile(undefined, { auto: true }), [beginCompile]);
 
   /**
    * 编指定的 root。**显式 main 是最高的优先级**：它就是「忽略这个文件的
    * `% !TEX root`、编我点的那个」——不这样，子文件里那行 magic 会让 chip 的
    * 选择看起来没生效。在编时排队（与保存即编译同一条队列）。
    */
-  const compileRoot = useCallback((main: string): void => {
-    if (contextRef.current === null) {
-      setError(COMPILE_NO_CONTEXT);
-      return;
-    }
-    if (runningRef.current) {
-      queuedRef.current = true;
-      queuedMainRef.current = main;
-      return;
-    }
-    void runCompileRef.current?.(main);
-  }, []);
+  const compileRoot = useCallback((main: string): void => beginCompile(main, {}), [beginCompile]);
+
+  /** 确认条上的「确认并运行」：回传用户看过的那条命令的指纹，并编同一个 root */
+  const confirmRecipe = useCallback((): void => {
+    if (recipePending === null) return;
+    const token = recipePending.token;
+    const main = recipePending.main;
+    setRecipePending(null);
+    beginCompile(main, { confirmationToken: token });
+  }, [beginCompile, recipePending]);
+
+  const dismissRecipe = useCallback((): void => setRecipePending(null), []);
 
   const compileRootRef = useRef(compileRoot);
   compileRootRef.current = compileRoot;
@@ -481,7 +569,11 @@ export function useLatexWorkbench(context: LatexFileContext | null): LatexWorkbe
     cleaning,
     notice,
     pdfReloadToken,
+    recipePending,
     compile,
+    compileFromSave,
+    confirmRecipe,
+    dismissRecipe,
     selectRoot,
     cancel,
     clean,

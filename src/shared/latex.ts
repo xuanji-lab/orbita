@@ -231,6 +231,42 @@ export interface LatexCommand {
   cwd: string;
 }
 
+/**
+ * 额外编译参数（`.orbita/latex.json` 的 args / 主文件头部的 `% !TEX options`）里
+ * 被拒绝的一项。**拒绝发生在 spawn 之前**：这两处是文档 / 项目配置写的东西，
+ * 跟着仓库走，用户点一次「编译」不该等于把仓库里的任意命令跑起来。
+ */
+export interface LatexUnsafeArgument {
+  /** 写在哪一处（界面要说清去哪里删） */
+  source: "config-args" | "magic-options";
+  /** 原样 token（回执 / 界面点名「删掉哪一个」） */
+  token: string;
+  rule: LatexUnsafeArgRule;
+}
+
+/**
+ * 拒绝的规则名。`not-allowed` = 不在安全白名单里（白名单之外的旗标一律不认，
+ * 因为「放行不认识的旗标」就是给新出现的危险旗标留门）；其余是点名的高危项。
+ */
+export type LatexUnsafeArgRule =
+  | "perl-eval"
+  | "shell-escape"
+  | "output-dir"
+  | "aux-dir"
+  | "job-name"
+  | "change-dir"
+  | "pretex"
+  | "runtime-file"
+  | "not-allowed";
+
+/**
+ * 自定义配方 / 不安全参数被拦下的原因码（`LatexRunOutcome.blocked`）。
+ *
+ * 与 `LatexRejectReason` 分开放：那两个是「稍后重试能解决」，这两个要用户改配置
+ * 或在界面上确认——agent 工具按 `reason` 分流的文案不能被它们污染。
+ */
+export type LatexBlockCode = "unsafe-args" | "recipe-confirmation-required";
+
 /** 本次解析的日志。**取代 logPath / logStale**（不要两个真源） */
 export interface LatexLogRef {
   /** 绝对路径 */
@@ -356,6 +392,15 @@ export interface LatexCompileRequest {
    * 越界的目标让编译以 `root-outside-workspace` 失败，**绝不把 cwd / outDir 指到根外**。
    */
   boundary?: readonly string[];
+  /**
+   * 用户已在界面上确认过的**那一条**自定义配方（`LatexRunOutcome.confirmationToken`）。
+   *
+   * 它是 `executable + args + cwd` 的指纹，**不是布尔开关**：已经确认过 A 之后配置
+   * 被改成 B，旧 token 对不上 B，主进程会再次拦下并回 B 的命令与新 token，绝不 spawn
+   * （确认 A 不等于授权 B）。只有文件面板的确认条会回传它；agent 路径
+   * （agent-requests.ts）不透传——模型不能自己确认自己的命令。缺席一律按「未确认」处理。
+   */
+  confirmationToken?: string;
 }
 
 /**
@@ -377,7 +422,28 @@ export type LatexRejectReason = "same-project" | "busy";
  */
 export type LatexRunOutcome =
   | { ok: true; result: LatexResult }
-  | { ok: false; error: string; reason?: LatexRejectReason };
+  | {
+      ok: false;
+      error: string;
+      reason?: LatexRejectReason;
+      /**
+       * 信任闸拦下的原因（spawn 之前）。与 `reason` 互斥：那时不是「稍后重试」，
+       * 而是改配置 / 由用户确认。界面按它选文案，不读 `error`（那一条是给模型的英文）。
+       */
+      blocked?: LatexBlockCode;
+      /** `blocked === "unsafe-args"` 时的逐项事实（哪个 token、写在哪一处、命中哪条规则） */
+      unsafeArgs?: LatexUnsafeArgument[];
+      /**
+       * `blocked === "recipe-confirmation-required"` 时要用户确认的**完整命令**：
+       * executable / args / cwd 都是真正会 spawn 的那一份，界面原样展示。
+       */
+      command?: LatexCommand;
+      /**
+       * 上面那条命令的指纹（`executable + args + cwd` 的 sha256）。界面确认时原样回传；
+       * 主进程重新解析后再算一次，不一致就按「没确认过这一条」重新拦下。
+       */
+      confirmationToken?: string;
+    };
 
 /**
  * 探测结果。`latexmk` 是发现的可执行文件：PATH 命中时就是名字本身（spawn 时由
@@ -731,6 +797,11 @@ export interface LatexBuildProgress {
  */
 export interface LatexCompileIpcRequest extends LatexFileContext {
   main?: string;
+  /**
+   * 用户点了确认条：他在界面上看过的那条命令的指纹（见 LatexCompileRequest）。
+   * **只有这个 IPC 入口会传它**——agent 工具没有这个参数，模型也改不了别人的请求。
+   */
+  confirmationToken?: string;
 }
 
 /** 一个 root 的配置项（写进 `.orbita/latex.json` 的 roots[]） */

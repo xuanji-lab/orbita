@@ -13,7 +13,8 @@ import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import { PdfView } from "./PdfView";
 import type { EditorHunk } from "./editor-collab";
-import type { LatexFileContext } from "@shared/latex";
+import { latexDiffBlockedText } from "./latex-workbench.ts";
+import type { LatexBlockCode, LatexFileContext } from "@shared/latex";
 
 export function PdfDiffReview(props: {
   hunk: EditorHunk;
@@ -27,11 +28,17 @@ export function PdfDiffReview(props: {
   const [pdfPath, setPdfPath] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   /**
-   * 错误只存「哪一步失败 + 引擎给的原话」，不存拼好的句子：这个 effect 只在换改动块时跑，
-   * 而语言可以在面板开着的时候切——文案必须在渲染时取 `t`，否则会把挂载那一刻的
-   * 语言冻在错误条里。
+   * 错误只存「哪一步失败 + 信任闸原因码 + 引擎给的原话」，不存拼好的句子：这个
+   * effect 只在换改动块时跑，而语言可以在面板开着的时候切——文案必须在渲染时取
+   * `t`，否则会把挂载那一刻的语言冻在错误条里。
+   * 信任闸拦下的英文 `error` 是给模型的，不往这里存（界面用 messages 拼）。
    */
-  const [error, setError] = useState<{ step: "backupFailed" | "compileFailed"; detail: string | null } | null>(null);
+  const [error, setError] = useState<{
+    step: "backupFailed" | "compileFailed";
+    blocked: LatexBlockCode | null;
+    unsafeCount: number;
+    detail: string | null;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,7 +48,7 @@ export function PdfDiffReview(props: {
         const backup = await api.latex.pdfBackup(props.ctx);
         if (cancelled) return;
         if (!backup.ok || backup.path == null) {
-          setError({ step: "backupFailed", detail: backup.error ?? null });
+          setError({ step: "backupFailed", blocked: null, unsafeCount: 0, detail: backup.error ?? null });
           return;
         }
         setBackup(backup.path);
@@ -49,7 +56,20 @@ export function PdfDiffReview(props: {
         const outcome = await api.latex.compile(props.ctx);
         if (cancelled) return;
         if (outcome.ok === false) {
-          setError({ step: "compileFailed", detail: outcome.error ?? null });
+          if (outcome.blocked !== undefined) {
+            /*
+             * 信任闸：中文界面不能把主进程的英文 error 原样披上去，也**不能在这里
+             * 自动确认**（确认必须由用户在编译条上点）——只回「需要你确认」这一句。
+             */
+            setError({
+              step: "compileFailed",
+              blocked: outcome.blocked,
+              unsafeCount: outcome.unsafeArgs?.length ?? 0,
+              detail: null,
+            });
+            return;
+          }
+          setError({ step: "compileFailed", blocked: null, unsafeCount: 0, detail: outcome.error ?? null });
           return;
         }
         document.body.dataset.diffStage = "compile-done";
@@ -58,7 +78,9 @@ export function PdfDiffReview(props: {
         if (project.found && project.project.pdf !== null) setPdfPath(project.project.pdf.path);
         setReady(true);
       } catch (cause) {
-        if (!cancelled) setError({ step: "compileFailed", detail: String(cause) });
+        if (!cancelled) {
+          setError({ step: "compileFailed", blocked: null, unsafeCount: 0, detail: String(cause) });
+        }
       }
     })();
     return () => {
@@ -88,7 +110,14 @@ export function PdfDiffReview(props: {
         ))}
       </div>
       {error !== null ? (
-        <div className="diff-error">{error.detail ?? t.latex.diff[error.step]}</div>
+        <div className="diff-error">
+          {latexDiffBlockedText(error.blocked, error.unsafeCount, {
+            recipeNeedsConfirm: t.latex.diff.recipeNeedsConfirm,
+            unsafeArgs: t.latex.unsafeArgs,
+          }) ??
+            error.detail ??
+            t.latex.diff[error.step]}
+        </div>
       ) : (
         <div className="diff-pdfs">
           <div className="diff-pdf-col">

@@ -22,7 +22,7 @@
  * （project.ts 的事）。`cleanable` 只说这条链是不是 latexmk 系——`-c` 是 latexmk
  * 的功能，手写 / 单次链没有它。
  */
-import type { LatexEngine } from "./latex.ts";
+import type { LatexEngine, LatexUnsafeArgRule, LatexUnsafeArgument } from "./latex.ts";
 
 /** 菜单分组（顺序 = 菜单里出现的顺序，见 LATEX_RECIPE_GROUPS） */
 export type LatexRecipeGroup = "recommended" | "index" | "glossary" | "manual" | "debug" | "special";
@@ -197,10 +197,83 @@ export function latexRecipePreset(id: string | undefined | null): LatexRecipePre
   return LATEX_RECIPE_PRESETS.find((preset) => preset.id === id) ?? null;
 }
 
-/**
- * `%ENGINE%` 的工具名：契约里的 "pdf" 是 pdflatex 车道，可执行文件叫 pdflatex。
+/** `%ENGINE%` 的工具名：契约里的 "pdf" 是 pdflatex 车道，可执行文件叫 pdflatex。
  * 与 latex-workbench.ts 的 engineLabel 同义，但那一份在 renderer，主进程不能读。
  */
 export function latexEngineTool(engine: LatexEngine): string {
   return engine === "pdf" ? "pdflatex" : engine;
+}
+
+/**
+ * 额外编译参数（项目配置的 args / magic options）的高危旗标。**命中即拒绝**，
+ * 判定先于白名单：它们要么能直接执行命令（Perl 求值 / shell escape / 读 rc 文件），
+ * 要么能改写动作的作用域（产物目录 / jobname / cwd / pretex）。
+ *
+ * 顺序即判定顺序（第一条命中就报它）；匹配的是「旗标本身或它的 `=值` 形式」，
+ * 所以 `-emu…` 这种同前缀的其它旗标不会被误杀。
+ */
+const UNSAFE_ARG_RULES: readonly { rule: LatexUnsafeArgRule; pattern: RegExp }[] = [
+  // latexmk -e "<Perl>"：等于直接执行任意 Perl
+  { rule: "perl-eval", pattern: /^--?e(val)?(=|$)/i },
+  // TeX 的 \write18 / -shell-escape：编译期间执行任意外部命令
+  { rule: "shell-escape", pattern: /^--?shell-escape(=|$)/i },
+  // 产物目录只能来自 .orbita/latex.json 的 outDir（已限制为项目内的相对路径）
+  { rule: "output-dir", pattern: /^--?(outdir|output-directory)(=|$)/i },
+  { rule: "aux-dir", pattern: /^--?(auxdir|aux-directory)(=|$)/i },
+  // jobname 有自己校验过的字段；夹在 args 里能把它拼成路径
+  { rule: "job-name", pattern: /^--?jobname(=|$)/i },
+  // 改工作目录 / 预排 TeX 代码：两者都让「编这个目录」这条授权失真
+  { rule: "change-dir", pattern: /^--?cd(=|$)/i },
+  { rule: "pretex", pattern: /^--?(usepretex|pretex)(=|$)/i },
+  // latexmk -r/-R <rcfile>：rc 文件里的 Perl 会被执行
+  { rule: "runtime-file", pattern: /^--?[rR](=|$)/ },
+];
+
+/**
+ * 安全旗标白名单。**白名单而不是黑名单**：认不出的旗标一律拒绝——新增一个能执行
+ * 命令的旗标时，我们不可能提前知道它的名字，黑名单只能事后补。
+ *
+ * 这里只收「不改动作作用域、不起外部程序」的排版旗标（-interaction / -synctex 之类
+ * 都是引擎自己的输出行为）。产物目录 / jobname / 引擎选择另由配置字段负责。
+ */
+const SAFE_ARG_PATTERNS: readonly RegExp[] = [
+  /^-interaction=(batchmode|nonstopmode)$/i,
+  /^-file-line-error$/i,
+  /^-no-file-line-error$/i,
+  /^-halt-on-error$/i,
+  /^-no-halt-on-error$/i,
+  /^-no-shell-escape$/i,
+  /^-synctex=(0|1|-1)$/i,
+  /^-no-synctex$/i,
+  // latexmk 的静默输出：不影响产物，只为少刷屏幕
+  /^-quiet$/i,
+  // 引擎选择：与菜单里的配方 id 同义，不会执行额外东西（重复时后者生效）
+  /^-(pdf|xelatex|lualatex)$/i,
+];
+
+/**
+ * 检查一批额外参数；返回被拒绝的项（空数组 = 全部放行）。
+ *
+ * 调用点：resolve.ts 在拼 argv 时对 `rootConfig.args` 与 `magic.options` 各调一次，
+ * 结论进 `LatexPlan.unsafeArgs`；run.ts 在 spawn 之前据此拒绝。**预设自己的 steps
+ * 不走这里**——那 9 条是代码里的常量，不是仓库里可以改写的配置。
+ */
+export function checkLatexExtraArgs(
+  args: readonly string[],
+  source: LatexUnsafeArgument["source"],
+): LatexUnsafeArgument[] {
+  const rejected: LatexUnsafeArgument[] = [];
+  for (const arg of args) {
+    const token = arg.trim();
+    if (token === "") continue;
+    const unsafe = UNSAFE_ARG_RULES.find((entry) => entry.pattern.test(token));
+    if (unsafe !== undefined) {
+      rejected.push({ source, token, rule: unsafe.rule });
+      continue;
+    }
+    if (!SAFE_ARG_PATTERNS.some((pattern) => pattern.test(token))) {
+      rejected.push({ source, token, rule: "not-allowed" });
+    }
+  }
+  return rejected;
 }

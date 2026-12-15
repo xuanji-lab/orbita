@@ -3774,6 +3774,18 @@ export const en = {
     recipeRecommended: "recommended",
     recipeSingleHint: (engine: string) => `Runs ${engine} once — no index, glossary or bibliography step`,
     cleanUnavailable: "This recipe does not use latexmk, so there is no latexmk -c to clean with",
+    /* ---------- 自定义配方的确认（主进程只回完整命令，句子在这里拼） ---------- */
+    recipeConfirmTitle: "Confirm the custom build recipe",
+    recipeConfirmBody:
+      "This project uses a custom build recipe. It runs the exact command below on your machine — nothing starts until you confirm.",
+    recipeConfirmRun: "Run this recipe",
+    recipeConfirmDismiss: "Not this time",
+    recipeNeedsManualCompile:
+      "The custom recipe needs your confirmation — press Compile to see the exact command (saving never runs it)",
+    unsafeArgs: (n: number) =>
+      n === 1
+        ? "1 build argument is unsafe and was refused before anything started — remove it from the % !TEX options line or the project's extra arguments."
+        : `${n} build arguments are unsafe and were refused before anything started — remove them from the % !TEX options line or the project's extra arguments.`,
     /* ---------- PDF 标签（cap-tabs 里的普通标签） ---------- */
     openPdf: "Show the PDF",
     closePdf: "Hide the PDF",
@@ -3815,6 +3827,8 @@ export const en = {
       commentPreset: "Not sure about this one — leave it for now",
       backupFailed: "Backup failed",
       compileFailed: "Recompile failed",
+      recipeNeedsConfirm:
+        "This project uses a custom build recipe — it runs only after you confirm that command in the build bar. Nothing was compiled here, and it was not confirmed automatically.",
     },
   },
 

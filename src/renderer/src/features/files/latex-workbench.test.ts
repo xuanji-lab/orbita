@@ -14,14 +14,17 @@ import {
   engineLabel,
   formatDuration,
   formatElapsed,
+  formatLatexCommand,
   groupLatexIssues,
   isFailedStatus,
   issueLocation,
   latexBarState,
+  latexDiffBlockedText,
   missingPackageOf,
   packageLabel,
   packageNoteKind,
   pdfStale,
+  recipeConfirmationMode,
   shortcutLabel,
   successStatus,
 } from "./latex-workbench.ts";
@@ -238,6 +241,39 @@ describe("展示辅助", () => {
     assert.equal(engineLabel("xelatex"), "xelatex");
     assert.equal(shortcutLabel("darwin"), "Cmd+B");
     assert.equal(shortcutLabel("win32"), "Ctrl+B");
+  });
+
+  test("自定义配方的确认行：参数原样拼，带空白 / 空串的加引号", () => {
+    assert.equal(
+      formatLatexCommand({ executable: "C:\\node.exe", args: ["script.mjs", "C:\\my paper"] }),
+      'C:\\node.exe script.mjs "C:\\my paper"',
+    );
+    assert.equal(formatLatexCommand({ executable: "xelatex", args: [] }), "xelatex");
+    assert.equal(formatLatexCommand({ executable: "node", args: [""] }), 'node ""');
+  });
+
+  test("未确认的自定义配方：手动编译弹确认屏，保存即编译只提示（P0-3）", () => {
+    assert.equal(recipeConfirmationMode({}), "prompt");
+    assert.equal(recipeConfirmationMode({ auto: false }), "prompt");
+    assert.equal(recipeConfirmationMode({ auto: true }), "hint");
+  });
+
+  test("改动裁决的编译失败：信任闸按界面语言拼，不把英文 error 原样搬上去", () => {
+    const zhTexts = { recipeNeedsConfirm: zh.latex.diff.recipeNeedsConfirm, unsafeArgs: zh.latex.unsafeArgs };
+    const enTexts = { recipeNeedsConfirm: en.latex.diff.recipeNeedsConfirm, unsafeArgs: en.latex.unsafeArgs };
+    // 调用方（PdfDiffReview）在渲染时取 t，所以语言切换后句子跟着变
+    assert.equal(latexDiffBlockedText("recipe-confirmation-required", 0, zhTexts), zhTexts.recipeNeedsConfirm);
+    assert.equal(latexDiffBlockedText("recipe-confirmation-required", 0, enTexts), enTexts.recipeNeedsConfirm);
+    assert.notEqual(zhTexts.recipeNeedsConfirm, enTexts.recipeNeedsConfirm);
+    // 提示里点名「要你确认 / 没有编译」与「不会自动确认」，而不是「修参数重试」
+    assert.match(zhTexts.recipeNeedsConfirm, /确认/);
+    assert.match(zhTexts.recipeNeedsConfirm, /自动确认/);
+    assert.doesNotMatch(zhTexts.recipeNeedsConfirm, /[A-Za-z]{4,}/);
+    // 不安全参数：用同一份计数文案，数量来自事实
+    assert.equal(latexDiffBlockedText("unsafe-args", 2, zhTexts), zh.latex.unsafeArgs(2));
+    assert.notEqual(latexDiffBlockedText("unsafe-args", 1, zhTexts), latexDiffBlockedText("unsafe-args", 2, zhTexts));
+    // 不是信任闸拦的：返回 null，调用方仍走原来的「哪一步失败」
+    assert.equal(latexDiffBlockedText(null, 0, zhTexts), null);
   });
 
   test("问题定位退化：只有文件 / 只有行 / 都没有", () => {

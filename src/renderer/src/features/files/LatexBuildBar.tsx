@@ -32,9 +32,11 @@ import {
   engineLabel,
   formatDuration,
   formatElapsed,
+  formatLatexCommand,
   shortcutLabel,
   successStatus,
   type LatexBarState,
+  type LatexRecipePending,
 } from "./latex-workbench.ts";
 import type { LatexBuildSummary } from "./useLatexWorkbench.ts";
 
@@ -59,6 +61,13 @@ export function LatexBuildBar(props: {
   pdfOpen: boolean;
   onCompile: () => void;
   onCancel: () => void;
+  /**
+   * 等待确认的自定义配方（主进程给的完整命令）。非 null 时这条编译条多一行：
+   * 原样展示 executable / args / cwd，确认后才 spawn（见 useLatexWorkbench）。
+   */
+  recipePending: LatexRecipePending | null;
+  onConfirmRecipe: () => void;
+  onDismissRecipe: () => void;
   onClean: () => void;
   onToggleCompileOnSave: (on: boolean) => void;
   /** 选一条配方预设（写当前 root 的 recipeId） */
@@ -232,6 +241,48 @@ export function LatexBuildBar(props: {
 
   return (
     <div className="latex-bar" role="toolbar" aria-label={t.latex.aria}>
+      {/* 自定义配方的确认行：主进程没起任何进程，只回了要跑的那条命令。
+          放在第一行之后另起一行（flexBasis 100%）：它比配方 chip 重要，但不应
+          把「编什么」那几个 chip 挤走 */}
+      {props.recipePending !== null && (
+        <div
+          role="alertdialog"
+          aria-label={t.latex.recipeConfirmTitle}
+          style={{
+            flexBasis: "100%",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "var(--space-1) var(--space-2)",
+            padding: "var(--space-1) 0",
+            fontSize: "var(--font-size-sm)",
+            color: "var(--color-text-secondary)",
+          }}
+        >
+          <Icon name="triangle-alert" size={12} style={{ color: "var(--color-warning)" }} />
+          <span>{t.latex.recipeConfirmBody}</span>
+          <code
+            style={{
+              flex: "1 1 auto",
+              minWidth: 0,
+              fontFamily: "var(--font-family-mono)",
+              fontSize: "var(--font-size-xs)",
+              color: "var(--color-text-primary)",
+              wordBreak: "break-all",
+            }}
+            title={`${t.latex.recipeConfirmTitle} · ${props.recipePending.command.cwd}`}
+          >
+            {formatLatexCommand(props.recipePending.command)}
+          </code>
+          <button type="button" className="latex-compile btn-accent" onClick={props.onConfirmRecipe}>
+            <Icon name="play" size={12} />
+            {t.latex.recipeConfirmRun}
+          </button>
+          <button type="button" className="quiet-control latex-compile" onClick={props.onDismissRecipe}>
+            {t.latex.recipeConfirmDismiss}
+          </button>
+        </div>
+      )}
       {/* 编译入口：先「编什么」，再「怎么编」（与 LatexRootRef 的字段顺序一致） */}
       {multiRoot ? (
         <Menu

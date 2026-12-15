@@ -5,7 +5,13 @@
  * 与 IPC，`node --test` 加载不了；这里全是输入 → 输出，直接可测。事实（项目目录、
  * PDF mtime、日志条目）由主进程给，这里只决定「按钮该是什么样」。
  */
-import type { LatexIssue, LatexResolvedPackage, LatexStatus } from "@shared/latex";
+import type {
+  LatexBlockCode,
+  LatexCommand,
+  LatexIssue,
+  LatexResolvedPackage,
+  LatexStatus,
+} from "@shared/latex";
 // 值导入走相对路径（带 .ts）：`node --test` 不认 vite / tsconfig 的 @shared 别名，
 // 类型导入会被剥掉所以无所谓，函数导入会在加载时就找不到模块。
 import { miktexPendingOf } from "../../../../shared/latex.ts";
@@ -289,6 +295,60 @@ export function engineLabel(engine: string): string {
 /** 编译快捷键的显示写法：mac 用 Cmd，其余 Ctrl（实际判定在 FilesPanel 的 keydown） */
 export function shortcutLabel(platform: string): string {
   return platform === "darwin" ? "Cmd+B" : "Ctrl+B";
+}
+
+/**
+ * 自定义配方的确认行：把主进程回的执行文件 + 参数拼成一条可读的命令。
+ * **只用于展示**（用户要看见自己确认的是什么）；真 spawn 的仍是 executable / args，
+ * 不经过 shell。带空格 / 空串的参数加引号，否则「看过的命令」与「跑的命令」会差一截。
+ */
+export function formatLatexCommand(command: { executable: string; args: readonly string[] }): string {
+  const quote = (token: string): string => (/\s/.test(token) || token === "" ? `"${token.replaceAll('"', '\\"')}"` : token);
+  return [command.executable, ...command.args].map(quote).join(" ");
+}
+
+/**
+ * 「未确认的自定义配方」被主进程拦下之后走哪条路：
+ * - `prompt`：手动编译（按钮 / 快捷键 / 切 root）→ 展示完整命令让用户确认；
+ * - `hint`：保存即编译（auto）→ **不提供确认机会**，只提示手动编译。
+ *   自动保存不等于用户看过那条命令，弹窗确认就成了「不问自答」。
+ */
+export function recipeConfirmationMode(trigger: { auto?: boolean }): "prompt" | "hint" {
+  return trigger.auto === true ? "hint" : "prompt";
+}
+
+/**
+ * 待用户确认的那一条自定义配方：命令 + 它的指纹。
+ *
+ * **两者必须一起存**：确认时回传的是指纹而不是「确认过了」这个布尔值。用户看到
+ * 命令 A 之后项目配置被改成 B，回的指纹 A 对不上 B，主进程会再拦一次并回 B。
+ */
+export interface LatexRecipePending {
+  command: LatexCommand;
+  token: string;
+  /**
+   * 产生这条命令时用的显式 root（用户点了某个 root 的「编这个」才有）。
+   * 确认重试必须用**同一个 main**：否则重新解析可能落到另一个 root，
+   * 命令变、指纹对不上，确认就会一直循环。
+   */
+  main?: string;
+}
+
+/**
+ * 改动裁决里「编译被信任闸拦下」的文案。主进程只回原因码 + 事实（`error` 是给模型的
+ * 英文），句子在这里按界面语言拼。
+ *
+ * 返回 null = 不是信任闸拦的（其它失败仍由调用方展示原始信息）。
+ * **不自动确认**：这里只拼一句话，确认只能在编译条的确认行上由用户点。
+ */
+export function latexDiffBlockedText(
+  blocked: LatexBlockCode | null,
+  unsafeCount: number,
+  texts: { recipeNeedsConfirm: string; unsafeArgs: (n: number) => string },
+): string | null {
+  if (blocked === "recipe-confirmation-required") return texts.recipeNeedsConfirm;
+  if (blocked === "unsafe-args") return texts.unsafeArgs(unsafeCount);
+  return null;
 }
 
 /** 问题行上的定位：`main.tex:24`；只有文件 / 只有行 / 都没有时如实退化 */

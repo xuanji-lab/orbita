@@ -162,6 +162,19 @@ describe("applyLatexRequest", () => {
     assert.equal(runner.calls[0]?.dir, realpathSync(root));
     assert.equal(runner.calls[0]?.engine, undefined);
   });
+
+  test("模型塞了 confirmationToken：不转录给 runner（agent 不能自己确认自定义配方）", async () => {
+    const root = tempDir();
+    const runner = recordingRunner();
+    const { sessions, workspaces } = sources(root);
+    await applyLatexRequest(runner, sessions, workspaces, {
+      sessionId: "s1",
+      // 工具参数校验没拦住的情况下，这一层也不能把它当真
+      request: { dir: root, confirmationToken: "f".repeat(64) },
+    });
+    assert.equal(runner.calls.length, 1);
+    assert.equal(runner.calls[0]?.confirmationToken, undefined, "agent 路径永远不带确认指纹");
+  });
 });
 
 describe("applyLatexPackageRequest —— 缺包反查的边界", () => {
