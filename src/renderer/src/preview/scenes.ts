@@ -238,6 +238,61 @@ function shortTranscript(id: string, ask: string, answer: string, at: number): S
   ];
 }
 
+/** 派发确认 fixture：agent 已读 model_costs，delegate 显式带上确认提议，结果尚未真正发出。 */
+function dispatchTranscript(id: string, at: number): SessionRecord[] {
+  const costsCall = `${id}-costs`;
+  const delegateCall = `${id}-delegate`;
+  const tonight = new Date(at);
+  tonight.setHours(23, 0, 0, 0);
+  if (tonight.getTime() <= at) tonight.setDate(tonight.getDate() + 1);
+  return [
+    {
+      id: `${id}-user-1`,
+      role: "user",
+      content: [{ type: "text", text: "Check the WebDev layout, compare it at wide and narrow widths, and fix the responsive regressions." }],
+      timestamp: at,
+    },
+    assistant(id + "-assistant-costs", at + 4_000, [
+      { type: "text", text: "I’m checking the measured WebDev cost and Arena evidence before choosing who should run it." },
+      { type: "toolCall", toolCallId: costsCall, toolName: "model_costs", input: {} },
+    ], "toolUse"),
+    {
+      id: `${id}-tool-costs`,
+      role: "tool",
+      toolCallId: costsCall,
+      toolName: "model_costs",
+      input: {},
+      content: [{ type: "text", text: "WebDev · deepseek-flash max · Arena 1664 · $0.062 measured across 21 tasks; k3.1-pro max · Arena 1688 · $7.40 across 40 tasks." }],
+      status: "complete",
+      isError: false,
+      timestamp: at + 6_000,
+    },
+    assistant(id + "-assistant-delegate", at + 9_000, [
+      { type: "text", text: "DeepSeek is the first choice for this pass; K3.1 Pro is the fallback. Confirm the model and whether it should run now or tonight." },
+      {
+        type: "toolCall",
+        toolCallId: delegateCall,
+        toolName: "delegate",
+        input: {
+          task: "Check the WebDev layout at wide and narrow widths, fix responsive regressions, and report the evidence back to this task.",
+          confirmDispatch: { category: "webdev", title: "Check the WebDev layout", tonightAt: tonight.getTime() },
+        },
+      },
+    ], "toolUse"),
+    {
+      id: `${id}-tool-delegate`,
+      role: "tool",
+      toolCallId: delegateCall,
+      toolName: "delegate",
+      input: {},
+      content: [],
+      status: "running",
+      isError: false,
+      timestamp: at + 9_000,
+    },
+  ];
+}
+
 /** 归档会话按需生成两条记录，full 场景不必在启动时常驻近两千份转录。 */
 export function fallbackTranscript(item: SessionMeta): SessionRecord[] {
   return shortTranscript(item.id, item.title || "Review the earlier task", "The fixture result is ready to inspect.", item.createdAt);
@@ -321,8 +376,8 @@ function providers(): ProviderDto[] {
       kind: "deepseek",
       displayName: "DeepSeek",
       endpoint: { baseUrl: "https://fixture.invalid/v1", api: "openai-completions" },
-      auth: { scheme: "api_key", hasSecret: false, masked: null },
-      models: { declared: [{ id: "deepseek-chat", name: "DeepSeek Chat" }] },
+      auth: { scheme: "api_key", hasSecret: true, masked: "fix…ture" },
+      models: { declared: [{ id: "deepseek-flash", name: "DeepSeek V4.1 Flash", contextWindow: 1_000_000, maxTokens: 384_000, vision: true }] },
     },
   ];
 }
@@ -633,7 +688,7 @@ function buildMemory(scene: PreviewSceneId, now: number): PreviewMemorySet {
 
 function buildAutomations(scene: PreviewSceneId, now: number): Automation[] {
   if (scene === "empty") return [];
-  return [
+  const base: Automation[] = [
     {
       id: "auto-fixture-digest",
       title: "Daily literature digest",
@@ -692,6 +747,69 @@ function buildAutomations(scene: PreviewSceneId, now: number): Automation[] {
       updatedAt: now - 30 * HOUR,
     },
   ];
+  return scene === "typical" ? base : [...base, ...fullNightAutomations(now)];
+}
+
+/** 满载：当前工作区一晚十几件活，其中四件长任务在跑；完成项留给默认收起的路径。 */
+function fullNightAutomations(now: number): Automation[] {
+  const runningTitles = ["Verify navigation", "Validate Windows install", "Build evidence matrix", "Check release rollback"];
+  const running = runningTitles.map((title, index): Automation => ({
+    id: `auto-full-running-${index + 1}`,
+    title,
+    prompt: `${title}, then return the evidence and remaining risks.`,
+    schedule: { kind: "once", at: now + (index + 1) * HOUR },
+    target: { kind: "new_session", workspaceId: "ws-research" },
+    providerId: index % 2 === 0 ? "deepseek" : "kimi-coding",
+    modelId: index % 2 === 0 ? "deepseek-flash" : "k3.1-pro",
+    thinkingLevel: "max",
+    status: "active",
+    createdBy: { kind: "agent", sessionId: "boss-research" },
+    nextRunAt: now + (index + 1) * HOUR,
+    runs: [{ id: `run-full-running-${index + 1}`, runAt: now - (index + 1) * 8 * MINUTE, trigger: "schedule", status: "running", sessionId: `session-full-${String(index + 1).padStart(2, "0")}`, durationMs: null, tokens: null }],
+    runCount: 1,
+    consecutiveFailures: 0,
+    createdAt: now - (index + 2) * HOUR,
+    updatedAt: now - index * MINUTE,
+  }));
+  const scheduledTitles = ["Review responsive regressions", "Summarize open PR checks", "Refresh the reading queue", "Compare model evidence", "Audit session restore", "Prepare the morning digest"];
+  const scheduled = scheduledTitles.map((title, index): Automation => ({
+    id: `auto-full-scheduled-${index + 1}`,
+    title,
+    prompt: `${title}; keep only new findings.`,
+    schedule: { kind: "once", at: now + (index + 2) * HOUR },
+    target: { kind: "new_session", workspaceId: "ws-research" },
+    status: "active",
+    createdBy: { kind: "agent", sessionId: "boss-research" },
+    nextRunAt: now + (index + 2) * HOUR,
+    runs: [],
+    runCount: 0,
+    consecutiveFailures: 0,
+    createdAt: now - (index + 1) * 20 * MINUTE,
+    updatedAt: now - (index + 1) * 20 * MINUTE,
+  }));
+  const quiet: Automation[] = [
+    {
+      id: "auto-full-failed", title: "Recheck screenshot diff", prompt: "Retry only if the renderer is available.",
+      schedule: { kind: "once", at: now + 3 * HOUR }, target: { kind: "new_session", workspaceId: "ws-research" },
+      status: "failed", failureReason: "Fixture: the comparison renderer did not start.", createdBy: { kind: "agent", sessionId: "boss-research" },
+      nextRunAt: null, runs: [{ id: "run-full-failed", runAt: now - 40 * MINUTE, trigger: "schedule", status: "error", sessionId: null, durationMs: 4_000, tokens: null, error: "Fixture: renderer unavailable." }],
+      runCount: 1, consecutiveFailures: 3, createdAt: now - 5 * HOUR, updatedAt: now - 40 * MINUTE,
+    },
+    ...["Pause the duplicate price refresh", "Pause the old board migration"].map((title, index): Automation => ({
+      id: `auto-full-paused-${index + 1}`, title, prompt: title,
+      schedule: { kind: "daily", time: "23:30" }, target: { kind: "new_session", workspaceId: "ws-research" },
+      status: "paused", createdBy: { kind: "user" }, nextRunAt: null, runs: [], runCount: 0, consecutiveFailures: 0,
+      createdAt: now - (index + 2) * DAY, updatedAt: now - (index + 1) * HOUR,
+    })),
+    ...["Archive the completed copy review", "Archive the completed dependency audit"].map((title, index): Automation => ({
+      id: `auto-full-completed-${index + 1}`, title, prompt: title,
+      schedule: { kind: "once", at: now - (index + 1) * HOUR }, target: { kind: "new_session", workspaceId: "ws-research" },
+      status: "completed", endReason: "finished", createdBy: { kind: "agent", sessionId: "boss-research" }, nextRunAt: null,
+      runs: [{ id: `run-full-completed-${index + 1}`, runAt: now - (index + 1) * HOUR, trigger: "schedule", status: "success", sessionId: `session-full-${String(index + 6).padStart(2, "0")}`, durationMs: 22_000, tokens: 18_000, resultExcerpt: "Fixture result is ready." }],
+      runCount: 1, consecutiveFailures: 0, lastResult: "Fixture result is ready.", createdAt: now - DAY, updatedAt: now - (index + 1) * HOUR,
+    })),
+  ];
+  return [...running, ...scheduled, ...quiet];
 }
 
 // ——————————— 组3素材：插件 / 周看板 / 专注 ———————————
@@ -954,7 +1072,7 @@ function typicalData(now: number): Pick<PreviewFixture, "workspaces" | "sessions
   const archived = meta({ id: "task-archived", title: "Weekly reading digest", workspaceId: null, archived: true, createdAt: now - 12 * DAY, updatedAt: now - 9 * DAY });
   const sessions = [boss, child, done, task, orbitaBoss, archived];
   const transcripts = new Map<string, SessionRecord[]>([
-    [boss.id, workTranscript(boss.id, "Map the current work and bring the open questions into one place.", "I split the comparison and evidence collection into focused sessions. One navigation decision is waiting for you.", now - 2 * HOUR)],
+    [boss.id, dispatchTranscript(boss.id, now - 2 * HOUR)],
     [child.id, workTranscript(child.id, "Compare session navigation", "Replacing the main conversation preserves context; the parent remains one breadcrumb away.", now - 2 * HOUR + MINUTE)],
     [done.id, shortTranscript(done.id, "Collect interface evidence", "Collected representative light, dark, empty and populated states.", now - 5 * HOUR)],
     [task.id, workTranscript(task.id, "Refine the session navigation without adding another panel.", "The existing parent and child conversation path is sufficient.", now - 3 * HOUR)],

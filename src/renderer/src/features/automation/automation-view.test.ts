@@ -18,6 +18,7 @@ import {
   groupAutomations,
   joinWakeText,
   modelOptionValue,
+  nightAutomationGroups,
   noteOf,
   parseModelOption,
   previewTimes,
@@ -158,6 +159,29 @@ describe("groupAutomations", () => {
     const groups = groupAutomations(all, "workspace", { workspaceId: "ws3", sessionId: null });
     assert.deepEqual(groups, []);
     assert.equal(groupAutomations(all, "workspace", { workspaceId: "ws1", sessionId: null }).some((g) => g.kind === "thisSession"), false);
+  });
+});
+
+describe("nightAutomationGroups", () => {
+  test("默认最多五件：在跑与失败优先，完成项自动退场；展开后全部找得回", () => {
+    const items = [
+      auto({ id: "active-old", nextRunAt: NOW + 90 * MIN }),
+      auto({ id: "done", status: "completed", nextRunAt: null }),
+      auto({ id: "paused", status: "paused", nextRunAt: null }),
+      auto({ id: "failed", status: "failed", nextRunAt: null }),
+      auto({ id: "active-soon", nextRunAt: NOW + 5 * MIN }),
+      auto({ id: "running", runs: [run({ id: "r", status: "running" })] }),
+      auto({ id: "active-later", nextRunAt: NOW + 120 * MIN }),
+    ];
+    const night = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], false);
+    assert.deepEqual(night.groups[0]?.items.map((item) => item.id), ["active-old", "failed", "active-soon", "running", "active-later"]);
+    // 行内保持原组顺序；paused 与 done 收进「其余两件」。
+    assert.equal(night.groups[0]?.items.length, 5);
+    assert.equal(night.hidden, 2);
+    assert.equal(night.total, 7);
+    const all = nightAutomationGroups([{ key: "workspace", kind: "workspace", items }], true);
+    assert.equal(all.groups[0]?.items.length, 7);
+    assert.equal(all.hidden, 0);
   });
 });
 

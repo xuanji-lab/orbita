@@ -335,6 +335,31 @@
   color: var(--color-text-primary);
 }
 
+/* 夜间工作台：默认之外的项只用一个找回动作，不新增筛选或整理控件。 */
+.auto-night-empty {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+}
+
+.auto-night-more-wrap {
+  display: flex;
+  padding: 0 var(--space-2) var(--space-3);
+}
+
+.auto-night-more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
 /* ── 空态 ── */
 
 .auto-empty {

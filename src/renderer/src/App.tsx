@@ -1719,8 +1719,8 @@ export function App() {
     [closeOnboarding, session],
   );
   const automationUi = useMemo<AutomationUi>(
-    () => ({ automations: automations.automations, loaded: automations.load.kind === "ready", openPanel: openAutomationPanel, act: automations.act }),
-    [automations.automations, automations.load.kind, automations.act, openAutomationPanel],
+    () => ({ automations: automations.automations, loaded: automations.load.kind === "ready", openPanel: openAutomationPanel, create: automations.create, act: automations.act }),
+    [automations.automations, automations.load.kind, automations.create, automations.act, openAutomationPanel],
   );
   // 运行会话 id 集：按**内容**稳定——会话列表每跑完一轮都会换新数组，集合没变就别让订阅它的每条用户消息重渲染
   const runSessionKey = session.sessions

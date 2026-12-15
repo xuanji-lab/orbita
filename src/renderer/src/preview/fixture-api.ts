@@ -26,7 +26,7 @@ import type { ReviewDiff, ReviewList, ReviewSource } from "../../../shared/revie
 import { reviewDiffError } from "../../../shared/review.ts";
 import type { Excerpt, ExcerptAddResponse, ExcerptItem, ExcerptListResponse, ExcerptRemoveResponse } from "../../../shared/excerpt.ts";
 import type { MemoryEntriesResponse, MemoryMutationOutcome, MemoryScopeSummary, MemorySessionView } from "../../../shared/memory.ts";
-import type { AutomationAction, AutomationEvent, AutomationOutcome } from "../../../shared/automation.ts";
+import { AUTOMATION_MAX_TOTAL, nextRunAfter, parseSchedule, type Automation, type AutomationAction, type AutomationEvent, type AutomationOutcome } from "../../../shared/automation.ts";
 import type { BoardFrameResult, BoardWeekRequest, BoardWeekResponse } from "../../../shared/plugin-board.ts";
 import { BOARD_TEMPLATE_HASH_PATTERN, localWeekStart } from "../../../shared/plugin-board.ts";
 import type { PluginConfigValue, PluginListResult, PluginRowInstallResult, PluginScope, PluginSkillFile } from "../../../shared/plugin.ts";
@@ -86,28 +86,49 @@ function mergeSettings(current: AppSettings, patch: SettingsPatch): AppSettings 
 }
 
 function priceChart(providers: readonly ProviderDto[], scene: PreviewOptions["scene"]): PriceChartData {
-  const ranked = providers.flatMap((provider) => provider.models.declared.map((model) => model.id)).filter((id) => id !== "deepseek-chat");
+  const ranked = providers.flatMap((provider) => provider.models.declared.map((model) => model.id));
   return {
-    categories: PRICE_CHART_CATEGORIES.map((category) => ({
-      category,
-      unit: category === "agent" ? "net-improvement" : "rating",
-      publishDate: "2026-11-12",
-      points: ranked.map((modelId, index) => ({
-        modelId,
-        thinkingLevel: "high" as const,
-        boardName: `${modelId} fixture`,
-        score: category === "agent" ? 0.08 + index * 0.025 : 1380 + index * 24,
-        scoreLower: category === "agent" ? 0.07 + index * 0.025 : 1368 + index * 24,
-        scoreUpper: category === "agent" ? 0.09 + index * 0.025 : 1392 + index * 24,
-        cost: 0.012 + index * 0.009,
-        costBasis: scene === "empty" ? "reference" as const : "estimated" as const,
-        samples: 0,
-      })),
-      unranked: providers.some((provider) => provider.models.declared.some((model) => model.id === "deepseek-chat"))
-        ? [{ modelId: "deepseek-chat" }]
-        : [],
-      unpriced: [],
-    })),
+    categories: PRICE_CHART_CATEGORIES.map((category) => {
+      if (category === "webdev" && scene !== "empty") {
+        // 与随包 Arena 快照（2026-11-10）和真实任务账本同值；只有 WebDev 原型卡使用这两点。
+        const points: PriceChartData["categories"][number]["points"] = [
+          {
+            modelId: "deepseek-flash", thinkingLevel: "max", boardName: "DeepSeek-V4.1-Flash-20261017 (Max)",
+            score: 1663.65, scoreLower: 1656.85, scoreUpper: 1670.44, cost: 0.062, costBasis: "measured", samples: 21,
+          },
+          {
+            modelId: "k3.1-pro", thinkingLevel: "max", boardName: "Kimi K3.1 Pro (Max)",
+            score: 1687.66, scoreLower: 1677.91, scoreUpper: 1697.42, cost: 7.4, costBasis: "measured", samples: 40,
+          },
+        ];
+        return {
+          category,
+          unit: "rating" as const,
+          publishDate: "2026-11-10",
+          points,
+          unranked: ranked.filter((id) => id !== "deepseek-flash" && id !== "k3.1-pro").map((modelId) => ({ modelId })),
+          unpriced: [],
+        };
+      }
+      return {
+        category,
+        unit: category === "agent" ? "net-improvement" : "rating",
+        publishDate: "2026-11-12",
+        points: ranked.map((modelId, index) => ({
+          modelId,
+          thinkingLevel: "high" as const,
+          boardName: `${modelId} fixture`,
+          score: category === "agent" ? 0.08 + index * 0.025 : 1380 + index * 24,
+          scoreLower: category === "agent" ? 0.07 + index * 0.025 : 1368 + index * 24,
+          scoreUpper: category === "agent" ? 0.09 + index * 0.025 : 1392 + index * 24,
+          cost: 0.012 + index * 0.009,
+          costBasis: scene === "empty" ? "reference" as const : "estimated" as const,
+          samples: 0,
+        })),
+        unranked: [],
+        unpriced: [],
+      };
+    }),
     profile: {
       taskCount: scene === "full" ? 1_974 : scene === "typical" ? 6 : 0,
       medianTaskTokens: 68_000,
@@ -120,7 +141,7 @@ function priceChart(providers: readonly ProviderDto[], scene: PreviewOptions["sc
       url: "https://fixture.invalid/leaderboard",
       revision: "preview-1",
       license: "Fixture",
-      attribution: "Synthetic preview points; no Arena record, user task, or network response is represented.",
+      attribution: "Preview values. WebDev scores match the bundled Arena snapshot (2026-11-10); WebDev costs are measured task medians with their sample counts. Other categories remain synthetic and no network response is represented.",
     },
   };
 }
@@ -603,9 +624,36 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
     }),
     automation: fixtureDomain("automation", {
       list: async () => clone(fixture.automations),
-      create: async (): Promise<AutomationOutcome> => {
+      create: async (input): Promise<AutomationOutcome> => {
+        const parsed = parseSchedule(input.schedule, options.now);
+        if (!parsed.ok) return { ok: false, error: parsed.error };
+        if (fixture.automations.length >= AUTOMATION_MAX_TOTAL) {
+          return { ok: false, error: `Preview fixture: the ${AUTOMATION_MAX_TOTAL}-automation limit has been reached.` };
+        }
+        const at = tick();
+        const item: Automation = {
+          id: `auto-fixture-created-${at}`,
+          title: input.title,
+          prompt: input.prompt,
+          schedule: parsed.schedule,
+          target: { kind: "new_session", workspaceId: input.workspaceId },
+          ...(input.providerId !== undefined && input.modelId !== undefined ? { providerId: input.providerId, modelId: input.modelId } : {}),
+          ...(input.thinkingLevel === undefined ? {} : { thinkingLevel: input.thinkingLevel }),
+          ...(input.plugin === undefined ? {} : { plugin: clone(input.plugin) }),
+          status: "active",
+          createdBy: { kind: "user" },
+          ...(input.maxRuns === undefined ? {} : { maxRuns: input.maxRuns }),
+          ...(input.until === undefined ? {} : { until: input.until }),
+          nextRunAt: nextRunAfter(parsed.schedule, options.now),
+          runs: [],
+          runCount: 0,
+          consecutiveFailures: 0,
+          createdAt: at,
+          updatedAt: at,
+        };
+        fixture.automations = [item, ...fixture.automations];
         emitAutomationChanged();
-        return { ok: false, error: "Preview fixture: creating an automation needs the scheduler; not connected." };
+        return { ok: true, automation: clone(item) };
       },
       update: async (): Promise<AutomationOutcome> => {
         emitAutomationChanged();

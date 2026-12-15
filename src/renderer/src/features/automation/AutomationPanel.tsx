@@ -22,6 +22,7 @@ import { AutomationRow } from "./AutomationRow";
 import {
   AUTOMATION_TEMPLATES,
   groupAutomations,
+  nightAutomationGroups,
   type AutomationScope,
   type AutomationTemplate,
 } from "./automation-view.ts";
@@ -87,6 +88,7 @@ export function AutomationPanel(props: {
   const now = useNow(60_000);
   const [view, setView] = useState<View>(() => (props.sub?.detail === undefined ? { kind: "list" } : { kind: "detail", id: props.sub.detail }));
   const [scope, setScope] = useState<AutomationScope>(() => props.sub?.scope ?? "workspace");
+  const [showAll, setShowAll] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -129,10 +131,11 @@ export function AutomationPanel(props: {
   };
 
   const groups = groupAutomations(state.automations, scope, { workspaceId: props.workspaceId, sessionId: props.sessionId });
+  const night = nightAutomationGroups(groups, showAll);
 
   // 一把尺只按当前显示出来的那些行算（「本工作区 / 全部」切换时跟着变）
   const sparkMax = sparkScale(
-    groups.flatMap((group) => group.items),
+    night.groups.flatMap((group) => group.items),
     now,
   );
 
@@ -256,10 +259,10 @@ export function AutomationPanel(props: {
 
       <div className="auto-scope">
         <div className="auto-seg" role="group" aria-label={a.scopeLabel}>
-          <button type="button" className="quiet-control" aria-pressed={scope === "workspace"} onClick={() => setScope("workspace")}>
+          <button type="button" className="quiet-control" aria-pressed={scope === "workspace"} onClick={() => { setScope("workspace"); setShowAll(false); }}>
             {a.scopeWorkspace}
           </button>
-          <button type="button" className="quiet-control" aria-pressed={scope === "all"} onClick={() => setScope("all")}>
+          <button type="button" className="quiet-control" aria-pressed={scope === "all"} onClick={() => { setScope("all"); setShowAll(false); }}>
             {a.scopeAll}
           </button>
         </div>
@@ -304,7 +307,15 @@ export function AutomationPanel(props: {
         </>
       )}
 
-      {groups.map((group) => (
+      {state.load.kind === "ready" && groups.length > 0 && (
+        <PanelGroupHead label={a.night.title} detail={showAll ? a.night.allHint : a.night.defaultHint} />
+      )}
+
+      {state.load.kind === "ready" && groups.length > 0 && night.groups.length === 0 && (
+        <p className="panel-empty auto-night-empty">{a.night.empty}</p>
+      )}
+
+      {night.groups.map((group) => (
         <div key={group.key}>
           <PanelGroupHead
             label={
@@ -334,6 +345,15 @@ export function AutomationPanel(props: {
           </div>
         </div>
       ))}
+
+      {state.load.kind === "ready" && (night.hidden > 0 || showAll) && (
+        <div className="auto-night-more-wrap">
+          <button type="button" className="auto-night-more quiet-control" aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
+            <Icon name={showAll ? "chevron-up" : "chevron-down"} size={12} />
+            {showAll ? a.night.showLess : a.night.showRest(night.hidden)}
+          </button>
+        </div>
+      )}
     </RightPanelFrame>
   );
 }

@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Automation, AutomationAction, AutomationOutcome } from "../../../../shared/automation.ts";
+import type { Automation, AutomationAction, AutomationCreateInput, AutomationOutcome } from "../../../../shared/automation.ts";
 
 /**
  * 对话里要用的自动化现状（App 提供）：卡片读它的实时状态、点「在右栏查看」打开面板定位到那一条、
@@ -12,6 +12,8 @@ export interface AutomationUi {
   loaded: boolean;
   /** 打开右栏自动化面板；给 id 就定位到那一条并展开 */
   openPanel: (automationId?: string) => void;
+  /** 派发前确认复用现有自动化创建契约，不另开调度 IPC。 */
+  create: (input: AutomationCreateInput) => Promise<AutomationOutcome>;
   act: (id: string, action: AutomationAction) => Promise<AutomationOutcome>;
 }
 
@@ -19,6 +21,7 @@ const EMPTY: AutomationUi = {
   automations: [],
   loaded: false,
   openPanel: () => undefined,
+  create: async () => ({ ok: false, error: "Automations are unavailable here." }),
   act: async () => ({ ok: false, error: "Automations are unavailable here." }),
 };
 

@@ -44,6 +44,8 @@ import { channelEndOf, channelEndText } from "./sub-sessions-rows.ts";
 export interface ChannelViewContext {
   /** 当前查看会话 id：派出卡的重试 / 终止复用 channel:speak / channel:stop。 */
   ownSessionId: string;
+  /** 派发前确认的排期落在当前会话所在工作区；辅助对话等没传时按 Home。 */
+  ownWorkspaceId?: string | null;
   /** 被查看会话相对通道的身份：父看到子发来的消息，子看到父发来的消息 */
   ownSide: "parent" | "child";
   /** 被查看会话自己的 parentId——仅 ownSide 为 "child" 时有意义（report_to_parent 的隐式对面） */

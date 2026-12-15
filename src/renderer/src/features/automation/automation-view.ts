@@ -139,6 +139,36 @@ export function groupAutomations(
   return groups;
 }
 
+/** 夜间工作台默认只留最需要注意的五件；完成项不抢注意力，全部仍可从一处展开找回。 */
+export const NIGHT_VISIBLE_LIMIT = 5;
+
+const NIGHT_RANK: Record<RowState, number> = { running: 0, failed: 1, active: 2, paused: 3, completed: 4 };
+
+export function nightAutomationGroups(
+  groups: readonly AutomationGroup[],
+  showAll: boolean,
+  limit: number = NIGHT_VISIBLE_LIMIT,
+): { groups: AutomationGroup[]; hidden: number; total: number } {
+  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+  if (showAll) return { groups: [...groups], hidden: 0, total };
+  const candidates = groups
+    .flatMap((group) => group.items)
+    .filter((automation) => rowStateOf(automation) !== "completed")
+    .sort((a, b) => {
+      const rank = NIGHT_RANK[rowStateOf(a)] - NIGHT_RANK[rowStateOf(b)];
+      if (rank !== 0) return rank;
+      if (a.nextRunAt !== null && b.nextRunAt !== null && a.nextRunAt !== b.nextRunAt) return a.nextRunAt - b.nextRunAt;
+      return b.createdAt - a.createdAt;
+    });
+  const selected = new Set(candidates.slice(0, Math.max(0, limit)).map((automation) => automation.id));
+  const visible = groups.flatMap((group) => {
+    const items = group.items.filter((automation) => selected.has(automation.id));
+    return items.length === 0 ? [] : [{ ...group, items }];
+  });
+  const shown = visible.reduce((sum, group) => sum + group.items.length, 0);
+  return { groups: visible, hidden: total - shown, total };
+}
+
 /** 能「立即运行」：排期中或暂停的任务，且此刻没有一次运行在跑（列表行悬停的 ▶ 与详情页的按钮共用） */
 export function canRunNow(automation: Automation): boolean {
   return (automation.status === "active" || automation.status === "paused") && rowStateOf(automation) !== "running";

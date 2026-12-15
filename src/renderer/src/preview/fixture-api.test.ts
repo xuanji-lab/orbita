@@ -78,6 +78,7 @@ test("full：12 个工作区、近两千条 meta 与 40 件子会话，重复创
   const list = await first.session.list();
   assert.equal(list.length, 1_973);
   assert.equal(list.filter((item) => item.parentId === "boss-research").length, 40);
+  assert.equal((await first.automation.list()).length, 18);
   assert.deepEqual((await first.session.list()).slice(0, 8), (await second.session.list()).slice(0, 8));
   const archived = await first.session.load("archive-0001");
   assert.equal(archived?.transcript.length, 2);
@@ -241,8 +242,29 @@ test("组2 终端与自动化：终端走生产 spawn-failure 文案；自动化
   const deleted = await api.automation.act("auto-fixture-cleanup", { type: "delete" });
   assert.equal(deleted.ok, true);
   assert.equal((await api.automation.list()).length, 2);
-  const create = await api.automation.create({ workspaceId: null, title: "x", prompt: "y", schedule: { kind: "once", at: Date.now() + 60_000 } });
-  assert.equal(create.ok, false);
+  const create = await api.automation.create({ workspaceId: null, title: "x", prompt: "y", schedule: { kind: "once", at: Date.now() + 60_000 }, providerId: "deepseek", modelId: "deepseek-flash", thinkingLevel: "max" });
+  assert.equal(create.ok, true);
+  if (create.ok) {
+    assert.equal(create.automation?.modelId, "deepseek-flash");
+    assert.equal(create.automation?.status, "active");
+  }
+  assert.equal((await api.automation.list()).length, 3);
+});
+
+test("WebDev 派发依据与 model_costs 同源：真实 Arena 分数、实测成本中位数与样本数", async () => {
+  const api = createPreviewApi(options());
+  const chart = await api.usage.priceChart();
+  const webdev = chart.categories.find((category) => category.category === "webdev");
+  const deepseek = webdev?.points.find((point) => point.modelId === "deepseek-flash");
+  const kimi = webdev?.points.find((point) => point.modelId === "k3.1-pro");
+  assert.equal(deepseek?.score, 1663.65);
+  assert.equal(deepseek?.cost, 0.062);
+  assert.equal(deepseek?.samples, 21);
+  assert.equal(deepseek?.thinkingLevel, "max");
+  assert.equal(kimi?.score, 1687.66);
+  assert.equal(kimi?.cost, 7.4);
+  assert.equal(kimi?.samples, 40);
+  assert.equal(kimi?.thinkingLevel, "max");
 });
 
 test("组3 插件与看板与专注：已装列表 / 范围切换 / 草稿 / 周看板平移 / 专注改动与小结", async () => {
