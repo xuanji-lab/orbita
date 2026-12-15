@@ -40,14 +40,20 @@ import {
   settleComputerUseDelivery,
   type ComputerUseAdmission,
   type ComputerUseCaptureInfo,
+  type ComputerUseClipboardResult,
   type ComputerUseDelivery,
+  type ComputerUseDialogResult,
   type ComputerUseGuestCommand,
   type ComputerUseScreenshotResult,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
   type ComputerUseUiaAction,
   type ComputerUseUiaActResult,
+  type ComputerUseUiaFindResult,
   type ComputerUseUiaListResult,
+  type ComputerUseUiaWaitResult,
+  type ComputerUseUiaWmResult,
+  type ComputerUseWinActResult,
   type ComputerUseWindowListResult,
   type ComputerUseWindowShotResult,
 } from "../../shared/computer-use.ts";
@@ -106,6 +112,50 @@ export interface ComputerUseGuest {
     value?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaActResult>;
+  /** 条件等待（桥 0.18.0 的 uia-wait）。只读、不抢焦点。 */
+  uiaFind?(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    property: "name" | "automationId" | "controlType" | "className";
+    value: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaFindResult>;
+  uiaWait?(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    condition: "exists" | "value" | "checked" | "expanded" | "selected" | "range";
+    value?: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaWaitResult>;
+  /** 会话内 PostMessage（桥 0.18.0 接到宿主的 wm-act）。不抢前台。 */
+  uiaWm?(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    perform: "type" | "click";
+    text?: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaWmResult>;
+  /** 窗口动作（桥 0.18.0 的 win-act）：会移动前台，走桌面租约 */
+  winAct?(options: {
+    hwnd?: number;
+    title?: string;
+    perform: "activate" | "minimize" | "maximize" | "restore" | "close";
+  }): Promise<ComputerUseWinActResult>;
+  /** 文件对话框助手（桥 0.18.0 的 dialog） */
+  dialog?(options: { perform: "fill" | "accept" | "cancel"; path?: string }): Promise<ComputerUseDialogResult>;
+  /** 剪贴板（桥 0.18.0 的 clipboard）：只有设置里开启共享时才会被下发 */
+  clipboard?(options: { perform: "read" | "write"; text?: string; allow: boolean }): Promise<ComputerUseClipboardResult>;
+  /**
+   * 设置里是否允许共享剪贴板（WSB 的 ClipboardRedirection）。缺省 = 不支持（按关闭处理）。
+   * 只有它为 true 时才把命令下发到桥；关闭时不发命令、直接回一句明确的拒绝。
+   */
+  clipboardAllowed?(): boolean | Promise<boolean>;
 }
 
 /**
@@ -273,6 +323,97 @@ export async function applyComputerUseRequest(
           ...(delivery === undefined ? {} : { delivery }),
         };
       }
+      case "uia-find": {
+        if (controller.uiaFind === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const reply = await controller.uiaFind({
+          ...targetOf(request.window),
+          ...(request.ref === undefined ? {} : { ref: request.ref }),
+          ...(request.name === undefined ? {} : { name: request.name }),
+          property: request.property,
+          value: request.value,
+          ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        if (!reply.found) {
+          return {
+            ok: true,
+            text:
+              `uia-find: no item with ${reply.property}=${JSON.stringify(reply.value)} in that virtual list. ` +
+              `Try another property/value, or scroll the list and list again.`,
+          };
+        }
+        return {
+          ok: true,
+          text:
+            `uia-find: found "${reply.name ?? ""}" (${reply.controlType ?? "?"}) with ${reply.property}=` +
+            `${JSON.stringify(reply.value)}${reply.scrolledIntoView === true ? ", scrolled into view" : ""}. ` +
+            `The receipt carries no ref — run uia-list again (or act by name) to operate on it.`,
+        };
+      }
+      case "uia-wait": {
+        if (controller.uiaWait === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const reply = await controller.uiaWait({
+          ...targetOf(request.window),
+          ...(request.ref === undefined ? {} : { ref: request.ref }),
+          ...(request.name === undefined ? {} : { name: request.name }),
+          condition: request.condition,
+          ...(request.value === undefined ? {} : { value: request.value }),
+          ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        return { ok: true, text: uiaWaitText(reply) };
+      }
+      case "uia-wm": {
+        if (controller.uiaWm === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const reply = await controller.uiaWm({
+          ...targetOf(request.window),
+          ...(request.ref === undefined ? {} : { ref: request.ref }),
+          ...(request.name === undefined ? {} : { name: request.name }),
+          perform: request.perform,
+          ...(request.text === undefined ? {} : { text: request.text }),
+          ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        const delivery =
+          reply.delivery === undefined
+            ? undefined
+            : gateForBackend(settleComputerUseDelivery(reply.delivery, reply.evidence), evidence);
+        return {
+          ok: true,
+          text: uiaWmText(reply, delivery),
+          ...(delivery === undefined ? {} : { delivery }),
+        };
+      }
+      case "win-act": {
+        if (controller.winAct === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const reply = await controller.winAct({
+          ...targetOf(request.window),
+          perform: request.perform,
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        return { ok: true, text: winActText(reply) };
+      }
+      case "dialog": {
+        if (controller.dialog === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const reply = await controller.dialog({
+          perform: request.perform,
+          ...(request.path === undefined ? {} : { path: request.path }),
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        return { ok: true, text: dialogText(reply) };
+      }
+      case "clipboard": {
+        if (controller.clipboard === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
+        const allow =
+          controller.clipboardAllowed === undefined ? false : await controller.clipboardAllowed();
+        const reply = await controller.clipboard({
+          perform: request.perform,
+          ...(request.text === undefined ? {} : { text: request.text }),
+          allow,
+        });
+        if (!reply.ok) return { ok: false, error: reply.error };
+        return { ok: true, text: clipboardText(reply) };
+      }
       // sandbox_* 动作走 CDP 通道（main/computer-use/cdp.ts），不经过这一层：
       // 它们要一条常驻的 CdpSession（socket / 标签页 / 自动起 Edge），而这里只认沙箱状态机。
       // index.ts 按 isSandboxBrowserAction 分流；走到这里说明分流漏了，宁可报错也不要静默。
@@ -419,14 +560,19 @@ function deliveryNote(delivery: ComputerUseDelivery, evidence: EvidenceLevel | n
  * 这里不追加 NO_EVIDENCE 那句话：正文是桥的错误原话，失败时该做的是看错误、不是去截图。
  */
 function failedReply(
-  reply: { ok: false; error: string; delivery?: ComputerUseDelivery },
+  reply: { ok: false; error: string; delivery?: ComputerUseDelivery; errorCode?: string },
   evidence: EvidenceLevel | null,
 ): ComputerUseToolOutcome {
   const delivery =
     reply.delivery === undefined
       ? undefined
       : gateForBackend(settleComputerUseDelivery(reply.delivery), evidence);
-  return { ok: false, error: reply.error, ...(delivery === undefined ? {} : { delivery }) };
+  return {
+    ok: false,
+    error: reply.error,
+    ...(delivery === undefined ? {} : { delivery }),
+    ...(reply.errorCode === undefined ? {} : { errorCode: reply.errorCode }),
+  };
 }
 
 /**
@@ -710,4 +856,169 @@ function uiaActText(
   if (reply.autoSetFocus) return head;
   const warning = reply.autoSetFocusWarning ?? texts.rcptUiaActAutoFocusDefault;
   return `${head}\n\n${texts.rcptUiaActWarningLabel}${warning}`;
+}
+
+/** uia-wait 回执 → 给模型读的文本（命中 / 到点分别说清，超时不冒充错误） */
+function uiaWaitText(reply: {
+  condition: string;
+  matched: boolean;
+  timedOut: boolean;
+  polls: number;
+  elapsedMs: number;
+  state: Record<string, unknown>;
+}): string {
+  const state = JSON.stringify(reply.state);
+  if (reply.matched) {
+    return `uia-wait: ${reply.condition} is true now (checked ${reply.polls}x in ${reply.elapsedMs}ms). state=${state}`;
+  }
+  return (
+    `uia-wait: ${reply.condition} did NOT become true within ${reply.elapsedMs}ms ` +
+    `(${reply.polls} checks); this is not an error — the last real state is state=${state}. ` +
+    `Decide from that state (take a screenshot if you need the pixels), or wait with a longer timeoutMs.`
+  );
+}
+
+/** uia-wm 回执 → 文本 */
+function uiaWmText(
+  reply: {
+    action: string;
+    name: string;
+    controlType: string;
+    targetHwnd: number;
+    posted?: number;
+    expected?: number;
+    strategy?: string;
+    invoked?: boolean;
+    delivered?: boolean;
+    verified?: boolean;
+    readbackSource?: string;
+    delivery?: ComputerUseDelivery;
+  },
+  delivery: ComputerUseDelivery | undefined = undefined,
+): string {
+  if (reply.action === "type") {
+    if (delivery === "confirmed" || reply.verified === true) {
+      return (
+        `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
+        `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered; the read-back matched.`
+      );
+    }
+    return (
+      `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
+      `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered, but the effect is unverifiable` +
+      ` (read-back ${reply.readbackSource ?? "unavailable"}). ` +
+      `Verify the field with uia-list value= (or a screenshot) — PostMessage does not report whether the app accepted the text.`
+    );
+  }
+  if (reply.strategy === "uia-invoke" || reply.invoked === true) {
+    return (
+      `uia-wm clicked "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via UIA invoke ` +
+      `(confirmed: ${delivery ?? "confirmed"}).`
+    );
+  }
+  return (
+    `uia-wm posted WM_LBUTTONDOWN/UP to "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) ` +
+    `(${reply.delivered === true ? "messages delivered" : "not delivered"}); the effect is unverifiable: ` +
+    `do not assume the click took effect — verify with uia-list or a screenshot before continuing.`
+  );
+}
+
+/** win-act 回执 → 文本 */
+function winActText(reply: {
+  action: string;
+  title: string;
+  hwnd: number;
+  activated?: boolean;
+  frontHwnd?: number;
+  closed?: boolean;
+  applied?: boolean;
+  minimized?: boolean;
+  newWindows: string[];
+  newWindowCount: number;
+  note?: string;
+}): string {
+  const name = reply.title === "" ? `hwnd ${reply.hwnd}` : `"${reply.title}"`;
+  const lines: string[] = [];
+  if (reply.action === "activate") {
+    lines.push(
+      reply.activated === true
+        ? `Activated ${name} — it is the foreground window now.`
+        : `Could not bring ${name} to the foreground (front hwnd is ${reply.frontHwnd ?? 0}). ` +
+          `Windows may refuse SetForegroundWindow when the caller did not own the last input; tell the user instead of retrying in a loop.`,
+    );
+  } else if (reply.action === "close") {
+    lines.push(
+      reply.closed === true
+        ? `Closed ${name}.`
+        : `Sent WM_CLOSE to ${name} but it is still open (${reply.note ?? "a save/confirm dialog may be waiting"}).`,
+    );
+  } else {
+    lines.push(
+      `${reply.action} ${name}: ${reply.applied === true ? "applied" : "the window refused it"}` +
+        `${reply.minimized === true ? " (it is minimized now)" : ""}.`,
+    );
+  }
+  if (reply.newWindowCount > 0) {
+    lines.push(
+      `New windows appeared: ${reply.newWindows.slice(0, 5).map((t) => `"${t}"`).join(", ")}` +
+        `${reply.newWindowCount > 5 ? ` (+${reply.newWindowCount - 5} more)` : ""}. ` +
+        `Use win-list or a screenshot to see them before acting.`,
+    );
+  }
+  if (reply.note !== undefined) lines.push(reply.note);
+  return lines.join(" ");
+}
+
+/** dialog 回执 → 文本 */
+function dialogText(reply: {
+  action: string;
+  dialogKind: string;
+  title: string;
+  pathSet?: boolean;
+  closed?: boolean;
+  readback?: string;
+  strategy?: string;
+  cleaned?: boolean;
+  note?: string;
+}): string {
+  const kind = reply.dialogKind === "unknown" ? "file dialog" : `${reply.dialogKind} dialog`;
+  if (reply.action === "fill") {
+    return (
+      `Filled the ${kind} "${reply.title}" with the path: ` +
+      `${reply.pathSet === true ? "the file-name box holds the exact path (read-back matched)" : "the box did not accept the exact text"}. ` +
+      `Call dialog accept next, then verify the result with a screenshot or by listing the target folder.`
+    );
+  }
+  const outcome =
+    reply.closed === true
+      ? "the dialog closed"
+      : reply.cleaned === true
+        ? "the dialog did not close; it was cancelled/closed as cleanup"
+        : "the dialog is still open";
+  return (
+    `${reply.action === "accept" ? "Pressed the confirm button on" : "Pressed cancel on"} the ${kind} "${reply.title}": ` +
+    `${outcome}${reply.strategy === undefined ? "" : ` (${reply.strategy})`}. ${reply.note ?? ""}`.trim()
+  );
+}
+
+/** clipboard 回执 → 文本 */
+function clipboardText(reply: {
+  action: "read" | "write";
+  hasText?: boolean;
+  truncated?: boolean;
+  length?: number;
+  text?: string;
+  note?: string;
+}): string {
+  if (reply.action === "write") {
+    return `Wrote ${reply.length ?? 0} characters to the sandbox clipboard.`;
+  }
+  if (reply.hasText !== true) {
+    return `The sandbox clipboard has no text. ${reply.note ?? ""}`.trim();
+  }
+  return (
+    `Sandbox clipboard text (${reply.length ?? 0} chars${reply.truncated === true ? ", truncated" : ""}):
+` +
+    `${reply.text ?? ""}`
+  );
 }

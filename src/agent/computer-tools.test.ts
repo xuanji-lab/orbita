@@ -40,11 +40,11 @@ const setup = () => {
 };
 
 describe("computer_* 工具", () => {
-  test("六个工具一个不少；截图是免审批的只读件，其余五件照写操作过闸", () => {
+  test("七个工具一个不少；截图是免审批的只读件，其余六件照写操作过闸", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...COMPUTER_USE_TOOL_NAMES].sort());
     // 只读桶里也有 sandbox_* 的读取件（见 sandbox-tools.test.ts），这里只查像素组自己：
-    // 六个里只有 screenshot 免审批，其余五件真的动沙箱（键鼠或 UIA 模式）。
+    // 七个里只有 screenshot 免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_screenshot"), true);
     for (const name of COMPUTER_USE_TOOL_NAMES) {
       assert.equal(
@@ -252,7 +252,31 @@ describe("computer_uia 工具（UIA 车道）", () => {
     const parameters = tools.get("computer_uia")!.parameters as {
       properties: { action: { enum: string[] } };
     };
-    assert.deepEqual(parameters.properties.action.enum, ["list", "invoke", "setValue", "selection"]);
+    assert.deepEqual(parameters.properties.action.enum, [
+      "list",
+      "invoke",
+      "setValue",
+      "selection",
+      "toggle",
+      "expand",
+      "collapse",
+      "rangeValue",
+      "select",
+      "deselect",
+      "addToSelection",
+      "scroll",
+      "scrollIntoView",
+      "realize",
+      "windowMinimize",
+      "windowMaximize",
+      "windowRestore",
+      "windowClose",
+      "wait",
+      "wmType",
+      "wmClick",
+      "find",
+    ]);
+    assert.equal(parameters.properties.action.enum.includes("focus"), false);
   });
 
   test("list：window 原样下发；没给 maxItems 就按描述里的默认 60 显式下发", async () => {
@@ -313,6 +337,54 @@ describe("computer_uia 工具（UIA 车道）", () => {
     await assert.rejects(run("computer_uia", { action: "invoke", hwnd: 1, ref: 0 }), /not a ref any more/);
     await assert.rejects(run("computer_uia", { action: "invoke", hwnd: 1, ref: "r3" }), /not a ref any more/);
     await assert.rejects(run("computer_uia", { action: "invoke", hwnd: 1, ref: "g0:r1" }), /not a ref any more/);
+  });
+
+  test("第二批动作：toggle / rangeValue 原样下发；wait 走 uia-wait", async () => {
+    const { run, answer, sent } = setup();
+    const toggle = run("computer_uia", { action: "toggle", hwnd: 9, ref: "g2:r1" });
+    assert.deepEqual(sent[0]?.["request"], { action: "uia-act", window: 9, ref: "g2:r1", perform: "toggle" });
+    answer(0, { ok: true, text: "toggled" });
+    await toggle;
+
+    const range = run("computer_uia", { action: "rangeValue", hwnd: 9, ref: "g2:r2", value: "42" });
+    assert.deepEqual(sent[1]?.["request"], {
+      action: "uia-act",
+      window: 9,
+      ref: "g2:r2",
+      perform: "rangeValue",
+      value: "42",
+    });
+    answer(1, { ok: true, text: "range set" });
+    await range;
+
+    const wait = run("computer_uia", { action: "wait", hwnd: 9, ref: "g2:r3", condition: "expanded", timeoutMs: 800 });
+    assert.deepEqual(sent[2]?.["request"], {
+      action: "uia-wait",
+      window: 9,
+      condition: "expanded",
+      ref: "g2:r3",
+      timeoutMs: 800,
+    });
+    answer(2, { ok: true, text: "expanded" });
+    await wait;
+  });
+
+  test("computer_window：窗口 / 对话框 / 剪贴板各走对应 lane", async () => {
+    const { run, answer, sent } = setup();
+    const activate = run("computer_window", { action: "activate", hwnd: 77 });
+    assert.deepEqual(sent[0]?.["request"], { action: "win-act", window: 77, perform: "activate" });
+    answer(0, { ok: true, text: "Activated" });
+    await activate;
+
+    const fill = run("computer_window", { action: "fill-dialog", path: "C:\tmp\a.txt" });
+    assert.deepEqual(sent[1]?.["request"], { action: "dialog", perform: "fill", path: "C:\tmp\a.txt" });
+    answer(1, { ok: true, text: "Filled" });
+    await fill;
+
+    const read = run("computer_window", { action: "clipboard-read" });
+    assert.deepEqual(sent[2]?.["request"], { action: "clipboard", perform: "read" });
+    answer(2, { ok: true, text: "text" });
+    await read;
   });
 
   test("已删除的 focus：schema 里没有它，发了就回一句带替代路径的人话", async () => {

@@ -5,9 +5,12 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  fetchGuestDialog,
   fetchGuestScreenshot,
   fetchGuestUiaAct,
   fetchGuestUiaList,
+  fetchGuestUiaWait,
+  fetchGuestUiaWm,
   fetchGuestWindowList,
   fetchGuestWindowShot,
   guestTimeoutMessage,
@@ -183,6 +186,48 @@ describe("bridge-client（文件协议）", () => {
       assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
       assert.doesNotMatch(rejection.message, /hunter2/);
       assert.match(rejection.message, /密码框|password field/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("errorCode=password-field 优先于文案词根：错误文本不含密码词也归为密码拒绝", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+        error: "request denied",
+      },
+    }));
+    try {
+      const rejection = await sendGuestCommand(dir, "type", { text: "hunter2" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.equal(rejection.delivery, "refused");
+      assert.doesNotMatch(rejection.message, /request denied/);
+      assert.match(rejection.message, /密码框|password field/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("普通失败不编假 errorCode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: false, error: "参数不合法" } }));
+    try {
+      const rejection = await sendGuestCommand(dir, "click", { x: 1, y: 2 }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, undefined);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -1543,6 +1588,49 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     }
   });
 
+  test("uia-act 密码框拒绝：errorCode=password-field + refused 随异常带出，不依赖文案词根", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+        error: "request denied",
+      },
+    }));
+    try {
+      const rejection = await fetchGuestUiaAct(dir, { hwnd: 1, action: "setValue", value: "hunter2" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.delivery, "refused");
+      assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.match(rejection.message, /密码框|password field/);
+      assert.doesNotMatch(rejection.message, /request denied/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uia-act 普通失败：不新增假 errorCode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const human = "这个控件不支持 invoke（edit，它支持：value）——改用 computer_click / computer_type 的像素路径";
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: false, error: human } }));
+    try {
+      const rejection = await fetchGuestUiaAct(dir, { hwnd: 1, action: "invoke", ref: "g1:r1" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, undefined);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("uia-act 失败：桥的不支持文案原话抛出", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const human = "这个控件不支持 invoke（edit，它支持：value）——改用 computer_click / computer_type 的像素路径";
@@ -1590,6 +1678,38 @@ describe("bridge-client：遮罩字段的解析（桥 0.12.0）", () => {
         maskCacheAgeMs: 1200,
         userTyping: true,
       });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("screenshot：桥 0.18.0 的 maskEnumerated / maskDurationMs / maskFallback 原样透传", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-maskfb-"));
+    const bridge = startFakeBridge(dir, (req) => ({
+      resp: {
+        ok: true,
+        nativeWidth: 1280,
+        nativeHeight: 720,
+        width: 1280,
+        height: 720,
+        jpeg: `cmd-${String(req.seq).padStart(6, "0")}.jpg`,
+        maskedRegions: 1,
+        maskListed: true,
+        maskStale: false,
+        maskCacheAgeMs: 0,
+        userTyping: false,
+        maskEnumerated: true,
+        maskDurationMs: 398,
+        maskFallback: true,
+      },
+      jpg: FAKE_JPEG,
+    }));
+    try {
+      const shot = await fetchGuestScreenshot(dir, 1280);
+      assert.equal(shot.capture?.maskEnumerated, true);
+      assert.equal(shot.capture?.maskDurationMs, 398);
+      assert.equal(shot.capture?.maskFallback, true);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -1701,6 +1821,204 @@ describe("bridge-client：遮罩字段的解析（桥 0.12.0）", () => {
       // 老桥条目没有这个键 → false（遮罩在那种桥上根本不会发生，不能对模型说「已遮」）
       assert.equal(reply.items[1]?.isPassword, false);
       assert.equal(reply.passwordFields, 1);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+
+  test("桥 0.18.0：uia-list 带上 value/readOnly/toggle 等状态，密码框只给长度", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-uia-states-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 77,
+        generation: 3,
+        mode: "full",
+        window: { title: "设置", className: "Win32" },
+        items: [
+          {
+            ref: "g3:r1",
+            name: "用户名",
+            controlType: "edit",
+            patterns: ["value"],
+            value: "alice",
+            readOnly: false,
+          },
+          {
+            ref: "g3:r2",
+            name: "密码",
+            controlType: "edit",
+            patterns: ["value"],
+            isPassword: true,
+            valueMasked: true,
+            valueLength: 12,
+          },
+          {
+            ref: "g3:r3",
+            name: "记住我",
+            controlType: "check-box",
+            patterns: ["toggle"],
+            toggleState: "on",
+            selected: true,
+          },
+          {
+            ref: "g3:r4",
+            name: "音量",
+            controlType: "slider",
+            patterns: ["rangeValue"],
+            range: { value: 42, min: 0, max: 100 },
+          },
+        ],
+        removed: [],
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaList(dir, { hwnd: 77 });
+      assert.equal(reply.items[0]?.value, "alice");
+      assert.equal(reply.items[0]?.readOnly, false);
+      assert.equal(reply.items[1]?.value, undefined, "密码框的明文绝不能进回执");
+      assert.equal(reply.items[1]?.valueMasked, true);
+      assert.equal(reply.items[1]?.valueLength, 12);
+      assert.equal(reply.items[2]?.toggleState, "on");
+      assert.equal(reply.items[2]?.selected, true);
+      assert.deepEqual(reply.items[3]?.range, { value: 42, min: 0, max: 100 });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("桥 0.18.0：uia-wait 超时是正常回执（matched=false + 最后状态）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-uia-wait-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 11,
+        condition: "checked",
+        matched: false,
+        timedOut: true,
+        polls: 4,
+        elapsedMs: 602,
+        state: { exists: true, toggleState: "off" },
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaWait(dir, { hwnd: 11, name: "记住我", condition: "checked" });
+      assert.equal(reply.matched, false);
+      assert.equal(reply.timedOut, true);
+      assert.equal(reply.polls, 4);
+      assert.equal(reply.state["toggleState"], "off");
+      assert.equal(bridge.requests[0]?.command, "uia-wait");
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("C4/C8 回执字段（uia-wm / dialog）", () => {
+  test("uia-wm click：解析 strategy / invoked / delivered / delivery，不再把坐标当证据", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-wm-"));
+    let resp: Record<string, unknown> = {
+      ok: true,
+      hwnd: 11,
+      action: "click",
+      targetHwnd: 22,
+      name: "btnCount",
+      controlType: "button",
+      strategy: "uia-invoke",
+      invoked: true,
+      delivery: "confirmed",
+      elapsedMs: 8,
+    };
+    const bridge = startFakeBridge(dir, () => ({ resp }));
+    try {
+      const invoked = await fetchGuestUiaWm(dir, { hwnd: 11, action: "click", ref: "g1:r1" });
+      assert.equal(invoked.strategy, "uia-invoke");
+      assert.equal(invoked.invoked, true);
+      assert.equal(invoked.delivery, "confirmed");
+
+      resp = {
+        ok: true,
+        hwnd: 11,
+        action: "click",
+        targetHwnd: 22,
+        name: "btnCount",
+        controlType: "button",
+        strategy: "post-message",
+        delivered: true,
+        delivery: "unverifiable",
+        elapsedMs: 8,
+      };
+      const posted = await fetchGuestUiaWm(dir, { hwnd: 11, action: "click", ref: "g1:r1" });
+      assert.equal(posted.strategy, "post-message");
+      assert.equal(posted.delivered, true);
+      assert.equal(posted.delivery, "unverifiable");
+      assert.equal(posted.x, undefined);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uia-wm type：解析 verified / readbackSource / evidence", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-wm-type-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 11,
+        action: "type",
+        targetHwnd: 22,
+        name: "txtEdit",
+        controlType: "edit",
+        posted: 3,
+        expected: 3,
+        strategy: "post-message",
+        verified: true,
+        readbackSource: "value",
+        delivery: "confirmed",
+        evidence: { kind: "text", detail: "typed text matched control read-back" },
+        elapsedMs: 8,
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaWm(dir, { hwnd: 11, action: "type", text: "abc" });
+      assert.equal(reply.verified, true);
+      assert.equal(reply.readbackSource, "value");
+      assert.equal(reply.delivery, "confirmed");
+      assert.deepEqual(reply.evidence, { kind: "text", detail: "typed text matched control read-back" });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("dialog：解析 readback / strategy / cleaned；不编造缺省字段", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-dialog-"));
+    let resp: Record<string, unknown> = {
+      ok: true,
+      action: "fill",
+      dialogKind: "save",
+      title: "另存为",
+      pathSet: true,
+      readback: "C:\\out\\保存 结果.txt",
+      strategy: "wm-settext+touch-commit",
+    };
+    const bridge = startFakeBridge(dir, () => ({ resp }));
+    try {
+      const fill = await fetchGuestDialog(dir, { action: "fill", path: "C:\\out\\保存 结果.txt" });
+      assert.equal(fill.pathSet, true);
+      assert.equal(fill.readback, "C:\\out\\保存 结果.txt");
+      assert.equal(fill.strategy, "wm-settext+touch-commit");
+      assert.equal(fill.cleaned, undefined);
+
+      resp = { ok: true, action: "accept", dialogKind: "save", title: "另存为", closed: false, cleaned: true, strategy: "uia-invoke" };
+      const acc = await fetchGuestDialog(dir, { action: "accept" });
+      assert.equal(acc.closed, false);
+      assert.equal(acc.cleaned, true);
+      assert.equal(acc.strategy, "uia-invoke");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

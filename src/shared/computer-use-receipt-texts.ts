@@ -125,6 +125,8 @@ export interface ComputerUseReceiptTexts {
 
   // ── 遮罩（shared/computer-use.ts 的 captureNote / shotgun 说明）─────
   rcptCaptureMasked(fields: number): string;
+  /** 遮罩枚举超时 / 失败 → 前台客户区整块涂黑（与「精确遮住 N 个密码框」必须分开说） */
+  rcptCaptureFallback(durationMs: number): string;
   /** 宿主侧 fail-closed：老桥没有 capture 字段，图没有发出 */
   rcptCaptureUnavailableOldBridge: string;
   /** 宿主侧 fail-closed：还没枚举过密码框（maskListed=false），图没有发出 */
@@ -384,6 +386,10 @@ const ZH: ComputerUseReceiptTexts = {
 
   rcptCaptureMasked: (fields) =>
     ` 这张图里有 ${fields} 个密码框被涂黑了——密码绝不能进你的上下文，黑块是故意的。不要去读它；需要密码就问用户。`,
+  rcptCaptureFallback: (durationMs) =>
+    ` 这张图走了**降级遮罩**：出图前枚举密码框没有在预算内完成（${durationMs}ms），` +
+    "桥把前台窗口的整个客户区涂黑了，并不代表找到了 1 个密码框。图里那块黑是保守遮挡；" +
+    "要精确遮罩，先对目标窗口跑一次 computer_uia list，再重新截图。",
   rcptCaptureStale: (ageSeconds, ttlSeconds) =>
     ` 警告：这张图没有遮罩。上一次 computer_uia 列表已经是 ${ageSeconds}s 前的，而密码框位置只记 ${ttlSeconds}s——` +
     "如果图里有密码框，不要读它。对这个窗口重新跑一次 computer_uia list，再重新截图。",
@@ -621,6 +627,11 @@ const EN: ComputerUseReceiptTexts = {
     ` ${fields} password ${fields === 1 ? "field" : "fields"} in this image ${fields === 1 ? "was" : "were"} ` +
     "blacked out — a password must never reach you, and the black block is deliberate. Do not try to read it; " +
     "if you need a password, ask the user.",
+  rcptCaptureFallback: (durationMs) =>
+    ` This image used FALLBACK masking: enumerating password fields did not finish within the budget ` +
+    `(${durationMs}ms), so the bridge blacked out the foreground window's whole client area. That does NOT mean ` +
+    "it found one password field. The block is a conservative cover; for precise masking, run computer_uia list " +
+    "on that window and take the screenshot again.",
   rcptCaptureStale: (ageSeconds, ttlSeconds) =>
     " WARNING: this image is NOT masked. The last computer_uia list of what you captured is " +
     `${ageSeconds}s old, and password field positions are only remembered for ${ttlSeconds}s — so if a password ` +

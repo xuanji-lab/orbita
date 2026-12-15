@@ -35,6 +35,7 @@
  */
 import {
   COMPUTER_USE_DESKTOP_KEY,
+  COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   COMPUTER_USE_LEASE,
   browserKey,
   isUiaFocusRequest,
@@ -155,8 +156,14 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
    * 包括将来新加的 lane，以及别的模块抛上来、我们没预料到的中文错误。
    * 已经是英文的串原样返回（映射是幂等的），中文界面下也原样返回。
    */
-  const localized = (outcome: ComputerUseToolOutcome): ComputerUseToolOutcome =>
-    outcome.ok === false ? { ...outcome, error: guestErrorText(outcome.error, cuLanguage()) } : outcome;
+  const localized = (outcome: ComputerUseToolOutcome): ComputerUseToolOutcome => {
+    if (outcome.ok !== false) return outcome;
+    // 失败分类优先走 errorCode：密码拒绝不依赖中英文案词根（老桥 / 无码回执才退回文案映射）。
+    if (outcome.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
+      return { ...outcome, error: cuTexts().passwordFieldRefused };
+    }
+    return { ...outcome, error: guestErrorText(outcome.error, cuLanguage()) };
+  };
 
   const dispatchInner = async (
     sessionId: string,

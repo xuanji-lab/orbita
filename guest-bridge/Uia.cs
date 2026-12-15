@@ -103,6 +103,27 @@ internal sealed class UiaItemInfo
     public bool Offscreen;
     /** 密码框（UIA_IsPasswordPropertyId = 30019）。宿主据此把这一行标成 password，截图遮罩也靠它 */
     public bool IsPassword;
+    // ── 第二批状态（0.18.0，P0-2 / P0-3）：只在控件类型可能支持时读取，避免每个控件多打一圈 COM ──
+    /** ValuePattern.CurrentValue（密码框不读，只给长度） */
+    public string Value = "";
+    public bool HasValue;
+    /** 密码框：值已被遮罩，只给长度（绝不把明文写进退回执） */
+    public bool ValueMasked;
+    public int ValueLength;
+    public bool ReadOnly;
+    /** TogglePattern.CurrentToggleState：0 off / 1 on / 2 indeterminate；-1 = 不支持 */
+    public int ToggleState = -1;
+    /** ExpandCollapsePattern.CurrentExpandCollapseState：0 collapsed / 1 expanded / 2 partial / 3 leaf；-1 = 不支持 */
+    public int ExpandCollapseState = -1;
+    /** SelectionItemPattern.CurrentIsSelected；-1 = 不支持 */
+    public int Selected = -1;
+    /** RangeValuePattern 的当前值 / 范围；HasRange = false 时无意义 */
+    public bool HasRange;
+    public double RangeValue;
+    public double RangeMin;
+    public double RangeMax;
+    /** WindowPattern.CurrentWindowVisualState：0 normal / 1 maximized / 2 minimized；-1 = 不支持 */
+    public int WindowVisualState = -1;
 }
 
 /**
@@ -293,7 +314,47 @@ internal static class Uia
     /** 模式 id（UIAutomationClient.h 的 UIA_*PatternId） */
     private const int InvokePatternId = 10000;
     private const int ValuePatternId = 10002;
+    private const int RangeValuePatternId = 10003;
+    private const int ScrollPatternId = 10004;
+    private const int ExpandCollapsePatternId = 10005;
+    private const int WindowPatternId = 10009;
     private const int SelectionItemPatternId = 10010;
+    private const int TogglePatternId = 10015;
+    private const int ScrollItemPatternId = 10017;
+    private const int ItemContainerPatternId = 10019;
+    private const int VirtualizedItemPatternId = 10020;
+
+    // ── 第二批动作的 vtable 槽（依据 UIAutomationClient.idl 的方法次序，见文件头纪律）──
+    /** IUIAutomationTogglePattern: 1 Toggle, 2 get_CurrentToggleState */
+    private const int SlotToggle = 3 + 1 - 1;
+    private const int SlotToggleCurrentState = 3 + 2 - 1;
+    /** IUIAutomationExpandCollapsePattern: 1 Expand, 2 Collapse, 3 get_CurrentExpandCollapseState */
+    private const int SlotExpand = 3 + 1 - 1;
+    private const int SlotCollapse = 3 + 2 - 1;
+    private const int SlotExpandCollapseState = 3 + 3 - 1;
+    /** IUIAutomationRangeValuePattern: 1 SetValue(double), 2 get_CurrentValue, 3 get_CurrentIsReadOnly, 4 get_CurrentMaximum, 5 get_CurrentMinimum */
+    private const int SlotRangeSetValue = 3 + 1 - 1;
+    private const int SlotRangeCurrentValue = 3 + 2 - 1;
+    private const int SlotRangeIsReadOnly = 3 + 3 - 1;
+    private const int SlotRangeMaximum = 3 + 4 - 1;
+    private const int SlotRangeMinimum = 3 + 5 - 1;
+    /** IUIAutomationSelectionItemPattern: 1 Select, 2 AddToSelection, 3 RemoveFromSelection, 4 get_CurrentIsSelected */
+    private const int SlotSelectItem = 3 + 1 - 1;
+    private const int SlotAddToSelection = 3 + 2 - 1;
+    private const int SlotRemoveFromSelection = 3 + 3 - 1;
+    private const int SlotCurrentIsSelected = 3 + 4 - 1;
+    /** IUIAutomationScrollItemPattern: 1 ScrollIntoView */
+    private const int SlotScrollIntoView = 3 + 1 - 1;
+    /** IUIAutomationVirtualizedItemPattern: 1 Realize */
+    private const int SlotRealize = 3 + 1 - 1;
+    /** IUIAutomationWindowPattern: 1 Close, 2 WaitForInputIdle, 3 SetWindowVisualState, 4.. get_Current* */
+    private const int SlotWindowClose = 3 + 1 - 1;
+    private const int SlotSetWindowVisualState = 3 + 3 - 1;
+    private const int SlotWindowCurrentVisualState = 3 + 8 - 1;
+    /** IUIAutomationItemContainerPattern: 1 FindItemByProperty(pStartAfter, propertyId, VARIANT value, element**) */
+    private const int SlotFindItemByProperty = 3 + 1 - 1;
+    /** IUIAutomationScrollPattern: 1 Scroll(hAmount, vAmount) */
+    private const int SlotScroll = 3 + 1 - 1;
 
     /** 控件类型 id → 小写名字（只列常用档位；其余回 control-<id>，模型看得到原文） */
     internal static string ControlTypeName(int controlType)
@@ -460,6 +521,130 @@ internal static class Uia
             Program.Log("像素输入：读焦点控件的 IsPassword 失败（按 passwordStateUnknown 处理）：" + ex.Message);
             return "unknown";
         }
+    }
+
+    /**
+     * 一次「出图前刷新遮罩缓存」的结果（0.18.0，P0-1）。与 MaskPlan 的三个回执字段一一对应。
+     */
+    internal sealed class MaskRefreshResult
+    {
+        /** 是否真的跑了一次枚举（缓存还新鲜就不跑） */
+        public bool Attempted;
+        /** 成功（或缓存本来新鲜）——可以按缓存里的矩形精确遮 */
+        public bool Succeeded;
+        /** 枚举失败 / 超时——调用方必须 fail-closed（整块前台客户区涂黑） */
+        public bool TimedOut;
+        /** 枚举花了多少毫秒 */
+        public int DurationMs;
+    }
+
+    /**
+     * 出图前的遮罩刷新（P0-1）：缓存缺失 / 过期时，用一条 PropertyCondition 轻量枚举可见密码框，
+     * 预算 budgetMs（默认 400ms）。
+     *
+     * 为什么不是「遍历整棵树」：一轮 Descendants 遍历要几十到几百毫秒（跨进程 COM），而截图是
+     * 每次动作之后都要发一条的高频命令。PropertyCondition(IsPassword=TRUE) 让 UIA 在服务端
+     * 先过滤，只回密码控件；普通无密码桌面通常几毫秒就回 0 条。
+     *
+     * 超时 / 失败**不再拒图**（PR1 的首图 fail-closed 语义由调用方用 maskFallback 延续）：
+     * 结果里的 Succeeded=false 就是「必须降级涂黑前台客户区」的信号。
+     */
+    internal static MaskRefreshResult EnsureMaskFresh(long hwnd, int budgetMs)
+    {
+        MaskRefreshResult result = new MaskRefreshResult();
+        if (hwnd == 0)
+        {
+            result.TimedOut = true;
+            return result;
+        }
+        MaskCacheEntry entry;
+        bool have = PasswordRects.TryGet(hwnd, InputHook.NowTick(), out entry);
+        if (have && entry.AgeMs >= 0 && entry.AgeMs <= Mask.CacheMaxAgeMs)
+        {
+            result.Succeeded = true;
+            return result;
+        }
+        result.Attempted = true;
+        Stopwatch clock = Stopwatch.StartNew();
+        bool timedOut;
+        try
+        {
+            string json = Run(delegate { return RefreshMaskNow(hwnd); }, budgetMs, out timedOut);
+            result.DurationMs = (int)clock.ElapsedMilliseconds;
+            result.TimedOut = timedOut;
+            result.Succeeded = !timedOut && json != null;
+        }
+        catch (Exception ex)
+        {
+            result.DurationMs = (int)clock.ElapsedMilliseconds;
+            result.TimedOut = true;
+            result.Succeeded = false;
+            Program.Log("遮罩刷新失败（出图时降级为整块涂黑）：" + ex.Message);
+        }
+        return result;
+    }
+
+    /**
+     * 在 STA 线程上只枚举密码框并记进 PasswordRects。回一个非 null 字符串 = 成功（内容只是条数）；
+     * 失败一律抛，由 EnsureMaskFresh 归成降级信号。
+     */
+    private static string RefreshMaskNow(long hwnd)
+    {
+        IntPtr automation = EnsureAutomation();
+        IntPtr window = ElementFromHandle(automation, new IntPtr(hwnd));
+        try
+        {
+            VARIANT value = new VARIANT();
+            value.vt = 11; // VT_BOOL
+            value.value = new IntPtr(-1); // VARIANT_TRUE
+            IntPtr condition;
+            int hr = Slot<CreatePropertyConditionFn>(automation, SlotCreatePropertyCondition)(
+                automation, PropertyIsPassword, value, out condition);
+            if (hr < 0 || condition == IntPtr.Zero)
+                throw new InvalidOperationException("建不了密码框条件（HRESULT 0x"
+                    + ((uint)hr).ToString("X8", CultureInfo.InvariantCulture) + "）");
+            List<MaskCandidate> candidates = new List<MaskCandidate>();
+            try
+            {
+                IntPtr array;
+                int findHr = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants, condition, out array);
+                if (findHr < 0 || array == IntPtr.Zero)
+                    throw new InvalidOperationException("枚举密码框失败（FindAll HRESULT 0x"
+                        + ((uint)findHr).ToString("X8", CultureInfo.InvariantCulture) + "）");
+                try
+                {
+                    int length;
+                    int lenHr = Slot<ArrayLengthFn>(array, SlotArrayLength)(array, out length);
+                    int total = lenHr < 0 ? 0 : length;
+                    for (int i = 0; i < total; i++)
+                    {
+                        IntPtr element;
+                        int getHr = Slot<ArrayGetFn>(array, SlotArrayGetElement)(array, i, out element);
+                        if (getHr < 0 || element == IntPtr.Zero) continue;
+                        try
+                        {
+                            RECT rect = ReadRect(element);
+                            if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) continue;
+                            MaskCandidate candidate = new MaskCandidate();
+                            candidate.RuntimeId = RuntimeIdOf(ReadRuntimeId(element));
+                            candidate.AutomationId = ReadString(element, SlotCurrentAutomationId);
+                            candidate.Rect = new MaskRect(rect.Left, rect.Top,
+                                rect.Right - rect.Left, rect.Bottom - rect.Top);
+                            candidate.IsPassword = true;
+                            candidates.Add(candidate);
+                        }
+                        finally { Release(element); }
+                    }
+                }
+                finally { Release(array); }
+            }
+            finally { Release(condition); }
+            PasswordRects.Record(hwnd, candidates, WindowTitle(new IntPtr(hwnd)), InputHook.NowTick());
+            Program.Log("遮罩刷新：hwnd " + hwnd + " 枚举到 "
+                + candidates.Count.ToString(CultureInfo.InvariantCulture) + " 个密码框");
+            return candidates.Count.ToString(CultureInfo.InvariantCulture);
+        }
+        finally { Release(window); }
     }
 
     /** ref 是 1 基的（0 留给「没给」/ 解析失败），与模型的直觉一致 */
@@ -752,7 +937,16 @@ internal static class Uia
     {
         if (action == "invoke") return "invoke";
         if (action == "setValue") return "value";
-        if (action == "selection") return "selectionItem";
+        if (action == "selection" || action == "select" || action == "deselect" || action == "addToSelection")
+            return "selectionItem";
+        if (action == "toggle") return "toggle";
+        if (action == "expand" || action == "collapse") return "expandCollapse";
+        if (action == "rangeValue") return "rangeValue";
+        if (action == "scroll") return "scroll";
+        if (action == "scrollIntoView") return "scrollItem";
+        if (action == "realize") return "virtualizedItem";
+        if (action == "windowMinimize" || action == "windowMaximize" || action == "windowRestore"
+            || action == "windowClose") return "window";
         return null;
     }
 
@@ -761,7 +955,16 @@ internal static class Uia
     {
         if (action == "invoke") return InvokePatternId;
         if (action == "setValue") return ValuePatternId;
-        if (action == "selection") return SelectionItemPatternId;
+        if (action == "selection" || action == "select" || action == "deselect" || action == "addToSelection")
+            return SelectionItemPatternId;
+        if (action == "toggle") return TogglePatternId;
+        if (action == "expand" || action == "collapse") return ExpandCollapsePatternId;
+        if (action == "rangeValue") return RangeValuePatternId;
+        if (action == "scroll") return ScrollPatternId;
+        if (action == "scrollIntoView") return ScrollItemPatternId;
+        if (action == "realize") return VirtualizedItemPatternId;
+        if (action == "windowMinimize" || action == "windowMaximize" || action == "windowRestore"
+            || action == "windowClose") return WindowPatternId;
         return -1;
     }
 
@@ -774,6 +977,13 @@ internal static class Uia
         if (raw == null) return null;
         string value = raw.Trim().ToLowerInvariant();
         if (value == "setvalue") return "setValue";
+        if (value == "rangevalue") return "rangeValue";
+        if (value == "scrollintoview") return "scrollIntoView";
+        if (value == "addtoselection") return "addToSelection";
+        if (value == "windowminimize") return "windowMinimize";
+        if (value == "windowmaximize") return "windowMaximize";
+        if (value == "windowrestore") return "windowRestore";
+        if (value == "windowclose") return "windowClose";
         if (value == "invoke") return "invoke";
         if (value == "selection") return "selection";
         return value;
@@ -801,7 +1011,9 @@ internal static class Uia
         // focus 单独一句：不是「打错字」，而是一个被删掉的动作，模型需要知道换成什么
         if (action == "focus") return FocusRemovedMessage();
         if (action == null || PatternNameForAction(action) == null)
-            return "action 必须是 invoke / setValue / selection 之一（大小写不敏感）";
+            return "action 必须是 invoke / setValue / selection / toggle / expand / collapse / rangeValue / "
+                + "select / deselect / addToSelection / scroll / scrollIntoView / realize / "
+                + "windowMinimize / windowMaximize / windowRestore / windowClose 之一（大小写不敏感）";
         if (action == "setValue")
         {
             if (!hasRef && !hasName)
@@ -809,9 +1021,57 @@ internal static class Uia
             if (!hasValue) return "setValue 需要 value（要写进控件的新文本；可以直接清空：value 传空字符串）";
             return null;
         }
+        if (action == "rangeValue")
+        {
+            if (!hasRef && !hasName)
+                return "rangeValue 需要 ref 或 name 指定目标控件";
+            if (!hasValue) return "rangeValue 需要 value（一个新的数值，例如 42）";
+            return null;
+        }
         if (!hasRef && !hasName)
             return "uia-act 需要 ref（上一次 uia-list 回执里的 \"g12:r3\" 那种写法，照抄就行）或 name（控件名字的一部分）";
         return null;
+    }
+
+    /** rangeValue 的数值解析（纯函数，selftest 直接验） */
+    internal static bool TryParseRange(string raw, out double value)
+    {
+        value = 0;
+        if (raw == null) return false;
+        return double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+    }
+
+    /**
+     * scroll 的量：ScrollAmount_LargeDecrement=0 / SmallDecrement=1 / NoAmount=2 /
+     * LargeIncrement=3 / SmallIncrement=4（UIAutomationClient.idl）。
+     * value 认 down / up / left / right / pageDown / pageUp / "h,v"（直接给两个枚举值）。
+     * 缺省 = 向下 LargeIncrement。解析不了也回缺省（滚动不是一个危险的写操作）。
+     */
+    internal static void ParseScrollAmounts(string value, out int horizontal, out int vertical)
+    {
+        horizontal = 2; // NoAmount
+        vertical = 2;
+        string raw = value == null ? "" : value.Trim().ToLowerInvariant();
+        if (raw == "up") { vertical = 0; return; }
+        if (raw == "down") { vertical = 3; return; }
+        if (raw == "left") { horizontal = 0; return; }
+        if (raw == "right") { horizontal = 3; return; }
+        if (raw == "pageup") { vertical = 0; return; }
+        if (raw == "pagedown") { vertical = 3; return; }
+        int comma = raw.IndexOf(',');
+        if (comma > 0)
+        {
+            int h;
+            int v;
+            if (int.TryParse(raw.Substring(0, comma), NumberStyles.Integer, CultureInfo.InvariantCulture, out h)
+                && int.TryParse(raw.Substring(comma + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
+            {
+                horizontal = h;
+                vertical = v;
+                return;
+            }
+        }
+        vertical = 3;
     }
 
     /**
@@ -935,6 +1195,25 @@ internal static class Uia
         json.Append("],\"enabled\":").Append(item.Enabled ? "true" : "false")
             .Append(",\"offscreen\":").Append(item.Offscreen ? "true" : "false")
             .Append(",\"isPassword\":").Append(item.IsPassword ? "true" : "false");
+        // 第二批状态（P0-2）：只写「读到了」的字段，老宿主读不到就忽略（向后兼容）。
+        if (item.ValueMasked)
+            json.Append(",\"valueMasked\":true,\"valueLength\":").Append(item.ValueLength);
+        else if (item.HasValue)
+            json.Append(",\"value\":").Append(Program.JsonQuote(item.Value));
+        json.Append(",\"readOnly\":").Append(item.ReadOnly ? "true" : "false");
+        if (item.ToggleState >= 0)
+            json.Append(",\"toggleState\":").Append(Program.JsonQuote(ToggleStateName(item.ToggleState)));
+        if (item.ExpandCollapseState >= 0)
+            json.Append(",\"expandState\":").Append(Program.JsonQuote(ExpandStateName(item.ExpandCollapseState)));
+        if (item.Selected >= 0)
+            json.Append(",\"selected\":").Append(item.Selected != 0 ? "true" : "false");
+        if (item.HasRange)
+            json.Append(",\"range\":{\"value\":").Append(item.RangeValue.ToString("0.###", CultureInfo.InvariantCulture))
+                .Append(",\"min\":").Append(item.RangeMin.ToString("0.###", CultureInfo.InvariantCulture))
+                .Append(",\"max\":").Append(item.RangeMax.ToString("0.###", CultureInfo.InvariantCulture))
+                .Append("}");
+        if (item.WindowVisualState >= 0)
+            json.Append(",\"windowVisualState\":").Append(Program.JsonQuote(WindowStateName(item.WindowVisualState)));
         if (change != null)
         {
             json.Append(",\"change\":").Append(Program.JsonQuote(change));
@@ -986,6 +1265,22 @@ internal static class Uia
     private const int SlotGetFocusedElement = 3 + 6 - 1;
     /** IUIAutomation 第 16 个方法 get_ControlViewCondition(IUIAutomationCondition**) */
     private const int SlotControlViewCondition = 3 + 16 - 1;
+    /**
+     * IUIAutomation 第 21 个方法 CreatePropertyCondition(PROPERTYID, VARIANT, IUIAutomationCondition**)。
+     * 槽号依据（UIAutomationClient.h，IUIAutomationVtbl 方法次序）：
+     *   1 CompareElements … 6 GetFocusedElement … 11 CreateTreeWalker … 16 get_ControlViewCondition
+     *   … 19 CreateTrueCondition / 20 CreateFalseCondition / **21 CreatePropertyCondition**。
+     * 只用于「轻量枚举密码框」（Mask 的 EnsureFresh）：一次 FindAll 只回密码控件，
+     * 不遍历整棵树，才能在 400ms 预算内跑完。
+     */
+    private const int SlotCreatePropertyCondition = 3 + 21 - 1;
+    /** UIA_IsPasswordPropertyId = 30019（UIAutomationClient.h） */
+    private const int PropertyIsPassword = 30019;
+    /** ItemContainerPattern.FindItemByProperty 用的属性 id（UIAutomationClient.h） */
+    private const int PropertyControlType = 30003;
+    private const int PropertyName = 30005;
+    private const int PropertyAutomationId = 30011;
+    private const int PropertyClassName = 30012;
     /** IUIAutomation2 第 2 个方法 put_AutoSetFocus（前面是 IUIAutomation 的 55 个方法） */
     private const int SlotPutAutoSetFocus = 3 + 55 + 2 - 1;
     /** IUIAutomation2 第 1 个方法 get_AutoSetFocus（同上，用来读回确认） */
@@ -1166,6 +1461,21 @@ internal static class Uia
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hwnd);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, StringBuilder lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -1180,6 +1490,23 @@ internal static class Uia
         public int Bottom;
     }
 
+    /**
+     * VARIANT 的最小可用形状：只发 VT_BOOL（vt=11，value 的低 16 位 = -1 表示 TRUE）。
+     * 字段写成 8 字节对齐的 IntPtr，所以 x64 是 24 字节、x86 是 16 字节——两种 ABI 都对。
+     * 不用 [StructLayout(Size=24)] 硬钉：那会在 32 位桥上传一个 24 字节的结构给只读 16 字节的
+     * 函数，栈参数位置整体错位。
+     */
+    [StructLayout(LayoutKind.Sequential)]
+    private struct VARIANT
+    {
+        public ushort vt;
+        public ushort reserved1;
+        public ushort reserved2;
+        public ushort reserved3;
+        public IntPtr value;
+        public IntPtr valueHigh;
+    }
+
     // 每个 vtable 槽一个委托。签名必须与头文件里的参数逐个对应（HRESULT 我们自己判）。
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int ReleaseFn(IntPtr self);
@@ -1189,6 +1516,9 @@ internal static class Uia
     private delegate int GetFocusedElementFn(IntPtr self, out IntPtr element);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetConditionFn(IntPtr self, out IntPtr condition);
+    /** CreatePropertyCondition(propertyId, VARIANT, condition**)：VARIANT 按值传 */
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int CreatePropertyConditionFn(IntPtr self, int propertyId, VARIANT value, out IntPtr condition);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int PutBoolFn(IntPtr self, int value);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -1211,6 +1541,16 @@ internal static class Uia
     private delegate int InvokeFn(IntPtr self);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetValueFn(IntPtr self, IntPtr value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetDoubleFn(IntPtr self, out double value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetDoubleFn(IntPtr self, double value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetIntFn(IntPtr self, int value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int ScrollFn(IntPtr self, int horizontal, int vertical);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int FindItemByPropertyFn(IntPtr self, IntPtr startAfter, int propertyId, VARIANT value, out IntPtr found);
     /** get_DocumentRange(TextRange**)：与 GetConditionFn 同形，但语义不同，单列一个以防混用 */
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetDocumentRangeFn(IntPtr self, out IntPtr range);
@@ -1539,12 +1879,15 @@ internal static class Uia
         }
     }
 
-    /** 探测本车道能执行的三个模式（拿得到就 Release，只留名字） */
+    /** 探测本车道能执行的模式（拿得到就 Release，只留名字） */
     private static List<string> ProbePatterns(IntPtr element)
     {
         List<string> patterns = new List<string>();
-        int[] ids = new int[] { InvokePatternId, ValuePatternId, SelectionItemPatternId };
-        string[] names = new string[] { "invoke", "value", "selectionItem" };
+        int[] ids = new int[] { InvokePatternId, ValuePatternId, SelectionItemPatternId,
+            TogglePatternId, ExpandCollapsePatternId, RangeValuePatternId, ScrollPatternId,
+            ScrollItemPatternId, WindowPatternId, VirtualizedItemPatternId };
+        string[] names = new string[] { "invoke", "value", "selectionItem", "toggle",
+            "expandCollapse", "rangeValue", "scroll", "scrollItem", "window", "virtualizedItem" };
         for (int i = 0; i < ids.Length; i++)
         {
             IntPtr pattern;
@@ -2184,10 +2527,152 @@ internal static class Uia
         info.Offscreen = ReadBool(element, SlotCurrentIsOffscreen);
         info.IsPassword = isPassword;
         info.Patterns = ProbePatterns(element);
+        ReadExtraStates(element, controlTypeId, info, isPassword);
         // 稳定 id：RuntimeId 优先（同一个元素跨两次枚举不变），取不到退化为属性哈希
         info.StableId = StableIdFor(ReadRuntimeId(element), info.ControlType, info.ClassName,
             info.Name, info.AutomationId, seenIds);
         return info;
+    }
+
+    /** 控件类型 id（UIAutomationClient.h）——只有可能带状态的类型才多读一圈模式 */
+    private const int UiaButtonControlTypeId = 50000;
+    private const int UiaCheckBoxControlTypeId = 50002;
+    private const int UiaComboBoxControlTypeId = 50003;
+    private const int UiaListItemControlTypeId = 50007;
+    private const int UiaMenuItemControlTypeId = 50011;
+    private const int UiaRadioButtonControlTypeId = 50013;
+    private const int UiaSliderControlTypeId = 50015;
+    private const int UiaSpinnerControlTypeId = 50016;
+    private const int UiaTabItemControlTypeId = 50019;
+    private const int UiaTreeItemControlTypeId = 50024;
+    private const int UiaDataItemControlTypeId = 50029;
+    private const int UiaDocumentControlTypeId = 50030;
+    private const int UiaSplitButtonControlTypeId = 50031;
+    private const int UiaWindowControlTypeId = 50032;
+
+    /** 零成本的「有没有这个模式」判定（拿到就释放） */
+    private static bool TryGetPattern(IntPtr element, int patternId, out IntPtr pattern)
+    {
+        int hr = Slot<GetCurrentPatternFn>(element, SlotGetCurrentPattern)(element, patternId, out pattern);
+        return hr >= 0 && pattern != IntPtr.Zero;
+    }
+
+    /**
+     * 读第二批状态（P0-2）：value / readOnly / toggle / expanded / selected / range / window state。
+     * 只对可能带这些状态的控件类型读——每多一圈 GetCurrentPattern 就是一次跨进程 COM 调用，
+     * 200 条清单里每条都盲目试五个模式的话，一次 list 会多出上千次往返。
+     */
+    private static void ReadExtraStates(IntPtr element, int controlTypeId, UiaItemInfo info, bool isPassword)
+    {
+        // value / readOnly：输入框与文档
+        if (controlTypeId == UiaEditControlTypeId || controlTypeId == UiaDocumentControlTypeId
+            || controlTypeId == UiaComboBoxControlTypeId)
+        {
+            IntPtr value;
+            if (TryGetPattern(element, ValuePatternId, out value))
+            {
+                try
+                {
+                    info.ReadOnly = ReadBool(value, SlotValueIsReadOnly);
+                    string text = ReadString(value, SlotValueCurrentValue);
+                    if (isPassword)
+                    {
+                        // **绝不回传密码明文**：只给长度，让模型知道「里面有东西 / 是空」。
+                        info.ValueMasked = true;
+                        info.ValueLength = text == null ? 0 : text.Length;
+                    }
+                    else
+                    {
+                        info.HasValue = true;
+                        info.Value = text == null ? "" : text;
+                    }
+                }
+                finally { Release(value); }
+            }
+        }
+        if (controlTypeId == UiaCheckBoxControlTypeId || controlTypeId == UiaRadioButtonControlTypeId
+            || controlTypeId == UiaButtonControlTypeId || controlTypeId == UiaMenuItemControlTypeId)
+        {
+            IntPtr toggle;
+            if (TryGetPattern(element, TogglePatternId, out toggle))
+            {
+                try { info.ToggleState = ReadInt(toggle, SlotToggleCurrentState); }
+                finally { Release(toggle); }
+            }
+        }
+        if (controlTypeId == UiaComboBoxControlTypeId || controlTypeId == UiaTreeItemControlTypeId
+            || controlTypeId == UiaMenuItemControlTypeId || controlTypeId == UiaSplitButtonControlTypeId)
+        {
+            IntPtr expand;
+            if (TryGetPattern(element, ExpandCollapsePatternId, out expand))
+            {
+                try { info.ExpandCollapseState = ReadInt(expand, SlotExpandCollapseState); }
+                finally { Release(expand); }
+            }
+        }
+        if (controlTypeId == UiaListItemControlTypeId || controlTypeId == UiaTabItemControlTypeId
+            || controlTypeId == UiaTreeItemControlTypeId || controlTypeId == UiaDataItemControlTypeId
+            || controlTypeId == UiaMenuItemControlTypeId || controlTypeId == UiaRadioButtonControlTypeId)
+        {
+            IntPtr selection;
+            if (TryGetPattern(element, SelectionItemPatternId, out selection))
+            {
+                try { info.Selected = ReadInt(selection, SlotCurrentIsSelected); }
+                finally { Release(selection); }
+            }
+        }
+        if (controlTypeId == UiaSliderControlTypeId || controlTypeId == UiaSpinnerControlTypeId)
+        {
+            IntPtr range;
+            if (TryGetPattern(element, RangeValuePatternId, out range))
+            {
+                try
+                {
+                    double value;
+                    double min;
+                    double max;
+                    if (Slot<GetDoubleFn>(range, SlotRangeCurrentValue)(range, out value) >= 0)
+                    {
+                        info.HasRange = true;
+                        info.RangeValue = value;
+                        if (Slot<GetDoubleFn>(range, SlotRangeMinimum)(range, out min) >= 0) info.RangeMin = min;
+                        if (Slot<GetDoubleFn>(range, SlotRangeMaximum)(range, out max) >= 0) info.RangeMax = max;
+                    }
+                }
+                finally { Release(range); }
+            }
+        }
+        if (controlTypeId == UiaWindowControlTypeId)
+        {
+            IntPtr window;
+            if (TryGetPattern(element, WindowPatternId, out window))
+            {
+                try { info.WindowVisualState = ReadInt(window, SlotWindowCurrentVisualState); }
+                finally { Release(window); }
+            }
+        }
+    }
+
+    internal static string ToggleStateName(int state)
+    {
+        if (state == 1) return "on";
+        if (state == 2) return "indeterminate";
+        return "off";
+    }
+
+    internal static string ExpandStateName(int state)
+    {
+        if (state == 1) return "expanded";
+        if (state == 2) return "partial";
+        if (state == 3) return "leaf";
+        return "collapsed";
+    }
+
+    internal static string WindowStateName(int state)
+    {
+        if (state == 1) return "maximized";
+        if (state == 2) return "minimized";
+        return "normal";
     }
 
     // ---- uia-act -------------------------------------------------------------
@@ -2284,25 +2769,40 @@ internal static class Uia
                     + "）——PostMessage 送不进去；改用 uia-act（invoke / setValue）或截图看一眼。");
             IntPtr native = new IntPtr(nativeRaw);
 
-            StringBuilder json = new StringBuilder();
-            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
-                .Append(",\"action\":").Append(Program.JsonQuote(action))
-                .Append(",\"targetHwnd\":").Append(native.ToInt64())
-                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
-                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType));
+            if (action == "click")
+            {
+                // C4：后台点击优先走可验证的 UIA invoke。WinForms 按钮的 Click 依赖窗口处于
+                // 激活态，直接投 WM_LBUTTONDOWN/UP 在后台不会触发（实测计数 0→0）；UIA invoke
+                // 调的是控件的访问性动作，不需要前台。
+                IntPtr invokePattern;
+                if (TryGetPattern(target, InvokePatternId, out invokePattern))
+                {
+                    try
+                    {
+                        int invokeHr = Slot<InvokeFn>(invokePattern, SlotInvoke)(invokePattern);
+                        if (invokeHr >= 0)
+                        {
+                            StringBuilder invokedJson = new StringBuilder();
+                            invokedJson.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                                .Append(",\"action\":").Append(Program.JsonQuote(action))
+                                .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType))
+                                .Append(",\"strategy\":\"uia-invoke\"")
+                                .Append(",\"invoked\":true")
+                                .Append(",\"delivery\":\"confirmed\"")
+                                .Append(",\"evidence\":{\"kind\":\"window\",\"detail\":\"UIA invoke returned success\"}")
+                                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
+                            Program.Log("wm-act hwnd " + native.ToInt64() + " click → 「" + targetName + "」（"
+                                + controlType + "，UIA invoke，" + clock.ElapsedMilliseconds + "ms）");
+                            return invokedJson.ToString();
+                        }
+                    }
+                    finally { Release(invokePattern); }
+                }
 
-            if (action == "type")
-            {
-                int posted = WmPost.PostText(native, text);
-                int expected = WmPost.CharPayload(text).Length;
-                json.Append(",\"posted\":").Append(posted)
-                    .Append(",\"expected\":").Append(expected);
-                if (posted != expected)
-                    throw new InvalidOperationException("只投出去 " + posted + "/" + expected
-                        + " 条 WM_CHAR——目标窗口可能已经销毁；重新 list 确认它还在。");
-            }
-            else
-            {
+                // 没有 invoke 模式（或调用失败）才退回 PostMessage。投出去只说明消息进了
+                // 队列，**不说明目标状态变了**：回执必须明确 unverifiable，也不附坐标假证据。
                 RECT rect = ReadRect(target);
                 int centerX;
                 int centerY;
@@ -2312,20 +2812,98 @@ internal static class Uia
                 int clientX;
                 int clientY;
                 bool sent = WmPost.PostClick(native, centerX, centerY, out clientX, out clientY);
-                json.Append(",\"x\":").Append(centerX).Append(",\"y\":").Append(centerY)
-                    .Append(",\"clientX\":").Append(clientX).Append(",\"clientY\":").Append(clientY);
                 if (!sent)
                     throw new InvalidOperationException("WM_LBUTTONDOWN/UP 没投出去——目标窗口可能已经销毁。");
+                StringBuilder fallbackJson = new StringBuilder();
+                fallbackJson.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                    .Append(",\"action\":").Append(Program.JsonQuote(action))
+                    .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                    .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                    .Append(",\"controlType\":").Append(Program.JsonQuote(controlType))
+                    .Append(",\"strategy\":\"post-message\"")
+                    .Append(",\"messagesPosted\":true")
+                    .Append(",\"delivered\":true")
+                    .Append(",\"delivery\":\"unverifiable\"")
+                    .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
+                Program.Log("wm-act hwnd " + native.ToInt64() + " click → 「" + targetName + "」（"
+                    + controlType + "，PostMessage 不可验证，" + clock.ElapsedMilliseconds + "ms）");
+                return fallbackJson.ToString();
             }
+
+            StringBuilder json = new StringBuilder();
+            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                .Append(",\"action\":").Append(Program.JsonQuote(action))
+                .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType));
+
+            // type：保持 PostMessage（不抢前台），投完读回控件文本，逐字核对才算 confirmed。
+            bool isPassword = ReadIsPassword(target);
+            string before = null;
+            if (!isPassword)
+            {
+                string beforeSource;
+                before = ReadCurrentValue(target, out beforeSource);
+                if (before == null) before = ReadNativeText(native);
+            }
+            int posted = WmPost.PostText(native, text);
+            int expected = WmPost.CharPayload(text).Length;
+            json.Append(",\"posted\":").Append(posted)
+                .Append(",\"expected\":").Append(expected);
+            if (posted != expected)
+                throw new InvalidOperationException("只投出去 " + posted + "/" + expected
+                    + " 条 WM_CHAR——目标窗口可能已经销毁；重新 list 确认它还在。");
+            bool verified = false;
+            string readbackSource = "none";
+            if (!isPassword)
+            {
+                for (int attempt = 0; attempt < 10; attempt++)
+                {
+                    Thread.Sleep(50);
+                    string after = ReadCurrentValue(target, out readbackSource);
+                    if (after == null)
+                    {
+                        after = ReadNativeText(native);
+                        if (after != null) readbackSource = "window-text";
+                    }
+                    if (WmPost.TypedReadbackMatches(before, after, text))
+                    {
+                        verified = true;
+                        break;
+                    }
+                }
+            }
+            json.Append(",\"strategy\":\"post-message\"")
+                .Append(",\"verified\":").Append(verified ? "true" : "false")
+                .Append(",\"readbackSource\":").Append(Program.JsonQuote(readbackSource))
+                .Append(",\"delivery\":").Append(Program.JsonQuote(verified ? "confirmed" : "unverifiable"));
+            if (verified)
+                json.Append(",\"evidence\":{\"kind\":\"text\",\"detail\":\"typed text matched control read-back\"}");
             json.Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
             Program.Log("wm-act hwnd " + native.ToInt64() + " " + action + " → 「" + targetName + "」（"
-                + controlType + "，" + clock.ElapsedMilliseconds + "ms）");
+                + controlType + "，PostMessage " + (verified ? "verified" : "unverifiable") + "，"
+                + clock.ElapsedMilliseconds + "ms）");
             return json.ToString();
         }
         finally
         {
             if (ownsTarget) Release(target);
             Release(window);
+        }
+    }
+
+    /** 直接向控件自己的 HWND 要窗口文本（跨进程 GetWindowText 拿不到子控件文本，WM_GETTEXT 可以） */
+    private static string ReadNativeText(IntPtr hwnd)
+    {
+        try
+        {
+            StringBuilder sb = new StringBuilder(4096);
+            SendMessage(hwnd, WM_GETTEXT, (IntPtr)sb.Capacity, sb);
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -2340,6 +2918,1027 @@ internal static class Uia
         int nativeRaw = ReadInt(target, SlotCurrentNativeWindowHandle);
         if (nativeRaw == 0) return -1;
         return WmPost.PostText(new IntPtr(nativeRaw), text);
+    }
+
+    // ---- 文件对话框（UIA 版，P0-6）--------------------------------------------
+    //
+    // 为什么不用 GetDlgItem(0x047C) + SetWindowText：真机验收里那样做回 pathSet=true，
+    // 但经典 / 现代 OpenFileDialog 的文件名 UIA value 仍然为空（1148 是 ComboBoxEx 外壳，
+    // 不是用户输入的那个 Edit；现代 IFileDialog 里它甚至是 DirectUI 子控件）。
+    // 现在改成：UIA 枚举对话框里的 Edit，按「文件名 / File name」名字或 AutomationId 选，
+    // 优先 ValuePattern.SetValue，退路才是对**选中那个元素自己的 HWND** 发 WM_SETTEXT；
+    // 设完一定读回。accept 也优先 UIA 的按钮 Invoke（现代对话框的确认按钮不是 IDOK 子窗口）。
+
+    private const uint WM_SETTEXT = 0x000C;
+    private const uint WM_GETTEXT = 0x000D;
+    private const uint WM_CHAR = 0x0102;
+    private const uint WM_COMMAND = 0x0111;
+    private const uint EM_SETSEL = 0x00B1;
+    private const int DialogOkId = 1;
+    private const int DialogCancelId = 2;
+    private const uint BmClick = 0x00F5;
+    private static readonly object DialogPendingGate = new object();
+    private static readonly Dictionary<long, string> DialogPendingPaths = new Dictionary<long, string>();
+
+    /** 读回必须与目标路径逐字相同：少了盘符反斜杠、多了空格、被归一化成默认名都不算。 */
+    internal static bool DialogPathExact(string readback, string target)
+    {
+        return readback != null && target != null
+            && string.Equals(readback, target, StringComparison.Ordinal);
+    }
+
+    private static void RememberDialogPath(long hwnd, string path)
+    {
+        lock (DialogPendingGate) { DialogPendingPaths[hwnd] = path; }
+    }
+
+    private static string PeekDialogPath(long hwnd)
+    {
+        lock (DialogPendingGate)
+        {
+            string path;
+            return DialogPendingPaths.TryGetValue(hwnd, out path) ? path : null;
+        }
+    }
+
+    private static void ForgetDialogPath(long hwnd)
+    {
+        lock (DialogPendingGate) { DialogPendingPaths.Remove(hwnd); }
+    }
+
+    // C8 叠加观察：uia-act invoke 可能卡在按钮处理函数的模态对话框里直到超时；
+    // 超时后 STA 线程被弃用，但这次 Invoke 仍未返回。如果模型马上重发同一个 invoke，
+    // 会再拉起一个「另存为」对话框。这里记住在飞的 invoke，直到它真正返回前拒绝重发。
+    private static readonly object PendingInvokeGate = new object();
+    private static long PendingInvokeHwnd;
+    private static string PendingInvokeTarget;
+
+    private static bool TryBeginInvoke(long hwnd, string target)
+    {
+        lock (PendingInvokeGate)
+        {
+            if (PendingInvokeHwnd == hwnd && PendingInvokeTarget != null
+                && string.Equals(PendingInvokeTarget, target, StringComparison.OrdinalIgnoreCase))
+                return false;
+            PendingInvokeHwnd = hwnd;
+            PendingInvokeTarget = target;
+            return true;
+        }
+    }
+
+    private static void EndInvoke(long hwnd, string target)
+    {
+        lock (PendingInvokeGate)
+        {
+            if (PendingInvokeHwnd == hwnd && PendingInvokeTarget != null
+                && string.Equals(PendingInvokeTarget, target, StringComparison.OrdinalIgnoreCase))
+            {
+                PendingInvokeHwnd = 0;
+                PendingInvokeTarget = null;
+            }
+        }
+    }
+
+    /** 读回对话框里文件名 Edit 当前的文字：ValuePattern 优先，其次该元素自己的 HWND 的 WM_GETTEXT。 */
+    private static string DialogReadback(IntPtr element, int nativeRaw)
+    {
+        string readback = null;
+        IntPtr readPattern;
+        int readHr = Slot<GetCurrentPatternFn>(element, SlotGetCurrentPattern)(
+            element, ValuePatternId, out readPattern);
+        if (readHr >= 0 && readPattern != IntPtr.Zero)
+        {
+            try { readback = ReadString(readPattern, SlotValueCurrentValue); }
+            finally { Release(readPattern); }
+        }
+        if (readback == null && nativeRaw != 0) readback = ReadNativeText(new IntPtr(nativeRaw));
+        return readback == null ? "" : readback;
+    }
+
+    /** 给对话框里的 Edit 触发一次真实的文本变更通知（改一个字符再改回来），让对话框记住路径。 */
+    private static void TouchNativeEdit(IntPtr native, int length)
+    {
+        SendMessage(native, EM_SETSEL, (IntPtr)length, (IntPtr)length);
+        SendMessage(native, WM_CHAR, (IntPtr)0x20, (IntPtr)1);
+        SendMessage(native, WM_CHAR, (IntPtr)0x08, (IntPtr)1);
+    }
+
+    private static void SetNativeText(IntPtr native, string text)
+    {
+        IntPtr bstr = Marshal.StringToBSTR(text);
+        try { SendMessage(native, WM_SETTEXT, IntPtr.Zero, bstr); }
+        finally { Marshal.FreeBSTR(bstr); }
+    }
+
+    /** 找出对话框里的「文件名」Edit；调用方负责 Release 返回的指针（0 = 没找到）。 */
+    private static IntPtr FindDialogFileNameEdit(IntPtr window, IntPtr automation, out string bestName,
+        out string bestAuto)
+    {
+        IntPtr best = IntPtr.Zero;
+        bestName = "";
+        bestAuto = "";
+        int bestScore = 4;
+        IntPtr array;
+        int findHr = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants,
+            ControlViewCondition(automation), out array);
+        if (findHr < 0 || array == IntPtr.Zero) return IntPtr.Zero;
+        try
+        {
+            int length;
+            int lenHr = Slot<ArrayLengthFn>(array, SlotArrayLength)(array, out length);
+            int total = lenHr < 0 ? 0 : length;
+            for (int i = 0; i < total; i++)
+            {
+                IntPtr element;
+                if (Slot<ArrayGetFn>(array, SlotArrayGetElement)(array, i, out element) < 0
+                    || element == IntPtr.Zero) continue;
+                bool keep = false;
+                try
+                {
+                    int controlType = ReadInt(element, SlotCurrentControlType);
+                    string name = ReadString(element, SlotCurrentName);
+                    string automationId = ReadString(element, SlotCurrentAutomationId);
+                    string className = ReadString(element, SlotCurrentClassName);
+                    RECT rect = ReadRect(element);
+                    int score = DialogEditScore(controlType == UiaEditControlTypeId, name,
+                        automationId, className, rect.Right - rect.Left, rect.Bottom - rect.Top);
+                    if (score > bestScore)
+                    {
+                        if (best != IntPtr.Zero) Release(best);
+                        best = element;
+                        bestScore = score;
+                        bestName = name;
+                        bestAuto = automationId;
+                        keep = true;
+                    }
+                }
+                finally
+                {
+                    if (!keep) Release(element);
+                }
+            }
+        }
+        finally { Release(array); }
+        return best;
+    }
+
+    /** 同一个进程里除 target 外的可见文件对话框（模态阻塞时用来拒绝重复 invoke） */
+    private static IntPtr FindVisibleFileDialogForWindow(IntPtr targetHwnd)
+    {
+        uint pid;
+        GetWindowThreadProcessId(targetHwnd, out pid);
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr lParam)
+        {
+            if (h == targetHwnd || !IsWindowVisible(h)) return true;
+            StringBuilder cls = new StringBuilder(256);
+            GetClassName(h, cls, cls.Capacity);
+            if (!string.Equals(cls.ToString(), "#32770", StringComparison.Ordinal)) return true;
+            uint dialogPid;
+            GetWindowThreadProcessId(h, out dialogPid);
+            if (dialogPid != pid) return true;
+            StringBuilder text = new StringBuilder(300);
+            GetWindowText(h, text, text.Capacity);
+            if (Perception.DialogKindOf(text.ToString(), cls.ToString()) == "unknown") return true;
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    /** 超时 / 失败时尽力取消并关闭对话框，避免静默遗留（连带同进程新弹的提示框；不保证一定关得掉，回执如实报）。 */
+    private static bool DismissDialog(IntPtr dialog)
+    {
+        try
+        {
+            if (!IsWindow(dialog)) return true;
+            uint pid;
+            GetWindowThreadProcessId(dialog, out pid);
+            List<IntPtr> dialogs = new List<IntPtr>();
+            dialogs.Add(dialog);
+            if (pid != 0)
+            {
+                EnumWindows(delegate(IntPtr h, IntPtr lParam)
+                {
+                    if (h == dialog || !IsWindowVisible(h)) return true;
+                    StringBuilder cls = new StringBuilder(256);
+                    GetClassName(h, cls, cls.Capacity);
+                    if (!string.Equals(cls.ToString(), "#32770", StringComparison.Ordinal)) return true;
+                    uint otherPid;
+                    GetWindowThreadProcessId(h, out otherPid);
+                    if (otherPid != pid) return true;
+                    dialogs.Add(h);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            foreach (IntPtr h in dialogs)
+                PostMessage(h, WM_COMMAND, (IntPtr)DialogCancelId, IntPtr.Zero);
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(100);
+                bool anyOpen = false;
+                foreach (IntPtr h in dialogs)
+                    if (IsWindow(h) && IsWindowVisible(h)) { anyOpen = true; break; }
+                if (!anyOpen) return true;
+            }
+            foreach (IntPtr h in dialogs)
+                if (IsWindow(h) && IsWindowVisible(h))
+                    PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(100);
+                bool anyOpen = false;
+                foreach (IntPtr h in dialogs)
+                    if (IsWindow(h) && IsWindowVisible(h)) { anyOpen = true; break; }
+                if (!anyOpen) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /** 文件对话框动作（在 STA 线程上跑）。回 JSON：ok / pathSet / readback / closed / error */
+    internal static string ExecuteDialogAction(long dialogHwnd, string action, string path, int timeoutMs)
+    {
+        if (dialogHwnd <= 0) return "{\"ok\":false,\"error\":\"对话框句柄无效\"}";
+        bool timedOut;
+        try
+        {
+            string json = Run(delegate
+            {
+                return BuildDialogAction(new IntPtr(dialogHwnd), action, path);
+            }, timeoutMs, out timedOut);
+            if (timedOut)
+            {
+                bool cleaned = DismissDialog(new IntPtr(dialogHwnd));
+                ForgetDialogPath(dialogHwnd);
+                string message = TimeoutMessage("dialog", timeoutMs)
+                    + (cleaned
+                        ? " 已尝试取消并关闭本次对话框（cleaned=true）。"
+                        : " 对话框可能仍在桌面上（cleaned=false）——先 computer_screenshot 确认，再用 dialog cancel 或手动关闭。");
+                return "{\"ok\":false,\"closed\":false,\"cleaned\":" + (cleaned ? "true" : "false")
+                    + ",\"error\":" + Program.JsonQuote(message) + "}";
+            }
+            return json;
+        }
+        catch (Exception ex)
+        {
+            Program.Log("dialog 失败：" + ex.Message);
+            return "{\"ok\":false,\"error\":" + Program.JsonQuote("操作文件对话框失败：" + ex.Message) + "}";
+        }
+    }
+
+    /**
+     * 给一个 Edit 打分：文件名框应该是名字里带「文件名 / File name」、或 AutomationId 是
+     * 1001 / 1148 / 1152 / FileNameControlHost 的那一个。搜索框必须排除——把路径写进搜索框
+     * 会让对话框看起来像填好了，实际什么都没变。分数 < 5 视为没找到（宁可失败也不猜）。
+     */
+    internal static int DialogEditScore(bool isEdit, string name, string automationId, string className,
+        int width, int height)
+    {
+        if (!isEdit) return -1;
+        string n = name == null ? "" : name;
+        string id = automationId == null ? "" : automationId;
+        string cls = className == null ? "" : className;
+        if (n.IndexOf("搜索", StringComparison.Ordinal) >= 0
+            || n.IndexOf("Search", StringComparison.OrdinalIgnoreCase) >= 0) return -100;
+        int score = 0;
+        if (n.IndexOf("文件名", StringComparison.Ordinal) >= 0
+            || n.IndexOf("File name", StringComparison.OrdinalIgnoreCase) >= 0) score += 100;
+        if (id == "1001" || id == "1148" || id == "1152"
+            || id.IndexOf("FileNameControlHost", StringComparison.OrdinalIgnoreCase) >= 0) score += 90;
+        if (string.Equals(cls, "Edit", StringComparison.OrdinalIgnoreCase)) score += 10;
+        if (width > 0 && height > 0) score += 5;
+        return score;
+    }
+
+    /** accept / cancel 的按钮名（大小写不敏感、允许带 (O) 之类的加速键后缀） */
+    internal static bool DialogButtonMatches(string name, bool accept)
+    {
+        if (name == null) return false;
+        if (accept)
+            return name.IndexOf("打开", StringComparison.Ordinal) >= 0
+                || name.IndexOf("Open", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("保存", StringComparison.Ordinal) >= 0
+                || name.IndexOf("Save", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("确定", StringComparison.Ordinal) >= 0
+                || string.Equals(name.Trim(), "OK", StringComparison.OrdinalIgnoreCase);
+        return name.IndexOf("取消", StringComparison.Ordinal) >= 0
+            || name.IndexOf("Cancel", StringComparison.OrdinalIgnoreCase) >= 0
+            || name.IndexOf("关闭", StringComparison.Ordinal) >= 0
+            || name.IndexOf("Close", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static string BuildDialogAction(IntPtr dialog, string action, string path)
+    {
+        IntPtr automation = EnsureAutomation();
+        IntPtr window = ElementFromHandle(automation, dialog);
+        try
+        {
+            if (action == "fill")
+            {
+                string bestName;
+                string bestAuto;
+                IntPtr best = FindDialogFileNameEdit(window, automation, out bestName, out bestAuto);
+                if (best == IntPtr.Zero)
+                    return "{\"ok\":false,\"error\":" + Program.JsonQuote(
+                        "这个对话框里找不到「文件名」输入框（没有名字带「文件名 / File name」或已知 id 的 Edit）——"
+                        + "先 computer_screenshot 看它的布局，不要猜控件") + "}";
+                try
+                {
+                    int nativeRaw = ReadInt(best, SlotCurrentNativeWindowHandle);
+                    bool set = false;
+                    string fillStrategy = "";
+                    IntPtr valuePattern;
+                    int patternHr = Slot<GetCurrentPatternFn>(best, SlotGetCurrentPattern)(
+                        best, ValuePatternId, out valuePattern);
+                    if (patternHr >= 0 && valuePattern != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            bool readOnly = ReadBool(valuePattern, SlotValueIsReadOnly);
+                            if (!readOnly)
+                            {
+                                IntPtr bstr = Marshal.StringToBSTR(path);
+                                try
+                                {
+                                    set = Slot<SetValueFn>(valuePattern, SlotSetValue)(valuePattern, bstr) >= 0;
+                                    if (set) fillStrategy = "value-pattern";
+                                }
+                                finally { Marshal.FreeBSTR(bstr); }
+                            }
+                        }
+                        finally { Release(valuePattern); }
+                    }
+                    if (!set && nativeRaw != 0)
+                    {
+                        SetNativeText(new IntPtr(nativeRaw), path);
+                        set = true;
+                        fillStrategy = "wm-settext";
+                    }
+                    Thread.Sleep(80);
+                    string readback = DialogReadback(best, nativeRaw);
+                    if (!DialogPathExact(readback, path) && nativeRaw != 0)
+                    {
+                        // ValuePattern 只改了显示、没改对（或丢了反斜杠）：对元素自己的 HWND 设全文再读回。
+                        SetNativeText(new IntPtr(nativeRaw), path);
+                        set = true;
+                        fillStrategy = "wm-settext";
+                        Thread.Sleep(80);
+                        readback = DialogReadback(best, nativeRaw);
+                    }
+                    bool committed = false;
+                    if (DialogPathExact(readback, path) && nativeRaw != 0)
+                    {
+                        // C8：save 对话框里的 ValuePattern 只改显示，内部文件名要靠一次真实变更通知
+                        // （改一个字符再改回来）才同步；之后必须逐字读回仍然等于目标路径。
+                        TouchNativeEdit(new IntPtr(nativeRaw), path.Length);
+                        Thread.Sleep(150);
+                        string afterTouch = DialogReadback(best, nativeRaw);
+                        if (DialogPathExact(afterTouch, path))
+                        {
+                            committed = true;
+                            readback = afterTouch;
+                            fillStrategy += "+touch-commit";
+                        }
+                        else
+                        {
+                            SetNativeText(new IntPtr(nativeRaw), path);
+                            Thread.Sleep(100);
+                            string restored = DialogReadback(best, nativeRaw);
+                            readback = restored;
+                            if (DialogPathExact(restored, path))
+                            {
+                                committed = true;
+                                fillStrategy = "wm-settext+restore";
+                            }
+                        }
+                    }
+                    bool pathSet = set && committed && DialogPathExact(readback, path);
+                    if (!pathSet)
+                    {
+                        // 不能保证应用逐字拿到目标路径时诚实失败：不回 pathSet=true 冒充成功。
+                        string reason = "文件名框没有逐字接受目标路径（读回=\"" + (readback == null ? "" : readback)
+                            + "\"，目标=\"" + path + "\"）；没有提交，也没有改文件。"
+                            + (nativeRaw == 0 ? "这个控件没有独立 HWND，无法触发文本变更通知。" : "")
+                            + "先 computer_screenshot 确认对话框状态，或手动输入路径后再 accept。";
+                        Program.Log("dialog fill 拒绝：读回与目标不一致（需要逐字匹配）");
+                        return "{\"ok\":false,\"pathSet\":false,\"setApplied\":" + (set ? "true" : "false")
+                            + ",\"readback\":" + Program.JsonQuote(readback == null ? "" : readback)
+                            + ",\"editName\":" + Program.JsonQuote(bestName)
+                            + ",\"editAutomationId\":" + Program.JsonQuote(bestAuto)
+                            + ",\"error\":" + Program.JsonQuote(reason) + "}";
+                    }
+                    RememberDialogPath(dialog.ToInt64(), path);
+                    return "{\"ok\":true,\"pathSet\":true"
+                        + ",\"setApplied\":true"
+                        + ",\"committed\":true"
+                        + ",\"strategy\":" + Program.JsonQuote(fillStrategy)
+                        + ",\"readback\":" + Program.JsonQuote(readback)
+                        + ",\"editName\":" + Program.JsonQuote(bestName)
+                        + ",\"editAutomationId\":" + Program.JsonQuote(bestAuto)
+                        + "}";
+                }
+                finally { Release(best); }
+            }
+
+            // accept / cancel
+            bool accept = action == "accept";
+            // accept 前复核：fill 记下的目标路径必须还在文件名框里逐字一致，否则不提交。
+            string expectedPath = accept ? PeekDialogPath(dialog.ToInt64()) : null;
+            if (accept && expectedPath != null)
+            {
+                string checkName;
+                string checkAuto;
+                IntPtr checkEdit = FindDialogFileNameEdit(window, automation, out checkName, out checkAuto);
+                if (checkEdit == IntPtr.Zero)
+                {
+                    ForgetDialogPath(dialog.ToInt64());
+                    return "{\"ok\":false,\"closed\":false,\"error\":" + Program.JsonQuote(
+                        "accept 前复核失败：找不到文件名输入框；已中止 accept，没有提交。先 computer_screenshot 看对话框。") + "}";
+                }
+                try
+                {
+                    int checkNative = ReadInt(checkEdit, SlotCurrentNativeWindowHandle);
+                    string now = DialogReadback(checkEdit, checkNative);
+                    if (!DialogPathExact(now, expectedPath))
+                    {
+                        ForgetDialogPath(dialog.ToInt64());
+                        return "{\"ok\":false,\"closed\":false,\"error\":" + Program.JsonQuote(
+                            "accept 前复核失败：文件名框没有保持目标路径（读到=\"" + now + "\"，期望=\"" + expectedPath
+                            + "\"）；已中止 accept，没有提交。重新 fill 或手动输入后再试。") + "}";
+                    }
+                }
+                finally { Release(checkEdit); }
+            }
+
+            IntPtr button = IntPtr.Zero;
+            IntPtr array2;
+            int findHr2 = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants,
+                ControlViewCondition(automation), out array2);
+            if (findHr2 >= 0 && array2 != IntPtr.Zero)
+            {
+                try
+                {
+                    int length;
+                    int lenHr = Slot<ArrayLengthFn>(array2, SlotArrayLength)(array2, out length);
+                    int total = lenHr < 0 ? 0 : length;
+                    for (int i = 0; i < total; i++)
+                    {
+                        IntPtr element;
+                        if (Slot<ArrayGetFn>(array2, SlotArrayGetElement)(array2, i, out element) < 0
+                            || element == IntPtr.Zero) continue;
+                        bool keep = false;
+                        try
+                        {
+                            if (ReadInt(element, SlotCurrentControlType) != UiaButtonControlTypeId) continue;
+                            if (!DialogButtonMatches(ReadString(element, SlotCurrentName), accept)) continue;
+                            button = element;
+                            keep = true;
+                        }
+                        finally
+                        {
+                            if (!keep) Release(element);
+                        }
+                        if (keep) break;
+                    }
+                }
+                finally { Release(array2); }
+            }
+
+            string strategy = "";
+            bool activated = false;
+            if (button != IntPtr.Zero)
+            {
+                try
+                {
+                    int buttonNative = ReadInt(button, SlotCurrentNativeWindowHandle);
+                    if (buttonNative != 0)
+                    {
+                        // 有独立 HWND：投 BM_CLICK（不阻塞桥的 STA 线程，也不会把同一次确认发两遍）。
+                        activated = PostMessage(new IntPtr(buttonNative), BmClick, IntPtr.Zero, IntPtr.Zero);
+                        if (activated) strategy = "bm-click-post";
+                    }
+                }
+                finally { Release(button); }
+            }
+            if (!activated)
+            {
+                IntPtr legacy = GetDlgItem(dialog, accept ? DialogOkId : DialogCancelId);
+                if (legacy != IntPtr.Zero)
+                {
+                    activated = PostMessage(legacy, BmClick, IntPtr.Zero, IntPtr.Zero);
+                    if (activated) strategy = "bm-click-legacy-post";
+                }
+            }
+            if (!activated)
+            {
+                // DirectUI 确认按钮没有独立 HWND：异步 Post WM_COMMAND 是唯一既生效又
+                // 不会卡住 STA / 超时遗留对话框的单发路径（真机实测 open/save 都靠它关）。
+                activated = PostMessage(dialog, WM_COMMAND,
+                    (IntPtr)(accept ? DialogOkId : DialogCancelId), IntPtr.Zero);
+                if (activated) strategy = "wm-command-post";
+            }
+            bool closed = false;
+            // 给对话框足够时间关：真机上关闭/写文件链路可能有几百毫秒到两秒。
+            for (int attempt = 0; attempt < 30; attempt++)
+            {
+                Thread.Sleep(100);
+                if (!IsWindow(dialog) || !IsWindowVisible(dialog)) { closed = true; break; }
+            }
+            if (!closed && (strategy == "bm-click-post" || strategy == "bm-click-legacy-post"))
+            {
+                // BM_CLICK 在部分对话框按钮上可能只是发个通知：仍没关时补一次异步 WM_COMMAND。
+                if (IsWindow(dialog) && IsWindowVisible(dialog))
+                {
+                    PostMessage(dialog, WM_COMMAND, (IntPtr)(accept ? DialogOkId : DialogCancelId), IntPtr.Zero);
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        Thread.Sleep(100);
+                        if (!IsWindow(dialog) || !IsWindowVisible(dialog))
+                        {
+                            closed = true;
+                            strategy += "+wm-command-post";
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!closed)
+            {
+                bool cleaned = DismissDialog(dialog);
+                ForgetDialogPath(dialog.ToInt64());
+                string message = strategy == ""
+                    ? "找不到对话框的确认 / 取消按钮，或消息没投出去——先 computer_screenshot 看对话框状态"
+                    : "已按下对话框的" + (accept ? "确认" : "取消") + "（" + strategy + "）但 3 秒内没有关闭——"
+                        + "可能路径无效或还有确认提示；"
+                        + (cleaned ? "已尝试取消并关闭本次对话框（cleaned=true）。"
+                                   : "对话框可能仍在桌面上（cleaned=false）——先 computer_screenshot 确认再 dialog cancel。");
+                Program.Log("dialog " + action + " 未关闭（strategy=" + strategy + "，cleaned=" + cleaned + "）");
+                return "{\"ok\":false,\"closed\":false,\"cleaned\":" + (cleaned ? "true" : "false")
+                    + ",\"strategy\":" + Program.JsonQuote(strategy)
+                    + ",\"error\":" + Program.JsonQuote(message) + "}";
+            }
+            ForgetDialogPath(dialog.ToInt64());
+            return "{\"ok\":true,\"closed\":true,\"strategy\":" + Program.JsonQuote(strategy) + "}";
+        }
+        finally
+        {
+            Release(window);
+        }
+    }
+
+    // ---- uia-find（虚拟列表：按属性定位第 N 项）--------------------------------
+
+    /** 控件类型名 → id（50000 起）；也接受纯数字。找不到回 false。 */
+    internal static bool TryControlTypeId(string raw, out int id)
+    {
+        id = 0;
+        if (raw == null) return false;
+        string value = raw.Trim();
+        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out id)) return id >= 50000;
+        for (int candidate = 50000; candidate <= 50040; candidate++)
+        {
+            if (string.Equals(ControlTypeName(candidate), value, StringComparison.OrdinalIgnoreCase))
+            {
+                id = candidate;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 属性名 → PROPERTYID；不认识回 -1。 */
+    internal static int WaitPropertyId(string name)
+    {
+        if (name == "name") return PropertyName;
+        if (name == "automationId") return PropertyAutomationId;
+        if (name == "controlType") return PropertyControlType;
+        if (name == "className") return PropertyClassName;
+        return -1;
+    }
+
+    /**
+     * uia-find {hwnd?, title?, ref?, name?, property, value, timeoutMs?}
+     *
+     * 虚拟列表（ItemContainerPattern）按属性找一项，找到后如果它有 ScrollItemPattern 就
+     * ScrollIntoView，再回它的 stableId / 名称 / 类型 / 矩形。**回执不带 ref**：这一项不是
+     * 当前清单里的一代，模型要动它必须重新 uia-list（或按 name 动作）——给一个假 ref 会让它
+     * 在下一轮点到别的控件上。
+     */
+    internal static string ExecuteFind(string raw)
+    {
+        string property = Program.ExtractJsonString(raw, "property");
+        property = property == null ? "name" : property.Trim();
+        int propertyId = WaitPropertyId(property);
+        if (propertyId < 0)
+            return Fail("property 必须是 name / automationId / controlType / className 之一");
+        string value = Program.ExtractJsonString(raw, "value");
+        if (value == null)
+            return Fail("uia-find 需要 value（要匹配的属性值）");
+
+        string name = Program.ExtractJsonString(raw, "name");
+        if (name != null) name = name.Trim();
+        string refRaw = Program.ExtractJsonString(raw, "ref");
+        bool hasRef = refRaw != null && refRaw.Trim().Length > 0;
+        if (hasRef)
+        {
+            int genCheck;
+            int refCheck;
+            string badRef = ParseRefToken(refRaw, out genCheck, out refCheck);
+            if (badRef != null) return Fail(badRef);
+        }
+        string error;
+        IntPtr hwnd = ResolveTarget(raw, "uia-find", out error);
+        if (error != null) return Fail(error);
+        int timeoutMs;
+        string badTimeout = NormalizeTimeout(Program.ExtractNumber(raw, "timeoutMs"), out timeoutMs);
+        if (badTimeout != null) return Fail(badTimeout);
+
+        bool timedOut;
+        string json;
+        try
+        {
+            json = Run(delegate
+            {
+                return BuildFindJson(hwnd, propertyId, property, value, hasRef, refRaw,
+                    name != null && name.Length > 0, name);
+            }, timeoutMs, out timedOut);
+        }
+        catch (Exception ex)
+        {
+            Program.Log("uia-find 失败：" + ex.Message);
+            return Fail(ex.Message);
+        }
+        if (timedOut) return Fail(TimeoutMessage("uia-find", timeoutMs));
+        return json;
+    }
+
+    private static string BuildFindJson(IntPtr hwnd, int propertyId, string property, string value,
+        bool hasRef, string refToken, bool hasName, string name)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        IntPtr automation = EnsureAutomation();
+        IntPtr window = ElementFromHandle(automation, hwnd);
+        IntPtr container = IntPtr.Zero;
+        bool ownsContainer = false;
+        IntPtr found = IntPtr.Zero;
+        bool ownsFound = false;
+        try
+        {
+            if (hasRef)
+            {
+                UiaHistoryStore store = _store;
+                UiaSnapshot snapshot;
+                int index;
+                string badRef = ResolveRefToken(store, hwnd.ToInt64(), refToken, out snapshot, out index);
+                if (badRef != null) throw new InvalidOperationException(badRef);
+                if (index < 0 || index >= snapshot.Pointers.Count)
+                    throw new InvalidOperationException("ref " + refToken + " 指向的控件已经不在了——重新 list 再动作。");
+                container = snapshot.Pointers[index];
+            }
+            else if (hasName)
+            {
+                container = FindByName(window, automation, name);
+                if (container == IntPtr.Zero)
+                    throw new InvalidOperationException("没找到名字包含「" + name + "」的容器——先用 uia-list 看这个窗口里有哪些控件。");
+                ownsContainer = true;
+            }
+            else
+            {
+                container = window;
+            }
+
+            IntPtr itemContainer;
+            int hr = Slot<GetCurrentPatternFn>(container, SlotGetCurrentPattern)(
+                container, ItemContainerPatternId, out itemContainer);
+            if (hr < 0 || itemContainer == IntPtr.Zero)
+                throw new InvalidOperationException("这个控件不支持 ItemContainerPattern（虚拟列表）——"
+                    + "直接用 uia-list 按 name 找，或先滚动（scrollIntoView）再看新的清单。");
+            try
+            {
+                VARIANT wanted = new VARIANT();
+                IntPtr bstr = IntPtr.Zero;
+                if (propertyId == PropertyControlType)
+                {
+                    int typeId;
+                    if (!TryControlTypeId(value, out typeId))
+                        throw new InvalidOperationException("controlType 要传控件类型名（list-item / button / tab-item …）或 50000 起的数字");
+                    wanted.vt = 3; // VT_I4
+                    wanted.value = new IntPtr(typeId);
+                }
+                else
+                {
+                    bstr = Marshal.StringToBSTR(value);
+                    wanted.vt = 8; // VT_BSTR
+                    wanted.value = bstr;
+                }
+                try
+                {
+                    int findHr = Slot<FindItemByPropertyFn>(itemContainer, SlotFindItemByProperty)(
+                        itemContainer, IntPtr.Zero, propertyId, wanted, out found);
+                    if (findHr < 0)
+                        throw new InvalidOperationException(DescribeHresult(findHr, "FindItemByProperty "));
+                }
+                finally
+                {
+                    if (bstr != IntPtr.Zero) Marshal.FreeBSTR(bstr);
+                }
+            }
+            finally { Release(itemContainer); }
+
+            if (found == IntPtr.Zero)
+            {
+                return "{\"ok\":true,\"hwnd\":" + hwnd.ToInt64() + ",\"found\":false,"
+                    + "\"property\":" + Program.JsonQuote(property)
+                    + ",\"value\":" + Program.JsonQuote(value)
+                    + ",\"elapsedMs\":" + clock.ElapsedMilliseconds
+                    + ",\"note\":" + Program.JsonQuote("虚拟列表里没有匹配这一项的；可以改 property 或先滚动列表再找") + "}";
+            }
+            ownsFound = true;
+
+            bool scrolled = false;
+            IntPtr scrollItem;
+            int scrollHr = Slot<GetCurrentPatternFn>(found, SlotGetCurrentPattern)(
+                found, ScrollItemPatternId, out scrollItem);
+            if (scrollHr >= 0 && scrollItem != IntPtr.Zero)
+            {
+                try { scrolled = Slot<InvokeFn>(scrollItem, SlotScrollIntoView)(scrollItem) >= 0; }
+                finally { Release(scrollItem); }
+            }
+
+            string foundName = ReadString(found, SlotCurrentName);
+            string controlType = ControlTypeName(ReadInt(found, SlotCurrentControlType));
+            RECT rect = ReadRect(found);
+            string stableId = StableIdFor(ReadRuntimeId(found), controlType, ReadString(found, SlotCurrentClassName),
+                foundName, ReadString(found, SlotCurrentAutomationId), new Dictionary<string, int>());
+            StringBuilder json = new StringBuilder();
+            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                .Append(",\"found\":true,\"property\":").Append(Program.JsonQuote(property))
+                .Append(",\"value\":").Append(Program.JsonQuote(value))
+                .Append(",\"name\":").Append(Program.JsonQuote(foundName))
+                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType))
+                .Append(",\"stableId\":").Append(Program.JsonQuote(stableId))
+                .Append(",\"x\":").Append(rect.Left).Append(",\"y\":").Append(rect.Top)
+                .Append(",\"w\":").Append(rect.Right - rect.Left).Append(",\"h\":").Append(rect.Bottom - rect.Top)
+                .Append(",\"scrolledIntoView\":").Append(scrolled ? "true" : "false")
+                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds)
+                .Append(",\"note\":").Append(Program.JsonQuote("回执不带 ref：要动作它请重新 uia-list（或按 name 动作）"))
+                .Append("}");
+            Program.Log("uia-find " + property + "=" + value + " → 「" + foundName + "」（" + controlType
+                + "，" + clock.ElapsedMilliseconds + "ms，scrolled=" + scrolled + "）");
+            return json.ToString();
+        }
+        finally
+        {
+            if (ownsFound) Release(found);
+            if (ownsContainer) Release(container);
+            Release(window);
+        }
+    }
+
+    // ---- uia-wait ------------------------------------------------------------
+
+    /** uia-wait 认的条件（P0-2）：存在 / 值 / 勾选 / 展开 / 选中 / 范围值 */
+    internal static bool IsWaitCondition(string condition)
+    {
+        return condition == "exists" || condition == "value" || condition == "checked"
+            || condition == "expanded" || condition == "selected" || condition == "range";
+    }
+
+    /**
+     * uia-wait {hwnd?, title?, ref?, name?, condition, value?, timeoutMs?}
+     *   → `{ok:true,matched,timedOut,polls,elapsedMs,state:{...}}`
+     *
+     * 条件轮询：每 150ms 读一次目标控件的状态，命中就立即回事实；到点回**最后的真实状态**
+     * （不是一句「超时了」——模型需要知道它现在到底是 off 还是 expanded）。
+     * 超时不是错误：回 ok:true + matched:false + timedOut:true。
+     */
+    internal static string ExecuteWait(string raw)
+    {
+        string condition = Program.ExtractJsonString(raw, "condition");
+        condition = condition == null ? "exists" : condition.Trim().ToLowerInvariant();
+        if (!IsWaitCondition(condition))
+            return Fail("condition 必须是 exists / value / checked / expanded / selected / range 之一");
+
+        string name = Program.ExtractJsonString(raw, "name");
+        if (name != null) name = name.Trim();
+        string refRaw = Program.ExtractJsonString(raw, "ref");
+        bool hasRef = refRaw != null && refRaw.Trim().Length > 0;
+        if (hasRef)
+        {
+            int genCheck;
+            int refCheck;
+            string badRef = ParseRefToken(refRaw, out genCheck, out refCheck);
+            if (badRef != null) return Fail(badRef);
+        }
+        bool hasName = name != null && name.Length > 0;
+        if (!hasRef && !hasName)
+            return Fail("uia-wait 需要 ref（上一次 uia-list 回执里的 \"g12:r3\"）或 name（控件名字的一部分）");
+
+        string expected = Program.ExtractJsonString(raw, "value");
+        string error;
+        IntPtr hwnd = ResolveTarget(raw, "uia-wait", out error);
+        if (error != null) return Fail(error);
+
+        int timeoutMs;
+        string badTimeout = NormalizeTimeout(Program.ExtractNumber(raw, "timeoutMs"), out timeoutMs);
+        if (badTimeout != null) return Fail(badTimeout);
+
+        bool timedOut;
+        string json;
+        try
+        {
+            json = Run(delegate
+            {
+                return BuildWaitJson(hwnd, condition, hasRef, refRaw, hasName, name, expected, timeoutMs);
+            }, timeoutMs + 1000, out timedOut);
+        }
+        catch (Exception ex)
+        {
+            Program.Log("uia-wait 失败：" + ex.Message);
+            return Fail(ex.Message);
+        }
+        if (timedOut) return Fail(TimeoutMessage("uia-wait", timeoutMs + 1000));
+        return json;
+    }
+
+    private static string BuildWaitJson(IntPtr hwnd, string condition, bool hasRef, string refToken,
+        bool hasName, string name, string expected, int timeoutMs)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        IntPtr automation = EnsureAutomation();
+        IntPtr window = ElementFromHandle(automation, hwnd);
+        int polls = 0;
+        string last = "unknown";
+        bool matched = false;
+        try
+        {
+            while (true)
+            {
+                polls++;
+                IntPtr target = IntPtr.Zero;
+                bool ownsTarget = false;
+                try
+                {
+                    if (hasRef)
+                    {
+                        UiaHistoryStore store = _store;
+                        UiaSnapshot snapshot;
+                        int index;
+                        string badRef = ResolveRefToken(store, hwnd.ToInt64(), refToken, out snapshot, out index);
+                        if (badRef == null && index >= 0 && index < snapshot.Pointers.Count)
+                            target = snapshot.Pointers[index];
+                    }
+                    else
+                    {
+                        target = FindByName(window, automation, name);
+                        ownsTarget = true;
+                    }
+                    last = ReadWaitState(target, condition, expected, out matched);
+                }
+                finally
+                {
+                    if (ownsTarget) Release(target);
+                }
+                if (matched) break;
+                if (clock.ElapsedMilliseconds >= timeoutMs) break;
+                Thread.Sleep(WaitPollMs);
+            }
+            bool timedOut = !matched;
+            StringBuilder json = new StringBuilder();
+            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                .Append(",\"condition\":").Append(Program.JsonQuote(condition))
+                .Append(",\"matched\":").Append(matched ? "true" : "false")
+                .Append(",\"timedOut\":").Append(timedOut ? "true" : "false")
+                .Append(",\"polls\":").Append(polls)
+                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds)
+                .Append(",\"state\":").Append(last)
+                .Append("}");
+            Program.Log("uia-wait " + condition + " → " + (matched ? "命中" : "超时")
+                + "（" + polls + " 次 / " + clock.ElapsedMilliseconds + "ms）");
+            return json.ToString();
+        }
+        finally
+        {
+            Release(window);
+        }
+    }
+
+    /** 轮询间隔：150ms 是「人眼感知 + 不把目标进程刷爆」的折中 */
+    private const int WaitPollMs = 150;
+
+    /**
+     * value 条件是否命中（**纯函数**，selftest 直接验）：
+     *   · expected 为 null / 空 → 「有值即可」（保持旧行为）；
+     *   · 否则按**序数相等**比较（value 是文本，不做大小写 / 空白归一，免得模型以为匹配了别的）。
+     */
+    internal static bool ValueMatches(string expected, string actual)
+    {
+        if (expected == null) return true;
+        string text = actual == null ? "" : actual;
+        return string.Equals(expected, text, StringComparison.Ordinal);
+    }
+
+    /**
+     * 期望的布尔（checked 条件，纯函数）：null → fallback；认 true/false/1/0/yes/no/on/off。
+     * 认不出的值按 fallback（不把一句乱码当 false 去等一个永远不会出现的状态）。
+     */
+    internal static bool ExpectedBool(string raw, bool fallback)
+    {
+        if (raw == null) return fallback;
+        string value = raw.Trim().ToLowerInvariant();
+        if (value == "true" || value == "1" || value == "yes" || value == "on") return true;
+        if (value == "false" || value == "0" || value == "no" || value == "off") return false;
+        return fallback;
+    }
+
+    /**
+     * 读一次目标状态并判命中。回一个 JSON 片段（作为一个字段拼进 state）。
+     * target 为 0 时仍可判 exists=false，其余条件都是 unknown。
+     */
+    private static string ReadWaitState(IntPtr target, string condition, string expected, out bool matched)
+    {
+        matched = false;
+        if (target == IntPtr.Zero)
+            return "{\"exists\":false}";
+        if (condition == "exists")
+        {
+            matched = true;
+            return "{\"exists\":true}";
+        }
+        if (condition == "value")
+        {
+            IntPtr value;
+            if (!TryGetPattern(target, ValuePatternId, out value)) return "{\"exists\":true,\"valueSupported\":false}";
+            try
+            {
+                bool password = ReadIsPassword(target);
+                string text = ReadString(value, SlotValueCurrentValue);
+                if (password)
+                {
+                    // 密码框只谈长度：条件 value 对密码框永远不算命中（不能拿密码做比较），也不回传明文。
+                    return "{\"exists\":true,\"valueMasked\":true,\"valueLength\":" + (text == null ? 0 : text.Length) + "}";
+                }
+                matched = ValueMatches(expected, text); // 无期望值 = 有值即可
+                return "{\"exists\":true,\"value\":" + Program.JsonQuote(text == null ? "" : text)
+                    + (expected == null ? "" : ",\"expected\":" + Program.JsonQuote(expected)) + "}";
+            }
+            finally { Release(value); }
+        }
+        if (condition == "checked")
+        {
+            IntPtr toggle;
+            if (!TryGetPattern(target, TogglePatternId, out toggle)) return "{\"exists\":true,\"toggleSupported\":false}";
+            try
+            {
+                int state = ReadInt(toggle, SlotToggleCurrentState);
+                bool want = ExpectedBool(expected, true);
+                matched = state == 1 ? want : (state == 0 ? !want : false);
+                return "{\"exists\":true,\"toggleState\":" + Program.JsonQuote(ToggleStateName(state))
+                    + (expected == null ? "" : ",\"expected\":" + (want ? "true" : "false")) + "}";
+            }
+            finally { Release(toggle); }
+        }
+        if (condition == "expanded")
+        {
+            IntPtr expand;
+            if (!TryGetPattern(target, ExpandCollapsePatternId, out expand)) return "{\"exists\":true,\"expandSupported\":false}";
+            try
+            {
+                int state = ReadInt(expand, SlotExpandCollapseState);
+                matched = state == 1;
+                return "{\"exists\":true,\"expandState\":" + Program.JsonQuote(ExpandStateName(state)) + "}";
+            }
+            finally { Release(expand); }
+        }
+        if (condition == "selected")
+        {
+            IntPtr selection;
+            if (!TryGetPattern(target, SelectionItemPatternId, out selection)) return "{\"exists\":true,\"selectionSupported\":false}";
+            try
+            {
+                int state = ReadInt(selection, SlotCurrentIsSelected);
+                matched = state != 0;
+                return "{\"exists\":true,\"selected\":" + (state != 0 ? "true" : "false") + "}";
+            }
+            finally { Release(selection); }
+        }
+        // range：有范围值即可（简化语义：模型只需要知道滑块/数值框是不是已经可读）
+        IntPtr range;
+        if (!TryGetPattern(target, RangeValuePatternId, out range)) return "{\"exists\":true,\"rangeSupported\":false}";
+        try
+        {
+            double value;
+            if (Slot<GetDoubleFn>(range, SlotRangeCurrentValue)(range, out value) < 0)
+                return "{\"exists\":true,\"rangeSupported\":true}";
+            double wanted;
+            bool hasWanted = TryParseRange(expected, out wanted);
+            matched = !hasWanted || value >= wanted;
+            return "{\"exists\":true,\"range\":{\"value\":" + value.ToString("0.###", CultureInfo.InvariantCulture)
+                + (hasWanted ? ",\"expected\":" + wanted.ToString("0.###", CultureInfo.InvariantCulture) : "") + "}}";
+        }
+        finally { Release(range); }
     }
 
     /**
@@ -2487,8 +4086,24 @@ internal static class Uia
             {
                 if (action == "invoke")
                 {
-                    hr = Slot<InvokeFn>(pattern, SlotInvoke)(pattern);
-                    usedPattern = "invoke";
+                    long targetKey = hwnd.ToInt64();
+                    // 已有本进程的文件对话框在前时，主窗口上的按钮处于模态阻塞：再 invoke 会
+                    // 拉起第二个「另存为」（真机复现）。直接拒绝，让模型先去处理已开的对话框。
+                    IntPtr modalDialog = FindVisibleFileDialogForWindow(hwnd);
+                    if (modalDialog != IntPtr.Zero)
+                        throw new InvalidOperationException(
+                            "这个窗口正被一个可见的文件对话框模态阻塞（hwnd " + modalDialog.ToInt64()
+                            + "）；不要重发 invoke——先对那个对话框 fill / accept / cancel，或截图确认。");
+                    if (!TryBeginInvoke(targetKey, targetName))
+                        throw new InvalidOperationException(
+                            "上一次 uia-act invoke 还没有返回（按钮处理函数可能正卡在模态对话框里）；"
+                            + "不要重发同一个 invoke——先 computer_screenshot 或 uia-list 看是否已经有对话框打开。");
+                    try
+                    {
+                        hr = Slot<InvokeFn>(pattern, SlotInvoke)(pattern);
+                        usedPattern = "invoke";
+                    }
+                    finally { EndInvoke(targetKey, targetName); }
                 }
                 else if (action == "setValue")
                 {
@@ -2501,10 +4116,73 @@ internal static class Uia
                     finally { Marshal.FreeBSTR(bstr); }
                     usedPattern = "value";
                 }
+                else if (action == "selection" || action == "select")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotSelectItem)(pattern);
+                    usedPattern = "selectionItem";
+                }
+                else if (action == "deselect")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotRemoveFromSelection)(pattern);
+                    usedPattern = "selectionItem.remove";
+                }
+                else if (action == "addToSelection")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotAddToSelection)(pattern);
+                    usedPattern = "selectionItem.add";
+                }
+                else if (action == "toggle")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotToggle)(pattern);
+                    usedPattern = "toggle";
+                }
+                else if (action == "expand")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotExpand)(pattern);
+                    usedPattern = "expandCollapse.expand";
+                }
+                else if (action == "collapse")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotCollapse)(pattern);
+                    usedPattern = "expandCollapse.collapse";
+                }
+                else if (action == "rangeValue")
+                {
+                    double numeric;
+                    if (!TryParseRange(value, out numeric))
+                        throw new InvalidOperationException("rangeValue 的 value 必须是一个数字（例如 42）");
+                    hr = Slot<SetDoubleFn>(pattern, SlotRangeSetValue)(pattern, numeric);
+                    usedPattern = "rangeValue";
+                }
+                else if (action == "scroll")
+                {
+                    int horizontal;
+                    int vertical;
+                    ParseScrollAmounts(value, out horizontal, out vertical);
+                    hr = Slot<ScrollFn>(pattern, SlotScroll)(pattern, horizontal, vertical);
+                    usedPattern = "scroll";
+                }
+                else if (action == "scrollIntoView")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotScrollIntoView)(pattern);
+                    usedPattern = "scrollItem";
+                }
+                else if (action == "realize")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotRealize)(pattern);
+                    usedPattern = "virtualizedItem";
+                }
+                else if (action == "windowClose")
+                {
+                    hr = Slot<InvokeFn>(pattern, SlotWindowClose)(pattern);
+                    usedPattern = "window.close";
+                }
                 else
                 {
-                    hr = Slot<InvokeFn>(pattern, SlotSelect)(pattern);
-                    usedPattern = "selectionItem";
+                    int visualState = action == "windowMaximize" ? 1 : action == "windowMinimize" ? 2 : 0;
+                    hr = Slot<SetIntFn>(pattern, SlotSetWindowVisualState)(pattern, visualState);
+                    usedPattern = "window." + (action == "windowMaximize" ? "maximize"
+                        : action == "windowMinimize" ? "minimize" : "restore");
                 }
             }
             finally
@@ -2715,6 +4393,60 @@ internal static class Uia
         CheckTrue(failures, ref cases, "focus 的拒绝文案给 UIA 退路（invoke / setValue）",
             focusRemoved != null && focusRemoved.IndexOf("invoke", StringComparison.Ordinal) >= 0
             && focusRemoved.IndexOf("setValue", StringComparison.Ordinal) >= 0);
+
+        // ③b 第二批动作（P0-3）：模式映射 / 参数校验 / range 与 scroll 解析
+        CheckString(failures, ref cases, "toggle → toggle 模式", "toggle", PatternNameForAction("toggle"));
+        CheckString(failures, ref cases, "expand → expandCollapse", "expandCollapse", PatternNameForAction("expand"));
+        CheckString(failures, ref cases, "collapse → expandCollapse", "expandCollapse", PatternNameForAction("collapse"));
+        CheckString(failures, ref cases, "rangeValue → rangeValue", "rangeValue", PatternNameForAction("rangeValue"));
+        CheckString(failures, ref cases, "scroll → scroll", "scroll", PatternNameForAction("scroll"));
+        CheckString(failures, ref cases, "scrollIntoView → scrollItem", "scrollItem", PatternNameForAction("scrollIntoView"));
+        CheckString(failures, ref cases, "realize → virtualizedItem", "virtualizedItem", PatternNameForAction("realize"));
+        CheckString(failures, ref cases, "windowClose → window", "window", PatternNameForAction("windowClose"));
+        CheckString(failures, ref cases, "规范化 rangeValue 保留小驼峰", "rangeValue", NormalizeAction(" RANGEVALUE "));
+        CheckString(failures, ref cases, "规范化 scrollIntoView", "scrollIntoView", NormalizeAction("scrollintoview"));
+        CheckString(failures, ref cases, "规范化 windowMaximize", "windowMaximize", NormalizeAction("WINDOWMAXIMIZE"));
+        CheckTrue(failures, ref cases, "toggle 不需要 value", ValidateAct("toggle", true, false, false) == null);
+        CheckTrue(failures, ref cases, "rangeValue 缺 value → 拒绝", ValidateAct("rangeValue", true, false, false) != null);
+        CheckTrue(failures, ref cases, "rangeValue 有 value → 通过", ValidateAct("rangeValue", true, false, true) == null);
+        double parsed;
+        CheckTrue(failures, ref cases, "rangeValue 解析整数", TryParseRange("42", out parsed) && parsed == 42);
+        CheckTrue(failures, ref cases, "rangeValue 解析小数", TryParseRange(" 3.5 ", out parsed) && Math.Abs(parsed - 3.5) < 0.0001);
+        CheckTrue(failures, ref cases, "rangeValue 拒绝非数字", !TryParseRange("abc", out parsed));
+        int scrollH;
+        int scrollV;
+        ParseScrollAmounts("down", out scrollH, out scrollV);
+        CheckTrue(failures, ref cases, "scroll down = 垂直 LargeIncrement", scrollV == 3 && scrollH == 2);
+        ParseScrollAmounts("up", out scrollH, out scrollV);
+        CheckTrue(failures, ref cases, "scroll up = 垂直 LargeDecrement", scrollV == 0 && scrollH == 2);
+        ParseScrollAmounts("right", out scrollH, out scrollV);
+        CheckTrue(failures, ref cases, "scroll right = 水平 LargeIncrement", scrollH == 3 && scrollV == 2);
+        ParseScrollAmounts("1,4", out scrollH, out scrollV);
+        CheckTrue(failures, ref cases, "scroll 显式 h,v", scrollH == 1 && scrollV == 4);
+        CheckTrue(failures, ref cases, "uia-wait value 无期望值 → 有值即命中", ValueMatches(null, "abc"));
+        CheckTrue(failures, ref cases, "uia-wait value 期望相同 → 命中", ValueMatches("abc", "abc"));
+        CheckTrue(failures, ref cases, "uia-wait value 期望不同 → 不命中", !ValueMatches("never-appears", "wpf-value"));
+        CheckTrue(failures, ref cases, "uia-wait value 大小写不同不算命中", !ValueMatches("ABC", "abc"));
+        CheckTrue(failures, ref cases, "uia-wait value 空串可以匹配空值", ValueMatches("", ""));
+        CheckTrue(failures, ref cases, "uia-wait checked 缺省期望勾上", ExpectedBool(null, true));
+        CheckTrue(failures, ref cases, "uia-wait checked 明写 false", !ExpectedBool("false", true));
+        CheckTrue(failures, ref cases, "uia-wait checked 认 0/no/off", !ExpectedBool("0", true) && !ExpectedBool("no", true) && !ExpectedBool("off", true));
+        CheckTrue(failures, ref cases, "uia-wait checked 认 1/yes/on", ExpectedBool("1", false) && ExpectedBool("yes", false) && ExpectedBool("on", false));
+        CheckTrue(failures, ref cases, "uia-wait checked 乱值按缺省", ExpectedBool("maybe", true));
+        CheckTrue(failures, ref cases, "uia-wait 认 exists", IsWaitCondition("exists"));
+        CheckTrue(failures, ref cases, "uia-wait 拒未知条件", !IsWaitCondition("pretty"));
+        CheckString(failures, ref cases, "toggle 状态名 on", "on", ToggleStateName(1));
+        CheckString(failures, ref cases, "expand 状态名 partial", "partial", ExpandStateName(2));
+        CheckString(failures, ref cases, "window 状态名 minimized", "minimized", WindowStateName(2));
+        CheckNumber(failures, ref cases, "uia-find property name → 30005", "30005", WaitPropertyId("name").ToString());
+        CheckNumber(failures, ref cases, "uia-find property automationId → 30011", "30011", WaitPropertyId("automationId").ToString());
+        CheckNumber(failures, ref cases, "uia-find property controlType → 30003", "30003", WaitPropertyId("controlType").ToString());
+        CheckNumber(failures, ref cases, "uia-find property className → 30012", "30012", WaitPropertyId("className").ToString());
+        CheckNumber(failures, ref cases, "uia-find 未知属性 → -1", "-1", WaitPropertyId("value").ToString());
+        int typeId;
+        CheckTrue(failures, ref cases, "uia-find controlType 名 → 50007", TryControlTypeId("list-item", out typeId) && typeId == 50007);
+        CheckTrue(failures, ref cases, "uia-find controlType 数字", TryControlTypeId("50000", out typeId) && typeId == 50000);
+        CheckTrue(failures, ref cases, "uia-find controlType 乱值被拒", !TryControlTypeId("drag", out typeId));
 
         // ④ 不支持模式的文案：动作、它支持什么、像素退路，三件都在
         List<string> valueOnly = new List<string>();

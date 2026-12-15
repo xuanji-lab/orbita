@@ -40,9 +40,15 @@ import {
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
+  type ComputerUseClipboardResult,
+  type ComputerUseDialogResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
+  type ComputerUseUiaFindResult,
   type ComputerUseUiaListResult,
+  type ComputerUseUiaWaitResult,
+  type ComputerUseUiaWmResult,
+  type ComputerUseWinActResult,
   type ComputerUseWindowListResult,
   type ComputerUseWindowShotResult,
   type SandboxState,
@@ -57,9 +63,15 @@ import type { ProbeDeps } from "./capability.ts";
 import {
   fetchGuestScreenshot,
   fetchGuestShot,
+  fetchGuestClipboard,
+  fetchGuestDialog,
   fetchGuestUiaAct,
+  fetchGuestUiaFind,
   fetchGuestUiaList,
+  fetchGuestUiaWait,
+  fetchGuestUiaWm,
   fetchGuestWindowList,
+  fetchGuestWinAct,
   fetchGuestWindowShot,
   GuestCommandRejected,
   pingGuest,
@@ -849,6 +861,12 @@ export class SandboxController {
       return { ok: true, settled: true };
     }
     const generation = this.generation;
+    // 启动时那次 rememberCliInstance 可能刚好撞上 CLI 不可用 / list 抖动（它只在恰好一只时记）。
+    // 停止前再试一次：沙箱是单实例，启动前已确认 list 为空，现在唯一那只就是我们的。
+    // 仍拿不到就保持 null，后面的进程收尾链照旧（绝不按镜像名猜）。
+    if (this.state === "running" && this.cliInstanceId === null) {
+      await this.rememberCliInstance();
+    }
     // CLI（24H2+）优先：`wsb stop <我们记录的 id>` 是唯一能区分「我们这只 / 用户另一只」的
     // 停止方式。失败不挡住后面的收尾链——**收尾的确定性仍由原有的退出证据保证**。
     const cliId = this.cliInstanceId;
@@ -1053,11 +1071,169 @@ export class SandboxController {
    * 超时 / 响应畸形（`GuestCommandRejected` 之外）**不带档位**：跨进程 UIA 调用可能已经
    * 落下去，只是回执没回来，断言 `refused` 会让模型放心重试一个其实已经生效的动作。
    */
-  private rejectedUiaAct(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery } {
+  private rejectedUiaAct(cause: unknown): {
+    ok: false;
+    error: string;
+    delivery?: ComputerUseDelivery;
+    errorCode?: string;
+  } {
     if (cause instanceof GuestCommandRejected) {
-      return { ok: false, error: cause.message, delivery: cause.delivery ?? "refused" };
+      return {
+        ok: false,
+        error: cause.message,
+        delivery: cause.delivery ?? "refused",
+        ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
+      };
     }
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+
+  /** 虚拟列表按属性定位（桥 0.18.0 的 uia-find）。只读、不抢焦点。 */
+  async uiaFind(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    property: "name" | "automationId" | "controlType" | "className";
+    value: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaFindResult> {
+    const gate = this.notRunning("uiaAct");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { property: options.property, value: options.value };
+    if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
+    if (options.title !== undefined && options.title.trim() !== "") fields["title"] = options.title.trim();
+    if (options.ref !== undefined) fields["ref"] = options.ref;
+    if (options.name !== undefined && options.name !== "") fields["name"] = options.name;
+    if (options.timeoutMs !== undefined) fields["timeoutMs"] = options.timeoutMs;
+    try {
+      const reply = await fetchGuestUiaFind(this.outDir(), fields);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 条件等待（桥 0.18.0 的 uia-wait）：只读、不抢焦点。 */
+  async uiaWait(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    condition: "exists" | "value" | "checked" | "expanded" | "selected" | "range";
+    value?: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaWaitResult> {
+    const gate = this.notRunning("uiaAct");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { condition: options.condition };
+    if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
+    if (options.title !== undefined && options.title.trim() !== "") fields["title"] = options.title.trim();
+    if (options.ref !== undefined) fields["ref"] = options.ref;
+    if (options.name !== undefined && options.name !== "") fields["name"] = options.name;
+    if (options.value !== undefined) fields["value"] = options.value;
+    if (options.timeoutMs !== undefined) fields["timeoutMs"] = options.timeoutMs;
+    try {
+      const reply = await fetchGuestUiaWait(this.outDir(), fields, this.deps.guestTimeoutMs);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 会话内 PostMessage（桥 0.18.0 的 wm-act）：不抢前台。 */
+  async uiaWm(options: {
+    hwnd?: number;
+    title?: string;
+    ref?: string;
+    name?: string;
+    perform: "type" | "click";
+    text?: string;
+    timeoutMs?: number;
+  }): Promise<ComputerUseUiaWmResult> {
+    const gate = this.notRunning("uiaAct");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { action: options.perform };
+    if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
+    if (options.title !== undefined && options.title.trim() !== "") fields["title"] = options.title.trim();
+    if (options.ref !== undefined) fields["ref"] = options.ref;
+    if (options.name !== undefined && options.name !== "") fields["name"] = options.name;
+    if (options.text !== undefined) fields["text"] = options.text;
+    if (options.timeoutMs !== undefined) fields["timeoutMs"] = options.timeoutMs;
+    fields["allowExe"] = await this.guestAllowExe();
+    try {
+      const reply = await fetchGuestUiaWm(this.outDir(), fields, this.deps.guestTimeoutMs);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 窗口动作（桥 0.18.0 的 win-act）：会移动前台，所以走桌面租约（dispatch 层已排）。 */
+  async winAct(options: {
+    hwnd?: number;
+    title?: string;
+    perform: "activate" | "minimize" | "maximize" | "restore" | "close";
+  }): Promise<ComputerUseWinActResult> {
+    const gate = this.notRunning("pixels");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { action: options.perform };
+    if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
+    if (options.title !== undefined && options.title.trim() !== "") fields["title"] = options.title.trim();
+    try {
+      const reply = await fetchGuestWinAct(this.outDir(), fields, this.deps.guestTimeoutMs);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 文件对话框助手（桥 0.18.0 的 dialog）。 */
+  async dialog(options: {
+    perform: "fill" | "accept" | "cancel";
+    path?: string;
+  }): Promise<ComputerUseDialogResult> {
+    const gate = this.notRunning("pixels");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { action: options.perform };
+    if (options.path !== undefined) fields["path"] = options.path;
+    try {
+      const reply = await fetchGuestDialog(this.outDir(), fields, this.deps.guestTimeoutMs);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 剪贴板（桥 0.18.0 的 clipboard）：allow=false 时**不下发命令**，直接拒绝。 */
+  async clipboard(options: {
+    perform: "read" | "write";
+    text?: string;
+    allow: boolean;
+  }): Promise<ComputerUseClipboardResult> {
+    if (!options.allow) {
+      return {
+        ok: false,
+        error:
+          "剪贴板共享在设置里是关闭的——不会读也不会写沙箱剪贴板。需要传文件请用 sandbox_upload，" +
+          "需要用户复制内容请让用户在沙箱里自己操作。",
+      };
+    }
+    const gate = this.notRunning("pixels");
+    if (gate !== null) return gate;
+    const fields: Record<string, unknown> = { action: options.perform, allowClipboard: true };
+    if (options.text !== undefined) fields["text"] = options.text;
+    try {
+      const reply = await fetchGuestClipboard(this.outDir(), fields, this.deps.guestTimeoutMs);
+      return { ok: true, ...reply };
+    } catch (cause: unknown) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    }
+  }
+
+  /** 设置里是否允许共享剪贴板（WSB 的 ClipboardRedirection）。 */
+  async clipboardAllowed(): Promise<boolean> {
+    return await this.allowClipboard();
   }
 
   /**
@@ -1667,6 +1843,15 @@ export class SandboxController {
     if (this.state === "running") {
       this.clearTimers();
       this.cleanup();
+      if (this.canObserveSandboxProcesses() && this.newSandboxPids().length > 0) {
+        // 新架构：exit 的这个 child 只是启动器。Server / RemoteSession / vmwp / vmmem 还在，
+        // 直接宣布 off 就是「UI 未启动、VM 仍在吃 2~3GB」。转入收尾链，由进程差集确认退出。
+        this.log("启动器退出但沙箱进程仍在，转入收尾链（不能把启动器退出当成 VM 已退出）");
+        this.stopRequestedWhileStarting = false;
+        this.transition("stopping");
+        this.startStopChain(generation);
+        return;
+      }
       this.transition("off");
     }
     // error：failLocal 已经清理并宣布过，不重复

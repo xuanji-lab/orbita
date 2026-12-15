@@ -36,11 +36,17 @@ import {
   parseComputerUseEvidence,
   type ComputerUseCaptureInfo,
   type ComputerUseDelivery,
+  type ComputerUseClipboardReply,
+  type ComputerUseDialogReply,
   type ComputerUseUiaActReply,
   type ComputerUseUiaAction,
+  type ComputerUseUiaFindReply,
   type ComputerUseUiaItem,
   type ComputerUseUiaListReply,
   type ComputerUseUiaRemovedItem,
+  type ComputerUseUiaWaitReply,
+  type ComputerUseUiaWmReply,
+  type ComputerUseWinActReply,
   type ComputerUseWindowInfo,
   type GuestTcpChannel,
 } from "../../shared/computer-use.ts";
@@ -92,13 +98,20 @@ export interface GuestWindowShot {
 function captureFrom(resp: Record<string, unknown>): ComputerUseCaptureInfo | undefined {
   const maskedRegions = resp.maskedRegions;
   if (typeof maskedRegions !== "number" || !Number.isFinite(maskedRegions) || maskedRegions < 0) return undefined;
-  return {
+  const capture: ComputerUseCaptureInfo = {
     maskedRegions: Math.round(maskedRegions),
     maskListed: resp.maskListed === true,
     maskStale: resp.maskStale === true,
     maskCacheAgeMs: numberOr(resp.maskCacheAgeMs, -1),
     userTyping: resp.userTyping === true,
   };
+  // 0.18.0 的三个字段：老桥没有就保持 undefined（不是 false——「不知道」与「没降级」是两件事）。
+  if (typeof resp.maskEnumerated === "boolean") capture.maskEnumerated = resp.maskEnumerated;
+  if (typeof resp.maskDurationMs === "number" && Number.isFinite(resp.maskDurationMs) && resp.maskDurationMs >= 0) {
+    capture.maskDurationMs = Math.round(resp.maskDurationMs);
+  }
+  if (typeof resp.maskFallback === "boolean") capture.maskFallback = resp.maskFallback;
+  return capture;
 }
 
 /**
@@ -261,6 +274,43 @@ export async function fetchGuestUiaList(
       // 把它当 true 只会让模型对一个其实没遮的窗口说「密码框已遮」。
       isPassword: row.isPassword === true,
     };
+    // 第二批状态（桥 0.18.0，P0-2）：老桥没有就不写这几个可选字段。
+    if (typeof row.value === "string") item.value = row.value;
+    if (row.valueMasked === true) {
+      item.valueMasked = true;
+      if (typeof row.valueLength === "number" && row.valueLength >= 0) item.valueLength = row.valueLength;
+    }
+    if (typeof row.readOnly === "boolean") item.readOnly = row.readOnly;
+    if (row.toggleState === "off" || row.toggleState === "on" || row.toggleState === "indeterminate") {
+      item.toggleState = row.toggleState;
+    }
+    if (
+      row.expandState === "collapsed" ||
+      row.expandState === "expanded" ||
+      row.expandState === "partial" ||
+      row.expandState === "leaf"
+    ) {
+      item.expandState = row.expandState;
+    }
+    if (typeof row.selected === "boolean") item.selected = row.selected;
+    const rangeRaw = row.range;
+    if (typeof rangeRaw === "object" && rangeRaw !== null) {
+      const range = rangeRaw as Record<string, unknown>;
+      if (
+        typeof range.value === "number" &&
+        typeof range.min === "number" &&
+        typeof range.max === "number"
+      ) {
+        item.range = { value: range.value, min: range.min, max: range.max };
+      }
+    }
+    if (
+      row.windowVisualState === "normal" ||
+      row.windowVisualState === "maximized" ||
+      row.windowVisualState === "minimized"
+    ) {
+      item.windowVisualState = row.windowVisualState;
+    }
     if (row.change === "added" || row.change === "changed") {
       item.change = row.change;
       const changedRaw = row.changed;
@@ -315,7 +365,25 @@ const UIA_REF_TOKEN = /^g[1-9][0-9]*:r[1-9][0-9]*$/;
 
 /** uia-act 的三个动作（与契约 ComputerUseUiaAction 同一份；桥里有一份必须逐字一致的名字）。
  *  focus 已删除（桥 0.11.0）：它动的是桌面级键盘焦点，不再是一个合法动作。 */
-const UIA_ACTIONS: readonly string[] = ["invoke", "setValue", "selection"];
+const UIA_ACTIONS: readonly string[] = [
+  "invoke",
+  "setValue",
+  "selection",
+  "select",
+  "deselect",
+  "addToSelection",
+  "toggle",
+  "expand",
+  "collapse",
+  "rangeValue",
+  "scroll",
+  "scrollIntoView",
+  "realize",
+  "windowMinimize",
+  "windowMaximize",
+  "windowRestore",
+  "windowClose",
+];
 
 /**
  * uia-act：对一个控件执行 UIA 模式（桥 0.10.0）。
@@ -360,6 +428,173 @@ export async function fetchGuestUiaAct(
   if (delivery !== undefined) reply.delivery = delivery;
   const readback = parseComputerUseEvidence(resp.evidence);
   if (readback !== undefined) reply.evidence = readback;
+  return reply;
+}
+
+/**
+ * uia-wait（桥 0.18.0，P0-2）：条件轮询。到点没命中是正常回执（matched:false），不是错误。
+ * state 的形状由桥决定，原样透传（模型读得懂 exists / toggleState / range）。
+ */
+export async function fetchGuestUiaWait(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = computerUseGuestTimeoutMs(computerUseGuestCommands.uiaWait),
+): Promise<ComputerUseUiaWaitReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.uiaWait, fields, timeoutMs);
+  const hwnd = resp.hwnd;
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  const condition = stringOr(resp.condition, "");
+  if (condition === "") throw new Error(cuTexts().bridgeUiaActAction);
+  const stateRaw = resp.state;
+  const state =
+    typeof stateRaw === "object" && stateRaw !== null ? (stateRaw as Record<string, unknown>) : {};
+  return {
+    hwnd,
+    condition,
+    matched: resp.matched === true,
+    timedOut: resp.timedOut === true,
+    polls: Math.max(0, Math.round(numberOr(resp.polls, 0))),
+    elapsedMs: Math.max(0, Math.round(numberOr(resp.elapsedMs, 0))),
+    state,
+  };
+}
+
+/**
+ * uia-wm（桥 0.18.0，P0-4）：会话内 PostMessage。回执字段按动作带（type 有 posted/expected，
+ * click 有 x/y/clientX/clientY）；这里只验共同字段，其余可选。
+ */
+export async function fetchGuestUiaWm(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = computerUseGuestTimeoutMs(computerUseGuestCommands.wmAct),
+): Promise<ComputerUseUiaWmReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.wmAct, fields, timeoutMs);
+  const hwnd = resp.hwnd;
+  const action = resp.action;
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  if (action !== "type" && action !== "click") throw new Error(cuTexts().bridgeUiaActAction);
+  const reply: ComputerUseUiaWmReply = {
+    hwnd,
+    action,
+    targetHwnd: numberOr(resp.targetHwnd, 0),
+    name: stringOr(resp.name, ""),
+    controlType: stringOr(resp.controlType, ""),
+    elapsedMs: numberOr(resp.elapsedMs, 0),
+  };
+  if (typeof resp.posted === "number") reply.posted = resp.posted;
+  if (typeof resp.expected === "number") reply.expected = resp.expected;
+  if (typeof resp.x === "number") reply.x = resp.x;
+  if (typeof resp.y === "number") reply.y = resp.y;
+  if (typeof resp.clientX === "number") reply.clientX = resp.clientX;
+  if (typeof resp.clientY === "number") reply.clientY = resp.clientY;
+  if (typeof resp.strategy === "string" && resp.strategy !== "") reply.strategy = resp.strategy;
+  if (typeof resp.invoked === "boolean") reply.invoked = resp.invoked;
+  if (typeof resp.delivered === "boolean") reply.delivered = resp.delivered;
+  if (typeof resp.verified === "boolean") reply.verified = resp.verified;
+  if (typeof resp.readbackSource === "string" && resp.readbackSource !== "") reply.readbackSource = resp.readbackSource;
+  const delivery = parseComputerUseDelivery(resp.delivery);
+  if (delivery !== undefined) reply.delivery = delivery;
+  const evidence = parseComputerUseEvidence(resp.evidence);
+  if (evidence !== undefined) reply.evidence = evidence;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
+  return reply;
+}
+
+/** win-act（桥 0.18.0，P0-6）：窗口动作 + 新窗口检测 */
+export async function fetchGuestWinAct(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = GUEST_COMMAND_TIMEOUT_MS,
+): Promise<ComputerUseWinActReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.winAct, fields, timeoutMs);
+  const hwnd = resp.hwnd;
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  const newWindows: string[] = [];
+  if (Array.isArray(resp.newWindows)) {
+    for (const title of resp.newWindows) {
+      if (typeof title === "string" && title !== "") newWindows.push(title);
+    }
+  }
+  const reply: ComputerUseWinActReply = {
+    action: stringOr(resp.action, ""),
+    hwnd,
+    title: stringOr(resp.title, ""),
+    newWindows,
+    newWindowCount: Math.max(0, Math.round(numberOr(resp.newWindowCount, newWindows.length))),
+  };
+  if (typeof resp.activated === "boolean") reply.activated = resp.activated;
+  if (typeof resp.frontHwnd === "number") reply.frontHwnd = resp.frontHwnd;
+  if (typeof resp.closed === "boolean") reply.closed = resp.closed;
+  if (typeof resp.applied === "boolean") reply.applied = resp.applied;
+  if (typeof resp.minimized === "boolean") reply.minimized = resp.minimized;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
+  return reply;
+}
+
+/** dialog（桥 0.18.0，P0-6）：文件对话框填路径 / 确认 / 取消 */
+export async function fetchGuestDialog(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = GUEST_COMMAND_TIMEOUT_MS,
+): Promise<ComputerUseDialogReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.dialog, fields, timeoutMs);
+  const kind = resp.dialogKind;
+  const reply: ComputerUseDialogReply = {
+    action: stringOr(resp.action, "fill") as ComputerUseDialogReply["action"],
+    dialogKind: kind === "open" || kind === "save" || kind === "folder" ? kind : "unknown",
+    title: stringOr(resp.title, ""),
+  };
+  if (typeof resp.pathSet === "boolean") reply.pathSet = resp.pathSet;
+  if (typeof resp.closed === "boolean") reply.closed = resp.closed;
+  if (typeof resp.readback === "string") reply.readback = resp.readback;
+  if (typeof resp.strategy === "string" && resp.strategy !== "") reply.strategy = resp.strategy;
+  if (typeof resp.cleaned === "boolean") reply.cleaned = resp.cleaned;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
+  return reply;
+}
+
+/** clipboard（桥 0.18.0，P0-6）：只有设置里开了共享才下发 */
+export async function fetchGuestClipboard(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = GUEST_COMMAND_TIMEOUT_MS,
+): Promise<ComputerUseClipboardReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.clipboard, fields, timeoutMs);
+  const action = resp.action === "write" ? "write" : "read";
+  const reply: ComputerUseClipboardReply = { action };
+  if (typeof resp.hasText === "boolean") reply.hasText = resp.hasText;
+  if (typeof resp.truncated === "boolean") reply.truncated = resp.truncated;
+  if (typeof resp.length === "number") reply.length = resp.length;
+  if (typeof resp.text === "string") reply.text = resp.text;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
+  return reply;
+}
+
+/** uia-find（桥 0.18.0，P0-3）：虚拟列表按属性定位 + ScrollIntoView，回执不带 ref。 */
+export async function fetchGuestUiaFind(
+  outDir: string,
+  fields: Record<string, unknown>,
+  timeoutMs: number = computerUseGuestTimeoutMs(computerUseGuestCommands.uiaFind),
+): Promise<ComputerUseUiaFindReply> {
+  const resp = await sendGuestCommand(outDir, computerUseGuestCommands.uiaFind, fields, timeoutMs);
+  const hwnd = resp.hwnd;
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  const reply: ComputerUseUiaFindReply = {
+    hwnd,
+    found: resp.found === true,
+    property: stringOr(resp.property, ""),
+    value: stringOr(resp.value, ""),
+    elapsedMs: numberOr(resp.elapsedMs, 0),
+  };
+  if (typeof resp.name === "string") reply.name = resp.name;
+  if (typeof resp.controlType === "string") reply.controlType = resp.controlType;
+  if (typeof resp.stableId === "string") reply.stableId = resp.stableId;
+  if (typeof resp.x === "number") reply.x = resp.x;
+  if (typeof resp.y === "number") reply.y = resp.y;
+  if (typeof resp.w === "number") reply.w = resp.w;
+  if (typeof resp.h === "number") reply.h = resp.h;
+  if (typeof resp.scrolledIntoView === "boolean") reply.scrolledIntoView = resp.scrolledIntoView;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
   return reply;
 }
 

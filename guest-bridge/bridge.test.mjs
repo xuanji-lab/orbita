@@ -977,7 +977,10 @@ test("像素输入回执：成功=dispatched、失败=failed，且 ok 保留（�
   // 四条命令的成功路径都接上它（而不是各写各的 ok:true）。
   // click / scroll 带准入字段（DispatchedReceipt(suffix, admit)），type / key 没有目标坐标。
   const dispatchedCalls = src.match(/return DispatchedReceipt\([^)]*\);/g) ?? [];
-  assert.equal(dispatchedCalls.length, 4, "click / type / key / scroll 各一处");
+  // click 自 0.18.0 起自己拼回执（要带 ROI diff 的 changed 字段），所以走 DispatchedReceipt 的是 3 处
+  assert.equal(dispatchedCalls.length, 3, "type / key / scroll 各一处；click 带 ROI diff 自己拼");
+  // click 的 dispatched 回执必须把画面结论（changed / unchanged / uncertain）带上
+  assert.match(src, /Perception\.DeltaFields\(delta\)/);
   // 本刀不产出 applied：留了位置但不能凭空声称生效（注释里提到不算，回执字面量才算）
   assert.equal(src.includes('\\"delivery\\":\\"applied\\"'), false, "applied 这一档留空位，不在桥里凭空写出来");
 
@@ -1082,8 +1085,15 @@ test("密码框三车道拒绝在源码里都接上了（CDP 先于 clear / UIA 
   const uia = fs.readFileSync(path.join(scriptDir, "Uia.cs"), "utf8");
   assert.ok(uia.includes("SlotGetFocusedElement"), "焦点控件走 IUIAutomation.GetFocusedElement（槽 8）");
   assert.ok(uia.includes("PasswordState("), "焦点判定要收成可自测的三档纯函数");
+  // 只看 uia-act 的执行体（BuildActJson）：0.18.0 起文件对话框也用了 SetValueFn，
+  // 全文首现顺序不再代表「uia-act 先判密码再写」。
+  const actBody = uia.slice(
+    uia.indexOf("private static string BuildActJson"),
+    uia.indexOf("private static IntPtr FindByName"),
+  );
   assert.ok(
-    uia.indexOf("ReadIsPassword(target)") < uia.indexOf("Slot<SetValueFn>"),
+    actBody.indexOf("ReadIsPassword(target)") >= 0 &&
+      actBody.indexOf("ReadIsPassword(target)") < actBody.indexOf("Slot<SetValueFn>"),
     "UIA setValue 必须在真正写入之前判 IsPassword",
   );
   assert.ok(uia.includes('\\"errorCode\\":\\"password-field\\"'), "UIA 拒绝也要带同一个 errorCode");

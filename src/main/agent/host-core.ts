@@ -630,7 +630,11 @@ export class AgentHostCore {
       requestId,
       ...(outcome.ok
         ? { ok: true as const, text: outcome.text, ...(outcome.shot === undefined ? {} : { shot: outcome.shot }) }
-        : { ok: false as const, error: outcome.error }),
+        : {
+            ok: false as const,
+            error: outcome.error,
+            ...(outcome.errorCode === undefined ? {} : { errorCode: outcome.errorCode }),
+          }),
     } satisfies AgentCommand);
   }
 

@@ -506,6 +506,17 @@ internal static class WinShot
         }
         List<MaskCacheEntry> entries = new List<MaskCacheEntry>();
         int hidden = 0;
+        // 0.18.0：出图前统一 EnsureFresh（缓存缺失 / 过期时轻量枚举）——与整桌面截图同一条纪律。
+        Uia.MaskRefreshResult refresh = Uia.EnsureMaskFresh(hwnd.ToInt64(), 400);
+        if (refresh.Attempted && !refresh.Succeeded)
+        {
+            // fail-closed：枚举超时 / 失败 → 整个窗口图像涂黑（坐标取整张图）。
+            MaskPlan fallback = Mask.FallbackPlan(width, height, originX, originY,
+                new MaskRect(originX, originY, width, height));
+            fallback.DurationMs = refresh.DurationMs;
+            Program.Log("win-shot：遮罩枚举超时 / 失败（" + refresh.DurationMs + "ms），降级涂黑整个窗口");
+            return fallback;
+        }
         MaskCacheEntry entry;
         if (PasswordRects.TryGet(hwnd.ToInt64(), InputHook.NowTick(), out entry))
         {
@@ -517,6 +528,8 @@ internal static class WinShot
         }
         MaskPlan plan = Mask.Plan(width, height, originX, originY, entries, Mask.CacheMaxAgeMs);
         plan.Hidden = hidden;
+        plan.Enumerated = refresh.Attempted;
+        plan.DurationMs = refresh.DurationMs;
         return plan;
     }
 

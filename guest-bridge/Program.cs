@@ -60,6 +60,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -386,6 +387,7 @@ internal static class Program
             // 浏览器截图遮罩的纯函数自测（选择器 / 注入脚本 / 帧树与上下文挑选 / 回执字段）。
             // **不启 Edge、不碰桌面**：这里验的是「注入什么、命中哪些、怎么报」。
             if (args[i] == "--selftest-shotmask") return ShotMask.RunSelfTest();
+            if (args[i] == "--selftest-perception") return Perception.RunSelfTest();
             // 像素注入的 partial 规划自测（哪几个按下事件卡住了 / 补发顺序 / 文案条数上限）。
             // **纯函数：不调 SendInput、不碰桌面**——在宿主上真注入是红线。
             if (args[i] == "--selftest-input") return RunInputSelfTest();
@@ -1549,6 +1551,11 @@ internal static class Program
         // 0.11.0 起 uia-act 只接受 invoke / setValue / selection（focus 已删，它动桌面级焦点）。
         if (command == "uia-list") return Uia.ExecuteList(raw);
         if (command == "uia-act") return Uia.ExecuteAct(raw);
+        // 条件等待（0.18.0，P0-2）：按 exists / value / checked / expanded / selected / range
+        // 轮询到命中或到点；超时回最后状态，不把「没等到」算成命令失败。
+        if (command == "uia-wait") return Uia.ExecuteWait(raw);
+        // 虚拟列表按属性找第 N 项（0.18.0，P0-3）：ItemContainerPattern + ScrollIntoView。
+        if (command == "uia-find") return Uia.ExecuteFind(raw);
         // 会话内 PostMessage 车道（P2 / L2b）：UIA 有元素但没有模式时，把字符/鼠标消息直接投给那个 HWND。
         // 这一条**必须由桥发**：宿主跨会话 PostMessage = ERROR_ACCESS_DENIED，而会话里的
         // SendInput 返回成功却毫无效果（RDP 形态，光标冻在 0,0）。
@@ -1566,6 +1573,10 @@ internal static class Program
         // 关沙箱的首选路径（0.13.0）：guest 自己关机 → VM 停 → 窗口消失。不碰 UI、不需要确认框
         if (command == "shutdown") return ExecuteShutdown();
         if (command == "screenshot-stats") return ExecuteScreenshotStats(raw);
+        // 感知与动作补全（0.18.0，P0-5 / P0-6）：像素 diff 预检、窗口动作、文件对话框、剪贴板
+        if (command == "win-act") return Perception.ExecuteWinAct(raw);
+        if (command == "dialog") return Perception.ExecuteDialog(raw);
+        if (command == "clipboard") return Perception.ExecuteClipboard(raw);
         // CDP 浏览器通道（PR3）：一条语义命令 = 一次文件往返，内部可以有多条 CDP 消息。
         // 实现在 Cdp.cs；0.6.0 起一个会话一个实例；**0.7.0 起交给该会话自己的 worker 子进程**
         //（WorkerHost.cs 按 session 字段路由，不传就是 default，与改动前同一份行为）。
@@ -2086,6 +2097,12 @@ internal static class Program
             // 放在 dryRun 之后：dryRun 不注入，没有任何理由让它等。
             InputHook.GateResult gate = InputHook.GateForPixelAction("click");
             if (!gate.Allowed) return gate.GiveUpJson;
+            string blocked = PixelPrecheckRefusal(Admission.JsonFields(admit));
+            if (blocked != null) return blocked;
+            // 点击前的 ROI（P0-5）：只取点击点周围一小块，出图后与点击后的稳定帧比较。
+            int roiW;
+            int roiH;
+            byte[] roiBefore = Perception.CaptureRoi(x, y, out roiW, out roiH);
             List<INPUT> inputs = new List<INPUT>();
             inputs.Add(MoveInput(x, y));
             int presses = dbl ? 2 : 1;
@@ -2116,8 +2133,13 @@ internal static class Program
                     Admission.JsonFields(admit));
             }
             if (IsPixelCancelled(key)) return CancelledReceipt();
-            Log("点击 (" + x + ", " + y + ") " + button + (dbl ? " ×2" : ""));
-            return DispatchedReceipt(gate.ReplySuffix, admit);
+            // 稳定帧 + ROI diff（P0-5）：changed / unchanged / uncertain 三档，不冒充「已生效」。
+            PixelDelta delta = Perception.SettleAndDiff(x, y, roiBefore, roiW, roiH);
+            Log("点击 (" + x + ", " + y + ") " + button + (dbl ? " ×2" : "") + " → 画面 " + delta.Changed
+                + "（ratio " + delta.Ratio.ToString("0.0000", CultureInfo.InvariantCulture)
+                + "，stable=" + delta.Stable + "）");
+            return "{\"ok\":true,\"delivery\":\"dispatched\"" + Admission.JsonFields(admit)
+                + Perception.DeltaFields(delta) + gate.ReplySuffix + "}";
         }
         catch (Exception ex)
         {
@@ -2159,6 +2181,8 @@ internal static class Program
                 Log("像素输入：无法判定焦点是否为密码框（passwordStateUnknown），按原行为继续注入");
             InputHook.GateResult gate = InputHook.GateForPixelAction("type");
             if (!gate.Allowed) return gate.GiveUpJson;
+            string blocked = PixelPrecheckRefusal(null);
+            if (blocked != null) return blocked;
             int at = 0;
             // 请求的事件数按**整条命令**算（每个字符一对 down/up）：分批只是发送方式，
             // 不能因为只试了第一批就把「差几个事件」说小。
@@ -2255,6 +2279,8 @@ internal static class Program
             if (IsPixelCancelled(key)) return CancelledReceipt();
             InputHook.GateResult gate = InputHook.GateForPixelAction("key");
             if (!gate.Allowed) return gate.GiveUpJson;
+            string blocked = PixelPrecheckRefusal(null);
+            if (blocked != null) return blocked;
             ushort main = vks[vks.Count - 1];
             List<INPUT> inputs = new List<INPUT>();
             for (int i = 0; i < vks.Count - 1; i++) inputs.Add(KeyInput(vks[i], 0, 0));
@@ -2324,6 +2350,8 @@ internal static class Program
             if (IsPixelCancelled(key)) return CancelledReceipt();
             InputHook.GateResult gate = InputHook.GateForPixelAction("scroll");
             if (!gate.Allowed) return gate.GiveUpJson;
+            string blocked = PixelPrecheckRefusal(Admission.JsonFields(admit));
+            if (blocked != null) return blocked;
             int wheelData = -deltaY * WHEEL_DELTA;
             INPUT[] inputs = new INPUT[2];
             inputs[0] = MoveInput(x, y);
@@ -2369,6 +2397,19 @@ internal static class Program
      * `suffix` 是其它可选项的 JSON 片段（让路的 yielded / waitedMs，可能为空串）——
      * 四个调用点各拼各的，回执形状只有这一个出口。
      */
+    /**
+     * 像素注入前的安全预检（P0-5）：安全桌面 / 跨会话 / 完整性级别。
+     * 回 null = 可以注入；否则回一条 refused 回执（**不回传屏幕内容**）。
+     */
+    private static string PixelPrecheckRefusal(string admitJson)
+    {
+        string blocked = Perception.InjectionPrecheck();
+        if (blocked == null) return null;
+        Log("像素注入预检拒绝：" + blocked);
+        return "{\"ok\":false,\"delivery\":\"refused\",\"errorCode\":\"precheck\",\"error\":"
+            + JsonQuote(blocked) + (admitJson == null ? "" : admitJson) + "}";
+    }
+
     private static string DispatchedReceipt(string suffix)
     {
         return "{\"ok\":true,\"delivery\":\"dispatched\"" + suffix + "}";
@@ -4433,10 +4474,12 @@ internal static class Program
             }
             finally { g.Dispose(); }
 
-            // 密码框遮罩（0.12.0）：**在出图之前、在缩放之前**涂黑。
-            // 矩形来自最近一次 uia-list（Mask.PasswordRects），这里是纯查表 + 裁剪，不遍历控件树。
-            // 整桌面截图的图像原点 = 屏幕原点 (0,0)，所以只做平移（0,0）；坐标系与 DPI 关系见 Mask.cs 文件头。
-            // 任何窗口的清单都能遮：屏幕是同一块，谁的密码框落在图里都得遮（宁可多遮，不可漏遮）。
+            // 密码框遮罩（0.12.0；0.18.0 起出图前统一 EnsureFresh）。
+            // 矩形优先来自缓存（uia-list 记下的），缓存缺失 / 过期时先跑一次**轻量枚举**
+            // （PropertyCondition 只找密码框，400ms 预算）；枚举超时 / 失败就 fail-closed
+            // 降级：前台窗口客户区整块涂黑。普通无密码桌面枚举成功、0 个密码框，不会降级。
+            long foreground = Mask.ForegroundHwnd();
+            Uia.MaskRefreshResult refresh = Uia.EnsureMaskFresh(foreground, 400);
             // 两道闸（都在 Mask.VisiblePart 里，纯函数 + 注入的可见性判定）：
             //   ① 页面已换（窗口标题与记清单时不同）→ 旧矩形不能用了；
             //   ② 矩形中心那一点现在不属于那个窗口（被别的窗口盖住 / 窗口最小化了）→ 不涂。
@@ -4450,8 +4493,20 @@ internal static class Program
                 entries.Add(Mask.VisiblePart(all[i], MaskWindowTitle(all[i].Hwnd), MaskPointStillOnWindow, out dropped));
                 hidden += dropped;
             }
-            mask = Mask.Plan(nativeW, nativeH, 0, 0, entries, Mask.CacheMaxAgeMs);
-            mask.Hidden = hidden;
+            if (refresh.Attempted && !refresh.Succeeded)
+            {
+                // fail-closed：证明不了「屏幕上没有明文密码」→ 整块前台客户区涂黑。
+                mask = Mask.FallbackPlan(nativeW, nativeH, 0, 0, Mask.ForegroundClientRect());
+                mask.DurationMs = refresh.DurationMs;
+                Log("截图：遮罩枚举超时 / 失败（" + refresh.DurationMs + "ms），降级涂黑前台客户区");
+            }
+            else
+            {
+                mask = Mask.Plan(nativeW, nativeH, 0, 0, entries, Mask.CacheMaxAgeMs);
+                mask.Hidden = hidden;
+                mask.Enumerated = refresh.Attempted;
+                mask.DurationMs = refresh.DurationMs;
+            }
             Mask.Paint(full, mask.Rects);
 
             // 缩放规则与窗口截图（win-shot）共用一份纯函数：两处算出不同的图宽，
