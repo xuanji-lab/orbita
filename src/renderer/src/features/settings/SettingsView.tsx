@@ -23,8 +23,8 @@ import type {
 } from "@shared/browser";
 import type { Workspace } from "@shared/workspace";
 import type { DoubaoVoiceConfig, ElevenlabsVoiceConfig, StepfunVoiceConfig, VoiceFailure, DictationProvider, DictationSelection } from "@shared/voice";
-import type { ComputerUseBackendChoice, ComputerUseLeaseStatus, ComputerUseProbeResult, EmergencyStopStatus, SandboxStatus, WslState } from "@shared/computer-use";
-import { COMPUTER_USE_BROWSER_CHOICES, computerUseBackendChoices, type ComputerUseBrowser } from "@shared/computer-use";
+import type { ComputerUseBackend, ComputerUseBackendChoice, ComputerUseLeaseStatus, ComputerUseProbeResult, EmergencyStopStatus, MicrosandboxProbe, SandboxStatus, WslState } from "@shared/computer-use";
+import { COMPUTER_USE_BROWSER_CHOICES, type ComputerUseBrowser } from "@shared/computer-use";
 import type { ComputerUsePlatformSupport } from "@shared/computer-use-platform";
 import { playSpeech } from "../voice/speech-playback.ts";
 import { DICTATION_PROVIDERS } from "@shared/voice";
@@ -34,6 +34,8 @@ import {
   allowNetworkEnabled,
   allowNetworkPatch,
   allowNetworkRow,
+  backendBlockedStartText,
+  backendBlockedText,
   backendChoice,
   backendChoicesView,
   backendPatch,
@@ -41,14 +43,22 @@ import {
   browserLabel,
   browserPatch,
   computerUsePage,
+  fallbackBackendChoices,
+  microsandboxBlocksStart,
+  microsandboxProbeLines,
   probeBlocksStart,
   probeVisual,
   sandboxControl,
+  sandboxFeatureInfoFor,
+  sandboxFeatureLabelFor,
+  sandboxStateInfoFor,
   sandboxStatusPollMs,
   sameSandboxStatus,
   shotFromResult,
   shotMeta,
   statusVisual,
+  stopConfirmFor,
+  stoppingNoteFor,
   type ShotView,
 } from "./computer-use-view.ts";
 import { allShownTicked, importedFirst, setShown } from "./login-sites.ts";
@@ -2110,6 +2120,8 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   const [backends, setBackends] = useState<readonly ComputerUseBackendChoice[] | null>(null);
   /** 拉列表失败：不能静默成「一个后端都没有」——回退到默认两档并在行下说一句人话 */
   const [backendsError, setBackendsError] = useState(false);
+  /** microsandbox 的详细探测。undefined = 还没问过，null = 主进程没有这个后端 */
+  const [microProbe, setMicroProbe] = useState<MicrosandboxProbe | null | undefined>(undefined);
 
   // onStatus 返回退订函数，正好作 effect 的清理；
   // 挂载时再拉一次当前值——沙盒是应用级的，离开设置页再回来时组件重挂载，
@@ -2179,8 +2191,17 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
       })
       .catch(() => {
         if (!alive) return;
-        setBackends(computerUseBackendChoices(false));
         setBackendsError(true);
+        // 列表读不到的这次运行里，flag 开着的人也不能丢掉自己正在用的那一档：
+        // 问一次探测——只要不是 `feature-disabled`，就说明主进程认识 microsandbox。
+        void api.computerUse
+          .microsandboxProbe()
+          .then((probe) => {
+            if (alive) setBackends(fallbackBackendChoices(probe));
+          })
+          .catch(() => {
+            if (alive) setBackends(fallbackBackendChoices(null));
+          });
       });
     return () => {
       alive = false;
@@ -2201,6 +2222,28 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   /** 隔离后端：缺席 = Windows 沙箱（P2 是可选升级，不是默认路径） */
   const backend = backendChoice(props.settings);
   /**
+   * 选中 microsandbox 时问一次详细探测（平台 / WHP / msb / 模板）。切换后端会重新问：
+   * 用户可能刚把 msb.exe 放进目录，不想为此重启应用。
+   */
+  useEffect(() => {
+    if (backend !== "microsandbox") {
+      setMicroProbe(undefined);
+      return;
+    }
+    let alive = true;
+    setMicroProbe(undefined);
+    void api.computerUse
+      .microsandboxProbe()
+      .then((next) => {
+        if (alive) setMicroProbe(next);
+      })
+      .catch(() => {
+        if (alive) setMicroProbe(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [backend]);
   /**
    * 后端行要画的形态：主进程的列表 + 已存值。开关关而存的是 qemu 时不改写设置，
    * 而是把 qemu 画成「选中 + 锁住」，并给出警示与启动置灰的理由。
@@ -2225,9 +2268,15 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
    * 刚起就关还要等沙箱登入），以前这段时间什么字也没有，用户以为是卡住了、反复点。
    * 它不是错误，所以走 note 的普通样式，而不是 set-row-error。
    */
-  const stoppingNote = status.state === "stopping" ? t.computerUse.stoppingNote : null;
+  const stoppingNote = stoppingNoteFor(status.state, backend, t);
   /** 开发者后端没开时，启动置灰的原因行（与后端行下的警示同一件事，放在按钮旁边再说一次） */
-  const devBlockedNote = backendDevBlocked ? t.computerUse.backendDevBlockedStart : null;
+  const devBlockedNote = backendDevBlocked ? backendBlockedStartText(backend, t) : null;
+  /** microsandbox 探测不通过（或还没完成）：启动没有意义，把原因行放在按钮旁边 */
+  const microBlocked = microsandboxBlocksStart(backend, microProbe);
+  const microBlockedNote = microBlocked
+    ? microsandboxProbeLines(microProbe ?? null, t).join("；")
+    : null;
+  const microLines = microsandboxProbeLines(microProbe ?? null, t);
 
   const run = (action: "start" | "stop") => {
     setPending(action);
@@ -2248,11 +2297,11 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
 
   return (
     <div className="set-page">
-      <ProbeGroup result={probeResult} onResult={setProbeResult} />
+      <ProbeGroup result={probeResult} onResult={setProbeResult} backend={backend} />
       <SettingGroup label={t.computerUse.sandboxGroup}>
         <SettingRow
           name={t.computerUse.sandboxState}
-          info={t.computerUse.sandboxStateInfo}
+          info={sandboxStateInfoFor(backend, t)}
           note={
             errorLine !== null ? (
               <span role="alert" className="set-row-error">
@@ -2261,6 +2310,10 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             ) : devBlockedNote !== null ? (
               <span role="status" className="set-row-note">
                 {devBlockedNote}
+              </span>
+            ) : microBlockedNote !== null ? (
+              <span role="status" className="set-row-note">
+                {microBlockedNote}
               </span>
             ) : stoppingNote !== null ? (
               <span role="status" className="set-row-note">
@@ -2279,7 +2332,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               /* 第二段：说清代价，再给一次「仍然关闭」。取消是第一序选项（不染 accent），
                  破坏性动作才用 danger——与「清除浏览器数据」同一套行内确认。 */
               <>
-                <span className="set-row-hint">{t.computerUse.stopConfirm}</span>
+                <span className="set-row-hint">{stopConfirmFor(backend, t)}</span>
                 <PanelButton danger onClick={() => run("stop")}>
                   <Icon name="square" size={13} /> {t.computerUse.stopConfirmAction}
                 </PanelButton>
@@ -2289,13 +2342,32 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               <>
                 <PanelButton
                   onClick={() => run("start")}
-                  disabled={!control.canStart || probeBlocksStart(probeResult) || backendDevBlocked}
+                  disabled={!control.canStart || probeBlocksStart(probeResult) || backendDevBlocked || microBlocked}
                 >
                   <Icon name="play" size={13} /> {t.computerUse.start}
                 </PanelButton>
                 <PanelButton onClick={() => setConfirmStop(true)} disabled={!control.canStop}>
                   <Icon name="square" size={13} /> {t.computerUse.stop}
                 </PanelButton>
+                {backend === "microsandbox" && status.state === "running" && (
+                  <PanelButton
+                    onClick={() => {
+                      setActionError(null);
+                      void api.computerUse
+                        .openViewer()
+                        .then((result) => {
+                          if (!result.ok) setActionError(`${t.computerUse.microsandboxViewerFailed}${result.error}`);
+                        })
+                        .catch((cause: unknown) =>
+                          setActionError(
+                            `${t.computerUse.microsandboxViewerFailed}${cause instanceof Error ? cause.message : String(cause)}`,
+                          ),
+                        );
+                    }}
+                  >
+                    <Icon name="monitor" size={13} /> {t.computerUse.microsandboxViewer}
+                  </PanelButton>
+                )}
               </>
             )}
           </span>
@@ -2325,7 +2397,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             否则用户关掉开关、看到「已关」、而它照样联网——那就是设置骗人。 */}
         <SettingRow
           name={t.computerUse.allowNetwork}
-          info={networkRow.editable ? t.computerUse.allowNetworkInfo : t.computerUse.allowNetworkInfoLocked}
+          info={networkRow.editable ? t.computerUse.allowNetworkInfo : networkRow.info}
           below={
             <p className="cu-hint">
               {networkRow.editable ? t.computerUse.allowNetworkBelow : networkRow.reason}
@@ -2384,7 +2456,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               </p>
             ) : backendDevBlocked ? (
               <p className="set-row-error" role="alert">
-                {t.computerUse.backendDevBlocked}
+                {backendBlockedText(backend, t)}
               </p>
             ) : (
               <>
@@ -2407,7 +2479,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
                   option.locked
                     ? backendsError
                       ? t.computerUse.backendListFailed
-                      : t.computerUse.backendDevBlocked
+                      : backendBlockedText(backend, t)
                     : undefined
                 }
                 onClick={() => props.onChange(backendPatch(option.id))}
@@ -2418,6 +2490,35 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             ))}
           </span>
         </SettingRow>
+        {backend === "microsandbox" && (
+          <SettingRow
+            name={t.computerUse.microsandboxProbe}
+            info={t.computerUse.microsandboxProbeInfo}
+            below={<p className="cu-hint">{microLines.join("；")}</p>}
+          >
+            <span className="cu-state">
+              <Icon
+                name={microProbe !== undefined && microProbe?.ready === true ? "circle-check" : "triangle-alert"}
+                size={14}
+                style={{
+                  color:
+                    microProbe !== undefined && microProbe?.ready === true
+                      ? "var(--color-success)"
+                      : "var(--color-warning)",
+                }}
+              />
+              <span role="status">
+                {microProbe === undefined
+                  ? t.computerUse.microsandboxProbing
+                  : microProbe === null
+                    ? t.computerUse.microsandboxNotProbed
+                    : microProbe.ready
+                      ? t.computerUse.microsandboxReady
+                      : microLines[0] ?? t.computerUse.microsandboxNotProbed}
+              </span>
+            </span>
+          </SettingRow>
+        )}
       </SettingGroup>
       <LookGroup canScreenshot={control.canScreenshot} running={status.state === "running"} />
       <GuardGroup />
@@ -2515,7 +2616,12 @@ const WSL_VISUALS: Record<WslState, { icon: IconName }> = {
  * 能力检测：点按钮才查（全部只读，绝不代跑提权命令）；结果保留到下次检测。
  * 未就绪时逐条铺开主进程的 guidance（那边已组织成人话，这里只拆行）。
  */
-function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (result: ComputerUseProbeResult) => void }) {
+function ProbeGroup(props: {
+  result: ComputerUseProbeResult | null;
+  onResult: (result: ComputerUseProbeResult) => void;
+  /** 只是为了一句「为什么用沙箱」：microsandbox 的停止保留磁盘，与 WSB 不同 */
+  backend: ComputerUseBackend;
+}) {
   const t = useT();
   const [failed, setFailed] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -2558,7 +2664,11 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
 
   return (
     <SettingGroup label={t.computerUse.capabilityGroup}>
-      <SettingRow name={t.computerUse.sandboxFeature} info={t.computerUse.sandboxFeatureInfo} note={note}>
+      <SettingRow
+        name={sandboxFeatureLabelFor(props.backend, t)}
+        info={sandboxFeatureInfoFor(props.backend, t)}
+        note={note}
+      >
         <PanelButton onClick={run} disabled={probing}>
           <Icon name="shield-check" size={13} /> {t.computerUse.probe}
         </PanelButton>

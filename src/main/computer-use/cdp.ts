@@ -355,8 +355,11 @@ export class CdpSession {
    * 为什么由宿主搬而不是直接用 guest 路径：`DOM.setFileInputFiles` 能读 guest 里任意文件，
    * 桥的白名单只认 `C:\orbita-out\upload\`；宿主的映射目录就是那个目录，所以「拷进去」
    * 同时完成了白名单与「模型给的宿主任意路径」这两件事。文件名带时间戳，避免同名覆盖。
+   *
+   * `hostPath` 一并回给下发的命令：没有宿主映射目录的后端（microsandbox）要自己去读
+   * 这份暂存文件，再把字节搬进 guest——它不认 `C:\orbita-out` 那个路径。
    */
-  async prepareUpload(hostPath: string): Promise<{ guestPath: string; fileName: string }> {
+  async prepareUpload(hostPath: string): Promise<{ guestPath: string; hostPath: string; fileName: string }> {
     let info;
     try {
       info = await stat(hostPath);
@@ -373,8 +376,9 @@ export class CdpSession {
     const name = `${Date.now()}-${safe}`;
     const dir = join(this.outDir, "upload");
     await mkdir(dir, { recursive: true });
-    await copyFile(hostPath, join(dir, name));
-    return { guestPath: `${COMPUTER_USE_GUEST_UPLOAD_DIR}\\${name}`, fileName: base };
+    const staged = join(dir, name);
+    await copyFile(hostPath, staged);
+    return { guestPath: `${COMPUTER_USE_GUEST_UPLOAD_DIR}\\${name}`, hostPath: staged, fileName: base };
   }
 
   /**
@@ -627,7 +631,7 @@ async function dispatchSandboxBrowserRequest(
         const resp = await cdp.call(
           session,
           computerUseGuestCommands.cdpUpload,
-          { selector: request.selector, path: prepared.guestPath },
+          { selector: request.selector, path: prepared.guestPath, hostPath: prepared.hostPath },
           "open",
         );
         return {
@@ -640,7 +644,7 @@ async function dispatchSandboxBrowserRequest(
         const resp = await cdp.call(
           session,
           computerUseGuestCommands.cdpDownload,
-          { selector: request.selector, dir: target.guestDir },
+          { selector: request.selector, dir: target.guestDir, hostDir: target.hostDir },
           "open",
         );
         const names = stringArray(resp["files"]);

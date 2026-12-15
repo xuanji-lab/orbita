@@ -1085,8 +1085,12 @@ export const zh: Messages = {
     },
     capabilityGroup: "能力检测",
     sandboxFeature: "沙箱功能",
+    // microsandbox 不是 Windows Sandbox：标题按后端取，不跟着写错
+    sandboxFeatureMicrosandbox: "沙箱（Linux microVM）",
     sandboxFeatureInfo:
       "电脑使用在沙箱里干活——一个一次性的隔离系统，智能体在里面操作网页，你的桌面键鼠与文件都不会被碰；沙箱关闭时里面的一切随之丢弃。",
+    sandboxFeatureInfoMicrosandbox:
+      "电脑使用在沙箱里干活——一台隔离的 Linux microVM，智能体在里面操作网页，你的桌面键鼠与文件都不会被碰；停止会保留这台实例的磁盘，下次启动接着用，回收时才一并删掉。",
     probe: "检测能力",
     probeIdle: "还没检测过",
     probing: "检测中…",
@@ -1113,6 +1117,7 @@ export const zh: Messages = {
       wsb: "Windows 沙箱（L2）",
       "isolation-session": "多会话隔离（L2b）",
       qemu: "Linux 桌面（L3）",
+      microsandbox: "Linux microVM（microsandbox）",
     },
     // 开发者后端（qemu）的标记与说明。开关与理由的文案源是 shared/computer-use.ts 的
     // COMPUTER_USE_DEV_BACKENDS_ENV 与 computerUseDevBackendRefusal；这里只给界面上的三句。
@@ -1122,8 +1127,33 @@ export const zh: Messages = {
     backendDevNote:
       "开发者后端（实验）：镜像与 QEMU 要自备——先在仓库里跑 scripts/p3-desktop/build-image.mjs 与 scripts/p3-desktop/build-ramdisk.mjs；它只有截图、点击与打字，没有 UIA 控件树、没有浏览器调试口、没有宿主文件映射、也没有快照。",
     backendDevBlockedStart: "这一档是开发者后端，开关没开：启动会被拒绝（原因见「隔离后端」一行）。",
+    backendMicrosandboxBlocked:
+      "当前选的是 microsandbox 后端，但它没有启用：需要设置环境变量 ORBITA_CU_MICROSANDBOX=1 再启动应用，并自备 msb.exe、libkrunfw.dll 与构建好的模板；启动会被拒绝。",
+    backendMicrosandboxBlockedStart:
+      "这一档是 microsandbox 实验后端，开关没开：启动会被拒绝（原因见「隔离后端」一行）。",
     backendListFailed:
       "读取可选后端列表失败：已回退到默认两档（不含开发者后端），已存的选择没有被改写；重启应用后再试。",
+    microsandboxProbe: "microVM 准备状态",
+    microsandboxProbeInfo:
+      "检查平台、WHP、msb 的版本与 SHA-256、模板 manifest 和快照组；任何一项不通过都会在这里给出原因。",
+    microsandboxReady: "模板、msb 与 WHP 检查都通过。",
+    microsandboxNotProbed: "还没拿到探测结果；启动前会再检查一次。",
+    microsandboxProbing: "正在检查 microVM 环境…",
+    microsandboxViewer: "打开 Viewer",
+    microsandboxViewerFailed: "Viewer 打不开：",
+    microsandboxBlockers: {
+      "feature-disabled": "microsandbox 后端没有启用（ORBITA_CU_MICROSANDBOX）。",
+      "unsupported-platform": "当前平台不是 Windows。",
+      "whp-unavailable": "Windows Hypervisor Platform 未启用（设置 › 启用或关闭 Windows 功能）。",
+      "whp-unknown": "读不到 WHP 状态（命令失败或超时）。",
+      "msb-missing": "没有找到可用的 msb.exe。",
+      "libkrunfw-missing": "msb.exe 旁边缺少 libkrunfw.dll。",
+      "msb-version-mismatch": "msb 版本与模板 manifest 不一致。",
+      "msb-hash-mismatch": "msb 的 SHA-256 与模板 manifest 不一致。",
+      "template-missing": "模板 manifest 或快照组不存在。",
+      "template-corrupt": "模板 manifest 损坏。",
+      "template-unhealthy": "模板健康检查未通过。",
+    },
     isolationSessionRow: "多会话隔离依赖",
     isolationSessionInfo:
       "每个智能体一个独立 OS 会话走的是微软官方的 MXC（IsolationSession）：需要一个能加载原生模块的 Node 运行时与 Windows 自带的 IsoSession 服务。不可用时这一行会说是缺什么。",
@@ -1151,10 +1181,15 @@ export const zh: Messages = {
     // 后端断不了网时（L2b）拿来替掉上面那句：在那一档，「关掉就不上网」是句做不到的承诺
     allowNetworkInfoLocked:
       "这个后端跑在你自己这台电脑上的独立登录会话里，断不了它的网：它用的就是这台机器的网络，所以这一行只是记下你的意愿，开或关都不会改变什么。",
+    // microsandbox 是独立 VM，不是另一个登录会话：归因不套 L2b 那句
+    allowNetworkInfoLockedMicrosandbox:
+      "这个后端是你电脑上一台独立的 Linux microVM，这一轮还断不了它的网：它用的就是这台机器的网络，所以这一行只是记下你的意愿，开或关都不会改变什么。",
     allowNetworkBelow: "改动在下次启动沙箱时生效；正在运行的沙箱仍按启动时的设置。",
     // 后端做不到断网时（L2b）行底那一句：为什么这一行不可操作。不说「已关闭」——那是假的
     allowNetworkLocked:
       "这个后端跑在你自己这台电脑上的独立登录会话里，断不了网：它用的就是你现在的网络，开关开或关都不会改变它。",
+    allowNetworkLockedMicrosandbox:
+      "这个后端是你电脑上一台独立的 Linux microVM，这一轮断不了它的网：它用的就是你现在的网络，开关开或关都不会改变它。",
     allowNetworkAria: "沙箱网络访问",
     browser: "沙箱浏览器",
     browserInfo:
@@ -1167,6 +1202,8 @@ export const zh: Messages = {
     // 改那边就要改这里（冷启动实测可达 105s+，首次还要制备基础镜像）
     sandboxStateInfo:
       "启动要等沙箱回头注册（最多三分钟；首次启动要制备基础镜像，明显更慢，等超了直接重试即可）；关闭会丢掉沙箱里的一切。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
+    sandboxStateInfoMicrosandbox:
+      "启动要等 guest 桥就绪（模板快照已备好，通常十秒内）；停止只停实例、保留磁盘，下次启动直接复用。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
     states: {
       off: "未启动",
       starting: "启动中…",
@@ -1177,12 +1214,14 @@ export const zh: Messages = {
     // 关闭是「收尾」，不是「出错」：guest 要自己关机、VM 要退，真机实测 19 秒起步、
     // 刚起就关的情形还要等沙箱登入。这里把「别重复点」说清楚，免得用户以为卡住了
     stoppingNote: "正在收尾：最多 1–2 分钟。用完的沙箱会整个销毁，窗口自己消失，不用再点第二次。",
+    stoppingNoteMicrosandbox: "正在停止这台 microVM：磁盘保留，下次启动接着用。",
     start: "启动",
     stop: "关闭",
     /* 关闭前的一次确认（不提供「不再提示」）：误点就关掉正在跑的会话，回到未启动后沙箱里的一切都没了 */
     // 与「清除浏览器数据」那条同量级（「退出所有网站？」是 7 字）：42 字塞进行内控件区
     // 会把「仍然关闭 / 取消」两个按钮压成竖排（2026-11-13 真机截图）。代价写在这一行的 info 里。
     stopConfirm: "确定关闭沙箱？",
+    stopConfirmMicrosandbox: "停止这台 microVM？磁盘会保留，下次启动接着用。",
     stopConfirmAction: "仍然关闭",
     /* 沙箱归属：同一时间只有一块桌面，多会话时用户要知道谁在用它 */
     leaseRow: "桌面占用",

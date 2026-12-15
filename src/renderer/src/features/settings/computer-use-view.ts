@@ -11,11 +11,13 @@ import {
   COMPUTER_USE_DEFAULT_BACKEND,
   COMPUTER_USE_DEFAULT_BROWSER,
   backendNetworkControl,
+  computerUseBackendChoices,
   type ComputerUseBackend,
   type ComputerUseBackendChoice,
   type ComputerUseBrowser,
   type ComputerUseProbeResult,
   type ComputerUseScreenshotResult,
+  type MicrosandboxProbe,
   type SandboxState,
   type SandboxStatus,
 } from "../../../../shared/computer-use.ts";
@@ -176,12 +178,20 @@ export function allowNetworkPatch(enabled: boolean): Pick<SettingsPatch, "comput
  */
 export type AllowNetworkRow =
   | { editable: true }
-  /** reason 是行底那句人话（i18n 表里来，不在这里拼） */
-  | { editable: false; reason: string };
+  /** reason / info 是那一行的人话（i18n 表里来，不在这里拼） */
+  | { editable: false; reason: string; info: string };
 
 export function allowNetworkRow(backend: ComputerUseBackend, t: Messages): AllowNetworkRow {
   if (backendNetworkControl(backend) === "enforced") return { editable: true };
-  return { editable: false, reason: t.computerUse.allowNetworkLocked };
+  // 归因按后端分开：microsandbox 是独立 VM，不是「你自己电脑上的另一个登录会话」。
+  if (backend === "microsandbox") {
+    return {
+      editable: false,
+      reason: t.computerUse.allowNetworkLockedMicrosandbox,
+      info: t.computerUse.allowNetworkInfoLockedMicrosandbox,
+    };
+  }
+  return { editable: false, reason: t.computerUse.allowNetworkLocked, info: t.computerUse.allowNetworkInfoLocked };
 }
 
 /**
@@ -285,6 +295,102 @@ export function probeVisual(result: ComputerUseProbeResult): ProbeVisual {
  */
 export function probeBlocksStart(result: ComputerUseProbeResult | null): boolean {
   return result !== null && result.platformOk === false;
+}
+
+/**
+ * microsandbox 探测 → 设置页要显示的行。**原因码 → 界面语言**的翻译在 messages 里，
+ * 这里只拼 facts（路径 / 版本 / 哈希），不替主进程猜原因。
+ */
+export function microsandboxProbeLines(
+  probe: MicrosandboxProbe | null,
+  t: Messages,
+): string[] {
+  if (probe === null) return [t.computerUse.microsandboxNotProbed];
+  if (probe.ready) return [t.computerUse.microsandboxReady];
+  const lines = probe.blockers.map((blocker) => {
+    const base = t.computerUse.microsandboxBlockers[blocker.code] ?? blocker.code;
+    const suffix = microsandboxFactSuffix(blocker.facts);
+    return suffix === "" ? base : `${base}（${suffix}）`;
+  });
+  return lines.length === 0 ? [t.computerUse.microsandboxNotProbed] : lines;
+}
+
+/** facts 里最适合给人看的那一个（路径优先，其次版本/哈希），没有就空串 */
+function microsandboxFactSuffix(facts: Record<string, string>): string {
+  const order = ["expectedPath", "manifestPath", "snapshot", "expected", "actual", "platform", "detail"];
+  for (const key of order) {
+    const value = facts[key];
+    if (typeof value === "string" && value !== "") return value;
+  }
+  return "";
+}
+
+/**
+ * microsandbox 的「启动」什么时候该置灰：**探测没完成也不让点**。
+ *
+ * 之前只在 `probe !== null && !probe.ready` 时置灰，于是「还在探测」（undefined）与
+ * 「探测结果读失败」（null）都能点，点下去吃到的是 msb 的一屏原文。现在只有
+ * 「拿到了结果且 ready」才放行；主进程 start 里还会再复核一次（settings.json 可以手写）。
+ */
+export function microsandboxBlocksStart(
+  backend: ComputerUseBackend,
+  probe: MicrosandboxProbe | null | undefined,
+): boolean {
+  if (backend !== "microsandbox") return false;
+  return probe === undefined || probe === null || probe.ready !== true;
+}
+
+/** 后端被门挡住时的行下警示：qemu 与 microsandbox 的开关和环境变量不是同一个 */
+export function backendBlockedText(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox" ? t.computerUse.backendMicrosandboxBlocked : t.computerUse.backendDevBlocked;
+}
+
+/** 同一件事放在「启动」按钮旁边的短句 */
+export function backendBlockedStartText(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox"
+    ? t.computerUse.backendMicrosandboxBlockedStart
+    : t.computerUse.backendDevBlockedStart;
+}
+
+/** 能力卡那一行的标题：microsandbox 不是 Windows Sandbox，不能一律写 Windows */
+export function sandboxFeatureLabelFor(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox" ? t.computerUse.sandboxFeatureMicrosandbox : t.computerUse.sandboxFeature;
+}
+
+/**
+ * 能力卡里「为什么用沙箱」那句：WSB 关闭即丢弃，microsandbox 的 stop **保留实例磁盘**
+ * （下次启动复用）。同一句话套到 microsandbox 上就是骗人，所以按 backend 分支。
+ */
+export function sandboxFeatureInfoFor(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox"
+    ? t.computerUse.sandboxFeatureInfoMicrosandbox
+    : t.computerUse.sandboxFeatureInfo;
+}
+
+/** 状态行 info：启动要等多久 / 关闭会发生什么，两个后端的答案不同 */
+export function sandboxStateInfoFor(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox" ? t.computerUse.sandboxStateInfoMicrosandbox : t.computerUse.sandboxStateInfo;
+}
+
+/** 关闭前的确认句：microsandbox 要说明「磁盘保留」，别让用户以为关掉就清空 */
+export function stopConfirmFor(backend: ComputerUseBackend, t: Messages): string {
+  return backend === "microsandbox" ? t.computerUse.stopConfirmMicrosandbox : t.computerUse.stopConfirm;
+}
+
+/** 关闭中的常驻说明：WSB 会整个销毁，microsandbox 只停实例、保留磁盘 */
+export function stoppingNoteFor(state: SandboxState, backend: ComputerUseBackend, t: Messages): string | null {
+  if (state !== "stopping") return null;
+  return backend === "microsandbox" ? t.computerUse.stoppingNoteMicrosandbox : t.computerUse.stoppingNote;
+}
+
+/**
+ * 后端列表拉取失败时的回退：默认两档；如果探测证明 microsandbox **已启用**
+ * （没有 `feature-disabled`），就把它补进列表——否则 flag 开着的用户在这一次
+ * 读取失败里会看不到自己正在用的那一档。已存的选择由 `backendChoicesView` 保证可见。
+ */
+export function fallbackBackendChoices(probe: MicrosandboxProbe | null): readonly ComputerUseBackendChoice[] {
+  const enabled = probe !== null && !probe.blockers.some((blocker) => blocker.code === "feature-disabled");
+  return computerUseBackendChoices(false, enabled);
 }
 
 export type ShotView =
