@@ -10744,6 +10744,13 @@ a.latex-setup-action {
 .pdf-diff-review .diff-pdfs {
   display: flex;
   min-height: 0;
+  /* 两版 PDF（标题 24.5 + 320px 的 .pdf-shell）是这块的固定内容，列布局再缺空间也不许
+     把它压成 0：它是本面板里唯一 min-height:0 的行，不钉住就会被 flex 收缩吃掉全部
+     赤字——高度 0 之下标题溢出、动作条和标题叠在同一 y（2026-11 实测 1200×800：
+     .diff-pdfs h 0、titles top = actions top = 684.13）。缺的高度由面板自己滚动兜住
+     （.pdf-diff-review 已有 max-height: 70vh + overflow-y: auto），上方源码区与
+     代码编辑器都不让位。 */
+  flex: 0 0 auto;
 }
 .pdf-diff-review .diff-pdf-col {
   flex: 1;

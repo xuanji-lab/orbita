@@ -11,6 +11,7 @@ import {
   locateCitation,
   locateMatch,
   matchCounts,
+  nextSyncAnchor,
   mergeLineRects,
   parsePdfPrefs,
   PDF_PAGE_GAP,
@@ -181,6 +182,46 @@ describe("引用跳转：等排版就绪再滚（jumpAction）", () => {
     assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: true }), "scroll");
     assert.equal(jumpAction({ jumpToken: 8, appliedToken: 7, ready: false }), "wait");
     assert.equal(jumpAction({ jumpToken: null, appliedToken: 7, ready: true }), "idle");
+  });
+});
+
+describe("落点页锚：只有落点自己记页，任何导航 / 自滚都作废（nextSyncAnchor）", () => {
+  it("落地记下落点页：之后的重排停在那一页", () => {
+    assert.equal(nextSyncAnchor({ kind: "landed", page: 2 }), 2);
+    assert.equal(nextSyncAnchor({ kind: "landed", page: 1 }), 1);
+  });
+
+  it("页码输入 / 翻页 / 缩略图 / 搜索 / 引用这类显式跳页让锚作废", () => {
+    // 2026-12 独立验收 P3：落点在第 2 页 → 页码输入改 1 → 改窗口，曾被重排拉回第 2 页
+    assert.equal(nextSyncAnchor({ kind: "navigated" }), null);
+  });
+
+  it("用户自己滚（滚轮 / 按下指针）也让锚作废：重排停在他最后看的那一页", () => {
+    assert.equal(nextSyncAnchor({ kind: "user-scrolled" }), null);
+  });
+});
+
+describe("SyncTeX 落点：与引用跳转共用同一条裁决（jumpAction）", () => {
+  /** 真实 effect 把三个输入算成一个动作：页还没排好 → wait，排好了 → scroll，落地后 → idle */
+  const decide = (input: { token: number | null; applied: number | null; laidOut: boolean }): string =>
+    jumpAction({ jumpToken: input.token, appliedToken: input.applied, ready: input.laidOut });
+
+  it("目标页还没排好（面板刚建 / 文档还在解析）：挂起，不能算完", () => {
+    // 源码右键定位把项目 PDF 标签拉出来的那一拍：status=loading、滚动层 0 高、
+    // 页元素 0 宽——算出的比例是 0，不能拿它去滚，也不能把这一跳当成已落地
+    assert.equal(decide({ token: 3, applied: null, laidOut: false }), "wait");
+  });
+
+  it("页排好之后只滚一次：尺寸 / 缩放变化再来也不重复滚", () => {
+    assert.equal(decide({ token: 3, applied: null, laidOut: true }), "scroll");
+    // 同一跳落地后，ResizeObserver / 缩放把它重新叫进来：不能再抢滚动条
+    assert.equal(decide({ token: 3, applied: 3, laidOut: true }), "idle");
+    assert.equal(decide({ token: 3, applied: 3, laidOut: true }), "idle");
+  });
+
+  it("新落点（同一行再查一次 / 换一行）照常滚；没发起查找就无事发生", () => {
+    assert.equal(decide({ token: 4, applied: 3, laidOut: true }), "scroll");
+    assert.equal(decide({ token: null, applied: 3, laidOut: true }), "idle");
   });
 });
 
