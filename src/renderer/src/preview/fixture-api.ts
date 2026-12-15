@@ -257,7 +257,6 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
       workspaceId: input.workspaceId,
       providerId: input.providerId,
       modelId: input.modelId,
-      mode: input.mode,
       thinkingLevel: input.thinkingLevel,
       piSessionFile: `/fixtures/pi/${input.sessionId}.jsonl`,
       pinned: false,
@@ -373,7 +372,7 @@ export function createPreviewApi(options: PreviewOptions, platform: string = "da
       detachDir: async (id, dir) => {
         const item = fixture.workspaces.find((candidate) => candidate.id === id);
         if (item !== undefined) item.attachedDirs = item.attachedDirs.filter((entry) => entry !== dir);
-        return [...(item?.attachedDirs ?? [])];
+        return { ok: true, dirs: [...(item?.attachedDirs ?? [])] };
       },
     }),
     session: fixtureDomain("session", {
