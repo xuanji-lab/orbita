@@ -139,6 +139,50 @@ export function groupAutomations(
   return groups;
 }
 
+/** 夜间工作台默认只留最需要注意的五件；完成项不抢注意力，全部仍可从一处展开找回。 */
+export const NIGHT_VISIBLE_LIMIT = 5;
+
+const NIGHT_RANK: Record<RowState, number> = { running: 0, failed: 1, active: 2, paused: 3, completed: 4 };
+
+/** 今晚 = 当前本机日期 18:00 到日末；白天的例行任务不占夜间首屏。 */
+function dueTonight(automation: Automation, now: number): boolean {
+  if (automation.status !== "active" || automation.nextRunAt === null || automation.nextRunAt <= now) return false;
+  const start = new Date(now);
+  start.setHours(18, 0, 0, 0);
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+  return automation.nextRunAt >= Math.max(now, start.getTime()) && automation.nextRunAt <= end.getTime();
+}
+
+export function nightAutomationGroups(
+  groups: readonly AutomationGroup[],
+  showAll: boolean,
+  now: number,
+  limit: number = NIGHT_VISIBLE_LIMIT,
+): { groups: AutomationGroup[]; hidden: number; total: number } {
+  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
+  if (showAll) return { groups: [...groups], hidden: 0, total };
+  const candidates = groups
+    .flatMap((group) => group.items)
+    .filter((automation) => {
+      const state = rowStateOf(automation);
+      return state === "running" || state === "failed" || dueTonight(automation, now);
+    })
+    .sort((a, b) => {
+      const rank = NIGHT_RANK[rowStateOf(a)] - NIGHT_RANK[rowStateOf(b)];
+      if (rank !== 0) return rank;
+      if (a.nextRunAt !== null && b.nextRunAt !== null && a.nextRunAt !== b.nextRunAt) return a.nextRunAt - b.nextRunAt;
+      return b.createdAt - a.createdAt;
+    });
+  const selected = new Set(candidates.slice(0, Math.max(0, limit)).map((automation) => automation.id));
+  const visible = groups.flatMap((group) => {
+    const items = group.items.filter((automation) => selected.has(automation.id));
+    return items.length === 0 ? [] : [{ ...group, items }];
+  });
+  const shown = visible.reduce((sum, group) => sum + group.items.length, 0);
+  return { groups: visible, hidden: total - shown, total };
+}
+
 /** 能「立即运行」：排期中或暂停的任务，且此刻没有一次运行在跑（列表行悬停的 ▶ 与详情页的按钮共用） */
 export function canRunNow(automation: Automation): boolean {
   return (automation.status === "active" || automation.status === "paused") && rowStateOf(automation) !== "running";
@@ -234,10 +278,17 @@ export function subtitleOf(automation: Automation, now: number, t: AutomationMes
     case "running":
     case "active": {
       if (automation.pendingDelivery !== undefined) return `${schedule} · ${t.waitingIdle}`;
+      // 新一次任务的调度本身已带时间，不重复写「下次同一时间」；其他行原样。
+      if (isFreshOnce(automation)) return schedule;
       if (automation.nextRunAt === null) return schedule;
       return `${schedule} · ${t.next(formatWhen(automation.nextRunAt, now, t))}`;
     }
   }
+}
+
+/** 一次性且尚未运行：行上不占空柱状图与「累计 0 次」的宽度；详情仍保留完整历史口径。 */
+export function isFreshOnce(automation: Automation): boolean {
+  return automation.schedule.kind === "once" && automation.runCount === 0 && !isRunning(automation);
 }
 
 /** 行右侧的累计次数：「累计 N 次」（N = runCount，不含 skipped；没有跑过也写 0） */
