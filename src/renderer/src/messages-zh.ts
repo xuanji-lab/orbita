@@ -3882,6 +3882,7 @@ export const zh: Messages = {
     commentAdded: "批注已添加。",
     commentStaleSelection: "选中的文字已经变了——请重新选要批注的那一句。",
     commentWriteFailed: "这条批注没有写进去（编辑器还在加载）。",
+    commentNotReady: "既有批注还在读取——稍等一下再添加，避免覆盖原有批注。",
     commentAuthor: "我",
   },
 
