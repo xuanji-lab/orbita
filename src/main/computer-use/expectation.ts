@@ -25,8 +25,41 @@ const INTENT_MAX_CHARS = 300;
 /** 太短的值不参与原文替换：把「OK」「abc」这类词当秘密全局替换会把正常句子抹花 */
 const MIN_SECRET_CHARS = 3;
 
-/** 秘密关键词后面常见的正常名词：它们是「密码框」不是「密码的值」，不能一起收掉 */
+/**
+ * 秘密关键词后面常见的正常词：名词（「密码框」不是「密码的值」）与连接词
+ * （「password into the field」「verification code and submit」里的 into / and）都不能一起收掉。
+ */
 const BENIGN_AFTER_SECRET = new Set([
+  "into",
+  "onto",
+  "to",
+  "and",
+  "then",
+  "for",
+  "from",
+  "with",
+  "after",
+  "before",
+  "in",
+  "on",
+  "at",
+  "by",
+  "of",
+  "the",
+  "a",
+  "an",
+  "this",
+  "that",
+  "these",
+  "those",
+  "your",
+  "their",
+  "its",
+  "my",
+  "our",
+  "here",
+  "below",
+  "above",
   "field",
   "fields",
   "input",

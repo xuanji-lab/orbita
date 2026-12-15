@@ -138,6 +138,23 @@ describe("expectation：脱敏", () => {
     );
     assert.equal(redactIntentForAudit("click the password field"), "click the password field");
     assert.equal(redactIntentForAudit("输入 token 到输入框"), "输入 token 到输入框");
+
+    // 英文连接词不是秘密值：不能把 into / and 当成关键词后面的值收掉
+    assert.equal(
+      redactIntentForAudit("enter the password into the input field"),
+      "enter the password into the input field",
+    );
+    assert.equal(
+      redactIntentForAudit("type the verification code and submit"),
+      "type the verification code and submit",
+    );
+    assert.equal(redactIntentForAudit("enter the password for the account"), "enter the password for the account");
+    assert.equal(redactIntentForAudit("paste the token with the saved value"), "paste the token with the saved value");
+
+    // 窄修不能放松真正的秘密：关键词后紧跟值仍要收
+    assert.equal(redactIntentForAudit("type the password hunter2"), "type the password [redacted]");
+    assert.equal(redactIntentForAudit("paste the token sk-canary-12345678"), "paste the token [redacted]");
+    assert.equal(redactIntentForAudit("enter verification code 482913"), "enter verification code [redacted]");
   });
 
   test("intent 摘要同样脱敏；长随机串兜底收掉", () => {
