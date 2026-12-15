@@ -1066,9 +1066,19 @@ export class IsolationSessionController {
    * uia-act 的失败回执：桥回了 `ok:false` = 明确拒绝 → `refused`（与 WSB 后端同一句理由，
    * 见 sandbox.ts 的 rejectedUiaAct）；超时 / 响应畸形不带档位，那时不知道动作有没有落下。
    */
-  private rejectedUiaAct(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery } {
+  private rejectedUiaAct(cause: unknown): {
+    ok: false;
+    error: string;
+    delivery?: ComputerUseDelivery;
+    errorCode?: string;
+  } {
     if (cause instanceof GuestCommandRejected) {
-      return { ok: false, error: cause.message, delivery: cause.delivery ?? "refused" };
+      return {
+        ok: false,
+        error: cause.message,
+        delivery: cause.delivery ?? "refused",
+        ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
+      };
     }
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }

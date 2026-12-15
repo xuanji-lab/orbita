@@ -366,14 +366,19 @@ describe("接线：L2b 的桌面键是「每会话一个」", () => {
  * lane 抛上来的、别的模块转进来的中文错误，在这里换成英文（认得出的给完整英文，认不出的给通用句）。
  */
 describe("接线：回执出口的语言闸", () => {
-  const runWith = (error: string) => {
+  const runWith = (error: string, errorCode?: string) => {
     const clock = fakeClock();
     const lease = createComputerUseLease({ clock });
+    const outcome: ComputerUseToolOutcome = {
+      ok: false,
+      error,
+      ...(errorCode === undefined ? {} : { errorCode }),
+    };
     return createComputerUseDispatcher({
       lease,
       titleOf: async () => "",
-      runPixels: async (): Promise<ComputerUseToolOutcome> => ({ ok: false, error }),
-      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: false, error }),
+      runPixels: async (): Promise<ComputerUseToolOutcome> => outcome,
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => outcome,
     });
   };
 
@@ -405,6 +410,27 @@ describe("接线：回执出口的语言闸", () => {
     } finally {
       setComputerUseUiLanguage("zh");
     }
+  });
+
+  test("失败分类优先走 errorCode：文案不含密码词也换成当前语言的密码拒绝句", async () => {
+    setComputerUseUiLanguage("en");
+    try {
+      const dispatcher = runWith("request denied", "password-field");
+      const outcome = await dispatcher.dispatch("A", NAVIGATE);
+      assert.equal(outcome.ok, false);
+      if (outcome.ok) return;
+      assert.equal(outcome.errorCode, "password-field");
+      assert.match(outcome.error, /password field/i);
+      assert.doesNotMatch(outcome.error, /request denied/);
+    } finally {
+      setComputerUseUiLanguage("zh");
+    }
+    setComputerUseUiLanguage("zh");
+    const dispatcher = runWith("request denied", "password-field");
+    const outcome = await dispatcher.dispatch("A", NAVIGATE);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /密码框/);
   });
 
   test("中文界面：一个字都不改", async () => {

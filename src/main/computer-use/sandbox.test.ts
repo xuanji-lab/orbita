@@ -1402,6 +1402,59 @@ describe("UIA 车道", () => {
     }
   });
 
+  test("uia-act 密码框拒绝：宿主回执保留 errorCode=password-field 与 refused", async () => {
+    const harness = await makeHarness();
+    try {
+      const startPromise = harness.controller.start();
+      harness.announceBridge({
+        respond: (req) =>
+          req.command === "ping"
+            ? { resp: { ok: true } }
+            : {
+                resp: {
+                  ok: false,
+                  delivery: "refused",
+                  errorCode: "password-field",
+                  error: "request denied",
+                },
+              },
+      });
+      await startPromise;
+      const reply = await harness.controller.uiaAct({
+        hwnd: 1,
+        ref: "g1:r1",
+        perform: "setValue",
+        value: "hunter2",
+      });
+      assert.equal(reply.ok, false);
+      if (reply.ok) return;
+      assert.equal(reply.delivery, "refused");
+      assert.equal(reply.errorCode, "password-field");
+      assert.match(reply.error, /密码框|password field/);
+      assert.doesNotMatch(reply.error, /request denied/);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("uia-act 普通失败：宿主回执不新增假 errorCode", async () => {
+    const harness = await makeHarness();
+    const human = "这个控件不支持 invoke（edit，它支持：value）——改用 computer_click / computer_type 的像素路径";
+    try {
+      const startPromise = harness.controller.start();
+      harness.announceBridge({
+        respond: (req) => (req.command === "ping" ? { resp: { ok: true } } : { resp: { ok: false, error: human } }),
+      });
+      await startPromise;
+      const reply = await harness.controller.uiaAct({ hwnd: 1, ref: "g1:r1", perform: "invoke" });
+      assert.equal(reply.ok, false);
+      if (reply.ok) return;
+      assert.equal("errorCode" in reply, false);
+    } finally {
+      await harness.close();
+    }
+  });
+
   test("uia-act 拒绝：桥自己给了档位就原样带出（不覆盖）", async () => {
     const harness = await makeHarness();
     try {

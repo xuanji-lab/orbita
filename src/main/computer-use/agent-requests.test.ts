@@ -754,6 +754,40 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     }
   });
 
+  test("uia-act 密码框拒绝：errorCode 原样保留（失败分类不依赖文案词根）", async () => {
+    const denied = EN_TEXTS.passwordFieldRefused;
+    const { guest } = fakeGuest({
+      uiaAct: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+    });
+    assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue", value: "hunter2" }), {
+      ok: false,
+      error: denied,
+      delivery: "refused",
+      errorCode: "password-field",
+    });
+  });
+
+  test("uia-act 普通失败：不新增假 errorCode", async () => {
+    const human = "这个控件不支持 setValue（text）";
+    const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });
+    const outcome = await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue" });
+    assert.deepEqual(outcome, { ok: false, error: human, delivery: "refused" });
+    assert.equal("errorCode" in outcome, false);
+  });
+
+  test("像素车道密码框拒绝也透传 errorCode", async () => {
+    const denied = EN_TEXTS.passwordFieldRefused;
+    const { guest } = fakeGuest({
+      commandResult: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+    });
+    assert.deepEqual(await run(guest, { action: "type", text: "hunter2" }), {
+      ok: false,
+      error: denied,
+      delivery: "refused",
+      errorCode: "password-field",
+    });
+  });
+
   test("uia-act 失败：不支持模式的文案（点名支持什么 + 像素退路）原话带出", async () => {
     const human = "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径";
     const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });

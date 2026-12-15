@@ -192,6 +192,48 @@ describe("bridge-client（文件协议）", () => {
     }
   });
 
+  test("errorCode=password-field 优先于文案词根：错误文本不含密码词也归为密码拒绝", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+        error: "request denied",
+      },
+    }));
+    try {
+      const rejection = await sendGuestCommand(dir, "type", { text: "hunter2" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.equal(rejection.delivery, "refused");
+      assert.doesNotMatch(rejection.message, /request denied/);
+      assert.match(rejection.message, /密码框|password field/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("普通失败不编假 errorCode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: false, error: "参数不合法" } }));
+    try {
+      const rejection = await sendGuestCommand(dir, "click", { x: 1, y: 2 }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, undefined);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("桥死了不回 → 超时抛「没有响应」", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     try {
@@ -1540,6 +1582,49 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     const bridge = startFakeBridge(dir, () => ({ resp: { ok: true, hwnd: 1, action: "click" } }));
     try {
       await assert.rejects(fetchGuestUiaAct(dir, { hwnd: 1, action: "invoke" }), /缺 action/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uia-act 密码框拒绝：errorCode=password-field + refused 随异常带出，不依赖文案词根", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: false,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+        error: "request denied",
+      },
+    }));
+    try {
+      const rejection = await fetchGuestUiaAct(dir, { hwnd: 1, action: "setValue", value: "hunter2" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.delivery, "refused");
+      assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.match(rejection.message, /密码框|password field/);
+      assert.doesNotMatch(rejection.message, /request denied/);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uia-act 普通失败：不新增假 errorCode", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const human = "这个控件不支持 invoke（edit，它支持：value）——改用 computer_click / computer_type 的像素路径";
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: false, error: human } }));
+    try {
+      const rejection = await fetchGuestUiaAct(dir, { hwnd: 1, action: "invoke", ref: "g1:r1" }).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, undefined);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

@@ -560,14 +560,19 @@ function deliveryNote(delivery: ComputerUseDelivery, evidence: EvidenceLevel | n
  * 这里不追加 NO_EVIDENCE 那句话：正文是桥的错误原话，失败时该做的是看错误、不是去截图。
  */
 function failedReply(
-  reply: { ok: false; error: string; delivery?: ComputerUseDelivery },
+  reply: { ok: false; error: string; delivery?: ComputerUseDelivery; errorCode?: string },
   evidence: EvidenceLevel | null,
 ): ComputerUseToolOutcome {
   const delivery =
     reply.delivery === undefined
       ? undefined
       : gateForBackend(settleComputerUseDelivery(reply.delivery), evidence);
-  return { ok: false, error: reply.error, ...(delivery === undefined ? {} : { delivery }) };
+  return {
+    ok: false,
+    error: reply.error,
+    ...(delivery === undefined ? {} : { delivery }),
+    ...(reply.errorCode === undefined ? {} : { errorCode: reply.errorCode }),
+  };
 }
 
 /**

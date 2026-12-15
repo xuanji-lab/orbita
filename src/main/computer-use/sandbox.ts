@@ -1060,9 +1060,19 @@ export class SandboxController {
    * 超时 / 响应畸形（`GuestCommandRejected` 之外）**不带档位**：跨进程 UIA 调用可能已经
    * 落下去，只是回执没回来，断言 `refused` 会让模型放心重试一个其实已经生效的动作。
    */
-  private rejectedUiaAct(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery } {
+  private rejectedUiaAct(cause: unknown): {
+    ok: false;
+    error: string;
+    delivery?: ComputerUseDelivery;
+    errorCode?: string;
+  } {
     if (cause instanceof GuestCommandRejected) {
-      return { ok: false, error: cause.message, delivery: cause.delivery ?? "refused" };
+      return {
+        ok: false,
+        error: cause.message,
+        delivery: cause.delivery ?? "refused",
+        ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
+      };
     }
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }

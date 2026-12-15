@@ -1604,7 +1604,13 @@ export type ComputerUseUiaListResult =
  */
 export type ComputerUseUiaActResult =
   | ({ ok: true } & ComputerUseUiaActReply)
-  | { ok: false; error: string; delivery?: ComputerUseDelivery };
+  | {
+      ok: false;
+      error: string;
+      /** 桥明确拒绝且给了机器可读错误码（目前只有 password-field）；普通失败缺省 */
+      errorCode?: string;
+      delivery?: ComputerUseDelivery;
+    };
 
 /** uia-find 的回执载荷（桥 0.18.0，P0-3） */
 export interface ComputerUseUiaFindReply {
@@ -2391,6 +2397,11 @@ export type ComputerUseToolOutcome =
       error: string;
       /** 桥**明确拒绝**了这条命令时是 `refused`；超时 / 沙箱没在跑这类「不知道」的失败不带这一档 */
       delivery?: ComputerUseDelivery;
+      /**
+       * 桥回执里的机器可读错误码（目前只有 password-field）。失败分类优先认它，
+       * 不依赖中英文案词根；普通失败 / 老桥缺省，不编假码。
+       */
+      errorCode?: string;
     };
 
 /**

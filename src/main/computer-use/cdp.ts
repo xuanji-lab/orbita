@@ -813,13 +813,20 @@ async function dispatchSandboxBrowserRequest(
       cause.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE
     ) {
       // 密码拒绝已经是完整句，**不能**再拼「退回像素工具」——像素车道也拒绝密码框。
-      return { ok: false, error: cause.message, delivery: "refused" };
+      return {
+        ok: false,
+        error: cause.message,
+        delivery: "refused",
+        errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
+      };
     }
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
+    const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
     return {
       ok: false,
       error: browserFailure(cause),
       ...(delivery === undefined ? {} : { delivery }),
+      ...(errorCode === undefined ? {} : { errorCode }),
     };
   }
 }
