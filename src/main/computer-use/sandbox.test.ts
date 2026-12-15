@@ -23,6 +23,7 @@ import {
   type SandboxProcess,
 } from "./sandbox.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
+import type { WsbInstance } from "./wsb-cli.ts";
 
 // ── 假沙箱进程：只实现状态机用到的 on / kill，exit / error 由测试手动发射 ─────────
 
@@ -841,7 +842,7 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
         { image: "WindowsSandboxServer.exe", pid: 7100 },
         { image: "WindowsSandboxRemoteSession.exe", pid: 7101 },
       ];
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       assert.equal(harness.controller.status().state, "stopping", "有进程可观测时不许直接 off");
       await waitFor(() => (harness.controller.status().state === "off" ? true : null), 2_000);
       assert.deepEqual(closed, [7101], "去关 RemoteSession 的窗，而不是抹掉状态了事");
@@ -858,7 +859,7 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       assert.ok(result.ok === false && /没等到 guest 桥就绪/.test(result.error));
       assert.equal(harness.controller.status().state, "error");
       assert.ok(requireProc(harness).killed, "超时后应杀掉沙箱进程");
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: true });
       assert.deepEqual(harness.controller.status(), { state: "off" });
     } finally {
       await harness.close();
@@ -897,7 +898,7 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       const result = await startPromise;
       assert.equal(result.ok, false);
       assert.ok(result.ok === false && /已取消/.test(result.error));
-      assert.deepEqual(await stopPromise, { ok: true });
+      assert.deepEqual(await stopPromise, { ok: true, settled: false });
       requireProc(harness).emitExit(0);
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
     } finally {
@@ -911,7 +912,7 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       const startPromise = harness.controller.start();
       harness.announceBridge();
       await startPromise;
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       assert.equal(harness.controller.status().state, "stopping");
       assert.ok(requireProc(harness).killed);
       requireProc(harness).emitExit(0);
@@ -959,7 +960,7 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       const result = await startPromise;
       assert.equal(result.ok, false);
       assert.ok(result.ok === false && /已取消/.test(result.error));
-      assert.deepEqual(await stopPromise, { ok: true });
+      assert.deepEqual(await stopPromise, { ok: true, settled: false });
       requireProc(harness).emitExit(0);
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
       assert.ok(requireProc(harness).killed);
@@ -1512,7 +1513,7 @@ describe("stop 的收尾链", () => {
     });
     try {
       const proc = await startRunning(harness);
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       assert.equal(harness.controller.status().state, "stopping", "stop() 回执只说这次调用，状态听推送");
       assert.equal(proc.killCount, 1, "第一次 kill 照常发");
 
@@ -1643,7 +1644,7 @@ describe("新沙箱架构：启动器退出与基线差集收尾", () => {
       harness.announceBridge();
       assert.deepEqual(await startPromise, { ok: true });
 
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
       assert.deepEqual(killed, [4100, 4101], "只杀我们这只沙箱新起的两个，基线里的 1000 不许碰");
       assert.deepEqual(harness.controller.status(), { state: "off" });
@@ -1849,7 +1850,7 @@ describe("graceful close：先关窗，关不掉才强杀", () => {
         ];
       });
 
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
       assert.deepEqual(closed, [4300], "关窗只发给 RemoteSession（窗口进程），不发 Server / vmwp");
       assert.deepEqual(killed, [], "优雅关窗生效后不许再强杀——强杀会把 VM 留给宿主");
@@ -2034,7 +2035,7 @@ describe("guest 关机：首选路径", () => {
         { image: "WindowsSandboxRemoteSession.exe", pid: 4300 },
       ];
 
-      assert.deepEqual(await harness.controller.stop(), { ok: true });
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
       // 新架构：启动器在 starting 阶段秒退。**必须在 stop 之后再发**——它走 onChildExit
       // 也会触发收尾链，这一下正好验「每局只起一条链」（日志里不能出现两遍「让 guest 自己关机」）。
       requireProc(harness).emitExit(0);
@@ -2087,6 +2088,8 @@ describe("guest 命令下发", () => {
   const fieldsOf = (harness: Harness, index: number): Record<string, unknown> => {
     const rest = { ...(harness.requests[index] as unknown as Record<string, unknown>) };
     delete rest.sentAt;
+    // commandId（命令幂等，0.18.0）是每条内部请求都盖的，形状见下一条断言
+    delete rest.commandId;
     return rest;
   };
 
@@ -2131,6 +2134,14 @@ describe("guest 命令下发", () => {
       assert.ok(
         harness.requests.every((req) => typeof (req as unknown as Record<string, unknown>)["sentAt"] === "number"),
         "每条 guest 命令都应带 sentAt",
+      );
+      // 命令幂等（0.18.0）：每条内部请求都带一个宿主生成的 commandId（模型工具契约里没有它）
+      assert.ok(
+        harness.requests.every((req) => {
+          const id = (req as unknown as Record<string, unknown>)["commandId"];
+          return typeof id === "string" && id.startsWith("cid-");
+        }),
+        "每条 guest 命令都应带 commandId",
       );
       // 序号从 1 起：start() 把上一局的序号归零，桥的快路径（直探 cmd-000001）第一条即命中
       assert.deepEqual(harness.requests.map((req) => req.seq), [1, 2, 3, 4, 5]);
@@ -2379,6 +2390,285 @@ describe("取消标记：路径安全与会话归一化", () => {
       // 同一个会话重复取消是幂等的：覆盖同一个文件，不新增
       await harness.controller.cancelGuest("..\\evil/中文会话");
       assert.deepEqual(await readdir(cancelDir), [expected]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+// ── Windows Sandbox CLI（24H2+，PR3 可靠性）──────────────────────────────
+//
+// CLI 是**可选的更准信息源**：能 list 就用它认「有没有别的沙箱 / 哪只是我们的」，
+// 停的时候只按记录到的 id 发 wsb stop；探测不到 / 旧版 / 命令失败任何时候都回退到
+// 现有的 .wsb + tasklist + PID 收尾。这里用假 CLI（不真起 wsb.exe / 沙箱）。
+
+function fakeWsbCli(options: {
+  available?: boolean;
+  commands?: Array<"list" | "stop" | "connect" | "share" | "exec">;
+  listAnswers?: WsbInstance[][];
+  /** 动态 list（优先于 listAnswers）：模拟「实例一直没退」等时序 */
+  listFn?: () => WsbInstance[];
+  failList?: boolean;
+} = {}) {
+  const calls: string[] = [];
+  const answers = [...(options.listAnswers ?? [])];
+  const port = {
+    probe: async () => ({
+      available: options.available ?? true,
+      version: "10.0.26100.1",
+      commands: options.commands ?? (["list", "stop", "connect", "share", "exec"] as const).slice(),
+      reason: null,
+    }),
+    supports: (command: string) =>
+      (options.commands ?? ["list", "stop", "connect", "share", "exec"]).includes(command as never),
+    list: async (): Promise<WsbInstance[]> => {
+      calls.push("list");
+      if (options.failList === true) throw new Error("wsb list 失败：0x80070005");
+      if (options.listFn !== undefined) return options.listFn();
+      const next = answers.shift();
+      return next ?? [];
+    },
+    stop: async (id: string): Promise<void> => {
+      calls.push(`stop:${id}`);
+    },
+    connect: async (id: string): Promise<void> => {
+      calls.push(`connect:${id}`);
+    },
+    share: async (id: string, path: string, options?: { sandboxPath?: string; allowWrite?: boolean }): Promise<void> => {
+      calls.push(`share:${id}:${path}:${options?.sandboxPath ?? ""}:${options?.allowWrite === true ? "w" : "r"}`);
+    },
+    exec: async (
+      id: string,
+      command: string,
+      runAs: "ExistingLogin" | "System",
+      options?: { workingDirectory?: string },
+    ): Promise<{ stdout: string; stderr: string }> => {
+      calls.push(`exec:${id}:${runAs}:${options?.workingDirectory ?? ""}:${command}`);
+      return { stdout: "", stderr: "" };
+    },
+  };
+  return { port, calls };
+}
+
+describe("B5：Server 残留不挡重启 / 真实实例仍拒绝 / stop 不假 off", () => {
+  test("Server-only 残留（wsb list 无实例）→ 放行启动", async () => {
+    const alive: SandboxProcessInfo[] = [{ image: "WindowsSandboxServer.exe", pid: 900 }];
+    const cli = fakeWsbCli({ listAnswers: [[], [{ id: "wsb-mine" }]] });
+    const harness = await makeHarness({
+      wsbCli: cli.port,
+      listSandboxProcesses: () => alive,
+    });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawnedWsb[0] ?? null, { timeoutMs: 10_000, what: "start() 跑到 spawn" });
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+      assert.equal(harness.controller.status().state, "running");
+      assert.ok(
+        harness.logs.some((line) => line.includes("WindowsSandboxServer") && line.includes("broker")),
+        `应记录 Server 只是 broker 残留：${harness.logs.join(" | ")}`,
+      );
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("没有 CLI 时 Server-only 残留也放行（退化为只认 RemoteSession）", async () => {
+    const alive: SandboxProcessInfo[] = [{ image: "WindowsSandboxServer.exe", pid: 901 }];
+    const harness = await makeHarness({ listSandboxProcesses: () => alive });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawnedWsb[0] ?? null, { timeoutMs: 10_000, what: "start() 跑到 spawn" });
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+      assert.equal(harness.controller.status().state, "running");
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("真实实例：wsb list 非空 → 拒绝且不 spawn；错误不把 Server 当另一只沙箱", async () => {
+    const alive: SandboxProcessInfo[] = [
+      { image: "WindowsSandboxServer.exe", pid: 902 },
+      { image: "WindowsSandboxRemoteSession.exe", pid: 903 },
+    ];
+    const cli = fakeWsbCli({ listAnswers: [[{ id: "wsb-real" }]] });
+    const harness = await makeHarness({
+      wsbCli: cli.port,
+      listSandboxProcesses: () => alive,
+    });
+    try {
+      const result = await harness.controller.start();
+      assert.equal(result.ok, false);
+      assert.match(result.ok === false ? result.error : "", /wsb-real/);
+      assert.doesNotMatch(result.ok === false ? result.error : "", /WindowsSandboxServer/);
+      assert.equal(harness.spawned.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("无 CLI 时 RemoteSession 仍视为真实运行实例 → 拒绝", async () => {
+    const alive: SandboxProcessInfo[] = [
+      { image: "WindowsSandboxServer.exe", pid: 904 },
+      { image: "WindowsSandboxRemoteSession.exe", pid: 905 },
+    ];
+    const harness = await makeHarness({ listSandboxProcesses: () => alive });
+    try {
+      const result = await harness.controller.start();
+      assert.equal(result.ok, false);
+      assert.match(result.ok === false ? result.error : "", /WindowsSandboxRemoteSession/);
+      assert.equal(harness.spawned.length, 0);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("stop 未收尾不假 off：进程差集已空但 wsb list 仍有实例 → 停在 stopping，超时转 error", async () => {
+    let alive: SandboxProcessInfo[] = [];
+    let liveInstances: WsbInstance[] = [];
+    const cli = fakeWsbCli({
+      // 启动前为空；启动成功后记为这只；停止收尾期间一直报告它未退
+      listFn: () => liveInstances,
+    });
+    const harness = await makeHarness({
+      wsbCli: cli.port,
+      stopSettleMs: 50,
+      stopObserveIntervalMs: 10,
+      killFallbackMs: 20,
+      killEscalationMs: 20,
+      stopTotalTimeoutMs: 250,
+      listSandboxProcesses: () => alive,
+      killTreeByPid: (pid) => {
+        alive = alive.filter((process) => process.pid !== pid);
+      },
+    });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawned[0] ?? null, { timeoutMs: 10_000, what: "start() 跑到 spawn" });
+      alive = [
+        { image: "WindowsSandboxServer.exe", pid: 910 },
+        { image: "WindowsSandboxRemoteSession.exe", pid: 911 },
+      ];
+      requireProc(harness).emitExit(0);
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+      liveInstances = [{ id: "wsb-stuck" }];
+
+      const stopped = await harness.controller.stop();
+      assert.deepEqual(stopped, { ok: true, settled: false });
+      assert.equal(harness.controller.status().state, "stopping", "未确认前不许 off");
+      await waitFor(() => (harness.controller.status().state === "error" ? true : null), 10_000);
+      const status = harness.controller.status();
+      assert.equal(status.state, "error");
+      assert.ok(status.state === "error" && status.message.includes("wsb-stuck"), status.state === "error" ? status.message : "");
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("快速重启：stop→off 后 Server 仍在、wsb list 为空 → 立即 start 成功", async () => {
+    let alive: SandboxProcessInfo[] = [{ image: "WindowsSandboxServer.exe", pid: 920 }];
+    const cli = fakeWsbCli({ listAnswers: [[], [{ id: "wsb-first" }]] });
+    const harness = await makeHarness({
+      wsbCli: cli.port,
+      stopSettleMs: 100,
+      stopObserveIntervalMs: 10,
+      killFallbackMs: 30,
+      killEscalationMs: 30,
+      stopTotalTimeoutMs: 1_000,
+      listSandboxProcesses: () => alive,
+      killTreeByPid: (pid) => {
+        alive = alive.filter((process) => process.pid !== pid);
+      },
+    });
+    try {
+      const first = harness.controller.start();
+      await waitFor(() => harness.spawned[0] ?? null, { timeoutMs: 10_000, what: "start() 跑到 spawn" });
+      alive.push({ image: "WindowsSandboxRemoteSession.exe", pid: 921 });
+      requireProc(harness).emitExit(0);
+      harness.announceBridge();
+      assert.deepEqual(await first, { ok: true });
+
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: false });
+      await waitFor(() => (harness.controller.status().state === "off" ? true : null), 10_000);
+      assert.equal(harness.controller.status().state, "off");
+      assert.deepEqual(alive.map((process) => process.pid), [920], "Server broker 残留仍在，但已无真实实例");
+      assert.deepEqual(await harness.controller.stop(), { ok: true, settled: true });
+
+      const second = harness.controller.start();
+      await waitFor(() => harness.spawned[1] ?? null, { timeoutMs: 10_000, what: "立即重启 spawn 第二只" });
+      harness.announceBridge();
+      assert.deepEqual(await second, { ok: true });
+      assert.equal(harness.controller.status().state, "running");
+      assert.equal(harness.spawned.length, 2);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
+  test("启动前 CLI list 看到别的实例 → 直接拒，不 spawn（比 tasklist 更准）", async () => {
+    const cli = fakeWsbCli({ listAnswers: [[{ id: "wsb-other", name: "other sandbox" }]] });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      const result = await harness.controller.start();
+      assert.equal(result.ok, false);
+      assert.match(result.ok === false ? result.error : "", /other sandbox/);
+      assert.equal(harness.spawned.length, 0, "有别的沙箱在时不该 spawn");
+      assert.deepEqual(cli.calls, ["list"]);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("启动记录唯一实例的 id，停止只按这个 id 发 wsb stop", async () => {
+    // 两次 list：启动前为空；启动成功后恰好一只（我们自己的）
+    const cli = fakeWsbCli({ listAnswers: [[], [{ id: "wsb-mine" }]] });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.deepEqual(cli.calls, ["list", "list"]);
+
+      const proc = requireProc(harness);
+      const stopped = await harness.controller.stop();
+      assert.equal(stopped.ok, true);
+      assert.equal(stopped.ok && stopped.settled, false);
+      assert.ok(cli.calls.includes("stop:wsb-mine"), `应按记录的 id 停：${cli.calls.join(",")}`);
+      // CLI 之后仍走原有收尾链：进程被 kill（off 要等退出证据，由既有的 stop 链负责）
+      assert.equal(proc.killCount > 0, true);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("CLI list 失败 → 回退 tasklist；启动照常（旧路径不受影响）", async () => {
+    const cli = fakeWsbCli({ failList: true });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.equal(harness.spawned.length, 1);
+      assert.ok(harness.logs.some((line) => line.includes("CLI list 失败")), harness.logs.join("\n"));
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("CLI 探测不可用 → 完全走旧路径（不执行 list / stop）", async () => {
+    const cli = fakeWsbCli({ available: false });
+    const harness = await makeHarness({ wsbCli: cli.port });
+    try {
+      harness.announceBridge();
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      await harness.controller.stop();
+      assert.equal(cli.calls.includes("stop:undefined"), false);
+      assert.ok(harness.logs.some((line) => line.includes("CLI 未启用")), harness.logs.join("\n"));
     } finally {
       await harness.close();
     }

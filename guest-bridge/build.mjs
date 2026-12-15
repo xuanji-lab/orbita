@@ -78,6 +78,8 @@ const args = [
   path.join(scriptDir, "Mask.cs"),
   // 网页截图遮罩：按帧注入 overlay（含 OOPIF）+ 选择器 / 帧与上下文挑选 / 回执字段的纯函数
   path.join(scriptDir, "CdpShotMask.cs"),
+  // 命令幂等（0.18.0）：有界 LRU（commandId → 原回执）+ 取消终态；纯逻辑、不碰文件
+  path.join(scriptDir, "CommandLedger.cs"),
 ];
 
 console.log(`[build] csc: ${csc}`);

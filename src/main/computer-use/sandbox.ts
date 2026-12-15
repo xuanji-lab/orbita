@@ -69,6 +69,7 @@ import {
 } from "./bridge-client.ts";
 import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
 import { isRemoteSessionImage, isSandboxMemoryImage, type SandboxProcessInfo } from "./process-list.ts";
+import type { WsbCliPort, WsbInstance } from "./wsb-cli.ts";
 
 /** guest 桥 exe 的文件名（guest-bridge 子代理的产物，宿主只按这个名字找） */
 const GUEST_BRIDGE_EXE = "orbita-guest-bridge.exe";
@@ -384,6 +385,12 @@ export interface SandboxDeps {
   allowedApps?: () => readonly string[] | Promise<readonly string[]>;
   /** 默认 process.platform，测试可注入。非 win32 时 start() 直接拒——先报平台，再谈文件 */
   platform?: NodeJS.Platform;
+  /**
+   * Windows Sandbox CLI（24H2+，可选）。探测不到 / 不支持的子命令时**整体回退**到现有的
+   * `.wsb` + PID 路径：CLI 只是更准的观测与停止方式，不是新的必需依赖。
+   * 不传 = 完全走旧路径（单测默认）。
+   */
+  wsbCli?: WsbCliPort;
   /** 真 spawn 在 index.ts 接线；测试注入假进程。**测试绝不许传真 spawn**（沙箱窗口是用户可见面） */
   spawnSandbox: (wsbPath: string) => SandboxProcess;
   /** 默认 existsSync */
@@ -565,6 +572,12 @@ export class SandboxController {
    * 一条就够：收尾链自己会等。
    */
   private stopChainGeneration = -1;
+  /**
+   * 我们这只沙箱在 Windows Sandbox CLI 里的 id（24H2+；拿不到 = null）。
+   * 只在「启动前 list 为空、启动后 list 恰好一只」时记录——那才确定是我们的，
+   * **绝不按镜像名 / 进程名猜**。停止时只按这个 id 发 wsb stop。
+   */
+  private cliInstanceId: string | null = null;
 
   constructor(deps: SandboxDeps) {
     this.deps = deps;
@@ -655,21 +668,36 @@ export class SandboxController {
     // 新的一只永远起不来——它的 bridge.json 早被清掉、不会再写，于是白等满 180 秒才报超时
     // （2026-11-13 验收：用户从「出错」态点启动，白等 180s × 1 次）。提前说清楚，
     // 比让人对着「启动中…」等三分钟强。
-    // **只看真正占着 WSB 实例槽的那两个**（Server / RemoteSession），不看 vmwp / vmmem：
-    // 后两个是上一台强杀后还没收完的壳（实测 6 分钟才自清），它们不挡新沙箱起来——
-    // 一律拦会让「残留 VM 还没退完」这段时间里整个功能都用不了（2026-11-13 复测撞到）。
-    const leftover = (this.deps.listSandboxProcesses?.() ?? []).filter((process) =>
-      /WindowsSandboxServer|WindowsSandboxRemote/i.test(process.image),
-    );
-    if (leftover.length > 0) {
-      const names = [...new Set(leftover.map((process) => process.image))].join(" / ");
-      return {
-        ok: false,
-        error: cuTexts().anotherSandboxRunning(names),
-      };
+    //
+    // 判定顺序（B5 修复，2026-12-15）：
+    //  1. `wsb list` 是「有没有真实实例」的权威口径；有实例才拒绝。
+    //  2. `WindowsSandboxServer.exe` 可能只是 stop 后仍驻留的 broker，不能当成「另一只沙箱」
+    //     拒绝启动（真机复现：wsb list 已空、无 RemoteSession/vmwp，仅 Server 存活却挡住重启）。
+    //  3. CLI 不可用 / list 失败时退回进程观测，但只把真正的沙箱窗口进程（RemoteSession）
+    //     当作实例证据；vmwp / vmmem 是上一台收尾中的 VM 壳，不挡新沙箱。
+    const cliLive = await this.listViaWsbCli();
+    if (cliLive !== null && cliLive.length > 0) {
+      const names = cliLive.map((instance) => instance.name ?? instance.id).join(" / ");
+      return { ok: false, error: cuTexts().anotherSandboxRunning(names) };
+    }
+
+    const observed = this.deps.listSandboxProcesses?.() ?? [];
+    const activeWindows = observed.filter((process) => isRemoteSessionImage(process.image));
+    if (activeWindows.length > 0) {
+      const names = [...new Set(activeWindows.map((process) => process.image))].join(" / ");
+      return { ok: false, error: cuTexts().anotherSandboxRunning(names) };
+    }
+    const leftoverServer = observed.filter((process) => /WindowsSandboxServer/i.test(process.image));
+    if (leftoverServer.length > 0) {
+      const pids = leftoverServer.map((process) => process.pid).join(", ");
+      this.log(
+        `检测到残留的 WindowsSandboxServer（pid ${pids}），但 wsb list ${cliLive === null ? "不可用" : "无实例"}——` +
+          "按 broker 残留处理，不当作运行中的沙箱，继续启动",
+      );
     }
 
     const generation = ++this.generation;
+    this.cliInstanceId = null;
     // 新一局开始：上一局可能还有没走完的收尾链（兜底 / 升级窗口 / 退出轮询），先全清
     this.clearTimers();
     this.bridge = null;
@@ -746,6 +774,8 @@ export class SandboxController {
         return { ok: false, error: cuTexts().startCancelled };
       }
       this.bridge = info;
+      // CLI 口径的 id（只在启动前 list 为空、现在恰好一只时记录）：停的时候按它发 wsb stop。
+      await this.rememberCliInstance();
       // 等到之后 stop() 可能已经把状态改走；只有还停在 starting 才轮得到我们宣布 running
       if (generation === this.generation && this.phase() === "starting") {
         this.transition("running");
@@ -762,17 +792,78 @@ export class SandboxController {
     }
   }
 
+  /**
+   * 用 CLI 列实例。探测不可用 / 没有 list 能力 / 命令失败都回 null——**null 与空数组不同**：
+   * null = 这条信息源不可用（调用方回退到 tasklist），[] = CLI 明确说没有实例。
+   */
+  private async listViaWsbCli(quiet = false): Promise<WsbInstance[] | null> {
+    const cli = this.deps.wsbCli;
+    if (cli === undefined) return null;
+    try {
+      const probe = await cli.probe();
+      if (!probe.available || !cli.supports("list")) {
+        if (!quiet) {
+          this.log(`Windows Sandbox CLI 未启用：${probe.reason ?? "不支持 list 命令"}（继续用进程观测）`);
+        }
+        return null;
+      }
+      return await cli.list();
+    } catch (cause: unknown) {
+      if (!quiet) {
+        this.log(
+          `Windows Sandbox CLI list 失败，回退到进程观测：` +
+            (cause instanceof Error ? cause.message : String(cause)),
+        );
+      }
+      return null;
+    }
+  }
+
+  /**
+   * 启动成功后记下 CLI 里的实例 id。只在「恰好一只」时记：启动前已经确认 list 为空，
+   * 这一只就是我们自己的。多于一只说明期间有别人的沙箱起来了——不猜，留给 PID 收尾。
+   */
+  private async rememberCliInstance(): Promise<void> {
+    const live = await this.listViaWsbCli();
+    if (live === null || live.length !== 1) {
+      if (live !== null && live.length > 1) {
+        this.log(`Windows Sandbox CLI 看到 ${live.length} 只实例，无法确定哪只是我们的，停止时走 PID 收尾`);
+      }
+      return;
+    }
+    const instance = live[0];
+    if (instance === undefined) return;
+    this.cliInstanceId = instance.id;
+    this.log(`Windows Sandbox CLI 记录实例 id=${instance.id}（停止时只按它发 wsb stop）`);
+  }
+
   async stop(): Promise<ComputerUseStopResult> {
-    if (this.state === "off" || this.state === "stopping") return { ok: true };
+    if (this.state === "off") return { ok: true, settled: true };
+    if (this.state === "stopping") return { ok: true, settled: false };
     if (this.state === "error" && !this.canObserveSandboxProcesses()) {
       // error 是可恢复态：清理干净回 off，让「停止」同时充当复位按钮。
       // 但**能观测沙箱进程时不能这么直接**：启动失败只杀了启动器，VM 可能已经起来
       // （Server / RemoteSession / vmwp），直接转 off 就是又一个「UI 干净、VM 还活着」。
       this.cleanup();
       this.transition("off");
-      return { ok: true };
+      return { ok: true, settled: true };
     }
     const generation = this.generation;
+    // CLI（24H2+）优先：`wsb stop <我们记录的 id>` 是唯一能区分「我们这只 / 用户另一只」的
+    // 停止方式。失败不挡住后面的收尾链——**收尾的确定性仍由原有的退出证据保证**。
+    const cliId = this.cliInstanceId;
+    this.cliInstanceId = null;
+    if (cliId !== null && this.deps.wsbCli?.supports("stop") === true) {
+      try {
+        await this.deps.wsbCli.stop(cliId);
+        this.log(`Windows Sandbox CLI 已停止实例 ${cliId}`);
+      } catch (cause: unknown) {
+        this.log(
+          `Windows Sandbox CLI 停止失败（${cliId}），退回 PID / 关窗收尾：` +
+            (cause instanceof Error ? cause.message : String(cause)),
+        );
+      }
+    }
     // 「刚起就关」要走另一套预算：桥还没登入，命令通道是断的，只能靠 shutdown.request 文件
     this.stopRequestedWhileStarting = this.state === "starting";
     this.transition("stopping");
@@ -789,7 +880,7 @@ export class SandboxController {
       // 没有 child，可 VM 还在 WindowsSandboxServer / RemoteSession / vmwp 里跑。按「启动前
       // 基线 → 现在」的差集认我们自己那只，异步收尾（宣布 off 同样要有退出证据）。
       this.startStopChain(generation);
-      return { ok: true };
+      return { ok: true, settled: false };
     }
     // 退出这件事从此刻起有两个信号源：exit 事件（快路径）与 exitCode 轮询（兜底），
     // 谁先到算谁的（重复到达幂等，onChildExit 自己会挡住）。
@@ -805,7 +896,7 @@ export class SandboxController {
       () => this.onStopFallback(child),
       this.deps.killFallbackMs ?? STOP_FALLBACK_MS,
     );
-    return { ok: true };
+    return { ok: true, settled: false };
   }
 
   /** 手动「看一眼」：向 guest 桥要一张沙箱桌面截图（文件协议）。只在 running 可用。 */
@@ -1329,9 +1420,10 @@ export class SandboxController {
     const appeared = await this.waitForSandboxProcesses(generation);
     if (!isCurrent()) return;
     if (!appeared) {
-      // 连续 STOP_QUIET_ROUNDS 轮 + 看满窗口都为空：这才是「没有要等的证据」
-      this.transition("off");
-      return;
+      // 连续 STOP_QUIET_ROUNDS 轮 + 看满窗口都为空（且 wsb list 无实例）：这才是「没有要等的证据」
+      if (await this.settleOff(generation)) return;
+      if (!isCurrent()) return;
+      this.log("观察窗口内进程差集为空，但 wsb list 仍显示实例未退，继续收尾");
     }
 
     // b. 让 guest 自己关机：VM 停了窗口自然消失，不需要确认框、不需要 UIA。
@@ -1363,16 +1455,19 @@ export class SandboxController {
         remaining(),
       );
       if (await this.waitNoNewSandboxProcesses(guestMs, generation, BOOT_OBSERVE_INTERVAL_MS)) {
-        if (isCurrent()) this.transition("off");
+        if (await this.settleOff(generation)) return;
+        if (!isCurrent()) return;
         return;
       }
       if (!isCurrent()) return;
       const left = this.newSandboxPids();
       if (left.length === 0) {
-        this.transition("off");
-        return;
+        if (await this.settleOff(generation)) return;
+        if (!isCurrent()) return;
+        this.log("guest 关机超时：进程差集已空，但 wsb list 仍显示实例未退，继续收尾");
+      } else {
+        this.log(`guest 关机 ${guestMs}ms 没等到沙箱退出（pid ${left.join(", ")}），退回关窗脚本`);
       }
-      this.log(`guest 关机 ${guestMs}ms 没等到沙箱退出（pid ${left.join(", ")}），退回关窗脚本`);
     }
 
     // c. 关窗脚本（强杀会把 VM 留给宿主；桥没起来 / 老桥不认 shutdown 时只剩这条路）
@@ -1385,38 +1480,45 @@ export class SandboxController {
     if (closeSent) {
       const gracefulMs = Math.min(this.deps.gracefulCloseMs ?? STOP_GRACEFUL_MS, remaining());
       if (await this.waitNoNewSandboxProcesses(gracefulMs, generation)) {
-        if (isCurrent()) this.transition("off");
+        if (await this.settleOff(generation)) return;
+        if (!isCurrent()) return;
         return;
       }
       if (!isCurrent()) return;
       // 优雅关闭没生效（窗口卡住 / 用户拒绝 / 没接 closeSandboxWindow）：退回强杀链
       const left = this.newSandboxPids();
       if (left.length === 0) {
-        this.transition("off");
-        return;
+        if (await this.settleOff(generation)) return;
+        if (!isCurrent()) return;
+        this.log("优雅关闭超时：进程差集已空，但 wsb list 仍显示实例未退，继续收尾");
+      } else {
+        this.log(`优雅关闭 ${gracefulMs}ms 没等到沙箱退出（pid ${left.join(", ")}），退回强杀`);
       }
-      this.log(`优雅关闭 ${gracefulMs}ms 没等到沙箱退出（pid ${left.join(", ")}），退回强杀`);
     }
 
     // d. 强杀 → 等 → 升级再杀 → 再等
     this.killOrphans(this.newSandboxProcesses());
     const fallbackMs = Math.min(this.deps.killFallbackMs ?? STOP_FALLBACK_MS, remaining());
     if (await this.waitNoNewSandboxProcesses(fallbackMs, generation)) {
-      if (isCurrent()) this.transition("off");
+      if (await this.settleOff(generation)) return;
+      if (!isCurrent()) return;
       return;
     }
     if (!isCurrent()) return;
     // 升级：重新取一次差集——上一轮杀的过程中可能有新进程接上来（RemoteSession 会重起）
     const pids = this.newSandboxPids();
     if (pids.length === 0) {
-      this.transition("off");
-      return;
+      if (await this.settleOff(generation)) return;
+      if (!isCurrent()) return;
+      this.log("强杀后进程差集已空，但 wsb list 仍显示实例未退，继续收尾");
+    } else {
+      this.log(`沙箱进程 ${pids.join(", ")} 没有退出，升级：再按 PID 杀一次进程树`);
+      this.killOrphans(this.newSandboxProcesses());
     }
-    this.log(`沙箱进程 ${pids.join(", ")} 没有退出，升级：再按 PID 杀一次进程树`);
-    this.killOrphans(this.newSandboxProcesses());
     const escalationMs = Math.min(this.deps.killEscalationMs ?? STOP_ESCALATION_MS, remaining());
     if (await this.waitNoNewSandboxProcesses(escalationMs, generation)) {
-      if (isCurrent()) this.transition("off");
+      if (await this.settleOff(generation)) return;
+      if (!isCurrent()) return;
       return;
     }
     if (!isCurrent()) return;
@@ -1425,7 +1527,8 @@ export class SandboxController {
     const idleMs = remaining();
     this.log(`沙箱进程还没退出（pid ${this.newSandboxPids().join(", ")}），再等 ${idleMs}ms 看它会不会自己收尾`);
     if (await this.waitNoNewSandboxProcesses(idleMs, generation)) {
-      if (isCurrent()) this.transition("off");
+      if (await this.settleOff(generation)) return;
+      if (!isCurrent()) return;
       return;
     }
     if (!isCurrent()) return;
@@ -1433,8 +1536,12 @@ export class SandboxController {
     // e. 总预算到点还在：**不假装 off**。留一句能照做的清理指引（UI 上「未启动」而 VM 还在吃
     //    3~6GB，比报一个错坑得多）。
     const left = this.newSandboxPids();
-    const leftText = left.length === 0 ? cuTexts().unknownPids : left.join(", ");
-    this.log(`沙箱进程可能未退出：${leftText}——状态转 error，宿主里可能留着孤儿 VM`);
+    const cliLive = await this.listViaWsbCli(true);
+    if (!isCurrent()) return;
+    const cliNames = (cliLive ?? []).map((instance) => instance.name ?? instance.id);
+    const leftovers = [...left.map(String), ...cliNames];
+    const leftText = leftovers.length === 0 ? cuTexts().unknownPids : leftovers.join(", ");
+    this.log(`沙箱进程 / 实例可能未退出：${leftText}——状态转 error，宿主里可能留着孤儿 VM`);
     this.transition(
       "error",
       cuTexts().sandboxLeftoverVms(leftText),
@@ -1453,6 +1560,10 @@ export class SandboxController {
     for (;;) {
       if (generation !== this.generation) return false;
       if (this.newSandboxPids().length > 0) return true;
+      // 进程差集为空时还要看 CLI：真实实例仍在（哪怕进程名被截断 / 观测漏了）也不能算空
+      const live = await this.listViaWsbCli(true);
+      if (generation !== this.generation) return false;
+      if (live !== null && live.length > 0) return true;
       quietRounds += 1;
       // 两个条件都要满足：连续几轮空（排除单次采样落空）+ 看满窗口（排除 VM 还没起来）
       if (quietRounds >= STOP_QUIET_ROUNDS && Date.now() >= deadline) return false;
@@ -1473,10 +1584,27 @@ export class SandboxController {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       if (generation !== this.generation || this.phase() !== "stopping") return false;
-      if (this.newSandboxPids().length === 0) return true;
+      if (this.newSandboxPids().length === 0) {
+        const live = await this.listViaWsbCli(true);
+        if (generation !== this.generation || this.phase() !== "stopping") return false;
+        if (live === null || live.length === 0) return true;
+      }
       if (Date.now() >= deadline) return false;
       await sleep(Math.min(intervalMs, Math.max(deadline - Date.now(), 1)));
     }
+  }
+
+  /**
+   * 确认收尾后转 off：除了进程差集已空，还要求 `wsb list` 不再报告真实实例
+   * （CLI 不可用 / 失败时无法提供证据，沿用进程证据）。返回 true = 已转 off。
+   */
+  private async settleOff(generation: number): Promise<boolean> {
+    if (generation !== this.generation || this.phase() !== "stopping") return false;
+    const live = await this.listViaWsbCli(true);
+    if (generation !== this.generation || this.phase() !== "stopping") return false;
+    if (live !== null && live.length > 0) return false;
+    this.transition("off");
+    return true;
   }
 
   /** 有没有观测沙箱侧进程的能力（没有就只能把 child 退出当唯一证据，回到旧行为） */

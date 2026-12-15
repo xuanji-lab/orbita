@@ -1176,6 +1176,13 @@ export const zh: Messages = {
     allowAudioInputBelow:
       "默认关闭（Windows 沙箱自己的默认是开）；改动在下次启动沙箱时生效。只有 Windows 沙箱后端读这一项，多会话隔离与 QEMU 不读这份配置。",
     allowAudioInputAria: "沙箱麦克风访问",
+    idleTimeout: "空闲自动停止",
+    idleTimeoutInfo:
+      "这么久没有命令、也没有会话占着桌面时，自动停掉隔离桌面，把虚拟机 / 系统会话资源还回来。关掉就一直开着，直到手动停止。",
+    idleTimeoutBelow:
+      "下一次空闲计时生效，不会重启正在跑的沙箱；有命令在跑或桌面被占用时会重新计时。",
+    idleTimeoutAria: "空闲自动停止时长",
+    idleTimeoutMinutes: (minutes: number) => `${minutes} 分钟`,
     browser: "沙箱浏览器",
     browserInfo:
       "智能体在沙箱里用哪个浏览器打开网页。默认 Edge——沙箱镜像自带它，不用额外准备，启动到 CDP 就绪也比从宿主映射进来的 Chrome 快一秒左右。",

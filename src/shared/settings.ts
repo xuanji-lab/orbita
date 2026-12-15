@@ -5,7 +5,7 @@
  * 字段等有真实消费者再加，不提前占位。
  */
 import { PRICE_CHART_CATEGORIES, type PriceChartCategory } from "./price-chart.ts";
-import { COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT, COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD, COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPUTER_USE_BROWSER_CHOICES, COMPUTER_USE_DEFAULT_BACKEND, isComputerUseBackend, isComputerUseBrowser, mergeGuestAllowExe, normalizeGuestAppName, type ComputerUseBackend, type ComputerUseBrowser } from "./computer-use.ts";
+import { COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT, COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD, COMPUTER_USE_DEFAULT_ALLOW_NETWORK, COMPUTER_USE_DEFAULT_BROWSER, COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES, COMPUTER_USE_BROWSER_CHOICES, COMPUTER_USE_DEFAULT_BACKEND, isComputerUseBackend, isComputerUseBrowser, mergeGuestAllowExe, normalizeGuestAppName, type ComputerUseBackend, type ComputerUseBrowser } from "./computer-use.ts";
 import { isThinkingLevel, type ThinkingLevel } from "./thinking.ts";
 import { MEMORY_VECTOR_MODELS, type MemoryVectorSettings } from "./memory.ts";
 import { isDocxTemplateMode, type DocxTemplateMode } from "./docx-export.ts";
@@ -230,6 +230,17 @@ export interface ComputerUseSettings {
    * 必须自己 stop（不同后端各自一个单例，启动其中一个时先把另一个停掉——接线在运行时门面里）。
    */
   backend?: ComputerUseBackend;
+  /**
+   * 隔离桌面空闲多久自动停止（分钟）。**缺省 30；0 = 不自动停**。
+   *
+   * 只在该后端 running、**没有在飞命令、没有持有桌面租约**时计时；命令 / 租约活动会重置
+   * 计时。停止是走正常 stop（VM / OS 会话被完整回收），不是强杀。旧 settings.json 没有这个
+   * 键时按缺省 30——迁移不需要写盘，读取时兜底。
+   *
+   * 为什么默认开：一台沙箱 / 一个隔离 OS 会话是几 GB 的常驻资源；用户关掉对话后没人会
+   * 记得回去点「停止」。要它一直开着的人把它设成 0。
+   */
+  idleTimeoutMinutes?: number;
 }
 
 /**
@@ -249,6 +260,20 @@ export function effectiveAllowClipboard(settings: { computerUse?: ComputerUseSet
 /** 麦克风输入的生效值：缺席 / 坏值按缺省（不允许）。与 effectiveAllowNetwork 同一条纪律。 */
 export function effectiveAllowAudioInput(settings: { computerUse?: ComputerUseSettings } | undefined): boolean {
   return settings?.computerUse?.allowAudioInput ?? COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT;
+}
+
+/**
+ * 空闲自动停止的生效值（分钟）。缺席 / 非有限数 / 负数都按缺省 30；0 = 关闭。
+ * **不夹上限**：用户想设 1440 分钟就设，运行时的计时只认这个数。
+ */
+export function effectiveComputerUseIdleTimeoutMinutes(
+  settings: { computerUse?: ComputerUseSettings } | undefined,
+): number {
+  const raw = settings?.computerUse?.idleTimeoutMinutes;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+    return COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+  }
+  return raw;
 }
 
 /**
@@ -302,6 +327,7 @@ export function parseComputerUse(raw: unknown): ComputerUseSettings | undefined 
     allowedApps?: unknown;
     browser?: unknown;
     backend?: unknown;
+    idleTimeoutMinutes?: unknown;
   };
   const allowedApps = parseAllowedApps(record.allowedApps);
   const browser = parseComputerUseBrowser(record.browser);
@@ -309,13 +335,21 @@ export function parseComputerUse(raw: unknown): ComputerUseSettings | undefined 
   const hasNetwork = typeof record.allowNetwork === "boolean";
   const hasClipboard = typeof record.allowClipboard === "boolean";
   const hasAudio = typeof record.allowAudioInput === "boolean";
+  // 只认非负有限数（0 = 关闭）；坏值当作没设置，不落假值到盘上
+  const idleTimeoutMinutes =
+    typeof record.idleTimeoutMinutes === "number" &&
+    Number.isFinite(record.idleTimeoutMinutes) &&
+    record.idleTimeoutMinutes >= 0
+      ? record.idleTimeoutMinutes
+      : undefined;
   if (
     !hasNetwork &&
     !hasClipboard &&
     !hasAudio &&
     allowedApps === undefined &&
     browser === undefined &&
-    backend === undefined
+    backend === undefined &&
+    idleTimeoutMinutes === undefined
   ) {
     return undefined;
   }
@@ -326,6 +360,7 @@ export function parseComputerUse(raw: unknown): ComputerUseSettings | undefined 
     ...(allowedApps === undefined ? {} : { allowedApps }),
     ...(browser === undefined ? {} : { browser }),
     ...(backend === undefined ? {} : { backend }),
+    ...(idleTimeoutMinutes === undefined ? {} : { idleTimeoutMinutes }),
   };
 }
 

@@ -143,7 +143,7 @@ internal static class Program
     //   （原子写，不等待回执）。桥的轻量 watcher 消费它：像素命令在 chunk / 注入之间停止，
     //   CDP worker 按 pid 整棵树杀掉并给在飞的宿主命令回 cancelled；下一条命令会自动重新拉起。
     //   标记一次性消费，新命令开始前先清掉该会话的旧标记——旧 cancel 不许误伤下一轮。
-    private const string Version = "0.17.0";
+    private const string Version = "0.18.0";
     private const string CmdDirName = "cmd";          // out 下的命令目录
     internal const string CancelDirName = "cancel";   // out 下的取消标记目录（0.17.0）
     internal const string ReqSuffix = ".req.json";    // 宿主写：命令请求
@@ -198,6 +198,23 @@ internal static class Program
         new Dictionary<string, long>(StringComparer.Ordinal);
     /** watcher 要盯的会话（命令里出现过就登记；进程重启后自然清空） */
     private static readonly HashSet<string> CancelSessions = new HashSet<string>(StringComparer.Ordinal);
+
+    // ---- 命令幂等（0.18.0）-----------------------------------------------------
+    //
+    // 宿主给每条内部桥请求带一个可选的 commandId；同一个 id 的重试必须回原回执、不重复执行。
+    // 有界 LRU 与取消终态都在 CommandLedger.cs（纯逻辑），这里只负责接进两条命令通道。
+    /** 账本容量：32 条近期回执（含截图字节）足够盖住宿主重试窗口，又不会把内存吃胖 */
+    private const int CommandCacheCapacity = 32;
+    /** 截图字节总预算：超过先淘汰最老的带图条目（LRU 仍按容量兜底） */
+    private const long CommandCacheJpegBytes = 8 * 1024 * 1024;
+    /** 同一个 commandId 的在飞重复请求最多等这么久（宿主一侧的命令预算都在这之下） */
+    private const int CommandDuplicateWaitMs = 50000;
+    private static CommandLedger _commandLedger =
+        new CommandLedger(CommandCacheCapacity, CommandCacheJpegBytes);
+    /** 已转给 worker 的命令：baseName → commandId。worker 写回执时靠它把终态记进账本 */
+    private static readonly Dictionary<string, string> ForwardedCommandIds =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+    private static readonly object ForwardCommandGate = new object();
 
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
@@ -333,6 +350,8 @@ internal static class Program
             if (args[i] == "--selftest-session") return RunSessionSelfTest();
             // 取消标记的纯函数自测（按会话隔离 / 一次性消费 / 路径安全化；不注入、不启进程）
             if (args[i] == "--selftest-cancel") return RunCancelSelfTest();
+            // 命令幂等的自测（有界 LRU / 命中不重执行 / 取消终态；dryRun，不注入）
+            if (args[i] == "--selftest-command-id") return RunCommandIdSelfTest();
             // 浏览器选择的自测（纯函数：注入假的「文件存在性」，不碰真实磁盘、不起任何进程）
             if (args[i] == "--selftest-browser") return RunBrowserSelfTest();
             // 浏览器错误页判定的自测（纯函数：不启动任何进程、不碰 Edge）
@@ -648,6 +667,9 @@ internal static class Program
                         MarkPixelCancelled(key, markerAt);
                     }
                     Log("收到取消标记：会话 " + key + "（停止像素注入，杀 CDP worker）");
+                    // 命令幂等（0.18.0）：这个会话的在飞 commandId 全部标成取消终态，
+                    // 同一个 commandId 重试时直接回 cancelled，绝不重新执行已撤销的动作。
+                    _commandLedger.CancelSession(key);
                     WorkerHost.CancelSession(key);
                 }
             }
@@ -1307,7 +1329,7 @@ internal static class Program
         // TCP 通道的命令在别的线程上执行：两个通道共用一把锁（理由见 ExecuteGate）
         lock (ExecuteGate)
         {
-            respJson = Execute(raw, baseName);
+            respJson = ExecuteWithIdempotency(raw, baseName);
         }
         hop.ExecuteMs = _clock.ElapsedMilliseconds - execStart;
         // null = 这条命令已经转给该会话的 worker，回执由后台线程写（慢命令不许占住轮询循环）
@@ -1328,6 +1350,187 @@ internal static class Program
     }
 
     // ---- 命令执行 ----
+
+    /**
+     * commandId 的形状闸门。宿主生成的是短 UUID / 时间戳串；只接受 [A-Za-z0-9._:-]，长度 ≤ 80。
+     * 坏值 / 超长 / 缺省一律当作「没带 commandId」：幂等是增强，不能因为一个坏字段把命令拒掉。
+     */
+    internal static string NormalizeCommandId(string raw)
+    {
+        if (raw == null) return null;
+        if (raw.Length == 0 || raw.Length > 80) return null;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_' || c == '.' || c == ':';
+            if (!ok) return null;
+        }
+        return raw;
+    }
+
+    /** 给缓存回执加 `cached:true`（老宿主不读这个字段，多一个键不会坏） */
+    private static string WithCachedFlag(string respJson)
+    {
+        if (respJson == null || respJson.Length == 0) return respJson;
+        if (respJson.IndexOf("\"cached\":true", StringComparison.Ordinal) >= 0) return respJson;
+        if (respJson[0] != '{') return respJson;
+        return "{\"cached\":true," + respJson.Substring(1);
+    }
+
+    /** respJson 里引用的截图文件名（只认纯文件名；路径分隔符 / 盘符一律不当文件名） */
+    private static string CachedJpegName(string respJson)
+    {
+        string name = ExtractString(respJson, "jpeg");
+        if (name == null || name.Length == 0) return null;
+        if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0 || name.IndexOf(':') >= 0) return null;
+        if (name == "." || name == "..") return null;
+        return name;
+    }
+
+    /** 执行完一条命令后把截图字节读进账本（宿主随时会删掉那个兄弟文件） */
+    private static byte[] ReadCachedJpeg(string respJson)
+    {
+        string name = CachedJpegName(respJson);
+        if (name == null) return null;
+        try
+        {
+            string path = Path.Combine(_cmdDir, name);
+            if (!File.Exists(path)) return null;
+            return File.ReadAllBytes(path);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /** 缓存命中时把截图字节重新落回 cmd 目录（文件协议的宿主会去读同名 .jpg） */
+    private static void MaterializeCachedJpeg(CommandLedger.CachedReply reply)
+    {
+        if (reply == null || reply.Jpeg == null) return;
+        string name = CachedJpegName(reply.RespJson);
+        if (name == null) return;
+        try
+        {
+            Directory.CreateDirectory(_cmdDir);
+            File.WriteAllBytes(Path.Combine(_cmdDir, name), reply.Jpeg);
+        }
+        catch (Exception ex)
+        {
+            Log("重写缓存截图失败（" + name + "）：" + ex.Message);
+        }
+    }
+
+    /**
+     * 把一条回执记成终态。取消过的 commandId 一律以取消回执为准——重试不能复活旧动作；
+     * 回执里本来就是 cancelled 的（桥内取消路径）也把 id 标成取消。
+     */
+    private static string CompleteCommand(string commandId, string respJson)
+    {
+        if (commandId == null || respJson == null) return respJson;
+        if (_commandLedger.IsCancelled(commandId))
+        {
+            respJson = CancelledReceipt();
+        }
+        else if (respJson.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0)
+        {
+            _commandLedger.MarkCancelled(commandId);
+        }
+        byte[] jpeg = ReadCachedJpeg(respJson);
+        _commandLedger.Put(commandId, new CommandLedger.CachedReply(respJson, jpeg));
+        _commandLedger.Finish(commandId);
+        return respJson;
+    }
+
+    /**
+     * 两条命令通道的统一入口：带 commandId 时做幂等（命中直接回原回执），不带时与改前逐字同行为。
+     * 返回 null = 已转给 worker，回执由 WorkerHost 写（它写之前会调 CompleteForwarded）。
+     */
+    internal static string ExecuteWithIdempotency(string raw, string baseName)
+    {
+        string commandId = NormalizeCommandId(ExtractString(raw, "commandId"));
+        if (commandId == null) return Execute(raw, baseName);
+
+        // 会话键先取出来：命中日志与取消 / 在飞登记都要它（安全化后的键，不含命令载荷）。
+        string key = PixelSessionKey(raw);
+        CommandLedger.CachedReply cached;
+        if (_commandLedger.TryGet(commandId, out cached))
+        {
+            // 只记 id 与会话键：**不回显命令载荷**（type 的文本可能是用户隐私）。
+            Log("命令幂等命中（cached）：commandId=" + commandId + "，会话=" + key);
+            MaterializeCachedJpeg(cached);
+            return WithCachedFlag(cached.RespJson);
+        }
+        if (_commandLedger.IsCancelled(commandId))
+        {
+            Log("命令幂等命中（cancelled）：commandId=" + commandId + "，会话=" + key);
+            string cancelled = CancelledReceipt();
+            _commandLedger.Put(commandId, new CommandLedger.CachedReply(cancelled, null));
+            return cancelled;
+        }
+
+        if (!_commandLedger.Begin(commandId, key))
+        {
+            // 同一个 id 已有一条在飞：等它的终态，绝不并发执行两次。
+            if (_commandLedger.WaitFor(commandId, CommandDuplicateWaitMs, out cached))
+            {
+                Log("命令幂等命中（cached，等待在飞结束）：commandId=" + commandId + "，会话=" + key);
+                MaterializeCachedJpeg(cached);
+                return WithCachedFlag(cached.RespJson);
+            }
+            return "{\"ok\":false,\"error\":\"同一条命令（commandId）还在执行，请稍后用同一个 commandId 重试\"}";
+        }
+
+        try
+        {
+            string resp = Execute(raw, baseName);
+            if (resp == null)
+            {
+                // 转发给 worker：回执由后台线程写，终态在 WriteHostResp 里记进账本。
+                lock (ForwardCommandGate) { ForwardedCommandIds[baseName] = commandId; }
+                return null;
+            }
+            return CompleteCommand(commandId, resp);
+        }
+        catch
+        {
+            _commandLedger.Finish(commandId);
+            throw;
+        }
+    }
+
+    /** worker 写完一条宿主命令的回执：按 baseName 找到 commandId 并记终态（没有则原样返回） */
+    internal static string CompleteForwarded(string baseName, string respJson)
+    {
+        string commandId = null;
+        lock (ForwardCommandGate)
+        {
+            if (ForwardedCommandIds.TryGetValue(baseName, out commandId))
+                ForwardedCommandIds.Remove(baseName);
+        }
+        if (commandId == null) return respJson;
+        return CompleteCommand(commandId, respJson);
+    }
+
+    /** 等不到 worker 回执（超时 / 放弃）：从在飞表里撤掉，不写入任何终态（没发生的事不缓存） */
+    internal static void AbandonForwarded(string baseName)
+    {
+        string commandId = null;
+        lock (ForwardCommandGate)
+        {
+            if (ForwardedCommandIds.TryGetValue(baseName, out commandId))
+                ForwardedCommandIds.Remove(baseName);
+        }
+        if (commandId != null) _commandLedger.Finish(commandId);
+    }
+
+    /** 自测用：换一个指定容量的账本（--selftest-command-id 验淘汰） */
+    internal static void ResetCommandLedger(int capacity)
+    {
+        _commandLedger = new CommandLedger(capacity, CommandCacheJpegBytes);
+        lock (ForwardCommandGate) { ForwardedCommandIds.Clear(); }
+    }
 
     internal static string Execute(string raw, string baseName)
     {
@@ -3075,6 +3278,110 @@ internal static class Program
         return failures.Count == 0 ? 0 : 1;
     }
 
+    // ---- 命令幂等的自测（--selftest-command-id）-----------------------------------
+    //
+    // 验四件事：同一个 commandId 第二次到达回原回执（cached:true）且**不重新执行**、
+    // 账本有界（超过容量按 LRU 淘汰，淘汰后允许重新执行）、取消过的 commandId 重试只回
+    // 取消终态（不复活）、坏 id 当没带。全部用 type + dryRun（不注入、不碰桌面）。
+    private static int RunCommandIdSelfTest()
+    {
+        List<string> failures = new List<string>();
+        int cases = 0;
+        // stdout 只留最后的 JSON（命中 / 取消各会打诊断日志）
+        _quietLog = true;
+        string tmp = Path.Combine(Path.GetTempPath(), "orbita-commandid-selftest-" + Guid.NewGuid().ToString("N"));
+        _outDir = tmp;
+        _cmdDir = Path.Combine(tmp, CmdDirName);
+        try
+        {
+            Directory.CreateDirectory(_cmdDir);
+            Directory.CreateDirectory(Path.Combine(tmp, CancelDirName));
+
+            CheckTrue(failures, ref cases, "坏 commandId（空格/超长）当没带",
+                NormalizeCommandId("bad id") == null && NormalizeCommandId(new string('a', 81)) == null);
+            CheckTrue(failures, ref cases, "正常 commandId 原样保留",
+                NormalizeCommandId("cid-1a2B_x.y:z") == "cid-1a2B_x.y:z");
+
+            ResetCommandLedger(4);
+            string first = ExecuteWithIdempotency(
+                "{\"command\":\"type\",\"session\":\"s1\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-a\"}",
+                "cmd-000001");
+            string second = ExecuteWithIdempotency(
+                "{\"command\":\"type\",\"session\":\"s1\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-a\"}",
+                "cmd-000002");
+            CheckTrue(failures, ref cases, "第一次正常执行（dryRun 回执、无 cached）",
+                first.IndexOf("\"dryRun\":true", StringComparison.Ordinal) >= 0
+                && first.IndexOf("\"cached\":true", StringComparison.Ordinal) < 0);
+            CheckTrue(failures, ref cases, "同 commandId 重试回原回执并标 cached",
+                second.IndexOf("\"cached\":true", StringComparison.Ordinal) >= 0
+                && second.IndexOf("\"dryRun\":true", StringComparison.Ordinal) >= 0);
+            CheckTrue(failures, ref cases, "同 commandId 重试没有重新执行（cached 回执等于原回执）",
+                RemoveCachedFlag(second) == RemoveCachedFlag(first));
+
+            // ── 有界 LRU：容量 2 时写 a / b / c，a 被淘汰；淘汰后同一 id 允许重新执行 ──
+            ResetCommandLedger(2);
+            ExecuteWithIdempotency("{\"command\":\"type\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-1\"}", "cmd-000003");
+            ExecuteWithIdempotency("{\"command\":\"type\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-2\"}", "cmd-000004");
+            ExecuteWithIdempotency("{\"command\":\"type\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-3\"}", "cmd-000005");
+            string evicted = ExecuteWithIdempotency("{\"command\":\"type\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-1\"}", "cmd-000006");
+            string kept = ExecuteWithIdempotency("{\"command\":\"type\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-3\"}", "cmd-000007");
+            CheckTrue(failures, ref cases, "容量满后最旧的 id 被淘汰（重新执行，不是 cached）",
+                evicted.IndexOf("\"cached\":true", StringComparison.Ordinal) < 0);
+            CheckTrue(failures, ref cases, "最近用过的 id 仍在账本（cached）",
+                kept.IndexOf("\"cached\":true", StringComparison.Ordinal) >= 0);
+
+            // ── 取消终态：在飞的 id 被标取消后，重试只回 cancelled，不执行 ──
+            ResetCommandLedger(4);
+            _commandLedger.Begin("cid-cancel", PixelSessionKey("{\"session\":\"s2\"}"));
+            _commandLedger.CancelSession(PixelSessionKey("{\"session\":\"s2\"}"));
+            string cancelled = ExecuteWithIdempotency(
+                "{\"command\":\"type\",\"session\":\"s2\",\"text\":\"x\",\"dryRun\":true,\"commandId\":\"cid-cancel\"}",
+                "cmd-000008");
+            CheckTrue(failures, ref cases, "取消过的 commandId 重试回 cancelled（不复活旧动作）",
+                cancelled.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && cancelled.IndexOf("\"dryRun\":true", StringComparison.Ordinal) < 0);
+            string cancelledAgain = ExecuteWithIdempotency(
+                "{\"command\":\"type\":\"x\",\"dryRun\":true,\"commandId\":\"cid-cancel\"}",
+                "cmd-000009");
+            CheckTrue(failures, ref cases, "取消终态也进了缓存（第二次重试仍 cancelled）",
+                cancelledAgain.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && cancelledAgain.IndexOf("\"cached\":true", StringComparison.Ordinal) >= 0);
+
+            // ── 等待者：在飞重复请求会拿到第一条的回执，而不是并发执行 ──
+            ResetCommandLedger(4);
+            _commandLedger.Begin("cid-wait", "s3");
+            string waited = null;
+            Thread waiter = new Thread(delegate()
+            {
+                CommandLedger.CachedReply reply;
+                if (_commandLedger.WaitFor("cid-wait", 3000, out reply)) waited = reply.RespJson;
+            });
+            waiter.IsBackground = true;
+            waiter.Start();
+            Thread.Sleep(50);
+            _commandLedger.Put("cid-wait", new CommandLedger.CachedReply("{\"ok\":true}", null));
+            _commandLedger.Finish("cid-wait");
+            waiter.Join(3000);
+            CheckTrue(failures, ref cases, "在飞重复请求等到第一条回执（不并发执行第二次）",
+                waited != null && waited.IndexOf("\"ok\":true", StringComparison.Ordinal) >= 0);
+        }
+        finally
+        {
+            ResetCommandLedger(CommandCacheCapacity);
+            _quietLog = false;
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+        Console.WriteLine(BuildSelfTestJson(failures, cases));
+        return failures.Count == 0 ? 0 : 1;
+    }
+
+    /** 自测用：去掉 `cached:true` 再比两份回执是否同源 */
+    private static string RemoveCachedFlag(string json)
+    {
+        if (json == null) return null;
+        return json.Replace("{\"cached\":true,", "{");
+    }
+
     // ---- 取消标记的自测（--selftest-cancel）----------------------------------------
     //
     // 验的是四件容易写错的事：标记按**安全化会话键**落盘（不能路径穿越）、按会话隔离
@@ -4189,8 +4496,12 @@ internal static class Program
         }
     }
 
+    /** --selftest-command-id 期间静音：自测的 stdout 必须是**纯 JSON**（命中日志会污染解析） */
+    private static bool _quietLog;
+
     internal static void Log(string msg)
     {
+        if (_quietLog) return;
         Console.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss") + "] [bridge] " + msg);
     }
 

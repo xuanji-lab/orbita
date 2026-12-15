@@ -488,6 +488,24 @@ interface PendingTcpRequest {
 }
 
 /**
+ * 内部桥请求的命令 id（命令幂等，桥 0.18.0）。
+ *
+ * **不是模型工具契约的一部分**：它在 bridge-client 这一层生成，随 fields 一起下发；模型看不到
+ * 它，也不需要看到。同一次逻辑下发在两条通道（TCP → 文件回退）之间复用同一个 id——这是
+ * 幂等真正保护的那条重试路径（写失败在回退前就已经确定，但网络分区下的“发出去了却不知道”
+ * 只有桥端的账本能兜住）。
+ *
+ * 调用方仍可自己传 `fields.commandId`（透传）：需要跨多次调用重试同一个逻辑命令时用。
+ */
+let guestCommandIdCounter = 0;
+
+/** 生成一个新的 commandId：进程内单调 + 随机前缀，桥端只当不透明字符串 */
+export function newGuestCommandId(): string {
+  guestCommandIdCounter += 1;
+  return `cid-${process.pid.toString(36)}-${Date.now().toString(36)}-${guestCommandIdCounter.toString(36)}`;
+}
+
+/**
  * TCP 失败的三种形态，区别只在一个问题：**这条命令发出去了吗**。
  *   undispatched —— 没发出去（连不上 / 握手被拒 / 写失败）：可以安全地回退文件协议；
  *   timeout      —— 发出去了但没等到回执：不许重放，报一句能照着做的话并进入冷却；
@@ -1134,7 +1152,13 @@ async function sendGuestCommandRaw(
   // 发出时刻（毫秒，内部字段，不进 shared 契约）：桥用它和取消标记的 cancelledAt 比较，
   // 判断收到的标记是「本轮取消」还是上一轮遗留。必须在两条通道（TCP / 文件）之前盖戳，
   // 否则 request 先落盘、cancel 后落盘、桥稍后才处理时，这枚取消会被当成旧标记吃掉。
-  const stamped: Record<string, unknown> = { ...fields, sentAt: Date.now() };
+  //
+  // commandId 同一条纪律：一次逻辑下发只生成一个，TCP 失败回退文件协议时原样复用——
+  // 桥端账本（0.18.0）保证同一个 id 的重试回原回执、不重复执行。调用方显式给的 id 优先。
+  const explicitId = fields["commandId"];
+  const commandId =
+    typeof explicitId === "string" && explicitId.trim() !== "" ? explicitId : newGuestCommandId();
+  const stamped: Record<string, unknown> = { ...fields, sentAt: Date.now(), commandId };
   const attempt = await sendGuestCommandOverTcp(outDir, command, stamped, timeoutMs);
   if (attempt.kind === "failed") throw attempt.error;
   if (attempt.kind === "reply") {

@@ -17,6 +17,7 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   effectiveGuestAllowExe,
   effectiveGuestBrowser,
   effectiveComputerUseBackend,
+  effectiveComputerUseIdleTimeoutMinutes,
   parseComputerUse,
   DEFAULT_SETTINGS,
   DRAWER_WIDTH,
@@ -32,6 +33,7 @@ import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BACKEND,
   COMPUTER_USE_DEFAULT_BROWSER,
+  COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   COMPUTER_USE_BROWSER_CHOICES,
 } from "./computer-use.ts";
 
@@ -894,6 +896,25 @@ describe("parseSettings 的 computerUse.allowClipboard / allowAudioInput（安�
       { allowNetwork: false, allowClipboard: true, allowAudioInput: true, browser: "edge" },
     );
     deepStrictEqual(parseComputerUse({ allowClipboard: true, proxy: "x" }), { allowClipboard: true });
+  });
+});
+
+describe("parseSettings 的 computerUse.idleTimeoutMinutes（空闲自动停止）", () => {
+  it("缺省 30（老设置文件不写盘也按它迁移）；0 = 关闭", () => {
+    deepStrictEqual(COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES, 30);
+    deepStrictEqual(parseSettings({}).computerUse, undefined);
+    deepStrictEqual(effectiveComputerUseIdleTimeoutMinutes(undefined), 30);
+    deepStrictEqual(effectiveComputerUseIdleTimeoutMinutes({ computerUse: {} }), 30);
+    deepStrictEqual(effectiveComputerUseIdleTimeoutMinutes({ computerUse: { idleTimeoutMinutes: 0 } }), 0);
+  });
+
+  it("只认非负有限数；字符串 / 负数 / NaN 当作没设置并退回缺省", () => {
+    deepStrictEqual(parseComputerUse({ idleTimeoutMinutes: 45 }), { idleTimeoutMinutes: 45 });
+    deepStrictEqual(parseComputerUse({ idleTimeoutMinutes: 0 }), { idleTimeoutMinutes: 0 });
+    deepStrictEqual(parseComputerUse({ idleTimeoutMinutes: "60" }), undefined);
+    deepStrictEqual(parseComputerUse({ idleTimeoutMinutes: -1 }), undefined);
+    deepStrictEqual(parseComputerUse({ idleTimeoutMinutes: Number.NaN }), undefined);
+    deepStrictEqual(effectiveComputerUseIdleTimeoutMinutes({ computerUse: { idleTimeoutMinutes: -5 } }), 30);
   });
 });
 

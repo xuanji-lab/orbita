@@ -46,6 +46,10 @@ import {
   browserChoice,
   browserLabel,
   browserPatch,
+  idleTimeoutChoice,
+  idleTimeoutLabel,
+  idleTimeoutOptions,
+  idleTimeoutPatch,
   computerUsePage,
   probeBlocksStart,
   probeVisual,
@@ -2207,6 +2211,8 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   const allowAudioInput = allowAudioInputEnabled(props.settings);
   /** 沙箱浏览器：缺席 = Edge（同上，UI 自己兜缺省） */
   const browser = browserChoice(props.settings);
+  /** 空闲自动停止：缺席 = 30 分钟（0 = 关闭）；已存的自定义值会多画一枚 Chip 保留可选 */
+  const idleTimeout = idleTimeoutChoice(props.settings);
   /** 隔离后端：缺席 = Windows 沙箱（P2 是可选升级，不是默认路径） */
   const backend = backendChoice(props.settings);
   /**
@@ -2413,6 +2419,25 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             它们映射进去；没放进去时桥会回退 Edge 并在回执里说明。用 Chip 组而不是 select：这个页里
             每一个选项集合都是 Chip 组（语言 / 自动压缩 / 归属），没有裸 <select> 的先例，
             设计系统也不给 select 任何样式。 */}
+        {/* 空闲自动停止（PR3）：默认 30 分钟，0 = 关闭。预设四档 + 已存的自定义值
+            （自定义值不覆盖、不夹取，单独多画一枚 Chip；选任一预设才会改写）。 */}
+        <SettingRow
+          name={t.computerUse.idleTimeout}
+          info={t.computerUse.idleTimeoutInfo}
+          below={<p className="cu-hint">{t.computerUse.idleTimeoutBelow}</p>}
+        >
+          <span className="set-chips" role="group" aria-label={t.computerUse.idleTimeoutAria}>
+            {idleTimeoutOptions(props.settings).map((minutes) => (
+              <Chip
+                key={minutes}
+                active={idleTimeout === minutes}
+                onClick={() => props.onChange(idleTimeoutPatch(minutes))}
+              >
+                {idleTimeoutLabel(minutes, t)}
+              </Chip>
+            ))}
+          </span>
+        </SettingRow>
         <SettingRow
           name={t.computerUse.browser}
           info={t.computerUse.browserInfo}

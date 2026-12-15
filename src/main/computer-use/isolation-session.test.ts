@@ -95,6 +95,9 @@ interface Harness {
   controller: IsolationSessionController;
   dir: string;
   workspace: string;
+  /** isolation-state.json 的目录与文件路径（PR3 对账用） */
+  stateDir: string;
+  statePath: string;
   bridgeDir: string;
   sdk: IsolationSessionSdk & {
     calls: string[];
@@ -158,10 +161,12 @@ afterEach(async () => {
   for (const fn of fns) await fn().catch(() => undefined);
 });
 
-async function makeHarness(options: { withBridgeJson?: boolean } = {}): Promise<Harness> {
+async function makeHarness(options: { withBridgeJson?: boolean; bridgePid?: number } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-iso-"));
   const workspace = join(dir, "Shared");
   const bridgeDir = join(dir, "bridge");
+  const stateDir = join(dir, "state");
+  const statePath = join(stateDir, "isolation-state.json");
   await mkdir(workspace, { recursive: true });
   await mkdir(bridgeDir, { recursive: true });
   writeFileSync(join(bridgeDir, "orbita-guest-bridge.exe"), "fake-bridge-binary");
@@ -207,7 +212,7 @@ async function makeHarness(options: { withBridgeJson?: boolean } = {}): Promise<
           layout.bridgeInfo,
           JSON.stringify({
             version: "0.14.0",
-            pid: 4242,
+            pid: options.bridgePid ?? 4242,
             port: bridge.port,
             token: "test-token",
             ipv4: ["127.0.0.1"],
@@ -228,6 +233,7 @@ async function makeHarness(options: { withBridgeJson?: boolean } = {}): Promise<
   const controller = new IsolationSessionController({
     bridgeDir,
     sdk,
+    stateDir,
     platform: "win32",
     fileExists: existsSync,
     readyTimeoutMs: READY_MS,
@@ -244,7 +250,7 @@ async function makeHarness(options: { withBridgeJson?: boolean } = {}): Promise<
     await rm(dir, { recursive: true, force: true });
   });
 
-  return { controller, dir, workspace, bridgeDir, sdk, bridge, statuses };
+  return { controller, dir, workspace, bridgeDir, stateDir, statePath, sdk, bridge, statuses };
 }
 
 describe("IsolationSessionController", () => {
@@ -322,6 +328,134 @@ describe("IsolationSessionController", () => {
     // 端口来自桥的通告（不是我们自己分配的）
     assert.equal(harness.controller.tcpPort(), harness.bridge.port);
     assert.equal(await harness.controller.stop().then((r) => r.ok), true);
+  });
+
+  it("会话状态落盘：running 写全字段，stop 后写成 off（原子写）", async () => {
+    const harness = await makeHarness();
+    const result = await harness.controller.start();
+    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(record["version"], 1);
+    assert.equal(record["backend"], "isolation-session");
+    assert.equal(record["state"], "running");
+    assert.equal(record["containerId"], "iso:test");
+    assert.equal(record["workspacePath"], harness.workspace);
+    assert.equal(record["launcher"], "start-bridge.cmd");
+    assert.equal(typeof record["startedAt"], "number");
+
+    assert.equal((await harness.controller.stop()).ok, true);
+    const stopped = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(stopped["state"], "off");
+    assert.equal(stopped["containerId"], null);
+  });
+
+  it("启动前对账：上次残留的 running 会话先 stop + deprovision，不重复 provision", async () => {
+    const harness = await makeHarness();
+    await mkdir(harness.stateDir, { recursive: true });
+    await writeFile(
+      harness.statePath,
+      JSON.stringify({
+        version: 1,
+        backend: "isolation-session",
+        containerId: "iso:old",
+        agentUserName: "OLD-AGENT",
+        workspacePath: harness.workspace,
+        bridgePid: 1234,
+        launcher: "start-bridge.cmd",
+        startedAt: 1,
+        updatedAt: 1,
+        state: "running",
+      }),
+    );
+    // 残留工作区真实存在（模拟崩溃后留下的现场）
+    await mkdir(harness.workspace, { recursive: true });
+    const result = await harness.controller.start();
+    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    // 顺序：先回收旧容器（stop → deprovision），之后才 provision 新会话
+    const calls = harness.sdk.calls;
+    const stopAt = calls.indexOf("stop");
+    const deprovisionAt = calls.indexOf("deprovision");
+    const provisionAt = calls.indexOf("provision");
+    assert.ok(stopAt >= 0 && deprovisionAt > stopAt, `应先 stop 再 deprovision：${calls.join(",")}`);
+    assert.ok(provisionAt > deprovisionAt, `回收完成后才 provision：${calls.join(",")}`);
+    const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(record["containerId"], "iso:test");
+    assert.equal(record["state"], "running");
+    await harness.controller.stop();
+  });
+
+  it("isolation-state.json 损坏：按无记录处理（留日志），启动照常", async () => {
+    const harness = await makeHarness();
+    await mkdir(harness.stateDir, { recursive: true });
+    await writeFile(harness.statePath, "{ 这不是 JSON");
+    const result = await harness.controller.start();
+    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(record["state"], "running");
+    await harness.controller.stop();
+  });
+
+  it("isolation-state.json 是字面量 null / 数组 / 字符串 / 数字：按无记录处理并留日志", async () => {
+    for (const raw of ["null", "[]", '"just a string"', "42"]) {
+      const harness = await makeHarness();
+      await mkdir(harness.stateDir, { recursive: true });
+      await writeFile(harness.statePath, raw);
+      const result = await harness.controller.start();
+      assert.equal(result.ok, true, `${raw} 应被当成无记录：${result.ok === false ? result.error : ""}`);
+      assert.ok(
+        harness.controller.status().state === "running",
+        `${raw} 之后应正常启动`,
+      );
+      await harness.controller.stop();
+      // 状态文件被新一局覆盖（不是原样留着坏内容）
+      const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+      assert.equal(record["state"], "off");
+    }
+  });
+
+  it("bridgePid 回填：桥通告的 pid 写进状态文件（不再恒为 0）", async () => {
+    const harness = await makeHarness({ bridgePid: 4242 });
+    const result = await harness.controller.start();
+    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(record["bridgePid"], 4242);
+    await harness.controller.stop();
+  });
+
+  it("bridgePid：老桥 / 通告里没有可用 pid 时写 null，不编 0", async () => {
+    const harness = await makeHarness({ bridgePid: 0 });
+    const result = await harness.controller.start();
+    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
+    assert.equal(record["bridgePid"], null);
+    await harness.controller.stop();
+  });
+
+  it("对账清不掉残留 → 明确报错，不 provision", async () => {
+    const harness = await makeHarness();
+    harness.sdk.leaveResidue = true;
+    await mkdir(harness.stateDir, { recursive: true });
+    await mkdir(harness.workspace, { recursive: true });
+    await writeFile(
+      harness.statePath,
+      JSON.stringify({
+        version: 1,
+        backend: "isolation-session",
+        containerId: "iso:stuck",
+        agentUserName: "OLD-AGENT",
+        workspacePath: harness.workspace,
+        bridgePid: null,
+        launcher: "start-bridge.cmd",
+        startedAt: 1,
+        updatedAt: 1,
+        state: "starting",
+      }),
+    );
+    const result = await harness.controller.start();
+    assert.equal(result.ok, false);
+    assert.match(result.ok === false ? result.error : "", /残留|没有清掉|还在/);
+    assert.equal(harness.sdk.calls.includes("provision"), false, "清不掉残留时不能再建一个会话");
+    assert.equal(harness.controller.status().state, "error");
   });
 
   it("桥不通告 → 超时进 error，并把会话收掉（stop + deprovision）", async () => {

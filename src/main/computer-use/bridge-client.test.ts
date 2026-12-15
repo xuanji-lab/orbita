@@ -120,6 +120,49 @@ describe("bridge-client（文件协议）", () => {
     }
   });
 
+  test("内部请求带 commandId：宿主每次生成新的，显式给的 id 原样透传", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: true } }));
+    try {
+      await sendGuestCommand(dir, "type", { text: "a" });
+      await sendGuestCommand(dir, "type", { text: "b" });
+      await sendGuestCommand(dir, "type", { text: "c" }, 5_000);
+      const auto1 = bridge.requests[0]?.commandId;
+      const auto2 = bridge.requests[1]?.commandId;
+      assert.equal(typeof auto1, "string");
+      assert.match(String(auto1), /^cid-/);
+      assert.notEqual(auto1, auto2, "两次下发不能共用一个 commandId");
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("显式 commandId 透传（重试同一个逻辑命令时用）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: true } }));
+    try {
+      await sendGuestCommand(dir, "type", { text: "a", commandId: "cid-retry-1" });
+      assert.equal(bridge.requests[0]?.commandId, "cid-retry-1");
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("旧桥回执没有 cached 字段 / 新桥回 cached:true：宿主都不崩", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const bridge = startFakeBridge(dir, () => ({ resp: { ok: true, cached: true, dryRun: true } }));
+    try {
+      const resp = await sendGuestCommand(dir, "type", { text: "a" });
+      assert.equal(resp.ok, true);
+      assert.equal(resp.cached, true);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("errorCode=password-field → 本地化句 + refused，且不回显原文", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge = startFakeBridge(dir, () => ({

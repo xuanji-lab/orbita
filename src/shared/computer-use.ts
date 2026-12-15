@@ -549,6 +549,17 @@ export function computerUseShotMaskNote(
 export const COMPUTER_USE_DEFAULT_ALLOW_NETWORK = true;
 
 /**
+ * 隔离桌面空闲自动停止的**缺省分钟数**（0 = 关闭）。**全栈唯一来源**：
+ * `shared/settings.ts` 的 `effectiveComputerUseIdleTimeoutMinutes`、运行时门面与设置页
+ * 都读它。默认 30 分钟：沙箱 / 会话保持运行要占一整个 VM / OS 会话（几 GB 内存），
+ * 而用户离开后没人再发命令时，这笔资源不该一直挂着。
+ *
+ * 旧 settings.json 没有这个键 → 按这个缺省（迁移后默认 30）。要求“不自动停”的人
+ * 把值改成 0；**运行中正在执行的命令 / 持有的桌面租约**不会触发停止（见 runtime）。
+ */
+export const COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES = 30;
+
+/**
  * 沙箱是否允许与宿主共享剪贴板（`.wsb` 的 `ClipboardRedirection`）。**缺省 = 不允许**。
  *
  * WSB 平台缺省是 Enable（宿主复制的文字 / 文件可以直接粘进沙箱），这等于把用户刚复制的
@@ -1209,7 +1220,16 @@ export interface ComputerUseProbeResult {
 
 export type ComputerUseStartResult = { ok: true } | { ok: false; error: string };
 
-export type ComputerUseStopResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStopResult =
+  | {
+      ok: true;
+      /**
+       * 收尾是否已确认完成（只对异步收尾的后端有意义，其余后端可缺省视为 true）。
+       * false = 仍在收尾，最终结果以 status() 的 off / error 为准，不能当已经 off。
+       */
+      settled?: boolean;
+    }
+  | { ok: false; error: string };
 
 /**
  * 一张截图的「遮罩 + 谁在场」信息（桥 0.12.0）。两类截图共用一份：整桌面与按窗口。

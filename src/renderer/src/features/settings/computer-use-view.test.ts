@@ -7,6 +7,7 @@ import {
   COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BROWSER,
+  COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   computerUseBackendChoices,
 } from "../../../../shared/computer-use.ts";
 import type { AppSettings } from "../../../../shared/settings.ts";
@@ -29,6 +30,11 @@ import {
   browserChoice,
   browserLabel,
   browserPatch,
+  IDLE_TIMEOUT_CHOICES,
+  idleTimeoutChoice,
+  idleTimeoutLabel,
+  idleTimeoutOptions,
+  idleTimeoutPatch,
   computerUsePage,
   probeBlocksStart,
   probeVisual,
@@ -610,5 +616,54 @@ describe("设置页派生层：guidance 跟界面语言走", () => {
     );
     const lines = visual.kind === "not-ready" ? visual.guidance : [];
     assert.deepEqual(lines, [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff]);
+  });
+});
+
+// ── 空闲自动停止（设置页）────────────────────────────────────────────────
+//
+// 语义由主进程负责（runtime 的假时钟测试）；这里只钉 UI 侧：缺省 30、0 = 关、
+// 已存自定义值不丢且仍可选、补丁只写自己那个键。
+
+function idleSettings(minutes?: number): AppSettings {
+  return minutes === undefined
+    ? { theme: "system", drawer: { width: 320, docked: [] } }
+    : { theme: "system", drawer: { width: 320, docked: [] }, computerUse: { idleTimeoutMinutes: minutes } };
+}
+
+describe("设置页派生层：空闲自动停止", () => {
+  test("缺席 = 30（与主进程 effective 同源）；0 = 关闭原样保留", () => {
+    assert.equal(COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES, 30);
+    assert.equal(idleTimeoutChoice(idleSettings()), 30);
+    assert.equal(idleTimeoutChoice(idleSettings(0)), 0);
+    assert.equal(idleTimeoutChoice(idleSettings(45)), 45);
+  });
+
+  test("预设四档：关 / 15 / 30 / 60；自定义值插进列表并保持选中", () => {
+    assert.deepEqual([...IDLE_TIMEOUT_CHOICES], [0, 15, 30, 60]);
+    assert.deepEqual(idleTimeoutOptions(idleSettings()), [0, 15, 30, 60]);
+    assert.deepEqual(idleTimeoutOptions(idleSettings(45)), [0, 15, 30, 45, 60]);
+    assert.deepEqual(idleTimeoutOptions(idleSettings(120)), [0, 15, 30, 60, 120]);
+    // 0 是预设本身，不再重复一枚
+    assert.deepEqual(idleTimeoutOptions(idleSettings(0)), [0, 15, 30, 60]);
+  });
+
+  test("补丁只写 idleTimeoutMinutes 一个键（按键合并，不冲掉其它设置）", () => {
+    assert.deepEqual(idleTimeoutPatch(0), { computerUse: { idleTimeoutMinutes: 0 } });
+    assert.deepEqual(idleTimeoutPatch(15), { computerUse: { idleTimeoutMinutes: 15 } });
+  });
+
+  test("文案：0 用通用的「关」，其余中英文都带分钟", () => {
+    assert.equal(idleTimeoutLabel(0, en), en.common.off);
+    assert.equal(idleTimeoutLabel(0, zh), zh.common.off);
+    assert.equal(idleTimeoutLabel(30, en), en.computerUse.idleTimeoutMinutes(30));
+    assert.equal(idleTimeoutLabel(30, zh), zh.computerUse.idleTimeoutMinutes(30));
+    for (const table of [en, zh] as const) {
+      assert.ok(table.computerUse.idleTimeout.length > 0);
+      assert.ok(table.computerUse.idleTimeoutInfo.length > 0);
+      assert.ok(table.computerUse.idleTimeoutBelow.length > 0);
+      assert.ok(table.computerUse.idleTimeoutAria.length > 0);
+      assert.ok(table.computerUse.idleTimeoutMinutes(15).includes("15"));
+    }
+    assert.match(zh.computerUse.idleTimeoutBelow, /重新计时/);
   });
 });
