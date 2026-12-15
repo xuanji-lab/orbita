@@ -10,6 +10,10 @@
  *    按 realpath 排一条队列，后来的等前一个写完再判 hash。
  * 4. **写盘前改作者**（issue #275）：engine 的序列化器会把上游工具名写进 core/app.xml，
  *    这里在落盘前换成用户本人（`metadata.ts`）；原文档的 creator 是别人时保持原值。
+ * 5. **Word 占用检测**：同目录的 `~$` 占用文件还在就回 `conflict(locked)`，一个字节不写
+ *    （`lock.ts`）；锁消失后重试即可保存。
+ * 6. **盘上超大不读**：先 stat，磁盘文件已超过 `DOCX_MAX_BYTES` 就直接回 `conflict(too-large)`，
+ *    不读一个字节——外部把文件换成 60 MB 时，读进来只为比一次 hash，RSS 白涨 60 MB。
  *
  * 备份：每次覆盖前把**磁盘上的上一版**原样复制进应用数据目录（`docx-backups/`），
  * 每个文件一个子目录、保留最近 keepBackups 份。它不进工作区——工作区是用户的，
@@ -20,6 +24,7 @@ import { basename, join } from "node:path";
 import { DOCX_MAX_BYTES, type DocxSaveResult } from "../../shared/docx.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import { sha256Hex } from "./read.ts";
+import { findDocxLock } from "./lock.ts";
 import { stampDocxAuthor, systemUserName } from "./metadata.ts";
 
 export interface DocxSaveOptions {
@@ -32,6 +37,15 @@ export interface DocxSaveOptions {
   keepBackups?: number;
   /** 写进文档的作者名；缺席 = 系统账户名（见 systemUserName） */
   authorName?: string;
+  /**
+   * 是否先探 Word 的 `~$` 占用文件（默认 true）。测试可以关掉——用不着为
+   * 「锁文件」以外的用例在临时目录里再造一份不存在的锁。
+   */
+  checkLock?: boolean;
+  /** 盘上文件与待写内容的上限（默认 DOCX_MAX_BYTES）；盘上超过就不读字节直接回 too-large */
+  maxBytes?: number;
+  /** 测试注入：读磁盘现状（用它证明盘上超大时确实一个字节都没读） */
+  readBytes?: (path: string) => Promise<Buffer>;
   /** 测试注入 */
   now?: () => number;
 }
@@ -86,23 +100,46 @@ export async function saveDocxFile(options: DocxSaveOptions): Promise<DocxSaveRe
   const { path, expectedHash, data } = options;
   const keep = options.keepBackups ?? DEFAULT_KEEP_BACKUPS;
   const now = options.now ?? Date.now;
-  if (data.byteLength > DOCX_MAX_BYTES) {
-    throw new Error(`Refusing to write a ${data.byteLength}-byte docx (limit ${DOCX_MAX_BYTES})`);
+  const maxBytes = options.maxBytes ?? DOCX_MAX_BYTES;
+  const readBytes = options.readBytes ?? ((target: string) => readFile(target));
+  if (data.byteLength > maxBytes) {
+    throw new Error(`Refusing to write a ${data.byteLength}-byte docx (limit ${maxBytes})`);
   }
 
   return withPathLock(path, async (): Promise<DocxSaveResult> => {
-    let current: Buffer | null = null;
-    let currentStat = null;
+    // Word 还开着这份文档：它手里的内容随时会写回来，这时候我们覆盖就是互相践踏。
+    // 先探占用文件、回一个可读的原因（锁消失后重试即可），一个字节都不写。
+    if (options.checkLock !== false) {
+      const lockName = await findDocxLock(path);
+      if (lockName !== null) {
+        return { kind: "conflict", reason: "locked", lockName, modifiedAt: null };
+      }
+    }
+
+    let current: Buffer;
+    let currentStat;
     try {
-      current = await readFile(path);
+      // **先 stat**：盘上被换成一个 60 MB 的文件时，读字节只为比一次 hash，RSS 白涨 60 MB。
+      // 超过上限就是结论，一个字节都不读。
       currentStat = await stat(path);
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       // 文件在外部被删：不悄悄重建——用户以为自己在编辑一份「还在」的文档
       return { kind: "conflict", reason: "missing", modifiedAt: null };
     }
+    if (currentStat.size > maxBytes) {
+      return { kind: "conflict", reason: "too-large", size: currentStat.size, modifiedAt: currentStat.mtimeMs };
+    }
+    try {
+      current = await readBytes(path);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      return { kind: "conflict", reason: "missing", modifiedAt: null };
+    }
     if (sha256Hex(current) !== expectedHash) {
-      return { kind: "conflict", reason: "changed", modifiedAt: currentStat.mtimeMs };
+      // 把**磁盘现状**的 hash 一并回给 renderer：用户明确选「保留我的版本」时，
+      // 下一次保存就拿它当 expectedHash（否则只能重新读盘、丢掉自己的改动）
+      return { kind: "conflict", reason: "changed", modifiedAt: currentStat.mtimeMs, hash: sha256Hex(current) };
     }
 
     let backupPath: string | null = null;

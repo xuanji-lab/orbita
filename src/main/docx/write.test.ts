@@ -76,6 +76,14 @@ describe("saveDocxFile", () => {
     });
     assert.equal(result.kind, "conflict");
     assert.deepEqual(result.kind === "conflict" ? result.reason : null, "changed");
+    // 冲突回执里要带磁盘现状的 hash：renderer 的「保留我的版本并覆盖」拿它当下一次
+    // expectedHash。不带这项就只能重新读盘（丢掉自己的改动）
+    assert.deepEqual(result, {
+      kind: "conflict",
+      reason: "changed",
+      modifiedAt: (await stat(path)).mtimeMs,
+      hash: hashOf(external),
+    });
     assert.deepEqual([...(await readFile(path))], [...external]);
   });
 
@@ -88,6 +96,32 @@ describe("saveDocxFile", () => {
     });
     assert.deepEqual(result.kind === "conflict" ? result.reason : null, "missing");
     await assert.rejects(stat(join(dir, "gone.docx")));
+  });
+
+  test("Word 的 ~$ 占用文件还在：回 conflict(locked)，一个字节都不写；锁没了就能保存", async () => {
+    const original = bytesOf("mine");
+    await writeFile(path, original);
+    // paper.docx 的 Word 锁文件（截掉首字符那种命名）
+    const lock = join(dir, "~$aper.docx");
+    await writeFile(lock, "owner");
+    const blocked = await saveDocxFile({
+      path,
+      expectedHash: hashOf(original),
+      data: bytesOf("my save"),
+      backupDir,
+    });
+    assert.deepEqual(blocked, { kind: "conflict", reason: "locked", lockName: "~$aper.docx", modifiedAt: null });
+    assert.deepEqual([...(await readFile(path))], [...original]);
+
+    await rm(lock);
+    const retried = await saveDocxFile({
+      path,
+      expectedHash: hashOf(original),
+      data: bytesOf("my save"),
+      backupDir,
+    });
+    assert.equal(retried.kind, "saved");
+    assert.equal((await readFile(path)).toString(), "my save");
   });
 
   test("原子写：写完之后目录里没有临时文件残留", async () => {
@@ -152,6 +186,49 @@ describe("saveDocxFile", () => {
       saveDocxFile({ path, expectedHash: hashOf(original), data: new Uint8Array(51 * 1024 * 1024) }),
       /Refusing to write/,
     );
+  });
+
+  /**
+   * P0-5 的另一半：外部把盘上的文件换成 60 MB，保存时旧实现为了比一次 hash 把它整份读进
+   * 内存（RSS +60 MB）。现在先 stat，超过上限就是结论，一个字节都不读。
+   */
+  test("盘上文件超过上限：先 stat 回 conflict(too-large)，一个字节都不读", async () => {
+    const big = Buffer.alloc(4096, 0x41);
+    await writeFile(path, big);
+    let reads = 0;
+    const readBytes = async (target: string): Promise<Buffer> => {
+      reads += 1;
+      return readFile(target);
+    };
+    const result = await saveDocxFile({
+      path,
+      expectedHash: hashOf(bytesOf("opened version")),
+      data: bytesOf("v2"),
+      backupDir,
+      maxBytes: 1024,
+      readBytes,
+    });
+    assert.deepEqual(result, {
+      kind: "conflict",
+      reason: "too-large",
+      size: big.byteLength,
+      modifiedAt: (await stat(path)).mtimeMs,
+    });
+    assert.equal(reads, 0);
+    // 一个字节都没写：盘上还是那份超大文件
+    assert.deepEqual([...(await readFile(path))], [...big]);
+  });
+
+  test("盘上文件正好等于上限：不算 too-large，照常比 hash 后写入", async () => {
+    const original = bytesOf("0123456789");
+    await writeFile(path, original);
+    const result = await saveDocxFile({
+      path,
+      expectedHash: hashOf(original),
+      data: bytesOf("v2"),
+      maxBytes: original.byteLength,
+    });
+    assert.equal(result.kind, "saved");
   });
 
   test("备份目录按文件分开：同目录两个 docx 各有各的备份", async () => {

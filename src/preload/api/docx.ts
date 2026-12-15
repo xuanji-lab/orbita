@@ -8,11 +8,14 @@
 import { ipcRenderer } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import type {
+  DocxChangedEvent,
   DocxEditReplyMessage,
   DocxEditRequestMessage,
   DocxOpenResult,
   DocxSaveRequest,
   DocxSaveResult,
+  DocxUnwatchRequest,
+  DocxWatchRequest,
 } from "../../shared/docx.ts";
 import type { FileListRequest } from "../../shared/files.ts";
 
@@ -21,6 +24,16 @@ export const docxApi = {
   open: (req: FileListRequest): Promise<DocxOpenResult> => ipcRenderer.invoke(ipcChannels.docxOpen, req),
   /** 写回整份 .docx；expectedHash 与磁盘现状不一致时回 conflict，一个字节都不写 */
   save: (req: DocxSaveRequest): Promise<DocxSaveResult> => ipcRenderer.invoke(ipcChannels.docxSave, req),
+  /** 开始监听一份已打开的 .docx；盘上变化走 onChanged */
+  watch: (req: DocxWatchRequest): Promise<void> => ipcRenderer.invoke(ipcChannels.docxWatch, req),
+  /** 停止监听（编辑器卸载时必须调）；只按 watchId 收掉自己那一次 */
+  unwatch: (req: DocxUnwatchRequest): Promise<void> => ipcRenderer.invoke(ipcChannels.docxUnwatch, req),
+  /** 订阅被监听文档的变化；返回退订函数 */
+  onChanged: (listener: (event: DocxChangedEvent) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: DocxChangedEvent): void => listener(payload);
+    ipcRenderer.on(ipcChannels.docxChanged, handler);
+    return () => ipcRenderer.removeListener(ipcChannels.docxChanged, handler);
+  },
   /** 订阅 agent 的 docx 编辑请求；返回值取消订阅（编辑器卸载时必须调，别留一份死宿主） */
   onEditRequest: (handler: (message: DocxEditRequestMessage) => void): (() => void) => {
     const listener = (_event: unknown, message: DocxEditRequestMessage): void => handler(message);

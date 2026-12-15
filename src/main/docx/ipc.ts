@@ -11,18 +11,24 @@
  *   2. **agent 的 `edit_docx` 中转**：请求转给 renderer 里活的编辑器，renderer 用
  *      `docxEditReply` 回执。主进程在这里只判白名单 + 找窗口 + 超时兜底——docx 的
  *      唯一写入口必须是那个活着的编辑器（见 shared/docx.ts 顶注释）。
+ *
+ * 盘上监听（`docx:watch`）也挂在这里：监听所在目录 + 内容 hash 兜底（`watch.ts`）；
+ * 保存成功后回填这个窗口的基线，自己的写入不会被当成外部改动。
  */
 import { ipcMain } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
   DOCX_EDIT_TIMEOUT_MS,
   isDocxFile,
+  type DocxChangedEvent,
   type DocxEditOutcome,
   type DocxEditReplyMessage,
   type DocxEditRequestMessage,
   type DocxOpenResult,
   type DocxSaveRequest,
   type DocxSaveResult,
+  type DocxUnwatchRequest,
+  type DocxWatchRequest,
 } from "../../shared/docx.ts";
 import type { FileListRequest } from "../../shared/files.ts";
 import { mainWindows } from "../window/main-windows.ts";
@@ -32,6 +38,7 @@ import { resolveFileRoots } from "../files/roots.ts";
 import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
+import { DocxWatchers } from "./watch.ts";
 import { saveDocxFile } from "./write.ts";
 
 /** 在途的 docx 编辑请求：按 requestId 对号，renderer 回执时结账 */
@@ -66,8 +73,16 @@ export function dispatchDocxEdit(message: DocxEditRequestMessage): Promise<DocxE
 /**
  * @param backupDir 上一版的备份根（`<userData>/docx-backups`）。备份放应用数据目录，
  * 不进工作区——工作区里多出来的文件会出现在文件面板与 git 状态里。
+ * @param watchers 盘上监听实例（测试注入小轮询的实例；生产用默认值）
  */
-export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionStore, backupDir: string): void {
+export function registerDocxIpc(
+  workspaces: WorkspaceStore,
+  sessions: SessionStore,
+  backupDir: string,
+  watchers: DocxWatchers = new DocxWatchers(),
+): void {
+  /** 已挂过「窗口销毁就清监听」的窗口 */
+  const closedSenders = new Set<number>();
   ipcMain.handle(ipcChannels.docxOpen, async (_event, req: FileListRequest): Promise<DocxOpenResult> => {
     const roots = await resolveFileRoots(workspaces, sessions, req);
     // 打开也走 whitelistedTargetPath：文件在打开这一刻已经被外部删掉时，要回
@@ -84,7 +99,7 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     return { ...result, data: stamped.data, stamp: stamped.stamp };
   });
 
-  ipcMain.handle(ipcChannels.docxSave, async (_event, req: DocxSaveRequest): Promise<DocxSaveResult> => {
+  ipcMain.handle(ipcChannels.docxSave, async (event, req: DocxSaveRequest): Promise<DocxSaveResult> => {
     const roots = await resolveFileRoots(workspaces, sessions, req.target);
     // 写通道用 whitelistedTargetPath：文件被外部删掉时它仍给出合法路径，
     // 「文件没了」于是走到 saveDocxFile 的 conflict(missing)，而不是一句
@@ -93,12 +108,66 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     if ("missing" in target) return { kind: "conflict", reason: "missing", modifiedAt: null };
     if (!isDocxFile(target.path)) throw new Error(`Not a Word document: ${target.path}`);
     if (!(req.data instanceof Uint8Array)) throw new Error("docx:save expects the serialized document bytes");
-    return saveDocxFile({
+    const result = await saveDocxFile({
       path: target.path,
       expectedHash: req.expectedHash,
       data: req.data,
       backupDir,
     });
+    // 自己写的字节不能被 watcher 当成外部改动（fs 事件可能比这次回执先到）。
+    // 只回填这个窗口自己的基线：别的窗口看同一份文档时，这次保存对它是真的「外部改动」。
+    if (result.kind === "saved") watchers.acknowledge(target.path, result.hash, event.sender.id);
+    return result;
+  });
+
+  ipcMain.handle(ipcChannels.docxWatch, async (event, req: DocxWatchRequest): Promise<void> => {
+    const roots = await resolveFileRoots(workspaces, sessions, req);
+    const target = await whitelistedTargetPath(roots, req);
+    const sender = event.sender;
+    const prefix = `${sender.id}:`;
+    if ("missing" in target) {
+      // 打开之后、开始监听之前就被删了：直接把这条事实发出去，renderer 走同一条提示
+      if (!sender.isDestroyed()) {
+        const payload: DocxChangedEvent = {
+          path: req.dir,
+          kind: "missing",
+          hash: null,
+          size: 0,
+          modifiedAt: 0,
+          invalid: null,
+          tooLarge: null,
+        };
+        sender.send(ipcChannels.docxChanged, payload);
+      }
+      return;
+    }
+    if (!isDocxFile(target.path)) throw new Error(`Not a Word document: ${target.path}`);
+    // 监听的身份是「窗口 + watchId」，**不是路径**：文件被外部删掉后 realpath 解析不出来，
+    // 用 req.dir 回退又会与这里的 key 不同形（Windows 分隔符），unwatch 就会漏掉这一条。
+    // watchId 每次 mount 唯一，同一个 key 重复 watch 就是同一个 mount 的替换。
+    await watchers.watch(
+      `${prefix}${req.watchId}`,
+      target.path,
+      req.expectedHash,
+      (changed) => {
+        if (sender.isDestroyed()) return;
+        sender.send(ipcChannels.docxChanged, changed);
+      },
+      req.watchId,
+    );
+    if (!closedSenders.has(sender.id)) {
+      closedSenders.add(sender.id);
+      sender.once("destroyed", () => {
+        closedSenders.delete(sender.id);
+        watchers.unwatchPrefix(prefix);
+      });
+    }
+  });
+
+  ipcMain.handle(ipcChannels.docxUnwatch, (event, req: DocxUnwatchRequest): void => {
+    // 按「窗口 + watchId」对号，不碰文件系统：文件被删后路径已经解析不出来，而 watch 时
+    // 的 key 是 realpath——按路径重算必然对不上（P0-2 漏 watcher 的根因）。
+    watchers.unwatch(`${event.sender.id}:${req.watchId}`, req.watchId);
   });
 
   // renderer 对 agent 编辑请求的回执。迟到的回执（已超时）直接丢弃——丢弃比结算两次安全

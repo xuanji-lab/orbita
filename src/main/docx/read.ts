@@ -52,7 +52,9 @@ function packageStats(documentXml: string): DocxPackageStats {
  * - 不是 zip → `not-docx`（改名成 .docx 的文本 / RTF / 图片都落这里）
  * - zip 打不开或缺 `word/document.xml` → `corrupt`（半截下载、被截断的包）
  */
-async function classify(bytes: Uint8Array): Promise<{ invalid: DocxInvalidReason } | { stats: DocxPackageStats }> {
+export async function classifyDocxBytes(
+  bytes: Uint8Array,
+): Promise<{ invalid: DocxInvalidReason } | { stats: DocxPackageStats }> {
   if (isOle2(bytes)) return { invalid: "password" };
   if (!isZip(bytes)) return { invalid: "not-docx" };
   try {
@@ -87,7 +89,7 @@ export async function readDocxFile(path: string, limit: number = DOCX_MAX_BYTES)
   if (size > limit) return { kind: "too-large", limit, size, modifiedAt };
 
   const bytes = await readFile(path);
-  const classified = await classify(bytes);
+  const classified = await classifyDocxBytes(bytes);
   if ("invalid" in classified) {
     return { kind: "invalid", reason: classified.invalid, size, modifiedAt };
   }
