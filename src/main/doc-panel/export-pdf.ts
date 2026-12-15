@@ -11,6 +11,7 @@
  */
 import { BrowserWindow } from "electron";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { uiFailure } from "../../shared/failure.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,7 +48,7 @@ export async function printSlidesPdf(html: string, pages: number): Promise<Buffe
     });
     const counted = countPdfPages(pdf);
     if (counted !== pages) {
-      throw new Error(`导出的 PDF 有 ${counted} 页，演示文稿有 ${pages} 页——没有保存`);
+      throw uiFailure({ code: "doc-export-pages-mismatch", pdfPages: counted, deckPages: pages });
     }
     return pdf;
   } finally {

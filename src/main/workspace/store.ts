@@ -171,7 +171,7 @@ export class WorkspaceStore {
   async create(name: string): Promise<Workspace> {
     const normalized = normalizeWorkspaceName(name, "");
     if (normalized === "") {
-      throw new Error(`「${name}」不能用作工作区名字：不能为空`);
+      throw uiFailure({ code: "workspace-name-invalid", name, reason: "empty" });
     }
     // 守卫查的就是真正当目录名的这份——查截断/规整前的输入会漏（老代码在这吃了亏：
     // 检查的对象和落盘的对象不是同一个字符串）
@@ -405,24 +405,24 @@ const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/
  * platform 可注入是为了测试能把三个 OS 都验到。
  */
 export function assertLegalName(name: string, platform: NodeJS.Platform = process.platform): void {
-  const reason = illegalNameReason(name, platform);
-  if (reason !== null) throw new Error(`「${name}」不能用作工作区名字：${reason}`);
+  const problem = illegalNameProblem(name, platform);
+  if (problem !== null) throw uiFailure({ code: "workspace-name-invalid", name, reason: problem.reason, ...(problem.char === undefined ? {} : { char: problem.char }) });
 }
 
-/** 名字不能当目录名的理由（null = 可以）。抽出来是为了报错说人话，也让测试能断言具体哪一条 */
-function illegalNameReason(name: string, platform: NodeJS.Platform): string | null {
-  if (name === "") return "不能为空";
-  if (name === "." || name === "..") return "不能是 . 或 ..";
-  if (name.includes("/")) return "不能含 /（会建出嵌套目录）";
-  if (name.includes("\0")) return "不能含空字节";
-  if (looksLikeWindowsPath(name)) return "不能像路径（盘符起头或反斜杠起头）";
+/** 名字不能当目录名的理由（原因码；null = 可以）。抽出来是为了报错说人话，也让测试能断言具体哪一条 */
+function illegalNameProblem(name: string, platform: NodeJS.Platform): { reason: string; char?: string } | null {
+  if (name === "") return { reason: "empty" };
+  if (name === "." || name === "..") return { reason: "dots" };
+  if (name.includes("/")) return { reason: "slash" };
+  if (name.includes("\0")) return { reason: "nul" };
+  if (looksLikeWindowsPath(name)) return { reason: "windows-path" };
   if (platform !== "win32") return null;
-  if (name.includes("\\")) return "Windows 上不能含 \\（会建出嵌套目录）";
+  if (name.includes("\\")) return { reason: "backslash" };
   const invalid = /[<>:"|?*]/.exec(name);
-  if (invalid !== null) return `Windows 上不能含 ${invalid[0]}`;
-  if (/[\u0001-\u001f]/.test(name)) return "不能含控制字符";
-  if (/[. ]$/.test(name)) return "不能以 . 或空格结尾（Windows 会把它吃掉，建出来的目录与名字对不上）";
-  if (WINDOWS_RESERVED_NAME.test(name)) return "不能是 Windows 保留的设备名（CON / NUL / COM1 这类）";
+  if (invalid !== null) return { reason: "invalid-char", char: invalid[0] };
+  if (/[\u0001-\u001f]/.test(name)) return { reason: "control" };
+  if (/[. ]$/.test(name)) return { reason: "trailing" };
+  if (WINDOWS_RESERVED_NAME.test(name)) return { reason: "reserved" };
   return null;
 }
 

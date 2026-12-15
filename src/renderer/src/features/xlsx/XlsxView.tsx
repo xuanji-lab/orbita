@@ -4,7 +4,7 @@ import { Chip } from "../../shell/Chip";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
 import { useLocale, useT } from "../../locale.ts";
-import { failMessage } from "../../fail-message.ts";
+import { failMessage, failTextCarrier } from "../../fail-message.ts";
 import { formatSize } from "../files/tree-view";
 import { xlsxColumnLabel, xlsxColumnWidths, xlsxGridRows, type XlsxGridSlot } from "./xlsx-grid.ts";
 import {
@@ -208,7 +208,7 @@ export function XlsxView(props: {
           setReload(bumpOfficeReload);
           return;
         }
-        setNotice(describeWriteFailure(result, t));
+        setNotice(describeWriteFailure(result, t, locale));
       })
       .catch((cause: unknown) => {
         setNotice({ text: t.files.xlsxSaveFailed(failMessage(cause, t, locale)), reload: false });
@@ -505,7 +505,7 @@ interface XlsxSaveNotice {
   reload: boolean;
 }
 
-function describeWriteFailure(result: XlsxWriteResult, t: ReturnType<typeof useT>): XlsxSaveNotice {
+function describeWriteFailure(result: XlsxWriteResult, t: ReturnType<typeof useT>, locale: ReturnType<typeof useLocale>): XlsxSaveNotice {
   switch (result.kind) {
     case "conflict":
       return { text: t.files.xlsxConflict, reload: true };
@@ -523,11 +523,11 @@ function describeWriteFailure(result: XlsxWriteResult, t: ReturnType<typeof useT
         text:
           result.reason === "sheet-missing"
             ? t.files.xlsxSheetMissing
-            : `${unreadableMessage(result.reason, t)} ${result.detail}`,
+            : `${unreadableMessage(result.reason, t)} ${failTextCarrier(result.detail, t)}`,
         reload: result.reason === "sheet-missing",
       };
     case "failed":
-      return { text: t.files.xlsxSaveFailed(result.error), reload: false };
+      return { text: t.files.xlsxSaveFailed(failMessage(result.error, t, locale)), reload: false };
     default:
       return { text: t.files.xlsxSaved, reload: false };
   }

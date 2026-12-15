@@ -4,7 +4,8 @@ import { api } from "../../api";
 import { Icon } from "../Icon";
 import { IconButton } from "../IconButton";
 import { StatusPie } from "../StatusPie";
-import { useT } from "../../locale";
+import { useT, useLocale } from "../../locale";
+import { failTextCarrier } from "../../fail-message.ts";
 import { relativeTime } from "../relative-time";
 import { useFileTree } from "../../features/files/useFileTree";
 import { FileTypeIcon } from "../FileTypeIcon";
@@ -56,6 +57,7 @@ export function WorkspaceFiles(props: {
   onOpenFile: (absPath: string) => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { session, workspace } = props;
   const tree = useFileTree(null, workspace.id, props.workspaces);
   const [changes, setChanges] = useState<FocusChanges | null>(null);
@@ -82,7 +84,7 @@ export function WorkspaceFiles(props: {
       }
     } catch (cause) {
       if (pollGateAccept(pollGateRef.current, ticket.mine)) {
-        setChanges({ kind: "error", message: cause instanceof Error ? cause.message : String(cause) });
+        setChanges({ kind: "error", message: failTextCarrier(cause instanceof Error ? cause.message : String(cause), t) });
       }
     } finally {
       pollGateRef.current = pollGateSettle(pollGateRef.current);
@@ -252,8 +254,8 @@ export function WorkspaceFiles(props: {
             {changes.reason === "no-git" ? t.focus.noGit : t.focus.notRepo}
           </div>
         ) : (
-          <div className="focus-changesum" title={changes.message}>
-            {changes.message}
+          <div className="focus-changesum" title={failTextCarrier(changes.message, t)}>
+            {failTextCarrier(changes.message, t)}
           </div>
         )}
 

@@ -16,6 +16,7 @@
  * 的 OAuthAuth），`bun-oauth` 把各流程**静态**登记进懒加载器——pi 默认用变量路径动态
  * import 流程模块，打进 electron-vite 的 bundle 后那条路径就不存在了。
  */
+import { uiFailure } from "../../shared/failure.ts";
 import type { AuthEvent, AuthPrompt, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
@@ -47,11 +48,11 @@ export function isPiOauthKind(kind: string): boolean {
 }
 
 function piFlow(kind: string): OAuthAuth {
-  if (!isPiFlowKind(kind)) throw new Error(`没有「${kind}」的浏览器登录流程`);
+  if (!isPiFlowKind(kind)) throw uiFailure({ code: "provider-oauth-no-flow", kind });
   const cached = flowCache.get(kind);
   if (cached !== undefined) return cached;
   const oauth = PI_PROVIDERS[kind]().auth.oauth;
-  if (oauth === undefined) throw new Error(`pi 的 ${kind} 没有 OAuth 登录`);
+  if (oauth === undefined) throw uiFailure({ code: "provider-oauth-pi-missing", kind });
   flowCache.set(kind, oauth);
   return oauth;
 }
@@ -122,7 +123,9 @@ export function createInteraction(ports: PiLoginPorts, signal: AbortSignal) {
     prompt(prompt: AuthPrompt): Promise<string> {
       if (prompt.type === "select") {
         const browser = prompt.options.find((option) => option.id === "browser") ?? prompt.options[0];
-        return browser === undefined ? Promise.reject(new Error("登录流程没有给可选的方式")) : Promise.resolve(browser.id);
+        return browser === undefined
+          ? Promise.reject(uiFailure({ code: "provider-oauth-no-method" }))
+          : Promise.resolve(browser.id);
       }
       // Copilot 问 GitHub Enterprise 域名：留空 = github.com（企业版今天不接）
       if (prompt.type === "text") return Promise.resolve("");
@@ -138,7 +141,7 @@ export function createInteraction(ports: PiLoginPorts, signal: AbortSignal) {
           signal.addEventListener("abort", abort, { once: true });
         });
       }
-      return Promise.reject(new Error("这一步要手填密钥，浏览器登录不支持"));
+      return Promise.reject(uiFailure({ code: "provider-oauth-needs-key" }));
     },
     notify(event: AuthEvent): void {
       if (event.type === "auth_url") {
@@ -162,8 +165,8 @@ export async function runPiOauthLogin(kind: string, ports: PiLoginPorts): Promis
     const credential = await flow.login(createInteraction(ports, signal));
     return fromPiCredential(credential, emailFromJwt(credential.access));
   } catch (error) {
-    if (ports.signal.aborted) throw new Error("登录已取消");
-    if (timeout.aborted) throw new Error("登录没有在时限内完成（浏览器里授权后要回到 Orbita）");
+    if (ports.signal.aborted) throw uiFailure({ code: "provider-oauth-cancelled" });
+    if (timeout.aborted) throw uiFailure({ code: "provider-oauth-timeout-return" });
     throw error;
   }
 }

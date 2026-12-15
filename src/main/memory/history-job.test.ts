@@ -191,7 +191,7 @@ test("失败：连续几步提取失败就暂停成 failed（不把几百次调�
   await failing.job.settled();
   const status = await failing.job.current();
   assert.equal(status.state, "failed");
-  assert.match(status.error ?? "", /连续/);
+  assert.equal(status.error, 'ui-failure:{"code":"memory-history-chore-streak"}');
   assert.equal(failing.steps.length, 3);
   // 单段失败不中断：失败之后有成功的段，计数清零继续
   const mixed = harness({

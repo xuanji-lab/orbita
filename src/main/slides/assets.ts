@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { uiFailure } from "../../shared/failure.ts";
 import { readImageInfo, type ImageInfo } from "../../shared/image-size.ts";
 import { assetsDirName } from "../../shared/slides.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
@@ -37,10 +38,11 @@ export function safeAssetName(raw: string, format: ImageInfo["format"]): string 
 }
 
 export async function saveAssetBytes(deckPath: string, fileName: string, bytes: Uint8Array): Promise<SavedAsset> {
-  if (bytes.length === 0) throw new Error("图片是空的");
-  if (bytes.length > ASSET_MAX_BYTES) throw new Error(`图片太大（${Math.round(bytes.length / 1024 / 1024)} MB，上限 30 MB）`);
+  if (bytes.length === 0) throw uiFailure({ code: "slides-asset-empty" });
+  if (bytes.length > ASSET_MAX_BYTES)
+    throw uiFailure({ code: "slides-asset-too-large-mb", megabytes: Math.round(bytes.length / 1024 / 1024) });
   const info = readImageInfo(bytes);
-  if (info === null) throw new Error("不是支持的图片（只认 PNG / JPEG / GIF / WebP）");
+  if (info === null) throw uiFailure({ code: "slides-asset-unsupported-list" });
   const deckDir = dirname(deckPath);
   const dirName = assetsDirName(deckPath);
   const name = safeAssetName(fileName, info.format);
@@ -63,5 +65,5 @@ export async function saveAssetBytes(deckPath: string, fileName: string, bytes: 
     return { src: `${dirName}/${candidate}`, absolute, info };
   }
   // 带摘要的名字也被占着且内容不同（摘要前 6 位撞车）：理论上不会，抛出来而不是覆盖
-  throw new Error("图片文件名冲突，请换个文件名");
+  throw uiFailure({ code: "slides-asset-name-conflict" });
 }

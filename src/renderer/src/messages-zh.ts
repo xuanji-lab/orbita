@@ -3229,6 +3229,167 @@ export const zh: Messages = {
     attachMissing: (path) => `附加目录不存在：${path}`,
     attachNotDirectory: (path) => `附加目录不是文件夹：${path}`,
     workspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
+    terminalStartTimeout: "终端启动超时",
+    terminalRuntimeTimeout: "终端运行时启动超时",
+    terminalRuntimeExited: "终端运行时已退出",
+    docUnsupported: (path) => `只能打开文档文件（.md / .markdown / .txt）或 .slides.json：${path}`,
+    docOutside: (path) => `「${path}」不在这条会话允许的目录里`,
+    docNotFile: (path) => `不是文件：${path}`,
+    docTooLarge: (bytes, path) => `文件太大（${bytes} 字节），不当文档打开：${path}`,
+    docWriteTooLarge: "文档太大，不写",
+    docNoWorkspace: "工作区目录不存在，无处新建文档",
+    docNameExhausted: "同名文档太多，换个名字再建",
+    docNotImage: (path) => `不是图片文件：${path}`,
+    docImageTooLarge: "图片太大（超过 25 MB）",
+    docImageNoDir: "文档不在任何可写的目录里，无处放图片",
+    docAttachmentOutside: "附件目录不在工作区内",
+    docImageNameConflict: "附件重名，请重试",
+    docExportNoPrint: "这里没有打印能力，无法导出 PDF",
+    docExportPagesMismatch: (pdfPages, deckPages) => `导出的 PDF 有 ${pdfPages} 页，演示文稿有 ${deckPages} 页——没有保存`,
+    slidesBadFormat: (format) => `不支持的导出格式：${format}`,
+    slidesBadAssetPath: (src) => `图片路径不合法：${src}`,
+    slidesAssetMissing: (src) => `找不到图片：${src}`,
+    slidesAssetTooLarge: "图片太大",
+    slidesAssetTooLargeMb: (megabytes) => `图片太大（${megabytes} MB，上限 30 MB）`,
+    slidesAssetUnsupported: "不是支持的图片",
+    slidesAssetUnsupportedList: "不是支持的图片（只认 PNG / JPEG / GIF / WebP）",
+    slidesAssetEmpty: "图片是空的",
+    slidesAssetNameConflict: "图片文件名冲突，请换个文件名",
+    slidesConvertNotMd: "只能转换 .md 演示文稿",
+    slidesConvertNameExhausted: "同名演示文稿太多，换个名字再转",
+    slidesDeckTooLarge: (bytes) => `演示文稿文件太大（${bytes} 字节）`,
+    slidesDeckEmpty: "演示文稿没有页，无法导出 PDF",
+    slidesPageMissing: (page, total) => `没有第 ${page} 页（共 ${total} 页，页号从 1 起）`,
+    providerOauthCancelled: "登录已取消",
+    providerOauthTimeoutCallback: "登录没有在时限内完成（浏览器授权后需要回到本机回调）",
+    providerOauthTimeoutReturn: "登录没有在时限内完成（浏览器里授权后要回到 Orbita）",
+    providerOauthNoFlow: (kind) => `没有「${kind}」的浏览器登录流程`,
+    providerOauthPiMissing: (kind) => `pi 的 ${kind} 没有 OAuth 登录`,
+    providerOauthNoMethod: "登录流程没有给可选的方式",
+    providerOauthNeedsKey: "这一步要手填密钥，浏览器登录不支持",
+    providerOauthUnexpectedCallback: "回调服务器拿到了意外的地址",
+    providerOauthMissingFields: "字段缺失",
+    providerOauthTokenHttp: (status, detail) => `Claude token 端点返回 ${status}：${detail}`,
+    providerOauthTokenNetwork: (detail) => `Claude token 请求失败：${detail}`,
+    providerOauthTokenJson: (detail) => `Claude token 端点返回了无法解析的 JSON：${detail}`,
+    planetWorkspaceMissing: "没有这个工作区",
+    focusWorkspaceMissing: (workspaceId) => `工作区 ${workspaceId} 不存在（可能刚被移除）`,
+    xlsxPackFailed: (detail) => `打包失败：${detail}`,
+    skillNotFound: (slug) => `skill 不存在：${slug}`,
+    workspaceNameInvalid: (name, reason, char): string => {
+      const head = `「${name}」不能用作工作区名字：`;
+      switch (reason) {
+        case "dots":
+          return `${head}不能是 . 或 ..`;
+        case "slash":
+          return `${head}不能含 /（会建出嵌套目录）`;
+        case "nul":
+          return `${head}不能含空字节`;
+        case "windows-path":
+          return `${head}不能像路径（盘符起头或反斜杠起头）`;
+        case "backslash":
+          return `${head}Windows 上不能含 \\（会建出嵌套目录）`;
+        case "invalid-char":
+          return `${head}Windows 上不能含 ${char}`;
+        case "control":
+          return `${head}不能含控制字符`;
+        case "trailing":
+          return `${head}不能以 . 或空格结尾（Windows 会把它吃掉，建出来的目录与名字对不上）`;
+        case "reserved":
+          return `${head}不能是 Windows 保留的设备名（CON / NUL / COM1 这类）`;
+        default:
+          return `${head}不能为空`;
+      }
+    },
+    xlsxReadTimeout: (seconds) => `解析超时（${seconds} 秒），这个工作簿可能太大了`,
+    xlsxWriteTimeout: (seconds) => `保存超时（${seconds} 秒），这个工作簿可能太大了`,
+
+    xlsxWorkerMismatch: "xlsx worker 的回执与请求对不上（读 / 写混了）",
+    avatarNotReady: "出图还没就绪",
+    memoryInitFailed: (detail) => `记忆服务初始化失败：${detail}（重启 Orbita 后重试）`,
+    memoryNotRunning: "记忆服务没在跑（先拉起或稍后再试）",
+    memoryMutateTimeout: "记忆服务没在限定时间内回执（可能正在整理，稍后再试）",
+    memoryStopped: "记忆服务停了",
+    memoryDownloadInterrupted: "记忆服务中途退出，下载已中断",
+    memoryDownloadFailed: "模型下载失败",
+    memoryDownloadNotStarted: "记忆服务没能拉起，模型下载未开始",
+    memoryHistoryServiceStopped: "记忆服务中途停了（开关被关或进程退出），已暂停；点继续从断点接着生成",
+    memoryHistoryChoreStreak: "家务活模型连续几段提取都失败了（限额或密钥问题？），已暂停；失败的段留着，下次启动会重试",
+    memoryHistoryFlushStopped: "记忆服务中途停了，停止前的收尾没做完；下次开始会接着处理",
+    memoryHistoryNoChore: "没配家务活模型（设置 › 模型服务 › 家务活模型）",
+    memoryHistoryServiceStart: "记忆服务没能拉起",
+    planetPluginMissing: "没装插件「行星造物」（planet-forge）：出图走它的技能与脚本，装上后再试",
+    avatarBodyMissing: "星系里没有这颗行星",
+    avatarBusyGenerating: "这颗星正在出图，等这一组出完或先取消",
+    avatarBusySelecting: "这一组还在出，出完再挑",
+    avatarInstructionEmpty: "修改要求不能为空",
+    avatarInstructionTooLong: (max) => `修改要求最多 ${max} 字`,
+    avatarBaseOutside: "基础候选不在这颗天体的 surfaces/ 里",
+    avatarBaseMissing: (candidateId) => `没有基础候选 ${candidateId}`,
+    avatarBaseGone: (candidateId) => `基础候选图不见了：${candidateId}`,
+    avatarSurfaceOutside: "当前地表不在 planet/ 里，不能拿它改图",
+    avatarHistoryWrite: (detail) => `修改要求没能记进 planet/：${detail}`,
+    avatarSessionStart: (detail) => `出图的幕后会话没开起来：${detail}`,
+    avatarPolicyWrite: (detail) => `没能改出图原则：${detail}`,
+    avatarPolicyExit: (code) => `没能改出图原则：退出码 ${code}`,
+    avatarCandidateMissing: (candidateId) => `没有候选 ${candidateId}`,
+    avatarCandidateOutside: "候选图不在这颗天体的 surfaces/ 里",
+    avatarCandidateNotInPlanet: "候选图不在 planet/ 里",
+    avatarCandidateGone: (file) => `候选图不见了：${file}`,
+    avatarDesignWrite: (detail) => `插件写设计稿没成：${detail}`,
+    avatarPluginNote: "没装插件，只写了 galaxy.json，插件设计稿没跟着改",
+    avatarNoPlan: "智能体没有跑插件的 plan，这一组没有开始出图",
+    avatarSlotEnded: (reason): string =>
+      reason === "timeout"
+        ? "超时了，这一位没交图"
+        : reason === "interrupted"
+          ? "上次没出完（应用退出或中断了），这一位没交图"
+          : reason === "cancelled"
+            ? "你停下了，这一位没交图"
+            : reason === "process-gone"
+              ? "智能体进程断了，这一位没交图"
+              : "智能体这一轮结束了，这一位没交图",
+    avatarSlotExhausted: "所有后端都试过了",
+    avatarScriptFailed: (detail) => `插件的出图脚本没跑起来：${detail}`,
+    avatarScriptGarbage: (detail) => `插件的出图脚本没说出一句有用的话：${detail}`,
+    avatarModelNone: "会话栏还没有可用模型：先在会话栏选一个模型，或在形象一节的模型菜单里挑一个。",
+    avatarModelProviderOff: (modelId, providerName) =>
+      `出图用的模型 ${modelId} 所在的服务商「${providerName}」已关闭。到设置 › 模型服务打开它，或在形象一节的模型菜单里换一个。`,
+    avatarModelGone: (providerId, modelId) =>
+      `出图用的模型 ${providerId}/${modelId} 已不在服务商的模型列表里。到设置 › 模型服务重新拉取，或在形象一节的模型菜单里换一个。`,
+    avatarModelProviderDeleted: (providerId, modelId) =>
+      `出图用的模型 ${providerId}/${modelId} 的服务商已被删除。在形象一节的模型菜单里换一个。`,
+    subAgentNotObject: "参数要是一个对象。",
+    subAgentNameEmpty: "name 不能为空。",
+    subAgentNameTooLong: (max, length) => `name 最多 ${max} 个字，现在 ${length} 个。`,
+    subAgentNameIsStar: (name) => `「${name}」是主星（主智能体）的名字，子智能体换一个名字。`,
+    subAgentNameTaken: (name, id) => `已经有一个叫「${name}」的子智能体（id ${id}），换个名字，或用 update 改它。`,
+    subAgentRoleEmpty: "role（职能提示词）不能为空。",
+    subAgentRoleTooLong: (max, length) => `role 最多 ${max} 个字，现在 ${length} 个。`,
+    subAgentModelInvalid: "modelId 要是非空的模型 id。",
+    subAgentSurfacePathInvalid: "surfacePath 要是图片文件的绝对路径。",
+    subAgentSurfaceExt: "surfacePath 只认 png / jpg / webp 图片。",
+    subAgentCapacity: (solar, capacity, count) =>
+      `这颗主星（${solar} M☉）最多带 ${capacity} 颗行星，现在已经有 ${count} 颗，子智能体尚未创建。先删掉一颗，或在星系设计里把主星调重（主星越重带得越多，1.0 M☉ 最多 8 颗）。`,
+    subAgentLimit: (count, max) => `这座星系已经有 ${count} 个子智能体，最多 ${max} 个。先删掉一个再建。`,
+    subAgentMassPositive: "massEarth 要是正数（单位 M⊕）。",
+    subAgentMassMin: (min) => `massEarth 至少 ${min} M⊕。`,
+    subAgentMassCap: (value, cap, percent, star, max) =>
+      `massEarth ${value} M⊕ 越过了上限 ${cap} M⊕：行星质量不能超过主星的 ${percent}%（主星 ${star} M⊕），也不超过 ${max} M⊕。`,
+    subAgentMassCapUnknown: (value, cap, percent, floor, max) =>
+      `massEarth ${value} M⊕ 越过了上限 ${cap} M⊕：行星质量不能超过主星的 ${percent}%（主星 未知，按 ${floor} M⊕），也不超过 ${max} M⊕。`,
+    subAgentCompositionInvalid: 'composition 只能是 "rock" / "ice" / "gas"。',
+    subAgentIdNotListed: (id) => `没有 id 为 ${id} 的子智能体（先用 list_sub_agents 看看有哪些）。`,
+    subAgentNothingToChange: "没有要改的字段（name / role / modelId / surfacePath 至少给一个）。",
+    subAgentNotFound: (id) => `没有 id 为 ${id} 的子智能体。`,
+    subAgentSurfaceNotAbsolute: "surfacePath 要是绝对路径。",
+    subAgentSurfaceNotFile: (path) => `surfacePath 不是文件：${path}`,
+    subAgentSurfaceUnreadable: (path) => `surfacePath 读不到：${path}`,
+    subAgentSurfaceTooLarge: (megabytes) => `地表图太大（${megabytes} MB），最多 20 MB。`,
+    subAgentSurfaceOutside: "地表图的落点越界。",
+    subAgentNoOrbit: "这组轨道排不下：请增加主星质量，或把相邻行星调远。当前质量下没有合法空轨，子智能体尚未创建。",
+    subAgentRoleRequired: "这个子智能体还没有职能，第一次改它时要给 role。",
+    subAgentNameRequired: "这个子智能体还没有名字，第一次改它时要给 name。",
   },
   files: {
     title: "文件",

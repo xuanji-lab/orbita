@@ -35,6 +35,7 @@ import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import JSZip from "jszip";
 import { xlsxColumnIndex, xlsxColumnLabel } from "../../shared/office.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import {
   XLSX_MAX_BYTES,
   XLSX_PREVIEW_COLS,
@@ -612,7 +613,7 @@ export async function writeXlsxCells(
   try {
     output = await zip.generateAsync({ type: "nodebuffer" });
   } catch (cause) {
-    return { kind: "failed", error: `打包失败：${failMessage(cause)}` };
+    return { kind: "failed", error: uiFailurePayload({ code: "xlsx-pack-failed", detail: failMessage(cause) }) };
   }
 
   // 原子写：同目录临时文件 → rename。失败就删临时文件，原文件一个字节不动

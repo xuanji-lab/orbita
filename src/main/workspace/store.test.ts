@@ -359,12 +359,13 @@ describe("WorkspaceStore", () => {
         return (cause as Error).message;
       }
     };
-    assert.match(message("阶段一: 重构", "win32"), /不能含 :/);
-    assert.match(message("CON", "win32"), /保留的设备名/);
-    assert.match(message("proj.", "win32"), /不能以 \. 或空格结尾/);
-    assert.match(message("a\\b", "win32"), /不能含 \\/);
-    assert.match(message("a/b", "darwin"), /不能含 \//);
-    assert.match(message("C:\\x", "darwin"), /不能像路径/);
+    assert.match(message("阶段一: 重构", "win32"), /reason":"invalid-char/);
+    assert.match(message("阶段一: 重构", "win32"), /char":":"/);
+    assert.match(message("CON", "win32"), /reason":"reserved/);
+    assert.match(message("proj.", "win32"), /reason":"trailing/);
+    assert.match(message("a\\b", "win32"), /reason":"backslash/);
+    assert.match(message("a/b", "darwin"), /reason":"slash/);
+    assert.match(message("C:\\x", "darwin"), /reason":"windows-path/);
   });
 
   // 截断退役：目录名就是用户给的名字，照实建（显示层 CSS ellipsis 兜底）。NTFS 单段

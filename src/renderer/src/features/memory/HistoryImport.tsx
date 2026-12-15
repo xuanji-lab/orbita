@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { MemoryHistoryEstimate, MemoryHistoryScope, MemoryHistoryStatus } from "@shared/memory";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage, failTextCarrier } from "../../fail-message.ts";
 import {
   defaultHistorySelection,
   historyActive,
@@ -32,6 +33,7 @@ export function HistoryImport(props: { token: string; status: MemoryHistoryStatu
 
 function HistoryPicker(props: { token: string; onClose: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const [estimate, setEstimate] = useState<MemoryHistoryEstimate | null>(null);
   const [scopes, setScopes] = useState<MemoryHistoryScope[] | null>(null);
   const [selected, setSelected] = useState<Set<string> | null>(null);
@@ -97,9 +99,9 @@ function HistoryPicker(props: { token: string; onClose: () => void }) {
     setError(null);
     try {
       const next = await api.memory.historyStart({ scopeIds: [...selected] });
-      if (next.state === "failed" && next.error !== undefined) setError(next.error);
+      if (next.state === "failed" && next.error !== undefined) setError(failMessage(next.error, t, locale));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, locale));
     } finally {
       setBusy(false);
     }
@@ -246,7 +248,7 @@ function HistoryProgress(props: { status: MemoryHistoryStatus; onClose: () => vo
           {t.memory.historyFailedNote(status.failed)}
         </span>
       )}
-      {status.error !== undefined && status.state === "failed" && <p className="mem-error">{status.error}</p>}
+      {status.error !== undefined && status.state === "failed" && <p className="mem-error">{failTextCarrier(status.error, t)}</p>}
       <span className="mem-edit-row">
         <span className="mem-page-hint">{finished ? "" : t.memory.historyResumeHint}</span>
         <span className="row-trailing mem-edit-row">

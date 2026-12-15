@@ -28,6 +28,7 @@ import type {
   MemoryHistoryStepOutcome,
 } from "../../shared/memory.ts";
 import { memoryScopeOf } from "../../shared/memory.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import { estimateCalls, historyTurnsOf } from "./history-turns.ts";
 import { tokenOfScope } from "../../memory/entries.ts";
@@ -320,7 +321,7 @@ export class MemoryHistoryJob {
             if (this.status.state !== "running" || halted !== null) return;
             const outcome = await this.deps.step({ kind: "turn", ...item });
             if (outcome === null) {
-              halted ??= "记忆服务中途停了（开关被关或进程退出），已暂停；点继续从断点接着生成";
+              halted ??= uiFailurePayload({ code: "memory-history-service-stopped" });
               return;
             }
             if (outcome.error !== undefined) {
@@ -332,7 +333,7 @@ export class MemoryHistoryJob {
             if (outcome.failed > 0) streak += 1;
             else if (outcome.closed > 0) streak = 0;
             if (streak >= FAILURE_STREAK_LIMIT) {
-              halted ??= "家务活模型连续几段提取都失败了（限额或密钥问题？），已暂停；失败的段留着，下次启动会重试";
+              halted ??= uiFailurePayload({ code: "memory-history-chore-streak" });
               return;
             }
             if (this.status.state === "running") await this.publish();
@@ -358,7 +359,7 @@ export class MemoryHistoryJob {
   private async flush(final: "done" | "stopped"): Promise<void> {
     const outcome = await this.deps.step({ kind: "flush" });
     if (outcome === null) {
-      await this.fail("记忆服务中途停了，停止前的收尾没做完；下次开始会接着处理");
+      await this.fail(uiFailurePayload({ code: "memory-history-flush-stopped" }));
       return;
     }
     this.absorb(outcome);

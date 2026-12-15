@@ -9,10 +9,18 @@ import { DOC_EXPORT_EXT, type DocAgentRequest, type DocExportDocFormat, type Doc
 import type { FileRoot } from "../../shared/files.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import { realpathInside } from "../path-boundary.ts";
+import { uiFailureOf, uiFailureText } from "../../shared/failure.ts";
 import { buildDocExport } from "./doc-export.ts";
 import { readDoc, resolveDocPath } from "./service.ts";
 
 const WRITABLE: ReadonlySet<FileRoot["kind"]> = new Set(["session", "workspace", "attached"]);
+
+/** 工具的失败回执是给模型看的：结构化失败翻成「码 + 参数」，别把界面 JSON 丢给模型 */
+function agentError(cause: unknown): string {
+  const failure = uiFailureOf(cause);
+  if (failure !== null) return uiFailureText(failure);
+  return cause instanceof Error ? cause.message : String(cause);
+}
 
 export interface DocAgentDeps {
   roots: readonly FileRoot[];
@@ -32,7 +40,7 @@ export async function applyDocRequest(deps: DocAgentDeps, request: DocAgentReque
   try {
     docReal = await resolveDocPath(deps.roots, request.path);
   } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    return { ok: false, error: agentError(cause) };
   }
   const ext = DOC_EXPORT_EXT[request.format];
   const out =
@@ -60,6 +68,6 @@ export async function applyDocRequest(deps: DocAgentDeps, request: DocAgentReque
     await writeBytesAtomic(out, built.bytes);
     return { ok: true, path: out, bytes: built.bytes.length };
   } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    return { ok: false, error: agentError(cause) };
   }
 }

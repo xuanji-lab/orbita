@@ -16,6 +16,7 @@
  * 处理一行都不会跑，这一层是唯一可靠的。
  */
 import { randomUUID } from "node:crypto";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import type {
   MemoryAgentCall,
   MemoryAgentOutcome,
@@ -402,15 +403,15 @@ export class MemoryServiceHostCore {
         ok: false,
         error:
           this.initFailure !== null
-            ? `记忆服务初始化失败：${this.initFailure}（重启 Orbita 后重试）`
-            : "记忆服务没在跑（先拉起或稍后再试）",
+            ? uiFailurePayload({ code: "memory-init-failed", detail: this.initFailure })
+            : uiFailurePayload({ code: "memory-not-running" }),
       });
     }
     const requestId = `${this.seq += 1}:${randomUUID()}`;
     return new Promise<MemoryMutationOutcome>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingMutates.delete(requestId);
-        resolve({ ok: false, error: "记忆服务没在限定时间内回执（可能正在整理，稍后再试）" });
+        resolve({ ok: false, error: uiFailurePayload({ code: "memory-mutate-timeout" }) });
       }, this.mutateTimeoutMs);
       timer.unref?.();
       this.pendingMutates.set(requestId, { resolve, timer });
@@ -454,7 +455,7 @@ export class MemoryServiceHostCore {
     this.pending.clear();
     for (const [, pending] of this.pendingMutates) {
       clearTimeout(pending.timer);
-      pending.resolve({ ok: false, error: "记忆服务停了" });
+      pending.resolve({ ok: false, error: uiFailurePayload({ code: "memory-stopped" }) });
     }
     this.pendingMutates.clear();
     for (const [, pending] of this.pendingAgentTools) {
@@ -480,7 +481,7 @@ export class MemoryServiceHostCore {
         source: "",
         received: 0,
         total: 0,
-        ...(killIt ? null : { error: "记忆服务中途退出，下载已中断" }),
+        ...(killIt ? null : { error: uiFailurePayload({ code: "memory-download-interrupted" }) }),
       });
     }
     // llama-server 补杀：不论服务是被停还是自己死的，它的子进程都不会跟着走

@@ -15,7 +15,8 @@ import { parsePluginViewId, type PluginScope, type PluginView } from "@shared/pl
 import type { Workspace } from "@shared/workspace";
 import { api } from "../../api";
 import { fileManagerKind } from "../../file-manager.ts";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { Icon } from "../../shell/Icon";
 import { AvailabilityBody, McpStatusLine, McpToolChips, PluginMcpRuntime, SkillContentBody, serverStatusOf, toolsOfStatus } from "./AbilitySections.tsx";
@@ -59,6 +60,7 @@ export function PluginDetail(props: {
   onUninstalled: () => void;
 }) {
   const messages = useT();
+  const locale = useLocale();
   const t = messages.plugins;
   const fileManager = fileManagerKind(api.platform);
   const { view } = props;
@@ -101,7 +103,7 @@ export function PluginDetail(props: {
     try {
       await task();
     } catch (cause) {
-      setError(t.actionFailed(cause instanceof Error ? cause.message : String(cause)));
+      setError(t.actionFailed(failMessage(cause, messages, locale)));
     }
   };
 

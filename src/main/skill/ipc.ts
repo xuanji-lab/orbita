@@ -4,6 +4,7 @@
  */
 import { BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import type { SkillArchiveEntry, SkillContent, SkillMeta, SkillPatch, SkillRestoreResult, SkillScope } from "../../shared/skill.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import type { SkillStore } from "./store.ts";
@@ -66,7 +67,7 @@ export function registerSkillIpc(store: SkillStore, workspaces: WorkspaceStore):
       return;
     }
     const dir = await store.locateDir(slug);
-    if (dir === null) throw new Error(`skill 不存在：${slug}`);
+    if (dir === null) throw uiFailure({ code: "skill-not-found", slug });
     shell.showItemInFolder(dir);
   });
 }

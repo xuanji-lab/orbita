@@ -16,7 +16,8 @@ import { api } from "../../api";
 import { Chip } from "../../shell/Chip";
 import { Icon } from "../../shell/Icon";
 import { PanelButton, PanelGroupHead } from "../../shell/RightPanel";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage, failTextCarrier } from "../../fail-message.ts";
 import type { Messages } from "../../messages-en.ts";
 import { inheritedRow, ModelPickerMenu, modelChipParts, usableProviders } from "../settings/model-menu";
 import { InfoTip } from "../settings/InfoTip";
@@ -53,6 +54,7 @@ export function AvatarSection(props: {
   modelSource: AvatarModelSource;
 }) {
   const t = useT();
+  const locale = useLocale();
   const ta = t.galaxyDesigner.avatar;
   const { workspaceId, bodyId } = props;
   const instructionId = useId();
@@ -70,7 +72,7 @@ export function AvatarSection(props: {
     let alive = true;
     void api.planet
       .avatarRenderPolicy()
-      .catch((cause: unknown): AvatarRenderPolicyResult => ({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }))
+      .catch((cause: unknown): AvatarRenderPolicyResult => ({ ok: false, error: failMessage(cause, t, locale) }))
       .then((result) => {
         if (alive) setRenderPolicy(result);
       });
@@ -88,8 +90,8 @@ export function AvatarSection(props: {
     const result = await api.planet.avatarHistory({ workspaceId, bodyId });
     if (ticket !== historySeq.current) return;
     if (result.ok) setHistory(result.history);
-    else setError(result.error);
-  }, [workspaceId, bodyId]);
+    else setError(failMessage(result.error, t, locale));
+  }, [workspaceId, bodyId, t, locale]);
 
   // 挂上 / 换天体：读这颗当前这一轮与历史（活任务，或盘上账本的最后一轮），再听进度推送
   useEffect(() => {
@@ -161,7 +163,7 @@ export function AvatarSection(props: {
       setJob(result.job);
       if (instruction !== undefined) setDraft("");
       void refreshHistory();
-    } else setError(result.error);
+    } else setError(failMessage(result.error, t, locale));
   };
   const revise = async (): Promise<void> => {
     const instruction = draft.trim();
@@ -178,14 +180,14 @@ export function AvatarSection(props: {
       setJob(result.job);
       setPicked(null);
       void refreshHistory();
-    } else setError(result.error);
+    } else setError(failMessage(result.error, t, locale));
   };
   const cancel = (): void => {
     if (bodyId !== null) void api.planet.cancelAvatar({ workspaceId, bodyId });
   };
   const renderOn = renderPolicy?.ok === true && renderPolicy.policy.mode === "image_tool";
   /** 开关说不清的情况（插件没装、策略文件读不出来、旧档、每次都问、自定义）在开关下面补一行 */
-  const renderNote = avatarRenderNote(renderPolicy, t);
+  const renderNote = avatarRenderNote(renderPolicy, t, locale);
   const toggleRender = async (mode: AvatarRenderMode): Promise<void> => {
     if (renderBusy || live) return;
     setRenderBusy(true);
@@ -193,7 +195,7 @@ export function AvatarSection(props: {
     const result = await api.planet.setAvatarRenderPolicy({ mode });
     setRenderBusy(false);
     setRenderPolicy(result);
-    if (!result.ok) setError(ta.renderFailed(result.error));
+    if (!result.ok) setError(ta.renderFailed(failMessage(result.error, t, locale)));
   };
 
   const slots = job?.slots ?? [];
@@ -203,10 +205,10 @@ export function AvatarSection(props: {
   const noneOut = ended && job.state === "pending";
   const usable = slots.filter((slot) => slot.state === "done");
   // 每一位都因同一个原因没出来（停下、超时、会话断了）：原因只写一次，不在每张下面重复
-  const failedReasons = slots.map((slot) => (slot.state === "failed" ? slot.reason : null));
+  const failedReasons = slots.map((slot) => (slot.state === "failed" && slot.reason !== null ? failTextCarrier(slot.reason, t) : null));
   const sharedReason = slots.length > 1 && failedReasons.every((reason) => reason !== null && reason === failedReasons[0]) ? failedReasons[0] ?? null : null;
   // 插件账本的说明（开关开着却没找到生图工具、临时换了后端……）：照实写，别让人以为图是生图工具出的
-  const notes = avatarNotes(job?.notes ?? []);
+  const notes = avatarNotes((job?.notes ?? []).map((note) => failTextCarrier(note, t)));
   // 出图中：胶囊显示这一组实际在用的型号（主进程开轮时定的那一对），不许换——换了也只对下一组生效
   const liveParts = live && job !== null && job.model !== null ? modelChipParts(modelSource.providers, modelSource.catalog, job.model) : null;
   const pickedParts = face.pair === null ? null : modelChipParts(modelSource.providers, modelSource.catalog, face.pair);
@@ -313,7 +315,7 @@ export function AvatarSection(props: {
           {job?.error !== null && job?.error !== undefined && (
             <p className="gd-error" role="alert">
               <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-              <span>{job.error}</span>
+              <span>{failTextCarrier(job.error, t)}</span>
             </p>
           )}
           {error !== null && (
@@ -496,7 +498,7 @@ function CandidateTile(props: {
     : wantedTry === undefined
       ? ta.unavailable(backendName(slot.wanted), backendName(slot.backend))
       : ta.degraded(backendName(slot.wanted), backendName(slot.backend), wantedTry.reasons.join("；"));
-  const reason = slot.state === "failed" ? slot.reason : degradedWhy;
+  const reason = slot.state === "failed" && slot.reason !== null ? failTextCarrier(slot.reason, props.t) : degradedWhy;
   const selectable = slot.state === "done" && slot.candidateId !== null;
   const r = 30;
   return (

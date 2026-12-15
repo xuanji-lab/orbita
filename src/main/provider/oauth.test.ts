@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { uiFailureOf } from "../../shared/failure.ts";
 import { CLAUDE_CODE_VERSION } from "../../shared/claude-code-version.ts";
 import {
   anthropicOauthHeaders,
@@ -123,7 +124,7 @@ describe("exchangeCodeForCredential / refreshClaudeCredential", () => {
         { code: "c", verifier: "v", state: "s", redirectUri: "http://localhost:1/callback" },
         fetchImpl,
       ),
-      /无法解析/,
+      (cause: unknown) => uiFailureOf(cause)?.code === "provider-oauth-token-json",
     );
   });
 });
