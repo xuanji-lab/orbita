@@ -487,6 +487,16 @@ export async function fetchGuestUiaWm(
   if (typeof resp.y === "number") reply.y = resp.y;
   if (typeof resp.clientX === "number") reply.clientX = resp.clientX;
   if (typeof resp.clientY === "number") reply.clientY = resp.clientY;
+  if (typeof resp.strategy === "string" && resp.strategy !== "") reply.strategy = resp.strategy;
+  if (typeof resp.invoked === "boolean") reply.invoked = resp.invoked;
+  if (typeof resp.delivered === "boolean") reply.delivered = resp.delivered;
+  if (typeof resp.verified === "boolean") reply.verified = resp.verified;
+  if (typeof resp.readbackSource === "string" && resp.readbackSource !== "") reply.readbackSource = resp.readbackSource;
+  const delivery = parseComputerUseDelivery(resp.delivery);
+  if (delivery !== undefined) reply.delivery = delivery;
+  const evidence = parseComputerUseEvidence(resp.evidence);
+  if (evidence !== undefined) reply.evidence = evidence;
+  if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
   return reply;
 }
 
@@ -536,6 +546,9 @@ export async function fetchGuestDialog(
   };
   if (typeof resp.pathSet === "boolean") reply.pathSet = resp.pathSet;
   if (typeof resp.closed === "boolean") reply.closed = resp.closed;
+  if (typeof resp.readback === "string") reply.readback = resp.readback;
+  if (typeof resp.strategy === "string" && resp.strategy !== "") reply.strategy = resp.strategy;
+  if (typeof resp.cleaned === "boolean") reply.cleaned = resp.cleaned;
   if (typeof resp.note === "string" && resp.note !== "") reply.note = resp.note;
   return reply;
 }

@@ -1646,7 +1646,7 @@ export type ComputerUseUiaWaitResult =
   | ({ ok: true } & ComputerUseUiaWaitReply)
   | { ok: false; error: string };
 
-/** uia-wm（PostMessage 车道）的回执载荷（桥 0.18.0，P0-4） */
+/** uia-wm（PostMessage 车道）的回执载荷（桥 0.18.0，P0-4；本分支起 click 优先 UIA invoke） */
 export interface ComputerUseUiaWmReply {
   hwnd: number;
   action: "type" | "click";
@@ -1656,11 +1656,24 @@ export interface ComputerUseUiaWmReply {
   /** type：实际投出去的 WM_CHAR 条数 / 期望条数 */
   posted?: number;
   expected?: number;
-  /** click：屏幕坐标与客户区坐标 */
+  /** click：屏幕坐标与客户区坐标（仅旧桥 / 兼容字段；本分支起不再拿坐标当成功证据） */
   x?: number;
   y?: number;
   clientX?: number;
   clientY?: number;
+  /** click 走的是哪条路：uia-invoke（可验证）或 post-message（只证明消息投出去了） */
+  strategy?: string;
+  /** click 的 UIA invoke 是否成功；post-message 回执为 undefined */
+  invoked?: boolean;
+  /** post-message click 是否只完成了「消息已投递」（不等于生效） */
+  delivered?: boolean;
+  /** type：投完读回控件文本是否逐字对得上 */
+  verified?: boolean;
+  /** type 读回的来源（value / text / window-text / none） */
+  readbackSource?: string;
+  delivery?: ComputerUseDelivery;
+  evidence?: ComputerUseEvidence;
+  note?: string;
   elapsedMs: number;
 }
 
@@ -1698,6 +1711,12 @@ export interface ComputerUseDialogReply {
   title: string;
   pathSet?: boolean;
   closed?: boolean;
+  /** fill：文件名框读回的文字 */
+  readback?: string;
+  /** fill / accept / cancel 执行策略（value-pattern / wm-settext / uia-invoke / bm-click-post…） */
+  strategy?: string;
+  /** accept / cancel 失败时是否已尝试关闭本次对话框 */
+  cleaned?: boolean;
   note?: string;
 }
 

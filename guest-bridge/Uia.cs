@@ -1464,8 +1464,17 @@ internal static class Uia
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, StringBuilder lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
@@ -2760,25 +2769,40 @@ internal static class Uia
                     + "）——PostMessage 送不进去；改用 uia-act（invoke / setValue）或截图看一眼。");
             IntPtr native = new IntPtr(nativeRaw);
 
-            StringBuilder json = new StringBuilder();
-            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
-                .Append(",\"action\":").Append(Program.JsonQuote(action))
-                .Append(",\"targetHwnd\":").Append(native.ToInt64())
-                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
-                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType));
+            if (action == "click")
+            {
+                // C4：后台点击优先走可验证的 UIA invoke。WinForms 按钮的 Click 依赖窗口处于
+                // 激活态，直接投 WM_LBUTTONDOWN/UP 在后台不会触发（实测计数 0→0）；UIA invoke
+                // 调的是控件的访问性动作，不需要前台。
+                IntPtr invokePattern;
+                if (TryGetPattern(target, InvokePatternId, out invokePattern))
+                {
+                    try
+                    {
+                        int invokeHr = Slot<InvokeFn>(invokePattern, SlotInvoke)(invokePattern);
+                        if (invokeHr >= 0)
+                        {
+                            StringBuilder invokedJson = new StringBuilder();
+                            invokedJson.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                                .Append(",\"action\":").Append(Program.JsonQuote(action))
+                                .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType))
+                                .Append(",\"strategy\":\"uia-invoke\"")
+                                .Append(",\"invoked\":true")
+                                .Append(",\"delivery\":\"confirmed\"")
+                                .Append(",\"evidence\":{\"kind\":\"window\",\"detail\":\"UIA invoke returned success\"}")
+                                .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
+                            Program.Log("wm-act hwnd " + native.ToInt64() + " click → 「" + targetName + "」（"
+                                + controlType + "，UIA invoke，" + clock.ElapsedMilliseconds + "ms）");
+                            return invokedJson.ToString();
+                        }
+                    }
+                    finally { Release(invokePattern); }
+                }
 
-            if (action == "type")
-            {
-                int posted = WmPost.PostText(native, text);
-                int expected = WmPost.CharPayload(text).Length;
-                json.Append(",\"posted\":").Append(posted)
-                    .Append(",\"expected\":").Append(expected);
-                if (posted != expected)
-                    throw new InvalidOperationException("只投出去 " + posted + "/" + expected
-                        + " 条 WM_CHAR——目标窗口可能已经销毁；重新 list 确认它还在。");
-            }
-            else
-            {
+                // 没有 invoke 模式（或调用失败）才退回 PostMessage。投出去只说明消息进了
+                // 队列，**不说明目标状态变了**：回执必须明确 unverifiable，也不附坐标假证据。
                 RECT rect = ReadRect(target);
                 int centerX;
                 int centerY;
@@ -2788,20 +2812,98 @@ internal static class Uia
                 int clientX;
                 int clientY;
                 bool sent = WmPost.PostClick(native, centerX, centerY, out clientX, out clientY);
-                json.Append(",\"x\":").Append(centerX).Append(",\"y\":").Append(centerY)
-                    .Append(",\"clientX\":").Append(clientX).Append(",\"clientY\":").Append(clientY);
                 if (!sent)
                     throw new InvalidOperationException("WM_LBUTTONDOWN/UP 没投出去——目标窗口可能已经销毁。");
+                StringBuilder fallbackJson = new StringBuilder();
+                fallbackJson.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                    .Append(",\"action\":").Append(Program.JsonQuote(action))
+                    .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                    .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                    .Append(",\"controlType\":").Append(Program.JsonQuote(controlType))
+                    .Append(",\"strategy\":\"post-message\"")
+                    .Append(",\"messagesPosted\":true")
+                    .Append(",\"delivered\":true")
+                    .Append(",\"delivery\":\"unverifiable\"")
+                    .Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
+                Program.Log("wm-act hwnd " + native.ToInt64() + " click → 「" + targetName + "」（"
+                    + controlType + "，PostMessage 不可验证，" + clock.ElapsedMilliseconds + "ms）");
+                return fallbackJson.ToString();
             }
+
+            StringBuilder json = new StringBuilder();
+            json.Append("{\"ok\":true,\"hwnd\":").Append(hwnd.ToInt64())
+                .Append(",\"action\":").Append(Program.JsonQuote(action))
+                .Append(",\"targetHwnd\":").Append(native.ToInt64())
+                .Append(",\"name\":").Append(Program.JsonQuote(targetName))
+                .Append(",\"controlType\":").Append(Program.JsonQuote(controlType));
+
+            // type：保持 PostMessage（不抢前台），投完读回控件文本，逐字核对才算 confirmed。
+            bool isPassword = ReadIsPassword(target);
+            string before = null;
+            if (!isPassword)
+            {
+                string beforeSource;
+                before = ReadCurrentValue(target, out beforeSource);
+                if (before == null) before = ReadNativeText(native);
+            }
+            int posted = WmPost.PostText(native, text);
+            int expected = WmPost.CharPayload(text).Length;
+            json.Append(",\"posted\":").Append(posted)
+                .Append(",\"expected\":").Append(expected);
+            if (posted != expected)
+                throw new InvalidOperationException("只投出去 " + posted + "/" + expected
+                    + " 条 WM_CHAR——目标窗口可能已经销毁；重新 list 确认它还在。");
+            bool verified = false;
+            string readbackSource = "none";
+            if (!isPassword)
+            {
+                for (int attempt = 0; attempt < 10; attempt++)
+                {
+                    Thread.Sleep(50);
+                    string after = ReadCurrentValue(target, out readbackSource);
+                    if (after == null)
+                    {
+                        after = ReadNativeText(native);
+                        if (after != null) readbackSource = "window-text";
+                    }
+                    if (WmPost.TypedReadbackMatches(before, after, text))
+                    {
+                        verified = true;
+                        break;
+                    }
+                }
+            }
+            json.Append(",\"strategy\":\"post-message\"")
+                .Append(",\"verified\":").Append(verified ? "true" : "false")
+                .Append(",\"readbackSource\":").Append(Program.JsonQuote(readbackSource))
+                .Append(",\"delivery\":").Append(Program.JsonQuote(verified ? "confirmed" : "unverifiable"));
+            if (verified)
+                json.Append(",\"evidence\":{\"kind\":\"text\",\"detail\":\"typed text matched control read-back\"}");
             json.Append(",\"elapsedMs\":").Append(clock.ElapsedMilliseconds).Append("}");
             Program.Log("wm-act hwnd " + native.ToInt64() + " " + action + " → 「" + targetName + "」（"
-                + controlType + "，" + clock.ElapsedMilliseconds + "ms）");
+                + controlType + "，PostMessage " + (verified ? "verified" : "unverifiable") + "，"
+                + clock.ElapsedMilliseconds + "ms）");
             return json.ToString();
         }
         finally
         {
             if (ownsTarget) Release(target);
             Release(window);
+        }
+    }
+
+    /** 直接向控件自己的 HWND 要窗口文本（跨进程 GetWindowText 拿不到子控件文本，WM_GETTEXT 可以） */
+    private static string ReadNativeText(IntPtr hwnd)
+    {
+        try
+        {
+            StringBuilder sb = new StringBuilder(4096);
+            SendMessage(hwnd, WM_GETTEXT, (IntPtr)sb.Capacity, sb);
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -2828,10 +2930,232 @@ internal static class Uia
     // 设完一定读回。accept 也优先 UIA 的按钮 Invoke（现代对话框的确认按钮不是 IDOK 子窗口）。
 
     private const uint WM_SETTEXT = 0x000C;
+    private const uint WM_GETTEXT = 0x000D;
+    private const uint WM_CHAR = 0x0102;
     private const uint WM_COMMAND = 0x0111;
+    private const uint EM_SETSEL = 0x00B1;
     private const int DialogOkId = 1;
     private const int DialogCancelId = 2;
     private const uint BmClick = 0x00F5;
+    private static readonly object DialogPendingGate = new object();
+    private static readonly Dictionary<long, string> DialogPendingPaths = new Dictionary<long, string>();
+
+    /** 读回必须与目标路径逐字相同：少了盘符反斜杠、多了空格、被归一化成默认名都不算。 */
+    internal static bool DialogPathExact(string readback, string target)
+    {
+        return readback != null && target != null
+            && string.Equals(readback, target, StringComparison.Ordinal);
+    }
+
+    private static void RememberDialogPath(long hwnd, string path)
+    {
+        lock (DialogPendingGate) { DialogPendingPaths[hwnd] = path; }
+    }
+
+    private static string PeekDialogPath(long hwnd)
+    {
+        lock (DialogPendingGate)
+        {
+            string path;
+            return DialogPendingPaths.TryGetValue(hwnd, out path) ? path : null;
+        }
+    }
+
+    private static void ForgetDialogPath(long hwnd)
+    {
+        lock (DialogPendingGate) { DialogPendingPaths.Remove(hwnd); }
+    }
+
+    // C8 叠加观察：uia-act invoke 可能卡在按钮处理函数的模态对话框里直到超时；
+    // 超时后 STA 线程被弃用，但这次 Invoke 仍未返回。如果模型马上重发同一个 invoke，
+    // 会再拉起一个「另存为」对话框。这里记住在飞的 invoke，直到它真正返回前拒绝重发。
+    private static readonly object PendingInvokeGate = new object();
+    private static long PendingInvokeHwnd;
+    private static string PendingInvokeTarget;
+
+    private static bool TryBeginInvoke(long hwnd, string target)
+    {
+        lock (PendingInvokeGate)
+        {
+            if (PendingInvokeHwnd == hwnd && PendingInvokeTarget != null
+                && string.Equals(PendingInvokeTarget, target, StringComparison.OrdinalIgnoreCase))
+                return false;
+            PendingInvokeHwnd = hwnd;
+            PendingInvokeTarget = target;
+            return true;
+        }
+    }
+
+    private static void EndInvoke(long hwnd, string target)
+    {
+        lock (PendingInvokeGate)
+        {
+            if (PendingInvokeHwnd == hwnd && PendingInvokeTarget != null
+                && string.Equals(PendingInvokeTarget, target, StringComparison.OrdinalIgnoreCase))
+            {
+                PendingInvokeHwnd = 0;
+                PendingInvokeTarget = null;
+            }
+        }
+    }
+
+    /** 读回对话框里文件名 Edit 当前的文字：ValuePattern 优先，其次该元素自己的 HWND 的 WM_GETTEXT。 */
+    private static string DialogReadback(IntPtr element, int nativeRaw)
+    {
+        string readback = null;
+        IntPtr readPattern;
+        int readHr = Slot<GetCurrentPatternFn>(element, SlotGetCurrentPattern)(
+            element, ValuePatternId, out readPattern);
+        if (readHr >= 0 && readPattern != IntPtr.Zero)
+        {
+            try { readback = ReadString(readPattern, SlotValueCurrentValue); }
+            finally { Release(readPattern); }
+        }
+        if (readback == null && nativeRaw != 0) readback = ReadNativeText(new IntPtr(nativeRaw));
+        return readback == null ? "" : readback;
+    }
+
+    /** 给对话框里的 Edit 触发一次真实的文本变更通知（改一个字符再改回来），让对话框记住路径。 */
+    private static void TouchNativeEdit(IntPtr native, int length)
+    {
+        SendMessage(native, EM_SETSEL, (IntPtr)length, (IntPtr)length);
+        SendMessage(native, WM_CHAR, (IntPtr)0x20, (IntPtr)1);
+        SendMessage(native, WM_CHAR, (IntPtr)0x08, (IntPtr)1);
+    }
+
+    private static void SetNativeText(IntPtr native, string text)
+    {
+        IntPtr bstr = Marshal.StringToBSTR(text);
+        try { SendMessage(native, WM_SETTEXT, IntPtr.Zero, bstr); }
+        finally { Marshal.FreeBSTR(bstr); }
+    }
+
+    /** 找出对话框里的「文件名」Edit；调用方负责 Release 返回的指针（0 = 没找到）。 */
+    private static IntPtr FindDialogFileNameEdit(IntPtr window, IntPtr automation, out string bestName,
+        out string bestAuto)
+    {
+        IntPtr best = IntPtr.Zero;
+        bestName = "";
+        bestAuto = "";
+        int bestScore = 4;
+        IntPtr array;
+        int findHr = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants,
+            ControlViewCondition(automation), out array);
+        if (findHr < 0 || array == IntPtr.Zero) return IntPtr.Zero;
+        try
+        {
+            int length;
+            int lenHr = Slot<ArrayLengthFn>(array, SlotArrayLength)(array, out length);
+            int total = lenHr < 0 ? 0 : length;
+            for (int i = 0; i < total; i++)
+            {
+                IntPtr element;
+                if (Slot<ArrayGetFn>(array, SlotArrayGetElement)(array, i, out element) < 0
+                    || element == IntPtr.Zero) continue;
+                bool keep = false;
+                try
+                {
+                    int controlType = ReadInt(element, SlotCurrentControlType);
+                    string name = ReadString(element, SlotCurrentName);
+                    string automationId = ReadString(element, SlotCurrentAutomationId);
+                    string className = ReadString(element, SlotCurrentClassName);
+                    RECT rect = ReadRect(element);
+                    int score = DialogEditScore(controlType == UiaEditControlTypeId, name,
+                        automationId, className, rect.Right - rect.Left, rect.Bottom - rect.Top);
+                    if (score > bestScore)
+                    {
+                        if (best != IntPtr.Zero) Release(best);
+                        best = element;
+                        bestScore = score;
+                        bestName = name;
+                        bestAuto = automationId;
+                        keep = true;
+                    }
+                }
+                finally
+                {
+                    if (!keep) Release(element);
+                }
+            }
+        }
+        finally { Release(array); }
+        return best;
+    }
+
+    /** 同一个进程里除 target 外的可见文件对话框（模态阻塞时用来拒绝重复 invoke） */
+    private static IntPtr FindVisibleFileDialogForWindow(IntPtr targetHwnd)
+    {
+        uint pid;
+        GetWindowThreadProcessId(targetHwnd, out pid);
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr lParam)
+        {
+            if (h == targetHwnd || !IsWindowVisible(h)) return true;
+            StringBuilder cls = new StringBuilder(256);
+            GetClassName(h, cls, cls.Capacity);
+            if (!string.Equals(cls.ToString(), "#32770", StringComparison.Ordinal)) return true;
+            uint dialogPid;
+            GetWindowThreadProcessId(h, out dialogPid);
+            if (dialogPid != pid) return true;
+            StringBuilder text = new StringBuilder(300);
+            GetWindowText(h, text, text.Capacity);
+            if (Perception.DialogKindOf(text.ToString(), cls.ToString()) == "unknown") return true;
+            found = h;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    /** 超时 / 失败时尽力取消并关闭对话框，避免静默遗留（连带同进程新弹的提示框；不保证一定关得掉，回执如实报）。 */
+    private static bool DismissDialog(IntPtr dialog)
+    {
+        try
+        {
+            if (!IsWindow(dialog)) return true;
+            uint pid;
+            GetWindowThreadProcessId(dialog, out pid);
+            List<IntPtr> dialogs = new List<IntPtr>();
+            dialogs.Add(dialog);
+            if (pid != 0)
+            {
+                EnumWindows(delegate(IntPtr h, IntPtr lParam)
+                {
+                    if (h == dialog || !IsWindowVisible(h)) return true;
+                    StringBuilder cls = new StringBuilder(256);
+                    GetClassName(h, cls, cls.Capacity);
+                    if (!string.Equals(cls.ToString(), "#32770", StringComparison.Ordinal)) return true;
+                    uint otherPid;
+                    GetWindowThreadProcessId(h, out otherPid);
+                    if (otherPid != pid) return true;
+                    dialogs.Add(h);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            foreach (IntPtr h in dialogs)
+                PostMessage(h, WM_COMMAND, (IntPtr)DialogCancelId, IntPtr.Zero);
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(100);
+                bool anyOpen = false;
+                foreach (IntPtr h in dialogs)
+                    if (IsWindow(h) && IsWindowVisible(h)) { anyOpen = true; break; }
+                if (!anyOpen) return true;
+            }
+            foreach (IntPtr h in dialogs)
+                if (IsWindow(h) && IsWindowVisible(h))
+                    PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+            for (int i = 0; i < 10; i++)
+            {
+                Thread.Sleep(100);
+                bool anyOpen = false;
+                foreach (IntPtr h in dialogs)
+                    if (IsWindow(h) && IsWindowVisible(h)) { anyOpen = true; break; }
+                if (!anyOpen) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
 
     /** 文件对话框动作（在 STA 线程上跑）。回 JSON：ok / pathSet / readback / closed / error */
     internal static string ExecuteDialogAction(long dialogHwnd, string action, string path, int timeoutMs)
@@ -2845,7 +3169,16 @@ internal static class Uia
                 return BuildDialogAction(new IntPtr(dialogHwnd), action, path);
             }, timeoutMs, out timedOut);
             if (timedOut)
-                return "{\"ok\":false,\"error\":" + Program.JsonQuote(TimeoutMessage("dialog", timeoutMs)) + "}";
+            {
+                bool cleaned = DismissDialog(new IntPtr(dialogHwnd));
+                ForgetDialogPath(dialogHwnd);
+                string message = TimeoutMessage("dialog", timeoutMs)
+                    + (cleaned
+                        ? " 已尝试取消并关闭本次对话框（cleaned=true）。"
+                        : " 对话框可能仍在桌面上（cleaned=false）——先 computer_screenshot 确认，再用 dialog cancel 或手动关闭。");
+                return "{\"ok\":false,\"closed\":false,\"cleaned\":" + (cleaned ? "true" : "false")
+                    + ",\"error\":" + Program.JsonQuote(message) + "}";
+            }
             return json;
         }
         catch (Exception ex)
@@ -2904,61 +3237,18 @@ internal static class Uia
         {
             if (action == "fill")
             {
-                IntPtr best = IntPtr.Zero;
-                int bestScore = 4;
-                string bestName = "";
-                string bestAuto = "";
-                IntPtr array;
-                int findHr = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants,
-                    ControlViewCondition(automation), out array);
-                if (findHr < 0 || array == IntPtr.Zero)
-                    return "{\"ok\":false,\"error\":" + Program.JsonQuote(
-                        "读不到对话框的控件树（FindAll 失败）——先 computer_screenshot 看它的布局") + "}";
-                try
-                {
-                    int length;
-                    int lenHr = Slot<ArrayLengthFn>(array, SlotArrayLength)(array, out length);
-                    int total = lenHr < 0 ? 0 : length;
-                    for (int i = 0; i < total; i++)
-                    {
-                        IntPtr element;
-                        if (Slot<ArrayGetFn>(array, SlotArrayGetElement)(array, i, out element) < 0
-                            || element == IntPtr.Zero) continue;
-                        bool keep = false;
-                        try
-                        {
-                            int controlType = ReadInt(element, SlotCurrentControlType);
-                            string name = ReadString(element, SlotCurrentName);
-                            string automationId = ReadString(element, SlotCurrentAutomationId);
-                            string className = ReadString(element, SlotCurrentClassName);
-                            RECT rect = ReadRect(element);
-                            int score = DialogEditScore(controlType == UiaEditControlTypeId, name,
-                                automationId, className, rect.Right - rect.Left, rect.Bottom - rect.Top);
-                            if (score > bestScore)
-                            {
-                                if (best != IntPtr.Zero) Release(best);
-                                best = element;
-                                bestScore = score;
-                                bestName = name;
-                                bestAuto = automationId;
-                                keep = true;
-                            }
-                        }
-                        finally
-                        {
-                            if (!keep) Release(element);
-                        }
-                    }
-                }
-                finally { Release(array); }
-
+                string bestName;
+                string bestAuto;
+                IntPtr best = FindDialogFileNameEdit(window, automation, out bestName, out bestAuto);
                 if (best == IntPtr.Zero)
                     return "{\"ok\":false,\"error\":" + Program.JsonQuote(
                         "这个对话框里找不到「文件名」输入框（没有名字带「文件名 / File name」或已知 id 的 Edit）——"
                         + "先 computer_screenshot 看它的布局，不要猜控件") + "}";
                 try
                 {
+                    int nativeRaw = ReadInt(best, SlotCurrentNativeWindowHandle);
                     bool set = false;
+                    string fillStrategy = "";
                     IntPtr valuePattern;
                     int patternHr = Slot<GetCurrentPatternFn>(best, SlotGetCurrentPattern)(
                         best, ValuePatternId, out valuePattern);
@@ -2973,48 +3263,78 @@ internal static class Uia
                                 try
                                 {
                                     set = Slot<SetValueFn>(valuePattern, SlotSetValue)(valuePattern, bstr) >= 0;
+                                    if (set) fillStrategy = "value-pattern";
                                 }
                                 finally { Marshal.FreeBSTR(bstr); }
                             }
                         }
                         finally { Release(valuePattern); }
                     }
-                    if (!set)
+                    if (!set && nativeRaw != 0)
                     {
-                        // 退路：对**这个元素自己的** HWND 发 WM_SETTEXT（不是对话框的 1148）。
-                        int nativeRaw = ReadInt(best, SlotCurrentNativeWindowHandle);
-                        if (nativeRaw != 0)
+                        SetNativeText(new IntPtr(nativeRaw), path);
+                        set = true;
+                        fillStrategy = "wm-settext";
+                    }
+                    Thread.Sleep(80);
+                    string readback = DialogReadback(best, nativeRaw);
+                    if (!DialogPathExact(readback, path) && nativeRaw != 0)
+                    {
+                        // ValuePattern 只改了显示、没改对（或丢了反斜杠）：对元素自己的 HWND 设全文再读回。
+                        SetNativeText(new IntPtr(nativeRaw), path);
+                        set = true;
+                        fillStrategy = "wm-settext";
+                        Thread.Sleep(80);
+                        readback = DialogReadback(best, nativeRaw);
+                    }
+                    bool committed = false;
+                    if (DialogPathExact(readback, path) && nativeRaw != 0)
+                    {
+                        // C8：save 对话框里的 ValuePattern 只改显示，内部文件名要靠一次真实变更通知
+                        // （改一个字符再改回来）才同步；之后必须逐字读回仍然等于目标路径。
+                        TouchNativeEdit(new IntPtr(nativeRaw), path.Length);
+                        Thread.Sleep(150);
+                        string afterTouch = DialogReadback(best, nativeRaw);
+                        if (DialogPathExact(afterTouch, path))
                         {
-                            IntPtr text = Marshal.StringToBSTR(path);
-                            try
+                            committed = true;
+                            readback = afterTouch;
+                            fillStrategy += "+touch-commit";
+                        }
+                        else
+                        {
+                            SetNativeText(new IntPtr(nativeRaw), path);
+                            Thread.Sleep(100);
+                            string restored = DialogReadback(best, nativeRaw);
+                            readback = restored;
+                            if (DialogPathExact(restored, path))
                             {
-                                IntPtr result = SendMessage(new IntPtr(nativeRaw), WM_SETTEXT, IntPtr.Zero, text);
-                                set = result != IntPtr.Zero;
+                                committed = true;
+                                fillStrategy = "wm-settext+restore";
                             }
-                            finally { Marshal.FreeBSTR(text); }
                         }
                     }
-                    Thread.Sleep(120);
-                    // 读回：优先 ValuePattern.CurrentValue，其次该元素自己的 HWND 的窗口文本。
-                    string readback = "";
-                    IntPtr readPattern;
-                    int readHr = Slot<GetCurrentPatternFn>(best, SlotGetCurrentPattern)(
-                        best, ValuePatternId, out readPattern);
-                    if (readHr >= 0 && readPattern != IntPtr.Zero)
+                    bool pathSet = set && committed && DialogPathExact(readback, path);
+                    if (!pathSet)
                     {
-                        try { readback = ReadString(readPattern, SlotValueCurrentValue); }
-                        finally { Release(readPattern); }
+                        // 不能保证应用逐字拿到目标路径时诚实失败：不回 pathSet=true 冒充成功。
+                        string reason = "文件名框没有逐字接受目标路径（读回=\"" + (readback == null ? "" : readback)
+                            + "\"，目标=\"" + path + "\"）；没有提交，也没有改文件。"
+                            + (nativeRaw == 0 ? "这个控件没有独立 HWND，无法触发文本变更通知。" : "")
+                            + "先 computer_screenshot 确认对话框状态，或手动输入路径后再 accept。";
+                        Program.Log("dialog fill 拒绝：读回与目标不一致（需要逐字匹配）");
+                        return "{\"ok\":false,\"pathSet\":false,\"setApplied\":" + (set ? "true" : "false")
+                            + ",\"readback\":" + Program.JsonQuote(readback == null ? "" : readback)
+                            + ",\"editName\":" + Program.JsonQuote(bestName)
+                            + ",\"editAutomationId\":" + Program.JsonQuote(bestAuto)
+                            + ",\"error\":" + Program.JsonQuote(reason) + "}";
                     }
-                    if (readback == null || readback.Length == 0)
-                    {
-                        int nativeRaw2 = ReadInt(best, SlotCurrentNativeWindowHandle);
-                        if (nativeRaw2 != 0) readback = WindowTitle(new IntPtr(nativeRaw2));
-                    }
-                    bool pathSet = set && readback != null && readback.Trim().Length > 0;
-                    // 回执里带读回值（可能被对话框归一化成文件名）；不把「写了」当成「写对了」
-                    return "{\"ok\":true,\"pathSet\":" + (pathSet ? "true" : "false")
-                        + ",\"setApplied\":" + (set ? "true" : "false")
-                        + ",\"readback\":" + Program.JsonQuote(readback == null ? "" : readback)
+                    RememberDialogPath(dialog.ToInt64(), path);
+                    return "{\"ok\":true,\"pathSet\":true"
+                        + ",\"setApplied\":true"
+                        + ",\"committed\":true"
+                        + ",\"strategy\":" + Program.JsonQuote(fillStrategy)
+                        + ",\"readback\":" + Program.JsonQuote(readback)
                         + ",\"editName\":" + Program.JsonQuote(bestName)
                         + ",\"editAutomationId\":" + Program.JsonQuote(bestAuto)
                         + "}";
@@ -3024,6 +3344,34 @@ internal static class Uia
 
             // accept / cancel
             bool accept = action == "accept";
+            // accept 前复核：fill 记下的目标路径必须还在文件名框里逐字一致，否则不提交。
+            string expectedPath = accept ? PeekDialogPath(dialog.ToInt64()) : null;
+            if (accept && expectedPath != null)
+            {
+                string checkName;
+                string checkAuto;
+                IntPtr checkEdit = FindDialogFileNameEdit(window, automation, out checkName, out checkAuto);
+                if (checkEdit == IntPtr.Zero)
+                {
+                    ForgetDialogPath(dialog.ToInt64());
+                    return "{\"ok\":false,\"closed\":false,\"error\":" + Program.JsonQuote(
+                        "accept 前复核失败：找不到文件名输入框；已中止 accept，没有提交。先 computer_screenshot 看对话框。") + "}";
+                }
+                try
+                {
+                    int checkNative = ReadInt(checkEdit, SlotCurrentNativeWindowHandle);
+                    string now = DialogReadback(checkEdit, checkNative);
+                    if (!DialogPathExact(now, expectedPath))
+                    {
+                        ForgetDialogPath(dialog.ToInt64());
+                        return "{\"ok\":false,\"closed\":false,\"error\":" + Program.JsonQuote(
+                            "accept 前复核失败：文件名框没有保持目标路径（读到=\"" + now + "\"，期望=\"" + expectedPath
+                            + "\"）；已中止 accept，没有提交。重新 fill 或手动输入后再试。") + "}";
+                    }
+                }
+                finally { Release(checkEdit); }
+            }
+
             IntPtr button = IntPtr.Zero;
             IntPtr array2;
             int findHr2 = Slot<FindAllFn>(window, SlotFindAll)(window, TreeScopeDescendants,
@@ -3058,64 +3406,81 @@ internal static class Uia
                 finally { Release(array2); }
             }
 
-            bool invoked = false;
+            string strategy = "";
+            bool activated = false;
             if (button != IntPtr.Zero)
             {
                 try
                 {
-                    IntPtr invoke;
-                    int hr = Slot<GetCurrentPatternFn>(button, SlotGetCurrentPattern)(button, InvokePatternId, out invoke);
-                    if (hr >= 0 && invoke != IntPtr.Zero)
+                    int buttonNative = ReadInt(button, SlotCurrentNativeWindowHandle);
+                    if (buttonNative != 0)
                     {
-                        try { invoked = Slot<InvokeFn>(invoke, SlotInvoke)(invoke) >= 0; }
-                        finally { Release(invoke); }
+                        // 有独立 HWND：投 BM_CLICK（不阻塞桥的 STA 线程，也不会把同一次确认发两遍）。
+                        activated = PostMessage(new IntPtr(buttonNative), BmClick, IntPtr.Zero, IntPtr.Zero);
+                        if (activated) strategy = "bm-click-post";
                     }
                 }
                 finally { Release(button); }
             }
-            string strategy = "";
-            if (button != IntPtr.Zero)
-            {
-                // 先等它一拍再「点」：UIA Invoke 落在模态对话框上时，刚打开那一瞬间可能被丢掉。
-                Thread.Sleep(80);
-            }
-            if (invoked)
-            {
-                strategy = "uia-invoke";
-            }
-            else
+            if (!activated)
             {
                 IntPtr legacy = GetDlgItem(dialog, accept ? DialogOkId : DialogCancelId);
                 if (legacy != IntPtr.Zero)
                 {
-                    SendMessage(legacy, BmClick, IntPtr.Zero, IntPtr.Zero);
-                    invoked = true;
-                    strategy = "bm-click";
+                    activated = PostMessage(legacy, BmClick, IntPtr.Zero, IntPtr.Zero);
+                    if (activated) strategy = "bm-click-legacy-post";
                 }
             }
+            if (!activated)
+            {
+                // DirectUI 确认按钮没有独立 HWND：异步 Post WM_COMMAND 是唯一既生效又
+                // 不会卡住 STA / 超时遗留对话框的单发路径（真机实测 open/save 都靠它关）。
+                activated = PostMessage(dialog, WM_COMMAND,
+                    (IntPtr)(accept ? DialogOkId : DialogCancelId), IntPtr.Zero);
+                if (activated) strategy = "wm-command-post";
+            }
             bool closed = false;
-            for (int attempt = 0; attempt < 12; attempt++)
+            // 给对话框足够时间关：真机上关闭/写文件链路可能有几百毫秒到两秒。
+            for (int attempt = 0; attempt < 30; attempt++)
             {
                 Thread.Sleep(100);
                 if (!IsWindow(dialog) || !IsWindowVisible(dialog)) { closed = true; break; }
             }
-            if (!closed)
+            if (!closed && (strategy == "bm-click-post" || strategy == "bm-click-legacy-post"))
             {
-                // 退路（经典 / 现代通用）：给对话框发 WM_COMMAND(IDOK/IDCANCEL)。
-                // 通用文件对话框把确认做成默认按钮，UIA Invoke 在 DirectUI 上有时不触发它；
-                // 这条消息不依赖按钮的 HWND 在哪一层。
-                SendMessage(dialog, WM_COMMAND, (IntPtr)(accept ? DialogOkId : DialogCancelId), IntPtr.Zero);
-                for (int attempt = 0; attempt < 12; attempt++)
+                // BM_CLICK 在部分对话框按钮上可能只是发个通知：仍没关时补一次异步 WM_COMMAND。
+                if (IsWindow(dialog) && IsWindowVisible(dialog))
                 {
-                    Thread.Sleep(100);
-                    if (!IsWindow(dialog) || !IsWindowVisible(dialog)) { closed = true; strategy += "+wm-command"; break; }
+                    PostMessage(dialog, WM_COMMAND, (IntPtr)(accept ? DialogOkId : DialogCancelId), IntPtr.Zero);
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        Thread.Sleep(100);
+                        if (!IsWindow(dialog) || !IsWindowVisible(dialog))
+                        {
+                            closed = true;
+                            strategy += "+wm-command-post";
+                            break;
+                        }
+                    }
                 }
             }
-            if (!closed && strategy == "")
-                return "{\"ok\":false,\"error\":" + Program.JsonQuote(
-                    "找不到对话框的确认 / 取消按钮——先 computer_screenshot 看按钮文字，不要猜") + "}";
-            return "{\"ok\":true,\"closed\":" + (closed ? "true" : "false")
-                + ",\"strategy\":" + Program.JsonQuote(strategy) + "}";
+            if (!closed)
+            {
+                bool cleaned = DismissDialog(dialog);
+                ForgetDialogPath(dialog.ToInt64());
+                string message = strategy == ""
+                    ? "找不到对话框的确认 / 取消按钮，或消息没投出去——先 computer_screenshot 看对话框状态"
+                    : "已按下对话框的" + (accept ? "确认" : "取消") + "（" + strategy + "）但 3 秒内没有关闭——"
+                        + "可能路径无效或还有确认提示；"
+                        + (cleaned ? "已尝试取消并关闭本次对话框（cleaned=true）。"
+                                   : "对话框可能仍在桌面上（cleaned=false）——先 computer_screenshot 确认再 dialog cancel。");
+                Program.Log("dialog " + action + " 未关闭（strategy=" + strategy + "，cleaned=" + cleaned + "）");
+                return "{\"ok\":false,\"closed\":false,\"cleaned\":" + (cleaned ? "true" : "false")
+                    + ",\"strategy\":" + Program.JsonQuote(strategy)
+                    + ",\"error\":" + Program.JsonQuote(message) + "}";
+            }
+            ForgetDialogPath(dialog.ToInt64());
+            return "{\"ok\":true,\"closed\":true,\"strategy\":" + Program.JsonQuote(strategy) + "}";
         }
         finally
         {
@@ -3721,8 +4086,24 @@ internal static class Uia
             {
                 if (action == "invoke")
                 {
-                    hr = Slot<InvokeFn>(pattern, SlotInvoke)(pattern);
-                    usedPattern = "invoke";
+                    long targetKey = hwnd.ToInt64();
+                    // 已有本进程的文件对话框在前时，主窗口上的按钮处于模态阻塞：再 invoke 会
+                    // 拉起第二个「另存为」（真机复现）。直接拒绝，让模型先去处理已开的对话框。
+                    IntPtr modalDialog = FindVisibleFileDialogForWindow(hwnd);
+                    if (modalDialog != IntPtr.Zero)
+                        throw new InvalidOperationException(
+                            "这个窗口正被一个可见的文件对话框模态阻塞（hwnd " + modalDialog.ToInt64()
+                            + "）；不要重发 invoke——先对那个对话框 fill / accept / cancel，或截图确认。");
+                    if (!TryBeginInvoke(targetKey, targetName))
+                        throw new InvalidOperationException(
+                            "上一次 uia-act invoke 还没有返回（按钮处理函数可能正卡在模态对话框里）；"
+                            + "不要重发同一个 invoke——先 computer_screenshot 或 uia-list 看是否已经有对话框打开。");
+                    try
+                    {
+                        hr = Slot<InvokeFn>(pattern, SlotInvoke)(pattern);
+                        usedPattern = "invoke";
+                    }
+                    finally { EndInvoke(targetKey, targetName); }
                 }
                 else if (action == "setValue")
                 {

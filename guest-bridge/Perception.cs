@@ -575,7 +575,7 @@ internal static class Perception
         }
         // 真正的控件定位与写入交给 UIA 线程（经典 / 现代对话框都按「文件名」Edit 找，
         // 不再拿 1148 那个 ComboBoxEx 外壳当编辑框）。
-        string inner = Uia.ExecuteDialogAction(dialog.ToInt64(), action, path, 6000);
+        string inner = Uia.ExecuteDialogAction(dialog.ToInt64(), action, path, 12000);
         return SpliceDialogReceipt(inner, action, kindName, title);
     }
 
@@ -787,6 +787,14 @@ internal static class Perception
         Check(failures, ref cases, "accept 认 Open", Uia.DialogButtonMatches("Open", true));
         Check(failures, ref cases, "cancel 认「取消」", Uia.DialogButtonMatches("取消", false));
         Check(failures, ref cases, "cancel 不认「打开」", !Uia.DialogButtonMatches("打开", false));
+        Check(failures, ref cases, "对话框路径逐字相等才通过（中文 + 空格）",
+            Uia.DialogPathExact("C:\\out\\保存 结果.txt", "C:\\out\\保存 结果.txt"));
+        Check(failures, ref cases, "少反斜杠不算逐字相等",
+            !Uia.DialogPathExact("C:out\\保存 结果.txt", "C:\\out\\保存 结果.txt"));
+        Check(failures, ref cases, "尾部多空格不算逐字相等",
+            !Uia.DialogPathExact("C:\\out\\a.txt ", "C:\\out\\a.txt"));
+        Check(failures, ref cases, "空读回 / 空目标不算",
+            !Uia.DialogPathExact("", "C:\\out\\a.txt") && !Uia.DialogPathExact(null, null));
 
         // ④ 剪贴板字段校验（不碰真实剪贴板：关掉时连读都不读）
         string disabled = ExecuteClipboard("{\"action\":\"read\"}");

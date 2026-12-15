@@ -374,7 +374,15 @@ export async function applyComputerUseRequest(
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         });
         if (!reply.ok) return { ok: false, error: reply.error };
-        return { ok: true, text: uiaWmText(reply) };
+        const delivery =
+          reply.delivery === undefined
+            ? undefined
+            : gateForBackend(settleComputerUseDelivery(reply.delivery, reply.evidence), evidence);
+        return {
+          ok: true,
+          text: uiaWmText(reply, delivery),
+          ...(delivery === undefined ? {} : { delivery }),
+        };
       }
       case "win-act": {
         if (controller.winAct === undefined) return { ok: false, error: cuTexts().internalWrongLane(request.action, "uia") };
@@ -866,26 +874,47 @@ function uiaWaitText(reply: {
 }
 
 /** uia-wm 回执 → 文本 */
-function uiaWmText(reply: {
-  action: string;
-  name: string;
-  controlType: string;
-  targetHwnd: number;
-  posted?: number;
-  expected?: number;
-  x?: number;
-  y?: number;
-}): string {
+function uiaWmText(
+  reply: {
+    action: string;
+    name: string;
+    controlType: string;
+    targetHwnd: number;
+    posted?: number;
+    expected?: number;
+    strategy?: string;
+    invoked?: boolean;
+    delivered?: boolean;
+    verified?: boolean;
+    readbackSource?: string;
+    delivery?: ComputerUseDelivery;
+  },
+  delivery: ComputerUseDelivery | undefined = undefined,
+): string {
   if (reply.action === "type") {
+    if (delivery === "confirmed" || reply.verified === true) {
+      return (
+        `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
+        `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered; the read-back matched.`
+      );
+    }
     return (
       `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
-      `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered. ` +
+      `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered, but the effect is unverifiable` +
+      ` (read-back ${reply.readbackSource ?? "unavailable"}). ` +
       `Verify the field with uia-list value= (or a screenshot) — PostMessage does not report whether the app accepted the text.`
     );
   }
+  if (reply.strategy === "uia-invoke" || reply.invoked === true) {
+    return (
+      `uia-wm clicked "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via UIA invoke ` +
+      `(confirmed: ${delivery ?? "confirmed"}).`
+    );
+  }
   return (
-    `uia-wm clicked "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) at screen ` +
-    `(${reply.x ?? 0}, ${reply.y ?? 0}) via PostMessage. A screenshot or uia-list diff is the only proof it took effect.`
+    `uia-wm posted WM_LBUTTONDOWN/UP to "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) ` +
+    `(${reply.delivered === true ? "messages delivered" : "not delivered"}); the effect is unverifiable: ` +
+    `do not assume the click took effect — verify with uia-list or a screenshot before continuing.`
   );
 }
 
@@ -942,19 +971,28 @@ function dialogText(reply: {
   title: string;
   pathSet?: boolean;
   closed?: boolean;
+  readback?: string;
+  strategy?: string;
+  cleaned?: boolean;
   note?: string;
 }): string {
   const kind = reply.dialogKind === "unknown" ? "file dialog" : `${reply.dialogKind} dialog`;
   if (reply.action === "fill") {
     return (
       `Filled the ${kind} "${reply.title}" with the path: ` +
-      `${reply.pathSet === true ? "the file-name box now holds it" : "the box did not accept the text"}. ` +
+      `${reply.pathSet === true ? "the file-name box holds the exact path (read-back matched)" : "the box did not accept the exact text"}. ` +
       `Call dialog accept next, then verify the result with a screenshot or by listing the target folder.`
     );
   }
+  const outcome =
+    reply.closed === true
+      ? "the dialog closed"
+      : reply.cleaned === true
+        ? "the dialog did not close; it was cancelled/closed as cleanup"
+        : "the dialog is still open";
   return (
     `${reply.action === "accept" ? "Pressed the confirm button on" : "Pressed cancel on"} the ${kind} "${reply.title}": ` +
-    `${reply.closed === true ? "the dialog closed" : "the dialog is still open"}. ${reply.note ?? ""}`.trim()
+    `${outcome}${reply.strategy === undefined ? "" : ` (${reply.strategy})`}. ${reply.note ?? ""}`.trim()
   );
 }
 

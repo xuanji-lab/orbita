@@ -14,11 +14,13 @@ import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 /** 这些用例断言英文回执：交付说明与「拿不到读回」那句都从同一张表的英文那份取 */
 const EN_TEXTS = computerUseUiTexts("en");
 import type {
+  ComputerUseDialogResult,
   ComputerUseGuestCommand,
   ComputerUseScreenshotResult,
   ComputerUseToolRequest,
   ComputerUseUiaActResult,
   ComputerUseUiaListResult,
+  ComputerUseUiaWmResult,
   ComputerUseWindowListResult,
   ComputerUseWindowShotResult,
 } from "../../shared/computer-use.ts";
@@ -70,6 +72,8 @@ function fakeGuest(options: {
   windowList?: ComputerUseWindowListResult;
   uiaList?: ComputerUseUiaListResult;
   uiaAct?: ComputerUseUiaActResult;
+  uiaWm?: ComputerUseUiaWmResult;
+  dialog?: ComputerUseDialogResult;
   commandResult?: GuestCommandReply;
   throwOn?: "screenshot" | "command";
 }): { guest: ComputerUseGuest; calls: Calls } {
@@ -198,6 +202,30 @@ function fakeGuest(options: {
           autoSetFocus: true,
           elapsedMs: 7,
         }
+      );
+    },
+    async uiaWm(fields): Promise<ComputerUseUiaWmResult> {
+      return (
+        options.uiaWm ?? {
+          ok: true,
+          hwnd: 4321,
+          action: fields.perform,
+          targetHwnd: 99,
+          name: "btnCount",
+          controlType: "button",
+          elapsedMs: 5,
+        }
+      );
+    },
+    async dialog(fields): Promise<ComputerUseDialogResult> {
+      return (
+        options.dialog ?? {
+          ok: true,
+          action: fields.perform,
+          dialogKind: "save",
+          title: "另存为",
+          elapsedMs: 5,
+        } as never
       );
     },
   };
@@ -1400,6 +1428,138 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
       assert.equal(outcome.delivery, "unverifiable", delivery);
       assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint), delivery);
     }
+  });
+
+  test("uia-wm：click 走 UIA invoke 是可确认的；只能投消息时明确 unverifiable", async () => {
+    const invoked = fakeGuest({
+      uiaWm: {
+        ok: true,
+        hwnd: 4321,
+        action: "click",
+        targetHwnd: 99,
+        name: "btnCount",
+        controlType: "button",
+        strategy: "uia-invoke",
+        invoked: true,
+        delivery: "confirmed",
+        evidence: { kind: "window", detail: "UIA invoke returned success" },
+        elapsedMs: 5,
+      },
+    });
+    const r1 = await run(invoked.guest, { action: "uia-wm", window: 4321, ref: "g1:r2", perform: "click" });
+    assert.equal(r1.ok, true);
+    if (r1.ok) {
+      assert.equal(r1.delivery, "confirmed");
+      assert.match(r1.text, /UIA invoke/);
+      assert.doesNotMatch(r1.text, /at screen \(/);
+    }
+
+    const posted = fakeGuest({
+      uiaWm: {
+        ok: true,
+        hwnd: 4321,
+        action: "click",
+        targetHwnd: 99,
+        name: "btnCount",
+        controlType: "button",
+        strategy: "post-message",
+        delivered: true,
+        delivery: "unverifiable",
+        elapsedMs: 5,
+      },
+    });
+    const r2 = await run(posted.guest, { action: "uia-wm", window: 4321, ref: "g1:r2", perform: "click" });
+    assert.equal(r2.ok, true);
+    if (r2.ok) {
+      assert.equal(r2.delivery, "unverifiable");
+      assert.match(r2.text, /messages delivered/);
+      assert.match(r2.text, /effect is unverifiable/);
+      assert.doesNotMatch(r2.text, /at screen \(/);
+    }
+  });
+
+  test("uia-wm type：读回一致为 confirmed，读回不一致为 unverifiable", async () => {
+    const good = fakeGuest({
+      uiaWm: {
+        ok: true,
+        hwnd: 4321,
+        action: "type",
+        targetHwnd: 99,
+        name: "txtEdit",
+        controlType: "edit",
+        posted: 3,
+        expected: 3,
+        strategy: "post-message",
+        verified: true,
+        delivery: "confirmed",
+        evidence: { kind: "text", detail: "typed text matched control read-back" },
+        elapsedMs: 5,
+      },
+    });
+    const t1 = await run(good.guest, { action: "uia-wm", window: 4321, ref: "g1:r1", perform: "type", text: "abc" });
+    assert.equal(t1.ok, true);
+    if (t1.ok) {
+      assert.equal(t1.delivery, "confirmed");
+      assert.match(t1.text, /read-back matched/);
+    }
+    const bad = fakeGuest({
+      uiaWm: {
+        ok: true,
+        hwnd: 4321,
+        action: "type",
+        targetHwnd: 99,
+        name: "txtEdit",
+        controlType: "edit",
+        posted: 3,
+        expected: 3,
+        strategy: "post-message",
+        verified: false,
+        readbackSource: "none",
+        delivery: "unverifiable",
+        elapsedMs: 5,
+      },
+    });
+    const t2 = await run(bad.guest, { action: "uia-wm", window: 4321, ref: "g1:r1", perform: "type", text: "abc" });
+    assert.equal(t2.ok, true);
+    if (t2.ok) {
+      assert.equal(t2.delivery, "unverifiable");
+      assert.match(t2.text, /effect is unverifiable/);
+    }
+  });
+
+  test("dialog：fill / accept 回执文本带逐字读回与策略", async () => {
+    const filled = fakeGuest({
+      dialog: {
+        ok: true,
+        action: "fill",
+        dialogKind: "save",
+        title: "另存为",
+        pathSet: true,
+        readback: "C:\\out\\保存 结果.txt",
+        strategy: "wm-settext+touch-commit",
+      },
+    });
+    const f = await run(filled.guest, {
+      action: "dialog",
+      perform: "fill",
+      path: "C:\\out\\保存 结果.txt",
+    });
+    assert.equal(f.ok, true);
+    if (f.ok) assert.match(f.text, /read-back matched/);
+
+    const accepted = fakeGuest({
+      dialog: {
+        ok: true,
+        action: "accept",
+        dialogKind: "save",
+        title: "另存为",
+        closed: true,
+        strategy: "uia-invoke",
+      },
+    });
+    const a = await run(accepted.guest, { action: "dialog", perform: "accept" });
+    assert.equal(a.ok, true);
+    if (a.ok) assert.match(a.text, /the dialog closed \(uia-invoke\)/);
   });
 
   test("invoke / selection 不带这一档：outcome 里没有 delivery，正文一个字都不变", async () => {

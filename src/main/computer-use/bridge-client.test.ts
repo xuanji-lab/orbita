@@ -5,10 +5,12 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  fetchGuestDialog,
   fetchGuestScreenshot,
   fetchGuestUiaAct,
   fetchGuestUiaList,
   fetchGuestUiaWait,
+  fetchGuestUiaWm,
   fetchGuestWindowList,
   fetchGuestWindowShot,
   guestTimeoutMessage,
@@ -1824,6 +1826,114 @@ describe("bridge-client：遮罩字段的解析（桥 0.12.0）", () => {
       assert.equal(reply.polls, 4);
       assert.equal(reply.state["toggleState"], "off");
       assert.equal(bridge.requests[0]?.command, "uia-wait");
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("C4/C8 回执字段（uia-wm / dialog）", () => {
+  test("uia-wm click：解析 strategy / invoked / delivered / delivery，不再把坐标当证据", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-wm-"));
+    let resp: Record<string, unknown> = {
+      ok: true,
+      hwnd: 11,
+      action: "click",
+      targetHwnd: 22,
+      name: "btnCount",
+      controlType: "button",
+      strategy: "uia-invoke",
+      invoked: true,
+      delivery: "confirmed",
+      elapsedMs: 8,
+    };
+    const bridge = startFakeBridge(dir, () => ({ resp }));
+    try {
+      const invoked = await fetchGuestUiaWm(dir, { hwnd: 11, action: "click", ref: "g1:r1" });
+      assert.equal(invoked.strategy, "uia-invoke");
+      assert.equal(invoked.invoked, true);
+      assert.equal(invoked.delivery, "confirmed");
+
+      resp = {
+        ok: true,
+        hwnd: 11,
+        action: "click",
+        targetHwnd: 22,
+        name: "btnCount",
+        controlType: "button",
+        strategy: "post-message",
+        delivered: true,
+        delivery: "unverifiable",
+        elapsedMs: 8,
+      };
+      const posted = await fetchGuestUiaWm(dir, { hwnd: 11, action: "click", ref: "g1:r1" });
+      assert.equal(posted.strategy, "post-message");
+      assert.equal(posted.delivered, true);
+      assert.equal(posted.delivery, "unverifiable");
+      assert.equal(posted.x, undefined);
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uia-wm type：解析 verified / readbackSource / evidence", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-wm-type-"));
+    const bridge = startFakeBridge(dir, () => ({
+      resp: {
+        ok: true,
+        hwnd: 11,
+        action: "type",
+        targetHwnd: 22,
+        name: "txtEdit",
+        controlType: "edit",
+        posted: 3,
+        expected: 3,
+        strategy: "post-message",
+        verified: true,
+        readbackSource: "value",
+        delivery: "confirmed",
+        evidence: { kind: "text", detail: "typed text matched control read-back" },
+        elapsedMs: 8,
+      },
+    }));
+    try {
+      const reply = await fetchGuestUiaWm(dir, { hwnd: 11, action: "type", text: "abc" });
+      assert.equal(reply.verified, true);
+      assert.equal(reply.readbackSource, "value");
+      assert.equal(reply.delivery, "confirmed");
+      assert.deepEqual(reply.evidence, { kind: "text", detail: "typed text matched control read-back" });
+    } finally {
+      bridge.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("dialog：解析 readback / strategy / cleaned；不编造缺省字段", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-dialog-"));
+    let resp: Record<string, unknown> = {
+      ok: true,
+      action: "fill",
+      dialogKind: "save",
+      title: "另存为",
+      pathSet: true,
+      readback: "C:\\out\\保存 结果.txt",
+      strategy: "wm-settext+touch-commit",
+    };
+    const bridge = startFakeBridge(dir, () => ({ resp }));
+    try {
+      const fill = await fetchGuestDialog(dir, { action: "fill", path: "C:\\out\\保存 结果.txt" });
+      assert.equal(fill.pathSet, true);
+      assert.equal(fill.readback, "C:\\out\\保存 结果.txt");
+      assert.equal(fill.strategy, "wm-settext+touch-commit");
+      assert.equal(fill.cleaned, undefined);
+
+      resp = { ok: true, action: "accept", dialogKind: "save", title: "另存为", closed: false, cleaned: true, strategy: "uia-invoke" };
+      const acc = await fetchGuestDialog(dir, { action: "accept" });
+      assert.equal(acc.closed, false);
+      assert.equal(acc.cleaned, true);
+      assert.equal(acc.strategy, "uia-invoke");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

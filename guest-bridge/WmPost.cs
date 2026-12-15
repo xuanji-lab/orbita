@@ -13,6 +13,9 @@
 //
 // 定位：`wm-act` 是 UIA 车道的补充，不是替代。
 //   - UIA 有模式（invoke / value）时用 UIA：它更稳、不需要窗口句柄、也不依赖坐标；
+//   - 界面下限（C4 真机实测）：WinForms 按钮的 Click 依赖窗口处于激活态，后台直接投
+//     WM_LBUTTONDOWN/UP 不会触发（计数 0→0）。所以 wm-act click 优先走 UIA invoke；
+//     确实只能投消息时回执必须标 delivery=unverifiable，不能拿坐标冒充成功；
 //   - UIA 没有模式时（自绘控件、部分第三方 Win32 控件）走这里：把字符 / 鼠标消息直接送进那个 HWND。
 //   - **两者都不解决 canvas**：没有 UIA 也没有独立 HWND 的自绘 UI，这一档做不到（见 P2 报告）。
 //
@@ -88,6 +91,20 @@ internal static class WmPost
         long low = (long)(x & 0xFFFF);
         long high = (long)(y & 0xFFFF);
         return (high << 16) | low;
+    }
+
+    /**
+     * 投字后的读回是否对得上：从 after 里挖掉一次 text 后必须回到 before（能证明正好多了这段文本，
+     * 不关心插入点在前还是在后）；拿不到 before 时退化为 after 包含 text。密码框不走这个函数。
+     */
+    internal static bool TypedReadbackMatches(string before, string after, string text)
+    {
+        if (text == null || text.Length == 0 || after == null) return false;
+        int index = after.IndexOf(text, StringComparison.Ordinal);
+        if (index < 0) return false;
+        if (before == null) return true;
+        string without = after.Substring(0, index) + after.Substring(index + text.Length);
+        return string.Equals(without, before, StringComparison.Ordinal);
     }
 
     /** 控件中心点（屏幕坐标）→ 投给该 HWND 的客户区坐标。宽高为 0 时回 0,0 并由调用方报错 */
@@ -172,6 +189,15 @@ internal static class WmPost
         Check("PackPoint(0,1) = 0x10000", PackPoint(0, 1) == 0x10000, failures, ref cases);
         Check("PackPoint(300,200) = (200<<16)|300", PackPoint(300, 200) == ((long)200 << 16 | 300), failures, ref cases);
         Check("负数坐标按 16 位截（不抛）", PackPoint(-1, -1) == 0xFFFFFFFFL, failures, ref cases);
+
+        // ③b type 读回核对（正常插入 / 前置 / 不一致 / 密码空读回）
+        Check("读回：追加在末尾对得上", TypedReadbackMatches("abc", "abcxy", "xy"), failures, ref cases);
+        Check("读回：插在前面也对得上", TypedReadbackMatches("abc", "xyabc", "xy"), failures, ref cases);
+        Check("读回：值没变不算对上", !TypedReadbackMatches("abc", "abc", "xy"), failures, ref cases);
+        Check("读回：多了别的字符不算对上", !TypedReadbackMatches("abc", "abxycd", "xy"), failures, ref cases);
+        Check("读回：拿不到 before 时包含即可", TypedReadbackMatches(null, "abcxy", "xy"), failures, ref cases);
+        Check("读回：空文本一律不算", !TypedReadbackMatches("abc", "abc", ""), failures, ref cases);
+        Check("读回：读不到 after 不算", !TypedReadbackMatches("abc", null, "x"), failures, ref cases);
 
         // ④ 中心点
         int cx;
