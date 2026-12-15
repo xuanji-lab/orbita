@@ -341,24 +341,27 @@ const ZH: ComputerUseBaseTexts = {
   sandboxNotRunning: (what, state) =>
     `沙箱没有在运行（当前状态：${state}），${ACTION_ZH[what]}不可用——先在「设置 › 电脑使用」里启动沙箱`,
   anotherSandboxRunning: (names) =>
-    `已经有一只 Windows 沙箱在运行（Windows 同时只允许一只）：${names}。` +
-    "如果那是上一只没退干净的，等它自己退（通常 10–20 秒）；一直不退就在任务管理器里结束 " +
-    "WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox，然后再点一次启动。",
+    `已经有一只 Windows 沙箱实例在运行（Windows 同时只允许一只）：${names}。` +
+    "先等它的 stop 收尾完成（最多约 2 分钟），或按这个实例 id 执行 wsb StopSandbox --id <id>；" +
+    "如果窗口 / VM 仍残留，再在任务管理器里结束 WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox，" +
+    "然后再点一次启动。",
   bridgeExeMissing: (path) => `guest 桥不存在（${path}）——先运行 bun run build:bridge 构建`,
   sandboxExeMissing: (path) =>
     `找不到 ${path}——Windows 沙箱功能可能未启用，先「检测能力」看开启指引`,
   bridgeReadyTimeout: (seconds) =>
     `${seconds} 秒内没等到 guest 桥就绪（bridge.json 未出现）——` +
-    "沙箱可能还在启动，或桥启动失败。如果之前有一只沙箱没退干净，就会一直卡在这里" +
+    "沙箱可能还在启动，或桥启动失败。如果之前有一只沙箱实例没退干净，就会一直卡在这里" +
     "（Windows 同时只允许一只沙箱，旧的那只占着位置、新的一只永远起不来）：" +
-    "去任务管理器结束 WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox，" +
-    "或等它们自己退出（通常 10–20 秒），然后再点一次启动。",
+    "先用 wsb list 确认实例并按 id 执行 wsb StopSandbox --id <id>，" +
+    "窗口 / VM 仍有残留再去任务管理器结束 WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox，" +
+    "最多等约 2 分钟，然后再点一次启动。",
   bridgeWaitTimedOut: (seconds) => `${seconds} 秒内没等到 guest 桥就绪（bridge.json 未出现）——`,
   sandboxWindowClosedEarly: (code) => `沙箱窗口在 guest 桥就绪前就关闭了（exit code ${code}）`,
   wsbLaunchFailed: (cause) => `WindowsSandbox.exe 启动失败：${cause}`,
   sandboxLeftoverVms: (left) =>
     `沙箱没有在 1–2 分钟内退干净（还剩进程 ${left}），宿主里可能留着孤儿 VM（每个约 3~6GB）。` +
-    "能手动结束的是 WindowsSandboxRemoteSession / WindowsSandboxServer（任务管理器 → 结束任务）；" +
+    "先用 wsb list 确认是否还有真实实例，有就按 id 执行 wsb StopSandbox --id <id>；" +
+    "能手动结束的是 WindowsSandboxRemoteSession（任务管理器 → 结束任务）；" +
     "vmwp.exe / vmmemWindowsSandbox 结束不了（拒绝访问），只能等它自己退或重启电脑。" +
     "确认干净后再点一次「停止」复位这个状态。",
   unknownPids: "（观测不到具体 PID）",
@@ -611,27 +614,30 @@ const EN: ComputerUseBaseTexts = {
     `The sandbox is not running (current state: ${state}), so you cannot ${ACTION_EN[what]} — start it in ` +
     "Settings › Computer use first",
   anotherSandboxRunning: (names) =>
-    `Another Windows Sandbox is already running (Windows allows one at a time): ${names}. If that is an earlier ` +
-    "sandbox that never shut down, give it 10–20 seconds to exit on its own; if it never does, end " +
-    "WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox in Task Manager, then press Start again.",
+    `A Windows Sandbox instance is already running (Windows allows one at a time): ${names}. ` +
+    "Wait for its stop to finish (up to about 2 minutes), or run wsb StopSandbox --id <id> for that instance. " +
+    "If the window / VM still lingers, end WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox in " +
+    "Task Manager, then press Start again.",
   bridgeExeMissing: (path) => `The guest bridge is missing (${path}) — build it first with bun run build:bridge`,
   sandboxExeMissing: (path) =>
     `${path} was not found — the Windows Sandbox feature is probably not enabled; run “Check capability” for the ` +
     "setup instructions",
   bridgeReadyTimeout: (seconds) =>
     `The guest bridge did not become ready within ${seconds} seconds (bridge.json never appeared). The sandbox may ` +
-    "still be starting, or the bridge failed to start. If an earlier sandbox never shut down, it will hang " +
-    "here forever** (Windows allows one sandbox at a time: the old one holds the slot and a new one can never " +
-    "boot). End WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox in Task Manager, or wait for them to " +
-    "exit on their own (usually 10–20 seconds), then press Start again.",
+    "still be starting, or the bridge failed to start. If an earlier sandbox instance never shut down, it will hang " +
+    "here forever (Windows allows one sandbox at a time: the old one holds the slot and a new one can never " +
+    "boot). Check wsb list and run wsb StopSandbox --id <id> for that instance; if a window / VM still lingers, " +
+    "end WindowsSandboxRemoteSession / vmwp.exe / vmmemWindowsSandbox in Task Manager, wait up to about 2 minutes, " +
+    "then press Start again.",
   bridgeWaitTimedOut: (seconds) =>
     `The guest bridge did not become ready within ${seconds} seconds (bridge.json never appeared). `,
   sandboxWindowClosedEarly: (code) => `The sandbox window closed before the guest bridge was ready (exit code ${code})`,
   wsbLaunchFailed: (cause) => `WindowsSandbox.exe failed to start: ${cause}`,
   sandboxLeftoverVms: (left) =>
     `The sandbox did not shut down cleanly within 1–2 minutes (processes still running: ${left}), so an orphaned VM ` +
-    "may still be on the host (3–6 GB each). WindowsSandboxRemoteSession / WindowsSandboxServer can be ended by " +
-    "hand (Task Manager › End task); vmwp.exe / vmmemWindowsSandbox cannot (access denied) — they only go away on " +
+    "may still be on the host (3–6 GB each). Check wsb list for a real instance and run wsb StopSandbox --id <id> " +
+    "if one remains. WindowsSandboxRemoteSession can be ended by hand (Task Manager › End task); " +
+    "vmwp.exe / vmmemWindowsSandbox cannot (access denied) — they only go away on " +
     "their own or after a reboot. Once it is clean, press Stop once to reset this state.",
   unknownPids: "(no PID could be observed)",
 

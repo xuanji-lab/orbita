@@ -1220,7 +1220,16 @@ export interface ComputerUseProbeResult {
 
 export type ComputerUseStartResult = { ok: true } | { ok: false; error: string };
 
-export type ComputerUseStopResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStopResult =
+  | {
+      ok: true;
+      /**
+       * 收尾是否已确认完成（只对异步收尾的后端有意义，其余后端可缺省视为 true）。
+       * false = 仍在收尾，最终结果以 status() 的 off / error 为准，不能当已经 off。
+       */
+      settled?: boolean;
+    }
+  | { ok: false; error: string };
 
 /**
  * 一张截图的「遮罩 + 谁在场」信息（桥 0.12.0）。两类截图共用一份：整桌面与按窗口。
