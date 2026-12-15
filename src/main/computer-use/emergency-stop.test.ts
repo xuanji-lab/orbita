@@ -6,6 +6,7 @@ import {
   EMERGENCY_STOP_ACCELERATORS,
   type EmergencyStopDeps,
 } from "./emergency-stop.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
 
 /** `results` 按调用次序给出每条候选的结果：true / false / "throw"（缺的按 false） */
 function harness(results: Array<boolean | "throw">) {
@@ -103,6 +104,33 @@ describe("急停热键", () => {
     assert.equal(status.accelerator, EMERGENCY_STOP_ACCELERATORS[0], "全失败时回主选（「本该是它」）");
     stop.dispose();
     assert.deepEqual(h.unregistered, []);
+  });
+
+  test("全失败的冲突句每次现取：运行期 zh→en / en→zh 立即跟随界面语言（不需要重启）", () => {
+    resetComputerUseUiLanguageForTests();
+    try {
+      const h = harness([false, false, false]);
+      const stop = createEmergencyStop(h.deps);
+      setComputerUseUiLanguage("zh");
+      const zh = stop.status().error ?? "";
+      assert.match(zh, /急停快捷键/);
+      assert.match(zh, /重启/);
+      setComputerUseUiLanguage("en");
+      const en = stop.status().error ?? "";
+      assert.match(en, /emergency-stop hotkey/i);
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/, "英文界面不能残留启动期捕获的中文句子");
+      setComputerUseUiLanguage("zh");
+      assert.match(stop.status().error ?? "", /急停快捷键/, "切回中文也立即跟上");
+    } finally {
+      resetComputerUseUiLanguageForTests();
+    }
+  });
+
+  test("全失败且系统抛错：OS 原文保留（外层句子由界面按当前语言包）", () => {
+    const h = harness(["throw", "throw", "throw"]);
+    const stop = createEmergencyStop(h.deps);
+    assert.equal(stop.status().registered, false);
+    assert.equal(stop.status().error, "Invalid accelerator");
   });
 
   test("dispose 只注销注册成功的那次；失败时什么都不做", () => {

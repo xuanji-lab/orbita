@@ -1327,6 +1327,12 @@ export const en = {
     consentRevoke: "Revoke",
     consentToldModel: (text: string) => `Told the model: ${text}`,
     consentStatusAllowed: "Sandbox desktop: allowed for this session",
+    /* Global pending indicator (G): a background session's consent ask must stay reachable from any view */
+    consentInboxLabel: "Background sessions waiting for computer-use consent",
+    consentInboxTitle: (count: number) =>
+      `${count} ${count === 1 ? "session is" : "sessions are"} waiting for computer-use consent`,
+    consentInboxCurrent: "Current session",
+    consentInboxOpen: "Open",
     /* Emergency stop hotkey (Settings › Security group) and the stop notice */
     emergencyGroup: "Safety",
     emergencyHotkey: "Emergency stop hotkey",
@@ -1337,6 +1343,7 @@ export const en = {
     emergencyFallback: (preferred: string, active: string) =>
       `The main shortcut ${preferred} is taken by another app; using ${active} instead`,
     emergencyUnavailable: (error: string) => `Unavailable: ${error}. Close the app holding this shortcut and restart Orbita.`,
+    emergencyReadFailed: "Couldn't read the hotkey status (no reply from the main process)",
     emergencyStopped:
       "Emergency stop: this turn was stopped and this session's computer-use grant was revoked. The sandbox is still open.",
     /* ── PR7: preflight, sandbox files, allowed apps, diagnostics, replay, handoff ── */

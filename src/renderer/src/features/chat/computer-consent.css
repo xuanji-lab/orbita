@@ -167,3 +167,91 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
+
+/* ===== 全局待答提示（G）：后台会话的授权提问 =====
+   浮在主槽顶部居中，不吃主内容布局；卡片复用面板浮层配方，不动画、不抢焦点。 */
+.cu-inbox-host {
+  position: absolute;
+  top: var(--space-2);
+  left: 0;
+  right: 0;
+  z-index: var(--z-float);
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--space-5);
+  pointer-events: none;
+}
+.cu-inbox {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+.cu-inbox-lead {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+}
+.cu-inbox-title {
+  font-weight: var(--weight-medium);
+}
+.cu-inbox-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.cu-inbox-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+}
+.cu-inbox-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+.cu-inbox-current {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+}
+.cu-inbox-open {
+  flex: 0 0 auto;
+  height: var(--control-height-xs);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+.cu-inbox-open:hover {
+  background: var(--color-bg-hover);
+}
+.cu-inbox-open:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}

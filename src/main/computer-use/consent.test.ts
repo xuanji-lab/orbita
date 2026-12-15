@@ -79,6 +79,27 @@ test("提问表：陈旧 / 坏 requestId 的应答丢弃，不串台到下一条
   assert.equal((await pending).decision, "allowed");
 });
 
+test("提问表：两个会话同时待答，回答一条不串另一条（按 session/requestId 隔离）", async () => {
+  const { events, send } = collectAsk();
+  const waiter = new ComputerUseConsentWaiter({ send, log: () => {} });
+  const first = waiter.ask("s1", "screenshot");
+  const second = waiter.ask("s2", "click");
+  assert.equal(waiter.size, 2);
+  const ask1 = events[0]!;
+  const ask2 = events[1]!;
+  assert.equal(ask1.sessionId, "s1");
+  assert.equal(ask2.sessionId, "s2");
+  assert.equal(waiter.answer(ask1.requestId, true), true);
+  assert.deepEqual(await first, { decision: "allowed", requestId: ask1.requestId, source: "answered" });
+  assert.equal(waiter.size, 1, "s2 仍在等回答");
+  // 陈旧的 s1 requestId 不能结掉 s2
+  assert.equal(waiter.answer(ask1.requestId, false), false);
+  assert.equal(waiter.size, 1);
+  assert.equal(waiter.answer(ask2.requestId, false), true);
+  assert.deepEqual(await second, { decision: "denied", requestId: ask2.requestId, source: "answered" });
+  assert.equal(waiter.size, 0);
+});
+
 test("提问表：超时按 denied 结掉（绝不默默放行）", async () => {
   const { events, send } = collectAsk();
   const waiter = new ComputerUseConsentWaiter({ send, timeoutMs: 20, log: () => {} });

@@ -16,6 +16,7 @@ import {
   isComputerUseToolName,
   pendingComputerUseToolCallId,
   effectiveConsentSource,
+  pendingConsentAsks,
   shouldShowConsentAskFallback,
   showsConsentStatusLine,
 } from "./computer-consent.ts";
@@ -154,4 +155,38 @@ test("记录行样式：unanswered / unavailable 是中性墨，不是成功绿�
   assert.match(block, /\[data-decision="unavailable"\]/, "别名也走同一条规则");
   assert.match(block, /color:\s*var\(--color-text-secondary\)/);
   assert.doesNotMatch(block, /--color-success|--color-danger/);
+});
+
+/**
+ * G：全局待答清单从各会话槽里汇总。新视图 / 新任务只是换「正看着哪条」，
+ * 别的会话挂起的提问仍在它们自己的槽里——按先进先出排队，切过去逐条处理。
+ */
+describe("全局待答授权清单", () => {
+  const ask = (sessionId: string, askedAt: number) => ({
+    type: "computerUseConsentAsk" as const,
+    sessionId,
+    requestId: `${sessionId}:consent:${askedAt}`,
+    action: "screenshot" as const,
+    askedAt,
+  });
+
+  test("汇总两个会话的挂起提问，按 askedAt 先进先出（同刻按 sessionId 定序）", () => {
+    const states = new Map([
+      ["B", { computerUseConsentAsk: ask("B", 20) }],
+      ["A", { computerUseConsentAsk: ask("A", 10) }],
+      ["C", { computerUseConsentAsk: null }],
+    ]);
+    const pending = pendingConsentAsks(states);
+    assert.deepEqual(pending.map((item) => item.sessionId), ["A", "B"]);
+    assert.equal(pending[0]?.ask.requestId, "A:consent:10");
+    assert.equal(pending[1]?.ask.requestId, "B:consent:20");
+  });
+
+  test("没有挂起提问时清单为空（关闭当前回答不会留下幽灵项）", () => {
+    assert.deepEqual(pendingConsentAsks(new Map()), []);
+    assert.deepEqual(
+      pendingConsentAsks(new Map([["A", { computerUseConsentAsk: null }]])),
+      [],
+    );
+  });
 });

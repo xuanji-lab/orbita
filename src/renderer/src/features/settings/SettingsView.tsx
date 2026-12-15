@@ -110,7 +110,7 @@ const TILT_PREVIEW_SPEC: GalaxySpec = {
 const LANGUAGE_NAMES: Record<Language, string> = { en: "English", zh: "中文" };
 import { defaultThinkingLevel, modelThinkingLevels } from "@shared/model-defaults";
 import { declaredThinkingLevels, isPairOnClosedProvider, modelPreferenceById } from "./providers-view-model.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
 import { playCompletionChime } from "../notify/chime.ts";
 
 /**
@@ -2528,10 +2528,14 @@ function ComputerUseView(props: {
  */
 function GuardGroup() {
   const t = useT();
+  const locale = useLocale();
   const [state, setState] = useState<EmergencyStopStatus | null>(null);
   const [failed, setFailed] = useState(false);
+  // 运行期切语言：主进程 status() 每次按当前语言拼冲突句，这里跟着界面语言重取一次
+  // （不需要重启；H5 窄修的 renderer 半边）。
   useEffect(() => {
     let alive = true;
+    setFailed(false);
     void api.computerUse
       .emergencyStopState()
       .then((next) => {
@@ -2543,7 +2547,7 @@ function GuardGroup() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [locale]);
 
   /**
    * 热键那句话放进**左列**的 note（名字下面），不放控件列。
@@ -2553,7 +2557,7 @@ function GuardGroup() {
    * 控件列只留组合本身（nowrap）——那才是「一眼要看到的那个值」。
    */
   const note = failed
-    ? "读取热键状态失败（主进程没有回执）"
+    ? t.computerUse.emergencyReadFailed
     : state === null
       ? undefined
       : state.registered
@@ -2611,14 +2615,9 @@ const WSL_VISUALS: Record<WslState, { icon: IconName }> = {
  */
 function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (result: ComputerUseProbeResult) => void }) {
   const t = useT();
+  const locale = useLocale();
   const [failed, setFailed] = useState(false);
   const [probing, setProbing] = useState(false);
-  /**
-   * 首次打开这一页自动跑一次预检（P0-4）：资源预检与「已用时」要在用户还没点按钮时就能看见。
-   * 只跑一次（ref 挡住 StrictMode 的双执行与后续重渲染），失败按「检测没跑成」显示；
-   * 用户仍可点「检测能力」重试。
-   */
-  const autoRan = useRef(false);
 
   const run = () => {
     setProbing(true);
@@ -2635,13 +2634,34 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
       });
   };
 
+  /**
+   * 首次打开这一页自动跑一次预检（P0-4）：资源预检与「已用时」要在用户还没点按钮时就能看见。
+   * 语言切换时也按新语言重新取一次——MXC 探测原因 / guidance 是主进程按当前语言拼的，
+   * 旧结果里那句外层文案不能停在旧语言上（OS 自带错误原文保持原样）。失败按「检测没跑成」显示；
+   * 用户仍可点「检测能力」重试。
+   */
   useEffect(() => {
-    if (autoRan.current || props.result !== null) return;
-    autoRan.current = true;
-    run();
-    // 只在挂载时跑一次：run 每次渲染都是新函数，把它列进依赖会无限重跑
+    let alive = true;
+    setProbing(true);
+    setFailed(false);
+    void api.computerUse
+      .probe()
+      .then((next) => {
+        if (!alive) return;
+        props.onResult(next);
+        setProbing(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setProbing(false);
+        setFailed(true);
+      });
+    return () => {
+      alive = false;
+    };
+    // 只在挂载与界面语言变化时重取：props.onResult 是 setState，其余重渲染不该重跑探针
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locale]);
 
   const visual = props.result === null ? null : probeVisual(props.result);
   const note =

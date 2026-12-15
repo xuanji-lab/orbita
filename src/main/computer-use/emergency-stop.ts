@@ -76,7 +76,7 @@ export interface EmergencyStopController {
 
 export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopController {
   let active: string | null = null;
-  let error: string | null = null;
+  let thrownError: string | null = null;
   const attempts: string[] = [];
 
   // 让每一条候选都拿到**同一个**回调：按下时不再二次判 active（能回调就说明注册成功过）
@@ -89,28 +89,29 @@ export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopContr
       ok = deps.register(accelerator, onPress);
     } catch (cause) {
       // 有的平台上非法键位会抛错而不是返回 false——继续试下一个候选
-      error = cause instanceof Error ? cause.message : String(cause);
+      thrownError = cause instanceof Error ? cause.message : String(cause);
       continue;
     }
     if (ok) {
       active = accelerator;
-      error = null;
+      thrownError = null;
       break;
     }
   }
 
-  if (active === null && error === null) {
-    // 全失败且没有抛错：说清试过哪些组合、下一步能做什么（用户没有换键入口，
-    // 唯一能做的是腾出键位再重启）
-    error = cuTexts().emergencyHotkeyTaken(attempts.join(" / "));
-  }
-
   return {
+    // 文案**每次现取**（H5 窄修）：运行期切语言后，已经失败的冲突句不必重启就跟上界面语言。
+    // OS 抛出的原文仍按原样保留（它不属于我们的文案面），外层句子由界面按当前语言包。
     status: () => ({
       accelerator: active ?? EMERGENCY_STOP_ACCELERATOR,
       preferred: EMERGENCY_STOP_ACCELERATOR,
       registered: active !== null,
-      error,
+      error:
+        active !== null
+          ? null
+          : thrownError !== null
+            ? thrownError
+            : cuTexts().emergencyHotkeyTaken(attempts.join(" / ")),
     }),
     dispose: () => {
       if (active === null) return;

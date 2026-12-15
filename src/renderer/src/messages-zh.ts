@@ -1241,6 +1241,11 @@ export const zh: Messages = {
     consentRevoke: "撤销",
     consentToldModel: (text: string) => `已告知模型：${text}`,
     consentStatusAllowed: "已允许操作沙箱桌面（本会话）",
+    /* 全局待答提示（G）：后台会话的授权提问不能被新视图盖掉，用户在任何视图都能看见并切过去 */
+    consentInboxLabel: "后台会话等待电脑使用授权",
+    consentInboxTitle: (count: number) => `${count} 个会话等待电脑使用授权`,
+    consentInboxCurrent: "当前会话",
+    consentInboxOpen: "去处理",
     /* 急停热键（设置页「安全」组）与急停提示 */
     emergencyGroup: "安全",
     emergencyHotkey: "急停热键",
@@ -1251,6 +1256,7 @@ export const zh: Messages = {
     emergencyFallback: (preferred: string, active: string) =>
       `主快捷键 ${preferred} 被其它应用占用，已改用 ${active}`,
     emergencyUnavailable: (error) => `不可用：${error}。请关掉占用这个快捷键的应用后重启本应用。`,
+    emergencyReadFailed: "读取热键状态失败（主进程没有回执）",
     emergencyStopped: "已急停：这一轮已经停下，本会话的电脑使用授权已撤销。沙箱没有关闭，画面还在。",
     /* ── PR7：预检、沙箱文件、白名单、诊断、回放、交接 ── */
     preflightGroup: "启动预检",

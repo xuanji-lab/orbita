@@ -20,6 +20,8 @@ import { designerClick, designerFollow, keepDesignerAcrossSessions } from "./fea
 import { ContextPanel, type TaskPanelTab } from "./features/context/ContextPanel.tsx";
 import { EMPTY_ENTRY } from "./features/chat/session-states.ts";
 import { ChatView } from "./features/chat/ChatView";
+import { ComputerUseConsentInbox } from "./features/chat/ComputerUseConsentInbox";
+import { pendingConsentAsks as pendingConsentAsksOf } from "./features/chat/computer-consent.ts";
 import { useChannelSummaries } from "./features/chat/useChannelSummaries";
 import { subSessionStatusOf } from "./features/chat/sub-sessions-rows";
 import { SubSessionsPanel } from "./features/chat/SubSessionsPanel";
@@ -720,6 +722,25 @@ export function App() {
    */
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
+  /**
+   * 全局待答授权提示（G）：别的会话的授权提问挂在各自槽里，切到新任务 / 别的会话不会清掉；
+   * 这里把全量待答项排成队列（先进先出），让用户在任何视图都看得到并切过去逐条回答。
+   */
+  const pendingConsentItems = useMemo(
+    () =>
+      pendingConsentAsksOf(engine.states).map(({ sessionId, ask }) => {
+        const meta =
+          session.sessions.find((m) => m.id === sessionId) ??
+          (session.opened?.id === sessionId ? session.opened : null);
+        return {
+          sessionId,
+          ask,
+          title: meta?.title?.trim() || sessionId.slice(0, 6),
+          current: overlay === null && sessionId === mainOpenId,
+        };
+      }),
+    [engine.states, session.sessions, session.opened, overlay, mainOpenId],
+  );
 
   // 切会话那一拍：把离开会话此刻的布局记下，再恢复目标会话的（没记过 = 对话为主）。
   // paperLayout 进依赖是为了让「离开时」读到当前值；同会话内布局变化时下面早退
@@ -2003,6 +2024,14 @@ export function App() {
                 }}
               />
             )}
+            {/* 全局待答授权提示（G）：后台会话的授权提问不能被新视图盖掉 */}
+            <ComputerUseConsentInbox
+              pending={pendingConsentItems}
+              onOpen={(id) => {
+                setOverlay(null);
+                void session.openSession(id);
+              }}
+            />
             {/* 主槽内的弹出宿主（完成提醒卡 / 铃铛清单）：卡片属于内容面这一层，
                 与主槽边框隔一条血线；右栏面板开着时停在主槽这一侧 */}
             <div className="pane-pop-host" ref={setPopHost} />
