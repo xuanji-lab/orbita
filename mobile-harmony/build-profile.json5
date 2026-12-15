@@ -1,0 +1,81 @@
+{
+  app: {
+    signingConfigs: [
+      {
+        name: 'default',
+        type: 'HarmonyOS',
+        material: {
+          certpath: 'C:\\Users\\dama\\.ohos\\config\\default_mobile-harmony_QV6M8hYqfoWp1AuIKI0npch0nENC0sPh0VsWtJvEu0=.cer',
+          keyAlias: 'debugKey',
+          keyPassword: '0000001b0e120d97daf7f8411d0759940015929deeda170ba54465eb9bf5be1a2fd8486e33702371fb9c2a',
+          profile: 'C:\\Users\\dama\\.ohos\\config\\default_mobile-harmony_QV6M8hYqfoWp1AuIKI0npch0nENC0sPh0VsWtJvEu0=.p7b',
+          signAlg: 'SHA256withECDSA',
+          storeFile: 'C:\\Users\\dama\\.ohos\\config\\default_mobile-harmony_QV6M8hYqfoWp1AuIKI0npch0nENC0sPh0VsWtJvEu0=.p12',
+          storePassword: '0000001b0e120d97daf7f8411d0759940015929deeda170ba54465eb9bf5be1a2fd8486e33702371fb9c2a',
+        },
+      },
+    ],
+    products: [
+      {
+        name: 'default',
+        signingConfig: 'default',
+        targetSdkVersion: '6.1.1(24)',
+        compatibleSdkVersion: '6.1.1(24)',
+        runtimeOS: 'HarmonyOS',
+        buildOption: {
+          strictMode: {
+            caseSensitiveCheck: true,
+            useNormalizedOHMUrl: true,
+          },
+        },
+      },
+    ],
+    buildModeSet: [
+      {
+        name: 'debug',
+      },
+      {
+        name: 'release',
+      },
+    ],
+  },
+  modules: [
+    {
+      name: 'entry',
+      srcPath: './entry',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+    {
+      name: 'common',
+      srcPath: './common',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+    {
+      // 手表端独立 HAP：deviceTypes 只有 wearable，与 entry 不重叠
+      name: 'wearable',
+      srcPath: './wearable',
+      targets: [
+        {
+          name: 'default',
+          applyToProducts: [
+            'default',
+          ],
+        },
+      ],
+    },
+  ],
+}

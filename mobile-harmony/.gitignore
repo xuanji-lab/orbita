@@ -1,0 +1,14 @@
+/node_modules
+/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+# hvigor 每次构建生成在模块根目录（内容含 BUILD_MODE_NAME / DEBUG，随构建模式变），不入库
+**/BuildProfile.ets
