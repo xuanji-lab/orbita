@@ -369,11 +369,20 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
   async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
     const bridge = this.#bridge;
     if (bridge === null || this.#state.state !== "running") return { ok: false, error: sandboxNotRunningText() };
-    const reply = await bridge.screenshot();
+    const reply = await bridge.screenshot(maxWidth);
     if (!reply.ok) return { ok: false, error: reply.error };
     const png = reply.body["png_b64"];
     const width = intField(reply.body["width"]);
     const height = intField(reply.body["height"]);
+    /**
+     * 运行期全黑也要明说（验收报告 LOW-3）：桌面上什么都没渲染时，图会静默进模型上下文，
+     * 模型只会以为自己看不清。启动守卫已用同一个阈值，这里只是把同一判断带到每一次截图。
+     */
+    const mean = numberField(reply.body["mean_luma"]);
+    const ratio = numberField(reply.body["nonblack_ratio"]);
+    if (mean !== null && ratio !== null && (mean <= 8 || ratio <= 0.01)) {
+      return { ok: false, error: cuTexts().msbShotBlack(String(mean), String(ratio)) };
+    }
     if (typeof png !== "string" || png === "" || width === null || height === null) {
       return { ok: false, error: cuTexts().msbShotPngShape };
     }
@@ -384,8 +393,8 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
       mime: "image/png",
       width,
       height,
-      nativeWidth: native.width,
-      nativeHeight: native.height,
+      nativeWidth: intField(reply.body["nativeWidth"]) ?? native.width,
+      nativeHeight: intField(reply.body["nativeHeight"]) ?? native.height,
       takenAt: Date.now(),
     };
   }
@@ -564,6 +573,9 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
       {
         selector: fields["selector"],
         path: `${MICROSANDBOX_GUEST_SESSION_ROOT}/${relative}`,
+        // **session 必须透传**：不漏的话桥回落到 `default`，打到模板自启的 9222 浏览器
+        // （about:blank），页面里明明有 #file 也回 selector not found（验收报告 F1）。
+        ...sessionField(fields),
       },
       30_000,
     );
@@ -596,6 +608,7 @@ export class MicrosandboxSandboxProvider implements SandboxProvider {
         dir: `${MICROSANDBOX_GUEST_SESSION_ROOT}/downloads/${label}`,
         // guest 的等待上限；宿主的 45 s 必须比它长，否则先超时、看不到「等到没等到」的回执
         timeoutMs: 30_000,
+        ...sessionField(fields),
       },
       45_000,
     );
@@ -845,6 +858,15 @@ function sleep(ms: number): Promise<void> {
 
 function intField(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
+}
+
+/**
+ * 把上层带来的 `session` 原样透给桥（upload / download 不走 cdp.ts 的 `send()`，得自己带）。
+ * 桥按它选会话的浏览器实例；缺省 = `default`（模板自启的那台），在 microsandbox 里永远不是本会话那台。
+ */
+function sessionField(fields: Record<string, unknown>): Record<string, unknown> {
+  const session = fields["session"];
+  return typeof session === "string" && session !== "" ? { session } : {};
 }
 
 function numberField(value: unknown): number | null {

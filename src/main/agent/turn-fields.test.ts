@@ -117,6 +117,7 @@ describe("turnFields", () => {
         allowNetwork: false,
         networkControlled: false,
         uiLanguage: "en",
+        backend: "isolation-session",
       },
     });
     assert.deepEqual(fields.computerUse, {
@@ -125,6 +126,7 @@ describe("turnFields", () => {
       allowNetwork: false,
       networkControlled: false,
       uiLanguage: "en",
+      backend: "isolation-session",
     });
   });
 });
@@ -149,7 +151,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
         settings({ experimentalFeatures: { "computer-use": true }, computerUse: { allowNetwork: true } }),
         "win32",
       ),
-      { enabled: true, platformSupported: true, allowNetwork: true, networkControlled: true, uiLanguage: "en" },
+      { enabled: true, platformSupported: true, allowNetwork: true, networkControlled: true, uiLanguage: "en", backend: "wsb" },
     );
   });
 
@@ -161,6 +163,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: true,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
     assert.equal(computerUseTurnContext(on, "linux").platformSupported, false);
     assert.equal(computerUseTurnContext(on, "freebsd").platformSupported, false);
@@ -173,7 +176,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
           settings({ experimentalFeatures: { "computer-use": true }, computerUse: { allowNetwork: false, backend } }),
           "win32",
         ),
-        { enabled: true, platformSupported: true, allowNetwork: false, networkControlled: true, uiLanguage: "en" },
+        { enabled: true, platformSupported: true, allowNetwork: false, networkControlled: true, uiLanguage: "en", backend },
         backend,
       );
     }
@@ -188,7 +191,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
         }),
         "win32",
       ),
-      { enabled: true, platformSupported: true, allowNetwork: false, networkControlled: false, uiLanguage: "en" },
+      { enabled: true, platformSupported: true, allowNetwork: false, networkControlled: false, uiLanguage: "en", backend: "isolation-session" },
     );
     // 开着的时候它当然也「能出网」——两格各自如实，跟 allowNetwork 不合并
     assert.equal(
@@ -207,6 +210,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: false,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
     // 其它实验开关开着不算「电脑使用开着」
     assert.deepEqual(computerUseTurnContext(settings({ experimentalFeatures: { "pdf-citations": true } }), "win32"), {
@@ -215,6 +219,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: true,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
   });
 
@@ -225,6 +230,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: true,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
     assert.deepEqual(computerUseTurnContext(settings({}), "win32"), {
       enabled: false,
@@ -232,6 +238,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: true,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
     // 整份设置都读不到（store 空 / 坏文件被兜成 undefined）也不能变成「禁出网」
     assert.deepEqual(computerUseTurnContext(undefined, "win32"), {
@@ -240,6 +247,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: true,
       networkControlled: true,
       uiLanguage: "en",
+      backend: "wsb",
     });
   });
 
@@ -261,6 +269,7 @@ describe("computerUseTurnContext（设置 → 命令）", () => {
       allowNetwork: false,
       networkControlled: false,
       uiLanguage: "en",
+      backend: "isolation-session",
     });
   });
 });

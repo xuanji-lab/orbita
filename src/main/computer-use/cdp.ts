@@ -550,7 +550,8 @@ async function dispatchSandboxBrowserRequest(
       case "sandbox-click": {
         const resp = await cdp.call(sessionId, computerUseGuestCommands.cdpClick, { selector: request.selector }, "open");
         const tag = text(resp["tag"]);
-        const label = text(resp["text"]);
+        // 密码框 / 一次性验证码：桥不读 value；老桥回了也不让它进回执（旧实现把密码写进会话转录）。
+        const label = isSensitiveElement(resp) ? "" : text(resp["text"]);
         return {
           ok: true,
           text: cuTexts().rcptClickDone(
@@ -708,7 +709,10 @@ async function dispatchSandboxBrowserRequest(
           "open",
         );
         const tabs = parseTabs(resp["tabs"]);
-        const active = number(resp["active"]);
+        // 桥回的是 active **索引**（`activeId` 是同一件事的 id）；老桥只给 id 时按清单自己找。
+        const activeId = text(resp["activeId"]);
+        const fromId = activeId === "" ? -1 : tabs.findIndex((tab) => tab.id === activeId);
+        const active = number(resp["active"]) ?? (fromId >= 0 ? fromId : undefined);
         const texts = cuTexts();
         const lines = tabs.map((tab) =>
           `${tab.active ? "* " : "  "}[${tab.index}] ${tab.title === "" ? texts.rcptTabsUntitled : tab.title} — ${tab.url}`,
@@ -786,7 +790,8 @@ function parseElements(value: unknown): SandboxElement[] {
     elements.push({
       selector,
       tag: text(record["tag"]),
-      text: text(record["text"]),
+      // 密码框的值连回执都不该有：桥已不读，这里再兜一道（旧桥 / 假桥回了也一样置空）
+      text: isSensitiveElement(record) ? "" : text(record["text"]),
       x: number(record["x"]) ?? 0,
       y: number(record["y"]) ?? 0,
       role: text(record["role"]),
@@ -794,6 +799,15 @@ function parseElements(value: unknown): SandboxElement[] {
     });
   }
   return elements;
+}
+
+/**
+ * 这一条元素记录是不是密码 / 一次性验证码。两个信号都看：
+ * 新桥给 `sensitive: true`；`tag` 里带了 `[password]`（桥对 input 会拼 type）也算。
+ */
+function isSensitiveElement(record: Record<string, unknown>): boolean {
+  if (record["sensitive"] === true) return true;
+  return text(record["tag"]).includes("[password]");
 }
 
 function formatElement(element: SandboxElement): string {

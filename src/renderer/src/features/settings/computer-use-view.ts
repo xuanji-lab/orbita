@@ -212,6 +212,18 @@ export function browserPatch(browser: ComputerUseBrowser): Pick<SettingsPatch, "
 }
 
 /**
+ * 「沙箱浏览器」这一行画不画。
+ *
+ * microsandbox 的 guest 桥把 edge / auto / chrome 一律当 chromium（bridge.py），宿主这个
+ * 选择对它不生效——继续显示并允许点，就是让用户以为能选（2026-12-13 首期验收 F3）。
+ * 收成一个谓词而不是在 JSX 里写 `backend !== "microsandbox"`：这条规则要能被单测直接钉住，
+ * 也要让「又把它画回来」在源码守卫里红掉。
+ */
+export function showsBrowserChoice(backend: ComputerUseBackend): boolean {
+  return backend !== "microsandbox";
+}
+
+/**
  * 隔离后端（L2 Window沙箱 / L2b 多会话隔离）的当前值。缺席 = 缺省（wsb）：
  * P2 是可选升级，不是默认路径。
  */

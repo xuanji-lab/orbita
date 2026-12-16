@@ -36,6 +36,15 @@ export async function probeMicrosandbox(deps: MicrosandboxProbeDeps): Promise<Mi
   const platform = deps.platform ?? process.platform;
   const blockers: MicrosandboxBlocker[] = [];
   const msbPresent = filePresent(deps.paths.msb);
+  /**
+   * WHP 与 msb 那几条**并行**问：它们互不依赖，串行只是把两段等待加起来（msb 缺失时
+   * PowerShell 回退最多 25s，用户会看着「正在检查…」发呆）。msb 不在时连问都不问——
+   * 没有 msb 也读不出 WHP 的权威结论，直接报 unknown 比等 25s 诚实。
+   */
+  const whpProbe =
+    platform !== "win32"
+      ? Promise.resolve("unknown" as const)
+      : (deps.whp ?? (() => probeWhp({ runner: deps.runner, powershell: msbPresent })))();
   let version: string | null = null;
   let sha256: string | null = null;
 
@@ -70,7 +79,7 @@ export async function probeMicrosandbox(deps: MicrosandboxProbeDeps): Promise<Mi
     }
   }
 
-  const whp = platform === "win32" ? await (deps.whp ?? probeWhp)() : "unknown";
+  const whp = await whpProbe;
   if (platform === "win32" && whp === "disabled") blockers.push({ code: "whp-unavailable", facts: {} });
   if (platform === "win32" && whp === "unknown") blockers.push({ code: "whp-unknown", facts: {} });
 

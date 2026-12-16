@@ -1139,6 +1139,7 @@ export const zh: Messages = {
     microsandboxReady: "模板、msb 与 WHP 检查都通过。",
     microsandboxNotProbed: "还没拿到探测结果；启动前会再检查一次。",
     microsandboxProbing: "正在检查 microVM 环境…",
+    microsandboxReprobe: "重新检测",
     microsandboxViewer: "打开 Viewer",
     microsandboxViewerFailed: "Viewer 打不开：",
     // ── 每会话实例列表（PR2）────────────────────────────────
@@ -1149,6 +1150,7 @@ export const zh: Messages = {
     instancesRefresh: "刷新",
     instancesNew: "新建实例",
     instancesBusy: "处理中…",
+    instancesBlocked: "microVM 准备状态没通过（见上方「microVM 准备状态」）：补齐那几项之后才能新建实例。",
     instanceSessionAdopted: (msbName: string) => `接管自 ${msbName}`,
     instancePorts: (bridge: number, viewer: number) => `桥端口 ${bridge} · Viewer 端口 ${viewer}`,
     instancePortsUnknown: "端口未知（接管后才知道）",
@@ -1190,7 +1192,7 @@ export const zh: Messages = {
       "feature-disabled": "microsandbox 后端没有启用（ORBITA_CU_MICROSANDBOX）。",
       "unsupported-platform": "当前平台不是 Windows。",
       "whp-unavailable": "Windows Hypervisor Platform 未启用（设置 › 启用或关闭 Windows 功能）。",
-      "whp-unknown": "读不到 WHP 状态（命令失败或超时）。",
+      "whp-unknown": "读不到 WHP 状态（命令失败或超时）——点「重新检测」再试；已启用 WHP 时这通常是本机负载导致的一次超时。",
       "msb-missing": "没有找到可用的 msb.exe。",
       "libkrunfw-missing": "msb.exe 旁边缺少 libkrunfw.dll。",
       "msb-version-mismatch": "msb 版本与模板 manifest 不一致。",
@@ -1248,7 +1250,7 @@ export const zh: Messages = {
     sandboxStateInfo:
       "启动要等沙箱回头注册（最多三分钟；首次启动要制备基础镜像，明显更慢，等超了直接重试即可）；关闭会丢掉沙箱里的一切。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
     sandboxStateInfoMicrosandbox:
-      "启动要等 guest 桥就绪（模板快照已备好，通常十秒内）；停止只停实例、保留磁盘，下次启动直接复用。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
+      "启动要等 guest 桥就绪（模板快照已备好，通常十秒内）；这里的状态反映任意一台在跑的实例。「关闭」会一次停掉全部实例，只停不删、磁盘保留，下次启动直接复用；出错之后，「启动」可以直接重试。",
     states: {
       off: "未启动",
       starting: "启动中…",
@@ -1259,14 +1261,16 @@ export const zh: Messages = {
     // 关闭是「收尾」，不是「出错」：guest 要自己关机、VM 要退，真机实测 19 秒起步、
     // 刚起就关的情形还要等沙箱登入。这里把「别重复点」说清楚，免得用户以为卡住了
     stoppingNote: "正在收尾：最多 1–2 分钟。用完的沙箱会整个销毁，窗口自己消失，不用再点第二次。",
-    stoppingNoteMicrosandbox: "正在停止这台 microVM：磁盘保留，下次启动接着用。",
+    stoppingNoteMicrosandbox:
+      "正在停止本应用管理的 microVM：各自的磁盘保留，下次启动接着用（列表里未接管的孤儿实例不会被停，它们还没确认属于谁）。",
     start: "启动",
     stop: "关闭",
     /* 关闭前的一次确认（不提供「不再提示」）：误点就关掉正在跑的会话，回到未启动后沙箱里的一切都没了 */
     // 与「清除浏览器数据」那条同量级（「退出所有网站？」是 7 字）：42 字塞进行内控件区
     // 会把「仍然关闭 / 取消」两个按钮压成竖排（2026-11-13 真机截图）。代价写在这一行的 info 里。
     stopConfirm: "确定关闭沙箱？",
-    stopConfirmMicrosandbox: "停止这台 microVM？磁盘会保留，下次启动接着用。",
+    stopConfirmMicrosandbox:
+      "停止本应用管理的全部 microVM？各自的磁盘都会保留，下次启动接着用；列表里未接管的孤儿实例不在其中。",
     stopConfirmAction: "仍然关闭",
     /* 沙箱归属：同一时间只有一块桌面，多会话时用户要知道谁在用它 */
     leaseRow: "桌面占用",

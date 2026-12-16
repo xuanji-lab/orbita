@@ -22,6 +22,7 @@ import type { CompactionSetting, Language } from "./settings.ts";
 import type { BrowserToolOutcome, BrowserToolRequest } from "./browser.ts";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "./computer-use.ts";
 import type {
+  ComputerUseBackend,
   ComputerUseConsentAskCancelledEvent,
   ComputerUseConsentAskEvent,
   ComputerUseConsentStateEvent,
@@ -961,6 +962,13 @@ export interface ComputerUseTurnContext {
    * 就是夹生字。**缺席按 `en`**（与界面缺省一致，也与这些句子改动前的样子一致）。
    */
   uiLanguage?: "zh" | "en";
+  /**
+   * 这一轮要面对的隔离后端（在跑那只；一只都没跑时用设置值），2026-12-13。
+   * 只给**工具描述**用：Linux 后端（microsandbox / qemu）没有 UIA 控件树、也没有按窗口截图，
+   * 描述不能再把那两条讲成可用的能力——模型会先按描述尝试，白白吃一次拒绝才知道（首期验收
+   * MEDIUM-2）。缺席 = 按 Windows 沙箱的能力画（与改动前逐字一致）。
+   */
+  backend?: ComputerUseBackend;
 }
 
 /**

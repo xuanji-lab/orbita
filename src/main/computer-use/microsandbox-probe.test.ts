@@ -8,7 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { snapshotListed, type MicrosandboxPaths, type MsbResult, type MsbRunner } from "./microsandbox-msb.ts";
+import {
+  microsandboxPaths,
+  parseDoctorHypervisor,
+  probeWhp,
+  snapshotListed,
+  type MicrosandboxPaths,
+  type MsbResult,
+  type MsbRunner,
+} from "./microsandbox-msb.ts";
 import { probeMicrosandbox } from "./microsandbox-probe.ts";
 import type { MicrosandboxTemplateManifest } from "./microsandbox-template.ts";
 
@@ -207,5 +215,155 @@ describe("probeMicrosandbox", () => {
       whp: async () => "unknown",
     });
     assert.ok(probe.blockers.some((item) => item.code === "unsupported-platform"));
+  });
+});
+
+/**
+ * ORBITA_MSB_HOME 是**整套隔离**（2026-12-13 首期验收）。
+ *
+ * 只换 `home` 的时候，验收 / 冒烟会话照样把 Registry 与诊断写进产品的
+ * `%APPDATA%\orbita\microsandbox`：两个进程各写一份对账结论，界面上就会出现「我没建过
+ * 这台」的行。这条测试把「root / home / templates 一起跟」钉住。
+ */
+describe("microsandboxPaths：ORBITA_MSB_HOME 隔离整套状态目录", () => {
+  const appData = path.join(os.tmpdir(), "orbita-paths-appdata");
+
+  it("设了 ORBITA_MSB_HOME：root / home / templates 都在隔离目录下，bin 仍留在产品根", () => {
+    const iso = path.join(os.tmpdir(), "orbita-paths-iso");
+    const paths = microsandboxPaths({
+      appDataDir: appData,
+      env: { ORBITA_MSB_HOME: iso },
+    });
+    assert.equal(paths.root, iso, "Registry / diagnostics 的落点必须跟着走");
+    assert.equal(paths.home, iso);
+    assert.equal(paths.templatesDir, path.join(iso, "templates"));
+    assert.equal(paths.templateManifest, path.join(iso, "templates", "orbita-linux-desktop", "manifest.json"));
+    assert.equal(paths.binDir, path.join(appData, "orbita", "microsandbox", "bin"));
+    assert.equal(paths.msb, path.join(appData, "orbita", "microsandbox", "bin", "msb.exe"));
+  });
+
+  it("ORBITA_MSB_PATH 单独设：只换二进制，状态目录仍是产品路径", () => {
+    const msb = path.join(os.tmpdir(), "phase0", "msb.exe");
+    const paths = microsandboxPaths({ appDataDir: appData, env: { ORBITA_MSB_PATH: msb } });
+    assert.equal(paths.msb, msb);
+    assert.equal(paths.libkrunfw, path.join(os.tmpdir(), "phase0", "libkrunfw.dll"));
+    assert.equal(paths.root, path.join(appData, "orbita", "microsandbox"));
+    assert.equal(paths.home, path.join(appData, "orbita", "microsandbox", "msb-home"));
+  });
+
+  it("空串 / 全空白按没设处理（PowerShell 里 $env:X=\"\" 很常见）", () => {
+    for (const value of ["", "   "]) {
+      const paths = microsandboxPaths({ appDataDir: appData, env: { ORBITA_MSB_HOME: value } });
+      assert.equal(paths.root, path.join(appData, "orbita", "microsandbox"), JSON.stringify(value));
+      assert.equal(paths.home, path.join(appData, "orbita", "microsandbox", "msb-home"));
+    }
+  });
+});
+
+/**
+ * WHP 探测（2026-12-13 首期验收 F2：原来只认 8s 超时的 WMI 查询，本机实测 6.5–29s，
+ * 于是每次都是 whp-unknown、microsandbox 一台都起不来）。
+ *
+ * 现在的顺序：dll 存在性 → `msb doctor`（实测 64ms）→ PowerShell 回退（25s）。
+ */
+describe("probeWhp：优先 msb doctor，回退 PowerShell", () => {
+  const dllPresent = () => true;
+  const dllMissing = () => false;
+  const doctorReply = (stdout: string, ok = true): MsbResult => ({
+    ok,
+    code: ok ? 0 : 1,
+    stdout,
+    stderr: "",
+    timedOut: false,
+    ms: 5,
+  });
+  const doctorRunner = (reply: MsbResult, calls: string[][] = []): MsbRunner => ({
+    async run(args) {
+      calls.push([...args]);
+      return reply;
+    },
+  });
+
+  it("doctor 打 ✓：enabled，且不再跑 PowerShell", async () => {
+    let powershell = 0;
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllPresent,
+      runner: doctorRunner(doctorReply("  • Platform            Windows x86_64\n  ✓ Hypervisor          Windows Hypervisor Platform\n")),
+      runPowerShell: async () => {
+        powershell += 1;
+        return null;
+      },
+    });
+    assert.equal(verdict, "enabled");
+    assert.equal(powershell, 0, "doctor 已经给了答案，不该再等一条 10–29s 的 WMI");
+  });
+
+  it("doctor 打 ✗：disabled", async () => {
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllPresent,
+      runner: doctorRunner(doctorReply("  ✗ Hypervisor          Windows Hypervisor Platform\n")),
+      runPowerShell: async () => "1",
+    });
+    assert.equal(verdict, "disabled");
+  });
+
+  it("doctor 跑不起来：回退 PowerShell（InstallState=1 → enabled）", async () => {
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllPresent,
+      runner: doctorRunner(doctorReply("spawn msb ENOENT", false)),
+      runPowerShell: async () => "1\n",
+    });
+    assert.equal(verdict, "enabled");
+  });
+
+  it("两路都读不出来：unknown（不猜成 enabled）", async () => {
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllPresent,
+      runner: doctorRunner(doctorReply("no hypervisor line", true)),
+      runPowerShell: async () => null,
+    });
+    assert.equal(verdict, "unknown");
+  });
+
+  it("WinHvPlatform.dll 不在：disabled，doctor 都不问", async () => {
+    const calls: string[][] = [];
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllMissing,
+      runner: doctorRunner(doctorReply("✓ Hypervisor"), calls),
+    });
+    assert.equal(verdict, "disabled");
+    assert.deepEqual(calls, []);
+  });
+
+  it("powershell: false（msb 都不在）：直接 unknown，不等那条 10–29s 的查询", async () => {
+    let powershell = 0;
+    const verdict = await probeWhp({
+      platform: "win32",
+      present: dllPresent,
+      runner: doctorRunner(doctorReply("spawn msb ENOENT", false)),
+      powershell: false,
+      runPowerShell: async () => {
+        powershell += 1;
+        return "1";
+      },
+    });
+    assert.equal(verdict, "unknown");
+    assert.equal(powershell, 0);
+  });
+
+  it("非 Windows：unknown", async () => {
+    assert.equal(await probeWhp({ platform: "darwin", present: dllPresent }), "unknown");
+  });
+
+  it("parseDoctorHypervisor：认勾 / 认叉，认不出回 null", () => {
+    assert.equal(parseDoctorHypervisor("  ✓ Hypervisor  Windows Hypervisor Platform"), "enabled");
+    assert.equal(parseDoctorHypervisor("  × Hypervisor  Windows Hypervisor Platform"), "disabled");
+    assert.equal(parseDoctorHypervisor("  • Hypervisor  Windows Hypervisor Platform"), null);
+    assert.equal(parseDoctorHypervisor("  ✓ libkrunfw  C:\bin\libkrunfw.dll"), null);
   });
 });

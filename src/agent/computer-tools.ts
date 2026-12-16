@@ -33,6 +33,7 @@ import {
   computerUseUiaErrors,
   screenshotPointToNative,
   type ComputerUseAudit,
+  type ComputerUseBackend,
   type ComputerUseButton,
   type ComputerUseCaptureInfo,
   type ComputerUseShotGeometry,
@@ -151,6 +152,79 @@ const NEEDS_SCREENSHOT =
  */
 const BROKER_TIMEOUT_MS = COMPUTER_USE_CONSENT_TIMEOUT_MS + GUEST_COMMAND_TIMEOUT_MS + 15_000;
 
+/**
+ * 这一轮桌面后端能不能做那两件 Windows 专有的事——**只给工具描述用**，不改任何请求。
+ *
+ * 为什么要传进来：工具组只按开关 + 平台装配，不看后端。Linux 后端（microsandbox 微 VM /
+ * qemu 桌面 VM）没有 UIA 控件树、也没有按窗口截图，而描述原本把这两条写得跟 WSB 一样完整：
+ * 模型先按描述试一次，吃一个拒绝才知道不可用（首期验收 MEDIUM-2）。
+ */
+export interface ComputerUseDesktopLanes {
+  /** 有 UIA 控件树（Windows 沙箱 / L2b） */
+  uia: boolean;
+  /** 能按窗口截图（Windows 沙箱 / L2b） */
+  windowShot: boolean;
+}
+
+/**
+ * 后端 → 能力（缺省按 Windows 沙箱画：没带 backend 的调用方行为与改动前逐字一致）。
+ * 把「哪个后端没有这两条」收成一处：以后加 Linux 后端不用再回来改三张描述。
+ */
+export function computerUseDesktopLanes(backend: ComputerUseBackend | undefined): ComputerUseDesktopLanes {
+  return backend === "microsandbox" || backend === "qemu"
+    ? { uia: false, windowShot: false }
+    : { uia: true, windowShot: true };
+}
+
+/**
+ * UIA 车道的完整说明（Windows 后端才看得到）：它进 computer_uia 的描述，模型据此决定怎么用。
+ * Linux 后端（microsandbox / qemu）没有控件树，换 UIA_UNAVAILABLE——不把这条车道宣传成可用。
+ */
+const UIA_MANUAL =
+  "Drive a window's controls through UI Automation instead of pixels: list them, then invoke a button, set an " +
+    "input's text, or select a list/tab item. **This does not need the window in the foreground and does not " +
+    "take the isolated desktop away from another session** (the bridge turns AutoSetFocus off), so it is " +
+    "the right way to drive a background window. Start with action \"list\" (read-only) to get refs and names, then " +
+    "act on one by ref (or name). " +
+    "**List once, then watch for changes instead of re-reading everything**: every list answers with a " +
+    "`generation` (this window's 1st, 2nd, 3rd list…), and each ref is an opaque token like \"g12:r3\" (that " +
+    "generation + the position in it). Pass since=<generation> on a later list of the same window to get ONLY " +
+    "what changed — new controls, gone controls, and controls whose name / patterns / enabled / offscreen / " +
+    "position changed, plus how many stayed the same, and how many **only moved** (a control whose name / " +
+    "state did not change is reported as a count, not as a line — its ref is still valid, and if you need its " +
+    "exact pixels take a screenshot).  A diff is usually much smaller, so in a long task keep " +
+    "listing with since instead of pulling the full list each round — but when more than half the controls " +
+    "changed (a page navigation moves every control), the bridge falls back to a full list and says why: a diff " +
+    "bigger than the full list would only cost you more. A control that did not change is not in a " +
+    "diff listing: act on it by name, or list without since to get its current ref. " +
+    "**Refs expire when the control tree changes**, not on every query: listing twice in a row keeps your refs " +
+    "valid (the generation only goes up when something actually changed). After a real change the old token is " +
+    "rejected with the reason and the current generation, so just list again and copy the new token. " +
+    "**A login page that just opened is the one case where the masking is not ready**: the control tree " +
+    "keeps growing for the first couple of seconds, so the first list may report input fields but no password " +
+    "field (the answer says so explicitly) — list again a moment later before you screenshot, or the password " +
+    "box will not be blacked out yet. " +
+    "Listing also records " +
+    "where that window's **native** password fields are, " +
+    "so later screenshots can black them out. Browser page content is not exposed to UI Automation, so this covers " +
+    "Win32 controls only — web pages draw their own password dots, and those never reach the image. " +
+    "Actions: invoke (buttons, links, menu items, tabs), setValue (text boxes and " +
+    "documents — sets the value directly, no IME needed), selection (list items, tab items). " +
+    "There is no \"focus\" action — it used to exist and was removed, because moving the keyboard focus takes " +
+    "the desktop away from other sessions: to move focus, click the target with computer_click, or just use " +
+    "invoke (it usually focuses too) / setValue (it needs no focus). " +
+    "If a control does not support " +
+    "the action you asked for, the result says which ones " +
+    "it supports: fall back to computer_click / computer_type on pixels for those. Window and hwnd come from " +
+    "computer_screenshot or a previous result. ";
+
+/** 没有 UIA 的后端：说清「不可用、别重试」并给两条替代路径（截图 + 像素 / sandbox_* CDP） */
+const UIA_UNAVAILABLE =
+  "This backend has no UI Automation tree (it is a Linux desktop), so there are no controls to list or act on " +
+  "and every call through this tool is refused — retrying will not change that. Use computer_screenshot to see " +
+  "the desktop and computer_click / computer_type to act on it; for anything inside a web page use sandbox_* " +
+  "(DOM, CDP), which is faster and steadier. ";
+
 export function createComputerUseTools(
   broker: RequestBroker,
   sessionId: string,
@@ -160,8 +234,38 @@ export function createComputerUseTools(
    * 也与这些句子改动前一样）。
    */
   uiLanguage: "zh" | "en" = "en",
+  /**
+   * 这一轮的隔离后端（`ComputerUseTurnContext.backend`）。只用来裁剪**描述**：Linux 后端不
+   * 宣传 UIA 与按窗口截图。缺席 = 按 Windows 沙箱画。
+   */
+  backend: ComputerUseBackend | undefined = undefined,
 ): ToolDefinition[] {
   const ui = computerUseUiTexts(uiLanguage);
+  const lanes = computerUseDesktopLanes(backend);
+  /**
+   * 截图描述里的「按窗口」段：能拍单窗口时是原来那段（含密码框遮罩的来由），
+   * 不能拍时直接说清「只拍整块桌面，传 window/hwnd 会被拒绝」，免得多花一次调用。
+   */
+  const windowCaptureText = lanes.windowShot
+    ? "**Pass window (part of a window title) or hwnd to capture only that window**: that works even when other " +
+      "windows cover it and it does not take focus, so it is the cheap way to check on a window you are not " +
+      "driving. A window image's pixels are window pixels, not desktop pixels: take a normal screenshot (no " +
+      "window) before clicking. "
+    : "**This backend captures the whole isolated desktop only** (it has no per-window capture): do not pass " +
+      "window/hwnd — it is refused with the same reason. Coordinates are always desktop pixels. ";
+  /** 截图描述里的「密码框遮罩」段：遮罩靠 UIA，没有 UIA 的后端就不该提它 */
+  const maskingText = lanes.uia
+    ? "Native password fields are blacked out in the image, but only after " +
+      "listing that window once with computer_uia (list records where they are). **Browser page content is NOT " +
+      "exposed to UI Automation**: this lane knows a web password field only if it still was one at the last " +
+      "computer_uia list. A field the page already switched to plain text with its own \"show password\" control " +
+      "before that list is invisible here and its value shows up in the image (the browser's dots are gone). " +
+      "For anything on a web page use sandbox_screenshot — it masks by DOM, including after the type was " +
+      "flipped. If the result warns that the image is NOT masked, that is normal unless you listed the window " +
+      "first. "
+    : "This backend has no UI Automation, so **nothing is masked in the image**: a password field on screen " +
+      "shows whatever the app draws. For anything inside a web page use sandbox_screenshot instead — it masks " +
+      "by DOM. ";
   /**
    * 本工具组最近一次截图的几何（回图尺寸 + 物理屏尺寸）。null = 这一轮还没截过图，
    * 此时一切带坐标的操作都拒绝（NEEDS_SCREENSHOT）。
@@ -260,17 +364,8 @@ export function createComputerUseTools(
       "**Start here and come back here after every action**: this image is the only way you can see " +
       "the sandbox, and the coordinates you pass to computer_click / computer_scroll are pixels of this image. " +
       "The image is scaled down (its size is in the result); do not assume it is the physical screen size. " +
-      "**Pass window (part of a window title) or hwnd to capture only that window**: that works even when other " +
-      "windows cover it and it does not take focus, so it is the cheap way to check on a window you are not " +
-      "driving. A window image's pixels are window pixels, not desktop pixels: take a normal screenshot (no " +
-      "window) before clicking. Native password fields are blacked out in the image, but only after " +
-      "listing that window once with computer_uia (list records where they are). **Browser page content is NOT " +
-      "exposed to UI Automation**: this lane knows a web password field only if it still was one at the last " +
-      "computer_uia list. A field the page already switched to plain text with its own \"show password\" control " +
-      "before that list is invisible here and its value shows up in the image (the browser's dots are gone). " +
-      "For anything on a web page use sandbox_screenshot — it masks by DOM, including after the type was " +
-      "flipped. If the result warns that the image is NOT masked, that is normal unless you listed the window " +
-      "first. " +
+      windowCaptureText +
+      maskingText +
       "The isolated desktop starts empty: no user data, no sign-in state, and the image only carries the basics " +
       "— take a screenshot to see which apps are there instead of assuming any particular one. If the result " +
       "says the desktop is not running, tell the user to start it in Settings › Computer use; do not retry. " +
@@ -486,47 +581,7 @@ export function createComputerUseTools(
   const uia: ToolDefinition = {
     name: "computer_uia",
     label: "computer_uia",
-    description:
-      SCOPE +
-      "Drive a window's controls through UI Automation instead of pixels: list them, then invoke a button, set an " +
-      "input's text, or select a list/tab item. **This does not need the window in the foreground and does not " +
-      "take the isolated desktop away from another session** (the bridge turns AutoSetFocus off), so it is " +
-      "the right way to drive a background window. Start with action \"list\" (read-only) to get refs and names, then " +
-      "act on one by ref (or name). " +
-      "**List once, then watch for changes instead of re-reading everything**: every list answers with a " +
-      "`generation` (this window's 1st, 2nd, 3rd list…), and each ref is an opaque token like \"g12:r3\" (that " +
-      "generation + the position in it). Pass since=<generation> on a later list of the same window to get ONLY " +
-      "what changed — new controls, gone controls, and controls whose name / patterns / enabled / offscreen / " +
-      "position changed, plus how many stayed the same, and how many **only moved** (a control whose name / " +
-      "state did not change is reported as a count, not as a line — its ref is still valid, and if you need its " +
-      "exact pixels take a screenshot).  A diff is usually much smaller, so in a long task keep " +
-      "listing with since instead of pulling the full list each round — but when more than half the controls " +
-      "changed (a page navigation moves every control), the bridge falls back to a full list and says why: a diff " +
-      "bigger than the full list would only cost you more. A control that did not change is not in a " +
-      "diff listing: act on it by name, or list without since to get its current ref. " +
-      "**Refs expire when the control tree changes**, not on every query: listing twice in a row keeps your refs " +
-      "valid (the generation only goes up when something actually changed). After a real change the old token is " +
-      "rejected with the reason and the current generation, so just list again and copy the new token. " +
-      "**A login page that just opened is the one case where the masking is not ready**: the control tree " +
-      "keeps growing for the first couple of seconds, so the first list may report input fields but no password " +
-      "field (the answer says so explicitly) — list again a moment later before you screenshot, or the password " +
-      "box will not be blacked out yet. " +
-      "Listing also records " +
-      "where that window's **native** password fields are, " +
-      "so later screenshots can black them out. Browser page content is not exposed to UI Automation, so this covers " +
-      "Win32 controls only — web pages draw their own password dots, and those never reach the image. " +
-      "Actions: invoke (buttons, links, menu items, tabs), setValue (text boxes and " +
-      "documents — sets the value directly, no IME needed), selection (list items, tab items). " +
-      "There is no \"focus\" action — it used to exist and was removed, because moving the keyboard focus takes " +
-      "the desktop away from other sessions: to move focus, click the target with computer_click, or just use " +
-      "invoke (it usually focuses too) / setValue (it needs no focus). " +
-      "If a control does not support " +
-      "the action you asked for, the result says which ones " +
-      "it supports: fall back to computer_click / computer_type on pixels for those. Window and hwnd come from " +
-      "computer_screenshot or a previous result. " +
-      CONSEQUENCES +
-      " " +
-      HANDOFF_HINT,
+    description: SCOPE + (lanes.uia ? UIA_MANUAL : UIA_UNAVAILABLE) + CONSEQUENCES + " " + HANDOFF_HINT,
     parameters: {
       type: "object",
       properties: {

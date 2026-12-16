@@ -7,7 +7,7 @@
  *   3. 一个后端都没跑时，车道方法回同一句能转告用户的话。
  */
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -25,6 +25,7 @@ import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
 import { MicrosandboxFarm, MICROSANDBOX_DEFAULT_SESSION_KEY, type FarmProvider } from "./microsandbox-farm.ts";
 import type { MicrosandboxInstanceRef } from "./microsandbox.ts";
 import type { MsbResult, MsbRunner } from "./microsandbox-msb.ts";
+import { createMicrosandboxDiagnostics } from "./microsandbox-diagnostics.ts";
 import { createFakeLane, type FakeLane } from "./fake-lane.test-util.ts";
 import { QemuSandboxProvider, QEMU_CAPABILITIES } from "./qemu.ts";
 import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
@@ -188,7 +189,7 @@ describe("运行时门面", () => {
     });
     assert.deepEqual(runtime.status(), { state: "off" });
     assert.equal(runtime.runningBackend(), null);
-    assert.equal(runtime.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+    assert.equal(await runtime.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
     assert.deepEqual(await runtime.start(), { ok: true });
     assert.deepEqual(wsb.calls, ["start"]);
     assert.deepEqual(iso.calls, []);
@@ -266,11 +267,47 @@ describe("运行时门面", () => {
       backend: () => "isolation-session",
       probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
     });
-    assert.equal(runtime.desktopKey("A"), sessionDesktopKey("A"));
-    assert.notEqual(runtime.desktopKey("A"), runtime.desktopKey("B"));
+    assert.equal(await runtime.desktopKey("A"), sessionDesktopKey("A"));
+    assert.notEqual(await runtime.desktopKey("A"), await runtime.desktopKey("B"));
     iso.setState("off");
     wsb.setState("running");
-    assert.equal(runtime.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+    assert.equal(await runtime.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+  });
+
+  /**
+   * PR4-2：microsandbox 每会话一台微 VM，桌面键跟着会话走——**即使 default 那台没跑**。
+   * 以前没在跑就回落全局独占键，于是两个各用自己微 VM 的会话在一把锁上互相排队。
+   */
+  it("microsandbox：default 没跑、设置选的它时，桌面键仍按会话切", async () => {
+    const wsb = fakeController("wsb", "off");
+    const iso = fakeController("iso", "off");
+    const micro = {
+      ...iso.controller,
+      id: "microsandbox" as const,
+      capabilities: { ...iso.controller.capabilities, desktopScope: "per-session" as const },
+      desktopKey: (sessionId: string) => sessionDesktopKey(sessionId),
+    };
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: micro,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.equal(runtime.status().state, "off");
+    assert.equal(await runtime.desktopKey("A"), sessionDesktopKey("A"));
+    assert.notEqual(await runtime.desktopKey("A"), await runtime.desktopKey("B"));
+    // 换成别的后端时回到旧语义（仍是全局独占）
+    const other = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: micro,
+      microsandboxEnabled: () => true,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.equal(await other.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
   });
 
   /**
@@ -594,6 +631,8 @@ function fakeFarm(options: { maxInstances?: number } = {}): {
   const farm = new MicrosandboxFarm({
     registryFile: path.join(dir, "instances.json"),
     runner,
+    // 诊断日志写到临时目录：单测不能往用户的 %APPDATA% 里写
+    diagnostics: createMicrosandboxDiagnostics({ file: path.join(dir, "diagnostics.jsonl"), log: () => undefined }),
     // start 前的探测复核：单测不让它因为「本机没装 msb」被拦下
     probe: async () => ({
       ready: true,
@@ -728,12 +767,15 @@ describe("运行时门面 · 按会话路由（PR3-1）", () => {
     assert.equal(shot.ok, true, shot.ok ? "" : shot.error);
     assert.equal(farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY), null, "没有 default 不该妨碍会话自己的实例");
     assert.equal(farm.registry.findBySession("session-a")?.state, "running");
+    // PR4-1：主徽标跟着任意一台在跑的实例走，default 缺席也一样
+    assert.equal(runtime.status().state, "running");
+    assert.equal(runtime.runningBackend(), "microsandbox");
     assert.deepEqual(lanes.get(instanceOf(farm, "session-a"))?.calls, ["screenshot:640"]);
     assert.deepEqual(wsb.calls, []);
     await runtime.dispose();
   });
 
-  it("default 停了、A 那台还在跑：A 的 screenshot / guestCommandReply 仍可用，且不回到 default", async () => {
+  it("主关闭停全部实例（PR4-1）；A 下一次动作重新拉起自己那台，不回 default", async () => {
     const { farm, lanes } = fakeFarm();
     const wsb = fakeController("wsb");
     const iso = fakeController("iso");
@@ -753,14 +795,21 @@ describe("运行时门面 · 按会话路由（PR3-1）", () => {
 
     assert.deepEqual(await runtime.stop(), { ok: true });
     assert.equal(farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY)?.state, "stopped");
-    assert.equal(farm.registry.findBySession("session-a")?.state, "running", "关闭只停 default，会话那台不动");
+    assert.equal(farm.registry.findBySession("session-a")?.state, "stopped", "PR4-1：主关闭停全部实例");
 
+    // A 再来一条动作：ensure 把自己那台重新拉起来（同一个 instanceId），不拿 default 的
     const shot = await a.screenshot(640);
     assert.equal(shot.ok, true, shot.ok ? "" : shot.error);
     const reply = await a.guestCommandReply("cdp-status" as never, {});
     assert.equal(reply.ok, true);
+    assert.equal(farm.registry.findBySession("session-a")?.state, "running");
     assert.deepEqual(lanes.get(aId)?.calls, ["screenshot:800", "screenshot:640", "guestCommandReply:cdp-status"]);
     assert.deepEqual(lanes.get(defaultId)?.calls, [], "default 那台没收到 A 的动作");
+    assert.equal(
+      farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY)?.state,
+      "stopped",
+      "A 的动作不该把 default 也拉起来",
+    );
     await runtime.dispose();
   });
 
@@ -814,6 +863,92 @@ describe("运行时门面 · 按会话路由（PR3-1）", () => {
     const aId = instanceOf(farm, "session-a");
     assert.equal(starts.get(aId), 1, "在跑就复用，不重复启动");
     assert.deepEqual(lanes.get(aId)?.calls, ["screenshot:640", "screenshot:641"]);
+    await runtime.dispose();
+  });
+
+  it("崩溃重启（受管实例在 msb 里仍 Running）：runtime.status / runningBackend / stop / openViewer 都跟着它", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "orbita-runtime-restart-"));
+    const registryFile = path.join(dir, "instances.json");
+    const record = {
+      instanceId: "msb-crash",
+      sessionId: "session-a",
+      msbName: "orbita-crash",
+      hostPort: 52_901,
+      viewerPort: 52_902,
+      state: "running",
+      createdAt: "2026-12-13T00:00:00.000Z",
+      lastActive: "2026-12-13T00:00:00.000Z",
+      templateId: "unknown",
+    };
+    writeFileSync(registryFile, JSON.stringify({ schema: 1, instances: [record] }), "utf8");
+    const stops: number[] = [];
+    const runner: MsbRunner = {
+      async run(args: readonly string[]): Promise<MsbResult> {
+        // msb 里这台仍然 Running（强杀不会让它退出）
+        const stdout = args[0] === "list" ? JSON.stringify([{ name: record.msbName, status: "Running" }]) : "";
+        return { ok: true, code: 0, stdout, stderr: "", timedOut: false, ms: 1 };
+      },
+    };
+    const farm = new MicrosandboxFarm({
+      registryFile,
+      runner,
+      diagnostics: createMicrosandboxDiagnostics({ file: path.join(dir, "diagnostics.jsonl"), log: () => undefined }),
+      memory: () => ({ totalBytes: 64 * 1024 ** 3, availableBytes: 32 * 1024 ** 3 }),
+      maxInstances: () => 4,
+      log: () => undefined,
+      probe: async () => ({
+        ready: true,
+        platform: "win32",
+        whp: "enabled",
+        msb: { present: true, path: "msb.exe", version: "0.8.5", sha256: "x", expectedVersion: "0.8.5", expectedSha256: "x" },
+        template: { present: true, healthy: true, manifestPath: "manifest.json", snapshot: "s", bridgeVersion: "1", error: null },
+        blockers: [],
+      }),
+      providerFor: ({ instanceId, ref }): FarmProvider => {
+        const lane = createFakeLane(instanceId, { state: { state: "off" } });
+        return {
+          sandbox: lane,
+          start: async (): Promise<ComputerUseStartResult> => {
+            lane.state = { state: "running", startedAt: 1, bridgeVersion: "fake", backend: "microsandbox" };
+            return { ok: true };
+          },
+          stop: async (): Promise<ComputerUseStopResult> => {
+            stops.push(1);
+            lane.state = { state: "off" };
+            return { ok: true };
+          },
+          destroy: async (): Promise<ComputerUseStopResult> => ({ ok: true }),
+          status: () => lane.status(),
+          openViewer: async () => ({ ok: true, url: "http://127.0.0.1:1/vnc.html", expiresAt: Date.now() + 30_000 }),
+          dispose: () => undefined,
+          adoptInstance: (instanceRef: MicrosandboxInstanceRef) => void instanceRef,
+        };
+      },
+    });
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      microsandbox: farm,
+      microsandboxEnabled: () => true,
+      backend: () => "microsandbox",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+
+    // 重启事实：Registry 有一条受管记录，msb 里仍在跑
+    assert.deepEqual(await runtime.instances().then((list) => list.instances.map((row) => row.state)), ["orphan"]);
+    assert.equal(runtime.status().state, "running", "设置页主徽标不能报「未启动」");
+    assert.equal(runtime.runningBackend(), "microsandbox");
+
+    const viewer = await runtime.openViewer();
+    assert.equal(viewer.ok, true, viewer.ok ? "" : viewer.error);
+
+    assert.deepEqual(await runtime.stop(), { ok: true });
+    assert.deepEqual(stops, [1], "主关闭要停掉那台受管实例");
+    assert.equal(runtime.status().state, "off");
+    assert.equal(runtime.runningBackend(), null);
+    assert.equal((await farm.registry.list()).length, 1, "记录与磁盘保留");
     await runtime.dispose();
   });
 });

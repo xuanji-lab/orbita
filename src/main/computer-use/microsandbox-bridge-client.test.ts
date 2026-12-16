@@ -100,6 +100,22 @@ describe("MicrosandboxBridgeClient", () => {
     }
   });
 
+  it("截图带上 maxWidth 查询参数（缩放发生在 guest 里）：缺省时不带，带了就是整数", async () => {
+    const fx = await fixture();
+    const client = new MicrosandboxBridgeClient({ port: fx.port, token: TOKEN });
+    try {
+      await client.screenshot();
+      await client.screenshot(640);
+      const shotPaths = fx.requests.filter((request) => request.path.startsWith("/screenshot"));
+      assert.deepEqual(
+        shotPaths.map((request) => request.path),
+        ["/screenshot", "/screenshot?maxWidth=640"],
+      );
+    } finally {
+      await fx.close();
+    }
+  });
+
   it("cdp 的超时按调用方给的值算：45 s > guest 30 s 那一格不是摆设", async () => {
     const fx = await fixture({ cdpDelayMs: 500 });
     const client = new MicrosandboxBridgeClient({ port: fx.port, token: TOKEN });

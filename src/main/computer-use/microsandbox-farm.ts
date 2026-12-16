@@ -59,6 +59,12 @@ import {
 import { createMsbRunner } from "./microsandbox-msb.ts";
 import { probeMicrosandbox } from "./microsandbox-probe.ts";
 import { readTemplateManifest } from "./microsandbox-template.ts";
+import {
+  createMicrosandboxDiagnostics,
+  type MicrosandboxDiagnosticAction,
+  type MicrosandboxDiagnosticResult,
+  type MicrosandboxDiagnostics,
+} from "./microsandbox-diagnostics.ts";
 import { sandboxAdmission, type HostMemory } from "./sandbox-admission.ts";
 import { SandboxInstanceRegistry, type SandboxRegistryRecord } from "./sandbox-registry.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
@@ -138,6 +144,8 @@ export interface MicrosandboxFarmDeps {
   pickPort?: () => Promise<number>;
   /** 实例名（缺省 `orbita-<16 hex>`） */
   instanceName?: () => string;
+  /** 生命周期诊断日志（缺省写 `<root>/diagnostics.jsonl`；单测注入假件） */
+  diagnostics?: MicrosandboxDiagnostics;
   /** 每台实例的状态迁移（设置页广播用） */
   onStatus?: (row: SandboxInstanceRow) => void;
   /** 详细探测（缺省走真探测；单测注入） */
@@ -228,13 +236,31 @@ export class MicrosandboxFarm implements SandboxProvider {
   readonly #registry: SandboxInstanceRegistry;
   readonly #now: () => Date;
   readonly #log: (message: string) => void;
+  readonly #diagnostics: MicrosandboxDiagnostics;
   readonly #entries = new Map<string, InstanceEntry>();
   /** 每会话一把锁：并发 ensure 同一会话只创建一台 */
   readonly #locks = new Map<string, Promise<void>>();
   /** 最近一次 `msb list` 里、Registry 没有的实例名（孤儿行） */
   #orphans: string[] = [];
+  /**
+   * 最近一次 `msb list` 里**此刻真在跑**的名字（受管与孤儿都算）：主状态要反映任意运行实例。
+   * 崩溃重启后受管记录被对账标 orphan、本进程没有内存态，只能靠这个集合知道它还在占内存。
+   */
+  #runningNames = new Set<string>();
   #reconciledAt: number | null = null;
   #started = false;
+  /**
+   * 这一次启动还没做过「首次对账」。
+   *
+   * 首次对账要回答一个进程内部才能回答的问题：Registry 里那些 `creating/starting/stopping`
+   * 记录，是本进程刚写下、还在等的占位（内存里有 entry），还是上一个进程崩在中间留下的幽灵
+   * （内存里没有 entry，msb 里也没有那台）？后者永远等不到人推进它——不收敛的话状态徽标
+   * 永远「启动中…」、行上按钮全灰、还占着一格准入名额（2026-12-13 首期验收 F1）。首次对账
+   * 把它们标 missing；之后的运行期对账仍按「in-flight 占位」跳过（那才是真的在等）。
+   */
+  #firstReconcile = true;
+  /** 最近一次推给设置页的聚合状态（只在真变了时推，见 #notifyAggregate） */
+  #lastPushed: string | null = null;
 
   constructor(deps: MicrosandboxFarmDeps = {}) {
     this.#deps = deps;
@@ -242,6 +268,13 @@ export class MicrosandboxFarm implements SandboxProvider {
     this.#runner = deps.runner ?? createMsbRunner({ msbPath: this.#paths.msb, home: this.#paths.home });
     this.#now = deps.now ?? (() => new Date());
     this.#log = deps.log ?? ((message: string) => console.log(`[msb-farm] ${message}`));
+    this.#diagnostics =
+      deps.diagnostics ??
+      createMicrosandboxDiagnostics({
+        file: join(this.#paths.root, "diagnostics.jsonl"),
+        ...(deps.now === undefined ? {} : { now: deps.now }),
+        log: this.#log,
+      });
     this.#registry =
       deps.registry ??
       new SandboxInstanceRegistry({
@@ -269,7 +302,7 @@ export class MicrosandboxFarm implements SandboxProvider {
     if (report.corrupt !== null) {
       this.#log(`Registry 损坏，已备份到 ${report.corrupt.backupPath}；本轮从空表开始`);
     }
-    await this.reconcile();
+    await this.reconcile({ first: true });
   }
 
   // ── 读 ──────────────────────────────────────────────────────
@@ -332,13 +365,31 @@ export class MicrosandboxFarm implements SandboxProvider {
   }
 
   async stop(): Promise<ComputerUseStopResult> {
-    const record = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
-    if (record === null) return { ok: true };
-    const result = await this.stopInstance(record.instanceId);
-    // 「实例已经不在」对 stop 而言目标状态已满足：不把一条 not-found 甩给设置页的关闭按钮。
-    if (!result.ok && result.code !== "not-found") {
-      return { ok: false, error: cuTexts().msbFarmFailure(result.code, result.facts) };
+    await this.init();
+    // 先把「msb 里现在有哪些」对一遍：崩溃重启后没有内存态，只能靠这一步认出仍在跑的
+    // 受管实例（对账会把它标 orphan，下面按记录逐台 stop 就能 attach 上）。
+    await this.reconcile();
+    /**
+     * PR4-1：设置页的「关闭」是**整组**的关闭——用户点它时要的是「microsandbox 不要再占资源」，
+     * 而不是只停设置页那台 default。逐台调用 `stopInstance`（幂等，保留磁盘与 Registry 记录）；
+     * 一台失败不拦后面的，最后如实报第一个失败。
+     *
+     * 崩溃重启后 `#entries` 为空、记录被对账标 orphan 时同样停得掉：`stopInstance` 会先按
+     * `msb list` attach 上那台（不重建、不克隆）再 stop。
+     *
+     * 孤儿（`msb list` 里有、Registry 里没有）**不停**：那是「还没确认属于我们」的实例，
+     * PR2 的纪律是不替用户动它；它要停可以在实例列表里单独点（停/销毁都按名字落）。
+     */
+    let firstFailure: { code: SandboxInstanceErrorCode; facts: Record<string, string> } | null = null;
+    for (const record of this.#registry.list()) {
+      if (record.state === "missing") continue;
+      const result = await this.stopInstance(record.instanceId);
+      if (!result.ok && result.code !== "not-found" && firstFailure === null) {
+        firstFailure = { code: result.code, facts: result.facts };
+      }
     }
+    // 「实例已经不在」对 stop 而言目标状态已满足：不把一条 not-found 甩给设置页的关闭按钮。
+    if (firstFailure !== null) return { ok: false, error: cuTexts().msbFarmFailure(firstFailure.code, firstFailure.facts) };
     return { ok: true };
   }
 
@@ -353,9 +404,52 @@ export class MicrosandboxFarm implements SandboxProvider {
     return { ok: true };
   }
 
+  /**
+   * 主状态 = **任意一台**实例的状态（PR4-1）。
+   *
+   * 以前只看 default 那台：别的会话自己的微 VM 在跑，设置页却显示「未启动」，用户点「关闭」
+   * 也会以为已经全停了。现在按 running > starting > stopping > error 取一条最「响」的事实；
+   * 都没有才是 off。内存态优先（带真实 startedAt / bridgeVersion），没有内存态时用对账记录
+   * （应用重启后仍在跑的实例，Registry 里标 orphan）。
+   */
   status(): SandboxStatus {
-    const provider = this.defaultProvider();
-    return provider === null ? { state: "off" } : provider.status();
+    const live = [...this.#entries.values()].map((entry) => entry.provider.status());
+    for (const state of ["running", "starting", "stopping", "error"] as const) {
+      const hit = live.find((status) => status.state === state);
+      if (hit !== undefined) return hit;
+    }
+    // 没有内存态可问的那几行（应用重启后留下的记录 / 孤儿）：行状态是上一次对账的结论。
+    // 有内存态的行不能用行状态——记录可能还停在 running，provider 已经 off。
+    const rows = this.#rows().filter((row) => !this.#entries.has(row.instanceId));
+    // 受管的 orphan（崩溃重启后对账的结论）与未受管的孤儿都看 `msb list` 的 Running 事实。
+    const runningRow = rows.find(
+      (row) => row.state === "running" || (row.state === "orphan" && this.#runningNames.has(row.msbName)),
+    );
+    if (runningRow !== undefined) {
+      const startedAt = Date.parse(runningRow.lastActive);
+      return {
+        state: "running",
+        startedAt: Number.isFinite(startedAt) ? startedAt : this.#now().getTime(),
+        bridgeVersion: "",
+        backend: "microsandbox",
+      };
+    }
+    const startingRow = rows.find((row) => row.state === "starting");
+    if (startingRow !== undefined) {
+      const startedAt = Date.parse(startingRow.lastActive);
+      return {
+        state: "starting",
+        startedAt: Number.isFinite(startedAt) ? startedAt : this.#now().getTime(),
+        backend: "microsandbox",
+      };
+    }
+    const stoppingRow = rows.find((row) => row.state === "stopping");
+    if (stoppingRow !== undefined) return { state: "stopping" };
+    const errorRow = rows.find((row) => row.state === "error");
+    if (errorRow !== undefined) {
+      return { state: "error", message: errorRow.error ?? "", backend: "microsandbox" };
+    }
+    return { state: "off" };
   }
 
   desktopKey(sessionId: string): string {
@@ -365,14 +459,59 @@ export class MicrosandboxFarm implements SandboxProvider {
     return this.capabilities.desktopScope === "shared" ? COMPUTER_USE_DESKTOP_KEY : sessionDesktopKey(sessionId);
   }
 
+  /**
+   * 设置页那颗「打开 Viewer」：default 那台在跑就用它；default 缺席或没在跑时回退到
+   * **一台在跑的受管实例**（PR4-1）——用户手上往往只有别的会话那台在跑，此时按钮不该回
+   * 「没有在运行」。
+   *
+   * 崩溃重启后回退的那台在 Registry 里是 orphan、本进程没有内存态：先 `ensure(sessionId)`
+   * 把它 attach 回来（现查的 msb 确认它在跑，走 adopt 分支，不重建、不重跑桌面），再开 Viewer。
+   * msb 里有、Registry 里没有的孤儿**不冒名打开**：它不属于任何会话，用户先 adopt 才能看。
+   */
   async openViewer(): Promise<ComputerUseViewerResult> {
-    const record = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
-    if (record === null) return { ok: false, error: cuTexts().msbViewerNotRunning };
-    return await this.viewer(record.instanceId);
+    await this.init();
+    const preferred = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
+    if (preferred !== null) {
+      const entry = this.#entries.get(preferred.instanceId);
+      if (entry !== undefined && entry.provider.status().state === "running") {
+        return await entry.provider.openViewer();
+      }
+    }
+    const live = this.#firstRunningInstanceId();
+    if (live !== null) return await this.viewer(live);
+    // 没有内存态可问：现查一次 msb，只回退到**此刻真在跑**的受管记录。
+    // 不用上次对账的缓存——那可能是旧的（VM 已被外部停掉），会在一个点击里白白重建一台。
+    const unattached = this.#registry.list().filter((record) => !this.#entries.has(record.instanceId));
+    if (unattached.length === 0) return { ok: false, error: cuTexts().msbViewerNotRunning };
+    const list = await this.#msbList();
+    if (list === null) return { ok: false, error: cuTexts().msbViewerNotRunning };
+    const runningNames = new Set(
+      list.filter((item) => item.status.toLowerCase() === "running").map((item) => item.name),
+    );
+    const orphan = unattached.find(
+      (record) => (record.state === "running" || record.state === "orphan") && runningNames.has(record.msbName),
+    );
+    if (orphan === undefined) return { ok: false, error: cuTexts().msbViewerNotRunning };
+    const attached = await this.ensure(orphan.sessionId);
+    if (!attached.ok) return { ok: false, error: cuTexts().msbFarmFailure(attached.code, attached.facts) };
+    return await this.viewer(orphan.instanceId);
   }
 
+  /**
+   * 设置页那颗「看一眼」（PR4-1 的 screenshot 版）——**它看的是「现在有哪块桌面」，
+   * 不是「default 那台」。
+   *
+   * 原来只取 default 那台的 provider，于是只有 manual 实例（或其它会话那台）在跑时点它
+   * 会回「隔离桌面没有在运行」，明明有一块桌面就在眼前（2026-12-15 打包版验收）。回退规则
+   * 与 openViewer 同一口径，但**不现查 msb**（截图是毫秒级交互，不该为一次看一眼多起一条命令）：
+   *   1. default 那台在跑 → 就是它（用户点启动时建的那台）；
+   *   2. 否则取一台**此刻 running** 的受管实例；多台时按 (createdAt, instanceId) 稳定排序取第一台，
+   *      不依赖 Map / Registry 的迭代顺序——同一状态两次点击要看到同一块桌面；
+   *   3. 一台都不在跑 → 回原来的「隔离桌面没有在运行」。
+   * default 有 provider 但已停时不能直接交给它：它自己会回一句“没在运行”，而别的桌面还在。
+   */
   async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
-    const provider = this.#defaultSandboxProvider();
+    const provider = this.#screenshotTarget();
     if (provider === null) return { ok: false, error: sandboxNotRunningText() };
     return await provider.screenshot(maxWidth);
   }
@@ -441,11 +580,21 @@ export class MicrosandboxFarm implements SandboxProvider {
   }
 
   async stopInstance(instanceId: string): Promise<SandboxInstanceOpResult> {
+    const startedAt = this.#now().getTime();
     await this.init();
     const orphan = this.#orphanName(instanceId);
     if (orphan !== null) {
       const reply = await this.#runner.run(["stop", "--force", orphan], { timeoutMs: 90_000 });
-      if (!reply.ok) return failure("stop-failed", { msbName: orphan, reason: tail(reply) });
+      if (!reply.ok) {
+        this.#diagnose("stop", "failed", {
+          instanceId,
+          msbName: orphan,
+          durationMs: this.#elapsed(startedAt),
+          code: "stop-failed",
+        });
+        return failure("stop-failed", { msbName: orphan, reason: tail(reply) });
+      }
+      this.#diagnose("stop", "ok", { instanceId, msbName: orphan, durationMs: this.#elapsed(startedAt) });
       return { ok: true, row: this.#orphanRow(orphan) };
     }
     const record = this.#registry.get(instanceId);
@@ -458,9 +607,22 @@ export class MicrosandboxFarm implements SandboxProvider {
     const stopped = await entry.provider.stop();
     if (!stopped.ok) {
       await this.#patchRecord(instanceId, { state: "error" });
+      this.#diagnose("stop", "failed", {
+        instanceId,
+        sessionId: record.sessionId,
+        msbName: record.msbName,
+        durationMs: this.#elapsed(startedAt),
+        code: "stop-failed",
+      });
       return failure("stop-failed", { instanceId, reason: stopped.error });
     }
     await this.#patchRecord(instanceId, { state: "stopped", touch: true });
+    this.#diagnose("stop", "ok", {
+      instanceId,
+      sessionId: record.sessionId,
+      msbName: record.msbName,
+      durationMs: this.#elapsed(startedAt),
+    });
     const row = this.#rowOf(instanceId);
     if (row === null) return failure("not-found", { instanceId });
     return { ok: true, row };
@@ -468,54 +630,89 @@ export class MicrosandboxFarm implements SandboxProvider {
 
   /** 重置：销毁旧实例（含磁盘）→ 同一 sessionId/instanceId、新端口从模板重建。 */
   async resetInstance(instanceId: string): Promise<SandboxInstanceOpResult> {
+    const startedAt = this.#now().getTime();
     await this.init();
     const record = this.#registry.get(instanceId);
     if (record === null) return failure("not-found", { instanceId });
+    const trace = { instanceId, sessionId: record.sessionId, msbName: record.msbName };
     const entry = this.#entries.get(instanceId) ?? null;
     if (entry !== null) {
       // 旧实例连同内存态一起销毁（provider 自己按实例名停/删，并关掉 Viewer 代理）。
       const destroyed = await entry.provider.destroy();
       this.#entries.delete(instanceId);
       if (!destroyed.ok) {
+        this.#diagnose("reset", "failed", { ...trace, durationMs: this.#elapsed(startedAt), code: "reset-failed" });
         return failure("reset-failed", { instanceId, stage: "destroy", reason: destroyed.error });
       }
     }
     // 兜底再按名字删一次（重启后没有内存态、或上一轮 destroy 半途失败）：remove 是幂等的。
     const removed = await this.#removeInstance(record.msbName);
-    if (!removed.ok) return failure("reset-failed", { instanceId, stage: "remove", reason: removed.detail });
+    if (!removed.ok) {
+      this.#diagnose("reset", "failed", { ...trace, durationMs: this.#elapsed(startedAt), code: "reset-failed" });
+      return failure("reset-failed", { instanceId, stage: "remove", reason: removed.detail });
+    }
     const ports = await this.#allocatePorts();
-    if (ports === null) return failure("reset-failed", { stage: "ports", reason: "no-free-port" });
+    if (ports === null) {
+      this.#diagnose("reset", "failed", { ...trace, durationMs: this.#elapsed(startedAt), code: "reset-failed" });
+      return failure("reset-failed", { stage: "ports", reason: "no-free-port" });
+    }
     await this.#patchRecord(instanceId, { ...ports, state: "creating", touch: true });
-    return await this.#startRecord(instanceId, "reset-failed");
+    const result = await this.#startRecord(instanceId, "reset-failed");
+    this.#diagnose("reset", result.ok ? "ok" : "failed", {
+      ...trace,
+      durationMs: this.#elapsed(startedAt),
+      ...(result.ok ? {} : { code: result.code }),
+    });
+    return result;
   }
 
   async destroyInstance(instanceId: string): Promise<SandboxInstanceOpResult> {
+    const startedAt = this.#now().getTime();
     await this.init();
     const orphan = this.#orphanName(instanceId);
     if (orphan !== null) {
       const row = this.#orphanRow(orphan);
       const removed = await this.#removeInstance(orphan);
-      if (!removed.ok) return failure("destroy-failed", { msbName: orphan, reason: removed.detail });
+      if (!removed.ok) {
+        this.#diagnose("destroy", "failed", {
+          instanceId,
+          msbName: orphan,
+          durationMs: this.#elapsed(startedAt),
+          code: "destroy-failed",
+        });
+        return failure("destroy-failed", { msbName: orphan, reason: removed.detail });
+      }
       this.#orphans = this.#orphans.filter((name) => name !== orphan);
+      this.#runningNames.delete(orphan);
+      this.#diagnose("destroy", "ok", { instanceId, msbName: orphan, durationMs: this.#elapsed(startedAt) });
       return { ok: true, row };
     }
     const record = this.#registry.get(instanceId);
     if (record === null) return failure("not-found", { instanceId });
+    const trace = { instanceId, sessionId: record.sessionId, msbName: record.msbName };
     const row = this.#rowOf(instanceId) ?? this.#rowFromRecord(record);
     const entry = this.#entries.get(instanceId) ?? null;
     if (entry !== null) {
       const destroyed = await entry.provider.destroy();
       this.#entries.delete(instanceId);
-      if (!destroyed.ok) return failure("destroy-failed", { instanceId, reason: destroyed.error });
+      if (!destroyed.ok) {
+        this.#diagnose("destroy", "failed", { ...trace, durationMs: this.#elapsed(startedAt), code: "destroy-failed" });
+        return failure("destroy-failed", { instanceId, reason: destroyed.error });
+      }
     }
     // 没有内存态（重启后 / 上一轮失败）也要按名字删一次：remove 是幂等的，名字不在就跳过。
     const removed = await this.#removeInstance(record.msbName);
-    if (!removed.ok) return failure("destroy-failed", { instanceId, reason: removed.detail });
+    if (!removed.ok) {
+      this.#diagnose("destroy", "failed", { ...trace, durationMs: this.#elapsed(startedAt), code: "destroy-failed" });
+      return failure("destroy-failed", { instanceId, reason: removed.detail });
+    }
     await this.#registry.remove(instanceId);
+    this.#diagnose("destroy", "ok", { ...trace, durationMs: this.#elapsed(startedAt) });
     return { ok: true, row: { ...row, state: "missing" } };
   }
 
   async adopt(msbName: string): Promise<SandboxInstanceOpResult> {
+    const startedAt = this.#now().getTime();
     await this.init();
     const name = msbName.trim();
     if (name === "") return failure("adopt-failed", { reason: "empty-name" });
@@ -523,15 +720,29 @@ export class MicrosandboxFarm implements SandboxProvider {
     if (managed !== null) {
       // 重启后的受管 orphan 行在 UI 上给的就是「接管」：记录已经在 Registry 里，
       // 不能再回 already-managed 把用户堵死——对已管理的 name 幂等接管（不新建记录、不重复克隆）。
-      return await this.#withLock(`instance:${managed.instanceId}`, async () => await this.#adoptManaged(managed));
+      const result = await this.#withLock(`instance:${managed.instanceId}`, async () => await this.#adoptManaged(managed));
+      this.#diagnose("adopt", result.ok ? "ok" : "failed", {
+        instanceId: managed.instanceId,
+        sessionId: managed.sessionId,
+        msbName: name,
+        durationMs: this.#elapsed(startedAt),
+        ...(result.ok ? {} : { code: result.code }),
+      });
+      return result;
     }
     const inspection = await this.#inspect(name);
-    if (inspection === null) return failure("adopt-failed", { msbName: name, reason: "inspect-failed" });
+    if (inspection === null) {
+      this.#diagnose("adopt", "failed", { msbName: name, durationMs: this.#elapsed(startedAt), code: "adopt-failed" });
+      return failure("adopt-failed", { msbName: name, reason: "inspect-failed" });
+    }
     const ports =
       inspection.bridgePort !== null && inspection.viewerPort !== null
         ? { hostPort: inspection.bridgePort, viewerPort: inspection.viewerPort }
         : await this.#allocatePorts();
-    if (ports === null) return failure("adopt-failed", { msbName: name, reason: "no-free-port" });
+    if (ports === null) {
+      this.#diagnose("adopt", "failed", { msbName: name, durationMs: this.#elapsed(startedAt), code: "adopt-failed" });
+      return failure("adopt-failed", { msbName: name, reason: "no-free-port" });
+    }
     const now = this.#now().toISOString();
     const record: SandboxRegistryRecord = {
       instanceId: this.#newInstanceId(),
@@ -546,10 +757,19 @@ export class MicrosandboxFarm implements SandboxProvider {
     };
     await this.#registry.upsert(record);
     this.#orphans = this.#orphans.filter((item) => item !== name);
+    this.#runningNames.delete(name);
     // 接管：如果它还在跑，start() 先试着重连（不重跑 start-desktop）。
-    return await this.#startRecord(record.instanceId, "adopt-failed", {
+    const result = await this.#startRecord(record.instanceId, "adopt-failed", {
       running: (inspection.status ?? "").toLowerCase() === "running",
     });
+    this.#diagnose("adopt", result.ok ? "ok" : "failed", {
+      instanceId: record.instanceId,
+      sessionId: record.sessionId,
+      msbName: name,
+      durationMs: this.#elapsed(startedAt),
+      ...(result.ok ? {} : { code: result.code }),
+    });
+    return result;
   }
 
   async viewer(instanceId: string): Promise<ComputerUseViewerResult> {
@@ -569,32 +789,67 @@ export class MicrosandboxFarm implements SandboxProvider {
    * 只改**记录的状态**，不删任何东西：有内存态时尊重 provider 的状态机；没有内存态
    * （应用重启）时，msb 里在跑的标 orphan（等 adopt 或下一次 ensure 自动接管），
    * 不在的标 missing。msb 自己的调用失败时什么都不改——不拿「读不到」当「没有」。
+   *
+   * `first` = 这是本进程的首次对账（`init()`）：此时「没有内存态 + msb 里也没有」的
+   * `creating/starting/stopping` 记录一定是上一个进程崩在中间留下的幽灵，标 missing；
+   * 运行期对账（`first` 为假）才把它们当 in-flight 占位跳过。
    */
-  async reconcile(): Promise<void> {
+  async reconcile(options: { first?: boolean } = {}): Promise<void> {
     await this.init();
     const list = await this.#msbList();
     if (list === null) {
       this.#log("`msb list` 失败：本轮不对账（不把读不到当成没有）");
       return;
     }
+    const first = options.first === true && this.#firstReconcile;
     const live = new Map(list.map((item) => [item.name, item]));
+    let changed = false;
     for (const record of this.#registry.list()) {
       if (this.#entries.has(record.instanceId)) continue;
       const info = live.get(record.msbName);
       if (info === undefined) {
-        // 正在创建 / 启动 / 停止的记录没有内存态时**不要**标 missing：那是这一轮还没落地的
-        // in-flight 实例（创建与登记 provider 之间有一小段 await），不是「丢了的实例」。
-        if (record.state === "creating" || record.state === "starting" || record.state === "stopping") continue;
-        if (record.state !== "missing") await this.#patchRecord(record.instanceId, { state: "missing" });
+        // 状态未落地的记录分两种，必须靠「本进程有没有 entry」区分：
+        //   - 运行期对账：本进程刚写下、provider 还没登记完的占位（有一小段 await），跳过；
+        //   - 首次对账：上一个进程崩在中间留下的幽灵，永远等不到人推进，收敛成 missing。
+        const pending = record.state === "creating" || record.state === "starting" || record.state === "stopping";
+        if (pending && !first) continue;
+        if (record.state !== "missing") {
+          await this.#patchRecord(record.instanceId, { state: "missing" });
+          changed = true;
+          if (pending) {
+            this.#log(`${record.msbName} 停在 ${record.state} 且 msb 里没有它：这是上一个进程留下的记录，标 missing`);
+          }
+        }
         continue;
       }
       const next: SandboxInstanceState =
         info.status.toLowerCase() === "running" ? "orphan" : "stopped";
-      if (record.state !== next) await this.#patchRecord(record.instanceId, { state: next });
+      if (record.state !== next) {
+        await this.#patchRecord(record.instanceId, { state: next });
+        changed = true;
+      }
     }
     const managed = new Set(this.#registry.list().map((record) => record.msbName));
-    this.#orphans = list.map((item) => item.name).filter((name) => !managed.has(name));
+    const nextOrphans = list.map((item) => item.name).filter((name) => !managed.has(name));
+    // 新出现的孤儿记一条诊断（每次 reconcile 都记会把日志冲满；只在集合变化时记）。
+    const previous = new Set(this.#orphans);
+    for (const name of nextOrphans) {
+      if (previous.has(name)) continue;
+      this.#diagnose("orphan", "observed", { instanceId: `${ORPHAN_PREFIX}${name}`, msbName: name });
+    }
+    this.#orphans = nextOrphans;
+    // 「现在是否在跑」也逐轮刷新（受管 + 孤儿）：崩溃重启后受管记录被标 orphan，
+    // 主状态必须据此报 running，否则一台仍占内存的实例会被显示成「未启动」（PR4-1）。
+    this.#runningNames = new Set(
+      list.filter((item) => item.status.toLowerCase() === "running").map((item) => item.name),
+    );
     this.#reconciledAt = this.#now().getTime();
+    // 首次对账跑完：之后的对账一律按「运行期」口径（in-flight 占位不能判死）。
+    if (this.#firstReconcile) this.#firstReconcile = false;
+    // 对账改的是记录、不是 provider 的状态机，所以这条路径上原来一条推送也没有：
+    // 应用重启后主徽标要等下一次 5s 轮询才翻成「运行中」（首期验收 F4）。这里补一次
+    // ——无论是「记录被改了」还是「在跑的名字变了」，聚合状态都可能变。
+    if (changed || first) this.#notifyAggregate();
   }
 
   /** 应用退出：停掉本进程起过的实例（保留磁盘），不删任何记录。 */
@@ -602,6 +857,8 @@ export class MicrosandboxFarm implements SandboxProvider {
     for (const entry of this.#entries.values()) {
       await Promise.resolve(entry.provider.dispose()).catch(() => undefined);
     }
+    // 退出前把诊断队列排空：否则最后一条 create/error 可能还在内存里。
+    await this.#diagnostics.flush();
   }
 
   // ── internals ───────────────────────────────────────────────
@@ -612,9 +869,68 @@ export class MicrosandboxFarm implements SandboxProvider {
     return this.#entries.get(record.instanceId)?.sandbox ?? null;
   }
 
+  /**
+   * 「看一眼」要拍哪一台：default 在跑就它，否则一台在跑的受管实例（稳定排序）。
+   * 排序键用记录里的 createdAt + instanceId：两者都由 Registry 落盘，跨进程重启后也不变；
+   * 不用 Map 的插入顺序（那只是本进程 attach 的先后，换个入口就变）。
+   */
+  #screenshotTarget(): SandboxProvider | null {
+    const running = (entry: InstanceEntry): boolean =>
+      entry.sandbox !== null && entry.provider.status().state === "running";
+    const preferred = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
+    if (preferred !== null) {
+      const entry = this.#entries.get(preferred.instanceId);
+      if (entry !== undefined && running(entry)) return entry.sandbox;
+    }
+    const candidates = [...this.#entries.values()].filter(running);
+    candidates.sort((left, right) => {
+      const byCreated = left.record.createdAt.localeCompare(right.record.createdAt);
+      return byCreated !== 0 ? byCreated : left.record.instanceId.localeCompare(right.record.instanceId);
+    });
+    return candidates[0]?.sandbox ?? null;
+  }
+
+  /** 本进程已 attach、且状态为 running 的第一台实例（Viewer 的回退目标） */
+  #firstRunningInstanceId(): string | null {
+    for (const [instanceId, entry] of this.#entries) {
+      if (entry.provider.status().state === "running") return instanceId;
+    }
+    return null;
+  }
+
+  /** 记一条生命周期诊断（字段白名单在 microsandbox-diagnostics.ts；这里只传事实） */
+  #diagnose(
+    action: MicrosandboxDiagnosticAction,
+    result: MicrosandboxDiagnosticResult,
+    fields: { instanceId?: string; sessionId?: string; msbName?: string; durationMs?: number; code?: string },
+  ): void {
+    const event: Parameters<MicrosandboxDiagnostics["record"]>[0] = {
+      timestamp: this.#now().toISOString(),
+      action,
+      result,
+      ...fields,
+    };
+    this.#diagnostics.record(event);
+  }
+
+  #elapsed(since: number): number {
+    return Math.max(0, this.#now().getTime() - since);
+  }
+
   async #ensureLocked(sessionId: string): Promise<SandboxInstanceOpResult> {
+    const startedAt = this.#now().getTime();
     const existing = this.#registry.findBySession(sessionId);
-    if (existing !== null) return await this.#reuseOrRebuild(existing);
+    if (existing !== null) {
+      const result = await this.#reuseOrRebuild(existing);
+      this.#diagnose("start", result.ok ? "ok" : "failed", {
+        instanceId: existing.instanceId,
+        sessionId,
+        msbName: existing.msbName,
+        durationMs: this.#elapsed(startedAt),
+        ...(result.ok ? {} : { code: result.code }),
+      });
+      return result;
+    }
 
     /**
      * 新会话：准入判定、端口分配、写 creating 占位放进**一把全局锁**（PR2-4）。
@@ -647,11 +963,28 @@ export class MicrosandboxFarm implements SandboxProvider {
       return { kind: "created" as const, record };
     });
 
-    if (reserved.kind === "refused") return failure(reserved.admission.code, admissionFacts(reserved.admission));
-    if (reserved.kind === "no-port") return failure("start-failed", { reason: "no-free-port" });
+    if (reserved.kind === "refused") {
+      this.#diagnose("create", "failed", {
+        sessionId,
+        durationMs: this.#elapsed(startedAt),
+        code: reserved.admission.code,
+      });
+      return failure(reserved.admission.code, admissionFacts(reserved.admission));
+    }
+    if (reserved.kind === "no-port") {
+      this.#diagnose("create", "failed", { sessionId, durationMs: this.#elapsed(startedAt), code: "start-failed" });
+      return failure("start-failed", { reason: "no-free-port" });
+    }
     if (reserved.kind === "existing") return await this.#reuseOrRebuild(reserved.record);
 
     const result = await this.#startRecord(reserved.record.instanceId, "start-failed");
+    this.#diagnose("create", result.ok ? "ok" : "failed", {
+      instanceId: reserved.record.instanceId,
+      sessionId,
+      msbName: reserved.record.msbName,
+      durationMs: this.#elapsed(startedAt),
+      ...(result.ok ? {} : { code: result.code }),
+    });
     if (!result.ok) {
       // 新分配的占位启动失败就释放，别让它一直占着上限（PR2-4「失败后释放」）。
       // 既有会话不走这里：它的失败留 error，下一次 ensure 复用同一条记录重试。
@@ -683,6 +1016,7 @@ export class MicrosandboxFarm implements SandboxProvider {
       return failure("adopt-failed", { msbName: record.msbName, reason: "instance-missing" });
     }
     this.#orphans = this.#orphans.filter((item) => item !== record.msbName);
+    this.#runningNames.delete(record.msbName);
     return await this.#startEntry(entry, "adopt-failed");
   }
 
@@ -717,9 +1051,17 @@ export class MicrosandboxFarm implements SandboxProvider {
       return { ok: true, row };
     }
     await this.#patchRecord(instanceId, { state: "starting", touch: true });
+    const startAt = this.#now().getTime();
     const started = await entry.provider.start();
     if (!started.ok) {
       await this.#patchRecord(instanceId, { state: "error" });
+      this.#diagnose("error", "failed", {
+        instanceId,
+        sessionId: entry.record.sessionId,
+        msbName: entry.record.msbName,
+        durationMs: this.#elapsed(startAt),
+        code: failureCode,
+      });
       const row = this.#rowOf(instanceId);
       if (row !== null) this.#deps.onStatus?.(row);
       return failure(failureCode, { instanceId, reason: started.error });
@@ -821,8 +1163,36 @@ export class MicrosandboxFarm implements SandboxProvider {
       // 推送路径不阻塞状态机；落盘失败只记日志（内存态仍正确）。
       void this.#patchRecord(instanceId, { state: mapped, touch: mapped === "running" }).catch(() => undefined);
     }
+    if (mapped === "error") {
+      // 不是由某次 start/stop 触发、而是 provider 自己掉进 error（桥崩 / 内核退）：单独记一条。
+      const record = this.#registry.get(instanceId);
+      this.#diagnose("error", "failed", {
+        instanceId,
+        ...(record === null ? {} : { sessionId: record.sessionId, msbName: record.msbName }),
+        code: "provider-error",
+      });
+    }
     const row = this.#rowOf(instanceId);
-    if (row !== null) this.#deps.onStatus?.(row);
+    if (row !== null) {
+      this.#lastPushed = aggregateKey(this.status());
+      this.#deps.onStatus?.(row);
+    }
+  }
+
+  /**
+   * 聚合状态变了才推一次。**对账路径原来一条推送也没有**：它改的是 Registry 记录而不是
+   * provider 的状态机，所以应用重启后的主徽标要等下一次 5s 轮询才翻成「运行中」（首期
+   * 验收 F4）。这里补一次：无论是「记录被改了」还是「在跑的名字变了」，设置页都能立刻
+   * 反映。`onStatus` 只要一行做形状，消费方（runtime）收到后自己读 `status()`。
+   */
+  #notifyAggregate(): void {
+    const key = aggregateKey(this.status());
+    if (key === this.#lastPushed) return;
+    const rows = this.#rows();
+    const row = rows[0];
+    if (row === undefined) return;
+    this.#lastPushed = key;
+    this.#deps.onStatus?.(row);
   }
 
   #rows(): SandboxInstanceRow[] {
@@ -961,6 +1331,13 @@ function randomHex(bytes: number): string {
 
 function failure(code: SandboxInstanceErrorCode, facts: Record<string, string>): SandboxInstanceOpResult {
   return { ok: false, code, facts };
+}
+
+/** 聚合状态的比较键（只拿会改徽标的字段：状态 + 起始时刻） */
+function aggregateKey(status: SandboxStatus): string {
+  return status.state === "running" || status.state === "starting"
+    ? `${status.state}|${status.startedAt}`
+    : status.state;
 }
 
 /** 会话路由失败（shape 与实例操作失败一致，但只用于 providerForSession） */

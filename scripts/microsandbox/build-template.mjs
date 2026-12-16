@@ -23,6 +23,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { hashGuestFiles, listGuestFiles, parseBridgeVersion, REQUIRED_GUEST_FILES } from "./guest-payload.mjs";
 
 const REQUIRED_PACKAGES = [
   "xvfb",
@@ -237,6 +238,35 @@ async function stopDesktop(name) {
   await msbRun(["exec", name, "--", "/bin/sh", "-c", "/opt/orbita/stop-desktop.sh"], 60_000).catch(() => undefined);
 }
 
+/**
+ * 拷进 guest 之后再算一遍摘要：manifest 记的必须是**模板里真实躺着的那几个文件**，
+ * 不能只是源文件的哈希（拷贝失败、改名、拷了旧文件都要在这里炸掉）。
+ */
+async function verifyGuestDigests(name, files, expected) {
+  const reply = await msbRun(
+    ["exec", name, "--", "/bin/sh", "-c", `cd /opt/orbita && sha256sum ${files.join(" ")}`],
+    30_000,
+  );
+  const actual = {};
+  for (const line of reply.stdout.split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64})\s+\*?(.+)$/.exec(line.trim());
+    if (match !== null) actual[match[2].trim()] = `sha256:${match[1]}`;
+  }
+  for (const file of files) {
+    if (actual[file] !== expected[file]) {
+      throw new Error(`模板里的 ${file} 摘要不符：guest=${actual[file] ?? "缺失"}，源=${expected[file]}`);
+    }
+  }
+}
+
+/** 实例里自报的桥版本必须就是这份源码的版本，否则 manifest 记的哈希描述不到真正在跑的东西 */
+function assertBridgeVersion(health, expected) {
+  const reported = health.health.bridge;
+  if (typeof reported === "string" && reported !== expected) {
+    throw new Error(`桥自报 ${reported}，但 guest/bridge.py 是 ${expected}：实例里跑的不是这份源码`);
+  }
+}
+
 async function healthCheck(port, token) {
   const health = await waitHealth(port);
   const shot = await request("GET", port, "/screenshot", undefined, token);
@@ -336,6 +366,8 @@ async function main() {
   let buildCreated = false;
   let healthCreated = false;
   let health = null;
+  /** 写进 manifest 的 `guest` 段：{ bridgeVersion, files: { 名字: "sha256:…" } } */
+  let guestPayload = null;
   let failure = null;
   try {
     const versionOut = await msbRun(["--version"], 15_000);
@@ -362,25 +394,28 @@ async function main() {
     log("apt-get install packages ...");
     await msbRun(["exec", buildName, "--", "/bin/sh", "/tmp/orbita-setup.sh"], 1_800_000);
 
-    log("copy guest bridge ...");
+    log("copy guest payload ...");
     const guestDir = path.join(import.meta.dirname, "guest");
-    // 遍历 guest/ 下的脚本与桥：不再写死清单（2026-12-13 曾漏拷 x-display.sh，模板里的
-    // start-desktop.sh source 不到它而恢复失败）。新增文件只要放进 `scripts/microsandbox/guest/`
-    // 就会被拷进来；清单守卫测试 `scripts/microsandbox-build-template.test.mjs` 盯住这一点。
-    const guestFiles = fs
-      .readdirSync(guestDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && /\.(sh|py)$/.test(entry.name))
-      .map((entry) => entry.name)
-      .sort();
+    // 清单规则只有一份（`guest-payload.mjs`）：遍历 guest/，不写死（2026-12-13 写死清单漏了
+    // x-display.sh，模板里的 start-desktop.sh source 不到它而恢复失败）。新增 .sh/.py 自动纳入。
+    const guestFiles = listGuestFiles(guestDir);
     if (guestFiles.length === 0) throw new Error(`guest 目录里没有可拷贝的脚本：${guestDir}`);
+    const missingGuest = REQUIRED_GUEST_FILES.filter((name) => !guestFiles.includes(name));
+    if (missingGuest.length > 0) throw new Error(`guest/ 缺必需文件：${missingGuest.join(", ")}（模板不可用）`);
+    const guestBridgeVersion = parseBridgeVersion(fs.readFileSync(path.join(guestDir, "bridge.py"), "utf8"));
+    if (guestBridgeVersion === null) throw new Error("guest/bridge.py 里读不到 BRIDGE_VERSION：manifest 无法记录桥版本");
+    guestPayload = { bridgeVersion: guestBridgeVersion, files: await hashGuestFiles(guestDir, guestFiles) };
     for (const file of guestFiles) {
       await copyToGuest(buildName, path.join(guestDir, file), `/opt/orbita/${file}`);
     }
     await msbRun(["exec", buildName, "--", "/bin/sh", "-c", "chmod +x /opt/orbita/*.sh"], 30_000);
+    log("verify guest payload digests ...");
+    await verifyGuestDigests(buildName, guestFiles, guestPayload.files);
 
     log("build sandbox health check ...");
     await startDesktop(buildName);
     health = await fullHealthCheck(bridgePort, await readBridgeToken(buildName));
+    assertBridgeVersion(health, guestPayload.bridgeVersion);
     log(`health ok: mean=${health.shot.mean_luma} ratio=${health.shot.nonblack_ratio}`);
 
     const packageList = (await msbRun(["exec", buildName, "--", "cat", "/opt/orbita/packages.txt"], 30_000)
@@ -402,6 +437,7 @@ async function main() {
     healthCreated = true;
     await startDesktop(healthName);
     health = await fullHealthCheck(bridgePort, await readBridgeToken(healthName));
+    assertBridgeVersion(health, guestPayload.bridgeVersion);
     await stopDesktop(healthName);
     await msbRun(["remove", "--force", healthName], 120_000);
     healthCreated = false;
@@ -413,7 +449,10 @@ async function main() {
       baseImage: image,
       baseDigest: digest,
       packages: packageList,
-      bridgeVersion: health.health.bridge ?? "unknown",
+      bridgeVersion: guestPayload.bridgeVersion,
+      // guest 载荷：桥版本 + 每个文件的 SHA-256。发布校验（verify-components）拿它与仓库
+      // guest/ 的现状比对——旧模板（没有这一段）或摘要不符一律拦下。
+      guest: guestPayload,
       msbVersion: version,
       msbSha256: await sha256(msb),
       libkrunfwSha256: await sha256(path.join(path.dirname(msb), "libkrunfw.dll")),
@@ -439,7 +478,8 @@ async function main() {
         baseImage: image,
         baseDigest: "unknown",
         packages: REQUIRED_PACKAGES,
-        bridgeVersion: health.health?.bridge ?? "unknown",
+        bridgeVersion: health.health?.bridge ?? guestPayload?.bridgeVersion ?? "unknown",
+        ...(guestPayload === null ? {} : { guest: guestPayload }),
         msbVersion: "unknown",
         msbSha256: await sha256(msb).catch(() => ""),
         libkrunfwSha256: await sha256(path.join(path.dirname(msb), "libkrunfw.dll")).catch(() => ""),

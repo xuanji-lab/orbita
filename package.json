@@ -11,6 +11,7 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "build:bridge": "node guest-bridge/build.mjs",
+    "microsandbox:verify": "node scripts/microsandbox/verify-components.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node --test --experimental-test-module-mocks \"src/**/*.test.ts\" \"scripts/*.test.mjs\" \"guest-bridge/*.test.mjs\"",
     "ui:smoke": "bun scripts/ui-smoke.mjs",

@@ -1224,6 +1224,7 @@ export const en = {
     microsandboxReady: "Template, msb and WHP checks all passed.",
     microsandboxNotProbed: "No probe result yet; starting checks again.",
     microsandboxProbing: "Checking the microVM environment…",
+    microsandboxReprobe: "Check again",
     microsandboxViewer: "Open viewer",
     microsandboxViewerFailed: "Could not open the viewer: ",
     // ── Per-session instance list (PR2) ─────────────────────
@@ -1234,6 +1235,7 @@ export const en = {
     instancesRefresh: "Refresh",
     instancesNew: "New instance",
     instancesBusy: "Working…",
+    instancesBlocked: "microVM readiness has not passed (see microVM readiness above): fix those items before creating an instance.",
     instanceSessionAdopted: (msbName: string) => `Adopted from ${msbName}`,
     instancePorts: (bridge: number, viewer: number) => `Bridge port ${bridge} · Viewer port ${viewer}`,
     instancePortsUnknown: "Ports unknown (they are read when adopted)",
@@ -1275,7 +1277,7 @@ export const en = {
       "feature-disabled": "The microsandbox backend is not enabled (ORBITA_CU_MICROSANDBOX).",
       "unsupported-platform": "This platform is not Windows.",
       "whp-unavailable": "Windows Hypervisor Platform is not enabled (Settings › Turn Windows features on or off).",
-      "whp-unknown": "Could not read the WHP state (the command failed or timed out).",
+      "whp-unknown": "Could not read the WHP state (the command failed or timed out). Press Check again; on a loaded machine this is usually one slow query.",
       "msb-missing": "No usable msb.exe was found.",
       "libkrunfw-missing": "libkrunfw.dll is missing next to msb.exe.",
       "msb-version-mismatch": "The msb version does not match the template manifest.",
@@ -1334,7 +1336,7 @@ export const en = {
     sandboxStateInfo:
       "Starting waits for the sandbox to register itself (up to three minutes; the first start prepares the base image and takes noticeably longer — if it times out, just retry); stopping closes it and discards everything inside. After an error, Start retries and Stop resets.",
     sandboxStateInfoMicrosandbox:
-      "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); stopping only stops the instance and keeps its disk, so the next start reuses it. After an error, Start retries and Stop resets.",
+      "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); this state reflects any instance that is running. Stop stops every instance at once — it only stops them and keeps their disks, so the next start reuses them. After an error, Start retries.",
     states: {
       off: "Off",
       starting: "Starting…",
@@ -1345,11 +1347,13 @@ export const en = {
     // Stopping is a wrap-up, not a failure: the guest shuts itself down and the VM goes away
     // (19s+ in real testing; closing right after start also waits for the sandbox to log in).
     stoppingNote: "Wrapping up: up to 1–2 minutes. The sandbox is destroyed, its window closes by itself — no need to press Stop again.",
-    stoppingNoteMicrosandbox: "Stopping this microVM: the disk is kept, so the next start picks up where it left off.",
+    stoppingNoteMicrosandbox:
+      "Stopping the microVMs this app manages: each disk is kept, so the next start picks up where it left off (unadopted orphans in the list are left alone — they are not confirmed ours).",
     start: "Start",
     stop: "Stop",
     stopConfirm: "Close the sandbox?",
-    stopConfirmMicrosandbox: "Stop this microVM? The disk is kept, so the next start continues from here.",
+    stopConfirmMicrosandbox:
+      "Stop every microVM this app manages? Each keeps its disk, so the next start continues from here; unadopted orphans in the list are not included.",
     stopConfirmAction: "Stop anyway",
     leaseRow: "Desktop in use",
     leaseRowInfo:

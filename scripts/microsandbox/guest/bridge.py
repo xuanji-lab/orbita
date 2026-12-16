@@ -2,11 +2,11 @@
 """Orbita Linux guest bridge（PR1 最小实现，stdlib only）。
 
 端点（除 /health 外全部要求 `Authorization: Bearer <token>`）：
-  GET  /health                  只公开 bridge 版本 + X 显示是否可用（不泄漏桌面/路径/能力细节）
-  GET  /screenshot              PNG + 亮度统计（maim）
-  POST /input                   点击 / 双击 / 拖拽 / 滚动 / 按键 / 文字（xdotool）
-  GET  /clipboard               读剪贴板（xclip）
-  POST /clipboard {text,restore} 写剪贴板，可选写回旧值
+  GET  /health                  只回 `{ok, bridge}`（不泄漏桌面/路径/能力细节/服务端 banner）
+  GET  /screenshot[?maxWidth=N] PNG + 亮度统计（maim；maxWidth 在 guest 里等比缩小）
+  POST /input                   点击 / 双击 / 拖拽 / 滚动 / 按键 / 文字（含非 ASCII 时走剪贴板粘贴）
+  GET  /clipboard               读剪贴板（xclip，超过 CLIPBOARD_MAX_CHARS 时如实标 truncated）
+  POST /clipboard {text,restore} 写剪贴板，可选写回旧值；超过上限明确拒绝，不静默截断
   GET  /windows                 窗口列表（结构化）
   GET  /browser/targets         Chromium CDP target 列表
   POST /browser/act             navigate / insertText / click / key / screenshot / eval
@@ -36,26 +36,32 @@ import time
 import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, unquote
+from urllib.parse import urlparse, unquote, parse_qsl
 
 DISPLAY = os.environ.get("DISPLAY") or ":99"
 SESSION_ROOT = os.environ.get("ORBITA_SESSION_ROOT", "/workspace/session")
 CDP_PORT = int(os.environ.get("ORBITA_CDP_PORT", "9222"))
-BRIDGE_VERSION = "0.3.0-p1"
+BRIDGE_VERSION = "0.3.1-p1"
 os.environ["DISPLAY"] = DISPLAY
+
+# 剪贴板/输入文本的上限：超过就明确拒绝，不静默截断（旧实现 `run()` 把 stdout 截到 8000，
+# 回读崩掉一半内容，POST 还会把一次成功的写入报成失败）。
+CLIPBOARD_MAX_CHARS = 200_000
+# 剪贴板粘贴后等目标应用真正取走内容的时间（再恢复旧剪贴板，见 paste_text）
+PASTE_RESTORE_BASE_S = 0.8
 
 BROWSERS = {}
 BROWSER_LOCK = threading.Lock()
 TOKEN_FILE = os.environ.get("ORBITA_BRIDGE_TOKEN_FILE", "/tmp/orbita-run/bridge.token")
 
 
-def run(cmd, timeout=20, input_bytes=None):
+def run(cmd, timeout=20, input_bytes=None, stdout_limit=8000):
     t0 = time.time()
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout, input=input_bytes)
         return {
             "rc": p.returncode,
-            "stdout": p.stdout.decode("utf-8", "replace")[:8000],
+            "stdout": p.stdout.decode("utf-8", "replace")[:stdout_limit],
             "stderr": p.stderr.decode("utf-8", "replace")[:4000],
             "ms": int((time.time() - t0) * 1000),
         }
@@ -89,7 +95,12 @@ def display_probe():
     return {"ok": True, "tool": None, "unverified": True}
 
 
-def png_stats(path):
+def read_png(path):
+    """解出 8-bit 非隔行 PNG：(width, height, channels, rows)。
+
+    只支持光栅灰度 / RGB / 灰度+alpha / RGBA（maim 与 Chromium 出的都是这几种）；
+    调色板或 16-bit 直接抛 ValueError，由调用方决定退化成「不缩放」。
+    """
     with open(path, "rb") as f:
         data = f.read()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -116,7 +127,7 @@ def png_stats(path):
     nch = {0: 1, 2: 3, 4: 2, 6: 4}[colortype]
     stride = w * nch
     prev = bytearray(stride)
-    vals = []
+    rows = []
     p = 0
     for _y in range(h):
         ft = raw[p]
@@ -142,6 +153,15 @@ def png_stats(path):
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 0xFF
         prev = line
+        rows.append(line)
+    return w, h, nch, rows
+
+
+def png_stats(path):
+    w, h, nch, rows = read_png(path)
+    stride = w * nch
+    vals = []
+    for line in rows:
         for i in range(0, stride, nch * 4):
             if nch >= 3:
                 lum = (line[i] * 299 + line[i + 1] * 587 + line[i + 2] * 114) // 1000
@@ -150,6 +170,49 @@ def png_stats(path):
             vals.append(lum)
     n = max(1, len(vals))
     return w, h, round(sum(vals) / n, 2), round(sum(1 for v in vals if v > 8) / n, 4)
+
+
+def write_png(path, w, h, nch, rows):
+    """写回 8-bit PNG（filter 0，逐行 zlib）。只给 `png_downscale` 用。"""
+    colortype = {1: 0, 2: 4, 3: 2, 4: 6}[nch]
+    raw = bytearray()
+    for row in rows:
+        raw.append(0)
+        raw += row
+
+    def chunk(typ, body):
+        return (struct.pack(">I", len(body)) + typ + body +
+                struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, colortype, 0, 0, 0)
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def png_downscale(path, max_width):
+    """把 PNG 等比缩到 `max_width`（最近邻）。
+
+    为什么在 guest 里做：宿主没有图像库（不引新依赖），guest 里也没有 ImageMagick；
+    纯 python 逐像素采样一张 1280×800 约 0.5 s，只在模型显式要小图时发生。
+    返回 (宽, 高)；不需要缩放 / 格式不支持时返回原尺寸。
+    """
+    w, h, nch, rows = read_png(path)
+    if max_width is None or max_width <= 0 or w <= max_width:
+        return w, h
+    nw = int(max_width)
+    nh = max(1, int(round(h * nw / float(w))))
+    xs = [min(w - 1, int(x * w / nw)) * nch for x in range(nw)]
+    scaled = []
+    for y in range(nh):
+        src = rows[min(h - 1, int(y * h / nh))]
+        line = bytearray(nw * nch)
+        for x, off in enumerate(xs):
+            line[x * nch:(x + 1) * nch] = src[off:off + nch]
+        scaled.append(line)
+    write_png(path, nw, nh, nch, scaled)
+    return nw, nh
 
 
 # ---------- minimal websocket client (CDP) ----------
@@ -303,11 +366,56 @@ def cdp_targets(port=None):
         return json.loads(r.read().decode())
 
 
-def page_target(port=None):
-    for t in cdp_targets(port):
-        if t.get("type") == "page":
-            return t
-    raise RuntimeError("no page target")
+def page_targets(port=None):
+    return [t for t in cdp_targets(port) if t.get("type") == "page"]
+
+
+# 会话的「当前标签页」。`/json/list` 的**顺序会变**、也没有 focus 字段（验收报告 F3）：
+# 旧实现每次命令都拿列表第一个 page，多标签时会把 upload / extract 打到另一个标签上。
+# 这里按「显式 switch 记住的 target id → 页面自报 visible 的那个 → 列表第一个」取。
+ACTIVE_TARGETS = {}
+ACTIVE_LOCK = threading.Lock()
+# 每个会话见过哪些 target、按什么顺序（`/json/list` 的顺序会变，模型按 index 切换时不稳）。
+TAB_ORDER = {}
+
+
+def ordered_targets(session, targets):
+    """按「本会话第一次见到」的顺序排列 target：已存在的标签索引不因列表重排而变。"""
+    ids = [t.get("id") for t in targets]
+    with ACTIVE_LOCK:
+        order = TAB_ORDER.setdefault(session, [])
+        order[:] = [item for item in order if item in ids]
+        for item in ids:
+            if item not in order:
+                order.append(item)
+        ranked = list(order)
+    return sorted(targets, key=lambda t: ranked.index(t.get("id")) if t.get("id") in ranked else len(ranked))
+
+
+def remember_active(session, target_id):
+    if not isinstance(target_id, str) or target_id == "":
+        return
+    with ACTIVE_LOCK:
+        ACTIVE_TARGETS[session] = target_id
+
+
+def tracked_active(session):
+    with ACTIVE_LOCK:
+        return ACTIVE_TARGETS.get(session)
+
+
+def visible_target(targets):
+    """哪个 page target 现在是可见的（后台标签 document.visibilityState = hidden）。"""
+    for t in targets:
+        ws = t.get("webSocketDebuggerUrl")
+        if not isinstance(ws, str) or ws == "":
+            continue
+        try:
+            if js_eval(ws, "document.visibilityState") == "visible":
+                return t
+        except Exception:
+            continue
+    return None
 
 
 def browser_ws(port=None):
@@ -407,9 +515,24 @@ def browser_entry(session):
     return entry
 
 
-def page_ws(session):
+def resolve_target(session):
+    """这个会话当前该操作哪个 page target（并把它记下来给后续命令用）。"""
     entry = browser_entry(session)
-    target = page_target(entry["port"])
+    targets = page_targets(entry["port"])
+    if not targets:
+        raise RuntimeError("no page target")
+    tracked = tracked_active(session)
+    if tracked is not None:
+        for t in targets:
+            if t.get("id") == tracked:
+                return entry, t
+    target = visible_target(targets) or targets[0]
+    remember_active(session, target.get("id"))
+    return entry, target
+
+
+def page_ws(session):
+    entry, target = resolve_target(session)
     return entry, target, target.get("webSocketDebuggerUrl")
 
 
@@ -453,12 +576,20 @@ OBSERVE_JS = r"""
   const items = els.map((e) => {
     const r = e.getBoundingClientRect();
     const editable = e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.tagName === 'SELECT' || e.isContentEditable;
-    let text = (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.innerText || e.value || '').trim();
+    const type = (e.type || '').toLowerCase();
+    const ac = (e.getAttribute('autocomplete') || '').toLowerCase();
+    // 密码框 / 一次性验证码的值一律不读（验收报告 medium：observe 曾把密码回显给模型）。
+    const sensitive = type === 'password' || ac.includes('one-time-code');
+    const label = sensitive
+      ? (e.getAttribute('aria-label') || e.getAttribute('placeholder') || '')
+      : (e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.innerText || e.value || '');
+    let text = label.trim();
     if (text.length > 80) text = text.slice(0, 80);
     return {
       selector: '[data-orbita-ref="' + e.getAttribute('data-orbita-ref') + '"]',
       tag: e.tagName.toLowerCase() + (e.type ? '[' + e.type + ']' : ''),
       text: text,
+      sensitive: sensitive,
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
       role: (e.getAttribute('role') || '').toLowerCase(),
@@ -493,8 +624,16 @@ def cdp_click(session, fields):
         if (!e) return null;
         e.scrollIntoView({block: 'center', inline: 'center'});
         const r = e.getBoundingClientRect();
+        const type = (e.type || '').toLowerCase();
+        const ac = (e.getAttribute('autocomplete') || '').toLowerCase();
+        // 密码框 / 一次性验证码：只取可让人认出来的标签，绝不读 value（旧版把 value 原样回给模型）。
+        const sensitive = type === 'password' || ac.includes('one-time-code');
+        const label = sensitive
+          ? (e.getAttribute('aria-label') || e.getAttribute('placeholder') || '')
+          : (e.innerText || e.value || '');
         return {x: Math.round(r.left + r.width/2), y: Math.round(r.top + r.height/2),
-                tag: e.tagName.toLowerCase(), text: (e.innerText || e.value || '').trim().slice(0, 80),
+                tag: e.tagName.toLowerCase() + (e.type ? '[' + type + ']' : ''),
+                text: label.trim().slice(0, 80), sensitive: sensitive,
                 url: location.href};
       })()
     """ % json.dumps(selector))
@@ -517,16 +656,27 @@ def cdp_type(session, fields):
       (() => {
         const e = document.querySelector(%s);
         if (!e) return null;
+        const type = (e.type || '').toLowerCase();
+        const ac = (e.getAttribute('autocomplete') || '').toLowerCase();
+        // 密码框 / 一次性验证码：硬拒（不聚焦、不插入文本）。
+        // 沙箱本身没有登录态，凭据只能由用户自己在沙箱窗口里输入。
+        if (type === 'password' || ac.includes('one-time-code')) {
+          return {blocked: true, type: type || 'password'};
+        }
         e.focus();
         if (%s) {
           if ('value' in e) e.value = '';
           else if (e.isContentEditable) e.innerText = '';
         }
-        return e.tagName.toLowerCase();
+        return {blocked: false, tag: e.tagName.toLowerCase()};
       })()
     """ % (json.dumps(selector), "true" if clear else "false"))
     if focused is None:
         raise RuntimeError("selector not found: %s" % selector)
+    if focused.get("blocked"):
+        raise RuntimeError(
+            "拒绝往密码框 / 一次性验证码里打字（type=%s）：凭据只能由用户自己在沙箱窗口里输入；"
+            "需要提示用户时用 sandbox_screenshot 说明位置，不要代替用户输入" % focused.get("type"))
     cdp(ws, "Input.insertText", {"text": text})
     submitted = False
     if fields.get("submit") is True:
@@ -579,7 +729,84 @@ def cdp_wait(session, fields):
     return {"ok": True, "appeared": appeared, "waitedMs": int((time.time() - started) * 1000)}
 
 
+MASK_STAMP = "data-orbita-mask"
+
+# 截图前的密码框遮罩（等价于 Windows 桥的 CdpShotMask）：在页面里给每个密码 / OTP 字段盖一块
+# 不透明 overlay，截完再拆掉。只盖**能继继的帧**（主文档 + 同源 iframe）；跨源 iframe
+# 读不到 contentDocument，如实记进 maskMissing，由宿主回执告诉模型「那一块不可信」。
+MASK_JS = r"""
+(() => {
+  const label = %s;
+  const STAMP = 'data-orbita-mask';
+  const res = {fieldsCovered: 0, framesChecked: 0, framesCovered: 0, missing: []};
+  function cover(doc, url) {
+    res.framesChecked += 1;
+    let nodes = [];
+    try {
+      nodes = Array.from(doc.querySelectorAll('input[type=password], input[autocomplete]'));
+    } catch (e) {
+      res.missing.push(String(url) + ' — query failed');
+      return;
+    }
+    const view = doc.defaultView || window;
+    let covered = 0;
+    for (const el of nodes.slice(0, 40)) {
+      const t = (el.getAttribute('type') || '').toLowerCase();
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      if (t !== 'password' && !ac.includes('one-time-code')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom < 0 || r.top > (view.innerHeight || 0)) continue;
+      const box = doc.createElement('div');
+      box.setAttribute(STAMP, '1');
+      box.setAttribute('style', 'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' +
+        r.width + 'px;height:' + r.height + 'px;background:#111;color:#fff;z-index:2147483647;' +
+        'pointer-events:none;font:11px/1.4 sans-serif;display:flex;align-items:center;' +
+        'justify-content:center;overflow:hidden;');
+      box.textContent = label;
+      (doc.body || doc.documentElement).appendChild(box);
+      covered += 1;
+    }
+    res.fieldsCovered += covered;
+    res.framesCovered += 1;
+  }
+  try { cover(document, location.href); } catch (e) { res.missing.push('main — ' + e); }
+  let frames = [];
+  try { frames = Array.from(document.querySelectorAll('iframe')); } catch (e) { frames = []; }
+  for (const f of frames.slice(0, 8)) {
+    const src = f.src || 'iframe';
+    let d = null;
+    try { d = f.contentDocument; } catch (e) { d = null; }
+    if (!d) { res.missing.push(src + ' — cross-origin (not reachable from the page)'); continue; }
+    cover(d, src);
+  }
+  return res;
+})()
+"""
+
+MASK_CLEANUP_JS = r"""
+(() => {
+  let n = 0;
+  function strip(doc) {
+    try { doc.querySelectorAll('[data-orbita-mask]').forEach((e) => { e.remove(); n += 1; }); } catch (e) {}
+  }
+  strip(document);
+  let frames = [];
+  try { frames = Array.from(document.querySelectorAll('iframe')); } catch (e) { frames = []; }
+  for (const f of frames) {
+    try { if (f.contentDocument) strip(f.contentDocument); } catch (e) {}
+  }
+  return n;
+})()
+"""
+
+
 def cdp_shot(session, fields):
+    """页面截图：先遮密码框、再截（可缩），最后拆遮罩。
+
+    回执带 `maskFieldsCovered / maskFramesChecked / maskFramesCovered / maskMissing`；
+    遮罩自身抛错时仍然出图，但只给 `maskError`（framesChecked=0），宿主会说「这张图没检查过」。
+    """
     _entry, _target, ws = page_ws(session)
     fmt = fields.get("format") or "jpeg"
     if fmt not in ("jpeg", "png"):
@@ -587,34 +814,101 @@ def cdp_shot(session, fields):
     params = {"format": fmt}
     if fmt == "jpeg":
         params["quality"] = 80
-    reply = cdp(ws, "Page.captureScreenshot", params, timeout=30)
-    data = reply.get("data", "")
     metrics = cdp(ws, "Page.getLayoutMetrics", {})
     viewport = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
-    width = int(viewport.get("clientWidth") or js_eval(ws, "window.innerWidth") or 1280)
-    height = int(viewport.get("clientHeight") or js_eval(ws, "window.innerHeight") or 800)
-    return {"ok": True, "jpeg_b64": data, "format": fmt,
+    native_w = int(viewport.get("clientWidth") or js_eval(ws, "window.innerWidth") or 1280)
+    native_h = int(viewport.get("clientHeight") or js_eval(ws, "window.innerHeight") or 800)
+    max_width = fields.get("maxWidth")
+    max_width = int(max_width) if isinstance(max_width, (int, float)) else None
+    width, height = native_w, native_h
+    if max_width is not None and max_width > 0 and native_w > max_width:
+        scale = max_width / float(native_w)
+        params["clip"] = {"x": 0, "y": 0, "width": native_w, "height": native_h, "scale": scale}
+        width = max(1, int(round(native_w * scale)))
+        height = max(1, int(round(native_h * scale)))
+
+    label = fields.get("maskLabel")
+    if not isinstance(label, str) or label.strip() == "":
+        label = "Masked"
+    mask = None
+    mask_error = None
+    try:
+        mask = js_eval(ws, MASK_JS % json.dumps(label))
+    except Exception as e:
+        mask_error = "%s: %s" % (type(e).__name__, e)
+    try:
+        if mask is not None:
+            # 给浏览器一帧把 overlay 真正画上去（不睡的话截图可能拍到未渲染的新 DOM）
+            time.sleep(0.15)
+        reply = cdp(ws, "Page.captureScreenshot", params, timeout=30)
+    finally:
+        if mask is not None:
+            try:
+                js_eval(ws, MASK_CLEANUP_JS)
+            except Exception:
+                pass
+    data = reply.get("data", "")
+    resp = {"ok": True, "jpeg_b64": data, "format": fmt,
             "width": width, "height": height,
-            "nativeWidth": width, "nativeHeight": height,
+            "nativeWidth": native_w, "nativeHeight": native_h,
             "url": js_eval(ws, "location.href") or "", "title": js_eval(ws, "document.title") or ""}
+    if isinstance(mask, dict):
+        missing = mask.get("missing") if isinstance(mask.get("missing"), list) else []
+        resp.update({
+            "maskFieldsCovered": int(mask.get("fieldsCovered") or 0),
+            "maskFramesChecked": int(mask.get("framesChecked") or 0),
+            "maskFramesCovered": int(mask.get("framesCovered") or 0),
+            "maskMissing": [str(item)[:160] for item in missing[:8]],
+            "maskMissingTotal": len(missing),
+        })
+    elif mask_error is not None:
+        resp.update({"maskFieldsCovered": 0, "maskFramesChecked": 0, "maskFramesCovered": 0,
+                     "maskMissing": [], "maskMissingTotal": 0, "maskError": mask_error[:200]})
+    return resp
 
 
 def cdp_tabs(session, fields):
     entry = browser_entry(session)
-    targets = [t for t in cdp_targets(entry["port"]) if t.get("type") == "page"]
+    op = fields.get("op") or "list"
+    targets = ordered_targets(session, page_targets(entry["port"]))
+    if op == "switch":
+        try:
+            index = int(fields.get("index") or 0)
+        except (TypeError, ValueError):
+            index = -1
+        if not 0 <= index < len(targets):
+            return {"ok": False,
+                    "error": "index 越界：现在有 %d 个标签页（0..%d），收到 %r"
+                             % (len(targets), max(0, len(targets) - 1), fields.get("index"))}
+        cdp(page_ws(session)[2], "Target.activateTarget", {"targetId": targets[index].get("id")})
+        remember_active(session, targets[index].get("id"))
+        time.sleep(0.2)
+        targets = ordered_targets(session, page_targets(entry["port"]))
+    elif op != "list":
+        return {"ok": False, "error": "unsupported tabs op %r" % op}
+
     active = None
-    for t in targets:
-        if t.get("attached") or t.get("active"):
-            active = t.get("id")
-    if fields.get("op") == "switch":
-        index = int(fields.get("index") or 0)
-        if 0 <= index < len(targets):
-            _entry, _target, ws = page_ws(session)
-            cdp(ws, "Target.activateTarget", {"targetId": targets[index].get("id")})
-            active = targets[index].get("id")
-    tabs = [{"id": t.get("id"), "title": t.get("title", ""), "url": t.get("url", ""),
-             "active": t.get("id") == active} for t in targets]
-    return {"ok": True, "tabs": tabs, "activeId": active}
+    probe = visible_target(targets)
+    if probe is not None:
+        active = probe.get("id")
+        remember_active(session, active)
+    else:
+        active = tracked_active(session)
+        if not any(t.get("id") == active for t in targets):
+            active = targets[0].get("id") if targets else None
+            remember_active(session, active)
+
+    tabs = []
+    active_index = None
+    for i, t in enumerate(targets):
+        is_active = t.get("id") == active
+        if is_active:
+            active_index = i
+        tabs.append({"index": i, "id": t.get("id"), "title": t.get("title", ""),
+                     "url": t.get("url", ""), "active": is_active})
+    return {"ok": True, "tabs": tabs, "count": len(tabs),
+            "active": active_index if active_index is not None else 0,
+            "activeId": active, "op": op}
 
 
 def session_file(rel):
@@ -745,6 +1039,12 @@ def cdp_command(session, command, fields):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # 不回默认的 `BaseHTTP/0.6 Python/3.x` banner（验收报告 low：/health 不该泄漏服务端版本）
+    server_version = "orbita-bridge"
+    sys_version = ""
+
+    def version_string(self):
+        return self.server_version
 
     def log_message(self, fmt, *a):
         sys.stderr.write("[bridge] %s\n" % (fmt % a))
@@ -763,6 +1063,19 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def _drain_body(self):
+        """把不准备消费的请求体读掉丢弃。
+
+        keep-alive 下拒绝一个带体的请求（如 PUT 路径逃逸）却不读体，剩下的字节会被
+        当成下一个请求的起始行，同一条连接上的下一个请求直接变成 501。
+        """
+        n = int(self.headers.get("Content-Length") or 0)
+        while n > 0:
+            chunk = self.rfile.read(min(65536, n))
+            if not chunk:
+                break
+            n -= len(chunk)
+
     def _authorized(self):
         expected = getattr(self.server, "token", "")
         header = self.headers.get("Authorization") or ""
@@ -780,10 +1093,11 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         p = u.path
         if p == "/health":
-            # 唯一不需要 token 的端点：版本 + X 是否真的可用，够宿主判断「桥起来了没有」。
+            # 唯一不需要 token 的端点：只回「桥起来了没有」与版本。
+            # 不带宽屏信息（工具名 / rc / 路径）：验收报告 low 发现。
             probe = display_probe()
             status = 200 if probe["ok"] else 503
-            return self._json({"ok": probe["ok"], "bridge": BRIDGE_VERSION, "display": probe}, status)
+            return self._json({"ok": probe["ok"], "bridge": BRIDGE_VERSION}, status)
         if not self._authorized():
             return self._unauthorized()
         try:
@@ -792,13 +1106,31 @@ class Handler(BaseHTTPRequestHandler):
                 r = run(["maim", "-u", "--format=png", tmp], timeout=30)
                 if r["rc"] != 0 or not os.path.exists(tmp):
                     return self._json({"ok": False, "error": "maim failed", "detail": r}, 500)
+                # 先算亮度统计（原生分辨率），再按 maxWidth 缩小要交出去的字节：
+                # 模型看到的尺寸变小、坐标仍按 nativeWidth/Height 换算。
                 w, h, mean, ratio = png_stats(tmp)
+                payload_w, payload_h = w, h
+                query = dict(parse_qsl(u.query))
+                max_width = query.get("maxWidth")
+                if isinstance(max_width, str) and max_width.isdigit() and int(max_width) > 0:
+                    try:
+                        payload_w, payload_h = png_downscale(tmp, int(max_width))
+                    except Exception as e:
+                        sys.stderr.write("[bridge] 截图缩放失败（按原尺寸回）：%s\n" % e)
                 b64 = base64.b64encode(open(tmp, "rb").read()).decode()
-                return self._json({"ok": True, "width": w, "height": h, "mean_luma": mean,
-                                   "nonblack_ratio": ratio, "png_b64": b64, "maim": r})
+                return self._json({"ok": True, "width": payload_w, "height": payload_h,
+                                   "nativeWidth": w, "nativeHeight": h,
+                                   "mean_luma": mean, "nonblack_ratio": ratio,
+                                   "png_b64": b64, "maim": r})
             if p == "/clipboard":
-                r = run(["xclip", "-selection", "clipboard", "-o"], timeout=10)
-                return self._json({"ok": r["rc"] == 0, "text": r["stdout"], "probe": r})
+                # 不再用 run() 的 8000 字符 cap：那会把完整写入报成失败（验收报告 LOW-2）。
+                r = run(["xclip", "-selection", "clipboard", "-o"], timeout=10,
+                        stdout_limit=CLIPBOARD_MAX_CHARS + 1)
+                text = r["stdout"]
+                truncated = len(text) > CLIPBOARD_MAX_CHARS
+                return self._json({"ok": r["rc"] == 0, "text": text[:CLIPBOARD_MAX_CHARS],
+                                   "totalLength": len(text), "truncated": truncated,
+                                   "probe": {k: r[k] for k in ("rc", "ms")}})
             if p == "/windows":
                 return self._json({"ok": True, "windows": list_windows()})
             if p == "/browser/targets":
@@ -827,11 +1159,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._unauthorized()
         u = urlparse(self.path)
         if not u.path.startswith("/files/"):
+            self._drain_body()
             return self._json({"ok": False, "error": "unknown endpoint"}, 404)
         rel = unquote(u.path[len("/files/"):])
         root = os.path.realpath(SESSION_ROOT)
         full = os.path.realpath(os.path.join(root, rel))
         if not (full == root or full.startswith(root + os.sep)):
+            self._drain_body()
             return self._json({"ok": False, "error": "path escape"}, 403)
         data = self._body()
         os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -892,11 +1226,51 @@ def list_windows():
     return windows
 
 
+SCREEN_CACHE = {"size": None, "at": 0.0}
+
+
+def screen_size():
+    """屏幕几何（xdotool getdisplaygeometry）。`ORBITA_SCREEN_SIZE=1280x800` 可覆盖（测试用）。"""
+    override = os.environ.get("ORBITA_SCREEN_SIZE", "").strip()
+    m = re.fullmatch(r"(\d{1,5})x(\d{1,5})", override)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    now = time.time()
+    cached = SCREEN_CACHE["size"]
+    if cached is not None and now - SCREEN_CACHE["at"] < 10:
+        return cached
+    r = run(["xdotool", "getdisplaygeometry"], timeout=5)
+    parts = r.get("stdout", "").split()
+    if r["rc"] == 0 and len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        size = (int(parts[0]), int(parts[1]))
+        SCREEN_CACHE["size"] = size
+        SCREEN_CACHE["at"] = now
+        return size
+    return None
+
+
+def bounds_error(action, points):
+    """坐标越界就拒（不钳位）：xdotool 会把越界坐标钳到 (0,0)，若回 ok 就是假成功。"""
+    size = screen_size()
+    if size is None:
+        return None
+    w, h = size
+    for x, y in points:
+        if x < 0 or y < 0 or x >= w or y >= h:
+            return {"ok": False, "action": action,
+                    "error": "坐标越界：屏幕是 %dx%d，收到 (%d, %d)" % (w, h, x, y),
+                    "screen": {"width": w, "height": h}}
+    return None
+
+
 def handle_input(a):
     act = a.get("action")
     try:
         if act == "click":
             x, y = int(a.get("x", 0)), int(a.get("y", 0))
+            out = bounds_error("click", [(x, y)])
+            if out is not None:
+                return out
             button = int(a.get("button", 1))
             r = run(["xdotool", "mousemove", str(x), str(y)])
             r2 = run(["xdotool", "click", str(button)], timeout=20)
@@ -905,6 +1279,9 @@ def handle_input(a):
                     "cursor": run(["xdotool", "getmouselocation"]).get("stdout", "")}
         if act == "dblclick":
             x, y = int(a.get("x", 0)), int(a.get("y", 0))
+            out = bounds_error("dblclick", [(x, y)])
+            if out is not None:
+                return out
             button = int(a.get("button", 1))
             r = run(["xdotool", "mousemove", str(x), str(y)])
             r2 = run(["xdotool", "click", "--repeat", "2", "--delay", "60", str(button)], timeout=20)
@@ -914,6 +1291,9 @@ def handle_input(a):
         if act == "drag":
             x1, y1 = int(a.get("x1", 0)), int(a.get("y1", 0))
             x2, y2 = int(a.get("x2", 0)), int(a.get("y2", 0))
+            out = bounds_error("drag", [(x1, y1), (x2, y2)])
+            if out is not None:
+                return out
             button = int(a.get("button", 1))
             r1 = run(["xdotool", "mousemove", str(x1), str(y1)])
             r2 = run(["xdotool", "mousedown", str(button)])
@@ -930,6 +1310,9 @@ def handle_input(a):
                     "cursor": run(["xdotool", "getmouselocation"]).get("stdout", "")}
         if act == "scroll":
             x, y = int(a.get("x", 640)), int(a.get("y", 400))
+            out = bounds_error("scroll", [(x, y)])
+            if out is not None:
+                return out
             delta = int(a.get("deltaY", -1))
             clicks = max(1, abs(int(a.get("clicks", delta or 3))))
             button = "4" if delta < 0 else "5"
@@ -947,11 +1330,23 @@ def handle_input(a):
             text = a.get("text") or ""
             if text == "":
                 return {"ok": False, "error": "text 为空"}
+            if len(text) > CLIPBOARD_MAX_CHARS:
+                return {"ok": False, "action": "type",
+                        "error": "text 太长：%d 字符（上限 %d），已拒绝（不截断）"
+                                 % (len(text), CLIPBOARD_MAX_CHARS)}
+            if any(ord(ch) > 127 for ch in text):
+                # 非 ASCII 一律走剪贴板：xdotool 的 Unicode keysym 重映射有竞态，
+                # 真机实测多字中文会随机丢字（验收报告 HIGH）且仍回 ok:true。
+                return type_via_clipboard(text)
             r = run(["xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text], timeout=60)
-            return {"ok": r["rc"] == 0, "action": "type", "chars": len(text),
+            return {"ok": r["rc"] == 0, "action": "type", "chars": len(text), "method": "xdotool",
                     "delivery": "unverifiable", "probe": r}
         if act == "move":
-            r = run(["xdotool", "mousemove", str(a.get("x", 0)), str(a.get("y", 0))])
+            x, y = int(a.get("x", 0)), int(a.get("y", 0))
+            out = bounds_error("move", [(x, y)])
+            if out is not None:
+                return out
+            r = run(["xdotool", "mousemove", str(x), str(y)])
             return {"ok": r["rc"] == 0, "action": "move", "probe": r,
                     "cursor": run(["xdotool", "getmouselocation"]).get("stdout", "")}
         return {"ok": False, "error": "unsupported action %r" % act}
@@ -968,19 +1363,58 @@ def clipboard_write(text):
     time.sleep(0.6)
 
 
+def clipboard_read():
+    return run(["xclip", "-selection", "clipboard", "-o"], timeout=10,
+               stdout_limit=CLIPBOARD_MAX_CHARS + 1)
+
+
+def type_via_clipboard(text):
+    """非 ASCII 文本：写剪贴板 → Ctrl+V → 等应用取走 → 恢复旧剪贴板。
+
+    实测（真机验收）：剪贴板 + Ctrl+V 8/8 字字不差；`xdotool type` 多字中文只有 ~68%。
+    xdotool 仍保留作兜底（剪贴板写不回去时），但回执里 `method` 如实写是哪条路。
+    """
+    before = clipboard_read()
+    had_before = before.get("rc") == 0
+    previous = before.get("stdout", "") if had_before else ""
+    clipboard_write(text)
+    back = clipboard_read()
+    if back.get("rc") != 0 or back.get("stdout") != text:
+        r = run(["xdotool", "type", "--clearmodifiers", "--delay", "80", "--", text], timeout=120)
+        return {"ok": r["rc"] == 0, "action": "type", "chars": len(text), "method": "xdotool",
+                "methodFallbackFrom": "clipboard",
+                "clipboard": {"ok": False, "readbackChars": len(back.get("stdout", ""))},
+                "delivery": "unverifiable", "probe": r}
+    r = run(["xdotool", "key", "--clearmodifiers", "ctrl+v"], timeout=30)
+    # 粘上之后才能恢复：太早写回旧值，目标应用读到的就不是这段文本了。
+    time.sleep(min(3.0, PASTE_RESTORE_BASE_S + len(text) / 200.0))
+    restored = False
+    try:
+        clipboard_write(previous if had_before else "")
+        restored = True
+    except Exception:
+        restored = False
+    return {"ok": r["rc"] == 0, "action": "type", "chars": len(text), "method": "clipboard",
+            "restored": restored, "delivery": "unverifiable", "probe": r}
+
+
 def handle_clipboard(payload):
     if "text" not in payload:
         return {"ok": False, "error": "text required"}
     text = str(payload.get("text") or "")
-    previous = run(["xclip", "-selection", "clipboard", "-o"], timeout=10).get("stdout", "")
+    if len(text) > CLIPBOARD_MAX_CHARS:
+        # 超限就明说，不静默截断（不是把前半段写进去然后回 ok）。
+        return {"ok": False, "chars": len(text), "max": CLIPBOARD_MAX_CHARS,
+                "error": "剪贴板文本太长：%d 字符（上限 %d），已拒绝" % (len(text), CLIPBOARD_MAX_CHARS)}
+    previous = clipboard_read().get("stdout", "")
     clipboard_write(text)
-    back = run(["xclip", "-selection", "clipboard", "-o"], timeout=10)
+    back = clipboard_read()
     restored = None
     if payload.get("restore") is True:
         clipboard_write(previous)
-        restored = run(["xclip", "-selection", "clipboard", "-o"], timeout=10).get("stdout", "")
+        restored = clipboard_read().get("stdout", "")
     return {"ok": back.get("rc") == 0 and back.get("stdout") == text,
-            "previous": previous, "readback": back.get("stdout", ""),
+            "chars": len(text), "previous": previous, "readback": back.get("stdout", ""),
             "restored": restored}
 
 
@@ -1013,8 +1447,10 @@ def handle_exec(payload):
     if not isinstance(argv, list) or len(argv) < 3 or argv[:2] != ["/bin/sh", "-c"]:
         return {"ok": False, "error": "only /bin/sh -c is accepted"}
     script = str(argv[2])
-    if not re.fullmatch(r"kill -TERM [1-9][0-9]{0,9}", script.strip()):
-        return {"ok": False, "error": "only 'kill -TERM <pid>' is accepted"}
+    # PID 1 是 guest 的 init / 桌面栈入口：杀掉它等于把整台沙箱弄死（验收报告 low）。
+    m = re.fullmatch(r"kill -TERM ([2-9]|[1-9][0-9]+)", script.strip())
+    if not m:
+        return {"ok": False, "error": "only 'kill -TERM <pid>' with pid >= 2 is accepted"}
     r = run(["/bin/sh", "-c", script], timeout=10)
     return {"ok": r["rc"] == 0, "probe": r}
 

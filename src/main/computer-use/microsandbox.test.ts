@@ -26,6 +26,8 @@ interface Harness {
   states: SandboxState[];
   /** 每次 bridge.screenshot 实际走到的模式（按序），用来断言重试次数 */
   shots: Array<"ok" | "fail" | "black">;
+  /** 每次 bridge.screenshot 收到的 maxWidth（按序） */
+  shotWidths: Array<number | undefined>;
 }
 
 const manifest: TemplateReadResult = {
@@ -99,6 +101,8 @@ interface HarnessOptions {
   shotPlan?: Array<"ok" | "fail" | "black">;
   filesGet?: (relativePath: string) => { ok: true; status: number; body: Buffer } | { ok: false; status: number; error: string };
   cdpReply?: (command: string) => { ok: true; status: number; body: Record<string, unknown> } | { ok: false; status: number; error: string };
+  /** 截图回执的几何（缺省 width/height 与 native 相同）；用于验「回图 / 物理屏两套尺寸」 */
+  screenshotSize?: { width: number; height: number; nativeWidth?: number; nativeHeight?: number };
 }
 
 function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: string; bytes: Buffer }> } {
@@ -108,6 +112,7 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
   const puts: Array<{ path: string; bytes: Buffer }> = [];
   const states: SandboxState[] = [];
   const shots: Array<"ok" | "fail" | "black"> = [];
+  const shotWidths: Array<number | undefined> = [];
   const nextShot = (): "ok" | "fail" | "black" => {
     const plan = options.shotPlan;
     if (plan === undefined || plan.length === 0) return options.screenshotOk === false ? "black" : "ok";
@@ -130,16 +135,27 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
         ? { ok: true, status: 200, body: { ok: false } }
         : { ok: true, status: 200, body: { ok: true, bridge: "0.2.0-p1" } };
     },
-    async screenshot() {
+    async screenshot(maxWidth?: number) {
+      shotWidths.push(maxWidth);
       const mode = nextShot();
       if (mode === "fail") return { ok: false, status: 503, error: "maim failed" };
       if (mode === "black") {
         return { ok: true, status: 200, body: { ok: true, width: 1280, height: 800, mean_luma: 1, nonblack_ratio: 0.001 } };
       }
+      const size = options.screenshotSize ?? { width: 1280, height: 800 };
       return {
         ok: true,
         status: 200,
-        body: { ok: true, width: 1280, height: 800, mean_luma: 216, nonblack_ratio: 0.88, png_b64: "iVBORw0KGgo=" },
+        body: {
+          ok: true,
+          width: size.width,
+          height: size.height,
+          nativeWidth: size.nativeWidth ?? size.width,
+          nativeHeight: size.nativeHeight ?? size.height,
+          mean_luma: 216,
+          nonblack_ratio: 0.88,
+          png_b64: "iVBORw0KGgo=",
+        },
       };
     },
     async input(body) {
@@ -190,7 +206,7 @@ function harness(options: HarnessOptions = {}): Harness & { puts: Array<{ path: 
     shotRetryDelayMs: 5,
     onStatus: (status) => states.push(status.state),
   });
-  return { provider, calls, inputs, cdpCalls, puts, states, shots };
+  return { provider, calls, inputs, cdpCalls, puts, states, shots, shotWidths };
 }
 
 describe("MicrosandboxSandboxProvider", () => {
@@ -265,6 +281,29 @@ describe("MicrosandboxSandboxProvider", () => {
     assert.equal(shot.ok, true);
     if (shot.ok) assert.equal(shot.jpeg.toString(), "hello");
     assert.deepEqual(h.cdpCalls.at(-1), { command: "cdp-shot", fields: { session: "s-1", maxWidth: 900 }, timeoutMs: undefined });
+  });
+
+  it("整桌面截图：maxWidth 原样给 guest；回图尺寸与物理屏尺寸分开报；运行期全黑如实失败", async () => {
+    const h = harness({
+      screenshotSize: { width: 640, height: 400, nativeWidth: 1280, nativeHeight: 800 },
+    });
+    await h.provider.start();
+    const shot = await h.provider.screenshot(640);
+    assert.equal(h.shotWidths.at(-1), 640);
+    assert.equal(shot.ok, true, shot.ok ? "" : shot.error);
+    if (shot.ok) {
+      // width/height 是模型看到的那张图；native 是沙箱物理屏（坐标换算靠它）
+      assert.equal(shot.width, 640);
+      assert.equal(shot.height, 400);
+      assert.equal(shot.nativeWidth, 1280);
+      assert.equal(shot.nativeHeight, 800);
+    }
+
+    const black = harness({ shotPlan: ["ok", "black"] });
+    await black.provider.start();
+    const dark = await black.provider.screenshot();
+    assert.equal(dark.ok, false, "运行期全黑不能静默当普通图交给模型");
+    if (!dark.ok) assert.match(dark.error, /全黑/);
   });
 
   it("没在跑时车道方法与 Viewer 都明确拒绝", async () => {
@@ -367,6 +406,7 @@ describe("MicrosandboxSandboxProvider", () => {
         selector: "#file",
         path: "C:\\orbita-out\\upload\\1720000000000-report.pdf",
         hostPath: source,
+        session: "session-abc",
       });
       assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
       assert.equal(h.puts.length, 1);
@@ -374,6 +414,8 @@ describe("MicrosandboxSandboxProvider", () => {
       assert.equal(h.puts[0]?.bytes.toString("utf8"), "PDF bytes");
       const call = h.cdpCalls.find((item) => item.command === "cdp-upload");
       assert.equal(call?.fields["path"], "/workspace/session/upload/1720000000000-report.pdf");
+      // 漏 session 就打到 default（模板自启的 9222 浏览器），页面里明明有 #file 也报 selector not found
+      assert.equal(call?.fields["session"], "session-abc");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -414,6 +456,7 @@ describe("MicrosandboxSandboxProvider", () => {
         selector: "#export",
         dir: "C:\\orbita-out\\downloads\\run1",
         hostDir: dir,
+        session: "session-abc",
       });
       assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
       if (outcome.ok) {
@@ -426,6 +469,7 @@ describe("MicrosandboxSandboxProvider", () => {
       assert.equal(fetched.includes("downloads/run1/secret.txt"), true);
       const call = h.cdpCalls.find((item) => item.command === "cdp-download");
       assert.equal(call?.fields["dir"], "/workspace/session/downloads/run1");
+      assert.equal(call?.fields["session"], "session-abc");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

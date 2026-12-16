@@ -158,6 +158,102 @@ const RULES: readonly Rule[] = [
     },
   },
 
+  // ── microsandbox（Linux 微 VM）：排在通用规则之前截住同形的词 ──
+  //
+  // 这几句的原文来自 shared/computer-use-texts.ts 的 msb* 与 sandboxNotRunningHint。它们与
+  // Windows 沙箱的错误共用一些词（「没有在运行」「控件树」），而下一步完全不一样——
+  // 归到「浏览器没在运行，再调 sandbox_navigate 会重启」就是把模型送去一条不存在的路
+  // （2026-12-13 首期验收 MEDIUM-1）。所以先按 microsandbox 认出，再按句给完整的替代路径。
+  {
+    match: /^隔离桌面没有在运行|^microsandbox 没有在运行/,
+    // 这句话三个后端共用（WSB / L2b / microVM 都说「隔离桌面没有在运行」），所以不能只说
+    // microVM 那一套；两条路都写上，各自都能照着做。
+    en: () =>
+      "This session's isolated desktop is not running, so nothing was executed. Start it under Settings › " +
+      "Computer use (microVM backend: start an instance under microVM instances; sandbox_* and computer_* " +
+      "also create one on demand). If it will not come up, read what that page reports about readiness " +
+      "(msb binary, template, WHP) and tell the user rather than retrying.",
+  },
+  {
+    match: /^隔离桌面还在启动/,
+    en: () =>
+      "The isolated desktop is still starting and its bridge is not ready, so this command did not run. Wait " +
+      "until Settings › Computer use shows it as running (the first start takes a minute or two), then retry. If " +
+      "it times out, press Stop and start it again.",
+  },
+  {
+    match: /^隔离桌面正在关闭/,
+    en: () =>
+      "The isolated desktop is shutting down, so this command did not run. Wait for it to finish, start it " +
+      "again under Settings › Computer use, then retry.",
+  },
+  {
+    match: /^隔离桌面处于错误状态/,
+    en: () =>
+      "The isolated desktop is in an error state and not running, so this command did not run. Under Settings › " +
+      "Computer use stop it (which resets the state), start it again, and read the notes on that page if it " +
+      "will not come up.",
+  },
+  {
+    match: /^microsandbox 正在启动/,
+    en: () =>
+      "The microVM is still starting (its bridge is not ready), so this command did not run. Wait until Settings › " +
+      "Computer use shows it as running (the first boot takes a minute or two), then retry. If it stays this way, " +
+      "stop and restart the instance.",
+  },
+  {
+    match: /^guest 桥请求超时（\d+ ms）|^guest 桥未响应|^microsandbox 的 guest 桥客户端没有初始化/,
+    en: () =>
+      "The microVM's guest bridge did not answer in time (the desktop may still be booting, or it may have " +
+      "crashed). Take a screenshot to see the current state; if it keeps timing out, stop and restart the " +
+      "instance under Settings › Computer use › microVM instances.",
+  },
+  {
+    match: /^microsandbox 后端没有 UIA 控件树/,
+    en: () =>
+      "This backend has no UI Automation tree — it is a Linux desktop, so there are no controls to list and " +
+      "retrying uia-list will fail the same way. Use computer_screenshot and drive the window with " +
+      "computer_click / computer_type; for anything inside a web page prefer sandbox_* (DOM, CDP).",
+  },
+  {
+    match: /^microsandbox 后端没有按窗口截图/,
+    en: () =>
+      "This backend cannot capture a single window (the Linux guest has no equivalent call). Call " +
+      "computer_screenshot without window/hwnd to capture the whole desktop, and use those coordinates.",
+  },
+  {
+    match: /^microsandbox 后端不支持这条车道/,
+    en: () =>
+      "This backend does not support that lane. Use computer_screenshot plus the pixel tools, or sandbox_* " +
+      "(CDP) for web pages inside the microVM.",
+  },
+  {
+    match: /^microsandbox 的停止由宿主执行/,
+    en: () =>
+      "The microVM is stopped by the host (msb stop), not from inside the guest. Do not try to shut the " +
+      "desktop down with a guest command; take a screenshot to confirm the state, and stop the instance under " +
+      "Settings › Computer use if it must go down.",
+  },
+  {
+    match: /^microsandbox 的 guest 桥截图失败/,
+    en: () =>
+      "The guest could not take a screenshot (the X server is probably not up yet, or it just died). Wait a " +
+      "moment and take another screenshot; if it keeps failing, stop and restart the instance under Settings › " +
+      "Computer use › microVM instances.",
+  },
+  {
+    match: /^microsandbox 还不能启动/,
+    en: () =>
+      "The microVM cannot start yet. Fix what Settings › Computer use › microVM readiness lists (the msb binary " +
+      "and libkrunfw, the template manifest and snapshot group, or Windows Hypervisor Platform), then retry.",
+  },
+  {
+    match: /^microsandbox 实例操作失败/,
+    en: () =>
+      "The microVM instance operation failed. Open Settings › Computer use › microVM instances to see the " +
+      "current state of that instance and retry from there (a stale instance can be reset or destroyed).",
+  },
+
   // ── 通道 / 浏览器没起来 ─────────────────────────────────────────
   {
     match: /浏览器通道起不来|把命令交给沙箱里的浏览器通道失败|浏览器通道意外退出|浏览器没有响应/,
