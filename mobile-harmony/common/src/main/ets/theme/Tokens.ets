@@ -129,12 +129,12 @@ export class Metrics {
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
   static readonly iconXl: number = 56;
-  // 方案 A（2026-12-15）：Path 缩放修复后，30/32vp 真机观偏大；按用户要求收回两档。
-  // 顶栏导航与搜索 22，输入台上方工具条/书签 24，发送箭头 24；触控目标仍 44。
-  // 这里已经是按 vp×密度正确绘制后的最终视觉档位，不再为补偿旧 Path 缺陷放大。
-  static readonly iconNav: number = 22;
-  static readonly iconTool: number = 24;
-  static readonly iconSend: number = 24;
+  // 方案 A（2026-12-16）：22/24/24 版真机仍反馈偏大，再收一档。
+  // 顶栏导航与搜索 20，输入台上方工具条/书签 22，发送箭头 22；触控目标仍 44。
+  // Path 已按 vp×密度正确绘制，这里只调视觉档位，不再补偿旧缩放缺陷。
+  static readonly iconNav: number = 20;
+  static readonly iconTool: number = 22;
+  static readonly iconSend: number = 22;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;
