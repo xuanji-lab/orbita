@@ -1,0 +1,267 @@
+diff --git a/dist/renderAsync-D6N8PUZ_.js b/dist/renderAsync-D6N8PUZ_.js
+index b3fd11a..3f311eb 100644
+--- a/dist/renderAsync-D6N8PUZ_.js	
++++ b/dist/renderAsync-D6N8PUZ_.js	
+@@ -189,6 +189,7 @@ function useHistory(initialState, options = {}) {
+ 			undo,
+ 			redo,
+ 			clear: () => manager.clear(),
++			trim: (keep) => manager.trim(keep),
+ 			reset: (newInitialState) => manager.reset(newInitialState ?? initialStateRef.current),
+ 			getUndoStack: () => manager.getUndoStack(),
+ 			getRedoStack: () => manager.getRedoStack(),
+@@ -3128,6 +3129,8 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	const layoutRef = useRef(null);
+ 	const [blocks, setBlocks] = useState([]);
+ 	const [measures, setMeasures] = useState([]);
++	const blocksRef = useRef([]);
++	const measuresRef = useRef([]);
+ 	const [hiddenEditorRequested, setShouldCreateHiddenEditorView] = useState(() => collaboration !== void 0);
+ 	const shouldCreateHiddenEditorView = hiddenEditorRequested || collaboration !== void 0;
+ 	const shouldFocusHiddenEditorOnReadyRef = useRef(collaboration !== void 0);
+@@ -3427,8 +3430,14 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 			markupView,
+ 			showCommentHighlights
+ 		}, state, options);
+-		if (outcome.blocks) setBlocks(outcome.blocks);
+-		if (outcome.measures !== void 0) setMeasures(outcome.measures);
++		if (outcome.blocks) {
++			blocksRef.current = outcome.blocks;
++			setBlocks(outcome.blocks);
++		}
++		if (outcome.measures !== void 0) {
++			measuresRef.current = outcome.measures;
++			setMeasures(outcome.measures);
++		}
+ 		if (outcome.layout) setLayout(outcome.layout);
+ 		if (outcome.blockLookup) painterRef.current?.setBlockLookup(outcome.blockLookup);
+ 		if (outcome.layout) {
+@@ -3633,6 +3642,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* Update selection overlay from PM selection.
+ 	*/
+ 	const updateSelectionOverlay = useCallback((state_2) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const { from, to } = state_2.selection;
+ 		const isCurrentRequest = selectionOverlayRequestGate.begin();
+ 		if (directivesRef.current.length > 0) setDirectiveCaretPos(state_2.selection.head);
+@@ -3799,9 +3809,6 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 			setCaretPosition(null);
+ 		}
+ 	}, [
+-		layout,
+-		blocks,
+-		measures,
+ 		getCaretFromDom,
+ 		selectionOverlayRequestGate,
+ 		zoom,
+@@ -3829,6 +3836,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		};
+ 	}, [runtime]);
+ 	const updateAnonymizationOverlay = useCallback(() => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const isCurrentRequest_0 = anonymizationOverlayRequestGate.begin();
+ 		const matches = anonymizationMatchesRef.current;
+ 		if (matches.length === 0) {
+@@ -3904,12 +3912,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		}, () => void 0);
+ 	}, [
+ 		anonymizationOverlayRequestGate,
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	const updateAutocompleteOverlay = useCallback(() => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const requestIsLatest = autocompleteOverlayRequestGate.begin();
+ 		const current = autocompleteSuggestionRef.current;
+ 		const isCurrentRequest_1 = () => requestIsLatest() && autocompleteSuggestionRef.current === current && current.status !== "idle" && current.text.length > 0;
+@@ -3954,12 +3960,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		}, () => void 0);
+ 	}, [
+ 		autocompleteOverlayRequestGate,
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	const updateDirectivesOverlay = useCallback(() => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const isCurrentRequest_2 = directivesOverlayRequestGate.begin();
+ 		const previewedStarts = new Set(templatePreviewRef.current.entries.map((entry) => entry.from));
+ 		const ranges = directivesRef.current.filter((range) => !(range.kind === "placeholder" && previewedStarts.has(range.from)));
+@@ -3988,12 +3992,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		})();
+ 	}, [
+ 		directivesOverlayRequestGate,
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	const updateAISuggestionsOverlay = useCallback(() => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const isCurrentRequest_3 = aiSuggestionsOverlayRequestGate.begin();
+ 		const { suggestions, focusedId } = aiSuggestionsRef.current;
+ 		const pending = suggestions.filter((suggestion) => suggestion.status === "pending" && suggestion.range.from >= 0 && suggestion.range.to > suggestion.range.from);
+@@ -4026,12 +4028,10 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		})();
+ 	}, [
+ 		aiSuggestionsOverlayRequestGate,
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	const updatePassageHighlightOverlay = useCallback(() => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const isCurrentRequest_4 = passageHighlightOverlayRequestGate.begin();
+ 		const range_2 = passageHighlightRangeRef.current;
+ 		const pagesContainer_5 = pagesContainerRef.current;
+@@ -4052,9 +4052,6 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		})();
+ 	}, [
+ 		passageHighlightOverlayRequestGate,
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	const setPassageHighlightImpl = useCallback((range_3) => {
+@@ -4275,6 +4272,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* Falls back to geometry-based calculation if DOM mapping fails.
+ 	*/
+ 	const getPositionFromMouse = useCallback((clientX, clientY) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		if (!pagesContainerRef.current || !layout) return null;
+ 		const domPos = clickToPositionDom(pagesContainerRef.current, clientX, clientY, zoom);
+ 		if (domPos !== null) return domPos;
+@@ -4310,9 +4308,6 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		}));
+ 		return clickToPosition(fragmentHit);
+ 	}, [
+-		layout,
+-		blocks,
+-		measures,
+ 		zoom
+ 	]);
+ 	/**
+@@ -4357,6 +4352,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		scrollPagesToPmPosition(pageContainer, pmPos_5);
+ 	}, []);
+ 	const scrollToPageImpl = useCallback((pageNumber_0) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const target_0 = getPageScrollTarget(layout, pageNumber_0);
+ 		if (!target_0) return;
+ 		if (target_0.type === "position") {
+@@ -4365,7 +4361,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 		}
+ 		const shell = pagesContainerRef.current?.querySelector(`[data-page-number="${String(target_0.pageIndex + 1)}"]`);
+ 		scrollEditorElementIntoView(shell ?? null);
+-	}, [layout, scrollToPositionImpl]);
++	}, [scrollToPositionImpl]);
+ 	const scrollToParaIdImpl = useCallback((paraId, options_1) => {
+ 		const state_6 = hiddenPMRef.current?.getState();
+ 		if (!state_6) return false;
+@@ -4461,6 +4457,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* Handle mousedown on pages - start selection or drag.
+ 	*/
+ 	const handlePagesMouseDown = useCallback((e) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		if (!hiddenPMRef.current) return;
+ 		if (e.button === 2) {
+ 			e.preventDefault();
+@@ -4984,6 +4981,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* Detects proximity to table row/column boundaries and shows a floating "+" button.
+ 	*/
+ 	const handlePagesMouseMove = useCallback((e_1) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		if (readOnly || isDraggingRef.current || isResizingColumnRef.current || isResizingRowRef.current || isResizingRightEdgeRef.current || isCellDraggingRef.current) return;
+ 		const pagesEl = pagesContainerRef.current;
+ 		if (!pagesEl) return;
+@@ -5091,6 +5089,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* Handle click on pages container (for double-click word selection).
+ 	*/
+ 	const handlePagesClick = useCallback((e_3) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const target_2 = e_3.target instanceof HTMLElement ? e_3.target : null;
+ 		if (!target_2) return;
+ 		if (!readOnly && e_3.detail === 2) {
+@@ -5344,6 +5343,7 @@ const PagedEditor = forwardRef(function PagedEditor(props, ref) {
+ 	* to the drop position determined by mouse coordinates.
+ 	*/
+ 	const handleImageDragMove = useCallback((pmPos_17, clientX_1, clientY_1) => {
++		const layout = layoutRef.current, blocks = blocksRef.current, measures = measuresRef.current;
+ 		const view_22 = hiddenPMRef.current?.getView();
+ 		if (!view_22) return;
+ 		try {
+@@ -14288,7 +14288,7 @@ const createPagedEditorBinding = () => {
+ /**
+ * DocxEditor - Complete DOCX editor component
+ */
+-const DocxEditor = forwardRef(function DocxEditor({ documentBuffer, password, document: initialDocument, onSave, author = "User", onChange, onFindResultChange, onSelectionChange, onSelectionTextChange, onError, onFontsLoaded: onFontsLoadedCallback, fontFamilies, fonts, theme, showToolbar = true, showZoomControl = true, showReviewControls = true, showHeaderFooterEditing = true, pageRenderer, showMarginGuides = false, marginGuideColor, showRuler: showRulerProp = false, rulerUnit = "inch", initialZoom = 1, enableWheelZoom = true, keyboardShortcuts = DEFAULT_KEYBOARD_SHORTCUT_SCOPE, hostShortcuts: hostShortcutsProp, readOnly: readOnlyProp = false, reviewDisplayMode, showCommentHighlights = true, autoOpenReviewSidebar = true, components, toolbarExtra, className = "", style, placeholder, loadingIndicator, preserveDocumentWhileLoading = false, initialScrollTop, onScrollTopChange, showOutline: showOutlineProp = true, outlineDepth: outlineDepthProp, onOutlineDepthChange, onPrint, onInsertImage, onInsertTable, showTableInsert = true, onInsertPageBreak, onInsertTOC, onCopy, onCut, onPaste, mode: modeProp, onModeChange, onReadonlyEditAttempt, onCompatibilityChange, onEditorViewReady, onAnonymizationMatchesChange, onAnonymizationTermClick, selectedAnonymizationCanonical = null, anonymizationSelectionSeq, showTemplateDirectives = false, onSlashMenuChange, onSlashMenuKeyAction, customContextMenuItems, onCustomContextAction, comments: commentsProp, onCommentsChange, collaboration, plugins, featureFlags, experimentalSession, onSelectiveSaveTripwire }, ref) {
++const DocxEditor = forwardRef(function DocxEditor({ documentBuffer, password, document: initialDocument, onSave, author = "User", onChange, onFindResultChange, onSelectionChange, onSelectionTextChange, onError, onFontsLoaded: onFontsLoadedCallback, fontFamilies, fonts, theme, historyMaxEntries, showToolbar = true, showZoomControl = true, showReviewControls = true, showHeaderFooterEditing = true, pageRenderer, showMarginGuides = false, marginGuideColor, showRuler: showRulerProp = false, rulerUnit = "inch", initialZoom = 1, enableWheelZoom = true, keyboardShortcuts = DEFAULT_KEYBOARD_SHORTCUT_SCOPE, hostShortcuts: hostShortcutsProp, readOnly: readOnlyProp = false, reviewDisplayMode, showCommentHighlights = true, autoOpenReviewSidebar = true, components, toolbarExtra, className = "", style, placeholder, loadingIndicator, preserveDocumentWhileLoading = false, initialScrollTop, onScrollTopChange, showOutline: showOutlineProp = true, outlineDepth: outlineDepthProp, onOutlineDepthChange, onPrint, onInsertImage, onInsertTable, showTableInsert = true, onInsertPageBreak, onInsertTOC, onCopy, onCut, onPaste, mode: modeProp, onModeChange, onReadonlyEditAttempt, onCompatibilityChange, onEditorViewReady, onAnonymizationMatchesChange, onAnonymizationTermClick, selectedAnonymizationCanonical = null, anonymizationSelectionSeq, showTemplateDirectives = false, onSlashMenuChange, onSlashMenuKeyAction, customContextMenuItems, onCustomContextAction, comments: commentsProp, onCommentsChange, collaboration, plugins, featureFlags, experimentalSession, onSelectiveSaveTripwire }, ref) {
+ 	const pagedEditorRef = useRef(null);
+ 	const [pagedEditorBinding] = useState(createPagedEditorBinding);
+ 	const scrollContainerRef = useRef(null);
+@@ -14402,7 +14402,7 @@ const DocxEditor = forwardRef(function DocxEditor({ documentBuffer, password, do
+ 	const [hostShortcuts] = useState(() => hostShortcutsProp ?? []);
+ 	const historyShortcuts = historyShortcutOwner(hostShortcuts);
+ 	const history = useDocumentHistory(initialDocument || null, {
+-		maxEntries: 100,
++		maxEntries: historyMaxEntries ?? 100,
+ 		groupingInterval: 500,
+ 		enableKeyboardShortcuts: historyShortcuts === "editor" && !usesCanonicalSession(experimentalSession, CANONICAL_GAP.history)
+ 	});
+@@ -16211,6 +16211,11 @@ const DocxEditor = forwardRef(function DocxEditor({ documentBuffer, password, do
+ 	useImperativeHandle(ref, () => ({
+ 		getReadOnlyReason: () => readOnlyReason,
+ 		getDocument: () => buildCurrentDocument(),
++		getHistoryStats: () => ({
++			undoCount: history.getUndoStack().length,
++			redoCount: history.getRedoStack().length
++		}),
++		trimHistory: (keep) => history.trim(keep),
+ 		find: (searchText, options_1) => handleFind(searchText, {
+ 			...createDefaultFindOptions(),
+ 			...options_1
+diff --git a/dist/renderAsync-EOS7mrGK.d.ts b/dist/renderAsync-EOS7mrGK.d.ts
+index a83282957fd828c1bf627655ca71f5be6fb476ce..f37ec128e9ffcb9165fc73dd76771dcc4c6d1a0f 100644
+--- a/dist/renderAsync-EOS7mrGK.d.ts	
++++ b/dist/renderAsync-EOS7mrGK.d.ts
+@@ -634,6 +634,13 @@ type DocxEditorProps = {
+   experimentalSession?: "canonical";
+   /** Callback when document is saved */
+   onSave?: (buffer: ArrayBuffer) => void;
++  /**
++   * Maximum number of document-history entries kept in the undo stack
++   * (default: 100). Each entry holds a full `Document` model, so lowering this
++   * is what bounds memory during long editing sessions; the current document is
++   * never part of the count. Read once when the editor history is created.
++   */
++  historyMaxEntries?: number;
+   /** Author name used for comments and track changes */
+   author?: string;
+   /** Callback when document changes */
+@@ -987,6 +994,21 @@ type DocxEditorRef = {
+   clearFind: () => void;
+   /** Get the current document */
+   getDocument: () => Document | null;
++  /** How many document-history entries the undo / redo stacks currently hold. */
++  getHistoryStats: () => {
++    undoCount: number;
++    redoCount: number;
++  };
++  /**
++   * Drop the oldest document-history entries until at most `keep` remain in
++   * each stack (0 = only the current state). Only the undo/redo reach shrinks:
++   * the live document, its selection and its tracked changes are not touched,
++   * and unsaved edits stay exactly as they are. Returns the surviving counts.
++   */
++  trimHistory: (keep: number) => {
++    undoCount: number;
++    redoCount: number;
++  };
+   /** Whether the live ProseMirror state has edits that have not been serialized. */
+   hasPendingChanges: () => boolean;
+   /** Get the editor ref */
