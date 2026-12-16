@@ -30,7 +30,7 @@ import type {
   DocxParaIdStamp,
 } from "@shared/docx";
 import {
-  DOCX_AUTOSAVE_DELAY_MS,
+  DOCX_LEAVE_FLUSH_TIMEOUT_MS,
   DOCX_MAX_PAGES,
   estimateDocxPages,
   type DocxPackageStats,
@@ -78,7 +78,8 @@ import type { IconName } from "../../shell/Icon";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { docxFacts, docxRepackReasons, type DocxFactsNode, type DocxRepackReason } from "./docx-change.ts";
-import { registerDocxFlush, type DocxFlushOutcome } from "./docx-flush.ts";
+import { registerDocxFlush, awaitWithin, flushDocxRounds, type DocxFlushOutcome, type DocxTimerApi } from "./docx-flush.ts";
+import { createDocxSaveScheduler, type DocxSaveScheduler } from "./docx-save-scheduler.ts";
 import { applyTocHeal, collectTocFacts, layoutCoversDocument, planTocHeal, type TocHealLayout } from "./toc-heal.ts";
 
 /**
@@ -279,6 +280,15 @@ const LAYOUT_POLL_MS = 50;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
 
+/** 离场 flush 用的计时器：超时只负责「不再无限等」，迟到回执由保存轮次序号挡住 */
+const DOCX_LEAVE_TIMER: DocxTimerApi = {
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (id) => window.clearTimeout(id),
+};
+
+/** 离场超时的占位结果（仅用于 Promise.race；真正回给调用方的是下面构造的那一份） */
+const LEAVE_TIMEOUT_OUTCOME: DocxFlushOutcome = { ok: false, reason: "failed" };
+
 /**
  * 选区 → 锚点的防抖时长。拖一次鼠标会连发几十个 selection 事件，而锚点要算一次
  * 块内干净文本（微秒级）+ 一次文档遍历（序号 / 表格坐标）。150 ms 对人是「松手就到」，
@@ -376,6 +386,8 @@ function DocxSurface(props: {
   const [tocNote, setTocNote] = useState<TocHealNote | null>(null);
   /** 因为要离开这份文档才去保存、结果没成功：切走会被拒，必须明说「切走会丢字」 */
   const [leaveBlocked, setLeaveBlocked] = useState(false);
+  /** 离场 flush 在跑：500 ms 内要看到这句（不等目录自愈 / 序列化） */
+  const [leaveSaving, setLeaveSaving] = useState(false);
   /**
    * 关窗口 / 刷新被自己的 beforeunload 拦下之后的状态：
    * `saved` = 改动已经存好（再关一次就安全）；`blocked` = 没存成（给重试 / 强制关闭）。
@@ -440,18 +452,24 @@ function DocxSurface(props: {
   const pendingRef = useRef(false);
   /** 上一次写盘是否成功：决定「引擎说干净」能不能信 */
   const lastWriteOkRef = useRef(true);
-  /** 连续自动重试次数（写盘失败后按退避重试，别无限敲同一扇打不开的门） */
-  const autoRetryRef = useRef(0);
   /** beforeunload 被拦下后的「强制关闭」：这一次不再拦 */
   const forceCloseRef = useRef(false);
+  /**
+   * 保存调度器（自动保存的合并、尾随、退避都在它里面）。`run` 走 ref 取最新的
+   * performSave，调度器本身在挂载期间不变，计时器不会被重渲染打新。
+   */
+  const saveSchedulerRef = useRef<DocxSaveScheduler | null>(null);
+  const performSaveRef = useRef<() => Promise<DocxFlushOutcome>>(async () => ({ ok: true }));
+  /** 每次 performSave 的序号：离场超时只压制「超时那一刻正在跑」的那一次回执 */
+  const saveEpochRef = useRef(0);
+  const expiredEpochRef = useRef(-1);
   /**
    * 改动计数。保存期间用户还能继续打字（引擎不锁输入），一次「旧快照」保存成功
    * 不能把状态说成「已保存」——落盘的是改动发生之前的那一版。所以每次改动 +1，
    * 保存前记一次，成功时只有计数没动才算干净。
    */
   const editSeqRef = useRef(0);
-  /** 保存串行队列：自动保存、Ctrl+S、切走前的 flush 全排在这里，不会两条 rename 交叉 */
-  const chainRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** 保存串行由调度器负责（同一时刻至多一次序列化 / 写盘，至多一个尾随） */
   const confirmedRef = useRef(false);
   /**
    * 引擎自己报告「这次保存发生了保真回退」（onError 里的 fidelity fallback）。
@@ -459,11 +477,10 @@ function DocxSurface(props: {
    * docx-change.ts 认得的多，这次保存的产物也不写盘，改成走同一条确认流程。
    */
   const engineFallbackRef = useRef(false);
-  const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
   const conflictRef = useRef(false);
   /** 最新一版保存 / flush：键盘监听、定时器与登记表都经过它们，闭包不会读到旧的 state */
-  const saveRef = useRef<(kind: "auto" | "manual") => void>(() => undefined);
+  const saveRef = useRef<() => void>(() => undefined);
   const flushRef = useRef<(cause: "manual" | "leave") => Promise<DocxFlushOutcome>>(async () => ({
     ok: true,
   }));
@@ -629,11 +646,8 @@ function DocxSurface(props: {
     setUnloadState((prev) => (prev === "none" ? prev : "none"));
     // 已经是 dirty 就返回同一个对象（React 跳过这次更新）：否则每敲一个字都整树重渲染
     setSaveState((prev) => (prev.kind === "dirty" ? prev : { kind: "dirty" }));
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      saveRef.current("auto");
-    }, DOCX_AUTOSAVE_DELAY_MS);
+    // 调度器负责「停手 1.5 s 存 / 失败退避 / 在跑时只置一个尾随」：这里不再自己排定时器
+    saveSchedulerRef.current?.markDirty();
   }, []);
 
   /* ── N2：审阅条、选区锚点、agent 写入 ───────────────────────────────────── */
@@ -898,10 +912,10 @@ function DocxSurface(props: {
    * 只信自己会漏（`Input.insertText` / 输入法 / 程序化写入不产生 keydown）；
    * 只信引擎则既慢又会漏掉写盘失败的那一版。
    */
-  const hasUnsaved = (): boolean => {
+  const hasUnsaved = useCallback((): boolean => {
     if (pendingRef.current || dirtyRef.current) return true;
     return editorRef.current?.hasPendingChanges() ?? false;
-  };
+  }, []);
 
   /**
    * 保存前的目录页码自愈（issue #276）。判定与计划在 toc-heal.ts（纯函数），这里只做接线：
@@ -955,13 +969,10 @@ function DocxSurface(props: {
     }
   };
 
-  /** 写盘失败后的自动重试间隔（用户多半是去改文件权限 / 关掉占用的程序） */
-  const AUTO_RETRY_MS = 5000;
-  const AUTO_RETRY_LIMIT = 5;
-
   /** 真正落盘的那一步：判定重排 → 提示 → 序列化 → 写盘（冲突是值不是异常） */
   const performSave = useCallback(
-    async (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
+    async (): Promise<DocxFlushOutcome> => {
+      const epoch = (saveEpochRef.current += 1);
       const ref = editorRef.current;
       if (ref === null) return { ok: true };
       if (!hasUnsaved()) return { ok: true };
@@ -1029,26 +1040,40 @@ function DocxSurface(props: {
         hashRef.current = result.hash;
         setBackupPath(result.backupPath ?? null);
         if (nowFacts !== null) baselineRef.current = nowFacts;
+        /*
+         * 离场 flush 已经按超时失败收场（10 s 到了），这一份是**迟到回执**：
+         * 字节可能已经写进去了，但界面不能改口说「已保存」——用户已经被告知
+         * 「切走会丢字」。保留待存标记让重试按钮有意义（重试写的是同一份，幂等）；
+         * hash 与基线照常更新，否则重试会拿旧 hash 判成冲突。
+         */
+        if (expiredEpochRef.current === epoch) {
+          expiredEpochRef.current = -1;
+          lastWriteOkRef.current = true;
+          pendingRef.current = true;
+          dirtyRef.current = true;
+          setSaveState({ kind: "failed", message: t.docx.saveTimeout });
+          setLeaveBlocked(true);
+          return { ok: false, reason: "failed" };
+        }
         confirmedRef.current = false;
         setGate(null);
         setSaveDetail(null);
         setLeaveBlocked(false);
         setUnloadState((prev) => (prev === "blocked" ? prev : "none"));
         lastWriteOkRef.current = true;
-        autoRetryRef.current = 0;
         pendingRef.current = false;
         if (editSeqRef.current === seqAtStart && !ref.hasPendingChanges()) {
           dirtyRef.current = false;
           setSaveState({ kind: "saved", at: result.modifiedAt });
         } else {
-          // 保存期间又改了：状态如实留在「未保存」，并再排一次自动保存
+          /*
+           * 保存期间又改了：状态如实留在「未保存」。尾随由调度器排（停手 1.5 s），
+           * 不在这里立刻再整份保存一次——那会让持续输入变成「每个写盘时长存一次」。
+           * 同时补记一次 dirty：引擎报的变化未必都走过 markDirty，漏了就没有尾随。
+           */
           dirtyRef.current = true;
           setSaveState({ kind: "dirty" });
-          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-          timerRef.current = window.setTimeout(() => {
-            timerRef.current = null;
-            saveRef.current("auto");
-          }, DOCX_AUTOSAVE_DELAY_MS);
+          saveSchedulerRef.current?.markDirty();
         }
         return { ok: true };
       } catch (cause: unknown) {
@@ -1060,62 +1085,84 @@ function DocxSurface(props: {
         // 写盘没成功：待存标志必须留着（引擎已经认为干净了，见 pendingRef 的注释）
         pendingRef.current = true;
         lastWriteOkRef.current = false;
-        // 有限次的自动重试：用户多半正在改权限 / 关占用的程序，别让他非按一次 Ctrl+S
-        if (autoRetryRef.current < AUTO_RETRY_LIMIT) {
-          autoRetryRef.current += 1;
-          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-          timerRef.current = window.setTimeout(() => {
-            timerRef.current = null;
-            saveRef.current("auto");
-          }, AUTO_RETRY_MS);
-        }
+        // 指数退避重试由调度器排（1 s / 2 s / 4 s / 8 s，最多 5 次，成功归零）
         return { ok: false, reason: "failed" };
       }
     },
     [request, t],
   );
 
-  /** 排进串行队列：一次只跑一个保存，后来的等前一个结算 */
-  const enqueueSave = useCallback(
-    (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
-      const next = chainRef.current.then(
-        () => performSave(kind),
-        () => performSave(kind),
-      );
-      chainRef.current = next.catch(() => undefined);
-      return next;
-    },
-    [performSave],
-  );
+  // 调度器只建一次：`run` 经 ref 取最新的 performSave（request / t 变了也要跟上）
+  performSaveRef.current = performSave;
+  useEffect(() => {
+    const scheduler = createDocxSaveScheduler({
+      run: () => performSaveRef.current(),
+      timer: {
+        setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimeout: (id) => window.clearTimeout(id),
+      },
+    });
+    saveSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      if (saveSchedulerRef.current === scheduler) saveSchedulerRef.current = null;
+    };
+  }, []);
 
   /**
    * 切走 / 关窗口前的 flush：把待存改动**全部**落盘。
-   * 保存期间又改了的话（引擎不锁输入）再排一次，最多三轮——三轮还没干净就是
+   * 保存期间又改了的话（引擎不锁输入）再排一轮，最多三轮——三轮还没干净就是
    * 真有问题，交给调用方「别切走」。
+   *
+   * 离场有**总时限**（10 s）：到点就按失败收场、`leaveBlocked` 挂出来，调用方保持
+   * 当前文档不动；超时后迟到的那次写盘回执由 performSave 的轮次序号挡住，不会把
+   * 界面改口成「已保存」。反馈在第一条 await 之前同步挂出（500 ms 口径）。
    */
   const flushNow = useCallback(
     async (cause: "manual" | "leave" = "manual"): Promise<DocxFlushOutcome> => {
-      for (let round = 0; round < 3; round += 1) {
-        const outcome = await enqueueSave("manual");
-        if (!outcome.ok) {
-          // 「因为要切走才保存」失败：必须让用户看见「切走会丢字」，否则他会以为
-          // 只是普通保存报错，继续点别的文件/面板
-          if (cause === "leave") setLeaveBlocked(true);
-          return outcome;
-        }
-        if (!hasUnsaved()) return { ok: true };
+      const requestSave = (): Promise<DocxFlushOutcome> =>
+        saveSchedulerRef.current?.requestSave() ??
+        Promise.resolve<DocxFlushOutcome>({ ok: false, reason: "failed" });
+      const rounds = (): Promise<DocxFlushOutcome> => flushDocxRounds(requestSave, hasUnsaved);
+
+      if (cause === "leave" && hasUnsaved()) {
+        // 500 ms 内必须显形：同步置「保存中」，不等 healTocNumbers / 引擎序列化
+        setLeaveSaving(true);
+        setLeaveBlocked(false);
+        setSaveState((prev) => (prev.kind === "saving" ? prev : { kind: "saving" }));
+        expiredEpochRef.current = -1;
       }
-      if (hasUnsaved()) {
-        if (cause === "leave") setLeaveBlocked(true);
+
+      if (cause !== "leave") {
+        const outcome = await rounds();
+        setLeaveSaving(false);
+        return outcome;
+      }
+
+      const raced = await awaitWithin(rounds(), DOCX_LEAVE_FLUSH_TIMEOUT_MS, LEAVE_TIMEOUT_OUTCOME, DOCX_LEAVE_TIMER);
+      setLeaveSaving(false);
+      if (raced.timedOut) {
+        /*
+         * 超时：不静默切走，也不丢内存改动。pending 留着，让「重试保存」有意义；
+         * 触发超时的那次尝试若稍后成功，performSave 会认出这个轮次并拒绝改口。
+         */
+        expiredEpochRef.current = saveEpochRef.current;
+        pendingRef.current = true;
+        dirtyRef.current = true;
+        setSaveState({ kind: "failed", message: t.docx.saveTimeout });
+        setSaveDetail(null);
+        setLeaveBlocked(true);
         return { ok: false, reason: "failed" };
       }
-      return { ok: true };
+      if (!raced.value.ok) setLeaveBlocked(true);
+      else setLeaveBlocked(false);
+      return raced.value;
     },
-    [enqueueSave],
+    [hasUnsaved, t],
   );
 
-  saveRef.current = (kind) => {
-    void enqueueSave(kind);
+  saveRef.current = () => {
+    void saveSchedulerRef.current?.requestSave();
   };
   flushRef.current = flushNow;
 
@@ -1145,10 +1192,7 @@ function DocxSurface(props: {
       if (command && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
         event.stopPropagation();
-        if (timerRef.current !== null) {
-          window.clearTimeout(timerRef.current);
-          timerRef.current = null;
-        }
+        // 调度器的 debounce 由 requestSave 自己清（Ctrl+S 就是「现在就存」）
         void flushNow();
         return;
       }
@@ -1208,7 +1252,6 @@ function DocxSurface(props: {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
       window.removeEventListener("beforeunload", onBeforeUnload);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
   }, [flushNow]);
 
@@ -1520,7 +1563,7 @@ function DocxSurface(props: {
           icon="save"
           label={backupPath === null ? t.common.save : t.docx.savedWithBackup(backupPath)}
           disabled={oversize}
-          onClick={() => saveRef.current("manual")}
+          onClick={() => saveRef.current()}
         />
       </div>
 
@@ -1596,6 +1639,13 @@ function DocxSurface(props: {
               {t.docx.dismiss}
             </button>
           </div>
+        </div>
+      )}
+
+      {leaveSaving && (
+        <div className="docx-note" data-tone="info" role="status">
+          <Icon name="loader-circle" size={14} spin />
+          <span>{t.docx.leaveSaving}</span>
         </div>
       )}
 
@@ -1676,7 +1726,7 @@ function DocxSurface(props: {
               data-primary=""
               onClick={() => {
                 confirmedRef.current = true;
-                saveRef.current("manual");
+                saveRef.current();
               }}
             >
               {t.docx.saveAnyway}

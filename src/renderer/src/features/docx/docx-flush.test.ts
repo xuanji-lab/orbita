@@ -1,13 +1,16 @@
 import { deepStrictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  awaitWithin,
   flushAllDocx,
   flushAllDocxForLeave,
   flushDocxAt,
   flushDocxForLeave,
+  flushDocxRounds,
   hasPendingDocx,
   registerDocxFlush,
   type DocxFlushOutcome,
+  type DocxTimerApi,
 } from "./docx-flush.ts";
 
 const ok: DocxFlushOutcome = { ok: true };
@@ -124,5 +127,99 @@ describe("docx 切走前的 flush 登记表", () => {
     deepStrictEqual(hasPendingDocx(), true);
     off();
     deepStrictEqual(hasPendingDocx(), before);
+  });
+});
+
+
+/** 与调度器测试同形的假计时器：由测试决定超时那一刻什么时候到 */
+class FakeTimers implements DocxTimerApi {
+  private readonly timers = new Map<number, { fn: () => void; delay: number }>();
+  private nextId = 0;
+  setTimeout(fn: () => void, ms: number): number {
+    this.nextId += 1;
+    this.timers.set(this.nextId, { fn, delay: ms });
+    return this.nextId;
+  }
+  clearTimeout(id: number): void {
+    this.timers.delete(id);
+  }
+  pending(): number[] {
+    return [...this.timers.values()].map((entry) => entry.delay);
+  }
+  fireAll(): void {
+    const due = [...this.timers.entries()];
+    this.timers.clear();
+    for (const [, entry] of due) entry.fn();
+  }
+}
+
+describe("awaitWithin：离场 flush 的总时限", () => {
+  test("在时限内结算：拿真结果，计时器清掉", async () => {
+    const timers = new FakeTimers();
+    const raced = await awaitWithin<DocxFlushOutcome>(Promise.resolve(ok), 10_000, { ok: false, reason: "failed" }, timers);
+    deepStrictEqual(raced, { value: ok, timedOut: false });
+    deepStrictEqual(timers.pending(), []);
+  });
+
+  test("到点没结算：返回 fallback 并标 timedOut", async () => {
+    const timers = new FakeTimers();
+    const release: { current: ((outcome: DocxFlushOutcome) => void) | null } = { current: null };
+    const work = new Promise<DocxFlushOutcome>((resolve) => {
+      release.current = resolve;
+    });
+    const racing = awaitWithin(work, 10_000, { ok: false, reason: "failed" }, timers);
+    deepStrictEqual(timers.pending(), [10_000]);
+    timers.fireAll();
+    deepStrictEqual(await racing, { value: { ok: false, reason: "failed" }, timedOut: true });
+    // 迟到回执（无论成功还是失败）由调用方处理，这里只保证不会二次结算 / 未处理拒绝
+    release.current?.(ok);
+    await Promise.resolve();
+  });
+
+  test("work 拒绝也不会把等待者挂住", async () => {
+    const timers = new FakeTimers();
+    const raced = await awaitWithin<DocxFlushOutcome>(Promise.reject(new Error("boom")), 10_000, { ok: false, reason: "failed" }, timers);
+    deepStrictEqual(raced, { value: { ok: false, reason: "failed" }, timedOut: false });
+  });
+});
+
+describe("flushDocxRounds：保存期间又改了最多再排三轮", () => {
+  test("一次写盘后已经干净：只跑一轮", async () => {
+    let calls = 0;
+    const outcome = await flushDocxRounds(
+      async () => {
+        calls += 1;
+        return ok;
+      },
+      () => false,
+    );
+    deepStrictEqual(outcome, ok);
+    deepStrictEqual(calls, 1);
+  });
+
+  test("一直不干净：三轮后按失败交回（交给调用方别切走）", async () => {
+    let calls = 0;
+    const outcome = await flushDocxRounds(
+      async () => {
+        calls += 1;
+        return ok;
+      },
+      () => true,
+    );
+    deepStrictEqual(outcome, { ok: false, reason: "failed" });
+    deepStrictEqual(calls, 3);
+  });
+
+  test("失败 / 冲突原样交回，不再多排", async () => {
+    let calls = 0;
+    const outcome = await flushDocxRounds(
+      async () => {
+        calls += 1;
+        return { ok: false, reason: "conflict" };
+      },
+      () => true,
+    );
+    deepStrictEqual(outcome, { ok: false, reason: "conflict" });
+    deepStrictEqual(calls, 1);
   });
 });

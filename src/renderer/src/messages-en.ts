@@ -4061,6 +4061,10 @@ export const en = {
     saveAnyway: "Save anyway",
     /** 离场被拒：这次保存是「要切走」逼出来的，失败就等于切走会丢字 */
     leaveBlocked: "These edits aren't saved yet, so leaving now would lose them. Retry the save, then switch.",
+    /** 离场 flush 在跑：点了切走之后 500 ms 内就要看到这一句 */
+    leaveSaving: "Saving your edits — you can leave once this finishes.",
+    /** 离场 flush 10 秒总时限到了：按失败收场，绝不假装切走安全 */
+    saveTimeout: "The save timed out — your edits may not be on disk yet, so leaving now would lose them. Retry the save first.",
     /** 关窗口被 beforeunload 拦下、flush 又没成功 */
     unloadBlocked: "There are unsaved edits and the save failed, so closing was blocked. Retry, or close anyway and lose them.",
     /** 关窗口/刷新被拦下但已经存好：不再自动关（分不清关窗与重载），给一句反馈 */

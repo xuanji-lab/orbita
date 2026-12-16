@@ -42,6 +42,22 @@ export const DOCX_MAX_PAGES = 500;
 export const DOCX_AUTOSAVE_DELAY_MS = 1500;
 
 /**
+ * 写盘失败后的自动重试：指数退避（1 s、2 s、4 s、8 s、8 s），最多再试 5 次。
+ * 不用固定的 5 s 轮询——文件被占用 / 只读时，五秒一次地敲同一扇门只是把失败刷成背景噪音；
+ * 退避让用户有时间去改权限 / 关掉占用程序，也让一次瞬时抖动自己恢复。成功后计数归零。
+ */
+export const DOCX_AUTOSAVE_RETRY_BASE_MS = 1000;
+export const DOCX_AUTOSAVE_RETRY_MAX_MS = 8000;
+export const DOCX_AUTOSAVE_RETRY_LIMIT = 5;
+
+/**
+ * 离场 flush 的总时限（10 s）：从「要切走 / 关标签 / 关窗」那一刻起，到现在为止必须给出
+ * 确定成功或失败。超时按失败收场——宁可不切走，也不能让一次点击把没落盘的字带走。
+ * 与之配套的反馈口径是 500 ms：界面在第一条 await 之前就要显示出「保存中」（验收项，不是定时器）。
+ */
+export const DOCX_LEAVE_FLUSH_TIMEOUT_MS = 10_000;
+
+/**
  * 一页大约装多少段（Word 默认版式、正文 12pt 量级）。只在**挂载引擎之前**粗估页数时用：
  * 精确页数只有排完版才知道，而排版 800 页的文档会把面板冻住两分钟（实测 828 页的
  * 样本要 125 s）——所以这里宁可用一个粗估数先把「这份文档不该在应用内打开」说出来。
