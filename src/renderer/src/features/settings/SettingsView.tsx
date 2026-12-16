@@ -76,6 +76,7 @@ import {
   sameSandboxStatus,
   shotFromResult,
   shotMeta,
+  showsBrowserChoice,
   statusVisual,
   stopConfirmFor,
   stoppingNoteFor,
@@ -2142,6 +2143,11 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   const [backendsError, setBackendsError] = useState(false);
   /** microsandbox 的详细探测。undefined = 还没问过，null = 主进程没有这个后端 */
   const [microProbe, setMicroProbe] = useState<MicrosandboxProbe | null | undefined>(undefined);
+  /**
+   * 探测序号：切后端 / 点「重新检测」都会 +1。晚到的旧回执不许覆盖新结果——
+   * WHP 那条命令慢的时候（本机 10–29s）用户很可能在它回来之前就点了重测。
+   */
+  const microProbeSeq = useRef(0);
 
   // onStatus 返回退订函数，正好作 effect 的清理；
   // 挂载时再拉一次当前值——沙盒是应用级的，离开设置页再回来时组件重挂载，
@@ -2242,27 +2248,35 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   /** 隔离后端：缺席 = Windows 沙箱（P2 是可选升级，不是默认路径） */
   const backend = backendChoice(props.settings);
   /**
+   * 问一次 microsandbox 的详细探测（启动前也会再问一次，所以这里只是让用户看得见现状）。
+   * **给了「重新检测」按钮**：探测失败（尤其 whp-unknown）时用户最常做的是把环境补齐再试，
+   * 而原来只有切后端 / 重启应用才会重问（首期验收 F2）。
+   */
+  const loadMicroProbe = (): void => {
+    const seq = (microProbeSeq.current += 1);
+    setMicroProbe(undefined);
+    void api.computerUse
+      .microsandboxProbe()
+      .then((next) => {
+        if (microProbeSeq.current === seq) setMicroProbe(next);
+      })
+      .catch(() => {
+        if (microProbeSeq.current === seq) setMicroProbe(null);
+      });
+  };
+  /**
    * 选中 microsandbox 时问一次详细探测（平台 / WHP / msb / 模板）。切换后端会重新问：
    * 用户可能刚把 msb.exe 放进目录，不想为此重启应用。
    */
   useEffect(() => {
     if (backend !== "microsandbox") {
+      microProbeSeq.current += 1;
       setMicroProbe(undefined);
       return;
     }
-    let alive = true;
-    setMicroProbe(undefined);
-    void api.computerUse
-      .microsandboxProbe()
-      .then((next) => {
-        if (alive) setMicroProbe(next);
-      })
-      .catch(() => {
-        if (alive) setMicroProbe(null);
-      });
-    return () => {
-      alive = false;
-    };
+    loadMicroProbe();
+    // loadMicroProbe 每次渲染都是新函数：重问的时机只由 backend 决定（重测按钮自己调）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend]);
   /**
    * 后端行要画的形态：主进程的列表 + 已存值。开关关而存的是 qemu 时不改写设置，
@@ -2449,20 +2463,24 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
         {/* 沙箱浏览器：默认 Edge（沙箱自带、零准备成本），Chrome / Brave / Chromium 需要用户先把
             它们映射进去；没放进去时桥会回退 Edge 并在回执里说明。用 Chip 组而不是 select：这个页里
             每一个选项集合都是 Chip 组（语言 / 自动压缩 / 归属），没有裸 <select> 的先例，
-            设计系统也不给 select 任何样式。 */}
-        <SettingRow
-          name={t.computerUse.browser}
-          info={t.computerUse.browserInfo}
-          below={<p className="cu-hint">{t.computerUse.browserBelow}</p>}
-        >
-          <span className="set-chips" role="group" aria-label={t.computerUse.browserAria}>
-            {COMPUTER_USE_BROWSER_CHOICES.map((choice) => (
-              <Chip key={choice} active={browser === choice} onClick={() => props.onChange(browserPatch(choice))}>
-                {browserLabel(choice, t.computerUse.browserAuto)}
-              </Chip>
-            ))}
-          </span>
-        </SettingRow>
+            设计系统也不给 select 任何样式。
+            **microsandbox 下整行不画**：guest 的 bridge.py 把 edge/auto/chrome 一律当 chromium，
+            这一行选了也不生效——继续显示就是让用户以为能选（2026-12-13 首期验收 F3）。 */}
+        {showsBrowserChoice(backend) && (
+          <SettingRow
+            name={t.computerUse.browser}
+            info={t.computerUse.browserInfo}
+            below={<p className="cu-hint">{t.computerUse.browserBelow}</p>}
+          >
+            <span className="set-chips" role="group" aria-label={t.computerUse.browserAria}>
+              {COMPUTER_USE_BROWSER_CHOICES.map((choice) => (
+                <Chip key={choice} active={browser === choice} onClick={() => props.onChange(browserPatch(choice))}>
+                  {browserLabel(choice, t.computerUse.browserAuto)}
+                </Chip>
+              ))}
+            </span>
+          </SettingRow>
+        )}
         {/*
           隔离后端：列表由主进程给（`api.computerUse.backends()`）——renderer 不自己硬编码三档。
           开发者后端（qemu）只在 `ORBITA_CU_DEV_BACKENDS` 开着时出现，并带「实验」文字标记；
@@ -2519,32 +2537,42 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             info={t.computerUse.microsandboxProbeInfo}
             below={<p className="cu-hint">{microLines.join("；")}</p>}
           >
-            <span className="cu-state">
-              <Icon
-                name={microProbe !== undefined && microProbe?.ready === true ? "circle-check" : "triangle-alert"}
-                size={14}
-                style={{
-                  color:
-                    microProbe !== undefined && microProbe?.ready === true
-                      ? "var(--color-success)"
-                      : "var(--color-warning)",
-                }}
-              />
-              <span role="status">
-                {microProbe === undefined
-                  ? t.computerUse.microsandboxProbing
-                  : microProbe === null
-                    ? t.computerUse.microsandboxNotProbed
-                    : microProbe.ready
-                      ? t.computerUse.microsandboxReady
-                      : microLines[0] ?? t.computerUse.microsandboxNotProbed}
+            <span className="set-inline">
+              <PanelButton onClick={loadMicroProbe} disabled={microProbe === undefined}>
+                <Icon name="refresh-cw" size={13} /> {t.computerUse.microsandboxReprobe}
+              </PanelButton>
+              <span className="cu-state">
+                <Icon
+                  name={microProbe !== undefined && microProbe?.ready === true ? "circle-check" : "triangle-alert"}
+                  size={14}
+                  style={{
+                    color:
+                      microProbe !== undefined && microProbe?.ready === true
+                        ? "var(--color-success)"
+                        : "var(--color-warning)",
+                  }}
+                />
+                <span role="status">
+                  {microProbe === undefined
+                    ? t.computerUse.microsandboxProbing
+                    : microProbe === null
+                      ? t.computerUse.microsandboxNotProbed
+                      : microProbe.ready
+                        ? t.computerUse.microsandboxReady
+                        : microLines[0] ?? t.computerUse.microsandboxNotProbed}
+                </span>
               </span>
             </span>
           </SettingRow>
         )}
       </SettingGroup>
       {backend === "microsandbox" && (
-        <InstancesGroup enabled={microProbe !== null && microProbe !== undefined} />
+        <InstancesGroup
+          enabled={microProbe !== null && microProbe !== undefined}
+          /* 探测没通过时「新建实例」也置灰：点下去只会吃同一条 whp-unknown（首期验收 F5） */
+          blocked={microBlocked}
+          blockedNote={t.computerUse.instancesBlocked}
+        />
       )}
       <LookGroup canScreenshot={control.canScreenshot} running={status.state === "running"} />
       <GuardGroup />
@@ -2559,7 +2587,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
  * 每次操作后重新拉一次，另外每 15 秒拉一次（别人 / 别的会话可能刚起停过）。
  * 失败只显示原因，不把列表清空成「一台都没有」。
  */
-function InstancesGroup(props: { enabled: boolean }) {
+function InstancesGroup(props: { enabled: boolean; blocked?: boolean; blockedNote?: string }) {
   const t = useT();
   const [list, setList] = useState<SandboxInstanceListResult | null>(null);
   /** 在途动作：instanceId，或 "new"。只压按钮，不压列表 */
@@ -2657,6 +2685,7 @@ function InstancesGroup(props: { enabled: boolean }) {
   };
 
   const rows = list?.instances ?? [];
+  const createBlocked = props.blocked === true;
   return (
     <SettingGroup label={t.computerUse.instancesGroup}>
       <SettingRow
@@ -2685,11 +2714,19 @@ function InstancesGroup(props: { enabled: boolean }) {
           >
             <Icon name="refresh-cw" size={13} /> {t.computerUse.instancesRefresh}
           </PanelButton>
-          <PanelButton onClick={create} disabled={pending !== null || list?.admission.ok === false}>
+          <PanelButton
+            onClick={create}
+            disabled={pending !== null || list?.admission.ok === false || createBlocked}
+            title={createBlocked ? props.blockedNote : undefined}
+          >
             <Icon name="plus" size={13} /> {t.computerUse.instancesNew}
           </PanelButton>
         </span>
       </SettingRow>
+      {/* 探测没通过时把原因再说一句：置灰的按钮自己没有理由（与「启动」旁边那句同一条纪律） */}
+      {createBlocked && props.blockedNote !== undefined && (
+        <p className="cu-hint">{props.blockedNote}</p>
+      )}
       {list !== null && rows.length === 0 && <p className="cu-hint">{t.computerUse.instancesEmpty}</p>}
       {rows.map((row) => {
         const visual = instanceStateVisual(row.state, t);

@@ -51,6 +51,8 @@ export function computerUseTurnContext(
     networkControlled: backendNetworkControl(backend) === "enforced",
     // 界面语言：工具回执正文与它同一口径（回执也显示给用户）
     uiLanguage: effectiveLanguage(settings?.language),
+    // 后端：工具描述按它裁剪能力（Linux 微 VM 没有 UIA / 按窗口截图）
+    backend,
   };
 }
 

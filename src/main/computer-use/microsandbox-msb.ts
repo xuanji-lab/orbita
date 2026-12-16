@@ -38,13 +38,25 @@ export interface MicrosandboxPaths {
  *   ORBITA_MSB_PATH     直接指定 msb.exe（Phase 0 的只读二进制就在工作台里）
  *   ORBITA_MSB_HOME     指定运行时状态目录
  * 产品路径**不**依赖环境变量：用户在设置页按提示放进 bin 目录即可。
+ *
+ * **ORBITA_MSB_HOME 是整套隔离，不只是 msb 的 home**：`root`（Registry `instances.json`、
+ * `diagnostics.jsonl` 的落点）与模板目录一起跟到那个目录。只改 `home` 的话，验收 / 冒烟会话
+ * 仍然会把实例记录与诊断写进产品的 `%APPDATA%\orbita\microsandbox`——两个进程各写一份
+ * 对账结论，界面上就会出现「我没建过这台」的行（2026-12-13 验收：产品目录被别的会话写脏）。
+ * `bin` 仍留在产品根下：环境变量只换状态目录，不替用户搬二进制。
  */
-export function microsandboxPaths(overrides: { appDataDir?: string } = {}): MicrosandboxPaths {
-  const appData = overrides.appDataDir ?? process.env.APPDATA ?? path.join(process.env.USERPROFILE ?? "", "AppData", "Roaming");
-  const root = path.join(appData, "orbita", "microsandbox");
-  const home = process.env.ORBITA_MSB_HOME ?? path.join(root, "msb-home");
-  const binDir = path.join(root, "bin");
-  const msb = process.env.ORBITA_MSB_PATH ?? path.join(binDir, "msb.exe");
+export function microsandboxPaths(
+  overrides: { appDataDir?: string; env?: NodeJS.ProcessEnv } = {},
+): MicrosandboxPaths {
+  const env = overrides.env ?? process.env;
+  const appData = overrides.appDataDir ?? env.APPDATA ?? path.join(env.USERPROFILE ?? "", "AppData", "Roaming");
+  const productRoot = path.join(appData, "orbita", "microsandbox");
+  const isolatedHome = nonEmpty(env.ORBITA_MSB_HOME);
+  const home = isolatedHome ?? path.join(productRoot, "msb-home");
+  const root = isolatedHome ?? productRoot;
+  const binDir = path.join(productRoot, "bin");
+  const isolatedMsb = nonEmpty(env.ORBITA_MSB_PATH);
+  const msb = isolatedMsb ?? path.join(binDir, "msb.exe");
   const templateManifest = path.join(home, MICROSANDBOX_TEMPLATE_MANIFEST);
   return {
     root,
@@ -55,6 +67,13 @@ export function microsandboxPaths(overrides: { appDataDir?: string } = {}): Micr
     templatesDir: path.join(home, "templates"),
     templateManifest,
   };
+}
+
+/** 环境变量里的空串 / 全空白按「没设」处理（PowerShell 里 `$env:X=""` 是常见写法） */
+function nonEmpty(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
 }
 
 export interface MsbResult {
@@ -205,27 +224,84 @@ export function parseMsbVersion(output: string): string | null {
   return match === null ? null : (match[1] ?? null);
 }
 
+/** WHP 探测的注入点（单测不跑 PowerShell，也不读真注册表 / 真 System32） */
+export interface WhpProbeDeps {
+  platform?: NodeJS.Platform;
+  systemRoot?: string;
+  /** 文件存在判定（`WinHvPlatform.dll`） */
+  present?: (file: string) => boolean;
+  /** msb 运行器：`msb doctor` 是本机最快的权威答案（实测 64ms，见下） */
+  runner?: MsbRunner;
+  /** PowerShell 回退的超时（缺省 25s） */
+  powershellTimeoutMs?: number;
+  /**
+   * 允许走 PowerShell 回退（缺省 true）。探测层在 msb 根本不存在时传 false：那条命令
+   * 本机 10–29s，而它给出的结论对「先把 msb 放进来」没有任何帮助。
+   */
+  powershell?: boolean;
+  /** PowerShell 回退（单测注入） */
+  runPowerShell?: (script: string, timeoutMs: number) => Promise<string | null>;
+}
+
 /**
- * WHP 三态。只读、不提权：
- *   - 先看 `WinHvPlatform.dll` 在不在（不在 = 系统没有这个组件 → disabled）；
- *   - 再用 `Get-CimInstance Win32_OptionalFeature` 读 `HypervisorPlatform` 的 InstallState
- *     （1 = Enabled、2 = Disabled；WMI 不需要管理员权限）。
- * 读不出来时回 `unknown`，由上层把事实原样报给用户——**不猜测**成 enabled。
+ * WHP 三态。只读、不提权。
+ *
+ * 探测顺序（2026-12-13 验收：原来只用 `Get-CimInstance Win32_OptionalFeature` 且 8s 超时，
+ * 本机 WMI 实测 6.5–29s，于是每次都被判 `whp-unknown`，microsandbox 一台都起不来）：
+ *   1. `WinHvPlatform.dll` 不在 → `disabled`（系统没有这个组件，问什么都一样）；
+ *   2. `msb doctor`：msb 自己就是用 WHP 的那一方，它的结论比我们隔着 WMI 猜更权威，
+ *      而且实测 64ms。输出里 `✓ Hypervisor` = enabled、`✗ Hypervisor` = disabled；
+ *   3. 回退 PowerShell 读 `HypervisorPlatform` 的 InstallState（1 = Enabled、2 = Disabled）。
+ *      超时放到 25s：本机负载下这条命令 10–29s 是常态，8s 只会制造假的 `unknown`。
+ * 仍读不出来才回 `unknown`——上层把事实报给用户，**不猜测**成 enabled。
  */
-export async function probeWhp(): Promise<"enabled" | "disabled" | "unknown"> {
-  if (process.platform !== "win32") return "unknown";
-  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-  if (!filePresent(path.join(systemRoot, "System32", "WinHvPlatform.dll"))) return "disabled";
+export async function probeWhp(deps: WhpProbeDeps = {}): Promise<"enabled" | "disabled" | "unknown"> {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "win32") return "unknown";
+  const systemRoot = deps.systemRoot ?? process.env.SystemRoot ?? "C:\\Windows";
+  const present = deps.present ?? filePresent;
+  if (!present(path.join(systemRoot, "System32", "WinHvPlatform.dll"))) return "disabled";
+
+  if (deps.runner !== undefined) {
+    const doctor = await deps.runner.run(["doctor"], { timeoutMs: 15_000 });
+    if (doctor.ok) {
+      const verdict = parseDoctorHypervisor(`${doctor.stdout}\n${doctor.stderr}`);
+      if (verdict !== null) return verdict;
+    }
+  }
+
+  if (deps.powershell === false) return "unknown";
+
+  const runPowerShell = deps.runPowerShell ?? defaultRunPowerShell;
   const output = await runPowerShell(
     "(Get-CimInstance -ClassName Win32_OptionalFeature -Filter \"Name='HypervisorPlatform'\" | " +
       "Select-Object -ExpandProperty InstallState) 2>$null",
-    8_000,
+    deps.powershellTimeoutMs ?? 25_000,
   );
   if (output === null) return "unknown";
   const value = output.trim();
   if (value === "1") return "enabled";
   if (value === "2") return "disabled";
   return "unknown";
+}
+
+/**
+ * `msb doctor` 里 Hypervisor 那一行 → 三态。
+ *
+ * 真实输出：`  ✓ Hypervisor          Windows Hypervisor Platform`；没启用时同一行是 `✗`
+ * （msb 还会在下面给几条修补建议）。认不出（没有这一行 / 只有说明文字）回 null，交给回退路径。
+ */
+export function parseDoctorHypervisor(output: string): "enabled" | "disabled" | null {
+  for (const line of output.split(/\r?\n/)) {
+    if (!/\bHypervisor\b/i.test(line)) continue;
+    if (/^\s*[✓√✔]/.test(line)) return "enabled";
+    if (/^\s*[✗✘×]/.test(line)) return "disabled";
+  }
+  return null;
+}
+
+function defaultRunPowerShell(script: string, timeoutMs: number): Promise<string | null> {
+  return runPowerShell(script, timeoutMs);
 }
 
 function runPowerShell(script: string, timeoutMs: number): Promise<string | null> {

@@ -1383,7 +1383,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // 建议只会换来重试。
     // 沙箱本身由用户在设置页启停，工具只经 computerUseRequest 下发。
     ...(computerUsePlan.tools
-      ? createComputerUseTools(requestBroker, command.sessionId, command.computerUse?.uiLanguage)
+      ? createComputerUseTools(
+          requestBroker,
+          command.sessionId,
+          command.computerUse?.uiLanguage,
+          // 后端决定描述能不能讲 UIA / 按窗口截图（Linux 微 VM 没有）
+          command.computerUse?.backend,
+        )
       : []),
     // sandbox_*（PR3）：沙箱里那份 Edge 的 DOM 级工具（navigate / observe / click / type /
     // extract / wait / screenshot / upload / download）。与像素组同一个实验开关——它们

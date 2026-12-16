@@ -207,3 +207,70 @@ describe("源头守卫：guest-bridge 里所有进回执的中文串，英文界
     assert.ok(ratio >= 0.85, `消息开头只映射了 ${mapped.length}/${starters.length}（${Math.round(ratio * 100)}%）`);
   });
 });
+
+/**
+ * microsandbox（Linux 微 VM）的错误映射（2026-12-13 首期验收 MEDIUM-1）。
+ *
+ * 这些原文与 Windows 沙箱共用「没有在运行」「控件树」这类词，原来会被通用规则抢走，
+ * 于是：「桌面没运行」被说成「浏览器没运行，再调 sandbox_navigate 会重启一个」（错的
+ * 替代路径）；「没有 UIA 控件树」被说成「UIA 可能超时，再 uia-list 试试」（永不可用，
+ * 暗示重试）。这一组逐句钉住「认得出 + 给对下一步」。
+ */
+describe("guest 桥错误：microsandbox 的拒绝文案不串到 Windows 沙箱那套下一步", () => {
+  const zh = computerUseUiTexts("zh");
+  const raw = [
+    zh.sandboxNotRunningHint,
+    zh.sandboxStartingHint,
+    zh.sandboxStoppingHint,
+    zh.sandboxErrorStateHint,
+    zh.msbStarting,
+    zh.msbViewerNotRunning,
+    zh.msbRefuseUia,
+    zh.msbRefuseWindowShot,
+    zh.msbRefuseLane,
+    zh.msbShutdownRefused,
+    zh.msbShotFailed("maim failed"),
+    zh.msbNotReady("whp-unknown"),
+    "guest 桥请求超时（15000 ms）",
+  ];
+
+  test("每一句都映射成完整英文（不是兜底句、不含 CJK）", () => {
+    const generic = computerUseUiTexts("en").guestErrorGeneric;
+    for (const text of raw) {
+      const english = guestErrorText(text, "en", () => {});
+      assert.equal(hasCjk(english), false, `英文产物里还有中文：${english}`);
+      assert.notEqual(english, generic, `这句退回了兜底句：${text}`);
+      assert.match(english, /^[A-Z]/, `${text} → ${english}`);
+      assert.match(english, /[.!]$/, `${text} → ${english}`);
+    }
+  });
+
+  test("桌面没运行：不提浏览器重启，给的是设置页（含微 VM 实例）那条路", () => {
+    const english = guestErrorText(zh.sandboxNotRunningHint, "en", () => {});
+    assert.match(english, /isolated desktop is not running/i);
+    assert.match(english, /Settings › Computer use/i);
+    assert.match(english, /microVM instances/i);
+    assert.doesNotMatch(english, /sandbox_navigate again starts a fresh one/i);
+  });
+
+  test("没有 UIA 控件树：明说重试 uia-list 也没用，并给像素 / CDP 两条替代路径", () => {
+    const english = guestErrorText(zh.msbRefuseUia, "en", () => {});
+    assert.match(english, /no UI Automation tree/i);
+    assert.match(english, /retrying uia-list will fail the same way/i);
+    assert.match(english, /computer_click/);
+    assert.doesNotMatch(english, /Run uia-list again/i);
+  });
+
+  test("按窗口截图与车道不支持：都指向整桌面截图 / 像素工具", () => {
+    const shot = guestErrorText(zh.msbRefuseWindowShot, "en", () => {});
+    assert.match(shot, /cannot capture a single window/i);
+    assert.match(shot, /whole desktop/i);
+    const lane = guestErrorText(zh.msbRefuseLane, "en", () => {});
+    assert.match(lane, /does not support that lane/i);
+    assert.match(lane, /pixel tools/i);
+  });
+
+  test("中文界面原样返回（一个字都不改）", () => {
+    for (const text of raw) assert.equal(guestErrorText(text, "zh", () => {}), text);
+  });
+});

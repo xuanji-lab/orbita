@@ -568,3 +568,54 @@ describe("computerUseTurnPlan（这一轮装配什么）", () => {
     assert.deepEqual(computerUseTurnPlan(undefined), { tools: false, allowNetwork: true, networkControlled: false });
   });
 });
+
+/**
+ * 后端能力 → 工具描述（2026-12-13 首期验收 MEDIUM-2）。
+ *
+ * 工具组只按开关 + 平台装配，于是 Linux 微 VM 上模型仍读到完整的 UIA 手册与「传 window 拍单
+ * 窗口」——它先按描述试一次，吃一个永远失败的拒绝才知道。描述要跟着后端裁剪：
+ * 没有的能力就不宣传，替代路径写在描述里。
+ */
+describe("computer_* 的描述跟着后端裁剪（Linux 后端没有 UIA / 按窗口截图）", () => {
+  const toolsFor = (backend: "wsb" | "isolation-session" | "microsandbox" | "qemu") => {
+    const broker = new RequestBroker(() => undefined);
+    return new Map(
+      createComputerUseTools(broker, "session-1", "en", backend).map((tool) => [tool.name, tool]),
+    );
+  };
+
+  test("Windows 后端（wsb / isolation-session）：UIA 手册与按窗口截图照旧", () => {
+    for (const backend of ["wsb", "isolation-session"] as const) {
+      const tools = toolsFor(backend);
+      assert.match(tools.get("computer_uia")!.description, /Drive a window's controls through UI Automation/);
+      assert.match(tools.get("computer_screenshot")!.description, /Pass window \(part of a window title\)/);
+    }
+  });
+
+  test("Linux 后端（microsandbox / qemu）：不宣传 UIA，也不宣传按窗口截图", () => {
+    for (const backend of ["microsandbox", "qemu"] as const) {
+      const tools = toolsFor(backend);
+      const uia = tools.get("computer_uia")!.description;
+      assert.match(uia, /has no UI Automation tree/i);
+      assert.match(uia, /retrying will not change that/i);
+      assert.match(uia, /computer_screenshot/);
+      assert.match(uia, /sandbox_\*/);
+      // 手册里的 Windows 语义不该还在
+      assert.doesNotMatch(uia, /AutoSetFocus/);
+      assert.doesNotMatch(uia, /generation/);
+      assert.doesNotMatch(uia, /password field/);
+
+      const shot = tools.get("computer_screenshot")!.description;
+      assert.match(shot, /captures the whole isolated desktop only/);
+      assert.match(shot, /do not pass window\/hwnd/);
+      assert.doesNotMatch(shot, /Native password fields are blacked out/);
+    }
+  });
+
+  test("没带 backend：按 Windows 沙箱画（老调用方的描述与改动前一致）", () => {
+    const broker = new RequestBroker(() => undefined);
+    const tools = new Map(createComputerUseTools(broker, "session-1").map((tool) => [tool.name, tool]));
+    assert.match(tools.get("computer_uia")!.description, /Drive a window's controls through UI Automation/);
+    assert.match(tools.get("computer_screenshot")!.description, /Pass window \(part of a window title\)/);
+  });
+});

@@ -249,6 +249,18 @@ export class MicrosandboxFarm implements SandboxProvider {
   #runningNames = new Set<string>();
   #reconciledAt: number | null = null;
   #started = false;
+  /**
+   * 这一次启动还没做过「首次对账」。
+   *
+   * 首次对账要回答一个进程内部才能回答的问题：Registry 里那些 `creating/starting/stopping`
+   * 记录，是本进程刚写下、还在等的占位（内存里有 entry），还是上一个进程崩在中间留下的幽灵
+   * （内存里没有 entry，msb 里也没有那台）？后者永远等不到人推进它——不收敛的话状态徽标
+   * 永远「启动中…」、行上按钮全灰、还占着一格准入名额（2026-12-13 首期验收 F1）。首次对账
+   * 把它们标 missing；之后的运行期对账仍按「in-flight 占位」跳过（那才是真的在等）。
+   */
+  #firstReconcile = true;
+  /** 最近一次推给设置页的聚合状态（只在真变了时推，见 #notifyAggregate） */
+  #lastPushed: string | null = null;
 
   constructor(deps: MicrosandboxFarmDeps = {}) {
     this.#deps = deps;
@@ -290,7 +302,7 @@ export class MicrosandboxFarm implements SandboxProvider {
     if (report.corrupt !== null) {
       this.#log(`Registry 损坏，已备份到 ${report.corrupt.backupPath}；本轮从空表开始`);
     }
-    await this.reconcile();
+    await this.reconcile({ first: true });
   }
 
   // ── 读 ──────────────────────────────────────────────────────
@@ -485,8 +497,21 @@ export class MicrosandboxFarm implements SandboxProvider {
     return await this.viewer(orphan.instanceId);
   }
 
+  /**
+   * 设置页那颗「看一眼」（PR4-1 的 screenshot 版）——**它看的是「现在有哪块桌面」，
+   * 不是「default 那台」。
+   *
+   * 原来只取 default 那台的 provider，于是只有 manual 实例（或其它会话那台）在跑时点它
+   * 会回「隔离桌面没有在运行」，明明有一块桌面就在眼前（2026-12-15 打包版验收）。回退规则
+   * 与 openViewer 同一口径，但**不现查 msb**（截图是毫秒级交互，不该为一次看一眼多起一条命令）：
+   *   1. default 那台在跑 → 就是它（用户点启动时建的那台）；
+   *   2. 否则取一台**此刻 running** 的受管实例；多台时按 (createdAt, instanceId) 稳定排序取第一台，
+   *      不依赖 Map / Registry 的迭代顺序——同一状态两次点击要看到同一块桌面；
+   *   3. 一台都不在跑 → 回原来的「隔离桌面没有在运行」。
+   * default 有 provider 但已停时不能直接交给它：它自己会回一句“没在运行”，而别的桌面还在。
+   */
   async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
-    const provider = this.#defaultSandboxProvider();
+    const provider = this.#screenshotTarget();
     if (provider === null) return { ok: false, error: sandboxNotRunningText() };
     return await provider.screenshot(maxWidth);
   }
@@ -764,28 +789,45 @@ export class MicrosandboxFarm implements SandboxProvider {
    * 只改**记录的状态**，不删任何东西：有内存态时尊重 provider 的状态机；没有内存态
    * （应用重启）时，msb 里在跑的标 orphan（等 adopt 或下一次 ensure 自动接管），
    * 不在的标 missing。msb 自己的调用失败时什么都不改——不拿「读不到」当「没有」。
+   *
+   * `first` = 这是本进程的首次对账（`init()`）：此时「没有内存态 + msb 里也没有」的
+   * `creating/starting/stopping` 记录一定是上一个进程崩在中间留下的幽灵，标 missing；
+   * 运行期对账（`first` 为假）才把它们当 in-flight 占位跳过。
    */
-  async reconcile(): Promise<void> {
+  async reconcile(options: { first?: boolean } = {}): Promise<void> {
     await this.init();
     const list = await this.#msbList();
     if (list === null) {
       this.#log("`msb list` 失败：本轮不对账（不把读不到当成没有）");
       return;
     }
+    const first = options.first === true && this.#firstReconcile;
     const live = new Map(list.map((item) => [item.name, item]));
+    let changed = false;
     for (const record of this.#registry.list()) {
       if (this.#entries.has(record.instanceId)) continue;
       const info = live.get(record.msbName);
       if (info === undefined) {
-        // 正在创建 / 启动 / 停止的记录没有内存态时**不要**标 missing：那是这一轮还没落地的
-        // in-flight 实例（创建与登记 provider 之间有一小段 await），不是「丢了的实例」。
-        if (record.state === "creating" || record.state === "starting" || record.state === "stopping") continue;
-        if (record.state !== "missing") await this.#patchRecord(record.instanceId, { state: "missing" });
+        // 状态未落地的记录分两种，必须靠「本进程有没有 entry」区分：
+        //   - 运行期对账：本进程刚写下、provider 还没登记完的占位（有一小段 await），跳过；
+        //   - 首次对账：上一个进程崩在中间留下的幽灵，永远等不到人推进，收敛成 missing。
+        const pending = record.state === "creating" || record.state === "starting" || record.state === "stopping";
+        if (pending && !first) continue;
+        if (record.state !== "missing") {
+          await this.#patchRecord(record.instanceId, { state: "missing" });
+          changed = true;
+          if (pending) {
+            this.#log(`${record.msbName} 停在 ${record.state} 且 msb 里没有它：这是上一个进程留下的记录，标 missing`);
+          }
+        }
         continue;
       }
       const next: SandboxInstanceState =
         info.status.toLowerCase() === "running" ? "orphan" : "stopped";
-      if (record.state !== next) await this.#patchRecord(record.instanceId, { state: next });
+      if (record.state !== next) {
+        await this.#patchRecord(record.instanceId, { state: next });
+        changed = true;
+      }
     }
     const managed = new Set(this.#registry.list().map((record) => record.msbName));
     const nextOrphans = list.map((item) => item.name).filter((name) => !managed.has(name));
@@ -802,6 +844,12 @@ export class MicrosandboxFarm implements SandboxProvider {
       list.filter((item) => item.status.toLowerCase() === "running").map((item) => item.name),
     );
     this.#reconciledAt = this.#now().getTime();
+    // 首次对账跑完：之后的对账一律按「运行期」口径（in-flight 占位不能判死）。
+    if (this.#firstReconcile) this.#firstReconcile = false;
+    // 对账改的是记录、不是 provider 的状态机，所以这条路径上原来一条推送也没有：
+    // 应用重启后主徽标要等下一次 5s 轮询才翻成「运行中」（首期验收 F4）。这里补一次
+    // ——无论是「记录被改了」还是「在跑的名字变了」，聚合状态都可能变。
+    if (changed || first) this.#notifyAggregate();
   }
 
   /** 应用退出：停掉本进程起过的实例（保留磁盘），不删任何记录。 */
@@ -819,6 +867,27 @@ export class MicrosandboxFarm implements SandboxProvider {
     const record = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
     if (record === null) return null;
     return this.#entries.get(record.instanceId)?.sandbox ?? null;
+  }
+
+  /**
+   * 「看一眼」要拍哪一台：default 在跑就它，否则一台在跑的受管实例（稳定排序）。
+   * 排序键用记录里的 createdAt + instanceId：两者都由 Registry 落盘，跨进程重启后也不变；
+   * 不用 Map 的插入顺序（那只是本进程 attach 的先后，换个入口就变）。
+   */
+  #screenshotTarget(): SandboxProvider | null {
+    const running = (entry: InstanceEntry): boolean =>
+      entry.sandbox !== null && entry.provider.status().state === "running";
+    const preferred = this.#registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY);
+    if (preferred !== null) {
+      const entry = this.#entries.get(preferred.instanceId);
+      if (entry !== undefined && running(entry)) return entry.sandbox;
+    }
+    const candidates = [...this.#entries.values()].filter(running);
+    candidates.sort((left, right) => {
+      const byCreated = left.record.createdAt.localeCompare(right.record.createdAt);
+      return byCreated !== 0 ? byCreated : left.record.instanceId.localeCompare(right.record.instanceId);
+    });
+    return candidates[0]?.sandbox ?? null;
   }
 
   /** 本进程已 attach、且状态为 running 的第一台实例（Viewer 的回退目标） */
@@ -1104,7 +1173,26 @@ export class MicrosandboxFarm implements SandboxProvider {
       });
     }
     const row = this.#rowOf(instanceId);
-    if (row !== null) this.#deps.onStatus?.(row);
+    if (row !== null) {
+      this.#lastPushed = aggregateKey(this.status());
+      this.#deps.onStatus?.(row);
+    }
+  }
+
+  /**
+   * 聚合状态变了才推一次。**对账路径原来一条推送也没有**：它改的是 Registry 记录而不是
+   * provider 的状态机，所以应用重启后的主徽标要等下一次 5s 轮询才翻成「运行中」（首期
+   * 验收 F4）。这里补一次：无论是「记录被改了」还是「在跑的名字变了」，设置页都能立刻
+   * 反映。`onStatus` 只要一行做形状，消费方（runtime）收到后自己读 `status()`。
+   */
+  #notifyAggregate(): void {
+    const key = aggregateKey(this.status());
+    if (key === this.#lastPushed) return;
+    const rows = this.#rows();
+    const row = rows[0];
+    if (row === undefined) return;
+    this.#lastPushed = key;
+    this.#deps.onStatus?.(row);
   }
 
   #rows(): SandboxInstanceRow[] {
@@ -1243,6 +1331,13 @@ function randomHex(bytes: number): string {
 
 function failure(code: SandboxInstanceErrorCode, facts: Record<string, string>): SandboxInstanceOpResult {
   return { ok: false, code, facts };
+}
+
+/** 聚合状态的比较键（只拿会改徽标的字段：状态 + 起始时刻） */
+function aggregateKey(status: SandboxStatus): string {
+  return status.state === "running" || status.state === "starting"
+    ? `${status.state}|${status.startedAt}`
+    : status.state;
 }
 
 /** 会话路由失败（shape 与实例操作失败一致，但只用于 providerForSession） */

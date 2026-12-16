@@ -15,12 +15,14 @@ import {
   type ComputerUseStartResult,
   type ComputerUseStopResult,
   type ComputerUseViewerResult,
+  type SandboxInstanceRow,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import type { MicrosandboxInstanceRef } from "./microsandbox.ts";
 import { createFakeLane } from "./fake-lane.test-util.ts";
 import type { SandboxProvider } from "./provider.ts";
 import {
+  MICROSANDBOX_DEFAULT_SESSION_KEY,
   MicrosandboxFarm,
   parseMsbInspection,
   parseMsbList,
@@ -197,6 +199,8 @@ interface HarnessOptions {
   configureProvider?: (provider: FakeProvider) => void;
   /** PR3：给每台 provider 挂一个车道面（按会话路由的断言要看「哪个假件收到了动作」） */
   lane?: (provider: FakeProvider) => SandboxProvider;
+  /** 状态推送（设置页那一端）：对账/迁移后应当收到行 */
+  onStatus?: (row: SandboxInstanceRow) => void;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -226,6 +230,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     instanceName: () => names[nameIndex++] ?? `orbita-test-${nameIndex}`,
     log: () => undefined,
+    ...(options.onStatus === undefined ? {} : { onStatus: options.onStatus }),
     providerFor: ({ instanceId, ref }) => {
       const provider = new FakeProvider({ instanceId, ref });
       if (options.lane !== undefined) provider.sandbox = options.lane(provider);
@@ -568,13 +573,63 @@ describe("MicrosandboxFarm 崩溃恢复与对账", () => {
   });
 
   it("in-flight 的 creating 记录（msb 里还没有）不会被标成 missing", async () => {
-    const seed = seedRecord({ state: "creating" });
-    const h = harness({ seed });
+    const h = harness();
+    await h.farm.init();
+    // 本进程写下的占位（运行期对账）：msb 里没有它，但 provider 还没登记完，不能判死。
+    await h.farm.registry.upsert(seedRecord({ state: "creating", sessionId: "in-flight" }));
     const list = await h.farm.listInstances();
     assert.equal(list.instances.length, 1);
     assert.equal(list.instances[0]?.state, "creating");
     // 也仍算作占位，准入不会因为「看着像 missing」多放一台进来
     assert.equal(list.admission.facts.instances, 1);
+  });
+
+  it("崩溃遗留的幽灵 creating/starting/stopping：首次对账收敛成 missing，不再永远「启动中」", async () => {
+    // 现场：应用在「新建实例」的启动窗口内被强杀——Registry 里留着 creating/starting，
+    // msb 里没有那台（首期验收 F1：徽标永久「启动中…」、行上按钮全灰、还占着准入名额）。
+    const ghosts = [
+      seedRecord({ instanceId: "msb-ghost-creating", msbName: "orbita-ghost-c", sessionId: "s1", state: "creating" }),
+      seedRecord({ instanceId: "msb-ghost-starting", msbName: "orbita-ghost-s", sessionId: "s2", state: "starting" }),
+      seedRecord({ instanceId: "msb-ghost-stopping", msbName: "orbita-ghost-t", sessionId: "s3", state: "stopping" }),
+    ];
+    const h = harness({ seed: ghosts, maxInstances: 4 });
+    // init() = 本进程首次对账
+    await h.farm.init();
+    const list = await h.farm.listInstances();
+    assert.deepEqual(
+      list.instances.map((row) => row.state),
+      ["missing", "missing", "missing"],
+    );
+    // 主徽标不再是卡住的「启动中」；占位也不再占名额（三台都 missing）。
+    assert.equal(h.farm.status().state, "off");
+    assert.equal(list.admission.ok, true);
+    assert.equal(list.admission.facts.instances, 0);
+    // 一条记录都不删：destory 仍由用户决定（行上「销毁」可用）。
+    assert.equal((await h.farm.registry.list()).length, 3);
+    assert.equal(h.msb.count("remove"), 0);
+  });
+
+  it("首次对账不碰「msb 里确实有一台」的幽灵记录：照样按 Running/Stopped 对账", async () => {
+    const seed = seedRecord({ state: "starting", msbName: "orbita-ghost-live", sessionId: "s1" });
+    const h = harness({ seed });
+    h.msb.entries.set(seed.msbName, { status: "Running" });
+    await h.farm.init();
+    const list = await h.farm.listInstances();
+    assert.equal(list.instances[0]?.state, "orphan");
+    assert.equal(h.farm.status().state, "running");
+  });
+
+  it("对账把状态改成 running → 推一次聚合状态（不等 5s 轮询）", async () => {
+    const seed = seedRecord({ state: "running", msbName: "orbita-push", sessionId: "s1" });
+    const pushed: string[] = [];
+    const h = harness({ seed, onStatus: (row) => pushed.push(row.msbName) });
+    h.msb.entries.set(seed.msbName, { status: "Running" });
+    const list = await h.farm.listInstances();
+    assert.equal(list.instances[0]?.state, "orphan");
+    assert.equal(h.farm.status().state, "running");
+    // 推送行只是形状（runtime 收到后自己读 status()）；这里验「推过」且推的是那行
+    assert.equal(pushed.length > 0, true);
+    assert.equal(pushed[0], seed.msbName);
   });
 
   it("msb 的 list 失败：什么都不改（不把读不到当成没有）", async () => {
@@ -957,5 +1012,123 @@ describe("MicrosandboxFarm 回归：主关闭不动孤儿（PR4-5）", () => {
     assert.ok(list.instances.some((row) => row.msbName === "orbita-loose"), "孤儿行还在，等用户决定 adopt/destroy");
     // 受管那台照常停了
     assert.equal(list.instances.find((row) => row.msbName === created.row.msbName)?.state, "stopped");
+  });
+});
+
+/**
+ * 设置页「看一眼」的目标实例（2026-12-15 打包版验收）。
+ *
+ * 现场：只有 manual 实例在跑（用户从实例列表点「新建实例」建的），default 那台不存在。
+ * 原来的 `screenshot()` 只取 default 的 provider → 回「隔离桌面没有在运行」，可桌明明在
+ * 眼前。现在与 openViewer 同口径回退到在跑的受管实例，且多台时按 (createdAt, instanceId)
+ * 稳定排序——同一状态连点两次要看到同一块桌面。
+ */
+describe("MicrosandboxFarm 看一眼（screenshot 回退）", () => {
+  /** 造 harness 并把每台实例的车道假件收下来（按 msbName 认是哪台收到了动作） */
+  function withLanes(): { h: Harness; lanes: Map<string, ReturnType<typeof createFakeLane>> } {
+    const lanes = new Map<string, ReturnType<typeof createFakeLane>>();
+    const h = harness({
+      lane: (provider) => {
+        const lane = createFakeLane(provider.ref.name);
+        lanes.set(provider.ref.name, lane);
+        return lane;
+      },
+    });
+    return { h, lanes };
+  }
+
+  it("只有 manual 实例在跑：screenshot 回退到它（不再回「隔离桌面没有在运行」）", async () => {
+    const { h, lanes } = withLanes();
+    const created = await h.farm.ensure("manual-1");
+    assert.equal(created.ok, true, created.ok ? "" : JSON.stringify(created));
+    if (!created.ok) return;
+    const shot = await h.farm.screenshot(640);
+    assert.equal(shot.ok, true, shot.ok ? "" : JSON.stringify(shot));
+    assert.deepEqual(lanes.get(created.row.msbName)?.calls, ["screenshot:640"]);
+    // 没有 default 那台，说明回退不是靠「顺手建一台 default」
+    assert.equal(h.farm.registry.findBySession(MICROSANDBOX_DEFAULT_SESSION_KEY), null);
+  });
+
+  it("default 在跑：优先 default（哪怕别的会话那台先建）", async () => {
+    const { h, lanes } = withLanes();
+    const manual = await h.farm.ensure("manual-1");
+    const def = await h.farm.ensure(MICROSANDBOX_DEFAULT_SESSION_KEY);
+    assert.equal(manual.ok && def.ok, true);
+    if (!manual.ok || !def.ok) return;
+    const shot = await h.farm.screenshot();
+    assert.equal(shot.ok, true, shot.ok ? "" : JSON.stringify(shot));
+    assert.deepEqual(lanes.get(def.row.msbName)?.calls, ["screenshot:"]);
+    assert.deepEqual(lanes.get(manual.row.msbName)?.calls, []);
+  });
+
+  it("多台 running、没有 default：按 (createdAt, instanceId) 取最小那台，与 attach 顺序无关", async () => {
+    // 刻意让「本进程 attach 的顺序」与「createdAt 的顺序」相反：先建的那台 createdAt 更晚。
+    // 用 Map 迭代顺序的实现会选中 late，这条就红；按记录排序的实现才稳。
+    const late = seedRecord({
+      instanceId: "msb-late",
+      sessionId: "s-late",
+      msbName: "orbita-late",
+      createdAt: "2026-12-12T00:00:05.000Z",
+      lastActive: "2026-12-12T00:00:05.000Z",
+      state: "stopped",
+    });
+    const early = seedRecord({
+      instanceId: "msb-early",
+      sessionId: "s-early",
+      msbName: "orbita-early",
+      createdAt: "2026-12-12T00:00:00.000Z",
+      lastActive: "2026-12-12T00:00:00.000Z",
+      state: "stopped",
+    });
+    // seed 数组顺序就是 Registry 顺序（late 在前）
+    const lanes = new Map<string, ReturnType<typeof createFakeLane>>();
+    const h2 = harness({
+      seed: [late, early],
+      lane: (provider) => {
+        const lane = createFakeLane(provider.ref.name);
+        lanes.set(provider.ref.name, lane);
+        return lane;
+      },
+    });
+    h2.msb.entries.set("orbita-late", { status: "Stopped" });
+    h2.msb.entries.set("orbita-early", { status: "Stopped" });
+    // 先 attach late，再 attach early：Map 顺序 = [late, early]，与 createdAt 相反
+    assert.equal((await h2.farm.ensure("s-late")).ok, true);
+    assert.equal((await h2.farm.ensure("s-early")).ok, true);
+
+    const first = await h2.farm.screenshot();
+    const second = await h2.farm.screenshot();
+    assert.equal(first.ok && second.ok, true);
+    // early（createdAt 更早）收到两次；late 一次也没有
+    assert.deepEqual(lanes.get("orbita-early")?.calls, ["screenshot:", "screenshot:"]);
+    assert.deepEqual(lanes.get("orbita-late")?.calls, []);
+  });
+
+  it("一台都不在跑（default 有记录但已停、别的实例也停）：仍回原错误", async () => {
+    const { h, lanes } = withLanes();
+    const created = await h.farm.ensure("manual-1");
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    await h.farm.stopInstance(created.row.instanceId);
+    const shot = await h.farm.screenshot();
+    assert.equal(shot.ok, false);
+    if (shot.ok) return;
+    // 原错误就是「隔离桌面没有在运行」那句（三个后端同源）
+    assert.match(shot.error, /没有在运行/);
+    // 没把已停的那台拿来拍（否则它会自己回一句“没在运行”，看起来像真的执行过）
+    assert.deepEqual(lanes.get(created.row.msbName)?.calls, []);
+  });
+
+  it("default 已停、另一台在跑：回退到在跑那台（不停用 default 的空壳）", async () => {
+    const { h, lanes } = withLanes();
+    const def = await h.farm.ensure(MICROSANDBOX_DEFAULT_SESSION_KEY);
+    const manual = await h.farm.ensure("manual-1");
+    assert.equal(def.ok && manual.ok, true);
+    if (!def.ok || !manual.ok) return;
+    await h.farm.stopInstance(def.row.instanceId);
+    const shot = await h.farm.screenshot(320);
+    assert.equal(shot.ok, true, shot.ok ? "" : JSON.stringify(shot));
+    assert.deepEqual(lanes.get(manual.row.msbName)?.calls, ["screenshot:320"]);
+    assert.deepEqual(lanes.get(def.row.msbName)?.calls, []);
   });
 });

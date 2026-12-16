@@ -59,6 +59,7 @@ import {
   SANDBOX_STATUS_POLL_IDLE_MS,
   shotFromResult,
   shotMeta,
+  showsBrowserChoice,
   statusVisual,
 } from "./computer-use-view.ts";
 
@@ -807,5 +808,38 @@ describe("实例列表视图派生", () => {
       "pull 成功只走 refresh-succeeded（保留错误）",
     );
     assert.match(group, /kind: "operation-started"/, "用户下一次操作开始时清错误");
+  });
+});
+
+/**
+ * 「沙箱浏览器」这一行画不画（2026-12-13 首期验收 F3）。
+ *
+ * microsandbox 的 guest 把 edge/auto/chrome 一律当 chromium，这一行选了也不生效；继续画
+ * 就是让用户以为能选。WSB / L2b / L3 照旧（它们的桥真的读这个选择）。
+ */
+describe("showsBrowserChoice：microsandbox 不画「沙箱浏览器」行", () => {
+  test("microsandbox 不画；其余后端照旧", () => {
+    assert.equal(showsBrowserChoice("microsandbox"), false);
+    for (const backend of ["wsb", "isolation-session", "qemu"] as const) {
+      assert.equal(showsBrowserChoice(backend), true, backend);
+    }
+  });
+
+  test("源码守卫：SettingsView 里那一行真的挂在这个谓词上（别只改谓词不改界面）", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const view = readFileSync(join(here, "SettingsView.tsx"), "utf8");
+    const row = view.indexOf("name={t.computerUse.browser}");
+    assert.ok(row > 0, "找不到「沙箱浏览器」那一行");
+    // 它前面最近的一段必须是 showsBrowserChoice(backend) && ( 开始的包裹
+    const before = view.slice(Math.max(0, row - 600), row);
+    assert.match(
+      before,
+      /showsBrowserChoice\(backend\) && \(/,
+      "「沙箱浏览器」行没有挂在 showsBrowserChoice(backend) 上：microsandbox 下又会被画出来",
+    );
+    // WSB 侧的原文不动：chip 组、label、aria 都还在（条件只包住这一行）
+    const after = view.slice(row, row + 900);
+    assert.match(after, /role="group" aria-label=\{t\.computerUse\.browserAria\}/);
+    assert.match(after, /browserLabel\(choice, t\.computerUse\.browserAuto\)/);
   });
 });

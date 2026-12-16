@@ -41,8 +41,16 @@ export class MicrosandboxBridgeClient {
     return this.json("GET", "/health");
   }
 
-  async screenshot(): Promise<BridgeReply<Record<string, unknown>>> {
-    return this.json("GET", "/screenshot", undefined, 30_000);
+  /**
+   * 整桌面截图。`maxWidth` 由 guest 缩小（宿主没有图像库）：回执里 `width/height` 是
+   * 回图尺寸，`nativeWidth/nativeHeight` 是物理屏尺寸——两套尺寸不能混用。
+   */
+  async screenshot(maxWidth?: number): Promise<BridgeReply<Record<string, unknown>>> {
+    const query =
+      typeof maxWidth === "number" && Number.isFinite(maxWidth) && maxWidth > 0
+        ? `?maxWidth=${Math.round(maxWidth)}`
+        : "";
+    return this.json("GET", `/screenshot${query}`, undefined, 30_000);
   }
 
   async input(body: Record<string, unknown>): Promise<BridgeReply<Record<string, unknown>>> {

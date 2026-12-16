@@ -18,6 +18,7 @@
  */
 import path from "node:path";
 import process from "node:process";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
   MICROSANDBOX_TEMPLATE_NAME,
@@ -28,6 +29,12 @@ import {
   snapshotListed,
 } from "../../src/main/computer-use/microsandbox-msb.ts";
 import { readTemplateManifest } from "../../src/main/computer-use/microsandbox-template.ts";
+import {
+  compareBridgeVersions,
+  parseBridgeVersion,
+  REQUIRED_GUEST_FILES,
+  sha256Of,
+} from "./guest-payload.mjs";
 
 const TEMPLATE = MICROSANDBOX_TEMPLATE_NAME;
 
@@ -48,8 +55,37 @@ export function resolvePaths(options = {}) {
 }
 
 /**
- * 校验。`deps.runMsb(args, options)` 可注入（单测不 spawn 真 msb）。
- * 返回 { ok, paths, msb, libkrunfw, template, issues }。
+ * 仓库 `guest/` 的现状。why：模板 manifest 里的摘要只能和**源码现在的样子**比——
+ * 差值就是「模板里烤的不是这份 guest」（旧模板、漏拷、拷错）的证据。
+ */
+async function readGuestSource(dir, names) {
+  const hashes = {};
+  const missing = [];
+  let bridgeSource = null;
+  for (const name of names) {
+    let bytes;
+    try {
+      bytes = await readFile(path.join(dir, name));
+    } catch {
+      missing.push(name);
+      continue;
+    }
+    hashes[name] = sha256Of(bytes);
+    if (name === "bridge.py") bridgeSource = bytes.toString("utf8");
+  }
+  return {
+    dir,
+    hashes,
+    missing,
+    bridgeVersion: bridgeSource === null ? null : parseBridgeVersion(bridgeSource),
+    displayProbe: bridgeSource !== null && /\bdisplay_probe\b/.test(bridgeSource),
+  };
+}
+
+/**
+ * 校验。`deps.runMsb(args, options)` 可注入（单测不 spawn 真 msb）；
+ * `deps.guestDir` 也可注入（单测不用仓库真实 guest/）。
+ * 返回 { ok, paths, msb, libkrunfw, template, guestSource, issues }。
  */
 export async function verifyMicrosandboxComponents(deps) {
   const paths = deps.paths;
@@ -78,6 +114,68 @@ export async function verifyMicrosandboxComponents(deps) {
 
   if (platform !== "win32") {
     issues.push({ code: "unsupported-platform", facts: { platform } });
+  }
+
+  // ---- guest 载荷：模板里烤的是不是仓库这份 guest/（旧模板没有 `guest` 段，必拦） ----
+  const guestDir = deps.guestDir ?? path.join(import.meta.dirname, "guest");
+  const recordedGuest = manifest?.guest ?? null;
+  const guestNames = [
+    ...new Set([...REQUIRED_GUEST_FILES, ...Object.keys(recordedGuest?.files ?? {})]),
+  ].sort();
+  const guestSource = await readGuestSource(guestDir, guestNames);
+  if (guestSource.missing.length > 0) {
+    issues.push({ code: "guest-source-missing", facts: { dir: guestDir, files: guestSource.missing } });
+  }
+  if (guestSource.bridgeVersion === null && !guestSource.missing.includes("bridge.py")) {
+    issues.push({
+      code: "guest-source-version-unreadable",
+      facts: { file: path.join(guestDir, "bridge.py"), detail: "读不到 BRIDGE_VERSION" },
+    });
+  }
+  if (guestSource.bridgeVersion !== null && guestSource.displayProbe !== true) {
+    issues.push({
+      code: "guest-source-no-display-probe",
+      facts: { file: path.join(guestDir, "bridge.py"), detail: "没有 display_probe：X 死时 /health 会假绿" },
+    });
+  }
+  if (manifest !== null) {
+    if (recordedGuest === null) {
+      issues.push({
+        code: "template-guest-unrecorded",
+        facts: {
+          manifestPath: paths.templateManifest,
+          detail: "manifest 没有 guest 摘要（旧模板），用 build-template 重建后再发版",
+        },
+      });
+    } else {
+      for (const name of REQUIRED_GUEST_FILES) {
+        if (recordedGuest.files[name] === undefined) {
+          issues.push({ code: "template-guest-file-missing", facts: { name } });
+        }
+      }
+      for (const [name, digest] of Object.entries(recordedGuest.files)) {
+        const expected = guestSource.hashes[name];
+        if (expected === undefined) {
+          issues.push({ code: "template-guest-unknown-file", facts: { name, recorded: digest } });
+        } else if (digest !== expected) {
+          issues.push({ code: "template-guest-hash-mismatch", facts: { name, expected, actual: digest } });
+        }
+      }
+      if (guestSource.bridgeVersion !== null) {
+        const order = compareBridgeVersions(recordedGuest.bridgeVersion, guestSource.bridgeVersion);
+        if (order === null) {
+          issues.push({
+            code: "template-guest-version-unreadable",
+            facts: { actual: recordedGuest.bridgeVersion, expected: guestSource.bridgeVersion },
+          });
+        } else if (order < 0) {
+          issues.push({
+            code: "template-guest-bridge-outdated",
+            facts: { expected: guestSource.bridgeVersion, actual: recordedGuest.bridgeVersion },
+          });
+        }
+      }
+    }
   }
 
   const msbPresent = filePresent(paths.msb);
@@ -162,7 +260,18 @@ export async function verifyMicrosandboxComponents(deps) {
       snapshot: manifest?.snapshot ?? null,
       snapshotListed: snapshotFound,
       checkedAt: manifest?.health.checkedAt ?? null,
+      bridgeVersion: manifest?.bridgeVersion ?? null,
+      guestBridgeVersion: recordedGuest?.bridgeVersion ?? null,
+      guestFiles: recordedGuest?.files ?? null,
       detail: snapshotDetail,
+    },
+    guestSource: {
+      dir: guestDir,
+      required: REQUIRED_GUEST_FILES,
+      bridgeVersion: guestSource.bridgeVersion,
+      displayProbe: guestSource.displayProbe,
+      missing: guestSource.missing,
+      files: guestSource.hashes,
     },
     issues,
   };

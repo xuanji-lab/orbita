@@ -295,7 +295,59 @@ describe("sandbox_* 回执翻成人话", () => {
     assert.doesNotMatch(outcome.ok ? outcome.text : "", /"hello"/);
   });
 
-  test("type：**回执不回显输入的原文**（登录页上那就是密码）", async () => {
+  test("observe：密码框的值不进回执（sensitive 或 tag=[password] 都置空），元素本身仍列出", async () => {
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpObserve]: () => ({
+          ok: true,
+          resp: {
+            ok: true,
+            url: "https://login.example/",
+            title: "Sign in",
+            text: "sign in",
+            elements: [
+              { selector: "#pw", tag: "input[password]", text: "LEAK-PW-42", sensitive: true, x: 1, y: 2, role: "", editable: true },
+              // 老桥 / 假桥可能只给 tag，没有 sensitive；一样不能回显
+              { selector: "#otp", tag: "input[password]", text: "OLD-LEAK", x: 3, y: 4, role: "", editable: true },
+              { selector: "#user", tag: "input[text]", text: "alice", x: 5, y: 6, role: "", editable: true },
+            ],
+          },
+        }),
+      },
+    });
+    const cdp = new CdpSession(guest, tempOutDir());
+    const outcome = await run(cdp, { action: "sandbox-observe" });
+    assert.equal(outcome.ok, true);
+    const text = outcome.ok ? outcome.text : "";
+    assert.equal(text.includes("LEAK-PW-42"), false, text);
+    assert.equal(text.includes("OLD-LEAK"), false, text);
+    // 非敏感字段照旧（回执仍然可用）
+    assert.match(text, /alice/);
+    // 密码框仍然列出来：模型需要它的位置与选择器
+    assert.match(text, /#pw/);
+  });
+
+  test("click：密码框的标签置空（老桥把 value 拼进 text 也不进回执）", async () => {
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpClick]: () => ({
+          ok: true,
+          resp: { ok: true, tag: "input[password]", text: "LEAK-PW-42", x: 10, y: 20, url: "https://login.example/" },
+        }),
+      },
+    });
+    const cdp = new CdpSession(guest, tempOutDir());
+    const outcome = await run(cdp, { action: "sandbox-click", selector: "#pw" });
+    assert.equal(outcome.ok, true);
+    const text = outcome.ok ? outcome.text : "";
+    assert.equal(text.includes("LEAK-PW-42"), false, text);
+    assert.match(text, /input\[password\]/);
+    assert.match(text, /#pw/);
+  });
+
+  test("type：回执不回显输入的原文（登录页上那就是密码）", async () => {
     const secret = "S3cr3t-PASSword!";
     const { guest } = fakeGuest({
       running: true,
@@ -756,6 +808,31 @@ describe("停浏览器", () => {
 });
 
 describe("标签页", () => {
+  test("tabs：桥只给 activeId 时按清单算出 active 索引（不出现 -1 / ?）", async () => {
+    const { guest } = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpTabs]: () => ({
+          ok: true,
+          resp: {
+            ok: true,
+            activeId: "B",
+            tabs: [
+              { index: 0, id: "A", url: "https://a.example/", title: "A", active: false },
+              { index: 1, id: "B", url: "https://b.example/", title: "B", active: true },
+            ],
+          },
+        }),
+      },
+    });
+    const cdp = new CdpSession(guest, tempOutDir());
+    const switched = await run(cdp, { action: "sandbox-tabs", op: "switch", index: 1 });
+    assert.equal(switched.ok, true);
+    const text = switched.ok ? switched.text : "";
+    assert.match(text, /Switched to tab 1/);
+    assert.doesNotMatch(text, /\?/);
+  });
+
   test("tabs：list 回清单并标出 active；switch 说清「切过去了，要重新 observe」", async () => {
     const { guest, calls } = fakeGuest({
       running: true,

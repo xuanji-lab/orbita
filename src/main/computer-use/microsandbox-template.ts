@@ -16,6 +16,17 @@ export interface MicrosandboxTemplateHealth {
 }
 
 /**
+ * 模板里烤进去的 guest 载荷（构建时写入）。发布校验（`scripts/microsandbox/verify-components.mjs`）
+ * 拿它与仓库 `guest/` 的现状比对：旧模板没有这一段，或摘要/桥版本对不上，都不可发布。
+ */
+export interface MicrosandboxTemplateGuest {
+  /** `guest/bridge.py` 的 BRIDGE_VERSION（模板里真实的桥版本） */
+  bridgeVersion: string;
+  /** guest 文件名 → "sha256:<64hex>" */
+  files: Record<string, string>;
+}
+
+/**
  * 模板 manifest。字段是**跨机器可复核的事实**：源镜像 digest、apt 包清单、bridge 版本、
  * 以及构建时那把 msb / libkrunfw 的 SHA-256（运行时比对，防止「换了二进制却用旧模板」）。
  */
@@ -28,6 +39,8 @@ export interface MicrosandboxTemplateManifest {
   baseDigest: string;
   packages: string[];
   bridgeVersion: string;
+  /** guest 载荷清单（可缺：旧模板没有这一段，运行时仍然可用，由发布校验拦） */
+  guest?: MicrosandboxTemplateGuest;
   msbVersion: string;
   msbSha256: string;
   libkrunfwSha256: string;
@@ -108,6 +121,24 @@ export function readTemplateManifest(file: string): TemplateReadResult {
   if (checkedAt === null) {
     return { ok: false, error: "corrupt", detail: cuTexts().msbManifestMissingCheckedAt };
   }
+  // guest 段可选（旧模板没写）；写了就必须合法，否则摘要比对会被一个半成品字段糊过去。
+  const guestRaw = parsed["guest"];
+  let guest: MicrosandboxTemplateGuest | undefined;
+  if (guestRaw !== undefined) {
+    const guestVersion = isRecord(guestRaw) ? stringField(guestRaw, "bridgeVersion") : null;
+    const guestFiles = isRecord(guestRaw) ? guestRaw["files"] : undefined;
+    const usable =
+      guestVersion !== null &&
+      isRecord(guestFiles) &&
+      Object.keys(guestFiles).length > 0 &&
+      Object.entries(guestFiles).every(
+        ([name, digest]) => name !== "" && typeof digest === "string" && /^sha256:[0-9a-f]{64}$/.test(digest),
+      );
+    if (!usable) {
+      return { ok: false, error: "corrupt", detail: cuTexts().msbManifestMissingFields("guest") };
+    }
+    guest = { bridgeVersion: guestVersion as string, files: guestFiles as Record<string, string> };
+  }
   return {
     ok: true,
     raw,
@@ -119,6 +150,7 @@ export function readTemplateManifest(file: string): TemplateReadResult {
       baseDigest: baseDigest as string,
       packages: packages as string[],
       bridgeVersion: bridgeVersion as string,
+      ...(guest === undefined ? {} : { guest }),
       msbVersion: msbVersion as string,
       msbSha256: msbSha256 as string,
       libkrunfwSha256: libkrunfwSha256 as string,
