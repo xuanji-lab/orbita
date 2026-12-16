@@ -129,12 +129,12 @@ export class Metrics {
   static readonly iconBase: number = 40;
   static readonly iconLg: number = 44;
   static readonly iconXl: number = 56;
-  // 方案 A（2026-12-16）：22/24/24 版真机仍反馈偏大，再收一档。
-  // 顶栏导航与搜索 20，输入台上方工具条/书签 22，发送箭头 22；触控目标仍 44。
-  // Path 已按 vp×密度正确绘制，这里只调视觉档位，不再补偿旧缩放缺陷。
-  static readonly iconNav: number = 20;
-  static readonly iconTool: number = 22;
-  static readonly iconSend: number = 22;
+  // 方案 A（2026-12-17）：20/22/22 版仍反馈偏大，按用户要求再小两个号。
+  // 顶栏导航与搜索 16，输入台上方工具条/书签 18，发送箭头 18；触控目标仍 44。
+  // Path 已按 vp×密度正确绘制，这里只调视觉档位；16/18 已接近电脑端 16/14 的字形比例。
+  static readonly iconNav: number = 16;
+  static readonly iconTool: number = 18;
+  static readonly iconSend: number = 18;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;
