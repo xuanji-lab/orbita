@@ -203,6 +203,63 @@ describe("运行时门面", () => {
     assert.equal(runtime.runningBackend(), "isolation-session");
   });
 
+  it("并发 start 只触发一次后端启动（single-flight），并发 ensureRunning 共用同一次", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    let releaseStart: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const originalStart = wsb.controller.start;
+    let underlying = 0;
+    wsb.controller.start = async () => {
+      underlying += 1;
+      await gate;
+      return originalStart();
+    };
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const a = runtime.start();
+    const b = runtime.start();
+    const c = runtime.ensureRunning();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(underlying, 1, "并发调用只许真正启动一次");
+    releaseStart();
+    assert.deepEqual(await Promise.all([a, b, c]), [{ ok: true }, { ok: true }, { ok: true }]);
+    assert.deepEqual(wsb.calls.filter((call) => call === "start"), ["start"]);
+
+    // single-flight 结束后直接 start 仍按原语义再次启动（切后端语义不变）
+    await runtime.start();
+    assert.equal(underlying, 2);
+  });
+
+  it("ensureRunning：off 时启动一次；running/starting/stopping/error 不重复启动", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+    assert.deepEqual(wsb.calls, [], "running 不重复启动");
+
+    for (const state of ["starting", "stopping", "error"] as const) {
+      wsb.setState(state);
+      assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+      assert.deepEqual(wsb.calls, [], `${state} 不擅自启动，沿用现有 readiness 错误`);
+    }
+
+    wsb.setState("off");
+    assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+    assert.deepEqual(wsb.calls, ["start"], "只有 off 才自动启动");
+  });
+
   it("停不掉旧后端就不启动新的（两个隔离同时活着比启动失败更难解释）", async () => {
     const wsb = fakeController("wsb", "running");
     wsb.controller.stop = async () => ({ ok: false, error: "VM 还留着" });

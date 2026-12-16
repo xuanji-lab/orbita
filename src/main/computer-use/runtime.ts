@@ -122,6 +122,12 @@ export interface ComputerUseIdleTimers {
 export interface ComputerUseRuntime extends ComputerUseGuest {
   status(): SandboxStatus;
   start(): Promise<ComputerUseStartResult>;
+  /**
+   * 自动启沙箱用：当前 off 才启动；并发调用与 `start()` 共用同一次启动（single-flight）。
+   * 非 off（running / starting / stopping / error）不重复启动，沿用各车道现有的 readiness 错误；
+   * 直接 `start()` 仍保持原有「先停别的后端再启动」语义。
+   */
+  ensureRunning(): Promise<ComputerUseStartResult>;
   stop(): Promise<ComputerUseStopResult>;
   probe(): Promise<ComputerUseProbeResult>;
   /** 现在实际在跑哪个后端（两个都没跑 = null）。只用于日志与状态文案 */
@@ -256,7 +262,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 启动：先把另一个停掉。**停不掉就不启动**——两个隔离同时活着比「启动失败」更难解释，
    * 而且用户下一次点停止时不知道自己在停哪一个。
    */
-  const start = async (): Promise<ComputerUseStartResult> => {
+  const startOnce = async (): Promise<ComputerUseStartResult> => {
     const wanted = await deps.backend();
     /**
      * 开发者后端的门（**真闸门，不是只藏 UI**）。
@@ -301,6 +307,25 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       result.ok === false ? null : { backend: wanted, allowNetwork, allowClipboard, allowAudioInput };
     if (result.ok === true) void armIdle();
     return result;
+  };
+
+  /** 并发 single-flight：同时只跑一次真正启动，后来者复用同一个结果；结束后允许正常再次启动 */
+  let startInFlight: Promise<ComputerUseStartResult> | null = null;
+  const start = (): Promise<ComputerUseStartResult> => {
+    if (startInFlight !== null) return startInFlight;
+    const pending = startOnce().finally(() => {
+      startInFlight = null;
+    });
+    startInFlight = pending;
+    return pending;
+  };
+
+  const ensureRunning = (): Promise<ComputerUseStartResult> => {
+    if (startInFlight !== null) return startInFlight;
+    // 只有后端真的 off 才自动启动；starting/stopping/error 不擅自重启，交给 dispatch 原有的
+    // readiness 错误把原因说清楚。
+    if (runningProvider() === null) return start();
+    return Promise.resolve({ ok: true });
   };
 
   const stop = async (): Promise<ComputerUseStopResult> => {
@@ -473,6 +498,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       return { ...status, runningFacts: startedFacts };
     },
     start,
+    ensureRunning,
     stop,
     probe,
     runningBackend: running,

@@ -195,6 +195,7 @@ import { WsbCli, createWsbCliRunner } from "./computer-use/wsb-cli.ts";
 import { IsolationSessionController } from "./computer-use/isolation-session.ts";
 import { createMxcSdk } from "./computer-use/mxc-sdk.ts";
 import { createComputerUseRuntime } from "./computer-use/runtime.ts";
+import { applyComputerUseRequestWithAutoStart } from "./computer-use/auto-start.ts";
 import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
@@ -1704,13 +1705,15 @@ void app.whenReady().then(async () => {
       // 下发前先过会话授权——包括只读截图（它把用户沙箱桌面上的画面交给模型）。
       // unset → 问一次并挂起；denied → 当场回那句固定文本，不执行；没人能回答按 denied 落库。
       // 栅门只做裁决，拒绝文案在 shared 的 computerUseConsentTexts（按界面语言取，唯一来源）。
-      void computerUseConsentGate
-        .ensure(event.sessionId, event.request.action)
-        .then((verdict) =>
-          verdict.ok
-            ? computerUseDispatch.dispatch(event.sessionId, event.request)
-            : ({ ok: false, error: verdict.error } as const),
-        )
+      void applyComputerUseRequestWithAutoStart(
+        {
+          consent: computerUseConsentGate,
+          runtime: computerUse,
+          dispatcher: computerUseDispatch,
+        },
+        event.sessionId,
+        event.request,
+      )
         .then((outcome) => agentHost.answerComputerUse(event.requestId, outcome))
         .catch((cause: unknown) =>
           agentHost.answerComputerUse(event.requestId, {

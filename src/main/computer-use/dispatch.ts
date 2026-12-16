@@ -133,6 +133,8 @@ export interface ComputerUseDispatcher {
    * 标签页全丢。宿主的 epoch / 租约 / 取消位与在飞计数无关，空闲时照旧生效。
    */
   cancel(sessionId: string): void;
+  /** 这个会话此刻是否处于取消位（急停 / 停轮已落位）——自动启沙箱据此避免为已取消的请求启动 */
+  isCancelled(sessionId: string): boolean;
   /**
    * 会话回到 idle / 新一轮开始：清取消标记（否则上一轮的取消会误伤下一轮的第一条命令）。
    * **不重置轮次代号**：旧在飞命令完成后仍会因代号不匹配被作废。
@@ -572,6 +574,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
 
   return {
     dispatch,
+    isCancelled: (sessionId) => cancelled.has(sessionId),
     noteHoldExpired: (sessionId) => expiredSessions.add(sessionId),
     forget: (sessionId) => {
       expiredSessions.delete(sessionId);
