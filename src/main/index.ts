@@ -1650,10 +1650,12 @@ void app.whenReady().then(async () => {
       if (event.request.action === "status") {
         void (async () => {
           const current = await settings.read();
-          const backend = computerUse.runningBackend() ?? effectiveComputerUseBackend(current);
+          const runningBackend = computerUse.runningBackend();
+          const backend = runningBackend ?? effectiveComputerUseBackend(current);
           const facts = buildStatusFacts({
             status: computerUse.status(),
             backend,
+            runningBackend,
             capabilities: computerUse.capabilities(),
             lease: desktopLeaseStatus(computerUseLease),
             idleStopAt: computerUse.idleStopAt(),

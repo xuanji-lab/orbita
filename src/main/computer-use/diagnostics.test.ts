@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import JSZip from "jszip";
 import { computerUseAuditFile } from "./audit.ts";
@@ -120,6 +120,34 @@ describe("buildDiagnosticsZip", () => {
       quarantine: number;
     };
     assert.deepEqual(files, { downloads: 0, quarantine: 0 });
+  });
+
+  test("文件名是可读 UTC 时间戳；固定 now 时同毫秒覆盖写且 summary.at 仍为 ISO", async () => {
+    const configDir = await makeDir("orbita-diag-");
+    const outDir = join(configDir, "computer-use", "out");
+    await mkdir(outDir, { recursive: true });
+    const fixed = Date.UTC(2026, 11, 16, 2, 23, 45, 123);
+    const deps = {
+      configDir,
+      appVersion: "x",
+      platform: "win32",
+      packaged: false,
+      backend: () => "wsb",
+      status: () => ({ state: "off" }),
+      files: { outDir },
+      now: () => fixed,
+    };
+    const first = await buildDiagnosticsZip(deps);
+    const second = await buildDiagnosticsZip(deps);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    if (!first.ok || !second.ok) return;
+    assert.equal(first.path, second.path, "同一毫秒同一路径（覆盖 / 原子写）");
+    assert.equal(basename(first.path), "computer-use-diagnostics-2026-12-16T02-23-45-123Z.zip");
+    assert.match(basename(first.path), /^computer-use-diagnostics-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.zip$/);
+    const zip = await JSZip.loadAsync(await readFile(first.path));
+    const summary = JSON.parse(await zip.file("summary.json")!.async("string")) as { at: string };
+    assert.equal(summary.at, "2026-12-16T02:23:45.123Z");
   });
 
   test("写不进去：write-failed，不抛", async () => {

@@ -160,7 +160,9 @@ export async function buildDiagnosticsZip(deps: DiagnosticsDeps): Promise<Comput
     const bytes = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
     const dir = join(deps.configDir, "computer-use", "diagnostics");
     await mkdir(dir, { recursive: true });
-    const path = join(dir, `computer-use-diagnostics-${at}.zip`);
+    // 可读 UTC 时间戳（冒号 / 点换成连字符，Windows 合法且按字典序即时间序）
+    const stamp = new Date(at).toISOString().replace(/[:.]/g, "-");
+    const path = join(dir, `computer-use-diagnostics-${stamp}.zip`);
     await writeBytesAtomic(path, bytes);
     return { ok: true, path, bytes: bytes.length, included };
   } catch {

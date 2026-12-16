@@ -13,10 +13,10 @@ import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } 
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
 import { GUEST_COMMAND_TIMEOUT_MS, COMPUTER_USE_DELIVERIES, COMPUTER_USE_DELIVERY_HINTS, type ComputerUseShot, type ComputerUseToolOutcome } from "../shared/computer-use.ts";
 
-const setup = () => {
+const setup = (language: "en" | "zh" = "en") => {
   const sent: Record<string, unknown>[] = [];
   const broker = new RequestBroker((event) => sent.push(event as Record<string, unknown>));
-  const tools = new Map(createComputerUseTools(broker, "session-1").map((tool) => [tool.name, tool]));
+  const tools = new Map(createComputerUseTools(broker, "session-1", language).map((tool) => [tool.name, tool]));
   const answer = (index: number, outcome: ComputerUseToolOutcome): void =>
     broker.resolve(String(sent[index]?.["requestId"]), outcome);
   const run = (name: string, params: unknown) =>
@@ -725,6 +725,22 @@ describe("PR7：截图 region", () => {
     await assert.rejects(
       run("computer_screenshot", { region: { x: 1200, y: 700, width: 200, height: 100 } }),
       /outside the 1280×720 screenshot/,
+    );
+    assert.equal(sent.length, 1, "只有截图那一条请求");
+  });
+
+  test("region 越界（中文界面）：回中文专用文案，带当前截图尺寸，仍不发请求", async () => {
+    const { sent, run, takeScreenshot } = setup("zh");
+    await takeScreenshot();
+    await assert.rejects(
+      run("computer_screenshot", { region: { x: 1200, y: 700, width: 200, height: 100 } }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /region 超出当前 1280×720 的截图范围/);
+        assert.match(error.message, /重新/);
+        assert.doesNotMatch(error.message, /outside the/);
+        return true;
+      },
     );
     assert.equal(sent.length, 1, "只有截图那一条请求");
   });

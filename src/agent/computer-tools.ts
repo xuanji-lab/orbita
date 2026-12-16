@@ -400,7 +400,7 @@ export function createComputerUseTools(
       }
       if (regionArg !== null && lastShot === null) throw new Error(ui.rcptNeedsScreenshot);
       const physicalRegion =
-        regionArg === null || lastShot === null ? null : regionFromImage(regionArg, lastShot);
+        regionArg === null || lastShot === null ? null : regionFromImage(regionArg, lastShot, ui);
       const request: ComputerUseToolRequest =
         target !== undefined
           ? { action: "screenshot", maxWidth, window: target }
@@ -1197,11 +1197,12 @@ function regionOf(value: unknown): { x: number; y: number; width: number; height
 function regionFromImage(
   region: { x: number; y: number; width: number; height: number },
   shot: ComputerUseShotGeometry,
+  ui: ReturnType<typeof computerUseUiTexts>,
 ): { x: number; y: number; width: number; height: number } {
   const topLeft = screenshotPointToNative(shot, region.x, region.y);
   const bottomRight = screenshotPointToNative(shot, region.x + region.width, region.y + region.height);
   if (topLeft === null || bottomRight === null) {
-    throw new Error(`region is outside the ${shot.width}×${shot.height} screenshot: take a fresh screenshot first.`);
+    throw new Error(ui.screenshotRegionOutside(shot.width, shot.height));
   }
   return {
     x: topLeft.x,

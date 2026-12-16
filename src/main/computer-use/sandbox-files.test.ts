@@ -2,7 +2,7 @@
  * 沙箱产物清单与安全打开（P0-1）的单测：分组、只认普通文件、真实路径边界。
  */
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -96,6 +96,56 @@ describe("openSandboxFile", () => {
     const result = await openSandboxFile(
       { outDir: out, openPath: async () => "" },
       join(sandboxDownloadsRoot(out), "run1", "gone.txt"),
+    );
+    assert.deepEqual(result, { ok: false, code: "missing" });
+  });
+
+  test("根内 junction / symlink 解析到根外：outside，不调 open", async () => {
+    const out = await makeOut();
+    const root = sandboxDownloadsRoot(out);
+    await mkdir(root, { recursive: true });
+    const outsideDir = join(out, "outside-target");
+    await mkdir(outsideDir, { recursive: true });
+    await writeFile(join(outsideDir, "secret.txt"), "x", "utf8");
+    const link = join(root, "escape");
+    await symlink(outsideDir, link, process.platform === "win32" ? "junction" : "dir");
+    let called = false;
+    const result = await openSandboxFile(
+      { outDir: out, openPath: async () => { called = true; return ""; } },
+      join(link, "secret.txt"),
+    );
+    assert.deepEqual(result, { ok: false, code: "outside" });
+    assert.equal(called, false);
+  });
+
+  test("realpath 解析结果是根外：outside（注入验证，不调 open）", async () => {
+    const out = await makeOut();
+    const root = sandboxDownloadsRoot(out);
+    const requested = join(root, "run1", "a.txt");
+    const outside = join(out, "elsewhere.txt");
+    await writeFile(outside, "x", "utf8");
+    let called = false;
+    const result = await openSandboxFile(
+      {
+        outDir: out,
+        realpath: async (path) => (path === requested ? outside : root),
+        openPath: async () => { called = true; return ""; },
+      },
+      requested,
+    );
+    assert.deepEqual(result, { ok: false, code: "outside" });
+    assert.equal(called, false);
+  });
+
+  test("realpath 失败：missing，不抛", async () => {
+    const out = await makeOut();
+    const result = await openSandboxFile(
+      {
+        outDir: out,
+        realpath: async () => { throw new Error("ENOENT"); },
+        openPath: async () => "",
+      },
+      join(sandboxDownloadsRoot(out), "run1", "a.txt"),
     );
     assert.deepEqual(result, { ok: false, code: "missing" });
   });

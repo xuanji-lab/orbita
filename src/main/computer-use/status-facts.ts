@@ -12,13 +12,15 @@ import type {
   ComputerUseBackendFacts,
   ComputerUseStatusFacts,
 } from "../../shared/computer-use-ops.ts";
-import type { ComputerUseLeaseStatus, SandboxStatus } from "../../shared/computer-use.ts";
+import type { ComputerUseLeaseStatus, IsolationTier, SandboxStatus } from "../../shared/computer-use.ts";
 import type { SandboxCapabilities } from "./provider.ts";
 
 export interface StatusFactsInput {
   status: SandboxStatus;
   /** 现在实际在跑的后端 id；off 时是设置里选的那只 */
   backend: string;
+  /** 当前实际在跑的后端；没有后端在跑 = null（不拿设置里的意图冒充当下档位） */
+  runningBackend: string | null;
   capabilities: SandboxCapabilities | null;
   lease: ComputerUseLeaseStatus;
   idleStopAt: number | null;
@@ -35,7 +37,7 @@ export function buildStatusFacts(input: StatusFactsInput): ComputerUseStatusFact
     running: status.state === "running",
     bridgeVersion: status.state === "running" ? status.bridgeVersion : null,
     capabilities: input.capabilities === null ? null : backendFacts(input.capabilities),
-    isolationTier: null,
+    isolationTier: isolationTierOfRunningBackend(input.runningBackend),
     idleStopInMs:
       input.idleStopAt === null || status.state !== "running"
         ? null
@@ -43,6 +45,14 @@ export function buildStatusFacts(input: StatusFactsInput): ComputerUseStatusFact
     lease: input.lease === null ? null : { ...input.lease },
     probeReady: input.probeReady,
   };
+}
+
+/** 正在跑的后端 → 当前隔离档位；没有运行后端 / 认不出的 id 一律 null（不编造机器能力） */
+function isolationTierOfRunningBackend(runningBackend: string | null): IsolationTier | null {
+  if (runningBackend === "wsb") return "l2";
+  if (runningBackend === "isolation-session") return "l2b";
+  if (runningBackend === "qemu") return "l3";
+  return null;
 }
 
 function backendFacts(capabilities: SandboxCapabilities): ComputerUseBackendFacts {

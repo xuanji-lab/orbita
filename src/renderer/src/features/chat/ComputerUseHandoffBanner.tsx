@@ -15,9 +15,10 @@ import { useEffect, useState } from "react";
 import type { AgentEvent } from "@shared/agent-ipc";
 import { useT } from "../../locale.ts";
 import { ExitCard } from "./ExitCard";
+import { HANDOFF_RESULT_VISIBLE_MS, handoffResultRemainingMs } from "./handoff-result-visibility.ts";
 
 /** 结局在 banner 里停留多久（毫秒）：够看见，不长期占输入框上方 */
-export const HANDOFF_RESULT_VISIBLE_MS = 4_000;
+export { HANDOFF_RESULT_VISIBLE_MS };
 
 export type ComputerUseHandoffBannerProps = {
   /** 挂起的那张卡；null = 没有 */
@@ -33,8 +34,9 @@ export function ComputerUseHandoffBanner(props: ComputerUseHandoffBannerProps) {
   const [visibleResultId, setVisibleResultId] = useState<string | null>(null);
 
   /**
-   * 结局出现时先显形，4 秒后自己收起。按 handoffId 记住「已经展示过」，
-   * 同一结局不会因为父组件重渲染而重新计时；换了一张新卡则重新计时。
+   * 结局出现时先显形，按**事件发生时刻**（result.at）算到满 4 秒为止。
+   * 切回旧会话时已过期的结局不再展示（过期就不 setVisibleResultId），不拿挂载时长重放。
+   * 同一条结局因父组件重渲染不会重新计时；换了一张新卡则按新的 at 重新判断。
    */
   useEffect(() => {
     if (props.result === null) {
@@ -42,12 +44,17 @@ export function ComputerUseHandoffBanner(props: ComputerUseHandoffBannerProps) {
       return;
     }
     const id = props.result.handoffId;
+    const remaining = handoffResultRemainingMs(props.result.at, Date.now());
+    if (remaining <= 0) {
+      setVisibleResultId(null);
+      return;
+    }
     setVisibleResultId(id);
     // 依赖里**不放 visibleResultId**：本 effect 会 setState 触发一次重渲染，若把 state
     // 列进依赖，cleanup 会在定时器刚排上时就把它清掉，banner 永远不会自己收起（真机抓到）。
     const timer = setTimeout(() => {
       setVisibleResultId((current) => (current === id ? null : current));
-    }, HANDOFF_RESULT_VISIBLE_MS);
+    }, remaining);
     return () => clearTimeout(timer);
   }, [props.result]);
 

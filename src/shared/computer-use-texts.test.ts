@@ -94,6 +94,7 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   guestErrorGenericCode: [["net::ERR_CONNECTION_RESET"]],
   dialogPendingBlocked: [["alert"]],
   bridgeIntegrityRefused: [["pinned-mismatch", "abc"], ["missing", "C:\bridge.exe"]],
+  screenshotRegionOutside: [[1280, 720]],
   rcptStatus: [[{
     backend: "wsb",
     state: "running",
@@ -231,6 +232,39 @@ const CJK = /[\u4e00-\u9fff]/;
 
 /** 英文句子里的虚词：中文文案里出现它们，就是有人把英文原句留下了 */
 const ENGLISH_FUNCTION_WORDS = [" the ", " and ", " is ", " are ", " to ", " of ", " you ", " this ", " with "];
+
+describe("rcptStatus 的隔离档位", () => {
+  const running = {
+    backend: "wsb",
+    state: "running" as const,
+    running: true,
+    bridgeVersion: "0.19.0",
+    capabilities: null,
+    idleStopInMs: null,
+    lease: null,
+    probeReady: true,
+  };
+  test("档位非空时中英文各自显示对应档位，英文不夹 CJK", () => {
+    for (const [tier, zhNeedle, enNeedle] of [
+      ["l2", "隔离档位：L2", "isolation tier: L2"],
+      ["l2b", "隔离档位：L2b", "isolation tier: L2b"],
+      ["l3", "隔离档位：L3", "isolation tier: L3"],
+    ] as const) {
+      const zh = computerUseUiTexts("zh").rcptStatus({ ...running, isolationTier: tier });
+      const en = computerUseUiTexts("en").rcptStatus({ ...running, isolationTier: tier });
+      assert.ok(zh.includes(zhNeedle), zh);
+      assert.ok(en.includes(enNeedle), en);
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+    }
+  });
+
+  test("档位为空时不显示假档位", () => {
+    const zh = computerUseUiTexts("zh").rcptStatus({ ...running, isolationTier: null });
+    const en = computerUseUiTexts("en").rcptStatus({ ...running, isolationTier: null });
+    assert.doesNotMatch(zh, /隔离档位|L2|L3/);
+    assert.doesNotMatch(en, /isolation tier|L2|L3/);
+  });
+});
 
 describe("电脑使用文案表：结构", () => {
   test("zh / en 两张表的键完全一致（漏一个就是漏一条翻译）", () => {

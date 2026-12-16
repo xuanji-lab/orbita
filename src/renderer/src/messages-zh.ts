@@ -1103,6 +1103,7 @@ export const zh: Messages = {
       l1: "L1 浏览器档",
       l2: "L2 Windows 沙箱档",
       l2b: "L2b 多会话隔离档",
+      l3: "L3 Linux 桌面虚拟机",
     },
     backend: "隔离后端",
     backendInfo:

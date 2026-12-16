@@ -23,7 +23,7 @@ import {
   type ComputerUseSandboxFile,
   type ComputerUseSandboxFilesResult,
 } from "../../shared/computer-use-ops.ts";
-import { isInside, realpathInside } from "../path-boundary.ts";
+import { isInside } from "../path-boundary.ts";
 
 export interface SandboxFilesDeps {
   /** `<userData>/computer-use/out` */
@@ -108,8 +108,21 @@ export async function openSandboxFile(
   const lexical = isInside(root, requested);
   if (!lexical) return { ok: false, code: "outside" };
   const realpath = deps.realpath ?? fsRealpath;
-  const real = await realpathInside(requested, [root], realpath);
-  if (real === null) return { ok: false, code: "missing" };
+  let real: string;
+  try {
+    real = await realpath(requested);
+  } catch {
+    // 不存在 / 读不了：missing（不能与「解析后越界」混成同一个原因）
+    return { ok: false, code: "missing" };
+  }
+  let realRoot: string;
+  try {
+    realRoot = await realpath(root);
+  } catch {
+    return { ok: false, code: "missing" };
+  }
+  // 词法检查只看字符串，junction / symlink 解析到根外必须在这里按真实路径拒掉
+  if (!isInside(realRoot, real)) return { ok: false, code: "outside" };
   const info = await lstat(real).catch(() => null);
   if (info === null) return { ok: false, code: "missing" };
   if (!info.isFile()) return { ok: false, code: "outside" };

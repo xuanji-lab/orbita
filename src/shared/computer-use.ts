@@ -1053,8 +1053,9 @@ export type SandboxFeatureState = "enabled" | "disabled" | "unknown";
 export type HypervisorState = "present" | "absent" | "unknown";
 
 /**
- * 隔离档位。产品路线三级，今天只有前两级能到（L3 未实现，所以类型里没有 l3——
- * 加一档时先有能跑的代码，再加这个成员）。
+ * 隔离档位。产品路线三级：l1 / l2 / l2b 是预处理自动判定的最高档（见 ComputerUseProbeResult）；
+ * l3 是开发者后端 qemu（默认关）实际在跑时由 runningBackend 映射出来的档位——它不参与
+ * 「这台机器最高能到哪档」的预检结论，只在状态事实里如实报当前跑的是哪一档。
  *
  *   l1  浏览器档：内置浏览器里的网页自动化（browser_* 工具）。**所有平台都有**——它就是
  *       Electron 自己的 WebContentsView，跑在宿主上，不依赖任何虚拟化。
@@ -1067,11 +1068,14 @@ export type HypervisorState = "present" | "absent" | "unknown";
  *       在 l2b 里一律被拒，动作走 UIA / CDP / 会话内 PostMessage 三条合成车道。
  *       出网也不能关（MXC 的 provision 只接受全 allow 的网络姿态）。
  *
+ *   l3  Linux 桌面 VM（QEMU + WHPX，开发者后端）：只有截图 / 点击 / 打字，没有 UIA、
+ *       没有 CDP、没有宿主文件映射、没有快照。
+ *
  * 注意 l1 的实现是 browser_*，不是 sandbox_*：sandbox_* 的每条命令都走 guest 桥，而 guest
  * 桥只住在 Windows 沙箱里（main/computer-use/cdp.ts、guest-bridge/）。macOS 上没有「宿主
  * 浏览器版的 sandbox_*」——所以非 Windows 的文案只能承诺内置浏览器那条车道。
  */
-export type IsolationTier = "l1" | "l2" | "l2b";
+export type IsolationTier = "l1" | "l2" | "l2b" | "l3";
 
 /**
  * 主进程该用哪个控制器起「隔离桌面」。

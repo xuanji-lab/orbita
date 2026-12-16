@@ -274,6 +274,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   screenshotRegionUnsupported: string;
   /** region 参数形状不对（负数 / 小数 / 0 宽高） */
   invalidScreenshotRegion: string;
+  /** region 落在当前截图范围之外（宽高填的是当前截图尺寸） */
+  screenshotRegionOutside(width: number, height: number): string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -608,9 +610,18 @@ const ZH: ComputerUseBaseTexts = {
       ? "不计时"
       : `约 ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} 分钟后自动停止`;
     const lease = facts.lease === null ? "空闲" : `被「${facts.lease.title || "未命名会话"}」持有`;
+    const tiers: Record<string, string> = {
+      l1: "L1 浏览器档",
+      l2: "L2 Windows 沙箱档",
+      l2b: "L2b 多会话隔离档",
+      l3: "L3 Linux 桌面虚拟机",
+    };
     return [
       `后端：${facts.backend}`,
       `状态：${state[facts.state] ?? facts.state}`,
+      ...(facts.isolationTier === null
+        ? []
+        : [`隔离档位：${tiers[facts.isolationTier] ?? facts.isolationTier}`]),
       `桥版本：${facts.bridgeVersion ?? "未通告"}`,
       `能力：${capability}`,
       `桌面归属：${lease}`,
@@ -623,6 +634,8 @@ const ZH: ComputerUseBaseTexts = {
     "这个后端（Linux 桌面）不支持局部截图：去掉 region 改用整屏截图，再按整屏坐标点击。",
   invalidScreenshotRegion:
     "region 必须是四个非负整数 {x, y, width, height} 且宽高至少 1：先用 computer_screenshot 看一眼，再按那张图的像素给区域。",
+  screenshotRegionOutside: (width, height) =>
+    `region 超出当前 ${width}×${height} 的截图范围：先重新调用 computer_screenshot 截图，再按那张图的像素给区域。`,
   rcptHandoffCancelled: (source) =>
     source === "timeout"
       ? "等用户操作超时（没有回答）。先截图看现状，不要重试同一个动作；需要的话再发一次交接。"
@@ -1004,9 +1017,18 @@ const EN: ComputerUseBaseTexts = {
       ? "not timed"
       : `auto-stop in about ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} min`;
     const lease = facts.lease === null ? "idle" : `held by "${facts.lease.title || "untitled session"}"`;
+    const tiers: Record<string, string> = {
+      l1: "L1 Browser",
+      l2: "L2 Windows Sandbox",
+      l2b: "L2b Multi-session isolation",
+      l3: "L3 Linux desktop VM",
+    };
     return [
       `backend: ${facts.backend}`,
       `state: ${state[facts.state] ?? facts.state}`,
+      ...(facts.isolationTier === null
+        ? []
+        : [`isolation tier: ${tiers[facts.isolationTier] ?? facts.isolationTier}`]),
       `bridge version: ${facts.bridgeVersion ?? "not announced"}`,
       `capabilities: ${capability}`,
       `desktop: ${lease}`,
@@ -1019,6 +1041,8 @@ const EN: ComputerUseBaseTexts = {
     "This backend (the Linux desktop VM) cannot capture a region: drop region and take the full screen, then click in full-screen coordinates.",
   invalidScreenshotRegion:
     "region must be four non-negative integers {x, y, width, height} with width and height at least 1: take a computer_screenshot first and give the region in that image's pixels.",
+  screenshotRegionOutside: (width, height) =>
+    `region is outside the ${width}×${height} screenshot: take a fresh screenshot first.`,
   rcptHandoffCancelled: (source) =>
     source === "timeout"
       ? "Timed out waiting for the user. Take a screenshot to see the current state, do not repeat the same action; ask again if needed."

@@ -1187,6 +1187,7 @@ export const en = {
       l1: "L1 · Browser",
       l2: "L2 · Windows Sandbox",
       l2b: "L2b · Multi-session isolation",
+      l3: "L3 · Linux desktop VM",
     },
     backend: "Isolation backend",
     backendInfo:

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { HANDOFF_RESULT_VISIBLE_MS, handoffResultRemainingMs } from "./handoff-result-visibility.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +29,26 @@ describe("沙箱交接 banner 的接线", () => {
     const banner = view.indexOf("<ComputerUseHandoffBanner");
     const composer = view.indexOf("{composer}", banner);
     assert.ok(banner >= 0 && composer > banner, "banner 必须在 composer 之前渲染");
+  });
+
+  test("结局只在事件 at 之后 4 秒内新鲜；过期后切回旧会话不再重放", () => {
+    assert.equal(HANDOFF_RESULT_VISIBLE_MS, 4_000);
+    const at = 1_000;
+    assert.equal(handoffResultRemainingMs(at, at), 4_000);
+    assert.equal(handoffResultRemainingMs(at, at + 3_999), 1);
+    assert.equal(handoffResultRemainingMs(at, at + 4_000), 0);
+    assert.equal(handoffResultRemainingMs(at, at + 60_000), 0);
+    // 时钟回拨不把窗口放大到超过 4 秒
+    assert.equal(handoffResultRemainingMs(at, at - 500), 4_000);
+  });
+
+  test("banner 用 result.at + Date.now() 算剩余时间，过期不显示；剩余时间交给定时器", async () => {
+    const banner = await source("ComputerUseHandoffBanner.tsx");
+    assert.match(banner, /handoffResultRemainingMs\(props\.result\.at, Date\.now\(\)\)/);
+    assert.match(banner, /if \(remaining <= 0\)/);
+    assert.match(banner, /setTimeout\([\s\S]*?, remaining\)/);
+    // 新卡挂起时优先渲染新卡（不会被旧结局覆盖）
+    assert.match(banner, /const showResult = pending === null && result !== null/);
   });
 
   test("banner 的按钮分别调用 onAnswer(done) / onAnswer(cancelled)", async () => {
