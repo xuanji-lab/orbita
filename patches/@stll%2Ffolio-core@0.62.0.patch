@@ -1,0 +1,55 @@
+diff --git a/dist/managers/HistoryManager.d.ts b/dist/managers/HistoryManager.d.ts
+index 10b68f42964e7b844047ebd84487c5168926e668..9c2f0cadfa3f5e081c8eb198f0f298c1177ab2ec 100644
+--- a/dist/managers/HistoryManager.d.ts	
++++ b/dist/managers/HistoryManager.d.ts
+@@ -85,6 +85,16 @@ declare class HistoryManager<T> extends Subscribable<HistorySnapshot<T>> {
+   endUndoRedo(): void;
+   /** Clear both stacks, keeping the current state. */
+   clear(): void;
++  /**
++   * Drop the oldest stored states until at most `keep` entries remain in each
++   * stack (0 = keep only the current state). The current state is untouched, so
++   * the live document, selection and tracked changes are unaffected; only the
++   * undo/redo reach shrinks. Returns the surviving counts.
++   */
++  trim(keep: number): {
++    undoCount: number;
++    redoCount: number;
++  };
+   /** Reset to the initial (or a supplied) state and clear history. */
+   reset(newInitialState?: T): void;
+   /** Snapshot copy of the undo stack (for debugging/display). */
+diff --git a/dist/managers/HistoryManager.js b/dist/managers/HistoryManager.js
+index ab2098a531a9f4f25da439088a3c305416295cbe..e81eb9351e34ba6b253fd75eaf75ae51abd0c041 100644
+--- a/dist/managers/HistoryManager.js	
++++ b/dist/managers/HistoryManager.js
+@@ -147,6 +147,29 @@ var HistoryManager = class extends Subscribable {
+ 		this.redoStack = [];
+ 		this.emit();
+ 	}
++	/**
++	* Drop the oldest stored states until at most `keep` entries remain in each
++	* stack. The current state is never touched: the document on screen (and its
++	* selection / tracked changes / unsaved edits) stays exactly as it is, only
++	* how far back undo/redo can reach shrinks. Returns the surviving counts.
++	*/
++	trim(keep) {
++		const limit = Math.max(0, Math.floor(keep));
++		let changed = false;
++		if (this.undoStack.length > limit) {
++			this.undoStack = this.undoStack.slice(this.undoStack.length - limit);
++			changed = true;
++		}
++		if (this.redoStack.length > limit) {
++			this.redoStack = this.redoStack.slice(this.redoStack.length - limit);
++			changed = true;
++		}
++		if (changed) this.emit();
++		return {
++			undoCount: this.undoStack.length,
++			redoCount: this.redoStack.length
++		};
++	}
+ 	/** Reset to the initial (or a supplied) state and clear history. */
+ 	reset(newInitialState) {
+ 		this.currentState = newInitialState ?? this.initialState;
