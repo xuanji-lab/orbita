@@ -820,7 +820,7 @@ export struct ListScreen {
   foldRow(icon: string, label: string, onTap: () => void) {
     Row({ space: Metrics.s2 }) {
       Row() {
-        Icon({ name: icon, side: Metrics.iconSm, color: paletteOf(this.dark).textTertiary })
+        Icon({ name: icon, side: Metrics.iconInline, color: paletteOf(this.dark).textTertiary })
       }
       .width(Metrics.iconBase).justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
       .justifyContent(FlexAlign.Start)

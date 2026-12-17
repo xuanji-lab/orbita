@@ -127,6 +127,8 @@ export class Metrics {
   // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）不再缩小，手机与平板同档（见 `ui/Icon.ets`）。
   // 聊天输入台的 iconNav / iconTool / iconSend 是独立角色档，不随这里变化。
   static readonly iconSm: number = 28;
+  /** 折叠行 / 行内 affordance（时钟、搜索入口、收起箭头）：比 iconSm 再小一档。 */
+  static readonly iconInline: number = 18;
   static readonly iconBase: number = 24;
   static readonly iconLg: number = 28;
   static readonly iconXl: number = 56;
