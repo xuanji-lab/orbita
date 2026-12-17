@@ -9,7 +9,7 @@ import { childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
 import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
-import { dustKeepUnderPower, powerNoticeDue, powerSaveOf } from "./features/chat/power-save.ts";
+import { createPowerNotice, dustKeepUnderPower, powerSaveOf, type PowerNotice } from "./features/chat/power-save.ts";
 import { setGazeSuspended } from "./features/galaxy-designer/gaze-runtime.ts";
 import { IntentPanel } from "./features/intent/IntentPanel.tsx";
 import { ChatStatus } from "./features/context/ChatStatus";
@@ -286,15 +286,25 @@ export function App() {
   }, []);
   const powerSave = powerSaveOf({ onBattery, enabled: galaxyBatterySaverOf(settings) });
   useEffect(() => setGazeSuspended(powerSave), [powerSave]);
-  // 第一次进省电档时轻提示一次（记进设置，之后不再出）；六秒后自己收起
+  // 第一次进省电档时轻提示一次（记进设置，之后不再出）；六秒后自己收起，省电档结束（插电 / 关开关）当场收。
+  // 开与收的规则在 power-save.ts 的 createPowerNotice，这里只接出口；它在 effect 里按状态变化被调，
+  // 「开」与「记看过了」回包带来的重跑不会再碰计时（2026-12-17 测试版：提示一直挂在会话区收不起来）
   const [powerNotice, setPowerNotice] = useState(false);
+  const batteryNoticeRef = useRef<PowerNotice | null>(null);
+  if (batteryNoticeRef.current === null) {
+    batteryNoticeRef.current = createPowerNotice({
+      show: () => setPowerNotice(true),
+      hide: () => setPowerNotice(false),
+      markSeen: () => changeSettings({ galaxyBatteryNoticeSeen: true }),
+      setTimer: (ms, fire) => window.setTimeout(fire, ms),
+      clearTimer: (handle) => window.clearTimeout(handle as number),
+    });
+  }
+  const batteryNotice = batteryNoticeRef.current;
+  const galaxyBatteryNoticeSeen = settings.galaxyBatteryNoticeSeen === true;
   useEffect(() => {
-    if (!settingsLoaded || !powerNoticeDue(powerSave, settings.galaxyBatteryNoticeSeen === true)) return;
-    setPowerNotice(true);
-    changeSettings({ galaxyBatteryNoticeSeen: true });
-    const timer = window.setTimeout(() => setPowerNotice(false), 6000);
-    return () => window.clearTimeout(timer);
-  }, [powerSave, settingsLoaded, settings.galaxyBatteryNoticeSeen, changeSettings]);
+    batteryNotice.update({ loaded: settingsLoaded, saving: powerSave, seen: galaxyBatteryNoticeSeen });
+  }, [batteryNotice, settingsLoaded, powerSave, galaxyBatteryNoticeSeen]);
   const galaxyDustKeep = dustKeepUnderPower(GALAXY_DUST_KEEP[galaxyDustDensityOf(settings)], powerSave);
   const galaxyView = useMemo(
     () => ({ azimuth: galaxyAzimuth, turntable: galaxyTurntable, zoom: galaxyZoom, dustKeep: galaxyDustKeep, powerSave }),
@@ -2358,7 +2368,7 @@ export function App() {
       {powerNotice && (
         <div className="power-notice" role="status">
           <span>{t.settings.galaxyBatteryNotice}</span>
-          <button type="button" className="power-notice-link" onClick={() => { setPowerNotice(false); openSettingsAppearance(); }}>
+          <button type="button" className="power-notice-link" onClick={() => { batteryNotice.dismiss(); openSettingsAppearance(); }}>
             {t.settings.galaxyBatteryNoticeAction}
           </button>
         </div>
