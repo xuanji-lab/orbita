@@ -8,8 +8,9 @@
  * 的 CPU 活（见 `edit.ts`）。
  *
  * 线程是**无状态**的：一条消息一次读 / 写，回执带请求 id。多张表 / 多次刷新 / 多次
- * 保存就是多条消息，主进程侧按 id 对号（`service.ts`）。串行处理也顺带给同一份文件
- * 的两次保存排了队。
+ * 保存就是多条消息，主进程侧按 id 对号（`service.ts`）。**消息严格串行处理**：
+ * 上一条的异步任务（读 / 写）完成后才处理下一条——之前每条消息立即起 async 任务，
+ * 同一份文件的两次保存实际会并发改写同一份 zip。
  */
 import { parentPort } from "node:worker_threads";
 import { readXlsxPreview } from "./read.ts";
@@ -19,21 +20,28 @@ import type { XlsxWorkerReply, XlsxWorkerRequest } from "./service.ts";
 const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
 if (parentPort !== null) {
-  parentPort.on("message", (request: XlsxWorkerRequest) => {
-    const task =
-      request.kind === "edit"
-        ? writeXlsxCells(request.path, request.edits, request.expected).then(
-            (result): XlsxWorkerReply => ({ id: request.id, ok: true, result }),
-          )
-        : readXlsxPreview(request.path, { sheet: request.sheet }).then(
-            (preview): XlsxWorkerReply => ({ id: request.id, ok: true, preview }),
-          );
-    void task.then(
-      (reply) => parentPort?.postMessage(reply),
-      (cause: unknown) => {
-        const reply: XlsxWorkerReply = { id: request.id, ok: false, error: failMessage(cause) };
-        parentPort?.postMessage(reply);
-      },
-    );
+  const port = parentPort;
+  // 串行链：链本身永远 resolve（每条任务内部已 catch），下一条接在它后面
+  let chain: Promise<void> = Promise.resolve();
+  port.on("message", (request: XlsxWorkerRequest) => {
+    chain = chain.then(async () => {
+      let reply: XlsxWorkerReply;
+      try {
+        if (request.kind === "edit") {
+          const result = await writeXlsxCells(request.path, request.edits, request.expected);
+          reply = { id: request.id, ok: true, result };
+        } else {
+          const preview = await readXlsxPreview(request.path, { sheet: request.sheet });
+          reply = { id: request.id, ok: true, preview };
+        }
+      } catch (cause) {
+        reply = { id: request.id, ok: false, error: failMessage(cause) };
+      }
+      try {
+        port.postMessage(reply);
+      } catch {
+        // 端口已关（主进程 terminate）：这条回执没人收，别让串行链卡成 rejection
+      }
+    }).catch(() => undefined);
   });
 }
