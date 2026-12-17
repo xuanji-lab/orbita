@@ -57,6 +57,20 @@ const SAMPLES: ReadonlyArray<{ source: string; raw: string }> = [
   },
   // Program.cs：参数校验
   { source: "Program.cs button 非法", raw: "button 只能是 left / right / middle，收到：super" },
+  // Clipboard.cs（0.16.0）：上限拒绝 / 被占用 / 读回不一致 / 缺字段
+  {
+    source: "Clipboard.cs 超过上限",
+    raw: "剪贴板文本超过上限（10000 字符，实为 10001 字符）：未读取或写入，请缩短后再试",
+  },
+  {
+    source: "Clipboard.cs 被占用",
+    raw: "剪贴板暂时被其它程序占用，无法打开（重试后仍失败，稍后再试）",
+  },
+  {
+    source: "Clipboard.cs 读回不一致",
+    raw: "剪贴板写入后读回不一致（可能被其它程序改写）；未确认写入成功",
+  },
+  { source: "Clipboard.cs 缺字段", raw: "clipboard-set 需要 text 字段（字符串）" },
 ];
 
 describe("guest 桥错误：常见样本在两种界面语言下", () => {

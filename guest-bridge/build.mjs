@@ -78,6 +78,8 @@ const args = [
   path.join(scriptDir, "Mask.cs"),
   // 网页截图遮罩：按帧注入 overlay（含 OOPIF）+ 选择器 / 帧与上下文挑选 / 回执字段的纯函数
   path.join(scriptDir, "CdpShotMask.cs"),
+  // 剪贴板增量（0.16.0）：clipboard-get / clipboard-set（Win32 CF_UNICODETEXT，上限拒绝 + 读回校验）
+  path.join(scriptDir, "Clipboard.cs"),
 ];
 
 console.log(`[build] csc: ${csc}`);
@@ -91,3 +93,15 @@ if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
 console.log(`[build] 已生成 ${outFile}`);
+
+// 版本旁注文件：打包版（resources/guest-bridge 只有产物，没有 Program.cs）靠它做 bridge 版本比对。
+// 从 Program.cs 的 Version 常量读单一真源；读不到就明确失败，不让打包版静默缺版本。
+const programSource = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+const versionMatch = /private\s+const\s+string\s+Version\s*=\s*"([^"]+)"/.exec(programSource);
+if (!versionMatch || !versionMatch[1]) {
+  console.error("[build] 读不到 Program.cs 的 Version 常量，无法写版本旁注文件");
+  process.exit(1);
+}
+const versionFile = path.join(outDir, "orbita-guest-bridge.version");
+fs.writeFileSync(versionFile, `${versionMatch[1]}\n`, "utf8");
+console.log(`[build] 已写入版本旁注：${versionFile}（${versionMatch[1]}）`);

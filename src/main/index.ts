@@ -175,6 +175,7 @@ import {
   computerUseGuestCommands,
   devBackendsEnabled,
   microsandboxEnabled,
+  windowsVmEnabled,
   parseComputerUseConsent,
   parseComputerUseConsentSource,
   type ComputerUseTurnOrigin,
@@ -187,6 +188,8 @@ import { SandboxController } from "./computer-use/sandbox.ts";
 import { IsolationSessionController } from "./computer-use/isolation-session.ts";
 import { createMxcSdk } from "./computer-use/mxc-sdk.ts";
 import { createComputerUseRuntime } from "./computer-use/runtime.ts";
+import { probeWindowsVm } from "./computer-use/windows-vm-probe.ts";
+import { windowsVmPaths } from "./computer-use/windows-vm-config.ts";
 import { applyComputerUseRequest } from "./computer-use/agent-requests.ts";
 import { applySandboxBrowserRequest, CdpSession } from "./computer-use/cdp.ts";
 import { createComputerUseDispatcher } from "./computer-use/dispatch.ts";
@@ -968,12 +971,32 @@ void app.whenReady().then(async () => {
    * 关闭时 runtime 连 provider 都不造，列表与启动路径都回到改动前。
    */
   const computerUseMicrosandbox = microsandboxEnabled(process.env);
+  /**
+   * Windows 软件机（AppSandbox 外部服务）的开关：默认关，启动时读一次，
+   * 与 microsandbox 同一条纪律（列表与启动闸门共用同一个值）。
+   */
+  const computerUseWindowsVm = windowsVmEnabled(process.env);
+  const windowsVmPathsForApp = () =>
+    windowsVmPaths({
+      appDataDir: app.getPath("appData"),
+      bridgeDir: app.isPackaged
+        ? join(process.resourcesPath, "guest-bridge")
+        : join(app.getAppPath(), "guest-bridge", "bin"),
+    });
   const computerUse = createComputerUseRuntime({
     wsb: wsbComputerUse,
     isolation: computerUseIsolation,
     backend: async () => effectiveComputerUseBackend(await settings.read()),
     devBackends: () => computerUseDevBackends,
     microsandboxEnabled: () => computerUseMicrosandbox,
+    windowsVmEnabled: () => computerUseWindowsVm,
+    windowsVmProbe: () => probeWindowsVm({ paths: windowsVmPathsForApp() }),
+    windowsVmDeps: {
+      paths: windowsVmPathsForApp(),
+      probe: () => probeWindowsVm({ paths: windowsVmPathsForApp() }),
+      // 应用级准入白名单：与 WSB / L2b 同一条路（内置默认 ∪ 设置里的 allowedApps），每条命令现读
+      allowedApps: async () => effectiveGuestAllowExe(await settings.read()),
+    },
     /**
      * L3（QEMU）的断网：同一份设置、同一个读取点（WSB 的那份在控制器自身）。
      * L2b 读不读它都一样——它断不了网（shared/computer-use.ts 的 backendNetworkControl），
@@ -1151,12 +1174,18 @@ void app.whenReady().then(async () => {
       beforeStop: () => {
         void cdp.stopAll();
       },
-      backends: () => computerUseBackendChoices(computerUseDevBackends, computerUseMicrosandbox),
+      backends: () =>
+        computerUseBackendChoices(computerUseDevBackends, computerUseMicrosandbox, computerUseWindowsVm),
       // Viewer 是回环 http URL：走内置浏览器（“你的”tab），不交给系统、也不新开内核
       openViewer: (url) => {
         void browserSandbox.open(url).catch((cause: unknown) =>
           console.error("[computer-use] Viewer 打开失败", url, cause),
         );
+      },
+      // Windows 软件机的原生 Viewer 窗口接管桌面：撤掉当前会话的桌面租约，
+      // agent 下一次像素写动作会拿到明确的被收回文案。
+      onViewerOpened: () => {
+        computerUseLease.revoke(cuTexts().leaseReasonViewerOpened);
       },
     },
     emergencyStop,

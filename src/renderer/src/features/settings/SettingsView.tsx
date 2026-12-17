@@ -35,9 +35,10 @@ import type {
   SandboxInstanceOpResult,
   SandboxInstanceRow,
   SandboxStatus,
+  WindowsVmProbe,
   WslState,
 } from "@shared/computer-use";
-import { COMPUTER_USE_BROWSER_CHOICES, type ComputerUseBrowser } from "@shared/computer-use";
+import { COMPUTER_USE_BROWSER_CHOICES, WINDOWS_VM_DEFAULT_NAME, type ComputerUseBrowser } from "@shared/computer-use";
 import type { ComputerUsePlatformSupport } from "@shared/computer-use-platform";
 import { playSpeech } from "../voice/speech-playback.ts";
 import { DICTATION_PROVIDERS } from "@shared/voice";
@@ -57,6 +58,7 @@ import {
   browserPatch,
   computerUsePage,
   fallbackBackendChoices,
+  joinProbeLines,
   instanceActions,
   instanceAdmissionLine,
   instanceErrorAfter,
@@ -80,6 +82,10 @@ import {
   statusVisual,
   stopConfirmFor,
   stoppingNoteFor,
+  windowsVmBlocksStart,
+  windowsVmFactLines,
+  windowsVmOpErrorText,
+  windowsVmProbeLines,
   type ShotView,
 } from "./computer-use-view.ts";
 import { allShownTicked, importedFirst, setShown } from "./login-sites.ts";
@@ -130,7 +136,8 @@ const TILT_PREVIEW_SPEC: GalaxySpec = {
 const LANGUAGE_NAMES: Record<Language, string> = { en: "English", zh: "中文" };
 import { defaultThinkingLevel, modelThinkingLevels } from "@shared/model-defaults";
 import { declaredThinkingLevels, isPairOnClosedProvider, modelPreferenceById } from "./providers-view-model.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { playCompletionChime } from "../notify/chime.ts";
 
 /**
@@ -2126,6 +2133,7 @@ function pullSandboxStatus(set: (update: (prev: SandboxStatus) => SandboxStatus)
  */
 function ComputerUseView(props: { settings: AppSettings; onChange: (patch: SettingsPatch) => void }) {
   const t = useT();
+  const locale = useLocale();
   const [status, setStatus] = useState<SandboxStatus>({ state: "off" });
   /** 在途的那次点击。只压自己那颗按钮：starting 的 60 秒里 stop 必须随时可点（取消启动） */
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
@@ -2148,6 +2156,11 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
    * WHP 那条命令慢的时候（本机 10–29s）用户很可能在它回来之前就点了重测。
    */
   const microProbeSeq = useRef(0);
+  /** Windows 软件机的只读探测：undefined = 还没问过，null = 读失败 */
+  const [windowsProbe, setWindowsProbe] = useState<WindowsVmProbe | null | undefined>(undefined);
+  const windowsProbeSeq = useRef(0);
+  const [confirmDestroyWindowsVm, setConfirmDestroyWindowsVm] = useState(false);
+  const [windowsDestroyPending, setWindowsDestroyPending] = useState(false);
 
   // onStatus 返回退订函数，正好作 effect 的清理；
   // 挂载时再拉一次当前值——沙盒是应用级的，离开设置页再回来时组件重挂载，
@@ -2220,14 +2233,12 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
         setBackendsError(true);
         // 列表读不到的这次运行里，flag 开着的人也不能丢掉自己正在用的那一档：
         // 问一次探测——只要不是 `feature-disabled`，就说明主进程认识 microsandbox。
-        void api.computerUse
-          .microsandboxProbe()
-          .then((probe) => {
-            if (alive) setBackends(fallbackBackendChoices(probe));
-          })
-          .catch(() => {
-            if (alive) setBackends(fallbackBackendChoices(null));
-          });
+        void Promise.all([
+          api.computerUse.microsandboxProbe().catch(() => null),
+          api.computerUse.windowsVmProbe().catch(() => null),
+        ]).then(([microProbeValue, windowsProbeValue]) => {
+          if (alive) setBackends(fallbackBackendChoices(microProbeValue, windowsProbeValue));
+        });
       });
     return () => {
       alive = false;
@@ -2278,6 +2289,28 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
     // loadMicroProbe 每次渲染都是新函数：重问的时机只由 backend 决定（重测按钮自己调）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend]);
+  const loadWindowsProbe = (): void => {
+    const seq = (windowsProbeSeq.current += 1);
+    setWindowsProbe(undefined);
+    void api.computerUse
+      .windowsVmProbe()
+      .then((next) => {
+        if (windowsProbeSeq.current === seq) setWindowsProbe(next);
+      })
+      .catch(() => {
+        if (windowsProbeSeq.current === seq) setWindowsProbe(null);
+      });
+  };
+  useEffect(() => {
+    if (backend !== "windows-vm") {
+      windowsProbeSeq.current += 1;
+      setWindowsProbe(undefined);
+      setConfirmDestroyWindowsVm(false);
+      return;
+    }
+    loadWindowsProbe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend]);
   /**
    * 后端行要画的形态：主进程的列表 + 已存值。开关关而存的是 qemu 时不改写设置，
    * 而是把 qemu 画成「选中 + 锁住」，并给出警示与启动置灰的理由。
@@ -2296,7 +2329,13 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   /** 错误行：在途调用的失败原话优先（更新），其次是状态机停在 error 时的 message。
       用户中途「关闭」取消启动时主进程回「启动已取消」——如实显示，它解释了为什么
       沙箱回到了未启动；下一次动作即清掉。 */
-  const errorLine = actionError ?? (status.state === "error" ? status.message : null);
+  const errorLine =
+    actionError ??
+    (status.state === "error"
+      ? status.code !== undefined
+        ? windowsVmOpErrorText(status.code, status.facts ?? {}, t)
+        : status.message
+      : null);
   /**
    * 关闭中的常驻说明（2026-11-13）：收尾不是瞬时的（guest 自己关机 + VM 退，真机 19 秒起步；
    * 刚起就关还要等沙箱登入），以前这段时间什么字也没有，用户以为是卡住了、反复点。
@@ -2308,9 +2347,35 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   /** microsandbox 探测不通过（或还没完成）：启动没有意义，把原因行放在按钮旁边 */
   const microBlocked = microsandboxBlocksStart(backend, microProbe);
   const microBlockedNote = microBlocked
-    ? microsandboxProbeLines(microProbe ?? null, t).join("；")
+    ? joinProbeLines(microsandboxProbeLines(microProbe ?? null, t), t)
     : null;
   const microLines = microsandboxProbeLines(microProbe ?? null, t);
+  const windowsBlocked = windowsVmBlocksStart(backend, windowsProbe);
+  const windowsBlockedNote = windowsBlocked
+    ? joinProbeLines(windowsVmProbeLines(windowsProbe ?? null, t), t)
+    : null;
+  const windowsLines = windowsVmProbeLines(windowsProbe ?? null, t);
+  const windowsFactLines = windowsVmFactLines(windowsProbe ?? null, t);
+
+  const destroyWindowsVm = (): void => {
+    setWindowsDestroyPending(true);
+    setActionError(null);
+    void api.computerUse
+      .windowsVmDestroy(WINDOWS_VM_DEFAULT_NAME)
+      .then((result) => {
+        if (!result.ok) {
+          setActionError(windowsVmOpErrorText(result.code, result.facts, t));
+          return;
+        }
+        setConfirmDestroyWindowsVm(false);
+        loadWindowsProbe();
+        pullSandboxStatus(setStatus);
+      })
+      .catch((cause: unknown) => {
+        setActionError(`${t.computerUse.windowsVmDestroyFailed}${failMessage(cause, t, locale)}`);
+      })
+      .finally(() => setWindowsDestroyPending(false));
+  };
 
   const run = (action: "start" | "stop") => {
     setPending(action);
@@ -2319,9 +2384,13 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
     const call = action === "start" ? api.computerUse.start() : api.computerUse.stop();
     void call
       .then((result) => {
-        if (!result.ok) setActionError(result.error);
+        if (!result.ok) {
+          setActionError(
+            result.code === undefined ? result.error : windowsVmOpErrorText(result.code, result.facts ?? {}, t),
+          );
+        }
       })
-      .catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)))
+      .catch((cause: unknown) => setActionError(failMessage(cause, t, locale)))
       .finally(() => {
         setPending(null);
         // 回执只说这次调用本身；最新状态以 status() 为准（事件可能晚到——兜底轮询也会接住）
@@ -2348,6 +2417,10 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
             ) : microBlockedNote !== null ? (
               <span role="status" className="set-row-note">
                 {microBlockedNote}
+              </span>
+            ) : windowsBlockedNote !== null ? (
+              <span role="status" className="set-row-note">
+                {windowsBlockedNote}
               </span>
             ) : stoppingNote !== null ? (
               <span role="status" className="set-row-note">
@@ -2376,30 +2449,46 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               <>
                 <PanelButton
                   onClick={() => run("start")}
-                  disabled={!control.canStart || probeBlocksStart(probeResult) || backendDevBlocked || microBlocked}
+                  disabled={
+                    !control.canStart ||
+                    probeBlocksStart(probeResult) ||
+                    backendDevBlocked ||
+                    microBlocked ||
+                    windowsBlocked
+                  }
                 >
                   <Icon name="play" size={13} /> {t.computerUse.start}
                 </PanelButton>
                 <PanelButton onClick={() => setConfirmStop(true)} disabled={!control.canStop}>
                   <Icon name="square" size={13} /> {t.computerUse.stop}
                 </PanelButton>
-                {backend === "microsandbox" && status.state === "running" && (
+                {(backend === "microsandbox" || backend === "windows-vm") && status.state === "running" && (
                   <PanelButton
                     onClick={() => {
                       setActionError(null);
+                      const failed =
+                        backend === "windows-vm"
+                          ? t.computerUse.windowsVmViewerFailed
+                          : t.computerUse.microsandboxViewerFailed;
                       void api.computerUse
                         .openViewer()
                         .then((result) => {
-                          if (!result.ok) setActionError(`${t.computerUse.microsandboxViewerFailed}${result.error}`);
+                          if (!result.ok) {
+                            setActionError(
+                              result.code === undefined
+                                ? `${failed}${result.error}`
+                                : windowsVmOpErrorText(result.code, result.facts ?? {}, t),
+                            );
+                          }
                         })
                         .catch((cause: unknown) =>
-                          setActionError(
-                            `${t.computerUse.microsandboxViewerFailed}${cause instanceof Error ? cause.message : String(cause)}`,
-                          ),
+                          setActionError(`${failed}${failMessage(cause, t, locale)}`),
                         );
                     }}
                   >
-                    <Icon name="monitor" size={13} /> {t.computerUse.microsandboxViewer}
+                    <Icon name="monitor" size={13} /> {
+                      backend === "windows-vm" ? t.computerUse.windowsVmViewer : t.computerUse.microsandboxViewer
+                    }
                   </PanelButton>
                 )}
               </>
@@ -2535,7 +2624,7 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
           <SettingRow
             name={t.computerUse.microsandboxProbe}
             info={t.computerUse.microsandboxProbeInfo}
-            below={<p className="cu-hint">{microLines.join("；")}</p>}
+            below={<p className="cu-hint">{joinProbeLines(microLines, t)}</p>}
           >
             <span className="set-inline">
               <PanelButton onClick={loadMicroProbe} disabled={microProbe === undefined}>
@@ -2564,6 +2653,79 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               </span>
             </span>
           </SettingRow>
+        )}
+        {backend === "windows-vm" && (
+          <>
+            <SettingRow
+              name={t.computerUse.windowsVmProbe}
+              info={t.computerUse.windowsVmProbeInfo}
+              below={
+                <div>
+                  <p className="cu-hint">{joinProbeLines(windowsLines, t)}</p>
+                  {windowsFactLines.length > 0 && (
+                    <p className="cu-hint">{windowsFactLines.join(" · ")}</p>
+                  )}
+                  <p className="cu-hint">{t.computerUse.windowsVmHardBoundary}</p>
+                  {windowsProbe !== undefined && windowsProbe !== null && !windowsProbe.ready && (
+                    <p className="cu-hint">{t.computerUse.windowsVmInstallGuide}</p>
+                  )}
+                </div>
+              }
+            >
+              <span className="set-inline">
+                <PanelButton onClick={loadWindowsProbe} disabled={windowsProbe === undefined}>
+                  <Icon name="refresh-cw" size={13} /> {t.computerUse.windowsVmReprobe}
+                </PanelButton>
+                <span className="cu-state">
+                  <Icon
+                    name={windowsProbe !== undefined && windowsProbe?.ready === true ? "circle-check" : "triangle-alert"}
+                    size={14}
+                    style={{
+                      color:
+                        windowsProbe !== undefined && windowsProbe?.ready === true
+                          ? "var(--color-success)"
+                          : "var(--color-warning)",
+                    }}
+                  />
+                  <span role="status">
+                    {windowsProbe === undefined
+                      ? t.computerUse.windowsVmProbing
+                      : windowsProbe === null
+                        ? t.computerUse.windowsVmNotProbed
+                        : windowsProbe.ready
+                          ? t.computerUse.windowsVmReady
+                          : windowsLines[0] ?? t.computerUse.windowsVmNotProbed}
+                  </span>
+                </span>
+              </span>
+            </SettingRow>
+            <SettingRow name={t.computerUse.windowsVmDestroy} info={t.computerUse.windowsVmDestroyInfo}>
+              <span className="set-inline">
+                {confirmDestroyWindowsVm ? (
+                  <>
+                    <span className="set-row-hint">{t.computerUse.windowsVmDestroyConfirm}</span>
+                    <PanelButton danger disabled={windowsDestroyPending} onClick={destroyWindowsVm}>
+                      <Icon name="trash-2" size={13} /> {t.computerUse.windowsVmDestroyConfirmAction}
+                    </PanelButton>
+                    <PanelButton onClick={() => setConfirmDestroyWindowsVm(false)}>{t.common.cancel}</PanelButton>
+                  </>
+                ) : (
+                  <PanelButton
+                    danger
+                    disabled={
+                      windowsDestroyPending ||
+                      windowsProbe === undefined ||
+                      windowsProbe === null ||
+                      windowsProbe.blockers.some((blocker) => blocker.code === "feature-disabled")
+                    }
+                    onClick={() => setConfirmDestroyWindowsVm(true)}
+                  >
+                    <Icon name="trash-2" size={13} /> {t.computerUse.windowsVmDestroy}
+                  </PanelButton>
+                )}
+              </span>
+            </SettingRow>
+          </>
         )}
       </SettingGroup>
       {backend === "microsandbox" && (

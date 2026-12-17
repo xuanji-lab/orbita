@@ -320,7 +320,7 @@ describe("MicrosandboxSandboxProvider", () => {
     await h.provider.start();
     const viewer = await h.provider.openViewer();
     assert.equal(viewer.ok, true);
-    if (viewer.ok) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:\d+\/vnc\.html\?.*ticket=/);
+    if (viewer.ok && "url" in viewer) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:\d+\/vnc\.html\?.*ticket=/);
     await h.provider.stop();
   });
 

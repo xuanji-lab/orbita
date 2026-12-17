@@ -22,7 +22,10 @@ import {
   type MicrosandboxProbe,
   type SandboxInstanceListResult,
   type SandboxInstanceOpResult,
+  type WindowsVmOpResult,
+  type WindowsVmProbe,
 } from "../../shared/computer-use.ts";
+import { featureDisabledWindowsVmProbe } from "./windows-vm-probe.ts";
 import { EMERGENCY_STOP_ACCELERATOR, type EmergencyStopController } from "./emergency-stop.ts";
 import { cuTexts } from "./ui-language.ts";
 import { desktopLeaseStatus, type ComputerUseLease } from "./lease.ts";
@@ -40,6 +43,10 @@ export interface ComputerUseIpcController {
   screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult>;
   /** microsandbox 详细探测（可选：旧测试 / 未接该后端时没有） */
   microsandboxProbe?(): Promise<MicrosandboxProbe>;
+  /** Windows 软件机只读探测（可选：旧测试 / 未接该后端时没有） */
+  windowsVmProbe?(): Promise<WindowsVmProbe>;
+  /** 删除 Windows 软件机与磁盘（flag 关 / 未接时回 feature-disabled） */
+  windowsVmDestroy?(vmName: string): Promise<WindowsVmOpResult>;
   /** 打开 Viewer（可选：只有 microsandbox 实现） */
   openViewer?(): Promise<ComputerUseViewerResult>;
   /** 实例列表（可选：只有 microsandbox farm 在时实现） */
@@ -69,6 +76,8 @@ export interface ComputerUseIpcHooks {
    * 生产由 index.ts 注入内置浏览器（web 链接进「你的」tab）。
    */
   openViewer?: (url: string) => void;
+  /** 非 URL 的 Viewer（windows-vm 原生窗口）成功打开后触发（用于撤销桌面租约） */
+  onViewerOpened?: () => void;
 }
 
 /**
@@ -153,13 +162,45 @@ export function registerComputerUseIpc(
     (): Promise<MicrosandboxProbe | null> => controller.microsandboxProbe?.() ?? Promise.resolve(null),
   );
   ipcMain.handle(
+    computerUseChannels.computerUseWindowsVmProbe,
+    async (): Promise<WindowsVmProbe> => {
+      if (controller.windowsVmProbe === undefined) {
+        return featureDisabledWindowsVmProbe(process.platform, "not-wired");
+      }
+      return await controller.windowsVmProbe();
+    },
+  );
+  ipcMain.handle(
+    computerUseChannels.computerUseWindowsVmDestroy,
+    async (_event, vmName: unknown): Promise<WindowsVmOpResult> => {
+      const trimmed = typeof vmName === "string" ? vmName.trim() : "";
+      if (
+        typeof vmName !== "string" ||
+        trimmed === "" ||
+        trimmed.length > 128 ||
+        trimmed === "." ||
+        trimmed === ".." ||
+        /[\\/\u0000-\u001f]/.test(trimmed)
+      ) {
+        return { ok: false, code: "argument-invalid", facts: {} };
+      }
+      if (controller.windowsVmDestroy === undefined) {
+        return { ok: false, code: "feature-disabled", facts: {} };
+      }
+      return await controller.windowsVmDestroy(trimmed);
+    },
+  );
+  ipcMain.handle(
     computerUseChannels.computerUseViewer,
     async (): Promise<ComputerUseViewerResult> => {
       if (controller.openViewer === undefined) {
         return { ok: false, error: cuTexts().microsandboxRefusal };
       }
       const result = await controller.openViewer();
-      if (result.ok) hooks.openViewer?.(result.url);
+      if (result.ok) {
+        if ("url" in result) hooks.openViewer?.(result.url);
+        else hooks.onViewerOpened?.();
+      }
       return result;
     },
   );
@@ -215,7 +256,7 @@ export function registerComputerUseIpc(
         return { ok: false, error: cuTexts().microsandboxRefusal };
       }
       const result = await controller.instanceViewer(instanceId.trim());
-      if (result.ok) hooks.openViewer?.(result.url);
+      if (result.ok && "url" in result) hooks.openViewer?.(result.url);
       return result;
     },
   );

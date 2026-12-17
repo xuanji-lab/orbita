@@ -360,6 +360,39 @@ const RULES: readonly Rule[] = [
       "switch to one of the indexes it returned.",
   },
 
+  // ── 剪贴板（0.16.0，Windows 软件机健康检查 / 车道）────────────────────
+  {
+    match: /剪贴板文本(?:超过上限|长度非法)/,
+    en: (raw) => {
+      const limit = /(\d+)\s*字符/.exec(raw)?.[1];
+      const what = limit === undefined ? "outside the allowed length" : `longer than the ${limit} character limit`;
+      return (
+        `The clipboard text is ${what}. It was not read or written back; shorten the text and try again.`
+      );
+    },
+  },
+  {
+    match: /剪贴板暂时被其它程序占用/,
+    en: () =>
+      "Another program is using the clipboard, so it could not be opened after retries. Wait a moment and try again.",
+  },
+  {
+    match: /剪贴板写入后读回不一致/,
+    en: () =>
+      "Clipboard write verification failed: reading the text back returned different text (another program may " +
+      "have changed it), so the write is not confirmed. Try again.",
+  },
+  {
+    match: /剪贴板操作超时/,
+    en: () => "The clipboard operation timed out before it completed. Try again.",
+  },
+  {
+    match: /剪贴板(?:读取|写入|操作)失败/,
+    en: () =>
+      "The sandbox could not read or write the clipboard text (another program may hold it, or the guest has " +
+      "no interactive desktop). Close whatever is using the clipboard and try again.",
+  },
+
   // ── 参数校验（兜底里最具体的一类）──────────────────────────────
   {
     match: /需要 .*(字段|其中一个)|必须是|只能是|不能是 0/,
