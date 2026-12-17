@@ -6,6 +6,7 @@
  */
 import { ipcRenderer } from "electron";
 import {
+  WINDOWS_VM_DEFAULT_NAME,
   computerUseChannels,
   type ComputerUseBackendChoice,
   type ComputerUseLeaseStatus,
@@ -17,6 +18,8 @@ import {
   type MicrosandboxProbe,
   type SandboxInstanceListResult,
   type SandboxInstanceOpResult,
+  type WindowsVmOpResult,
+  type WindowsVmProbe,
   type EmergencyStopStatus,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
@@ -67,6 +70,12 @@ export const computerUseApi = {
   /** microsandbox 的详细探测（只读）；feature flag 关闭时回 null */
   microsandboxProbe: (): Promise<MicrosandboxProbe | null> =>
     ipcRenderer.invoke(computerUseChannels.computerUseMicrosandboxProbe),
+  /** Windows 软件机的只读探测；flag 关闭时回 feature-disabled 的诊断回执 */
+  windowsVmProbe: (): Promise<WindowsVmProbe> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseWindowsVmProbe),
+  /** 删除 Windows 软件机与磁盘（不可恢复；二次确认由调用方做） */
+  windowsVmDestroy: (vmName: string = WINDOWS_VM_DEFAULT_NAME): Promise<WindowsVmOpResult> =>
+    ipcRenderer.invoke(computerUseChannels.computerUseWindowsVmDestroy, vmName),
   /** 打开当前沙箱的 Viewer；主进程把 URL 交给内置浏览器，renderer 只拿回执 */
   openViewer: (): Promise<ComputerUseViewerResult> =>
     ipcRenderer.invoke(computerUseChannels.computerUseViewer),

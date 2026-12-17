@@ -97,6 +97,9 @@ test("build.mjs 编译出 exe", { skip: !isWindows && "仅在 Windows 上运行"
   const r = spawnSync(process.execPath, [buildScript], { encoding: "utf8" });
   assert.equal(r.status, 0, `build.mjs 应成功退出\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
   assert.ok(fs.existsSync(exePath), "bin/orbita-guest-bridge.exe 应生成");
+  const versionPath = path.join(scriptDir, "bin", "orbita-guest-bridge.version");
+  assert.ok(fs.existsSync(versionPath), "bin/orbita-guest-bridge.version 版本旁注应生成");
+  assert.equal(fs.readFileSync(versionPath, "utf8").trim(), "0.16.0");
 });
 
 test(
@@ -139,7 +142,7 @@ test(
       const infoPath = path.join(outDir, "bridge.json");
       assert.ok(await waitForFile(infoPath), `桥应在超时前写出 bridge.json。桥日志：\n${bridgeLog}`);
       const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
-      assert.equal(info.version, "0.15.1");
+      assert.equal(info.version, "0.16.0");
       assert.ok(Number.isInteger(info.pid) && info.pid > 0, "bridge.json 应带 pid");
       // 0.8.0 起通告 TCP 通道（宿主优先走它）：端口由系统分配、令牌 32 位十六进制
       assert.ok(Number.isInteger(info.port) && info.port > 0, "bridge.json 应带 TCP 端口");
@@ -907,6 +910,32 @@ test(
     assert.ok(parsed.cases >= 20, `规划用例应成规模，实际 ${parsed.cases}`);
   },
 );
+
+test(
+  "剪贴板纯函数 selftest：上限边界 / 回执形状 / 不碰宿主真实剪贴板",
+  { skip: !isWindows && "仅在 Windows 上运行", timeout: 30_000 },
+  () => {
+    const r = spawnSync(exePath, ["--selftest-clipboard"], { encoding: "utf8", windowsHide: true, timeout: 20_000 });
+    assert.equal(r.status, 0, `selftest 应成功退出\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
+    const parsed = JSON.parse((r.stdout ?? "").trim().split(/\r?\n/).filter((line) => line.length > 0).pop());
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.ok(parsed.cases >= 10, `剪贴板用例应成规模，实际 ${parsed.cases}`);
+  },
+);
+
+test("剪贴板命令在源码里接上了，且 selftest 不调用 Win32 剪贴板（源码级）", () => {
+  const program = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");
+  const clipboard = fs.readFileSync(path.join(scriptDir, "Clipboard.cs"), "utf8");
+  assert.match(program, /command == "clipboard-get"\) return Clipboard\.ExecuteGet\(\)/);
+  assert.match(program, /command == "clipboard-set"\) return Clipboard\.ExecuteSet\(raw\)/);
+  assert.match(program, /--selftest-clipboard/);
+  // RunSelfTest 那一段里只能做纯函数调用；真 Win32 调用只出现在 ReadTextOnSta / WriteTextOnSta
+  const selftestStart = clipboard.indexOf("internal static int RunSelfTest()");
+  assert.ok(selftestStart > 0);
+  const selftestBody = clipboard.slice(selftestStart);
+  assert.doesNotMatch(selftestBody, /OpenClipboard\(|GetClipboardData\(|SetClipboardData\(|ExecuteGet\(/);
+  assert.match(clipboard, /internal const int MaxChars = 10000;/);
+});
 
 test("partial 的产出路径在源码里真的接上了（SendInput 少送几个 → 补发松开 + partial 回执）", () => {
   const src = fs.readFileSync(path.join(scriptDir, "Program.cs"), "utf8");

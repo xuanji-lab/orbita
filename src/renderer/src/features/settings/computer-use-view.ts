@@ -18,6 +18,9 @@ import {
   type ComputerUseProbeResult,
   type ComputerUseScreenshotResult,
   type MicrosandboxProbe,
+  type WindowsVmBlockerCode,
+  type WindowsVmErrorCode,
+  type WindowsVmProbe,
   type SandboxAdmission,
   type SandboxInstanceErrorCode,
   type SandboxInstanceRow,
@@ -187,12 +190,19 @@ export type AllowNetworkRow =
 
 export function allowNetworkRow(backend: ComputerUseBackend, t: Messages): AllowNetworkRow {
   if (backendNetworkControl(backend) === "enforced") return { editable: true };
-  // 归因按后端分开：microsandbox 是独立 VM，不是「你自己电脑上的另一个登录会话」。
+  // 归因按后端分开：microsandbox / windows-vm 是独立 VM，不是「你自己电脑上的另一个登录会话」。
   if (backend === "microsandbox") {
     return {
       editable: false,
       reason: t.computerUse.allowNetworkLockedMicrosandbox,
       info: t.computerUse.allowNetworkInfoLockedMicrosandbox,
+    };
+  }
+  if (backend === "windows-vm") {
+    return {
+      editable: false,
+      reason: t.computerUse.allowNetworkLockedWindowsVm,
+      info: t.computerUse.allowNetworkInfoLockedWindowsVm,
     };
   }
   return { editable: false, reason: t.computerUse.allowNetworkLocked, info: t.computerUse.allowNetworkInfoLocked };
@@ -326,9 +336,24 @@ export function microsandboxProbeLines(
   const lines = probe.blockers.map((blocker) => {
     const base = t.computerUse.microsandboxBlockers[blocker.code] ?? blocker.code;
     const suffix = microsandboxFactSuffix(blocker.facts);
-    return suffix === "" ? base : `${base}（${suffix}）`;
+    return suffix === "" ? base : `${base}${localizedParen(t, suffix)}`;
   });
   return lines.length === 0 ? [t.computerUse.microsandboxNotProbed] : lines;
+}
+
+/** 当前文案表是不是中文：读表上的稳定语言字段（不靠对象身份；复制出来的表也一样） */
+function isZhTable(t: Messages): boolean {
+  return t.lang === "zh";
+}
+
+/** 把括号里的可复核事实按界面语言拼回去 */
+function localizedParen(t: Messages, value: string): string {
+  return isZhTable(t) ? `（${value}）` : ` (${value})`;
+}
+
+/** 多条探测提示的连接符（中文分号 / 英文分号） */
+export function joinProbeLines(lines: readonly string[], t: Messages): string {
+  return lines.join(isZhTable(t) ? "；" : "; ");
 }
 
 /** facts 里最适合给人看的那一个（路径优先，其次版本/哈希），没有就空串 */
@@ -358,19 +383,23 @@ export function microsandboxBlocksStart(
 
 /** 后端被门挡住时的行下警示：qemu 与 microsandbox 的开关和环境变量不是同一个 */
 export function backendBlockedText(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox" ? t.computerUse.backendMicrosandboxBlocked : t.computerUse.backendDevBlocked;
+  if (backend === "microsandbox") return t.computerUse.backendMicrosandboxBlocked;
+  if (backend === "windows-vm") return t.computerUse.backendWindowsVmBlocked;
+  return t.computerUse.backendDevBlocked;
 }
 
 /** 同一件事放在「启动」按钮旁边的短句 */
 export function backendBlockedStartText(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox"
-    ? t.computerUse.backendMicrosandboxBlockedStart
-    : t.computerUse.backendDevBlockedStart;
+  if (backend === "microsandbox") return t.computerUse.backendMicrosandboxBlockedStart;
+  if (backend === "windows-vm") return t.computerUse.backendWindowsVmBlockedStart;
+  return t.computerUse.backendDevBlockedStart;
 }
 
 /** 能力卡那一行的标题：microsandbox 不是 Windows Sandbox，不能一律写 Windows */
 export function sandboxFeatureLabelFor(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox" ? t.computerUse.sandboxFeatureMicrosandbox : t.computerUse.sandboxFeature;
+  if (backend === "microsandbox") return t.computerUse.sandboxFeatureMicrosandbox;
+  if (backend === "windows-vm") return t.computerUse.sandboxFeatureWindowsVm;
+  return t.computerUse.sandboxFeature;
 }
 
 /**
@@ -378,25 +407,31 @@ export function sandboxFeatureLabelFor(backend: ComputerUseBackend, t: Messages)
  * （下次启动复用）。同一句话套到 microsandbox 上就是骗人，所以按 backend 分支。
  */
 export function sandboxFeatureInfoFor(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox"
-    ? t.computerUse.sandboxFeatureInfoMicrosandbox
-    : t.computerUse.sandboxFeatureInfo;
+  if (backend === "microsandbox") return t.computerUse.sandboxFeatureInfoMicrosandbox;
+  if (backend === "windows-vm") return t.computerUse.sandboxFeatureInfoWindowsVm;
+  return t.computerUse.sandboxFeatureInfo;
 }
 
 /** 状态行 info：启动要等多久 / 关闭会发生什么，两个后端的答案不同 */
 export function sandboxStateInfoFor(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox" ? t.computerUse.sandboxStateInfoMicrosandbox : t.computerUse.sandboxStateInfo;
+  if (backend === "microsandbox") return t.computerUse.sandboxStateInfoMicrosandbox;
+  if (backend === "windows-vm") return t.computerUse.sandboxStateInfoWindowsVm;
+  return t.computerUse.sandboxStateInfo;
 }
 
 /** 关闭前的确认句：microsandbox 要说明「磁盘保留」，别让用户以为关掉就清空 */
 export function stopConfirmFor(backend: ComputerUseBackend, t: Messages): string {
-  return backend === "microsandbox" ? t.computerUse.stopConfirmMicrosandbox : t.computerUse.stopConfirm;
+  if (backend === "microsandbox") return t.computerUse.stopConfirmMicrosandbox;
+  if (backend === "windows-vm") return t.computerUse.stopConfirmWindowsVm;
+  return t.computerUse.stopConfirm;
 }
 
 /** 关闭中的常驻说明：WSB 会整个销毁，microsandbox 只停实例、保留磁盘 */
 export function stoppingNoteFor(state: SandboxState, backend: ComputerUseBackend, t: Messages): string | null {
   if (state !== "stopping") return null;
-  return backend === "microsandbox" ? t.computerUse.stoppingNoteMicrosandbox : t.computerUse.stoppingNote;
+  if (backend === "microsandbox") return t.computerUse.stoppingNoteMicrosandbox;
+  if (backend === "windows-vm") return t.computerUse.stoppingNoteWindowsVm;
+  return t.computerUse.stoppingNote;
 }
 
 /**
@@ -404,9 +439,148 @@ export function stoppingNoteFor(state: SandboxState, backend: ComputerUseBackend
  * （没有 `feature-disabled`），就把它补进列表——否则 flag 开着的用户在这一次
  * 读取失败里会看不到自己正在用的那一档。已存的选择由 `backendChoicesView` 保证可见。
  */
-export function fallbackBackendChoices(probe: MicrosandboxProbe | null): readonly ComputerUseBackendChoice[] {
+export function fallbackBackendChoices(
+  probe: MicrosandboxProbe | null,
+  windowsProbe: WindowsVmProbe | null = null,
+): readonly ComputerUseBackendChoice[] {
   const enabled = probe !== null && !probe.blockers.some((blocker) => blocker.code === "feature-disabled");
-  return computerUseBackendChoices(false, enabled);
+  const windowsEnabled =
+    windowsProbe !== null && !windowsProbe.blockers.some((blocker) => blocker.code === "feature-disabled");
+  return computerUseBackendChoices(false, enabled, windowsEnabled);
+}
+
+/** Windows 软件机探测 → 设置页要显示的行（原因码 → 界面语言；facts 拼路径/版本/数字） */
+export function windowsVmProbeLines(probe: WindowsVmProbe | null, t: Messages): string[] {
+  if (probe === null) return [t.computerUse.windowsVmNotProbed];
+  if (probe.ready) return [t.computerUse.windowsVmReady];
+  const lines = probe.blockers.map((blocker) => {
+    const base = t.computerUse.windowsVmBlockers[blocker.code] ?? blocker.code;
+    const suffix = windowsVmBlockerFactSuffix(blocker.code, blocker.facts, t);
+    return suffix === "" ? base : `${base}${localizedParen(t, suffix)}`;
+  });
+  return lines.length === 0 ? [t.computerUse.windowsVmNotProbed] : lines;
+}
+
+/** 资源类 blocker 把关键数字一起拼出来（设置页能直接看到 10 / 64 这类事实） */
+function windowsVmBlockerFactSuffix(code: string, facts: Record<string, string>, t: Messages): string {
+  if (code === "insufficient-disk") return `${facts.freeGb ?? "?"} GB / ${facts.requiredGb ?? "?"} GB`;
+  if (code === "insufficient-cpu") return `${facts.hostCores ?? "?"} / ${facts.requiredCores ?? "?"}`;
+  if (code === "insufficient-memory") {
+    if (facts.hostRamMb !== undefined) return `${facts.hostRamMb} MB / ${facts.requiredMb ?? "?"} MB`;
+    if (facts.availableBytes !== undefined) {
+      return (
+        `${facts.availableBytes} / ${facts.reserveBytes ?? "?"} / ${facts.instanceBytes ?? "?"}`
+      );
+    }
+  }
+  if (code === "instance-limit") {
+    const names = facts.names ?? "";
+    return `${facts.instances ?? "?"} / ${facts.maxInstances ?? "?"}${names === "" ? "" : localizedParen(t, names)}`;
+  }
+  return windowsVmFactSuffix(facts);
+}
+
+function windowsVmFactSuffix(facts: Record<string, string>): string {
+  const order = [
+    "hostJsonPath",
+    "manifestPath",
+    "bridgeExePath",
+    "sshExePath",
+    "sshKeyPath",
+    "expectedPath",
+    "templateId",
+    "templateName",
+    "name",
+    "expected",
+    "actual",
+    "field",
+    "missing",
+    "status",
+    "detail",
+    "platform",
+    "reason",
+    "freeGb",
+    "requiredGb",
+    "hostCores",
+    "requiredCores",
+    "hostRamMb",
+    "requiredMb",
+    "totalBytes",
+    "availableBytes",
+    "reserveBytes",
+    "instanceBytes",
+    "targetPresent",
+  ];
+  for (const key of order) {
+    const value = facts[key];
+    if (typeof value === "string" && value !== "") return value;
+  }
+  const extra = Object.entries(facts)
+    .filter(([key, value]) => value !== "" && !order.includes(key))
+    .map(([key, value]) => `${key}=${value}`);
+  return extra.join(", ");
+}
+
+/** 探测事实行（路径 / 版本 / 哈希 / 数字）：给用户看的可复核事实，不替主进程猜原因 */
+export function windowsVmFactLines(probe: WindowsVmProbe | null, t: Messages): string[] {
+  if (probe === null) return [];
+  const none = t.computerUse.windowsVmFactNone;
+  const shortSha = (sha: string | null): string => (sha === null || sha === "" ? "" : `${sha.slice(0, 19)}…`);
+  return [
+    t.computerUse.windowsVmFacts.appsandbox(
+      probe.appsandbox.version ?? none,
+      probe.appsandbox.apiVersion ?? none,
+      shortSha(probe.appsandbox.exeSha256),
+    ),
+    t.computerUse.windowsVmFacts.template(
+      probe.template.id ?? none,
+      probe.template.guestOs ?? none,
+      probe.template.ready,
+    ),
+    t.computerUse.windowsVmFacts.vm(
+      probe.vm.name,
+      probe.vm.state ?? none,
+      probe.vm.ramMb === null ? none : String(probe.vm.ramMb),
+      probe.vm.cpuCores === null ? none : String(probe.vm.cpuCores),
+      probe.vm.hddGb === null ? none : String(probe.vm.hddGb),
+    ),
+    t.computerUse.windowsVmFacts.bridge(
+      probe.bridge.localVersion ?? none,
+      shortSha(probe.bridge.localSha256),
+      probe.bridge.installedVersion ?? none,
+    ),
+    t.computerUse.windowsVmFacts.ssh(
+      probe.ssh.sshExePath,
+      probe.ssh.keyPresent,
+      probe.ssh.sshState === null ? none : String(probe.ssh.sshState),
+    ),
+  ];
+}
+
+/** windows-vm 启动前必须探测通过（与 microsandbox 同一个口径：未探测也不让点） */
+export function windowsVmBlocksStart(
+  backend: ComputerUseBackend,
+  probe: WindowsVmProbe | null | undefined,
+): boolean {
+  if (backend !== "windows-vm") return false;
+  return probe === undefined || probe === null || probe.ready !== true;
+}
+
+/** destroy 操作失败：code + facts → 界面语言 */
+export function windowsVmOpErrorText(
+  code: WindowsVmErrorCode,
+  facts: Record<string, string>,
+  t: Messages,
+): string {
+  const known = t.computerUse.windowsVmBlockers[code as WindowsVmBlockerCode];
+  if (known !== undefined) {
+    const suffix = windowsVmFactSuffix(facts);
+    return suffix === "" ? known : `${known}${localizedParen(t, suffix)}`;
+  }
+  const op = t.computerUse.windowsVmOpErrors[code as keyof typeof t.computerUse.windowsVmOpErrors];
+  const base = op ?? code;
+  const suffix = windowsVmFactSuffix(facts);
+  return suffix === "" ? base : `${base}${localizedParen(t, suffix)}`;
 }
 
 export type ShotView =

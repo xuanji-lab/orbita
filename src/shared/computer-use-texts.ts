@@ -25,6 +25,7 @@ import {
   COMPUTER_USE_LEASE,
   COMPUTER_USE_MICROSANDBOX_ENV,
   COMPUTER_USE_NO_EVIDENCE_HINT,
+  COMPUTER_USE_WINDOWS_VM_ENV,
   computerUseBrowserErrors,
   computerUseDevBackendRefusal,
   computerUseIsolationErrors,
@@ -306,6 +307,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   leaseReasonIsolationError: string;
   leaseReasonAgentExited: string;
   leaseReasonAppExiting: string;
+  /** Windows 软件机原生 Viewer 窗口打开 → 撤掉当前桌面租约 */
+  leaseReasonViewerOpened: string;
 
   // ── 回执里的固定句子（shared 的租约 / UIA / 交付说明）─────────────────
   leaseTimeout(holderTitle: string): string;
@@ -324,6 +327,26 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   devBackendRefusal: string;
   /** microsandbox 后端被 feature flag 挡住时给**人**看的一句话（设置页原样显示） */
   microsandboxRefusal: string;
+  /** Windows 软件机后端被 feature flag 挡住时给**人**看的一句话 */
+  windowsVmRefusal: string;
+  /** Windows 软件机探测未过（阻塞项原因码列表） */
+  windowsVmNotReady(codes: string): string;
+  windowsVmStartFailed(cause: string): string;
+  windowsVmStopFailed(cause: string): string;
+  windowsVmDestroyFailed(cause: string): string;
+  windowsVmSshNotReady: string;
+  windowsVmOnlineTimeout(seconds: number): string;
+  windowsVmBridgeDeployFailed(cause: string): string;
+  windowsVmBridgeNotLoopback: string;
+  windowsVmBridgeNoTcp: string;
+  windowsVmBridgeVersionMismatch(actual: string, expected: string): string;
+  windowsVmBridgeJsonTimeout(seconds: number, detail: string): string;
+  windowsVmTunnelSpawnFailed: string;
+  windowsVmTunnelExited(code: string, stderr: string): string;
+  windowsVmViewerNotReady: string;
+  windowsVmViewerFailed(cause: string): string;
+  /** Windows 软件机操作失败：原因码 + 事实（主进程只回 code+facts，文案在这里拼） */
+  windowsVmOperationFailure(code: string, detail: string): string;
   /**
    * guest 桥（C#）报了一个认不出的错误：英文界面只给这句通用话，原文进日志
    * （见 main/computer-use/bridge-error-text.ts 的兜底）。
@@ -674,6 +697,7 @@ const ZH: ComputerUseBaseTexts = {
   leaseReasonIsolationError: "隔离会话出错",
   leaseReasonAgentExited: "agent 进程退出",
   leaseReasonAppExiting: "应用退出",
+  leaseReasonViewerOpened: "已在 Native Viewer 窗口接管",
 
   leaseTimeout: (title) => computerUseLeaseErrors.timeout(title),
   leaseQueueFull: (title, limit) => computerUseLeaseErrors.queueFull(title, limit),
@@ -696,6 +720,30 @@ const ZH: ComputerUseBaseTexts = {
   microsandboxRefusal:
     "microsandbox 后端（WHP microVM）默认关闭：它需要你自备 msb.exe + libkrunfw.dll 与一个构建好的模板。" +
     `要启用它，请以环境变量 ${COMPUTER_USE_MICROSANDBOX_ENV}=1 启动本应用，再回来启动。`,
+  windowsVmRefusal:
+    "Windows 软件机后端（AppSandbox 外部服务）默认关闭：它需要你自行安装并启动 AppSandbox（管理员），" +
+    "并用正版 Windows 11 LTSC 2024 ISO 准备模板。" +
+    `要启用它，请以环境变量 ${COMPUTER_USE_WINDOWS_VM_ENV}=1 启动本应用，再回来启动。`,
+  windowsVmNotReady: (codes) => `Windows 软件机还没准备好（阻塞项：${codes}）。请先在设置里查看探测结果。`,
+  windowsVmStartFailed: (cause) => `Windows 软件机启动失败：${cause}`,
+  windowsVmStopFailed: (cause) => `Windows 软件机停止失败：${cause}`,
+  windowsVmDestroyFailed: (cause) => `删除 Windows 软件机失败：${cause}`,
+  windowsVmSshNotReady: "Windows 软件机的 SSH 还没就绪（需要 guest 在线且密钥已部署）",
+  windowsVmOnlineTimeout: (seconds) => `等 Windows 软件机在线超过 ${seconds} 秒`,
+  windowsVmBridgeDeployFailed: (cause) => `部署 guest bridge 失败：${cause}`,
+  windowsVmBridgeNotLoopback: "guest bridge 不是回环模式（bridge.json 缺 loopback:true）",
+  windowsVmBridgeNoTcp: "guest bridge 没有通告 TCP 通道（bridge.json 缺 port/token/ipv4）",
+  windowsVmBridgeVersionMismatch: (actual, expected) =>
+    `guest bridge 版本与本地不一致（guest ${actual}，本地 ${expected}）`,
+  windowsVmBridgeJsonTimeout: (seconds, detail) =>
+    `等 guest 的 bridge.json 超过 ${seconds} 秒${detail === "" ? "" : `（${detail}）`}`,
+  windowsVmTunnelSpawnFailed: "SSH 隧道进程没有起来（拿不到 pid）",
+  windowsVmTunnelExited: (code, stderr) =>
+    `SSH 隧道提前退出（exit ${code}）${stderr === "" ? "" : `：${stderr}`}`,
+  windowsVmViewerNotReady: "Windows 软件机的虚拟显示还没就绪，稍后再试",
+  windowsVmViewerFailed: (cause) => `Windows 软件机的 Viewer 打不开：${cause}`,
+  windowsVmOperationFailure: (code, detail) =>
+    `Windows 软件机操作失败（${code}）${detail === "" ? "" : `：${detail}`}`,
   guestErrorGeneric: "沙箱报了一个错误，细节见应用日志。",
   guestErrorGenericCode: (code) => `沙箱报了一个错误（${code}），细节见应用日志。`,
 };
@@ -1054,6 +1102,7 @@ const EN: ComputerUseBaseTexts = {
   leaseReasonIsolationError: "the isolated session reported an error",
   leaseReasonAgentExited: "the agent process exited",
   leaseReasonAppExiting: "the app is quitting",
+  leaseReasonViewerOpened: "the native viewer window was opened",
 
   leaseTimeout: (title) =>
     `Another session currently holds the sandbox desktop${holderSuffixEn(title)}; this call waited ` +
@@ -1111,6 +1160,31 @@ const EN: ComputerUseBaseTexts = {
     "The microsandbox backend (WHP microVM) is off by default: it needs your own msb.exe + libkrunfw.dll and a " +
     `built template. To enable it, start this application with the environment variable ${COMPUTER_USE_MICROSANDBOX_ENV}=1 ` +
     "and then start it again.",
+  windowsVmRefusal:
+    "The Windows software VM backend (external AppSandbox service) is off by default: install and start AppSandbox " +
+    "yourself (as administrator) and prepare a template from a genuine Windows 11 LTSC 2024 ISO. " +
+    `To enable it, start this application with the environment variable ${COMPUTER_USE_WINDOWS_VM_ENV}=1 and then start it again.`,
+  windowsVmNotReady: (codes) =>
+    `The Windows software VM is not ready (blockers: ${codes}). Check the probe result in Settings.`,
+  windowsVmStartFailed: (cause) => `Starting the Windows software VM failed: ${cause}`,
+  windowsVmStopFailed: (cause) => `Stopping the Windows software VM failed: ${cause}`,
+  windowsVmDestroyFailed: (cause) => `Deleting the Windows software VM failed: ${cause}`,
+  windowsVmSshNotReady: "The Windows software VM's SSH is not ready (guest online and key deployed required)",
+  windowsVmOnlineTimeout: (seconds) => `Timed out after ${seconds}s waiting for the Windows software VM to come online`,
+  windowsVmBridgeDeployFailed: (cause) => `Deploying the guest bridge failed: ${cause}`,
+  windowsVmBridgeNotLoopback: "The guest bridge is not in loopback mode (bridge.json lacks loopback:true)",
+  windowsVmBridgeNoTcp: "The guest bridge announced no TCP channel (bridge.json lacks port/token/ipv4)",
+  windowsVmBridgeVersionMismatch: (actual, expected) =>
+    `Guest bridge version differs from the local one (guest ${actual}, local ${expected})`,
+  windowsVmBridgeJsonTimeout: (seconds, detail) =>
+    `Timed out after ${seconds}s waiting for guest bridge.json${detail === "" ? "" : ` (${detail})`}`,
+  windowsVmTunnelSpawnFailed: "The SSH tunnel process did not start (no pid)",
+  windowsVmTunnelExited: (code, stderr) =>
+    `The SSH tunnel exited early (exit ${code})${stderr === "" ? "" : `: ${stderr}`}`,
+  windowsVmViewerNotReady: "The Windows software VM virtual display is not ready yet; retry shortly",
+  windowsVmViewerFailed: (cause) => `Could not open the Windows software VM viewer: ${cause}`,
+  windowsVmOperationFailure: (code, detail) =>
+    `Windows software VM operation failed (${code})${detail === "" ? "" : `: ${detail}`}`,
   guestErrorGeneric: "The sandbox reported an error. Details are in the application log.",
   guestErrorGenericCode: (code) =>
     `The sandbox reported an error (${code}). Details are in the application log.`,

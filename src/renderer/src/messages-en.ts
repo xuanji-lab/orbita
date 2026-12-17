@@ -84,6 +84,8 @@ const grouped = (count: number): string => count.toLocaleString("en-US");
 const wrapQuote = (text: string): string => `“${text}”`;
 
 export const en = {
+  /** 文案表语言（稳定字段；标点等纯函数按它判断，不靠对象身份） */
+  lang: "en",
   /** 花费的显示币种（utils/money.ts）：数据一律美元，英文界面原样显示 */
   currency: { symbol: "$", perUsd: 1 },
   common: {
@@ -1172,10 +1174,13 @@ export const en = {
     sandboxFeature: "Windows Sandbox",
     /** 能力卡标题按后端取：microsandbox 不是 Windows Sandbox，标题不能跟着写错 */
     sandboxFeatureMicrosandbox: "Sandbox (Linux microVM)",
+    sandboxFeatureWindowsVm: "Windows software VM (AppSandbox)",
     sandboxFeatureInfo:
       "Computer use works inside a Windows Sandbox — a throwaway copy of Windows the agent drives. Your desktop's keyboard, mouse and files are never touched, and everything inside the sandbox is discarded when it closes.",
     sandboxFeatureInfoMicrosandbox:
       "Computer use works inside a sandbox — an isolated Linux microVM the agent drives. Your desktop's keyboard, mouse and files are never touched; stopping keeps this instance's disk for the next start, and it is removed when you reset it.",
+    sandboxFeatureInfoWindowsVm:
+      "Computer use works inside one shared Windows 11 software VM (the external AppSandbox service): you install and start AppSandbox yourself, and installed software and sign-in state stay on the guest disk. Use it only for trusted Windows software, never for untrusted pages or downloads.",
     probe: "Check",
     probeIdle: "Not checked yet",
     probing: "Checking…",
@@ -1202,6 +1207,7 @@ export const en = {
       "isolation-session": "Multi-session isolation (L2b)",
       qemu: "Linux desktop VM (L3)",
       microsandbox: "Linux microVM (microsandbox)",
+      "windows-vm": "Windows software VM (AppSandbox)",
     },
     // Developer backend (qemu). The switch name lives in shared/computer-use.ts
     // (COMPUTER_USE_DEV_BACKENDS_ENV); these are only the three UI sentences.
@@ -1216,6 +1222,10 @@ export const en = {
       "The microsandbox backend is selected but not enabled: start the app with ORBITA_CU_MICROSANDBOX=1 and bring your own msb.exe, libkrunfw.dll and a built template; starting it will be refused.",
     backendMicrosandboxBlockedStart:
       "This level is the experimental microsandbox backend and its switch is off, so starting it will be refused (see the Isolation backend row).",
+    backendWindowsVmBlocked:
+      "The Windows software VM backend is selected but not enabled: start the app with ORBITA_CU_WINDOWS_VM=1, install and start AppSandbox yourself (as administrator), and prepare a Windows 11 LTSC 2024 template; starting it will be refused.",
+    backendWindowsVmBlockedStart:
+      "This level is the experimental Windows software VM backend and its switch is off, so starting it will be refused (see the Isolation backend row).",
     backendListFailed:
       "Could not read the list of backends: fell back to the two defaults (no developer backend). Your stored selection was not changed; restart the app and try again.",
     microsandboxProbe: "microVM readiness",
@@ -1227,6 +1237,90 @@ export const en = {
     microsandboxReprobe: "Check again",
     microsandboxViewer: "Open viewer",
     microsandboxViewerFailed: "Could not open the viewer: ",
+    windowsVmProbe: "Windows software VM readiness",
+    windowsVmProbeInfo:
+      "Checks the AppSandbox service, the template manifest, OpenSSH, the guest bridge and host resources; any failing check is explained here.",
+    windowsVmReady: "The Windows software VM is ready.",
+    windowsVmNotProbed: "No probe result yet; starting checks again.",
+    windowsVmProbing: "Checking the Windows software VM environment…",
+    windowsVmReprobe: "Check again",
+    windowsVmViewer: "Open viewer",
+    windowsVmViewerFailed: "Could not open the viewer: ",
+    windowsVmHardBoundary:
+      "Hard limits: uses the external AppSandbox component you installed yourself and a genuine Windows 11 LTSC 2024 ISO/template; the guest requires at least 4 GB RAM / 64 GB virtual disk and takes about 25–40 GB on disk per VM; only for trusted Windows software, never for untrusted pages or downloads.",
+    windowsVmInstallGuide:
+      "When it is not ready, install and start AppSandbox yourself (as administrator) and build a template with the template script; this app never downloads, installs or elevates automatically.",
+    windowsVmFactLabels: {
+      appsandbox: "AppSandbox",
+      template: "Template",
+      vm: "VM",
+      bridge: "guest bridge",
+      ssh: "SSH",
+    },
+    windowsVmFactNone: "—",
+    windowsVmDestroy: "Delete Windows VM",
+    windowsVmDestroyInfo: "Delete this Windows software VM together with its virtual disk (cannot be undone).",
+    windowsVmDestroyConfirm: "Click Delete again to confirm deleting the VM and its disk (cannot be undone)",
+    windowsVmDestroyConfirmAction: "Delete anyway",
+    windowsVmDestroyFailed: "Deleting failed: ",
+    windowsVmBlockers: {
+      "feature-disabled": "The Windows software VM backend is not enabled (ORBITA_CU_WINDOWS_VM).",
+      "unsupported-platform": "This platform is not Windows.",
+      "appsandbox-missing": "AppSandbox was not found (%ProgramData%\\AppSandbox\\host.json).",
+      "appsandbox-unreachable": "Could not reach the AppSandbox API.",
+      "appsandbox-auth": "AppSandbox rejected the token (host.json token is wrong or expired).",
+      "appsandbox-version-mismatch": "The AppSandbox version / API version / exe hash does not match the template manifest.",
+      "appsandbox-capability-missing": "AppSandbox is missing a required capability (templates / screenshots / input / sshSessions / fileTransfers / windows11).",
+      "openssh-missing": "Host OpenSSH was not found (System32\\OpenSSH\\ssh.exe).",
+      "template-missing": "The template manifest or the AppSandbox template is missing.",
+      "template-unhealthy": "The template health check has not passed or the manifest is corrupt.",
+      "template-not-windows11": "The template guest OS is not Windows 11.",
+      "ssh-not-ready": "SSH for the existing VM is not ready (or the key is not deployed).",
+      "bridge-missing": "No local guest bridge executable was found.",
+      "bridge-hash-mismatch": "The local guest bridge SHA-256 does not match the manifest.",
+      "bridge-version-mismatch": "The local guest bridge version does not match the manifest.",
+      "vm-invalid-config": "The VM / template configuration is below the minimums (4096 MB / 64 GB / 2 cores) or lacks required flags.",
+      "insufficient-memory": "Host memory cannot cover 4096 MB + 512 MB overhead and the reserve.",
+      "insufficient-disk": "Less than 64 GB free disk space on the host.",
+      "insufficient-cpu": "Fewer than 2 host CPU cores.",
+      "instance-limit": "Only one shared Windows software VM is supported, but AppSandbox already has another VM.",
+      "app-sandbox-error": "AppSandbox returned an error or an invalid response.",
+    },
+    windowsVmOpErrors: {
+      "argument-invalid": "The operation argument is invalid (VM name empty or contains illegal characters).",
+      "not-found": "This Windows VM was not found.",
+      "start-failed": "Starting the Windows software VM failed.",
+      "stop-failed": "Stopping the Windows software VM failed.",
+      "upload-failed": "Uploading a file to the Windows software VM failed.",
+      "download-failed": "Fetching downloaded files from the Windows software VM failed.",
+      "destroy-failed": "Deleting the Windows VM failed.",
+      "create-no-vm-id": "AppSandbox's create reply did not include a VM id.",
+      "upload-host-missing": "sandbox_upload is missing the host file path.",
+      "upload-target-invalid": "The upload target is not under C:\\orbita-out\\upload\\.",
+      "upload-name-invalid": "The upload file name is invalid.",
+      "download-host-missing": "sandbox_download is missing the host destination directory.",
+      "download-target-invalid": "The download directory is not under C:\\orbita-out\\downloads\\.",
+      "download-name-invalid": "The download directory name is invalid.",
+      "download-no-files": "The guest download directory has no files to return.",
+      "download-target-exists": "The download target already exists and was not overwritten.",
+      "download-fetch-failed": "Fetching a downloaded file failed.",
+      "download-none-returned": "No downloaded files were fetched back.",
+      "viewer-not-running": "The Windows software VM is not running, so the viewer cannot open.",
+      "viewer-not-ready": "The Windows software VM virtual display is not ready yet; retry shortly.",
+      "viewer-failed": "Could not open the Windows software VM viewer.",
+    },
+    windowsVmFacts: {
+      appsandbox: (version: string, apiVersion: string, sha: string) =>
+        `AppSandbox ${version} · API ${apiVersion}${sha === "" ? "" : ` · sha256 ${sha}`}`,
+      template: (id: string, guestOs: string, ready: boolean) =>
+        `Template ${id} · ${guestOs} · ${ready ? "ready" : "not ready"}`,
+      vm: (name: string, state: string, ramMb: string, cpuCores: string, hddGb: string) =>
+        `VM ${name} · ${state} · ${ramMb} MB / ${cpuCores} vCPU / ${hddGb} GB`,
+      bridge: (localVersion: string, sha: string, installedVersion: string) =>
+        `guest bridge ${localVersion}${sha === "" ? "" : ` · sha256 ${sha}`} · installed ${installedVersion}`,
+      ssh: (sshExePath: string, keyPresent: boolean, sshState: string) =>
+        `SSH ${sshExePath || "—"} · key ${keyPresent ? "present" : "absent"} · state ${sshState}`,
+    },
     // ── Per-session instance list (PR2) ─────────────────────
     instancesGroup: "Sandbox instances",
     instancesInfo:
@@ -1316,6 +1410,8 @@ export const en = {
     /** microsandbox 是独立 VM，不是另一个登录会话：归因不能套 L2b 那句 */
     allowNetworkInfoLockedMicrosandbox:
       "This backend is an isolated Linux VM on your computer and cannot block its network yet: it uses this machine's network, so this row only records what you want — On or Off changes nothing.",
+    allowNetworkInfoLockedWindowsVm:
+      "The Windows software VM cannot block its network in this round: it runs on AppSandbox's virtual network, so this row only records what you want — On or Off changes nothing. Do not use it for untrusted pages or downloads.",
     allowNetworkBelow:
       "Takes effect the next time the sandbox starts; a running sandbox keeps the setting it started with.",
     /** 后端做不到断网时（L2b）行底那一句：为什么这一行不可操作。不说 "off"——那是假的 */
@@ -1323,6 +1419,8 @@ export const en = {
       "This backend runs in a separate logon session on your own computer and cannot block the network: it uses your machine's network, and this switch changes nothing either way.",
     allowNetworkLockedMicrosandbox:
       "This backend is an isolated Linux VM on your computer and cannot block its network yet: it uses this machine's network, and this switch changes nothing either way.",
+    allowNetworkLockedWindowsVm:
+      "The Windows software VM cannot block its network in this round: it runs on AppSandbox's virtual network, and this switch changes nothing either way.",
     allowNetworkAria: "Sandbox network access",
     browser: "Sandbox browser",
     browserInfo:
@@ -1337,6 +1435,8 @@ export const en = {
       "Starting waits for the sandbox to register itself (up to three minutes; the first start prepares the base image and takes noticeably longer — if it times out, just retry); stopping closes it and discards everything inside. After an error, Start retries and Stop resets.",
     sandboxStateInfoMicrosandbox:
       "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); this state reflects any instance that is running. Stop stops every instance at once — it only stops them and keeps their disks, so the next start reuses them. After an error, Start retries.",
+    sandboxStateInfoWindowsVm:
+      "Starting creates or starts this shared Windows 11 software VM in AppSandbox and deploys the guest bridge; stopping the VM keeps its disk and installed software for the next start.",
     states: {
       off: "Off",
       starting: "Starting…",
@@ -1349,11 +1449,13 @@ export const en = {
     stoppingNote: "Wrapping up: up to 1–2 minutes. The sandbox is destroyed, its window closes by itself — no need to press Stop again.",
     stoppingNoteMicrosandbox:
       "Stopping the microVMs this app manages: each disk is kept, so the next start picks up where it left off (unadopted orphans in the list are left alone — they are not confirmed ours).",
+    stoppingNoteWindowsVm: "Stopping the Windows software VM (the disk is kept)…",
     start: "Start",
     stop: "Stop",
     stopConfirm: "Close the sandbox?",
     stopConfirmMicrosandbox:
       "Stop every microVM this app manages? Each keeps its disk, so the next start continues from here; unadopted orphans in the list are not included.",
+    stopConfirmWindowsVm: "Stopping closes this Windows software VM: its disk and installed software are kept for the next start.",
     stopConfirmAction: "Stop anyway",
     leaseRow: "Desktop in use",
     leaseRowInfo:

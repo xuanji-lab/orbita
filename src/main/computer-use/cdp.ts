@@ -308,7 +308,15 @@ export class CdpSession {
   ): Promise<Record<string, unknown>> {
     // **每条 cdp-* 都带 session**：桥按它选实例，缺省 `default`（向后兼容单浏览器行为）
     const resp = await this.guestFor(session).guestCommandReply(command, { ...fields, session });
-    if (!resp.ok) throw new Error(resp.error);
+    if (!resp.ok) {
+      if (resp.code !== undefined) {
+        const detail = Object.entries(resp.facts ?? {})
+          .map(([key, value]) => `${key}=${value}`)
+          .join(", ");
+        throw new Error(cuTexts().windowsVmOperationFailure(resp.code, detail));
+      }
+      throw new Error(resp.error);
+    }
     return resp.resp;
   }
 

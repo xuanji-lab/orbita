@@ -15,11 +15,14 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   SANDBOX_MAX_INSTANCES_DEFAULT,
   sessionDesktopKey,
+  windowsVmProbeSkeleton,
   type ComputerUseProbeResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
   type SandboxState,
   type SandboxStatus,
+  type WindowsVmOpResult,
+  type WindowsVmProbe,
 } from "../../shared/computer-use.ts";
 import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
 import { MicrosandboxFarm, MICROSANDBOX_DEFAULT_SESSION_KEY, type FarmProvider } from "./microsandbox-farm.ts";
@@ -32,6 +35,8 @@ import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
 import type { IsolationSessionController } from "./isolation-session.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
+import type { SandboxProvider } from "./provider.ts";
+import { WINDOWS_VM_CAPABILITIES } from "./windows-vm.ts";
 
 /** 一个只有状态机的假控制器：状态直接给，行为只记调用 */
 function fakeController(
@@ -949,6 +954,242 @@ describe("运行时门面 · 按会话路由（PR3-1）", () => {
     assert.equal(runtime.status().state, "off");
     assert.equal(runtime.runningBackend(), null);
     assert.equal((await farm.registry.list()).length, 1, "记录与磁盘保留");
+    await runtime.dispose();
+  });
+});
+
+
+/** 假 Windows 软件机 provider：只记动作，不碰真 client/tunnel */
+function fakeWindowsProvider(options: { probe?: () => Promise<WindowsVmProbe> } = {}) {
+  const calls: string[] = [];
+  let state: SandboxState = "off";
+  const listeners: Array<(status: SandboxStatus) => void> = [];
+  const emit = (): void => {
+    const current = provider.status();
+    for (const listener of listeners) listener(current);
+  };
+  const provider: SandboxProvider & {
+    probe(): Promise<WindowsVmProbe>;
+    destroy(): Promise<WindowsVmOpResult>;
+  } = {
+    id: "windows-vm",
+    capabilities: WINDOWS_VM_CAPABILITIES,
+    status: (): SandboxStatus =>
+      state === "running"
+        ? { state: "running", startedAt: 1, bridgeVersion: "0.16.0", backend: "windows-vm" }
+        : state === "error"
+          ? { state: "error", message: "假错误", backend: "windows-vm" }
+          : state === "off"
+            ? { state: "off" }
+            : state === "stopping"
+              ? { state: "stopping" }
+              : { state: "starting", startedAt: 1, backend: "windows-vm" },
+    subscribeStatus(listener: (status: SandboxStatus) => void) {
+      listeners.push(listener);
+    },
+    async start() {
+      calls.push("start");
+      state = "starting";
+      emit();
+      state = "running";
+      emit();
+      return { ok: true };
+    },
+    async stop() {
+      calls.push("stop");
+      state = "stopping";
+      emit();
+      state = "off";
+      emit();
+      return { ok: true };
+    },
+    desktopKey: () => COMPUTER_USE_DESKTOP_KEY,
+    async screenshot() {
+      return { ok: false, error: "fake" };
+    },
+    async windowShot() {
+      return { ok: false, error: "fake" };
+    },
+    async listWindows() {
+      return { ok: true, windows: [] };
+    },
+    async uiaList() {
+      return { ok: false, error: "fake" };
+    },
+    async uiaAct() {
+      return { ok: false, error: "fake" };
+    },
+    async guestCommand(): Promise<GuestCommandReply> {
+      return { ok: true, resp: {} };
+    },
+    async guestCommandReply(): Promise<GuestCommandReply> {
+      return { ok: true, resp: {} };
+    },
+    async guestShot(): Promise<GuestShotReply> {
+      return { ok: true, resp: {}, jpeg: new Uint8Array([1]) };
+    },
+    dispose() {
+      calls.push("dispose");
+    },
+    async probe() {
+      return await (options.probe?.() ?? Promise.resolve(readyWindowsProbe()));
+    },
+    async destroy(): Promise<WindowsVmOpResult> {
+      calls.push("destroy");
+      state = "off";
+      return { ok: true };
+    },
+  };
+  return { provider, calls };
+}
+
+function readyWindowsProbe(): WindowsVmProbe {
+  const probe = windowsVmProbeSkeleton("win32");
+  probe.ready = true;
+  return probe;
+}
+
+describe("运行时门面 · Windows 软件机（PR5）", () => {
+  it("flag 关：不注册 provider，probe 回 feature-disabled，start 在停别的后端前拒绝", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const win = fakeWindowsProvider();
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "windows-vm",
+      windowsVmEnabled: () => false,
+      windowsVm: win.provider,
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const probe = await runtime.windowsVmProbe();
+    assert.equal(probe.ready, false);
+    assert.ok(probe.blockers.some((blocker) => blocker.code === "feature-disabled"));
+    assert.deepEqual(await runtime.windowsVmDestroy("orbita-windows"), {
+      ok: false,
+      code: "feature-disabled",
+      facts: { env: "ORBITA_CU_WINDOWS_VM" },
+    });
+    const started = await runtime.start();
+    assert.equal(started.ok, false);
+    if (!started.ok) assert.match(started.error, /ORBITA_CU_WINDOWS_VM/);
+    assert.deepEqual(wsb.calls, [], "flag 关时不能先把正在跑的 wsb 停掉");
+    assert.deepEqual(win.calls, [], "flag 关时不启动 windows-vm provider");
+    assert.equal(runtime.runningBackend(), "wsb");
+    await runtime.dispose();
+  });
+
+  it("flag 开但 probe 未过：start 在停别的后端前拒绝并回阻塞原因码", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const win = fakeWindowsProvider({
+      probe: async () => {
+        const probe = windowsVmProbeSkeleton("win32");
+        probe.blockers.push({ code: "appsandbox-missing", facts: {} });
+        return probe;
+      },
+    });
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "windows-vm",
+      windowsVmEnabled: () => true,
+      windowsVm: win.provider,
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const started = await runtime.start();
+    assert.equal(started.ok, false);
+    if (!started.ok) assert.match(started.error, /appsandbox-missing/);
+    assert.deepEqual(wsb.calls, [], "探测未过不能先停正在跑的沙箱");
+    assert.deepEqual(win.calls, []);
+    assert.equal(runtime.runningBackend(), "wsb");
+    await runtime.dispose();
+  });
+
+  it("flag 开 + probe 通过：注册并启动 windows-vm，状态/能力/租约/destroy 走门面", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const win = fakeWindowsProvider();
+    const events: SandboxStatus[] = [];
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "windows-vm",
+      windowsVmEnabled: () => true,
+      windowsVm: win.provider,
+      onStatus: (status) => events.push(status),
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.start(), { ok: true });
+    assert.deepEqual(win.calls, ["start"]);
+    assert.equal(runtime.runningBackend(), "windows-vm");
+    assert.equal(runtime.status().state, "running");
+    assert.equal(runtime.capabilities()?.desktopScope, "shared");
+    assert.equal(await runtime.desktopKey("s1"), COMPUTER_USE_DESKTOP_KEY);
+    assert.equal((await runtime.windowsVmProbe()).ready, true);
+    assert.equal((await runtime.forSession("s1").screenshot()).ok, false, "按会话路由到 windows-vm provider");
+    assert.deepEqual(await runtime.windowsVmDestroy("orbita-windows"), { ok: true });
+    assert.ok(win.calls.includes("destroy"));
+    assert.deepEqual(await runtime.stop(), { ok: true });
+    assert.equal(runtime.runningBackend(), null);
+    assert.ok(events.some((event) => event.state === "running" && event.backend === "windows-vm"));
+    await runtime.dispose();
+  });
+
+  it("flag 开但没注入 windowsVm：probe 回 feature-disabled 且不构造真实 provider", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "windows-vm",
+      windowsVmEnabled: () => true,
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const probe = await runtime.windowsVmProbe();
+    assert.ok(probe.blockers.some((blocker) => blocker.code === "feature-disabled"));
+    const started = await runtime.start();
+    assert.equal(started.ok, false);
+    await runtime.dispose();
+  });
+});
+
+describe("运行时门面 · Windows 软件机自造 provider 不重复订阅状态", () => {
+  it("构造时传 onStatus 后不再 subscribeStatus 一次：每次迁移只广播一遍", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const events: SandboxStatus[] = [];
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "windows-vm",
+      windowsVmEnabled: () => true,
+      windowsVmDeps: {
+        paths: {
+          home: "C:\nonexistent\home",
+          manifest: "C:\nonexistent\home\manifest.json",
+          hostJson: "C:\nonexistent\host.json",
+          sshExe: "C:\nonexistent\ssh.exe",
+          sshKey: "C:\nonexistent\id",
+          sshKnownHosts: "C:\nonexistent\known_hosts",
+          bridgeExe: "C:\nonexistent\bridge.exe",
+          bridgeVersionFile: "C:\nonexistent\bridge.version",
+          appsandboxExe: "C:\nonexistent\AppSandbox.exe",
+        },
+        probe: async () => readyWindowsProbe(),
+        log: () => undefined,
+        sleep: async () => undefined,
+      },
+      onStatus: (status) => events.push(status),
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const result = await runtime.start();
+    assert.equal(result.ok, false);
+    assert.deepEqual(
+      events.map((event) => event.state),
+      ["starting", "error"],
+      "每次迁移只能广播一遍（不能重复订阅 onStatus）",
+    );
     await runtime.dispose();
   });
 });

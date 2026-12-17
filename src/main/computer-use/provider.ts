@@ -29,7 +29,7 @@ import { cuTexts } from "./ui-language.ts";
  * 后端 id。`wsb` / `isolation-session` 是设置页可选的两个（shared 的 ComputerUseBackend）；
  * `qemu` 是 P3 的第三个位置：类型先齐，实现接在 P3-2，设置项到那时才开。
  */
-export type SandboxProviderId = "wsb" | "isolation-session" | "qemu" | "microsandbox";
+export type SandboxProviderId = "wsb" | "isolation-session" | "qemu" | "microsandbox" | "windows-vm";
 
 /**
  * 一个后端能做什么。**只写事实，不写愿望**：值取自这个后端已经在做的事，不是计划里打算做的事。

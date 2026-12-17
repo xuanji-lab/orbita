@@ -97,6 +97,16 @@ export const computerUseChannels = {
    */
   computerUseMicrosandboxProbe: "computer-use:microsandbox-probe",
   /**
+   * Windows 软件机（AppSandbox 外部服务）的只读探测：返回原因码 + 事实，文案由 renderer 拼。
+   * feature flag 关闭时仍可回答（用于诊断），但这一档不会出现在后端列表里。
+   */
+  computerUseWindowsVmProbe: "computer-use:windows-vm-probe",
+  /**
+   * 显式删除 Windows 软件机与磁盘（不可恢复）。入参是待删除的 VM 名（非空、安全字符）；
+   * 二次确认由 renderer 做，主进程不重复问。flag 关时回 feature-disabled。
+   */
+  computerUseWindowsVmDestroy: "computer-use:windows-vm-destroy",
+  /**
    * 打开 Viewer（noVNC）。主进程发一次性 ticket 并把 URL 交给内置浏览器；
    * 只有 microsandbox 后端实现了它，其余后端回一条明确的原因。
    */
@@ -190,10 +200,182 @@ export interface MicrosandboxProbe {
   blockers: MicrosandboxBlocker[];
 }
 
-/** 打开 Viewer 的回执：URL 只在主进程交给内置浏览器用，ticket 已是一次性的。 */
+/**
+ * 打开 Viewer 的回执。
+ *
+ * 判别联合：microsandbox 给一次性 URL（主进程交给内置浏览器，ticket 一次性）；
+ * windows-vm 打开的是 AppSandbox 原生窗口（没有 URL，调用方只认 target:"window"）。
+ * 主进程与 renderer 必须先收窄（`"url" in result`）再读字段，别把 window 目标当 URL 打开。
+ */
 export type ComputerUseViewerResult =
   | { ok: true; url: string; expiresAt: number }
-  | { ok: false; error: string };
+  | { ok: true; target: "window"; expiresAt: number }
+  | { ok: false; error: string; code?: WindowsVmErrorCode; facts?: Record<string, string> };
+
+// ── Windows 软件机（AppSandbox 外部服务）的探测与契约 ───────────────────
+
+/** Windows 软件机不可用的原因码。文案不在这里：renderer 按 code + facts 拼界面语言。 */
+export type WindowsVmBlockerCode =
+  | "feature-disabled"
+  | "unsupported-platform"
+  | "appsandbox-missing"
+  | "appsandbox-unreachable"
+  | "appsandbox-auth"
+  | "appsandbox-version-mismatch"
+  | "appsandbox-capability-missing"
+  | "openssh-missing"
+  | "template-missing"
+  | "template-unhealthy"
+  | "template-not-windows11"
+  | "ssh-not-ready"
+  | "bridge-missing"
+  | "bridge-hash-mismatch"
+  | "bridge-version-mismatch"
+  | "vm-invalid-config"
+  | "insufficient-memory"
+  | "insufficient-disk"
+  | "insufficient-cpu"
+  | "instance-limit"
+  | "app-sandbox-error";
+
+/** 一条阻塞原因 + 可复核的事实（路径 / 版本 / 哈希 / 数字 / 短错误尾；不含 token/密码）。 */
+export interface WindowsVmBlocker {
+  code: WindowsVmBlockerCode;
+  facts: Record<string, string>;
+}
+
+/**
+ * Windows 软件机的只读探测回执（不自动下载 / 不安装 AppSandbox / 不创建或启动 VM）。
+ * 字段是事实，不是文案：设置页按界面语言拼。
+ */
+export interface WindowsVmProbe {
+  /** 全部阻塞项为空 = 可以创建/启动这台共享 Windows 软件机 */
+  ready: boolean;
+  platform: string;
+  appsandbox: {
+    present: boolean;
+    version: string | null;
+    apiVersion: string | null;
+    exeSha256: string | null;
+    /** manifest 锁定的 AppSandbox 版本（没有 manifest 时为 null） */
+    expectedVersion: string | null;
+  };
+  template: {
+    present: boolean;
+    id: string | null;
+    name: string | null;
+    ready: boolean;
+    guestOs: string | null;
+    error: string | null;
+  };
+  vm: {
+    name: string;
+    id: string | null;
+    state: string | null;
+    running: boolean;
+    ramMb: number | null;
+    cpuCores: number | null;
+    hddGb: number | null;
+  };
+  bridge: {
+    localVersion: string | null;
+    localSha256: string | null;
+    installedVersion: string | null;
+  };
+  ssh: {
+    sshExePath: string;
+    keyPresent: boolean;
+    sshState: number | null;
+  };
+  blockers: WindowsVmBlocker[];
+}
+
+/** Windows 软件机的操作错误码（destroy 等写操作；主进程只回 code + facts）。 */
+export type WindowsVmErrorCode =
+  | WindowsVmBlockerCode
+  | "argument-invalid"
+  | "start-failed"
+  | "stop-failed"
+  | "upload-failed"
+  | "download-failed"
+  | "destroy-failed"
+  | "not-found"
+  | "create-no-vm-id"
+  | "upload-host-missing"
+  | "upload-target-invalid"
+  | "upload-name-invalid"
+  | "download-host-missing"
+  | "download-target-invalid"
+  | "download-name-invalid"
+  | "download-no-files"
+  | "download-target-exists"
+  | "download-fetch-failed"
+  | "download-none-returned"
+  | "viewer-not-running"
+  | "viewer-not-ready"
+  | "viewer-failed";
+
+export type WindowsVmOpResult =
+  | { ok: true }
+  | { ok: false; code: WindowsVmErrorCode; facts: Record<string, string> };
+
+/** 空探测骨架（flag 关 / 未接线时的诊断回执；调用方再往 blockers 里补原因）。 */
+export function windowsVmProbeSkeleton(platform: string): WindowsVmProbe {
+  return {
+    ready: false,
+    platform,
+    appsandbox: {
+      present: false,
+      version: null,
+      apiVersion: null,
+      exeSha256: null,
+      expectedVersion: null,
+    },
+    template: { present: false, id: null, name: null, ready: false, guestOs: null, error: null },
+    vm: {
+      name: WINDOWS_VM_DEFAULT_NAME,
+      id: null,
+      state: null,
+      running: false,
+      ramMb: null,
+      cpuCores: null,
+      hddGb: null,
+    },
+    bridge: { localVersion: null, localSha256: null, installedVersion: null },
+    ssh: { sshExePath: "", keyPresent: false, sshState: null },
+    blockers: [],
+  };
+}
+
+/**
+ * Windows 软件机的资源硬下限与固定形状（与 AppSandbox API 常量同源）：
+ * AppSandbox 对 Windows guest 强制 ≥4096 MB RAM / ≥64 GB 虚拟盘（改不了，除非 fork），
+ * 这里固定请求 2 vCPU。开销 512 MB 与宿主预留复用 sandbox-admission 的公式。
+ */
+export const WINDOWS_VM_RAM_MB = 4096;
+export const WINDOWS_VM_CPU_CORES = 2;
+export const WINDOWS_VM_HDD_GB = 64;
+export const WINDOWS_VM_OVERHEAD_MB = 512;
+export const WINDOWS_VM_INSTANCE_BYTES = (WINDOWS_VM_RAM_MB + WINDOWS_VM_OVERHEAD_MB) * 1024 ** 2;
+export const WINDOWS_VM_MAX_INSTANCES = 1;
+export const WINDOWS_VM_DEFAULT_NAME = "orbita-windows";
+export const WINDOWS_VM_GUEST_BRIDGE_DIR = "C:\\orbita-bridge";
+export const WINDOWS_VM_GUEST_OUT_DIR = "C:\\orbita-out";
+
+/**
+ * Windows 软件机的 feature flag（**默认关**）。缺席 = 关；`1` / `true` / `yes` / `on`
+ * 不分大小写才算开（与 microsandbox 同一个判定语义）。关闭时现有后端的列表、工具与
+ * 状态机完全不变。
+ */
+export const COMPUTER_USE_WINDOWS_VM_ENV = "ORBITA_CU_WINDOWS_VM";
+
+/** 环境变量 → Windows 软件机开关（纯函数，主进程与单测共用；默认关） */
+export function windowsVmEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  const raw = env[COMPUTER_USE_WINDOWS_VM_ENV];
+  if (typeof raw !== "string") return false;
+  const value = raw.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
 
 // ── 每会话实例（PR2）：Registry 行、准入与操作回执 ───────────────────
 
@@ -498,6 +680,12 @@ export const computerUseGuestCommands = {
   cdpDownload: "cdp-download",
   /** 标签页清单 / 切换（Target.getTargets + attachToTarget） */
   cdpTabs: "cdp-tabs",
+
+  // ── 剪贴板（guest-bridge 0.16.0；AppSandbox Windows 软件机健康检查与车道）──
+  /** 读 guest 剪贴板文本：`{}` → `{ok, text, length}`；超过上限明确拒绝，不静默截断 */
+  clipboardGet: "clipboard-get",
+  /** 写 guest 剪贴板文本并读回校验：`{text}` → `{ok, text, length, readbackMatch}` */
+  clipboardSet: "clipboard-set",
 } as const;
 
 export type ComputerUseGuestCommand = (typeof computerUseGuestCommands)[keyof typeof computerUseGuestCommands];
@@ -628,6 +816,12 @@ export const COMPUTER_USE_GUEST_DOWNLOAD_DIR = "C:\\orbita-out\\downloads";
  * 桥按**长边**缩放，所以它同时是高度上限。
  */
 export const COMPUTER_USE_SHOT_MAX_WIDTH = 1280;
+
+/**
+ * 剪贴板文本上限（字符）。**与 guest 桥 Clipboard.MaxChars 同一个数字**：
+ * clipboard-get / clipboard-set 超过它明确拒绝，不静默截断；写入后读回校验。
+ */
+export const COMPUTER_USE_CLIPBOARD_MAX_CHARS = 10_000;
 
 /**
  * 密码框矩形缓存的过期线（毫秒）。**与 guest 桥的 `Mask.CacheMaxAgeMs` 同一个数字**：
@@ -1140,7 +1334,13 @@ export type SandboxStatus =
       agentUserName?: string;
     }
   | { state: "stopping" }
-  | { state: "error"; message: string; backend?: ComputerUseBackend };
+  | {
+      state: "error";
+      message: string;
+      backend?: ComputerUseBackend;
+      code?: WindowsVmErrorCode;
+      facts?: Record<string, string>;
+    };
 
 // ── 能力探测（全部只读；绝不自动执行提权命令）────────────────────────────
 
@@ -1203,7 +1403,7 @@ export type IsolationTier = "l1" | "l2" | "l2b";
  * 两端字符串必须一致（settings.json 里存的就是这些字面值）。默认 wsb——P2/P3/L4 都是
  * **可选后端**，不是默认路径：它们的输入设备与能力边界都不同。
  */
-export type ComputerUseBackend = "wsb" | "isolation-session" | "qemu" | "microsandbox";
+export type ComputerUseBackend = "wsb" | "isolation-session" | "qemu" | "microsandbox" | "windows-vm";
 
 export const COMPUTER_USE_DEFAULT_BACKEND: ComputerUseBackend = "wsb";
 
@@ -1266,13 +1466,15 @@ export interface ComputerUseBackendChoice {
 export function computerUseBackendChoices(
   devEnabled: boolean,
   microsandboxOn = false,
+  windowsVmOn = false,
 ): readonly ComputerUseBackendChoice[] {
   const base: readonly ComputerUseBackendChoice[] = [
     { id: "wsb", experimental: false },
     { id: "isolation-session", experimental: false },
   ];
   const withDev = devEnabled ? [...base, { id: "qemu" as const, experimental: true }] : base;
-  return microsandboxOn ? [...withDev, { id: "microsandbox" as const, experimental: true }] : withDev;
+  const withMicro = microsandboxOn ? [...withDev, { id: "microsandbox" as const, experimental: true }] : withDev;
+  return windowsVmOn ? [...withMicro, { id: "windows-vm" as const, experimental: true }] : withMicro;
 }
 
 /**
@@ -1292,7 +1494,13 @@ export function computerUseDevBackendRefusal(): string {
 }
 
 export function isComputerUseBackend(value: unknown): value is ComputerUseBackend {
-  return value === "wsb" || value === "isolation-session" || value === "qemu" || value === "microsandbox";
+  return (
+    value === "wsb" ||
+    value === "isolation-session" ||
+    value === "qemu" ||
+    value === "microsandbox" ||
+    value === "windows-vm"
+  );
 }
 
 /**
@@ -1408,9 +1616,13 @@ export interface ComputerUseProbeResult {
 
 // ── 四个 IPC 入口的载荷 ───────────────────────────────────────────────
 
-export type ComputerUseStartResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStartResult =
+  | { ok: true }
+  | { ok: false; error: string; code?: WindowsVmErrorCode; facts?: Record<string, string> };
 
-export type ComputerUseStopResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStopResult =
+  | { ok: true }
+  | { ok: false; error: string; code?: WindowsVmErrorCode; facts?: Record<string, string> };
 
 /**
  * 一张截图的「遮罩 + 谁在场」信息（桥 0.12.0）。两类截图共用一份：整桌面与按窗口。

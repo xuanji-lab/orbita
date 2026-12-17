@@ -126,7 +126,8 @@
         "from": "guest-bridge/bin",
         "to": "guest-bridge",
         "filter": [
-          "orbita-guest-bridge.exe"
+          "orbita-guest-bridge.exe",
+          "orbita-guest-bridge.version"
         ]
       },
       {

@@ -27,10 +27,13 @@
 import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DESKTOP_KEY,
+  COMPUTER_USE_WINDOWS_VM_ENV,
   SANDBOX_INSTANCE_BYTES,
   SANDBOX_MAX_INSTANCES_DEFAULT,
   devBackendsEnabled,
   microsandboxEnabled,
+  windowsVmEnabled,
+  windowsVmProbeSkeleton,
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
@@ -39,6 +42,8 @@ import {
   type ComputerUseStopResult,
   type ComputerUseViewerResult,
   type MicrosandboxProbe,
+  type WindowsVmOpResult,
+  type WindowsVmProbe,
   type SandboxAdmission,
   type SandboxInstanceErrorCode,
   type SandboxInstanceListResult,
@@ -54,6 +59,7 @@ import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
 import { MicrosandboxFarm } from "./microsandbox-farm.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
+import { WindowsVmSandboxProvider, type WindowsVmProviderDeps } from "./windows-vm.ts";
 import {
   sandboxNotRunningText,
   sandboxReadinessError,
@@ -85,6 +91,19 @@ export interface ComputerUseRuntimeDeps {
    * 与 devBackends 同一条纪律：启动时读一次，单测注入常量。
    */
   microsandboxEnabled?: () => boolean;
+  /**
+   * Windows 软件机后端是否放行。缺省读 `ORBITA_CU_WINDOWS_VM`（缺席 = 关）。
+   * 与 microsandbox 同一道门：关闭时后端列表与启动路径完全不变。
+   */
+  windowsVmEnabled?: () => boolean;
+  /** Windows 软件机只读探测（由 index 注入真实路径；未接线时返回 feature-disabled） */
+  windowsVmProbe?: () => Promise<WindowsVmProbe>;
+  /** 删除 Windows 软件机与磁盘（优先走 provider.destroy；未接线时 feature-disabled） */
+  windowsVmDestroy?: (vmName: string) => Promise<WindowsVmOpResult>;
+  /** 单测：直接注入 Windows 软件机 provider（只在 flag 开时进 providers） */
+  windowsVm?: SandboxProvider;
+  /** 生产：flag 开时由门面造 provider（onStatus 由门面接） */
+  windowsVmDeps?: Omit<WindowsVmProviderDeps, "onStatus">;
   /**
    * microsandbox 后端（L4）。不传就用默认配置自己造一个——与 qemu 同一条接线：
    * 门面造的 provider 必须经 onStatus 广播状态，否则设置页停不掉它。
@@ -141,6 +160,10 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   runningBackend(): ComputerUseBackend | null;
   /** microsandbox 的详细探测（只读）；没接这个后端时回一条 unsupported 结果 */
   microsandboxProbe(): Promise<MicrosandboxProbe>;
+  /** Windows 软件机的只读探测；flag 关时回 feature-disabled 诊断回执 */
+  windowsVmProbe(): Promise<WindowsVmProbe>;
+  /** 删除 Windows 软件机与磁盘（flag 关时回 feature-disabled） */
+  windowsVmDestroy(vmName: string): Promise<WindowsVmOpResult>;
   /** 打开当前后端的 Viewer（只有 microsandbox 实现） */
   openViewer(): Promise<ComputerUseViewerResult>;
   /** 实例列表（PR2）：只有 microsandbox farm 在时才非空；其余时候回 feature-disabled 的空表 */
@@ -209,6 +232,19 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 现有三档的行为与列表完全不变（PR1-1）。构造本身只读路径，不 spawn / 不建目录。
    */
   const microsandboxOn = deps.microsandboxEnabled ?? (() => microsandboxEnabled(process.env));
+  /** Windows 软件机的 feature flag（默认关；与 microsandbox 同一个判定语义） */
+  const windowsVmOn = deps.windowsVmEnabled ?? (() => windowsVmEnabled(process.env));
+  const disabledWindowsVmProbe = (reason?: string): WindowsVmProbe => {
+    const probe = windowsVmProbeSkeleton(process.platform);
+    probe.blockers.push({
+      code: "feature-disabled",
+      facts: {
+        env: COMPUTER_USE_WINDOWS_VM_ENV,
+        ...(reason === undefined ? {} : { reason }),
+      },
+    });
+    return probe;
+  };
   /**
    * 设置页主徽标接到 farm 的**聚合**状态（PR4-1）：任意一台实例在跑就显示运行中，不再只看
    * default 那一台。farm 造好之前这个绑定还是 null（TDZ），而 onStatus 只在实例真正迁移时
@@ -234,8 +270,25 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 但仍须接到同一条广播上——这条 P0 的成因就是「有一条路没接上」。
    * 没有 subscribeStatus 的实现（纯假件）自然跳过：它们自己决定要不要发事件。
    */
+  /**
+   * Windows 软件机（PR5）。与 microsandbox 同一道门：flag 关时不造、不进 providers；
+   * flag 开时优先用注入的 provider（单测），否则用注入的 deps 造真 provider。
+   */
+  const windowsVm: SandboxProvider | null = !windowsVmOn()
+    ? null
+    : (deps.windowsVm ??
+      (deps.windowsVmDeps === undefined
+        ? null
+        : new WindowsVmSandboxProvider({
+            ...deps.windowsVmDeps,
+            ...(onStatus === undefined ? {} : { onStatus }),
+          })));
   if (deps.qemu !== undefined && onStatus !== undefined) qemu.subscribeStatus?.(onStatus);
   if (deps.microsandbox !== undefined && onStatus !== undefined) microsandbox?.subscribeStatus?.(onStatus);
+  // 自造的 provider 已在构造参数里拿了 onStatus，不能再订阅一次（会广播两遍）
+  if (deps.windowsVm !== undefined && windowsVm !== null && onStatus !== undefined) {
+    windowsVm.subscribeStatus?.(onStatus);
+  }
   /** farm 是多实例调度器；注入进来的 provider（单测假件）不是 farm，实例接口对它回 feature-disabled */
   const farm: MicrosandboxFarm | null = microsandbox instanceof MicrosandboxFarm ? microsandbox : null;
   const providers: readonly SandboxProvider[] = [
@@ -243,6 +296,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     deps.wsb,
     qemu,
     ...(microsandbox === null ? [] : [microsandbox]),
+    ...(windowsVm === null ? [] : [windowsVm]),
   ];
 
   /** 本门面亲手启动的那一局的两个事实；没在跑 = null。见 ComputerUseRunningFacts 的理由 */
@@ -260,12 +314,25 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   /** 能力声明（没在跑 = null）。门面与「按会话车道」读同一份。 */
   const capabilitiesNow = (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null;
 
+  const windowsVmProbeNow = async (): Promise<WindowsVmProbe | null> => {
+    if (deps.windowsVmProbe !== undefined) return await deps.windowsVmProbe();
+    if (windowsVm !== null) {
+      const withProbe = windowsVm as SandboxProvider & { probe?: () => Promise<WindowsVmProbe> };
+      if (withProbe.probe !== undefined) return await withProbe.probe();
+    }
+    return null;
+  };
+
   const controllerOf = (backend: ComputerUseBackend): SandboxProvider => {
     if (backend === "wsb") return deps.wsb;
     if (backend === "isolation-session") return deps.isolation;
     if (backend === "microsandbox") {
       if (microsandbox === null) throw new Error(cuTexts().microsandboxRefusal);
       return microsandbox;
+    }
+    if (backend === "windows-vm") {
+      if (windowsVm === null) throw new Error(cuTexts().windowsVmRefusal);
+      return windowsVm;
     }
     return qemu;
   };
@@ -293,6 +360,22 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
      */
     if (wanted === "microsandbox" && (microsandbox === null || !microsandboxOn())) {
       return { ok: false, error: cuTexts().microsandboxRefusal };
+    }
+    /**
+     * Windows 软件机的 feature flag 与探测闸门同样放在「停别的后端」之前：
+     * flag 关时手写 settings 也被拒；flag 开但探测未过时先拒绝，不拆正在跑的沙箱。
+     * 这一波只落探测与契约，provider 接入在下一波——未接线时同样明确拒绝。
+     */
+    if (wanted === "windows-vm") {
+      if (!windowsVmOn() || windowsVm === null) return { ok: false, error: cuTexts().windowsVmRefusal };
+      const windowsProbe = await windowsVmProbeNow();
+      if (windowsProbe === null) {
+        return { ok: false, error: cuTexts().windowsVmNotReady("not-wired") };
+      }
+      if (!windowsProbe.ready) {
+        const codes = windowsProbe.blockers.map((blocker) => blocker.code).join(" / ");
+        return { ok: false, error: cuTexts().windowsVmNotReady(codes) };
+      }
     }
     /**
      * 探测复核放在「停别的后端」**之前**：模板 / 二进制可能在两次点击之间被删掉。
@@ -576,6 +659,26 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
         };
       }
       return provider.probe();
+    },
+    windowsVmProbe: async (): Promise<WindowsVmProbe> => {
+      if (!windowsVmOn()) return disabledWindowsVmProbe();
+      const probe = await windowsVmProbeNow();
+      return probe ?? disabledWindowsVmProbe("not-wired");
+    },
+    windowsVmDestroy: async (vmName: string): Promise<WindowsVmOpResult> => {
+      if (!windowsVmOn()) {
+        return { ok: false, code: "feature-disabled", facts: { env: COMPUTER_USE_WINDOWS_VM_ENV } };
+      }
+      if (windowsVm !== null) {
+        const withDestroy = windowsVm as SandboxProvider & {
+          destroy?: (vmName: string) => Promise<WindowsVmOpResult>;
+        };
+        if (withDestroy.destroy !== undefined) return await withDestroy.destroy(vmName);
+      }
+      if (deps.windowsVmDestroy === undefined) {
+        return { ok: false, code: "feature-disabled", facts: { reason: "not-wired" } };
+      }
+      return await deps.windowsVmDestroy(vmName);
     },
     instances: async (): Promise<SandboxInstanceListResult> => {
       if (farm === null) return emptyInstanceList();

@@ -9,7 +9,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
-import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
+import { COMPUTER_USE_TOOL_NAMES, computerUseDesktopLanes, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
 import { GUEST_COMMAND_TIMEOUT_MS, COMPUTER_USE_DELIVERIES, COMPUTER_USE_DELIVERY_HINTS, type ComputerUseShot, type ComputerUseToolOutcome } from "../shared/computer-use.ts";
 
@@ -577,19 +577,20 @@ describe("computerUseTurnPlan（这一轮装配什么）", () => {
  * 没有的能力就不宣传，替代路径写在描述里。
  */
 describe("computer_* 的描述跟着后端裁剪（Linux 后端没有 UIA / 按窗口截图）", () => {
-  const toolsFor = (backend: "wsb" | "isolation-session" | "microsandbox" | "qemu") => {
+  const toolsFor = (backend: "wsb" | "isolation-session" | "microsandbox" | "qemu" | "windows-vm") => {
     const broker = new RequestBroker(() => undefined);
     return new Map(
       createComputerUseTools(broker, "session-1", "en", backend).map((tool) => [tool.name, tool]),
     );
   };
 
-  test("Windows 后端（wsb / isolation-session）：UIA 手册与按窗口截图照旧", () => {
-    for (const backend of ["wsb", "isolation-session"] as const) {
+  test("Windows 后端（wsb / isolation-session / windows-vm）：UIA 手册与按窗口截图照旧", () => {
+    for (const backend of ["wsb", "isolation-session", "windows-vm"] as const) {
       const tools = toolsFor(backend);
       assert.match(tools.get("computer_uia")!.description, /Drive a window's controls through UI Automation/);
       assert.match(tools.get("computer_screenshot")!.description, /Pass window \(part of a window title\)/);
     }
+    assert.deepEqual(computerUseDesktopLanes("windows-vm"), { uia: true, windowShot: true });
   });
 
   test("Linux 后端（microsandbox / qemu）：不宣传 UIA，也不宣传按窗口截图", () => {

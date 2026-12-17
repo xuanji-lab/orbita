@@ -41,6 +41,8 @@ const ROLLUP_TOOL_ZH: Record<string, string> = { read: "读取", write: "写入"
  * - 省略号跟原型用单个「…」（菜单项「移到…」、进行中「正在载入…」）。
  */
 export const zh: Messages = {
+  /** 文案表语言（稳定字段；标点等纯函数按它判断，不靠对象身份） */
+  lang: "zh",
   /**
    * 花费的显示币种（utils/money.ts）：数据一律美元，中文界面按人民币显示（用户 2026-10-25）。
    * 汇率：中国外汇交易中心受权公布的 2026-10-23 人民币汇率中间价，1 美元 = 6.7180 元。
@@ -1087,10 +1089,13 @@ export const zh: Messages = {
     sandboxFeature: "沙箱功能",
     // microsandbox 不是 Windows Sandbox：标题按后端取，不跟着写错
     sandboxFeatureMicrosandbox: "沙箱（Linux microVM）",
+    sandboxFeatureWindowsVm: "Windows 软件机（AppSandbox）",
     sandboxFeatureInfo:
       "电脑使用在沙箱里干活——一个一次性的隔离系统，智能体在里面操作网页，你的桌面键鼠与文件都不会被碰；沙箱关闭时里面的一切随之丢弃。",
     sandboxFeatureInfoMicrosandbox:
       "电脑使用在沙箱里干活——一台隔离的 Linux microVM，智能体在里面操作网页，你的桌面键鼠与文件都不会被碰；停止会保留这台实例的磁盘，下次启动接着用，回收时才一并删掉。",
+    sandboxFeatureInfoWindowsVm:
+      "电脑使用在一台共享的 Windows 11 软件机里干活（AppSandbox 外部服务）：由你自行安装并启动 AppSandbox，软件与登录态留在 guest 磁盘里；只用于受信任的 Windows 软件，不用于不可信网页或下载。",
     probe: "检测能力",
     probeIdle: "还没检测过",
     probing: "检测中…",
@@ -1118,6 +1123,7 @@ export const zh: Messages = {
       "isolation-session": "多会话隔离（L2b）",
       qemu: "Linux 桌面（L3）",
       microsandbox: "Linux microVM（microsandbox）",
+      "windows-vm": "Windows 软件机（AppSandbox）",
     },
     // 开发者后端（qemu）的标记与说明。开关与理由的文案源是 shared/computer-use.ts 的
     // COMPUTER_USE_DEV_BACKENDS_ENV 与 computerUseDevBackendRefusal；这里只给界面上的三句。
@@ -1131,6 +1137,10 @@ export const zh: Messages = {
       "当前选的是 microsandbox 后端，但它没有启用：需要设置环境变量 ORBITA_CU_MICROSANDBOX=1 再启动应用，并自备 msb.exe、libkrunfw.dll 与构建好的模板；启动会被拒绝。",
     backendMicrosandboxBlockedStart:
       "这一档是 microsandbox 实验后端，开关没开：启动会被拒绝（原因见「隔离后端」一行）。",
+    backendWindowsVmBlocked:
+      "当前选的是 Windows 软件机后端，但它没有启用：需要设置环境变量 ORBITA_CU_WINDOWS_VM=1 启动应用，并自行安装/启动 AppSandbox（管理员）与准备 Windows 11 LTSC 2024 模板；启动会被拒绝。",
+    backendWindowsVmBlockedStart:
+      "这一档是 Windows 软件机实验后端，开关没开：启动会被拒绝（原因见「隔离后端」一行）。",
     backendListFailed:
       "读取可选后端列表失败：已回退到默认两档（不含开发者后端），已存的选择没有被改写；重启应用后再试。",
     microsandboxProbe: "microVM 准备状态",
@@ -1142,6 +1152,90 @@ export const zh: Messages = {
     microsandboxReprobe: "重新检测",
     microsandboxViewer: "打开 Viewer",
     microsandboxViewerFailed: "Viewer 打不开：",
+    windowsVmProbe: "Windows 软件机准备状态",
+    windowsVmProbeInfo:
+      "检查 AppSandbox 服务、模板 manifest、OpenSSH、guest bridge 与宿主资源；任何一项不通过都会在这里给出原因。",
+    windowsVmReady: "Windows 软件机准备就绪。",
+    windowsVmNotProbed: "还没拿到探测结果；启动前会再检查一次。",
+    windowsVmProbing: "正在检查 Windows 软件机环境…",
+    windowsVmReprobe: "重新检测",
+    windowsVmViewer: "打开 Viewer",
+    windowsVmViewerFailed: "Viewer 打不开：",
+    windowsVmHardBoundary:
+      "硬边界：使用你自行安装的 AppSandbox 外部组件与正版 Windows 11 LTSC 2024 ISO/模板；guest 最低 4 GB RAM / 64 GB 虚拟盘，每台实占约 25–40 GB；仅用于受信任的 Windows 软件，不用于不可信网页或下载。",
+    windowsVmInstallGuide:
+      "未就绪时请自行安装并启动 AppSandbox（管理员），再用模板构建脚本准备模板；本应用不会自动下载、安装或提权。",
+    windowsVmFactLabels: {
+      appsandbox: "AppSandbox",
+      template: "模板",
+      vm: "虚拟机",
+      bridge: "guest bridge",
+      ssh: "SSH",
+    },
+    windowsVmFactNone: "—",
+    windowsVmDestroy: "删除 Windows 虚拟机",
+    windowsVmDestroyInfo: "删除这台 Windows 软件机与它的虚拟磁盘（不可恢复）。",
+    windowsVmDestroyConfirm: "再点一次确认删除虚拟机与磁盘（不可恢复）",
+    windowsVmDestroyConfirmAction: "确认删除",
+    windowsVmDestroyFailed: "删除失败：",
+    windowsVmBlockers: {
+      "feature-disabled": "Windows 软件机后端没有启用（ORBITA_CU_WINDOWS_VM）。",
+      "unsupported-platform": "当前平台不是 Windows。",
+      "appsandbox-missing": "没有找到 AppSandbox（%ProgramData%\\AppSandbox\\host.json）。",
+      "appsandbox-unreachable": "连不上 AppSandbox API。",
+      "appsandbox-auth": "AppSandbox 拒绝了令牌（host.json 的 token 不对或已过期）。",
+      "appsandbox-version-mismatch": "AppSandbox 版本 / API 版本 / exe 哈希与模板 manifest 不一致。",
+      "appsandbox-capability-missing": "AppSandbox 缺少所需能力（templates / screenshots / input / sshSessions / fileTransfers / windows11）。",
+      "openssh-missing": "没有找到宿主 OpenSSH（System32\\OpenSSH\\ssh.exe）。",
+      "template-missing": "模板 manifest 或 AppSandbox 模板不存在。",
+      "template-unhealthy": "模板健康检查未通过或 manifest 损坏。",
+      "template-not-windows11": "模板的 guest OS 不是 Windows 11。",
+      "ssh-not-ready": "已有虚拟机的 SSH 还没就绪（或密钥未部署）。",
+      "bridge-missing": "没有找到本地 guest bridge 可执行文件。",
+      "bridge-hash-mismatch": "本地 guest bridge 的 SHA-256 与 manifest 不一致。",
+      "bridge-version-mismatch": "本地 guest bridge 的版本与 manifest 不一致。",
+      "vm-invalid-config": "虚拟机 / 模板的配置不满足下限（4096 MB / 64 GB / 2 核）或必需标志。",
+      "insufficient-memory": "宿主内存不满足 4096 MB + 512 MB 开销与预留。",
+      "insufficient-disk": "宿主剩余磁盘不足 64 GB。",
+      "insufficient-cpu": "宿主 CPU 核心数不足 2 核。",
+      "instance-limit": "只支持一台共享 Windows 软件机，但 AppSandbox 里已有其它虚拟机。",
+      "app-sandbox-error": "AppSandbox 返回了错误或非法响应。",
+    },
+    windowsVmOpErrors: {
+      "argument-invalid": "操作参数不合法（虚拟机名为空或含非法字符）。",
+      "not-found": "找不到这台 Windows 虚拟机。",
+      "start-failed": "启动 Windows 软件机失败。",
+      "stop-failed": "停止 Windows 软件机失败。",
+      "upload-failed": "上传文件到 Windows 软件机失败。",
+      "download-failed": "从 Windows 软件机取回下载文件失败。",
+      "destroy-failed": "删除 Windows 虚拟机失败。",
+      "create-no-vm-id": "AppSandbox 创建虚拟机的回执没有返回虚拟机 id。",
+      "upload-host-missing": "sandbox_upload 缺宿主文件路径。",
+      "upload-target-invalid": "上传目标不在 C:\\orbita-out\\upload\\ 之下。",
+      "upload-name-invalid": "上传文件名非法。",
+      "download-host-missing": "sandbox_download 缺宿主目标目录。",
+      "download-target-invalid": "下载目录不在 C:\\orbita-out\\downloads\\ 之下。",
+      "download-name-invalid": "下载目录名非法。",
+      "download-no-files": "guest 下载目录里没有可回传的文件。",
+      "download-target-exists": "下载目标已存在，不覆盖。",
+      "download-fetch-failed": "取回下载文件失败。",
+      "download-none-returned": "下载文件没有取回。",
+      "viewer-not-running": "Windows 软件机没有在运行，打不开 Viewer。",
+      "viewer-not-ready": "Windows 软件机的虚拟显示还没就绪，稍后再试。",
+      "viewer-failed": "Windows 软件机的 Viewer 打不开。",
+    },
+    windowsVmFacts: {
+      appsandbox: (version: string, apiVersion: string, sha: string) =>
+        `AppSandbox ${version} · API ${apiVersion}${sha === "" ? "" : ` · sha256 ${sha}`}`,
+      template: (id: string, guestOs: string, ready: boolean) =>
+        `模板 ${id} · ${guestOs} · ${ready ? "ready" : "not ready"}`,
+      vm: (name: string, state: string, ramMb: string, cpuCores: string, hddGb: string) =>
+        `虚拟机 ${name} · ${state} · ${ramMb} MB / ${cpuCores} vCPU / ${hddGb} GB`,
+      bridge: (localVersion: string, sha: string, installedVersion: string) =>
+        `guest bridge ${localVersion}${sha === "" ? "" : ` · sha256 ${sha}`} · installed ${installedVersion}`,
+      ssh: (sshExePath: string, keyPresent: boolean, sshState: string) =>
+        `SSH ${sshExePath || "—"} · key ${keyPresent ? "present" : "absent"} · state ${sshState}`,
+    },
     // ── 每会话实例列表（PR2）────────────────────────────────
     instancesGroup: "沙箱实例",
     instancesInfo:
@@ -1231,12 +1325,16 @@ export const zh: Messages = {
     // microsandbox 是独立 VM，不是另一个登录会话：归因不套 L2b 那句
     allowNetworkInfoLockedMicrosandbox:
       "这个后端是你电脑上一台独立的 Linux microVM，这一轮还断不了它的网：它用的就是这台机器的网络，所以这一行只是记下你的意愿，开或关都不会改变什么。",
+    allowNetworkInfoLockedWindowsVm:
+      "Windows 软件机这一轮断不了它的网：它走 AppSandbox 的虚拟网络，所以这一行只是记下你的意愿，开或关都不会改变什么；不要把它用于不可信网页或下载。",
     allowNetworkBelow: "改动在下次启动沙箱时生效；正在运行的沙箱仍按启动时的设置。",
     // 后端做不到断网时（L2b）行底那一句：为什么这一行不可操作。不说「已关闭」——那是假的
     allowNetworkLocked:
       "这个后端跑在你自己这台电脑上的独立登录会话里，断不了网：它用的就是你现在的网络，开关开或关都不会改变它。",
     allowNetworkLockedMicrosandbox:
       "这个后端是你电脑上一台独立的 Linux microVM，这一轮断不了它的网：它用的就是你现在的网络，开关开或关都不会改变它。",
+    allowNetworkLockedWindowsVm:
+      "Windows 软件机这一轮断不了它的网：它走 AppSandbox 的虚拟网络，开关开或关都不会改变它。",
     allowNetworkAria: "沙箱网络访问",
     browser: "沙箱浏览器",
     browserInfo:
@@ -1251,6 +1349,8 @@ export const zh: Messages = {
       "启动要等沙箱回头注册（最多三分钟；首次启动要制备基础镜像，明显更慢，等超了直接重试即可）；关闭会丢掉沙箱里的一切。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
     sandboxStateInfoMicrosandbox:
       "启动要等 guest 桥就绪（模板快照已备好，通常十秒内）；这里的状态反映任意一台在跑的实例。「关闭」会一次停掉全部实例，只停不删、磁盘保留，下次启动直接复用；出错之后，「启动」可以直接重试。",
+    sandboxStateInfoWindowsVm:
+      "启动会在 AppSandbox 里创建 / 启动这台共享的 Windows 11 软件机并部署 guest bridge；关闭会停止 VM、保留磁盘与已装的软件（下次启动接着用）。",
     states: {
       off: "未启动",
       starting: "启动中…",
@@ -1263,6 +1363,7 @@ export const zh: Messages = {
     stoppingNote: "正在收尾：最多 1–2 分钟。用完的沙箱会整个销毁，窗口自己消失，不用再点第二次。",
     stoppingNoteMicrosandbox:
       "正在停止本应用管理的 microVM：各自的磁盘保留，下次启动接着用（列表里未接管的孤儿实例不会被停，它们还没确认属于谁）。",
+    stoppingNoteWindowsVm: "正在停止 Windows 软件机（磁盘保留）…",
     start: "启动",
     stop: "关闭",
     /* 关闭前的一次确认（不提供「不再提示」）：误点就关掉正在跑的会话，回到未启动后沙箱里的一切都没了 */
@@ -1271,6 +1372,7 @@ export const zh: Messages = {
     stopConfirm: "确定关闭沙箱？",
     stopConfirmMicrosandbox:
       "停止本应用管理的全部 microVM？各自的磁盘都会保留，下次启动接着用；列表里未接管的孤儿实例不在其中。",
+    stopConfirmWindowsVm: "关闭会停止这台 Windows 软件机：磁盘与已装的软件保留，下次启动接着用。",
     stopConfirmAction: "仍然关闭",
     /* 沙箱归属：同一时间只有一块桌面，多会话时用户要知道谁在用它 */
     leaseRow: "桌面占用",

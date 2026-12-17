@@ -829,7 +829,7 @@ describe("MicrosandboxFarm 主状态 / 主关闭 / Viewer 回退（PR4-1）", ()
     if (!created.ok) return;
     const viewer = await h.farm.openViewer();
     assert.equal(viewer.ok, true, viewer.ok ? "" : viewer.error);
-    if (viewer.ok) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:/);
+    if (viewer.ok && "url" in viewer) assert.match(viewer.url, /^http:\/\/127\.0\.0\.1:/);
   });
 
   it("Viewer：default 有记录但没在跑时回退到另一台在跑的受管实例", async () => {

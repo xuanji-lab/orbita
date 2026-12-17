@@ -44,6 +44,7 @@ import {
   type ComputerUseWindowShotResult,
   type SandboxState,
   type SandboxStatus,
+  type WindowsVmErrorCode,
 } from "../../shared/computer-use.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
 import { platformGuidance, probe as probeCapability } from "./capability.ts";
@@ -285,7 +286,13 @@ export type GuestCommandReply =
       /** 实际推迟了多少毫秒（只有 yielded 时才有意义） */
       waitedMs?: number;
     }
-  | { ok: false; error: string; delivery?: ComputerUseDelivery };
+  | {
+      ok: false;
+      error: string;
+      delivery?: ComputerUseDelivery;
+      code?: WindowsVmErrorCode;
+      facts?: Record<string, string>;
+    };
 
 /**
  * 让路字段：桥只在自己推迟过动作时才写 `yielded:true`（连带 `waitedMs`）。

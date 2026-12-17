@@ -135,7 +135,10 @@ internal static class Program
     //   127.0.0.1，并多一个 loopback 字段。为什么：L2b 后端（isolation-session）跑在**用户自己
     //   这台 Windows 的另一个登录会话**里，同一套防火墙——在那里关防火墙就是改用户整机设置
     //   （红线）。.wsb（Windows Sandbox）那条路**不带**它，行为与 0.15.0 逐字一致。
-    private const string Version = "0.15.1";
+    // 0.16.0（剪贴板）：增量命令 clipboard-get / clipboard-set（Clipboard.cs）——Win32
+    //   CF_UNICODETEXT 读写，超过 10000 字符明确拒绝、写入后读回校验；只给 Windows 软件机
+    //   健康检查与车道用。原有命令语义一个字没改；宿主测试只跑 --selftest-clipboard。
+    private const string Version = "0.16.0";
     private const string CmdDirName = "cmd";          // out 下的命令目录
     internal const string ReqSuffix = ".req.json";    // 宿主写：命令请求
     internal const string RespSuffix = ".resp.json";  // 桥写：执行结果
@@ -332,6 +335,8 @@ internal static class Program
             // 像素注入的 partial 规划自测（哪几个按下事件卡住了 / 补发顺序 / 文案条数上限）。
             // **纯函数：不调 SendInput、不碰桌面**——在宿主上真注入是红线。
             if (args[i] == "--selftest-input") return RunInputSelfTest();
+            // 剪贴板纯函数自测（上限边界 / 回执形状 / 错误文案）：**不碰宿主真实剪贴板**
+            if (args[i] == "--selftest-clipboard") return Clipboard.RunSelfTest();
         }
         if (!ParseArgs(args)) return 1;
         try { Console.OutputEncoding = Encoding.UTF8; } catch { } // 无控制台句柄时可能抛异常，忽略
@@ -1027,6 +1032,9 @@ internal static class Program
         // ping = 宿主的就绪探针：映射文件夹 host→guest 方向开机后有 ~20 秒热身期（实测），
         // 桥通告了不代表命令通道已通——宿主必须等到 ping 应答才能宣布 running
         if (command == "ping") return "{\"ok\":true}";
+        // 剪贴板（0.16.0）：只读/写文本，超限拒绝、写入读回校验；文本不进日志
+        if (command == "clipboard-get") return Clipboard.ExecuteGet();
+        if (command == "clipboard-set") return Clipboard.ExecuteSet(raw);
         if (command == "screenshot") return ExecuteScreenshot(raw, baseName);
         // 按窗口截图（0.9.0）：win-list 列可截图的顶层窗口，win-shot 拍其中一个
         //（PrintWindow，被遮挡也拍得到；实现在 WinShot.cs）
