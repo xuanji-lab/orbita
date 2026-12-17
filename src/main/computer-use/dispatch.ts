@@ -106,8 +106,18 @@ export interface ComputerUseDispatcherDeps {
 }
 
 export interface ComputerUseDispatcher {
-  /** 任何路径都返回回执（不抛）：agent 进程里那次工具调用必须被结掉 */
-  dispatch(sessionId: string, request: ComputerUseToolRequest): Promise<ComputerUseToolOutcome>;
+  /**
+   * 任何路径都返回回执（不抛）：agent 进程里那次工具调用必须被结掉。
+   * `entryEpoch` 缺省 = 当前轮次代号；调用方若在等待（如启动沙箱）前已捕获到达时的代号，
+   * 应传回来，这样 cancel→resume 之后旧请求仍按旧代号作废、不会在等待结束后被放行。
+   */
+  dispatch(
+    sessionId: string,
+    request: ComputerUseToolRequest,
+    entryEpoch?: number,
+  ): Promise<ComputerUseToolOutcome>;
+  /** 只读：当前取消轮次代号（请求到达时捕获，供等待后 dispatch 校验旧请求） */
+  requestEpoch(sessionId: string): number;
   /** 桌面键被硬上限收回过：这个会话的下一条命令要看到终态错误 */
   noteHoldExpired(sessionId: string): void;
   /** 会话删了 / 重开了：忘掉它的硬上限标记与取消位 */
@@ -509,6 +519,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
   const dispatch = async (
     sessionId: string,
     request: ComputerUseToolRequest,
+    capturedEpoch?: number,
   ): Promise<ComputerUseToolOutcome> => {
     // 在飞计数覆盖**整条** dispatch（含入口拦截与所有提前返回）：cancel 判断的是「这一刻
     // 是否真的有条命令在跑」，不是「这个会话本轮有没有用过电脑」。
@@ -548,7 +559,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
         await recordAudit(sessionId, request, traceId, seq, blocked, startedAt);
         return localized(blocked);
       }
-      const entryEpoch = epochOf(sessionId);
+      const entryEpoch = capturedEpoch ?? epochOf(sessionId);
       const outcome = await dispatchInner(sessionId, request, entryEpoch);
       // 下发**后**再对一次代号：跑的过程中被取消，就把这一次的结果丢掉——桥端取消是 best-effort
       // （0.17.0 的标记可能晚到，已发生的物理动作也不回滚），但模型不该再拿它当「已经做到了」
@@ -574,6 +585,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
 
   return {
     dispatch,
+    requestEpoch: (sessionId) => epochOf(sessionId),
     isCancelled: (sessionId) => cancelled.has(sessionId),
     noteHoldExpired: (sessionId) => expiredSessions.add(sessionId),
     forget: (sessionId) => {

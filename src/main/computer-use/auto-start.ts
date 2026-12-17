@@ -22,7 +22,7 @@ import type { ComputerUseRuntime } from "./runtime.ts";
 export interface ComputerUseAutoStartDeps {
   consent: Pick<ComputerUseConsentGate, "ensure">;
   runtime: Pick<ComputerUseRuntime, "ensureRunning">;
-  dispatcher: Pick<ComputerUseDispatcher, "dispatch" | "isCancelled">;
+  dispatcher: Pick<ComputerUseDispatcher, "dispatch" | "isCancelled" | "requestEpoch">;
 }
 
 export async function applyComputerUseRequestWithAutoStart(
@@ -30,11 +30,16 @@ export async function applyComputerUseRequestWithAutoStart(
   sessionId: string,
   request: ComputerUseToolRequest,
 ): Promise<ComputerUseToolOutcome> {
+  // 请求到达时就钉住取消轮次代号：启动期间若发生 cancel→resume，dispatch 仍拿这个旧代号
+  // 校验，旧请求不会被新一轮的 resume 放行。
+  const entryEpoch = deps.dispatcher.requestEpoch(sessionId);
   const verdict = await deps.consent.ensure(sessionId, request.action);
   if (!verdict.ok) return { ok: false, error: verdict.error };
-  if (!deps.dispatcher.isCancelled(sessionId)) {
+  const alreadyCancelled =
+    deps.dispatcher.isCancelled(sessionId) || deps.dispatcher.requestEpoch(sessionId) !== entryEpoch;
+  if (!alreadyCancelled) {
     const started: ComputerUseStartResult = await deps.runtime.ensureRunning();
     if (!started.ok) return { ok: false, error: started.error };
   }
-  return deps.dispatcher.dispatch(sessionId, request);
+  return deps.dispatcher.dispatch(sessionId, request, entryEpoch);
 }

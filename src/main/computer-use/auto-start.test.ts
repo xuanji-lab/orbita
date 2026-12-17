@@ -37,6 +37,7 @@ function fakeDeps(options: {
 }) {
   const calls: string[] = [];
   const dispatcher = {
+    requestEpoch: () => 0,
     isCancelled: () => options.cancelled === true,
     dispatch: async (_sessionId: string, _request: ComputerUseToolRequest): Promise<ComputerUseToolOutcome> => {
       calls.push("dispatch");
@@ -131,5 +132,45 @@ describe("自动启沙箱接线", () => {
     assert.equal(outcome.ok, false);
     if (outcome.ok === false) assert.equal(outcome.failureKind, "cancel");
     assert.deepEqual(ran, [], "启动期间被取消的动作一条也不能下发");
+  });
+
+  it("启动期间 cancel 后 resume，再 release start：旧请求仍按到达时 epoch 作废", async () => {
+    let releaseStart: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const ran: string[] = [];
+    const dispatcher = createComputerUseDispatcher({
+      lease: fakeLease(),
+      titleOf: async () => "任务甲",
+      runPixels: async (sessionId) => {
+        ran.push(`pixels:${sessionId}`);
+        return { ok: true, text: "拍完了" };
+      },
+      runBrowser: async (sessionId) => {
+        ran.push(`browser:${sessionId}`);
+        return { ok: true, text: "打开了" };
+      },
+      audit: { append: async () => undefined, archiveShot: async () => null, flush: async () => undefined },
+    });
+    const deps = {
+      consent: { ensure: async () => ({ ok: true as const }) },
+      runtime: {
+        ensureRunning: async () => {
+          await gate;
+          return { ok: true as const };
+        },
+      },
+      dispatcher,
+    };
+    const pending = applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    dispatcher.cancel("s1");
+    dispatcher.resume("s1");
+    releaseStart();
+    const outcome = await pending;
+    assert.equal(outcome.ok, false);
+    if (outcome.ok === false) assert.equal(outcome.failureKind, "cancel");
+    assert.deepEqual(ran, [], "cancel→resume 不能把启动前到达的旧请求重新放行");
   });
 });
