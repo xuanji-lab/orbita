@@ -110,6 +110,14 @@ function baseFailureText(failure: ComputerUseFailure, texts: ComputerUseUiTexts)
       return texts.qemuStarting;
     case "qemu-stop-failed":
       return texts.qemuStopFailed(detail ?? "");
+    case "qemu-vm-files-missing":
+      return texts.qemuVmFilesMissing((params?.missing ?? []).join(texts.listSeparator));
+    case "qemu-no-free-ports":
+      return texts.qemuNoFreePorts(params?.range ?? "");
+    case "qemu-spawn-no-pid":
+      return texts.qemuSpawnNoPid;
+    case "qemu-monitor-timeout":
+      return texts.qemuMonitorTimeout;
     case "sandbox-not-running":
       return texts.sandboxNotRunningHint;
     case "sandbox-starting":

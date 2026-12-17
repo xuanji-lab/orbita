@@ -327,7 +327,12 @@ describe("英文纯净守卫：英文那半边不许出现任何 CJK", () => {
  * 只由标点/分隔符构成的键：它们本来就是排版用的（中文「，」「、」，英文 ", "），
  * 按「必须有汉字」判会误报。**只允许这几个键**——别的键出现「一个汉字都没有」仍然是漏翻译。
  */
-const PUNCTUATION_ONLY_KEYS = new Set(["rcptUiaStateSeparator", "rcptUiaFlagJoiner", "failureDetailSeparator"]);
+const PUNCTUATION_ONLY_KEYS = new Set([
+  "rcptUiaStateSeparator",
+  "rcptUiaFlagJoiner",
+  "failureDetailSeparator",
+  "listSeparator",
+]);
 
 describe("中文纯净守卫：中文那半边不许留整句英文", () => {
   test("每句都有中文（纯分隔符的键除外）", () => {

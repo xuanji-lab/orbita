@@ -1012,6 +1012,10 @@ export type ComputerUseFailureCode =
   | "qemu-starting"
   | "qemu-start-failed"
   | "qemu-stop-failed"
+  | "qemu-vm-files-missing"
+  | "qemu-no-free-ports"
+  | "qemu-spawn-no-pid"
+  | "qemu-monitor-timeout"
   | "sandbox-not-running"
   | "sandbox-starting"
   | "sandbox-stopping"
@@ -1025,6 +1029,10 @@ export interface ComputerUseFailureParams {
   backend?: string;
   reason?: string;
   seconds?: number;
+  /** qemu-vm：缺失的镜像 / QEMU 产物路径（结构化事实，不是句子） */
+  missing?: string[];
+  /** qemu-vm：找空闲端口时的范围描述（如 `6200..6400`） */
+  range?: string;
   causeCode?: ComputerUseFailureCode;
   causeDetail?: string;
 }

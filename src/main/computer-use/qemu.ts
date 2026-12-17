@@ -23,6 +23,7 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   computerUseGuestCommands,
   sessionDesktopKey,
+  type ComputerUseFailure,
   type ComputerUseGuestCommand,
   type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
@@ -35,6 +36,7 @@ import {
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { cuTexts } from "./ui-language.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import {
   controllerFailure,
   sandboxNotRunningText,
@@ -49,6 +51,7 @@ import { VncPointer, type VncButton } from "./qemu-rfb.ts";
 import {
   bootQemuVm,
   pickFreePorts,
+  QemuVmError,
   qemuVmPaths,
   stopQemuVm,
   vmAlive,
@@ -234,13 +237,16 @@ export class QemuSandboxProvider implements SandboxProvider {
       });
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      console.warn(`[computer-use] L3 启动失败：${message}`);
+      const failure: ComputerUseFailure =
+        cause instanceof QemuVmError
+          ? cause.failure
+          : { code: "qemu-start-failed", detail: cause instanceof Error ? cause.message : String(cause) };
+      console.warn(`[computer-use] L3 启动失败：${computerUseFailureText(failure, cuTexts())}`);
       if (vm !== null) await (this.#hooks.stopVm ?? stopQemuVm)(vm).catch(() => undefined);
       this.#vm = null;
       this.#screen = null;
-      this.#setState({ state: "error", error: { code: "qemu-start-failed", detail: message }, backend: "qemu" });
-      return controllerFailure({ code: "qemu-start-failed", detail: message });
+      this.#setState({ state: "error", error: failure, backend: "qemu" });
+      return controllerFailure(failure);
     }
   }
 
@@ -258,10 +264,13 @@ export class QemuSandboxProvider implements SandboxProvider {
       this.#setState({ state: "off" });
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      console.warn(`[computer-use] L3 停止失败：${message}`);
-      this.#setState({ state: "error", error: { code: "qemu-stop-failed", detail: message }, backend: "qemu" });
-      return controllerFailure({ code: "qemu-stop-failed", detail: message });
+      const failure: ComputerUseFailure =
+        cause instanceof QemuVmError
+          ? cause.failure
+          : { code: "qemu-stop-failed", detail: cause instanceof Error ? cause.message : String(cause) };
+      console.warn(`[computer-use] L3 停止失败：${computerUseFailureText(failure, cuTexts())}`);
+      this.#setState({ state: "error", error: failure, backend: "qemu" });
+      return controllerFailure(failure);
     }
   }
 

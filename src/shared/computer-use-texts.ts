@@ -223,6 +223,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   emergencyRegisterFailed: string;
   /** 失败通用句后接 detail 的分隔符（zh `：` / en `: `） */
   failureDetailSeparator: string;
+  /** 列表拼接分隔符（zh `、` / en `, `） */
+  listSeparator: string;
   /** 租约被撤时填进「沙箱已经关闭（…）」里那个缘故（四种撤因 + 两种退出，index.ts 传入） */
   leaseReasonSessionStopped: string;
   leaseReasonSandboxStopped: string;
@@ -546,6 +548,7 @@ const ZH: ComputerUseBaseTexts = {
   emergencyNotWired: "急停没有接线（主进程未注册热键）",
   emergencyRegisterFailed: "急停快捷键注册失败（键位可能无效）",
   failureDetailSeparator: "：",
+  listSeparator: "、",
   leaseReasonSessionStopped: "会话已停止",
   leaseReasonSandboxStopped: "沙箱已停止",
   leaseReasonSandboxError: "沙箱出错",
@@ -920,6 +923,7 @@ const EN: ComputerUseBaseTexts = {
   emergencyNotWired: "Emergency stop is not wired up (the main process never registered the hotkey)",
   emergencyRegisterFailed: "Emergency-stop hotkey registration failed (the key combination may be invalid)",
   failureDetailSeparator: ": ",
+  listSeparator: ", ",
   leaseReasonSessionStopped: "the session was stopped",
   leaseReasonSandboxStopped: "stopped",
   leaseReasonSandboxError: "the sandbox reported an error",

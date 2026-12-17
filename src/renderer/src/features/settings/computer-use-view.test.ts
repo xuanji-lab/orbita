@@ -665,6 +665,29 @@ describe("设置页派生层：原因码按界面语言本地化", () => {
     }
   });
 
+  test("qemu-vm 结构化失败：zh/en 都列出缺件；zh 生成事实后切 en 仍输出英文且无 CJK", () => {
+    const textsZh = computerUseUiTexts("zh");
+    const textsEn = computerUseUiTexts("en");
+    const failure = {
+      code: "qemu-vm-files-missing" as const,
+      params: { missing: ["C:\\p3\\qemu-system-x86_64.exe", "C:\\p3\\desktop.qcow2", "C:\\p3\\vmlinuz-virt"] },
+    };
+    const zh = failureMessage(failure, "zh");
+    assert.equal(zh, textsZh.qemuVmFilesMissing([...failure.params.missing].join("、")));
+    for (const missing of failure.params.missing) assert.ok(zh.includes(missing), missing);
+    const en = failureMessage(failure, "en");
+    assert.equal(en, textsEn.qemuVmFilesMissing([...failure.params.missing].join(", ")));
+    for (const missing of failure.params.missing) assert.ok(en.includes(missing), missing);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+    assert.doesNotMatch(en, /、/, "en 列表不能用中文顿号");
+    // 同一份事实对象先按 zh 渲染再按 en 渲染：切换语言只重算，事实里没有旧语言句子
+    assert.match(en, /The L3 image or QEMU is incomplete/);
+    assert.equal(failureMessage({ code: "qemu-no-free-ports", params: { range: "6200..6400" } }, "zh"), textsZh.qemuNoFreePorts("6200..6400"));
+    assert.equal(failureMessage({ code: "qemu-no-free-ports", params: { range: "6200..6400" } }, "en"), textsEn.qemuNoFreePorts("6200..6400"));
+    assert.equal(failureMessage({ code: "qemu-spawn-no-pid" }, "en"), textsEn.qemuSpawnNoPid);
+    assert.equal(failureMessage({ code: "qemu-monitor-timeout" }, "en"), textsEn.qemuMonitorTimeout);
+  });
+
   test("开始/停止失败码：同 code 中英文都不为空且 en 无 CJK", () => {
     const samples = [
       { code: "dev-backend-refusal" as const },

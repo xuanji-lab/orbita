@@ -16,7 +16,10 @@ import {
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
-import type { ComputerUseStartOutcome, ComputerUseStopOutcome } from "./provider.ts";
+import { toPublicStartResult, type ComputerUseStartOutcome, type ComputerUseStopOutcome } from "./provider.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
 import { QemuSandboxProvider, QEMU_CAPABILITIES } from "./qemu.ts";
 import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
@@ -506,33 +509,65 @@ describe("provider 面（P3 的空位与能力声明）", () => {
     assert.equal(runtime.capabilities()?.sandboxFiles, true);
   });
 
-  it("QEMU：镜像不全时启动如实失败（带上缺哪个文件），不抛异常也不假装成功", async () => {
-    // 指到一个不存在的镜像目录：真的去 spawn 之前就该被 missingQemuVmFiles 拦住
-    const qemu = new QemuSandboxProvider({
-      paths: {
+  it("QEMU：镜像不全时启动如实失败，只回 params.missing（不带本地化整句）；切语言仍按新语言渲染", async () => {
+    resetComputerUseUiLanguageForTests();
+    setComputerUseUiLanguage("zh");
+    try {
+      const paths = {
         imageDir: "/nonexistent-orbita-p3",
         qemuDir: "/nonexistent-orbita-p3/qemu",
         qemu: "/nonexistent-orbita-p3/qemu/root/mingw64/bin/qemu-system-x86_64.exe",
         disk: "/nonexistent-orbita-p3/desktop.qcow2",
         kernel: "/nonexistent-orbita-p3/vmlinuz-virt",
         initrd: "/nonexistent-orbita-p3/initramfs-orbita.cpio.gz",
-      },
-    });
-    assert.deepEqual(qemu.status(), { state: "off" });
-    const started = await qemu.start();
-    assert.equal(started.ok, false);
-    // 错误要能照着做：点名缺的那个文件
-    assert.match(started.ok === false ? started.error : "", /desktop\.qcow2/);
-    assert.equal(qemu.status().state, "error");
-    // 没起来过（或起失败了）→ stop 是幂等的成功（语义是「让它别在跑」）
-    assert.deepEqual(await qemu.stop(), { ok: true });
-    assert.deepEqual(qemu.status(), { state: "off" });
-    // 能力按**实现**声明：Linux 侧没有 UIA / 没有按窗口截图 / 快照还没接
-    assert.equal(qemu.capabilities.uia, false);
-    assert.equal(qemu.capabilities.windows, false);
-    assert.equal(qemu.capabilities.snapshot, "none");
-    // 一台 VM 一块屏幕：租约是全局独占键（per-session 要等 VM 池）
-    assert.equal(qemu.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+      };
+      const qemu = new QemuSandboxProvider({ paths });
+      assert.deepEqual(qemu.status(), { state: "off" });
+      const started = await qemu.start();
+      assert.equal(started.ok, false);
+      if (started.ok) return;
+      // zh 下生成的事实：只有 code + params.missing，没有本地化整句 detail
+      assert.equal(started.code, "qemu-vm-files-missing");
+      assert.equal(started.detail, undefined, "detail 不能是 cuTexts 整句");
+      assert.deepEqual(started.params?.missing, [paths.qemu, paths.disk, paths.kernel, paths.initrd]);
+      // G auto-start 仍拿到原人话（不回归成只说「启动失败」）
+      assert.match(started.error, /L3 镜像或 QEMU 不全/);
+      assert.ok(started.error.includes("desktop.qcow2"));
+      const status = qemu.status();
+      assert.equal(status.state, "error");
+      if (status.state === "error") {
+        assert.equal(status.error.code, "qemu-vm-files-missing");
+        assert.equal(status.error.detail, undefined);
+        assert.deepEqual(status.error.params?.missing, started.params?.missing);
+      }
+      // IPC 公共结果剥掉内部 error
+      const publicResult = toPublicStartResult(started);
+      assert.equal("error" in publicResult, false);
+      assert.equal(publicResult.ok, false);
+      if (publicResult.ok) return;
+      // 先 zh 生成事实，再切 en：renderer 仍按 en 文案列出缺件
+      setComputerUseUiLanguage("en");
+      const enText = computerUseFailureText(publicResult, computerUseUiTexts("en"));
+      assert.match(enText, /The L3 image or QEMU is incomplete/);
+      for (const missing of [paths.qemu, paths.disk, paths.kernel, paths.initrd]) {
+        assert.ok(enText.includes(missing), missing);
+      }
+      assert.doesNotMatch(enText, /[\u4e00-\u9fff]/, "en 不能残留中文（含中文标点）");
+      assert.doesNotMatch(enText, /、/);
+      const zhText = computerUseFailureText(publicResult, computerUseUiTexts("zh"));
+      assert.match(zhText, /L3 镜像或 QEMU 不全/);
+      assert.ok(zhText.includes("desktop.qcow2"));
+      // 没起来过（或起失败了）→ stop 是幂等的成功（语义是「让它别在跑」）
+      assert.deepEqual(await qemu.stop(), { ok: true });
+      assert.deepEqual(qemu.status(), { state: "off" });
+      // 能力按**实现**声明：Linux 侧没有 UIA / 没有按窗口截图 / 快照还没接
+      assert.equal(qemu.capabilities.uia, false);
+      assert.equal(qemu.capabilities.windows, false);
+      assert.equal(qemu.capabilities.snapshot, "none");
+      assert.equal(qemu.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+    } finally {
+      resetComputerUseUiLanguageForTests();
+    }
   });
 
   it("选到 L3（qemu）时：先停掉正在跑的 WSB，再起 QEMU，runningBackend 报 qemu", async () => {

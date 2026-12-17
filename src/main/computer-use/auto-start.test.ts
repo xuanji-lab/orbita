@@ -13,7 +13,8 @@ import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../share
 import { createComputerUseDispatcher } from "./dispatch.ts";
 import type { ComputerUseLease } from "./lease.ts";
 import { applyComputerUseRequestWithAutoStart } from "./auto-start.ts";
-import type { ComputerUseStartOutcome } from "./provider.ts";
+import { controllerFailure, type ComputerUseStartOutcome } from "./provider.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
 
 const REQUEST: ComputerUseToolRequest = { action: "screenshot", maxWidth: 1280 };
 
@@ -87,6 +88,28 @@ describe("自动启沙箱接线", () => {
     const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
     assert.deepEqual(outcome, { ok: false, error: "VM 起不来" });
     assert.deepEqual(calls, ["consent", "start"], "启动失败不能伪造成成功、也不能下发");
+  });
+
+  it("qemu 缺件结构化失败：G auto-start 仍拿到原人话错误（不是只回 code），且不下发", async () => {
+    resetComputerUseUiLanguageForTests();
+    setComputerUseUiLanguage("zh");
+    try {
+      const failure = controllerFailure({
+        code: "qemu-vm-files-missing",
+        params: { missing: ["C:\\p3\\desktop.qcow2", "C:\\p3\\vmlinuz-virt"] },
+      });
+      assert.match(failure.error, /L3 镜像或 QEMU 不全/);
+      assert.ok(failure.error.includes("desktop.qcow2"));
+      const { deps, calls } = fakeDeps({
+        verdict: { ok: true },
+        ensureRunning: async () => failure,
+      });
+      const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
+      assert.deepEqual(outcome, { ok: false, error: failure.error });
+      assert.deepEqual(calls, ["consent", "start"], "启动失败不能下发动作");
+    } finally {
+      resetComputerUseUiLanguageForTests();
+    }
   });
 
   it("已取消（急停落下的取消位）：授权通过也不启动，交给 dispatch 回取消并留审计", async () => {
