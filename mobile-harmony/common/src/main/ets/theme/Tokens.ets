@@ -122,13 +122,13 @@ export class Metrics {
   //
   // 这里给的是 **24 网格的盒边长**，不是图形边长；lucide 图形在盒内约占 75%，
   // 具体比例随形状变化。手机视距 30cm，档位按角色取，不再用“盒边长=图形边长”的旧口径。
-  // 当前：sm 28（行内小记号）· base 32（列表行 / 错误条）· lg 36（大号顶栏动作）· xl 56（空态）。
-  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）不再缩小，手机与平板同档（见 `ui/Icon.ets`）
-  // 首页 / 大号记号的两档在 2026-12-17 真机反馈后各收两档：40→32、44→36。
+  // 当前：sm 28（行内小记号）· base 24（列表行 / 错误条）· lg 28（大号顶栏动作）· xl 56（空态）。
+  // 首页 / 大号记号经 2026-12-17 两轮反馈连续各收两档：base 40→32→24，lg 44→36→28。
+  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）不再缩小，手机与平板同档（见 `ui/Icon.ets`）。
   // 聊天输入台的 iconNav / iconTool / iconSend 是独立角色档，不随这里变化。
   static readonly iconSm: number = 28;
-  static readonly iconBase: number = 32;
-  static readonly iconLg: number = 36;
+  static readonly iconBase: number = 24;
+  static readonly iconLg: number = 28;
   static readonly iconXl: number = 56;
   // 方案 A（2026-12-17）：20/22/22 版仍反馈偏大，按用户要求再小两个号。
   // 顶栏导航与搜索 16，输入台上方工具条/书签 18，发送箭头 18；触控目标仍 44。
