@@ -2380,13 +2380,128 @@ export struct ChatScreen {
     .alignItems(HorizontalAlign.Start)
   }
 
+  /**
+   * 方案 A 的输入台工具条：附件 / 产物 / 分享从顶栏下沉到这里。
+   * 图标 18、标签 11px，整行 44 高；点击后仍在正文与输入台之间展开面板。
+   */
+  @Builder
+  toolStrip() {
+    Row({ space: Metrics.s1 }) {
+      if (this.canAttachments) {
+        Row({ space: Metrics.s1_5 }) {
+          Icon({
+            name: 'paperclip',
+            side: Metrics.iconTool,
+            color: this.panel === PANEL_ATTACHMENTS
+              ? paletteOf(this.dark).textPrimary
+              : paletteOf(this.dark).textSecondary,
+          })
+          Text(Copy.attachmentsTitle)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(this.panel === PANEL_ATTACHMENTS
+              ? paletteOf(this.dark).textPrimary
+              : paletteOf(this.dark).textSecondary)
+          if (this.attachments.length > 0) {
+            Text(String(this.attachments.length))
+              .fontFamily(MONO)
+              .fontSize(Metrics.fontSizeXs)
+              .fontColor(paletteOf(this.dark).textTertiary)
+          }
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .borderRadius(Metrics.radiusPill)
+        .backgroundColor(this.panel === PANEL_ATTACHMENTS
+          ? paletteOf(this.dark).bgMuted
+          : Color.Transparent)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.togglePanel(PANEL_ATTACHMENTS);
+        })
+        .accessibilityText(this.attachments.length > 0
+          ? `${Copy.attachmentsTitle} ${this.attachments.length}`
+          : Copy.attachmentsTitle)
+      }
+
+      if (this.canArtifacts) {
+        Row({ space: Metrics.s1_5 }) {
+          Icon({
+            name: 'folder',
+            side: Metrics.iconTool,
+            color: this.panel === PANEL_ARTIFACTS
+              ? paletteOf(this.dark).textPrimary
+              : paletteOf(this.dark).textSecondary,
+          })
+          Text(Copy.artifactsTitle)
+            .fontSize(Metrics.fontSizeXs)
+            .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+            .fontColor(this.panel === PANEL_ARTIFACTS
+              ? paletteOf(this.dark).textPrimary
+              : paletteOf(this.dark).textSecondary)
+          if (this.artifacts.length > 0) {
+            Text(String(this.artifacts.length))
+              .fontFamily(MONO)
+              .fontSize(Metrics.fontSizeXs)
+              .fontColor(paletteOf(this.dark).textTertiary)
+          }
+        }
+        .height(TOUCH)
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .borderRadius(Metrics.radiusPill)
+        .backgroundColor(this.panel === PANEL_ARTIFACTS
+          ? paletteOf(this.dark).bgMuted
+          : Color.Transparent)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.togglePanel(PANEL_ARTIFACTS);
+        })
+        .accessibilityText(this.artifacts.length > 0
+          ? `${Copy.artifactsTitle} ${this.artifacts.length}`
+          : Copy.artifactsTitle)
+      }
+
+      Row({ space: Metrics.s1_5 }) {
+        Icon({
+          name: 'share-2',
+          side: Metrics.iconTool,
+          color: this.exportable()
+            ? paletteOf(this.dark).textSecondary
+            : paletteOf(this.dark).textTertiary,
+        })
+        Text(Copy.share)
+          .fontSize(Metrics.fontSizeXs)
+          .lineHeight(lineHeight(Metrics.fontSizeXs, 'ui'))
+          .fontColor(this.exportable()
+            ? paletteOf(this.dark).textSecondary
+            : paletteOf(this.dark).textTertiary)
+      }
+      .height(TOUCH)
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
+      .borderRadius(Metrics.radiusPill)
+      .backgroundColor(this.panel === PANEL_SHARE
+        ? paletteOf(this.dark).bgMuted
+        : Color.Transparent)
+      .alignItems(VerticalAlign.Center)
+      .enabled(this.exportable())
+      .onClick(() => {
+        this.togglePanel(PANEL_SHARE);
+      })
+      .accessibilityText(Copy.share)
+    }
+    .width('100%')
+    .height(TOUCH)
+    .padding({ left: Metrics.s1, right: Metrics.s1 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   build() {
     Stack() {
       Column() {
       // 顶栏
       Row({ space: Metrics.s2 }) {
         Row() {
-          Icon({ name: 'chevron-left', side: Metrics.iconLg, color: paletteOf(this.dark).textSecondary })
+          Icon({ name: 'chevron-left', side: Metrics.iconNav, color: paletteOf(this.dark).textSecondary })
         }
         .width(TOUCH)
         .height(TOUCH)
@@ -2464,91 +2579,11 @@ export struct ChatScreen {
         .alignItems(HorizontalAlign.Start)
         .justifyContent(FlexAlign.Center)
 
-        // 产物：只在这台电脑支持时出现，带当前会话的产物数；点开在输入台上方展开面板
-        if (this.canArtifacts) {
-          Row({ space: Metrics.s0_5 }) {
-            Icon({
-              name: 'folder',
-              side: Metrics.iconLg,
-              color: this.panel === PANEL_ARTIFACTS
-                ? paletteOf(this.dark).textPrimary
-                : paletteOf(this.dark).textSecondary,
-            })
-            if (this.artifacts.length > 0 || (!this.artifactsLoading && this.artifactsProblem === '')) {
-              Text(String(this.artifacts.length))
-                .fontFamily(MONO)
-                .fontSize(Metrics.fontSizeXs)
-                .fontColor(paletteOf(this.dark).textTertiary)
-            }
-          }
-          .height(TOUCH)
-          .constraintSize({ minWidth: TOUCH })
-          .padding({ left: Metrics.s1, right: Metrics.s1 })
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .borderRadius(Metrics.radiusPill)
-          .onClick(() => {
-            this.togglePanel(PANEL_ARTIFACTS);
-          })
-          .accessibilityText(this.artifacts.length > 0
-            ? `${Copy.artifactsTitle} ${this.artifacts.length}`
-            : Copy.artifactsTitle)
-        }
-
-        // 附件：只在这台电脑支持时出现，带当前会话的附件数；点开在输入台上方展开面板
-        if (this.canAttachments) {
-          Row({ space: Metrics.s0_5 }) {
-            Icon({
-              name: 'paperclip',
-              side: Metrics.iconLg,
-              color: this.panel === PANEL_ATTACHMENTS
-                ? paletteOf(this.dark).textPrimary
-                : paletteOf(this.dark).textSecondary,
-            })
-            if (this.attachments.length > 0 || (!this.attachmentsLoading && this.attachmentsProblem === '')) {
-              Text(String(this.attachments.length))
-                .fontFamily(MONO)
-                .fontSize(Metrics.fontSizeXs)
-                .fontColor(paletteOf(this.dark).textTertiary)
-            }
-          }
-          .height(TOUCH)
-          .constraintSize({ minWidth: TOUCH })
-          .padding({ left: Metrics.s1, right: Metrics.s1 })
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .borderRadius(Metrics.radiusPill)
-          .onClick(() => {
-            this.togglePanel(PANEL_ATTACHMENTS);
-          })
-          .accessibilityText(this.attachments.length > 0
-            ? `${Copy.attachmentsTitle} ${this.attachments.length}`
-            : Copy.attachmentsTitle)
-        }
-
-        // 分享 / 导出：只针对当前已加载的这一段（面板里写明范围）
-        Row() {
-          Icon({
-            name: 'share-2',
-            side: Metrics.iconLg,
-            color: this.exportable() ? paletteOf(this.dark).textSecondary : paletteOf(this.dark).textTertiary,
-          })
-        }
-        .width(TOUCH)
-        .height(TOUCH)
-        .justifyContent(FlexAlign.Center)
-        .borderRadius(Metrics.radiusPill)
-        .enabled(this.exportable())
-        .onClick(() => {
-          this.togglePanel(PANEL_SHARE);
-        })
-        .accessibilityText(Copy.share)
-
         // 会话内查找：顶栏一颗放大镜（没载入消息 / 还在读时不可点）
         Row() {
           Icon({
             name: 'search',
-            side: Metrics.iconLg,
+            side: Metrics.iconNav,
             color: this.entries.length > 0 && !this.loading && !this.failed
               ? paletteOf(this.dark).textSecondary
               : paletteOf(this.dark).textTertiary,
@@ -2569,7 +2604,7 @@ export struct ChatScreen {
           Row() {
             Icon({
               name: 'circle-stop',
-              side: Metrics.iconLg,
+              side: Metrics.iconNav,
               color: this.stale() ? paletteOf(this.dark).textTertiary : paletteOf(this.dark).danger,
             })
           }
@@ -3019,12 +3054,14 @@ export struct ChatScreen {
               .padding({ right: Metrics.s1 })
           }
 
+          this.toolStrip()
+
           Row({ space: Metrics.s1 }) {
             // 输入框左侧的书签：打开提示词收藏（再点一次收起）
             Row() {
               Icon({
                 name: 'bookmark',
-                side: Metrics.iconBase,
+                side: Metrics.iconTool,
                 color: this.panel === PANEL_PROMPTS
                   ? paletteOf(this.dark).textPrimary
                   : paletteOf(this.dark).textTertiary,
@@ -3062,7 +3099,7 @@ export struct ChatScreen {
             Row() {
               Icon({
                 name: 'arrow-up',
-                side: Metrics.iconLg,
+                side: Metrics.iconSend,
                 color: this.sendable() ? paletteOf(this.dark).accentFg : paletteOf(this.dark).textTertiary,
               })
             }

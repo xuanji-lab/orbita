@@ -120,15 +120,24 @@ export class Metrics {
   // sm 行内小记号（折叠箭头、计数旁的小标）· base 列表行图标 / 错误条
   // lg 顶栏动作（返回、停止、搜索折叠态、发送）· xl 空态大记号
   //
-  // 这里给的是 **24 网格的边长**，不是图形边长：lucide 的图形在 24×24 里只占约 75%
-  // （四周留 2–3 单位内边距）。所以 20 的图标看起来只有 15。手机视距 30cm，图形
-  // 小于 16vp 就显小、小于 14vp 就发虚；档位按「图形边长 ≈ 目标」反算：
-  // sm 18 → 图形 ~13.5 · base 22 → ~16.5 · lg 24 → ~18 · xl 32 → ~24
-  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）上 `ui/Icon.ets` 会统一缩到 0.8×，这里的档位只按手机定
+  // 这里给的是 **24 网格的盒边长**，不是图形边长；lucide 图形在盒内约占 75%，
+  // 具体比例随形状变化。手机视距 30cm，档位按角色取，不再用“盒边长=图形边长”的旧口径。
+  // 当前：sm 28（行内小记号）· base 24（列表行 / 错误条）· lg 28（大号顶栏动作）· xl 56（空态）。
+  // 首页 / 大号记号经 2026-12-17 两轮反馈连续各收两档：base 40→32→24，lg 44→36→28。
+  // 宽屏（窗口 ≥ 840vp 的平板 / 2in1）不再缩小，手机与平板同档（见 `ui/Icon.ets`）。
+  // 聊天输入台的 iconNav / iconTool / iconSend 是独立角色档，不随这里变化。
   static readonly iconSm: number = 28;
-  static readonly iconBase: number = 40;
-  static readonly iconLg: number = 44;
+  /** 折叠行 / 行内 affordance（时钟、搜索入口、收起箭头）：比 iconSm 再小一档。 */
+  static readonly iconInline: number = 18;
+  static readonly iconBase: number = 24;
+  static readonly iconLg: number = 28;
   static readonly iconXl: number = 56;
+  // 方案 A（2026-12-17）：20/22/22 版仍反馈偏大，按用户要求再小两个号。
+  // 顶栏导航与搜索 16，输入台上方工具条/书签 18，发送箭头 18；触控目标仍 44。
+  // Path 已按 vp×密度正确绘制，这里只调视觉档位；16/18 已接近电脑端 16/14 的字形比例。
+  static readonly iconNav: number = 16;
+  static readonly iconTool: number = 18;
+  static readonly iconSend: number = 18;
 
   // 行高倍数（按字号相乘取整）
   static readonly lineHeightTight: number = 1.4;

@@ -1,103 +1,149 @@
 /**
  * lucide 单色线图标（与桌面同一份 lucide-static@1.33.0，元素表由 `scripts/gen-icons.mjs` 生成）。
  *
- * 画法：一张 24×24 的坐标系（SVG viewBox 原样），用 `Shape.viewPort` 映射到 `side` 的盒子上——
- * **布局尺寸 = 视觉尺寸 = 实际边长**（手机上是 `side`，宽屏上是 0.8×`side`，见下）。
- * 这一点很关键：早先的写法是「24 盒 + scale(side/24)」，
- * scale 只改视觉不改布局，lucide 的图形又只画在 24 网格的左上角一块，于是缩得越大、
- * 图越被推向左上（实测偏移 ≈ 0.36 × side），行里看起来就是「偏上、不居中」。
+ * 这里不再用「24 盒 + 父 Stack.scale」画图标：ArkUI 的 Path 在真机/模拟器上不会按父
+ * Stack 的 scale 放大 commands，布局盒虽然是 32vp，字形仍只有约 30 物理 px（2026-12-15
+ * 双端验收实测）。改为在生成 commands 时直接把 24 坐标缩放到 `side(vp) × density`，
+ * Path 的布局盒仍是 side vp；这样字形、布局和触控目标三者在手机与平板上才真正一致。
  *
- * 显示列表里一个图标有多个图元（圆 + 手柄），但 `Shape` 只接受静态子节点（不能用 ForEach），
- * 所以生成器在构建期就把每个图标合并成**一条 path**，这里只画一条 `Path`。
- *
- * 描边按 `side` 反算：Path 在 24 坐标系里，外层再缩放 `side / 24`，所以要让最终视觉线宽
- * 固定为 1.5vp，24 坐标系里的值必须是 `1.5 × 24 / side`。手机与平板因此同一粗细，
- * 不会因为图标档位不同而出现「大图标更粗」。显式传 `strokeWidth` 可覆盖。
- *
- * 宽屏降档：平板 / 2in1 / 平板分屏（窗口宽 ≥ 840vp，即 `shell/Breakpoint.ets` 的 lg 及以上）上，
- * 图标缩到 0.8×（28→22、40→32、44→35、56→45）——同一档位在平板视距下发抢。手机宽度下原值不动。
- * 窗口宽度从 AppStorage 取（键 = `WINDOW_WIDTH_KEY`，唯一写入方是 `pages/Index.ets` 的
- * `WindowSizeWatcher`），`@StorageProp` 单向同步：窗口变宽 / 变窄 / 旋转 / 分屏都触发重绘重算，
- * Icon 自己不写回、也不自己去调 display、不自己挂窗口监听。16 个调用点因此一行不用改。
- *
- * 描边色由调用方给 token 色（`paletteOf(dark).xxx`），不在这里取默认主题色。
- *
- * 设计系统禁用 emoji / Unicode 字形当图标，界面里的记号一律走这里。
+ * 描边按最终 vp 给：默认 1.5vp；显式 strokeWidth 仍保留「24 坐标系里的值」语义，
+ * 换算成最终物理像素。图标缓存按 name + side + density，避免每次重绘都解析路径。
  */
+import { display } from '@kit.ArkUI';
 import { iconPath } from './Icons.gen';
 import { LIGHT } from 'common';
 import { breakpointOf, isSplitBreakpoint } from '../shell/Breakpoint';
 
-/** 宽屏（lg 及以上）上的降档比例 */
-const WIDE_SCALE: number = 0.8;
-/** 设计系统规定的最终视觉线宽（vp）；Path 的 24 坐标系会随外盒缩放 */
+/** 宽屏（lg 及以上）上的缩放比例。手机与平板同档，不再缩到 0.8。 */
+const WIDE_SCALE: number = 1.0;
+/** 设计系统规定的最终视觉线宽（vp）。 */
 const TARGET_STROKE_VP: number = 1.5;
+/** Lucide / SVG 的 viewBox 边长。 */
 const ICON_COORD: number = 24;
+/** 已经按尺寸与密度展开的路径；图标集合是静态的，缓存后不会无限增长。 */
+const PATH_CACHE: Map<string, string> = new Map<string, string>();
+
+/** SVG path 命令的参数个数；生成器已经把隐式重复展开成显式命令。 */
+function commandArity(cmd: string): number {
+  switch (cmd.toUpperCase()) {
+    case 'M':
+    case 'L':
+    case 'T':
+      return 2;
+    case 'H':
+    case 'V':
+      return 1;
+    case 'C':
+      return 6;
+    case 'S':
+    case 'Q':
+      return 4;
+    case 'A':
+      return 7;
+    case 'Z':
+      return 0;
+    default:
+      return -1;
+  }
+}
+
+/** 数字去掉浮点尾巴；路径坐标不需要超过 4 位小数。 */
+function scaledNumber(raw: string, scale: number): string {
+  const value: number = Number(raw);
+  if (!Number.isFinite(value)) return raw;
+  const scaled: number = value * scale;
+  return Number.isInteger(scaled) ? String(scaled) : String(Number(scaled.toFixed(4)));
+}
+
+/**
+ * 把 24 坐标的 Lucide path 展开到最终物理像素。
+ * Arc 的 rotation / large-arc / sweep 三个参数不是坐标，保持原值；其余坐标与半径都乘 scale。
+ */
+function scaledPath(name: string, sideVp: number, density: number): string {
+  const source: string = iconPath(name);
+  if (sideVp <= 0 || density <= 0) return source;
+  const key: string = `${name}|${sideVp}|${density}`;
+  const cached: string | undefined = PATH_CACHE.get(key);
+  if (cached !== undefined) return cached;
+
+  const scale: number = sideVp * density / ICON_COORD;
+  const tokens: string[] = source.match(/[a-zA-Z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) ?? [];
+  const out: string[] = [];
+  let i: number = 0;
+  while (i < tokens.length) {
+    const cmd: string = tokens[i] ?? '';
+    i += 1;
+    const arity: number = commandArity(cmd);
+    if (arity < 0) break;
+    out.push(cmd);
+    if (arity === 0) continue;
+
+    const args: string[] = tokens.slice(i, i + arity);
+    i += arity;
+    const arc: boolean = cmd.toUpperCase() === 'A';
+    for (let j: number = 0; j < arity; j += 1) {
+      const raw: string = args[j] ?? '0';
+      const coordinate: boolean = !arc || j === 0 || j === 1 || j >= 5;
+      out.push(coordinate ? scaledNumber(raw, scale) : raw);
+    }
+  }
+  const result: string = out.join(' ');
+  PATH_CACHE.set(key, result);
+  return result;
+}
 
 @Component
 export struct Icon {
   /** 图标名（见 Icons.gen.ets 的 iconPath） */
   @Prop name: string = '';
-  /** 边长（vp）：手机上的布局与视觉都是这个值；宽屏上乘 0.8 */
+  /** 边长（vp）：手机与平板同档。 */
   @Prop side: number = 24;
   /** 描边色；空串 = 一级墨（只在没传色时兜底） */
   @Prop color: string = '';
-  /** 描边粗细（24 坐标系里的值，随 side 缩放）；0 = 按 side 自动取，显式传值表示强调 */
+  /** 24 坐标系里的描边粗细；0 = 最终 1.5vp，显式传值按比例换算。 */
   @Prop strokeWidth: number = 0;
-  /**
-   * 当前窗口内容宽度（vp）。键与 `shell/Breakpoint.ets` 的 `WINDOW_WIDTH_KEY` 一致
-   * （装饰器参数只能是字面量，引用不了常量）；写入方只有 `pages/Index.ets` 一处。
-   * 0 = 还没量到 / 拿不到窗口 → 断点落 xs，不降档（与旧行为一致）。
-   */
+  /** 当前窗口内容宽度（vp），键与 shell/Breakpoint.ets 一致。 */
   @StorageProp('windowWidthVp') windowWidthVp: number = 0;
 
-  /**
-   * 实际边长：宽屏（lg 及以上）降一档到 0.8×，手机保持调用方给的原值。
-   * 取整到整数 vp——半像素会让描边发虚。
-   */
   private realSide(): number {
-    if (!isSplitBreakpoint(breakpointOf(this.windowWidthVp))) {
-      return this.side;
-    }
+    if (!isSplitBreakpoint(breakpointOf(this.windowWidthVp))) return this.side;
     return Math.round(this.side * WIDE_SCALE);
   }
 
-  /** 按最终边长反算 24 坐标系里的描边，让缩放后所有档位都是 1.5vp */
-  private pen(): number {
-    if (this.strokeWidth > 0) {
-      return this.strokeWidth;
+  private density(): number {
+    try {
+      return display.getDefaultDisplaySync().densityPixels;
+    } catch {
+      return 1;
     }
-    const side: number = this.realSide();
-    return side > 0 ? TARGET_STROKE_VP * ICON_COORD / side : TARGET_STROKE_VP;
   }
 
-  private ink(): string {
-    // 调用方一律给 token 色；这里只是兜底（浅色一级墨），不放裸 hex
-    return this.color !== '' ? this.color : LIGHT.textPrimary;
+  /** Path 的 strokeWidth 单位是 vp；默认 1.5vp，显式值保留 24 坐标语义。 */
+  private pen(): number {
+    const side: number = this.realSide();
+    if (side <= 0) return TARGET_STROKE_VP;
+    if (this.strokeWidth > 0) return this.strokeWidth * side / ICON_COORD;
+    return TARGET_STROKE_VP;
   }
 
   build() {
-    // 三层：外盒 = 实际边长（布局尺寸=视觉尺寸，行高与对齐都按它算）；
-    // 中层的 24×24 是 SVG 坐标系，居中放在外盒里再按 实际边长/24 缩放——
-    // scale 绕自身中心放大，内外同心，所以图形正中外盒。
-    // 注意：Shape 的 viewPort 只改坐标视口、不做缩放（图形会画在盒子左上角），别用它。
-    // 实际边长 = 手机上的 side / 宽屏上的 0.8×side（见 realSide），调用点不用知道这件事。
     Stack() {
-      Stack() {
-        Path()
-          .commands(iconPath(this.name))
-          .fill(Color.Transparent)
-          .stroke(this.ink())
-          .strokeWidth(this.pen())
-          .strokeLineCap(LineCapStyle.Round)
-          .strokeLineJoin(LineJoinStyle.Round)
-      }
-      .width(24)
-      .height(24)
-      .scale({ x: this.realSide() / 24, y: this.realSide() / 24 })
+      Path()
+        .commands(scaledPath(this.name, this.realSide(), this.density()))
+        .width(this.realSide())
+        .height(this.realSide())
+        .fill(Color.Transparent)
+        .stroke(this.ink())
+        .strokeWidth(this.pen())
+        .strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
     }
     .width(this.realSide())
     .height(this.realSide())
     .alignContent(Alignment.Center)
+  }
+
+  private ink(): string {
+    return this.color !== '' ? this.color : LIGHT.textPrimary;
   }
 }
