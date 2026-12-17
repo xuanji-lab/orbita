@@ -23,7 +23,7 @@ import type {
 } from "@shared/browser";
 import type { Workspace } from "@shared/workspace";
 import type { DoubaoVoiceConfig, ElevenlabsVoiceConfig, StepfunVoiceConfig, VoiceFailure, DictationProvider, DictationSelection } from "@shared/voice";
-import type { ComputerUseBackendChoice, ComputerUseLeaseStatus, ComputerUseProbeResult, EmergencyStopStatus, SandboxStatus, WslState } from "@shared/computer-use";
+import type { ComputerUseBackendChoice, ComputerUseFailure, ComputerUseLeaseStatus, ComputerUseProbeResult, EmergencyStopStatus, SandboxStatus, WslState } from "@shared/computer-use";
 import { COMPUTER_USE_BROWSER_CHOICES, computerUseBackendChoices, type ComputerUseBrowser } from "@shared/computer-use";
 import type { ComputerUsePlatformSupport } from "@shared/computer-use-platform";
 import { playSpeech } from "../voice/speech-playback.ts";
@@ -51,6 +51,9 @@ import {
   idleTimeoutOptions,
   idleTimeoutPatch,
   computerUsePage,
+  emergencyErrorMessage,
+  failureMessage,
+  isolationReasonMessage,
   probeBlocksStart,
   probeVisual,
   sandboxControl,
@@ -2112,11 +2115,12 @@ function ComputerUseView(props: {
   sessionId: string | null;
 }) {
   const t = useT();
+  const locale = useLocale();
   const [status, setStatus] = useState<SandboxStatus>({ state: "off" });
   /** 在途的那次点击。只压自己那颗按钮：starting 的 60 秒里 stop 必须随时可点（取消启动） */
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
-  /** 这次 start / stop 调用的失败原话。与状态机的 error 是两个来源：这个是主进程的 return 值 */
-  const [actionError, setActionError] = useState<string | null>(null);
+  /** 这次 start / stop 调用的结构化失败（code + 事实）；文案按当前界面语言现算 */
+  const [actionError, setActionError] = useState<ComputerUseFailure | null>(null);
   /** 最近一次探测结果。提升到这里：「启动」要不要置灰看它（平台不对时主进程也会拒） */
   const [probeResult, setProbeResult] = useState<ComputerUseProbeResult | null>(null);
   /** 桌面现在归谁（租约）；null = 空闲。每秒拉一次——「已 X 分 Y 秒」要跟着走 */
@@ -2260,7 +2264,12 @@ function ComputerUseView(props: {
   /** 错误行：在途调用的失败原话优先（更新），其次是状态机停在 error 时的 message。
       用户中途「关闭」取消启动时主进程回「启动已取消」——如实显示，它解释了为什么
       沙箱回到了未启动；下一次动作即清掉。 */
-  const errorLine = actionError ?? (status.state === "error" ? status.message : null);
+  const errorLine =
+    actionError !== null
+      ? failureMessage(actionError, locale)
+      : status.state === "error"
+        ? failureMessage(status.error, locale)
+        : null;
   /**
    * 关闭中的常驻说明（2026-11-13）：收尾不是瞬时的（guest 自己关机 + VM 退，真机 19 秒起步；
    * 刚起就关还要等沙箱登入），以前这段时间什么字也没有，用户以为是卡住了、反复点。
@@ -2277,9 +2286,9 @@ function ComputerUseView(props: {
     const call = action === "start" ? api.computerUse.start() : api.computerUse.stop();
     void call
       .then((result) => {
-        if (!result.ok) setActionError(result.error);
+        if (!result.ok) setActionError(result);
       })
-      .catch((cause: unknown) => setActionError(cause instanceof Error ? cause.message : String(cause)))
+      .catch(() => setActionError({ code: action === "start" ? "start-failed" : "unknown" }))
       .finally(() => {
         setPending(null);
         // 回执只说这次调用本身；最新状态以 status() 为准（事件可能晚到——兜底轮询也会接住）
@@ -2531,8 +2540,7 @@ function GuardGroup() {
   const locale = useLocale();
   const [state, setState] = useState<EmergencyStopStatus | null>(null);
   const [failed, setFailed] = useState(false);
-  // 运行期切语言：主进程 status() 每次按当前语言拼冲突句，这里跟着界面语言重取一次
-  // （不需要重启；H5 窄修的 renderer 半边）。
+  // 主进程只回原因码 + 事实（H5 阶段 1）；切语言时由 renderer 按 locale 重算文案，不重取。
   useEffect(() => {
     let alive = true;
     setFailed(false);
@@ -2547,7 +2555,7 @@ function GuardGroup() {
     return () => {
       alive = false;
     };
-  }, [locale]);
+  }, []);
 
   /**
    * 热键那句话放进**左列**的 note（名字下面），不放控件列。
@@ -2564,7 +2572,7 @@ function GuardGroup() {
         ? state.accelerator === state.preferred
           ? t.computerUse.emergencyRegistered
           : t.computerUse.emergencyFallback(state.preferred, state.accelerator)
-        : t.computerUse.emergencyUnavailable(state.error ?? "");
+        : emergencyErrorMessage(state.error ?? { code: "not-wired" }, locale);
 
   return (
     <SettingGroup label={t.computerUse.emergencyGroup}>
@@ -2636,9 +2644,8 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
 
   /**
    * 首次打开这一页自动跑一次预检（P0-4）：资源预检与「已用时」要在用户还没点按钮时就能看见。
-   * 语言切换时也按新语言重新取一次——MXC 探测原因 / guidance 是主进程按当前语言拼的，
-   * 旧结果里那句外层文案不能停在旧语言上（OS 自带错误原文保持原样）。失败按「检测没跑成」显示；
-   * 用户仍可点「检测能力」重试。
+   * 探测结果只带原因码，切语言时由 renderer 按 locale 重算文案，不需要重新探测。
+   * 失败按「检测没跑成」显示；用户仍可点「检测能力」重试。
    */
   useEffect(() => {
     let alive = true;
@@ -2659,11 +2666,11 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
     return () => {
       alive = false;
     };
-    // 只在挂载与界面语言变化时重取：props.onResult 是 setState，其余重渲染不该重跑探针
+    // 只挂载时跑一次：props.onResult 是 setState，语言切换不重取主进程结果
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locale]);
+  }, []);
 
-  const visual = props.result === null ? null : probeVisual(props.result);
+  const visual = props.result === null ? null : probeVisual(props.result, locale);
   const note =
     probing ? (
       <span className="set-row-hint">
@@ -2735,7 +2742,12 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
                 )}
               </span>
             ) : (
-              <span className="set-row-hint">{props.result.isolationSession.reason}</span>
+              <span className="set-row-hint">
+                {isolationReasonMessage(
+                  props.result.isolationSession.reason ?? { code: "isolation-unavailable" },
+                  locale,
+                )}
+              </span>
             )
           }
         >
@@ -2769,6 +2781,7 @@ function ProbeGroup(props: { result: ComputerUseProbeResult | null; onResult: (r
  */
 function LookGroup(props: { canScreenshot: boolean; running: boolean }) {
   const t = useT();
+  const locale = useLocale();
   const [shot, setShot] = useState<ShotView>({ kind: "idle" });
 
   useEffect(() => {
@@ -2782,7 +2795,10 @@ function LookGroup(props: { canScreenshot: boolean; running: boolean }) {
       .screenshot()
       .then((result) => setShot(shotFromResult(result)))
       .catch((cause: unknown) =>
-        setShot({ kind: "failed", message: cause instanceof Error ? cause.message : String(cause) }),
+        setShot({
+          kind: "failed",
+          failure: { code: "screenshot-failed", detail: cause instanceof Error ? cause.message : String(cause) },
+        }),
       );
   };
 
@@ -2794,7 +2810,7 @@ function LookGroup(props: { canScreenshot: boolean; running: boolean }) {
         note={
           shot.kind === "failed" ? (
             <span role="alert" className="set-row-error">
-              {shot.message}
+              {failureMessage(shot.failure, locale)}
             </span>
           ) : props.running ? undefined : (
             <span className="set-row-hint">{t.computerUse.shotNeedsRunning}</span>

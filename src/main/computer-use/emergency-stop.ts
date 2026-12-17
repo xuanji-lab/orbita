@@ -26,7 +26,7 @@
  * 的话用户以为自己有保护，其实没有。
  */
 
-import { cuTexts } from "./ui-language.ts";
+import type { EmergencyStopError } from "../../shared/computer-use.ts";
 
 /**
  * 候选键位，按顺序尝试。选型原则：**三条都是「三个修饰键 + 一个不常用的键」**——
@@ -56,8 +56,8 @@ export interface EmergencyStopStatus {
   preferred: string;
   /** 注册成功 = 这个热键真的能救命；false 时设置页必须如实说「全都不可用」 */
   registered: boolean;
-  /** 注册失败的原因（给用户看的一句话）；成功时为 null */
-  error: string | null;
+  /** 注册失败的原因码（renderer 组句；OS 原文只作 detail/日志）；成功时为 null */
+  error: EmergencyStopError | null;
 }
 
 export interface EmergencyStopDeps {
@@ -100,8 +100,8 @@ export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopContr
   }
 
   return {
-    // 文案**每次现取**（H5 窄修）：运行期切语言后，已经失败的冲突句不必重启就跟上界面语言。
-    // OS 抛出的原文仍按原样保留（它不属于我们的文案面），外层句子由界面按当前语言包。
+    // 只回原因码 + 事实（H5 阶段 1）：OS 原文只作 detail/日志，文案由 renderer 按当前语言组装，
+    // 切语言时不需要重新向主进程取。
     status: () => ({
       accelerator: active ?? EMERGENCY_STOP_ACCELERATOR,
       preferred: EMERGENCY_STOP_ACCELERATOR,
@@ -110,8 +110,8 @@ export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopContr
         active !== null
           ? null
           : thrownError !== null
-            ? thrownError
-            : cuTexts().emergencyHotkeyTaken(attempts.join(" / ")),
+            ? { code: "register-threw", detail: thrownError, attempts: [...attempts] }
+            : { code: "hotkey-taken", attempts: [...attempts] },
     }),
     dispose: () => {
       if (active === null) return;

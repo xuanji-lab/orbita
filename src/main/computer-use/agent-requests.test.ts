@@ -316,9 +316,9 @@ describe("applyComputerUseRequest", () => {
   });
 
   test("screenshot：沙箱没在跑的错误原话带出（工具层负责翻给模型）", async () => {
-    const { guest } = fakeGuest({ shot: { ok: false, error: "沙箱没有在运行（当前状态：off）" } });
+    const { guest } = fakeGuest({ shot: { ok: false, code: "sandbox-not-running" } });
     const outcome = await run(guest, { action: "screenshot" });
-    assert.deepEqual(outcome, { ok: false, error: "沙箱没有在运行（当前状态：off）" });
+    assert.deepEqual(outcome, { ok: false, error: EN_TEXTS.sandboxNotRunningHint });
   });
 
   test("click：button 缺省 left、double 缺省 false，坐标原样下发（换算在工具层）", async () => {

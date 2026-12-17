@@ -5,7 +5,7 @@ import {
   featureStateFromExe,
   parseHypervisorPresent,
   parseRegEditionId,
-  platformGuidance,
+  platformGuidanceCode,
   probe,
   windowsSandboxExePath,
   windowsWslExePath,
@@ -13,6 +13,21 @@ import {
   type RunCommand,
 } from "./capability.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import type { ComputerUseProbeResult } from "../../shared/computer-use.ts";
+import {
+  computerUseFailureText,
+  computerUseProbeGuidanceLines,
+} from "../../shared/computer-use-failure-texts.ts";
+
+function guidanceText(result: { guidance: ComputerUseProbeResult["guidance"] }, language: "zh" | "en" = "zh"): string {
+  return computerUseProbeGuidanceLines(result.guidance ?? [], computerUseUiTexts(language)).join("\n");
+}
+
+function reasonText(result: { isolationSession: { reason: Parameters<typeof computerUseFailureText>[0] | null } }, language: "zh" | "en" = "zh"): string {
+  const reason = result.isolationSession.reason;
+  return reason === null ? "" : computerUseFailureText(reason, computerUseUiTexts(language));
+}
 
 /** 模拟 reg query 的真实输出形状 */
 const REG_PRO = `
@@ -98,21 +113,19 @@ describe("能力探测解析", () => {
     assert.equal(parseHypervisorPresent("1"), "unknown");
   });
 
-  test("platformGuidance：macOS 给浏览器档的出路（真话：browser_* 可用，sandbox_* 没有——所有隔离后端都建在 Windows 宿主上）", () => {
-    const mac = platformGuidance("darwin");
+  test("platformGuidanceCode + 文案表：macOS 给浏览器档的出路（真话：browser_* 可用，sandbox_* 没有）", () => {
+    const macCode = platformGuidanceCode("darwin");
+    assert.equal(macCode, "platform-darwin");
+    const mac = computerUseProbeGuidanceLines([{ code: macCode }], computerUseUiTexts("zh")).join(String.fromCharCode(10));
     assert.ok(mac.includes("macOS"), mac);
-    // 「不是没实现，是平台不提供」这层意思必须说出来，否则 macOS 用户会一直等
     assert.ok(mac.includes("不是 Orbita 还没做"), mac);
     assert.ok(mac.includes("browser_navigate"), mac);
-    // 不能说「要等 L3」：L3 已经做了，只是同样只在 Windows 上（2026-11-27）
     assert.ok(!mac.includes("路线图"), mac);
     assert.ok(!mac.includes("要等"), mac);
     assert.ok(mac.includes("Windows 宿主"), mac);
-    // 不能把 sandbox_* 说成 macOS 能用：它每条命令都走 Windows 沙箱里的 guest 桥
     assert.ok(!mac.includes("sandbox_* 可用"), mac);
-    // Linux 等其它平台：短一句，同样说明只在 Windows 上提供
-    const linux = platformGuidance("linux");
-    assert.ok(linux.includes("只在 Windows"), linux);
+    const other = computerUseProbeGuidanceLines([{ code: platformGuidanceCode("linux") }], computerUseUiTexts("zh")).join(String.fromCharCode(10));
+    assert.ok(other.includes("只在 Windows"), other);
   });
 });
 
@@ -154,11 +167,13 @@ describe("能力探测 · 档位判定", () => {
     assert.equal(result.editionOk, false);
     assert.equal(result.ready, false);
     assert.equal(result.isolationTier, "l1");
-    assert.ok(result.guidance?.includes("家庭版"), result.guidance ?? "");
+    assert.deepEqual(result.guidance?.map((item) => item.code), ["home-edition"]);
+    const guidance = guidanceText(result);
+    assert.ok(guidance.includes("家庭版"), guidance);
     // 家庭版开不了沙箱：别把用户送去「启用或关闭 Windows 功能」白折腾
-    assert.ok(!result.guidance?.includes("optionalfeatures"), result.guidance ?? "");
+    assert.ok(!guidance.includes("optionalfeatures"), guidance);
     // 也不该贴 Hyper-V 冲突警告——那条只跟在「去启用」后面
-    assert.ok(!result.guidance?.includes("Hyper-V"), result.guidance ?? "");
+    assert.ok(!guidance.includes("Hyper-V"), guidance);
   });
 
   test("darwin: macOS → L1 + 正确文案，一条命令都不跑", async () => {
@@ -179,10 +194,9 @@ describe("能力探测 · 档位判定", () => {
     // 浏览器档（browser_*）在 macOS 上可用，所以下限仍然是 L1，不是「什么都不能用」
     assert.equal(result.isolationTier, "l1");
     // 平台不对时指引只有一条（reg 根本没跑，「读不到版本档位」只会稀释信号）
-    const lines = (result.guidance ?? "").split("\n");
-    assert.equal(lines.length, 1, result.guidance ?? "");
-    assert.equal(lines[0], platformGuidance("darwin"));
-    assert.ok(result.guidance?.includes("browser_navigate"), result.guidance ?? "");
+    assert.deepEqual(result.guidance, [{ code: "platform-darwin" }]);
+    assert.equal(guidanceText(result), computerUseUiTexts("zh").guidancePlatformDarwin);
+    assert.ok(guidanceText(result).includes("browser_navigate"), guidanceText(result));
   });
 
   test("wsl: 探测失败不误判——wsl2 归 unknown，其余三项说了算，仍是 L2", async () => {
@@ -221,10 +235,11 @@ describe("能力探测 · 档位判定", () => {
     assert.equal(result.editionOk, false);
     assert.equal(result.ready, false);
     assert.equal(result.isolationTier, "l1");
-    assert.ok(result.guidance?.includes("读不到"), result.guidance ?? "");
-    assert.ok(!result.guidance?.includes("家庭版"), result.guidance ?? "");
+    assert.deepEqual(result.guidance?.map((item) => item.code), ["edition-unknown"]);
+    assert.ok(guidanceText(result).includes("读不到"), guidanceText(result));
+    assert.ok(!guidanceText(result).includes("家庭版"), guidanceText(result));
     // 版本读不到但 exe 在：不再劝用户去开功能（它已经开了）
-    assert.ok(!result.guidance?.includes("optionalfeatures"), result.guidance ?? "");
+    assert.ok(!guidanceText(result).includes("optionalfeatures"), guidanceText(result));
   });
 
   test("probe：BIOS 关了虚拟化 → 不 ready、L1，指引指回 BIOS（审查意见 B：别让 start 才失败）", async () => {
@@ -240,8 +255,9 @@ describe("能力探测 · 档位判定", () => {
     assert.equal(result.hypervisorState, "absent");
     assert.equal(result.ready, false);
     assert.equal(result.isolationTier, "l1");
-    assert.ok(result.guidance?.includes("BIOS"), result.guidance ?? "");
-    assert.ok(result.guidance?.includes("虚拟化"), result.guidance ?? "");
+    assert.deepEqual(result.guidance?.map((item) => item.code), ["virtualization-off"]);
+    assert.ok(guidanceText(result).includes("BIOS"), guidanceText(result));
+    assert.ok(guidanceText(result).includes("虚拟化"), guidanceText(result));
   });
 
   test("probe：虚拟化查不成（PowerShell 不在 / 超时）→ unknown，**不阻塞**，其余三项说了算", async () => {
@@ -264,17 +280,19 @@ describe("能力探测 · 档位判定", () => {
     assert.equal(result.ready, false);
     assert.equal(result.featureState, "disabled");
     assert.equal(result.isolationTier, "l1");
-    assert.ok(result.guidance?.includes("optionalfeatures.exe"));
-    assert.ok(result.guidance?.includes("不会替你执行"));
+    assert.deepEqual(result.guidance?.map((item) => item.code), ["sandbox-feature-disabled", "hypervisor-conflict"]);
+    const guidance = guidanceText(result);
+    assert.ok(guidance.includes("optionalfeatures.exe"));
+    assert.ok(guidance.includes("不会替你执行"));
     // 安装器那句提示的另一份：启用沙箱会打开 Hyper-V，第三方虚拟机会受影响
-    assert.ok(result.guidance?.includes("Hyper-V"), result.guidance ?? "");
-    assert.ok(result.guidance?.includes("VMware"), result.guidance ?? "");
-    assert.ok(result.guidance?.includes("VirtualBox"), result.guidance ?? "");
+    assert.ok(guidance.includes("Hyper-V"), guidance);
+    assert.ok(guidance.includes("VMware"), guidance);
+    assert.ok(guidance.includes("VirtualBox"), guidance);
     // 警告必须排在「去启用」那条之后（用户读到这里就准备动手了）
-    const lines = (result.guidance ?? "").split("\n");
+    const lines = guidance.split("\n");
     const enableAt = lines.findIndex((line) => line.includes("optionalfeatures"));
     const warnAt = lines.findIndex((line) => line.includes("Hyper-V"));
-    assert.ok(enableAt >= 0 && warnAt > enableAt, result.guidance ?? "");
+    assert.ok(enableAt >= 0 && warnAt > enableAt, guidance);
   });
 
   test("probe：reg 失败 + exe 不在 → unknown/disabled + 指引，绝不抛", async () => {
@@ -330,13 +348,14 @@ describe("能力探测 · L2b（多会话隔离）的依赖检查", () => {
       exeExists: makeExeExists({ sandbox: true, wsl: true }),
       isolationProbe: () => ({
         available: false,
-        reason: "当前 Node 24.14.0 太旧：MXC 的 native stdio 要求 Node 24.21 以上",
+        reason: { code: "node-too-old", detail: "24.14.0" },
         nodeVersion: "24.14.0",
         nodeOk: false,
       }),
     });
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /24\.14/);
+    assert.deepEqual(result.isolationSession.reason, { code: "node-too-old", detail: "24.14.0" });
+    assert.match(reasonText(result), /24\.14/);
     assert.equal(result.isolationSession.nodeOk, false);
   });
 
@@ -347,7 +366,8 @@ describe("能力探测 · L2b（多会话隔离）的依赖检查", () => {
       exeExists: makeExeExists({ sandbox: true, wsl: true }),
     });
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /没有接 MXC 探测/);
+    assert.deepEqual(result.isolationSession.reason, { code: "probe-not-wired" });
+    assert.match(reasonText(result), /没有接 MXC 探测/);
   });
 
   test("探测函数自己抛 → 只影响 L2b 那一行，WSB 的结论不变", async () => {
@@ -362,7 +382,8 @@ describe("能力探测 · L2b（多会话隔离）的依赖检查", () => {
     assert.equal(result.ready, true);
     assert.equal(result.isolationTier, "l2");
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /DLL 加载失败/);
+    assert.deepEqual(result.isolationSession.reason, { code: "probe-failed", detail: "DLL 加载失败" });
+    assert.match(reasonText(result), /DLL 加载失败/);
   });
 
   test("macOS 上 L2b 也不可用（先报平台，不碰 SDK）", async () => {
@@ -378,7 +399,8 @@ describe("能力探测 · L2b（多会话隔离）的依赖检查", () => {
     });
     assert.equal(probed, false);
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /只在 Windows 上有/);
+    assert.deepEqual(result.isolationSession.reason, { code: "windows-only", detail: "darwin" });
+    assert.match(reasonText(result), /只在 Windows 上有/);
   });
 });
 
@@ -390,7 +412,7 @@ describe("能力探测 · L2b（多会话隔离）的依赖检查", () => {
  * 必须跟着界面语言走：英文界面下是完整英文句子，中文界面下是中文原文。同一个 fixture
  * 只换语言，就能把「文案从哪来」钉死。
  */
-describe("探测指引跟界面语言走", () => {
+describe("探测结果只产原因码，文案由 renderer 按界面语言组装", () => {
   afterEach(() => setComputerUseUiLanguage("zh"));
 
   const homeMachine = async () =>
@@ -400,37 +422,29 @@ describe("探测指引跟界面语言走", () => {
       exeExists: makeExeExists({ sandbox: false, wsl: true }),
     });
 
-  test("英文：guidance 是英文，且不含 CJK", async () => {
+  test("guideance 是结构化 code（与主进程界面语言无关）", async () => {
     setComputerUseUiLanguage("en");
     const result = await homeMachine();
     assert.equal(result.ready, false);
-    assert.ok(result.guidance !== null && result.guidance !== "");
-    assert.doesNotMatch(result.guidance ?? "", /[一-鿿]/);
-    assert.match(result.guidance ?? "", /Windows Home has no Windows Sandbox feature/);
-  });
-
-  test("中文：同一台机器给出中文原文", async () => {
-    setComputerUseUiLanguage("zh");
-    const result = await homeMachine();
-    assert.match(result.guidance ?? "", /Windows 家庭版没有 Windows 沙箱功能/);
+    assert.deepEqual(result.guidance, [{ code: "home-edition" }]);
+    assert.equal(guidanceText(result, "en").includes("Windows Home has no Windows Sandbox feature"), true);
+    assert.doesNotMatch(guidanceText(result, "en"), /[一-鿿]/);
+    assert.match(guidanceText(result, "zh"), /Windows 家庭版没有 Windows 沙箱功能/);
   });
 
   test("非 Windows 的平台文案也分语言（macOS 那条要给出浏览器档的出路）", async () => {
-    setComputerUseUiLanguage("en");
-    const english = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
-    assert.doesNotMatch(english.guidance ?? "", /[一-鿿]/);
-    assert.match(english.guidance ?? "", /built-in browser/);
-    setComputerUseUiLanguage("zh");
-    const chinese = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
-    assert.match(chinese.guidance ?? "", /内置浏览器/);
+    const result = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
+    assert.deepEqual(result.guidance, [{ code: "platform-darwin" }]);
+    const english = guidanceText(result, "en");
+    assert.doesNotMatch(english, /[一-鿿]/);
+    assert.match(english, /built-in browser/);
+    assert.match(guidanceText(result, "zh"), /内置浏览器/);
   });
 
-  test("隔离会话不可用的原因也分语言（设置页档位那一行会显示它）", async () => {
-    setComputerUseUiLanguage("en");
-    const english = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
-    assert.doesNotMatch(english.isolationSession.reason ?? "", /[一-鿿]/);
-    setComputerUseUiLanguage("zh");
-    const chinese = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
-    assert.match(chinese.isolationSession.reason ?? "", /只在 Windows 上有/);
+  test("隔离会话不可用原因是结构化 code，渲染文案分语言", async () => {
+    const result = await probe({ platform: "darwin", run: makeRun({}), exeExists: () => false });
+    assert.deepEqual(result.isolationSession.reason, { code: "windows-only", detail: "darwin" });
+    assert.doesNotMatch(reasonText(result, "en"), /[一-鿿]/);
+    assert.match(reasonText(result, "zh"), /只在 Windows 上有/);
   });
 });

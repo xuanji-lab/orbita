@@ -60,7 +60,7 @@ import {
   type ComputerUseWindowShotResult,
 } from "../../shared/computer-use.ts";
 import type { GuestCommandReply } from "./sandbox.ts";
-import type { SandboxCapabilities } from "./provider.ts";
+import { screenshotFailureText, type SandboxCapabilities } from "./provider.ts";
 import { cuLanguage, cuTexts } from "./ui-language.ts";
 import { guestNoteText } from "./bridge-error-text.ts";
 
@@ -205,7 +205,7 @@ export async function applyComputerUseRequest(
           ...(request.maxWidth === undefined ? {} : { maxWidth: request.maxWidth }),
           ...(request.region === undefined ? {} : { region: request.region }),
         });
-        if (!shot.ok) return { ok: false, error: shot.error };
+        if (!shot.ok) return { ok: false, error: screenshotFailureText(shot) };
         // 首图 fail-closed：遮罩状态不可信就不出图（见文件头）。
         const blocked = maskUnavailable(shot.capture, uiaCapableOf(controller, capabilities));
         if (blocked !== null) return { ok: false, error: blocked };

@@ -99,6 +99,8 @@ interface Harness {
   stateDir: string;
   statePath: string;
   bridgeDir: string;
+  /** 停掉模拟桥的文件协议轮询（否则它会在 deprovision 删掉工作区后把它重建出来） */
+  stopFileProtocol: () => void;
   sdk: IsolationSessionSdk & {
     calls: string[];
     /** 让 deprovision 故意不删工作区（验「残留就报错」那条路） */
@@ -250,7 +252,7 @@ async function makeHarness(options: { withBridgeJson?: boolean; bridgePid?: numb
     await rm(dir, { recursive: true, force: true });
   });
 
-  return { controller, dir, workspace, bridgeDir, stateDir, statePath, sdk, bridge, statuses };
+  return { controller, dir, workspace, bridgeDir, stateDir, statePath, stopFileProtocol, sdk, bridge, statuses };
 }
 
 describe("IsolationSessionController", () => {
@@ -298,16 +300,27 @@ describe("IsolationSessionController", () => {
       bridgeDir: harness.bridgeDir,
       sdk: {
         ...harness.sdk,
-        probe: () => ({ available: false, reason: "Node 24.14 太旧", nodeVersion: "24.14.0", nodeOk: false }),
+        probe: () => ({
+          available: false,
+          reason: { code: "node-too-old", detail: "24.14.0" },
+          nodeVersion: "24.14.0",
+          nodeOk: false,
+        }),
       },
       platform: "win32",
     });
     cleanupFns.push(() => controller.dispose());
     const result = await controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /Node 24\.14 太旧/);
+    assert.equal(result.ok === false ? result.code : "", "node-too-old");
+    assert.equal(result.ok === false ? result.detail : "", "24.14.0");
+    assert.match(result.ok === false ? result.error : "", /24\.14\.0/);
     assert.deepEqual(harness.sdk.calls, []);
-    assert.deepEqual(controller.status(), { state: "error", message: "Node 24.14 太旧", backend: "isolation-session" });
+    assert.deepEqual(controller.status(), {
+      state: "error",
+      error: { code: "node-too-old", detail: "24.14.0" },
+      backend: "isolation-session",
+    });
   });
 
   it("正常启动：投送桥 → 通告 → ping 通 → running（状态带后端与 agent 账号）", async () => {
@@ -489,6 +502,7 @@ describe("IsolationSessionController", () => {
   it("停止：stop → deprovision → 工作区消失 → off", async () => {
     const harness = await makeHarness();
     assert.equal((await harness.controller.start()).ok, true);
+    harness.stopFileProtocol();
     const stopped = await harness.controller.stop();
     assert.equal(stopped.ok, true, stopped.ok === false ? stopped.error : "");
     assert.deepEqual(
@@ -548,7 +562,7 @@ describe("IsolationSessionController", () => {
     const harness = await makeHarness();
     const shot = await harness.controller.screenshot();
     assert.equal(shot.ok, false);
-    assert.match(shot.ok === false ? shot.error : "", /没有在运行/);
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
   });
 
   it("stop 在 off 态幂等（不调 SDK）", async () => {

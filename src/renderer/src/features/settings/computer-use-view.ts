@@ -17,12 +17,22 @@ import {
   type ComputerUseBackend,
   type ComputerUseBackendChoice,
   type ComputerUseBrowser,
+  type ComputerUseFailure,
+  type ComputerUseIsolationReason,
   type ComputerUseProbeResult,
   type ComputerUseScreenshotResult,
+  type EmergencyStopError,
   type SandboxState,
   type SandboxStatus,
 } from "../../../../shared/computer-use.ts";
-import type { AppSettings, SettingsPatch } from "../../../../shared/settings.ts";
+import { computerUseUiTexts } from "../../../../shared/computer-use-texts.ts";
+import {
+  computerUseFailureText,
+  computerUseIsolationReasonText,
+  computerUseProbeGuidanceLines,
+  emergencyStopErrorText,
+} from "../../../../shared/computer-use-failure-texts.ts";
+import type { AppSettings, Language, SettingsPatch } from "../../../../shared/settings.ts";
 import { computerUsePlatformSupport, type ComputerUsePlatformSupport } from "../../../../shared/computer-use-platform.ts";
 
 /**
@@ -103,10 +113,10 @@ export function sandboxStatusPollMs(state: SandboxState, pending: boolean): numb
  */
 export function sameSandboxStatus(a: SandboxStatus, b: SandboxStatus): boolean {
   if (a.state !== b.state) return false;
-  const left = a as { message?: string; startedAt?: number; bridgeVersion?: string; backend?: string; agentUserName?: string; runningFacts?: { backend?: string; allowNetwork?: boolean; allowClipboard?: boolean; allowAudioInput?: boolean } };
+  const left = a as { error?: unknown; startedAt?: number; bridgeVersion?: string; backend?: string; agentUserName?: string; runningFacts?: { backend?: string; allowNetwork?: boolean; allowClipboard?: boolean; allowAudioInput?: boolean } };
   const right = b as typeof left;
   return (
-    left.message === right.message &&
+    JSON.stringify(left.error ?? null) === JSON.stringify(right.error ?? null) &&
     left.startedAt === right.startedAt &&
     left.bridgeVersion === right.bridgeVersion &&
     left.backend === right.backend &&
@@ -368,16 +378,29 @@ export function browserLabel(choice: ComputerUseBrowser, autoLabel: string): str
 export type ProbeVisual = { kind: "ready" } | { kind: "not-ready"; guidance: string[] };
 
 /**
- * 探测结果 → 展示形态。guidance 是主进程给好的人话（一条一行），按行拆开、丢空行；
+ * 探测结果 → 展示形态。guidance 是原因码列表，按当前界面语言映射成文案（H5 阶段 1）；
  * 就绪时 guidance 恒为 null，不就绪而 guidance 又空（理论外）就只剩未就绪的标题行。
  */
-export function probeVisual(result: ComputerUseProbeResult): ProbeVisual {
+export function probeVisual(result: ComputerUseProbeResult, language: Language): ProbeVisual {
   if (result.ready) return { kind: "ready" };
-  const guidance = (result.guidance ?? "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+  const texts = computerUseUiTexts(language);
+  const guidance = result.guidance === null ? [] : computerUseProbeGuidanceLines(result.guidance, texts);
   return { kind: "not-ready", guidance };
+}
+
+/** 失败码 → 当前语言文案（开始 / 停止 / 状态 / 截图共用；切语言时直接重算，不重取主进程） */
+export function failureMessage(failure: ComputerUseFailure, language: Language): string {
+  return computerUseFailureText(failure, computerUseUiTexts(language));
+}
+
+/** L2b 依赖原因 → 当前语言文案 */
+export function isolationReasonMessage(reason: ComputerUseIsolationReason, language: Language): string {
+  return computerUseIsolationReasonText(reason, computerUseUiTexts(language));
+}
+
+/** 急停热键错误 → 当前语言文案 */
+export function emergencyErrorMessage(error: EmergencyStopError, language: Language): string {
+  return emergencyStopErrorText(error, computerUseUiTexts(language));
 }
 
 /**
@@ -392,9 +415,9 @@ export type ShotView =
   | { kind: "idle" }
   | { kind: "loading" }
   | { kind: "ok"; src: string; width: number; height: number; takenAt: number }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; failure: ComputerUseFailure };
 
-/** 截图回执 → 展示形态：成功带 data URL 与元信息；失败只留主进程给的原因原话。 */
+/** 截图回执 → 展示形态：成功带 data URL 与元信息；失败留结构化原因（文案按当前语言现算）。 */
 export function shotFromResult(result: ComputerUseScreenshotResult): ShotView {
   if (result.ok) {
     return {
@@ -405,7 +428,14 @@ export function shotFromResult(result: ComputerUseScreenshotResult): ShotView {
       takenAt: result.takenAt,
     };
   }
-  return { kind: "failed", message: result.error };
+  return {
+    kind: "failed",
+    failure: {
+      code: result.code,
+      ...(result.detail === undefined ? {} : { detail: result.detail }),
+      ...(result.params === undefined ? {} : { params: result.params }),
+    },
+  };
 }
 
 /** 截图元信息（机器事实）：原始桌面尺寸 + 拍摄时间。mono 字形由组件的样式管。 */

@@ -15,14 +15,91 @@
  * 互相绑在一起（provider 是它们共同的底座，不是它们的上级）。
  */
 import type {
+  ComputerUseFailure,
   ComputerUseGuestCommand,
+  ComputerUseScreenshotResult,
   ComputerUseStartResult,
   ComputerUseStopResult,
   SandboxStatus,
 } from "../../shared/computer-use.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
 import { cuTexts } from "./ui-language.ts";
+
+/**
+ * 控制器内部结果：比 IPC 公共结果多一个 `error` 整句。
+ *
+ * 为什么暂时留着：G 自动启沙箱（auto-start.ts）与空闲停止日志仍把它当成人话使用；阶段 1 只在
+ * `ipc.ts` 边界把它剥掉（`toPublicStartResult` / `toPublicStopResult`），阶段 2 再统一 agent 路径。
+ */
+export interface StartStopFailure extends ComputerUseFailure {
+  ok: false;
+  /** 仅主进程内部兼容；**不得**透传到 preload / renderer */
+  error: string;
+}
+
+export type ComputerUseStartOutcome = { ok: true } | StartStopFailure;
+
+export type ComputerUseStopOutcome = { ok: true } | StartStopFailure;
+
+/** 内部 `error` 整句：agent 路径与日志沿用旧语义（通用启动失败的原文是 detail 本身） */
+function internalCauseText(params: NonNullable<ComputerUseFailure["params"]>, texts: ReturnType<typeof cuTexts>): string {
+  if (params.causeCode === undefined) return "";
+  if (params.causeCode === "start-failed" && params.causeDetail !== undefined) return params.causeDetail;
+  return computerUseFailureText(
+    { code: params.causeCode, ...(params.causeDetail === undefined ? {} : { detail: params.causeDetail }) },
+    texts,
+  );
+}
+
+function internalFailureText(failure: ComputerUseFailure, texts: ReturnType<typeof cuTexts>): string {
+  if ((failure.code === "start-failed" || failure.code === "qemu-start-failed") && failure.detail !== undefined) {
+    return failure.detail;
+  }
+  if (failure.code === "isolation-bridge-ping-failed" && failure.detail !== undefined) {
+    return texts.isolationBridgePingFailed(failure.detail);
+  }
+  if (failure.code === "backend-switch-stop-failed" && failure.params !== undefined) {
+    return texts.backendSwitchStopFailed(failure.params.backend ?? "", internalCauseText(failure.params, texts));
+  }
+  return computerUseFailureText(failure, texts);
+}
+
+/** 控制器 / 运行时构造失败回执（内部带 `error`，IPC 边界剥掉） */
+export function controllerFailure(failure: ComputerUseFailure): StartStopFailure {
+  return { ok: false, ...failure, error: internalFailureText(failure, cuTexts()) };
+}
+
+/** 设置页 IPC 边界：剥掉内部兼容的 `error` 整句，只留 code + detail/params */
+export function toPublicStartResult(result: ComputerUseStartOutcome): ComputerUseStartResult {
+  if (result.ok) return { ok: true };
+  return {
+    ok: false,
+    code: result.code,
+    ...(result.detail === undefined ? {} : { detail: result.detail }),
+    ...(result.params === undefined ? {} : { params: result.params }),
+  };
+}
+
+export function toPublicStopResult(result: ComputerUseStopOutcome): ComputerUseStopResult {
+  if (result.ok) return { ok: true };
+  return {
+    ok: false,
+    code: result.code,
+    ...(result.detail === undefined ? {} : { detail: result.detail }),
+    ...(result.params === undefined ? {} : { params: result.params }),
+  };
+}
+
+/** agent / 控制器内部把截图失败码转回旧的人话（保留截图原始 detail） */
+export function screenshotFailureText(
+  failure: Extract<ComputerUseScreenshotResult, { ok: false }>,
+  texts: ReturnType<typeof cuTexts> = cuTexts(),
+): string {
+  if (failure.code === "screenshot-failed" && failure.detail !== undefined) return failure.detail;
+  return computerUseFailureText(failure, texts);
+}
 
 /**
  * 后端 id。`wsb` / `isolation-session` 是设置页可选的两个（shared 的 ComputerUseBackend）；
@@ -92,8 +169,8 @@ export interface SandboxProvider extends ComputerUseGuest {
   readonly id: SandboxProviderId;
   readonly capabilities: SandboxCapabilities;
   status(): SandboxStatus;
-  start(): Promise<ComputerUseStartResult>;
-  stop(): Promise<ComputerUseStopResult>;
+  start(): Promise<ComputerUseStartOutcome>;
+  stop(): Promise<ComputerUseStopOutcome>;
   /**
    * 桌面租约键。共享桌面用全局键（同一时间只允许一个会话用），
    * 每会话桌面用带 sessionId 的键（两个会话各用各的，互不排队）。

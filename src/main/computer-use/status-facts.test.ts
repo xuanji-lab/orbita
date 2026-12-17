@@ -82,7 +82,7 @@ describe("buildStatusFacts", () => {
           state === "off"
             ? { state }
             : state === "error"
-              ? { state, message: "boom" }
+              ? { state, error: { code: "unknown" as const } }
               : { state, startedAt: 1 },
         backend: "wsb",
         runningBackend: null,

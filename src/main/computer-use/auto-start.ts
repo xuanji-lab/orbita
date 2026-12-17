@@ -10,11 +10,8 @@
  *
  * 动作仍全部经过 dispatch 的租约、取消、审计与后端能力门；本层只加「先启动」这一步。
  */
-import type {
-  ComputerUseStartResult,
-  ComputerUseToolOutcome,
-  ComputerUseToolRequest,
-} from "../../shared/computer-use.ts";
+import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../shared/computer-use.ts";
+import type { ComputerUseStartOutcome } from "./provider.ts";
 import type { ComputerUseConsentGate } from "./consent.ts";
 import type { ComputerUseDispatcher } from "./dispatch.ts";
 import type { ComputerUseRuntime } from "./runtime.ts";
@@ -38,7 +35,7 @@ export async function applyComputerUseRequestWithAutoStart(
   const alreadyCancelled =
     deps.dispatcher.isCancelled(sessionId) || deps.dispatcher.requestEpoch(sessionId) !== entryEpoch;
   if (!alreadyCancelled) {
-    const started: ComputerUseStartResult = await deps.runtime.ensureRunning();
+    const started: ComputerUseStartOutcome = await deps.runtime.ensureRunning();
     if (!started.ok) return { ok: false, error: started.error };
   }
   return deps.dispatcher.dispatch(sessionId, request, entryEpoch);

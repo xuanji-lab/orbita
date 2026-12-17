@@ -30,6 +30,8 @@ import { win32 } from "node:path";
 import { promisify } from "node:util";
 import type {
   ComputerUsePreflightCheck,
+  ComputerUseProbeGuidance,
+  ComputerUseProbeGuidanceCode,
   ComputerUseProbeResult,
   HypervisorState,
   IsolationSessionCapability,
@@ -39,7 +41,6 @@ import type {
   WslState,
 } from "../../shared/computer-use.ts";
 import type { IsolationSessionProbe } from "./isolation-session.ts";
-import { cuTexts } from "./ui-language.ts";
 
 const execFileP = promisify(execFile);
 
@@ -146,9 +147,8 @@ export const HYPERVISOR_PROBE_ARGS = [
  *
  * 平台不是 win32 时**只给这一条**：reg / powershell 都没跑，再说「读不到版本档位」只会稀释信号。
  */
-export function platformGuidance(platform: NodeJS.Platform): string {
-  if (platform === "darwin") return cuTexts().guidancePlatformDarwin;
-  return cuTexts().guidancePlatformOther;
+export function platformGuidanceCode(platform: NodeJS.Platform): ComputerUseProbeGuidanceCode {
+  return platform === "darwin" ? "platform-darwin" : "platform-other";
 }
 
 /**
@@ -158,38 +158,37 @@ export function platformGuidance(platform: NodeJS.Platform): string {
  *
  * 同一句话在 `build/installer.nsh` 的安装提示里还有一份：那是 NSIS，读不到这段 TS。
  * 两边改一处就要改另一处（改字时搜「Hyper-V」）。
+ *
+ * 主进程这里只产原因码（`hypervisor-conflict`），文案在 shared/computer-use-texts.ts。
  */
-const HYPERVISOR_CONFLICT_NOTE = (): string => cuTexts().guidanceHypervisorConflict;
-
 function buildGuidance(result: {
   platform: NodeJS.Platform;
   platformOk: boolean;
   edition: WindowsEdition;
   sandboxExeFound: boolean;
   hypervisorState: HypervisorState;
-}): string {
-  const lines: string[] = [];
-  const texts = cuTexts();
+}): ComputerUseProbeGuidance[] {
   if (!result.platformOk) {
-    // 非 Windows 上 reg / powershell 都没跑：只给平台这一条（见 platformGuidance 的注释）
-    return platformGuidance(result.platform);
+    // 非 Windows 上 reg / powershell 都没跑：只给平台这一条
+    return [{ code: platformGuidanceCode(result.platform) }];
   }
+  const items: ComputerUseProbeGuidance[] = [];
   if (result.edition === "home") {
-    lines.push(texts.guidanceHomeEdition);
+    items.push({ code: "home-edition" });
   } else if (result.edition === "unknown") {
     // reg query 真的跑过才报「读不到」；非 Windows 上根本没跑，报这条只会稀释平台那一条
-    lines.push(texts.guidanceEditionUnknown);
+    items.push({ code: "edition-unknown" });
   }
   // 版本档位不是 Home 才有「去开功能」的意义；家庭版开不了，别误导
   if (!result.sandboxExeFound && result.edition !== "home") {
-    lines.push(texts.guidanceSandboxFeatureDisabled);
+    items.push({ code: "sandbox-feature-disabled" });
     // 紧跟在「去启用」后面：用户读完就会去做，代价必须在他动手之前说
-    lines.push(HYPERVISOR_CONFLICT_NOTE());
+    items.push({ code: "hypervisor-conflict" });
   }
   if (result.hypervisorState === "absent") {
-    lines.push(texts.guidanceVirtualizationOff);
+    items.push({ code: "virtualization-off" });
   }
-  return lines.join("\n");
+  return items;
 }
 
 export interface ProbeDeps {
@@ -352,11 +351,10 @@ async function probeIsolationSession(
   platform: NodeJS.Platform,
   run: ProbeDeps["isolationProbe"],
 ): Promise<IsolationSessionCapability> {
-  const texts = cuTexts();
   if (platform !== "win32") {
     return {
       available: false,
-      reason: texts.isolationWindowsOnly(platform),
+      reason: { code: "windows-only", detail: platform },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };
@@ -364,7 +362,7 @@ async function probeIsolationSession(
   if (run === undefined) {
     return {
       available: false,
-      reason: texts.isolationProbeNotWired,
+      reason: { code: "probe-not-wired" },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };
@@ -380,7 +378,7 @@ async function probeIsolationSession(
   } catch (cause: unknown) {
     return {
       available: false,
-      reason: texts.isolationProbeFailed(cause instanceof Error ? cause.message : String(cause)),
+      reason: { code: "probe-failed", detail: cause instanceof Error ? cause.message : String(cause) },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };

@@ -53,16 +53,14 @@ export function createMxcSdk(): IsolationSessionSdk {
         const available = result.probes.isolationSessionAvailable;
         return {
           available,
-          reason: available
-            ? null
-            : cuTexts().isolationBackendUnavailable,
+          reason: available ? null : { code: "sdk-unavailable" },
           nodeVersion,
           nodeOk,
         };
       } catch (cause: unknown) {
         return {
           available: false,
-          reason: cuTexts().mxcNativeLoadFailed(cause instanceof Error ? cause.message : String(cause)),
+          reason: { code: "native-load-failed", detail: cause instanceof Error ? cause.message : String(cause) },
           nodeVersion,
           nodeOk,
         };

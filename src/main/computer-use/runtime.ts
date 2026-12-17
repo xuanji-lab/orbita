@@ -32,8 +32,6 @@ import {
   type ComputerUseProbeResult,
   type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -45,8 +43,11 @@ import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
+  controllerFailure,
   sandboxNotRunningText,
   sandboxReadinessError,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
   type SandboxCapabilities,
   type SandboxProvider,
 } from "./provider.ts";
@@ -121,14 +122,14 @@ export interface ComputerUseIdleTimers {
 
 export interface ComputerUseRuntime extends ComputerUseGuest {
   status(): SandboxStatus;
-  start(): Promise<ComputerUseStartResult>;
+  start(): Promise<ComputerUseStartOutcome>;
   /**
    * 自动启沙箱用：当前 off 才启动；并发调用与 `start()` 共用同一次启动（single-flight）。
    * 非 off（running / starting / stopping / error）不重复启动，沿用各车道现有的 readiness 错误；
    * 直接 `start()` 仍保持原有「先停别的后端再启动」语义。
    */
-  ensureRunning(): Promise<ComputerUseStartResult>;
-  stop(): Promise<ComputerUseStopResult>;
+  ensureRunning(): Promise<ComputerUseStartOutcome>;
+  stop(): Promise<ComputerUseStopOutcome>;
   probe(): Promise<ComputerUseProbeResult>;
   /** 现在实际在跑哪个后端（两个都没跑 = null）。只用于日志与状态文案 */
   runningBackend(): ComputerUseBackend | null;
@@ -262,7 +263,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 启动：先把另一个停掉。**停不掉就不启动**——两个隔离同时活着比「启动失败」更难解释，
    * 而且用户下一次点停止时不知道自己在停哪一个。
    */
-  const startOnce = async (): Promise<ComputerUseStartResult> => {
+  const startOnce = async (): Promise<ComputerUseStartOutcome> => {
     const wanted = await deps.backend();
     /**
      * 开发者后端的门（**真闸门，不是只藏 UI**）。
@@ -273,7 +274,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
      */
     const devAllowed = deps.devBackends ?? (() => devBackendsEnabled(process.env));
     if (wanted === "qemu" && !devAllowed()) {
-      return { ok: false, error: cuTexts().devBackendRefusal };
+      return controllerFailure({ code: "dev-backend-refusal" });
     }
     // 三个后端各自一份整机资源（WSB 的 VM / MXC 的 OS 会话 / QEMU 的 VM），同时起两只是
     // 两份隔离同时在跑：设置页说不清现在用的是哪个，租约也说不对。所以先停别的。
@@ -282,7 +283,14 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       log(`切换隔离后端：先停掉 ${other.id}`);
       const stopped = await other.stop();
       if (stopped.ok === false) {
-        return { ok: false, error: cuTexts().backendSwitchStopFailed(other.id, stopped.error) };
+        return controllerFailure({
+          code: "backend-switch-stop-failed",
+          params: {
+            backend: other.id,
+            causeCode: stopped.code,
+            ...(stopped.detail === undefined ? {} : { causeDetail: stopped.detail }),
+          },
+        });
       }
     }
     // 启动前读一次开关：这就是这一局真正生效的那个值（WSB 的 .wsb / QEMU 的 -netdev 都在
@@ -310,8 +318,8 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   };
 
   /** 并发 single-flight：同时只跑一次真正启动，后来者复用同一个结果；结束后允许正常再次启动 */
-  let startInFlight: Promise<ComputerUseStartResult> | null = null;
-  const start = (): Promise<ComputerUseStartResult> => {
+  let startInFlight: Promise<ComputerUseStartOutcome> | null = null;
+  const start = (): Promise<ComputerUseStartOutcome> => {
     if (startInFlight !== null) return startInFlight;
     const pending = startOnce().finally(() => {
       startInFlight = null;
@@ -320,7 +328,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     return pending;
   };
 
-  const ensureRunning = (): Promise<ComputerUseStartResult> => {
+  const ensureRunning = (): Promise<ComputerUseStartOutcome> => {
     if (startInFlight !== null) return startInFlight;
     // 只有后端真的 off 才自动启动；starting/stopping/error 不擅自重启，交给 dispatch 原有的
     // readiness 错误把原因说清楚。
@@ -328,7 +336,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     return Promise.resolve({ ok: true });
   };
 
-  const stop = async (): Promise<ComputerUseStopResult> => {
+  const stop = async (): Promise<ComputerUseStopOutcome> => {
     // 不管停的是哪只 / 停没停成，计时器先清：停完之后没有「空闲」可计
     clearIdleTimer();
     const current = running();
@@ -403,7 +411,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       log(`能力探测失败：${cause instanceof Error ? cause.message : String(cause)}`);
       const isolation = await deps.probeIsolation().catch(() => ({
         available: false,
-        reason: cuTexts().probeCrashReason,
+        reason: { code: "probe-crash" as const },
         nodeVersion: process.versions.node,
         nodeOk: false,
       }));
@@ -418,7 +426,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
         isolationSession: isolation,
         wsl2: "unknown",
         ready: false,
-        guidance: cuTexts().probeCrashGuidance,
+        guidance: [{ code: "probe-crash" }],
       };
     }
   };
@@ -516,9 +524,19 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       await provider.cancelGuest(sessionId);
     },
     screenshot: async (options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> => {
-      const target = lane();
-      if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
-      return withActivity(() => target.provider.screenshot(options));
+      const provider = runningProvider();
+      if (provider === null) return { ok: false, code: "sandbox-not-running" };
+      const state = provider.status().state;
+      if (state !== "running") {
+        const code =
+          state === "starting"
+            ? ("sandbox-starting" as const)
+            : state === "stopping"
+              ? ("sandbox-stopping" as const)
+              : ("sandbox-error-state" as const);
+        return { ok: false, code };
+      }
+      return withActivity(() => provider.screenshot(options));
     },
     windowShot: async (options): Promise<ComputerUseWindowShotResult> => {
       const target = lane();

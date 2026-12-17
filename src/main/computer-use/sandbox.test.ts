@@ -22,7 +22,8 @@ import {
   type SandboxDeps,
   type SandboxProcess,
 } from "./sandbox.ts";
-import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import type { WsbInstance } from "./wsb-cli.ts";
 
 // ── 假沙箱进程：只实现状态机用到的 on / kill，exit / error 由测试手动发射 ─────────
@@ -794,7 +795,11 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       }
       assert.deepEqual(states(harness.events), ["starting", "running"]);
       // running 期间重复 start 被拒
-      assert.deepEqual(await harness.controller.start(), { ok: false, error: "沙箱已经在运行" });
+      assert.deepEqual(await harness.controller.start(), {
+        ok: false,
+        code: "sandbox-already-running",
+        error: "沙箱已经在运行",
+      });
     } finally {
       await harness.close();
     }
@@ -1008,8 +1013,7 @@ describe("手动截图", () => {
     const harness = await makeHarness();
     try {
       const result = await harness.controller.screenshot();
-      assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /没有在运行/.test(result.error));
+      assert.deepEqual(result, { ok: false, code: "sandbox-not-running" });
     } finally {
       await harness.close();
     }
@@ -1072,7 +1076,8 @@ describe("手动截图", () => {
       await startPromise;
       const shot = await harness.controller.screenshot(1280);
       assert.equal(shot.ok, false);
-      assert.ok(shot.ok === false && /没有响应/.test(shot.error));
+      assert.equal(shot.ok === false ? shot.code : "", "screenshot-failed");
+      assert.match(shot.ok === false ? shot.detail ?? "" : "", /没有响应/);
     } finally {
       await harness.close();
     }
@@ -1089,7 +1094,8 @@ describe("手动截图", () => {
       await startPromise;
       const shot = await harness.controller.screenshot(1280);
       assert.equal(shot.ok, false);
-      assert.ok(shot.ok === false && /桌面会话没就绪/.test(shot.error));
+      assert.equal(shot.ok === false ? shot.code : "", "screenshot-failed");
+      assert.match(shot.ok === false ? shot.detail ?? "" : "", /桌面会话没就绪/);
     } finally {
       await harness.close();
     }
@@ -1774,8 +1780,10 @@ describe("新沙箱架构：启动器退出与基线差集收尾", () => {
       );
       const status = harness.controller.status();
       assert.equal(status.state, "error", "VM 还在就不许宣布 off（UI 干净、机器里留着 3~6GB）");
-      assert.ok(status.state === "error" && /4100/.test(status.message), status.state === "error" ? status.message : "");
-      assert.ok(status.state === "error" && /任务管理器/.test(status.message), "错误里要给一句能照做的清理指引");
+      assert.equal(status.state === "error" ? status.error.code : "", "sandbox-leftover-vms");
+      const statusText = status.state === "error" ? computerUseFailureText(status.error, computerUseUiTexts("zh")) : "";
+      assert.ok(/4100/.test(statusText), statusText);
+      assert.ok(/任务管理器/.test(statusText), "错误里要给一句能照做的清理指引");
     } finally {
       await harness.close();
     }
@@ -2433,30 +2441,22 @@ describe("能力声明：证据级别与实现同源（L2 / WSB）", () => {
   });
 });
 
-// ── 双语：车道闸门的拒绝文案跟界面语言走（2026-11-28）──────────────────────
+// ── 设置页截图失败只回原因码（H5 阶段 1）──────────────────────────────
 
-describe("车道闸门文案：双语", () => {
-  test("英文界面下「没有在运行」那句是英文，中文界面下是中文原文", async () => {
-    setComputerUseUiLanguage("en");
-    const english = await makeHarness();
+describe("手动截图失败：结构化原因码 + 双语文案", () => {
+  test("主进程只回 code；中英文文案由 shared 文案表按语言现算（切语言不重取）", async () => {
+    const harness = await makeHarness();
     try {
-      const shot = await english.controller.screenshot();
-      assert.equal(shot.ok, false);
-      const message = shot.ok === false ? shot.error : "";
-      assert.doesNotMatch(message, /[一-鿿]/);
-      // 英文句子要能指路（设置页的位置在两种语言里都得说清）
-      assert.match(message, /Settings/);
+      const shot = await harness.controller.screenshot();
+      assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
+      if (shot.ok) return;
+      const en = computerUseFailureText(shot, computerUseUiTexts("en"));
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+      assert.match(en, /Settings/);
+      const zh = computerUseFailureText(shot, computerUseUiTexts("zh"));
+      assert.match(zh, /没有在运行/);
     } finally {
-      await english.close();
-    }
-
-    setComputerUseUiLanguage("zh");
-    const chinese = await makeHarness();
-    try {
-      const shot = await chinese.controller.screenshot();
-      assert.ok(shot.ok === false && /没有在运行/.test(shot.error));
-    } finally {
-      await chinese.close();
+      await harness.close();
     }
   });
 });

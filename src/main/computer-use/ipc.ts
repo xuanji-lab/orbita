@@ -29,7 +29,7 @@ import {
   type ComputerUseLeaseStatus,
 } from "../../shared/computer-use.ts";
 import { EMERGENCY_STOP_ACCELERATOR, type EmergencyStopController } from "./emergency-stop.ts";
-import { cuTexts } from "./ui-language.ts";
+import { toPublicStartResult, toPublicStopResult, type ComputerUseStartOutcome, type ComputerUseStopOutcome } from "./provider.ts";
 import { desktopLeaseStatus, type ComputerUseLease } from "./lease.ts";
 
 /**
@@ -40,8 +40,9 @@ import { desktopLeaseStatus, type ComputerUseLease } from "./lease.ts";
 export interface ComputerUseIpcController {
   probe(): Promise<ComputerUseProbeResult>;
   status(): SandboxStatus;
-  start(): Promise<ComputerUseStartResult>;
-  stop(): Promise<ComputerUseStopResult>;
+  /** 内部结果可能带兼容用的 `error` 整句；handler 在 IPC 边界剥离（见 toPublicStartResult） */
+  start(): Promise<ComputerUseStartOutcome>;
+  stop(): Promise<ComputerUseStopOutcome>;
   screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult>;
 }
 
@@ -114,12 +115,15 @@ export function registerComputerUseIpc(
   ipcMain.handle(computerUseChannels.computerUseStatusGet, (): SandboxStatus => controller.status());
   ipcMain.handle(
     computerUseChannels.computerUseStart,
-    (): Promise<ComputerUseStartResult> => controller.start(),
+    async (): Promise<ComputerUseStartResult> => toPublicStartResult(await controller.start()),
   );
-  ipcMain.handle(computerUseChannels.computerUseStop, (): Promise<ComputerUseStopResult> => {
-    hooks.beforeStop?.();
-    return controller.stop();
-  });
+  ipcMain.handle(
+    computerUseChannels.computerUseStop,
+    async (): Promise<ComputerUseStopResult> => {
+      hooks.beforeStop?.();
+      return toPublicStopResult(await controller.stop());
+    },
+  );
   ipcMain.handle(
     computerUseChannels.computerUseScreenshot,
     (_event, options: unknown): Promise<ComputerUseScreenshotResult> => {
@@ -142,7 +146,7 @@ export function registerComputerUseIpc(
         accelerator: EMERGENCY_STOP_ACCELERATOR,
         preferred: EMERGENCY_STOP_ACCELERATOR,
         registered: false,
-        error: cuTexts().emergencyNotWired,
+        error: { code: "not-wired" },
       },
   );
   /**

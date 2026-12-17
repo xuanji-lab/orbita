@@ -13,6 +13,7 @@ import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../share
 import { createComputerUseDispatcher } from "./dispatch.ts";
 import type { ComputerUseLease } from "./lease.ts";
 import { applyComputerUseRequestWithAutoStart } from "./auto-start.ts";
+import type { ComputerUseStartOutcome } from "./provider.ts";
 
 const REQUEST: ComputerUseToolRequest = { action: "screenshot", maxWidth: 1280 };
 
@@ -32,7 +33,7 @@ function fakeLease(): ComputerUseLease {
 
 function fakeDeps(options: {
   verdict: { ok: true } | { ok: false; error: string };
-  ensureRunning?: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  ensureRunning?: () => Promise<ComputerUseStartOutcome>;
   cancelled?: boolean;
 }) {
   const calls: string[] = [];
@@ -81,7 +82,7 @@ describe("自动启沙箱接线", () => {
   it("启动失败：不下发动作，回执原样带启动失败原因", async () => {
     const { deps, calls } = fakeDeps({
       verdict: { ok: true },
-      ensureRunning: async () => ({ ok: false, error: "VM 起不来" }),
+      ensureRunning: async () => ({ ok: false, code: "start-failed", detail: "VM 起不来", error: "VM 起不来" }),
     });
     const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
     assert.deepEqual(outcome, { ok: false, error: "VM 起不来" });

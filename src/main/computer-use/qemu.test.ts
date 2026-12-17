@@ -198,7 +198,7 @@ describe("QemuSandboxProvider：L3 的命令映射与能力降级", () => {
     const provider = fakeProvider();
     const shot = await provider.screenshot();
     assert.equal(shot.ok, false);
-    assert.equal(shot.ok === false ? shot.error : "", sandboxNotRunningText());
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
     const click = await provider.guestCommand(computerUseGuestCommands.click, { x: 1, y: 2 });
     assert.equal(click.ok, false);
     assert.equal(click.ok === false ? click.error : "", sandboxNotRunningText());

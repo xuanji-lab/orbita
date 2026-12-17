@@ -12,12 +12,11 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   sessionDesktopKey,
   type ComputerUseProbeResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type SandboxState,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
+import type { ComputerUseStartOutcome, ComputerUseStopOutcome } from "./provider.ts";
 import { QemuSandboxProvider, QEMU_CAPABILITIES } from "./qemu.ts";
 import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
@@ -45,7 +44,7 @@ function fakeController(
       : current === "off"
         ? { state: "off" }
         : current === "error"
-          ? { state: "error", message: "假的", backend: id }
+          ? { state: "error", error: { code: "unknown" as const }, backend: id }
           : current === "stopping"
             ? { state: "stopping" }
             : { state: "starting", startedAt: 1, backend: id };
@@ -78,7 +77,7 @@ function fakeController(
       publish("starting");
       if (options.failStart === true) {
         publish("error");
-        return { ok: false, error: "假的启动失败" };
+        return { ok: false, code: "start-failed", detail: "假的启动失败", error: "假的启动失败" };
       }
       publish("running");
       return { ok: true };
@@ -262,7 +261,7 @@ describe("运行时门面", () => {
 
   it("停不掉旧后端就不启动新的（两个隔离同时活着比启动失败更难解释）", async () => {
     const wsb = fakeController("wsb", "running");
-    wsb.controller.stop = async () => ({ ok: false, error: "VM 还留着" });
+    wsb.controller.stop = async () => ({ ok: false, code: "start-failed", detail: "VM 还留着", error: "VM 还留着" });
     const iso = fakeController("iso");
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -347,7 +346,7 @@ describe("运行时门面", () => {
     const iso = fakeController("iso");
     iso.controller.start = async () => {
       iso.setState("error");
-      return { ok: false, error: "假的启动失败" };
+      return { ok: false, code: "start-failed", detail: "假的启动失败", error: "假的启动失败" };
     };
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -415,7 +414,7 @@ describe("运行时门面", () => {
     });
     const shot = await runtime.screenshot();
     assert.equal(shot.ok, false);
-    assert.match(shot.ok === false ? shot.error : "", /没有在运行/);
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
     const cmd = await runtime.guestCommand("ping", {});
     assert.equal(cmd.ok, false);
   });
@@ -441,7 +440,11 @@ describe("运行时门面", () => {
       // 截图同一个口径
       const shot = await runtime.screenshot();
       assert.equal(shot.ok, false, state);
-      assert.match(shot.ok === false ? shot.error : "", state === "starting" ? /还在启动/ : /错误状态/, state);
+      assert.equal(
+        shot.ok === false ? shot.code : "",
+        state === "starting" ? "sandbox-starting" : "sandbox-error-state",
+        state,
+      );
     }
   });
 
@@ -470,11 +473,16 @@ describe("运行时门面", () => {
       }) },
       isolation: iso.controller as unknown as IsolationSessionController,
       backend: () => "wsb",
-      probeIsolation: async () => ({ available: false, reason: "缺 Node 24.21", nodeVersion: "24.14.0", nodeOk: false }),
+      probeIsolation: async () => ({
+        available: false,
+        reason: { code: "node-too-old", detail: "24.14.0" },
+        nodeVersion: "24.14.0",
+        nodeOk: false,
+      }),
     });
     const result = await runtime.probe();
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /24\.21/);
+    assert.deepEqual(result.isolationSession.reason, { code: "node-too-old", detail: "24.14.0" });
   });
 });
 
@@ -536,11 +544,11 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       id: "qemu" as const,
       capabilities: QEMU_CAPABILITIES,
       status: () => ({ state: "off" }) as SandboxStatus,
-      start: async (): Promise<ComputerUseStartResult> => {
+      start: async (): Promise<ComputerUseStartOutcome> => {
         qemuCalls.push("start");
         return { ok: true };
       },
-      stop: async (): Promise<ComputerUseStopResult> => {
+      stop: async (): Promise<ComputerUseStopOutcome> => {
         qemuCalls.push("stop");
         return { ok: true };
       },
@@ -571,11 +579,11 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       id: "qemu" as const,
       capabilities: QEMU_CAPABILITIES,
       status: () => ({ state: "off" }) as SandboxStatus,
-      start: async (): Promise<ComputerUseStartResult> => {
+      start: async (): Promise<ComputerUseStartOutcome> => {
         qemuCalls.push("start");
         return { ok: true };
       },
-      stop: async (): Promise<ComputerUseStopResult> => {
+      stop: async (): Promise<ComputerUseStopOutcome> => {
         qemuCalls.push("stop");
         return { ok: true };
       },

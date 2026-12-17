@@ -968,8 +968,86 @@ export interface ComputerUseLeaseKeyStats {
 // ── 急停 ──────────────────────────────────────────────────────────────
 
 /**
- * 急停热键的当前状态。`registered=false` 时 error 必须是一句用户能行动的话
- * （「快捷键被占用」），不能只在控制台留一行。
+ * 设置页 IPC 失败的原因码与事实（H5 阶段 1）。
+ *
+ * 主进程**不再**往设置页 IPC 里塞用户可读整句：这里只回 `code + detail/params`，文案由 renderer
+ * 按当前语言从 `shared/computer-use-texts.ts` 组装。`detail` 保留外部原文 / 路径 / 版本等事实，
+ * 只供日志与诊断；renderer 按 code 取文案，不原样显示它。
+ */
+export type ComputerUseFailureCode =
+  | "platform-darwin"
+  | "platform-other"
+  | "dev-backend-refusal"
+  | "backend-switch-stop-failed"
+  | "bridge-integrity-refused"
+  | "start-cancelled"
+  | "start-failed"
+  | "sandbox-already-starting"
+  | "sandbox-already-running"
+  | "sandbox-already-stopping"
+  | "bridge-exe-missing"
+  | "sandbox-exe-missing"
+  | "another-sandbox-running"
+  | "sandbox-window-closed-early"
+  | "wsb-launch-failed"
+  | "bridge-ready-timeout"
+  | "bridge-ping-failed"
+  | "sandbox-leftover-vms"
+  | "windows-only"
+  | "probe-not-wired"
+  | "probe-failed"
+  | "probe-crash"
+  | "node-too-old"
+  | "sdk-unavailable"
+  | "native-load-failed"
+  | "isolation-unavailable"
+  | "isolation-starting-or-stopping"
+  | "isolation-reconcile-failed"
+  | "isolation-bridge-no-announcement"
+  | "isolation-bridge-timeout"
+  | "isolation-bridge-ping-failed"
+  | "isolation-stop-failed"
+  | "isolation-release-failed"
+  | "isolation-residue"
+  | "qemu-starting"
+  | "qemu-start-failed"
+  | "qemu-stop-failed"
+  | "sandbox-not-running"
+  | "sandbox-starting"
+  | "sandbox-stopping"
+  | "sandbox-error-state"
+  | "region-unsupported"
+  | "screenshot-failed"
+  | "unknown";
+
+/** 失败模板需要的结构化参数（只放机器事实，不放句子） */
+export interface ComputerUseFailureParams {
+  backend?: string;
+  reason?: string;
+  seconds?: number;
+  causeCode?: ComputerUseFailureCode;
+  causeDetail?: string;
+}
+
+export interface ComputerUseFailure {
+  code: ComputerUseFailureCode;
+  /** 外部原文 / 路径 / 版本 / 原始异常，供日志与诊断；不直接进界面文案 */
+  detail?: string;
+  params?: ComputerUseFailureParams;
+}
+
+export type EmergencyStopErrorCode = "hotkey-taken" | "register-threw" | "not-wired";
+
+export interface EmergencyStopError {
+  code: EmergencyStopErrorCode;
+  /** OS 原文或底层异常（只作 detail/日志，renderer 按 code 组句） */
+  detail?: string;
+  /** hotkey-taken：按顺序试过的组合 */
+  attempts?: readonly string[];
+}
+
+/**
+ * 急停热键的当前状态。`registered=false` 时 error 给出原因码（renderer 拼用户能行动的话）。
  */
 export interface EmergencyStopStatus {
   /** **实际生效**的键位（全失败时回主选）：设置页显示它 */
@@ -977,7 +1055,7 @@ export interface EmergencyStopStatus {
   /** 主选键位（2026-11-28 验收 P2-2）：与 accelerator 不同 = 主选被占用、已降级到候选 */
   preferred: string;
   registered: boolean;
-  error: string | null;
+  error: EmergencyStopError | null;
 }
 
 /**
@@ -1025,7 +1103,7 @@ export type SandboxStatus =
       runningFacts?: ComputerUseRunningFacts;
     }
   | { state: "stopping" }
-  | { state: "error"; message: string; backend?: ComputerUseBackend };
+  | { state: "error"; error: ComputerUseFailure; backend?: ComputerUseBackend };
 
 // ── 能力探测（全部只读；绝不自动执行提权命令）────────────────────────────
 
@@ -1222,10 +1300,26 @@ export function backendNetworkControl(backend: ComputerUseBackend): ComputerUseN
  * `available` 为 false 时 `reason` **必须有话**：只说一句「不可用」而不说是缺 Node、缺服务、
  * 还是非 Windows，用户没任何办法处置。
  */
+export type ComputerUseIsolationReasonCode =
+  | "windows-only"
+  | "probe-not-wired"
+  | "probe-failed"
+  | "probe-crash"
+  | "node-too-old"
+  | "sdk-unavailable"
+  | "native-load-failed"
+  | "isolation-unavailable";
+
+/** L2b 不可用的结构化原因（code + 可选原始 detail）；文案由 renderer 按语言组装 */
+export interface ComputerUseIsolationReason {
+  code: ComputerUseIsolationReasonCode;
+  detail?: string;
+}
+
 export interface IsolationSessionCapability {
   available: boolean;
-  /** 不可用的原因（人话）；可用时为 null */
-  reason: string | null;
+  /** 不可用的原因（code + detail）；可用时为 null */
+  reason: ComputerUseIsolationReason | null;
   /** 运行时 Node 版本（MXC 的 native stdio 要 ≥24.21 <25 或 ≥26.8；Electron 43 带的是 24.21.0） */
   nodeVersion: string;
   /** Node 版本够不够（单独一项：它是最常见的「SDK 装了但跑不了」） */
@@ -1243,7 +1337,23 @@ export interface IsolationSessionCapability {
  */
 export type WslState = "available" | "unavailable" | "unknown";
 
-/** computerUseProbe 的结果。guidance 是给用户看的手动操作指引（弹窗文案），ready 时为 null */
+export type ComputerUseProbeGuidanceCode =
+  | "platform-darwin"
+  | "platform-other"
+  | "home-edition"
+  | "edition-unknown"
+  | "sandbox-feature-disabled"
+  | "hypervisor-conflict"
+  | "virtualization-off"
+  | "probe-crash";
+
+/** 手动操作指引的一条：只给原因码（+ 可选结构化参数），文案在 renderer 拼 */
+export interface ComputerUseProbeGuidance {
+  code: ComputerUseProbeGuidanceCode;
+  params?: Readonly<Record<string, string | number | boolean>>;
+}
+
+/** computerUseProbe 的结果。guidance 是给用户看的手动操作指引（原因码列表），ready 时为 null */
 export interface ComputerUseProbeResult {
   /** 是不是 Windows（非 Windows 平台一切免谈） */
   platformOk: boolean;
@@ -1280,8 +1390,8 @@ export interface ComputerUseProbeResult {
   checks?: readonly ComputerUsePreflightCheck[];
   /** 本次探测实际花了多少毫秒（设置页显示「已用时」） */
   durationMs?: number;
-  /** 不能就绪时的手动操作指引（含「启用或关闭 Windows 功能」路径与提权命令文本——只给文案，绝不代跑） */
-  guidance: string | null;
+  /** 不能就绪时的手动操作指引（原因码列表；文案由 renderer 按当前语言组装，绝不代跑提权命令） */
+  guidance: readonly ComputerUseProbeGuidance[] | null;
 }
 
 /** 预检项：id 是稳定的机器键，界面按它取文案 */
@@ -1294,9 +1404,9 @@ export interface ComputerUsePreflightCheck {
 
 // ── 四个 IPC 入口的载荷 ───────────────────────────────────────────────
 
-export type ComputerUseStartResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStartResult = { ok: true } | ({ ok: false } & ComputerUseFailure);
 
-export type ComputerUseStopResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStopResult = { ok: true } | ({ ok: false } & ComputerUseFailure);
 
 /**
  * 一张截图的「遮罩 + 谁在场」信息（桥 0.12.0）。两类截图共用一份：整桌面与按窗口。
@@ -1363,7 +1473,7 @@ export type ComputerUseScreenshotResult =
        */
       capture?: ComputerUseCaptureInfo;
     }
-  | { ok: false; error: string };
+  | ({ ok: false } & ComputerUseFailure);
 
 // ── 按窗口截图（win-list / win-shot，桥 0.9.0）────────────────────────────
 

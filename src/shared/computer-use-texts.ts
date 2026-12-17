@@ -220,6 +220,9 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   backendSwitchStopFailed(backend: string, error: string): string;
   emergencyHotkeyTaken(attempts: string): string;
   emergencyNotWired: string;
+  emergencyRegisterFailed: string;
+  /** 失败通用句后接 detail 的分隔符（zh `：` / en `: `） */
+  failureDetailSeparator: string;
   /** 租约被撤时填进「沙箱已经关闭（…）」里那个缘故（四种撤因 + 两种退出，index.ts 传入） */
   leaseReasonSessionStopped: string;
   leaseReasonSandboxStopped: string;
@@ -276,6 +279,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   invalidScreenshotRegion: string;
   /** region 落在当前截图范围之外（宽高填的是当前截图尺寸） */
   screenshotRegionOutside(width: number, height: number): string;
+  /** 手动截图失败（原因见主进程日志；详细原文只在 detail 里） */
+  screenshotFailed: string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -539,6 +544,8 @@ const ZH: ComputerUseBaseTexts = {
   emergencyHotkeyTaken: (attempts) =>
     `急停快捷键 ${attempts} 都被其它应用占用，急停不可用——请关掉占用这些组合的应用后重启本应用`,
   emergencyNotWired: "急停没有接线（主进程未注册热键）",
+  emergencyRegisterFailed: "急停快捷键注册失败（键位可能无效）",
+  failureDetailSeparator: "：",
   leaseReasonSessionStopped: "会话已停止",
   leaseReasonSandboxStopped: "沙箱已停止",
   leaseReasonSandboxError: "沙箱出错",
@@ -636,6 +643,7 @@ const ZH: ComputerUseBaseTexts = {
     "region 必须是四个非负整数 {x, y, width, height} 且宽高至少 1：先用 computer_screenshot 看一眼，再按那张图的像素给区域。",
   screenshotRegionOutside: (width, height) =>
     `region 超出当前 ${width}×${height} 的截图范围：先重新调用 computer_screenshot 截图，再按那张图的像素给区域。`,
+  screenshotFailed: "截图失败",
   rcptHandoffCancelled: (source) =>
     source === "timeout"
       ? "等用户操作超时（没有回答）。先截图看现状，不要重试同一个动作；需要的话再发一次交接。"
@@ -910,6 +918,8 @@ const EN: ComputerUseBaseTexts = {
     `Every emergency-stop hotkey (${attempts}) is taken by another application, so emergency stop is unavailable — ` +
     "close the applications holding those combinations and restart this application",
   emergencyNotWired: "Emergency stop is not wired up (the main process never registered the hotkey)",
+  emergencyRegisterFailed: "Emergency-stop hotkey registration failed (the key combination may be invalid)",
+  failureDetailSeparator: ": ",
   leaseReasonSessionStopped: "the session was stopped",
   leaseReasonSandboxStopped: "stopped",
   leaseReasonSandboxError: "the sandbox reported an error",
@@ -1043,6 +1053,7 @@ const EN: ComputerUseBaseTexts = {
     "region must be four non-negative integers {x, y, width, height} with width and height at least 1: take a computer_screenshot first and give the region in that image's pixels.",
   screenshotRegionOutside: (width, height) =>
     `region is outside the ${width}×${height} screenshot: take a fresh screenshot first.`,
+  screenshotFailed: "Screenshot failed",
   rcptHandoffCancelled: (source) =>
     source === "timeout"
       ? "Timed out waiting for the user. Take a screenshot to see the current state, do not repeat the same action; ask again if needed."

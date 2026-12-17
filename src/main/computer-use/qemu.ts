@@ -26,8 +26,6 @@ import {
   type ComputerUseGuestCommand,
   type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -38,7 +36,10 @@ import {
 } from "../../shared/computer-use.ts";
 import { cuTexts } from "./ui-language.ts";
 import {
+  controllerFailure,
   sandboxNotRunningText,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
   type SandboxCapabilities,
   type SandboxProvider,
   type SandboxProviderId,
@@ -195,9 +196,9 @@ export class QemuSandboxProvider implements SandboxProvider {
    * 起 VM 并等到桌面在。**失败要把 VM 收掉**：起了一半留下的进程既是资源泄漏，
    * 又会让下一次 start 撞端口。
    */
-  async start(): Promise<ComputerUseStartResult> {
+  async start(): Promise<ComputerUseStartOutcome> {
     if (this.#state.state === "running") return { ok: true };
-    if (this.#state.state === "starting") return { ok: false, error: cuTexts().qemuStarting };
+    if (this.#state.state === "starting") return controllerFailure({ code: "qemu-starting" });
     const paths = this.#hooks.paths ?? qemuVmPaths();
     this.#setState({ state: "starting", startedAt: Date.now(), backend: "qemu" });
     let vm: QemuVmHandle | null = null;
@@ -234,15 +235,16 @@ export class QemuSandboxProvider implements SandboxProvider {
       return { ok: true };
     } catch (cause: unknown) {
       const message = cause instanceof Error ? cause.message : String(cause);
+      console.warn(`[computer-use] L3 启动失败：${message}`);
       if (vm !== null) await (this.#hooks.stopVm ?? stopQemuVm)(vm).catch(() => undefined);
       this.#vm = null;
       this.#screen = null;
-      this.#setState({ state: "error", message, backend: "qemu" });
-      return { ok: false, error: message };
+      this.#setState({ state: "error", error: { code: "qemu-start-failed", detail: message }, backend: "qemu" });
+      return controllerFailure({ code: "qemu-start-failed", detail: message });
     }
   }
 
-  async stop(): Promise<ComputerUseStopResult> {
+  async stop(): Promise<ComputerUseStopOutcome> {
     const vm = this.#vm;
     this.#vm = null;
     this.#screen = null;
@@ -257,8 +259,9 @@ export class QemuSandboxProvider implements SandboxProvider {
       return { ok: true };
     } catch (cause: unknown) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      this.#setState({ state: "error", message, backend: "qemu" });
-      return { ok: false, error: cuTexts().qemuStopFailed(message) };
+      console.warn(`[computer-use] L3 停止失败：${message}`);
+      this.#setState({ state: "error", error: { code: "qemu-stop-failed", detail: message }, backend: "qemu" });
+      return controllerFailure({ code: "qemu-stop-failed", detail: message });
     }
   }
 
@@ -270,10 +273,10 @@ export class QemuSandboxProvider implements SandboxProvider {
 
   async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
     const channel = this.#channel();
-    if (channel === null) return { ok: false, error: sandboxNotRunningText() };
+    if (channel === null) return { ok: false, code: "sandbox-not-running" };
     const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
     if (normalized.region !== undefined) {
-      return { ok: false, error: cuTexts().screenshotRegionUnsupported };
+      return { ok: false, code: "region-unsupported" };
     }
     const maxWidth = normalized.maxWidth;
     try {
@@ -298,7 +301,9 @@ export class QemuSandboxProvider implements SandboxProvider {
         takenAt: Date.now(),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      console.warn(`[computer-use] L3 截图失败：${detail}`);
+      return { ok: false, code: "screenshot-failed", detail };
     }
   }
 

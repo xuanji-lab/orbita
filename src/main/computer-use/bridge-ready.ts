@@ -78,6 +78,16 @@ export function parseBridgeInfo(raw: string): BridgeInfo | null {
   };
 }
 
+/** 等桥通告超时。单独成类：调用方按类型映射成 `bridge-ready-timeout` 原因码（H5 阶段 1）。 */
+export class BridgeReadyTimeoutError extends Error {
+  readonly seconds: number;
+  constructor(seconds: number) {
+    super(cuTexts().bridgeReadyTimeout(seconds));
+    this.name = "BridgeReadyTimeoutError";
+    this.seconds = seconds;
+  }
+}
+
 export interface WaitForBridgeOptions {
   /** 等桥通告的 deadline（沙箱冷启动实测可达 105 秒+，默认由调用方给足） */
   timeoutMs: number;
@@ -111,7 +121,7 @@ export async function waitForBridgeInfo(outDir: string, options: WaitForBridgeOp
       if (info !== null) return info;
     }
     if (Date.now() >= deadline) {
-      throw new Error(cuTexts().bridgeReadyTimeout(Math.round(options.timeoutMs / 1000)));
+      throw new BridgeReadyTimeoutError(Math.round(options.timeoutMs / 1000));
     }
     await sleep(intervalMs);
   }
