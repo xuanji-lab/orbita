@@ -182,7 +182,9 @@ export function registerFilesIpc(
     const path = await whitelistedPath(roots, req);
     if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
     const run = (): Promise<XlsxWriteResult> => writeXlsxInWorker(path, req.edits, req.expected);
-    if (office === undefined || req.sessionId === null) return run();
+    // office 存在时即使 sessionId 为 null 也要经过 OfficeService 的文件队列：
+    // 不建备份 / 不记账，但必须与 agent 的 edit_office 在同一份文件的互斥队列里
+    if (office === undefined) return run();
     // 清单条目现在就算好（写回是全有全无，成功的条目就是这一批）；旧值由面板带上
     const changes = officeChangesFromCellEdits(req.edits, Date.now());
     return office.saveGridEdits(req.sessionId, path, run, changes);
