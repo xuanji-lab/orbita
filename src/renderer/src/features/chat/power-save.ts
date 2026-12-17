@@ -34,17 +34,21 @@ export interface PowerNoticeIo {
 }
 
 export interface PowerNotice {
-  /** 省电档 / 设置每变一次调一次（App 放在 effect 里） */
-  update(input: { loaded: boolean; saving: boolean; seen: boolean }): void;
+  /** 电源 / 设置 / 当前看得到星系与否每变一次调一次（App 放在 effect 里） */
+  update(input: { loaded: boolean; saving: boolean; seen: boolean; visible: boolean }): void;
   /** 点了提示里的「在设置里改」 */
   dismiss(): void;
 }
 
 /**
  * 「已切到省电」提示的一次生命周期：
- * - 第一次进省电档（设置读回之后）→ 开，同时记「看过了」、起六秒的计时；
+ * - 第一次进省电档（设置读回之后）且看得到星系（visible）→ 开，同时记「看过了」、起六秒的计时；
  * - 省电档结束（插上电 / 关掉开关）→ 当场收——留着就是一句已经不是事实的「已切到省电」；
+ * - 出着的时候不再看得到星系（离开首页 / 被设置页、看板盖住）→ 当场收、清计时；「看过了」已记下，不再出；
  * - 六秒到点、点了「在设置里改」→ 收。
+ *
+ * 提示只说首页上的事（星系停转、碎石带隐藏、眼睛不跟），在会话页里纯属打扰、还盖住标题行：
+ * 会话页里进省电档不开也不记「看过了」，之后回到首页仍在省电档才出这一次。
  *
  * 计时不能挂在「开」的那一步所在的 effect 里（2026-12-17 测试版：提示一直挂在会话区，关掉开关也不收）：
  * 开的同时就去写设置，回包一到 seen 就变了，那个 effect 重跑前会先跑清理函数，
@@ -65,7 +69,7 @@ export function createPowerNotice(io: PowerNoticeIo): PowerNotice {
   };
   return {
     update(input) {
-      if (input.loaded && powerNoticeDue(input.saving, input.seen)) {
+      if (input.loaded && input.visible && powerNoticeDue(input.saving, input.seen)) {
         open = true;
         io.show();
         io.markSeen();
@@ -74,7 +78,7 @@ export function createPowerNotice(io: PowerNoticeIo): PowerNotice {
         armed = true;
         return;
       }
-      if (!input.saving) hide();
+      if (!input.saving || !input.visible) hide();
     },
     dismiss: hide,
   };

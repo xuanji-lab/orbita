@@ -286,7 +286,8 @@ export function App() {
   }, []);
   const powerSave = powerSaveOf({ onBattery, enabled: galaxyBatterySaverOf(settings) });
   useEffect(() => setGazeSuspended(powerSave), [powerSave]);
-  // 第一次进省电档时轻提示一次（记进设置，之后不再出）；六秒后自己收起，省电档结束（插电 / 关开关）当场收。
+  // 第一次进省电档时轻提示一次（记进设置，之后不再出），只在看得到星系（首页）时出；
+  // 六秒后自己收起，离开首页 / 被设置页、看板盖住 / 省电档结束（插电 / 关开关）都当场收。
   // 开与收的规则在 power-save.ts 的 createPowerNotice，这里只接出口；它在 effect 里按状态变化被调，
   // 「开」与「记看过了」回包带来的重跑不会再碰计时（2026-12-17 测试版：提示一直挂在会话区收不起来）
   const [powerNotice, setPowerNotice] = useState(false);
@@ -302,9 +303,6 @@ export function App() {
   }
   const batteryNotice = batteryNoticeRef.current;
   const galaxyBatteryNoticeSeen = settings.galaxyBatteryNoticeSeen === true;
-  useEffect(() => {
-    batteryNotice.update({ loaded: settingsLoaded, saving: powerSave, seen: galaxyBatteryNoticeSeen });
-  }, [batteryNotice, settingsLoaded, powerSave, galaxyBatteryNoticeSeen]);
   const galaxyDustKeep = dustKeepUnderPower(GALAXY_DUST_KEEP[galaxyDustDensityOf(settings)], powerSave);
   const galaxyView = useMemo(
     () => ({ azimuth: galaxyAzimuth, turntable: galaxyTurntable, zoom: galaxyZoom, dustKeep: galaxyDustKeep, powerSave }),
@@ -433,6 +431,18 @@ export function App() {
   }, [docPanelOpen, panelOverlay, panelTight, sidebarCollapsed]);
 
   const { session, engine } = useChatSession(providers, t);
+  // 提示只在看得到星系时出：首页在显示（与 ChatView 的 homeActive / galaxyHome 同一个条件——
+  // 主槽的 ChatView 没传 homeBare，galaxyHome 即 homeActive）且没被设置页 / 看板盖住
+  const powerNoticeVisible =
+    session.sessionId === null && session.opened === null && overlay === null;
+  useEffect(() => {
+    batteryNotice.update({
+      loaded: settingsLoaded,
+      saving: powerSave,
+      seen: galaxyBatteryNoticeSeen,
+      visible: powerNoticeVisible,
+    });
+  }, [batteryNotice, settingsLoaded, powerSave, galaxyBatteryNoticeSeen, powerNoticeVisible]);
 
   // ── 专注模式（原型：focus-proto）──────────────────────────────
   // 计时、左栏文件视图、星云的气泡 / 卡片与四个出口全在 useFocusShell 里；这里只
@@ -2364,7 +2374,7 @@ export function App() {
           }}
         />
       </div>
-      {/* 第一次离电进省电档：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
+      {/* 第一次离电进省电档且在首页：不打扰的轻提示，只出一次（点「设置」去外观页改） */}
       {powerNotice && (
         <div className="power-notice" role="status">
           <span>{t.settings.galaxyBatteryNotice}</span>
