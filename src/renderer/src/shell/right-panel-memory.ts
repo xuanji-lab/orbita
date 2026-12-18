@@ -187,7 +187,10 @@ export function putSub(subs: PanelSubs | undefined, panel: SubPanelKind, raw: un
  * 返回该开着的面板：不该开的收成 null。
  */
 export function panelForMode(panel: RightPanelKind | null, orchestrate: boolean): RightPanelKind | null {
-  return panel === "orchestra" && !orchestrate ? null : panel;
+  if (panel === "orchestra") return null;
+  // Bot 只看主智能体：Worker 的收件箱与星系 / 协作可视化都不作为产品入口出现
+  if (orchestrate && (panel === "subsessions" || panel === "galaxy")) return null;
+  return panel;
 }
 
 // ── 记 / 取 / 淘汰 ───────────────────────────────────────────────────

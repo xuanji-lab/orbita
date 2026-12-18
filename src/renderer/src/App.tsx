@@ -41,10 +41,9 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
-import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
 import { headerStatusOf } from "./features/chat/agent-status.ts";
-import { latestWorkspaceId, scopeRecent, scopeSummary, stateIndexOf } from "./features/chat/galaxy-data.ts";
-import { GalaxyActionsContext, type DesignerFocus, type GalaxyActions } from "./features/chat/galaxy-actions.ts";
+import { latestWorkspaceId, scopeSummary, stateIndexOf } from "./features/chat/galaxy-data.ts";
+import { GalaxyActionsContext, type DesignerFocus } from "./features/chat/galaxy-actions.ts";
 import { GalaxyTiltContext, GalaxyTiltSetterContext, GalaxyViewContext } from "./features/chat/galaxy-tilt.ts";
 import { useFocusShell } from "./features/focus/use-focus-shell.tsx";
 import { docPanelLayout } from "./features/doc-panel/doc-panel-width.ts";
@@ -120,7 +119,7 @@ import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
 import type { ExcerptJump } from "./features/review/ExcerptsTab";
 import type { ExcerptJumpRequest } from "./features/chat/ChatView";
-import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type OrchestraEntry } from "@shared/settings";
+import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type OrchestraEntry } from "@shared/settings";
 import { mainSessionOf } from "./features/chat/orchestra-data.ts";
 import { Drawer, type DockedTab } from "./shell/Drawer";
 import { NEW_TASK_TAB, dockTab } from "./shell/drawer-state";
@@ -221,7 +220,7 @@ export function App() {
   const resolvedTheme = useTheme(settings.theme, settings.language);
   const locale = effectiveLanguage(settings.language);
   const t = messagesOf(locale);
-  /** 侧栏停在哪一形态（settings.appMode；缺席 = 单智能体）：运行时仍是同一套内核，这里只决定侧栏与新任务页长什么样 */
+  /** 侧栏停在哪一形态（settings.appMode；缺席 = Session）：运行时仍是同一套内核，这里只决定侧栏与新任务页长什么样 */
   const appMode = settings.appMode ?? APP_MODE_DEFAULT;
   const orchestrate = appMode === "orchestrate";
   /**
@@ -538,7 +537,7 @@ export function App() {
     const workspace = session.workspaces.find((item) => item.id === target);
     if (workspace !== undefined) session.newTaskIn(workspace);
   }, [orchestrate, overlay, session]);
-  // 切回单智能体时「编排」面板没有内容可画（它只属于编排形态）：收起右栏，不留一块空白框
+  // 切回 Session 时 Bot 的右栏全景没有内容可画：收起右栏，不留一块空白框
   useEffect(() => {
     const allowed = panelForMode(rightPanel, orchestrate);
     if (allowed !== rightPanel) setRightPanel(allowed);
@@ -772,10 +771,6 @@ export function App() {
   const capsuleTitle = mainOpenMeta?.title ?? t.common.newTask;
   const capsuleShortId = mainOpenId === "" ? null : mainOpenId.slice(0, 6);
   const capsuleParentId = mainOpenMeta?.parentId;
-
-  /** 编排：眼下这座星系（看着哪条会话就是它所在的工作区；New Task 页就是选中的工作区）——右栏编排面板跟它走 */
-  const orchestraWsId =
-    mainOpenId === "" && session.opened === null ? session.workspaceId : (mainOpenMeta?.workspaceId ?? session.workspaceId);
 
   /** 主槽里的弹出宿主（完成提醒卡 / 铃铛清单 portal 进去）；state 而非 ref：挂上后要触发一次渲染 */
   const [popHost, setPopHost] = useState<HTMLDivElement | null>(null);
@@ -1794,10 +1789,6 @@ export function App() {
                   : { title: capsuleTitle, onRename: mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title) }
                 : null
             }
-            recent={scopeRecent(session.sessions, wsId, state)}
-            now={Date.now()}
-            onOpenSession={(id) => void session.openSession(id)}
-            onSeeAll={() => changeSettings({ appMode: "agent" })}
             onOpenHome={() => {
               // 页头名字 = 回这个主智能体的 New Task 页（同侧栏点这一行）
               setOverlay(null);
@@ -1839,33 +1830,6 @@ export function App() {
       onMainCreated: (id: string) => changeSettings({ orchestraMain: { [workspaceId]: id } }),
     };
   };
-
-  // 星系上能点的东西各去哪（New Task 页的大星系与右栏星系图共用；单智能体形态不提供，首页星系只是图）
-  const galaxyActions: GalaxyActions | null = orchestrate
-    ? {
-        openSession: (id) => {
-          setOverlay(null);
-          void session.openSession(id);
-        },
-        openPlanet: (workspaceId, planetId) => {
-          setOverlay(null);
-          setGalaxyTarget(workspaceId);
-          setDesignerFocus((prev) => ({ kind: "planet", id: planetId, nonce: (prev?.nonce ?? 0) + 1 }));
-          setRightPanel("galaxy");
-        },
-        openStar: (workspaceId) => {
-          setOverlay(null);
-          setGalaxyTarget(workspaceId);
-          setDesignerFocus((prev) => ({ kind: "star", nonce: (prev?.nonce ?? 0) + 1 }));
-          setRightPanel("galaxy");
-        },
-        openTree: () => {
-          setOverlay(null);
-          changeSettings({ orchestraView: "tree" });
-          setRightPanel("orchestra");
-        },
-      }
-    : null;
 
   const railEntries: RailEntry[] = [
     {
@@ -1914,7 +1878,7 @@ export function App() {
     <AutomationRunSessionsContext.Provider value={runSessionIds}>
     <PastedTextCollapseContext.Provider value={settings.collapsePastedText ?? true}>
     <CitationOpenContext.Provider value={openCitation}>
-    <GalaxyActionsContext.Provider value={galaxyActions}>
+    <GalaxyActionsContext.Provider value={null}>
     <GalaxyTiltContext.Provider value={galaxyTiltOf(settings)}>
     <GalaxyTiltSetterContext.Provider value={setGalaxyTilt}>
     <GalaxyViewContext.Provider value={galaxyView}>
@@ -2275,27 +2239,6 @@ export function App() {
                   {...(livePath.panel === "plugins" && livePath.sub !== undefined ? { sub: livePath.sub } : {})}
                   onSubChange={(sub) => reportRailPath({ panel: "plugins", ...(sub === undefined ? {} : { sub }) })}
                 />
-              ) : shownPanel === "orchestra" && orchestrate ? (
-                <OrchestraPanel
-                  session={session}
-                  workspaceId={orchestraWsId}
-                  workspaceName={session.workspaces.find((item) => item.id === orchestraWsId)?.name ?? t.agents.home}
-                  view={settings.orchestraView ?? ORCHESTRA_VIEW_DEFAULT}
-                  onView={(orchestraView) => changeSettings({ orchestraView })}
-                  onOpenSession={(id) => {
-                    setOverlay(null);
-                    void session.openSession(id);
-                  }}
-                  width={panelRenderedWidth}
-                  onWiden={(width) => {
-                    setPanelWidth(width);
-                    changeSettings({ rightPanelWidth: width });
-                  }}
-                  onSeeAll={() => changeSettings({ appMode: "agent" })}
-                  onNewTaskPage={mainOpenId === "" && session.opened === null}
-                  currentId={mainOpenId === "" ? (session.opened?.id ?? null) : mainOpenId}
-                  mainId={mainSessionOf(session.sessions, orchestraWsId, settings.orchestraMain)?.id ?? null}
-                />
               ) : shownPanel === "galaxy" ? (
                 <GalaxyDesigner
                   workspace={session.workspaces.find((workspace) => workspace.id === galaxyTarget) ?? null}
@@ -2329,7 +2272,7 @@ export function App() {
                   {...(livePath.panel === "intent" && livePath.sub !== undefined ? { sub: livePath.sub } : {})}
                   onSubChange={(sub) => reportRailPath({ panel: "intent", ...(sub === undefined ? {} : { sub }) })}
                 />
-              ) : shownPanel === "subsessions" && channelParentId !== null ? (
+              ) : shownPanel === "subsessions" && !orchestrate && channelParentId !== null ? (
                 <SubSessionsPanel
                   parentId={channelParentId}
                   parentTitle={channelParentTitle}
@@ -2355,10 +2298,9 @@ export function App() {
           onPanel={handlePanel}
           railEntries={railEntries}
           intentAvailable={settings.experimentalFeatures?.["intent-system"] === true}
-          orchestraAvailable={orchestrate}
           automation={{ running: runningCount(automations.automations) }}
           subSessions={
-            channelParentId !== null && hasSubSessions
+            !orchestrate && channelParentId !== null && hasSubSessions
               ? { count: subSessionChildren.length, waiting: waitingOnYou }
               : null
           }

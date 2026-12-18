@@ -411,15 +411,19 @@ describe("docs / slides 是普通面板：按会话记、落盘往返都不丢",
 });
 
 describe("panelForMode：这个形态里还能开着哪块面板", () => {
-  it("单智能体下「编排」面板收起（它没有内容可画，开着就是一块空白框）；编排下照旧", () => {
+  it("「编排」面板任何形态都不再出现；Bot 下 Worker 面板与星系面板也收起", () => {
     strictEqual(panelForMode("orchestra", false), null);
-    strictEqual(panelForMode("orchestra", true), "orchestra");
+    strictEqual(panelForMode("orchestra", true), null);
+    strictEqual(panelForMode("subsessions", true), null);
+    strictEqual(panelForMode("galaxy", true), null);
   });
-  it("别的面板两种形态都不动，关着的仍是关着", () => {
-    for (const panel of ["files", "galaxy", "subsessions", "docs"] as const) {
+  it("别的面板两种形态都不动；Session 下 Worker 收件箱仍可开", () => {
+    for (const panel of ["files", "docs"] as const) {
       strictEqual(panelForMode(panel, false), panel);
       strictEqual(panelForMode(panel, true), panel);
     }
+    strictEqual(panelForMode("subsessions", false), "subsessions");
+    strictEqual(panelForMode("galaxy", false), "galaxy");
     strictEqual(panelForMode(null, false), null);
   });
 });
