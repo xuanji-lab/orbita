@@ -52,6 +52,7 @@ import {
   sessionRefreshNeed,
 } from "./session-list-refresh.ts";
 import { appendWithdrawn } from "./withdraw-draft.ts";
+import { readDraftHandoff, writeDraftHandoff, type DraftState } from "./draft-handoff.ts";
 import { outboxLanded, type OutboxEntry } from "../../../../shared/outbox.ts";
 import { admitImages, promptImagesBytes, readAsPromptImage, rejectionText, type ComposerImage } from "../../shell/composer-images.ts";
 import { PROMPT_IMAGE_MIME_TYPES, PROMPT_IMAGE_MAX_COUNT, type PromptImage } from "../../../../shared/prompt-images.ts";
@@ -1412,12 +1413,6 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
  * 查看槽——某个「正在看」的全部。主槽与抽屉槽各来一份，互不串：
  * 草稿、模型/思考档意图、cwd 归属都是槽内的；每轮 submit 显式带上自己槽内的值。
  */
-/** 草稿 = 文本 + 粘贴块同体（paste-blocks.ts 的方案 C：token 在文本里，全文在块里） */
-interface DraftState {
-  text: string;
-  pasted: readonly ComposerPasteBlock[];
-}
-
 /** 粘贴块的 token 序号：模块级只增计数器——不随块删除回收，撤销 / 回退还原出的
  *  token 永不与后来的块撞号；两个查看槽（主槽 / 抽屉）共用同一把，天然不撞 */
 let pasteSeqCounter = 0;
@@ -1524,10 +1519,15 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
 
   /**
    * 输入框草稿**按会话隔离**（含首页）：key = 当前查看的会话 id，首页用 "home"。
-   * 以前是全局单份，切换 / 新开会话草稿跟着走（2026-09-10 用户裁决：新会话就是
-   * 新的，旧会话的草稿留在原地等他回来）。纯内存，不落盘——与旧行为一致。
+   * 液态玻璃重开窗口时，从 localStorage 读回旧窗留下的草稿；冷启动不接，保留旧行为。
    */
-  const [drafts, setDrafts] = useState<ReadonlyMap<string, DraftState>>(new Map());
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, DraftState>>(() =>
+    api.reopened ? readDraftHandoff(window.localStorage) : new Map(),
+  );
+  // 旧窗随写、新窗接上。主槽与抽屉槽各自一份 map，写入时由 draft-handoff 合并另一槽的键。
+  useEffect(() => {
+    writeDraftHandoff(window.localStorage, drafts);
+  }, [drafts]);
   /** 草稿 = 文本 + 粘贴块同体（paste-blocks.ts）：展开区间随每次文本编辑搬运、
    *  撤销对账也在这里做——两个状态分开存，搬运就没有单点可依 */
   const writeDraft = useCallback((draftKey: string, value: string) => {
