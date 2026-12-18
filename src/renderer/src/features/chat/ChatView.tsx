@@ -1536,6 +1536,7 @@ function ChatViewBody(props: {
       ownModelName: session.model === null ? null : modelDisplayNameOf(session.model.modelId),
       channelSummaries,
       childPhases,
+      orchestrateCards,
       childRunState: orchestrateCards ? childRunState : null,
       openSubSession,
       litSubSessionId,
@@ -2211,7 +2212,7 @@ function ChatViewBody(props: {
                     让用户仍然答得上——否则主进程要等到 120s 超时才按拒绝收口 */}
                 <ComputerUseConsentAskFallback />
                 {/* 子会话交回了 N 件：先攒在这里、不替用户开一轮（channel-hold.ts）；与排队条同一层 */}
-                {openId !== "" && <ChannelHoldBar sessionId={openId} onOpenPanel={props.onOpenSubSessionsList} />}
+                {openId !== "" && !orchestrateCards && <ChannelHoldBar sessionId={openId} onOpenPanel={props.onOpenSubSessionsList} />}
                 {/* 通话条：输入框正上方，与排队条同一配方；不在通话也没问题要说时不占位 */}
                 {callable && <CallBar call={call} onOpenSettings={props.onOpenVoiceSettings ?? null} />}
                 {/* 排队卡片：比 composer 高一层（等待发出的事），比意图确认卡低一层（确认要求回答才继续） */}
@@ -6501,6 +6502,8 @@ function ToolLine(props: {
     );
   }
   if ((props.toolName === "reply_subsession" || props.toolName === "report_to_parent") && !failed) {
+    // Bot 只显示主智能体：回复 / 交回 Worker 的工具行与点击入口都不出现
+    if (props.channel.orchestrateCards === true) return null;
     return (
       <ChannelSendToolLine
         toolName={props.toolName}

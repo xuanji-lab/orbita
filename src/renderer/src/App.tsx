@@ -2081,6 +2081,7 @@ export function App() {
                 entry={engine.states.get(mainSessionId) ?? EMPTY_ENTRY}
                 working={mainMeta !== undefined && (runStateOf(session, mainMeta) === "running" || runStateOf(session, mainMeta) === "waiting")}
                 onOpenSubSession={openSubSessionInPanel}
+                orchestrate={orchestrate}
                 onOpenTerminal={(terminalId) => {
                   setPendingTerminal(terminalId);
                   setRightPanel("terminal");
