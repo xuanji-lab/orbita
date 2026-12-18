@@ -20,6 +20,7 @@ import {
   officeFormatOf,
   type OfficeAgentOutcome,
   type OfficeAgentRequest,
+  type OfficeNoBackupReason,
   type OfficeOp,
 } from "../shared/office.ts";
 import type { RequestBroker } from "./request-broker.ts";
@@ -85,6 +86,20 @@ export function parseOfficeOps(raw: unknown): { ok: true; ops: OfficeOp[] } | { 
   return { ok: true, ops };
 }
 
+/** 没有备份的原因 → 给模型的事实（不一律怪「工作台不可用」：配额 / 复制失败也真的会发生） */
+function noBackupReasonText(reason: OfficeNoBackupReason | undefined): string {
+  switch (reason) {
+    case "no-workbench":
+      return "the session workbench is unavailable, so the backup had nowhere to go";
+    case "quota":
+      return "this session's backup quota is full and the oldest committed batches could not free enough room";
+    case "backup-failed":
+      return "copying the backup failed (the file may be locked, or the disk is full)";
+    case undefined:
+      return "no backup was kept for this batch";
+  }
+}
+
 /** 结果 → 给模型的正文。每段都要回答「下一步干什么」，不是状态回显 */
 function describeEdit(outcome: Extract<OfficeAgentOutcome, { ok: true; kind: "edit" }>): string {
   const seconds = (outcome.elapsedMs / 1000).toFixed(1);
@@ -103,7 +118,10 @@ function describeEdit(outcome: Extract<OfficeAgentOutcome, { ok: true; kind: "ed
   if (outcome.canRevert) {
     lines.push("The document preview refreshes automatically; every change is listed in the preview panel with a one-click revert. Tell the user what changed.");
   } else {
-    lines.push("Warning: this batch has no backup (the session workbench is unavailable), so the user cannot revert it in one click.");
+    lines.push(
+      `Warning: this batch has no backup (${noBackupReasonText(outcome.noBackupReason)}), so the user cannot revert it in one click. ` +
+        "Tell the user which changes were made and that this batch cannot be reverted automatically.",
+    );
   }
   return lines.join("\n");
 }

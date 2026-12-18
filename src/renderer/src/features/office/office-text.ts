@@ -10,6 +10,8 @@
  * 纯函数、不读 React：`node --test` 直接验 zh 输出逐字不变、en 输出没有汉字。
  */
 import type {
+  OfficeBatchState,
+  OfficeDiscardFailure,
   OfficeRenderFailure,
   OfficeRevertFailure,
   OfficeUnavailableReason,
@@ -33,6 +35,13 @@ export interface OfficeTexts {
   revertNoEdits: string;
   revertNoBackup: string;
   revertFileLocked: string;
+  revertBackupDamaged: string;
+  discardNoEdits: string;
+  discardNotAllowed: string;
+  discardFailed: (detail: string) => string;
+  statePreparing: string;
+  statePrepared: string;
+  stateUncertain: string;
 }
 
 /** 「未找到可用的 OfficeCLI。试过：…」——探测失败的唯一出口（提示条、工具提示、渲染降级共用） */
@@ -75,7 +84,35 @@ export function officeRevertFailureText(failure: OfficeRevertFailure, texts: Off
       return texts.revertNoBackup;
     case "file-locked":
       return texts.revertFileLocked;
+    case "backup-damaged":
+      return texts.revertBackupDamaged;
     case "io":
       return failure.detail;
+  }
+}
+
+/** 放弃备份失败（`io` 时把系统原话接在句子里） */
+export function officeDiscardFailureText(failure: OfficeDiscardFailure, texts: OfficeTexts): string {
+  switch (failure.code) {
+    case "no-session":
+      return texts.revertNoSession;
+    case "no-edits":
+      return texts.discardNoEdits;
+    case "not-discardable":
+      return texts.discardNotAllowed;
+    case "io":
+      return texts.discardFailed(failure.detail);
+  }
+}
+
+/** 中断批次的状态说明（committed 是正常态，不单独说一句） */
+export function officeBatchStateText(state: Exclude<OfficeBatchState, "committed">, texts: OfficeTexts): string {
+  switch (state) {
+    case "preparing":
+      return texts.statePreparing;
+    case "prepared":
+      return texts.statePrepared;
+    case "uncertain":
+      return texts.stateUncertain;
   }
 }

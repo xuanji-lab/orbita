@@ -45,6 +45,15 @@ export const OFFICE_HTML_MAX_BYTES = 8 * 1024 * 1024;
 /** 一次 batch 最多几项操作：模型一口气改几十格时，拆成几次比一条巨大的 argv 安全 */
 export const OFFICE_MAX_OPS = 40;
 
+/**
+ * 备份保留策略 A（用户 2026-12-17 选定）：每会话最多 20 个**可回退**批次（已提交 +
+ * 正在开批的预留）、总体积 512MB。超限只删最旧的已提交批次；`uncertain` / `preparing`
+ * 绝不自动删——它们可能代表「文件已经改了、但这份备份还是唯一的回退路径」。额度被它们
+ * 占满时新编辑不备份，但照常写入（`canRevert` 为 false）。
+ */
+export const OFFICE_MAX_COMMITTED_BATCHES = 20;
+export const OFFICE_BACKUP_TOTAL_BYTES = 512 * 1024 * 1024;
+
 /** 一页 / 一格路径的最大长度（长的多半是模型拼坏了） */
 export const OFFICE_MAX_PATH_CHARS = 500;
 
@@ -128,6 +137,15 @@ export interface OfficeChangeFailure {
   error: string;
 }
 
+/**
+ * 一批备份在盘上的状态（`manifest.json` 的 state）。旧清单没有这个字段，按 committed 处理。
+ *   preparing：清单已写、备份字节可能还没就位（崩在复制之前/之中）
+ *   prepared：备份已原子落盘、文件尚未改（编辑中断留下的可恢复批次）
+ *   committed：编辑成功、清单已记上 items
+ *   uncertain：写批次超时或结果不确定，备份与清单都保留，等用户回退或放弃
+ */
+export type OfficeBatchState = "preparing" | "prepared" | "committed" | "uncertain";
+
 /** 一份文件当前的改动清单（一轮内多笔编辑聚合成一份） */
 export interface OfficeChanges {
   /** 没有改动时 file 为请求里的路径、items 为空 */
@@ -136,6 +154,8 @@ export interface OfficeChanges {
   /** 这批改动开始前的备份（在主进程的 userData 里；回退用它还原） */
   backup: string | null;
   startedAt: number | null;
+  /** 批次状态；没有批次时 null。items 为空但 backup 非空 = 可恢复的中断批次 */
+  state: OfficeBatchState | null;
 }
 
 /** `edit_office` 的一次操作。add 的 path 是**父路径**（往哪加），set/remove 是目标路径 */
@@ -174,8 +194,18 @@ export type OfficeAgentOutcome =
       failures: OfficeChangeFailure[];
       /** 这批改动之前的备份是否存在（可回退） */
       canRevert: boolean;
+      /** `canRevert:false` 时为什么没备份（工具层按事实告诉模型，不一律怪工作台） */
+      noBackupReason?: OfficeNoBackupReason;
     }
   | { ok: false; error: string };
+
+/**
+ * 这一批没有备份的原因。三种事实分开说：
+ *   no-workbench：会话工作台不可用（没有备份根目录）
+ *   quota：配额腾不出空间（uncertain / preparing 占着额度，已提交批次删无可删）
+ *   backup-failed：复制备份或写清单失败（文件被占用 / 磁盘写满）
+ */
+export type OfficeNoBackupReason = "no-workbench" | "quota" | "backup-failed";
 
 /** 回退失败的原因（文案由 renderer 按语言拼；`io` 是系统原话，照原样给） */
 export type OfficeRevertFailure =
@@ -183,6 +213,8 @@ export type OfficeRevertFailure =
   | { code: "no-edits" }
   | { code: "no-backup" }
   | { code: "file-locked" }
+  /** 备份缺失 / 大小或 sha256 对不上：拒绝回退，原文件一个字节不动 */
+  | { code: "backup-damaged" }
   | { code: "io"; detail: string };
 
 /** 回退的回执（renderer 的「回退整批」按钮） */
@@ -192,6 +224,19 @@ export interface OfficeRevertResult {
   failure?: OfficeRevertFailure;
   /** 还原回文件里的改动条数 */
   restored: number;
+}
+
+/** 放弃备份（只允许 prepared / preparing / uncertain；已提交的批次必须走回退） */
+export type OfficeDiscardFailure =
+  | { code: "no-session" }
+  | { code: "no-edits" }
+  | { code: "not-discardable" }
+  | { code: "io"; detail: string };
+
+export interface OfficeDiscardResult {
+  ok: boolean;
+  /** 失败原因（ok:false 时） */
+  failure?: OfficeDiscardFailure;
 }
 
 /**

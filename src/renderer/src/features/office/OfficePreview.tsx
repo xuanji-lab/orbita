@@ -18,7 +18,14 @@ import {
 } from "@shared/office";
 import type { TextQuote } from "@shared/quote";
 import { officeDocumentHtml, officeValuePreview } from "./office-frame.ts";
-import { officeProbeText, officeRenderFailureText, officeRevertFailureText } from "./office-text.ts";
+import { officeChangesEmptyShell, officeChangesView } from "./office-changes.ts";
+import {
+  officeBatchStateText,
+  officeDiscardFailureText,
+  officeProbeText,
+  officeRenderFailureText,
+  officeRevertFailureText,
+} from "./office-text.ts";
 
 /**
  * Office 指哪打哪的预览体：OfficeCLI 的 HTML 进 sandbox iframe，点带 `[data-path]` 的元素
@@ -338,7 +345,12 @@ function cssEscape(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
-/** 一次改动清单：path / 旧值 / 新值 + 整批回退 */
+/**
+ * 一次改动清单：path / 旧值 / 新值 + 整批回退。
+ *
+ * 两种形态都要出现：正常批次（items 非空），以及编辑中断留下的可恢复批次（items 为空、
+ * backup 还在）。后者只有「回退」与用户显式「放弃这份备份」两个出口，绝不自动删。
+ */
 export function OfficeChangesPanel(props: {
   request: FileListRequest;
   /** 回退成功后通知（外层重渲染 + 重读网格） */
@@ -374,49 +386,110 @@ export function OfficeChangesPanel(props: {
           setChanges(null);
           props.onReverted();
         } else {
-          setError(result.failure === undefined ? "failed" : officeRevertFailureText(result.failure, t.office));
+          setError(result.failure === undefined ? t.common.failed : officeRevertFailureText(result.failure, t.office));
         }
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));
   };
 
-  const items = changes?.items ?? [];
-  if (items.length === 0) return null;
+  const discard = (): void => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    void api.office
+      .discard(props.request)
+      .then((result) => {
+        if (result.ok) {
+          setChanges(null);
+        } else {
+          setError(result.failure === undefined ? t.common.failed : officeDiscardFailureText(result.failure, t.office));
+        }
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
+
+  const view = officeChangesView(changes);
+  if (changes === null || !view.visible) return null;
   return (
     <section className="office-changes">
       <button type="button" className="office-changes-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
-        {t.office.changes(items.length)}
+        {view.count > 0 ? t.office.changes(view.count) : view.canRevert ? t.office.changesPending : t.office.changesEmpty}
+        {view.state !== null && view.state !== "committed" && (
+          <span className="office-change-state" data-state={view.state} title={officeBatchStateText(view.state, t.office)}>
+            <Icon name="triangle-alert" size={12} />
+          </span>
+        )}
       </button>
-      {open && (
-        <div className="office-changes-body">
-          <ul className="office-change-list">
-            {items.map((item) => (
-              <li key={item.id} className="office-change">
-                <span className="office-change-author" data-author={item.author ?? "agent"}>
-                  {item.author === "user" ? t.office.authorYou : t.office.authorAgent}
-                </span>
-                <span className="office-change-command">{item.command}</span>
-                <span className="office-change-path" title={item.path}>
-                  {item.path}
-                </span>
-                <span className="office-change-values">
-                  {item.before === null ? "∅" : item.before} → {item.after === null ? "∅" : item.after}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <div className="office-changes-actions">
-            {error !== null && <span className="office-change-error">{error}</span>}
-            <PanelButton onClick={revert} disabled={busy || changes?.backup === null}>
-              <Icon name={busy ? "loader-circle" : "undo-2"} size={13} spin={busy} />
-              {t.office.revert}
-            </PanelButton>
-          </div>
-        </div>
-      )}
+      {open && <OfficeChangesBody changes={changes} busy={busy} error={error} onRevert={revert} onDiscard={discard} />}
     </section>
+  );
+}
+
+/** 面板展开后的内容（纯展示：不自己拉数据，可见性 / 按钮开关都由 `officeChangesView` 决定） */
+export function OfficeChangesBody(props: {
+  changes: OfficeChanges;
+  busy: boolean;
+  error: string | null;
+  onRevert: () => void;
+  onDiscard: () => void;
+}) {
+  const t = useT();
+  const view = officeChangesView(props.changes);
+  const emptyShell = officeChangesEmptyShell(view);
+  return (
+    <div className="office-changes-body">
+      {view.recoverable && (
+        <p className="office-change-recoverable">
+          <Icon name="archive-restore" size={12} />
+          {t.office.recoverableBackup}
+        </p>
+      )}
+      {emptyShell && (
+        <p className="office-change-recoverable">
+          <Icon name="triangle-alert" size={12} />
+          {t.office.emptyBatchNote}
+        </p>
+      )}
+      {props.changes.items.length > 0 && (
+        <ul className="office-change-list">
+          {props.changes.items.map((item) => (
+            <li key={item.id} className="office-change">
+              <span className="office-change-author" data-author={item.author ?? "agent"}>
+                {item.author === "user" ? t.office.authorYou : t.office.authorAgent}
+              </span>
+              <span className="office-change-command">{item.command}</span>
+              <span className="office-change-path" title={item.path}>
+                {item.path}
+              </span>
+              <span className="office-change-values">
+                {item.before === null ? "∅" : item.before} → {item.after === null ? "∅" : item.after}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {view.state !== null && view.state !== "committed" && !emptyShell && (
+        <p className="office-change-note">{officeBatchStateText(view.state, t.office)}</p>
+      )}
+      <div className="office-changes-actions">
+        {props.error !== null && <span className="office-change-error">{props.error}</span>}
+        {view.canDiscard && (
+          <PanelButton onClick={props.onDiscard} disabled={props.busy}>
+            <Icon name="trash-2" size={13} />
+            {t.office.discardBackup}
+          </PanelButton>
+        )}
+        {view.canRevert && (
+          <PanelButton onClick={props.onRevert} disabled={props.busy}>
+            <Icon name={props.busy ? "loader-circle" : "undo-2"} size={13} spin={props.busy} />
+            {t.office.revert}
+          </PanelButton>
+        )}
+      </div>
+    </div>
   );
 }
 

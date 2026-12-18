@@ -6,6 +6,7 @@ import { ipcRenderer } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import type {
   OfficeChanges,
+  OfficeDiscardResult,
   OfficeRenderRequest,
   OfficeRenderResult,
   OfficeRevertResult,
@@ -27,8 +28,10 @@ export const officeApi = {
   render: (req: OfficeRenderRequest): Promise<OfficeRenderResult> => ipcRenderer.invoke(ipcChannels.officeRender, req),
   /** 这一批改动清单（agent 用 edit_office 改的） */
   changes: (req: OfficeRenderRequest): Promise<OfficeChanges> => ipcRenderer.invoke(ipcChannels.officeChanges, req),
-  /** 整批回退（用备份还原整份文件） */
+  /** 整批回退（用备份还原整份文件；备份损坏时拒绝，原文件不动） */
   revert: (req: OfficeRenderRequest): Promise<OfficeRevertResult> => ipcRenderer.invoke(ipcChannels.officeRevert, req),
+  /** 用户显式放弃一份中断留下的备份（prepared / uncertain / preparing） */
+  discard: (req: OfficeRenderRequest): Promise<OfficeDiscardResult> => ipcRenderer.invoke(ipcChannels.officeDiscard, req),
   /** 截预览区进剪贴板（Electron capturePage，不用外部浏览器） */
   capture: (rect: { x: number; y: number; width: number; height: number }): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke(ipcChannels.officeCapture, rect),
