@@ -14,17 +14,31 @@
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { ensureHelper } from "./helper-client.ts";
 import { offlineReasonOf, quotePosix, type SshExecutor, type SshStream, type SshStreamer } from "./ssh-exec.ts";
+import { parseMirrorState, type MirrorState } from "./mirror-read.ts";
 import { parseAuthor, parseLedgerTurn, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { requireNonNegativeInt, requireUuid } from "./validate.ts";
 
 export type FollowEvent =
-  | { kind: "hello"; offset: number; size: number; pid: number; live: LiveTurn | null; turns: LedgerTurn[] }
-  | { kind: "lines"; from: number; offset: number; lines: string[] }
+  | {
+      kind: "hello";
+      offset: number;
+      size: number;
+      pid: number;
+      live: LiveTurn | null;
+      turns: LedgerTurn[];
+      /** 只有跟副本时有：这一代的代号与此刻的同步状态（null = 跟的是云端会话） */
+      generation: number | null;
+      mirror: MirrorState | null;
+    }
+  | { kind: "lines"; from: number; offset: number; lines: string[]; generation: number | null }
+  /** 副本的同步状态变了（标题 / 同步时刻 / 主人在线与否 / 在不在跑） */
+  | { kind: "mirror"; state: MirrorState }
   | { kind: "turn-start"; turn: LiveTurn }
   | { kind: "turn-end"; turnId: string; result: { isError: boolean; text: string } | null }
   | { kind: "ledger"; turns: LedgerTurn[] }
   | { kind: "delta"; turnId: string; messageId: string; index: number; channel: "text" | "thinking"; text: string }
-  | { kind: "hb" }
+  /** t：云电脑的钟（只有跟副本时带，用来判断主人是否还在线） */
+  | { kind: "hb"; t: number | null }
   | { kind: "bye"; reason: string }
   | { kind: "error"; code: string; message: string };
 
@@ -74,6 +88,8 @@ export function parseFollowEvent(line: string): FollowEvent | null {
         pid: num(raw, "pid") ?? 0,
         live: parseLive(Reflect.get(raw, "live")),
         turns: parseTurns(Reflect.get(raw, "turns")),
+        generation: num(raw, "generation"),
+        mirror: parseMirrorState(Reflect.get(raw, "mirror")),
       };
     }
     case "lines": {
@@ -81,7 +97,13 @@ export function parseFollowEvent(line: string): FollowEvent | null {
       const offset = num(raw, "offset");
       const lines: unknown = Reflect.get(raw, "lines");
       if (from === null || offset === null || !Array.isArray(lines)) return null;
-      return { kind: "lines", from, offset, lines: lines.filter((line): line is string => typeof line === "string") };
+      return {
+        kind: "lines",
+        from,
+        offset,
+        lines: lines.filter((line): line is string => typeof line === "string"),
+        generation: num(raw, "generation"),
+      };
     }
     case "turn": {
       const state = Reflect.get(raw, "state");
@@ -101,6 +123,10 @@ export function parseFollowEvent(line: string): FollowEvent | null {
       }
       return null;
     }
+    case "mirror": {
+      const state = parseMirrorState(raw);
+      return state === null ? null : { kind: "mirror", state };
+    }
     case "ledger":
       return { kind: "ledger", turns: parseTurns(Reflect.get(raw, "turns")) };
     case "delta": {
@@ -112,7 +138,7 @@ export function parseFollowEvent(line: string): FollowEvent | null {
       return { kind: "delta", turnId, messageId, index: num(raw, "index") ?? 0, channel, text };
     }
     case "hb":
-      return { kind: "hb" };
+      return { kind: "hb", t: num(raw, "t") };
     case "bye":
       return { kind: "bye", reason: str(raw, "reason") ?? "" };
     case "error":
@@ -155,6 +181,8 @@ export interface FollowStreamOptions {
   stableMs?: number;
   /** 只给测试：传给助手 follow 的额外参数（调小心跳 / 空闲上限 / 轮询间隔） */
   helperArgs?: Record<string, unknown>;
+  /** 每次（重）连时现取的额外参数：跟副本时是 {mirror, generation, accept}（代号随视图变） */
+  getExtra?: () => Record<string, unknown>;
   now?: () => number;
 }
 
@@ -164,7 +192,10 @@ export interface FollowStreamOptions {
  * 期间调用方的轮询会把真实原因推给界面。
  */
 export class FollowStream {
-  private readonly options: Required<Omit<FollowStreamOptions, "helperArgs">> & { helperArgs: Record<string, unknown> };
+  private readonly options: Required<Omit<FollowStreamOptions, "helperArgs" | "getExtra">> & {
+    helperArgs: Record<string, unknown>;
+    getExtra: () => Record<string, unknown>;
+  };
   private stream: SshStream | null = null;
   private state: FollowState = "down";
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -183,6 +214,7 @@ export class FollowStream {
       now: () => Date.now(),
       ...options,
       helperArgs: options.helperArgs ?? {},
+      getExtra: options.getExtra ?? (() => ({})),
     };
   }
 
@@ -253,7 +285,7 @@ export class FollowStream {
     const command = followCommand(helperPath, {
       sessionId: this.options.sessionId,
       offset: this.options.getOffset(),
-      extra: this.options.helperArgs,
+      extra: { ...this.options.getExtra(), ...this.options.helperArgs },
     });
     let sawBye = false;
     this.lastExitDetail = "";

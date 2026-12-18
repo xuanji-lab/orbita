@@ -133,7 +133,9 @@ describe("helper 身份：名册、起名、改名", () => {
     const before = await runHelper({ cmd: "whoami", args: { identityId: ID_ME } }, env);
     assert.deepEqual((before.json as { data: unknown }).data, { me: null, people: [] });
     const listed = await runHelper({ cmd: "list", args: { identityId: ID_ME } }, env);
-    assert.deepEqual((listed.json as { data: unknown }).data, { workspaces: [], me: null });
+    const listedData = (listed.json as { data: Record<string, unknown> }).data;
+    assert.equal(typeof listedData["now"], "number"); // 云电脑的钟（镜像会话判断主人在不在线用）
+    assert.deepEqual({ ...listedData, now: 0 }, { workspaces: [], me: null, now: 0 });
     const set = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "  Alex Lin  " } }, env);
     assert.equal(set.code, 0);
     assert.deepEqual((set.json as { data: unknown }).data, { id: ID_ME, name: "Alex Lin" }); // 存去掉首尾空白的
@@ -229,7 +231,9 @@ describe("helper list", () => {
     await rm(join(home, ".orbita-shared"), { recursive: true, force: true });
     const reply = await runHelper({ cmd: "list", args: {} });
     assert.equal(reply.code, 0);
-    assert.deepEqual((reply.json as { data: unknown }).data, { workspaces: [], me: null });
+    const data = (reply.json as { data: Record<string, unknown> }).data;
+    assert.ok(Math.abs(Number(data["now"]) - Date.now()) < 60_000);
+    assert.deepEqual({ ...data, now: 0 }, { workspaces: [], me: null, now: 0 });
   });
 
   test("归属按会话的 cwd（不靠目录名转义猜），嵌套取最长；标题三级兜底；坏行跳过；非 UUID 跳过", async () => {
@@ -264,6 +268,7 @@ describe("helper list", () => {
         dir: workDir,
         name: "大目录",
         missing: false,
+        mirrors: [],
         sessions: [
           {
             id: SID_B,
@@ -282,6 +287,7 @@ describe("helper list", () => {
         dir: nestedDir,
         name: "嵌套",
         missing: false,
+        mirrors: [],
         sessions: [
           {
             id: SID_A,
@@ -295,7 +301,7 @@ describe("helper list", () => {
           },
         ],
       },
-      { id: "ws-c", dir: join(root, "gone"), name: "没了的目录", missing: true, sessions: [] },
+      { id: "ws-c", dir: join(root, "gone"), name: "没了的目录", missing: true, sessions: [], mirrors: [] },
     ]);
   });
 

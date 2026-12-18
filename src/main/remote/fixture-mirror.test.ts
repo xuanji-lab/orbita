@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { RemoteReadResult, RemoteSnapshot } from "../../shared/remote-sessions.ts";
+import { RemoteChatFixture, remoteFixture } from "./fixture.ts";
+
+// 单独一个文件（单独一个进程）：fixture.test.ts 里移除共享工作区改的是模块里的名单，会把「生成模型」连同镜像行一起拿掉
+
+test("fixture 的镜像会话：Sam Lee / 我另一台 / jordan（离线）各有，离线的不说在跑；读带同步状态；格式认不得 → unsupported-format", () => {
+  const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
+  const mirrors = sessions.filter((s) => s.origin !== undefined);
+  assert.deepEqual([...new Set(mirrors.map((s) => s.author?.name))].sort(), ["Alex Lin", "Sam Lee", "jordan"]);
+  for (const s of mirrors) {
+    assert.equal(s.drivenBy, null);
+    assert.match(s.origin?.linkId ?? "", /^lk-[0-9a-f]{16}$/);
+    if (s.origin?.ownerOnline === false) assert.equal(s.state, "idle");
+  }
+  const jordan = mirrors.find((s) => s.author?.name === "jordan");
+  assert.equal(jordan?.origin?.ownerOnline, false);
+  const chat = new RemoteChatFixture("full");
+  const running = mirrors.find((s) => s.title.startsWith("把采样器换成 DPM-Solver++"));
+  assert.ok(running !== undefined && jordan !== undefined);
+  assert.equal(running.state, "running");
+  const ref = { host: running.host, dir: running.dir, sessionId: running.id };
+  assert.equal(chat.isMirror(ref), true);
+  const read = chat.read(ref, undefined);
+  assert.ok(read.ok);
+  assert.equal(read.mirror?.ownerOnline, true);
+  // 图没同步（data 空串）、太大的一条只剩占位、轮尾文件账在
+  assert.ok(read.records.some((r) => r.role === "user" && r.content.some((b) => b.type === "image" && b.data === "")));
+  assert.ok(read.records.some((r) => Reflect.get(r, "omitted") === "too-large"));
+  assert.ok(read.records.some((r) => r.role === "file-turn"));
+  const offline = chat.read({ host: jordan.host, dir: jordan.dir, sessionId: jordan.id }, undefined);
+  assert.equal(offline.ok ? offline.mirror?.ownerOnline : null, false);
+  const unreadable = mirrors.find((s) => s.origin?.readable === false);
+  assert.ok(unreadable !== undefined);
+  const failed = chat.read({ host: unreadable.host, dir: unreadable.dir, sessionId: unreadable.id }, undefined);
+  assert.equal(failed.ok ? "ok" : failed.failure, "unsupported-format");
+  // 云电脑上的 Claude Code 会话不是镜像
+  const cc = sessions.find((s) => s.origin === undefined);
+  assert.ok(cc !== undefined);
+  assert.equal(chat.isMirror({ host: cc.host, dir: cc.dir, sessionId: cc.id }), false);
+});
+
+test("fixture 的镜像会话打开着时主人停止共享：打开的那份收到 missing，快照里没有它了并推给侧栏", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  const snapshots: RemoteSnapshot[] = [];
+  const chat = new RemoteChatFixture("full", (snapshot) => snapshots.push(snapshot));
+  const ema = remoteFixture("full", Date.now())
+    .workspaces.flatMap((w) => w.sessions)
+    .find((s) => s.title.startsWith("试一下 EMA 衰减"));
+  assert.ok(ema !== undefined);
+  const ref = { host: ema.host, dir: ema.dir, sessionId: ema.id };
+  const pushed: RemoteReadResult[] = [];
+  const stop = chat.watch(ref, (result) => pushed.push(result));
+  try {
+    assert.equal(pushed[0]?.ok, true);
+    t.mock.timers.tick(6_000);
+    assert.equal(pushed.length, 1);
+    t.mock.timers.tick(3_000);
+    const last = pushed.at(-1);
+    assert.equal(last?.ok === false ? last.failure : "ok", "missing");
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0]?.workspaces.flatMap((w) => w.sessions).some((s) => s.id === ema.id), false);
+    // 之后不再推
+    t.mock.timers.tick(10_000);
+    assert.equal(pushed.length, 2);
+  } finally {
+    stop();
+  }
+});

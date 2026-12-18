@@ -14,13 +14,28 @@
  *   最后一个订阅者走了 → 停掉 follow（kill 本机 ssh，云电脑上的 follow 读到 stdin EOF 退出）。
  * - 发话 / 停：走 turns.ts 的 startTurn / stopTurn；claudeConfigDir / claudePath 从 remote.json 的
  *   主机配置取（不从 renderer 传）。成功后立刻触发一次侧栏快照同步 + 该会话的订阅者立刻刷新。
- * - 失败原因码按契约：offline / spawn / unknown-workspace / no-login / no-name（send），offline / missing / unreadable
- *   （read），not-running / offline（stop）。回合结束后的失败（含 Claude 登录失效 auth）走
- *   chunk 的 turnFailure。
+ * - 失败原因码按契约：offline / spawn / unknown-workspace / no-login / no-name / read-only（send），offline / missing /
+ *   unreadable / unsupported-format（read），not-running / offline / read-only（stop）。回合结束后的失败（含 Claude
+ *   登录失效 auth）走 chunk 的 turnFailure。
+ *
+ * 镜像会话（ref.mirror 在场：别人本机会话的只读副本，2026-12-19）走同一套视图 / 订阅 / follow，只换读法：
+ * - 拉取走助手 transcript 的 mirror 分支（mirror-read.ts），游标是「代号 + 字节偏移」；每行当不可信数据校验成
+ *   RemoteRecord 存着，生效视图 = 主人本机同一份 foldReverts（回退 / 撤销 / 压缩在读时折叠）。代号变了（主人那边整份
+ *   换过）视图整份换掉，订阅者收到 reset；
+ * - follow 带 {mirror, generation, accept}：新提交的行、同步状态（mirror 事件）、心跳里云电脑的钟都推过来；
+ * - 副本 / 关联没了（停止共享、会话被删 / 归档 / 移出）→ missing，格式不认识 → unsupported-format：两者都停掉这条的
+ *   follow 与 2 秒一次的轮询（不对着一个不在了的东西一直问），界面说清楚。但「没了」不一定是永久的（主人取消归档、
+ *   上传端在同一个关联 id 下重建关联目录、云电脑那边一时读不到），所以停住的视图仍低频复查：侧栏同步出一份新快照、
+ *   且里面又列出了同一关联下的这条时立刻查一次；此外最多每 mirrorRecheckMs（默认 30 秒）查一次兜底。
+ *   查到副本回来了 → 视图整份从头读（不沿用旧的代号 / 偏移：关联重建后代号可能撞上旧的）、清掉失败、推一次 reset、
+ *   follow 接着跟；还是没有 / 连不上 → 什么都不推（界面继续说「不再共享」，不闪）。
+ * - 发话 / 停一律 read-only，不调助手：ref 带 mirror，或快照里这条会话是副本，都算——不只靠界面停用。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { MIRROR_FORMAT } from "../../shared/cloud-mirror.ts";
 import type {
   RemoteReadResult,
+  RemoteRecord,
   RemoteSendResult,
   RemoteSessionRef,
   RemoteSnapshot,
@@ -33,6 +48,14 @@ import type {
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { FollowStream, type FollowEvent, type FollowState } from "./follow.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
+import {
+  cloudSkew,
+  effectiveMirrorRecords,
+  fetchMirrorTranscript,
+  ownerOnline,
+  recordFromMirrorLine,
+  type MirrorState,
+} from "./mirror-read.ts";
 import type { LoginResolution } from "./setup-service.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
@@ -47,17 +70,45 @@ export interface TurnFailure {
 
 type Partial = NonNullable<RemoteTranscriptChunk["partial"]>;
 
+/** 镜像会话的视图状态（ViewData.mirror；Claude Code 会话是 null） */
+interface MirrorView {
+  linkId: string;
+  /** 目标共享工作区的 id（快照里那个工作区的 id，resolve 时填） */
+  cloudWorkspaceId: string;
+  /** 视图吃下的是哪一代；null = 还没读过 */
+  generation: number | null;
+  /** 逐行校验过的记录（副本里的顺序，没折叠）；生效视图由它折叠出来 */
+  parsed: RemoteRecord[];
+  state: MirrorState | null;
+  /** 云电脑钟 − 本机钟（取整到 10 秒） */
+  skew: number;
+  /** 副本没了 / 格式不认识：这条不再常规拉取、不再跟，只低频复查（见 recheckHalted） */
+  halted: boolean;
+  /** 停住之后上一次复查的时刻（本机钟；停住那一刻也算一次） */
+  checkedAt: number;
+  /** 上一次复查（或停住）时的侧栏快照：快照换了一份、又列出这条，才因侧栏而复查 */
+  checkedSnapshot: RemoteSnapshot | null;
+  /** 复查在飞（轮询定时器不等上一轮结束，防并发） */
+  rechecking: boolean;
+  /**
+   * 停住 / 恢复各 +1。发出时与落定时不同的拉取是旧的：不许改视图（停住之前发出、恢复之后才回来的一次拉取
+   * 带的是旧的代号与偏移，吃进来会把恢复后的视图弄乱）
+   */
+  epoch: number;
+}
+
 /** 一条会话到目前为止读到的东西（read 与 watch 各有各的，互不消费对方的增量） */
 interface ViewData {
   lines: string[];
   offset: number;
   size: number;
-  records: TranscriptItem[];
+  records: RemoteRecord[];
   turns: LedgerTurn[];
   live: LiveTurn | null;
   /** 已查过失败的回合 id（每个结束的回合只查一次） */
   failureCheckedTurnId: string | null;
   turnFailure: TurnFailure | null;
+  mirror: MirrorView | null;
 }
 
 /** read() 用的视图：增量状态（jsonById）就挂在视图上，调用方拿游标续读 */
@@ -129,24 +180,71 @@ export interface RemoteChatDeps {
   resolveLoginDir?: (host: RemoteHostConfig) => Promise<LoginResolution>;
   /** 只给测试：透传给 FollowStream（调小心跳 / 退避 / 助手参数） */
   followOptions?: { backoffMs?: readonly number[]; staleMs?: number; helperArgs?: Record<string, unknown> };
+  /** 停住的镜像视图（副本不在 / 格式看不了）兜底复查的间隔，默认 30000 */
+  mirrorRecheckMs?: number;
 }
 
-type Resolved = { host: RemoteHostConfig } | { failure: "offline" | "unknown-workspace"; detail: string };
+type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
+
+type ReadFailure = Extract<RemoteReadResult, { ok: false }>;
+
+/** 镜像会话一次拉取最多续读几页（一页约 2 MiB；够一条 256 MiB 上限的副本读完） */
+const MIRROR_MAX_PAGES = 160;
+
+/** 副本的同步状态比手上的旧多少以内算「迟到的旧观察」丢掉（再旧就当云电脑的钟被往回拨了） */
+const STALE_STATE_MS = 60_000;
 
 /** persisted 表的上限：只有最近几条消息会被 partial 用到 */
 const PERSISTED_KEEP = 200;
 
-function emptyViewData(): ViewData {
-  return { lines: [], offset: 0, size: 0, records: [], turns: [], live: null, failureCheckedTurnId: null, turnFailure: null };
+function emptyViewData(ref: RemoteSessionRef): ViewData {
+  return {
+    lines: [],
+    offset: 0,
+    size: 0,
+    records: [],
+    turns: [],
+    live: null,
+    failureCheckedTurnId: null,
+    turnFailure: null,
+    mirror:
+      ref.mirror === undefined
+        ? null
+        : {
+            linkId: ref.mirror.linkId,
+            cloudWorkspaceId: "",
+            generation: null,
+            parsed: [],
+            state: null,
+            skew: 0,
+            halted: false,
+            checkedAt: 0,
+            checkedSnapshot: null,
+            rechecking: false,
+            epoch: 0,
+          },
+  };
+}
+
+/** 游标：Claude Code 会话是字节偏移；镜像会话是「g代号:偏移」（换代后旧游标自然对不上，从头读） */
+function cursorOf(view: ViewData): string {
+  if (view.mirror === null) return String(view.offset);
+  return `g${String(view.mirror.generation ?? 0)}:${String(view.offset)}`;
+}
+
+/** 镜像会话的读失败里，哪些让这条停下不再问（副本不在了 / 这个版本看不了） */
+function haltsMirror(failure: ReadFailure): boolean {
+  return failure.failure === "missing" || failure.failure === "unsupported-format";
 }
 
 export class RemoteChatService {
-  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs"> & {
+  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs" | "mirrorRecheckMs"> & {
     exec: SshExecutor;
     streamer: SshStreamer | null;
     now: () => number;
     intervalMs: number;
     partialThrottleMs: number;
+    mirrorRecheckMs: number;
   };
   /** read() 的视图 */
   private readonly views = new Map<string, SessionView>();
@@ -165,11 +263,26 @@ export class RemoteChatService {
       now: deps.now ?? (() => Date.now()),
       intervalMs: deps.intervalMs ?? 2000,
       partialThrottleMs: deps.partialThrottleMs ?? 100,
+      mirrorRecheckMs: deps.mirrorRecheckMs ?? 30_000,
     };
   }
 
   private viewKey(ref: RemoteSessionRef): string {
-    return `${ref.host}${ref.dir}${ref.sessionId}`;
+    return `${ref.host}${ref.dir}${ref.sessionId}${ref.mirror?.linkId ?? ""}`;
+  }
+
+  /** 镜像会话（只读）：ref 带 mirror，或快照里这条会话是副本。主进程据此拒发话 / 停，不只靠界面停用 */
+  private isMirrorSession(ref: RemoteSessionRef): boolean {
+    if (ref.mirror !== undefined) return true;
+    const snapshot = this.deps.getSnapshot();
+    return (
+      snapshot?.workspaces.some(
+        (workspace) =>
+          workspace.host === ref.host &&
+          workspace.dir === ref.dir &&
+          workspace.sessions.some((session) => session.id === ref.sessionId && session.origin !== undefined),
+      ) ?? false
+    );
   }
 
   /** ref → 主机配置 + 「工作区在当前快照里」校验。快照还没有 = 没法校验 = 当连不上处理 */
@@ -183,11 +296,11 @@ export class RemoteChatService {
     if (snapshot === null) {
       return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
     }
-    const inSnapshot = snapshot.workspaces.some((workspace) => workspace.host === ref.host && workspace.dir === ref.dir);
-    if (!inSnapshot) {
+    const workspace = snapshot.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    if (workspace === undefined) {
       return { failure: "unknown-workspace", detail: `${ref.dir} is not a registered shared workspace on ${ref.host}` };
     }
-    return { host };
+    return { host, workspaceId: workspace.id };
   }
 
   // ---------------------------------------------------------------------------
@@ -199,7 +312,8 @@ export class RemoteChatService {
     view: ViewData,
     host: RemoteHostConfig,
     sessionId: string,
-  ): Promise<{ ok: true; added: string[] } | Extract<RemoteReadResult, { ok: false }>> {
+  ): Promise<{ ok: true; added: string[]; changed: boolean } | ReadFailure> {
+    if (view.mirror !== null) return this.pullMirror(view, view.mirror, host, sessionId);
     let fetched;
     try {
       fetched = await fetchTranscript(this.deps.exec, host.ssh, { sessionId, offset: view.offset });
@@ -222,10 +336,85 @@ export class RemoteChatService {
     view.turns = fetched.turns;
     view.live = fetched.live;
     await this.detectTurnFailure(view, host, sessionId);
-    return { ok: true, added: fetched.lines };
+    return { ok: true, added: fetched.lines, changed: fetched.lines.length > 0 };
   }
 
-  private convert(lines: readonly string[]): { ok: true; records: TranscriptItem[] } | Extract<RemoteReadResult, { ok: false }> {
+  /**
+   * 镜像会话：从 (代号, 偏移) 续读到这一代已提交的末尾（一页约 2 MiB，接着读直到读完）。代号变了整份换掉；
+   * 「暂时读不到」（一直在换代）这次什么都不改，下次再来。added 回的是吃进来的行（只用来判断有没有变化）
+   */
+  private async pullMirror(
+    view: ViewData,
+    mirror: MirrorView,
+    host: RemoteHostConfig,
+    sessionId: string,
+  ): Promise<{ ok: true; added: string[]; changed: boolean } | ReadFailure> {
+    const added: string[] = [];
+    let changed = false;
+    const epoch = mirror.epoch;
+    for (let page = 0; page < MIRROR_MAX_PAGES; page += 1) {
+      // 这一页是按发出时的 (代号, 偏移) 读的；落定时视图若已不在那里，结果作废（见下面的不变式）
+      const sentGeneration = mirror.generation;
+      const sentOffset = view.offset;
+      let fetched;
+      try {
+        fetched = await fetchMirrorTranscript(this.deps.exec, host.ssh, {
+          sessionId,
+          linkId: mirror.linkId,
+          cloudWorkspaceId: mirror.cloudWorkspaceId,
+          offset: view.offset,
+          generation: mirror.generation,
+        });
+      } catch (error) {
+        if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
+        if (error instanceof HelperCallError && error.code === "not-found") return { ok: false, failure: "missing", detail: error.message };
+        return { ok: false, failure: "unreadable", detail: error instanceof Error ? error.message : String(error) };
+      }
+      // 拉的途中视图停住 / 恢复过：这一页是按旧的代号与偏移读的，不动视图（调用方按 epoch 丢掉这次结果）
+      if (mirror.epoch !== epoch) return { ok: true, added: [], changed: false };
+      // 不变式：同一代里 view.offset 只进不退；mirror.parsed 恰好是这一代已提交字节 [0, view.offset) 里的每一行、各一次。
+      // 拉取在飞时 follow 可能已经把同一段及之后的行（含回退、或换到了新的一代）吃进视图：这时再按发出时的起点
+      // 追加，会把吃过的行再吃一遍（回退掉的记录复活）、把偏移拨回去，follow 在线、不再轮询，视图就一直错着。
+      // 所以视图的 (代号, 偏移) 不再是发出时的那个，这一页一律丢掉（不改状态也不改记录；follow 已经在推新的了）
+      if (mirror.generation !== sentGeneration || view.offset !== sentOffset) break;
+      this.applyMirrorState(mirror, fetched.state);
+      if (fetched.unsupported) {
+        return { ok: false, failure: "unsupported-format", detail: "this copy was written in a format this version cannot read" };
+      }
+      if (fetched.pending) break;
+      if (fetched.reset || mirror.generation !== fetched.generation) {
+        mirror.generation = fetched.generation;
+        mirror.parsed = [];
+        view.offset = 0;
+        changed = true;
+      }
+      if (fetched.lines.length > 0) {
+        mirror.parsed.push(...parseMirrorLines(fetched.lines));
+        added.push(...fetched.lines);
+        changed = true;
+      }
+      view.size = fetched.size;
+      if (fetched.offset === view.offset && fetched.offset < fetched.size) break; // 没有进展（提交的一段不以换行结尾）：下次再来
+      view.offset = fetched.offset;
+      if (view.offset >= fetched.size) break;
+    }
+    if (changed) view.records = effectiveMirrorRecords(mirror.parsed);
+    // changed 而 added 为空：换了代、新的一代是空的——订阅者也要看到「整份换掉了」
+    return { ok: true, added, changed };
+  }
+
+  /** 助手回的同步状态 → 视图（钟差按这一次量） */
+  private applyMirrorState(mirror: MirrorView, state: MirrorState): void {
+    // 按云电脑的钟只进不退：follow 没在线时发出去的一次拉取可能在 follow 的新状态之后才回来，
+    // 它带的是更早的观察（主人还离线），不许盖掉新的（不然界面卡在「主人不在线」，follow 不会再推同一个状态）。
+    // 差一分钟以上当作云电脑的钟被往回拨了，照收，免得状态从此冻住
+    const current = mirror.state;
+    if (current !== null && state.now < current.now && current.now - state.now < STALE_STATE_MS) return;
+    mirror.state = state;
+    mirror.skew = cloudSkew(state.now, this.deps.now());
+  }
+
+  private convert(lines: readonly string[]): { ok: true; records: TranscriptItem[] } | ReadFailure {
     try {
       return { ok: true, records: recordsFromClaudeCodeLines(lines).records };
     } catch (error) {
@@ -244,31 +433,39 @@ export class RemoteChatService {
       // read 的失败码没有 unknown-workspace：工作区不在名单里 = 这条会话对这个功能不存在
       return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
     }
-    const offset = cursor === undefined ? 0 : Number.parseInt(cursor, 10);
-    if (!Number.isInteger(offset) || offset < 0) {
-      return { ok: false, failure: "unreadable", detail: `malformed cursor: ${String(cursor).slice(0, 40)}` };
+    if (ref.mirror === undefined && cursor !== undefined) {
+      const offset = Number.parseInt(cursor, 10);
+      if (!Number.isInteger(offset) || offset < 0) {
+        return { ok: false, failure: "unreadable", detail: `malformed cursor: ${String(cursor).slice(0, 40)}` };
+      }
     }
-    return this.syncView(ref, resolved.host, offset);
+    return this.syncView(ref, resolved, cursor);
   }
 
   /** 同一 session 的并发读共享一次同步 */
-  private syncView(ref: RemoteSessionRef, host: RemoteHostConfig, offset: number): Promise<RemoteReadResult> {
+  private syncView(ref: RemoteSessionRef, resolved: { host: RemoteHostConfig; workspaceId: string }, cursor: string | undefined): Promise<RemoteReadResult> {
     const key = this.viewKey(ref);
     const running = this.viewSyncing.get(key);
     if (running !== undefined) return running;
-    const task = this.doSyncView(ref, host, offset, key).finally(() => this.viewSyncing.delete(key));
+    const task = this.doSyncView(ref, resolved, cursor, key).finally(() => this.viewSyncing.delete(key));
     this.viewSyncing.set(key, task);
     return task;
   }
 
-  private async doSyncView(ref: RemoteSessionRef, host: RemoteHostConfig, offset: number, key: string): Promise<RemoteReadResult> {
+  private async doSyncView(
+    ref: RemoteSessionRef,
+    resolved: { host: RemoteHostConfig; workspaceId: string },
+    cursor: string | undefined,
+    key: string,
+  ): Promise<RemoteReadResult> {
     let view = this.views.get(key);
-    // 游标与缓存对不上（重启 / 缓存被清）：从头重读
-    if (view === undefined || view.offset !== offset) {
-      view = { ...emptyViewData(), jsonById: new Map() };
+    // 游标与缓存对不上（重启 / 缓存被清 / 没带游标）：从头重读
+    if (view === undefined || cursor === undefined || cursorOf(view) !== cursor) {
+      view = { ...emptyViewData(ref), jsonById: new Map() };
       this.views.set(key, view);
     }
-    const pulled = await this.pullInto(view, host, ref.sessionId);
+    if (view.mirror !== null) view.mirror.cloudWorkspaceId = resolved.workspaceId;
+    const pulled = await this.pullInto(view, resolved.host, ref.sessionId);
     if (!pulled.ok) return pulled;
     const { batch, reset, json } = diffRecords(view.records, view.jsonById, view.jsonById.size === 0);
     view.jsonById = json;
@@ -277,9 +474,10 @@ export class RemoteChatService {
       records: batch,
       authors: authorsOf(view, batch),
       reset,
-      cursor: String(view.offset),
+      cursor: cursorOf(view),
       turn: view.live === null ? null : liveToTurn(view.live),
       turnFailure: view.turnFailure,
+      ...mirrorInfoOf(view),
     };
   }
 
@@ -290,6 +488,7 @@ export class RemoteChatService {
    * 新回合起来时清掉。一次性的 read（没赶上 live→null 跳变）也能补上：不看跳变看「最新回合查没查过」。
    */
   private async detectTurnFailure(view: ViewData, host: RemoteHostConfig, sessionId: string): Promise<void> {
+    if (view.mirror !== null) return; // 副本没有回合账本
     if (view.live !== null) {
       view.turnFailure = null;
       return;
@@ -335,7 +534,7 @@ export class RemoteChatService {
     const resolved = await this.resolve(ref);
     if (this.watchers.get(key) !== watcher) return;
     if ("failure" in resolved) {
-      const failure: Extract<RemoteReadResult, { ok: false }> = {
+      const failure: ReadFailure = {
         ok: false,
         failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure,
         detail: resolved.detail,
@@ -346,7 +545,7 @@ export class RemoteChatService {
     let view = this.watchViews.get(viewKey);
     if (view === undefined) {
       view = {
-        ...emptyViewData(),
+        ...emptyViewData(ref),
         key: viewKey,
         ref,
         host: resolved.host,
@@ -362,6 +561,7 @@ export class RemoteChatService {
       };
       this.watchViews.set(viewKey, view);
     }
+    if (view.mirror !== null) view.mirror.cloudWorkspaceId = resolved.workspaceId;
     // 先拉一次（首屏 + follow 的起点）；follow 已在线的视图不拉，直接把当前全量推给新订阅者
     if (view.stream?.currentState !== "live") await this.pollView(view);
     if (this.watchers.get(key) !== watcher) return;
@@ -408,6 +608,10 @@ export class RemoteChatService {
   /** 轮询：只轮 follow 不在线的视图（在线的有推送） */
   private async pollWatchers(): Promise<void> {
     for (const view of [...this.watchViews.values()]) {
+      if (view.mirror?.halted === true) {
+        await this.recheckHalted(view, view.mirror);
+        continue;
+      }
       if (view.stream?.currentState === "live") continue;
       await this.pollView(view);
       if (this.watchViews.get(view.key) !== view) continue;
@@ -428,14 +632,20 @@ export class RemoteChatService {
         return;
       }
       view.host = resolved.host;
+      if (view.mirror !== null) view.mirror.cloudWorkspaceId = resolved.workspaceId;
       const hadLive = view.live;
+      const epoch = view.mirror?.epoch;
       const pulled = await this.pullInto(view, resolved.host, view.ref.sessionId);
+      // 拉的途中 follow 已经报了「副本不在 / 看不了」并停住视图（或停住后又恢复了）：这次拉到的是旧内容，丢掉——
+      // 不然它会清掉失败、把旧内容当全量再推一遍（界面从「不再共享」又跳回旧记录）
+      if (view.mirror !== null && (view.mirror.halted || view.mirror.epoch !== epoch)) return;
       if (!pulled.ok) {
         view.failure = pulled;
+        if (view.mirror !== null && haltsMirror(pulled)) this.haltMirror(view);
         return;
       }
       view.failure = null;
-      if (pulled.added.length > 0) this.afterLinesApplied(view, pulled.added);
+      if (pulled.changed) this.afterLinesApplied(view, pulled.added);
       if (view.live === null || view.live.turnId !== hadLive?.turnId) view.partial = null;
     })().finally(() => {
       view.polling = null;
@@ -444,15 +654,90 @@ export class RemoteChatService {
     return task;
   }
 
+  /** 镜像会话不在了 / 看不了：停 follow、停常规轮询（界面已收到原因），之后只低频复查（recheckHalted） */
+  private haltMirror(view: WatchView): void {
+    if (view.mirror === null) return;
+    view.mirror.halted = true;
+    view.mirror.epoch += 1;
+    view.mirror.checkedAt = this.deps.now();
+    view.mirror.checkedSnapshot = this.deps.getSnapshot();
+    view.stream?.stop();
+    view.stream = null;
+  }
+
+  /** 停住的视图该不该复查：侧栏新同步出的快照又列出了同一关联下的这条，或离上次复查已过兜底间隔 */
+  private recheckDue(view: WatchView, mirror: MirrorView): boolean {
+    if (mirror.rechecking) return false;
+    if (this.deps.now() - mirror.checkedAt >= this.deps.mirrorRecheckMs) return true;
+    const snapshot = this.deps.getSnapshot();
+    if (snapshot === null || snapshot === mirror.checkedSnapshot) return false;
+    return snapshot.workspaces.some(
+      (workspace) =>
+        workspace.host === view.ref.host &&
+        workspace.dir === view.ref.dir &&
+        workspace.sessions.some((session) => session.id === view.ref.sessionId && session.origin?.linkId === mirror.linkId),
+    );
+  }
+
+  /**
+   * 复查一条停住的镜像视图：从头读进一份新的视图数据（不沿用旧代号 / 偏移——关联目录重建后代号可能与旧的相同而内容
+   * 不同）。读到了 → 换上、清失败、订阅者收到 reset 全量、follow 接着跟；没读到（还是不在 / 连不上 / 格式不认识）→
+   * 什么都不推，界面停在原来那句话上
+   */
+  private async recheckHalted(view: WatchView, mirror: MirrorView): Promise<void> {
+    if (!this.recheckDue(view, mirror)) return;
+    mirror.rechecking = true;
+    mirror.checkedAt = this.deps.now();
+    mirror.checkedSnapshot = this.deps.getSnapshot();
+    try {
+      const resolved = await this.resolve(view.ref);
+      if ("failure" in resolved) return;
+      const fresh = emptyViewData(view.ref);
+      const probe = fresh.mirror;
+      if (probe === null) return;
+      probe.cloudWorkspaceId = resolved.workspaceId;
+      const pulled = await this.pullInto(fresh, resolved.host, view.ref.sessionId);
+      if (!pulled.ok || this.watchViews.get(view.key) !== view || view.mirror !== mirror || !mirror.halted) return;
+      view.host = resolved.host;
+      mirror.cloudWorkspaceId = probe.cloudWorkspaceId;
+      mirror.generation = probe.generation;
+      mirror.parsed = probe.parsed;
+      mirror.state = probe.state;
+      mirror.skew = probe.skew;
+      mirror.halted = false;
+      mirror.epoch += 1;
+      view.records = fresh.records;
+      view.offset = fresh.offset;
+      view.size = fresh.size;
+      view.failure = null;
+      view.version += 1;
+      console.log(`[remote] follow ${view.ref.sessionId.slice(0, 8)} mirror copy is back, resuming`);
+      this.pushView(view);
+      this.ensureStream(view);
+    } finally {
+      mirror.rechecking = false;
+    }
+  }
+
   private ensureStream(view: WatchView): void {
-    if (view.stream !== null || this.deps.streamer === null) return;
+    if (view.stream !== null || this.deps.streamer === null || view.mirror?.halted === true) return;
+    const mirror = view.mirror;
     const stream = new FollowStream({
       exec: this.deps.exec,
       streamer: this.deps.streamer,
       target: view.host.ssh,
       sessionId: view.ref.sessionId,
       getOffset: () => view.offset,
-      onEvent: (event) => this.onFollowEvent(view, event),
+      ...(mirror === null
+        ? {}
+        : {
+            getExtra: () => ({
+              mirror: { linkId: mirror.linkId, cloudWorkspaceId: mirror.cloudWorkspaceId },
+              generation: mirror.generation,
+              accept: MIRROR_FORMAT,
+            }),
+          }),
+      onEvent: (event) => (mirror === null ? this.onFollowEvent(view, event) : this.onMirrorEvent(view, mirror, event)),
       onState: (state, detail) => {
         // 诊断：follow 的每次上线 / 掉线 / 停都留一行（主进程日志里能还原「为什么退回了轮询」）
         const sid = view.ref.sessionId.slice(0, 8);
@@ -563,8 +848,87 @@ export class RemoteChatService {
     }
   }
 
+  /** 镜像会话的 follow 事件 → 视图（没有回合、没有逐字增量） */
+  private onMirrorEvent(view: WatchView, mirror: MirrorView, event: FollowEvent): void {
+    if (this.watchViews.get(view.key) !== view || mirror.halted) return;
+    switch (event.kind) {
+      case "hello": {
+        if (event.mirror !== null) this.applyMirrorState(mirror, event.mirror);
+        if (event.generation !== null && (event.generation !== mirror.generation || (event.offset === 0 && view.offset > event.size))) {
+          // 断线期间主人那边整份换过（或视图比提交的还长，不该发生）：助手从 0 起，视图整份换掉（之后的 lines 从 0 接上）
+          this.resetMirror(view, mirror, event.generation);
+        }
+        if (event.offset !== view.offset) {
+          view.stream?.restartNow(`offset mismatch: hello ${String(event.offset)} vs view ${String(view.offset)}`);
+          return;
+        }
+        view.failure = null;
+        this.pushView(view);
+        return;
+      }
+      case "lines": {
+        if (event.generation !== null && event.generation !== mirror.generation) {
+          if (event.from !== 0) {
+            view.stream?.restartNow(`generation gap: ${String(event.generation)} from ${String(event.from)}`);
+            return;
+          }
+          this.resetMirror(view, mirror, event.generation);
+        }
+        if (event.offset <= view.offset) return;
+        if (event.from !== view.offset) {
+          view.stream?.restartNow(`lines gap: from ${String(event.from)} vs view ${String(view.offset)}`);
+          return;
+        }
+        mirror.parsed.push(...parseMirrorLines(event.lines));
+        view.records = effectiveMirrorRecords(mirror.parsed);
+        view.offset = event.offset;
+        view.size = Math.max(view.size, event.offset);
+        view.failure = null;
+        view.version += 1;
+        this.pushView(view);
+        return;
+      }
+      case "mirror":
+        this.applyMirrorState(mirror, event.state);
+        this.pushView(view);
+        return;
+      case "hb":
+        // 心跳带着云电脑的钟：主人掉线（aliveAt 不再更新）靠它被看出来
+        if (event.t !== null && mirror.state !== null) {
+          this.applyMirrorState(mirror, { ...mirror.state, now: event.t });
+          this.pushView(view);
+        }
+        return;
+      case "error": {
+        const failure: ReadFailure | null =
+          event.code === "not-found"
+            ? { ok: false, failure: "missing", detail: event.message }
+            : event.code === "unsupported-format"
+              ? { ok: false, failure: "unsupported-format", detail: event.message }
+              : null;
+        if (failure === null) return; // 别的（连不上、助手坏了）：follow 自己重连，期间轮询
+        view.failure = failure;
+        this.haltMirror(view);
+        this.pushView(view);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** 换代：视图整份换成新的一代（从 0 起），订阅者下一推收到 reset */
+  private resetMirror(view: WatchView, mirror: MirrorView, generation: number): void {
+    mirror.generation = generation;
+    mirror.parsed = [];
+    view.records = [];
+    view.offset = 0;
+    view.size = 0;
+    view.version += 1;
+  }
+
   private resetViewData(view: WatchView): void {
-    Object.assign(view, emptyViewData());
+    Object.assign(view, emptyViewData(view.ref));
     view.version += 1;
     view.persisted = new Map();
     view.partial = null;
@@ -623,7 +987,7 @@ export class RemoteChatService {
       this.pushResultTo(watcher, view.failure, force);
       return;
     }
-    let batch: TranscriptItem[] = [];
+    let batch: RemoteRecord[] = [];
     let reset = false;
     if (watcher.sentVersion !== view.version) {
       const diff = diffRecords(view.records, watcher.sent, watcher.sentVersion === -1, this.currentJson(view));
@@ -638,10 +1002,11 @@ export class RemoteChatService {
       records: batch,
       authors: authorsOf(view, batch),
       reset,
-      cursor: String(view.offset),
+      cursor: cursorOf(view),
       turn: view.live === null ? null : liveToTurn(view.live),
       turnFailure: view.turnFailure,
       partial,
+      ...mirrorInfoOf(view),
     };
     this.pushResultTo(watcher, result, force || batch.length > 0 || reset);
   }
@@ -653,7 +1018,7 @@ export class RemoteChatService {
           result.partial === null || result.partial === undefined
             ? "-"
             : `${result.partial.turnId}/${String(result.partial.text.length)}/${String(result.partial.thinking.length)}`
-        }`
+        }:${result.mirror === undefined ? "" : `${String(result.mirror.syncedAt)}/${String(result.mirror.ownerOnline)}`}`
       : `err:${result.failure}:${result.detail}`;
     if (!force && pushKey === watcher.lastPushKey) return;
     watcher.lastPushKey = pushKey;
@@ -670,6 +1035,9 @@ export class RemoteChatService {
   // ---------------------------------------------------------------------------
 
   async send(args: RemoteSessionRef & { isNew: boolean; text: string }): Promise<RemoteSendResult> {
+    if (this.isMirrorSession(args)) {
+      return { started: false, failure: "read-only", detail: "this session runs on its owner's computer; only they can send to it" };
+    }
     const resolved = await this.resolve(args);
     if ("failure" in resolved) {
       return { started: false, failure: resolved.failure, detail: resolved.detail };
@@ -711,6 +1079,9 @@ export class RemoteChatService {
   }
 
   async stop(args: RemoteSessionRef & { turnId: string }): Promise<RemoteStopResult> {
+    if (this.isMirrorSession(args)) {
+      return { stopped: false, reason: "read-only", detail: "this session runs on its owner's computer; only they can stop it" };
+    }
     const resolved = await this.resolve(args);
     if ("failure" in resolved) {
       return { stopped: false, reason: "offline", detail: resolved.detail };
@@ -757,11 +1128,11 @@ function liveToTurn(live: LiveTurn): RemoteTurn {
  * 回新的「已给」表
  */
 function diffRecords(
-  records: readonly TranscriptItem[],
+  records: readonly RemoteRecord[],
   sent: ReadonlyMap<string, string>,
   fresh: boolean,
   precomputed?: Map<string, string>,
-): { batch: TranscriptItem[]; reset: boolean; json: Map<string, string> } {
+): { batch: RemoteRecord[]; reset: boolean; json: Map<string, string> } {
   const next = precomputed ?? new Map(records.map((record) => [record.id, JSON.stringify(record)]));
   const removed = [...sent.keys()].some((id) => !next.has(id));
   const reset = fresh || removed;
@@ -769,10 +1140,34 @@ function diffRecords(
   return { batch, reset, json: next };
 }
 
-/** 本批里的用户消息逐条给署名（没有的给 null——经 Orca / 命令行发的不标、也不当成「我」） */
-function authorsOf(view: ViewData, batch: readonly TranscriptItem[]): RemoteUserAuthor[] {
-  if (!batch.some((record) => record.role === "user")) return [];
-  const attribution = attributeTurns(view.records, view.turns);
+/** 副本里的每一行 → 校验过的记录（坏的、不认的跳过） */
+function parseMirrorLines(lines: readonly string[]): RemoteRecord[] {
+  const out: RemoteRecord[] = [];
+  for (const line of lines) {
+    const record = recordFromMirrorLine(line);
+    if (record !== null) out.push(record);
+  }
+  return out;
+}
+
+/** 镜像会话的同步状态（换到本机钟）；Claude Code 会话不带 */
+function mirrorInfoOf(view: ViewData): { mirror?: { syncedAt: number; ownerOnline: boolean } } {
+  const state = view.mirror?.state;
+  if (view.mirror === null || state === null || state === undefined) return {};
+  return { mirror: { syncedAt: state.syncedAt - view.mirror.skew, ownerOnline: ownerOnline(state.aliveAt, state.now) } };
+}
+
+function isTranscriptItem(record: RemoteRecord): record is TranscriptItem {
+  return record.role === "user" || record.role === "assistant" || record.role === "tool";
+}
+
+/**
+ * 本批里的用户消息逐条给署名（没有的给 null——经 Orca / 命令行发的不标、也不当成「我」）。
+ * 镜像会话不署名：整条都是主人的，界面在顶上说是谁的
+ */
+function authorsOf(view: ViewData, batch: readonly RemoteRecord[]): RemoteUserAuthor[] {
+  if (view.mirror !== null || !batch.some((record) => record.role === "user")) return [];
+  const attribution = attributeTurns(view.records.filter(isTranscriptItem), view.turns);
   const authors: RemoteUserAuthor[] = [];
   for (const record of batch) {
     if (record.role !== "user") continue;

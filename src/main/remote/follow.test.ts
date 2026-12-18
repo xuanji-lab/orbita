@@ -228,7 +228,10 @@ describe("follow 解析是宽容的", () => {
     assert.equal(parseFollowEvent("not json"), null);
     assert.equal(parseFollowEvent('{"kind":"wat"}'), null);
     assert.equal(parseFollowEvent('{"kind":"delta","turnId":"t"}'), null);
-    assert.deepEqual(parseFollowEvent('{"kind":"hb","t":1}'), { kind: "hb" });
+    assert.deepEqual(parseFollowEvent('{"kind":"hb","t":1}'), { kind: "hb", t: 1 });
+    assert.deepEqual(parseFollowEvent('{"kind":"hb"}'), { kind: "hb", t: null });
+    // 副本的状态事件：形状不对（缺 now）就丢
+    assert.equal(parseFollowEvent('{"kind":"mirror","title":"x","syncedAt":1,"changedAt":1,"aliveAt":1}'), null);
   });
 
   test("落盘块计数：只数主线程 assistant 的非空正文 / 思考块", () => {

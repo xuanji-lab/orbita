@@ -14,7 +14,15 @@
  * 「上次见到时」，连接状态已经告诉用户这份数据旧了。
  *
  * 助手回的 JSON 过了 ssh 与进程边界，在这里再校验一遍形状才进契约类型。
+ *
+ * 镜像会话（别人本机会话的只读副本，2026-12-19）：助手 list 每个共享工作区另回 mirrors（只读过 link.json 与 meta），
+ * 这里翻成带 origin 的摘要、与 Claude Code 会话排在同一张表里（侧栏按 author.id 归人，主人的副本与他的云端会话同组）：
+ * - 本机自己共享上去的（remote.json 的 links 里 computerId 是这台的）不进快照——它们就在本地工作区里；
+ * - 时刻是云电脑的钟：按这次 list 回的 now 量出钟差（取整到 10 秒），换到本机钟；
+ * - 主人在线 = 云电脑钟上离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS；不在线（或这台云电脑连不上、沿用旧快照）
+ *   时 state 一律 idle——绝不在主人不在的时候说「在跑」。
  */
+import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
 import type {
   RemoteAuthor,
   RemoteSessionState,
@@ -24,6 +32,7 @@ import type {
 } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
+import { cloudSkew, ownerOnline } from "./mirror-read.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 
@@ -72,12 +81,67 @@ function parseHelperSession(raw: unknown): HelperSession | null {
   };
 }
 
+/** 助手回的一条副本摘要（时刻是云电脑的钟） */
+interface HelperMirror {
+  id: string;
+  linkId: string;
+  owner: RemoteAuthor | null;
+  title: string;
+  readable: boolean;
+  changedAt: number;
+  syncedAt: number;
+  aliveAt: number;
+  running: boolean;
+}
+
+const LOWER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function cloudTime(raw: object, key: string): number | null {
+  const value: unknown = Reflect.get(raw, key);
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseHelperMirror(raw: unknown): HelperMirror | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id: unknown = Reflect.get(raw, "id");
+  const linkId: unknown = Reflect.get(raw, "linkId");
+  const title: unknown = Reflect.get(raw, "title");
+  const format: unknown = Reflect.get(raw, "format");
+  const changedAt = cloudTime(raw, "changedAt");
+  const syncedAt = cloudTime(raw, "syncedAt");
+  const aliveAt = cloudTime(raw, "aliveAt");
+  if (typeof id !== "string" || !LOWER_UUID_RE.test(id) || !isLinkId(linkId) || typeof title !== "string") return null;
+  if (changedAt === null || syncedAt === null || aliveAt === null) return null;
+  if (typeof format !== "object" || format === null) return null;
+  const formatName: unknown = Reflect.get(format, "name");
+  const formatVersion: unknown = Reflect.get(format, "version");
+  const readable =
+    typeof formatName === "string" &&
+    typeof formatVersion === "number" &&
+    isReadableMirrorFormat({ name: formatName, version: formatVersion });
+  // 主人必须是名册里的人、且就是 link.json 的 ownerId（防一个回错了的助手把副本挂到别人名下）
+  const owner = parseAuthor(Reflect.get(raw, "owner"));
+  const ownerId: unknown = Reflect.get(raw, "ownerId");
+  return {
+    id,
+    linkId,
+    owner: owner !== null && owner.id === ownerId ? owner : null,
+    title,
+    readable,
+    changedAt,
+    syncedAt,
+    aliveAt,
+    running: Reflect.get(raw, "running") === true,
+  };
+}
+
 interface HelperWorkspace {
   id: string;
   dir: string;
   name: string;
   missing: boolean;
   sessions: HelperSession[];
+  mirrors: HelperMirror[];
 }
 
 function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
@@ -94,7 +158,13 @@ function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
     const session = parseHelperSession(entry);
     if (session !== null) sessions.push(session);
   }
-  return { id, dir, name, missing: Reflect.get(raw, "missing") === true, sessions };
+  const rawMirrors = Reflect.get(raw, "mirrors");
+  const mirrors: HelperMirror[] = [];
+  for (const entry of Array.isArray(rawMirrors) ? rawMirrors : []) {
+    const mirror = parseHelperMirror(entry);
+    if (mirror !== null) mirrors.push(mirror);
+  }
+  return { id, dir, name, missing: Reflect.get(raw, "missing") === true, sessions, mirrors };
 }
 
 export interface RemoteSyncInput {
@@ -109,6 +179,8 @@ interface HostResult {
   /** 名册里的我；null = 没起名（或名册里没有本机记着的 id） */
   me: RemoteAuthor | null;
   workspaces: HelperWorkspace[];
+  /** 助手回 list 时云电脑的钟（老助手不回：null，副本按「主人不在线」算） */
+  cloudNow: number | null;
 }
 
 async function syncHost(exec: SshExecutor, host: RemoteHostConfig): Promise<HostResult> {
@@ -123,7 +195,8 @@ async function syncHost(exec: SshExecutor, host: RemoteHostConfig): Promise<Host
   }
   const me = typeof data === "object" && data !== null ? parseAuthor(Reflect.get(data, "me")) : null;
   // 助手回的「我」必须就是本机记着的那个 id（防一个回错了的助手把别人当成我）
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces };
+  const cloudNow = typeof data === "object" && data !== null ? cloudTime(data, "now") : null;
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -137,6 +210,28 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
     lastActiveAt: session.lastActiveAt,
     drivenBy: session.drivenBy,
     lastDrivenBy: session.lastDrivenBy,
+  };
+}
+
+/** 一条副本 → 摘要（时刻换到本机钟；主人不在线时不说在跑） */
+function mirrorSummary(
+  hostName: string,
+  workspaceDir: string,
+  mirror: HelperMirror,
+  clock: { cloudNow: number | null; skew: number },
+): RemoteSessionSummary {
+  const online = clock.cloudNow !== null && ownerOnline(mirror.aliveAt, clock.cloudNow);
+  return {
+    host: hostName,
+    dir: workspaceDir,
+    id: mirror.id,
+    title: mirror.title,
+    author: mirror.owner,
+    state: online && mirror.running ? "running" : "idle",
+    lastActiveAt: mirror.changedAt - clock.skew,
+    drivenBy: null,
+    lastDrivenBy: null,
+    origin: { kind: "mirror", linkId: mirror.linkId, syncedAt: mirror.syncedAt - clock.skew, ownerOnline: online, readable: mirror.readable },
   };
 }
 
@@ -163,10 +258,17 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
     if (synced === undefined) continue;
     if (synced.result !== null) {
       const me = synced.result.me?.id ?? null;
+      const cloudNow = synced.result.cloudNow;
+      const clock = { cloudNow, skew: cloudNow === null ? 0 : cloudSkew(cloudNow, now) };
+      // 本机自己共享到这台上的关联：那些会话就在本地工作区里，不再以副本出现一遍
+      const ownLinks = new Set(config.links.filter((link) => link.computerId === host.id).map((link) => link.linkId));
       for (const workspace of synced.result.workspaces) {
-        const sessions = workspace.sessions
-          .map((session) => toSummary(host.name, workspace.dir, session, now))
-          .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+        const mirrors = workspace.mirrors
+          .filter((mirror) => !ownLinks.has(mirror.linkId))
+          .map((mirror) => mirrorSummary(host.name, workspace.dir, mirror, clock));
+        const sessions = [...workspace.sessions.map((session) => toSummary(host.name, workspace.dir, session, now)), ...mirrors].sort(
+          (a, b) => b.lastActiveAt - a.lastActiveAt,
+        );
         workspaces.push({
           id: workspace.id,
           host: host.name,
@@ -188,6 +290,10 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       workspaces.push({
         ...old,
         connection: { status: "offline", triedAt: now, reason, syncedAt: old.connection.syncedAt },
+        // 连不上云电脑就看不到主人还在不在：副本不说在跑、不说主人在线（同步时刻照旧）
+        sessions: old.sessions.map((session) =>
+          session.origin === undefined ? session : { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } },
+        ),
       });
     }
   }

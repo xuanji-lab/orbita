@@ -26,7 +26,7 @@
  * - 在设置里移除了被共享到的那个共享工作区 → target-missing。
  */
 import { createHash, randomBytes } from "node:crypto";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
@@ -52,7 +52,10 @@ import type {
 } from "../../shared/remote-setup.ts";
 import type {
   RemoteAuthor,
+  RemoteOmitted,
+  RemoteReadFailure,
   RemoteReadResult,
+  RemoteRecord,
   RemoteSendArgs,
   RemoteSendResult,
   RemoteSessionRef,
@@ -205,6 +208,57 @@ const GAME_JORDAN: readonly Row[] = [
 ];
 const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 * DAY }];
 
+/**
+ * 镜像会话（某人本机的会话经云电脑同步来的只读副本，契约 RemoteSessionSummary.origin）：一行的造法。
+ * link = 主人那台电脑上的哪条共享关联（同一台电脑同一个 linkId）；online = 主人的 Orbita 此刻在线；
+ * synced = 多久前同步到的；readable = false 演「更新的版本写的，这个版本看不了」
+ */
+interface MirrorRow extends Row {
+  link: string;
+  online: boolean;
+  synced: number;
+  readable?: boolean;
+}
+
+/** Sam Lee 的笔记本共享到「生成模型」的本地会话：一条在跑（内容见 initialMirrorChat）、一条打开后停止共享、一条格式认不得 */
+const MIRROR_SAM: readonly MirrorRow[] = [
+  { title: "把采样器换成 DPM-Solver++，对比 20 步与 50 步", state: "running", ago: 1 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
+  { title: "试一下 EMA 衰减 0.9999", ago: 25 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
+  { title: "Port evaluation to JAX", ago: 2 * HOUR, link: "sam-laptop", online: true, synced: 6_000, readable: false },
+];
+/** 我另一台电脑共享上来的：落在「我」下面，标「在我的另一台电脑上」 */
+const MIRROR_ME: readonly MirrorRow[] = [{ title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 }];
+/** jordan 的电脑关着：最后同步在 3 小时前，那条当时在跑，现在不说在跑 */
+const MIRROR_JORDAN: readonly MirrorRow[] = [
+  { title: "关卡编辑器的撤销栈", state: "running", ago: 3 * HOUR, link: "jordan-pc", online: false, synced: 3 * HOUR },
+];
+
+/** fixture 里的共享关联 id（lk- + 16 位十六进制，同上传端生成的形状） */
+function fixtureLinkId(seed: string): string {
+  return `lk-${createHash("sha1").update(`orbita-remote-fixture-link:${seed}`).digest("hex").slice(0, 16)}`;
+}
+
+/** 打开之后停止共享的那条（「试一下 EMA 衰减」）：有人看着几秒后进这里，快照里从此没有它 */
+const FIXTURE_UNSHARED = new Set<string>();
+
+function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: readonly MirrorRow[], now: number, prefix: string): RemoteSessionSummary[] {
+  return list
+    .map((row, index) => ({
+      host,
+      dir,
+      id: fixtureUuid(`${prefix}-${String(index + 1).padStart(2, "0")}`),
+      title: row.title,
+      author,
+      // 主人不在线：不说在跑（契约：只有主人在线且那条在跑才是 running）
+      state: row.online && row.state === "running" ? ("running" as const) : ("idle" as const),
+      lastActiveAt: now - row.ago,
+      drivenBy: null,
+      lastDrivenBy: null,
+      origin: { kind: "mirror" as const, linkId: fixtureLinkId(row.link), syncedAt: now - row.synced, ownerOnline: row.online, readable: row.readable ?? true },
+    }))
+    .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
+}
+
 /** 名单里的工作区 id（ws- + 12 位十六进制，同助手登记时的形状）：由云电脑与目录定，每次启动一样 */
 function fixtureWorkspaceId(host: string, dir: string): string {
   return `ws-${createHash("sha1").update(`orbita-remote-fixture-ws:${host}:${dir}`).digest("hex").slice(0, 12)}`;
@@ -332,6 +386,8 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
             ...rows(HOST, GENERATIVE, ME, DDPM_ME, now, "generative-me"),
             ...rows(HOST, GENERATIVE, SAM, DDPM_SAM, now, "generative-sam"),
             ...rows(HOST, GENERATIVE, null, DDPM_UNSIGNED, now, "generative-anon"),
+            ...mirrorRows(HOST, GENERATIVE, SAM, MIRROR_SAM, now, "mirror-sam"),
+            ...mirrorRows(HOST, GENERATIVE, ME, MIRROR_ME, now, "mirror-me"),
           ],
           now,
         ),
@@ -342,6 +398,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
             ...rows(HOST, GAME, ME, GAME_ME, now, "game-me"),
             ...rows(HOST, GAME, JORDAN, GAME_JORDAN, now, "game-jordan"),
             ...rows(HOST, GAME, null, GAME_UNSIGNED, now, "game-anon"),
+            ...mirrorRows(HOST, GAME, JORDAN, MIRROR_JORDAN, now, "mirror-jordan"),
           ],
           now,
         ),
@@ -458,12 +515,12 @@ function longRound(seed: string, n: number, at: number): { items: Item[]; author
 }
 
 interface ChatState {
-  records: Item[];
+  records: RemoteRecord[];
   authors: RemoteUserAuthor[];
   turn: RemoteTurn | null;
   /** 在跑的回合每一拍追加什么（按序取，取完就不再长） */
   script: Item[];
-  failure?: { failure: "offline" | "missing" | "unreadable"; detail: string };
+  failure?: { failure: RemoteReadFailure; detail: string };
   /** 最近一个已结束回合的失败（契约的 turnFailure） */
   turnFailure?: { turnId: string; code: "auth" | "failed"; detail: string } | null;
   /** 自增：增量读时对比游标 */
@@ -472,6 +529,8 @@ interface ChatState {
   stream?: StreamSim;
   /** 正在写、还没落进 records 的那条（契约的 partial） */
   partial?: { turnId: string; text: string; thinking: string } | null;
+  /** 镜像会话：有人看着几秒之后主人停止共享（「试一下 EMA 衰减」那条） */
+  unshareAfter?: number;
 }
 
 /** 逐字模拟：一段一段地写（先思考、再正文），每 100ms 长一截；写完落成一条记录，停 0.7 秒再写下一段 */
@@ -511,6 +570,7 @@ function scriptFor(seed: string, at: number, count: number): Item[] {
 
 /** 按标题造一条会话的初始对话状态；没有专门场景的给一段短的通用记录 */
 function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
+  if (summary.origin !== undefined) return initialMirrorChat(summary, now);
   const seed = summary.id.slice(0, 8);
   const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
   const title = summary.title;
@@ -617,6 +677,94 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
   return base;
 }
 
+// 镜像会话的内容：副本里图片没有同步（data 空串、带 omitted）、太大的一条只剩占位、引用的都是主人电脑上的路径
+const NOT_SYNCED_IMAGE: ImageContent & { omitted: "not-synced" } = { type: "image", data: "", mimeType: "image/png", omitted: "not-synced" };
+const SAM_REPO = "/Users/sam/code/ddpm";
+
+/** 太大没有同步的一条工具结果（同 mirror-read.ts 的 fromPlaceholder 摆回原位后的样子） */
+function tooLargeTool(id: string, callId: string, toolName: string, bytes: number, at: number): RemoteRecord {
+  const mark: RemoteOmitted = { omitted: "too-large", omittedBytes: bytes };
+  return { id, role: "tool", toolCallId: callId, toolName, input: null, content: [], timestamp: at, status: "complete", isError: false, ...mark };
+}
+
+/**
+ * 镜像会话的初始记录（按标题挑）：
+ * - 「把采样器换成 DPM-Solver++…」：压缩界碑、带图的提问（图没同步）、读主人电脑上的文件、截图没同步、
+ *   太大没同步的长输出、引用主人电脑上图片 / 文件 / 录屏的回答、轮尾文件账；主人在线，有人看着每 1.5 秒多一条
+ * - 「试一下 EMA 衰减 0.9999」：一问一答，有人看着 8 秒后主人停止共享
+ * - 「Port evaluation to JAX」：格式本版认不得
+ * - 其余：一问一答（回答里引用主人电脑上的文件）
+ */
+function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatState {
+  const seed = summary.id.slice(0, 8);
+  const base: ChatState = { records: [], authors: [], turn: null, script: [], version: 1 };
+  const title = summary.title;
+  if (summary.origin?.readable === false) {
+    return { ...base, failure: { failure: "unsupported-format", detail: "orbita.session-jsonl v2" } };
+  }
+  if (title.startsWith("把采样器换成 DPM-Solver++")) {
+    const at = now - 40 * MIN;
+    const grid = `${SAM_REPO}/figs/ddim50_grid.png`;
+    base.records.push(
+      {
+        role: "compacted",
+        id: `${seed}-c0`,
+        summary: "前面对比了 DDIM 50 步与 100 步：FID 分别为 21.7 与 20.9，采样时间差一倍。决定换 DPM-Solver++ 试 20 步与 50 步。",
+        tokensBefore: 182_000,
+        tokensAfter: 9_100,
+        timestamp: at,
+      },
+      {
+        id: `${seed}-u1`,
+        role: "user",
+        content: [
+          { type: "text", text: `把采样器换成 DPM-Solver++，20 步与 50 步各生成 1 万张，算 FID。截图是现在 DDIM 50 步的样本。参考 ${SAM_REPO}/papers/dpm-solver-pp.pdf 第 4 节。` },
+          NOT_SYNCED_IMAGE,
+        ],
+        timestamp: at + 1_000,
+      },
+      assistantCall(`${seed}-a1`, "先读一下现在的采样器。", `${seed}-k1`, "read", { path: `${SAM_REPO}/sampler.py` }, at + 4_000),
+      toolItem(`${seed}-t1`, `${seed}-k1`, "read", { path: `${SAM_REPO}/sampler.py` }, "class DDIMSampler:\n    def __init__(self, model, steps=50):\n        self.model = model\n        self.steps = steps", at + 5_000),
+      assistantCall(`${seed}-a2`, "", `${seed}-k2`, "read", { path: grid }, at + 7_000),
+      { id: `${seed}-t2`, role: "tool", toolCallId: `${seed}-k2`, toolName: "read", input: { path: grid }, content: [NOT_SYNCED_IMAGE], timestamp: at + 8_000, status: "complete", isError: false },
+      assistantCall(`${seed}-a3`, "改好了，跑一遍评估。", `${seed}-k3`, "bash", { command: "python eval_fid.py --sampler dpm++ --steps 20 50 --n 10000" }, at + 60_000),
+      tooLargeTool(`${seed}-t3`, `${seed}-k3`, "bash", 3_400_000, at + 20 * MIN),
+      assistantText(
+        `${seed}-a4`,
+        `结果：DPM-Solver++ 20 步 FID 19.8，50 步 19.1，都比 DDIM 50 步（21.7）好，20 步快 2.4 倍。\n\n![20 步样本](${SAM_REPO}/figs/dpm20_grid.png)\n\n完整的表在 [results/dpm_vs_ddim.md](${SAM_REPO}/results/dpm_vs_ddim.md)，采样过程录屏在 [sampling.mp4](${SAM_REPO}/figs/sampling.mp4)。`,
+        at + 21 * MIN,
+      ),
+      {
+        role: "file-turn",
+        id: `${seed}-f1`,
+        timestamp: at + 21 * MIN + 1_000,
+        changes: [
+          { path: `${SAM_REPO}/sampler.py`, before: { kind: "unrecoverable" }, after: { kind: "unrecoverable" }, added: 48, removed: 6 },
+          { path: `${SAM_REPO}/results/dpm_vs_ddim.md`, before: { kind: "absent" }, after: { kind: "unrecoverable" }, added: 12, removed: 0 },
+        ],
+      },
+      userItem(`${seed}-u2`, "再加一档 10 步，看看掉多少。", at + 30 * MIN),
+    );
+    base.script = scriptFor(`${seed}-live`, now, 40);
+    return base;
+  }
+  if (title.startsWith("试一下 EMA 衰减")) {
+    const at = summary.lastActiveAt - 60_000;
+    base.records.push(
+      userItem(`${seed}-u0`, "EMA 衰减从 0.999 改成 0.9999，跑 2 万步看 FID。", at),
+      assistantText(`${seed}-a0`, "跑完了：0.9999 在 2 万步时 FID 23.4，比 0.999 的 24.1 略好，但前 5 千步明显更差。", summary.lastActiveAt),
+    );
+    base.unshareAfter = 8_000;
+    return base;
+  }
+  const at = summary.lastActiveAt - 60_000;
+  base.records.push(
+    userItem(`${seed}-u0`, title, at),
+    assistantText(`${seed}-a0`, `好的，已处理：${title}。改动在 [notes/changes.md](notes/changes.md)。`, summary.lastActiveAt),
+  );
+  return base;
+}
+
 /**
  * 逐字模拟走一拍（100ms）：思考每拍长 8 个字、正文每拍长 5 个字（约每秒 50 字，接近真实输出）；
  * 一段写完落成一条 assistant 记录（思考 + 正文，与 partial 同一个组成），partial 清空，停 0.7 秒写下一段。
@@ -675,8 +823,12 @@ export class RemoteChatFixture {
   /** 每条会话的追加计时器（有人看着才开） */
   private readonly timers = new Map<string, ReturnType<typeof setInterval>>();
 
-  constructor(scene: RemoteFixtureScene) {
+  /** 快照变了（镜像会话停止共享）：推一份新的给侧栏（ipc.ts 广播到所有窗口） */
+  private readonly onSnapshot: (snapshot: RemoteSnapshot) => void;
+
+  constructor(scene: RemoteFixtureScene, onSnapshot: (snapshot: RemoteSnapshot) => void = () => undefined) {
     this.scene = scene;
+    this.onSnapshot = onSnapshot;
     for (const workspace of remoteFixture(scene, Date.now()).workspaces) {
       for (const summary of workspace.sessions) this.summaries.set(summary.id, summary);
     }
@@ -685,6 +837,11 @@ export class RemoteChatFixture {
   /** 这个目录是不是 fixture 快照里的共享工作区（契约要求 handler 再查一遍） */
   knowsWorkspace(ref: { host: string; dir: string }): boolean {
     return remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === ref.host && w.dir === ref.dir);
+  }
+
+  /** 快照里这条是不是镜像会话（主人本机的会话，只读：发话 / 停一律拒） */
+  isMirror(ref: RemoteSessionRef): boolean {
+    return this.summaries.get(ref.sessionId)?.origin !== undefined;
   }
 
   private chat(ref: RemoteSessionRef): ChatState {
@@ -701,9 +858,23 @@ export class RemoteChatFixture {
     return state;
   }
 
+  /** 镜像会话此刻的同步状态（按当下的快照算：在线的主人「几秒前同步」一直是几秒前）；不是镜像会话回 undefined */
+  private mirrorInfo(ref: RemoteSessionRef): { syncedAt: number; ownerOnline: boolean } | undefined {
+    if (!this.isMirror(ref)) return undefined;
+    const now = Date.now();
+    const found = remoteFixture(this.scene, now)
+      .workspaces.flatMap((w) => w.sessions)
+      .find((summary) => summary.id === ref.sessionId)?.origin;
+    return found === undefined ? undefined : { syncedAt: found.syncedAt, ownerOnline: found.ownerOnline };
+  }
+
   read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
     const state = this.chat(ref);
+    if (FIXTURE_UNSHARED.has(ref.sessionId)) {
+      return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };
+    }
     if (state.failure !== undefined) return { ok: false, failure: state.failure.failure, detail: state.failure.detail, fixture: true };
+    const mirror = this.mirrorInfo(ref);
     const from = cursor === undefined ? 0 : Number.parseInt(cursor, 10);
     const reset = cursor === undefined || !Number.isFinite(from) || from > state.records.length;
     const start = reset ? 0 : from;
@@ -719,6 +890,7 @@ export class RemoteChatFixture {
       turn: state.turn === null ? null : { ...state.turn, by: resolveAuthor(ref.host, state.turn.by) },
       turnFailure: state.turnFailure ?? null,
       partial: state.partial ?? null,
+      ...(mirror === undefined ? {} : { mirror }),
       fixture: true,
     };
   }
@@ -733,6 +905,7 @@ export class RemoteChatFixture {
       push(result);
     };
     emit();
+    if (this.isMirror(ref)) return this.watchMirror(ref, emit);
     const streaming = this.chat(ref).stream;
     if (streaming !== undefined) {
       const timer = setInterval(() => {
@@ -756,6 +929,31 @@ export class RemoteChatFixture {
         }
         return;
       }
+      state.records.push({ ...next, timestamp: Date.now() });
+      emit();
+    }, 1_500);
+    this.timers.set(ref.sessionId, timer);
+    return () => this.unwatch(ref.sessionId);
+  }
+
+  /**
+   * 镜像会话有人看着：主人在线的照脚本每 1.5 秒多一条（跟着同步）；带 unshareAfter 的到点主人停止共享——
+   * 快照里没有它了（推一份给侧栏），打开着的这一份收到 missing（「不再共享」），之后不再推
+   */
+  private watchMirror(ref: RemoteSessionRef, emit: () => void): () => void {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const state = this.chat(ref);
+      if (state.unshareAfter !== undefined && Date.now() - started >= state.unshareAfter) {
+        FIXTURE_UNSHARED.add(ref.sessionId);
+        this.unwatch(ref.sessionId);
+        emit();
+        this.onSnapshot(remoteFixture(this.scene, Date.now()));
+        return;
+      }
+      if (this.mirrorInfo(ref)?.ownerOnline !== true) return;
+      const next = state.script.shift();
+      if (next === undefined) return;
       state.records.push({ ...next, timestamp: Date.now() });
       emit();
     }, 1_500);
