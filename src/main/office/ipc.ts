@@ -16,6 +16,7 @@ import {
   officeFileKey,
   officeFormatOf,
   type OfficeChanges,
+  type OfficeDiscardResult,
   type OfficeRenderRequest,
   type OfficeRenderResult,
   type OfficeRevertResult,
@@ -118,7 +119,7 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
   ipcMain.handle(ipcChannels.officeChanges, async (_event, req: OfficeRenderRequest): Promise<OfficeChanges> => {
     const roots = await rootsOf(req);
     const path = await whitelistedPath(roots, req);
-    if (req.sessionId === null) return { file: path, items: [], backup: null, startedAt: null };
+    if (req.sessionId === null) return { file: path, items: [], backup: null, startedAt: null, state: null };
     return await office.changesOf(req.sessionId, path);
   });
 
@@ -127,6 +128,14 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
     const path = await whitelistedPath(roots, req);
     if (req.sessionId === null) return { ok: false, failure: { code: "no-session" }, restored: 0 };
     return office.revert(req.sessionId, path);
+  });
+
+  /** 用户显式「放弃备份」：只删中断留下的不确定批次，已提交批次必须走回退 */
+  ipcMain.handle(ipcChannels.officeDiscard, async (_event, req: OfficeRenderRequest): Promise<OfficeDiscardResult> => {
+    const roots = await rootsOf(req);
+    const path = await whitelistedPath(roots, req);
+    if (req.sessionId === null) return { ok: false, failure: { code: "no-session" } };
+    return office.discard(req.sessionId, path);
   });
 
   /**

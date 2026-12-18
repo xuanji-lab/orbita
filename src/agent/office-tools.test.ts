@@ -150,6 +150,32 @@ describe("edit_office", () => {
     assert.match(result.content[0]?.text ?? "", /cannot revert/);
   });
 
+  test("没有备份的原因按事实说：配额 / 复制失败 / 工作台不可用（不一律怪工作台）", async () => {
+    const reasons = [
+      ["quota", /backup quota is full/],
+      ["backup-failed", /copying the backup failed/],
+      ["no-workbench", /workbench is unavailable/],
+    ] as const;
+    for (const [reason, pattern] of reasons) {
+      const { tool: edit } = tool("edit_office", {
+        ok: true,
+        kind: "edit",
+        file: "/ws/a.xlsx",
+        version: "1",
+        elapsedMs: 10,
+        items: [{ id: "1:0", command: "set", path: "/Sheet1/B2", before: null, after: "1" }],
+        failures: [],
+        canRevert: false,
+        noBackupReason: reason,
+      });
+      const result = await edit.execute("c1", { path: "/ws/a.xlsx", ops: [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }] }, undefined);
+      const text = result.content[0]?.text ?? "";
+      assert.match(text, pattern, reason);
+      assert.match(text, /cannot revert/);
+      if (reason !== "no-workbench") assert.doesNotMatch(text, /workbench is unavailable/);
+    }
+  });
+
   test("主进程拒绝（atomic 未落盘）：错误原样抛出给模型", async () => {
     const { tool: edit } = tool("edit_office", { ok: false, error: "OfficeCLI rejected the batch, so nothing was written (atomic). #1: not found" });
     await assert.rejects(

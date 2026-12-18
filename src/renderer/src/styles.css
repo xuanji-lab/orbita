@@ -10576,6 +10576,27 @@ a.latex-setup-action {
 .office-changes-body {
   padding: 0 var(--space-3) var(--space-2);
 }
+/* 中断批次：标题行只留一个警示图标（句子在展开后的正文里） */
+.office-change-state {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--space-1);
+  color: var(--color-warning);
+}
+/* items 为空但备份在：可恢复提示（P0-6） */
+.office-change-recoverable {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-1);
+  color: var(--color-warning);
+  font-size: var(--font-size-xs);
+}
+.office-change-note {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
 .office-change-list {
   margin: 0;
   padding: 0;
