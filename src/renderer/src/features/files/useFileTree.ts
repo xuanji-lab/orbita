@@ -48,6 +48,8 @@ export interface FileTreeState {
   refreshing: boolean;
   /** 目录行点击：收起 / 展开（展开时懒加载；缓存命中不重拉） */
   toggle: (root: string, dir: string) => void;
+  /** 列视图定位到目录：只展开、不收起；加入与树相同的懒加载 / 刷新集合 */
+  openPath: (root: string, dir: string) => void;
   /** 在系统文件管理器里显示一条路径 */
   reveal: (root: string, dir: string) => void;
   /**
@@ -176,6 +178,19 @@ export function useFileTree(
     [loadDir],
   );
 
+  const openPath = useCallback(
+    (root: string, dir: string): void => {
+      // 根本来就直接展示，不进 expanded；子目录与树共用展开态，刷新才会带上列视图路径。
+      if (dir !== root && !expandedRef.current.has(dir)) {
+        const next = new Set(expandedRef.current).add(dir);
+        expandedRef.current = next;
+        setExpanded(next);
+      }
+      void loadDir(root, dir);
+    },
+    [loadDir],
+  );
+
   const reveal = useCallback(
     (root: string, dir: string): void => {
       api.files.reveal({ sessionId, workspaceId, root, dir, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) }).catch((cause: unknown) => {
@@ -289,6 +304,7 @@ export function useFileTree(
     actionError,
     refreshing,
     toggle,
+    openPath,
     reveal,
     refresh,
   };

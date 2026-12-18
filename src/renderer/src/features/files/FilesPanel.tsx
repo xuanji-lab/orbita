@@ -88,6 +88,7 @@ import {
 import { decideCiteFocus, type CiteFocusRequest } from "./cite-focus.ts";
 import type { PdfJump, PdfSyncJump } from "./PdfView";
 import { DirMarkName } from "../../shell/DirMarkName.tsx";
+import { FinderColumns } from "./FinderColumns.tsx";
 import type { FileEntryKind, FileListRequest, FileRoot, FileRootKind, FsEntryFact } from "@shared/files";
 import type {
   LatexFileContext,
@@ -257,6 +258,9 @@ export function FilesPanel(props: {
   /** Session 组的排序：默认按名字，可切按类型（用户 2026-10-11 点名只要 Session；
    * 视图偏好而非会话状态，不随会话 / 工作区切换重置） */
   const [sessionSort, setSessionSort] = useState<"name" | "type">("name");
+  /** 文件树显示形态：默认仍是原列表；列视图的排序独立于 Session 组的既有排序。 */
+  const [fileView, setFileView] = useState<"list" | "column">("list");
+  const [finderSort, setFinderSort] = useState<"name" | "type">("name");
   const activeTab =
     activePath === null ? null : (tabs.find((tab) => tab.path === activePath) ?? null);
   // 标签栏 / 激活标签的把手：切换或新开标签时把当前标签滚进可视区（见下面的
@@ -1897,6 +1901,30 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   // query 里裁决）；「无文件时开关禁用」的不变式也压在这里，不靠组件记得清
   const layoutAttrs = panelLayoutAttrs(fileOpen, treeOn);
 
+  /** 根下除了真实 fs:list 条目外的既有内容：规则提示、附件、缺失根出口。两种视图共用。 */
+  const rootExtras = (root: FileRoot): React.ReactNode => (
+    <>
+      {root.kind === "workspace" &&
+        workspaceEntries !== undefined &&
+        !hasAgentsMd(workspaceEntries) && (
+          <AgentsMdHint onReveal={() => tree.reveal(root.path, root.path)} />
+        )}
+      {root.kind === "session" && (query.trim() === "" || filteredAttachments.length > 0) && (
+        <AttachmentSection
+          attachments={filteredAttachments}
+          facts={attachFacts}
+          roots={hostRoots}
+          onSelectPreview={openFile}
+          onOpenImage={openSentImage}
+          onReveal={tree.reveal}
+          onReference={(ref) => session.attachFileRef(ref)}
+        />
+      )}
+      {!root.exists && root.kind === "session" && <DimRow>{t.files.emptyWorkbench}</DimRow>}
+      {!root.exists && root.kind === "attached" && <MissingAttachedRow onDetach={() => detach(root.path)} />}
+    </>
+  );
+
   const rootGroup = (root: FileRoot): React.ReactNode => {
     const collapsed = collapsedGroups.has(root.path);
     return (
@@ -1929,37 +1957,9 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
               : undefined
           }
         />
-        {/* 「在 Proma 里找不到规则文件」的痛点落点：工作区没有 AGENTS.md 时给一条
-            虚线提示行。点击只 reveal 工作区根（打开文件夹让用户手建）——创建动作
-            等写文件 IPC 落地，这一版不碰盘。分组折起时整组内容一并藏起 */}
         {!collapsed && (
           <>
-            {root.kind === "workspace" &&
-              workspaceEntries !== undefined &&
-              !hasAgentsMd(workspaceEntries) && (
-                <AgentsMdHint onReveal={() => tree.reveal(root.path, root.path)} />
-              )}
-            {/* Session · 附件（像一个子文件夹，排在会话组最前，同树里目录先于文件）：本会话已发给过模型的引用清单（方案 A——不动盘、不建链接、
-                不新增副本），从转录派生；点文件走现有预览（单击 = 开标签），目录走 reveal，
-                不在任何根内的（超限未复制的原位置引用等）只展示不可点 */}
-            {root.kind === "session" && (query.trim() === "" || filteredAttachments.length > 0) && (
-              <AttachmentSection
-                attachments={filteredAttachments}
-                facts={attachFacts}
-                // 附件副本在不进树的 attachments 根里：拼进来当白名单 root，副本才点得开
-                roots={hostRoots}
-                onSelectPreview={openFile}
-                onOpenImage={openSentImage}
-                onReveal={tree.reveal}
-                onReference={(ref) => session.attachFileRef(ref)}
-              />
-            )}
-            {!root.exists && root.kind === "session" && (
-              <DimRow>{t.files.emptyWorkbench}</DimRow>
-            )}
-            {!root.exists && root.kind === "attached" && (
-              <MissingAttachedRow onDetach={() => detach(root.path)} />
-            )}
+            {rootExtras(root)}
             {root.exists && rowsOf(root, root.path, 0)}
           </>
         )}
@@ -2136,6 +2136,26 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
       contentKey="files"
       headerExtra={
         <>
+          <IconButton
+            label={t.files.listView}
+            active={fileView === "list"}
+            size="var(--titlebar-control)"
+            className="no-drag"
+            style={{ borderRadius: "var(--radius-pill)" }}
+            onClick={() => setFileView("list")}
+          >
+            <Icon name="list-tree" size={16} />
+          </IconButton>
+          <IconButton
+            label={t.files.columnView}
+            active={fileView === "column"}
+            size="var(--titlebar-control)"
+            className="no-drag"
+            style={{ borderRadius: "var(--radius-pill)" }}
+            onClick={() => setFileView("column")}
+          >
+            <Icon name="columns-3" size={16} />
+          </IconButton>
           {/* 面板是快照：agent 写了文件、外部改了盘，点这里重拉根与所有展开目录，
               展开态与滚动位置不动。图标用 folder-sync 而不是 refresh-cw：文件预览头上
               的 refresh-cw 是「重读这一个文件」，同屏时同一个图标不能干两件事。
@@ -2283,6 +2303,55 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
             {/* 列宽钉死在容器宽度（minmax(0,1fr)）：隐式列默认按内容撑开，一条很长的附加目录
                 路径（不换行）会把整列撑到几倍宽，整棵树横向溢出、居中的 Attach 文案与行尾的
                 Detach 都被推出视野——省略号只有在列宽受约束时才会出现 */}
+            {fileView === "column" ? (
+              <FinderColumns
+                resetKey={`${sessionId ?? "new"}:${workspaceId ?? "home"}`}
+                sessionId={sessionId}
+                roots={tree.roots}
+                dirs={tree.dirs}
+                rootsLoading={tree.rootsLoading}
+                rootsError={tree.rootsError}
+                actionError={error}
+                activePath={activePath}
+                query={query}
+                sort={finderSort}
+                onSortChange={() => setFinderSort((mode) => (mode === "name" ? "type" : "name"))}
+                onOpenPath={tree.openPath}
+                onReveal={tree.reveal}
+                onDetach={detach}
+                onRootContextMenu={(root, position) =>
+                  setMenu({ ...position, root, path: root.path, name: root.label, kind: "directory" })
+                }
+                renderRootExtras={rootExtras}
+                renderEntry={({ root, dir, entry, selected, onSelect }) => {
+                  const child = `${dir}/${entry.name}`;
+                  const isDir = entry.kind === "directory";
+                  return (
+                    <TreeRow
+                      name={entry.name}
+                      kind={entry.kind}
+                      depth={0}
+                      column
+                      open={isDir && selected}
+                      size={entry.size}
+                      modifiedAt={entry.modifiedAt}
+                      onToggle={onSelect}
+                      onReveal={() => tree.reveal(root.path, child)}
+                      selected={selected}
+                      latexRoot={latexRootPaths.some((rootPath) => samePath(rootPath, child))}
+                      onOpen={() => openFile(root, child)}
+                      onReference={() =>
+                        session.attachFileRef({
+                          path: child,
+                          name: entry.name,
+                          kind: isDir ? "dir" : "file",
+                        })
+                      }
+                    />
+                  );
+                }}
+              />
+            ) : (
             <div className="panel-list" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
               {error !== null && (
                 <div style={{ padding: "var(--space-3)" }}>
@@ -2322,6 +2391,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                 </div>
               )}
             </div>
+            )}
           </div>
           {/* 浮层形态的遮罩：常驻渲染，显隐由 container query 管（与树同源） */}
           <div className="files-panel-backdrop" aria-hidden="true" onClick={() => setTreeOn(false)} />
@@ -2637,6 +2707,8 @@ function TreeRow(props: {
   name: string;
   kind: FileEntryKind;
   depth: number;
+  /** 列视图：目录也参与路径选中，chevron 恒向右（展开结果是右面的新列，不是下方缩进） */
+  column?: boolean;
   open: boolean;
   /** 字节数；只有文件行带（目录 / symlink 不带），hover 行尾的 size 就靠它判定要不要出 */
   size?: number;
@@ -2677,7 +2749,7 @@ function TreeRow(props: {
         type="button"
         className="file-row"
         aria-expanded={isDir ? props.open : undefined}
-        aria-selected={isDir ? undefined : props.selected}
+        aria-selected={props.column === true ? props.selected : isDir ? undefined : props.selected}
         title={title}
         onClick={isDir ? props.onToggle : props.onOpen}
         onDoubleClick={isDir ? undefined : props.onOpen}
@@ -2710,7 +2782,7 @@ function TreeRow(props: {
       >
         {isDir ? (
           <Icon
-            name={props.open ? "chevron-down" : "chevron-right"}
+            name={props.column === true ? "chevron-right" : props.open ? "chevron-down" : "chevron-right"}
             size={12}
             style={{ color: "var(--color-text-tertiary)", flex: "0 0 auto" }}
           />
