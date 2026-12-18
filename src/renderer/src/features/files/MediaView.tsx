@@ -3,7 +3,8 @@ import { Icon } from "../../shell/Icon";
 import { IconButton } from "../../shell/IconButton";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { api } from "../../api";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import type { FileListRequest, FileMediaUrl, MediaKind } from "@shared/files";
 import { formatSize } from "./tree-view";
 import { EmptyPreview } from "./PreviewChrome";
@@ -25,8 +26,6 @@ type UrlState =
   | { status: "error"; message: string }
   | { status: "ready"; media: FileMediaUrl };
 
-const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
-
 /**
  * 文件面板里的音 / 视频播放（FilePreviewPane 按扩展名分派到这里）。
  *
@@ -43,6 +42,7 @@ export function MediaView(props: {
   onOpenDefault: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
   const { request } = props;
   const [state, setState] = useState<UrlState>({ status: "loading" });
   const [playFailed, setPlayFailed] = useState(false);
@@ -58,7 +58,7 @@ export function MediaView(props: {
         if (requestRef.current === id) setState({ status: "ready", media });
       })
       .catch((cause: unknown) => {
-        if (requestRef.current === id) setState({ status: "error", message: failMessage(cause) });
+        if (requestRef.current === id) setState({ status: "error", message: failMessage(cause, t, locale) });
       });
   }, [request.sessionId, request.workspaceId, request.extraWorkspaceId, request.root, request.dir, props.reloadToken]);
 

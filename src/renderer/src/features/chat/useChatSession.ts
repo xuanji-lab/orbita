@@ -2,10 +2,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { selectTranscript } from "@earendil-works/pi-coding-agent/client";
 import { planAwaitingIn } from "../context/plan-timeline.ts";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { flushAllDocx, flushAllDocxForLeave } from "../docx/docx-flush.ts";
 import { api } from "../../api";
 import type { IntentRecallRecord } from "@shared/session";
 import type { RecallCardState } from "@shared/intent-recall";
 import type { IntentConfirmDecision } from "@shared/intent-confirm";
+import type { ComputerUseConsent, ComputerUseConsentSource } from "@shared/computer-use";
 import { splitEchoBlocks } from "../../../../shared/prompt-attachments.ts";
 import { delegateOrderFromTranscript, orderForDelivery, type HeldReport } from "./channel-hold.ts";
 import { deliverChannelSubmission } from "./channel-delivery.ts";
@@ -21,6 +23,7 @@ import {
   moveQueued as moveQueuedIn,
   parseCompactCommand,
   removeIntentAsk,
+  removeComputerUseConsentAsk,
   setPendingEcho,
   nextDeliverable,
   prependOlder,
@@ -28,6 +31,8 @@ import {
   removeSessionEntry,
   revertOptimisticTurn,
   seedFromDisk,
+  seedUnderLive,
+  applyLivePhases,
   setOlderLoading,
   setEntryPhase,
   type QueuedMessage,
@@ -38,6 +43,7 @@ import {
   sameModel,
 } from "./session-states.ts";
 import { LOADING, READY, failed, type LoadState } from "./load-state.ts";
+import { effectiveConsentSource } from "./computer-consent.ts";
 import { createProgressCoalescer } from "./progress-coalescer.ts";
 import { recordToolFrame } from "./tool-results.ts";
 import {
@@ -400,6 +406,16 @@ export interface ChatSession {
    * 草稿写进**新任务槽自己的键**：newTaskIn 之后立刻 setDraft 写的是旧会话的键（闭包里的 draftKey 还是旧的）。
    */
   startTaskWithDraft: (workspace: Workspace | null, text: string) => void;
+  /** 本槽是否正看着一条已经存在的会话（活会话或盘上打开的）；新任务槽为 false */
+  hasSession: boolean;
+  /** 急停命中本会话的时刻（12 秒后自动清）；null = 没有提示 */
+  estopAt: number | null;
+
+  /**
+   * 开一条新任务并把这一句直接发出去（设置页「让 agent 修」用）。
+   * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
+   */
+  startTaskAndSend: (workspace: Workspace | null, text: string) => Promise<boolean>;
   /* ---------- 意图系统（实验功能 intent-system） ---------- */
   /** 终态召回卡（实时事件 + 盘上种子；同一 turn 只留最后一张） */
   intentRecalls: readonly IntentRecallRecord[];
@@ -409,6 +425,20 @@ export interface ChatSession {
   intentAsk: Extract<AgentEvent, { type: "intentAsk" }> | null;
   /** 确认卡的回答（对不上号的陈旧应答由 runtime 丢弃） */
   answerIntentConfirm: (requestId: string, decision: IntentConfirmDecision) => void;
+  /* ---------- 电脑使用的会话授权（2026-11-27） ---------- */
+  /**
+   * 本会话的授权状态：事件镜像 > 盘上 meta > unset。界面只读它——
+   * allowed / denied 只能由主进程栅门在用户回答后落盘，这里没有“提拔”的回调。
+   */
+  computerUseConsent: ComputerUseConsent;
+  /** 这条授权怎么来的（answered / timeout / unavailable / …）；null = 盘上读回的旧值，分不出来 */
+  computerUseConsentSource: ComputerUseConsentSource | null;
+  /** 挂起的授权确认（确认行用）；null = 没有 */
+  computerUseConsentAsk: Extract<AgentEvent, { type: "computerUseConsentAsk" }> | null;
+  /** 回答挂起的确认行（允许 / 拒绝）；陈旧请求号由主进程丢弃 */
+  answerComputerUseConsent: (requestId: string, decision: "allowed" | "denied") => void;
+  /** 撤销本会话的授权（写回 unset，下一次电脑操作重新问） */
+  revokeComputerUseConsent: () => void;
   /** 会话级召回开关：null = 没有会话（新任务）；undefined = 没开实验功能 */
   intentEnabled: boolean | null | undefined;
   setIntentEnabled: (next: boolean) => void;
@@ -432,6 +462,9 @@ interface ViewHandle {
   /** model 事件回环对齐（C-4）：只对齐正看着那条会话的槽 */
   alignModel(event: { providerId: string; modelId: string }): void;
   alignThinking(event: { providerId: string; modelId: string; level: PiThinkingLevel }): void;
+  /** 急停命中本槽正看着的会话：给一条「已急停」提示（12 秒自动收） */
+  handleEmergencyStop(at: number): void;
+
   /** 正在看/正打开的那条被删了：本槽退回首页 */
   handleRemoved(id: string): void;
   /** 正开着的那条迁到了别的工作区：meta、作用域芯片与 cwd 跟着变 */
@@ -467,6 +500,12 @@ export interface SessionEngine {
   readonly views: Set<ViewHandle>;
   /** 与 states 同步的镜像（见 statesRef 的历史注释，引擎内即时写） */
   readonly statesRef: Readonly<{ current: SessionStates }>;
+  /**
+   * 窗口起来时问过一次「哪些会话在跑」（agent:live-phases）并已应用。打开会话判「在跑就把
+   * 控制面绑过来」之前要等它：中途起来的窗口收不到这一轮开头的 phase，不等就会把在跑的
+   * 会话当空闲（停止键失灵、回车直发撞 already running）。问失败也算完成（退回只靠事件）。
+   */
+  readonly livePhasesReady: Promise<void>;
   /** 幂等应用一次状态变更（并同步镜像）——查看槽的队列操作走这里 */
   applyStates(fn: (prev: SessionStates) => SessionStates): void;
   /**
@@ -529,6 +568,8 @@ export interface SessionEngine {
   readonly entryOf: (id: string) => SessionEntry | undefined;
   /** 意图确认卡的回答（实验功能 intent-system） */
   readonly answerIntentConfirm: (requestId: string, decision: IntentConfirmDecision) => void;
+  /** 电脑使用授权确认行的回答（requestId 对号；陈旧号由主进程丢弃） */
+  readonly answerComputerUseConsent: (requestId: string, decision: "allowed" | "denied") => void;
   /** 乐观回显：发出即画用户气泡（真回显事件一到即清）。ephemeral */
   readonly setPendingEcho: (id: string, blocks: readonly string[]) => void;
   readonly renameSession: (id: string, title: string) => void;
@@ -997,6 +1038,14 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
             }
           }
         }
+        // 急停（主进程广播）：命中的会话复位授权标识，并给一条「已急停」提示。
+        // **不关沙箱**（主进程的语义），这里只做界面反馈。
+        if (event.type === "computerUseEmergencyStop") {
+          for (const view of views.current) {
+            const viewed = view.viewedIdRef.current;
+            if (viewed !== null && event.sessionIds.includes(viewed)) view.handleEmergencyStop(event.at);
+          }
+        }
         // 工具耗时在这里记账（事件必经之路）：组折叠时成员行不渲染，渲染驱动会漏
         if (
           event.type === "progress" &&
@@ -1032,6 +1081,30 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
       coalescer.dispose();
     };
   }, [applyStates, deliverNext, refreshQueue]);
+
+  /**
+   * 窗口中途起来（切进 / 切出液态玻璃要重开窗口、Cmd+R 刷新）：在跑的会话这一轮开头的
+   * phase 事件发给的是别的窗口，这里只会收到后半截流式帧——就地建的槽 phase 停在 idle。
+   * 起来时问一次主进程的真值补上（applyLivePhases 只补还没收到 phase 事件的槽）。
+   */
+  const livePhases = useRef<{ promise: Promise<void>; resolve: () => void; asked: boolean } | null>(null);
+  if (livePhases.current === null) {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    livePhases.current = { promise, resolve, asked: false };
+  }
+  useEffect(() => {
+    const gate = livePhases.current;
+    if (gate === null || gate.asked) return;
+    gate.asked = true;
+    api.agent
+      .livePhases()
+      .then((live) => applyStates((prev) => applyLivePhases(prev, live)))
+      .catch(() => undefined)
+      .finally(() => gate.resolve());
+  }, [applyStates]);
 
   /**
    * 子会话 PR4a：子→父投递。通道消息落账 + 广播是主进程的事（`applyChannelSend` /
@@ -1167,6 +1240,19 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     [applyStates],
   );
 
+  /**
+   * 电脑使用授权确认行的回答：先摘掉挂起的那一行（回答即画），再送主进程。
+   * 主进程按 requestId 对号；真正的状态（allowed / denied）由它落盘后广播
+   * `computerUseConsentState`——**这里不自己写状态**（渲染层没有授予权）。
+   */
+  const answerComputerUseConsent = useCallback(
+    (requestId: string, decision: "allowed" | "denied") => {
+      applyStates((prev) => removeComputerUseConsentAsk(prev, requestId));
+      void api.computerUse.answerConsent(requestId, decision);
+    },
+    [applyStates],
+  );
+
   const removeSession = useCallback(
     (id: string) => {
       void api.session.remove(id).then(() => {
@@ -1281,8 +1367,10 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     pickedThinkingRef,
     states,
     answerIntentConfirm,
+    answerComputerUseConsent,
     setPendingEcho: setPendingEchoCb,
     statesRef,
+    livePhasesReady: livePhases.current.promise,
     views: views.current,
     applyStates,
     beginOptimisticTurn,
@@ -1372,6 +1460,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   useEffect(() => {
     modelRef.current = model;
   }, [model]);
+
+  /** 急停发生的时刻（本槽正看着的会话被命中时置位）；12 秒后自动收掉提示 */
+  const [estopAt, setEstopAt] = useState<number | null>(null);
 
   // 思考档初始 medium：不是新拍的默认，是这些会话一直实际在跑的那一档（pi 出厂默认）
   const [thinkingLevel, setThinkingLevelState] = useState<ThinkingLevel>("medium");
@@ -1569,6 +1660,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         modelRef.current = next;
         setModel(next);
       },
+      handleEmergencyStop: (at) => setEstopAt(at),
+
       // clamp 真值只认 5 档内的（xhigh/max 是目录未搬运前的边缘，进了也点不到）；
       // 不认识就保持原样——意图档继续显示，下一轮事件再纠
       // 只认当前型号报的：轮中切了型号（新型号下一轮才生效），旧型号此后因改档再报的
@@ -1992,6 +2085,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     if (key !== "main" || outboxCheckedRef.current || engine.loads.sessions.kind !== "ready") return;
     outboxCheckedRef.current = true;
     void (async () => {
+      // 「会话还在跑」靠 phase 判：刷新 / 重开后的窗口要先补上 live-phases，不然在跑的会话被当成空闲
+      await engine.livePhasesReady;
       const entries = await api.session.outboxList().catch(() => [] as OutboxEntry[]);
       const lost: OutboxEntry[] = [];
       for (const entry of entries) {
@@ -2078,7 +2173,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2108,7 +2203,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           resume,
           providerId: model.providerId,
           modelId: model.modelId,
-          thinkingLevel,
+          // 新任务「开一条并把这句话发出去」时思考档现算（startTaskAndSend），
+          // 不走闭包里的旧值——reset 之后 state 还没重渲染
+          thinkingLevel: extras?.thinking ?? thinkingLevel,
           // 只在开新会话那一轮带（resume === null）：主进程据此建 meta.autoCompact
           ...(extras?.autoCompact === false && resume === null ? { autoCompact: false as const } : {}),
         });
@@ -2352,6 +2449,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     sessionRef.current = null;
     engine.setError(null);
     setOpened(null);
+    setEstopAt(null);
     // **槽不动**：回首页不等于后台会话停了，它们在各自的槽里继续涨
     // 思考档按规则重算：模型不变，但档位不能沿用刚才打开的那条旧会话的账——
     // 否则「回首页开新任务」看起来会像是继承了上一条会话的思考档
@@ -2372,7 +2470,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * **槽已经在就只取 meta、不再读整份转录**（转录本来就不会重种，见 open-session.ts）；
    * **连点两条时后点的赢**：晚到的旧票只种它自己的槽，不动视图。
    */
-  const openSession = useCallback(
+  const openSessionNow = useCallback(
     (id: string): Promise<boolean> => {
       if (id === sessionRef.current) {
         // 点回已经绑着的活会话：不读盘，但还在路上的上一次打开要作废——最后点的是它
@@ -2384,18 +2482,26 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       setLoadingHistory(true);
       const ticket = openWins.begin();
       /** 把盘上的首屏尾窗种进这条会话的槽——槽已在（或本来就不用种）就什么都不做 */
+      /** 槽里有没有盘上的历史：事件就地建的槽（窗口中途起来收到的后半截）不算 */
+      const hasHistory = (): boolean => engine.statesRef.current.get(id)?.seeded === true;
+      /**
+       * 把盘上的首屏尾窗种进这条会话的槽：槽不在整槽种；槽在但只有实时那一截就把历史补到前面
+       * （seedUnderLive）；种过的什么都不做
+       */
       const seedSlot = (seed: SessionWindowDetail | null): void => {
-        if (seed === null || engine.statesRef.current.has(id)) return;
-        engine.applyStates((prev) => seedFromDisk(prev, id, seed.transcript, seed.meta.stats, seed.window));
+        if (seed === null || hasHistory()) return;
+        engine.applyStates((prev) => seedUnderLive(prev, id, seed.transcript, seed.meta.stats, seed.window));
       };
-      // 槽已经在（本次启动里打开过 / 正在跑）转录本来就不会重种，只取 meta；槽不在才读首屏尾窗
-      return readOpenDetail(id, engine.statesRef.current.has(id), api.session)
+      // 槽里已经有历史（本次启动里打开过）转录本来就不会重种，只取 meta；没有才读首屏尾窗
+      return readOpenDetail(id, hasHistory(), api.session)
         .then(async (first) => {
           // 请求发出去之后槽被清掉了（会话刚被删 / 重置）：meta 够不着历史，补读一次尾窗
           const opened =
-            first !== null && first.seed === null && !engine.statesRef.current.has(id)
+            first !== null && first.seed === null && !hasHistory()
               ? await readOpenDetail(id, false, api.session)
               : first;
+          // 「在不在跑」要等窗口起来那次 live-phases 应用完再判（见 livePhasesReady）
+          await engine.livePhasesReady;
           if (opened === null) {
             if (openWins.isLatest(ticket)) setLoadingHistory(false);
             // 盘上没有这条会话：回 false，发进常驻对话的调用方据此改开一条新会话
@@ -2467,6 +2573,18 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     },
     [engine, openWins],
   );
+  /**
+   * 切会话 = 把两栏整片换掉，打开着的 docx 会随之卸载。先让它们把待存改动落盘；
+   * 任何一份失败（要确认整份重排 / 磁盘被外部改过 / 写盘失败）就**不切走**——
+   * 提示由 docx 视图自己挂出来（2026-10-24 评审：切会话会丢字）。没切走回 false。
+   */
+  const openSession = useCallback(
+    (id: string): Promise<boolean> => {
+      if (id === sessionRef.current) return openSessionNow(id);
+      return flushAllDocx().then((outcome) => (outcome.ok ? openSessionNow(id) : false));
+    },
+    [openSessionNow],
+  );
   openSessionRef.current = openSession;
 
   /**
@@ -2518,19 +2636,30 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   );
 
 
-  /** 不属于任何工作区的新任务：清掉归属与 cwd，落在兜底 */
+  /**
+   * 不属于任何工作区的新任务：清掉归属与 cwd，落在兜底。
+   * **清槽 = 右栏文件面板整片换掉**，打开着的 docx 随之卸载：先让它的待存改动
+   * 落盘，失败就不清槽（提示在 docx 视图里）。评审 2b：这条不走 openSession，
+   * 原来直接 reset() 就把字丢了。
+   */
   const newTask = useCallback(() => {
-    reset();
-    setCwd(null);
-    setWorkspaceId(null);
+    void flushAllDocxForLeave().then((outcome) => {
+      if (!outcome.ok) return;
+      reset();
+      setCwd(null);
+      setWorkspaceId(null);
+    });
   }, [reset]);
 
-  /** 这个工作区里的新任务：路径与归属一起填好，用户不用再点一次 */
+  /** 这个工作区里的新任务：路径与归属一起填好，用户不用再点一次。闸门同 newTask */
   const newTaskIn = useCallback(
     (workspace: Workspace) => {
-      reset();
-      setCwd(workspace.path);
-      setWorkspaceId(workspace.id);
+      void flushAllDocxForLeave().then((outcome) => {
+        if (!outcome.ok) return;
+        reset();
+        setCwd(workspace.path);
+        setWorkspaceId(workspace.id);
+      });
     },
     [reset],
   );
@@ -2546,6 +2675,10 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       void engine
         .moveSessions([id], target)
         .then((result) => {
+          if (result.failure !== undefined) {
+            engine.setError(engine.messagesRef.current.sidebar.moveWorkspaceMissing(result.failure.workspaceId));
+            return;
+          }
           if (result.skipped.length === 0) return;
           const running = result.skipped.filter((item) => item.reason === "running").length;
           engine.setError(engine.messagesRef.current.sidebar.moveSkipped(running, result.skipped.length - running));
@@ -2556,12 +2689,63 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   );
   const startTaskWithDraft = useCallback(
     (workspace: Workspace | null, text: string) => {
+      // 同 newTask：reset 掉右栏面板前先让打开着的 docx 落盘（失败就不走，提示在 docx 视图里）
+      void flushAllDocxForLeave().then((outcome) => {
+        if (!outcome.ok) return;
+        reset();
+        setCwd(workspace === null ? null : workspace.path);
+        setWorkspaceId(workspace === null ? null : workspace.id);
+        writeDraft(`home:${key}`, text);
+      });
+    },
+    [reset, writeDraft, key],
+  );
+
+  /**
+   * 开一条新任务，把这一句**直接发出去**（设置页「让 agent 修 LaTeX 环境」用）。
+   *
+   * 为什么不能「newTask() 之后等 400ms 再 api.agent.submit」：新任务的会话 id 是
+   * 首条消息提交时现造的（send 里的 crypto.randomUUID），reset 之后 sessionId 恒为
+   * null——旧写法要么什么也不发，要么（机器快的那一半）把消息发进**还没被 reset 掉的
+   * 上一条会话**。这里走 submitTurn 同一条路：现造 id、乐观置 turn、带本轮模型与档位。
+   *
+   * 思考档按「新任务」的规则现算（手选 > 型号默认），不沿用刚离开那条会话的档。
+   * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
+   */
+  const startTaskAndSend = useCallback(
+    async (workspace: Workspace | null, text: string): Promise<boolean> => {
+      const outcome = await flushAllDocxForLeave();
+      if (!outcome.ok) return false;
+      if (model === null) {
+        engine.setError(engine.modelMissingText());
+        return false;
+      }
+      const target = workspace === null ? engine.defaultCwd : workspace.path;
+      if (target === "") {
+        engine.setError(engine.messagesRef.current.session.noWorkspaceFolder);
+        return false;
+      }
       reset();
       setCwd(workspace === null ? null : workspace.path);
       setWorkspaceId(workspace === null ? null : workspace.id);
-      writeDraft(`home:${key}`, text);
+      const supported = modelThinkingLevels(
+        model.modelId,
+        catalog,
+        null,
+        modelPreferenceById(usable, model.providerId),
+        declaredThinkingLevels(usable, model.providerId, model.modelId),
+      );
+      const level = resolveThinkingLevel({
+        modelId: model.modelId,
+        supported,
+        picked: pickedThinkingRef.current,
+      });
+      await submitTurn(crypto.randomUUID(), text, target, workspace === null ? null : workspace.id, null, [], {
+        thinking: level,
+      });
+      return true;
     },
-    [reset, writeDraft, key],
+    [flushAllDocxForLeave, model, engine, reset, catalog, usable, pickedThinkingRef, submitTurn],
   );
 
 
@@ -2689,6 +2873,14 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     [engine, catalog, opened, currentPhase, thinkingLevel, applyNewTaskThinking, applySessionThinking],
   );
 
+  /** 急停提示只留一会儿：它不是持续状态，落在转录上方会长期占位 */
+  useEffect(() => {
+    if (estopAt === null) return;
+    const timer = setTimeout(() => setEstopAt(null), 12_000);
+    return () => clearTimeout(timer);
+  }, [estopAt]);
+
+
   const changeThinkingLevel = useCallback(
     (next: ThinkingLevel) => {
       // 同 chooseModel 的整条规矩：本地即设（UI 即时）→ 记在会话名下（跑着时改不进
@@ -2747,6 +2939,21 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     },
     [opened, engine],
   );
+
+  /**
+   * 撤销本会话的电脑使用授权（乙的状态行 / 甲的记录行都用它）：写回 unset，
+   * 下一次电脑操作重新问。**只说「撤销」**：授予只能来自主进程栅门上的用户回答，
+   * 界面上没有“把状态调成 allowed”的回调。
+   */
+  const revokeComputerUseConsent = useCallback(() => {
+    setOpened((prev) => (prev === null ? prev : { ...prev, computerUseConsent: "unset" }));
+    const id = sessionRef.current ?? (opened !== null ? opened.id : null);
+    if (id === null) return;
+    void api.session
+      .setComputerUseConsent(id)
+      .then(() => engine.reloadSessions())
+      .catch(() => undefined);
+  }, [opened, engine]);
 
   const compact = useCallback((): void => {
     engine.setError(null);
@@ -3174,6 +3381,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   // 稳定化，否则 ChatView 的 memo 转录列每次渲染都被新引用击穿，隔离形同虚设
   const transcript = useMemo(() => selectTranscript(entry.transcript), [entry.transcript]);
 
+  /** 当前查看的那条会话的授权值（实时 > 盘上 > unset）：状态行与记录行的同一条真值 */
+  const viewedConsent: ComputerUseConsent = entry.computerUseConsent ?? opened?.computerUseConsent ?? "unset";
+
   return {
     sessionId,
     transcript,
@@ -3220,6 +3430,17 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     pendingEcho: entry.pendingEcho,
     intentAsk: entry.intentAsk,
     answerIntentConfirm: engine.answerIntentConfirm,
+    // 授权：【实时镜像 > 盘上 meta】；盘上没有这个字段时就是 unset（还没问过）；
+    // 结局原因同理（与授权值同一次写进 meta），刷新后仍能分出「没人回答」。
+    computerUseConsent: viewedConsent,
+    computerUseConsentSource: effectiveConsentSource(
+      viewedConsent,
+      entry.computerUseConsentSource,
+      opened?.computerUseConsentSource ?? null,
+    ),
+    computerUseConsentAsk: entry.computerUseConsentAsk,
+    answerComputerUseConsent: engine.answerComputerUseConsent,
+    revokeComputerUseConsent,
     intentEnabled: opened === null ? null : opened.intentEnabled,
     setIntentEnabled,
     workspaces: engine.workspaces,
@@ -3279,7 +3500,10 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     moveQueuedTo,
     newTask,
     newTaskIn,
+    hasSession: sessionId !== null || opened !== null,
+    estopAt,
     startTaskWithDraft,
+    startTaskAndSend,
   };
 }
 

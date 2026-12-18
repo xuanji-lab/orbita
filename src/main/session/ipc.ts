@@ -28,7 +28,10 @@ import { artifactSummaries } from "./artifact-summary.ts";
 import type { ArtifactOpenResult } from "../../shared/browser.ts";
 import type { SessionRecord } from "../../shared/session.ts";
 import type { ProviderStore } from "../provider/store.ts";
-import type { SessionStore } from "./store.ts";
+import { isSessionId, type SessionStore } from "./store.ts";
+import type { StatusDigestStore } from "./status-digest.ts";
+import type { StatusDigestState } from "../../shared/status-digest.ts";
+import { broadcastAgentEvent } from "../agent/ipc.ts";
 
 export function registerSessionIpc(
   store: SessionStore,
@@ -43,6 +46,8 @@ export function registerSessionIpc(
   openArtifactInBrowser: (sessionId: string, path: string) => Promise<ArtifactOpenResult>,
   /** 迁移会话（session/move.ts 的 moveSessions，index.ts 绑好工作区表与 phase 表） */
   moveSessions: (ids: readonly string[], workspaceId: string | null) => Promise<SessionMoveResult>,
+  /** 状态卡摘要（status-digest.ts）：session:status-digests 的数据面 */
+  statusDigests: StatusDigestStore,
   /**
    * 会话回退成功后的钩子（index.ts 注入：意图系统作废 + 记忆系统停用 / 截段；undefined = 不启用）。
    * turnIds = 被撤回轮次的 user 记录 id；fromTurn = 回退点那条用户消息的轮号（按用户消息计、
@@ -64,6 +69,11 @@ export function registerSessionIpc(
     (_event, id: string, before: string, limit: number): Promise<SessionOlderPage> =>
       store.loadOlder(id, before, limit),
   );
+  // 状态卡摘要：一批会话 id（主会话 + 子会话）一次取回；id 在入口洗过白名单
+  ipcMain.handle(ipcChannels.sessionStatusDigests, (_event, ids: unknown): Promise<Record<string, StatusDigestState | null>> => {
+    const clean = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && isSessionId(id)) : [];
+    return statusDigests.digests(clean);
+  });
 
   // —— 给导入的会话分配模型（设置 › 服务商，契约在 shared/model-assign.ts） ——
   ipcMain.handle(ipcChannels.modelAssignGroups, async (): Promise<ModelAssignGroups> =>
@@ -133,6 +143,18 @@ export function registerSessionIpc(
     // 载荷在入口就洗：只认布尔，坏形状拒绝（不裸存进 meta）
     typeof enabled === "boolean" ? store.setAutoCompact(id, enabled) : Promise.reject(new Error("autoCompact 只认布尔")),
   );
+  /**
+   * 电脑使用的会话授权（2026-11-27）：界面只用它**撤销**（写回 unset）。
+   *
+   * 为什么只收 unset：allowed / denied 的真相只有主进程闸门知道（用户在哪一张确认行上
+   * 点的、有没有超时），renderer 这条通路故意不能把字段写成 allowed——它只是
+   * 「我不想要这个授权了」的收回口。坏载荷当 unset（撤销总是安全的：下一次会重新问）。
+   * 落盘后广播状态，所有窗口的确认行 / 状态行同步。
+   */
+  ipcMain.handle(ipcChannels.sessionSetComputerUseConsent, async (_event, id: string, _raw: unknown): Promise<void> => {
+    await store.setComputerUseConsent(id, "unset");
+    broadcastAgentEvent({ type: "computerUseConsentState", sessionId: id, state: "unset", source: "revoked" });
+  });
   ipcMain.handle(ipcChannels.sessionUnread, (_event, id: string, unread: unknown) =>
     // 载荷在入口就洗：坏形状当已读（null）写回，不裸存进 meta
     store.setUnread(id, parseSessionUnread(unread)),

@@ -19,6 +19,7 @@ import type {
   SessionOlderPage,
   SessionWindowDetail,
 } from "../../shared/session.ts";
+import type { StatusDigestState } from "../../shared/status-digest.ts";
 
 export const sessionApi = {
   /** 会话列表，新的在前 */
@@ -38,6 +39,13 @@ export const sessionApi = {
    */
   loadOlder: (id: string, before: string, limit: number): Promise<SessionOlderPage> =>
     ipcRenderer.invoke(ipcChannels.sessionLoadOlder, id, before, limit),
+  /**
+   * 状态卡摘要（2026-11-27）：一批会话 id（主会话 + 全部子会话）一次取回，
+   * 回 `Record<id, StatusDigestState | null>`（null = 会话已删）。renderer 取回后只把
+   * 尾窗里比摘要新的记录用同一个 fold 叠上去，不再为状态卡逐页拉全量历史。
+   */
+  statusDigests: (ids: readonly string[]): Promise<Record<string, StatusDigestState | null>> =>
+    ipcRenderer.invoke(ipcChannels.sessionStatusDigests, ids),
   /** 改名；空名字会退回从第一条用户消息推导 */
   rename: (id: string, title: string): Promise<void> =>
     ipcRenderer.invoke(ipcChannels.sessionRename, id, title),
@@ -65,6 +73,13 @@ export const sessionApi = {
   /** 会话级自动压缩开关：只落 meta，下一轮生效（false = 只认手动 /compact） */
   setAutoCompact: (id: string, enabled: boolean): Promise<void> =>
     ipcRenderer.invoke(ipcChannels.sessionSetAutoCompact, id, enabled),
+  /**
+   * 电脑使用的会话授权：**只用于撤销**（写回 unset，下一次电脑操作重新问）。
+   * 授权（allowed / denied）只能由主进程栅门在用户回答后落盘——renderer 没有第二条写通路，
+   * 模型更没有（它只能发工具请求）。撤销后主进程广播 `computerUseConsentState`。
+   */
+  setComputerUseConsent: (id: string): Promise<void> =>
+    ipcRenderer.invoke(ipcChannels.sessionSetComputerUseConsent, id, "unset"),
   /**
    * 未读标记（后台跑完还没看）：标 `{ at, failed }`，null 清。落盘后重启仍在；
    * 侧栏竖条与铃铛清单都读 meta 上的它，不各存一份

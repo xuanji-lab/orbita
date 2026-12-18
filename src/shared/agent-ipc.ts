@@ -20,9 +20,20 @@ import type { PromptFileRef, SentFileRef } from "./prompt-attachments.ts";
 import type { ReplyLang } from "./reply-language.ts";
 import type { CompactionSetting, Language } from "./settings.ts";
 import type { BrowserToolOutcome, BrowserToolRequest } from "./browser.ts";
+import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "./computer-use.ts";
+import type {
+  ComputerUseConsentAskCancelledEvent,
+  ComputerUseConsentAskEvent,
+  ComputerUseConsentStateEvent,
+  EmergencyStopBroadcast,
+} from "./computer-use.ts";
 import type { SlidesAgentRequest, SlidesOutcome } from "./slides-export.ts";
 import type { DocAgentRequest, DocOutcome } from "./doc.ts";
+import type { DocxAgentEditRequest, DocxEditOutcome } from "./docx.ts";
 import type { TerminalToolOutcome, TerminalToolRequest } from "./terminal.ts";
+import type { LatexCompileRequest, LatexPackageOutcome, LatexRunOutcome } from "./latex.ts";
+import type { OfficeAgentOutcome, OfficeAgentRequest } from "./office.ts";
+import type { DocxExportOutcome, DocxExportRequest } from "./docx-export.ts";
 import type {
   ChannelDelivery,
   ChannelKey,
@@ -68,6 +79,12 @@ export const ipcChannels = {
   agentSetModel: "agent:set-model",
   /** 意图确认卡的应答（实验功能 intent-system）：载荷 requestId + IntentConfirmDecision，回 void */
   agentAnswerIntentConfirm: "agent:answer-intent-confirm",
+  /**
+   * 此刻不在空闲的会话及其 phase（主进程按 phase 事件记的真值），回 LiveSessionPhases。
+   * 给**中途才起来的窗口**用：一轮开头的 phase 事件发给的是别的（或刷新前的）窗口，
+   * 这扇窗只收到后半截流式帧，不问一句就会把在跑的会话当成空闲（切液态玻璃要重开窗口，2026-11-26）
+   */
+  agentLivePhases: "agent:live-phases",
   /**
    * 意图系统（实验）的三条主进程 HTTP 通道：
    * - intent:health —— 探活 intent-lab（GET /health），回 IntentHealth | null
@@ -187,6 +204,13 @@ export const ipcChannels = {
   sessionLoad: "session:load",
   /** 拉更早的一页（滚动触顶）：载荷 (id, before 记录 id, limit)，回 SessionOlderPage */
   sessionLoadOlder: "session:load-older",
+  /**
+   * 状态卡摘要（2026-11-27）：载荷会话 id 数组（主会话 + 全部子会话一批），回
+   * `Record<string, StatusDigestState | null>`（null = 会话已删）。主进程把每条会话的
+   * 记录 fold 成摘要（sessions/<id>.status.json），renderer 取回后只把尾窗里比摘要新的
+   * 记录用同一个 fold 叠上去——打开大会话不再逐页拉全量历史。
+   */
+  sessionStatusDigests: "session:status-digests",
   sessionRename: "session:rename",
   sessionPin: "session:pin",
   /** 星标：价值标记，不参与排序（排序只认 pinned）；消费者是侧栏标识与筛选 chip */
@@ -201,6 +225,13 @@ export const ipcChannels = {
    * 用量环菜单里「为这条会话打开 / 关闭自动压缩」用。
    */
   sessionSetAutoCompact: "session:set-auto-compact",
+  /**
+   * 电脑使用的会话授权（2026-11-27）：载荷 (sessionId, 任意) —— **只写回 `"unset"`（撤销）**，
+   * 第二个参数只为占位（handler 不读它）。落 meta（computerUseConsent）。
+   * allowed / denied 只由主进程闸门在用户回答后自己落盘（那一刻只有主进程知道真的发生了
+   * 什么）；这条通道故意不能把字段写成 allowed——界面没有授予权。
+   */
+  sessionSetComputerUseConsent: "session:set-computer-use-consent",
   /**
    * 未读标记（后台跑完还没看）：载荷 `{ at, failed } | null`，null / 缺席即已读。
    * 消费者是侧栏行首竖条与右下角铃铛清单——两处读同一份 meta，重启后仍在。
@@ -272,10 +303,36 @@ export const ipcChannels = {
    */
   fsRead: "fs:read",
   /**
+   * 读一份 `.xlsx` 给面板的结构化预览（同 root/dir 白名单，且 realpath 后须是 `.xlsx`）。
+   * 回 `XlsxPreview`（xlsx.ts）：整表计数 + 裁剪到 2000 行 × 50 列的值、合并区间、冻结行列。
+   * 解析跑在 worker 线程（main/xlsx/service.ts）：大工作簿的同步解析不能占主进程的事件循环
+   */
+  fsReadXlsx: "fs:read-xlsx",
+  /**
+   * 把一批单元格改动写回一份 `.xlsx`（同 root/dir 白名单，且 realpath 后须是 `.xlsx`）。
+   * 回 `XlsxWriteResult`（xlsx.ts）：ok / conflict / out-of-window / too-large / unreadable /
+   * shared-formula / failed——每种拒绝都是结构化结论，界面按它说人话。
+   * 只改目标格的 XML（其它 zip 部件一个字节不动），临时文件 + rename 原子写，写盘跑在同一个
+   * worker 线程里（main/xlsx/service.ts）。人的改动会落进与 `edit_office` 同一份改动清单。
+   */
+  fsWriteXlsx: "fs:write-xlsx",
+  /**
+   * 读一份 `.pptx` 的只读大纲（同 root/dir 白名单，且 realpath 后须是 `.pptx`）。
+   * 回 `PptxPreview`（pptx.ts）：页序、版式名、标题、正文层级、表格、备注——不渲染、
+   * 不做缩略图。解析是 jszip 解包 + 自写 XML 读器，只读文本
+   */
+  fsReadPptx: "fs:read-pptx",
+  /**
    * 读一个 PDF 的字节给预览面板渲染（同 root/dir 白名单，回 `PdfFile`，files.ts）。
    * 与 fs:read 分开：fs:read 对二进制只回 kind，不读内容；PDF 要整份字节
    */
   fsReadPdf: "fs:read-pdf",
+  /**
+   * 编辑器写回一个文本文件（同 root/dir 白名单，回 `FileWriteResult`，files.ts）。
+   * 请求带 `expectedHash`：写前重读比对，盘上被外部改过就回 conflict、不动盘——
+   * renderer 不能用一个迟到的编辑器覆盖 agent / 用户刚写下的内容。
+   */
+  fsWrite: "fs:write",
   /**
    * 给音 / 视频文件要一个播放地址（同 root/dir 白名单，且须是媒体扩展名，回 `FileMediaUrl`，files.ts）。
    * 不读字节：主进程发一个映射到 realpath 的随机 token，renderer 的 <audio> / <video> 经
@@ -326,6 +383,26 @@ export const ipcChannels = {
    * 同时 openFile + openDirectory，文件与文件夹只能分两个入口（文件仍走隐藏 input）。
    */
   fsPickFolders: "fs:pick-folders",
+  /**
+   * 打开 .docx 给应用内分页编辑器（契约在 `docx.ts`，白名单与 fs:read 同一道）。
+   * 超过 DOCX_MAX_BYTES 回 too-large，加密 / 非 zip / 缺正文回 invalid——
+   * 解析全在 renderer 的引擎里，主进程只负责判大小、判完整性与读字节。
+   */
+  docxOpen: "docx:open",
+  /**
+   * 把引擎序列化出的整份 docx 写回磁盘（同 root/dir 白名单）。expectedHash 与磁盘
+   * 现状不一致就回 conflict、一个字节都不写；写入走原子写 + 同路径串行，覆盖前把
+   * 上一版复制进应用数据目录的 docx-backups。
+   */
+  docxSave: "docx:save",
+  /**
+   * agent 的 `edit_docx`：主进程把请求转给 renderer 里**活的** docx 编辑器（`docx.ts` 的
+   * `DocxEditRequestMessage`），由它按锚点写 tracked-changes 修订。renderer 用
+   * `docxEditReply` 回执——写入口只能是一个（活的编辑器），agent 不碰磁盘。
+   */
+  docxEditRequest: "docx:edit-request",
+  /** renderer 对 docxEditRequest 的回执（`DocxEditReplyMessage`） */
+  docxEditReply: "docx:edit-reply",
   /** 文档 / 演示文稿面板（契约在 `doc.ts`）：读一份 .md，回内容 + 摘要。白名单同文件面板，只认 .md */
   docRead: "doc:read",
   /** 写回（原子写）：带 expectedHash，盘上已被改过就不写、回盘上的现状（比较后交换） */
@@ -340,6 +417,20 @@ export const ipcChannels = {
   docUnwatch: "doc:unwatch",
   /** 主进程 → renderer 推送（`DocChangedEvent`）：被监听的文档在盘上变了（含自己刚写的，renderer 按摘要去回声） */
   docChanged: "doc:changed",
+  /**
+   * Office「指哪打哪」（契约在 `office.ts`）：
+   *   - officeStatus：OfficeCLI 是否可用（定位 + 验活，主进程缓存）；
+   *   - officeRender：`view html` 的自包含 HTML（sandbox iframe 用）；
+   *   - officeChanges / officeRevert：这一批改动清单与整批回退；
+   *   - officeCapture：把预览区截成位图放进剪贴板（Electron capturePage，不用外部浏览器）；
+   *   - officeChanged：主进程 → renderer 推送，agent 改完一份文件后让面板重新渲染。
+   */
+  officeStatus: "office:status",
+  officeRender: "office:render",
+  officeChanges: "office:changes",
+  officeRevert: "office:revert",
+  officeCapture: "office:capture",
+  officeChanged: "office:changed",
   /** 另存为：把当前文字存成新文件（先弹保存对话框）；原文件只读 / 被删时的出路 */
   docSaveAs: "doc:save-as",
   /** 导出：演示文稿 → PDF（先弹保存对话框） */
@@ -556,6 +647,8 @@ export const ipcChannels = {
   boardFrame: "board:frame",
   /** 截宿主窗口里的一块看板（入参 BoardShotRequest，回 BoardShotResponse；只截 event.sender 自己的页面） */
   boardShot: "board:shot",
+  /** 回答里的 ```html-embed 内嵌交互图：包好的文档 → 一次性 iframe 地址（契约在 chat-embed.ts；入参不合规回 null） */
+  chatEmbedFrame: "chat:embed-frame",
   /**
    * 对话里「装上插件」那一行的「安装」（入参 PluginRowInstallRequest，回 PluginRowInstallResult）。
    * 那一行是 agent 的 install_plugin 留下的（带 MCP / 范围是所有工作区；旧会话里还有当时在手动档留下的）：主进程重新校验会话、
@@ -565,6 +658,9 @@ export const ipcChannels = {
 } as const;
 
 export type IpcChannel = (typeof ipcChannels)[keyof typeof ipcChannels];
+
+/** agent:live-phases 的回执：只列不在 idle 的会话（sessionId → phase） */
+export type LiveSessionPhases = Readonly<Record<string, Exclude<SessionPhase, "idle">>>;
 
 /**
  * 主进程交给 agent 进程的环境变量：pi.dev 目录覆盖层的缓存文件（Orbita 自己的数据目录里）。
@@ -823,6 +919,51 @@ export interface ChannelSpeakInput {
 export type ChannelStopInput = ChannelKey;
 
 /**
+ * 电脑使用（computer use）的开轮现场（submit / interrupt / compact 共用）。**主进程从设置
+ * 现读装配**（同其它每轮现读字段的纪律）：agent 进程不读设置文件，只收数据。
+ *
+ * 由原来的 `computerUse: boolean` 长成对象，是因为模型还需要知道**沙箱这次有没有出网**：
+ * 设置里关掉出网后任何网页都打不开，而模型只能从 Chromium 的
+ * `ERR_INTERNET_DISCONNECTED` 里猜原因，于是反复重试导航。这个事实只有主进程知道
+ * （settings.computerUse.allowNetwork，经 effectiveAllowNetwork 兑缺省），所以随开轮命令
+ * 带过来——**同一个设置、同一次读取**，不另开一套设置通道。
+ */
+export interface ComputerUseTurnContext {
+  /** 实验开关 settings.experimentalFeatures["computer-use"]：开着才注册沙箱工具组 */
+  enabled: boolean;
+  /**
+   * 这台机器是不是 Windows（`computerUsePlatformSupport(process.platform).supported`，
+   * 唯一的平台判定在 shared/computer-use-platform.ts）。非 Windows 上**工具组不注册**：
+   * 拒绝文案在那里只能给出「去设置里启动沙箱」，一句永远做不到的建议，模型会反复重试。
+   * 与 enabled 分开两个字段：设置页仍要保留入口与说明（它读的是同一个谓词）。
+   */
+  platformSupported: boolean;
+  /**
+   * 沙箱是否允许出网（`effectiveAllowNetwork`，**缺席即允许**）。false = 宿主渲染的 .wsb
+   * 带 `<Networking>Disable</Networking>`，网页打不开是设置造成的，不是网站的问题。
+   * 只在 enabled 为 true 时有意义（开关关着时沙箱工具根本不注册）。
+   *
+   * **它只说用户选了什么，不说这个后端做不做得到**——两件事分开两个字段。
+   */
+  allowNetwork: boolean;
+  /**
+   * 这个后端能不能真的把出网关掉（`backendNetworkControl`，见 shared/computer-use.ts）：
+   * wsb / qemu 能，isolation-session 不能（它就在用户这台机器的另一个登录会话里）。
+   *
+   * 只有 `allowNetwork === false && networkControlled === true` 时「没有出网」才是事实；
+   * 少了这一格，L2b 上的模型会被通知一件不存在的事（它其实在用户本机的网络上）。
+   * 由主进程用「设置里的 backend + allowNetwork」算好，agent 进程不自己读设置。
+   */
+  networkControlled: boolean;
+  /**
+   * 界面语言（`effectiveLanguage(settings.language)`，2026-11-28）。工具回执的正文要跟它走：
+   * 回执是给用户看的（「已在沙箱浏览器里打开…」「已输入 12 个字符」），中文界面里出现整句英文
+   * 就是夹生字。**缺席按 `en`**（与界面缺省一致，也与这些句子改动前的样子一致）。
+   */
+  uiLanguage?: "zh" | "en";
+}
+
+/**
  * 意图系统（实验功能 intent-system）的开轮装配（submit / interrupt 共用）。
  * **主进程装配**（同 skillsDirs / directories 的纪律）：开关状态、intent-lab 地址、
  * 渠道与模型选择、会话标题都从设置与 meta 现算，agent 进程只收数据。
@@ -967,6 +1108,13 @@ export type AgentCommand =
        */
       backfill?: string[];
       /**
+       * 实验功能「电脑使用」的开关（settings.experimentalFeatures["computer-use"]）。
+       * **主进程从设置装配**（同 pdfCitations）。enabled 为 true 时 runtime 才注册沙箱工具组
+       * （computer_* / sandbox_*）；缺席 = 关——关着时模型根本看不到这些工具（不是执行时才拦）。
+       * allowNetwork 决定提示词里要不要讲「这次沙箱不能上网」。沙箱本身由用户在设置页启停。
+       */
+      computerUse?: ComputerUseTurnContext;
+      /**
        * 记忆系统的轮前召回开关。用户开轮时主进程恒带 true（记忆系统 2026-11-06 转正）——召回对根会话与子会话都生效
        * （子会话读不写，写入门禁在主进程的轮后路径）。缺席 = runtime 不问记忆。
        */
@@ -1096,6 +1244,8 @@ export type AgentCommand =
       intent?: IntentTurnContext;
       /** 待补记的 user 原话尾巴，语义同 submit */
       backfill?: string[];
+      /** 电脑使用：实验开关 + 沙箱出网，语义同 submit */
+      computerUse?: ComputerUseTurnContext;
     }
   | {
       /**
@@ -1154,6 +1304,8 @@ export type AgentCommand =
       gitAttribution?: boolean;
       /** 署名语言，语义同 submit */
       attributionLanguage?: Language;
+      /** 电脑使用：实验开关 + 沙箱出网，语义同 submit */
+      computerUse?: ComputerUseTurnContext;
       /** 「先给我看计划」偏好（settings.planFirst）：主进程每轮现读；缺席 = 关 */
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
@@ -1221,8 +1373,23 @@ export type AgentCommand =
   | ({ type: "slidesResult"; requestId: string } & SlidesOutcome)
   /** 文档导出：主进程对 docRequest 的回执（browserResult 同款 ok 双分支） */
   | ({ type: "docResult"; requestId: string } & DocOutcome)
+  /**
+   * docx 指哪打哪：主进程对 docxEditRequest 的回执。**经 renderer 的活编辑器**写入，
+   * 所以这里多一层值型失败（不在应用内打开 / 选中的字已被改 / 编辑器没就绪）。
+   */
+  | ({ type: "docxEditResult"; requestId: string } & DocxEditOutcome)
   /** 终端：主进程对 terminalRequest 的回执（browserResult 同款） */
   | ({ type: "terminalResult"; requestId: string } & TerminalToolOutcome)
+  /** computer use：主进程对 computerUseRequest 的回执（browserResult 同款） */
+  | ({ type: "computerUseResult"; requestId: string } & ComputerUseToolOutcome)
+  /** LaTeX：主进程对 latexRequest 的回执（terminalResult 同款） */
+  | ({ type: "latexResult"; requestId: string } & LatexRunOutcome)
+  /** LaTeX：主进程对 latexPackageRequest 的回执（缺包反查，ok 双分支） */
+  | ({ type: "latexPackageResult"; requestId: string } & LatexPackageOutcome)
+  /** Office：主进程对 officeRequest 的回执（ok 双分支，形状见 shared/office.ts） */
+  | ({ type: "officeResult"; requestId: string } & OfficeAgentOutcome)
+  /** Word 导出：主进程对 docxExportRequest 的回执（ok 双分支，形状见 shared/docx-export.ts） */
+  | ({ type: "docxExportResult"; requestId: string } & DocxExportOutcome)
   /** 子会话：主进程对 delegateRequest 的回执（requestId 问答，readTaskResult 同款） */
   | ({ type: "delegateResult"; requestId: string } & DelegateOutcome)
   /** 派发参考：主进程对 modelCostsRequest 的回执（readTaskResult 同款 ok 双分支） */
@@ -1513,6 +1680,14 @@ export type AgentEvent =
    */
   | { type: "browserRequest"; requestId: string; sessionId: string; request: BrowserToolRequest }
   /**
+   * computer use：agent 的沙箱像素工具请求（screenshot / click / type / key / scroll，
+   * 形状见 shared/computer-use.ts 的 ComputerUseToolRequest）。**沙箱在主进程**
+   * （SandboxController，browserRequest 同一条边界）：agent 进程只剩「工具定义 →
+   * requestId 问答」一层薄包装。沙箱是应用级一份（不按会话分），sessionId 只为信封一致。
+   * 回 computerUseResult。
+   */
+  | { type: "computerUseRequest"; requestId: string; sessionId: string; request: ComputerUseToolRequest }
+  /**
    * 演示文稿：agent 的 slides_export。PDF / PNG 要主进程开隐藏窗口，所以导出整体在主进程
    * （菜单点导出走同一个实现），agent 进程只剩工具定义 → requestId 问答。回 slidesResult。
    */
@@ -1527,10 +1702,47 @@ export type AgentEvent =
    */
   | { type: "terminalRequest"; requestId: string; sessionId: string; request: TerminalToolRequest }
   /**
+   * LaTeX：agent 的 compile_latex 请求（形状见 shared/latex.ts 的 LatexCompileRequest）。
+   * **编译在主进程**（latex/run.ts，terminalRequest 同一条边界）：latexmk 是外部进程、
+   * 产物落在项目目录、并发状态按项目记账——这些都只该有一份，在 agent 进程里再做一遍
+   * 就是第二个真源。回 latexResult
+   */
+  | { type: "latexRequest"; requestId: string; sessionId: string; request: LatexCompileRequest }
+  /**
+   * LaTeX：agent 的 latex_packages 请求（缺的文件名 → 发行版包名 → 安装命令）。
+   * **反查在主进程**（latex/packages.ts，起 kpsewhich / tlmgr / mpm）：renderer 没有起
+   * 外部进程的授权，agent 进程也不该自己拼一条装包命令。回 latexPackageResult。
+   */
+  | { type: "latexPackageRequest"; requestId: string; sessionId: string; missing: string[] }
+  /**
+   * Office：agent 的 read_office / edit_office 请求（形状见 shared/office.ts 的
+   * OfficeAgentRequest）。**OfficeCLI 子进程、备份与改动清单都在主进程**（terminalRequest
+   * 同一条边界）：二进制路径 / 验活缓存 / 会话工作台的备份目录都只该有一份。回 officeResult。
+   */
+  | { type: "officeRequest"; requestId: string; sessionId: string; request: OfficeAgentRequest }
+  /**
+   * Word 导出：agent 的 export_docx 请求（形状见 shared/docx-export.ts）。
+   * pandoc 进程、模板体检、OOXML 后处理与原子写都在主进程（latexRequest 同一条边界：
+   * 外部进程 + 机器级模板 + 文件授权只该有一份）。回 docxExportResult。
+   */
+  | { type: "docxExportRequest"; requestId: string; sessionId: string; request: DocxExportRequest }
+  /**
    * 文档导出：agent 的 `doc_export` 请求（形状见 shared/doc.ts 的 DocAgentRequest）。
    * 导出在主进程（PDF 要隐藏窗口，agent 进程不碰 electron）；路径白名单按会话的根现算。回 docResult。
    */
   | { type: "docRequest"; requestId: string; sessionId: string; workspaceId: string | null; request: DocAgentRequest }
+  /**
+   * docx 指哪打哪：agent 的 `edit_docx` 请求（形状见 shared/docx.ts 的 DocxAgentEditRequest）。
+   * **写入必须经过 renderer 里活的编辑器**（applyAIEditOperations）：agent 直接改磁盘会
+   * 撞 #308 的 hash 冲突并丢用户未存的改动。主进程只做白名单、找窗口与回执中转。
+   */
+  | {
+      type: "docxEditRequest";
+      requestId: string;
+      sessionId: string;
+      workspaceId: string | null;
+      request: DocxAgentEditRequest;
+    }
   /**
    * 子会话：父模型的 delegate 工具请求。**建会话在主进程**（agent 进程不碰
    * userData，readTaskRequest 同一条边界）：主进程建子会话（parentId = sessionId、
@@ -1768,6 +1980,32 @@ export type AgentEvent =
        */
       quota?: QuotaExhaustedHint;
     }
+  /**
+   * 急停（`Control+Alt+Shift+Escape`）：主进程广播，不是 agent 进程发的（`skillsChanged`
+   * 同款：主进程借同一条广播通道）。
+   *
+   * 语义 = 停轮 + **撤销电脑使用授权**（2026-11-27 起：所有非 unset 的会话 `computerUseConsent`
+   * 复位成 `unset`，下一次电脑操作会重新问一次用户；挂起中的提问按 **cancelled** 结掉——
+   * 不写盘，用户没有表态，那不是拒绝）。
+   * **沙箱不关**——现场留着给用户看。
+   */
+  | ({ type: "computerUseEmergencyStop" } & EmergencyStopBroadcast)
+  /* ---------- 电脑使用的会话授权（2026-11-27）：提问与状态两条广播 ---------- */
+  /**
+   * 主进程 → renderer：电脑工具被授权闸门挡住，等用户回答。挂起态不落盘；
+   * 回答走 `computer-use:consent-answer`，状态变化由 `computerUseConsentState` 跟上。
+   */
+  | ComputerUseConsentAskEvent
+  /**
+   * 主进程 → renderer：这一轮结束了，挂起的提问作废（**不是拒绝**，没有写 meta）。
+   * 界面上把确认行撤掉；用户之后再也没机会回答它。
+   */
+  | ComputerUseConsentAskCancelledEvent
+  /**
+   * 主进程 → renderer：某条会话的授权状态变了（回答 / 超时按拒绝 / 撤销 / 急停复位）。
+   * 带着 requestId 时，renderer 按它清掉那张挂起的确认行。
+   */
+  | ComputerUseConsentStateEvent
   /* ---------- 意图系统（实验功能 intent-system）的三条事件 ---------- */
   /**
    * /recall 流式事件的原样透传（心跳除外）：renderer 用 applyRecallEvent 归约成

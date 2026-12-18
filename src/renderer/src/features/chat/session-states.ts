@@ -15,7 +15,7 @@ import {
   type TranscriptState,
 } from "@earendil-works/pi-coding-agent/client";
 import type { SessionSnapshot, ThinkingLevel as PiThinkingLevel, TranscriptItem } from "@earendil-works/pi-protocol";
-import type { AgentEvent, AgentStats, ContextRulesInventory, RetryStatus } from "@shared/agent-ipc";
+import type { AgentEvent, AgentStats, ContextRulesInventory, LiveSessionPhases, RetryStatus } from "@shared/agent-ipc";
 import type { ChannelMessage } from "@shared/channel";
 import type { PromptImage } from "@shared/prompt-images";
 import type { ComposerFileRef } from "../../shell/composer-attachments.ts";
@@ -33,6 +33,7 @@ import {
 import type { FileTurnView, RevertRecord, UndoRecord } from "@shared/revert";
 import type { QuotaExhaustedHint } from "@shared/quota";
 import type { TranscriptRecord } from "@shared/session";
+import type { ComputerUseConsent, ComputerUseConsentSource } from "@shared/computer-use";
 import type { Messages } from "../../messages-en.ts";
 
 /**
@@ -105,6 +106,13 @@ export function parseCompactCommand(text: string): { instructions?: string } | n
 /** 一条会话在 renderer 里的全部运行时状态。 */
 export interface SessionEntry {
   transcript: TranscriptState;
+  /**
+   * 盘上的历史种进来过没有。事件就地建的槽（窗口中途才起来——切液态玻璃重开窗口、
+   * Cmd+R 刷新——收到的后半截流式帧；或从没打开过的父会话收到投递）只装着起来之后
+   * 的那一截：打开它时要把盘上的历史补到前面（seedUnderLive），不能当成「槽已在、
+   * 不用读盘」（2026-11-26 用户：切液态玻璃后历史被刷没）。
+   */
+  seeded: boolean;
   /**
    * 源侧分页的窗口状态。**盘上仍是全量**（JSONL、折叠、续聊语义一字未改），
    * 槽里只装尾部一段：分页分的是 IPC 传输量与渲染量。
@@ -195,6 +203,28 @@ export interface SessionEntry {
   intentRecalls: readonly IntentRecallRecord[];
   /** 挂起的回答前确认（intentAsk 事件；应答 / 取消后清空）。ephemeral */
   intentAsk: Extract<AgentEvent, { type: "intentAsk" }> | null;
+  /* ---------- 电脑使用的会话授权（2026-11-27） ---------- */
+  /**
+   * 挂起的授权确认（computerUseConsentAsk 事件）：电脑工具被栅门挡住、等用户点头。
+   * 对应 `computerUseConsentState` 带着同一个 requestId 到达时清空（回答 / 超时 / 取消都走它）。
+   * 纯 ephemeral，不落盘。
+   */
+  computerUseConsentAsk: Extract<AgentEvent, { type: "computerUseConsentAsk" }> | null;
+  /**
+   * 授权状态的实时镜像（computerUseConsentState 事件）。**null = 还没有事件**——
+   * 此时回落到会话 meta 上的持久值（useChatSession 的 derive）。
+   * 为什么要这一层：撤销 / 回答 / 急停之后，盘上的 meta 变了，但 renderer 手里那份
+   * `opened` 是打开时的快照；靠广播把最新值推到正在看的那一槽，状态行才会当场改口。
+   */
+  computerUseConsent: ComputerUseConsent | null;
+  /**
+   * 这条授权是**怎么来的**（computerUseConsentState 的 source）：`answered` = 用户点了
+   * 拒绝；`timeout` = 没人回答、按拒绝处理；`unavailable` = 窗口全关、没人可问；
+   * `revoked` / `emergency-stop` = 撤销 / 急停复位。
+   * 记录行据此分「已拒绝」与「没有人回答」（2026-11-28 验收 P3-1）。ephemeral：重开
+   * 后盘上只有 denied，分不出来——那时按「已拒绝」画，不编一个原因。
+   */
+  computerUseConsentSource: ComputerUseConsentSource | null;
   /**
    * 最近一次系统提示注入清单（contextInventory 事件，上下文面板「规则与说明」
    * 组的数据源）。**纯 ephemeral，不落盘**：规则每轮重注入、永不被压缩，最新一份
@@ -251,6 +281,7 @@ export function createSessionStates(): SessionStates {
 /** 空槽是常量：首页/无选中时用它兜底，避免每次渲染新建 TranscriptState。 */
 export const EMPTY_ENTRY: SessionEntry = {
   transcript: createTranscriptState(seedSnapshot()),
+  seeded: false,
   window: { firstId: null, hasMore: false, loading: false, compactionsBefore: 0 },
   compactions: [],
   marks: [],
@@ -267,6 +298,9 @@ export const EMPTY_ENTRY: SessionEntry = {
   intentRun: null,
   intentRecalls: [],
   intentAsk: null,
+  computerUseConsentAsk: null,
+  computerUseConsent: null,
+  computerUseConsentSource: null,
   rules: null,
   pendingEcho: null,
 };
@@ -379,6 +413,37 @@ export function applyAgentEvent(states: SessionStates, event: AgentEvent): Sessi
   }
   if (event.type === "intentAsk") {
     return update(states, event.sessionId, (entry) => ({ ...entry, intentAsk: event }));
+  }
+  /**
+   * 电脑使用授权：提问进挂起槽，状态变化进镜像；两者用 requestId 对上时清掉挂起槽。
+   * 状态事件可能先于 slot 存在（renderer 重载后刚开的会话）：update 会就地建槽，
+   * 与 intentAsk / failed 同一条纪律。
+   */
+  if (event.type === "computerUseConsentAsk") {
+    return update(states, event.sessionId, (entry) => ({ ...entry, computerUseConsentAsk: event }));
+  }
+  /**
+   * 这一轮结束了（停止 / 抢跑 / 会话删除 / 进程退出）：挂起的确认行作废。
+   * **不是拒绝**——主进程没写 meta，所以 computerUseConsent 一个字节都不动。
+   */
+  if (event.type === "computerUseConsentAskCancelled") {
+    return update(states, event.sessionId, (entry) =>
+      entry.computerUseConsentAsk?.requestId === event.requestId ? { ...entry, computerUseConsentAsk: null } : entry,
+    );
+  }
+  if (event.type === "computerUseConsentState") {
+    return update(states, event.sessionId, (entry) => ({
+      ...entry,
+      computerUseConsent: event.state,
+      computerUseConsentSource: event.source,
+      // 按 requestId 清：别的会话 / 上一轮的提问不受影响（陈旧应答不串台）
+      ...(event.requestId !== undefined && entry.computerUseConsentAsk?.requestId === event.requestId
+        ? { computerUseConsentAsk: null }
+        : {}),
+      // 无 requestId 的状态变化（撤销 / 急停复位）说明该会话的授权被整体改写：
+      // 把残留的确认行一并收掉（那时主进程也已经把挂起的提问取消了）。
+      ...(event.requestId === undefined ? { computerUseConsentAsk: null } : {}),
+    }));
   }
   if (event.type === "failed") {
     // runtime 整个没了：所有槽归位；单条失败只归位那条（不存在的槽不凭空造）
@@ -526,6 +591,7 @@ export function seedFromDisk(
   const next = new Map(states);
   next.set(sessionId, {
     transcript: createTranscriptState(seedSnapshot(items)),
+    seeded: true,
     window: {
       firstId: transcript[0]?.id ?? null,
       hasMore: page?.hasMore ?? false,
@@ -555,10 +621,85 @@ export function seedFromDisk(
     intentRecalls: dedupeRecalls(intentRecalls),
     intentRun: null,
     intentAsk: null,
+    // 授权的挂起提问与实时镜像都不落盘：种盘即清，回落到 meta 上的持久值
+    computerUseConsentAsk: null,
+    computerUseConsent: null,
+    computerUseConsentSource: null,
     // 注入清单不落盘：种盘即清（见字段注释），下一次开轮的推送会再填上
     rules: null,
     pendingEcho: null,
   });
+  return next;
+}
+
+/**
+ * 打开会话时种盘：槽不在就整槽种（seedFromDisk）；槽在但没种过盘（事件就地建的，见
+ * `SessionEntry.seeded`）就把盘上的历史**补到实时内容前面**；种过的什么都不做。
+ *
+ * 补的时候按记录 id 去重：落盘记录与实时条目同一套 id（recorder 落的就是 progress 的
+ * item；轮尾文件卡的 turnId 就是落盘记录的 id）——窗口起来之后才落盘的那几条槽里已经
+ * 有了，只补槽里没有的（都比实时内容早）。**流式中间态一字不动**：不重建 TranscriptState，
+ * 只往 snapshot 前面拼（同 prependOlder 的理由）。
+ */
+export function seedUnderLive(
+  states: SessionStates,
+  sessionId: string,
+  transcript: readonly SessionRecord[],
+  stats: AgentStats | null = null,
+  page?: { hasMore: boolean; compactionsBefore: number },
+): SessionStates {
+  const entry = states.get(sessionId);
+  if (entry === undefined) return seedFromDisk(states, sessionId, transcript, stats, page);
+  if (entry.seeded) return states;
+  const known = loadedIds(entry);
+  const fresh = transcript.filter((record) => !known.has(record.id));
+  const older = splitRecords(fresh);
+  return new Map(states).set(sessionId, {
+    ...entry,
+    seeded: true,
+    transcript: {
+      ...entry.transcript,
+      snapshot: {
+        ...entry.transcript.snapshot,
+        transcript: [...older.items, ...entry.transcript.snapshot.transcript],
+      },
+    },
+    compactions: [...older.compactions, ...entry.compactions],
+    marks: [...older.marks, ...entry.marks],
+    fileTurns: [...older.fileTurns, ...entry.fileTurns],
+    reverts: [...older.reverts, ...entry.reverts],
+    undos: [...older.undos, ...entry.undos],
+    intentRecalls: dedupeRecalls([...older.intentRecalls, ...entry.intentRecalls]),
+    // 盘上什么都没补到（槽本来就装着全部——本窗口里新开的会话）：分页锚点照旧
+    window:
+      fresh.length === 0
+        ? entry.window
+        : {
+            firstId: fresh[0]?.id ?? entry.window.firstId,
+            hasMore: page?.hasMore ?? false,
+            loading: false,
+            compactionsBefore: page?.compactionsBefore ?? 0,
+          },
+    // 实时推来过就用实时的（更新），没有再用盘上的快照
+    stats: entry.stats ?? stats,
+  });
+}
+
+/**
+ * 窗口中途起来时补上没收到的 phase（agent:live-phases 的回执）。只改**还没收到过任何
+ * phase 事件**的槽（phaseEpoch 为 0）：回执在路上时这条会话可能已经报过 idle——那条
+ * 事件比回执新，不能被倒回去。
+ */
+export function applyLivePhases(states: SessionStates, live: LiveSessionPhases): SessionStates {
+  let next: SessionStates = states;
+  for (const [sessionId, phase] of Object.entries(live)) {
+    const entry = next.get(sessionId);
+    if (entry !== undefined && (entry.phaseEpoch !== 0 || entry.phase !== "idle")) continue;
+    next = update(next, sessionId, (current) => ({
+      ...current,
+      phase: phase === "compaction" ? "compaction" : "turn",
+    }));
+  }
   return next;
 }
 
@@ -727,6 +868,17 @@ export function compactionBoundaryStatus(record: CompactedRecord, t: Messages): 
     return t.chat.tokensApprox(before);
   }
   return t.chat.tokensArrow(before, record.tokensAfter.toLocaleString("en-US"));
+}
+
+/** 按 requestId 跳槽摘掉挂起的授权提问。没有匹配就原样返回（同一引用）。 */
+export function removeComputerUseConsentAsk(states: SessionStates, requestId: string): SessionStates {
+  for (const [sessionId, entry] of states) {
+    if (entry.computerUseConsentAsk?.requestId !== requestId) continue;
+    const next = new Map(states);
+    next.set(sessionId, { ...entry, computerUseConsentAsk: null });
+    return next;
+  }
+  return states;
 }
 
 /** 按 requestId 跨槽摘掉挂起的意图确认请示。没有匹配就原样返回（同一引用）。 */

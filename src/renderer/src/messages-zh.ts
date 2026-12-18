@@ -7,6 +7,9 @@ import type { DictationProvider } from "../../shared/voice.ts";
 import { REVIEW_DIFF_MAX_BYTES, REVIEW_DIFF_MAX_LINES } from "../../shared/review.ts";
 import { builtinCommand } from "./features/chat/builtin-commands.ts";
 
+/** 计数的写法：千分位（与英文表同一种写法，20000 → 20,000） */
+const grouped = (count: number): string => count.toLocaleString("en-US");
+
 const THINKING_ZH: Record<ThinkingLevel, string> = {
   off: "关",
   minimal: "极低",
@@ -712,12 +715,13 @@ export const zh: Messages = {
     userMessage: "你的消息",
     chars: (n) => `${n} 字`,
     truncated: (n) => `只引了前 ${n} 字`,
-    count: (n) => `${n} 段引用`,
+    count: (n: number) => `${n} 段引用`,
     missing: "原文已改",
     ambiguous: "待确认哪一处",
     tooLongTotal: (max) => `引用总字数最多 ${max} 字，先移除几条再引。`,
     lines: (from, to) => (from === to ? `第 ${from} 行` : `第 ${from}–${to} 行`),
     slide: (n) => `第 ${n} 页`,
+    docxBlock: (n) => (n > 0 ? `第 ${n} 段` : "Word 段落"),
     more: (n) => `还有 ${n} 条引用…`,
     expand: "展开引用全文",
     collapse: "收起引用",
@@ -1059,6 +1063,170 @@ export const zh: Messages = {
     handoffBarDone: "完成，交还",
   },
 
+  /** 设置 › 电脑使用（computer-use-view.ts 是它的纯派生层） */
+  computerUse: {
+    /* 平台不支持时的整页替换（2026-11-27）：电脑使用只在 Windows 上存在，非 Windows 上
+       不渲染任何会真去启动沙箱的控件——点了必然失败的那组按钮比一张说明卡更糟。
+       不写「敬请期待」：这不是还没做，是平台不提供（与 capability 的 platformGuidance 同口径） */
+    platformUnsupported: {
+      title: "这台电脑上不能用电脑使用",
+      // 三条按环境各说一句出路；macOS 那条必须点名「今天能用什么」，否则整个功能看起来都没了
+      body: {
+        macos:
+          "电脑使用跑在 Windows 沙箱里，macOS 上没有这个沙箱。macOS 上能用的是内置浏览器那组工具（打开网页 / 读网页 / 点击 / 截图）：网页任务照做，只是不在隔离桌面里。",
+        linux: "电脑使用跑在 Windows 沙箱里，Linux 上没有这个沙箱，也没有可替代的隔离桌面。",
+        other: "电脑使用只在 Windows 上提供，当前平台用不了。",
+      },
+      requirement:
+        "要在 Windows 上用：需要专业版 / 企业版 / 教育版（家庭版没有 Windows 沙箱功能），并在「启用或关闭 Windows 功能」里打开 Windows 沙箱。",
+      // 平台值不明（preload 桥没就绪，api.platform 是空串）：既不给控件也不给卡，只留这一句。
+      // 不说「平台不支持」——那会把一个启动故障归错地方
+      unknown: "界面还没和主进程连上，暂时判断不了这台电脑能不能用电脑使用。重启应用后再看这一页。",
+    },
+    capabilityGroup: "能力检测",
+    sandboxFeature: "沙箱功能",
+    sandboxFeatureInfo:
+      "电脑使用在沙箱里干活——一个一次性的隔离系统，智能体在里面操作网页，你的桌面键鼠与文件都不会被碰；沙箱关闭时里面的一切随之丢弃。",
+    probe: "检测能力",
+    probeIdle: "还没检测过",
+    probing: "检测中…",
+    probeReady: "沙箱可用",
+    probeNotReady: "还未就绪，按下方的步骤手动开启",
+    probeFailed: "检测没跑成",
+    // 隔离档位（shared/computer-use.ts 的 IsolationTier）。到不了更高档的原因就是 probe 的
+    // guidance——同一张卡里逐条列在探针行下面，这里只给徽标与一句指路
+    isolationTier: "隔离档位",
+    isolationTierInfo:
+      "这台机器现在能到哪一档。L1 浏览器档：内置浏览器里的网页自动化，所有平台都有。L2 Windows 沙箱档：沙箱里的鼠标键盘与沙箱内浏览器，需要 Windows 专业版 / 企业版 / 教育版、启用 Windows 沙箱、并开着虚拟化。L2b 多会话隔离档：每个智能体一个独立 OS 会话（彼此看不见窗口），但没有真实的鼠标键盘——点击与打字改走 UIA / CDP，Win11 家庭版也能用。L3 Linux 桌面虚拟机同样只在 Windows 上（宿主侧走 Windows 的虚拟化）。",
+    tierFallback: "到不了更高档，原因见上方几条",
+    tiers: {
+      l1: "L1 浏览器档",
+      l2: "L2 Windows 沙箱档",
+      l2b: "L2b 多会话隔离档",
+    },
+    backend: "隔离后端",
+    backendInfo:
+      "沙箱：一份 Windows 沙箱、一个桌面，多个会话共享（鼠标键盘与像素点击完整可用，但窗口互相可见）。多会话隔离：每个会话一个独立 OS 会话，宿主 EnumWindows 看不见、彼此也看不见（隔离更强，但没有真实指针：像素点击 / 打字会被直接拒掉，动作走 UIA、CDP 与截图）。",
+    backendBelow: "改动在下次启动时生效；正在运行的会话仍按启动时的档位。",
+    backendAria: "隔离后端选择",
+    backendLabels: {
+      wsb: "Windows 沙箱（L2）",
+      "isolation-session": "多会话隔离（L2b）",
+      qemu: "Linux 桌面（L3）",
+    },
+    // 开发者后端（qemu）的标记与说明。开关与理由的文案源是 shared/computer-use.ts 的
+    // COMPUTER_USE_DEV_BACKENDS_ENV 与 computerUseDevBackendRefusal；这里只给界面上的三句。
+    backendExperimental: "实验",
+    backendDevBlocked:
+      "当前选的是开发者后端，但它没有启用：需要设置环境变量 ORBITA_CU_DEV_BACKENDS=1 再启动应用，并自备 QEMU 与镜像；启动会被拒绝。",
+    backendDevNote:
+      "开发者后端（实验）：镜像与 QEMU 要自备——先在仓库里跑 scripts/p3-desktop/build-image.mjs 与 scripts/p3-desktop/build-ramdisk.mjs；它只有截图、点击与打字，没有 UIA 控件树、没有浏览器调试口、没有宿主文件映射、也没有快照。",
+    backendDevBlockedStart: "这一档是开发者后端，开关没开：启动会被拒绝（原因见「隔离后端」一行）。",
+    backendListFailed:
+      "读取可选后端列表失败：已回退到默认两档（不含开发者后端），已存的选择没有被改写；重启应用后再试。",
+    isolationSessionRow: "多会话隔离依赖",
+    isolationSessionInfo:
+      "每个智能体一个独立 OS 会话走的是微软官方的 MXC（IsolationSession）：需要一个能加载原生模块的 Node 运行时与 Windows 自带的 IsoSession 服务。不可用时这一行会说是缺什么。",
+    isolationSessionReady: "可用",
+    isolationSessionNode: (version: string, ok: boolean) =>
+      ok ? `Node ${version}（够用）` : `Node ${version}（MXC 要 24.21 以上）`,
+    isolationSessionNoPointer:
+      "这一档没有真实的鼠标键盘，像素点击 / 打字不可用；用 UIA（控件）、CDP（浏览器）或截图代替。",
+    // WSL2 只是能力信号：所有发行版共享同一个轻量虚拟机，不是一个隔离档
+    wsl2: "WSL2",
+    wsl2Info:
+      "只是一个能力信号，不是隔离边界：WSL2 的所有发行版共享同一个轻量虚拟机，里面的东西与你的 Windows 并没有真正隔开，所以它不算一档隔离，也不影响上面的档位。",
+    wsl2States: {
+      available: "可用",
+      unavailable: "没装",
+      unknown: "查不到",
+    },
+    sandboxGroup: "沙箱",
+    sandboxState: "状态",
+    // info 是可悬停的完整解释，below 是常驻的生效时机：运行中点了「关」而沙箱还在联网，
+    // 用户会以为坏了——这件事必须看得见，不能只靠 hover
+    allowNetwork: "允许沙箱出网",
+    allowNetworkInfo:
+      "关掉后沙箱里的进程不能上网，网页打不开，所以网页自动化需要开着；只操作本地桌面 / 文件时可以关。",
+    // 后端断不了网时（L2b）拿来替掉上面那句：在那一档，「关掉就不上网」是句做不到的承诺
+    allowNetworkInfoLocked:
+      "这个后端跑在你自己这台电脑上的独立登录会话里，断不了它的网：它用的就是这台机器的网络，所以这一行只是记下你的意愿，开或关都不会改变什么。",
+    allowNetworkBelow: "改动在下次启动沙箱时生效；正在运行的沙箱仍按启动时的设置。",
+    // 后端做不到断网时（L2b）行底那一句：为什么这一行不可操作。不说「已关闭」——那是假的
+    allowNetworkLocked:
+      "这个后端跑在你自己这台电脑上的独立登录会话里，断不了网：它用的就是你现在的网络，开关开或关都不会改变它。",
+    allowNetworkAria: "沙箱网络访问",
+    browser: "沙箱浏览器",
+    browserInfo:
+      "智能体在沙箱里用哪个浏览器打开网页。默认 Edge——沙箱镜像自带它，不用额外准备，启动到 CDP 就绪也比从宿主映射进来的 Chrome 快一秒左右。",
+    browserBelow:
+      "Chrome / Brave / Chromium 不在沙箱镜像里：需要先把它们映射或拷贝进沙箱，否则这次会自动回退 Edge（工具回执里会写明）——这一行仍显示你选的那个，沙箱里跑的却是 Edge。改动在下一次打开网页时生效。",
+    browserAria: "沙箱里用哪个浏览器",
+    browserAuto: "自动",
+    // 「最多三分钟」对着 src/main/computer-use/sandbox.ts 的 BRIDGE_READY_TIMEOUT_MS（180s）；
+    // 改那边就要改这里（冷启动实测可达 105s+，首次还要制备基础镜像）
+    sandboxStateInfo:
+      "启动要等沙箱回头注册（最多三分钟；首次启动要制备基础镜像，明显更慢，等超了直接重试即可）；关闭会丢掉沙箱里的一切。出错之后，「启动」可以直接重试，「关闭」会复位回未启动。",
+    states: {
+      off: "未启动",
+      starting: "启动中…",
+      running: "运行中",
+      stopping: "关闭中…",
+      error: "出错",
+    },
+    // 关闭是「收尾」，不是「出错」：guest 要自己关机、VM 要退，真机实测 19 秒起步、
+    // 刚起就关的情形还要等沙箱登入。这里把「别重复点」说清楚，免得用户以为卡住了
+    stoppingNote: "正在收尾：最多 1–2 分钟。用完的沙箱会整个销毁，窗口自己消失，不用再点第二次。",
+    start: "启动",
+    stop: "关闭",
+    /* 关闭前的一次确认（不提供「不再提示」）：误点就关掉正在跑的会话，回到未启动后沙箱里的一切都没了 */
+    // 与「清除浏览器数据」那条同量级（「退出所有网站？」是 7 字）：42 字塞进行内控件区
+    // 会把「仍然关闭 / 取消」两个按钮压成竖排（2026-11-13 真机截图）。代价写在这一行的 info 里。
+    stopConfirm: "确定关闭沙箱？",
+    stopConfirmAction: "仍然关闭",
+    /* 沙箱归属：同一时间只有一块桌面，多会话时用户要知道谁在用它 */
+    leaseRow: "桌面占用",
+    leaseRowInfo:
+      "沙箱桌面是应用级共享的：同一时间只有一个会话能操作它（像素点击、输入、按键、滚动）。新一轮动作会等前面的会话做完再接上，所以这里显示的是此刻真正持有桌面的那条会话。",
+    leaseIdle: "空闲",
+    leaseBusy: (title, minutes, seconds) => `正在被「${title}」使用（已 ${minutes} 分 ${seconds} 秒）`,
+    leaseUntitled: "未命名会话",
+    shotGroup: "手动截图",
+    shotRow: "沙箱桌面",
+    shotRowInfo: "现在就拍一张沙箱桌面的截图——只在你点击时拍，绝不自动拍。",
+    shot: "看一眼",
+    shotBusy: "拍摄中…",
+    shotNeedsRunning: "沙箱启动后才能看一眼",
+    shotNativeSize: "原始尺寸",
+    shotAlt: "沙箱桌面截图",
+    /*
+     * 会话级同意书（2026-11-27）：流里问一次（甲），答完后流里留一条记录 + 输入框上方
+     * 一条安静的状态行（乙）。拒绝原文来自 shared 的 computerUseConsentTexts（按界面语言取）——
+     * 与模型收到的那句是同一句。
+     */
+    consentAsk: "允许操作这台沙箱桌面？",
+    consentWhy: "用于截图、点击、输入这类电脑操作。在你回答之前，它拿不到这台桌面。",
+    consentAllow: "允许本会话",
+    consentDeny: "拒绝",
+    consentAllowedRecord: "已允许，本会话内不再询问",
+    consentDeniedRecord: "已拒绝，本会话内不再操作电脑",
+    consentUnansweredRecord: "没有人回答，已按拒绝处理 · 需要时请重新允许",
+    consentRevoke: "撤销",
+    consentToldModel: (text: string) => `已告知模型：${text}`,
+    consentStatusAllowed: "已允许操作沙箱桌面（本会话）",
+    /* 急停热键（设置页「安全」组）与急停提示 */
+    emergencyGroup: "安全",
+    emergencyHotkey: "急停热键",
+    emergencyHotkeyInfo:
+      "沙箱窗口在前台时也按得到。按下后：中断正在跑的这一轮、撤销本会话的电脑使用授权、此后电脑使用工具一律拒绝。不关闭沙箱——现场留着给你看。要再用需要重新授权。",
+    emergencyRegistered: "已注册，随时可用",
+    /** 主选被占用、降级到候选键位时说清「现在生效的是哪一个」（2026-11-28 验收 P2-2） */
+    emergencyFallback: (preferred: string, active: string) =>
+      `主快捷键 ${preferred} 被其它应用占用，已改用 ${active}`,
+    emergencyUnavailable: (error) => `不可用：${error}。请关掉占用这个快捷键的应用后重启本应用。`,
+    emergencyStopped: "已急停：这一轮已经停下，本会话的电脑使用授权已撤销。沙箱没有关闭，画面还在。",
+  },
+
   drawer: {
     title: "辅助对话",
     filter: "过滤任务…",
@@ -1139,6 +1307,8 @@ export const zh: Messages = {
       ]
         .filter((part) => part !== null)
         .join(" · "),
+    /** 目标工作区在列表里找不到（菜单条目刚过期）：原因码从主进程来，句子在这里拼 */
+    moveWorkspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
     moveTasks: "迁移任务…",
     moveHeader: "移到…（工作目录一起换）",
     checkHint: "勾选要迁移的任务",
@@ -1242,6 +1412,7 @@ export const zh: Messages = {
     tabs: {
       general: "通用",
       guide: "新手引导",
+      latex: "LaTeX 论文",
       providers: "模型服务",
       migration: "迁移",
       browser: "浏览器",
@@ -1249,6 +1420,18 @@ export const zh: Messages = {
       plugins: "能力",
       memory: "记忆库",
       experimental: "实验功能",
+      "computer-use": "电脑使用",
+    },
+    /** Office 渲染（OfficeCLI）：状态行 + 显式路径（绝对路径，留空走自动定位） */
+    office: {
+      title: "Office",
+      cliPath: "OfficeCLI 路径",
+      cliPathInfo: "留空 = 随包二进制 / 环境变量 ORBITA_OFFICECLI / 常见安装目录（按这个顺序找）。",
+      status: "状态",
+      ready: (version, source) => `OfficeCLI ${version} · ${source}`,
+      missing: "未找到：Office 文件退回数据网格 / 大纲",
+      checking: "检测中…",
+      recheck: "重新检测",
     },
     appearance: "外观",
     theme: "主题",
@@ -1359,6 +1542,9 @@ export const zh: Messages = {
       group: "软件更新",
       currentVersion: "当前版本",
       currentNotesMissing: "这一版没有更新说明。",
+      // 随包第三方二进制的事实登记（Apache-2.0 的 NOTICE 义务：分发方要说清这包里带了什么）。
+      // 版本号故意不写进文案——版本跟 fetch-officecli.mjs 的表走，写在界面里必然过期。
+      bundledThirdParty: "随包第三方：OfficeCLI（Apache-2.0）。许可与第三方声明在安装目录的 /resources/licenses/officecli 下。",
       viewOnGitHub: "在 GitHub 上查看本版",
       updates: "更新",
       idleHint: "后台自动检查更新。",
@@ -1407,6 +1593,91 @@ export const zh: Messages = {
     browserDownloads: "下载",
     downloadDirectory: "下载位置",
     downloadDirectoryInfo: "你在内置浏览器里下载的文件存到这里 · 智能体知道这个目录，可以帮你整理 · 智能体自己下载的文件存进它的会话工作台",
+    // ── Word 导出（settings/WordExportSettings.tsx）──
+    wordExportGroup: "Word 导出",
+    pandocStatus: "pandoc",
+    pandocStatusInfo:
+      "把 Markdown / LaTeX 转成 Word 的引擎 · 需要 3.10.2 或更新（公式编号依赖这个版本的修复）· 低于它时导出会明确报错，不会悄悄产出编号错乱的文件",
+    pandocMissing: "未找到 pandoc · 安装后点「重新检测」",
+    pandocTooOld: (version: string, min: string) => `pandoc ${version} 版本过低（需要 ${min} 或更新）`,
+    pandocDetect: "重新检测",
+    pandocDetecting: "检测中…",
+    pandocPathAria: "pandoc 可执行文件路径",
+    pandocPathPlaceholder: "绝对路径；留空则自动探测",
+    pandocChoose: "选择…",
+    pandocPathAbsolute: "请填写绝对路径（手填或点「选择…」）",
+    pandocPathInvalid: "这个路径跑不起 pandoc，设置未改动",
+    pandocUpgrade: "升级 pandoc",
+    docxTemplate: "Word 模板",
+    docxTemplateInfo:
+      "导出时套用的样式来源 · 需要页眉页脚与封面样式时用学校模板 · 模板只读取样式与页面设置，不执行宏",
+    docxTemplateDefault: "内置默认",
+    docxTemplateProject: "项目内",
+    docxTemplateCustom: "学校模板",
+    docxTemplateProjectHint: "用源文件所在目录里的 Word 模板 · 没有时回落到内置默认（导出会给出提示）",
+    docxTemplateChoose: "选择模板…",
+    docxTemplateChoosing: "正在选择…",
+    docxTemplateNone: "还没有选择模板",
+    docxTemplateInvalid: "这个文件不能当模板，设置未改动",
+    /* 模板体检：主进程只回 kind + 数字，句子在这里拼（2026-11-15 验收 P1-3） */
+    docxTemplateReport: {
+      summary: (styles: number | null, headerFooter: number, macros: boolean, warnings: number) =>
+        `${
+          styles === null ? "没有样式表" : `${styles} 个样式`
+        } · ${headerFooter} 个页眉页脚 · ${macros ? "含宏" : "无宏"} · ${
+          warnings > 0 ? `${warnings} 条提示（导出仍可用）` : "可以导出"
+        }`,
+      problem: {
+        noneSelected: "还没有选择学校模板。",
+        notFound: (path: string, detail: string | null) => `模板读不到：${path}${detail === null ? "" : `（${detail}）`}`,
+        pandocMissing: (message: string) => `内置模板要用 pandoc 现生成：${message}`,
+        builtinUnavailable: (detail: string | null) => `内置模板生成失败${detail === null ? "" : `：${detail}`}`,
+        empty: "这个文件是空的。",
+        tooLarge: (mb: number) => `文件大于 ${mb} MB——这不是模板，是论文本体。`,
+        encrypted: "这是一份有密码保护的 Word 文件（OLE2 容器），不是能读的 .docx。",
+        notZip: "这不是 .docx 包（不是 ZIP 容器）。",
+        corrupt: (detail: string | null) => `这个 .docx 包打不开（ZIP 损坏或被截断）${detail === null ? "" : `：${detail}`}`,
+        noDocument: "包里没有 word/document.xml——不是 Word 文档。",
+      },
+      finding: {
+        contentTypesMissing: "缺少 [Content_Types].xml",
+        contentTypesMissingDetail: "Word 可能打不开产物；请在 Word 里重新保存一次模板。",
+        stylesMissing: "没有 word/styles.xml",
+        stylesMissingDetail: "pandoc 会用自带的参考样式，学校的格式不会套上。",
+        styles: (styles: number, headings: number) =>
+          headings === 0
+            ? `${styles} 个段落 / 字符样式 · 没有 Heading 1–6`
+            : `${styles} 个段落 / 字符样式 · 定义了 ${headings} 级标题`,
+        headingsMissing: "没有内置标题样式",
+        headingsMissingDetail: "目录与公式编号依赖 Heading 1；在 Word 里加上才能按章编号。",
+        eastAsian: (language: string) => `东亚语言：${language}`,
+        pageSetupMissing: "没有页面设置（w:sectPr）",
+        pageSetupMissingDetail: "pandoc 会用默认纸张与页边距。",
+        sections: (count: number, body: boolean, width: number | null, height: number | null) =>
+          `${count} 节${body ? "" : " · 正文末没有节属性"}${
+            width === null || height === null ? "" : ` · ${width}×${height} twip`
+          }`,
+        numberingMissing: "没有 numbering.xml",
+        numberingMissingDetail: "编号与项目符号列表会用 pandoc 的默认格式。",
+        numbering: (count: number) => `${count} 个编号定义`,
+        headerFooterMissing: "没有页眉页脚",
+        headerFooterMissingDetail: "产物里会缺页码与学校的页眉。",
+        headerFooter: (headers: number, footers: number) => `${headers} 个页眉 · ${footers} 个页脚`,
+        fields: (count: number, instructions: string) =>
+          `${count} 个域标记${instructions === "" ? "" : ` · ${instructions}`}`,
+        toc: "已有目录",
+        tocMissing: "没有现成目录",
+        tocMissingDetail: "源文件有标题时导出会自动加一份。",
+        cover: "识别到封面页",
+        coverMissing: "没有识别到封面页",
+        macros: "没有 VBA 宏",
+        macrosPresent: "含 VBA 宏（word/vbaProject.bin）",
+        macrosPresentDetail: "宏不会被执行；pandoc 只读样式、页面设置与页眉页脚。",
+        trackChanges: "模板打开着修订模式",
+        trackChangesDetail: "新改动可能以修订形式打开。",
+        builtinUnavailable: "内置模板生成失败",
+      },
+    },
     changeDirectory: "更改…",
     chooseDownloadDirectory: "选择下载位置",
     openDownloadDirectory: "打开下载位置",
@@ -1951,6 +2222,17 @@ export const zh: Messages = {
     transcriptCopyFailed: "复制失败——请手动选中复制",
     messageRenderFailed: "这条消息渲染失败：",
     mermaidFailed: "这段 mermaid 没画出来：",
+    embedTitle: "回答里的交互图",
+    embedPending: (lines: number) => (lines > 0 ? `正在画图 · ${lines} 行` : "正在画图"),
+    embedFailed: (reason: string) => `这张图没画出来：${reason}`,
+    embedTimeout: "5 秒内没有画完（脚本可能卡住了）",
+    embedScriptError: "脚本出错",
+    embedBlocked: (url: string) => `外链资源被拦下（图里不能联网）：${url}`,
+    embedTooLarge: "图的代码太大（超过 256 千字节）",
+    embedShowSource: "看源码",
+    embedShowDiagram: "看图",
+    embedCopy: "复制源码",
+    embedCopied: "已复制",
     responding: "回应中",
     thinking: "思考",
     compacted: "已压缩",
@@ -2120,6 +2402,11 @@ export const zh: Messages = {
     tools: (n) => `工具 ${n}`,
     failedCount: (n) => `${n} 个失败`,
     toolInterrupted: "已中断 · 未执行",
+    /* computer_type 的入参文本默认折叠：它是模型打进去的原文，可能含隐私 / 凭据 */
+    typedChars: (count) => `输入了 ${count} 个字符`,
+    showInput: "展开输入",
+    hideInput: "收起输入",
+    commandCardOpen: "在右栏打开",
     interruptedCount: (n) => `${n} 个已中断`,
     toolRead: "读取",
     toolSearch: "搜索",
@@ -2933,6 +3220,16 @@ export const zh: Messages = {
     },
   },
 
+  /**
+   * 主进程失败 → 界面的通用文案（`failMessage` 用）。
+   * 原因码 + 事实由主进程回，句子在这里按语言拼；`generic` 是「原文不可用」时的兜底。
+   */
+  failures: {
+    generic: "操作失败",
+    attachMissing: (path) => `附加目录不存在：${path}`,
+    attachNotDirectory: (path) => `附加目录不是文件夹：${path}`,
+    workspaceMissing: (workspaceId) => `工作区不存在：${workspaceId}`,
+  },
   files: {
     title: "文件",
     treeToggleTip: "文件树开关——宽时并排，窄时浮层；面板一拉窄就自动收起",
@@ -2958,6 +3255,9 @@ export const zh: Messages = {
     detach: "移除",
     symlink: "符号链接",
     rules: "规则",
+    /** LaTeX 项目的可编译 root（main.tex / appendix.tex）在文件树里的尾注 */
+    latexRoot: "主文件",
+    latexRootTip: "可编译的 LaTeX 根——其它文件都是由它引入的",
     missingTip: "找不到目录——在 orbita 之外被移动或改名了",
     missing: "找不到目录——被移动或改名了",
     attachments: "附件",
@@ -3013,11 +3313,576 @@ export const zh: Messages = {
     largeTextWindowed: (size) => `文件较大（${size}），只渲染可见区域`,
     pdfFailed: "这个 PDF 打不开：",
     pdfPassword: "这个 PDF 有密码保护，没法预览。",
+    /* PDF 预览的工具栏（缩放 / 翻页 / 查找 / 缩略图） */
+    pdfAria: "PDF 预览",
+    pdfThumbnails: "页面缩略图",
+    pdfPrevPage: "上一页",
+    pdfNextPage: "下一页",
+    pdfPage: (page, total) => `第 ${page} 页，共 ${total} 页`,
+    pdfFindPlaceholder: "在文档里查找",
+    pdfFindNone: "没有命中",
+    pdfFindCount: (current, total) => `${current} / ${total}`,
+    pdfFindPrev: "上一处",
+    pdfFindNext: "下一处",
+    pdfFindFailed: "搜索失败",
+    pdfZoomIn: "放大",
+    pdfZoomOut: "缩小",
+    pdfFitWidth: "适宽",
+    pdfFitPage: "适页",
     citeNotFound: (page) => `第 ${page} 页上已经找不到被引的那段了。文件可能在引用之后改过。`,
     citeOutside: (name) => `${name} 不在这条任务能看到的文件夹里，这里打不开。`,
+    /* ---------- .xlsx 只读预览（契约见 shared/xlsx.ts） ---------- */
+    xlsxSheets: "工作表",
+    xlsxTruncated: (rows, cols, totalRows, totalCols) =>
+      `可编辑前 ${grouped(rows)} 行 × ${grouped(cols)} 列，整表共 ${grouped(totalRows)} 行 × ${grouped(totalCols)} 列`,
+    /* ---------- 网格编辑（单元格改值 / 公式 / 保存 / 撤回） ---------- */
+    xlsxCellInput: "单元格内容",
+    xlsxCellInputPlaceholder: "值，或以 = 开头的公式",
+    xlsxSelection: (cell) => `当前格 ${cell}`,
+    xlsxUnsaved: (n) => `未保存 · ${n} 处`,
+    xlsxSaved: "已保存",
+    xlsxSave: "保存",
+    xlsxSaveAll: "保存更改",
+    xlsxSaveShortcut: "Ctrl+S",
+    xlsxUndoAll: "撤销",
+    xlsxUndoOne: "撤回这一处",
+    xlsxPendingTitle: (n) => `未保存的改动 · ${n} 处`,
+    xlsxFormulaNotCalculated: "公式不会在这里重算：数值要 Excel 打开后才更新",
+    xlsxConflict: "文件在外部被改过（可能是智能体刚改的），保存被拦下了。先重新加载，再改一次。",
+    xlsxReload: "重新加载",
+    xlsxReloadDiscard: (n) => `再点一次丢弃 ${n} 处改动`,
+    xlsxOutOfWindow: (rows, cols) => `超出可编辑范围（前 ${grouped(rows)} 行 × ${grouped(cols)} 列），这几格没有写`,
+    xlsxSharedFormula: (cell) => `${cell} 是共享公式的组长格，往里写值会让整组公式失去定义。先在 Excel 里改它。`,
+    xlsxSaveFailed: (detail) => `保存失败：${detail}`,
+    xlsxSheetMissing: "这次改动要写的那张表已经不在了（可能被改名或删掉），重新加载看看现在有哪些表。",
+    xlsxUnsavedInGrid: "有未保存的改动：先保存或撤销，再切到渲染视图。",
+    xlsxExternalChange: "文件在外部被改过；现在保存会被拦下，先重新加载",
+    xlsxEditingHint: "回车提交、Tab 到右边、Esc 取消",
+    xlsxFrozen: (rows, cols) =>
+      `原文件冻结了${rows > 0 ? `前 ${rows} 行` : ""}${rows > 0 && cols > 0 ? "、" : ""}${cols > 0 ? `前 ${cols} 列` : ""}；这里的预览可以自由滚动`,
+    xlsxEmpty: "这张表是空的",
+    xlsxPassword: "这个工作簿有密码保护，或者不是真正的 .xlsx 文件。",
+    xlsxFormulaUncached:
+      "公式：缓存值缺失，渲染视图可看",
+    xlsxNormalized:
+      "该文件由 Office 工具重写过，数据视图按兼容模式读取（文件本身未改动）",
+    xlsxRenderStillViewable:
+      "数据网格解析不了这个工作簿（是解析器的问题，不是文件没内容）。切到上面的「渲染」仍可查看。",
+    xlsxBroken: "这个工作簿读不开——可能已经损坏。",
+    xlsxHiddenOnly: "这个工作簿的表全部被隐藏了。在 Excel 里右键工作表标签可以取消隐藏。",
+    xlsUnsupported: "旧版 .xls 工作簿看不了预览，用默认应用打开。",
+    /* ---------- .pptx 只读大纲（契约见 shared/pptx.ts） ---------- */
+    pptxSlides: "幻灯片",
+    pptxPagesHandle: "拖动调整页列表宽度 · 双击复原",
+    pptxOutline: "大纲",
+    pptxSlideLabel: (number, layout) =>
+      layout === "" ? `第 ${number} 页` : `第 ${number} 页 · ${layout}`,
+    pptxUntitled: "无标题",
+    pptxTables: "表格",
+    pptxNotes: "备注",
+    pptxEmptySlide: "这一页没有文字",
+    pptxPictures: (count) => `这一页有 ${count} 张图片，用默认应用打开看`,
+    pptxTextTruncated: (limit) => `这一页的文字被截断在 ${grouped(limit)} 字`,
+    pptxDeckTruncated: (shown, total) => `只解析了前 ${grouped(shown)} 页，共 ${grouped(total)} 页`,
+    pptxBudgetLimited: (shown, total) =>
+      shown === 0
+        ? "这份演示文稿的内容超出了大纲的解析上限，用默认应用打开。"
+        : `内容超出解析上限，只解析了前 ${grouped(shown)} 页（共 ${grouped(total)} 页）`,
+    pptxHidden: "隐藏",
+    pptxReadOnly: "只读",
+    pptxEmpty: "这份演示文稿没有幻灯片",
+    pptxPassword: "这份演示文稿有密码保护，或者不是真正的 .pptx 文件。",
+    pptxBroken: "这份演示文稿读不开——可能已经损坏。",
+    pptxTimeout: "这份演示文稿解析超时，用默认应用打开。",
+    pptxComplex: "这份演示文稿太复杂，大纲读不了，用默认应用打开。",
+    pptUnsupported: "旧版 .ppt 演示文稿看不了预览，用默认应用打开。",
     citeMissing: (name) => `${name} 这条任务引用过它，但原文件已经被删除或挪走，找不到了。`,
     /** 左栏（专注 / 浏览态）双击的文件不在面板任何根里（不该发生——额外预览根总在） */
     treeOpenOutside: (name) => `${name} 不在这个面板能看到的文件夹里，这里打不开。`,
+  },
+
+  /* ---------- 论文工作台的编译条 + 问题抽屉（LaTeX 项目） ---------- */
+  /**
+   * Office「指哪打哪」：xlsx / pptx 的渲染视图与点击标注（组件在 features/office/）。
+   */
+  office: {
+    modeRender: "渲染",
+    modeGrid: "数据",
+    modeOutline: "大纲",
+    pickCell: "点单元格标注（Shift 点第二格选区间）",
+    pickElement: "点形状、表格或图表来标注",
+    rangeCells: (n) => (n === 1 ? "1 格" : `${n} 格`),
+    quote: "引用到对话",
+    copyImage: "复制为图片",
+    copied: "已复制",
+    changes: (n) => `本轮改动 · ${n} 处`,
+    revert: "回退这批改动",
+    authorYou: "你",
+    authorAgent: "智能体",
+    retry: "重试渲染",
+    renderUnavailable: "Office 渲染不可用",
+    noticeGrid: "未启用 Office 渲染，当前显示数据网格",
+    noticeOutline: "未启用 Office 渲染，当前显示大纲",
+    /* ---------- 主进程回原因码 / 事实，句子在这里拼（英文界面不露中文） ---------- */
+    probeNoCandidates: "没有候选路径",
+    probeMissing: (path) => `${path}（不存在）`,
+    probeTimeout: (path) => `${path}（--version 失败：超时）`,
+    probeExit: (path, exit) => `${path}（--version 失败：exit ${exit}）`,
+    probeJoin: "；",
+    noCli: (tried) => `未找到可用的 OfficeCLI。试过：${tried}`,
+    renderUnsupportedFormat: "只有 .xlsx / .pptx 走 Office 渲染",
+    htmlTooLarge: (megabytes, limitMegabytes) =>
+      `渲染结果 ${megabytes} MB，超过 ${limitMegabytes} MB 上限（已退回数据视图）`,
+    renderTimeout: (seconds) => `OfficeCLI 渲染超时（${seconds} 秒）`,
+    renderFailed: (exit, output) => `OfficeCLI 渲染失败（exit ${exit}）：${output}`,
+    renderNoHtml: (preview) => `OfficeCLI 没有输出 HTML（前 120 字：${preview}）`,
+    revertNoSession: "这条会话还没有 id，找不到这批改动的备份",
+    revertNoEdits: "这个文件没有可回退的改动",
+    revertNoBackup: "这一批没有备份（备份失败，或这条会话没有工作台），没法回退",
+    revertFileLocked: "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
+  },
+  latex: {
+    aria: "LaTeX 编译",
+    engineTip: "引擎：只列本机探测到的引擎；选中会写进项目里的 .orbita/latex.json",
+    engineAuto: "自动",
+    mainTip: "这个项目的主文件",
+    noMain: "选主文件",
+    noMainTip: "这个项目里还没找到可编译的根",
+    rootTip: (n, outDir) => `这个项目有 ${n} 个编译入口——点选一个就编它，产物落在 ${outDir}`,
+    rootOnlyOne: "这个项目只有一个编译入口",
+    declaredBy: (file, line) => `由 ${file}:${line} 声明`,
+    customRecipe: "自定义配方",
+    outputs: (n) => `${n} 个产物`,
+    outputsTip: "这一次构建写出的文件——点击在文件管理器中显示",
+    openOutputs: "打开产物目录",
+    openLog: "打开编译日志",
+    openLogMissing: "还没有编译日志",
+    rootOutside: "文件里声明的主文件在工作区之外，已拒绝编译",
+    runningStep: (step, elapsed) => `编译中… ${step} · ${elapsed}`,
+    stepRun: (step, run) => `${step} · 第 ${run} 轮`,
+    compile: "编译",
+    compileTip: (shortcut) => `编译（${shortcut}）`,
+    cancel: "取消",
+    cancelTip: "停掉这次编译（含它起的子进程）",
+    idleUpToDate: "PDF 已是最新",
+    idleNoPdf: "还没有 PDF",
+    dirty: "源码有改动，PDF 还是旧的",
+    running: (elapsed) => `编译中… ${elapsed}`,
+    success: (pages, duration) => `成功 · ${pages} 页 · ${duration}`,
+    successNoPages: (duration) => `成功 · ${duration}`,
+    failed: (errors, duration) => `失败 · ${errors} · ${duration}`,
+    failedShort: (duration) => `失败 · ${duration}`,
+    cancelled: "编译已取消",
+    /* ---------- 编译超时（主进程只给 kind / 时长 / 有没有日志，句子在这里拼） ---------- */
+    timeoutIdle: (seconds) =>
+      `编译连续 ${seconds} 秒没有新的日志输出（可能是长时间计算、等待输入，或死循环），已终止整棵进程树。`,
+    timeoutTotalNoLog: (seconds) =>
+      `编译到达总时长上限（用时 ${seconds} 秒），且没有可用的日志输出（自定义 recipe 可能不写 .log），已终止整棵进程树。`,
+    timeoutTotal: (seconds) =>
+      `编译到达总时长上限（用时 ${seconds} 秒），已终止整棵进程树：文档在这段时间内没有编完。拆小文档或稍后重试。`,
+    notInstalled: "这台电脑上没找到 latexmk",
+    noMainFile: "选一个主 .tex 才能编译这个项目",
+    notStarted: (detail) => `编译没能开始：${detail}`,
+    noSession: "编译没能开始：这个文件面板还没有绑定会话——先发一条消息，或把文件挂到工作区再编",
+    stalePdf: (time) => `显示的是 ${time} 编译的那一版`,
+    problems: "问题",
+    problemsHandle: "拖动调整问题抽屉高度 · 双击复原",
+    noProblems: "无问题",
+    errorCount: (n) => `${n} 个错误`,
+    warningCount: (n) => `${n} 个警告`,
+    lintCount: (n) => `${n} 条风格检查`,
+    pendingCount: (n) => `${n} 个等待确认`,
+    missingPackage: (name) => `缺少宏包 ${name}`,
+    engineWaiting: "引擎在等你确认安装，确认后编译才会继续",
+    installInTerminal: "在终端安装",
+    installTip: (command, sudo) =>
+      sudo
+        ? `把 \`${command}\` 填进可见终端；sudo 密码由你自己输入，回车由你按`
+        : `把 \`${command}\` 填进可见终端，回车由你按`,
+    installThenRecompile: "装好后再编译一次（不会自动重编）",
+    packageLookingUp: "正在反查包名…",
+    packageAlreadyInstalled: "本机已能定位到这个文件：日志可能是旧的，或引擎用的是另一套 TeX 树",
+    packageNoTool: "没找到 tlmgr / mpm，无法反查所属宏包",
+    packageInvalidName: "文件名不合法：没有按宏包文件名去反查",
+    packageToolError: "反查命令没跑成（起不来或出错），这次没能查到所属宏包",
+    packageNotLookedUp: "这次没有反查（缺的文件太多，或反查通道不可用）",
+    packageUnknown: (file) => `未知包：没查到 ${file} 属于哪个包，请在 TeX 发行版里搜索这个文件名`,
+    handToAgent: "交给智能体",
+    handToAgentTip: "放进输入框的引用，发送由你决定",
+    quoteError: "编译错误",
+    quoteWarning: "编译告警",
+    quoteLint: "风格检查",
+    quoteLayout: "版式提示",
+    quoteMissingPackage: "缺少宏包",
+    quotePending: "等待确认安装",
+    quoteVerify: "引文核验",
+    duplicateLabel: (name, file, line) => `label ${name} 定义了不止一次——第一处在 ${file}:${line}`,
+    /* ---------- SyncTeX 双向定位（源码 ↔ PDF） ---------- */
+    syncNoPdf: "还没有 PDF——先编译一次再定位。",
+    syncNoSynctex: "这份 PDF 里没有 SyncTeX 数据。重新编译一次就能跳转（编译时会自动带上 -synctex）。",
+    syncNotFound: "PDF 里没有这一处的位置记录。源码改过之后要先重新编译。",
+    syncOutside: "这一点落在项目之外的文件上（系统宏包），不是你能打开的源码。",
+    syncNotInstalled: "这台电脑上没有找到 synctex 命令，TeX 发行版可能缺组件。",
+    syncFailed: (detail) => `SyncTeX 出错：${detail}`,
+    actionsTip: "项目动作",
+    /* ---------- 配方 chip（9 条预设，见 shared/latex-recipes.ts） ---------- */
+    recipeTip: "配方：这个项目用哪条命令链编译；选中会写进 .orbita/latex.json",
+    recipeGroups: {
+      recommended: "推荐",
+      index: "索引",
+      glossary: "术语表",
+      manual: "手写链",
+      debug: "调试",
+      special: "特殊",
+    },
+    recipeRecommended: "推荐",
+    recipeSingleHint: (engine) => `用 ${engine} 跑一次——不含索引、术语表或文献步骤`,
+    cleanUnavailable: "这条配方不用 latexmk，没有可用的清理命令",
+    /* ---------- PDF 标签（cap-tabs 里的普通标签） ---------- */
+    openPdf: "打开 PDF",
+    closePdf: "收起 PDF",
+    pdfTabTip: (pages, time) => (pages === null ? `${time} 编译` : `${pages} 页 · ${time} 编译`),
+    pdfTabStale: "这份 PDF 比源码旧",
+    logStaleNote: "日志是上一轮留下的",
+    logStaleHint: (time) => `日志来自上一轮构建（${time}）`,
+    compileOnSave: "保存即编译",
+    compileOnSaveHint: "编辑器自动保存落定后自动编译；开关写进这个项目的 .orbita/latex.json",
+    /** 「没有 latexmk」引导卡：找过哪里 + 三个动作（不自动下载） */
+    setup: {
+      title: "这台电脑上没有 LaTeX 编译器",
+      body:
+        "编 PDF 需要 latexmk，它随 TeX Live / MiKTeX / MacTeX 一起安装。Orbita 不会替你下载安装包——装好之后再回来。",
+      lookedIn: (n) => `找过的 ${n} 个位置`,
+      noPaths: "这台机器上没有可以查看的安装位置。",
+      whereNote:
+        "PATH 的每一段、各盘 texlive\\<年>\\bin\\windows、%LOCALAPPDATA% 与 Program Files 下的 MiKTeX；macOS 还有 /Library/TeX/texbin。",
+      openDownload: "打开下载页",
+      redetect: "已装好，重新检测",
+      checking: "检测中…",
+      locate: "指定位置…",
+      invalidFile: (path) => `这个文件跑不通 latexmk 的版本自检，没有保存：${path}`,
+    },
+    clean: "清理辅助文件",
+    cleanHint: "latexmk 的清理动作：删掉 .aux / .log 等中间文件，PDF 保留",
+    cleaning: "清理中…",
+    cleaned: (n) => `已清理 ${n} 个辅助文件`,
+    cleanedNothing: "没有可清理的东西：产物目录里只剩 PDF 了",
+    cleanFailed: (message) => `清理失败：${message}`,
+    /* ---------- 双 diff 对照（改动块的「对照」，见 PdfDiffReview.tsx） ---------- */
+    diff: {
+      titleSrc: "TeX 源码（红 = 改前、绿 = 改后）",
+      titleBefore: "改前 PDF（红）",
+      titleAfter: "改后 PDF（绿）",
+      comment: "评论",
+      commentPreset: "这一处还没想好，先别动",
+      backupFailed: "备份失败",
+      compileFailed: "重编失败",
+    },
+  },
+
+  /* ---------- LaTeX 补全弹层的说明（latex-suggest.ts 是纯函数，文案由调用方传） ---------- */
+  latexSuggest: {
+    loaded: "已加载",
+    projectDefined: "本项目定义",
+    /** 引用候选右侧附注：重名 label 的短标记（前面带分隔点，拼在「文件:行」后面） */
+    dupLabel: " · 同名 label 出现多次",
+    dupLabelInfo: (file, line) => `多处定义，引用编号可能指错：${file}:${line}`,
+    directory: "目录",
+  },
+
+  /* ---------- 设置 › LaTeX 论文（preflight 自查） ---------- */
+  latexSettings: {
+    title: "LaTeX 论文",
+    intro: (platform) =>
+      `编译、PDF 预览、源码↔PDF 定位、引文核验、导出 Word。开启前已自动验过一遍这台机器（${platform}）。保存即编译是项目级开关，在项目的 ⋮ 菜单里按项目开。`,
+    platformWindows: "Windows",
+    checks: "启用检查",
+    latexmk: "latexmk 编译器",
+    synctex: "synctex（源码↔PDF 定位）",
+    chktex: "chktex（行内检查）",
+    pandoc: "pandoc ≥ 3.10.2（导出 Word）",
+    probing: "探测中…",
+    notFound: "未找到",
+    synctexMissing: "这台电脑上没有找到 synctex 命令（TeX 发行版可能缺组件）",
+    chktexMissing: "未安装（行内检查可选）",
+    pandocMissing: "未安装",
+    pandocTooOld: (version, min) => `${version} 太旧——导出 Word 需要 ${min} 或更新`,
+    pandocReady: (version, path) => `${version} · ${path}`,
+    repair: (id) => `让智能体修好 ${id}`,
+    repairPrompt: (id) =>
+      `帮我检查并修好 LaTeX 环境的 ${id}。先探测再修；要安装任何东西（例如 MacTeX / MiKTeX）之前先问我，写文件只写我确认的目录。`,
+    repairing: "正在开任务…",
+    repairFailed: "没能在时限内开好会话，消息没有发出去——再点一次扳手键。",
+    config: "配置",
+    latexmkPath: "latexmk 路径",
+    latexmkNotFound: "未找到（可显式指定）",
+    latexmkSource: (bin, source) => `${bin}（${source}）`,
+    locate: "指定位置…",
+    cnTemplate:
+      "学校模板还不能导入——先用 ctexart；引擎在编译条的配方菜单里选 xelatex（或 latexmk · xelatex）。",
+    promptTitle: "交给智能体修复时用的系统提示词（只读，可按项目覆盖）",
+    promptMac:
+      "你在帮用户修好 LaTeX 环境（macOS）。先跑平台检查清单：latexmk / synctex / chktex / pandoc。缺 synctex 且 TinyTeX 是旧年度版时，不用 tlmgr 硬装（跨版本会拒），改为引导安装 MacTeX；安装之前先问。所有写入限用户确认的目录。",
+    promptWin:
+      "你在帮用户修好 LaTeX 环境（Windows）。先跑平台检查清单：latexmk / synctex / chktex / pandoc。缺组件时优先 MiKTeX / TeX Live 的用户态安装；安装之前先问。所有写入限用户确认的目录。",
+  },
+  /* ---------- PDF 选区批注（论文工作台：浮条 + 问题抽屉里的一组） ---------- */
+  pdfAnnotations: {
+    write: "写意见",
+    quote: "引用到对话",
+    placeholder: "写一句意见（选中文字与页码会一起存）",
+    save: "保存批注",
+    title: "批注",
+    count: (n) => `${n} 条批注`,
+    /** 组头里的短计数（左边已经写着「批注」，不再重复那个词） */
+    countShort: (n) => `${n} 条`,
+    /** 一条都没有时，收起态那一行写什么（不要写「0 条批注」） */
+    none: "暂无",
+    empty: "在 PDF 上选中一段文字，就能写意见或引用到对话。",
+    locateTip: "跳到这一页并高亮这段原文",
+    deleteTip: "删除这条批注",
+    page: (n) => `第 ${n} 页`,
+    toggleTip: "批注（在 PDF 右侧，与源码的大纲同一套交互）",
+    closeTip: "收起批注",
+    /** 交给智能体：全部 / 单条（放进输入框的引用，发不发由你决定） */
+    handAll: "把全部批注交给智能体",
+    handOne: "把这条批注交给智能体",
+    /** 引文的两侧（中文「」，英文弯引号）：卡片、草稿卡与 handText 共用 */
+    quoted: (text) => `「${text}」`,
+    handText: (page, quote, comment) => `PDF 批注 · ${page} · 「${quote}」 → ${comment}`,
+    handAllText: (n, pdfPath) =>
+      `PDF 批注（共 ${n} 条）${pdfPath === "" ? "" : ` · ${pdfPath}`}——请按这些意见改稿：`,
+    handLine: (n, page, quote, comment) => `${n}. ${page} · 「${quote}」 → ${comment}`,
+    handRest: (n) => `……还有 ${n} 条（见 PDF 栏的批注）`,
+  },
+
+  /* ---------- 本地 .bib 文献库（\cite 补全与它的问题条目） ---------- */
+  cite: {
+    // 抽屉的定位列已经写着文件名，消息里不再重复
+    badEntries: (count) => `有 ${count} 条格式不对，已跳过`,
+    unreadable: (detail) => `读不了这个文件：${detail}`,
+    /* 上限 / 体积挡下的文件：补全可能不全，必须说出来 */
+    skipped: (count) => `有 ${count} 份 .bib 没读（太大或太多），补全可能不全`,
+    truncated: "项目文件超出扫描上限，可能还有 .bib 没读到，补全可能不全",
+  },
+
+  /* ---------- 未使用的文献（bib 里有、正文没引；只读，点一条跳到 .bib） ---------- */
+  citeUnused: {
+    title: "未引用的文献",
+    count: (n: number) => `${n} 条`,
+    scanned: (n: number) => `扫了 ${n} 份 .tex`,
+    none: "没有未使用的条目",
+    noBib: "没有找到 .bib",
+    noRoot: "认不出当前的主文件，暂时算不出未使用的条目",
+    nociteAll: "正文里有 \\nocite{*}，所有条目都算已引用",
+    truncated: "扫描撞上了上限，清单可能不全",
+    jumpTip: "跳到 .bib 的这一行",
+  },
+
+  /* ---------- 在线检索文献（右键「查找文献」的面板） ---------- */
+  citeSearch: {
+    menu: "查找文献…",
+    title: "查找文献",
+    placeholder: "标题、DOI 或 arXiv 编号",
+    search: "查找",
+    searching: "查找中…",
+    /* 结果行的来源列（两个公共接口的名字，不译） */
+    crossref: "Crossref",
+    arxiv: "arXiv",
+    empty: "没有找到。换个说法，或直接粘贴 DOI 或 arXiv 编号。",
+    offline: "连不上网络。检查网络或代理后再试。",
+    timeout: "查找超时（8 秒）。网络太慢或被挡下了。",
+    rateLimited: "请求太频繁，服务方在限速。等一会儿再试。",
+    notFound: "没有这个 DOI 或 arXiv 编号的记录。",
+    partial: (source) => `${source} 没答上来（超时或被限流），这次只有另一个来源的结果。`,
+    reused: (path) => `${path} 里已经有这一篇`,
+    failed: (detail) => `查找失败：${detail}`,
+    written: (path) => `已写入 ${path}`,
+    inserted: (key) => `已插入 \\cite{${key}}`,
+    insertBlocked: "已写入，但编辑器在这个回合结束前是只读的。",
+    conflict: (path) => `没有写入：${path} 在你挑选期间被改过了。再选一次会按新内容重新分配引用键。`,
+    writeFailed: (detail) => `没有写入：${detail}`,
+    outside: "这个文件不在 LaTeX 项目里。",
+  },
+
+  /* ---------- 引文核验（cite:verify：DOI / arXiv 号 / 标题 → Crossref / arXiv） ---------- */
+  citeVerify: {
+    title: "引文核验",
+    run: "开始核验",
+    running: "核验中…",
+    tip: "按 DOI / arXiv 号 / 标题逐条查 Crossref 与 arXiv。只发送标识，不上传稿件内容。",
+    never: "还没有核验过",
+    checked: (checked, total) => `本次核验了 ${checked} / ${total} 条`,
+    unverifiedCount: (count) => `${count} 条待看`,
+    verified: "查到了，标题对得上",
+    skipped: "没有可查的标识",
+    notFound: (kind, value) => `Crossref 与 arXiv 都没有这条记录（${kind}：${value}）`,
+    notFoundNoIdentifier: "Crossref 与 arXiv 都没有这条记录",
+    mismatch: (found) => `这个 DOI / arXiv 号属于另一篇论文：${found}`,
+    error: (reason) => `这次没查成——${reason}`,
+    outside: "这个文件不属于 LaTeX 项目。",
+    failed: (detail) => `读不了文献库：${detail}`,  },
+
+  /* ---------- 论文工作台的两种布局（对话为主 / 稿件为主） ---------- */
+  paper: {
+    chatTitle: "对话",
+    toPaper: "稿件为主：源码和 PDF 并排，对话收到右边一栏",
+    toChat: "回到对话为主",
+    sourcePdfHandle: "拖动调整源码与 PDF 的宽度 · 双击复原",
+    chatHandle: "拖动调整对话栏宽度 · 双击复原",
+  },
+
+  /* ---------- 论文工作台的源码编辑器（.tex 标签） ---------- */
+  editor: {
+    aria: "LaTeX 源码编辑器",
+    locateInPdf: "在 PDF 中定位",
+    quoteLine: "引用到对话",
+    findReference: "查找文献…",
+    saved: "已保存",
+    unsaved: "未保存",
+    saving: "保存中…",
+    saveFailed: "保存失败",
+    conflictState: "有冲突",
+    cursor: (line, column) => `第 ${line} 行，第 ${column} 列`,
+    conflictBanner: "你编辑期间这个文件在磁盘上被改过了。你的改动没有被写下去。",
+    errorBanner: "这个文件没能保存。",
+    /** 编辑器上报的错误：`文件名：原因`（全角冒号只在中文里用） */
+    errorNotice: (file, message) => `${file}：${message}`,
+    conflictAfterClose: "没保存：你编辑期间文件在磁盘上被改过了。重新打开这个标签再处理。",
+    conflictBlocksCompile: "没有编译：先处理这个文件的冲突——编辑器里的和磁盘上的不一致。",
+    resolveConflictFirst: "先处理这个文件的冲突（重新加载或保留我的）。",
+    resolveConflictBeforeSwitch: "没有切换：先处理这个文件的冲突（重新加载或保留我的）——切走会丢掉你没保存的内容。",
+    reload: "重新加载",
+    keepMine: "保留我的",
+    tooLarge: (size, limit) => `没有保存：${size} 超过了编辑器 ${limit} 的上限。`,
+    agentWriting: "智能体正在写这个文件，回合结束前编辑器只读。",
+    agentWrote: "智能体这一轮改过这个文件，回合结束前编辑器只读。",
+    agentOverwriteBanner: "智能体这一轮写过这个文件，而你的改动还没落盘。两边都没有被覆盖——选你要留下的那一版。",
+    useDisk: "用磁盘版本",
+    agentMayWrite: "这一轮跑了命令行、终端或 MCP 工具，它们也可能改写这个文件，回合结束前编辑器只读。",
+    agentHunks: (count) => `智能体这一轮改了 ${count} 处`,
+    undoTurn: "全部撤销",
+    undoHunk: "撤销",
+    hunkEdited: "已被改动，不可撤销",
+    hunksShow: "展开改动块",
+    hunksHide: "收起改动块",
+    /* 改动块行尾的「对照」：源码对照 + 改前 / 改后两版 PDF 并排 */
+    diffOpen: "对照",
+    diffOpenTip: "看源码与 PDF 的双 diff 对照",
+    /* 大纲抽屉（章节树） */
+    outline: "大纲",
+    outlineTip: "这份文件的章节——点击跳转",
+    outlineClose: "收起大纲",
+    outlineEmpty: "这份文件还没有章节",
+    outlineLine: (line) => `第 ${line} 行`,
+    /** 跨文件包含图撞到上限：大纲可能不全（不报错，只在标题上标一句） */
+    outlineTruncated: "包含图到了深度或数量上限，这份大纲可能不全",
+    /** Ctrl/Cmd+单击一个解析不到的 \input / \include / \subfile 参数 */
+    includeMissing: (file) => `找不到 ${file}——检查路径；刚敲的内容要先保存一次`,
+  },
+
+  /* ---------- docx 轻量编辑（issue #273）：工具栏、保存状态、保真闸门 ---------- */
+  docx: {
+    bold: "粗体",
+    italic: "斜体",
+    underline: "下划线",
+    undo: "撤销",
+    redo: "重做",
+    clean: "未改动",
+    unsaved: "未保存",
+    saving: "正在保存…",
+    saved: "已保存",
+    saveFailed: "保存失败",
+    conflictShort: "磁盘上的文件已变",
+    conflictChanged: "打开之后，磁盘上的这个文件被改过。本次没有写入任何内容。",
+    conflictMissing: "磁盘上的这个文件已被删除。本次没有写入任何内容。",
+    reload: "重新读盘",
+    dismiss: "知道了",
+    repackLead: (reasons) => `本次保存会把整份文档重新生成（${reasons}）。`,
+    repackReason: {
+      structure: "段落或表格有增减",
+      image: "插入了新图片",
+      numbering: "新增了编号定义",
+      engine: "编辑器报告要整份重写",
+    },
+    backupHint: "上一版会先复制进 orbita 的应用数据目录，可以退回去。",
+    saveAnyway: "仍然保存",
+    leaveBlocked: "还有改动没保存成功——现在切走会丢字。先重试保存，再切。",
+    unloadBlocked: "还有改动没保存成功，关闭被拦下了。可以重试保存，或者明确放弃后关闭。",
+    unloadSaved: "改动已经存好了——再关一次（或再刷新一次）就安全了。",
+    writeBlocked: "这个文件写不进去：它现在是只读的，或者正被别的程序占用。",
+    retrySave: "重试保存",
+    closeAnyway: "放弃并关闭",
+    savedWithBackup: (path) => `保存（上一版：${path}）`,
+    oversizeEstimate: (estimate, limit) =>
+      `大约 ${estimate} 页，超过应用内编辑的上限（${limit} 页）。在这里打开可能让面板卡住一阵。`,
+    openAnyway: "仍然打开",
+    oversize: (limit, pages) => `这份文档有 ${pages} 页，超过应用内编辑的上限（${limit} 页）：这里只读，要改请在 Word 里改。`,
+    tooLarge: (size, limit) => `太大，这里打不开（${size}，上限 ${limit}）`,
+    tooNarrow: `面板太窄，正文会缩到读不清——拖宽右栏，或按 Ctrl+\\ 切到稿件布局。`,
+    invalid: {
+      password: "这份文档有密码保护。请在 Word 里去掉密码再保存一次。",
+      "not-docx": "这个文件不是 Word 文档。",
+      corrupt: "这个文件已损坏——不是能读的 docx 包。",
+      missing: "这个文件已经不在磁盘上了——在 orbita 之外被删除或改名了。",
+    },
+    /* 目录页码自愈（issue #276）：保存时按屏幕上这一份分页改写目录里的页码 */
+    tocNoLayout: "分页还没排好，目录页码这次没有更新。",
+    tocHealed: (n) => `目录页码已更新 ${n} 条。`,
+    tocMissed: (n) => `目录有 ${n} 条没定位到，页码保持原样。`,
+    tocStatic: (n) => `静态目录已更新 ${n} 条页码，用 Word 打开后转成域更稳。`,
+    /* 指哪打哪（N2）：选区锚点 chip + 智能体修订 + 审阅条 */
+    anchorLabel: (ordinal, chars) => (ordinal > 0 ? `第 ${ordinal} 段 · 选中 ${chars} 字` : `选中 ${chars} 字`),
+    anchorTableLabel: (row, cell, chars) => `表格第 ${row} 行第 ${cell} 格 · 选中 ${chars} 字`,
+    anchorQuote: "引用进输入框",
+    anchorQuoteTitle: "把这一处和它的地址写进输入框——智能体据此改这一段",
+    anchorClear: "清除选区",
+    anchorSpanBlock: "请在一个段落内选择（跨段落的选区还不能一次改）",
+    anchorQuoted: "已放进输入框。",
+    anchorTooLong: (max) => `选中的文字超过 ${max} 字——请选一段更短的（指一处说一句话就够了）。`,
+    reviewTitle: (n) => `修订 ${n} 条`,
+    reviewAccept: "接受",
+    reviewReject: "拒绝",
+    reviewAcceptAll: "全部接受",
+    reviewRejectAll: "全部拒绝",
+    reviewAgent: "智能体写入",
+    reviewReanchored: "已重新定位",
+    /* ---------- 审阅条一行说改了什么（docx-review.ts 的 describeRow，tooltip 与行内共用） ---------- */
+    describeParagraph: (n) => `第 ${n} 段`,
+    describeInsert: (text) => `新增「${text}」`,
+    describeDelete: (text) => `删除「${text}」`,
+    describeReplace: (before, after) => `「${before}」→「${after}」`,
+    describeUnknownRange: "（改动范围未知）",
+    reviewStale: "这一组修订已经不在文档里了（可能已被单独接受或撤销）。",
+    agentEditDone: (groups, skipped) =>
+      skipped === 0 ? `已写入 ${groups} 组修订，在下面的审阅条里逐条裁决。` : `已写入 ${groups} 组修订，${skipped} 条没写进去（原因见工具回执）。`,
+    agentEditNothing: "这一条没有改动文档（原文与替换文本相同）。",
+    agentWriting: "智能体正在写入修订…",
+    agentAuthor: "Orbita",
+    stampNote: (n) => `已为文档补齐 ${n} 个段落标识（Word 兼容，不影响正文），用于精确说明改哪一段。`,
+    stampFailed: "这份文档的段落标识补不上（可能是签名文档）：本次打开内的定位可用，存盘重开后需要重新选中。",
+    /* 工具条补齐（2026-11-22）：段落样式 / 对齐 / 列表 —— 只放在 folio 真支持的按钮后面 */
+    paragraphStyleNamed: (name) => `段落样式：${name}`,
+    alignLeft: "左对齐",
+    alignCenter: "居中",
+    alignRight: "右对齐",
+    paragraphMenu: "对齐与列表",
+    bulletList: "项目符号",
+    numberedList: "编号列表",
+    listMenu: "列表",
+    /* 批注（2026-11-22）：读清单 + 新建 */
+    commentsTitle: (n) => `批注 ${n} 条`,
+    commentAdd: "批注",
+    commentPlaceholder: "写这条批注…",
+    commentSubmit: "添加批注",
+    commentCancel: "取消",
+    commentLocate: "跳到原文",
+    commentAnchorMissing: "原文不在了",
+    commentReplies: (n) => `${n} 条回复`,
+    commentAdded: "批注已添加。",
+    commentStaleSelection: "选中的文字已经变了——请重新选要批注的那一句。",
+    commentWriteFailed: "这条批注没有写进去（编辑器还在加载）。",
+    commentAuthor: "我",
   },
 
   /* ---------- 右栏「意图」面板（实验功能 intent-system）：C 骨架 + 簇图 + 条目 ---------- */
@@ -3833,7 +4698,7 @@ export const zh: Messages = {
     semiMajor: "半长轴",
     eccentricity: "偏心率",
     periapsis: "近日点方向",
-    semiMajorDesc: (min, max) => `连续可调。按当前相邻行星算，硬合法区间是 ${min} 到 ${max}。`,
+    semiMajorDesc: (min, max, minAu, maxAu) => `按画面位置拖；红黄绿按真实比例的物理轨道判。按当前相邻行星算，硬合法区间是画面 ${min} 到 ${max}（${minAu}–${maxAu} AU）。`,
     eccentricityDesc: (max) => `越扁，近日点越近。按当前相邻行星算，最多 ${max}。`,
     periapsisDesc: "升交点固定，起始相位按行星身份取。方向不代替间距检查。",
     orbitGap: (level, gap) => `${level === "red" ? "冲突" : level === "yellow" ? "偏挤，可以保存" : "舒适"}：与最近邻相距 ${gap} 个相互希尔半径。`,
@@ -3899,10 +4764,12 @@ export const zh: Messages = {
       noBulk: "没有「整体 · 质量」这一组，密度按原来的类别算。",
       pie: (group) => `${group}的占比`,
     },
-    readout: { radius: "半径", density: "密度", mass: "质量", orbit: "轨道" },
+    readout: { radius: "半径", density: "密度", mass: "质量", orbit: "轨道", orbitValue: (au, display) => `${au} AU（画面 ${display}）` },
     flatFigure: "一张平的网格：这座星系还没有主星",
     orbitFigure: (name) => `${name} 绕主星的轨道（真实比例）`,
-    starMassDesc: (min, max) => `${min}–${max} M⊕（地球质量）。越重，网格的坑越深。`,
+    starMassDesc: (min, max, capacity) => `${min}–${max} M☉（太阳质量）。越重，网格的坑越深，带得越多：现在最多 ${capacity} 颗行星。`,
+    capacityFull: (solar, capacity, count, heaviest) =>
+      `这颗主星（${solar} M☉）最多带 ${capacity} 颗行星，已经有 ${count} 颗。${heaviest ? "1 M☉ 已是最重的一档。" : "把主星调重能多带，1 M☉ 最多 8 颗。"}`,
     noStar: "这座星系还没有主星。",
     noStarHint: "主星是工作区的主智能体，先有它，行星才有地方绕。",
     createStar: "创建主星",

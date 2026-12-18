@@ -71,6 +71,7 @@ import {
   type WebScanResult,
 } from "./web-artifacts.ts";
 import { injectUserContext } from "./user-context.ts";
+import { gitAttributionGuideline } from "./git-attribution.ts";
 import { joinSystemPrompt, orbitaSystemSegments, type PromptSegment } from "./system-prompt.ts";
 import { diffFingerprints, promptFingerprints, stabilityLogLine } from "./prompt-stability.ts";
 import {
@@ -96,7 +97,12 @@ import { createStoreTools } from "./store-tools.ts";
 import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
 import { createTaskTools } from "./task-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
+import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
+import { createSandboxBrowserTools, SANDBOX_BROWSER_TOOL_NAMES } from "./sandbox-tools.ts";
 import { createTerminalTools, TERMINAL_TOOL_NAMES } from "./terminal-tools.ts";
+import { createLatexTools, LATEX_TOOL_NAMES } from "./latex-tools.ts";
+import { createOfficeTools, OFFICE_TOOL_NAMES } from "./office-tools.ts";
+import { createDocxExportTools, DOCX_EXPORT_TOOL_NAMES } from "./docx-export-tools.ts";
 import {
   applyRecallEvent,
   composeAttachmentPrompt,
@@ -765,6 +771,8 @@ function extraToolNames(
   automationTools: boolean,
   pluginTools: boolean,
   subAgentTools: boolean,
+  /** 电脑使用开着：这几件工具只在开着时注册，所以也只在开着时列给模型 */
+  computerUse: boolean,
 ): string[] {
   return [
     ...mcpHub.toolsFor(workspaceId ?? "").map((tool) => tool.name),
@@ -772,11 +780,17 @@ function extraToolNames(
     "add_mcp_server",
     "read_task",
     ...TERMINAL_TOOL_NAMES,
+    // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
+    ...LATEX_TOOL_NAMES,
+    ...OFFICE_TOOL_NAMES,
+    // Word 导出会写目标 .docx，同样逐档判（plan 拒 / manual 问）
+    ...DOCX_EXPORT_TOOL_NAMES,
     ...(role === "root" ? ["delegate", "reply_subsession", "model_costs"] : ["report_to_parent"]),
     ...(memoryTools ? MEMORY_TOOL_NAMES : []),
     ...(automationTools ? AUTOMATION_TOOL_NAMES : []),
     ...(pluginTools ? PLUGIN_TOOL_NAMES : []),
     ...(subAgentTools ? SUB_AGENT_TOOL_NAMES : []),
+    ...(computerUse ? [...COMPUTER_USE_TOOL_NAMES, ...SANDBOX_BROWSER_TOOL_NAMES] : []),
   ];
 }
 
@@ -918,9 +932,29 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const subAgentTools = "subAgentTools" in command && command.subAgentTools === true && role === "root";
   // 替哪个子智能体干活（指名派活的子会话）：主进程每轮现读档案带来；它的职能进系统提示
   const subAgentIdentity = "subAgent" in command ? command.subAgent : undefined;
+  /**
+   * 电脑使用这一轮的装配计划：实验开关 **与** Windows 平台两条都成立才注册工具组
+   * （判定在 computer-tools.ts 的 computerUseTurnPlan，四处共用同一个返回值——本文件不再
+   * 自己写 `enabled === true`）。非 Windows 上不注册：拒绝文案在那里只能给「去设置里启动」，
+   * 模型会反复重试。宿主浏览器那组（browser_*）不经过沙箱，不受这条影响。
+   */
+  const computerUsePlan = computerUseTurnPlan(command.computerUse);
 
-  // 工具闸门只剩抬超时与受保护路径；不再判档或问人。
-  const gate = createToolCallGate(command.protectedPaths, command.cwd);
+  // 工具闸门只剩抬超时、受保护路径与电脑使用预算（2026-11-16「只留放行」：没有档位判定、
+  // 没有请示）。预算只在电脑使用工具组真的注册时挂上：关着时这些工具不存在，计数也无从谈起。
+  // gate 一轮一份，计数天然按轮重置（口径见 shared/computer-guard.ts）。
+  const computerBudget =
+    computerUsePlan.tools
+      ? {
+          // 硬限（第 91 次 / 满 20 分钟）中断本轮：与「停止」同一条链。**不关沙箱**——现场留给用户看。
+          abort: (reason: string) => {
+            abortCycle(running, command.sessionId);
+            settleIntentAsks(command.sessionId);
+            console.warn(`[computer-use] 预算硬限中断 ${command.sessionId}: ${reason}`);
+          },
+        }
+      : undefined;
+  const gate = createToolCallGate(command.protectedPaths, command.cwd, computerBudget);
   // 计划（update_plan）的「停下来对齐」：confirm 与「先给我看计划」照旧。
   // 让 agent 回头用正文说话（plan-tools.ts 头注释）；下一轮开轮时复位
   const planOptions: PlanToolOptions = {
@@ -1015,7 +1049,15 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
               // 父子会话行不进系统提示词（本 PR）：对方工作台由 delegate 回执与通道信封告知。
-              const extra = extraToolNames(role, command.workspaceId, memoryTools, automationTools, pluginTools, subAgentTools);
+              const extra = extraToolNames(
+                role,
+                command.workspaceId,
+                memoryTools,
+                automationTools,
+                pluginTools,
+                subAgentTools,
+                computerUsePlan.tools,
+              );
               const segments = orbitaSystemSegments({
                 piBase: adaptSystemPrompt(event.systemPrompt),
                 role,
@@ -1031,6 +1073,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 longTaskAutomationGuideline: automationTools,
                 subAgentsGuideline: subAgentTools,
                 ...(subAgentIdentity === undefined ? {} : { subAgent: subAgentIdentity }),
+                // 工具没注册就不讲它们（两段提示词吃这个同一个判定）
+                computerUse: computerUsePlan.tools ? command.computerUse : undefined,
               });
               notePromptStability(command.sessionId, segments, [...ENABLED_BUILTIN_TOOLS, ...extra]);
               // 上下文面板的「规则与说明」组：每轮推一次最新清单。pi 基底单独计（它的估算
@@ -1312,8 +1356,12 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // read_pdf 不过 broker：附件副本与工作区 PDF 都在 agent read 边界内，直读（./pdf-tools.ts）
     // cite_pdf 与 read_pdf 同台常驻（2026-11-22 PDF 引用转正）
     ...createPdfTools(command.cwd),
-    // read_docx 同样直读（./docx-tools.ts）：word 文档的结构化提取，块号轴分片
-    ...createDocxTools(command.cwd),
+    // read_docx 同样直读（./docx-tools.ts）：word 文档的结构化提取，块号轴分片。
+    // edit_docx 走 broker：写进 renderer 里活着的 docx 编辑器（agent 不碰磁盘）
+    ...createDocxTools(requestBroker, command.sessionId, command.cwd, {
+      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+      workspaceId: command.workspaceId,
+    }),
     // show_image 同样直读展示（./image-tools.ts）：模型「把图给用户看」的显式动作
     // 白名单外的图（如 /tmp）先拷进会话工作台的 shots/，回答里嵌的路径界面才读得到（2026-11-23）
     ...createImageTools(command.cwd, {
@@ -1328,6 +1376,30 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
     ...createBrowserTools(requestBroker, command.sessionId),
+    // computer use（PR2）：Windows 沙箱桌面上的像素工具组（截图 / 点击 / 打字 / 按键 /
+    // 滚动）。**挂在实验功能「电脑使用」开关 + Windows 平台两道上**（computerUsePlan.tools）：
+    // 不满足时工具根本不注册，模型连它们的名字都看不到——比“执行时再拒绝”诚实（同 cite_pdf
+    // 的纪律）。非 Windows 上尤其如此：那里的拒绝文案只能给「去设置里启动」，一句做不到的
+    // 建议只会换来重试。
+    // 沙箱本身由用户在设置页启停，工具只经 computerUseRequest 下发。
+    ...(computerUsePlan.tools
+      ? createComputerUseTools(requestBroker, command.sessionId, command.computerUse?.uiLanguage)
+      : []),
+    // sandbox_*（PR3）：沙箱里那份 Edge 的 DOM 级工具（navigate / observe / click / type /
+    // extract / wait / screenshot / upload / download）。与像素组同一个实验开关——它们
+    // 操作的是同一个沙箱，分开两个开关只会让模型看到半套工具。写动作的 element 字段是
+    // 给 PR4 确认卡用的（审批卡上给用户看一句人话，而不是一个选择器）。
+    ...(computerUsePlan.tools
+      ? createSandboxBrowserTools(
+          requestBroker,
+          command.sessionId,
+          {
+            allowNetwork: computerUsePlan.allowNetwork,
+            networkControlled: computerUsePlan.networkControlled,
+          },
+          command.computerUse?.uiLanguage,
+        )
+      : []),
     // 演示文稿（./slides-tools.ts）：slides_create / read / write / edit / insert_image / export。
     // 文件读写在本进程直做（路径限工作区 + 附加目录），只有导出过 broker 找主进程
     ...createSlidesTools(requestBroker, command.sessionId, {
@@ -1355,6 +1427,18 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
       // 授权目录与开轮目录清单同源：prompt 里说「你可以去这些目录」，这里就认这些
       authorizedDirs: [command.cwd, ...(command.directories?.attached ?? [])],
     }),
+    // agent 的 LaTeX 工具（PR1）：compile_latex。latexmk 与 .log 解析在主进程
+    // （main/latex/），这里只翻译参数；目录授权在主进程按会话名单硬校验
+    ...createLatexTools(requestBroker, command.sessionId, {
+      cwd: command.cwd,
+      writeRoots: [command.cwd, ...(command.directories?.attached ?? [])],
+    }),
+    // Office（./office-tools.ts）：read_office / edit_office。OfficeCLI 子进程、备份与
+    // 改动清单在主进程（office/service.ts）；这一层只翻译参数
+    ...createOfficeTools(requestBroker, command.sessionId, { cwd: command.cwd }),
+    // Word 导出：export_docx。pandoc / 模板体检 / OOXML 后处理 / 原子写都在主进程
+    // （main/docx-export/），这里只翻译参数与把产物交给右栏打开
+    ...createDocxExportTools(requestBroker, command.sessionId, { cwd: command.cwd }),
     // 派发 / 回信时把此刻用户的语言交给主进程（写进通道消息的 lang）。session 在工具之后才创建，
     // 所以用延迟读：工具被调用时 sessionForLang 已经就位
     ...createChannelTools(requestBroker, command.sessionId, role, () =>
@@ -2253,14 +2337,29 @@ async function handle(command: AgentCommand): Promise<void> {
     );
     return;
   }
-  if (command.type === "slidesResult" || command.type === "docResult") {
-    // 演示文稿 / 文档导出的回执：形状即契约（ok 双分支），原样结掉在途 promise
+  if (command.type === "slidesResult" || command.type === "docResult" || command.type === "docxEditResult") {
+    // 演示文稿 / 文档导出 / docx 修订的回执：形状即契约（ok 双分支），原样结掉在途 promise
     requestBroker.resolve(command.requestId, command);
     return;
   }
   if (command.type === "terminalResult") {
     // 终端工具的回执：形状即契约（ok 双分支），原样结掉在途 promise。
     // 主进程那边任何路径都回执（agent-requests.ts），这里不做二次加工
+    requestBroker.resolve(command.requestId, command);
+    return;
+  }
+  if (command.type === "computerUseResult") {
+    // computer use 工具的回执：同 terminalResult，形状即契约（ok 双分支，截图多一个 shot）
+    requestBroker.resolve(command.requestId, command);
+    return;
+  }
+  if (command.type === "latexResult" || command.type === "officeResult" || command.type === "latexPackageResult") {
+    // LaTeX / Office / 缺包反查的回执（terminalResult 同款）：形状即契约，原样结掉在途 promise
+    requestBroker.resolve(command.requestId, command);
+    return;
+  }
+  if (command.type === "docxExportResult") {
+    // Word 导出的回执（latexResult 同款）：形状即契约，原样结掉在途 promise
     requestBroker.resolve(command.requestId, command);
     return;
   }

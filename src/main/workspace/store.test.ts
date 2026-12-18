@@ -1,5 +1,6 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { uiFailureOf } from "../../shared/failure.ts";
 import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -390,19 +391,28 @@ describe("WorkspaceStore", () => {
     }
   });
 
-  test("attachDir：不存在的路径抛中文错", async () => {
+  test("attachDir：不存在的路径回结构化失败（原因码 + 路径，句子由 renderer 拼）", async () => {
     const ws = await store.add("/repo/x");
     await assert.rejects(
       () => store.attachDir(ws.id, join(dir, "不在的目录")),
-      /附加目录不存在/,
+      (cause: unknown) => {
+        assert.deepEqual(uiFailureOf(cause), { code: "attach-missing", path: join(dir, "不在的目录") });
+        return true;
+      },
     );
   });
 
-  test("attachDir：文件不是目录，抛中文错", async () => {
+  test("attachDir：文件不是目录，同样回结构化失败", async () => {
     const file = join(dir, "a-file.txt");
     await writeFile(file, "x", "utf8");
     const ws = await store.add("/repo/x");
-    await assert.rejects(() => store.attachDir(ws.id, file), /不是文件夹/);
+    await assert.rejects(
+      () => store.attachDir(ws.id, file),
+      (cause: unknown) => {
+        assert.deepEqual(uiFailureOf(cause), { code: "attach-not-directory", path: file });
+        return true;
+      },
+    );
   });
 
   test("attachDir：存的是 realpath 后的真身，链接与真身不会攒成两条", async () => {
