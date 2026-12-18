@@ -1,4 +1,5 @@
 import "./settings-view.css";
+import { CloudSettingsView } from "../remote/CloudSettings.tsx";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import { Chip } from "../../shell/Chip";
@@ -256,6 +257,10 @@ export function SettingsView(props: {
         // 实验功能独立成 Tab（2026-10 用户裁决）：总开关与功能清单都住这里，通用页不再出现
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
           <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
+        </div>
+      ) : props.tab === "cloud" ? (
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
+          <CloudSettingsView />
         </div>
       ) : props.tab === "providers" ? (
         // 模型服务铺满内容面：卡片墙 / 详情页自己内部滚动

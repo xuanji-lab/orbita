@@ -1,0 +1,1501 @@
+/**
+ * 服务器端助手脚本（python3，只用标准库）的源码，内嵌成字符串常量。
+ *
+ * 为什么内嵌而不是随包带 .py 文件：electron-builder 只把 `out/**` 与显式 extraResources 打进产物，
+ * 带文件就要动打包配置、还要处理 asar 内外的路径分支（macOS 打包本机未实测，不添这个险）；
+ * 内嵌后开发 / 打包 / `node --test` 三条路完全一致——测试把字符串写到临时目录、拿真 python3 跑，
+ * 与生产里「上传到服务器再跑」是同一份字节。代价是这份 python 不能含反引号与 `${`（JS 模板字符串
+ * 的边界），python 本来也用不到它们；helper.test.ts 会真跑这份源码，写坏了当场红。
+ *
+ * 上传与调用见 helper-client.ts：按内容哈希传到 `~/.orbita-shared/bin/helper-<sha12>.py`，
+ * 参数是 base64url 的 JSON，输出恒为一行 JSON。
+ *
+ * 安全口径（任务书原话）：所有入参当不可信——会话 id 必须是 UUID、目录必须是绝对路径；
+ * 绝不拼 shell 字符串、绝不 eval。本脚本不读 ~/.ssh、不碰 ~/.claude 里除 sessions 外的任何文件。
+ * 各台主机的登录用户 / 家目录可以不同：所有远端路径都在这里用 os.path.expanduser("~") 展开，
+ * 客户端从不传绝对的家目录假设。
+ */
+
+/** 助手源码。改它 = 改哈希 = 服务器上会多一个新文件，旧的留着不碍事 */
+export const HELPER_SOURCE: string = String.raw`#!/usr/bin/env python3
+# Orbita shared-workspace helper. Stdlib only. Invoked as:
+#   python3 helper-<sha>.py <base64url(JSON {cmd, args})>
+# Always prints exactly one JSON line: {"ok": true, "data": ...} or
+# {"ok": false, "error": {"code": ..., "message": ...}} (exit 1).
+
+import base64
+import binascii
+import fcntl  # POSIX only：助手只跑在服务器（Linux / macOS）上，Windows 客户端不跑它
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+
+HEAD_BYTES = 65536
+TAIL_BYTES = 262144
+LEDGER_TAIL_BYTES = 4194304
+RUNNING_WINDOW_SEC = 120
+MAX_SESSIONS_PER_WORKSPACE = 500
+MAX_TITLE = 300
+MAX_NAME = 80
+MAX_PROMPT = 65536
+MAX_TAIL_READ = 262144
+MAX_TRANSCRIPT_READ = 2097152
+MAX_TURNS_RETURNED = 200
+MAX_DIRS_LISTED = 200
+TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class HelperError(Exception):
+    # 业务错误：main 接住转成 {"ok": false}；没接住的意外异常归 internal
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def emit_ok(data):
+    print(json.dumps({"ok": True, "data": data}))
+
+
+def emit_fail(code, message):
+    print(json.dumps({"ok": False, "error": {"code": code, "message": str(message)[:300]}}))
+    sys.exit(1)
+
+
+def is_uuid(value):
+    if not isinstance(value, str) or UUID_RE.match(value) is None:
+        return False
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def clean_str(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:limit]
+
+
+def shared_dir(home):
+    return os.path.join(home, ".orbita-shared")
+
+
+def ensure_dir0700(path):
+    # makedirs 的 mode 只管叶子，中间层吃 umask——建完从叶子到 ~/.orbita-shared 逐层收紧
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    base = shared_dir(os.path.expanduser("~"))
+    current = path
+    while True:
+        try:
+            os.chmod(current, 0o700)
+        except OSError:
+            pass
+        if current == base or not current.startswith(base + "/"):
+            break
+        current = os.path.dirname(current)
+
+
+def open_private(path, append):
+    # 这棵树里的文件一律 0600（提示词与对话内容，同机其他人不该读到）；
+    # open() 默认 666 &~ umask 会落成 664，显式 os.open 把窗口关死在创建那一刻
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    return os.open(path, flags, 0o600)
+
+
+def harden_permissions(home):
+    # 这棵树里是两个人的提示词与对话内容（账本 / 回合输出 / payload）：一律 0700 目录、
+    # 0600 文件。每次调用都收紧一次——老版本建宽了的（775 / 664）就地收回来。
+    # 只 chmod 自己这棵树、不跟软链；树不存在就什么都不做
+    base = shared_dir(home)
+    if not os.path.isdir(base):
+        return
+    for root, dirs, files in os.walk(base):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+            except OSError:
+                pass
+    try:
+        os.chmod(base, 0o700)
+    except OSError:
+        pass
+
+
+def cmd_whoami(args):
+    claimed = clean_str(args.get("name"), MAX_NAME) or "unknown"
+    device = clean_str(args.get("device"), MAX_NAME)
+    source_ip = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
+    tailscale = shutil.which("tailscale")
+    if source_ip and tailscale:
+        try:
+            proc = subprocess.run(
+                [tailscale, "whois", "--json", source_ip],
+                capture_output=True, timeout=5,
+            )
+            if proc.returncode == 0:
+                data = json.loads(proc.stdout.decode("utf-8", "replace"))
+                profile = data.get("UserProfile") or {}
+                login = profile.get("LoginName")
+                if isinstance(login, str) and login:
+                    display = profile.get("DisplayName")
+                    return {
+                        "id": login,
+                        "name": display if isinstance(display, str) and display else login,
+                        "device": device,
+                        "verified": True,
+                    }
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return {"id": "claimed:" + claimed, "name": claimed, "device": device, "verified": False}
+
+
+def sanitize_author(raw):
+    if not isinstance(raw, dict):
+        return None
+    author_id = clean_str(raw.get("id"), 200)
+    if not author_id:
+        return None
+    return {
+        "id": author_id,
+        "name": clean_str(raw.get("name"), MAX_NAME) or author_id,
+        "device": clean_str(raw.get("device"), MAX_NAME),
+        "verified": raw.get("verified") is True,
+    }
+
+
+def read_workspaces(home):
+    # 服务器上的共享工作区名单（~/.orbita-shared/workspaces.json）：两个人连同一台机器看到同一份。
+    # 逐条校验，坏条目跳过；文件没有 / 坏了 = 空名单
+    path = os.path.join(shared_dir(home), "workspaces.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    entries = raw.get("workspaces") if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        return []
+    workspaces = []
+    seen_dirs = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        ws_id = clean_str(entry.get("id"), 40)
+        directory = clean_str(entry.get("dir"), 512)
+        name = clean_str(entry.get("name"), MAX_NAME)
+        if not ws_id or not directory.startswith("/") or not name:
+            continue
+        if directory in seen_dirs:
+            continue
+        seen_dirs.add(directory)
+        workspaces.append({"id": ws_id, "dir": directory, "name": name})
+    return workspaces
+
+
+def read_ledger(home):
+    # 账本（~/.orbita-shared/ledger.jsonl，第二层 start/stop 追加）给两个署名口径：
+    # - author：每条会话第一个 start 记录的 by（谁开的）
+    # - last_by：最近一条 start / turn 记录的 by（最后一轮是谁发的话）；账本是追加写的，
+    #   最后读到的就是最近的
+    # 账本大了只读尾 4MB（最早的 start 可能丢——署名变 null，可接受，不换整读大文件）
+    path = os.path.join(shared_dir(home), "ledger.jsonl")
+    authors = {}
+    last_by = {}
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            if size > LEDGER_TAIL_BYTES:
+                handle.seek(size - LEDGER_TAIL_BYTES)
+            data = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return authors, last_by
+    for line in data.splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        kind = obj.get("kind")
+        if kind not in ("start", "turn"):
+            continue
+        sid = obj.get("sessionId")
+        author = sanitize_author(obj.get("by"))
+        if not isinstance(sid, str) or author is None:
+            continue
+        if kind == "start" and sid not in authors:
+            authors[sid] = author
+        last_by[sid] = author
+    return authors, last_by
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # 活着，只是不归这个用户
+    except OSError:
+        return False
+    return True
+
+
+def live_turn(home, sid):
+    # 活着的 Orbita 回合：runs/<sid>/<turnId>.pid 里的进程还在。pid 文件由第二层的
+    # start 写；没有 runs 目录（还没起过回合）就是 None
+    rdir = os.path.join(shared_dir(home), "runs", sid)
+    try:
+        names = os.listdir(rdir)
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".pid"):
+            continue
+        try:
+            with open(os.path.join(rdir, name), "r", encoding="utf-8") as handle:
+                info = json.load(handle)
+            pid = int(info.get("pid"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if pid > 0 and pid_alive(pid):
+            return info
+    return None
+
+
+def parse_json_lines(data, drop_first_partial, drop_last_partial):
+    lines = data.split(b"\n")
+    if drop_first_partial and lines:
+        lines = lines[1:]
+    if drop_last_partial and lines:
+        lines = lines[:-1]
+    objs = []
+    for raw in lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            objs.append(obj)
+    return objs
+
+
+def read_windows(path, size):
+    with open(path, "rb") as handle:
+        head = handle.read(HEAD_BYTES)
+        tail = b""
+        if size > HEAD_BYTES:
+            handle.seek(max(HEAD_BYTES, size - TAIL_BYTES))
+            tail = handle.read(TAIL_BYTES)
+    head_objs = parse_json_lines(head, False, size > HEAD_BYTES)
+    tail_objs = parse_json_lines(tail, True, False) if tail else []
+    return head_objs, tail_objs
+
+
+def user_text_of(obj):
+    # 用户写的原文：message.content 是字符串，或第一个 text 块。isMeta / 工具结果不算
+    if obj.get("isMeta") is True:
+        return None
+    message = obj.get("message")
+    if not isinstance(message, dict):
+        return None
+    content = message.get("content")
+    text = None
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                text = block["text"]
+                break
+    if text is None:
+        return None
+    text = " ".join(text.split())
+    if not text or text.startswith("Caveat:") or text.startswith("<command-") or text.startswith("<local-command"):
+        return None
+    return text
+
+
+def pick_title(head_objs, tail_objs):
+    custom = None
+    ai = None
+    first_prompt = None
+    for obj in head_objs + tail_objs:  # 头尾各自按文件顺序；尾部的一定晚于头部
+        kind = obj.get("type")
+        if kind == "custom-title":
+            value = clean_str(obj.get("customTitle"), MAX_TITLE)
+            if value:
+                custom = value
+        elif kind == "ai-title":
+            value = clean_str(obj.get("aiTitle"), MAX_TITLE)
+            if value:
+                ai = value
+    for obj in head_objs:
+        if obj.get("type") == "user" and obj.get("isSidechain") is not True:
+            text = user_text_of(obj)
+            if text:
+                first_prompt = text[:80]
+                break
+    return custom or ai or first_prompt or "Untitled"
+
+
+def pick_cwd(head_objs):
+    for obj in head_objs:
+        cwd = obj.get("cwd")
+        if isinstance(cwd, str) and cwd.startswith("/"):
+            return cwd
+    return None
+
+
+def last_message_line(tail_objs, head_objs):
+    for obj in reversed(tail_objs if tail_objs else head_objs):
+        if obj.get("type") in ("user", "assistant") and obj.get("isSidechain") is not True:
+            return obj
+    return None
+
+
+def classify_state(last, mtime, now):
+    # 口径（任务书）：合成的 API 错误收尾 → failed；用户行 / 工具结果 / 带 tool_use 的
+    # assistant 且 2 分钟内动过 → running；其余（一轮正常说完、或回合死在中途）→ waiting。
+    # waiting 超过 24 小时由主进程降成 idle（helper 不管时长策略）
+    if last is None:
+        return "idle"
+    if last.get("isApiErrorMessage") is True:
+        return "failed"
+    fresh = (now - mtime) <= RUNNING_WINDOW_SEC
+    if last.get("type") == "user":
+        return "running" if fresh else "waiting"
+    message = last.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    has_tool_use = isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_use" for block in content
+    )
+    if has_tool_use and fresh:
+        return "running"
+    return "waiting"
+
+
+def workspace_of(cwd, dirs):
+    # cwd 等于某个登记目录或在它之下；嵌套时取最长（最具体）的那个
+    best = None
+    for directory in dirs:
+        if cwd == directory or cwd.startswith(directory + "/"):
+            if best is None or len(directory) > len(best):
+                best = directory
+    return best
+
+
+def scan_session(path, sid, now, home, authors, last_by, dirs):
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    try:
+        head_objs, tail_objs = read_windows(path, stat.st_size)
+    except OSError:
+        return None
+    cwd = pick_cwd(head_objs)
+    if cwd is None:
+        return None
+    workspace = workspace_of(cwd, dirs)
+    if workspace is None:
+        return None
+    live = live_turn(home, sid)
+    state = "running" if live is not None else classify_state(last_message_line(tail_objs, head_objs), stat.st_mtime, now)
+    return {
+        "id": sid,
+        "dir": workspace,
+        "title": pick_title(head_objs, tail_objs),
+        "state": state,
+        "lastActiveAt": int(stat.st_mtime * 1000),
+        "author": authors.get(sid),
+        "drivenBy": sanitize_author(live.get("by")) if live is not None else None,
+        "lastDrivenBy": last_by.get(sid),
+    }
+
+
+def cmd_list(_args):
+    # 名单在服务器上（第二层 workspace-add 写）：一次调用回这台机器的全部共享工作区 +
+    # 各自的会话摘要。目录已经不在的工作区照样回，带 missing 标记，不悄悄吞掉
+    now = time.time()
+    home = os.path.expanduser("~")
+    authors, last_by = read_ledger(home)
+    workspaces = read_workspaces(home)
+    dirs = [entry["dir"] for entry in workspaces]
+    by_dir = {entry["dir"]: [] for entry in workspaces}
+    projects = os.path.join(home, ".claude", "projects")
+    if dirs and os.path.isdir(projects):
+        for project in sorted(os.listdir(projects)):
+            project_dir = os.path.join(projects, project)
+            if not os.path.isdir(project_dir):
+                continue
+            for name in sorted(os.listdir(project_dir)):
+                if not name.endswith(".jsonl"):
+                    continue
+                sid = name[:-len(".jsonl")]
+                if not is_uuid(sid):
+                    continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, last_by, dirs)
+                if info is None:
+                    continue
+                bucket = by_dir[info["dir"]]
+                if len(bucket) < MAX_SESSIONS_PER_WORKSPACE:
+                    bucket.append(info)
+    result = []
+    for entry in workspaces:
+        sessions = by_dir[entry["dir"]]
+        sessions.sort(key=lambda item: item["lastActiveAt"], reverse=True)
+        result.append(
+            {
+                "id": entry["id"],
+                "dir": entry["dir"],
+                "name": entry["name"],
+                "missing": not os.path.isdir(entry["dir"]),
+                "sessions": sessions,
+            }
+        )
+    return {"workspaces": result}
+
+
+# ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
+
+
+def registry_path(home):
+    return os.path.join(shared_dir(home), "workspaces.json")
+
+
+def read_registry_raw(home):
+    # 写路径用的读：保留全部字段（createdBy / createdAt），只挡掉明显不是对象的条目
+    try:
+        with open(registry_path(home), "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    entries = raw.get("workspaces") if isinstance(raw, dict) else None
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def mutate_registry(home, mutate):
+    # 文件锁 + 原子写：两个客户端同时加 / 删工作区不互相踩；写到一半被 kill 也不留半截 JSON
+    ensure_dir0700(shared_dir(home))
+    lockpath = os.path.join(shared_dir(home), "workspaces.lock")
+    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        entries = read_registry_raw(home)
+        new_entries, result = mutate(entries)
+        temp = registry_path(home) + ".tmp-" + str(os.getpid())
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+            json.dump({"workspaces": new_entries}, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, registry_path(home))
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return result
+
+
+def cmd_workspace_add(args):
+    directory = clean_str(args.get("dir"), 512)
+    name = clean_str(args.get("name"), MAX_NAME)
+    if not directory.startswith("/"):
+        raise HelperError("invalid", "dir must be an absolute path")
+    if not name:
+        raise HelperError("invalid", "name must not be empty")
+    real = os.path.realpath(directory)
+    if not os.path.isdir(real):
+        raise HelperError("missing", "directory does not exist: " + directory[:120])
+    # 工作区名占了 args.name，whoami 的自报名走 claimedName
+    author = cmd_whoami({"name": args.get("claimedName"), "device": args.get("device")})
+    created_by = {"id": author["id"], "name": author["name"]}
+
+    def mutate(entries):
+        for entry in entries:
+            existing = clean_str(entry.get("dir"), 512)
+            if existing and os.path.realpath(existing) == real:
+                raise HelperError("duplicate", "directory already registered as: " + clean_str(entry.get("name"), MAX_NAME))
+        entry = {
+            "id": "ws-" + uuid.uuid4().hex[:12],
+            "dir": real,
+            "name": name,
+            "createdBy": created_by,
+            "createdAt": int(time.time() * 1000),
+        }
+        entries.append(entry)
+        return entries, entry
+
+    return mutate_registry(os.path.expanduser("~"), mutate)
+
+
+def cmd_workspace_remove(args):
+    # 只删名单里的条目，绝不碰目录本身
+    # 按 id，或按目录（界面只知道快照里的 host + dir；realpath 比，与登记口径一致）
+    ws_id = clean_str(args.get("id"), 40)
+    by_dir = clean_str(args.get("dir"), 512)
+    if not ws_id and not by_dir.startswith("/"):
+        raise HelperError("invalid", "id or absolute dir required")
+    real_dir = os.path.realpath(by_dir) if by_dir else None
+
+    def matches(entry):
+        if ws_id:
+            return clean_str(entry.get("id"), 40) == ws_id
+        existing = clean_str(entry.get("dir"), 512)
+        return existing == by_dir or (existing != "" and os.path.realpath(existing) == real_dir)
+
+    def mutate(entries):
+        kept = [entry for entry in entries if not matches(entry)]
+        if len(kept) == len(entries):
+            raise HelperError("not-found", "no such id in the registry")
+        return kept, {"removed": ws_id or by_dir}
+
+    return mutate_registry(os.path.expanduser("~"), mutate)
+
+
+def cmd_dirs(args):
+    # 给新建流程的选目录用：只列子目录名，不跟软链跳出，隐藏目录是噪音不列，条数封顶
+    home = os.path.expanduser("~")
+    path = clean_str(args.get("path"), 512) if args.get("path") is not None else home
+    if not path.startswith("/"):
+        raise HelperError("invalid", "path must be an absolute path")
+    if not os.path.isdir(path):
+        raise HelperError("missing", "directory does not exist: " + path[:120])
+    names = []
+    truncated = False
+    try:
+        it = os.scandir(path)
+    except PermissionError:
+        raise HelperError("permission", "permission denied: " + path[:120])
+    with it:
+        for entry in it:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if entry.name.startswith("."):
+                continue
+            names.append(entry.name)
+            if len(names) >= MAX_DIRS_LISTED:
+                truncated = True
+                break
+    names.sort()
+    registered = set()
+    for entry in read_workspaces(home):
+        registered.add(entry["dir"])
+        registered.add(os.path.realpath(entry["dir"]))
+    entries = []
+    for name in names:
+        full = os.path.join(path, name)
+        entries.append({"name": name, "registered": full in registered or os.path.realpath(full) in registered})
+    return {"path": path, "dirs": names, "entries": entries, "truncated": truncated}
+
+
+def append_ledger(home, record):
+    # 追加也上锁：两个客户端同时记账不交错
+    ensure_dir0700(shared_dir(home))
+    path = os.path.join(shared_dir(home), "ledger.jsonl")
+    with os.fdopen(open_private(path, True), "a", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def cmd_start(args):
+    directory = clean_str(args.get("dir"), 512)
+    sid = args.get("sessionId")
+    prompt = args.get("prompt")
+    if not directory.startswith("/"):
+        raise HelperError("invalid", "dir must be an absolute path")
+    real = os.path.realpath(directory)
+    if not os.path.isdir(real):
+        raise HelperError("invalid", "directory does not exist: " + directory[:120])
+    home = os.path.expanduser("~")
+    # 任务书口径：目录必须等于某个已登记的共享工作区或在其之下（不能只验存在——
+    # 不然任何路径都能被起回合）。登记的是 realpath，这里也用 realpath 比
+    registered = [entry["dir"] for entry in read_workspaces(home)]
+    if workspace_of(real, registered) is None:
+        raise HelperError("unknown-workspace", "dir is not inside any registered shared workspace")
+    directory = real
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+        raise HelperError("invalid", "prompt is empty or over 64KB")
+    claude_path = clean_str(args.get("claudePath"), 512)
+    claude_config_dir = clean_str(args.get("claudeConfigDir"), 512)
+    if claude_path and not claude_path.startswith("/"):
+        raise HelperError("invalid", "claudePath must be an absolute path")
+    if claude_config_dir and not claude_config_dir.startswith("/"):
+        raise HelperError("invalid", "claudeConfigDir must be an absolute path")
+    by = cmd_whoami(args)
+    turn_id = uuid.uuid4().hex[:12]
+    locks = os.path.join(shared_dir(home), "locks")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    ensure_dir0700(locks)
+    ensure_dir0700(runs)
+    lock_path = os.path.join(locks, sid + ".lock")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        # 同一会话已有回合在跑：锁文件里写着正在让它干活的人
+        holder = None
+        try:
+            with open(lock_path, "r", encoding="utf-8") as handle:
+                holder = sanitize_author(json.load(handle).get("by"))
+        except (OSError, ValueError):
+            pass
+        os.close(lock_fd)
+        return {"started": False, "busy": holder}
+    # 拿到锁：写上持有者。start 进程退出后，包装进程靠继承的 fd 继续持锁（锁跟着
+    # 打开文件描述走，不走进程）
+    os.ftruncate(lock_fd, 0)
+    os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": int(time.time() * 1000)}).encode("utf-8"))
+    payload = {
+        "sessionId": sid,
+        "turnId": turn_id,
+        "dir": directory,
+        "prompt": prompt,
+        "resume": args.get("resume") is True,
+        "model": clean_str(args.get("model"), 80),
+        "claudePath": claude_path,
+        "claudeConfigDir": claude_config_dir,
+        "by": by,
+        "startedAt": int(time.time() * 1000),
+    }
+    # 提示词走文件（0600）不进命令行：ps 对同机的其他用户可见
+    payload_path = os.path.join(runs, turn_id + ".json")
+    payload_fd = os.open(payload_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(payload_fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+    log_path = os.path.join(runs, turn_id + ".log")
+    with os.fdopen(open_private(log_path, True), "ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--run", payload_path, str(lock_fd)],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,  # 脱离终端与进程组：ssh 断了回合照跑
+            pass_fds=(lock_fd,),
+        )
+    os.close(lock_fd)
+    # 等包装进程写出 pid 文件（= claude 真的起来了）再回，最多 2 秒
+    pid_path = os.path.join(runs, turn_id + ".pid")
+    err_path = os.path.join(runs, turn_id + ".err")
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        if os.path.exists(pid_path) or os.path.exists(os.path.join(runs, turn_id + ".started")):
+            return {"started": True, "turnId": turn_id}
+        if os.path.exists(err_path):
+            try:
+                with open(err_path, "r", encoding="utf-8") as handle:
+                    raise HelperError("start-failed", handle.read()[:200])
+            except OSError:
+                break
+        if proc.poll() is not None:
+            if os.path.exists(os.path.join(runs, turn_id + ".started")):
+                return {"started": True, "turnId": turn_id}
+            break
+        time.sleep(0.05)
+    raise HelperError("start-failed", "turn failed to start (see runs/" + sid[:8] + ".../" + turn_id + ".log")
+
+
+def cmd_run(payload_path, lock_fd_text):
+    # 回合包装进程：整个回合期间持有会话锁（继承来的 fd，进程退出即释放）。
+    # 返回码只给日志看；结果记在账本与 ndjson 里
+    lock_fd = int(lock_fd_text)  # 不碰它，让它开到进程结束
+    try:
+        with open(payload_path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return 2
+    sid = payload["sessionId"]
+    turn_id = payload["turnId"]
+    home = os.path.expanduser("~")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    started = time.time()
+    append_ledger(home, {
+        "t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start",
+        "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
+    })
+    claude = clean_str(payload.get("claudePath"), 512)
+    if not claude:
+        candidate = os.path.join(home, ".local", "bin", "claude")
+        claude = candidate if os.path.exists(candidate) else (shutil.which("claude") or "")
+    exit_code = None
+    error_message = None
+    if not claude:
+        error_message = "claude-not-found"
+        try:
+            with os.fdopen(open_private(os.path.join(runs, turn_id + ".err"), False), "w", encoding="utf-8") as handle:
+                handle.write("claude not found (tried claudePath, ~/.local/bin/claude, PATH)")
+        except OSError:
+            pass
+    else:
+        argv = [claude, "-p"]
+        argv += ["--resume", sid] if payload.get("resume") else ["--session-id", sid]
+        # --include-partial-messages：stream-json 里多出 stream_event（逐字增量），follow 拿它给界面
+        # 逐字显示。只在 -p --output-format stream-json 下生效（官方文档 code.claude.com/docs/en/headless
+        # 「Stream responses」一节；事件形状见 cmd_follow 上方的注释）
+        argv += ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                 "--permission-mode", "bypassPermissions"]
+        if payload.get("model"):
+            argv += ["--model", payload["model"]]
+        env = dict(os.environ)
+        if payload.get("claudeConfigDir"):
+            env["CLAUDE_CONFIG_DIR"] = payload["claudeConfigDir"]
+        try:
+            with os.fdopen(open_private(os.path.join(runs, turn_id + ".ndjson"), True), "ab") as out:
+                proc = subprocess.Popen(
+                    argv, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                    cwd=payload["dir"], env=env,
+                )
+                # 「起来过」的标记：pid 文件回合一结束就删，claude 秒退（如登录失效）时 start 可能来不及
+                # 看见 pid 文件就误报 start-failed；这个标记不删，start 认它
+                os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
+                with os.fdopen(open_private(os.path.join(runs, turn_id + ".pid"), False), "w", encoding="utf-8") as handle:
+                    json.dump({
+                        "pid": os.getpid(), "pgid": os.getpgid(0), "claudePid": proc.pid,
+                        "turnId": turn_id, "by": payload["by"], "startedAt": int(started * 1000),
+                    }, handle)
+                try:
+                    # 提示词走 stdin（claude -p 没有位置参数时从 stdin 读），不进 ps
+                    proc.communicate(input=payload["prompt"].encode("utf-8"))
+                    exit_code = proc.returncode
+                except BaseException:
+                    proc.kill()
+                    raise
+        except OSError as error:
+            error_message = str(error)[:200]
+    try:
+        os.unlink(os.path.join(runs, turn_id + ".pid"))
+    except OSError:
+        pass
+    append_ledger(home, {
+        "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "turn",
+        "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
+        "exit": exit_code, "error": error_message, "durationMs": int((time.time() - started) * 1000),
+    })
+    _ = lock_fd
+    return 0 if exit_code == 0 else 1
+
+
+def cmd_stop(args):
+    sid = args.get("sessionId")
+    turn_id = clean_str(args.get("turnId"), 40)
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    if TURN_ID_RE.match(turn_id) is None:
+        raise HelperError("invalid", "turnId is malformed")
+    home = os.path.expanduser("~")
+    pid_path = os.path.join(shared_dir(home), "runs", sid, turn_id + ".pid")
+    try:
+        with open(pid_path, "r", encoding="utf-8") as handle:
+            info = json.load(handle)
+        pid = int(info.get("pid"))
+        pgid = int(info.get("pgid"))
+    except (OSError, ValueError, TypeError):
+        return {"stopped": False, "reason": "not-running"}
+    if not pid_alive(pid):
+        try:
+            os.unlink(pid_path)
+        except OSError:
+            pass
+        return {"stopped": False, "reason": "not-running"}
+    # pid 复用保险：确认那个进程真是我们的回合包装进程再动手
+    try:
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, timeout=5)
+        command = out.stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        command = ""
+    if "helper-" not in command or "--run" not in command:
+        raise HelperError("refused", "pid does not belong to an Orbita turn wrapper; refusing to kill")
+    try:
+        os.killpg(pgid, signal.SIGTERM)  # 杀整个进程组：包装进程与 claude 一起停
+    except (ProcessLookupError, PermissionError) as error:
+        raise HelperError("refused", "could not kill: " + str(error)[:120])
+    deadline = time.time() + 3
+    while time.time() < deadline and pid_alive(pid):
+        time.sleep(0.05)
+    if pid_alive(pid):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        os.unlink(pid_path)
+    except OSError:
+        pass
+    append_ledger(home, {
+        "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "stop",
+        "by": cmd_whoami(args), "cwd": "", "title": "",
+    })
+    return {"stopped": True}
+
+
+def find_session_file(home, sid, registered_dirs):
+    # 按文件名（<uuid>.jsonl）在 projects 下找；可能有多份（桌面应用分叉会复制历史），
+    # 优先回 cwd 落在已登记工作区里的那份；一份都没有可登记的 = None（调用方拒）
+    projects = os.path.join(home, ".claude", "projects")
+    fallback = None
+    try:
+        projects_list = sorted(os.listdir(projects))
+    except OSError:
+        return None, None
+    for project in projects_list:
+        path = os.path.join(projects, project, sid + ".jsonl")
+        if not os.path.isfile(path):
+            continue
+        try:
+            head_objs, _tail = read_windows(path, os.path.getsize(path))
+        except OSError:
+            continue
+        cwd = pick_cwd(head_objs)
+        if cwd is None:
+            continue
+        if workspace_of(cwd, registered_dirs) is not None:
+            return path, cwd
+        if fallback is None:
+            fallback = (path, cwd)
+    if fallback is not None:
+        return fallback
+    return None, None
+
+
+def ledger_turns(home, sid):
+    # 这条会话的账本回合（kind=start，带 by / t / 提示词前 80 字），给主进程把回合对用户消息上。
+    # 尾部窗口与 read_ledger 同一个：老回合可能出窗，宁缺毋错
+    path = os.path.join(shared_dir(home), "ledger.jsonl")
+    turns = []
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            if size > LEDGER_TAIL_BYTES:
+                handle.seek(size - LEDGER_TAIL_BYTES)
+            data = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return turns
+    for line in data.splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("kind") != "start" or obj.get("sessionId") != sid:
+            continue
+        author = sanitize_author(obj.get("by"))
+        t = obj.get("t")
+        if author is None or not isinstance(t, (int, float)):
+            continue
+        turns.append({
+            "turnId": clean_str(obj.get("turnId"), 40),
+            "t": int(t),
+            "by": author,
+            "title": clean_str(obj.get("title"), MAX_TITLE),
+        })
+    return turns[-MAX_TURNS_RETURNED:]
+
+
+def cmd_transcript(args):
+    # 只读：回从 offset 起的完整行（不切半行）、新偏移、文件大小、活着的回合、账本回合。
+    # 会话文件必须属于某个已登记的共享工作区（按记录里的 cwd 归属，与 list 同一口径）
+    sid = args.get("sessionId")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    offset = args.get("offset")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    home = os.path.expanduser("~")
+    registered = [entry["dir"] for entry in read_workspaces(home)]
+    path, cwd = find_session_file(home, sid, registered)
+    if path is None:
+        # 刚发话的新会话：claude 起来了但还没写出会话文件（窗口通常几百毫秒）。
+        # 账本里有它 60 秒内的 start 记录就回空记录 + 活回合，让界面直接看到「在跑」，
+        # 而不是闪一下「读不出来」；超过窗口或没有账本记录才是真没有
+        turns = ledger_turns(home, sid)
+        latest = turns[-1] if turns else None
+        if offset == 0 and latest is not None and time.time() * 1000 - latest["t"] < 60_000:
+            live = live_turn(home, sid)
+            live_out = None
+            if live is not None:
+                started = live.get("startedAt")
+                live_out = {
+                    "turnId": clean_str(live.get("turnId"), 40),
+                    "by": sanitize_author(live.get("by")),
+                    "startedAt": int(started) if isinstance(started, (int, float)) else 0,
+                }
+            return {"lines": [], "offset": 0, "size": 0, "live": live_out, "turns": turns}
+        raise HelperError("not-found", "no transcript file for this session")
+    if workspace_of(cwd, registered) is None:
+        raise HelperError("forbidden", "session is not inside any registered shared workspace")
+    size = os.path.getsize(path)
+    if offset > size:
+        offset = size  # 文件不会变小（只追加）；真变小了（被换了）从头重读由调用方决定
+    lines = []
+    new_offset = offset
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        budget = MAX_TRANSCRIPT_READ
+        pending = b""
+        while budget > 0:
+            chunk = handle.read(min(262144, budget))
+            if not chunk:
+                break
+            pending += chunk
+            budget -= len(chunk)
+            while True:
+                nl = pending.find(b"\n")
+                if nl < 0:
+                    break
+                line = pending[:nl]
+                pending = pending[nl + 1:]
+                new_offset += nl + 1
+                if line.strip():
+                    lines.append(line.decode("utf-8", "replace"))
+        # pending 里是没换行的半行：留给下一次（offset 没走过它）
+    live = live_turn(home, sid)
+    live_out = None
+    if live is not None:
+        started = live.get("startedAt")
+        live_out = {
+            "turnId": clean_str(live.get("turnId"), 40),
+            "by": sanitize_author(live.get("by")),
+            "startedAt": int(started) if isinstance(started, (int, float)) else 0,
+        }
+    return {
+        "lines": lines,
+        "offset": new_offset,
+        "size": size,
+        "live": live_out,
+        "turns": ledger_turns(home, sid),
+    }
+
+
+def cmd_tail(args):
+    sid = args.get("sessionId")
+    turn_id = clean_str(args.get("turnId"), 40)
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    if TURN_ID_RE.match(turn_id) is None:
+        raise HelperError("invalid", "turnId is malformed")
+    offset = args.get("offset")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    home = os.path.expanduser("~")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+    path = os.path.join(runs, turn_id + ".ndjson")
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        raise HelperError("not-found", "no output for this turn")
+    if offset > size:
+        offset = size
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        data = handle.read(MAX_TAIL_READ)
+    # done = 回合结束了（pid 文件没了，或里面的进程死了——被 SIGKILL 的包装进程来不及删 pid 文件）
+    done = True
+    try:
+        with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
+            done = not pid_alive(int(json.load(handle).get("pid")))
+    except (OSError, ValueError, TypeError):
+        done = True
+    return {"data": data.decode("utf-8", "replace"), "offset": offset + len(data), "done": done, "size": size}
+
+
+# ---- follow：保持一条 ssh 连接，跟一条会话（长驻，一行一个 JSON 事件） ----
+#
+# 输出（stdout 一行一个 JSON，每行立刻写出，不经缓冲）：
+#   {"kind":"hello","offset","size","pid","live","turns"}  开跟（live = 此刻活着的回合或 null）
+#   {"kind":"lines","from","offset","lines":[...]}          会话文件新的完整行（from = 这批起点偏移）
+#   {"kind":"turn","state":"start","turn":{turnId,by,startedAt}}
+#   {"kind":"turn","state":"end","turnId","result":{isError,text}|null}
+#   {"kind":"ledger","turns":[...]}                          这条会话的账本回合变了
+#   {"kind":"delta","turnId","messageId","index","channel":"text"|"thinking","text"}  逐字增量（片段）
+#   {"kind":"hb","t"}                                        心跳（15 秒没别的输出时）
+#   {"kind":"bye","reason":"idle"}                           空闲上限到了，正常退出（客户端重连）
+#   {"kind":"error","code","message"}                        出错退出（not-found / forbidden / invalid …）
+#
+# 回合输出里的逐字事件（claude -p --output-format stream-json --verbose --include-partial-messages）：
+#   {"type":"stream_event","event":{...},"parent_tool_use_id":null,"session_id","uuid"}
+#   event 是 Anthropic 流式 API 的原始事件：message_start（message.id）/ content_block_start
+#   （content_block.type = text | thinking | tool_use）/ content_block_delta（delta.type = text_delta 带
+#   text、thinking_delta 带 thinking、input_json_delta 带 partial_json）/ content_block_stop /
+#   message_delta / message_stop。出处：code.claude.com/docs/en/agent-sdk/streaming-output
+#   （「StreamEvent reference」「Message flow」两节，2026-12-05 读）与 docs/en/headless 的
+#   「Stream responses」。子智能体的逐字增量不转发（文档原话），parent_tool_use_id 非空的一律跳过。
+#   解析是宽容的：不认识的事件、坏行一律跳过，绝不因形状不对中断跟随。
+#
+# 回合结束只认回合进程退出（live_turn 变成 None）：被 stop 过的会话再 --resume，一次运行会先吐一个
+# num_turns=0 的空 result、再跑真正的提示词吐第二个 result，拿第一个 result 当结束是错的。
+#
+# 不留孤儿：ssh 没有 TTY 时远端进程收不到 SIGHUP。这里把「睡」换成 select 等 stdin——客户端断开
+# （本机 kill ssh、网络断、Orbita 崩溃）sshd 关掉通道，stdin 立刻读到 EOF，当场退出；stdout 写不进去
+# （EPIPE）也退出；心跳保证最迟 15 秒内会写一次。另有空闲上限（默认 30 分钟毫无变化）正常退出。
+
+FOLLOW_LINES_BATCH = 524288
+FOLLOW_MAX_LINE = 33554432
+FOLLOW_NDJSON_READ = 1048576
+FOLLOW_NEW_SESSION_WINDOW_MS = 60000
+
+
+class FollowClosed(Exception):
+    # 对端没了（stdin EOF / stdout 写不进去）：安静退出
+    pass
+
+
+def follow_emit(obj):
+    data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        while data:
+            written = os.write(1, data)
+            data = data[written:]
+    except OSError:
+        raise FollowClosed()
+
+
+def follow_wait(timeout, watch_stdin):
+    # 等 timeout 秒；顺带看 stdin：读到 EOF = 客户端断了
+    if not watch_stdin:
+        time.sleep(timeout)
+        return
+    try:
+        ready, _w, _x = select.select([0], [], [], timeout)
+    except (OSError, ValueError):
+        time.sleep(timeout)
+        return
+    if ready:
+        try:
+            chunk = os.read(0, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            raise FollowClosed()
+
+
+def follow_num(args, key, default, low, high):
+    value = args.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return min(max(value, low), high)
+
+
+def follow_live_out(live):
+    if live is None:
+        return None
+    started = live.get("startedAt")
+    return {
+        "turnId": clean_str(live.get("turnId"), 40),
+        "by": sanitize_author(live.get("by")),
+        "startedAt": int(started) if isinstance(started, (int, float)) else 0,
+    }
+
+
+def follow_read_lines(path, offset):
+    # 从 offset 读完整行，一批最多约 512KB；单行超过批量就一直读到它的换行（上限 32MB，
+    # 超了当坏行跳过——不然偏移永远卡在它前面）。回 (lines, new_offset)，半行留给下次
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        data = handle.read(FOLLOW_LINES_BATCH)
+        cut = data.rfind(b"\n")
+        while cut < 0 and data:
+            more = handle.read(FOLLOW_LINES_BATCH)
+            if not more:
+                return [], offset  # 只有半行：等它写完
+            data += more
+            cut = data.find(b"\n")
+            if cut < 0 and len(data) > FOLLOW_MAX_LINE:
+                return [], offset + len(data)  # 疯掉的单行：跳过
+    if cut < 0:
+        return [], offset
+    lines = []
+    for raw in data[:cut].split(b"\n"):
+        if raw.strip():
+            lines.append(raw.decode("utf-8", "replace"))
+    return lines, offset + cut + 1
+
+
+def follow_ndjson_events(turn, raw_lines, out):
+    # 回合输出的完整行 → 逐字增量（同一块的连续片段并成一条，重放整轮时行数少很多）
+    for raw in raw_lines:
+        try:
+            obj = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        kind = obj.get("type")
+        if kind == "result":
+            text = obj.get("result")
+            turn["result"] = {
+                "isError": obj.get("is_error") is True,
+                "text": text[:300] if isinstance(text, str) else "",
+            }
+            continue
+        if kind != "stream_event" or obj.get("parent_tool_use_id") is not None:
+            continue
+        event = obj.get("event")
+        if not isinstance(event, dict):
+            continue
+        etype = event.get("type")
+        if etype == "message_start":
+            message = event.get("message")
+            mid = message.get("id") if isinstance(message, dict) else None
+            turn["messages"] += 1
+            turn["messageId"] = mid if isinstance(mid, str) and mid else turn["turnId"] + ":" + str(turn["messages"])
+            continue
+        channel = None
+        text = None
+        if etype == "content_block_start":
+            block = event.get("content_block")
+            if isinstance(block, dict) and block.get("type") in ("text", "thinking"):
+                channel = block.get("type")
+                text = block.get(channel)
+        elif etype == "content_block_delta":
+            delta = event.get("delta")
+            if isinstance(delta, dict):
+                if delta.get("type") == "text_delta":
+                    channel, text = "text", delta.get("text")
+                elif delta.get("type") == "thinking_delta":
+                    channel, text = "thinking", delta.get("thinking")
+        if channel is None or not isinstance(text, str) or not text:
+            continue
+        index = event.get("index")
+        if isinstance(index, bool) or not isinstance(index, int):
+            index = 0
+        if turn["messageId"] is None:
+            turn["messages"] += 1
+            turn["messageId"] = turn["turnId"] + ":" + str(turn["messages"])
+        last = out[-1] if out else None
+        if last is not None and last["messageId"] == turn["messageId"] and last["index"] == index and last["channel"] == channel:
+            last["text"] += text
+        else:
+            out.append({
+                "kind": "delta", "turnId": turn["turnId"], "messageId": turn["messageId"],
+                "index": index, "channel": channel, "text": text,
+            })
+
+
+def follow_drain_ndjson(turn, limit):
+    # 读回合输出的新完整行，回逐字增量列表；文件还没有（刚起）就什么都不做
+    out = []
+    try:
+        with open(turn["path"], "rb") as handle:
+            handle.seek(turn["offset"])
+            data = handle.read(limit)
+    except OSError:
+        return out
+    cut = data.rfind(b"\n")
+    if cut < 0:
+        return out
+    turn["offset"] += cut + 1
+    follow_ndjson_events(turn, data[:cut].split(b"\n"), out)
+    return out
+
+
+def follow_ledger_sig(home):
+    try:
+        st = os.stat(os.path.join(shared_dir(home), "ledger.jsonl"))
+        return (st.st_size, st.st_mtime)
+    except OSError:
+        return None
+
+
+def cmd_follow(args):
+    sid = args.get("sessionId")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    offset = args.get("offset")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    # 下面三个只给测试调小；生产用默认值
+    poll = follow_num(args, "pollMs", 250, 20, 2000) / 1000.0
+    heartbeat = follow_num(args, "heartbeatSec", 15, 0.1, 60)
+    idle_limit = follow_num(args, "idleSec", 1800, 0.5, 86400)
+    watch_stdin = args.get("watchStdin") is not False
+    home = os.path.expanduser("~")
+    runs = os.path.join(shared_dir(home), "runs", sid)
+
+    def locate():
+        # 与 transcript 同一口径：会话必须属于已登记的共享工作区
+        registered = [entry["dir"] for entry in read_workspaces(home)]
+        found, cwd = find_session_file(home, sid, registered)
+        if found is not None and workspace_of(cwd, registered) is None:
+            raise HelperError("forbidden", "session is not inside any registered shared workspace")
+        return found
+
+    def recent_start():
+        turns = ledger_turns(home, sid)
+        return bool(turns) and time.time() * 1000 - turns[-1]["t"] < FOLLOW_NEW_SESSION_WINDOW_MS
+
+    path = locate()
+    if path is None and not recent_start() and live_turn(home, sid) is None:
+        raise HelperError("not-found", "no transcript file for this session")
+    size = 0
+    if path is not None:
+        size = os.path.getsize(path)
+        if offset > size:
+            offset = size  # 与 transcript 同：文件只追加
+    elif offset != 0:
+        offset = 0
+    ledger_sig = follow_ledger_sig(home)
+    turns_now = ledger_turns(home, sid)
+    follow_emit({
+        "kind": "hello", "offset": offset, "size": size, "pid": os.getpid(),
+        "live": follow_live_out(live_turn(home, sid)), "turns": turns_now,
+    })
+    turn = None
+    last_change = time.time()
+    last_emit = time.time()
+    last_locate = time.time()
+    while True:
+        now = time.time()
+        emitted = False
+        # 先看回合活没活：活着的判定早于读会话文件，回合结束前写下的行一定在本轮读到
+        live = live_turn(home, sid)
+        # 1. 会话文件
+        if path is None and now - last_locate >= 1:
+            last_locate = now
+            path = locate()
+            if path is None and turn is None and live is None and not recent_start():
+                raise HelperError("not-found", "no transcript file for this session")
+        if path is not None:
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                raise HelperError("not-found", "transcript file disappeared")
+            if offset > size:
+                offset = size
+            while size > offset:
+                lines, new_offset = follow_read_lines(path, offset)
+                if new_offset == offset:
+                    break
+                if lines:
+                    follow_emit({"kind": "lines", "from": offset, "offset": new_offset, "lines": lines})
+                    emitted = True
+                offset = new_offset
+                last_change = now
+        # 2. 账本（谁发的话）：文件变了才重读
+        sig = follow_ledger_sig(home)
+        if sig != ledger_sig:
+            ledger_sig = sig
+            turns = ledger_turns(home, sid)
+            if turns != turns_now:
+                turns_now = turns
+                follow_emit({"kind": "ledger", "turns": turns})
+                emitted = True
+                last_change = now
+        # 3. 回合：结束（进程没了或换了一轮）→ 读完剩下的输出再报结束；开始 → 从头重放它的输出
+        live_id = clean_str(live.get("turnId"), 40) if live is not None else None
+        if turn is not None and live_id != turn["turnId"]:
+            for event in follow_drain_ndjson(turn, 1 << 30):
+                follow_emit(event)
+            follow_emit({"kind": "turn", "state": "end", "turnId": turn["turnId"], "result": turn["result"]})
+            turn = None
+            emitted = True
+            last_change = now
+        if turn is None and live is not None and TURN_ID_RE.match(live_id or "") is not None:
+            turn = {
+                "turnId": live_id, "path": os.path.join(runs, live_id + ".ndjson"), "offset": 0,
+                "messageId": None, "messages": 0, "result": None,
+            }
+            follow_emit({"kind": "turn", "state": "start", "turn": follow_live_out(live)})
+            emitted = True
+            last_change = now
+        if turn is not None:
+            events = follow_drain_ndjson(turn, FOLLOW_NDJSON_READ)
+            for event in events:
+                follow_emit(event)
+            if events:
+                emitted = True
+                last_change = now
+        # 4. 心跳 / 空闲上限
+        if emitted:
+            last_emit = now
+        elif now - last_emit >= heartbeat:
+            follow_emit({"kind": "hb", "t": int(now * 1000)})
+            last_emit = now
+        if turn is None and now - last_change >= idle_limit:
+            follow_emit({"kind": "bye", "reason": "idle"})
+            return
+        follow_wait(poll, watch_stdin)
+
+
+def run_follow(args):
+    # follow 不走一行 JSON 的协议：出错也是一个事件行；对端断了安静退出（不写 traceback）
+    try:
+        cmd_follow(args)
+    except FollowClosed:
+        pass
+    except HelperError as error:
+        try:
+            follow_emit({"kind": "error", "code": error.code, "message": error.message[:300]})
+        except FollowClosed:
+            pass
+    except Exception as error:  # 没想到的：留一句人话
+        try:
+            follow_emit({"kind": "error", "code": "internal", "message": (type(error).__name__ + ": " + str(error))[:300]})
+        except FollowClosed:
+            pass
+    os._exit(0)
+
+
+
+CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
+
+
+def find_claude(home, configured):
+    # 只看路径存在且可执行，绝不运行它（连 --version 也不跑：今天一次裸跑清空过一份凭据）
+    candidates = []
+    if configured:
+        candidates.append(configured)
+    candidates += [os.path.join(home, rel) for rel in CLAUDE_CANDIDATES_REL]
+    on_path = shutil.which("claude")
+    if on_path:
+        candidates.append(on_path)
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def login_dir_state(directory, now_ms):
+    # 只读出「有没有非空的令牌、过期时间」：令牌本身绝不出这个函数（不回传、不写日志）。
+    # .credentials.json 形如 {"claudeAiOauth": {"accessToken", "refreshToken", "expiresAt"}}；
+    # expiresAt 是访问令牌的到期时刻（一小时级），有刷新令牌时 claude 会自己续——
+    # 所以有刷新令牌 = 可用、到期时刻看不出（null）；只有访问令牌时以它的到期为准
+    path = os.path.join(directory, ".credentials.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return {"dir": directory, "usable": False, "expiresAt": None}
+    oauth = raw.get("claudeAiOauth") if isinstance(raw, dict) else None
+    if not isinstance(oauth, dict):
+        return {"dir": directory, "usable": False, "expiresAt": None}
+    access = oauth.get("accessToken")
+    refresh = oauth.get("refreshToken")
+    expires = oauth.get("expiresAt")
+    has_access = isinstance(access, str) and access.strip() != ""
+    has_refresh = isinstance(refresh, str) and refresh.strip() != ""
+    # 被清空过的凭据文件里 expiresAt 是 0：当「看不出」，不报成 1970 年
+    expires_ms = int(expires) if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0 else None
+    del access, refresh, raw, oauth
+    if has_refresh:
+        return {"dir": directory, "usable": True, "expiresAt": None}
+    if has_access and expires_ms is not None and expires_ms > now_ms:
+        return {"dir": directory, "usable": True, "expiresAt": expires_ms}
+    return {"dir": directory, "usable": False, "expiresAt": expires_ms}
+
+
+def cmd_probe(args):
+    # 「测试连接」：身份、家目录、claude 在不在、可用的 Claude Code 登录目录候选。只读，不跑 claude
+    home = os.path.expanduser("~")
+    now_ms = int(time.time() * 1000)
+    configured_claude = clean_str(args.get("claudePath"), 512)
+    configured_dir = clean_str(args.get("claudeConfigDir"), 512)
+    candidates = []
+    if configured_dir.startswith("/"):
+        candidates.append(configured_dir)
+    profiles = os.path.join(home, ".config", "orca", "claude-profiles")
+    try:
+        names = sorted(os.listdir(profiles))
+    except OSError:
+        names = []
+    for name in names[:50]:
+        candidate = os.path.join(profiles, name, "home")
+        if os.path.isdir(candidate):
+            candidates.append(candidate)
+    candidates.append(os.path.join(home, ".claude"))
+    seen = set()
+    dirs = []
+    for candidate in candidates:
+        real = os.path.realpath(candidate)
+        if real in seen or not os.path.isdir(candidate):
+            continue
+        seen.add(real)
+        dirs.append(login_dir_state(candidate, now_ms))
+    # 推荐顺序：可用的在前；同为可用时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；其余保持候选顺序
+    order = {id(entry): index for index, entry in enumerate(dirs)}
+    # 不可用的之间只按候选顺序（配置的 → Orca 的 profile → ~/.claude）
+    dirs.sort(key=lambda entry: (
+        0 if entry["usable"] else 1,
+        (0 if entry["expiresAt"] is None else 1) if entry["usable"] else 0,
+        -(entry["expiresAt"] or 0) if entry["usable"] else 0,
+        order[id(entry)],
+    ))
+    return {
+        "identity": cmd_whoami(args),
+        "home": home,
+        "claudePath": find_claude(home, configured_claude if configured_claude.startswith("/") else ""),
+        "python3": True,
+        "loginDirs": dirs,
+    }
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--run":
+        # 回合包装进程（start 派生的脱离终端的子进程）：不进 JSON 协议，退出码即结果
+        if len(sys.argv) != 4:
+            sys.exit(2)
+        sys.exit(cmd_run(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) != 2:
+        emit_fail("bad-invocation", "expected exactly one base64url argument")
+    harden_permissions(os.path.expanduser("~"))
+    try:
+        payload = sys.argv[1]
+        payload += "=" * (-len(payload) % 4)
+        request = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
+    except (ValueError, binascii.Error, UnicodeDecodeError, UnicodeEncodeError):
+        emit_fail("bad-invocation", "argument is not base64url JSON")
+    if not isinstance(request, dict):
+        emit_fail("bad-invocation", "request is not an object")
+    cmd = request.get("cmd")
+    args = request.get("args")
+    if not isinstance(args, dict):
+        args = {}
+    if cmd == "follow":
+        run_follow(args)  # 长驻、按事件行输出，自己 os._exit
+    commands = {
+        "whoami": cmd_whoami,
+        "list": cmd_list,
+        "workspace-add": cmd_workspace_add,
+        "workspace-remove": cmd_workspace_remove,
+        "dirs": cmd_dirs,
+        "probe": cmd_probe,
+        "start": cmd_start,
+        "stop": cmd_stop,
+        "tail": cmd_tail,
+        "transcript": cmd_transcript,
+    }
+    handler = commands.get(cmd)
+    if handler is None:
+        emit_fail("unknown-command", "unknown cmd: " + clean_str(cmd, 40))
+    try:
+        emit_ok(handler(args))
+    except HelperError as error:
+        emit_fail(error.code, error.message)
+    except Exception as error:  # 没想到的：别吐 traceback 给客户端，留一句人话
+        emit_fail("internal", type(error).__name__ + ": " + str(error)[:200])
+
+
+if __name__ == "__main__":
+    main()
+`;

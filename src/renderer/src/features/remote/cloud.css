@@ -1,0 +1,224 @@
+/*
+ * 设置 › 云电脑（CloudSettings.tsx）。卡片外壳、按钮、输入框沿用模型服务页（card-wall.css / providers-view.css），
+ * 这里只放云电脑卡自己的几样：状态角标、事实清单、连不上的说明与命令、就地展开的编辑区。
+ */
+.cloud-intro {
+  margin: 0 0 var(--space-2);
+}
+/* 云电脑卡不是整卡可点（卡上有编辑 / 移除两个动作）：不抬阴影、不变指针 */
+.cloud-card {
+  cursor: default;
+  grid-template-rows: auto auto 1fr auto;
+}
+.cloud-card:hover {
+  box-shadow: none;
+}
+.cloud-card[data-editing] {
+  border-color: var(--color-border-strong);
+}
+/* 状态角标：在线 = 成功色小字；连不上 / 要处理 = 警示与出错色；正在连 = 三级墨 + 转圈 */
+.cloud-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-success);
+  white-space: nowrap;
+}
+.cloud-badge[data-health="offline"] {
+  color: var(--color-danger);
+}
+.cloud-badge[data-health="attention"] {
+  color: var(--color-warning);
+}
+.cloud-badge[data-health="checking"] {
+  color: var(--color-text-tertiary);
+}
+/* 事实清单：左列名词（三级墨）、右列值，两列对齐 */
+.cloud-facts {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  align-content: start;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+.cloud-facts dt {
+  color: var(--color-text-tertiary);
+}
+.cloud-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cloud-facts dd[data-bad] {
+  color: var(--color-danger);
+}
+/* 带警示图标的那一行（登录过期）：图标挂在第一行行首，长句在图标右边折行 */
+.cloud-facts dd[data-bad]:has(> .orbita-icon) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.cloud-facts dd[data-bad] > .orbita-icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+}
+.cloud-mono {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+}
+.cloud-sub {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.cloud-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.cloud-confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-danger {
+  color: var(--color-danger);
+}
+/* 「添加云电脑」：同卡片墙的一格，虚线描边、内容居中，三级墨 */
+.pv-cards.large .cloud-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  border-style: dashed;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-base);
+}
+/* 连不上的说明：一行原因 + 下一步，no-key 时多一条可复制的命令 */
+.cloud-unreach {
+  display: grid;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-sm);
+}
+.cloud-unreach-why {
+  display: flex;
+  gap: var(--space-1-5);
+  margin: 0;
+  color: var(--color-danger);
+}
+.cloud-unreach-why > .orbita-icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+}
+.cloud-unreach-next {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+.cloud-cmd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+}
+.cloud-cmd code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+.cloud-detail-toggle {
+  justify-self: start;
+  margin-left: 0;
+  font-size: var(--font-size-sm);
+}
+.cloud-detail {
+  margin: 0;
+}
+/* 编辑区：就地展开在卡片墙下面，同卡片的外壳（面底 + 淡边 + 大圆角） */
+.cloud-editor {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 640px;
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
+}
+.cloud-editor-title {
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+}
+.cloud-field {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-field-row {
+  display: flex;
+  gap: var(--space-2);
+}
+.cloud-field-hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.cloud-field-hint[data-bad] {
+  color: var(--color-danger);
+}
+.cloud-test-ok {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-success);
+}
+.cloud-advanced summary {
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-advanced[open] summary {
+  margin-bottom: var(--space-2);
+}
+.cloud-radios {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.cloud-radios label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--color-text-primary);
+}
+.cloud-radios label[data-bad] .cloud-sub {
+  color: var(--color-danger);
+}
+.cloud-editor-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.cloud-me-input {
+  width: 240px;
+}

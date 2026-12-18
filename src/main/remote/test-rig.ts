@@ -1,0 +1,157 @@
+/**
+ * 第二层写路径的测试底座：一个「本地 shell 执行器」忠实扮演 ssh + 远端 shell——
+ * helper-client 拼出来的远端命令串原样交给 `sh -c`，HOME 指向临时目录。
+ * 上传助手、$HOME 展开、quoting、脱离进程存活，走的全是生产同一条路（只是没有网络）。
+ */
+import { spawn } from "node:child_process";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnLineStream, type SshExecRequest, type SshExecResult, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
+
+export interface TestRig {
+  home: string;
+  root: string;
+  fakeBin: string;
+  exec: SshExecutor;
+  /**
+   * 流式执行器：远端命令串原样交给 `sh -c`，分行与 kill 走生产同一份 spawnLineStream。
+   * kill 等于「ssh 断了」：stdin 关、sh 被杀，远端（这里是 sh 的子进程 python）只能靠 stdin EOF /
+   * stdout EPIPE 自己发现——与真 sshd 关通道时远端进程看到的一样。命令后缀 `; exit $?` 让 sh 不把
+   * 最后一条命令 exec 掉（不然 kill sh 等于直接给 python 发信号，测不到断线发现的那条路）
+   */
+  stream: SshStreamer;
+  /** 执行器被调了几次（校验失败的入参不该产生任何调用） */
+  calls: () => number;
+  cleanup: () => Promise<void>;
+}
+
+export async function makeTestRig(extraEnv: Record<string, string> = {}): Promise<TestRig> {
+  const root = await mkdtemp(join(tmpdir(), "orbita-turns-test-"));
+  const home = join(root, "home");
+  const fakeBin = join(root, "bin");
+  await mkdir(home, { recursive: true });
+  await mkdir(fakeBin, { recursive: true });
+  let calls = 0;
+  const env = { PATH: `${fakeBin}:/usr/bin:/bin:/opt/homebrew/bin`, HOME: home, ...extraEnv };
+  const stream: SshStreamer = (request) => spawnLineStream("sh", ["-c", `${request.command}; exit $?`], { env }, request);
+  const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+    calls += 1;
+    return new Promise((resolve, reject) => {
+      const child = spawn("sh", ["-c", request.command], { env });
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      const watchdog = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, request.timeoutMs);
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", (error) => {
+        clearTimeout(watchdog);
+        resolve({ code: null, stdout, stderr, timedOut, spawnError: error.message });
+      });
+      child.on("close", (code) => {
+        clearTimeout(watchdog);
+        resolve({ code, stdout, stderr, timedOut, spawnError: null });
+      });
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(request.stdin ?? "");
+    });
+  };
+  return {
+    home,
+    root,
+    fakeBin,
+    exec,
+    stream,
+    calls: () => calls,
+    cleanup: () => rm(root, { recursive: true, force: true }),
+  };
+}
+
+/**
+ * 假 claude：记下 argv / CLAUDE_CONFIG_DIR / cwd / stdin 的提示词，吐两行 stream-json，
+ * 睡 FAKE_CLAUDE_SLEEP 秒（给 stop 一个靶子），再吐 result 行收尾。
+ */
+export async function installFakeClaude(rig: TestRig, recordPath: string): Promise<string> {
+  const claudePath = join(rig.fakeBin, "claude");
+  await writeFile(
+    claudePath,
+    [
+      "#!/bin/sh",
+      "{",
+      '  printf "argv:"',
+      '  printf " %s" "$@"',
+      '  printf "\\nCLAUDE_CONFIG_DIR=%s\\nPWD=%s\\n" "$CLAUDE_CONFIG_DIR" "$(pwd)"',
+      `} > "${recordPath}"`,
+      `cat > "${recordPath}.stdin"`,
+      'echo \'{"type":"system","subtype":"init"}\'',
+      'echo \'{"type":"assistant","message":{"content":[{"type":"text","text":"假回复"}]}}\'',
+      'sleep "${FAKE_CLAUDE_SLEEP:-3}"',
+      'echo \'{"type":"result","subtype":"success"}\'',
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await chmod(claudePath, 0o755);
+  return claudePath;
+}
+
+export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function waitFor(condition: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    await sleep(60);
+  }
+  throw new Error(`timed out waiting for: ${what}`);
+}
+
+/**
+ * 会吐逐字增量的假 claude（python3）：按 `$HOME/fake-plan.json` 的步骤走，步骤是
+ * `{"out": <对象>}`（写一行到 stdout，即回合的 ndjson）、`{"session": <对象>}`（往会话文件追加一行，
+ * 扮演 Claude Code 落盘；自动补 cwd 与 sessionId）、`{"sleep": 秒}`。会话 id 取自 argv 的
+ * --session-id / --resume，会话文件写在 $HOME/.claude/projects/-proj/<id>.jsonl。
+ * 同时把 argv 记到 recordPath（断言 --include-partial-messages 用）。
+ */
+export async function installStreamingFakeClaude(rig: TestRig, recordPath: string): Promise<string> {
+  const claudePath = join(rig.fakeBin, "claude");
+  await writeFile(
+    claudePath,
+    [
+      "#!/usr/bin/env python3",
+      "import json, os, sys, time",
+      `open(${JSON.stringify(recordPath)}, "w").write("argv: " + " ".join(sys.argv[1:]) + "\\n")`,
+      "sys.stdin.read()",
+      "argv = sys.argv[1:]",
+      "sid = None",
+      "for flag in ('--session-id', '--resume'):",
+      "    if flag in argv:",
+      "        sid = argv[argv.index(flag) + 1]",
+      "home = os.environ['HOME']",
+      "sdir = os.path.join(home, '.claude', 'projects', '-proj')",
+      "os.makedirs(sdir, exist_ok=True)",
+      "spath = os.path.join(sdir, sid + '.jsonl')",
+      "plan = json.load(open(os.path.join(home, 'fake-plan.json')))",
+      "for step in plan:",
+      "    if 'sleep' in step:",
+      "        time.sleep(step['sleep'])",
+      "    elif 'out' in step:",
+      "        sys.stdout.write(json.dumps(step['out']) + '\\n')",
+      "        sys.stdout.flush()",
+      "    elif 'session' in step:",
+      "        row = dict(step['session'])",
+      "        row.setdefault('cwd', os.path.realpath(os.getcwd()))",
+      "        row.setdefault('sessionId', sid)",
+      "        with open(spath, 'a') as handle:",
+      "            handle.write(json.dumps(row) + '\\n')",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  await chmod(claudePath, 0o755);
+  return claudePath;
+}
