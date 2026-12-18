@@ -30,7 +30,8 @@ import { childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
-import type { CloudComputer, CloudListDirsResult } from "@shared/remote-setup";
+import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
+import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
@@ -254,6 +255,20 @@ export function Sidebar(props: {
    * 不能让一节「共享工作区」在他们的侧栏里闪一下。
    */
   const [remoteSlow, setRemoteSlow] = useState(false);
+  /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键按它画 */
+  const [cloudLinks, setCloudLinks] = useState<CloudLinkView[]>([]);
+  useEffect(() => {
+    let live = true;
+    const unsubscribe = api.remoteSetup.onLinks((views) => setCloudLinks(views));
+    void api.remoteSetup
+      .links()
+      .then((views) => live && setCloudLinks(views))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, []);
   useEffect(() => {
     const timer = setTimeout(() => setRemoteSlow(true), 400);
     // 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；第一份快照（含 null）结束「读取中」
@@ -958,6 +973,17 @@ export function Sidebar(props: {
                       onRowClick={clickRow}
                       moveIdsFor={moveIdsFor}
                       onMove={moveBatch}
+                      shared={cloudLinks.some((link) => link.localWorkspaceId === workspace.id)}
+                      share={
+                        remote === "loading" || remote === null ? null : (
+                          <WorkspaceShare
+                            localWorkspaceId={workspace.id}
+                            remote={remote}
+                            link={cloudLinks.find((link) => link.localWorkspaceId === workspace.id)}
+                            onOpenCloudSettings={props.onOpenCloudSettings}
+                          />
+                        )
+                      }
                     />
                   ))
                 ) : null}
@@ -1105,6 +1131,10 @@ function WorkspaceGroup(props: {
   onRowClick: (id: string, event: React.MouseEvent) => void;
   moveIdsFor: (id: string) => readonly string[];
   onMove: (ids: readonly string[], target: string | null) => void;
+  /** 共享到云电脑的键（WorkspaceShare）；没开云电脑功能时是 null */
+  share: React.ReactNode;
+  /** 正共享着：共享键常显（不藏进悬停簇），删除的二次确认说明会停止共享并删云端副本 */
+  shared: boolean;
 }) {
   const t = useT();
   const [armed, setArmed] = useState(false);
@@ -1239,7 +1269,9 @@ function WorkspaceGroup(props: {
               {t.sidebar.checkDone}
             </button>
           )}
+          {props.shared && props.share}
           <span className="ws-head-acts" data-armed={armed || undefined} data-designing={props.designing || undefined}>
+            {!props.shared && props.share}
             <IconButton
               label={props.designing ? t.galaxyDesigner.diyOpen : t.galaxyDesigner.diy}
               title={props.designing ? t.galaxyDesigner.diyOpen : t.galaxyDesigner.diy}
@@ -1273,7 +1305,7 @@ function WorkspaceGroup(props: {
             </IconButton>
             <IconButton
               label={armed ? t.sidebar.removeArmed : t.sidebar.remove}
-              title={armed ? t.sidebar.removeArmedTip : t.sidebar.removeTip}
+              title={armed ? (props.shared ? t.share.removeArmedTip : t.sidebar.removeArmedTip) : t.sidebar.removeTip}
               size={20}
               onClick={() => (armed ? props.onRemove() : setArmed(true))}
               style={{
