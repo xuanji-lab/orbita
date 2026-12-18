@@ -302,7 +302,7 @@ describe("官方单价", () => {
       else if (knownModelParams(id).officialCost !== undefined) assert.ok(rates !== null && rates.input > 0, id);
     }
     // 这次补的：以前只靠联网缓存（claude 5.5、glm-5.3-flash）或哪里都没有（其余）
-    for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "glm-5.3-flash", "step-5-preview-free", "mimo-v2.6-pro", "hy4-preview"]) {
+    for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "glm-5.3-flash", "step-5", "step-5-preview-free", "mimo-v2.6-pro", "hy4-preview"]) {
       assert.ok(officialRates([], id, {}, undefined) !== null, id);
     }
   });

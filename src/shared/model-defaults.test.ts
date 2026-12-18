@@ -134,6 +134,15 @@ describe("resolveModelDefaults —— 白名单 > 目录 > 兜底", () => {
     assert.equal(defaults.source, "known");
   });
 
+  test("step-5 目录未收录：界面基线直接拿到 1M / 64k、收图且能思考", () => {
+    const defaults = resolveModelDefaults([], "step-5", { api: "openai-completions" });
+    assert.equal(defaults.contextWindow, 1_000_000);
+    assert.equal(defaults.maxTokens, 65_536);
+    assert.deepEqual(defaults.input, ["text", "image"]);
+    assert.equal(defaults.reasoning, true);
+    assert.equal(defaults.source, "known");
+  });
+
   test("reasoning 同一条链：白名单补丁 > 目录条目 > 兜底 false（不确定就不发）", () => {
     // 白名单：glm-5.3-flash 在目录里查不到，reasoning: true 是唯一来源
     assert.equal(resolveModelDefaults(CATALOG, "glm-5.3-flash", { api: "anthropic-messages" }).reasoning, true);
