@@ -38,7 +38,7 @@ import {
   type OfficeStatus,
   type OfficeUnavailableReason,
 } from "../../shared/office.ts";
-import { fillMissingFormulaCaches, formulaCellKey, isNumericValue } from "./xlsx-cache.ts";
+import { fillMissingFormulaCaches, formulaCellKey, isNumericValue, type FormulaCacheEngine } from "./xlsx-cache.ts";
 import type { XlsxWriteResult } from "../../shared/xlsx.ts";
 import {
   getOfficeText,
@@ -82,6 +82,8 @@ export interface OfficeServiceDeps {
   /** 测试注入：换掉真 spawn / 时间 */
   run?: OfficeRunner;
   now?: () => number;
+  /** 测试注入：公式缓存引擎（生产走 formula-cache worker） */
+  formulaCache?: FormulaCacheEngine;
 }
 
 /**
@@ -313,18 +315,29 @@ export class OfficeService {
   private async fillFormulaCaches(bin: string, file: string): Promise<void> {
     if (officeFormatOf(file) !== "xlsx") return;
     try {
-      await fillMissingFormulaCaches(file, async (cells) => {
-        const items = cells.map(({ sheet, cell }) => ({ command: "get", path: `/${sheet}/${cell}` }));
-        const run = await runOfficeBatch(bin, file, items, this.runner, { bestEffort: true });
-        const report = parseOfficeBatchReport(run.stdout);
-        const values = new Map<string, string>();
-        cells.forEach(({ sheet, cell }, index) => {
-          const result = report.results.find((entry) => entry.index === index);
-          const text = result?.success === true ? (result.text ?? "").trim() : "";
-          if (text !== "" && isNumericValue(text)) values.set(formulaCellKey(sheet, cell), text);
-        });
-        return values;
-      });
+      const result = await fillMissingFormulaCaches(
+        file,
+        async (cells) => {
+          const items = cells.map(({ sheet, cell }) => ({ command: "get", path: `/${sheet}/${cell}` }));
+          const run = await runOfficeBatch(bin, file, items, this.runner, { bestEffort: true });
+          const report = parseOfficeBatchReport(run.stdout);
+          const values = new Map<string, string>();
+          cells.forEach(({ sheet, cell }, index) => {
+            const item = report.results.find((entry) => entry.index === index);
+            const text = item?.success === true ? (item.text ?? "").trim() : "";
+            if (text !== "" && isNumericValue(text)) values.set(formulaCellKey(sheet, cell), text);
+          });
+          return values;
+        },
+        this.deps.formulaCache === undefined ? {} : { engine: this.deps.formulaCache },
+      );
+      // 公式缓存是可选项：失败只记一行日志，不影响这次编辑（网格对缺缓存有 `—` 占位兜底）。
+      // ZIP 预算拒绝是安全事件，单独留一行。
+      if (result.kind === "failed") {
+        console.error(`[office] formula cache fill failed: ${result.reason ?? "unknown"}`);
+      } else if (result.kind === "skipped" && (result.reason ?? "").startsWith("zip-")) {
+        console.warn(`[office] formula cache skipped: ${result.reason ?? "unknown"}`);
+      }
     } catch (cause) {
       console.error(`[office] formula cache fill failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

@@ -77,6 +77,12 @@ export default defineConfig({
            */
           "xlsx-worker": resolve(__dirname, "src/main/xlsx/worker.ts"),
           /**
+           * 批写后补公式缓存的线程入口（`new Worker(join(__dirname,
+           * "cache-worker.js"))`，见 src/main/xlsx/cache-service.ts）。解压 / 扫 XML /
+           * 重打包都在这里做，主进程不解压不重打包 50 MB 的工作簿（P0-1 / P0-2）。
+           */
+          "cache-worker": resolve(__dirname, "src/main/xlsx/cache-worker.ts"),
+          /**
            * `.pptx` 解析的 worker 线程入口（`new Worker(join(__dirname,
            * "pptx-worker.js"))`，见 src/main/pptx/service.ts）。解析成本由文件内容
            * 决定（评审构造包 0.9 MB 能解出 600 MB+ 的 XML），留在主进程就是窗口假死 /

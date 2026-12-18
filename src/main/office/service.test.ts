@@ -15,6 +15,13 @@ import type { OfficeRunResult } from "./cli.ts";
 import type { OfficeRunner } from "./cli.ts";
 import { officeChangesFromCellEdits } from "../../shared/office.ts";
 import { OfficeService } from "./service.ts";
+import type { FormulaCacheEngine } from "./xlsx-cache.ts";
+
+/** 这些用例不验公式缓存：统一给一个「没有缺失」的引擎，别在单测里起线程 */
+const emptyFormulaCache: FormulaCacheEngine = {
+  scan: async () => ({ kind: "none" }),
+  apply: async () => ({ kind: "none", missing: 0 }),
+};
 
 let dir = "";
 let bin = "";
@@ -97,6 +104,7 @@ function service(run: OfficeRunner, configured?: string): OfficeService {
     backupDir: async () => join(dir, "backups"),
     run,
     now: () => 1_700_000_000_000,
+    formulaCache: emptyFormulaCache,
   });
 }
 
@@ -192,6 +200,7 @@ describe("edit → 清单 → 回退", () => {
       run,
       now: () => 1,
       notify: (path) => notices.push(path),
+      formulaCache: emptyFormulaCache,
     });
     await withNotify.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
     assert.match(await readFile(file, "utf8"), /^AFTER:/);
@@ -356,6 +365,7 @@ describe("edit → 清单 → 回退", () => {
       backupDir: async () => join(dir, "backups"),
       run: slow,
       now: () => 1,
+      formulaCache: emptyFormulaCache,
     });
     await Promise.all([
       queued.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]),
@@ -363,5 +373,31 @@ describe("edit → 清单 → 回退", () => {
     ]);
     assert.deepEqual(order, ["start", "end", "start", "end"]);
     assert.equal((await queued.changesOf("s1", file)).items.length, 2);
+  });
+});
+
+describe("公式缓存接线", () => {
+  test("写批次成功后调用公式缓存引擎；引擎崩溃 / 超时不影响这次编辑成功", async () => {
+    const { run } = fakeRunner();
+    const scanned: string[] = [];
+    const crashing: FormulaCacheEngine = {
+      scan: async (path) => {
+        scanned.push(path);
+        throw new Error("formula cache worker crashed");
+      },
+      apply: async () => ({ kind: "skipped", reason: "unreachable" }),
+    };
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async () => join(dir, "backups"),
+      run,
+      now: () => 1,
+      formulaCache: crashing,
+    });
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.ok(outcome.ok && outcome.kind === "edit");
+    assert.deepEqual(scanned, [file], "编辑落盘后应扫一次公式缓存");
+    assert.match(await readFile(file, "utf8"), /^AFTER:/);
   });
 });
