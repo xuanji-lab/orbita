@@ -35,6 +35,7 @@ import {
 } from "./appsandbox-client.ts";
 import { hostReserveBytes, readHostMemory, type HostMemory } from "./sandbox-admission.ts";
 import {
+  readLocalBridgeVersion,
   readWindowsVmManifest,
   windowsVmPaths,
   type WindowsVmManifest,
@@ -90,24 +91,10 @@ function sha256File(file: string): string | null {
   }
 }
 
-/** 本地桥版本：优先注入值；否则旁注文件；再否则从旁边源码（开发树）读版本常量 */
+/** 本地桥版本：优先注入值；否则走 config 的共享读法（旁注文件 / 旁边源码） */
 function readBridgeLocalVersion(deps: WindowsVmProbeDeps, paths: WindowsVmPaths): string | null {
   if (deps.bridgeLocalVersion !== undefined) return deps.bridgeLocalVersion;
-  try {
-    const text = fs.readFileSync(paths.bridgeVersionFile, "utf8").trim();
-    if (text !== "") return text;
-  } catch {
-    // 没有旁注文件，继续看源码（仅开发树）
-  }
-  try {
-    const programCs = path.resolve(path.dirname(paths.bridgeExe), "..", "Program.cs");
-    const source = fs.readFileSync(programCs, "utf8");
-    const match = /private\s+const\s+string\s+Version\s*=\s*"([^"]+)"/.exec(source);
-    if (match !== null && match[1] !== undefined && match[1] !== "") return match[1];
-  } catch {
-    // 打包版没有源码
-  }
-  return null;
+  return readLocalBridgeVersion(paths);
 }
 
 function pushClientError(

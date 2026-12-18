@@ -8,7 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const outDir = path.join(scriptDir, "bin");
+// 产物目录默认 guest-bridge/bin；测试/并行构建可用 ORBITA_GUEST_BRIDGE_OUT_DIR 指向独立临时目录
+// （不和正在运行的旧 exe 抢同一个文件，也不改生产 bridge 语义）。
+const outOverride = (process.env.ORBITA_GUEST_BRIDGE_OUT_DIR ?? "").trim();
+const outDir = outOverride !== "" ? path.resolve(outOverride) : path.join(scriptDir, "bin");
 const outFile = path.join(outDir, "orbita-guest-bridge.exe");
 
 function findCsc() {
@@ -45,13 +48,18 @@ if (!csc) {
 
 fs.mkdirSync(outDir, { recursive: true });
 
+// 先编译到本进程独占的临时产物，再原子替换最终 exe：多个 build / test 并发跑时
+// csc 不会互相抢同一个输出文件（Windows 上会被报「exe 被占用」）。临时文件不论成败都清掉。
+const buildTag = `${process.pid}-${Date.now().toString(36)}-${process.hrtime.bigint().toString(36)}`;
+const tmpFile = path.join(outDir, `orbita-guest-bridge.${buildTag}.tmp.exe`);
+
 const args = [
   "/nologo",
   "/target:exe",
   "/platform:anycpu",
   "/optimize+",
   "/codepage:65001", // 源码为 UTF-8（含中文注释），显式声明避免按系统 ANSI 码页误读
-  `/out:${outFile}`,
+  `/out:${tmpFile}`,
   "/r:System.dll",
   "/r:System.Core.dll",
   "/r:System.Drawing.dll",
@@ -85,13 +93,45 @@ const args = [
 console.log(`[build] csc: ${csc}`);
 const result = spawnSync(csc, args, { stdio: "inherit" });
 if (result.error) {
+  try { fs.rmSync(tmpFile, { force: true }); } catch { /* 临时文件本来就没写成 */ }
   console.error(`[build] 启动 csc 失败：${result.error.message}`);
   process.exit(1);
 }
 if (result.status !== 0) {
+  try { fs.rmSync(tmpFile, { force: true }); } catch { /* 临时文件本来就没写成 */ }
   console.error(`[build] 编译失败，退出码 ${result.status}`);
   process.exit(result.status ?? 1);
 }
+
+// 替换最终 exe：并发编译 / 别的测试短暂占用最终路径时，有界重试（临时输出互不冲突）。
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let replaced = false;
+let lastError = null;
+for (let attempt = 0; attempt < 20; attempt += 1) {
+  try {
+    fs.renameSync(tmpFile, outFile);
+    replaced = true;
+    break;
+  } catch (cause) {
+    lastError = cause;
+    // 最终产物已存在且与本次编译逐字节一致：无需替换（另一个并发 build 刚写好同内容）
+    try {
+      if (Buffer.compare(fs.readFileSync(tmpFile), fs.readFileSync(outFile)) === 0) {
+        replaced = true;
+        break;
+      }
+    } catch {
+      // 最终文件还在被写/不存在：继续重试
+    }
+    if (attempt + 1 < 20) sleepMs(150);
+  }
+}
+if (!replaced) {
+  try { fs.rmSync(tmpFile, { force: true }); } catch { /* 清理失败不掩盖根因 */ }
+  console.error(`[build] 替换 ${outFile} 失败：${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  process.exit(1);
+}
+try { fs.rmSync(tmpFile, { force: true }); } catch { /* 已改名则不存在 */ }
 console.log(`[build] 已生成 ${outFile}`);
 
 // 版本旁注文件：打包版（resources/guest-bridge 只有产物，没有 Program.cs）靠它做 bridge 版本比对。

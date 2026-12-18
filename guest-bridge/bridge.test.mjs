@@ -15,7 +15,7 @@
 // 第一个探针用的是「就算 dryRun 被忽略也没有任何副作用」的空文本 type——
 // 探针回执不带 dryRun 就当场失败，后面一条都不发。
 
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -26,7 +26,18 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const buildScript = path.join(scriptDir, "build.mjs");
-const exePath = path.join(scriptDir, "bin", "orbita-guest-bridge.exe");
+// 测试编译到独立临时目录（不碰 guest-bridge/bin 的生产产物）：并行跑 build / 别的测试时
+// 不会因为共享 exe 被占用而 csc 失败，也不会被残留进程锁住。
+const testOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbita-bridge-test-bin-"));
+const exePath = path.join(testOutDir, "orbita-guest-bridge.exe");
+const versionPath = path.join(testOutDir, "orbita-guest-bridge.version");
+after(() => {
+  try {
+    fs.rmSync(testOutDir, { recursive: true, force: true });
+  } catch {
+    // 残留子进程仍占用临时 exe 时 Windows 删不掉：交给临时目录清理
+  }
+});
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isWindows = process.platform === "win32";
@@ -94,11 +105,13 @@ function killLeftoverWorkers(outDir) {
 }
 
 test("build.mjs 编译出 exe", { skip: !isWindows && "仅在 Windows 上运行" }, async () => {
-  const r = spawnSync(process.execPath, [buildScript], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [buildScript], {
+    encoding: "utf8",
+    env: { ...process.env, ORBITA_GUEST_BRIDGE_OUT_DIR: testOutDir },
+  });
   assert.equal(r.status, 0, `build.mjs 应成功退出\nstdout: ${r.stdout}\nstderr: ${r.stderr}`);
-  assert.ok(fs.existsSync(exePath), "bin/orbita-guest-bridge.exe 应生成");
-  const versionPath = path.join(scriptDir, "bin", "orbita-guest-bridge.version");
-  assert.ok(fs.existsSync(versionPath), "bin/orbita-guest-bridge.version 版本旁注应生成");
+  assert.ok(fs.existsSync(exePath), "orbita-guest-bridge.exe 应生成");
+  assert.ok(fs.existsSync(versionPath), "orbita-guest-bridge.version 版本旁注应生成");
   assert.equal(fs.readFileSync(versionPath, "utf8").trim(), "0.16.0");
 });
 

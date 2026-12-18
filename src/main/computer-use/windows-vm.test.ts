@@ -194,7 +194,7 @@ function makePaths(dir: string): WindowsVmPaths {
     JSON.stringify({
       schema: 1,
       name: "orbita-windows-ltsc2024",
-      appsandbox: { version: "0.1.15", apiVersion: "v1", exeSha256: "sha256:aa" },
+      appsandbox: { version: "0.1.15", apiVersion: "v1", exeSha256: `sha256:${"a".repeat(64)}` },
       template: {
         id: "template-0123456789abcdef",
         name: "orbita-windows-ltsc2024",
@@ -206,7 +206,7 @@ function makePaths(dir: string): WindowsVmPaths {
         sshEnabled: true,
         sshDeployKey: true,
       },
-      bridge: { version: "0.16.0", sha256: "sha256:bb" },
+      bridge: { version: "0.16.0", sha256: `sha256:${"b".repeat(64)}` },
       health: { status: "passed", checkedAt: "2026-12-16T00:00:00.000Z" },
     }),
   );

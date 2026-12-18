@@ -122,6 +122,8 @@ export interface WindowsVmManifestTemplate {
   testMode: boolean;
   sshEnabled: boolean;
   sshDeployKey: boolean;
+  /** 模板构建脚本记录的用户名（只记用户名，不记密码） */
+  adminUser?: string;
 }
 
 export interface WindowsVmManifestAppsandbox {
@@ -181,8 +183,8 @@ function booleanField(record: Record<string, unknown>, key: string): boolean | n
   return typeof value === "boolean" ? value : null;
 }
 
-/** 哈希统一带计划里的 `sha256:` 前缀（probe 与 manifest 才能直接比较） */
-const SHA256_FIELD = /^sha256:[0-9a-f]+$/;
+/** 哈希统一带计划里的 `sha256:` 前缀且是完整 sha256（probe 与 manifest 才能直接比较） */
+const SHA256_FIELD = /^sha256:[0-9a-f]{64}$/;
 /** bridge 版本号会拼进 guest 路径与 Startup 脚本名：只允许安全字符，禁止 .. */
 const BRIDGE_VERSION_FIELD = /^(?!.*\.\.)[0-9A-Za-z._-]{1,40}$/;
 
@@ -250,8 +252,10 @@ export function readWindowsVmManifest(file: string): WindowsVmManifestReadResult
   check("template.sshDeployKey", tplSshDeployKey !== null);
   const tplEdition = template === null ? { ok: true } : optionalStringField(template, "edition");
   const tplBuild = template === null ? { ok: true } : optionalStringField(template, "build");
+  const tplAdminUser = template === null ? { ok: true } : optionalStringField(template, "adminUser");
   check("template.edition", tplEdition.ok);
   check("template.build", tplBuild.ok);
+  check("template.adminUser", tplAdminUser.ok);
 
   let iso: WindowsVmManifestIso | undefined;
   const isoRaw = parsed["iso"];
@@ -283,7 +287,7 @@ export function readWindowsVmManifest(file: string): WindowsVmManifestReadResult
   const healthStatusOk = healthStatus === "passed" || healthStatus === "failed" || healthStatus === "unknown";
   check("health.status", healthStatusOk);
   const healthCheckedAt = health === null ? null : stringField(health, "checkedAt");
-  check("health.checkedAt", healthCheckedAt !== null);
+  check("health.checkedAt", healthCheckedAt !== null && !Number.isNaN(Date.parse(healthCheckedAt)));
   const healthDetailRaw = health === null ? undefined : health["detail"];
   const healthDetailOk =
     healthDetailRaw === undefined || (typeof healthDetailRaw === "string" && healthDetailRaw.trim() !== "");
@@ -310,6 +314,7 @@ export function readWindowsVmManifest(file: string): WindowsVmManifestReadResult
         guestOs: tplGuestOs as string,
         ...(tplEdition.value === undefined ? {} : { edition: tplEdition.value }),
         ...(tplBuild.value === undefined ? {} : { build: tplBuild.value }),
+        ...(tplAdminUser.value === undefined ? {} : { adminUser: tplAdminUser.value }),
         ramMb: tplRamMb as number,
         cpuCores: tplCpuCores as number,
         hddGb: tplHddGb as number,
@@ -326,4 +331,28 @@ export function readWindowsVmManifest(file: string): WindowsVmManifestReadResult
       },
     },
   };
+}
+
+/**
+ * 本地 guest bridge 版本：优先旁注文件；没有时从旁边源码（开发树）读版本常量。
+ * probe 与模板构建脚本共用这一份读法。
+ */
+export function readLocalBridgeVersion(
+  paths: Pick<WindowsVmPaths, "bridgeVersionFile" | "bridgeExe">,
+): string | null {
+  try {
+    const text = fs.readFileSync(paths.bridgeVersionFile, "utf8").trim();
+    if (text !== "") return text;
+  } catch {
+    // 没有旁注文件，继续看源码（仅开发树）
+  }
+  try {
+    const programCs = path.resolve(path.dirname(paths.bridgeExe), "..", "Program.cs");
+    const source = fs.readFileSync(programCs, "utf8");
+    const match = /private\s+const\s+string\s+Version\s*=\s*"([^"]+)"/.exec(source);
+    if (match !== null && match[1] !== undefined && match[1] !== "") return match[1];
+  } catch {
+    // 打包版没有源码
+  }
+  return null;
 }
