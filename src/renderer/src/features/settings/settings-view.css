@@ -869,6 +869,8 @@ a.exp-pr:hover {
 .cu-hint {
   grid-column: 1 / -1;
   margin: calc(-1 * var(--space-2)) 0 0;
+}
+
 /* 设置 › 实验功能底部：每个面板打开了几次（只读，一行可折行）。次数是机器事实，走等宽字；
    0 次的那几项退到三级灰——它们正是要考虑删的 */
 .panel-usage-line {
