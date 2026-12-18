@@ -240,3 +240,196 @@ describe("兼容与守卫", () => {
     assert.match(computerUseFailureMessage({ ok: false, error: "legacy error" }, "zh"), /legacy error/);
   });
 });
+
+// ── 全量 golden：每个 ComputerUseReceiptCode / 工具失败码都要有中英两份 ──────────
+
+import type { ComputerUseReceipt, ComputerUseReceiptCode } from "../shared/computer-use.ts";
+
+const RECEIPTS: Record<ComputerUseReceiptCode, ComputerUseReceipt> = {
+  "desktop-shot": { code: "desktop-shot", params: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440 } },
+  "window-shot": {
+    code: "window-shot",
+    params: { title: "Edge", hwnd: 4321, width: 800, height: 600, nativeWidth: 1600, nativeHeight: 1200, restored: false },
+  },
+  click: { code: "click", params: { button: "left", double: false, x: 10, y: 20, delivery: "unverifiable", noEvidence: false } },
+  typed: { code: "typed", params: { chars: 5, delivery: "unverifiable", noEvidence: false } },
+  key: { code: "key", params: { key: "enter", delivery: "unverifiable", noEvidence: false } },
+  scroll: { code: "scroll", params: { deltaY: 3, x: 10, y: 20, delivery: "unverifiable", noEvidence: false } },
+  "uia-list": {
+    code: "uia-list",
+    uiaList: {
+      hwnd: 4321,
+      window: { title: "Notepad", className: "Notepad" },
+      generation: 2,
+      mode: "full",
+      items: [],
+      removed: [],
+      unchanged: 0,
+      rectMoved: 0,
+      truncated: false,
+      passwordFields: 0,
+      editFields: 0,
+    },
+  },
+  "uia-act": {
+    code: "uia-act",
+    uiaAct: { hwnd: 4321, action: "invoke", usedPattern: "invoke", name: "OK", controlType: "button", autoSetFocus: true, elapsedMs: 7 },
+    params: { delivery: "confirmed", noEvidence: false },
+  },
+  "uia-find-missing": { code: "uia-find-missing", params: { property: "name", value: "Missing" } },
+  "uia-find-found": {
+    code: "uia-find-found",
+    params: { name: "Save", controlType: "button", property: "name", value: "Save", scrolled: true },
+  },
+  "uia-wait": {
+    code: "uia-wait",
+    params: { condition: "exists", matched: true, timedOut: false, polls: 3, elapsedMs: 120, state: "{\"exists\":true}" },
+  },
+  "uia-wm": {
+    code: "uia-wm",
+    uiaWm: { hwnd: 4321, action: "type", targetHwnd: 99, name: "Edit", controlType: "edit", posted: 5, expected: 5, verified: true, elapsedMs: 4 },
+    params: { delivery: "confirmed" },
+  },
+  "win-act": {
+    code: "win-act",
+    winAct: { action: "activate", hwnd: 4321, title: "Notepad", activated: true, newWindows: [], newWindowCount: 0 },
+  },
+  dialog: { code: "dialog", dialogReply: { action: "fill", dialogKind: "open", title: "Open", pathSet: true } },
+  clipboard: { code: "clipboard", clipboardReply: { action: "read", hasText: true, length: 5, text: "hello" } },
+  verify: {
+    code: "verify",
+    verification: { kind: "url-contains", matched: true, detail: "the URL contains the fragment" },
+  },
+  status: {
+    code: "status",
+    statusFacts: {
+      backend: "wsb",
+      state: "running",
+      running: true,
+      bridgeVersion: "0.18.0",
+      capabilities: null,
+      isolationTier: "l1",
+      idleStopInMs: 90000,
+      lease: null,
+      probeReady: true,
+    },
+  },
+  handoff: { code: "handoff", params: { decision: "done", seconds: 3, source: "answered" } },
+  "nav-opened": { code: "nav-opened", params: { url: "https://example.com/", title: "Example", ms: 120, warning: "" } },
+  observe: { code: "observe", params: { url: "https://example.com/", title: "Example", body: "hello", truncated: false }, elements: [] },
+  "page-click": {
+    code: "page-click",
+    params: { action: "left", tag: "button", label: "Go", selector: "#go", x: "10", y: "20", url: "https://example.com/" },
+  },
+  "page-type": { code: "page-type", params: { chars: 5, selector: "#q", clear: true, fieldChars: 5, expected: 5, submitted: false, outcome: "confirmed" } },
+  extract: { code: "extract", params: { body: "hello", total: 5, truncated: false, warning: "", noSelector: false } },
+  wait: { code: "wait", params: { selector: "#go", appeared: true, waited: "120 ms" } },
+  "page-shot": {
+    code: "page-shot",
+    params: { url: "https://example.com/", title: "Example", width: 1280, height: 720, nativeWidth: 1280, nativeHeight: 720 },
+  },
+  upload: { code: "upload", params: { fileName: "a.pdf", selector: "#file", guestFileName: "a.pdf" } },
+  download: { code: "download", params: { selector: "#x", hostDir: "C:\out" }, files: ["C:\out\a.txt"], quarantined: [] },
+  tabs: { code: "tabs", params: { op: "list", active: 0 }, tabs: [{ index: 0, url: "https://example.com/", title: "Example", active: true }] },
+  "page-key": { code: "page-key", params: { key: "enter", repeat: 1 } },
+  reload: { code: "reload", params: { ms: 120, warning: "" } },
+  "page-scroll": { code: "page-scroll", params: { deltaY: 3, where: "viewport" } },
+  select: { code: "select", params: { selector: "#c", value: "cn", label: "China" } },
+  "dialog-policy": { code: "dialog-policy", params: { auto: true } },
+  "dialog-none": { code: "dialog-none", params: { last: "", message: "", action: "" } },
+  "dialog-handled": { code: "dialog-handled", params: { type: "alert", message: "hi", action: "accept" } },
+  "pdf-done": { code: "pdf-done", params: { path: "C:\out\a.pdf", bytes: "2048 bytes" } },
+};
+
+describe("全量 golden：所有 receipt code 在中英两种界面下都成句", () => {
+  for (const code of Object.keys(RECEIPTS) as ComputerUseReceiptCode[]) {
+    test(`${code}: zh 非空、en 非空且无 CJK`, () => {
+      const outcome = ok(RECEIPTS[code]);
+      const zh = computerUseReceiptText(outcome, "zh");
+      const en = computerUseReceiptText(outcome, "en");
+      assert.ok(zh.trim() !== "", `${code} zh 是空串`);
+      assert.ok(en.trim() !== "", `${code} en 是空串`);
+      assert.doesNotMatch(en, CJK, `${code}: ${en}`);
+    });
+  }
+});
+
+type ToolFailureCode =
+  | "request-cancelled"
+  | "hold-expired"
+  | "safe-stop-blocked"
+  | "uia-focus-removed"
+  | "wrong-lane"
+  | "invalid-region"
+  | "mask-unavailable"
+  | "consent-denied"
+  | "consent-denied-unanswered"
+  | "consent-stopped"
+  | "consent-main-session-only"
+  | "consent-unattended"
+  | "lease-busy"
+  | "lease-queue-full"
+  | "lease-timeout"
+  | "lease-revoked"
+  | "guest-error"
+  | "internal-error"
+  | "pdf-missing"
+  | "download-quarantined"
+  | "start-failed"
+  | "screenshot-failed"
+  | "qemu-vm-files-missing"
+  | "qemu-no-free-ports";
+
+const TOOL_FAILURES: Record<ToolFailureCode, ComputerUseFailure> = {
+  "request-cancelled": { code: "request-cancelled" },
+  "hold-expired": { code: "hold-expired", params: { seconds: 15 } },
+  "safe-stop-blocked": { code: "safe-stop-blocked", params: { count: 3 } },
+  "uia-focus-removed": { code: "uia-focus-removed" },
+  "wrong-lane": { code: "wrong-lane", params: { action: "click", lane: "pixel" } },
+  "invalid-region": { code: "invalid-region" },
+  "mask-unavailable": { code: "mask-unavailable", params: { variant: "stale", ageSeconds: 90, ttlSeconds: 60 } },
+  "consent-denied": { code: "consent-denied" },
+  "consent-denied-unanswered": { code: "consent-denied-unanswered" },
+  "consent-stopped": { code: "consent-stopped" },
+  "consent-main-session-only": { code: "consent-main-session-only" },
+  "consent-unattended": { code: "consent-unattended" },
+  "lease-busy": { code: "lease-busy", params: { owner: "Session A" } },
+  "lease-queue-full": { code: "lease-queue-full", params: { owner: "Session A", limit: 8 } },
+  "lease-timeout": { code: "lease-timeout", params: { owner: "Session A", waitedMs: 30000 } },
+  "lease-revoked": { code: "lease-revoked", params: { reason: "app exiting" } },
+  "guest-error": { code: "guest-error", detail: "选择器「#x」没有匹配到元素" },
+  "internal-error": { code: "internal-error", detail: "boom" },
+  "pdf-missing": { code: "pdf-missing", params: { path: "C:\out" } },
+  "download-quarantined": { code: "download-quarantined", params: { selector: "#x", files: ["a.exe"], reasons: ["high-risk-type"] } },
+  "start-failed": { code: "start-failed", detail: "Windows sandbox launcher exited with code 5" },
+  "screenshot-failed": { code: "screenshot-failed", detail: "The handle is invalid." },
+  "qemu-vm-files-missing": { code: "qemu-vm-files-missing", params: { missing: ["C:\\p3\\desktop.qcow2"] } },
+  "qemu-no-free-ports": { code: "qemu-no-free-ports", params: { range: "6200..6400" } },
+};
+
+describe("全量 golden：所有工具失败码在中英两种界面下都成句", () => {
+  for (const code of Object.keys(TOOL_FAILURES) as ToolFailureCode[]) {
+    test(`${code}: zh 非空、en 非空且无 CJK`, () => {
+      const outcome = fail(TOOL_FAILURES[code]);
+      const zh = computerUseFailureMessage(outcome, "zh", { toolName: "sandbox-click" });
+      const en = computerUseFailureMessage(outcome, "en", { toolName: "sandbox-click" });
+      assert.ok(zh.trim() !== "", `${code} zh 是空串`);
+      assert.ok(en.trim() !== "", `${code} en 是空串`);
+      assert.doesNotMatch(en, CJK, `${code}: ${en}`);
+    });
+  }
+
+  test("结构化启动失败走 params 映射，细节不丢", () => {
+    const en = computerUseFailureMessage(fail(TOOL_FAILURES["qemu-vm-files-missing"]), "en");
+    assert.match(en, /desktop\.qcow2/, en);
+    const ports = computerUseFailureMessage(fail(TOOL_FAILURES["qemu-no-free-ports"]), "en");
+    assert.match(ports, /6200\.\.6400/, ports);
+  });
+
+  test("generic start-failed：ASCII raw detail 原样保留，中文 detail 在英文下安全翻译", () => {
+    const ascii = computerUseFailureMessage(fail(TOOL_FAILURES["start-failed"]), "en");
+    assert.equal(ascii, "Windows sandbox launcher exited with code 5");
+    const zhDetail = computerUseFailureMessage(fail({ code: "start-failed", detail: "VM 起不来" }), "en");
+    assert.doesNotMatch(zhDetail, CJK, zhDetail);
+  });
+});

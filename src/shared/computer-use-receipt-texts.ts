@@ -154,6 +154,49 @@ export interface ComputerUseReceiptTexts {
   rcptUiaActUnnamed: string;
   rcptUiaActFooter(hwnd: number): string;
   rcptUiaActAutoFocusDefault: string;
+  /** uia-find：虚拟列表里没有匹配项 / 找到了一项（回执不带 ref，要再列一次） */
+  rcptUiaFindMissing(property: string, value: string): string;
+  rcptUiaFindFound(name: string, controlType: string, property: string, value: string, scrolled: boolean): string;
+  /** uia-wait：命中 / 到点仍未命中（不是错误，state 是最后一次真实状态） */
+  rcptUiaWaitMatched(condition: string, polls: number, elapsedMs: number, state: string): string;
+  rcptUiaWaitTimedOut(condition: string, elapsedMs: number, polls: number, state: string): string;
+  /** uia-wm（PostMessage 车道）：输入的三支与点击的两支 */
+  rcptUiaWmTypedConfirmed(name: string, controlType: string, hwnd: number, posted: number, expected: number): string;
+  rcptUiaWmTypedUnverifiable(
+    name: string,
+    controlType: string,
+    hwnd: number,
+    posted: number,
+    expected: number,
+    readbackSource: string,
+  ): string;
+  rcptUiaWmClickedInvoke(name: string, controlType: string, hwnd: number, delivery: string): string;
+  rcptUiaWmClickedPosted(name: string, controlType: string, hwnd: number, delivered: boolean): string;
+  /** win-act：激活 / 关闭 / 最小化等，以及新窗口提示 */
+  rcptWinActivated(name: string): string;
+  rcptWinActivateRefused(name: string, frontHwnd: number): string;
+  rcptWinClosed(name: string): string;
+  rcptWinCloseRefused(name: string, note: string): string;
+  rcptWinActionApplied(action: string, name: string, applied: boolean, minimized: boolean): string;
+  rcptWinNewWindows(list: string, more: number): string;
+  /** 文件对话框：填路径 / 确认或取消的结果 */
+  /** 对话框种类标签（open / save / folder / unknown） */
+  rcptDialogKindLabel(kind: string): string;
+  rcptDialogFilled(kind: string, title: string, exact: boolean): string;
+  rcptDialogFillFooter: string;
+  rcptDialogConfirmResult(
+    action: string,
+    kind: string,
+    title: string,
+    closed: boolean,
+    cleaned: boolean,
+    strategy: string,
+    note: string,
+  ): string;
+  /** 剪贴板：写 / 空 / 读到的文本 */
+  rcptClipboardWrote(length: number): string;
+  rcptClipboardEmpty(note: string): string;
+  rcptClipboardTextRead(length: number, truncated: boolean, text: string): string;
 
   // ── 遮罩（shared/computer-use.ts 的 captureNote / shotgun 说明）─────
   rcptCaptureMasked(fields: number): string;
@@ -470,6 +513,55 @@ const ZH: ComputerUseReceiptTexts = {
     ` 要移动键盘焦点，用 computer_click 点目标。用 computer_screenshot（window ${hwnd}）看变了什么。`,
   rcptUiaActAutoFocusDefault:
     "这个系统上关不掉 AutoSetFocus，所以这次动作可能把窗口带到了前台。",
+  rcptUiaFindMissing: (property, value) =>
+    `uia-find：那个虚拟列表里没有 ${property}=${value} 的条目。换一个 property/value，或者滚动列表后重新 list。`,
+  rcptUiaFindFound: (name, controlType, property, value, scrolled) =>
+    `uia-find：找到「${name}」（${controlType}），${property}=${value}${scrolled ? "，已滚动到可见位置" : ""}。` +
+    "回执不带 ref——再跑一次 uia-list（或按 name 操作）才能动它。",
+  rcptUiaWaitMatched: (condition, polls, elapsedMs, state) =>
+    `uia-wait：${condition} 现在为真（${polls} 次检查，${elapsedMs}ms）。state=${state}`,
+  rcptUiaWaitTimedOut: (condition, elapsedMs, polls, state) =>
+    `uia-wait：${condition} 在 ${elapsedMs}ms 内没有变成真（${polls} 次检查）；这不是错误——最后一次真实状态是 ` +
+    `state=${state}。据此决定下一步（需要像素就截图），或者用更长的 timeoutMs 再等。`,
+  rcptUiaWmTypedConfirmed: (name, controlType, hwnd, posted, expected) =>
+    `uia-wm 已通过 PostMessage 向「${name}」（${controlType}，hwnd ${hwnd}）输入：${posted}/${expected} 个 WM_CHAR ` +
+    "已投递；读回一致。",
+  rcptUiaWmTypedUnverifiable: (name, controlType, hwnd, posted, expected, readbackSource) =>
+    `uia-wm 已通过 PostMessage 向「${name}」（${controlType}，hwnd ${hwnd}）输入：${posted}/${expected} 个 WM_CHAR ` +
+    `已投递，但效果无法验证（读回 ${readbackSource}）。用 uia-list 的 value= 核对这个字段（或截图）——` +
+    "PostMessage 不会报告应用有没有接受这段文本。",
+  rcptUiaWmClickedInvoke: (name, controlType, hwnd, delivery) =>
+    `uia-wm 已通过 UIA invoke 点击「${name}」（${controlType}，hwnd ${hwnd}）（已确认：${delivery}）。`,
+  rcptUiaWmClickedPosted: (name, controlType, hwnd, delivered) =>
+    `uia-wm 已向「${name}」（${controlType}，hwnd ${hwnd}）投递 WM_LBUTTONDOWN/UP` +
+    `（${delivered ? "消息已投递" : "未投递"}）；效果无法验证：不要假设点击生效——继续之前用 uia-list 或截图核对。`,
+  rcptWinActivated: (name) => `已激活 ${name}——它现在在前台。`,
+  rcptWinActivateRefused: (name, frontHwnd) =>
+    `没能把 ${name} 带到前台（当前前台 hwnd 是 ${frontHwnd}）。调用方没有最近一次输入时 Windows 会拒绝 ` +
+    "SetForegroundWindow；把这件事转告用户，不要循环重试。",
+  rcptWinClosed: (name) => `已关闭 ${name}。`,
+  rcptWinCloseRefused: (name, note) => `已向 ${name} 发送 WM_CLOSE，但它还开着（${note}）。`,
+  rcptWinActionApplied: (action, name, applied, minimized) =>
+    `${action} ${name}：${applied ? "已生效" : "窗口拒绝了这次操作"}${minimized ? "（它现在已最小化）" : ""}。`,
+  rcptWinNewWindows: (list, more) =>
+    `出现了新窗口：${list}${more > 0 ? `（还有 ${more} 个）` : ""}。动手之前用 win-list 或截图看看它们。`,
+  rcptDialogKindLabel: (kind) =>
+    kind === "open" ? "打开对话框" : kind === "save" ? "保存对话框" : kind === "folder" ? "文件夹对话框" : "文件对话框",
+  rcptDialogFilled: (kind, title, exact) =>
+    `已把路径填进 ${kind}「${title}」：` +
+    `${exact ? "文件名框里就是那个完整路径（读回一致）" : "输入框没有接受这段完整文本"}。`,
+  rcptDialogFillFooter: "接下来调用 dialog accept，然后用截图或列出目标文件夹来核对结果。",
+  rcptDialogConfirmResult: (action, kind, title, closed, cleaned, strategy, note) => {
+    const tail = (
+      `${closed ? "对话框已关闭" : cleaned ? "对话框没有关闭；已按取消/关闭做清理" : "对话框仍然开着"}` +
+      `${strategy === "" ? "" : `（${strategy}）`}。${note}`
+    ).trim();
+    return `${action === "accept" ? "已按确认按钮" : "已按取消"}（${kind}「${title}」）：${tail}`;
+  },
+  rcptClipboardWrote: (length) => `已向沙箱剪贴板写入 ${length} 个字符。`,
+  rcptClipboardEmpty: (note) => `沙箱剪贴板里没有文本。${note}`.trim(),
+  rcptClipboardTextRead: (length, truncated, text) =>
+    `沙箱剪贴板文本（${length} 个字符${truncated ? "，已截断" : ""}）：\n${text}`,
 
   rcptCaptureMasked: (fields) =>
     ` 这张图里有 ${fields} 个密码框被涂黑了——密码绝不能进你的上下文，黑块是故意的。不要去读它；需要密码就问用户。`,
@@ -769,6 +861,61 @@ const EN: ComputerUseReceiptTexts = {
     "to see what changed.",
   rcptUiaActAutoFocusDefault:
     "AutoSetFocus could not be turned off on this system, so this action may have brought the window to the foreground.",
+  rcptUiaFindMissing: (property, value) =>
+    `uia-find: no item with ${property}=${value} in that virtual list. Try another property/value, or scroll the list ` +
+    "and list again.",
+  rcptUiaFindFound: (name, controlType, property, value, scrolled) =>
+    `uia-find: found "${name}" (${controlType}) with ${property}=${value}${scrolled ? ", scrolled into view" : ""}. ` +
+    "The receipt carries no ref — run uia-list again (or act by name) to operate on it.",
+  rcptUiaWaitMatched: (condition, polls, elapsedMs, state) =>
+    `uia-wait: ${condition} is true now (checked ${polls}x in ${elapsedMs}ms). state=${state}`,
+  rcptUiaWaitTimedOut: (condition, elapsedMs, polls, state) =>
+    `uia-wait: ${condition} did NOT become true within ${elapsedMs}ms (${polls} checks); this is not an error — ` +
+    `the last real state is state=${state}. Decide from that state (take a screenshot if you need the pixels), ` +
+    "or wait with a longer timeoutMs.",
+  rcptUiaWmTypedConfirmed: (name, controlType, hwnd, posted, expected) =>
+    `uia-wm typed into "${name}" (${controlType}, hwnd ${hwnd}) via PostMessage: ${posted}/${expected} WM_CHAR ` +
+    "delivered; the read-back matched.",
+  rcptUiaWmTypedUnverifiable: (name, controlType, hwnd, posted, expected, readbackSource) =>
+    `uia-wm typed into "${name}" (${controlType}, hwnd ${hwnd}) via PostMessage: ${posted}/${expected} WM_CHAR ` +
+    `delivered, but the effect is unverifiable (read-back ${readbackSource}). Verify the field with uia-list ` +
+    "value= (or a screenshot) — PostMessage does not report whether the app accepted the text.",
+  rcptUiaWmClickedInvoke: (name, controlType, hwnd, delivery) =>
+    `uia-wm clicked "${name}" (${controlType}, hwnd ${hwnd}) via UIA invoke (confirmed: ${delivery}).`,
+  rcptUiaWmClickedPosted: (name, controlType, hwnd, delivered) =>
+    `uia-wm posted WM_LBUTTONDOWN/UP to "${name}" (${controlType}, hwnd ${hwnd}) ` +
+    `(${delivered ? "messages delivered" : "not delivered"}); the effect is unverifiable: do not assume the ` +
+    "click took effect — verify with uia-list or a screenshot before continuing.",
+  rcptWinActivated: (name) => `Activated ${name} — it is the foreground window now.`,
+  rcptWinActivateRefused: (name, frontHwnd) =>
+    `Could not bring ${name} to the foreground (front hwnd is ${frontHwnd}). Windows may refuse ` +
+    "SetForegroundWindow when the caller did not own the last input; tell the user instead of retrying in a loop.",
+  rcptWinClosed: (name) => `Closed ${name}.`,
+  rcptWinCloseRefused: (name, note) => `Sent WM_CLOSE to ${name} but it is still open (${note}).`,
+  rcptWinActionApplied: (action, name, applied, minimized) =>
+    `${action} ${name}: ${applied ? "applied" : "the window refused it"}` +
+    `${minimized ? " (it is minimized now)" : ""}.`,
+  rcptWinNewWindows: (list, more) =>
+    `New windows appeared: ${list}${more > 0 ? ` (+${more} more)` : ""}. Use win-list or a screenshot to see ` +
+    "them before acting.",
+  rcptDialogKindLabel: (kind) =>
+    kind === "open" ? "open dialog" : kind === "save" ? "save dialog" : kind === "folder" ? "folder dialog" : "file dialog",
+  rcptDialogFilled: (kind, title, exact) =>
+    `Filled the ${kind} "${title}" with the path: ` +
+    `${exact ? "the file-name box holds the exact path (read-back matched)" : "the box did not accept the exact text"}.`,
+  rcptDialogFillFooter:
+    "Call dialog accept next, then verify the result with a screenshot or by listing the target folder.",
+  rcptDialogConfirmResult: (action, kind, title, closed, cleaned, strategy, note) => {
+    const tail = (
+      `${closed ? "the dialog closed" : cleaned ? "the dialog did not close; it was cancelled/closed as cleanup" : "the dialog is still open"}` +
+      `${strategy === "" ? "" : ` (${strategy})`}. ${note}`
+    ).trim();
+    return `${action === "accept" ? "Pressed the confirm button on" : "Pressed cancel on"} the ${kind} "${title}": ${tail}`;
+  },
+  rcptClipboardWrote: (length) => `Wrote ${length} characters to the sandbox clipboard.`,
+  rcptClipboardEmpty: (note) => `The sandbox clipboard has no text. ${note}`.trim(),
+  rcptClipboardTextRead: (length, truncated, text) =>
+    `Sandbox clipboard text (${length} chars${truncated ? ", truncated" : ""}):\n${text}`,
 
   rcptCaptureMasked: (fields) =>
     ` ${fields} password ${fields === 1 ? "field" : "fields"} in this image ${fields === 1 ? "was" : "were"} ` +

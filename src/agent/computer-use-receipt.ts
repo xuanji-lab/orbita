@@ -34,7 +34,7 @@ import { computerUseUiTexts, type ComputerUseUiTexts } from "../shared/computer-
 import { computerUseClosureTexts } from "../shared/computer-use-closure-texts.ts";
 import { computerUseConsentTexts } from "../shared/computer-use.ts";
 import { computerUseFailureText } from "../shared/computer-use-failure-texts.ts";
-import { guestErrorText, guestNoteText } from "../shared/computer-use-bridge-error.ts";
+import { guestErrorText, guestNoteText, hasCjk } from "../shared/computer-use-bridge-error.ts";
 import { networkFailureError, type SandboxNetworkFacts } from "./computer-network.ts";
 
 export type ComputerUseUiLanguage = "zh" | "en";
@@ -186,8 +186,9 @@ function reasonText(reason: ComputerUseFailure, ui: ComputerUseUiTexts, language
     case "start-failed":
     case "qemu-start-failed":
     case "screenshot-failed":
-      // detail 是 OS / 启动器的原文：英文界面下仍要过桥错误映射，不能把中文原样漏出去
-      return reason.detail === undefined ? ui.startFailed : guestErrorText(reason.detail, language);
+      // detail 是 OS / 启动器的原文：ASCII 细节原样保留；只有中文才过桥错误映射（英文界面不漏 CJK）
+      if (reason.detail === undefined) return ui.startFailed;
+      return hasCjk(reason.detail) ? guestErrorText(reason.detail, language) : reason.detail;
     default:
       return computerUseFailureText(reason, ui);
   }
@@ -278,38 +279,39 @@ function renderReceipt(receipt: ComputerUseReceipt, ui: ComputerUseUiTexts, lang
         : uiaActText(receipt.uiaAct, deliveryOf(receipt), evidenceNone(receipt), ui);
     case "uia-find-missing": {
       const p = receipt.params ?? {};
-      return (
-        `uia-find: no item with ${str(p["property"])}=${JSON.stringify(str(p["value"]))} in that virtual list. ` +
-        `Try another property/value, or scroll the list and list again.`
-      );
+      return ui.rcptUiaFindMissing(str(p["property"]), JSON.stringify(str(p["value"])));
     }
     case "uia-find-found": {
       const p = receipt.params ?? {};
-      return (
-        `uia-find: found "${str(p["name"])}" (${str(p["controlType"]) || "?"}) with ${str(p["property"])}=` +
-        `${JSON.stringify(str(p["value"]))}${p["scrolled"] === true ? ", scrolled into view" : ""}. ` +
-        `The receipt carries no ref — run uia-list again (or act by name) to operate on it.`
+      return ui.rcptUiaFindFound(
+        str(p["name"]),
+        str(p["controlType"]) || "?",
+        str(p["property"]),
+        JSON.stringify(str(p["value"])),
+        p["scrolled"] === true,
       );
     }
     case "uia-wait": {
       const p = receipt.params ?? {};
-      return uiaWaitText({
-        condition: str(p["condition"]),
-        matched: p["matched"] === true,
-        timedOut: p["timedOut"] === true,
-        polls: num(p["polls"]),
-        elapsedMs: num(p["elapsedMs"]),
-        state: str(p["state"]),
-      });
+      return uiaWaitText(
+        {
+          condition: str(p["condition"]),
+          matched: p["matched"] === true,
+          polls: num(p["polls"]),
+          elapsedMs: num(p["elapsedMs"]),
+          state: str(p["state"]),
+        },
+        ui,
+      );
     }
     case "uia-wm":
-      return receipt.uiaWm === undefined ? "" : uiaWmText(receipt.uiaWm, deliveryOf(receipt));
+      return receipt.uiaWm === undefined ? "" : uiaWmText(receipt.uiaWm, deliveryOf(receipt), ui);
     case "win-act":
-      return receipt.winAct === undefined ? "" : winActText(receipt.winAct);
+      return receipt.winAct === undefined ? "" : winActText(receipt.winAct, ui);
     case "dialog":
-      return receipt.dialogReply === undefined ? "" : dialogText(receipt.dialogReply);
+      return receipt.dialogReply === undefined ? "" : dialogText(receipt.dialogReply, ui);
     case "clipboard":
-      return receipt.clipboardReply === undefined ? "" : clipboardText(receipt.clipboardReply);
+      return receipt.clipboardReply === undefined ? "" : clipboardText(receipt.clipboardReply, ui);
     case "verify":
       return receipt.verification === undefined ? "" : verificationText(receipt.verification, ui, language);
     case "status":
@@ -625,8 +627,8 @@ function uiaItemLine(item: ComputerUseUiaListReply["items"][number], ui: Compute
 function uiaDiffBody(reply: ComputerUseUiaListReply, ui: ComputerUseUiTexts): string {
   const lines = reply.items.map((item) => uiaItemLine(item, ui));
   for (const gone of reply.removed) {
-    const name = gone.name === "" ? "(unnamed)" : `"${gone.name}"`;
-    lines.push(`gone · ${gone.controlType} ${name} — no longer in this window (it has no ref any more)`);
+    const name = gone.name === "" ? ui.rcptUiaGoneUnnamed : `"${gone.name}"`;
+    lines.push(ui.rcptUiaGoneLine(gone.controlType, name));
   }
   return lines.join("\n");
 }
@@ -654,113 +656,93 @@ function uiaActText(
   return `${head}\n\n${ui.rcptUiaActWarningLabel}${warning}`;
 }
 
-function uiaWaitText(reply: {
-  condition: string;
-  matched: boolean;
-  timedOut: boolean;
-  polls: number;
-  elapsedMs: number;
-  state: string;
-}): string {
-  if (reply.matched) {
-    return `uia-wait: ${reply.condition} is true now (checked ${reply.polls}x in ${reply.elapsedMs}ms). state=${reply.state}`;
-  }
-  return (
-    `uia-wait: ${reply.condition} did NOT become true within ${reply.elapsedMs}ms ` +
-    `(${reply.polls} checks); this is not an error — the last real state is state=${reply.state}. ` +
-    `Decide from that state (take a screenshot if you need the pixels), or wait with a longer timeoutMs.`
-  );
+function uiaWaitText(
+  reply: { condition: string; matched: boolean; polls: number; elapsedMs: number; state: string },
+  ui: ComputerUseUiTexts,
+): string {
+  return reply.matched
+    ? ui.rcptUiaWaitMatched(reply.condition, reply.polls, reply.elapsedMs, reply.state)
+    : ui.rcptUiaWaitTimedOut(reply.condition, reply.elapsedMs, reply.polls, reply.state);
 }
 
-function uiaWmText(reply: ComputerUseUiaWmReply, delivery: ComputerUseDelivery | undefined): string {
+function uiaWmText(
+  reply: ComputerUseUiaWmReply,
+  delivery: ComputerUseDelivery | undefined,
+  ui: ComputerUseUiTexts,
+): string {
   if (reply.action === "type") {
     if (delivery === "confirmed" || reply.verified === true) {
-      return (
-        `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
-        `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered; the read-back matched.`
+      return ui.rcptUiaWmTypedConfirmed(
+        reply.name,
+        reply.controlType,
+        reply.targetHwnd,
+        reply.posted ?? 0,
+        reply.expected ?? 0,
       );
     }
-    return (
-      `uia-wm typed into "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via PostMessage: ` +
-      `${reply.posted ?? 0}/${reply.expected ?? 0} WM_CHAR delivered, but the effect is unverifiable` +
-      ` (read-back ${reply.readbackSource ?? "unavailable"}). ` +
-      `Verify the field with uia-list value= (or a screenshot) — PostMessage does not report whether the app accepted the text.`
+    return ui.rcptUiaWmTypedUnverifiable(
+      reply.name,
+      reply.controlType,
+      reply.targetHwnd,
+      reply.posted ?? 0,
+      reply.expected ?? 0,
+      reply.readbackSource ?? "none",
     );
   }
   if (reply.strategy === "uia-invoke" || reply.invoked === true) {
-    return (
-      `uia-wm clicked "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) via UIA invoke ` +
-      `(confirmed: ${delivery ?? "confirmed"}).`
-    );
+    return ui.rcptUiaWmClickedInvoke(reply.name, reply.controlType, reply.targetHwnd, delivery ?? "confirmed");
   }
-  return (
-    `uia-wm posted WM_LBUTTONDOWN/UP to "${reply.name}" (${reply.controlType}, hwnd ${reply.targetHwnd}) ` +
-    `(${reply.delivered === true ? "messages delivered" : "not delivered"}); the effect is unverifiable: ` +
-    `do not assume the click took effect — verify with uia-list or a screenshot before continuing.`
-  );
+  return ui.rcptUiaWmClickedPosted(reply.name, reply.controlType, reply.targetHwnd, reply.delivered === true);
 }
 
-function winActText(reply: ComputerUseWinActReply): string {
+function winActText(reply: ComputerUseWinActReply, ui: ComputerUseUiTexts): string {
   const name = reply.title === "" ? `hwnd ${reply.hwnd}` : `"${reply.title}"`;
   const lines: string[] = [];
   if (reply.action === "activate") {
     lines.push(
       reply.activated === true
-        ? `Activated ${name} — it is the foreground window now.`
-        : `Could not bring ${name} to the foreground (front hwnd is ${reply.frontHwnd ?? 0}). ` +
-          `Windows may refuse SetForegroundWindow when the caller did not own the last input; tell the user instead of retrying in a loop.`,
+        ? ui.rcptWinActivated(name)
+        : ui.rcptWinActivateRefused(name, reply.frontHwnd ?? 0),
     );
   } else if (reply.action === "close") {
     lines.push(
-      reply.closed === true
-        ? `Closed ${name}.`
-        : `Sent WM_CLOSE to ${name} but it is still open (${reply.note ?? "a save/confirm dialog may be waiting"}).`,
+      reply.closed === true ? ui.rcptWinClosed(name) : ui.rcptWinCloseRefused(name, reply.note ?? ""),
     );
   } else {
-    lines.push(
-      `${reply.action} ${name}: ${reply.applied === true ? "applied" : "the window refused it"}` +
-        `${reply.minimized === true ? " (it is minimized now)" : ""}.`,
-    );
+    lines.push(ui.rcptWinActionApplied(reply.action, name, reply.applied === true, reply.minimized === true));
   }
   if (reply.newWindowCount > 0) {
     lines.push(
-      `New windows appeared: ${reply.newWindows.slice(0, 5).map((title) => `"${title}"`).join(", ")}` +
-        `${reply.newWindowCount > 5 ? ` (+${reply.newWindowCount - 5} more)` : ""}. ` +
-        `Use win-list or a screenshot to see them before acting.`,
+      ui.rcptWinNewWindows(
+        reply.newWindows.slice(0, 5).map((title) => `"${title}"`).join(", "),
+        Math.max(0, reply.newWindowCount - 5),
+      ),
     );
   }
   if (reply.note !== undefined) lines.push(reply.note);
   return lines.join(" ");
 }
 
-function dialogText(reply: ComputerUseDialogReply): string {
-  const kind = reply.dialogKind === "unknown" ? "file dialog" : `${reply.dialogKind} dialog`;
+function dialogText(reply: ComputerUseDialogReply, ui: ComputerUseUiTexts): string {
+  const kind = ui.rcptDialogKindLabel(reply.dialogKind);
   if (reply.action === "fill") {
-    return (
-      `Filled the ${kind} "${reply.title}" with the path: ` +
-      `${reply.pathSet === true ? "the file-name box holds the exact path (read-back matched)" : "the box did not accept the exact text"}. ` +
-      `Call dialog accept next, then verify the result with a screenshot or by listing the target folder.`
-    );
+    return `${ui.rcptDialogFilled(kind, reply.title, reply.pathSet === true)} ${ui.rcptDialogFillFooter}`;
   }
-  const outcome =
-    reply.closed === true
-      ? "the dialog closed"
-      : reply.cleaned === true
-        ? "the dialog did not close; it was cancelled/closed as cleanup"
-        : "the dialog is still open";
-  return (
-    `${reply.action === "accept" ? "Pressed the confirm button on" : "Pressed cancel on"} the ${kind} "${reply.title}": ` +
-    `${outcome}${reply.strategy === undefined ? "" : ` (${reply.strategy})`}. ${reply.note ?? ""}`.trim()
+  return ui.rcptDialogConfirmResult(
+    reply.action,
+    kind,
+    reply.title,
+    reply.closed === true,
+    reply.cleaned === true,
+    reply.strategy ?? "",
+    reply.note ?? "",
   );
 }
 
-function clipboardText(reply: ComputerUseClipboardReply): string {
-  if (reply.action === "write") return `Wrote ${reply.length ?? 0} characters to the sandbox clipboard.`;
-  if (reply.hasText !== true) return `The sandbox clipboard has no text. ${reply.note ?? ""}`.trim();
-  return (
-    `Sandbox clipboard text (${reply.length ?? 0} chars${reply.truncated === true ? ", truncated" : ""}):\n` +
-    `${reply.text ?? ""}`
-  );
+function clipboardText(reply: ComputerUseClipboardReply, ui: ComputerUseUiTexts): string {
+  if (reply.action === "write") return ui.rcptClipboardWrote(reply.length ?? 0);
+  if (reply.hasText !== true) return ui.rcptClipboardEmpty(reply.note ?? "");
+  return ui.rcptClipboardTextRead(reply.length ?? 0, reply.truncated === true, reply.text ?? "");
 }
 
 function elementLine(element: { tag: string; role?: string; editable?: boolean; selector: string; text: string; x: number; y: number }, ui: ComputerUseUiTexts): string {
