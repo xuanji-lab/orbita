@@ -68,7 +68,9 @@ export async function moveSessions(
     cwd = deps.workspaces.defaultPath();
   } else {
     const target = (await deps.workspaces.list()).find((w) => w.id === workspaceId);
-    if (target === undefined) throw new Error(`工作区不存在：${workspaceId}`);
+    // 菜单里的条目可能刚被删掉（列表是上一次渲染的）：回原因码 + id，Sidebar / 芯片
+    // 按界面语言拼句子（这句以前是 throw，英文界面会原样露中文）。
+    if (target === undefined) return { moved: [], skipped: [], failure: { code: "workspace-missing", workspaceId } };
     cwd = target.path;
   }
 

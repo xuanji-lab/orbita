@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { getLatestCompactionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import { movePiBook, piBookContextRoles, revertPiBook, undoPiBook } from "./pi-book-edit.ts";
 
@@ -29,6 +29,11 @@ function assistant(text: string): AssistantMessage {
     usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
     stopReason: "stop",
   } as AssistantMessage;
+}
+
+/** 造一条被打断的空 assistant：用户发完消息又按了停止，pi 本子与我们都会落它。 */
+function aborted(): AssistantMessage {
+  return { ...assistant(""), content: [], stopReason: "aborted" };
 }
 
 /** 造一本「两轮完整对话」的本子（文件持久化，模拟真实跑过的会话）。 */
@@ -130,6 +135,126 @@ describe("revertPiBook", () => {
       const { manager } = await bookWithTwoRounds(dir);
       assert.throws(() => revertPiBook(manager, ["assistant", "user"], { targetMessageId: "u" }));
       // SessionManager 无 dispose（那是 AgentSession 的方法）；文件句柄按需打开即关
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("revertPiBook 与压缩界碑", () => {
+  /**
+   * 用户的真实场景（2026-12-13）：聊到很大 → 发消息前自动压缩 → 这条消息的回答被打断 →
+   * 回退到这条消息、改完重发。本子形状与真实会话文件逐条对应：
+   *   u1 a1 u2 a2 → compaction → u3 → a3(aborted)
+   */
+  async function compactedBook(dir: string): Promise<{
+    manager: SessionManager;
+    file: string;
+    summary: string;
+  }> {
+    const { manager, file } = await bookWithTwoRounds(dir);
+    const summary = "## Summary — the first round was folded into this summary";
+    // pi 的公开 API，真实压缩落的也是这一种条目：保留最近一轮（u2 / a2），更早的折进摘要
+    const kept = manager.getBranch().find((entry) => {
+      const message = entry.type === "message" ? (entry.message as UserMessage | undefined) : undefined;
+      return (
+        message?.role === "user" &&
+        Array.isArray(message.content) &&
+        message.content.some((block) => block.type === "text" && block.text.includes("second"))
+      );
+    });
+    if (kept === undefined) throw new Error("fixture: second user entry not found");
+    manager.appendCompaction(summary, kept.id, 1_000_189);
+    manager.appendMessage(user("third question"));
+    manager.appendMessage(aborted());
+    return { manager, file, summary };
+  }
+
+  test("回退到压缩之后的第一条消息：摘要还在上下文里，不退回压缩前的全量历史", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-book-"));
+    try {
+      const { manager, file, summary } = await compactedBook(dir);
+      // 压缩已生效：全量历史折成摘要，原文不在上下文里
+      const before = JSON.stringify(manager.buildSessionContext().messages);
+      assert.ok(before.includes(summary));
+      assert.ok(!before.includes("first question"));
+
+      // 主进程口径：目标是第三条 user，roles = 它之前的 user/assistant（compacted 记录不入序列）
+      revertPiBook(manager, ["user", "assistant", "user", "assistant"], { targetMessageId: "u3" });
+
+      // 重新 open：下一轮就是这么读本子的
+      const reopened = SessionManager.open(file, undefined, "/tmp/work");
+      const context = JSON.stringify(reopened.buildSessionContext().messages);
+      assert.ok(context.includes(summary), "压缩摘要必须留在上下文里");
+      assert.ok(!context.includes("first question"), "压缩前的历史不该回到上下文");
+      assert.ok(!context.includes("third question"), "被撤的消息不在上下文里");
+      // pi 判「要不要再压一次」看的就是这个（agent-session 的 _checkCompaction）：
+      // 叶子路径上找不到界碑，就按压缩前那次回答的用量重压
+      assert.notEqual(getLatestCompactionEntry(reopened.getBranch()), null);
+
+      // 改完重发：上下文 = 摘要 + 保留的最后一轮 + 新消息
+      reopened.appendMessage(user("third question, edited"));
+      assert.deepEqual(piBookContextRoles(reopened), ["user", "user", "assistant", "user"]);
+      assert.ok(JSON.stringify(reopened.buildSessionContext().messages).includes("third question, edited"));
+      // SessionManager 无 dispose；文件按需打开即关
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("回退到压缩之前的消息：界碑在被撤范围里，随被撤消息一起丢弃", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-book-"));
+    try {
+      const { manager, file, summary } = await compactedBook(dir);
+      // 目标是第二条 user（在 compaction 之前）：压缩把 u2 之前的历史折掉了，现在退回 u2 之前，
+      // 界碑不该留下——上下文还原成 u1 / a1
+      revertPiBook(manager, ["user", "assistant"], { targetMessageId: "u2" });
+      const reopened = SessionManager.open(file, undefined, "/tmp/work");
+      const context = JSON.stringify(reopened.buildSessionContext().messages);
+      assert.ok(!context.includes(summary));
+      assert.ok(context.includes("first question"));
+      assert.ok(!context.includes("second question"));
+      assert.equal(getLatestCompactionEntry(reopened.getBranch()), null);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("回退到撤销之后发的那条消息：撤销通知留在上下文里（模型仍知道那轮文件改动没了）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-book-"));
+    try {
+      //   u1 a1 → 撤销通知 → u2 a2，回退到第二条消息
+      const manager = SessionManager.create("/tmp/work", dir);
+      manager.appendMessage(user("first question"));
+      manager.appendMessage(assistant("first answer"));
+      undoPiBook(manager, "The user undid the agent's changes to: a.ts");
+      manager.appendMessage(user("second question"));
+      manager.appendMessage(assistant("second answer"));
+      revertPiBook(manager, ["user", "assistant"], { targetMessageId: "u2" });
+      const context = JSON.stringify(manager.buildSessionContext().messages);
+      assert.ok(context.includes("undid the agent's changes to: a.ts"));
+      assert.ok(!context.includes("second"));
+      // SessionManager 无 dispose；文件按需打开即关
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("带着界碑再回退一次：两本账仍对得上，摘要还在", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-book-"));
+    try {
+      const { manager, file, summary } = await compactedBook(dir);
+      revertPiBook(manager, ["user", "assistant", "user", "assistant"], { targetMessageId: "u3" });
+      manager.appendMessage(user("third question, edited"));
+      manager.appendMessage(assistant("third answer"));
+      // 再次回退到同一条消息：roles 不变（界碑与旧界碑桩不入序列）
+      revertPiBook(manager, ["user", "assistant", "user", "assistant"], { targetMessageId: "u3" });
+      const reopened = SessionManager.open(file, undefined, "/tmp/work");
+      const context = JSON.stringify(reopened.buildSessionContext().messages);
+      assert.ok(context.includes(summary));
+      assert.ok(!context.includes("third"));
+      assert.deepEqual(piBookContextRoles(reopened), ["user", "user", "assistant"]);
+      // SessionManager 无 dispose；文件按需打开即关
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

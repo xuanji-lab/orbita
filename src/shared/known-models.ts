@@ -95,6 +95,20 @@ const DEEPSEEK_FLASH: ModelParams = {
 };
 
 /**
+ * Step 5 正式版（2026-12-05 核对官方型号页与推理指南）：1M / 64k、收图，五档思考、
+ * 默认 medium，不能关。与 Preview 同价（platform.stepfun.ai 定价页，USD / 百万 token）：
+ * 未命中 1.00 / 命中 0.10 / 输出 2.70；缓存写入含在未命中价里。
+ */
+const STEP_5: ModelParams = {
+  contextWindow: 1_000_000,
+  maxTokens: 65_536,
+  reasoning: true,
+  thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+  defaultThinkingLevel: "medium",
+  officialCost: { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 },
+};
+
+/**
  * Step 5 Preview：阶跃官方的 `step-5-preview` 与 OpenCode Go 的免费档
  * `step-5-preview-free` 是同一个模型（后者的模型页写的也是「同一模型的限时免费」），
  * 口径一份。
@@ -245,28 +259,31 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
    * 快速适配通道（2026-10-10 按官方文档核对，源：platform.stepfun.com 的
    * guides/models/* 模型页、step-plan/integrations/reasoning-api 与
    * api-reference/chat/chat-completion-create）：
+   *   step-5                1M / 最大输出 64k（正式版，2026-12-05 补）
    *   step-5-preview        1M / 最大输出 64k（模型页的「规格速览」两行：
    *                          最大输入 1M、最大输出 64k——输入与输出共用 1M 窗口）
    *   step-3.7-flash        256K（198B MoE 旗舰多模态推理）
    *   step-3.5-flash        256K（196B MoE 旗舰语言推理）
    *   step-3.5-flash-2603   256K（3.5 的 Agent 优化变体，官方变体页写明
    *                          「基于 step-3.5-flash」，上下文随基型）
-   * 只有 5-preview 的模型页写了输出上限；3.7 / 3.5 三者的输出侧是「`max_tokens` 默认 INF，
+   * 只有 5 与 5-preview 的模型页写了输出上限；3.7 / 3.5 三者的输出侧是「`max_tokens` 默认 INF，
    * 由上下文封顶」——没有可写的数字，maxTokens 留空（落 8192 兜底，见 FALLBACK_MODEL）。
    * pi 目录收录 stepfun 之后本块整个可删（目录优先级本来就高于白名单）。
    *
-   * 思考档（同上）：5-preview 与 3.7-flash 支持 low / medium / high 三档（官方写明 medium
-   * 是「默认推荐」），3.5-flash-2603 只兼容 low / high；**四者都关不掉思考**（没有 off 档），
+   * 思考档（同上）：5 支持 low / medium / high / xhigh / max 五档，5-preview 与 3.7-flash
+   * 支持 low / medium / high 三档（官方写明 medium 是「默认推荐」），3.5-flash-2603 只兼容
+   * low / high；**五者都关不掉思考**（没有 off 档），
    * 所以补 reasoning: true——目录没有它们，不补就落兜底的 false，一档思考都不发。
    * 3.5-flash（基型）的默认档官方没写，不填，退 medium（在支持集内）；2603 的默认 high
    * 出自 StepFun 工程师的发布文，不是文档页，半官方。
    *
-   * 识图（官方模型页的「输入类型」逐字）：5-preview 是文本 / 图片 / 视频，3.7-flash 是
+   * 识图（官方模型页的「输入类型」逐字）：5 与 5-preview 是文本 / 图片 / 视频，3.7-flash 是
    * 图片 / 视频，**3.5-flash 与 2603 是纯文本**——后两者写 ["text"] 纠掉兜底的 image，
-   * 否则每一次附图都会被网关 400；前两者收图，不写（兜底就是 image）。
+   * 否则每一次附图都会被网关 400；前三者收图，不写（兜底就是 image）。
    *
    * （step-5-preview 与 input 字段由 @XIAOZF99 在 #180 补，移植到本表。）
    */
+  "step-5": STEP_5,
   "step-5-preview": STEP_5_PREVIEW,
   // 三条的单价同 STEP_5_PREVIEW 的出处（stepfun 英文定价页，2026-11-12）
   "step-3.7-flash": {
@@ -476,7 +493,7 @@ export const KNOWN_MODELS: Readonly<Record<string, ModelParams>> = {
  * `modelDisplayName`：声明里的名字 > 这里 > 目录名 > id。
  * **只写目录给不了、或目录写错的**：K3.1 目录还没收录；kimi-for-coding 在 Kimi Code 里早已
  * 原地升级成 K2.8 Preview，目录还叫它「Kimi K2.7 Code」/ 直接写 id；deepseek-flash 与
- * step-5-preview 是厂商官方 id，目录只收了网关的写法。
+ * step-5 / step-5-preview 是厂商官方 id，目录只收了网关的写法。
  */
 const MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "k3.1-pro": "Kimi K3.1 Pro",
@@ -486,6 +503,7 @@ const MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "kimi-for-coding": "Kimi K2.8 Preview",
   "kimi-for-coding-highspeed": "Kimi K2.7 Code HighSpeed",
   "deepseek-flash": "DeepSeek V4.1 Flash",
+  "step-5": "Step 5",
   "step-5-preview": "Step 5 Preview",
   // pi 0.84.3 快照与 pi.dev 都没收录（家族兜底借得到参数、借不到名字），不写就显示成小写 id；
   // 名字取官方型号总览（2026-11-12）。目录收录后可删

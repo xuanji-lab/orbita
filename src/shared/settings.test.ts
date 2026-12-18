@@ -11,6 +11,11 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   COMPACTION_DEFAULT,
   COMPACTION_PERCENT,
   effectiveIntentSettings,
+  effectiveAllowNetwork,
+  effectiveGuestAllowExe,
+  effectiveGuestBrowser,
+  effectiveComputerUseBackend,
+  parseComputerUse,
   DEFAULT_SETTINGS,
   DRAWER_WIDTH,
   parseSettings,
@@ -19,6 +24,12 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   SIDEBAR_WIDTH_MIN,
   THEME_PREFERENCES,
 } from "./settings.ts";
+import {
+  COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
+  COMPUTER_USE_DEFAULT_BACKEND,
+  COMPUTER_USE_DEFAULT_BROWSER,
+  COMPUTER_USE_BROWSER_CHOICES,
+} from "./computer-use.ts";
 
 describe("parseSettings", () => {
   it("四档主题都认（含 black 手动档）", () => {
@@ -509,6 +520,40 @@ describe("parseSettings 的 browserDownloadDir（受管浏览器下载目录）"
   });
 });
 
+describe("parseSettings 的 latexmkPath（显式指定的 latexmk）", () => {
+  it("绝对路径留下（两侧空白去掉）：POSIX、Windows 盘符、UNC", () => {
+    deepStrictEqual(parseSettings({ latexmkPath: "/Library/TeX/texbin/latexmk" }).latexmkPath, "/Library/TeX/texbin/latexmk");
+    deepStrictEqual(parseSettings({ latexmkPath: " D:\\texlive\\2024\\bin\\windows\\latexmk.exe " }).latexmkPath, "D:\\texlive\\2024\\bin\\windows\\latexmk.exe");
+  });
+  it("缺席、相对路径、空串、非字符串都当没设（只靠 PATH 与常见根探测）", () => {
+    deepStrictEqual(parseSettings({ theme: "dark" }).latexmkPath, undefined);
+    deepStrictEqual(parseSettings({ latexmkPath: "latexmk" }).latexmkPath, undefined);
+    deepStrictEqual(parseSettings({ latexmkPath: "  " }).latexmkPath, undefined);
+    deepStrictEqual(parseSettings({ latexmkPath: 42 }).latexmkPath, undefined);
+  });
+});
+
+describe("parseSettings 的 Word 导出配置（pandoc / 模板）", () => {
+  it("pandocPath / docxTemplatePath 只认绝对路径（两侧空白去掉）", () => {
+    deepStrictEqual(parseSettings({ pandocPath: "/usr/local/bin/pandoc" }).pandocPath, "/usr/local/bin/pandoc");
+    deepStrictEqual(parseSettings({ pandocPath: " C:\\Program Files\\Pandoc\\pandoc.exe " }).pandocPath, "C:\\Program Files\\Pandoc\\pandoc.exe");
+    deepStrictEqual(parseSettings({ docxTemplatePath: "D:\\school\\template.docx" }).docxTemplatePath, "D:\\school\\template.docx");
+  });
+
+  it("相对路径 / 空串 / 非字符串都当没设", () => {
+    deepStrictEqual(parseSettings({ pandocPath: "pandoc" }).pandocPath, undefined);
+    deepStrictEqual(parseSettings({ pandocPath: 42 }).pandocPath, undefined);
+    deepStrictEqual(parseSettings({ docxTemplatePath: "template.docx" }).docxTemplatePath, undefined);
+  });
+
+  it("模板模式只认 default / project / custom", () => {
+    deepStrictEqual(parseSettings({ docxTemplateMode: "project" }).docxTemplateMode, "project");
+    deepStrictEqual(parseSettings({ docxTemplateMode: "custom" }).docxTemplateMode, "custom");
+    deepStrictEqual(parseSettings({ docxTemplateMode: "school" }).docxTemplateMode, undefined);
+    deepStrictEqual(parseSettings({ docxTemplateMode: true }).docxTemplateMode, undefined);
+  });
+});
+
 describe("parseSettings 的 starredModels（模型星标）", () => {
   it("成对的留下，顺序照旧", () => {
     deepStrictEqual(
@@ -692,6 +737,11 @@ describe("parseSettings 的 experimentalFeatures（逐项开关）", () => {
       parseSettings({ experimentalFeatures: { "pdf-citations": true } }).experimentalFeatures,
       undefined,
     );
+    // computer-use（电脑使用页的开关，2026-10-12 挂进实验区）同表同规矩：布尔记账、缺席 = 关
+    deepStrictEqual(
+      parseSettings({ experimentalFeatures: { "computer-use": true } }).experimentalFeatures,
+      { "computer-use": true },
+    );
     deepStrictEqual(
       parseSettings({ experimentalFeatures: { "made-up": true } }).experimentalFeatures,
       undefined,
@@ -777,6 +827,130 @@ describe("parseSettings 的 intent（实验功能 intent-system）", () => {
   });
 });
 
+describe("parseSettings 的 computerUse（沙箱出网开关）", () => {
+  it("缺席 = 不落键（effectiveAllowNetwork 兜 shared 的缺省常量，老 settings.json 行为不变）", () => {
+    deepStrictEqual(parseSettings({}).computerUse, undefined);
+    deepStrictEqual(parseSettings({ theme: "graphite", computerUse: { other: 1 } }).computerUse, undefined);
+    // **不写字面 true**：缺省值只有 shared/computer-use.ts 一处来源（渲染层与主进程控制器同源），
+    // 改默认时这条断言跟着变，而不是在这里再硬编码一遍把漂移挡住
+    deepStrictEqual(effectiveAllowNetwork(undefined), COMPUTER_USE_DEFAULT_ALLOW_NETWORK);
+    deepStrictEqual(effectiveAllowNetwork({}), COMPUTER_USE_DEFAULT_ALLOW_NETWORK);
+  });
+
+  it("合法值原样保留，两个方向都认", () => {
+    deepStrictEqual(parseSettings({ computerUse: { allowNetwork: false } }).computerUse, { allowNetwork: false });
+    deepStrictEqual(parseSettings({ computerUse: { allowNetwork: true } }).computerUse, { allowNetwork: true });
+    deepStrictEqual(effectiveAllowNetwork({ computerUse: { allowNetwork: false } }), false);
+  });
+
+  it("类型不对当缺席：手改出的字符串 / 数字不能让沙箱悄悄断网", () => {
+    // "false" 在 JS 里是真值：当真值用会让「关掉」变成「开着」，当假值用会让手滑的字符串直接断网。
+    // 这条纪律与 gitAttribution 一样——只认布尔
+    deepStrictEqual(parseSettings({ computerUse: { allowNetwork: "false" } }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: { allowNetwork: 0 } }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: "off" }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: null }).computerUse, undefined);
+    deepStrictEqual(effectiveAllowNetwork({ computerUse: undefined }), COMPUTER_USE_DEFAULT_ALLOW_NETWORK);
+  });
+
+  it("只认识的键留下，同一个子对象里的未知字段丢掉", () => {
+    deepStrictEqual(parseComputerUse({ allowNetwork: true, proxy: "http://x" }), { allowNetwork: true });
+  });
+});
+
+describe("parseSettings 的 computerUse.allowedApps（应用级准入白名单）", () => {
+  const DEFAULTS = ["msedge.exe", "chrome.exe", "brave.exe", "chromium.exe"];
+
+  it("缺席 = 不落键；生效值只拿内置默认（四个浏览器 exe）", () => {
+    deepStrictEqual(parseSettings({}).computerUse, undefined);
+    deepStrictEqual(effectiveGuestAllowExe(undefined), DEFAULTS);
+    deepStrictEqual(effectiveGuestAllowExe({ computerUse: {} }), DEFAULTS);
+    deepStrictEqual(effectiveGuestAllowExe({ computerUse: { allowNetwork: false } }), DEFAULTS);
+  });
+
+  it("规范化：去空白、取路径末段、小写、去重；用户项追加在内置默认之后", () => {
+    deepStrictEqual(
+      parseSettings({ computerUse: { allowedApps: ["  NotePad.EXE ", "C:\\Windows\\System32\\calc.exe", "notepad.exe"] } })
+        .computerUse,
+      { allowedApps: ["notepad.exe", "calc.exe"] },
+    );
+    deepStrictEqual(
+      effectiveGuestAllowExe({ computerUse: { allowedApps: ["notepad.exe"] } }),
+      [...DEFAULTS, "notepad.exe"],
+    );
+  });
+
+  it("坏值丢掉：不带 .exe 的名字、非字符串、空表都不落键（空表 = 只用内置默认）", () => {
+    deepStrictEqual(parseSettings({ computerUse: { allowedApps: ["notepad", 42, "", null] } }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: { allowedApps: [] } }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: { allowedApps: "notepad.exe" } }).computerUse, undefined);
+    deepStrictEqual(parseSettings({ computerUse: { allowedApps: [".exe"] } }).computerUse, undefined);
+  });
+
+  it("两键可以只写一个：只写白名单时出网仍按缺省（允许），两处都不留谎", () => {
+    deepStrictEqual(parseComputerUse({ allowedApps: ["notepad.exe"] }), { allowedApps: ["notepad.exe"] });
+    deepStrictEqual(parseComputerUse({ allowNetwork: false }), { allowNetwork: false });
+    deepStrictEqual(effectiveAllowNetwork({ computerUse: { allowedApps: ["notepad.exe"] } }), COMPUTER_USE_DEFAULT_ALLOW_NETWORK);
+    deepStrictEqual(parseComputerUse({ allowedApps: ["notepad.exe"], proxy: "http://x" }), { allowedApps: ["notepad.exe"] });
+  });
+});
+
+describe("parseSettings 的 computerUse.browser（沙箱里用哪个浏览器）", () => {
+  it("缺席 = 不落键；生效值按缺省 edge（沙箱预装、零准备成本）", () => {
+    deepStrictEqual(COMPUTER_USE_DEFAULT_BROWSER, "edge");
+    deepStrictEqual(parseSettings({}).computerUse, undefined);
+    deepStrictEqual(effectiveGuestBrowser(undefined), "edge");
+    deepStrictEqual(effectiveGuestBrowser({ computerUse: {} }), "edge");
+    deepStrictEqual(effectiveGuestBrowser({ computerUse: { allowNetwork: false } }), "edge");
+  });
+
+  it("五个合法值原样保留（edge / chrome / brave / chromium / auto）", () => {
+    for (const browser of COMPUTER_USE_BROWSER_CHOICES) {
+      deepStrictEqual(parseSettings({ computerUse: { browser } }).computerUse, { browser });
+      deepStrictEqual(effectiveGuestBrowser({ computerUse: { browser } }), browser);
+    }
+  });
+
+  it("大小写 / 首尾空白宽容：手改成 \"Chrome\" 不该落回 Edge", () => {
+    deepStrictEqual(parseComputerUse({ browser: " Chrome " }), { browser: "chrome" });
+    deepStrictEqual(parseComputerUse({ browser: "AUTO" }), { browser: "auto" });
+  });
+
+  it("不认识的字符串落回 edge 并留一行日志（不能让一个拼错把整个功能挡死）", () => {
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      deepStrictEqual(parseComputerUse({ browser: "firefox" }), { browser: "edge" });
+      // 绝对路径也不认：自定义路径只在桥的探测里当后门，设置页只给五个选项
+      deepStrictEqual(parseComputerUse({ browser: "C:\\Program Files\\Google\\Chrome\\chrome.exe" }), { browser: "edge" });
+    } finally {
+      console.warn = original;
+    }
+    deepStrictEqual(warnings.length, 2);
+    ok(warnings[0]?.includes("firefox"), warnings[0]);
+    ok(warnings[0]?.includes("edge"), warnings[0]);
+  });
+
+  it("非字符串当缺席（数字 / 布尔 / null 都不落键）", () => {
+    deepStrictEqual(parseComputerUse({ browser: 1 }), undefined);
+    deepStrictEqual(parseComputerUse({ browser: true }), undefined);
+    deepStrictEqual(parseComputerUse({ browser: null }), undefined);
+    deepStrictEqual(parseComputerUse({ browser: ["chrome"] }), undefined);
+  });
+
+  it("三个键可以只写一个：写浏览器不冲掉别的键的解析（落盘层的合并在 store 里）", () => {
+    deepStrictEqual(parseComputerUse({ browser: "chrome" }), { browser: "chrome" });
+    deepStrictEqual(
+      parseComputerUse({ allowNetwork: false, allowedApps: ["notepad.exe"], browser: "brave", proxy: "x" }),
+      { allowNetwork: false, allowedApps: ["notepad.exe"], browser: "brave" },
+    );
+    deepStrictEqual(effectiveGuestBrowser({ computerUse: { allowedApps: ["notepad.exe"] } }), "edge");
+  });
+});
+
 describe("parseSettings 的 docPanelWidth", () => {
   it("≥ 地板的数收下，过小 / 非数丢掉", () => {
     deepStrictEqual(parseSettings({ docPanelWidth: 640.4 }).docPanelWidth, 640);
@@ -791,6 +965,94 @@ describe("parseSettings 的 docPaper", () => {
     deepStrictEqual(parseSettings({ docPaper: "neon" }).docPaper, undefined);
     deepStrictEqual(parseSettings({ docPaper: 3 }).docPaper, undefined);
     deepStrictEqual(parseSettings({}).docPaper, undefined);
+  });
+});
+
+describe("parseSettings 的 computerUse.backend（隔离后端）", () => {
+  it("两个合法值都认；缺席 = 不落键，effectiveComputerUseBackend 兜 shared 的缺省（wsb）", () => {
+    deepStrictEqual(parseSettings({ computerUse: { backend: "wsb" } }).computerUse, { backend: "wsb" });
+    deepStrictEqual(parseSettings({ computerUse: { backend: "isolation-session" } }).computerUse, {
+      backend: "isolation-session",
+    });
+    deepStrictEqual(parseComputerUse({}), undefined);
+    deepStrictEqual(effectiveComputerUseBackend(undefined), COMPUTER_USE_DEFAULT_BACKEND);
+    deepStrictEqual(effectiveComputerUseBackend({ computerUse: {} }), "wsb");
+  });
+
+  it("不认识的值当没设过（不猜成另一个档位：两个档位是不同的隔离边界）", () => {
+    deepStrictEqual(parseComputerUse({ backend: "l3" }), undefined);
+    deepStrictEqual(parseComputerUse({ backend: 1 }), undefined);
+    deepStrictEqual(effectiveComputerUseBackend({ computerUse: { backend: "l3" as never } }), "wsb");
+  });
+
+  it("与其它键同住一个子对象时各自独立（只发一个键的补丁不冲掉别的）", () => {
+    deepStrictEqual(parseComputerUse({ backend: "isolation-session", browser: "chrome" }), {
+      browser: "chrome",
+      backend: "isolation-session",
+    });
+  });
+});
+
+describe("parseSettings 的论文工作台拆分尺寸", () => {
+  it("paperPdfRatio：0.2–0.8 内收下（不取整），越界 / 非数丢掉（缺席 = 0.5）", () => {
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.35 }).paperPdfRatio, 0.35);
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.2 }).paperPdfRatio, 0.2);
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.8 }).paperPdfRatio, 0.8);
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.19 }).paperPdfRatio, undefined);
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.81 }).paperPdfRatio, undefined);
+    deepStrictEqual(parseSettings({ paperPdfRatio: Number.NaN }).paperPdfRatio, undefined);
+    // 截断到顶点的比例值不应该被四舍五入掉（0.65 常常是夹取的结果）
+    deepStrictEqual(parseSettings({ paperPdfRatio: 0.65 }).paperPdfRatio, 0.65);
+  });
+
+  it("paperChatWidth：≥280 收下并取整（上限按容器宽现算，存储层只留硬上界）", () => {
+    deepStrictEqual(parseSettings({ paperChatWidth: 360.6 }).paperChatWidth, 361);
+    // 一半上限会超过旧的 480（1440 容器的一半是 720），存储层不能把它丢掉
+    deepStrictEqual(parseSettings({ paperChatWidth: 720 }).paperChatWidth, 720);
+    deepStrictEqual(parseSettings({ paperChatWidth: 279 }).paperChatWidth, undefined);
+    deepStrictEqual(parseSettings({ paperChatWidth: 4097 }).paperChatWidth, undefined);
+    deepStrictEqual(parseSettings({ paperChatWidth: "wide" }).paperChatWidth, undefined);
+  });
+
+  it("latexProblemsHeight：≥96 且 ≤ 硬上界才收下（缺席 = 自适应，不写默认值）", () => {
+    deepStrictEqual(parseSettings({ latexProblemsHeight: 240.4 }).latexProblemsHeight, 240);
+    deepStrictEqual(parseSettings({ latexProblemsHeight: 96 }).latexProblemsHeight, 96);
+    deepStrictEqual(parseSettings({ latexProblemsHeight: 95 }).latexProblemsHeight, undefined);
+    deepStrictEqual(parseSettings({ latexProblemsHeight: 2401 }).latexProblemsHeight, undefined);
+    deepStrictEqual(parseSettings({ latexProblemsHeight: Number.POSITIVE_INFINITY }).latexProblemsHeight, undefined);
+    // 没有默认值：设置文件里不出现这个键 = 按内容自适应
+    deepStrictEqual(parseSettings({}).latexProblemsHeight, undefined);
+  });
+
+  it("latexProblemsHeight: null（双击复位的补丁）被 parseSettings 丢掉，回到自适应", () => {
+    deepStrictEqual(parseSettings({ latexProblemsHeight: null }).latexProblemsHeight, undefined);
+  });
+
+  it("pptxPagesWidth：140–360 内收下并取整，越界丢掉（缺席 = 184）", () => {
+    deepStrictEqual(parseSettings({ pptxPagesWidth: 220.5 }).pptxPagesWidth, 221);
+    deepStrictEqual(parseSettings({ pptxPagesWidth: 139 }).pptxPagesWidth, undefined);
+    deepStrictEqual(parseSettings({ pptxPagesWidth: 361 }).pptxPagesWidth, undefined);
+    deepStrictEqual(parseSettings({ pptxPagesWidth: null }).pptxPagesWidth, undefined);
+  });
+
+  it("四个新键都被白名单带上，且不把别的设置带走", () => {
+    deepStrictEqual(
+      parseSettings({
+        theme: "graphite",
+        paperPdfRatio: 0.6,
+        paperChatWidth: 400,
+        latexProblemsHeight: 200,
+        pptxPagesWidth: 200,
+      }),
+      {
+        theme: "graphite",
+        drawer: DEFAULT_SETTINGS.drawer,
+        paperPdfRatio: 0.6,
+        paperChatWidth: 400,
+        latexProblemsHeight: 200,
+        pptxPagesWidth: 200,
+      },
+    );
   });
 });
 

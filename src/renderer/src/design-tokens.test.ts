@@ -383,6 +383,33 @@ describe("design-tokens —— 字号只按角色取档", () => {
   });
 });
 
+// 少一个 `}` 时，它后面的规则全变成它的嵌套子规则而不生效。开发态每个 css 文件各插一个 <style>，只吞掉本文件剩下的部分；
+// 打包后所有 css 拼成一个文件，会一路吞到底（2026-12 settings-view.css 的 `.cu-hint` 少一个括号，打包版里它后面
+// 一千四百多条规则全部失效，开发态几乎看不出来）。所以按文件数括号，不等就红。
+describe("css —— 每个文件的花括号都要配平", () => {
+  test("设计系统 token 与 src/renderer/src 下的 css：`{` 与 `}` 一样多，且中途不出现多余的 `}`", () => {
+    const bad: string[] = [];
+    for (const file of [...tokenCssFiles, ...rendererCssFiles]) {
+      // 去掉注释与引号里的内容（content: "{" 这类）再数
+      const text = readClean(file, false).replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
+      let depth = 0;
+      let line = 1;
+      let firstExtraClose = 0;
+      for (const ch of text) {
+        if (ch === "\n") line++;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth < 0 && firstExtraClose === 0) firstExtraClose = line;
+        }
+      }
+      if (firstExtraClose !== 0) bad.push(`  ${relPath(file)}: 多了一个 \`}\`（第 ${firstExtraClose} 行）`);
+      else if (depth !== 0) bad.push(`  ${relPath(file)}: 少 ${depth} 个 \`}\``);
+    }
+    assert.deepEqual(bad, [], `css 花括号不配平：\n${bad.join("\n")}`);
+  });
+});
+
 describe("design-tokens —— 渲染层不许有裸 hex 颜色", () => {
   test("src/renderer/src 下 ts/tsx/css 没有未豁免的 hex 颜色字面量", () => {
     const hits = scanHex([...rendererCssFiles, ...rendererTsFiles]);

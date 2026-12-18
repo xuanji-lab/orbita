@@ -10,10 +10,12 @@
  * createBranchedSession 会把实例原地换绑到新文件上），在**当前叶子路径**
  * （getBranch，文件序在回退后会含废枝，不能用）上对账，然后：
  *
- *   revert：planCutEntry 算裁点 → branch(cut)（或 roles 为空时 resetLeaf）→
- *           appendCustomEntry("orbita-revert")。custom 条目不进上下文，唯一的
- *           作用是把新叶子**持久化**——branch 只改内存，没有这条追加，下一次
- *           SessionManager.open 仍会把叶子读到文件末尾（废枝），回退就丢了。
+ *   revert：planCutEntry（through: "beforeNextMessage"）算裁点 → branch(cut)（或 roles
+ *           为空时 resetLeaf）→ appendCustomEntry("orbita-revert")。custom 条目不进
+ *           上下文，唯一的作用是把新叶子**持久化**——branch 只改内存，没有这条追加，
+ *           下一次 SessionManager.open 仍会把叶子读到文件末尾（废枝），回退就丢了。
+ *           裁点落在紧挨被撤消息之前：它之前的压缩界碑、撤销 / 迁移通知（custom_message，
+ *           进上下文）都留在路径上——目标发出时就已在的世界一条不少（branch-cut.ts）。
  *   undo：  在当前叶子追加 appendCustomMessageEntry("orbita-undo", notice)——
  *           custom_message **进上下文**（buildSessionContext 会把它当 user 消息），
  *           模型由此知道用户撤销了那轮文件改动。
@@ -21,7 +23,7 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { planCutEntry } from "./branch-cut.ts";
 
-/** pi 侧回退：裁到 roles 前缀之后，追加 orbita-revert 界碑把新叶子落盘。 */
+/** pi 侧回退：裁到 roles 前缀之后（界碑等非消息条目一并留下），追加 orbita-revert 界碑把新叶子落盘。 */
 export function revertPiBook(
   manager: SessionManager,
   roles: readonly ("user" | "assistant")[],
@@ -32,7 +34,7 @@ export function revertPiBook(
     // 落盘），直接 resetLeaf——整本为空，回退语义天然成立
     throw new Error("pi book is empty — nothing to revert");
   }
-  const cut = planCutEntry(manager.getBranch(), roles);
+  const cut = planCutEntry(manager.getBranch(), roles, { through: "beforeNextMessage" });
   if (cut === null) manager.resetLeaf();
   else manager.branch(cut);
   manager.appendCustomEntry("orbita-revert", details);

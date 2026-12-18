@@ -7,6 +7,20 @@
  */
 
 import { looksLikeWindowsPath, pathTail } from "./path.ts";
+import type { UiFailure } from "./failure.ts";
+
+/**
+ * 挂附加目录的回执。`null` = 用户在目录选择器里取消（原来的语义）；
+ * `{ ok:false, failure }` = 目录不在 / 不是文件夹 / 工作区刚被删——**原因码 + 事实**，
+ * 句子由 renderer 拼（主进程写的中文 throw 过不了 IPC 的 Error 序列化，只能这样传）。
+ */
+export type WorkspaceAttachOutcome =
+  | { ok: true; dirs: string[] }
+  | { ok: false; failure: UiFailure }
+  | null;
+
+/** 摘附加目录的回执：同样的原因码约定（摘第二次是幂等的，不算失败） */
+export type WorkspaceDetachOutcome = { ok: true; dirs: string[] } | { ok: false; failure: UiFailure };
 
 /**
  * **历史切档，不再是上限**（2026-09-28 裁决：截断是笨办法）。老版本的输入端用它把名字

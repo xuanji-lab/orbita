@@ -25,3 +25,11 @@ export const LocaleContext = createContext<Locale>("en");
 export function useT(): Messages {
   return messagesOf(useContext(LocaleContext));
 }
+
+/**
+ * 当前语言本身。只在「语言决定行为」的地方用（例如 `failMessage` 的运行时网：
+ * 英文界面出现中文原文要报 `[i18n]` 日志）；要文案用 `useT()`。
+ */
+export function useLocale(): Locale {
+  return useContext(LocaleContext);
+}

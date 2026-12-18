@@ -1,0 +1,66 @@
+/**
+ * 主进程失败 → 界面文案的**唯一出口**（2026-12-02 验收：同一段 `cause.message`
+ * 在 renderer 里复制了 6 份，主进程写的中文句子就这样原样上了英文界面）。
+ *
+ * 原则：**主进程只回原因码 + 事实，不回句子；界面文案只由 renderer 按语言拼。**
+ * 三条规则，优先级从高到低：
+ * 1. 结构化失败（`{ code, path | workspaceId }`）→ 按 code 查 `t.failures` 拼句；
+ * 2. `Error` 且 message **不含 CJK / 全角标点**（技术英文，如 `HTTP 404`）→ 原样显示；
+ * 3. 含 CJK、或形状认不出 → 一句通用的本地化文案；**原文只进 console**（运行时网：
+ *    英文界面出现中文原文时打 `[i18n]` 日志，开发期当场能看见是哪条主进程文案没有收口）。
+ *
+ * 纯函数、不读 React：`node --test` 直接验三种分支与 zh 输出逐字不变。
+ */
+import type { Language } from "../../shared/settings.ts";
+import { uiFailureOf, type UiFailure } from "../../shared/failure.ts";
+import type { Messages } from "./messages-en.ts";
+import { ipcErrorText } from "./utils/ipc-error.ts";
+
+/** 汉字（含扩展 A）与全角标点 / 全角 ASCII：与静态守卫同一个字符集 */
+export const CJK_OR_FULLWIDTH = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff5e]/;
+
+function failureText(failure: UiFailure, t: Messages): string {
+  switch (failure.code) {
+    case "attach-missing":
+      return t.failures.attachMissing(failure.path);
+    case "attach-not-directory":
+      return t.failures.attachNotDirectory(failure.path);
+    case "workspace-missing":
+      return t.failures.workspaceMissing(failure.workspaceId);
+  }
+}
+
+/**
+ * 技术原文（tooltip / 日志用）：没有 CJK 才回；含 CJK 时**丢弃并只进 console**。
+ * `source` 只用来让日志说得清是哪一处（例如 "update"）。
+ */
+export function technicalDetail(message: string, language: Language, source = "main"): string | null {
+  const text = message.trim();
+  if (text === "") return null;
+  if (CJK_OR_FULLWIDTH.test(text)) {
+    console.error(
+      `[i18n] ${source} returned unlocalized text (dropped from the ${language} UI): ${text}`,
+    );
+    return null;
+  }
+  return text;
+}
+
+/**
+ * 把一个 catch 到的失败变成一句界面文案。所有主进程调用的 catch 都走这里，
+ * 不要各自写 `cause instanceof Error ? cause.message : String(cause)`。
+ */
+export function failMessage(cause: unknown, t: Messages, language: Language): string {
+  const failure = uiFailureOf(cause);
+  if (failure !== null) return failureText(failure, t);
+
+  // 剥掉 Electron 的 "Error invoking remote method 'x': Error:" 包装（对用户是纯噪音）。
+  // 不是 Error / 字符串的抛出物（undefined、普通对象）没有可读内容——直接走兜底。
+  const message = (cause instanceof Error ? ipcErrorText(cause) : typeof cause === "string" ? cause : "").trim();
+  if (message === "") return t.failures.generic;
+  if (CJK_OR_FULLWIDTH.test(message)) {
+    console.error(`[i18n] main returned unlocalized text (dropped from the ${language} UI): ${message}`);
+    return t.failures.generic;
+  }
+  return message;
+}

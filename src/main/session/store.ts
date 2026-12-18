@@ -27,6 +27,7 @@ import { CitedPdfIndex } from "./cited-pdfs.ts";
 import { EXTERNAL_FILE_COPY_MAX_BYTES, type PromptFileRef, type SentFileRef } from "../../shared/prompt-attachments.ts";
 import type { AgentStats, SessionWorkbenchStat } from "../../shared/agent-ipc.ts";
 import type { ThinkingLevel } from "../../shared/thinking.ts";
+import type { ComputerUseConsent, ComputerUseConsentSource } from "../../shared/computer-use.ts";
 import { parseAutomationHeader } from "../../shared/automation.ts";
 import { isClosingScanText } from "../../shared/legacy-closing-scan.ts";
 
@@ -673,17 +674,34 @@ export class SessionStore {
   /**
    * 改 meta 上的字段。**六处「读 → 改一个字段 → 原子写回」收成这一个**——
    * meta 不在就悄悄不做：会话可能刚被别处删掉，为此抛错没有意义。
+   * 需要知道「到底写没写」的调用方用 `updateExisting`。
    */
   private update(
     id: string,
     changes: Partial<SessionMeta> | ((meta: SessionMeta) => Partial<SessionMeta> | null),
   ): Promise<void> {
+    return this.updateExisting(id, changes).then(() => undefined);
+  }
+
+  /**
+   * 与 `update` 同一条写链，但**回一句到底有没有落下**：true = 读到 meta 并原子写成功了；
+   * false = 会话不在（或变更函数说不动）。
+   *
+   * 为什么需要它：`update` 对不存在的会话是静默 no-op，调用方只 await 不抛错就会把
+   * 「没写」当成「写成功」。电脑使用授权的闸门就踩过这个：会话在提问挂起期间被删 →
+   * 写 allowed「成功」→ 动作真的下发（不存在的会话本该 fail closed）。
+   */
+  private updateExisting(
+    id: string,
+    changes: Partial<SessionMeta> | ((meta: SessionMeta) => Partial<SessionMeta> | null),
+  ): Promise<boolean> {
     return this.queueMeta(id, async () => {
       const meta = await this.readMeta(id);
-      if (meta === null) return;
+      if (meta === null) return false;
       const patch = typeof changes === "function" ? changes(meta) : changes;
-      if (patch === null) return;
+      if (patch === null) return false;
       await this.writeMeta({ ...meta, ...patch });
+      return true;
     });
   }
 
@@ -774,6 +792,30 @@ export class SessionStore {
   /** 会话级自动压缩开关：只落 meta，下一轮开轮现读（sessionCompaction 与全局偏好合并） */
   setAutoCompact(id: string, enabled: boolean): Promise<void> {
     return this.update(id, { autoCompact: enabled });
+  }
+
+  /**
+   * 电脑使用的会话授权（2026-11-27）：只落 meta，闸门在下一条电脑工具执行前现读。
+   * 消费者有两处：主进程闸门（回答 / 超时 / 急停之后写）与 renderer 的撤销（写回 unset）。
+   * 两者共用 `updateExisting` 的读-改-写链，不会把同一条 meta 上的其它字段冲掉。
+   * **返回是否真的写下了**（false = 会话不在）——闸门据此把「写不进去」收成拒绝。
+   */
+  setComputerUseConsent(
+    id: string,
+    consent: ComputerUseConsent,
+    /**
+     * 结局原因（2026-11-28 验收 P3-2）：与授权值**同一次读-改-写**落盘，刷新后记录行
+     * 还能分出「你拒绝了」与「没人回答」。`unset` 时不写（撤销 / 急停不是一次回答）。
+     */
+    source?: ComputerUseConsentSource,
+  ): Promise<boolean> {
+    return this.updateExisting(id, {
+      computerUseConsent: consent,
+      // unset / 没给来源：把旧值一并清掉（JSON.stringify 会丢掉 undefined 键）
+      ...(consent === "unset" || source === undefined
+        ? { computerUseConsentSource: undefined }
+        : { computerUseConsentSource: source }),
+    });
   }
 
   /** 归档：从主列表移走，收进侧栏底部的 Archived。**不是删除**，随时能拿回来 */
@@ -1163,13 +1205,27 @@ export class SessionStore {
    * 回退界碑折叠：界碑把生效列表截到它的 targetMessageId 之前（该消息及之后全部
    * 撤出），界碑自己留下（界面画「已回退」+ 还原卡）。目标不在列表里（自身已被更早
    * 的回退折掉）只留界碑、不折叠——坏记录不该连带丢掉后面的真历史。
+   *
+   * **预检压缩的界碑例外**：发消息那一刻触发的压缩，界碑在盘上排在那句**之后**
+   * （回显先落、界碑后落），时间戳却盖的是回显的同一毫秒（compactionBoundaryTimestamp，
+   * 渲染靠「同刻界碑排前」画在那句上方），pi 本子里它也排在那句之前。摘要不含那句，
+   * 回退到那句之后仍然成立——与目标同刻的界碑要留下来，否则模型带着摘要（pi 侧的
+   * 裁点留在界碑上，branch-cut.ts），界面上却看不到它（2026-12-13 回退丢失摘要的另一半）。
+   * 晚于目标的界碑（轮内压缩、手动压缩）不受影响：它们摘要的范围里有被撤的内容，照常折掉。
    */
   private foldReverts(records: readonly SessionRecord[]): SessionRecord[] {
     const effective: SessionRecord[] = [];
     for (const record of records) {
       if (isRevertRecord(record)) {
         const target = effective.findIndex((item) => item.id === record.targetMessageId);
-        if (target >= 0) effective.length = target;
+        const targetRecord = target >= 0 ? effective[target] : undefined;
+        if (target >= 0 && targetRecord !== undefined) {
+          const kept = effective
+            .slice(target + 1)
+            .filter((item) => isCompactedRecord(item) && item.timestamp <= targetRecord.timestamp);
+          effective.length = target;
+          effective.push(...kept);
+        }
       }
       effective.push(record);
     }
