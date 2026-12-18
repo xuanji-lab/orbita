@@ -20,18 +20,18 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 export type RemoteSessionState = "running" | "waiting" | "failed" | "idle";
 
 /**
- * 会话的署名。服务器上没有登录系统，身份靠 SSH 连接的来源反查 Tailscale 账号；
- * 查不到时退回客户端自报的名字。null = 账本里没有（经 Orca / 命令行开的）。
+ * 会话的署名（2026-12-18 起：身份是每台云电脑上各自的一份，人自己起名）。
+ *
+ * 云电脑上有一份名册（~/.orbita-shared/people.json：id → 现在的名字）。id 是客户端第一次在这台云电脑上
+ * 起名时随机生成的不透明串（不由主机名 / IP / 账号推出来）；账本、回合锁里只记 id，名字读的时候按名册现查——
+ * 所以改名之后，这个人过去的会话全部换成新名字。不在名册里的 id（含改版前的旧账本条目）不署名（null）。
+ * 给别人看的只有名字：没有设备名、主机名、IP、邮箱。
  */
 export interface RemoteAuthor {
-  /** 稳定的身份键：Tailscale 登录名（邮箱）；查不到 Tailscale 身份时是 `claimed:<自报的名字>` */
+  /** 这台云电脑名册里的身份 id（不同云电脑上的 id 互不相干） */
   id: string;
-  /** 显示名：Tailscale 里的名字，或自报的名字 */
+  /** 名册里现在的名字 */
   name: string;
-  /** 设备名：客户端自报（Tailscale 对共享进来的设备不给名字）；没有就是空串 */
-  device: string;
-  /** true = 服务器按连接来源查出来的；false = 客户端自报 */
-  verified: boolean;
 }
 
 export interface RemoteSessionSummary {
@@ -50,7 +50,7 @@ export interface RemoteSessionSummary {
   drivenBy: RemoteAuthor | null;
   /**
    * 最后一轮是谁发的话；账本里没有就是 null。用来判断「等回复」是不是在等我：
-   * state === "waiting" 且 lastDrivenBy.id === RemoteSnapshot.me 才算等我（橙色只给等我的）；
+   * state === "waiting" 且 lastDrivenBy.id === 所在工作区的 me 才算等我（橙色只给等我的）；
    * 别人发的那一轮停下了不算等我，null 一律不算。
    */
   lastDrivenBy: RemoteAuthor | null;
@@ -81,14 +81,18 @@ export interface RemoteWorkspace {
    * 缺席 = 目录在。
    */
   missing?: true;
+  /**
+   * 我在这台云电脑上的身份 id（RemoteAuthor.id 的口径）：author.id 等于它的会话归进「我」。
+   * null = 我还没在这台云电脑上起名（或名册里已经没有我的 id）——在起名之前不能用这台云电脑上的共享工作区，
+   * 界面在组里只给起名的入口。连不上时沿用上一次同步到的。
+   */
+  me: string | null;
   connection: RemoteConnection;
   /** 连不上时是上一次同步到的那份（可能为空） */
   sessions: RemoteSessionSummary[];
 }
 
 export interface RemoteSnapshot {
-  /** 本机用户的身份键（RemoteAuthor.id 的口径）：author.id 等于它的会话归进「我」 */
-  me: string;
   workspaces: RemoteWorkspace[];
   /**
    * true = 开发用合成数据（ORBITA_REMOTE_FIXTURE）。对话区在还没读过任何记录时（新开、第一句还没发）
@@ -252,7 +256,9 @@ export type RemoteSendFailure =
    * 云电脑上没有可用的 Claude Code 登录（登录目录设成自动、却一个可用的都没有）：数据源**不起回合**
    * （硬跑会把凭据文件清空），界面与 turnFailure.code === "auth" 同一处、同一句指引，并带去设置 › 云电脑的入口。
    */
-  | "no-login";
+  | "no-login"
+  /** 我还没在这台云电脑上起名：不起回合，界面带去设置 › 云电脑起名 */
+  | "no-name";
 
 export type RemoteSendResult =
   | { started: true; turnId: string }

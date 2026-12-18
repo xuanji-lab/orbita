@@ -2,7 +2,8 @@
  * 云电脑与共享工作区的「配置」契约 —— IPC 四层契约的第 1 层（2026-12-05）。
  *
  * 让用户不用手改 `remote.json`、不用别人替他调函数就能用起来：
- * - 设置 › 云电脑：已配置的云电脑的读 / 增 / 改 / 删、全局的「我的名字」、探测一台云电脑（测试连接）；
+ * - 设置 › 云电脑：已配置的云电脑的读 / 增 / 改 / 删、探测一台云电脑（测试连接）、我在每台云电脑上的名字
+ *   （起名 / 改名 / 认领另一台设备上的自己）；
  * - 侧栏「共享工作区」的新建：列云电脑上的目录、登记一个共享工作区；组头的移除。
  *
  * 云电脑配置存在本机（remote.json，主进程原子写）；共享工作区的名单存在云电脑上（~/.orbita-shared/），
@@ -23,12 +24,26 @@ export interface CloudComputer {
    * 只在没有可用的、或用户想换时才手动指定（设置里收在「高级」）。
    */
   claudeConfigDir: string | null;
+  /**
+   * 本机记着的「我在这台云电脑上是谁」（remote.json 里存，连不上时也不丢）。null = 还没在这台云电脑上起名：
+   * 起名之前不能用它上面的共享工作区。
+   */
+  me: CloudPerson | null;
+}
+
+/**
+ * 一个人在某台云电脑上的身份：名册（云电脑上的 ~/.orbita-shared/people.json）里的一条。
+ * 身份按云电脑各算各的（2026-12-18 用户定）：同一个人在不同云电脑上可以叫不同的名字，id 互不相干。
+ * id 是客户端随机生成的不透明串，不由主机名 / IP / 账号推出来；名字由本人起，同一台云电脑上不重名
+ * （去首尾空白、Unicode 规范化、不分大小写之后比）。
+ */
+export interface CloudPerson {
+  id: string;
+  name: string;
 }
 
 export interface CloudSettings {
   computers: CloudComputer[];
-  /** 「我的名字」：Tailscale 查不到身份时用它署名（自报）。null = 没填，退回设备名 */
-  meName: string | null;
 }
 
 /** 添加 / 编辑时用户填的（id 由主进程生成） */
@@ -63,21 +78,18 @@ export interface CloudLoginDir {
   expiresAt: number | null;
 }
 
-/** 云电脑认出的「我是谁」 */
-export interface CloudIdentity {
-  /** 身份键（同 RemoteAuthor.id）：Tailscale 登录名，查不到时 `claimed:<自报的名字>` */
-  id: string;
-  name: string;
-  /** true = 云电脑按连接来源从 Tailscale 查出来的；false = 自报（界面要看得出） */
-  verified: boolean;
-}
-
 /** 探测一台云电脑（测试连接）的结果 */
 export type CloudProbe =
   | { reachable: false; reason: CloudUnreachable; /** ssh 的原话，界面可展开看 */ detail: string }
   | {
       reachable: true;
-      identity: CloudIdentity;
+      /**
+       * 名册里的我（按本机记着的 id 查）；null = 没起名、名册里没有我的 id，或没有 python3（查不了）。
+       * 草稿（还没保存的云电脑）恒为 null
+       */
+      me: CloudPerson | null;
+      /** 这台云电脑名册里的全部人（「这是我」认领用），按名字排序；没有 python3 时为空 */
+      people: CloudPerson[];
       /** 登录用户的家目录（选文件夹从这里起） */
       home: string;
       /** 找到的 claude 可执行文件路径；没找到是 null */
@@ -127,8 +139,11 @@ export interface CloudAddWorkspaceArgs {
 
 export type CloudWorkspaceResult =
   | { ok: true }
-  /** duplicate = 这个目录已经登记过；missing = 目录不在了；offline = 连不上；invalid = 名字或路径不合法 */
-  | { ok: false; failure: "duplicate" | "missing" | "offline" | "invalid" | "not-found"; detail: string };
+  /**
+   * duplicate = 这个目录已经登记过；missing = 目录不在了；offline = 连不上；invalid = 名字或路径不合法；
+   * no-name = 我还没在这台云电脑上起名（先去设置 › 云电脑）
+   */
+  | { ok: false; failure: "duplicate" | "missing" | "offline" | "invalid" | "not-found" | "no-name"; detail: string };
 
 /**
  * 移除一个共享工作区：按快照里的 host（云电脑名）+ dir 指。只从云电脑上的名单里拿掉，
@@ -139,6 +154,35 @@ export interface CloudRemoveWorkspaceArgs {
   dir: string;
 }
 
+/**
+ * 在一台云电脑上起名 / 改名：本机在这台上还没有身份就新建一个（客户端生成随机 id），有就改它的名字。
+ * 名册里所有记着这个 id 的会话随之换名。
+ */
+export interface CloudSetNameArgs {
+  computerId: string;
+  name: string;
+}
+
+/**
+ * 认领名册里已有的一个人（「这是我」）：从另一台设备连同一台云电脑时，不新建身份、用那一条的 id。
+ * 没有口令：能 ssh 上这台云电脑就是信任边界（2026-12-18 用户定，不做核验）。
+ */
+export interface CloudAdoptArgs {
+  computerId: string;
+  personId: string;
+}
+
+/**
+ * 起名 / 改名 / 认领的结果。成功带回新的设置（本机记着的 me 已更新）。
+ * - taken：这个名字在这台云电脑上已经有人用了（比较口径见 CloudPerson），换一个
+ * - not-found：没有这台云电脑，或要认领的那一条已不在名册里
+ * - offline：连不上（本机记着的身份不变）
+ * - invalid：名字不合法，或云电脑上的助手跑不了（没有 python3 等），detail 是原话
+ */
+export type CloudNameResult =
+  | { ok: true; settings: CloudSettings }
+  | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid"; detail: string };
+
 export const remoteSetupChannels = {
   /** 读云电脑配置（没有 remote.json 时 computers 为空） */
   get: "remote-setup:get",
@@ -146,7 +190,8 @@ export const remoteSetupChannels = {
   update: "remote-setup:update",
   /** 只是本机不再连它，云电脑上的东西不动 */
   remove: "remote-setup:remove",
-  setMeName: "remote-setup:set-me-name",
+  setName: "remote-setup:set-name",
+  adopt: "remote-setup:adopt",
   probe: "remote-setup:probe",
   listDirs: "remote-setup:list-dirs",
   addWorkspace: "remote-setup:add-workspace",
@@ -233,7 +278,44 @@ export function isCloudRemoveWorkspaceArgs(value: unknown): value is CloudRemove
   return typeof host === "string" && host !== "" && isPosixAbsPath(Reflect.get(value, "dir"));
 }
 
-/** 「我的名字」：null 清掉；否则 1–40 个字符 */
-export function isMeName(value: unknown): value is string | null {
-  return value === null || isCloudComputerName(value);
+/** 人名的长度上限（去首尾空白后，按字符数；与云电脑上的助手同一条） */
+export const PERSON_NAME_MAX = 40;
+
+/**
+ * 人名哪里不行（null = 可以）。与云电脑上助手的 clean_person_name 同一条：
+ * - empty：去首尾空白后什么都没有（界面上不用解释）；
+ * - bad-char：控制字符、落单的代理项（写不成 UTF-8）、改写文字方向的控制符（会把名字周围的界面文字倒过来显示）；
+ * - too-long：超过 40 个字符；
+ * - invisible：去掉格式字符（零宽空格 / 连接符、BOM、方向记号……）与空白后没有看得见的字。
+ * 格式字符本身不拒（零宽连接符是 emoji 序列与一些文字的正当组成）；查重时助手忽略它们，所以造不出「看着一样」的新名字
+ */
+export type PersonNameProblem = "empty" | "bad-char" | "too-long" | "invisible";
+
+export function personNameProblem(value: string): PersonNameProblem | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return "empty";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]|\p{Cs}/u.test(trimmed)) return "bad-char";
+  if ([...trimmed].length > PERSON_NAME_MAX) return "too-long";
+  if (trimmed.replace(/[\p{Cf}\s]/gu, "") === "") return "invisible";
+  return null;
+}
+
+export function isPersonName(value: unknown): value is string {
+  return typeof value === "string" && personNameProblem(value) === null;
+}
+
+/** 身份 id：32 位小写十六进制（客户端用随机数生成；与云电脑上的助手同一条） */
+export function isPersonId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+export function isCloudSetNameArgs(value: unknown): value is CloudSetNameArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isPersonName(Reflect.get(value, "name"));
+}
+
+export function isCloudAdoptArgs(value: unknown): value is CloudAdoptArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isPersonId(Reflect.get(value, "personId"));
 }
