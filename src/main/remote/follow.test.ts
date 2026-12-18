@@ -9,7 +9,7 @@ import type { RemoteConfig } from "./config.ts";
 import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { ensureHelper } from "./helper-client.ts";
 import type { SshStream, SshStreamer } from "./ssh-exec.ts";
-import { installStreamingFakeClaude, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { installStreamingFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -64,12 +64,13 @@ async function makeRig(): Promise<Rig> {
   const rig = await makeTestRig();
   const workDir = join(rig.root, "proj");
   await mkdir(workDir, { recursive: true });
-  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", claimedName: "Alex", device: "test-mac" });
+  const meId = testPersonId("a");
+  await nameOnRig(rig, meId, "Alex");
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
   const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
-  const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath }], meName: "Alex" };
+  const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }] };
   const snapshot: RemoteSnapshot = {
-    me: "claimed:Alex",
-    workspaces: [{ host: HOST, dir: workDir, name: "ddpm", connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+    workspaces: [{ host: HOST, dir: workDir, name: "ddpm", me: meId, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
   };
   let syncs = 0;
   return {
@@ -86,7 +87,6 @@ async function makeRig(): Promise<Rig> {
         requestSidebarSync: () => {
           syncs += 1;
         },
-        hostname: "test-mac",
         intervalMs: 150,
         partialThrottleMs: extra?.partialThrottleMs ?? 100,
         followOptions: { backoffMs: extra?.backoffMs ?? [50, 100, 200], helperArgs: FAST },

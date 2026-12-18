@@ -9,20 +9,32 @@
  * 满载 = 三个共享工作区（名字是用户起的，按一起用它的人分）：「orbita」我 + 周航（labbox）、「生成模型」我 + Sam Lee
  * （gpubox；我 12 条、Sam Lee 18 条（4 在跑、2 停在等回复、1 出错）、未署名 6 条）、「游戏开发」我 + jordan（gpubox）。
  * 「等我」的（停在等回复且最后一轮是我发的）全场只有 2 条：生成模型里我自己的一条、Sam Lee 小组里我问过的一条。
+ *
+ * 身份（2026-12-18：每台云电脑一份名册，名字自己起）：各台云电脑的名册与「本机记着的我」放在模块里的
+ * FIXTURE_IDENTITIES（设置页起名 / 改名 / 认领改它，侧栏快照与对话区的署名按它现查），于是不连服务器也看得到：
+ * - gpubox：我叫 Alex Lin，名册里还有 Sam Lee、jordan。改名后侧栏「我」的悬停说明、对话区里别人眼中的我都换名字。
+ * - labbox：本机还没在这台上起名（改版前加的云电脑）。侧栏的「orbita」组只给起名入口；设置页预填别的云电脑上
+ *   的名字 Alex Lin——它已被占（名册里那条是我从另一台设备起的），提交被拒；在「这是我」里认领它，
+ *   orbita 里那 4 条就归进「我」。
+ * - render-box：全新的云电脑，名册是空的：只有起名，没有「这是我」。
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
   CloudAddWorkspaceArgs,
+  CloudAdoptArgs,
   CloudComputer,
   CloudComputerDraft,
   CloudComputerUpdate,
   CloudListDirsArgs,
   CloudListDirsResult,
   CloudLoginDir,
+  CloudNameResult,
+  CloudPerson,
   CloudProbe,
   CloudProbeArgs,
   CloudRemoveWorkspaceArgs,
+  CloudSetNameArgs,
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
@@ -56,12 +68,16 @@ export function isRemoteFixtureScene(value: string): value is RemoteFixtureScene
 }
 
 const HOST = "gpubox";
-// 身份键是 Tailscale 登录名，显示名取 Tailscale 里的名字（界面小组名直接用它，本地昵称以后再做）
-const ME: RemoteAuthor = { id: "me@example.com", name: "Alex Lin", device: "MacBook Air", verified: true };
-const SAM: RemoteAuthor = { id: "partner@example.com", name: "Sam Lee", device: "MacBook Pro", verified: true };
-// 另外两位协作者的身份键是合成的
-const ZHOU: RemoteAuthor = { id: "zhou.hang@example.com", name: "周航", device: "Windows 台式机", verified: true };
-const JORDAN: RemoteAuthor = { id: "jordan@example.com", name: "jordan", device: "MacBook Pro", verified: true };
+/** 合成的身份 id（32 位十六进制，过契约的 isPersonId；每次启动一样） */
+function fixturePersonId(seed: string): string {
+  return createHash("sha1").update(`orbita-remote-fixture-person:${seed}`).digest("hex").slice(0, 32);
+}
+// 身份 id 是名册里的随机串；名字是这里的初始值，界面上显示的以 FIXTURE_IDENTITIES 的名册为准（改名即变）。
+// 「我」在各台云电脑上的那一条共用同一个合成 id——真实世界里各台的 id 互不相干，fixture 里没必要分开
+const ME: RemoteAuthor = { id: fixturePersonId("me"), name: "Alex Lin" };
+const SAM: RemoteAuthor = { id: fixturePersonId("sam"), name: "Sam Lee" };
+const ZHOU: RemoteAuthor = { id: fixturePersonId("zhou"), name: "周航" };
+const JORDAN: RemoteAuthor = { id: fixturePersonId("jordan"), name: "jordan" };
 type Who = "me" | "sam" | "zhou" | "jordan";
 const PEOPLE: Readonly<Record<Who, RemoteAuthor>> = { me: ME, sam: SAM, zhou: ZHOU, jordan: JORDAN };
 const MIN = 60_000;
@@ -182,20 +198,92 @@ function workspace(name: string, dir: string, sessions: RemoteSessionSummary[], 
     host,
     dir,
     name,
+    me: ME.id,
     connection: { status: "online", syncedAt: now - 8_000 },
     sessions,
   };
+}
+
+// ———————————————————— 身份：各台云电脑的名册 + 本机记着的我 ————————————————————
+
+interface FixtureIdentity {
+  /** 本机记着的「我在这台上是谁」（remote.json 里那份）；null = 还没起名 */
+  local: CloudPerson | null;
+  /** 云电脑上的名册：id → 名字（连不上的云电脑也留着，只是探测时拿不到） */
+  people: Map<string, string>;
+}
+
+/** 云电脑名 → 身份状态（设置页的起名 / 改名 / 认领写它；快照与对话区的署名读它） */
+const FIXTURE_IDENTITIES = new Map<string, FixtureIdentity>();
+
+function identityOf(host: string): FixtureIdentity {
+  let found = FIXTURE_IDENTITIES.get(host);
+  if (found === undefined) {
+    const me: CloudPerson = { id: ME.id, name: ME.name };
+    const roster = (...people: RemoteAuthor[]): Map<string, string> => new Map(people.map((p) => [p.id, p.name]));
+    found =
+      host === HOST
+        ? { local: me, people: roster(ME, SAM, JORDAN) }
+        : host === HOST_ORBITA
+          ? // 改版前加的云电脑：本机还没在这台上起名；名册里的 Alex Lin 是我从另一台设备起的
+            { local: null, people: roster(ME, ZHOU) }
+          : host === "mac-mini" || host === "gpu-lab"
+            ? { local: me, people: roster(ME) }
+            : // render-box、nas、新加的：全新的云电脑，名册是空的
+              { local: null, people: new Map() };
+    FIXTURE_IDENTITIES.set(host, found);
+  }
+  return found;
+}
+
+/** 名册里的一个人（按 id 现查名字）；不在名册里 = 不署名（与云电脑上的助手同一口径） */
+function resolveAuthor(host: string, author: RemoteAuthor | null): RemoteAuthor | null {
+  if (author === null) return null;
+  const name = identityOf(host).people.get(author.id);
+  return name === undefined ? null : { id: author.id, name };
+}
+
+/** 本机在这台上的身份 id，且它在名册里（与 source.ts 的口径一致：名册里没有 = 没起名） */
+function meOn(host: string): string | null {
+  const identity = identityOf(host);
+  return identity.local !== null && identity.people.has(identity.local.id) ? identity.local.id : null;
+}
+
+/** 名字的比较口径（同助手的 name_key：NFKC、折叠空白、不分大小写） */
+/** 比较口径同助手的 name_key：NFKC、去掉格式字符（零宽字符等）、折叠空白、不分大小写 */
+function nameKey(name: string): string {
+  return name
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .split(/\s+/)
+    .filter((part) => part !== "")
+    .join(" ")
+    .toLowerCase();
+}
+
+function peopleOf(host: string): CloudPerson[] {
+  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => nameKey(a.name).localeCompare(nameKey(b.name)));
 }
 
 /** 按场景造一份快照；now 由调用方给（测试可控） */
 export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
   // 新建 / 移除共享工作区（RemoteSetupFixture）改的是模块里的名单增减，这里合进去
+  // 署名与「我」按各台云电脑的名册现查（FIXTURE_IDENTITIES）：设置页里改名 / 认领之后，下一份快照就变
   const base = remoteFixtureBase(scene, now);
   const workspaces = [
     ...base.workspaces.filter((w) => !FIXTURE_REMOVED.has(`${w.host}\u0000${w.dir}`)),
     ...FIXTURE_ADDED.map((w) => ({ ...w, connection: { status: "online" as const, syncedAt: now - 2_000 } })),
-  ];
+  ].map((w) => ({
+    ...w,
+    me: meOn(w.host),
+    sessions: w.sessions.map((s) => ({
+      ...s,
+      author: resolveAuthor(w.host, s.author),
+      drivenBy: resolveAuthor(w.host, s.drivenBy),
+      lastDrivenBy: resolveAuthor(w.host, s.lastDrivenBy),
+    })),
+  }));
   return { ...base, workspaces, fixture: true };
 }
 
@@ -207,7 +295,6 @@ const FIXTURE_REMOVED = new Set<string>();
 function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   if (scene === "full") {
     return {
-      me: ME.id,
       workspaces: [
         workspace(
           "orbita",
@@ -257,27 +344,26 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
       { title: "Set up tmux layout on gpubox", ago: 4 * DAY },
     ];
     return {
-      me: ME.id,
       workspaces: [
         workspace("生成模型", GENERATIVE, [...rows(HOST, GENERATIVE, ME, mine, now, "generative-me"), ...rows(HOST, GENERATIVE, SAM, sam, now, "generative-sam")], now),
       ],
     };
   }
   if (scene === "empty") {
-    return { me: ME.id, workspaces: [workspace("生成模型", GENERATIVE, [], now)] };
+    return { workspaces: [workspace("生成模型", GENERATIVE, [], now)] };
   }
   if (scene === "none") {
     // 开了这个功能（数据源在），但一个共享工作区都还没建
-    return { me: ME.id, workspaces: [] };
+    return { workspaces: [] };
   }
   // offline：连不上。不留上次同步到的会话——在跑 / 等回复是会过期的事实，拿旧的画出来会误导
   return {
-    me: ME.id,
     workspaces: [
       {
         host: HOST,
         dir: GENERATIVE,
         name: "生成模型",
+        me: ME.id,
         connection: { status: "offline", triedAt: now, reason: "timeout", syncedAt: now - 2 * HOUR },
         sessions: [],
       },
@@ -604,13 +690,14 @@ export class RemoteChatFixture {
     const start = reset ? 0 : from;
     const records = state.records.slice(start);
     const ids = new Set(records.map((r) => r.id));
+    // 署名按这台云电脑的名册现查：改名之后，过去的消息也换成新名字
     return {
       ok: true,
       records,
-      authors: state.authors.filter((a) => ids.has(a.recordId)),
+      authors: state.authors.filter((a) => ids.has(a.recordId)).map((a) => ({ recordId: a.recordId, author: resolveAuthor(ref.host, a.author) })),
       reset,
       cursor: String(state.records.length),
-      turn: state.turn,
+      turn: state.turn === null ? null : { ...state.turn, by: resolveAuthor(ref.host, state.turn.by) },
       turnFailure: state.turnFailure ?? null,
       partial: state.partial ?? null,
       fixture: true,
@@ -671,14 +758,17 @@ export class RemoteChatFixture {
     if (args.text.includes("起不来")) {
       return { started: false, failure: "spawn", detail: "bash: line 1: claude: command not found（退出码 127）" };
     }
+    const meId = meOn(args.host);
+    if (meId === null) return { started: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
     const state = this.chat(args);
-    if (state.turn !== null) return { started: false, busy: state.turn.by };
+    if (state.turn !== null) return { started: false, busy: resolveAuthor(args.host, state.turn.by) };
     const id = `${args.sessionId.slice(0, 8)}-sent-${state.records.length}`;
     const now = Date.now();
     state.records.push(userItem(id, args.text, now));
-    state.authors.push({ recordId: id, author: ME });
+    const me: RemoteAuthor = { id: meId, name: identityOf(args.host).people.get(meId) ?? "" };
+    state.authors.push({ recordId: id, author: me });
     const turnId = createHash("sha1").update(id).digest("hex").slice(0, 12);
-    state.turn = { turnId, by: ME, startedAt: now };
+    state.turn = { turnId, by: me, startedAt: now };
     // 新回合起来，上一回合的失败清掉（契约语义）
     state.turnFailure = null;
     state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4);
@@ -716,10 +806,12 @@ interface FixtureComputer {
   probe: CloudProbe;
 }
 
-function okProbe(identity: { id: string; name: string; verified: boolean }, loginDirs: CloudLoginDir[], extra?: { claudePath?: string | null; python3?: boolean }): CloudProbe {
+function okProbe(loginDirs: CloudLoginDir[], extra?: { claudePath?: string | null; python3?: boolean }): CloudProbe {
   return {
     reachable: true,
-    identity,
+    // 名册里的我与全体在 RemoteSetupFixture.probe 里按 FIXTURE_IDENTITIES 现填
+    me: null,
+    people: [],
     home: HOME,
     claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
     python3: extra?.python3 ?? true,
@@ -729,15 +821,14 @@ function okProbe(identity: { id: string; name: string; verified: boolean }, logi
 }
 
 function fixtureComputers(kind: "empty" | "typical" | "full", now: number): FixtureComputer[] {
-  const meVerified = { id: ME.id, name: ME.name, verified: true };
   const good = (dir: string, days: number): CloudLoginDir => ({ dir, usable: true, expiresAt: now + days * DAY_MS });
   const gpubox: FixtureComputer = {
-    computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null },
-    probe: okProbe(meVerified, [good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }]),
+    computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null, me: null },
+    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }]),
   };
   const labbox: FixtureComputer = {
-    computer: { id: "labbox", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null },
-    probe: okProbe(meVerified, [good(`${HOME}/.claude`, 9)]),
+    computer: { id: "labbox", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null, me: null },
+    probe: okProbe([good(`${HOME}/.claude`, 9)]),
   };
   if (kind === "empty") return [];
   if (kind === "typical") return [gpubox, labbox];
@@ -745,21 +836,21 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     gpubox,
     labbox,
     {
-      computer: { id: "gpu-lab", name: "gpu-lab", ssh: "dev@gpu-lab", claudeConfigDir: null },
+      computer: { id: "gpu-lab", name: "gpu-lab", ssh: "dev@gpu-lab", claudeConfigDir: null, me: null },
       probe: { reachable: false, reason: "timeout", detail: "ssh: connect to host gpu-lab port 22: Operation timed out" },
     },
     {
-      computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null },
-      probe: okProbe(meVerified, [{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }]),
+      computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null, me: null },
+      probe: okProbe([{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }]),
     },
     {
-      computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null },
-      // Tailscale 查不到（局域网直连）：自报的名字
-      probe: okProbe({ id: "claimed:Alex Lin", name: "Alex Lin", verified: false }, [good("/home/render/.claude", 30)]),
+      computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null },
+      // 全新的云电脑：名册是空的，起名时没有「这是我」可选
+      probe: okProbe([good("/home/render/.claude", 30)]),
     },
     {
-      computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null },
-      probe: okProbe(meVerified, [], { claudePath: null, python3: false }),
+      computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null, me: null },
+      probe: okProbe([], { claudePath: null, python3: false }),
     },
   ];
 }
@@ -770,14 +861,13 @@ function draftProbe(draft: CloudComputerDraft): CloudProbe {
   if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
   if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
-  return okProbe({ id: ME.id, name: ME.name, verified: true }, [{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }]);
+  return okProbe([{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }]);
 }
 
 const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "generative-models", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
 
 export class RemoteSetupFixture {
   private readonly computers: FixtureComputer[];
-  private meName: string | null = "Alex Lin";
   private seq = 0;
   private readonly scene: RemoteFixtureScene;
 
@@ -787,13 +877,13 @@ export class RemoteSetupFixture {
   }
 
   get(): CloudSettings {
-    return { computers: this.computers.map((c) => c.computer), meName: this.meName };
+    return { computers: this.computers.map((c) => ({ ...c.computer, me: identityOf(c.computer.name).local })) };
   }
 
   add(draft: CloudComputerDraft): CloudSettings {
     this.seq += 1;
     const id = `${draft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 40) || "cloud"}-${this.seq}`;
-    this.computers.push({ computer: { id, name: draft.name.trim(), ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir }, probe: draftProbe(draft) });
+    this.computers.push({ computer: { id, name: draft.name.trim(), ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, me: null }, probe: draftProbe(draft) });
     return this.get();
   }
 
@@ -801,7 +891,7 @@ export class RemoteSetupFixture {
     const at = this.computers.find((c) => c.computer.id === next.id);
     if (at !== undefined) {
       const sshChanged = at.computer.ssh !== next.ssh;
-      at.computer = { id: next.id, name: next.name.trim(), ssh: next.ssh, claudeConfigDir: next.claudeConfigDir };
+      at.computer = { id: next.id, name: next.name.trim(), ssh: next.ssh, claudeConfigDir: next.claudeConfigDir, me: null };
       if (sshChanged) at.probe = draftProbe(next);
       if (at.probe.reachable) {
         const dir = next.claudeConfigDir;
@@ -814,18 +904,53 @@ export class RemoteSetupFixture {
 
   remove(id: string): CloudSettings {
     const index = this.computers.findIndex((c) => c.computer.id === id);
-    if (index >= 0) this.computers.splice(index, 1);
+    if (index >= 0) {
+      // 同真实一支：移除只丢本机记着的「我在这台上是谁」，名册不动（认领错了的退路：移除再添加 = 重新起名）
+      identityOf(this.computers[index]?.computer.name ?? "").local = null;
+      this.computers.splice(index, 1);
+    }
     return this.get();
   }
 
-  setMeName(name: string | null): CloudSettings {
-    this.meName = name === null ? null : name.trim();
-    return this.get();
+  /** 起名 / 改名：名册里查重（同助手口径），新身份的 id 随机生成 */
+  setName(args: CloudSetNameArgs): CloudNameResult {
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    if (!entry.probe.python3) return { ok: false, failure: "invalid", detail: "python3: command not found" };
+    const identity = identityOf(entry.computer.name);
+    const name = args.name.trim();
+    const id = identity.local?.id ?? randomBytes(16).toString("hex");
+    for (const [otherId, otherName] of identity.people) {
+      if (otherId !== id && nameKey(otherName) === nameKey(name)) {
+        return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${otherName}` };
+      }
+    }
+    identity.people.set(id, name);
+    identity.local = { id, name };
+    return { ok: true, settings: this.get() };
+  }
+
+  /** 「这是我」：认领名册里已有的一条 */
+  adopt(args: CloudAdoptArgs): CloudNameResult {
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const identity = identityOf(entry.computer.name);
+    const name = identity.people.get(args.personId);
+    if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    identity.local = { id: args.personId, name };
+    return { ok: true, settings: this.get() };
   }
 
   probe(args: CloudProbeArgs): CloudProbe {
     if ("draft" in args) return draftProbe(args.draft);
-    return this.computers.find((c) => c.computer.id === args.id)?.probe ?? { reachable: false, reason: "unknown", detail: "no such computer" };
+    const entry = this.computers.find((c) => c.computer.id === args.id);
+    if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
+    if (!entry.probe.reachable || !entry.probe.python3) return entry.probe;
+    const host = entry.computer.name;
+    const me = meOn(host);
+    return { ...entry.probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: peopleOf(host) };
   }
 
   listDirs(args: CloudListDirsArgs): CloudListDirsResult {
@@ -859,7 +984,8 @@ export class RemoteSetupFixture {
     if (remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
       return { ok: false, failure: "duplicate", detail: args.dir };
     }
-    FIXTURE_ADDED.push({ host, dir: args.dir, name: args.name.trim(), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
+    if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    FIXTURE_ADDED.push({ host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
     return { ok: true };
   }
 

@@ -14,7 +14,7 @@
  *   最后一个订阅者走了 → 停掉 follow（kill 本机 ssh，云电脑上的 follow 读到 stdin EOF 退出）。
  * - 发话 / 停：走 turns.ts 的 startTurn / stopTurn；claudeConfigDir / claudePath 从 remote.json 的
  *   主机配置取（不从 renderer 传）。成功后立刻触发一次侧栏快照同步 + 该会话的订阅者立刻刷新。
- * - 失败原因码按契约：offline / spawn / unknown-workspace（send），offline / missing / unreadable
+ * - 失败原因码按契约：offline / spawn / unknown-workspace / no-login / no-name（send），offline / missing / unreadable
  *   （read），not-running / offline（stop）。回合结束后的失败（含 Claude 登录失效 auth）走
  *   chunk 的 turnFailure。
  */
@@ -37,7 +37,6 @@ import type { LoginResolution } from "./setup-service.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
-import { hostname as osHostname } from "node:os";
 
 /** 一轮结束的失败。auth = Claude 登录失效（claudeConfigDir 没配 / 登录过期），界面给单独指引 */
 export interface TurnFailure {
@@ -118,8 +117,6 @@ export interface RemoteChatDeps {
   getSnapshot: () => RemoteSnapshot | null;
   /** 发话 / 停 / 回合起止之后立刻触发一次侧栏快照同步 */
   requestSidebarSync: () => void;
-  /** 缺省 os.hostname() */
-  hostname?: string;
   now?: () => number;
   /** 轮询间隔（follow 不在线时），默认 2000 */
   intervalMs?: number;
@@ -144,10 +141,9 @@ function emptyViewData(): ViewData {
 }
 
 export class RemoteChatService {
-  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "hostname" | "now" | "intervalMs" | "partialThrottleMs"> & {
+  private readonly deps: Omit<RemoteChatDeps, "exec" | "streamer" | "now" | "intervalMs" | "partialThrottleMs"> & {
     exec: SshExecutor;
     streamer: SshStreamer | null;
-    hostname: string;
     now: () => number;
     intervalMs: number;
     partialThrottleMs: number;
@@ -166,7 +162,6 @@ export class RemoteChatService {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
       streamer: deps.streamer !== undefined ? deps.streamer : deps.exec === undefined ? createSystemSshStreamer() : null,
-      hostname: deps.hostname ?? osHostname(),
       now: deps.now ?? (() => Date.now()),
       intervalMs: deps.intervalMs ?? 2000,
       partialThrottleMs: deps.partialThrottleMs ?? 100,
@@ -679,7 +674,9 @@ export class RemoteChatService {
     if ("failure" in resolved) {
       return { started: false, failure: resolved.failure, detail: resolved.detail };
     }
-    const config = await this.deps.loadConfig();
+    // 没起名不起回合（2026-12-18：名字是必需的，不拿主机名兜底）；界面带去设置 › 云电脑起名
+    const me = resolved.host.me;
+    if (me === null) return { started: false, failure: "no-name", detail: `no name chosen on ${resolved.host.name} yet` };
     // 自动登录目录：用探测选出的那个；一个可用的都没有就不起回合（没带登录目录的裸跑曾清空过凭据文件）
     let claudeConfigDir = resolved.host.claudeConfigDir;
     if (claudeConfigDir === null && this.deps.resolveLoginDir !== undefined) {
@@ -695,8 +692,7 @@ export class RemoteChatService {
         resume: !args.isNew,
         claudePath: resolved.host.claudePath,
         claudeConfigDir,
-        name: config?.meName ?? this.deps.hostname,
-        device: this.deps.hostname,
+        identityId: me.id,
       });
       if (!result.started) return { started: false, busy: result.busy };
       this.afterTurnChanged();
@@ -705,6 +701,10 @@ export class RemoteChatService {
       if (error instanceof HelperTransportError) return { started: false, failure: "offline", detail: error.message };
       if (error instanceof HelperCallError && error.code === "unknown-workspace") {
         return { started: false, failure: "unknown-workspace", detail: error.message };
+      }
+      // 本机记着的 id 不在云电脑的名册里（名册被清过）：同没起名
+      if (error instanceof HelperCallError && error.code === "no-identity") {
+        return { started: false, failure: "no-name", detail: error.message };
       }
       return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error) };
     }
@@ -719,8 +719,7 @@ export class RemoteChatService {
       const result = await stopTurn(this.deps.exec, resolved.host.ssh, {
         sessionId: args.sessionId,
         turnId: args.turnId,
-        name: this.deps.hostname,
-        device: this.deps.hostname,
+        identityId: resolved.host.me?.id ?? null,
       });
       if (!result.stopped) return { stopped: false, reason: "not-running", detail: result.reason ?? "not-running" };
       this.afterTurnChanged();

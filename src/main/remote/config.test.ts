@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadRemoteConfig, parseRemoteConfig } from "./config.ts";
+import { loadRemoteConfig, parseRemoteConfig, serializeRemoteConfig } from "./config.ts";
 
 function collectWarns(): { warns: string[]; warn: (message: string) => void } {
   const warns: string[] = [];
   return { warns, warn: (message) => warns.push(message) };
 }
+
+const ME_ID = "0123456789abcdef0123456789abcdef";
 
 const GOOD = {
   hosts: [
@@ -19,8 +21,10 @@ const GOOD = {
       ssh: "dev2@100.64.0.11",
       claudeConfigDir: "/home/dev2/.config/claude-profile/home",
       claudePath: "/home/dev2/.local/bin/claude",
+      me: { id: ME_ID, name: "Alex" },
     },
   ],
+  // 改版前的全局自报名：不再读
   me: { name: "Alex" },
 };
 
@@ -30,16 +34,16 @@ describe("parseRemoteConfig", () => {
     const config = parseRemoteConfig(GOOD, warn);
     assert.deepEqual(config, {
       hosts: [
-        { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null },
+        { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null, me: null },
         {
           id: "labbox",
           name: "labbox",
           ssh: "dev2@100.64.0.11",
           claudeConfigDir: "/home/dev2/.config/claude-profile/home",
           claudePath: "/home/dev2/.local/bin/claude",
+          me: { id: ME_ID, name: "Alex" },
         },
       ],
-      meName: "Alex",
     });
     assert.equal(warns.length, 0);
   });
@@ -69,21 +73,29 @@ describe("parseRemoteConfig", () => {
   test("本地配置里的 workspaces 键：忽略并记日志（名单已挪到服务器上）", () => {
     const { warns, warn } = collectWarns();
     const config = parseRemoteConfig({ hosts: [], workspaces: [{ hostId: "gpubox", dir: "/x" }] }, warn);
-    assert.deepEqual(config, { hosts: [], meName: null });
+    assert.deepEqual(config, { hosts: [] });
     assert.equal(warns.length, 1);
     assert.match(warns[0] ?? "", /workspaces/);
   });
 
   test("整个不是对象 / hosts 不是数组：空配置 + 记日志", () => {
     const { warns, warn } = collectWarns();
-    assert.deepEqual(parseRemoteConfig([1, 2], warn), { hosts: [], meName: null });
-    assert.deepEqual(parseRemoteConfig({ hosts: "gpubox" }, warn), { hosts: [], meName: null });
+    assert.deepEqual(parseRemoteConfig([1, 2], warn), { hosts: [] });
+    assert.deepEqual(parseRemoteConfig({ hosts: "gpubox" }, warn), { hosts: [] });
     assert.equal(warns.length, 2);
   });
 
-  test("me.name 缺席或坏：meName 是 null", () => {
-    assert.equal(parseRemoteConfig({ hosts: [] }, () => undefined).meName, null);
-    assert.equal(parseRemoteConfig({ me: { name: 42 } }, () => undefined).meName, null);
+  test("每台主机的 me（我在这台云电脑上的身份）：形状坏了当没起名，主机照留；写回去再读回来一样", () => {
+    const parse = (me: unknown) => parseRemoteConfig({ hosts: [{ id: "h", name: "h", ssh: "h", me }] }, () => undefined).hosts[0]?.me;
+    assert.equal(parse(undefined), null);
+    assert.equal(parse({ name: "Alex" }), null); // 没有 id
+    assert.equal(parse({ id: "claimed:Alex", name: "Alex" }), null); // 不是客户端生成的 id 形状
+    assert.equal(parse({ id: ME_ID, name: "" }), null);
+    assert.deepEqual(parse({ id: ME_ID, name: " Alex " }), { id: ME_ID, name: "Alex" });
+    const config = parseRemoteConfig(GOOD, () => undefined);
+    assert.deepEqual(parseRemoteConfig(JSON.parse(serializeRemoteConfig(config)), () => undefined), config);
+    // 全局 me.name 不再写出去
+    assert.equal((JSON.parse(serializeRemoteConfig(config)) as Record<string, unknown>)["me"], undefined);
   });
 });
 
@@ -103,7 +115,7 @@ describe("loadRemoteConfig", () => {
       const path = join(dir, "remote.json");
       await writeFile(path, "{ 写了一半", "utf8");
       const { warns, warn } = collectWarns();
-      assert.deepEqual(await loadRemoteConfig(path, warn), { hosts: [], meName: null });
+      assert.deepEqual(await loadRemoteConfig(path, warn), { hosts: [] });
       assert.equal(warns.length, 1);
     } finally {
       await rm(dir, { recursive: true, force: true });

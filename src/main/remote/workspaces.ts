@@ -2,7 +2,6 @@
  * 共享工作区的名单管理（第二层）：加 / 删工作区、浏览服务器目录。
  *
  * 名单在服务器上（~/.orbita-shared/workspaces.json），两个人连同一台机器看到同一份。
- * 只在叠层分支上备好，没有 IPC 调用点（新建流程的界面还没做）。
  * 删除只动名单条目，绝不碰目录本身。
  */
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
@@ -13,7 +12,8 @@ export interface RemoteWorkspaceEntry {
   id: string;
   dir: string;
   name: string;
-  createdBy: { id: string; name: string } | null;
+  /** 登记它的人在这台云电脑上的身份 id（名字在名册里，不在名单里存第二份） */
+  createdBy: string | null;
   createdAt: number;
 }
 
@@ -24,22 +24,20 @@ function parseEntry(raw: unknown): RemoteWorkspaceEntry | null {
   const name = Reflect.get(raw, "name");
   if (typeof id !== "string" || id === "" || typeof dir !== "string" || typeof name !== "string") return null;
   const createdByRaw = Reflect.get(raw, "createdBy");
-  const createdBy =
-    typeof createdByRaw === "object" && createdByRaw !== null
-      ? { id: String(Reflect.get(createdByRaw, "id") ?? ""), name: String(Reflect.get(createdByRaw, "name") ?? "") }
-      : null;
+  const createdById = typeof createdByRaw === "object" && createdByRaw !== null ? Reflect.get(createdByRaw, "id") : null;
+  const createdBy = typeof createdById === "string" && createdById !== "" ? createdById : null;
   const createdAt = Reflect.get(raw, "createdAt");
   return { id, dir, name, createdBy, createdAt: typeof createdAt === "number" ? createdAt : 0 };
 }
 
 /**
- * 登记一个共享工作区。同一目录（按 realpath）重复登记会吃 HelperCallError("duplicate")。
- * claimedName / device 是 Tailscale 查不到身份时的自报口径（createdBy 用）。
+ * 登记一个共享工作区。同一目录（按 realpath）重复登记会吃 HelperCallError("duplicate")；
+ * identityId 不在云电脑的名册里（还没起名）吃 HelperCallError("no-identity")。
  */
 export async function addRemoteWorkspace(
   exec: SshExecutor,
   target: string,
-  args: { dir: string; name: string; claimedName?: string; device: string },
+  args: { dir: string; name: string; identityId: string },
 ): Promise<RemoteWorkspaceEntry> {
   const name = args.name.trim();
   if (name === "" || name.length > 80) throw new HelperCallError("invalid", "工作区名字空或超长");
@@ -47,7 +45,7 @@ export async function addRemoteWorkspace(
   const helperPath = await ensureHelper(exec, target);
   const data = await callHelper<unknown>(exec, target, helperPath, {
     cmd: "workspace-add",
-    args: { dir, name, claimedName: args.claimedName, device: args.device },
+    args: { dir, name, identityId: args.identityId },
   });
   const entry = parseEntry(data);
   if (entry === null) throw new Error("unexpected workspace-add result shape");

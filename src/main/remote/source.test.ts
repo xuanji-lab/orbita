@@ -1,21 +1,19 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
-import type { RemoteConfig } from "./config.ts";
+import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { downgradeStaleWaiting, syncRemote, STALE_WAITING_MS } from "./source.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 
 const NOW = 1_800_000_000_000;
-const ME_AUTHOR = { id: "me@example.com", name: "Alex Lin", device: "my-macbook", verified: true };
-const SAM = { id: "partner@example.com", name: "Sam Lee", device: "sams-mac", verified: true };
+/** 我在 gpubox 上的身份；labbox 上是另一个、互不相干的 id（身份按云电脑各算各的） */
+const ME_AUTHOR = { id: "a".repeat(32), name: "Alex Lin" };
+const ME_ON_LABBOX = { id: "c".repeat(32), name: "小林" };
+const SAM = { id: "b".repeat(32), name: "Sam Lee" };
 
-const CONFIG: RemoteConfig = {
-  hosts: [
-    { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null },
-    { id: "labbox", name: "labbox", ssh: "dev2@100.64.0.11", claudeConfigDir: null, claudePath: null },
-  ],
-  meName: "Alex",
-};
+const GPUBOX: RemoteHostConfig = { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null, me: ME_AUTHOR };
+const LABBOX: RemoteHostConfig = { id: "labbox", name: "labbox", ssh: "dev2@100.64.0.11", claudeConfigDir: null, claudePath: null, me: ME_ON_LABBOX };
+const CONFIG: RemoteConfig = { hosts: [GPUBOX, LABBOX] };
 
 function okResult(data: unknown): SshExecResult {
   return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
@@ -40,8 +38,7 @@ function workspace(dir: string, sessions: Record<string, unknown>[], overrides: 
 
 /** 假执行器：认得 ensureHelper 的 test -f / 上传，与 python3 助手调用（解 base64url 分发） */
 function fakeExecutor(handlers: {
-  whoami?: (target: string) => SshExecResult;
-  list?: (target: string) => SshExecResult;
+  list?: (target: string, args: Record<string, unknown>) => SshExecResult;
 }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; calls: string[] } {
   const calls: string[] = [];
   const exec = (request: SshExecRequest): Promise<SshExecResult> => {
@@ -50,12 +47,9 @@ function fakeExecutor(handlers: {
     if (request.command.startsWith("mkdir -p")) return Promise.resolve(okResult(null));
     if (request.command.startsWith("python3 ")) {
       const encoded = /'([A-Za-z0-9_-]+={0,2})'/.exec(request.command)?.[1] ?? "";
-      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string };
-      if (payload.cmd === "whoami") {
-        return Promise.resolve(handlers.whoami?.(request.target) ?? okResult(ME_AUTHOR));
-      }
+      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: Record<string, unknown> };
       if (payload.cmd === "list") {
-        return Promise.resolve(handlers.list?.(request.target) ?? okResult({ workspaces: [] }));
+        return Promise.resolve(handlers.list?.(request.target, payload.args) ?? okResult({ workspaces: [], me: null }));
       }
     }
     return Promise.resolve({ code: 2, stdout: "", stderr: `假执行器不认识：${request.command}`, timedOut: false, spawnError: null });
@@ -78,11 +72,14 @@ describe("downgradeStaleWaiting", () => {
 });
 
 describe("syncRemote", () => {
-  test("两台主机并行组装：名单来自服务器（名字两边一致），missing 透传，me 用 whoami 的身份", async () => {
+  test("两台主机并行组装：名单来自服务器（名字两边一致），missing 透传；「我」按主机各算各的", async () => {
+    const asked: Record<string, unknown>[] = [];
     const { exec } = fakeExecutor({
-      list: (target) => {
+      list: (target, args) => {
+        asked.push({ target, ...args });
         if (target === "100.64.0.10") {
           return okResult({
+            me: ME_AUTHOR,
             workspaces: [
               workspace("/home/dev/ddpm", [
                 session("11111111-1111-4111-8111-111111111111", { author: ME_AUTHOR, lastDrivenBy: SAM }),
@@ -93,11 +90,26 @@ describe("syncRemote", () => {
             ],
           });
         }
-        return okResult({ workspaces: [workspace("/home/dev2/game", [session("44444444-4444-4444-8444-444444444444")])] });
+        return okResult({ me: ME_ON_LABBOX, workspaces: [workspace("/home/dev2/game", [session("44444444-4444-4444-8444-444444444444")])] });
       },
     });
-    const snapshot = await syncRemote(exec, { config: CONFIG, hostname: "test-mac", now: NOW, previous: null, whoamiCache: new Map() });
-    assert.equal(snapshot.me, ME_AUTHOR.id);
+    const snapshot = await syncRemote(exec, { config: CONFIG, now: NOW, previous: null });
+    // 每台只带本机记着的这台上的 id 去问（不带名字、主机名、设备名）
+    assert.deepEqual(
+      asked.sort((a, b) => String(a["target"]).localeCompare(String(b["target"]))),
+      [
+        { target: "100.64.0.10", identityId: ME_AUTHOR.id },
+        { target: "dev2@100.64.0.11", identityId: ME_ON_LABBOX.id },
+      ],
+    );
+    assert.deepEqual(
+      snapshot.workspaces.map((w) => [w.host, w.me]),
+      [
+        ["gpubox", ME_AUTHOR.id],
+        ["gpubox", ME_AUTHOR.id],
+        ["labbox", ME_ON_LABBOX.id],
+      ],
+    );
     assert.deepEqual(
       snapshot.workspaces.map((w) => [w.host, w.dir, w.name, w.connection.status, w.sessions.length, w.missing === true]),
       [
@@ -115,12 +127,12 @@ describe("syncRemote", () => {
 
   test("一台主机连不上：它的工作区标 offline 留旧会话，别台照常 online", async () => {
     const previous: RemoteSnapshot = {
-      me: ME_AUTHOR.id,
       workspaces: [
         {
           host: "gpubox",
           dir: "/home/dev/ddpm",
           name: "扩散模型泛化",
+          me: ME_AUTHOR.id,
           connection: { status: "online", syncedAt: NOW - 60_000 },
           sessions: [
             {
@@ -142,9 +154,9 @@ describe("syncRemote", () => {
       list: (target) =>
         target === "100.64.0.10"
           ? sshFailure("ssh: connect to host 100.64.0.10 port 22: Connection refused")
-          : okResult({ workspaces: [] }),
+          : okResult({ workspaces: [], me: ME_ON_LABBOX }),
     });
-    const snapshot = await syncRemote(exec, { config: CONFIG, hostname: "test-mac", now: NOW, previous, whoamiCache: new Map() });
+    const snapshot = await syncRemote(exec, { config: CONFIG, now: NOW, previous });
     const ddpm = snapshot.workspaces.find((w) => w.dir === "/home/dev/ddpm");
     assert.equal(ddpm?.connection.status, "offline");
     assert.deepEqual(ddpm?.connection.status === "offline" ? [ddpm.connection.reason, ddpm.connection.syncedAt] : null, [
@@ -153,66 +165,40 @@ describe("syncRemote", () => {
     ]);
     assert.equal(ddpm?.sessions.length, 1); // 上一次同步到的留下了
     assert.equal(ddpm?.name, "扩散模型泛化"); // 名字也留下
+    assert.equal(ddpm?.me, ME_AUTHOR.id); // 连不上：「我」沿用上次同步到的，不丢、不变成没起名
     const labboxworkspaces = snapshot.workspaces.filter((w) => w.host === "labbox");
     assert.ok(labboxworkspaces.every((w) => w.connection.status === "online"));
-    assert.equal(snapshot.me, ME_AUTHOR.id);
   });
 
-  test("全部连不上：me 沿用上次的；上次也没有就按配置自报", async () => {
-    const { exec } = fakeExecutor({
-      whoami: () => sshFailure("ssh: connect to host x port 22: Connection refused"),
-      list: () => sshFailure("ssh: connect to host x port 22: Connection refused"),
-    });
-    const withPrevious = await syncRemote(exec, {
-      config: CONFIG,
-      hostname: "test-mac",
-      now: NOW,
-      previous: { me: "partner@example.com", workspaces: [] },
-      whoamiCache: new Map(),
-    });
-    assert.equal(withPrevious.me, "partner@example.com");
-    const withoutPrevious = await syncRemote(exec, {
-      config: CONFIG,
-      hostname: "test-mac",
-      now: NOW,
-      previous: null,
-      whoamiCache: new Map(),
-    });
-    assert.equal(withoutPrevious.me, "claimed:Alex");
-    assert.equal(withoutPrevious.workspaces.length, 0); // 从没连上过：没有旧工作区可留
+  test("全部连不上、从没连上过：没有工作区可留；本机配置里记着的身份原样不动", async () => {
+    const { exec } = fakeExecutor({ list: () => sshFailure("ssh: connect to host x port 22: Connection refused") });
+    const config: RemoteConfig = structuredClone(CONFIG);
+    const snapshot = await syncRemote(exec, { config, now: NOW, previous: null });
+    assert.equal(snapshot.workspaces.length, 0);
+    assert.deepEqual(config, CONFIG);
   });
 
-  test("verified 身份跨同步缓存（每台主机查一次，之后不再查）", async () => {
-    let whoamiCalls = 0;
+  test("没起名（本机没记 id）或名册里没有我的 id：工作区的 me 是 null；助手回了别人的 id 也不认", async () => {
+    const config: RemoteConfig = { hosts: [{ ...GPUBOX, me: null }, LABBOX] };
+    const asked: Record<string, unknown>[] = [];
     const { exec } = fakeExecutor({
-      whoami: () => {
-        whoamiCalls += 1;
-        return okResult(ME_AUTHOR);
+      list: (target, args) => {
+        asked.push(args);
+        // gpubox：没带 id 来问，助手回 me: null；labbox：带了 id，但助手回的是另一个人（不该被当成我）
+        return target === "100.64.0.10"
+          ? okResult({ me: null, workspaces: [workspace("/home/dev/ddpm", [])] })
+          : okResult({ me: SAM, workspaces: [workspace("/home/dev2/game", [])] });
       },
     });
-    const cache = new Map();
-    const input = { config: CONFIG, hostname: "test-mac", now: NOW, previous: null, whoamiCache: cache };
-    await syncRemote(exec, input);
-    await syncRemote(exec, input);
-    assert.equal(whoamiCalls, 2); // 两台主机各查一次；第二次同步全走缓存
-    assert.equal(cache.get("gpubox")?.id, ME_AUTHOR.id);
-    assert.equal(cache.get("labbox")?.id, ME_AUTHOR.id);
-  });
-
-  test("whoami 挂了 list 照样出：工作区 online，me 回退自报", async () => {
-    const { exec } = fakeExecutor({
-      whoami: () => ({
-        code: 1,
-        stdout: `${JSON.stringify({ ok: false, error: { code: "boom", message: "tailscale 疯了" } })}\n`,
-        stderr: "",
-        timedOut: false,
-        spawnError: null,
-      }),
-      list: () => okResult({ workspaces: [workspace("/home/dev/ddpm", [])] }),
-    });
-    const snapshot = await syncRemote(exec, { config: CONFIG, hostname: "test-mac", now: NOW, previous: null, whoamiCache: new Map() });
-    assert.ok(snapshot.workspaces.every((w) => w.connection.status === "online"));
-    assert.equal(snapshot.me, "claimed:Alex");
+    const snapshot = await syncRemote(exec, { config, now: NOW, previous: null });
+    assert.ok(asked.some((args) => !("identityId" in args)));
+    assert.deepEqual(
+      snapshot.workspaces.map((w) => [w.host, w.me]),
+      [
+        ["gpubox", null],
+        ["labbox", null],
+      ],
+    );
   });
 
   test("waiting 超 24 小时的会话在快照里已是 idle", async () => {
@@ -228,7 +214,7 @@ describe("syncRemote", () => {
             })
           : okResult({ workspaces: [] }),
     });
-    const snapshot = await syncRemote(exec, { config: CONFIG, hostname: "test-mac", now: NOW, previous: null, whoamiCache: new Map() });
+    const snapshot = await syncRemote(exec, { config: CONFIG, now: NOW, previous: null });
     assert.equal(snapshot.workspaces[0]?.sessions[0]?.state, "idle");
   });
 });

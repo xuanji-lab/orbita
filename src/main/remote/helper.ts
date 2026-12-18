@@ -35,6 +35,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 
 HEAD_BYTES = 65536
@@ -44,6 +45,7 @@ RUNNING_WINDOW_SEC = 120
 MAX_SESSIONS_PER_WORKSPACE = 500
 MAX_TITLE = 300
 MAX_NAME = 80
+MAX_PERSON_NAME = 40
 MAX_PROMPT = 65536
 MAX_TAIL_READ = 262144
 MAX_TRANSCRIPT_READ = 2097152
@@ -51,6 +53,7 @@ MAX_TURNS_RETURNED = 200
 MAX_DIRS_LISTED = 200
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+PERSON_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class HelperError(Exception):
@@ -134,46 +137,124 @@ def harden_permissions(home):
         pass
 
 
+# ---- 身份：每台云电脑一份名册（2026-12-18） ----
+#
+# ~/.orbita-shared/people.json = {"people": [{"id", "name", "createdAt", "updatedAt"}]}。
+# id 由客户端随机生成（32 位十六进制），名字由本人起；同一台云电脑上名字不重（去首尾空白、NFKC、
+# 去掉不可见的格式字符、折叠空白、不分大小写之后比）。账本 / 回合锁 / pid 文件里只记 {"id"}，名字读的时候按名册现查：
+# 改名之后这个人过去的会话全部换成新名字。不在名册里的 id（含改版前的旧条目：Tailscale 登录名、
+# claimed:<名字>）一律不署名——旧条目只出现在没发布过的测试数据里，不迁移。
+# 不再按连接来源查 Tailscale、不再拿主机名兜底：没起名就是没起名。
+
+
+# 改写文字方向的控制符（LRE/RLE/PDF/LRO/RLO、LRI/RLI/FSI/PDI）：会把名字周围的界面文字倒过来显示，整名拒收
+BIDI_CONTROLS = frozenset(chr(code) for code in list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)))
+
+
+def name_key(name):
+    # 比较口径：NFKC（全角 / 兼容字符归一）+ 去掉格式字符（Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……
+    # 看不见，不该造出一个「看着一样」的新名字）+ 空白折叠 + casefold（比 lower 更彻底的不分大小写）。
+    # 形近的跨文种字母（拉丁 A 与西里尔 А）不管
+    visible = "".join(ch for ch in unicodedata.normalize("NFKC", name) if unicodedata.category(ch) != "Cf")
+    return " ".join(visible.split()).casefold()
+
+
+def clean_person_name(value):
+    # 存的样子：NFC + 去首尾空白，格式字符原样保留（零宽连接符是 emoji 序列与一些文字的正当组成，删了会改变显示）；
+    # 1–40 个字符、不含控制字符 / 落单的代理项（写不成 UTF-8）/ 改写方向的控制符，去掉格式字符与空白后得有看得见的字，
+    # 否则 None（与客户端 personNameProblem 同一条）
+    if not isinstance(value, str):
+        return None
+    name = unicodedata.normalize("NFC", value).strip()
+    if not name or len(name) > MAX_PERSON_NAME:
+        return None
+    if any(unicodedata.category(ch) in ("Cc", "Cs") or ch in BIDI_CONTROLS for ch in name):
+        return None
+    if name_key(name) == "":
+        return None
+    return name
+
+
+def read_people(home):
+    # 名册：id → 名字。逐条校验，坏条目跳过；文件没有 / 坏了 = 空名册
+    path = os.path.join(shared_dir(home), "people.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    entries = raw.get("people") if isinstance(raw, dict) else None
+    people = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        pid = entry.get("id")
+        name = clean_person_name(entry.get("name"))
+        if isinstance(pid, str) and PERSON_ID_RE.match(pid) is not None and name is not None and pid not in people:
+            people[pid] = name
+    return people
+
+
+def people_list(people):
+    return sorted(({"id": pid, "name": name} for pid, name in people.items()), key=lambda item: (name_key(item["name"]), item["id"]))
+
+
+def me_of(people, identity_id):
+    if isinstance(identity_id, str) and identity_id in people:
+        return {"id": identity_id, "name": people[identity_id]}
+    return None
+
+
+def require_identity(home, args):
+    # 写路径（起回合、登记工作区）必须有名字：名册里没有这个 id 就拒，不拿任何东西兜底
+    identity_id = args.get("identityId")
+    if me_of(read_people(home), identity_id) is None:
+        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+    return {"id": identity_id}
+
+
 def cmd_whoami(args):
-    claimed = clean_str(args.get("name"), MAX_NAME) or "unknown"
-    device = clean_str(args.get("device"), MAX_NAME)
-    source_ip = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
-    tailscale = shutil.which("tailscale")
-    if source_ip and tailscale:
-        try:
-            proc = subprocess.run(
-                [tailscale, "whois", "--json", source_ip],
-                capture_output=True, timeout=5,
-            )
-            if proc.returncode == 0:
-                data = json.loads(proc.stdout.decode("utf-8", "replace"))
-                profile = data.get("UserProfile") or {}
-                login = profile.get("LoginName")
-                if isinstance(login, str) and login:
-                    display = profile.get("DisplayName")
-                    return {
-                        "id": login,
-                        "name": display if isinstance(display, str) and display else login,
-                        "device": device,
-                        "verified": True,
-                    }
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return {"id": "claimed:" + claimed, "name": claimed, "device": device, "verified": False}
+    # 我（按客户端记着的 id 查）+ 名册全体（「这是我」认领用）
+    people = read_people(os.path.expanduser("~"))
+    return {"me": me_of(people, args.get("identityId")), "people": people_list(people)}
 
 
-def sanitize_author(raw):
+def cmd_name_set(args):
+    # 起名 / 改名：名册里没有这个 id 就新建一条，有就改名字。查重与写入在同一把锁里——
+    # 两个客户端同时抢同一个空着的名字，只有一个成功，另一个拿到 name-taken
+    identity_id = args.get("identityId")
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    name = clean_person_name(args.get("name"))
+    if name is None:
+        raise HelperError("invalid", "name must be 1-40 characters with something visible and no control characters")
+    key = name_key(name)
+
+    def mutate(entries):
+        mine = None
+        for entry in entries:
+            if entry.get("id") == identity_id:
+                mine = entry
+                continue
+            other = clean_person_name(entry.get("name"))
+            if other is not None and PERSON_ID_RE.match(str(entry.get("id"))) is not None and name_key(other) == key:
+                raise HelperError("name-taken", "name already taken on this cloud computer: " + other)
+        now = int(time.time() * 1000)
+        if mine is None:
+            entries.append({"id": identity_id, "name": name, "createdAt": now, "updatedAt": now})
+        else:
+            mine["name"] = name
+            mine["updatedAt"] = now
+        return entries, {"id": identity_id, "name": name}
+
+    return mutate_entries(os.path.expanduser("~"), "people", mutate)
+
+
+def sanitize_author(raw, people):
+    # 记录里的署名只认 id，名字按名册现查；不在名册里的 = 不署名
     if not isinstance(raw, dict):
         return None
-    author_id = clean_str(raw.get("id"), 200)
-    if not author_id:
-        return None
-    return {
-        "id": author_id,
-        "name": clean_str(raw.get("name"), MAX_NAME) or author_id,
-        "device": clean_str(raw.get("device"), MAX_NAME),
-        "verified": raw.get("verified") is True,
-    }
+    return me_of(people, raw.get("id"))
 
 
 def read_workspaces(home):
@@ -205,7 +286,7 @@ def read_workspaces(home):
     return workspaces
 
 
-def read_ledger(home):
+def read_ledger(home, people):
     # 账本（~/.orbita-shared/ledger.jsonl，第二层 start/stop 追加）给两个署名口径：
     # - author：每条会话第一个 start 记录的 by（谁开的）
     # - last_by：最近一条 start / turn 记录的 by（最后一轮是谁发的话）；账本是追加写的，
@@ -233,7 +314,7 @@ def read_ledger(home):
         if kind not in ("start", "turn"):
             continue
         sid = obj.get("sessionId")
-        author = sanitize_author(obj.get("by"))
+        author = sanitize_author(obj.get("by"), people)
         if not isinstance(sid, str) or author is None:
             continue
         if kind == "start" and sid not in authors:
@@ -401,7 +482,7 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, last_by, dirs):
+def scan_session(path, sid, now, home, authors, last_by, dirs, people):
     try:
         stat = os.stat(path)
     except OSError:
@@ -425,17 +506,19 @@ def scan_session(path, sid, now, home, authors, last_by, dirs):
         "state": state,
         "lastActiveAt": int(stat.st_mtime * 1000),
         "author": authors.get(sid),
-        "drivenBy": sanitize_author(live.get("by")) if live is not None else None,
+        "drivenBy": sanitize_author(live.get("by"), people) if live is not None else None,
         "lastDrivenBy": last_by.get(sid),
     }
 
 
-def cmd_list(_args):
+def cmd_list(args):
     # 名单在服务器上（第二层 workspace-add 写）：一次调用回这台机器的全部共享工作区 +
-    # 各自的会话摘要。目录已经不在的工作区照样回，带 missing 标记，不悄悄吞掉
+    # 各自的会话摘要 + 名册里的我（按客户端记着的 identityId 查，没起名是 null）。
+    # 目录已经不在的工作区照样回，带 missing 标记，不悄悄吞掉
     now = time.time()
     home = os.path.expanduser("~")
-    authors, last_by = read_ledger(home)
+    people = read_people(home)
+    authors, last_by = read_ledger(home, people)
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
@@ -451,7 +534,7 @@ def cmd_list(_args):
                 sid = name[:-len(".jsonl")]
                 if not is_uuid(sid):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, last_by, dirs)
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, last_by, dirs, people)
                 if info is None:
                     continue
                 bucket = by_dir[info["dir"]]
@@ -470,44 +553,42 @@ def cmd_list(_args):
                 "sessions": sessions,
             }
         )
-    return {"workspaces": result}
+    return {"workspaces": result, "me": me_of(people, args.get("identityId"))}
 
 
 # ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
 
 
-def registry_path(home):
-    return os.path.join(shared_dir(home), "workspaces.json")
-
-
-def read_registry_raw(home):
-    # 写路径用的读：保留全部字段（createdBy / createdAt），只挡掉明显不是对象的条目
+def read_entries_raw(home, stem):
+    # 写路径用的读（<stem>.json 的顶层键 <stem>）：保留全部字段，只挡掉明显不是对象的条目
     try:
-        with open(registry_path(home), "r", encoding="utf-8") as handle:
+        with open(os.path.join(shared_dir(home), stem + ".json"), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
         return []
-    entries = raw.get("workspaces") if isinstance(raw, dict) else None
+    entries = raw.get(stem) if isinstance(raw, dict) else None
     if not isinstance(entries, list):
         return []
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
-def mutate_registry(home, mutate):
-    # 文件锁 + 原子写：两个客户端同时加 / 删工作区不互相踩；写到一半被 kill 也不留半截 JSON
+def mutate_entries(home, stem, mutate):
+    # 共享名单（workspaces.json / people.json）的读改写：文件锁 + 原子写。两个客户端同时改不互相踩；
+    # 写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写（with 退出时关 fd，锁随之释放）
     ensure_dir0700(shared_dir(home))
-    lockpath = os.path.join(shared_dir(home), "workspaces.lock")
+    path = os.path.join(shared_dir(home), stem + ".json")
+    lockpath = os.path.join(shared_dir(home), stem + ".lock")
     with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        entries = read_registry_raw(home)
+        entries = read_entries_raw(home, stem)
         new_entries, result = mutate(entries)
-        temp = registry_path(home) + ".tmp-" + str(os.getpid())
+        temp = path + ".tmp-" + str(os.getpid())
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
-            json.dump({"workspaces": new_entries}, handle, ensure_ascii=False, indent=2)
+            json.dump({stem: new_entries}, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, registry_path(home))
+        os.replace(temp, path)
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return result
 
@@ -522,9 +603,8 @@ def cmd_workspace_add(args):
     real = os.path.realpath(directory)
     if not os.path.isdir(real):
         raise HelperError("missing", "directory does not exist: " + directory[:120])
-    # 工作区名占了 args.name，whoami 的自报名走 claimedName
-    author = cmd_whoami({"name": args.get("claimedName"), "device": args.get("device")})
-    created_by = {"id": author["id"], "name": author["name"]}
+    home = os.path.expanduser("~")
+    created_by = require_identity(home, args)
 
     def mutate(entries):
         for entry in entries:
@@ -541,7 +621,7 @@ def cmd_workspace_add(args):
         entries.append(entry)
         return entries, entry
 
-    return mutate_registry(os.path.expanduser("~"), mutate)
+    return mutate_entries(home, "workspaces", mutate)
 
 
 def cmd_workspace_remove(args):
@@ -565,7 +645,7 @@ def cmd_workspace_remove(args):
             raise HelperError("not-found", "no such id in the registry")
         return kept, {"removed": ws_id or by_dir}
 
-    return mutate_registry(os.path.expanduser("~"), mutate)
+    return mutate_entries(os.path.expanduser("~"), "workspaces", mutate)
 
 
 def cmd_dirs(args):
@@ -645,7 +725,7 @@ def cmd_start(args):
         raise HelperError("invalid", "claudePath must be an absolute path")
     if claude_config_dir and not claude_config_dir.startswith("/"):
         raise HelperError("invalid", "claudeConfigDir must be an absolute path")
-    by = cmd_whoami(args)
+    by = require_identity(home, args)
     turn_id = uuid.uuid4().hex[:12]
     locks = os.path.join(shared_dir(home), "locks")
     runs = os.path.join(shared_dir(home), "runs", sid)
@@ -660,7 +740,7 @@ def cmd_start(args):
         holder = None
         try:
             with open(lock_path, "r", encoding="utf-8") as handle:
-                holder = sanitize_author(json.load(handle).get("by"))
+                holder = sanitize_author(json.load(handle).get("by"), read_people(home))
         except (OSError, ValueError):
             pass
         os.close(lock_fd)
@@ -846,7 +926,8 @@ def cmd_stop(args):
         pass
     append_ledger(home, {
         "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "stop",
-        "by": cmd_whoami(args), "cwd": "", "title": "",
+        # 停的人：名册里有就记 id，没有记 null（停不要求起名——停下跑飞的回合不该被拦）
+        "by": sanitize_author({"id": args.get("identityId")}, read_people(home)), "cwd": "", "title": "",
     })
     return {"stopped": True}
 
@@ -884,6 +965,7 @@ def ledger_turns(home, sid):
     # 这条会话的账本回合（kind=start，带 by / t / 提示词前 80 字），给主进程把回合对用户消息上。
     # 尾部窗口与 read_ledger 同一个：老回合可能出窗，宁缺毋错
     path = os.path.join(shared_dir(home), "ledger.jsonl")
+    people = read_people(home)
     turns = []
     try:
         size = os.path.getsize(path)
@@ -900,7 +982,7 @@ def ledger_turns(home, sid):
             continue
         if not isinstance(obj, dict) or obj.get("kind") != "start" or obj.get("sessionId") != sid:
             continue
-        author = sanitize_author(obj.get("by"))
+        author = sanitize_author(obj.get("by"), people)
         t = obj.get("t")
         if author is None or not isinstance(t, (int, float)):
             continue
@@ -938,7 +1020,7 @@ def cmd_transcript(args):
                 started = live.get("startedAt")
                 live_out = {
                     "turnId": clean_str(live.get("turnId"), 40),
-                    "by": sanitize_author(live.get("by")),
+                    "by": sanitize_author(live.get("by"), read_people(home)),
                     "startedAt": int(started) if isinstance(started, (int, float)) else 0,
                 }
             return {"lines": [], "offset": 0, "size": 0, "live": live_out, "turns": turns}
@@ -976,7 +1058,7 @@ def cmd_transcript(args):
         started = live.get("startedAt")
         live_out = {
             "turnId": clean_str(live.get("turnId"), 40),
-            "by": sanitize_author(live.get("by")),
+            "by": sanitize_author(live.get("by"), read_people(home)),
             "startedAt": int(started) if isinstance(started, (int, float)) else 0,
         }
     return {
@@ -1097,13 +1179,13 @@ def follow_num(args, key, default, low, high):
     return min(max(value, low), high)
 
 
-def follow_live_out(live):
+def follow_live_out(live, home):
     if live is None:
         return None
     started = live.get("startedAt")
     return {
         "turnId": clean_str(live.get("turnId"), 40),
-        "by": sanitize_author(live.get("by")),
+        "by": sanitize_author(live.get("by"), read_people(home)),
         "startedAt": int(started) if isinstance(started, (int, float)) else 0,
     }
 
@@ -1211,11 +1293,15 @@ def follow_drain_ndjson(turn, limit):
 
 
 def follow_ledger_sig(home):
-    try:
-        st = os.stat(os.path.join(shared_dir(home), "ledger.jsonl"))
-        return (st.st_size, st.st_mtime)
-    except OSError:
-        return None
+    # 账本或名册变了都要重发回合署名（有人改名 = 他过去的回合换名字）
+    sig = []
+    for name in ("ledger.jsonl", "people.json"):
+        try:
+            st = os.stat(os.path.join(shared_dir(home), name))
+            sig.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
 
 
 def cmd_follow(args):
@@ -1259,7 +1345,7 @@ def cmd_follow(args):
     turns_now = ledger_turns(home, sid)
     follow_emit({
         "kind": "hello", "offset": offset, "size": size, "pid": os.getpid(),
-        "live": follow_live_out(live_turn(home, sid)), "turns": turns_now,
+        "live": follow_live_out(live_turn(home, sid), home), "turns": turns_now,
     })
     turn = None
     last_change = time.time()
@@ -1292,7 +1378,7 @@ def cmd_follow(args):
                     emitted = True
                 offset = new_offset
                 last_change = now
-        # 2. 账本（谁发的话）：文件变了才重读
+        # 2. 账本（谁发的话）与名册（叫什么）：文件变了才重读
         sig = follow_ledger_sig(home)
         if sig != ledger_sig:
             ledger_sig = sig
@@ -1316,7 +1402,7 @@ def cmd_follow(args):
                 "turnId": live_id, "path": os.path.join(runs, live_id + ".ndjson"), "offset": 0,
                 "messageId": None, "messages": 0, "result": None,
             }
-            follow_emit({"kind": "turn", "state": "start", "turn": follow_live_out(live)})
+            follow_emit({"kind": "turn", "state": "start", "turn": follow_live_out(live, home)})
             emitted = True
             last_change = now
         if turn is not None:
@@ -1406,7 +1492,7 @@ def login_dir_state(directory, now_ms):
 
 
 def cmd_probe(args):
-    # 「测试连接」：身份、家目录、claude 在不在、可用的 Claude Code 登录目录候选。只读，不跑 claude
+    # 「测试连接」：名册里的我与全体、家目录、claude 在不在、可用的 Claude Code 登录目录候选。只读，不跑 claude
     home = os.path.expanduser("~")
     now_ms = int(time.time() * 1000)
     configured_claude = clean_str(args.get("claudePath"), 512)
@@ -1441,8 +1527,10 @@ def cmd_probe(args):
         -(entry["expiresAt"] or 0) if entry["usable"] else 0,
         order[id(entry)],
     ))
+    people = read_people(home)
     return {
-        "identity": cmd_whoami(args),
+        "me": me_of(people, args.get("identityId")),
+        "people": people_list(people),
         "home": home,
         "claudePath": find_claude(home, configured_claude if configured_claude.startswith("/") else ""),
         "python3": True,
@@ -1475,6 +1563,7 @@ def main():
         run_follow(args)  # 长驻、按事件行输出，自己 os._exit
     commands = {
         "whoami": cmd_whoami,
+        "name-set": cmd_name_set,
         "list": cmd_list,
         "workspace-add": cmd_workspace_add,
         "workspace-remove": cmd_workspace_remove,

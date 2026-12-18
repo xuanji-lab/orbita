@@ -6,8 +6,9 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import { loadRemoteConfig, parseRemoteConfig, saveRemoteConfig } from "./config.ts";
 import { CloudSetupService } from "./setup-service.ts";
-import { cloudUnreachableOf, offlineReasonOf } from "./ssh-exec.ts";
-import { makeTestRig, type TestRig } from "./test-rig.ts";
+import { syncRemote } from "./source.ts";
+import { cloudUnreachableOf, offlineReasonOf, type SshExecRequest, type SshExecResult } from "./ssh-exec.ts";
+import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 
 const SECRET = "sk-ant-oat01-THIS-MUST-NEVER-LEAVE-THE-CLOUD";
 
@@ -33,16 +34,24 @@ async function makeRig(): Promise<Rig> {
     requestSidebarSync: () => {
       syncs += 1;
     },
-    hostname: "test-mac",
   });
   return { rig, configPath, syncs: () => syncs, setup };
 }
 
+/** 加一台云电脑并在上面起名（发话 / 登记要名字） */
+async function addNamed(rig: Rig, name = "本地"): Promise<string> {
+  const settings = await rig.setup.add({ name, ssh: "local", claudeConfigDir: null });
+  const id = settings.computers.find((computer) => computer.name === name)?.id ?? "";
+  const named = await rig.setup.setName({ computerId: id, name: "Alex" });
+  assert.ok(named.ok, JSON.stringify(named));
+  return id;
+}
+
 describe("云电脑配置的增删改（原子写 remote.json）", () => {
-  test("add / update / remove / setMeName：写进文件、读回一致、每次都触发侧栏同步；手写的 claudePath 编辑时保留", async () => {
+  test("add / update / remove：写进文件、读回一致、每次都触发侧栏同步；手写的 claudePath 编辑时保留", async () => {
     const { rig, configPath, syncs, setup } = await makeRig();
     try {
-      assert.deepEqual(await setup.get(), { computers: [], meName: null }); // 没有文件 = 空
+      assert.deepEqual(await setup.get(), { computers: [] }); // 没有文件 = 空
       const added = await setup.add({ name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null });
       assert.equal(added.computers.length, 1);
       const id = added.computers[0]?.id ?? "";
@@ -55,14 +64,11 @@ describe("云电脑配置的增删改（原子写 remote.json）", () => {
       await writeFile(configPath, JSON.stringify(raw), "utf8");
       await setup.update({ id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude" });
       const config = await loadRemoteConfig(configPath);
-      assert.deepEqual(config?.hosts[0], { id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude", claudePath: "/opt/claude" });
+      assert.deepEqual(config?.hosts[0], { id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude", claudePath: "/opt/claude", me: null });
       await assert.rejects(setup.add({ name: "云电脑", ssh: "x", claudeConfigDir: null }), /already exists/);
-      const named = await setup.setMeName("Alex");
-      assert.equal(named.meName, "Alex");
-      assert.equal((await setup.setMeName(null)).meName, null);
       const removed = await setup.remove(id);
       assert.deepEqual(removed.computers, []);
-      assert.equal(syncs(), 5);
+      assert.equal(syncs(), 3);
       // 没留临时文件
       assert.deepEqual((await readdir(join(rig.root, "config"))).filter((name) => name.endsWith(".tmp")), []);
     } finally {
@@ -96,7 +102,7 @@ describe("云电脑配置的增删改（原子写 remote.json）", () => {
     const { rig, configPath } = await makeRig();
     try {
       await assert.rejects(
-        saveRemoteConfig(configPath, { hosts: [{ id: "x", name: "x", ssh: "bad host", claudeConfigDir: null, claudePath: null }], meName: null }),
+        saveRemoteConfig(configPath, { hosts: [{ id: "x", name: "x", ssh: "bad host", claudeConfigDir: null, claudePath: null, me: null }] }),
         /would not parse back/,
       );
     } finally {
@@ -144,7 +150,8 @@ describe("探测（测试连接）", () => {
       assert.equal(draft.home, home);
       assert.equal(draft.claudePath, claude);
       assert.equal(draft.python3, true);
-      assert.equal(draft.identity.verified, false);
+      assert.equal(draft.me, null); // 草稿（还没保存）不带身份：没起名
+      assert.deepEqual(draft.people, []);
       const profileB = join(home, ".config", "orca", "claude-profiles", "bbb", "home");
       assert.deepEqual(draft.loginDirs.map((entry) => [entry.dir, entry.usable]), [
         [profileB, true],
@@ -174,8 +181,7 @@ describe("自动登录目录与发话", () => {
   async function chatRig(rig: Rig, loginOk: boolean): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
     const workDir = join(rig.rig.root, "proj");
     await mkdir(workDir, { recursive: true });
-    const settings = await rig.setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
-    const id = settings.computers[0]?.id ?? "";
+    const id = await addNamed(rig);
     assert.ok((await rig.setup.addWorkspace({ computerId: id, dir: workDir, name: "ddpm" })).ok);
     if (loginOk) await credentials(join(rig.rig.home, ".config", "orca", "claude-profiles", "p", "home"), { refreshToken: SECRET });
     else await credentials(join(rig.rig.home, ".claude"), { accessToken: "", refreshToken: "" });
@@ -185,8 +191,7 @@ describe("自动登录目录与发话", () => {
     await writeFile(claude, `#!/bin/sh\ncat > /dev/null\necho "$CLAUDE_CONFIG_DIR" > "${join(rig.rig.root, "config-dir.txt")}"\n`, "utf8");
     await chmod(claude, 0o755);
     const snapshot: RemoteSnapshot = {
-      me: "claimed:x",
-      workspaces: [{ host: "本地", dir: workDir, name: "ddpm", connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+      workspaces: [{ host: "本地", dir: workDir, name: "ddpm", me: null, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
     };
     const chat = new RemoteChatService({
       exec: rig.rig.exec,
@@ -194,7 +199,6 @@ describe("自动登录目录与发话", () => {
       getSnapshot: () => snapshot,
       requestSidebarSync: () => undefined,
       resolveLoginDir: (host) => rig.setup.resolveLoginDir(host),
-      hostname: "test-mac",
     });
     return { chat, workDir, host: "本地" };
   }
@@ -259,6 +263,10 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
       const settings = await setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
       const id = settings.computers[0]?.id ?? "";
       await mkdir(join(rig.home, "proj-a"), { recursive: true });
+      // 没起名：登记不了（主进程就拦，不发 ssh）
+      const nameless = await setup.addWorkspace({ computerId: id, dir: join(rig.home, "proj-a"), name: "A" });
+      assert.ok(!nameless.ok && nameless.failure === "no-name");
+      assert.ok((await setup.setName({ computerId: id, name: "Alex" })).ok);
       await mkdir(join(rig.home, "proj-b"), { recursive: true });
       await mkdir(join(rig.home, ".hidden"), { recursive: true });
       const added = await setup.addWorkspace({ computerId: id, dir: join(rig.home, "proj-a"), name: "A" });
@@ -294,6 +302,183 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
       assert.ok(!noHost.ok && noHost.failure === "not-found");
     } finally {
       await rig.cleanup();
+    }
+  });
+});
+
+/** 按 ssh 目标分给不同的测试台：两台「云电脑」各有各的 HOME（各有各的名册） */
+function routeExec(routes: Record<string, TestRig>): (request: SshExecRequest) => Promise<SshExecResult> {
+  return (request) => {
+    const rig = routes[request.target];
+    if (rig === undefined) return Promise.resolve({ code: 255, stdout: "", stderr: `ssh: Could not resolve hostname ${request.target}`, timedOut: false, spawnError: null });
+    return rig.exec(request);
+  };
+}
+
+describe("我在每台云电脑上的名字（起名 / 改名 / 认领）", () => {
+  test("第一次连上：没有身份；起名后本机记下随机 id 与名字，名册里有我；两台云电脑各起各的名、id 互不相干", async () => {
+    const boxA = await makeTestRig();
+    const boxB = await makeTestRig();
+    const root = await makeTestRig();
+    try {
+      const configPath = join(root.root, "remote.json");
+      const setup = new CloudSetupService({ configPath, exec: routeExec({ "box-a": boxA, "box-b": boxB }), requestSidebarSync: () => undefined });
+      await setup.add({ name: "A", ssh: "box-a", claudeConfigDir: null });
+      const settings = await setup.add({ name: "B", ssh: "box-b", claudeConfigDir: null });
+      const [a, b] = settings.computers;
+      assert.ok(a !== undefined && b !== undefined);
+      assert.equal(a.me, null); // 刚加上：没起名
+      const before = await setup.probe({ id: a.id });
+      assert.ok(before.reachable);
+      assert.equal(before.me, null);
+      const namedA = await setup.setName({ computerId: a.id, name: "  Alex Lin " });
+      assert.ok(namedA.ok, JSON.stringify(namedA));
+      const meA = namedA.settings.computers.find((c) => c.id === a.id)?.me;
+      assert.equal(meA?.name, "Alex Lin");
+      assert.match(meA?.id ?? "", /^[0-9a-f]{32}$/); // 随机 id，不由主机名 / IP / 账号推出来
+      const namedB = await setup.setName({ computerId: b.id, name: "小林" });
+      assert.ok(namedB.ok);
+      const meB = namedB.settings.computers.find((c) => c.id === b.id)?.me;
+      assert.equal(meB?.name, "小林");
+      assert.notEqual(meB?.id, meA?.id); // 各台各一个 id
+      // 记在本机 remote.json 里（每台一份）
+      const config = await loadRemoteConfig(configPath);
+      assert.deepEqual(config?.hosts.map((h) => h.me), [meA, meB]);
+      // 名册在各自的云电脑上，互不知道对方
+      const probeA = await setup.probe({ id: a.id });
+      const probeB = await setup.probe({ id: b.id });
+      assert.ok(probeA.reachable && probeB.reachable);
+      assert.deepEqual(probeA.me, meA);
+      assert.deepEqual(probeA.people, [meA]);
+      assert.deepEqual(probeB.people, [meB]);
+    } finally {
+      await boxA.cleanup();
+      await boxB.cleanup();
+      await root.cleanup();
+    }
+  });
+
+  test("名字被占：回 taken，本机不记任何身份；改名沿用同一个 id，名册与本机一起换名", async () => {
+    const rig = await makeRig();
+    try {
+      await nameOnRig(rig.rig, testPersonId("b"), "Sam Lee");
+      const settings = await rig.setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
+      const id = settings.computers[0]?.id ?? "";
+      const taken = await rig.setup.setName({ computerId: id, name: " SAM LEE" });
+      assert.ok(!taken.ok && taken.failure === "taken", JSON.stringify(taken));
+      assert.equal((await rig.setup.get()).computers[0]?.me, null);
+      const named = await rig.setup.setName({ computerId: id, name: "Alex" });
+      assert.ok(named.ok);
+      const me = named.settings.computers[0]?.me;
+      const renamed = await rig.setup.setName({ computerId: id, name: "Alexander" });
+      assert.ok(renamed.ok);
+      assert.deepEqual(renamed.settings.computers[0]?.me, { id: me?.id, name: "Alexander" });
+      const probe = await rig.setup.probe({ id });
+      assert.ok(probe.reachable);
+      assert.deepEqual(
+        probe.people.map((p) => p.name),
+        ["Alexander", "Sam Lee"],
+      );
+      // 改名也不能撞别人
+      const clash = await rig.setup.setName({ computerId: id, name: "sam lee" });
+      assert.ok(!clash.ok && clash.failure === "taken");
+      assert.equal((await rig.setup.get()).computers[0]?.me?.name, "Alexander");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("第二台设备认领「这是我」：用同一个 id，两台设备的会话都归我；认领不存在的 → not-found", async () => {
+    const deviceA = await makeRig();
+    try {
+      const computerA = await addNamed(deviceA);
+      const meA = (await deviceA.setup.get()).computers[0]?.me;
+      assert.ok(meA !== null && meA !== undefined);
+      const workDir = join(deviceA.rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      assert.ok((await deviceA.setup.addWorkspace({ computerId: computerA, dir: workDir, name: "ddpm" })).ok);
+      // 设备 B：另一份本机配置，连同一台云电脑（同一个测试台）
+      const configB = join(deviceA.rig.root, "device-b", "remote.json");
+      const setupB = new CloudSetupService({ configPath: configB, exec: deviceA.rig.exec, requestSidebarSync: () => undefined });
+      const computerB = (await setupB.add({ name: "同一台", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+      const probe = await setupB.probe({ id: computerB });
+      assert.ok(probe.reachable);
+      assert.equal(probe.me, null);
+      assert.deepEqual(probe.people, [meA]); // 「这是我」的候选
+      const ghost = await setupB.adopt({ computerId: computerB, personId: testPersonId("9") });
+      assert.ok(!ghost.ok && ghost.failure === "not-found");
+      const adopted = await setupB.adopt({ computerId: computerB, personId: meA.id });
+      assert.ok(adopted.ok, JSON.stringify(adopted));
+      assert.deepEqual(adopted.settings.computers[0]?.me, meA);
+      // 侧栏口径：设备 B 同步出来的「我」就是设备 A 的那个 id（A 开的会话在 B 上归进「我」）
+      const configLoaded = await loadRemoteConfig(configB);
+      assert.ok(configLoaded !== null);
+      const snapshot = await syncRemote(deviceA.rig.exec, { config: configLoaded, now: Date.now(), previous: null });
+      assert.equal(snapshot.workspaces[0]?.me, meA.id);
+      // 设备 B 改名：设备 A 下次探测时，本机记着的名字跟上
+      assert.ok((await setupB.setName({ computerId: computerB, name: "Alex from B" })).ok);
+      await deviceA.setup.probe({ id: computerA });
+      assert.equal((await deviceA.setup.get()).computers[0]?.me?.name, "Alex from B");
+    } finally {
+      await deviceA.rig.cleanup();
+    }
+  });
+
+  test("认领错了人的退路：移除再添加这台云电脑 → 回到「还没起名」，名册（含被误认领的那位）原样不动；再起自己的名字", async () => {
+    const rig = await makeRig();
+    try {
+      await nameOnRig(rig.rig, testPersonId("b"), "Sam Lee");
+      const peopleFile = join(rig.rig.home, ".orbita-shared", "people.json");
+      const rosterBefore = await readFile(peopleFile, "utf8");
+      const first = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0]?.id ?? "";
+      // 手滑：把同事 Sam Lee 认成了自己
+      const wrong = await rig.setup.adopt({ computerId: first, personId: testPersonId("b") });
+      assert.ok(wrong.ok);
+      assert.equal(wrong.settings.computers[0]?.me?.name, "Sam Lee");
+      // 退路：移除（只改本机配置），再按同一个 SSH 目标添加回来
+      await rig.setup.remove(first);
+      const again = (await rig.setup.add({ name: "gpubox", ssh: "local", claudeConfigDir: null })).computers[0];
+      assert.ok(again !== undefined);
+      assert.equal(again.me, null);
+      assert.equal((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me, null);
+      const probe = await rig.setup.probe({ id: again.id });
+      assert.ok(probe.reachable);
+      assert.equal(probe.me, null); // 又要起名了
+      assert.equal(await readFile(peopleFile, "utf8"), rosterBefore); // 云电脑上的名册一个字节没动
+      const mine = await rig.setup.setName({ computerId: again.id, name: "Alex Lin" });
+      assert.ok(mine.ok);
+      assert.notEqual(mine.settings.computers[0]?.me?.id, testPersonId("b")); // 新的随机 id，不是 Sam 的
+      const after = await rig.setup.probe({ id: again.id });
+      assert.ok(after.reachable);
+      assert.deepEqual(
+        after.people.map((p) => p.name),
+        ["Alex Lin", "Sam Lee"],
+      );
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("连不上：起名 / 认领回 offline，本机记着的身份原样不动，get 照常给出", async () => {
+    const rig = await makeRig();
+    try {
+      const id = await addNamed(rig);
+      const remembered = (await rig.setup.get()).computers[0]?.me;
+      const offline = new CloudSetupService({
+        configPath: rig.configPath,
+        exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Operation timed out", timedOut: false, spawnError: null }),
+        requestSidebarSync: () => undefined,
+      });
+      const renamed = await offline.setName({ computerId: id, name: "新名字" });
+      assert.ok(!renamed.ok && renamed.failure === "offline");
+      const adopted = await offline.adopt({ computerId: id, personId: testPersonId("b") });
+      assert.ok(!adopted.ok && adopted.failure === "offline");
+      const probe = await offline.probe({ id });
+      assert.equal(probe.reachable, false);
+      assert.deepEqual((await offline.get()).computers[0]?.me, remembered);
+      assert.deepEqual((await loadRemoteConfig(rig.configPath))?.hosts[0]?.me, remembered);
+    } finally {
+      await rig.rig.cleanup();
     }
   });
 });
