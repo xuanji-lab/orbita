@@ -267,6 +267,21 @@ describe("白名单档位 → pi 的 thinkingLevelMap（openai-completions；移
     assert.equal(await sentEffort(model, "max"), "high");
   });
 
+  test("step-5 正式版：五档思考真进会话，xhigh / max 原样发送，off 夹到最低档", async () => {
+    const model = registered("step-5");
+    assert.deepEqual(model.thinkingLevelMap, { off: null, minimal: null, xhigh: "xhigh", max: "max" });
+    assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+    assert.equal(await sentEffort(model, "low"), "low");
+    assert.equal(await sentEffort(model, "medium"), "medium");
+    assert.equal(await sentEffort(model, "high"), "high");
+    assert.equal(await sentEffort(model, "xhigh"), "xhigh");
+    assert.equal(await sentEffort(model, "max"), "max");
+    assert.equal(await sentEffort(model, "off"), "low");
+    assert.equal(model.contextWindow, 1_000_000);
+    assert.equal(model.maxTokens, 65_536);
+    assert.deepEqual(model.input, ["text", "image"]);
+  });
+
   test("白名单里 xhigh / max 是真档的型号（space-bunny）：它们原样发出去，不再被夹成 high", async () => {
     const model = registered("space-bunny");
     assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
