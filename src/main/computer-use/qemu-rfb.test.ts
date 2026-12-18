@@ -9,6 +9,9 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { after, before, describe, it } from "node:test";
 import { VncPointer } from "./qemu-rfb.ts";
+import { QemuGuestError } from "./qemu-guest.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 
 interface PointerEvent {
   mask: number;
@@ -191,7 +194,14 @@ describe("VncPointer：指针输入走 Xvnc 的设备", () => {
   it("服务端只给 VNC 认证时：连不上要明说，不要静默发事件", async () => {
     const vncOnly = await startFakeRfb({ securityTypes: [2] });
     try {
-      await assert.rejects(VncPointer.connect(vncOnly.port), /None 认证/);
+      await assert.rejects(VncPointer.connect(vncOnly.port), (cause: unknown) => {
+        assert.ok(cause instanceof QemuGuestError);
+        assert.equal(cause.failure.code, "qemu-pointer-failed");
+        assert.equal(cause.failure.params?.variant, "auth-types");
+        const zh = computerUseFailureText(cause.failure, computerUseUiTexts("zh"));
+        assert.match(zh, /None 认证之外/);
+        return true;
+      });
     } finally {
       await vncOnly.close();
     }

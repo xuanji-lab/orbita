@@ -9,7 +9,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { computerUseFailureMessage, computerUseReceiptText } from "./computer-use-receipt.ts";
-import type { ComputerUseFailure, ComputerUseToolOutcome } from "../shared/computer-use.ts";
+import { COMPUTER_USE_DIALOG_PENDING_ERROR_CODE, type ComputerUseFailure, type ComputerUseToolOutcome } from "../shared/computer-use.ts";
+import { computerUseUiTexts } from "../shared/computer-use-texts.ts";
 
 type Success = Extract<ComputerUseToolOutcome, { ok: true }>;
 type Failure = Extract<ComputerUseToolOutcome, { ok: false }>;
@@ -234,10 +235,44 @@ describe("失败原因：代表性原因码都有完整的话", () => {
   });
 });
 
-describe("兼容与守卫", () => {
-  test("旧夹具只有 text / error：formatter 仍能渲染（不把模型拿到空串）", () => {
-    assert.equal(computerUseReceiptText({ ok: true, text: "legacy text" }, "zh"), "legacy text");
-    assert.match(computerUseFailureMessage({ ok: false, error: "legacy error" }, "zh"), /legacy error/);
+describe("守卫", () => {
+  test("outcome 没有 text / error 兼容字段（主进程只回 receipt / reason）", () => {
+    const ok: ComputerUseToolOutcome = { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
+    const bad: ComputerUseToolOutcome = { ok: false, reason: { code: "internal-error" } };
+    assert.equal("text" in ok, false);
+    assert.equal("error" in bad, false);
+    assert.equal(computerUseReceiptText({ ok: true }, "zh"), "");
+  });
+
+  test("dialog-pending 由 formatter 按 errorCode + dialog 组句（zh/en）", () => {
+    const outcome: ComputerUseToolOutcome = {
+      ok: false,
+      reason: { code: "guest-error", detail: "当前标签页还有一个未处理的 JS 对话框（alert）" },
+      errorCode: COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
+      recoverable: true,
+      dialog: { type: "alert", message: "m", handled: false },
+    };
+    assert.match(computerUseFailureMessage(outcome, "zh"), /sandbox_dialog/);
+    const en = computerUseFailureMessage(outcome, "en");
+    assert.match(en, /sandbox_dialog/);
+    assert.doesNotMatch(en, CJK);
+  });
+
+  test("guest 超时 / 桥协议错 / guest 拒绝都在 formatter 组句（en 无 CJK）", () => {
+    const timeout = fail({ code: "guest-timeout", params: { action: "cdp-nav", timeoutMs: 45_000 } });
+    assert.match(computerUseFailureMessage(timeout, "zh"), /沙箱里的浏览器没有响应/);
+    const enTimeout = computerUseFailureMessage(timeout, "en");
+    assert.match(enTimeout, /timed out after 45s/);
+    assert.doesNotMatch(enTimeout, CJK);
+
+    const protocol = fail({ code: "guest-protocol-error", params: { variant: "shot-shape" } });
+    assert.match(computerUseFailureMessage(protocol, "zh"), /截图响应缺字段/);
+    const enProtocol = computerUseFailureMessage(protocol, "en");
+    assert.match(enProtocol, /screenshot reply is missing fields/);
+    assert.doesNotMatch(enProtocol, CJK);
+
+    const empty = fail({ code: "guest-error" });
+    assert.equal(computerUseFailureMessage(empty, "en"), computerUseUiTexts("en").bridgeNoReason);
   });
 });
 

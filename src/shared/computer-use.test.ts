@@ -25,12 +25,10 @@ import {
   computerUseAudit,
   computerUseBackendChoices,
   computerUseChannels,
-  computerUseDevBackendRefusal,
   computerUseMaskLabel,
   computerUseShotMask,
   validScreenshotRegion,
   computerUseShotMaskNote,
-  computerUseUiaErrors,
   devBackendsEnabled,
   isUiaFocusRequest,
   isUiaRequest,
@@ -48,6 +46,7 @@ import {
   type ComputerUseCaptureInfo,
   type ComputerUseShotMask,
 } from "./computer-use.ts";
+import { computerUseUiTexts } from "./computer-use-texts.ts";
 
 /** 回图 1280×720，物理屏 2560×1440（长边缩一半的常见情形） */
 const scaled = { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440 };
@@ -91,11 +90,15 @@ describe("开发者后端（qemu）的门", () => {
     assert.equal(off.some((choice) => choice.experimental), false);
   });
 
-  test("拒绝文案是给人看的整句：点名开发者后端、自备镜像 / QEMU、只有截图点击打字、以及怎么开", () => {
-    const text = computerUseDevBackendRefusal();
+  test("拒绝文案进 zh/en 表：点名开发者后端、自备镜像 / QEMU、只有截图点击打字、以及怎么开", () => {
+    const zh = computerUseUiTexts("zh").devBackendRefusal;
     for (const needle of ["开发者后端", "自备", "QEMU", "镜像", "截图", "点击", "打字", "UIA", "浏览器", "文件映射", "快照", COMPUTER_USE_DEV_BACKENDS_ENV]) {
-      assert.ok(text.includes(needle), `拒绝文案缺「${needle}」：${text}`);
+      assert.ok(zh.includes(needle), `拒绝文案缺「${needle}」：${zh}`);
     }
+    const en = computerUseUiTexts("en").devBackendRefusal;
+    assert.match(en, /developer backend/i);
+    assert.match(en, new RegExp(COMPUTER_USE_DEV_BACKENDS_ENV));
+    assert.doesNotMatch(en, /[一-鿿]/);
   });
 });
 
@@ -213,10 +216,11 @@ describe("已删除的 focus 动作（桥 0.11.0）", () => {
   });
 
   test("拒绝文案给出两条替代路径（模型看不见 UI，不告诉它换什么它只会重试）", () => {
-    assert.match(computerUseUiaErrors.focusRemoved, /computer_click/);
-    assert.match(computerUseUiaErrors.focusRemoved, /invoke/);
-    assert.match(computerUseUiaErrors.focusRemoved, /setValue/);
-    assert.match(computerUseUiaErrors.focusRemoved, /接.*删除|已删除/);
+    const focusRemoved = computerUseUiTexts("zh").uiaFocusRemoved;
+    assert.match(focusRemoved, /computer_click/);
+    assert.match(focusRemoved, /invoke/);
+    assert.match(focusRemoved, /setValue/);
+    assert.match(focusRemoved, /接.*删除|已删除/);
   });
 });
 

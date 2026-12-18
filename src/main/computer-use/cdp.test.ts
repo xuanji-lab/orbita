@@ -19,7 +19,6 @@ import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
 import {
   COMPUTER_USE_BROWSER_MAX,
   COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
-  computerUseBrowserErrors,
   computerUseGuestCommands,
   safeBrowserSessionId,
   type ComputerUseGuestCommand,
@@ -167,7 +166,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
         },
         [computerUseGuestCommands.cdpNav]: () => {
           navCalls += 1;
-          if (navCalls === 1) return { ok: false, error: "沙箱里的 Edge 没有在运行（或已经退出）" };
+          if (navCalls === 1) return { ok: false, reason: { code: "guest-error", detail: "沙箱里的 Edge 没有在运行（或已经退出）" } };
           return { ok: true, resp: { ok: true, url: "https://example.com/", title: "Example", ms: 10 } };
         },
       },
@@ -193,7 +192,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const { guest, calls } = fakeGuest({
       running: true,
       replies: {
-        [computerUseGuestCommands.cdpNav]: () => ({ ok: false, error: "沙箱里的 Edge 没有在运行" }),
+        [computerUseGuestCommands.cdpNav]: () => ({ ok: false, reason: { code: "guest-error", detail: "沙箱里的 Edge 没有在运行" } }),
       },
     });
     const cdp = new CdpSession(guest, tempOutDir());
@@ -258,8 +257,10 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
           if (extractCalls === 1) {
             return {
               ok: false,
-              error:
-                "沙箱里的浏览器通道意外退出（cdp-extract 没有回执）：当前页面已重置，需要重新 sandbox_navigate 打开网址",
+              reason: {
+                code: "guest-error",
+                detail: "沙箱里的浏览器通道意外退出（cdp-extract 没有回执）：当前页面已重置，需要重新 sandbox_navigate 打开网址",
+              },
             };
           }
           return { ok: true, resp: { ok: true, text: "ready" } };
@@ -303,7 +304,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
           if (navCalls === 1) {
             return {
               ok: false,
-              error: "沙箱里的浏览器通道意外退出（cdp-nav 没有回执）：当前页面已重置，需要重新 sandbox_navigate",
+              reason: { code: "guest-error", detail: "沙箱里的浏览器通道意外退出（cdp-nav 没有回执）：当前页面已重置，需要重新 sandbox_navigate" },
             };
           }
           return { ok: true, resp: { ok: true, url: "https://example.com/", title: "Example", ms: 10 } };
@@ -329,7 +330,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
       "仍要操作当前界面时改用 computer_screenshot / computer_click 像素工具。";
     const { guest, calls } = fakeGuest({
       running: true,
-      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, error: guestError }) },
+      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, reason: { code: "guest-error", detail: guestError } }) },
     });
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
@@ -1016,7 +1017,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         [computerUseGuestCommands.cdpDownload]: () => ({
           // 桥把「没落盘」当命令失败回（生产里 sendGuestCommand 会把它抛成 Error）
           ok: false,
-          error: "20 秒内没有文件落到下载目录（链接可能不是下载）",
+          reason: { code: "guest-error", detail: "20 秒内没有文件落到下载目录（链接可能不是下载）" },
         }),
       },
     });
@@ -1065,7 +1066,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       replies: {
         [computerUseGuestCommands.cdpType]: () => ({
           ok: false,
-          error: "这是密码框，已拒绝输入",
+          reason: { code: "guest-error", detail: "这是密码框，已拒绝输入" },
           delivery: "refused",
           errorCode: "password-field",
         }),
@@ -1086,7 +1087,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         ? null
         : classifyComputerUseFailure({
             action: "sandbox-type",
-            error: outcome.reason?.detail ?? outcome.error ?? "",
+            error: outcome.reason.detail ?? outcome.reason.code,
             errorCode: outcome.errorCode,
             delivery: outcome.delivery,
           });
@@ -1124,7 +1125,7 @@ describe("停浏览器", () => {
     const { guest, calls } = fakeGuest({
       running: true,
       replies: {
-        [computerUseGuestCommands.cdpStop]: () => ({ ok: false, error: "guest 桥 45000ms 内没有响应（cdp-stop 超时）" }),
+        [computerUseGuestCommands.cdpStop]: () => ({ ok: false, reason: { code: "guest-error", detail: "guest 桥 45000ms 内没有响应（cdp-stop 超时）" } }),
       },
     });
     const cdp = new CdpSession(guest, tempOutDir());
@@ -1144,7 +1145,7 @@ describe("标签页", () => {
       replies: {
         [computerUseGuestCommands.cdpTabs]: () => ({
           ok: false,
-          error: "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它",
+          reason: { code: "guest-error", detail: "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它" },
           errorCode: COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
           recoverable: true,
           dialog: { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false },
@@ -1205,7 +1206,7 @@ describe("失败文案", () => {
       replies: {
         [computerUseGuestCommands.cdpClick]: () => ({
           ok: false,
-          error: "选择器「#nope」在页面上没有匹配到可见元素",
+          reason: { code: "guest-error", detail: "选择器「#nope」在页面上没有匹配到可见元素" },
         }),
       },
     });
@@ -1260,7 +1261,7 @@ class FakeBrowserBridge implements CdpGuest {
     if (command === computerUseGuestCommands.cdpStart) {
       if (this.live.has(session)) return { ok: true, resp: { ok: true, session, alreadyRunning: true } };
       if (this.live.size >= COMPUTER_USE_BROWSER_MAX) {
-        return { ok: false, error: computerUseBrowserErrors.tooMany(COMPUTER_USE_BROWSER_MAX) };
+        return { ok: false, reason: { code: "browser-too-many", params: { max: COMPUTER_USE_BROWSER_MAX } } };
       }
       this.live.add(session);
       return { ok: true, resp: { ok: true, session, alreadyRunning: false } };
@@ -1270,7 +1271,7 @@ class FakeBrowserBridge implements CdpGuest {
       return { ok: true, resp: { ok: true, session } };
     }
     if (!this.live.has(session)) {
-      return { ok: false, error: `沙箱里这个会话的浏览器没有在运行（会话 ${session}）` };
+      return { ok: false, reason: { code: "guest-error", detail: `沙箱里这个会话的浏览器没有在运行（会话 ${session}）` } };
     }
     if (command === computerUseGuestCommands.cdpNav) {
       return { ok: true, resp: { ok: true, url: String(fields["url"] ?? ""), title: "", ms: 1 } };
@@ -1422,7 +1423,7 @@ describe("worker 超时", () => {
       "沙箱里的浏览器没有响应（cdp-nav 超时），已重启该会话的浏览器通道——可以用 cdp-status 确认，或改用像素工具";
     const { guest, calls } = fakeGuest({
       running: true,
-      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, error: timeoutText }) },
+      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, reason: { code: "guest-error", detail: timeoutText } }) },
     });
     const cdp = new CdpSession(guest, tempOutDir());
 
@@ -1687,7 +1688,7 @@ describe("浏览器回执跟界面语言走（中文界面不许出现整句英�
     try {
       const { guest } = fakeGuest({
         running: true,
-        replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, error: "沙箱里的 Edge 没有在运行" }) },
+        replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, reason: { code: "guest-error", detail: "沙箱里的 Edge 没有在运行" } }) },
       });
       const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
       assert.equal(outcome.ok, false);
@@ -1704,7 +1705,7 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
   const failureWith = (error: string) =>
     fakeGuest({
       running: true,
-      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, error }) },
+      replies: { [computerUseGuestCommands.cdpNav]: () => ({ ok: false, reason: { code: "guest-error", detail: error } }) },
     });
 
   test("中文句以「。」结尾：只加一个空格，不补半角句号", async () => {
@@ -1922,7 +1923,7 @@ describe("H5 阶段 2 守卫：主进程回执只回 receipt / reason", () => {
 
     const badGuest = fakeGuest({
       running: true,
-      replies: { [computerUseGuestCommands.cdpClick]: () => ({ ok: false, error: "no such element" }) },
+      replies: { [computerUseGuestCommands.cdpClick]: () => ({ ok: false, reason: { code: "guest-error", detail: "no such element" } }) },
     });
     const bad = await run(new CdpSession(badGuest.guest, tempOutDir()), {
       action: "sandbox-click",

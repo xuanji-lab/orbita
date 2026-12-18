@@ -84,36 +84,35 @@ describe("自动启沙箱接线", () => {
   it("启动失败：不下发动作，回执原样带启动失败原因", async () => {
     const { deps, calls } = fakeDeps({
       verdict: { ok: true },
-      ensureRunning: async () => ({ ok: false, code: "start-failed", detail: "VM 起不来", error: "VM 起不来" }),
+      ensureRunning: async () => ({ ok: false, code: "start-failed", detail: "VM 起不来" }),
     });
     const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
     assert.deepEqual(outcome, { ok: false, reason: { code: "start-failed", detail: "VM 起不来" } });
     assert.deepEqual(calls, ["consent", "start"], "启动失败不能伪造成成功、也不能下发");
   });
 
-  it("qemu 缺件结构化失败：G auto-start 仍拿到原人话错误（不是只回 code），且不下发", async () => {
-    resetComputerUseUiLanguageForTests();
-    setComputerUseUiLanguage("zh");
-    try {
-      const failure = controllerFailure({
-        code: "qemu-vm-files-missing",
-        params: { missing: ["C:\\p3\\desktop.qcow2", "C:\\p3\\vmlinuz-virt"] },
-      });
-      assert.match(failure.error, /L3 镜像或 QEMU 不全/);
-      assert.ok(failure.error.includes("desktop.qcow2"));
-      const { deps, calls } = fakeDeps({
-        verdict: { ok: true },
-        ensureRunning: async () => failure,
-      });
-      const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
-      assert.deepEqual(outcome, {
-        ok: false,
-        reason: { code: failure.code, ...(failure.detail === undefined ? {} : { detail: failure.detail }), ...(failure.params === undefined ? {} : { params: failure.params }) },
-      });
-      assert.deepEqual(calls, ["consent", "start"], "启动失败不能下发动作");
-    } finally {
-      resetComputerUseUiLanguageForTests();
-    }
+  it("qemu 缺件结构化失败：只回 code + params，不下发", async () => {
+    const failure = controllerFailure({
+      code: "qemu-vm-files-missing",
+      params: { missing: ["C:\p3\desktop.qcow2", "C:\p3\vmlinuz-virt"] },
+    });
+    assert.equal(failure.code, "qemu-vm-files-missing");
+    assert.deepEqual(failure.params?.missing, ["C:\p3\desktop.qcow2", "C:\p3\vmlinuz-virt"]);
+    assert.equal("error" in failure, false);
+    const { deps, calls } = fakeDeps({
+      verdict: { ok: true },
+      ensureRunning: async () => failure,
+    });
+    const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
+    assert.deepEqual(outcome, {
+      ok: false,
+      reason: {
+        code: failure.code,
+        ...(failure.detail === undefined ? {} : { detail: failure.detail }),
+        ...(failure.params === undefined ? {} : { params: failure.params }),
+      },
+    });
+    assert.deepEqual(calls, ["consent", "start"], "启动失败不能下发动作");
   });
 
   it("已取消（急停落下的取消位）：授权通过也不启动，交给 dispatch 回取消并留审计", async () => {

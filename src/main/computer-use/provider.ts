@@ -22,56 +22,32 @@ import type {
   ComputerUseStopResult,
   SandboxStatus,
 } from "../../shared/computer-use.ts";
-import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
-import { cuTexts } from "./ui-language.ts";
 
-/**
- * 控制器内部结果：比 IPC 公共结果多一个 `error` 整句。
- *
- * 为什么暂时留着：G 自动启沙箱（auto-start.ts）与空闲停止日志仍把它当成人话使用；阶段 1 只在
- * `ipc.ts` 边界把它剥掉（`toPublicStartResult` / `toPublicStopResult`），阶段 2 再统一 agent 路径。
- */
-export interface StartStopFailure extends ComputerUseFailure {
-  ok: false;
-  /** 仅主进程内部兼容；**不得**透传到 preload / renderer */
-  error: string;
-}
+/** 设置页 / 控制器启动停止失败：只回结构化原因码 + 事实（H5 阶段 3 起不再带内部 `error` 整句） */
+export type StartStopFailure = { ok: false } & ComputerUseFailure;
 
 export type ComputerUseStartOutcome = { ok: true } | StartStopFailure;
 
 export type ComputerUseStopOutcome = { ok: true } | StartStopFailure;
 
-/** 内部 `error` 整句：agent 路径与日志沿用旧语义（通用启动失败的原文是 detail 本身） */
-function internalCauseText(params: NonNullable<ComputerUseFailure["params"]>, texts: ReturnType<typeof cuTexts>): string {
-  if (params.causeCode === undefined) return "";
-  if (params.causeCode === "start-failed" && params.causeDetail !== undefined) return params.causeDetail;
-  return computerUseFailureText(
-    { code: params.causeCode, ...(params.causeDetail === undefined ? {} : { detail: params.causeDetail }) },
-    texts,
-  );
-}
-
-function internalFailureText(failure: ComputerUseFailure, texts: ReturnType<typeof cuTexts>): string {
-  if ((failure.code === "start-failed" || failure.code === "qemu-start-failed") && failure.detail !== undefined) {
-    return failure.detail;
-  }
-  if (failure.code === "isolation-bridge-ping-failed" && failure.detail !== undefined) {
-    return texts.isolationBridgePingFailed(failure.detail);
-  }
-  if (failure.code === "backend-switch-stop-failed" && failure.params !== undefined) {
-    return texts.backendSwitchStopFailed(failure.params.backend ?? "", internalCauseText(failure.params, texts));
-  }
-  return computerUseFailureText(failure, texts);
-}
-
-/** 控制器 / 运行时构造失败回执（内部带 `error`，IPC 边界剥掉） */
+/** 控制器 / 运行时构造失败回执 */
 export function controllerFailure(failure: ComputerUseFailure): StartStopFailure {
-  return { ok: false, ...failure, error: internalFailureText(failure, cuTexts()) };
+  return { ok: false, ...failure };
 }
 
-/** 设置页 IPC 边界：剥掉内部兼容的 `error` 整句，只留 code + detail/params */
+/** 控制器内部抛出的结构化失败（start/stop 等 catch 转成 ComputerUseFailure） */
+export class ControllerFailureError extends Error {
+  readonly failure: ComputerUseFailure;
+  constructor(failure: ComputerUseFailure) {
+    super(failure.code);
+    this.name = "ControllerFailureError";
+    this.failure = failure;
+  }
+}
+
+/** 设置页 IPC 边界：对外只留 code + detail/params */
 export function toPublicStartResult(result: ComputerUseStartOutcome): ComputerUseStartResult {
   if (result.ok) return { ok: true };
   return {
@@ -90,15 +66,6 @@ export function toPublicStopResult(result: ComputerUseStopOutcome): ComputerUseS
     ...(result.detail === undefined ? {} : { detail: result.detail }),
     ...(result.params === undefined ? {} : { params: result.params }),
   };
-}
-
-/** agent / 控制器内部把截图失败码转回旧的人话（保留截图原始 detail） */
-export function screenshotFailureText(
-  failure: Extract<ComputerUseScreenshotResult, { ok: false }>,
-  texts: ReturnType<typeof cuTexts> = cuTexts(),
-): string {
-  if (failure.code === "screenshot-failed" && failure.detail !== undefined) return failure.detail;
-  return computerUseFailureText(failure, texts);
 }
 
 /**
@@ -201,31 +168,15 @@ export interface SandboxProvider extends ComputerUseGuest {
   dispose(): void | Promise<void>;
 }
 
-/** 一个后端都没在跑时，车道方法回给用户/模型的话（三个后端同源，别各写一份） */
-export function sandboxNotRunningText(): string {
-  return cuTexts().sandboxNotRunningHint;
+/** 后端没在跑 / 没就绪时的结构化原因码（三个后端同源，别各写一份） */
+export function sandboxReadinessFailure(state: SandboxStatus["state"]): ComputerUseFailure {
+  if (state === "starting") return { code: "sandbox-starting" };
+  if (state === "stopping") return { code: "sandbox-stopping" };
+  if (state === "error") return { code: "sandbox-error-state" };
+  return { code: "sandbox-not-running" };
 }
 
-/**
- * 后端**在跑/在起，但还没就绪**时回给模型的话（2026-11-28 验收 P3-2）。
- *
- * 为什么需要它：runtime 只判「后端对象在不在」（state !== "off"），
- * 于是 starting / stopping / error 三态都会把命令下发给一个还没有桥的控制器，
- * 回执变成「没找到标题包含…的窗口」——模型读到的是一个**窗口名**，而不是真正的原因。
- * 统一成「先原因、后建议」，六个 computer_* 工具与 sandbox_* 都走这一句。
- *
- * 文案里先说不存在什么（桥 / 运行中的桌面），再说下一步；不给「换一个窗口」这种
- * 在错误前提下才成立的建议。
- */
-export function sandboxReadinessError(state: SandboxStatus["state"]): string {
-  const texts = cuTexts();
-  if (state === "starting") return texts.sandboxStartingHint;
-  if (state === "stopping") return texts.sandboxStoppingHint;
-  if (state === "error") return texts.sandboxErrorStateHint;
-  return texts.sandboxNotRunningHint;
-}
-
-/** 未实现的后端（P3 的 QEMU 空位）统一用这句话，接上实现时删掉 */
-export function sandboxNotImplementedText(): string {
-  return cuTexts().sandboxNotImplemented;
+/** 没实现的后端（P3 的 QEMU 空位）统一原因码，文案在 formatter / 设置页 */
+export function sandboxNotImplementedFailure(): ComputerUseFailure {
+  return { code: "unknown", detail: "sandbox-not-implemented" };
 }

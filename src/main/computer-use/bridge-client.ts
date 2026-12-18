@@ -54,8 +54,7 @@ import {
   type GuestTcpChannel,
 } from "../../shared/computer-use.ts";
 import { parseBridgeInfo } from "./bridge-ready.ts";
-import { cuLanguage, cuTexts } from "./ui-language.ts";
-import { guestErrorText } from "../../shared/computer-use-bridge-error.ts";
+import type { ComputerUseFailure } from "../../shared/computer-use.ts";
 
 export interface GuestScreenshot {
   jpeg: Uint8Array;
@@ -153,7 +152,7 @@ export async function fetchGuestWindowShot(
     hwnd <= 0 ||
     typeof title !== "string"
   ) {
-    throw new Error(cuTexts().bridgeWindowShotShape);
+    throw new BridgeProtocolError("window-shot-shape");
   }
   const capture = captureFrom(resp);
   return {
@@ -180,7 +179,7 @@ export async function fetchGuestWindowList(
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.winList, {}, timeoutMs);
   const list = resp.windows;
   if (!Array.isArray(list)) {
-    throw new Error(cuTexts().bridgeWindowListShape);
+    throw new BridgeProtocolError("window-list-shape");
   }
   const windows: ComputerUseWindowInfo[] = [];
   for (const item of list) {
@@ -229,7 +228,7 @@ export async function fetchGuestUiaList(
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.uiaList, fields, timeoutMs);
   const hwnd = resp.hwnd;
   if (typeof hwnd !== "number" || hwnd <= 0) {
-    throw new Error(cuTexts().bridgeUiaListHwnd);
+    throw new BridgeProtocolError("uia-list-hwnd");
   }
   const windowRaw = resp.window;
   const window =
@@ -241,12 +240,12 @@ export async function fetchGuestUiaList(
       : { title: "", className: "" };
   const list = resp.items;
   if (!Array.isArray(list)) {
-    throw new Error(cuTexts().bridgeUiaListItems);
+    throw new BridgeProtocolError("uia-list-items");
   }
   // generation 在这里而不是在最前面判：缺 items / hwnd 是「响应形状不对」，先说更具体的那一条
   const generation = resp.generation;
   if (typeof generation !== "number" || !Number.isInteger(generation) || generation <= 0) {
-    throw new Error(cuTexts().bridgeUiaListGeneration);
+    throw new BridgeProtocolError("uia-list-generation");
   }
   const items: ComputerUseUiaItem[] = [];
   for (const entry of list) {
@@ -406,12 +405,12 @@ export async function fetchGuestUiaAct(
   const hwnd = resp.hwnd;
   const action = resp.action;
   const usedPattern = resp.usedPattern;
-  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaActHwnd);
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new BridgeProtocolError("uia-act-hwnd");
   if (typeof action !== "string" || !UIA_ACTIONS.includes(action)) {
-    throw new Error(cuTexts().bridgeUiaActAction);
+    throw new BridgeProtocolError("uia-act-action");
   }
   if (typeof usedPattern !== "string" || usedPattern === "") {
-    throw new Error(cuTexts().bridgeUiaActPattern);
+    throw new BridgeProtocolError("uia-act-pattern");
   }
   const reply: ComputerUseUiaActReply = {
     hwnd,
@@ -448,9 +447,9 @@ export async function fetchGuestUiaWait(
 ): Promise<ComputerUseUiaWaitReply> {
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.uiaWait, fields, timeoutMs);
   const hwnd = resp.hwnd;
-  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new BridgeProtocolError("uia-list-hwnd");
   const condition = stringOr(resp.condition, "");
-  if (condition === "") throw new Error(cuTexts().bridgeUiaActAction);
+  if (condition === "") throw new BridgeProtocolError("uia-act-action");
   const stateRaw = resp.state;
   const state =
     typeof stateRaw === "object" && stateRaw !== null ? (stateRaw as Record<string, unknown>) : {};
@@ -477,8 +476,8 @@ export async function fetchGuestUiaWm(
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.wmAct, fields, timeoutMs);
   const hwnd = resp.hwnd;
   const action = resp.action;
-  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
-  if (action !== "type" && action !== "click") throw new Error(cuTexts().bridgeUiaActAction);
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new BridgeProtocolError("uia-list-hwnd");
+  if (action !== "type" && action !== "click") throw new BridgeProtocolError("uia-act-action");
   const reply: ComputerUseUiaWmReply = {
     hwnd,
     action,
@@ -514,7 +513,7 @@ export async function fetchGuestWinAct(
 ): Promise<ComputerUseWinActReply> {
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.winAct, fields, timeoutMs);
   const hwnd = resp.hwnd;
-  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new BridgeProtocolError("uia-list-hwnd");
   const newWindows: string[] = [];
   if (Array.isArray(resp.newWindows)) {
     for (const title of resp.newWindows) {
@@ -584,7 +583,7 @@ export async function fetchGuestUiaFind(
 ): Promise<ComputerUseUiaFindReply> {
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.uiaFind, fields, timeoutMs);
   const hwnd = resp.hwnd;
-  if (typeof hwnd !== "number" || hwnd <= 0) throw new Error(cuTexts().bridgeUiaListHwnd);
+  if (typeof hwnd !== "number" || hwnd <= 0) throw new BridgeProtocolError("uia-list-hwnd");
   const reply: ComputerUseUiaFindReply = {
     hwnd,
     found: resp.found === true,
@@ -663,6 +662,8 @@ type Resp = Record<string, unknown>;
  * 多出来的这一档必须是**有类型**的，不能靠改对象形状。
  */
 export class GuestCommandRejected extends Error {
+  /** 桥回的 raw detail（原文 / 机器事实）；最终中英文组句在 agent formatter */
+  readonly detail: string | undefined;
   readonly delivery: ComputerUseDelivery | undefined;
   /**
    * 桥回执里的机器可读错误码（`password-field` / `dialog-pending`）。缺省 = 老桥 / 普通参数错误。
@@ -675,14 +676,15 @@ export class GuestCommandRejected extends Error {
   readonly dialog: ComputerUsePendingDialog | undefined;
 
   constructor(
-    message: string,
+    detail: string | undefined,
     delivery: ComputerUseDelivery | undefined,
     errorCode?: string,
     recoverable?: boolean,
     dialog?: ComputerUsePendingDialog,
   ) {
-    super(message);
+    super(detail !== undefined && detail !== "" ? detail : (errorCode ?? "guest-command-rejected"));
     this.name = "GuestCommandRejected";
+    this.detail = detail;
     this.delivery = delivery;
     this.errorCode = errorCode;
     this.recoverable = recoverable === true;
@@ -690,27 +692,75 @@ export class GuestCommandRejected extends Error {
   }
 }
 
-/**
- * 一条 `ok:false` 回执 → 给模型读的那句话。
- *
- * 密码拒绝走 errorCode：桥的中文原文只进日志，界面拿到的是当前界面语言的完整句
- * （不依赖 bridge-error-text 的规则是否认得出这次的新说法）。其余错误照旧走 guestErrorText。
- */
-function rejectionMessage(
-  resp: Record<string, unknown>,
-  raw: string | undefined,
-  language: ReturnType<typeof cuLanguage>,
-): string {
-  if (resp["errorCode"] === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
-    if (raw !== undefined && raw !== "") console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
-    return cuTexts().passwordFieldRefused;
+/** 桥命令超时：带 command / timeoutMs，由 formatter 按界面语言组句 */
+export class GuestCommandTimeoutError extends Error {
+  readonly command: string;
+  readonly timeoutMs: number;
+  constructor(command: string, timeoutMs: number) {
+    super(`guest command timed out: ${command} (${timeoutMs}ms)`);
+    this.name = "GuestCommandTimeoutError";
+    this.command = command;
+    this.timeoutMs = timeoutMs;
   }
-  if (resp["errorCode"] === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
-    if (raw !== undefined && raw !== "") console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
-    const dialog = parseComputerUsePendingDialog(resp["dialog"]);
-    return cuTexts().dialogPendingBlocked(dialog?.type ?? "dialog");
+}
+
+/** TCP 在飞失败（已发出但回执丢失 / 通道断了）：带 command 与原因事实 */
+export class BridgeTransportError extends Error {
+  readonly command: string;
+  readonly detail: string;
+  constructor(command: string, detail: string) {
+    super(`bridge transport error: ${command}: ${detail}`);
+    this.name = "BridgeTransportError";
+    this.command = command;
+    this.detail = detail;
   }
-  return raw === undefined ? cuTexts().bridgeNoReason : guestErrorText(raw, language);
+}
+
+/** 桥回执 / 请求形状不对：带机器变体名，最终文案在 formatter */
+export class BridgeProtocolError extends Error {
+  readonly variant: string;
+  readonly detail: string | undefined;
+  readonly command: string | undefined;
+  constructor(variant: string, detail?: string, command?: string) {
+    super(detail === undefined ? `bridge protocol error: ${variant}` : `bridge protocol error: ${variant}: ${detail}`);
+    this.name = "BridgeProtocolError";
+    this.variant = variant;
+    this.detail = detail;
+    this.command = command;
+  }
+}
+
+/** 任意桥调用异常 → 结构化失败（主进程只分类 / 透传事实，不组句） */
+export function failureFromBridgeError(cause: unknown): ComputerUseFailure {
+  if (cause instanceof GuestCommandTimeoutError) {
+    return { code: "guest-timeout", params: { action: cause.command, timeoutMs: cause.timeoutMs } };
+  }
+  if (cause instanceof BridgeTransportError) {
+    return { code: "guest-transport-error", params: { action: cause.command }, detail: cause.detail };
+  }
+  if (cause instanceof BridgeProtocolError) {
+    return {
+      code: "guest-protocol-error",
+      params: {
+        variant: cause.variant,
+        ...(cause.command === undefined ? {} : { action: cause.command }),
+      },
+      ...(cause.detail === undefined ? {} : { detail: cause.detail }),
+    };
+  }
+  if (cause instanceof GuestCommandRejected) {
+    return { code: "guest-error", ...(cause.detail === undefined ? {} : { detail: cause.detail }) };
+  }
+  return { code: "guest-error", detail: cause instanceof Error ? cause.message : String(cause) };
+}
+
+/** 桥明确拒绝时记一行日志（原文只进日志 / 分类，不出现在回执句子里） */
+function logGuestRejection(resp: Resp, raw: string | undefined): void {
+  if (raw === undefined || raw === "") return;
+  const code = resp["errorCode"];
+  if (code === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE || code === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
+    console.warn(`[computer-use] guest 桥错误（原文）：${raw}`);
+  }
 }
 
 function parseResp(raw: string): Resp | null {
@@ -798,8 +848,8 @@ class GuestTcpLink {
     this.socket = socket;
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => this.onData(chunk));
-    socket.on("error", (cause: Error) => this.fail(cuTexts().tcpConnectError(cause.message)));
-    socket.on("close", () => this.fail(cuTexts().tcpClosed));
+    socket.on("error", (cause: Error) => this.fail(`连接出错：${cause.message}`));
+    socket.on("close", () => this.fail("连接被关"));
   }
 
   /** 首行 hello + token，等桥回 hello-ok；失败一律算「没发出去」（此时还没有命令在飞） */
@@ -816,7 +866,7 @@ class GuestTcpLink {
     if (type === bridgeTcpHello.ok) return;
     throw new TcpFailure(
       "undispatched",
-      type === bridgeTcpHello.fail ? cuTexts().tcpHelloFail : cuTexts().tcpHelloUnexpected(String(type)),
+      type === bridgeTcpHello.fail ? "桥回 hello-fail（令牌不符）" : `桥的握手回执异常：${String(type)}`,
     );
   }
 
@@ -831,8 +881,8 @@ class GuestTcpLink {
       const timer = setTimeout(() => {
         // 读超时：连接已经不可信，扭断它；这条命令**不重放**
         this.pending.delete(id);
-        reject(new TcpFailure("timeout", cuTexts().tcpReadTimeout(timeoutMs)));
-        this.destroy(cuTexts().tcpReadTimeout(timeoutMs));
+        reject(new TcpFailure("timeout", `读回执超时（${timeoutMs}ms）`));
+        this.destroy(`读回执超时（${timeoutMs}ms）`);
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -841,20 +891,20 @@ class GuestTcpLink {
         this.pending.delete(id);
         clearTimeout(timer);
         reject(new TcpFailure("undispatched", cause instanceof Error ? cause.message : String(cause)));
-        this.destroy(cuTexts().tcpWriteFailed);
+        this.destroy("写入失败");
       }
     });
   }
 
   close(): void {
-    this.destroy(cuTexts().tcpClientClosed);
+    this.destroy("客户端关闭连接");
   }
 
   private waitForHello(timeoutMs: number): Promise<Record<string, unknown>> {
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.helloWaiter = null;
-        reject(new TcpFailure("undispatched", cuTexts().tcpHelloTimeout(timeoutMs)));
+        reject(new TcpFailure("undispatched", `握手超时（${timeoutMs}ms）`));
       }, timeoutMs);
       this.helloWaiter = { resolve, reject, timer };
     });
@@ -870,7 +920,7 @@ class GuestTcpLink {
       if (line !== "") this.onLine(line);
     }
     // 单帧上限：被换掉的 guest 不该能把宿主的主进程内存吃掉
-    if (this.buffer.length > 16 * 1024 * 1024) this.destroy(cuTexts().tcpFrameTooLarge);
+    if (this.buffer.length > 16 * 1024 * 1024) this.destroy("单帧超过 16MB");
   }
 
   private onLine(line: string): void {
@@ -1204,7 +1254,7 @@ function connectOnce(address: string, port: number, timeoutMs: number): Promise<
     };
     const onError = (cause: Error): void => {
       const code = (cause as Error & { code?: string }).code;
-      finish({ ok: false, reason: cuTexts().tcpConnectFailed(code ?? cause.message) });
+      finish({ ok: false, reason: `连接失败：${code ?? cause.message}` });
     };
     socket.once("error", onError);
     socket.once("connect", () => {
@@ -1212,7 +1262,7 @@ function connectOnce(address: string, port: number, timeoutMs: number): Promise<
       socket.on("error", () => {});
       finish({ ok: true, socket });
     });
-    timer = setTimeout(() => finish({ ok: false, reason: cuTexts().tcpConnectTimeout(timeoutMs) }), timeoutMs);
+    timer = setTimeout(() => finish({ ok: false, reason: `连接超时（${timeoutMs}ms）` }), timeoutMs);
     timer.unref();
   });
 }
@@ -1235,10 +1285,10 @@ async function connectTcpLink(
     } catch (cause) {
       link.close();
       const why = cause instanceof Error ? cause.message : String(cause);
-      reasons.push(cuTexts().tcpHandshakeFailed(`${address}:${channel.port}`, why));
+      reasons.push(`${address}:${channel.port} 握手失败：${why}`);
     }
   }
-  return { reason: reasons.length === 0 ? cuTexts().tcpNoAddresses : reasons.join("；") };
+  return { reason: reasons.length === 0 ? "bridge.json 的 ipv4 是空的" : reasons.join("；") };
 }
 
 function parseTcpResp(value: unknown): Resp | null {
@@ -1296,9 +1346,13 @@ function failChannel(state: TcpChannelState): void {
  * 「发出去了但没回执」那句人话。超时沿用文件协议同一套文案（下一步该怎么试完全一样）；
  * 连接断了则说清「下一条命令起自动走文件通道」——模型看不见 UI，一句话得能照着做。
  */
-export function tcpChannelFailureMessage(command: string, failure: TcpFailure, timeoutMs: number): string {
-  if (failure.kind === "timeout") return guestTimeoutMessage(command, timeoutMs);
-  return cuTexts().tcpChannelBroke(command, failure.message);
+const CJK_TEXT = /[一-鿿]/;
+
+export function tcpChannelFailureMessage(command: string, failure: TcpFailure, timeoutMs: number): Error {
+  if (failure.kind === "timeout") return new GuestCommandTimeoutError(command, timeoutMs);
+  // detail 会进 agent 回执：中文原文只进日志；这里保留一条机器可读的 ASCII 事实。
+  const detail = CJK_TEXT.test(failure.message) ? "channel broke" : failure.message;
+  return new BridgeTransportError(command, detail);
 }
 
 /**
@@ -1364,7 +1418,7 @@ async function sendGuestCommandOverTcp(
   try {
     const message = await link.request(command, fields, timeoutMs);
     const resp = parseTcpResp(message["resp"]);
-    if (resp === null) throw new TcpFailure("closed", cuTexts().tcpReplyMalformed);
+    if (resp === null) throw new TcpFailure("closed", `malformed reply`);
     const jpegInline = decodeJpegInline(message["jpegBase64"]);
     return { kind: "reply", resp, ...(jpegInline === undefined ? {} : { jpegInline }) };
   } catch (cause) {
@@ -1381,7 +1435,7 @@ async function sendGuestCommandOverTcp(
     }
     // 已经发出去了：**不重放**——宁可报一次错，也不能让一次点击悄悄变成两下
     logChannel(state, `TCP 回执丢失（${command}：${failure.message}），下一条命令起走文件`);
-    return { kind: "failed", error: new Error(tcpChannelFailureMessage(command, failure, timeoutMs)) };
+    return { kind: "failed", error: tcpChannelFailureMessage(command, failure, timeoutMs) };
   }
 }
 
@@ -1422,9 +1476,9 @@ async function sendGuestCommandRaw(
   if (attempt.kind === "reply") {
     if (attempt.resp.ok === false) {
       const raw = typeof attempt.resp.error === "string" ? attempt.resp.error : undefined;
-      const message = rejectionMessage(attempt.resp, raw, cuLanguage());
+      logGuestRejection(attempt.resp, raw);
       throw new GuestCommandRejected(
-        message,
+        raw,
         parseComputerUseDelivery(attempt.resp["delivery"]),
         typeof attempt.resp["errorCode"] === "string" ? attempt.resp["errorCode"] : undefined,
         attempt.resp["recoverable"] === true,
@@ -1472,10 +1526,10 @@ async function sendGuestCommandRaw(
       if (resp !== null) {
         if (resp.ok === false) {
           const raw = typeof resp.error === "string" ? resp.error : undefined;
-          const message = rejectionMessage(resp, raw, cuLanguage());
+          logGuestRejection(resp, raw);
           await cleanup();
           throw new GuestCommandRejected(
-            message,
+            raw,
             parseComputerUseDelivery(resp["delivery"]),
             typeof resp["errorCode"] === "string" ? resp["errorCode"] : undefined,
             resp["recoverable"] === true,
@@ -1487,26 +1541,10 @@ async function sendGuestCommandRaw(
     }
     if (Date.now() >= deadline) {
       await cleanup();
-      throw new Error(guestTimeoutMessage(command, timeoutMs));
+      throw new GuestCommandTimeoutError(command, timeoutMs);
     }
     await sleep(RESP_POLL_INTERVAL_MS);
   }
-}
-
-/**
- * 桥不应答时的那句话。**必须能照着做**：模型看不见 UI，一句「没有响应」它只能重试同一个动作。
- *
- * 浏览器命令与像素命令的下一步不同（前者能查会话状态、能退回像素工具；后者只能先截图看桌面），
- * 所以按命令分两支。两句话都没有「没有在运行 / 没有启动」这类字眼：宿主靠那两个词做
- * 「缓存过期」自愈（cdp.ts 的 isNotRunning），超时不是那个语义，不该触发重试。
- */
-export function guestTimeoutMessage(command: string, timeoutMs: number): string {
-  // 测试里会传 300ms 这种值：不足一秒就按毫秒说，别把预算写成「超时 0s」
-  const budget = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
-  if (command.startsWith("cdp-")) {
-    return cuTexts().guestBrowserTimeout(command, budget);
-  }
-  return cuTexts().guestDesktopTimeout(command, budget);
 }
 
 /**
@@ -1539,7 +1577,7 @@ export async function sendGuestCommand(
  */
 export async function pingGuest(outDir: string, timeoutMs: number): Promise<void> {
   const resp = await sendGuestCommand(outDir, computerUseGuestCommands.ping, {}, timeoutMs);
-  if (resp.ok !== true) throw new Error(cuTexts().bridgePingShape);
+  if (resp.ok !== true) throw new BridgeProtocolError("ping-shape");
 }
 
 /**
@@ -1582,7 +1620,7 @@ export async function fetchGuestScreenshot(
     width <= 0 ||
     height <= 0
   ) {
-    throw new Error(cuTexts().bridgeShotShape);
+    throw new BridgeProtocolError("shot-shape");
   }
 
   const capture = captureFrom(shot.resp);
@@ -1616,18 +1654,18 @@ export async function fetchGuestShot(
   // TCP：JPEG 已经在回执里（回程 64KB 只要 2–6ms），映射目录里没有也不需要任何文件
   if (reply.jpegInline !== undefined) return { jpeg: reply.jpegInline, resp: reply.resp };
   if (reply.file === null) {
-    throw new Error(cuTexts().bridgeJpegMissing(command));
+    throw new BridgeProtocolError("jpeg-missing", undefined, command);
   }
 
   const { cmdDir, baseName } = reply.file;
   const resp = reply.resp;
   const jpegName = resp.jpeg;
   if (typeof jpegName !== "string" || jpegName === "") {
-    throw new Error(cuTexts().bridgeJpegFieldMissing(command));
+    throw new BridgeProtocolError("jpeg-field-missing", undefined, command);
   }
   // 路径穿越闸门：读盘之前先卡死（理由见 isPlainScreenshotFileName）
   if (!isPlainScreenshotFileName(jpegName)) {
-    throw new Error(cuTexts().bridgeJpegNameInvalid(jpegName));
+    throw new BridgeProtocolError("jpeg-name-invalid", jpegName, command);
   }
 
   // resp 里引用的 jpg 先于 resp 落盘（桥的顺序保证），读不到就是同步抖动，重读一次
@@ -1640,7 +1678,7 @@ export async function fetchGuestShot(
     try {
       jpeg = await readFile(jpgPath);
     } catch {
-      throw new Error(cuTexts().bridgeJpegFileMissing);
+      throw new BridgeProtocolError("jpeg-file-missing", undefined, command);
     }
   }
 

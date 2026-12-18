@@ -1116,7 +1116,7 @@ export const zh: Messages = {
       qemu: "Linux 桌面（L3）",
     },
     // 开发者后端（qemu）的标记与说明。开关与理由的文案源是 shared/computer-use.ts 的
-    // COMPUTER_USE_DEV_BACKENDS_ENV 与 computerUseDevBackendRefusal；这里只给界面上的三句。
+    // COMPUTER_USE_DEV_BACKENDS_ENV 与 shared 文案表的 devBackendRefusal；这里只给界面上的三句。
     backendExperimental: "实验",
     backendDevBlocked:
       "当前选的是开发者后端，但它没有启用：需要设置环境变量 ORBITA_CU_DEV_BACKENDS=1 再启动应用，并自备 QEMU 与镜像；启动会被拒绝。",

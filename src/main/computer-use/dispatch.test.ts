@@ -111,11 +111,11 @@ function setup(titles: Record<string, string> = {}) {
     titleOf: titled(titles),
     runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
       calls.push(`pixels:${sessionId}`);
-      return { ok: true, text: "点完了" };
+      return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
     },
     runBrowser: async (sessionId): Promise<ComputerUseToolOutcome> => {
       calls.push(`browser:${sessionId}`);
-      return { ok: true, text: "页面打开了" };
+      return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
     },
     cancelGuest: (sessionId) => {
       cancelCalls.push(sessionId);
@@ -355,11 +355,11 @@ describe("接线：L2b 的桌面键是「每会话一个」", () => {
       desktopKey: (sessionId) => sessionDesktopKey(sessionId),
       runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`pixels:${sessionId}`);
-        return { ok: true, text: "点完了" };
+        return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
       },
       runBrowser: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`browser:${sessionId}`);
-        return { ok: true, text: "页面打开了" };
+        return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
       },
     });
     return { clock, lease, dispatcher, calls };
@@ -408,7 +408,7 @@ describe("接线：回执出口的语言闸", () => {
     const lease = createComputerUseLease({ clock });
     const outcome: ComputerUseToolOutcome = {
       ok: false,
-      error,
+      reason: { code: "guest-error", detail: error },
       ...(errorCode === undefined ? {} : { errorCode }),
     };
     return createComputerUseDispatcher({
@@ -475,7 +475,7 @@ describe("接线：回执出口的语言闸", () => {
     const raw = "沙箱里的 Edge 没有在运行（或已经退出）";
     const dispatcher = runWith(raw);
     const outcome = await dispatcher.dispatch("A", NAVIGATE);
-    assert.equal(outcome.ok === false ? (outcome.reason?.detail ?? outcome.error) : "", raw);
+    assert.equal(outcome.ok === false ? (outcome.reason.detail ?? outcome.reason.code) : "", raw);
     assert.ok(outText(outcome).startsWith(raw));
   });
 
@@ -484,7 +484,7 @@ describe("接线：回执出口的语言闸", () => {
     try {
       const { dispatcher } = setup({ A: "任务甲" });
       const outcome = await dispatcher.dispatch("A", SCREENSHOT);
-      assertOutcome(outcome, { ok: true, text: "点完了" });
+      assertOutcome(outcome, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     } finally {
       setComputerUseUiLanguage("zh");
     }
@@ -510,12 +510,12 @@ describe("接线：取消位（cancel / resume）", () => {
     const dispatcher = createComputerUseDispatcher({
       lease,
       titleOf: async () => "任务甲",
-      runPixels: async () => ({ ok: true, text: "点完了" }),
+      runPixels: async () => ({ ok: true, receipt: { code: "typed", params: { chars: 1 } } }),
       runBrowser: async () => {
         await new Promise<void>((resolve) => {
           resolveRun = resolve;
         });
-        return { ok: true, text: "页面打开了" };
+        return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
       },
       cancelGuest: (sessionId) => {
         cancelCalls.push(sessionId);
@@ -539,12 +539,12 @@ describe("接线：取消位（cancel / resume）", () => {
     const dispatcher = createComputerUseDispatcher({
       lease,
       titleOf: async () => "任务甲",
-      runPixels: async () => ({ ok: true, text: "不该跑到这里" }),
+      runPixels: async () => ({ ok: true, receipt: { code: "typed", params: { chars: 1 } } }),
       runBrowser: async () => {
         await new Promise<void>((resolve) => {
           resolveRun = resolve;
         });
-        return { ok: true, text: "页面打开了" };
+        return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
       },
       cancelGuest: () => {
         throw new Error("映射目录抖了");
@@ -578,12 +578,12 @@ describe("接线：取消位（cancel / resume）", () => {
       runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`pixels:${sessionId}`);
         await new Promise<void>((resolve) => pending.push(resolve));
-        return { ok: true, text: "点完了" };
+        return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
       },
       runBrowser: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`browser:${sessionId}`);
         await new Promise<void>((resolve) => pending.push(resolve));
-        return { ok: true, text: "页面打开了" };
+        return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
       },
     });
     return { clock, lease, dispatcher, calls, pending };
@@ -628,7 +628,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assertOutcome(await resumed, { ok: true, text: "点完了" });
+    assertOutcome(await resumed, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -672,7 +672,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assertOutcome(await resumed, { ok: true, text: "点完了" });
+    assertOutcome(await resumed, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -688,7 +688,7 @@ describe("接线：取消位（cancel / resume）", () => {
     await flush();
     await flush();
     pending.shift()?.();
-    assertOutcome(await second, { ok: true, text: "点完了" });
+    assertOutcome(await second, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     assert.deepEqual(calls, ["pixels:A"]);
   });
 
@@ -709,7 +709,7 @@ describe("接线：取消位（cancel / resume）", () => {
     pending[0]?.();
     pending[1]?.();
     assert.equal((await old).ok, false, "旧在飞命令属于被取消的那一轮");
-    assertOutcome(await fresh, { ok: true, text: "点完了" });
+    assertOutcome(await fresh, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     assert.deepEqual(calls, ["pixels:A", "pixels:A"]);
   });
 
@@ -740,9 +740,9 @@ describe("接线：取消位（cancel / resume）", () => {
       },
       runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`pixels:${sessionId}`);
-        return { ok: true, text: "点完了" };
+        return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
       },
-      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "" }),
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, receipt: { code: "typed", params: { chars: 0 } } }),
     });
     const flight = dispatcher.dispatch("A", SCREENSHOT);
     await flush();
@@ -793,7 +793,7 @@ describe("接线：取消位（cancel / resume）", () => {
 
     // 新轮正常收尾
     pending[1]?.();
-    assertOutcome(await fresh, { ok: true, text: "点完了" });
+    assertOutcome(await fresh, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
   });
 
   test("sandbox_* 同样受取消位约束（浏览器车道也在下发口后面）", async () => {
@@ -850,9 +850,9 @@ describe("接线：取消位（cancel / resume）", () => {
       titleOf: async () => "会话A",
       runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
         calls.push(`pixels:${sessionId}`);
-        return { ok: true, text: "点完了" };
+        return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
       },
-      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "" }),
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, receipt: { code: "typed", params: { chars: 0 } } }),
     });
 
     const outcome = await dispatcher.dispatch("A", SCREENSHOT);
@@ -901,11 +901,11 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
       titleOf: async () => "任务甲",
       runPixels: async (sessionId, request) => {
         calls.push(`pixels:${sessionId}:${request.action}`);
-        return options.pixels?.(request) ?? { ok: true, text: "点完了" };
+        return options.pixels?.(request) ?? { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
       },
       runBrowser: async (sessionId, request) => {
         calls.push(`browser:${sessionId}:${request.action}`);
-        return { ok: true, text: "页面打开了" };
+        return { ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } };
       },
       ...(options.verify === undefined ? {} : { runVerify: async (_sessionId, expect) => options.verify!(expect) }),
       audit,
@@ -932,7 +932,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
 
   test("expect：核对通过 → expectMatched=true + verification；未通过 → failureKind=noop", async () => {
     const pass = pr6Setup({
-      pixels: () => ({ ok: true, text: "点完了", delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
+      pixels: () => ({ ok: true, receipt: { code: "typed", params: { chars: 1, delivery: "confirmed", noEvidence: false } }, delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
       verify: async () => ({ kind: "element-exists", matched: true, detail: "selector=\"#ok\" appeared=true expected=true" }),
     });
     const ok = await pass.dispatcher.dispatch("A", {
@@ -951,7 +951,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
     }
 
     const denied = pr6Setup({
-      pixels: () => ({ ok: true, text: "点完了", delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
+      pixels: () => ({ ok: true, receipt: { code: "typed", params: { chars: 1, delivery: "confirmed", noEvidence: false } }, delivery: "confirmed", evidence: { kind: "value", detail: "x=1" } }),
       verify: async () => ({
         kind: "element-exists",
         matched: false,
@@ -978,7 +978,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
   test("失败动作带 expect：回执补 expectMatched=false，且不发核对命令；审计也带上", async () => {
     let verifyCalls = 0;
     const { dispatcher, audit } = pr6Setup({
-      pixels: () => ({ ok: false, error: "没有找到目标" }),
+      pixels: () => ({ ok: false, reason: { code: "guest-error", detail: "没有找到目标" } }),
       verify: async () => {
         verifyCalls += 1;
         return { kind: "element-exists", matched: true, detail: "unexpected" };
@@ -1000,7 +1000,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
     const { dispatcher } = pr6Setup({
       pixels: () => ({
         ok: false,
-        error: "选择器「#pw」是密码框：已拒绝输入",
+        reason: { code: "guest-error", detail: "选择器「#pw」是密码框：已拒绝输入" },
         delivery: "refused",
         errorCode: "password-field",
       }),
@@ -1015,7 +1015,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
   });
 
   test("失败分类上到回执：超时 → failureKind=timeout / nextRung=observe", async () => {
-    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, error: "命令超时（45s）" }) });
+    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, reason: { code: "guest-error", detail: "命令超时（45s）" } }) });
     const outcome = await dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
     assert.equal(outcome.ok, false);
     if (!outcome.ok) {
@@ -1026,7 +1026,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
 
   test("同一无效写动作连续 3 次：第 3 次正常完成并回 safeStop；之后写动作被拦、只读件照常；resume 解封", async () => {
     const { dispatcher, calls, lease } = pr6Setup({
-      pixels: () => ({ ok: true, text: "已送出", delivery: "suspected_noop" }),
+      pixels: () => ({ ok: true, receipt: { code: "typed", params: { chars: 1, delivery: "suspected_noop", noEvidence: false } }, delivery: "suspected_noop" }),
     });
     const click: ComputerUseToolRequest = { action: "click", x: 9, y: 9 };
     const one = await dispatcher.dispatch("A", click);
@@ -1064,7 +1064,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
   });
 
   test("失败同样计数：连续 3 次同一目标失败也触发 safe stop", async () => {
-    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, error: "没有找到目标" }) });
+    const { dispatcher } = pr6Setup({ pixels: () => ({ ok: false, reason: { code: "guest-error", detail: "没有找到目标" } }) });
     const click: ComputerUseToolRequest = { action: "click", x: 1, y: 1 };
     await dispatcher.dispatch("A", click);
     await dispatcher.dispatch("A", click);
@@ -1126,7 +1126,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
       const { dispatcher, audit } = pr6Setup({
         pixels: () =>
           new Promise<ComputerUseToolOutcome>((resolve) => {
-            release = () => resolve({ ok: true, text: "点完了" });
+            release = () => resolve({ ok: true, receipt: { code: "typed", params: { chars: 1 } } });
           }),
       });
       const flight = dispatcher.dispatch("A", { action: "type", text: "canary-cancel-secret", intent: "输入内容" });
@@ -1173,8 +1173,8 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
       const dispatcher = createComputerUseDispatcher({
         lease,
         titleOf: async () => "任务甲",
-        runPixels: async () => ({ ok: true, text: "点完了" }),
-        runBrowser: async () => ({ ok: true, text: "页面打开了" }),
+        runPixels: async () => ({ ok: true, receipt: { code: "typed", params: { chars: 1 } } }),
+        runBrowser: async () => ({ ok: true, receipt: { code: "nav-opened", params: { url: "https://example.com", title: "", ms: 1 } } }),
         audit,
         newTraceId: () => "trace-intent",
         now: () => 1_000,
@@ -1202,14 +1202,14 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
   });
 
   test("超时与 safe stop 审计不回归", async () => {
-    const timeout = pr6Setup({ pixels: () => ({ ok: false, error: "命令超时（30s）" }) });
+    const timeout = pr6Setup({ pixels: () => ({ ok: false, reason: { code: "guest-error", detail: "命令超时（30s）" } }) });
     await timeout.dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
     const timeoutRecord = timeout.audit.records[0];
     assert.equal(timeoutRecord?.ok, false);
     assert.equal(timeoutRecord?.failureKind, "timeout");
     assert.equal(timeoutRecord?.nextRung, "observe");
 
-    const stop = pr6Setup({ pixels: () => ({ ok: true, text: "已送出", delivery: "suspected_noop" }) });
+    const stop = pr6Setup({ pixels: () => ({ ok: true, receipt: { code: "typed", params: { chars: 1, delivery: "suspected_noop", noEvidence: false } }, delivery: "suspected_noop" }) });
     for (let index = 0; index < 4; index += 1) {
       await stop.dispatcher.dispatch("A", { action: "click", x: 9, y: 9 });
     }
@@ -1226,7 +1226,7 @@ describe("接线：PR6 收口（traceId / expect / 卡住检测 / 审计）", ()
     const { dispatcher, audit } = pr6Setup({
       pixels: () => ({
         ok: true,
-        text: "打完了",
+        receipt: { code: "desktop-shot", params: { width: 10, height: 8, nativeWidth: 20, nativeHeight: 16 } },
         shot: { width: 10, height: 8, nativeWidth: 20, nativeHeight: 16, data: "c2VjcmV0" },
       }),
     });

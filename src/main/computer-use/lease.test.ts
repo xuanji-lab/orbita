@@ -8,7 +8,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createComputerUseLease, desktopLeaseStatus, runWithLease, type LeaseClock, type LeaseEvent } from "./lease.ts";
-import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { computerUseFailureMessage } from "../../agent/computer-use-receipt.ts";
+import type { ComputerUseFailure } from "../../shared/computer-use.ts";
 import {
   COMPUTER_USE_DESKTOP_KEY,
   COMPUTER_USE_LEASE,
@@ -69,6 +70,10 @@ async function state<T>(pending: Promise<T>): Promise<"pending" | T> {
 
 const DESKTOP = COMPUTER_USE_DESKTOP_KEY;
 
+/** 结构化 reason → 当前语言的回执句（与 agent formatter 同源） */
+const zh = (reason: ComputerUseFailure): string => computerUseFailureMessage({ ok: false, reason }, "zh");
+const en = (reason: ComputerUseFailure): string => computerUseFailureMessage({ ok: false, reason }, "en");
+
 describe("租约：按资源分键", () => {
   test("A 持桌面时 B 的浏览器键立即可用（网页任务不再被桌面串行）", async () => {
     const { lease, clock } = setup();
@@ -118,9 +123,9 @@ describe("租约：按资源分键", () => {
     const result = await lease.acquire(browserKey("A"), "B", "任务乙");
     assert.equal(result.ok, false);
     if (!result.ok) {
-      assert.match(result.error, /不排队/);
-      assert.match(result.error, /任务甲/);
-      assert.match(result.error, /不要重试/);
+      assert.match(zh(result.reason), /不排队/);
+      assert.match(zh(result.reason), /任务甲/);
+      assert.match(zh(result.reason), /不要重试/);
     }
     // 时钟一动也不动就落定，队列里也没留下东西
     clock.advance(0);
@@ -178,7 +183,7 @@ describe("桌面键：独占", () => {
     lease.release(DESKTOP, "B");
     const result = await b;
     assert.equal(result.ok, false);
-    if (!result.ok) assert.match(result.error, /不要重试/);
+    if (!result.ok) assert.match(zh(result.reason), /不要重试/);
     assert.equal(lease.queueDepth(DESKTOP), 0);
     assert.equal(lease.owner(DESKTOP)?.sessionId, "A"); // 持有者不受影响
   });
@@ -253,9 +258,9 @@ describe("桌面键：有界等待", () => {
     const result = await waiting;
     assert.equal(result.ok, false);
     if (result.ok) return;
-    assert.match(result.error, /整理发票/); // 占用者标题
-    assert.match(result.error, /不要重试/);
-    assert.match(result.error, /30 秒/);
+    assert.match(zh(result.reason), /整理发票/); // 占用者标题
+    assert.match(zh(result.reason), /不要重试/);
+    assert.match(zh(result.reason), /30 秒/);
     assert.equal(lease.queueDepth(DESKTOP), 0); // 超时的等待者撤出队列，不占名额
   });
 
@@ -267,8 +272,8 @@ describe("桌面键：有界等待", () => {
     const result = await waiting;
     assert.equal(result.ok, false);
     if (result.ok) return;
-    assert.doesNotMatch(result.error, /「」/);
-    assert.match(result.error, /不要重试/);
+    assert.doesNotMatch(zh(result.reason), /「」/);
+    assert.match(zh(result.reason), /不要重试/);
   });
 
   test("队列上限 8：第 9 个不等，直接拒绝", async () => {
@@ -283,8 +288,8 @@ describe("桌面键：有界等待", () => {
     const ninth = await lease.acquire(DESKTOP, "W9", "第九个");
     assert.equal(ninth.ok, false);
     if (!ninth.ok) {
-      assert.match(ninth.error, /上限（8 个）/);
-      assert.match(ninth.error, /不要重试/);
+      assert.match(zh(ninth.reason), /上限（8 个）/);
+      assert.match(zh(ninth.reason), /不要重试/);
     }
     // 被拒绝的那个没有占队列（第 9 个不在队列里，队列深度不变）
     assert.equal(lease.queueDepth(DESKTOP), COMPUTER_USE_LEASE.queueLimit);
@@ -378,9 +383,9 @@ describe("租约：revoke（沙箱被停 / 进 error）——所有键一起清"
     assert.equal(rb.ok, false);
     assert.equal(rc.ok, false);
     if (!rb.ok) {
-      assert.match(rb.error, /沙箱已经关闭/);
-      assert.match(rb.error, /用户停掉了沙箱/);
-      assert.match(rb.error, /不要重试/);
+      assert.match(zh(rb.reason), /沙箱已经关闭/);
+      assert.match(zh(rb.reason), /用户停掉了沙箱/);
+      assert.match(zh(rb.reason), /不要重试/);
     }
     assert.equal(lease.owner(DESKTOP), null);
     assert.equal(lease.owner(browserKey("A")), null); // 浏览器也在沙箱里
@@ -471,7 +476,7 @@ describe("租约：审计（waitedMs / heldMs / queueDepth / stats）", () => {
 
 describe("租约：接线层 runWithLease", () => {
   /** 假的下发回执：与 ComputerUseToolOutcome 同形，用来验「拿到才下发、没拿到一次也不下发」 */
-  type RunOutcome = { ok: true; text: string } | { ok: false; error: string };
+  type RunOutcome = { ok: true; text: string } | { ok: false; reason: ComputerUseFailure };
 
   test("拿不到租约时**不调用**下发（调用次数 0），错误原样交给模型", async () => {
     const { lease } = setup();
@@ -487,14 +492,14 @@ describe("租约：接线层 runWithLease", () => {
         calls += 1;
         return { ok: true, text: "不该走到这里" };
       },
-      rejected: (error) => ({ ok: false, error }),
+      rejected: (reason) => ({ ok: false, reason }),
     });
     assert.equal(lease.queueDepth(DESKTOP), 1);
     lease.revoke("用例收尾");
     const outcome = await pending;
     assert.equal(calls, 0);
     assert.equal(outcome.ok, false);
-    if (!outcome.ok) assert.match(outcome.error, /沙箱已经关闭/);
+    if (!outcome.ok) assert.match(zh(outcome.reason), /沙箱已经关闭/);
     assert.equal(lease.queueDepth(DESKTOP), 0);
   });
 
@@ -510,7 +515,7 @@ describe("租约：接线层 runWithLease", () => {
         calls += 1;
         return { ok: true, text: "点完了" };
       },
-      rejected: (error) => ({ ok: false, error }),
+      rejected: (reason) => ({ ok: false, reason }),
     });
     assert.equal(calls, 1);
     assert.deepEqual(outcome, { ok: true, text: "点完了" });
@@ -529,7 +534,7 @@ describe("租约：接线层 runWithLease", () => {
           clock.advance(50_000);
           throw new Error("文件协议炸了");
         },
-        rejected: (error) => ({ ok: false, error }),
+        rejected: (reason) => ({ ok: false, reason }),
       }),
       /文件协议炸了/,
     );
@@ -553,13 +558,13 @@ describe("租约：接线层 runWithLease", () => {
         calls += 1;
         return { ok: true, text: "" };
       },
-      rejected: (error) => ({ ok: false, error }),
+      rejected: (reason) => ({ ok: false, reason }),
     });
     clock.advance(COMPUTER_USE_LEASE.waitMs);
     const outcome = await pending;
     assert.equal(calls, 0);
     assert.equal(outcome.ok, false);
-    if (!outcome.ok) assert.match(outcome.error, /整理发票/);
+    if (!outcome.ok) assert.match(zh(outcome.reason), /整理发票/);
   });
 });
 
@@ -606,40 +611,31 @@ describe("桌面归属（设置页「正在被谁使用」）", () => {
 
 // ── 双语：租约拒绝文案（回执原文，2026-11-28）─────────────────────────────
 
-describe("租约拒绝文案：双语", () => {
-  test("英文界面下等超时的那句是英文，且无 CJK", async () => {
-    setComputerUseUiLanguage("en");
-    try {
-      const { lease, clock } = setup();
-      await lease.acquire(DESKTOP, "A", "Invoices");
-      const waiting = lease.acquire(DESKTOP, "B", "Task B");
-      clock.advance(COMPUTER_USE_LEASE.waitMs);
-      const result = await waiting;
-      assert.equal(result.ok, false);
-      if (result.ok) return;
-      assert.doesNotMatch(result.error, /[一-鿿]/);
-      assert.match(result.error, /Invoices/);
-      assert.match(result.error, /Do not retry/);
-    } finally {
-      setComputerUseUiLanguage("zh");
-    }
+describe("租约拒绝文案：双语（formatter 按显式语言渲染）", () => {
+  test("英文下等超时的那句是英文，且无 CJK", async () => {
+    const { lease, clock } = setup();
+    await lease.acquire(DESKTOP, "A", "Invoices");
+    const waiting = lease.acquire(DESKTOP, "B", "Task B");
+    clock.advance(COMPUTER_USE_LEASE.waitMs);
+    const result = await waiting;
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    const text = en(result.reason);
+    assert.doesNotMatch(text, /[一-鿿]/);
+    assert.match(text, /Invoices/);
+    assert.match(text, /Do not retry/);
   });
 
   test("队列满 / 硬上限 / 撤销也分语言（同一份表，不是各写一份）", async () => {
-    setComputerUseUiLanguage("en");
-    try {
-      const { lease } = setup();
-      await lease.acquire(DESKTOP, "A", "Invoices");
-      for (let i = 0; i < COMPUTER_USE_LEASE.queueLimit; i += 1) {
-        void lease.acquire(DESKTOP, `Q${i}`, `queued ${i}`);
-      }
-      const full = await lease.acquire(DESKTOP, "Z", "late");
-      assert.equal(full.ok, false);
-      if (full.ok) return;
-      assert.doesNotMatch(full.error, /[一-鿿]/);
-      assert.match(full.error, /queue waiting for it has reached its limit/);
-    } finally {
-      setComputerUseUiLanguage("zh");
+    const { lease } = setup();
+    await lease.acquire(DESKTOP, "A", "Invoices");
+    for (let i = 0; i < COMPUTER_USE_LEASE.queueLimit; i += 1) {
+      void lease.acquire(DESKTOP, `Q${i}`, `queued ${i}`);
     }
+    const full = await lease.acquire(DESKTOP, "Z", "late");
+    assert.equal(full.ok, false);
+    if (full.ok) return;
+    assert.doesNotMatch(en(full.reason), /[一-鿿]/);
+    assert.match(en(full.reason), /queue waiting for it has reached its limit/);
   });
 });

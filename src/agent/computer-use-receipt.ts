@@ -25,6 +25,7 @@ import type {
   ComputerUseFailure,
 } from "../shared/computer-use.ts";
 import {
+  COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
   captureNote,
   computerUseShotMaskNote,
@@ -47,7 +48,7 @@ export function computerUseReceiptText(
   const ui = computerUseUiTexts(uiLanguage);
   const closure = computerUseClosureTexts(uiLanguage);
   const receipt = outcome.receipt;
-  let text = receipt === undefined ? (outcome.text ?? "") : renderReceipt(receipt, ui, uiLanguage);
+  let text = receipt === undefined ? "" : renderReceipt(receipt, ui, uiLanguage);
   // 收口的三件事实（迁移前由主进程追加在正文后面，现在统一在 agent 层拼）
   // verify 动作的正文已经由 receipt 渲染过一遍：别把同一句核对结论叠两次
   if (outcome.verification !== undefined && receipt?.code !== "verify") {
@@ -95,19 +96,25 @@ function failureBody(
   const reason = outcome.reason;
   // 密码框拒绝优先认机器码：不依赖中英文案词根（桥 / 旧回执都可能给不同说法）
   if (outcome.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) return ui.passwordFieldRefused;
+  if (outcome.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
+    return ui.dialogPendingBlocked(outcome.dialog?.type ?? "dialog");
+  }
   let text: string;
-  if (reason === undefined) {
-    text = guestErrorText(outcome.error ?? "", language);
-  } else if (reason.code === "guest-error") {
+  if (reason.code === "guest-error") {
     const raw = reason.detail ?? "";
     // 密码框 / pending dialog 是**已带下一步**的结构化拒绝：不能再叠「退回像素工具」。
     const structured = outcome.errorCode !== undefined;
     text =
-      options.toolName?.startsWith("sandbox") === true && !structured
-        ? browserFailureText(raw, ui, language)
-        : guestErrorText(raw, language);
+      raw === ""
+        ? ui.bridgeNoReason
+        : options.toolName?.startsWith("sandbox") === true && !structured
+          ? browserFailureText(raw, ui, language)
+          : guestErrorText(raw, language);
   } else {
     text = reasonText(reason, ui, language);
+    if (options.toolName?.startsWith("sandbox") === true && reason.code.startsWith("browser-")) {
+      text = browserFallback(text, ui);
+    }
   }
   if (options.network !== undefined) text = networkFailureError(text, options.network, language);
   const candidates =
@@ -125,11 +132,15 @@ function failureBody(
   return `${text}${candidates}`;
 }
 
+/** 给失败句追加「退回像素工具」提示（已有完整指引时不重复叠） */
+function browserFallback(message: string, ui: ComputerUseUiTexts): string {
+  if (message.includes("computer_screenshot") || message.includes("computer_click")) return message;
+  return /[.。！？!?]$/.test(message) ? `${message} ${ui.cdpFallbackHint}` : `${message}. ${ui.cdpFallbackHint}`;
+}
+
 /** 桥 / CDP 失败 + 「退回像素工具」提示（browserFailure 的逐字行为） */
 function browserFailureText(message: string, ui: ComputerUseUiTexts, language: ComputerUseUiLanguage): string {
-  const raw = guestErrorText(message, language);
-  if (raw.includes("computer_screenshot") || raw.includes("computer_click")) return raw;
-  return /[.。！？!?]$/.test(raw) ? `${raw} ${ui.cdpFallbackHint}` : `${raw}. ${ui.cdpFallbackHint}`;
+  return browserFallback(guestErrorText(message, language), ui);
 }
 
 /** 原因码 → 一句话。认不出的码交给阶段 1 的共享失败文案表（启动 / 探测 / 隔离那一套）。 */
@@ -169,7 +180,7 @@ function reasonText(reason: ComputerUseFailure, ui: ComputerUseUiTexts, language
     case "lease-timeout":
       return ui.leaseTimeout(params?.owner ?? "");
     case "lease-revoked":
-      return ui.leaseRevoked(params?.reason ?? "");
+      return ui.leaseRevoked(leaseReasonText(params, ui));
     case "internal-error":
       return reason.detail === undefined ? ui.unknownError : guestErrorText(reason.detail, language);
     case "pdf-missing":
@@ -191,6 +202,31 @@ function reasonText(reason: ComputerUseFailure, ui: ComputerUseUiTexts, language
       return hasCjk(reason.detail) ? guestErrorText(reason.detail, language) : reason.detail;
     default:
       return computerUseFailureText(reason, ui);
+  }
+}
+
+/** 租约撤销原因码 → 当前语言短语；未知字符串按自由文本原样带上 */
+function leaseReasonText(params: NonNullable<ComputerUseFailure["params"]> | undefined, ui: ComputerUseUiTexts): string {
+  const code = params?.reasonCode;
+  switch (code) {
+    case "session-stopped":
+      return ui.leaseReasonSessionStopped;
+    case "sandbox-stopped":
+      return ui.leaseReasonSandboxStopped;
+    case "sandbox-error":
+      return ui.leaseReasonSandboxError;
+    case "isolation-stopped":
+      return ui.leaseReasonIsolationStopped;
+    case "isolation-error":
+      return ui.leaseReasonIsolationError;
+    case "agent-exited":
+      return ui.leaseReasonAgentExited;
+    case "app-exiting":
+      return ui.leaseReasonAppExiting;
+    case undefined:
+      return params?.reason ?? "";
+    default:
+      return code;
   }
 }
 
@@ -400,7 +436,15 @@ function renderReceipt(receipt: ComputerUseReceipt, ui: ComputerUseUiTexts, lang
     }
     case "wait": {
       const p = receipt.params ?? {};
-      const waited = str(p["waited"]);
+      const waitedRaw = p["waitedMs"];
+      const waited =
+        typeof waitedRaw === "number"
+          ? `${Math.max(0, Math.round(waitedRaw))} ms`
+          : str(p["waited"]) !== ""
+            ? str(p["waited"])
+            : language === "zh"
+              ? "一会儿"
+              : "a while";
       const selector = str(p["selector"]);
       if (selector === "") return ui.rcptWaitSettled(waited);
       return p["appeared"] === true ? ui.rcptWaitAppeared(selector, waited) : ui.rcptWaitMissing(selector, waited);

@@ -80,7 +80,7 @@ function fakeController(
       publish("starting");
       if (options.failStart === true) {
         publish("error");
-        return { ok: false, code: "start-failed", detail: "假的启动失败", error: "假的启动失败" };
+        return { ok: false, code: "start-failed", detail: "假的启动失败" };
       }
       publish("running");
       return { ok: true };
@@ -264,7 +264,7 @@ describe("运行时门面", () => {
 
   it("停不掉旧后端就不启动新的（两个隔离同时活着比启动失败更难解释）", async () => {
     const wsb = fakeController("wsb", "running");
-    wsb.controller.stop = async () => ({ ok: false, code: "start-failed", detail: "VM 还留着", error: "VM 还留着" });
+    wsb.controller.stop = async () => ({ ok: false, code: "start-failed", detail: "VM 还留着" });
     const iso = fakeController("iso");
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -274,7 +274,9 @@ describe("运行时门面", () => {
     });
     const started = await runtime.start();
     assert.equal(started.ok, false);
-    assert.match(started.ok === false ? started.error : "", /VM 还留着/);
+    assert.equal(started.ok === false ? started.code : "", "backend-switch-stop-failed");
+    assert.equal(started.ok === false ? started.params?.backend : undefined, "wsb");
+    assert.equal(started.ok === false ? started.params?.causeDetail : undefined, "VM 还留着");
     assert.deepEqual(iso.calls, []);
   });
 
@@ -349,7 +351,7 @@ describe("运行时门面", () => {
     const iso = fakeController("iso");
     iso.controller.start = async () => {
       iso.setState("error");
-      return { ok: false, code: "start-failed", detail: "假的启动失败", error: "假的启动失败" };
+      return { ok: false, code: "start-failed", detail: "假的启动失败" };
     };
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -434,7 +436,11 @@ describe("运行时门面", () => {
       });
       const uia = await runtime.uiaList({ title: "记事本" });
       assert.equal(uia.ok, false, state);
-      const message = uia.ok === false ? uia.error : "";
+      if (uia.ok) return;
+      assert.deepEqual(uia.reason, {
+        code: state === "starting" ? "sandbox-starting" : "sandbox-error-state",
+      });
+      const message = computerUseFailureText(uia.reason, computerUseUiTexts("zh"));
       // 第一句就是原因：没有在启动 / 出错，而不是「没找到标题包含…的窗口」
       assert.match(message, state === "starting" ? /还在启动/ : /错误状态/, state);
       assert.doesNotMatch(message, /没找到标题包含/, state);
@@ -530,9 +536,8 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       assert.equal(started.code, "qemu-vm-files-missing");
       assert.equal(started.detail, undefined, "detail 不能是 cuTexts 整句");
       assert.deepEqual(started.params?.missing, [paths.qemu, paths.disk, paths.kernel, paths.initrd]);
-      // G auto-start 仍拿到原人话（不回归成只说「启动失败」）
-      assert.match(started.error, /L3 镜像或 QEMU 不全/);
-      assert.ok(started.error.includes("desktop.qcow2"));
+      // 只回结构化事实：不再带本地化整句 error 字段
+      assert.equal("error" in started, false);
       const status = qemu.status();
       assert.equal(status.state, "error");
       if (status.state === "error") {
@@ -633,11 +638,16 @@ describe("provider 面（P3 的空位与能力声明）", () => {
     });
     const started = await runtime.start();
     assert.equal(started.ok, false);
-    const error = started.ok === false ? started.error : "";
-    // 拒绝要能照着做：说清这是开发者后端、镜像自备、以及怎么打开
+    assert.equal(started.ok === false ? started.code : "", "dev-backend-refusal");
+    assert.equal(started.ok === false && "error" in started, false);
+    // 拒绝要能照着做：说清这是开发者后端、镜像自备、以及怎么打开（zh/en 都从文案表渲染）
+    const zh = computerUseFailureText(started.ok === false ? started : { code: "unknown" }, computerUseUiTexts("zh"));
     for (const needle of ["开发者后端", "自备", "镜像", "ORBITA_CU_DEV_BACKENDS"]) {
-      assert.ok(error.includes(needle), `拒绝文案缺「${needle}」：${error}`);
+      assert.ok(zh.includes(needle), `拒绝文案缺「${needle}」：${zh}`);
     }
+    const en = computerUseFailureText(started.ok === false ? started : { code: "unknown" }, computerUseUiTexts("en"));
+    assert.match(en, /developer backend/i);
+    assert.doesNotMatch(en, /[一-鿿]/);
     // 被拒的档位不该先把正在跑的后端拆掉，也不该真去起 qemu
     assert.deepEqual(wsb.calls, []);
     assert.deepEqual(qemuCalls, []);

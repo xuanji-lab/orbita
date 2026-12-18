@@ -457,7 +457,7 @@ describe("answerComputerUse —— 电脑使用回执的完整透传（P0-2A）"
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const ctx = await freshHost();
     // 没开机时静默（与 readTask 同一条纪律：不为一条回执拉起 runtime）
-    ctx.host.answerComputerUse("r0", { ok: false, error: "gone" });
+    ctx.host.answerComputerUse("r0", { ok: false, reason: { code: "internal-error", detail: "gone" } });
     assert.equal(ctx.forks(), 0);
 
     const pending = firstSubmit(ctx.host, "s1");
@@ -488,24 +488,24 @@ describe("answerComputerUse —— 电脑使用回执的完整透传（P0-2A）"
       lease: null,
       probeReady: true,
     };
-    ctx.host.answerComputerUse("r1", { ok: true, text: "", facts });
+    ctx.host.answerComputerUse("r1", { ok: true, facts });
     ctx.host.answerComputerUse("r2", {
       ok: true,
-      text: "done",
+      receipt: { code: "handoff", params: { decision: "done", seconds: 1, source: "answered" } },
       handoff: { decision: "done", source: "answered" },
       traceId: "t-1",
       delivery: "confirmed",
       evidence: { kind: "window", detail: "Edge" },
     });
-    ctx.host.answerComputerUse("r3", { ok: false, error: "boom", failureKind: "timeout", nextRung: "observe" });
+    ctx.host.answerComputerUse("r3", { ok: false, reason: { code: "guest-timeout", detail: "boom" }, failureKind: "timeout", nextRung: "observe" });
 
     const posted = ctx.child().posted.slice(-3);
-    assert.deepEqual(posted[0], { type: "computerUseResult", requestId: "r1", ok: true, text: "", facts });
+    assert.deepEqual(posted[0], { type: "computerUseResult", requestId: "r1", ok: true, facts });
     assert.deepEqual(posted[1], {
       type: "computerUseResult",
       requestId: "r2",
       ok: true,
-      text: "done",
+      receipt: { code: "handoff", params: { decision: "done", seconds: 1, source: "answered" } },
       handoff: { decision: "done", source: "answered" },
       traceId: "t-1",
       delivery: "confirmed",
@@ -515,7 +515,7 @@ describe("answerComputerUse —— 电脑使用回执的完整透传（P0-2A）"
       type: "computerUseResult",
       requestId: "r3",
       ok: false,
-      error: "boom",
+      reason: { code: "guest-timeout", detail: "boom" },
       failureKind: "timeout",
       nextRung: "observe",
     });

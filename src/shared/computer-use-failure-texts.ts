@@ -106,6 +106,14 @@ function baseFailureText(failure: ComputerUseFailure, texts: ComputerUseUiTexts)
       return texts.isolationReleaseFailed(detail ?? "");
     case "isolation-residue":
       return texts.isolationResidue(detail ?? "");
+    case "isolation-bridge-exe-missing":
+      return texts.isolationBridgeExeMissing(detail ?? "");
+    case "isolation-workspace-write-failed":
+      return texts.isolationWorkspaceWriteFailed(params?.path ?? "", detail ?? "");
+    case "isolation-no-workspace":
+      return texts.isolationNoWorkspace;
+    case "mxc-provision-incomplete":
+      return texts.mxcProvisionIncomplete;
     case "qemu-starting":
       return texts.qemuStarting;
     case "qemu-stop-failed":
@@ -126,6 +134,146 @@ function baseFailureText(failure: ComputerUseFailure, texts: ComputerUseUiTexts)
       return texts.sandboxStoppingHint;
     case "sandbox-error-state":
       return texts.sandboxErrorStateHint;
+    case "guest-timeout": {
+      const command = params?.action ?? "";
+      const timeoutMs = params?.timeoutMs ?? 0;
+      const budget = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
+      return command.startsWith("cdp-")
+        ? texts.guestBrowserTimeout(command, budget)
+        : texts.guestDesktopTimeout(command, budget);
+    }
+    case "guest-protocol-error": {
+      const variant = params?.variant ?? "";
+      const command = params?.action ?? "";
+      const detail = failure.detail ?? "";
+      switch (variant) {
+        case "window-shot-shape":
+          return texts.bridgeWindowShotShape;
+        case "window-list-shape":
+          return texts.bridgeWindowListShape;
+        case "uia-list-hwnd":
+          return texts.bridgeUiaListHwnd;
+        case "uia-list-items":
+          return texts.bridgeUiaListItems;
+        case "uia-list-generation":
+          return texts.bridgeUiaListGeneration;
+        case "uia-act-hwnd":
+          return texts.bridgeUiaActHwnd;
+        case "uia-act-action":
+          return texts.bridgeUiaActAction;
+        case "uia-act-pattern":
+          return texts.bridgeUiaActPattern;
+        case "ping-shape":
+          return texts.bridgePingShape;
+        case "shot-shape":
+          return texts.bridgeShotShape;
+        case "jpeg-missing":
+          return texts.bridgeJpegMissing(command);
+        case "jpeg-field-missing":
+          return texts.bridgeJpegFieldMissing(command);
+        case "jpeg-name-invalid":
+          return texts.bridgeJpegNameInvalid(detail);
+        case "jpeg-file-missing":
+          return texts.bridgeJpegFileMissing;
+        default:
+          return detail;
+      }
+    }
+    case "guest-transport-error":
+      return texts.tcpChannelBroke(params?.action ?? "", detail ?? "");
+    case "isolation-no-pointer":
+      return texts.isolationNoPointer;
+    case "clipboard-disabled":
+      return texts.clipboardDisabled;
+    case "sandbox-files-unsupported":
+      return texts.sandboxFilesUnsupported;
+    case "browser-too-many":
+      return texts.tooManyBrowsers(params?.max ?? 0);
+    case "browser-no-page":
+      return texts.browserNoPage;
+    case "browser-upload-not-found":
+      return texts.browserUploadNotFound(params?.path ?? "");
+    case "browser-upload-not-file":
+      return texts.browserUploadNotFile(params?.path ?? "");
+    case "browser-upload-empty":
+      return texts.browserUploadEmpty(params?.path ?? "");
+    case "browser-upload-bad-name":
+      return texts.browserUploadBadName(params?.path ?? "");
+    case "browser-upload-outside":
+      return texts.browserUploadOutside(params?.path ?? "");
+    case "browser-upload-forbidden":
+      return texts.browserUploadForbidden(params?.path ?? "");
+    case "browser-shot-shape":
+      return texts.browserShotShape;
+    case "qemu-unsupported":
+      if (params?.capability === "windowShot") return texts.qemuRefuseWindowShot;
+      if (params?.capability === "cdp") return texts.qemuRefuseCdp;
+      return texts.qemuRefuseUia;
+    case "qemu-bad-arguments":
+      if (params?.command === "type") return texts.qemuTypeEmpty;
+      if (params?.command === "key") return texts.qemuKeyEmpty;
+      if (params?.command === "scroll") return texts.qemuScrollMissing;
+      return texts.qemuClickMissing;
+    case "qemu-unknown-command":
+      return texts.qemuUnknownCommand(params?.command ?? "", (params?.supported ?? []).join(" / "));
+    case "qemu-list-failed":
+      return texts.qemuListFailed;
+    case "qemu-window-list-shape":
+      return texts.qemuWindowListShape;
+    case "qemu-guest-unreachable":
+      return texts.qemuGuestUnreachable(params?.port ?? 0, detail ?? "");
+    case "qemu-guest-timeout":
+      return texts.qemuGuestTimeout(params?.timeoutMs ?? 0, params?.port ?? 0);
+    case "qemu-guest-http":
+      return texts.qemuGuestHttp(params?.status ?? 0, params?.port ?? 0);
+    case "qemu-guest-not-json":
+      return texts.qemuGuestNotJson(params?.snippet ?? "");
+    case "qemu-guest-not-object":
+      return texts.qemuGuestNotObject;
+    case "qemu-guest-refused":
+      return detail === undefined || detail === "" ? texts.qemuGuestRefusedNoReason : detail;
+    case "qemu-shot-http":
+      return texts.qemuShotHttp(params?.status ?? 0);
+    case "qemu-no-shot":
+      return texts.qemuNoShot(detail ?? "");
+    case "qemu-shot-bad-png":
+      return texts.qemuShotBadPng;
+    case "qemu-wait-cancelled":
+      return texts.qemuWaitCancelled;
+    case "qemu-wait-timeout": {
+      const last =
+        params?.causeCode === undefined
+          ? texts.qemuWaitNotTried
+          : computerUseFailureText(
+              {
+                code: params.causeCode,
+                ...(params.causeDetail === undefined ? {} : { detail: params.causeDetail }),
+              },
+              texts,
+            );
+      return texts.qemuWaitTimeout(params?.seconds ?? 0, last);
+    }
+    case "qemu-desktop-wrong-size":
+      return texts.qemuDesktopWrongSize;
+    case "qemu-desktop-not-up":
+      return texts.qemuDesktopNotUp;
+    case "qemu-pointer-failed":
+      switch (params?.variant) {
+        case "closed":
+          return texts.rfbClosed;
+        case "unreachable":
+          return texts.rfbUnreachable(params?.port ?? 0);
+        case "not-rfb":
+          return texts.rfbNotRfb(detail ?? "");
+        case "refused":
+          return texts.rfbRefused;
+        case "auth-types":
+          return texts.rfbAuthTypes(detail ?? "");
+        case "none-rejected":
+          return texts.rfbNoneRejected;
+        default:
+          return detail ?? texts.unknownError;
+      }
     case "region-unsupported":
       return texts.screenshotRegionUnsupported;
     case "screenshot-failed":

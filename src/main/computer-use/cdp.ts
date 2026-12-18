@@ -19,6 +19,7 @@
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, win32 } from "node:path";
 import {
+  COMPUTER_USE_BROWSER_IDLE_MS,
   COMPUTER_USE_BROWSER_MAX,
   COMPUTER_USE_BROWSER_PROFILE_ROOT,
   COMPUTER_USE_DEFAULT_BROWSER,
@@ -27,7 +28,6 @@ import {
   COMPUTER_USE_SHOT_MAX_WIDTH,
   COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
   COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
-  computerUseBrowserErrors,
   computerUseGuestCommands,
   computerUseMaskLabel,
   computerUseShotMask,
@@ -42,13 +42,13 @@ import {
   type SandboxElement,
 } from "../../shared/computer-use.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
-import { GuestCommandRejected } from "./bridge-client.ts";
+import { GuestCommandRejected, failureFromBridgeError } from "./bridge-client.ts";
+import { ControllerFailureError } from "./provider.ts";
 import {
   applyDownloadQuarantine,
   type DownloadQuarantineReason,
 } from "./download-quarantine.ts";
 import { isInside, realpathInside } from "../path-boundary.ts";
-import { cuTexts } from "./ui-language.ts";
 
 /**
  * 这一层真正要的那两个能力。**收窄成接口而不是直接吃 SandboxController**：
@@ -125,15 +125,55 @@ const FORBIDDEN_UPLOAD_EXTENSIONS = new Set([".pem", ".key", ".pfx", ".p12"]);
 /** `.env` / `.env.local` / `.env.*`：环境变量文件里是 API key 那一类东西 */
 const isEnvFile = (name: string): boolean => name === ".env" || name.startsWith(".env.");
 
-function isNotRunning(cause: unknown): boolean {
-  const message = cause instanceof Error ? cause.message : String(cause);
+function isNotRunningMessage(message: string): boolean {
   return NOT_RUNNING_MARKERS.some((marker) => message.includes(marker));
+}
+
+function isNotRunning(cause: unknown): boolean {
+  if (cause instanceof ControllerFailureError) {
+    const code = cause.failure.code;
+    if (
+      code === "sandbox-not-running" ||
+      code === "sandbox-starting" ||
+      code === "sandbox-stopping" ||
+      code === "sandbox-error-state"
+    ) {
+      return true;
+    }
+  }
+  if (cause instanceof GuestCommandRejected && cause.detail !== undefined && isNotRunningMessage(cause.detail)) {
+    return true;
+  }
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return isNotRunningMessage(message);
 }
 
 /** 取消回执（桥端用户撤销那一轮）：不是页面错误，不该被当成「重新 navigate 就能恢复」。 */
 function isCancelledError(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.includes("撤销了这一轮") || message.includes("cancelled");
+}
+
+/** 把 guestCommandReply 的结构化失败转成可抛出的错误（guest-error 保留 raw detail/机器码） */
+function throwReplyFailure(reply: Extract<GuestCommandReply, { ok: false }>): never {
+  if (reply.reason.code === "guest-error") {
+    throw new GuestCommandRejected(
+      reply.reason.detail,
+      reply.delivery,
+      reply.errorCode,
+      reply.recoverable,
+      reply.dialog,
+    );
+  }
+  throw new ControllerFailureError(reply.reason);
+}
+
+/** 把 guestShot 的结构化失败转成可抛出的错误 */
+function throwShotFailure(reply: Extract<GuestShotReply, { ok: false }>): never {
+  if (reply.reason.code === "guest-error") {
+    throw new GuestCommandRejected(reply.reason.detail, "refused");
+  }
+  throw new ControllerFailureError(reply.reason);
 }
 
 /**
@@ -287,7 +327,7 @@ export class CdpSession {
     if (this.started.has(session)) return;
     if (this.started.size >= COMPUTER_USE_BROWSER_MAX) await this.pruneAgainstBridge();
     const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
-    if (!status.ok) throw new Error(status.error);
+    if (!status.ok) throwReplyFailure(status);
     if (status.resp.running === true) {
       this.started.add(session);
       return;
@@ -296,7 +336,7 @@ export class CdpSession {
     // browser 字段必须进 cdp-start：这条命令在 worker 子进程里执行，参数不过去就等于没改设置
     const fields: ComputerUseCdpStartFields = { session, browser: await this.browserForGuest() };
     const start = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStart, fields);
-    if (!start.ok) throw new Error(start.error);
+    if (!start.ok) throwReplyFailure(start);
     this.rememberBrowser(session, start.resp);
     this.started.add(session);
   }
@@ -308,7 +348,7 @@ export class CdpSession {
    */
   private async pruneAgainstBridge(): Promise<void> {
     const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, {});
-    if (!status.ok) throw new Error(status.error);
+    if (!status.ok) throwReplyFailure(status);
     const live = new Set<string>();
     const sessions = status.resp["sessions"];
     if (Array.isArray(sessions)) {
@@ -321,16 +361,22 @@ export class CdpSession {
     }
     for (const key of [...this.started]) if (!live.has(key)) this.started.delete(key);
     if (live.size >= COMPUTER_USE_BROWSER_MAX) {
-      throw new Error(cuTexts().tooManyBrowsers(COMPUTER_USE_BROWSER_MAX));
+      throw new ControllerFailureError({
+        code: "browser-too-many",
+        params: {
+          max: COMPUTER_USE_BROWSER_MAX,
+          idleMinutes: Math.round(COMPUTER_USE_BROWSER_IDLE_MS / 60_000),
+        },
+      });
     }
   }
 
   /** 要求这个会话已经打开过页面：任何非导航命令都先过这一关（不去替模型起一个 about:blank） */
   private async ensureOpen(session: string): Promise<void> {
-    if (this.pageReset.has(session)) throw new Error(cuTexts().browserNoPage);
+    if (this.pageReset.has(session)) throw new ControllerFailureError({ code: "browser-no-page" });
     if (this.started.has(session)) return;
     const status = await this.guest.guestCommandReply(computerUseGuestCommands.cdpStatus, { session });
-    if (!status.ok) throw new Error(status.error);
+    if (!status.ok) throwReplyFailure(status);
     if (status.resp.running === true) {
       this.started.add(session);
       return;
@@ -338,7 +384,7 @@ export class CdpSession {
     // 桥层不重拉：没有在跑的会话浏览器（例如取消 / 空闲回收之后），返回与其他路径完全一致的下一步。
     this.started.delete(session);
     this.pageReset.add(session);
-    throw new Error(cuTexts().browserNoPage);
+    throw new ControllerFailureError({ code: "browser-no-page" });
   }
 
   private async send(
@@ -349,15 +395,7 @@ export class CdpSession {
     // **每条 cdp-* 都带 session**：桥按它选实例，缺省 `default`（向后兼容单浏览器行为）
     const resp = await this.guest.guestCommandReply(command, { ...fields, session });
     // 失败也带上桥的档位 / 错误码：密码框拒绝是 refused，模型不该原样重试。
-    if (!resp.ok) {
-      throw new GuestCommandRejected(
-        resp.error,
-        resp.delivery,
-        resp.errorCode,
-        resp.recoverable,
-        resp.dialog,
-      );
-    }
+    if (!resp.ok) throwReplyFailure(resp);
     return resp.resp;
   }
 
@@ -384,7 +422,7 @@ export class CdpSession {
       // 非导航命令绝不自动重试到空页面（那会返回空正文/失败，模型可能继续发选择器）
       this.started.delete(session);
       this.pageReset.add(session);
-      throw new Error(cuTexts().browserNoPage);
+      throw new ControllerFailureError({ code: "browser-no-page" });
     }
   }
 
@@ -417,7 +455,7 @@ export class CdpSession {
       if (!isNotRunning(cause)) throw cause;
       this.started.delete(session);
       this.pageReset.add(session);
-      if (!allowRetry) throw new Error(cuTexts().browserNoPage);
+      if (!allowRetry) throw new ControllerFailureError({ code: "browser-no-page" });
       // 取消 watcher 的杀线有 200ms 轮询节奏；等它把旧 worker 摘掉，避免重试又打到同一具尸体
       await new Promise<void>((resolve) => setTimeout(resolve, 300));
       return await this.callNav(session, command, fields, false);
@@ -462,7 +500,7 @@ export class CdpSession {
       } catch (cause: unknown) {
         // 停沙箱的过程中桥不响应是常态：只留一条日志（文案里已写明沙箱销毁会兜底）
         console.warn(
-          `[computer-use] ${computerUseBrowserErrors.stopFailed(session, cause instanceof Error ? cause.message : String(cause))}`,
+          `[computer-use] 按会话停浏览器失败（会话 ${session}）：${cause instanceof Error ? cause.message : String(cause)}。沙箱销毁会带走整个进程树，不影响后续操作。`,
         );
       }
     }
@@ -484,12 +522,16 @@ export class CdpSession {
       ...(fullPage ? { fullPage: true } : {}),
     });
     if (!result.ok) {
-      if (isNotRunning(result.error)) {
+      const notRunning =
+        result.reason.code === "guest-error" &&
+        result.reason.detail !== undefined &&
+        isNotRunningMessage(result.reason.detail);
+      if (notRunning || isNotRunning(new ControllerFailureError(result.reason))) {
         this.started.delete(session);
         this.pageReset.add(session);
-        throw new Error(cuTexts().browserNoPage);
+        throw new ControllerFailureError({ code: "browser-no-page" });
       }
-      throw new Error(result.error);
+      throwShotFailure(result);
     }
     return { jpeg: result.jpeg, resp: result.resp };
   }
@@ -511,15 +553,15 @@ export class CdpSession {
     try {
       info = await stat(source);
     } catch {
-      throw new Error(cuTexts().browserUploadNotFound(hostPath));
+      throw new ControllerFailureError({ code: "browser-upload-not-found", params: { path: hostPath } });
     }
-    if (!info.isFile()) throw new Error(cuTexts().browserUploadNotFile(hostPath));
-    if (info.size === 0) throw new Error(cuTexts().browserUploadEmpty(hostPath));
+    if (!info.isFile()) throw new ControllerFailureError({ code: "browser-upload-not-file", params: { path: hostPath } });
+    if (info.size === 0) throw new ControllerFailureError({ code: "browser-upload-empty", params: { path: hostPath } });
 
     // 模型可能给正斜杠路径（"C:/Users/me/a.pdf"）：win32.basename 只认反斜杠，先归一化
     const base = win32.basename(hostPath.replaceAll("/", "\\"));
     const safe = base.replace(/[\\/:*?"<>|]/g, "_");
-    if (safe === "") throw new Error(cuTexts().browserUploadBadName(hostPath));
+    if (safe === "") throw new ControllerFailureError({ code: "browser-upload-bad-name", params: { path: hostPath } });
     const name = `${Date.now()}-${safe}`;
     const dir = join(this.outDir, "upload");
     await mkdir(dir, { recursive: true });
@@ -534,12 +576,12 @@ export class CdpSession {
   private async checkUploadPath(sessionId: string, hostPath: string): Promise<string> {
     const guard = this.uploadGuard;
     if (guard === undefined) return hostPath;
-    if (!isAbsolute(hostPath)) throw new Error(cuTexts().browserUploadOutside(hostPath));
+    if (!isAbsolute(hostPath)) throw new ControllerFailureError({ code: "browser-upload-outside", params: { path: hostPath } });
     const roots = await guard.roots(sessionId).catch(() => [] as string[]);
     const real = await realpathInside(hostPath, roots);
-    if (real === null) throw new Error(cuTexts().browserUploadOutside(hostPath));
+    if (real === null) throw new ControllerFailureError({ code: "browser-upload-outside", params: { path: hostPath } });
     if (await this.isForbiddenUpload(real, guard.denied ?? [])) {
-      throw new Error(cuTexts().browserUploadForbidden(hostPath));
+      throw new ControllerFailureError({ code: "browser-upload-forbidden", params: { path: hostPath } });
     }
     return real;
   }
@@ -786,7 +828,7 @@ async function dispatchSandboxBrowserRequest(
             params: {
               selector: request.selector ?? "",
               appeared: resp["appeared"] === true,
-              waited: waitedMs === undefined ? "a while" : `${waitedMs} ms`,
+              ...(waitedMs === undefined ? {} : { waitedMs }),
             },
           },
         };
@@ -799,7 +841,7 @@ async function dispatchSandboxBrowserRequest(
         const nativeWidth = number(shot.resp["nativeWidth"]);
         const nativeHeight = number(shot.resp["nativeHeight"]);
         if (width === undefined || height === undefined || nativeWidth === undefined || nativeHeight === undefined) {
-          throw new Error(cuTexts().browserShotShape);
+          throw new ControllerFailureError({ code: "browser-shot-shape" });
         }
         const mask = computerUseShotMask(shot.resp);
         return {
@@ -1051,7 +1093,7 @@ async function dispatchSandboxBrowserRequest(
     if (cause instanceof GuestCommandRejected && cause.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
       return {
         ok: false,
-        reason: { code: "guest-error", detail: cause.message },
+        reason: failureFromBridgeError(cause),
         delivery: "refused",
         errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
       };
@@ -1059,18 +1101,20 @@ async function dispatchSandboxBrowserRequest(
     if (cause instanceof GuestCommandRejected && cause.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
       return {
         ok: false,
-        reason: { code: "guest-error", detail: cause.message },
+        reason: failureFromBridgeError(cause),
         errorCode: cause.errorCode,
         ...(cause.recoverable ? { recoverable: true } : {}),
         ...(cause.dialog === undefined ? {} : { dialog: cause.dialog }),
       };
     }
+    if (cause instanceof ControllerFailureError) {
+      return { ok: false, reason: cause.failure };
+    }
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
     const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
-    const message = cause instanceof Error ? cause.message : String(cause);
     return {
       ok: false,
-      reason: { code: "guest-error", detail: message },
+      reason: failureFromBridgeError(cause),
       ...(delivery === undefined ? {} : { delivery }),
       ...(errorCode === undefined ? {} : { errorCode }),
     };
@@ -1155,10 +1199,4 @@ function parseElements(value: unknown): SandboxElement[] {
     });
   }
   return elements;
-}
-
-function formatElement(element: SandboxElement): string {
-  const role = element.role === "" ? "" : ` role=${element.role}`;
-  const label = element.text === "" ? "" : ` "${element.text}"`;
-  return cuTexts().rcptElementLine(element.tag, role, element.editable, element.selector, label, element.x, element.y);
 }

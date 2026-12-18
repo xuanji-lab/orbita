@@ -15,11 +15,13 @@ import {
   deskCommand,
   deskScreenshot,
   deskText,
-  guestUnreachableMessage,
   pngSize,
   waitForDesk,
+  QemuGuestError,
   type GuestDeskChannel,
 } from "./qemu-guest.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 
 const TOKEN = "test-token";
 
@@ -161,16 +163,20 @@ describe("qemu-guest：guest 服务客户端的协议两端", () => {
     assert.equal(Buffer.from(deskText("echo 'a\"b'"), "base64").toString("utf8"), "echo 'a\"b'");
   });
 
-  it("guest 说不行：ok:false 不抛异常，error 是 guest 的原话", async () => {
+  it("guest 说不行：ok:false 不抛异常，raw detail 进 reason.detail", async () => {
     const reply = await deskCommand(channel, { cmd: "reject" }, 5_000);
     assert.equal(reply.ok, false);
-    assert.match(reply.error ?? "", /xdotool 不认这个键/);
+    if (reply.ok) return;
+    assert.equal(reply.reason.code, "qemu-guest-refused");
+    assert.match(reply.reason.detail ?? "", /xdotool 不认这个键/);
   });
 
   it("令牌不符：同样是 ok:false（服务端拒绝，不是异常）", async () => {
     const reply = await deskCommand({ port: channel.port, token: "wrong" }, { cmd: "ping" }, 5_000);
     assert.equal(reply.ok, false);
-    assert.match(reply.error ?? "", /令牌不符/);
+    if (reply.ok) return;
+    assert.equal(reply.reason.code, "qemu-guest-refused");
+    assert.match(reply.reason.detail ?? "", /令牌不符/);
   });
 
   it("截图：回 PNG 原始字节，尺寸从 IHDR 读", async () => {
@@ -187,7 +193,12 @@ describe("qemu-guest：guest 服务客户端的协议两端", () => {
 
   it("截图失败：把 guest 那句原因原样带出来（不是只报「不是图」）", async () => {
     shotMode = "failed";
-    await assert.rejects(deskScreenshot(channel, {}, 5_000), /scrot 没有产出/);
+    await assert.rejects(deskScreenshot(channel, {}, 5_000), (cause: unknown) => {
+      assert.ok(cause instanceof QemuGuestError);
+      assert.equal(cause.failure.code, "qemu-no-shot");
+      assert.match(cause.failure.detail ?? "", /scrot 没有产出/);
+      return true;
+    });
     shotMode = "ok";
   });
 
@@ -198,13 +209,20 @@ describe("qemu-guest：guest 服务客户端的协议两端", () => {
     assert.deepEqual(pngSize(good), { width: 3, height: 2 });
   });
 
-  it("服务没应答：人话里点名端口，并指出去哪看日志", async () => {
+  it("服务没应答：结构化 qemu-guest-unreachable（端口 + detail），渲染后指出去哪看日志", async () => {
     const closed = { port: 1, token: TOKEN };
     const reply = await deskCommand(closed, { cmd: "ping" }, 1_000);
     assert.equal(reply.ok, false);
-    assert.match(reply.error ?? "", /127\.0\.0\.1:1/);
-    assert.match(reply.error ?? "", /logs\//);
-    assert.match(guestUnreachableMessage(closed, new Error("ECONNREFUSED")), /ECONNREFUSED/);
+    if (reply.ok) return;
+    assert.equal(reply.reason.code, "qemu-guest-unreachable");
+    assert.equal(reply.reason.params?.port, 1);
+    assert.ok((reply.reason.detail ?? "").length > 0);
+    const zh = computerUseFailureText(reply.reason, computerUseUiTexts("zh"));
+    assert.match(zh, /127\.0\.0\.1:1/);
+    assert.match(zh, /logs\//);
+    const en = computerUseFailureText(reply.reason, computerUseUiTexts("en"));
+    assert.match(en, /127\.0\.0\.1:1/);
+    assert.doesNotMatch(en, /[一-鿿]/);
   });
 
   it("就绪：桌面还没起来时继续等，起来之后返回屏幕尺寸与版本", async () => {
@@ -218,9 +236,19 @@ describe("qemu-guest：guest 服务客户端的协议两端", () => {
     assert.deepEqual(ready, { width: 1280, height: 800, version: "p3-guestd-1" });
   });
 
-  it("就绪超时：报「桌面还没起来」，而不是一个裸的 timeout", async () => {
+  it("就绪超时：结构化 qemu-wait-timeout（带最后一次原因），而不是裸 timeout", async () => {
     desktopFrom = Number.POSITIVE_INFINITY;
-    await assert.rejects(waitForDesk(channel, { timeoutMs: 300, intervalMs: 50 }), /桌面还没起来/);
+    await assert.rejects(waitForDesk(channel, { timeoutMs: 300, intervalMs: 50 }), (cause: unknown) => {
+      assert.ok(cause instanceof QemuGuestError);
+      assert.equal(cause.failure.code, "qemu-wait-timeout");
+      assert.equal(cause.failure.params?.causeCode, "qemu-desktop-not-up");
+      const zh = computerUseFailureText(cause.failure, computerUseUiTexts("zh"));
+      assert.match(zh, /桌面还没起来/);
+      const en = computerUseFailureText(cause.failure, computerUseUiTexts("en"));
+      assert.match(en, /desktop is not up yet/);
+      assert.doesNotMatch(en, /[一-鿿]/);
+      return true;
+    });
     desktopFrom = 1;
   });
 });

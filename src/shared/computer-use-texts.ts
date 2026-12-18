@@ -24,11 +24,6 @@ import {
   COMPUTER_USE_DEV_BACKENDS_ENV,
   COMPUTER_USE_LEASE,
   COMPUTER_USE_NO_EVIDENCE_HINT,
-  computerUseBrowserErrors,
-  computerUseDevBackendRefusal,
-  computerUseIsolationErrors,
-  computerUseLeaseErrors,
-  computerUseUiaErrors,
 } from "./computer-use.ts";
 import { computerUseReceiptTexts, type ComputerUseReceiptTexts } from "./computer-use-receipt-texts.ts";
 import type { ComputerUseStatusFacts } from "./computer-use-ops.ts";
@@ -244,6 +239,10 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   /** 宿主侧取消位：撤销 / 急停把在飞的 dispatch 结掉时的原因（不要重试） */
   requestCancelled: string;
   isolationNoPointer: string;
+  /** 剪贴板共享在设置里关着：拒绝读 / 写沙箱剪贴板 */
+  clipboardDisabled: string;
+  /** 当前隔离档位没有宿主映射目录：上传/下载/PDF 不支持 */
+  sandboxFilesUnsupported: string;
   deliveryConfirmed: string;
   deliveryPartial: string;
   deliveryUnverifiable: string;
@@ -484,7 +483,10 @@ const ZH: ComputerUseBaseTexts = {
     "*.pem / *.key / *.pfx / *.p12，以及 .ssh 目录）。同目录下的普通文件照常可传。",
   browserShotShape: "cdp-shot 的回执缺尺寸字段（width / height / nativeWidth / nativeHeight）",
   internalWrongLane: (action, lane) => `内部错误：${action} 不该进 ${lane} 这一层。`,
-  tooManyBrowsers: (max) => computerUseBrowserErrors.tooMany(max),
+  tooManyBrowsers: (max) =>
+    `沙箱里同时最多 ${max} 个浏览器，先 cdp-stop 一个再开新的（不用的实例在空闲 ` +
+    `${Math.round(COMPUTER_USE_BROWSER_IDLE_MS / 60_000)} 分钟后会自动回收）。` +
+    "如果你只是要换一个页面，用 sandbox_navigate 打开它即可，不必再起一个实例。",
 
   qemuRefuseUia:
     "这个隔离后端（L3 Linux 桌面 VM）没有 UI Automation 控件树：Linux 侧的等价物是 AT-SPI，" +
@@ -557,16 +559,38 @@ const ZH: ComputerUseBaseTexts = {
   leaseReasonAgentExited: "agent 进程退出",
   leaseReasonAppExiting: "应用退出",
 
-  leaseTimeout: (title) => computerUseLeaseErrors.timeout(title),
-  leaseQueueFull: (title, limit) => computerUseLeaseErrors.queueFull(title, limit),
-  leaseHoldExpired: (minutes) => computerUseLeaseErrors.holdExpired(minutes),
-  leaseRevoked: (reason) => computerUseLeaseErrors.revoked(reason),
-  leaseBusy: (title) => computerUseLeaseErrors.busy(title),
-  uiaFocusRemoved: computerUseUiaErrors.focusRemoved,
+  leaseTimeout: (title) =>
+    `沙箱桌面的操作权现在在另一个会话手里${holderSuffix(title)}，等了 ${COMPUTER_USE_LEASE.waitMs / 1000} 秒没等到。` +
+    "不要重试：这一侧继续调 computer_* / sandbox_* 只会再等一轮。等对方那一轮结束后再试，或者请用户确认现在该由谁来操作沙箱。",
+  leaseQueueFull: (title, queueLimit) =>
+    `沙箱桌面的操作权在另一个会话手里${holderSuffix(title)}，排队等它的会话已经排到上限（${queueLimit} 个）。` +
+    "不要重试：请用户先让其它会话停下来，或者自己确认该由谁来操作沙箱。",
+  leaseHoldExpired: (holdMinutes) =>
+    `这个会话连续占用沙箱桌面已经超过 ${holdMinutes} 分钟，操作权被强制收回，这条命令没有下发。` +
+    "不要重试：告诉用户沙箱刚才被收回，如果还要继续，让用户决定下一次由谁来操作。",
+  leaseRevoked: (reason) =>
+    `沙箱已经关闭（${reason}），操作权全部作废，这条命令没有下发。` +
+    "不要重试：先在「设置 › 电脑使用」里重新启动沙箱，再从头开始。",
+  leaseBusy: (title) =>
+    `这个通道现在归另一个会话${holderSuffix(title)}，本操作不排队，这条命令没有下发。` +
+    "不要重试：等对方那一轮结束后再试。",
+  uiaFocusRemoved:
+    "focus 动作已删除：Element.SetFocus 会移动整块桌面的键盘焦点，与 UIA 车道「不碰桌面」的前提冲突。" +
+    "要移动焦点，用 computer_click 点到目标控件；或者直接用 invoke（通常同时给焦点）/ setValue（不需要焦点）。",
   requestCancelled:
     "这条电脑使用请求已被取消（用户停止 / 急停）：不再等它跑完，也不要把它的结果当生效。" +
     "不要重试：先告诉用户发生了什么，由用户决定要不要继续。",
-  isolationNoPointer: computerUseIsolationErrors.noPointer,
+  isolationNoPointer:
+    "这个隔离档位（多会话隔离 / L2b）没有真实的鼠标键盘：会话是 RDP 形态，" +
+    "SendInput 会返回成功但光标不动——所以像素点击 / 打字 / 按键 / 滚动一律不下发。" +
+    "改用：uia-list + uia-act（Win32 控件与大部分桌面程序）、sandbox_*（浏览器，走 CDP）、" +
+    "或 screenshot + window 看一眼现状。不要重试同一个像素动作。",
+  clipboardDisabled:
+    "剪贴板共享在设置里是关闭的——不会读也不会写沙箱剪贴板。需要传文件请用 sandbox_upload，" +
+    "需要用户复制内容请让用户在沙箱里自己操作。",
+  sandboxFilesUnsupported:
+    "这个隔离档位（多会话隔离）暂不支持文件上传/下载：会话里的映射目录与宿主不同路径。" +
+    "导航、点击、输入、截图与读页面都可用；要传文件请改用内置浏览器，或切回 Windows 沙箱档。",
   deliveryConfirmed: "读回证据对上了，动作已经生效，可以继续下一步。",
   deliveryPartial:
     "只完成了一部分（剩下的输入事件没有送出去）：先截一张图（computer_screenshot）确认现在的状态，" +
@@ -577,7 +601,11 @@ const ZH: ComputerUseBaseTexts = {
     "有读回，但读回的值没变：大概率没生效，换个做法（比如改用 UIA 命中或换坐标），不要原样重试。",
   deliveryRefused: "没有发出去（参数不合法、发送失败或后端明确拒绝）：可以修参数后重试。",
   noEvidenceHint: COMPUTER_USE_NO_EVIDENCE_HINT,
-  devBackendRefusal: computerUseDevBackendRefusal(),
+  devBackendRefusal:
+    "这是开发者后端（Linux 桌面 VM / L3），默认不开放：它要求自备 QEMU 与 Linux 桌面镜像" +
+    "（在仓库里跑 scripts/p3-desktop/build-image.mjs 与 scripts/p3-desktop/build-ramdisk.mjs），" +
+    "而且只有截图、点击与打字——没有 UIA 控件树、没有浏览器调试口、没有宿主文件映射、没有快照。" +
+    `要启用它，请以环境变量 ${COMPUTER_USE_DEV_BACKENDS_ENV}=1 启动本应用，再回来启动。`,
   guestErrorGeneric: "沙箱报了一个错误，细节见应用日志。",
   guestErrorGenericCode: (code) => `沙箱报了一个错误（${code}），细节见应用日志。`,
   passwordFieldRefused:
@@ -964,6 +992,13 @@ const EN: ComputerUseBaseTexts = {
     "SendInput returns success while the pointer never moves. Pixel click / type / key / scroll are therefore " +
     "never sent. Use instead: uia-list + uia-act (Win32 controls and most desktop applications), sandbox_* (the " +
     "browser, over CDP), or screenshot + window to look at the current state. Do not retry the same pixel action.",
+  clipboardDisabled:
+    "Clipboard sharing is turned off in Settings — the sandbox clipboard is neither read nor written. Use " +
+    "sandbox_upload to pass a file, or ask the user to copy things inside the sandbox themselves.",
+  sandboxFilesUnsupported:
+    "This isolation tier (isolated session) does not support file upload / download yet: the mapped folder " +
+    "inside the session has a different path than on the host. Navigation, clicking, typing, screenshots and " +
+    "reading pages all work; use the built-in browser to pass files, or switch back to the Windows Sandbox tier.",
   deliveryConfirmed: "The read-back matched, so the action took effect. You can continue.",
   deliveryPartial:
     "Only part of it went through (the remaining input events were not sent): take a screenshot " +

@@ -36,7 +36,6 @@ import {
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE,
   computerUseAudit,
   GUEST_COMMAND_TIMEOUT_MS,
-  computerUseUiaErrors,
   parseComputerUseExpectation,
   screenshotPointToNative,
   type ComputerUseAudit,
@@ -852,7 +851,7 @@ export function createComputerUseTools(
       // focus 已从动作集里删掉（桥 0.11.0，见 shared/computer-use.ts 里 UIA 动作的说明）：
       // 它动的是桌面级键盘焦点。模型偶尔会凭旧记忆发它，所以这里单独给一句换路提示，
       // 不把它当成「打错字」跟其他未知动作混在一起。
-      if (rawAction === "focus") throw new Error(computerUseUiaErrors.focusRemoved);
+      if (rawAction === "focus") throw new Error(ui.uiaFocusRemoved);
       const extended = new Set([
         "invoke",
         "setValue",

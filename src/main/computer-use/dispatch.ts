@@ -238,7 +238,8 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     if (invalid) {
       const verdict = classifyComputerUseFailure({
         action: request.action,
-        error: result.ok === true ? "" : (result.reason?.detail ?? result.reason?.code ?? result.error ?? ""),
+        error: result.ok === true ? "" : (result.reason.detail ?? result.reason.code),
+        ...(result.ok === true ? {} : { code: result.reason.code }),
         ...(result.ok === true ? {} : { delivery: result.delivery }),
         ...(result.ok === true || result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
         ...(result.ok === true
@@ -342,7 +343,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
               ...(verification.nextRung === undefined ? {} : { nextRung: verification.nextRung }),
             },
           }),
-      ...(outcome.ok === true ? {} : { error: outcome.reason?.detail ?? outcome.reason?.code ?? outcome.error }),
+      ...(outcome.ok === true ? {} : { error: outcome.reason.detail ?? outcome.reason.code }),
       durationMs: Math.max(0, now() - startedAt),
       ...(shotRecord === undefined ? {} : { shot: shotRecord }),
       ...(outcome.safeStop === undefined ? {} : { safeStop: true }),
@@ -442,9 +443,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     // 紧接着被 runWithLease 的 acquire 命中（同一会话幂等续期），不会多占一个位置。
     const preflight = await deps.lease.acquire(key, sessionId, title);
     if (!preflight.ok) {
-      return preflight.reason === undefined
-        ? { ok: false, reason: { code: "lease-busy", detail: preflight.error } }
-        : { ok: false, reason: preflight.reason };
+      return { ok: false, reason: preflight.reason };
     }
     // 排到队头之后再对一次代号与取消标记：cancel 可能在排队期间落下（cancel 会
     // releaseSession，队列会前进），也不能在用户说了停之后又把那条命令真的发出去。
@@ -469,7 +468,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
           ? await deps.runBrowser(sessionId, request)
           : await deps.runPixels(sessionId, request);
       },
-      rejected: (error) => ({ ok: false, reason: { code: "lease-busy", detail: error } }),
+      rejected: (reason) => ({ ok: false, reason }),
     });
     // 执行期间被取消 / 被推进到下一轮：结果一律丢掉。
     // **不能无条件 release**：epoch 对不上也可能只是中间 resume 过、新一轮已拿到同一把租约。

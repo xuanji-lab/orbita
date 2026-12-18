@@ -164,7 +164,6 @@ import { isSystemHandoffLink, isWebLink } from "./browser/address.ts";
 import { BrowserSandbox } from "./browser/sandbox.ts";
 import { windowsSandboxExePath } from "./computer-use/capability.ts";
 import { broadcastComputerUseStatus, registerComputerUseIpc } from "./computer-use/ipc.ts";
-import { cuTexts, setComputerUseUiLanguage } from "./computer-use/ui-language.ts";
 import { createEmergencyStop } from "./computer-use/emergency-stop.ts";
 import { buildCloseSandboxWindowScript } from "./computer-use/close-window-script.ts";
 import { sendGuestCommand } from "./computer-use/bridge-client.ts";
@@ -517,14 +516,10 @@ void app.whenReady().then(async () => {
   // 不再随设置开关拉起 / 停
   registerSettingsIpc(settings, (next) => {
     void keepAwake.sync().catch(() => undefined);
-    // 切了语言，电脑使用那批文案下一条回执就跟上（与 consent 文本同一套「现读」纪律）
-    setComputerUseUiLanguage(effectiveLanguage(next.language));
   });
   registerWindowIpc();
   const initialSettings = await settings.read();
   applyNativeTheme(initialSettings);
-  // 电脑使用的界面文案跟界面语言走（缺省 zh 只在「没接线」时成立，真实运行不落那条）
-  setComputerUseUiLanguage(effectiveLanguage(initialSettings.language));
 
   // agent 跑在独立 utility 进程；主进程只转发事件，不加工（guideline §二）——
   // 唯一的例外是**落盘**，那本来就是主进程的职责，挂在同一条转发路径上是最短的一跳。
@@ -924,10 +919,7 @@ void app.whenReady().then(async () => {
      * 浏览器在沙箱里，沙箱没了它们就不存在了。
      */
     onStatus: (status) =>
-      announceComputerUseStatus(status, {
-        stopped: cuTexts().leaseReasonSandboxStopped,
-        errored: cuTexts().leaseReasonSandboxError,
-      }),
+      announceComputerUseStatus(status, { stopped: "sandbox-stopped", errored: "sandbox-error" }),
   });
   /**
    * 沙箱里的资源归谁：一块桌面归一个会话（理由与状态机见 computer-use/lease.ts），
@@ -1011,8 +1003,8 @@ void app.whenReady().then(async () => {
     // 与 L2 同一条纪律：隔离环境没了，桌面租约一并作废（排队者等的是一个不存在的东西）
     onStatus: (status) =>
       announceComputerUseStatus(status, {
-        stopped: cuTexts().leaseReasonIsolationStopped,
-        errored: cuTexts().leaseReasonIsolationError,
+        stopped: "isolation-stopped",
+        errored: "isolation-error",
       }),
   });
   /**
@@ -1048,10 +1040,7 @@ void app.whenReady().then(async () => {
      * 租约语气沿用「沙箱」（L3 也是一台沙箱 VM）。
      */
     onStatus: (status) =>
-      announceComputerUseStatus(status, {
-        stopped: cuTexts().leaseReasonSandboxStopped,
-        errored: cuTexts().leaseReasonSandboxError,
-      }),
+      announceComputerUseStatus(status, { stopped: "sandbox-stopped", errored: "sandbox-error" }),
     probeIsolation: () => computerUseIsolation.probe(),
     bridgeCheck: computerUseBridgeCheck,
     bridgeIntegrityCheck: async () => {
@@ -1150,10 +1139,8 @@ void app.whenReady().then(async () => {
           request.action === "sandbox-pdf")
       ) {
         return Promise.resolve({
-          ok: false,
-          error:
-            "这个隔离档位（多会话隔离）暂不支持文件上传/下载：会话里的映射目录与宿主不同路径。" +
-            "导航、点击、输入、截图与读页面都可用；要传文件请改用内置浏览器，或切回 Windows 沙箱档。",
+          ok: false as const,
+          reason: { code: "sandbox-files-unsupported" as const },
         });
       }
       return applySandboxBrowserRequest(cdp, sessionId, request);
@@ -1554,7 +1541,7 @@ void app.whenReady().then(async () => {
     if (event.type === "failed" && event.sessionId === null) {
       // agent 进程整个没了：所有租约持有者与等待者都不存在了（工具调用已随进程消失），
       // 留着只会让下一个会话排满 30 秒再报一句「被某个会话占着」
-      computerUseLease.revoke(cuTexts().leaseReasonAgentExited);
+      computerUseLease.revoke("agent-exited");
       // 挂起的授权提问也没人再回答了：按 cancelled 结掉（不写 meta），renderer 收行
       computerUseConsentWaiter.cancelAll();
       computerUseHandoffWaiter.cancelAll();
@@ -2610,7 +2597,7 @@ void app.whenReady().then(async () => {
     void computerUse.dispose();
     // 租约只在内存里（见 lease.ts 头部：落盘会留下没人能放掉的死锁）；退出前把定时器收掉，
     // 不给进程留一个拽着退出 30s 的句柄
-    computerUseLease.revoke(cuTexts().leaseReasonAppExiting);
+    computerUseLease.revoke("app-exiting");
     /*
      * 审计：一行账把「桌面到底挤不挤」留在日志里（v1.5-2 要用真实数据决定后续路线）。
      * 只在真有人用过沙箱时才打——没人用过就没数字可报。

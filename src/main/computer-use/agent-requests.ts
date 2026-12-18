@@ -315,7 +315,7 @@ export async function applyComputerUseRequest(
         const size = request.maxItems === undefined ? {} : { maxItems: request.maxItems };
         const since = request.since === undefined ? {} : { since: request.since };
         const reply = await controller.uiaList({ ...targetOf(request.window), ...size, ...since });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return { ok: true, receipt: { code: "uia-list", uiaList: reply } };
       }
       case "uia-act": {
@@ -354,7 +354,7 @@ export async function applyComputerUseRequest(
           value: request.value,
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return {
           ok: true,
           receipt: reply.found
@@ -383,7 +383,7 @@ export async function applyComputerUseRequest(
           ...(request.value === undefined ? {} : { value: request.value }),
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return {
           ok: true,
           receipt: {
@@ -411,7 +411,7 @@ export async function applyComputerUseRequest(
           ...(request.text === undefined ? {} : { text: request.text }),
           ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
         });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         const delivery =
           reply.delivery === undefined
             ? undefined
@@ -427,7 +427,7 @@ export async function applyComputerUseRequest(
           return { ok: false, reason: { code: "wrong-lane", params: { action: request.action, lane: "uia" } } };
         }
         const reply = await controller.winAct({ ...targetOf(request.window), perform: request.perform });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return { ok: true, receipt: { code: "win-act", winAct: reply } };
       }
       case "dialog": {
@@ -438,7 +438,7 @@ export async function applyComputerUseRequest(
           perform: request.perform,
           ...(request.path === undefined ? {} : { path: request.path }),
         });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return { ok: true, receipt: { code: "dialog", dialogReply: reply } };
       }
       case "clipboard": {
@@ -451,7 +451,7 @@ export async function applyComputerUseRequest(
           ...(request.text === undefined ? {} : { text: request.text }),
           allow,
         });
-        if (!reply.ok) return { ok: false, reason: { code: "guest-error", detail: reply.error } };
+        if (!reply.ok) return { ok: false, reason: reply.reason };
         return { ok: true, receipt: { code: "clipboard", clipboardReply: reply } };
       }
       default:
@@ -563,7 +563,7 @@ function failedReply(
       : gateForBackend(settleComputerUseDelivery(reply.delivery), evidence);
   return {
     ok: false,
-    reason: { code: "guest-error", detail: reply.error },
+    reason: reply.reason,
     ...(delivery === undefined ? {} : { delivery }),
     ...(reply.errorCode === undefined ? {} : { errorCode: reply.errorCode }),
     ...(reply.recoverable ? { recoverable: true } : {}),
@@ -585,7 +585,7 @@ async function windowShot(
     const candidates = typeof target === "string" ? await candidatesOf(controller) : [];
     return {
       ok: false,
-      reason: { code: "guest-error", detail: shot.error },
+      reason: shot.reason,
       ...(candidates.length === 0 ? {} : { candidates }),
     };
   }

@@ -13,7 +13,8 @@ import {
   fetchGuestUiaWm,
   fetchGuestWindowList,
   fetchGuestWindowShot,
-  guestTimeoutMessage,
+  BridgeTransportError,
+  GuestCommandTimeoutError,
   GuestCommandRejected,
   isPlainScreenshotFileName,
   resetGuestCommandSeq,
@@ -186,8 +187,9 @@ describe("bridge-client（文件协议）", () => {
       assert.ok(rejection instanceof GuestCommandRejected);
       assert.equal(rejection.delivery, "refused");
       assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
+      assert.equal(rejection.detail, "这是密码框，已拒绝输入");
       assert.doesNotMatch(rejection.message, /hunter2/);
-      assert.match(rejection.message, /密码框|password field/);
+      assert.equal(rejection.message, rejection.detail, "bridge-client 不再本地化整句（组句在 agent formatter）");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -212,8 +214,8 @@ describe("bridge-client（文件协议）", () => {
       assert.ok(rejection instanceof GuestCommandRejected);
       assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
       assert.equal(rejection.delivery, "refused");
-      assert.doesNotMatch(rejection.message, /request denied/);
-      assert.match(rejection.message, /密码框|password field/);
+      assert.equal(rejection.detail, "request denied");
+      assert.equal(rejection.message, "request denied");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -236,51 +238,45 @@ describe("bridge-client（文件协议）", () => {
     }
   });
 
-  test("errorCode=dialog-pending → 本地化句 + recoverable/dialog 结构透传（中英一致）", async () => {
+  test("errorCode=dialog-pending → raw detail + recoverable/dialog 透传（不本地化）", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
+    const raw = "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它";
     const bridge = startFakeBridge(dir, () => ({
       resp: {
         ok: false,
         errorCode: COMPUTER_USE_DIALOG_PENDING_ERROR_CODE,
         recoverable: true,
         dialog: { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false },
-        error: "当前标签页还有一个未处理的 JS 对话框（alert）：先 cdp-dialog accept / dismiss 处理它",
+        error: raw,
       },
     }));
     try {
-      setComputerUseUiLanguage("en");
-      const rejectionEn = await sendGuestCommand(dir, "cdp-tabs", { op: "switch", index: 0 }).then(
+      const rejection = await sendGuestCommand(dir, "cdp-tabs", { op: "switch", index: 0 }).then(
         () => null,
         (cause: unknown) => cause,
       );
-      assert.ok(rejectionEn instanceof GuestCommandRejected);
-      assert.equal(rejectionEn.errorCode, COMPUTER_USE_DIALOG_PENDING_ERROR_CODE);
-      assert.equal(rejectionEn.recoverable, true);
-      assert.deepEqual(rejectionEn.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
-      assert.match(rejectionEn.message, /sandbox_dialog/);
-      assert.doesNotMatch(rejectionEn.message, /[一-鿿]/);
-
-      setComputerUseUiLanguage("zh");
-      const rejectionZh = await sendGuestCommand(dir, "cdp-tabs", { op: "switch", index: 0 }).then(
-        () => null,
-        (cause: unknown) => cause,
-      );
-      assert.ok(rejectionZh instanceof GuestCommandRejected);
-      assert.match(rejectionZh.message, /当前标签页还有一个未处理的 JS 对话框（alert）/);
-      assert.match(rejectionZh.message, /sandbox_dialog/);
-      assert.equal(rejectionZh.recoverable, true);
-      assert.deepEqual(rejectionZh.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
+      assert.ok(rejection instanceof GuestCommandRejected);
+      assert.equal(rejection.errorCode, COMPUTER_USE_DIALOG_PENDING_ERROR_CODE);
+      assert.equal(rejection.recoverable, true);
+      assert.equal(rejection.detail, raw);
+      assert.equal(rejection.message, raw);
+      assert.deepEqual(rejection.dialog, { type: "alert", message: "ALERT-CANARY-1", handled: false });
     } finally {
-      resetComputerUseUiLanguageForTests();
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  test("桥死了不回 → 超时抛「没有响应」", async () => {
+  test("桥死了不回 → 超时抛 GuestCommandTimeoutError（结构化，不本地化）", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     try {
-      await assert.rejects(fetchGuestScreenshot(dir, 1280, 300), /没有响应/);
+      await assert.rejects(fetchGuestScreenshot(dir, 1280, 300), (cause: unknown) => {
+        assert.ok(cause instanceof GuestCommandTimeoutError);
+        assert.equal(cause.command, "screenshot");
+        assert.equal(cause.timeoutMs, 300);
+        assert.doesNotMatch(cause.message, /[\u4e00-\u9fff]/);
+        return true;
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -350,23 +346,14 @@ describe("bridge-client（文件协议）", () => {
     }
   });
 
-  test("超时文案能照着做：浏览器命令指向 cdp-status / 像素工具，桌面命令指向先截图", () => {
-    // 模型看不见 UI：一句「没有响应」它只能重试同一个动作。两句都要带下一步。
-    const browser = guestTimeoutMessage("cdp-nav", COMPUTER_USE_CDP_TIMEOUT_MS);
-    assert.match(browser, /沙箱里的浏览器没有响应/);
-    assert.match(browser, /cdp-nav 超时 70s/);
-    assert.match(browser, /cdp-status/);
-    assert.match(browser, /computer_screenshot \/ computer_click/);
-
-    const desktop = guestTimeoutMessage("screenshot", GUEST_COMMAND_TIMEOUT_MS);
-    assert.match(desktop, /沙箱里的桌面没有响应/);
-    assert.match(desktop, /screenshot 超时 45s/);
-    assert.match(desktop, /computer_screenshot/);
-
-    // 超时不是「缓存过期」：宿主的 cdp.ts 靠这两个词做自愈重试，超时不该触发它
-    for (const text of [browser, desktop]) {
-      assert.ok(!text.includes("没有在运行") && !text.includes("没有启动"), text);
-    }
+  test("超时错误携带 command / timeoutMs（句子在 agent formatter 渲染）", () => {
+    const browser = new GuestCommandTimeoutError("cdp-nav", COMPUTER_USE_CDP_TIMEOUT_MS);
+    assert.equal(browser.command, "cdp-nav");
+    assert.equal(browser.timeoutMs, COMPUTER_USE_CDP_TIMEOUT_MS);
+    assert.equal(browser.message, "guest command timed out: cdp-nav (70000ms)");
+    const desktop = new GuestCommandTimeoutError("screenshot", GUEST_COMMAND_TIMEOUT_MS);
+    assert.equal(desktop.command, "screenshot");
+    assert.equal(desktop.timeoutMs, GUEST_COMMAND_TIMEOUT_MS);
   });
 
   test("命令序号：单调递增；resetGuestCommandSeq 后从 1 重新数（与桥的快路径对齐）", async () => {
@@ -423,10 +410,9 @@ describe("bridge-client（文件协议）", () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     try {
       await assert.rejects(sendGuestCommand(dir, "click", { x: 1, y: 2 }, 300), (cause: unknown) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        assert.match(message, /没有响应/);
-        assert.match(message, /click 超时 300ms/);
-        assert.match(message, /computer_screenshot/, "要告诉模型下一步做什么");
+        assert.ok(cause instanceof GuestCommandTimeoutError);
+        assert.equal(cause.command, "click");
+        assert.equal(cause.timeoutMs, 300);
         return true;
       });
     } finally {
@@ -474,7 +460,7 @@ describe("截图文件名闸门", () => {
       resp: { ok: true, nativeWidth: 100, nativeHeight: 50, width: 100, height: 50, jpeg: "..\\id_ed25519" },
     }));
     try {
-      await assert.rejects(fetchGuestScreenshot(dir, 1280), /非法的截图文件名/);
+      await assert.rejects(fetchGuestScreenshot(dir, 1280), /jpeg-name-invalid/);
       assert.equal(await readFile(secretPath, "utf8"), secret, "哨兵文件应原封不动");
     } finally {
       bridge.stop();
@@ -489,7 +475,7 @@ describe("截图文件名闸门", () => {
         resp: { ok: true, nativeWidth: 100, nativeHeight: 50, width: 100, height: 50, jpeg },
       }));
       try {
-        await assert.rejects(fetchGuestScreenshot(dir, 1280), /非法的截图文件名/, jpeg);
+        await assert.rejects(fetchGuestScreenshot(dir, 1280), /jpeg-name-invalid/, jpeg);
       } finally {
         bridge.stop();
         await rm(dir, { recursive: true, force: true });
@@ -786,9 +772,9 @@ describe("bridge-client（TCP 通道）", () => {
       await writeBridgeJson(dir, { port: guest.port, token: "t" });
       assert.ok(await waitForTcpLink(dir, guest), "后台探活应把 TCP 连上");
       await assert.rejects(fetchGuestScreenshot(dir, 1280, 300), (cause: unknown) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        assert.match(message, /没有响应/, "超时文案与文件协议同一套（下一步该怎么试完全一样）");
-        assert.match(message, /截图|screenshot/);
+        assert.ok(cause instanceof GuestCommandTimeoutError);
+        assert.equal(cause.command, "screenshot");
+        assert.equal(cause.timeoutMs, 300);
         return true;
       });
       assert.equal(guest.requests.length, 2, "探活 + 正式命令都确实发出去了");
@@ -813,10 +799,8 @@ describe("bridge-client（TCP 通道）", () => {
       await writeBridgeJson(dir, { port: guest.port, token: "t" });
       assert.ok(await waitForTcpLink(dir, guest), "后台探活应把 TCP 连上");
       await assert.rejects(sendGuestCommand(dir, "click", { x: 10, y: 20 }), (cause: unknown) => {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        assert.match(message, /命令通道中断/);
-        assert.match(message, /click/);
-        assert.match(message, /computer_screenshot/, "要告诉模型下一步做什么");
+        assert.ok(cause instanceof BridgeTransportError);
+        assert.equal(cause.command, "click");
         return true;
       });
       assert.equal(bridge.requests.length, 0, "已发出的命令不许经文件协议重放");
@@ -905,7 +889,11 @@ describe("bridge-client（TCP 通道）", () => {
     try {
       await writeBridgeJson(dir, { port: deadGuest.port, token: "old" });
       assert.ok(await waitForTcpLink(dir, deadGuest), "后台探活应把 TCP 连上");
-      await assert.rejects(sendGuestCommand(dir, "screenshot-stats", {}), /命令通道中断/);
+      await assert.rejects(sendGuestCommand(dir, "screenshot-stats", {}), (cause: unknown) => {
+        assert.ok(cause instanceof BridgeTransportError);
+        assert.equal(cause.command, "screenshot-stats");
+        return true;
+      });
       // 桥重启：新通告、新端口、新令牌（冷却期间命令走文件协议，冷却后重新读通告）
       await writeBridgeJson(dir, { port: freshGuest.port, token: "new" });
       const parsed = parseBridgeInfo(await readFile(join(dir, "bridge.json"), "utf8"));
@@ -1258,7 +1246,7 @@ describe("窗口截图（win-shot / win-list）", () => {
       jpg: FAKE_JPEG,
     }));
     try {
-      await assert.rejects(fetchGuestWindowShot(dir, { hwnd: 1 }), /缺字段/);
+      await assert.rejects(fetchGuestWindowShot(dir, { hwnd: 1 }), /window-shot-shape/);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -1390,7 +1378,7 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge = startFakeBridge(dir, () => ({ resp: { ok: true, hwnd: 1 } }));
     try {
-      await assert.rejects(fetchGuestUiaList(dir, { hwnd: 1 }), /缺 items/);
+      await assert.rejects(fetchGuestUiaList(dir, { hwnd: 1 }), /uia-list-items/);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -1398,7 +1386,7 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     const dir2 = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge2 = startFakeBridge(dir2, () => ({ resp: { ok: true, items: [] } }));
     try {
-      await assert.rejects(fetchGuestUiaList(dir2, { hwnd: 1 }), /缺 hwnd/);
+      await assert.rejects(fetchGuestUiaList(dir2, { hwnd: 1 }), /uia-list-hwnd/);
     } finally {
       bridge2.stop();
       await rm(dir2, { recursive: true, force: true });
@@ -1407,7 +1395,7 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     const dir3 = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge3 = startFakeBridge(dir3, () => ({ resp: { ok: true, hwnd: 1, items: [] } }));
     try {
-      await assert.rejects(fetchGuestUiaList(dir3, { hwnd: 1 }), /缺 generation/);
+      await assert.rejects(fetchGuestUiaList(dir3, { hwnd: 1 }), /uia-list-generation/);
     } finally {
       bridge3.stop();
       await rm(dir3, { recursive: true, force: true });
@@ -1624,7 +1612,7 @@ describe("UIA 车道（uia-list / uia-act）", () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-client-"));
     const bridge = startFakeBridge(dir, () => ({ resp: { ok: true, hwnd: 1, action: "click" } }));
     try {
-      await assert.rejects(fetchGuestUiaAct(dir, { hwnd: 1, action: "invoke" }), /缺 action/);
+      await assert.rejects(fetchGuestUiaAct(dir, { hwnd: 1, action: "invoke" }), /uia-act-action/);
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });
@@ -1649,8 +1637,8 @@ describe("UIA 车道（uia-list / uia-act）", () => {
       assert.ok(rejection instanceof GuestCommandRejected);
       assert.equal(rejection.delivery, "refused");
       assert.equal(rejection.errorCode, COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE);
-      assert.match(rejection.message, /密码框|password field/);
-      assert.doesNotMatch(rejection.message, /request denied/);
+      assert.equal(rejection.detail, "request denied");
+      assert.equal(rejection.message, "request denied");
     } finally {
       bridge.stop();
       await rm(dir, { recursive: true, force: true });

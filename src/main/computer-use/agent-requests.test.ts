@@ -388,7 +388,7 @@ describe("applyComputerUseRequest", () => {
   });
 
   test("guest 命令失败：错误原话带出，不吞成成功", async () => {
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: "不认识的按键名：hyper" } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" }} });
     const outcome = await run(guest, { action: "key", key: "hyper+x" });
     assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" } });
   });
@@ -435,7 +435,7 @@ describe("applyComputerUseRequest", () => {
     // 老桥发的 "failed" 在 bridge-client 就归一成 refused 了（sandbox.test.ts 验那一跳），
     // GuestCommandReply.delivery 上永远不会出现老值。
     const refusedFirst = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     const refusedOutcome = await run(refusedFirst.guest, { action: "click", x: 1, y: 2 });
     assert.deepEqual(refusedOutcome, {
@@ -446,12 +446,12 @@ describe("applyComputerUseRequest", () => {
 
     // 同一档再跑一次：回执逐字一致（这一层没有随调用累积的隐藏状态）
     const refused = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     assert.deepEqual(await run(refused.guest, { action: "click", x: 1, y: 2 }), refusedOutcome);
 
     // 超时 / 沙箱没在跑：没有那一档——「不知道成没成」不能写成 refused（会鼓励重放）
-    const unknown = fakeGuest({ commandResult: { ok: false, error: "沙箱里的桌面没有响应（click 超时 45s）" } });
+    const unknown = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "沙箱里的桌面没有响应（click 超时 45s）" }} });
     const unknownOutcome = await run(unknown.guest, { action: "click", x: 3, y: 4 });
     assert.equal(unknownOutcome.ok, false);
     assert.equal("delivery" in unknownOutcome, false);
@@ -515,7 +515,7 @@ describe("applyComputerUseRequest：用户优先的让路回执（桥 0.11.0）"
 
   test("让路等到上限（放弃）→ 桥的人话原样带出，不当成成功", async () => {
     const giveUp = "用户正在使用沙箱桌面，click 已暂缓 4000ms 仍未等到停手，已放弃（一个输入事件都没送）。";
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: giveUp } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: giveUp }} });
     const outcome = await run(guest, { action: "click", x: 1, y: 2 });
     assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: giveUp } });
   });
@@ -576,7 +576,7 @@ describe("applyComputerUseRequest：按窗口截图（win-shot / win-list，桥 
 
   test("拍不到：桥的人话原样带出（hwnd 路径不列候选——那就是那个窗口本身拍不到）", async () => {
     const { guest, calls } = fakeGuest({
-      windowShot: { ok: false, error: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: 9 });
     assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" } });
@@ -585,7 +585,7 @@ describe("applyComputerUseRequest：按窗口截图（win-shot / win-list，桥 
 
   test("按标题拍不到：保留原话并追加候选窗口（模型下一步要传 hwnd 或换标题）", async () => {
     const { guest, calls } = fakeGuest({
-      windowShot: { ok: false, error: "没找到标题包含「不存在的」的窗口" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "没找到标题包含「不存在的」的窗口" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: "不存在的" });
     assert.equal(outcome.ok, false);
@@ -599,8 +599,8 @@ describe("applyComputerUseRequest：按窗口截图（win-shot / win-list，桥 
 
   test("列候选自己失败：不影响原错误（不能让「列失败」顶掉真正的失败原因）", async () => {
     const { guest } = fakeGuest({
-      windowShot: { ok: false, error: "没找到那个窗口" },
-      windowList: { ok: false, error: "桥死了" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "没找到那个窗口" }},
+      windowList: { ok: false, reason: { code: "guest-error", detail: "桥死了" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: "x" });
     assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "没找到那个窗口" } });
@@ -755,7 +755,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
   test("uia-list 失败：桥的人话原样带出（不改写成「没有响应」之类）", async () => {
     const human = "没找到标题包含「不存在的」的窗口——先用 win-list 看现在有哪些窗口";
-    const { guest } = fakeGuest({ uiaList: { ok: false, error: human } });
+    const { guest } = fakeGuest({ uiaList: { ok: false, reason: { code: "guest-error", detail: human }} });
     assert.deepEqual(await run(guest, { action: "uia-list", window: "不存在的" }), { ok: false, reason: { code: "guest-error", detail: human } });
   });
 
@@ -826,7 +826,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
   test("uia-act 密码框拒绝：errorCode 原样保留（失败分类不依赖文案词根）", async () => {
     const denied = EN_TEXTS.passwordFieldRefused;
     const { guest } = fakeGuest({
-      uiaAct: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+      uiaAct: { ok: false, reason: { code: "guest-error", detail: denied }, delivery: "refused", errorCode: "password-field" },
     });
     assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue", value: "hunter2" }), {
       ok: false,
@@ -838,7 +838,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
   test("uia-act 普通失败：不新增假 errorCode", async () => {
     const human = "这个控件不支持 setValue（text）";
-    const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });
+    const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: human }, delivery: "refused" } });
     const outcome = await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue" });
     assert.deepEqual(outcome, {
       ok: false,
@@ -851,7 +851,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
   test("像素车道密码框拒绝也透传 errorCode", async () => {
     const denied = EN_TEXTS.passwordFieldRefused;
     const { guest } = fakeGuest({
-      commandResult: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: denied }, delivery: "refused", errorCode: "password-field" },
     });
     assert.deepEqual(await run(guest, { action: "type", text: "hunter2" }), {
       ok: false,
@@ -863,7 +863,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
   test("uia-act 失败：不支持模式的文案（点名支持什么 + 像素退路）原话带出", async () => {
     const human = "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径";
-    const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });
+    const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: human }, delivery: "refused" } });
     assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r3", perform: "invoke" }), {
       ok: false,
       reason: { code: "guest-error", detail: human },
@@ -892,7 +892,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
     for (const { what, error } of rejections) {
       test(`${what} → delivery:"refused"，桥的人话一个字不改`, async () => {
-        const { guest } = fakeGuest({ uiaAct: { ok: false, error, delivery: "refused" } });
+        const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: error }, delivery: "refused" } });
         assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue" }), {
           ok: false,
           reason: { code: "guest-error", detail: error },
@@ -904,7 +904,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     test("超时（控制器层没有档位）→ 回执里没有 delivery，绝不补成 refused", async () => {
       // 生产里这一条来自 sandbox.ts 的普通 catch：命令没回应，谁也不知道模式调用有没有落下去。
       const timeout = "沙箱里的桌面没有响应（uia-act 超时 45s）——也许是沙箱卡住了或正在重置";
-      const { guest } = fakeGuest({ uiaAct: { ok: false, error: timeout } });
+      const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: timeout }} });
       assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "invoke" }), {
         ok: false,
         reason: { code: "guest-error", detail: timeout },
@@ -912,7 +912,7 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     });
 
     test("后端声明拿不到读回也不动 refused（它是「确定没做」，不是证据档）", async () => {
-      const { guest } = fakeGuest({ uiaAct: { ok: false, error: "这个窗口已经不在了", delivery: "refused" } });
+      const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: "这个窗口已经不在了" }, delivery: "refused" } });
       const outcome = await applyComputerUseRequest(
         guest,
         "s1",
@@ -1252,7 +1252,7 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
     }
 
     const refused = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     const failed = await runWith(refused.guest, { action: "click", x: 1, y: 2 }, withEvidence("none"));
     // 失败回执是桥的错误原话，不被这段门控改写、也不追加截图提示
@@ -1291,7 +1291,7 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
   });
 
   test("evidence: none 时失败回执里的 confirmed 也降档（失败 + 已确认生效是矛盾）", async () => {
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: "桥说成功了但整体失败", delivery: "confirmed" } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "桥说成功了但整体失败" }, delivery: "confirmed" } });
     const outcome = await runWith(guest, { action: "click", x: 3, y: 4 }, withEvidence("none"));
     assert.deepEqual(outcome, {
       ok: false,
@@ -1765,7 +1765,7 @@ describe("H5 阶段 2 守卫：主进程回执只回 receipt / reason", () => {
     assert.equal(good.ok ? good.receipt?.code : undefined, "click");
 
     const bad = await run(
-      fakeGuest({ commandResult: { ok: false, error: "不认识的按键名：hyper" } }).guest,
+      fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" }} }).guest,
       { action: "key", key: "hyper+x" },
     );
     assert.equal(bad.ok, false);

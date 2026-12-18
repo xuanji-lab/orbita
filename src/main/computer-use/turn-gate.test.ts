@@ -71,9 +71,9 @@ function setup() {
     runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
       started.push(sessionId);
       await new Promise<void>((resolve) => gates.push(resolve));
-      return { ok: true, text: "点完了" };
+      return { ok: true, receipt: { code: "typed", params: { chars: 1 } } };
     },
-    runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "" }),
+    runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, receipt: { code: "typed", params: { chars: 0 } } }),
   });
   const gate = createComputerUseTurnGate({
     cancel: (sessionId) => dispatcher.cancel(sessionId),

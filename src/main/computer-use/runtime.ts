@@ -27,6 +27,7 @@ import {
   COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   COMPUTER_USE_DESKTOP_KEY,
   devBackendsEnabled,
+  type ComputerUseFailure,
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
@@ -44,15 +45,13 @@ import type { IsolationSessionController, IsolationSessionProbe } from "./isolat
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
   controllerFailure,
-  sandboxNotRunningText,
-  sandboxReadinessError,
+  sandboxReadinessFailure,
   type ComputerUseStartOutcome,
   type ComputerUseStopOutcome,
   type SandboxCapabilities,
   type SandboxProvider,
 } from "./provider.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
-import { cuTexts } from "./ui-language.ts";
 
 /** 门面要的那部分控制器（两个控制器结构上都满足它） */
 /** 门面要的后端面：provider（统一面）+ 各自的能力探测 */
@@ -391,7 +390,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     }
     log(`空闲 ${idleMinutesInEffect} 分钟，自动停止隔离桌面（${current.id}）`);
     const result = await stop();
-    if (result.ok === false) log(`空闲自动停止失败：${result.error}`);
+    if (result.ok === false) log(`空闲自动停止失败：${result.code}${result.detail === undefined ? "" : `（${result.detail}）`}`);
   };
 
   /**
@@ -431,22 +430,18 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     }
   };
 
-  const notRunning = <T>(error: string = sandboxNotRunningText()): Extract<T, { ok: false }> =>
-    ({ ok: false, error }) as unknown as Extract<T, { ok: false }>;
+  const notRunning = <T>(reason: ComputerUseFailure): Extract<T, { ok: false }> =>
+    ({ ok: false, reason }) as unknown as Extract<T, { ok: false }>;
 
   /**
    * 车道方法的入口：后端既要**存在**，也要**running**（2026-11-28 验收 P3-2）。
-   *
-   * 以前只判「存在」（`running()` 把 state !== "off" 的都算「在跑」），于是 starting /
-   * stopping / error 三态都会把命令发给一个还没有桥的控制器——回执变成「没找到标题包含…
-   * 的窗口」，模型读到的是窗口名而不是真原因，接着换个窗口名重试。现在这三种状态直接回
-   * 「没就绪 + 原因 + 下一步」（sandboxReadinessError），一句话说完。
+   * 没在跑 / starting / stopping / error 三态都回结构化原因码，句子由 agent formatter 渲染。
    */
-  const lane = (): { provider: SandboxProvider } | { error: string } => {
+  const lane = (): { provider: SandboxProvider } | { reason: ComputerUseFailure } => {
     const provider = runningProvider();
-    if (provider === null) return { error: sandboxNotRunningText() };
+    if (provider === null) return { reason: sandboxReadinessFailure("off") };
     const state = provider.status().state;
-    if (state !== "running") return { error: sandboxReadinessError(state) };
+    if (state !== "running") return { reason: sandboxReadinessFailure(state) };
     return { provider };
   };
 
@@ -540,17 +535,17 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     },
     windowShot: async (options): Promise<ComputerUseWindowShotResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseWindowShotResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseWindowShotResult>(target.reason);
       return withActivity(() => target.provider.windowShot(options));
     },
     listWindows: async (timeoutMs?: number): Promise<ComputerUseWindowListResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseWindowListResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseWindowListResult>(target.reason);
       return withActivity(() => target.provider.listWindows(timeoutMs));
     },
     uiaList: async (options): Promise<ComputerUseUiaListResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseUiaListResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseUiaListResult>(target.reason);
       return withActivity(() => target.provider.uiaList(options));
     },
     uiaAct: async (options: {
@@ -563,22 +558,22 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       timeoutMs?: number;
     }): Promise<ComputerUseUiaActResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseUiaActResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseUiaActResult>(target.reason);
       return withActivity(() => target.provider.uiaAct(options));
     },
     guestCommand: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      if ("reason" in target) return notRunning<GuestCommandReply>(target.reason);
       return withActivity(() => target.provider.guestCommand(command, fields));
     },
     guestCommandReply: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      if ("reason" in target) return notRunning<GuestCommandReply>(target.reason);
       return withActivity(() => target.provider.guestCommandReply(command, fields));
     },
     guestShot: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestShotReply>(target.error);
+      if ("reason" in target) return notRunning<GuestShotReply>(target.reason);
       return withActivity(() => target.provider.guestShot(command, fields));
     },
     dispose: async (): Promise<void> => {
