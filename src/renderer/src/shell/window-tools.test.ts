@@ -87,6 +87,8 @@ test("会话胶囊：居左——侧栏展开时左缘 = 对话列左缘 + 内�
   const a = sessionCapsule({ colLeft: 312, leftCapRight: 88 + LEFT_CAPSULE_W, rightLimit: 1364 });
   assert.equal(a.x, 312 + PANEL_CAPSULE_INSET);
   assert.equal(a.width, SESSION_W);
+  const expanded = sessionCapsule({ colLeft: 312, leftCapRight: 88 + LEFT_CAPSULE_W, rightLimit: 1364, fill: true });
+  assert.equal(expanded.width, 1364 - SESSION_GAP - (312 + PANEL_CAPSULE_INSET), "多标签时吃满列宽，不再封顶 480");
   // 侧栏收起（对话列贴窗口边 12）：左缘退到左胶囊右缘（88 + 112 = 200），标题紧跟专注键
   const c = sessionCapsule({ colLeft: 12, leftCapRight: 88 + LEFT_CAPSULE_W, rightLimit: 1364 });
   assert.equal(c.x, 88 + LEFT_CAPSULE_W);

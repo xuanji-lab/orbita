@@ -138,8 +138,11 @@ export function sessionCapsule(input: {
   colLeft: number;
   leftCapRight: number;
   rightLimit: number;
+  /** 多标签工作面吃满可用宽；普通单会话仍封顶 SESSION_W。 */
+  fill?: boolean;
 }): { x: number; width: number } {
   const x = Math.max(input.colLeft + PANEL_CAPSULE_INSET, input.leftCapRight);
-  const width = Math.max(0, Math.min(SESSION_W, input.rightLimit - SESSION_GAP - x));
+  const maxWidth = input.fill === true ? Number.POSITIVE_INFINITY : SESSION_W;
+  const width = Math.max(0, Math.min(maxWidth, input.rightLimit - SESSION_GAP - x));
   return { x, width };
 }

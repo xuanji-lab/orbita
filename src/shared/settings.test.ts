@@ -75,6 +75,23 @@ describe("parseSettings", () => {
   });
 });
 
+describe("parseSettings: 工作区识别色", () => {
+  it("只保留已知颜色与非空工作区键，坏值不与合法值一起落盘", () => {
+    deepStrictEqual(parseSettings({
+      theme: "black",
+      workspaceColors: { good: "iris", another: "orchid", bad: "blue", empty: 4, "": "iris" },
+    }), {
+      theme: "black",
+      drawer: DEFAULT_SETTINGS.drawer,
+      workspaceColors: { good: "iris", another: "orchid" },
+    });
+    deepStrictEqual(parseSettings({ theme: "light", workspaceColors: { bad: "blue" } }), {
+      theme: "light",
+      drawer: DEFAULT_SETTINGS.drawer,
+    });
+  });
+});
+
 describe("parseSettings: drawer 字段", () => {
   it("旧文件没有 drawer 字段：退回默认（收起 / 320 / 无停靠）", () => {
     deepStrictEqual(parseSettings({ theme: "graphite" }).drawer, DEFAULT_SETTINGS.drawer);

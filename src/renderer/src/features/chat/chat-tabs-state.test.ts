@@ -3,10 +3,13 @@ import { describe, it } from "node:test";
 import {
   CHAT_COLUMN_MIN_WIDTH,
   chatColumnWidth,
+  chatTabColumnMarker,
   chatTabOpenChoices,
+  chatTabTrackIndex,
   closeChatTab,
   createChatTabOpenGate,
   initialChatTabs,
+  moveChatTabToTrack,
   openChatTab,
   revealChatColumn,
   syncChatTabSession,
@@ -78,6 +81,26 @@ describe("chat tabs：可读列宽与离屏窗口", () => {
     assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 0, activeIndex: 5 }), { start: 4, end: 6 });
     assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 1920, activeIndex: 0 }), { start: 0, end: 2 });
     assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 0, viewportWidth: 0, activeIndex: 5 }), { start: 4, end: 6 });
+  });
+});
+
+describe("chat tabs：顶部轨道归属与列几何", () => {
+  it("双列按奇偶分轨，移动后 key 与其它标签相对顺序保留", () => {
+    const tabs = ["a", "b", "c", "d"].map((key) => ({ key, sessionId: key.toUpperCase() }));
+    assert.deepEqual(tabs.map((_, index) => chatTabTrackIndex(index, 2)), [0, 1, 0, 1]);
+    assert.deepEqual(tabs.map((_, index) => chatTabTrackIndex(index, 1)), [0, 0, 0, 0]);
+    const moved = moveChatTabToTrack(tabs, "a", 1, 2);
+    assert.deepEqual(moved.map((tab) => tab.key), ["b", "c", "d", "a"]);
+    assert.equal(chatTabTrackIndex(moved.findIndex((tab) => tab.key === "a"), 2), 1);
+    assert.deepEqual(moveChatTabToTrack(tabs, "missing", 1, 2), tabs);
+    assert.deepEqual(moveChatTabToTrack(tabs, "a", 1, 1), tabs);
+  });
+
+  it("活动列短线跟横滚走，离屏不画，部分可见也不越界", () => {
+    assert.deepEqual(chatTabColumnMarker({ index: 0, scrollLeft: 0, viewportWidth: 960, columnWidth: 480 }), { left: 8, width: 32 });
+    assert.deepEqual(chatTabColumnMarker({ index: 1, scrollLeft: 240, viewportWidth: 960, columnWidth: 480 }), { left: 248, width: 32 });
+    assert.equal(chatTabColumnMarker({ index: 3, scrollLeft: 0, viewportWidth: 960, columnWidth: 480 }), null);
+    assert.equal(chatTabColumnMarker({ index: 0, scrollLeft: 960, viewportWidth: 960, columnWidth: 480 }), null);
   });
 });
 

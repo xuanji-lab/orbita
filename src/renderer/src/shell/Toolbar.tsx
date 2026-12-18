@@ -53,6 +53,10 @@ export function Toolbar(props: {
   paper: boolean;
   /** 会话胶囊内容（SessionCapsule / 设置标题）；null = 不渲染（首页） */
   sessionSlot: React.ReactNode;
+  /** 多标签原型：会话区不再封顶 480，顶部与下方工作面共用右限。 */
+  sessionExpanded: boolean;
+  showSessionCapsule: boolean;
+  onSessionSlot: (el: HTMLDivElement | null) => void;
   /** 右栏胶囊宿主挂好时回填（portal 目标） */
   onPanelSlot: (el: HTMLDivElement | null) => void;
   /** 右栏开关的开关（点亮 = 任意面板开着，见 App 的接线） */
@@ -136,6 +140,7 @@ export function Toolbar(props: {
     colLeft: col.left,
     leftCapRight: left + leftW,
     rightLimit: narrowLimit === null ? limit : Math.min(limit, narrowLimit),
+    fill: props.sessionExpanded,
   });
   const panelLeft = narrowPanelLeft ?? col.right + PANEL_CAPSULE_INSET;
   /** 布局 B：「对话」胶囊盖住右侧一栏（左缘 = 分栏线 + 内缩，同右栏胶囊的配方） */
@@ -201,9 +206,12 @@ export function Toolbar(props: {
       </div>
 
       {/* 会话胶囊 / 设置标题：几何在这里（居中于对话列），内容 App 注入 */}
-      {props.sessionSlot !== null && sess.width > 0 && (
-        <div className="toolbar-capsule" style={{ left: sess.x, width: sess.width }}>
-          {props.sessionSlot}
+      {props.showSessionCapsule && sess.width > 0 && (
+        <div className="toolbar-capsule" style={{ left: sess.x, width: sess.width }}
+          ref={props.onSessionSlot}
+          data-session-expanded={props.sessionExpanded || undefined}
+        >
+          {props.sessionExpanded ? null : props.sessionSlot}
         </div>
       )}
 
