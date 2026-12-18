@@ -38,6 +38,7 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       // 全链路：syncRemote 走本地 shell 执行器，名单与空会话列表进快照
       const config: RemoteConfig = {
         hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath: null, me: { id: ME_ID, name: "Alex" } }],
+        links: [],
       };
       const snapshot = await syncRemote(rig.exec, { config, now: Date.now(), previous: null });
       assert.equal(snapshot.workspaces[0]?.me, ME_ID);

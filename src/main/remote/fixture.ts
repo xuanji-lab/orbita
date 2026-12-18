@@ -17,6 +17,13 @@
  *   的名字 Alex Lin——它已被占（名册里那条是我从另一台设备起的），提交被拒；在「这是我」里认领它，
  *   orbita 里那 4 条就归进「我」。
  * - render-box：全新的云电脑，名册是空的：只有起名，没有「这是我」。
+ *
+ * 共享本地工作区（主人侧上传，2026-12-19；RemoteSetupFixture 的 link* 方法）：不传任何东西，只演状态。
+ * - 共享到 gpubox 的「生成模型」：同步中约 1.2 秒 → 已同步。
+ * - 共享到 fixture 里新建的共享工作区：同步中 → 已同步，但有 1 条会话被拒收（rejectedSessions，界面多一行说明）。
+ * - 共享到 gpubox 的「游戏开发」：同步中 → 传不上去（连接断开），演 failing；此时停止共享 = 记着、等连上再删（pending-unlink）。
+ * - 共享到 labbox 的「orbita」：本机还没在 labbox 上起名 → no-name（界面带去起名）。
+ * - 在设置里移除了被共享到的那个共享工作区 → target-missing。
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -24,6 +31,11 @@ import type {
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
   CloudComputer,
+  CloudLinkArgs,
+  CloudLinkResult,
+  CloudLinkView,
+  CloudUnlinkArgs,
+  CloudUnlinkResult,
   CloudComputerDraft,
   CloudComputerUpdate,
   CloudListDirsArgs,
@@ -193,8 +205,14 @@ const GAME_JORDAN: readonly Row[] = [
 ];
 const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 * DAY }];
 
+/** 名单里的工作区 id（ws- + 12 位十六进制，同助手登记时的形状）：由云电脑与目录定，每次启动一样 */
+function fixtureWorkspaceId(host: string, dir: string): string {
+  return `ws-${createHash("sha1").update(`orbita-remote-fixture-ws:${host}:${dir}`).digest("hex").slice(0, 12)}`;
+}
+
 function workspace(name: string, dir: string, sessions: RemoteSessionSummary[], now: number, host: string = HOST): RemoteWorkspace {
   return {
+    id: fixtureWorkspaceId(host, dir),
     host,
     dir,
     name,
@@ -360,6 +378,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
   return {
     workspaces: [
       {
+        id: fixtureWorkspaceId(HOST, GENERATIVE),
         host: HOST,
         dir: GENERATIVE,
         name: "生成模型",
@@ -870,10 +889,91 @@ export class RemoteSetupFixture {
   private readonly computers: FixtureComputer[];
   private seq = 0;
   private readonly scene: RemoteFixtureScene;
+  /** 共享着的本地工作区（本地工作区 id → 状态） */
+  private readonly linkViews = new Map<string, CloudLinkView>();
+  private readonly onLinks: (views: CloudLinkView[]) => void;
 
-  constructor(scene: RemoteFixtureScene, kind: "empty" | "typical" | "full" | null) {
+  constructor(scene: RemoteFixtureScene, kind: "empty" | "typical" | "full" | null, onLinks: (views: CloudLinkView[]) => void = () => undefined) {
     this.scene = scene;
     this.computers = fixtureComputers(kind ?? (scene === "full" ? "full" : "typical"), Date.now());
+    this.onLinks = onLinks;
+  }
+
+  links(): CloudLinkView[] {
+    return [...this.linkViews.values()];
+  }
+
+  /** 共享：只演状态（同步中 → 已同步 / 传不上去），什么都不传 */
+  link(args: CloudLinkArgs): CloudLinkResult {
+    if (this.linkViews.has(args.localWorkspaceId)) return { ok: false, failure: "already-linked", detail: "already shared" };
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const host = entry.computer.name;
+    if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    const target = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
+    if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
+    this.linkViews.set(args.localWorkspaceId, {
+      localWorkspaceId: args.localWorkspaceId,
+      computerId: entry.computer.id,
+      computerName: host,
+      cloudWorkspaceId: target.id,
+      cloudWorkspaceName: target.name,
+      state: "syncing",
+      syncedAt: null,
+      pendingSessions: 3,
+      rejectedSessions: 0,
+      failure: null,
+    });
+    this.settle(args.localWorkspaceId);
+    return { ok: true };
+  }
+
+  /** 停止共享：传不上去的那条演「记着、连上再删」，其余当场删掉 */
+  unlink(args: CloudUnlinkArgs): CloudUnlinkResult {
+    const view = this.linkViews.get(args.localWorkspaceId);
+    if (view === undefined) return { ok: true, deleted: true };
+    if (view.state === "failing" || view.state === "pending-unlink") {
+      this.linkViews.set(args.localWorkspaceId, { ...view, state: "pending-unlink", failure: null, pendingSessions: 0 });
+      this.emitLinks();
+      return { ok: true, deleted: false };
+    }
+    this.linkViews.delete(args.localWorkspaceId);
+    this.emitLinks();
+    return { ok: true, deleted: true };
+  }
+
+  /** 立即同步：再演一遍同步中 → 结果 */
+  syncNow(args: CloudUnlinkArgs): void {
+    const view = this.linkViews.get(args.localWorkspaceId);
+    if (view === undefined || view.state === "pending-unlink" || view.state === "target-missing") return;
+    this.linkViews.set(args.localWorkspaceId, { ...view, state: "syncing", failure: null });
+    this.settle(args.localWorkspaceId);
+  }
+
+  private settle(localWorkspaceId: string): void {
+    this.emitLinks();
+    setTimeout(() => {
+      const view = this.linkViews.get(localWorkspaceId);
+      if (view === undefined || view.state !== "syncing") return;
+      const failing = view.cloudWorkspaceId === fixtureWorkspaceId(HOST, GAME);
+      this.linkViews.set(
+        localWorkspaceId,
+        failing
+          ? {
+              ...view,
+              state: "failing",
+              failure: { reason: "offline", unreachable: "timeout", detail: `ssh: connect to host ${view.computerName} port 22: Operation timed out` },
+            }
+          : // 共享到 fixture 里新建的共享工作区：演一条会话被助手确定性地拒收（隔离，其余照传；立即同步再试还是被拒）
+            { ...view, state: "synced", syncedAt: Date.now(), pendingSessions: 0, rejectedSessions: FIXTURE_ADDED.some((w) => w.id === view.cloudWorkspaceId) ? 1 : 0 },
+      );
+      this.emitLinks();
+    }, 1200).unref();
+  }
+
+  private emitLinks(): void {
+    this.onLinks(this.links());
   }
 
   get(): CloudSettings {
@@ -908,6 +1008,9 @@ export class RemoteSetupFixture {
       // 同真实一支：移除只丢本机记着的「我在这台上是谁」，名册不动（认领错了的退路：移除再添加 = 重新起名）
       identityOf(this.computers[index]?.computer.name ?? "").local = null;
       this.computers.splice(index, 1);
+      // 同真实一支：共享到它的本地工作区在本机停止上传（关联丢掉），云电脑上的副本不动
+      for (const [local, view] of this.linkViews) if (view.computerId === id) this.linkViews.delete(local);
+      this.emitLinks();
     }
     return this.get();
   }
@@ -985,7 +1088,7 @@ export class RemoteSetupFixture {
       return { ok: false, failure: "duplicate", detail: args.dir };
     }
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
-    FIXTURE_ADDED.push({ host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
+    FIXTURE_ADDED.push({ id: fixtureWorkspaceId(host, args.dir), host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
     return { ok: true };
   }
 
@@ -993,6 +1096,12 @@ export class RemoteSetupFixture {
     const added = FIXTURE_ADDED.findIndex((w) => w.host === args.host && w.dir === args.dir);
     if (added >= 0) FIXTURE_ADDED.splice(added, 1);
     else FIXTURE_REMOVED.add(`${args.host}\u0000${args.dir}`);
+    // 共享到它的本地工作区：目标没了，不再上传（同真实一支的 target-missing）
+    const gone = fixtureWorkspaceId(args.host, args.dir);
+    for (const [id, view] of this.linkViews) {
+      if (view.cloudWorkspaceId === gone && view.state !== "pending-unlink") this.linkViews.set(id, { ...view, state: "target-missing", failure: null });
+    }
+    this.emitLinks();
     return { ok: true };
   }
 }

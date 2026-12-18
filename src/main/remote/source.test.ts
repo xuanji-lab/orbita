@@ -13,7 +13,7 @@ const SAM = { id: "b".repeat(32), name: "Sam Lee" };
 
 const GPUBOX: RemoteHostConfig = { id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null, me: ME_AUTHOR };
 const LABBOX: RemoteHostConfig = { id: "labbox", name: "labbox", ssh: "dev2@100.64.0.11", claudeConfigDir: null, claudePath: null, me: ME_ON_LABBOX };
-const CONFIG: RemoteConfig = { hosts: [GPUBOX, LABBOX] };
+const CONFIG: RemoteConfig = { hosts: [GPUBOX, LABBOX], links: [] };
 
 function okResult(data: unknown): SshExecResult {
   return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
@@ -129,6 +129,7 @@ describe("syncRemote", () => {
     const previous: RemoteSnapshot = {
       workspaces: [
         {
+          id: "ws-000000000001",
           host: "gpubox",
           dir: "/home/dev/ddpm",
           name: "扩散模型泛化",
@@ -179,7 +180,7 @@ describe("syncRemote", () => {
   });
 
   test("没起名（本机没记 id）或名册里没有我的 id：工作区的 me 是 null；助手回了别人的 id 也不认", async () => {
-    const config: RemoteConfig = { hosts: [{ ...GPUBOX, me: null }, LABBOX] };
+    const config: RemoteConfig = { hosts: [{ ...GPUBOX, me: null }, LABBOX], links: [] };
     const asked: Record<string, unknown>[] = [];
     const { exec } = fakeExecutor({
       list: (target, args) => {

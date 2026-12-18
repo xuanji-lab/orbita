@@ -19,6 +19,11 @@
  * 本机记一份是为了连不上时也不丢、在别的云电脑起名时拿来当默认值；以云电脑上的名册为准。
  * 改版前的全局 `me.name`（Tailscale 查不到时的自报名）不再读，下次写配置时自然丢掉。
  *
+ * `links`（2026-12-19）：哪些本地工作区共享到了哪台云电脑上的哪个共享工作区（主人侧的上传，main/remote/mirror.ts）。
+ * 每条会话传到哪了**不记在本机**——续传游标与数据一起提交在云电脑上（shared/cloud-mirror.ts）；本机只记关联本身，
+ * 以及「已停止共享、云电脑上的副本还没删掉」（pendingUnlink：连不上时记下，连上之后删）。
+ * 指向配置里没有的云电脑的关联在读入时丢掉：移除一台云电脑只是本机不再连它，共享到它的关联随之作废，云电脑上的副本保持原样。
+ *
  * 读进来逐字段校验：坏了的条目丢掉并记日志，不让一条坏数据拖死整份配置。文件不存在 = 功能没开
  * （list 回 null）；文件在但整个不是 JSON / 不是对象 = 当空配置（功能开着、一台主机都没有），
  * 与「没配置」区分开——手滑写坏一半时侧栏空着比「功能消失」好排查。
@@ -28,6 +33,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
+import { isCloudWorkspaceId, isLinkId } from "../../shared/cloud-mirror.ts";
 import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../shared/remote-setup.ts";
 
 export interface RemoteHostConfig {
@@ -43,8 +49,26 @@ export interface RemoteHostConfig {
   me: CloudPerson | null;
 }
 
+/** 一个共享着的本地工作区（主人侧） */
+export interface RemoteLinkConfig {
+  /** `lk-` + 16 位十六进制：云电脑上 mirrors/<linkId>/ */
+  linkId: string;
+  localWorkspaceId: string;
+  computerId: string;
+  /** 目标共享工作区在云电脑名单里的 id（ws-…） */
+  cloudWorkspaceId: string;
+  /** 共享时记下的共享工作区名字（连不上时界面照样能说「共享到 X」） */
+  cloudWorkspaceName: string;
+  /** 共享时我在那台云电脑上的身份 id（link.json 的 ownerId）；之后上传、删除都用它 */
+  ownerId: string;
+  linkedAt: number;
+  /** 已停止共享、云电脑上的副本还没删掉（连不上）：不再上传，连上之后删 */
+  pendingUnlink: boolean;
+}
+
 export interface RemoteConfig {
   hosts: RemoteHostConfig[];
+  links: RemoteLinkConfig[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -91,11 +115,34 @@ function parseMe(raw: unknown): CloudPerson | null {
   return { id, name: name.trim() };
 }
 
+const LOCAL_WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** 一条关联：字段不齐、指向没有的云电脑、与前面的重复（同一个 linkId 或同一个本地工作区）都丢掉 */
+function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>): RemoteLinkConfig | null {
+  if (!isRecord(raw)) return null;
+  const { linkId, localWorkspaceId, computerId, cloudWorkspaceId, cloudWorkspaceName, ownerId, linkedAt } = raw;
+  if (!isLinkId(linkId) || typeof localWorkspaceId !== "string" || !LOCAL_WORKSPACE_ID.test(localWorkspaceId)) return null;
+  if (typeof computerId !== "string" || !hostIds.has(computerId) || !isCloudWorkspaceId(cloudWorkspaceId) || !isPersonId(ownerId)) return null;
+  if (seen.has(linkId) || seen.has(localWorkspaceId)) return null;
+  seen.add(linkId);
+  seen.add(localWorkspaceId);
+  return {
+    linkId,
+    localWorkspaceId,
+    computerId,
+    cloudWorkspaceId,
+    cloudWorkspaceName: typeof cloudWorkspaceName === "string" ? cloudWorkspaceName.slice(0, 80) : "",
+    ownerId,
+    linkedAt: typeof linkedAt === "number" && Number.isFinite(linkedAt) ? linkedAt : 0,
+    pendingUnlink: raw["pendingUnlink"] === true,
+  };
+}
+
 /** 逐字段校验，坏条目丢掉并记日志（warn 注入是为了测试能数出来） */
 export function parseRemoteConfig(raw: unknown, warn: (message: string) => void = console.warn): RemoteConfig {
   if (!isRecord(raw)) {
     warn("[remote] remote.json 不是 JSON 对象，按空配置处理");
-    return { hosts: [] };
+    return { hosts: [], links: [] };
   }
   if (raw["workspaces"] !== undefined) {
     warn("[remote] 本地 remote.json 不再存工作区名单（已挪到服务器上的 ~/.orbita-shared/workspaces.json），workspaces 键被忽略");
@@ -108,7 +155,16 @@ export function parseRemoteConfig(raw: unknown, warn: (message: string) => void 
     if (host === null) warn(`[remote] 丢掉一条坏 host：${JSON.stringify(entry)?.slice(0, 200)}`);
     else hosts.push(host);
   }
-  return { hosts };
+  const hostIds = new Set(hosts.map((host) => host.id));
+  const links: RemoteLinkConfig[] = [];
+  const seenLinks = new Set<string>();
+  if (raw["links"] !== undefined && !Array.isArray(raw["links"])) warn("[remote] links 不是数组，忽略");
+  for (const entry of Array.isArray(raw["links"]) ? raw["links"] : []) {
+    const link = parseLink(entry, hostIds, seenLinks);
+    if (link === null) warn(`[remote] 丢掉一条坏的或指向没有的云电脑的共享关联：${JSON.stringify(entry)?.slice(0, 200)}`);
+    else links.push(link);
+  }
+  return { hosts, links };
 }
 
 /**
@@ -131,12 +187,12 @@ export async function loadRemoteConfig(
     raw = JSON.parse(text);
   } catch {
     warn(`[remote] remote.json 不是合法 JSON，按空配置处理（${filePath}）`);
-    return { hosts: [] };
+    return { hosts: [], links: [] };
   }
   return parseRemoteConfig(raw, warn);
 }
 
-/** 写回去的形状：与读进来的同一份（hosts，各自带 me），不带别的键 */
+/** 写回去的形状：与读进来的同一份（hosts，各自带 me；有关联时再带 links），不带别的键 */
 export function serializeRemoteConfig(config: RemoteConfig): string {
   const hosts = config.hosts.map((host) => ({
     id: host.id,
@@ -146,7 +202,17 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
     ...(host.claudePath === null ? {} : { claudePath: host.claudePath }),
     ...(host.me === null ? {} : { me: { id: host.me.id, name: host.me.name } }),
   }));
-  return `${JSON.stringify({ hosts }, null, 2)}\n`;
+  const links = config.links.map((link) => ({
+    linkId: link.linkId,
+    localWorkspaceId: link.localWorkspaceId,
+    computerId: link.computerId,
+    cloudWorkspaceId: link.cloudWorkspaceId,
+    cloudWorkspaceName: link.cloudWorkspaceName,
+    ownerId: link.ownerId,
+    linkedAt: link.linkedAt,
+    ...(link.pendingUnlink ? { pendingUnlink: true } : {}),
+  }));
+  return `${JSON.stringify(links.length === 0 ? { hosts } : { hosts, links }, null, 2)}\n`;
 }
 
 /**
@@ -158,6 +224,7 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
   const text = serializeRemoteConfig(config);
   const reparsed = parseRemoteConfig(JSON.parse(text) as unknown, () => undefined);
   if (reparsed.hosts.length !== config.hosts.length) throw new Error("refusing to write a host that would not parse back");
+  if (reparsed.links.length !== config.links.length) throw new Error("refusing to write a link that would not parse back");
   await mkdir(dirname(filePath), { recursive: true });
   const temp = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
   const handle = await open(temp, "w", 0o600);
@@ -173,4 +240,25 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
     await rm(temp, { force: true });
     throw error;
   }
+}
+
+/** 每个配置文件一条写入链：设置页（setup-service）与共享上传（mirror）都写 remote.json，读改写不能交错 */
+const writeChains = new Map<string, Promise<unknown>>();
+
+/**
+ * 读 → 改 → 原子写，按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置），返回要写的新配置；
+ * 抛错 = 不写。回写进去的那份。
+ */
+export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
+  const previous = writeChains.get(filePath) ?? Promise.resolve();
+  const task = previous.then(async () => {
+    const next = change((await loadRemoteConfig(filePath)) ?? { hosts: [], links: [] });
+    await saveRemoteConfig(filePath, next);
+    return next;
+  });
+  writeChains.set(
+    filePath,
+    task.catch(() => undefined),
+  );
+  return task;
 }

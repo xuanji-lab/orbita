@@ -31,7 +31,7 @@ import type {
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
 import { isPersonId, isPersonName } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, saveRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
+import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
@@ -47,6 +47,11 @@ export interface CloudSetupDeps {
   exec?: SshExecutor;
   /** 配置 / 名单变了：立刻同步一次侧栏快照 */
   requestSidebarSync: () => void;
+  /**
+   * 一台云电脑从配置里移除了（共享到它的关联已随之从 remote.json 删掉）：上传服务据此停掉这些关联的定时器与在途状态。
+   * 不传 = 没有上传服务（测试）
+   */
+  onComputerRemoved?: (computerId: string) => void;
   now?: () => number;
   /** 探测结果缓存多久（发话选登录目录用），默认 5 分钟 */
   probeTtlMs?: number;
@@ -55,7 +60,7 @@ export interface CloudSetupDeps {
 const PROBE_TTL_MS = 5 * 60_000;
 
 function emptyConfig(): RemoteConfig {
-  return { hosts: [] };
+  return { hosts: [], links: [] };
 }
 
 function newComputerId(): string {
@@ -104,9 +109,10 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec">> & { exec: SshExecutor };
-  /** 写配置串行：两次快速点击不互相覆盖 */
-  private writing: Promise<unknown> = Promise.resolve();
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved">> & {
+    exec: SshExecutor;
+    onComputerRemoved: (computerId: string) => void;
+  };
   /** host id → 最近一次探测（键里含 ssh 与配置的登录目录：改了就作废） */
   private readonly probes = new Map<string, { at: number; key: string; result: CloudProbe }>();
 
@@ -114,6 +120,7 @@ export class CloudSetupService {
     this.deps = {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
+      onComputerRemoved: deps.onComputerRemoved ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
     };
@@ -133,16 +140,14 @@ export class CloudSetupService {
     return this.toSettings(await this.config());
   }
 
-  /** 读 → 改 → 原子写，串行；改完同步侧栏 */
-  private mutate(change: (config: RemoteConfig) => RemoteConfig): Promise<CloudSettings> {
-    const task = this.writing.then(async () => {
-      const next = change(await this.config());
-      await saveRemoteConfig(this.deps.configPath, next);
-      this.deps.requestSidebarSync();
-      return this.toSettings(next);
-    });
-    this.writing = task.catch(() => undefined);
-    return task;
+  /**
+   * 读 → 改 → 原子写，串行（按文件一条写入链，共享上传写 links 也排在同一条上：两次快速点击、设置与共享之间
+   * 不互相覆盖）；改完同步侧栏
+   */
+  private async mutate(change: (config: RemoteConfig) => RemoteConfig): Promise<CloudSettings> {
+    const next = await mutateRemoteConfig(this.deps.configPath, change);
+    this.deps.requestSidebarSync();
+    return this.toSettings(next);
   }
 
   add(draft: CloudComputerDraft): Promise<CloudSettings> {
@@ -170,9 +175,18 @@ export class CloudSetupService {
     });
   }
 
-  remove(id: string): Promise<CloudSettings> {
+  /**
+   * 只是本机不再连它（2026-12-19 定）：共享到它的本地工作区的关联一并从本机丢掉、停止上传；云电脑上的副本保持
+   * 最后一次同步的样子（「停止共享」才删副本）。已停止共享、还在等连上删副本的关联也一起丢掉——本机不再连它了
+   */
+  async remove(id: string): Promise<CloudSettings> {
     this.probes.delete(id);
-    return this.mutate((config) => ({ ...config, hosts: config.hosts.filter((host) => host.id !== id) }));
+    const settings = await this.mutate((config) => ({
+      hosts: config.hosts.filter((host) => host.id !== id),
+      links: config.links.filter((link) => link.computerId !== id),
+    }));
+    this.deps.onComputerRemoved(id);
+    return settings;
   }
 
   // ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ describe("parseRemoteConfig", () => {
           me: { id: ME_ID, name: "Alex" },
         },
       ],
+      links: [],
     });
     assert.equal(warns.length, 0);
   });
@@ -73,15 +74,15 @@ describe("parseRemoteConfig", () => {
   test("本地配置里的 workspaces 键：忽略并记日志（名单已挪到服务器上）", () => {
     const { warns, warn } = collectWarns();
     const config = parseRemoteConfig({ hosts: [], workspaces: [{ hostId: "gpubox", dir: "/x" }] }, warn);
-    assert.deepEqual(config, { hosts: [] });
+    assert.deepEqual(config, { hosts: [], links: [] });
     assert.equal(warns.length, 1);
     assert.match(warns[0] ?? "", /workspaces/);
   });
 
   test("整个不是对象 / hosts 不是数组：空配置 + 记日志", () => {
     const { warns, warn } = collectWarns();
-    assert.deepEqual(parseRemoteConfig([1, 2], warn), { hosts: [] });
-    assert.deepEqual(parseRemoteConfig({ hosts: "gpubox" }, warn), { hosts: [] });
+    assert.deepEqual(parseRemoteConfig([1, 2], warn), { hosts: [], links: [] });
+    assert.deepEqual(parseRemoteConfig({ hosts: "gpubox" }, warn), { hosts: [], links: [] });
     assert.equal(warns.length, 2);
   });
 
@@ -96,6 +97,36 @@ describe("parseRemoteConfig", () => {
     assert.deepEqual(parseRemoteConfig(JSON.parse(serializeRemoteConfig(config)), () => undefined), config);
     // 全局 me.name 不再写出去
     assert.equal((JSON.parse(serializeRemoteConfig(config)) as Record<string, unknown>)["me"], undefined);
+  });
+
+  test("links（共享着的本地工作区）：好的原样进来、写回去再读回来一样；指向没有的云电脑 / 重复 / 形状坏的丢掉；没有关联时不写 links 键", () => {
+    const link = {
+      linkId: "lk-0123456789abcdef",
+      localWorkspaceId: "0a0a0a0a-0000-4000-8000-000000000001",
+      computerId: "labbox",
+      cloudWorkspaceId: "ws-0123456789ab",
+      cloudWorkspaceName: "game",
+      ownerId: ME_ID,
+      linkedAt: 5,
+      pendingUnlink: true,
+    };
+    const config = parseRemoteConfig(
+      {
+        ...GOOD,
+        links: [
+          link,
+          { ...link, linkId: "lk-1111111111111111" }, // 同一个本地工作区第二条
+          { ...link, linkId: "lk-2222222222222222", localWorkspaceId: "0b0b0b0b-0000-4000-8000-000000000002", computerId: "gone" },
+          { ...link, linkId: "nope", localWorkspaceId: "0c0c0c0c-0000-4000-8000-000000000003" },
+        ],
+      },
+      () => undefined,
+    );
+    assert.deepEqual(config.links, [link]);
+    assert.deepEqual(parseRemoteConfig(JSON.parse(serializeRemoteConfig(config)), () => undefined), config);
+    const bare = parseRemoteConfig(GOOD, () => undefined);
+    assert.deepEqual(bare.links, []);
+    assert.equal("links" in (JSON.parse(serializeRemoteConfig(bare)) as Record<string, unknown>), false);
   });
 });
 
@@ -115,7 +146,7 @@ describe("loadRemoteConfig", () => {
       const path = join(dir, "remote.json");
       await writeFile(path, "{ 写了一半", "utf8");
       const { warns, warn } = collectWarns();
-      assert.deepEqual(await loadRemoteConfig(path, warn), { hosts: [] });
+      assert.deepEqual(await loadRemoteConfig(path, warn), { hosts: [], links: [] });
       assert.equal(warns.length, 1);
     } finally {
       await rm(dir, { recursive: true, force: true });

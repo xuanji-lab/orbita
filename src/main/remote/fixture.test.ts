@@ -1,0 +1,50 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { CloudLinkView } from "../../shared/remote-setup.ts";
+import { remoteFixture, RemoteSetupFixture } from "./fixture.ts";
+import { sleep } from "./test-rig.ts";
+
+const LOCAL_A = "0a0a0a0a-0000-4000-8000-000000000001";
+const LOCAL_B = "0b0b0b0b-0000-4000-8000-000000000002";
+
+test("fixture 的共享只演状态：同步中 → 已同步；「游戏开发」演传不上去，此时停止共享 = 记着等连上；labbox 没起名 → no-name；目标被移除 → target-missing", async () => {
+  const pushed: CloudLinkView[][] = [];
+  const fixture = new RemoteSetupFixture("full", null, (views) => pushed.push(views));
+  const workspaces = remoteFixture("full", Date.now()).workspaces;
+  const byName = (name: string) => workspaces.find((w) => w.name === name);
+  const generative = byName("生成模型");
+  const game = byName("游戏开发");
+  const orbita = byName("orbita");
+  assert.ok(generative !== undefined && game !== undefined && orbita !== undefined);
+  const unnamed = fixture.link({ localWorkspaceId: LOCAL_A, computerId: "labbox", cloudWorkspaceId: orbita.id });
+  assert.equal(unnamed.ok ? "ok" : unnamed.failure, "no-name");
+  assert.deepEqual(fixture.link({ localWorkspaceId: LOCAL_A, computerId: "gpubox", cloudWorkspaceId: generative.id }), { ok: true });
+  assert.deepEqual(fixture.link({ localWorkspaceId: LOCAL_B, computerId: "gpubox", cloudWorkspaceId: game.id }), { ok: true });
+  assert.deepEqual(fixture.links().map((view) => view.state), ["syncing", "syncing"]);
+  await sleep(1400);
+  assert.deepEqual(fixture.links().map((view) => view.state), ["synced", "failing"]);
+  assert.deepEqual(fixture.unlink({ localWorkspaceId: LOCAL_B }), { ok: true, deleted: false });
+  assert.equal(fixture.links()[1]?.state, "pending-unlink");
+  fixture.removeWorkspace({ host: generative.host, dir: generative.dir });
+  assert.equal(fixture.links()[0]?.state, "target-missing");
+  assert.deepEqual(fixture.unlink({ localWorkspaceId: LOCAL_A }), { ok: true, deleted: true });
+  assert.ok(pushed.length >= 5);
+  // 新建的共享工作区：已同步，但演一条会话被拒收（rejectedSessions）
+  const dir = "/home/shared/fixture-rejects";
+  assert.deepEqual(fixture.addWorkspace({ computerId: "gpubox", dir, name: "拒收演示" }), { ok: true });
+  try {
+    const added = remoteFixture("full", Date.now()).workspaces.find((w) => w.dir === dir);
+    assert.ok(added !== undefined);
+    assert.deepEqual(fixture.link({ localWorkspaceId: LOCAL_A, computerId: "gpubox", cloudWorkspaceId: added.id }), { ok: true });
+    await sleep(1400);
+    assert.deepEqual(
+      fixture.links().map((view) => [view.state, view.rejectedSessions]),
+      [
+        ["pending-unlink", 0],
+        ["synced", 1],
+      ],
+    );
+  } finally {
+    fixture.removeWorkspace({ host: "gpubox", dir });
+  }
+});
