@@ -53,11 +53,12 @@ export function ChannelHoldBar(props: { sessionId: string; onOpenPanel?: () => v
   );
 }
 
-/** 标题后面那半句：有人在等回答最要紧；否则说「为什么先没送进来」（开关 > 读写信号 > 重启留下的） */
+/** 标题后面那半句：有人在等回答最要紧；否则说「为什么先没送进来」（开关 > 读写信号 > 没投出去留下的） */
 function noteOf(view: HoldView, t: Messages): string | null {
   if (view.summary.hasQuestion) return t.channelHold.withAsk(view.summary.questions);
   if (view.holdOn) return t.channelHold.reasons.switch;
   if (view.reading !== null) return t.channelHold.reasons[view.reading];
-  if (view.held.every((item) => item.recovered)) return t.channelHold.reasons.recovered;
+  // 没投出去留下的：重启 / 刷新前恢复的，或「现在讨论」投递失败放回的（后者不会自动重试）
+  if (view.held.every((item) => item.restored || item.blockAutoRelease)) return t.channelHold.reasons.recovered;
   return null;
 }

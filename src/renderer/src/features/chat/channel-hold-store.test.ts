@@ -21,7 +21,8 @@ function report(id: string, childId: string, kind: ChannelMessage["kind"], creat
     id,
     childId,
     childWorkbench: `/wb/${childId}`,
-    recovered: false,
+    restored: false,
+    blockAutoRelease: false,
     message: { id, from: "child", author: "model", kind, text: `${kind}:${id}`, delivery: "followUp", createdAt },
   };
 }
@@ -114,17 +115,12 @@ describe("开关关着：靠读写信号兜底，done / failed / question 各自
     strictEqual(env.delivered.length, 1);
   });
 
-  it("窗口不在前台 → 攒；回前台后静止才投", () => {
+  it("窗口不在前台不再攒：store 里已经没有窗口焦点这个信号（回归：过夜挂机整条线停住）", () => {
     const env = setupOff();
-    env.store.setWindowFocused(false);
-    strictEqual(arrive(env, report("m1", "c1", "done")), "held");
-    env.advance(300_000);
-    env.store.tick(env.now());
-    strictEqual(env.delivered.length, 0);
-    env.store.setWindowFocused(true);
-    env.store.setViewing("main", "p", { scrolledUp: false });
-    env.advance(READING_QUIET_MS + 1);
-    env.store.tick(env.now());
+    // 旧实现有 setWindowFocused / 失焦监听；删掉后不该留任何入口
+    strictEqual("setWindowFocused" in env.store, false);
+    // 用户过夜时窗口必然不在前台：回报照旧直接投，不许攒
+    strictEqual(arrive(env, report("m1", "c1", "done")), "delivered");
     strictEqual(env.delivered.length, 1);
   });
 
@@ -182,8 +178,8 @@ describe("开关开着（默认）：不自动开轮", () => {
     env.store.release("p");
     strictEqual(env.delivered.length, 1, "先尝试过一次强制投递");
     env.store.setHoldOn("p", false);
-    // deliverNext 的 onFailure：IPC 失败，按原状态 re-hold
-    env.store.hold("p", [{ ...item, recovered: true }]);
+    // deliverNext 的 onFailure：IPC 失败，按原状态 re-hold，并挡住自动放行
+    env.store.hold("p", [{ ...item, blockAutoRelease: true }]);
     deepStrictEqual(env.store.getView("p")?.held.map((entry) => entry.id), ["m1"]);
     env.advance(60_000);
     env.store.tick(env.now());
@@ -274,7 +270,7 @@ describe("刷新 / 重启后攒着的还在", () => {
     deepStrictEqual(JSON.parse(second.storage.data.get(HOLD_OFF_KEY) ?? "null"), []);
   });
 
-  it("到达时记引用，重建后从账本回读成「恢复」项；恢复项不自动投，只能点『现在讨论』", async () => {
+  it("到达时记引用，重建后从账本回读成「恢复」项；开关开着时照样只攒着、等『现在讨论』", async () => {
     const first = setup();
     arrive(first, report("m1", "c1", "done"));
     arrive(first, report("m2", "c2", "question"));
@@ -287,7 +283,7 @@ describe("刷新 / 重启后攒着的还在", () => {
     };
     await second.store.restore(async (_parent, child) => ledgers[child] ?? []);
     const held = second.store.getView("p")?.held ?? [];
-    deepStrictEqual(held.map((item) => [item.id, item.recovered, item.childWorkbench]), [
+    deepStrictEqual(held.map((item) => [item.id, item.restored, item.childWorkbench]), [
       ["m1", true, "/wb/c1"],
       ["m2", true, "/wb/c2"],
     ]);
@@ -296,6 +292,37 @@ describe("刷新 / 重启后攒着的还在", () => {
     strictEqual(second.delivered.length, 0, "恢复项不自动投");
     second.store.release("p");
     strictEqual(second.delivered[0]?.length, 2);
+  });
+
+  it("开关关着时，恢复出来的回报自动放行（改前必须手点「现在讨论」）", async () => {
+    const saved = JSON.stringify({
+      p: [{ childId: "c1", messageId: "m1", childWorkbench: "/wb/c1" }],
+    });
+    const env = setup({ [HOLD_PENDING_KEY]: saved });
+    env.store.setHoldOn("p", false);
+    await env.store.restore(async () => [report("m1", "c1", "done").message]);
+    strictEqual(env.store.getView("p")?.held.length, 1, "恢复时先入攒");
+    env.advance(1_000);
+    env.store.tick(env.now());
+    strictEqual(env.delivered.length, 1, "父空闲、没在看 → 下一次复查就投");
+    deepStrictEqual(env.delivered[0]?.map((item) => item.id), ["m1"]);
+    strictEqual(env.store.getView("p")?.held.length, 0);
+  });
+
+  it("开关关着，恢复出来的回报在用户正看着（往上翻）时仍先攒着，回底部静止后才投", async () => {
+    const saved = JSON.stringify({
+      p: [{ childId: "c1", messageId: "m1", childWorkbench: "/wb/c1" }],
+    });
+    const env = setup({ [HOLD_PENDING_KEY]: saved });
+    env.store.setViewing("main", "p", { scrolledUp: true });
+    env.store.setHoldOn("p", false);
+    await env.store.restore(async () => [report("m1", "c1", "done").message]);
+    env.store.tick(env.now());
+    strictEqual(env.delivered.length, 0, "在读，先不投");
+    env.store.setViewing("main", "p", { scrolledUp: false });
+    env.advance(READING_QUIET_MS + 1);
+    env.store.tick(env.now());
+    strictEqual(env.delivered.length, 1);
   });
 
   it("账本里找不到的、已被回答的 question 在恢复时抹掉，不留幽灵", async () => {

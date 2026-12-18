@@ -6,7 +6,8 @@
  * 正在读的内容被新回答顶开。这里把「要不要现在投给父模型」拆成两个可测的判定：
  *
  * 1. **用户在读 / 在写吗**（`readingReason`）：输入框有未发送的字、对话列没在底部、
- *    最近几秒内有滚动 / 选字 / 键盘输入、窗口不在前台——任一条成立就先攒着。
+ *    最近几秒内有滚动 / 选字 / 键盘输入——任一条成立就先攒着。**窗口在不在前台不算**
+ *    （2026-12-19 用户过夜挂机：窗口必然不在前台，旧实现因此把回报全攒住、主模型一直等子模型）。
  * 2. **开关**（`holdOn`，按会话记，**默认开**——2026-11-23 用户：开关给他掌控感，由他决定什么时候讨论）：
  *    开着时 done / failed / progress 一律不自动开轮，只有用户点「现在讨论」才投；question 同样不自动投，
  *    但要给明显的提示（见 summarizeHeld）。关掉以后才轮到第 1 条的读写判定当兜底。
@@ -29,8 +30,6 @@ export const HOLD_POLL_MS = 1_000;
 
 /** 判定「在读 / 在写」要用的输入信号。全部来自代码里拿得到的事实，不猜意图 */
 export interface ReadingSignals {
-  /** 窗口在前台（document.hasFocus() 且可见） */
-  windowFocused: boolean;
   /** 这条会话的输入框里有未发送的字（trim 后非空 / 有附件由调用方折算） */
   draftNonEmpty: boolean;
   /** 这条会话的对话列此刻正被看着（聊天面挂着它）。没被看着的会话谈不上「在读」 */
@@ -41,14 +40,14 @@ export interface ReadingSignals {
   lastActivityAt: number | null;
 }
 
-export type ReadingReason = "draft" | "scrolled-up" | "active" | "background";
+export type ReadingReason = "draft" | "scrolled-up" | "active";
 
 /**
  * 用户此刻在读 / 在写吗？是则返回原因（界面要告诉用户「为什么先没打扰」），否则 null。
- * 优先级只影响提示文案：输入框里的字最具体，其次往上翻，其次刚动过，最后才是窗口在后台。
+ * 优先级只影响提示文案：输入框里的字最具体，其次往上翻，其次刚动过。
  * - 输入框有字：不论看没看着这条会话都算（草稿按会话存，字在那里就是还没写完）。
  * - 往上翻 / 刚动过：只有这条会话正被看着才算。
- * - 窗口不在前台：用户不在，等他回来再投（回来后的 `active` 静止窗口接着生效）。
+ * - 窗口在不在前台与「在读」无关：用户过夜挂机时窗口必然不在前台，但那时恰恰该直接投。
  */
 export function readingReason(
   signals: ReadingSignals,
@@ -58,7 +57,6 @@ export function readingReason(
   if (signals.draftNonEmpty) return "draft";
   if (signals.viewed && signals.scrolledUp) return "scrolled-up";
   if (signals.viewed && signals.lastActivityAt !== null && now - signals.lastActivityAt < quietMs) return "active";
-  if (!signals.windowFocused) return "background";
   return null;
 }
 
@@ -69,10 +67,15 @@ export interface HeldReport {
   childWorkbench: string;
   message: ChannelMessage;
   /**
-   * 重启 / 刷新后从磁盘恢复出来的：用户可能早已在别处处理过，不自动投，
-   * 只留在提示条里等用户点「现在讨论」。
+   * 从磁盘恢复出来的（重启 / 刷新前没投出去的）。只用于提示条文案「上次没投出去的」；
+   * **不阻止自动放行**——开关关着时照样按读写判定投（2026-12-19 用户：睡醒验收，别再手点）。
    */
-  recovered: boolean;
+  restored: boolean;
+  /**
+   * 用户点「现在讨论」但投递失败后放回攒着的：**不**自动放行，否则每秒的复查会反复重试同一次失败投递。
+   * 只等用户再点一次「现在讨论」。与 `restored` 是两件事，别合并成一个布尔。
+   */
+  blockAutoRelease: boolean;
 }
 
 /**
@@ -88,8 +91,8 @@ export function shouldHold(input: { holdOn: boolean; reading: ReadingReason | nu
 
 /**
  * 攒着的要不要自动投了。四个条件同时成立：开关关着、父会话空闲、用户没在读 / 写、
- * 且至少有一条不是「重启恢复出来的」。恢复出来的只能由用户点「现在讨论」投
- * （一打开旧会话就自己开一轮是更大的打岔）。
+ * 且至少有一条不是「投递失败放回的」。重启恢复出来的不挡（开关关着就该自动开轮）；
+ * 投递失败放回的挡，否则每秒的复查会反复重试同一次失败投递。
  */
 export function shouldAutoRelease(input: {
   holdOn: boolean;
@@ -98,7 +101,7 @@ export function shouldAutoRelease(input: {
   held: readonly HeldReport[];
 }): boolean {
   if (input.holdOn || input.phase !== "idle" || input.reading !== null) return false;
-  return input.held.some((item) => !item.recovered);
+  return input.held.some((item) => !item.blockAutoRelease);
 }
 
 /** 入攒：按 id 去重；同一子会话只留最新一条 progress，done / failed / question 全留 */
