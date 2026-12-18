@@ -100,15 +100,19 @@ export function useFileTree(
   /** 树的代次：会话 / 工作区 / 工作区列表一变就 +1。在途的 refresh 落定时代次
    *  变了就整轮作废——否则旧会话的根与目录会盖掉新树 */
   const generationRef = useRef(0);
-  /** 上一个 sessionId：切会话 = 换一棵树，旧会话的展开状态与缓存不带过去 */
-  const prevSessionRef = useRef<string | null>(sessionId);
+  /** 上一个请求上下文：切会话 / 工作区时，旧根在新根回来前也不能被新上下文拿去 fs:list。 */
+  const treeKey = JSON.stringify([sessionId, workspaceId, extraWorkspaceId]);
+  const prevTreeKeyRef = useRef(treeKey);
+  const contextChanged = prevTreeKeyRef.current !== treeKey;
 
   const loadDir = useCallback(
     async (root: string, dir: string): Promise<void> => {
       if (dirsRef.current.has(dir) || pendingRef.current.has(dir)) return;
+      const generation = generationRef.current;
       pendingRef.current.add(dir);
       try {
         const res = await api.files.list({ sessionId, workspaceId, root, dir, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) });
+        if (generationRef.current !== generation) return;
         const next = new Map(dirsRef.current);
         // 键用请求的 dir 而不是回执的 res.dir：回执是 realpath 过的，根路径带 symlink
         // 时两者不同，而渲染与 refresh 都按请求路径查——键错了就永远 Loading
@@ -116,9 +120,10 @@ export function useFileTree(
         dirsRef.current = next;
         setDirs(next);
       } catch (cause) {
-        setActionError(failMessage(cause, t, locale));
+        if (generationRef.current === generation) setActionError(failMessage(cause, t, locale));
       } finally {
-        pendingRef.current.delete(dir);
+        // 旧请求不能删掉新代次同目录的去重标记。
+        if (generationRef.current === generation) pendingRef.current.delete(dir);
       }
     },
     [sessionId, workspaceId, extraWorkspaceId, t, locale],
@@ -130,6 +135,7 @@ export function useFileTree(
    * ——目录增删即时可见，不另开刷新口子。
    */
   const loadRoots = useCallback(async (): Promise<void> => {
+    const generation = generationRef.current;
     setRootsLoading(true);
     setRootsError(null);
     try {
@@ -137,6 +143,7 @@ export function useFileTree(
       const { visible, attachments, cited, subsessions } = splitRoots(
         await api.files.roots({ sessionId, workspaceId, ...(extraWorkspaceId === null ? {} : { extraWorkspaceId }) }),
       );
+      if (generationRef.current !== generation) return;
       setRoots(visible);
       setAttachmentsRoot(attachments);
       setCitedRoots(cited);
@@ -146,25 +153,32 @@ export function useFileTree(
         if (root.exists) void loadDir(root.path, root.path);
       }
     } catch (cause) {
-      setRootsError(failMessage(cause, t, locale));
+      if (generationRef.current === generation) setRootsError(failMessage(cause, t, locale));
     } finally {
-      setRootsLoading(false);
+      if (generationRef.current === generation) setRootsLoading(false);
     }
   }, [sessionId, workspaceId, extraWorkspaceId, loadDir, t, locale]);
 
   useEffect(() => {
     generationRef.current += 1;
-    // 切会话：清缓存与展开状态（新会话新树；也免得 Map 随会话数无限长）
-    if (prevSessionRef.current !== sessionId) {
-      prevSessionRef.current = sessionId;
-      pendingRef.current.clear();
+    // 每次代次更换都允许新请求重新去重；旧请求 finally 不会删新代次的标记。
+    pendingRef.current.clear();
+    // 切会话 / 工作区：根、缓存与展开状态都属于旧树。根也当场清掉，不能在新根
+    // 回来前让 Finder 的 openPath 用新会话上下文去列旧根（白名单会拒绝）。
+    if (prevTreeKeyRef.current !== treeKey) {
+      prevTreeKeyRef.current = treeKey;
       dirsRef.current = new Map();
       expandedRef.current = new Set();
+      setRoots([]);
+      setAttachmentsRoot(null);
+      setCitedRoots([]);
+      setSubsessionRoots([]);
       setDirs(new Map());
       setExpanded(new Set());
+      setActionError(null);
     }
     void loadRoots();
-  }, [sessionId, workspaceId, extraWorkspaceId, workspaces, loadRoots]);
+  }, [sessionId, workspaceId, extraWorkspaceId, workspaces, treeKey, loadRoots]);
 
   const toggle = useCallback(
     (root: string, dir: string): void => {
@@ -293,16 +307,17 @@ export function useFileTree(
   );
 
   return {
-    roots,
-    attachmentsRoot,
-    citedRoots,
-    subsessionRoots,
-    rootsLoading,
-    rootsError,
-    dirs,
-    expanded,
-    actionError,
-    refreshing,
+    // effect 清根之前的那一拍也返回空快照：渲染期 contextChanged 就已知旧根不能再用。
+    roots: contextChanged ? [] : roots,
+    attachmentsRoot: contextChanged ? null : attachmentsRoot,
+    citedRoots: contextChanged ? [] : citedRoots,
+    subsessionRoots: contextChanged ? [] : subsessionRoots,
+    rootsLoading: contextChanged || rootsLoading,
+    rootsError: contextChanged ? null : rootsError,
+    dirs: contextChanged ? new Map() : dirs,
+    expanded: contextChanged ? new Set() : expanded,
+    actionError: contextChanged ? null : actionError,
+    refreshing: contextChanged ? false : refreshing,
     toggle,
     openPath,
     reveal,
