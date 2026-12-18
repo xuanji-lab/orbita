@@ -5864,8 +5864,10 @@ function TurnOutputsBlock(props: { unit: TurnOutputsUnit; toolResults: ToolResul
   const { channel } = props;
   const mine = allOutputs(props.unit.calls, props.toolResults, props.unit.docs, props.unit.web, props.unit.media);
   const childOutputs = useChildrenOutputs(props.unit.children, props.unit.children.map((child) => (channel.childPhases.get(child.peerId) ?? "idle") === "idle" ? "1" : "0").join(""));
-  // 子会话交回的产物和主会话自己的摆进同一摞：每张带上「来自子会话…」（标题 + 型号名）
-  const fromChildren = props.unit.children.flatMap((child) => {
+  // Bot 不把 Worker 的产物归属或跳转带进主对话；主智能体自己的产物照常显示
+  const fromChildren = channel.orchestrateCards === true
+    ? []
+    : props.unit.children.flatMap((child) => {
     const loaded = childOutputs.get(child.messageId);
     if (loaded === undefined || loaded === null) return [];
     const source: OutputSource = {
