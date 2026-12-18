@@ -80,6 +80,8 @@ export function ChatStatus(props: {
   entry: SessionEntry;
   /** 主会话自己在跑 / 等你（侧栏状态饼同一个推导）：在做的那步画不画在跑饼 */
   working: boolean;
+  /** Bot 形态：不展示 Worker、Worker 的交回开关与它们的进度 / 产物 */
+  orchestrate?: boolean;
   onOpenSubSession: (childId: string) => void;
   onOpenTerminal: (terminalId: string) => void;
   onOpenAutomation: (automationId: string) => void;
@@ -88,6 +90,7 @@ export function ChatStatus(props: {
 }) {
   const t = useT();
   const { entry, sessionId, session } = props;
+  const orchestrate = props.orchestrate === true;
   const turnActive = entry.phase === "turn";
   // 窄（放下最窄的卡后对话列不到 480，见 fitsPanel）时卡默认收成小钮；在窄的时候点开算这一次的，不改宽时记住的开 / 收
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -138,8 +141,8 @@ export function ChatStatus(props: {
   const timeline = useMemo(() => planTimeline(folded.slim), [folded]);
   const plan = useMemo(() => planView(timeline), [timeline]);
 
-  // ── 子会话 ──
-  const kids = useMemo(() => childSessions(session.sessions, sessionId), [session.sessions, sessionId]);
+  // ── 子会话（Bot 不展示：Worker 只留在执行层，不进状态卡） ──
+  const kids = useMemo(() => (orchestrate ? [] : childSessions(session.sessions, sessionId)), [session.sessions, sessionId, orchestrate]);
   const summaries = useChannelSummaries(sessionId);
   const kidIds = useMemo(() => kids.map((meta) => meta.id), [kids]);
   const channels = useParentChannels(sessionId, kidIds);
@@ -235,8 +238,8 @@ export function ChatStatus(props: {
             )}
             {signal !== null && <span className="cs-pill-n">{label}</span>}
           </button>
-          {/* 与状态合并成同一枚小钮，不向下再叠一枚胶囊遮正文 */}
-          <HoldRow sessionId={sessionId} variant="pill" />
+          {/* 与状态合并成同一枚小钮，不向下再叠一枚胶囊遮正文；Bot 不显示 Worker 的交回开关 */}
+          {!orchestrate && <HoldRow sessionId={sessionId} variant="pill" />}
         </div>
       </div>
     );
@@ -244,7 +247,7 @@ export function ChatStatus(props: {
 
   const goalVersions = ledger.entries.filter((item) => item.kind === "goal");
   const working = props.working || turnActive;
-  const hasPlan = timeline !== null && plan !== null;
+  const hasPlan = !orchestrate && timeline !== null && plan !== null;
   return (
     <div className="cs-host" ref={hostRef}>
       <div className="cs-card" role="complementary" aria-label={t.chatStatus.name} data-over={!squeeze || undefined} style={{ width }}>
@@ -261,7 +264,7 @@ export function ChatStatus(props: {
           </button>
         </div>
         {/* 不打岔：卡头下面一行，带字的开关——一眼能看到现在是开还是关 */}
-        <HoldRow sessionId={sessionId} variant="card" />
+        {!orchestrate && <HoldRow sessionId={sessionId} variant="card" />}
         <ScrollBox memo={memo}>
           {(hasPlan || children.length > 0) && (
             <ProgressSection

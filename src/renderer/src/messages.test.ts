@@ -28,6 +28,9 @@ const ALLOWED_LATIN = new Set([
   "OfficeCLI",
   "ORBITA",
   "OFFICECLI",
+  // 产品形态专名：Session（任务执行空间）与 Bot（主智能体的聊天入口，不强行翻译）
+  "Session",
+  "Bot",
   // 品牌
   "orbita",
   "GitHub",

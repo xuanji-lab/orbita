@@ -60,6 +60,8 @@ export interface ChannelViewContext {
   channelSummaries: ReadonlyMap<string, ChannelSummary>;
   /** 派出卡 / 交回产出读同一份 phase 快照；key 变化会让 ChatView 重建 channel 对象。 */
   childPhases: ReadonlyMap<string, SessionEntry["phase"]>;
+  /** Bot 形态：隐藏 Worker 的派出卡与来往消息，只显示主智能体自己的内容 */
+  orchestrateCards?: boolean;
   /**
    * 编排形态才给：子会话 id → 运行态（含「停下来问你」的等你，与侧栏 / 树同一份）。给了的话派出卡的
    * 在跑 / 等你 / 空闲用编排那一套词（agents.status），不用单智能体的「运行中」。null = 单智能体，照旧

@@ -1536,6 +1536,7 @@ function ChatViewBody(props: {
       ownModelName: session.model === null ? null : modelDisplayNameOf(session.model.modelId),
       channelSummaries,
       childPhases,
+      orchestrateCards,
       childRunState: orchestrateCards ? childRunState : null,
       openSubSession,
       litSubSessionId,
@@ -1578,13 +1579,14 @@ function ChatViewBody(props: {
   );
   // 星系首页（原型 proto/home-galaxy）：主槽首页把工作区名拉到门面上，输入框里不再出现
   // 工作区芯片；右抽屉里的极简首页没有门面，芯片照旧（不然就没地方选新任务放在哪）
-  const galaxyHome = homeActive && homeBare !== true;
+  // Session 首页才保留星系；Bot 首页只看主智能体与 composer
+  const galaxyHome = homeActive && homeBare !== true && props.orchestrate !== true;
   /**
-   * 编排形态下的工作区自己的 New Task 页（侧栏点智能体行 / 工具栏新任务 / 星系名菜单选了某个工作区）：同一个首页，
+   * Bot 的工作区首页：发送一律进主智能体，不再铺星系或 Worker。
    * 作用域落在这个工作区——输入框钉在底部（与聊天页同位同形），上方整块给这座星系，星系用真实数据。
    * 单智能体形态的版式不动（「标题与输入框在上、星系在下」），星系与编排同一套、同一份真实数据（galaxyFigure）。
    */
-  const scopedHome = galaxyHome && props.orchestrate === true;
+  const scopedHome = homeActive && props.orchestrate === true;
   // 工作区 New Task 页：量星空那一块留出的滚动条位，写进 --transcript-scrollbar（与聊天页 Pane 同一个量法），
   // 页脚右内边距补同样多——输入卡与对话页的逐像素对齐，发出第一句时不横跳（2026-11-24 实测横跳 5.5px）
   useLayoutEffect(() => {
@@ -1711,19 +1713,8 @@ function ChatViewBody(props: {
     if (entry.pointer !== null && target === null) rebuild();
     session.sendInto({ id: target, onCreated: entry.onMainCreated, onMissing: rebuild });
   };
-  const entryControl =
-    entry === undefined ? undefined : (
-      <Segmented
-        className="entry-choice"
-        label={t.agents.entryLabel}
-        value={entry.choice}
-        options={[
-          { value: "new", label: t.agents.entryNew, title: t.agents.entryNewTip },
-          { value: "main", label: t.agents.entryMain, title: t.agents.entryMainTip(scopeNameOf(session, t.agents.home)) },
-        ]}
-        onChange={entry.onChoice}
-      />
-    );
+  // Bot 不让用户选「新开 Worker / 主智能体」：始终发进主智能体
+  const entryControl = undefined;
 
   /**
    * 电脑使用授权（甲 / 乙 两张 UI 的共享上下文，2026-11-27）。
@@ -1795,7 +1786,7 @@ function ChatViewBody(props: {
         // （那段位移量的是旧首页的版式，在这里会让输入框在不该出现的位置闪一下，2026-11-24 用户报）
         if (homeActive && props.orchestrate !== true) startLeave();
         setMainRebuilt(false);
-        if (entry !== undefined) submitEntry(entry.choice);
+        if (entry !== undefined) submitEntry("main");
         else session.send();
       }}
       onStop={session.stop}
@@ -1936,7 +1927,7 @@ function ChatViewBody(props: {
     // 发出第一句后它不用滑，原地变成聊天页的输入框；上方整块是这座星系，门面（星系名 + slogan）浮在星系左上。
     // 首页记录（等你 / 进行中）不在这里列：要你动手的事由页头胶囊（点了直达）、侧栏这一行与等你的行星外圈来说，
     // 星系不被一张列表挤小。
-    if (scopedHome && galaxyData !== null) {
+    if (scopedHome) {
       const scopeName = scopeNameOf(session, t.agents.home);
       return (
         <div
@@ -1976,9 +1967,6 @@ function ChatViewBody(props: {
                 </div>
               </div>
             )}
-            <div className="ws-home-galaxy">
-              {galaxyFigure(true)}
-            </div>
           </div>
           <div ref={travelRef} className="chat-footer home-travel ws-home-foot">
             <div className="chat-foot-col" style={{ display: "grid", gap: "var(--space-2)" }}>
@@ -2224,7 +2212,7 @@ function ChatViewBody(props: {
                     让用户仍然答得上——否则主进程要等到 120s 超时才按拒绝收口 */}
                 <ComputerUseConsentAskFallback />
                 {/* 子会话交回了 N 件：先攒在这里、不替用户开一轮（channel-hold.ts）；与排队条同一层 */}
-                {openId !== "" && <ChannelHoldBar sessionId={openId} onOpenPanel={props.onOpenSubSessionsList} />}
+                {openId !== "" && !orchestrateCards && <ChannelHoldBar sessionId={openId} onOpenPanel={props.onOpenSubSessionsList} />}
                 {/* 通话条：输入框正上方，与排队条同一配方；不在通话也没问题要说时不占位 */}
                 {callable && <CallBar call={call} onOpenSettings={props.onOpenVoiceSettings ?? null} />}
                 {/* 排队卡片：比 composer 高一层（等待发出的事），比意图确认卡低一层（确认要求回答才继续） */}
@@ -4383,6 +4371,8 @@ function EntryView(props: {
     return <IntentRecallFinalCard record={entry.record} onOpenIntentPanel={props.onOpenIntentPanel} />;
   }
   if (entry.kind === "channelMark") {
+    // Bot 只显示主智能体：Worker 的交回、问询与进度不进入主对话流
+    if (props.channel.orchestrateCards === true) return null;
     // 子会话流里的父侧消息（task / reply / stop）：正文直接进对话流——虚线气泡 +
     // 引子（2026-10-12 用户裁决：父会话给子会话的命令要直接出现在子会话的 UI 里），
     // 不再是一行「在通道里查看」的胶囊。
@@ -5874,8 +5864,10 @@ function TurnOutputsBlock(props: { unit: TurnOutputsUnit; toolResults: ToolResul
   const { channel } = props;
   const mine = allOutputs(props.unit.calls, props.toolResults, props.unit.docs, props.unit.web, props.unit.media);
   const childOutputs = useChildrenOutputs(props.unit.children, props.unit.children.map((child) => (channel.childPhases.get(child.peerId) ?? "idle") === "idle" ? "1" : "0").join(""));
-  // 子会话交回的产物和主会话自己的摆进同一摞：每张带上「来自子会话…」（标题 + 型号名）
-  const fromChildren = props.unit.children.flatMap((child) => {
+  // Bot 不把 Worker 的产物归属或跳转带进主对话；主智能体自己的产物照常显示
+  const fromChildren = channel.orchestrateCards === true
+    ? []
+    : props.unit.children.flatMap((child) => {
     const loaded = childOutputs.get(child.messageId);
     if (loaded === undefined || loaded === null) return [];
     const source: OutputSource = {
@@ -6512,6 +6504,8 @@ function ToolLine(props: {
     );
   }
   if ((props.toolName === "reply_subsession" || props.toolName === "report_to_parent") && !failed) {
+    // Bot 只显示主智能体：回复 / 交回 Worker 的工具行与点击入口都不出现
+    if (props.channel.orchestrateCards === true) return null;
     return (
       <ChannelSendToolLine
         toolName={props.toolName}
@@ -7008,6 +7002,8 @@ function DelegateToolLine(props: {
   interrupted: boolean;
   channel: ChannelViewContext;
 }) {
+  // Bot 不展示 Worker 的派出卡（delegate 仍可在后台发生）
+  if (props.channel.orchestrateCards === true) return null;
   const card = delegateCard(props.result);
   const taskPreview = deriveSessionTitle(toolCallSummary("delegate", props.input) ?? "");
   if (card === null) {
