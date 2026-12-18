@@ -69,9 +69,18 @@ export function FinderColumns(props: {
   );
 
   // 深层路径优先保住当前目录的全名；较早的祖先留在路径条左侧，可横滚找回。
+  // 树从预览旁隐藏 → 显示时宽度从 0 恢复，也要重新落到当前段，不能只监听 pathKey。
   useEffect(() => {
     const el = pathRef.current;
-    if (el !== null) el.scrollLeft = el.scrollWidth;
+    if (el === null) return;
+    const reveal = (): void => {
+      el.scrollLeft = el.scrollWidth;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [pathKey]);
 
   // 会话 / 工作区换了，旧路径与历史一并作废；视图档位本身由 FilesPanel 保留。
