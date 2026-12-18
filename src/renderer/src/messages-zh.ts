@@ -1227,6 +1227,21 @@ export const zh: Messages = {
     emergencyStopped: "已急停：这一轮已经停下，本会话的电脑使用授权已撤销。沙箱没有关闭，画面还在。",
   },
 
+  chatTabs: {
+    tabs: "任务标签页",
+    newTab: "新建任务或打开已有任务",
+    columns: "对话列数",
+    oneColumn: "显示一列",
+    twoColumns: "显示两列",
+    oneShort: "1 列",
+    twoShort: "2 列",
+    collapsed: "内容已收起",
+    restore: "点击恢复",
+    searchTasks: "搜索任务…",
+    scrollTabs: "滚动任务标签页",
+    scrollColumns: "滚动对话列",
+  },
+
   drawer: {
     title: "辅助对话",
     filter: "过滤任务…",

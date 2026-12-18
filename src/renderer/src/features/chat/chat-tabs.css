@@ -1,0 +1,221 @@
+/* ChatView 多标签：平直标签行 + 发丝线。选中只用中性底，不与纸井做反圆角融合。 */
+.chat-tabs-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.chat-tabs-bar {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-panel);
+}
+
+.chat-tabs-strip-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-tabs-strip {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 calc(var(--control-height-md) + var(--space-2));
+  min-width: 0;
+}
+
+.chat-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 200px;
+  min-width: 112px;
+  max-width: 200px;
+  border-right: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+}
+
+.chat-tab[data-active="true"] {
+  background: var(--option-active-bg);
+  color: var(--color-text-primary);
+}
+
+.chat-tab-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+  padding-inline: var(--space-2) var(--space-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  text-align: left;
+}
+
+.chat-tab-main:hover {
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
+}
+
+.chat-tab-name {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-tab-running {
+  flex: 0 0 auto;
+  color: var(--color-warning);
+  animation: spin 1s linear infinite;
+}
+
+.chat-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 var(--control-height-xs);
+  width: var(--control-height-xs);
+  height: var(--control-height-xs);
+  margin-right: var(--space-1);
+  padding: 0;
+  color: var(--color-text-tertiary);
+  opacity: 0;
+}
+
+.chat-tab:hover .chat-tab-close,
+.chat-tab:focus-within .chat-tab-close,
+.chat-tab[data-active="true"] .chat-tab-close {
+  opacity: 1;
+}
+
+.chat-tabs-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+  height: calc(var(--control-height-md) + var(--space-2));
+  margin-left: var(--space-2);
+}
+
+.chat-tabs-columns {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  white-space: nowrap;
+}
+
+.chat-tabs-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.chat-tabs-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-tabs-track {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-height: 0;
+}
+
+.chat-tabs-scrollbar-row {
+  position: relative;
+  flex: 0 0 calc(var(--space-3) + var(--space-1));
+  min-height: calc(var(--space-3) + var(--space-1));
+  background: var(--color-bg-panel);
+}
+
+.chat-tabs-scrollbar-row-tabs {
+  width: 100%;
+}
+
+.chat-tab-collapsed {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-5);
+  color: var(--color-text-secondary);
+}
+
+.chat-tab-collapsed-title {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-tab-column {
+  position: relative;
+  flex: 0 0 var(--chat-tab-column-width);
+  width: var(--chat-tab-column-width);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-panel);
+}
+
+.chat-tab-column:first-child {
+  border-left: 0;
+}
+
+/* ChatView 单槽时由父布局给出宽度；放进横向 track 后，隐式 grid 列会退回
+   min-content。只在新列容器里把这一列显式拉满，消息列与输入卡才能同宽可读。 */
+.chat-tab-column .chat-pane {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 实验状态卡是整片主区的一张浮卡，不是每列各一张。多标签时若沿用它的
+   --cs-reserve，每个 ChatPane 都再扣掉 400px，双列只剩字条宽；这里收起浮卡，
+   把宽度还给两列。普通单会话仍走 chat-status.css 原布局。 */
+.pane-main:has(.chat-tabs-shell) .cs-host {
+  display: none;
+}
+
+.pane-main:has(.chat-tabs-shell) .chat-tab-column .chat-pane {
+  padding-top: 0;
+  padding-right: 0;
+}
+
+.chat-tab-column[data-active="true"]::before {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--color-border-strong);
+  content: "";
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-tab-running {
+    animation-duration: 0.01ms;
+  }
+}

@@ -205,6 +205,8 @@ export function Menu(props: {
    * 否则会出现「左栏亮着某家、列表里全是别家」这种自相矛盾的画面。
    */
   onSearch?: (query: string) => void;
+  /** 默认模型文案；任务 / 文件等其它消费者按对象换成自己的搜索提示 */
+  searchPlaceholder?: string;
   /**
    * 清单为空时写什么。**空不等于「搜不到」**：星标一格都没星过时列表也是空的，
    * 而那与搜索无关。所以那句话得由调用方给——它才知道现在是什么过滤状态。
@@ -600,7 +602,7 @@ export function Menu(props: {
                 <input
                   ref={searchRef}
                   value={query}
-                  placeholder={t.menu.searchModels}
+                  placeholder={props.searchPlaceholder ?? t.menu.searchModels}
                   spellCheck={false}
                   onChange={(e) => {
                     setQuery(e.target.value);
