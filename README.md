@@ -107,7 +107,21 @@ LaTeX 编译需要本机 TeX 环境；Word 导出需要 pandoc 3.10.2 或更新�
 
 ## 截图
 
-（待补）
+**单智能体：目标、计划、上下文与对话过程放在同一个工作面里。**
+
+![单智能体工作区：复现 UrbanGPT 的任务、三步计划与右侧进度面板](./resources/screenshots/agent-workspace.webp)
+
+**编排（Beta）：每个工作区有主智能体、固定职能的子智能体，以及随任务生长的会话星系。**
+
+![编排工作区：城市感知课题的主星、三颗子智能体行星与会话轨道](./resources/screenshots/orchestration.webp)
+
+**LaTeX 论文工作台：源码与 PDF 并排，编译状态、问题定位和对话保持在同一屏。**
+
+![LaTeX 论文工作台：左侧源码、右侧编译后的 PDF，对话收在右栏](./resources/screenshots/latex-workbench.webp)
+
+**演示文稿：从一句需求生成可编辑的幻灯片，在右栏排版、预览并导出。**
+
+![演示文稿工作面：左侧对话，右侧五页学术主题幻灯片编辑器](./resources/screenshots/slides.webp)
 
 ## 快速开始
 
