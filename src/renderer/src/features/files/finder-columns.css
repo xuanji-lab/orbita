@@ -1,0 +1,188 @@
+/* Finder / Miller 列是文件面板的一种显示形态，不另造卡片：仍用 .file-row 与发丝线。 */
+.files-finder {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.files-finder-nav {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--space-0-5);
+  min-width: 0;
+  min-height: var(--control-height-md);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.files-finder-path {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+
+.files-finder-path::-webkit-scrollbar {
+  display: none;
+}
+
+.files-finder-crumb {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  color: var(--color-text-tertiary);
+}
+
+.files-finder-crumb button {
+  min-width: 0;
+  max-width: 160px;
+  overflow: hidden;
+  padding: var(--space-0-5) var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.files-finder-crumb button:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.files-finder-crumb button[aria-current="location"] {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.files-finder-notices {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+}
+
+.files-finder-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: hidden;
+}
+
+.files-finder-track {
+  display: flex;
+  align-items: stretch;
+  width: max-content;
+  min-width: 100%;
+  height: 100%;
+}
+
+.files-finder-column {
+  flex: 0 0 208px;
+  width: 208px;
+  min-width: 0;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-bottom: var(--space-4);
+  border-right: 1px solid var(--color-border-subtle);
+  padding-bottom: var(--space-4);
+}
+
+.files-finder-column .panel-empty {
+  margin: var(--space-2) var(--space-1);
+}
+
+.finder-root-host {
+  position: relative;
+}
+
+.finder-root-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  height: var(--list-item-compact);
+  padding-right: var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-base);
+  text-align: left;
+  cursor: pointer;
+}
+
+.finder-root-row > svg {
+  flex: 0 0 auto;
+  color: var(--color-text-tertiary);
+}
+
+.finder-root-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finder-root-kind {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+
+.finder-root-host:hover .finder-root-kind,
+.finder-root-host:focus-within .finder-root-kind {
+  opacity: 0;
+}
+
+.finder-entry {
+  min-width: 0;
+}
+
+.files-finder-title {
+  /* 面板身份至少保住「文件 / Files」；视图双键已合成一个，不再先吃标题。 */
+  min-width: calc(var(--space-4) * 4);
+}
+
+/* 窄栏文件树是上层浮层：不能被会话状态胶囊（--z-float）盖住导航与排序。 */
+@container (max-width: 639px) {
+  .files-panel-layout[data-file="open"][data-tree="on"] .files-panel-tree {
+    z-index: var(--z-float);
+  }
+}
+
+.finder-root-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
+/* 玄色短滑块也要一眼认出是控件；轨道仍只在 hover / focus 出现。 */
+:root[data-theme="black"] .files-finder .h-scroll-thumb {
+  background: var(--color-text-tertiary);
+}
+
+@container (max-width: 300px) {
+  .files-finder-column {
+    flex-basis: 180px;
+    width: 180px;
+  }
+
+  .finder-root-kind:not(.finder-root-warning) {
+    display: none;
+  }
+}
