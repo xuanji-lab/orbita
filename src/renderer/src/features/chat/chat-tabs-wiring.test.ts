@@ -21,6 +21,8 @@ describe("chat tabs：真实调用链", () => {
     assert.match(tabs, /useHScroll\(null, \[order, columns\], \{ wheel: "shift" \}\)/);
     assert.match(tabs, /<HScrollBar target=\{contentScroll\.element\}/);
     assert.match(tabs, /index >= range\.start && index < range\.end/);
-    assert.match(tabs, /props\.wrapped \? <ChatTabColumn/);
+    assert.match(tabs, /activeIndex: tabs\.findIndex/);
+    assert.match(tabs, /<CollapsedChatTab/);
+    assert.match(tabs, /searchPlaceholder=\{t\.chatTabs\.searchTasks\}/);
   });
 });

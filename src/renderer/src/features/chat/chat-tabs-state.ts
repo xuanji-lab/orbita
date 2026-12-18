@@ -8,9 +8,51 @@ export interface ChatTab {
   sessionId: string | null;
 }
 
+export interface ChatTabOpenAttempt {
+  key: string;
+  sessionId: string | null;
+  viewedId: string | null;
+  retryToken: number;
+}
+
+/**
+ * 每个额外标签一个打开闸门：同目标、同用户激活票号只尝试一次。失败不会每次渲染
+ * 隐式重试；用户再点标签会抬高 retryToken，于是同一目标也获得一次新尝试。
+ */
+export function createChatTabOpenGate(): (
+  input: ChatTabOpenAttempt,
+  openSession: (id: string) => Promise<boolean>,
+) => Promise<boolean> {
+  let lastAttempt: string | null = null;
+  return async (input, openSession) => {
+    if (input.sessionId === null || input.viewedId === input.sessionId) return false;
+    const attempt = `${input.key}:${input.sessionId}:${input.retryToken}`;
+    if (attempt === lastAttempt) return false;
+    lastAttempt = attempt;
+    return openSession(input.sessionId);
+  };
+}
+
+export const CHAT_TAB_OPEN_LIMIT = 50;
+
+export interface ChatTabSessionChoice {
+  id: string;
+  title: string;
+}
+
+/** 默认最近 50；有搜索词时搜全部标题，但仍只给前 50 条命中，避免近 2000 行一次入 DOM。 */
+export function chatTabOpenChoices<T extends ChatTabSessionChoice>(
+  sessions: readonly T[],
+  query: string,
+): T[] {
+  const q = query.trim().toLowerCase();
+  const candidates = q === "" ? sessions : sessions.filter((meta) => meta.title.toLowerCase().includes(q));
+  return candidates.slice(0, CHAT_TAB_OPEN_LIMIT);
+}
+
 export type ChatColumnCount = 1 | 2;
 export const MAIN_CHAT_TAB = "main";
-export const CHAT_COLUMN_MIN_WIDTH = 420;
+export const CHAT_COLUMN_MIN_WIDTH = 480;
 
 export function initialChatTabs(sessionId: string | null = null): ChatTab[] {
   return [{ key: MAIN_CHAT_TAB, sessionId }];
@@ -78,14 +120,26 @@ export function visibleChatTabRange(input: {
   viewportWidth: number;
   columnWidth: number;
   columns: ChatColumnCount;
+  /** 激活列始终占一个挂载位；浏览其它列时它可以在视口外，但不能被 cap 卸掉。 */
+  activeIndex?: number;
 }): { start: number; end: number } {
   const { count, columnWidth, columns } = input;
+  const active = input.activeIndex;
   if (count <= 0) return { start: 0, end: 0 };
-  if (input.viewportWidth <= 0) return { start: 0, end: Math.min(count, columns) };
+  if (input.viewportWidth <= 0) {
+    if (active === undefined || active < 0 || active >= count) return { start: 0, end: Math.min(count, columns) };
+    const end = active + 1;
+    return { start: Math.max(0, end - columns), end };
+  }
   const left = Math.max(0, input.scrollLeft);
   const start = Math.min(count - 1, Math.floor(left / columnWidth));
   const end = Math.min(count, start + columns, Math.max(start + 1, Math.ceil((left + input.viewportWidth) / columnWidth)));
-  return { start, end };
+  if (active === undefined || active < 0 || active >= count || (active >= start && active < end)) {
+    return { start, end };
+  }
+  if (active < start) return { start: active, end: Math.min(count, active + columns) };
+  const activeEnd = active + 1;
+  return { start: Math.max(0, activeEnd - columns), end: activeEnd };
 }
 
 /** 标签激活后把它完整滚进视野；已经完整可见就不抢滚动位置。 */

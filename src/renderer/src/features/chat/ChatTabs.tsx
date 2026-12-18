@@ -6,6 +6,8 @@ import { IconButton } from "../../shell/IconButton";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { useHScroll } from "../../shell/h-scroll.ts";
 import { HScrollBar } from "../../shell/HScrollBar.tsx";
+import { PanelEmpty } from "../../shell/PanelEmpty.tsx";
+import { Segmented } from "../settings/SettingControls.tsx";
 import "../../shell/h-scroll.css";
 import { useT } from "../../locale.ts";
 import type { ChatSession, SessionEngine } from "./useChatSession.ts";
@@ -14,7 +16,9 @@ import type { ChatTabViewStore } from "./chat-tabs-store.ts";
 import {
   MAIN_CHAT_TAB,
   chatColumnWidth,
+  chatTabOpenChoices,
   closeChatTab,
+  createChatTabOpenGate,
   initialChatTabs,
   openChatTab,
   revealChatColumn,
@@ -57,6 +61,10 @@ export function ChatTabs(props: ChatTabsProps) {
   tabsRef.current = tabs;
   const nextKey = useRef(1);
   const [columns, setColumns] = useState<ChatColumnCount>(1);
+  const [openMenu, setOpenMenu] = useState(false);
+  const [openQuery, setOpenQuery] = useState("");
+  const retryNonce = useRef(0);
+  const [retryRequest, setRetryRequest] = useState({ key: "", token: 0 });
   const order = tabs.map((tab) => tab.key).join("\n");
   const contentScroll = useHScroll(null, [order, columns], { wheel: "shift" });
   const viewport = contentScroll.element;
@@ -74,6 +82,8 @@ export function ChatTabs(props: ChatTabsProps) {
 
   const activate = useCallback(
     (key: string) => {
+      retryNonce.current += 1;
+      setRetryRequest({ key, token: retryNonce.current });
       props.onActiveKey(key);
       if (viewport === null) return;
       const index = tabsRef.current.findIndex((tab) => tab.key === key);
@@ -99,6 +109,10 @@ export function ChatTabs(props: ChatTabsProps) {
     [props],
   );
   const newTab = useCallback(() => addTab(null), [addTab]);
+  const handleOpenMenu = useCallback((open: boolean) => {
+    setOpenMenu(open);
+    if (!open) setOpenQuery("");
+  }, []);
   useEffect(() => {
     props.actionsRef.current = { newTab };
     return () => {
@@ -141,7 +155,7 @@ export function ChatTabs(props: ChatTabsProps) {
     if (target !== null) viewport.scrollLeft = target;
     // 只跟激活、列数与标签顺序；手动横滚不被拽回激活列
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.activeKey, columns, order, props.suspended, props.orchestrate, viewport]);
+  }, [props.activeKey, columns, order, props.suspended, props.orchestrate, viewport, viewportWidth]);
 
   if (props.orchestrate) {
     const tab = tabs.find((entry) => entry.key === MAIN_CHAT_TAB) ?? { key: MAIN_CHAT_TAB, sessionId: mainViewedId };
@@ -168,6 +182,7 @@ export function ChatTabs(props: ChatTabsProps) {
               render={false}
               wrapped={false}
               viewStore={props.viewStore}
+              retryToken={retryRequest.key === entry.key ? retryRequest.token : 0}
               onSession={onSession}
               onActivate={activate}
               renderSession={props.renderSession}
@@ -192,6 +207,7 @@ export function ChatTabs(props: ChatTabsProps) {
             render={false}
             wrapped={false}
             viewStore={props.viewStore}
+            retryToken={retryRequest.key === tab.key ? retryRequest.token : 0}
             onSession={onSession}
             onActivate={activate}
             renderSession={props.renderSession}
@@ -213,6 +229,7 @@ export function ChatTabs(props: ChatTabsProps) {
         render
         wrapped={false}
         viewStore={props.viewStore}
+        retryToken={retryRequest.key === tab.key ? retryRequest.token : 0}
         onSession={onSession}
         onActivate={activate}
         renderSession={props.renderSession}
@@ -227,11 +244,20 @@ export function ChatTabs(props: ChatTabsProps) {
     viewportWidth,
     columnWidth,
     columns,
+    activeIndex: tabs.findIndex((tab) => tab.key === props.activeKey),
   });
+  const openChoices = openMenu ? chatTabOpenChoices(rootSessions(props.engine.sessions), openQuery) : [];
   const openItems: MenuItem[] = [
-    { id: "new", label: t.common.newTask, icon: "plus", onSelect: newTab },
+    {
+      id: "new",
+      label: t.common.newTask,
+      icon: "plus",
+      // Menu 内部还会按当前 query 过一次；带上它让「新任务」在搜索时仍是常驻动作。
+      searchText: `${t.common.newTask} ${openQuery}`,
+      onSelect: newTab,
+    },
     { id: "rule", label: "", rule: true },
-    ...rootSessions(props.engine.sessions).map(
+    ...openChoices.map(
       (meta): MenuItem => ({
         id: meta.id,
         label: meta.title,
@@ -253,31 +279,23 @@ export function ChatTabs(props: ChatTabsProps) {
           onClose={close}
         />
         <div className="chat-tabs-tools row-trailing">
-          <div className="chat-tabs-columns" role="group" aria-label={t.chatTabs.columns}>
-            <button
-              type="button"
-              className="quiet-control chat-tabs-column-choice"
-              aria-pressed={columns === 1}
-              aria-label={t.chatTabs.oneColumn}
-              title={t.chatTabs.oneColumn}
-              onClick={() => setColumns(1)}
-            >
-              1
-            </button>
-            <button
-              type="button"
-              className="quiet-control chat-tabs-column-choice"
-              aria-pressed={columns === 2}
-              aria-label={t.chatTabs.twoColumns}
-              title={t.chatTabs.twoColumns}
-              onClick={() => setColumns(2)}
-            >
-              2
-            </button>
-          </div>
+          <Segmented
+            className="chat-tabs-columns"
+            label={t.chatTabs.columns}
+            value={columns}
+            options={[
+              { value: 1 as const, label: t.chatTabs.oneShort, title: t.chatTabs.oneColumn },
+              { value: 2 as const, label: t.chatTabs.twoShort, title: t.chatTabs.twoColumns },
+            ]}
+            onChange={(next) => setColumns(next)}
+          />
           <Menu
             items={openItems}
             searchable
+            searchPlaceholder={t.chatTabs.searchTasks}
+            onSearch={setOpenQuery}
+            onOpenChange={handleOpenMenu}
+            emptyText={(query) => t.drawer.noMatch(query)}
             align="end"
             panelMinWidth={240}
             panelMaxWidth={360}
@@ -311,6 +329,7 @@ export function ChatTabs(props: ChatTabsProps) {
               render={index >= range.start && index < range.end}
               wrapped
               viewStore={props.viewStore}
+              retryToken={retryRequest.key === tab.key ? retryRequest.token : 0}
               onSession={onSession}
               onActivate={activate}
               renderSession={props.renderSession}
@@ -318,7 +337,12 @@ export function ChatTabs(props: ChatTabsProps) {
           ))}
         </div>
       </div>
-      <HScrollBar target={contentScroll.element} view={contentScroll.metrics} label={t.chatTabs.scrollColumns} />
+      {contentScroll.metrics.clientWidth > 0 &&
+        contentScroll.metrics.scrollWidth > contentScroll.metrics.clientWidth + 1 && (
+          <div className="chat-tabs-scrollbar-row">
+            <HScrollBar target={contentScroll.element} view={contentScroll.metrics} label={t.chatTabs.scrollColumns} />
+          </div>
+        )}
     </div>
   );
 }
@@ -331,6 +355,7 @@ function ChatTabSlot(props: {
   render: boolean;
   wrapped: boolean;
   viewStore: ChatTabViewStore;
+  retryToken: number;
   onSession: (key: string, sessionId: string | null) => void;
   onActivate: (key: string) => void;
   renderSession: (tab: ChatTab, session: ChatSession, active: boolean) => ReactNode;
@@ -365,7 +390,15 @@ function MainChatTabSlot(props: {
   const viewedId = props.session.sessionId ?? props.session.opened?.id ?? null;
   useEffect(() => props.onSession(props.tab.key, viewedId), [props.tab.key, viewedId, props.onSession]);
   if (!props.render) {
-    return props.wrapped ? <ChatTabColumn {...props}>{null}</ChatTabColumn> : null;
+    return props.wrapped ? (
+      <ChatTabColumn {...props}>
+        <CollapsedChatTab
+          tab={props.tab}
+          sessions={props.session.sessions}
+          onActivate={() => props.onActivate?.(props.tab.key)}
+        />
+      </ChatTabColumn>
+    ) : null;
   }
   const content = props.renderSession(props.tab, props.session, props.active);
   if (!props.wrapped) return content;
@@ -379,31 +412,75 @@ function ExtraChatTabSlot(props: {
   render: boolean;
   wrapped: boolean;
   viewStore: ChatTabViewStore;
+  retryToken: number;
   onSession: (key: string, sessionId: string | null) => void;
   onActivate: (key: string) => void;
   renderSession: (tab: ChatTab, session: ChatSession, active: boolean) => ReactNode;
 }) {
   const view = useSessionView(props.engine, `chat-tab:${props.tab.key}`);
+  const openGate = useRef(createChatTabOpenGate());
   const viewedId = view.sessionId ?? view.opened?.id ?? null;
+  const previousViewedId = useRef(viewedId);
   useLayoutEffect(() => {
     props.viewStore.publish(props.tab.key, view, props.active);
   });
   useEffect(() => () => props.viewStore.remove(props.tab.key), [props.tab.key, props.viewStore]);
-  useEffect(() => props.onSession(props.tab.key, viewedId), [props.tab.key, viewedId, props.onSession]);
-
-  // 只在目标会话变化时打开；失败不在每次渲染里隐式重试，用户可再点标签重试。
   useEffect(() => {
-    if (props.tab.sessionId === null || viewedId === props.tab.sessionId) return;
-    void view.openSession(props.tab.sessionId);
+    const previous = previousViewedId.current;
+    previousViewedId.current = viewedId;
+    // 首次打开目标时槽天然是 null；不能把目标清掉。失败也要留住目标，等用户再点重试。
+    if (viewedId === null && previous === null && props.tab.sessionId !== null) return;
+    props.onSession(props.tab.key, viewedId);
+  }, [props.tab.key, viewedId, props.onSession]);
+
+  // 初始 / 换目标自动开一次；失败后仅「再点标签」抬高的 retryToken 能开启新尝试。
+  useEffect(() => {
+    void openGate.current(
+      {
+        key: props.tab.key,
+        sessionId: props.tab.sessionId,
+        viewedId,
+        retryToken: props.retryToken,
+      },
+      (id) => view.openSession(id),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.tab.key, props.tab.sessionId]);
+  }, [props.tab.key, props.tab.sessionId, props.retryToken, viewedId]);
 
   if (!props.render) {
-    return props.wrapped ? <ChatTabColumn {...props}>{null}</ChatTabColumn> : null;
+    return props.wrapped ? (
+      <ChatTabColumn {...props}>
+        <CollapsedChatTab
+          tab={props.tab}
+          sessions={props.engine.sessions}
+          onActivate={() => props.onActivate(props.tab.key)}
+        />
+      </ChatTabColumn>
+    ) : null;
   }
   const content = props.renderSession(props.tab, view, props.active);
   if (!props.wrapped) return content;
   return <ChatTabColumn {...props}>{content}</ChatTabColumn>;
+}
+
+function CollapsedChatTab(props: {
+  tab: ChatTab;
+  sessions: SessionEngine["sessions"];
+  onActivate: () => void;
+}) {
+  const t = useT();
+  const title = props.sessions.find((meta) => meta.id === props.tab.sessionId)?.title ?? t.common.newTask;
+  return (
+    <div className="chat-tab-collapsed" data-collapsed="true">
+      <strong className="chat-tab-collapsed-title">{title}</strong>
+      <PanelEmpty
+        icon="panel-right"
+        exit={{ label: t.chatTabs.restore, onClick: props.onActivate }}
+      >
+        {t.chatTabs.collapsed}
+      </PanelEmpty>
+    </div>
+  );
 }
 
 function ChatTabColumn(props: {
@@ -450,7 +527,7 @@ function ChatTabStrip(props: {
     event.currentTarget.parentElement?.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]")[target]?.focus();
   };
   return (
-    <>
+    <div className="chat-tabs-strip-wrap">
       <div
         id="chat-tabs-strip-scroll"
         ref={scroll.ref}
@@ -491,7 +568,11 @@ function ChatTabStrip(props: {
         );
       })}
       </div>
-      <HScrollBar target={scroll.element} view={scroll.metrics} label={t.chatTabs.scrollTabs} />
-    </>
+      {scroll.metrics.clientWidth > 0 && scroll.metrics.scrollWidth > scroll.metrics.clientWidth + 1 && (
+        <div className="chat-tabs-scrollbar-row chat-tabs-scrollbar-row-tabs">
+          <HScrollBar target={scroll.element} view={scroll.metrics} label={t.chatTabs.scrollTabs} />
+        </div>
+      )}
+    </div>
   );
 }

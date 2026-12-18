@@ -11,19 +11,25 @@
 .chat-tabs-bar {
   position: relative;
   display: flex;
-  align-items: center;
-  flex: 0 0 calc(var(--control-height-md) + var(--space-2));
+  align-items: flex-start;
+  flex: 0 0 auto;
   min-width: 0;
   padding-inline: var(--space-2);
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-bg-panel);
 }
 
+.chat-tabs-strip-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .chat-tabs-strip {
   display: flex;
   align-items: stretch;
-  align-self: stretch;
-  flex: 1 1 auto;
+  flex: 0 0 calc(var(--control-height-md) + var(--space-2));
   min-width: 0;
 }
 
@@ -101,29 +107,15 @@
   align-items: center;
   gap: var(--space-1);
   flex: 0 0 auto;
+  height: calc(var(--control-height-md) + var(--space-2));
   margin-left: var(--space-2);
 }
 
 .chat-tabs-columns {
   display: flex;
   align-items: center;
-  gap: var(--space-0-5);
-}
-
-.chat-tabs-column-choice {
-  width: var(--control-height-xs);
-  height: var(--control-height-xs);
-  padding: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
-.chat-tabs-column-choice[aria-pressed="true"] {
-  background: var(--option-active-bg);
-  color: var(--color-text-primary);
-  font-weight: 600;
+  gap: 0;
+  white-space: nowrap;
 }
 
 .chat-tabs-viewport {
@@ -146,6 +138,35 @@
   align-items: stretch;
   height: 100%;
   min-height: 0;
+}
+
+.chat-tabs-scrollbar-row {
+  position: relative;
+  flex: 0 0 calc(var(--space-3) + var(--space-1));
+  min-height: calc(var(--space-3) + var(--space-1));
+  background: var(--color-bg-panel);
+}
+
+.chat-tabs-scrollbar-row-tabs {
+  width: 100%;
+}
+
+.chat-tab-collapsed {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-5);
+  color: var(--color-text-secondary);
+}
+
+.chat-tab-collapsed-title {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-tab-column {

@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import {
   CHAT_COLUMN_MIN_WIDTH,
   chatColumnWidth,
+  chatTabOpenChoices,
   closeChatTab,
+  createChatTabOpenGate,
   initialChatTabs,
   openChatTab,
   revealChatColumn,
@@ -38,6 +40,20 @@ describe("chat tabs：标签集合与激活归属", () => {
     assert.deepEqual(closeChatTab(tabs, "a", "b"), { tabs: [tabs[1], tabs[2]], activeKey: "b", resetKey: null });
   });
 
+  it("打开失败后不在重渲染中重试，用户再点同一标签才重试并成功", async () => {
+    const gate = createChatTabOpenGate();
+    const outcomes = [false, true];
+    let calls = 0;
+    const openSession = async (_id: string): Promise<boolean> => outcomes[calls++] ?? false;
+    const request = { key: "tab-2", sessionId: "A", viewedId: null, retryToken: 0 };
+    assert.equal(await gate(request, openSession), false);
+    await gate(request, openSession);
+    assert.equal(calls, 1);
+    assert.equal(await gate({ ...request, retryToken: 1 }, openSession), true);
+    await gate({ ...request, retryToken: 1 }, openSession);
+    assert.equal(calls, 2);
+  });
+
   it("最后一枚关闭后留下同 key 的干净新任务", () => {
     const result = closeChatTab([{ key: "main", sessionId: "A" }], "main", "main");
     assert.deepEqual(result, { tabs: [{ key: "main", sessionId: null }], activeKey: "main", resetKey: "main" });
@@ -47,17 +63,39 @@ describe("chat tabs：标签集合与激活归属", () => {
 describe("chat tabs：可读列宽与离屏窗口", () => {
   it("宽窗平分，窄窗溢出而不是挤窄", () => {
     assert.equal(chatColumnWidth(1200, 2), 600);
+    assert.equal(CHAT_COLUMN_MIN_WIDTH, 480);
     assert.equal(chatColumnWidth(700, 2), CHAT_COLUMN_MIN_WIDTH);
     assert.equal(chatColumnWidth(320, 1), CHAT_COLUMN_MIN_WIDTH);
   });
 
   it("六枚标签只渲染视口内两列，滚到末尾找回第六枚", () => {
-    const layout = { count: 6, viewportWidth: 840, columnWidth: 420, columns: 2 as const };
+    const layout = { count: 6, viewportWidth: 960, columnWidth: 480, columns: 2 as const };
     assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 0 }), { start: 0, end: 2 });
-    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 210 }), { start: 0, end: 2 });
-    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 1680 }), { start: 4, end: 6 });
-    assert.equal(revealChatColumn({ index: 5, scrollLeft: 0, viewportWidth: 840, columnWidth: 420 }), 1680);
-    assert.equal(revealChatColumn({ index: 0, scrollLeft: 1680, viewportWidth: 840, columnWidth: 420 }), 0);
+    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 240 }), { start: 0, end: 2 });
+    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 1920 }), { start: 4, end: 6 });
+    assert.equal(revealChatColumn({ index: 5, scrollLeft: 0, viewportWidth: 960, columnWidth: 480 }), 1920);
+    assert.equal(revealChatColumn({ index: 0, scrollLeft: 1920, viewportWidth: 960, columnWidth: 480 }), 0);
+    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 0, activeIndex: 5 }), { start: 4, end: 6 });
+    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 1920, activeIndex: 0 }), { start: 0, end: 2 });
+    assert.deepEqual(visibleChatTabRange({ ...layout, scrollLeft: 0, viewportWidth: 0, activeIndex: 5 }), { start: 4, end: 6 });
+  });
+});
+
+describe("chat tabs：打开已有只渲染最近 / 命中前 50", () => {
+  const sessions = Array.from({ length: 2000 }, (_, index) => ({
+    id: `id-${index}`,
+    title: index === 1999 ? "第 1999 条 Needle 会话" : `旧会话 ${index}`,
+  }));
+
+  it("近 2000 条默认只给最近 50，搜索能找到第 1999 条且命中集仍 capped", () => {
+    const recent = chatTabOpenChoices(sessions, "");
+    assert.equal(recent.length, 50);
+    assert.equal(recent[0]?.id, "id-0");
+    assert.equal(recent.some((meta) => meta.id === "id-1999"), false);
+    assert.deepEqual(chatTabOpenChoices(sessions, "needle").map((meta) => meta.id), ["id-1999"]);
+    const broad = chatTabOpenChoices(sessions, "旧会话");
+    assert.equal(broad.length, 50);
+    assert.equal(broad.some((meta) => meta.id === "id-1999"), false);
   });
 });
 
