@@ -210,6 +210,35 @@ describe("readWindowsVmManifest", () => {
     }
   });
 
+  it("哈希必须是完整 sha256（63 位 / 非 hex 都拒）；health.checkedAt 必须是可解析时间", () => {
+    const dir = tempDir();
+    const shortHash = validManifest();
+    (shortHash["iso"] as Record<string, unknown>)["sha256"] = `sha256:${"b".repeat(63)}`;
+    const shortResult = readWindowsVmManifest(writeManifest(dir, shortHash));
+    assert.equal(shortResult.ok, false);
+    if (!shortResult.ok) {
+      assert.equal(shortResult.error, "corrupt");
+      assert.match(shortResult.detail, /iso/);
+    }
+    const badTime = validManifest();
+    badTime["health"] = { status: "passed", checkedAt: "not-a-date", detail: "ok" };
+    const timeResult = readWindowsVmManifest(writeManifest(dir, badTime));
+    assert.equal(timeResult.ok, false);
+    if (!timeResult.ok) {
+      assert.equal(timeResult.error, "corrupt");
+      assert.match(timeResult.detail, /health\.checkedAt/);
+    }
+  });
+
+  it("template.adminUser 可选，记了就保留（只记用户名）", () => {
+    const dir = tempDir();
+    const manifest = validManifest();
+    (manifest["template"] as Record<string, unknown>)["adminUser"] = "orbita";
+    const result = readWindowsVmManifest(writeManifest(dir, manifest));
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.manifest.template.adminUser, "orbita");
+  });
+
   it("iso 写了但字段不全：corrupt", () => {
     const dir = tempDir();
     const manifest = validManifest();

@@ -407,6 +407,16 @@ export class WindowsVmBridgeManager implements WindowsVmBridgePort {
     return await this.waitTransfer(vmId, transferId);
   }
 
+  /** 宿主文件 → guest 目标文件（AppSandbox file_transfer；目标已存在不覆盖） */
+  async uploadFile(vmId: string, hostPath: string, guestPath: string): Promise<void> {
+    await this.transfer(vmId, { direction: "toGuest", mode: "file", hostPath, guestPath });
+  }
+
+  /** guest 源文件 → 宿主目标文件（AppSandbox file_transfer；目标已存在不覆盖） */
+  async downloadFile(vmId: string, guestPath: string, hostPath: string): Promise<void> {
+    await this.transfer(vmId, { direction: "fromGuest", mode: "file", hostPath, guestPath });
+  }
+
   async isInstalled(vmId: string, sshInfo: SshInfoLike, version: string): Promise<boolean> {
     const exe = guestBridgeExePath(version);
     const programDataScript = guestProgramDataStartupPath(version);
