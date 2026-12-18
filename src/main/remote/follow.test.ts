@@ -2,8 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import type { RemoteReadResult, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
+import type { RemoteReadResult, RemoteRecord, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, persistedBlocksOf } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
@@ -130,7 +129,8 @@ function streamEvent(event: Record<string, unknown>): Record<string, unknown> {
   return { out: { type: "stream_event", event, parent_tool_use_id: null, session_id: "x", uuid: "e" } };
 }
 
-function textOf(record: TranscriptItem): string {
+function textOf(record: RemoteRecord): string {
+  if (record.role !== "user" && record.role !== "assistant" && record.role !== "tool") return "";
   if (record.role === "tool") return "";
   return record.content.map((block) => (block.type === "text" ? block.text : "")).join("");
 }
@@ -140,8 +140,8 @@ function okResults(pushes: RemoteTranscriptUpdate[]): Extract<RemoteReadResult, 
 }
 
 /** 按推送序列把界面看到的记录攒起来（reset 整份替换、否则按 id 覆盖） */
-function mergedRecords(pushes: RemoteTranscriptUpdate[]): TranscriptItem[] {
-  let records: TranscriptItem[] = [];
+function mergedRecords(pushes: RemoteTranscriptUpdate[]): RemoteRecord[] {
+  let records: RemoteRecord[] = [];
   for (const result of okResults(pushes)) {
     if (result.reset) records = [...result.records];
     else {

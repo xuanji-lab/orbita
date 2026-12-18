@@ -11,6 +11,15 @@ describe("对话区 IPC 入参校验", () => {
     strictEqual(isRemoteSessionRef({ ...ref, host: "" }), false);
   });
 
+  it("镜像会话的 ref：mirror 可缺席，给了 linkId 就得是 lk- + 16 位小写十六进制（路径样的一律拒）", () => {
+    strictEqual(isRemoteSessionRef({ ...ref, mirror: { linkId: "lk-0123456789abcdef" } }), true);
+    strictEqual(isRemoteSessionRef({ ...ref, mirror: { linkId: "../lk-0123456789abcdef" } }), false);
+    strictEqual(isRemoteSessionRef({ ...ref, mirror: { linkId: "lk-0123456789ABCDEF" } }), false);
+    strictEqual(isRemoteSessionRef({ ...ref, mirror: {} }), false);
+    strictEqual(isRemoteSessionRef({ ...ref, mirror: null }), false);
+    strictEqual(isRemoteSendArgs({ ...ref, mirror: { linkId: "lk-0123456789abcdef" }, isNew: false, text: "继续" }), true);
+  });
+
   it("读：游标可缺席，给了就得是不太长的字符串", () => {
     strictEqual(isRemoteReadArgs(ref), true);
     strictEqual(isRemoteReadArgs({ ...ref, cursor: "1234" }), true);

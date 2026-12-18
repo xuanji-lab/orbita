@@ -47,6 +47,16 @@
 /** 主人多久没盖 aliveAt 就算不在线（读者用；主人每 60 秒心跳一次，留 2.5 倍余量） */
 export const MIRROR_OWNER_ONLINE_MS = 150_000;
 
+/**
+ * 本版 Orbita 写、也读得懂的记录格式（助手盖进每个 meta 的 format；helper.ts 的 MIRROR_FORMAT 是同一份）。
+ * 读者认 name 相同、version 不高于它的；别的照常列出、不解析内容
+ */
+export const MIRROR_FORMAT = { name: "orbita.session-jsonl", version: 1 } as const;
+
+export function isReadableMirrorFormat(format: { name: string; version: number }): boolean {
+  return format.name === MIRROR_FORMAT.name && format.version <= MIRROR_FORMAT.version;
+}
+
 const LINK_ID_RE = /^lk-[0-9a-f]{16}$/;
 const CLOUD_WORKSPACE_ID_RE = /^ws-[0-9a-f]{12}$/;
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

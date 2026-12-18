@@ -22,6 +22,7 @@ import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
+import { splitRecords } from "../chat/session-states.ts";
 import type { ChatSession } from "../chat/useChatSession";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
 import { EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial, type RemoteChatData, type RemoteChatTarget } from "./remote-chat.ts";
@@ -93,9 +94,10 @@ export function RemoteChat(props: {
   };
 
   // 正在写的那段（partial）装成最后一条 streaming 的 assistant，走本地流式输出同一套渲染
+  const items = useMemo(() => splitRecords(data.records).items, [data.records]);
   const transcript = useMemo(
-    () => transcriptWithPartial(data.records, data.partial, data.turn?.startedAt ?? null),
-    [data.records, data.partial, data.turn],
+    () => transcriptWithPartial(items, data.partial, data.turn?.startedAt ?? null),
+    [items, data.partial, data.turn],
   );
   const session = useMemo(
     () => remoteSession(props.base, target, transcript, turn !== null || sending, data.loading, draft, setDraft),

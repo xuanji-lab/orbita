@@ -3,7 +3,7 @@
  * 和 React 无关，配了测试（remote-chat.test.ts）。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import type { RemoteAuthor, RemoteReadFailure, RemoteReadResult, RemoteTurn } from "@shared/remote-sessions";
+import type { RemoteAuthor, RemoteReadFailure, RemoteReadResult, RemoteRecord, RemoteTurn } from "@shared/remote-sessions";
 
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
@@ -24,7 +24,7 @@ export interface RemoteChatTarget {
 
 /** 已经读到的样子 */
 export interface RemoteChatData {
-  records: TranscriptItem[];
+  records: RemoteRecord[];
   /** 用户消息 id → 署名（null = 经 Orca / 命令行发的，没有署名） */
   authors: ReadonlyMap<string, RemoteAuthor | null>;
   cursor: string | undefined;
@@ -67,7 +67,7 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
       partial: null,
     };
   }
-  let records: TranscriptItem[];
+  let records: RemoteRecord[];
   if (result.reset) records = [...result.records];
   else {
     records = [...current.records];
