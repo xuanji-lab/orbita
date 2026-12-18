@@ -1,6 +1,12 @@
-import { deepStrictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok } from "node:assert/strict";
 import { describe, it } from "node:test";
-import { overflowEdges, revealScrollLeft, wheelToScrollDelta } from "./h-scroll.ts";
+import {
+  overflowEdges,
+  revealScrollLeft,
+  scrollBarGeometry,
+  scrollLeftForTrackPosition,
+  wheelToScrollDelta,
+} from "./h-scroll.ts";
 
 const wheel = (deltaX: number, deltaY: number, shiftKey = false, deltaMode = 0) => ({
   deltaX,
@@ -27,8 +33,38 @@ describe("滚轮换算成横向滚动", () => {
     deepStrictEqual(wheelToScrollDelta(wheel(0, 40), false), null);
     deepStrictEqual(wheelToScrollDelta(wheel(0, 40, true), false), null);
   });
-  it("行模式的滚轮按 16px 一行换算", () => {
-    deepStrictEqual(wheelToScrollDelta(wheel(0, 3, false, 1), true), 48);
+  it("shift 模式：普通竖滚轮交还列内，Shift+竖滚轮才接管", () => {
+    deepStrictEqual(wheelToScrollDelta(wheel(0, 40), true, "shift"), null);
+    deepStrictEqual(wheelToScrollDelta(wheel(0, 40, true), true, "shift"), 40);
+    deepStrictEqual(wheelToScrollDelta(wheel(0, 3, true, 1), true, "shift"), 48);
+    deepStrictEqual(wheelToScrollDelta(wheel(0, 2, true, 2), true, "shift"), 640);
+  });
+  it("shift 模式：mac 已换轴的 Shift+deltaX 不双倍，无溢出不抢事件", () => {
+    deepStrictEqual(wheelToScrollDelta(wheel(40, 0, true), true, "shift"), null);
+    deepStrictEqual(wheelToScrollDelta(wheel(0, 40, true), false, "shift"), null);
+  });
+});
+
+describe("底部滑块", () => {
+  const view = { scrollLeft: 0, clientWidth: 100, scrollWidth: 300 };
+  it("比例、最小宽度与两端夹取", () => {
+    const start = scrollBarGeometry(view, 200);
+    deepStrictEqual({ ...start, thumbWidth: 0 }, { visible: true, thumbWidth: 0, thumbLeft: 0, maxScrollLeft: 200 });
+    ok(Math.abs(start.thumbWidth - 200 / 3) < 0.000001);
+    ok(Math.abs(scrollBarGeometry({ ...view, scrollLeft: 100 }, 200).thumbLeft - 200 / 3) < 0.000001);
+    ok(Math.abs(scrollBarGeometry({ ...view, scrollLeft: 999 }, 200).thumbLeft - 400 / 3) < 0.000001);
+    deepStrictEqual(scrollBarGeometry({ ...view, scrollLeft: -50 }, 200).thumbLeft, 0);
+    deepStrictEqual(scrollBarGeometry(view, 10).thumbWidth, 10);
+  });
+  it("无溢出 / 无轨道：不显示，不制造滚动范围", () => {
+    deepStrictEqual(scrollBarGeometry({ ...view, scrollWidth: 100 }, 200).visible, false);
+    deepStrictEqual(scrollBarGeometry(view, 0).visible, false);
+    deepStrictEqual(scrollLeftForTrackPosition({ ...view, scrollWidth: 100 }, 200, 50), 0);
+  });
+  it("轨道位置映射回 scrollLeft，夹住越界拖动", () => {
+    deepStrictEqual(scrollLeftForTrackPosition(view, 200, -20), 0);
+    deepStrictEqual(scrollLeftForTrackPosition(view, 200, 999), 200);
+    ok(Math.abs(scrollLeftForTrackPosition(view, 200, 200 / 3) - 100) < 0.000001);
   });
 });
 
