@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { FileRoot } from "@shared/files";
+import type { FileEntry, FileRoot } from "@shared/files";
 import {
   EMPTY_FINDER_HISTORY,
+  countFinderVisibleEntries,
   enterFinderDirectory,
   enterFinderRoot,
   finderBack,
@@ -51,6 +52,32 @@ describe("Finder 目录链", () => {
   });
 });
 
+describe("列视图筛选计数", () => {
+  it("当前 25 行命中不因父列 0 命中而消失；链外缓存与未加载目录不计", () => {
+    const child = "/work/session/01-资料组";
+    const location = { rootPath: session.path, path: [session.path, child, child + "/未加载"] };
+    const rootEntries = [
+      { name: "01-资料组", kind: "directory" as const, modifiedAt: 0 },
+      { name: "02-资料组", kind: "directory" as const, modifiedAt: 0 },
+    ];
+    const matches = Array.from({ length: 25 }, (_, index) => ({
+      name: `第${index + 1}项-研究材料.md`,
+      kind: "file" as const,
+      size: 1,
+      modifiedAt: 0,
+    }));
+    const dirs = new Map<string, readonly FileEntry[]>([
+      [session.path, rootEntries],
+      [child, matches],
+      ["/work/session/链外缓存", matches],
+    ]);
+    assert.equal(countFinderVisibleEntries(location, dirs, "研"), 25);
+    assert.equal(countFinderVisibleEntries(location, dirs, ""), 27);
+    assert.equal(countFinderVisibleEntries(location, dirs, "01-资料组"), 1);
+    assert.equal(countFinderVisibleEntries(location, dirs, "没有命中"), 0);
+  });
+});
+
 describe("外部打开定位与刷新剪枝", () => {
   it("定位到文件父目录，路径段边界不会把 ab 当成 a 里面", () => {
     assert.deepEqual(finderLocationForFile(roots, "/work/session/a/b/readme.md"), {
@@ -79,5 +106,6 @@ describe("外部打开定位与刷新剪枝", () => {
     assert.deepEqual(pruneFinderLocation(location, roots, dirs).path, [session.path]);
     assert.equal(pruneFinderLocation(location, roots, new Map()), location);
     assert.deepEqual(pruneFinderLocation(location, [workspace], new Map()), initialFinderLocation([workspace]));
+    assert.deepEqual(pruneFinderLocation(location, [{ ...session, exists: false }, workspace], new Map()).path, [session.path]);
   });
 });

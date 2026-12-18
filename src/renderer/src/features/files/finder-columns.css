@@ -151,13 +151,38 @@
   min-width: 0;
 }
 
+.files-finder-title {
+  /* 面板身份至少保住「文件 / Files」；视图双键已合成一个，不再先吃标题。 */
+  min-width: calc(var(--space-4) * 4);
+}
+
+/* 窄栏文件树是上层浮层：不能被会话状态胶囊（--z-float）盖住导航与排序。 */
+@container (max-width: 639px) {
+  .files-panel-layout[data-file="open"][data-tree="on"] .files-panel-tree {
+    z-index: var(--z-float);
+  }
+}
+
+.finder-root-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
+/* 玄色短滑块也要一眼认出是控件；轨道仍只在 hover / focus 出现。 */
+:root[data-theme="black"] .files-finder .h-scroll-thumb {
+  background: var(--color-text-tertiary);
+}
+
 @container (max-width: 300px) {
   .files-finder-column {
     flex-basis: 180px;
     width: 180px;
   }
 
-  .finder-root-kind {
+  .finder-root-kind:not(.finder-root-warning) {
     display: none;
   }
 }

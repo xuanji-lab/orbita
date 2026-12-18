@@ -1,5 +1,6 @@
 import type { FileEntry, FileRoot } from "@shared/files";
 import { pathWithin, samePath } from "../../../../shared/path.ts";
+import { filterEntries } from "./tree-view.ts";
 
 /** 列视图只记目录链；文件选中仍由 FilesPanel 的 activePath / 标签负责。 */
 export interface FinderLocation {
@@ -100,6 +101,25 @@ export function finderLocationForFile(
   return { rootPath: root.path, path };
 }
 
+/**
+ * 列视图顶部计数的分子：只数当前目录链实际渲染的条目，各列独立筛选。
+ * 与列表的 countVisibleEntries 故意分开：列视图不会因为父列没命中就藏起当前列。
+ * 未加载目录与链外缓存都不计；根列、附件等虚拟行也不在 fs:list 的计数口径里。
+ */
+export function countFinderVisibleEntries(
+  location: FinderLocation,
+  dirs: ReadonlyMap<string, readonly FileEntry[]>,
+  query: string,
+): number {
+  if (location.rootPath === null) return 0;
+  let total = 0;
+  for (const dir of location.path) {
+    const entries = dirs.get(dir);
+    if (entries !== undefined) total += filterEntries(entries, query).length;
+  }
+  return total;
+}
+
 /** 刷新后选中的目录被删 / 挪走时退到最近的已加载祖先；未加载的祖先不误剪。 */
 export function pruneFinderLocation(
   location: FinderLocation,
@@ -108,6 +128,7 @@ export function pruneFinderLocation(
 ): FinderLocation {
   const root = roots.find((candidate) => candidate.path === location.rootPath);
   if (root === undefined) return initialFinderLocation(roots);
+  if (!root.exists) return { rootPath: root.path, path: [root.path] };
   for (let index = 1; index < location.path.length; index += 1) {
     const parent = location.path[index - 1];
     const selected = location.path[index];

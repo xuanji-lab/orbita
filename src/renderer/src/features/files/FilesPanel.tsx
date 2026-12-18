@@ -261,6 +261,7 @@ export function FilesPanel(props: {
   /** 文件树显示形态：默认仍是原列表；列视图的排序独立于 Session 组的既有排序。 */
   const [fileView, setFileView] = useState<"list" | "column">("list");
   const [finderSort, setFinderSort] = useState<"name" | "type">("name");
+  const [finderShownCount, setFinderShownCount] = useState(0);
   const activeTab =
     activePath === null ? null : (tabs.find((tab) => tab.path === activePath) ?? null);
   // 标签栏 / 激活标签的把手：切换或新开标签时把当前标签滚进可视区（见下面的
@@ -1893,7 +1894,8 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
    * loaded 是已加载目录的条目总数——过滤不递归拉取，这个口径写进 title。
    */
   const filtering = query.trim() !== "";
-  const shownCount = countVisibleEntries(tree.roots, tree.dirs, tree.expanded, query);
+  const listShownCount = countVisibleEntries(tree.roots, tree.dirs, tree.expanded, query);
+  const shownCount = fileView === "column" ? finderShownCount : listShownCount;
   const loadedCount = countLoadedEntries(tree.dirs);
 
   const fileOpen = activeTab !== null;
@@ -1902,7 +1904,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   const layoutAttrs = panelLayoutAttrs(fileOpen, treeOn);
 
   /** 根下除了真实 fs:list 条目外的既有内容：规则提示、附件、缺失根出口。两种视图共用。 */
-  const rootExtras = (root: FileRoot): React.ReactNode => (
+  const rootExtras = (root: FileRoot, column = false): React.ReactNode => (
     <>
       {root.kind === "workspace" &&
         workspaceEntries !== undefined &&
@@ -1921,7 +1923,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
         />
       )}
       {!root.exists && root.kind === "session" && <DimRow>{t.files.emptyWorkbench}</DimRow>}
-      {!root.exists && root.kind === "attached" && <MissingAttachedRow onDetach={() => detach(root.path)} />}
+      {!root.exists && root.kind === "attached" && <MissingAttachedRow short={column} path={root.path} onDetach={() => detach(root.path)} />}
     </>
   );
 
@@ -1977,6 +1979,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
               2026-10-19 走 PanelTitle 的开关形态，住工具栏右栏胶囊（样式见
               shell/toolbar.css 的 .cap-pt） */}
           <PanelTitle
+            className="files-panel-title"
             icon={FEATURE_ICON.files}
             title={t.files.title}
             tip={t.files.treeToggleTip}
@@ -2137,24 +2140,14 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
       headerExtra={
         <>
           <IconButton
-            label={t.files.listView}
-            active={fileView === "list"}
-            size="var(--titlebar-control)"
-            className="no-drag"
-            style={{ borderRadius: "var(--radius-pill)" }}
-            onClick={() => setFileView("list")}
-          >
-            <Icon name="list-tree" size={16} />
-          </IconButton>
-          <IconButton
-            label={t.files.columnView}
+            label={fileView === "list" ? t.files.columnView : t.files.listView}
             active={fileView === "column"}
             size="var(--titlebar-control)"
             className="no-drag"
             style={{ borderRadius: "var(--radius-pill)" }}
-            onClick={() => setFileView("column")}
+            onClick={() => setFileView((view) => (view === "list" ? "column" : "list"))}
           >
-            <Icon name="columns-3" size={16} />
+            <Icon name={fileView === "list" ? "columns-3" : "list-tree"} size={16} />
           </IconButton>
           {/* 面板是快照：agent 写了文件、外部改了盘，点这里重拉根与所有展开目录，
               展开态与滚动位置不动。图标用 folder-sync 而不是 refresh-cw：文件预览头上
@@ -2317,12 +2310,13 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                 sort={finderSort}
                 onSortChange={() => setFinderSort((mode) => (mode === "name" ? "type" : "name"))}
                 onOpenPath={tree.openPath}
+                onVisibleCountChange={setFinderShownCount}
                 onReveal={tree.reveal}
                 onDetach={detach}
                 onRootContextMenu={(root, position) =>
                   setMenu({ ...position, root, path: root.path, name: root.label, kind: "directory" })
                 }
-                renderRootExtras={rootExtras}
+                renderRootExtras={(root) => rootExtras(root, true)}
                 renderEntry={({ root, dir, entry, selected, onSelect }) => {
                   const child = `${dir}/${entry.name}`;
                   const isDir = entry.kind === "directory";
@@ -3120,12 +3114,13 @@ function DimRow(props: { children: React.ReactNode; title?: string; indent?: num
  * 才浮现的 Detach 不同——这个状态需要用户处理，入口常驻现场（同 Skills 列表
  * missing 行的原则）。颜色（组头路径的 warning）不是唯一信号，这里的文字照旧。
  */
-function MissingAttachedRow(props: { onDetach: () => void }) {
+function MissingAttachedRow(props: { onDetach: () => void; path?: string; short?: boolean }) {
   const t = useT();
+  const title = `${t.files.missingTip}${props.path === undefined ? "" : ` · ${props.path}`}`;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 8, paddingRight: "var(--space-2)" }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <DimRow title={t.files.missingTip}>{t.files.missing}</DimRow>
+        <DimRow title={title}>{props.short === true ? t.files.missingShort : t.files.missing}</DimRow>
       </div>
       <button
         type="button"

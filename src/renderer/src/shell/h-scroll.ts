@@ -105,8 +105,10 @@ export function overflowEdges(view: {
 
 /**
  * 挂在横滚容器上：返回 ref（回调式）、淡出标记（给 data-fade-start / data-fade-end）与 onScroll。
- * `revealSelector` 命中的那个子项在每次依赖变化 / 栏宽变化时滚进视野（只动这一条自己的
- * scrollLeft，不连祖先一起滚）。滚轮用原生非被动监听：接管时 preventDefault，
+ * `revealSelector` 命中的那个子项在选中项 / 栏宽变化时滚进视野（只动这一条自己的
+ * scrollLeft，不连祖先一起滚）。`deps` 管内容测量；`options.revealDeps` 可单独限定
+ * 自动定位的理由，避免筛选 / 排序 / 数据刷新抢走用户已经选好的 scrollLeft。缺省时
+ * revealDeps = deps，旧消费者行为不变。滚轮用原生非被动监听：接管时 preventDefault，
  * 否则 Shift+滚轮会被浏览器再横滚一遍（双倍速）。
  * ref 用回调 + state 存节点：容器可能晚于首次渲染才挂上（portal 进工具栏胶囊，宿主
  * 要等一帧才有），effect 必须在节点真的到手时才跑，不能只在首次渲染跑一次。
@@ -114,7 +116,7 @@ export function overflowEdges(view: {
 export function useHScroll(
   revealSelector: string | null,
   deps: readonly unknown[],
-  options: { wheel?: HWheelMode } = {},
+  options: { wheel?: HWheelMode; revealDeps?: readonly unknown[] } = {},
 ): {
   ref: (node: HTMLDivElement | null) => void;
   element: HTMLDivElement | null;
@@ -126,6 +128,7 @@ export function useHScroll(
   const [fade, setFade] = useState<{ start: boolean; end: boolean }>({ start: false, end: false });
   const [metrics, setMetrics] = useState<HScrollMetrics>({ scrollLeft: 0, clientWidth: 0, scrollWidth: 0 });
   const wheelMode = options.wheel ?? "always";
+  const revealDeps = options.revealDeps ?? deps;
   const measure = useCallback(() => {
     if (el === null) return;
     const next = overflowEdges(el);
@@ -147,6 +150,13 @@ export function useHScroll(
     if (target !== null) el.scrollLeft = target;
   }, [el, revealSelector]);
 
+  // 内容依赖只刷新测量，不调用 reveal。
+  useEffect(() => {
+    measure();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [el, measure, ...deps]);
+
+  // 只有路径 / 当前项这类 revealDeps 与视口尺寸变化才自动定位。
   useEffect(() => {
     reveal();
     measure();
@@ -157,9 +167,8 @@ export function useHScroll(
     });
     observer.observe(el);
     return () => observer.disconnect();
-    // deps 由调用方给（选项集 / 选中项变了要重来一次）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [el, measure, reveal, ...deps]);
+  }, [el, measure, reveal, ...revealDeps]);
 
   useEffect(() => {
     if (el === null) return;

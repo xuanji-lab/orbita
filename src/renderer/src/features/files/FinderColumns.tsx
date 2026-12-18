@@ -12,6 +12,7 @@ import { pathTail, samePath } from "../../../../shared/path.ts";
 import { useT } from "../../locale.ts";
 import {
   EMPTY_FINDER_HISTORY,
+  countFinderVisibleEntries,
   enterFinderDirectory,
   enterFinderRoot,
   finderBack,
@@ -49,6 +50,7 @@ export function FinderColumns(props: {
   sort: "name" | "type";
   onSortChange: () => void;
   onOpenPath: (root: string, dir: string) => void;
+  onVisibleCountChange: (count: number) => void;
   onReveal: (root: string, path: string) => void;
   onDetach: (root: string) => void;
   onRootContextMenu: (root: FileRoot, position: { x: number; y: number }) => void;
@@ -62,10 +64,11 @@ export function FinderColumns(props: {
   const location = history.current;
   const currentRoot = props.roots.find((root) => root.path === location.rootPath) ?? null;
   const pathKey = location.path.join("\n");
+  const visibleCount = currentRoot === null ? 0 : countFinderVisibleEntries(location, props.dirs, props.query);
   const scroll = useHScroll(
     location.path.length > 1 ? '[data-current-column="true"]' : null,
     [pathKey, props.roots, props.dirs, props.query, props.sort],
-    { wheel: "shift" },
+    { wheel: "shift", revealDeps: [pathKey] },
   );
 
   // 深层路径优先保住当前目录的全名；较早的祖先留在路径条左侧，可横滚找回。
@@ -82,6 +85,9 @@ export function FinderColumns(props: {
     observer.observe(el);
     return () => observer.disconnect();
   }, [pathKey]);
+
+  // 顶部计数回报给 FilesPanel；只数当前目录链的实际命中，不改列表的旧口径。
+  useEffect(() => props.onVisibleCountChange(visibleCount), [visibleCount, props.onVisibleCountChange]);
 
   // 会话 / 工作区换了，旧路径与历史一并作废；视图档位本身由 FilesPanel 保留。
   useEffect(() => setHistory(EMPTY_FINDER_HISTORY), [props.resetKey]);
@@ -205,14 +211,15 @@ export function FinderColumns(props: {
             )}
             {props.roots.map((root) => {
               const selected = root.path === location.rootPath;
+              const missing = root.kind === "attached" && !root.exists;
               return (
                 <div className="file-hover-host finder-root-host" key={root.path}>
                   <button
                     type="button"
-                    className="file-row finder-root-row"
+                    className={`file-row finder-root-row${missing ? " is-missing" : ""}`}
                     data-path={root.path}
                     aria-selected={selected}
-                    title={`${kindName(root)} · ${root.path}`}
+                    title={`${kindName(root)}${missing ? ` · ${t.missingTip}` : ""} · ${root.path}`}
                     onClick={() => setHistory((now) => visitFinderLocation(now, enterFinderRoot(root)))}
                     onContextMenu={(event) => {
                       if (root.kind !== "session" || !root.exists) return;
@@ -223,7 +230,16 @@ export function FinderColumns(props: {
                     <Icon name="chevron-right" size={12} />
                     <FileTypeIcon name={root.label} kind="directory" open={selected} size={16} />
                     <span className="finder-root-name">{root.label || kindName(root)}</span>
-                    <span className="row-trailing finder-root-kind">{kindName(root)}</span>
+                    <span className={`row-trailing finder-root-kind${missing ? " finder-root-warning" : ""}`}>
+                      {missing ? (
+                        <>
+                          <Icon name="triangle-alert" size={12} />
+                          {t.missingShort}
+                        </>
+                      ) : (
+                        root.kind === "attached" ? t.attachedShort : kindName(root)
+                      )}
+                    </span>
                   </button>
                   {root.exists && (
                     <RowHoverAction
@@ -278,9 +294,12 @@ export function FinderColumns(props: {
                 {!currentRoot.exists ? null : entries === undefined ? (
                   <PanelEmpty busy>{t.loading}</PanelEmpty>
                 ) : shown.length === 0 ? (
+                  // 空 Session 已由附件小节说「没有附件」，不再追加一条通用空目录。
+                  currentRoot.kind === "session" && entries.length === 0 && props.query.trim() === "" ? null : (
                   <PanelEmpty icon={props.query.trim() === "" ? "folder-open" : "search"}>
                     {props.query.trim() === "" ? t.emptyFolder : t.noFilterResults}
                   </PanelEmpty>
+                  )
                 ) : (
                   shown.map((entry) => {
                     const child = `${dir}/${entry.name}`;
