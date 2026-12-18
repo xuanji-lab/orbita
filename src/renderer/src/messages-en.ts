@@ -1312,6 +1312,16 @@ export const en = {
       "Emergency stop: this turn was stopped and this session's computer-use grant was revoked. The sandbox is still open.",
   },
 
+  chatTabs: {
+    tabs: "Task tabs",
+    newTab: "New task or open an existing one",
+    columns: "Chat columns",
+    oneColumn: "Show one column",
+    twoColumns: "Show two columns",
+    scrollTabs: "Scroll task tabs",
+    scrollColumns: "Scroll chat columns",
+  },
+
   drawer: {
     title: "Side chat",
     filter: "Filter tasks…",
