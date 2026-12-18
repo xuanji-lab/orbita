@@ -222,3 +222,20 @@
 .cloud-me-input {
   width: 240px;
 }
+.cloud-identity-intro {
+  margin: 0;
+}
+.cloud-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+/* 「这是我」的行内确认：写明会以谁的身份出现、选错了怎么退，确认 / 取消同卡底移除的二段式 */
+.cloud-adopt-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1-5);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}

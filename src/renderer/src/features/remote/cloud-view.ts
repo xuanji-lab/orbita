@@ -17,9 +17,17 @@ export function loginStateOf(probe: Extract<CloudProbe, { reachable: true }>): L
   return { kind: "expired", latest };
 }
 
+/**
+ * 连上了、助手跑得起来，但我还没在这台云电脑上起名（名册里没有本机记着的 id）：要起名才能用它上面的共享工作区。
+ * 还在连（undefined）或连不上不算——连不上时本机记着的名字照样显示，不催人起名
+ */
+export function needsName(probe: CloudProbe | undefined): boolean {
+  return probe !== undefined && probe.reachable && probe.python3 && probe.me === null;
+}
+
 export function healthOf(probe: CloudProbe): CloudHealth {
   if (!probe.reachable) return "offline";
-  if (probe.claudePath === null || !probe.python3 || loginStateOf(probe).kind !== "ok") return "attention";
+  if (probe.claudePath === null || !probe.python3 || loginStateOf(probe).kind !== "ok" || needsName(probe)) return "attention";
   return "ok";
 }
 

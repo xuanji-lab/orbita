@@ -242,7 +242,7 @@ function RemoteBar(props: { host: string; workspace: string; fixture: boolean })
 }
 
 /** 一句可展开原话的出错行（原话是 ssh / Claude Code 给的，照原样给人看） */
-function DetailNotice(props: { tone?: "bad"; icon?: "lock" | "info"; text: string; detail: string; exit?: { label: string; onClick: () => void } }) {
+function DetailNotice(props: { tone?: "bad"; icon?: "lock" | "info" | "user"; text: string; detail: string; exit?: { label: string; onClick: () => void } }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
@@ -310,6 +310,7 @@ function RemoteNotices(props: {
   const { t, data, problem } = props;
   const failure = data.failure;
   const noLogin = problem !== null && problem.kind === "send" && problem.failure === "no-login";
+  const noName = problem !== null && problem.kind === "send" && problem.failure === "no-name";
   const authDetail = noLogin
     ? problem.detail
     : data.turn === null && data.turnFailure !== null && data.turnFailure.code === "auth"
@@ -339,11 +340,22 @@ function RemoteNotices(props: {
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
       )}
+      {/* 还没在这台云电脑上起名（侧栏本来就不让没起名的人进来，这里接住名册被清过等少见情况）：带去起名 */}
+      {noName && (
+        <DetailNotice
+          tone="bad"
+          icon="user"
+          text={t.remoteChat.sendNoName}
+          detail={problem.detail}
+          exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
+        />
+      )}
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
         <DetailNotice tone="bad" text={t.remoteChat.turnFailed} detail={data.turnFailure.detail} />
       )}
       {problem !== null &&
         !noLogin &&
+        !noName &&
         (problem.kind === "busy" ? (
           <Notice tone="bad">{problem.by === null ? t.remoteChat.sendBusyAnon : t.remoteChat.sendBusy(problem.by.name)}</Notice>
         ) : problem.kind === "stop" ? (

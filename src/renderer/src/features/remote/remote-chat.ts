@@ -156,8 +156,11 @@ export function remoteComposerState(data: RemoteChatData, me: string): RemoteCom
   return { kind: "ready" };
 }
 
-/** 一条用户消息要不要在气泡上方写名字：有署名、且不是我 */
+/**
+ * 一条用户消息要不要在气泡上方写名字：有署名、且不是我。只写名字——没有设备、主机、IP、邮箱
+ * （2026-12-18：别人看到的只有这个人自己起的名字）
+ */
 export function authorLabelOf(author: RemoteAuthor | null | undefined, me: string): string | null {
   if (author === null || author === undefined || author.id === me) return null;
-  return author.device === "" ? author.name : `${author.name} · ${author.device}`;
+  return author.name;
 }
