@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTheme } from "./useTheme";
 import { LocaleContext, messagesOf } from "./locale.ts";
 import { ExperimentalFeaturesContext } from "./experimental.ts";
@@ -20,6 +20,9 @@ import { designerClick, designerFollow, keepDesignerAcrossSessions } from "./fea
 import { ContextPanel, type TaskPanelTab } from "./features/context/ContextPanel.tsx";
 import { EMPTY_ENTRY } from "./features/chat/session-states.ts";
 import { ChatView } from "./features/chat/ChatView";
+import { ChatTabs, type ChatTabsActions } from "./features/chat/ChatTabs.tsx";
+import { ChatTabViewStore } from "./features/chat/chat-tabs-store.ts";
+import { MAIN_CHAT_TAB } from "./features/chat/chat-tabs-state.ts";
 import { useChannelSummaries } from "./features/chat/useChannelSummaries";
 import { subSessionStatusOf } from "./features/chat/sub-sessions-rows";
 import { SubSessionsPanel } from "./features/chat/SubSessionsPanel";
@@ -422,7 +425,17 @@ export function App() {
     }
   }, [docPanelOpen, panelOverlay, panelTight, sidebarCollapsed]);
 
-  const { session, engine } = useChatSession(providers, t);
+  const { session: mainSession, engine } = useChatSession(providers, t);
+  const [activeChatTabKey, setActiveChatTabKey] = useState(MAIN_CHAT_TAB);
+  const [chatTabViewStore] = useState(() => new ChatTabViewStore());
+  const chatTabsActionsRef = useRef<ChatTabsActions | null>(null);
+  // 额外的标签各自在自己的组件里调用 useSessionView；App 只订阅活动槽，右栏与会话操作
+  // 因此仍读同一个 session 变量，不把整套 App 状态重写一遍。
+  useSyncExternalStore(chatTabViewStore.subscribe, chatTabViewStore.revisionOf);
+  const session =
+    activeChatTabKey === MAIN_CHAT_TAB
+      ? mainSession
+      : (chatTabViewStore.get(activeChatTabKey) ?? mainSession);
 
   // ── 专注模式（原型：focus-proto）──────────────────────────────
   // 计时、左栏文件视图、星云的气泡 / 卡片与四个出口全在 useFocusShell 里；这里只
@@ -532,6 +545,10 @@ export function App() {
     const here = orchestrate
       ? session.workspaces.find((item) => item.id === (session.sessions.find((meta) => meta.id === (session.sessionId ?? session.opened?.id ?? ""))?.workspaceId ?? session.workspaceId))
       : undefined;
+    if (!orchestrate && chatTabsActionsRef.current !== null) {
+      chatTabsActionsRef.current.newTab();
+      return;
+    }
     if (here !== undefined) session.newTaskIn(here);
     else session.newTask();
   };
@@ -2058,35 +2075,46 @@ export function App() {
                   return { ok };
                 }}
               />
-            ) : (
-              <ChatView
-                session={session}
-                providersError={providersError}
-                orchestrate={orchestrate}
-                entry={orchestrate && session.workspaceId !== null ? entryOf(session.workspaceId) : undefined}
-                onOpenVoiceSettings={openVoiceTab}
-                bareHeader
-                onOpenReviewAt={openReviewAt}
-                excerptJump={excerptJump}
-                onExcerptSaved={bumpExcerpts}
-                onOpenSubSession={openSubSessionInPanel}
-                onOpenSubSessionsList={openSubSessionsList}
-                litSubSessionId={litSubSessionId}
-                starredModels={settings.starredModels ?? []}
-                onToggleStarModel={toggleStarModel}
-                onOpenProviders={openProvidersTab}
-                scrollToEnd
-                scrollToEndHotkey
-                onSlashSpace={openTokenPicker}
-                tokenPickResult={tokenPickResult}
-                intentNewSessionDefault={effectiveIntentSettings(settings.intent).newSessionOn}
-                onOpenIntentPanel={openIntentPanel}
-                onOpenMemoryReview={openMemoryReview}
-                onOpenContextPanel={openContextPanel}
-                onOpenSideChat={openInSideChat}
-                intentOpenableIds={intentOpenableIds}
-              />
-            )}
+            ) : null}
+            <ChatTabs
+              engine={engine}
+              mainSession={mainSession}
+              suspended={overlay !== null}
+              orchestrate={orchestrate}
+              activeKey={activeChatTabKey}
+              onActiveKey={setActiveChatTabKey}
+              viewStore={chatTabViewStore}
+              actionsRef={chatTabsActionsRef}
+              renderSession={(_tab, view, active) => (
+                <ChatView
+                  session={view}
+                  providersError={providersError}
+                  orchestrate={orchestrate}
+                  entry={orchestrate && view.workspaceId !== null ? entryOf(view.workspaceId) : undefined}
+                  onOpenVoiceSettings={openVoiceTab}
+                  bareHeader
+                  onOpenReviewAt={active ? openReviewAt : undefined}
+                  excerptJump={active ? excerptJump : null}
+                  onExcerptSaved={bumpExcerpts}
+                  onOpenSubSession={active ? openSubSessionInPanel : undefined}
+                  onOpenSubSessionsList={active ? openSubSessionsList : undefined}
+                  litSubSessionId={active ? litSubSessionId : null}
+                  starredModels={settings.starredModels ?? []}
+                  onToggleStarModel={toggleStarModel}
+                  onOpenProviders={openProvidersTab}
+                  scrollToEnd
+                  scrollToEndHotkey={active}
+                  onSlashSpace={active ? openTokenPicker : undefined}
+                  tokenPickResult={active ? tokenPickResult : null}
+                  intentNewSessionDefault={effectiveIntentSettings(settings.intent).newSessionOn}
+                  onOpenIntentPanel={active ? openIntentPanel : undefined}
+                  onOpenMemoryReview={active ? openMemoryReview : undefined}
+                  onOpenContextPanel={active ? openContextPanel : undefined}
+                  onOpenSideChat={openInSideChat}
+                  intentOpenableIds={active ? intentOpenableIds : undefined}
+                />
+              )}
+            />
             {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}
             {chatStatusOn && overlay === null && mainSessionId !== null && (
               <ChatStatus
