@@ -11,6 +11,8 @@
  */
 import type { RemoteSessionSummary } from "@shared/remote-sessions";
 import { aggregateRunStates } from "../features/notify/completion-notice.ts";
+import type { Messages } from "../messages-en.ts";
+import { sessionAgeLabel } from "./relative-time.ts";
 import type { PieFill } from "./status-pie.ts";
 
 /** 停在等回复、且最后一轮是我发的：在等我 */
@@ -120,4 +122,31 @@ export function drivenByLabel(session: RemoteSessionSummary, who: PersonKey, me:
   if (who.kind === "me" && driver.id === me) return null;
   if (who.kind === "person" && driver.id === who.id) return null;
   return driver.name;
+}
+
+/**
+ * 镜像行（别人本机会话经云电脑同步来的只读副本）在侧栏里写的三样：行尾的短标记（「Sam Lee 的电脑」）、悬停提示
+ * （整句「在 Sam Lee 的电脑上运行 · 只读副本 · 空闲」，地点用整句的 where*，不用短标记）、行尾时间（主人不在线时
+ * 写「多久前同步」，否则同普通行写最后活动）。只出主人自己起的名字。不是镜像行回 null
+ */
+export function mirrorRowText(
+  session: RemoteSessionSummary,
+  me: string,
+  state: string,
+  now: number,
+  t: Messages,
+): { marker: string; tip: string; age: string } | null {
+  const origin = session.origin;
+  if (origin === undefined) return null;
+  const mine = session.author?.id === me;
+  const owner = session.author?.name ?? null;
+  const marker = mine ? t.remoteMirror.rowMarkerMine : owner === null ? t.remoteMirror.rowMarkerUnknown : t.remoteMirror.rowMarker(owner);
+  const where = mine ? t.remoteMirror.whereMine : owner === null ? t.remoteMirror.whereUnknown : t.remoteMirror.whereOwner(owner);
+  const synced = sessionAgeLabel(origin.syncedAt, now, t);
+  const tip = [
+    t.remoteMirror.rowTip(where, state),
+    ...(origin.readable ? [] : [t.remoteMirror.rowUnreadable]),
+    ...(origin.ownerOnline ? [] : [t.remoteMirror.rowOwnerOffline(synced)]),
+  ].join("\n");
+  return { marker, tip, age: origin.ownerOnline ? sessionAgeLabel(session.lastActiveAt, now, t) : t.remoteMirror.rowSynced(synced) };
 }

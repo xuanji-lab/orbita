@@ -7,6 +7,7 @@ import { IconButton } from "./IconButton";
 import { imageSrc } from "./composer-images.ts";
 import { lightboxKey } from "./lightbox-nav.ts";
 import { useT } from "../locale.ts";
+import { useForeignTranscript } from "../features/chat/foreign-transcript.tsx";
 
 /**
  * 看大图：整窗遮罩，图按原比例放到窗口里放得下的最大（不放大超过原图，
@@ -36,7 +37,9 @@ export function ImageLightbox(props: {
   const { onClose } = props;
   // 引用 → 原图（null = 读不到，别再试）。随看随读：原图动辄几 MB，不在打开时把一组全拉过来
   const [originals, setOriginals] = useState<ReadonlyMap<string, PromptImage | null>>(new Map());
-  const ref = shown === undefined ? null : originalRefOf(shown);
+  // 外来记录（共享工作区里的远程会话 / 别人本机会话的副本）里的原图引用指的是那台机器上的附件：不拿它读本机的附件库
+  const foreign = useForeignTranscript();
+  const ref = shown === undefined || foreign !== null ? null : originalRefOf(shown);
   useEffect(() => {
     if (ref === null || originals.has(ref)) return;
     let live = true;

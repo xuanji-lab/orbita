@@ -20,6 +20,24 @@ export interface RemoteChatTarget {
   me: string;
   /** 快照是开发用合成数据：还没读过记录（新开）时也要标「合成数据」 */
   fixture: boolean;
+  /**
+   * 镜像会话（某人本机会话同步来的只读副本，侧栏行的 origin）：读云电脑上的副本、输入框停用并说明为什么。
+   * 缺席 = 云电脑上的 Claude Code 会话
+   */
+  mirror?: RemoteChatMirror;
+}
+
+export interface RemoteChatMirror {
+  linkId: string;
+  /** 主人自己起的名字；名册里查不到是 null */
+  owner: string | null;
+  /** 我另一台电脑上的（同一身份） */
+  mine: boolean;
+  /** 本版认得它的记录格式 */
+  readable: boolean;
+  /** 侧栏最近一次同步时的「主人在线」与同步时刻（对话区读到第一份之前先用它） */
+  ownerOnline: boolean;
+  syncedAt: number;
 }
 
 /** 已经读到的样子 */
@@ -38,6 +56,8 @@ export interface RemoteChatData {
   fixture: boolean;
   /** 正在写、还没落进 records 的那条回复（契约的 partial）；没有就是 null */
   partial: { turnId: string; text: string; thinking: string } | null;
+  /** 镜像会话的同步状态（契约 chunk.mirror）；读失败时留着上一次的 */
+  mirror: { syncedAt: number; ownerOnline: boolean } | null;
 }
 
 export const EMPTY_REMOTE_CHAT: RemoteChatData = {
@@ -50,6 +70,7 @@ export const EMPTY_REMOTE_CHAT: RemoteChatData = {
   loading: true,
   fixture: false,
   partial: null,
+  mirror: null,
 };
 
 /**
@@ -92,6 +113,7 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
     loading: false,
     fixture: result.fixture === true,
     partial: result.partial ?? null,
+    mirror: result.mirror ?? current.mirror,
   };
 }
 
@@ -148,9 +170,12 @@ export type RemoteComposerState =
   /** 别人（或经命令行）的回合在跑：停用 + 写明是谁 + 停 */
   | { kind: "other"; turn: RemoteTurn }
   /** 连不上 / 读不出来：停用（记录读不到就无从续） */
-  | { kind: "blocked" };
+  | { kind: "blocked" }
+  /** 镜像会话：在主人自己的电脑上跑，谁都不能在这里发话或停（主进程也拒） */
+  | { kind: "read-only" };
 
-export function remoteComposerState(data: RemoteChatData, me: string): RemoteComposerState {
+export function remoteComposerState(data: RemoteChatData, me: string, mirror: boolean): RemoteComposerState {
+  if (mirror) return { kind: "read-only" };
   if (data.failure !== null) return { kind: "blocked" };
   if (data.turn !== null) return data.turn.by !== null && data.turn.by.id === me ? { kind: "mine", turn: data.turn } : { kind: "other", turn: data.turn };
   return { kind: "ready" };

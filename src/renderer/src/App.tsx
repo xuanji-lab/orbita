@@ -2204,8 +2204,10 @@ export function App() {
                   （不会把上一条会话停的那一层原样带过去）；淡入动画仍只跟面板种类走。
                   文件 / 终端 / 辅助对话不重挂（它们的状态本就全局共用或另有清理） */}
               <Fragment key={hasSubLayer(shownPanel) ? `${railCtx.owner ?? ""}#${railCtx.epoch}` : "-"}>
-              {remoteChat !== null && (shownPanel === "files" || shownPanel === "review" || shownPanel === "context") ? (
-                <RemoteLocalPanelNote host={remoteChat.host} kind={shownPanel} />
+              {remoteChat !== null &&
+              (shownPanel === "files" || shownPanel === "review" || shownPanel === "context" || shownPanel === "docs" || shownPanel === "slides") ? (
+                // 文档 / 幻灯片面板同理：读的是本机会话的文件（远程会话里点开的产物也会请求它们），这里不给看
+                <RemoteLocalPanelNote host={remoteChat.host} kind={shownPanel} mirror={remoteChat.mirror} />
               ) : shownPanel === "files" ? (
                 <FilesPanel
                 session={session}

@@ -192,6 +192,7 @@ import { ImageRefCountContext, MarkdownBlock, TaskTitlesContext } from "./Markdo
 import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-outputs.ts";
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
+import { ForeignFileRef, isNotSyncedImage, NotSyncedImage, OmittedRecordLine, useForeignTranscript } from "./foreign-transcript.tsx";
 import { isReadablePath } from "./chat-paths.ts";
 import { onRevealBoardRequest, requestOpenPanel, requestOpenPluginBoard } from "../../shell/open-panel.ts";
 import {
@@ -379,6 +380,9 @@ export interface ExcerptJumpRequest {
  * 每个 ChatView 各包各的——主槽与右抽屉并排时，落在哪边就进哪边的输入框。
  * 输入框不可用（没 provider / 只读 / 子会话面板不出输入框）时不接，文件落下即被窗口守卫吞掉。
  */
+/** 外来记录里的任务跳转：指的是那台机器上的任务，本机没有（按钮也不画，见 ToolLine） */
+const IGNORE_TASK = (): void => undefined;
+
 export function ChatView(props: ChatViewProps) {
   const { session } = props;
   const [dropActive, setDropActive] = useState(false);
@@ -387,6 +391,8 @@ export function ChatView(props: ChatViewProps) {
   // 文件，或从侧栏拖来的一条任务（TASK_REF_MIME）——两样都收在整个面板上，落在输入框里的由 Composer 按落点处理
   const carriesFiles = (event: React.DragEvent) =>
     accepts && (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes(TASK_REF_MIME));
+  // 外来记录（foreign-transcript.tsx）：不给文件范围——它的路径是别的机器上的，不许拿本机的白名单去读
+  const foreign = useForeignTranscript();
   // 回答里的本地图、过程缩略图、结尾产物的「打开」按这条会话能看到的目录读（chat-file-scope.ts）
   const fileScope = useMemo<ChatFileScope>(
     // 会话 id 取「正在看的那条」：只认 session.sessionId 的话，从侧栏点开 / 重启后看的旧会话是 null，
@@ -458,7 +464,8 @@ export function ChatView(props: ChatViewProps) {
   const { onExcerptSaved } = props;
   const saveExcerpt = useMemo(
     () =>
-      viewedId === null
+      // 摘抄落在本机的摘抄本里、按会话 id 跳回原文：外来会话的 id 在本机跳不回去，不给摘
+      viewedId === null || foreign !== null
         ? undefined
         : async (quote: TextQuote, raw: string): Promise<"saved" | "duplicate"> => {
             const result = await api.excerpt.add({
@@ -471,7 +478,7 @@ export function ChatView(props: ChatViewProps) {
             onExcerptSaved?.();
             return result.duplicate ? "duplicate" : "saved";
           },
-    [viewedId, onExcerptSaved],
+    [viewedId, onExcerptSaved, foreign],
   );
   return (
     <div
@@ -501,7 +508,7 @@ export function ChatView(props: ChatViewProps) {
     >
       <QuoteJumpContext.Provider value={jumpToQuote}>
         <CitationTableContext.Provider value={citations}>
-          <ChatFileScopeContext.Provider value={fileScope}>
+          <ChatFileScopeContext.Provider value={foreign === null ? fileScope : null}>
             <PeerTitleContext.Provider value={peerTitle}>
               <ChatViewBody {...props} dropActive={dropActive} />
             </PeerTitleContext.Provider>
@@ -1282,16 +1289,20 @@ function ChatViewBody(props: {
 
   /** 这一屏是哪条会话：活着的优先，否则是打开的那条 */
   const openId = session.sessionId ?? session.opened?.id ?? "";
+  // 外来记录（共享工作区里的远程会话 / 别人本机会话的副本，foreign-transcript.tsx）：它的 id 不是本机的会话，
+  // 按 id 读本机账本的钩子（通道、记忆、子回报的「在读吗」）一律当没有这条会话——以前拿外来 id 去查本机账本
+  const foreign = useForeignTranscript();
+  const ledgerId = foreign === null ? openId : "";
   const channelViewId = useId();
   // 这一屏正被看着：子回报的「用户在读吗」只对被看着的会话成立；卸下 / 换会话只撤本视图的信号
   useEffect(() => {
-    if (openId === "") return undefined;
-    channelHold.setViewing(channelViewId, openId, { scrolledUp: !isFollowing(followTrackerRef.current) });
-    return () => channelHold.setViewing(channelViewId, openId, null);
-  }, [openId, channelViewId]);
+    if (ledgerId === "") return undefined;
+    channelHold.setViewing(channelViewId, ledgerId, { scrolledUp: !isFollowing(followTrackerRef.current) });
+    return () => channelHold.setViewing(channelViewId, ledgerId, null);
+  }, [ledgerId, channelViewId]);
   // 记忆：用户消息的动作行里挂「用到 N · 记住 M」（UserBubble）。
   // 账本按轮记，这里按时间把轮配到气泡上（不按计数，见 pairMemoryTurns）
-  const memorySession = useMemorySession(openId !== "" ? openId : null);
+  const memorySession = useMemorySession(ledgerId !== "" ? ledgerId : null);
   // 回退 / 撤销的预演对象：TranscriptColumn 是 memo，按原始值记忆，不每帧新建对象
   const previewMessageId = session.revertDialog?.targetMessageId ?? null;
   const previewTurnId = session.undoDialog?.turnId ?? null;
@@ -1501,7 +1512,7 @@ function ChatViewBody(props: {
   );
   // 子会话用的型号（交回卡左边的型号名标签用）
   const childModelIds = useMemo(() => new Map(session.sessions.map((meta) => [meta.id, meta.modelId])), [session.sessions]);
-  const channelSummaries = useChannelSummaries(openId === "" ? null : openId);
+  const channelSummaries = useChannelSummaries(ledgerId === "" ? null : ledgerId);
   // 子会话 PR4c：派出卡 / 问询胶囊的点击入口——只有主槽的根会话视图接得上
   // （onOpenSubSession 由 App 给），辅助对话抽屉与面板内查看的子会话都接不上，
   // 不可点。
@@ -1512,7 +1523,7 @@ function ChatViewBody(props: {
   //     这里；key 为 null 时 `useChannelMessages` 内部短路成空态，不发请求。
   //   - 根会话视图：拉**全部子通道**的合并——问询胶囊按 messageId 取正文首行。
   // 两个 hook 都在分支外无条件调用（首页让位给聊天页时 hooks 数量不变）。
-  const ownChildren = ownSide === "parent" && openId !== "" ? childSessions(session.sessions, openId) : [];
+  const ownChildren = ownSide === "parent" && ledgerId !== "" ? childSessions(session.sessions, ledgerId) : [];
   // phaseOf 是稳定 ref 查询；只把函数塞进 memo 会让派出卡永远停在摘要变化那一帧。
   // 这里把活 phase 的值本身做成 key / 快照，面板与派出卡看到同一拍引擎状态。
   const childPhaseKey = ownChildren.map((meta) => `${meta.id}:${session.phaseOf(meta.id)}`).join("|");
@@ -1521,10 +1532,10 @@ function ChatViewBody(props: {
     [childPhaseKey, session.phaseOf],
   );
   const taskChannelKey =
-    ownSide === "child" && ownParentId !== null && openId !== "" ? { parentId: ownParentId, childId: openId } : null;
+    ownSide === "child" && ownParentId !== null && ledgerId !== "" ? { parentId: ownParentId, childId: ledgerId } : null;
   const taskChannel = useChannelMessages(taskChannelKey);
   const parentChannels = useParentChannels(
-    ownSide === "parent" && openId !== "" ? openId : null,
+    ownSide === "parent" && ledgerId !== "" ? ledgerId : null,
     ownChildren.map((meta) => meta.id),
   );
   const channelMessages = useMemo(() => {
@@ -2307,7 +2318,8 @@ function ChatViewBody(props: {
           loadingHistory={session.loadingHistory}
           loadingOlder={session.loadingOlder}
           onBranch={session.branchFrom}
-          onOpenTask={session.openSession}
+          // 外来记录里的 read_task「打开」指的是那台机器上的任务，不是本机同 id 的会话
+          onOpenTask={foreign === null ? session.openSession : IGNORE_TASK}
           channel={channel}
           skills={skills}
           intentRecalls={session.intentRecalls}
@@ -2420,6 +2432,7 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
   loadOlderRef: React.RefObject<() => void>;
 }) {
   const t = useT();
+  const foreign = useForeignTranscript();
   // 意图系统开关：关着时终态记录照渲染（历史还在），运行卡与入口全藏
   const intentOn = useExperimentalFeature("intent-system");
   const { transcript } = props;
@@ -3054,11 +3067,13 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
       {props.loadingHistory && !hasEntries && <StatusLine spin>{t.common.loading}</StatusLine>}
       {/* 触顶拉更早的一页：列首一行次级灰（设计系统的 caption 惯例）。import 耗尽了就不出现 */}
       {props.loadingOlder && <StatusLine spin>{t.chat.loadingOlder}</StatusLine>}
-      {/* 空会话（没发过消息）：一行 tertiary 交代「这里为什么是空的」 */}
+      {/* 空会话（没发过消息）：一行 tertiary 交代「这里为什么是空的」。别人本机会话的只读副本不说「发出第一条」——
+          这里发不了，为什么是空的由对话区底部的说明交代（读不了 / 不再共享） */}
       {!hasEntries &&
         !props.loadingHistory &&
         props.phase === "idle" &&
-        props.turnError === null && (
+        props.turnError === null &&
+        foreign?.kind !== "mirror" && (
           <StatusLine>{t.chat.noMessages}</StatusLine>
         )}
       {/* 历史段：只挂视口 + overscan 内的行；尾段与状态行仍在虚拟占位块之后按普通流渲染。
@@ -4435,6 +4450,7 @@ function EntryView(props: {
   if (entry.kind === "intentRecall") {
     return <IntentRecallFinalCard record={entry.record} onOpenIntentPanel={props.onOpenIntentPanel} />;
   }
+  if (entry.kind === "omitted") return <OmittedRecordLine bytes={entry.bytes} />;
   if (entry.kind === "channelMark") {
     // 子会话流里的父侧消息（task / reply / stop）：正文直接进对话流——虚线气泡 +
     // 引子（2026-10-12 用户裁决：父会话给子会话的命令要直接出现在子会话的 UI 里），
@@ -4718,9 +4734,12 @@ function UserBubble(props: {
   const jumpToQuote = useContext(QuoteJumpContext);
   // 引用默认收成一行摘要，复制键旁的眼睛切全文（Proma 同款：发出去之后引用是背景，不该占满屏）
   const [quotesExpanded, setQuotesExpanded] = useState(false);
-  const images = props.item.content.filter(
+  const allImages = props.item.content.filter(
     (block): block is Extract<typeof block, { type: "image" }> => block.type === "image",
   );
+  // 镜像副本里被拿掉数据的图（data 为空串）不画坏图，各换一颗「图片没有同步」
+  const images = allImages.filter((image) => !isNotSyncedImage(image));
+  const notSynced = allImages.length - images.length;
   // 只发图的消息没有文字气泡——一个空气泡比没有更像出了错
   const hasText = text.trim() !== "";
   useLayoutEffect(() => {
@@ -4744,6 +4763,7 @@ function UserBubble(props: {
     <div className="user-turn" data-clamped={!expanded && overflowing ? "true" : undefined}>
       {authorLabel !== null && <div className="user-author">{authorLabel}</div>}
       {images.length > 0 && <UserImages images={images} />}
+      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
       {quotes.length > 0 && (
         <div className="user-mat user-mat-grid">
           {quotes.map((quote, index) => (
@@ -5048,6 +5068,17 @@ function SkillInvocationCard(props: { name: string; content: string }) {
 /** 文件引用的显示名：路径最后一段（目录的尾斜杠不算一段） */
 function fileRefName(path: string): string {
   return path.split(/[\\/]/).filter((part) => part !== "").pop() ?? path;
+}
+
+/** 一处里有几张图没有同步（镜像副本）：几颗占位并排 */
+function NotSyncedImages(props: { count: number }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
+      {Array.from({ length: props.count }, (_, i) => (
+        <NotSyncedImage key={i} />
+      ))}
+    </div>
+  );
 }
 
 function UserImages(props: { images: readonly PromptImage[] }) {
@@ -6051,7 +6082,9 @@ function watchChildOutputs(childId: string, messageId: string, onValue: (outputs
 
 function useChildOutputs(childId: string, messageId: string, idle: boolean): SessionOutputs | null | undefined {
   const [value, setValue] = useState<SessionOutputs | null | undefined>(undefined);
-  useEffect(() => watchChildOutputs(childId, messageId, setValue), [childId, messageId, idle]);
+  // 外来记录里的子会话 id 是那台机器上的：不拿它读本机的会话
+  const foreign = useForeignTranscript() !== null;
+  useEffect(() => (foreign ? undefined : watchChildOutputs(childId, messageId, setValue)), [childId, messageId, idle, foreign]);
   return value;
 }
 
@@ -6059,7 +6092,9 @@ function useChildOutputs(childId: string, messageId: string, idle: boolean): Ses
 function useChildrenOutputs(children: readonly { peerId: string; messageId: string }[], idleKey: string): ReadonlyMap<string, SessionOutputs | null> {
   const [loaded, setLoaded] = useState<ReadonlyMap<string, SessionOutputs | null>>(new Map());
   const signature = children.map((child) => `${child.peerId}:${child.messageId}`).join("|");
+  const foreign = useForeignTranscript() !== null;
   useEffect(() => {
+    if (foreign) return undefined;
     const stops = children.map((child) =>
       watchChildOutputs(child.peerId, child.messageId, (outputs) => setLoaded((previous) => new Map(previous).set(child.messageId, outputs))),
     );
@@ -6068,7 +6103,7 @@ function useChildrenOutputs(children: readonly { peerId: string; messageId: stri
     };
     // children 的内容由 signature 代表；idleKey = 各子会话此刻是否空闲，变了就重新读一遍
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, idleKey]);
+  }, [signature, idleKey, foreign]);
   return loaded;
 }
 
@@ -6131,6 +6166,7 @@ function OutputFrom(props: { source: OutputSource; openSession: ((childId: strin
 function TurnOutputCard(props: { output: TurnOutput; sessionId: string; openSession: ((childId: string) => void) | null }) {
   const t = useT();
   const scope = useChatFileScope();
+  const foreign = useForeignTranscript();
   const { output } = props;
   const [refusal, setRefusal] = useState<string | null>(null);
   // 彩色文件图标，与文件面板同一个（FileTypeIcon）：同一个文件在哪儿都长一个样，不另垫灰底
@@ -6177,6 +6213,12 @@ function TurnOutputCard(props: { output: TurnOutput; sessionId: string; openSess
           {output.source !== undefined && refusal === null && <OutputFrom source={output.source} openSession={props.openSession} />}
         </span>
       </span>
+      {/* 外来记录：文件在那台机器上、没有同步——不给预览 / 打开 / 在访达中显示，只说明在哪 */}
+      {foreign !== null ? (
+        <span className="turn-output-split">
+          <ForeignFileRef foreign={foreign} path={output.path} />
+        </span>
+      ) : (
       <span className="turn-output-split">
         <button type="button" className="turn-output-btn" onClick={preview}>
           {t.chat.outputPreview}
@@ -6191,6 +6233,7 @@ function TurnOutputCard(props: { output: TurnOutput; sessionId: string; openSess
           )}
         />
       </span>
+      )}
     </div>
   );
 }
@@ -6478,6 +6521,10 @@ function ToolLine(props: {
   sessionId?: string;
 }) {
   const t = useT();
+  // 外来记录（foreign-transcript.tsx）：下面几种工具的专用卡都会对本机动手（装 / 卸本机插件、开本机看板、暂停本机自动化、
+  // 接本机浏览器的交接、对本机通道说话）——按的是那台机器上的东西，在这里一律照通用骨架画成只读的一行
+  const foreign = useForeignTranscript();
+  const local = foreign === null;
   /**
    * computer_type 的入参文本**默认折叠**（它是模型打进去的原文，可能含用户输入的
    * 隐私 / 凭据）：折叠行只报「输入了 N 个字符」，点「展开输入」才铺开。
@@ -6531,13 +6578,13 @@ function ToolLine(props: {
 
   // install_plugin：留下的是一行「已装上 X · [卸载]」或「装上 X　[安装] [看详情]」，不是「调用 + 摘要」。
   // 失败 / 没有那一行（already）/ 还在跑照通用骨架走
-  if (props.toolName === "install_plugin") {
+  if (props.toolName === "install_plugin" && local) {
     const row = pluginInstallRowOf(result);
     if (row !== null) return <PluginInstallLine row={row} sessionId={props.sessionId ?? null} />;
   }
   // show_plugin_board：留下的是一块看板（BoardGrid，按快照画），不是「调用 + 摘要」。
   // 失败 / 还在跑 / 形状不对照通用骨架走
-  if (props.toolName === "show_plugin_board") {
+  if (props.toolName === "show_plugin_board" && local) {
     const board = pluginBoardOf(result);
     if (board !== null) return <PluginBoardResultView sessionId={props.sessionId ?? null} toolCallId={props.toolCallId} board={board} />;
   }
@@ -6548,10 +6595,10 @@ function ToolLine(props: {
   // running 帧（`card === null` 时的「delegating…」呼吸）悄悄吞掉，永远显示
   // 「派出中」而不是「失败了」。
   // 自动化：automation_create 的结果是一张卡（在右栏查看 / 暂停）；失败照通用骨架走
-  if (props.toolName === "automation_create" && !failed) {
+  if (props.toolName === "automation_create" && !failed && local) {
     return <AutomationToolLine result={result} interrupted={interrupted} />;
   }
-  if (props.toolName === "delegate" && !failed) {
+  if (props.toolName === "delegate" && !failed && local) {
     return (
       <DelegateToolLine
         input={props.input}
@@ -6562,7 +6609,7 @@ function ToolLine(props: {
     );
   }
   // 交接（受管浏览器）：离开卡，与派出卡同一个骨架。失败照通用骨架走（红色 + 可展开看错误）
-  if (props.toolName === "request_user_action" && !failed) {
+  if (props.toolName === "request_user_action" && !failed && local) {
     return (
       <HandoffToolLine
         toolCallId={props.toolCallId}
@@ -6572,7 +6619,7 @@ function ToolLine(props: {
       />
     );
   }
-  if ((props.toolName === "reply_subsession" || props.toolName === "report_to_parent") && !failed) {
+  if ((props.toolName === "reply_subsession" || props.toolName === "report_to_parent") && !failed && local) {
     return (
       <ChannelSendToolLine
         toolName={props.toolName}
@@ -6799,7 +6846,8 @@ function ToolLine(props: {
           </span>
         )}
         {/* 截图缩略：小图跟在动作行上，点开才看大图（大图在展开体里） */}
-        {shotThumb !== null && shotThumb.type === "image" && (
+        {shotThumb !== null && shotThumb.type === "image" && isNotSyncedImage(shotThumb) && <NotSyncedImage />}
+        {shotThumb !== null && shotThumb.type === "image" && !isNotSyncedImage(shotThumb) && (
           <img
             src={imageSrc(shotThumb)}
             alt={t.computerUse.shotAlt}
@@ -6862,7 +6910,7 @@ function ToolLine(props: {
         {shellDuration !== null && <span style={SLOT.status}>{shellDuration}</span>}
         {/* B-1：read_task 的任务卡动作——「Open」跳到被读的 task（与侧栏点击同语义）。
             stopPropagation：这个按钮不是折叠开关。card 走 details 通路，模型看不见。 */}
-        {taskCard !== null && (
+        {taskCard !== null && foreign === null && (
           <button
             type="button"
             title={t.chat.openTaskCard(taskCard.title)}
@@ -7397,7 +7445,9 @@ function McpToolBody(props: { result: ToolTranscriptItem | undefined }) {
   if (result === undefined) return null;
   const isFailure = result.status === "error";
   const texts = result.content.filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text");
-  const images = result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image");
+  const allImages = result.content.filter((block): block is Extract<typeof block, { type: "image" }> => block.type === "image");
+  const images = allImages.filter((image) => !isNotSyncedImage(image));
+  const notSynced = allImages.length - images.length;
   return (
     <div
       style={{
@@ -7432,6 +7482,7 @@ function McpToolBody(props: { result: ToolTranscriptItem | undefined }) {
         </pre>
       ))}
       {viewing !== null && <ImageLightbox images={images} startIndex={viewing} onClose={() => setViewing(null)} />}
+      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
       {images.map((block, i) => (
         <figure key={`img-${i}`} style={{ margin: 0, display: "grid", gap: 2, minWidth: 0 }}>
           <button
@@ -7476,12 +7527,15 @@ const GALLERY_THUMB_SIZE = 120;
 function ShowImageGalleryGroup(props: { images: ShowImageEntry[] }) {
   const t = useT();
   const [viewing, setViewing] = useState<number | null>(null);
-  const images = props.images.map((entry) => entry.image);
+  const allImages = props.images.map((entry) => entry.image);
+  const images = allImages.filter((image) => !isNotSyncedImage(image));
+  const notSynced = allImages.length - images.length;
   const total = images.length;
   const lightboxImages = images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
   return (
     <div style={{ display: "grid", gap: "var(--space-2)", minWidth: 0 }}>
-      {total === 1 ? (
+      {notSynced > 0 && <NotSyncedImages count={notSynced} />}
+      {total === 0 ? null : total === 1 ? (
         images.map((img, i) => (
           <button
             key={`show-${i}`}
@@ -7563,10 +7617,13 @@ function PlainToolBody(props: {
     );
   // 看大图：放在提前 return 之前（hook 顺序不能随内容变）
   const [viewing, setViewing] = useState<number | null>(null);
-  const images = props.images ?? [];
+  const allImages = props.images ?? [];
+  const images = allImages.filter((image) => !isNotSyncedImage(image));
+  const notSynced = allImages.length - images.length;
   const imageStrip =
-    images.length > 0 ? (
+    allImages.length > 0 ? (
       <div style={{ display: "grid", gap: "var(--space-2)", padding: "var(--space-2) 0 var(--space-2) var(--space-2)" }}>
+        {notSynced > 0 && <NotSyncedImages count={notSynced} />}
         {viewing !== null && <ImageLightbox images={images} startIndex={viewing} onClose={() => setViewing(null)} />}
         {images.map((block, i) => (
           <figure key={`toolimg-${i}`} style={{ margin: 0, display: "grid", gap: 2, minWidth: 0 }}>
@@ -7601,7 +7658,7 @@ function PlainToolBody(props: {
         ))}
       </div>
     ) : null;
-  if (text === "" && images.length === 0) {
+  if (text === "" && allImages.length === 0) {
     return (
       <div
         className="scroll"

@@ -132,6 +132,21 @@ describe("assignImages：同一张图只挂在第一次出现的那一步，每�
     ]);
     assert.equal(assignImages(calls, results).get("d")?.length, 2);
   });
+
+  test("镜像副本里拿掉数据的图（data 为空串）不进缩略图，同一步里还在的照挂", () => {
+    const calls = [call("d", "read_pdf", { path: "/w/a.pdf" })];
+    const results: ToolResultIndex = new Map([
+      done("d", "read_pdf", {
+        content: [
+          { type: "image", data: "", mimeType: "image/png" },
+          { type: "image", data: "B", mimeType: "image/png" },
+        ],
+      }),
+    ]);
+    const images = assignImages(calls, results).get("d") ?? [];
+    assert.equal(images.length, 1);
+    assert.equal(images[0]?.kind === "inline" ? images[0].data : null, "B");
+  });
 });
 
 describe("allOutputs：结尾这一摞产物", () => {

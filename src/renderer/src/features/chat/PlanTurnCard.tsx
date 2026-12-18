@@ -6,6 +6,7 @@ import { requestOpenProgress } from "../../shell/open-panel.ts";
 import type { PlanItemStatus } from "../../../../shared/plan.ts";
 import type { PlanStep, PlanVersion } from "../context/plan-timeline.ts";
 import { Stats } from "./FileTurnCard";
+import { useForeignTranscript } from "./foreign-transcript.tsx";
 import { planDiffLines, planDiffRows, planDiffStats, type PlanDiffLine, type PlanTurnState } from "./plan-turn.ts";
 
 /**
@@ -20,6 +21,8 @@ import { planDiffLines, planDiffRows, planDiffStats, type PlanDiffLine, type Pla
 export function PlanTurnCard(props: { state: PlanTurnState; cardKey: string; awaiting?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(true);
+  // 别人的记录（镜像 / 云端）：右栏「进度」是本机这条任务的，开出来会是另一条的进度，不给这个按钮
+  const foreign = useForeignTranscript();
   const { state } = props;
   const items = state.version.items;
   const done = items.filter((item) => item.status === "done").length;
@@ -52,10 +55,12 @@ export function PlanTurnCard(props: { state: PlanTurnState; cardKey: string; awa
             <Icon name="chevron-right" size={13} strokeWidth={1.8} />
           </span>
         </button>
-        <button type="button" className="plan-turn-open" onClick={requestOpenProgress}>
-          {t.chat.planTurnOpen}
-          <Icon name="panel-right" size={13} strokeWidth={1.8} />
-        </button>
+        {foreign === null && (
+          <button type="button" className="plan-turn-open" onClick={requestOpenProgress}>
+            {t.chat.planTurnOpen}
+            <Icon name="panel-right" size={13} strokeWidth={1.8} />
+          </button>
+        )}
       </div>
       {open && why !== null && why !== "" && <div className="plan-turn-second">{why}</div>}
       {open && (lines === null ? <PlanStepList items={items} /> : <PlanSideBySide lines={lines} />)}

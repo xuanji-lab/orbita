@@ -473,6 +473,8 @@ export function stepImages(call: ToolCallUnit, results: ToolResultIndex): Proces
   const path = inputPath(call);
   const blocks = result.content.filter((block): block is Extract<(typeof result.content)[number], { type: "image" }> => block.type === "image");
   blocks.forEach((block, index) => {
+    // 镜像副本里被拿掉数据的图（data 为空串）不进缩略图：展开的那一步里有「图片没有同步」的占位
+    if (block.data === "") return;
     // 读一张图：就是那个文件；读 PDF 这类一次出几页：按页认
     const key = path === null ? `${call.toolCallId}:${index}` : blocks.length === 1 ? pathKey(path) : `${pathKey(path)}#${index}`;
     images.push({ kind: "inline", key, data: block.data, mimeType: block.mimeType, name: path === null ? call.toolName : basename(path) });

@@ -32,7 +32,7 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
-import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { drivenByLabel, groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -1694,8 +1694,11 @@ function SharedWorkspaceGroup(props: {
   const me = workspace.me;
   /** 更多操作菜单里「移除」按下了一次（第二下才真移除） */
   const [removeStep, setRemoveStep] = useState(false);
-  /** 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键） */
-  const openChat = (sessionId: string, title: string, isNew: boolean): void =>
+  /**
+   * 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键）。镜像会话（别人本机会话的副本）带上它的来历：
+   * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态
+   */
+  const openChat = (sessionId: string, title: string, isNew: boolean, origin?: RemoteSessionSummary["origin"], author?: RemoteSessionSummary["author"]): void =>
     props.chat.onOpen({
       host: workspace.host,
       dir: workspace.dir,
@@ -1705,6 +1708,18 @@ function SharedWorkspaceGroup(props: {
       workspaceName: workspace.name,
       me: me ?? "",
       fixture: props.fixture,
+      ...(origin === undefined
+        ? {}
+        : {
+            mirror: {
+              linkId: origin.linkId,
+              owner: author?.name ?? null,
+              mine: author !== null && author !== undefined && author.id === me,
+              readable: origin.readable,
+              ownerOnline: origin.ownerOnline,
+              syncedAt: origin.syncedAt,
+            },
+          }),
     });
   /** 「原型未接上」的那句话；点下一处没接上的动作时换掉 */
   const [note, setNote] = useState<string | null>(null);
@@ -1891,7 +1906,7 @@ function SharedWorkspaceGroup(props: {
                   expanded={props.groups.pages.has(key)}
                   onMore={() => props.onGroups((current) => showMoreInGroup(current, key))}
                   onLess={() => props.onGroups((current) => showLessInGroup(current, key))}
-                  onOpen={(session) => openChat(session.id, session.title, false)}
+                  onOpen={(session) => openChat(session.id, session.title, false, session.origin, session.author)}
                   activeId={props.chat.activeId}
                 />
               );
@@ -1999,6 +2014,15 @@ function SharedPersonGroup(props: {
           {visible.map((session) => {
             const pie = remotePieState(session, props.me);
             const driver = drivenByLabel(session, who, props.me);
+            // 镜像会话：在谁的电脑上（只说名字）；主人不在线时行尾时间写成「多久前同步」（文案拼法见 remote-groups.ts）
+            const origin = session.origin;
+            const mirror = mirrorRowText(session, props.me, stateLabel(session), props.now, t);
+            const rowHint =
+              mirror !== null
+                ? mirror.tip
+                : pie === null
+                  ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}`
+                  : t.time.lastActiveAt(session.lastActiveAt);
             return (
               // 与本地会话行同一套行（.task-row + NavRow + 行尾静止层）；没有悬停动作，行尾时间常显（data-remote）
               <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -2006,7 +2030,7 @@ function SharedPersonGroup(props: {
                   icon={null}
                   label={session.title}
                   // 不亮饼的行（空闲、别人停下了）没有饼的悬停说明：状态写进整行的悬停说明
-                  hint={pie === null ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}` : t.time.lastActiveAt(session.lastActiveAt)}
+                  hint={rowHint}
                   active={session.id === props.activeId}
                   bar={pie ?? undefined}
                   barTitle={stateLabel(session)}
@@ -2021,7 +2045,13 @@ function SharedPersonGroup(props: {
                         {t.remote.drivenBy(driver)}
                       </span>
                     )}
-                    <span className="task-row-age">{sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
+                    {mirror !== null && origin !== undefined && (
+                      <span className="shared-mirror" data-unreadable={origin.readable ? undefined : "true"}>
+                        <Icon name="monitor" size={12} strokeWidth={1.8} />
+                        <span>{mirror.marker}</span>
+                      </span>
+                    )}
+                    <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
                   </span>
                 </span>
               </div>
