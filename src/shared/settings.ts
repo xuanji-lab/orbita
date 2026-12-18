@@ -355,8 +355,17 @@ export function parseProcessView(view: unknown, legacyLayout: unknown): ProcessV
   return undefined;
 }
 
+export const WORKSPACE_COLORS = ["iris", "orchid", "mineral", "vermilion"] as const;
+export type WorkspaceColor = (typeof WORKSPACE_COLORS)[number];
+
+export function isWorkspaceColor(value: unknown): value is WorkspaceColor {
+  return (WORKSPACE_COLORS as readonly unknown[]).includes(value);
+}
+
 export interface AppSettings {
   theme: ThemePreference;
+  /** 工作区识别色：只染标签的小圆点与细线，不写进工作区数据本身。 */
+  workspaceColors?: Readonly<Record<string, WorkspaceColor>>;
   /**
    * 界面语言偏好。缺席 = "en"。
    */
@@ -980,6 +989,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const record = raw as {
     theme?: unknown;
     language?: unknown;
+    workspaceColors?: unknown;
     drawer?: unknown;
     rightPanelWidth?: unknown;
     docPanelWidth?: unknown;
@@ -1050,6 +1060,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const compaction = parseCompaction(record.compaction);
   const orchestraMain = parseKeyed(record.orchestraMain, isSessionId);
   const orchestraEntry = parseKeyed(record.orchestraEntry, isOrchestraEntry);
+  const workspaceColors = parseKeyed(record.workspaceColors, isWorkspaceColor);
   // 旧键 titleModel 只在读这一层兼容：解析产物永远是 choreModel，任何一次写入
   // （parseSettings 白名单重建整个对象）都会把旧键从盘上带走
   const choreModel = parseModelPair(record.choreModel) ?? parseModelPair(record.titleModel);
@@ -1072,6 +1083,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const pluginsPage = parsePluginsPage(record.pluginsPage);
   return {
     theme,
+    ...(workspaceColors === undefined ? {} : { workspaceColors }),
     // 不认识的语言当作「没选过」丢掉，同 gitAttribution 的纪律
     ...((LANGUAGES as readonly unknown[]).includes(record.language) ? { language: record.language as Language } : {}),
     // 右栏只做 ≥ 地板的硬校验：上界随 pane 宽度变，存储层判不了，渲染层每次夹

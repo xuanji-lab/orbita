@@ -54,6 +54,46 @@ export type ChatColumnCount = 1 | 2;
 export const MAIN_CHAT_TAB = "main";
 export const CHAT_COLUMN_MIN_WIDTH = 480;
 
+/** 标签在双列轨道中的归属；单列时全部归第 0 轨。 */
+export function chatTabTrackIndex(index: number, columns: ChatColumnCount): 0 | 1 {
+  return columns === 2 && index % 2 === 1 ? 1 : 0;
+}
+
+/** 把一枚标签移到目标轨末尾；列数、其它标签的相对顺序与 key 都保留。 */
+export function moveChatTabToTrack(
+  tabs: readonly ChatTab[],
+  key: string,
+  target: 0 | 1,
+  columns: ChatColumnCount,
+): ChatTab[] {
+  if (columns === 1 || !tabs.some((tab) => tab.key === key)) return [...tabs];
+  const moved = tabs.find((tab) => tab.key === key);
+  if (moved === undefined) return [...tabs];
+  const rest = tabs.filter((tab) => tab.key !== key);
+  // 目标轨占的是奇偶位置，不是连续区间；找它能占的最后一个插入点。
+  let insertAt = 0;
+  for (let index = 0; index <= rest.length; index += 1) {
+    if (chatTabTrackIndex(index, columns) === target) insertAt = index;
+  }
+  return [...rest.slice(0, insertAt), moved, ...rest.slice(insertAt)];
+}
+
+/** A 方案的活动列归属短线：跟内容横滚同一套几何，列出视口就不画。 */
+export function chatTabColumnMarker(input: {
+  index: number;
+  scrollLeft: number;
+  viewportWidth: number;
+  columnWidth: number;
+}): { left: number; width: number } | null {
+  const columnLeft = input.index * input.columnWidth - input.scrollLeft;
+  const columnRight = columnLeft + input.columnWidth;
+  if (columnRight <= 0 || columnLeft >= input.viewportWidth || input.columnWidth <= 16) return null;
+  const left = Math.max(8, columnLeft + 8);
+  const right = Math.min(input.viewportWidth - 8, columnRight - 8);
+  const width = Math.min(32, right - left);
+  return width > 0 ? { left, width } : null;
+}
+
 export function initialChatTabs(sessionId: string | null = null): ChatTab[] {
   return [{ key: MAIN_CHAT_TAB, sessionId }];
 }

@@ -21,6 +21,7 @@ import { ContextPanel, type TaskPanelTab } from "./features/context/ContextPanel
 import { EMPTY_ENTRY } from "./features/chat/session-states.ts";
 import { ChatView } from "./features/chat/ChatView";
 import { ChatTabs, type ChatTabsActions } from "./features/chat/ChatTabs.tsx";
+import { chatTopLayoutFromLocation, type ChatTopLayout } from "./features/chat/ChatTopTabs.tsx";
 import { ChatTabViewStore } from "./features/chat/chat-tabs-store.ts";
 import { MAIN_CHAT_TAB } from "./features/chat/chat-tabs-state.ts";
 import { useChannelSummaries } from "./features/chat/useChannelSummaries";
@@ -427,6 +428,9 @@ export function App() {
 
   const { session: mainSession, engine } = useChatSession(providers, t);
   const [activeChatTabKey, setActiveChatTabKey] = useState(MAIN_CHAT_TAB);
+  const [chatTopSlot, setChatTopSlot] = useState<HTMLDivElement | null>(null);
+  const [chatTopActive, setChatTopActive] = useState(false);
+  const [chatTopLayout, setChatTopLayout] = useState<ChatTopLayout>(chatTopLayoutFromLocation);
   const [chatTabViewStore] = useState(() => new ChatTabViewStore());
   const chatTabsActionsRef = useRef<ChatTabsActions | null>(null);
   // 额外的标签各自在自己的组件里调用 useSessionView；App 只订阅活动槽，右栏与会话操作
@@ -1930,6 +1934,9 @@ export function App() {
           narrow={docPanelOpen ? panelOverlay : narrow || panelOverlay}
           paper={paperMode}
           sessionSlot={sessionSlot}
+          sessionExpanded={chatTopActive}
+          showSessionCapsule={chatTopActive || sessionSlot !== null}
+          onSessionSlot={setChatTopSlot}
           onPanelSlot={setPanelSlot}
           onToggleDrawer={() => setRightPanel(rightPanel === null ? "drawer" : null)}
           focus={focus.control}
@@ -2085,6 +2092,12 @@ export function App() {
               onActiveKey={setActiveChatTabKey}
               viewStore={chatTabViewStore}
               actionsRef={chatTabsActionsRef}
+              topSlot={chatTopSlot}
+              onTopActive={setChatTopActive}
+              topLayout={chatTopLayout}
+              onTopLayout={setChatTopLayout}
+              workspaceColors={settings.workspaceColors}
+              onWorkspaceColor={(workspaceId, color) => changeSettings({ workspaceColors: { [workspaceId]: color } })}
               renderSession={(_tab, view, active) => (
                 <ChatView
                   session={view}

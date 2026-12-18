@@ -17,12 +17,15 @@ describe("chat tabs：真实调用链", () => {
 
   it("每枚额外标签一个查看槽，离屏只留轻量列壳，横滚与滑块用共用件", () => {
     const tabs = read("features/chat/ChatTabs.tsx");
+    const top = read("features/chat/ChatTopTabs.tsx");
     assert.match(tabs, /useSessionView\(props\.engine, `chat-tab:\$\{props\.tab\.key\}`\)/);
     assert.match(tabs, /useHScroll\(null, \[order, columns\], \{ wheel: "shift" \}\)/);
     assert.match(tabs, /<HScrollBar target=\{contentScroll\.element\}/);
     assert.match(tabs, /index >= range\.start && index < range\.end/);
     assert.match(tabs, /activeIndex: tabs\.findIndex/);
     assert.match(tabs, /<CollapsedChatTab/);
-    assert.match(tabs, /searchPlaceholder=\{t\.chatTabs\.searchTasks\}/);
+    assert.match(tabs, /<ChatTopTabsPortal/);
+    assert.doesNotMatch(tabs, /className="chat-tabs-bar"/, "标签不再占 ChatView 内容内部一行");
+    assert.match(top, /searchPlaceholder=\{t\.chatTabs\.searchTasks\}/);
   });
 });

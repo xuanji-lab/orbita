@@ -84,6 +84,14 @@ describe("SettingsStore", () => {
     assert.equal((await store.read()).providersPage, undefined);
   });
 
+  test("工作区识别色按键合并：改第二个工作区不抹第一个，重开仍在", async () => {
+    await store.write({ workspaceColors: { ws1: "iris" } });
+    await store.write({ workspaceColors: { ws2: "orchid" } });
+    await store.write({ theme: "light" });
+    const reopened = await new SettingsStore(dir).read();
+    assert.deepEqual(reopened.workspaceColors, { ws1: "iris", ws2: "orchid" });
+  });
+
   test("常驻对话指针与入口选择按工作区合并：记第二个不抹第一个，重开 store 还在，改别的设置不抹它们", async () => {
     await store.write({ orchestraMain: { ws1: "s1" }, orchestraEntry: { ws1: "main" } });
     await store.write({ orchestraMain: { ws2: "s2" }, orchestraEntry: { ws2: "new" } });

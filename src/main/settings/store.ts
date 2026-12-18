@@ -75,6 +75,8 @@ export class SettingsStore {
       patch.orchestraMain === undefined ? current.orchestraMain : { ...current.orchestraMain, ...patch.orchestraMain };
     const orchestraEntry =
       patch.orchestraEntry === undefined ? current.orchestraEntry : { ...current.orchestraEntry, ...patch.orchestraEntry };
+    const workspaceColors =
+      patch.workspaceColors === undefined ? current.workspaceColors : { ...current.workspaceColors, ...patch.workspaceColors };
     const next = parseSettings({
       ...current,
       ...patch,
@@ -87,6 +89,7 @@ export class SettingsStore {
       vector,
       orchestraMain,
       orchestraEntry,
+      workspaceColors,
     });
     await writeJsonAtomic(this.filePath, next);
     this.cache = next;

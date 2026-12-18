@@ -106,6 +106,12 @@
      玄是氢发射品红。 */
   --color-nebula: #2f6bf0;
 
+  /* 工作区识别色：只用于标签圆点、细线与菜单色样，不作状态 / 操作色。 */
+  --workspace-iris: #5368a6;
+  --workspace-orchid: #8a5d83;
+  --workspace-mineral: #397a78;
+  --workspace-vermilion: #a85445;
+
 }
 
 /*
@@ -170,6 +176,10 @@
   /* 星云色（读法见亮档注释与 readme *Nebula colour*）：黛档取氧发射青——深空星云
      看的是发射线自己的颜色，暗档整体换亮值 */
   --color-nebula: #3ec1c9;
+  --workspace-iris: #9aaee8;
+  --workspace-orchid: #d1a2c9;
+  --workspace-mineral: #82c5bc;
+  --workspace-vermilion: #dfa293;
 
 }
 
@@ -226,5 +236,9 @@
   /* 星云色（读法见亮档注释与 readme *Nebula colour*）：玄档取氢发射品红——与黛的
      氧发射青是两种不同的发射星云 */
   --color-nebula: #e0588f;
+  --workspace-iris: #9aaee8;
+  --workspace-orchid: #d1a2c9;
+  --workspace-mineral: #82c5bc;
+  --workspace-vermilion: #dfa293;
 
 }
