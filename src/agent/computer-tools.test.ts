@@ -238,11 +238,15 @@ describe("computer_* 工具", () => {
   });
 
   test("主进程的错误原话带出（沙箱没在跑时模型要能照抄给用户）", async () => {
-    const { run, answer } = setup();
+    // 中文界面：原文（reason.detail）由 agent 层原样渲染
+    const { run, answer } = setup("zh");
     const pending = run("computer_type", { text: "x" });
     answer(0, {
       ok: false,
-      error: "沙箱没有在运行（当前状态：off），沙箱操作不可用——先在「设置 › 实验功能 › 电脑使用」里启动沙箱",
+      reason: {
+        code: "guest-error",
+        detail: "沙箱没有在运行（当前状态：off），沙箱操作不可用——先在「设置 › 实验功能 › 电脑使用」里启动沙箱",
+      },
     });
     await assert.rejects(pending, /设置 › 实验功能 › 电脑使用/);
   });
@@ -398,11 +402,14 @@ describe("computer_uia 工具（UIA 车道）", () => {
   });
 
   test("主进程的错误原话带出（含「改用 computer_click / computer_type 的像素路径」）", async () => {
-    const { run, answer } = setup();
+    const { run, answer } = setup("zh");
     const pending = run("computer_uia", { action: "invoke", hwnd: 1, ref: "g1:r3" });
     answer(0, {
       ok: false,
-      error: "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径",
+      reason: {
+        code: "guest-error",
+        detail: "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径",
+      },
     });
     await assert.rejects(pending, /改用 computer_click \/ computer_type 的像素路径/);
   });

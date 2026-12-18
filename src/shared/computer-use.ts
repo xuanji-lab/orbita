@@ -917,10 +917,12 @@ function holderSuffix(title: string): string {
 }
 
 /**
- * 取租约的结果。**ok:false 时 error 已经是可以直接交给模型的话**（同上文的理由），
- * 调用方不必再拼一遍。
+ * 取租约的结果。失败时 `error` 是主进程内部兼容原文；**agent 回执用 `reason`**（码 + 事实），
+ * 句子由工具层按界面语言渲染。
  */
-export type ComputerUseLeaseResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseLeaseResult =
+  | { ok: true }
+  | { ok: false; error: string; reason?: ComputerUseFailure };
 
 // ── 租约审计（归属、等待与持有时长，决定后续路线用真实数据）──────────────
 
@@ -1022,6 +1024,27 @@ export type ComputerUseFailureCode =
   | "sandbox-error-state"
   | "region-unsupported"
   | "screenshot-failed"
+  // ── agent 工具回执（H5 阶段 2）：这些码只经 computerUseRequest → agent 工具层渲染 ──
+  | "request-cancelled"
+  | "hold-expired"
+  | "safe-stop-blocked"
+  | "uia-focus-removed"
+  | "wrong-lane"
+  | "invalid-region"
+  | "mask-unavailable"
+  | "consent-denied"
+  | "consent-denied-unanswered"
+  | "consent-stopped"
+  | "consent-main-session-only"
+  | "consent-unattended"
+  | "lease-busy"
+  | "lease-queue-full"
+  | "lease-timeout"
+  | "lease-revoked"
+  | "guest-error"
+  | "internal-error"
+  | "pdf-missing"
+  | "download-quarantined"
   | "unknown";
 
 /** 失败模板需要的结构化参数（只放机器事实，不放句子） */
@@ -1035,6 +1058,27 @@ export interface ComputerUseFailureParams {
   range?: string;
   causeCode?: ComputerUseFailureCode;
   causeDetail?: string;
+  /** 工具回执：被拒时请求的动作名（机器键） */
+  action?: string;
+  /** 工具回执：走错的车道（pixel / uia / CDP） */
+  lane?: string;
+  /** 遮罩不可信的种类：old-bridge / not-listed / stale */
+  variant?: string;
+  /** 遮罩清单已经多少秒 / 有效期多少秒 */
+  ageSeconds?: number;
+  ttlSeconds?: number;
+  /** 租约占用者的会话标题（用户数据；只拼进句子，不当机器键） */
+  owner?: string;
+  /** 队列上限 / 等待上限（毫秒） */
+  limit?: number;
+  waitedMs?: number;
+  /** 连续无效写动作次数（safe stop） */
+  count?: number;
+  /** 下载 / pdf 的落点目录、选择器、被隔离的文件 */
+  selector?: string;
+  path?: string;
+  files?: readonly string[];
+  reasons?: readonly string[];
 }
 
 export interface ComputerUseFailure {
@@ -2820,12 +2864,142 @@ export interface ComputerUseConsentStateEvent {
   requestId?: string;
 }
 
-/** computerUseRequest 的回执载荷：主进程组装，agent 进程翻成 pi 工具结果（browserResult 同款） */
+/**
+ * agent 工具回执的成功正文模板码（H5 阶段 2）。
+ *
+ * 主进程只回「用哪句话、带哪些事实」（`ComputerUseReceipt`），句子本身由 agent 工具层按
+ * 当前 `uiLanguage` 从 `computer-use-texts.ts` / `computer-use-receipt-texts.ts` 组装。
+ * 这样主进程不再持有全局界面语言，切语言也不需要重取回执。
+ */
+export type ComputerUseReceiptCode =
+  | "desktop-shot"
+  | "window-shot"
+  | "click"
+  | "typed"
+  | "key"
+  | "scroll"
+  | "uia-list"
+  | "uia-act"
+  | "uia-find-missing"
+  | "uia-find-found"
+  | "uia-wait"
+  | "uia-wm"
+  | "win-act"
+  | "dialog"
+  | "clipboard"
+  | "verify"
+  | "status"
+  | "handoff"
+  | "nav-opened"
+  | "observe"
+  | "page-click"
+  | "page-type"
+  | "extract"
+  | "wait"
+  | "page-shot"
+  | "upload"
+  | "download"
+  | "tabs"
+  | "page-key"
+  | "reload"
+  | "page-scroll"
+  | "select"
+  | "dialog-policy"
+  | "dialog-none"
+  | "dialog-handled"
+  | "pdf-done";
+
+/** 回执模板需要的事实：只有标量 / 字符串数组（列表类事实走 `ComputerUseReceipt` 的具名字段） */
+export type ComputerUseReceiptParams = Readonly<
+  Record<string, string | number | boolean | readonly string[] | undefined>
+>;
+
+/** sandbox-tabs 的标签页事实（句子在 agent 层） */
+export interface ComputerUseTabFact {  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
+/** 桥的「应用级准入」观察结果（原来在 agent-requests 里拼成一句，现在只带回事实） */
+export interface ComputerUseAdmissionFact {
+  admission: ComputerUseAdmission["admission"];
+  /** 目标进程名；读不到是空串 */
+  targetExe: string;
+  targetPid?: number;
+}
+
+/** 页面弹框的结局（cdp 回执的 dialog 字段） */
+export interface ComputerUseDialogFact {
+  type: string;
+  message: string;
+  action: string;
+  handled: boolean;
+}
+
+/**
+ * 成功回执的结构化正文（H5 阶段 2）。
+ *
+ * `code` 选句子模板，`params` 给标量事实；结构较大的事实（UIA 清单、页面元素、标签页、
+ * 核对结果）放在具名字段里——它们本身就是 shared 的类型，agent 层直接复用。
+ */
+export interface ComputerUseReceipt {
+  code: ComputerUseReceiptCode;
+  params?: ComputerUseReceiptParams;
+  /** 整桌面 / 窗口截图：遮罩与用户在场地事实 */
+  capture?: ComputerUseCaptureInfo;
+  /** uia-list 的完整回执 */
+  uiaList?: ComputerUseUiaListReply;
+  /** uia-act 的完整回执 */
+  uiaAct?: ComputerUseUiaActReply;
+  /** uia-wm 的完整回执 */
+  uiaWm?: ComputerUseUiaWmReply;
+  /** win-act 的回执 */
+  winAct?: ComputerUseWinActReply;
+  /** 文件对话框的回执 */
+  dialogReply?: ComputerUseDialogReply;
+  /** 剪贴板的回执 */
+  clipboardReply?: ComputerUseClipboardReply;
+  /** computer_verify / 写动作 expect 的核对结果 */
+  verification?: ComputerUseVerification;
+  /** computer_status 的事实包 */
+  statusFacts?: ComputerUseStatusFacts;
+  /** sandbox-observe 的元素清单 */
+  elements?: readonly SandboxElement[];
+  /** sandbox-tabs 的标签页清单 */
+  tabs?: readonly ComputerUseTabFact[];
+  /** sandbox-download 允许读的文件路径 */
+  files?: readonly string[];
+  /** sandbox-download / pdf 被隔离的文件与原因码 */
+  quarantined?: readonly { path: string; reason: string }[];
+  /** sandbox-screenshot 的页面遮罩结果 */
+  mask?: ComputerUseShotMask;
+  /** 像素动作的应用级准入观察 */
+  admission?: ComputerUseAdmissionFact;
+  /** 页面弹框结局 */
+  dialogFact?: ComputerUseDialogFact;
+  /** 用户优先让路：等了多久（毫秒）；缺省 = 没有让路 */
+  deferredMs?: number;
+  /** 桥在成功回执里给的补充原文（agent 层按语言翻译） */
+  guestNote?: string;
+  /** CDP 降级提示原文（agent 层原样当前缀） */
+  browserFallback?: string;
+}
+
+/**
+ * computerUseRequest 的回执载荷：主进程组装**事实与原因码**，agent 进程按界面语言渲染成
+ * pi 工具结果（H5 阶段 2 起主进程不再写模型可读的整句）。
+ */
 export type ComputerUseToolOutcome =
   | {
       ok: true;
-      /** 给模型的正文（纯文本：做了什么、屏幕现在什么样、下一步该干什么） */
-      text: string;
+      /**
+       * @deprecated 兼容字段：主进程不再填写（H5 阶段 2）。正文由 agent 工具层用 `receipt`
+       * 按当前 `uiLanguage` 渲染；这里只为旧测试夹具 / 旧回放留位。
+       */
+      text?: string;
+      /** 成功回执的结构化正文（主进程填这一项） */
+      receipt?: ComputerUseReceipt;
       /** 只有 screenshot 带：回图字节与两套尺寸（工具层换算坐标要靠它） */
       shot?: ComputerUseShot;
       /**
@@ -2871,7 +3045,13 @@ export type ComputerUseToolOutcome =
     }
   | {
       ok: false;
-      error: string;
+      /**
+       * @deprecated 兼容字段：主进程不再填写（H5 阶段 2）。失败原因由 `reason` 给码 + 事实，
+       * 句子由 agent 工具层渲染。
+       */
+      error?: string;
+      /** 失败原因码 + 事实（主进程填这一项） */
+      reason?: ComputerUseFailure;
       /** 桥**明确拒绝**了这条命令时是 `refused`；超时 / 沙箱没在跑这类「不知道」的失败不带这一档 */
       delivery?: ComputerUseDelivery;
       /**
@@ -2883,6 +3063,8 @@ export type ComputerUseToolOutcome =
       recoverable?: boolean;
       /** `dialog-pending` 时附带的对话框事实 */
       dialog?: ComputerUsePendingDialog;
+      /** 按标题截图失败时列出的候选窗口（agent 层拼成「可以试这些 hwnd」） */
+      candidates?: readonly ComputerUseWindowInfo[];
       /** 本轮的追踪号（与成功回执同源） */
       traceId?: string;
       /** 失败分类（P0-2）：parameter / selector / timeout / channel / permission / noop / unknown */

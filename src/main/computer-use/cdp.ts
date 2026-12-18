@@ -31,11 +31,11 @@ import {
   computerUseGuestCommands,
   computerUseMaskLabel,
   computerUseShotMask,
-  computerUseShotMaskNote,
   isComputerUseBrowser,
   safeBrowserSessionId,
   type ComputerUseBrowser,
   type ComputerUseCdpStartFields,
+  type ComputerUseDialogFact,
   type ComputerUseGuestCommand,
   type ComputerUseToolOutcome,
   type ComputerUseToolRequest,
@@ -134,36 +134,6 @@ function isNotRunning(cause: unknown): boolean {
 function isCancelledError(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.includes("撤销了这一轮") || message.includes("cancelled");
-}
-
-/**
- * 把底层失败翻成带下一步的人话（已经带了指引就不再叠一遍）。
- *
- * 降级指引从表里取（两种语言各一份）——以前是硬编码英文，拼到中文「没有在运行」那句后面
- * 就成了中英混排（2026-11-28 真机验收 P2）。
- */
-function browserFailure(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  if (message.includes("computer_screenshot") || message.includes("computer_click")) return message;
-  // 已经是完整句子（桥的错误 / 表里的句子）时不要再补一个句号。
-  // **中英两种句末标点都认**：中文句以「。」收尾，只判 "." 会在中文界面下拼出「。。. 」这种怪东西
-  return /[.。！？!?]$/.test(message)
-    ? `${message} ${cuTexts().cdpFallbackHint}`
-    : `${message}. ${cuTexts().cdpFallbackHint}`;
-}
-
-/**
- * 回执里带 `dialog` 时补一句（PR5）：页面弹过 alert / confirm / prompt，桥已按策略处理。
- * 模型需要知道刚才那一���被框拦过——否则它看到的页面变化会莫名其妙。
- */
-function dialogNote(resp: Record<string, unknown>): string {
-  const raw = resp["dialog"];
-  if (typeof raw !== "object" || raw === null) return "";
-  const record = raw as Record<string, unknown>;
-  const type = text(record["type"]);
-  if (type === "") return "";
-  if (record["handled"] === false) return cuTexts().rcptDialogPendingNote(type, text(record["message"]));
-  return cuTexts().rcptDialogAutoNote(type, text(record["message"]), text(record["action"]));
 }
 
 /**
@@ -654,16 +624,15 @@ export async function applySandboxBrowserRequest(
   const outcome = await dispatchSandboxBrowserRequest(cdp, sessionId, request);
   if (!outcome.ok) return outcome;
   const note = cdp.takeBrowserFallbackNote(session);
-  return note === "" ? outcome : { ...outcome, text: `${note}${outcome.text}` };
+  if (note === "") return outcome;
+  // 降级提示是 CDP 车道的附加事实：正文由 agent 层拼，这里只把它挂在回执上。
+  return outcome.receipt === undefined
+    ? outcome
+    : { ...outcome, receipt: { ...outcome.receipt, browserFallback: note } };
 }
 
 async function dispatchSandboxBrowserRequest(
   cdp: CdpSession,
-  /**
-   * 发起这次请求的 agent 会话。**这一层不再只是日志素材**：sandbox_* 按会话各用一个浏览器
-   * 实例（v1.5-1），会话 id 经 safeBrowserSessionId 归一化后就是桥侧的路由键。
-   * 缺省 / 空串回落到 `default`——单会话场景与改动前的行为一致。
-   */
   sessionId: string,
   request: ComputerUseToolRequest,
 ): Promise<ComputerUseToolOutcome> {
@@ -680,19 +649,18 @@ async function dispatchSandboxBrowserRequest(
           },
           "nav",
         );
-        const url = text(resp["url"]);
-        const title = text(resp["title"]);
-        const warning = text(resp["warning"]);
-        const ms = number(resp["ms"]);
         return {
           ok: true,
-          text:
-            cuTexts().rcptNavOpened(
-              url === "" ? request.url : url,
-              title,
-              ms === undefined ? "" : `${ms} ms`,
-              warning,
-            ) + dialogNote(resp),
+          receipt: {
+            code: "nav-opened",
+            params: {
+              url: text(resp["url"]) === "" ? request.url : text(resp["url"]),
+              title: text(resp["title"]),
+              ...(number(resp["ms"]) === undefined ? {} : { ms: number(resp["ms"]) }),
+              warning: text(resp["warning"]),
+            },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-observe": {
@@ -703,19 +671,20 @@ async function dispatchSandboxBrowserRequest(
           "open",
         );
         const elements = parseElements(resp["elements"]);
-        const body = text(resp["text"]).trim();
         const total = number(resp["totalTextLength"]);
-        const truncated = resp["truncated"] === true;
-        const texts = cuTexts();
-        const list = elements.length === 0 ? texts.rcptObserveNoElements : elements.map(formatElement).join("\n");
         return {
           ok: true,
-          text:
-            `${texts.rcptObserveTitleLine(text(resp["url"]), text(resp["title"]))}\n\n` +
-            `${body === "" ? texts.rcptObserveNoText : body}\n\n` +
-            `${texts.rcptElementsHeader(elements.length)}\n${list}` +
-            (truncated && total !== undefined ? `\n\n${texts.rcptObserveTruncated(body.length, total)}` : "") +
-            `\n\n${texts.rcptObserveFooter}`,
+          receipt: {
+            code: "observe",
+            params: {
+              url: text(resp["url"]),
+              title: text(resp["title"]),
+              body: text(resp["text"]).trim(),
+              ...(total === undefined ? {} : { total }),
+              truncated: resp["truncated"] === true,
+            },
+            elements,
+          },
         };
       }
       case "sandbox-click": {
@@ -724,19 +693,21 @@ async function dispatchSandboxBrowserRequest(
         if (request.double === true) fields["double"] = true;
         if (request.hover === true) fields["hover"] = true;
         const resp = await cdp.call(session, computerUseGuestCommands.cdpClick, fields, "open");
-        const tag = text(resp["tag"]);
-        const label = text(resp["text"]);
-        const texts = cuTexts();
-        const action = text(resp["action"]);
-        const x = String(number(resp["x"]) ?? "?");
-        const y = String(number(resp["y"]) ?? "?");
-        const url = text(resp["url"]);
         return {
           ok: true,
-          text:
-            (action === "" || action === "left"
-              ? texts.rcptClickDone(tag, label, request.selector, x, y, url)
-              : texts.rcptClickVariant(action, tag, label, request.selector, x, y, url)) + dialogNote(resp),
+          receipt: {
+            code: "page-click",
+            params: {
+              action: text(resp["action"]),
+              tag: text(resp["tag"]),
+              label: text(resp["text"]),
+              selector: request.selector,
+              x: String(number(resp["x"]) ?? "?"),
+              y: String(number(resp["y"]) ?? "?"),
+              url: text(resp["url"]),
+            },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-type": {
@@ -752,13 +723,9 @@ async function dispatchSandboxBrowserRequest(
           "open",
         );
         // **只报长度，不回显原文**：登录页上这段就是密码，而工具结果会写进会话 JSONL。
-        // 旧回执把 `resp.value`（字段的完整值）原样写进正文，等于把密码永久落到会话盘上。
         const chars = number(resp["chars"]) ?? request.text.length;
         const fieldChars = number(resp["fieldChars"]);
         const submitted = resp["submitted"] === true;
-        const texts = cuTexts();
-        // PR5（P0-5）：clear=true 时期望值就是请求的长度；读回一致才算证据。
-        // 只比长度不比内容——原文（登录页上就是密码）绝不进回执。
         const expected = request.clear === false ? undefined : request.text.length;
         const matches = expected !== undefined && fieldChars !== undefined && fieldChars === expected;
         const mismatch = expected !== undefined && fieldChars !== undefined && fieldChars !== expected;
@@ -766,14 +733,19 @@ async function dispatchSandboxBrowserRequest(
         const evidence = matches ? { kind: "value" as const, detail: `fieldChars=${fieldChars}` } : undefined;
         return {
           ok: true,
-          text:
-            texts.rcptTypeDone(chars, request.selector, request.clear === false, fieldChars, submitted) +
-            (matches
-              ? texts.rcptTypeConfirmed(fieldChars)
-              : mismatch
-                ? texts.rcptTypeMismatch(fieldChars, expected)
-                : "") +
-            dialogNote(resp),
+          receipt: {
+            code: "page-type",
+            params: {
+              chars,
+              selector: request.selector,
+              clear: request.clear !== false,
+              ...(fieldChars === undefined ? {} : { fieldChars }),
+              ...(expected === undefined ? {} : { expected }),
+              submitted,
+              outcome: matches ? "confirmed" : mismatch ? "mismatch" : "none",
+            },
+            ...dialogFact(resp),
+          },
           ...(delivery === undefined ? {} : { delivery }),
           ...(evidence === undefined ? {} : { evidence }),
         };
@@ -785,22 +757,19 @@ async function dispatchSandboxBrowserRequest(
           request.selector === undefined ? {} : { selector: request.selector },
           "open",
         );
-        const body = text(resp["text"]);
         const total = number(resp["totalLength"]);
-        const truncated = resp["truncated"] === true;
-        const warning = text(resp["warning"]);
-        const texts = cuTexts();
-        if (body === "" && warning === "" && request.selector === undefined) {
-          return { ok: true, text: texts.rcptExtractNoText };
-        }
         return {
           ok: true,
-          text:
-            (body === "" ? texts.rcptExtractNothingMatched : body) +
-            (warning === "" ? "" : `\n\n[${warning}]`) +
-            (total === undefined
-              ? ""
-              : `\n\n${truncated ? texts.rcptExtractTruncated(total, body.length) : texts.rcptExtractTotal(total)}`),
+          receipt: {
+            code: "extract",
+            params: {
+              body: text(resp["text"]),
+              ...(total === undefined ? {} : { total }),
+              truncated: resp["truncated"] === true,
+              warning: text(resp["warning"]),
+              noSelector: request.selector === undefined,
+            },
+          },
         };
       }
       case "sandbox-wait": {
@@ -809,17 +778,18 @@ async function dispatchSandboxBrowserRequest(
         if (request.ms !== undefined) fields["ms"] = request.ms;
         if (request.timeoutMs !== undefined) fields["timeoutMs"] = request.timeoutMs;
         const resp = await cdp.call(session, computerUseGuestCommands.cdpWait, fields, "open");
-        const appeared = resp["appeared"] === true;
         const waitedMs = number(resp["waitedMs"]);
-        const waited = waitedMs === undefined ? "a while" : `${waitedMs} ms`;
-        const texts = cuTexts();
-        if (request.selector === undefined) {
-          return { ok: true, text: texts.rcptWaitSettled(waited) };
-        }
-        if (appeared) {
-          return { ok: true, text: texts.rcptWaitAppeared(request.selector, waited) };
-        }
-        return { ok: true, text: texts.rcptWaitMissing(request.selector, waited) };
+        return {
+          ok: true,
+          receipt: {
+            code: "wait",
+            params: {
+              selector: request.selector ?? "",
+              appeared: resp["appeared"] === true,
+              waited: waitedMs === undefined ? "a while" : `${waitedMs} ms`,
+            },
+          },
+        };
       }
       case "sandbox-screenshot": {
         const maxWidth = request.maxWidth ?? COMPUTER_USE_SHOT_MAX_WIDTH;
@@ -831,21 +801,21 @@ async function dispatchSandboxBrowserRequest(
         if (width === undefined || height === undefined || nativeWidth === undefined || nativeHeight === undefined) {
           throw new Error(cuTexts().browserShotShape);
         }
-        const texts = cuTexts();
+        const mask = computerUseShotMask(shot.resp);
         return {
           ok: true,
-          text:
-            texts.rcptShotPage(
-              text(shot.resp["url"]),
-              text(shot.resp["title"]),
+          receipt: {
+            code: "page-shot",
+            params: {
+              url: text(shot.resp["url"]),
+              title: text(shot.resp["title"]),
               width,
               height,
               nativeWidth,
               nativeHeight,
-            ) +
-            // 遮罩的实话：盖了几块、盖到哪一层；降级时明说跨源 iframe 没遮（老桥没有这几个字段就不添话）
-            computerUseShotMaskNote(computerUseShotMask(shot.resp), texts) +
-            ` ${texts.rcptShotPageFooter}`,
+            },
+            ...(mask === undefined ? {} : { mask }),
+          },
           shot: {
             data: Buffer.from(shot.jpeg).toString("base64"),
             width,
@@ -865,7 +835,14 @@ async function dispatchSandboxBrowserRequest(
         );
         return {
           ok: true,
-          text: cuTexts().rcptUploadAttached(prepared.fileName, request.selector, text(resp["fileName"])),
+          receipt: {
+            code: "upload",
+            params: {
+              fileName: prepared.fileName,
+              selector: request.selector,
+              guestFileName: text(resp["fileName"]),
+            },
+          },
         };
       }
       case "sandbox-download": {
@@ -878,12 +855,6 @@ async function dispatchSandboxBrowserRequest(
         );
         const names = stringArray(resp["files"]);
         const paths = await cdp.resolveDownloads(target.hostDir, names);
-        const texts = cuTexts();
-        if (paths.length === 0) {
-          return { ok: true, text: texts.rcptDownloadNone(request.selector, target.hostDir) };
-        }
-        // 宿主侧收尾（P0-4）：每个文件先写 MOTW；高风险 / 超限 / MOTW 失败 → 隔离。
-        // 隔离是**交付语义**的一部分：不能把不可信文件写进「直接用文件工具读它们」那句话里。
         const allowed: string[] = [];
         const quarantined: { path: string; reason: DownloadQuarantineReason }[] = [];
         for (const path of paths) {
@@ -891,30 +862,17 @@ async function dispatchSandboxBrowserRequest(
           if (outcome.action === "allowed") allowed.push(outcome.path);
           else quarantined.push({ path: outcome.path, reason: outcome.reason ?? "high-risk-type" });
         }
-        const reasonLine = (): string =>
-          [...new Set(quarantined.map((item) => texts.rcptDownloadQuarantineReason(item.reason)))].join("; ");
-        const quarantinedLines = quarantined.map((item) => `- ${item.path}`).join("\n");
-        if (allowed.length === 0) {
-          return {
-            ok: true,
-            text: texts.rcptDownloadQuarantined(request.selector, quarantinedLines, reasonLine()),
-          };
-        }
-        const done = texts.rcptDownloadDone(
-          allowed.length,
-          request.selector,
-          allowed.map((path) => `- ${path}`).join("\n"),
-        );
         return {
           ok: true,
-          text:
-            quarantined.length === 0
-              ? done
-              : `${done}\n\n${texts.rcptDownloadQuarantineNote(quarantined.length, quarantinedLines, reasonLine())}`,
+          receipt: {
+            code: "download",
+            params: { selector: request.selector, hostDir: target.hostDir },
+            files: allowed,
+            quarantined,
+          },
         };
       }
       case "sandbox-tabs": {
-        // 切换标签页会改「当前页面」，所以没起过浏览器时也要求先 navigate（不开空白页）
         const op = request.op ?? "list";
         const resp = await cdp.call(
           session,
@@ -924,17 +882,13 @@ async function dispatchSandboxBrowserRequest(
         );
         const tabs = parseTabs(resp["tabs"]);
         const active = number(resp["active"]);
-        const texts = cuTexts();
-        const lines = tabs.map((tab) =>
-          `${tab.active ? "* " : "  "}[${tab.index}] ${tab.title === "" ? texts.rcptTabsUntitled : tab.title} — ${tab.url}`,
-        );
         return {
           ok: true,
-          text:
-            `${texts.rcptTabsHeader(tabs.length)}\n` +
-            `${lines.length === 0 ? texts.rcptTabsNone : lines.join("\n")}\n` +
-            (op === "switch" ? texts.rcptTabsSwitched(String(active ?? "?")) : "") +
-            texts.rcptTabsFooter,
+          receipt: {
+            code: "tabs",
+            params: { op, ...(active === undefined ? {} : { active }) },
+            tabs: tabs.map(({ index, url, title, active: isActive }) => ({ index, url, title, active: isActive })),
+          },
         };
       }
       case "sandbox-key": {
@@ -943,7 +897,11 @@ async function dispatchSandboxBrowserRequest(
         const resp = await cdp.call(session, computerUseGuestCommands.cdpKey, fields, "open");
         return {
           ok: true,
-          text: cuTexts().rcptPageKeySent(text(resp["key"]) || request.key, number(resp["repeat"]) ?? 1) + dialogNote(resp),
+          receipt: {
+            code: "page-key",
+            params: { key: text(resp["key"]) || request.key, repeat: number(resp["repeat"]) ?? 1 },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-reload": {
@@ -954,13 +912,16 @@ async function dispatchSandboxBrowserRequest(
           "open",
         );
         const ms = number(resp["ms"]);
-        const warning = text(resp["warning"]);
         return {
           ok: true,
-          text:
-            cuTexts().rcptReloaded(ms === undefined ? "" : `${ms} ms`) +
-            (warning === "" ? "" : ` ${warning}`) +
-            dialogNote(resp),
+          receipt: {
+            code: "reload",
+            params: {
+              ...(ms === undefined ? {} : { ms }),
+              warning: text(resp["warning"]),
+            },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-scroll": {
@@ -968,14 +929,13 @@ async function dispatchSandboxBrowserRequest(
         if (request.selector !== undefined) fields["selector"] = request.selector;
         if (request.deltaX !== undefined) fields["deltaX"] = request.deltaX;
         const resp = await cdp.call(session, computerUseGuestCommands.cdpScroll, fields, "open");
-        const where = text(resp["where"]);
         return {
           ok: true,
-          text:
-            cuTexts().rcptPageScrolled(
-              number(resp["deltaY"]) ?? request.deltaY,
-              where === "viewport" || where === "" ? cuTexts().rcptScrollViewport : where,
-            ) + dialogNote(resp),
+          receipt: {
+            code: "page-scroll",
+            params: { deltaY: number(resp["deltaY"]) ?? request.deltaY, where: text(resp["where"]) },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-select": {
@@ -992,11 +952,11 @@ async function dispatchSandboxBrowserRequest(
         );
         return {
           ok: true,
-          text: cuTexts().rcptSelectDone(
-            request.selector,
-            text(resp["value"]),
-            text(resp["label"]),
-          ) + dialogNote(resp),
+          receipt: {
+            code: "select",
+            params: { selector: request.selector, value: text(resp["value"]), label: text(resp["label"]) },
+            ...dialogFact(resp),
+          },
         };
       }
       case "sandbox-dialog": {
@@ -1005,29 +965,35 @@ async function dispatchSandboxBrowserRequest(
         if (request.auto !== undefined) fields["auto"] = request.auto;
         const resp = await cdp.call(session, computerUseGuestCommands.cdpDialog, fields, "open");
         const perform = request.perform;
-        const texts = cuTexts();
         if (perform === "policy") {
-          return { ok: true, text: texts.rcptDialogPolicy(resp["auto"] !== false) };
+          return { ok: true, receipt: { code: "dialog-policy", params: { auto: resp["auto"] !== false } } };
         }
         const open = resp["open"] === true;
         const handled = resp["handled"] === true;
         if (!open && !handled) {
-          const last = text(resp["lastType"]);
           return {
             ok: true,
-            text:
-              last === ""
-                ? texts.rcptDialogNone
-                : texts.rcptDialogHandled(last, text(resp["lastMessage"]), text(resp["lastAction"])),
+            receipt: {
+              code: "dialog-none",
+              params: {
+                last: text(resp["lastType"]),
+                message: text(resp["lastMessage"]),
+                action: text(resp["lastAction"]),
+              },
+            },
           };
         }
         return {
           ok: true,
-          text: texts.rcptDialogHandled(
-            text(resp["type"]),
-            text(resp["message"]),
-            text(resp["action"]) === "" ? (perform === "dismiss" ? "dismiss" : "accept") : text(resp["action"]),
-          ),
+          receipt: {
+            code: "dialog-handled",
+            params: {
+              type: text(resp["type"]),
+              message: text(resp["message"]),
+              action:
+                text(resp["action"]) === "" ? (perform === "dismiss" ? "dismiss" : "accept") : text(resp["action"]),
+            },
+          },
           ...(handled ? { delivery: "confirmed" as const } : {}),
         };
       }
@@ -1048,64 +1014,52 @@ async function dispatchSandboxBrowserRequest(
         const paths = await cdp.resolveDownloads(target.hostDir, name === "" ? [] : [name]);
         const path = paths[0];
         if (path === undefined) {
-          return {
-            ok: false,
-            error: cuTexts().rcptPdfMissing(target.hostDir),
-          };
+          return { ok: false, reason: { code: "pdf-missing", params: { path: target.hostDir } } };
         }
-        // 文件可能还没同步到宿主（映射目录有延迟）：看不到就如实说，而不是把它判成“隔离”
         let visible = false;
         try { visible = (await stat(path)).isFile(); } catch { visible = false; }
         if (!visible) {
-          return { ok: false, error: cuTexts().rcptPdfMissing(target.hostDir) };
+          return { ok: false, reason: { code: "pdf-missing", params: { path: target.hostDir } } };
         }
-        // 与下载同一条宿主收尾：PDF 也是网页内容，照样打 MOTW（高风险 / 超限时离开不可用路径）
         const quarantine = await applyDownloadQuarantine(path);
         if (quarantine.action !== "allowed") {
           return {
             ok: false,
-            error: cuTexts().rcptDownloadQuarantined(
-              "sandbox_pdf",
-              `- ${quarantine.path}`,
-              cuTexts().rcptDownloadQuarantineReason(quarantine.reason ?? "high-risk-type"),
-            ),
+            reason: {
+              code: "download-quarantined",
+              params: {
+                selector: "sandbox_pdf",
+                files: [quarantine.path],
+                reasons: [quarantine.reason ?? "high-risk-type"],
+              },
+            },
           };
         }
         return {
           ok: true,
-          text: cuTexts().rcptPdfDone(quarantine.path, `${number(resp["bytes"]) ?? 0} bytes`),
+          receipt: {
+            code: "pdf-done",
+            params: { path: quarantine.path, bytes: `${number(resp["bytes"]) ?? 0} bytes` },
+          },
         };
       }
       default:
-        return {
-          ok: false,
-          error: cuTexts().internalWrongLane(request.action, "CDP"),
-        };
+        return { ok: false, reason: { code: "wrong-lane", params: { action: request.action, lane: "CDP" } } };
     }
   } catch (cause: unknown) {
-    // 桥**明确拒绝**时把档位一起带出去（密码框拒绝 = refused，模型不应该重试）：
-    // 这是 cdp-type 车道唯一会产出 refused 的失败形态。没有档位（超时 / 通道断了）保持缺省。
-    if (
-      cause instanceof GuestCommandRejected &&
-      cause.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE
-    ) {
-      // 密码拒绝已经是完整句，**不能**再拼「退回像素工具」——像素车道也拒绝密码框。
+    // 桥**明确拒绝**时把档位一起带出去（密码框拒绝 = refused，模型不应该重试）
+    if (cause instanceof GuestCommandRejected && cause.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
       return {
         ok: false,
-        error: cause.message,
+        reason: { code: "guest-error", detail: cause.message },
         delivery: "refused",
         errorCode: COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE,
       };
     }
-    if (
-      cause instanceof GuestCommandRejected &&
-      cause.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE
-    ) {
-      // pending dialog 是可恢复错误：文案已经在 bridge-client 本地化成「先 sandbox_dialog」，
-      // 不再叠像素工具兜底；会话与当前标签页都还活着，结构化字段原样透传。
+    if (cause instanceof GuestCommandRejected && cause.errorCode === COMPUTER_USE_DIALOG_PENDING_ERROR_CODE) {
       return {
         ok: false,
-        error: cause.message,
+        reason: { code: "guest-error", detail: cause.message },
         errorCode: cause.errorCode,
         ...(cause.recoverable ? { recoverable: true } : {}),
         ...(cause.dialog === undefined ? {} : { dialog: cause.dialog }),
@@ -1113,13 +1067,31 @@ async function dispatchSandboxBrowserRequest(
     }
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
     const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
+    const message = cause instanceof Error ? cause.message : String(cause);
     return {
       ok: false,
-      error: browserFailure(cause),
+      reason: { code: "guest-error", detail: message },
       ...(delivery === undefined ? {} : { delivery }),
       ...(errorCode === undefined ? {} : { errorCode }),
     };
   }
+}
+
+/** 回执里带 dialog 时把它作为事实交给 agent 层（句子在那边拼） */
+function dialogFact(resp: Record<string, unknown>): { dialogFact?: ComputerUseDialogFact } {
+  const raw = resp["dialog"];
+  if (typeof raw !== "object" || raw === null) return {};
+  const record = raw as Record<string, unknown>;
+  const type = text(record["type"]);
+  if (type === "") return {};
+  return {
+    dialogFact: {
+      type,
+      message: text(record["message"]),
+      action: text(record["action"]),
+      handled: record["handled"] !== false,
+    },
+  };
 }
 
 // ── resp 字段的宽容读取（guest 是扁平小对象，字段缺了不该让整条命令崩）──────────

@@ -276,7 +276,7 @@ describe("sandbox_* → computerUseRequest", () => {
   });
 
   test("失败回执翻成工具错误（pi 侧 throw），错误原话不吞", async () => {
-    const { runWith } = setup();
+    const { runWith } = setup(true, true, "zh");
     await assert.rejects(
       runWith("sandbox_click", { selector: "#gone" }, { ok: false, error: "选择器「#gone」没有匹配到元素" }),
       /选择器「#gone」没有匹配到元素/,
@@ -342,7 +342,7 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
   });
 
   test("关着但后端断不了网（L2b）+ 网络类错误：原话原样——不能把「可能没网」改成「确定没网」", async () => {
-    const { runWith } = setup(false, false);
+    const { runWith } = setup(false, false, "zh");
     assert.equal(await rejection(runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: NET_ERROR })), NET_ERROR);
   });
 
@@ -386,13 +386,13 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
       "页面没有加载：ERR_ABORTED（导航被中止）",
       "页面没有加载：ERR_HTTP_RESPONSE_CODE_FAILURE（状态码 500）",
     ]) {
-      const { runWith } = setup(false);
+      const { runWith } = setup(false, true, "zh");
       assert.equal(await rejection(runWith("sandbox_click", { selector: "#x" }, { ok: false, error: original })), original);
     }
   });
 
   test("开着出网 + 网络类错误：原话原样交给模型——断网可能是宿主机 / 网站，不是设置", async () => {
-    const { runWith } = setup(true);
+    const { runWith } = setup(true, true, "zh");
     assert.equal(await rejection(runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: NET_ERROR })), NET_ERROR);
   });
 });

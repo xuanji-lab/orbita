@@ -2,8 +2,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
-import { guestErrorText, guestNoteText, hasCjk } from "./bridge-error-text.ts";
+import { computerUseUiTexts } from "./computer-use-texts.ts";
+import { guestErrorText, guestNoteText, hasCjk } from "./computer-use-bridge-error.ts";
 
 /**
  * guest 桥中文错误 → 英文界面（2026-11-28）。
@@ -163,7 +163,7 @@ describe("guest 桥成功回执里的 note（SendInput 只送进去一部分）"
 
 // ── 全量层：直接扫 C# 源头 ─────────────────────────────────────────────
 
-const BRIDGE_DIR = join(import.meta.dirname, "..", "..", "..", "guest-bridge");
+const BRIDGE_DIR = join(import.meta.dirname, "..", "..", "guest-bridge");
 
 /**
  * 从 C# 源码里抠出「会进回执」的中文字面串。

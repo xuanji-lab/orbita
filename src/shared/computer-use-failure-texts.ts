@@ -131,6 +131,7 @@ function baseFailureText(failure: ComputerUseFailure, texts: ComputerUseUiTexts)
     case "screenshot-failed":
       return texts.screenshotFailed;
     case "unknown":
+    default:
       return texts.unknownError;
   }
 }

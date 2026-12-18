@@ -24,6 +24,11 @@ import type { ComputerUseTurnContext } from "../shared/agent-ipc.ts";
 import { computerUseToolsActive } from "../shared/computer-use-platform.ts";
 import { computerUseUiTexts } from "../shared/computer-use-texts.ts";
 import {
+  computerUseFailureMessage,
+  computerUseReceiptText,
+  computerUseStatusText,
+} from "./computer-use-receipt.ts";
+import {
   COMPUTER_USE_DELIVERIES,
   COMPUTER_USE_DELIVERY_HINTS,
   COMPUTER_USE_SHOT_MAX_WIDTH,
@@ -182,17 +187,6 @@ function planOf(args: Record<string, unknown>): ComputerUsePlanFields {
 }
 
 /**
- * 失败回执 → 抛给模型的 Error。结构化字段（failureKind / nextRung）在主进程回执里，
- * **模型只看得到 error 正文**，所以在这里补一行机器可读的归类；旧回执没有这两个字段时
- * 一个字都不加。
- */
-function failureError(outcome: Extract<ComputerUseToolOutcome, { ok: false }>): string {
-  if (outcome.failureKind === undefined) return outcome.error;
-  return `${outcome.error}
-[failureKind=${outcome.failureKind} nextRung=${outcome.nextRung ?? "observe"}]`;
-}
-
-/**
  * 分工与抢占：这两句进**每个** computer_* 的描述，因为模型看不到 UI、也想不到「另一个会话
  * 正占着这个桌面」。不写的话它会用像素工具做网页任务（慢且脆），或者在被占用时立刻重试
  * （正是 lease.ts 最不该发生的事）。
@@ -293,7 +287,7 @@ export function createComputerUseTools(
               signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
             ),
           ]);
-    if (!result.ok) throw new Error(failureError(result));
+    if (!result.ok) throw new Error(computerUseFailureMessage(result, uiLanguage));
     return result;
   };
 
@@ -415,7 +409,7 @@ export function createComputerUseTools(
       if (target === undefined) lastShot = shot;
       return {
         content: [
-          { type: "text" as const, text: result.text },
+          { type: "text" as const, text: computerUseReceiptText(result, uiLanguage) },
           { type: "image" as const, data: shot.data, mimeType: (shot.mime ?? "image/jpeg") as "image/jpeg" },
         ],
         // 拍的哪个窗口也记下来（只记 maxWidth 的话，事后回看分不清是全屏还是某个窗口）
@@ -483,7 +477,7 @@ export function createComputerUseTools(
         signal,
       );
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: { computerUse: audit({ x, y, ...(button === undefined ? {} : { button }), ...(args["double"] === true ? { double: true } : {}) }, "click") },
       };
     },
@@ -517,7 +511,7 @@ export function createComputerUseTools(
       if (typeof text !== "string") throw new Error(ui.vldTextRequired);
       const result = await call({ action: "type", text, ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         // 正文**不进 details**（computerUseAudit 只留字符数）：details 会写进会话 JSONL，
         // 登录页上这段就是密码。模型自己那次调用的参数在转录里，那是另一回事、去不掉。
         details: { computerUse: audit({ text }, "type") },
@@ -555,7 +549,7 @@ export function createComputerUseTools(
       if (typeof keyName !== "string" || keyName.trim() === "") throw new Error(ui.vldKeyRequired);
       const result = await call({ action: "key", key: keyName.trim(), ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: { computerUse: audit({ key: keyName.trim() }, "key") },
       };
     },
@@ -590,7 +584,7 @@ export function createComputerUseTools(
       const target = scrollTarget(args);
       const result = await call({ action: "scroll", ...target, deltaY: notches, ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         // 入参里没有 x/y = 滚屏幕正中（工具层的缺省），审计照实记缺省
         details: {
           computerUse: audit(
@@ -778,7 +772,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "find") {
         const property = typeof args["property"] === "string" ? args["property"].trim() : "";
@@ -804,7 +798,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "wait") {
         const condition = typeof args["condition"] === "string" ? args["condition"].trim() : "";
@@ -831,7 +825,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "wmtype" || rawAction === "wmclick") {
         const ref = refArg(args);
@@ -853,7 +847,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       // focus 已从动作集里删掉（桥 0.11.0，见 shared/computer-use.ts 里 UIA 动作的说明）：
       // 它动的是桌面级键盘焦点。模型偶尔会凭旧记忆发它，所以这里单独给一句换路提示，
@@ -916,7 +910,7 @@ export function createComputerUseTools(
       );
       // UIA 写动作也要留归属（inputOrigin）：它不经过 SendInput，但同样是「agent 对这个窗口做了什么」
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: {
           computerUse: audit(
             {
@@ -1004,7 +998,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (action === "fill-dialog" || action === "accept-dialog" || action === "cancel-dialog") {
         const perform = action === "fill-dialog" ? "fill" : action === "accept-dialog" ? "accept" : "cancel";
@@ -1020,7 +1014,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (action === "clipboard-read" || action === "clipboard-write") {
         const perform = action === "clipboard-read" ? "read" : "write";
@@ -1036,7 +1030,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       throw new Error("Unknown action — use a window, dialog or clipboard action from the list.");
     },
@@ -1085,7 +1079,7 @@ export function createComputerUseTools(
         );
       }
       const result = await call({ action: "verify", expect: expectation }, signal);
-      return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
     },
   };
 
@@ -1107,7 +1101,7 @@ export function createComputerUseTools(
       const result = await call({ action: "status" }, signal);
       const facts = result.facts;
       return {
-        content: [{ type: "text" as const, text: facts === undefined ? result.text : ui.rcptStatus(facts) }],
+        content: [{ type: "text" as const, text: facts === undefined ? computerUseReceiptText(result, uiLanguage) : computerUseStatusText(facts, uiLanguage) }],
         details: { computerUse: audit({}, "status") },
       };
     },
@@ -1160,9 +1154,9 @@ export function createComputerUseTools(
                 signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
               ),
             ]);
-      if (!result.ok) throw new Error(result.error);
+      if (!result.ok) throw new Error(computerUseFailureMessage(result, uiLanguage));
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         // 只记字符数：reason 由模型写，不能保证没有敏感字（redactAuditArgs 只认 text，这里显式收窄）
         details: {
           computerUse: audit({ reasonChars: reason.length }, "request-user-action"),

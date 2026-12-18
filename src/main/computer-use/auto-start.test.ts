@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../shared/computer-use.ts";
+import type { ConsentVerdict } from "./consent.ts";
 import { createComputerUseDispatcher } from "./dispatch.ts";
 import type { ComputerUseLease } from "./lease.ts";
 import { applyComputerUseRequestWithAutoStart } from "./auto-start.ts";
@@ -33,7 +34,7 @@ function fakeLease(): ComputerUseLease {
 }
 
 function fakeDeps(options: {
-  verdict: { ok: true } | { ok: false; error: string };
+  verdict: ConsentVerdict;
   ensureRunning?: () => Promise<ComputerUseStartOutcome>;
   cancelled?: boolean;
 }) {
@@ -43,7 +44,7 @@ function fakeDeps(options: {
     isCancelled: () => options.cancelled === true,
     dispatch: async (_sessionId: string, _request: ComputerUseToolRequest): Promise<ComputerUseToolOutcome> => {
       calls.push("dispatch");
-      return { ok: true, text: "done" };
+      return { ok: true, receipt: { code: "status" } };
     },
   };
   const deps = {
@@ -67,9 +68,9 @@ function fakeDeps(options: {
 
 describe("自动启沙箱接线", () => {
   it("授权拒绝：不启动、不下发，回执是拒绝文案", async () => {
-    const { deps, calls } = fakeDeps({ verdict: { ok: false, error: "需要授权" } });
+    const { deps, calls } = fakeDeps({ verdict: { ok: false, reason: { code: "consent-denied" } } });
     const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
-    assert.deepEqual(outcome, { ok: false, error: "需要授权" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "consent-denied" } });
     assert.deepEqual(calls, ["consent"], "拒绝时启动与下发都不能发生");
   });
 
@@ -86,7 +87,7 @@ describe("自动启沙箱接线", () => {
       ensureRunning: async () => ({ ok: false, code: "start-failed", detail: "VM 起不来", error: "VM 起不来" }),
     });
     const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
-    assert.deepEqual(outcome, { ok: false, error: "VM 起不来" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "start-failed", detail: "VM 起不来" } });
     assert.deepEqual(calls, ["consent", "start"], "启动失败不能伪造成成功、也不能下发");
   });
 
@@ -105,7 +106,10 @@ describe("自动启沙箱接线", () => {
         ensureRunning: async () => failure,
       });
       const outcome = await applyComputerUseRequestWithAutoStart(deps, "s1", REQUEST);
-      assert.deepEqual(outcome, { ok: false, error: failure.error });
+      assert.deepEqual(outcome, {
+        ok: false,
+        reason: { code: failure.code, ...(failure.detail === undefined ? {} : { detail: failure.detail }), ...(failure.params === undefined ? {} : { params: failure.params }) },
+      });
       assert.deepEqual(calls, ["consent", "start"], "启动失败不能下发动作");
     } finally {
       resetComputerUseUiLanguageForTests();

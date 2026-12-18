@@ -14,6 +14,7 @@ import { createComputerUseDispatcher } from "./dispatch.ts";
 import { createComputerUseLease, type LeaseClock } from "./lease.ts";
 import { createComputerUseTurnGate } from "./turn-gate.ts";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../shared/computer-use.ts";
+import { computerUseFailureMessage } from "../../agent/computer-use-receipt.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
 
 setComputerUseUiLanguage("zh");
@@ -85,7 +86,7 @@ function setup() {
 }
 
 const cancelledError = (outcome: ComputerUseToolOutcome): string =>
-  outcome.ok ? "" : outcome.error;
+  outcome.ok ? "" : computerUseFailureMessage(outcome, "zh");
 
 describe("开轮胶水 · 挂号与弃轮的顺序", () => {
   test("开轮挂号 → 弃轮：先 cancel 再消费挂号，新轮第一条命令放行", async () => {

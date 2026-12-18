@@ -55,7 +55,7 @@ import {
 } from "../../shared/computer-use.ts";
 import { parseBridgeInfo } from "./bridge-ready.ts";
 import { cuLanguage, cuTexts } from "./ui-language.ts";
-import { guestErrorText } from "./bridge-error-text.ts";
+import { guestErrorText } from "../../shared/computer-use-bridge-error.ts";
 
 export interface GuestScreenshot {
   jpeg: Uint8Array;

@@ -24,7 +24,8 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { computerUseUiTexts, type ComputerUseUiTexts } from "../shared/computer-use-texts.ts";
 import { RequestBroker } from "./request-broker.ts";
-import { networkFailureError, sandboxNetworkNote, type SandboxNetworkFacts } from "./computer-network.ts";
+import { sandboxNetworkNote, type SandboxNetworkFacts } from "./computer-network.ts";
+import { computerUseFailureMessage, computerUseReceiptText } from "./computer-use-receipt.ts";
 import {
   COMPUTER_USE_BROWSER_IDLE_MS,
   COMPUTER_USE_BROWSER_MAX,
@@ -190,12 +191,8 @@ export function createSandboxBrowserTools(
             ),
           ]);
     if (!result.ok) {
-      const hint =
-        result.failureKind === undefined
-          ? ""
-          : `\n[failureKind=${result.failureKind} nextRung=${result.nextRung ?? "observe"}]`;
       throw new SandboxToolError(
-        networkFailureError(result.error, network, uiLanguage) + hint,
+        computerUseFailureMessage(result, uiLanguage, { toolName: request.action, network }),
         result.errorCode,
         result.recoverable,
         result.dialog,
@@ -205,7 +202,7 @@ export function createSandboxBrowserTools(
   };
 
   const textOnly = (result: SandboxSuccess) => ({
-    content: [{ type: "text" as const, text: result.text }],
+    content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
     details: undefined,
   });
 
@@ -215,7 +212,7 @@ export function createSandboxBrowserTools(
    * 做事，多记一行只会把真动作淡出日志。字段与像素车道共用 shared 的 computerUseAudit。
    */
   const writeOnly = (result: SandboxSuccess, action: ComputerUseToolRequest["action"], args: Record<string, unknown>) => ({
-    content: [{ type: "text" as const, text: result.text }],
+    content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
     details: { computerUse: computerUseAudit(action, args) },
   });
 
@@ -604,7 +601,7 @@ export function createSandboxBrowserTools(
       if (shot === undefined) throw new Error(ui.rcptBrowserShotMissingImage);
       return {
         content: [
-          { type: "text" as const, text: result.text },
+          { type: "text" as const, text: computerUseReceiptText(result, uiLanguage) },
           { type: "image" as const, data: shot.data, mimeType: "image/jpeg" as const },
         ],
         details: undefined,

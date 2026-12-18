@@ -31,12 +31,21 @@ export async function applyComputerUseRequestWithAutoStart(
   // 校验，旧请求不会被新一轮的 resume 放行。
   const entryEpoch = deps.dispatcher.requestEpoch(sessionId);
   const verdict = await deps.consent.ensure(sessionId, request.action);
-  if (!verdict.ok) return { ok: false, error: verdict.error };
+  if (!verdict.ok) return { ok: false, reason: verdict.reason };
   const alreadyCancelled =
     deps.dispatcher.isCancelled(sessionId) || deps.dispatcher.requestEpoch(sessionId) !== entryEpoch;
   if (!alreadyCancelled) {
     const started: ComputerUseStartOutcome = await deps.runtime.ensureRunning();
-    if (!started.ok) return { ok: false, error: started.error };
+    if (!started.ok) {
+      return {
+        ok: false,
+        reason: {
+          code: started.code,
+          ...(started.detail === undefined ? {} : { detail: started.detail }),
+          ...(started.params === undefined ? {} : { params: started.params }),
+        },
+      };
+    }
   }
   return deps.dispatcher.dispatch(sessionId, request, entryEpoch);
 }

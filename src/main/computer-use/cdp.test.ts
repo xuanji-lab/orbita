@@ -25,8 +25,17 @@ import {
   type ComputerUseGuestCommand,
   type ComputerUseToolRequest,
 } from "../../shared/computer-use.ts";
-import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { cuLanguage, setComputerUseUiLanguage } from "./ui-language.ts";
+import type { ComputerUseToolOutcome } from "../../shared/computer-use.ts";
+import { computerUseFailureMessage, computerUseReceiptText } from "../../agent/computer-use-receipt.ts";
 import { classifyComputerUseFailure } from "./failure.ts";
+
+/** 回执正文由 agent 层渲染（H5 阶段 2）：测试断言读渲染后的文本。 */
+const outText = (value: ComputerUseToolOutcome): string =>
+  value.ok
+    ? computerUseReceiptText(value, cuLanguage())
+    : computerUseFailureMessage(value, cuLanguage(), { toolName: "sandbox-click" });
+
 
 /** 这些用例写的是英文回执（改动前的样子）：先把界面语言固定成 en；中文那一套另有专门的用例 */
 beforeEach(() => setComputerUseUiLanguage("en"));
@@ -116,9 +125,9 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
       [computerUseGuestCommands.cdpStatus, computerUseGuestCommands.cdpStart, computerUseGuestCommands.cdpNav],
     );
     assert.deepEqual(calls[2]?.fields, { url: "example.com", session: "default" });
-    assert.match(outcome.ok ? outcome.text : "", /https:\/\/example\.com\//);
-    assert.match(outcome.ok ? outcome.text : "", /Example Domain/);
-    assert.match(outcome.ok ? outcome.text : "", /sandbox_observe/);
+    assert.match(outcome.ok ? outText(outcome) : "", /https:\/\/example\.com\//);
+    assert.match(outcome.ok ? outText(outcome) : "", /Example Domain/);
+    assert.match(outcome.ok ? outText(outcome) : "", /sandbox_observe/);
   });
 
   test("已启动（status running）时不再 cdp-start：一条命令一次往返", async () => {
@@ -139,7 +148,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const outcome = await run(cdp, { action: "sandbox-observe" });
 
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok ? "" : outcome.error, /sandbox_navigate/);
+    assert.match(outText(outcome), /sandbox_navigate/);
     assert.deepEqual(calls.map((call) => call.command), [computerUseGuestCommands.cdpStatus]);
   });
 
@@ -191,7 +200,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
 
     assert.equal(outcome.ok, false);
-    const text = outcome.ok ? "" : outcome.error;
+    const text = outText(outcome);
     assert.match(text, /current page has been reset/i);
     assert.match(text, /sandbox_navigate/);
     assert.match(text, /not running/);
@@ -225,7 +234,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     cdp.noteCancelled("default");
     const extract = await run(cdp, { action: "sandbox-extract", selector: "#out" });
     assert.equal(extract.ok, false);
-    const reset = extract.ok ? "" : extract.error;
+    const reset = outText(extract);
     assert.match(reset, /current page has been reset/i);
     assert.match(reset, /sandbox_navigate/);
     assert.match(reset, /do not send selector commands/i);
@@ -233,9 +242,9 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
 
     // 下一条 navigate 重新拉起并清掉重置标记，之后 observe 正常
     const nav = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/again" });
-    assert.equal(nav.ok, true, nav.ok ? "" : nav.error);
+    assert.equal(nav.ok, true, outText(nav));
     const observe = await run(cdp, { action: "sandbox-observe" });
-    assert.equal(observe.ok, true, observe.ok ? "" : observe.error);
+    assert.equal(observe.ok, true, outText(observe));
   });
 
   test("A5：宿主自动重拉路径（通道意外退出 → 重新拉起）与桥层不重拉路径（status running=false）给同一句重置文案", async () => {
@@ -260,7 +269,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const cdpExited = new CdpSession(exited.guest, tempOutDir());
     const exitedOutcome = await run(cdpExited, { action: "sandbox-extract" });
     assert.equal(exitedOutcome.ok, false);
-    const exitedMessage = exitedOutcome.ok ? "" : exitedOutcome.error;
+    const exitedMessage = outText(exitedOutcome);
     assert.match(exitedMessage, /current page has been reset/i);
     assert.match(exitedMessage, /sandbox_navigate/);
     assert.doesNotMatch(exitedMessage, /自动重新拉起|starts a fresh channel automatically/);
@@ -271,7 +280,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const cdpGone = new CdpSession(gone.guest, tempOutDir());
     const goneOutcome = await run(cdpGone, { action: "sandbox-extract" });
     assert.equal(goneOutcome.ok, false);
-    const goneMessage = goneOutcome.ok ? "" : goneOutcome.error;
+    const goneMessage = outText(goneOutcome);
     assert.equal(goneMessage, exitedMessage, "两条路径给同一句可操作下一步");
     assert.deepEqual(
       gone.calls.map((call) => call.command),
@@ -303,7 +312,7 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     });
     const cdpHeal = new CdpSession(navHeal.guest, tempOutDir());
     const healed = await run(cdpHeal, { action: "sandbox-navigate", url: "https://example.com/" });
-    assert.equal(healed.ok, true, healed.ok ? "" : healed.error);
+    assert.equal(healed.ok, true, outText(healed));
     assert.equal(navCalls, 2, "导航自动重拉后重试一次");
     assert.ok(
       navHeal.calls.some((call) => call.command === computerUseGuestCommands.cdpStart),
@@ -326,8 +335,10 @@ describe("CdpSession：动作 → cdp-* 命令", () => {
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
 
     assert.equal(outcome.ok, false, "错误页不能报成打开成功");
-    // 文案里已带降级工具：browserFailure 不能再叠一遍英文那一段（叠了就是两句不同的话）
-    assert.equal(outcome.ok ? "" : outcome.error, guestError);
+    // 主进程只回原文；句子由 agent 层按界面语言渲染（这里固定英文）。
+    // 文案里已带降级工具：formatter 不能再叠一遍英文那一段（叠了就是两句不同的话）
+    assert.equal(outcome.ok === false ? outcome.reason?.detail : "", guestError);
+    assert.doesNotMatch(outText(outcome), /If CDP keeps failing/, outText(outcome));
     assert.equal(
       calls.filter((call) => call.command === computerUseGuestCommands.cdpNav).length,
       1,
@@ -363,7 +374,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const outcome = await run(cdp, { action: "sandbox-observe", maxElements: 50 });
 
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.match(text, /URL: https:\/\/example\.com\//);
     assert.match(text, /Hello world/);
     assert.match(text, /Interactive elements \(2\)/);
@@ -384,8 +395,8 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-observe" });
     assert.equal(outcome.ok, true);
-    assert.match(outcome.ok ? outcome.text : "", /no interactive elements/);
-    assert.match(outcome.ok ? outcome.text : "", /sandbox_wait/);
+    assert.match(outcome.ok ? outText(outcome) : "", /no interactive elements/);
+    assert.match(outcome.ok ? outText(outcome) : "", /sandbox_wait/);
   });
 
   test("type：clear 缺省 true、submit 原样下发，回执报当前值", async () => {
@@ -405,9 +416,9 @@ describe("sandbox_* 回执翻成人话", () => {
     const call = calls.find((item) => item.command === computerUseGuestCommands.cdpType);
     assert.deepEqual(call?.fields, { selector: "#q", text: "hello", submit: false, clear: true, session: "default" });
     // 回执只说「打进去了几个字符」，不把值抄回来
-    assert.match(outcome.ok ? outcome.text : "", /Typed 5 character\(s\) into #q/);
-    assert.match(outcome.ok ? outcome.text : "", /holds 5 character\(s\)/);
-    assert.doesNotMatch(outcome.ok ? outcome.text : "", /"hello"/);
+    assert.match(outcome.ok ? outText(outcome) : "", /Typed 5 character\(s\) into #q/);
+    assert.match(outcome.ok ? outText(outcome) : "", /holds 5 character\(s\)/);
+    assert.doesNotMatch(outcome.ok ? outText(outcome) : "", /"hello"/);
   });
 
   test("type：**回执不回显输入的原文**（登录页上那就是密码）", async () => {
@@ -424,7 +435,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-type", selector: "#pw", text: secret, submit: true });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     // 大小写都不许出现（旧实现把 resp.value 原样写进正文，等于把密码落进会话 JSONL）
     assert.equal(text.toLowerCase().includes(secret.toLowerCase()), false, text);
     assert.equal(text.includes("S3cr3t"), false);
@@ -447,7 +458,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-type", selector: "#pw", text: secret });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.equal(text.includes(secret), false, text);
     assert.match(text, /not echoed back/);
   });
@@ -473,8 +484,8 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-extract" });
     assert.equal(outcome.ok, true);
-    assert.match(outcome.ok ? outcome.text : "", /20003 character\(s\) in total/);
-    assert.match(outcome.ok ? outcome.text : "", /showing the first 3/);
+    assert.match(outcome.ok ? outText(outcome) : "", /20003 character\(s\) in total/);
+    assert.match(outcome.ok ? outText(outcome) : "", /showing the first 3/);
   });
 
   test("wait：没出现也是 ok:true，但文案要说选择器可能不对 / 可以再等", async () => {
@@ -490,8 +501,8 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-wait", selector: "#nope" });
     assert.equal(outcome.ok, true);
-    assert.match(outcome.ok ? outcome.text : "", /did not appear within 8000 ms/);
-    assert.match(outcome.ok ? outcome.text : "", /sandbox_observe/);
+    assert.match(outcome.ok ? outText(outcome) : "", /did not appear within 8000 ms/);
+    assert.match(outcome.ok ? outText(outcome) : "", /sandbox_observe/);
   });
 
   test("screenshot：回执带图与两套尺寸（回图 1000×600 / 视口 1366×820）", async () => {
@@ -521,7 +532,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok ? "" : outcome.error, /missing size fields/);
+    assert.match(outText(outcome), /missing size fields/);
   });
 
   test("screenshot：overlay 的标签由宿主按界面语言给（zh→已遮罩 / en→Masked）", async () => {
@@ -582,7 +593,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.match(text, /checked 3 frames/);
     assert.match(text, /covered 2 password fields/);
     assert.doesNotMatch(text, /could not reach/);
@@ -617,7 +628,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.match(text, /could not reach/);
     assert.match(text, /https:\/\/pay\.example\//);
     assert.match(text, /attachToTarget/);
@@ -651,7 +662,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.match(text, /skipped the password-field check/);
     assert.doesNotMatch(text, /found no password field/);
   });
@@ -661,7 +672,7 @@ describe("sandbox_* 回执翻成人话", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.doesNotMatch(text, /password field/);
     assert.doesNotMatch(text, /masked/);
   });
@@ -683,7 +694,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
 
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
-      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      assert.equal(outcome.ok, true, outText(outcome));
 
       const call = calls.find((item) => item.command === computerUseGuestCommands.cdpUpload);
       const guestPath = String(call?.fields["path"]);
@@ -693,7 +704,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       // 宿主侧真的落了盘（映射目录的另一半），内容原样
       const copied = readFileSync(path.join(outDir, "upload", path.basename(guestPath)), "utf8");
       assert.equal(copied, "PDF-ish bytes");
-      assert.match(outcome.ok ? outcome.text : "", /report 2026\.pdf/);
+      assert.match(outcome.ok ? outText(outcome) : "", /report 2026\.pdf/);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
       rmSync(sourceDir, { recursive: true, force: true });
@@ -715,7 +726,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         // Windows 上同一个文件的另一种写法
         path: source.replaceAll("\\", "/"),
       });
-      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      assert.equal(outcome.ok, true, outText(outcome));
       const call = calls.find((item) => item.command === computerUseGuestCommands.cdpUpload);
       const guestPath = String(call?.fields["path"]);
       assert.ok(guestPath.startsWith("C:\\orbita-out\\upload\\"), guestPath);
@@ -740,7 +751,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
         assert.equal(outcome.ok, false, source);
         assert.match(
-          outcome.ok ? "" : outcome.error,
+          outText(outcome),
           /not a file|was not found|is empty|file name is unusable/,
           source,
         );
@@ -763,7 +774,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: outside });
       assert.equal(outcome.ok, false);
-      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.match(outText(outcome), /outside the directories|不在本次会话能读取的目录/);
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
       assert.equal(readFileSync(outside, "utf8"), "should not leave the host");
     } finally {
@@ -782,7 +793,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: "relative.txt" });
       assert.equal(outcome.ok, false);
-      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.match(outText(outcome), /outside the directories|不在本次会话能读取的目录/);
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
@@ -811,7 +822,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: link });
       assert.equal(outcome.ok, false);
-      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.match(outText(outcome), /outside the directories|不在本次会话能读取的目录/);
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
@@ -835,7 +846,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       for (const source of [secrets, key]) {
         const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
         assert.equal(outcome.ok, false, source);
-        assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/, source);
+        assert.match(outText(outcome), /not allowed for upload|禁止上传/, source);
       }
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
     } finally {
@@ -876,7 +887,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       for (const name of sensitive) {
         const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: path.join(allowed, name) });
         assert.equal(outcome.ok, false, name);
-        assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/, name);
+        assert.match(outText(outcome), /not allowed for upload|禁止上传/, name);
       }
       assert.equal(
         calls.some((call) => call.command === computerUseGuestCommands.cdpUpload),
@@ -885,10 +896,10 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       );
 
       const allowedOutcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: normal });
-      assert.equal(allowedOutcome.ok, true, allowedOutcome.ok ? "" : allowedOutcome.error);
+      assert.equal(allowedOutcome.ok, true, outText(allowedOutcome));
       // 第二个普通文件：让 "允许" 不是只对第一条出现
       const dotOutcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: normalDot });
-      assert.equal(dotOutcome.ok, true, dotOutcome.ok ? "" : dotOutcome.error);
+      assert.equal(dotOutcome.ok, true, outText(dotOutcome));
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), true);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
@@ -911,7 +922,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: providers });
       assert.equal(outcome.ok, false);
-      assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/);
+      assert.match(outText(outcome), /not allowed for upload|禁止上传/);
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
@@ -933,7 +944,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     });
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
-      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      assert.equal(outcome.ok, true, outText(outcome));
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), true);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
@@ -960,12 +971,12 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
 
     try {
       const outcome = await run(cdp, { action: "sandbox-download", selector: "#export", dir: "run1" });
-      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      assert.equal(outcome.ok, true, outText(outcome));
 
       const call = calls.find((item) => item.command === computerUseGuestCommands.cdpDownload);
       assert.equal(call?.fields["dir"], "C:\\orbita-out\\downloads\\run1");
 
-      const text = outcome.ok ? outcome.text : "";
+      const text = outcome.ok ? outText(outcome) : "";
       assert.match(text, /notes\.txt/);
       assert.ok(text.includes(path.join(downloadDir, "notes.txt")), text);
       // 不可信文件名只取末段：`..\..\secret.txt` 落到下载目录里的 secret.txt，
@@ -1014,8 +1025,8 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       // 失败要翻成人话，而不是谎报「下载了 0 个文件」
       const outcome = await run(cdp, { action: "sandbox-download", selector: "#export" });
       assert.equal(outcome.ok, false);
-      assert.match(outcome.ok ? "" : outcome.error, /20 秒内没有文件/);
-      assert.match(outcome.ok ? "" : outcome.error, /computer_screenshot/, "失败要带降级指引");
+      assert.match(outcome.ok === false ? (outcome.reason?.detail ?? "") : "", /20 秒内没有文件/);
+      assert.match(outText(outcome), /computer_screenshot/, "失败要带降级指引");
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
@@ -1037,8 +1048,8 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     const cdp = new CdpSession(guest, outDir);
     try {
       const outcome = await run(cdp, { action: "sandbox-download", selector: "#setup", dir: "run1" });
-      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
-      const text = outcome.ok ? outcome.text : "";
+      assert.equal(outcome.ok, true, outText(outcome));
+      const text = outcome.ok ? outText(outcome) : "";
       assert.match(text, /quarantine|隔离/, text);
       assert.doesNotMatch(text, /Use them directly|直接用文件工具/, text);
     } finally {
@@ -1063,7 +1074,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     const cdp = new CdpSession(guest, outDir);
     try {
       const outcome = await run(cdp, { action: "sandbox-type", selector: "#pw", text: secret });
-      const text = outcome.ok ? outcome.text : outcome.error;
+      const text = outText(outcome);
       assert.equal(outcome.ok, false);
       assert.equal(outcome.ok ? undefined : outcome.delivery, "refused", "密码拒绝必须是确定没发生");
       assert.equal(
@@ -1075,7 +1086,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         ? null
         : classifyComputerUseFailure({
             action: "sandbox-type",
-            error: outcome.error,
+            error: outcome.reason?.detail ?? outcome.error ?? "",
             errorCode: outcome.errorCode,
             delivery: outcome.delivery,
           });
@@ -1146,9 +1157,9 @@ describe("标签页", () => {
     assert.equal(outcome.errorCode, COMPUTER_USE_DIALOG_PENDING_ERROR_CODE);
     assert.equal(outcome.recoverable, true);
     assert.deepEqual(outcome.dialog, { type: "alert", message: "ALERT-CANARY-1", action: "", handled: false });
-    assert.match(outcome.error, /sandbox_dialog|cdp-dialog/);
+    assert.match(outText(outcome), /sandbox_dialog|cdp-dialog/);
     // 结构化错误不叠像素兜底（下一步是处理 dialog，不是换车道）
-    assert.doesNotMatch(outcome.error, /computer_screenshot/);
+    assert.doesNotMatch(outText(outcome), /computer_screenshot/);
     assert.equal(calls.filter((c) => c.command === computerUseGuestCommands.cdpTabs).length, 1);
   });
 
@@ -1174,14 +1185,14 @@ describe("标签页", () => {
 
     const listed = await run(cdp, { action: "sandbox-tabs" });
     assert.equal(listed.ok, true);
-    const listText = listed.ok ? listed.text : "";
+    const listText = listed.ok ? outText(listed) : "";
     assert.match(listText, /2 tab\(s\)/);
     assert.match(listText, /\* \[0\] A — https:\/\/a\.example\//);
 
     const switched = await run(cdp, { action: "sandbox-tabs", op: "switch", index: 1 });
     assert.equal(switched.ok, true);
-    assert.match(switched.ok ? switched.text : "", /Switched to tab 1/);
-    assert.match(switched.ok ? switched.text : "", /observe again/);
+    assert.match(switched.ok ? outText(switched) : "", /Switched to tab 1/);
+    assert.match(switched.ok ? outText(switched) : "", /observe again/);
     const call = calls[calls.length - 1];
     assert.deepEqual(call?.fields, { op: "switch", index: 1, session: "default" });
   });
@@ -1202,8 +1213,8 @@ describe("失败文案", () => {
     const outcome = await run(cdp, { action: "sandbox-click", selector: "#nope" });
 
     assert.equal(outcome.ok, false);
-    const error = outcome.ok ? "" : outcome.error;
-    assert.match(error, /没有匹配到可见元素/);
+    assert.match(outcome.ok === false ? (outcome.reason?.detail ?? "") : "", /没有匹配到可见元素/);
+    const error = outText(outcome);
     assert.match(error, /computer_screenshot/);
     assert.match(error, /computer_click/);
     // 指引只出现一次，不叠两遍
@@ -1215,7 +1226,7 @@ describe("失败文案", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "click", x: 1, y: 2 });
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok ? "" : outcome.error, /Internal error/);
+    assert.match(outText(outcome), /Internal error/);
     assert.deepEqual(calls, []);
   });
 });
@@ -1293,8 +1304,8 @@ describe("每会话一个浏览器", () => {
     const a = await run(cdp, { action: "sandbox-navigate", url: "https://a.example/" }, "session-a");
     const b = await run(cdp, { action: "sandbox-navigate", url: "https://b.example/" }, "session-b");
 
-    assert.equal(a.ok, true, a.ok ? "" : a.error);
-    assert.equal(b.ok, true, b.ok ? "" : b.error);
+    assert.equal(a.ok, true, outText(a));
+    assert.equal(b.ok, true, outText(b));
     assert.deepEqual([...bridge.live].sort(), ["session-a", "session-b"], "两个实例各自起、各自活着");
 
     const navs = bridge.calls.filter((call) => call.command === computerUseGuestCommands.cdpNav);
@@ -1322,12 +1333,12 @@ describe("每会话一个浏览器", () => {
     const cdp = new CdpSession(bridge, tempOutDir());
     for (let i = 1; i <= COMPUTER_USE_BROWSER_MAX; i++) {
       const outcome = await run(cdp, { action: "sandbox-navigate", url: `https://s${i}.example/` }, `s${i}`);
-      assert.equal(outcome.ok, true, `前 ${COMPUTER_USE_BROWSER_MAX} 个应当都起得来：${outcome.ok ? "" : outcome.error}`);
+      assert.equal(outcome.ok, true, `前 ${COMPUTER_USE_BROWSER_MAX} 个应当都起得来：${outText(outcome)}`);
     }
 
     const fifth = await run(cdp, { action: "sandbox-navigate", url: "https://s5.example/" }, "s5");
     assert.equal(fifth.ok, false);
-    const error = fifth.ok ? "" : fifth.error;
+    const error = outText(fifth);
     assert.match(error, /at most 4 browsers/, error);
     assert.match(error, /stop one with cdp-stop/, "要告诉模型下一步做什么");
     assert.equal(bridge.live.size, COMPUTER_USE_BROWSER_MAX, "第 5 个不许挤掉已经在跑的实例");
@@ -1349,7 +1360,7 @@ describe("每会话一个浏览器", () => {
     bridge.reap("s3");
 
     const fifth = await run(cdp, { action: "sandbox-navigate", url: "https://s5.example/" }, "s5");
-    assert.equal(fifth.ok, true, fifth.ok ? "" : fifth.error);
+    assert.equal(fifth.ok, true, outText(fifth));
     assert.deepEqual([...bridge.live].sort(), ["s1", "s4", "s5"]);
 
     // 汇总查询只发生一次、且**不带 session**（那就是桥的「不传就汇总」形态）
@@ -1365,7 +1376,7 @@ describe("每会话一个浏览器", () => {
 
     // 穿越用的 id：桥只会看到安全化之后的键（profile 目录就是按它拼的）
     const evil = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" }, String.raw`..\..\evil/session`);
-    assert.equal(evil.ok, true, evil.ok ? "" : evil.error);
+    assert.equal(evil.ok, true, outText(evil));
     const nav = bridge.calls.find((call) => call.command === computerUseGuestCommands.cdpNav);
     assert.equal(nav?.fields["session"], "______evil_session");
     assert.deepEqual([...bridge.live], ["______evil_session"]);
@@ -1417,8 +1428,8 @@ describe("worker 超时", () => {
 
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://slow.example/" }, "a");
     assert.equal(outcome.ok, false);
-    const error = outcome.ok ? "" : outcome.error;
-    assert.ok(error.includes(timeoutText), `桥的原话要原样交给模型：${error}`);
+    assert.equal(outcome.ok === false ? outcome.reason?.detail : "", timeoutText, "桥的原话要原样回给 agent 层");
+    const error = outText(outcome);
     assert.match(error, /computer_screenshot/, "还要告诉模型能退回像素工具");
     assert.equal(
       calls.filter((call) => call.command === computerUseGuestCommands.cdpNav).length,
@@ -1516,7 +1527,7 @@ describe("沙箱浏览器：设置 → cdp-start → 回执", () => {
       const cdp = new CdpSession(guest, tempOutDir(), async () => "chrome");
       const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
       assert.equal(outcome.ok, true);
-      const text = outcome.ok ? outcome.text : "";
+      const text = outcome.ok ? outText(outcome) : "";
       assert.match(text, /configured browser \(chrome\) is not inside this sandbox/);
       assert.match(text, /runs edge instead/);
       assert.match(text, /Settings › Computer use/);
@@ -1533,7 +1544,7 @@ describe("沙箱浏览器：设置 → cdp-start → 回执", () => {
     const cdp = new CdpSession(guest, tempOutDir(), async () => "chrome");
     const outcome = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
     assert.equal(outcome.ok, true);
-    assert.doesNotMatch(outcome.ok ? outcome.text : "", /configured browser/);
+    assert.doesNotMatch(outcome.ok ? outText(outcome) : "", /configured browser/);
   });
 });
 
@@ -1563,20 +1574,20 @@ describe("浏览器回退说一次 + 正文不写死 Edge", () => {
     // 第一次拉起浏览器的是 navigate：回退说明跟它一起出去
     const first = await run(cdp, { action: "sandbox-navigate", url: "https://example.com/" });
     assert.equal(first.ok, true);
-    const firstText = first.ok ? first.text : "";
+    const firstText = first.ok ? outText(first) : "";
     assert.match(firstText, /configured browser \(chrome\) is not inside this sandbox/);
     assert.match(firstText, /runs edge instead/);
     // 之后的动作不再重复（否则每张图 / 每次 observe 都顶一段）
     const second = await run(cdp, { action: "sandbox-observe" });
     assert.equal(second.ok, true);
-    assert.doesNotMatch(second.ok ? second.text : "", /configured browser/);
+    assert.doesNotMatch(second.ok ? outText(second) : "", /configured browser/);
   });
 
   test("没回退时一个字都不加（老桥 / 本来就是 Edge）", async () => {
     const { guest } = fakeGuest({ running: true });
     const cdp = new CdpSession(guest, tempOutDir(), async () => "edge");
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
-    assert.doesNotMatch(outcome.ok ? outcome.text : "", /configured browser/);
+    assert.doesNotMatch(outcome.ok ? outText(outcome) : "", /configured browser/);
   });
 
   test("screenshot 正文不写死 Edge（浏览器可能是 Chrome / Brave / Chromium）", async () => {
@@ -1584,7 +1595,7 @@ describe("浏览器回退说一次 + 正文不写死 Edge", () => {
     const cdp = new CdpSession(guest, tempOutDir());
     const outcome = await run(cdp, { action: "sandbox-screenshot" });
     assert.equal(outcome.ok, true);
-    const text = outcome.ok ? outcome.text : "";
+    const text = outcome.ok ? outText(outcome) : "";
     assert.doesNotMatch(text, /Edge window/);
     assert.match(text, /browser window/);
   });
@@ -1655,8 +1666,8 @@ describe("浏览器回执跟界面语言走（中文界面不许出现整句英�
       for (const [name, request] of cases) {
         const { guest } = fakeGuest({ running: true, replies });
         const outcome = await run(new CdpSession(guest, tempOutDir()), request);
-        assert.equal(outcome.ok, true, `${name}：${outcome.ok ? "" : outcome.error}`);
-        if (outcome.ok) assertNoEnglishProse(outcome.text, name);
+        assert.equal(outcome.ok, true, `${name}：${outText(outcome)}`);
+        if (outcome.ok) assertNoEnglishProse(outText(outcome), name);
       }
     } finally {
       setComputerUseUiLanguage("en");
@@ -1668,7 +1679,7 @@ describe("浏览器回执跟界面语言走（中文界面不许出现整句英�
     const { guest } = fakeGuest({ running: true, replies });
     const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
     assert.equal(outcome.ok, true);
-    if (outcome.ok) assert.doesNotMatch(outcome.text, /[一-鿿]/);
+    if (outcome.ok) assert.doesNotMatch(outText(outcome), /[一-鿿]/);
   });
 
   test("失败时的降级指引也是中文（FALLBACK_HINT 不再中英混排）", async () => {
@@ -1680,7 +1691,7 @@ describe("浏览器回执跟界面语言走（中文界面不许出现整句英�
       });
       const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
       assert.equal(outcome.ok, false);
-      const text = outcome.ok ? "" : outcome.error;
+      const text = outText(outcome);
       assertNoEnglishProse(text, "navigate 失败");
       assert.match(text, /computer_screenshot/); // 换道指引里的工具名两种语言都保留
     } finally {
@@ -1701,7 +1712,7 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
     try {
       const { guest } = failureWith("沙箱里的浏览器没有响应。");
       const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
-      const text = outcome.ok ? "" : outcome.error;
+      const text = outText(outcome);
       assert.doesNotMatch(text, /。。|\. /, text);
       assert.match(text, /没有响应。 如果 CDP 一直失败/, text);
     } finally {
@@ -1713,7 +1724,7 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
     setComputerUseUiLanguage("en");
     const { guest } = failureWith("The browser is not responding.");
     const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
-    const text = outcome.ok ? "" : outcome.error;
+    const text = outText(outcome);
     assert.doesNotMatch(text, /\.\./, text);
     assert.match(text, /not responding\. If CDP keeps failing/, text);
   });
@@ -1723,7 +1734,7 @@ describe("失败回执的句末标点（中文「。」与英文「.」都认）
     try {
       const { guest } = failureWith("沙箱没在运行");
       const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-navigate", url: "example.com" });
-      const text = outcome.ok ? "" : outcome.error;
+      const text = outText(outcome);
       assert.match(text, /沙箱没在运行\. 如果 CDP 一直失败/, text);
     } finally {
       setComputerUseUiLanguage("en");
@@ -1755,7 +1766,7 @@ describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
         ...extra,
       } as ComputerUseToolRequest);
       assert.equal(outcome.ok, true);
-      assert.ok(outcome.ok && outcome.text.includes(verb), outcome.ok ? outcome.text : "");
+      assert.ok(outcome.ok && outText(outcome).includes(verb), outcome.ok ? outText(outcome) : "");
       const fields = calls.find((c) => c.command === computerUseGuestCommands.cdpClick)?.fields;
       for (const [key, value] of Object.entries(expected)) {
         assert.equal(fields?.[key], value, `cdp-click 要带 ${key}=${String(value)}`);
@@ -1778,7 +1789,7 @@ describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
     assert.equal((await run(cdp, { action: "sandbox-reload", ignoreCache: true })).ok, true);
     assert.equal((await run(cdp, { action: "sandbox-scroll", deltaY: 300 })).ok, true);
     const selected = await run(cdp, { action: "sandbox-select", selector: "#country", value: "cn" });
-    assert.ok(selected.ok && selected.text.includes("China"));
+    assert.ok(selected.ok && outText(selected).includes("China"));
     const byCommand = (name: string) => calls.find((c) => c.command === name)?.fields;
     assert.equal(byCommand(computerUseGuestCommands.cdpKey)?.["key"], "Control+A");
     assert.equal(byCommand(computerUseGuestCommands.cdpKey)?.["repeat"], 2);
@@ -1841,8 +1852,8 @@ describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
     });
     const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-click", selector: "#del" });
     assert.ok(outcome.ok);
-    assert.match(outcome.ok ? outcome.text : "", /confirm/);
-    assert.match(outcome.ok ? outcome.text : "", /Really delete\?/);
+    assert.match(outcome.ok ? outText(outcome) : "", /confirm/);
+    assert.match(outcome.ok ? outText(outcome) : "", /Really delete\?/);
   });
 
   test("P0-1：手动模式下回执说「等你处理」，不说已自动接受", async () => {
@@ -1866,9 +1877,9 @@ describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
     });
     const outcome = await run(new CdpSession(guest, tempOutDir()), { action: "sandbox-click", selector: "#confirm" });
     assert.ok(outcome.ok);
-    assert.match(outcome.ok ? outcome.text : "", /waiting for you/);
-    assert.match(outcome.ok ? outcome.text : "", /sandbox_dialog/);
-    assert.doesNotMatch(outcome.ok ? outcome.text : "", /automatically/);
+    assert.match(outcome.ok ? outText(outcome) : "", /waiting for you/);
+    assert.match(outcome.ok ? outText(outcome) : "", /sandbox_dialog/);
+    assert.doesNotMatch(outcome.ok ? outText(outcome) : "", /automatically/);
   });
 
   test("P0-6：cdp-pdf 落到本会话下载目录，回执带宿主绝对路径；文件名不合法时桥拒", async () => {
@@ -1884,10 +1895,41 @@ describe("PR5：键鼠 / 滚动 / select / 对话框 / PDF", () => {
     writeFileSync(path.join(pdfDir, "report.pdf"), "%PDF-1.4");
     const outcome = await run(new CdpSession(guest, outDir), { action: "sandbox-pdf", dir: "run1", fileName: "report" });
     assert.ok(outcome.ok);
-    assert.match(outcome.ok ? outcome.text : "", /report\.pdf/);
-    assert.match(outcome.ok ? outcome.text : "", /downloads/);
+    assert.match(outcome.ok ? outText(outcome) : "", /report\.pdf/);
+    assert.match(outcome.ok ? outText(outcome) : "", /downloads/);
     const fields = calls.find((c) => c.command === computerUseGuestCommands.cdpPdf)?.fields;
     assert.equal(fields?.["fileName"], "report");
     assert.match(String(fields?.["dir"]), /C:\\orbita-out\\downloads\\/);
+  });
+});
+
+describe("H5 阶段 2 守卫：主进程回执只回 receipt / reason", () => {
+  test("成功回执不带 text、失败回执不带 error 整句", async () => {
+    const okGuest = fakeGuest({
+      running: true,
+      replies: {
+        [computerUseGuestCommands.cdpNav]: () =>
+          ({ ok: true, resp: { ok: true, url: "https://example.com/", title: "Example" } }),
+      },
+    });
+    const good = await run(new CdpSession(okGuest.guest, tempOutDir()), {
+      action: "sandbox-navigate",
+      url: "https://example.com/",
+    });
+    assert.equal(good.ok, true);
+    assert.equal("text" in good, false, "正文由 agent 层渲染，主进程不再填 text");
+    assert.equal(good.ok ? good.receipt?.code : undefined, "nav-opened");
+
+    const badGuest = fakeGuest({
+      running: true,
+      replies: { [computerUseGuestCommands.cdpClick]: () => ({ ok: false, error: "no such element" }) },
+    });
+    const bad = await run(new CdpSession(badGuest.guest, tempOutDir()), {
+      action: "sandbox-click",
+      selector: "#x",
+    });
+    assert.equal(bad.ok, false);
+    assert.equal("error" in bad, false, "失败只有 reason，句子由 agent 层渲染");
+    assert.equal(bad.ok ? undefined : bad.reason?.code, "guest-error");
   });
 });

@@ -46,6 +46,7 @@ import {
   COMPUTER_USE_BROWSER_LEASE,
   COMPUTER_USE_DESKTOP_KEY,
   COMPUTER_USE_LEASE,
+  type ComputerUseFailure,
   type ComputerUseLeaseAuditRecord,
   type ComputerUseLeaseKeyStats,
   type ComputerUseLeaseResult,
@@ -354,6 +355,7 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
     cause: LeaseRejectCause,
     error: string,
     waitedMs: number,
+    reason: ComputerUseFailure,
   ): ComputerUseLeaseResult => {
     lane.rejected += 1;
     record({
@@ -366,7 +368,7 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       at: clock.now(),
     });
     notify({ type: "rejected", key: lane.key, sessionId, title, cause });
-    return { ok: false, error };
+    return { ok: false, error, reason };
   };
 
   const acquire = async (
@@ -395,7 +397,10 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
     // 不排队的键（浏览器）：自己的浏览器永远立刻可用，走不到这条；真走到了说明调用方
     // 把别人的键递了过来——当场拒绝，不给它排一个没有超时线的队
     if (lane.policy.waitMs <= 0) {
-      return reject(lane, sessionId, title, "busy", cuTexts().leaseBusy(ownerTitle), 0);
+      return reject(lane, sessionId, title, "busy", cuTexts().leaseBusy(ownerTitle), 0, {
+        code: "lease-busy",
+        params: { owner: ownerTitle },
+      });
     }
     // 有占用者：排队等它。**队列满就直接拒绝**——无限排队等于把失败推给未来
     if (lane.queue.length >= lane.policy.queueLimit) {
@@ -406,6 +411,7 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
         "queueFull",
         cuTexts().leaseQueueFull(ownerTitle, lane.policy.queueLimit),
         0,
+        { code: "lease-queue-full", params: { owner: ownerTitle, limit: lane.policy.queueLimit } },
       );
     }
     let cancelTimer = (): void => undefined;
@@ -432,8 +438,9 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       removeWaiter(lane, waiter);
       const waitedMs = clock.now() - waiter.since;
       const timeoutError = cuTexts().leaseTimeout(ownerTitle);
-      void reject(lane, sessionId, title, "timeout", timeoutError, waitedMs);
-      waiter.settle({ ok: false, error: timeoutError });
+      const timeoutReason: ComputerUseFailure = { code: "lease-timeout", params: { owner: ownerTitle, waitedMs } };
+      void reject(lane, sessionId, title, "timeout", timeoutError, waitedMs, timeoutReason);
+      waiter.settle({ ok: false, error: timeoutError, reason: timeoutReason });
     }, lane.policy.waitMs);
     lane.queue.push(waiter);
     notify({ type: "queued", key: lane.key, sessionId, title, queueDepth: lane.queue.length });
@@ -457,7 +464,11 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
         removeWaiter(lane, queued);
         queued.cancelTimer();
         queued.settled = true;
-        queued.settle({ ok: false, error: cuTexts().leaseRevoked(cuTexts().leaseReasonSessionStopped) });
+        queued.settle({
+          ok: false,
+          error: cuTexts().leaseRevoked(cuTexts().leaseReasonSessionStopped),
+          reason: { code: "lease-revoked", params: { reason: cuTexts().leaseReasonSessionStopped } },
+        });
       }
       return;
     }
@@ -476,7 +487,11 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       for (const waiter of pending) {
         waiter.cancelTimer();
         waiter.settled = true;
-        waiter.settle({ ok: false, error: cuTexts().leaseRevoked(reason) });
+        waiter.settle({
+          ok: false,
+          error: cuTexts().leaseRevoked(reason),
+          reason: { code: "lease-revoked", params: { reason } },
+        });
       }
       if (lane.held !== null) {
         const holder = lane.held;

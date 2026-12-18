@@ -16,8 +16,10 @@
  *
  * 不翻译 C# 的日志（`Log(...)`）：日志本来就该是中文（AGENTS.md），而且它们根本不进回执。
  */
-import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
-import type { CuLanguage } from "./ui-language.ts";
+import { computerUseUiTexts } from "./computer-use-texts.ts";
+
+/** 界面语言的两档（与 computer-use-texts.ts 的 zh / en 一一对应） */
+export type CuLanguage = "zh" | "en";
 
 const CJK = /[\u4e00-\u9fff]/;
 /** 网络错误码：这类 ASCII 串是「为什么打不开」的关键证据（networkFailureError 也要它），必须留着 */

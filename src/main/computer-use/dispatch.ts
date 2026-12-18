@@ -51,10 +51,7 @@ import {
   type ComputerUseToolRequest,
   type ComputerUseVerification,
 } from "../../shared/computer-use.ts";
-import { computerUseClosureTexts } from "../../shared/computer-use-closure-texts.ts";
 import { randomUUID } from "node:crypto";
-import { cuLanguage, cuTexts } from "./ui-language.ts";
-import { guestErrorText } from "./bridge-error-text.ts";
 import { runWithLease, type ComputerUseLease } from "./lease.ts";
 import { expectationOf, expectationSummary, intentSummary, redactRequestForAudit } from "./expectation.ts";
 import { classifyComputerUseFailure } from "./failure.ts";
@@ -210,7 +207,6 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     request: ComputerUseToolRequest,
     outcome: ComputerUseToolOutcome,
   ): Promise<ComputerUseToolOutcome> => {
-    const texts = computerUseClosureTexts(cuLanguage());
     let result = outcome;
     const writeAction = isComputerUseWriteAction(request.action);
     // computer_verify 本身就是核对：它的 request.expect 是「要查什么」，不能再被当成写动作的
@@ -220,19 +216,12 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     if (expect !== null && result.ok === true) {
       const verification = await verifyExpectation(sessionId, expect);
       const matchedFlag = verification.matched === null ? {} : { expectMatched: verification.matched };
-      const line =
-        verification.matched === null
-          ? texts.verifyUnsupported(expect.kind, verification.detail, verification.nextRung ?? "observe")
-          : verification.matched
-            ? texts.expectMatched(expect.kind, verification.detail)
-            : texts.expectMismatch(expect.kind, verification.detail, verification.nextRung ?? "observe");
-      // 证据跟着核对走：matched 时是精确读回，mismatch 时是「读到了什么」——两者都要进回执。
+      // 证据与核对结果一起回给 agent 层：句子由工具层的 formatter 按界面语言拼（主进程不写）。
       result = {
         ...result,
         verification,
         ...matchedFlag,
         evidence: verification.evidence ?? verificationEvidence(verification),
-        text: `${result.text} ${line}`,
       };
     }
     // 失败动作带 expect：动作没成，期望按未命中记。**不发读取命令**——失败本身已经是结论，
@@ -249,7 +238,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     if (invalid) {
       const verdict = classifyComputerUseFailure({
         action: request.action,
-        error: result.ok === true ? "" : result.error,
+        error: result.ok === true ? "" : (result.reason?.detail ?? result.reason?.code ?? result.error ?? ""),
         ...(result.ok === true ? {} : { delivery: result.delivery }),
         ...(result.ok === true || result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
         ...(result.ok === true
@@ -258,10 +247,8 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       });
       const failureKind: ComputerUseFailureKind = verdict.kind;
       const nextRung: ComputerUseNextRung = verdict.nextRung;
-      result =
-        result.ok === true
-          ? { ...result, failureKind, nextRung, text: `${result.text}${texts.failureLine(failureKind, nextRung)}` }
-          : { ...result, failureKind, nextRung };
+      // 归类与下一档是事实；`[failureKind=…]` 那行统一由 agent 层追加（迁移前后同一位置）。
+      result = { ...result, failureKind, nextRung };
     }
     // 卡住检测：只统计写动作的同一目标签名；第 3 次本身正常完成，之后才拦
     if (writeAction) {
@@ -274,10 +261,8 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
           invalidCount: count,
           signature,
         };
-        result =
-          result.ok === true
-            ? { ...result, safeStop, text: `${result.text} ${texts.safeStopTriggered(count)}` }
-            : { ...result, safeStop, error: `${result.error} ${texts.safeStopTriggered(count)}` };
+        // 只挂事实；「已拦下后续写动作」那句由 agent 层按 safeStop 追加。
+        result = { ...result, safeStop };
         // 锁按现有路径先放：这一轮已经不能再写，留着只会堵住别的会话
         deps.lease.releaseSession(sessionId);
       }
@@ -357,7 +342,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
               ...(verification.nextRung === undefined ? {} : { nextRung: verification.nextRung }),
             },
           }),
-      ...(outcome.ok === true ? {} : { error: outcome.error }),
+      ...(outcome.ok === true ? {} : { error: outcome.reason?.detail ?? outcome.reason?.code ?? outcome.error }),
       durationMs: Math.max(0, now() - startedAt),
       ...(shotRecord === undefined ? {} : { shot: shotRecord }),
       ...(outcome.safeStop === undefined ? {} : { safeStop: true }),
@@ -388,47 +373,19 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
   };
   const cancelledOutcome = (): ComputerUseToolOutcome => ({
     ok: false,
-    error: cuTexts().requestCancelled,
+    reason: { code: "request-cancelled" },
     failureKind: "cancel",
     nextRung: "stop",
   });
 
-  /**
-   * 出口的**最后一道语言闸**（2026-11-28）：回执里的错误串只要是中文、而界面是英文，就换成
-   * 英文那一句（`bridge-error-text.ts`：认得出的家族给完整英文，认不出的给通用句 + 原文进日志）。
-   *
-   * 为什么放在这一层而不是每条 lane 里：所有 computer_* / sandbox_* 请求都从这里出去（index.ts
-   * 的 computerUseRequest → dispatch → answerComputerUse），在这里拦一次就覆盖全部出口——
-   * 包括将来新加的 lane，以及别的模块抛上来、我们没预料到的中文错误。
-   * 已经是英文的串原样返回（映射是幂等的），中文界面下也原样返回。
-   */
-  const localized = (outcome: ComputerUseToolOutcome): ComputerUseToolOutcome => {
-    if (outcome.ok !== false) return outcome;
-    // 失败分类优先走 errorCode：密码拒绝不依赖中英文案词根（老桥 / 无码回执才退回文案映射）。
-    if (outcome.errorCode === COMPUTER_USE_PASSWORD_FIELD_ERROR_CODE) {
-      return { ...outcome, error: cuTexts().passwordFieldRefused };
-    }
-    return { ...outcome, error: guestErrorText(outcome.error, cuLanguage()) };
-  };
-
-  /** 核对回执 → 给模型的一句话（匹配 / 未匹配 / 做不到，三支都要说清下一步） */
-  const verificationOutcome = (verification: ComputerUseVerification): ComputerUseToolOutcome => {
-    const texts = computerUseClosureTexts(cuLanguage());
-    const rung = verification.nextRung ?? "observe";
-    const text =
-      verification.matched === null
-        ? texts.verifyUnsupported(verification.kind, verification.detail, rung)
-        : verification.matched
-          ? texts.verifyMatched(verification.kind, verification.detail)
-          : texts.verifyFailed(verification.kind, verification.detail, rung);
-    return {
-      ok: true,
-      text,
-      verification,
-      evidence: verification.evidence ?? verificationEvidence(verification),
-      ...(verification.matched === null ? {} : { expectMatched: verification.matched }),
-    };
-  };
+  /** 核对回执：只回事实，句子由 agent 层按 `verification` 渲染 */
+  const verificationOutcome = (verification: ComputerUseVerification): ComputerUseToolOutcome => ({
+    ok: true,
+    receipt: { code: "verify", verification },
+    verification,
+    evidence: verification.evidence ?? verificationEvidence(verification),
+    ...(verification.matched === null ? {} : { expectMatched: verification.matched }),
+  });
 
   const dispatchInner = async (
     sessionId: string,
@@ -452,7 +409,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     // 它不碰桌面，所以不取锁、也不消费过期标记，直接回一句带替代路径的话——模型看不见 UI，
     // 不告诉它换什么，它只会重试同一个动作。
     if (isUiaFocusRequest(request)) {
-      return { ok: false, error: cuTexts().uiaFocusRemoved };
+      return { ok: false, reason: { code: "uia-focus-removed" } };
     }
     // UIA 车道不占桌面租约：调模式不移动前台焦点（AutoSetFocus 已关），不依赖桌面现状，
     // 所以它可以与别人持着的 desktop:exclusive 共存。放在过期标记之前：它也不该被
@@ -468,7 +425,10 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     const key = browser ? browserKey(sessionId) : (deps.desktopKey ?? (() => COMPUTER_USE_DESKTOP_KEY))(sessionId);
     if (expiredSessions.has(sessionId)) {
       expiredSessions.delete(sessionId);
-      return { ok: false, error: cuTexts().leaseHoldExpired(COMPUTER_USE_LEASE.holdMaxMs / 60_000) };
+      return {
+        ok: false,
+        reason: { code: "hold-expired", params: { seconds: COMPUTER_USE_LEASE.holdMaxMs / 60_000 } },
+      };
     }
     const title = await deps.titleOf(sessionId);
     // 读标题是异步的：期间可能已经 cancel（随后还可能 resume）。真正 acquire 之前再判一次，
@@ -481,7 +441,11 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
     // runWithLease 里——两处都要读同一个标题，所以先读一次 meta 交下去。预检拿到的锁
     // 紧接着被 runWithLease 的 acquire 命中（同一会话幂等续期），不会多占一个位置。
     const preflight = await deps.lease.acquire(key, sessionId, title);
-    if (!preflight.ok) return { ok: false, error: preflight.error };
+    if (!preflight.ok) {
+      return preflight.reason === undefined
+        ? { ok: false, reason: { code: "lease-busy", detail: preflight.error } }
+        : { ok: false, reason: preflight.reason };
+    }
     // 排到队头之后再对一次代号与取消标记：cancel 可能在排队期间落下（cancel 会
     // releaseSession，队列会前进），也不能在用户说了停之后又把那条命令真的发出去。
     if (invalidated(sessionId, entryEpoch)) {
@@ -505,7 +469,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
           ? await deps.runBrowser(sessionId, request)
           : await deps.runPixels(sessionId, request);
       },
-      rejected: (error) => ({ ok: false, error }),
+      rejected: (error) => ({ ok: false, reason: { code: "lease-busy", detail: error } }),
     });
     // 执行期间被取消 / 被推进到下一轮：结果一律丢掉。
     // **不能无条件 release**：epoch 对不上也可能只是中间 resume 过、新一轮已拿到同一把租约。
@@ -535,7 +499,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       const recordCancelled = async (): Promise<ComputerUseToolOutcome> => {
         const outcome: ComputerUseToolOutcome = { ...cancelledOutcome(), traceId };
         await recordAudit(sessionId, request, traceId, seq, outcome, startedAt);
-        return localized(outcome);
+        return outcome;
       };
       // 取消标记在**下发前**看一次：撤销 / 急停可能落在工具调用已经到达、还没排上租约的那一刻。
       // 不是消费式——在 resume 之前到达的每一条命令都拦，否则会漏掉后面紧跟的那几条。
@@ -543,10 +507,9 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       // safe stop（P0-3）：只拦写动作；读件（截图 / observe / verify）继续可诊断。
       // 第 3 次触发时**本身正常完成**，所以这里只拦第 4 次及以后。
       if (isComputerUseWriteAction(request.action) && safeStopped.has(sessionId)) {
-        const texts = computerUseClosureTexts(cuLanguage());
         const blocked: ComputerUseToolOutcome = {
           ok: false,
-          error: texts.safeStopBlocked(COMPUTER_USE_STUCK_LIMIT),
+          reason: { code: "safe-stop-blocked", params: { count: COMPUTER_USE_STUCK_LIMIT } },
           failureKind: "noop",
           nextRung: "stop",
           traceId,
@@ -557,7 +520,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
           },
         };
         await recordAudit(sessionId, request, traceId, seq, blocked, startedAt);
-        return localized(blocked);
+        return blocked;
       }
       const entryEpoch = capturedEpoch ?? epochOf(sessionId);
       const outcome = await dispatchInner(sessionId, request, entryEpoch);
@@ -577,7 +540,7 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       }
       const withTrace: ComputerUseToolOutcome = { ...settled, traceId };
       await recordAudit(sessionId, request, traceId, seq, withTrace, startedAt);
-      return localized(withTrace);
+      return withTrace;
     } finally {
       endFlight(sessionId);
     }
