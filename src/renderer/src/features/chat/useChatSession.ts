@@ -448,7 +448,7 @@ export interface ChatSession {
 
 /** 排队里的 channel 项 → 攒着的一条（forced 的不会走到这里，见 deliverNext） */
 function heldFromQueued(item: Extract<QueuedMessage, { kind: "channel" }>): HeldReport {
-  return { id: item.id, childId: item.childId, childWorkbench: item.childWorkbench, message: item.message, recovered: false };
+  return { id: item.id, childId: item.childId, childWorkbench: item.childWorkbench, message: item.message, restored: false, blockAutoRelease: false };
 }
 
 /** 查看槽回踩引擎用的窄接口——避免引擎与视图互相持有完整类型 */
@@ -958,8 +958,8 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
             onAccepted: () => channelHold.untrack(id, run.map((item) => item.id)),
             onFailure: () => {
               if (forced) {
-                // 「现在讨论」失败：回到待讨论；recovered 防止开关关着时每秒自动重试
-                channelHold.hold(id, run.map((item) => ({ ...heldFromQueued(item), recovered: true })));
+                // 「现在讨论」失败：回到待讨论；blockAutoRelease 防止开关关着时每秒自动重试
+                channelHold.hold(id, run.map((item) => ({ ...heldFromQueued(item), blockAutoRelease: true })));
               } else {
                 // 普通队列直投失败：QueueStrip 重新出现，pending 没清，刷新后也能恢复
                 applyStates((prev) => requeueFront(prev, id, run));
@@ -1129,7 +1129,8 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
         childId: event.childId,
         childWorkbench: event.childWorkbench,
         message,
-        recovered: false,
+        restored: false,
+        blockAutoRelease: false,
       };
       // 先记账（落盘引用）：到这里起重启也不会丢；投出 / 撤回时再抹。
       channelHold.track(event.parentId, item);

@@ -93,7 +93,6 @@ export function createChannelHoldStore(options: {
   // 阅读信号：按视图持有。一个视图卸载只能撤自己的那一份，不能清掉别的视图。
   const drafts = new Map<string, Set<string>>();
   const viewing = new Map<string, Map<string, { scrolledUp: boolean }>>();
-  let focused = true;
   let lastActivityAt: number | null = null;
 
   let host: ChannelHoldHost | null = null;
@@ -131,7 +130,6 @@ export function createChannelHoldStore(options: {
   const signalsOf = (parentId: string): ReadingSignals => {
     const seen = [...(viewing.get(parentId)?.values() ?? [])];
     return {
-      windowFocused: focused,
       draftNonEmpty: (drafts.get(parentId)?.size ?? 0) > 0,
       viewed: seen.length > 0,
       scrolledUp: seen.some((state) => state.scrolledUp),
@@ -295,7 +293,8 @@ export function createChannelHoldStore(options: {
     },
 
     /**
-     * 启动时把落盘引用恢复成攒着的（recovered：不自动投）。loader 回读通道账本；
+     * 启动时把落盘引用恢复成攒着的（restored：只影响提示条文案）。loader 回读通道账本；
+     * 开关关着时这些项照常自动放行，不挡（2026-12-19：不再是「只能手点现在讨论」）。
      * **读成功但消息不存在**才抹掉；读失败保留引用，等下次启动或显式重试。
      * 同一条已经在攒着的不重复。
      */
@@ -328,7 +327,7 @@ export function createChannelHoldStore(options: {
             lost.push(ref.messageId);
             continue;
           }
-          restored.push({ id: ref.messageId, childId: ref.childId, childWorkbench: ref.childWorkbench, message, recovered: true });
+          restored.push({ id: ref.messageId, childId: ref.childId, childWorkbench: ref.childWorkbench, message, restored: true, blockAutoRelease: false });
         }
         if (lost.length > 0) self.untrack(parentId, lost);
         if (restored.length > 0) self.hold(parentId, restored);
@@ -369,12 +368,6 @@ export function createChannelHoldStore(options: {
     noteActivity(at: number): void {
       lastActivityAt = at;
     },
-    setWindowFocused(next: boolean): void {
-      if (focused === next) return;
-      focused = next;
-      if (next) lastActivityAt = now();
-      if (anyHeld()) emit();
-    },
   };
   return self;
 }
@@ -396,33 +389,25 @@ export const channelHold: ChannelHoldStore = createChannelHoldStore({
 });
 
 /**
- * 装全局的活动信号监听：键盘 / 滚轮 / 按下 / 选中文字都算「用户刚动过」，
- * 窗口失焦 / 回前台更新「窗口在前台」。返回卸载函数。
+ * 装全局的活动信号监听：键盘 / 滚轮 / 按下 / 选中文字都算「用户刚动过」。返回卸载函数。
+ * 窗口失焦 / 不可见**不算**：过夜挂机时窗口必然在后台，而那正是该直接投的时候。
  */
 export function installReadingListeners(store: ChannelHoldStore, target: Window = window): () => void {
   const touch = (): void => store.noteActivity(Date.now());
-  const syncFocus = (): void => store.setWindowFocused(target.document.hasFocus() && target.document.visibilityState === "visible");
   const onSelection = (): void => {
     const selection = target.getSelection();
     if (selection !== null && !selection.isCollapsed) touch();
   };
-  syncFocus();
   const options = { capture: true, passive: true } as const;
   target.addEventListener("keydown", touch, options);
   target.addEventListener("wheel", touch, options);
   target.addEventListener("pointerdown", touch, options);
   target.document.addEventListener("selectionchange", onSelection);
-  target.addEventListener("focus", syncFocus);
-  target.addEventListener("blur", syncFocus);
-  target.document.addEventListener("visibilitychange", syncFocus);
   return () => {
     target.removeEventListener("keydown", touch, options);
     target.removeEventListener("wheel", touch, options);
     target.removeEventListener("pointerdown", touch, options);
     target.document.removeEventListener("selectionchange", onSelection);
-    target.removeEventListener("focus", syncFocus);
-    target.removeEventListener("blur", syncFocus);
-    target.document.removeEventListener("visibilitychange", syncFocus);
   };
 }
 

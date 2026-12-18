@@ -2691,7 +2691,6 @@ export const zh: Messages = {
       draft: "你在输入，先没打扰",
       "scrolled-up": "你在往上翻着读，先没打扰",
       active: "你刚在操作，先没打扰",
-      background: "窗口不在前台，先没打扰",
       recovered: "上次没投出去的",
     },
     toggleName: "不打岔",

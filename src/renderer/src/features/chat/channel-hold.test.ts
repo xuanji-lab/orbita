@@ -21,21 +21,26 @@ import {
 } from "./channel-hold.ts";
 
 const calm: ReadingSignals = {
-  windowFocused: true,
   draftNonEmpty: false,
   viewed: true,
   scrolledUp: false,
   lastActivityAt: null,
 };
 
-function report(id: string, childId: string, kind: ChannelMessage["kind"], text = id, createdAt = 1, recovered = false): HeldReport {
+function report(id: string, childId: string, kind: ChannelMessage["kind"], text = id, createdAt = 1, restored = false): HeldReport {
   return {
     id,
     childId,
     childWorkbench: `/wb/${childId}`,
-    recovered,
+    restored,
+    blockAutoRelease: false,
     message: { id, from: "child", author: "model", kind, text, delivery: "followUp", createdAt },
   };
+}
+
+/** 「现在讨论」投递失败后放回攒着的一条：不许每秒自动重试 */
+function blocked(id: string, childId: string, kind: ChannelMessage["kind"], text = id, createdAt = 1): HeldReport {
+  return { ...report(id, childId, kind, text, createdAt), blockAutoRelease: true };
 }
 
 describe("readingReason：用户在读 / 在写吗", () => {
@@ -64,17 +69,24 @@ describe("readingReason：用户在读 / 在写吗", () => {
     strictEqual(readingReason({ ...calm, viewed: false, lastActivityAt: 10 }, 11), null);
   });
 
-  it("窗口不在前台：用户不在，等回来", () => {
-    strictEqual(readingReason({ ...calm, windowFocused: false }, 0), "background");
-    strictEqual(readingReason({ ...calm, windowFocused: false, viewed: false }, 0), "background");
+  it("窗口在前台与否不再参与判定：过夜挂机时窗口必然不在前台，不能因此攒住", () => {
+    // 回归：2026-12-19 用户过夜开工，窗口不在前台被旧实现判成 background，回报全攒住、主模型一直等。
+    // 现在信号里只有输入框 / 往上翻 / 刚动过三条，窗口失焦不再产生任何「在读」理由。
+    strictEqual(readingReason({ ...calm, viewed: false, lastActivityAt: null }, 0), null);
+    strictEqual(readingReason({ ...calm, viewed: true, lastActivityAt: null }, 0), null);
+    strictEqual(
+      shouldHold({ holdOn: false, reading: readingReason({ ...calm, viewed: false }, 0), forced: false }),
+      false,
+      "开关关着、没在看、没窗口状态 = 直接投",
+    );
   });
 
-  it("多个原因并存时，输入框 > 往上翻 > 刚动过 > 窗口在后台", () => {
-    const all = { ...calm, draftNonEmpty: true, scrolledUp: true, lastActivityAt: 1, windowFocused: false };
+  it("多个原因并存时，输入框 > 往上翻 > 刚动过", () => {
+    const all = { ...calm, draftNonEmpty: true, scrolledUp: true, lastActivityAt: 1 };
     strictEqual(readingReason(all, 2), "draft");
     strictEqual(readingReason({ ...all, draftNonEmpty: false }, 2), "scrolled-up");
     strictEqual(readingReason({ ...all, draftNonEmpty: false, scrolledUp: false }, 2), "active");
-    strictEqual(readingReason({ ...all, draftNonEmpty: false, scrolledUp: false, lastActivityAt: null }, 2), "background");
+    strictEqual(readingReason({ ...all, draftNonEmpty: false, scrolledUp: false, lastActivityAt: null }, 2), null);
   });
 
   it("回到底部 + 清空输入框之后仍要静止一阵：回底那一下滚动自己就是一次活动", () => {
@@ -106,13 +118,13 @@ describe("shouldHold / shouldAutoRelease", () => {
     strictEqual(shouldAutoRelease({ ...ok, held: [] }), false);
   });
 
-  it("重启恢复出来的不自动投，哪怕什么条件都满足；混着有新的就一起投", () => {
+  it("重启恢复出来的照常自动投；投递失败放回的才挡住（两个语义已拆开）", () => {
     const base = { holdOn: false, phase: "idle" as const, reading: null };
-    strictEqual(shouldAutoRelease({ ...base, held: [report("r", "c1", "done", "r", 1, true)] }), false);
-    strictEqual(
-      shouldAutoRelease({ ...base, held: [report("r", "c1", "done", "r", 1, true), report("n", "c2", "done")] }),
-      true,
-    );
+    // (a) 从磁盘恢复：开关关着、父空闲、没在看 → 自动放行（改前因为 recovered 挡住）
+    strictEqual(shouldAutoRelease({ ...base, held: [report("r", "c1", "done", "r", 1, true)] }), true);
+    // (b)「现在讨论」投递失败后放回：不能被每秒的复查自动重试
+    strictEqual(shouldAutoRelease({ ...base, held: [blocked("f", "c1", "done")] }), false);
+    strictEqual(shouldAutoRelease({ ...base, held: [blocked("f", "c1", "done"), report("n", "c2", "done")] }), true);
   });
 });
 
