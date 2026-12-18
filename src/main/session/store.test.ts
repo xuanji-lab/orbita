@@ -1796,3 +1796,20 @@ describe("SessionStore · 回退折叠与压缩界碑", () => {
     assert.deepEqual(shape(window?.transcript ?? []).filter((id) => id.startsWith("compacted") || id.startsWith("revert")), ["compacted:c1", "revert:r-u1"]);
   });
 });
+
+describe("onMetaWritten 钩子（共享上传据此当场删副本）", () => {
+  test("标题、归档、迁移工作区、记录带的 updatedAt：每次 meta 落盘之后都报一次，报的时候内存索引已是新值", async () => {
+    const seen: [string, boolean | undefined, string | null | undefined][] = [];
+    const hooked: SessionStore = new SessionStore(join(dir, "hooked"), undefined, undefined, {
+      onMetaWritten: (id) => seen.push([id, hooked.indexedMeta(id)?.archived, hooked.indexedMeta(id)?.workspaceId]),
+    });
+    await hooked.ensureSession(meta());
+    await hooked.record(ID, userItem("hi"));
+    await hooked.setArchived(ID, true);
+    await hooked.relocate(ID, "0b0b0b0b-0000-4000-8000-000000000002", "/repo/other");
+    assert.deepEqual(seen.at(-2), [ID, true, null]);
+    assert.deepEqual(seen.at(-1), [ID, true, "0b0b0b0b-0000-4000-8000-000000000002"]);
+    assert.ok(seen.length >= 4, JSON.stringify(seen));
+    assert.equal(hooked.indexedMeta(OTHER), undefined);
+  });
+});

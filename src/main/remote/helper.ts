@@ -26,6 +26,7 @@ export const HELPER_SOURCE: string = String.raw`#!/usr/bin/env python3
 import base64
 import binascii
 import fcntl  # POSIX only：助手只跑在服务器（Linux / macOS）上，Windows 客户端不跑它
+import hashlib
 import json
 import os
 import re
@@ -119,6 +120,10 @@ def harden_permissions(home):
     # 这棵树里是两个人的提示词与对话内容（账本 / 回合输出 / payload）：一律 0700 目录、
     # 0600 文件。每次调用都收紧一次——老版本建宽了的（775 / 664）就地收回来。
     # 只 chmod 自己这棵树、不跟软链；树不存在就什么都不做
+    # mirrors/ 不往下走：那里的文件与目录全部由本脚本以 0600 / 0700 直接创建（open_private / ensure_dir0700 /
+    # write_private_json），没有老版本建宽了的存量；而它的文件数随共享的会话线性增长，每次调用都 walk 一遍
+    # 是白花的。2026-12-19 在一台 Linux 开发机上量过一次 whoami 的总耗时：mirrors 下 2 万个文件时不跳过 94ms、
+    # 跳过 26ms；10 万个时 350ms 对 30ms（跳过之后与文件数无关）。mirrors 目录本身照常收紧
     base = shared_dir(home)
     if not os.path.isdir(base):
         return
@@ -131,6 +136,8 @@ def harden_permissions(home):
                 os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
             except OSError:
                 pass
+        if root == base and "mirrors" in dirs:
+            dirs.remove("mirrors")
     try:
         os.chmod(base, 0o700)
     except OSError:
@@ -1444,6 +1451,455 @@ def run_follow(args):
 
 
 
+# ---- 本机会话的只读副本：mirrors/（2026-12-19） ----
+#
+# 主人把本地工作区共享到这台云电脑上的一个共享工作区，主人的 Orbita 把那个工作区里的会话记录（逐行改写过）传上来。
+# 布局与读者的规矩在客户端 src/shared/cloud-mirror.ts 的文件头，这里是写的一半：
+#
+#   mirrors/.trash/<linkId>-<随机>/          正在删的关联
+#   mirrors/<linkId>/link.json               {linkId, cloudWorkspaceId, ownerId, client, createdAt, aliveAt, running}
+#   mirrors/<linkId>/link.lock               写这个关联下的任何东西都持它（flock）；读者不拿锁
+#   mirrors/<linkId>/sessions/<sid>.meta.json         提交点
+#   mirrors/<linkId>/sessions/<sid>.g<generation>.jsonl   只追加；超出 meta.bytes 的部分视为未提交
+#   mirrors/<linkId>/sessions/<sid>.part              换代上传的暂存
+#
+# 提交协议：记录先写进日志并 fsync，再原子替换 meta——替换那一刻即提交。meta 里同时记云端字节数 bytes 与主人本地的
+# 续传游标 source（同一次替换落下）：一次推送在这里提交了、回执却没回到客户端，客户端重来时带着旧的 expect，拿到
+# conflict 与新的 meta，从新的 source.bytes 往后算——已经上来的不会再上一遍，也不会乱序。提交前崩溃留在日志末尾的
+# 半截，下一次 append 先截到 meta.bytes 再写；读者也从不读过 bytes。
+#
+# 一个关联只有一个写者（主人的那台 Orbita，客户端自己串行），所以锁按关联一把（link.lock），不按会话分：
+# 少一批锁文件，也没有「删锁文件时另一个进程正拿着它」的竞态。助手从不解析记录内容：只做字节追加、长度与 sha256 校验。
+# 写入要求名册里有这个人（require_identity，同起回合 / 登记工作区）；删副本、删关联不要求（删自己的东西不该被名册拦住），
+# 但关联必须是这个 id 的（防手误碰了别人的关联——能登录这台云电脑的人本来就能改这些文件，这不是安全边界）。
+
+# 一次推送的数据体上限。客户端一批至多约 12 MiB（4 MiB 凑批 + 一步：≤2 MiB 的整行或单独一行；一行改写后不超过 8 MiB，
+# 超了换占位行——main/remote/mirror-transform.ts），所以正常客户端永远碰不到它
+MIRROR_MAX_STDIN = 16 * 1024 * 1024
+MIRROR_MAX_ITEMS = 500
+MIRROR_MAX_RUNNING = 200
+LINK_ID_RE = re.compile(r"^lk-[0-9a-f]{16}$")
+CLOUD_WS_ID_RE = re.compile(r"^ws-[0-9a-f]{12}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+LOWER_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+MIRROR_FORMAT = {"name": "orbita.session-jsonl", "version": 1}
+MIRROR_OPS = ("append", "stage", "commit", "meta")
+
+
+def is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def mirrors_root(home):
+    return os.path.join(shared_dir(home), "mirrors")
+
+
+def require_link_id(args):
+    link_id = args.get("linkId")
+    if not isinstance(link_id, str) or LINK_ID_RE.match(link_id) is None:
+        raise HelperError("invalid", "linkId must be lk- followed by 16 lowercase hex characters")
+    return link_id
+
+
+def require_person_id(args):
+    identity_id = args.get("identityId")
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    return identity_id
+
+
+def read_json_object(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def write_private_json(path, obj):
+    # 原子替换（临时文件 0600 + fsync + os.replace）：读者要么看到旧的完整 JSON，要么看到新的
+    temp = path + ".tmp-" + str(os.getpid())
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        json.dump(obj, handle, ensure_ascii=False)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    while len(view) > 0:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def sweep_mirror_trash(home):
+    # 上一次删到一半（进程被杀）留在 .trash 里的：任何 mirror 命令开头顺手清掉
+    trash = os.path.join(mirrors_root(home), ".trash")
+    try:
+        names = os.listdir(trash)
+    except OSError:
+        return
+    for name in names:
+        shutil.rmtree(os.path.join(trash, name), ignore_errors=True)
+
+
+class LinkLock:
+    # 关联级的写锁：with LinkLock(dir): ...；目录在拿锁前被改名进 .trash（unlink）时 open 失败 = 关联不在
+    def __init__(self, directory):
+        self.path = os.path.join(directory, "link.lock")
+        self.fd = None
+
+    def __enter__(self):
+        try:
+            self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        except OSError:
+            raise HelperError("not-found", "no such link")
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc):
+        os.close(self.fd)
+        return False
+
+
+def cloud_workspace_ids(home):
+    return {entry["id"] for entry in read_workspaces(home)}
+
+
+def link_dir(home, link_id):
+    return os.path.join(mirrors_root(home), link_id)
+
+
+def owned_link(home, link_id, owner_id):
+    directory = link_dir(home, link_id)
+    link = read_json_object(os.path.join(directory, "link.json"))
+    if link is None:
+        raise HelperError("not-found", "no such link")
+    if link.get("ownerId") != owner_id:
+        raise HelperError("refused", "this link belongs to someone else")
+    return directory, link
+
+
+def session_path(directory, sid, suffix):
+    return os.path.join(directory, "sessions", sid + suffix)
+
+
+def read_session_meta(directory, sid):
+    meta = read_json_object(session_path(directory, sid, ".meta.json"))
+    if meta is None or meta.get("sessionId") != sid:
+        return None
+    if not is_count(meta.get("generation")) or meta["generation"] < 1 or not is_count(meta.get("bytes")):
+        return None
+    return meta
+
+
+def remove_session_files(directory, sid, keep=None):
+    # 这条副本除 meta 外的全部文件（各代日志、暂存、残留的临时 meta）；keep = 留下的那一个文件名
+    sessions = os.path.join(directory, "sessions")
+    try:
+        names = os.listdir(sessions)
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(sid + ".") and name != keep and name != sid + ".meta.json":
+            try:
+                os.unlink(os.path.join(sessions, name))
+            except OSError:
+                pass
+
+
+def new_generation(meta):
+    # 换代 +1；新建的副本从云电脑钟的毫秒数起——删了又传的同一条会话不会复用旧的代号（读者据此知道不是同一份的延续）
+    if meta is not None:
+        return meta["generation"] + 1
+    return max(1, now_ms())
+
+
+def mirror_meta(item, generation, nbytes, changed_at, now):
+    source = item["source"]
+    return {
+        "sessionId": item["sessionId"],
+        "format": MIRROR_FORMAT,
+        "title": item["title"],
+        "createdAt": item["createdAt"],
+        "generation": generation,
+        "bytes": nbytes,
+        "source": {"bytes": source["bytes"], "anchor": source["anchor"]},
+        "changedAt": changed_at,
+        "syncedAt": now,
+    }
+
+
+def parse_mirror_item(raw):
+    # 推送里的一条：形状不对整批拒（invalid），什么都不写
+    if not isinstance(raw, dict):
+        raise HelperError("invalid", "item must be an object")
+    sid = raw.get("sessionId")
+    op = raw.get("op")
+    expect = raw.get("expect")
+    length = raw.get("length")
+    digest = raw.get("sha256")
+    if not isinstance(sid, str) or LOWER_UUID_RE.match(sid) is None:
+        raise HelperError("invalid", "sessionId must be a lowercase UUID")
+    if op not in MIRROR_OPS:
+        raise HelperError("invalid", "op must be one of append / stage / commit / meta")
+    if not isinstance(expect, dict) or not is_count(expect.get("generation")):
+        raise HelperError("invalid", "expect.generation must be a non-negative integer")
+    if op in ("append", "meta") and not is_count(expect.get("bytes")):
+        raise HelperError("invalid", "expect.bytes must be a non-negative integer")
+    if op in ("stage", "commit") and not is_count(expect.get("partBytes")):
+        raise HelperError("invalid", "expect.partBytes must be a non-negative integer")
+    if not is_count(length) or not isinstance(digest, str) or SHA256_RE.match(digest) is None:
+        raise HelperError("invalid", "length / sha256 malformed")
+    if op in ("commit", "meta") and length != 0:
+        raise HelperError("invalid", op + " carries no data")
+    item = {"sessionId": sid, "op": op, "expect": expect, "length": length, "sha256": digest}
+    if op != "stage":
+        title = raw.get("title")
+        created = raw.get("createdAt")
+        item["title"] = title[:MAX_TITLE] if isinstance(title, str) else ""
+        item["createdAt"] = created if is_count(created) else 0
+    if op in ("append", "commit"):
+        source = raw.get("source")
+        if not isinstance(source, dict) or not is_count(source.get("bytes")) or not isinstance(source.get("anchor"), str) or SHA256_RE.match(source["anchor"]) is None:
+            raise HelperError("invalid", "source must be {bytes, anchor}")
+        item["source"] = source
+    return item
+
+
+def mirror_apply(directory, item, data, now):
+    # 一条的落盘（调用方持着 link.lock）。expect 对不上 = conflict，回现在的 meta，客户端据此重算
+    sid = item["sessionId"]
+    op = item["op"]
+    expect = item["expect"]
+    meta = read_session_meta(directory, sid)
+    generation = meta["generation"] if meta is not None else 0
+    committed = meta["bytes"] if meta is not None else 0
+    part = session_path(directory, sid, ".part")
+    try:
+        part_size = os.path.getsize(part)
+    except OSError:
+        part_size = 0
+
+    def conflict():
+        return {"sessionId": sid, "ok": False, "code": "conflict", "meta": meta, "partBytes": part_size}
+
+    if expect["generation"] != generation:
+        return conflict()
+    if op in ("append", "meta") and expect["bytes"] != committed:
+        return conflict()
+    meta_path = session_path(directory, sid, ".meta.json")
+    if op == "append":
+        if meta is None:
+            target_generation = new_generation(None)
+            remove_session_files(directory, sid)
+        else:
+            target_generation = generation
+        log = session_path(directory, sid, ".g" + str(target_generation) + ".jsonl")
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            os.ftruncate(fd, committed)  # 上次提交前崩溃留下的尾巴先截掉
+            os.lseek(fd, committed, os.SEEK_SET)
+            write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        changed = now if data or meta is None else meta.get("changedAt", now)
+        updated = mirror_meta(item, target_generation, committed + len(data), changed, now)
+        write_private_json(meta_path, updated)  # 提交点
+        return {"sessionId": sid, "ok": True, "meta": updated}
+    if op == "meta":
+        if meta is None:
+            return conflict()
+        updated = dict(meta)
+        updated["title"] = item["title"]
+        updated["syncedAt"] = now
+        write_private_json(meta_path, updated)
+        return {"sessionId": sid, "ok": True, "meta": updated}
+    if op == "stage":
+        offset = expect["partBytes"]
+        if offset > part_size:
+            return conflict()
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            os.ftruncate(fd, offset)
+            os.lseek(fd, offset, os.SEEK_SET)
+            write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return {"sessionId": sid, "ok": True, "meta": meta, "partBytes": offset + len(data)}
+    # commit：暂存整份改名成新的一代，再换 meta（提交点），最后删旧的一代
+    if part_size != expect["partBytes"] or not os.path.isfile(part):
+        return conflict()
+    target_generation = new_generation(meta)
+    name = sid + ".g" + str(target_generation) + ".jsonl"
+    os.replace(part, os.path.join(directory, "sessions", name))
+    updated = mirror_meta(item, target_generation, part_size, now, now)
+    write_private_json(meta_path, updated)
+    remove_session_files(directory, sid, keep=name)
+    return {"sessionId": sid, "ok": True, "meta": updated, "partBytes": 0}
+
+
+def cmd_mirror_link(args):
+    # 建关联（共享）：目标共享工作区必须在名单里；同一个 linkId 已在且是同一个人、同一个目标 = 幂等成功
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    ws_id = args.get("cloudWorkspaceId")
+    if not isinstance(ws_id, str) or CLOUD_WS_ID_RE.match(ws_id) is None:
+        raise HelperError("invalid", "cloudWorkspaceId must be ws- followed by 12 lowercase hex characters")
+    owner = require_identity(home, args)["id"]
+    raw_client = args.get("client")
+    client = {
+        "name": clean_str(raw_client.get("name"), 40) if isinstance(raw_client, dict) else "",
+        "version": clean_str(raw_client.get("version"), 40) if isinstance(raw_client, dict) else "",
+    }
+    target = next((entry for entry in read_workspaces(home) if entry["id"] == ws_id), None)
+    if target is None:
+        raise HelperError("unknown-workspace", "no shared workspace with id " + ws_id)
+    sweep_mirror_trash(home)
+    directory = link_dir(home, link_id)
+    ensure_dir0700(os.path.join(directory, "sessions"))
+    with LinkLock(directory):
+        existing = read_json_object(os.path.join(directory, "link.json"))
+        if existing is not None:
+            if existing.get("ownerId") != owner or existing.get("cloudWorkspaceId") != ws_id:
+                raise HelperError("conflict", "link id already used for another owner or workspace")
+            return {"link": existing, "created": False, "workspaceName": target["name"]}
+        now = now_ms()
+        link = {
+            "linkId": link_id, "cloudWorkspaceId": ws_id, "ownerId": owner, "client": client,
+            "createdAt": now, "aliveAt": now, "running": [],
+        }
+        write_private_json(os.path.join(directory, "link.json"), link)
+    return {"link": link, "created": True, "workspaceName": target["name"]}
+
+
+def cmd_mirror_state(args):
+    # 关联与它下面每条副本的 meta（不读日志）；targetMissing = 目标共享工作区已不在名单里
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    sweep_mirror_trash(home)
+    directory = link_dir(home, link_id)
+    link = read_json_object(os.path.join(directory, "link.json"))
+    if link is None:
+        raise HelperError("not-found", "no such link")
+    sessions = []
+    try:
+        names = sorted(os.listdir(os.path.join(directory, "sessions")))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".meta.json"):
+            continue
+        sid = name[: -len(".meta.json")]
+        if LOWER_UUID_RE.match(sid) is None:
+            continue
+        meta = read_session_meta(directory, sid)
+        if meta is not None:
+            sessions.append(meta)
+    return {
+        "link": link,
+        "targetMissing": link.get("cloudWorkspaceId") not in cloud_workspace_ids(home),
+        "sessions": sessions,
+        "now": now_ms(),
+    }
+
+
+def cmd_mirror_push(args, data):
+    # 一批推送：先整批校验（形状、总长、逐段 sha256），有一处不对整批拒、什么都不写；再持 link.lock 逐条落盘，
+    # 最后盖 link.json 的 aliveAt 与 running。items 为空 = 心跳
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    owner = require_identity(home, args)["id"]
+    raw_items = args.get("items")
+    if not isinstance(raw_items, list) or len(raw_items) > MIRROR_MAX_ITEMS:
+        raise HelperError("invalid", "items must be a list of at most " + str(MIRROR_MAX_ITEMS))
+    items = [parse_mirror_item(raw) for raw in raw_items]
+    if sum(item["length"] for item in items) != len(data):
+        raise HelperError("bad-digest", "stdin length does not match the items")
+    slices = []
+    offset = 0
+    for item in items:
+        chunk = data[offset:offset + item["length"]]
+        offset += item["length"]
+        if hashlib.sha256(chunk).hexdigest() != item["sha256"]:
+            raise HelperError("bad-digest", "sha256 mismatch for " + item["sessionId"])
+        slices.append(chunk)
+    raw_running = args.get("running")
+    running = [sid for sid in (raw_running if isinstance(raw_running, list) else []) if isinstance(sid, str) and LOWER_UUID_RE.match(sid) is not None]
+    sweep_mirror_trash(home)
+    directory, link = owned_link(home, link_id, owner)
+    if link.get("cloudWorkspaceId") not in cloud_workspace_ids(home):
+        raise HelperError("target-missing", "the shared workspace this link points at is no longer registered")
+    results = []
+    with LinkLock(directory):
+        # 锁里再确认关联还在：拿锁之前它可能刚被 mirror-unlink 改名进 .trash
+        link = read_json_object(os.path.join(directory, "link.json"))
+        if link is None:
+            raise HelperError("not-found", "no such link")
+        now = now_ms()
+        for item, chunk in zip(items, slices):
+            results.append(mirror_apply(directory, item, chunk, now))
+        link["aliveAt"] = now
+        link["running"] = running[:MIRROR_MAX_RUNNING]
+        write_private_json(os.path.join(directory, "link.json"), link)
+    return {"results": results, "now": now}
+
+
+def cmd_mirror_remove(args):
+    # 删几条副本：先删 meta（对读者立刻消失）再删日志与暂存；不在算成功
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    owner = require_person_id(args)
+    sids = args.get("sessionIds")
+    if not isinstance(sids, list) or len(sids) > MIRROR_MAX_ITEMS or any(not isinstance(s, str) or LOWER_UUID_RE.match(s) is None for s in sids):
+        raise HelperError("invalid", "sessionIds must be a list of lowercase UUIDs")
+    sweep_mirror_trash(home)
+    try:
+        directory, _link = owned_link(home, link_id, owner)
+    except HelperError as error:
+        if error.code == "not-found":
+            return {"removed": [], "linkMissing": True}
+        raise
+    with LinkLock(directory):
+        for sid in sids:
+            try:
+                os.unlink(session_path(directory, sid, ".meta.json"))
+            except OSError:
+                pass
+            remove_session_files(directory, sid)
+    return {"removed": sids, "linkMissing": False}
+
+
+def cmd_mirror_unlink(args):
+    # 删整个关联（停止共享）：持 link.lock 把目录整个改名进 .trash（读者立刻看不到），再递归删。不在算成功
+    home = os.path.expanduser("~")
+    link_id = require_link_id(args)
+    owner = require_person_id(args)
+    sweep_mirror_trash(home)
+    directory = link_dir(home, link_id)
+    if not os.path.isdir(directory):
+        return {"deleted": True, "existed": False}
+    link = read_json_object(os.path.join(directory, "link.json"))
+    if link is not None and link.get("ownerId") != owner:
+        raise HelperError("refused", "this link belongs to someone else")
+    trash = os.path.join(mirrors_root(home), ".trash")
+    ensure_dir0700(trash)
+    doomed = os.path.join(trash, link_id + "-" + uuid.uuid4().hex[:8])
+    with LinkLock(directory):
+        os.replace(directory, doomed)
+    shutil.rmtree(doomed, ignore_errors=True)
+    return {"deleted": True, "existed": True}
+
+
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
 
 
@@ -1573,7 +2029,17 @@ def main():
         "stop": cmd_stop,
         "tail": cmd_tail,
         "transcript": cmd_transcript,
+        "mirror-link": cmd_mirror_link,
+        "mirror-state": cmd_mirror_state,
+        "mirror-remove": cmd_mirror_remove,
+        "mirror-unlink": cmd_mirror_unlink,
     }
+    if cmd == "mirror-push":
+        # 数据体走 stdin（argv 有单参数长度上限）；超上限整批拒
+        data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
+        if len(data) > MIRROR_MAX_STDIN:
+            emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
+        commands["mirror-push"] = lambda push_args: cmd_mirror_push(push_args, data)
     handler = commands.get(cmd)
     if handler is None:
         emit_fail("unknown-command", "unknown cmd: " + clean_str(cmd, 40))

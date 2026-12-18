@@ -4,7 +4,13 @@
 import { ipcRenderer } from "electron";
 import {
   remoteSetupChannels,
+  remoteSetupPushChannels,
   type CloudAddWorkspaceArgs,
+  type CloudLinkArgs,
+  type CloudLinkResult,
+  type CloudLinkView,
+  type CloudUnlinkArgs,
+  type CloudUnlinkResult,
   type CloudAdoptArgs,
   type CloudComputerDraft,
   type CloudComputerUpdate,
@@ -34,4 +40,16 @@ export const remoteSetupApi = {
   addWorkspace: (args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> => ipcRenderer.invoke(remoteSetupChannels.addWorkspace, args),
   removeWorkspace: (args: CloudRemoveWorkspaceArgs): Promise<CloudWorkspaceResult> =>
     ipcRenderer.invoke(remoteSetupChannels.removeWorkspace, args),
+  /** 把本地工作区共享到云电脑上的一个共享工作区（之后自动上传、追平） */
+  linkWorkspace: (args: CloudLinkArgs): Promise<CloudLinkResult> => ipcRenderer.invoke(remoteSetupChannels.linkWorkspace, args),
+  /** 停止共享并删除云电脑上的副本（连不上时记着，连上再删） */
+  unlinkWorkspace: (args: CloudUnlinkArgs): Promise<CloudUnlinkResult> => ipcRenderer.invoke(remoteSetupChannels.unlinkWorkspace, args),
+  links: (): Promise<CloudLinkView[]> => ipcRenderer.invoke(remoteSetupChannels.links),
+  syncNow: (args: CloudUnlinkArgs): Promise<void> => ipcRenderer.invoke(remoteSetupChannels.syncNow, args),
+  /** 共享状态变了（整份）；回退订函数 */
+  onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
+    const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);
+    ipcRenderer.on(remoteSetupPushChannels.links, handler);
+    return () => ipcRenderer.removeListener(remoteSetupPushChannels.links, handler);
+  },
 };

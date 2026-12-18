@@ -1,0 +1,886 @@
+/**
+ * 共享上传（主人侧）的端到端测试：真 SessionStore（临时目录）+ 真助手（test-rig 的本地 shell 扮演 ssh，
+ * HOME 指临时目录）。断言都落在云电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。
+ */
+import { describe, test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { CloudLinkView } from "../../shared/remote-setup.ts";
+import type { SessionMeta } from "../../shared/session.ts";
+import { SessionStore } from "../session/store.ts";
+import { loadRemoteConfig } from "./config.ts";
+import { MirrorService } from "./mirror.ts";
+import { mirrorLine } from "./mirror-transform.ts";
+import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
+import { makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+
+/** 构造参数里的两样（mirror.ts 不为测试导出类型） */
+type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
+type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
+type MirrorTimers = NonNullable<MirrorDeps["timers"]>;
+
+const ME = "aa".repeat(16);
+const CLOUD_WS = "ws-0123456789ab";
+const HOST = "cloud-1";
+const WS_SHARED = "0a0a0a0a-0000-4000-8000-000000000001";
+const WS_PRIVATE = "0b0b0b0b-0000-4000-8000-000000000002";
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const S3 = "33333333-3333-4333-8333-333333333333";
+const S4 = "44444444-4444-4444-8444-444444444444";
+const SECRET = "这句只在私有工作区里-7f1e";
+
+const FAST: MirrorTuning = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 600_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
+
+function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: "",
+    titleSource: "derived",
+    stats: null,
+    cwd: "/repo/game",
+    providerId: "zai",
+    modelId: "glm-5.3",
+    thinkingLevel: "medium",
+    createdAt: 1000,
+    updatedAt: 1000,
+    workspaceId,
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    ...patch,
+  };
+}
+
+let counter = 0;
+function userItem(text: string): TranscriptItem {
+  counter += 1;
+  return { id: `u${String(counter)}`, role: "user", content: [{ type: "text", text }], timestamp: 2000 + counter };
+}
+
+function imageItem(): TranscriptItem {
+  counter += 1;
+  return {
+    id: `u${String(counter)}`,
+    role: "user",
+    content: [{ type: "text", text: "看图" }, { type: "image", data: "UElYRUxTLXNlY3JldA==", mimeType: "image/png" }],
+    timestamp: 2000 + counter,
+  };
+}
+
+/** 解出 helper-client 发出的命令名（`python3 "<path>" '<b64>'`）；探测助手是 probe，上传助手是 upload */
+function commandOf(request: SshExecRequest): string {
+  if (request.command.startsWith("test -f")) return "probe";
+  if (request.command.startsWith("mkdir -p")) return "upload";
+  return payloadOf(request)?.cmd ?? "other";
+}
+
+function payloadOf(request: SshExecRequest): { cmd: string; args: { items?: { sessionId: string }[] } } | null {
+  const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1];
+  if (encoded === undefined) return null;
+  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: { items?: { sessionId: string }[] } };
+}
+
+/** 一次 mirror-push 带了哪些会话（心跳是空的） */
+function pushedIds(request: SshExecRequest): string[] {
+  return (payloadOf(request)?.args.items ?? []).map((item) => item.sessionId);
+}
+
+const OFFLINE: SshExecResult = { code: 255, stdout: "", stderr: "ssh: connect to host example.com port 22: Connection refused", timedOut: false, spawnError: null };
+
+interface Harness {
+  rig: TestRig;
+  store: SessionStore;
+  mirror: MirrorService;
+  configPath: string;
+  sessionsDir: string;
+  /** 发到「云电脑」的每个命令名 */
+  sent: string[];
+  views: CloudLinkView[];
+  /** 连不上：每次调用都回 ssh 255 */
+  offline: boolean;
+  /**
+   * 只对 mirror-push：真执行了（云电脑上落了盘），但回执丢了。故障在**发出**时定（布置之前已经在飞的推送不受影响），
+   * 布置故障前先 settled()：「云端已有」不等于「客户端拿到回执了」
+   */
+  dropPushReply: number;
+  /** 只对 mirror-push：真执行完之后再晚这么久才回（提交了、回执在路上）；同样在发出时定 */
+  pushReplyDelayMs: number;
+  /** 此刻在飞的助手调用数 */
+  inFlight: number;
+  /** 按命令名：真执行完之后再晚这么久才回（慢的网络往返；在发出时定） */
+  replyDelayMs: Partial<Record<string, number>>;
+  /** 只对 mirror-push：带了 when 认的会话就不执行，回助手的确定性报错 code（整批拒，与真助手的校验失败同形） */
+  pushFailure: { code: string; when: (ids: string[]) => boolean } | null;
+  /** 每次 mirror-push 带的会话 id */
+  pushes: string[][];
+  /** 停掉现在的服务、建一个新的再 start（sessions 可换成别的数据源，比如索引还没建好的） */
+  restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"]) => Promise<void>;
+}
+
+let h: Harness;
+
+async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
+  const rig = await makeTestRig();
+  const shared = join(rig.home, ".orbita-shared");
+  await mkdir(shared, { recursive: true });
+  await writeFile(join(shared, "people.json"), JSON.stringify({ people: [{ id: ME, name: "Alex Lin", createdAt: 1, updatedAt: 1 }] }));
+  await writeFile(join(shared, "workspaces.json"), JSON.stringify({ workspaces: [{ id: CLOUD_WS, dir: "/srv/game", name: "game", createdBy: { id: ME }, createdAt: 1 }] }));
+  const configPath = join(rig.root, "config", "remote.json");
+  await mkdir(join(rig.root, "config"), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
+  const sessionsDir = join(rig.root, "local", "sessions");
+  const harness = {
+    rig,
+    configPath,
+    sessionsDir,
+    sent: [],
+    views: [],
+    offline: false,
+    dropPushReply: 0,
+    pushReplyDelayMs: 0,
+    inFlight: 0,
+    replyDelayMs: {},
+    pushFailure: null,
+    pushes: [],
+  } as unknown as Harness;
+  const exec: SshExecutor = async (request) => {
+    harness.sent.push(commandOf(request));
+    if (harness.offline) return OFFLINE;
+    if (commandOf(request) === "mirror-push") {
+      const ids = pushedIds(request);
+      harness.pushes.push(ids);
+      const failure = harness.pushFailure;
+      if (failure !== null && failure.when(ids)) {
+        const stdout = `${JSON.stringify({ ok: false, error: { code: failure.code, message: "rejected by the test" } })}\n`;
+        return { code: 1, stdout, stderr: "", timedOut: false, spawnError: null };
+      }
+    }
+    // 故障按发出时的布置定：之后再改布置，不影响已经在飞的这一次
+    const isPush = commandOf(request) === "mirror-push";
+    const delayMs = (isPush ? harness.pushReplyDelayMs : 0) + (harness.replyDelayMs[commandOf(request)] ?? 0);
+    const drop = isPush && harness.dropPushReply > 0;
+    if (drop) harness.dropPushReply -= 1;
+    harness.inFlight += 1;
+    try {
+      const result = await rig.exec(request);
+      if (delayMs > 0) await sleep(delayMs);
+      return drop ? { ...result, code: null, stdout: "", timedOut: true } : result;
+    } finally {
+      harness.inFlight -= 1;
+    }
+  };
+  let current: MirrorService | null = null;
+  harness.store = new SessionStore(sessionsDir, undefined, undefined, {
+    onRecordAppended: (id) => current?.onRecordAppended(id),
+    onLogReplaced: (id) => current?.onLogReplaced(id),
+    onLogSeeded: (id) => current?.onLogSeeded(id),
+    onRemoved: (id) => current?.onRemoved(id),
+    onMetaWritten: (id) => current?.onMetaWritten(id),
+  });
+  const build = (t: MirrorTuning, sessions: MirrorDeps["sessions"] = harness.store): MirrorService =>
+    new MirrorService({
+      configPath,
+      sessions,
+      hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
+      clientVersion: "0.0.0-test",
+      exec,
+      onChange: (views) => (harness.views = views),
+      tuning: t,
+    });
+  harness.mirror = build(tuning);
+  current = harness.mirror;
+  harness.restart = async (t = tuning, sessions) => {
+    await harness.mirror.stop();
+    harness.mirror = build(t, sessions);
+    current = harness.mirror;
+    await harness.mirror.start();
+  };
+  return harness;
+}
+
+beforeEach(async () => {
+  h = await makeHarness();
+});
+
+afterEach(async () => {
+  try {
+    // 断言失败时没走到 assertAlwaysPresent 的探针：在这里停掉（不然它一直读，测试进程退不出）
+    for (const probe of probes.splice(0)) await probe.stop();
+    await h.mirror.stop();
+  } finally {
+    await h.rig.cleanup();
+  }
+});
+
+async function linkShared(): Promise<string> {
+  const result = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+  assert.deepEqual(result, { ok: true });
+  const config = await loadRemoteConfig(h.configPath);
+  const link = config?.links[0];
+  assert.ok(link !== undefined);
+  return link.linkId;
+}
+
+/** 本地日志逐行过 mirrorLine 的拼接：云端副本应当恰好等于它 */
+async function expected(id: string): Promise<string> {
+  const raw = await readFile(join(h.sessionsDir, `${id}.jsonl`), "utf8");
+  const complete = raw.slice(0, raw.lastIndexOf("\n") + 1);
+  return complete
+    .split("\n")
+    .slice(0, -1)
+    .map((line) => mirrorLine(line) ?? "")
+    .join("");
+}
+
+/** 读者的读法（cloud-mirror.ts 的读者规矩：日志不见了重读 meta）；没有副本回 null */
+async function cloud(linkId: string, id: string): Promise<{ text: string; generation: number } | null> {
+  return readMirrorCopy(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions"), id);
+}
+
+/**
+ * 客户端闲下来了：云端与本地一致、状态 synced、没有在飞的助手调用。布置故障（断网、丢回执）、重启、
+ * 直接改云端文件之前先等它——只等 inSync 的话，云端提交了而回执还在路上，故障会落到上一次推送头上
+ */
+async function settled(linkId: string, id: string): Promise<void> {
+  await waitFor(async () => h.inFlight === 0 && h.views[0]?.state === "synced" && (await inSync(linkId, id)), 5000, "client idle and in sync");
+}
+
+/**
+ * 一直盯着几条副本（每 3 毫秒按读者的规矩读一次）：场景跑完 stop() 回「读者读不到」的次数。
+ * 只看结局会漏掉中途被删、又被传回来的副本——读者正好在那一刻打开就什么都看不到
+ */
+const probes: { stop: () => Promise<unknown> }[] = [];
+
+function watchPresence(linkId: string, ids: readonly string[]): { stop: () => Promise<{ reads: number; absent: string[] }> } {
+  const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+  const absent: string[] = [];
+  let reads = 0;
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      for (const id of ids) {
+        reads += 1;
+        const copy = await readMirrorCopy(dir, id).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+        if (copy === null || typeof copy === "string") absent.push(`${id.slice(0, 8)}: ${copy ?? "absent"}`);
+      }
+      await sleep(3);
+    }
+  })();
+  const probe = {
+    stop: async () => {
+      running = false;
+      await loop;
+      return { reads, absent };
+    },
+  };
+  probes.push(probe);
+  return probe;
+}
+
+/** 盯着的副本从头到尾没有一刻读不到 */
+async function assertAlwaysPresent(probe: ReturnType<typeof watchPresence>): Promise<void> {
+  const { reads, absent } = await probe.stop();
+  assert.ok(reads > 0, "probe never ran");
+  assert.deepEqual(absent.slice(0, 5), [], `copy absent ${String(absent.length)} times in ${String(reads)} reads`);
+}
+
+async function cloudIds(linkId: string): Promise<string[]> {
+  const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+  const names = await readdir(dir).catch(() => [] as string[]);
+  return names.filter((name) => name.endsWith(".meta.json")).map((name) => name.slice(0, -".meta.json".length)).sort();
+}
+
+async function inSync(linkId: string, id: string): Promise<boolean> {
+  const copy = await cloud(linkId, id);
+  return copy !== null && copy.text === (await expected(id));
+}
+
+/** 云电脑整棵 HOME 里所有文件的内容拼起来（查有没有漏出去的东西） */
+async function everythingOnCloud(): Promise<string> {
+  const out: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      out.push(path);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) out.push(await readFile(path, "utf8"));
+    }
+  };
+  await walk(h.rig.home);
+  return out.join("\n");
+}
+
+describe("共享上传：什么时候传、传什么", () => {
+  test("没共享的工作区：它的会话怎么动都不产生任何助手调用，云电脑上没有它的 id、内容或字节", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("公开的一句"));
+    const linkId = await linkShared();
+    await waitFor(() => inSync(linkId, S1), 5000, "shared session uploaded");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    const before = h.sent.length;
+    await h.store.ensureSession(meta(S2, WS_PRIVATE));
+    await h.store.record(S2, userItem(SECRET));
+    await h.store.record(S2, imageItem());
+    await h.store.rename(S2, "私有标题");
+    await h.store.setArchived(S2, true);
+    await h.store.setArchived(S2, false);
+    await sleep(400);
+    assert.deepEqual(h.sent.slice(before), [], "私有工作区的活动不该引起任何调用");
+    const all = await everythingOnCloud();
+    assert.ok(!all.includes(S2));
+    assert.ok(!all.includes(SECRET));
+    assert.ok(!all.includes("私有标题"));
+  });
+
+  test("共享：已有的根会话（不含子会话、归档的、没转正的自动化会话）全部传上去，之后新建的、新写的几秒内到", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { title: "根会话" }));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED, { parentId: S1 }));
+    await h.store.record(S2, userItem("子会话"));
+    await h.store.ensureSession(meta(S3, WS_SHARED, { archived: true }));
+    await h.store.record(S3, userItem("归档的"));
+    await h.store.ensureSession(meta(S4, WS_SHARED, { automationId: "auto-1" }));
+    await h.store.record(S4, userItem("自动化的"));
+    const linkId = await linkShared();
+    await waitFor(() => inSync(linkId, S1), 5000, "existing session uploaded");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    assert.deepEqual(await cloudIds(linkId), [S1]);
+    // 新建的会话 + 新记录：默认节奏（尾随 1.5 秒 / 最长 5 秒）下几秒内到
+    await h.restart({ heartbeatMs: 600_000 });
+    const NEW = "55555555-5555-4555-8555-555555555555";
+    await h.store.ensureSession(meta(NEW, WS_SHARED));
+    const started = Date.now();
+    await h.store.record(NEW, userItem("新的"));
+    await h.store.record(S1, userItem("二"));
+    await waitFor(async () => (await inSync(linkId, NEW)) && (await inSync(linkId, S1)), 8000, "new records reach the cloud");
+    assert.ok(Date.now() - started < 5000, `took ${String(Date.now() - started)}ms`);
+  });
+
+  test("只传改写过的记录：图片数据不出本机、意图召回卡整行不传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, imageItem());
+    await h.store.record(S1, { id: "r1", role: "intent-recall", timestamp: 9, hits: [{ title: "别的会话的标题" }] } as never);
+    await h.store.record(S1, userItem("之后"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const copy = await cloud(linkId, S1);
+    assert.ok(copy !== null);
+    assert.ok(!copy.text.includes("UElYRUxTLXNlY3JldA=="));
+    assert.ok(copy.text.includes('"omitted":"not-synced"'));
+    assert.ok(!copy.text.includes("intent-recall"));
+    assert.equal(copy.text.split("\n").length - 1, 2);
+  });
+});
+
+describe("共享上传：副本恰好等于本地（断网、回执丢失、崩溃、重启、整份替换）", () => {
+  test("断网期间照常写；连回来补上的恰好是缺口，不重不漏不乱序；状态 failing → synced", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("在线 1"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    h.offline = true;
+    for (let i = 0; i < 5; i += 1) await h.store.record(S1, userItem(`离线 ${String(i)}`));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    assert.equal(h.views[0]?.failure?.reason, "offline");
+    h.offline = false;
+    await waitFor(() => inSync(linkId, S1), 5000, "caught up after reconnect");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced again");
+    assert.equal((await cloud(linkId, S1))?.text.split("\n").length, 7);
+    await assertAlwaysPresent(probe);
+  });
+
+  test("推送在云电脑上提交了、回执丢了：下一次先对账，按云端 meta 里的游标续，不重复", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    h.dropPushReply = 1;
+    await h.store.record(S1, userItem("二"));
+    await h.store.record(S1, userItem("三"));
+    // 丢回执的那一次推送在发出时就定了；客户端看到失败时它已在云电脑上提交
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "client saw a failure");
+    assert.equal(h.dropPushReply, 0);
+    assert.ok(((await cloud(linkId, S1))?.text.split("\n").length ?? 0) > 2, "云电脑上已经提交了");
+    await waitFor(() => inSync(linkId, S1), 5000, "converged");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    assert.equal((await cloud(linkId, S1))?.text.split("\n").length, 4);
+    await assertAlwaysPresent(probe);
+  });
+
+  test("提交前被杀（日志尾巴写了一半、暂存文件留着）：读者看不到半截；之后的推送先截掉再写，最终一致", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    const copy = await cloud(linkId, S1);
+    assert.ok(copy !== null);
+    const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    const log = join(dir, `${S1}.g${String(copy.generation)}.jsonl`);
+    await writeFile(log, `${copy.text}{"id":"half`, "utf8");
+    await writeFile(join(dir, `${S1}.part`), '{"stale":', "utf8");
+    assert.equal((await cloud(linkId, S1))?.text, copy.text, "读者只读到 meta.bytes");
+    await h.store.record(S1, userItem("二"));
+    await waitFor(() => inSync(linkId, S1), 5000, "converged");
+    assert.equal((await readFile(log, "utf8")).endsWith("half"), false);
+    await assertAlwaysPresent(probe);
+  });
+
+  test("重启：关着的时候写的，下次启动对账补上；启动时什么都没变就只对账不重传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    await h.mirror.stop();
+    await h.store.record(S1, userItem("关着时写的"));
+    const sentBefore = h.sent.length;
+    await h.restart();
+    await waitFor(() => inSync(linkId, S1), 5000, "caught up after restart");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    const generation = (await cloud(linkId, S1))?.generation;
+    // 再重启一次：本地没变 → 一次 mirror-state，没有带数据的推送，代号不变
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced after second restart");
+    assert.equal((await cloud(linkId, S1))?.generation, generation);
+    assert.ok(h.sent.slice(sentBefore).includes("mirror-state"));
+    await assertAlwaysPresent(probe);
+  });
+
+  test("整份替换（再次导入 commitImportUpdate）：换成新的一代，内容等于新日志", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("旧的一"));
+    await h.store.record(S1, userItem("旧的二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    const before = await cloud(linkId, S1);
+    await h.store.commitImportUpdate(S1, [userItem("新的一"), userItem("新的二"), userItem("新的三")], { recentQueries: [], stats: null, updatedAt: 9000 });
+    await waitFor(async () => (await cloud(linkId, S1))?.generation !== before?.generation && (await inSync(linkId, S1)), 5000, "new generation");
+    assert.equal((await cloud(linkId, S1))?.generation, (before?.generation ?? 0) + 1);
+    const files = await readdir(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions"));
+    assert.deepEqual(files.filter((name) => name.startsWith(S1)).length, 2, "只剩新的一代与 meta");
+    await assertAlwaysPresent(probe);
+  });
+
+  test("就算没有替换钩子：本地变短 / 同样长度但头尾变了，靠锚点也会换代", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("aaaa"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]); // 这条会话一直共享着：副本不该有一刻读不到
+    const path = join(h.sessionsDir, `${S1}.jsonl`);
+    const original = await readFile(path, "utf8");
+    await writeFile(path, original.replace("aaaa", "bbbb"), "utf8"); // 外部改写，同样长度
+    await h.store.record(S1, userItem("cc"));
+    await waitFor(() => inSync(linkId, S1), 5000, "regenerated via anchor");
+    await assertAlwaysPresent(probe);
+  });
+});
+
+describe("共享上传：删副本", () => {
+  test("归档 / 迁出 / 删除：云端副本当场删；取消归档再传回来", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("二"));
+    await h.store.ensureSession(meta(S3, WS_SHARED));
+    await h.store.record(S3, userItem("三"));
+    const linkId = await linkShared();
+    await waitFor(async () => (await cloudIds(linkId)).length === 3, 5000, "all three uploaded");
+    await h.store.setArchived(S1, true);
+    await h.store.relocate(S2, WS_PRIVATE, "/repo/private");
+    await h.store.remove(S3);
+    await waitFor(async () => (await cloudIds(linkId)).length === 0, 2000, "all three removed promptly");
+    await h.store.setArchived(S1, false);
+    await waitFor(() => inSync(linkId, S1), 5000, "unarchived uploads again");
+  });
+
+  test("回执还在路上时被归档：这一轮刚提交的副本也当场删（不等下一次对账）", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    h.pushReplyDelayMs = 600;
+    const linkId = await linkShared();
+    await waitFor(async () => (await cloudIds(linkId)).includes(S1), 5000, "committed on the cloud, reply still in flight");
+    await h.store.setArchived(S1, true);
+    h.pushReplyDelayMs = 0;
+    await waitFor(async () => (await cloudIds(linkId)).length === 0, 3000, "removed right after the in-flight push");
+  });
+
+  test("停止共享：整个关联对读者立刻消失；本机的关联记录删掉；之后的记录不再上传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const result = await h.mirror.unlink({ localWorkspaceId: WS_SHARED });
+    assert.deepEqual(result, { ok: true, deleted: true });
+    assert.deepEqual(await readdir(join(h.rig.home, ".orbita-shared", "mirrors")), [".trash"]);
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
+    const before = h.sent.length;
+    await h.store.record(S1, userItem("之后"));
+    await sleep(300);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.deepEqual(h.views, []);
+  });
+
+  test("停止共享时连不上：立刻停止上传、记着 pendingUnlink（重启也记得），连上之后删掉", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    h.offline = true;
+    const result = await h.mirror.unlink({ localWorkspaceId: WS_SHARED });
+    assert.deepEqual(result, { ok: true, deleted: false });
+    assert.equal(h.views[0]?.state, "pending-unlink");
+    assert.equal((await loadRemoteConfig(h.configPath))?.links[0]?.pendingUnlink, true);
+    await h.store.record(S1, userItem("停止之后写的"));
+    await h.restart();
+    await sleep(200);
+    assert.ok(!h.sent.includes("mirror-push") || h.sent.lastIndexOf("mirror-push") < h.sent.indexOf("mirror-unlink"), "停止共享之后没有推送");
+    assert.ok(!(await cloud(linkId, S1))?.text.includes("停止之后写的"));
+    h.offline = false;
+    await waitFor(async () => (await readdir(join(h.rig.home, ".orbita-shared", "mirrors"))).every((name) => name === ".trash"), 5000, "deleted once reachable");
+    await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "local link dropped");
+  });
+
+  test("移除云电脑（dropComputer）：只停本机这一侧，云端副本留着", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.dropComputer(HOST);
+    const before = h.sent.length;
+    await h.store.record(S1, userItem("二"));
+    await sleep(300);
+    assert.deepEqual(h.sent.slice(before), []);
+    assert.ok((await cloud(linkId, S1)) !== null);
+  });
+});
+
+describe("共享上传：不挡本机、没共享时零开销", () => {
+  test("没有任何关联：钩子立刻返回——不建定时器、不读会话文件、不调助手", async () => {
+    let timers = 0;
+    let reads = 0;
+    let calls = 0;
+    const countingTimers: MirrorTimers = {
+      set: (run, ms) => {
+        timers += 1;
+        return setTimeout(run, ms);
+      },
+      clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    };
+    const sessions = {
+      list: () => h.store.list(),
+      indexedMeta: (id: string) => h.store.indexedMeta(id),
+      recordPath: (id: string) => {
+        reads += 1;
+        return h.store.recordPath(id);
+      },
+      readMeta: (id: string) => {
+        reads += 1;
+        return h.store.readMeta(id);
+      },
+    };
+    for (const config of [null, { hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com" }] }]) {
+      const path = join(h.rig.root, "config", config === null ? "absent.json" : "remote.json");
+      if (config !== null) await writeFile(path, JSON.stringify(config));
+      const idle = new MirrorService({
+        configPath: path,
+        sessions,
+        hasLocalWorkspace: async () => true,
+        clientVersion: "0",
+        exec: async () => {
+          calls += 1;
+          return OFFLINE;
+        },
+        timers: countingTimers,
+      });
+      await idle.start();
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      for (let i = 0; i < 20; i += 1) {
+        idle.onRecordAppended(S1);
+        idle.onMetaWritten(S1);
+        idle.onLogReplaced(S1);
+        idle.onLogSeeded(S1);
+        idle.onRemoved(S1);
+        idle.onPhase(S1);
+      }
+      await sleep(50);
+      await idle.stop();
+    }
+    assert.deepEqual({ timers, reads, calls }, { timers: 0, reads: 0, calls: 0 });
+  });
+
+  test("云电脑连不上（ssh 卡住）：record() 照常很快返回，钩子不等网络", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await linkShared();
+    const hanging = new MirrorService({
+      configPath: h.configPath,
+      sessions: h.store,
+      hasLocalWorkspace: async () => true,
+      clientVersion: "0",
+      exec: () => new Promise(() => undefined), // 永远不回
+      tuning: FAST,
+    });
+    await h.mirror.stop();
+    try {
+      await hanging.start();
+      const started = Date.now();
+      for (let i = 0; i < 20; i += 1) {
+        await h.store.record(S1, userItem(`卡住时 ${String(i)}`));
+        hanging.onRecordAppended(S1);
+      }
+      assert.ok(Date.now() - started < 1000, `record took ${String(Date.now() - started)}ms`);
+    } finally {
+      await hanging.stop();
+    }
+  });
+
+  test("共享前置条件：没起名 → no-name；起过名但名册里没有（云电脑上被清了）→ no-name；共享工作区不在 → unknown-workspace；重复共享 → already-linked", async () => {
+    await writeFile(h.configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com" }] }));
+    const noName = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
+    await writeFile(h.configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: "cc".repeat(16), name: "Sam Lee" } }] }));
+    const notInRoster = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    assert.equal(notInRoster.ok ? "ok" : notInRoster.failure, "no-name");
+    await writeFile(h.configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
+    const unknown = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: "ws-ffffffffffff" });
+    assert.equal(unknown.ok ? "ok" : unknown.failure, "unknown-workspace");
+    assert.deepEqual((await loadRemoteConfig(h.configPath))?.links, []);
+    await linkShared();
+    const again = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
+    assert.equal(again.ok ? "ok" : again.failure, "already-linked");
+  });
+
+  test("目标共享工作区在云电脑上被删了：状态 target-missing，不上传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await writeFile(join(h.rig.home, ".orbita-shared", "workspaces.json"), JSON.stringify({ workspaces: [] }));
+    await h.store.record(S1, userItem("二"));
+    await waitFor(async () => h.views[0]?.state === "target-missing", 5000, "target-missing");
+    assert.equal(await inSync(linkId, S1), false);
+  });
+});
+
+describe("共享上传：超大的记录与被拒的推送不卡住别的", () => {
+  test("A 里有一条 17 MiB 的记录（超过助手 16 MiB 的 stdin 上限）：换成占位行；A 之后的记录与 B 照常追平，不反复重发", async () => {
+    const A = S1;
+    const B = S2;
+    await h.store.ensureSession(meta(A, WS_SHARED));
+    await h.store.ensureSession(meta(B, WS_SHARED));
+    await h.store.record(A, userItem("之前"));
+    const huge = userItem("巨".repeat(Math.ceil((17 * 1024 * 1024) / 3)));
+    await h.store.record(A, huge);
+    await h.store.record(A, userItem("之后"));
+    await h.store.record(B, userItem("B 的一句"));
+    const linkId = await linkShared();
+    await waitFor(async () => (await inSync(linkId, A)) && (await inSync(linkId, B)), 20_000, "both in sync");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    const copy = await cloud(linkId, A);
+    assert.ok(copy !== null);
+    const lines = copy.text.split("\n").slice(0, -1).map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(lines.length, 3);
+    assert.deepEqual(lines[1], { id: huge.id, role: "user", timestamp: huge.timestamp, omitted: "too-large", omittedBytes: Buffer.byteLength(`${JSON.stringify(huge)}\n`) });
+    assert.equal((lines[2]?.["content"] as { text: string }[])[0]?.text, "之后");
+    assert.ok(copy.text.length < 4096, "云端没有那 17 MiB");
+    const settled = h.pushes.length;
+    await h.store.record(B, userItem("B 又一句"));
+    await waitFor(() => inSync(linkId, B), 5000, "B keeps syncing");
+    assert.ok(h.pushes.length - settled <= 2, `pushes after settling: ${String(h.pushes.length - settled)}`);
+    assert.equal(h.views[0]?.rejectedSessions, 0);
+  });
+
+  test("助手确定性地拒了一条会话的推送（invalid）：逐条单推找出它、隔离，不按退避重发；同一关联的别的会话照传；立即同步再试", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S1, userItem("被拒的那条"));
+    await h.store.record(S2, userItem("别的会话"));
+    h.pushFailure = { code: "invalid", when: (ids) => ids.includes(S1) };
+    const linkId = await linkShared();
+    await waitFor(() => inSync(linkId, S2), 5000, "S2 uploaded");
+    await waitFor(async () => h.views[0]?.state === "synced" && h.views[0].rejectedSessions === 1, 5000, "synced with one rejected");
+    const withS1 = (): number => h.pushes.filter((ids) => ids.includes(S1)).length;
+    assert.equal(withS1(), 2, "一次整批、一次单推");
+    // 两边都在写：S2 照常追平，S1 不再推（退避只有 80 / 160 / 320 毫秒，按退避重发的话这期间会推好几次）
+    for (let i = 0; i < 4; i += 1) {
+      await h.store.record(S1, userItem(`S1 ${String(i)}`));
+      await h.store.record(S2, userItem(`S2 ${String(i)}`));
+      await sleep(150);
+    }
+    await waitFor(() => inSync(linkId, S2), 5000, "S2 keeps syncing");
+    await sleep(600);
+    assert.equal(withS1(), 2);
+    assert.equal(await cloud(linkId, S1), null);
+    assert.equal(h.views[0]?.state, "synced");
+    // 助手好了（换了版本之类）：立即同步解除隔离
+    h.pushFailure = null;
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(() => inSync(linkId, S1), 5000, "S1 uploaded after sync now");
+    assert.equal(h.views[0]?.rejectedSessions, 0);
+  });
+
+  test("关联级的确定性报错（每一推都被拒，心跳也是）：failing，不隔离会话，按 10 分钟的慢重试而不是传输退避", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    h.pushFailure = { code: "internal", when: () => true };
+    await linkShared();
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    const tries = h.pushes.length;
+    await sleep(1000); // 传输退避（80 / 160 / 320 毫秒）的话这期间会重试好几次
+    assert.equal(h.pushes.length, tries);
+    assert.equal(h.views[0]?.rejectedSessions, 0, "整个关联都坏了时不把会话记成被拒");
+    assert.equal(h.views[0]?.failure?.reason, "helper");
+    h.pushFailure = null;
+    await h.store.record(S1, userItem("二"));
+    await sleep(300);
+    assert.equal(h.pushes.length, tries, "慢重试期间新记录也不提前叫醒");
+    await h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced after sync now");
+  });
+});
+
+describe("共享上传：删副本只认正面证据，作废的运行时不再动云端", () => {
+  const S = [S1, S2, S3];
+
+  /** 三条共享着的会话传上去、客户端闲下来，返回 linkId */
+  async function threeShared(): Promise<string> {
+    for (const id of S) {
+      await h.store.ensureSession(meta(id, WS_SHARED));
+      await h.store.record(id, userItem(`会话 ${id.slice(0, 1)}`));
+    }
+    const linkId = await linkShared();
+    for (const id of S) await settled(linkId, id);
+    return linkId;
+  }
+
+  /** stop / dropComputer 之后：不再发起任何调用（已经在飞的那个可以落完）。基线是作废那一刻已发出的调用数 */
+  async function assertNothingAfter(sentAtDispose: number): Promise<void> {
+    await sleep(800);
+    assert.deepEqual(h.sent.slice(sentAtDispose), [], "作废之后又发起了助手调用");
+  }
+
+  test("退出时对账还在路上（mirror-state 慢）：副本一条不少，不发 mirror-remove / mirror-push", async () => {
+    const linkId = await threeShared();
+    await h.mirror.stop();
+    const probe = watchPresence(linkId, S);
+    const before = h.sent.length;
+    h.replyDelayMs = { "mirror-state": 600 };
+    await h.restart();
+    await waitFor(async () => h.inFlight > 0, 2000, "reconcile in flight");
+    await sleep(100);
+    const atStop = h.sent.length; // stop() 会等在飞的那一次落完：基线取在调 stop 之前
+    await h.mirror.stop();
+    await assertNothingAfter(atStop);
+    assert.deepEqual(h.sent.slice(before).filter((cmd) => cmd.startsWith("mirror-")), ["mirror-state"]);
+    assert.deepEqual(await cloudIds(linkId), [...S].sort());
+    await assertAlwaysPresent(probe);
+  });
+
+  test("退出时换代的第一步（stage）还在路上：那一次落完，不再发 commit；旧的一代原样可读", async () => {
+    const linkId = await threeShared();
+    const probe = watchPresence(linkId, S);
+    const before = await cloud(linkId, S1);
+    h.pushReplyDelayMs = 500;
+    await h.store.commitImportUpdate(S1, [userItem("新的一")], { recentQueries: [], stats: null, updatedAt: 9000 });
+    await waitFor(async () => h.inFlight > 0 && h.sent.at(-1) === "mirror-push", 3000, "stage push in flight");
+    const atStop = h.sent.length;
+    await h.mirror.stop();
+    await assertNothingAfter(atStop);
+    assert.deepEqual(await cloudIds(linkId), [...S].sort());
+    assert.deepEqual(await cloud(linkId, S1), before, "没提交的换代不影响读者");
+    await assertAlwaysPresent(probe);
+  });
+
+  test("退出时正在删一条真归档了的：只删它，别的不动、之后什么都不发", async () => {
+    const linkId = await threeShared();
+    const probe = watchPresence(linkId, [S2, S3]);
+    h.replyDelayMs = { "mirror-remove": 500 };
+    await h.store.record(S2, userItem("删完之后本该推的")); // 同一轮里删完还有推送：作废之后不该再发
+    await h.store.setArchived(S1, true);
+    await waitFor(async () => h.inFlight > 0 && h.sent.at(-1) === "mirror-remove", 3000, "remove in flight");
+    const atStop = h.sent.length;
+    await h.mirror.stop();
+    await assertNothingAfter(atStop);
+    assert.deepEqual(await cloudIds(linkId), [S2, S3].sort());
+    await assertAlwaysPresent(probe);
+  });
+
+  test("对账在路上时移除云电脑（dropComputer）：副本保持最后一次同步的样子，之后什么都不发", async () => {
+    const linkId = await threeShared();
+    const probe = watchPresence(linkId, S);
+    // 立即同步 = 先对账；让对账慢，趁它在路上移除云电脑（对账之后本该再推 S1 的新记录）
+    h.replyDelayMs = { "mirror-state": 600 };
+    await h.store.record(S1, userItem("对账之后本该推的"));
+    const running = h.mirror.syncNow({ localWorkspaceId: WS_SHARED });
+    await waitFor(async () => h.inFlight > 0, 2000, "reconcile in flight");
+    const atDrop = h.sent.length;
+    await h.mirror.dropComputer(HOST);
+    await running;
+    await assertNothingAfter(atDrop);
+    assert.deepEqual(await cloudIds(linkId), [...S].sort());
+    await assertAlwaysPresent(probe);
+  });
+
+  test("会话不在内存索引里（索引还没建好）而云端有它：现读盘确认还共享着，不删；meta 读不出来但日志还在也不删", async () => {
+    const linkId = await threeShared();
+    await h.mirror.stop();
+    const probe = watchPresence(linkId, S);
+    // 本地 S3 的 meta 坏了（日志还在）：说不准，不删
+    await writeFile(join(h.sessionsDir, `${S3}.meta.json`), "{not json", "utf8");
+    const before = h.sent.length;
+    await h.restart(FAST, {
+      list: () => h.store.list(),
+      indexedMeta: () => undefined, // 索引一条都没有
+      recordPath: (id) => h.store.recordPath(id),
+      readMeta: (id) => h.store.readMeta(id),
+    });
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    await sleep(300);
+    assert.ok(!h.sent.slice(before).includes("mirror-remove"), "不该删任何副本");
+    assert.deepEqual(await cloudIds(linkId), [...S].sort());
+    await assertAlwaysPresent(probe);
+  });
+
+  test("配置一时读不出来（读盘出错）：当作暂时的失败重试，不收摊、不删；读得出来了接着传", async () => {
+    const linkId = await threeShared();
+    const probe = watchPresence(linkId, S);
+    const saved = await readFile(h.configPath, "utf8");
+    await rm(h.configPath);
+    await mkdir(h.configPath); // readFile 报 EISDIR：不是「文件不在」，是读不出来
+    await h.store.record(S1, userItem("配置读不出来时写的"));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing while config unreadable");
+    await rm(h.configPath, { recursive: true });
+    await writeFile(h.configPath, saved, "utf8");
+    await waitFor(() => inSync(linkId, S1), 5000, "caught up once config is readable");
+    assert.deepEqual(await cloudIds(linkId), [...S].sort());
+    await assertAlwaysPresent(probe);
+  });
+
+  test("正面证据照删：关着的时候删掉的会话（meta 与日志都不在了），下次启动对账时删掉它的副本", async () => {
+    const linkId = await threeShared();
+    await h.mirror.stop();
+    await h.store.remove(S1);
+    await h.restart();
+    await waitFor(async () => (await cloudIds(linkId)).length === 2, 5000, "removed after restart");
+    assert.deepEqual(await cloudIds(linkId), [S2, S3].sort());
+  });
+
+  test("停止共享时有一次在路上：照样删整个关联", async () => {
+    const linkId = await threeShared();
+    h.replyDelayMs = { "mirror-push": 400 };
+    await h.store.record(S1, userItem("停止前写的"));
+    await waitFor(async () => h.inFlight > 0, 3000, "push in flight");
+    h.replyDelayMs = {};
+    assert.deepEqual(await h.mirror.unlink({ localWorkspaceId: WS_SHARED }), { ok: true, deleted: true });
+    assert.deepEqual(await readdir(join(h.rig.home, ".orbita-shared", "mirrors")), [".trash"]);
+    assert.ok(!(await everythingOnCloud()).includes(linkId));
+  });
+});

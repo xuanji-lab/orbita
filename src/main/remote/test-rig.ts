@@ -4,11 +4,13 @@
  * 上传助手、$HOME 展开、quoting、脱离进程存活，走的全是生产同一条路（只是没有网络）。
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnLineStream, type SshExecRequest, type SshExecResult, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
+import { parseMirrorSessionMeta } from "../../shared/cloud-mirror.ts";
+import { isNotFound } from "../fs-errors.ts";
 
 export interface TestRig {
   home: string;
@@ -68,7 +70,8 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
     exec,
     stream,
     calls: () => calls,
-    cleanup: () => rm(root, { recursive: true, force: true }),
+    // 收尾可能撞上还在写的子进程（刚超时被杀的助手）：rm 遇 ENOTEMPTY / EBUSY 重试几次
+    cleanup: () => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
   };
 }
 
@@ -168,4 +171,50 @@ export function testPersonId(seed: string): string {
 export async function nameOnRig(rig: TestRig, identityId: string, name: string): Promise<void> {
   const helperPath = await ensureHelper(rig.exec, "local");
   await callHelper(rig.exec, "local", helperPath, { cmd: "name-set", args: { identityId, name } });
+}
+
+/**
+ * 云端副本的读者（shared/cloud-mirror.ts 文件头「读一条副本的完整步骤」的可执行版本）：
+ * meta → 打开那一代的日志（ENOENT 回去重读 meta，至多 5 次）→ 从句柄读恰好 meta.bytes 字节。
+ * null = 副本不在。between 在「读完 meta」与「打开日志之后、读之前」各调一次，测试拿它把写方插进这两个缝里
+ */
+export async function readMirrorCopy(
+  sessionsDir: string,
+  id: string,
+  between?: (point: "meta-read" | "log-open") => Promise<void>,
+): Promise<{ text: string; generation: number } | null> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    let raw: string;
+    try {
+      raw = await readFile(join(sessionsDir, `${id}.meta.json`), "utf8");
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+    const meta = parseMirrorSessionMeta(JSON.parse(raw));
+    if (meta === null) throw new Error(`malformed meta for ${id}`);
+    await between?.("meta-read");
+    let handle: FileHandle;
+    try {
+      handle = await open(join(sessionsDir, `${id}.g${String(meta.generation)}.jsonl`), "r");
+    } catch (error) {
+      if (isNotFound(error)) continue;
+      throw error;
+    }
+    try {
+      await between?.("log-open");
+      const buffer = Buffer.alloc(meta.bytes);
+      let filled = 0;
+      while (filled < meta.bytes) {
+        const { bytesRead } = await handle.read(buffer, filled, meta.bytes - filled, filled);
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+      }
+      if (filled < meta.bytes) continue;
+      return { text: buffer.toString("utf8"), generation: meta.generation };
+    } finally {
+      await handle.close();
+    }
+  }
+  throw new Error(`mirror copy of ${id} kept changing under the reader`);
 }
