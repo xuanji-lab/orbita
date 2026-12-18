@@ -163,3 +163,8 @@ token 规范与实现不一致时以设计系统为准。
 | 旧实现（冻结，只作参考） | `git show wip/home-view-zcode:<path>`、`origin/refactor/agent-phase-machine` |
 | 旧决策记录 / progress 笔记（未随分支带入） | `git show wip/home-view-zcode:docs/architecture/orbita_v4.5.1/progress/` |
 | pi 上游源码（不入仓） | `~/Documents/repo/pi` |
+
+## 修 bug 的同类审计与临时状态生命周期
+
+- **修 bug 必须写清失效模式，并审计同模式的平行路径**，不只修当前复现例；能增加全仓 / 全消费者防线时，不只测当前样例。
+- **临时 UI 状态必须有明确生命周期**：计时器 / 异步回调要有所有者、取消 / 退出 / 卸载路径与旧代回调失效保护；设置回执不得重置正在运行的生命周期。
