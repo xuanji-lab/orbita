@@ -608,6 +608,14 @@ describe("我在每台云电脑上的名字（起名 / 改名 / 认领）", () =
       const clash = await rig.setup.setName({ computerId: id, name: "sam lee" });
       assert.ok(!clash.ok && clash.failure === "taken");
       assert.equal((await rig.setup.get()).computers[0]?.me?.name, "Alexander");
+      // 空白全不算：「samlee」「Sam　Lee」也撞；改成自己名字的空格变体可以，本机记下本人写的样子
+      for (const variant of ["samlee", "Sam\u3000Lee"]) {
+        const spaced = await rig.setup.setName({ computerId: id, name: variant });
+        assert.ok(!spaced.ok && spaced.failure === "taken", variant);
+      }
+      const ownVariant = await rig.setup.setName({ computerId: id, name: "Alex ander" });
+      assert.ok(ownVariant.ok, JSON.stringify(ownVariant));
+      assert.equal(ownVariant.settings.computers[0]?.me?.name, "Alex ander");
     } finally {
       await rig.rig.cleanup();
     }

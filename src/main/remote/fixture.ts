@@ -58,6 +58,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
+import { personNameKey } from "../../shared/remote-setup.ts";
 import {
   noteActionAllowed,
   type RemoteNote,
@@ -347,20 +348,9 @@ function meOn(host: string): string | null {
   return identity.local !== null && identity.people.has(identity.local.id) ? identity.local.id : null;
 }
 
-/** 名字的比较口径（同助手的 name_key：NFKC、折叠空白、不分大小写） */
-/** 比较口径同助手的 name_key：NFKC、去掉格式字符（零宽字符等）、折叠空白、不分大小写 */
-function nameKey(name: string): string {
-  return name
-    .normalize("NFKC")
-    .replace(/\p{Cf}/gu, "")
-    .split(/\s+/)
-    .filter((part) => part !== "")
-    .join(" ")
-    .toLowerCase();
-}
 
 function peopleOf(host: string): CloudPerson[] {
-  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => nameKey(a.name).localeCompare(nameKey(b.name)));
+  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => personNameKey(a.name).localeCompare(personNameKey(b.name)));
 }
 
 /** 按场景造一份快照；now 由调用方给（测试可控） */
@@ -1486,7 +1476,7 @@ export class RemoteSetupFixture {
     const name = args.name.trim();
     const id = identity.local?.id ?? randomBytes(16).toString("hex");
     for (const [otherId, otherName] of identity.people) {
-      if (otherId !== id && nameKey(otherName) === nameKey(name)) {
+      if (otherId !== id && personNameKey(otherName) === personNameKey(name)) {
         return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${otherName}` };
       }
     }

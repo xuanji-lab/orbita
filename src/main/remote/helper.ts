@@ -160,11 +160,13 @@ BIDI_CONTROLS = frozenset(chr(code) for code in list(range(0x202A, 0x202F)) + li
 
 
 def name_key(name):
-    # 比较口径：NFKC（全角 / 兼容字符归一）+ 去掉格式字符（Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……
-    # 看不见，不该造出一个「看着一样」的新名字）+ 空白折叠 + casefold（比 lower 更彻底的不分大小写）。
-    # 形近的跨文种字母（拉丁 A 与西里尔 А）不管
+    # 比较口径（与客户端 shared/remote-setup.ts 的 personNameKey 同一条）：NFKC（全角 / 兼容字符归一）+ 去掉格式字符
+    # （Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……看不见，不该造出一个「看着一样」的新名字）+ 去掉所有空白
+    # （2026-12-20 用户定：「小林」「小 林」「小　林」、「Sam Lee」「samlee」是同一个名字；str.split() 认全部 Unicode
+    # 空白，含 U+3000 与不换行空格）+ casefold（比 lower 更彻底的不分大小写）。形近的跨文种字母（拉丁 A 与西里尔 А）不管。
+    # 只用于查重；存的名字保留本人写的空格。名册里已经同时有的旧变体不动（不迁移，两条都照常用）
     visible = "".join(ch for ch in unicodedata.normalize("NFKC", name) if unicodedata.category(ch) != "Cf")
-    return " ".join(visible.split()).casefold()
+    return "".join(visible.split()).casefold()
 
 
 def clean_person_name(value):
