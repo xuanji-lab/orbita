@@ -801,6 +801,9 @@ describe("bridge-client（TCP 通道）", () => {
       await assert.rejects(sendGuestCommand(dir, "click", { x: 10, y: 20 }), (cause: unknown) => {
         assert.ok(cause instanceof BridgeTransportError);
         assert.equal(cause.command, "click");
+        assert.equal(typeof cause.detail, "string");
+        assert.ok(cause.detail.length > 0, "raw TCP failure detail 必须保留");
+        assert.match(cause.detail, /连接|读回执|握手|写入|帧/, cause.detail);
         return true;
       });
       assert.equal(bridge.requests.length, 0, "已发出的命令不许经文件协议重放");

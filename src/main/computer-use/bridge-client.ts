@@ -1346,13 +1346,10 @@ function failChannel(state: TcpChannelState): void {
  * 「发出去了但没回执」那句人话。超时沿用文件协议同一套文案（下一步该怎么试完全一样）；
  * 连接断了则说清「下一条命令起自动走文件通道」——模型看不见 UI，一句话得能照着做。
  */
-const CJK_TEXT = /[一-鿿]/;
-
 export function tcpChannelFailureMessage(command: string, failure: TcpFailure, timeoutMs: number): Error {
   if (failure.kind === "timeout") return new GuestCommandTimeoutError(command, timeoutMs);
-  // detail 会进 agent 回执：中文原文只进日志；这里保留一条机器可读的 ASCII 事实。
-  const detail = CJK_TEXT.test(failure.message) ? "channel broke" : failure.message;
-  return new BridgeTransportError(command, detail);
+  // 保留 raw detail（可能是中文）：语言处理在 agent formatter，主进程不丢具体原因。
+  return new BridgeTransportError(command, failure.message);
 }
 
 /**

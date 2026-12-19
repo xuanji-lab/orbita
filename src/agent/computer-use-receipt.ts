@@ -181,6 +181,15 @@ function reasonText(reason: ComputerUseFailure, ui: ComputerUseUiTexts, language
       return ui.leaseTimeout(params?.owner ?? "");
     case "lease-revoked":
       return ui.leaseRevoked(leaseReasonText(params, ui));
+    case "guest-transport-error": {
+      const command = params?.action ?? "";
+      const detail = reason.detail ?? "";
+      if (language === "zh" || detail === "" || !hasCjk(detail)) {
+        return ui.tcpChannelBroke(command, detail);
+      }
+      // en：中文 TCP 原文先过桥错误映射；认不出时 guestErrorText 自身会退到通用英文兜底。
+      return ui.tcpChannelBroke(command, guestErrorText(detail, language));
+    }
     case "internal-error":
       return reason.detail === undefined ? ui.unknownError : guestErrorText(reason.detail, language);
     case "pdf-missing":

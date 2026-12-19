@@ -274,6 +274,38 @@ describe("守卫", () => {
     const empty = fail({ code: "guest-error" });
     assert.equal(computerUseFailureMessage(empty, "en"), computerUseUiTexts("en").bridgeNoReason);
   });
+
+  test("guest-transport-error：zh 保留 raw TCP 原因，en 不露 CJK 且尽量保留可映射原因", () => {
+    const mappable = fail({
+      code: "guest-transport-error",
+      params: { action: "cdp-nav" },
+      detail: "沙箱里的 Edge 没有在运行（或已经退出）",
+    });
+    const zhMappable = computerUseFailureMessage(mappable, "zh");
+    assert.match(zhMappable, /沙箱里的 Edge 没有在运行/);
+    assert.match(zhMappable, /cdp-nav/);
+    const enMappable = computerUseFailureMessage(mappable, "en");
+    assert.doesNotMatch(enMappable, CJK);
+    assert.match(enMappable, /current page has been reset/i);
+
+    const generic = fail({
+      code: "guest-transport-error",
+      params: { action: "screenshot" },
+      detail: "连接被关",
+    });
+    assert.match(computerUseFailureMessage(generic, "zh"), /连接被关/);
+    const enGeneric = computerUseFailureMessage(generic, "en");
+    assert.doesNotMatch(enGeneric, CJK);
+    assert.match(enGeneric, /Details are in the application log/);
+
+    const ascii = fail({
+      code: "guest-transport-error",
+      params: { action: "click" },
+      detail: "ECONNREFUSED",
+    });
+    assert.match(computerUseFailureMessage(ascii, "zh"), /ECONNREFUSED/);
+    assert.match(computerUseFailureMessage(ascii, "en"), /ECONNREFUSED/);
+  });
 });
 
 // ── 全量 golden：每个 ComputerUseReceiptCode / 工具失败码都要有中英两份 ──────────
