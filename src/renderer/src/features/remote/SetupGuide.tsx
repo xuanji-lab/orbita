@@ -13,19 +13,23 @@
  * 连不上里的 no-key 一条也用这里的 KeyHandoff，不再给一条光秃秃的 ssh-copy-id。
  */
 import { useCallback, useEffect, useState } from "react";
-import type { CloudPublicKey } from "@shared/remote-setup";
+import type { CloudPublicKey, CloudRetention } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon, type IconName } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import {
   authorizeKeyCommand,
+  CLAUDE_DEFAULT_RETENTION_DAYS,
   clientShellOf,
   createAccountCommand,
   isAccountName,
   isServerHost,
   KEYGEN_COMMAND,
   passwordInstallCommand,
+  RETENTION_DAYS,
+  retentionCommand,
+  retentionNoticeOf,
   sshTargetFor,
   switchAccountCommand,
 } from "./setup-guide.ts";
@@ -33,10 +37,14 @@ import {
 /** 选了哪条路（「跳过」= 原来的表单） */
 export type GuidePath = "provide" | "join" | "form";
 
-/** 一条可复制的命令（或公钥、SSH 目标）；where 标明在哪儿跑，null = 不是命令 */
-function CopyBox(props: { text: string; where?: { icon: IconName; label: string } }) {
+/**
+ * 一条可复制的命令（或公钥、SSH 目标）；where 标明在哪儿跑，不给 = 不是命令。
+ * preview：多行的长命令（会话保留天数那段 python）平时只显示这一行缩略，可展开看全文；复制的永远是全文
+ */
+function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
   return (
     <div className="cloud-cmd-block">
       {props.where !== undefined && (
@@ -46,7 +54,7 @@ function CopyBox(props: { text: string; where?: { icon: IconName; label: string 
         </span>
       )}
       <div className="cloud-cmd">
-        <code>{props.text}</code>
+        <code>{props.preview === undefined || open ? props.text : props.preview}</code>
         <button
           type="button"
           className="pv-btn sm"
@@ -59,8 +67,18 @@ function CopyBox(props: { text: string; where?: { icon: IconName; label: string 
           {copied ? t.cloud.copied : t.cloud.copy}
         </button>
       </div>
+      {props.preview !== undefined && (
+        <button type="button" className="notice-exit cloud-cmd-toggle" onClick={() => setOpen((value) => !value)}>
+          {open ? t.cloud.hideCommand : t.cloud.showCommand}
+        </button>
+      )}
     </div>
   );
+}
+
+/** 长命令的缩略：python3 -c '…' <目录>（中间那段 python 收起来） */
+function folded(command: string): string {
+  return `${command.slice(0, command.indexOf("'") + 1)}…${command.slice(command.lastIndexOf("'"))}`;
 }
 
 /** 第一问：提供 / 加入 / 跳过，三个一样大的选项 */
@@ -179,6 +197,46 @@ export function KeyHandoff(props: { target: string | null }) {
   );
 }
 
+/**
+ * 卡上的会话保留天数提示：Claude Code 会删掉超过这么多天的会话。偏短（默认 30 天或一年以内）时说一句 + 改成 3650 的命令
+ * （以 SSH 目标里的账号在服务器上跑；目标没写账号时说「Orbita 登录用的账号」；目录路径不安全时只说、不给命令）；
+ * 读不出时中性的一句、不给命令；够长时什么都不说
+ */
+export function RetentionNotice(props: { retention: CloudRetention; home: string; account: string | null }) {
+  const t = useT();
+  const r = t.cloud.retention;
+  const notice = retentionNoticeOf(props.retention.days);
+  if (notice === null) return null;
+  if (notice.kind === "unknown") {
+    return (
+      <div className="cloud-retention" data-kind="unknown">
+        <p className="cloud-retention-line">
+          <Icon name="info" size={12} strokeWidth={1.8} />
+          <span>{r.unknown}</span>
+        </p>
+      </div>
+    );
+  }
+  const command = retentionCommand({ dir: props.retention.dir, home: props.home });
+  const where = { icon: "server" as const, label: props.account === null ? r.runAsLogin : t.cloud.guide.runOnServerAs(props.account) };
+  return (
+    <div className="cloud-retention" data-kind="short">
+      <p className="cloud-retention-line">
+        <Icon name="clock" size={12} strokeWidth={1.8} />
+        <span>{r.short(notice.days, notice.isDefault)}</span>
+      </p>
+      {command === null ? (
+        <p className="cloud-retention-next">{r.noCommand}</p>
+      ) : (
+        <>
+          <p className="cloud-retention-next">{r.fix(RETENTION_DAYS)}</p>
+          <CopyBox text={command} where={where} preview={folded(command)} />
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 加入一方在表单上面的那一段：说明 + 第 1 步公钥 + 第 2 步提示填 SSH 目标（表单本身是原来的那一块） */
 export function JoinLead() {
   const g = useT().cloud.guide;
@@ -215,6 +273,7 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
   const asAccount = { icon: "server" as const, label: g.runOnServerAs(account) };
   const createCommand = createAccountCommand(account);
   const switchCommand = switchAccountCommand(account);
+  const retentionDefault = retentionCommand("default");
   const onKeyInput = (next: string): void => {
     const check = parsePublicKey(next);
     if (!check.ok && check.problem === "private-key") {
@@ -254,6 +313,10 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
         <li className="cloud-step">
           <p className="cloud-key-text">{g.stepClaude(accountOk ? account : "…")}</p>
           {switchCommand !== null && <CopyBox text={switchCommand} where={admin} />}
+        </li>
+        <li className="cloud-step">
+          <p className="cloud-key-text">{g.stepRetention(CLAUDE_DEFAULT_RETENTION_DAYS, RETENTION_DAYS)}</p>
+          {accountOk && retentionDefault !== null && <CopyBox text={retentionDefault} where={asAccount} preview={folded(retentionDefault)} />}
         </li>
         <li className="cloud-step">
           <p className="cloud-key-text">{g.stepKey(accountOk ? account : "…")}</p>

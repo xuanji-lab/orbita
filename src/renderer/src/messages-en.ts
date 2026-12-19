@@ -5342,6 +5342,8 @@ export const en = {
     copied: "Copied",
     showDetail: "Show the original message",
     hideDetail: "Hide",
+    showCommand: "Show the whole command",
+    hideCommand: "Hide the command",
     nameLabel: "Name",
     namePlaceholder: "e.g. gpubox",
     sshField: "SSH target",
@@ -5466,6 +5468,17 @@ export const en = {
       keySend: "Send this to the person who runs the server. It's the public half of the key and safe to send; never send anyone your private key.",
       joinTarget: "Once they've added it, fill in the SSH target they sent you and test the connection.",
       passwordAlt: "If you can already log in to this server with a password, you can add the key yourself instead:",
+      stepRetention: (defaultDays: number, days: number) =>
+        `Claude Code deletes sessions older than ${defaultDays} days by default, including your team's sessions on this server. Set this account's retention to ${days} days so they stay readable much longer:`,
+    },
+    // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
+    retention: {
+      short: (days: number, isDefault: boolean) =>
+        `Claude Code deletes sessions on this cloud computer that are older than ${days} days${isDefault ? " (its default)" : ""}. Copies shared from people's own computers are not affected.`,
+      fix: (days: number) => `To keep them much longer, set the retention to ${days} days:`,
+      noCommand: "This login folder's path has characters that aren't safe in a command. Raise cleanupPeriodDays in its settings.json by hand.",
+      unknown: "Couldn't read how long Claude Code keeps sessions on this cloud computer: its settings file is unreadable or has an unexpected value.",
+      runAsLogin: "Run on the server, as the account Orbita logs in with",
     },
   },
   remote: {

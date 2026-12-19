@@ -135,7 +135,9 @@
   border-radius: var(--radius-sm);
   background: var(--color-bg-muted);
 }
+/* pre-wrap：多行命令（会话保留天数那段 python）照原样分行显示；单行命令不受影响 */
 .cloud-cmd code {
+  white-space: pre-wrap;
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -373,4 +375,35 @@
 }
 .cloud-foot-gap {
   flex: 1;
+}
+/* 会话保留天数（卡上）：平静的一行（时钟图标、二级墨），偏短时下面跟一句与一条命令；读不出时三级墨 */
+.cloud-retention {
+  display: grid;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-retention-line {
+  display: flex;
+  gap: var(--space-1-5);
+  margin: 0;
+}
+.cloud-retention-line > .orbita-icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--color-warning);
+}
+.cloud-retention[data-kind="unknown"] {
+  color: var(--color-text-tertiary);
+}
+.cloud-retention[data-kind="unknown"] .cloud-retention-line > .orbita-icon {
+  color: var(--color-text-tertiary);
+}
+.cloud-retention-next {
+  margin: 0;
+}
+.cloud-cmd-toggle {
+  justify-self: start;
+  margin-left: 0;
+  font-size: var(--font-size-xs);
 }
