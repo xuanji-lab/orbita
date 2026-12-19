@@ -136,6 +136,18 @@ export function summarizePerson(sessions: readonly RemoteSessionSummary[], me: s
 }
 
 /**
+ * 一行的状态怎么说（状态饼与行的悬停说明）。等回复分两种：我开的 = 在等我；别人开的停下了，等的是那个人
+ * （只有他能接着聊）；未署名的不说等谁
+ */
+export function remoteStateLabel(session: RemoteSessionSummary, me: string, t: Messages): string {
+  if (session.state === "running") return t.remote.stateRunning;
+  if (session.state === "failed") return t.remote.stateFailed;
+  if (session.state !== "waiting") return t.remote.stateIdle;
+  if (waitingForMe(session, me)) return t.remote.stateWaitingMe;
+  return session.author === null ? t.remote.stateWaitingAnyone : t.remote.stateWaitingOther(session.author.name);
+}
+
+/**
  * 镜像行（别人本机会话经云电脑同步来的只读副本）在侧栏里写的三样：行尾的短标记（「Sam Lee 的电脑」）、悬停提示
  * （整句「在 Sam Lee 的电脑上运行 · 只读副本 · 空闲」，地点用整句的 where*，不用短标记）、行尾时间（主人不在线时
  * 写「多久前同步」，否则同普通行写最后活动）。只出主人自己起的名字。不是镜像行回 null

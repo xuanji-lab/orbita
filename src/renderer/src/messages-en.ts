@@ -5619,6 +5619,31 @@ export const en = {
     leaveNote: (name: string) => `Leave a note for ${name}`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },
+  teammates: {
+    title: "Teammates",
+    row: (people: number, running: number) =>
+      `Teammates · ${people} ${people === 1 ? "person" : "people"}${running > 0 ? `, ${running} running` : ""}`,
+    rowUnsignedOnly: (sessions: number) => `Teammates · ${sessions} unsigned session${sessions === 1 ? "" : "s"}`,
+    rowNoOne: "Teammates · no one else yet",
+    rowTip: "What others are doing in this shared workspace, and notes",
+    mineAll: (total: number) => `All ${total} of mine`,
+    mineFewer: "Show fewer of mine",
+    mineArchived: "Archived on your other computer · read-only copy",
+    tabs: "Teammates",
+    tabSessions: "Sessions",
+    tabNotes: "Notes",
+    stateCount: {
+      running: (n: number) => `${n} running`,
+      waiting: (n: number) => `${n} waiting`,
+      failed: (n: number) => `${n} failed`,
+      done: (n: number) => `${n} finished`,
+    },
+    unsignedTip: "Sessions started through Orca or the command line carry no name.",
+    noOne: "No one else uses this shared workspace yet.",
+    noOneHint: (host: string) => `Anyone who signs in to ${host} and chooses a name can start sessions here; they show up on this page.`,
+    noSessions: "Your teammates haven't started a session here yet.",
+    noSessionsHint: "Sessions they start here show up on this page, grouped by person.",
+  },
   /** 把本地工作区共享到云电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
   share: {
     action: "Share to a cloud computer",

@@ -8,6 +8,7 @@ import {
   isArchivedMirror,
   mirrorRowText,
   remotePieState,
+  remoteStateLabel,
   sectionNavKey,
   sectionNoteStays,
   staleAge,
@@ -110,6 +111,15 @@ describe("等我 / 别人停下了", () => {
     strictEqual(waitingForMe(s("Sam", "waiting", 1), "Me"), false);
     strictEqual(remotePieState(s("Sam", "waiting", 1), "Me"), null);
     strictEqual(remotePieState(s(null, "waiting", 1), "Me"), null);
+  });
+
+  it("状态的说法：我开的停下了 = 在等我；别人开的停下了等的是他；未署名的不说等谁", () => {
+    strictEqual(remoteStateLabel(s("Me", "waiting", 1), "Me", en), en.remote.stateWaitingMe);
+    strictEqual(remoteStateLabel(s("Sam", "waiting", 1), "Me", zh), zh.remote.stateWaitingOther("显示名-Sam"));
+    strictEqual(remoteStateLabel(s(null, "waiting", 1), "Me", en), en.remote.stateWaitingAnyone);
+    strictEqual(remoteStateLabel(s("Sam", "running", 1), "Me", en), en.remote.stateRunning);
+    strictEqual(remoteStateLabel(s("Sam", "failed", 1), "Me", en), en.remote.stateFailed);
+    strictEqual(remoteStateLabel(s("Sam", "idle", 1), "Me", en), en.remote.stateIdle);
   });
 
   it("别人停下了不进计数、不算亮着（可以退到「再显示」后面），排在亮着的后面", () => {
