@@ -15,6 +15,7 @@ import type {
 import type { ReadOthersCard } from "@shared/agent-ipc";
 import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
+import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
 
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
@@ -225,6 +226,26 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
     mirror: result.mirror ?? current.mirror,
     cachedAt: result.cached?.confirmedAt ?? null,
   };
+}
+
+/**
+ * 远程会话里没等到结果的工具调用怎么说（unanswered-calls.ts）。对话区判「这一步结果不会来了」只看记录里有没有结果帧、
+ * 当前轮在不在跑——而轮在不在跑只有云电脑这次回过话才知道：
+ *
+ * - 显示着的不是云电脑这次确认过的内容（第一份还没到、本机缓存那一推、读失败 / 连不上）→ unseen：
+ *   缓存里那几步当时多半还在跑，不能说「被你打断」，也不能说「已中断」。
+ * - 镜像副本（mirror）：读结果不带运行态（契约只有 ownerOnline，没有「主人那边这一轮还在跑」），
+ *   turn 为 null 分不清是做完了、断了还是还在跑 → unseen；turn 不为 null 时之前那几轮的确收场了 → ended（不说是谁打断的）。
+ * - 确认过、我自己的会话（owner = mine）→ by-you，与本地会话一样（在这台电脑上停的一轮照旧是「被你打断」）。
+ * - 确认过、别人的 / 未署名的会话 → ended：断了，但不是「你」。
+ *
+ * 云电脑后来回了话（cachedAt 清成 null、failure 清掉），重算就换成真状态（RemoteChat 每次渲染都算）。
+ */
+export function remoteUnansweredCalls(data: RemoteChatData, owner: "mine" | "others" | "mirror"): UnansweredCalls {
+  const confirmed = !data.loading && data.failure === null && data.cachedAt === null;
+  if (!confirmed) return "unseen";
+  if (owner === "mirror") return data.turn === null ? "unseen" : "ended";
+  return owner === "mine" ? "by-you" : "ended";
 }
 
 type AssistantItem = Extract<TranscriptItem, { role: "assistant" }>;

@@ -20,6 +20,7 @@
  */
 import type { ChannelEndInfo, ChannelMessage, ChannelMessageKind, ChannelSummary } from "@shared/channel";
 import type { DelegateCard } from "@shared/agent-ipc";
+import { useUnansweredWording } from "./unanswered-calls.ts";
 import { thinkingLevelLabel } from "@shared/thinking";
 import { Icon, type IconName } from "../../shell/Icon";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
@@ -291,6 +292,7 @@ export function DelegateCardView(props: {
   agentWords?: boolean;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   if (props.card === null) {
     // 已中断：这次委派从未发生（参数没发完连接先断）——不呼吸、不假装在派，
     // 任务预览留给用户看「当时要派什么」（入参里有，不必等结果）
@@ -306,8 +308,8 @@ export function DelegateCardView(props: {
               color: "var(--color-text-tertiary)",
             }}
           >
-            <Icon name="circle-off" size={11} strokeWidth={1.8} />
-            {t.chat.toolInterrupted}
+            <Icon name={unanswered.icon} size={11} strokeWidth={1.8} />
+            {unanswered.step}
           </span>
           {props.taskPreview !== "" && (
             <p

@@ -2594,12 +2594,15 @@ export const en = {
     tools: (n: number) => `tools ${n}`,
     failedCount: (n: number) => `${n} failed`,
     toolInterrupted: "Interrupted · not run",
+    /** 云电脑上的会话还没确认过的内容里、没等到结果的那一步（不说中断、不说谁） */
+    toolUnseen: "No result yet when last seen",
     /* computer_type input is collapsed by default: it is the literal text the agent typed */
     typedChars: (count: number) => `typed ${count} characters`,
     showInput: "Show input",
     hideInput: "Hide input",
     commandCardOpen: "Open in panel",
     interruptedCount: (n: number) => `${n} interrupted`,
+    unseenCount: (n: number) => `${n} without a result when last seen`,
     toolRead: "Read",
     toolSearch: "Search",
     toolWrite: "Write",
@@ -2664,6 +2667,8 @@ export const en = {
     // 这一轮被用户打断（有工具调用永远等不到结果）：过程行的头一句换成它，不再写「工作了 X 秒」
     processLiveWorking: "Working",
     processInterrupted: "Interrupted by you",
+    /** 别人的会话（云电脑确认过、没在跑）：中断了，但不是你 */
+    processEnded: "Interrupted",
     // 过程里改了目标：展开时那一步的动作词；落定态那一句话里也带一个
     goalChangedStep: "Changed goal",
     processGoalChanged: "Goal changed",

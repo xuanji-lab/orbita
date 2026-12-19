@@ -31,6 +31,7 @@ import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
 import { ForeignTranscriptContext, foreignWhere, type ForeignTranscript } from "../chat/foreign-transcript.tsx";
 import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
+import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
@@ -39,6 +40,7 @@ import {
   mergeRemoteRead,
   offlineText,
   remoteComposerState,
+  remoteUnansweredCalls,
   transcriptWithPartial,
   type RemoteChatData,
   type RemoteChatMirror,
@@ -196,10 +198,14 @@ export function RemoteChat(props: {
   };
 
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
+  // 没等到结果的那几步怎么说：只有云电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
+  const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   return (
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
-        <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+        <UnansweredCallsContext.Provider value={unanswered}>
+          <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+        </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
   );

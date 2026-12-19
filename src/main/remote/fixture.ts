@@ -708,6 +708,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // - 「检查 GPU 占用」：读的时候连不上云电脑（offline）
 // - 「Fix OOM in eval loop…」：上一个回合以出错结束（turnFailure failed）
 // - 「合并两份实验日志的表头」：云电脑上的 Claude 登录失效（turnFailure auth）
+// - 「Check seeds are logged per run」：Sam Lee 的会话，上一轮跑到一半就断了——最后一步工具调用没有结果、没有回合在跑
 // 发话：不是我的（别人的 / 未署名的 / 镜像）→ read-only（ipc.ts 按 readOnlyReason 先拒）；文本里带「离线」→ offline；
 // 带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；我的回合在跑（另一台电脑发的）→ busy。
 
@@ -908,6 +909,21 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
     );
     base.authors.push({ recordId: id, author: summary.author });
     base.turnFailure = { turnId: "a1b2c3d4e5f6", code: "failed", detail: "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}" };
+    return base;
+  }
+  if (title.startsWith("Check seeds are logged per run")) {
+    // 断在半路的一轮（别人的会话，没在跑）：头一步有结果，第二步调用发出去之后再没有下文（进程被杀 / 机器重启的样子）
+    const id = `${seed}-u0`;
+    const at = summary.lastActiveAt - 3 * 60_000;
+    const grep = { command: "grep -rn 'seed' train.py configs/" };
+    const runs = { command: "python scripts/check_seed_logging.py --runs runs/2026-12-*" };
+    base.records.push(
+      userItem(id, "Check that every run logs its seed, and list the runs that don't.", at),
+      assistantCall(`${seed}-a0`, "Looking at where the seed is set first.", `${seed}-c0`, "bash", grep, at + 3_000),
+      toolItem(`${seed}-t0`, `${seed}-c0`, "bash", grep, "train.py:41:    torch.manual_seed(cfg.seed)\nconfigs/base.yaml:7:seed: 0", at + 6_000),
+      assistantCall(`${seed}-a1`, "Now checking every run directory.", `${seed}-c1`, "bash", runs, at + 9_000),
+    );
+    base.authors.push({ recordId: id, author: summary.author });
     return base;
   }
   if (title.startsWith("合并两份实验日志的表头")) {
