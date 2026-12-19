@@ -26,6 +26,7 @@ import {
   clickToPdfPoint,
   currentPageOf,
   DEFAULT_PDF_PREFS,
+  findQueryOnOpen,
   fitPageScale,
   fitScale,
   firstMatchFrom,
@@ -232,7 +233,8 @@ export function PdfView(props: {
     setState({ status: "loading" });
     corpusRef.current = null;
     setFind(EMPTY_FIND);
-    setFindQuery("");
+    // 带着查询打开（改动对照）：查询进查找框，就绪后跳到第一处命中（findQueryOnOpen）
+    setFindQuery(findQueryOnOpen(props.initialQuery));
     setFindOpen(false);
     setPage(1);
     void (async () => {
