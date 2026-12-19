@@ -4,6 +4,7 @@
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteReadFailure, RemoteReadResult, RemoteRecord, RemoteTurn } from "@shared/remote-sessions";
+import type { ReadOthersCard } from "@shared/agent-ipc";
 
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
@@ -33,6 +34,39 @@ export interface RemoteChatTarget {
 }
 
 export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned" };
+
+/**
+ * read_others 的卡 → 远程对话区的打开目标（与侧栏点开那一行同一套口径，见 Sidebar 的 openChat）：
+ * 镜像会话带来历（主人、是不是我另一台电脑的、格式认不认得、读的那一刻的同步状态）；云电脑上不是我开的带 notMine。
+ * 卡里的同步状态是读的那一刻的，对话区打开后自己刷新
+ */
+export function remoteTargetOfCloudCard(card: ReadOthersCard): RemoteChatTarget {
+  return {
+    host: card.host,
+    dir: card.dir,
+    sessionId: card.sessionId,
+    isNew: false,
+    title: card.title,
+    workspaceName: card.workspaceName,
+    me: card.me,
+    fixture: card.fixture === true,
+    ...(card.mirror !== undefined || card.mine
+      ? {}
+      : { notMine: card.author === null ? { kind: "unsigned" as const } : { kind: "person" as const, name: card.author } }),
+    ...(card.mirror === undefined
+      ? {}
+      : {
+          mirror: {
+            linkId: card.mirror.linkId,
+            owner: card.author,
+            mine: card.mine,
+            readable: card.mirror.readable,
+            ownerOnline: card.mirror.ownerOnline,
+            syncedAt: card.mirror.syncedAt,
+          },
+        }),
+  };
+}
 
 export interface RemoteChatMirror {
   linkId: string;

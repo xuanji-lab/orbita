@@ -205,6 +205,25 @@ export interface ContextTaskRow extends ContextRowBase {
   rounds: string[] | null;
 }
 
+/**
+ * 「云电脑上的会话」组的一行：一次（或几次）read_others。与「其他会话」分开成组：读的是别人（或我在云电脑上）
+ * 的记录，用户要一眼看得出「队友的会话被拉进了上下文」。
+ */
+export interface ContextCloudRow extends ContextRowBase {
+  /** 模型给的 session 参数原样（cloud:…；目录模式为空串） */
+  ref: string;
+  /** 结果卡上的标题；目录模式 / 卡缺席为 null */
+  title: string | null;
+  /** 署名（名册里的名字）；未署名 / 目录 / 卡缺席为 null */
+  author: string | null;
+  /** 我的（或我另一台电脑共享上来的） */
+  mine: boolean;
+  /** 目录模式（不带 session 参数列出云电脑上的会话） */
+  catalog: boolean;
+  /** 读过的轮号串，多次合并；没指定过 = null */
+  rounds: string[] | null;
+}
+
 /** 「MCP 服务」组的一行：server › tool（或 /mcp: 点名，tool 为空串）。 */
 export interface ContextMcpRow extends ContextRowBase {
   server: string;
@@ -244,6 +263,7 @@ export interface ContextInventory {
   files: { dirs: ContextFileDir[]; searches: ContextSearchNote[]; tokens: number };
   web: { rows: ContextWebRow[]; tokens: number };
   tasks: { rows: ContextTaskRow[]; tokens: number };
+  cloud: { rows: ContextCloudRow[]; tokens: number };
   mcp: { rows: ContextMcpRow[]; tokens: number };
   skills: { rows: ContextSkillRow[]; tokens: number };
 }
@@ -356,7 +376,7 @@ function hostnameOf(url: string): string | null {
 /**
  * 主推导：records → ContextInventory。
  *
- * 一遍扫描：先记轮号与压缩界碑，再按记录类型分流到六个组的累积器（Map 保首次
+ * 一遍扫描：先记轮号与压缩界碑，再按记录类型分流到各组的累积器（Map 保首次
  * 出现顺序），最后按 scope 裁剪。识别只认工具名与转录里的块标签——它们是模型与
  * 转录的共同语言（quote 的先例），换内核时适配层保证这两样不变，这里就不用动。
  */
@@ -387,6 +407,7 @@ export function buildContextInventory(input: ContextInventoryInput): ContextInve
   const searchNotes = new Map<string, { occurrences: Occurrence[]; tool: string }>();
   const webRows = new Map<string, Accum<{ url: string; title: string | null; domain: string | null }>>();
   const taskRows = new Map<string, Accum<{ ref: string; title: string | null; external: boolean; catalog: boolean; rounds: string[] | null }>>();
+  const cloudRows = new Map<string, Accum<{ ref: string; title: string | null; author: string | null; mine: boolean; catalog: boolean; rounds: string[] | null }>>();
   const mcpRows = new Map<string, Accum<{ server: string; tool: string; query: string | null }>>();
   const skillRows = new Map<string, Accum<{ name: string; how: "invoked" | "read" }>>();
 
@@ -543,6 +564,31 @@ export function buildContextInventory(input: ContextInventoryInput): ContextInve
       continue;
     }
 
+    if (name === "read_others") {
+      const ref = stringField(params, "session") ?? "";
+      const rounds = stringField(params, "rounds");
+      const details = detailsRecord(record);
+      const title = cardField(details, "readOthers", "title");
+      const author = cardField(details, "readOthers", "author");
+      const card = details?.["readOthers"];
+      const mine = typeof card === "object" && card !== null && (card as Record<string, unknown>)["mine"] === true;
+      const key = `cloud:${ref}`;
+      const existing = cloudRows.get(key);
+      if (existing === undefined) {
+        pushOccurrence(cloudRows, key, { ref, title: title ?? null, author: author ?? null, mine, catalog: ref === "", rounds: rounds === undefined ? null : [rounds] }, occurrence);
+      } else {
+        existing.occurrences.push(occurrence);
+        existing.display = {
+          ...existing.display,
+          title: title ?? existing.display.title,
+          author: author ?? existing.display.author,
+          mine: mine || existing.display.mine,
+          rounds: rounds === undefined ? existing.display.rounds : [...(existing.display.rounds ?? []), rounds],
+        };
+      }
+      continue;
+    }
+
     const qualified = parseQualifiedToolName(name);
     if (qualified !== null) {
       const query =
@@ -636,6 +682,15 @@ export function buildContextInventory(input: ContextInventoryInput): ContextInve
     taskRowsFinal.push({ turn: first.turn, gone: occs.every((occ) => occ.gone), tokens: rowTokens(occs), ...accum.display });
   }
 
+  const cloudRowsFinal: ContextCloudRow[] = [];
+  for (const accum of cloudRows.values()) {
+    const occs = scoped(accum);
+    if (occs.length === 0) continue;
+    const first = occs[0];
+    if (first === undefined) continue;
+    cloudRowsFinal.push({ turn: first.turn, gone: occs.every((occ) => occ.gone), tokens: rowTokens(occs), ...accum.display });
+  }
+
   const mcpRowsFinal: ContextMcpRow[] = [];
   for (const accum of mcpRows.values()) {
     const occs = scoped(accum);
@@ -682,6 +737,7 @@ export function buildContextInventory(input: ContextInventoryInput): ContextInve
     files: { dirs, searches, tokens: sum(fileRowList.map((row) => row.tokens)) + sum(searches.map((note) => note.tokens)) },
     web: { rows: webRowsFinal, tokens: sum(webRowsFinal.map((row) => row.tokens)) },
     tasks: { rows: taskRowsFinal, tokens: sum(taskRowsFinal.map((row) => row.tokens)) },
+    cloud: { rows: cloudRowsFinal, tokens: sum(cloudRowsFinal.map((row) => row.tokens)) },
     mcp: { rows: mcpRowsFinal, tokens: sum(mcpRowsFinal.map((row) => row.tokens)) },
     skills: { rows: skillRowsFinal, tokens: sum(skillRowsFinal.map((row) => row.tokens)) },
   };

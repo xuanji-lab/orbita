@@ -474,6 +474,24 @@ export class RemoteChatService {
     return this.syncView(ref, resolved, cursor);
   }
 
+  /**
+   * 一次性读全量、**不留视图**（agent 的 read_others 用）：现建一个视图拉完就丢，不进 views / watchViews。
+   * 长跑的应用里 agent 读再多条会话也不在这里攒缓存；界面开着的那条（watch 的视图）一点不动，照旧 follow。
+   * 花费与界面第一次打开同一条一样（一次 transcript / mirror 读，回合结束时外加一次查失败原因）
+   */
+  async readDetached(ref: RemoteSessionRef): Promise<RemoteReadResult> {
+    const resolved = await this.resolve(ref);
+    if ("failure" in resolved) {
+      return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
+    }
+    return this.pullResult({ ...emptyViewData(ref), jsonById: new Map() }, resolved, ref);
+  }
+
+  /** 测试 / 诊断：这个服务手里留着几份会话视图（read 的缓存 + watch 的视图） */
+  get retainedViewCount(): number {
+    return this.views.size + this.watchViews.size;
+  }
+
   /** 同一 session 的并发读共享一次同步 */
   private syncView(ref: RemoteSessionRef, resolved: { host: RemoteHostConfig; workspaceId: string }, cursor: string | undefined): Promise<RemoteReadResult> {
     const key = this.viewKey(ref);
@@ -496,6 +514,11 @@ export class RemoteChatService {
       view = { ...emptyViewData(ref), jsonById: new Map() };
       this.views.set(key, view);
     }
+    return this.pullResult(view, resolved, ref);
+  }
+
+  /** 在给定视图上拉一次，回本次的读结果（增量 / 全量由视图的 jsonById 定） */
+  private async pullResult(view: SessionView, resolved: { host: RemoteHostConfig; workspaceId: string }, ref: RemoteSessionRef): Promise<RemoteReadResult> {
     if (view.mirror !== null) view.mirror.cloudWorkspaceId = resolved.workspaceId;
     const pulled = await this.pullInto(view, resolved.host, ref.sessionId);
     if (!pulled.ok) return pulled;

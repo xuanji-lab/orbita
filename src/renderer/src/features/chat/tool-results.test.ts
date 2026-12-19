@@ -35,6 +35,7 @@ import {
   parseGrepLine,
   pluginBoardOf,
   pluginInstallRowOf,
+  readOthersCard,
   readTaskCard,
   formatToolDuration,
   recordToolFrame,
@@ -1753,6 +1754,61 @@ describe("readTaskCard（B-1）", () => {
     assert.equal(readTaskCard(toolItem({ details: { readTask: { title: "x", mode: "briefing", roundCount: 1 } } })), null);
     assert.equal(readTaskCard(toolItem({ details: { readTask: { sessionId: "t", title: "x", mode: "weird", roundCount: 1 } } })), null);
     assert.equal(readTaskCard(toolItem({ details: { readTask: { sessionId: "t", title: "x", mode: "briefing", roundCount: "many" } } })), null);
+  });
+});
+
+describe("readOthersCard", () => {
+  const toolItem = (
+    patch: Partial<Extract<ToolTranscriptItem, { status: "complete" }>> = {},
+    status: "complete" | "running" = "complete",
+  ): ToolTranscriptItem => ({
+    id: "i1",
+    role: "tool",
+    toolCallId: "c1",
+    toolName: "read_others",
+    input: { session: "cloud:gpubox/ws-1/s-9" },
+    content: [{ type: "text", text: "Session \"Tuning\"…" }],
+    timestamp: 1,
+    status,
+    isError: false,
+    ...patch,
+  });
+  const base = { host: "gpubox", dir: "/srv/ws-1", sessionId: "s-9", workspaceName: "Lab", title: "Tuning", me: "Alex Lin", mode: "briefing", roundCount: 7 };
+
+  test("署名会话：逐字段校验后带回；未署名的 author 为 null", () => {
+    assert.deepEqual(readOthersCard(toolItem({ details: { readOthers: { ...base, author: "Sam Lee", mine: false } } })), {
+      ...base,
+      author: "Sam Lee",
+      mine: false,
+    });
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, author: null, mine: false } } }))?.author, null);
+  });
+
+  test("副本带镜像状态与轮号；fixture 标记原样保留", () => {
+    const mirror = { linkId: "l-1", readable: true, ownerOnline: false, syncedAt: 1000 };
+    const card = readOthersCard(
+      toolItem({ details: { readOthers: { ...base, author: "周航", mine: false, mirror, fixture: true, mode: "rounds", rounds: "2-3" } } }),
+    );
+    assert.deepEqual(card?.mirror, mirror);
+    assert.equal(card?.fixture, true);
+    assert.equal(card?.rounds, "2-3");
+  });
+
+  test("坏值判 null：running 帧、缺 details、空 host、坏 author、坏 mode、坏镜像都不给卡", () => {
+    assert.equal(readOthersCard(undefined), null);
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, author: null } } }, "running")), null);
+    assert.equal(readOthersCard(toolItem({ details: {} })), null);
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, host: "", author: null } } })), null);
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, author: 3 } } })), null);
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, author: null, mode: "weird" } } })), null);
+    assert.equal(readOthersCard(toolItem({ details: { readOthers: { ...base, author: null, mirror: { linkId: "l" } } } })), null);
+  });
+});
+
+describe("toolCallSummary —— read_others", () => {
+  test("行首摘要只显示 person 过滤（ref 不给人看）", () => {
+    assert.equal(toolCallSummary("read_others", { person: "Sam Lee" }), "Sam Lee");
+    assert.equal(toolCallSummary("read_others", { session: "cloud:gpubox/ws-1/s-9" }), null);
   });
 });
 

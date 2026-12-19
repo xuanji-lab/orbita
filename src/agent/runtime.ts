@@ -95,7 +95,7 @@ import { createPluginTools, PLUGIN_TOOL_NAMES } from "./plugin-tools.ts";
 import { RequestBroker } from "./request-broker.ts";
 import { createStoreTools } from "./store-tools.ts";
 import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
-import { createTaskTools } from "./task-tools.ts";
+import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
 import { createSandboxBrowserTools, SANDBOX_BROWSER_TOOL_NAMES } from "./sandbox-tools.ts";
@@ -773,12 +773,15 @@ function extraToolNames(
   subAgentTools: boolean,
   /** 电脑使用开着：这几件工具只在开着时注册，所以也只在开着时列给模型 */
   computerUse: boolean,
+  /** 配了云电脑：read_others 只在这时注册 */
+  cloudSessions: boolean,
 ): string[] {
   return [
     ...mcpHub.toolsFor(workspaceId ?? "").map((tool) => tool.name),
     "create_skill",
     "add_mcp_server",
     "read_task",
+    ...(cloudSessions ? ["read_others"] : []),
     ...TERMINAL_TOOL_NAMES,
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
     ...LATEX_TOOL_NAMES,
@@ -928,6 +931,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const automationTools = "automationTools" in command && command.automationTools === true && role === "root";
   // 插件工具：命令带 pluginTools 才注册 install_plugin / preview_plugin / list_plugins（子会话不装插件，只有根会话注册）
   const pluginTools = command.pluginTools === true && role === "root";
+  // read_others：主进程只在配了云电脑（或开着 fixture）时带 cloudSessions。子会话同 read_task 一样能读
+  const cloudSessions = command.cloudSessions === true;
   // 子智能体工具：主进程只在编排形态 + 有工作区 + 根会话时带 subAgentTools；这里再叠一道「只给根会话」
   const subAgentTools = "subAgentTools" in command && command.subAgentTools === true && role === "root";
   // 替哪个子智能体干活（指名派活的子会话）：主进程每轮现读档案带来；它的职能进系统提示
@@ -1057,6 +1062,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
                 pluginTools,
                 subAgentTools,
                 computerUsePlan.tools,
+                cloudSessions,
               );
               const segments = orbitaSystemSegments({
                 piBase: adaptSystemPrompt(event.systemPrompt),
@@ -1375,6 +1381,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...createStoreTools(requestBroker, command.sessionId),
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
+    ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId)] : []),
     ...createBrowserTools(requestBroker, command.sessionId),
     // computer use（PR2）：Windows 沙箱桌面上的像素工具组（截图 / 点击 / 打字 / 按键 /
     // 滚动）。**挂在实验功能「电脑使用」开关 + Windows 平台两道上**（computerUsePlan.tools）：
@@ -2294,6 +2301,15 @@ async function handle(command: AgentCommand): Promise<void> {
     return;
   }
   if (command.type === "readTaskResult") {
+    requestBroker.resolve(
+      command.requestId,
+      command.ok
+        ? { ok: true, card: command.card, text: command.text }
+        : { ok: false, error: command.error ?? "Read failed" },
+    );
+    return;
+  }
+  if (command.type === "readOthersResult") {
     requestBroker.resolve(
       command.requestId,
       command.ok

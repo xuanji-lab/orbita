@@ -5,7 +5,8 @@ import type { RemoteAuthor, RemoteReadResult } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
-import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial } from "./remote-chat.ts";
+import type { ReadOthersCard } from "@shared/agent-ipc";
+import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, remoteTargetOfCloudCard, transcriptWithPartial } from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
 const SAM: RemoteAuthor = { id: "b".repeat(32), name: "Sam Lee" };
@@ -253,5 +254,37 @@ describe("partial（正在写的那段）", () => {
     strictEqual(data.partial, null);
     strictEqual(data.fixture, true);
     strictEqual(mergeRemoteRead(EMPTY_REMOTE_CHAT, { ok: false, failure: "offline", detail: "x", fixture: true }).fixture, true);
+  });
+});
+
+describe("remoteTargetOfCloudCard（read_others 卡的「只读打开」）", () => {
+  const card: ReadOthersCard = {
+    host: "gpubox",
+    dir: "/srv/ws-1",
+    sessionId: "s-9",
+    workspaceName: "Lab",
+    title: "调参",
+    author: "Sam Lee",
+    mine: false,
+    me: "Alex Lin",
+    mode: "briefing",
+    roundCount: 3,
+  };
+
+  it("别人在云电脑上的会话：带 notMine（署名人），打开即只读", () => {
+    const target = remoteTargetOfCloudCard(card);
+    deepStrictEqual(target.notMine, { kind: "person", name: "Sam Lee" });
+    strictEqual(target.mirror, undefined);
+    strictEqual(target.isNew, false);
+    strictEqual(target.fixture, false);
+    deepStrictEqual(remoteTargetOfCloudCard({ ...card, author: null }).notMine, { kind: "unsigned" });
+  });
+
+  it("我自己的会话不标 notMine；副本带镜像字段（主人在线与否、同步时刻）", () => {
+    strictEqual(remoteTargetOfCloudCard({ ...card, mine: true, author: "Alex Lin" }).notMine, undefined);
+    const mirrored = remoteTargetOfCloudCard({ ...card, author: "周航", mirror: { linkId: "l-1", readable: true, ownerOnline: false, syncedAt: 1000 }, fixture: true });
+    strictEqual(mirrored.notMine, undefined);
+    deepStrictEqual(mirrored.mirror, { linkId: "l-1", owner: "周航", mine: false, readable: true, ownerOnline: false, syncedAt: 1000 });
+    strictEqual(mirrored.fixture, true);
   });
 });

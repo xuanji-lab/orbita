@@ -446,26 +446,23 @@ function cardOf(meta: SessionMeta, mode: ReadTaskCard["mode"], roundCount: numbe
 }
 
 /**
- * 简报（rounds 缺席的那次调用）：头部 + 目录 + 界碑摘要 + 最近轮全文。
+ * 简报的正文（与「这是谁的哪条会话」无关）：头部 + 目录 + 界碑摘要 + 最近轮全文。
  * 全文轮数超预算就从一半往上减（保最后一轮——结论通常在那），并如实标注
- * 被减掉这件事：截断不能是悄悄的。
+ * 被减掉这件事：截断不能是悄悄的。footer 接在最后、计入预算（read_others 用它收尾引文）。
+ * 没有轮 = null（各调用方自己说「还没有消息」）。
+ *
+ * 头部由调用方给：read_task 是本机 task 的 meta，read_others 是云电脑上那条会话的署名与来历
+ * （main/remote/read-others.ts）——两处共用这一份目录 / 轮窗 / 预算，不各写一份。
  */
-export function buildTaskBriefing(
-  meta: SessionMeta,
+export function briefingText(
+  header: string,
   records: readonly SessionRecord[],
-  workspaceName?: string | null,
   channel: RoundChannelContext = NO_CHANNEL_CONTEXT,
-): ReadTaskOutcome {
+  footer = "",
+): string | null {
   const rounds = numberRounds(records);
-  const card = cardOf(meta, "briefing", rounds.length);
-  if (rounds.length === 0) {
-    return {
-      ok: true,
-      card,
-      text: `${taskHeader(meta, 0, workspaceName)}\n\nNo rounds yet — the task has no messages on disk.`,
-    };
-  }
-  const head = [taskHeader(meta, rounds.length, workspaceName), outlineSection(records, rounds, channel)];
+  if (rounds.length === 0) return null;
+  const head = [header, outlineSection(records, rounds, channel)];
   const compacted = compactedSection(records);
   if (compacted !== null) head.push(compacted);
   const wanted = Math.min(BRIEFING_RECENT_ROUNDS, rounds.length);
@@ -478,19 +475,56 @@ export function buildTaskBriefing(
       taken < wanted
         ? `\n(only the last ${taken} of ${wanted} rounds shown in full to stay under the size budget; fetch earlier rounds with the \`rounds\` parameter)`
         : "";
-    const text = `${head.join("\n\n")}\n\n--- Last ${taken} round${taken === 1 ? "" : "s"} in full ---\n\n${recentBody}${trimmed}`;
-    if (text.length <= BRIEFING_MAX_CHARS || taken === 1) return { ok: true, card, text };
+    const text = `${head.join("\n\n")}\n\n--- Last ${taken} round${taken === 1 ? "" : "s"} in full ---\n\n${recentBody}${trimmed}${footer}`;
+    if (text.length <= BRIEFING_MAX_CHARS || taken === 1) return text;
     taken = Math.max(1, Math.floor(taken / 2));
   }
-  // rounds 表与 records 失配（理论不可达）：按空会话如实说
+  // rounds 表与 records 失配（理论不可达）：按空的如实说
+  return `${header}\n\nNo rounds could be read.${footer}`;
+}
+
+/**
+ * 简报（rounds 缺席的那次调用）：本机 task 的头部 + briefingText。
+ */
+export function buildTaskBriefing(
+  meta: SessionMeta,
+  records: readonly SessionRecord[],
+  workspaceName?: string | null,
+  channel: RoundChannelContext = NO_CHANNEL_CONTEXT,
+): ReadTaskOutcome {
+  const rounds = numberRounds(records);
+  const card = cardOf(meta, "briefing", rounds.length);
+  const header = taskHeader(meta, rounds.length, workspaceName);
+  const text = briefingText(header, records, channel);
   return {
     ok: true,
     card,
-    text: `${taskHeader(meta, rounds.length, workspaceName)}\n\nNo rounds could be read from disk.`,
+    text: text ?? `${header}\n\nNo rounds yet — the task has no messages on disk.`,
   };
 }
 
-/** 指定轮全文：头部 + 每轮一段（轮内含界碑/工具/回答，同一格式化器）。 */
+/**
+ * 指定轮全文的正文（头部由调用方给，同 briefingText）：每轮一段（轮内含界碑/工具/回答，同一格式化器）。
+ * 轮号串不合法 = 报错（带有效范围，给模型改道用）。
+ */
+export function roundsText(
+  header: string,
+  records: readonly SessionRecord[],
+  spec: string,
+  channel: RoundChannelContext = NO_CHANNEL_CONTEXT,
+  footer = "",
+): { ok: true; text: string } | { ok: false; error: string } {
+  const selection = selectRounds(records, spec);
+  if (selection.kind === "error") return { ok: false, error: selection.message };
+  const parts = [header];
+  for (const round of selection.rounds) {
+    const slice = records.slice(round.startIndex, round.endIndex);
+    parts.push(`--- Round ${round.number} ---\n\n${recordsMarkdown(slice, channel)}`);
+  }
+  return { ok: true, text: `${parts.join("\n\n")}${footer}` };
+}
+
+/** 指定轮全文：本机 task 的头部 + roundsText。 */
 export function buildRoundsExcerpt(
   meta: SessionMeta,
   records: readonly SessionRecord[],
@@ -499,15 +533,9 @@ export function buildRoundsExcerpt(
   channel: RoundChannelContext = NO_CHANNEL_CONTEXT,
 ): ReadTaskOutcome {
   const rounds = numberRounds(records);
-  const selection = selectRounds(records, spec);
-  if (selection.kind === "error") return { ok: false, error: selection.message };
-  const card = cardOf(meta, "rounds", rounds.length, spec);
-  const parts = [taskHeader(meta, rounds.length, workspaceName)];
-  for (const round of selection.rounds) {
-    const slice = records.slice(round.startIndex, round.endIndex);
-    parts.push(`--- Round ${round.number} ---\n\n${recordsMarkdown(slice, channel)}`);
-  }
-  return { ok: true, card, text: parts.join("\n\n") };
+  const excerpt = roundsText(taskHeader(meta, rounds.length, workspaceName), records, spec, channel);
+  if (!excerpt.ok) return excerpt;
+  return { ok: true, card: cardOf(meta, "rounds", rounds.length, spec), text: excerpt.text };
 }
 
 // ── 子会话：只给输出 ──

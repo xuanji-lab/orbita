@@ -1107,6 +1107,11 @@ export type AgentCommand =
        */
       pluginTools?: boolean;
       /**
+       * read_others 的注册开关：主进程每轮现算——ORBITA_REMOTE_FIXTURE 开着，或 remote.json 里至少配了一台云电脑，
+       * 才带 true。缺席 = 不注册（模型看不到这个工具，而不是调了再说「没配」）
+       */
+      cloudSessions?: boolean;
+      /**
        * 意图系统（实验功能 intent-system）：开关开且这是根会话的用户原话时主进程
        * 装配（intentTurnEnv 的纯推导）。缺席 = 不召回，runtime 走与 main 完全
        * 一致的路径（不调 recall、不发卡片事件）。
@@ -1252,6 +1257,8 @@ export type AgentCommand =
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
+      /** read_others 的注册开关，语义同 submit */
+      cloudSessions?: boolean;
       /** 意图系统（实验），语义同 submit：开关开时主进程装配；缺席 = 走与 main 一致的路径 */
       intent?: IntentTurnContext;
       /** 待补记的 user 原话尾巴，语义同 submit */
@@ -1322,6 +1329,8 @@ export type AgentCommand =
       planFirst?: boolean;
       /** 插件工具的注册开关，语义同 submit */
       pluginTools?: boolean;
+      /** read_others 的注册开关，语义同 submit */
+      cloudSessions?: boolean;
     }
   | { type: "listBuiltins" }
   /**
@@ -1360,6 +1369,8 @@ export type AgentCommand =
     }
   /** B-1：主进程对 readTaskRequest 的回执（requestId 问答的第三对） */
   | ({ type: "readTaskResult"; requestId: string } & ReadTaskOutcome)
+  /** read_others：主进程对 readOthersRequest 的回执（readTaskResult 同款 ok 双分支） */
+  | ({ type: "readOthersResult"; requestId: string } & ReadOthersOutcome)
   /** 插件：主进程对 pluginInstallRequest 的回执（立即回，不等用户；ok 双分支） */
   | ({ type: "pluginInstallResult"; requestId: string } & PluginAgentInstallOutcome)
   /** 插件：主进程对 pluginPreviewRequest 的回执 */
@@ -1509,6 +1520,49 @@ export type ReadTaskOutcome =
   | { ok: false; error: string };
 
 /**
+ * read_others 读到的「云电脑上的哪一条、谁的」。**只给 UI、不入模型上下文**（同 ReadTaskCard 走 pi ToolResult 的
+ * `details`）：renderer 拿它画「谁的 · 标题」卡，点开在只读的远程对话区里打开那条会话（字段够拼 RemoteChatTarget，
+ * 不用再查侧栏快照）。只在读了某一条时有；列目录没有卡。
+ */
+export interface ReadOthersCard {
+  /** 快照里的云电脑名（RemoteSessionRef.host） */
+  host: string;
+  /** 云电脑上共享工作区的目录（RemoteSessionRef.dir） */
+  dir: string;
+  /** 会话 id（RemoteSessionRef.sessionId） */
+  sessionId: string;
+  /** 共享工作区的显示名 */
+  workspaceName: string;
+  title: string;
+  /** 署名：名册里的名字；null = 未署名（经 Orca / 命令行开的） */
+  author: string | null;
+  /** 是我开的（或我另一台电脑共享上来的） */
+  mine: boolean;
+  /** 读的那一刻这台云电脑上「我」的身份 id（快照的 me；没起名是空串）：打开对话区时署名比对用 */
+  me: string;
+  /**
+   * 在场 = 镜像会话（某人本机会话的只读副本）：打开时读云电脑上的副本。同步状态是读的那一刻的，
+   * 对话区打开后自己会刷新
+   */
+  mirror?: { linkId: string; readable: boolean; ownerOnline: boolean; syncedAt: number };
+  /** 开发用合成数据（ORBITA_REMOTE_FIXTURE） */
+  fixture?: true;
+  /** briefing = 概览（头部 + 目录 + 最近几轮）；rounds = 指定轮 */
+  mode: "briefing" | "rounds";
+  /** rounds 模式下模型给的轮号串（原样回显） */
+  rounds?: string;
+  roundCount: number;
+}
+
+/**
+ * readOthersRequest 的回执载荷：主进程组装，agent 进程翻成工具结果。
+ * `session` 缺席 = 目录模式（列各台云电脑上的会话），card 为 null。
+ */
+export type ReadOthersOutcome =
+  | { ok: true; card: ReadOthersCard | null; text: string }
+  | { ok: false; error: string };
+
+/**
  * 派出卡（delegate 工具的结果卡，同 ReadTaskCard 通路：走 pi ToolResult 的
  * `details` 给 UI 画「DELEGATED · 标题 · 状态」、**不进模型上下文**）。
  * 活状态不在这里——跟子会话的 phase 事件走，卡只是「派出去那一刻」的快照。
@@ -1653,6 +1707,13 @@ export type AgentEvent =
    * 读错了组）。
    */
   | { type: "readTaskRequest"; requestId: string; sessionId: string; task?: string; rounds?: string }
+  /**
+   * agent 工具 read_others 的读请求：读云电脑上的会话（云端跑的 + 别人本机共享上去的只读副本），**读在主进程**
+   * （ssh 与快照都在那里）。session 缺席 = 目录模式（按云电脑 → 共享工作区列出，带每条的 ref）；有值 = 读那一条，
+   * rounds 语法同 readTaskRequest。person 只对目录模式有效：只列署名里含这个名字的（不分大小写），太多时用它收窄。
+   * 主进程只拿只读的那几个方法（main/remote/read-others.ts 的 CloudSessionsReader），这条路径发不了话、停不了回合。
+   */
+  | { type: "readOthersRequest"; requestId: string; sessionId: string; session?: string; rounds?: string; person?: string }
   /**
    * 记忆系统：轮前召回的问答（readTaskRequest 同一条
    * requestId 边界）。agent 进程不碰 userData——存储在记忆服务进程，主进程转发。

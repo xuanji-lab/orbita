@@ -454,6 +454,27 @@ function GroupRows(props: { group: ContextGroupKey; inventory: ContextInventory;
     );
   }
 
+  if (props.group === "cloud") {
+    return (
+      <>
+        {rows(
+          inventory.cloud.rows.map((row) => ({
+            key: `cloud:${row.ref}`,
+            icon: "server" as const,
+            name: row.catalog ? t.contextPanel.cloudCatalog : (row.title ?? row.ref),
+            detail: [
+              row.catalog ? "" : row.mine ? t.contextPanel.cloudMine : row.author === null ? t.contextPanel.cloudUnsigned : row.author,
+              row.rounds === null ? "" : t.contextPanel.rounds(row.rounds.join(", ")),
+            ],
+            tokens: row.tokens,
+            gone: row.gone,
+            turn: row.turn,
+          })),
+        )}
+      </>
+    );
+  }
+
   if (props.group === "mcp") {
     return (
       <>

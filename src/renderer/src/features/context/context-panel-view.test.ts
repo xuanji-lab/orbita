@@ -17,6 +17,7 @@ function inventory(patch: Partial<ContextInventory> = {}): ContextInventory {
     files: { dirs: [], searches: [], tokens: 0 },
     web: { rows: [], tokens: 0 },
     tasks: { rows: [], tokens: 0 },
+    cloud: { rows: [], tokens: 0 },
     mcp: { rows: [], tokens: 0 },
     skills: { rows: [], tokens: 0 },
     ...patch,
@@ -102,6 +103,25 @@ describe("groupSummaries", () => {
       }),
     ).map((group) => group.key);
     deepStrictEqual(keys, ["rules", "files", "web"]);
+  });
+
+  it("云电脑会话自成一组，排在工作区任务之后", () => {
+    const groups = groupSummaries(
+      inventory({
+        tasks: { rows: [{ turn: 1, gone: false, tokens: 5, ref: "", title: null, external: false, catalog: true, rounds: null }], tokens: 5 },
+        cloud: {
+          rows: [
+            { turn: 2, gone: false, tokens: 40, ref: "", title: null, author: null, mine: false, catalog: true, rounds: null },
+            { turn: 2, gone: false, tokens: 60, ref: "cloud:gpubox/ws/s1", title: "调参", author: "Sam Lee", mine: false, catalog: false, rounds: null },
+          ],
+          tokens: 100,
+        },
+      }),
+    );
+    deepStrictEqual(groups, [
+      { key: "tasks", count: 1, liveTokens: 5, allGone: false },
+      { key: "cloud", count: 2, liveTokens: 100, allGone: false },
+    ]);
   });
 });
 

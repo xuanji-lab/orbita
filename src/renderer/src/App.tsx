@@ -2155,6 +2155,10 @@ export function App() {
                 onOpenContextPanel={openContextPanel}
                 onOpenSideChat={openInSideChat}
                 intentOpenableIds={intentOpenableIds}
+                onOpenCloudSession={(target) => {
+                  setOverlay(null);
+                  setRemoteChat(target);
+                }}
               />
             )}
             {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}

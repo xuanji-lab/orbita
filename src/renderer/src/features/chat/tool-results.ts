@@ -16,7 +16,7 @@
  */
 import { diffWords } from "diff";
 import type { ToolTranscriptItem, TranscriptItem } from "@earendil-works/pi-protocol";
-import type { DelegateCard, ReadTaskCard } from "@shared/agent-ipc";
+import type { DelegateCard, ReadOthersCard, ReadTaskCard } from "@shared/agent-ipc";
 import type { ChannelMessageKind } from "@shared/channel";
 import type { CompactedRecord, IntentRecallRecord, SessionRecord, TranscriptRecord } from "@shared/session";
 import type { FileTurnRecord, FileTurnView, MediaArtifact, RevertRecord } from "@shared/revert";
@@ -1299,6 +1299,63 @@ export function readTaskCard(result: ToolTranscriptItem | undefined): ReadTaskCa
   };
 }
 
+/**
+ * read_others 结果 `details` 里的卡（谁的 · 标题；点开在只读的远程对话区里看）。同 readTaskCard 的纪律：
+ * **逐字段校验，坏值判 null**——卡坏了不碍事（展开体还在），拼出一个错的打开目标才碍事。
+ */
+export function readOthersCard(result: ToolTranscriptItem | undefined): ReadOthersCard | null {
+  if (result === undefined || result.status === "running") return null;
+  const details = result.details;
+  if (typeof details !== "object" || details === null) return null;
+  const raw = (details as Record<string, unknown>)["readOthers"];
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  const text = (key: string): string | null => {
+    const field = value[key];
+    return typeof field === "string" ? field : null;
+  };
+  const host = text("host");
+  const dir = text("dir");
+  const sessionId = text("sessionId");
+  const workspaceName = text("workspaceName");
+  const title = text("title");
+  const me = text("me");
+  const author = value["author"];
+  const mode = value["mode"];
+  const roundCount = value["roundCount"];
+  if (host === null || host === "" || dir === null || dir === "" || sessionId === null || sessionId === "") return null;
+  if (workspaceName === null || title === null || me === null || (author !== null && typeof author !== "string")) return null;
+  if ((mode !== "briefing" && mode !== "rounds") || typeof roundCount !== "number" || !Number.isFinite(roundCount)) return null;
+  const rawMirror = value["mirror"];
+  let mirror: ReadOthersCard["mirror"];
+  if (rawMirror !== undefined) {
+    if (typeof rawMirror !== "object" || rawMirror === null) return null;
+    const m = rawMirror as Record<string, unknown>;
+    const linkId = m["linkId"];
+    const readable = m["readable"];
+    const ownerOnline = m["ownerOnline"];
+    const syncedAt = m["syncedAt"];
+    if (typeof linkId !== "string" || typeof readable !== "boolean" || typeof ownerOnline !== "boolean" || typeof syncedAt !== "number") return null;
+    mirror = { linkId, readable, ownerOnline, syncedAt };
+  }
+  const rounds = text("rounds");
+  return {
+    host,
+    dir,
+    sessionId,
+    workspaceName,
+    title,
+    author,
+    mine: value["mine"] === true,
+    me,
+    ...(mirror === undefined ? {} : { mirror }),
+    ...(value["fixture"] === true ? { fixture: true as const } : {}),
+    mode,
+    ...(rounds === null ? {} : { rounds }),
+    roundCount,
+  };
+}
+
 /** show_image 结果 details 里的画廊卡：图给用户看，与模型有没有视觉无关（agent/image-tools.ts） */
 export interface ShowImageCardView {
   images: { data: string; mimeType: string; name: string }[];
@@ -1765,6 +1822,9 @@ export function toolCallSummary(toolName: string, input: unknown): string | null
       const names = value.filter((item): item is string => typeof item === "string" && item !== "");
       return names.length > 0 ? names.map((name) => name.split(/[\\/]/).pop() ?? name).join(" ") : null;
     }
+    // read_others：ref 不给人看（谁的 · 标题等结果卡来了由行补）；列目录时摘按人收窄的名字
+    case "read_others":
+      return str("person");
     case "read_task":
     // 子会话：delegate 的入参同样有 task 字段——派出卡的任务预览复用这条摘要
     case "delegate":

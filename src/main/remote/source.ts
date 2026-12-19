@@ -171,6 +171,11 @@ export interface RemoteSyncInput {
   now: number;
   /** 上一次同步到的快照（离线时保留会话与「我」用）；从没同步过是 null */
   previous: RemoteSnapshot | null;
+  /**
+   * 一台主机这次没同步上时调（失败原样给）。快照里只有粗的离线码，而且从没连上过的主机在快照里一个工作区都没有；
+   * read_others 要说清「哪台连不上、为什么」，RemoteService 用它记下细分原因（不进快照、不进 IPC）
+   */
+  onHostFailure?: (host: RemoteHostConfig, failure: unknown) => void;
 }
 
 /** 单台主机的一次同步结果 */
@@ -284,6 +289,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       }
       continue;
     }
+    input.onHostFailure?.(host, synced.failure);
     const reason = synced.failure instanceof HelperTransportError ? synced.failure.reason : "unknown";
     console.warn(
       `[remote] ${host.name}（${host.ssh}）同步失败：${synced.failure instanceof Error ? synced.failure.message : String(synced.failure)}`,
