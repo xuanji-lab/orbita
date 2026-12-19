@@ -158,3 +158,35 @@ test("estimateCalls：间隔 ≥ 阈值处切段（不问模型），其余各�
   // 两段（0、100 起头）+ 两次切段判断（5、105）
   assert.equal(estimateCalls([{ at: 0 }, { at: 5 }, { at: 100 }, { at: 105 }], 10), 2 + 2 * 3);
 });
+
+test("read_others 的工具结果不进历史生成的轮：只取用户原话与最后一条说完的回答", () => {
+  const teammate = "TEAMMATE-RECORD: Sam 的会话原文";
+  const records: SessionRecord[] = [
+    user("Sam 做了什么", 1000),
+    {
+      id: "a-call",
+      role: "assistant",
+      content: [{ type: "toolCall", toolCallId: "c1", toolName: "read_others", input: { session: "cloud:gpubox/ws-000000000001/x" } }],
+      model: { provider: "p", id: "m" },
+      timestamp: 1100,
+      status: "complete",
+      stopReason: "toolUse",
+    } as TranscriptItem,
+    {
+      id: "t1",
+      role: "tool",
+      toolCallId: "c1",
+      toolName: "read_others",
+      input: { session: "cloud:gpubox/ws-000000000001/x" },
+      content: [{ type: "text", text: teammate }],
+      timestamp: 1150,
+      status: "complete",
+      isError: false,
+    } as TranscriptItem,
+    assistant("Sam 在跑消融实验。", 1200),
+  ];
+  const turns = historyTurnsOf({}, records);
+  assert.equal(turns.length, 1);
+  assert.equal(turns[0]?.assistantText, "Sam 在跑消融实验。");
+  assert.ok(!JSON.stringify(turns).includes("TEAMMATE-RECORD"));
+});
