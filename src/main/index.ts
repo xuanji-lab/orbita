@@ -36,6 +36,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
+import { applyReadOthers } from "./remote/read-others.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
 import { CustomRootsStore, dirsOf, mergeCustomRoots } from "./session/import-custom-roots.ts";
 import { baseDir, DATA_ROOT_SPECS, findDataRoots, hasDirectory } from "./session/import-locate.ts";
@@ -686,7 +687,8 @@ void app.whenReady().then(async () => {
     });
     app.on("before-quit", () => void mirror?.stop());
   }
-  registerRemoteIpc(remoteScene, remoteService, remoteChat, cloudSetup, mirror, remoteViewCache);
+  // read_others（agent 读云电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）
+  const cloudSessions = registerRemoteIpc(remoteScene, remoteService, remoteChat, join(configDir, "remote.json"), cloudSetup, mirror, remoteViewCache);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，
@@ -1649,6 +1651,19 @@ void app.whenReady().then(async () => {
         );
       return;
     }
+    // read_others：读云电脑上的会话（ssh 与快照都在主进程）。读者只有三个读方法（remote/read-others.ts），
+    // 这条路径发不了话、停不了回合。同样任何路径都回执
+    if (event.type === "readOthersRequest") {
+      void applyReadOthers(cloudSessions, event)
+        .then((result) => agentHost.answerReadOthers(event.requestId, result))
+        .catch((cause: unknown) =>
+          agentHost.answerReadOthers(event.requestId, {
+            ok: false,
+            error: cause instanceof Error ? cause.message : String(cause),
+          }),
+        );
+      return;
+    }
     if (event.type === "readTaskRequest") {
       void applyReadTask(sessions, event, workspaces, channels, externalSessions)
         .then((result) => agentHost.answerReadTask(event.requestId, result))
@@ -2291,6 +2306,8 @@ void app.whenReady().then(async () => {
     // 这一轮是谁发起的（闸门据此判「用户此刻能不能回答」）：自动化开轮时写 automation，
     // 其余（renderer 手点 submit / interrupt / compact）写 user。
     (sessionId, origin) => computerUseTurnOrigins.set(sessionId, origin),
+    // read_others 只在配了云电脑（或开着 fixture）时注册
+    () => cloudSessions.available(),
   );
   // 子会话：派出 / 发信 / 代父发言 / 终止的依赖注入（channel/requests.ts 的纯核 + 这里的胶水）。
   // submitTurn 拿 agentIpc 刚返回的那个函数——子首轮与父→子空闲投递不重新拼一遍

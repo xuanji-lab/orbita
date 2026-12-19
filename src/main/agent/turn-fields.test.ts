@@ -50,6 +50,7 @@ const environment = {
   },
   planFirst: false,
   pluginTools: false,
+  cloudSessions: false,
 };
 
 describe("turnFields", () => {
@@ -75,6 +76,11 @@ describe("turnFields", () => {
   test("pluginTools 原样进命令：开 = true，关 = false", () => {
     assert.equal(turnFields(input, provider, "/pi", "/a", [], { ...environment, pluginTools: true }).pluginTools, true);
     assert.equal(turnFields(input, provider, "/pi", "/a", [], environment).pluginTools, false);
+  });
+
+  test("cloudSessions 原样进命令：配了云电脑 = true（runtime 据此注册 read_others），没配 = false", () => {
+    assert.equal(turnFields(input, provider, "/pi", "/a", [], { ...environment, cloudSessions: true }).cloudSessions, true);
+    assert.equal(turnFields(input, provider, "/pi", "/a", [], environment).cloudSessions, false);
   });
 
   // 续会话的唯一通路：renderer 的 resume → 命令的 piSessionFile → runtime 的 SessionManager.open。

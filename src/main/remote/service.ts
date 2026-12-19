@@ -16,9 +16,17 @@
  * 同步去重：上一次还没完就又到点了，共享同一个 Promise（ssh 有连接复用，但没必要叠着跑）。
  */
 import type { RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
+import type { CloudUnreachable } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, type RemoteConfig } from "./config.ts";
+import { HelperTransportError } from "./helper-client.ts";
 import { syncRemote } from "./source.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
+
+/** 一台云电脑最近一次没同步上的原因（细分码 + ssh / 助手的原话，已截断） */
+export interface RemoteHostFailure {
+  reason: CloudUnreachable;
+  detail: string;
+}
 
 /** 推送一份快照给一个订阅者（IPC 层实现里自己挡已销毁的 sender） */
 export type SnapshotSink = (snapshot: RemoteSnapshot | null) => void;
@@ -47,6 +55,10 @@ export class RemoteService {
   private lastKey: string | null = null;
   private lastPushAt = 0;
   private inFlight: Promise<RemoteSnapshot | null> | null = null;
+  /** 最近一次同步完成的时刻（本机钟）；还没同步过是 null。read_others 据此判断快照新不新鲜 */
+  private syncedAt: number | null = null;
+  /** 主机名 → 最近一次同步没连上的原因；这次连上了就删掉（只给 read_others 说清楚，不进快照） */
+  private failures = new Map<string, RemoteHostFailure>();
   /** 订阅者：key 是 IPC 层的 webContents（对象身份），value 是推快照的口子 */
   private readonly subscribers = new Map<object, SnapshotSink>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -126,6 +138,16 @@ export class RemoteService {
     return this.synced ? this.snapshot : null;
   }
 
+  /** 当前快照是什么时候同步出来的（本机钟）；还没同步过是 null */
+  get lastSyncAt(): number | null {
+    return this.syncedAt;
+  }
+
+  /** 最近一次同步里没连上的云电脑（主机名 → 原因）；连上的不在里面 */
+  get hostFailures(): ReadonlyMap<string, RemoteHostFailure> {
+    return this.failures;
+  }
+
   /** 同步一次；变了才推。并发调用共享同一次同步 */
   sync(): Promise<RemoteSnapshot | null> {
     this.inFlight ??= this.doSync().finally(() => {
@@ -164,11 +186,20 @@ export class RemoteService {
       return null;
     }
     let next: RemoteSnapshot;
+    const failures = new Map<string, RemoteHostFailure>();
     try {
       next = await syncRemote(this.deps.exec, {
         config,
         now: this.deps.now(),
         previous: this.snapshot,
+        onHostFailure: (host, failure) => {
+          failures.set(
+            host.name,
+            failure instanceof HelperTransportError
+              ? { reason: failure.unreachable, detail: failure.detail }
+              : { reason: "unknown", detail: (failure instanceof Error ? failure.message : String(failure)).slice(0, 200) },
+          );
+        },
       });
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug：保留现状，本轮不推，
@@ -176,6 +207,8 @@ export class RemoteService {
       console.warn(`[remote] 同步出错了：${error instanceof Error ? error.message : String(error)}`);
       return this.snapshot;
     }
+    this.failures = failures;
+    this.syncedAt = this.deps.now();
     const changed = !this.synced || contentKey(next) !== this.lastKey;
     // 内容没变就不推——但 syncedAt 每次同步都在走，光靠它会每 5 秒推一次空更新；
     // 太久没推就推一次心跳，让界面上的「上次同步于…」不落灰

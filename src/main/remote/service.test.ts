@@ -229,3 +229,31 @@ describe("RemoteService", () => {
     service.stop();
   });
 });
+
+describe("RemoteService 给 read_others 的两样：同步时刻与连不上的细分原因", () => {
+  test("连不上的那台记下细分原因与原话（快照里只有粗码）；下次连上就清掉；lastSyncAt 跟着每次同步走", async () => {
+    let clock = 1_000;
+    let reachable = false;
+    const ok = makeExec({ title: "t" });
+    const service = new RemoteService({
+      configPath: "/nonexistent",
+      loadConfig: () => Promise.resolve(CONFIG),
+      now: () => clock,
+      exec: (request) =>
+        reachable
+          ? ok.exec(request)
+          : Promise.resolve({ code: 255, stdout: "", stderr: "dev@100.64.0.10: Permission denied (publickey).", timedOut: false, spawnError: null }),
+    });
+    assert.equal(service.lastSyncAt, null);
+    const offline = await service.sync();
+    assert.deepEqual(offline?.workspaces, []);
+    assert.equal(service.lastSyncAt, 1_000);
+    assert.deepEqual(service.hostFailures.get("gpubox"), { reason: "no-key", detail: "dev@100.64.0.10: Permission denied (publickey)." });
+    reachable = true;
+    clock = 2_000;
+    await service.sync();
+    assert.equal(service.lastSyncAt, 2_000);
+    assert.equal(service.hostFailures.size, 0);
+    service.stop();
+  });
+});

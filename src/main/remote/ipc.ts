@@ -55,7 +55,9 @@ import {
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { readLocalPublicKeys } from "./local-keys.ts";
+import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
+import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
 import type { CloudSetupService } from "./setup-service.ts";
 import type { RemoteService } from "./service.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
@@ -68,14 +70,20 @@ export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtur
   return null;
 }
 
+/**
+ * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者——与侧栏、对话区同一个数据源：
+ * fixture 开着就读同一份合成数据（同一个 RemoteChatFixture），否则包住同一个 RemoteService / RemoteChatService。
+ * configPath = remote.json（读者每次现读，判断配没配云电脑）
+ */
 export function registerRemoteIpc(
   scene: RemoteFixtureScene | null,
-  service: RemoteService | null,
-  chat: RemoteChatService | null,
+  service: RemoteService,
+  chat: RemoteChatService,
+  configPath: string,
   setup: CloudSetupService | null = null,
   mirror: MirrorService | null = null,
   viewCache: ViewCache | null = null,
-): void {
+): CloudSessionsReader {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -83,14 +91,14 @@ export function registerRemoteIpc(
   const subscriberCleanups = new Map<WebContents, () => void>();
 
   ipcMain.handle(remoteChannels.list, async (): Promise<RemoteSnapshot | null> => {
-    if (scene === null) return service?.list() ?? null;
+    if (scene === null) return service.list();
     if (fixtureDelay > 0) await new Promise((resolve) => setTimeout(resolve, fixtureDelay));
     return remoteFixture(scene, Date.now());
   });
   ipcMain.handle(remoteChannels.retry, (_event, raw: unknown): Promise<RemoteSnapshot | null> | RemoteSnapshot | null => {
     if (!isRemoteWorkspaceRef(raw)) throw new Error("invalid remote workspace ref");
     if (scene !== null) return remoteFixture(scene, Date.now());
-    return service?.retry(raw) ?? null;
+    return service.retry(raw);
   });
   ipcMain.handle(remotePushChannels.subscribe, (event): void => {
     if (scene !== null) {
@@ -100,7 +108,6 @@ export function registerRemoteIpc(
       else send();
       return;
     }
-    if (service === null) return;
     const sender = event.sender;
     if (!subscriberCleanups.has(sender)) {
       const drop = (): void => {
@@ -128,8 +135,20 @@ export function registerRemoteIpc(
     subscriberCleanups.get(event.sender)?.();
   });
 
-  registerRemoteChatIpc(scene, chat, viewCache);
+  // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
+  const chatFixture =
+    scene === null
+      ? null
+      : new RemoteChatFixture(scene, (snapshot) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
+          }
+        });
+  registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   registerRemoteSetupIpc(scene, setup, mirror);
+  return scene === null || chatFixture === null
+    ? createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat })
+    : createFixtureCloudSessionsReader(scene, chatFixture);
 }
 
 /** 共享状态（整份）推给所有窗口：上传服务（index.ts 建它时传进去）与 fixture 共用 */
@@ -255,16 +274,7 @@ const CHAT_OFF = "remote chat not available (no remote.json)";
  * 侧栏快照）。订阅按 webContents 记，一个窗口同时只看一条，watch 新的即退订旧的；页面导航 /
  * 渲染进程没了自动退订。
  */
-function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, viewCache: ViewCache | null): void {
-  // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
-  const fixture =
-    scene === null
-      ? null
-      : new RemoteChatFixture(scene, (snapshot) => {
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
-          }
-        });
+function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, fixture: RemoteChatFixture | null, viewCache: ViewCache | null): void {
   if (fixture !== null) console.log(`[remote] 对话区用 fixture 合成数据（ORBITA_REMOTE_FIXTURE=${scene}），发话 / 停都是假响应`);
   const watching = new Map<WebContents, () => void>();
   const known = (ref: { host: string; dir: string }): boolean => fixture !== null && fixture.knowsWorkspace(ref);

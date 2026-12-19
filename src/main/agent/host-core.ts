@@ -12,6 +12,7 @@ import type {
   ChannelSendOutcome,
   DelegateOutcome,
   ModelCostsOutcome,
+  ReadOthersOutcome,
   ReadTaskOutcome,
 } from "../../shared/agent-ipc.ts";
 import type { ChannelDelivery } from "../../shared/channel.ts";
@@ -514,6 +515,17 @@ export class AgentHostCore {
       ok: result.ok,
       ...(result.status === undefined ? {} : { status: result.status }),
       ...(result.error === undefined ? {} : { error: result.error }),
+    } satisfies AgentCommand);
+  }
+
+  /** read_others 读请求的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */
+  answerReadOthers(requestId: string, result: ReadOthersOutcome): void {
+    this.child?.postMessage({
+      type: "readOthersResult",
+      requestId,
+      ...(result.ok
+        ? { ok: true as const, card: result.card, text: result.text }
+        : { ok: false as const, error: result.error }),
     } satisfies AgentCommand);
   }
 
