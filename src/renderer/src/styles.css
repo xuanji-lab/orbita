@@ -1684,6 +1684,26 @@ button.ws-fold {
  * 共享工作区的「留言」行（每组一行，在按人分的小组上面）：行尾是给我的、还没看过的留言数——半粗主墨、等宽数字，
  * 比行尾时间（三级灰）重一档就够，不上色（橙色只给「在等我」的会话）。组收起时同一个数挂在组头，可点
  */
+/*
+ * 侧栏共享区唯一的角标：给我的新留言数（「同伴」一行、收起时的组头、同伴页的留言页签）。强调色实底，
+ * 与会话条数那种灰字计数分开——它是「有人在跟你说话」，不是「这里有几条」
+ */
+.shared-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: 999px;
+  background: var(--color-accent);
+  color: var(--color-accent-fg);
+  font-family: var(--font-family-business);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
 .shared-notes-count {
   font-size: var(--font-size-xs);
   font-weight: var(--weight-semibold);

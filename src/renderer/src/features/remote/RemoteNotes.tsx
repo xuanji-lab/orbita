@@ -26,7 +26,7 @@ import { Notice } from "../chat/ChatView";
 import { SelectButton } from "../settings/SettingControls";
 import { staleAge } from "../../shell/remote-groups.ts";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
-import { noteAboutOf, noteSections, notePersonName, noteTaskDraft, type LocalSessionRef, type NoteSectionKey } from "./remote-notes.ts";
+import { noteAboutOf, noteSections, notePersonName, notesToMarkSeen, noteTaskDraft, type LocalSessionRef, type NoteSectionKey } from "./remote-notes.ts";
 import "../settings/providers-view.css";
 import "./notes.css";
 
@@ -49,6 +49,10 @@ export function RemoteNotes(props: {
   /** 快照里的这个共享工作区；不在了（被移除 / 还没读到）是 null */
   workspace: RemoteWorkspace | null;
   fixture: boolean;
+  /**
+   * 留言页签此刻显示着。同伴页两个页签都挂着（切页签不丢草稿与滚动位置），只有显示着才记看过
+   */
+  shown: boolean;
   onFilter: (about: string | null) => void;
   onOpenChat: (target: RemoteChatTarget) => void;
   /**
@@ -70,12 +74,9 @@ export function RemoteNotes(props: {
     [workspace, me, target.about],
   );
 
-  // 打开即把看得见的记成看过（已完成的收着时不算看见）；只记在本机，主进程推一份盖好看过的快照回来
-  const unseen = sections
-    .filter((section) => section.key !== "done" || doneOpen)
-    .flatMap((section) => section.notes)
-    .filter((note) => !note.seen)
-    .map((note) => note.id);
+  // 显示出来即把看得见的记成看过（已完成的收着时不算看见；同伴页停在「会话」页签时一条都不算）；
+  // 只记在本机，主进程推一份盖好看过的快照回来
+  const unseen = notesToMarkSeen(props.shown, sections, doneOpen);
   const unseenKey = unseen.join(",");
   useEffect(() => {
     if (workspace === null || unseen.length === 0) return;
