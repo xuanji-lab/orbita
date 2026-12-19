@@ -99,8 +99,8 @@ export interface SessionStoreHooks {
   onRemoved?: (id: string) => void;
   /**
    * meta 落盘之后（`writeMeta` 的唯一收口：标题、归档、迁移工作区、每条记录带的 updatedAt 都过它），内存索引已是新值。
-   * 消费者是共享上传（main/remote/mirror.ts）：会话被迁出共享的工作区 / 归档时要当场把云电脑上的副本删掉，
-   * 不能等定期对账——「迁出即不再共享」是隐私预期。同步调用、不 await，消费者只做 O(1) 的标脏。
+   * 消费者是共享上传（main/remote/mirror.ts）：会话被迁出共享的工作区时要当场把云电脑上的副本删掉，
+   * 不能等定期对账——「迁出即不再共享」是隐私预期；归档 / 取消归档只换云端 meta 上的标记。同步调用、不 await，消费者只做 O(1) 的标脏。
    */
   onMetaWritten?: (id: string) => void;
 }

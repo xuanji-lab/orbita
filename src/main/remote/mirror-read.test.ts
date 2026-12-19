@@ -671,26 +671,60 @@ describe("镜像会话：历史改写（行为 7）", () => {
     assert.ok(!JSON.stringify(merged(pushes)).includes("旧的"));
   });
 
-  test("会话被删 / 归档 / 移出共享的工作区：副本消失，开着的视图被告知", async () => {
-    for (const id of [S1, S2, S3]) {
+  test("会话被删 / 移出共享的工作区：副本消失，开着的视图被告知", async () => {
+    for (const id of [S1, S3]) {
       await h.store.ensureSession(meta(id, WS_SHARED));
       await h.store.record(id, userItem(`内容 ${id.slice(0, 2)}`));
     }
     const linkId = await linkShared();
-    for (const id of [S1, S2, S3]) await settled(linkId, id);
+    for (const id of [S1, S3]) await settled(linkId, id);
     const reader = await makeReader();
     const views = new Map<string, RemoteTranscriptUpdate[]>();
-    for (const id of [S1, S2, S3]) views.set(id, await open(reader, refOf(reader.snapshot, id)));
+    for (const id of [S1, S3]) views.set(id, await open(reader, refOf(reader.snapshot, id)));
     await h.store.remove(S1);
-    await h.store.setArchived(S2, true);
     await h.store.relocate(S3, WS_PRIVATE, "/repo/private");
-    for (const id of [S1, S2, S3]) {
+    for (const id of [S1, S3]) {
       const pushes = views.get(id) ?? [];
       await waitFor(async () => last(pushes)?.ok === false, WITHIN, `view of ${id} told`);
       const result = last(pushes);
       assert.ok(result !== undefined && !result.ok && result.failure === "missing");
     }
     assert.deepEqual(mirrorRows(await snapshotFor(TEAM)), []);
+  });
+
+  test("主人归档（2026-12-19 起不删副本）：行还在、带 archived；开着的视图不被打断、接着跟；取消归档后 archived 没了，内容始终与主人一致", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED, { archived: true }));
+    await h.store.record(S2, userItem("共享之前就归档了"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    const reader = await makeReader();
+    const rowOf = (id: string): RemoteSnapshot["workspaces"][number]["sessions"][number] | undefined =>
+      mirrorRows(reader.snapshot).find((row) => row.id === id);
+    assert.equal(rowOf(S1)?.origin?.archived, undefined);
+    assert.equal(rowOf(S2)?.origin?.archived, true);
+    // 归档了的照样能打开，与主人一致
+    const archivedView = await open(reader, refOf(reader.snapshot, S2));
+    await waitFor(() => sameAsOwner(archivedView, S2), WITHIN, "archived copy readable");
+    const ref = refOf(reader.snapshot, S1);
+    const pushes = await open(reader, ref);
+    await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live");
+    await h.store.setArchived(S1, true);
+    await h.store.record(S1, userItem("归档之后写的"));
+    await settled(linkId, S1);
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "open view follows the archived session");
+    assert.ok(pushes.every((push) => push.result.ok), "归档不打断开着的视图");
+    await reader.refresh();
+    assert.equal(rowOf(S1)?.origin?.archived, true);
+    await h.store.setArchived(S1, false);
+    await waitFor(async () => {
+      await reader.refresh();
+      return rowOf(S1)?.origin?.archived === undefined;
+    }, WITHIN, "unarchived row back to normal");
+    assert.ok(pushes.every((push) => push.result.ok));
+    assert.ok(await sameAsOwner(pushes, S1));
   });
 });
 
@@ -738,7 +772,7 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     return told >= 0 && pushes.slice(told + 1).some((push) => push.result.ok && push.result.reset) && last(pushes)?.ok === true;
   }
 
-  test("主人归档又取消归档：中间说「不再共享」；侧栏再列出它时视图从头接上，与主人一致，follow 接着跟", async () => {
+  test("主人移出共享的工作区又移回来：中间说「不再共享」；侧栏再列出它时视图从头接上，与主人一致，follow 接着跟", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     await h.store.record(S1, assistantItem("答一"));
@@ -750,18 +784,18 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     const pushes = await open(reader, ref);
     await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live");
 
-    await h.store.setArchived(S1, true);
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/private");
     await waitFor(async () => last(pushes)?.ok === false, WITHIN, "open view told");
     const told = last(pushes);
-    assert.ok(told !== undefined && !told.ok && told.failure === "missing", "归档期间说不再共享");
+    assert.ok(told !== undefined && !told.ok && told.failure === "missing", "移出期间说不再共享");
     await reader.refresh();
     assert.deepEqual(mirrorRows(reader.snapshot), [], "侧栏里也没了");
     const callsWhileGone = h.chatCalls.length;
     await sleep(800);
     assert.equal(h.chatCalls.length, callsWhileGone, "侧栏没再列出它：不问");
 
-    // 取消归档（同一关联、同一会话 id、新的一代），其间主人又写了几条
-    await h.store.setArchived(S1, false);
+    // 移回来（同一关联、同一会话 id、新的一代），其间主人又写了几条
+    await h.store.relocate(S1, WS_SHARED, "/repo/game");
     await h.store.record(S1, userItem("取消归档后写的"));
     await settled(linkId, S1);
     assert.equal(last(pushes)?.ok, false, "侧栏还没同步之前视图不动（不靠紧循环发现）");
@@ -906,9 +940,9 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     const ref = refOf(reader.snapshot, S1);
     const pushes = await open(reader, ref);
     await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live");
-    // 轮询拉到了归档之前的那一代，结果迟迟不回
+    // 轮询拉到了移出之前的那一代，结果迟迟不回
     const release = await holdOnePoll();
-    await h.store.setArchived(S1, true);
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/private");
     await waitFor(
       async () => (await readMirrorCopy(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions"), S1)) === null,
       WITHIN,
@@ -916,8 +950,8 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     );
     h.streamsDown = false;
     await waitFor(async () => last(pushes)?.ok === false, WITHIN, "told missing");
-    // 取消归档：新的一代；兜底复查把视图接上
-    await h.store.setArchived(S1, false);
+    // 移回来：新的一代；兜底复查把视图接上
+    await h.store.relocate(S1, WS_SHARED, "/repo/game");
     await settled(linkId, S1);
     await waitFor(async () => last(pushes)?.ok === true && (await sameAsOwner(pushes, S1)), WITHIN, "resumed");
     await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live again");

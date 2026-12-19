@@ -1704,9 +1704,18 @@ def new_generation(meta):
     return max(1, now_ms())
 
 
+def with_archived(meta, archived):
+    # 归档标记（2026-12-19）：只有 true 才写，缺席 = 没归档（老客户端写的副本都缺席）。日志不动，只改 meta
+    updated = dict(meta)
+    updated.pop("archived", None)
+    if archived:
+        updated["archived"] = True
+    return updated
+
+
 def mirror_meta(item, generation, nbytes, changed_at, now):
     source = item["source"]
-    return {
+    return with_archived({
         "sessionId": item["sessionId"],
         "format": MIRROR_FORMAT,
         "title": item["title"],
@@ -1716,7 +1725,7 @@ def mirror_meta(item, generation, nbytes, changed_at, now):
         "source": {"bytes": source["bytes"], "anchor": source["anchor"]},
         "changedAt": changed_at,
         "syncedAt": now,
-    }
+    }, item["archived"])
 
 
 def parse_mirror_item(raw):
@@ -1748,6 +1757,7 @@ def parse_mirror_item(raw):
         created = raw.get("createdAt")
         item["title"] = title[:MAX_TITLE] if isinstance(title, str) else ""
         item["createdAt"] = created if is_count(created) else 0
+        item["archived"] = raw.get("archived") is True
     if op in ("append", "commit"):
         source = raw.get("source")
         if not isinstance(source, dict) or not is_count(source.get("bytes")) or not isinstance(source.get("anchor"), str) or SHA256_RE.match(source["anchor"]) is None:
@@ -1800,7 +1810,7 @@ def mirror_apply(directory, item, data, now):
     if op == "meta":
         if meta is None:
             return conflict()
-        updated = dict(meta)
+        updated = with_archived(meta, item["archived"])
         updated["title"] = item["title"]
         updated["syncedAt"] = now
         write_private_json(meta_path, updated)
@@ -2107,6 +2117,7 @@ def reader_meta(sessions_dir, sid):
         "bytes": raw["bytes"],
         "changedAt": raw["changedAt"],
         "syncedAt": raw["syncedAt"],
+        "archived": raw.get("archived") is True,
     }, None
 
 
@@ -2118,7 +2129,9 @@ def mirror_format_ok(meta, accept):
 
 
 def list_mirrors(home, ws_ids, people, now):
-    # 每个登记着的共享工作区的副本摘要（只读 link.json 与 meta，不打开日志）。回 {ws_id: [摘要…]}，按 changedAt 新→旧，各自封顶
+    # 每个登记着的共享工作区的副本摘要（只读 link.json 与 meta，不打开日志）。回 {ws_id: [摘要…]}，各自封顶
+    # MAX_SESSIONS_PER_WORKSPACE 条：没归档的在前（新→旧），归档的在后（新→旧）——封顶只会挤掉最旧的归档副本，
+    # 不会因为归档的多就把没归档的挤出去。被挤掉的归档副本还在云电脑上，只是这次不列（侧栏「已归档 · N」也不数它）
     out = {ws_id: [] for ws_id in ws_ids}
     root = mirrors_root(home)
     if not ws_ids or not real_dir(root):
@@ -2171,9 +2184,10 @@ def list_mirrors(home, ws_ids, people, now):
                 "syncedAt": meta["syncedAt"],
                 "aliveAt": link["aliveAt"],
                 "running": sid in running,
+                "archived": meta["archived"],
             })
     for ws_id in out:
-        out[ws_id].sort(key=lambda item: item["changedAt"], reverse=True)
+        out[ws_id].sort(key=lambda item: (item["archived"], -item["changedAt"]))
         del out[ws_id][MAX_SESSIONS_PER_WORKSPACE:]
     return out
 

@@ -289,6 +289,24 @@ describe("syncRemote：镜像会话（别人本机会话的副本）", () => {
     assert.equal(snapshot.workspaces[0]?.sessions[0]?.id, A, "与云端会话按最后活动混排");
   });
 
+  test("归档标记：archived === true 才带 origin.archived；老助手不回这个键、或不是 true，都当没归档", async () => {
+    const { exec } = fakeExecutor({
+      list: (target) =>
+        target === "100.64.0.10"
+          ? okResult({
+              me: ME_AUTHOR,
+              now: CLOUD_NOW,
+              workspaces: [workspace("/home/dev/ddpm", [], { mirrors: [mirror(A, { archived: true }), mirror(B), mirror(C, { archived: "true" })] })],
+            })
+          : okResult({ workspaces: [], me: null }),
+    });
+    const snapshot = await syncRemote(exec, { config: CONFIG, now: NOW, previous: null });
+    const byId = new Map((snapshot.workspaces[0]?.sessions ?? []).map((row) => [row.id, row]));
+    assert.equal(byId.get(A)?.origin?.archived, true);
+    assert.equal(byId.get(B)?.origin !== undefined && "archived" in byId.get(B)!.origin!, false);
+    assert.equal(byId.get(C)?.origin?.archived, undefined);
+  });
+
   test("老助手没回 now：副本照列，一律按主人不在线；连不上时沿用的旧副本不说在跑、不说主人在线", async () => {
     const { exec } = fakeExecutor({
       list: (target) =>

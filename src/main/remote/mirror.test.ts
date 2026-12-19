@@ -336,7 +336,7 @@ describe("共享上传：什么时候传、传什么", () => {
     assert.ok(!all.includes("私有标题"));
   });
 
-  test("共享：已有的根会话（不含子会话、归档的、没转正的自动化会话）全部传上去，之后新建的、新写的几秒内到", async () => {
+  test("共享：已有的根会话（含归档的；不含子会话、没转正的自动化会话）全部传上去，之后新建的、新写的几秒内到", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED, { title: "根会话" }));
     await h.store.record(S1, userItem("一"));
     await h.store.ensureSession(meta(S2, WS_SHARED, { parentId: S1 }));
@@ -348,7 +348,8 @@ describe("共享上传：什么时候传、传什么", () => {
     const linkId = await linkShared();
     await waitFor(() => inSync(linkId, S1), 5000, "existing session uploaded");
     await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
-    assert.deepEqual(await cloudIds(linkId), [S1]);
+    assert.deepEqual(await cloudIds(linkId), [S1, S3]);
+    assert.ok(await inSync(linkId, S3), "共享之前就归档了的也传上去");
     // 新建的会话 + 新记录：默认节奏（尾随 1.5 秒 / 最长 5 秒）下几秒内到
     await h.restart({ heartbeatMs: 600_000 });
     const NEW = "55555555-5555-4555-8555-555555555555";
@@ -485,7 +486,7 @@ describe("共享上传：副本恰好等于本地（断网、回执丢失、崩�
 });
 
 describe("共享上传：删副本", () => {
-  test("归档 / 迁出 / 删除：云端副本当场删；取消归档再传回来", async () => {
+  test("迁出 / 删除：云端副本当场删；归档的同时在场，副本不动；迁回来再传上去", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     await h.store.ensureSession(meta(S2, WS_SHARED));
@@ -497,18 +498,19 @@ describe("共享上传：删副本", () => {
     await h.store.setArchived(S1, true);
     await h.store.relocate(S2, WS_PRIVATE, "/repo/private");
     await h.store.remove(S3);
-    await waitFor(async () => (await cloudIds(linkId)).length === 0, 2000, "all three removed promptly");
-    await h.store.setArchived(S1, false);
-    await waitFor(() => inSync(linkId, S1), 5000, "unarchived uploads again");
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 2000, "moved-out and deleted removed promptly");
+    assert.deepEqual(await cloudIds(linkId), [S1], "归档的那条留着");
+    await h.store.relocate(S2, WS_SHARED, "/repo/game");
+    await waitFor(() => inSync(linkId, S2), 5000, "moved back uploads again");
   });
 
-  test("回执还在路上时被归档：这一轮刚提交的副本也当场删（不等下一次对账）", async () => {
+  test("回执还在路上时被迁出：这一轮刚提交的副本也当场删（不等下一次对账）", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     h.pushReplyDelayMs = 600;
     const linkId = await linkShared();
     await waitFor(async () => (await cloudIds(linkId)).includes(S1), 5000, "committed on the cloud, reply still in flight");
-    await h.store.setArchived(S1, true);
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/private");
     h.pushReplyDelayMs = 0;
     await waitFor(async () => (await cloudIds(linkId)).length === 0, 3000, "removed right after the in-flight push");
   });
@@ -560,6 +562,157 @@ describe("共享上传：删副本", () => {
     await sleep(300);
     assert.deepEqual(h.sent.slice(before), []);
     assert.ok((await cloud(linkId, S1)) !== null);
+  });
+});
+
+/** 云端这条副本的 meta（不在回 null） */
+async function cloudMeta(linkId: string, id: string): Promise<Record<string, unknown> | null> {
+  const path = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.meta.json`);
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** 云端这条副本那一代日志的原始字节（逐字节比对用） */
+async function cloudLogBytes(linkId: string, id: string): Promise<Buffer | null> {
+  const m = await cloudMeta(linkId, id);
+  if (m === null) return null;
+  return readFile(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.g${String(m["generation"])}.jsonl`));
+}
+
+/** 云端 meta 上的归档标记（true / 缺席） */
+async function cloudArchived(linkId: string, id: string): Promise<boolean | null> {
+  const m = await cloudMeta(linkId, id);
+  return m === null ? null : m["archived"] === true;
+}
+
+describe("共享上传：归档不影响副本（2026-12-19）", () => {
+  test("归档 / 取消归档：副本的日志逐字节不变、代号不变，只有 meta 的 archived 跟着变；从头到尾读者没有一刻读不到", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { title: "长期项目" }));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S1, imageItem());
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]);
+    const bytes = await cloudLogBytes(linkId, S1);
+    const generation = (await cloudMeta(linkId, S1))?.["generation"];
+    assert.equal(await cloudArchived(linkId, S1), false);
+    assert.equal((await cloudMeta(linkId, S1))?.["archived"], undefined, "没归档时不写这个键（老读者看到的 meta 与以前一样）");
+    const sentBefore = h.sent.length;
+    await h.store.setArchived(S1, true);
+    await waitFor(async () => (await cloudArchived(linkId, S1)) === true, 5000, "archived flag on the cloud");
+    assert.deepEqual(await cloudLogBytes(linkId, S1), bytes);
+    assert.equal((await cloudMeta(linkId, S1))?.["generation"], generation);
+    assert.equal((await cloudMeta(linkId, S1))?.["title"], "长期项目");
+    await h.store.setArchived(S1, false);
+    await waitFor(async () => (await cloudArchived(linkId, S1)) === false, 5000, "flag cleared");
+    assert.deepEqual(await cloudLogBytes(linkId, S1), bytes);
+    assert.equal((await cloudMeta(linkId, S1))?.["generation"], generation);
+    assert.ok(!h.sent.slice(sentBefore).includes("mirror-remove"), "归档 / 取消归档不删副本");
+    // 归档期间照常写的也传（归档的会话一样追平）
+    await h.store.setArchived(S1, true);
+    await h.store.record(S1, userItem("归档之后又写的"));
+    await waitFor(async () => (await inSync(linkId, S1)) && (await cloudArchived(linkId, S1)) === true, 5000, "archived session keeps syncing");
+    await assertAlwaysPresent(probe);
+  });
+
+  test("归档的照传、照留：共享之前就归档了的传上去带着标记；重启对账不删、不重传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { archived: true }));
+    await h.store.record(S1, userItem("老早就归档了"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("没归档"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    assert.equal(await cloudArchived(linkId, S1), true);
+    assert.equal(await cloudArchived(linkId, S2), false);
+    const probe = watchPresence(linkId, [S1, S2]);
+    const pushesBefore = h.pushes.length;
+    const sentBefore = h.sent.length;
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced after restart");
+    await sleep(200);
+    assert.ok(!h.sent.slice(sentBefore).includes("mirror-remove"));
+    assert.deepEqual(h.pushes.slice(pushesBefore).flat(), [], "没变就不推数据");
+    assert.deepEqual(await cloudIds(linkId), [S1, S2]);
+    await assertAlwaysPresent(probe);
+  });
+
+  test("老客户端传的副本没有 archived 键 = 没归档；本机是归档的，新客户端对账时补上标记（只换 meta）", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    await h.store.setArchived(S1, true);
+    // 云端还是老样子（没有 archived 键）
+    assert.equal((await cloudMeta(linkId, S1))?.["archived"], undefined);
+    const bytes = await cloudLogBytes(linkId, S1);
+    await h.restart();
+    await waitFor(async () => (await cloudArchived(linkId, S1)) === true, 5000, "flag added");
+    assert.deepEqual(await cloudLogBytes(linkId, S1), bytes);
+  });
+
+  test("归档 / 取消归档撞上断网、丢回执、被杀、重启：收敛到本机的归档状态，副本逐字节等于本地，从不缺席", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const probe = watchPresence(linkId, [S1]);
+    // 断网时归档、联网后取消再归档
+    h.offline = true;
+    await h.store.setArchived(S1, true);
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    h.offline = false;
+    await waitFor(async () => (await cloudArchived(linkId, S1)) === true, 5000, "archived after reconnect");
+    // 丢回执：meta 在云电脑上换了、客户端没拿到回执
+    await settled(linkId, S1);
+    h.dropPushReply = 1;
+    await h.store.setArchived(S1, false);
+    await waitFor(async () => h.dropPushReply === 0, 5000, "reply dropped");
+    await waitFor(async () => (await cloudArchived(linkId, S1)) === false && h.views[0]?.state === "synced", 5000, "converged after dropped reply");
+    // meta 推送在路上时退出（被杀），关着的时候又归档；重启后补上
+    h.pushReplyDelayMs = 400;
+    await h.store.setArchived(S1, true);
+    await waitFor(async () => h.inFlight > 0, 3000, "meta push in flight");
+    await h.mirror.stop();
+    h.pushReplyDelayMs = 0;
+    await h.store.setArchived(S1, false);
+    await h.store.setArchived(S1, true);
+    await h.store.record(S1, userItem("关着时写的"));
+    await h.restart();
+    await waitFor(async () => (await inSync(linkId, S1)) && (await cloudArchived(linkId, S1)) === true, 5000, "converged after restart");
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    assert.ok(!h.sent.includes("mirror-remove"));
+    await assertAlwaysPresent(probe);
+  });
+
+  test("删副本的只有这几件事：归档、取消归档、改名、置顶、星标、未读、换模型、写记录都不发 mirror-remove；删除、迁出、停止共享才删", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    await h.store.setArchived(S1, true);
+    await h.store.rename(S1, "改个名");
+    await h.store.setPinned(S1, true);
+    await h.store.setStarred(S1, true);
+    await h.store.setUnread(S1, { at: 5, failed: false });
+    await h.store.setModel(S1, "zai", "glm-5.4");
+    await h.store.setThinkingLevel(S1, "high");
+    await h.store.record(S1, userItem("又一句"));
+    await h.store.setArchived(S1, false);
+    await waitFor(async () => (await inSync(linkId, S1)) && (await cloudMeta(linkId, S1))?.["title"] === "改个名" && h.views[0]?.state === "synced", 5000, "settled");
+    assert.ok(!h.sent.includes("mirror-remove"));
+    assert.deepEqual(await cloudIds(linkId), [S1, S2]);
+    await h.store.remove(S2);
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 3000, "deleted removes");
+    await h.store.relocate(S1, null, "/repo");
+    await waitFor(async () => (await cloudIds(linkId)).length === 0, 3000, "moved out removes");
   });
 });
 
@@ -799,12 +952,12 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
     await assertAlwaysPresent(probe);
   });
 
-  test("退出时正在删一条真归档了的：只删它，别的不动、之后什么都不发", async () => {
+  test("退出时正在删一条真迁出了的：只删它，别的不动、之后什么都不发", async () => {
     const linkId = await threeShared();
     const probe = watchPresence(linkId, [S2, S3]);
     h.replyDelayMs = { "mirror-remove": 500 };
     await h.store.record(S2, userItem("删完之后本该推的")); // 同一轮里删完还有推送：作废之后不该再发
-    await h.store.setArchived(S1, true);
+    await h.store.relocate(S1, WS_PRIVATE, "/repo/private");
     await waitFor(async () => h.inFlight > 0 && h.sent.at(-1) === "mirror-remove", 3000, "remove in flight");
     const atStop = h.sent.length;
     await h.mirror.stop();

@@ -2,8 +2,10 @@
  * 共享上传（主人侧，2026-12-19）：把共享着的本地工作区里的会话记录传一份只读副本到云电脑上，并一直追平。
  * 云端布局与读者规矩见 shared/cloud-mirror.ts；助手一侧的命令见 helper.ts 的 mirror-* 一节；逐行改写见 mirror-transform.ts。
  *
- * 传什么：共享着的本地工作区里、没归档的根会话（rootSessions 的口径：不是子会话、不是幕后会话、不是没转正的
- * 自动化会话）的 `sessions/<id>.jsonl`，逐行改写后上传。别的文件（附件、快照、工作台、通道账本、pi 本子）从不打开。
+ * 传什么：共享着的本地工作区里的根会话（shared/cloud-mirror.ts 的 isMirroredSession：不是子会话、不是幕后会话、
+ * 不是没转正的自动化会话；**归档的照传**——2026-12-19 起归档只为侧栏清爽，不影响别人能不能读）的
+ * `sessions/<id>.jsonl`，逐行改写后上传。别的文件（附件、快照、工作台、通道账本、pi 本子）从不打开。
+ * 归档与否随 meta 一起上去（meta.archived）：归档 / 取消归档只改云端 meta 的这个标记，日志一个字节不动。
  *
  * 怎么追平（每条会话）：
  * - 续传游标不在本机：云电脑上每条副本的 meta 里记着已覆盖的本地字节数 source.bytes 与锚点 source.anchor
@@ -36,7 +38,8 @@
  * （先改名进 .trash，对读者立刻消失）；连不上就记着，连上之后删。移除一台云电脑（设置里）只丢本机的关联，不删副本。
  *
  * 删副本只认正面证据（2026-12-19 评审后定：删副本是这个服务对别人视图唯一的破坏性动作）。一条副本只在这些时候删：
- * - 本地这条会话的 meta 在（内存索引里，或索引里没有时现读盘），且写着已归档 / 归到了别的工作区 / 不是根会话；
+ * - 本地这条会话的 meta 在（内存索引里，或索引里没有时现读盘），且写着归到了别的工作区 / 不是根会话
+ *   （**归档不算**：归档的照传照留）；
  * - 本地这条会话的 meta 与日志都不在盘上了（store.remove 删的就是这两样；索引没建好、meta 坏了而日志还在都不算）；
  * - 用户停止共享（删整个关联）。
  * 「运行时没了 / 换了」「内存索引里没有」「配置读不出来」「正在退出」都不是证据：什么都不删。
@@ -45,9 +48,9 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { open, stat, type FileHandle } from "node:fs/promises";
-import { MIRROR_OWNER_ONLINE_MS, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
+import { isMirroredSession, MIRROR_OWNER_ONLINE_MS, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
-import { rootSessions, type SessionMeta } from "../../shared/session.ts";
+import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
@@ -132,6 +135,7 @@ interface CloudCopy {
   bytes: number;
   source: MirrorSource;
   title: string;
+  archived: boolean;
 }
 
 /** 换代上传进行中：句柄一直开着（同一个 inode），分块 stage，最后 commit */
@@ -162,7 +166,7 @@ interface LinkRuntime {
   /** 要整份换代的会话（SessionStore 报了整份替换） */
   regenerate: Set<string>;
   /**
-   * 这一次运行正在传的会话。它们的副本可能已在云电脑上提交、回执还没处理（cloud 里还没有）：这时被归档 / 迁出，
+   * 这一次运行正在传的会话。它们的副本可能已在云电脑上提交、回执还没处理（cloud 里还没有）：这时被迁出 / 删掉，
    * 标脏不能只看 cloud，不然这一轮落下的副本要等到下一次对账才删
    */
   uploading: Set<string>;
@@ -195,6 +199,8 @@ interface PushItem {
   source?: MirrorSource;
   title?: string;
   createdAt?: number;
+  /** append / commit / meta 带：主人本机归档了它（只有 true 才带；缺席 = 没归档） */
+  archived?: true;
 }
 
 /** 一条会话的下一步：推什么，推成功之后本机记什么 */
@@ -235,7 +241,7 @@ function anchorOf(head: Buffer, tail: Buffer): string {
 
 function copyOf(raw: unknown): CloudCopy | null {
   const meta = parseMirrorSessionMeta(raw);
-  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title };
+  return meta === null ? null : { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived };
 }
 
 function parsePushResult(raw: unknown): PushResult | null {
@@ -299,6 +305,11 @@ function transformLines(raw: Buffer): Buffer {
     start = end + 1;
   }
   return Buffer.from(out.join(""), "utf8");
+}
+
+/** 推送条目上的归档标记：只有归档了才带（缺席 = 没归档，与云端 meta 同一口径） */
+function archivedOf(meta: SessionMeta): { archived?: true } {
+  return meta.archived ? { archived: true } : {};
 }
 
 function lastBytes(previous: Buffer, more: Buffer, max: number): Buffer {
@@ -426,8 +437,8 @@ export class MirrorService {
   }
 
   /**
-   * 标脏：这条会话应该在某个关联里（归属的工作区共享着、没归档、是根会话）→ 那个关联标脏；
-   * 它曾在别的关联的云端副本里（迁出 / 归档 / 删了）→ 那个关联也标脏，运行时把副本删掉
+   * 标脏：这条会话应该在某个关联里（归属的工作区共享着、是根会话；归档的也算）→ 那个关联标脏；
+   * 它曾在别的关联的云端副本里（迁出 / 删了）→ 那个关联也标脏，运行时把副本删掉
    */
   private touch(id: string, replaced: boolean): void {
     if (this.runtimes.size === 0) return; // 没有共享着的工作区：不建定时器、不读文件、不调助手
@@ -447,10 +458,10 @@ export class MirrorService {
 
   /** 这条会话该在哪个关联里（不该共享是 null） */
   private linkOf(meta: SessionMeta | undefined): LinkRuntime | null {
-    if (meta === undefined || meta.workspaceId === null || meta.archived) return null;
+    if (meta === undefined || meta.workspaceId === null) return null;
     const rt = this.runtimes.get(meta.workspaceId);
     if (rt === undefined || rt.link.pendingUnlink) return null;
-    return rootSessions([meta]).length === 1 ? rt : null;
+    return isMirroredSession(meta, rt.link.localWorkspaceId) ? rt : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -778,7 +789,7 @@ export class MirrorService {
     const cloud = new Map<string, CloudCopy>();
     for (const raw of Array.isArray(rawSessions) ? rawSessions : []) {
       const meta = parseMirrorSessionMeta(raw);
-      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title });
+      if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived });
     }
     rt.cloud = cloud;
     rt.reconcileAt = this.deps.now();
@@ -798,7 +809,7 @@ export class MirrorService {
   private async upload(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
     const cloud = rt.cloud;
     if (cloud === null) return;
-    // 先删：有正面证据不该在这个关联里的（归档、迁出、删掉、变成子会话……；见文件头「删副本只认正面证据」）
+    // 先删：有正面证据不该在这个关联里的（迁出、删掉、变成子会话……；归档不在其列。见文件头「删副本只认正面证据」）
     const stale: string[] = [];
     const queue: string[] = [];
     const now = this.deps.now();
@@ -954,7 +965,8 @@ export class MirrorService {
       const from = copy?.source.bytes ?? 0;
       const raw = size > from ? await readLines(handle, from, size, this.deps.tuning.pushBytes / 2) : Buffer.alloc(0);
       if (raw.length === 0) {
-        if (copy === undefined || copy.title === meta.title) return null;
+        // 没有新字节：标题或归档变了只换云端的 meta（日志一个字节不动）
+        if (copy === undefined || (copy.title === meta.title && copy.archived === meta.archived)) return null;
         const item: PushItem = {
           sessionId: id,
           op: "meta",
@@ -963,6 +975,7 @@ export class MirrorService {
           sha256: sha256(Buffer.alloc(0)),
           title: meta.title,
           createdAt: meta.createdAt,
+          ...archivedOf(meta),
         };
         return this.simpleStep(rt, item, Buffer.alloc(0));
       }
@@ -979,6 +992,7 @@ export class MirrorService {
         source: { bytes: end, anchor: anchorOf(head, tail) },
         title: meta.title,
         createdAt: meta.createdAt,
+        ...archivedOf(meta),
       };
       return this.simpleStep(rt, item, data);
     } finally {
@@ -1034,6 +1048,7 @@ export class MirrorService {
         source: { bytes: staging.offset, anchor: anchorOf(staging.head, staging.tail) },
         title: meta.title,
         createdAt: meta.createdAt,
+        ...archivedOf(meta),
       };
       return {
         item,
@@ -1120,8 +1135,7 @@ export class MirrorService {
     const meta = this.deps.sessions.indexedMeta(id) ?? (await this.deps.sessions.readMeta(id)) ?? undefined;
     if (meta !== undefined) {
       if (rt.link.pendingUnlink) return "keep"; // 停止共享中：整个关联一起删，不逐条动
-      const shared = meta.workspaceId === rt.link.localWorkspaceId && !meta.archived && rootSessions([meta]).length === 1;
-      return shared ? "share" : "remove";
+      return isMirroredSession(meta, rt.link.localWorkspaceId) ? "share" : "remove";
     }
     // meta 不在：只有日志也不在了才算删了（store.remove 删的就是这两样）
     try {
