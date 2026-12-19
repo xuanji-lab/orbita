@@ -6,8 +6,10 @@
  *
  * - 我的三条：与原先「我」小组同一个排序（等我 > 出错 > 在跑 > 其余按最后活动新→旧），取前三——
  *   在等我的不能藏在「全部」后面（橙色只给在等我）。其余与我归档了的副本收进「我的全部 N 条」，就地展开。
- * - 「同伴」一行的人数：这台云电脑名册里除我以外的人，加上在这里开过会话、名册里已经没有的署名人
- *   （都能看到这个共享工作区，见留言的可见性说明）；在跑 = 不是我开的、此刻在跑的（未署名的也算，归档副本不算）。
+ * - 「同伴」一行的人数与它点开的同伴页对得上：在这个共享工作区里至少有一条会话（归档的副本也算）的、
+ *   除我以外的署名人——不看云电脑的名册（名册里没在这里开过会话的人，页里不会出现）。只有未署名的会话时
+ *   说几条未署名；别人一条会话都没有时是安静的「还没有别人」，哪怕名册里有人。名册只给留言页签选收件人用。
+ *   在跑 = 不是我开的、此刻在跑的（未署名的也算，归档副本不算）。
  * - 侧栏选中：同伴页开着，或主对话区开着的是这个共享工作区里别人的 / 未署名的会话（只读打开的那些），
  *   就是这个共享工作区的「同伴」一行。
  */
@@ -19,12 +21,12 @@ import type { RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe } from "./remote-notes.ts";
 
 /** 侧栏里直接列出的我的会话条数 */
-export const MINE_SHOWN = 3;
+const MINE_SHOWN = 3;
 
 /** 同伴页每个人先列几条（其余「再显示」） */
 export const TEAMMATE_PAGE_SIZE = 5;
 
-export interface MyRows {
+interface MyRows {
   /** 直接列在工作区下面的（排好序，最多 MINE_SHOWN 条） */
   shown: RemoteSessionSummary[];
   /** 收进「我的全部 N 条」的：其余普通行（同序），再接我归档了的副本（新→旧） */
@@ -44,8 +46,8 @@ export function myRows(sessions: readonly RemoteSessionSummary[], me: string): M
   };
 }
 
-export interface TeammatesSummary {
-  /** 除我以外能看到这里的人（名册 + 在这里开过会话的署名人） */
+interface TeammatesSummary {
+  /** 在这里至少有一条会话（含归档副本）的、除我以外的署名人数 */
   people: number;
   /** 不是我开的、此刻在跑的（未署名的也算；归档的副本不算） */
   running: number;
@@ -58,9 +60,8 @@ export interface TeammatesSummary {
 /** 「同伴」一行要说的数（我没起名时不出这一行，调用方别调） */
 export function teammatesSummary(workspace: RemoteWorkspace, me: string): TeammatesSummary {
   const others = workspace.sessions.filter((session) => session.author === null || session.author.id !== me);
-  const people = new Set(workspace.notes.people.map((person) => person.id));
+  const people = new Set<string>();
   for (const session of others) if (session.author !== null) people.add(session.author.id);
-  people.delete(me);
   return {
     people: people.size,
     running: others.filter((session) => session.state === "running" && !isArchivedMirror(session)).length,
@@ -71,7 +72,7 @@ export function teammatesSummary(workspace: RemoteWorkspace, me: string): Teamma
 
 /** 「同伴」一行的字；quiet = 这里还没有别人（画成三级灰） */
 export function teammatesRowText(summary: TeammatesSummary, t: Messages): { text: string; quiet: boolean } {
-  if (summary.people === 0 && summary.sessions === 0) return { text: t.teammates.rowNoOne, quiet: true };
+  if (summary.sessions === 0) return { text: t.teammates.rowNoOne, quiet: true };
   if (summary.people === 0) return { text: t.teammates.rowUnsignedOnly(summary.sessions), quiet: false };
   return { text: t.teammates.row(summary.people, summary.running), quiet: false };
 }
@@ -89,7 +90,7 @@ export function teammateStateText(group: PersonGroup, me: string, t: Messages): 
 }
 
 /** 主对话区开着的远程会话是不是别人的（别人的 / 未署名的 / 别人的副本，含归档了的）：只读打开的那些 */
-export function isTeammateChat(target: RemoteChatTarget): boolean {
+function isTeammateChat(target: RemoteChatTarget): boolean {
   return target.notMine !== undefined || (target.mirror !== undefined && !target.mirror.mine);
 }
 

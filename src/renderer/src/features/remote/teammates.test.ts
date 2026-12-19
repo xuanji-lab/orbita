@@ -11,6 +11,7 @@ import { myRows, teammateGroups, teammatesRowText, teammatesSelection, teammates
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
 const JORDAN = "c".repeat(32);
+const ROSTER_ONLY = "d".repeat(32);
 const NAMES = new Map([
   [ME, "我"],
   [SAM, "Sam Lee"],
@@ -96,7 +97,7 @@ describe("myRows（侧栏里我的三条与「我的全部 N 条」）", () => {
 });
 
 describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", () => {
-  it("人数 = 名册里除我以外的人 + 在这里开过会话、名册里没有的署名人；在跑只数别人的（含未署名，不含归档副本）", () => {
+  it("人数 = 在这里有会话（含归档副本）的、除我以外的署名人，不看名册；在跑只数别人的（含未署名，不含归档副本）", () => {
     const ws = workspace(
       [
         session(ME, "running", 1),
@@ -106,10 +107,15 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
         session(null, "running", 5),
         archivedCopy(JORDAN, 6, "running"),
       ],
-      { notes: { items: [], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] } },
+      { notes: { items: [], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }, { id: ROSTER_ONLY, name: "只在名册" }] } },
     );
     const summary = teammatesSummary(ws, ME);
-    strictEqual(summary.people, 2, "Sam Lee（名册）+ jordan（只在会话里）");
+    strictEqual(summary.people, 2, "Sam Lee + jordan（只有归档副本也算）；只在名册里的不算");
+    deepStrictEqual(
+      teammateGroups(ws.sessions, ME).filter((group) => group.who.kind === "person").length,
+      summary.people,
+      "与同伴页列出的人数一致",
+    );
     strictEqual(summary.running, 3);
     strictEqual(summary.sessions, 5);
     strictEqual(teammatesRowText(summary, en).text, "Teammates · 2 people, 3 running");
@@ -125,6 +131,14 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
     deepStrictEqual(teammatesRowText(alone, en), { text: "Teammates · no one else yet", quiet: true });
     deepStrictEqual(teammatesRowText(alone, zh), { text: "同伴 · 还没有别人", quiet: true });
     const unsigned = teammatesSummary(workspace([session(null, "idle", 1)]), ME);
+    strictEqual(teammatesRowText(unsigned, en).text, "Teammates · 1 unsigned session");
+  });
+
+  it("名册里有人、但别人在这里一条会话都没有：仍是安静的「还没有别人」；只有未署名的：仍说未署名", () => {
+    const roster = { items: [], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };
+    const quiet = teammatesSummary(workspace([session(ME, "idle", 1)], { notes: roster }), ME);
+    deepStrictEqual(teammatesRowText(quiet, zh), { text: "同伴 · 还没有别人", quiet: true });
+    const unsigned = teammatesSummary(workspace([session(null, "running", 1)], { notes: roster }), ME);
     strictEqual(teammatesRowText(unsigned, en).text, "Teammates · 1 unsigned session");
   });
 
