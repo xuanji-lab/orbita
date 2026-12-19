@@ -139,6 +139,11 @@ interface WatchView extends ViewData {
   /** 会话文件里已经落盘的 assistant 块数（按 message.id）：partial 里扣掉这些，同一段话不画两遍 */
   persisted: Map<string, { text: number; thinking: number }>;
   partial: PartialState | null;
+  /**
+   * 没写完就结束的那一轮停下时写出来的（回合结束却没有 result：被停 / 进程被杀）：Claude Code 不落盘半截回复，
+   * 留着给界面画成「已停止」，下一轮开始或视图重来时清掉
+   */
+  stopped: Partial | null;
   partialTimer: ReturnType<typeof setTimeout> | null;
   stream: FollowStream | null;
   /** 轮询中的那一次（同一视图不并发拉） */
@@ -197,6 +202,10 @@ export interface RemoteChatDeps {
 }
 
 type Resolved = { host: RemoteHostConfig; workspaceId: string } | { failure: "offline" | "unknown-workspace"; detail: string };
+
+function unresolvedFailure(resolved: Extract<Resolved, { failure: string }>): ReadFailure {
+  return { ok: false, failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure, detail: resolved.detail };
+}
 
 type ReadFailure = Extract<RemoteReadResult, { ok: false }>;
 
@@ -269,6 +278,8 @@ export class RemoteChatService {
   private readonly watchViews = new Map<string, WatchView>();
   /** watcher：key 是 webContents（IPC 层给），一个窗口一条会话 */
   private readonly watchers = new Map<object, Watcher>();
+  /** 订阅了、却还对不上快照的（没有视图）：轮询时再对（见 watch） */
+  private readonly unresolved = new Set<object>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(deps: RemoteChatDeps) {
@@ -605,14 +616,18 @@ export class RemoteChatService {
     const resolved = await this.resolve(ref);
     if (this.watchers.get(key) !== watcher) return;
     if ("failure" in resolved) {
-      const failure: ReadFailure = {
-        ok: false,
-        failure: resolved.failure === "unknown-workspace" ? "missing" : resolved.failure,
-        detail: resolved.detail,
-      };
-      this.pushResultTo(watcher, failure, true);
+      this.pushResultTo(watcher, unresolvedFailure(resolved), true);
+      // 还对不上快照（刚启动还没同步过、离线时快照里没有这个工作区……）：没有视图就没人轮询它。
+      // 记成待定，轮询时再对一次，对上了照常建视图——不靠用户点「重试」（2026-12-20 F8）
+      this.unresolved.add(key);
       return;
     }
+    await this.attach(key, watcher, resolved);
+  }
+
+  /** 订阅者对上了快照：建 / 复用视图、拉首屏、起 follow */
+  private async attach(key: object, watcher: Watcher, resolved: Extract<Resolved, { host: RemoteHostConfig }>): Promise<void> {
+    const { ref, viewKey } = watcher;
     let view = this.watchViews.get(viewKey);
     if (view === undefined) {
       view = {
@@ -625,6 +640,7 @@ export class RemoteChatService {
         jsonVersion: -1,
         persisted: new Map(),
         partial: null,
+        stopped: null,
         partialTimer: null,
         stream: null,
         polling: null,
@@ -642,6 +658,7 @@ export class RemoteChatService {
   }
 
   unwatch(key: object): void {
+    this.unresolved.delete(key);
     const watcher = this.watchers.get(key);
     if (watcher === undefined) return;
     this.watchers.delete(key);
@@ -680,6 +697,22 @@ export class RemoteChatService {
 
   /** 轮询：只轮 follow 不在线的视图（在线的有推送） */
   private async pollWatchers(): Promise<void> {
+    // 待定的订阅者：再对一次快照（只读本机，不碰网络）；对上了就建视图，跟着下面的轮询走
+    for (const key of [...this.unresolved]) {
+      const watcher = this.watchers.get(key);
+      if (watcher === undefined) {
+        this.unresolved.delete(key);
+        continue;
+      }
+      const resolved = await this.resolve(watcher.ref);
+      if (this.watchers.get(key) !== watcher || !this.unresolved.has(key)) continue;
+      if ("failure" in resolved) {
+        this.pushResultTo(watcher, unresolvedFailure(resolved), false);
+        continue;
+      }
+      this.unresolved.delete(key);
+      await this.attach(key, watcher, resolved);
+    }
     for (const view of [...this.watchViews.values()]) {
       if (view.mirror?.halted === true) {
         await this.recheckHalted(view, view.mirror);
@@ -720,6 +753,7 @@ export class RemoteChatService {
       view.failure = null;
       if (pulled.changed) this.afterLinesApplied(view, pulled.added);
       if (view.live === null || view.live.turnId !== hadLive?.turnId) view.partial = null;
+      if (view.live !== null && view.live.turnId !== view.stopped?.turnId) view.stopped = null; // 又起了一轮
     })().finally(() => {
       view.polling = null;
     });
@@ -842,6 +876,7 @@ export class RemoteChatService {
         const before = view.live;
         view.live = event.live;
         if (event.live === null || event.live.turnId !== view.partial?.turnId) view.partial = null;
+        if (event.live !== null && event.live.turnId !== view.stopped?.turnId) view.stopped = null; // 又起了一轮
         if (before !== null && event.live === null) {
           // 断线期间回合结束了：没收到结束事件，按轮询那一套补查失败原因
           void this.detectTurnFailure(view, view.host, view.ref.sessionId).then(() => this.pushView(view));
@@ -874,6 +909,7 @@ export class RemoteChatService {
       case "turn-start": {
         view.live = event.turn;
         view.turnFailure = null;
+        view.stopped = null;
         // follow 每次接上活回合都从它输出的开头重放：累积从零开始，不会重复
         view.partial = { turnId: event.turn.turnId, messageId: "", blocks: new Map() };
         this.pushView(view);
@@ -882,6 +918,9 @@ export class RemoteChatService {
       }
       case "turn-end": {
         if (view.live !== null && view.live.turnId !== event.turnId) return;
+        // 没有 result = 没写完就停了（停 / 杀进程）：停下那一刻写出来、还没落盘的留着（得在 live 清掉之前取）
+        const unfinished = event.result === null ? partialOf(view) : null;
+        view.stopped = unfinished === null ? null : { ...unfinished, stopped: true };
         view.live = null;
         view.partial = null;
         if (event.result === null) {
@@ -1014,6 +1053,7 @@ export class RemoteChatService {
     view.version += 1;
     view.persisted = new Map();
     view.partial = null;
+    view.stopped = null;
   }
 
   /** 新行吃进来之后：版本 +1、记下哪些 assistant 块已经落盘（partial 据此扣掉） */
@@ -1078,7 +1118,7 @@ export class RemoteChatService {
       watcher.sent = diff.json;
       watcher.sentVersion = view.version;
     }
-    const partial = partialOf(view);
+    const partial = partialOf(view) ?? view.stopped;
     const result: RemoteReadResult = {
       ok: true,
       records: batch,

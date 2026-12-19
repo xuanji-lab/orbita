@@ -61,7 +61,7 @@ interface Rig {
   snapshot: RemoteSnapshot;
   makeChat: (
     streamer: SshStreamer | null,
-    extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor; cache?: ViewCache },
+    extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor; cache?: ViewCache; getSnapshot?: () => RemoteSnapshot | null },
   ) => RemoteChatService;
 }
 
@@ -91,7 +91,7 @@ async function makeRig(): Promise<Rig> {
         exec: extra?.exec ?? rig.exec,
         streamer,
         loadConfig: () => Promise.resolve(config),
-        getSnapshot: () => snapshot,
+        getSnapshot: extra?.getSnapshot ?? (() => snapshot),
         requestSidebarSync: () => {
           syncs += 1;
         },
@@ -290,6 +290,43 @@ async function replyPlan(rig: Rig, pieces: string[], options: { gap?: number; th
 }
 
 describe("RemoteChatService 流式跟随", () => {
+  test("停下没写完的一轮：停下那一刻写出来的半截回复留着（partial.stopped），下一轮开始时清掉", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(rig.rig.stream);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("写长一点")]);
+      await writePlan(rig, [
+        { out: { type: "system", subtype: "init" } },
+        { sleep: 0.4 },
+        streamEvent({ type: "message_start", message: { id: "msg_1", role: "assistant", content: [] } }),
+        streamEvent({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+        streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "写到一半" } }),
+        { sleep: 30 },
+      ]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      const sent = await chat.send({ ...ref, isNew: false, text: "写长一点" });
+      assert.ok(sent.started, JSON.stringify(sent));
+      await waitFor(async () => okResults(pushes).some((result) => result.partial?.text === "写到一半"), 10_000, "半截回复推到界面");
+      assert.deepEqual(await chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
+      await waitFor(async () => okResults(pushes).at(-1)?.turn === null, 10_000, "回合结束");
+      const after = okResults(pushes).at(-1);
+      assert.deepEqual(after?.partial, { turnId: sent.turnId, text: "写到一半", thinking: "", stopped: true });
+      // 下一轮开始：清掉
+      await writePlan(rig, [{ out: { type: "system", subtype: "init" } }, { sleep: 0.6 }, { out: { type: "result", subtype: "success", is_error: false, result: "好" } }]);
+      const next = await chat.send({ ...ref, isNew: false, text: "接着" });
+      assert.ok(next.started, JSON.stringify(next));
+      await waitFor(async () => okResults(pushes).some((result) => result.turn?.turnId === next.turnId), 10_000, "下一轮起来");
+      const during = okResults(pushes).filter((result) => result.turn?.turnId === next.turnId);
+      assert.ok(during.every((result) => result.partial?.stopped !== true), "新一轮里不再带停下的那段");
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
   // 没登录的 claude（假的；真 CLI 的说法见官方文档 code.claude.com/docs/en/errors「Not logged in · Please run /login」）：
   // 两种样子——走到了 stream-json（is_error 的 result）、或没走到就只在 stderr 留一句话——都要让界面说「没登录」
   for (const shape of ["stream-json", "stderr"] as const) {
@@ -1010,6 +1047,60 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
       await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered");
       assert.ok(live(pushes)[0]?.reset === true);
       assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "断网期间写的"]);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  // F8（2026-12-20）：视图在「还对不上快照」时打开——原来 watch 回一次失败就不建视图，没人再轮询它，
+  // 只能等用户点「重试」。两种样子：刚启动快照还没有（null）、快照里暂时没有这个工作区（离线时侧栏少了它）
+  for (const shape of ["no-snapshot", "workspace-absent"] as const) {
+    test(`打开时对不上快照（${shape}）、云电脑也连不上：快照回来、连上之后自己接上，不用点重试`, async () => {
+      const rig = await makeRig();
+      const cacheDir = join(rig.rig.root, "view-cache");
+      const net = makeNet(rig);
+      let snapshot: RemoteSnapshot | null = shape === "no-snapshot" ? null : { workspaces: [] };
+      const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }), getSnapshot: () => snapshot });
+      const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+      try {
+        await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+        net.offline = true;
+        const pushes: RemoteTranscriptUpdate[] = [];
+        await chat.watch({}, ref, (update) => pushes.push(update));
+        await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told not reachable");
+        await sleep(400);
+        // 侧栏同步回来了（快照有了这个工作区），云电脑也连上了：没有任何用户操作
+        snapshot = rig.snapshot;
+        net.offline = false;
+        await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered without retry");
+        assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一"]);
+        await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 也起来了");
+      } finally {
+        chat.stopAll();
+        await rig.rig.cleanup();
+      }
+    });
+  }
+
+  test("打开时连不上、follow 一直连不上（退避到顶）：轮询照样把视图接回来", async () => {
+    const rig = await makeRig();
+    const net = makeNet(rig);
+    const chat = rig.makeChat(net.streamer, { exec: net.exec, backoffMs: [50] });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一")]);
+      net.offline = true;
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told offline");
+      await sleep(600); // follow 已经按封顶的间隔重试了好几轮
+      net.streamsDown = true; // 流仍然起不来，只有一次性调用通了
+      net.offline = false;
+      await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered by polling");
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一"]);
+      net.streamsDown = false;
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "流回来后 follow 也上线");
     } finally {
       chat.stopAll();
       await rig.rig.cleanup();
