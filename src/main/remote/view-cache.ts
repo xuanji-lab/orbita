@@ -177,7 +177,9 @@ export class ViewCache {
     const confirmedAt: unknown = Reflect.get(raw, "confirmedAt");
     const rawRecords: unknown = Reflect.get(raw, "records");
     const rawAuthors: unknown = Reflect.get(raw, "authors");
-    if (typeof confirmedAt !== "number" || !Number.isFinite(confirmedAt) || !Array.isArray(rawRecords) || !Array.isArray(rawAuthors)) return null;
+    // 确认时刻：不是正数的当坏的；在将来（时钟往回拨过、写坏了）的按「刚刚」算，不说「将来看到的」
+    if (typeof confirmedAt !== "number" || !Number.isFinite(confirmedAt) || confirmedAt <= 0) return null;
+    if (!Array.isArray(rawRecords) || !Array.isArray(rawAuthors)) return null;
     const records: RemoteRecord[] = [];
     for (const item of rawRecords) {
       const record = recordFromMirrorLine(JSON.stringify(item));
@@ -185,7 +187,7 @@ export class ViewCache {
       records.push(record);
     }
     if (!rawAuthors.every(isAuthor)) return null;
-    return { confirmedAt, records, authors: rawAuthors };
+    return { confirmedAt: Math.min(confirmedAt, this.now()), records, authors: rawAuthors };
   }
 
   /**

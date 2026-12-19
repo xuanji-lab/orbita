@@ -195,6 +195,8 @@ describe("坏的、旧的、对不上的：删掉、当没有", () => {
     ["版本不认识", (text: string) => text.replace('"v":1', '"v":2')],
     ["记录过不了校验", (text: string) => text.replace('"role":"user"', '"role":"intent-recall"')],
     ["确认时刻不是数", (text: string) => text.replace(/"confirmedAt":\d+/, '"confirmedAt":"x"')],
+    ["确认时刻是 0", (text: string) => text.replace(/"confirmedAt":\d+/, '"confirmedAt":0')],
+    ["确认时刻是负数", (text: string) => text.replace(/"confirmedAt":\d+/, '"confirmedAt":-5000')],
     ["署名形状不对", (text: string) => text.replace('"authors":[]', '"authors":[{"recordId":1}]')],
   ] as const) {
     test(name, async () => {
@@ -204,6 +206,17 @@ describe("坏的、旧的、对不上的：删掉、当没有", () => {
       await assert.rejects(stat(path), "坏的那份删掉了");
     });
   }
+
+  test("确认时刻在将来（时钟往回拨过 / 9e15）：照样画，确认时刻按「现在」算", async () => {
+    const path = await writtenFile();
+    const now = Date.now();
+    for (const future of [now + 3_600_000, 9e15]) {
+      await writeFile(path, (await readFile(path, "utf8")).replace(/"confirmedAt":[0-9e+.]+/, `"confirmedAt":${String(future)}`));
+      const loaded = await new ViewCache({ dir, now: () => now }).load(KEY);
+      assert.deepEqual(texts(loaded), ["一"]);
+      assert.deepEqual(loaded?.cached, { confirmedAt: now });
+    }
+  });
 
   test("文件里的键与要读的对不上（摘要撞了 / 被挪了名）：不读、删掉", async () => {
     const path = await writtenFile();

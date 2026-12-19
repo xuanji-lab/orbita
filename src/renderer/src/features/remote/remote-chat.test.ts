@@ -82,6 +82,31 @@ describe("本机缓存先显示（chunk.cached）", () => {
     strictEqual(data.failure, null);
   });
 
+  it("只显示着缓存时云电脑说不在了（missing）：缓存那份清掉，与没有缓存时打开一条不在了的会话一样", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
+    data = mergeRemoteRead(data, { ok: false, failure: "missing", detail: "the owner stopped sharing this session" });
+    strictEqual(data.records.length, 0);
+    strictEqual(data.authors.size, 0);
+    strictEqual(data.cachedAt, null);
+    strictEqual(data.failure?.failure, "missing");
+    const fresh = mergeRemoteRead(EMPTY_REMOTE_CHAT, { ok: false, failure: "missing", detail: "the owner stopped sharing this session" });
+    deepStrictEqual(data, fresh);
+  });
+
+  it("这次打开确认过的内容遇到 missing 照旧留着；缓存遇到连不上 / 格式看不了也留着", () => {
+    let confirmed = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
+    confirmed = mergeRemoteRead(confirmed, ok({ reset: true, records: [user("a", "真的")] }));
+    confirmed = mergeRemoteRead(confirmed, { ok: false, failure: "missing", detail: "x" });
+    strictEqual(confirmed.records.length, 1);
+    strictEqual(confirmed.failure?.failure, "missing");
+    for (const failure of ["offline", "unsupported-format"] as const) {
+      const data = mergeRemoteRead(mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234)), { ok: false, failure, detail: "x" });
+      strictEqual(data.records.length, 1, failure);
+      strictEqual(data.cachedAt, 1234, failure);
+      strictEqual(data.failure?.failure, failure);
+    }
+  });
+
   it("已经显示着内容（重试、发话后重看）时来的缓存一推不换回去", () => {
     const live = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true, records: [user("a", "1"), user("b", "2")], cursor: "5" }));
     strictEqual(mergeRemoteRead(live, cached([user("a", "1")], 1)), live);

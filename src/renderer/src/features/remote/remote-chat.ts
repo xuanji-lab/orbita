@@ -94,8 +94,12 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
   // 本机缓存那一推只在还什么都没显示时用：已经显示着内容（重试、发话后重看）就不换回去——手上的不会比缓存旧
   if (result.ok && result.cached !== undefined && !current.loading) return current;
   if (!result.ok) {
+    // 显示着的只是本机缓存（这次打开云电脑还没确认过）、云电脑却说副本不在了：缓存那份不再画，
+    // 与没有缓存时打开一条不在了的会话一样。确认过的内容照旧留着；连不上 / 格式看不了照旧留着缓存
+    const dropCached = result.failure === "missing" && current.cachedAt !== null;
     return {
       ...current,
+      ...(dropCached ? { records: [], authors: new Map<string, RemoteAuthor | null>(), cursor: EMPTY_REMOTE_CHAT.cursor, cachedAt: null } : {}),
       failure: { failure: result.failure, detail: result.detail },
       loading: false,
       fixture: current.fixture || result.fixture === true,
