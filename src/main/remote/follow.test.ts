@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RemoteReadResult, RemoteRecord, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, persistedBlocksOf } from "./chat-service.ts";
@@ -9,6 +9,7 @@ import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from 
 import { ensureHelper } from "./helper-client.ts";
 import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
 import { installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -56,7 +57,11 @@ interface Rig {
   workDir: string;
   sessionFile: (sid: string) => string;
   syncs: () => number;
-  makeChat: (streamer: SshStreamer | null, extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor }) => RemoteChatService;
+  snapshot: RemoteSnapshot;
+  makeChat: (
+    streamer: SshStreamer | null,
+    extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor; cache?: ViewCache },
+  ) => RemoteChatService;
 }
 
 async function makeRig(): Promise<Rig> {
@@ -79,6 +84,7 @@ async function makeRig(): Promise<Rig> {
     workDir,
     sessionFile: (sid) => join(rig.home, ".claude", "projects", "-proj", `${sid}.jsonl`),
     syncs: () => syncs,
+    snapshot,
     makeChat: (streamer, extra) =>
       new RemoteChatService({
         exec: extra?.exec ?? rig.exec,
@@ -91,6 +97,7 @@ async function makeRig(): Promise<Rig> {
         intervalMs: 150,
         partialThrottleMs: extra?.partialThrottleMs ?? 100,
         followOptions: { backoffMs: extra?.backoffMs ?? [50, 100, 200], helperArgs: FAST },
+        cache: extra?.cache ?? null,
       }),
   };
 }
@@ -757,6 +764,334 @@ describe("回合结束 / 被停之后跟随仍在", () => {
       const living = tap.pids.filter(alive);
       assert.equal(living.length, 1, `活着的 follow：${JSON.stringify(living)}`);
     } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => {
+  const OFFLINE_STDERR = "ssh: connect to host example.com port 22: Connection refused";
+
+  /** 可控的网络：offline 时一次性调用回 ssh 255、长连接立刻断；hold 在场时第一次读会话的调用扣住 */
+  interface Net {
+    offline: boolean;
+    /** 只断长连接（follow 连不上、一次性调用照常） */
+    streamsDown: boolean;
+    streams: SshStream[];
+    hold: Promise<void> | null;
+    held: number;
+    calls: number;
+    exec: SshExecutor;
+    streamer: SshStreamer;
+  }
+
+  function makeNet(rig: Rig): Net {
+    const net: Net = {
+      offline: false,
+      streamsDown: false,
+      streams: [],
+      hold: null,
+      held: 0,
+      calls: 0,
+      exec: async (request) => {
+        net.calls += 1;
+        if (net.offline) return { code: 255, stdout: "", stderr: OFFLINE_STDERR, timedOut: false, spawnError: null };
+        const result = await rig.rig.exec(request);
+        const gate = net.hold;
+        if (gate !== null && net.held === 0 && request.command.includes("'")) {
+          const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1] ?? "";
+          const payload: unknown = encoded === "" ? null : JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+          if (typeof payload === "object" && payload !== null && Reflect.get(payload, "cmd") === "transcript") {
+            net.held += 1;
+            await gate;
+          }
+        }
+        return result;
+      },
+      streamer: (request) => {
+        net.calls += 1;
+        if (net.offline || net.streamsDown) {
+          setTimeout(() => request.onExit({ code: 255, signal: null, stderr: OFFLINE_STDERR, spawnError: null, killed: false }), 10);
+          return { kill: () => undefined };
+        }
+        const stream = rig.rig.stream(request);
+        net.streams.push(stream);
+        return stream;
+      },
+    };
+    return net;
+  }
+
+  /** 推给界面的成功结果里，云电脑真回的那些（先显示缓存的那一推除外） */
+  function live(pushes: RemoteTranscriptUpdate[]): Extract<RemoteReadResult, { ok: true }>[] {
+    return okResults(pushes).filter((result) => result.cached === undefined);
+  }
+
+  function cursorsForward(pushes: RemoteTranscriptUpdate[]): void {
+    const cursors = live(pushes).map((result) => Number(result.cursor));
+    for (let i = 1; i < cursors.length; i += 1) {
+      assert.ok((cursors[i] ?? 0) >= (cursors[i - 1] ?? 0), `cursor moved backwards: ${JSON.stringify(cursors)}`);
+    }
+  }
+
+  async function truth(rig: Rig, sid: string): Promise<string[]> {
+    const chat = rig.makeChat(null);
+    const result = await chat.read({ host: HOST, dir: rig.workDir, sessionId: sid });
+    assert.ok(result.ok);
+    return result.records.map(textOf);
+  }
+
+  /** 打开一次、看到 count 条、关掉、落盘：缓存里有这条 */
+  async function openOnce(rig: Rig, cacheDir: string, sid: string, count: number): Promise<void> {
+    const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
+    const chat = rig.makeChat(rig.rig.stream, { cache });
+    const pushes: RemoteTranscriptUpdate[] = [];
+    await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: sid }, (update) => pushes.push(update));
+    await waitFor(async () => mergedRecords(pushes).length === count, 5000, "first open");
+    chat.stopAll();
+    await cache.flush();
+  }
+
+  const keyOf = (rig: Rig, sid: string): ViewCacheKey => ({ hostId: "local", dir: rig.workDir, sessionId: sid, linkId: null });
+
+  test("重开：第一推是缓存、在任何网络调用落定之前（网络卡住也先画）；随后整份换成真的，之后照常跟；缓存跟着更新", async () => {
+    const rig = await makeRig();
+    const cacheDir = join(rig.rig.root, "view-cache");
+    const net = makeNet(rig);
+    let release: () => void = () => undefined;
+    const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }) });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      await openOnce(rig, cacheDir, SID, 2);
+      await appendRows(rig, SID, [userRow("关着时写的")]);
+      // 「重启」之后：新的服务、新的缓存实例（同一个目录）；读会话的那次调用卡住
+      net.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pushes: RemoteTranscriptUpdate[] = [];
+      let callsAtFirstPush = -1;
+      const watching = chat.watch({}, ref, (update) => {
+        if (pushes.length === 0) callsAtFirstPush = net.calls;
+        pushes.push(update);
+      });
+      await waitFor(async () => pushes.length > 0, 5000, "cached push");
+      const first = pushes[0]?.result;
+      assert.ok(first?.ok === true && first.cached !== undefined && first.reset, JSON.stringify(first));
+      assert.deepEqual(first.records.map(textOf), ["一", "答一"]);
+      assert.equal(callsAtFirstPush, 0, "缓存那一推之前没有发出任何网络调用");
+      await waitFor(async () => net.held > 0, 5000, "transcript read held");
+      assert.equal(pushes.length, 1, "网络没回之前只有缓存那一推");
+      net.hold = null;
+      release();
+      await watching;
+      const firstLive = live(pushes)[0];
+      assert.ok(firstLive?.reset === true, "云电脑回的第一推是整份 reset");
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "关着时写的"]);
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow live");
+      await appendRows(rig, SID, [assistantRow("a2", { type: "text", text: "答二" })]);
+      await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "follow extends");
+      cursorsForward(pushes);
+      chat.stopAll();
+      const cache = new ViewCache({ dir: cacheDir });
+      await waitFor(async () => (await cache.load(keyOf(rig, SID)))?.records.length === 4, 5000, "cache follows the view");
+    } finally {
+      release();
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  for (const [name, replace, grow] of [
+    ["更短", (text: string) => `${text.replaceAll("旧", "新").split("\n")[0] ?? ""}\n`, false],
+    ["一样长（同字节数，内容不同）", (text: string) => text.replaceAll("旧", "新"), false],
+    ["更长（前缀不同）", (text: string) => text.replaceAll("旧", "新"), true],
+  ] as const) {
+    test(`关着时会话文件被换掉（${name}）：先画缓存，随后整份换成真的，没有「缓存后面接上不相干的行」`, async () => {
+      const rig = await makeRig();
+      const cacheDir = join(rig.rig.root, "view-cache");
+      const chat = rig.makeChat(rig.rig.stream, { cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }) });
+      const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+      try {
+        await appendRows(rig, SID, [userRow("旧的一"), assistantRow("o1", { type: "text", text: "旧的答一" }), userRow("旧的二")]);
+        await openOnce(rig, cacheDir, SID, 3);
+        const path = rig.sessionFile(SID);
+        const before = await readFile(path, "utf8");
+        const after = replace(before);
+        if (name.startsWith("一样长")) assert.equal(Buffer.byteLength(after), Buffer.byteLength(before));
+        await writeFile(`${path}.tmp`, after, "utf8");
+        await rename(`${path}.tmp`, path);
+        if (grow) await appendRows(rig, SID, [assistantRow("n2", { type: "text", text: "新的答二" })]);
+        const expected = await truth(rig, SID);
+        assert.ok(!expected.some((text) => text.includes("旧")));
+        const pushes: RemoteTranscriptUpdate[] = [];
+        await chat.watch({}, ref, (update) => pushes.push(update));
+        const first = okResults(pushes)[0];
+        assert.ok(first?.cached !== undefined);
+        assert.deepEqual(first.records.map(textOf), ["旧的一", "旧的答一", "旧的二"]);
+        assert.ok(live(pushes)[0]?.reset === true);
+        assert.deepEqual(mergedRecords(pushes).map(textOf), expected);
+        // 之后的追加接在真的后面
+        await waitFor(async () => chat.followState(ref) === "live", 5000, "follow live");
+        await appendRows(rig, SID, [userRow("之后")]);
+        await waitFor(async () => mergedRecords(pushes).length === expected.length + 1, 5000, "append");
+        assert.deepEqual(mergedRecords(pushes).map(textOf), await truth(rig, SID));
+        cursorsForward(pushes);
+      } finally {
+        chat.stopAll();
+        await rig.rig.cleanup();
+      }
+    });
+  }
+
+  test("连不上：缓存留着、推一次 offline（缓存那份不动）；照常重试，连回来自己整份换成真的", async () => {
+    const rig = await makeRig();
+    const cacheDir = join(rig.rig.root, "view-cache");
+    const net = makeNet(rig);
+    const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }) });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      await openOnce(rig, cacheDir, SID, 2);
+      const confirmedAt = (await new ViewCache({ dir: cacheDir }).load(keyOf(rig, SID)))?.cached?.confirmedAt;
+      assert.ok(confirmedAt !== undefined);
+      net.offline = true;
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told offline");
+      const failure = pushes.at(-1)?.result;
+      assert.ok(failure !== undefined && !failure.ok && failure.failure === "offline");
+      assert.equal(okResults(pushes).length, 1);
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一"], "缓存的内容还在");
+      await sleep(600);
+      assert.equal(pushes.length, 2, "同一个失败不重复推");
+      const stored = await new ViewCache({ dir: cacheDir }).load(keyOf(rig, SID));
+      assert.equal(stored?.cached?.confirmedAt, confirmedAt, "连不上不算确认");
+      await appendRows(rig, SID, [userRow("断网期间写的")]);
+      const calls = net.calls;
+      await waitFor(async () => net.calls > calls, 5000, "keeps retrying");
+      net.offline = false;
+      await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered");
+      assert.ok(live(pushes)[0]?.reset === true);
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "断网期间写的"]);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("会话文件不在了（missing）：缓存那一条删掉，下次打开没有缓存", async () => {
+    const rig = await makeRig();
+    const cacheDir = join(rig.rig.root, "view-cache");
+    const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
+    const chat = rig.makeChat(rig.rig.stream, { cache });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一")]);
+      await openOnce(rig, cacheDir, SID, 1);
+      await rm(rig.sessionFile(SID));
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told missing");
+      const failure = pushes.at(-1)?.result;
+      assert.ok(failure !== undefined && !failure.ok && failure.failure === "missing");
+      chat.stopAll();
+      await cache.flush();
+      assert.equal(await new ViewCache({ dir: cacheDir }).load(keyOf(rig, SID)), null);
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("别人的会话：缓存那份照样是只读——显示着缓存、云电脑还没回时，发话 / 停照旧被拒，不调任何助手", async () => {
+    const rig = await makeRig();
+    const cacheDir = join(rig.rig.root, "view-cache");
+    const net = makeNet(rig);
+    const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }) });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID2 };
+    let release: () => void = () => undefined;
+    try {
+      const sam = { id: testPersonId("b"), name: "Sam Lee" };
+      rig.snapshot.workspaces[0]?.sessions.push({ host: HOST, dir: rig.workDir, id: SID2, title: "t", author: sam, state: "idle", lastActiveAt: 1 });
+      await appendRows(rig, SID2, [userRow("Sam 说的")]);
+      await openOnce(rig, cacheDir, SID2, 1);
+      net.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pushes: RemoteTranscriptUpdate[] = [];
+      const watching = chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => pushes.length > 0 && net.held > 0, 5000, "cached shown, cloud not answered");
+      const calls = net.calls;
+      const sent = await chat.send({ ...ref, isNew: false, text: "替他说" });
+      assert.ok(!sent.started && "failure" in sent && sent.failure === "read-only");
+      const stopped = await chat.stop({ ...ref, turnId: "abcdef012345" });
+      assert.ok(!stopped.stopped && stopped.reason === "read-only");
+      assert.equal(net.calls, calls);
+      net.hold = null;
+      release();
+      await watching;
+    } finally {
+      release();
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("交错：缓存起步的视图 + follow 连上 + 一次拉取在飞（结果迟到）：偏移只进不退、行恰好吃一遍、视图等于文件", async () => {
+    const rig = await makeRig();
+    const cacheDir = join(rig.rig.root, "view-cache");
+    const net = makeNet(rig);
+    const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }) });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    let release: () => void = () => undefined;
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      await openOnce(rig, cacheDir, SID, 2);
+      await appendRows(rig, SID, [userRow("二"), assistantRow("a2", { type: "text", text: "答二" })]);
+      // 重开时 follow 还连不上：缓存 → 整份 reset（4 条）→ 退回轮询
+      net.streamsDown = true;
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      assert.ok(okResults(pushes)[0]?.cached !== undefined);
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "二", "答二"]);
+      // 下一次轮询读到「三」，结果扣住
+      net.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await appendRows(rig, SID, [userRow("三")]);
+      await waitFor(async () => net.held > 0, 5000, "poll held");
+      // follow 连上：先吃「三」，再吃「四」
+      net.streamsDown = false;
+      await waitFor(async () => mergedRecords(pushes).length === 5, 5000, "follow ate 三");
+      await appendRows(rig, SID, [userRow("四")]);
+      await waitFor(async () => mergedRecords(pushes).length === 6, 5000, "follow ate 四");
+      net.hold = null;
+      release();
+      await sleep(800);
+      cursorsForward(pushes);
+      await appendRows(rig, SID, [userRow("五")]);
+      await waitFor(async () => mergedRecords(pushes).length === 7, 5000, "still follows");
+      await sleep(300);
+      cursorsForward(pushes);
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "二", "答二", "三", "四", "五"]);
+      const views: unknown = Reflect.get(chat, "watchViews");
+      assert.ok(views instanceof Map);
+      const lines = [...views.values()].flatMap((view: object) => {
+        const own: unknown = Reflect.get(view, "lines");
+        assert.ok(Array.isArray(own));
+        return own.map(String);
+      });
+      const source = (await readFile(rig.sessionFile(SID), "utf8")).split("\n").filter((line) => line !== "");
+      assert.deepEqual(lines, source, "视图的行恰好是会话文件的每一行（不重不丢）");
+      chat.stopAll();
+      const cache = new ViewCache({ dir: cacheDir });
+      await waitFor(async () => (await cache.load(keyOf(rig, SID)))?.records.length === 7, 5000, "cache equals the view");
+      assert.deepEqual((await cache.load(keyOf(rig, SID)))?.records.map(textOf), ["一", "答一", "二", "答二", "三", "四", "五"]);
+    } finally {
+      release();
+      for (const stream of net.streams) stream.kill();
       chat.stopAll();
       await rig.rig.cleanup();
     }

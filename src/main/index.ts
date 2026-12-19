@@ -155,6 +155,7 @@ import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { broadcastCloudLinks, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { ViewCache } from "./remote/view-cache.ts";
 import { MirrorService } from "./remote/mirror.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
@@ -651,19 +652,28 @@ void app.whenReady().then(async () => {
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
   // 设置 › 云电脑与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
   // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
+  const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
+  // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去云电脑核对。fixture 用另一个目录，
+  // 合成数据与真的缓存互不相混
+  const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
   const cloudSetup = new CloudSetupService({
     configPath: join(configDir, "remote.json"),
     requestSidebarSync: () => void remoteService.sync(),
-    // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动
-    onComputerRemoved: (id) => void mirror?.dropComputer(id),
+    // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动；
+    // 它下面的会话缓存删掉
+    onComputerRemoved: (id) => {
+      void mirror?.dropComputer(id);
+      void remoteViewCache.removeHost(id);
+    },
+    onWorkspaceRemoved: (id, dir) => void remoteViewCache.removeWorkspace(id, dir),
   });
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
     requestSidebarSync: () => void remoteService.sync(),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
+    cache: remoteViewCache,
   });
-  const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
   // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的云电脑
   if (remoteScene === null) {
     mirror = new MirrorService({
@@ -676,7 +686,7 @@ void app.whenReady().then(async () => {
     });
     app.on("before-quit", () => void mirror?.stop());
   }
-  registerRemoteIpc(remoteScene, remoteService, remoteChat, cloudSetup, mirror);
+  registerRemoteIpc(remoteScene, remoteService, remoteChat, cloudSetup, mirror, remoteViewCache);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，

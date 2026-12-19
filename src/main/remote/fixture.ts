@@ -433,21 +433,24 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
     // 开了这个功能（数据源在），但一个共享工作区都还没建
     return { workspaces: [] };
   }
-  // offline：连不上。不留上次同步到的会话——在跑 / 等回复是会过期的事实，拿旧的画出来会误导
+  // offline：演「电脑睡醒、云电脑已经连不上」。侧栏先是睡前同步到的那份（平常那组，两小时前，一律画成空闲——
+  // 在跑 / 等回复是会过期的事实）；点开其中一条，读一律连不上（RemoteChatFixture.read）：本机缓存里有它的，先看到
+  // 缓存，说「连不上云电脑，这是多久前看到的内容」。读第一次发现连不上之后侧栏变成连不上（同真实数据源：读失败
+  // 催一次侧栏同步），开着的那条照旧留着缓存
+  const last = remoteFixtureBase("typical", now - 2 * HOUR);
   return {
-    workspaces: [
-      {
-        id: fixtureWorkspaceId(HOST, GENERATIVE),
-        host: HOST,
-        dir: GENERATIVE,
-        name: "生成模型",
-        me: ME.id,
-        connection: { status: "offline", triedAt: now, reason: "timeout", syncedAt: now - 2 * HOUR },
-        sessions: [],
-      },
-    ],
+    workspaces: last.workspaces.map((w) => ({
+      ...w,
+      connection: FIXTURE_OFFLINE_NOTICED.noticed
+        ? { status: "offline", triedAt: now, reason: "timeout", syncedAt: now - 2 * HOUR }
+        : { status: "online", syncedAt: now - 2 * HOUR },
+      sessions: w.sessions.map((session) => ({ ...session, state: "idle" })),
+    })),
   };
 }
+
+/** offline 场景：对话区的读是否已经发现连不上（发现之前侧栏是睡前那份，之后是「连不上」） */
+const FIXTURE_OFFLINE_NOTICED = { noticed: false };
 
 // ———————————————————— 对话区 fixture：合成记录、发话、停、进展 ————————————————————
 //
@@ -901,6 +904,13 @@ export class RemoteChatFixture {
   }
 
   read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
+    if (this.scene === "offline") {
+      if (!FIXTURE_OFFLINE_NOTICED.noticed) {
+        FIXTURE_OFFLINE_NOTICED.noticed = true;
+        this.onSnapshot(remoteFixture(this.scene, Date.now()));
+      }
+      return { ok: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out", fixture: true };
+    }
     const state = this.chat(ref);
     if (FIXTURE_UNSHARED.has(ref.sessionId)) {
       return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };

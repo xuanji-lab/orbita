@@ -54,6 +54,8 @@ export interface CloudSetupDeps {
    * 不传 = 没有上传服务（测试）
    */
   onComputerRemoved?: (computerId: string) => void;
+  /** 一个共享工作区从这台云电脑上移除了（本机据此删掉它下面的会话缓存）。不传 = 不管 */
+  onWorkspaceRemoved?: (computerId: string, dir: string) => void;
   now?: () => number;
   /** 探测结果缓存多久（发话选登录目录用），默认 5 分钟 */
   probeTtlMs?: number;
@@ -131,9 +133,10 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved">> & {
     exec: SshExecutor;
     onComputerRemoved: (computerId: string) => void;
+    onWorkspaceRemoved: (computerId: string, dir: string) => void;
   };
   /** host id → 最近一次探测（键里含 ssh 与配置的登录目录：改了就作废） */
   private readonly probes = new Map<string, { at: number; key: string; result: CloudProbe }>();
@@ -143,6 +146,7 @@ export class CloudSetupService {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
       onComputerRemoved: deps.onComputerRemoved ?? (() => undefined),
+      onWorkspaceRemoved: deps.onWorkspaceRemoved ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
     };
@@ -404,6 +408,7 @@ export class CloudSetupService {
     } catch (error) {
       return workspaceFailure(error);
     }
+    this.deps.onWorkspaceRemoved(host.id, args.dir);
     this.deps.requestSidebarSync();
     return { ok: true };
   }
