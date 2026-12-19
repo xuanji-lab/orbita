@@ -434,6 +434,13 @@ export interface SessionMeta {
   pinned: boolean;
   /** 归档。从主列表里移走，收进侧栏底部的 Archived——**不是删除** */
   archived: boolean;
+  /**
+   * 留在本地（2026-12-19）：这条会话不往云电脑传，所在的工作区共享着也不传——还没准备好给人看的探索。
+   * **缺席 = 照常**（在共享着的工作区里就共享）。只认 true；磁盘上的值不是布尔（坏了）按 true 读——
+   * 读不准的时候宁可不传（fail closed），整份 meta 坏了的会话本来就不在索引里、不传。
+   * 子会话跟着根会话走（子会话本来就不传）。新会话在首轮建 meta 时落（输入框旁的开关），之后经 session:set-keep-local 改
+   */
+  keepLocal?: true;
   /* 星标是**可选**字段：它落地前构造的 meta 字面量不写，落盘即缺席，读回 parse 补默认。 */
   /**
    * 星标：用户的价值标记，**与任务状态正交**——星一个会话说的是「值得回来翻」，
@@ -799,6 +806,8 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
       : {}),
     // 会话级自动压缩开关：只认布尔，缺席 = 跟随全局
     ...(value["autoCompact"] === true || value["autoCompact"] === false ? { autoCompact: value["autoCompact"] } : {}),
+    // 留在本地：缺席 / false = 照常共享；其余任何值（true 或坏值）都按留在本地——读不准就不上传
+    ...(value["keepLocal"] === undefined || value["keepLocal"] === false ? {} : { keepLocal: true as const }),
     // 电脑使用授权：坏值 / 缺席都当 unset——老会话不会因加字段就凭空获得桌面权限
     ...(computerUseConsent === "unset" ? {} : { computerUseConsent }),
     // 结局原因只随非 unset 的授权保留：unset 时它是上一局的残影，读出来只会误导

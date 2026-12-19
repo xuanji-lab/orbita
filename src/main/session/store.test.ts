@@ -424,6 +424,16 @@ describe("SessionStore", () => {
     assert.equal(after?.pinned, false);
   });
 
+  test("setKeepLocal：true 落键、重开还在；false 把键删掉（缺席才是默认，盘上不留 keepLocal: false）", async () => {
+    await store.ensureSession(meta({ keepLocal: true }));
+    assert.equal((await new SessionStore(join(dir, "sessions")).readMeta(ID))?.keepLocal, true);
+    await store.setKeepLocal(ID, false);
+    const raw = JSON.parse(await readFile(join(dir, "sessions", `${ID}.meta.json`), "utf8")) as Record<string, unknown>;
+    assert.equal("keepLocal" in raw, false);
+    await store.setKeepLocal(ID, true);
+    assert.equal((await new SessionStore(join(dir, "sessions")).readMeta(ID))?.keepLocal, true);
+  });
+
   test("setStarred 对不存在的会话悄悄不做", async () => {
     await store.setStarred(ID, true);
     assert.deepEqual(await store.list(), []);
@@ -760,6 +770,15 @@ describe("SessionStore.branch", () => {
     assert.equal(plan.meta.cwd, meta().cwd);
     assert.equal(plan.meta.piSessionFile, null);
     assert.equal(plan.meta.pinned, false);
+    assert.equal("keepLocal" in plan.meta, false);
+  });
+
+  test("prepareBranch：留在本地的会话分出来的也留在本地（分支带着原会话的前缀，不能借分支传出去）", async () => {
+    await store.ensureSession(meta({ piSessionFile: PI_FILE, keepLocal: true }));
+    await store.record(ID, item("u1", "user", "不给人看的"));
+    await store.record(ID, item("a1", "assistant", "回答"));
+    const plan = await store.prepareBranch(ID, "a1");
+    assert.equal(plan.meta.keepLocal, true);
   });
 
   test("prepareBranch：meta.stats 聚合前缀用量，contextUsage 如实为 null（A-2）", async () => {

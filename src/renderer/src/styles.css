@@ -1568,6 +1568,16 @@ button.ws-fold {
   width: 24px;
   height: 24px;
 }
+/* 「仅本机」：共享着的工作区里留在本地的会话。小字描边胶囊、三级灰——是一句事实，不是告警 */
+.task-row-local {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
 .task-row-age {
   /* 小字 + 三级灰 + 等宽数字：一列时间的数字上下对齐好扫 */
   font-size: var(--font-size-xs);

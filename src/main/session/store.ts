@@ -839,6 +839,14 @@ export class SessionStore {
   }
 
   /**
+   * 留在本地（true）/ 照常共享（false，删掉这个键——缺席才是默认）。只写 meta；
+   * 云端副本删不删、要不要整条传，由上传服务经 onMetaWritten 当场处理
+   */
+  setKeepLocal(id: string, keepLocal: boolean): Promise<void> {
+    return this.update(id, { keepLocal: keepLocal ? true : undefined });
+  }
+
+  /**
    * 换归属工作区与 cwd（两者同进同出；null = 回到 TASKS）。只写 meta——
    * 在跑判断、pi 本子通知、子会话连带都在 session/move.ts 编排。
    */
@@ -894,6 +902,8 @@ export class SessionStore {
         // 是真实历史。**contextUsage 恒为 null**：pi 那本是裁过的，余量算不出来，
         // UI 如实显示「未知」，等它自己跑一轮就有真值
         stats: aggregatePrefixUsage(prefix),
+        // 留在本地**要继承**：分支带着原会话的前缀，原会话不给人看，分支一落盘就上传等于把它传出去了
+        ...(meta.keepLocal === true ? { keepLocal: true as const } : {}),
         createdAt: now,
         updatedAt: now,
       },

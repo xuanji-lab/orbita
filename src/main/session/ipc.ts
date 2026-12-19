@@ -162,6 +162,13 @@ export function registerSessionIpc(
   ipcMain.handle(ipcChannels.sessionArchive, (_event, id: string, archived: boolean) =>
     store.setArchived(id, archived),
   );
+  ipcMain.handle(ipcChannels.sessionSetKeepLocal, (_event, id: unknown, keepLocal: unknown): Promise<void> => {
+    // 入口就洗：只认布尔——坏载荷不动 meta（既不悄悄共享出去，也不替用户改成不共享）
+    if (typeof id !== "string" || id === "" || typeof keepLocal !== "boolean") {
+      return Promise.reject(new Error("session:set-keep-local expects (id: string, keepLocal: boolean)"));
+    }
+    return store.setKeepLocal(id, keepLocal);
+  });
   ipcMain.handle(
     ipcChannels.sessionMove,
     (_event, ids: unknown, workspaceId: unknown): Promise<SessionMoveResult> => {

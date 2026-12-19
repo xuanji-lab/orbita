@@ -240,6 +240,12 @@ export const ipcChannels = {
   sessionUnread: "session:unread",
   sessionArchive: "session:archive",
   /**
+   * 「留在本地」（2026-12-19）：载荷 (sessionId, boolean)，回 void。true = 这条会话不上传（共享着的工作区里也不），
+   * 已在云电脑上的副本随即删掉；false = 照常共享（整条传上去）。只落 meta（keepLocal），上传服务经 meta 写入钩子当场处理。
+   * 侧栏行菜单的「留在本地 / 共享这条」用；新会话的开关不走这条，随首轮 submit 的 keepLocal 落盘
+   */
+  sessionSetKeepLocal: "session:set-keep-local",
+  /**
    * 迁移会话到另一个工作区（可批量）：归属与 cwd 一起换成目标工作区的（null = 回到 TASKS，
    * cwd 换成 Home）。子会话随母会话一起走；在跑的跳过。请求 (ids: string[], workspaceId)，
    * 回执 SessionMoveResult。cwd 由主进程按工作区 id 查，renderer 不传路径。
@@ -863,6 +869,12 @@ export interface SubmitAgentInput extends AgentTurnContext {
    * 缺席 = 跟随全局设置。
    */
   autoCompact?: false;
+  /**
+   * 只在**开新会话的那一轮**有意义：true = 这条会话留在本地（输入框旁的「这条先不共享」）。主进程建 meta 时
+   * 把它落成 meta.keepLocal——在第一条记录落盘之前，所以首条消息、标题、这条会话存在与否都不会上传。
+   * 缺席 = 照常（在共享着的工作区里就共享）
+   */
+  keepLocal?: true;
 }
 
 /** 手动压缩（renderer → 主进程）。压缩是一次真实的 LLM 调用，同样要带全套开工上下文 */

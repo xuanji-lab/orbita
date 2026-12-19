@@ -78,10 +78,10 @@ function commandOf(request: SshExecRequest): string {
   return payloadOf(request)?.cmd ?? "other";
 }
 
-function payloadOf(request: SshExecRequest): { cmd: string; args: { items?: { sessionId: string }[] } } | null {
+function payloadOf(request: SshExecRequest): { cmd: string; args: { items?: { sessionId: string }[]; running?: string[] } } | null {
   const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1];
   if (encoded === undefined) return null;
-  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: { items?: { sessionId: string }[] } };
+  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: { items?: { sessionId: string }[]; running?: string[] } };
 }
 
 /** 一次 mirror-push 带了哪些会话（心跳是空的） */
@@ -117,6 +117,12 @@ interface Harness {
   pushFailure: { code: string; when: (ids: string[]) => boolean } | null;
   /** 每次 mirror-push 带的会话 id */
   pushes: string[][];
+  /** 本机此刻在跑的会话（MirrorDeps.running 读它） */
+  running: string[];
+  /** 每次 mirror-push（含心跳）写进 link.json 的 running */
+  pushRunning: string[][];
+  /** 每次发到云电脑的完整请求（命令行 + stdin），查有没有带出某个 id */
+  requests: string[];
   /** 停掉现在的服务、建一个新的再 start（sessions 可换成别的数据源，比如索引还没建好的） */
   restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"]) => Promise<void>;
 }
@@ -146,9 +152,15 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
     replyDelayMs: {},
     pushFailure: null,
     pushes: [],
+    running: [],
+    pushRunning: [],
+    requests: [],
   } as unknown as Harness;
   const exec: SshExecutor = async (request) => {
     harness.sent.push(commandOf(request));
+    const payload = payloadOf(request);
+    harness.requests.push(`${JSON.stringify(payload)}\n${request.stdin ?? ""}`);
+    if (payload?.cmd === "mirror-push") harness.pushRunning.push(payload.args.running ?? []);
     if (harness.offline) return OFFLINE;
     if (commandOf(request) === "mirror-push") {
       const ids = pushedIds(request);
@@ -188,6 +200,7 @@ async function makeHarness(tuning: MirrorTuning = FAST): Promise<Harness> {
       hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
       clientVersion: "0.0.0-test",
       exec,
+      running: () => harness.running,
       onChange: (views) => (harness.views = views),
       tuning: t,
     });
@@ -713,6 +726,184 @@ describe("共享上传：归档不影响副本（2026-12-19）", () => {
     await waitFor(async () => (await cloudIds(linkId)).length === 1, 3000, "deleted removes");
     await h.store.relocate(S1, null, "/repo");
     await waitFor(async () => (await cloudIds(linkId)).length === 0, 3000, "moved out removes");
+  });
+});
+
+/** 从 since 起的 mirror-push 里有没有带过这条会话 */
+function pushedSince(since: number, id: string): boolean {
+  return h.pushes.slice(since).some((ids) => ids.includes(id));
+}
+
+describe("共享上传：留在本地（2026-12-19）", () => {
+  const HIDDEN = "不给队友看的探索-5d2c";
+
+  test("一开始就留在本地：首条消息、标题、存在与否都不出本机——任何一次助手调用都不带它的 id；写、改名、归档、在跑、重启、断网都一样；别的会话照传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { keepLocal: true }));
+    await h.store.record(S1, userItem(HIDDEN));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("照常共享"));
+    const linkId = await linkShared();
+    await settled(linkId, S2);
+    h.running = [S1, S2];
+    await h.store.rename(S1, "秘密标题-9a1f");
+    await h.store.record(S1, userItem("又一句"));
+    await h.store.setArchived(S1, true);
+    await h.store.setArchived(S1, false);
+    await h.store.record(S2, userItem("S2 又写"));
+    await settled(linkId, S2);
+    // 断网写、重启、被杀（推送在路上时退出）
+    h.offline = true;
+    await h.store.record(S1, userItem("断网时写"));
+    await h.store.record(S2, userItem("断网时 S2 写"));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    h.offline = false;
+    await settled(linkId, S2);
+    h.pushReplyDelayMs = 300;
+    await h.store.record(S2, userItem("推送在路上"));
+    await h.store.record(S1, userItem("同时 S1 也写"));
+    await waitFor(async () => h.inFlight > 0, 3000, "push in flight");
+    await h.mirror.stop();
+    h.pushReplyDelayMs = 0;
+    await h.restart();
+    await settled(linkId, S2);
+    h.dropPushReply = 1;
+    await h.store.record(S1, userItem("丢回执那会儿"));
+    await h.store.record(S2, userItem("丢回执"));
+    await waitFor(async () => h.dropPushReply === 0, 5000, "reply dropped");
+    await settled(linkId, S2);
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+    assert.ok(h.pushes.length > 0);
+    assert.ok(!h.pushes.some((ids) => ids.includes(S1)), "mirror-push 从没带过 S1");
+    assert.ok(!h.requests.some((text) => text.includes(S1)), "任何一次助手调用都没带过 S1 的 id（包括 mirror-remove）");
+    assert.ok(h.pushRunning.some((running) => running.includes(S2)), "在跑的照常写进 link.json");
+    assert.ok(!h.pushRunning.some((running) => running.includes(S1)), "在跑也不透露它存在");
+    const everything = await everythingOnCloud();
+    for (const leak of [S1, HIDDEN, "秘密标题-9a1f", "又一句"]) assert.ok(!everything.includes(leak), `云电脑上出现了 ${leak}`);
+    assert.equal(h.views[0]?.pendingSessions, 0);
+    assert.equal(h.views[0]?.rejectedSessions, 0);
+  });
+
+  test("切到留在本地：副本当场删、之后再写也不推；待同步数不算它；切回共享整条传上去（首条起逐字节）", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { title: "先共享着" }));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    const since = h.pushes.length;
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 3000, "copy removed promptly");
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+    assert.equal(await cloud(linkId, S1), null, "读者读不到了（队友那边是「不再共享」）");
+    await h.store.record(S1, userItem(HIDDEN));
+    await h.store.rename(S1, "改了名");
+    await h.store.record(S2, userItem("S2 照传"));
+    await settled(linkId, S2);
+    assert.ok(!pushedSince(since, S1));
+    assert.ok(!(await everythingOnCloud()).includes(HIDDEN));
+    await h.store.setKeepLocal(S1, false);
+    await settled(linkId, S1);
+    assert.equal((await cloud(linkId, S1))?.text, await expected(S1), "整条，含留在本地期间写的");
+    assert.equal((await cloudMeta(linkId, S1))?.["title"], "改了名");
+  });
+
+  test("切到留在本地撞上断网：连上之后删（同停止共享待删的那套），期间不推它；待同步数从不把它算进去", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("二"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await settled(linkId, S2);
+    h.offline = true;
+    const since = h.pushes.length;
+    await h.store.setKeepLocal(S1, true);
+    await h.store.record(S1, userItem(HIDDEN));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    assert.equal(h.views[0]?.pendingSessions, 0, "等着删的留在本地会话不算「待同步」");
+    await h.store.record(S2, userItem("断网时 S2 写"));
+    await waitFor(async () => h.views[0]?.pendingSessions === 1, 3000, "S2 counted");
+    // 关着的时候也记得：重启之后还在断网，再连上
+    await h.restart();
+    await sleep(100);
+    h.offline = false;
+    await waitFor(async () => (await cloudIds(linkId)).length === 1, 5000, "removed once reachable");
+    await settled(linkId, S2);
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+    assert.ok(!pushedSince(since, S1));
+    assert.equal(h.views[0]?.pendingSessions, 0);
+  });
+
+  test("切换撞上丢回执、被杀、重启：来回切几次都收敛到本机的状态；留在本地那一刻之后的推送里从不带它", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    // 丢回执：S1 的一次推送在云电脑上落了、回执丢了；紧接着切到留在本地
+    h.dropPushReply = 1;
+    await h.store.record(S1, userItem("二"));
+    await waitFor(async () => h.dropPushReply === 0, 5000, "reply dropped");
+    let since = h.pushes.length;
+    await h.store.setKeepLocal(S1, true);
+    await h.store.record(S1, userItem(HIDDEN));
+    await waitFor(async () => (await cloudIds(linkId)).length === 0 && h.inFlight === 0, 5000, "removed after dropped reply");
+    assert.ok(!pushedSince(since, S1));
+    // 切回共享，推送在路上时被杀；关着的时候又切到留在本地；重启只删、不推
+    await h.store.setKeepLocal(S1, false);
+    h.pushReplyDelayMs = 400;
+    await waitFor(async () => h.inFlight > 0, 3000, "push in flight");
+    await h.mirror.stop();
+    h.pushReplyDelayMs = 0;
+    await h.store.setKeepLocal(S1, true);
+    since = h.pushes.length;
+    await h.restart();
+    await waitFor(async () => (await cloudIds(linkId)).length === 0 && h.views[0]?.state === "synced", 5000, "removed after restart");
+    await sleep(200);
+    assert.ok(!pushedSince(since, S1));
+    assert.deepEqual(await cloudIds(linkId), []);
+    // 再切回共享，断网中切、连上之后整条传上去
+    h.offline = true;
+    await h.store.setKeepLocal(S1, false);
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    h.offline = false;
+    await settled(linkId, S1);
+    assert.equal((await cloud(linkId, S1))?.text, await expected(S1));
+  });
+
+  test("meta 读不准就不上传：keepLocal 是坏值（崩溃 / 手改）→ 按留在本地，已有副本删掉；整份 meta 坏了的新会话一个字节都不传", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const path = join(h.sessionsDir, `${S1}.meta.json`);
+    const raw = JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
+    await writeFile(path, JSON.stringify({ ...raw, keepLocal: "yes" }), "utf8");
+    // 整份 meta 坏了、日志在的一条新会话（从没传过）
+    await writeFile(join(h.sessionsDir, `${S2}.meta.json`), "{\"id\": \"" + S2 + "\", \"workspaceId\": \"" + WS_SHARED + "\",", "utf8");
+    await writeFile(join(h.sessionsDir, `${S2}.jsonl`), `${JSON.stringify(userItem(HIDDEN))}\n`, "utf8");
+    const store = new SessionStore(h.sessionsDir);
+    const since = h.pushes.length;
+    await h.restart(FAST, store);
+    await waitFor(async () => (await cloudIds(linkId)).length === 0 && h.views[0]?.state === "synced", 5000, "corrupt flag → removed");
+    await sleep(200);
+    assert.ok(!pushedSince(since, S1));
+    assert.ok(!pushedSince(since, S2));
+    assert.ok(!(await everythingOnCloud()).includes(HIDDEN));
+  });
+
+  test("子会话跟着根走：留在本地的根下面的子会话不传（子会话本来就不单独传）", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED, { keepLocal: true }));
+    await h.store.record(S1, userItem("根"));
+    await h.store.ensureSession(meta(S2, WS_SHARED, { parentId: S1 }));
+    await h.store.record(S2, userItem(HIDDEN));
+    await h.store.ensureSession(meta(S3, WS_SHARED));
+    await h.store.record(S3, userItem("别的"));
+    const linkId = await linkShared();
+    await settled(linkId, S3);
+    assert.deepEqual(await cloudIds(linkId), [S3]);
+    assert.ok(!h.pushes.some((ids) => ids.includes(S1) || ids.includes(S2)));
   });
 });
 

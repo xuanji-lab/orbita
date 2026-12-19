@@ -89,6 +89,9 @@ export const sessionApi = {
   /** 归档：从主列表移走，**不是删除** */
   archive: (id: string, archived: boolean): Promise<void> =>
     ipcRenderer.invoke(ipcChannels.sessionArchive, id, archived),
+  /** 留在本地（true，云端副本随即删掉）/ 照常共享（false，整条传上去）。只对共享着的工作区里的会话有意义 */
+  setKeepLocal: (id: string, keepLocal: boolean): Promise<void> =>
+    ipcRenderer.invoke(ipcChannels.sessionSetKeepLocal, id, keepLocal),
   /** 迁移到另一个工作区（可批量；归属与 cwd 一起换，子会话跟着走，在跑的跳过）；null = 回到 TASKS */
   move: (ids: readonly string[], workspaceId: string | null): Promise<SessionMoveResult> =>
     ipcRenderer.invoke(ipcChannels.sessionMove, ids, workspaceId),

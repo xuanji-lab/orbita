@@ -1,4 +1,4 @@
-import { strictEqual } from "node:assert/strict";
+import { match, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../../shared/session.ts";
@@ -91,5 +91,32 @@ describe("共享之前「将上传多少条」：本机按上传侧同一条规�
     strictEqual(sharePreview([meta("a")], "w1", zh), "将上传 1 条对话。");
     strictEqual(sharePreview([], "w1", en), "Nothing to upload yet; conversations started here later are uploaded as they go.");
     strictEqual(sharePreview([], "w1", zh), "眼下没有要传的对话；之后在这里开的会话会随写随传。");
+  });
+
+  it("留在本地的不算（归档的、没归档的都一样）；坏值也按留在本地不算", () => {
+    const sessions = [
+      meta("a"),
+      meta("b", { keepLocal: true }),
+      meta("c", { keepLocal: true, archived: true }),
+      meta("d", { archived: true }),
+    ];
+    strictEqual(sharePreview(sessions, "w1", en), "This will upload 2 conversations, 1 of them archived.");
+    strictEqual(sharePreview(sessions, "w1", zh), "将上传 2 条对话，其中 1 条已归档。");
+    strictEqual(sharePreview([meta("b", { keepLocal: true })], "w1", zh), "眼下没有要传的对话；之后在这里开的会话会随写随传。");
+  });
+
+  it("留在本地的界面文字（EN / ZH）", () => {
+    strictEqual(en.composer.keepLocalToggle, "Don't share this one yet");
+    strictEqual(zh.composer.keepLocalToggle, "这条先不共享");
+    strictEqual(en.sidebar.keepLocal, "Keep local…");
+    strictEqual(zh.sidebar.keepLocal, "留在本地…");
+    strictEqual(en.sidebar.keepLocalConfirm, "Keep local");
+    strictEqual(zh.sidebar.keepLocalConfirm, "留在本地");
+    strictEqual(en.sidebar.shareThis, "Share this one");
+    strictEqual(zh.sidebar.shareThis, "共享这条");
+    strictEqual(en.sidebar.localOnly, "Local only");
+    strictEqual(zh.sidebar.localOnly, "仅本机");
+    match(en.sidebar.keepLocalFact, /already saw can't be taken back/);
+    match(zh.sidebar.keepLocalFact, /已经看到的内容收不回来/);
   });
 });

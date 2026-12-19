@@ -32,6 +32,7 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
+import { useCloudLinks } from "./use-cloud-links.ts";
 import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
@@ -255,20 +256,8 @@ export function Sidebar(props: {
    * 不能让一节「共享工作区」在他们的侧栏里闪一下。
    */
   const [remoteSlow, setRemoteSlow] = useState(false);
-  /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键按它画 */
-  const [cloudLinks, setCloudLinks] = useState<CloudLinkView[]>([]);
-  useEffect(() => {
-    let live = true;
-    const unsubscribe = api.remoteSetup.onLinks((views) => setCloudLinks(views));
-    void api.remoteSetup
-      .links()
-      .then((views) => live && setCloudLinks(views))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-      unsubscribe();
-    };
-  }, []);
+  /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键、行菜单的「留在本地」按它画 */
+  const cloudLinks = useCloudLinks();
   useEffect(() => {
     const timer = setTimeout(() => setRemoteSlow(true), 400);
     // 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；第一份快照（含 null）结束「读取中」
@@ -764,6 +753,7 @@ export function Sidebar(props: {
                     onClick={() => open(meta.id)}
                     moveIds={[meta.id]}
                     onMove={moveBatch}
+                    shared={cloudLinks.some((link) => link.localWorkspaceId === meta.workspaceId)}
                   />
                 ))}
               </div>
@@ -1351,6 +1341,7 @@ function WorkspaceGroup(props: {
               checkbox={props.checking ? props.isChecked(meta.id) : undefined}
               moveIds={props.moveIdsFor(meta.id)}
               onMove={props.onMove}
+              shared={props.shared}
             />
           ))}
           <ShowMoreRow
@@ -2531,11 +2522,16 @@ function SessionRow(props: {
   /** 菜单「移到…」搬哪些：这一行在多选里就是整批，否则只有它自己 */
   moveIds: readonly string[];
   onMove: (ids: readonly string[], target: string | null) => void;
+  /** 所在的工作区共享着：菜单给「留在本地 / 共享这条」，留在本地的画「仅本机」。缺席 = 不共享（TASKS） */
+  shared?: boolean;
 }) {
   const t = useT();
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
-  const [step, setStep] = useState<"main" | "move" | "delete" | "archive">("main");
+  const [step, setStep] = useState<"main" | "move" | "delete" | "archive" | "keep-local">("main");
+  // 只有根会话有「共享与否」（子会话跟着根走，本来就不单独上传）
+  const shareable = props.shared === true && rootSessions([meta]).length === 1;
+  const localOnly = shareable && meta.keepLocal === true;
   /**
    * 删除确认步要说的「工作台里有几个文件」。删会话连带删工作台，确认项先把
    * 后果说出来（提示后删，Proma 是不提示直接删，我们多这一句）。null = 没拉到
@@ -2632,6 +2628,18 @@ function SessionRow(props: {
               onSelect: () => session.archiveSession(meta.id, true),
             },
           ]
+      : step === "keep-local"
+        ? [
+            // 同归档的两段式，先把收不回来的那半句说在前面（事实行），不带 danger——本机什么都不丢
+            { id: "fact", label: t.sidebar.keepLocalFact, fact: true },
+            { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
+            {
+              id: "confirm",
+              label: t.sidebar.keepLocalConfirm,
+              icon: "lock",
+              onSelect: () => session.setSessionKeepLocal(meta.id, true),
+            },
+          ]
       : step === "move"
         ? moveTargetItems(
             t,
@@ -2664,6 +2672,12 @@ function SessionRow(props: {
               icon: "download",
               onSelect: () => session.exportSession(meta.id),
             },
+            // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
+            ...(!shareable
+              ? []
+              : meta.keepLocal === true
+                ? [{ id: "share-this", label: t.sidebar.shareThis, icon: "server" as const, onSelect: () => session.setSessionKeepLocal(meta.id, false) }]
+                : [{ id: "keep-local", label: t.sidebar.keepLocal, icon: "lock" as const, keepOpen: true, onSelect: () => setStep("keep-local") }]),
             // Unarchive 不确认（一步）：它本身就是一次恢复，再问一遍是白收一道必答题。
             // Archive 走两段式（同 Delete）：它把会话从主列表拿走，点错了不在原处。
             meta.archived
@@ -2718,7 +2732,7 @@ function SessionRow(props: {
             )
           }
           label={meta.title === "" ? t.common.newTask : meta.title}
-          hint={t.time.lastActiveAt(meta.updatedAt)}
+          hint={localOnly ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}` : t.time.lastActiveAt(meta.updatedAt)}
           tone={status?.tone}
           iconTitle={status?.label}
           active={props.active}
@@ -2755,6 +2769,11 @@ function SessionRow(props: {
           {meta.starred === true && (
             <span className="task-row-mark" style={{ color: "var(--color-accent)" }}>
               <Icon name="star" size={13} strokeWidth={1.8} fill />
+            </span>
+          )}
+          {localOnly && (
+            <span className="task-row-local" data-local-only>
+              {t.sidebar.localOnly}
             </span>
           )}
           <span className="task-row-age">{ageLabel}</span>

@@ -65,11 +65,12 @@ export function isReadableMirrorFormat(format: { name: string; version: number }
 
 /**
  * 一条本地会话在它的工作区共享着时该不该有一份副本：属于这个本地工作区的根会话（rootSessions 的口径：不是子会话、
- * 不是幕后会话、不是没转正的自动化会话）。**归档与否不论**（2026-12-19：归档只为侧栏清爽）。
- * 上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）用同一条，两边的数对得上
+ * 不是幕后会话、不是没转正的自动化会话），且主人没让它留在本地（meta.keepLocal）。**归档与否不论**
+ * （2026-12-19：归档只为侧栏清爽）。上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）
+ * 用同一条，两边的数对得上
  */
 export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string): boolean {
-  return meta.workspaceId === localWorkspaceId && rootSessions([meta]).length === 1;
+  return meta.workspaceId === localWorkspaceId && meta.keepLocal !== true && rootSessions([meta]).length === 1;
 }
 
 const LINK_ID_RE = /^lk-[0-9a-f]{16}$/;

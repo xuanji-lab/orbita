@@ -486,6 +486,9 @@ export function registerAgentIpc(
       thinkingLevel: input.thinkingLevel,
       // 入口页「新开专门的会话」：这条会话不自动压缩，落进 meta，之后每轮都按它装配
       ...(input.autoCompact === false ? { autoCompact: false } : {}),
+      // 输入框旁的「这条先不共享」：跟 meta 一起落，早于第一条记录——上传服务从来看不到它是可共享的。
+      // 载荷只认 true（别的值当没开，与没开关的旧界面一样）
+      ...(input.keepLocal === true ? { keepLocal: true as const } : {}),
       createdAt: now,
       updatedAt: now,
     });
