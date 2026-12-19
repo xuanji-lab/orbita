@@ -59,6 +59,7 @@ import {
   type MirrorState,
 } from "./mirror-read.ts";
 import type { LoginResolution } from "./setup-service.ts";
+import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { startTurn, stopTurn } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
@@ -144,6 +145,8 @@ interface WatchView extends ViewData {
   polling: Promise<void> | null;
   /** 最近一次失败（轮询拉不到）；成功后清掉 */
   failure: Extract<RemoteReadResult, { ok: false }> | null;
+  /** 本机缓存里这条的键（见 Watcher.cacheKey）；没人看了据此落盘放掉 */
+  cacheKey: ViewCacheKey | null;
 }
 
 interface Watcher {
@@ -155,6 +158,8 @@ interface Watcher {
   sentVersion: number;
   /** 上次推送的内容指纹：没变不推 */
   lastPushKey: string;
+  /** 本机缓存里这条的键（没开缓存、或配置里找不到这台云电脑时 null）：推给它的每一份都喂给缓存 */
+  cacheKey: ViewCacheKey | null;
 }
 
 export interface RemoteChatDeps {
@@ -180,6 +185,11 @@ export interface RemoteChatDeps {
    * 不给 = 照配置原样（老测试）
    */
   resolveLoginDir?: (host: RemoteHostConfig) => Promise<LoginResolution>;
+  /**
+   * 本机缓存（view-cache.ts）：打开时先把上次看到的推给界面（不等网络），推给界面的每一份都喂给它（变了去抖写盘，
+   * 「不在了」删掉），没人看了落盘放掉。不给 = 不缓存（老测试）
+   */
+  cache?: ViewCache | null;
   /** 只给测试：透传给 FollowStream（调小心跳 / 退避 / 助手参数） */
   followOptions?: { backoffMs?: readonly number[]; staleMs?: number; helperArgs?: Record<string, unknown> };
   /** 停住的镜像视图（副本不在 / 格式看不了）兜底复查的间隔，默认 30000 */
@@ -547,11 +557,25 @@ export class RemoteChatService {
   async watch(key: object, ref: RemoteSessionRef, sink: (update: RemoteTranscriptUpdate) => void): Promise<void> {
     this.unwatch(key);
     const viewKey = this.viewKey(ref);
-    const watcher: Watcher = { ref, viewKey, sink, sent: new Map(), sentVersion: -1, lastPushKey: "" };
+    const watcher: Watcher = { ref, viewKey, sink, sent: new Map(), sentVersion: -1, lastPushKey: "", cacheKey: null };
     this.watchers.set(key, watcher);
     if (this.timer === null) {
       this.timer = setInterval(() => void this.pollWatchers(), this.deps.intervalMs);
       if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+    }
+    // 先显示本机缓存（只读本机的 remote.json 与缓存文件，不碰网络）：上次看到的整份先推过去，界面说「正在检查」。
+    // 视图本身不从缓存起步——下面照旧从头向云电脑读，第一推是整份 reset，缓存被整份换成真的（view-cache.ts 文件头）
+    const cache = this.deps.cache ?? null;
+    if (cache !== null) {
+      const config = await this.deps.loadConfig();
+      const host = config?.hosts.find((candidate) => candidate.name === ref.host || candidate.id === ref.host);
+      if (this.watchers.get(key) !== watcher) return;
+      if (host !== undefined) {
+        watcher.cacheKey = { hostId: host.id, dir: ref.dir, sessionId: ref.sessionId, linkId: ref.mirror?.linkId ?? null };
+        const cached = await cache.load(watcher.cacheKey);
+        if (this.watchers.get(key) !== watcher) return;
+        if (cached !== null) this.pushResultTo(watcher, cached, true);
+      }
     }
     const resolved = await this.resolve(ref);
     if (this.watchers.get(key) !== watcher) return;
@@ -580,6 +604,7 @@ export class RemoteChatService {
         stream: null,
         polling: null,
         failure: null,
+        cacheKey: watcher.cacheKey,
       };
       this.watchViews.set(viewKey, view);
     }
@@ -617,6 +642,7 @@ export class RemoteChatService {
     if (view === undefined) return;
     console.log(`[remote] follow ${view.ref.sessionId.slice(0, 8)} no watchers left, stopping`);
     this.watchViews.delete(viewKey);
+    if (view.cacheKey !== null) this.deps.cache?.release(view.cacheKey);
     view.stream?.stop();
     view.stream = null;
     if (view.partialTimer !== null) clearTimeout(view.partialTimer);
@@ -1042,6 +1068,8 @@ export class RemoteChatService {
             : `${result.partial.turnId}/${String(result.partial.text.length)}/${String(result.partial.thinking.length)}`
         }:${result.mirror === undefined ? "" : `${String(result.mirror.syncedAt)}/${String(result.mirror.ownerOnline)}`}`
       : `err:${result.failure}:${result.detail}`;
+    // 喂给本机缓存：成功的并进去（变了去抖写盘），「不在了」删掉；先显示缓存的那一推它自己认得、不收
+    if (watcher.cacheKey !== null) this.deps.cache?.observe(watcher.cacheKey, result);
     if (!force && pushKey === watcher.lastPushKey) return;
     watcher.lastPushKey = pushKey;
     if (!result.ok) {

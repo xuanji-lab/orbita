@@ -58,6 +58,7 @@ import { readLocalPublicKeys } from "./local-keys.ts";
 import type { MirrorService } from "./mirror.ts";
 import type { CloudSetupService } from "./setup-service.ts";
 import type { RemoteService } from "./service.ts";
+import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 
 /** 读环境变量里的场景名；不认识的当没开，并在主进程日志里说一句（不静默吞掉拼错的名字） */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -73,6 +74,7 @@ export function registerRemoteIpc(
   chat: RemoteChatService | null,
   setup: CloudSetupService | null = null,
   mirror: MirrorService | null = null,
+  viewCache: ViewCache | null = null,
 ): void {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -126,7 +128,7 @@ export function registerRemoteIpc(
     subscriberCleanups.get(event.sender)?.();
   });
 
-  registerRemoteChatIpc(scene, chat);
+  registerRemoteChatIpc(scene, chat, viewCache);
   registerRemoteSetupIpc(scene, setup, mirror);
 }
 
@@ -253,7 +255,7 @@ const CHAT_OFF = "remote chat not available (no remote.json)";
  * 侧栏快照）。订阅按 webContents 记，一个窗口同时只看一条，watch 新的即退订旧的；页面导航 /
  * 渲染进程没了自动退订。
  */
-function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null): void {
+function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, viewCache: ViewCache | null): void {
   // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
   const fixture =
     scene === null
@@ -323,7 +325,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
         sender.send(remoteChatChannels.transcript, update);
         return;
       }
-      stopTicking = fixture.watch(ref, (result) => {
+      stopTicking = watchFixture(fixture, viewCache, ref, (result) => {
         if (!sender.isDestroyed()) sender.send(remoteChatChannels.transcript, { ...ref, result });
       });
     }
@@ -344,4 +346,41 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   ipcMain.handle(remoteChatChannels.unwatch, (event): void => {
     watching.get(event.sender)?.();
   });
+}
+
+/** fixture 下「去云电脑核对」的样子：第一推晚这么久才到（第一次打开看得见「读取中」，有缓存时看得见「正在检查」） */
+const FIXTURE_CHECK_MS = 1200;
+
+/**
+ * fixture 的订阅也走本机缓存（同 RemoteChatService.watch 的口径，缓存目录与真的分开）：先推上次看到的（带 cached），
+ * 停一会儿再开 fixture 的订阅（它第一推是整份）；推出去的每一份喂给缓存。键里的云电脑用主机名（fixture 没有 id）
+ */
+function watchFixture(
+  fixture: RemoteChatFixture,
+  cache: ViewCache | null,
+  ref: RemoteSessionRef,
+  push: (result: RemoteReadResult) => void,
+): () => void {
+  const key: ViewCacheKey = { hostId: ref.host, dir: ref.dir, sessionId: ref.sessionId, linkId: ref.mirror?.linkId ?? null };
+  let stopped = false;
+  let stopFixture: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  void (async () => {
+    const cached = cache === null ? null : await cache.load(key);
+    if (stopped) return;
+    if (cached !== null) push({ ...cached, fixture: true });
+    timer = setTimeout(() => {
+      if (stopped) return;
+      stopFixture = fixture.watch(ref, (result) => {
+        cache?.observe(key, result);
+        push(result);
+      });
+    }, FIXTURE_CHECK_MS);
+  })();
+  return () => {
+    stopped = true;
+    if (timer !== null) clearTimeout(timer);
+    stopFixture?.();
+    cache?.release(key);
+  };
 }

@@ -19,6 +19,8 @@ async function credentials(dir: string, oauth: Record<string, unknown>): Promise
 
 /** setup-service 通知上传侧「这台云电脑移除了」的记录（onComputerRemoved） */
 const dropped: string[] = [];
+/** 通知本机缓存「这个共享工作区移除了」的记录（onWorkspaceRemoved） */
+const workspacesDropped: string[] = [];
 
 interface Rig {
   rig: TestRig;
@@ -38,6 +40,7 @@ async function makeRig(): Promise<Rig> {
       syncs += 1;
     },
     onComputerRemoved: (id) => dropped.push(id),
+    onWorkspaceRemoved: (id, dir) => workspacesDropped.push(`${id} ${dir}`),
   });
   return { rig, configPath, syncs: () => syncs, setup };
 }
@@ -396,10 +399,13 @@ describe("共享工作区：列目录 / 登记 / 移除", () => {
       const missing = await setup.addWorkspace({ computerId: id, dir: join(rig.home, "nope"), name: "N" });
       assert.ok(!missing.ok && missing.failure === "missing");
       const syncsBefore = syncs();
+      workspacesDropped.length = 0;
       assert.deepEqual(await setup.removeWorkspace({ host: "本地", dir: join(rig.home, "proj-a") }), { ok: true });
       assert.equal(syncs(), syncsBefore + 1);
+      assert.deepEqual(workspacesDropped, [`${id} ${join(rig.home, "proj-a")}`], "本机缓存被告知（按云电脑 id + 目录删它下面的）");
       const again = await setup.removeWorkspace({ host: "本地", dir: join(rig.home, "proj-a") });
       assert.ok(!again.ok && again.failure === "not-found");
+      assert.equal(workspacesDropped.length, 1, "没移成的不通知");
       // 目录本身还在
       assert.ok((await stat(join(rig.home, "proj-a"))).isDirectory());
       const noHost = await setup.removeWorkspace({ host: "不存在", dir: "/x" });

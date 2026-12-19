@@ -21,6 +21,7 @@ import { MirrorService } from "./mirror.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
+import { ViewCache } from "./view-cache.ts";
 import { makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
@@ -255,7 +256,7 @@ interface Reader {
  */
 const RECHECK_MS = 2500;
 
-async function makeReader(config: RemoteConfig = TEAM, mirrorRecheckMs = RECHECK_MS): Promise<Reader> {
+async function makeReader(config: RemoteConfig = TEAM, mirrorRecheckMs = RECHECK_MS, cache: ViewCache | null = null): Promise<Reader> {
   const reader: Reader = {
     snapshot: await snapshotFor(config),
     chat: null as unknown as RemoteChatService,
@@ -272,6 +273,7 @@ async function makeReader(config: RemoteConfig = TEAM, mirrorRecheckMs = RECHECK
     intervalMs: 150,
     followOptions: { backoffMs: [50, 100, 200], helperArgs: FOLLOW_FAST },
     mirrorRecheckMs,
+    cache,
   });
   h.chats.push(reader.chat);
   return reader;
@@ -1037,5 +1039,205 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     await pullOverlapsFollow(async () => {
       await h.store.commitImportUpdate(S1, [userItem("新的一"), userItem("新的二")], { recentQueries: [], stats: null, updatedAt: 9000 });
     });
+  });
+});
+
+describe("镜像副本：本机缓存先显示", () => {
+  /** 打开一次、等到与主人一致、关掉、落盘：本机缓存里有这条 */
+  async function openOnce(cacheDir: string, id: string): Promise<void> {
+    const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
+    const reader = await makeReader(TEAM, RECHECK_MS, cache);
+    const pushes = await open(reader, refOf(reader.snapshot, id));
+    await waitFor(() => sameAsOwner(pushes, id), WITHIN, "first open");
+    reader.chat.stopAll();
+    await cache.flush();
+  }
+
+  function live(pushes: readonly RemoteTranscriptUpdate[]): RemoteTranscriptUpdate[] {
+    return pushes.filter((push) => !push.result.ok || push.result.cached === undefined);
+  }
+
+  function texts(records: readonly RemoteRecord[]): string[] {
+    return records.map((record) => (record.role === "user" && record.content[0]?.type === "text" ? record.content[0].text : record.role));
+  }
+
+  test("重开：第一推是缓存（之前没有任何助手调用），随后整份换成主人那份、照常跟；缓存跟着更新", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S1, assistantItem("答一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const cacheDir = join(h.rig.root, "view-cache");
+    await openOnce(cacheDir, S1);
+    await h.store.record(S1, userItem("关着时写的"));
+    await settled(linkId, S1);
+    const reader = await makeReader(TEAM, RECHECK_MS, new ViewCache({ dir: cacheDir, debounceMs: 20 }));
+    const ref = refOf(reader.snapshot, S1);
+    const pushes: RemoteTranscriptUpdate[] = [];
+    let callsAtFirstPush = -1;
+    const before = h.chatCalls.length;
+    await reader.chat.watch({}, ref, (update) => {
+      if (pushes.length === 0) callsAtFirstPush = h.chatCalls.length - before;
+      pushes.push(update);
+    });
+    const first = pushes[0]?.result;
+    assert.ok(first?.ok === true && first.cached !== undefined && first.reset);
+    assert.deepEqual(texts(first.records), ["一", "assistant"]);
+    assert.equal(callsAtFirstPush, 0);
+    const firstLive = live(pushes)[0]?.result;
+    assert.ok(firstLive?.ok === true && firstLive.reset);
+    assert.ok(await sameAsOwner(pushes, S1));
+    await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live");
+    await h.store.record(S1, userItem("之后"));
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "follows");
+    assertCursorsForward(live(pushes));
+    reader.chat.stopAll();
+    const cache = new ViewCache({ dir: cacheDir });
+    await waitFor(async () => {
+      const loaded = await cache.load({ hostId: "cloud-t", dir: ref.dir, sessionId: S1, linkId });
+      return loaded !== null && JSON.stringify(loaded.records) === JSON.stringify(await ownerView(S1));
+    }, WITHIN, "cache equals the owner's view");
+  });
+
+  for (const [name, change] of [
+    [
+      "回退",
+      async () => {
+        const detail = await h.store.load(S1);
+        const target = detail?.transcript.find((record) => record.role === "user" && JSON.stringify(record).includes("二"));
+        assert.ok(target !== undefined);
+        await h.store.record(S1, { role: "revert", id: "rv-closed", targetMessageId: target.id, restored: [], timestamp: 7000 });
+      },
+    ],
+    [
+      "整份替换（新的一代，更短）",
+      async () => {
+        await h.store.commitImportUpdate(S1, [userItem("新的一")], { recentQueries: [], stats: null, updatedAt: 9000 });
+      },
+    ],
+    [
+      "整份替换（新的一代，更长）",
+      async () => {
+        await h.store.commitImportUpdate(S1, [userItem("新的一"), userItem("新的二"), userItem("新的三"), userItem("新的四"), userItem("新的五")], {
+          recentQueries: [],
+          stats: null,
+          updatedAt: 9000,
+        });
+      },
+    ],
+  ] as const) {
+    test(`关着时历史被改写（${name}）：先画缓存，随后整份换成主人那份，不留被改掉的`, async () => {
+      await h.store.ensureSession(meta(S1, WS_SHARED));
+      await h.store.record(S1, userItem("一"));
+      await h.store.record(S1, userItem("二"));
+      await h.store.record(S1, assistantItem("答二"));
+      const linkId = await linkShared();
+      await settled(linkId, S1);
+      const cacheDir = join(h.rig.root, "view-cache");
+      await openOnce(cacheDir, S1);
+      await change();
+      await settled(linkId, S1);
+      const reader = await makeReader(TEAM, RECHECK_MS, new ViewCache({ dir: cacheDir, debounceMs: 20 }));
+      const pushes = await open(reader, refOf(reader.snapshot, S1));
+      const first = pushes[0]?.result;
+      assert.ok(first?.ok === true && first.cached !== undefined);
+      assert.deepEqual(texts(first.records), ["一", "二", "assistant"]);
+      assert.ok(await sameAsOwner(pushes, S1), "云电脑回的第一推就把缓存整份换成真的");
+      assert.ok(!texts(merged(pushes)).includes("二"));
+      assertCursorsForward(live(pushes));
+    });
+  }
+
+  test("连不上：缓存留着、告知一次；连回来自己整份换成主人那份", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const cacheDir = join(h.rig.root, "view-cache");
+    await openOnce(cacheDir, S1);
+    const reader = await makeReader(TEAM, RECHECK_MS, new ViewCache({ dir: cacheDir, debounceMs: 20 }));
+    const ref = refOf(reader.snapshot, S1);
+    h.teamOffline = true;
+    const pushes = await open(reader, ref);
+    await waitFor(async () => last(pushes)?.ok === false, WITHIN, "told offline");
+    const failure = last(pushes);
+    assert.ok(failure !== undefined && !failure.ok && failure.failure === "offline");
+    assert.deepEqual(texts(merged(pushes)), ["一"]);
+    await sleep(600);
+    assert.equal(pushes.length, 2, "同一个失败不重复推");
+    await h.store.record(S1, userItem("断网期间写的"));
+    await settled(linkId, S1);
+    h.teamOffline = false;
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "recovered");
+    assertCursorsForward(live(pushes));
+  });
+
+  test("「不再共享」：缓存那一条删掉，下次打开没有缓存", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const cacheDir = join(h.rig.root, "view-cache");
+    await openOnce(cacheDir, S1);
+    const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
+    const reader = await makeReader(TEAM, RECHECK_MS, cache);
+    const ref = refOf(reader.snapshot, S1);
+    await h.store.remove(S1);
+    await waitFor(
+      async () => (await readMirrorCopy(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions"), S1)) === null,
+      WITHIN,
+      "copy removed",
+    );
+    const pushes = await open(reader, ref);
+    await waitFor(async () => last(pushes)?.ok === false, WITHIN, "told missing");
+    const failure = last(pushes);
+    assert.ok(failure !== undefined && !failure.ok && failure.failure === "missing");
+    reader.chat.stopAll();
+    await cache.flush();
+    assert.equal(await new ViewCache({ dir: cacheDir }).load({ hostId: "cloud-t", dir: ref.dir, sessionId: S1, linkId }), null);
+  });
+
+  test("交错：缓存起步的视图 + 一次拉取在飞（A 代）+ follow 连上先换到 B 代：拉取回来不许动视图；之后照常跟", async () => {
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.record(S1, userItem("一"));
+    await h.store.record(S1, assistantItem("答一"));
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    const cacheDir = join(h.rig.root, "view-cache");
+    await openOnce(cacheDir, S1);
+    await h.store.record(S1, userItem("二"));
+    await settled(linkId, S1);
+    // 重开时 follow 连不上：缓存 → 整份 reset → 退回轮询
+    h.streamsDown = true;
+    const reader = await makeReader(TEAM, RECHECK_MS, new ViewCache({ dir: cacheDir, debounceMs: 20 }));
+    const ref = refOf(reader.snapshot, S1);
+    const pushes = await open(reader, ref);
+    assert.ok(okResults(pushes)[0]?.cached !== undefined);
+    assert.ok(await sameAsOwner(pushes, S1));
+    // 下一次轮询读到「三」（A 代），结果扣住
+    let release: () => void = () => undefined;
+    h.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.releaseHold = () => {
+      h.hold = null;
+      release();
+    };
+    h.held = 0;
+    await h.store.record(S1, userItem("三"));
+    await settled(linkId, S1);
+    await waitFor(async () => h.held > 0, WITHIN, "poll held");
+    // 主人整份替换（B 代）；follow 连上先吃进视图
+    await h.store.commitImportUpdate(S1, [userItem("新的一"), userItem("新的二")], { recentQueries: [], stats: null, updatedAt: 9000 });
+    await settled(linkId, S1);
+    h.streamsDown = false;
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "follow applied generation B");
+    h.releaseHold();
+    await sleep(800);
+    assert.ok(await sameAsOwner(pushes, S1), "迟到的 A 代拉取动了视图");
+    assertCursorsForward(live(pushes));
+    await h.store.record(S1, userItem("之后"));
+    await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "still follows");
+    assertCursorsForward(live(pushes));
   });
 });

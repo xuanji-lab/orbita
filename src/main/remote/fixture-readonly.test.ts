@@ -45,3 +45,28 @@ test("fixture 的侧栏数据：没有「谁在让它干活 / 最后一轮谁发
   assert.ok(read.ok);
   assert.deepEqual([...new Set(read.authors.map((a) => a.author?.name))], ["Sam Lee"]);
 });
+
+test("offline 场景（演「睡醒后连不上、先看缓存」）：侧栏先是睡前那份（平常那组、一律空闲）；打开任何一条都读成连不上，侧栏随之变成连不上；别人的照旧只读", () => {
+  const typical = remoteFixture("typical", Date.now()).workspaces;
+  const before = remoteFixture("offline", Date.now()).workspaces;
+  assert.deepEqual(
+    before.map((w) => w.sessions.map((s) => s.id)),
+    typical.map((w) => w.sessions.map((s) => s.id)),
+  );
+  assert.ok(before.every((w) => w.connection.status === "online"));
+  assert.ok(before.flatMap((w) => w.sessions).every((s) => s.state === "idle"));
+  const pushed: string[] = [];
+  const chat = new RemoteChatFixture("offline", (snapshot) => pushed.push(snapshot.workspaces.map((w) => w.connection.status).join()));
+  const row = before.flatMap((w) => w.sessions)[0];
+  assert.ok(row !== undefined);
+  const result = chat.read({ host: row.host, dir: row.dir, sessionId: row.id }, undefined);
+  assert.ok(!result.ok && result.failure === "offline");
+  assert.deepEqual(pushed, ["offline"], "读发现连不上：侧栏推一份「连不上」");
+  chat.read({ host: row.host, dir: row.dir, sessionId: row.id }, undefined);
+  assert.equal(pushed.length, 1, "只推一次");
+  const after = remoteFixture("offline", Date.now()).workspaces;
+  assert.ok(after.every((w) => w.connection.status === "offline"));
+  const sams = before.flatMap((w) => w.sessions).find((s) => s.author !== null && s.author.name === "Sam Lee" && s.origin === undefined);
+  assert.ok(sams !== undefined);
+  assert.equal(chat.readOnlyReason({ host: sams.host, dir: sams.dir, sessionId: sams.id }), "not-mine");
+});

@@ -4955,6 +4955,8 @@ export const zh: Messages = {
     stopFailed: (detail) => `没停下：${detail}`,
     loading: "正在读记录…",
     offline: (host) => `连不上云电脑 ${host}。`,
+    checkingCloud: "正在检查云端是否有更新…",
+    cachedOffline: (age) => `连不上云电脑，这是${latinGap(age, "before")}${age}看到的内容。`,
     missing: "这条会话的文件在云电脑上找不到了。",
     unreadable: "这条会话的记录读不出来。",
     retry: "重试",
