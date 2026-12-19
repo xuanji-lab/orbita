@@ -2302,6 +2302,15 @@ async function handle(command: AgentCommand): Promise<void> {
     );
     return;
   }
+  if (command.type === "readOthersResult") {
+    requestBroker.resolve(
+      command.requestId,
+      command.ok
+        ? { ok: true, card: command.card, text: command.text }
+        : { ok: false, error: command.error ?? "Read failed" },
+    );
+    return;
+  }
   if (command.type === "modelCostsResult") {
     // 派发参考的回执：形状即契约（ok 双分支），原样结掉在途 promise
     requestBroker.resolve(command.requestId, command);
