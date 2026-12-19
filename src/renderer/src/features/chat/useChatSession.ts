@@ -339,6 +339,8 @@ export interface ChatSession {
   startGoalTask: (sourceSessionId: string, makeSeed: (sourceTitle: string | null) => string | null) => void;
   /** 归档：从主列表移走，**不是删除** */
   archiveSession: (id: string, archived: boolean) => void;
+  /** 留在本地 / 共享这条（共享着的工作区里，侧栏行菜单）：只落 meta，云端那边由主进程的上传服务处理 */
+  setSessionKeepLocal: (id: string, keepLocal: boolean) => void;
   /**
    * 迁移到另一个工作区（可批量）：归属与工作目录一起换，子会话跟着走，在跑的跳过。
    * 回执里 skipped 是没搬动的——调用方要把它告诉用户，不能悄悄吞掉。
@@ -442,6 +444,12 @@ export interface ChatSession {
   /** 会话级召回开关：null = 没有会话（新任务）；undefined = 没开实验功能 */
   intentEnabled: boolean | null | undefined;
   setIntentEnabled: (next: boolean) => void;
+  /**
+   * 下一条新会话「这条先不共享」（共享着的工作区里、输入框旁的开关）。只在开新会话那一轮随 submit 带走，
+   * 主进程建 meta 时落成 keepLocal——早于第一条记录。回首页 / 发出去之后复位成 false（默认照常共享）
+   */
+  keepLocalNext: boolean;
+  setKeepLocalNext: (next: boolean) => void;
   /** 乐观回显：发出即画的用户气泡（真回显事件一到即清）。ephemeral */
   pendingEcho: { blocks: readonly string[] } | null;
 }
@@ -576,6 +584,7 @@ export interface SessionEngine {
   readonly pinSession: (id: string, pinned: boolean) => void;
   readonly starSession: (id: string, starred: boolean) => void;
   readonly archiveSession: (id: string, archived: boolean) => void;
+  readonly setSessionKeepLocal: (id: string, keepLocal: boolean) => void;
   readonly moveSessions: (ids: readonly string[], workspaceId: string | null) => Promise<SessionMoveResult>;
   readonly exportSession: (id: string) => void;
   readonly removeSession: (id: string) => void;
@@ -1296,6 +1305,13 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     [refreshSessions],
   );
 
+  const setSessionKeepLocal = useCallback(
+    (id: string, keepLocal: boolean) => {
+      void api.session.setKeepLocal(id, keepLocal).then(refreshSessions);
+    },
+    [refreshSessions],
+  );
+
   const moveSessions = useCallback(
     async (ids: readonly string[], targetWorkspaceId: string | null): Promise<SessionMoveResult> => {
       const result = await api.session.move(ids, targetWorkspaceId);
@@ -1402,6 +1418,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     pinSession,
     starSession,
     archiveSession,
+    setSessionKeepLocal,
     moveSessions,
     exportSession,
     removeSession,
@@ -1454,6 +1471,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
   const [opened, setOpened] = useState<SessionMeta | null>(null);
   const [cwd, setCwd] = useState<string | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [keepLocalNext, setKeepLocalNext] = useState(false);
   const [model, setModel] = useState<{ providerId: string; modelId: string } | null>(null);
   // alignThinking 判「真值是不是当前型号报的」用的镜像：注册只发生一次，闭包里的 model 会陈旧
   const modelRef = useRef<{ providerId: string; modelId: string } | null>(null);
@@ -2173,7 +2191,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2208,6 +2226,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           thinkingLevel: extras?.thinking ?? thinkingLevel,
           // 只在开新会话那一轮带（resume === null）：主进程据此建 meta.autoCompact
           ...(extras?.autoCompact === false && resume === null ? { autoCompact: false as const } : {}),
+          // 同上，只在开新会话那一轮带：主进程建 meta 时落 keepLocal（早于第一条记录，什么都不会上传）
+          ...(extras?.keepLocal === true && resume === null ? { keepLocal: true as const } : {}),
         });
         // 新本子的首轮：submit 的开机确认（等 created → 建 meta）返回后侧栏才看得见它
         if (resume === null) engine.refreshSessions();
@@ -2368,6 +2388,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       const target = meta?.cwd ?? cwd ?? engine.defaultCwd;
       if (target === "") throw new Error(engine.messagesRef.current.session.noWorkspaceFolder);
       const workspace = meta?.workspaceId ?? workspaceId ?? null;
+      // 「这条先不共享」只管本槽的新会话；编排入口发进已有会话（into.id）的不带
+      const keepLocal = id === null && keepLocalNext;
       if (id === null) {
         id = crypto.randomUUID();
         into?.onCreated?.(id);
@@ -2400,11 +2422,16 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       } catch (cause) {
         console.error("[outbox] 落盘失败，照常发送", cause);
       }
-      await submitTurn(id, text, target, workspace, resume, images, { files, ...(into?.autoCompact === false ? { autoCompact: false as const } : {}) });
+      if (keepLocal) setKeepLocalNext(false);
+      await submitTurn(id, text, target, workspace, resume, images, {
+        files,
+        ...(into?.autoCompact === false ? { autoCompact: false as const } : {}),
+        ...(keepLocal ? { keepLocal: true as const } : {}),
+      });
     } catch (cause) {
       engine.setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, [engine, draft, attachments, quotes, files, pasted, sessionId, model, cwd, workspaceId, opened, draftKey, writeDraft, writeAttachments, writeFiles, writeBlocks, writeQuotes, submitTurn]);
+  }, [engine, draft, attachments, quotes, files, pasted, sessionId, model, cwd, workspaceId, keepLocalNext, opened, draftKey, writeDraft, writeAttachments, writeFiles, writeBlocks, writeQuotes, submitTurn]);
 
   const sendText = useCallback(
     (raw: string) => {
@@ -2430,10 +2457,12 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         return;
       }
       const workspace = meta?.workspaceId ?? workspaceId ?? null;
+      const keepLocal = id === null && keepLocalNext;
       if (id === null) id = crypto.randomUUID();
-      void submitTurn(id, text, target, workspace, resume);
+      if (keepLocal) setKeepLocalNext(false);
+      void submitTurn(id, text, target, workspace, resume, undefined, keepLocal ? { keepLocal: true } : undefined);
     },
-    [engine, sessionId, opened, model, cwd, workspaceId, submitTurn],
+    [engine, sessionId, opened, model, cwd, workspaceId, keepLocalNext, submitTurn],
   );
 
   const stop = useCallback(() => {
@@ -2450,6 +2479,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     engine.setError(null);
     setOpened(null);
     setEstopAt(null);
+    setKeepLocalNext(false);
     // **槽不动**：回首页不等于后台会话停了，它们在各自的槽里继续涨
     // 思考档按规则重算：模型不变，但档位不能沿用刚才打开的那条旧会话的账——
     // 否则「回首页开新任务」看起来会像是继承了上一条会话的思考档
@@ -3443,6 +3473,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     revokeComputerUseConsent,
     intentEnabled: opened === null ? null : opened.intentEnabled,
     setIntentEnabled,
+    keepLocalNext,
+    setKeepLocalNext,
     workspaces: engine.workspaces,
     addWorkspace,
     inConversation: sessionId !== null || opened !== null,
@@ -3471,6 +3503,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     pinSession: engine.pinSession,
     starSession: engine.starSession,
     archiveSession: engine.archiveSession,
+    setSessionKeepLocal: engine.setSessionKeepLocal,
     moveSessions: engine.moveSessions,
     branchFrom,
     exportSession: engine.exportSession,

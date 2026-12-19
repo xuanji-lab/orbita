@@ -680,6 +680,10 @@ export const en = {
     intentToggle: "Intent recall",
     intentToggleOnHint: "Recall runs before each reply in this task",
     intentToggleOffHint: "No recall in this task — history is still archived",
+    /** 共享着的工作区里、新任务输入框旁的开关：开着发出去的这条什么都不上传 */
+    keepLocalToggle: "Don't share this one yet",
+    keepLocalOnHint: "This task stays on this computer: nothing of it is uploaded, not even that it exists. Share it later from its menu in the sidebar.",
+    keepLocalOffHint: "Teammates on the shared workspace see this task as it goes. Turn on to keep it on this computer.",
   },
 
   /** 语音（shared/voice.ts）：输入框的听写 + 设置 › 语音 */
@@ -1402,6 +1406,14 @@ export const en = {
     exportMarkdown: "Export as Markdown…",
     unarchive: "Unarchive",
     archive: "Archive…",
+    /** 共享着的工作区里的行菜单：留在本地（两段式，先说后果）/ 共享这条 */
+    keepLocal: "Keep local…",
+    keepLocalConfirm: "Keep local",
+    keepLocalFact: "Teammates lose this task. What they already saw can't be taken back.",
+    shareThis: "Share this one",
+    /** 行尾的小标记：这条留在本地（只在共享着的工作区里画） */
+    localOnly: "Local only",
+    localOnlyTip: "Kept on this computer, not shared",
     deleteTask: "Delete task…",
     unstar: "Unstar this task",
     star: "Star this task",

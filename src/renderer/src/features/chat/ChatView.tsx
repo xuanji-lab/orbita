@@ -185,6 +185,7 @@ import {
 import { Chip } from "../../shell/Chip";
 import { Menu, menuFooterRowStyle, type MenuItem } from "../../shell/Menu";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
+import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { InlineName } from "../../shell/InlineName";
 import { IconButton } from "../../shell/IconButton";
 import { Icon, type IconName } from "../../shell/Icon";
@@ -955,6 +956,19 @@ function ChatViewBody(props: {
   const intentToggleVisible = intentOn && session.opened !== null && session.opened.parentId === undefined;
   const intentToggleOn =
     session.intentEnabled ?? session.opened?.intentEnabled ?? (props.intentNewSessionDefault === true);
+  // 「这条先不共享」：只在新任务（还没有会话）、落在共享着的本地工作区里时出现；编排入口页的发送
+  // 可能发进已有会话，不给。藏起来时把开着的状态一并复位——看不见的开关不该在下一条新会话上生效
+  const cloudLinks = useCloudLinks();
+  const keepLocalVisible =
+    props.orchestrate !== true &&
+    session.sessionId === null &&
+    session.opened === null &&
+    session.workspaceId !== null &&
+    cloudLinks.some((link) => link.localWorkspaceId === session.workspaceId && link.state !== "pending-unlink");
+  const { keepLocalNext, setKeepLocalNext } = session;
+  useEffect(() => {
+    if (!keepLocalVisible && keepLocalNext) setKeepLocalNext(false);
+  }, [keepLocalVisible, keepLocalNext, setKeepLocalNext]);
   // read SKILL.md 徽标的识别索引（徽标与工具行共用同一份数据）
   const { skills } = useSkillIndex();
   const jumpToQuote = useContext(QuoteJumpContext);
@@ -1896,6 +1910,7 @@ function ChatViewBody(props: {
               ? { on: intentToggleOn, onToggle: session.setIntentEnabled }
               : null
           }
+          keepLocalToggle={keepLocalVisible ? { on: keepLocalNext, onToggle: setKeepLocalNext } : null}
         />
       }
       dropActive={props.dropActive === true}
@@ -3863,6 +3878,8 @@ function ComposerBar(props: {
   onOpenProviders: () => void;
   /** 意图召回的会话级开关（实验功能）：null = 不渲染（实验关 / 子会话 / 新任务） */
   intentToggle: { on: boolean; onToggle: (next: boolean) => void } | null;
+  /** 共享着的工作区里新任务的「这条先不共享」：null = 不渲染（不是新任务 / 工作区没共享） */
+  keepLocalToggle: { on: boolean; onToggle: (next: boolean) => void } | null;
   /** 用量环浮层里的「查看上下文」；null = 不给（非主槽） */
   onOpenContext: (() => void) | null;
   /** 底栏最左的一格（编排入口页的「发到」二选一）；缺席 = 没有 */
@@ -3952,6 +3969,17 @@ function ComposerBar(props: {
           className="chip-intent"
         >
           {t.composer.intentToggle}
+        </Chip>
+      )}
+      {props.keepLocalToggle !== null && (
+        <Chip
+          icon="lock"
+          active={props.keepLocalToggle.on}
+          title={props.keepLocalToggle.on ? t.composer.keepLocalOnHint : t.composer.keepLocalOffHint}
+          onClick={() => props.keepLocalToggle?.onToggle(!props.keepLocalToggle.on)}
+          className="chip-keep-local"
+        >
+          {t.composer.keepLocalToggle}
         </Chip>
       )}
       {session.usable.length > 0 && (

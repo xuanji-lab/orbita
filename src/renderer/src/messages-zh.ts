@@ -622,6 +622,9 @@ export const zh: Messages = {
     intentToggle: "意图召回",
     intentToggleOnHint: "这条任务每问先召回相关旧对话",
     intentToggleOffHint: "这条任务不召回，历史照常存档",
+    keepLocalToggle: "这条先不共享",
+    keepLocalOnHint: "这条任务只留在这台电脑上：什么都不上传，连它存在都不会。之后可以在侧栏它的菜单里共享。",
+    keepLocalOffHint: "共享工作区里的队友会随写随看到这条任务。打开就只留在这台电脑上。",
   },
 
   voice: {
@@ -1335,6 +1338,12 @@ export const zh: Messages = {
     exportMarkdown: "导出为 Markdown…",
     unarchive: "取消归档",
     archive: "归档…",
+    keepLocal: "留在本地…",
+    keepLocalConfirm: "留在本地",
+    keepLocalFact: "队友将看不到这条任务。他们已经看到的内容收不回来。",
+    shareThis: "共享这条",
+    localOnly: "仅本机",
+    localOnlyTip: "只留在这台电脑上，不共享",
     deleteTask: "删除任务…",
     unstar: "取消星标",
     star: "加星标",
