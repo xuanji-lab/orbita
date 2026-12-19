@@ -4976,7 +4976,8 @@ export const zh: Messages = {
     sendSpawn: "这一轮没起来。",
     sendUnknown: "没发出去：这个目录已经不是共享工作区了。",
     sendNoName: "没发出去：你还没在这台云电脑上起名字。到云电脑设置里起一个，然后再发一次。",
-    turnAuth: "这台云电脑上的 Claude Code 登录失效了。到云电脑上重新登录 Claude Code，或在设置的云电脑页里看登录目录，然后再发一次。",
+    turnAuth: "这台云电脑上的 Claude Code 没有登录，或登录已失效。到云电脑上登录 Claude Code，然后再发一次。",
+    sendLoginExpired: "这台云电脑上的 Claude Code 登录过期了。到云电脑上重新登录 Claude Code，或在设置的云电脑页里看登录目录，然后再发一次。",
     turnFailed: "上一轮出错停下了。",
   },
   remoteMirror: {
@@ -5045,7 +5046,7 @@ export const zh: Messages = {
     loginOkNoDate: (dir) => dir,
     loginExpired: (date) => `已过期（${date}）。到云电脑上重新登录 Claude Code。`,
     loginExpiredNoDate: "已过期。到云电脑上重新登录 Claude Code。",
-    loginNone: "没找到 Claude Code 的登录。到云电脑上登录 Claude Code。",
+    loginUnknown: "看不出这里的 Claude Code 是否已登录——它可能用的是系统钥匙串或 API 密钥。",
     reason: {
       "no-key": (ssh) => `这台电脑还不能免密登录 ${ssh}。`,
       "host-key": (ssh) => `${ssh} 的主机指纹还没确认过。`,
@@ -5081,7 +5082,8 @@ export const zh: Messages = {
     loginDirAuto: "自动（第一个可用的）",
     loginDirUsable: (date) => `有效到 ${date}`,
     loginDirExpired: (date) => `${date} 过期`,
-    loginDirUnknown: "看不出有效期",
+    loginDirUnknown: "看不出（没有凭据文件）",
+    loginDirSignedIn: "已登录",
     loginDirTestFirst: "先测试连接，才能看到云电脑上的登录目录。",
     identityTitle: (computer) => `你在 ${computer} 上的名字`,
     identityRenameTitle: (computer) => `改你在 ${computer} 上的名字`,

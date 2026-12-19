@@ -1215,7 +1215,7 @@ export class RemoteChatFixture {
   send(args: RemoteSendArgs): RemoteSendResult {
     if (args.text.includes("离线")) return { started: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
     if (args.text.includes("没登录")) {
-      return { started: false, failure: "no-login", detail: "no-login: no usable Claude Code login under /home/dev (.claude expired 2026-12-02)" };
+      return { started: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired (/home/dev/.claude expired 2026-12-02)" };
     }
     if (args.text.includes("起不来")) {
       return { started: false, failure: "spawn", detail: "bash: line 1: claude: command not found（退出码 127）" };
@@ -1268,6 +1268,11 @@ interface FixtureComputer {
   probe: CloudProbe;
 }
 
+/** 同真实一支（setup-service autoLoginDir）：usable 优先，其次 unknown，expired 不选 */
+function autoLoginDir(loginDirs: CloudLoginDir[]): CloudLoginDir | null {
+  return loginDirs.find((d) => d.state === "usable") ?? loginDirs.find((d) => d.state === "unknown") ?? null;
+}
+
 function okProbe(
   loginDirs: CloudLoginDir[],
   extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention },
@@ -1281,17 +1286,17 @@ function okProbe(
     claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
     python3: extra?.python3 ?? true,
     loginDirs,
-    loginDir: loginDirs.find((d) => d.usable) ?? null,
+    loginDir: autoLoginDir(loginDirs),
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
   };
 }
 
 function fixtureComputers(kind: "empty" | "typical" | "full", now: number): FixtureComputer[] {
-  const good = (dir: string, days: number): CloudLoginDir => ({ dir, usable: true, expiresAt: now + days * DAY_MS });
+  const good = (dir: string, days: number): CloudLoginDir => ({ dir, state: "usable", expiresAt: now + days * DAY_MS });
   const gpubox: FixtureComputer = {
     computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null, me: null },
     // 保留天数已调长（≥ 365）：卡上不提示
-    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }], {
+    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 3 * DAY_MS }], {
       retention: { dir: `${HOME}/.config/orca/claude-profiles/main/home`, days: 3650 },
     }),
   };
@@ -1312,7 +1317,7 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     {
       computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null, me: null },
       // 写明了 14 天、登录目录不在家目录下 .claude 的位置：命令里写这个目录的绝对路径
-      probe: okProbe([{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }], {
+      probe: okProbe([{ dir: "/Users/alex/.claude", state: "expired", expiresAt: now - 2 * DAY_MS }], {
         retention: { dir: "/Users/alex/.claude", days: 14 },
       }),
     },
@@ -1320,7 +1325,8 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
       computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null },
       // 全新的云电脑：名册是空的，起名时没有「这是我」可选
       // settings.json 读不懂：中性的一行，不给命令
-      probe: okProbe([good("/home/render/.claude", 30)], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
+      // 没有 .credentials.json（登录在钥匙串 / 环境变量里）：登录一行是中性的「看不出」，照样能发话
+      probe: okProbe([{ dir: "/home/render/.claude", state: "unknown", expiresAt: null }], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
     },
     {
       computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null, me: null },
@@ -1335,7 +1341,7 @@ function draftProbe(draft: CloudComputerDraft): CloudProbe {
   if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
   if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
-  return okProbe([{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
+  return okProbe([{ dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
 }
 
 const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "generative-models", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
@@ -1450,7 +1456,7 @@ export class RemoteSetupFixture {
       if (sshChanged) at.probe = draftProbe(next);
       if (at.probe.reachable) {
         const dir = next.claudeConfigDir;
-        const chosen = dir === null ? (at.probe.loginDirs.find((d) => d.usable) ?? null) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
+        const chosen = dir === null ? autoLoginDir(at.probe.loginDirs) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
         at.probe = { ...at.probe, loginDir: chosen };
       }
     }

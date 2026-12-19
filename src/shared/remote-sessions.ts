@@ -291,8 +291,10 @@ export interface RemoteTranscriptChunk {
    * （经 Orca / 命令行起的回合，Claude Code 的会话文件只按整条消息落盘，没有逐字）。
    * 主进程节流后（约 100ms）推送；整条消息进了 records 之后它被清成 null，或换成下一条的内容。
    * text = 已经写出来的正文，thinking = 已经写出来的思考过程（都是从头累积的全文，不是增量片段）。
+   * stopped（2026-12-20）：回合没写完就结束了（被停 / 进程被杀，没有 result）——Claude Code 不会把半截回复落盘，
+   * 数据源把停下那一刻写出来的留着给界面画成「已停止」，直到下一轮开始；正常写完的不带它
    */
-  partial?: { turnId: string; text: string; thinking: string } | null;
+  partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /**
    * 镜像会话才有：副本此刻的同步状态。syncedAt 是云电脑钟换算到本机钟的「最近一次成功同步」（同 RemoteMirrorOrigin），
    * ownerOnline 同侧栏的口径。主人不在线时界面说「这里是 {syncedAt} 同步到的内容」
@@ -338,7 +340,7 @@ export type RemoteSendFailure =
   /** 这个目录不是登记过的共享工作区（名单在云电脑上，可能刚被删掉） */
   | "unknown-workspace"
   /**
-   * 云电脑上没有可用的 Claude Code 登录（登录目录设成自动、却一个可用的都没有）：数据源**不起回合**
+   * 云电脑上的 Claude Code 登录明确过期了（登录目录设成自动、候选全是 expired；看不出的 unknown 不算）：数据源**不起回合**
    * （硬跑会把凭据文件清空），界面与 turnFailure.code === "auth" 同一处、同一句指引，并带去设置 › 云电脑的入口。
    */
   | "no-login"

@@ -5274,7 +5274,8 @@ export const en = {
     sendSpawn: "The turn didn't start.",
     sendUnknown: "Not sent: this folder is no longer a shared workspace.",
     sendNoName: "Not sent: you haven't chosen a name on this cloud computer yet. Choose one in the cloud computer settings, then send again.",
-    turnAuth: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
+    turnAuth: "Claude Code isn't signed in on this cloud computer, or its login has expired. Sign in to Claude Code on the cloud computer, then send again.",
+    sendLoginExpired: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
     turnFailed: "The last turn stopped on an error.",
   },
   /**
@@ -5349,7 +5350,7 @@ export const en = {
     loginOkNoDate: (dir: string) => dir,
     loginExpired: (date: string) => `Expired (${date}). Log in to Claude Code again on the cloud computer.`,
     loginExpiredNoDate: "Expired. Log in to Claude Code again on the cloud computer.",
-    loginNone: "No Claude Code login found. Log in to Claude Code on the cloud computer.",
+    loginUnknown: "Can't tell whether Claude Code is signed in here — it may use the system keychain or an API key.",
     reason: {
       "no-key": (ssh: string) => `This computer can't log in to ${ssh} without a password yet.`,
       "host-key": (ssh: string) => `${ssh}'s host key isn't confirmed yet.`,
@@ -5385,7 +5386,8 @@ export const en = {
     loginDirAuto: "Automatic (first usable one)",
     loginDirUsable: (date: string) => `valid until ${date}`,
     loginDirExpired: (date: string) => `expired ${date}`,
-    loginDirUnknown: "expiry unknown",
+    loginDirUnknown: "can't tell (no credentials file)",
+    loginDirSignedIn: "signed in",
     loginDirTestFirst: "Test the connection to see the login folders on the cloud computer.",
     // 我在这台云电脑上的名字（起名 / 改名 / 认领）
     identityTitle: (computer: string) => `Your name on ${computer}`,

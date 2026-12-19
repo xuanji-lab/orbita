@@ -420,14 +420,15 @@ function RemoteNotices(props: {
         </Notice>
       )}
       {/*
-        登录不可用：上一回合以登录失效结束（turnFailure auth），或这一句因为云电脑上没有可用登录没起来（no-login）——
+        登录不可用：上一回合以认证失败结束（turnFailure auth），或这一句因为云电脑上的登录明确过期没起来（no-login）——
         同一处、同一句指引，带去设置 › 云电脑的入口。输入框不因此停用，草稿留着，修好登录直接重发
       */}
       {authDetail !== null && (
         <DetailNotice
           tone="bad"
           icon="lock"
-          text={t.remoteChat.turnAuth}
+          // no-login = 发之前就知道登录明确过期了；回合真以认证失败结束（没登录 / 过期都可能）是 turnAuth
+          text={noLogin ? t.remoteChat.sendLoginExpired : t.remoteChat.turnAuth}
           detail={authDetail}
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />

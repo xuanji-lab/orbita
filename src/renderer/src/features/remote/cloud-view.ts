@@ -3,16 +3,23 @@
  */
 import type { CloudProbe, CloudLoginDir } from "@shared/remote-setup";
 
-/** 卡上的总状态：在线 / 在线但用不了（登录过期、没装 claude）/ 连不上 */
+/** 卡上的总状态：在线 / 在线但用不了（登录明确过期、没装 claude）/ 连不上。登录看不出（unknown）不算用不了 */
 export type CloudHealth = "ok" | "attention" | "offline";
 
-/** 登录目录的状态：可用、过期（有候选但没一个可用）、没有（一个都没找到） */
-export type LoginState = { kind: "ok"; dir: CloudLoginDir } | { kind: "expired"; latest: CloudLoginDir | null } | { kind: "none" };
+/**
+ * 卡上登录一行的状态：
+ * - ok：用的那个登录目录里有能用的令牌；
+ * - unknown：看不出（没有 .credentials.json 等——登录可能在 macOS 钥匙串、环境变量或 apiKeyHelper 里），中性，不催登录；
+ * - expired：候选全是明确过期的（发话会被拒），报最近过期的那一个
+ */
+export type LoginState = { kind: "ok"; dir: CloudLoginDir } | { kind: "unknown"; dir: CloudLoginDir | null } | { kind: "expired"; latest: CloudLoginDir | null };
 
 export function loginStateOf(probe: Extract<CloudProbe, { reachable: true }>): LoginState {
-  if (probe.loginDir !== null && probe.loginDir.usable) return { kind: "ok", dir: probe.loginDir };
-  if (probe.loginDirs.length === 0) return { kind: "none" };
-  // 都不可用：报最近过期的那一个（最可能是平时用的）
+  const used = probe.loginDir;
+  if (used !== null && used.state === "usable") return { kind: "ok", dir: used };
+  if (used !== null && used.state === "expired") return { kind: "expired", latest: used };
+  if (used !== null || probe.loginDirs.length === 0) return { kind: "unknown", dir: used };
+  // 自动且一个可选的都没有 = 候选全过期：报最近过期的那一个（最可能是平时用的）
   const latest = [...probe.loginDirs].sort((a, b) => (b.expiresAt ?? 0) - (a.expiresAt ?? 0))[0] ?? null;
   return { kind: "expired", latest };
 }
@@ -27,7 +34,7 @@ export function needsName(probe: CloudProbe | undefined): boolean {
 
 export function healthOf(probe: CloudProbe): CloudHealth {
   if (!probe.reachable) return "offline";
-  if (probe.claudePath === null || !probe.python3 || loginStateOf(probe).kind !== "ok" || needsName(probe)) return "attention";
+  if (probe.claudePath === null || !probe.python3 || loginStateOf(probe).kind === "expired" || needsName(probe)) return "attention";
   return "ok";
 }
 

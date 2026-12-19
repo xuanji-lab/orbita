@@ -290,6 +290,40 @@ async function replyPlan(rig: Rig, pieces: string[], options: { gap?: number; th
 }
 
 describe("RemoteChatService 流式跟随", () => {
+  // 没登录的 claude（假的；真 CLI 的说法见官方文档 code.claude.com/docs/en/errors「Not logged in · Please run /login」）：
+  // 两种样子——走到了 stream-json（is_error 的 result）、或没走到就只在 stderr 留一句话——都要让界面说「没登录」
+  for (const shape of ["stream-json", "stderr"] as const) {
+    test(`没登录的 claude 退出码非 0（${shape}）：follow 在线时回合结束就报 turnFailure auth，原话带上`, async () => {
+      const rig = await makeRig();
+      const chat = rig.makeChat(rig.rig.stream);
+      try {
+        await appendRows(rig, SID, [userRow("你好")]);
+        const notLoggedIn = "Not logged in · Please run /login";
+        await writePlan(rig, [
+          { sleep: 0.4 },
+          ...(shape === "stream-json"
+            ? [
+                { out: { type: "system", subtype: "init" } },
+                { out: { type: "result", subtype: "success", is_error: true, result: notLoggedIn } },
+              ]
+            : [{ stderr: notLoggedIn }]),
+          { exit: 1 },
+        ]);
+        const pushes: RemoteTranscriptUpdate[] = [];
+        await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
+        await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
+        const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "你好" });
+        assert.ok(sent.started, JSON.stringify(sent));
+        await waitFor(async () => okResults(pushes).some((result) => result.turn === null && result.turnFailure?.code === "auth"), 10_000, "turnFailure auth");
+        const failure = okResults(pushes).find((result) => result.turnFailure?.code === "auth")?.turnFailure;
+        assert.equal(failure?.detail, notLoggedIn);
+      } finally {
+        chat.stopAll();
+        await rig.rig.cleanup();
+      }
+    });
+  }
+
   test("逐字增量按序攒成全文经 partial 推出；整条落盘那次推送里 partial 清掉，同一段话不出现两遍", async () => {
     const rig = await makeRig();
     const tap = tapStreamer(rig.rig.stream);

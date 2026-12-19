@@ -542,13 +542,14 @@ export class RemoteChatService {
    * 增量后 ndjson 很长，result 在最后）。认证失效（"Failed to authenticate…"）单独成码 auth。
    * 新回合起来时清掉。一次性的 read（没赶上 live→null 跳变）也能补上：不看跳变看「最新回合查没查过」。
    */
-  private async detectTurnFailure(view: ViewData, host: RemoteHostConfig, sessionId: string): Promise<void> {
+  private async detectTurnFailure(view: ViewData, host: RemoteHostConfig, sessionId: string, endedTurnId?: string): Promise<void> {
     if (view.mirror !== null) return; // 副本没有回合账本
     if (view.live !== null) {
       view.turnFailure = null;
       return;
     }
-    const latest = view.turns.at(-1);
+    // endedTurnId：follow 刚报结束的那一轮（账本更新可能还在路上，不看 view.turns）
+    const latest = endedTurnId === undefined ? view.turns.at(-1) : { turnId: endedTurnId };
     if (latest === undefined || latest.turnId === "" || view.failureCheckedTurnId === latest.turnId) return;
     view.failureCheckedTurnId = latest.turnId;
     try {
@@ -566,7 +567,8 @@ export class RemoteChatService {
           args: { sessionId, turnId: latest.turnId, offset: Math.max(0, size - 262_144) },
         });
       }
-      view.turnFailure = parseTurnFailure(latest.turnId, tail);
+      // 读尾部期间又起了新一轮：结论作废（新回合起来时 turnFailure 已清）
+      if (view.live === null) view.turnFailure = parseTurnFailure(latest.turnId, tail);
     } catch {
       // 查失败原因本身失败（回合输出被清了等）：不挡读取主路
     }
@@ -882,8 +884,17 @@ export class RemoteChatService {
         if (view.live !== null && view.live.turnId !== event.turnId) return;
         view.live = null;
         view.partial = null;
+        if (event.result === null) {
+          // 回合结束却没有 result 事件（claude 没走到 stream-json 就退出，比如没登录时只留一句话）：
+          // 按轮询那一套读输出尾部补查
+          view.turnFailure = null;
+          void this.detectTurnFailure(view, view.host, view.ref.sessionId, event.turnId).then(() => this.pushView(view));
+          this.pushView(view);
+          this.deps.requestSidebarSync();
+          return;
+        }
         view.failureCheckedTurnId = event.turnId;
-        view.turnFailure = event.result?.isError === true ? classifyTurnFailure(event.turnId, event.result.text) : null;
+        view.turnFailure = event.result.isError ? classifyTurnFailure(event.turnId, event.result.text) : null;
         this.pushView(view);
         this.deps.requestSidebarSync();
         return;
@@ -1317,21 +1328,37 @@ function partialOf(view: WatchView): Partial | null {
   return { turnId: partial.turnId, text, thinking };
 }
 
+/**
+ * Claude Code 认证失败的说法（官方文档 code.claude.com/docs/en/errors「Authentication errors」：
+ * 「Not logged in · Please run /login」「Invalid API key · Fix external API key」「Authentication required · Sign in again
+ * to continue」，-p / SDK 的「Failed to authenticate: …」；troubleshoot-install 页的「Login expired · Please run /login」）
+ */
+const AUTH_FAILURE =
+  /failed to authenticate|authentication|oauth|invalid.{0,20}(api.?key|token)|unauthorized|not logged in|login expired|please run \/login|apikeyhelper script is failing/i;
+
 /** 失败原文 → 失败码：认证失效单独成码（界面给登录指引） */
 export function classifyTurnFailure(turnId: string, detail: string): TurnFailure {
   const text = detail.slice(0, 300);
-  const auth = /failed to authenticate|authentication|oauth|invalid.{0,20}(api.?key|token)|unauthorized/i.test(text);
-  return { turnId, code: auth ? "auth" : "failed", detail: text };
+  return { turnId, code: AUTH_FAILURE.test(text) ? "auth" : "failed", detail: text };
 }
 
-/** 从 ndjson 文本里找 is_error 的 result 事件；认证失效单独成码（见 detectTurnFailure） */
+/**
+ * 从 ndjson 文本里找 is_error 的 result 事件；认证失效单独成码（见 detectTurnFailure）。
+ * 没有 is_error 的 result、却有一行不是 JSON 的认证失败原话（claude 的 stderr 与 stdout 并在同一个文件里：
+ * 它没走到 stream-json 就退出时只留下一句话）→ 也算 auth，原话给界面
+ */
 export function parseTurnFailure(turnId: string, tailData: unknown): TurnFailure | null {
   if (typeof tailData !== "object" || tailData === null) return null;
   const text = Reflect.get(tailData, "data");
   if (typeof text !== "string") return null;
   let failure: TurnFailure | null = null;
+  let plainAuth: string | null = null;
   for (const line of text.split("\n")) {
-    if (!line.includes('"is_error"')) continue;
+    if (!line.includes('"is_error"')) {
+      const plain = line.trim();
+      if (plain !== "" && !plain.startsWith("{") && AUTH_FAILURE.test(plain)) plainAuth = plain;
+      continue;
+    }
     let obj: unknown;
     try {
       obj = JSON.parse(line);
@@ -1343,5 +1370,5 @@ export function parseTurnFailure(turnId: string, tailData: unknown): TurnFailure
     const resultText = Reflect.get(obj, "result");
     failure = classifyTurnFailure(turnId, typeof resultText === "string" ? resultText : JSON.stringify(obj));
   }
-  return failure;
+  return failure ?? (plainAuth === null ? null : classifyTurnFailure(turnId, plainAuth));
 }

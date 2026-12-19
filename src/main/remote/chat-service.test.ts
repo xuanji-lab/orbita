@@ -295,6 +295,30 @@ describe("RemoteChatService 发话 / 停", () => {
     }
   });
 
+  test("回合失败检测：假 claude 只在 stderr 说 Not logged in 并以 1 退出 → 读记录时 turnFailure auth，原话带上", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const claudePath = join(rig.rig.fakeBin, "claude");
+      await writeFile(claudePath, "#!/bin/sh\ncat > /dev/null\necho 'Not logged in · Please run /login' >&2\nexit 1\n", "utf8");
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "你好" });
+      assert.ok(sent.started, JSON.stringify(sent));
+      await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "你好" } }]);
+      let failure: { code: string; detail: string } | null = null;
+      await waitFor(async () => {
+        const result = await rig.chat.read(ref);
+        if (result.ok && result.turnFailure !== null && result.turnFailure !== undefined) {
+          failure = { code: result.turnFailure.code, detail: result.turnFailure.detail };
+          return true;
+        }
+        return false;
+      }, 5000, "turnFailure 检出");
+      assert.deepEqual(failure, { code: "auth", detail: "Not logged in · Please run /login" });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
   test("回合失败检测：假 claude 吐 is_error 的认证失败 result → turnFailure.code = auth", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
@@ -424,5 +448,18 @@ describe("parseTurnFailure", () => {
     assert.equal(failed?.code, "failed");
     assert.equal(parseTurnFailure("t1", { data: '{"type":"result","is_error":false,"result":"好"}\n' }), null);
     assert.equal(parseTurnFailure("t1", { data: "" }), null);
+  });
+  test("没登录 / 登录过期 / 外部 API key 无效（官方文档 errors 页的说法）都是 auth；只在 stderr 留一句话的也认", () => {
+    for (const text of ["Not logged in · Please run /login", "Login expired · Please run /login", "Invalid API key · Fix external API key"]) {
+      assert.equal(parseTurnFailure("t1", { data: `${JSON.stringify({ type: "result", is_error: true, result: text })}\n` })?.code, "auth", text);
+      assert.deepEqual(parseTurnFailure("t1", { data: `${text}\n` }), { turnId: "t1", code: "auth", detail: text });
+    }
+    // 不是 JSON、也不像认证失败的杂话：不当失败（没有退出码可看，不猜）
+    assert.equal(parseTurnFailure("t1", { data: "Warning: something\n" }), null);
+    // 有 is_error 的 result 时以它为准
+    assert.equal(
+      parseTurnFailure("t1", { data: `Not logged in · Please run /login\n${JSON.stringify({ type: "result", is_error: true, result: "工具炸了" })}\n` })?.code,
+      "failed",
+    );
   });
 });
