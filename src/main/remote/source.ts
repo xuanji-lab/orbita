@@ -88,6 +88,8 @@ interface HelperMirror {
   syncedAt: number;
   aliveAt: number;
   running: boolean;
+  /** 主人在本机归档了它（老助手不回这个键 = 没归档） */
+  archived: boolean;
 }
 
 const LOWER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -128,6 +130,7 @@ function parseHelperMirror(raw: unknown): HelperMirror | null {
     syncedAt,
     aliveAt,
     running: Reflect.get(raw, "running") === true,
+    archived: Reflect.get(raw, "archived") === true,
   };
 }
 
@@ -223,7 +226,14 @@ function mirrorSummary(
     author: mirror.owner,
     state: online && mirror.running ? "running" : "idle",
     lastActiveAt: mirror.changedAt - clock.skew,
-    origin: { kind: "mirror", linkId: mirror.linkId, syncedAt: mirror.syncedAt - clock.skew, ownerOnline: online, readable: mirror.readable },
+    origin: {
+      kind: "mirror",
+      linkId: mirror.linkId,
+      syncedAt: mirror.syncedAt - clock.skew,
+      ownerOnline: online,
+      readable: mirror.readable,
+      ...(mirror.archived ? { archived: true as const } : {}),
+    },
   };
 }
 

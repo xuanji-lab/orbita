@@ -40,9 +40,15 @@
  *   的行画「这一条太大，没有同步」，不当普通记录解析。读者用 parseLogLine + 回退折叠得到与主人同样的生效视图。
  * - format：本版写 `{name: "orbita.session-jsonl", version: 1}`（name 用「生产方命名空间.格式名」）。不认识的
  *   format.name、或更高的 format.version：照常列出（标题来自 meta），不解析内容。
+ * - archived（2026-12-19 加）：主人在本机把这条会话归档了。归档只为侧栏清爽，不影响谁能读——副本照传、照留，
+ *   读者把它收进这个人小组末尾的「已归档」里。只有 true 才写；缺席 = 没归档（老客户端传的副本都缺席）。
+ *   老读者不认这个键、照常列出（看到的是归档之前的样子），所以它是 meta 上的一个加法、不是格式变化：
+ *   format 管的是日志里每一行怎么读，与它无关，version 不升（升了老读者会把归档的副本当成「这个版本看不了」）。
  * - 时间：createdAt 是主人钟（只作信息）；changedAt / syncedAt / aliveAt 由助手按云电脑的钟盖，排序与时效只用它们。
  * - 主人在线 = 云电脑钟 now - link.aliveAt < MIRROR_OWNER_ONLINE_MS（主人的 Orbita 开着时每分钟至少盖一次）。
  */
+
+import { rootSessions, type SessionMeta } from "./session.ts";
 
 /** 主人多久没盖 aliveAt 就算不在线（读者用；主人每 60 秒心跳一次，留 2.5 倍余量） */
 export const MIRROR_OWNER_ONLINE_MS = 150_000;
@@ -55,6 +61,15 @@ export const MIRROR_FORMAT = { name: "orbita.session-jsonl", version: 1 } as con
 
 export function isReadableMirrorFormat(format: { name: string; version: number }): boolean {
   return format.name === MIRROR_FORMAT.name && format.version <= MIRROR_FORMAT.version;
+}
+
+/**
+ * 一条本地会话在它的工作区共享着时该不该有一份副本：属于这个本地工作区的根会话（rootSessions 的口径：不是子会话、
+ * 不是幕后会话、不是没转正的自动化会话）。**归档与否不论**（2026-12-19：归档只为侧栏清爽）。
+ * 上传侧（main/remote/mirror.ts）与共享前的「将上传多少条」（renderer）用同一条，两边的数对得上
+ */
+export function isMirroredSession(meta: SessionMeta, localWorkspaceId: string): boolean {
+  return meta.workspaceId === localWorkspaceId && rootSessions([meta]).length === 1;
 }
 
 const LINK_ID_RE = /^lk-[0-9a-f]{16}$/;
@@ -112,6 +127,8 @@ interface MirrorSessionMeta {
   changedAt: number;
   /** 云电脑钟：最近一次成功提交 */
   syncedAt: number;
+  /** 主人在本机归档了它（只有 true 才写；缺席 = 没归档，见文件头） */
+  archived: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,7 +162,7 @@ export function parseMirrorLink(raw: unknown): MirrorLink | null {
 /** 过了 ssh 边界的 `<sid>.meta.json`：形状不对回 null（读者与主人的客户端同一条） */
 export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
   if (!isRecord(raw)) return null;
-  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt } = raw;
+  const { sessionId, format, title, createdAt, generation, bytes, source, changedAt, syncedAt, archived } = raw;
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
   if (!isRecord(format) || typeof format["name"] !== "string" || !isCount(format["version"])) return null;
   if (typeof title !== "string" || !isCount(createdAt) || !isCount(changedAt) || !isCount(syncedAt)) return null;
@@ -161,5 +178,6 @@ export function parseMirrorSessionMeta(raw: unknown): MirrorSessionMeta | null {
     source: { bytes: source["bytes"], anchor: source["anchor"] },
     changedAt,
     syncedAt,
+    archived: archived === true,
   };
 }

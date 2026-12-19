@@ -1,7 +1,8 @@
 /**
  * 本地工作区组头的「共享到云电脑」（主人侧，2026-12-19）。上传与状态在主进程（main/remote/mirror.ts），这里只管：
- * - 没共享：悬停组头才出的一颗键（在 .ws-head-acts 里），菜单先讲清传什么、谁看得到、怎么撤，再列可选的共享工作区
- *   （按云电脑分组；连不上的置灰；还没起名的带去设置起名）。
+ * - 没共享：悬停组头才出的一颗键（在 .ws-head-acts 里），菜单先讲清传什么、这一下会传多少条（本机现算，
+ *   含几条归档的）、谁看得到、怎么撤，再列可选的共享工作区（按云电脑分组；连不上的置灰；还没起名的带去设置起名）。
+ *   选中一个共享工作区即共享——条数在选之前就摆在眼前。
  * - 共享着：常显的状态键（不藏在悬停里——共享是隐私上的事实，得一眼看得见），菜单里是状态、立即同步、停止共享
  *   （菜单内两段式确认，先讲后果：云端副本删掉，别人已经看过的收不回）。
  * 句子都在 messages 的 share 块；状态用图标 + 文字，不只靠颜色。
@@ -10,30 +11,12 @@ import { useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Menu, type MenuItem } from "./Menu";
-import { relativeTime } from "./relative-time.ts";
+import { sharePreview, shareStateLine } from "./share-text.ts";
 import { api } from "../api";
 import { useT } from "../locale.ts";
-import type { Messages } from "../messages-en.ts";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
 import type { CloudComputer, CloudLinkView } from "@shared/remote-setup";
-
-/** 状态的一句话（菜单首行与状态键的悬停说明共用） */
-function stateLine(link: CloudLinkView, t: Messages): string {
-  switch (link.state) {
-    case "synced":
-      if (link.syncedAt === null) return t.share.state.syncedNever;
-      // 有被拒收的任务时不说「已是最新」：拒收的那几条下一行讲
-      return link.rejectedSessions > 0
-        ? t.share.state.syncedExcept(relativeTime(link.syncedAt, t))
-        : t.share.state.synced(relativeTime(link.syncedAt, t));
-    case "syncing":
-      return t.share.state.syncing(link.pendingSessions);
-    case "failing":
-      return t.share.state.failing(t.share.reason[link.failure?.reason ?? "helper"]);
-    default:
-      return t.share.state[link.state];
-  }
-}
+import type { SessionMeta } from "@shared/session";
 
 function stateIcon(link: CloudLinkView): { icon: IconName; color: string } {
   if (link.state === "failing") return { icon: "server-off", color: "var(--color-warning)" };
@@ -48,6 +31,10 @@ export function WorkspaceShare(props: {
   /** 侧栏的共享工作区快照（可选的目标从这里来）；null = 没开云电脑功能，整个键不出现 */
   remote: RemoteSnapshot | null;
   link: CloudLinkView | undefined;
+  /** 本机全部会话的 meta（「将上传多少条」按它现算） */
+  sessions: readonly SessionMeta[];
+  /** 侧栏的「现在」（每分钟刷新）：「多久前同步」按它算 */
+  now: number;
   onOpenCloudSettings: () => void;
 }) {
   const t = useT();
@@ -119,6 +106,7 @@ export function WorkspaceShare(props: {
   const unsharedItems = (): MenuItem[] => [
     { id: "title", label: t.share.title, header: true },
     { id: "what", label: t.share.what, fact: true },
+    { id: "count", label: sharePreview(props.sessions, local, t), fact: true },
     { id: "not", label: t.share.notWhat, fact: true },
     { id: "who", label: t.share.who, fact: true },
     { id: "undo", label: t.share.undo, fact: true },
@@ -130,7 +118,7 @@ export function WorkspaceShare(props: {
   const linkedItems = (current: CloudLinkView): MenuItem[] => {
     const items: MenuItem[] = [
       { id: "to", label: t.share.sharedTo(current.computerName, current.cloudWorkspaceName), header: true },
-      { id: "state", label: stateLine(current, t), fact: true },
+      { id: "state", label: shareStateLine(current, props.now, t), fact: true },
     ];
     if (rejected) {
       items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions), fact: true });
@@ -166,7 +154,11 @@ export function WorkspaceShare(props: {
   const tip =
     link === undefined
       ? t.share.action
-      : t.share.statusTip(link.computerName, link.cloudWorkspaceName, rejected ? `${stateLine(link, t)} · ${t.share.rejected(link.rejectedSessions)}` : stateLine(link, t));
+      : t.share.statusTip(
+          link.computerName,
+          link.cloudWorkspaceName,
+          rejected ? `${shareStateLine(link, props.now, t)} · ${t.share.rejected(link.rejectedSessions)}` : shareStateLine(link, props.now, t),
+        );
   return (
     <Menu
       items={link === undefined ? unsharedItems() : linkedItems(link)}

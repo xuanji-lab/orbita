@@ -67,3 +67,14 @@ test("fixture 的镜像会话打开着时主人停止共享：打开的那份收
     stop();
   }
 });
+
+test("fixture 的归档副本：Sam Lee 两条、jordan（离线）一条，带 archived；照样能读", () => {
+  const sessions = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.sessions);
+  const archived = sessions.filter((s) => s.origin?.archived === true);
+  assert.deepEqual(archived.map((s) => s.author?.name).sort(), ["Sam Lee", "Sam Lee", "jordan"]);
+  const chat = new RemoteChatFixture("full");
+  for (const s of archived) {
+    const read = chat.read({ host: s.host, dir: s.dir, sessionId: s.id }, undefined);
+    assert.equal(read.ok, true);
+  }
+});

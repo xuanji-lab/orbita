@@ -334,3 +334,103 @@ describe("helper mirror-remove / mirror-unlink", () => {
     assert.equal((await stat(probe)).mode & 0o777, 0o644);
   });
 });
+
+describe("helper：副本 meta 上的归档标记（2026-12-19）", () => {
+  beforeEach(async () => {
+    await setup();
+    await link();
+  });
+
+  async function rawMeta(): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(sessionsDir(), `${SID}.meta.json`), "utf8")) as Record<string, unknown>;
+  }
+
+  test("append / meta / commit 带 archived 才写这个键，不带就去掉；日志一个字节不动；老形状（没这个键）的条目照收", async () => {
+    const line = '{"n":1}\n';
+    // 老客户端的条目：没有 archived 键
+    assert.equal((await push([appendItem(line, { generation: 0, bytes: 0 }, 8)], line)).ok, true);
+    assert.equal("archived" in (await rawMeta()), false);
+    assert.equal((await metaOnDisk())?.archived, false);
+    const before = await metaOnDisk();
+    assert.ok(before !== null);
+    const logPath = join(sessionsDir(), `${SID}.g${before.generation}.jsonl`);
+    const metaOp = (archived: boolean): Record<string, unknown> => ({
+      sessionId: SID,
+      op: "meta",
+      expect: { generation: before.generation, bytes: before.bytes },
+      length: 0,
+      sha256: sha(""),
+      title: "修登录页",
+      createdAt: 5,
+      ...(archived ? { archived: true } : {}),
+    });
+    assert.equal((await push([metaOp(true)], "")).ok, true);
+    assert.equal((await rawMeta())["archived"], true);
+    assert.equal(await readFile(logPath, "utf8"), line);
+    assert.equal((await metaOnDisk())?.generation, before.generation);
+    assert.equal((await push([metaOp(false)], "")).ok, true);
+    assert.equal("archived" in (await rawMeta()), false);
+    assert.equal(await readFile(logPath, "utf8"), line);
+    // 非布尔的 archived 当没有
+    assert.equal((await push([{ ...metaOp(false), archived: "yes" }], "")).ok, true);
+    assert.equal("archived" in (await rawMeta()), false);
+    // append 带上
+    const more = '{"n":2}\n';
+    assert.equal((await push([{ ...appendItem(more, { generation: before.generation, bytes: before.bytes }, 16), archived: true }], more)).ok, true);
+    assert.equal((await metaOnDisk())?.archived, true);
+    // 换代的 commit 带上 / 不带
+    const current = await metaOnDisk();
+    assert.ok(current !== null);
+    const all = line + more;
+    assert.equal((await push([{ sessionId: SID, op: "stage", expect: { generation: current.generation, partBytes: 0 }, length: Buffer.byteLength(all), sha256: sha(all) }], all)).ok, true);
+    const commit = { sessionId: SID, op: "commit", expect: { generation: current.generation, partBytes: Buffer.byteLength(all) }, length: 0, sha256: sha(""), source: { bytes: 16, anchor: ANCHOR }, title: "修登录页", createdAt: 5 };
+    assert.equal((await push([commit], "")).ok, true);
+    assert.equal((await metaOnDisk())?.archived, false, "commit 不带 = 没归档");
+  });
+
+  test("list：每条副本带 archived（老副本没有这个键 = false）；封顶 500 条时没归档的排前面，挤掉的只是最旧的归档副本", async () => {
+    const sessions = sessionsDir();
+    const uuid = (n: number): string => `${n.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`;
+    const putMeta = async (sid: string, changedAt: number, archived: boolean | null): Promise<void> => {
+      const meta = {
+        sessionId: sid,
+        format: { name: "orbita.session-jsonl", version: 1 },
+        title: `t-${sid.slice(0, 8)}`,
+        createdAt: 1,
+        generation: 1,
+        bytes: 0,
+        source: { bytes: 0, anchor: ANCHOR },
+        changedAt,
+        syncedAt: changedAt,
+        ...(archived === null ? {} : { archived }),
+      };
+      await writeFile(join(sessions, `${sid}.meta.json`), JSON.stringify(meta));
+    };
+    // 510 条归档的（都比没归档的新），3 条没归档的（最旧），1 条老副本（没有 archived 键，同样最旧）
+    for (let i = 0; i < 510; i += 1) await putMeta(uuid(i + 1), 10_000 + i, true);
+    const live = [uuid(0x9001), uuid(0x9002), uuid(0x9003)];
+    for (const [index, sid] of live.entries()) await putMeta(sid, 100 + index, false);
+    const legacy = uuid(0x9004);
+    await putMeta(legacy, 50, null);
+    const reply = await runHelper("list", { identityId: ID_ME });
+    assert.equal(reply.ok, true);
+    const workspaces = reply.data["workspaces"] as { id: string; mirrors: { id: string; archived: boolean; changedAt: number }[] }[];
+    const mirrors = workspaces.find((workspace) => workspace.id === WS)?.mirrors ?? [];
+    assert.equal(mirrors.length, 500);
+    assert.deepEqual(
+      mirrors.slice(0, 4).map((mirror) => [mirror.id, mirror.archived]),
+      [
+        [live[2], false],
+        [live[1], false],
+        [live[0], false],
+        [legacy, false],
+      ],
+      "没归档的（含老副本）全在、排在前面，新→旧",
+    );
+    const archived = mirrors.slice(4);
+    assert.ok(archived.every((mirror) => mirror.archived));
+    assert.equal(archived.length, 496);
+    assert.equal(archived[0]?.changedAt, 10_509, "归档的新→旧");
+    assert.equal(archived.at(-1)?.changedAt, 10_014, "挤掉的是最旧的 14 条归档副本");
+  });
+});

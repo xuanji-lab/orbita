@@ -75,6 +75,11 @@ export interface RemoteMirrorOrigin {
   ownerOnline: boolean;
   /** 本版认得这条副本的记录格式（isReadableMirrorFormat）；false = 照常列出，打开时说这个版本看不了 */
   readable: boolean;
+  /**
+   * 主人在本机把它归档了（meta.archived，见 shared/cloud-mirror.ts）：侧栏不放进普通行，收进这个人小组末尾的
+   * 「已归档 · N」里；打开、只读、在线 / 同步标记都与别的副本一样。缺席 = 没归档
+   */
+  archived?: true;
 }
 
 /**
