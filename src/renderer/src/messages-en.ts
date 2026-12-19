@@ -3664,6 +3664,10 @@ export const en = {
     renderUnsupportedFormat: "Only .xlsx / .pptx files use Office rendering",
     htmlTooLarge: (megabytes: number, limitMegabytes: number) =>
       `The rendered HTML is ${megabytes} MB, over the ${limitMegabytes} MB limit (falling back to the data view)`,
+    previewUnsafe: (references: number) =>
+      `The rendered HTML has ${references} external reference${references === 1 ? "" : "s"} and was blocked (falling back to the data view)`,
+    renderStderrTooLarge: (limitKilobytes: number) =>
+      `OfficeCLI wrote more than ${limitKilobytes} KB to stderr, so rendering was stopped`,
     renderTimeout: (seconds: number) => `OfficeCLI rendering timed out after ${seconds} seconds`,
     renderFailed: (exit: string, output: string) => `OfficeCLI failed to render (exit ${exit}): ${output}`,
     renderNoHtml: (preview: string) => `OfficeCLI produced no HTML (first 120 chars: ${preview})`,

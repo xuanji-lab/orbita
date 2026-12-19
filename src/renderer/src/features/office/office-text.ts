@@ -26,6 +26,8 @@ export interface OfficeTexts {
   noCli: (tried: string) => string;
   renderUnsupportedFormat: string;
   htmlTooLarge: (megabytes: number, limitMegabytes: number) => string;
+  previewUnsafe: (references: number) => string;
+  renderStderrTooLarge: (limitKilobytes: number) => string;
   renderTimeout: (seconds: number) => string;
   renderFailed: (exit: string, output: string) => string;
   renderNoHtml: (preview: string) => string;
@@ -53,6 +55,10 @@ export function officeRenderFailureText(failure: OfficeRenderFailure, texts: Off
       return texts.renderUnsupportedFormat;
     case "html-too-large":
       return texts.htmlTooLarge(failure.megabytes, failure.limitMegabytes);
+    case "preview-unsafe":
+      return texts.previewUnsafe(failure.references);
+    case "render-stderr-too-large":
+      return texts.renderStderrTooLarge(failure.limitKilobytes);
     case "render-timeout":
       return texts.renderTimeout(failure.seconds);
     case "render-failed":

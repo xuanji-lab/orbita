@@ -17,7 +17,8 @@ import {
   type OfficeStatus,
 } from "@shared/office";
 import type { TextQuote } from "@shared/quote";
-import { officeDocumentHtml, officeValuePreview } from "./office-frame.ts";
+import { officePreviewDocument, officeValuePreview } from "./office-frame.ts";
+import { sanitizeOfficeHtml } from "../../../../shared/office-html.ts";
 import { officeProbeText, officeRenderFailureText, officeRevertFailureText } from "./office-text.ts";
 
 /**
@@ -106,10 +107,16 @@ export function OfficePreview(props: {
   }, [request.sessionId, request.workspaceId, request.extraWorkspaceId, request.root, request.dir, props.reloadToken, retry]);
 
   const accent = useThemeColor("--color-accent", "currentColor");
+  /**
+   * 净化按「哪一份 HTML」缓存：主进程出口已经净化过一次，这里再走一遍是 iframe 侧
+   * 的第二道闸。分开缓存的理由：宽度随面板拖动一直在变，重算 zoom 不该把整份文档
+   * 重新净化（8 MB 文档会卡住 UI）。
+   */
+  const sanitizedHtml = useMemo(() => (html === null ? "" : sanitizeOfficeHtml(html.html).html), [html]);
   const documentHtml = useMemo(() => {
-    if (html === null) return "";
-    return officeDocumentHtml({ html: html.html, format, width, accent });
-  }, [html, format, width, accent]);
+    if (sanitizedHtml === "") return "";
+    return officePreviewDocument({ sanitizedHtml, format, width, accent });
+  }, [sanitizedHtml, format, width, accent]);
 
   /** iframe 里的点击：标注 / 切工作表 / 阻止链接跳转 */
   const wire = useCallback(() => {

@@ -352,6 +352,16 @@ export class OfficeService {
 
     // 2) 写（默认 atomic）
     const writeRun = await runOfficeBatch(current.bin, file, items, this.runner);
+    if (writeRun.overflow !== null) {
+      // 输出越限被杀：同样按「什么都没写」处理（原子批还没落盘就被终止了）
+      await this.discardEmptyBatch(sessionId, file, batch);
+      return {
+        ok: false,
+        error:
+          `OfficeCLI output exceeded ${writeRun.overflow.limitBytes} bytes on ${writeRun.overflow.stream} and was killed ` +
+          `(nothing was written; ${batch.backup === null ? "nothing to revert" : `a backup of the earlier edits in this batch is still at ${batch.backup}`}).`,
+      };
+    }
     if (writeRun.timedOut) {
       await this.discardEmptyBatch(sessionId, file, batch);
       return {

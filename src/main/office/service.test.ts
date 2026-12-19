@@ -51,13 +51,15 @@ function fakeRunner(options: { failWrite?: boolean; failWrites?: number; timeout
       stderr: code === 0 ? "" : "failed",
       elapsedMs: 7,
       timedOut: false,
+      overflow: null,
+      stdoutBytes: Buffer.byteLength(stdout, "utf8"),
     });
     if (argv[0] === "--version") return done(options.versionOk === false ? 1 : 0, options.versionOk === false ? "" : "1.0.158\n");
     if (argv[0] === "view") return done(0, "<!DOCTYPE html><html><body><div data-path=\"/Sheet1/B2\">42</div></body></html>");
     if (argv[0] === "get") return done(0, "/Sheet1\n/Sheet1/B2 (cell) \"42\"\n");
     if (argv[0] === "batch") {
       if (options.timeoutWrite === true) {
-        return { code: null, stdout: "", stderr: "", elapsedMs: 15_000, timedOut: true };
+        return { code: null, stdout: "", stderr: "", elapsedMs: 15_000, timedOut: true, overflow: null, stdoutBytes: 0 };
       }
       const items = JSON.parse(opts.stdin ?? "[]") as { command: string; path?: string; parent?: string; type?: string; props?: Record<string, string> }[];
       if (items.every((item) => item.command === "get")) {

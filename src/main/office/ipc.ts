@@ -12,7 +12,6 @@ import { app, BrowserWindow, clipboard, ipcMain } from "electron";
 import { join } from "node:path";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
-  OFFICE_HTML_MAX_BYTES,
   officeFileKey,
   officeFormatOf,
   type OfficeChanges,
@@ -28,6 +27,7 @@ import { resolveFileRoots } from "../files/roots.ts";
 import { whitelistedPath } from "../files/list.ts";
 import { mainWindows } from "../window/main-windows.ts";
 import { officeCliCandidates } from "./cli.ts";
+import { prepareOfficePreview } from "./preview.ts";
 import { OfficeService } from "./service.ts";
 
 /** 备份根目录名（userData 下；与 docx-backups 同一层） */
@@ -102,17 +102,9 @@ export function registerOfficeIpc(deps: OfficeIpcDeps): OfficeService {
       return { kind: "unavailable", failure: { code: "unsupported-format" } };
     }
     const rendered = await office.render(path);
-    if (rendered.kind === "html" && rendered.html.length > OFFICE_HTML_MAX_BYTES) {
-      return {
-        kind: "unavailable",
-        failure: {
-          code: "html-too-large",
-          megabytes: Math.round(rendered.html.length / 1024 / 1024),
-          limitMegabytes: Math.round(OFFICE_HTML_MAX_BYTES / 1024 / 1024),
-        },
-      };
-    }
-    return rendered;
+    // 体积按 UTF-8 字节判、净化后才进 renderer（见 office/preview.ts）：超限 / 有网络引用
+    // 都回结构化原因码，面板退回数据网格 / 大纲
+    return prepareOfficePreview(rendered);
   });
 
   ipcMain.handle(ipcChannels.officeChanges, async (_event, req: OfficeRenderRequest): Promise<OfficeChanges> => {

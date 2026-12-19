@@ -39,7 +39,12 @@ export const OFFICE_READ_TIMEOUT_MS = 60_000;
 export const OFFICE_RENDER_TIMEOUT_MS = 60_000;
 export const OFFICE_BATCH_TIMEOUT_MS = 60_000;
 
-/** 一次渲染最多收多少 HTML（超过就不塞进 iframe，退回网格 / 大纲——几 MB 的 srcdoc 会把面板卡死） */
+/**
+ * 一次渲染最多收多少 HTML（超过就不塞进 iframe，退回网格 / 大纲——几 MB 的 srcdoc 会把面板卡死）。
+ *
+ * **按 UTF-8 字节数算**，不是 JS 字符数：`"中".length` 是 1，落进 HTML 是 3 字节——
+ * 一份 3M 个汉字的表按字符数只有 3，按字节数已经 9 MB，正好卡在上限两侧。
+ */
 export const OFFICE_HTML_MAX_BYTES = 8 * 1024 * 1024;
 
 /** 一次 batch 最多几项操作：模型一口气改几十格时，拆成几次比一条巨大的 argv 安全 */
@@ -92,6 +97,10 @@ export type OfficeRenderRequest = FileListRequest;
 export type OfficeRenderFailure =
   | { code: "unsupported-format" }
   | { code: "html-too-large"; megabytes: number; limitMegabytes: number }
+  /** 净化后仍有网络引用（外链脚本 / 样式 / 图片 / CSS url()）：拒绝送进 renderer */
+  | { code: "preview-unsafe"; references: number }
+  /** 错误日志本身超限（stderr 刷爆）：不是 HTML 太大，按渲染中止报 */
+  | { code: "render-stderr-too-large"; limitKilobytes: number }
   | { code: "render-timeout"; seconds: number }
   | { code: "render-failed"; exit: number | null; output: string }
   | { code: "render-no-html"; preview: string }
