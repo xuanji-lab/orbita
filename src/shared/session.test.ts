@@ -155,6 +155,13 @@ describe("parseSessionMeta", () => {
     for (const bad of [undefined, null, "false", 0]) strictEqual("autoCompact" in (parseSessionMeta({ ...valid, autoCompact: bad }) ?? {}), false);
   });
 
+  it("留在本地：缺席 / false = 照常共享（不落键）；true 与任何坏值都按留在本地读——读不准就不上传", () => {
+    strictEqual("keepLocal" in (parseSessionMeta(valid) ?? {}), false);
+    strictEqual("keepLocal" in (parseSessionMeta({ ...valid, keepLocal: false }) ?? {}), false);
+    strictEqual(parseSessionMeta({ ...valid, keepLocal: true })?.keepLocal, true);
+    for (const bad of [null, "false", "yes", 0, 1, {}, []]) strictEqual(parseSessionMeta({ ...valid, keepLocal: bad })?.keepLocal, true);
+  });
+
   it("电脑使用授权只认 allowed / denied：缺席 / unset / 坏值都不落键（= 没问过，不会凭空获得桌面权限）", () => {
     strictEqual(parseSessionMeta({ ...valid, computerUseConsent: "allowed" })?.computerUseConsent, "allowed");
     strictEqual(parseSessionMeta({ ...valid, computerUseConsent: "denied" })?.computerUseConsent, "denied");

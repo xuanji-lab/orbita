@@ -941,7 +941,9 @@ export class MirrorService {
    */
   private async plan(rt: LinkRuntime, id: string, copy: CloudCopy | undefined): Promise<Step | null> {
     const meta = this.deps.sessions.indexedMeta(id);
-    if (meta === undefined) return null;
+    // 推之前按此刻的 meta 再判一次：判定之后到这里的几次 await 之间，会话可能刚被设成留在本地 / 迁出——
+    // 那就一个字节都不传（副本由它触发的下一轮删）
+    if (meta === undefined || this.linkOf(meta) !== rt) return null;
     const staging = rt.staging.get(id);
     if (staging !== undefined) return this.stageStep(rt, id, meta, staging);
     let handle: FileHandle;
@@ -1171,7 +1173,10 @@ export class MirrorService {
       cloudWorkspaceName: rt.link.cloudWorkspaceName,
       state: rt.link.pendingUnlink ? "pending-unlink" : rt.state,
       syncedAt: rt.syncedAt,
-      pendingSessions: rt.link.pendingUnlink ? 0 : new Set([...rt.dirty, ...rt.staging.keys()]).size,
+      // 留在本地的不算「待同步」（它在等的只是删副本；数字里带上它，等于在状态里透露它存在过）
+      pendingSessions: rt.link.pendingUnlink
+        ? 0
+        : [...new Set([...rt.dirty, ...rt.staging.keys()])].filter((id) => this.deps.sessions.indexedMeta(id)?.keepLocal !== true).length,
       rejectedSessions: rt.link.pendingUnlink ? 0 : [...rt.rejected.keys()].filter((id) => this.linkOf(this.deps.sessions.indexedMeta(id)) === rt).length,
       failure: rt.link.pendingUnlink || rt.state !== "failing" ? null : rt.failure,
     }));
