@@ -19,6 +19,7 @@ import {
   type CloudNameResult,
   type CloudProbe,
   type CloudProbeArgs,
+  type CloudPublicKey,
   type CloudRemoveWorkspaceArgs,
   type CloudSetNameArgs,
   type CloudSettings,
@@ -46,6 +47,8 @@ export const remoteSetupApi = {
   unlinkWorkspace: (args: CloudUnlinkArgs): Promise<CloudUnlinkResult> => ipcRenderer.invoke(remoteSetupChannels.unlinkWorkspace, args),
   links: (): Promise<CloudLinkView[]> => ipcRenderer.invoke(remoteSetupChannels.links),
   syncNow: (args: CloudUnlinkArgs): Promise<void> => ipcRenderer.invoke(remoteSetupChannels.syncNow, args),
+  /** 本机 ~/.ssh 下 ssh 默认身份的公钥（只读 *.pub，搭建引导给人看、复制） */
+  localKeys: (): Promise<CloudPublicKey[]> => ipcRenderer.invoke(remoteSetupChannels.localKeys),
   /** 共享状态变了（整份）；回退订函数 */
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);

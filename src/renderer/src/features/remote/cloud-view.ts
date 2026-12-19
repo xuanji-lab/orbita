@@ -31,14 +31,6 @@ export function healthOf(probe: CloudProbe): CloudHealth {
   return "ok";
 }
 
-/**
- * 不能免密登录时给用户复制的命令：把本机公钥加到云电脑上。SSH 目标已经过 isSshTarget（没有空白与元字符），
- * 原样拼进去是安全的。
- */
-export function copyIdCommand(ssh: string): string {
-  return `ssh-copy-id ${ssh}`;
-}
-
 /** 日期写成 MM-DD（跨年写 YYYY-MM-DD），和侧栏行尾的日期同一种写法 */
 export function shortDate(at: number, now: number): string {
   const d = new Date(at);

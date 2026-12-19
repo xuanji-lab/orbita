@@ -61,9 +61,9 @@ export interface CloudComputerUpdate extends CloudComputerDraft {
 
 /**
  * 连不上的原因码（句子与下一步由 renderer 拼）：
- * - no-key：主机连上了，但这台电脑还不能免密登录它（Permission denied / publickey）——最常见，要先 ssh-copy-id
+ * - no-key：主机连上了，但这台电脑还不能免密登录它（Permission denied / publickey）——最常见，本机公钥要先加到云电脑上
  * - host-key：云电脑的主机指纹对不上 / 没确认过（Host key verification failed），要先在终端里手动 ssh 一次确认
- * - not-found：主机名解析不了（Could not resolve hostname）——名字写错或 Tailscale 没开
+ * - not-found：主机名解析不了（Could not resolve hostname）——名字写错，或两台电脑之间不通（不在同一网络、VPN / 组网没开）
  * - timeout：连接超时（主机不在线 / 网络不通）
  * - refused：主机拒绝连接（ssh 服务没开）
  * - unknown：其他，detail 里是原话
@@ -282,6 +282,8 @@ export const remoteSetupChannels = {
   links: "remote-setup:links",
   /** 立刻同步一次（入参 CloudUnlinkArgs 同形：哪个本地工作区） */
   syncNow: "remote-setup:sync-now",
+  /** 本机的 SSH 公钥（无入参 → CloudPublicKey[]）：搭建引导给「加入别人的」那一方看、复制给服务器主人 */
+  localKeys: "remote-setup:local-keys",
 } as const;
 
 /** 主进程 → 所有窗口：共享状态变了，载荷是整份 CloudLinkView[] */
@@ -428,4 +430,102 @@ export function isCloudSetNameArgs(value: unknown): value is CloudSetNameArgs {
 export function isCloudAdoptArgs(value: unknown): value is CloudAdoptArgs {
   if (typeof value !== "object" || value === null) return false;
   return isId(Reflect.get(value, "computerId")) && isPersonId(Reflect.get(value, "personId"));
+}
+
+// ———————————— 搭建引导：SSH 公钥（2026-12-19） ————————————
+//
+// 设置 › 云电脑 › 添加 的引导教人怎么做、自己不动手：不在服务器上跑任何命令、不碰私钥。
+// 本机只读 ~/.ssh 下 ssh 默认会用的那几个 *.pub（主进程 remote/local-keys.ts）；队友贴来的公钥在界面里校验后
+// 拼成一条「在服务器上运行」的命令。两边用同一条校验：主进程读到的文件与 IPC 回来的字符串都当不可信。
+
+/** 一把本机公钥：文件名（~/.ssh 下，ssh 默认身份之一）+ 校验后重新拼出的一行 */
+export interface CloudPublicKey {
+  file: string;
+  line: string;
+}
+
+/**
+ * 认的公钥类型 → 本体解出来有几个字段（SSH 线格式：一串「4 字节大端长度 + 内容」，第一个字段是类型名）。
+ * OpenSSH 的 authorized_keys 能用的那几种；DSA 已被 OpenSSH 默认禁用，不认
+ */
+const PUBLIC_KEY_FIELDS: ReadonlyMap<string, number> = new Map([
+  ["ssh-ed25519", 2],
+  ["ssh-rsa", 3],
+  ["ecdsa-sha2-nistp256", 3],
+  ["ecdsa-sha2-nistp384", 3],
+  ["ecdsa-sha2-nistp521", 3],
+  ["sk-ssh-ed25519@openssh.com", 3],
+  ["sk-ecdsa-sha2-nistp256@openssh.com", 4],
+]);
+
+/** 一行公钥的上限（RSA 16384 位的公钥也只有 3 KB 上下，留足余量） */
+const PUBLIC_KEY_MAX = 16 * 1024;
+
+/**
+ * 公钥后面的注释（通常是 user@host）只在全由这些字符组成时保留：字母数字与 @ . _ + = : , - 和词间单个空格。
+ * 不含任何引号（含 PowerShell 也当引号的弯引号）、$、反引号、分号、换行——注释会被拼进命令，
+ * 白名单比转义可靠；不合白名单的注释整段丢掉（密钥本身不受影响），界面说一句
+ */
+const SAFE_COMMENT = /^[A-Za-z0-9@._+=:,-]+(?: [A-Za-z0-9@._+=:,-]+)*$/;
+const COMMENT_MAX = 100;
+
+/**
+ * 贴进来的东西哪里不是一把公钥：
+ * - empty：空；
+ * - private-key：是私钥（-----BEGIN … PRIVATE KEY----- 或 PuTTY 私钥）——界面单独警告、不回显；
+ * - multi-line：多于一行（一次只贴一把）；
+ * - unknown-type：开头不是认的密钥类型（含带 command="…" 等选项前缀的 authorized_keys 行）；
+ * - bad-body：密钥本体不是 base64，或解出来的类型名与声明的不一致（复制残缺）；
+ * - too-long：超过 16 KB
+ */
+type PublicKeyProblem = "empty" | "private-key" | "multi-line" | "unknown-type" | "bad-body" | "too-long";
+
+export type PublicKeyParse =
+  | {
+      ok: true;
+      /** 重新拼出的一行：类型 + 空格 + 本体（+ 空格 + 安全的注释）。只由校验过的字符组成，可以放进单引号里拼命令 */
+      line: string;
+      /** 原来带着注释，但注释里有不安全的字符，丢掉了 */
+      commentDropped: boolean;
+    }
+  | { ok: false; problem: PublicKeyProblem };
+
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|PuTTY-User-Key-File-/;
+
+/** 严格校验一行 OpenSSH 公钥（authorized_keys / *.pub 的格式，不带选项前缀） */
+export function parsePublicKey(text: string): PublicKeyParse {
+  // 私钥先判：哪怕夹在别的文字里也算，界面不能把它回显出来
+  if (PRIVATE_KEY.test(text)) return { ok: false, problem: "private-key" };
+  const trimmed = text.trim();
+  if (trimmed === "") return { ok: false, problem: "empty" };
+  if (trimmed.length > PUBLIC_KEY_MAX) return { ok: false, problem: "too-long" };
+  if (/[\r\n\u2028\u2029]/.test(trimmed)) return { ok: false, problem: "multi-line" };
+  const match = /^(\S+)(?:[ \t]+(\S+))?(?:[ \t]+(.*))?$/.exec(trimmed);
+  const type = match?.[1] ?? "";
+  if (!PUBLIC_KEY_FIELDS.has(type)) return { ok: false, problem: "unknown-type" };
+  const body = match?.[2] ?? "";
+  if (!isKeyBody(body, type)) return { ok: false, problem: "bad-body" };
+  const comment = (match?.[3] ?? "").trim();
+  const keep = comment !== "" && comment.length <= COMMENT_MAX && SAFE_COMMENT.test(comment);
+  return { ok: true, line: keep ? `${type} ${body} ${comment}` : `${type} ${body}`, commentDropped: comment !== "" && !keep };
+}
+
+/**
+ * 本体：标准 base64（长度是 4 的倍数），解出来恰好是这种类型该有的那几个字段、一个字节不多不少，
+ * 第一个字段是声明的类型名（ed25519 的公钥正好 32 字节）。复制残缺、拼错类型都在这里拦下
+ */
+function isKeyBody(body: string, type: string): boolean {
+  if (body.length < 16 || body.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return false;
+  const bytes = atob(body);
+  const fields: string[] = [];
+  let at = 0;
+  while (at < bytes.length) {
+    if (at + 4 > bytes.length) return false;
+    const length = ((bytes.charCodeAt(at) << 24) | (bytes.charCodeAt(at + 1) << 16) | (bytes.charCodeAt(at + 2) << 8) | bytes.charCodeAt(at + 3)) >>> 0;
+    at += 4;
+    if (at + length > bytes.length) return false;
+    fields.push(bytes.slice(at, at + length));
+    at += length;
+  }
+  return fields.length === PUBLIC_KEY_FIELDS.get(type) && fields[0] === type && (type !== "ssh-ed25519" || fields[1]?.length === 32);
 }

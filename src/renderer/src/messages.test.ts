@@ -1,4 +1,4 @@
-import { deepStrictEqual, doesNotMatch, match, ok } from "node:assert/strict";
+import { deepStrictEqual, doesNotMatch, match, ok, strictEqual } from "node:assert/strict";
 import { describe, test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -34,6 +34,11 @@ const ALLOWED_LATIN = new Set([
   "SSH",
   "Tailscale",
   "python3",
+  // 云电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
+  // claude（Claude Code 的命令名：「运行一次 claude 并登录」）
+  "VPN",
+  "PowerShell",
+  "claude",
   // 品牌
   "orbita",
   "GitHub",
@@ -526,5 +531,61 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
         [6, "renderer 的日志也要抓", "string"],
       ],
     );
+  });
+});
+
+describe("云电脑搭建引导的文案（2026-12-19）", () => {
+  test("两条路收尾前的提醒：登录能看到什么、Claude Code 用量算谁的——中英各一句，钉死", () => {
+    deepStrictEqual(
+      [en.cloud.guide.noticeAccess, en.cloud.guide.noticeBilling],
+      [
+        "Whoever has this login can see everything under that account on the server.",
+        "Claude Code usage on the cloud computer is billed to whoever is logged in to Claude Code there.",
+      ],
+    );
+    deepStrictEqual(
+      [zh.cloud.guide.noticeAccess, zh.cloud.guide.noticeBilling],
+      ["拿到这个登录的人，能看到服务器上这个账号下的一切。", "云电脑上的 Claude Code 用量，记在那台服务器上登录 Claude Code 的人的账上。"],
+    );
+    deepStrictEqual(
+      [en.cloud.guide.reach, zh.cloud.guide.reach],
+      [
+        "Their computers must be able to reach the server, for example on the same network, over a VPN, or through a mesh network such as Tailscale.",
+        "队友的电脑必须能连到服务器，比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具。",
+      ],
+    );
+  });
+
+  test("命令在哪儿跑说清楚：服务器上 / 这台电脑的终端 / 这台电脑的 PowerShell", () => {
+    deepStrictEqual(
+      [en.cloud.guide.runOnServerAdmin, en.cloud.guide.runOnServerAs("team"), en.cloud.guide.runHere.posix, en.cloud.guide.runHere.powershell],
+      ["Run on the server, as an administrator", "Run on the server, as team", "Run on this computer, in Terminal", "Run on this computer, in PowerShell"],
+    );
+    deepStrictEqual(
+      [zh.cloud.guide.runOnServerAdmin, zh.cloud.guide.runOnServerAs("team"), zh.cloud.guide.runHere.posix, zh.cloud.guide.runHere.powershell],
+      ["在服务器上以管理员身份运行", "在服务器上以 team 的身份运行", "在这台电脑的终端里运行", "在这台电脑的 PowerShell 里运行"],
+    );
+  });
+
+  test("共享账号为什么不用自己的、Claude Code 怎么装（不编安装命令）", () => {
+    match(en.cloud.guide.stepAccount, /everyone who gets this login can read everything that account can read/);
+    match(zh.cloud.guide.stepAccount, /拿到这个登录的人，能读这个账号能读的一切/);
+    strictEqual(
+      en.cloud.guide.stepClaude("team"),
+      "Switch to team, install Claude Code there following its official instructions, then run claude once and log in.",
+    );
+    strictEqual(zh.cloud.guide.stepClaude("team"), "切换到 team，按 Claude Code 的官方说明在这个账号下安装它，然后运行一次 claude 并登录。");
+  });
+
+  test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何云电脑文案都不提 ssh-copy-id", () => {
+    for (const table of [en, zh]) {
+      const texts = [table.cloud.next["not-found"], table.cloud.next.timeout, table.cloud.guide.reach];
+      for (const text of texts) {
+        match(text, table === en ? /such as Tailscale/ : /Tailscale 这类/);
+        match(text, /VPN/);
+      }
+      const all = JSON.stringify(table.cloud, (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
+      doesNotMatch(all, /ssh-copy-id/);
+    }
   });
 });

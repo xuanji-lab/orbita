@@ -5,8 +5,9 @@
  * .pv-btn / .pv-input），不另造卡片语言：
  * - 每台云电脑一张卡：名字 + 状态角标、SSH 目标、我在这台上叫什么（可改名）、有没有 Claude Code、
  *   登录目录与有效期（过期醒目，给指引）；连不上时说原因与下一步。卡底「编辑 · 移除」，移除行内二次确认。
- * - 添加 / 编辑在墙下就地展开（不弹窗）：名字、SSH 目标、测试连接（结果就地写）；不能免密登录时给一条可复制的
- *   ssh-copy-id 命令，不做密码框（Orbita 不保存密码）。登录目录默认自动，收在「高级」里，没有可用的才自动展开。
+ * - 添加 / 编辑在墙下就地展开（不弹窗）：名字、SSH 目标、测试连接（结果就地写）；不能免密登录时给本机公钥与按平台写的
+ *   命令（SetupGuide.tsx 的 KeyHandoff），不做密码框（Orbita 不保存密码）。登录目录默认自动，收在「高级」里，没有可用的才自动展开。
+ * - 添加先走搭建引导（2026-12-19，SetupGuide.tsx）：提供服务器 / 加入别人的 / 跳过引导直接进表单；编辑不走引导。
  * - 我在每台云电脑上的名字（2026-12-18）：身份按云电脑各算各的，名字由本人起、同一台上不重名。连上一台还没起名的
  *   云电脑（刚添加的、或改版前加的），墙下就地展开起名面板（同添加 / 编辑那一块的版式），说清这个名字是什么、
  *   谁看得到、以后在哪改；预填我在别的云电脑上的名字。名字被占就说被占、请换一个；名册里已经有我（另一台设备
@@ -26,9 +27,19 @@ import { PanelEmpty } from "../../shell/PanelEmpty";
 import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { copyIdCommand, healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
+import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
+import { GuideChooser, JoinLead, KeyHandoff, ProvideGuide, SharingNotice, type GuidePath } from "./SetupGuide.tsx";
 
-type Editing = { kind: "add" } | { kind: "edit"; computer: CloudComputer } | null;
+/**
+ * 添加走到哪一步：ask = 第一问（提供 / 加入 / 跳过）；provide = 提供服务器的引导；join = 加入的引导 + 表单；
+ * form = 原来的表单（跳过引导，或从提供服务器那边「也在这台电脑上添加」带着 SSH 目标过来）
+ */
+type Editing =
+  | { kind: "add"; step: "ask" | GuidePath; prefill: { name: string; ssh: string } | null }
+  | { kind: "edit"; computer: CloudComputer }
+  | null;
+
+const ADD: Editing = { kind: "add", step: "ask", prefill: null };
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -93,7 +104,7 @@ export function CloudSettingsView(props: { now?: number }) {
       <SettingGroup label={t.cloud.title}>
         <p className="set-row-desc cloud-intro">{t.cloud.intro}</p>
         {computers.length === 0 && editing === null ? (
-          <PanelEmpty icon="server" hint={t.cloud.emptyHint} exit={{ label: t.cloud.add, onClick: () => setEditing({ kind: "add" }) }}>
+          <PanelEmpty icon="server" hint={t.cloud.emptyHint} exit={{ label: t.cloud.add, onClick: () => setEditing(ADD) }}>
             {t.cloud.empty}
           </PanelEmpty>
         ) : (
@@ -111,17 +122,29 @@ export function CloudSettingsView(props: { now?: number }) {
               />
             ))}
             {editing?.kind !== "add" && (
-              <button type="button" className="pv-vcard cloud-add" onClick={() => setEditing({ kind: "add" })}>
+              <button type="button" className="pv-vcard cloud-add" onClick={() => setEditing(ADD)}>
                 <Icon name="plus" size={16} strokeWidth={1.8} />
                 {t.cloud.add}
               </button>
             )}
           </div>
         )}
-        {editing !== null && (
+        {editing?.kind === "add" && editing.step === "ask" && (
+          <GuideChooser onPick={(step) => setEditing({ kind: "add", step, prefill: null })} onCancel={() => setEditing(null)} />
+        )}
+        {editing?.kind === "add" && editing.step === "provide" && (
+          <ProvideGuide
+            onBack={() => setEditing(ADD)}
+            onDone={() => setEditing(null)}
+            onAddHere={(prefill) => setEditing({ kind: "add", step: "form", prefill })}
+          />
+        )}
+        {editing !== null && (editing.kind === "edit" || editing.step === "join" || editing.step === "form") && (
           <CloudEditor
-            key={editing.kind === "edit" ? editing.computer.id : "add"}
+            key={editing.kind === "edit" ? editing.computer.id : `add:${editing.step}`}
             initial={editing.kind === "edit" ? editing.computer : null}
+            prefill={editing.kind === "add" ? editing.prefill : null}
+            join={editing.kind === "add" && editing.step === "join" ? { onBack: () => setEditing(ADD) } : null}
             probe={editing.kind === "edit" ? probes.get(editing.computer.id) : undefined}
             now={now}
             onCancel={() => setEditing(null)}
@@ -412,12 +435,13 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now
   );
 }
 
-/** 连不上：原因说成人话 + 下一步；不能免密登录时给一条可复制的 ssh-copy-id 命令。原话可展开 */
+/**
+ * 连不上：原因说成人话 + 下一步；不能免密登录时给本机公钥（发给管服务器的人）与「已能用密码登录时自己加」的命令，
+ * 按本机平台写（Windows 上没有 ssh-copy-id）。原话可展开
+ */
 function Unreachable(props: { reason: CloudUnreachable; detail: string; ssh: string; compact?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const command = copyIdCommand(props.ssh);
   return (
     <div className="cloud-unreach" role="alert" data-compact={props.compact || undefined}>
       <p className="cloud-unreach-why">
@@ -429,20 +453,7 @@ function Unreachable(props: { reason: CloudUnreachable; detail: string; ssh: str
       </p>
       {props.reason === "no-key" && (
         <>
-          <div className="cloud-cmd">
-            <code>{command}</code>
-            <button
-              type="button"
-              className="pv-btn sm"
-              onClick={() => {
-                void navigator.clipboard.writeText(command);
-                setCopied(true);
-              }}
-            >
-              <Icon name={copied ? "check" : "copy"} size={12} strokeWidth={1.8} />
-              {copied ? t.cloud.copied : t.cloud.copy}
-            </button>
-          </div>
+          <KeyHandoff target={props.ssh} />
           <p className="cloud-unreach-next">{t.cloud.keyAfter}</p>
         </>
       )}
@@ -456,9 +467,15 @@ function Unreachable(props: { reason: CloudUnreachable; detail: string; ssh: str
   );
 }
 
-/** 添加 / 编辑：就地展开在卡片墙下面（不弹窗） */
+/**
+ * 添加 / 编辑：就地展开在卡片墙下面（不弹窗）。加入别人的云电脑（join）时，表单上面多一段公钥引导、
+ * 保存按钮上方多一块提醒、底部多一个「上一步」；跳过引导与编辑时就是原来的表单
+ */
 function CloudEditor(props: {
   initial: CloudComputer | null;
+  /** 从「提供服务器」的引导过来：名字与 SSH 目标预填 */
+  prefill: { name: string; ssh: string } | null;
+  join: { onBack: () => void } | null;
   /** 编辑时这台已有的探测结果（高级里列登录目录候选用） */
   probe: CloudProbe | undefined;
   now: number;
@@ -466,8 +483,8 @@ function CloudEditor(props: {
   onSave: (draft: CloudComputerDraft) => void;
 }) {
   const t = useT();
-  const [name, setName] = useState(props.initial?.name ?? "");
-  const [ssh, setSsh] = useState(props.initial?.ssh ?? "");
+  const [name, setName] = useState(props.initial?.name ?? props.prefill?.name ?? "");
+  const [ssh, setSsh] = useState(props.initial?.ssh ?? props.prefill?.ssh ?? "");
   const [loginDir, setLoginDir] = useState<string | null>(props.initial?.claudeConfigDir ?? null);
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState<CloudProbe | null>(null);
@@ -489,7 +506,10 @@ function CloudEditor(props: {
   };
   return (
     <div className="cloud-editor">
-      <div className="cloud-editor-title">{props.initial === null ? t.cloud.add : `${t.cloud.edit} · ${props.initial.name}`}</div>
+      <div className="cloud-editor-title">
+        {props.initial !== null ? `${t.cloud.edit} · ${props.initial.name}` : props.join !== null ? t.cloud.guide.joinTitle : t.cloud.add}
+      </div>
+      {props.join !== null && <JoinLead />}
       <label className="cloud-field">
         <span>{t.cloud.nameLabel}</span>
         <input className="pv-input" value={name} placeholder={t.cloud.namePlaceholder} maxLength={40} onChange={(e) => setName(e.target.value)} />
@@ -557,7 +577,17 @@ function CloudEditor(props: {
           )}
         </div>
       </details>
+      {props.join !== null && <SharingNotice />}
       <div className="cloud-editor-foot">
+        {props.join !== null && (
+          <>
+            <button type="button" className="pv-btn cloud-back" onClick={props.join.onBack}>
+              <Icon name="arrow-left" size={13} strokeWidth={1.8} />
+              {t.cloud.guide.back}
+            </button>
+            <span className="cloud-foot-gap" />
+          </>
+        )}
         <button type="button" className="pv-btn" onClick={props.onCancel}>
           {t.cloud.cancel}
         </button>

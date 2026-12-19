@@ -1,7 +1,7 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CloudProbe } from "@shared/remote-setup";
-import { copyIdCommand, healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
+import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
 
 const base: Extract<CloudProbe, { reachable: true }> = {
   reachable: true,
@@ -35,8 +35,7 @@ describe("云电脑卡的状态", () => {
     strictEqual(needsName({ reachable: false, reason: "timeout", detail: "" }), false);
     strictEqual(needsName(undefined), false);
   });
-  it("免密命令与日期写法", () => {
-    strictEqual(copyIdCommand("dev@gpubox"), "ssh-copy-id dev@gpubox");
+  it("日期写法", () => {
     const now = new Date(2026, 11, 5).getTime();
     strictEqual(shortDate(new Date(2026, 11, 26).getTime(), now), "12-26");
     strictEqual(shortDate(new Date(2027, 0, 3).getTime(), now), "2027-01-03");
