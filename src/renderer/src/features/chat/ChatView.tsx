@@ -5579,6 +5579,11 @@ const GoalChangeContext = createContext<ReadonlyMap<string, string>>(new Map());
 /** read_others 的卡「只读打开」：null = 这里不给打开（辅助对话、外来记录） */
 const OpenCloudSessionContext = createContext<((card: ReadOthersCard) => void) | null>(null);
 
+/** read_others 读了一条：对人说「谁的 · 标题」（我 / 未署名 / 署名人）；入参里的 cloud: 引用不给人看 */
+function cloudCardLabel(card: ReadOthersCard, t: Messages): string {
+  return `${t.chat.cloudCardWho(card.author, card.mine)} · ${card.title}`;
+}
+
 /**
  * 展开后的过程（2026-11-22）。两种排法都只有一种行：图标 · 动作 · 对象 · 量，行尾可带缩略图；
  * 技能、外接工具、内置命令、计划不再各长一种胶囊 / 药丸 / 卡。思考不单独占行，挂在它后面那一步上。
@@ -5653,7 +5658,10 @@ function ProcessChapterRowInner(props: {
   const peerTitle = useContext(PeerTitleContext);
   const label = (call: ToolCallUnit) => {
     const change = goalChanges.get(call.toolCallId);
-    return change !== undefined ? `${t.chat.goalChangedStep} ${change}` : stepLabel(call, t, props.skills, props.plan, peerTitle);
+    if (change !== undefined) return `${t.chat.goalChangedStep} ${change}`;
+    // 段下那排步骤：read_others 读过一条的写「谁的 · 标题」，不然几步都只剩同一个动词
+    const cloud = call.toolName === "read_others" ? readOthersCard(props.toolResults.get(call.toolCallId)) : null;
+    return cloud !== null ? `${t.chat.stepVerb.readOthers} ${cloudCardLabel(cloud, t)}` : stepLabel(call, t, props.skills, props.plan, peerTitle);
   };
   // 没有旁白也没有思考的段：按头一步起名（「读文件 handoff.txt」），不写「读取 3 次」这种统计
   const first = rows[0];
@@ -5789,7 +5797,7 @@ function StepRowInner(props: {
     goalChange !== undefined
       ? { verb: t.chat.goalChangedStep, object: goalChange, raw: null }
       : cloudCard !== null
-        ? { verb: t.chat.stepVerb.readOthers, object: `${t.chat.cloudCardWho(cloudCard.author, cloudCard.mine)} · ${cloudCard.title}`, raw: null }
+        ? { verb: t.chat.stepVerb.readOthers, object: cloudCardLabel(cloudCard, t), raw: null }
         : planView === null
           ? stepVerb(call.toolName, call.input, t.chat.stepVerb, props.skills, peerTitle)
           : planStepVerb(planView, t);
@@ -6751,7 +6759,7 @@ function ToolLine(props: {
   const diff = finished ? editDiffText(result) : null;
   // 落在文档上的 edit / write：摘要写「文件名 · 第几节」
   const docLabel = docEditCallLabel(props.toolName, props.input, finished ? result : undefined);
-  const callLabel = cloudCard !== null ? `${t.chat.cloudCardWho(cloudCard.author, cloudCard.mine)} · ${cloudCard.title}` : (docLabel ?? baseCallLabel);
+  const callLabel = cloudCard !== null ? cloudCardLabel(cloudCard, t) : (docLabel ?? baseCallLabel);
   const stats = finished ? editDiffStats(result) : null;
   // 正文只在**真要用**时才拼：`toolResultText` 把结果里每个 text 块 join 成一整条
   // （实测单条最大 479KB），而折叠着的工具行只有两处需要它——展开体（open）与

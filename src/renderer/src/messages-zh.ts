@@ -2523,6 +2523,7 @@ export const zh: Messages = {
       search: "搜索",
       readTask: "读会话",
       readOthers: "读云电脑会话",
+      listOthers: "列云电脑会话",
       plan: "改计划",
       goal: "定目标",
       terminal: "用终端",

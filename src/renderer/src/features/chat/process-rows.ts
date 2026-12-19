@@ -29,8 +29,10 @@ export interface StepVerbWords {
   find: string;
   search: string;
   readTask: string;
-  /** read_others：读云电脑上的会话 */
+  /** read_others：读云电脑上的一条会话 */
   readOthers: string;
+  /** read_others 不带 session：列云电脑上的会话 */
+  listOthers: string;
   plan: string;
   goal: string;
   terminal: string;
@@ -139,6 +141,8 @@ export function stepVerb(
     const first = (str(record["text"]) ?? "").split("\n").find((line) => line.trim() !== "")?.trim() ?? null;
     return { verb, object: first, raw: null };
   }
+  // read_others 不带 session 是列目录（按人收窄时对象是那个名字），与读一条分开说
+  if (toolName === "read_others" && str(record["session"]) === null) return { verb: words.listOthers, object: str(record["person"]), raw: null };
   // 读某个技能的 SKILL.md = 在用这个技能
   if (toolName === "read" && typeof record["path"] === "string") {
     const skill = skillForReadPath(record["path"], skills);

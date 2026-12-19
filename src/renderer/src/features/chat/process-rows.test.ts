@@ -27,8 +27,10 @@ describe("stepVerb：过程里每一步都是「动作 · 对象」，不露工�
     assert.deepEqual(stepVerb("slides_create", { title: "新加坡" }, zh.chat.stepVerb), { verb: "新建演示文稿", object: "新加坡 · 16:9", raw: null });
     assert.deepEqual(stepVerb("edit", { path: "/n/周报.md" }, zh.chat.stepVerb), { verb: "改文档", object: "周报", raw: null });
     assert.equal(stepVerb("update_plan", { items: [{ text: "截图", status: "in_progress" }] }, zh.chat.stepVerb).object, "截图");
-    assert.deepEqual(stepVerb("read_others", { person: "Sam Lee" }, zh.chat.stepVerb), { verb: "读云电脑会话", object: "Sam Lee", raw: null });
-    assert.equal(stepVerb("read_others", {}, en.chat.stepVerb).verb, "Read cloud session");
+    // 不带 session 是列目录（按人收窄时对象是那个名字）；带 session 是读一条（谁的 · 标题等结果卡来了由行补）
+    assert.deepEqual(stepVerb("read_others", { person: "Sam Lee" }, zh.chat.stepVerb), { verb: "列云电脑会话", object: "Sam Lee", raw: null });
+    assert.deepEqual(stepVerb("read_others", {}, en.chat.stepVerb), { verb: "List cloud sessions", object: null, raw: null });
+    assert.equal(stepVerb("read_others", { session: "cloud:gpubox/ws-1/s-9" }, en.chat.stepVerb).verb, "Read cloud session");
     assert.deepEqual(stepVerb("read", { path: "/a/b/handoff.txt" }, zh.chat.stepVerb), { verb: "读文件", object: "handoff.txt", raw: null });
   });
 

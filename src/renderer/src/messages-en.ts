@@ -2692,6 +2692,7 @@ export const en = {
       search: "Searched",
       readTask: "Read task",
       readOthers: "Read cloud session",
+      listOthers: "List cloud sessions",
       plan: "Plan",
       goal: "Goal",
       terminal: "Terminal",
