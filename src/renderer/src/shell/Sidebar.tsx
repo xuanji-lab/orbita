@@ -34,7 +34,7 @@ import { unseenForMe } from "../features/remote/remote-notes.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, sectionNavKey, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -846,7 +846,14 @@ export function Sidebar(props: {
             {remote !== null && (remote !== "loading" || remoteSlow) && !filtered && (
               <SharedSection
                 chat={props.remoteChat}
-                nav={JSON.stringify([props.overlay, props.remoteChat.activeId, props.remoteChat.notesActive, openId, props.filesView])}
+                nav={sectionNavKey({
+                  overlay: props.overlay,
+                  remoteChat: props.remoteChat.activeId,
+                  notes: props.remoteChat.notesActive,
+                  local: openId,
+                  files: props.filesView,
+                  newTask: props.newTaskSignal,
+                })}
                 onChanged={() => void api.remote.list().then((next) => setRemote(next))}
                 onOpenCloudSettings={props.onOpenCloudSettings}
                 snapshot={remote}

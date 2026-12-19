@@ -195,6 +195,21 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
   return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
 
+/**
+ * 主区此刻在看什么的指纹（节顶那一句收不收按它）：盖着的页（设置 / 周看板）、开着的远程会话、留言视图、本地会话、
+ * 文件视图，加上「新任务」的次数——本来就在首页时点新任务，前几样都不变，也算去做别的了
+ */
+export function sectionNavKey(view: {
+  overlay: string | null;
+  remoteChat: string | null;
+  notes: { host: string; workspaceId: string } | null;
+  local: string | null;
+  files: { mode: string; workspaceId: string } | null;
+  newTask: number;
+}): string {
+  return JSON.stringify([view.overlay, view.remoteChat, view.notes, view.local, view.files, view.newTask]);
+}
+
 /** 共享工作区节顶那一句：说了什么、是不是因为某台云电脑连不上（null = 不是）、说的时候主区在看什么 */
 export interface SectionNote {
   text: string;

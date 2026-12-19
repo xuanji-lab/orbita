@@ -8,6 +8,7 @@ import {
   isArchivedMirror,
   mirrorRowText,
   remotePieState,
+  sectionNavKey,
   sectionNoteStays,
   staleAge,
   staleLine,
@@ -276,5 +277,40 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
   it("不是因为连不上的（新建失败等）：主区没换就留着，不看连接；快照还在读时不凭它收", () => {
     strictEqual(sectionNoteStays({ ...refused, host: null }, [ws("gpubox", "online")], "nav-1"), true);
     strictEqual(sectionNoteStays(refused, null, "nav-1"), true);
+  });
+});
+
+describe("sectionNavKey：去做别的了（新任务也算）", () => {
+  type View = Parameters<typeof sectionNavKey>[0];
+  const home: View = { overlay: null, remoteChat: null, notes: null, local: null, files: null, newTask: 0 };
+  const refused = (nav: string) => ({ text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
+  const offline: RemoteWorkspace[] = [
+    {
+      id: "ws-g",
+      host: "gpubox",
+      dir: "/srv/g",
+      name: "g",
+      me: "Me",
+      connection: { status: "offline", triedAt: 2, reason: "timeout", syncedAt: 1 },
+      sessions: [],
+      notes: { items: [], truncated: false, people: [] },
+    },
+  ];
+  const stays = (from: View, to: View): boolean => sectionNoteStays(refused(sectionNavKey(from)), offline, sectionNavKey(to));
+
+  it("什么都没换：留着", () => {
+    strictEqual(stays(home, { ...home }), true);
+  });
+  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 留言视图点新任务：收起", () => {
+    strictEqual(stays(home, { ...home, newTask: 1 }), false);
+    strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
+    strictEqual(stays({ ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
+  });
+  it("打开会话 / 留言 / 设置 / 文件：收起", () => {
+    strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);
+    strictEqual(stays(home, { ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }), false);
+    strictEqual(stays(home, { ...home, overlay: "settings" }), false);
+    strictEqual(stays(home, { ...home, local: "l1" }), false);
+    strictEqual(stays(home, { ...home, files: { mode: "browse", workspaceId: "w" } }), false);
   });
 });
