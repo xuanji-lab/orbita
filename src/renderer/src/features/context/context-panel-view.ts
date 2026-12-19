@@ -30,7 +30,7 @@ export function shortOutsideDir(dir: string): string {
 }
 
 /** 面板的分组，顺序即显示顺序（规则在最前：它每轮都在、永不被压缩） */
-export const CONTEXT_GROUPS = ["rules", "attach", "files", "web", "tasks", "mcp", "skills"] as const;
+export const CONTEXT_GROUPS = ["rules", "attach", "files", "web", "tasks", "cloud", "mcp", "skills"] as const;
 export type ContextGroupKey = (typeof CONTEXT_GROUPS)[number];
 
 export interface ContextGroupSummary {
@@ -100,6 +100,7 @@ export function groupSummaries(inventory: ContextInventory): ContextGroupSummary
     ["files", [...inventory.files.dirs.flatMap((dir) => dir.rows), ...inventory.files.searches]],
     ["web", inventory.web.rows],
     ["tasks", inventory.tasks.rows],
+    ["cloud", inventory.cloud.rows],
     ["mcp", inventory.mcp.rows],
     ["skills", inventory.skills.rows],
   ];

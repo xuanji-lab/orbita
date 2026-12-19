@@ -128,6 +128,7 @@ import {
   interruptedToolCallIds,
   mcpFailureLead,
   mcpInputSummary,
+  readOthersCard,
   readTaskCard,
   isOtherSessionResult,
   showImageCard,
@@ -306,7 +307,7 @@ import {
   type TranscriptRecord,
 } from "@shared/session";
 import type { FileTurnView, RevertRecord, UndoRecord } from "@shared/revert";
-import type { RetryStatus } from "@shared/agent-ipc";
+import type { ReadOthersCard, RetryStatus } from "@shared/agent-ipc";
 import type { ChatSession } from "./useChatSession";
 import type { ModelPair, OrchestraEntry } from "@shared/settings";
 import { Segmented } from "../settings/SettingControls";
@@ -314,7 +315,7 @@ import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { scopeChipAction } from "./scope-chip.ts";
 import { RemoteAuthorsContext } from "../remote/remote-authors-context.ts";
-import { authorLabelOf } from "../remote/remote-chat.ts";
+import { authorLabelOf, remoteTargetOfCloudCard, type RemoteChatTarget } from "../remote/remote-chat.ts";
 
 /**
  * 展开体的贴底跟随：chat 级滚动（上方 ChatView）同款语义的缩小版——内容增长
@@ -402,6 +403,12 @@ export function ChatView(props: ChatViewProps) {
     // 发了消息会话变「活的」，sessionId 才有值）。与 viewedId、文件面板同一个口径
     () => ({ sessionId: session.sessionId ?? session.opened?.id ?? null, workspaceId: session.workspaceId, cwd: session.cwd }),
     [session.sessionId, session.opened?.id, session.workspaceId, session.cwd],
+  );
+  // read_others 的卡「只读打开」：卡上的字段拼出远程对话区的打开目标（引用稳定，不打穿下面的 memo）
+  const onOpenCloud = useStableCallback((target: RemoteChatTarget) => props.onOpenCloudSession?.(target));
+  const openCloudSession = useMemo(
+    () => (props.onOpenCloudSession === undefined ? null : (card: ReadOthersCard) => onOpenCloud(remoteTargetOfCloudCard(card))),
+    [props.onOpenCloudSession === undefined, onOpenCloud],
   );
   // 过程里「回复了「标题」」要写对面是谁：子会话 id → 标题
   const peerTitle = useMemo(() => {
@@ -512,7 +519,9 @@ export function ChatView(props: ChatViewProps) {
         <CitationTableContext.Provider value={citations}>
           <ChatFileScopeContext.Provider value={foreign === null ? fileScope : null}>
             <PeerTitleContext.Provider value={peerTitle}>
-              <ChatViewBody {...props} dropActive={dropActive} />
+              <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
+                <ChatViewBody {...props} dropActive={dropActive} />
+              </OpenCloudSessionContext.Provider>
             </PeerTitleContext.Provider>
           </ChatFileScopeContext.Provider>
         </CitationTableContext.Provider>
@@ -866,6 +875,11 @@ function ChatViewBody(props: {
    * 也符合「UI 只做一层」：面板里查看的子会话不再嵌一层它自己的 Sub-sessions 入口。
    */
   onOpenSubSession?: (childId: string) => void;
+  /**
+   * read_others 的卡「只读打开」：在主对话区打开那条云电脑上的会话（与侧栏点开同一个只读的远程对话区）。
+   * 只有主槽拿到它；不给 = 卡上不出打开（外来记录里也不出：那是别人机器上的配置）
+   */
+  onOpenCloudSession?: (target: RemoteChatTarget) => void;
   /** 右栏「子会话」面板的列表层（收件箱）：对话流里的「N 个子会话交回了」提示行的「在面板里看」。不给就不显示该按钮 */
   onOpenSubSessionsList?: () => void;
   /**
@@ -5562,6 +5576,8 @@ function LiveExpanded(props: {
 const PeerTitleContext = createContext<(childId: string) => string>(() => "");
 
 const GoalChangeContext = createContext<ReadonlyMap<string, string>>(new Map());
+/** read_others 的卡「只读打开」：null = 这里不给打开（辅助对话、外来记录） */
+const OpenCloudSessionContext = createContext<((card: ReadOthersCard) => void) | null>(null);
 
 /**
  * 展开后的过程（2026-11-22）。两种排法都只有一种行：图标 · 动作 · 对象 · 量，行尾可带缩略图；
@@ -5757,6 +5773,9 @@ function StepRowInner(props: {
   const planView = call.toolName === PLAN_TOOL_NAME ? planCallView(props.plan, call.toolCallId) : null;
   const goalChange = useContext(GoalChangeContext).get(call.toolCallId);
   const peerTitle = useContext(PeerTitleContext);
+  const openCloud = useContext(OpenCloudSessionContext);
+  // read_others 读了一条：对象写「谁的 · 标题」（入参里只有 ref，不给人看），行下给「只读打开」
+  const cloudCard = call.toolName === "read_others" && finished ? readOthersCard(result) : null;
   const foreign = useForeignTranscript();
   // 副本里读别的会话的那一步：内容没有同步（上传时拿掉了），这一行就是一句占位，没有可展开的东西（同 ToolLine）
   if (foreign !== null && isOtherSessionResult(result)) {
@@ -5769,9 +5788,11 @@ function StepRowInner(props: {
   const v: StepVerb =
     goalChange !== undefined
       ? { verb: t.chat.goalChangedStep, object: goalChange, raw: null }
-      : planView === null
-        ? stepVerb(call.toolName, call.input, t.chat.stepVerb, props.skills, peerTitle)
-        : planStepVerb(planView, t);
+      : cloudCard !== null
+        ? { verb: t.chat.stepVerb.readOthers, object: `${t.chat.cloudCardWho(cloudCard.author, cloudCard.mine)} · ${cloudCard.title}`, raw: null }
+        : planView === null
+          ? stepVerb(call.toolName, call.input, t.chat.stepVerb, props.skills, peerTitle)
+          : planStepVerb(planView, t);
   const stats = finished && !failed ? editDiffStats(result) : null;
   const lines = finished && !failed && call.toolName === "write" ? writeLineCount(call.input) : null;
   const shellMs = call.toolName === "bash" || call.toolName === "powershell" ? toolDurationText(call.toolCallId, t) : null;
@@ -5809,6 +5830,17 @@ function StepRowInner(props: {
       {planView !== null && planView.kind !== "ticks" && (
         <div className="proc-step-plan">
           <PlanCallBlock version={planView.version} base={planView.kind === "changed" ? planView.base : undefined} />
+        </div>
+      )}
+      {cloudCard !== null && openCloud !== null && (
+        <div className="proc-step-plan">
+          <button
+            type="button"
+            onClick={() => openCloud(cloudCard)}
+            style={{ border: "none", background: "none", padding: 0, cursor: "pointer", font: "inherit", fontSize: "var(--font-size-sm)", color: "var(--color-chat-link)" }}
+          >
+            {t.chat.openCloudCard(cloudCard.title)}
+          </button>
         </div>
       )}
       {open && finished && result !== undefined && <StepBody call={call} result={result} thinking={props.thinking} images={images} />}
@@ -6460,6 +6492,8 @@ function toolIcon(toolName: string): IconName {
       return "folder";
     case "read_task":
       return "book-open";
+    case "read_others":
+      return "server";
     // 受管浏览器：导航与读取都是「在网上」，截图单独一个相机形状不值得——同一枚地球
     case "browser_navigate":
     case "browser_observe":
@@ -6563,6 +6597,7 @@ function ToolLine(props: {
   // 接本机浏览器的交接、对本机通道说话）——按的是那台机器上的东西，在这里一律照通用骨架画成只读的一行
   const foreign = useForeignTranscript();
   const local = foreign === null;
+  const openCloud = useContext(OpenCloudSessionContext);
   /**
    * computer_type 的入参文本**默认折叠**（它是模型打进去的原文，可能含用户输入的
    * 隐私 / 凭据）：折叠行只报「输入了 N 个字符」，点「展开输入」才铺开。
@@ -6711,10 +6746,12 @@ function ToolLine(props: {
   const finished = result !== undefined && result.status !== "running";
   // B-1：read_task 落定后 details 里带任务卡（running/error 帧没有）；别的工具不解析
   const taskCard = props.toolName === "read_task" && finished ? readTaskCard(result) : null;
+  // read_others 读了一条：卡写「谁的 · 标题」，「打开」在只读的远程对话区里看（外来记录与辅助对话里没有打开）
+  const cloudCard = props.toolName === "read_others" && finished ? readOthersCard(result) : null;
   const diff = finished ? editDiffText(result) : null;
   // 落在文档上的 edit / write：摘要写「文件名 · 第几节」
   const docLabel = docEditCallLabel(props.toolName, props.input, finished ? result : undefined);
-  const callLabel = docLabel ?? baseCallLabel;
+  const callLabel = cloudCard !== null ? `${t.chat.cloudCardWho(cloudCard.author, cloudCard.mine)} · ${cloudCard.title}` : (docLabel ?? baseCallLabel);
   const stats = finished ? editDiffStats(result) : null;
   // 正文只在**真要用**时才拼：`toolResultText` 把结果里每个 text 块 join 成一整条
   // （实测单条最大 479KB），而折叠着的工具行只有两处需要它——展开体（open）与
@@ -6950,6 +6987,28 @@ function ToolLine(props: {
         {shellDuration !== null && <span style={SLOT.status}>{shellDuration}</span>}
         {/* B-1：read_task 的任务卡动作——「Open」跳到被读的 task（与侧栏点击同语义）。
             stopPropagation：这个按钮不是折叠开关。card 走 details 通路，模型看不见。 */}
+        {cloudCard !== null && openCloud !== null && (
+          <button
+            type="button"
+            title={t.chat.openCloudCard(cloudCard.title)}
+            onClick={(event) => {
+              event.stopPropagation();
+              openCloud(cloudCard);
+            }}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              border: "none",
+              background: "none",
+              padding: 0,
+              cursor: "pointer",
+              ...SLOT.status,
+              color: "var(--color-chat-link)",
+            }}
+          >
+            {t.chat.open}
+          </button>
+        )}
         {taskCard !== null && foreign === null && (
           <button
             type="button"

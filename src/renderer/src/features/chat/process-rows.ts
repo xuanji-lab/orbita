@@ -29,6 +29,8 @@ export interface StepVerbWords {
   find: string;
   search: string;
   readTask: string;
+  /** read_others：读云电脑上的会话 */
+  readOthers: string;
   plan: string;
   goal: string;
   terminal: string;
@@ -68,6 +70,7 @@ const VERB_OF_TOOL: Readonly<Record<string, keyof Omit<StepVerbWords, "mcp">>> =
   find: "find",
   grep: "search",
   read_task: "readTask",
+  read_others: "readOthers",
   update_plan: "plan",
   update_goal: "goal",
   terminal_open: "terminal",
@@ -192,6 +195,9 @@ function objectOf(toolName: string, record: Record<string, unknown>): string | n
       return str(record["goal"]);
     case "delegate":
       return str(record["title"]);
+    // 读一条时入参只有 ref（cloud:…，不给人看）；谁的 · 标题等结果卡来了由行自己补。列目录时按人收窄的名字是对象
+    case "read_others":
+      return str(record["person"]);
     case "show_image": {
       const paths = record["paths"];
       return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string").map(basename).join("、") || null : null;
