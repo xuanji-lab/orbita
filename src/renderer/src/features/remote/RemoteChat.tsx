@@ -446,6 +446,8 @@ function RemoteNotices(props: {
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
         <DetailNotice tone="bad" text={t.remoteChat.turnFailed} detail={data.turnFailure.detail} />
       )}
+      {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
+      {data.turn === null && data.partial?.stopped === true && <Notice icon="square">{t.remoteChat.partialStopped}</Notice>}
       {problem !== null &&
         !noLogin &&
         !noName &&

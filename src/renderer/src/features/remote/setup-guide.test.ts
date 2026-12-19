@@ -9,6 +9,7 @@ import { parsePublicKey, type PublicKeyParse } from "../../../../shared/remote-s
 import {
   authorizeKeyCommand,
   clientShellOf,
+  copyText,
   createAccountCommand,
   isAccountName,
   isServerHost,
@@ -303,5 +304,25 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("复制按钮", () => {
+  it("剪贴板写进去了 = copied；写入被拒 = failed（不假装复制成功）", async () => {
+    const written: string[] = [];
+    strictEqual(
+      await copyText(async (text) => {
+        written.push(text);
+      }, "ssh-keygen -t ed25519"),
+      "copied",
+    );
+    deepStrictEqual(written, ["ssh-keygen -t ed25519"]);
+    strictEqual(await copyText(() => Promise.reject(new DOMException("Document is not focused.", "NotAllowedError")), "x"), "failed");
+    strictEqual(
+      await copyText(() => {
+        throw new Error("同步抛出");
+      }, "x"),
+      "failed",
+    );
   });
 });

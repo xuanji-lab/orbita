@@ -22,6 +22,7 @@ import {
   authorizeKeyCommand,
   CLAUDE_DEFAULT_RETENTION_DAYS,
   clientShellOf,
+  copyText,
   createAccountCommand,
   isAccountName,
   isServerHost,
@@ -43,7 +44,7 @@ export type GuidePath = "provide" | "join" | "form";
  */
 function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   const [open, setOpen] = useState(false);
   return (
     <div className="cloud-cmd-block">
@@ -59,14 +60,18 @@ function CopyBox(props: { text: string; where?: { icon: IconName; label: string 
           type="button"
           className="pv-btn sm"
           onClick={() => {
-            void navigator.clipboard.writeText(props.text);
-            setCopied(true);
+            void copyText((text) => navigator.clipboard.writeText(text), props.text).then(setCopied);
           }}
         >
-          <Icon name={copied ? "check" : "copy"} size={12} strokeWidth={1.8} />
-          {copied ? t.cloud.copied : t.cloud.copy}
+          <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={12} strokeWidth={1.8} />
+          {copied === "copied" ? t.cloud.copied : t.cloud.copy}
         </button>
       </div>
+      {copied === "failed" && (
+        <span className="cloud-field-hint" data-bad role="status">
+          {t.cloud.copyFailed}
+        </span>
+      )}
       {props.preview !== undefined && (
         <button type="button" className="notice-exit cloud-cmd-toggle" onClick={() => setOpen((value) => !value)}>
           {open ? t.cloud.hideCommand : t.cloud.showCommand}

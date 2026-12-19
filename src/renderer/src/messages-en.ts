@@ -5277,6 +5277,7 @@ export const en = {
     turnAuth: "Claude Code isn't signed in on this cloud computer, or its login has expired. Sign in to Claude Code on the cloud computer, then send again.",
     sendLoginExpired: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
     turnFailed: "The last turn stopped on an error.",
+    partialStopped: "Stopped. The unfinished reply above is kept as it was when it stopped; Claude Code didn't save it, so the next turn won't see it.",
   },
   /**
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
@@ -5370,6 +5371,7 @@ export const en = {
     keyAfter: "Then test the connection again.",
     copy: "Copy",
     copied: "Copied",
+    copyFailed: "Couldn't copy — select the text and copy it yourself",
     showDetail: "Show the original message",
     hideDetail: "Hide",
     showCommand: "Show the whole command",

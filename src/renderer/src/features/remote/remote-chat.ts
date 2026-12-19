@@ -149,7 +149,7 @@ export interface RemoteChatData {
   /** 读结果带 fixture 标记：界面标出这是合成数据 */
   fixture: boolean;
   /** 正在写、还没落进 records 的那条回复（契约的 partial）；没有就是 null */
-  partial: { turnId: string; text: string; thinking: string } | null;
+  partial: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /** 镜像会话的同步状态（契约 chunk.mirror）；读失败时留着上一次的 */
   mirror: { syncedAt: number; ownerOnline: boolean } | null;
   /**
@@ -234,6 +234,7 @@ type AssistantItem = Extract<TranscriptItem, { role: "assistant" }>;
  * id 带上「它之前有几条记录」：一段写完落成记录后，下一段是新的一条（不复用上一段的条目，测速也从头算）。
  * 防重复：契约说整条进 records 时 partial 同一次推送里就清掉；万一数据源慢了一拍，最后一条记录已经是
  * 这段话（正文以它开头）就不再画，同一段话不出现两遍。
+ * 没写完就停了的那段（partial.stopped）：装成一条 aborted 的 assistant——不再是流式帧，停在停下时的样子。
  */
 export function transcriptWithPartial(
   records: readonly TranscriptItem[],
@@ -255,17 +256,15 @@ export function transcriptWithPartial(
     ...(partial.thinking === "" ? [] : [{ type: "thinking" as const, thinking: partial.thinking }]),
     ...(partial.text === "" ? [] : [{ type: "text" as const, text: partial.text }]),
   ];
-  const streaming: AssistantItem = {
-    id: `partial:${partial.turnId}:${records.length}`,
-    role: "assistant",
-    content,
-    model,
-    // 「回应中 / 工作了 N 秒」从这一轮最早的回答时刻算：借上一条记录（通常是这一轮的提问）的时间，
-    // 但不早于回合开始——提问那条还没落进记录时，上一条是很久以前的旧回答，借它会算出离谱的计时
-    timestamp: Math.max(last?.timestamp ?? 0, turnStartedAt ?? 0),
-    status: "streaming",
-  };
-  return [...records, streaming];
+  const id = `partial:${partial.turnId}:${records.length}`;
+  // 「回应中 / 工作了 N 秒」从这一轮最早的回答时刻算：借上一条记录（通常是这一轮的提问）的时间，
+  // 但不早于回合开始——提问那条还没落进记录时，上一条是很久以前的旧回答，借它会算出离谱的计时
+  const timestamp = Math.max(last?.timestamp ?? 0, turnStartedAt ?? 0);
+  const item: AssistantItem =
+    partial.stopped === true
+      ? { id, role: "assistant", content, model, timestamp, status: "aborted", stopReason: "aborted" }
+      : { id, role: "assistant", content, model, timestamp, status: "streaming" };
+  return [...records, item];
 }
 
 /** 输入框此刻的样子 */

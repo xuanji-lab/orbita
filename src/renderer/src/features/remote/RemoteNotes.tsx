@@ -25,7 +25,7 @@ import type { Messages } from "../../messages-en.ts";
 import { Notice } from "../chat/ChatView";
 import { SelectButton } from "../settings/SettingControls";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
-import { noteSections, notePersonName, noteTaskDraft, type NoteSectionKey } from "./remote-notes.ts";
+import { noteAboutOf, noteSections, notePersonName, noteTaskDraft, type LocalSessionRef, type NoteSectionKey } from "./remote-notes.ts";
 import "../settings/providers-view.css";
 import "./notes.css";
 
@@ -50,6 +50,12 @@ export function RemoteNotes(props: {
   fixture: boolean;
   onFilter: (about: string | null) => void;
   onOpenChat: (target: RemoteChatTarget) => void;
+  /**
+   * 本机的会话（含归档的）：留言关于我从这台电脑共享上去的会话时，快照里按规矩没有它，
+   * 到这里按 id 找标题；点开打开那条本地任务
+   */
+  localSessions: readonly LocalSessionRef[];
+  onOpenLocal: (sessionId: string) => void;
   onOpenCloudSettings: () => void;
 }) {
   const t = useT();
@@ -88,10 +94,11 @@ export function RemoteNotes(props: {
     );
   }
 
-  const sessionTitle = (id: string): string | null => workspace.sessions.find((s) => s.id === id)?.title ?? null;
+  const sessionTitle = (id: string): string | null => noteAboutOf(id, workspace.sessions, props.localSessions)?.session.title ?? null;
   const openSession = (id: string): void => {
-    const session = workspace.sessions.find((s) => s.id === id);
-    if (session !== undefined) props.onOpenChat(remoteChatTarget(workspace, props.fixture, session));
+    const about = noteAboutOf(id, workspace.sessions, props.localSessions);
+    if (about?.kind === "cloud") props.onOpenChat(remoteChatTarget(workspace, props.fixture, about.session));
+    else if (about?.kind === "local") props.onOpenLocal(about.session.id);
   };
   const startTask = (note: RemoteNote): void =>
     props.onOpenChat(remoteChatTarget(workspace, props.fixture, null, noteTaskDraft(note, note.about === null ? null : sessionTitle(note.about), t)));

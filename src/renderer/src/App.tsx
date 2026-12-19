@@ -617,6 +617,10 @@ export function App() {
   const startNewTaskFromTools = (): void => {
     setOverlay(null);
     setSidebarCollapsed(false);
+    // 主对话区开着远程会话 / 留言视图时也要回到新任务：本来就在首页（mainOpenId 为空）时 newTask 不改 mainOpenId，
+    // 收起远程视图的那个 effect 不跑，按钮看着像没反应（2026-12-20 验收反馈）
+    setRemoteChatState(null);
+    setRemoteNotesState(null);
     newTaskNonceRef.current += 1;
     setNewTaskSignal(newTaskNonceRef.current);
     // 编排：新任务落在眼下这座星系（看着哪个工作区的会话就是哪个）；没有就退回「不属于任何工作区」
@@ -2216,6 +2220,12 @@ export function App() {
                 fixture={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true}
                 onFilter={(about) => setRemoteNotesState((current) => (current === null ? null : { ...current, about }))}
                 onOpenChat={(target) => setRemoteChat(target)}
+                localSessions={session.sessions}
+                onOpenLocal={(id) => {
+                  // 已经绑着这条时 mainOpenId 不变、收起远程视图的 effect 不跑：这里先收
+                  setRemoteNotesState(null);
+                  void session.openSession(id);
+                }}
                 onOpenCloudSettings={() => {
                   setSettingsTab("cloud");
                   setOverlay("settings");

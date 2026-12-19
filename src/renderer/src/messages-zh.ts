@@ -4979,6 +4979,7 @@ export const zh: Messages = {
     turnAuth: "这台云电脑上的 Claude Code 没有登录，或登录已失效。到云电脑上登录 Claude Code，然后再发一次。",
     sendLoginExpired: "这台云电脑上的 Claude Code 登录过期了。到云电脑上重新登录 Claude Code，或在设置的云电脑页里看登录目录，然后再发一次。",
     turnFailed: "上一轮出错停下了。",
+    partialStopped: "已停止。上面没写完的回复按停下时的样子留着；Claude Code 没有保存它，下一轮看不到它。",
   },
   remoteMirror: {
     whereOwner: (name: string) => `在 ${name} 的电脑上`,
@@ -5066,6 +5067,7 @@ export const zh: Messages = {
     keyAfter: "加好之后再测试一次。",
     copy: "复制",
     copied: "已复制",
+    copyFailed: "没复制上——选中文字自己复制",
     showDetail: "看原话",
     hideDetail: "收起",
     showCommand: "展开整条命令",
