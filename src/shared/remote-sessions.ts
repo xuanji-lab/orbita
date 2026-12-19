@@ -12,6 +12,7 @@
  * 侧栏不出现共享工作区，行为与没有这个功能时一样。
  */
 import { isLinkId } from "./cloud-mirror.ts";
+import type { RemoteWorkspaceNotes } from "./remote-notes.ts";
 import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 
 /**
@@ -121,6 +122,11 @@ export interface RemoteWorkspace {
   connection: RemoteConnection;
   /** 连不上时是上一次同步到的那份（可能为空） */
   sessions: RemoteSessionSummary[];
+  /**
+   * 这个共享工作区里的留言（shared/remote-notes.ts）：跟着同一次同步带回来，不另轮询。
+   * 没人留过言是空列表；连不上时是上一次同步到的那份
+   */
+  notes: RemoteWorkspaceNotes;
 }
 
 export interface RemoteSnapshot {
