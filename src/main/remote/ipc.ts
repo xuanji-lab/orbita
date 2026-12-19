@@ -133,6 +133,8 @@ export function registerRemoteIpc(
         subscriberCleanups.delete(sender);
         sender.removeListener("did-start-navigation", onNavigation);
         sender.removeListener("render-process-gone", onGone);
+        // 重载后再订阅会再挂一份：退订时连 destroyed 一起摘，不然每次重载漏一个监听
+        sender.removeListener("destroyed", onGone);
         service.unsubscribe(sender);
       };
       const onNavigation = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
@@ -413,6 +415,8 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
       watching.delete(sender);
       sender.removeListener("did-start-navigation", onNavigation);
       sender.removeListener("render-process-gone", drop);
+      // 每打开一条会话都挂一份：摘掉，不然开到第 11 条 Electron 报 MaxListenersExceededWarning
+      sender.removeListener("destroyed", drop);
     };
     watching.set(sender, drop);
     sender.on("did-start-navigation", onNavigation);
