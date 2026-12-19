@@ -32,7 +32,7 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
-import { groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -980,6 +980,8 @@ export function Sidebar(props: {
                             localWorkspaceId={workspace.id}
                             remote={remote}
                             link={cloudLinks.find((link) => link.localWorkspaceId === workspace.id)}
+                            sessions={session.sessions}
+                            now={now}
                             onOpenCloudSettings={props.onOpenCloudSettings}
                           />
                         )
@@ -1557,7 +1559,7 @@ function SharedSection(props: {
     if (activeId === null || snapshot === "loading") return;
     for (const workspace of snapshot.workspaces) {
       if (workspace.me === null) continue;
-      const group = groupByPerson(workspace.sessions, workspace.me).find((g) => g.sessions.some((s) => s.id === activeId));
+      const group = groupByPerson(workspace.sessions, workspace.me).find((g) => [...g.sessions, ...g.archived].some((s) => s.id === activeId));
       if (group === undefined) continue;
       const wsKey = foldKeyForShared(workspace.host, workspace.dir);
       onGroups((current) => unfoldGroup(unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey), foldKeyForPerson(wsKey, group.key)));
@@ -1732,7 +1734,8 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
-  const agg = folded && me !== null ? aggregateRunStates(workspace.sessions.map((s) => remotePieState(s, me))) : [];
+  // 归档了的副本不进组头的进度（同本地：归档的不在主列表里）
+  const agg = folded && me !== null ? aggregateRunStates(workspace.sessions.filter((s) => !isArchivedMirror(s)).map((s) => remotePieState(s, me))) : [];
   const people = me === null ? [] : groupByPerson(workspace.sessions, me);
   /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
   const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
@@ -1949,7 +1952,7 @@ function SharedPersonGroup(props: {
   const who = group.who;
   const name = who.kind === "me" ? t.remote.me : who.kind === "unsigned" ? t.remote.unsigned : who.name;
   // 悬停说明只有名字（别人看到的只有名字：没有设备、主机、IP、邮箱）；「我」的那组写明别人看到的我叫什么
-  const myName = who.kind === "me" ? (group.sessions.find((s) => s.author !== null)?.author?.name ?? null) : null;
+  const myName = who.kind === "me" ? ([...group.sessions, ...group.archived].find((s) => s.author !== null)?.author?.name ?? null) : null;
   const headTip = who.kind === "unsigned" ? t.remote.unsignedTip : myName !== null ? t.remote.meTip(myName) : name;
   const summary = props.folded ? summarizePerson(group.sessions, props.me) : null;
   // 打开着的那条排在「再显示」后面时单独补在末尾（同 visibleWithOpen：不然组展开了、高亮的那行却藏着）
@@ -1957,6 +1960,11 @@ function SharedPersonGroup(props: {
   const opened = props.activeId === null ? undefined : group.sessions.find((s) => s.id === props.activeId);
   const visible = opened !== undefined && !shown.includes(opened) ? [...shown, opened] : shown;
   const hidden = group.sessions.length - visible.length;
+  /** 小组末尾的「已归档 · N」展开着（不记住：每次都从收着开始，同本地侧栏的已归档） */
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  // 收着的时候打开着的那条是归档副本：单独补在入口下面（同 visibleWithOpen）
+  const openedArchived = props.activeId === null ? undefined : group.archived.find((s) => s.id === props.activeId);
+  const archivedShown = archivedOpen ? group.archived : openedArchived === undefined ? [] : [openedArchived];
   // 等回复分两种：我开的 = 在等我（橙）；别人开的停下了，等的是那个人（只有他能接着聊）；未署名的不说等谁
   const waitingLabel = (session: RemoteSessionSummary): string =>
     waitingForMe(session, props.me)
@@ -1972,6 +1980,46 @@ function SharedPersonGroup(props: {
         : session.state === "failed"
           ? t.remote.stateFailed
           : t.remote.stateIdle;
+  /** 一行（普通行与归档入口下的行同一个样子） */
+  const row = (session: RemoteSessionSummary): React.ReactNode => {
+    const pie = remotePieState(session, props.me);
+    // 镜像会话：在谁的电脑上（只说名字）；主人不在线时行尾时间写成「多久前同步」（文案拼法见 remote-groups.ts）
+    const origin = session.origin;
+    const mirror = mirrorRowText(session, props.me, stateLabel(session), props.now, t);
+    const rowHint =
+      mirror !== null
+        ? mirror.tip
+        : pie === null
+          ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}`
+          : t.time.lastActiveAt(session.lastActiveAt);
+    return (
+      // 与本地会话行同一套行（.task-row + NavRow + 行尾静止层）；没有悬停动作，行尾时间常显（data-remote）
+      <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+        <NavRow
+          icon={null}
+          label={session.title}
+          // 不亮饼的行（空闲、别人停下了）没有饼的悬停说明：状态写进整行的悬停说明
+          hint={rowHint}
+          active={session.id === props.activeId}
+          bar={pie ?? undefined}
+          barTitle={stateLabel(session)}
+          onClick={() => props.onOpen(session)}
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        <span className="task-row-tail">
+          <span className="task-row-rest" aria-hidden="true">
+            {mirror !== null && origin !== undefined && (
+              <span className="shared-mirror" data-unreadable={origin.readable ? undefined : "true"}>
+                <Icon name="monitor" size={12} strokeWidth={1.8} />
+                <span>{mirror.marker}</span>
+              </span>
+            )}
+            <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
+          </span>
+        </span>
+      </div>
+    );
+  };
   return (
     <div className="shared-person">
       <button
@@ -1991,7 +2039,8 @@ function SharedPersonGroup(props: {
         </span>
         <span className="shared-person-name">{name}</span>
         {summary === null ? (
-          <span className="shared-person-count">{group.sessions.length}</span>
+          // 只数普通行；只有归档副本的人不写 0
+          group.sessions.length > 0 && <span className="shared-person-count">{group.sessions.length}</span>
         ) : (
           <>
             {/* 收起时只留人名、各档条数与多久之前（2026-12-05 用户定：最近那条的标题在窄侧栏里只剩几个字，去掉）；
@@ -2015,45 +2064,7 @@ function SharedPersonGroup(props: {
       </button>
       {!props.folded && (
         <>
-          {visible.map((session) => {
-            const pie = remotePieState(session, props.me);
-            // 镜像会话：在谁的电脑上（只说名字）；主人不在线时行尾时间写成「多久前同步」（文案拼法见 remote-groups.ts）
-            const origin = session.origin;
-            const mirror = mirrorRowText(session, props.me, stateLabel(session), props.now, t);
-            const rowHint =
-              mirror !== null
-                ? mirror.tip
-                : pie === null
-                  ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}`
-                  : t.time.lastActiveAt(session.lastActiveAt);
-            return (
-              // 与本地会话行同一套行（.task-row + NavRow + 行尾静止层）；没有悬停动作，行尾时间常显（data-remote）
-              <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                <NavRow
-                  icon={null}
-                  label={session.title}
-                  // 不亮饼的行（空闲、别人停下了）没有饼的悬停说明：状态写进整行的悬停说明
-                  hint={rowHint}
-                  active={session.id === props.activeId}
-                  bar={pie ?? undefined}
-                  barTitle={stateLabel(session)}
-                  onClick={() => props.onOpen(session)}
-                  style={{ flex: 1, minWidth: 0 }}
-                />
-                <span className="task-row-tail">
-                  <span className="task-row-rest" aria-hidden="true">
-                    {mirror !== null && origin !== undefined && (
-                      <span className="shared-mirror" data-unreadable={origin.readable ? undefined : "true"}>
-                        <Icon name="monitor" size={12} strokeWidth={1.8} />
-                        <span>{mirror.marker}</span>
-                      </span>
-                    )}
-                    <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
-                  </span>
-                </span>
-              </div>
-            );
-          })}
+          {visible.map(row)}
           <ShowMoreRow
             hidden={hidden}
             next={Math.min(WORKSPACE_PAGE_SIZE, hidden)}
@@ -2061,6 +2072,20 @@ function SharedPersonGroup(props: {
             onMore={props.onMore}
             onLess={props.onLess}
           />
+          {/* 主人归档了的副本：一个收着的入口垫在最后，点开列出来（打开、只读、标记都同普通行） */}
+          {group.archived.length > 0 && (
+            <div data-archived-mirrors={archivedOpen ? "open" : "closed"}>
+              <NavRow
+                icon={archivedOpen ? "chevron-up" : "archive"}
+                label={t.remoteMirror.archivedEntry(group.archived.length)}
+                hint={t.remoteMirror.archivedTip}
+                active={false}
+                tone="var(--color-text-tertiary)"
+                onClick={() => setArchivedOpen((open) => !open)}
+              />
+              {archivedShown.map(row)}
+            </div>
+          )}
         </>
       )}
     </div>

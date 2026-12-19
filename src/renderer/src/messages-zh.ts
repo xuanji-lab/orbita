@@ -4970,6 +4970,8 @@ export const zh: Messages = {
     rowMarkerUnknown: "主人的电脑",
     rowTip: (where: string, state: string) => `${where}运行 · 只读副本 · ${state}`,
     rowSynced: (age: string) => syncedAgo(age),
+    archivedEntry: (count: number) => `已归档 · ${grouped(count)} 条`,
+    archivedTip: "主人在自己电脑上归档了的会话。归档只是让主人的列表清爽些，这里照样能看。",
     rowOwnerOffline: (synced: string) => `主人不在线 · ${syncedAgo(synced)}`,
     rowUnreadable: "记录格式这个版本看不了",
     barMarker: (where: string) => `只读 · ${where}运行`,
@@ -4981,7 +4983,7 @@ export const zh: Messages = {
     whoMine: "你的另一台电脑",
     whoUnknown: "主人",
     syncedAt: (synced: string) => `${synced}同步。`,
-    noLongerShared: "这条会话不再共享了：被删除、归档、移出了共享工作区，或主人停止了共享。你最后看到的内容还留在这里；它回来时这里会自己接上。主人若是停止共享后又重新共享了这个工作区，请在侧栏里重新点开它。",
+    noLongerShared: "这条会话不再共享了：被删除、移出了共享工作区，或主人停止了共享。你最后看到的内容还留在这里；它回来时这里会自己接上。主人若是停止共享后又重新共享了这个工作区，请在侧栏里重新点开它。",
     unsupported: "这份副本的记录格式这个版本的 Orbita 看不了，更新 Orbita 后再看。",
     file: (name: string, where: string) => `${name} · ${where}，没有同步`,
     fileTip: (path: string, where: string) => `${path}\n这个文件${where}，没有同步过来，这里打不开。`,
@@ -5226,7 +5228,11 @@ export const zh: Messages = {
   share: {
     action: "共享到云电脑",
     title: "把这个工作区共享到云电脑",
-    what: "传一份只读副本：这个工作区里任务的对话记录（不含归档的、不含子任务），之后自动保持最新。",
+    what: "传一份只读副本：这个工作区里任务的对话记录（含已归档的，不含子任务），之后自动保持最新。",
+    preview: (total, archived) =>
+      total === 0
+        ? "眼下没有要传的对话；之后在这里开的会话会随写随传。"
+        : `将上传 ${grouped(total)} 条对话${archived === 0 ? "" : `，其中 ${grouped(archived)} 条已归档`}。`,
     notWhat: "图片、附件、文件快照、意图召回卡留在本机，不上传。",
     who: "能登录那台云电脑的人都看得到，只能看；发话、停止只有你能做。",
     undo: "停止共享会删掉云端副本，但别人已经看过的内容收不回来。",
@@ -5245,9 +5251,10 @@ export const zh: Messages = {
     },
     sharedTo: (computer, workspace) => `已共享到 ${computer} 的「${workspace}」`,
     state: {
-      synced: (age) => `已是最新 · ${age}同步`,
+      // age 是 sessionAgeLabel 的样子（3 小时 / 昨天 / 12-10），拼法同侧栏镜像行（syncedAgo）
+      synced: (age) => `已是最新 · ${syncedAgo(age)}`,
       syncedNever: "已是最新",
-      syncedExcept: (age) => `其余任务已是最新 · ${age}同步`,
+      syncedExcept: (age) => `其余任务已是最新 · ${syncedAgo(age)}`,
       syncing: (pending) => (pending > 0 ? `同步中 · ${pending} 个任务待传` : "同步中"),
       failing: (reason) => `传不上去（${reason}），在自动重试；本机照常干活，不受影响。`,
       "target-missing": "云电脑上的这个共享工作区已被移除，不再上传；停止共享即可清理。",

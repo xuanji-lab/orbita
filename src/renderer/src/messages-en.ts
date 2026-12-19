@@ -5268,6 +5268,9 @@ export const en = {
     rowMarkerUnknown: "Owner's computer",
     rowTip: (where: string, state: string) => `Runs ${where} · read-only copy · ${state}`,
     rowSynced: (age: string) => `synced ${age}`,
+    /** 一个人小组末尾收着的入口：主人在本机归档了的副本 */
+    archivedEntry: (count: number) => `Archived · ${count}`,
+    archivedTip: "Archived on the owner's computer. Still readable here; archiving only tidies their list.",
     rowOwnerOffline: (synced: string) => `Owner offline · synced ${synced}`,
     rowUnreadable: "Written in a format this version can't read",
     barMarker: (where: string) => `Read-only · runs ${where}`,
@@ -5278,7 +5281,7 @@ export const en = {
     whoMine: "Your other computer",
     whoUnknown: "Its owner",
     syncedAt: (synced: string) => `Synced ${synced}.`,
-    noLongerShared: "This session is no longer shared: it was deleted, archived or moved out of the shared workspace, or sharing stopped. What you last saw stays here, and if it comes back this view picks it up by itself. If the owner stopped sharing and then shared the workspace again, open the session from the sidebar.",
+    noLongerShared: "This session is no longer shared: it was deleted or moved out of the shared workspace, or sharing stopped. What you last saw stays here, and if it comes back this view picks it up by itself. If the owner stopped sharing and then shared the workspace again, open the session from the sidebar.",
     unsupported: "This copy was written in a format this version of Orbita can't read. Update Orbita to see it.",
     file: (name: string, where: string) => `${name} · ${where}, not synced`,
     fileTip: (path: string, where: string) => `${path}\nThis file is ${where} and wasn't synced, so it can't be opened here.`,
@@ -5529,7 +5532,12 @@ export const en = {
   share: {
     action: "Share to a cloud computer",
     title: "Share this workspace to a cloud computer",
-    what: "Uploads a read-only copy of the conversations of this workspace's tasks (archived tasks and sub-tasks excluded) and keeps it up to date.",
+    what: "Uploads a read-only copy of the conversations of this workspace's tasks, archived ones included (sub-tasks excluded), and keeps it up to date.",
+    /** 共享之前：这一下会传多少条（本机算的，不连云电脑） */
+    preview: (total: number, archived: number) =>
+      total === 0
+        ? "Nothing to upload yet; conversations started here later are uploaded as they go."
+        : `This will upload ${total} conversation${total === 1 ? "" : "s"}${archived === 0 ? "" : `, ${archived} of them archived`}.`,
     notWhat: "Images, attachments, file snapshots and intent-recall cards stay on this computer.",
     who: "Anyone who can sign in to that cloud computer can read it. Only you can send messages or stop a task.",
     undo: "Stopping sharing deletes the cloud copy, but what others have already read can't be taken back.",

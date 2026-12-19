@@ -205,13 +205,15 @@ const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 *
 /**
  * 镜像会话（某人本机的会话经云电脑同步来的只读副本，契约 RemoteSessionSummary.origin）：一行的造法。
  * link = 主人那台电脑上的哪条共享关联（同一台电脑同一个 linkId）；online = 主人的 Orbita 此刻在线；
- * synced = 多久前同步到的；readable = false 演「更新的版本写的，这个版本看不了」
+ * synced = 多久前同步到的；readable = false 演「更新的版本写的，这个版本看不了」；archived = 主人在本机归档了
+ * （侧栏收进那个人小组末尾的「已归档 · N」）
  */
 interface MirrorRow extends Row {
   link: string;
   online: boolean;
   synced: number;
   readable?: boolean;
+  archived?: true;
 }
 
 /** Sam Lee 的笔记本共享到「生成模型」的本地会话：一条在跑（内容见 initialMirrorChat）、一条打开后停止共享、一条格式认不得 */
@@ -219,12 +221,17 @@ const MIRROR_SAM: readonly MirrorRow[] = [
   { title: "把采样器换成 DPM-Solver++，对比 20 步与 50 步", state: "running", ago: 1 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
   { title: "试一下 EMA 衰减 0.9999", ago: 25 * MIN, link: "sam-laptop", online: true, synced: 6_000 },
   { title: "Port evaluation to JAX", ago: 2 * HOUR, link: "sam-laptop", online: true, synced: 6_000, readable: false },
+  // 归档了的：照样能读，收进「已归档 · 2」
+  { title: "数据集去重脚本", ago: 40 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
+  { title: "Baseline FID numbers", ago: 52 * DAY, link: "sam-laptop", online: true, synced: 6_000, archived: true },
 ];
 /** 我另一台电脑共享上来的：落在「我」下面，标「在我的另一台电脑上」 */
 const MIRROR_ME: readonly MirrorRow[] = [{ title: "第 3 节引理的 LaTeX 排版", ago: 3 * HOUR, link: "me-desktop", online: true, synced: 9_000 }];
 /** jordan 的电脑关着：最后同步在 3 小时前，那条当时在跑，现在不说在跑 */
 const MIRROR_JORDAN: readonly MirrorRow[] = [
   { title: "关卡编辑器的撤销栈", state: "running", ago: 3 * HOUR, link: "jordan-pc", online: false, synced: 3 * HOUR },
+  // 主人不在线时归档的那条同样写「多久前同步」
+  { title: "碰撞层的分组", ago: 35 * DAY, link: "jordan-pc", online: false, synced: 3 * HOUR, archived: true },
 ];
 
 /** fixture 里的共享关联 id（lk- + 16 位十六进制，同上传端生成的形状） */
@@ -246,7 +253,14 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
       // 主人不在线：不说在跑（契约：只有主人在线且那条在跑才是 running）
       state: row.online && row.state === "running" ? ("running" as const) : ("idle" as const),
       lastActiveAt: now - row.ago,
-      origin: { kind: "mirror" as const, linkId: fixtureLinkId(row.link), syncedAt: now - row.synced, ownerOnline: row.online, readable: row.readable ?? true },
+      origin: {
+        kind: "mirror" as const,
+        linkId: fixtureLinkId(row.link),
+        syncedAt: now - row.synced,
+        ownerOnline: row.online,
+        readable: row.readable ?? true,
+        ...(row.archived === true ? { archived: true as const } : {}),
+      },
     }))
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
 }

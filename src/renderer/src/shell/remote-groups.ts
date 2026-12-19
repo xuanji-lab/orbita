@@ -44,8 +44,16 @@ export interface PersonGroup {
   /** 折叠状态等用的稳定 key：me / person:<身份键> / unsigned */
   key: string;
   who: PersonKey;
-  /** 已排好序：亮着的在前（等我 > 出错 > 在跑），同档按最后活动新→旧；其余按最后活动新→旧 */
+  /**
+   * 普通行（不含主人归档了的副本），已排好序：亮着的在前（等我 > 出错 > 在跑），同档按最后活动新→旧；
+   * 其余按最后活动新→旧。条数、收起时的进度摘要都只数这些
+   */
   sessions: RemoteSessionSummary[];
+  /**
+   * 主人在本机归档了的副本（origin.archived），按最后活动新→旧：不进普通行，收在小组末尾的「已归档 · N」里
+   * （同本地侧栏：归档只为清爽，不是删除，照样能打开读）。只有副本会有；没有就是空数组
+   */
+  archived: RemoteSessionSummary[];
 }
 
 function bySortOrder(me: string): (a: RemoteSessionSummary, b: RemoteSessionSummary) => number {
@@ -56,8 +64,24 @@ function latestAt(sessions: readonly RemoteSessionSummary[]): number {
   return sessions.reduce((max, s) => Math.max(max, s.lastActiveAt), 0);
 }
 
+/** 主人归档了的副本：侧栏收进小组末尾的「已归档」，不进普通行、不进任何计数与进度摘要 */
+export function isArchivedMirror(session: RemoteSessionSummary): boolean {
+  return session.origin?.archived === true;
+}
+
+/** 一个人的一组会话 → 普通行（排好序）+ 归档的副本（新→旧） */
+function personGroup(key: string, who: PersonKey, list: readonly RemoteSessionSummary[], me: string): PersonGroup {
+  return {
+    key,
+    who,
+    sessions: list.filter((s) => !isArchivedMirror(s)).sort(bySortOrder(me)),
+    archived: list.filter(isArchivedMirror).sort((a, b) => b.lastActiveAt - a.lastActiveAt),
+  };
+}
+
 /**
- * 按人分小组。没有会话的人不出小组（「我」也一样：一条都没开就不占一行）。
+ * 按人分小组。没有会话的人不出小组（「我」也一样：一条都没开就不占一行）；只有归档副本的人照样出小组
+ * （普通行为空，末尾一个「已归档 · N」）。
  * 署名的身份键（author.id）等于 me 的归「我」；其余按身份键分（名字会撞、会改，身份键不会），
  * 按各自最近一条的活动时间新→旧排；未署名最后。小组名用该人最近一条会话上的显示名。
  */
@@ -75,15 +99,14 @@ export function groupByPerson(sessions: readonly RemoteSessionSummary[], me: str
     }
   }
   const groups: PersonGroup[] = [];
-  if (mine.length > 0) groups.push({ key: "me", who: { kind: "me" }, sessions: [...mine].sort(bySortOrder(me)) });
+  if (mine.length > 0) groups.push(personGroup("me", { kind: "me" }, mine, me));
   const people = [...others.entries()].sort((a, b) => latestAt(b[1]) - latestAt(a[1]));
   for (const [id, list] of people) {
-    const sorted = [...list].sort(bySortOrder(me));
     const newest = [...list].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0];
     const name = newest?.author?.name ?? id;
-    groups.push({ key: `person:${id}`, who: { kind: "person", id, name }, sessions: sorted });
+    groups.push(personGroup(`person:${id}`, { kind: "person", id, name }, list, me));
   }
-  if (unsigned.length > 0) groups.push({ key: "unsigned", who: { kind: "unsigned" }, sessions: [...unsigned].sort(bySortOrder(me)) });
+  if (unsigned.length > 0) groups.push(personGroup("unsigned", { kind: "unsigned" }, unsigned, me));
   return groups;
 }
 

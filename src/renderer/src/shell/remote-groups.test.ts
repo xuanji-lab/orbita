@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
-import { groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
+import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
 
 /** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
@@ -163,5 +163,45 @@ describe("mirrorRowText：镜像行的标记、悬停提示、行尾时间（中
 
   it("不是镜像行回 null", () => {
     strictEqual(mirrorRowText(s("Sam", "idle", 1), "me", "", NOW, en), null);
+  });
+});
+
+describe("主人归档了的副本（2026-12-19）", () => {
+  const mirrorOf = (author: string, state: RemoteSessionState, at: number, archived: boolean, online = true): RemoteSessionSummary => ({
+    ...s(author, state, at),
+    origin: { kind: "mirror", linkId: "lk-0000000000000001", syncedAt: at, ownerOnline: online, readable: true, ...(archived ? { archived: true as const } : {}) },
+  });
+
+  it("不进普通行、不进条数与进度摘要；收在小组的 archived 里（新→旧）；只有归档副本的人照样出小组", () => {
+    const live = mirrorOf("Sam", "idle", 50, false);
+    const oldArchived = mirrorOf("Sam", "idle", 10, true);
+    const newArchived = mirrorOf("Sam", "running", 30, true);
+    const onlyArchived = mirrorOf("Ann", "idle", 5, true);
+    const groups = groupByPerson([oldArchived, live, newArchived, onlyArchived], "Me");
+    deepStrictEqual(groups.map((g) => g.key), ["person:Sam", "person:Ann"]);
+    const [sam, ann] = groups;
+    deepStrictEqual(sam?.sessions.map((x) => x.id), [live.id]);
+    deepStrictEqual(sam?.archived.map((x) => x.id), [newArchived.id, oldArchived.id]);
+    deepStrictEqual(ann?.sessions, []);
+    deepStrictEqual(ann?.archived.map((x) => x.id), [onlyArchived.id]);
+    // 收起时的进度只看普通行：归档的那条在跑也不亮
+    deepStrictEqual(summarizePerson(sam?.sessions ?? [], "Me").states, []);
+    strictEqual(isArchivedMirror(newArchived), true);
+    strictEqual(isArchivedMirror(live), false);
+    strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "云电脑上的 Claude Code 会话没有归档这回事");
+  });
+
+  it("归档副本的行字同普通副本：主人不在线写「多久前同步」（中英）", () => {
+    const now = new Date(2026, 11, 19, 15, 0).getTime();
+    const row = { ...mirrorOf("Sam", "idle", now - 3 * 3_600_000, true, false), author: { id: "Sam", name: "Sam Lee" } };
+    strictEqual(mirrorRowText(row, "Me", "Idle", now, en)?.age, "synced 3h");
+    strictEqual(mirrorRowText(row, "Me", "空闲", now, zh)?.age, "3 小时前同步");
+    strictEqual(mirrorRowText(row, "Me", "空闲", now, zh)?.marker, "Sam Lee 的电脑");
+  });
+
+  it("入口的字：Archived · N / 已归档 · N 条", () => {
+    strictEqual(en.remoteMirror.archivedEntry(3), "Archived · 3");
+    strictEqual(zh.remoteMirror.archivedEntry(3), "已归档 · 3 条");
+    strictEqual(zh.remoteMirror.archivedEntry(1200), "已归档 · 1,200 条");
   });
 });
