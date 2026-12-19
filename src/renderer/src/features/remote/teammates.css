@@ -1,0 +1,158 @@
+/*
+ * 同伴页（TeammatesPage.tsx）。行的几何同侧栏会话行（状态饼槽 + 标题 + 行尾标记与时间），
+ * 页签同设置页的安静控件；没有卡片：一个人一节，节头一行字。
+ */
+.tm-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tm-col {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.tm-head {
+  flex: none;
+  padding: var(--space-4) var(--space-6) 0;
+}
+/* 连不上时页顶那一句：在页签下面、两个页签共用 */
+.tm-stale {
+  padding-top: var(--space-3);
+}
+.tm-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.tm-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-ui);
+}
+.tm-title-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-tabs {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+.tm-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.tm-tab:hover {
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
+}
+.tm-tab[aria-selected="true"] {
+  background: var(--option-active-bg);
+  color: var(--color-text-primary);
+  font-weight: var(--weight-medium);
+}
+.tm-tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.tm-panel {
+  flex: 1;
+  min-height: 0;
+}
+.tm-panel[hidden] {
+  display: none;
+}
+.tm-sessions {
+  overflow-y: auto;
+  padding: var(--space-3) var(--space-6) var(--space-6);
+}
+.tm-person {
+  display: grid;
+  margin-bottom: var(--space-3);
+}
+.tm-person-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-primary);
+}
+.tm-person-summary {
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-tertiary);
+}
+.tm-row,
+.tm-more {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-height-md);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-base);
+  text-align: left;
+  cursor: pointer;
+}
+.tm-row:hover,
+.tm-more:hover {
+  background: var(--option-hover-bg);
+}
+.tm-more {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+}
+.tm-row-pie {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+.tm-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-row-age {
+  flex: none;
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+/* 页面比侧栏宽：「谁的电脑」不用截 */
+.tm-row .shared-mirror {
+  max-width: none;
+}

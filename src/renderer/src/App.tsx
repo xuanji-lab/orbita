@@ -42,7 +42,8 @@ import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import type { RemoteChatTarget } from "./features/remote/remote-chat.ts";
-import { RemoteNotes, type RemoteNotesTarget } from "./features/remote/RemoteNotes.tsx";
+import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
+import { teammatesSelection } from "./features/remote/teammates.ts";
 import { noteRecipientOf, openNotesAbout } from "./features/remote/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
@@ -442,18 +443,28 @@ export function App() {
    */
   const [remoteChat, setRemoteChatState] = useState<RemoteChatTarget | null>(null);
   /**
-   * 主对话区开着的共享工作区留言视图（2026-12-19）；与远程会话互斥（主对话区同一时刻只放一样），
-   * 本地这边换了会话也收起它
+   * 主对话区开着的同伴页（2026-12-20，一个共享工作区一页：会话 / 留言两个页签）；与远程会话互斥
+   * （主对话区同一时刻只放一样），本地这边换了会话也收起它
    */
-  const [remoteNotes, setRemoteNotesState] = useState<RemoteNotesTarget | null>(null);
+  const [teammatesPage, setTeammatesPage] = useState<TeammatesTarget | null>(null);
+  /**
+   * 每个共享工作区的同伴页上次停在哪个页签、滚到哪、展开过什么（键 host/工作区 id）：从页里打开别人的会话再点侧栏
+   * 「同伴」回来，还是离开时的样子。只活在这次运行里
+   */
+  const teammatesTabs = useRef(new Map<string, TeammatesTab>());
+  const teammatesMemory = useRef(new Map<string, TeammatesMemory>());
   const setRemoteChat = useCallback((next: RemoteChatTarget | null | ((current: RemoteChatTarget | null) => RemoteChatTarget | null)) => {
-    if (typeof next !== "function" && next !== null) setRemoteNotesState(null);
+    if (typeof next !== "function" && next !== null) setTeammatesPage(null);
     setRemoteChatState(next);
   }, []);
-  const openRemoteNotes = useCallback((next: Omit<RemoteNotesTarget, "nonce">) => {
+  /** 打开同伴页：没说停哪个页签就回到上次停的（第一次是「会话」） */
+  const openTeammates = useCallback((next: Omit<TeammatesTarget, "nonce" | "tab"> & { tab?: TeammatesTab }) => {
     setOverlay(null);
     setRemoteChatState(null);
-    setRemoteNotesState((current) => ({ ...next, nonce: (current?.nonce ?? 0) + 1 }));
+    const key = `${next.host}/${next.workspaceId}`;
+    const tab = next.tab ?? teammatesTabs.current.get(key) ?? "sessions";
+    teammatesTabs.current.set(key, tab);
+    setTeammatesPage((current) => ({ ...next, tab, nonce: (current?.nonce ?? 0) + 1 }));
   }, []);
   /**
    * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）；loading = 还没回。
@@ -490,10 +501,10 @@ export function App() {
       leaveTo: recipient,
       onLeave: () => {
         if (workspace !== null && recipient !== null)
-          openRemoteNotes({ host: workspace.host, workspaceId: workspace.id, about: null, compose: { to: recipient.id, about: target.sessionId } });
+          openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: null, compose: { to: recipient.id, about: target.sessionId } });
       },
       onOpenAbout: () => {
-        if (workspace !== null) openRemoteNotes({ host: workspace.host, workspaceId: workspace.id, about: target.sessionId, compose: null });
+        if (workspace !== null) openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: target.sessionId, compose: null });
       },
     };
   };
@@ -505,7 +516,7 @@ export function App() {
   // 主槽的 ChatView 没传 homeBare，galaxyHome 即 homeActive）且没被设置页 / 看板盖住；
   // 主对话区开着远程会话时主槽放的是 RemoteChat，星系不在，本地会话却仍是「首页」，要单独排除
   const powerNoticeVisible =
-    session.sessionId === null && session.opened === null && overlay === null && remoteChat === null && remoteNotes === null;
+    session.sessionId === null && session.opened === null && overlay === null && remoteChat === null && teammatesPage === null;
   useEffect(() => {
     batteryNotice.update({
       loaded: settingsLoaded,
@@ -620,7 +631,7 @@ export function App() {
     // 主对话区开着远程会话 / 留言视图时也要回到新任务：本来就在首页（mainOpenId 为空）时 newTask 不改 mainOpenId，
     // 收起远程视图的那个 effect 不跑，按钮看着像没反应（2026-12-20 验收反馈）
     setRemoteChatState(null);
-    setRemoteNotesState(null);
+    setTeammatesPage(null);
     newTaskNonceRef.current += 1;
     setNewTaskSignal(newTaskNonceRef.current);
     // 编排：新任务落在眼下这座星系（看着哪个工作区的会话就是哪个）；没有就退回「不属于任何工作区」
@@ -816,7 +827,7 @@ export function App() {
   const mainOpenId = session.sessionId ?? session.opened?.id ?? "";
   useEffect(() => {
     setRemoteChatState(null);
-    setRemoteNotesState(null);
+    setTeammatesPage(null);
   }, [mainOpenId]);
   /** 快照里这条会话的标题变了（新开的第一句发出去后才有标题）：胶囊跟着换；不是正开着的那条不理 */
   const remoteTitleChanged = useCallback((sessionId: string, title: string) => {
@@ -1902,14 +1913,14 @@ export function App() {
           title: t.remoteChat.whereTip(remoteChat.workspaceName, remoteChat.host, remoteChat.dir),
         }}
       />
-    ) : remoteNotes !== null ? (
-      // 留言视图：标题「留言」+ 左端「共享工作区 · 云电脑」（同远程会话的胶囊）
+    ) : teammatesPage !== null ? (
+      // 同伴页：标题「同伴」+ 左端「共享工作区 · 云电脑」（同远程会话的胶囊）
       <SessionCapsule
-        title={t.notes.entry}
+        title={t.teammates.title}
         shortId={null}
         crumb={null}
         where={(() => {
-          const workspace = remoteWorkspaceOf(remoteNotes.host, remoteNotes.workspaceId);
+          const workspace = remoteWorkspaceOf(teammatesPage.host, teammatesPage.workspaceId);
           return workspace === null
             ? undefined
             : { label: t.remoteChat.where(workspace.name, workspace.host), title: t.remoteChat.whereTip(workspace.name, workspace.host, workspace.dir) };
@@ -2054,8 +2065,12 @@ export function App() {
             },
             onClose: () => setRemoteChat(null),
             onTitle: remoteTitleChanged,
-            notesActive: remoteNotes === null ? null : { host: remoteNotes.host, workspaceId: remoteNotes.workspaceId },
-            onOpenNotes: (host, workspaceId) => openRemoteNotes({ host, workspaceId, about: null, compose: null }),
+            teammatesActive: teammatesSelection(
+              teammatesPage,
+              remoteChat,
+              remoteSnapshot === null || remoteSnapshot === "loading" ? [] : remoteSnapshot.workspaces,
+            ),
+            onOpenTeammates: (host, workspaceId, tab) => openTeammates({ host, workspaceId, about: null, compose: null, ...(tab === undefined ? {} : { tab }) }),
           }}
           remote={{ snapshot: remoteSnapshot, slow: remoteSlow, set: setRemoteSnapshot }}
           onOpenCloudSettings={() => {
@@ -2213,17 +2228,24 @@ export function App() {
                 }}
                 notes={remoteChatNotes(remoteChat)}
               />
-            ) : remoteNotes !== null ? (
-              <RemoteNotes
-                target={remoteNotes}
-                workspace={remoteWorkspaceOf(remoteNotes.host, remoteNotes.workspaceId)}
+            ) : teammatesPage !== null ? (
+              <TeammatesPage
+                key={`${teammatesPage.host}/${teammatesPage.workspaceId}`}
+                target={teammatesPage}
+                workspace={remoteWorkspaceOf(teammatesPage.host, teammatesPage.workspaceId)}
                 fixture={remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true}
-                onFilter={(about) => setRemoteNotesState((current) => (current === null ? null : { ...current, about }))}
+                memory={teammatesMemory.current.get(`${teammatesPage.host}/${teammatesPage.workspaceId}`)}
+                onMemory={(memory) => teammatesMemory.current.set(`${teammatesPage.host}/${teammatesPage.workspaceId}`, memory)}
+                onTab={(tab) => {
+                  teammatesTabs.current.set(`${teammatesPage.host}/${teammatesPage.workspaceId}`, tab);
+                  setTeammatesPage((current) => (current === null ? null : { ...current, tab }));
+                }}
+                onFilter={(about) => setTeammatesPage((current) => (current === null ? null : { ...current, about }))}
                 onOpenChat={(target) => setRemoteChat(target)}
                 localSessions={session.sessions}
                 onOpenLocal={(id) => {
                   // 已经绑着这条时 mainOpenId 不变、收起远程视图的 effect 不跑：这里先收
-                  setRemoteNotesState(null);
+                  setTeammatesPage(null);
                   void session.openSession(id);
                 }}
                 onOpenCloudSettings={() => {

@@ -102,3 +102,16 @@ export function noteAboutOf(
   const inLocal = local.find((session) => session.id === sessionId);
   return inLocal === undefined ? null : { kind: "local", session: inLocal };
 }
+
+/**
+ * 打开着的视图要记成看过的留言：只算真看得见的——留言页签没显示（同伴页停在「会话」页签）时一条都不算；
+ * 已完成那节收着时不算它里面的
+ */
+export function notesToMarkSeen(shown: boolean, sections: readonly NoteSection[], doneOpen: boolean): string[] {
+  if (!shown) return [];
+  return sections
+    .filter((section) => section.key !== "done" || doneOpen)
+    .flatMap((section) => section.notes)
+    .filter((note) => !note.seen)
+    .map((note) => note.id);
+}
