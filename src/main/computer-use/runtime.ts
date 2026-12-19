@@ -31,11 +31,17 @@ import {
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
+  type ComputerUseClipboardResult,
+  type ComputerUseDialogResult,
   type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
+  type ComputerUseUiaFindResult,
   type ComputerUseUiaListResult,
+  type ComputerUseUiaWaitResult,
+  type ComputerUseUiaWmResult,
+  type ComputerUseWinActResult,
   type ComputerUseWindowListResult,
   type ComputerUseWindowShotResult,
   type SandboxStatus,
@@ -45,6 +51,7 @@ import type { IsolationSessionController, IsolationSessionProbe } from "./isolat
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
   controllerFailure,
+  sandboxNotImplementedFailure,
   sandboxReadinessFailure,
   type ComputerUseStartOutcome,
   type ComputerUseStopOutcome,
@@ -56,6 +63,12 @@ import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
 /** 门面要的那部分控制器（两个控制器结构上都满足它） */
 /** 门面要的后端面：provider（统一面）+ 各自的能力探测 */
 export type BackendController = SandboxProvider;
+
+/**
+ * 可选车道方法的入参，直接取自 ComputerUseGuest：门面只转发、不改语义，签名不该在
+ * 两处各抄一份（抄一份就迟早漂移，漂移的那天是「参数在门面被悄悄吞掉」）。
+ */
+type GuestLaneArg<K extends keyof ComputerUseGuest> = Parameters<NonNullable<ComputerUseGuest[K]>>[0];
 
 export interface ComputerUseRuntimeDeps {
   wsb: SandboxProvider & {
@@ -144,6 +157,11 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
    * 上层按它判断「这件事这个后端做不做得到」，不要再认 id（见 index.ts 的上传/下载闸门）。
    */
   capabilities(): SandboxCapabilities | null;
+  /**
+   * 门面自己一定会答：只读正在跑那只后端的剪贴板开关，没在跑 / 没实现都回 false。
+   * 对 ComputerUseGuest 而言它是可选的（没实现的后端就是「不支持」），对门面而言不是。
+   */
+  clipboardAllowed(): Promise<boolean>;
   /** 桌面租约键（L2 = 全局独占；L2b = 每会话一个） */
   desktopKey(sessionId: string): string;
   /** 通知桥取消这一轮（后端不支持时是 no-op） */
@@ -560,6 +578,71 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       const target = lane();
       if ("reason" in target) return notRunning<ComputerUseUiaActResult>(target.reason);
       return withActivity(() => target.provider.uiaAct(options));
+    },
+    // ── 桥 0.18.0 的可选车道（P0：这些曾经一条都没转发，于是 applyComputerUseRequest
+    //    在门面上看见 undefined，把真机请求判成 wrong-lane）──────────────────
+    //
+    // 纪律与上面几条相同：先过 lane()（没就绪回既有 readiness 码、不发命令），running 时
+    // 只调当前 provider 一次并包 withActivity。**唯一的不同**是这些方法在 provider 上是可选的：
+    // 没实现（QEMU 这一档）就回结构化拒绝，绝不抛 TypeError、也不伪成功。
+    uiaFind: async (options: GuestLaneArg<"uiaFind">): Promise<ComputerUseUiaFindResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaFindResult>(target.reason);
+      const run = target.provider.uiaFind;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    uiaWait: async (options: GuestLaneArg<"uiaWait">): Promise<ComputerUseUiaWaitResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaWaitResult>(target.reason);
+      const run = target.provider.uiaWait;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    uiaWm: async (options: GuestLaneArg<"uiaWm">): Promise<ComputerUseUiaWmResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaWmResult>(target.reason);
+      const run = target.provider.uiaWm;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    winAct: async (options: GuestLaneArg<"winAct">): Promise<ComputerUseWinActResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseWinActResult>(target.reason);
+      const run = target.provider.winAct;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    dialog: async (options: GuestLaneArg<"dialog">): Promise<ComputerUseDialogResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseDialogResult>(target.reason);
+      const run = target.provider.dialog;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    clipboard: async (options: GuestLaneArg<"clipboard">): Promise<ComputerUseClipboardResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseClipboardResult>(target.reason);
+      const run = target.provider.clipboard;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    /**
+     * 只读**正在跑的那只**后端的剪贴板开关；没在跑 / 没实现 / 后端不支持 / 读失败都按关闭。
+     * 不走 withActivity：这是读设置值，不是命令，不该重置空闲计时（也不该让沙箱因为
+     * 一次「能不能用剪贴板」的询问而多活 30 分钟）。
+     */
+    clipboardAllowed: async (): Promise<boolean> => {
+      const target = lane();
+      if ("reason" in target) return false;
+      const read = target.provider.clipboardAllowed;
+      if (read === undefined) return false;
+      try {
+        return (await read.call(target.provider)) === true;
+      } catch (cause: unknown) {
+        log(`读不到剪贴板开关，按关闭处理：${cause instanceof Error ? cause.message : String(cause)}`);
+        return false;
+      }
     },
     guestCommand: async (command, fields) => {
       const target = lane();
