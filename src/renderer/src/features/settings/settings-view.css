@@ -1167,3 +1167,179 @@ a.exp-pr:hover {
   grid-column: 1 / -1;
   height: 240px;
 }
+
+/* ── 设置 › 电脑使用 › 运维面（PR7）：沙箱文件 / 白名单 / 回放 ───────────────
+   只用 token 与既有行语言；强调色只给主操作，其余靠图标 + 文字。 */
+.cu-input {
+  min-width: 200px;
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+}
+.cu-input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.cu-mono {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cu-files-wrap,
+.cu-allow-list,
+.cu-replay-traces,
+.cu-replay {
+  grid-column: 1 / -1;
+  padding: var(--space-2) 0 var(--space-3);
+  min-width: 0;
+}
+.cu-files-groups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.cu-files-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.cu-files-count {
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.cu-files {
+  list-style: none;
+  margin: var(--space-1) 0 0;
+  padding: 0;
+}
+.cu-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-sm);
+  padding: 0 0 0 var(--space-1);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.cu-file:last-child {
+  border-bottom: none;
+}
+.cu-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+.cu-file-meta {
+  margin-left: auto;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cu-file > .orbita-panel-btn {
+  flex: 0 0 auto;
+}
+.cu-allow-add {
+  gap: var(--space-2);
+}
+.cu-allow-list .set-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cu-allow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+}
+.cu-allow-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.cu-allow-remove:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-panel);
+}
+.cu-allow-remove:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.cu-allow-error {
+  grid-column: 1 / -1;
+}
+.cu-replay-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.cu-replay-step {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+}
+.cu-replay-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+.cu-replay-action {
+  font-weight: 600;
+}
+.cu-replay-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font-size: var(--font-size-xs);
+}
+.cu-replay-facts dt {
+  color: var(--color-text-tertiary);
+}
+.cu-replay-facts dd {
+  margin: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cu-replay-shot {
+  max-width: min(100%, 480px);
+  height: auto;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+}

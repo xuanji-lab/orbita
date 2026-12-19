@@ -31,6 +31,7 @@ import {
   COMPUTER_USE_SHUTDOWN_REQUEST_FILE,
   computerUseGuestCommands,
   type ComputerUseDelivery,
+  type ComputerUseFailure,
   type ComputerUsePendingDialog,
   mergeGuestAllowExe,
   parseComputerUseAdmission,
@@ -38,9 +39,8 @@ import {
   type ComputerUseAdmission,
   type ComputerUseGuestCommand,
   type ComputerUseProbeResult,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseClipboardResult,
   type ComputerUseDialogResult,
   type ComputerUseUiaActResult,
@@ -56,10 +56,17 @@ import {
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { writeTextAtomic } from "../atomic-write.ts";
-import { platformGuidance, probe as probeCapability } from "./capability.ts";
-import { cuTexts } from "./ui-language.ts";
-import type { ComputerUseUiAction } from "../../shared/computer-use-texts.ts";
-import type { SandboxCapabilities, SandboxProviderId } from "./provider.ts";
+import { probe as probeCapability } from "./capability.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import {
+  controllerFailure,
+  sandboxReadinessFailure,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
+  type SandboxCapabilities,
+  type SandboxProviderId,
+} from "./provider.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import type { ProbeDeps } from "./capability.ts";
 import {
   fetchGuestScreenshot,
@@ -75,12 +82,15 @@ import {
   fetchGuestWinAct,
   fetchGuestWindowShot,
   GuestCommandRejected,
+  failureFromBridgeError,
   pingGuest,
   resetGuestCommandSeq,
   sendGuestCommand,
   startGuestTcpProbe,
 } from "./bridge-client.ts";
-import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
+import { BridgeReadyTimeoutError, waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
+import { announcedVersionAcceptable } from "./bridge-integrity.ts";
+import type { ComputerUseBridgeVerdict } from "../../shared/computer-use-ops.ts";
 import { isRemoteSessionImage, isSandboxMemoryImage, type SandboxProcessInfo } from "./process-list.ts";
 import type { WsbCliPort, WsbInstance } from "./wsb-cli.ts";
 
@@ -329,7 +339,7 @@ export type GuestCommandReply =
     }
   | {
       ok: false;
-      error: string;
+      reason: ComputerUseFailure;
       delivery?: ComputerUseDelivery;
       /** 桥的机器可读错误码（password-field / dialog-pending） */
       errorCode?: string;
@@ -351,7 +361,7 @@ function deferredOf(resp: Record<string, unknown>): { yielded?: boolean; waitedM
 /** 带 JPEG 兄弟文件的 guest 命令结果（cdp-shot 与像素截图共用） */
 export type GuestShotReply =
   | { ok: true; jpeg: Uint8Array; resp: Record<string, unknown> }
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 export interface SandboxDeps {
   /** userData/computer-use：session.wsb 与 out/（读写映射的宿主侧）都落这里 */
@@ -408,6 +418,11 @@ export interface SandboxDeps {
   allowedApps?: () => readonly string[] | Promise<readonly string[]>;
   /** 默认 process.platform，测试可注入。非 win32 时 start() 直接拒——先报平台，再谈文件 */
   platform?: NodeJS.Platform;
+  /**
+   * guest 桥完整性校验（P0-5）。index.ts 接 verifyBridge（开发 = pin sidecar，打包 = pin / 签名）。
+   * 不注入 = 跳过（单测与旧调用方），生产必须接。
+   */
+  bridgeIntegrity?: () => Promise<ComputerUseBridgeVerdict>;
   /**
    * Windows Sandbox CLI（24H2+，可选）。探测不到 / 不支持的子命令时**整体回退**到现有的
    * `.wsb` + PID 路径：CLI 只是更准的观测与停止方式，不是新的必需依赖。
@@ -571,7 +586,8 @@ export class SandboxController {
   readonly capabilities: SandboxCapabilities = WSB_CAPABILITIES;
   private readonly deps: SandboxDeps;
   private state: SandboxState = "off";
-  private errorMessage: string | null = null;
+  /** 状态为 error 时的结构化原因（code + detail/params）；文案由 renderer 按语言组装 */
+  private errorFailure: ComputerUseFailure | null = null;
   /** 每次新 start 递增；迟到的回调对不上号就丢弃 */
   private generation = 0;
   private bridge: BridgeInfo | null = null;
@@ -646,7 +662,7 @@ export class SandboxController {
       case "stopping":
         return { state: "stopping" };
       case "error":
-        return { state: "error", message: this.errorMessage ?? cuTexts().unknownError };
+        return { state: "error", error: this.errorFailure ?? { code: "unknown" } };
     }
   }
 
@@ -661,27 +677,38 @@ export class SandboxController {
     return probeCapability(deps ?? {});
   }
 
-  async start(): Promise<ComputerUseStartResult> {
+  async start(): Promise<ComputerUseStartOutcome> {
     // 平台不对时这是第一个该报的事：先报平台，再谈文件存在性——macOS/Linux 上报
     // 「先运行 bun run build:bridge」是误导（桥编不了，编了也没沙箱可跑）。
     // 文案与 probe 指引读同一份（platformGuidance）：macOS 上要告诉用户浏览器档照常能用。
-    if ((this.deps.platform ?? process.platform) !== "win32") {
-      return { ok: false, error: platformGuidance(this.deps.platform ?? process.platform) };
+    const platform = this.deps.platform ?? process.platform;
+    if (platform !== "win32") {
+      return controllerFailure({ code: platform === "darwin" ? "platform-darwin" : "platform-other" });
     }
-    if (this.state === "starting") return { ok: false, error: cuTexts().sandboxAlreadyStarting };
-    if (this.state === "running") return { ok: false, error: cuTexts().sandboxAlreadyRunning };
-    if (this.state === "stopping") return { ok: false, error: cuTexts().sandboxAlreadyStopping };
+    if (this.deps.bridgeIntegrity !== undefined) {
+      const verdict = await this.deps.bridgeIntegrity();
+      if (!verdict.ok) {
+        return controllerFailure({
+          code: "bridge-integrity-refused",
+          detail: verdict.detail,
+          params: { reason: verdict.reason },
+        });
+      }
+      if (verdict.devUnverified) {
+        console.warn("[computer-use] 开发构建：guest 桥没有钉住哈希，按未校验运行（生产包会拒绝）");
+      }
+    }
+    if (this.state === "starting") return controllerFailure({ code: "sandbox-already-starting" });
+    if (this.state === "running") return controllerFailure({ code: "sandbox-already-running" });
+    if (this.state === "stopping") return controllerFailure({ code: "sandbox-already-stopping" });
     // 廉价前置检查（两个文件存在性；reg query 那种秒级慢查询留给 probe，不拖在这里）
     const fileExists = this.deps.fileExists ?? existsSync;
     const bridgeExePath = join(this.deps.bridgeDir, GUEST_BRIDGE_EXE);
     if (!fileExists(bridgeExePath)) {
-      return { ok: false, error: cuTexts().bridgeExeMissing(bridgeExePath) };
+      return controllerFailure({ code: "bridge-exe-missing", detail: bridgeExePath });
     }
     if (!fileExists(this.deps.sandboxExePath)) {
-      return {
-        ok: false,
-        error: cuTexts().sandboxExeMissing(this.deps.sandboxExePath),
-      };
+      return controllerFailure({ code: "sandbox-exe-missing", detail: this.deps.sandboxExePath });
     }
     // 映射落点由 .wsb 的 <SandboxFolder> 写死，与宿主目录末段名无关——这里不再有
     // 「末段名带空格会切坏 junction」的闸门（路径不再进命令串）
@@ -699,10 +726,7 @@ export class SandboxController {
     );
     if (leftover.length > 0) {
       const names = [...new Set(leftover.map((process) => process.image))].join(" / ");
-      return {
-        ok: false,
-        error: cuTexts().anotherSandboxRunning(names),
-      };
+      return controllerFailure({ code: "another-sandbox-running", detail: names });
     }
 
     // CLI（24H2+）能 list 时先用它看一眼：它比 tasklist 更能区分「是不是同一只沙箱」。
@@ -710,7 +734,7 @@ export class SandboxController {
     const cliLive = await this.listViaWsbCli();
     if (cliLive !== null && cliLive.length > 0) {
       const names = cliLive.map((instance) => instance.name ?? instance.id).join(" / ");
-      return { ok: false, error: cuTexts().anotherSandboxRunning(names) };
+      return controllerFailure({ code: "another-sandbox-running", detail: names });
     }
 
     const generation = ++this.generation;
@@ -776,8 +800,8 @@ export class SandboxController {
       if (info === null) {
         // 被取消：stop()/dispose() 已接管清理；若其实是沙箱进程先死（failLocal 已结算
         // 真实原因进 error 态），把真实原因带出来，不许吞成「已取消」
-        if (this.phase() === "error") return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
-        return { ok: false, error: cuTexts().startCancelled };
+        if (this.phase() === "error") return controllerFailure(this.errorFailure ?? { code: "start-failed" });
+        return controllerFailure({ code: "start-cancelled" });
       }
       // 通告 ≠ 能干活：映射文件夹 host→guest 方向开机后有 ~20 秒热身期（2026-10-10 实测），
       // 必须经命令通道 ping 通才算就绪。「running」的定义 = 桥真的能执行命令。
@@ -785,10 +809,31 @@ export class SandboxController {
       // 才就绪，后台探活会短退避重试；它不等、不阻塞，也不影响下面的 ping（ping 没连上就走文件协议）。
       await startGuestTcpProbe(outputDir);
       // ping 用启动阶段的剩余预算（与等通告共享同一个 deadline）。
-      const pinged = await this.pingWithCancel(outputDir, remainingMs(), generation);
+      let pinged: boolean;
+      try {
+        pinged = await this.pingWithCancel(outputDir, remainingMs(), generation);
+      } catch (cause: unknown) {
+        const failure: ComputerUseFailure = {
+          code: "bridge-ping-failed",
+          detail: cause instanceof Error ? cause.message : String(cause),
+        };
+        if (generation === this.generation && this.phase() === "starting") {
+          this.failLocal(failure);
+        }
+        return controllerFailure(failure);
+      }
       if (!pinged) {
-        if (this.phase() === "error") return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
-        return { ok: false, error: cuTexts().startCancelled };
+        if (this.phase() === "error") return controllerFailure(this.errorFailure ?? { code: "start-failed" });
+        return controllerFailure({ code: "start-cancelled" });
+      }
+      if (!announcedVersionAcceptable(info.version)) {
+        const failure: ComputerUseFailure = {
+          code: "bridge-integrity-refused",
+          detail: info.version,
+          params: { reason: "version-too-old" },
+        };
+        this.failLocal(failure);
+        return controllerFailure(failure);
       }
       this.bridge = info;
       // CLI 口径的 id（只在启动前 list 为空、现在恰好一只时记录）：停的时候按它发 wsb stop。
@@ -799,13 +844,16 @@ export class SandboxController {
       }
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const failure: ComputerUseFailure =
+        cause instanceof BridgeReadyTimeoutError
+          ? { code: "bridge-ready-timeout", params: { seconds: cause.seconds } }
+          : { code: "start-failed", detail: cause instanceof Error ? cause.message : String(cause) };
       if (generation === this.generation && this.phase() === "starting") {
-        this.failLocal(message);
-        return { ok: false, error: message };
+        this.failLocal(failure);
+        return controllerFailure(failure);
       }
       // 真实原因已由 onChildExit / onChildError 路径的 failLocal 结算出来（状态已是 error），原话带出
-      return { ok: false, error: message };
+      return controllerFailure(failure);
     }
   }
 
@@ -850,7 +898,7 @@ export class SandboxController {
     this.log(`Windows Sandbox CLI 记录实例 id=${instance.id}（停止时只按它发 wsb stop）`);
   }
 
-  async stop(): Promise<ComputerUseStopResult> {
+  async stop(): Promise<ComputerUseStopOutcome> {
     if (this.state === "off" || this.state === "stopping") return { ok: true };
     if (this.state === "error" && !this.canObserveSandboxProcesses()) {
       // error 是可恢复态：清理干净回 off，让「停止」同时充当复位按钮。
@@ -918,13 +966,26 @@ export class SandboxController {
   }
 
   /** 手动「看一眼」：向 guest 桥要一张沙箱桌面截图（文件协议）。只在 running 可用。 */
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
-    const gate = this.notRunning("screenshot");
-    if (gate !== null) return gate;
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
+    if (this.state !== "running" || this.bridge === null) {
+      const code =
+        this.state === "starting"
+          ? ("sandbox-starting" as const)
+          : this.state === "stopping"
+            ? ("sandbox-stopping" as const)
+            : this.state === "error"
+              ? ("sandbox-error-state" as const)
+              : ("sandbox-not-running" as const);
+      return { ok: false, code };
+    }
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
     try {
       const shot = await fetchGuestScreenshot(
         this.outDir(),
-        clampMaxWidth(maxWidth),
+        {
+          maxWidth: clampMaxWidth(normalized.maxWidth),
+          ...(normalized.region === undefined ? {} : { region: normalized.region }),
+        },
         this.deps.guestTimeoutMs,
       );
       return {
@@ -934,12 +995,21 @@ export class SandboxController {
         height: shot.height,
         nativeWidth: shot.nativeWidth,
         nativeHeight: shot.nativeHeight,
+        ...(shot.originX === undefined ? {} : { originX: shot.originX }),
+        ...(shot.originY === undefined ? {} : { originY: shot.originY }),
         takenAt: Date.now(),
         // 密码框遮罩与用户在场（桥 0.12.0）：原样透传，老桥没有就不写
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      const failure = failureFromBridgeError(cause);
+      if (failure.code !== "guest-error") {
+        this.log(`截图失败：${computerUseFailureText(failure, computerUseUiTexts("zh"))}`);
+        return { ok: false, ...failure };
+      }
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      this.log(`截图失败：${detail}`);
+      return { ok: false, code: "screenshot-failed", detail };
     }
   }
 
@@ -957,7 +1027,7 @@ export class SandboxController {
   async windowShot(
     options: { hwnd?: number; title?: string; maxWidth?: number },
   ): Promise<ComputerUseWindowShotResult> {
-    const gate = this.notRunning("windowShot");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { maxWidth: clampMaxWidth(options.maxWidth) };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -978,7 +1048,7 @@ export class SandboxController {
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -989,13 +1059,13 @@ export class SandboxController {
    * 那条路已经白等过一次超时，不能再用 45s 把模型的下一次机会一起吃掉。
    */
   async listWindows(timeoutMs?: number): Promise<ComputerUseWindowListResult> {
-    const gate = this.notRunning("windowList");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     try {
       const windows = await fetchGuestWindowList(this.outDir(), timeoutMs);
       return { ok: true, windows };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1011,7 +1081,7 @@ export class SandboxController {
     maxItems?: number;
     since?: number;
   }): Promise<ComputerUseUiaListResult> {
-    const gate = this.notRunning("uiaList");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = {};
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1023,7 +1093,7 @@ export class SandboxController {
       const reply = await fetchGuestUiaList(this.outDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1043,7 +1113,7 @@ export class SandboxController {
     value?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaActResult> {
-    const gate = this.notRunning("uiaAct");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1073,19 +1143,20 @@ export class SandboxController {
    */
   private rejectedUiaAct(cause: unknown): {
     ok: false;
-    error: string;
+    reason: ComputerUseFailure;
     delivery?: ComputerUseDelivery;
     errorCode?: string;
   } {
+    const reason = failureFromBridgeError(cause);
     if (cause instanceof GuestCommandRejected) {
       return {
         ok: false,
-        error: cause.message,
+        reason,
         delivery: cause.delivery ?? "refused",
         ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
       };
     }
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    return { ok: false, reason };
   }
 
   /** 虚拟列表按属性定位（桥 0.18.0 的 uia-find）。只读、不抢焦点。 */
@@ -1098,7 +1169,7 @@ export class SandboxController {
     value: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaFindResult> {
-    const gate = this.notRunning("uiaAct");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { property: options.property, value: options.value };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1110,7 +1181,7 @@ export class SandboxController {
       const reply = await fetchGuestUiaFind(this.outDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1124,7 +1195,7 @@ export class SandboxController {
     value?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaWaitResult> {
-    const gate = this.notRunning("uiaAct");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { condition: options.condition };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1137,7 +1208,7 @@ export class SandboxController {
       const reply = await fetchGuestUiaWait(this.outDir(), fields, this.deps.guestTimeoutMs);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1151,7 +1222,7 @@ export class SandboxController {
     text?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaWmResult> {
-    const gate = this.notRunning("uiaAct");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1165,7 +1236,7 @@ export class SandboxController {
       const reply = await fetchGuestUiaWm(this.outDir(), fields, this.deps.guestTimeoutMs);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1175,7 +1246,7 @@ export class SandboxController {
     title?: string;
     perform: "activate" | "minimize" | "maximize" | "restore" | "close";
   }): Promise<ComputerUseWinActResult> {
-    const gate = this.notRunning("pixels");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1184,7 +1255,7 @@ export class SandboxController {
       const reply = await fetchGuestWinAct(this.outDir(), fields, this.deps.guestTimeoutMs);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1193,7 +1264,7 @@ export class SandboxController {
     perform: "fill" | "accept" | "cancel";
     path?: string;
   }): Promise<ComputerUseDialogResult> {
-    const gate = this.notRunning("pixels");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.path !== undefined) fields["path"] = options.path;
@@ -1201,7 +1272,7 @@ export class SandboxController {
       const reply = await fetchGuestDialog(this.outDir(), fields, this.deps.guestTimeoutMs);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1212,14 +1283,9 @@ export class SandboxController {
     allow: boolean;
   }): Promise<ComputerUseClipboardResult> {
     if (!options.allow) {
-      return {
-        ok: false,
-        error:
-          "剪贴板共享在设置里是关闭的——不会读也不会写沙箱剪贴板。需要传文件请用 sandbox_upload，" +
-          "需要用户复制内容请让用户在沙箱里自己操作。",
-      };
+      return { ok: false, reason: { code: "clipboard-disabled" } };
     }
-    const gate = this.notRunning("pixels");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform, allowClipboard: true };
     if (options.text !== undefined) fields["text"] = options.text;
@@ -1227,7 +1293,7 @@ export class SandboxController {
       const reply = await fetchGuestClipboard(this.outDir(), fields, this.deps.guestTimeoutMs);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1251,7 +1317,7 @@ export class SandboxController {
     command: ComputerUseGuestCommand,
     fields: Record<string, unknown>,
   ): Promise<GuestCommandReply> {
-    const gate = this.notRunning("pixels");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     try {
       // 像素点击 / 滚动要带「打在谁身上」的判定素材：坐标 → hwnd → guest 内 PID →
@@ -1287,7 +1353,7 @@ export class SandboxController {
     command: ComputerUseGuestCommand,
     fields: Record<string, unknown>,
   ): Promise<GuestCommandReply> {
-    const gate = this.notRunning("browser");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     try {
       const resp = await sendGuestCommand(
@@ -1309,7 +1375,7 @@ export class SandboxController {
    */
   private rejected(cause: unknown): {
     ok: false;
-    error: string;
+    reason: ComputerUseFailure;
     delivery?: ComputerUseDelivery;
     errorCode?: string;
     recoverable?: boolean;
@@ -1321,7 +1387,7 @@ export class SandboxController {
     const dialog = cause instanceof GuestCommandRejected ? cause.dialog : undefined;
     return {
       ok: false,
-      error: cause instanceof Error ? cause.message : String(cause),
+      reason: failureFromBridgeError(cause),
       ...(delivery === undefined ? {} : { delivery }),
       ...(errorCode === undefined ? {} : { errorCode }),
       ...(recoverable ? { recoverable: true } : {}),
@@ -1336,7 +1402,7 @@ export class SandboxController {
     command: ComputerUseGuestCommand,
     fields: Record<string, unknown>,
   ): Promise<GuestShotReply> {
-    const gate = this.notRunning("browser");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     try {
       const shot = await fetchGuestShot(
@@ -1347,7 +1413,7 @@ export class SandboxController {
       );
       return { ok: true, jpeg: shot.jpeg, resp: shot.resp };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1486,9 +1552,9 @@ export class SandboxController {
    * 同一句话，所以这句里必须带**下一步怎么办**：agent 自己启不了沙箱，它只能把这句
    * 转告用户；只回一句「沙箱没运行」它大概率会重试。
    */
-  private notRunning(what: ComputerUseUiAction): { ok: false; error: string } | null {
+  private notRunning(): { ok: false; reason: ComputerUseFailure } | null {
     if (this.state === "running" && this.bridge !== null) return null;
-    return { ok: false, error: cuTexts().sandboxNotRunning(what, this.state) };
+    return { ok: false, reason: sandboxReadinessFailure(this.state === "running" ? "off" : this.state) };
   }
 
   /**
@@ -1711,12 +1777,12 @@ export class SandboxController {
     // e. 总预算到点还在：**不假装 off**。留一句能照做的清理指引（UI 上「未启动」而 VM 还在吃
     //    3~6GB，比报一个错坑得多）。
     const left = this.newSandboxPids();
-    const leftText = left.length === 0 ? cuTexts().unknownPids : left.join(", ");
+    const leftText = left.length === 0 ? "（观测不到具体 PID）" : left.join(", ");
     this.log(`沙箱进程可能未退出：${leftText}——状态转 error，宿主里可能留着孤儿 VM`);
-    this.transition(
-      "error",
-      cuTexts().sandboxLeftoverVms(leftText),
-    );
+    this.transition("error", {
+      code: "sandbox-leftover-vms",
+      ...(left.length === 0 ? {} : { detail: left.join(", ") }),
+    });
   }
 
   /**
@@ -1795,7 +1861,7 @@ export class SandboxController {
         this.log(`沙箱启动器已退出（code ${code ?? "null"}）——新架构由 WindowsSandboxServer 接管，继续等 guest 桥就绪`);
         return;
       }
-      this.failLocal(cuTexts().sandboxWindowClosedEarly(String(code)));
+      this.failLocal({ code: "sandbox-window-closed-early", detail: String(code) });
       return;
     }
     if (this.state === "stopping") {
@@ -1900,11 +1966,11 @@ export class SandboxController {
 
   private onChildError(generation: number, cause: Error): void {
     if (generation !== this.generation || this.state !== "starting") return;
-    this.failLocal(cuTexts().wsbLaunchFailed(cause.message));
+    this.failLocal({ code: "wsb-launch-failed", detail: cause.message });
   }
 
   /** starting 阶段的失败收口：清理资源、杀进程、宣布 error（等桥的轮询靠 isCancelled 自行解开）。 */
-  private failLocal(message: string): void {
+  private failLocal(failure: ComputerUseFailure): void {
     const child = this.child;
     this.child = null;
     if (child !== null) {
@@ -1914,7 +1980,7 @@ export class SandboxController {
         // 同 stop()：留给兜底，不阻塞失败路径
       }
     }
-    this.transition("error", message);
+    this.transition("error", failure);
   }
 
   private cleanup(): void {
@@ -1951,10 +2017,13 @@ export class SandboxController {
     return this.state;
   }
 
-  private transition(state: SandboxState, message?: string): void {
+  private transition(state: SandboxState, failure?: ComputerUseFailure): void {
     this.state = state;
-    this.errorMessage = message ?? null;
-    this.log(`沙箱状态 → ${state}${message === undefined ? "" : `：${message}`}`);
+    this.errorFailure = failure ?? null;
+    const text = failure === undefined ? undefined : computerUseFailureText(failure, computerUseUiTexts("zh"));
+    const detail =
+      failure?.detail === undefined || text?.includes(failure.detail) === true ? "" : ` [detail: ${failure.detail}]`;
+    this.log(`沙箱状态 → ${state}${text === undefined ? "" : `：${text}${detail}`}`);
     this.deps.onStatus?.(this.status());
   }
 

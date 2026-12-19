@@ -19,6 +19,7 @@
 import { computerUseReceiptTexts } from "../../shared/computer-use-receipt-texts.ts";
 import type {
   ComputerUseDelivery,
+  ComputerUseFailure,
   ComputerUseFailureKind,
   ComputerUseNextRung,
   ComputerUseToolRequest,
@@ -28,6 +29,8 @@ import type {
 export interface ComputerUseFailureInput {
   action: ComputerUseToolRequest["action"];
   error: string;
+  /** 结构化原因码（H5 阶段 3）：先按它归类，文本只作细节 */
+  code?: ComputerUseFailure["code"];
   /** 桥的机器可读错误码（目前只有 password-field） */
   errorCode?: string;
   delivery?: ComputerUseDelivery;
@@ -120,6 +123,25 @@ function rungFor(action: ComputerUseToolRequest["action"], kind: ComputerUseFail
 export function classifyComputerUseFailure(input: ComputerUseFailureInput): ComputerUseFailureVerdict {
   // 1. 机器码优先
   if (input.errorCode === "password-field") return { kind: "permission", nextRung: "user" };
+  if (input.code !== undefined) {
+    switch (input.code) {
+      case "sandbox-not-running":
+      case "sandbox-starting":
+      case "sandbox-stopping":
+      case "sandbox-error-state":
+      case "browser-no-page":
+        return { kind: "channel", nextRung: rungFor(input.action, "channel") };
+      case "guest-timeout":
+      case "qemu-guest-timeout":
+      case "qemu-wait-timeout":
+        return { kind: "timeout", nextRung: rungFor(input.action, "timeout") };
+      case "qemu-bad-arguments":
+      case "qemu-unknown-command":
+        return { kind: "parameter", nextRung: "retry" };
+      default:
+        break;
+    }
+  }
   // 2. 交付档位
   if (input.delivery === "refused") {
     // 「没发出去」通常是参数错，但权限拒绝也走这一档（剪贴板共享关着、授权被撤）。

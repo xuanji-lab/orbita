@@ -13,6 +13,7 @@
  * 纯函数、只吃转录与状态：node --test 直接加载（同 tool-results.ts 的纪律）。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { AgentEvent } from "@shared/agent-ipc";
 import type { ComputerUseConsent, ComputerUseConsentSource } from "@shared/computer-use";
 
 /** 电脑使用两组工具的名字前缀：`computer_*`（像素 / UIA）与 `sandbox_*`（沙箱内浏览器） */
@@ -149,4 +150,33 @@ export function consentRecordKind(
  */
 export function showsConsentStatusLine(consent: ComputerUseConsent): boolean {
   return consent === "allowed";
+}
+
+/** 全局待答提示要的最小槽形状：只认挂起提问（不把整个 SessionEntry 拉进来） */
+export interface PendingConsentAskEntry {
+  readonly computerUseConsentAsk: Extract<AgentEvent, { type: "computerUseConsentAsk" }> | null;
+}
+
+/** 一条待答提问 + 它属于哪条会话 */
+export interface PendingConsentAsk {
+  sessionId: string;
+  ask: Extract<AgentEvent, { type: "computerUseConsentAsk" }>;
+}
+
+/**
+ * 所有会话里此刻挂着的电脑使用授权提问，按 askedAt 先进先出排好（同刻按 sessionId 定序）。
+ *
+ * 视图只画「正看着那条」的确认行，但提问本身按会话分槽存在——切到新任务不会清掉别的会话的
+ * 待答项。全局提示从这里取全量清单，用户切过去逐条处理；结果仍按 requestId / sessionId 隔离。
+ */
+export function pendingConsentAsks(
+  states: ReadonlyMap<string, PendingConsentAskEntry>,
+): PendingConsentAsk[] {
+  const pending: PendingConsentAsk[] = [];
+  for (const [sessionId, entry] of states) {
+    if (entry.computerUseConsentAsk === null) continue;
+    pending.push({ sessionId, ask: entry.computerUseConsentAsk });
+  }
+  pending.sort((a, b) => a.ask.askedAt - b.ask.askedAt || a.sessionId.localeCompare(b.sessionId));
+  return pending;
 }

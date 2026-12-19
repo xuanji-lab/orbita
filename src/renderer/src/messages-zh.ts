@@ -1103,6 +1103,7 @@ export const zh: Messages = {
       l1: "L1 浏览器档",
       l2: "L2 Windows 沙箱档",
       l2b: "L2b 多会话隔离档",
+      l3: "L3 Linux 桌面虚拟机",
     },
     backend: "隔离后端",
     backendInfo:
@@ -1115,7 +1116,7 @@ export const zh: Messages = {
       qemu: "Linux 桌面（L3）",
     },
     // 开发者后端（qemu）的标记与说明。开关与理由的文案源是 shared/computer-use.ts 的
-    // COMPUTER_USE_DEV_BACKENDS_ENV 与 computerUseDevBackendRefusal；这里只给界面上的三句。
+    // COMPUTER_USE_DEV_BACKENDS_ENV 与 shared 文案表的 devBackendRefusal；这里只给界面上的三句。
     backendExperimental: "实验",
     backendDevBlocked:
       "当前选的是开发者后端，但它没有启用：需要设置环境变量 ORBITA_CU_DEV_BACKENDS=1 再启动应用，并自备 QEMU 与镜像；启动会被拒绝。",
@@ -1241,6 +1242,11 @@ export const zh: Messages = {
     consentRevoke: "撤销",
     consentToldModel: (text: string) => `已告知模型：${text}`,
     consentStatusAllowed: "已允许操作沙箱桌面（本会话）",
+    /* 全局待答提示（G）：后台会话的授权提问不能被新视图盖掉，用户在任何视图都能看见并切过去 */
+    consentInboxLabel: "后台会话等待电脑使用授权",
+    consentInboxTitle: (count: number) => `${count} 个会话等待电脑使用授权`,
+    consentInboxCurrent: "当前会话",
+    consentInboxOpen: "去处理",
     /* 急停热键（设置页「安全」组）与急停提示 */
     emergencyGroup: "安全",
     emergencyHotkey: "急停热键",
@@ -1251,7 +1257,89 @@ export const zh: Messages = {
     emergencyFallback: (preferred: string, active: string) =>
       `主快捷键 ${preferred} 被其它应用占用，已改用 ${active}`,
     emergencyUnavailable: (error) => `不可用：${error}。请关掉占用这个快捷键的应用后重启本应用。`,
+    emergencyReadFailed: "读取热键状态失败（主进程没有回执）",
     emergencyStopped: "已急停：这一轮已经停下，本会话的电脑使用授权已撤销。沙箱没有关闭，画面还在。",
+    /* ── PR7：预检、沙箱文件、白名单、诊断、回放、交接 ── */
+    preflightGroup: "启动预检",
+    preflightRow: "预检结果",
+    preflightElapsed: (ms: number) => `本次检查用时 ${ms} 毫秒`,
+    preflightUnchecked: "未检查",
+    preflightItems: {
+      platform: "Windows",
+      edition: "Windows 版本",
+      "sandbox-feature": "Windows 沙箱功能",
+      virtualization: "虚拟化",
+      bridge: "guest 桥文件",
+      "bridge-integrity": "guest 桥完整性",
+      "mapped-dir": "映射输出目录",
+    } as Record<string, string>,
+    filesRow: "沙箱下载",
+    sandboxFilesGroup: "沙箱文件",
+    sandboxFilesInfo:
+      "沙箱浏览器下载到这台电脑上的文件。隔离区放的是被有意拦下的文件（可执行 / 脚本类型、超大文件，或无法标记为来自网络的文件）。打开前会核对真实路径仍在这份下载目录里。",
+    filesDownloads: "下载",
+    filesQuarantine: "隔离",
+    filesEmpty: "还没有下载过文件。",
+    filesRefresh: "刷新",
+    filesBusy: "读取中…",
+    filesOpen: "打开",
+    filesOpenOutside: "已拒绝：这个路径不在沙箱下载目录里。",
+    filesOpenMissing: "文件已经不在了。",
+    filesOpenFailed: "系统打不开这个文件。",
+    filesReadFailed: "读不出下载目录。",
+    filesNotWindows: "沙箱下载只在 Windows 上存在。",
+    filesSize: (kb: number) => `${kb} 千字节`,
+    allowedGroup: "允许的应用",
+    allowedRow: "智能体可以操作的应用",
+    allowedInfo:
+      "像素点击、滚动与 UIA 动作会在沙箱内做准入判定：默认只认内置浏览器。可以填可执行文件名或它的完整路径。改动对下一条动作生效，不用重启沙箱。",
+    allowedEmpty: "只允许内置浏览器。",
+    allowedPlaceholder: "应用的可执行文件名",
+    allowedAdd: "添加",
+    allowedRemove: "移除",
+    allowedInvalid: "请填可执行文件名或它的完整路径。",
+    diagnosticsGroup: "诊断",
+    diagnosticsRow: "一键诊断",
+    diagnosticsInfo:
+      "生成一个压缩包：脱敏后的沙箱状态、预检结果、桥版本与哈希、沙箱桥日志末尾、沙箱文件计数与审计摘要。密钥、令牌、密码、会话转录与截图都不会进包。",
+    diagnosticsRun: "生成诊断包",
+    diagnosticsBusy: "正在打包…",
+    diagnosticsDone: (path: string) => `已保存到 ${path}`,
+    diagnosticsFailed: "诊断包写不出来。",
+    diagnosticsIncluded: (count: number) => `共 ${count} 项`,
+    replayGroup: "审计回放",
+    replayRow: "电脑使用记录",
+    replayInfo:
+      "每个电脑动作都写进本会话的工作台：结果、失败类型、下一步建议与证据。截图还在磁盘上就一起显示；缺图会标出来，其余步骤照常打开。",
+    replayNoSession: "先打开一个任务——记录属于会话。",
+    replayEmpty: "这个会话还没有电脑使用记录。",
+    replayRefresh: "刷新",
+    replaySelect: "记录",
+    replaySteps: (count: number) => `${count} 步`,
+    replayFailures: (count: number) => `${count} 步失败`,
+    replayReadFailed: "读不出审计文件。",
+    replayTraceGone: "这条记录已经不在审计文件里了。",
+    replayShotMissing: "截图已不在磁盘上",
+    replayLabels: {
+      action: "动作",
+      result: "结果",
+      failure: "失败类型",
+      next: "下一步",
+      evidence: "证据",
+      duration: "耗时",
+      intent: "意图",
+      error: "错误",
+      time: "时间",
+    },
+    handoffKicker: "轮到你在沙箱里操作",
+    handoffWaiting: "在沙箱里等你完成",
+    handoffDone: "我已完成这一步",
+    handoffCancelled: "取消这一步",
+    handoffHandedBack: "已交还",
+    handoffStopped: "已取消",
+    handoffNote:
+      "在沙箱窗口里做完，再交还给智能体。它会等你完成，然后重新截图。不要把密码输入聊天框。",
+
   },
 
   drawer: {

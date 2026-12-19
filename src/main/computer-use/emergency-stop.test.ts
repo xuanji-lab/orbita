@@ -6,6 +6,9 @@ import {
   EMERGENCY_STOP_ACCELERATORS,
   type EmergencyStopDeps,
 } from "./emergency-stop.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { emergencyStopErrorText } from "../../shared/computer-use-failure-texts.ts";
 
 /** `results` 按调用次序给出每条候选的结果：true / false / "throw"（缺的按 false） */
 function harness(results: Array<boolean | "throw">) {
@@ -91,18 +94,59 @@ describe("急停热键", () => {
     assert.equal(stop.status().accelerator, EMERGENCY_STOP_ACCELERATORS[2]);
   });
 
-  test("全失败：registered=false，文案列出试过的组合并给出下一步", () => {
+  test("全失败：registered=false，只回原因码 + 尝试列表；文案按语言列出组合并给出下一步", () => {
     const h = harness([false, false, false]);
     const stop = createEmergencyStop(h.deps);
     const status = stop.status();
     assert.equal(status.registered, false);
+    assert.deepEqual(status.error, {
+      code: "hotkey-taken",
+      attempts: [...EMERGENCY_STOP_ACCELERATORS],
+    });
+    const zh = emergencyStopErrorText(status.error!, computerUseUiTexts("zh"));
     for (const accelerator of EMERGENCY_STOP_ACCELERATORS) {
-      assert.ok((status.error ?? "").includes(accelerator), accelerator);
+      assert.ok(zh.includes(accelerator), accelerator);
     }
-    assert.match(status.error ?? "", /重启/);
-    assert.equal(status.accelerator, EMERGENCY_STOP_ACCELERATORS[0], "全失败时回主选（「本该是它」）");
+    assert.match(zh, /重启/);
+    assert.equal(status.accelerator, EMERGENCY_STOP_ACCELERATOR, "全失败时回主选（「本该是它」）");
     stop.dispose();
     assert.deepEqual(h.unregistered, []);
+  });
+
+  test("全失败的状态不随语言变；按当前语言现算文案 zh→en→zh 立即跟随", () => {
+    resetComputerUseUiLanguageForTests();
+    try {
+      const h = harness([false, false, false]);
+      const stop = createEmergencyStop(h.deps);
+      setComputerUseUiLanguage("zh");
+      const zhState = stop.status().error;
+      assert.equal(zhState?.code, "hotkey-taken");
+      assert.match(emergencyStopErrorText(zhState!, computerUseUiTexts("zh")), /急停快捷键/);
+      setComputerUseUiLanguage("en");
+      assert.deepEqual(stop.status().error, zhState, "主进程状态不含句子，切语言不重取");
+      const en = emergencyStopErrorText(stop.status().error!, computerUseUiTexts("en"));
+      assert.match(en, /emergency-stop hotkey/i);
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/, "英文界面不能残留启动期捕获的中文句子");
+      setComputerUseUiLanguage("zh");
+      assert.match(emergencyStopErrorText(stop.status().error!, computerUseUiTexts("zh")), /急停快捷键/);
+    } finally {
+      resetComputerUseUiLanguageForTests();
+    }
+  });
+
+  test("全失败且系统抛错：OS 原文在 detail 里，renderer 组句时作为次要信息显示", () => {
+    const h = harness(["throw", "throw", "throw"]);
+    const stop = createEmergencyStop(h.deps);
+    assert.equal(stop.status().registered, false);
+    assert.deepEqual(stop.status().error, {
+      code: "register-threw",
+      detail: "Invalid accelerator",
+      attempts: [...EMERGENCY_STOP_ACCELERATORS],
+    });
+    const text = emergencyStopErrorText(stop.status().error!, computerUseUiTexts("en"));
+    assert.match(text, /Emergency-stop hotkey registration failed/);
+    assert.ok(text.includes("Invalid accelerator"), "detail 要作为次要信息带出来，而不是只说去看日志");
+    assert.doesNotMatch(text, /[\u4e00-\u9fff]/);
   });
 
   test("dispose 只注销注册成功的那次；失败时什么都不做", () => {

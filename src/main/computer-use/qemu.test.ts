@@ -18,8 +18,9 @@ import {
   type SandboxState,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
-import { sandboxNotRunningText } from "./provider.ts";
-import { QEMU_CAPABILITIES, QEMU_REFUSALS, QemuSandboxProvider } from "./qemu.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { QEMU_CAPABILITIES, QemuSandboxProvider } from "./qemu.ts";
 import { qemuAccelSpec, qemuNetdevSpec, qemuVmArgs } from "./qemu-vm.ts";
 import type { QemuVmHandle, QemuVmOptions, QemuVmPorts } from "./qemu-vm.ts";
 
@@ -198,10 +199,10 @@ describe("QemuSandboxProvider：L3 的命令映射与能力降级", () => {
     const provider = fakeProvider();
     const shot = await provider.screenshot();
     assert.equal(shot.ok, false);
-    assert.equal(shot.ok === false ? shot.error : "", sandboxNotRunningText());
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
     const click = await provider.guestCommand(computerUseGuestCommands.click, { x: 1, y: 2 });
     assert.equal(click.ok, false);
-    assert.equal(click.ok === false ? click.error : "", sandboxNotRunningText());
+    assert.deepEqual(click.ok === false ? click.reason : null, { code: "sandbox-not-running" });
     assert.deepEqual(provider.status(), { state: "off" });
   });
 
@@ -217,11 +218,13 @@ describe("QemuSandboxProvider：L3 的命令映射与能力降级", () => {
     assert.equal(stopped.length, 1);
   });
 
-  it("启动失败：状态是 error、错误是人话、VM 被收掉", async () => {
+  it("启动失败：状态是 error、结构化失败带 detail、VM 被收掉", async () => {
     const provider = fakeProvider({ failBoot: true });
     const started = await provider.start();
     assert.equal(started.ok, false);
-    assert.match(started.ok === false ? started.error : "", /假的启动失败/);
+    assert.equal(started.ok === false ? started.code : "", "qemu-start-failed");
+    assert.match(started.ok === false ? (started.detail ?? "") : "", /假的启动失败/);
+    assert.equal(started.ok === false && "error" in started, false);
     assert.equal(provider.status().state, "error");
   });
 
@@ -274,10 +277,20 @@ describe("QemuSandboxProvider：L3 的命令映射与能力降级", () => {
     await provider.start();
     const click = await provider.guestCommand(computerUseGuestCommands.click, { y: 3 });
     assert.equal(click.ok, false);
-    assert.match(click.ok === false ? click.error : "", /x \/ y/);
+    assert.deepEqual(click.ok === false ? click.reason : null, {
+      code: "qemu-bad-arguments",
+      params: { command: "click" },
+    });
+    assert.match(
+      computerUseFailureText(click.ok === false ? click.reason : { code: "unknown" }, computerUseUiTexts("zh")),
+      /x \/ y/,
+    );
     const typed = await provider.guestCommand(computerUseGuestCommands.type, { text: "" });
     assert.equal(typed.ok, false);
-    assert.match(typed.ok === false ? typed.error : "", /空的|空/);
+    assert.match(
+      computerUseFailureText(typed.ok === false ? typed.reason : { code: "unknown" }, computerUseUiTexts("zh")),
+      /空的|空/,
+    );
     await provider.stop();
   });
 
@@ -287,26 +300,40 @@ describe("QemuSandboxProvider：L3 的命令映射与能力降级", () => {
 
     const uiaList = await provider.uiaList();
     assert.equal(uiaList.ok, false);
-    assert.equal(uiaList.ok === false ? uiaList.error : "", QEMU_REFUSALS.uia);
+    const uiaReason = uiaList.ok === false ? uiaList.reason : { code: "unknown" as const };
+    assert.deepEqual(uiaReason, { code: "qemu-unsupported", params: { capability: "uia" } });
     // 模型看不见界面：这句话必须告诉它换 screenshot + 坐标
-    assert.match(QEMU_REFUSALS.uia, /computer_screenshot/);
-    assert.match(QEMU_REFUSALS.uia, /computer_click/);
+    const uiaZh = computerUseFailureText(uiaReason, computerUseUiTexts("zh"));
+    assert.match(uiaZh, /computer_screenshot/);
+    assert.match(uiaZh, /computer_click/);
+    const uiaEn = computerUseFailureText(uiaReason, computerUseUiTexts("en"));
+    assert.match(uiaEn, /computer_screenshot/);
+    assert.doesNotMatch(uiaEn, /[一-鿿]/);
 
     const uiaAct = await provider.uiaAct({ perform: "invoke" });
     assert.equal(uiaAct.ok, false);
 
     const windowShot = await provider.windowShot();
     assert.equal(windowShot.ok, false);
-    assert.match(windowShot.ok === false ? windowShot.error : "", /整桌面截图/);
+    assert.match(
+      computerUseFailureText(windowShot.ok === false ? windowShot.reason : { code: "unknown" }, computerUseUiTexts("zh")),
+      /整桌面截图/,
+    );
 
     const cdp = await provider.guestShot(computerUseGuestCommands.cdpShot);
     assert.equal(cdp.ok, false);
-    assert.equal(cdp.ok === false ? cdp.error : "", QEMU_REFUSALS.cdp);
+    assert.deepEqual(cdp.ok === false ? cdp.reason : null, {
+      code: "qemu-unsupported",
+      params: { capability: "cdp" },
+    });
 
     // 不认识的命令要点名它认识哪些（而不是一个空 ok）
     const unknown = await provider.guestCommand(computerUseGuestCommands.uiaAct, {});
     assert.equal(unknown.ok, false);
-    assert.match(unknown.ok === false ? unknown.error : "", /click \/ type \/ key \/ scroll/);
+    assert.match(
+      computerUseFailureText(unknown.ok === false ? unknown.reason : { code: "unknown" }, computerUseUiTexts("zh")),
+      /click \/ type \/ key \/ scroll/,
+    );
 
     // 声明与实现同源：这三项在 capabilities 里就是 false
     assert.equal(QEMU_CAPABILITIES.uia, false);

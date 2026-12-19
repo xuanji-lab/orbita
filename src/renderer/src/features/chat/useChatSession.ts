@@ -437,6 +437,12 @@ export interface ChatSession {
   computerUseConsentAsk: Extract<AgentEvent, { type: "computerUseConsentAsk" }> | null;
   /** 回答挂起的确认行（允许 / 拒绝）；陈旧请求号由主进程丢弃 */
   answerComputerUseConsent: (requestId: string, decision: "allowed" | "denied") => void;
+  /** 输入框上方交接 banner：挂起的那张卡（null = 没有） */
+  computerUseHandoff: Extract<AgentEvent, { type: "computerUseHandoffAsk" }> | null;
+  /** 最近一张交接卡的结局（banner 短暂显示；null = 没有） */
+  computerUseHandoffResult: Extract<AgentEvent, { type: "computerUseHandoffState" }> | null;
+  /** 回答交接卡；陈旧 handoffId 由主进程丢弃 */
+  answerComputerUseHandoff: (handoffId: string, answer: "done" | "cancelled") => void;
   /** 撤销本会话的授权（写回 unset，下一次电脑操作重新问） */
   revokeComputerUseConsent: () => void;
   /** 会话级召回开关：null = 没有会话（新任务）；undefined = 没开实验功能 */
@@ -570,6 +576,8 @@ export interface SessionEngine {
   readonly answerIntentConfirm: (requestId: string, decision: IntentConfirmDecision) => void;
   /** 电脑使用授权确认行的回答（requestId 对号；陈旧号由主进程丢弃） */
   readonly answerComputerUseConsent: (requestId: string, decision: "allowed" | "denied") => void;
+  /** 沙箱交接卡的回答（输入框上方 banner；handoffId 对号） */
+  readonly answerComputerUseHandoff: (handoffId: string, answer: "done" | "cancelled") => void;
   /** 乐观回显：发出即画用户气泡（真回显事件一到即清）。ephemeral */
   readonly setPendingEcho: (id: string, blocks: readonly string[]) => void;
   readonly renameSession: (id: string, title: string) => void;
@@ -1253,6 +1261,18 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     [applyStates],
   );
 
+  /**
+   * 沙箱交接 banner 的回答：直接送主进程，**不在这里摘卡**——主进程会把
+   * computerUseHandoffState 广播回来，banner 按同一个 handoffId 清掉并显示结局
+   * （与授权确认行同一条纪律：renderer 不自己决定结果）。
+   */
+  const answerComputerUseHandoff = useCallback(
+    (handoffId: string, answer: "done" | "cancelled") => {
+      void api.computerUse.answerHandoff(handoffId, answer);
+    },
+    [],
+  );
+
   const removeSession = useCallback(
     (id: string) => {
       void api.session.remove(id).then(() => {
@@ -1368,6 +1388,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
     states,
     answerIntentConfirm,
     answerComputerUseConsent,
+    answerComputerUseHandoff,
     setPendingEcho: setPendingEchoCb,
     statesRef,
     livePhasesReady: livePhases.current.promise,
@@ -3439,6 +3460,9 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       opened?.computerUseConsentSource ?? null,
     ),
     computerUseConsentAsk: entry.computerUseConsentAsk,
+    computerUseHandoff: entry.computerUseHandoff,
+    computerUseHandoffResult: entry.computerUseHandoffResult,
+    answerComputerUseHandoff: engine.answerComputerUseHandoff,
     answerComputerUseConsent: engine.answerComputerUseConsent,
     revokeComputerUseConsent,
     intentEnabled: opened === null ? null : opened.intentEnabled,

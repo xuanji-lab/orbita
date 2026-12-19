@@ -24,7 +24,8 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { computerUseUiTexts, type ComputerUseUiTexts } from "../shared/computer-use-texts.ts";
 import { RequestBroker } from "./request-broker.ts";
-import { networkFailureError, sandboxNetworkNote, type SandboxNetworkFacts } from "./computer-network.ts";
+import { sandboxNetworkNote, type SandboxNetworkFacts } from "./computer-network.ts";
+import { computerUseFailureMessage, computerUseReceiptText } from "./computer-use-receipt.ts";
 import {
   COMPUTER_USE_BROWSER_IDLE_MS,
   COMPUTER_USE_BROWSER_MAX,
@@ -190,12 +191,8 @@ export function createSandboxBrowserTools(
             ),
           ]);
     if (!result.ok) {
-      const hint =
-        result.failureKind === undefined
-          ? ""
-          : `\n[failureKind=${result.failureKind} nextRung=${result.nextRung ?? "observe"}]`;
       throw new SandboxToolError(
-        networkFailureError(result.error, network, uiLanguage) + hint,
+        computerUseFailureMessage(result, uiLanguage, { toolName: request.action, network }),
         result.errorCode,
         result.recoverable,
         result.dialog,
@@ -205,7 +202,7 @@ export function createSandboxBrowserTools(
   };
 
   const textOnly = (result: SandboxSuccess) => ({
-    content: [{ type: "text" as const, text: result.text }],
+    content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
     details: undefined,
   });
 
@@ -215,7 +212,7 @@ export function createSandboxBrowserTools(
    * 做事，多记一行只会把真动作淡出日志。字段与像素车道共用 shared 的 computerUseAudit。
    */
   const writeOnly = (result: SandboxSuccess, action: ComputerUseToolRequest["action"], args: Record<string, unknown>) => ({
-    content: [{ type: "text" as const, text: result.text }],
+    content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
     details: { computerUse: computerUseAudit(action, args) },
   });
 
@@ -573,14 +570,38 @@ export function createSandboxBrowserTools(
       "visible in the image. Two gaps stay open: a field that was turned from type=password into " +
       "text and carries no autocomplete / data attribute is not recognised, and the overlay only hides pixels — " +
       "sandbox_extract still reads the value from the DOM.",
-    parameters: { type: "object", properties: {}, required: [] } as never,
-    async execute(_toolCallId, _params, signal) {
-      const result = await call({ action: "sandbox-screenshot" }, signal);
+    parameters: {
+      type: "object",
+      properties: {
+        maxWidth: {
+          type: "number",
+          description: "Long-edge pixel budget of the returned image (default 1280, clamped 320–4096).",
+        },
+        fullPage: {
+          type: "boolean",
+          description:
+            "Capture the whole scrollable page instead of the viewport. The image can be tall; the text reports " +
+            "the returned size. Clicks still use page coordinates from sandbox_observe, not image pixels.",
+        },
+      },
+      required: [],
+    } as never,
+    async execute(_toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const maxWidth = numberOf(args["maxWidth"]);
+      const result = await call(
+        {
+          action: "sandbox-screenshot",
+          ...(maxWidth === undefined ? {} : { maxWidth: Math.round(maxWidth) }),
+          ...(args["fullPage"] === true ? { fullPage: true } : {}),
+        },
+        signal,
+      );
       const shot = result.shot;
       if (shot === undefined) throw new Error(ui.rcptBrowserShotMissingImage);
       return {
         content: [
-          { type: "text" as const, text: result.text },
+          { type: "text" as const, text: computerUseReceiptText(result, uiLanguage) },
           { type: "image" as const, data: shot.data, mimeType: "image/jpeg" as const },
         ],
         details: undefined,

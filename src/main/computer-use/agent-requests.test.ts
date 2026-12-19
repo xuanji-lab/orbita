@@ -28,7 +28,16 @@ import type { GuestCommandReply } from "./sandbox.ts";
 import type { SandboxCapabilities } from "./provider.ts";
 import { QEMU_CAPABILITIES } from "./qemu.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
-import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { cuLanguage, setComputerUseUiLanguage } from "./ui-language.ts";
+import type { ComputerUseToolOutcome } from "../../shared/computer-use.ts";
+import { computerUseFailureMessage, computerUseReceiptText } from "../../agent/computer-use-receipt.ts";
+
+/** 回执正文由 agent 层渲染（H5 阶段 2）：测试断言读渲染后的文本。 */
+const outText = (value: ComputerUseToolOutcome): string =>
+  value.ok
+    ? computerUseReceiptText(value, cuLanguage())
+    : computerUseFailureMessage(value, cuLanguage(), { toolName: "computer-click" });
+
 
 /** 这些用例写的是英文回执（改动前的样子）：先把界面语言固定成 en；中文那一套另有专门的用例 */
 beforeEach(() => setComputerUseUiLanguage("en"));
@@ -58,6 +67,7 @@ interface UiaActFields {
 
 interface Calls {
   screenshot: number[];
+  screenshotOptions: Array<{ maxWidth?: number; region?: { x: number; y: number; width: number; height: number } }>;
   commands: Array<{ command: ComputerUseGuestCommand; fields: Record<string, unknown> }>;
   windowShots: WindowShotFields[];
   /** 每次 listWindows 收到的超时（未传 = undefined） */
@@ -77,11 +87,21 @@ function fakeGuest(options: {
   commandResult?: GuestCommandReply;
   throwOn?: "screenshot" | "command";
 }): { guest: ComputerUseGuest; calls: Calls } {
-  const calls: Calls = { screenshot: [], commands: [], windowShots: [], listWindows: [], uiaLists: [], uiaActs: [] };
+  const calls: Calls = {
+    screenshot: [],
+    screenshotOptions: [],
+    commands: [],
+    windowShots: [],
+    listWindows: [],
+    uiaLists: [],
+    uiaActs: [],
+  };
   const guest: ComputerUseGuest = {
-    async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+    async screenshot(shotOptions?: number | { maxWidth?: number; region?: { x: number; y: number; width: number; height: number } }): Promise<ComputerUseScreenshotResult> {
       if (options.throwOn === "screenshot") throw new Error("文件协议炸了");
-      calls.screenshot.push(maxWidth ?? 0);
+      const normalized = typeof shotOptions === "number" ? { maxWidth: shotOptions } : (shotOptions ?? {});
+      calls.screenshot.push(normalized.maxWidth ?? 0);
+      calls.screenshotOptions.push(normalized);
       return (
         options.shot ?? {
           ok: true,
@@ -247,8 +267,8 @@ describe("applyComputerUseRequest", () => {
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.deepEqual(calls.screenshot, [1280]);
-    assert.match(outcome.text, /image is 1280×720/);
-    assert.match(outcome.text, /physical screen is 2560×1440/);
+    assert.match(outText(outcome), /image is 1280×720/);
+    assert.match(outText(outcome), /physical screen is 2560×1440/);
     assert.deepEqual(outcome.shot, {
       width: 1280,
       height: 720,
@@ -258,10 +278,56 @@ describe("applyComputerUseRequest", () => {
     });
   });
 
+  test("screenshot + region：物理像素原样下发，几何带原点（工具层点击时补回去）", async () => {
+    const { guest, calls } = fakeGuest({
+      shot: {
+        ok: true,
+        jpegBase64: "anBlZw==",
+        width: 320,
+        height: 200,
+        nativeWidth: 640,
+        nativeHeight: 400,
+        originX: 100,
+        originY: 50,
+        takenAt: 1,
+      },
+    });
+    const outcome = await run(guest, {
+      action: "screenshot",
+      maxWidth: 320,
+      region: { x: 100, y: 50, width: 640, height: 400 },
+    });
+    assert.equal(outcome.ok, true);
+    if (!outcome.ok) return;
+    assert.deepEqual(calls.screenshotOptions[0], {
+      maxWidth: 320,
+      region: { x: 100, y: 50, width: 640, height: 400 },
+    });
+    assert.deepEqual(outcome.shot, {
+      width: 320,
+      height: 200,
+      nativeWidth: 640,
+      nativeHeight: 400,
+      originX: 100,
+      originY: 50,
+      data: "anBlZw==",
+    });
+  });
+
+  test("screenshot + 坏 region：当场拒绝，不发命令", async () => {
+    const { guest, calls } = fakeGuest({});
+    const outcome = await run(guest, {
+      action: "screenshot",
+      region: { x: -1, y: 0, width: 10, height: 10 },
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(calls.screenshot.length, 0);
+  });
+
   test("screenshot：沙箱没在跑的错误原话带出（工具层负责翻给模型）", async () => {
-    const { guest } = fakeGuest({ shot: { ok: false, error: "沙箱没有在运行（当前状态：off）" } });
+    const { guest } = fakeGuest({ shot: { ok: false, code: "sandbox-not-running" } });
     const outcome = await run(guest, { action: "screenshot" });
-    assert.deepEqual(outcome, { ok: false, error: "沙箱没有在运行（当前状态：off）" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "sandbox-not-running" } });
   });
 
   test("click：button 缺省 left、double 缺省 false，坐标原样下发（换算在工具层）", async () => {
@@ -271,7 +337,7 @@ describe("applyComputerUseRequest", () => {
     assert.deepEqual(calls.commands, [
       { command: "click", fields: { session: "s1", x: 200, y: 400, button: "left", double: false } },
     ]);
-    if (outcome.ok) assert.match(outcome.text, /left click at \(200, 400\)/);
+    if (outcome.ok) assert.match(outText(outcome), /left click at \(200, 400\)/);
 
     const right = fakeGuest({});
     await run(right.guest, { action: "click", x: 1, y: 2, button: "right", double: true });
@@ -301,30 +367,30 @@ describe("applyComputerUseRequest", () => {
     const outcome = await run(bypassed.guest, { action: "click", x: 200, y: 400 });
     assert.equal(outcome.ok, true);
     if (outcome.ok) {
-      assert.match(outcome.text, /"admission":"bypassed","targetExe":"notepad.exe"/);
-      assert.match(outcome.text, /only observes and logs it/);
+      assert.match(outText(outcome), /"admission":"bypassed","targetExe":"notepad.exe"/);
+      assert.match(outText(outcome), /only observes and logs it/);
       // 原有那句不能丢：模型仍要知道「去看一张图」
-      assert.ok(outcome.text.includes(EN_TEXTS.deliveryUnverifiable));
+      assert.ok(outText(outcome).includes(EN_TEXTS.deliveryUnverifiable));
     }
 
     const owned = fakeGuest({
       commandResult: { ok: true, resp: {}, admission: { admission: "owned", targetExe: "msedge.exe" } },
     });
     const own = await run(owned.guest, { action: "scroll", x: 1, y: 2, deltaY: 1 });
-    if (own.ok) assert.match(own.text, /"admission":"owned","targetExe":"msedge.exe"/);
+    if (own.ok) assert.match(outText(own), /"admission":"owned","targetExe":"msedge.exe"/);
 
     // 老桥（回执没有 admission）：正文与以前完全一样，不多一个字
     const plain = fakeGuest({});
     const before = await run(plain.guest, { action: "click", x: 200, y: 400 });
     if (before.ok) {
-      assert.equal(before.text.includes("Admission (guest-side)"), false);
+      assert.equal(outText(before).includes("Admission (guest-side)"), false);
     }
   });
 
   test("guest 命令失败：错误原话带出，不吞成成功", async () => {
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: "不认识的按键名：hyper" } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" }} });
     const outcome = await run(guest, { action: "key", key: "hyper+x" });
-    assert.deepEqual(outcome, { ok: false, error: "不认识的按键名：hyper" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" } });
   });
 
   test("交付五档：老桥 dispatched→unverifiable，applied 无证据被降级，failed→refused", async () => {
@@ -334,9 +400,9 @@ describe("applyComputerUseRequest", () => {
     assert.equal(dispatchedOutcome.ok && dispatchedOutcome.delivery, "unverifiable");
     if (dispatchedOutcome.ok) {
       // 关系断言：回执正文里那句话 === 单一来源里的那一句
-      assert.ok(dispatchedOutcome.text.includes(EN_TEXTS.deliveryUnverifiable));
-      assert.match(dispatchedOutcome.text, /take a screenshot/);
-      assert.match(dispatchedOutcome.text, /Do not immediately repeat the same action/);
+      assert.ok(outText(dispatchedOutcome).includes(EN_TEXTS.deliveryUnverifiable));
+      assert.match(outText(dispatchedOutcome), /take a screenshot/);
+      assert.match(outText(dispatchedOutcome), /Do not immediately repeat the same action/);
     }
 
     // 新值 unverifiable：与老值落同一档，回执逐字一致
@@ -344,7 +410,7 @@ describe("applyComputerUseRequest", () => {
     const currentOutcome = await run(current.guest, { action: "click", x: 10, y: 20 });
     assert.equal(currentOutcome.ok && currentOutcome.delivery, "unverifiable");
     if (dispatchedOutcome.ok && currentOutcome.ok) {
-      assert.equal(currentOutcome.text, dispatchedOutcome.text);
+      assert.equal(outText(currentOutcome), outText(dispatchedOutcome));
     }
 
     // 老桥 applied：parse 归一成 confirmed，但回执里**没有读回证据** → 工具层必须降级为
@@ -353,8 +419,8 @@ describe("applyComputerUseRequest", () => {
     const appliedOutcome = await run(applied.guest, { action: "type", text: "x" });
     assert.equal(appliedOutcome.ok && appliedOutcome.delivery, "unverifiable");
     if (appliedOutcome.ok) {
-      assert.ok(appliedOutcome.text.includes(EN_TEXTS.deliveryUnverifiable));
-      assert.doesNotMatch(appliedOutcome.text, /动作已经生效/);
+      assert.ok(outText(appliedOutcome).includes(EN_TEXTS.deliveryUnverifiable));
+      assert.doesNotMatch(outText(appliedOutcome), /动作已经生效/);
     }
 
     // 老桥 / 桥没说 / 不认识的档位：一律按「已发出、未验证」——像素命令拿到 ok 回执
@@ -369,23 +435,23 @@ describe("applyComputerUseRequest", () => {
     // 老桥发的 "failed" 在 bridge-client 就归一成 refused 了（sandbox.test.ts 验那一跳），
     // GuestCommandReply.delivery 上永远不会出现老值。
     const refusedFirst = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     const refusedOutcome = await run(refusedFirst.guest, { action: "click", x: 1, y: 2 });
     assert.deepEqual(refusedOutcome, {
       ok: false,
-      error: "button 只能是 left / right / middle，收到：wheel",
+      reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" },
       delivery: "refused",
     });
 
     // 同一档再跑一次：回执逐字一致（这一层没有随调用累积的隐藏状态）
     const refused = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     assert.deepEqual(await run(refused.guest, { action: "click", x: 1, y: 2 }), refusedOutcome);
 
     // 超时 / 沙箱没在跑：没有那一档——「不知道成没成」不能写成 refused（会鼓励重放）
-    const unknown = fakeGuest({ commandResult: { ok: false, error: "沙箱里的桌面没有响应（click 超时 45s）" } });
+    const unknown = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "沙箱里的桌面没有响应（click 超时 45s）" }} });
     const unknownOutcome = await run(unknown.guest, { action: "click", x: 3, y: 4 });
     assert.equal(unknownOutcome.ok, false);
     assert.equal("delivery" in unknownOutcome, false);
@@ -393,11 +459,14 @@ describe("applyComputerUseRequest", () => {
 
   test("控制器抛异常：收成 ok:false（挂着不回会让那次工具调用永远等下去）", async () => {
     const { guest } = fakeGuest({ throwOn: "screenshot" });
-    assert.deepEqual(await run(guest, { action: "screenshot" }), { ok: false, error: "文件协议炸了" });
+    assert.deepEqual(await run(guest, { action: "screenshot" }), {
+      ok: false,
+      reason: { code: "internal-error", detail: "文件协议炸了" },
+    });
     const throwing = fakeGuest({ throwOn: "command" });
     assert.deepEqual(await run(throwing.guest, { action: "type", text: "x" }), {
       ok: false,
-      error: "文件协议炸了",
+      reason: { code: "internal-error", detail: "文件协议炸了" },
     });
   });
 });
@@ -417,13 +486,13 @@ describe("applyComputerUseRequest：用户优先的让路回执（桥 0.11.0）"
       const outcome = await run(guest, request);
       assert.equal(outcome.ok, true, `${request.action} 应成功`);
       if (!outcome.ok) continue;
-      assert.match(outcome.text, /held back for 850ms/, `${request.action} 应点名等了多久`);
+      assert.match(outText(outcome), /held back for 850ms/, `${request.action} 应点名等了多久`);
       // 模型必须知道「为了让路」而不是「桥卡了」：点出人、点出用户优先
-      assert.match(outcome.text, /a person was typing or clicking in the sandbox/);
-      assert.match(outcome.text, /takes priority over the agent's/);
+      assert.match(outText(outcome), /a person was typing or clicking in the sandbox/);
+      assert.match(outText(outcome), /takes priority over the agent's/);
       // 以及接着该怎么做：换不占桌面的车道
-      assert.match(outcome.text, /sandbox_\* browser commands/);
-      assert.match(outcome.text, /computer_uia/);
+      assert.match(outText(outcome), /sandbox_\* browser commands/);
+      assert.match(outText(outcome), /computer_uia/);
     }
   });
 
@@ -432,8 +501,8 @@ describe("applyComputerUseRequest：用户优先的让路回执（桥 0.11.0）"
     const outcome = await run(guest, { action: "click", x: 1, y: 2 });
     assert.equal(outcome.ok, true);
     if (outcome.ok) {
-      assert.doesNotMatch(outcome.text, /held back/);
-      assert.doesNotMatch(outcome.text, /priority/);
+      assert.doesNotMatch(outText(outcome), /held back/);
+      assert.doesNotMatch(outText(outcome), /priority/);
     }
   });
 
@@ -441,24 +510,24 @@ describe("applyComputerUseRequest：用户优先的让路回执（桥 0.11.0）"
     const { guest } = fakeGuest({ commandResult: { ok: true, resp: {}, yielded: true } });
     const outcome = await run(guest, { action: "type", text: "x" });
     assert.equal(outcome.ok, true);
-    if (outcome.ok) assert.match(outcome.text, /held back for 0ms/);
+    if (outcome.ok) assert.match(outText(outcome), /held back for 0ms/);
   });
 
   test("让路等到上限（放弃）→ 桥的人话原样带出，不当成成功", async () => {
     const giveUp = "用户正在使用沙箱桌面，click 已暂缓 4000ms 仍未等到停手，已放弃（一个输入事件都没送）。";
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: giveUp } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: giveUp }} });
     const outcome = await run(guest, { action: "click", x: 1, y: 2 });
-    assert.deepEqual(outcome, { ok: false, error: giveUp });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: giveUp } });
   });
 
   test("窗口截图 / UIA 不带让路说明（它们不占桌面，不会被推迟）", async () => {
     const { guest } = fakeGuest({});
     const shot = await run(guest, { action: "screenshot", window: 4321 });
     assert.equal(shot.ok, true);
-    if (shot.ok) assert.doesNotMatch(shot.text, /held back/);
+    if (shot.ok) assert.doesNotMatch(outText(shot), /held back/);
     const uia = await run(guest, { action: "uia-act", window: 4321, ref: "g4:r2", perform: "invoke" });
     assert.equal(uia.ok, true);
-    if (uia.ok) assert.doesNotMatch(uia.text, /held back/);
+    if (uia.ok) assert.doesNotMatch(outText(uia), /held back/);
   });
 });
 
@@ -478,9 +547,9 @@ describe("applyComputerUseRequest：按窗口截图（win-shot / win-list，桥 
       nativeHeight: 600,
       data: "d2luZG93",
     });
-    assert.match(outcome.text, /window "Edge - 新建标签页" \(hwnd 4321\)/);
-    assert.match(outcome.text, /covering it do not matter/);
-    assert.match(outcome.text, /do not pass them to computer_click/);
+    assert.match(outText(outcome), /window "Edge - 新建标签页" \(hwnd 4321\)/);
+    assert.match(outText(outcome), /covering it do not matter/);
+    assert.match(outText(outcome), /do not pass them to computer_click/);
     assert.equal(calls.listWindows.length, 0, "成功时不该去列窗口");
   });
 
@@ -502,39 +571,39 @@ describe("applyComputerUseRequest：按窗口截图（win-shot / win-list，桥 
     const outcome = await run(guest, { action: "screenshot", window: "记事" });
     assert.equal(outcome.ok, true);
     assert.deepEqual(calls.windowShots, [{ title: "记事" }]);
-    if (outcome.ok) assert.match(outcome.text, /had been minimized and has been restored/);
+    if (outcome.ok) assert.match(outText(outcome), /had been minimized and has been restored/);
   });
 
   test("拍不到：桥的人话原样带出（hwnd 路径不列候选——那就是那个窗口本身拍不到）", async () => {
     const { guest, calls } = fakeGuest({
-      windowShot: { ok: false, error: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: 9 });
-    assert.deepEqual(outcome, { ok: false, error: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "这个窗口拍不到（…）——改用整桌面截图或 computer_screenshot" } });
     assert.deepEqual(calls.listWindows, []);
   });
 
   test("按标题拍不到：保留原话并追加候选窗口（模型下一步要传 hwnd 或换标题）", async () => {
     const { guest, calls } = fakeGuest({
-      windowShot: { ok: false, error: "没找到标题包含「不存在的」的窗口" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "没找到标题包含「不存在的」的窗口" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: "不存在的" });
     assert.equal(outcome.ok, false);
     if (outcome.ok) return;
-    assert.match(outcome.error, /^没找到标题包含「不存在的」的窗口/, "原话必须在前，不得改写");
-    assert.match(outcome.error, /Windows you can capture right now/);
-    assert.match(outcome.error, /hwnd 4321 "Edge - 新建标签页" \(msedge\)/);
+    assert.match(outcome.reason?.detail ?? "", /^没找到标题包含「不存在的」的窗口/, "原话必须在前，不得改写");
+    assert.match(outText(outcome), /Windows you can capture right now/);
+    assert.match(outText(outcome), /hwnd 4321 "Edge - 新建标签页" \(msedge\)/);
     // 列候选有独立预算：不能吃默认 45s（那条路刚白等过一次）
     assert.deepEqual(calls.listWindows, [5_000]);
   });
 
   test("列候选自己失败：不影响原错误（不能让「列失败」顶掉真正的失败原因）", async () => {
     const { guest } = fakeGuest({
-      windowShot: { ok: false, error: "没找到那个窗口" },
-      windowList: { ok: false, error: "桥死了" },
+      windowShot: { ok: false, reason: { code: "guest-error", detail: "没找到那个窗口" }},
+      windowList: { ok: false, reason: { code: "guest-error", detail: "桥死了" }},
     });
     const outcome = await run(guest, { action: "screenshot", window: "x" });
-    assert.deepEqual(outcome, { ok: false, error: "没找到那个窗口" });
+    assert.deepEqual(outcome, { ok: false, reason: { code: "guest-error", detail: "没找到那个窗口" } });
   });
 
   test("不带 window 的 screenshot 仍然走整桌面那条路（没被新分支吃掉）", async () => {
@@ -554,17 +623,17 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     if (!outcome.ok) return;
     assert.deepEqual(calls.uiaLists, [{ hwnd: 4321, maxItems: 60 }]);
     assert.deepEqual(calls.uiaActs, []);
-    assert.match(outcome.text, /window "Untitled - Notepad" \(hwnd 4321, generation 4\): 2 listed/);
+    assert.match(outText(outcome), /window "Untitled - Notepad" \(hwnd 4321, generation 4\): 2 listed/);
     // 每一行都要让模型能直接拿去 act：ref（带代次的 token）、控件类型、名字、支持的模式
-    assert.match(outcome.text, /g4:r1 · document "Text editor" · supports value/);
-    assert.match(outcome.text, /g4:r2 · button "Close" · supports invoke/);
-    assert.match(outcome.text, /at 730,0 45×30 id=Close/);
-    assert.match(outcome.text, /does not need the foreground/);
-    assert.match(outcome.text, /There is no "focus" action/, "动作集变了，回执就得跟着说清");
-    assert.match(outcome.text, /click the target with computer_click/, "不提供 focus 就要给替代路径");
+    assert.match(outText(outcome), /g4:r1 · document "Text editor" · supports value/);
+    assert.match(outText(outcome), /g4:r2 · button "Close" · supports invoke/);
+    assert.match(outText(outcome), /at 730,0 45×30 id=Close/);
+    assert.match(outText(outcome), /does not need the foreground/);
+    assert.match(outText(outcome), /There is no "focus" action/, "动作集变了，回执就得跟着说清");
+    assert.match(outText(outcome), /click the target with computer_click/, "不提供 focus 就要给替代路径");
     // 感知层（桥 0.14.0）：尾巴必须教模型「下次带 since」与「ref 只属于它那一代」
-    assert.match(outcome.text, /pass since=4 to get only what changed/);
-    assert.match(outcome.text, /a ref from an older list is rejected/);
+    assert.match(outText(outcome), /pass since=4 to get only what changed/);
+    assert.match(outText(outcome), /a ref from an older list is rejected/);
   });
 
   test("uia-list 带 since：只列变化 + 消失的控件 + unchanged 计数，并说清「没变的没列」", async () => {
@@ -624,12 +693,12 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.deepEqual(calls.uiaLists, [{ hwnd: 4321, since: 4 }], "since 原样下发（不给就不写这个键）");
-    assert.match(outcome.text, /changes|2 changed, 1 gone, 7 unchanged since generation 4/);
-    assert.match(outcome.text, /changed \(enabled\) · g5:r2 · button "Close"/);
-    assert.match(outcome.text, /new · g5:r3 · button "Save"/);
-    assert.match(outcome.text, /gone · menu-item "Help" — no longer in this window/);
+    assert.match(outText(outcome), /changes|2 changed, 1 gone, 7 unchanged since generation 4/);
+    assert.match(outText(outcome), /changed \(enabled\) · g5:r2 · button "Close"/);
+    assert.match(outText(outcome), /new · g5:r3 · button "Save"/);
+    assert.match(outText(outcome), /gone · menu-item "Help" — no longer in this window/);
     // 关键的使用性说明：diff 里没有的控件怎么动
-    assert.match(outcome.text, /did not change is not listed here: act on it by name/);
+    assert.match(outText(outcome), /did not change is not listed here: act on it by name/);
   });
 
   test("uia-list：since 那一代已被淘汰 → 桥回全量 + note，正文把那句说明带出来", async () => {
@@ -653,10 +722,10 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     const outcome = await run(guest, { action: "uia-list", window: 5, since: 1 });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /generation 9/);
-    assert.match(outcome.text, /Note: 记不住那么早的清单了/);
-    assert.match(outcome.text, /这是全量/);
-    assert.match(outcome.text, /No actionable controls were found/);
+    assert.match(outText(outcome), /generation 9/);
+    assert.match(outText(outcome), /Note: 记不住那么早的清单了/);
+    assert.match(outText(outcome), /这是全量/);
+    assert.match(outText(outcome), /No actionable controls were found/);
   });
 
   test("uia-list：标题片段原样下发；截断时告诉模型调大 maxItems；空列表给一句人话", async () => {
@@ -679,15 +748,15 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     assert.deepEqual(truncated.calls.uiaLists, [{ title: "记事", maxItems: 1 }]);
     assert.equal(outcome.ok, true);
     if (outcome.ok) {
-      assert.match(outcome.text, /raise maxItems/);
-      assert.match(outcome.text, /No actionable controls were found/);
+      assert.match(outText(outcome), /raise maxItems/);
+      assert.match(outText(outcome), /No actionable controls were found/);
     }
   });
 
   test("uia-list 失败：桥的人话原样带出（不改写成「没有响应」之类）", async () => {
     const human = "没找到标题包含「不存在的」的窗口——先用 win-list 看现在有哪些窗口";
-    const { guest } = fakeGuest({ uiaList: { ok: false, error: human } });
-    assert.deepEqual(await run(guest, { action: "uia-list", window: "不存在的" }), { ok: false, error: human });
+    const { guest } = fakeGuest({ uiaList: { ok: false, reason: { code: "guest-error", detail: human }} });
+    assert.deepEqual(await run(guest, { action: "uia-list", window: "不存在的" }), { ok: false, reason: { code: "guest-error", detail: human } });
   });
 
   test("uia-act：perform / ref / name / value / timeoutMs 都原样到控制器；正文点明模式与不抢前台", async () => {
@@ -702,11 +771,11 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     assert.equal(outcome.ok, true);
     assert.deepEqual(calls.uiaActs, [{ hwnd: 4321, ref: "g4:r2", perform: "invoke", timeoutMs: 1500 }]);
     if (outcome.ok) {
-      assert.match(outcome.text, /Invoked "Close" \(button\) in window hwnd 4321/);
-      assert.match(outcome.text, /pattern invoke, 7ms/);
-      assert.match(outcome.text, /did not need the foreground/);
-      assert.match(outcome.text, /To move the keyboard focus, click the target with computer_click/);
-      assert.match(outcome.text, /computer_screenshot \(window 4321\)/);
+      assert.match(outText(outcome), /Invoked "Close" \(button\) in window hwnd 4321/);
+      assert.match(outText(outcome), /pattern invoke, 7ms/);
+      assert.match(outText(outcome), /did not need the foreground/);
+      assert.match(outText(outcome), /To move the keyboard focus, click the target with computer_click/);
+      assert.match(outText(outcome), /computer_screenshot \(window 4321\)/);
     }
 
     const typed = fakeGuest({});
@@ -725,11 +794,11 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
       value: "hello",
     });
     assert.equal(set.ok, true);
-    if (set.ok) assert.match(set.text, /^Set the text of "Close"/);
+    if (set.ok) assert.match(outText(set), /^Set the text of "Close"/);
 
     const selected = await run(fakeGuest({}).guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "selection" });
     assert.equal(selected.ok, true);
-    if (selected.ok) assert.match(selected.text, /^Selected "Close"/);
+    if (selected.ok) assert.match(outText(selected), /^Selected "Close"/);
   });
 
   test("uia-act 关不掉 AutoSetFocus：正文追加「可能抢焦点」的警告，不把成功说成失败", async () => {
@@ -749,19 +818,19 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     const outcome = await run(guest, { action: "uia-act", window: 9, name: "OK", perform: "invoke" });
     assert.equal(outcome.ok, true);
     if (outcome.ok) {
-      assert.match(outcome.text, /^Invoked "OK"/, "成功这件事必须还在第一句");
-      assert.match(outcome.text, /Warning: AutoSetFocus 关不掉/);
+      assert.match(outText(outcome), /^Invoked "OK"/, "成功这件事必须还在第一句");
+      assert.match(outText(outcome), /Warning: AutoSetFocus 关不掉/);
     }
   });
 
   test("uia-act 密码框拒绝：errorCode 原样保留（失败分类不依赖文案词根）", async () => {
     const denied = EN_TEXTS.passwordFieldRefused;
     const { guest } = fakeGuest({
-      uiaAct: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+      uiaAct: { ok: false, reason: { code: "guest-error", detail: denied }, delivery: "refused", errorCode: "password-field" },
     });
     assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue", value: "hunter2" }), {
       ok: false,
-      error: denied,
+      reason: { code: "guest-error", detail: denied },
       delivery: "refused",
       errorCode: "password-field",
     });
@@ -769,20 +838,24 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
   test("uia-act 普通失败：不新增假 errorCode", async () => {
     const human = "这个控件不支持 setValue（text）";
-    const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });
+    const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: human }, delivery: "refused" } });
     const outcome = await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue" });
-    assert.deepEqual(outcome, { ok: false, error: human, delivery: "refused" });
+    assert.deepEqual(outcome, {
+      ok: false,
+      reason: { code: "guest-error", detail: human },
+      delivery: "refused",
+    });
     assert.equal("errorCode" in outcome, false);
   });
 
   test("像素车道密码框拒绝也透传 errorCode", async () => {
     const denied = EN_TEXTS.passwordFieldRefused;
     const { guest } = fakeGuest({
-      commandResult: { ok: false, error: denied, delivery: "refused", errorCode: "password-field" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: denied }, delivery: "refused", errorCode: "password-field" },
     });
     assert.deepEqual(await run(guest, { action: "type", text: "hunter2" }), {
       ok: false,
-      error: denied,
+      reason: { code: "guest-error", detail: denied },
       delivery: "refused",
       errorCode: "password-field",
     });
@@ -790,10 +863,10 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
   test("uia-act 失败：不支持模式的文案（点名支持什么 + 像素退路）原话带出", async () => {
     const human = "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径";
-    const { guest } = fakeGuest({ uiaAct: { ok: false, error: human, delivery: "refused" } });
+    const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: human }, delivery: "refused" } });
     assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r3", perform: "invoke" }), {
       ok: false,
-      error: human,
+      reason: { code: "guest-error", detail: human },
       delivery: "refused",
     });
   });
@@ -819,10 +892,10 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
 
     for (const { what, error } of rejections) {
       test(`${what} → delivery:"refused"，桥的人话一个字不改`, async () => {
-        const { guest } = fakeGuest({ uiaAct: { ok: false, error, delivery: "refused" } });
+        const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: error }, delivery: "refused" } });
         assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "setValue" }), {
           ok: false,
-          error,
+          reason: { code: "guest-error", detail: error },
           delivery: "refused",
         });
       });
@@ -831,22 +904,26 @@ describe("applyComputerUseRequest：UIA 车道（uia-list / uia-act，桥 0.10.0
     test("超时（控制器层没有档位）→ 回执里没有 delivery，绝不补成 refused", async () => {
       // 生产里这一条来自 sandbox.ts 的普通 catch：命令没回应，谁也不知道模式调用有没有落下去。
       const timeout = "沙箱里的桌面没有响应（uia-act 超时 45s）——也许是沙箱卡住了或正在重置";
-      const { guest } = fakeGuest({ uiaAct: { ok: false, error: timeout } });
+      const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: timeout }} });
       assert.deepEqual(await run(guest, { action: "uia-act", window: 1, ref: "g1:r1", perform: "invoke" }), {
         ok: false,
-        error: timeout,
+        reason: { code: "guest-error", detail: timeout },
       });
     });
 
     test("后端声明拿不到读回也不动 refused（它是「确定没做」，不是证据档）", async () => {
-      const { guest } = fakeGuest({ uiaAct: { ok: false, error: "这个窗口已经不在了", delivery: "refused" } });
+      const { guest } = fakeGuest({ uiaAct: { ok: false, reason: { code: "guest-error", detail: "这个窗口已经不在了" }, delivery: "refused" } });
       const outcome = await applyComputerUseRequest(
         guest,
         "s1",
         { action: "uia-act", window: 1, ref: "g1:r1", perform: "invoke" },
         { ...QEMU_CAPABILITIES, evidence: "none" },
       );
-      assert.deepEqual(outcome, { ok: false, error: "这个窗口已经不在了", delivery: "refused" });
+      assert.deepEqual(outcome, {
+        ok: false,
+        reason: { code: "guest-error", detail: "这个窗口已经不在了" },
+        delivery: "refused",
+      });
     });
   });
 });
@@ -881,8 +958,8 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await run(guest, { action: "screenshot", maxWidth: 1280 });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /2 password fields in this image were blacked out/);
-    assert.doesNotMatch(outcome.text, /NOT masked/);
+    assert.match(outText(outcome), /2 password fields in this image were blacked out/);
+    assert.doesNotMatch(outText(outcome), /NOT masked/);
     // 审计读的就是这一份（工具层把它翻成 maskedRegions / userTypingAtCapture）
     assert.deepEqual(outcome.capture, capture);
   });
@@ -903,9 +980,9 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await runUia(guest, { action: "screenshot" });
     assert.equal(outcome.ok, false);
     if (outcome.ok) return;
-    assert.match(outcome.error, /was not sent/);
-    assert.match(outcome.error, /61s ago/);
-    assert.match(outcome.error, /computer_uia list/);
+    assert.match(outText(outcome), /was not sent/);
+    assert.match(outText(outcome), /61s ago/);
+    assert.match(outText(outcome), /computer_uia list/);
     assert.equal("shot" in outcome, false, "fail-closed 不能把未遮的图附在回执里");
   });
 
@@ -925,8 +1002,8 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await runUia(guest, { action: "screenshot" });
     assert.equal(outcome.ok, false);
     if (outcome.ok) return;
-    assert.match(outcome.error, /not been enumerated yet/);
-    assert.match(outcome.error, /computer_uia list/);
+    assert.match(outText(outcome), /not been enumerated yet/);
+    assert.match(outText(outcome), /computer_uia list/);
   });
 
   test("整桌面截图：清单新鲜且没有密码框 → 正常出图（不误杀本就很干净的画面）", async () => {
@@ -963,7 +1040,7 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     });
     const outcome = await run(guest, { action: "screenshot" });
     if (!outcome.ok) return;
-    assert.match(outcome.text, /A person was typing in the sandbox/);
+    assert.match(outText(outcome), /A person was typing in the sandbox/);
   });
 
   test("老桥回执没有 capture：有 UIA 的后端不出未遮图，并明说升级 / 重启", async () => {
@@ -971,8 +1048,8 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await runUia(guest, { action: "screenshot" });
     assert.equal(outcome.ok, false);
     if (outcome.ok) return;
-    assert.match(outcome.error, /did not report its mask state/);
-    assert.match(outcome.error, /upgrade or restart Orbita/);
+    assert.match(outText(outcome), /did not report its mask state/);
+    assert.match(outText(outcome), /upgrade or restart Orbita/);
   });
 
   test("没有 UIA 的后端（L3）不受首图 fail-closed 影响：没有 capture 也照常出图", async () => {
@@ -1002,7 +1079,7 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await runUia(guest, { action: "screenshot", window: 4321 });
     assert.equal(outcome.ok, false);
     if (outcome.ok) return;
-    assert.match(outcome.error, /not been enumerated yet/);
+    assert.match(outText(outcome), /not been enumerated yet/);
     assert.equal("shot" in outcome, false);
   });
 
@@ -1025,9 +1102,9 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await run(guest, { action: "screenshot", window: 4321 });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /1 password field in this image was blacked out/);
-    assert.match(outcome.text, /A person was typing in the sandbox/);
-    assert.match(outcome.text, /do not pass them to computer_click/, "窗口图的坐标纪律不能被遮罩说明顶掉");
+    assert.match(outText(outcome), /1 password field in this image was blacked out/);
+    assert.match(outText(outcome), /A person was typing in the sandbox/);
+    assert.match(outText(outcome), /do not pass them to computer_click/, "窗口图的坐标纪律不能被遮罩说明顶掉");
   });
 
   test("uia-list：密码框那一行标 password，标题行点名「这是密码框、别往里写秘密」", async () => {
@@ -1066,9 +1143,9 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await run(guest, { action: "uia-list", window: 4321 });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /g2:r1 · edit \(automationId password\) · supports value, password/);
-    assert.match(outcome.text, /1 password field\(s\) are in this window/);
-    assert.match(outcome.text, /screenshots of this window will black them out/);
+    assert.match(outText(outcome), /g2:r1 · edit \(automationId password\) · supports value, password/);
+    assert.match(outText(outcome), /1 password field\(s\) are in this window/);
+    assert.match(outText(outcome), /screenshots of this window will black them out/);
   });
 
   test("uia-list：有输入框但一个密码框都没认出 → 明确警告「树可能还没长完，截图不会遮」", async () => {
@@ -1111,9 +1188,9 @@ describe("applyComputerUseRequest：密码框遮罩（桥 0.12.0）", () => {
     const outcome = await run(guest, { action: "uia-list", window: 4321 });
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
-    assert.match(outcome.text, /1 input field\(s\) but no password field was recognised/);
-    assert.match(outcome.text, /control tree may still be growing/);
-    assert.doesNotMatch(outcome.text, /password field\(s\) are in this window/);
+    assert.match(outText(outcome), /1 input field\(s\) but no password field was recognised/);
+    assert.match(outText(outcome), /control tree may still be growing/);
+    assert.doesNotMatch(outText(outcome), /password field\(s\) are in this window/);
   });
 });
 
@@ -1144,13 +1221,13 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
     // 单一来源：正文里那句话 === 语言表里那句（英文那份）
-    assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint));
-    assert.match(outcome.text, /can never produce any read-back/);
-    assert.match(outcome.text, /computer_screenshot/);
+    assert.ok(outText(outcome).includes(EN_TEXTS.noEvidenceHint));
+    assert.match(outText(outcome), /can never produce any read-back/);
+    assert.match(outText(outcome), /computer_screenshot/);
     // 五档那句也在（模型仍然要知道「不要立刻重放」）
-    assert.ok(outcome.text.includes(EN_TEXTS.deliveryUnverifiable));
+    assert.ok(outText(outcome).includes(EN_TEXTS.deliveryUnverifiable));
     // 绝不能出现「已确认生效」
-    assert.doesNotMatch(outcome.text, /动作已经生效/);
+    assert.doesNotMatch(outText(outcome), /动作已经生效/);
   });
 
   test("evidence: none → suspected_noop 也降成 unverifiable（只靠「这次没证据」拦不住这一档）", async () => {
@@ -1159,8 +1236,8 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
-    assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint));
-    assert.doesNotMatch(outcome.text, /读回的值没变/);
+    assert.ok(outText(outcome).includes(EN_TEXTS.noEvidenceHint));
+    assert.doesNotMatch(outText(outcome), /读回的值没变/);
   });
 
   test("evidence: none → 其余三档不动（unverifiable 仍是 unverifiable，refused 仍是 refused）", async () => {
@@ -1171,17 +1248,17 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
       assert.equal(unverifiable.delivery, "unverifiable");
       // refused/unverifiable 不重复追加（那句话只在能确认的档位被降级后才有信息量）——
       // 但 unverifiable 本身也要那句：这类后端永远拿不到读回，模型不能等。
-      assert.ok(unverifiable.text.includes(EN_TEXTS.noEvidenceHint));
+      assert.ok(outText(unverifiable).includes(EN_TEXTS.noEvidenceHint));
     }
 
     const refused = fakeGuest({
-      commandResult: { ok: false, error: "button 只能是 left / right / middle，收到：wheel", delivery: "refused" },
+      commandResult: { ok: false, reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" }, delivery: "refused" },
     });
     const failed = await runWith(refused.guest, { action: "click", x: 1, y: 2 }, withEvidence("none"));
     // 失败回执是桥的错误原话，不被这段门控改写、也不追加截图提示
     assert.deepEqual(failed, {
       ok: false,
-      error: "button 只能是 left / right / middle，收到：wheel",
+      reason: { code: "guest-error", detail: "button 只能是 left / right / middle，收到：wheel" },
       delivery: "refused",
     });
   });
@@ -1198,7 +1275,7 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
       assert.equal(outcome.ok, true);
       if (!outcome.ok) continue;
       assert.equal(outcome.delivery, "suspected_noop", "拿不到能力不等于没有证据能力");
-      assert.equal(outcome.text.includes(EN_TEXTS.noEvidenceHint), false);
+      assert.equal(outText(outcome).includes(EN_TEXTS.noEvidenceHint), false);
     }
   });
 
@@ -1209,14 +1286,18 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
       assert.equal(outcome.ok, true);
       if (!outcome.ok) continue;
       assert.equal(outcome.delivery, "suspected_noop", evidence);
-      assert.equal(outcome.text.includes(EN_TEXTS.noEvidenceHint), false, evidence);
+      assert.equal(outText(outcome).includes(EN_TEXTS.noEvidenceHint), false, evidence);
     }
   });
 
   test("evidence: none 时失败回执里的 confirmed 也降档（失败 + 已确认生效是矛盾）", async () => {
-    const { guest } = fakeGuest({ commandResult: { ok: false, error: "桥说成功了但整体失败", delivery: "confirmed" } });
+    const { guest } = fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "桥说成功了但整体失败" }, delivery: "confirmed" } });
     const outcome = await runWith(guest, { action: "click", x: 3, y: 4 }, withEvidence("none"));
-    assert.deepEqual(outcome, { ok: false, error: "桥说成功了但整体失败", delivery: "unverifiable" });
+    assert.deepEqual(outcome, {
+      ok: false,
+      reason: { code: "guest-error", detail: "桥说成功了但整体失败" },
+      delivery: "unverifiable",
+    });
   });
 
   test("直接传后端控制器（不经过门面）也按它自己声明的 capabilities 门控", async () => {
@@ -1231,7 +1312,7 @@ describe("applyComputerUseRequest：按后端声明的证据级别门控档位",
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
-    assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint));
+    assert.ok(outText(outcome).includes(EN_TEXTS.noEvidenceHint));
   });
 });
 
@@ -1257,7 +1338,7 @@ describe("applyComputerUseRequest：把桥的 evidence 传进降级闸门", () =
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "confirmed");
-    assert.ok(outcome.text.includes(EN_TEXTS.deliveryConfirmed));
+    assert.ok(outText(outcome).includes(EN_TEXTS.deliveryConfirmed));
   });
 
   test("证据形状不对 / 缺字段 → 当作没有证据（confirmed 降档，但不抛错）", async () => {
@@ -1284,7 +1365,7 @@ describe("applyComputerUseRequest：把桥的 evidence 传进降级闸门", () =
       assert.equal(outcome.ok, true, JSON.stringify(evidence));
       if (!outcome.ok) continue;
       assert.equal(outcome.delivery, "unverifiable", JSON.stringify(evidence));
-      assert.doesNotMatch(outcome.text, /动作已经生效/);
+      assert.doesNotMatch(outText(outcome), /动作已经生效/);
     }
   });
 
@@ -1297,7 +1378,7 @@ describe("applyComputerUseRequest：把桥的 evidence 传进降级闸门", () =
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
-    assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint));
+    assert.ok(outText(outcome).includes(EN_TEXTS.noEvidenceHint));
   });
 });
 
@@ -1324,10 +1405,10 @@ describe("applyComputerUseRequest：partial（桥 0.15.0 真的会发）", () =>
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "partial");
-    assert.ok(outcome.text.includes(EN_TEXTS.deliveryPartial));
+    assert.ok(outText(outcome).includes(EN_TEXTS.deliveryPartial));
     // 桥的 note 是中文，英文界面下由 guestNoteText 翻成英文：正文里要有那句（而不是原文）
-    assert.ok(outcome.text.includes("3 of 9"), "桥的 note 必须进正文（否则 partial 的原因模型看不见）");
-    assert.doesNotMatch(outcome.text, /[一-鿿]/, "英文界面的正文不许夹中文");
+    assert.ok(outText(outcome).includes("3 of 9"), "桥的 note 必须进正文（否则 partial 的原因模型看不见）");
+    assert.doesNotMatch(outText(outcome), /[一-鿿]/, "英文界面的正文不许夹中文");
   });
 
   test("partial 不被「没证据」那道闸门降档（它不是确认档）", async () => {
@@ -1351,7 +1432,7 @@ describe("applyComputerUseRequest：partial（桥 0.15.0 真的会发）", () =>
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "partial");
-    assert.ok(outcome.text.includes("3 of 9"));
+    assert.ok(outText(outcome).includes("3 of 9"));
   });
 
   test("没有 note 就一个字都不加（不凭空编「补松开了什么」）", async () => {
@@ -1360,8 +1441,8 @@ describe("applyComputerUseRequest：partial（桥 0.15.0 真的会发）", () =>
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "partial");
-    assert.doesNotMatch(outcome.text, /补发/);
-    assert.doesNotMatch(outcome.text, /个事件/);
+    assert.doesNotMatch(outText(outcome), /补发/);
+    assert.doesNotMatch(outText(outcome), /个事件/);
   });
 });
 
@@ -1398,7 +1479,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "confirmed");
-    assert.ok(outcome.text.includes(EN_TEXTS.deliveryConfirmed));
+    assert.ok(outText(outcome).includes(EN_TEXTS.deliveryConfirmed));
   });
 
   test("读回 != 期望：suspected_noop 原样交给模型（换做法，不原样重试）", async () => {
@@ -1414,7 +1495,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "suspected_noop");
-    assert.ok(outcome.text.includes(EN_TEXTS.deliverySuspectedNoop));
+    assert.ok(outText(outcome).includes(EN_TEXTS.deliverySuspectedNoop));
   });
 
   test("桥说 confirmed 但没发证据 → 降成 unverifiable（老桥 / 伪造证据都过不去）", async () => {
@@ -1429,7 +1510,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
-    assert.doesNotMatch(outcome.text, /动作已经生效/);
+    assert.doesNotMatch(outText(outcome), /动作已经生效/);
   });
 
   test("读回拿不到：unverifiable、不发证据、也不猜成 suspected_noop", async () => {
@@ -1444,7 +1525,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal(outcome.delivery, "unverifiable");
-    assert.doesNotMatch(outcome.text, /读回的值没变/);
+    assert.doesNotMatch(outText(outcome), /读回的值没变/);
   });
 
   test("声明拿不到读回的后端：confirmed / suspected_noop 都降成 unverifiable", async () => {
@@ -1460,7 +1541,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
       assert.equal(outcome.ok, true, delivery);
       if (!outcome.ok) continue;
       assert.equal(outcome.delivery, "unverifiable", delivery);
-      assert.ok(outcome.text.includes(EN_TEXTS.noEvidenceHint), delivery);
+      assert.ok(outText(outcome).includes(EN_TEXTS.noEvidenceHint), delivery);
     }
   });
 
@@ -1484,8 +1565,8 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(r1.ok, true);
     if (r1.ok) {
       assert.equal(r1.delivery, "confirmed");
-      assert.match(r1.text, /UIA invoke/);
-      assert.doesNotMatch(r1.text, /at screen \(/);
+      assert.match(outText(r1), /UIA invoke/);
+      assert.doesNotMatch(outText(r1), /at screen \(/);
     }
 
     const posted = fakeGuest({
@@ -1506,9 +1587,9 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(r2.ok, true);
     if (r2.ok) {
       assert.equal(r2.delivery, "unverifiable");
-      assert.match(r2.text, /messages delivered/);
-      assert.match(r2.text, /effect is unverifiable/);
-      assert.doesNotMatch(r2.text, /at screen \(/);
+      assert.match(outText(r2), /messages delivered/);
+      assert.match(outText(r2), /effect is unverifiable/);
+      assert.doesNotMatch(outText(r2), /at screen \(/);
     }
   });
 
@@ -1534,7 +1615,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(t1.ok, true);
     if (t1.ok) {
       assert.equal(t1.delivery, "confirmed");
-      assert.match(t1.text, /read-back matched/);
+      assert.match(outText(t1), /read-back matched/);
     }
     const bad = fakeGuest({
       uiaWm: {
@@ -1557,7 +1638,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(t2.ok, true);
     if (t2.ok) {
       assert.equal(t2.delivery, "unverifiable");
-      assert.match(t2.text, /effect is unverifiable/);
+      assert.match(outText(t2), /effect is unverifiable/);
     }
   });
 
@@ -1579,7 +1660,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
       path: "C:\\out\\保存 结果.txt",
     });
     assert.equal(f.ok, true);
-    if (f.ok) assert.match(f.text, /read-back matched/);
+    if (f.ok) assert.match(outText(f), /read-back matched/);
 
     const accepted = fakeGuest({
       dialog: {
@@ -1593,7 +1674,7 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     });
     const a = await run(accepted.guest, { action: "dialog", perform: "accept" });
     assert.equal(a.ok, true);
-    if (a.ok) assert.match(a.text, /the dialog closed \(uia-invoke\)/);
+    if (a.ok) assert.match(outText(a), /the dialog closed \(uia-invoke\)/);
   });
 
   test("invoke / selection 不带这一档：outcome 里没有 delivery，正文一个字都不变", async () => {
@@ -1602,8 +1683,8 @@ describe("applyComputerUseRequest：uia-act setValue 的读回档位（桥 0.15.
     assert.equal(outcome.ok, true);
     if (!outcome.ok) return;
     assert.equal("delivery" in outcome, false);
-    assert.match(outcome.text, /^Invoked "Close"/);
-    assert.doesNotMatch(outcome.text, /读回/);
+    assert.match(outText(outcome), /^Invoked "Close"/);
+    assert.doesNotMatch(outText(outcome), /读回/);
   });
 });
 
@@ -1639,13 +1720,13 @@ describe("回执正文跟界面语言走（中文界面不许出现整句英文�
         ["按键", key],
         ["滚动", scroll],
       ] as const) {
-        assert.equal(outcome.ok, true, `${name}：${outcome.ok ? "" : outcome.error}`);
-        if (outcome.ok) assertNoEnglishProse(outcome.text, name);
+        assert.equal(outcome.ok, true, `${name}：${outText(outcome)}`);
+        if (outcome.ok) assertNoEnglishProse(outText(outcome), name);
       }
       // 下一步指引两语都要有：中文这句要指向重新截图
-      assert.match(shot.ok ? shot.text : "", /截图/);
+      assert.match(shot.ok ? outText(shot) : "", /截图/);
       // 点击那几个按钮/单双击也是中文（「左键单击」，不是 left click）
-      const clickText = click.ok ? click.text : "";
+      const clickText = click.ok ? outText(click) : "";
       assert.match(clickText, /左键单击/, clickText);
       assert.doesNotMatch(clickText, /left|click|double/i, clickText);
     } finally {
@@ -1659,8 +1740,8 @@ describe("回执正文跟界面语言走（中文界面不许出现整句英文�
       const list = await run(fakeGuest({}).guest, { action: "uia-list", window: 4321 });
       assert.equal(list.ok, true);
       if (list.ok) {
-        assertNoEnglishProse(list.text, "uia-list");
-        assert.match(list.text, /computer_uia/); // 动作指引用工具名，两种语言都保留
+        assertNoEnglishProse(outText(list), "uia-list");
+        assert.match(outText(list), /computer_uia/); // 动作指引用工具名，两种语言都保留
       }
       const act = await run(fakeGuest({}).guest, {
         action: "uia-act",
@@ -1669,9 +1750,26 @@ describe("回执正文跟界面语言走（中文界面不许出现整句英文�
         perform: "invoke",
       });
       assert.equal(act.ok, true);
-      if (act.ok) assertNoEnglishProse(act.text, "uia-act");
+      if (act.ok) assertNoEnglishProse(outText(act), "uia-act");
     } finally {
       setComputerUseUiLanguage("en");
     }
+  });
+});
+
+describe("H5 阶段 2 守卫：主进程回执只回 receipt / reason", () => {
+  test("成功回执不带 text、失败回执不带 error 整句", async () => {
+    const good = await run(fakeGuest({}).guest, { action: "click", x: 10, y: 20 });
+    assert.equal(good.ok, true);
+    assert.equal("text" in good, false, "正文由 agent 层渲染，主进程不再填 text");
+    assert.equal(good.ok ? good.receipt?.code : undefined, "click");
+
+    const bad = await run(
+      fakeGuest({ commandResult: { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" }} }).guest,
+      { action: "key", key: "hyper+x" },
+    );
+    assert.equal(bad.ok, false);
+    assert.equal("error" in bad, false, "失败只有 reason，句子由 agent 层渲染");
+    assert.equal(bad.ok ? undefined : bad.reason?.code, "guest-error");
   });
 });

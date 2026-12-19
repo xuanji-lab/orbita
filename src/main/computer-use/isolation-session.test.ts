@@ -14,8 +14,12 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
   computerUseGuestCommands,
-  computerUseIsolationErrors,
+  type ComputerUseFailure,
 } from "../../shared/computer-use.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+
+const zhFailure = (failure: ComputerUseFailure): string => computerUseFailureText(failure, computerUseUiTexts("zh"));
 import {
   ISOLATION_SESSION_CAPABILITIES,
   IsolationSessionController,
@@ -99,6 +103,8 @@ interface Harness {
   stateDir: string;
   statePath: string;
   bridgeDir: string;
+  /** 停掉模拟桥的文件协议轮询（否则它会在 deprovision 删掉工作区后把它重建出来） */
+  stopFileProtocol: () => void;
   sdk: IsolationSessionSdk & {
     calls: string[];
     /** 让 deprovision 故意不删工作区（验「残留就报错」那条路） */
@@ -211,7 +217,7 @@ async function makeHarness(options: { withBridgeJson?: boolean; bridgePid?: numb
         await writeFile(
           layout.bridgeInfo,
           JSON.stringify({
-            version: "0.14.0",
+            version: "0.19.0",
             pid: options.bridgePid ?? 4242,
             port: bridge.port,
             token: "test-token",
@@ -250,7 +256,7 @@ async function makeHarness(options: { withBridgeJson?: boolean; bridgePid?: numb
     await rm(dir, { recursive: true, force: true });
   });
 
-  return { controller, dir, workspace, bridgeDir, stateDir, statePath, sdk, bridge, statuses };
+  return { controller, dir, workspace, bridgeDir, stateDir, statePath, stopFileProtocol, sdk, bridge, statuses };
 }
 
 describe("IsolationSessionController", () => {
@@ -288,7 +294,8 @@ describe("IsolationSessionController", () => {
     cleanupFns.push(() => controller.dispose());
     const result = await controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /只在 Windows 上有/);
+    assert.equal(result.ok === false ? result.code : "", "windows-only");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /只在 Windows 上有/);
     assert.deepEqual(harness.sdk.calls, []);
   });
 
@@ -298,22 +305,33 @@ describe("IsolationSessionController", () => {
       bridgeDir: harness.bridgeDir,
       sdk: {
         ...harness.sdk,
-        probe: () => ({ available: false, reason: "Node 24.14 太旧", nodeVersion: "24.14.0", nodeOk: false }),
+        probe: () => ({
+          available: false,
+          reason: { code: "node-too-old", detail: "24.14.0" },
+          nodeVersion: "24.14.0",
+          nodeOk: false,
+        }),
       },
       platform: "win32",
     });
     cleanupFns.push(() => controller.dispose());
     const result = await controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /Node 24\.14 太旧/);
+    assert.equal(result.ok === false ? result.code : "", "node-too-old");
+    assert.equal(result.ok === false ? result.detail : "", "24.14.0");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /24\.14\.0/);
     assert.deepEqual(harness.sdk.calls, []);
-    assert.deepEqual(controller.status(), { state: "error", message: "Node 24.14 太旧", backend: "isolation-session" });
+    assert.deepEqual(controller.status(), {
+      state: "error",
+      error: { code: "node-too-old", detail: "24.14.0" },
+      backend: "isolation-session",
+    });
   });
 
   it("正常启动：投送桥 → 通告 → ping 通 → running（状态带后端与 agent 账号）", async () => {
     const harness = await makeHarness();
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     const status = harness.controller.status();
     assert.equal(status.state, "running");
     assert.equal(status.state === "running" ? status.backend : null, "isolation-session");
@@ -333,7 +351,7 @@ describe("IsolationSessionController", () => {
   it("会话状态落盘：running 写全字段，stop 后写成 off（原子写）", async () => {
     const harness = await makeHarness();
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
     assert.equal(record["version"], 1);
     assert.equal(record["backend"], "isolation-session");
@@ -370,7 +388,7 @@ describe("IsolationSessionController", () => {
     // 残留工作区真实存在（模拟崩溃后留下的现场）
     await mkdir(harness.workspace, { recursive: true });
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     // 顺序：先回收旧容器（stop → deprovision），之后才 provision 新会话
     const calls = harness.sdk.calls;
     const stopAt = calls.indexOf("stop");
@@ -389,7 +407,7 @@ describe("IsolationSessionController", () => {
     await mkdir(harness.stateDir, { recursive: true });
     await writeFile(harness.statePath, "{ 这不是 JSON");
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
     assert.equal(record["state"], "running");
     await harness.controller.stop();
@@ -401,7 +419,7 @@ describe("IsolationSessionController", () => {
       await mkdir(harness.stateDir, { recursive: true });
       await writeFile(harness.statePath, raw);
       const result = await harness.controller.start();
-      assert.equal(result.ok, true, `${raw} 应被当成无记录：${result.ok === false ? result.error : ""}`);
+      assert.equal(result.ok, true, `${raw} 应被当成无记录：${result.ok === false ? result.code : ""}`);
       assert.ok(
         harness.controller.status().state === "running",
         `${raw} 之后应正常启动`,
@@ -416,7 +434,7 @@ describe("IsolationSessionController", () => {
   it("bridgePid 回填：桥通告的 pid 写进状态文件（不再恒为 0）", async () => {
     const harness = await makeHarness({ bridgePid: 4242 });
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
     assert.equal(record["bridgePid"], 4242);
     await harness.controller.stop();
@@ -425,7 +443,7 @@ describe("IsolationSessionController", () => {
   it("bridgePid：老桥 / 通告里没有可用 pid 时写 null，不编 0", async () => {
     const harness = await makeHarness({ bridgePid: 0 });
     const result = await harness.controller.start();
-    assert.equal(result.ok, true, result.ok === false ? result.error : "");
+    assert.equal(result.ok, true, result.ok === false ? result.code : "");
     const record = JSON.parse(await readFile(harness.statePath, "utf8")) as Record<string, unknown>;
     assert.equal(record["bridgePid"], null);
     await harness.controller.stop();
@@ -453,7 +471,8 @@ describe("IsolationSessionController", () => {
     );
     const result = await harness.controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /残留|没有清掉|还在/);
+    assert.equal(result.ok === false ? result.code : "", "isolation-residue");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /残留/);
     assert.equal(harness.sdk.calls.includes("provision"), false, "清不掉残留时不能再建一个会话");
     assert.equal(harness.controller.status().state, "error");
   });
@@ -463,7 +482,8 @@ describe("IsolationSessionController", () => {
     harness.sdk.silentBridge = true;
     const result = await harness.controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /bridge.json/);
+    assert.equal(result.ok === false ? result.code : "", "isolation-bridge-timeout");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /bridge\.json/);
     assert.equal(harness.sdk.calls.includes("deprovision"), true);
     assert.equal(harness.controller.status().state, "error");
   });
@@ -473,7 +493,8 @@ describe("IsolationSessionController", () => {
     harness.sdk.provisionFails = true;
     const result = await harness.controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /provision 拒绝/);
+    assert.equal(result.ok === false ? result.code : "", "start-failed");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /provision 拒绝/);
     assert.equal(harness.sdk.calls.includes("deprovision"), false);
     assert.equal(harness.controller.status().state, "error");
   });
@@ -483,14 +504,16 @@ describe("IsolationSessionController", () => {
     await rm(join(harness.bridgeDir, "orbita-guest-bridge.exe"));
     const result = await harness.controller.start();
     assert.equal(result.ok, false);
-    assert.match(result.ok === false ? result.error : "", /guest-bridge\/build\.mjs/);
+    assert.equal(result.ok === false ? result.code : "", "isolation-bridge-exe-missing");
+    assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /guest-bridge\/build\.mjs/);
   });
 
   it("停止：stop → deprovision → 工作区消失 → off", async () => {
     const harness = await makeHarness();
     assert.equal((await harness.controller.start()).ok, true);
+    harness.stopFileProtocol();
     const stopped = await harness.controller.stop();
-    assert.equal(stopped.ok, true, stopped.ok === false ? stopped.error : "");
+    assert.equal(stopped.ok, true, stopped.ok === false ? stopped.code : "");
     assert.deepEqual(
       harness.sdk.calls.filter((call) => call === "stop" || call === "deprovision"),
       ["stop", "deprovision"],
@@ -505,7 +528,8 @@ describe("IsolationSessionController", () => {
     harness.sdk.leaveResidue = true;
     const stopped = await harness.controller.stop();
     assert.equal(stopped.ok, false);
-    assert.match(stopped.ok === false ? stopped.error : "", /残留/);
+    assert.equal(stopped.ok === false ? stopped.code : "", "isolation-residue");
+    assert.match(zhFailure(stopped.ok === false ? stopped : { code: "unknown" }), /残留/);
     assert.equal(harness.controller.status().state, "error");
   });
 
@@ -520,7 +544,7 @@ describe("IsolationSessionController", () => {
     ]) {
       const reply = await harness.controller.guestCommand(command, { x: 1, y: 1, text: "a" });
       assert.equal(reply.ok, false);
-      assert.equal(reply.ok === false ? reply.error : "", computerUseIsolationErrors.noPointer);
+      assert.deepEqual(reply.ok === false ? reply.reason : null, { code: "isolation-no-pointer" });
       assert.equal(reply.ok === false ? reply.delivery : null, "refused");
     }
     // 一条都没发到桥上（真发出去在 RDP 会话里会「成功」而光标不动）
@@ -531,9 +555,9 @@ describe("IsolationSessionController", () => {
     const harness = await makeHarness();
     assert.equal((await harness.controller.start()).ok, true);
     const list = await harness.controller.uiaList({ title: "任意窗口" });
-    assert.equal(list.ok, true, list.ok === false ? list.error : "");
+    assert.equal(list.ok, true, list.ok === false ? list.reason.code : "");
     const windows = await harness.controller.listWindows(2_000);
-    assert.equal(windows.ok, true, windows.ok === false ? windows.error : "");
+    assert.equal(windows.ok, true, windows.ok === false ? windows.reason.code : "");
     // 通道可能是 TCP 也可能是文件（启动那一瞬 TCP 探活可能还没完成）——两条都是真桥的行为，
     // 只要命令真的到了桥上就算过；具体哪条由 bridge-client 自己选
     const overTcp = harness.bridge.commands;
@@ -548,7 +572,7 @@ describe("IsolationSessionController", () => {
     const harness = await makeHarness();
     const shot = await harness.controller.screenshot();
     assert.equal(shot.ok, false);
-    assert.match(shot.ok === false ? shot.error : "", /没有在运行/);
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
   });
 
   it("stop 在 off 态幂等（不调 SDK）", async () => {

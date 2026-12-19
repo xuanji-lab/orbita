@@ -24,13 +24,9 @@ import {
   COMPUTER_USE_DEV_BACKENDS_ENV,
   COMPUTER_USE_LEASE,
   COMPUTER_USE_NO_EVIDENCE_HINT,
-  computerUseBrowserErrors,
-  computerUseDevBackendRefusal,
-  computerUseIsolationErrors,
-  computerUseLeaseErrors,
-  computerUseUiaErrors,
 } from "./computer-use.ts";
 import { computerUseReceiptTexts, type ComputerUseReceiptTexts } from "./computer-use-receipt-texts.ts";
+import type { ComputerUseStatusFacts } from "./computer-use-ops.ts";
 
 /**
  * 「哪个动作」——`…没有在运行，X 不可用` 这类句子里要填的那个名词。
@@ -219,6 +215,11 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   backendSwitchStopFailed(backend: string, error: string): string;
   emergencyHotkeyTaken(attempts: string): string;
   emergencyNotWired: string;
+  emergencyRegisterFailed: string;
+  /** 失败通用句后接 detail 的分隔符（zh `：` / en `: `） */
+  failureDetailSeparator: string;
+  /** 列表拼接分隔符（zh `、` / en `, `） */
+  listSeparator: string;
   /** 租约被撤时填进「沙箱已经关闭（…）」里那个缘故（四种撤因 + 两种退出，index.ts 传入） */
   leaseReasonSessionStopped: string;
   leaseReasonSandboxStopped: string;
@@ -238,6 +239,10 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   /** 宿主侧取消位：撤销 / 急停把在飞的 dispatch 结掉时的原因（不要重试） */
   requestCancelled: string;
   isolationNoPointer: string;
+  /** 剪贴板共享在设置里关着：拒绝读 / 写沙箱剪贴板 */
+  clipboardDisabled: string;
+  /** 当前隔离档位没有宿主映射目录：上传/下载/PDF 不支持 */
+  sandboxFilesUnsupported: string;
   deliveryConfirmed: string;
   deliveryPartial: string;
   deliveryUnverifiable: string;
@@ -262,6 +267,21 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
    * 先 sandbox_dialog accept / dismiss / input，再重试刚才的操作。
    */
   dialogPendingBlocked(type: string): string;
+  /** guest 桥完整性被拒（P0-5）：reason 是机器码，detail 是路径 / 版本 / 哈希 */
+  bridgeIntegrityRefused(reason: string, detail: string): string;
+  /** `computer_status` 的事实包 → 一句给模型读的话（只讲事实，不猜） */
+  rcptStatus(facts: ComputerUseStatusFacts): string;
+  /** 交接完成 / 取消 / 超时后给模型的那句话 */
+  rcptHandoffDone(waitedSeconds: number): string;
+  rcptHandoffCancelled(source: "answered" | "cancelled" | "timeout"): string;
+  /** 后端做不到局部截图（L3 Linux 桌面）：明确说换整屏，不要静默忽略 region */
+  screenshotRegionUnsupported: string;
+  /** region 参数形状不对（负数 / 小数 / 0 宽高） */
+  invalidScreenshotRegion: string;
+  /** region 落在当前截图范围之外（宽高填的是当前截图尺寸） */
+  screenshotRegionOutside(width: number, height: number): string;
+  /** 手动截图失败（原因见主进程日志；详细原文只在 detail 里） */
+  screenshotFailed: string;
 }
 
 /** 文案里带占用者名字的尾巴（与 shared/computer-use.ts 的 holderSuffix 同一份规则） */
@@ -463,7 +483,10 @@ const ZH: ComputerUseBaseTexts = {
     "*.pem / *.key / *.pfx / *.p12，以及 .ssh 目录）。同目录下的普通文件照常可传。",
   browserShotShape: "cdp-shot 的回执缺尺寸字段（width / height / nativeWidth / nativeHeight）",
   internalWrongLane: (action, lane) => `内部错误：${action} 不该进 ${lane} 这一层。`,
-  tooManyBrowsers: (max) => computerUseBrowserErrors.tooMany(max),
+  tooManyBrowsers: (max) =>
+    `沙箱里同时最多 ${max} 个浏览器，先 cdp-stop 一个再开新的（不用的实例在空闲 ` +
+    `${Math.round(COMPUTER_USE_BROWSER_IDLE_MS / 60_000)} 分钟后会自动回收）。` +
+    "如果你只是要换一个页面，用 sandbox_navigate 打开它即可，不必再起一个实例。",
 
   qemuRefuseUia:
     "这个隔离后端（L3 Linux 桌面 VM）没有 UI Automation 控件树：Linux 侧的等价物是 AT-SPI，" +
@@ -525,6 +548,9 @@ const ZH: ComputerUseBaseTexts = {
   emergencyHotkeyTaken: (attempts) =>
     `急停快捷键 ${attempts} 都被其它应用占用，急停不可用——请关掉占用这些组合的应用后重启本应用`,
   emergencyNotWired: "急停没有接线（主进程未注册热键）",
+  emergencyRegisterFailed: "急停快捷键注册失败（键位可能无效）",
+  failureDetailSeparator: "：",
+  listSeparator: "、",
   leaseReasonSessionStopped: "会话已停止",
   leaseReasonSandboxStopped: "沙箱已停止",
   leaseReasonSandboxError: "沙箱出错",
@@ -533,16 +559,38 @@ const ZH: ComputerUseBaseTexts = {
   leaseReasonAgentExited: "agent 进程退出",
   leaseReasonAppExiting: "应用退出",
 
-  leaseTimeout: (title) => computerUseLeaseErrors.timeout(title),
-  leaseQueueFull: (title, limit) => computerUseLeaseErrors.queueFull(title, limit),
-  leaseHoldExpired: (minutes) => computerUseLeaseErrors.holdExpired(minutes),
-  leaseRevoked: (reason) => computerUseLeaseErrors.revoked(reason),
-  leaseBusy: (title) => computerUseLeaseErrors.busy(title),
-  uiaFocusRemoved: computerUseUiaErrors.focusRemoved,
+  leaseTimeout: (title) =>
+    `沙箱桌面的操作权现在在另一个会话手里${holderSuffix(title)}，等了 ${COMPUTER_USE_LEASE.waitMs / 1000} 秒没等到。` +
+    "不要重试：这一侧继续调 computer_* / sandbox_* 只会再等一轮。等对方那一轮结束后再试，或者请用户确认现在该由谁来操作沙箱。",
+  leaseQueueFull: (title, queueLimit) =>
+    `沙箱桌面的操作权在另一个会话手里${holderSuffix(title)}，排队等它的会话已经排到上限（${queueLimit} 个）。` +
+    "不要重试：请用户先让其它会话停下来，或者自己确认该由谁来操作沙箱。",
+  leaseHoldExpired: (holdMinutes) =>
+    `这个会话连续占用沙箱桌面已经超过 ${holdMinutes} 分钟，操作权被强制收回，这条命令没有下发。` +
+    "不要重试：告诉用户沙箱刚才被收回，如果还要继续，让用户决定下一次由谁来操作。",
+  leaseRevoked: (reason) =>
+    `沙箱已经关闭（${reason}），操作权全部作废，这条命令没有下发。` +
+    "不要重试：先在「设置 › 电脑使用」里重新启动沙箱，再从头开始。",
+  leaseBusy: (title) =>
+    `这个通道现在归另一个会话${holderSuffix(title)}，本操作不排队，这条命令没有下发。` +
+    "不要重试：等对方那一轮结束后再试。",
+  uiaFocusRemoved:
+    "focus 动作已删除：Element.SetFocus 会移动整块桌面的键盘焦点，与 UIA 车道「不碰桌面」的前提冲突。" +
+    "要移动焦点，用 computer_click 点到目标控件；或者直接用 invoke（通常同时给焦点）/ setValue（不需要焦点）。",
   requestCancelled:
     "这条电脑使用请求已被取消（用户停止 / 急停）：不再等它跑完，也不要把它的结果当生效。" +
     "不要重试：先告诉用户发生了什么，由用户决定要不要继续。",
-  isolationNoPointer: computerUseIsolationErrors.noPointer,
+  isolationNoPointer:
+    "这个隔离档位（多会话隔离 / L2b）没有真实的鼠标键盘：会话是 RDP 形态，" +
+    "SendInput 会返回成功但光标不动——所以像素点击 / 打字 / 按键 / 滚动一律不下发。" +
+    "改用：uia-list + uia-act（Win32 控件与大部分桌面程序）、sandbox_*（浏览器，走 CDP）、" +
+    "或 screenshot + window 看一眼现状。不要重试同一个像素动作。",
+  clipboardDisabled:
+    "剪贴板共享在设置里是关闭的——不会读也不会写沙箱剪贴板。需要传文件请用 sandbox_upload，" +
+    "需要用户复制内容请让用户在沙箱里自己操作。",
+  sandboxFilesUnsupported:
+    "这个隔离档位（多会话隔离）暂不支持文件上传/下载：会话里的映射目录与宿主不同路径。" +
+    "导航、点击、输入、截图与读页面都可用；要传文件请改用内置浏览器，或切回 Windows 沙箱档。",
   deliveryConfirmed: "读回证据对上了，动作已经生效，可以继续下一步。",
   deliveryPartial:
     "只完成了一部分（剩下的输入事件没有送出去）：先截一张图（computer_screenshot）确认现在的状态，" +
@@ -553,7 +601,11 @@ const ZH: ComputerUseBaseTexts = {
     "有读回，但读回的值没变：大概率没生效，换个做法（比如改用 UIA 命中或换坐标），不要原样重试。",
   deliveryRefused: "没有发出去（参数不合法、发送失败或后端明确拒绝）：可以修参数后重试。",
   noEvidenceHint: COMPUTER_USE_NO_EVIDENCE_HINT,
-  devBackendRefusal: computerUseDevBackendRefusal(),
+  devBackendRefusal:
+    "这是开发者后端（Linux 桌面 VM / L3），默认不开放：它要求自备 QEMU 与 Linux 桌面镜像" +
+    "（在仓库里跑 scripts/p3-desktop/build-image.mjs 与 scripts/p3-desktop/build-ramdisk.mjs），" +
+    "而且只有截图、点击与打字——没有 UIA 控件树、没有浏览器调试口、没有宿主文件映射、没有快照。" +
+    `要启用它，请以环境变量 ${COMPUTER_USE_DEV_BACKENDS_ENV}=1 启动本应用，再回来启动。`,
   guestErrorGeneric: "沙箱报了一个错误，细节见应用日志。",
   guestErrorGenericCode: (code) => `沙箱报了一个错误（${code}），细节见应用日志。`,
   passwordFieldRefused:
@@ -562,6 +614,72 @@ const ZH: ComputerUseBaseTexts = {
   dialogPendingBlocked: (type) =>
     `当前标签页还有一个未处理的 JS 对话框（${type}）：先调用 sandbox_dialog（accept / dismiss / input）` +
     "处理它，再重试刚才的操作；当前会话与标签页保持不变。",
+  bridgeIntegrityRefused: (reason, detail) => {
+    const reasons: Record<string, string> = {
+      missing: "找不到 guest 桥可执行文件",
+      "pinned-mismatch": "桥的 SHA-256 与钉住的哈希不一致（文件被替换过）",
+      "version-too-old": "桥版本低于最低要求",
+      unpinned: "打包版里没有可用的桥哈希 / 签名",
+      "signature-invalid": "桥的签名无效",
+      "read-failed": "桥文件读不出来",
+    };
+    return `拒绝启动沙箱：${reasons[reason] ?? reason}（${detail}）。请重新安装应用或重新构建 guest 桥。`;
+  },
+  rcptStatus: (facts) => {
+    const state: Record<string, string> = {
+      off: "未启动",
+      starting: "启动中",
+      running: "运行中",
+      stopping: "正在停止",
+      error: "出错",
+    };
+    const caps = facts.capabilities;
+    const capability = caps === null
+      ? "未知"
+      : [
+          caps.screenshot ? "截图" : null,
+          caps.windows ? "窗口" : null,
+          caps.uia ? "UIA" : null,
+          caps.cdp ? "CDP" : null,
+          caps.sandboxFiles ? "文件映射" : null,
+          caps.realPointer ? "真实指针" : "无真实指针",
+        ].filter((item): item is string => item !== null).join(" / ");
+    const idle = facts.idleStopInMs === null
+      ? "不计时"
+      : `约 ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} 分钟后自动停止`;
+    const lease = facts.lease === null ? "空闲" : `被「${facts.lease.title || "未命名会话"}」持有`;
+    const tiers: Record<string, string> = {
+      l1: "L1 浏览器档",
+      l2: "L2 Windows 沙箱档",
+      l2b: "L2b 多会话隔离档",
+      l3: "L3 Linux 桌面虚拟机",
+    };
+    return [
+      `后端：${facts.backend}`,
+      `状态：${state[facts.state] ?? facts.state}`,
+      ...(facts.isolationTier === null
+        ? []
+        : [`隔离档位：${tiers[facts.isolationTier] ?? facts.isolationTier}`]),
+      `桥版本：${facts.bridgeVersion ?? "未通告"}`,
+      `能力：${capability}`,
+      `桌面归属：${lease}`,
+      `空闲自动停止：${idle}`,
+    ].join("；") + "。";
+  },
+  rcptHandoffDone: (waitedSeconds) =>
+    `用户已在沙箱里完成这一步（等待 ${waitedSeconds} 秒）。先用 computer_screenshot 看一眼现状，再继续。`,
+  screenshotRegionUnsupported:
+    "这个后端（Linux 桌面）不支持局部截图：去掉 region 改用整屏截图，再按整屏坐标点击。",
+  invalidScreenshotRegion:
+    "region 必须是四个非负整数 {x, y, width, height} 且宽高至少 1：先用 computer_screenshot 看一眼，再按那张图的像素给区域。",
+  screenshotRegionOutside: (width, height) =>
+    `region 超出当前 ${width}×${height} 的截图范围：先重新调用 computer_screenshot 截图，再按那张图的像素给区域。`,
+  screenshotFailed: "截图失败",
+  rcptHandoffCancelled: (source) =>
+    source === "timeout"
+      ? "等用户操作超时（没有回答）。先截图看现状，不要重试同一个动作；需要的话再发一次交接。"
+      : "用户取消了这一步。先截图看现状，不要重试同一个动作。",
+
 };
 
 const EN: ComputerUseBaseTexts = {
@@ -831,6 +949,9 @@ const EN: ComputerUseBaseTexts = {
     `Every emergency-stop hotkey (${attempts}) is taken by another application, so emergency stop is unavailable — ` +
     "close the applications holding those combinations and restart this application",
   emergencyNotWired: "Emergency stop is not wired up (the main process never registered the hotkey)",
+  emergencyRegisterFailed: "Emergency-stop hotkey registration failed (the key combination may be invalid)",
+  failureDetailSeparator: ": ",
+  listSeparator: ", ",
   leaseReasonSessionStopped: "the session was stopped",
   leaseReasonSandboxStopped: "stopped",
   leaseReasonSandboxError: "the sandbox reported an error",
@@ -871,6 +992,13 @@ const EN: ComputerUseBaseTexts = {
     "SendInput returns success while the pointer never moves. Pixel click / type / key / scroll are therefore " +
     "never sent. Use instead: uia-list + uia-act (Win32 controls and most desktop applications), sandbox_* (the " +
     "browser, over CDP), or screenshot + window to look at the current state. Do not retry the same pixel action.",
+  clipboardDisabled:
+    "Clipboard sharing is turned off in Settings — the sandbox clipboard is neither read nor written. Use " +
+    "sandbox_upload to pass a file, or ask the user to copy things inside the sandbox themselves.",
+  sandboxFilesUnsupported:
+    "This isolation tier (isolated session) does not support file upload / download yet: the mapped folder " +
+    "inside the session has a different path than on the host. Navigation, clicking, typing, screenshots and " +
+    "reading pages all work; use the built-in browser to pass files, or switch back to the Windows Sandbox tier.",
   deliveryConfirmed: "The read-back matched, so the action took effect. You can continue.",
   deliveryPartial:
     "Only part of it went through (the remaining input events were not sent): take a screenshot " +
@@ -904,6 +1032,72 @@ const EN: ComputerUseBaseTexts = {
   dialogPendingBlocked: (type) =>
     `This tab still has an open JavaScript dialog (${type}). Handle it first with sandbox_dialog ` +
     "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+  bridgeIntegrityRefused: (reason, detail) => {
+    const reasons: Record<string, string> = {
+      missing: "the guest bridge executable is missing",
+      "pinned-mismatch": "the bridge SHA-256 does not match the pinned hash (the file was replaced)",
+      "version-too-old": "the bridge version is below the minimum",
+      unpinned: "the packaged build has no usable bridge hash or signature",
+      "signature-invalid": "the bridge signature is invalid",
+      "read-failed": "the bridge file could not be read",
+    };
+    return `Refusing to start the sandbox: ${reasons[reason] ?? reason} (${detail}). Reinstall the app or rebuild the guest bridge.`;
+  },
+  rcptStatus: (facts) => {
+    const state: Record<string, string> = {
+      off: "not started",
+      starting: "starting",
+      running: "running",
+      stopping: "stopping",
+      error: "error",
+    };
+    const caps = facts.capabilities;
+    const capability = caps === null
+      ? "unknown"
+      : [
+          caps.screenshot ? "screenshot" : null,
+          caps.windows ? "windows" : null,
+          caps.uia ? "UIA" : null,
+          caps.cdp ? "CDP" : null,
+          caps.sandboxFiles ? "file mapping" : null,
+          caps.realPointer ? "real pointer" : "no real pointer",
+        ].filter((item): item is string => item !== null).join(" / ");
+    const idle = facts.idleStopInMs === null
+      ? "not timed"
+      : `auto-stop in about ${Math.max(0, Math.round(facts.idleStopInMs / 60000))} min`;
+    const lease = facts.lease === null ? "idle" : `held by "${facts.lease.title || "untitled session"}"`;
+    const tiers: Record<string, string> = {
+      l1: "L1 Browser",
+      l2: "L2 Windows Sandbox",
+      l2b: "L2b Multi-session isolation",
+      l3: "L3 Linux desktop VM",
+    };
+    return [
+      `backend: ${facts.backend}`,
+      `state: ${state[facts.state] ?? facts.state}`,
+      ...(facts.isolationTier === null
+        ? []
+        : [`isolation tier: ${tiers[facts.isolationTier] ?? facts.isolationTier}`]),
+      `bridge version: ${facts.bridgeVersion ?? "not announced"}`,
+      `capabilities: ${capability}`,
+      `desktop: ${lease}`,
+      `idle stop: ${idle}`,
+    ].join("; ") + ".";
+  },
+  rcptHandoffDone: (waitedSeconds) =>
+    `The user finished that step in the sandbox (waited ${waitedSeconds}s). Take a fresh computer_screenshot before continuing.`,
+  screenshotRegionUnsupported:
+    "This backend (the Linux desktop VM) cannot capture a region: drop region and take the full screen, then click in full-screen coordinates.",
+  invalidScreenshotRegion:
+    "region must be four non-negative integers {x, y, width, height} with width and height at least 1: take a computer_screenshot first and give the region in that image's pixels.",
+  screenshotRegionOutside: (width, height) =>
+    `region is outside the ${width}×${height} screenshot: take a fresh screenshot first.`,
+  screenshotFailed: "Screenshot failed",
+  rcptHandoffCancelled: (source) =>
+    source === "timeout"
+      ? "Timed out waiting for the user. Take a screenshot to see the current state, do not repeat the same action; ask again if needed."
+      : "The user cancelled this step. Take a screenshot to see the current state and do not repeat the same action.",
+
 };
 
 /**

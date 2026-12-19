@@ -12,12 +12,15 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   sessionDesktopKey,
   type ComputerUseProbeResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type SandboxState,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { createComputerUseRuntime, type BackendController } from "./runtime.ts";
+import { applyComputerUseRequest } from "./agent-requests.ts";
+import { toPublicStartResult, type ComputerUseStartOutcome, type ComputerUseStopOutcome } from "./provider.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { resetComputerUseUiLanguageForTests, setComputerUseUiLanguage } from "./ui-language.ts";
 import { QemuSandboxProvider, QEMU_CAPABILITIES } from "./qemu.ts";
 import { ISOLATION_SESSION_CAPABILITIES } from "./isolation-session.ts";
 import { WSB_CAPABILITIES } from "./sandbox.ts";
@@ -28,9 +31,11 @@ import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
 function fakeController(
   name: "wsb" | "iso" | "qemu",
   state: SandboxState = "off",
-  options: { failStart?: boolean } = {},
+  config: { failStart?: boolean; optionalLanes?: boolean; clipboardAllowed?: boolean } = {},
 ) {
   const calls: string[] = [];
+  /** 车道方法的入参（断言「参数原样交给当前后端」；calls 只记方法名） */
+  const received: Array<{ method: string; options?: unknown }> = [];
   let current: SandboxState = state;
   const id: BackendController["id"] = name === "wsb" ? "wsb" : name === "iso" ? "isolation-session" : "qemu";
   /** 状态迁移的订阅者（门面接 deps.onStatus 用；真 provider 是同一张表，见 qemu.ts） */
@@ -45,7 +50,7 @@ function fakeController(
       : current === "off"
         ? { state: "off" }
         : current === "error"
-          ? { state: "error", message: "假的", backend: id }
+          ? { state: "error", error: { code: "unknown" as const }, backend: id }
           : current === "stopping"
             ? { state: "stopping" }
             : { state: "starting", startedAt: 1, backend: id };
@@ -76,9 +81,9 @@ function fakeController(
       calls.push("start");
       // 与真 provider 一样**逐次迁移都发**：门面漏接 deps.onStatus 时，这两条会消失
       publish("starting");
-      if (options.failStart === true) {
+      if (config.failStart === true) {
         publish("error");
-        return { ok: false, error: "假的启动失败" };
+        return { ok: false, code: "start-failed", detail: "假的启动失败" };
       }
       publish("running");
       return { ok: true };
@@ -149,7 +154,92 @@ function fakeController(
       calls.push("dispose");
     },
   };
-  return { controller, calls, status, setState: (next: SandboxState) => (current = next) };
+  /**
+   * 桥 0.18.0 的可选车道：WSB / L2b 的真实现都有；qemu 这一档没有（optionalLanes: false），
+   * 门面对它必须回结构化拒绝而不是 TypeError。
+   */
+  if (config.optionalLanes !== false) {
+    controller.uiaFind = async (laneOptions) => {
+      calls.push("uiaFind");
+      received.push({ method: "uiaFind", options: laneOptions });
+      return {
+        ok: true,
+        hwnd: 1,
+        found: true,
+        property: laneOptions.property,
+        value: laneOptions.value,
+        name: "Save",
+        controlType: "button",
+        elapsedMs: 1,
+      };
+    };
+    controller.uiaWait = async (laneOptions) => {
+      calls.push("uiaWait");
+      received.push({ method: "uiaWait", options: laneOptions });
+      return {
+        ok: true,
+        hwnd: 1,
+        condition: laneOptions.condition,
+        matched: true,
+        timedOut: false,
+        polls: 1,
+        elapsedMs: 1,
+        state: { exists: true },
+      };
+    };
+    controller.uiaWm = async (laneOptions) => {
+      calls.push("uiaWm");
+      received.push({ method: "uiaWm", options: laneOptions });
+      return {
+        ok: true,
+        hwnd: 1,
+        action: laneOptions.perform,
+        targetHwnd: 1,
+        name: "txtEdit",
+        controlType: "edit",
+        posted: 3,
+        expected: 3,
+        elapsedMs: 1,
+      };
+    };
+    controller.winAct = async (laneOptions) => {
+      calls.push("winAct");
+      received.push({ method: "winAct", options: laneOptions });
+      return {
+        ok: true,
+        action: laneOptions.perform,
+        hwnd: 1,
+        title: "记事本",
+        activated: true,
+        newWindows: [],
+        newWindowCount: 0,
+      };
+    };
+    controller.dialog = async (laneOptions) => {
+      calls.push("dialog");
+      received.push({ method: "dialog", options: laneOptions });
+      return {
+        ok: true,
+        action: laneOptions.perform,
+        dialogKind: "open",
+        title: "打开",
+        pathSet: laneOptions.path !== undefined,
+      };
+    };
+    controller.clipboard = async (laneOptions) => {
+      calls.push("clipboard");
+      received.push({ method: "clipboard", options: laneOptions });
+      // 与真 provider 同一条纪律：allow=false 时**不下发命令**，直接拒绝
+      if (!laneOptions.allow) return { ok: false, reason: { code: "clipboard-disabled" } };
+      return { ok: true, action: laneOptions.perform, hasText: laneOptions.perform === "read" };
+    };
+    controller.clipboardAllowed = async () => {
+      calls.push("clipboardAllowed");
+      received.push({ method: "clipboardAllowed" });
+      return config.clipboardAllowed ?? false;
+    };
+  }
+  return { controller, calls, received, status, setState: (next: SandboxState) => (current = next) };
 }
 
 function probeResult(): ComputerUseProbeResult {
@@ -203,9 +293,66 @@ describe("运行时门面", () => {
     assert.equal(runtime.runningBackend(), "isolation-session");
   });
 
+  it("并发 start 只触发一次后端启动（single-flight），并发 ensureRunning 共用同一次", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    let releaseStart: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    const originalStart = wsb.controller.start;
+    let underlying = 0;
+    wsb.controller.start = async () => {
+      underlying += 1;
+      await gate;
+      return originalStart();
+    };
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const a = runtime.start();
+    const b = runtime.start();
+    const c = runtime.ensureRunning();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(underlying, 1, "并发调用只许真正启动一次");
+    releaseStart();
+    assert.deepEqual(await Promise.all([a, b, c]), [{ ok: true }, { ok: true }, { ok: true }]);
+    assert.deepEqual(wsb.calls.filter((call) => call === "start"), ["start"]);
+
+    // single-flight 结束后直接 start 仍按原语义再次启动（切后端语义不变）
+    await runtime.start();
+    assert.equal(underlying, 2);
+  });
+
+  it("ensureRunning：off 时启动一次；running/starting/stopping/error 不重复启动", async () => {
+    const wsb = fakeController("wsb", "running");
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+    assert.deepEqual(wsb.calls, [], "running 不重复启动");
+
+    for (const state of ["starting", "stopping", "error"] as const) {
+      wsb.setState(state);
+      assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+      assert.deepEqual(wsb.calls, [], `${state} 不擅自启动，沿用现有 readiness 错误`);
+    }
+
+    wsb.setState("off");
+    assert.deepEqual(await runtime.ensureRunning(), { ok: true });
+    assert.deepEqual(wsb.calls, ["start"], "只有 off 才自动启动");
+  });
+
   it("停不掉旧后端就不启动新的（两个隔离同时活着比启动失败更难解释）", async () => {
     const wsb = fakeController("wsb", "running");
-    wsb.controller.stop = async () => ({ ok: false, error: "VM 还留着" });
+    wsb.controller.stop = async () => ({ ok: false, code: "start-failed", detail: "VM 还留着" });
     const iso = fakeController("iso");
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -215,7 +362,9 @@ describe("运行时门面", () => {
     });
     const started = await runtime.start();
     assert.equal(started.ok, false);
-    assert.match(started.ok === false ? started.error : "", /VM 还留着/);
+    assert.equal(started.ok === false ? started.code : "", "backend-switch-stop-failed");
+    assert.equal(started.ok === false ? started.params?.backend : undefined, "wsb");
+    assert.equal(started.ok === false ? started.params?.causeDetail : undefined, "VM 还留着");
     assert.deepEqual(iso.calls, []);
   });
 
@@ -290,7 +439,7 @@ describe("运行时门面", () => {
     const iso = fakeController("iso");
     iso.controller.start = async () => {
       iso.setState("error");
-      return { ok: false, error: "假的启动失败" };
+      return { ok: false, code: "start-failed", detail: "假的启动失败" };
     };
     const runtime = createComputerUseRuntime({
       wsb: { ...wsb.controller, probe: async () => probeResult() },
@@ -358,7 +507,7 @@ describe("运行时门面", () => {
     });
     const shot = await runtime.screenshot();
     assert.equal(shot.ok, false);
-    assert.match(shot.ok === false ? shot.error : "", /没有在运行/);
+    assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
     const cmd = await runtime.guestCommand("ping", {});
     assert.equal(cmd.ok, false);
   });
@@ -375,7 +524,11 @@ describe("运行时门面", () => {
       });
       const uia = await runtime.uiaList({ title: "记事本" });
       assert.equal(uia.ok, false, state);
-      const message = uia.ok === false ? uia.error : "";
+      if (uia.ok) return;
+      assert.deepEqual(uia.reason, {
+        code: state === "starting" ? "sandbox-starting" : "sandbox-error-state",
+      });
+      const message = computerUseFailureText(uia.reason, computerUseUiTexts("zh"));
       // 第一句就是原因：没有在启动 / 出错，而不是「没找到标题包含…的窗口」
       assert.match(message, state === "starting" ? /还在启动/ : /错误状态/, state);
       assert.doesNotMatch(message, /没找到标题包含/, state);
@@ -384,7 +537,11 @@ describe("运行时门面", () => {
       // 截图同一个口径
       const shot = await runtime.screenshot();
       assert.equal(shot.ok, false, state);
-      assert.match(shot.ok === false ? shot.error : "", state === "starting" ? /还在启动/ : /错误状态/, state);
+      assert.equal(
+        shot.ok === false ? shot.code : "",
+        state === "starting" ? "sandbox-starting" : "sandbox-error-state",
+        state,
+      );
     }
   });
 
@@ -413,11 +570,16 @@ describe("运行时门面", () => {
       }) },
       isolation: iso.controller as unknown as IsolationSessionController,
       backend: () => "wsb",
-      probeIsolation: async () => ({ available: false, reason: "缺 Node 24.21", nodeVersion: "24.14.0", nodeOk: false }),
+      probeIsolation: async () => ({
+        available: false,
+        reason: { code: "node-too-old", detail: "24.14.0" },
+        nodeVersion: "24.14.0",
+        nodeOk: false,
+      }),
     });
     const result = await runtime.probe();
     assert.equal(result.isolationSession.available, false);
-    assert.match(result.isolationSession.reason ?? "", /24\.21/);
+    assert.deepEqual(result.isolationSession.reason, { code: "node-too-old", detail: "24.14.0" });
   });
 });
 
@@ -441,33 +603,64 @@ describe("provider 面（P3 的空位与能力声明）", () => {
     assert.equal(runtime.capabilities()?.sandboxFiles, true);
   });
 
-  it("QEMU：镜像不全时启动如实失败（带上缺哪个文件），不抛异常也不假装成功", async () => {
-    // 指到一个不存在的镜像目录：真的去 spawn 之前就该被 missingQemuVmFiles 拦住
-    const qemu = new QemuSandboxProvider({
-      paths: {
+  it("QEMU：镜像不全时启动如实失败，只回 params.missing（不带本地化整句）；切语言仍按新语言渲染", async () => {
+    resetComputerUseUiLanguageForTests();
+    setComputerUseUiLanguage("zh");
+    try {
+      const paths = {
         imageDir: "/nonexistent-orbita-p3",
         qemuDir: "/nonexistent-orbita-p3/qemu",
         qemu: "/nonexistent-orbita-p3/qemu/root/mingw64/bin/qemu-system-x86_64.exe",
         disk: "/nonexistent-orbita-p3/desktop.qcow2",
         kernel: "/nonexistent-orbita-p3/vmlinuz-virt",
         initrd: "/nonexistent-orbita-p3/initramfs-orbita.cpio.gz",
-      },
-    });
-    assert.deepEqual(qemu.status(), { state: "off" });
-    const started = await qemu.start();
-    assert.equal(started.ok, false);
-    // 错误要能照着做：点名缺的那个文件
-    assert.match(started.ok === false ? started.error : "", /desktop\.qcow2/);
-    assert.equal(qemu.status().state, "error");
-    // 没起来过（或起失败了）→ stop 是幂等的成功（语义是「让它别在跑」）
-    assert.deepEqual(await qemu.stop(), { ok: true });
-    assert.deepEqual(qemu.status(), { state: "off" });
-    // 能力按**实现**声明：Linux 侧没有 UIA / 没有按窗口截图 / 快照还没接
-    assert.equal(qemu.capabilities.uia, false);
-    assert.equal(qemu.capabilities.windows, false);
-    assert.equal(qemu.capabilities.snapshot, "none");
-    // 一台 VM 一块屏幕：租约是全局独占键（per-session 要等 VM 池）
-    assert.equal(qemu.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+      };
+      const qemu = new QemuSandboxProvider({ paths });
+      assert.deepEqual(qemu.status(), { state: "off" });
+      const started = await qemu.start();
+      assert.equal(started.ok, false);
+      if (started.ok) return;
+      // zh 下生成的事实：只有 code + params.missing，没有本地化整句 detail
+      assert.equal(started.code, "qemu-vm-files-missing");
+      assert.equal(started.detail, undefined, "detail 不能是 cuTexts 整句");
+      assert.deepEqual(started.params?.missing, [paths.qemu, paths.disk, paths.kernel, paths.initrd]);
+      // 只回结构化事实：不再带本地化整句 error 字段
+      assert.equal("error" in started, false);
+      const status = qemu.status();
+      assert.equal(status.state, "error");
+      if (status.state === "error") {
+        assert.equal(status.error.code, "qemu-vm-files-missing");
+        assert.equal(status.error.detail, undefined);
+        assert.deepEqual(status.error.params?.missing, started.params?.missing);
+      }
+      // IPC 公共结果剥掉内部 error
+      const publicResult = toPublicStartResult(started);
+      assert.equal("error" in publicResult, false);
+      assert.equal(publicResult.ok, false);
+      if (publicResult.ok) return;
+      // 先 zh 生成事实，再切 en：renderer 仍按 en 文案列出缺件
+      setComputerUseUiLanguage("en");
+      const enText = computerUseFailureText(publicResult, computerUseUiTexts("en"));
+      assert.match(enText, /The L3 image or QEMU is incomplete/);
+      for (const missing of [paths.qemu, paths.disk, paths.kernel, paths.initrd]) {
+        assert.ok(enText.includes(missing), missing);
+      }
+      assert.doesNotMatch(enText, /[\u4e00-\u9fff]/, "en 不能残留中文（含中文标点）");
+      assert.doesNotMatch(enText, /、/);
+      const zhText = computerUseFailureText(publicResult, computerUseUiTexts("zh"));
+      assert.match(zhText, /L3 镜像或 QEMU 不全/);
+      assert.ok(zhText.includes("desktop.qcow2"));
+      // 没起来过（或起失败了）→ stop 是幂等的成功（语义是「让它别在跑」）
+      assert.deepEqual(await qemu.stop(), { ok: true });
+      assert.deepEqual(qemu.status(), { state: "off" });
+      // 能力按**实现**声明：Linux 侧没有 UIA / 没有按窗口截图 / 快照还没接
+      assert.equal(qemu.capabilities.uia, false);
+      assert.equal(qemu.capabilities.windows, false);
+      assert.equal(qemu.capabilities.snapshot, "none");
+      assert.equal(qemu.desktopKey("A"), COMPUTER_USE_DESKTOP_KEY);
+    } finally {
+      resetComputerUseUiLanguageForTests();
+    }
   });
 
   it("选到 L3（qemu）时：先停掉正在跑的 WSB，再起 QEMU，runningBackend 报 qemu", async () => {
@@ -479,11 +672,11 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       id: "qemu" as const,
       capabilities: QEMU_CAPABILITIES,
       status: () => ({ state: "off" }) as SandboxStatus,
-      start: async (): Promise<ComputerUseStartResult> => {
+      start: async (): Promise<ComputerUseStartOutcome> => {
         qemuCalls.push("start");
         return { ok: true };
       },
-      stop: async (): Promise<ComputerUseStopResult> => {
+      stop: async (): Promise<ComputerUseStopOutcome> => {
         qemuCalls.push("stop");
         return { ok: true };
       },
@@ -514,11 +707,11 @@ describe("provider 面（P3 的空位与能力声明）", () => {
       id: "qemu" as const,
       capabilities: QEMU_CAPABILITIES,
       status: () => ({ state: "off" }) as SandboxStatus,
-      start: async (): Promise<ComputerUseStartResult> => {
+      start: async (): Promise<ComputerUseStartOutcome> => {
         qemuCalls.push("start");
         return { ok: true };
       },
-      stop: async (): Promise<ComputerUseStopResult> => {
+      stop: async (): Promise<ComputerUseStopOutcome> => {
         qemuCalls.push("stop");
         return { ok: true };
       },
@@ -533,11 +726,16 @@ describe("provider 面（P3 的空位与能力声明）", () => {
     });
     const started = await runtime.start();
     assert.equal(started.ok, false);
-    const error = started.ok === false ? started.error : "";
-    // 拒绝要能照着做：说清这是开发者后端、镜像自备、以及怎么打开
+    assert.equal(started.ok === false ? started.code : "", "dev-backend-refusal");
+    assert.equal(started.ok === false && "error" in started, false);
+    // 拒绝要能照着做：说清这是开发者后端、镜像自备、以及怎么打开（zh/en 都从文案表渲染）
+    const zh = computerUseFailureText(started.ok === false ? started : { code: "unknown" }, computerUseUiTexts("zh"));
     for (const needle of ["开发者后端", "自备", "镜像", "ORBITA_CU_DEV_BACKENDS"]) {
-      assert.ok(error.includes(needle), `拒绝文案缺「${needle}」：${error}`);
+      assert.ok(zh.includes(needle), `拒绝文案缺「${needle}」：${zh}`);
     }
+    const en = computerUseFailureText(started.ok === false ? started : { code: "unknown" }, computerUseUiTexts("en"));
+    assert.match(en, /developer backend/i);
+    assert.doesNotMatch(en, /[一-鿿]/);
     // 被拒的档位不该先把正在跑的后端拆掉，也不该真去起 qemu
     assert.deepEqual(wsb.calls, []);
     assert.deepEqual(qemuCalls, []);
@@ -760,5 +958,202 @@ describe("空闲自动停止", () => {
     clock.advance(10 * 60_000);
     await flush();
     assert.deepEqual(wsb.calls.filter((call) => call === "stop"), ["stop"]);
+  });
+});
+
+// ── runtime → applyComputerUseRequest 的接线（桥 0.18.0 的可选车道 P0）──────
+//
+// 曾经整条缺失：门面只转发 windowShot / listWindows / uiaList / uiaAct / guestCommand*，
+// applyComputerUseRequest 在门面上看到 uiaFind === undefined，把真机请求判成 wrong-lane
+// （WSB 真机上 clipboard-read / clipboard-write / activate 与 computer_uia wait 全部失败）。
+// 下面钉住三件事：六条命令只落到「正在跑的那只」且参数原样、clipboard 的 allow 来自
+// runtime 的开关、没就绪 / 没实现时回结构化拒绝而不是 TypeError 或伪成功。
+
+describe("runtime → applyComputerUseRequest 接线（可选车道）", () => {
+  /** 正在跑的 wsb 假后端；iso 与 qemu 都 off，所以「当前后端」只可能是 wsb */
+  function wiring(config: { clipboardAllowed?: boolean } = {}) {
+    const wsb = fakeController("wsb", "running", config);
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    return { runtime, wsb, iso };
+  }
+
+  async function wire(
+    runtime: ReturnType<typeof wiring>["runtime"],
+    request: Parameters<typeof applyComputerUseRequest>[2],
+  ) {
+    // 与 index.ts 同一条调用：能力取门面回答的「现在在跑谁」
+    return applyComputerUseRequest(runtime, "session-A", request, runtime.capabilities());
+  }
+
+  it("uia-find / uia-wait / uia-wm / win-act / dialog：不再 wrong-lane，参数原样交给当前后端，只调一次", async () => {
+    {
+      const { runtime, wsb, iso } = wiring();
+      const outcome = await wire(runtime, {
+        action: "uia-find",
+        window: "记事本",
+        ref: "g2:r1",
+        name: "Save",
+        property: "name",
+        value: "保存",
+        timeoutMs: 3000,
+      });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "uia-find-found");
+      assert.deepEqual(wsb.received, [
+        {
+          method: "uiaFind",
+          options: { title: "记事本", ref: "g2:r1", name: "Save", property: "name", value: "保存", timeoutMs: 3000 },
+        },
+      ]);
+      assert.deepEqual(iso.calls, []);
+    }
+    {
+      const { runtime, wsb } = wiring();
+      const outcome = await wire(runtime, { action: "uia-wait", window: 4321, condition: "exists", timeoutMs: 5000 });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "uia-wait");
+      assert.deepEqual(wsb.received, [
+        { method: "uiaWait", options: { hwnd: 4321, condition: "exists", timeoutMs: 5000 } },
+      ]);
+    }
+    {
+      const { runtime, wsb } = wiring();
+      const outcome = await wire(runtime, {
+        action: "uia-wm",
+        window: "记事本",
+        ref: "g3:r2",
+        perform: "type",
+        text: "abc",
+      });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "uia-wm");
+      assert.deepEqual(wsb.received, [
+        { method: "uiaWm", options: { title: "记事本", ref: "g3:r2", perform: "type", text: "abc" } },
+      ]);
+    }
+    {
+      const { runtime, wsb } = wiring();
+      const outcome = await wire(runtime, { action: "win-act", window: "记事本", perform: "activate" });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "win-act");
+      assert.deepEqual(wsb.received, [{ method: "winAct", options: { title: "记事本", perform: "activate" } }]);
+    }
+    {
+      const { runtime, wsb } = wiring();
+      const outcome = await wire(runtime, { action: "dialog", perform: "fill", path: "C:\\out\\a.txt" });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "dialog");
+      assert.deepEqual(wsb.received, [
+        { method: "dialog", options: { perform: "fill", path: "C:\\out\\a.txt" } },
+      ]);
+    }
+  });
+
+  it("clipboard：allow 来自 runtime 当前后端的开关（true 才下发、false 由 provider 明确拒）", async () => {
+    {
+      const { runtime, wsb } = wiring({ clipboardAllowed: true });
+      const outcome = await wire(runtime, { action: "clipboard", perform: "read" });
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) assert.equal(outcome.receipt?.code, "clipboard");
+      assert.deepEqual(wsb.received, [
+        { method: "clipboardAllowed" },
+        { method: "clipboard", options: { perform: "read", allow: true } },
+      ]);
+    }
+    {
+      const { runtime, wsb } = wiring({ clipboardAllowed: false });
+      const outcome = await wire(runtime, { action: "clipboard", perform: "write", text: "hi" });
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) assert.deepEqual(outcome.reason, { code: "clipboard-disabled" });
+      // allow=false 时 provider 在发桥命令之前就拒（与真 provider 同一条纪律）
+      assert.deepEqual(wsb.received, [
+        { method: "clipboardAllowed" },
+        { method: "clipboard", options: { perform: "write", text: "hi", allow: false } },
+      ]);
+    }
+  });
+
+  it("没就绪（starting）：六条都回既有 readiness 码、一条命令也不发；clipboardAllowed 按关闭且不问后端", async () => {
+    const wsb = fakeController("wsb", "starting", { clipboardAllowed: true });
+    const iso = fakeController("iso");
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      backend: () => "wsb",
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+    const requests: Array<Parameters<typeof applyComputerUseRequest>[2]> = [
+      { action: "uia-find", window: 1, property: "name", value: "x" },
+      { action: "uia-wait", window: 1, condition: "exists" },
+      { action: "uia-wm", window: 1, perform: "click" },
+      { action: "win-act", window: 1, perform: "activate" },
+      { action: "dialog", perform: "cancel" },
+      { action: "clipboard", perform: "read" },
+    ];
+    for (const request of requests) {
+      const outcome = await wire(runtime, request);
+      assert.equal(outcome.ok, false, request.action);
+      if (!outcome.ok) assert.deepEqual(outcome.reason, { code: "sandbox-starting" }, request.action);
+    }
+    assert.deepEqual(wsb.received, [], "未就绪时一条都不许下发");
+    assert.equal(await runtime.clipboardAllowed(), false, "没在跑时开关按关闭，也不去问后端");
+    assert.deepEqual(wsb.received, []);
+  });
+
+  it("后端没实现某条可选车道（qemu）：回 sandbox-not-implemented（不是 TypeError、不是 wrong-lane）；qemu-unsupported 原样保留", async () => {
+    const wsb = fakeController("wsb");
+    const iso = fakeController("iso");
+    const qemu = fakeController("qemu", "running", { optionalLanes: false });
+    // QEMU 真实现的 uia 车道：明拒是它自己的事，门面只原样转出
+    qemu.controller.uiaList = async () => ({
+      ok: false,
+      reason: { code: "qemu-unsupported", params: { capability: "uia" } },
+    });
+    const runtime = createComputerUseRuntime({
+      wsb: { ...wsb.controller, probe: async () => probeResult() },
+      isolation: iso.controller as unknown as IsolationSessionController,
+      qemu: qemu.controller,
+      backend: () => "qemu",
+      devBackends: () => true,
+      probeIsolation: async () => ({ available: true, reason: null, nodeVersion: "24.21.0", nodeOk: true }),
+    });
+
+    const missing = await wire(runtime, { action: "uia-wait", window: 1, condition: "exists" });
+    assert.equal(missing.ok, false);
+    if (!missing.ok) {
+      assert.deepEqual(missing.reason, { code: "unknown", detail: "sandbox-not-implemented" });
+      assert.notEqual(missing.reason.code, "wrong-lane");
+    }
+
+    // 老车道不动：QEMU 的 qemu-unsupported 照旧原样透出
+    const listed = await wire(runtime, { action: "uia-list", window: 1 });
+    assert.equal(listed.ok, false);
+    if (!listed.ok) assert.deepEqual(listed.reason, { code: "qemu-unsupported", params: { capability: "uia" } });
+
+    // 连 clipboardAllowed 都没实现：按关闭，不炸
+    assert.equal(await runtime.clipboardAllowed(), false);
+  });
+
+  it("clipboardAllowed 不触发活动计时：问一次开关不会把空闲自动停止往后推", async () => {
+    const clock = fakeIdleClock();
+    const { runtime, wsb } = makeIdleRuntime({ minutes: 30, clock });
+    await runtime.start();
+    await flush();
+    assert.equal(clock.pending(), 1);
+
+    clock.advance(20 * 60_000);
+    await flush();
+    assert.equal(await runtime.clipboardAllowed(), false);
+    await flush();
+
+    clock.advance(10 * 60_000);
+    await flush();
+    assert.deepEqual(wsb.calls.filter((call) => call === "stop"), ["stop"], "30 分钟到点照停");
   });
 });

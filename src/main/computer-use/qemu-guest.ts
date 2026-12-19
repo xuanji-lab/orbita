@@ -19,7 +19,17 @@
  */
 import http from "node:http";
 
-import { cuTexts } from "./ui-language.ts";
+import type { ComputerUseFailure } from "../../shared/computer-use.ts";
+
+/** QEMU guest / RFB 的结构化错误：只带 code + params/detail，句子在 formatter */
+export class QemuGuestError extends Error {
+  readonly failure: ComputerUseFailure;
+  constructor(failure: ComputerUseFailure) {
+    super(failure.code);
+    this.name = "QemuGuestError";
+    this.failure = failure;
+  }
+}
 
 /** 一个 guest 服务的地址与令牌（每次起 VM 现生成，见 qemu-vm.ts 的 orbita_token=） */
 export interface GuestDeskChannel {
@@ -27,13 +37,18 @@ export interface GuestDeskChannel {
   token: string;
 }
 
-export interface DeskReply {
-  ok: boolean;
-  /** 回执里的其余扁平字段（字段名与 CGI 一一对应） */
-  fields: Record<string, unknown>;
-  /** ok:false 时给模型读的人话（CGI 的原话，宿主不改写） */
-  error?: string;
-}
+export type DeskReply =
+  | {
+      ok: true;
+      /** 回执里的其余扁平字段（字段名与 CGI 一一对应） */
+      fields: Record<string, unknown>;
+    }
+  | {
+      ok: false;
+      fields: Record<string, unknown>;
+      /** 结构化失败：guest 原话只放 detail，句子在 formatter */
+      reason: ComputerUseFailure;
+    };
 
 export interface DeskShot {
   png: Buffer;
@@ -92,17 +107,20 @@ function post(channel: GuestDeskChannel, body: string, timeoutMs: number): Promi
       },
     );
     request.on("timeout", () => {
-      request.destroy(new Error(cuTexts().qemuGuestTimeout(timeoutMs, channel.port)));
+      request.destroy(
+        new QemuGuestError({ code: "qemu-guest-timeout", params: { port: channel.port, timeoutMs } }),
+      );
     });
     request.on("error", reject);
     request.end(body);
   });
 }
 
-/** 服务没应答时给模型/用户的那句话。**点名端口**：同一台机器上可能开着别的实例 */
-export function guestUnreachableMessage(channel: GuestDeskChannel, cause: unknown): string {
+/** 服务没应答时的结构化失败（点名端口；原因原文只放 detail） */
+function guestUnreachableFailure(channel: GuestDeskChannel, cause: unknown): ComputerUseFailure {
+  if (cause instanceof QemuGuestError) return cause.failure;
   const reason = cause instanceof Error ? cause.message : String(cause);
-  return cuTexts().qemuGuestUnreachable(channel.port, reason);
+  return { code: "qemu-guest-unreachable", params: { port: channel.port }, detail: reason };
 }
 
 /** 发一条命令并解析 JSON 回执。**ok:false 不抛异常**：那是 guest 给模型的人话，要原样往上带 */
@@ -116,20 +134,24 @@ export async function deskCommand(
   try {
     raw = await post(channel, encodeBody(payload), timeoutMs);
   } catch (cause) {
-    return { ok: false, fields: {}, error: guestUnreachableMessage(channel, cause) };
+    return { ok: false, fields: {}, reason: guestUnreachableFailure(channel, cause) };
   }
   if (raw.status !== 200) {
-    return { ok: false, fields: {}, error: cuTexts().qemuGuestHttp(raw.status, channel.port) };
+    return {
+      ok: false,
+      fields: {},
+      reason: { code: "qemu-guest-http", params: { status: raw.status, port: channel.port } },
+    };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.body.toString("utf8"));
   } catch {
     const snippet = raw.body.toString("utf8").slice(0, 200);
-    return { ok: false, fields: {}, error: cuTexts().qemuGuestNotJson(snippet) };
+    return { ok: false, fields: {}, reason: { code: "qemu-guest-not-json", params: { snippet } } };
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { ok: false, fields: {}, error: cuTexts().qemuGuestNotObject };
+    return { ok: false, fields: {}, reason: { code: "qemu-guest-not-object" } };
   }
   const record = parsed as Record<string, unknown>;
   if (record["ok"] !== true) {
@@ -137,7 +159,10 @@ export async function deskCommand(
     return {
       ok: false,
       fields: record,
-      error: typeof error === "string" && error !== "" ? error : cuTexts().qemuGuestRefusedNoReason,
+      reason: {
+        code: "qemu-guest-refused",
+        ...(typeof error === "string" && error !== "" ? { detail: error } : {}),
+      },
     };
   }
   return { ok: true, fields: record };
@@ -169,9 +194,11 @@ export async function deskScreenshot(
   try {
     raw = await post(channel, encodeBody(fields), timeoutMs);
   } catch (cause) {
-    throw new Error(guestUnreachableMessage(channel, cause));
+    throw new QemuGuestError(guestUnreachableFailure(channel, cause));
   }
-  if (raw.status !== 200) throw new Error(cuTexts().qemuShotHttp(raw.status));
+  if (raw.status !== 200) {
+    throw new QemuGuestError({ code: "qemu-shot-http", params: { status: raw.status } });
+  }
   if (!raw.contentType.startsWith("image/")) {
     // CGI 出错时回的是 JSON（ok:false）——把那句话原样带出来，别只报「不是图」
     let reason = raw.body.toString("utf8").slice(0, 300);
@@ -181,10 +208,10 @@ export async function deskScreenshot(
     } catch {
       // 不是 JSON 就用原文片段
     }
-    throw new Error(cuTexts().qemuNoShot(reason));
+    throw new QemuGuestError({ code: "qemu-no-shot", detail: reason });
   }
   const size = pngSize(raw.body);
-  if (size === null) throw new Error(cuTexts().qemuShotBadPng);
+  if (size === null) throw new QemuGuestError({ code: "qemu-shot-bad-png" });
   return { png: raw.body, ...size };
 }
 
@@ -232,9 +259,9 @@ export async function waitForDesk(
   const timeoutMs = options.timeoutMs ?? 90_000;
   const intervalMs = options.intervalMs ?? 400;
   const deadline = Date.now() + timeoutMs;
-  let lastError = cuTexts().qemuWaitNotTried;
+  let lastFailure: ComputerUseFailure | null = null;
   while (Date.now() < deadline) {
-    if (options.signal?.aborted === true) throw new Error(cuTexts().qemuWaitCancelled);
+    if (options.signal?.aborted === true) throw new QemuGuestError({ code: "qemu-wait-cancelled" });
     const reply = await deskCommand(channel, { cmd: "ping" }, 5_000);
     if (reply.ok) {
       const width = reply.fields["w"];
@@ -244,11 +271,25 @@ export async function waitForDesk(
         const version = reply.fields["version"];
         return { width, height, ...(typeof version === "string" ? { version } : {}) };
       }
-      lastError = desktop === 1 ? cuTexts().qemuDesktopWrongSize : cuTexts().qemuDesktopNotUp;
+      lastFailure =
+        desktop === 1
+          ? { code: "qemu-desktop-wrong-size" }
+          : { code: "qemu-desktop-not-up" };
     } else {
-      lastError = reply.error ?? cuTexts().qemuNoReason;
+      lastFailure = reply.reason;
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  throw new Error(cuTexts().qemuWaitTimeout(Math.round(timeoutMs / 1000), lastError));
+  throw new QemuGuestError({
+    code: "qemu-wait-timeout",
+    params: {
+      seconds: Math.round(timeoutMs / 1000),
+      ...(lastFailure === null
+        ? {}
+        : {
+            causeCode: lastFailure.code,
+            ...(lastFailure.detail === undefined ? {} : { causeDetail: lastFailure.detail }),
+          }),
+    },
+  });
 }

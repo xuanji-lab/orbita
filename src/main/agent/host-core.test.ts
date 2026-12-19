@@ -452,6 +452,76 @@ describe("answerReadTask —— 读 task 请求的发送侧（B-1）", () => {
   });
 });
 
+describe("answerComputerUse —— 电脑使用回执的完整透传（P0-2A）", () => {
+  test("facts / handoff / traceId / delivery / evidence 原样穿过，不被重拼吞掉", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ctx = await freshHost();
+    // 没开机时静默（与 readTask 同一条纪律：不为一条回执拉起 runtime）
+    ctx.host.answerComputerUse("r0", { ok: false, reason: { code: "internal-error", detail: "gone" } });
+    assert.equal(ctx.forks(), 0);
+
+    const pending = firstSubmit(ctx.host, "s1");
+    ctx.child().emit({ type: "ready" });
+    await flush();
+    ctx.child().emit({ type: "created", sessionId: "s1", piSessionFile: null });
+    await pending;
+
+    const facts = {
+      backend: "wsb",
+      state: "running" as const,
+      running: true,
+      bridgeVersion: "0.19.0",
+      capabilities: {
+        gui: true,
+        realPointer: true,
+        screenshot: true,
+        windows: true,
+        uia: true,
+        evidence: "value" as const,
+        cdp: true,
+        sandboxFiles: true,
+        desktopScope: "shared" as const,
+        snapshot: "none" as const,
+      },
+      isolationTier: "l2" as const,
+      idleStopInMs: 60_000,
+      lease: null,
+      probeReady: true,
+    };
+    ctx.host.answerComputerUse("r1", { ok: true, facts });
+    ctx.host.answerComputerUse("r2", {
+      ok: true,
+      receipt: { code: "handoff", params: { decision: "done", seconds: 1, source: "answered" } },
+      handoff: { decision: "done", source: "answered" },
+      traceId: "t-1",
+      delivery: "confirmed",
+      evidence: { kind: "window", detail: "Edge" },
+    });
+    ctx.host.answerComputerUse("r3", { ok: false, reason: { code: "guest-timeout", detail: "boom" }, failureKind: "timeout", nextRung: "observe" });
+
+    const posted = ctx.child().posted.slice(-3);
+    assert.deepEqual(posted[0], { type: "computerUseResult", requestId: "r1", ok: true, facts });
+    assert.deepEqual(posted[1], {
+      type: "computerUseResult",
+      requestId: "r2",
+      ok: true,
+      receipt: { code: "handoff", params: { decision: "done", seconds: 1, source: "answered" } },
+      handoff: { decision: "done", source: "answered" },
+      traceId: "t-1",
+      delivery: "confirmed",
+      evidence: { kind: "window", detail: "Edge" },
+    });
+    assert.deepEqual(posted[2], {
+      type: "computerUseResult",
+      requestId: "r3",
+      ok: false,
+      reason: { code: "guest-timeout", detail: "boom" },
+      failureKind: "timeout",
+      nextRung: "observe",
+    });
+  });
+});
+
 describe("steer —— 父→子注入的发送侧（子会话）", () => {
   test("进程活着就发 steer 命令，delivery 原样带上", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

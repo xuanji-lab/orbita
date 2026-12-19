@@ -9,7 +9,7 @@
  * `backend_unavailable`，很容易被误判成「会话起不来」——所以要在启动前先判。
  */
 
-import { cuTexts } from "./ui-language.ts";
+import type { ComputerUseIsolationReason } from "../../shared/computer-use.ts";
 export function nodeSupportsNativeStdio(version: string): boolean {
   const parts = version.trim().replace(/^v/, "").split(".");
   const major = Number.parseInt(parts[0] ?? "", 10);
@@ -22,7 +22,7 @@ export function nodeSupportsNativeStdio(version: string): boolean {
   return major >= 27;
 }
 
-/** 版本不够时给用户看的话（`nodeOk:false` 时由它解释，而不是一句「不可用」） */
-export function nodeTooOldReason(version: string): string {
-  return cuTexts().nodeTooOld(version);
+/** 版本不够时的结构化原因（`nodeOk:false` 时由它解释；文案由 renderer 按语言组装） */
+export function nodeTooOldReason(version: string): ComputerUseIsolationReason {
+  return { code: "node-too-old", detail: version };
 }

@@ -41,10 +41,9 @@
 import { randomUUID } from "node:crypto";
 import {
   COMPUTER_USE_CONSENT_TIMEOUT_MS,
-  computerUseConsentTexts,
   type ComputerUseBlockedKind,
   type ComputerUseConsent,
-  type ComputerUseConsentTexts,
+  type ComputerUseFailure,
   type ComputerUseConsentAskCancelledEvent,
   type ComputerUseConsentAskEvent,
   type ComputerUseConsentSource,
@@ -204,8 +203,8 @@ export class ComputerUseConsentWaiter {
   }
 }
 
-/** 闸门对一次工具请求的裁决：放行，或者一句给模型的拒绝 / 停止文本。 */
-export type ConsentVerdict = { ok: true } | { ok: false; error: string };
+/** 闸门对一次工具请求的裁决：放行，或者原因码（句子由 agent 工具层按界面语言渲染）。 */
+export type ConsentVerdict = { ok: true } | { ok: false; reason: ComputerUseFailure };
 
 /** 读会话时闸门要的两件事（一次读盘拿齐，避免「读两次、中间被删」的缝） */
 export interface ComputerUseConsentFacts {
@@ -217,7 +216,7 @@ export interface ComputerUseConsentFacts {
   source: ComputerUseConsentSource | null;
   /**
    * 这一条会话、这一轮，用户能不能看到并回答那个提问：null = 能；否则是**缘故**
-   * （不是文案——文案按界面语言从 `computerUseConsentTexts` 取）。
+   * （不是文案——文案按界面语言由 agent / renderer 从 consent 文案表取）。
    * 由 `shared/computer-use.ts` 的 `computerUseBlockedReason(会话身份, 这一轮的发起者)` 算出来——
    * **只此一处判据**（子会话 / 幕后 / 未 promoted 的自动化会话 → 主会话专用；
    * 自动化发起的轮次 → 不弹提问）。闸门只负责当场拒。
@@ -248,7 +247,6 @@ export interface ComputerUseConsentGateDeps {
    * 那几句固定文本按**界面语言**取（2026-11-28 验收 P2-1）。每次现读：用户切了语言，
    * 下一条工具回执就跟上；读不到按英文（与界面缺省一致）。
    */
-  texts: () => Promise<ComputerUseConsentTexts>;
   log?: (message: string) => void;
 }
 
@@ -302,20 +300,22 @@ export function createComputerUseConsentGate(deps: ComputerUseConsentGateDeps): 
     sessionId: string,
     action: ComputerUseToolRequest["action"],
   ): Promise<ConsentVerdict> => {
-    const texts = await deps.texts().catch(() => computerUseConsentTexts("en"));
     const facts = await deps.read(sessionId).catch(() => null);
     // 会话不存在：没有 meta 可记，也没有人可以被问。fail closed。
-    if (facts === null) return { ok: false, error: texts.denied };
+    if (facts === null) return { ok: false, reason: { code: "consent-denied" } };
     // 用户看不到 / 这一轮不是他发起的：确认行问了也没人答，等下去只会超时变 denied。
     // **先于授权状态判**：哪怕它的 meta 上留着 allowed，也不该在看不见的轮次里动桌面。
     if (facts.blocked !== null) {
-      return { ok: false, error: facts.blocked === "main-session-only" ? texts.mainSessionOnly : texts.unattended };
+      return {
+        ok: false,
+        reason: { code: facts.blocked === "main-session-only" ? "consent-main-session-only" : "consent-unattended" },
+      };
     }
     if (facts.consent === "allowed") return { ok: true };
     if (facts.consent === "denied") {
       // 老会话文件没有 source：按「用户拒绝」说（那时他大概率是亲手点的）
       const unanswered = facts.source === "timeout" || facts.source === "unavailable";
-      return { ok: false, error: unanswered ? texts.deniedUnanswered : texts.denied };
+      return { ok: false, reason: { code: unanswered ? "consent-denied-unanswered" : "consent-denied" } };
     }
     // unset：先确认有人能回答，再提问。窗口已关 / 无人看守时不弹一个没人看的卡，
     // 直接按拒绝落库（否则每来一条工具就要等到 120s 超时）。
@@ -323,17 +323,17 @@ export function createComputerUseConsentGate(deps: ComputerUseConsentGateDeps): 
       log(`没有可回答授权的窗口，按拒绝落库：${sessionId}`);
       await record(sessionId, "denied", "unavailable");
       // 没人能回答 ≠ 用户拒绝：模型转告用户「你拒绝了」是假话
-      return { ok: false, error: texts.deniedUnanswered };
+      return { ok: false, reason: { code: "consent-denied-unanswered" } };
     }
     const outcome = await deps.ask(sessionId, action);
     // 本轮被停掉：不写 meta，回「已停止」——用户没有表态，下一次会重新问。
     if (outcome.decision === "cancelled") {
-      return { ok: false, error: texts.stopped };
+      return { ok: false, reason: { code: "consent-stopped" } };
     }
     const recorded = await record(sessionId, outcome.decision, outcome.source, outcome.requestId);
     if (outcome.decision === "allowed" && recorded) return { ok: true };
     // 超时按拒绝收口，但**不是用户拒绝**：给模型的话要分开（同一句也出现在界面上）
-    return { ok: false, error: outcome.source === "timeout" ? texts.deniedUnanswered : texts.denied };
+    return { ok: false, reason: { code: outcome.source === "timeout" ? "consent-denied-unanswered" : "consent-denied" } };
   };
 
   const reset = async (sessionId: string, source: "revoked" | "emergency-stop"): Promise<void> => {

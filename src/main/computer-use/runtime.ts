@@ -27,15 +27,21 @@ import {
   COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES,
   COMPUTER_USE_DESKTOP_KEY,
   devBackendsEnabled,
+  type ComputerUseFailure,
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
+  type ComputerUseClipboardResult,
+  type ComputerUseDialogResult,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
+  type ComputerUseUiaFindResult,
   type ComputerUseUiaListResult,
+  type ComputerUseUiaWaitResult,
+  type ComputerUseUiaWmResult,
+  type ComputerUseWinActResult,
   type ComputerUseWindowListResult,
   type ComputerUseWindowShotResult,
   type SandboxStatus,
@@ -44,17 +50,25 @@ import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
-  sandboxNotRunningText,
-  sandboxReadinessError,
+  controllerFailure,
+  sandboxNotImplementedFailure,
+  sandboxReadinessFailure,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
   type SandboxCapabilities,
   type SandboxProvider,
 } from "./provider.ts";
 import type { GuestCommandReply, GuestShotReply } from "./sandbox.ts";
-import { cuTexts } from "./ui-language.ts";
 
 /** 门面要的那部分控制器（两个控制器结构上都满足它） */
 /** 门面要的后端面：provider（统一面）+ 各自的能力探测 */
 export type BackendController = SandboxProvider;
+
+/**
+ * 可选车道方法的入参，直接取自 ComputerUseGuest：门面只转发、不改语义，签名不该在
+ * 两处各抄一份（抄一份就迟早漂移，漂移的那天是「参数在门面被悄悄吞掉」）。
+ */
+type GuestLaneArg<K extends keyof ComputerUseGuest> = Parameters<NonNullable<ComputerUseGuest[K]>>[0];
 
 export interface ComputerUseRuntimeDeps {
   wsb: SandboxProvider & {
@@ -90,6 +104,11 @@ export interface ComputerUseRuntimeDeps {
   onStatus?: (status: SandboxStatus) => void;
   /** 能力探测里的 L2b 依赖检查 */
   probeIsolation: () => Promise<IsolationSessionProbe>;
+  /** 预检：桥文件与完整性（P0-4）；不传 = 这一项「未检查」 */
+  bridgeCheck?: () => { ok: boolean; detail?: string };
+  bridgeIntegrityCheck?: () => Promise<{ ok: boolean; detail?: string }>;
+  /** 预检：映射目录可写性（P0-4）；不传 = 这一项「未检查」 */
+  mappedDirCheck?: () => { ok: boolean; detail?: string };
   /**
    * 空闲自动停止的分钟数（0 = 关闭；缺省 30）。每次计时开始时现读——改了设置，
    * 下一次空闲计时就用新值，不需要重启。
@@ -115,11 +134,19 @@ export interface ComputerUseIdleTimers {
 
 export interface ComputerUseRuntime extends ComputerUseGuest {
   status(): SandboxStatus;
-  start(): Promise<ComputerUseStartResult>;
-  stop(): Promise<ComputerUseStopResult>;
+  start(): Promise<ComputerUseStartOutcome>;
+  /**
+   * 自动启沙箱用：当前 off 才启动；并发调用与 `start()` 共用同一次启动（single-flight）。
+   * 非 off（running / starting / stopping / error）不重复启动，沿用各车道现有的 readiness 错误；
+   * 直接 `start()` 仍保持原有「先停别的后端再启动」语义。
+   */
+  ensureRunning(): Promise<ComputerUseStartOutcome>;
+  stop(): Promise<ComputerUseStopOutcome>;
   probe(): Promise<ComputerUseProbeResult>;
   /** 现在实际在跑哪个后端（两个都没跑 = null）。只用于日志与状态文案 */
   runningBackend(): ComputerUseBackend | null;
+  /** 空闲自动停止的预定时刻（毫秒）；null = 不计时（没在跑 / 关了 / 正忙 / 有租约） */
+  idleStopAt(): number | null;
   /**
    * 正在跑的那只启动时定下来的事实；一只都没跑 = null。**agent 那边一律以它为准**：
    * 设置是「下一次启动」的意图，不是现在这个沙箱的样子。
@@ -130,6 +157,11 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
    * 上层按它判断「这件事这个后端做不做得到」，不要再认 id（见 index.ts 的上传/下载闸门）。
    */
   capabilities(): SandboxCapabilities | null;
+  /**
+   * 门面自己一定会答：只读正在跑那只后端的剪贴板开关，没在跑 / 没实现都回 false。
+   * 对 ComputerUseGuest 而言它是可选的（没实现的后端就是「不支持」），对门面而言不是。
+   */
+  clipboardAllowed(): Promise<boolean>;
   /** 桌面租约键（L2 = 全局独占；L2b = 每会话一个） */
   desktopKey(sessionId: string): string;
   /** 通知桥取消这一轮（后端不支持时是 no-op） */
@@ -186,8 +218,10 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   let idleGeneration = 0;
   let idleHandle: unknown = null;
   let idleMinutesInEffect = COMPUTER_USE_DEFAULT_IDLE_TIMEOUT_MINUTES;
+  let idleDueAt: number | null = null;
 
   const clearIdleTimer = (): void => {
+    idleDueAt = null;
     idleGeneration += 1;
     if (idleHandle !== null) {
       idleTimers.clearTimeout(idleHandle);
@@ -246,7 +280,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    * 启动：先把另一个停掉。**停不掉就不启动**——两个隔离同时活着比「启动失败」更难解释，
    * 而且用户下一次点停止时不知道自己在停哪一个。
    */
-  const start = async (): Promise<ComputerUseStartResult> => {
+  const startOnce = async (): Promise<ComputerUseStartOutcome> => {
     const wanted = await deps.backend();
     /**
      * 开发者后端的门（**真闸门，不是只藏 UI**）。
@@ -257,7 +291,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
      */
     const devAllowed = deps.devBackends ?? (() => devBackendsEnabled(process.env));
     if (wanted === "qemu" && !devAllowed()) {
-      return { ok: false, error: cuTexts().devBackendRefusal };
+      return controllerFailure({ code: "dev-backend-refusal" });
     }
     // 三个后端各自一份整机资源（WSB 的 VM / MXC 的 OS 会话 / QEMU 的 VM），同时起两只是
     // 两份隔离同时在跑：设置页说不清现在用的是哪个，租约也说不对。所以先停别的。
@@ -266,7 +300,14 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       log(`切换隔离后端：先停掉 ${other.id}`);
       const stopped = await other.stop();
       if (stopped.ok === false) {
-        return { ok: false, error: cuTexts().backendSwitchStopFailed(other.id, stopped.error) };
+        return controllerFailure({
+          code: "backend-switch-stop-failed",
+          params: {
+            backend: other.id,
+            causeCode: stopped.code,
+            ...(stopped.detail === undefined ? {} : { causeDetail: stopped.detail }),
+          },
+        });
       }
     }
     // 启动前读一次开关：这就是这一局真正生效的那个值（WSB 的 .wsb / QEMU 的 -netdev 都在
@@ -293,7 +334,26 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     return result;
   };
 
-  const stop = async (): Promise<ComputerUseStopResult> => {
+  /** 并发 single-flight：同时只跑一次真正启动，后来者复用同一个结果；结束后允许正常再次启动 */
+  let startInFlight: Promise<ComputerUseStartOutcome> | null = null;
+  const start = (): Promise<ComputerUseStartOutcome> => {
+    if (startInFlight !== null) return startInFlight;
+    const pending = startOnce().finally(() => {
+      startInFlight = null;
+    });
+    startInFlight = pending;
+    return pending;
+  };
+
+  const ensureRunning = (): Promise<ComputerUseStartOutcome> => {
+    if (startInFlight !== null) return startInFlight;
+    // 只有后端真的 off 才自动启动；starting/stopping/error 不擅自重启，交给 dispatch 原有的
+    // readiness 错误把原因说清楚。
+    if (runningProvider() === null) return start();
+    return Promise.resolve({ ok: true });
+  };
+
+  const stop = async (): Promise<ComputerUseStopOutcome> => {
     // 不管停的是哪只 / 停没停成，计时器先清：停完之后没有「空闲」可计
     clearIdleTimer();
     const current = running();
@@ -320,6 +380,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     if (idleGeneration !== generation) return;
     idleMinutesInEffect = minutes;
     if (!(minutes > 0)) return;
+    idleDueAt = idleTimers.now() + minutes * 60_000;
     const handle = idleTimers.setTimeout(() => {
       void onIdleFire(generation);
     }, minutes * 60_000);
@@ -347,7 +408,7 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     }
     log(`空闲 ${idleMinutesInEffect} 分钟，自动停止隔离桌面（${current.id}）`);
     const result = await stop();
-    if (result.ok === false) log(`空闲自动停止失败：${result.error}`);
+    if (result.ok === false) log(`空闲自动停止失败：${result.code}${result.detail === undefined ? "" : `（${result.detail}）`}`);
   };
 
   /**
@@ -356,13 +417,18 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
    */
   const probe = async (): Promise<ComputerUseProbeResult> => {
     try {
-      return await deps.wsb.probe({ isolationProbe: deps.probeIsolation });
+      return await deps.wsb.probe({
+        isolationProbe: deps.probeIsolation,
+        ...(deps.bridgeCheck === undefined ? {} : { bridgeCheck: deps.bridgeCheck }),
+        ...(deps.bridgeIntegrityCheck === undefined ? {} : { bridgeIntegrityCheck: deps.bridgeIntegrityCheck }),
+        ...(deps.mappedDirCheck === undefined ? {} : { mappedDirCheck: deps.mappedDirCheck }),
+      });
     } catch (cause: unknown) {
       // 探测自己挂了也要给出一份「什么都不知道」的结果：设置页不能因为探测失败而空白
       log(`能力探测失败：${cause instanceof Error ? cause.message : String(cause)}`);
       const isolation = await deps.probeIsolation().catch(() => ({
         available: false,
-        reason: cuTexts().probeCrashReason,
+        reason: { code: "probe-crash" as const },
         nodeVersion: process.versions.node,
         nodeOk: false,
       }));
@@ -377,27 +443,23 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
         isolationSession: isolation,
         wsl2: "unknown",
         ready: false,
-        guidance: cuTexts().probeCrashGuidance,
+        guidance: [{ code: "probe-crash" }],
       };
     }
   };
 
-  const notRunning = <T>(error: string = sandboxNotRunningText()): Extract<T, { ok: false }> =>
-    ({ ok: false, error }) as unknown as Extract<T, { ok: false }>;
+  const notRunning = <T>(reason: ComputerUseFailure): Extract<T, { ok: false }> =>
+    ({ ok: false, reason }) as unknown as Extract<T, { ok: false }>;
 
   /**
    * 车道方法的入口：后端既要**存在**，也要**running**（2026-11-28 验收 P3-2）。
-   *
-   * 以前只判「存在」（`running()` 把 state !== "off" 的都算「在跑」），于是 starting /
-   * stopping / error 三态都会把命令发给一个还没有桥的控制器——回执变成「没找到标题包含…
-   * 的窗口」，模型读到的是窗口名而不是真原因，接着换个窗口名重试。现在这三种状态直接回
-   * 「没就绪 + 原因 + 下一步」（sandboxReadinessError），一句话说完。
+   * 没在跑 / starting / stopping / error 三态都回结构化原因码，句子由 agent formatter 渲染。
    */
-  const lane = (): { provider: SandboxProvider } | { error: string } => {
+  const lane = (): { provider: SandboxProvider } | { reason: ComputerUseFailure } => {
     const provider = runningProvider();
-    if (provider === null) return { error: sandboxNotRunningText() };
+    if (provider === null) return { reason: sandboxReadinessFailure("off") };
     const state = provider.status().state;
-    if (state !== "running") return { error: sandboxReadinessError(state) };
+    if (state !== "running") return { reason: sandboxReadinessFailure(state) };
     return { provider };
   };
 
@@ -457,9 +519,11 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       return { ...status, runningFacts: startedFacts };
     },
     start,
+    ensureRunning,
     stop,
     probe,
     runningBackend: running,
+    idleStopAt: (): number | null => idleDueAt,
     capabilities: (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null,
     desktopKey: (sessionId: string): string => {
       const provider = runningProvider();
@@ -472,24 +536,34 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       if (provider === null || provider.cancelGuest === undefined) return;
       await provider.cancelGuest(sessionId);
     },
-    screenshot: async (maxWidth?: number): Promise<ComputerUseScreenshotResult> => {
-      const target = lane();
-      if ("error" in target) return notRunning<ComputerUseScreenshotResult>(target.error);
-      return withActivity(() => target.provider.screenshot(maxWidth));
+    screenshot: async (options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> => {
+      const provider = runningProvider();
+      if (provider === null) return { ok: false, code: "sandbox-not-running" };
+      const state = provider.status().state;
+      if (state !== "running") {
+        const code =
+          state === "starting"
+            ? ("sandbox-starting" as const)
+            : state === "stopping"
+              ? ("sandbox-stopping" as const)
+              : ("sandbox-error-state" as const);
+        return { ok: false, code };
+      }
+      return withActivity(() => provider.screenshot(options));
     },
     windowShot: async (options): Promise<ComputerUseWindowShotResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseWindowShotResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseWindowShotResult>(target.reason);
       return withActivity(() => target.provider.windowShot(options));
     },
     listWindows: async (timeoutMs?: number): Promise<ComputerUseWindowListResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseWindowListResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseWindowListResult>(target.reason);
       return withActivity(() => target.provider.listWindows(timeoutMs));
     },
     uiaList: async (options): Promise<ComputerUseUiaListResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseUiaListResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseUiaListResult>(target.reason);
       return withActivity(() => target.provider.uiaList(options));
     },
     uiaAct: async (options: {
@@ -502,22 +576,87 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       timeoutMs?: number;
     }): Promise<ComputerUseUiaActResult> => {
       const target = lane();
-      if ("error" in target) return notRunning<ComputerUseUiaActResult>(target.error);
+      if ("reason" in target) return notRunning<ComputerUseUiaActResult>(target.reason);
       return withActivity(() => target.provider.uiaAct(options));
+    },
+    // ── 桥 0.18.0 的可选车道（P0：这些曾经一条都没转发，于是 applyComputerUseRequest
+    //    在门面上看见 undefined，把真机请求判成 wrong-lane）──────────────────
+    //
+    // 纪律与上面几条相同：先过 lane()（没就绪回既有 readiness 码、不发命令），running 时
+    // 只调当前 provider 一次并包 withActivity。**唯一的不同**是这些方法在 provider 上是可选的：
+    // 没实现（QEMU 这一档）就回结构化拒绝，绝不抛 TypeError、也不伪成功。
+    uiaFind: async (options: GuestLaneArg<"uiaFind">): Promise<ComputerUseUiaFindResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaFindResult>(target.reason);
+      const run = target.provider.uiaFind;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    uiaWait: async (options: GuestLaneArg<"uiaWait">): Promise<ComputerUseUiaWaitResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaWaitResult>(target.reason);
+      const run = target.provider.uiaWait;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    uiaWm: async (options: GuestLaneArg<"uiaWm">): Promise<ComputerUseUiaWmResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseUiaWmResult>(target.reason);
+      const run = target.provider.uiaWm;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    winAct: async (options: GuestLaneArg<"winAct">): Promise<ComputerUseWinActResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseWinActResult>(target.reason);
+      const run = target.provider.winAct;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    dialog: async (options: GuestLaneArg<"dialog">): Promise<ComputerUseDialogResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseDialogResult>(target.reason);
+      const run = target.provider.dialog;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    clipboard: async (options: GuestLaneArg<"clipboard">): Promise<ComputerUseClipboardResult> => {
+      const target = lane();
+      if ("reason" in target) return notRunning<ComputerUseClipboardResult>(target.reason);
+      const run = target.provider.clipboard;
+      if (run === undefined) return { ok: false, reason: sandboxNotImplementedFailure() };
+      return withActivity(() => run.call(target.provider, options));
+    },
+    /**
+     * 只读**正在跑的那只**后端的剪贴板开关；没在跑 / 没实现 / 后端不支持 / 读失败都按关闭。
+     * 不走 withActivity：这是读设置值，不是命令，不该重置空闲计时（也不该让沙箱因为
+     * 一次「能不能用剪贴板」的询问而多活 30 分钟）。
+     */
+    clipboardAllowed: async (): Promise<boolean> => {
+      const target = lane();
+      if ("reason" in target) return false;
+      const read = target.provider.clipboardAllowed;
+      if (read === undefined) return false;
+      try {
+        return (await read.call(target.provider)) === true;
+      } catch (cause: unknown) {
+        log(`读不到剪贴板开关，按关闭处理：${cause instanceof Error ? cause.message : String(cause)}`);
+        return false;
+      }
     },
     guestCommand: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      if ("reason" in target) return notRunning<GuestCommandReply>(target.reason);
       return withActivity(() => target.provider.guestCommand(command, fields));
     },
     guestCommandReply: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestCommandReply>(target.error);
+      if ("reason" in target) return notRunning<GuestCommandReply>(target.reason);
       return withActivity(() => target.provider.guestCommandReply(command, fields));
     },
     guestShot: async (command, fields) => {
       const target = lane();
-      if ("error" in target) return notRunning<GuestShotReply>(target.error);
+      if ("reason" in target) return notRunning<GuestShotReply>(target.reason);
       return withActivity(() => target.provider.guestShot(command, fields));
     },
     dispose: async (): Promise<void> => {

@@ -139,7 +139,7 @@ test(
       const infoPath = path.join(outDir, "bridge.json");
       assert.ok(await waitForFile(infoPath), `桥应在超时前写出 bridge.json。桥日志：\n${bridgeLog}`);
       const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
-      assert.equal(info.version, "0.18.0");
+      assert.equal(info.version, "0.19.0");
       assert.ok(Number.isInteger(info.pid) && info.pid > 0, "bridge.json 应带 pid");
       // 0.8.0 起通告 TCP 通道（宿主优先走它）：端口由系统分配、令牌 32 位十六进制
       assert.ok(Number.isInteger(info.port) && info.port > 0, "bridge.json 应带 TCP 端口");
@@ -183,6 +183,51 @@ test(
       const resp2 = JSON.parse(fs.readFileSync(resp2Path, "utf8"));
       assert.equal(resp2.ok, true);
       assert.ok(Math.max(resp2.width, resp2.height) <= 1280, `缺省长边应 ≤ 1280，实际 ${resp2.width}x${resp2.height}`);
+
+      // ---- 局部截图（0.19.0）：nativeWidth/Height 是裁剪区域，回执带原点 ----
+      writeRequest(
+        cmdDir,
+        "cmd-000006",
+        JSON.stringify({
+          seq: 6,
+          command: "screenshot",
+          maxWidth: 640,
+          regionX: 10,
+          regionY: 20,
+          regionWidth: 100,
+          regionHeight: 80,
+        }),
+      );
+      const resp6Path = path.join(cmdDir, "cmd-000006.resp.json");
+      assert.ok(await waitForFile(resp6Path), "region 截图应有响应");
+      const resp6 = JSON.parse(fs.readFileSync(resp6Path, "utf8"));
+      assert.equal(resp6.ok, true, "region 截图应成功");
+      assert.equal(resp6.nativeWidth, 100);
+      assert.equal(resp6.nativeHeight, 80);
+      assert.equal(resp6.regionX, 10);
+      assert.equal(resp6.regionY, 20);
+      const jpg6 = fs.readFileSync(path.join(cmdDir, resp6.jpeg));
+      assert.deepEqual(jpegSize(jpg6), { width: resp6.width, height: resp6.height });
+      assert.ok(jpg6.length > 0);
+
+      // ---- region 越界：明确拒绝，不说「截图失败」这种含糊话 ----
+      writeRequest(
+        cmdDir,
+        "cmd-000007",
+        JSON.stringify({
+          seq: 7,
+          command: "screenshot",
+          regionX: 9999,
+          regionY: 9999,
+          regionWidth: 1000,
+          regionHeight: 1000,
+        }),
+      );
+      const resp7Path = path.join(cmdDir, "cmd-000007.resp.json");
+      assert.ok(await waitForFile(resp7Path));
+      const resp7 = JSON.parse(fs.readFileSync(resp7Path, "utf8"));
+      assert.equal(resp7.ok, false);
+      assert.match(resp7.error, /region 超出屏幕/);
 
       // ---- 未知命令 → 人话 error ----
       writeRequest(cmdDir, "cmd-000003", JSON.stringify({ seq: 3, command: "rm-rf" }));

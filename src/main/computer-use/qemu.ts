@@ -23,10 +23,10 @@ import {
   COMPUTER_USE_DESKTOP_KEY,
   computerUseGuestCommands,
   sessionDesktopKey,
+  type ComputerUseFailure,
   type ComputerUseGuestCommand,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -35,18 +35,23 @@ import {
   type ComputerUseWindowShotResult,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
-import { cuTexts } from "./ui-language.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 import {
-  sandboxNotRunningText,
+  controllerFailure,
+  sandboxReadinessFailure,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
   type SandboxCapabilities,
   type SandboxProvider,
   type SandboxProviderId,
 } from "./provider.ts";
-import { deskCommand, deskScreenshot, deskText, waitForDesk, waitForPaintedDesktop } from "./qemu-guest.ts";
+import { QemuGuestError, deskCommand, deskScreenshot, deskText, waitForDesk, waitForPaintedDesktop } from "./qemu-guest.ts";
 import { VncPointer, type VncButton } from "./qemu-rfb.ts";
 import {
   bootQemuVm,
   pickFreePorts,
+  QemuVmError,
   qemuVmPaths,
   stopQemuVm,
   vmAlive,
@@ -89,25 +94,15 @@ export const QEMU_CAPABILITIES: SandboxCapabilities = {
   snapshot: "none",
 };
 
-/**
- * 三条「这个后端做不到」的拒用文案。**每一条都必须给替代路径**：
- * 模型看不见界面也不知道后端差异，一句「不支持」只会让它原地重试。
- */
-export const QEMU_REFUSALS = {
-  // getter 而不是常量：这几句会进工具回执，要跟着界面语言走（2026-11-28）
-  get uia(): string {
-    return cuTexts().qemuRefuseUia;
-  },
-  get windowShot(): string {
-    return cuTexts().qemuRefuseWindowShot;
-  },
-  get cdp(): string {
-    return cuTexts().qemuRefuseCdp;
-  },
-};
-
 /** 这条后端认的命令（其余一律明拒，并列出认的这几个） */
 const SUPPORTED = ["click", "type", "key", "scroll"] as const;
+
+/** 这一层内部异常 → 结构化失败（不把本地化整句当 detail） */
+function qemuFailureFromCause(cause: unknown): ComputerUseFailure {
+  if (cause instanceof QemuVmError) return cause.failure;
+  if (cause instanceof QemuGuestError) return cause.failure;
+  return { code: "qemu-pointer-failed", detail: cause instanceof Error ? cause.message : String(cause) };
+}
 
 /** 指针输入这一条（RFB）。测试里换成记录器，断言坐标与按钮 */
 export interface PointerInput {
@@ -194,9 +189,9 @@ export class QemuSandboxProvider implements SandboxProvider {
    * 起 VM 并等到桌面在。**失败要把 VM 收掉**：起了一半留下的进程既是资源泄漏，
    * 又会让下一次 start 撞端口。
    */
-  async start(): Promise<ComputerUseStartResult> {
+  async start(): Promise<ComputerUseStartOutcome> {
     if (this.#state.state === "running") return { ok: true };
-    if (this.#state.state === "starting") return { ok: false, error: cuTexts().qemuStarting };
+    if (this.#state.state === "starting") return controllerFailure({ code: "qemu-starting" });
     const paths = this.#hooks.paths ?? qemuVmPaths();
     this.#setState({ state: "starting", startedAt: Date.now(), backend: "qemu" });
     let vm: QemuVmHandle | null = null;
@@ -232,16 +227,20 @@ export class QemuSandboxProvider implements SandboxProvider {
       });
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const failure: ComputerUseFailure =
+        cause instanceof QemuVmError || cause instanceof QemuGuestError
+          ? cause.failure
+          : { code: "qemu-start-failed", detail: cause instanceof Error ? cause.message : String(cause) };
+      console.warn(`[computer-use] L3 启动失败：${computerUseFailureText(failure, computerUseUiTexts("zh"))}`);
       if (vm !== null) await (this.#hooks.stopVm ?? stopQemuVm)(vm).catch(() => undefined);
       this.#vm = null;
       this.#screen = null;
-      this.#setState({ state: "error", message, backend: "qemu" });
-      return { ok: false, error: message };
+      this.#setState({ state: "error", error: failure, backend: "qemu" });
+      return controllerFailure(failure);
     }
   }
 
-  async stop(): Promise<ComputerUseStopResult> {
+  async stop(): Promise<ComputerUseStopOutcome> {
     const vm = this.#vm;
     this.#vm = null;
     this.#screen = null;
@@ -255,9 +254,13 @@ export class QemuSandboxProvider implements SandboxProvider {
       this.#setState({ state: "off" });
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      this.#setState({ state: "error", message, backend: "qemu" });
-      return { ok: false, error: cuTexts().qemuStopFailed(message) };
+      const failure: ComputerUseFailure =
+        cause instanceof QemuVmError || cause instanceof QemuGuestError
+          ? cause.failure
+          : { code: "qemu-stop-failed", detail: cause instanceof Error ? cause.message : String(cause) };
+      console.warn(`[computer-use] L3 停止失败：${computerUseFailureText(failure, computerUseUiTexts("zh"))}`);
+      this.#setState({ state: "error", error: failure, backend: "qemu" });
+      return controllerFailure(failure);
     }
   }
 
@@ -267,9 +270,14 @@ export class QemuSandboxProvider implements SandboxProvider {
     return this.capabilities.desktopScope === "shared" ? COMPUTER_USE_DESKTOP_KEY : sessionDesktopKey(sessionId);
   }
 
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
     const channel = this.#channel();
-    if (channel === null) return { ok: false, error: sandboxNotRunningText() };
+    if (channel === null) return { ok: false, code: "sandbox-not-running" };
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
+    if (normalized.region !== undefined) {
+      return { ok: false, code: "region-unsupported" };
+    }
+    const maxWidth = normalized.maxWidth;
     try {
       const screen = this.#screen;
       // scrot 的缩放单位是百分比（会取整，1280 的 50% 是 640）。回图真实尺寸一律以
@@ -292,13 +300,21 @@ export class QemuSandboxProvider implements SandboxProvider {
         takenAt: Date.now(),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      if (cause instanceof QemuGuestError) {
+        console.warn(
+          `[computer-use] L3 截图失败：${computerUseFailureText(cause.failure, computerUseUiTexts("zh"))}`,
+        );
+        return { ok: false, ...cause.failure };
+      }
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      console.warn(`[computer-use] L3 截图失败：${detail}`);
+      return { ok: false, code: "screenshot-failed", detail };
     }
   }
 
   /** **明拒**：manifest 里 windows=false，理由见 QEMU_REFUSALS.windowShot */
   async windowShot(): Promise<ComputerUseWindowShotResult> {
-    return { ok: false, error: QEMU_REFUSALS.windowShot };
+    return { ok: false, reason: { code: "qemu-unsupported", params: { capability: "windowShot" } } };
   }
 
   /**
@@ -307,11 +323,11 @@ export class QemuSandboxProvider implements SandboxProvider {
    */
   async listWindows(timeoutMs = 5_000): Promise<ComputerUseWindowListResult> {
     const channel = this.#channel();
-    if (channel === null) return { ok: false, error: sandboxNotRunningText() };
+    if (channel === null) return { ok: false, reason: sandboxReadinessFailure(this.#state.state) };
     const reply = await deskCommand(channel, { cmd: "winlist" }, timeoutMs);
-    if (!reply.ok) return { ok: false, error: reply.error ?? cuTexts().qemuListFailed };
+    if (!reply.ok) return { ok: false, reason: reply.reason };
     const raw = reply.fields["windows"];
-    if (!Array.isArray(raw)) return { ok: false, error: cuTexts().qemuWindowListShape };
+    if (!Array.isArray(raw)) return { ok: false, reason: { code: "qemu-window-list-shape" } };
     const windows: ComputerUseWindowInfo[] = [];
     for (const item of raw) {
       if (item === null || typeof item !== "object") continue;
@@ -337,12 +353,12 @@ export class QemuSandboxProvider implements SandboxProvider {
   }
 
   async uiaList(): Promise<ComputerUseUiaListResult> {
-    return { ok: false, error: QEMU_REFUSALS.uia };
+    return { ok: false, reason: { code: "qemu-unsupported", params: { capability: "uia" } } };
   }
 
   async uiaAct(options: { perform: ComputerUseUiaAction }): Promise<ComputerUseUiaActResult> {
     void options;
-    return { ok: false, error: QEMU_REFUSALS.uia };
+    return { ok: false, reason: { code: "qemu-unsupported", params: { capability: "uia" } } };
   }
 
   async guestCommand(command: ComputerUseGuestCommand, fields: Record<string, unknown>): Promise<GuestCommandReply> {
@@ -360,58 +376,63 @@ export class QemuSandboxProvider implements SandboxProvider {
     fields: Record<string, unknown>,
   ): Promise<GuestCommandReply> {
     const channel = this.#channel();
-    if (channel === null) return { ok: false, error: sandboxNotRunningText() };
+    if (channel === null) return { ok: false, reason: sandboxReadinessFailure(this.#state.state) };
 
     switch (command) {
       case computerUseGuestCommands.click: {
         const x = finiteNumber(fields["x"]);
         const y = finiteNumber(fields["y"]);
-        if (x === undefined || y === undefined) return { ok: false, error: cuTexts().qemuClickMissing };
+        if (x === undefined || y === undefined) {
+          return { ok: false, reason: { code: "qemu-bad-arguments", params: { command } } };
+        }
         const button = normaliseButton(fields["button"]);
         try {
           const pointer = await this.#pointer();
           await pointer.click(Math.round(x), Math.round(y), { button, double: fields["double"] === true });
           return { ok: true, resp: { at: [x, y], button } };
         } catch (cause: unknown) {
-          return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+          return { ok: false, reason: qemuFailureFromCause(cause) };
         }
       }
       case computerUseGuestCommands.type: {
         const text = typeof fields["text"] === "string" ? fields["text"] : "";
-        if (text === "") return { ok: false, error: cuTexts().qemuTypeEmpty };
+        if (text === "") return { ok: false, reason: { code: "qemu-bad-arguments", params: { command } } };
         const reply = await deskCommand(channel, { cmd: "type", b64: deskText(text) }, 60_000);
-        return reply.ok ? { ok: true, resp: reply.fields } : { ok: false, error: reply.error ?? cuTexts().qemuTypeFailed };
+        return reply.ok ? { ok: true, resp: reply.fields } : { ok: false, reason: reply.reason };
       }
       case computerUseGuestCommands.key: {
         const key = typeof fields["key"] === "string" ? fields["key"] : "";
-        if (key === "") return { ok: false, error: cuTexts().qemuKeyEmpty };
+        if (key === "") return { ok: false, reason: { code: "qemu-bad-arguments", params: { command } } };
         const reply = await deskCommand(channel, { cmd: "key", b64: deskText(key) }, 20_000);
-        return reply.ok ? { ok: true, resp: reply.fields } : { ok: false, error: reply.error ?? cuTexts().qemuKeyFailed };
+        return reply.ok ? { ok: true, resp: reply.fields } : { ok: false, reason: reply.reason };
       }
       case computerUseGuestCommands.scroll: {
         const x = finiteNumber(fields["x"]);
         const y = finiteNumber(fields["y"]);
         const deltaY = finiteNumber(fields["deltaY"]);
         if (x === undefined || y === undefined || deltaY === undefined) {
-          return { ok: false, error: cuTexts().qemuScrollMissing };
+          return { ok: false, reason: { code: "qemu-bad-arguments", params: { command } } };
         }
         try {
           const pointer = await this.#pointer();
           await pointer.scroll(Math.round(x), Math.round(y), Math.round(deltaY));
           return { ok: true, resp: { at: [x, y], deltaY } };
         } catch (cause: unknown) {
-          return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+          return { ok: false, reason: qemuFailureFromCause(cause) };
         }
       }
       case computerUseGuestCommands.winList: {
         const list = await this.listWindows();
-        if (!list.ok) return { ok: false, error: list.error };
+        if (!list.ok) return { ok: false, reason: list.reason };
         return { ok: true, resp: { windows: list.windows } };
       }
       default:
         return {
           ok: false,
-          error: cuTexts().qemuUnknownCommand(command, SUPPORTED.join(" / ")),
+          reason: {
+            code: "qemu-unknown-command",
+            params: { command, supported: [...SUPPORTED] },
+          },
         };
     }
   }
@@ -419,7 +440,7 @@ export class QemuSandboxProvider implements SandboxProvider {
   /** CDP 车道（cdp-shot）专用；L3 没接 */
   async guestShot(command: ComputerUseGuestCommand): Promise<GuestShotReply> {
     void command;
-    return { ok: false, error: QEMU_REFUSALS.cdp };
+    return { ok: false, reason: { code: "qemu-unsupported", params: { capability: "cdp" } } };
   }
 
   /**
@@ -444,7 +465,9 @@ export class QemuSandboxProvider implements SandboxProvider {
    */
   async #pointer(): Promise<PointerInput> {
     const vm = this.#vm;
-    if (vm === null || this.#state.state !== "running") throw new Error(sandboxNotRunningText());
+    if (vm === null || this.#state.state !== "running") {
+      throw new QemuGuestError(sandboxReadinessFailure(this.#state.state));
+    }
     return (this.#hooks.openPointer ?? VncPointer.connect)(vm.ports.rfb);
   }
 

@@ -1363,6 +1363,105 @@ describe("seedUnderLive / applyLivePhases —— 中途起来的窗口接上在�
   });
 });
 
+describe("沙箱交接 banner 的槽位（PR7）", () => {
+  test("ask 挂上，state 同 id 清掉并留下结局", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "call-1",
+      reason: "sign in",
+      askedAt: 10,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "call-1");
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "call-1",
+      decision: "done",
+      source: "answered",
+      at: 20,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff, null);
+    assert.equal(states.get("s1")?.computerUseHandoffResult?.decision, "done");
+  });
+
+  test("陈旧 handoffId 不清新卡、不覆盖新卡的结局", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "new",
+      reason: "captcha",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "old",
+      decision: "done",
+      source: "answered",
+      at: 20,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "new");
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+  });
+
+  test("session 切换不串卡：另一条会话的 state 不动这一条", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "A",
+      handoffId: "a1",
+      reason: "A 的登录",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffAsk",
+      sessionId: "B",
+      handoffId: "b1",
+      reason: "B 的验证码",
+      askedAt: 11,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "B",
+      handoffId: "b1",
+      decision: "cancelled",
+      source: "cancelled",
+      at: 12,
+    });
+    assert.equal(states.get("A")?.computerUseHandoff?.handoffId, "a1");
+    assert.equal(states.get("B")?.computerUseHandoff, null);
+  });
+
+  test("新卡出现时收起上一张的结局尾巴", () => {
+    let states = applyAgentEvent(createSessionStates(), {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "first",
+      reason: "x",
+      askedAt: 1,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffState",
+      sessionId: "s1",
+      handoffId: "first",
+      decision: "done",
+      source: "answered",
+      at: 2,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseHandoffAsk",
+      sessionId: "s1",
+      handoffId: "second",
+      reason: "y",
+      askedAt: 3,
+    });
+    assert.equal(states.get("s1")?.computerUseHandoffResult, null);
+    assert.equal(states.get("s1")?.computerUseHandoff?.handoffId, "second");
+  });
+});
+
 describe("电脑使用授权的槽位（2026-11-27）", () => {
   test("确认行的进与出：ask 事件挂上，带同一 requestId 的状态事件把它清掉", () => {
     let states = createSessionStates();
@@ -1462,5 +1561,83 @@ describe("电脑使用授权的槽位（2026-11-27 验收后）", () => {
       reason: "turn-ended",
     });
     assert.equal(states.get("s1")?.computerUseConsentAsk?.requestId, "s1:consent:2");
+  });
+
+  /**
+   * G：两个会话同时有待答授权。各自槽里的提问互不覆盖——回答 / 超时 / 取消一条，
+   * 另一条原样挂着（结果按 session + requestId 隔离，不串会话）。
+   */
+  test("两个会话同时待答：回答 / 超时一条不串另一条，后台槽里的提问不被视图切换盖掉", () => {
+    let states = createSessionStates();
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentAsk",
+      sessionId: "A",
+      requestId: "A:consent:1",
+      action: "screenshot",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentAsk",
+      sessionId: "B",
+      requestId: "B:consent:1",
+      action: "click",
+      askedAt: 20,
+    });
+    assert.equal(states.get("A")?.computerUseConsentAsk?.requestId, "A:consent:1");
+    assert.equal(states.get("B")?.computerUseConsentAsk?.requestId, "B:consent:1");
+    // 打开别的会话只种历史：不会把后台槽里挂着的提问清掉
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentState",
+      sessionId: "B",
+      state: "allowed",
+      source: "answered",
+      requestId: "B:consent:1",
+    });
+    assert.equal(states.get("B")?.computerUseConsentAsk, null);
+    assert.equal(states.get("B")?.computerUseConsent, "allowed");
+    assert.equal(states.get("A")?.computerUseConsentAsk?.requestId, "A:consent:1", "A 仍在等回答");
+    assert.equal(states.get("A")?.computerUseConsent, null, "A 的状态没被 B 的结果改掉");
+    // A 超时按拒绝结掉：B 的镜像不受影响
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentState",
+      sessionId: "A",
+      state: "denied",
+      source: "timeout",
+      requestId: "A:consent:1",
+    });
+    assert.equal(states.get("A")?.computerUseConsentAsk, null);
+    assert.equal(states.get("A")?.computerUseConsentSource, "timeout");
+    assert.equal(states.get("B")?.computerUseConsent, "allowed", "B 的结果不被 A 的超时覆盖");
+  });
+
+  test("后台会话的取消只撤自己那一条（按 requestId）；seedUnderLive 保留挂在槽里的提问", () => {
+    let states = createSessionStates();
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentAsk",
+      sessionId: "A",
+      requestId: "A:consent:1",
+      action: "screenshot",
+      askedAt: 10,
+    });
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentAsk",
+      sessionId: "B",
+      requestId: "B:consent:1",
+      action: "click",
+      askedAt: 20,
+    });
+    // B 的轮结束：只撤 B；A 的确认行还在
+    states = applyAgentEvent(states, {
+      type: "computerUseConsentAskCancelled",
+      sessionId: "B",
+      requestId: "B:consent:1",
+      reason: "turn-ended",
+    });
+    assert.equal(states.get("B")?.computerUseConsentAsk, null);
+    assert.equal(states.get("B")?.computerUseConsent, null, "取消不是拒绝：不写状态");
+    assert.equal(states.get("A")?.computerUseConsentAsk?.requestId, "A:consent:1");
+    // 打开后台会话时把盘上历史补到实时前面：挂起的提问必须留着
+    states = seedUnderLive(states, "A", [], null);
+    assert.equal(states.get("A")?.computerUseConsentAsk?.requestId, "A:consent:1");
   });
 });

@@ -46,12 +46,12 @@ import {
   COMPUTER_USE_BROWSER_LEASE,
   COMPUTER_USE_DESKTOP_KEY,
   COMPUTER_USE_LEASE,
+  type ComputerUseFailure,
   type ComputerUseLeaseAuditRecord,
   type ComputerUseLeaseKeyStats,
   type ComputerUseLeaseResult,
   type ComputerUseLeaseStatus,
 } from "../../shared/computer-use.ts";
-import { cuTexts } from "./ui-language.ts";
 
 /** 租约看到的时钟。测试注入一个推进用的假表；生产直接用 Date.now */
 export interface LeaseClock {
@@ -111,7 +111,7 @@ interface LeaseResourcePolicy {
 export interface ComputerUseLease {
   /**
    * 要某个资源键的操作权。拿到（立刻或排队等到了）→ `{ok:true}`；超时 / 队列满 /
-   * 沙箱被关 → `{ok:false, error}`，error 可以直接交给模型。
+   * 沙箱被关 → `{ok:false, reason}`（结构化原因，句子由 formatter 渲染）。
    * **同一个会话重复 acquire 是幂等的**（它已经持有，直接续期）——agent 每条命令都问一次，
    * 不能因为「已经在手」就报错。
    */
@@ -346,14 +346,14 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
     if (index >= 0) lane.queue.splice(index, 1);
   };
 
-  /** 拒绝：计数、记账、给模型一句话 */
+  /** 拒绝：计数、记账、回结构化原因（句子由 agent formatter 渲染） */
   const reject = (
     lane: Lane,
     sessionId: string,
     title: string,
     cause: LeaseRejectCause,
-    error: string,
     waitedMs: number,
+    reason: ComputerUseFailure,
   ): ComputerUseLeaseResult => {
     lane.rejected += 1;
     record({
@@ -366,7 +366,7 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       at: clock.now(),
     });
     notify({ type: "rejected", key: lane.key, sessionId, title, cause });
-    return { ok: false, error };
+    return { ok: false, reason };
   };
 
   const acquire = async (
@@ -395,7 +395,10 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
     // 不排队的键（浏览器）：自己的浏览器永远立刻可用，走不到这条；真走到了说明调用方
     // 把别人的键递了过来——当场拒绝，不给它排一个没有超时线的队
     if (lane.policy.waitMs <= 0) {
-      return reject(lane, sessionId, title, "busy", cuTexts().leaseBusy(ownerTitle), 0);
+      return reject(lane, sessionId, title, "busy", 0, {
+        code: "lease-busy",
+        params: { owner: ownerTitle },
+      });
     }
     // 有占用者：排队等它。**队列满就直接拒绝**——无限排队等于把失败推给未来
     if (lane.queue.length >= lane.policy.queueLimit) {
@@ -404,8 +407,8 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
         sessionId,
         title,
         "queueFull",
-        cuTexts().leaseQueueFull(ownerTitle, lane.policy.queueLimit),
         0,
+        { code: "lease-queue-full", params: { owner: ownerTitle, limit: lane.policy.queueLimit } },
       );
     }
     let cancelTimer = (): void => undefined;
@@ -431,9 +434,9 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       waiter.settled = true;
       removeWaiter(lane, waiter);
       const waitedMs = clock.now() - waiter.since;
-      const timeoutError = cuTexts().leaseTimeout(ownerTitle);
-      void reject(lane, sessionId, title, "timeout", timeoutError, waitedMs);
-      waiter.settle({ ok: false, error: timeoutError });
+      const timeoutReason: ComputerUseFailure = { code: "lease-timeout", params: { owner: ownerTitle, waitedMs } };
+      void reject(lane, sessionId, title, "timeout", waitedMs, timeoutReason);
+      waiter.settle({ ok: false, reason: timeoutReason });
     }, lane.policy.waitMs);
     lane.queue.push(waiter);
     notify({ type: "queued", key: lane.key, sessionId, title, queueDepth: lane.queue.length });
@@ -457,7 +460,10 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
         removeWaiter(lane, queued);
         queued.cancelTimer();
         queued.settled = true;
-        queued.settle({ ok: false, error: cuTexts().leaseRevoked(cuTexts().leaseReasonSessionStopped) });
+        queued.settle({
+          ok: false,
+          reason: { code: "lease-revoked", params: { reasonCode: "session-stopped" } },
+        });
       }
       return;
     }
@@ -476,7 +482,10 @@ export function createComputerUseLease(options: LeaseOptions): ComputerUseLease 
       for (const waiter of pending) {
         waiter.cancelTimer();
         waiter.settled = true;
-        waiter.settle({ ok: false, error: cuTexts().leaseRevoked(reason) });
+        waiter.settle({
+          ok: false,
+          reason: { code: "lease-revoked", params: { reasonCode: reason } },
+        });
       }
       if (lane.held !== null) {
         const holder = lane.held;
@@ -547,8 +556,8 @@ export interface LeaseRunOptions<T> {
   title: string;
   /** 拿到租约之后才调。**没拿到就一次也不调**——这是整层存在的意义 */
   run: () => Promise<T>;
-  /** 拿不到租约时返回的东西（一般是 {ok:false, error} 的那种回执） */
-  rejected: (error: string) => T;
+  /** 拿不到租约时返回的东西（拿到结构化 reason） */
+  rejected: (reason: ComputerUseFailure) => T;
 }
 
 /**
@@ -560,7 +569,7 @@ export interface LeaseRunOptions<T> {
  */
 export async function runWithLease<T>(options: LeaseRunOptions<T>): Promise<T> {
   const leased = await options.lease.acquire(options.key, options.sessionId, options.title);
-  if (!leased.ok) return options.rejected(leased.error);
+  if (!leased.ok) return options.rejected(leased.reason);
   try {
     return await options.run();
   } finally {

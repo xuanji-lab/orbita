@@ -10,7 +10,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BRIDGE_INFO_FILE, bridgeTcpFields, type GuestTcpChannel } from "../../shared/computer-use.ts";
-import { cuTexts } from "./ui-language.ts";
 
 /**
  * 桥在 bridge.json 里通告的就绪信息（version/pid 仅日志与排障用，不参与协议判断）。
@@ -78,6 +77,18 @@ export function parseBridgeInfo(raw: string): BridgeInfo | null {
   };
 }
 
+/** 等桥通告超时。单独成类：调用方按类型映射成 `bridge-ready-timeout` 原因码（H5 阶段 1）。 */
+export class BridgeReadyTimeoutError extends Error {
+  /** 机器码（本地化句在 agent formatter / 失败文案表） */
+  readonly code = "bridge-ready-timeout";
+  readonly seconds: number;
+  constructor(seconds: number) {
+    super(`bridge-ready-timeout (${seconds}s)`);
+    this.name = "BridgeReadyTimeoutError";
+    this.seconds = seconds;
+  }
+}
+
 export interface WaitForBridgeOptions {
   /** 等桥通告的 deadline（沙箱冷启动实测可达 105 秒+，默认由调用方给足） */
   timeoutMs: number;
@@ -111,7 +122,7 @@ export async function waitForBridgeInfo(outDir: string, options: WaitForBridgeOp
       if (info !== null) return info;
     }
     if (Date.now() >= deadline) {
-      throw new Error(cuTexts().bridgeReadyTimeout(Math.round(options.timeoutMs / 1000)));
+      throw new BridgeReadyTimeoutError(Math.round(options.timeoutMs / 1000));
     }
     await sleep(intervalMs);
   }

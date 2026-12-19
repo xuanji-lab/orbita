@@ -173,7 +173,7 @@ export async function verifyComputerUseExpectation(
             : { title: expect.window };
         try {
           const reply = await sources.uia.list({ ...target, maxItems: 200 });
-          if (!reply.ok) return unsupported(expect, `uia-list failed: ${clip(reply.error)}`, "pixel");
+          if (!reply.ok) return unsupported(expect, `uia-list failed: ${clip(reply.reason.detail ?? reply.reason.code)}`, "pixel");
           const item = reply.items.find((candidate) =>
             expect.ref !== undefined
               ? candidate.ref === expect.ref
@@ -245,7 +245,7 @@ export async function verifyComputerUseExpectation(
       if (sources.windows === undefined) return unsupported(expect, "window list unavailable here", "pixel");
       try {
         const list = await sources.windows.list();
-        if (!list.ok) return unsupported(expect, `win-list failed: ${clip(list.error)}`, "pixel");
+        if (!list.ok) return unsupported(expect, `win-list failed: ${clip(list.reason.detail ?? list.reason.code)}`, "pixel");
         const titles = list.windows.map((window) => window.title);
         const found = titles.find((title) => title.toLowerCase().includes(contains));
         const detail =

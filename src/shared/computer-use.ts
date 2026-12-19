@@ -1,4 +1,5 @@
 import { computerUseReceiptTexts, type ComputerUseReceiptTexts } from "./computer-use-receipt-texts.ts";
+import type { ComputerUseStatusFacts } from "./computer-use-ops.ts";
 
 /**
  * computer use（Windows 沙箱隔离环境）契约 —— IPC 四层的第 1 层。
@@ -90,6 +91,18 @@ export const computerUseChannels = {
    * 主进程广播通道（renderer 只有这一条订阅）。
    */
   computerUseConsentAnswer: "computer-use:consent-answer",
+  /** 设置页：列出沙箱产物（下载 / 隔离）。只读；路径边界在主进程判 */
+  computerUseFiles: "computer-use:files",
+  /** 设置页：安全打开一个沙箱产物（真实路径必须落在 downloads 根内） */
+  computerUseFileOpen: "computer-use:file-open",
+  /** 设置页：本次会话的审计 trace 清单（PR6 的 listComputerUseTraces） */
+  computerUseTraceList: "computer-use:trace-list",
+  /** 设置页：按 traceId 读回放步骤（含截图 data URL；截图缺失可恢复） */
+  computerUseTraceRead: "computer-use:trace-read",
+  /** 设置页：生成一键诊断 zip（脱敏状态 / 日志 / 审计摘要），返回落点 */
+  computerUseDiagnostics: "computer-use:diagnostics",
+  /** 交接卡（computer_request_user_action）的回答：requestId 是工具调用 id */
+  computerUseHandoffAnswer: "computer-use:handoff-answer",
 } as const;
 
 export type ComputerUseChannel = (typeof computerUseChannels)[keyof typeof computerUseChannels];
@@ -220,7 +233,7 @@ export const computerUseGuestCommands = {
    * action = invoke / setValue / selection。三条都**不抢前台**（桥把 IUIAutomation2 的
    * AutoSetFocus 置 false），所以不占桌面租约（见 isUiaRequest）。
    * **没有 focus**：Element.SetFocus 会移动桌面级键盘焦点，与车道前提冲突，桥 0.11.0 已删
-   * （拒绝文案见 computerUseUiaErrors.focusRemoved）。
+   * （拒绝文案见 computer-use-texts.ts 的 uiaFocusRemoved）。
    */
   uiaAct: "uia-act",
   /**
@@ -432,20 +445,7 @@ export function safeBrowserSessionId(raw: string | null | undefined): string {
   return safe === "" ? COMPUTER_USE_DEFAULT_BROWSER_SESSION : safe;
 }
 
-/**
- * 浏览器实例层面的错误文案（**给模型读的**：它看不见 UI，也不会自己想到「4 个名额用完了」）。
- * 文案里的数字从常量来，别在别处再写一遍「4」——改上限时只有一处要改。
- */
-export const computerUseBrowserErrors = {
-  /** 第 5 个实例被拒（桥是执行者；宿主在缓存到上限时提前用同一句话拦下） */
-  tooMany: (max: number): string =>
-    `沙箱里同时最多 ${max} 个浏览器，先 cdp-stop 一个再开新的（不用的实例在空闲 ` +
-    `${Math.round(COMPUTER_USE_BROWSER_IDLE_MS / 60_000)} 分钟后会自动回收）。` +
-    "如果你只是要换一个页面，用 sandbox_navigate 打开它即可，不必再起一个实例。",
-  /** 按会话停不掉（停沙箱的收尾路径）：只记日志，不让模型/用户看到一句没头没尾的报错 */
-  stopFailed: (session: string, cause: string): string =>
-    `按会话停浏览器失败（会话 ${session}）：${cause}。沙箱销毁会带走整个进程树，不影响后续操作。`,
-} as const;
+
 
 /**
  * 上传文件的落点（guest 绝对路径）。宿主先把用户给的文件拷进这里（映射目录的宿主侧就是
@@ -867,47 +867,13 @@ export const COMPUTER_USE_BROWSER_LEASE = {
   holdMaxMs: null,
 } as const;
 
-/**
- * 租约错误。文案是**给模型读的**：它看不见 UI，也不会自己想到「另一个会话占着」——
- * 不写清楚它会立刻重试，而重试正好是这里最不该做的事（对方还在用）。
- */
-export const computerUseLeaseErrors = {
-  /** 等不到（超时） */
-  timeout: (holderTitle: string): string =>
-    `沙箱桌面的操作权现在在另一个会话手里${holderSuffix(holderTitle)}，等了 ${COMPUTER_USE_LEASE.waitMs / 1000} 秒没等到。` +
-    "不要重试：这一侧继续调 computer_* / sandbox_* 只会再等一轮。等对方那一轮结束后再试，或者请用户确认现在该由谁来操作沙箱。",
-  /** 队列满 */
-  queueFull: (holderTitle: string, queueLimit: number): string =>
-    `沙箱桌面的操作权在另一个会话手里${holderSuffix(holderTitle)}，排队等它的会话已经排到上限（${queueLimit} 个）。` +
-    "不要重试：请用户先让其它会话停下来，或者自己确认该由谁来操作沙箱。",
-  /** 硬上限到点 */
-  holdExpired: (holdMinutes: number): string =>
-    `这个会话连续占用沙箱桌面已经超过 ${holdMinutes} 分钟，操作权被强制收回，这条命令没有下发。` +
-    "不要重试：告诉用户沙箱刚才被收回，如果还要继续，让用户决定下一次由谁来操作。",
-  /** 沙箱被停 / 进 error */
-  revoked: (reason: string): string =>
-    `沙箱已经关闭（${reason}），操作权全部作废，这条命令没有下发。` +
-    "不要重试：先在「设置 › 电脑使用」里重新启动沙箱，再从头开始。",
-  /**
-   * 不排队的资源被另一个会话持有。浏览器键按会话切分，正常走不到这里；这条只兜
-   * 「调用方给错了键」的编程错误——仍然给一句模型能转告用户的话，而不是抛异常。
-   */
-  busy: (holderTitle: string): string =>
-    `这个通道现在归另一个会话${holderSuffix(holderTitle)}，本操作不排队，这条命令没有下发。` +
-    "不要重试：等对方那一轮结束后再试。",
-} as const;
-
-/** 文案里带占用者名字的尾巴（没有标题的会话——刚建、还没起名的——只报 id 少了信息量，就退成一句不带名字的话） */
-function holderSuffix(title: string): string {
-  const trimmed = title.trim();
-  return trimmed === "" ? "" : `（「${trimmed}」）`;
-}
 
 /**
- * 取租约的结果。**ok:false 时 error 已经是可以直接交给模型的话**（同上文的理由），
- * 调用方不必再拼一遍。
+ * 取租约的结果。失败只回 `reason`（码 + 事实），句子由工具层按界面语言渲染。
  */
-export type ComputerUseLeaseResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseLeaseResult =
+  | { ok: true }
+  | { ok: false; reason: ComputerUseFailure };
 
 // ── 租约审计（归属、等待与持有时长，决定后续路线用真实数据）──────────────
 
@@ -955,8 +921,191 @@ export interface ComputerUseLeaseKeyStats {
 // ── 急停 ──────────────────────────────────────────────────────────────
 
 /**
- * 急停热键的当前状态。`registered=false` 时 error 必须是一句用户能行动的话
- * （「快捷键被占用」），不能只在控制台留一行。
+ * 设置页 IPC 失败的原因码与事实（H5 阶段 1）。
+ *
+ * 主进程**不再**往设置页 IPC 里塞用户可读整句：这里只回 `code + detail/params`，文案由 renderer
+ * 按当前语言从 `shared/computer-use-texts.ts` 组装。`detail` 保留外部原文 / 路径 / 版本等事实，
+ * 只供日志与诊断；renderer 按 code 取文案，不原样显示它。
+ */
+export type ComputerUseFailureCode =
+  | "platform-darwin"
+  | "platform-other"
+  | "dev-backend-refusal"
+  | "backend-switch-stop-failed"
+  | "bridge-integrity-refused"
+  | "start-cancelled"
+  | "start-failed"
+  | "sandbox-already-starting"
+  | "sandbox-already-running"
+  | "sandbox-already-stopping"
+  | "bridge-exe-missing"
+  | "sandbox-exe-missing"
+  | "another-sandbox-running"
+  | "sandbox-window-closed-early"
+  | "wsb-launch-failed"
+  | "bridge-ready-timeout"
+  | "bridge-ping-failed"
+  | "sandbox-leftover-vms"
+  | "windows-only"
+  | "probe-not-wired"
+  | "probe-failed"
+  | "probe-crash"
+  | "node-too-old"
+  | "sdk-unavailable"
+  | "native-load-failed"
+  | "isolation-unavailable"
+  | "isolation-starting-or-stopping"
+  | "isolation-reconcile-failed"
+  | "isolation-bridge-no-announcement"
+  | "isolation-bridge-timeout"
+  | "isolation-bridge-ping-failed"
+  | "isolation-stop-failed"
+  | "isolation-release-failed"
+  | "isolation-residue"
+  | "isolation-bridge-exe-missing"
+  | "isolation-workspace-write-failed"
+  | "isolation-no-workspace"
+  | "mxc-provision-incomplete"
+  | "qemu-starting"
+  | "qemu-start-failed"
+  | "qemu-stop-failed"
+  | "qemu-vm-files-missing"
+  | "qemu-no-free-ports"
+  | "qemu-spawn-no-pid"
+  | "qemu-monitor-timeout"
+  | "sandbox-not-running"
+  | "sandbox-starting"
+  | "sandbox-stopping"
+  | "sandbox-error-state"
+  | "region-unsupported"
+  | "screenshot-failed"
+  // ── agent 工具回执（H5 阶段 2）：这些码只经 computerUseRequest → agent 工具层渲染 ──
+  | "request-cancelled"
+  | "hold-expired"
+  | "safe-stop-blocked"
+  | "uia-focus-removed"
+  | "wrong-lane"
+  | "invalid-region"
+  | "mask-unavailable"
+  | "consent-denied"
+  | "consent-denied-unanswered"
+  | "consent-stopped"
+  | "consent-main-session-only"
+  | "consent-unattended"
+  | "lease-busy"
+  | "lease-queue-full"
+  | "lease-timeout"
+  | "lease-revoked"
+  | "guest-error"
+  | "guest-timeout"
+  | "guest-protocol-error"
+  | "guest-transport-error"
+  | "isolation-no-pointer"
+  | "clipboard-disabled"
+  | "sandbox-files-unsupported"
+  | "browser-too-many"
+  | "browser-no-page"
+  | "browser-upload-not-found"
+  | "browser-upload-not-file"
+  | "browser-upload-empty"
+  | "browser-upload-bad-name"
+  | "browser-upload-outside"
+  | "browser-upload-forbidden"
+  | "browser-shot-shape"
+  | "qemu-unsupported"
+  | "qemu-bad-arguments"
+  | "qemu-unknown-command"
+  | "qemu-list-failed"
+  | "qemu-window-list-shape"
+  | "qemu-guest-unreachable"
+  | "qemu-guest-timeout"
+  | "qemu-guest-http"
+  | "qemu-guest-not-json"
+  | "qemu-guest-not-object"
+  | "qemu-guest-refused"
+  | "qemu-shot-http"
+  | "qemu-no-shot"
+  | "qemu-shot-bad-png"
+  | "qemu-wait-cancelled"
+  | "qemu-wait-timeout"
+  | "qemu-desktop-wrong-size"
+  | "qemu-desktop-not-up"
+  | "qemu-pointer-failed"
+  | "internal-error"
+  | "pdf-missing"
+  | "download-quarantined"
+  | "unknown";
+
+/** 失败模板需要的结构化参数（只放机器事实，不放句子） */
+export interface ComputerUseFailureParams {
+  backend?: string;
+  reason?: string;
+  seconds?: number;
+  /** qemu-vm：缺失的镜像 / QEMU 产物路径（结构化事实，不是句子） */
+  missing?: string[];
+  /** qemu-vm：找空闲端口时的范围描述（如 `6200..6400`） */
+  range?: string;
+  causeCode?: ComputerUseFailureCode;
+  causeDetail?: string;
+  /** 工具回执：被拒时请求的动作名（机器键） */
+  action?: string;
+  /** 工具回执：走错的车道（pixel / uia / CDP） */
+  lane?: string;
+  /** 遮罩不可信的种类：old-bridge / not-listed / stale */
+  variant?: string;
+  /** 遮罩清单已经多少秒 / 有效期多少秒 */
+  ageSeconds?: number;
+  ttlSeconds?: number;
+  /** 租约占用者的会话标题（用户数据；只拼进句子，不当机器键） */
+  owner?: string;
+  /** 队列上限 / 等待上限（毫秒） */
+  limit?: number;
+  waitedMs?: number;
+  /** 连续无效写动作次数（safe stop） */
+  count?: number;
+  /** 下载 / pdf 的落点目录、选择器、被隔离的文件 */
+  selector?: string;
+  path?: string;
+  files?: readonly string[];
+  reasons?: readonly string[];
+  /** guest 命令预算（毫秒）：guest-timeout 用 */
+  timeoutMs?: number;
+  /** 后端不支持的某项能力：uia / windowShot / cdp */
+  capability?: string;
+  /** 命令名（qemu-unknown-command 等） */
+  command?: string;
+  /** 该后端支持的机器键列表，已拼好或数组 */
+  supported?: readonly string[];
+  /** qemu guest 服务端口 / HTTP 状态码 / 返回片段 */
+  port?: number;
+  status?: number;
+  snippet?: string;
+  /** 浏览器上限 / 空闲回收分钟数 */
+  max?: number;
+  idleMinutes?: number;
+  /** 租约撤销原因码 / uia-focus-removed 等 */
+  reasonCode?: string;
+}
+
+export interface ComputerUseFailure {
+  code: ComputerUseFailureCode;
+  /** 外部原文 / 路径 / 版本 / 原始异常，供日志与诊断；不直接进界面文案 */
+  detail?: string;
+  params?: ComputerUseFailureParams;
+}
+
+export type EmergencyStopErrorCode = "hotkey-taken" | "register-threw" | "not-wired";
+
+export interface EmergencyStopError {
+  code: EmergencyStopErrorCode;
+  /** OS 原文或底层异常（只作 detail/日志，renderer 按 code 组句） */
+  detail?: string;
+  /** hotkey-taken：按顺序试过的组合 */
+  attempts?: readonly string[];
+}
+
+/**
+ * 急停热键的当前状态。`registered=false` 时 error 给出原因码（renderer 拼用户能行动的话）。
  */
 export interface EmergencyStopStatus {
   /** **实际生效**的键位（全失败时回主选）：设置页显示它 */
@@ -964,7 +1113,7 @@ export interface EmergencyStopStatus {
   /** 主选键位（2026-11-28 验收 P2-2）：与 accelerator 不同 = 主选被占用、已降级到候选 */
   preferred: string;
   registered: boolean;
-  error: string | null;
+  error: EmergencyStopError | null;
 }
 
 /**
@@ -1012,7 +1161,7 @@ export type SandboxStatus =
       runningFacts?: ComputerUseRunningFacts;
     }
   | { state: "stopping" }
-  | { state: "error"; message: string; backend?: ComputerUseBackend };
+  | { state: "error"; error: ComputerUseFailure; backend?: ComputerUseBackend };
 
 // ── 能力探测（全部只读；绝不自动执行提权命令）────────────────────────────
 
@@ -1040,8 +1189,9 @@ export type SandboxFeatureState = "enabled" | "disabled" | "unknown";
 export type HypervisorState = "present" | "absent" | "unknown";
 
 /**
- * 隔离档位。产品路线三级，今天只有前两级能到（L3 未实现，所以类型里没有 l3——
- * 加一档时先有能跑的代码，再加这个成员）。
+ * 隔离档位。产品路线三级：l1 / l2 / l2b 是预处理自动判定的最高档（见 ComputerUseProbeResult）；
+ * l3 是开发者后端 qemu（默认关）实际在跑时由 runningBackend 映射出来的档位——它不参与
+ * 「这台机器最高能到哪档」的预检结论，只在状态事实里如实报当前跑的是哪一档。
  *
  *   l1  浏览器档：内置浏览器里的网页自动化（browser_* 工具）。**所有平台都有**——它就是
  *       Electron 自己的 WebContentsView，跑在宿主上，不依赖任何虚拟化。
@@ -1054,11 +1204,14 @@ export type HypervisorState = "present" | "absent" | "unknown";
  *       在 l2b 里一律被拒，动作走 UIA / CDP / 会话内 PostMessage 三条合成车道。
  *       出网也不能关（MXC 的 provision 只接受全 allow 的网络姿态）。
  *
+ *   l3  Linux 桌面 VM（QEMU + WHPX，开发者后端）：只有截图 / 点击 / 打字，没有 UIA、
+ *       没有 CDP、没有宿主文件映射、没有快照。
+ *
  * 注意 l1 的实现是 browser_*，不是 sandbox_*：sandbox_* 的每条命令都走 guest 桥，而 guest
  * 桥只住在 Windows 沙箱里（main/computer-use/cdp.ts、guest-bridge/）。macOS 上没有「宿主
  * 浏览器版的 sandbox_*」——所以非 Windows 的文案只能承诺内置浏览器那条车道。
  */
-export type IsolationTier = "l1" | "l2" | "l2b";
+export type IsolationTier = "l1" | "l2" | "l2b" | "l3";
 
 /**
  * 主进程该用哪个控制器起「隔离桌面」。
@@ -1120,22 +1273,6 @@ export function computerUseBackendChoices(devEnabled: boolean): readonly Compute
     { id: "isolation-session", experimental: false },
   ];
   return devEnabled ? [...base, { id: "qemu", experimental: true }] : base;
-}
-
-/**
- * 开发者后端被拒时给**人**看的一句话（主进程 start 的返回值）。
- *
- * 三个要素必须同时在：① 这是什么（开发者后端、默认不开放）；② 为什么起不来
- * （镜像与 QEMU 二进制自备、能力只有截图/点击/打字）；③ 怎么才能用（环境变量）。
- * 它不是错误码——设置页会原样显示这句话，用户照着做就能继续。
- */
-export function computerUseDevBackendRefusal(): string {
-  return (
-    "这是开发者后端（Linux 桌面 VM / L3），默认不开放：它要求自备 QEMU 与 Linux 桌面镜像" +
-    "（在仓库里跑 scripts/p3-desktop/build-image.mjs 与 scripts/p3-desktop/build-ramdisk.mjs），" +
-    "而且只有截图、点击与打字——没有 UIA 控件树、没有浏览器调试口、没有宿主文件映射、没有快照。" +
-    `要启用它，请以环境变量 ${COMPUTER_USE_DEV_BACKENDS_ENV}=1 启动本应用，再回来启动。`
-  );
 }
 
 export function isComputerUseBackend(value: unknown): value is ComputerUseBackend {
@@ -1205,10 +1342,26 @@ export function backendNetworkControl(backend: ComputerUseBackend): ComputerUseN
  * `available` 为 false 时 `reason` **必须有话**：只说一句「不可用」而不说是缺 Node、缺服务、
  * 还是非 Windows，用户没任何办法处置。
  */
+export type ComputerUseIsolationReasonCode =
+  | "windows-only"
+  | "probe-not-wired"
+  | "probe-failed"
+  | "probe-crash"
+  | "node-too-old"
+  | "sdk-unavailable"
+  | "native-load-failed"
+  | "isolation-unavailable";
+
+/** L2b 不可用的结构化原因（code + 可选原始 detail）；文案由 renderer 按语言组装 */
+export interface ComputerUseIsolationReason {
+  code: ComputerUseIsolationReasonCode;
+  detail?: string;
+}
+
 export interface IsolationSessionCapability {
   available: boolean;
-  /** 不可用的原因（人话）；可用时为 null */
-  reason: string | null;
+  /** 不可用的原因（code + detail）；可用时为 null */
+  reason: ComputerUseIsolationReason | null;
   /** 运行时 Node 版本（MXC 的 native stdio 要 ≥24.21 <25 或 ≥26.8；Electron 43 带的是 24.21.0） */
   nodeVersion: string;
   /** Node 版本够不够（单独一项：它是最常见的「SDK 装了但跑不了」） */
@@ -1226,7 +1379,23 @@ export interface IsolationSessionCapability {
  */
 export type WslState = "available" | "unavailable" | "unknown";
 
-/** computerUseProbe 的结果。guidance 是给用户看的手动操作指引（弹窗文案），ready 时为 null */
+export type ComputerUseProbeGuidanceCode =
+  | "platform-darwin"
+  | "platform-other"
+  | "home-edition"
+  | "edition-unknown"
+  | "sandbox-feature-disabled"
+  | "hypervisor-conflict"
+  | "virtualization-off"
+  | "probe-crash";
+
+/** 手动操作指引的一条：只给原因码（+ 可选结构化参数），文案在 renderer 拼 */
+export interface ComputerUseProbeGuidance {
+  code: ComputerUseProbeGuidanceCode;
+  params?: Readonly<Record<string, string | number | boolean>>;
+}
+
+/** computerUseProbe 的结果。guidance 是给用户看的手动操作指引（原因码列表），ready 时为 null */
 export interface ComputerUseProbeResult {
   /** 是不是 Windows（非 Windows 平台一切免谈） */
   platformOk: boolean;
@@ -1242,7 +1411,7 @@ export interface ComputerUseProbeResult {
    * 这台机器实际能到的最高隔离档位：
    *   沙箱就绪 → l2；沙箱不就绪但 MXC IsolationSession 可用 → l2b；否则 l1（浏览器档任何平台都有）。
    * **l2b 不是 l2 的超集**：它的 UI 隔离更强（每个 agent 一个 OS 会话，宿主 EnumWindows 看不见、
-   * 互相也看不见），但代价写在 `isolationSession` 与 `computerUseIsolationErrors` 里——
+   * 互相也看不见），但代价写在 `isolationSession` 与 `computer-use-texts.ts` 的隔离条文案里——
    * 出网**不能关**（MXC 的 provision 只接受「三个方向全 allow」）、**没有真实指针/键盘**
    * （SendInput 静默失效），像素点击/打字一律被拒。
    */
@@ -1256,15 +1425,30 @@ export interface ComputerUseProbeResult {
   wsl2: WslState;
   /** 四项全过（hypervisorState 为 unknown 也算过）。false 时看 guidance */
   ready: boolean;
-  /** 不能就绪时的手动操作指引（含「启用或关闭 Windows 功能」路径与提权命令文本——只给文案，绝不代跑） */
-  guidance: string | null;
+  /**
+   * 启动前资源预检的逐项结果（P0-4）。**只读事实**：id / ok / 可选细节。
+   * 文案在 renderer 拼（`computerUse.preflight.items.<id>`）；老调用方没有这一项也能工作。
+   */
+  checks?: readonly ComputerUsePreflightCheck[];
+  /** 本次探测实际花了多少毫秒（设置页显示「已用时」） */
+  durationMs?: number;
+  /** 不能就绪时的手动操作指引（原因码列表；文案由 renderer 按当前语言组装，绝不代跑提权命令） */
+  guidance: readonly ComputerUseProbeGuidance[] | null;
+}
+
+/** 预检项：id 是稳定的机器键，界面按它取文案 */
+export interface ComputerUsePreflightCheck {
+  id: "platform" | "edition" | "sandbox-feature" | "virtualization" | "bridge" | "bridge-integrity" | "mapped-dir";
+  ok: boolean;
+  /** 机器可读的补充（路径 / 版本 / 原因码）；不要放用户可见句子 */
+  detail?: string;
 }
 
 // ── 四个 IPC 入口的载荷 ───────────────────────────────────────────────
 
-export type ComputerUseStartResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStartResult = { ok: true } | ({ ok: false } & ComputerUseFailure);
 
-export type ComputerUseStopResult = { ok: true } | { ok: false; error: string };
+export type ComputerUseStopResult = { ok: true } | ({ ok: false } & ComputerUseFailure);
 
 /**
  * 一张截图的「遮罩 + 谁在场」信息（桥 0.12.0）。两类截图共用一份：整桌面与按窗口。
@@ -1318,9 +1502,12 @@ export type ComputerUseScreenshotResult =
       /** 回图尺寸（模型看到的像素） */
       width: number;
       height: number;
-      /** 沙箱物理屏尺寸 */
+      /** 沙箱物理屏尺寸；region 截图时是**裁剪区域**的尺寸（不是整屏） */
       nativeWidth: number;
       nativeHeight: number;
+      /** region 截图时裁剪区域左上角在整屏物理像素里的位置；缺省 = (0,0) */
+      originX?: number;
+      originY?: number;
       takenAt: number;
       /**
        * 密码框遮罩与用户在场（桥 0.12.0）。缺省 = 老桥（< 0.12.0）没这条信息：
@@ -1328,7 +1515,7 @@ export type ComputerUseScreenshotResult =
        */
       capture?: ComputerUseCaptureInfo;
     }
-  | { ok: false; error: string };
+  | ({ ok: false } & ComputerUseFailure);
 
 // ── 按窗口截图（win-list / win-shot，桥 0.9.0）────────────────────────────
 
@@ -1372,12 +1559,12 @@ export type ComputerUseWindowShotResult =
       /** 同 ComputerUseScreenshotResult.capture（桥 0.12.0；缺省 = 老桥） */
       capture?: ComputerUseCaptureInfo;
     }
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** win-list 的回执（失败时 error 已经是给模型读的人话） */
 export type ComputerUseWindowListResult =
   | { ok: true; windows: ComputerUseWindowInfo[] }
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 // ── UI Automation 车道（uia-list / uia-act，桥 0.10.0）──────────────────────
 //
@@ -1406,7 +1593,7 @@ export type ComputerUseWindowListResult =
  * setValue = ValuePattern（输入框/文档），selection = SelectionItemPattern（列表/标签项）。
  *
  * **没有 focus**：Element.SetFocus 动的是桌面级全局资源，与车道「不碰桌面」的不变量冲突
- * （替代路径见上面 ④，拒绝文案见 computerUseUiaErrors）。
+ * （替代路径见上面 ④，拒绝文案见文案表）。
  *
  * 「点击」不在这里：UIA 的 InvokePattern 是「执行这个控件的默认动作」，比在坐标上按下
  * 更稳（不依赖控件位置、不被遮挡影响）。需要真的按坐标就仍用 computer_click。
@@ -1611,7 +1798,7 @@ export interface ComputerUseUiaActReply {
 /** uia-list 的完整回执（控制器层：桥的人话原样放在 error 里，不改写） */
 export type ComputerUseUiaListResult =
   | ({ ok: true } & ComputerUseUiaListReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /**
  * uia-act 的完整回执（同上）。
@@ -1626,7 +1813,7 @@ export type ComputerUseUiaActResult =
   | ({ ok: true } & ComputerUseUiaActReply)
   | {
       ok: false;
-      error: string;
+      reason: ComputerUseFailure;
       /** 桥明确拒绝且给了机器可读错误码（目前只有 password-field）；普通失败缺省 */
       errorCode?: string;
       delivery?: ComputerUseDelivery;
@@ -1652,7 +1839,7 @@ export interface ComputerUseUiaFindReply {
 
 export type ComputerUseUiaFindResult =
   | ({ ok: true } & ComputerUseUiaFindReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** uia-wait 的回执载荷（桥 0.18.0，P0-2） */
 export interface ComputerUseUiaWaitReply {
@@ -1670,7 +1857,7 @@ export interface ComputerUseUiaWaitReply {
 
 export type ComputerUseUiaWaitResult =
   | ({ ok: true } & ComputerUseUiaWaitReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** uia-wm（PostMessage 车道）的回执载荷（桥 0.18.0，P0-4；本分支起 click 优先 UIA invoke） */
 export interface ComputerUseUiaWmReply {
@@ -1705,7 +1892,7 @@ export interface ComputerUseUiaWmReply {
 
 export type ComputerUseUiaWmResult =
   | ({ ok: true } & ComputerUseUiaWmReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** 窗口动作的回执（桥 0.18.0，P0-6） */
 export interface ComputerUseWinActReply {
@@ -1728,7 +1915,7 @@ export interface ComputerUseWinActReply {
 
 export type ComputerUseWinActResult =
   | ({ ok: true } & ComputerUseWinActReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** 文件对话框助手的回执（桥 0.18.0，P0-6） */
 export interface ComputerUseDialogReply {
@@ -1748,7 +1935,7 @@ export interface ComputerUseDialogReply {
 
 export type ComputerUseDialogResult =
   | ({ ok: true } & ComputerUseDialogReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /** 剪贴板的回执（桥 0.18.0，P0-6） */
 export interface ComputerUseClipboardReply {
@@ -1763,7 +1950,7 @@ export interface ComputerUseClipboardReply {
 
 export type ComputerUseClipboardResult =
   | ({ ok: true } & ComputerUseClipboardReply)
-  | { ok: false; error: string };
+  | { ok: false; reason: ComputerUseFailure };
 
 /**
  * UIA 调用的看门狗上限（毫秒，桥的默认值；guest-bridge/Uia.cs 里有同一个数字）。
@@ -1796,37 +1983,6 @@ export function isUiaRequest(request: ComputerUseToolRequest): boolean {
     request.action === "uia-wm"
   );
 }
-
-/**
- * 给模型的「focus 已删除」文案。宿主（dispatch 的兜底拦截、agent 工具的参数校验）与桥
- * guest-bridge/Uia.cs 的 FocusRemovedMessage 是同一句话的副本：两层各有一道闸，改时两处一起改。
- */
-export const computerUseUiaErrors = {
-  focusRemoved:
-    "focus 动作已删除：Element.SetFocus 会移动整块桌面的键盘焦点，与 UIA 车道「不碰桌面」的前提冲突。" +
-    "要移动焦点，用 computer_click 点到目标控件；或者直接用 invoke（通常同时给焦点）/ setValue（不需要焦点）。",
-} as const;
-
-/**
- * L2b（多会话隔离）里像素输入车道的拒用文案。
- *
- * **为什么必须明拒而不是发出去让桥自己回**：在 IsolationSession 里 `SendInput` 返回 3、
- * `err=0`，看起来完全成功，而光标永远停在 (0,0)（会话是 RDP 形态，`SM_REMOTESESSION=1`，
- * 没有接真实输入设备）。它不会报错，只会什么都不做——而模型看到「已点击」会接着往下走，
- * 错的是一整条动作序列。所以在**下发之前**就拒，并把可用的三条车道写进同一句话里。
- *
- * 三个要素必须同时在：① 为什么不行；② 换哪条路（UIA / CDP / 会话内 PostMessage）；
- * ③ 提醒它别重试同一个动作（模型看不见 UI，不告诉它换什么它只会重试）。
- */
-export const computerUseIsolationErrors = {
-  noPointer:
-    "这个隔离档位（多会话隔离 / L2b）没有真实的鼠标键盘：会话是 RDP 形态，" +
-    "SendInput 会返回成功但光标不动——所以像素点击 / 打字 / 按键 / 滚动一律不下发。" +
-    "改用：uia-list + uia-act（Win32 控件与大部分桌面程序）、sandbox_*（浏览器，走 CDP）、" +
-    "或 screenshot + window 看一眼现状。不要重试同一个像素动作。",
-  /** 像素动作的降级只在隔离档上发生；这条给工具描述 / 设置页复用同一句 */
-  noPointerShort: "多会话隔离档没有真实鼠标键盘，像素输入不可用（SendInput 静默失效）。",
-} as const;
 
 /**
  * 这四条命令在 L2b 里一律不发：它们都靠 SendInput 注入当前桌面的真实输入流。
@@ -1968,6 +2124,13 @@ type ComputerUseToolAction =
       action: "screenshot";
       maxWidth?: number;
       /**
+       * 只拍屏幕的一块（物理像素，左上 + 宽高）。**坐标必须是沙箱物理屏像素**：
+       * 工具层拿最近一次整桌面截图的几何把模型给的图像坐标换算过来。region 与 window
+       * 互斥；给了 region 就按裁剪后的图回几何（nativeWidth/Height = 裁剪区域大小，
+       * 偏移在 regionX/regionY 里，工具层点击时补回去）。
+       */
+      region?: { x: number; y: number; width: number; height: number };
+      /**
        * 只拍这一个窗口（桥 0.9.0）：数字 = hwnd（win-list 回执里的那个），字符串 = 标题的
        * 不区分大小写包含匹配。缺省 = 整块桌面（与改动前逐字同行为）。
        *
@@ -1984,7 +2147,7 @@ type ComputerUseToolAction =
   //
   // 字段名与 guest 命令一致（window = hwnd 数字或标题片段，ref 来自上一次 uia-list）。
   // **不占桌面租约**（isUiaRequest）：这是整个车道的意义，别在接线层又把它塞进队列。
-  // 动作集里没有 focus（桥 0.11.0 删掉）：它动的是桌面级焦点，见 computerUseUiaErrors。
+  // 动作集里没有 focus（桥 0.11.0 删掉）：它动的是桌面级焦点，见文案表。
   /**
    * 列出窗口里的可动作控件。只读、不抢焦点。
    * `since` 缺省 = 全量（与改之前逐字同行为）；给了上一代的 generation 就只回变化。
@@ -2086,7 +2249,7 @@ type ComputerUseToolAction =
   /** 等选择器出现（timeoutMs 上限 10s）或等固定毫秒数 */
   | { action: "sandbox-wait"; selector?: string; ms?: number; timeoutMs?: number }
   /** 页面截图（JPEG 兄弟文件）；width/height 是图，nativeWidth/Height 是视口 CSS 像素 */
-  | { action: "sandbox-screenshot"; maxWidth?: number }
+  | { action: "sandbox-screenshot"; maxWidth?: number; fullPage?: boolean }
   /** 把宿主文件拷进映射目录再喂给 <input type=file>。path 是**宿主**绝对路径 */
   | { action: "sandbox-upload"; selector: string; path: string; element?: string }
   /** 点一个下载链接，文件落映射目录，回执带宿主侧落点与文件名。dir = 可选子目录名（相对 downloads/） */
@@ -2113,7 +2276,18 @@ type ComputerUseToolAction =
    * 只读核对（PR6）：按一条结构化期望去读沙箱现状，回 matched / 证据 / 失败升级建议。
    * 不改页面、不碰桌面租约；五类断言共用同一套判据（与写动作的 expect 完全同源）。
    */
-  | { action: "verify"; expect: ComputerUseExpectation };
+  | { action: "verify"; expect: ComputerUseExpectation }
+  /**
+   * 后端事实（P0-2）：只读，不占桌面租约、不改变沙箱。回 facts，文案在工具层拼。
+   * 仍走授权闸门（与其它电脑工具同一条路）：它说得出会话里正在操作什么。
+   */
+  | { action: "status" }
+  /**
+   * 交接（P0-2）：沙箱里撞上登录墙 / 验证码 / 授权，请用户亲手做一步。
+   * `handoffId` 是工具调用 id（renderer 的交接卡按它回答）；主进程挂起等回答，
+   * 超时 / 停轮按 cancelled 结。**reason 会显示给用户，不写进审计原文**。
+   */
+  | { action: "request-user-action"; handoffId: string; reason: string };
 
 /**
  * 请求的全集 = 动作联合 ∩ 计划字段。交叉类型让 `action` 的窄化照旧，同时让**每个**动
@@ -2179,9 +2353,12 @@ export interface ComputerUseShot {
   /** 回图尺寸（模型看到的像素） */
   width: number;
   height: number;
-  /** 沙箱物理屏尺寸 */
+  /** 沙箱物理屏尺寸；region 截图时是裁剪区域 */
   nativeWidth: number;
   nativeHeight: number;
+  /** region 截图裁剪框左上角的整屏物理像素（缺省 = 整屏） */
+  originX?: number;
+  originY?: number;
   data: string;
   /** 图的 MIME（缺省 = image/jpeg；L3 的 Linux 桌面出 PNG，见 ComputerUseScreenshotResult.mime） */
   mime?: string;
@@ -2607,6 +2784,34 @@ export interface ComputerUseConsentAskCancelledEvent {
 }
 
 /**
+ * 主进程 → renderer：一轮内出现了一次**沙箱交接**（computer_request_user_action）。
+ * 这是输入框上方全局 banner 的数据源——**不依赖转录里的 ToolLine**：工具行还没进流程带 /
+ * 被折叠时，用户仍然看得到「这一步要你来」。
+ */
+export interface ComputerUseHandoffAskEvent {
+  type: "computerUseHandoffAsk";
+  sessionId: string;
+  /** 工具调用 id（回答时原样带回；renderer 按它对号） */
+  handoffId: string;
+  /** 给用户看的一句话（工具参数，不含秘密） */
+  reason: string;
+  askedAt: number;
+}
+
+/**
+ * 主进程 → renderer：交接被结掉（用户点了 / 停轮 / 会话删除 / 超时）。
+ * 带着 handoffId：renderer 只清**同一张**卡；陈旧 id 不动新卡。
+ */
+export interface ComputerUseHandoffStateEvent {
+  type: "computerUseHandoffState";
+  sessionId: string;
+  handoffId: string;
+  decision: "done" | "cancelled";
+  source: "answered" | "cancelled" | "timeout";
+  at: number;
+}
+
+/**
  * 主进程 → renderer：授权状态变了（回答 / 超时 / 撤销 / 急停）。
  * `requestId` 只在它由一次提问结出来时带着——renderer 按它清挂起的确认行。
  */
@@ -2618,12 +2823,137 @@ export interface ComputerUseConsentStateEvent {
   requestId?: string;
 }
 
-/** computerUseRequest 的回执载荷：主进程组装，agent 进程翻成 pi 工具结果（browserResult 同款） */
+/**
+ * agent 工具回执的成功正文模板码（H5 阶段 2）。
+ *
+ * 主进程只回「用哪句话、带哪些事实」（`ComputerUseReceipt`），句子本身由 agent 工具层按
+ * 当前 `uiLanguage` 从 `computer-use-texts.ts` / `computer-use-receipt-texts.ts` 组装。
+ * 这样主进程不再持有全局界面语言，切语言也不需要重取回执。
+ */
+export type ComputerUseReceiptCode =
+  | "desktop-shot"
+  | "window-shot"
+  | "click"
+  | "typed"
+  | "key"
+  | "scroll"
+  | "uia-list"
+  | "uia-act"
+  | "uia-find-missing"
+  | "uia-find-found"
+  | "uia-wait"
+  | "uia-wm"
+  | "win-act"
+  | "dialog"
+  | "clipboard"
+  | "verify"
+  | "status"
+  | "handoff"
+  | "nav-opened"
+  | "observe"
+  | "page-click"
+  | "page-type"
+  | "extract"
+  | "wait"
+  | "page-shot"
+  | "upload"
+  | "download"
+  | "tabs"
+  | "page-key"
+  | "reload"
+  | "page-scroll"
+  | "select"
+  | "dialog-policy"
+  | "dialog-none"
+  | "dialog-handled"
+  | "pdf-done";
+
+/** 回执模板需要的事实：只有标量 / 字符串数组（列表类事实走 `ComputerUseReceipt` 的具名字段） */
+export type ComputerUseReceiptParams = Readonly<
+  Record<string, string | number | boolean | readonly string[] | undefined>
+>;
+
+/** sandbox-tabs 的标签页事实（句子在 agent 层） */
+export interface ComputerUseTabFact {  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
+/** 桥的「应用级准入」观察结果（原来在 agent-requests 里拼成一句，现在只带回事实） */
+export interface ComputerUseAdmissionFact {
+  admission: ComputerUseAdmission["admission"];
+  /** 目标进程名；读不到是空串 */
+  targetExe: string;
+  targetPid?: number;
+}
+
+/** 页面弹框的结局（cdp 回执的 dialog 字段） */
+export interface ComputerUseDialogFact {
+  type: string;
+  message: string;
+  action: string;
+  handled: boolean;
+}
+
+/**
+ * 成功回执的结构化正文（H5 阶段 2）。
+ *
+ * `code` 选句子模板，`params` 给标量事实；结构较大的事实（UIA 清单、页面元素、标签页、
+ * 核对结果）放在具名字段里——它们本身就是 shared 的类型，agent 层直接复用。
+ */
+export interface ComputerUseReceipt {
+  code: ComputerUseReceiptCode;
+  params?: ComputerUseReceiptParams;
+  /** 整桌面 / 窗口截图：遮罩与用户在场地事实 */
+  capture?: ComputerUseCaptureInfo;
+  /** uia-list 的完整回执 */
+  uiaList?: ComputerUseUiaListReply;
+  /** uia-act 的完整回执 */
+  uiaAct?: ComputerUseUiaActReply;
+  /** uia-wm 的完整回执 */
+  uiaWm?: ComputerUseUiaWmReply;
+  /** win-act 的回执 */
+  winAct?: ComputerUseWinActReply;
+  /** 文件对话框的回执 */
+  dialogReply?: ComputerUseDialogReply;
+  /** 剪贴板的回执 */
+  clipboardReply?: ComputerUseClipboardReply;
+  /** computer_verify / 写动作 expect 的核对结果 */
+  verification?: ComputerUseVerification;
+  /** computer_status 的事实包 */
+  statusFacts?: ComputerUseStatusFacts;
+  /** sandbox-observe 的元素清单 */
+  elements?: readonly SandboxElement[];
+  /** sandbox-tabs 的标签页清单 */
+  tabs?: readonly ComputerUseTabFact[];
+  /** sandbox-download 允许读的文件路径 */
+  files?: readonly string[];
+  /** sandbox-download / pdf 被隔离的文件与原因码 */
+  quarantined?: readonly { path: string; reason: string }[];
+  /** sandbox-screenshot 的页面遮罩结果 */
+  mask?: ComputerUseShotMask;
+  /** 像素动作的应用级准入观察 */
+  admission?: ComputerUseAdmissionFact;
+  /** 页面弹框结局 */
+  dialogFact?: ComputerUseDialogFact;
+  /** 用户优先让路：等了多久（毫秒）；缺省 = 没有让路 */
+  deferredMs?: number;
+  /** 桥在成功回执里给的补充原文（agent 层按语言翻译） */
+  guestNote?: string;
+  /** CDP 降级提示原文（agent 层原样当前缀） */
+  browserFallback?: string;
+}
+
+/**
+ * computerUseRequest 的回执载荷：主进程组装**事实与原因码**，agent 进程按界面语言渲染成
+ * pi 工具结果（H5 阶段 2 起主进程不再写模型可读的整句）。
+ */
 export type ComputerUseToolOutcome =
   | {
       ok: true;
-      /** 给模型的正文（纯文本：做了什么、屏幕现在什么样、下一步该干什么） */
-      text: string;
+      /** 成功回执的结构化正文（主进程填这一项） */
+      receipt?: ComputerUseReceipt;
       /** 只有 screenshot 带：回图字节与两套尺寸（工具层换算坐标要靠它） */
       shot?: ComputerUseShot;
       /**
@@ -2645,6 +2975,13 @@ export type ComputerUseToolOutcome =
       /** 本轮的追踪号（主进程生成，同轮所有动作共享） */
       traceId?: string;
       /**
+       * computer_status 的事实包（只有这个动作用）。主进程只回事实，
+       * 工具层按界面语言拼成一句话再交给模型。
+       */
+      facts?: ComputerUseStatusFacts;
+      /** computer_request_user_action 的结局（交接卡据此显示「已交还 / 已取消」） */
+      handoff?: { decision: "done" | "cancelled"; source: "answered" | "cancelled" | "timeout" };
+      /**
        * 动作后对 `expect` 的核对结果：true = 对上，false = 没对上，**缺席 = 没有期望 / 这条车道
        * 做不到**（unsupported 时看 verification）。
        */
@@ -2662,7 +2999,8 @@ export type ComputerUseToolOutcome =
     }
   | {
       ok: false;
-      error: string;
+      /** 失败原因码 + 事实（主进程填这一项） */
+      reason: ComputerUseFailure;
       /** 桥**明确拒绝**了这条命令时是 `refused`；超时 / 沙箱没在跑这类「不知道」的失败不带这一档 */
       delivery?: ComputerUseDelivery;
       /**
@@ -2674,6 +3012,8 @@ export type ComputerUseToolOutcome =
       recoverable?: boolean;
       /** `dialog-pending` 时附带的对话框事实 */
       dialog?: ComputerUsePendingDialog;
+      /** 按标题截图失败时列出的候选窗口（agent 层拼成「可以试这些 hwnd」） */
+      candidates?: readonly ComputerUseWindowInfo[];
       /** 本轮的追踪号（与成功回执同源） */
       traceId?: string;
       /** 失败分类（P0-2）：parameter / selector / timeout / channel / permission / noop / unknown */
@@ -2860,6 +3200,32 @@ export interface ComputerUseShotGeometry {
   height: number;
   nativeWidth: number;
   nativeHeight: number;
+  /** region 截图裁剪框左上角的整屏物理像素；缺省 = 整屏 */
+  originX?: number;
+  originY?: number;
+}
+
+/**
+ * region 的宿主侧形状校验：四个非负整数、宽高 >= 1。**不裁到屏幕内**——宿主还不知道
+ * 屏幕大小（guest 知道），越界由桥拒绝并把真实尺寸回给模型。这里只挡明显坏参数
+ * （负数 / 小数 / 0 宽），免得把一条注定失败的请求发下去。
+ */
+export function validScreenshotRegion(region: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): boolean {
+  const integers = [region.x, region.y, region.width, region.height];
+  if (!integers.every((value) => Number.isInteger(value))) return false;
+  return region.x >= 0 && region.y >= 0 && region.width >= 1 && region.height >= 1;
+}
+
+/** 整桌面截图的选项（renderer 手动截图只给 maxWidth；agent 可再给 region） */
+export interface ComputerUseScreenshotOptions {
+  maxWidth?: number;
+  /** 屏幕物理像素的裁剪框；坐标由工具层从图像坐标换算 */
+  region?: { x: number; y: number; width: number; height: number };
 }
 
 /**
@@ -2880,8 +3246,8 @@ export function screenshotPointToNative(
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   if (x < 0 || y < 0 || x > shot.width || y > shot.height) return null;
   return {
-    x: clamp(Math.round((x * shot.nativeWidth) / shot.width), 0, shot.nativeWidth - 1),
-    y: clamp(Math.round((y * shot.nativeHeight) / shot.height), 0, shot.nativeHeight - 1),
+    x: clamp(Math.round((x * shot.nativeWidth) / shot.width), 0, shot.nativeWidth - 1) + (shot.originX ?? 0),
+    y: clamp(Math.round((y * shot.nativeHeight) / shot.height), 0, shot.nativeHeight - 1) + (shot.originY ?? 0),
   };
 }
 

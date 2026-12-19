@@ -26,7 +26,7 @@
  * 的话用户以为自己有保护，其实没有。
  */
 
-import { cuTexts } from "./ui-language.ts";
+import type { EmergencyStopError } from "../../shared/computer-use.ts";
 
 /**
  * 候选键位，按顺序尝试。选型原则：**三条都是「三个修饰键 + 一个不常用的键」**——
@@ -56,8 +56,8 @@ export interface EmergencyStopStatus {
   preferred: string;
   /** 注册成功 = 这个热键真的能救命；false 时设置页必须如实说「全都不可用」 */
   registered: boolean;
-  /** 注册失败的原因（给用户看的一句话）；成功时为 null */
-  error: string | null;
+  /** 注册失败的原因码（renderer 组句；OS 原文只作 detail/日志）；成功时为 null */
+  error: EmergencyStopError | null;
 }
 
 export interface EmergencyStopDeps {
@@ -76,7 +76,7 @@ export interface EmergencyStopController {
 
 export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopController {
   let active: string | null = null;
-  let error: string | null = null;
+  let thrownError: string | null = null;
   const attempts: string[] = [];
 
   // 让每一条候选都拿到**同一个**回调：按下时不再二次判 active（能回调就说明注册成功过）
@@ -89,28 +89,29 @@ export function createEmergencyStop(deps: EmergencyStopDeps): EmergencyStopContr
       ok = deps.register(accelerator, onPress);
     } catch (cause) {
       // 有的平台上非法键位会抛错而不是返回 false——继续试下一个候选
-      error = cause instanceof Error ? cause.message : String(cause);
+      thrownError = cause instanceof Error ? cause.message : String(cause);
       continue;
     }
     if (ok) {
       active = accelerator;
-      error = null;
+      thrownError = null;
       break;
     }
   }
 
-  if (active === null && error === null) {
-    // 全失败且没有抛错：说清试过哪些组合、下一步能做什么（用户没有换键入口，
-    // 唯一能做的是腾出键位再重启）
-    error = cuTexts().emergencyHotkeyTaken(attempts.join(" / "));
-  }
-
   return {
+    // 只回原因码 + 事实（H5 阶段 1）：OS 原文只作 detail/日志，文案由 renderer 按当前语言组装，
+    // 切语言时不需要重新向主进程取。
     status: () => ({
       accelerator: active ?? EMERGENCY_STOP_ACCELERATOR,
       preferred: EMERGENCY_STOP_ACCELERATOR,
       registered: active !== null,
-      error,
+      error:
+        active !== null
+          ? null
+          : thrownError !== null
+            ? { code: "register-threw", detail: thrownError, attempts: [...attempts] }
+            : { code: "hotkey-taken", attempts: [...attempts] },
     }),
     dispose: () => {
       if (active === null) return;

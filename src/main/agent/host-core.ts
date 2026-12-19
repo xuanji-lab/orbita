@@ -625,17 +625,11 @@ export class AgentHostCore {
    * shot（截图才有）随成功一起上船：工具层靠它把模型随后给的图像坐标换算成物理像素。
    */
   answerComputerUse(requestId: string, outcome: ComputerUseToolOutcome): void {
-    this.child?.postMessage({
-      type: "computerUseResult",
-      requestId,
-      ...(outcome.ok
-        ? { ok: true as const, text: outcome.text, ...(outcome.shot === undefined ? {} : { shot: outcome.shot }) }
-        : {
-            ok: false as const,
-            error: outcome.error,
-            ...(outcome.errorCode === undefined ? {} : { errorCode: outcome.errorCode }),
-          }),
-    } satisfies AgentCommand);
+    // **整份回执原样透传**：facts（computer_status）/ handoff（交接结局）/ traceId /
+    // delivery / evidence / capture / verification / errorCode … 都是工具层要读的字段。以前只重拼
+    // {ok,text,shot}，等于把以后新增的字段全部吞掉（P0-2A：status 的 facts 丢失后
+    // 工具层只能回一个空串）。这里只补 type/requestId，不挑选字段。
+    this.child?.postMessage({ type: "computerUseResult", requestId, ...outcome } satisfies AgentCommand);
   }
 
   /** LaTeX：latexRequest 的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */

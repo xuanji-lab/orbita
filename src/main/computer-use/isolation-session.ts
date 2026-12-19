@@ -38,7 +38,7 @@
  *
  * **没有真实输入设备**：会话是 RDP 形态（`SM_REMOTESESSION=1`），`SendInput` 返回 3 / err=0
  * 但光标永远停在 (0,0)。所以像素输入四命令（click / type / key / scroll）在这里**一律不下发**，
- * 直接回一句带替代车道的话（shared 的 computerUseIsolationErrors.noPointer）。
+ * 直接回结构化原因码 isolation-no-pointer（句子在 agent formatter）。
  * 让桥自己回不行——它会「成功」。
  *
  * 本文件不 import electron、不 import SDK：进程、文件、SDK 全部依赖注入，node --test 直接可跑。
@@ -48,16 +48,16 @@ import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import {
   computerUseGuestCommands,
-  computerUseIsolationErrors,
   isPixelInputCommand,
   parseComputerUseAdmission,
   safeBrowserSessionId,
   type ComputerUseAdmission,
   type ComputerUseDelivery,
+  type ComputerUseFailure,
   type ComputerUseGuestCommand,
+  type ComputerUseIsolationReason,
+  type ComputerUseScreenshotOptions,
   type ComputerUseScreenshotResult,
-  type ComputerUseStartResult,
-  type ComputerUseStopResult,
   type ComputerUseClipboardResult,
   type ComputerUseDialogResult,
   type ComputerUseUiaActResult,
@@ -89,17 +89,28 @@ import {
   fetchGuestWinAct,
   fetchGuestWindowShot,
   GuestCommandRejected,
+  failureFromBridgeError,
   pingGuest,
   resetGuestCommandSeq,
   sendGuestCommand,
   startGuestTcpProbe,
 } from "./bridge-client.ts";
-import { waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
-import type { SandboxCapabilities, SandboxProviderId } from "./provider.ts";
+import { BridgeReadyTimeoutError, waitForBridgeInfo, type BridgeInfo } from "./bridge-ready.ts";
+import { announcedVersionAcceptable } from "./bridge-integrity.ts";
+import type { ComputerUseBridgeVerdict } from "../../shared/computer-use-ops.ts";
+import {
+  ControllerFailureError,
+  controllerFailure,
+  sandboxReadinessFailure,
+  type ComputerUseStartOutcome,
+  type ComputerUseStopOutcome,
+  type SandboxCapabilities,
+  type SandboxProviderId,
+} from "./provider.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 import type { GuestCommandReply, GuestShotReply, SandboxProcess } from "./sandbox.ts";
 import { clampMaxWidth } from "./sandbox.ts";
-import { cuTexts } from "./ui-language.ts";
-import type { ComputerUseUiAction } from "../../shared/computer-use-texts.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
 
 /** 桥 exe 的文件名（与 WSB 那条路同一个产物，宿主只按这个名字找） */
 const GUEST_BRIDGE_EXE = "orbita-guest-bridge.exe";
@@ -144,7 +155,8 @@ export interface IsolationSessionSdk {
 
 export interface IsolationSessionProbe {
   available: boolean;
-  reason: string | null;
+  /** 不可用的结构化原因（code + 可选 detail）；可用时为 null */
+  reason: ComputerUseIsolationReason | null;
   /** 运行时 Node 版本（显示用） */
   nodeVersion: string;
   nodeOk: boolean;
@@ -210,6 +222,8 @@ export interface IsolationSessionDeps {
   allowedApps?: () => readonly string[] | Promise<readonly string[]>;
   onStatus?: (status: SandboxStatus) => void;
   log?: (message: string) => void;
+  /** guest 桥完整性（P0-5）：与 WSB 同一条校验，不注入 = 跳过（单测） */
+  bridgeIntegrity?: () => Promise<ComputerUseBridgeVerdict>;
 }
 
 /** 我们起的那只桥进程（MxcProcess 结构上满足它；测试注入假的） */
@@ -295,6 +309,8 @@ export class IsolationSessionController {
   private readonly deps: IsolationSessionDeps;
   private state: SandboxState = "off";
   private errorMessage: string | null = null;
+  /** 状态为 error 时的结构化原因；渲染与 IPC 只读它，errorMessage 留给日志/状态文件/agent 车道 */
+  private errorFailure: ComputerUseFailure | null = null;
   /** 每次新 start 递增；迟到的 SDK 回调不许改状态 */
   private generation = 0;
   private startedAt = 0;
@@ -344,7 +360,11 @@ export class IsolationSessionController {
       case "stopping":
         return { state: "stopping" };
       case "error":
-        return { state: "error", message: this.errorMessage ?? cuTexts().startFailed, backend: "isolation-session" };
+        return {
+          state: "error",
+          error: this.errorFailure ?? { code: "start-failed" },
+          backend: "isolation-session",
+        };
     }
   }
 
@@ -467,7 +487,7 @@ export class IsolationSessionController {
    * 不按记录里的 bridgePid 杀进程：PID 会被复用，按 PID 杀别人的进程是红线；
    * deprovision 会连带把会话里的桥进程一起带走。
    */
-  private async reconcileLeftovers(): Promise<string | null> {
+  private async reconcileLeftovers(): Promise<ComputerUseFailure | null> {
     const record = await this.readIsolationState();
     if (record === null || record.state === "off") return null;
     const containerId = record.containerId;
@@ -480,13 +500,13 @@ export class IsolationSessionController {
       const workspace = record.workspacePath;
       if (workspace !== null && workspace !== "" && fileExists(workspace)) {
         // 没有 containerId 就删不掉会话；工作区还在 = 明确报错，让人工处理（不假装干净）
-        return cuTexts().isolationReleaseFailed(cuTexts().isolationResidue(workspace));
+        return { code: "isolation-residue", detail: workspace };
       }
       await this.writeIsolationState("off", { containerId: null, workspacePath: null, agentUserName: null });
       return null;
     }
 
-    let failure: string | null = null;
+    let failure: ComputerUseFailure | null = null;
     try {
       await this.deps.sdk.stop(containerId);
     } catch (cause: unknown) {
@@ -496,13 +516,14 @@ export class IsolationSessionController {
     try {
       await this.deps.sdk.deprovision(containerId);
     } catch (cause: unknown) {
-      failure = cuTexts().isolationReleaseFailed(cause instanceof Error ? cause.message : String(cause));
+      failure = { code: "isolation-release-failed", detail: cause instanceof Error ? cause.message : String(cause) };
     }
     const fileExists = this.deps.fileExists ?? existsSync;
     if (record.workspacePath !== null && record.workspacePath !== "" && fileExists(record.workspacePath)) {
-      failure = cuTexts().isolationReleaseFailed(
-        failure === null ? cuTexts().isolationResidue(record.workspacePath) : failure,
-      );
+      failure =
+        failure === null
+          ? { code: "isolation-residue", detail: record.workspacePath }
+          : { ...failure, detail: `${failure.detail ?? ""}; ${record.workspacePath}` };
     }
     if (failure !== null) {
       // 保留容器 id：下一次启动还要再清一次，不能把唯一的线索抹掉
@@ -511,7 +532,7 @@ export class IsolationSessionController {
         workspacePath: record.workspacePath,
         agentUserName: record.agentUserName,
         bridgePid: record.bridgePid,
-        error: failure,
+        error: computerUseFailureText(failure, computerUseUiTexts("zh")),
       });
       return failure;
     }
@@ -525,7 +546,7 @@ export class IsolationSessionController {
     if (platform !== "win32") {
       return {
         available: false,
-        reason: cuTexts().isolationWindowsOnly(platform),
+        reason: { code: "windows-only", detail: platform },
         nodeVersion: process.versions.node,
         nodeOk: false,
       };
@@ -536,25 +557,36 @@ export class IsolationSessionController {
       const message = cause instanceof Error ? cause.message : String(cause);
       return {
         available: false,
-        reason: cuTexts().isolationProbeFailed(message),
+        reason: { code: "probe-failed", detail: message },
         nodeVersion: process.versions.node,
         nodeOk: false,
       };
     }
   }
 
-  async start(): Promise<ComputerUseStartResult> {
+  async start(): Promise<ComputerUseStartOutcome> {
     if (this.state === "running") return { ok: true };
     if (this.state === "starting" || this.state === "stopping") {
-      return { ok: false, error: cuTexts().isolationStartingOrStopping };
+      return controllerFailure({ code: "isolation-starting-or-stopping" });
     }
     const platform = this.deps.platform ?? process.platform;
     if (platform !== "win32") {
-      return { ok: false, error: cuTexts().isolationWindowsOnly(platform) };
+      return controllerFailure({ code: "windows-only", detail: platform });
+    }
+    if (this.deps.bridgeIntegrity !== undefined) {
+      const verdict = await this.deps.bridgeIntegrity();
+      if (!verdict.ok) {
+        return controllerFailure({
+          code: "bridge-integrity-refused",
+          detail: verdict.detail,
+          params: { reason: verdict.reason },
+        });
+      }
     }
 
     const generation = ++this.generation;
     this.errorMessage = null;
+    this.errorFailure = null;
     this.startedAt = Date.now();
     this.bridgeVersion = "";
     this.agentUserName = "";
@@ -564,11 +596,11 @@ export class IsolationSessionController {
 
     // 启动前对账（PR3 可靠性）：上一次进程崩溃 / 被强杀留下的会话必须先用记录里的
     // containerId 清掉。清不掉就明确报错，而不是再 provision 一个（每重试一次多一个账号）。
-    const reconcileError = await this.reconcileLeftovers();
-    if (reconcileError !== null) {
-      this.errorMessage = reconcileError;
+    const reconcileFailure = await this.reconcileLeftovers();
+    if (reconcileFailure !== null) {
+      this.recordFailure(reconcileFailure);
       if (generation === this.generation) this.transition("error");
-      return { ok: false, error: reconcileError };
+      return controllerFailure(reconcileFailure);
     }
 
     // 上一局的失败态可能留了容器（start 失败但 provision 成功）：先清掉再建，
@@ -578,9 +610,10 @@ export class IsolationSessionController {
     const probe = await this.probe();
     if (!probe.available) {
       // 依赖不满足是**启动前**就该说清的事：不建会话、不留账号
-      this.errorMessage = probe.reason ?? cuTexts().isolationUnavailable;
+      const failure: ComputerUseFailure = probe.reason ?? { code: "isolation-unavailable" };
+      this.recordFailure(failure);
       if (generation === this.generation) this.transition("error");
-      return { ok: false, error: this.errorMessage };
+      return controllerFailure(failure);
     }
 
     try {
@@ -588,7 +621,7 @@ export class IsolationSessionController {
       if (generation !== this.generation) {
         // 已经被 stop 掉了：把它建出来的那个会话收掉，别留孤儿账号
         void this.release(generation, provision.containerId);
-        return { ok: false, error: cuTexts().startCancelled };
+        return controllerFailure({ code: "start-cancelled" });
       }
       this.containerId = provision.containerId;
       this.agentUserName = provision.agentUserName;
@@ -600,7 +633,7 @@ export class IsolationSessionController {
       await this.deps.sdk.start(provision.containerId);
       if (generation !== this.generation) {
         await this.releaseIfAny();
-        return { ok: false, error: cuTexts().startCancelled };
+        return controllerFailure({ code: "start-cancelled" });
       }
 
       const layout = workspaceLayout(provision.workspacePath);
@@ -621,10 +654,11 @@ export class IsolationSessionController {
         typeof info?.pid === "number" && Number.isFinite(info.pid) && info.pid > 0 ? info.pid : null;
       if (info !== null) await this.writeIsolationState("starting", { bridgePid });
       if (info === null) {
-        if (this.phase() === "error") return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
-        if (generation !== this.generation) return { ok: false, error: cuTexts().startCancelled };
-        this.fail(cuTexts().isolationBridgeNoAnnouncement);
-        return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
+        if (this.phase() === "error") return controllerFailure(this.errorFailure ?? { code: "start-failed" });
+        if (generation !== this.generation) return controllerFailure({ code: "start-cancelled" });
+        const failure: ComputerUseFailure = { code: "isolation-bridge-no-announcement" };
+        this.fail(failure);
+        return controllerFailure(failure);
       }
       this.tcp = info.tcp ?? null;
       if (this.tcp !== null) {
@@ -643,11 +677,21 @@ export class IsolationSessionController {
         await pingGuest(layout.outDir, this.deps.guestTimeoutMs ?? 20_000);
       } catch (cause: unknown) {
         const message = cause instanceof Error ? cause.message : String(cause);
-        this.fail(cuTexts().isolationBridgePingFailed(message));
-        return { ok: false, error: this.errorMessage ?? cuTexts().startFailed };
+        const failure: ComputerUseFailure = { code: "isolation-bridge-ping-failed", detail: message };
+        this.fail(failure);
+        return controllerFailure(failure);
       }
 
       if (generation === this.generation && this.phase() === "starting") {
+        if (!announcedVersionAcceptable(info.version)) {
+          const failure: ComputerUseFailure = {
+            code: "bridge-integrity-refused",
+            detail: info.version,
+            params: { reason: "version-too-old" },
+          };
+          this.fail(failure);
+          return controllerFailure(failure);
+        }
         this.bridgeVersion = info.version;
         this.transition("running");
         await this.writeIsolationState("running", { bridgePid });
@@ -655,11 +699,16 @@ export class IsolationSessionController {
       }
       return { ok: true };
     } catch (cause: unknown) {
-      const message = cause instanceof Error ? cause.message : String(cause);
+      const failure: ComputerUseFailure =
+        cause instanceof BridgeReadyTimeoutError
+          ? { code: "isolation-bridge-timeout", params: { seconds: cause.seconds } }
+          : cause instanceof ControllerFailureError
+            ? cause.failure
+            : { code: "start-failed", detail: cause instanceof Error ? cause.message : String(cause) };
       if (generation === this.generation) {
-        this.fail(message);
+        this.fail(failure);
       }
-      return { ok: false, error: message };
+      return controllerFailure(failure);
     }
   }
 
@@ -680,10 +729,10 @@ export class IsolationSessionController {
       if (generation !== this.generation) return null;
       const tail = await this.bridgeLogTail(layout.outDir);
       const seconds = Math.round((this.deps.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000);
-      throw new Error(
-        cuTexts().bridgeWaitTimedOut(seconds) +
-          cuTexts().isolationBridgeNotAnnounced(join(layout.outDir, "bridge.log"), tail),
+      this.log(
+        `等桥通告超时（${seconds}s，日志 ${join(layout.outDir, "bridge.log")}，最后几行：${tail ?? "无"}）`,
       );
+      throw cause instanceof BridgeReadyTimeoutError ? cause : new BridgeReadyTimeoutError(seconds);
     }
   }
 
@@ -708,7 +757,7 @@ export class IsolationSessionController {
     const source = join(this.deps.bridgeDir, GUEST_BRIDGE_EXE);
     const fileExists = this.deps.fileExists ?? existsSync;
     if (!fileExists(source)) {
-      throw new Error(cuTexts().isolationBridgeExeMissing(source));
+      throw new ControllerFailureError({ code: "isolation-bridge-exe-missing", detail: source });
     }
     try {
       await mkdir(workspacePath, { recursive: true });
@@ -716,19 +765,33 @@ export class IsolationSessionController {
       await writeTextAtomic(layout.launcher, renderLauncherCmd());
     } catch (cause: unknown) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(cuTexts().isolationWorkspaceWriteFailed(workspacePath, message));
+      throw new ControllerFailureError({
+        code: "isolation-workspace-write-failed",
+        params: { path: workspacePath },
+        detail: message,
+      });
     }
   }
 
-  private fail(message: string): void {
-    this.errorMessage = message;
+  private recordFailure(failure: ComputerUseFailure): void {
+    this.errorFailure = failure;
+    this.errorMessage = computerUseFailureText(failure, computerUseUiTexts("zh"));
+    const detail =
+      failure.detail === undefined || this.errorMessage.includes(failure.detail)
+        ? ""
+        : ` [detail: ${failure.detail}]`;
+    this.log(`隔离会话失败：${this.errorMessage}${detail}`);
+  }
+
+  private fail(failure: ComputerUseFailure): void {
+    this.recordFailure(failure);
     if (this.state === "starting" || this.state === "running") this.transition("error");
     // 失败也要把会话收掉：留着的容器就是下一个「UI 说失败、账号还在」的现场。
     // 不 await：调用方（对话）不该为了清理多等几秒，回收是后台的。
     void this.releaseIfAny();
   }
 
-  async stop(): Promise<ComputerUseStopResult> {
+  async stop(): Promise<ComputerUseStopOutcome> {
     if (this.state === "off") return { ok: true };
     const generation = ++this.generation;
     this.transition("stopping");
@@ -743,7 +806,7 @@ export class IsolationSessionController {
    * 跳过）时如果 UI 报「已停止」，用户的机器上就悄悄多了一个登录账号 + 一份 profile。
    * 所以这里按观察窗口轮询，没消失就进 error 并写明残留路径。
    */
-  private async release(generation: number, containerId: string | null): Promise<ComputerUseStopResult> {
+  private async release(generation: number, containerId: string | null): Promise<ComputerUseStopOutcome> {
     const proc = this.bridgeProc;
     this.bridgeProc = null;
     if (proc !== null) {
@@ -764,23 +827,29 @@ export class IsolationSessionController {
       return { ok: true };
     }
 
-    let failure: string | null = null;
+    let failure: ComputerUseFailure | null = null;
     try {
       await this.deps.sdk.stop(containerId);
     } catch (cause: unknown) {
       // stop 失败不挡住 deprovision：真正删账号的是后者，能删就别把会话留成半截
-      failure = cuTexts().isolationStopSessionFailed(cause instanceof Error ? cause.message : String(cause));
+      failure = { code: "isolation-stop-failed", detail: cause instanceof Error ? cause.message : String(cause) };
     }
     try {
       await this.deps.sdk.deprovision(containerId);
     } catch (cause: unknown) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      failure = (failure === null ? "" : `${failure}；`) + cuTexts().isolationReleaseFailed(message);
+      failure =
+        failure === null
+          ? { code: "isolation-release-failed", detail: message }
+          : { ...failure, code: "isolation-release-failed", detail: `${failure.detail ?? ""}; ${message}` };
     }
 
     const residual = await this.verifyCleaned();
     if (residual !== null) {
-      failure = (failure === null ? "" : `${failure}；`) + residual;
+      failure =
+        failure === null
+          ? { code: "isolation-residue", detail: residual }
+          : { ...failure, code: "isolation-residue", detail: `${failure.detail ?? ""}; ${residual}` };
     }
     if (failure !== null) {
       // 先把残留现场写进状态文件（容器 id 是下一次对账的唯一线索），再清内存字段。
@@ -788,14 +857,14 @@ export class IsolationSessionController {
         containerId,
         workspacePath: this.workspacePath,
         agentUserName: this.agentUserName,
-        error: failure,
+        error: computerUseFailureText(failure, computerUseUiTexts("zh")),
       });
       this.containerId = null;
       this.workspacePath = null;
       this.tcp = null;
-      this.errorMessage = failure;
+      this.recordFailure(failure);
       if (generation === this.generation) this.transition("error");
-      return { ok: false, error: failure };
+      return controllerFailure(failure);
     }
     this.finishStopped(generation);
     await this.writeIsolationState("off", {
@@ -813,6 +882,7 @@ export class IsolationSessionController {
     this.agentUserName = "";
     this.tcp = null;
     this.errorMessage = null;
+    this.errorFailure = null;
     if (generation === this.generation) this.transition("off");
   }
 
@@ -837,7 +907,7 @@ export class IsolationSessionController {
       const left = residue();
       if (left === null) return null;
       if (Date.now() >= deadline) {
-        return cuTexts().isolationResidue(left);
+        return left;
       }
       await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS));
     }
@@ -856,20 +926,14 @@ export class IsolationSessionController {
 
   // ── guest 车道（与 SandboxController 同名同语义）────────────────────
 
-  private notRunning<T extends { ok: false; error: string }>(what: ComputerUseUiAction): T | null {
+  private notRunning<T extends { ok: false; reason: ComputerUseFailure }>(): T | null {
     if (this.state === "running") return null;
-    const texts = cuTexts();
-    const state = this.state;
-    const error =
-      state === "error"
-        ? texts.isolationErrorState(this.errorMessage ?? texts.isolationUnknownReason)
-        : texts.isolationNotRunning(what, state);
-    return { ok: false, error } as T;
+    return { ok: false, reason: sandboxReadinessFailure(this.state) } as T;
   }
 
   private requireOutDir(): string {
     const outDir = this.outDir();
-    if (outDir === null) throw new Error(cuTexts().isolationNoWorkspace);
+    if (outDir === null) throw new ControllerFailureError({ code: "isolation-no-workspace" });
     return outDir;
   }
 
@@ -890,9 +954,9 @@ export class IsolationSessionController {
    */
   async guestCommand(command: ComputerUseGuestCommand, fields: Record<string, unknown>): Promise<GuestCommandReply> {
     if (isPixelInputCommand(command)) {
-      return { ok: false, error: computerUseIsolationErrors.noPointer, delivery: "refused" };
+      return { ok: false, reason: { code: "isolation-no-pointer" }, delivery: "refused" };
     }
-    const gate = this.notRunning<{ ok: false; error: string }>("pixels");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     try {
       if (command === computerUseGuestCommands.click || command === computerUseGuestCommands.scroll) {
@@ -916,7 +980,7 @@ export class IsolationSessionController {
     command: ComputerUseGuestCommand,
     fields: Record<string, unknown>,
   ): Promise<GuestCommandReply> {
-    const gate = this.notRunning<{ ok: false; error: string }>("browser");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     try {
       const resp = await sendGuestCommand(this.requireOutDir(), command, fields, this.deps.guestTimeoutMs);
@@ -926,33 +990,50 @@ export class IsolationSessionController {
     }
   }
 
-  private rejected(cause: unknown): { ok: false; error: string; delivery?: ComputerUseDelivery; errorCode?: string } {
+  private rejected(cause: unknown): { ok: false; reason: ComputerUseFailure; delivery?: ComputerUseDelivery; errorCode?: string } {
     const delivery = cause instanceof GuestCommandRejected ? cause.delivery : undefined;
     const errorCode = cause instanceof GuestCommandRejected ? cause.errorCode : undefined;
     return {
       ok: false,
-      error: cause instanceof Error ? cause.message : String(cause),
+      reason: failureFromBridgeError(cause),
       ...(delivery === undefined ? {} : { delivery }),
       ...(errorCode === undefined ? {} : { errorCode }),
     };
   }
 
   async guestShot(command: ComputerUseGuestCommand, fields: Record<string, unknown>): Promise<GuestShotReply> {
-    const gate = this.notRunning<{ ok: false; error: string }>("browser");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     try {
       const shot = await fetchGuestShot(this.requireOutDir(), command, fields, this.deps.guestTimeoutMs);
       return { ok: true, jpeg: shot.jpeg, resp: shot.resp };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
-  async screenshot(maxWidth?: number): Promise<ComputerUseScreenshotResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("screenshot");
-    if (gate !== null) return gate;
+  async screenshot(options?: ComputerUseScreenshotOptions | number): Promise<ComputerUseScreenshotResult> {
+    if (this.state !== "running") {
+      const code =
+        this.state === "starting"
+          ? ("sandbox-starting" as const)
+          : this.state === "stopping"
+            ? ("sandbox-stopping" as const)
+            : this.state === "error"
+              ? ("sandbox-error-state" as const)
+              : ("sandbox-not-running" as const);
+      return { ok: false, code };
+    }
+    const normalized = typeof options === "number" ? { maxWidth: options } : (options ?? {});
     try {
-      const shot = await fetchGuestScreenshot(this.requireOutDir(), clampMaxWidth(maxWidth), this.deps.guestTimeoutMs);
+      const shot = await fetchGuestScreenshot(
+        this.requireOutDir(),
+        {
+          maxWidth: clampMaxWidth(normalized.maxWidth),
+          ...(normalized.region === undefined ? {} : { region: normalized.region }),
+        },
+        this.deps.guestTimeoutMs,
+      );
       return {
         ok: true,
         jpegBase64: Buffer.from(shot.jpeg).toString("base64"),
@@ -960,11 +1041,20 @@ export class IsolationSessionController {
         height: shot.height,
         nativeWidth: shot.nativeWidth,
         nativeHeight: shot.nativeHeight,
+        ...(shot.originX === undefined ? {} : { originX: shot.originX }),
+        ...(shot.originY === undefined ? {} : { originY: shot.originY }),
         takenAt: Date.now(),
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      const failure = failureFromBridgeError(cause);
+      if (failure.code !== "guest-error") {
+        this.log(`截图失败：${computerUseFailureText(failure, computerUseUiTexts("zh"))}`);
+        return { ok: false, ...failure };
+      }
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      this.log(`截图失败：${detail}`);
+      return { ok: false, code: "screenshot-failed", detail };
     }
   }
 
@@ -977,7 +1067,7 @@ export class IsolationSessionController {
     title?: string;
     maxWidth?: number;
   }): Promise<ComputerUseWindowShotResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("windowShot");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { maxWidth: clampMaxWidth(options.maxWidth) };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -998,18 +1088,18 @@ export class IsolationSessionController {
         ...(shot.capture === undefined ? {} : { capture: shot.capture }),
       };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
   async listWindows(timeoutMs?: number): Promise<ComputerUseWindowListResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("windowList");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     try {
       const windows = await fetchGuestWindowList(this.requireOutDir(), timeoutMs);
       return { ok: true, windows };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1020,7 +1110,7 @@ export class IsolationSessionController {
     maxItems?: number;
     since?: number;
   }): Promise<ComputerUseUiaListResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("uiaList");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = {};
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1031,7 +1121,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestUiaList(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1044,7 +1134,7 @@ export class IsolationSessionController {
     value?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaActResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("uiaAct");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1068,19 +1158,20 @@ export class IsolationSessionController {
    */
   private rejectedUiaAct(cause: unknown): {
     ok: false;
-    error: string;
+    reason: ComputerUseFailure;
     delivery?: ComputerUseDelivery;
     errorCode?: string;
   } {
+    const reason = failureFromBridgeError(cause);
     if (cause instanceof GuestCommandRejected) {
       return {
         ok: false,
-        error: cause.message,
+        reason,
         delivery: cause.delivery ?? "refused",
         ...(cause.errorCode === undefined ? {} : { errorCode: cause.errorCode }),
       };
     }
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    return { ok: false, reason };
   }
 
   /** 虚拟列表按属性定位（桥 0.18.0 的 uia-find）。只读、不抢焦点。 */
@@ -1093,7 +1184,7 @@ export class IsolationSessionController {
     value: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaFindResult> {
-    const gate = this.notRunning("uiaAct");
+    const gate = this.notRunning();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { property: options.property, value: options.value };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1105,7 +1196,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestUiaFind(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1119,7 +1210,7 @@ export class IsolationSessionController {
     value?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaWaitResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("uiaAct");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { condition: options.condition };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1132,7 +1223,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestUiaWait(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1146,7 +1237,7 @@ export class IsolationSessionController {
     text?: string;
     timeoutMs?: number;
   }): Promise<ComputerUseUiaWmResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("uiaAct");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1160,7 +1251,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestUiaWm(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1170,7 +1261,7 @@ export class IsolationSessionController {
     title?: string;
     perform: "activate" | "minimize" | "maximize" | "restore" | "close";
   }): Promise<ComputerUseWinActResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("pixels");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.hwnd !== undefined) fields["hwnd"] = options.hwnd;
@@ -1179,7 +1270,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestWinAct(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1188,7 +1279,7 @@ export class IsolationSessionController {
     perform: "fill" | "accept" | "cancel";
     path?: string;
   }): Promise<ComputerUseDialogResult> {
-    const gate = this.notRunning<{ ok: false; error: string }>("pixels");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform };
     if (options.path !== undefined) fields["path"] = options.path;
@@ -1196,7 +1287,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestDialog(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1207,14 +1298,9 @@ export class IsolationSessionController {
     allow: boolean;
   }): Promise<ComputerUseClipboardResult> {
     if (!options.allow) {
-      return {
-        ok: false,
-        error:
-          "剪贴板共享在设置里是关闭的——不会读也不会写沙箱剪贴板。需要传文件请用 sandbox_upload，" +
-          "需要用户复制内容请让用户在沙箱里自己操作。",
-      };
+      return { ok: false, reason: { code: "clipboard-disabled" } };
     }
-    const gate = this.notRunning<{ ok: false; error: string }>("pixels");
+    const gate = this.notRunning<{ ok: false; reason: ComputerUseFailure }>();
     if (gate !== null) return gate;
     const fields: Record<string, unknown> = { action: options.perform, allowClipboard: true };
     if (options.text !== undefined) fields["text"] = options.text;
@@ -1222,7 +1308,7 @@ export class IsolationSessionController {
       const reply = await fetchGuestClipboard(this.requireOutDir(), fields);
       return { ok: true, ...reply };
     } catch (cause: unknown) {
-      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+      return { ok: false, reason: failureFromBridgeError(cause) };
     }
   }
 
@@ -1239,6 +1325,7 @@ export class IsolationSessionController {
     }
     this.state = "off";
     this.errorMessage = null;
+    this.errorFailure = null;
     this.workspacePath = null;
     this.containerId = null;
     this.bridgeProc = null;

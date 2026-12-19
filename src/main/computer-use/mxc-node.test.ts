@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { nodeSupportsNativeStdio, nodeTooOldReason } from "./mxc-node.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
 
 describe("nodeSupportsNativeStdio（>=24.21 <25 || >=26.8）", () => {
   it("24.20 不够，24.21 刚好（Electron 43 带的就是 24.21.0）", () => {
@@ -20,8 +22,10 @@ describe("nodeSupportsNativeStdio（>=24.21 <25 || >=26.8）", () => {
   it("24.14（很多发行版还在这一档）被拦，且原因里写明要求", () => {
     assert.equal(nodeSupportsNativeStdio("24.14.0"), false);
     const reason = nodeTooOldReason("24.14.0");
-    assert.match(reason, /24\.14\.0/);
-    assert.match(reason, /24\.21/);
+    assert.deepEqual(reason, { code: "node-too-old", detail: "24.14.0" });
+    const text = computerUseFailureText(reason, computerUseUiTexts("zh"));
+    assert.match(text, /24\.14\.0/);
+    assert.match(text, /24\.21/);
   });
 
   it("25 与 26.7 不够（SDK 的 range 明确跳过 25 这条线），26.8 起才行", () => {

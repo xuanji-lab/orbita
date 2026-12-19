@@ -29,6 +29,9 @@ import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import { promisify } from "node:util";
 import type {
+  ComputerUsePreflightCheck,
+  ComputerUseProbeGuidance,
+  ComputerUseProbeGuidanceCode,
   ComputerUseProbeResult,
   HypervisorState,
   IsolationSessionCapability,
@@ -38,7 +41,6 @@ import type {
   WslState,
 } from "../../shared/computer-use.ts";
 import type { IsolationSessionProbe } from "./isolation-session.ts";
-import { cuTexts } from "./ui-language.ts";
 
 const execFileP = promisify(execFile);
 
@@ -145,9 +147,8 @@ export const HYPERVISOR_PROBE_ARGS = [
  *
  * 平台不是 win32 时**只给这一条**：reg / powershell 都没跑，再说「读不到版本档位」只会稀释信号。
  */
-export function platformGuidance(platform: NodeJS.Platform): string {
-  if (platform === "darwin") return cuTexts().guidancePlatformDarwin;
-  return cuTexts().guidancePlatformOther;
+export function platformGuidanceCode(platform: NodeJS.Platform): ComputerUseProbeGuidanceCode {
+  return platform === "darwin" ? "platform-darwin" : "platform-other";
 }
 
 /**
@@ -157,38 +158,37 @@ export function platformGuidance(platform: NodeJS.Platform): string {
  *
  * 同一句话在 `build/installer.nsh` 的安装提示里还有一份：那是 NSIS，读不到这段 TS。
  * 两边改一处就要改另一处（改字时搜「Hyper-V」）。
+ *
+ * 主进程这里只产原因码（`hypervisor-conflict`），文案在 shared/computer-use-texts.ts。
  */
-const HYPERVISOR_CONFLICT_NOTE = (): string => cuTexts().guidanceHypervisorConflict;
-
 function buildGuidance(result: {
   platform: NodeJS.Platform;
   platformOk: boolean;
   edition: WindowsEdition;
   sandboxExeFound: boolean;
   hypervisorState: HypervisorState;
-}): string {
-  const lines: string[] = [];
-  const texts = cuTexts();
+}): ComputerUseProbeGuidance[] {
   if (!result.platformOk) {
-    // 非 Windows 上 reg / powershell 都没跑：只给平台这一条（见 platformGuidance 的注释）
-    return platformGuidance(result.platform);
+    // 非 Windows 上 reg / powershell 都没跑：只给平台这一条
+    return [{ code: platformGuidanceCode(result.platform) }];
   }
+  const items: ComputerUseProbeGuidance[] = [];
   if (result.edition === "home") {
-    lines.push(texts.guidanceHomeEdition);
+    items.push({ code: "home-edition" });
   } else if (result.edition === "unknown") {
     // reg query 真的跑过才报「读不到」；非 Windows 上根本没跑，报这条只会稀释平台那一条
-    lines.push(texts.guidanceEditionUnknown);
+    items.push({ code: "edition-unknown" });
   }
   // 版本档位不是 Home 才有「去开功能」的意义；家庭版开不了，别误导
   if (!result.sandboxExeFound && result.edition !== "home") {
-    lines.push(texts.guidanceSandboxFeatureDisabled);
+    items.push({ code: "sandbox-feature-disabled" });
     // 紧跟在「去启用」后面：用户读完就会去做，代价必须在他动手之前说
-    lines.push(HYPERVISOR_CONFLICT_NOTE());
+    items.push({ code: "hypervisor-conflict" });
   }
   if (result.hypervisorState === "absent") {
-    lines.push(texts.guidanceVirtualizationOff);
+    items.push({ code: "virtualization-off" });
   }
-  return lines.join("\n");
+  return items;
 }
 
 export interface ProbeDeps {
@@ -207,6 +207,14 @@ export interface ProbeDeps {
    * 不注入时结果显式写 `available:false` + 一句「本次没检查」，而不是静默当成不可用。
    */
   isolationProbe?: () => Promise<IsolationSessionProbe> | IsolationSessionProbe;
+  /**
+   * 启动资源预检（P0-4）的两项外部信号。不注入 = 这一项标「未检查」（ok:false + detail "not-wired"），
+   * 而不是假装通过。index.ts 接桥完整性结论与映射目录可写性。
+   */
+  bridgeCheck?: () => { ok: boolean; detail?: string };
+  /** 桥哈希 / 版本完整性（异步：要读 exe 算 SHA-256）；不注入 = 未检查 */
+  bridgeIntegrityCheck?: () => Promise<{ ok: boolean; detail?: string }>;
+  mappedDirCheck?: () => { ok: boolean; detail?: string };
 }
 
 /** 能力探测：五项全只读，任何一查失败都按「unknown / 未找到」处理并给指引，绝不抛。
@@ -214,6 +222,7 @@ export interface ProbeDeps {
  * 三条命令（reg / powershell / wsl）互不依赖，**并行发**：串行时最坏 3×5s，设置页的
  * 「检测中」会转 15 秒。它们各自在内部 catch，任何一条失败都不会拖垮另外两条。 */
 export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResult> {
+  const startedAt = Date.now();
   const platform = deps.platform ?? process.platform;
   const run =
     deps.run ??
@@ -259,11 +268,12 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
     }
   };
 
-  const [edition, hypervisorState, wsl2, isolationSession] = await Promise.all([
+  const [edition, hypervisorState, wsl2, isolationSession, bridgeIntegrity] = await Promise.all([
     probeEdition(),
     probeHypervisor(),
     probeWsl(),
     probeIsolationSession(platform, deps.isolationProbe),
+    runIntegrityCheck(deps.bridgeIntegrityCheck),
   ]);
 
   const featureState = featureStateFromExe(sandboxExeFound);
@@ -276,7 +286,18 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
   // 两档都在时显示 l2：WSB 是默认后端（像素输入可用），L2b 是设置里显式选的升级。
   const isolationTier: IsolationTier = ready ? "l2" : isolationSession.available ? "l2b" : "l1";
   const facts = { platform, platformOk, edition, sandboxExeFound, hypervisorState };
+  const checks: ComputerUsePreflightCheck[] = [
+    { id: "platform", ok: platformOk },
+    { id: "edition", ok: editionOk, detail: edition },
+    { id: "sandbox-feature", ok: sandboxExeFound, detail: windowsSandboxExePath(deps.systemRoot) },
+    { id: "virtualization", ok: hypervisorState !== "absent", detail: hypervisorState },
+    ...bridgeChecks(deps.bridgeCheck),
+    { id: "bridge-integrity", ok: bridgeIntegrity.ok, ...(bridgeIntegrity.detail === undefined ? {} : { detail: bridgeIntegrity.detail }) },
+    ...mappedDirChecks(deps.mappedDirCheck),
+  ];
   return {
+    checks,
+    durationMs: Math.max(0, Date.now() - startedAt),
     platformOk,
     edition,
     editionOk,
@@ -291,6 +312,37 @@ export async function probe(deps: ProbeDeps = {}): Promise<ComputerUseProbeResul
   };
 }
 
+function bridgeChecks(check: ProbeDeps["bridgeCheck"]): ComputerUsePreflightCheck[] {
+  if (check === undefined) return [{ id: "bridge", ok: false, detail: "not-wired" }];
+  try {
+    const result = check();
+    return [{ id: "bridge", ok: result.ok, ...(result.detail === undefined ? {} : { detail: result.detail }) }];
+  } catch {
+    return [{ id: "bridge", ok: false, detail: "read-failed" }];
+  }
+}
+
+async function runIntegrityCheck(
+  check: ProbeDeps["bridgeIntegrityCheck"],
+): Promise<{ ok: boolean; detail?: string }> {
+  if (check === undefined) return { ok: false, detail: "not-wired" };
+  try {
+    return await check();
+  } catch {
+    return { ok: false, detail: "read-failed" };
+  }
+}
+
+function mappedDirChecks(check: ProbeDeps["mappedDirCheck"]): ComputerUsePreflightCheck[] {
+  if (check === undefined) return [{ id: "mapped-dir", ok: false, detail: "not-wired" }];
+  try {
+    const result = check();
+    return [{ id: "mapped-dir", ok: result.ok, ...(result.detail === undefined ? {} : { detail: result.detail }) }];
+  } catch {
+    return [{ id: "mapped-dir", ok: false, detail: "read-failed" }];
+  }
+}
+
 /**
  * L2b 的依赖检查：非 Windows 直接不可用；没接探测函数时显式写「本次没检查」——
  * 空白比一句「不可用」更容易被误读成「机器不支持」。
@@ -299,11 +351,10 @@ async function probeIsolationSession(
   platform: NodeJS.Platform,
   run: ProbeDeps["isolationProbe"],
 ): Promise<IsolationSessionCapability> {
-  const texts = cuTexts();
   if (platform !== "win32") {
     return {
       available: false,
-      reason: texts.isolationWindowsOnly(platform),
+      reason: { code: "windows-only", detail: platform },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };
@@ -311,7 +362,7 @@ async function probeIsolationSession(
   if (run === undefined) {
     return {
       available: false,
-      reason: texts.isolationProbeNotWired,
+      reason: { code: "probe-not-wired" },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };
@@ -327,7 +378,7 @@ async function probeIsolationSession(
   } catch (cause: unknown) {
     return {
       available: false,
-      reason: texts.isolationProbeFailed(cause instanceof Error ? cause.message : String(cause)),
+      reason: { code: "probe-failed", detail: cause instanceof Error ? cause.message : String(cause) },
       nodeVersion: process.versions.node,
       nodeOk: false,
     };

@@ -36,6 +36,9 @@ import {
   idleTimeoutOptions,
   idleTimeoutPatch,
   computerUsePage,
+  emergencyErrorMessage,
+  failureMessage,
+  isolationReasonMessage,
   probeBlocksStart,
   probeVisual,
   sandboxControl,
@@ -148,23 +151,31 @@ describe("电脑使用 · 探测结果", () => {
     assert.equal(probeBlocksStart(null), false, "没探测过不拦，别把首屏就置灰当默认");
     assert.equal(probeBlocksStart(probeResult()), false);
     assert.equal(
-      probeBlocksStart(probeResult({ platformOk: false, ready: false, guidance: "电脑使用沙箱目前只在 Windows 上可用。" })),
+      probeBlocksStart(probeResult({ platformOk: false, ready: false, guidance: [{ code: "platform-darwin" }] })),
       true,
     );
   });
   test("就绪：ready，无指引", () => {
-    assert.deepEqual(probeVisual(probeResult()), { kind: "ready" });
+    assert.deepEqual(probeVisual(probeResult(), "zh"), { kind: "ready" });
   });
 
-  test("未就绪：guidance 按行拆开，空行丢弃", () => {
+  test("未就绪：guidance 原因码按当前语言映射成文案", () => {
     const visual = probeVisual(
-      probeResult({ ready: false, featureState: "disabled", guidance: "第一行\n\n  第二行  \n第三行" }),
+      probeResult({
+        ready: false,
+        featureState: "disabled",
+        guidance: [{ code: "home-edition" }, { code: "virtualization-off" }],
+      }),
+      "zh",
     );
-    assert.deepEqual(visual, { kind: "not-ready", guidance: ["第一行", "第二行", "第三行"] });
+    assert.deepEqual(visual, {
+      kind: "not-ready",
+      guidance: [computerUseUiTexts("zh").guidanceHomeEdition, computerUseUiTexts("zh").guidanceVirtualizationOff],
+    });
   });
 
   test("未就绪而没有 guidance（理论外）：不给出空指引", () => {
-    const visual = probeVisual(probeResult({ ready: false, guidance: null }));
+    const visual = probeVisual(probeResult({ ready: false, guidance: null }), "zh");
     assert.deepEqual(visual, { kind: "not-ready", guidance: [] });
   });
 });
@@ -180,9 +191,11 @@ describe("电脑使用 · 截图回执两分支", () => {
     assert.equal(shot.takenAt, 1_760_000_000_000);
   });
 
-  test("失败：只留主进程给的原因原话，不产图", () => {
-    const shot = shotFromResult({ ok: false, error: "沙箱没有在运行，先启动沙箱再截图" });
-    assert.deepEqual(shot, { kind: "failed", message: "沙箱没有在运行，先启动沙箱再截图" });
+  test("失败：留结构化原因（不产图），文案按当前语言现算", () => {
+    const shot = shotFromResult({ ok: false, code: "sandbox-not-running" });
+    assert.deepEqual(shot, { kind: "failed", failure: { code: "sandbox-not-running" } });
+    assert.equal(failureMessage({ code: "sandbox-not-running" }, "zh"), computerUseUiTexts("zh").sandboxNotRunningHint);
+    assert.doesNotMatch(failureMessage({ code: "sandbox-not-running" }, "en"), /[\u4e00-\u9fff]/);
   });
 
   test("元信息一行：原始尺寸 + 拍摄时间，两张文案表同一格式（mono 由组件样式管）", () => {
@@ -411,9 +424,12 @@ describe("电脑使用 · 状态兜底轮询", () => {
       false,
     );
     assert.equal(
-      sameSandboxStatus({ state: "error", message: "a" }, { state: "error", message: "b" }),
+      sameSandboxStatus(
+        { state: "error", error: { code: "start-failed", detail: "a" } },
+        { state: "error", error: { code: "start-failed", detail: "b" } },
+      ),
       false,
-      "错误原话换了（重试失败的原因不同）也要刷",
+      "错误事实换了（重试失败的原因不同）也要刷",
     );
     // 事件先到（没有 runningFacts），轮询后到（带了启动值）：必须刷，否则界面永远停在「已保存」
     const withFacts = {
@@ -584,38 +600,110 @@ describe("设置页 · 隔离后端（开发者门）", () => {
 });
 
 /**
- * 设置页派生层「按语言取到对应的那几句」（2026-11-28 双语）。
+ * 设置页派生层「按语言取到对应的那几句」（H5 阶段 1）。
  *
- * 主进程把 `guidance` 交给人话、这里把它拆成行——中间不许再拼字，也不许换语言。
- * 所以给定 en / zh 两份主进程文案，派生出来的行必须逐条来自对应的那一份。
+ * 主进程只给原因码 / 事实；同一个 fixture 换语言参数，派生出来的文案必须逐条来自对应语言的文案表。
  */
-describe("设置页派生层：guidance 跟界面语言走", () => {
-  test("英文：拆出来的每一行都是英文，且无 CJK", () => {
-    const texts = computerUseUiTexts("en");
-    const visual = probeVisual(
-      probeResult({
-        ready: false,
-        featureState: "disabled",
-        guidance: [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff].join(String.fromCharCode(10)),
-      }),
-    );
-    assert.equal(visual.kind, "not-ready");
-    const lines = visual.kind === "not-ready" ? visual.guidance : [];
-    assert.equal(lines.length, 2);
-    for (const line of lines) assert.doesNotMatch(line, /[一-鿿]/);
+describe("设置页派生层：原因码按界面语言本地化", () => {
+  const probeWithCodes = probeResult({
+    ready: false,
+    featureState: "disabled",
+    guidance: [{ code: "home-edition" }, { code: "virtualization-off" }],
   });
 
-  test("中文：同一份结构下逐条是中文原文", () => {
-    const texts = computerUseUiTexts("zh");
-    const visual = probeVisual(
-      probeResult({
-        ready: false,
-        featureState: "disabled",
-        guidance: [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff].join(String.fromCharCode(10)),
-      }),
-    );
+  test("英文：guidance 每一条都是英文且无 CJK", () => {
+    const texts = computerUseUiTexts("en");
+    const visual = probeVisual(probeWithCodes, "en");
+    assert.equal(visual.kind, "not-ready");
     const lines = visual.kind === "not-ready" ? visual.guidance : [];
     assert.deepEqual(lines, [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff]);
+    for (const line of lines) assert.doesNotMatch(line, /[\u4e00-\u9fff]/);
+  });
+
+  test("中文：同一种 structure 下逐条是中文原文，切回中文也立刻生效", () => {
+    const texts = computerUseUiTexts("zh");
+    const visual = probeVisual(probeWithCodes, "zh");
+    const lines = visual.kind === "not-ready" ? visual.guidance : [];
+    assert.deepEqual(lines, [texts.guidanceHomeEdition, texts.guidanceVirtualizationOff]);
+  });
+
+  test("L2b 依赖原因：同一 code 中英文各自取表，en 不夹 CJK", () => {
+    const reason = { code: "node-too-old" as const, detail: "24.14.0" };
+    assert.equal(isolationReasonMessage(reason, "zh"), computerUseUiTexts("zh").nodeTooOld("24.14.0"));
+    const en = isolationReasonMessage(reason, "en");
+    assert.equal(en, computerUseUiTexts("en").nodeTooOld("24.14.0"));
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+  });
+
+  test("急停错误：按 code 组句，hotkey-taken 列出尝试组合，en 不夹 CJK", () => {
+    const error = { code: "hotkey-taken" as const, attempts: ["Control+Alt+Shift+Escape", "Control+Shift+F12"] };
+    const zhText = emergencyErrorMessage(error, "zh");
+    assert.ok(zhText.includes("Control+Alt+Shift+Escape"));
+    assert.match(zhText, /急停快捷键/);
+    const enText = emergencyErrorMessage(error, "en");
+    assert.match(enText, /emergency-stop hotkey/i);
+    assert.doesNotMatch(enText, /[\u4e00-\u9fff]/);
+    assert.equal(
+      emergencyErrorMessage({ code: "not-wired" }, "en"),
+      computerUseUiTexts("en").emergencyNotWired,
+    );
+    assert.equal(
+      emergencyErrorMessage({ code: "register-threw", detail: "Invalid accelerator" }, "en"),
+      `${computerUseUiTexts("en").emergencyRegisterFailed}: Invalid accelerator`,
+    );
+  });
+
+  test("通用失败码把 detail 作为次要信息追加（zh：/en :），en 无 CJK", () => {
+    for (const code of ["start-failed", "qemu-start-failed", "screenshot-failed", "unknown"] as const) {
+      const zhText = failureMessage({ code, detail: "boom-42" }, "zh");
+      const enText = failureMessage({ code, detail: "boom-42" }, "en");
+      assert.ok(zhText.includes("boom-42"), code);
+      assert.ok(enText.includes("boom-42"), code);
+      assert.match(zhText, /：boom-42$/, code);
+      assert.match(enText, /: boom-42$/, code);
+      assert.doesNotMatch(enText, /[\u4e00-\u9fff]/, code);
+    }
+  });
+
+  test("qemu-vm 结构化失败：zh/en 都列出缺件；zh 生成事实后切 en 仍输出英文且无 CJK", () => {
+    const textsZh = computerUseUiTexts("zh");
+    const textsEn = computerUseUiTexts("en");
+    const failure = {
+      code: "qemu-vm-files-missing" as const,
+      params: { missing: ["C:\\p3\\qemu-system-x86_64.exe", "C:\\p3\\desktop.qcow2", "C:\\p3\\vmlinuz-virt"] },
+    };
+    const zh = failureMessage(failure, "zh");
+    assert.equal(zh, textsZh.qemuVmFilesMissing([...failure.params.missing].join("、")));
+    for (const missing of failure.params.missing) assert.ok(zh.includes(missing), missing);
+    const en = failureMessage(failure, "en");
+    assert.equal(en, textsEn.qemuVmFilesMissing([...failure.params.missing].join(", ")));
+    for (const missing of failure.params.missing) assert.ok(en.includes(missing), missing);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+    assert.doesNotMatch(en, /、/, "en 列表不能用中文顿号");
+    // 同一份事实对象先按 zh 渲染再按 en 渲染：切换语言只重算，事实里没有旧语言句子
+    assert.match(en, /The L3 image or QEMU is incomplete/);
+    assert.equal(failureMessage({ code: "qemu-no-free-ports", params: { range: "6200..6400" } }, "zh"), textsZh.qemuNoFreePorts("6200..6400"));
+    assert.equal(failureMessage({ code: "qemu-no-free-ports", params: { range: "6200..6400" } }, "en"), textsEn.qemuNoFreePorts("6200..6400"));
+    assert.equal(failureMessage({ code: "qemu-spawn-no-pid" }, "en"), textsEn.qemuSpawnNoPid);
+    assert.equal(failureMessage({ code: "qemu-monitor-timeout" }, "en"), textsEn.qemuMonitorTimeout);
+  });
+
+  test("开始/停止失败码：同 code 中英文都不为空且 en 无 CJK", () => {
+    const samples = [
+      { code: "dev-backend-refusal" as const },
+      { code: "sandbox-already-running" as const },
+      { code: "bridge-exe-missing" as const, detail: "C:\\bridge.exe" },
+      { code: "bridge-ready-timeout" as const, params: { seconds: 180 } },
+      { code: "isolation-starting-or-stopping" as const },
+      { code: "screenshot-failed" as const, detail: "boom" },
+    ];
+    for (const failure of samples) {
+      const zhText = failureMessage(failure, "zh");
+      const enText = failureMessage(failure, "en");
+      assert.ok(zhText.length > 0, failure.code);
+      assert.ok(enText.length > 0, failure.code);
+      assert.doesNotMatch(enText, /[\u4e00-\u9fff]/, failure.code);
+    }
   });
 });
 

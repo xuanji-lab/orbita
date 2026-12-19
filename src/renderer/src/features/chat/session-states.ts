@@ -226,6 +226,16 @@ export interface SessionEntry {
    */
   computerUseConsentSource: ComputerUseConsentSource | null;
   /**
+   * 输入框上方全局交接 banner 的挂起卡（computerUseHandoffAsk）。**纯 ephemeral**：
+   * 不依赖转录 ToolLine——工具行还在流程带 / 被折叠时也要看得见。
+   */
+  computerUseHandoff: Extract<AgentEvent, { type: "computerUseHandoffAsk" }> | null;
+  /**
+   * 最近一张交接卡的结果（done / cancelled）。banner 短暂显示「已交还 / 已取消」后自行收起；
+   * 只按 handoffId 对号，陈旧结果不会清掉新卡。
+   */
+  computerUseHandoffResult: Extract<AgentEvent, { type: "computerUseHandoffState" }> | null;
+  /**
    * 最近一次系统提示注入清单（contextInventory 事件，上下文面板「规则与说明」
    * 组的数据源）。**纯 ephemeral，不落盘**：规则每轮重注入、永不被压缩，最新一份
    * 就是当前事实；未开过轮的会话（纯浏览）为 null，面板按「未知」显示。种盘即清
@@ -301,6 +311,8 @@ export const EMPTY_ENTRY: SessionEntry = {
   computerUseConsentAsk: null,
   computerUseConsent: null,
   computerUseConsentSource: null,
+  computerUseHandoff: null,
+  computerUseHandoffResult: null,
   rules: null,
   pendingEcho: null,
 };
@@ -444,6 +456,32 @@ export function applyAgentEvent(states: SessionStates, event: AgentEvent): Sessi
       // 把残留的确认行一并收掉（那时主进程也已经把挂起的提问取消了）。
       ...(event.requestId === undefined ? { computerUseConsentAsk: null } : {}),
     }));
+  }
+  /**
+   * 沙箱交接（PR7）：ask 挂上全局 banner；state 只清**同一张卡**并把结局记下来供短暂展示。
+   * 陈旧的 handoffId（上一轮迟到的结账）不碰新卡——与授权确认行的 requestId 同一条纪律。
+   */
+  if (event.type === "computerUseHandoffAsk") {
+    return update(states, event.sessionId, (entry) => ({
+      ...entry,
+      computerUseHandoff: event,
+      // 新卡出现时收起上一张的「已交还 / 已取消」尾巴
+      computerUseHandoffResult: entry.computerUseHandoffResult?.handoffId === event.handoffId
+        ? entry.computerUseHandoffResult
+        : null,
+    }));
+  }
+  if (event.type === "computerUseHandoffState") {
+    return update(states, event.sessionId, (entry) => {
+      if (entry.computerUseHandoff?.handoffId === event.handoffId) {
+        return { ...entry, computerUseHandoff: null, computerUseHandoffResult: event };
+      }
+      if (entry.computerUseHandoffResult?.handoffId === event.handoffId) {
+        return { ...entry, computerUseHandoffResult: event };
+      }
+      // 陈旧 id：不改这一槽的任何东西（不能把新卡说成已结束）
+      return entry;
+    });
   }
   if (event.type === "failed") {
     // runtime 整个没了：所有槽归位；单条失败只归位那条（不存在的槽不凭空造）
@@ -625,6 +663,8 @@ export function seedFromDisk(
     computerUseConsentAsk: null,
     computerUseConsent: null,
     computerUseConsentSource: null,
+    computerUseHandoff: null,
+    computerUseHandoffResult: null,
     // 注入清单不落盘：种盘即清（见字段注释），下一次开轮的推送会再填上
     rules: null,
     pendingEcho: null,

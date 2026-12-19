@@ -10,9 +10,10 @@ import {
   COMPUTER_USE_DEFAULT_ALLOWED_APPS,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   safeBrowserSessionId,
+  type ComputerUseFailure,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
-import { parseBridgeInfo, waitForBridgeInfo } from "./bridge-ready.ts";
+import { BridgeReadyTimeoutError, parseBridgeInfo, waitForBridgeInfo } from "./bridge-ready.ts";
 import { type SandboxProcessInfo } from "./process-list.ts";
 import {
   COMPUTER_USE_GUEST_APP_EXE,
@@ -22,8 +23,12 @@ import {
   type SandboxDeps,
   type SandboxProcess,
 } from "./sandbox.ts";
-import { setComputerUseUiLanguage } from "./ui-language.ts";
+import { computerUseUiTexts } from "../../shared/computer-use-texts.ts";
+import { computerUseFailureText } from "../../shared/computer-use-failure-texts.ts";
+import { computerUseFailureMessage } from "../../agent/computer-use-receipt.ts";
 import type { WsbInstance } from "./wsb-cli.ts";
+
+const zhFailure = (failure: ComputerUseFailure): string => computerUseFailureText(failure, computerUseUiTexts("zh"));
 
 // ── 假沙箱进程：只实现状态机用到的 on / kill，exit / error 由测试手动发射 ─────────
 
@@ -765,7 +770,13 @@ describe("parseBridgeInfo / waitForBridgeInfo", () => {
   test("wait：超时抛人话；取消 resolve null", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-bridge-ready-"));
     try {
-      await assert.rejects(waitForBridgeInfo(dir, { timeoutMs: 60, intervalMs: 10 }), /没等到 guest 桥就绪/);
+      await assert.rejects(waitForBridgeInfo(dir, { timeoutMs: 60, intervalMs: 10 }), (cause: unknown) => {
+        assert.ok(cause instanceof BridgeReadyTimeoutError);
+        assert.equal(cause.code, "bridge-ready-timeout");
+        assert.equal(cause.seconds, 0);
+        assert.match(zhFailure({ code: cause.code, params: { seconds: cause.seconds } }), /没等到 guest 桥就绪/);
+        return true;
+      });
       const cancelled = await waitForBridgeInfo(dir, { timeoutMs: 5_000, intervalMs: 10, isCancelled: () => true });
       assert.equal(cancelled, null);
     } finally {
@@ -794,7 +805,10 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       }
       assert.deepEqual(states(harness.events), ["starting", "running"]);
       // running 期间重复 start 被拒
-      assert.deepEqual(await harness.controller.start(), { ok: false, error: "沙箱已经在运行" });
+      assert.deepEqual(await harness.controller.start(), {
+        ok: false,
+        code: "sandbox-already-running",
+      });
     } finally {
       await harness.close();
     }
@@ -856,7 +870,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
     try {
       const result = await harness.controller.start();
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /没等到 guest 桥就绪/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "bridge-ready-timeout");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /没等到 guest 桥就绪/);
       assert.equal(harness.controller.status().state, "error");
       assert.ok(requireProc(harness).killed, "超时后应杀掉沙箱进程");
       assert.deepEqual(await harness.controller.stop(), { ok: true });
@@ -873,7 +888,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       harness.announceBridge({ respond: null }); // 只通告，不应答任何命令
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /ping/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "bridge-ping-failed");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /ping/);
       assert.equal(harness.controller.status().state, "error");
     } finally {
       await harness.close();
@@ -897,7 +913,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       const stopPromise = harness.controller.stop();
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /已取消/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "start-cancelled");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /已取消/);
       assert.deepEqual(await stopPromise, { ok: true });
       requireProc(harness).emitExit(0);
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
@@ -944,7 +961,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       requireProc(harness).emitExit(1);
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /就绪前就关闭/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "sandbox-window-closed-early");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /就绪前就关闭/);
       assert.equal(harness.controller.status().state, "error");
     } finally {
       await harness.close();
@@ -959,7 +977,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       const stopPromise = harness.controller.stop();
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /已取消/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "start-cancelled");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /已取消/);
       assert.deepEqual(await stopPromise, { ok: true });
       requireProc(harness).emitExit(0);
       await waitFor(() => (harness.controller.status().state === "off" ? true : null));
@@ -974,7 +993,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
     try {
       const result = await harness.controller.start();
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /guest 桥不存在/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "bridge-exe-missing");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /guest 桥不存在/);
       assert.deepEqual(harness.spawned, []);
       assert.deepEqual(harness.controller.status(), { state: "off" });
     } finally {
@@ -990,7 +1010,8 @@ describe("沙箱状态机（假进程 + 真 bridge.json 通告）", () => {
       requireProc(harness).emitError(new Error("ENOENT"));
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /启动失败/.test(result.error));
+      assert.equal(result.ok === false ? result.code : "", "wsb-launch-failed");
+      assert.match(zhFailure(result.ok === false ? result : { code: "unknown" }), /启动失败/);
       assert.equal(harness.controller.status().state, "error");
       // error 之后再来的 exit 不改状态（failLocal 已收口）
       requireProc(harness).emitExit(1);
@@ -1008,8 +1029,7 @@ describe("手动截图", () => {
     const harness = await makeHarness();
     try {
       const result = await harness.controller.screenshot();
-      assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /没有在运行/.test(result.error));
+      assert.deepEqual(result, { ok: false, code: "sandbox-not-running" });
     } finally {
       await harness.close();
     }
@@ -1072,7 +1092,9 @@ describe("手动截图", () => {
       await startPromise;
       const shot = await harness.controller.screenshot(1280);
       assert.equal(shot.ok, false);
-      assert.ok(shot.ok === false && /没有响应/.test(shot.error));
+      assert.equal(shot.ok === false ? shot.code : "", "guest-timeout");
+      assert.equal(shot.ok === false ? shot.params?.action : undefined, "screenshot");
+      assert.match(zhFailure(shot.ok === false ? shot : { code: "unknown" }), /没有响应/);
     } finally {
       await harness.close();
     }
@@ -1089,7 +1111,8 @@ describe("手动截图", () => {
       await startPromise;
       const shot = await harness.controller.screenshot(1280);
       assert.equal(shot.ok, false);
-      assert.ok(shot.ok === false && /桌面会话没就绪/.test(shot.error));
+      assert.equal(shot.ok === false ? shot.code : "", "screenshot-failed");
+      assert.match(shot.ok === false ? shot.detail ?? "" : "", /桌面会话没就绪/);
     } finally {
       await harness.close();
     }
@@ -1106,10 +1129,12 @@ describe("按窗口截图", () => {
     try {
       const shot = await harness.controller.windowShot({ hwnd: 1 });
       assert.equal(shot.ok, false);
-      assert.ok(shot.ok === false && /没有在运行/.test(shot.error));
+      assert.deepEqual(shot.ok === false ? shot.reason : null, { code: "sandbox-not-running" });
+      assert.match(zhFailure(shot.ok === false ? shot.reason : { code: "unknown" }), /没有在运行/);
       const list = await harness.controller.listWindows();
       assert.equal(list.ok, false);
-      assert.ok(list.ok === false && /没有在运行/.test(list.error));
+      assert.deepEqual(list.ok === false ? list.reason : null, { code: "sandbox-not-running" });
+      assert.match(zhFailure(list.ok === false ? list.reason : { code: "unknown" }), /没有在运行/);
     } finally {
       await harness.close();
     }
@@ -1182,7 +1207,7 @@ describe("按窗口截图", () => {
       });
       await startPromise;
       const shot = await harness.controller.windowShot({ hwnd: 9 });
-      assert.deepEqual(shot, { ok: false, error: human });
+      assert.deepEqual(shot, { ok: false, reason: { code: "guest-error", detail: human } });
     } finally {
       await harness.close();
     }
@@ -1255,10 +1280,12 @@ describe("UIA 车道", () => {
     try {
       const list = await harness.controller.uiaList({ hwnd: 1 });
       assert.equal(list.ok, false);
-      assert.ok(list.ok === false && /没有在运行/.test(list.error));
+      assert.deepEqual(list.ok === false ? list.reason : null, { code: "sandbox-not-running" });
+      assert.match(zhFailure(list.ok === false ? list.reason : { code: "unknown" }), /没有在运行/);
       const act = await harness.controller.uiaAct({ hwnd: 1, ref: "g1:r1", perform: "invoke" });
       assert.equal(act.ok, false);
-      assert.ok(act.ok === false && /没有在运行/.test(act.error));
+      assert.deepEqual(act.ok === false ? act.reason : null, { code: "sandbox-not-running" });
+      assert.match(zhFailure(act.ok === false ? act.reason : { code: "unknown" }), /没有在运行/);
     } finally {
       await harness.close();
     }
@@ -1394,7 +1421,7 @@ describe("UIA 车道", () => {
       // 否则模型会把「动作没发生」当成「说不定成了」，先白白截图一轮
       assert.deepEqual(await harness.controller.uiaAct({ hwnd: 1, ref: "g1:r3", perform: "invoke" }), {
         ok: false,
-        error: human,
+        reason: { code: "guest-error", detail: human },
         delivery: "refused",
       });
     } finally {
@@ -1430,8 +1457,13 @@ describe("UIA 车道", () => {
       if (reply.ok) return;
       assert.equal(reply.delivery, "refused");
       assert.equal(reply.errorCode, "password-field");
-      assert.match(reply.error, /密码框|password field/);
-      assert.doesNotMatch(reply.error, /request denied/);
+      const passwordText = computerUseFailureMessage(
+        { ok: false, reason: reply.reason, errorCode: reply.errorCode, delivery: reply.delivery },
+        "zh",
+        { toolName: "computer-uia" },
+      );
+      assert.match(passwordText, /密码框|password field/);
+      assert.doesNotMatch(passwordText, /request denied/);
     } finally {
       await harness.close();
     }
@@ -1468,7 +1500,7 @@ describe("UIA 车道", () => {
       await startPromise;
       assert.deepEqual(await harness.controller.uiaAct({ hwnd: 1, perform: "invoke" }), {
         ok: false,
-        error: "参数不合法",
+        reason: { code: "guest-error", detail: "参数不合法" },
         delivery: "refused",
       });
     } finally {
@@ -1488,7 +1520,8 @@ describe("UIA 车道", () => {
       const reply = await harness.controller.uiaAct({ hwnd: 1, perform: "invoke" });
       assert.equal(reply.ok, false);
       if (reply.ok) return;
-      assert.match(reply.error, /超时/);
+      assert.equal(reply.reason.code, "guest-timeout");
+      assert.match(zhFailure(reply.reason), /超时/);
       assert.equal("delivery" in reply, false, "超时不能断言 refused：动作可能已经生效");
     } finally {
       await harness.close();
@@ -1506,7 +1539,8 @@ describe("UIA 车道", () => {
       const reply = await harness.controller.uiaAct({ hwnd: 1, perform: "invoke" });
       assert.equal(reply.ok, false);
       if (reply.ok) return;
-      assert.match(reply.error, /缺 hwnd/);
+      assert.deepEqual(reply.reason, { code: "guest-protocol-error", params: { variant: "uia-act-hwnd" } });
+      assert.match(zhFailure(reply.reason), /缺 hwnd/);
       assert.equal("delivery" in reply, false);
     } finally {
       await harness.close();
@@ -1535,10 +1569,12 @@ describe("平台闸门", () => {
       assert.equal(result.ok, false);
       // 文案与 probe 的 platformGuidance 同源：macOS 上要给出路（浏览器档照常能用），
       // 不是一句「只在 Windows 上可用」把人堵回去
-      assert.ok(result.ok === false && result.error.includes("macOS"), result.ok ? "" : result.error);
-      assert.ok(result.ok === false && result.error.includes("browser_navigate"), result.ok ? "" : result.error);
+      assert.equal(result.ok === false ? result.code : "", "platform-darwin");
+      const text = zhFailure(result.ok === false ? result : { code: "unknown" });
+      assert.ok(text.includes("macOS"), text);
+      assert.ok(text.includes("browser_navigate"), text);
       // 不能报「先运行 bun run build:bridge」那类误导文案
-      assert.ok(result.ok === false && !result.error.includes("build:bridge"), result.ok ? "" : result.error);
+      assert.ok(!text.includes("build:bridge"), text);
       assert.deepEqual(harness.spawned, [], "平台不对，不该起沙箱进程");
       assert.equal(existsSync(join(harness.dir, "session.wsb")), false, "不该落 .wsb");
       assert.deepEqual(harness.controller.status(), { state: "off" });
@@ -1701,7 +1737,9 @@ describe("新沙箱架构：启动器退出与基线差集收尾", () => {
       requireProc(harness).emitExit(3);
       const result = await startPromise;
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /就绪前就关闭了（exit code 3）/.test(result.error), result.ok ? "" : result.error);
+      assert.equal(result.ok === false ? result.code : "", "sandbox-window-closed-early");
+      const closedText = zhFailure(result.ok === false ? result : { code: "unknown" });
+      assert.ok(/就绪前就关闭了（exit code 3）/.test(closedText), closedText);
       assert.equal(harness.controller.status().state, "error");
     } finally {
       await harness.close();
@@ -1774,8 +1812,10 @@ describe("新沙箱架构：启动器退出与基线差集收尾", () => {
       );
       const status = harness.controller.status();
       assert.equal(status.state, "error", "VM 还在就不许宣布 off（UI 干净、机器里留着 3~6GB）");
-      assert.ok(status.state === "error" && /4100/.test(status.message), status.state === "error" ? status.message : "");
-      assert.ok(status.state === "error" && /任务管理器/.test(status.message), "错误里要给一句能照做的清理指引");
+      assert.equal(status.state === "error" ? status.error.code : "", "sandbox-leftover-vms");
+      const statusText = status.state === "error" ? computerUseFailureText(status.error, computerUseUiTexts("zh")) : "";
+      assert.ok(/4100/.test(statusText), statusText);
+      assert.ok(/任务管理器/.test(statusText), "错误里要给一句能照做的清理指引");
     } finally {
       await harness.close();
     }
@@ -2188,8 +2228,10 @@ describe("guest 命令下发", () => {
     try {
       const result = await harness.controller.guestCommand("click", { x: 1, y: 2 });
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /没有在运行/.test(result.error));
-      assert.ok(result.ok === false && /设置 › 电脑使用/.test(result.error));
+      assert.deepEqual(result.ok === false ? result.reason : null, { code: "sandbox-not-running" });
+      const text = zhFailure(result.ok === false ? result.reason : { code: "unknown" });
+      assert.ok(/没有在运行/.test(text), text);
+      assert.ok(/设置 › 电脑使用/.test(text), text);
       assert.deepEqual(harness.requests, [], "闸门在写文件之前，不该有任何请求");
     } finally {
       await harness.close();
@@ -2319,7 +2361,7 @@ describe("guest 命令下发", () => {
       });
       await startPromise;
       const result = await harness.controller.guestCommand("key", { key: "hyper+x" });
-      assert.deepEqual(result, { ok: false, error: "不认识的按键名：hyper" });
+      assert.deepEqual(result, { ok: false, reason: { code: "guest-error", detail: "不认识的按键名：hyper" } });
     } finally {
       await harness.close();
     }
@@ -2338,7 +2380,7 @@ describe("guest 命令下发", () => {
       await startPromise;
       assert.deepEqual(await harness.controller.guestCommand("click", { x: 1, y: 2 }), {
         ok: false,
-        error: "click 需要整数 x 与 y（沙箱物理像素）",
+        reason: { code: "guest-error", detail: "click 需要整数 x 与 y（沙箱物理像素）" },
         delivery: "refused",
       });
     } finally {
@@ -2411,7 +2453,8 @@ describe("guest 命令下发", () => {
       await startPromise;
       const result = await harness.controller.guestCommand("click", { x: 1, y: 2 });
       assert.equal(result.ok, false);
-      assert.ok(result.ok === false && /没有响应/.test(result.error));
+      assert.equal(result.ok === false ? result.reason.code : "", "guest-timeout");
+      assert.ok(/没有响应/.test(zhFailure(result.ok === false ? result.reason : { code: "unknown" })));
     } finally {
       await harness.close();
     }
@@ -2433,30 +2476,22 @@ describe("能力声明：证据级别与实现同源（L2 / WSB）", () => {
   });
 });
 
-// ── 双语：车道闸门的拒绝文案跟界面语言走（2026-11-28）──────────────────────
+// ── 设置页截图失败只回原因码（H5 阶段 1）──────────────────────────────
 
-describe("车道闸门文案：双语", () => {
-  test("英文界面下「没有在运行」那句是英文，中文界面下是中文原文", async () => {
-    setComputerUseUiLanguage("en");
-    const english = await makeHarness();
+describe("手动截图失败：结构化原因码 + 双语文案", () => {
+  test("主进程只回 code；中英文文案由 shared 文案表按语言现算（切语言不重取）", async () => {
+    const harness = await makeHarness();
     try {
-      const shot = await english.controller.screenshot();
-      assert.equal(shot.ok, false);
-      const message = shot.ok === false ? shot.error : "";
-      assert.doesNotMatch(message, /[一-鿿]/);
-      // 英文句子要能指路（设置页的位置在两种语言里都得说清）
-      assert.match(message, /Settings/);
+      const shot = await harness.controller.screenshot();
+      assert.deepEqual(shot, { ok: false, code: "sandbox-not-running" });
+      if (shot.ok) return;
+      const en = computerUseFailureText(shot, computerUseUiTexts("en"));
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+      assert.match(en, /Settings/);
+      const zh = computerUseFailureText(shot, computerUseUiTexts("zh"));
+      assert.match(zh, /没有在运行/);
     } finally {
-      await english.close();
-    }
-
-    setComputerUseUiLanguage("zh");
-    const chinese = await makeHarness();
-    try {
-      const shot = await chinese.controller.screenshot();
-      assert.ok(shot.ok === false && /没有在运行/.test(shot.error));
-    } finally {
-      await chinese.close();
+      await harness.close();
     }
   });
 });
@@ -2544,7 +2579,8 @@ describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
     try {
       const result = await harness.controller.start();
       assert.equal(result.ok, false);
-      assert.match(result.ok === false ? result.error : "", /other sandbox/);
+      assert.equal(result.ok === false ? result.code : "", "another-sandbox-running");
+      assert.match(result.ok === false ? (result.detail ?? "") : "", /other sandbox/);
       assert.equal(harness.spawned.length, 0, "有别的沙箱在时不该 spawn");
       assert.deepEqual(cli.calls, ["list"]);
     } finally {
@@ -2559,7 +2595,7 @@ describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
     try {
       harness.announceBridge();
       const result = await harness.controller.start();
-      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.equal(result.ok, true, result.ok === false ? result.code : "");
       assert.deepEqual(cli.calls, ["list", "list"]);
 
       const proc = requireProc(harness);
@@ -2579,7 +2615,7 @@ describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
     try {
       harness.announceBridge();
       const result = await harness.controller.start();
-      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.equal(result.ok, true, result.ok === false ? result.code : "");
       assert.equal(harness.spawned.length, 1);
       assert.ok(harness.logs.some((line) => line.includes("CLI list 失败")), harness.logs.join("\n"));
     } finally {
@@ -2593,7 +2629,7 @@ describe("Windows Sandbox CLI 集成（假 CLI，不真起沙箱）", () => {
     try {
       harness.announceBridge();
       const result = await harness.controller.start();
-      assert.equal(result.ok, true, result.ok === false ? result.error : "");
+      assert.equal(result.ok, true, result.ok === false ? result.code : "");
       await harness.controller.stop();
       assert.equal(cli.calls.includes("stop:undefined"), false);
       assert.ok(harness.logs.some((line) => line.includes("CLI 未启用")), harness.logs.join("\n"));

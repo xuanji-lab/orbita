@@ -25,11 +25,10 @@ import {
   computerUseAudit,
   computerUseBackendChoices,
   computerUseChannels,
-  computerUseDevBackendRefusal,
   computerUseMaskLabel,
   computerUseShotMask,
+  validScreenshotRegion,
   computerUseShotMaskNote,
-  computerUseUiaErrors,
   devBackendsEnabled,
   isUiaFocusRequest,
   isUiaRequest,
@@ -47,6 +46,7 @@ import {
   type ComputerUseCaptureInfo,
   type ComputerUseShotMask,
 } from "./computer-use.ts";
+import { computerUseUiTexts } from "./computer-use-texts.ts";
 
 /** 回图 1280×720，物理屏 2560×1440（长边缩一半的常见情形） */
 const scaled = { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440 };
@@ -90,11 +90,15 @@ describe("开发者后端（qemu）的门", () => {
     assert.equal(off.some((choice) => choice.experimental), false);
   });
 
-  test("拒绝文案是给人看的整句：点名开发者后端、自备镜像 / QEMU、只有截图点击打字、以及怎么开", () => {
-    const text = computerUseDevBackendRefusal();
+  test("拒绝文案进 zh/en 表：点名开发者后端、自备镜像 / QEMU、只有截图点击打字、以及怎么开", () => {
+    const zh = computerUseUiTexts("zh").devBackendRefusal;
     for (const needle of ["开发者后端", "自备", "QEMU", "镜像", "截图", "点击", "打字", "UIA", "浏览器", "文件映射", "快照", COMPUTER_USE_DEV_BACKENDS_ENV]) {
-      assert.ok(text.includes(needle), `拒绝文案缺「${needle}」：${text}`);
+      assert.ok(zh.includes(needle), `拒绝文案缺「${needle}」：${zh}`);
     }
+    const en = computerUseUiTexts("en").devBackendRefusal;
+    assert.match(en, /developer backend/i);
+    assert.match(en, new RegExp(COMPUTER_USE_DEV_BACKENDS_ENV));
+    assert.doesNotMatch(en, /[一-鿿]/);
   });
 });
 
@@ -212,10 +216,11 @@ describe("已删除的 focus 动作（桥 0.11.0）", () => {
   });
 
   test("拒绝文案给出两条替代路径（模型看不见 UI，不告诉它换什么它只会重试）", () => {
-    assert.match(computerUseUiaErrors.focusRemoved, /computer_click/);
-    assert.match(computerUseUiaErrors.focusRemoved, /invoke/);
-    assert.match(computerUseUiaErrors.focusRemoved, /setValue/);
-    assert.match(computerUseUiaErrors.focusRemoved, /接.*删除|已删除/);
+    const focusRemoved = computerUseUiTexts("zh").uiaFocusRemoved;
+    assert.match(focusRemoved, /computer_click/);
+    assert.match(focusRemoved, /invoke/);
+    assert.match(focusRemoved, /setValue/);
+    assert.match(focusRemoved, /接.*删除|已删除/);
   });
 });
 
@@ -802,5 +807,24 @@ describe("computerUseBlockedReason —— 用户此刻能不能看到并回答",
     assert.equal(computerUseBlockedReason({ automationId: "au1", promoted: true }, "automation"), "unattended");
     // 编排投递同理（子会话在身份那条已经挡了，这里只是不为 machine-origin 开口子）
     assert.equal(computerUseBlockedReason({}, "channel"), "unattended");
+  });
+});
+
+
+describe("截图 region（PR7）", () => {
+  test("形状校验：四个非负整数、宽高至少 1", () => {
+    assert.equal(validScreenshotRegion({ x: 0, y: 0, width: 10, height: 10 }), true);
+    assert.equal(validScreenshotRegion({ x: 1, y: 2, width: 1, height: 1 }), true);
+    assert.equal(validScreenshotRegion({ x: -1, y: 0, width: 10, height: 10 }), false);
+    assert.equal(validScreenshotRegion({ x: 0, y: 0, width: 0, height: 10 }), false);
+    assert.equal(validScreenshotRegion({ x: 0.5, y: 0, width: 10, height: 10 }), false);
+  });
+
+  test("region 截图：回图坐标先换算到裁剪区域，再加回整屏原点", () => {
+    const shot = { width: 320, height: 200, nativeWidth: 640, nativeHeight: 400, originX: 100, originY: 50 };
+    assert.deepEqual(screenshotPointToNative(shot, 0, 0), { x: 100, y: 50 });
+    assert.deepEqual(screenshotPointToNative(shot, 160, 100), { x: 420, y: 250 });
+    // 越界仍按回图尺寸判，不因 origin 变大而放宽
+    assert.equal(screenshotPointToNative(shot, 321, 0), null);
   });
 });

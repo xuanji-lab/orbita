@@ -10,11 +10,23 @@ import assert from "node:assert/strict";
 import { RequestBroker } from "./request-broker.ts";
 import { SANDBOX_BROWSER_TOOL_NAMES, SandboxToolError, createSandboxBrowserTools } from "./sandbox-tools.ts";
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
+import { computerUseUiTexts } from "../shared/computer-use-texts.ts";
 import {
   COMPUTER_USE_CDP_TIMEOUT_MS,
   type ComputerUseShot,
   type ComputerUseToolOutcome,
 } from "../shared/computer-use.ts";
+
+const guestErr = (detail: string): ComputerUseToolOutcome => ({
+  ok: false,
+  reason: { code: "guest-error", detail },
+});
+
+/** 沙箱浏览器失败句：formatter 会在原始 reason 后补「退回像素工具」提示 */
+const zhWithFallback = (raw: string): string => {
+  const hint = computerUseUiTexts("zh").cdpFallbackHint;
+  return /[.。！？!?]$/.test(raw) ? `${raw} ${hint}` : `${raw}. ${hint}`;
+};
 
 /** 夹具：两个事实成对传（与 createSandboxBrowserTools 的入参同一个形状） */
 const setup = (allowNetwork = true, networkControlled = true, uiLanguage: "zh" | "en" = "en") => {
@@ -39,7 +51,7 @@ const setup = (allowNetwork = true, networkControlled = true, uiLanguage: "zh" |
   const run = (name: string, params: unknown) =>
     tools.get(name)!.execute("call", params as never, undefined, undefined, undefined as never);
   /** 发一个工具调用，立刻用给定回执结掉，返回工具结果 */
-  const runWith = async (name: string, params: unknown, outcome: ComputerUseToolOutcome = { ok: true, text: "done" }) => {
+  const runWith = async (name: string, params: unknown, outcome: ComputerUseToolOutcome = { ok: true, receipt: { code: "typed", params: { chars: 1 } } }) => {
     const pending = run(name, params);
     const index = sent.length - 1;
     answer(index, outcome);
@@ -202,7 +214,14 @@ describe("sandbox_* → computerUseRequest", () => {
       nativeWidth: 1366,
       nativeHeight: 820,
     };
-    const result = (await runWith("sandbox_screenshot", {}, { ok: true, text: "page shot", shot })) as {
+    const result = (await runWith("sandbox_screenshot", {}, {
+      ok: true,
+      receipt: {
+        code: "page-shot",
+        params: { url: "https://example.com", title: "x", width: 1000, height: 600, nativeWidth: 1366, nativeHeight: 820 },
+      },
+      shot,
+    })) as {
       content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
     };
     assert.equal(result.content.length, 2);
@@ -276,9 +295,9 @@ describe("sandbox_* → computerUseRequest", () => {
   });
 
   test("失败回执翻成工具错误（pi 侧 throw），错误原话不吞", async () => {
-    const { runWith } = setup();
+    const { runWith } = setup(true, true, "zh");
     await assert.rejects(
-      runWith("sandbox_click", { selector: "#gone" }, { ok: false, error: "选择器「#gone」没有匹配到元素" }),
+      runWith("sandbox_click", { selector: "#gone" }, guestErr("选择器「#gone」没有匹配到元素")),
       /选择器「#gone」没有匹配到元素/,
     );
   });
@@ -342,15 +361,18 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
   });
 
   test("关着但后端断不了网（L2b）+ 网络类错误：原话原样——不能把「可能没网」改成「确定没网」", async () => {
-    const { runWith } = setup(false, false);
-    assert.equal(await rejection(runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: NET_ERROR })), NET_ERROR);
+    const { runWith } = setup(false, false, "zh");
+    assert.equal(
+      await rejection(runWith("sandbox_navigate", { url: "example.com" }, guestErr(NET_ERROR))),
+      zhWithFallback(NET_ERROR),
+    );
   });
 
   test("关掉出网 + 网络类错误：补上确定句，并保留 guest 的原话（不吞码）", async () => {
     for (const code of ["ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_CONNECTION_REFUSED"]) {
       const { runWith } = setup(false, true, "zh");
       const message = await rejection(
-        runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: `页面没有加载：${code}（原因不明）` }),
+        runWith("sandbox_navigate", { url: "example.com" }, guestErr(`页面没有加载：${code}（原因不明）`)),
       );
       assert.match(message, new RegExp(code), code);
       assert.match(message, /不允许出网/, code);
@@ -362,7 +384,7 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
   test("英文界面：关掉出网 + 网络类错误 → 英文结论，不含 CJK", async () => {
     const { runWith } = setup(false, true, "en");
     const message = await rejection(
-      runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: "The page did not load: ERR_INTERNET_DISCONNECTED" }),
+      runWith("sandbox_navigate", { url: "example.com" }, guestErr("The page did not load: ERR_INTERNET_DISCONNECTED")),
     );
     assert.match(message, /ERR_INTERNET_DISCONNECTED/);
     assert.match(message, /Allow network access is off/);
@@ -371,7 +393,7 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
 
   test("关掉出网 + 网络类错误的事件：确定句接在原话后面，且误导的「确认方式」整句被摘掉", async () => {
     const { runWith } = setup(false, true, "zh");
-    const message = await rejection(runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: NET_ERROR }));
+    const message = await rejection(runWith("sandbox_navigate", { url: "example.com" }, guestErr(NET_ERROR)));
     // 前半句（含错误码）与结尾那句像素工具的替代路径原样保留
     assert.ok(message.startsWith("页面没有加载：ERR_INTERNET_DISCONNECTED"), "错误码必须还在");
     assert.ok(message.length > NET_ERROR.length);
@@ -386,14 +408,20 @@ describe("沙箱出网开关（allowNetwork）——设置→模型这条链的�
       "页面没有加载：ERR_ABORTED（导航被中止）",
       "页面没有加载：ERR_HTTP_RESPONSE_CODE_FAILURE（状态码 500）",
     ]) {
-      const { runWith } = setup(false);
-      assert.equal(await rejection(runWith("sandbox_click", { selector: "#x" }, { ok: false, error: original })), original);
+      const { runWith } = setup(false, true, "zh");
+      assert.equal(
+        await rejection(runWith("sandbox_click", { selector: "#x" }, guestErr(original))),
+        zhWithFallback(original),
+      );
     }
   });
 
   test("开着出网 + 网络类错误：原话原样交给模型——断网可能是宿主机 / 网站，不是设置", async () => {
-    const { runWith } = setup(true);
-    assert.equal(await rejection(runWith("sandbox_navigate", { url: "example.com" }, { ok: false, error: NET_ERROR })), NET_ERROR);
+    const { runWith } = setup(true, true, "zh");
+    assert.equal(
+      await rejection(runWith("sandbox_navigate", { url: "example.com" }, guestErr(NET_ERROR))),
+      zhWithFallback(NET_ERROR),
+    );
   });
 });
 
@@ -451,9 +479,12 @@ describe("sandbox_* 结构化失败透传", () => {
     const { runWith } = setup();
     const pending = runWith("sandbox_tabs", { op: "switch", index: 0 }, {
       ok: false,
-      error:
-        "This tab still has an open JavaScript dialog (alert). Handle it first with sandbox_dialog " +
-        "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+      reason: {
+        code: "guest-error",
+        detail:
+          "This tab still has an open JavaScript dialog (alert). Handle it first with sandbox_dialog " +
+          "(accept / dismiss / input), then retry; the current tab session is unchanged.",
+      },
       errorCode: "dialog-pending",
       recoverable: true,
       dialog: { type: "alert", message: "ALERT-CANARY-1", handled: false },
@@ -493,7 +524,7 @@ describe("PR6：sandbox_* 的 intent / expect", () => {
     await assert.rejects(
       runWith("sandbox_click", { selector: "#go" }, {
         ok: false,
-        error: "no such element: #go",
+        reason: { code: "guest-error", detail: "no such element: #go" },
         failureKind: "selector",
         nextRung: "observe",
       }),

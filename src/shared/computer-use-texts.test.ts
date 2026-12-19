@@ -93,6 +93,42 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   leaseBusy: [["Kimi"]],
   guestErrorGenericCode: [["net::ERR_CONNECTION_RESET"]],
   dialogPendingBlocked: [["alert"]],
+  bridgeIntegrityRefused: [["pinned-mismatch", "abc"], ["missing", "C:\bridge.exe"]],
+  screenshotRegionOutside: [[1280, 720]],
+  rcptStatus: [[{
+    backend: "wsb",
+    state: "running",
+    running: true,
+    bridgeVersion: "0.19.0",
+    capabilities: {
+      gui: true,
+      realPointer: true,
+      screenshot: true,
+      windows: true,
+      uia: true,
+      evidence: "value",
+      cdp: true,
+      sandboxFiles: true,
+      desktopScope: "shared",
+      snapshot: "none",
+    },
+    isolationTier: "l2",
+    idleStopInMs: 60_000,
+    lease: { sessionId: "s1", title: "T", heldMs: 10 },
+    probeReady: true,
+  }], [{
+    backend: "wsb",
+    state: "off",
+    running: false,
+    bridgeVersion: null,
+    capabilities: null,
+    isolationTier: null,
+    idleStopInMs: null,
+    lease: null,
+    probeReady: null,
+  }]],
+  rcptHandoffDone: [[120]],
+  rcptHandoffCancelled: [["answered"], ["timeout"]],
   // ── 回执正文（computer-use-receipt-texts.ts）：样本实参由脚本按参数个数生成 ──
   rcptNavOpened: [["sample", 1, true, "sample"]],
   rcptObserveTitleLine: [["sample", 1]],
@@ -158,6 +194,26 @@ const SAMPLE_ARGS: Partial<Record<keyof ComputerUseUiTexts, unknown[][]>> = {
   rcptUiaVerbSelection: [["sample"]],
   rcptUiaActHead: [["sample", 1, true, "sample", 1, true]],
   rcptUiaActFooter: [["sample"]],
+  rcptUiaFindMissing: [["sample", "sample"]],
+  rcptUiaFindFound: [["sample", "sample", "sample", "sample", true]],
+  rcptUiaWaitMatched: [["sample", 1, 1, "sample"]],
+  rcptUiaWaitTimedOut: [["sample", 1, 1, "sample"]],
+  rcptUiaWmTypedConfirmed: [["sample", "sample", 1, 1, 1]],
+  rcptUiaWmTypedUnverifiable: [["sample", "sample", 1, 1, 1, "sample"]],
+  rcptUiaWmClickedInvoke: [["sample", "sample", 1, "sample"]],
+  rcptUiaWmClickedPosted: [["sample", "sample", 1, true]],
+  rcptWinActivated: [["sample"]],
+  rcptWinActivateRefused: [["sample", 1]],
+  rcptWinClosed: [["sample"]],
+  rcptWinCloseRefused: [["sample", "sample"]],
+  rcptWinActionApplied: [["sample", "sample", true, true]],
+  rcptWinNewWindows: [["sample", 1]],
+  rcptDialogKindLabel: [["sample"]],
+  rcptDialogFilled: [["sample", "sample", true]],
+  rcptDialogConfirmResult: [["sample", "sample", "sample", true, true, "sample", "sample"]],
+  rcptClipboardWrote: [[1]],
+  rcptClipboardEmpty: [["sample"]],
+  rcptClipboardTextRead: [[1, true, "sample"]],
   rcptCaptureMasked: [["sample"]],
   rcptCaptureFallback: [[1]],
   rcptCaptureUnavailableStale: [["sample", 1]],
@@ -196,6 +252,39 @@ const CJK = /[\u4e00-\u9fff]/;
 
 /** 英文句子里的虚词：中文文案里出现它们，就是有人把英文原句留下了 */
 const ENGLISH_FUNCTION_WORDS = [" the ", " and ", " is ", " are ", " to ", " of ", " you ", " this ", " with "];
+
+describe("rcptStatus 的隔离档位", () => {
+  const running = {
+    backend: "wsb",
+    state: "running" as const,
+    running: true,
+    bridgeVersion: "0.19.0",
+    capabilities: null,
+    idleStopInMs: null,
+    lease: null,
+    probeReady: true,
+  };
+  test("档位非空时中英文各自显示对应档位，英文不夹 CJK", () => {
+    for (const [tier, zhNeedle, enNeedle] of [
+      ["l2", "隔离档位：L2", "isolation tier: L2"],
+      ["l2b", "隔离档位：L2b", "isolation tier: L2b"],
+      ["l3", "隔离档位：L3", "isolation tier: L3"],
+    ] as const) {
+      const zh = computerUseUiTexts("zh").rcptStatus({ ...running, isolationTier: tier });
+      const en = computerUseUiTexts("en").rcptStatus({ ...running, isolationTier: tier });
+      assert.ok(zh.includes(zhNeedle), zh);
+      assert.ok(en.includes(enNeedle), en);
+      assert.doesNotMatch(en, /[\u4e00-\u9fff]/);
+    }
+  });
+
+  test("档位为空时不显示假档位", () => {
+    const zh = computerUseUiTexts("zh").rcptStatus({ ...running, isolationTier: null });
+    const en = computerUseUiTexts("en").rcptStatus({ ...running, isolationTier: null });
+    assert.doesNotMatch(zh, /隔离档位|L2|L3/);
+    assert.doesNotMatch(en, /isolation tier|L2|L3/);
+  });
+});
 
 describe("电脑使用文案表：结构", () => {
   test("zh / en 两张表的键完全一致（漏一个就是漏一条翻译）", () => {
@@ -258,7 +347,12 @@ describe("英文纯净守卫：英文那半边不许出现任何 CJK", () => {
  * 只由标点/分隔符构成的键：它们本来就是排版用的（中文「，」「、」，英文 ", "），
  * 按「必须有汉字」判会误报。**只允许这几个键**——别的键出现「一个汉字都没有」仍然是漏翻译。
  */
-const PUNCTUATION_ONLY_KEYS = new Set(["rcptUiaStateSeparator", "rcptUiaFlagJoiner"]);
+const PUNCTUATION_ONLY_KEYS = new Set([
+  "rcptUiaStateSeparator",
+  "rcptUiaFlagJoiner",
+  "failureDetailSeparator",
+  "listSeparator",
+]);
 
 describe("中文纯净守卫：中文那半边不许留整句英文", () => {
   test("每句都有中文（纯分隔符的键除外）", () => {

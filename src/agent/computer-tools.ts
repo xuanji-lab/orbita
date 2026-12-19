@@ -18,10 +18,16 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ComputerUseUiaAction } from "../shared/computer-use.ts";
+import { COMPUTER_USE_HANDOFF_TIMEOUT_MS } from "../shared/computer-use-ops.ts";
 import { RequestBroker } from "./request-broker.ts";
 import type { ComputerUseTurnContext } from "../shared/agent-ipc.ts";
 import { computerUseToolsActive } from "../shared/computer-use-platform.ts";
 import { computerUseUiTexts } from "../shared/computer-use-texts.ts";
+import {
+  computerUseFailureMessage,
+  computerUseReceiptText,
+  computerUseStatusText,
+} from "./computer-use-receipt.ts";
 import {
   COMPUTER_USE_DELIVERIES,
   COMPUTER_USE_DELIVERY_HINTS,
@@ -30,7 +36,6 @@ import {
   COMPUTER_USE_MAIN_SESSION_ONLY_SCOPE,
   computerUseAudit,
   GUEST_COMMAND_TIMEOUT_MS,
-  computerUseUiaErrors,
   parseComputerUseExpectation,
   screenshotPointToNative,
   type ComputerUseAudit,
@@ -55,6 +60,8 @@ export const COMPUTER_USE_TOOL_NAMES = [
   "computer_uia",
   "computer_window",
   "computer_verify",
+  "computer_status",
+  "computer_request_user_action",
 ] as const;
 
 /**
@@ -179,17 +186,6 @@ function planOf(args: Record<string, unknown>): ComputerUsePlanFields {
 }
 
 /**
- * 失败回执 → 抛给模型的 Error。结构化字段（failureKind / nextRung）在主进程回执里，
- * **模型只看得到 error 正文**，所以在这里补一行机器可读的归类；旧回执没有这两个字段时
- * 一个字都不加。
- */
-function failureError(outcome: Extract<ComputerUseToolOutcome, { ok: false }>): string {
-  if (outcome.failureKind === undefined) return outcome.error;
-  return `${outcome.error}
-[failureKind=${outcome.failureKind} nextRung=${outcome.nextRung ?? "observe"}]`;
-}
-
-/**
  * 分工与抢占：这两句进**每个** computer_* 的描述，因为模型看不到 UI、也想不到「另一个会话
  * 正占着这个桌面」。不写的话它会用像素工具做网页任务（慢且脆），或者在被占用时立刻重试
  * （正是 lease.ts 最不该发生的事）。
@@ -290,7 +286,7 @@ export function createComputerUseTools(
               signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
             ),
           ]);
-    if (!result.ok) throw new Error(failureError(result));
+    if (!result.ok) throw new Error(computerUseFailureMessage(result, uiLanguage));
     return result;
   };
 
@@ -354,6 +350,25 @@ export function createComputerUseTools(
     parameters: {
       type: "object",
       properties: {
+        maxWidth: {
+          type: "number",
+          description:
+            "Long-edge pixel budget of the returned image (default 1280, clamped 320–4096). The image size is " +
+            "reported back; coordinates you pass later are pixels of that image.",
+        },
+        region: {
+          type: "object",
+          description:
+            "Capture only part of the screen, in pixels of your latest computer_screenshot. Use it to zoom into " +
+            "a small area: the returned image is that crop, and later click coordinates are pixels of the crop.",
+          properties: {
+            x: { type: "number" },
+            y: { type: "number" },
+            width: { type: "number" },
+            height: { type: "number" },
+          },
+          required: ["x", "y", "width", "height"],
+        },
         window: {
           type: "string",
           description:
@@ -371,10 +386,20 @@ export function createComputerUseTools(
       const hwnd = numberOf(args["hwnd"]);
       const title = typeof args["window"] === "string" ? args["window"].trim() : "";
       const target = hwnd !== undefined ? hwnd : title === "" ? undefined : title;
+      const maxWidth = numberOf(args["maxWidth"]) ?? COMPUTER_USE_SHOT_MAX_WIDTH;
+      const regionArg = regionOf(args["region"]);
+      if (target !== undefined && regionArg !== null) {
+        throw new Error("region and window cannot be combined: take a window screenshot, or a desktop region.");
+      }
+      if (regionArg !== null && lastShot === null) throw new Error(ui.rcptNeedsScreenshot);
+      const physicalRegion =
+        regionArg === null || lastShot === null ? null : regionFromImage(regionArg, lastShot, ui);
       const request: ComputerUseToolRequest =
-        target === undefined
-          ? { action: "screenshot", maxWidth: COMPUTER_USE_SHOT_MAX_WIDTH }
-          : { action: "screenshot", maxWidth: COMPUTER_USE_SHOT_MAX_WIDTH, window: target };
+        target !== undefined
+          ? { action: "screenshot", maxWidth, window: target }
+          : physicalRegion !== null
+            ? { action: "screenshot", maxWidth, region: physicalRegion }
+            : { action: "screenshot", maxWidth };
       const result = await call(request, signal);
       const shot = result.shot;
       if (shot === undefined) throw new Error(ui.rcptShotMissingImage);
@@ -383,13 +408,17 @@ export function createComputerUseTools(
       if (target === undefined) lastShot = shot;
       return {
         content: [
-          { type: "text" as const, text: result.text },
+          { type: "text" as const, text: computerUseReceiptText(result, uiLanguage) },
           { type: "image" as const, data: shot.data, mimeType: (shot.mime ?? "image/jpeg") as "image/jpeg" },
         ],
         // 拍的哪个窗口也记下来（只记 maxWidth 的话，事后回看分不清是全屏还是某个窗口）
         details: {
           computerUse: shotAudit(
-            target === undefined ? { maxWidth: COMPUTER_USE_SHOT_MAX_WIDTH } : { maxWidth: COMPUTER_USE_SHOT_MAX_WIDTH, window: target },
+            target !== undefined
+              ? { maxWidth, window: target }
+              : physicalRegion !== null
+                ? { maxWidth, region: physicalRegion }
+                : { maxWidth },
             result.capture,
           ),
         },
@@ -447,7 +476,7 @@ export function createComputerUseTools(
         signal,
       );
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: { computerUse: audit({ x, y, ...(button === undefined ? {} : { button }), ...(args["double"] === true ? { double: true } : {}) }, "click") },
       };
     },
@@ -481,7 +510,7 @@ export function createComputerUseTools(
       if (typeof text !== "string") throw new Error(ui.vldTextRequired);
       const result = await call({ action: "type", text, ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         // 正文**不进 details**（computerUseAudit 只留字符数）：details 会写进会话 JSONL，
         // 登录页上这段就是密码。模型自己那次调用的参数在转录里，那是另一回事、去不掉。
         details: { computerUse: audit({ text }, "type") },
@@ -519,7 +548,7 @@ export function createComputerUseTools(
       if (typeof keyName !== "string" || keyName.trim() === "") throw new Error(ui.vldKeyRequired);
       const result = await call({ action: "key", key: keyName.trim(), ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: { computerUse: audit({ key: keyName.trim() }, "key") },
       };
     },
@@ -554,7 +583,7 @@ export function createComputerUseTools(
       const target = scrollTarget(args);
       const result = await call({ action: "scroll", ...target, deltaY: notches, ...planOf(args) }, signal);
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         // 入参里没有 x/y = 滚屏幕正中（工具层的缺省），审计照实记缺省
         details: {
           computerUse: audit(
@@ -742,7 +771,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "find") {
         const property = typeof args["property"] === "string" ? args["property"].trim() : "";
@@ -768,7 +797,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "wait") {
         const condition = typeof args["condition"] === "string" ? args["condition"].trim() : "";
@@ -795,7 +824,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (rawAction === "wmtype" || rawAction === "wmclick") {
         const ref = refArg(args);
@@ -817,12 +846,12 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       // focus 已从动作集里删掉（桥 0.11.0，见 shared/computer-use.ts 里 UIA 动作的说明）：
       // 它动的是桌面级键盘焦点。模型偶尔会凭旧记忆发它，所以这里单独给一句换路提示，
       // 不把它当成「打错字」跟其他未知动作混在一起。
-      if (rawAction === "focus") throw new Error(computerUseUiaErrors.focusRemoved);
+      if (rawAction === "focus") throw new Error(ui.uiaFocusRemoved);
       const extended = new Set([
         "invoke",
         "setValue",
@@ -880,7 +909,7 @@ export function createComputerUseTools(
       );
       // UIA 写动作也要留归属（inputOrigin）：它不经过 SendInput，但同样是「agent 对这个窗口做了什么」
       return {
-        content: [{ type: "text" as const, text: result.text }],
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
         details: {
           computerUse: audit(
             {
@@ -968,7 +997,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (action === "fill-dialog" || action === "accept-dialog" || action === "cancel-dialog") {
         const perform = action === "fill-dialog" ? "fill" : action === "accept-dialog" ? "accept" : "cancel";
@@ -984,7 +1013,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       if (action === "clipboard-read" || action === "clipboard-write") {
         const perform = action === "clipboard-read" ? "read" : "write";
@@ -1000,7 +1029,7 @@ export function createComputerUseTools(
           },
           signal,
         );
-        return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+        return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
       }
       throw new Error("Unknown action — use a window, dialog or clipboard action from the list.");
     },
@@ -1049,11 +1078,131 @@ export function createComputerUseTools(
         );
       }
       const result = await call({ action: "verify", expect: expectation }, signal);
-      return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+      return { content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }], details: undefined };
     },
   };
 
-  return [screenshot, click, type, key, scroll, uia, windowTool, verify].map(withIntentRule);
+  /**
+   * 后端事实（P0-2）：只读。主进程回 facts，这里按界面语言拼成一句。
+   * 它**不占桌面租约、不取截图**，所以随时可问「现在什么状态、能做什么」。
+   */
+  const status: ToolDefinition = {
+    name: "computer_status",
+    label: "computer_status",
+    description:
+      SCOPE +
+      "Read the sandbox backend's current facts — backend, state, bridge version, capabilities (screenshot / " +
+      "windows / UIA / CDP / file mapping, real pointer), who holds the desktop, and when idle auto-stop will " +
+      "fire. Read-only: it does not take the desktop, does not capture anything, and does not change state. " +
+      "Call it before choosing a lane (pixels vs UIA vs sandbox_*) when you are unsure what this backend can do.",
+    parameters: { type: "object", properties: {}, required: [] } as never,
+    async execute(_toolCallId, _params, signal) {
+      const result = await call({ action: "status" }, signal);
+      const facts = result.facts;
+      return {
+        content: [{ type: "text" as const, text: facts === undefined ? computerUseReceiptText(result, uiLanguage) : computerUseStatusText(facts, uiLanguage) }],
+        details: { computerUse: audit({}, "status") },
+      };
+    },
+  };
+
+  /**
+   * 交接卡（P0-2）：请用户在沙箱里亲手做一步（登录 / 验证码 / 授权）。
+   * 主进程挂起等用户点「已完成 / 取消」，最长 15 分钟；工具层等 15 分钟 + 30 秒。
+   * **reason 会显示给用户**，绝不能写密码 / 验证码 / 令牌。
+   */
+  const requestUserAction: ToolDefinition = {
+    name: "computer_request_user_action",
+    label: "computer_request_user_action",
+    description:
+      SCOPE +
+      "Hand the sandbox desktop to the user for one step only they can do — signing in, a CAPTCHA, an " +
+      "authorization prompt — then wait until they click Done or Cancel. The user sees a handoff card with your " +
+      "reason. Never put passwords, one-time codes or tokens in the reason: it is shown in the chat and could be " +
+      "saved. After Done, take a fresh computer_screenshot before continuing; after Cancel or a timeout, take a " +
+      "screenshot and do not repeat the same action.",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "What the user should do, in their language, without any secret.",
+        },
+      },
+      required: ["reason"],
+    } as never,
+    async execute(toolCallId, params, signal) {
+      const args = (params ?? {}) as Record<string, unknown>;
+      const reasonRaw = args["reason"];
+      const reason = typeof reasonRaw === "string" ? reasonRaw.trim() : "";
+      if (reason === "") throw new Error("reason is required: say exactly what the user should do.");
+      const pending = broker.request<ComputerUseToolOutcome>(
+        {
+          type: "computerUseRequest",
+          sessionId,
+          request: { action: "request-user-action", handoffId: toolCallId, reason },
+        },
+        COMPUTER_USE_HANDOFF_TIMEOUT_MS + 30_000,
+      );
+      const result =
+        signal === undefined
+          ? await pending
+          : await Promise.race([
+              pending,
+              new Promise<never>((_resolve, reject) =>
+                signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
+              ),
+            ]);
+      if (!result.ok) throw new Error(computerUseFailureMessage(result, uiLanguage));
+      return {
+        content: [{ type: "text" as const, text: computerUseReceiptText(result, uiLanguage) }],
+        // 只记字符数：reason 由模型写，不能保证没有敏感字（redactAuditArgs 只认 text，这里显式收窄）
+        details: {
+          computerUse: audit({ reasonChars: reason.length }, "request-user-action"),
+          ...(result.handoff === undefined ? {} : { computerHandoff: result.handoff }),
+        },
+      };
+    },
+  };
+
+  return [screenshot, click, type, key, scroll, uia, windowTool, verify, status, requestUserAction].map(withIntentRule);
+}
+
+/** 截图 region 的形状检查（图像坐标；负 / 0 宽高当场拒） */
+function regionOf(value: unknown): { x: number; y: number; width: number; height: number } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const pick = (key: string): number | null => (typeof record[key] === "number" ? (record[key] as number) : null);
+  const x = pick("x");
+  const y = pick("y");
+  const width = pick("width");
+  const height = pick("height");
+  if (x === null || y === null || width === null || height === null) return null;
+  if (![x, y, width, height].every((part) => Number.isInteger(part))) return null;
+  if (x < 0 || y < 0 || width < 1 || height < 1) return null;
+  return { x, y, width, height };
+}
+
+/**
+ * 图像坐标的 region → 沙箱物理像素。四角各换算一次（两个轴比例可能不同），
+ * 越界由 screenshotPointToNative 回 null（不钳到边缘）。
+ */
+function regionFromImage(
+  region: { x: number; y: number; width: number; height: number },
+  shot: ComputerUseShotGeometry,
+  ui: ReturnType<typeof computerUseUiTexts>,
+): { x: number; y: number; width: number; height: number } {
+  const topLeft = screenshotPointToNative(shot, region.x, region.y);
+  const bottomRight = screenshotPointToNative(shot, region.x + region.width, region.y + region.height);
+  if (topLeft === null || bottomRight === null) {
+    throw new Error(ui.screenshotRegionOutside(shot.width, shot.height));
+  }
+  return {
+    x: topLeft.x,
+    y: topLeft.y,
+    width: Math.max(1, bottomRight.x - topLeft.x),
+    height: Math.max(1, bottomRight.y - topLeft.y),
+  };
 }
 
 /** 模型偶尔把数字写成字符串（"120"）：认；其余一律当没给 */

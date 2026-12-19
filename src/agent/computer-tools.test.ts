@@ -13,10 +13,10 @@ import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } 
 import { COMPUTER_USE_READ_TOOLS } from "../shared/permission.ts";
 import { GUEST_COMMAND_TIMEOUT_MS, COMPUTER_USE_DELIVERIES, COMPUTER_USE_DELIVERY_HINTS, type ComputerUseShot, type ComputerUseToolOutcome } from "../shared/computer-use.ts";
 
-const setup = () => {
+const setup = (language: "en" | "zh" = "en") => {
   const sent: Record<string, unknown>[] = [];
   const broker = new RequestBroker((event) => sent.push(event as Record<string, unknown>));
-  const tools = new Map(createComputerUseTools(broker, "session-1").map((tool) => [tool.name, tool]));
+  const tools = new Map(createComputerUseTools(broker, "session-1", language).map((tool) => [tool.name, tool]));
   const answer = (index: number, outcome: ComputerUseToolOutcome): void =>
     broker.resolve(String(sent[index]?.["requestId"]), outcome);
   const run = (name: string, params: unknown) =>
@@ -33,19 +33,26 @@ const setup = () => {
   const takeScreenshot = async (): Promise<void> => {
     const pending = run("computer_screenshot", {});
     const index = sent.length - 1;
-    answer(index, { ok: true, text: `Screenshot of the sandbox desktop: the image is 1280×720.`, shot });
+    answer(index, {
+      ok: true,
+      receipt: {
+        code: "desktop-shot",
+        params: { width: shot.width, height: shot.height, nativeWidth: shot.nativeWidth, nativeHeight: shot.nativeHeight },
+      },
+      shot,
+    });
     await pending;
   };
   return { sent, tools, answer, run, shot, takeScreenshot };
 };
 
 describe("computer_* 工具", () => {
-  test("八个工具一个不少；截图与核对是只读件，其余六件照写操作过闸", () => {
+  test("十个工具一个不少；截图 / 核对 / 状态 / 交接是只读件，其余六件照写操作过闸", () => {
     const { tools } = setup();
     assert.deepEqual([...tools.keys()].sort(), [...COMPUTER_USE_TOOL_NAMES].sort());
     // 只读桶里也有 sandbox_* 的读取件（见 sandbox-tools.test.ts），这里只查像素组自己：
-    // 八个里 screenshot / verify 免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
-    const readOnly = new Set(["computer_screenshot", "computer_verify"]);
+    // 十个里 screenshot / verify / status / 交接免审批，其余六件真的动沙箱（键鼠 / UIA 模式 / 窗口 / 剪贴板）。
+    const readOnly = new Set(["computer_screenshot", "computer_verify", "computer_status", "computer_request_user_action"]);
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_screenshot"), true);
     assert.equal((COMPUTER_USE_READ_TOOLS as readonly string[]).includes("computer_verify"), true);
     for (const name of COMPUTER_USE_TOOL_NAMES) {
@@ -81,7 +88,7 @@ describe("computer_* 工具", () => {
       timeout > GUEST_COMMAND_TIMEOUT_MS,
       `broker 兑底（${timeout}ms）必须长于主进程等 guest 命令的 ${GUEST_COMMAND_TIMEOUT_MS}ms，否则主进程还在等、agent 先把真成功判成失败`,
     );
-    box.settle?.({ ok: true, text: "ok", shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" } });
+    box.settle?.({ ok: true, receipt: { code: "desktop-shot", params: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440 } }, shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" } });
     await pending;
   });
 
@@ -93,14 +100,13 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[0]?.["request"], { action: "screenshot", maxWidth: 1280 });
     answer(0, {
       ok: true,
-      text: "Screenshot of the sandbox desktop: the image is 1280×720.",
+      receipt: { code: "desktop-shot", params: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440 } },
       shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" },
     });
     const result = await pending;
-    assert.deepEqual(result.content, [
-      { type: "text", text: "Screenshot of the sandbox desktop: the image is 1280×720." },
-      { type: "image", data: "anBlZw==", mimeType: "image/jpeg" },
-    ]);
+    assert.equal(result.content[0]?.type, "text");
+    assert.match((result.content[0] as { text?: string }).text ?? "", /Screenshot of the sandbox desktop: the image is 1280×720/);
+    assert.deepEqual(result.content[1], { type: "image", data: "anBlZw==", mimeType: "image/jpeg" });
   });
 
   test("screenshot + window：按窗口下发，图交给模型，但**不覆盖**最近一次整桌面截图的几何", async () => {
@@ -111,7 +117,7 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[1]?.["request"], { action: "screenshot", maxWidth: 1280, window: 4321 });
     answer(1, {
       ok: true,
-      text: "Screenshot of the window …",
+      receipt: { code: "typed", params: { chars: 1 } },
       // 窗口自己的几何：400×300 的图对 400×300 的窗口（比例 1:1）
       shot: { width: 400, height: 300, nativeWidth: 400, nativeHeight: 300, data: "d2luZG93" },
     });
@@ -121,7 +127,7 @@ describe("computer_* 工具", () => {
     // 点击仍按整桌面的比例换算：窗口图的 400×300 没有把比例偷换掉
     const click = run("computer_click", { x: 100, y: 200 });
     assert.deepEqual(sent[2]?.["request"], { action: "click", x: 200, y: 400 });
-    answer(2, { ok: true, text: "Sent a left click at (200, 400) on the sandbox desktop." });
+    answer(2, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await click;
 
     // 标题两端空白去掉；hwnd 优先于 window
@@ -129,7 +135,7 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[3]?.["request"], { action: "screenshot", maxWidth: 1280, window: "Edge" });
     answer(3, {
       ok: true,
-      text: "window",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 800, height: 600, nativeWidth: 800, nativeHeight: 600, data: "ZQ==" },
     });
     await byTitle;
@@ -138,7 +144,7 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[4]?.["request"], { action: "screenshot", maxWidth: 1280, window: 77 });
     answer(4, {
       ok: true,
-      text: "window",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 800, height: 600, nativeWidth: 800, nativeHeight: 600, data: "ZQ==" },
     });
     await both;
@@ -148,7 +154,7 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[5]?.["request"], { action: "screenshot", maxWidth: 1280 });
     answer(5, {
       ok: true,
-      text: "desktop",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "ZQ==" },
     });
     await desktopAgain;
@@ -160,7 +166,7 @@ describe("computer_* 工具", () => {
     assert.deepEqual(sent[0]?.["request"], { action: "screenshot", maxWidth: 1280, window: "Edge" });
     answer(0, {
       ok: true,
-      text: "window",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 800, height: 600, nativeWidth: 800, nativeHeight: 600, data: "ZQ==" },
     });
     await pending;
@@ -179,9 +185,18 @@ describe("computer_* 工具", () => {
     await takeScreenshot();
     const pending = run("computer_click", { x: 100, y: 200 });
     assert.deepEqual(sent[1]?.["request"], { action: "click", x: 200, y: 400 });
-    answer(1, { ok: true, text: "Sent a left click at (200, 400) on the sandbox desktop." });
+    answer(1, {
+      ok: true,
+      receipt: {
+        code: "click",
+        params: { button: "left", double: false, x: 200, y: 400, delivery: "unverifiable", noEvidence: false },
+      },
+    });
     const result = await pending;
-    assert.deepEqual(result.content, [{ type: "text", text: "Sent a left click at (200, 400) on the sandbox desktop." }]);
+    assert.match(
+      (result.content[0] as { text?: string }).text ?? "",
+      /^Sent a left click at \(200, 400\) on the sandbox desktop\./,
+    );
   });
 
   test("点击：button 与 double 只在给了才上船；字符串数字也认", async () => {
@@ -189,7 +204,7 @@ describe("computer_* 工具", () => {
     await takeScreenshot();
     const pending = run("computer_click", { x: "10", y: 20, button: "middle", double: true });
     assert.deepEqual(sent[1]?.["request"], { action: "click", x: 20, y: 40, button: "middle", double: true });
-    answer(1, { ok: true, text: "ok" });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pending;
     // 缺 x / y 当场报错，不发请求
     await assert.rejects(run("computer_click", { x: 10 }), /Pass x and y/);
@@ -208,12 +223,12 @@ describe("computer_* 工具", () => {
     await takeScreenshot();
     const centered = run("computer_scroll", { deltaY: -240 });
     assert.deepEqual(sent[1]?.["request"], { action: "scroll", x: 1280, y: 720, deltaY: -240 });
-    answer(1, { ok: true, text: "ok" });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await centered;
 
     const pointed = run("computer_scroll", { deltaY: 120, x: 0, y: 0 });
     assert.deepEqual(sent[2]?.["request"], { action: "scroll", x: 0, y: 0, deltaY: 120 });
-    answer(2, { ok: true, text: "ok" });
+    answer(2, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pointed;
 
     await assert.rejects(run("computer_scroll", { deltaY: 120, x: 5 }), /Pass both x and y/);
@@ -225,12 +240,12 @@ describe("computer_* 工具", () => {
     const { sent, run, answer } = setup();
     const typing = run("computer_type", { text: "你好 \"world\"" });
     assert.deepEqual(sent[0]?.["request"], { action: "type", text: "你好 \"world\"" });
-    answer(0, { ok: true, text: "Typed 12 characters." });
+    answer(0, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await typing;
 
     const pressing = run("computer_key", { key: "  ctrl+a  " });
     assert.deepEqual(sent[1]?.["request"], { action: "key", key: "ctrl+a" });
-    answer(1, { ok: true, text: "Pressed ctrl+a." });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pressing;
 
     await assert.rejects(run("computer_type", {}), /text is required/);
@@ -238,11 +253,15 @@ describe("computer_* 工具", () => {
   });
 
   test("主进程的错误原话带出（沙箱没在跑时模型要能照抄给用户）", async () => {
-    const { run, answer } = setup();
+    // 中文界面：原文（reason.detail）由 agent 层原样渲染
+    const { run, answer } = setup("zh");
     const pending = run("computer_type", { text: "x" });
     answer(0, {
       ok: false,
-      error: "沙箱没有在运行（当前状态：off），沙箱操作不可用——先在「设置 › 实验功能 › 电脑使用」里启动沙箱",
+      reason: {
+        code: "guest-error",
+        detail: "沙箱没有在运行（当前状态：off），沙箱操作不可用——先在「设置 › 实验功能 › 电脑使用」里启动沙箱",
+      },
     });
     await assert.rejects(pending, /设置 › 实验功能 › 电脑使用/);
   });
@@ -285,16 +304,53 @@ describe("computer_uia 工具（UIA 车道）", () => {
     const { sent, run, answer } = setup();
     const pending = run("computer_uia", { action: "list", window: " 记事本 " });
     assert.deepEqual(sent[0]?.["request"], { action: "uia-list", window: "记事本", maxItems: 60 });
-    answer(0, { ok: true, text: "1 · button \"Close\" · supports invoke" });
+    answer(0, {
+      ok: true,
+      receipt: {
+        code: "uia-list",
+        uiaList: {
+          hwnd: 4321,
+          window: { title: "记事本", className: "" },
+          generation: 1,
+          mode: "full",
+          items: [
+            {
+              ref: "g1:r1",
+              stableId: "s1",
+              name: "Close",
+              controlType: "button",
+              automationId: "",
+              className: "",
+              x: 0,
+              y: 0,
+              w: 10,
+              h: 10,
+              patterns: ["invoke"],
+              enabled: true,
+              offscreen: false,
+              isPassword: false,
+            },
+          ],
+          removed: [],
+          unchanged: 0,
+          rectMoved: 0,
+          truncated: false,
+          passwordFields: 0,
+          editFields: 0,
+        },
+      },
+    });
     const result = await pending;
-    assert.deepEqual(result.content, [{ type: "text", text: "1 · button \"Close\" · supports invoke" }]);
+    const listText = (result.content[0] as { text?: string }).text ?? "";
+    assert.match(listText, /button "Close"/);
+    assert.match(listText, /invoke/);
   });
 
   test("list：给了 maxItems 就取整下发；纯数字 hwnd 优先于 window 标题", async () => {
     const { sent, run, answer } = setup();
     const pending = run("computer_uia", { action: "list", hwnd: 4321, window: "Edge", maxItems: 60.4 });
     assert.deepEqual(sent[0]?.["request"], { action: "uia-list", window: 4321, maxItems: 60 });
-    answer(0, { ok: true, text: "ok" });
+    answer(0, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pending;
   });
 
@@ -302,7 +358,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
     const { sent, run, answer } = setup();
     const byRef = run("computer_uia", { action: "invoke", hwnd: 4321, ref: "g12:r2" });
     assert.deepEqual(sent[0]?.["request"], { action: "uia-act", window: 4321, ref: "g12:r2", perform: "invoke" });
-    answer(0, { ok: true, text: "Invoked" });
+    answer(0, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await byRef;
 
     const byName = run("computer_uia", { action: "setValue", hwnd: 7, name: " Search ", value: "orbita" });
@@ -313,7 +369,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
       perform: "setValue",
       value: "orbita",
     });
-    answer(1, { ok: true, text: "Set" });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await byName;
 
     // 空字符串是合法 value（清空输入框），不能被当成「没给」
@@ -325,7 +381,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
       perform: "setValue",
       value: "",
     });
-    answer(2, { ok: true, text: "Cleared" });
+    answer(2, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await clear;
   });
 
@@ -345,7 +401,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
     const { run, answer, sent } = setup();
     const toggle = run("computer_uia", { action: "toggle", hwnd: 9, ref: "g2:r1" });
     assert.deepEqual(sent[0]?.["request"], { action: "uia-act", window: 9, ref: "g2:r1", perform: "toggle" });
-    answer(0, { ok: true, text: "toggled" });
+    answer(0, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await toggle;
 
     const range = run("computer_uia", { action: "rangeValue", hwnd: 9, ref: "g2:r2", value: "42" });
@@ -356,7 +412,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
       perform: "rangeValue",
       value: "42",
     });
-    answer(1, { ok: true, text: "range set" });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await range;
 
     const wait = run("computer_uia", { action: "wait", hwnd: 9, ref: "g2:r3", condition: "expanded", timeoutMs: 800 });
@@ -367,7 +423,7 @@ describe("computer_uia 工具（UIA 车道）", () => {
       ref: "g2:r3",
       timeoutMs: 800,
     });
-    answer(2, { ok: true, text: "expanded" });
+    answer(2, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await wait;
   });
 
@@ -375,22 +431,22 @@ describe("computer_uia 工具（UIA 车道）", () => {
     const { run, answer, sent } = setup();
     const activate = run("computer_window", { action: "activate", hwnd: 77 });
     assert.deepEqual(sent[0]?.["request"], { action: "win-act", window: 77, perform: "activate" });
-    answer(0, { ok: true, text: "Activated" });
+    answer(0, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await activate;
 
     const fill = run("computer_window", { action: "fill-dialog", path: "C:\tmp\a.txt" });
     assert.deepEqual(sent[1]?.["request"], { action: "dialog", perform: "fill", path: "C:\tmp\a.txt" });
-    answer(1, { ok: true, text: "Filled" });
+    answer(1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await fill;
 
     const read = run("computer_window", { action: "clipboard-read" });
     assert.deepEqual(sent[2]?.["request"], { action: "clipboard", perform: "read" });
-    answer(2, { ok: true, text: "text" });
+    answer(2, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await read;
   });
 
   test("已删除的 focus：schema 里没有它，发了就回一句带替代路径的人话", async () => {
-    const { run, sent } = setup();
+    const { run, sent } = setup("zh");
     // 模型可能凭旧记忆发 focus：拒得比普通未知动作更具体（它是「删了」而不是「拼错了」）
     await assert.rejects(run("computer_uia", { action: "focus", hwnd: 1, ref: "g1:r1" }), /computer_click/);
     await assert.rejects(run("computer_uia", { action: "focus", hwnd: 1, ref: "g1:r1" }), /已删除/);
@@ -398,11 +454,14 @@ describe("computer_uia 工具（UIA 车道）", () => {
   });
 
   test("主进程的错误原话带出（含「改用 computer_click / computer_type 的像素路径」）", async () => {
-    const { run, answer } = setup();
+    const { run, answer } = setup("zh");
     const pending = run("computer_uia", { action: "invoke", hwnd: 1, ref: "g1:r3" });
     answer(0, {
       ok: false,
-      error: "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径",
+      reason: {
+        code: "guest-error",
+        detail: "这个控件不支持 invoke（edit，它支持：value）。改用 computer_click / computer_type 的像素路径",
+      },
     });
     await assert.rejects(pending, /改用 computer_click \/ computer_type 的像素路径/);
   });
@@ -414,7 +473,7 @@ describe("computer_* 的审计载荷（details.computerUse）", () => {
     await takeScreenshot();
 
     const click = run("computer_click", { x: 100, y: 200, button: "right" });
-    answer(sent.length - 1, { ok: true, text: "clicked" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     const clicked = await click;
     const clickAudit = (clicked.details as { computerUse: { action: string; args: Record<string, unknown>; at: number } }).computerUse;
     assert.equal(clickAudit.action, "click");
@@ -422,18 +481,18 @@ describe("computer_* 的审计载荷（details.computerUse）", () => {
     assert.equal(typeof clickAudit.at, "number");
 
     const typed = run("computer_type", { text: "hello" });
-    answer(sent.length - 1, { ok: true, text: "typed" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     const typedAudit = ((await typed).details as { computerUse: { action: string; args: Record<string, unknown> } }).computerUse;
     assert.equal(typedAudit.action, "type");
     // 正文**不进 details**（它会被写进会话 JSONL，登录页上这段就是密码）：只留字符数
     assert.deepEqual(typedAudit.args, { textChars: 5 });
 
     const key = run("computer_key", { key: "ctrl+a" });
-    answer(sent.length - 1, { ok: true, text: "pressed" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     assert.equal(((await key).details as { computerUse: { action: string } }).computerUse.action, "key");
 
     const scroll = run("computer_scroll", { deltaY: 3, x: 10, y: 20 });
-    answer(sent.length - 1, { ok: true, text: "scrolled" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     const scrollAudit = ((await scroll).details as { computerUse: { action: string; args: Record<string, unknown> } }).computerUse;
     assert.equal(scrollAudit.action, "scroll");
     assert.deepEqual(scrollAudit.args, { x: 10, y: 20, deltaY: 3 });
@@ -444,7 +503,7 @@ describe("computer_* 的审计载荷（details.computerUse）", () => {
     const pending = run("computer_screenshot", {});
     answer(sent.length - 1, {
       ok: true,
-      text: "shot",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" },
     });
     const result = await pending;
@@ -509,7 +568,7 @@ describe("computer_* 的审计归属（inputOrigin / maskedRegions / userTypingA
     ];
     for (const [name, params] of cases) {
       const pending = run(name, params);
-      answer(sent.length - 1, { ok: true, text: "ok" });
+      answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
       const audit = ((await pending).details as { computerUse: { inputOrigin?: string } }).computerUse;
       assert.equal(audit.inputOrigin, "agent", name);
     }
@@ -520,7 +579,7 @@ describe("computer_* 的审计归属（inputOrigin / maskedRegions / userTypingA
     const pending = run("computer_screenshot", {});
     answer(sent.length - 1, {
       ok: true,
-      text: "shot",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" },
       capture: { maskedRegions: 2, maskListed: true, maskStale: false, maskCacheAgeMs: 500, userTyping: true },
     });
@@ -541,7 +600,7 @@ describe("computer_* 的审计归属（inputOrigin / maskedRegions / userTypingA
     const pending = run("computer_screenshot", { hwnd: 4321 });
     answer(sent.length - 1, {
       ok: true,
-      text: "shot",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 800, height: 600, nativeWidth: 800, nativeHeight: 600, data: "d2luZG93" },
       capture: { maskedRegions: 0, maskListed: true, maskStale: false, maskCacheAgeMs: 10, userTyping: false },
     });
@@ -559,7 +618,7 @@ describe("computer_* 的审计归属（inputOrigin / maskedRegions / userTypingA
     const pending = run("computer_screenshot", {});
     answer(sent.length - 1, {
       ok: true,
-      text: "shot",
+      receipt: { code: "typed", params: { chars: 1 } },
       shot: { width: 1280, height: 720, nativeWidth: 2560, nativeHeight: 1440, data: "anBlZw==" },
     });
     const audit = (
@@ -573,7 +632,7 @@ describe("computer_* 的审计归属（inputOrigin / maskedRegions / userTypingA
   test("uia-act：写动作也有归属，入参里带 perform / ref / window", async () => {
     const { run, answer, sent } = setup();
     const pending = run("computer_uia", { action: "invoke", ref: "g12:r3", hwnd: 4321 });
-    answer(sent.length - 1, { ok: true, text: "Invoked" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     const audit = (
       (await pending).details as { computerUse: { action: string; inputOrigin?: string; args: Record<string, unknown> } }
     ).computerUse;
@@ -634,7 +693,7 @@ describe("PR6：intent / expect / computer_verify / 失败归类", () => {
       intent: "点确定",
       expect: { kind: "element-exists", selector: "#ok" },
     });
-    answer(sent.length - 1, { ok: true, text: "点完了" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pending;
     const request = sent[sent.length - 1]?.["request"] as Record<string, unknown>;
     assert.equal(request["intent"], "点确定");
@@ -646,7 +705,7 @@ describe("PR6：intent / expect / computer_verify / 失败归类", () => {
       intent: "  ",
       expect: { kind: "value-equals", selector: "#q" }, // 缺 equals
     });
-    answer(sent.length - 1, { ok: true, text: "点完了" });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } } });
     await pending2;
     const request2 = sent[sent.length - 1]?.["request"] as Record<string, unknown>;
     assert.equal("intent" in request2, false);
@@ -654,11 +713,11 @@ describe("PR6：intent / expect / computer_verify / 失败归类", () => {
   });
 
   test("computer_verify 只读：发 action=verify 的请求，expect 已校验", async () => {
-    const { sent, run, answer } = setup();
+    const { sent, run, answer } = setup("zh");
     const pending = run("computer_verify", { kind: "url-contains", contains: "/done" });
     answer(sent.length - 1, {
       ok: true,
-      text: "核对通过（url-contains）：url=\"https://x/done\" contains-match=true",
+      receipt: { code: "verify", verification: { kind: "url-contains", matched: true, detail: "url=\"https://x/done\" contains-match=true" } },
       expectMatched: true,
       verification: { kind: "url-contains", matched: true, detail: "url=\"https://x/done\" contains-match=true" },
     });
@@ -679,11 +738,138 @@ describe("PR6：intent / expect / computer_verify / 失败归类", () => {
     const pending = run("computer_screenshot", {});
     answer(sent.length - 1, {
       ok: false,
-      error: "命令超时（45s）",
+      reason: { code: "guest-timeout", params: { action: "screenshot", timeoutMs: 45_000 } },
       failureKind: "timeout",
       nextRung: "observe",
     });
     await assert.rejects(pending, /failureKind=timeout nextRung=observe/);
+  });
+});
+
+describe("PR7：截图 region", () => {
+  test("region 用上一张图的坐标换算成物理像素，并把裁剪图设为新的几何", async () => {
+    const { sent, run, answer, takeScreenshot } = setup();
+    await takeScreenshot();
+    const pending = run("computer_screenshot", { region: { x: 100, y: 50, width: 200, height: 100 } });
+    const request = sent[sent.length - 1] as {
+      request?: { action?: string; region?: { x: number; y: number; width: number; height: number } };
+    };
+    assert.equal(request.request?.action, "screenshot");
+    assert.deepEqual(request.request?.region, { x: 200, y: 100, width: 400, height: 200 });
+    answer(sent.length - 1, {
+      ok: true,
+      receipt: { code: "typed", params: { chars: 1 } },
+      shot: {
+        width: 400,
+        height: 200,
+        nativeWidth: 400,
+        nativeHeight: 200,
+        originX: 200,
+        originY: 100,
+        data: "anBlZw==",
+      },
+    });
+    await pending;
+    // 新几何带原点：下一次点击 (0,0) 应落在裁剪框左上角 (200,100)
+    const click = run("computer_click", { x: 0, y: 0 });
+    const clickRequest = sent[sent.length - 1] as { request?: { x?: number; y?: number } };
+    assert.deepEqual({ x: clickRequest.request?.x, y: clickRequest.request?.y }, { x: 200, y: 100 });
+    answer(sent.length - 1, { ok: true, receipt: { code: "typed", params: { chars: 1 } }, delivery: "unverifiable" });
+    await click;
+  });
+
+  test("region 越界：不发请求，直接报这张图多大", async () => {
+    const { sent, run, takeScreenshot } = setup();
+    await takeScreenshot();
+    await assert.rejects(
+      run("computer_screenshot", { region: { x: 1200, y: 700, width: 200, height: 100 } }),
+      /outside the 1280×720 screenshot/,
+    );
+    assert.equal(sent.length, 1, "只有截图那一条请求");
+  });
+
+  test("region 越界（中文界面）：回中文专用文案，带当前截图尺寸，仍不发请求", async () => {
+    const { sent, run, takeScreenshot } = setup("zh");
+    await takeScreenshot();
+    await assert.rejects(
+      run("computer_screenshot", { region: { x: 1200, y: 700, width: 200, height: 100 } }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /region 超出当前 1280×720 的截图范围/);
+        assert.match(error.message, /重新/);
+        assert.doesNotMatch(error.message, /outside the/);
+        return true;
+      },
+    );
+    assert.equal(sent.length, 1, "只有截图那一条请求");
+  });
+});
+
+describe("PR7：状态与交接", () => {
+  test("computer_status：主进程回 facts，工具层按界面语言拼正文", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_status", {});
+    const request = sent[sent.length - 1] as { request?: { action?: string } };
+    assert.equal(request.request?.action, "status");
+    answer(sent.length - 1, {
+      ok: true,
+      facts: {
+        backend: "wsb",
+        state: "running",
+        running: true,
+        bridgeVersion: "0.19.0",
+        capabilities: {
+          gui: true,
+          realPointer: true,
+          screenshot: true,
+          windows: true,
+          uia: true,
+          evidence: "value",
+          cdp: true,
+          sandboxFiles: true,
+          desktopScope: "shared",
+          snapshot: "none",
+        },
+        isolationTier: "l2",
+        idleStopInMs: 60_000,
+        lease: null,
+        probeReady: true,
+      },
+    });
+    const result = await pending;
+    const text = (result.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+    assert.match(text, /backend: wsb/);
+    assert.match(text, /bridge version: 0\.19\.0/);
+    assert.match(text, /UIA/);
+    assert.match(text, /idle stop/);
+  });
+
+  test("computer_request_user_action：带工具调用 id 挂起，回答后回执带 handoff 结局", async () => {
+    const { sent, run, answer } = setup();
+    const pending = run("computer_request_user_action", { reason: "sign in to the site" });
+    const request = sent[sent.length - 1] as {
+      request?: { action?: string; handoffId?: string; reason?: string };
+    };
+    assert.equal(request.request?.action, "request-user-action");
+    assert.equal(request.request?.handoffId, "call");
+    assert.equal(request.request?.reason, "sign in to the site");
+    answer(sent.length - 1, {
+      ok: true,
+      receipt: { code: "handoff", params: { decision: "done", seconds: 1, source: "answered" } },
+      handoff: { decision: "done", source: "answered" },
+    });
+    const result = await pending;
+    assert.match((result.content as Array<{ text?: string }>)[0]?.text ?? "", /finished/);
+    assert.deepEqual((result.details as { computerHandoff?: unknown }).computerHandoff, {
+      decision: "done",
+      source: "answered",
+    });
+  });
+
+  test("computer_request_user_action：空 reason 当场拒绝，不发请求", async () => {
+    const { sent, run } = setup();
+    await assert.rejects(run("computer_request_user_action", { reason: "   " }), /reason is required/);
+    assert.equal(sent.length, 0);
   });
 });
 

@@ -19,7 +19,7 @@
  */
 import net from "node:net";
 
-import { cuTexts } from "./ui-language.ts";
+import { QemuGuestError } from "./qemu-guest.ts";
 
 /** RFB 的按钮掩码：bit0 左、bit1 中、bit2 右、bit3 滚轮上、bit4 滚轮下 */
 const BUTTON_MASK = { left: 1, middle: 2, right: 4, wheelUp: 8, wheelDown: 16 } as const;
@@ -60,7 +60,7 @@ class ByteReader {
       this.#buffer = this.#buffer.subarray(size);
       return head;
     }
-    if (this.#closed) throw new Error(cuTexts().rfbClosed);
+    if (this.#closed) throw new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "closed" } });
     return new Promise<Buffer>((resolve) => {
       this.#waiters.push({ size, resolve });
       this.#flush();
@@ -90,7 +90,7 @@ export class VncPointer {
       const candidate = net.connect({ host: "127.0.0.1", port });
       const timer = setTimeout(() => {
         candidate.destroy();
-        reject(new Error(cuTexts().rfbUnreachable(port)));
+        reject(new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "unreachable", port } }));
       }, timeoutMs);
       candidate.once("connect", () => {
         clearTimeout(timer);
@@ -98,7 +98,13 @@ export class VncPointer {
       });
       candidate.once("error", (cause) => {
         clearTimeout(timer);
-        reject(cause);
+        reject(
+          new QemuGuestError({
+            code: "qemu-pointer-failed",
+            params: { variant: "unreachable", port },
+            detail: cause.message,
+          }),
+        );
       });
     });
     const reader = new ByteReader();
@@ -112,18 +118,18 @@ export class VncPointer {
     };
     try {
       const version = (await reader.read(12)).toString("ascii");
-      if (!version.startsWith("RFB ")) throw new Error(cuTexts().rfbNotRfb(JSON.stringify(version)));
+      if (!version.startsWith("RFB ")) throw new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "not-rfb" }, detail: JSON.stringify(version) });
       send(Buffer.from("RFB 003.008\n", "ascii"));
       const sectionCount = (await reader.read(1))[0] ?? 0;
-      if (sectionCount === 0) throw new Error(cuTexts().rfbRefused);
+      if (sectionCount === 0) throw new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "refused" } });
       const types = [...(await reader.read(sectionCount))];
       if (!types.includes(1)) {
-        throw new Error(cuTexts().rfbAuthTypes(types.join(",")));
+        throw new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "auth-types" }, detail: types.join(",") });
       }
       send(Buffer.from([1])); // 选 None
       // 版本 ≥ 3.8 时 None 也会回一个 SecurityResult（4 字节 0 = 通过）
       const result = (await reader.read(4)).readUInt32BE(0);
-      if (result !== 0) throw new Error(cuTexts().rfbNoneRejected);
+      if (result !== 0) throw new QemuGuestError({ code: "qemu-pointer-failed", params: { variant: "none-rejected" } });
       send(Buffer.from([1])); // ClientInit: shared
 
       const head = await reader.read(24);

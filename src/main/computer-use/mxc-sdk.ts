@@ -21,7 +21,7 @@ import {
 import type { SandboxProcess } from "./sandbox.ts";
 import type { IsolationSessionProbe, IsolationSessionProvision, IsolationSessionSdk } from "./isolation-session.ts";
 import { nodeSupportsNativeStdio, nodeTooOldReason } from "./mxc-node.ts";
-import { cuTexts } from "./ui-language.ts";
+import { ControllerFailureError } from "./provider.ts";
 
 /** ISO 会话唯一可用的网络姿态（MXC 的 provision 只接受这三个方向全 allow） */
 const NETWORK = {
@@ -53,16 +53,14 @@ export function createMxcSdk(): IsolationSessionSdk {
         const available = result.probes.isolationSessionAvailable;
         return {
           available,
-          reason: available
-            ? null
-            : cuTexts().isolationBackendUnavailable,
+          reason: available ? null : { code: "sdk-unavailable" },
           nodeVersion,
           nodeOk,
         };
       } catch (cause: unknown) {
         return {
           available: false,
-          reason: cuTexts().mxcNativeLoadFailed(cause instanceof Error ? cause.message : String(cause)),
+          reason: { code: "native-load-failed", detail: cause instanceof Error ? cause.message : String(cause) },
           nodeVersion,
           nodeOk,
         };
@@ -74,7 +72,7 @@ export function createMxcSdk(): IsolationSessionSdk {
       const metadata = result.metadata;
       if (metadata === undefined) {
         // 后端没给账号/工作区就是起不来：带着 containerId 抛，让控制器去释放它
-        throw new Error(cuTexts().mxcProvisionIncomplete);
+        throw new ControllerFailureError({ code: "mxc-provision-incomplete" });
       }
       return {
         containerId: result.containerId,
