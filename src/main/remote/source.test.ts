@@ -4,6 +4,7 @@ import type { RemoteSnapshot } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { downgradeStaleWaiting, syncRemote, STALE_WAITING_MS } from "./source.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
+import { NO_NOTES } from "./notes.ts";
 
 const NOW = 1_800_000_000_000;
 /** 我在 gpubox 上的身份；labbox 上是另一个、互不相干的 id（身份按云电脑各算各的） */
@@ -146,6 +147,7 @@ describe("syncRemote", () => {
               lastActiveAt: NOW - 120_000,
             },
           ],
+          notes: NO_NOTES,
         },
       ],
     };

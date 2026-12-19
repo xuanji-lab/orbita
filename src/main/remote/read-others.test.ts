@@ -11,8 +11,9 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteReadResult, RemoteSessionRef, RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
-import { RemoteChatFixture } from "./fixture.ts";
+import { RemoteChatFixture, remoteFixture } from "./fixture.ts";
 import { mirrorLine } from "./mirror-transform.ts";
+import { NO_NOTES } from "./notes.ts";
 import { ViewCache } from "./view-cache.ts";
 import {
   applyReadOthers,
@@ -88,7 +89,7 @@ describe("read_others 目录（fixture full）", () => {
     assert.ok(refs.length > 40);
     assert.equal(new Set(refs).size, refs.length);
     // 标题「推第 3 节的泛化界」只出现一次，但 ref 带云电脑与工作区：换一个工作区 id 就对不上
-    const ws = (name: string): RemoteWorkspace => ({ id: name, host: "h", dir: "/d", name, me: null, connection: { status: "online", syncedAt: 0 }, sessions: [] });
+    const ws = (name: string): RemoteWorkspace => ({ id: name, host: "h", dir: "/d", name, me: null, connection: { status: "online", syncedAt: 0 }, sessions: [], notes: NO_NOTES });
     const session: RemoteSessionSummary = { host: "h", dir: "/d", id: "aaaaaaaa-0000-4000-8000-000000000001", title: "t", author: null, state: "idle", lastActiveAt: 0 };
     assert.notEqual(cloudRefOf(ws("ws-000000000001"), session), cloudRefOf(ws("ws-000000000002"), session));
   });
@@ -102,6 +103,21 @@ describe("read_others 目录（fixture full）", () => {
     assert.match(none, /No session on the cloud computers is signed by a name containing "Morgan"/);
     assert.match(none, /"Sam Lee"/);
     assert.match(none, /it was not shared/);
+  });
+});
+
+describe("read_others 读不到留言（留言从不进模型）", () => {
+  test("快照里带着留言，目录与读一条（留言关于的那条会话）的文字里都没有任何一条留言的正文", async () => {
+    const reader = fixtureReader();
+    const texts = remoteFixture("full", Date.now()).workspaces.flatMap((w) => w.notes.items.map((note) => note.text));
+    assert.ok(texts.length >= 5, "fixture full 里有留言");
+    const listing = await listText(reader);
+    const outcome = await applyReadOthers(reader, request({ session: refFor(listing, "确认最近邻用 DINOv2 还是像素空间") }));
+    assert.ok(outcome.ok, outcome.ok ? "" : outcome.error);
+    for (const text of texts) {
+      assert.ok(!listing.includes(text), `listing leaks a note: ${text}`);
+      assert.ok(!outcome.text.includes(text), `read leaks a note: ${text}`);
+    }
   });
 });
 
@@ -191,7 +207,7 @@ describe("read_others 读一条（fixture full）", () => {
 const NOW = Date.UTC(2026, 11, 19, 10, 0, 0);
 
 function workspace(host: string, id: string, sessions: RemoteSessionSummary[], extra: Partial<RemoteWorkspace> = {}): RemoteWorkspace {
-  return { id, host, dir: `/srv/${id}`, name: `ws ${id}`, me: "me", connection: { status: "online", syncedAt: NOW - 5_000 }, sessions, ...extra };
+  return { id, host, dir: `/srv/${id}`, name: `ws ${id}`, me: "me", connection: { status: "online", syncedAt: NOW - 5_000 }, sessions, notes: NO_NOTES, ...extra };
 }
 
 function session(index: number, extra: Partial<RemoteSessionSummary> = {}): RemoteSessionSummary {

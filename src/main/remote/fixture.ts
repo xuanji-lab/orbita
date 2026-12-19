@@ -25,6 +25,12 @@
  * - 共享到 gpubox 的「游戏开发」：同步中 → 传不上去（连接断开），演 failing；此时停止共享 = 记着、等连上再删（pending-unlink）。
  * - 共享到 labbox 的「orbita」：本机还没在 labbox 上起名 → no-name（界面带去起名）。
  * - 在设置里移除了被共享到的那个共享工作区 → target-missing。
+ *
+ * 留言（2026-12-19，RemoteNotesFixture）：满载场景的「生成模型」里有 6 条——Sam Lee 写给我、关于他那条
+ * 「确认最近邻用 DINOv2 还是像素空间」的（没看过）；我写给 Sam Lee、关于我自己那条「推第 3 节的泛化界」的；
+ * jordan 写给所有人的（没看过）；Sam Lee 写给我、我已标完成的；一个已经从名册里移除的人写给所有人的（不署名）；
+ * Sam Lee 写给 jordan 的（别人之间的）。发、标完成 / 重新打开、撤回都在内存里改，主进程的拒绝同真实一支；
+ * offline 场景发留言回连不上（草稿留在输入框里）。
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
@@ -52,6 +58,17 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
+import {
+  noteActionAllowed,
+  type RemoteNote,
+  type RemoteNotePostArgs,
+  type RemoteNotePostResult,
+  type RemoteNoteUpdateArgs,
+  type RemoteNoteUpdateResult,
+  type RemoteNotesSeenArgs,
+  type RemoteWorkspaceNotes,
+} from "../../shared/remote-notes.ts";
+import { NO_NOTES } from "./notes.ts";
 import type {
   RemoteAuthor,
   RemoteOmitted,
@@ -280,6 +297,8 @@ function workspace(name: string, dir: string, sessions: RemoteSessionSummary[], 
     me: ME.id,
     connection: { status: "online", syncedAt: now - 8_000 },
     sessions,
+    // 留言在 remoteFixture 里按当下的名册与内存里的留言现拼（notesOf）
+    notes: NO_NOTES,
   };
 }
 
@@ -357,8 +376,192 @@ export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSna
     ...w,
     me: meOn(w.host),
     sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
+    notes: notesOf(scene, w.host, w.dir, now),
   }));
   return { ...base, workspaces, fixture: true };
+}
+
+// ———————————————————— 留言：内存里的一份 ————————————————————
+
+/** 已经从 gpubox 名册里移除的人：他的留言还在，界面上不署名 */
+const REMOVED = fixturePersonId("removed");
+
+interface FixtureNote {
+  id: string;
+  host: string;
+  dir: string;
+  from: string;
+  to: string;
+  text: string;
+  at: number;
+  about: string | null;
+  state: "open" | "done";
+  doneBy: string | null;
+  doneAt: number | null;
+}
+
+function fixtureNoteId(seed: string): string {
+  return createHash("sha1").update(`orbita-remote-fixture-note:${seed}`).digest("hex").slice(0, 16);
+}
+
+/** 每个场景第一次拼快照时造一份（时刻按那一刻往前推）；之后发 / 改都改它 */
+const FIXTURE_NOTES = new Map<RemoteFixtureScene, FixtureNote[]>();
+/** 看过的留言 id（fixture 只有一个「我」，不分云电脑） */
+const FIXTURE_NOTES_SEEN = new Set<string>();
+
+function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
+  const existing = FIXTURE_NOTES.get(scene);
+  if (existing !== undefined) return existing;
+  if (scene !== "full") {
+    FIXTURE_NOTES.set(scene, []);
+    return fixtureNotes(scene, now);
+  }
+  const note = (seed: string, from: string, to: string, text: string, ago: number, about: string | null): FixtureNote => ({
+    id: fixtureNoteId(seed),
+    host: HOST,
+    dir: GENERATIVE,
+    from,
+    to,
+    text,
+    at: now - ago,
+    about,
+    state: "open",
+    doneBy: null,
+    doneAt: null,
+  });
+  const notes = [
+    note(
+      "sam-to-me",
+      SAM.id,
+      ME.id,
+      "我卡在最近邻用 DINOv2 特征还是像素空间，记录里两种都跑了一遍。\n你看一眼，周四组会前给个意见？",
+      25 * MIN,
+      fixtureUuid("generative-sam-06"),
+    ),
+    note(
+      "me-to-sam",
+      ME.id,
+      SAM.id,
+      "消融我来跑（去掉 time embedding 那组，3 个种子），第 5 节实验的文字你来写。\n这条里第二项的常数也请帮忙核一下。",
+      2 * HOUR,
+      fixtureUuid("generative-me-01"),
+    ),
+    note("jordan-to-all", JORDAN.id, "everyone", "gpubox 周六 9:00 到 11:00 重启升级驱动，长跑的实验请先存 checkpoint。", 50 * MIN, null),
+    { ...note("sam-lr-done", SAM.id, ME.id, "50k 那档的学习率扫完了，结果在 runs/lr-sweep，最好的是 2e-4。", 1 * DAY, null), state: "done" as const, doneBy: ME.id, doneAt: now - 20 * HOUR },
+    note("removed-to-all", REMOVED, "everyone", "数据集镜像放在 /data/cifar10-mirror，别再从网上下了。", 3 * DAY, null),
+    note("sam-to-jordan", SAM.id, JORDAN.id, "jordan，4090 那张卡晚上空出来的话借我跑一晚 eval。", 5 * HOUR, null),
+  ];
+  // 早就看过的两条：我自己写的不算，已完成的与被移除的人那条打开过
+  FIXTURE_NOTES_SEEN.add(fixtureNoteId("sam-lr-done"));
+  FIXTURE_NOTES_SEEN.add(fixtureNoteId("removed-to-all"));
+  FIXTURE_NOTES.set(scene, notes);
+  return notes;
+}
+
+/** 一个共享工作区的留言：名字按这台云电脑当下的名册现查（改名即变、不在名册里的不署名） */
+function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: number): RemoteWorkspaceNotes {
+  const people = identityOf(host).people;
+  const person = (id: string): { id: string; name: string | null } => ({ id, name: people.get(id) ?? null });
+  const items: RemoteNote[] = fixtureNotes(scene, now)
+    .filter((note) => note.host === host && note.dir === dir)
+    .sort((a, b) => b.at - a.at)
+    .map((note) => ({
+      id: note.id,
+      from: person(note.from),
+      to: note.to === "everyone" ? "everyone" : person(note.to),
+      text: note.text,
+      at: note.at,
+      about: note.about,
+      state: note.state,
+      doneBy: note.doneBy === null ? null : person(note.doneBy),
+      doneAt: note.doneAt,
+      seen: FIXTURE_NOTES_SEEN.has(note.id),
+    }));
+  return { items, truncated: false, people: peopleOf(host) };
+}
+
+/**
+ * 留言的 fixture：发、标完成 / 重新打开、撤回、标看过，都改内存里那一份并推一份新快照。
+ * 拒绝同真实一支的主进程（RemoteNotesService）：连不上、没起名、收件人不在名册、about 不是这个工作区的会话、越权
+ */
+export class RemoteNotesFixture {
+  private readonly scene: RemoteFixtureScene;
+  private readonly onSnapshot: (snapshot: RemoteSnapshot) => void;
+
+  constructor(scene: RemoteFixtureScene, onSnapshot: (snapshot: RemoteSnapshot) => void) {
+    this.scene = scene;
+    this.onSnapshot = onSnapshot;
+  }
+
+  private workspace(host: string, workspaceId: string): RemoteWorkspace | undefined {
+    return remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === workspaceId);
+  }
+
+  private push(): void {
+    this.onSnapshot(remoteFixture(this.scene, Date.now()));
+  }
+
+  post(args: RemoteNotePostArgs): RemoteNotePostResult {
+    const workspace = this.workspace(args.host, args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "unknown-workspace", detail: `${args.workspaceId} (fixture)` };
+    // offline 场景演「云电脑已经连不上」：侧栏可能还画着睡前那份在线的快照，发 / 改照样连不上（同读记录）
+    if (this.scene === "offline" || workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    const me = workspace.me;
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
+    if (args.to === me) return { ok: false, failure: "invalid", detail: "a note cannot be addressed to its author" };
+    if (args.to !== "everyone" && !workspace.notes.people.some((p) => p.id === args.to)) {
+      return { ok: false, failure: "unknown-recipient", detail: "no such person on this cloud computer" };
+    }
+    if (args.about !== null && !workspace.sessions.some((s) => s.id === args.about)) {
+      return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
+    }
+    fixtureNotes(this.scene, Date.now()).push({
+      id: randomBytes(8).toString("hex"),
+      host: workspace.host,
+      dir: workspace.dir,
+      from: me,
+      to: args.to,
+      text: args.text.trim(),
+      at: Date.now(),
+      about: args.about,
+      state: "open",
+      doneBy: null,
+      doneAt: null,
+    });
+    this.push();
+    return { ok: true };
+  }
+
+  update(args: RemoteNoteUpdateArgs): RemoteNoteUpdateResult {
+    const workspace = this.workspace(args.host, args.workspaceId);
+    if (workspace === undefined) return { ok: false, failure: "not-found", detail: `${args.workspaceId} (fixture)` };
+    // offline 场景演「云电脑已经连不上」：侧栏可能还画着睡前那份在线的快照，发 / 改照样连不上（同读记录）
+    if (this.scene === "offline" || workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    const me = workspace.me;
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
+    const note = workspace.notes.items.find((n) => n.id === args.noteId);
+    const notes = fixtureNotes(this.scene, Date.now());
+    const index = notes.findIndex((n) => n.id === args.noteId);
+    if (note === undefined || index < 0) return { ok: false, failure: "not-found", detail: "no such note in this shared workspace" };
+    if (!noteActionAllowed(note, me, args.action)) return { ok: false, failure: "not-allowed", detail: `not allowed to ${args.action} this note` };
+    if (args.action === "retract") notes.splice(index, 1);
+    else {
+      const done = args.action === "done";
+      notes[index] = { ...notes[index]!, state: done ? "done" : "open", doneBy: done ? me : null, doneAt: done ? Date.now() : null };
+    }
+    this.push();
+    return { ok: true };
+  }
+
+  markSeen(args: RemoteNotesSeenArgs): void {
+    const workspace = this.workspace(args.host, args.workspaceId);
+    if (workspace === undefined) return;
+    const known = new Set(workspace.notes.items.map((n) => n.id));
+    const fresh = args.noteIds.filter((id) => known.has(id) && !FIXTURE_NOTES_SEEN.has(id));
+    if (fresh.length === 0) return;
+    for (const id of fresh) FIXTURE_NOTES_SEEN.add(id);
+    this.push();
+  }
 }
 
 /** fixture 下新建的共享工作区（RemoteSetupFixture.addWorkspace 写入） */
@@ -1340,7 +1543,7 @@ export class RemoteSetupFixture {
       return { ok: false, failure: "duplicate", detail: args.dir };
     }
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
-    FIXTURE_ADDED.push({ id: fixtureWorkspaceId(host, args.dir), host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [] });
+    FIXTURE_ADDED.push({ id: fixtureWorkspaceId(host, args.dir), host, dir: args.dir, name: args.name.trim(), me: meOn(host), connection: { status: "online", syncedAt: Date.now() }, sessions: [], notes: NO_NOTES });
     return { ok: true };
   }
 

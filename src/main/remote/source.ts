@@ -21,6 +21,10 @@
  * - 时刻是云电脑的钟：按这次 list 回的 now 量出钟差（取整到 10 秒），换到本机钟；
  * - 主人在线 = 云电脑钟上离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS；不在线（或这台云电脑连不上、沿用旧快照）
  *   时 state 一律 idle——绝不在主人不在的时候说「在跑」。
+ *
+ * 留言（2026-12-19，notes.ts）：同一次 list 带回来，不另调助手。list 带上次的留言文件指纹（按云电脑缓存在 notesCache），
+ * 没变时助手只回 unchanged、这里沿用；名字按 list 每次都回的名册现查；时刻同副本按钟差换到本机钟。连不上的云电脑
+ * 沿用上次同步到的那份（同会话列表）。
  */
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
 import type {
@@ -33,6 +37,7 @@ import type {
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
 import { cloudSkew, ownerOnline } from "./mirror-read.ts";
+import { parseHelperNotes, parseHelperPeople, workspaceNotes, type HostNotes } from "./notes.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 
@@ -176,6 +181,11 @@ export interface RemoteSyncInput {
    * read_others 要说清「哪台连不上、为什么」，RemoteService 用它记下细分原因（不进快照、不进 IPC）
    */
   onHostFailure?: (host: RemoteHostConfig, failure: unknown) => void;
+  /**
+   * 各台云电脑上次读到的留言（键 = remote.json 的 host.id）：list 带它的指纹，没变就沿用。
+   * 这里就地更新；不给 = 每次都要全量
+   */
+  notesCache?: Map<string, HostNotes>;
 }
 
 /** 单台主机的一次同步结果 */
@@ -185,11 +195,17 @@ interface HostResult {
   workspaces: HelperWorkspace[];
   /** 助手回 list 时云电脑的钟（老助手不回：null，副本按「主人不在线」算） */
   cloudNow: number | null;
+  /** 这台云电脑的名册（留言的名字按它现查、选收件人用） */
+  people: RemoteAuthor[];
+  notes: HostNotes;
 }
 
-async function syncHost(exec: SshExecutor, host: RemoteHostConfig): Promise<HostResult> {
+async function syncHost(exec: SshExecutor, host: RemoteHostConfig, cachedNotes: HostNotes | undefined): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
-  const args = host.me === null ? {} : { identityId: host.me.id };
+  const args = {
+    ...(host.me === null ? {} : { identityId: host.me.id }),
+    ...(cachedNotes === undefined || cachedNotes.sig === "" ? {} : { notesSig: cachedNotes.sig }),
+  };
   const data = await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "list", args });
   const rawWorkspaces = typeof data === "object" && data !== null ? Reflect.get(data, "workspaces") : null;
   const workspaces: HelperWorkspace[] = [];
@@ -200,7 +216,9 @@ async function syncHost(exec: SshExecutor, host: RemoteHostConfig): Promise<Host
   const me = typeof data === "object" && data !== null ? parseAuthor(Reflect.get(data, "me")) : null;
   // 助手回的「我」必须就是本机记着的那个 id（防一个回错了的助手把别人当成我）
   const cloudNow = typeof data === "object" && data !== null ? cloudTime(data, "now") : null;
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow };
+  const people = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
+  const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, notes };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -248,12 +266,14 @@ function mirrorSummary(
  * 快照里的工作区顺序：主机按配置顺序，各主机内按服务器名单的顺序。
  */
 export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Promise<RemoteSnapshot> {
-  const { config, now, previous } = input;
+  const { config, now, previous, notesCache } = input;
   const byHost = new Map<string, { result: HostResult | null; failure: unknown }>();
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        byHost.set(host.id, { result: await syncHost(exec, host), failure: null });
+        const result = await syncHost(exec, host, notesCache?.get(host.id));
+        notesCache?.set(host.id, result.notes);
+        byHost.set(host.id, { result, failure: null });
       } catch (failure) {
         byHost.set(host.id, { result: null, failure });
       }
@@ -285,6 +305,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           me,
           connection: { status: "online", syncedAt: now },
           sessions,
+          notes: workspaceNotes(synced.result.notes, workspace.id, synced.result.people, clock.skew),
         });
       }
       continue;

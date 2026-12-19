@@ -19,6 +19,14 @@ import {
   type RemoteTranscriptUpdate,
   type RemoteWorkspaceRef,
 } from "../../shared/remote-sessions.ts";
+import {
+  remoteNotesChannels,
+  type RemoteNotePostArgs,
+  type RemoteNotePostResult,
+  type RemoteNotesSeenArgs,
+  type RemoteNoteUpdateArgs,
+  type RemoteNoteUpdateResult,
+} from "../../shared/remote-notes.ts";
 
 export const remoteApi = {
   /** 全部共享工作区的摘要；没开数据源回 null */
@@ -56,4 +64,10 @@ export const remoteApi = {
       void ipcRenderer.invoke(remoteChatChannels.unwatch);
     };
   },
+  /** 留言：发一条（成功后主进程已同步过快照，新留言跟着快照推过来） */
+  postNote: (args: RemoteNotePostArgs): Promise<RemoteNotePostResult> => ipcRenderer.invoke(remoteNotesChannels.post, args),
+  /** 留言：标完成 / 重新打开 / 撤回 */
+  updateNote: (args: RemoteNoteUpdateArgs): Promise<RemoteNoteUpdateResult> => ipcRenderer.invoke(remoteNotesChannels.update, args),
+  /** 留言：记成看过（只记在本机；主进程推一份盖好看过的快照） */
+  markNotesSeen: (args: RemoteNotesSeenArgs): Promise<void> => ipcRenderer.invoke(remoteNotesChannels.seen, args),
 };
