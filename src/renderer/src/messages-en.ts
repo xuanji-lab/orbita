@@ -5454,7 +5454,7 @@ export const en = {
       hostPlaceholder: "e.g. labbox",
       hostInvalid: "A host name, address or ssh alias only: no user name, spaces or special characters.",
       targetPending: "Fill in the shared account name and the server address first.",
-      reach: "Their computers must be able to reach the server: the two computers must be able to reach each other, for example on the same network, over a VPN, or through a mesh network such as Tailscale.",
+      reach: "Their computers must be able to reach the server, for example on the same network, over a VPN, or through a mesh network such as Tailscale.",
       addHere: "Add it on this computer too",
       joinTitle: "Join a cloud computer",
       joinIntro: "The person who runs the server adds this computer's public key to it; then you connect with the SSH target they send you.",

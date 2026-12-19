@@ -545,7 +545,14 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
     );
     deepStrictEqual(
       [zh.cloud.guide.noticeAccess, zh.cloud.guide.noticeBilling],
-      ["拿到这个登录的人，能看到服务器上这个账号下的一切。", "云电脑上的 Claude Code 用量，算在在那里登录 Claude Code 的人的账上。"],
+      ["拿到这个登录的人，能看到服务器上这个账号下的一切。", "云电脑上的 Claude Code 用量，记在那台服务器上登录 Claude Code 的人的账上。"],
+    );
+    deepStrictEqual(
+      [en.cloud.guide.reach, zh.cloud.guide.reach],
+      [
+        "Their computers must be able to reach the server, for example on the same network, over a VPN, or through a mesh network such as Tailscale.",
+        "队友的电脑必须能连到服务器，比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具。",
+      ],
     );
   });
 

@@ -75,6 +75,28 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
     strictEqual(sshTargetFor("Bad", "labbox"), null);
   });
 
+  it("拼进命令的目标只许 ASCII 字母数字与 . _ : % -：IPv4、带 zone id 的 IPv6、ssh 别名照过", () => {
+    for (const good of ["labbox", "lab-box.example", "100.64.0.7", "fe80::1%eth0", "gpu_box"]) {
+      strictEqual(sshTargetFor("team", good), `team@${good}`, good);
+    }
+  });
+
+  it("弯引号（两种）、逗号、! ^ = /、非 ASCII、不间断空格：isSshTarget 放得过，但不进可复制的命令", () => {
+    const line = edLine("me@laptop");
+    for (const host of ["lab\u2019box", "lab\u2018box", "lab,box", "lab!box", "lab^box", "lab=box", "lab/box", "實驗室", "labbox\u00e9", "lab\u00a0box"]) {
+      strictEqual(isServerHost(host), false, host);
+      strictEqual(sshTargetFor("team", host), null, host);
+      for (const shell of ["posix", "powershell"] as const) {
+        strictEqual(passwordInstallCommand(shell, `alice@${host}`, "id_ed25519.pub", line), null, `${shell} ${host}`);
+        strictEqual(passwordInstallCommand(shell, host, "id_ed25519.pub", line), null, `${shell} ${host}`);
+      }
+    }
+    // 用户部分同样收窄
+    for (const user of ["al\u2019ice", "a,b", "a!b", "a=b", "\u00e9"]) {
+      strictEqual(passwordInstallCommand("powershell", `${user}@labbox`, "id_ed25519.pub", line), null, user);
+    }
+  });
+
   it("加公钥的命令：建 ~/.ssh 与 authorized_keys、按「类型 本体」查重、补换行；不含双引号与 $", () => {
     const line = edLine("alex@laptop");
     const [type, body] = line.split(" ");
@@ -82,7 +104,7 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
     strictEqual(
       command,
       "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && " +
-        `{ grep -qF -- '${type} ${body}' ~/.ssh/authorized_keys || { if tail -c1 ~/.ssh/authorized_keys | grep -q .; then echo >> ~/.ssh/authorized_keys; fi; ` +
+        `{ grep -v '^[[:space:]]*#' ~/.ssh/authorized_keys | grep -qF -- '${type} ${body}' || { if tail -c1 ~/.ssh/authorized_keys | grep -q .; then echo >> ~/.ssh/authorized_keys; fi; ` +
         `printf '%s\\n' '${line}' >> ~/.ssh/authorized_keys; }; }`,
     );
     ok(!command.includes('"') && !command.includes("$") && !command.includes("`"));
@@ -118,6 +140,15 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
       writeFileSync(join(home, ".ssh", "authorized_keys"), first);
       run(second);
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `${first}\n${second}\n`);
+      // 被注释掉的（服务器主人收回过）不算已有：重新加要真加上
+      const third = edLine("pat@laptop");
+      writeFileSync(join(home, ".ssh", "authorized_keys"), `# ${third}\n  # ${third}\n`);
+      run(third);
+      strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `# ${third}\n  # ${third}\n${third}\n`);
+      // 前面带选项的同一把钥算已有，不动
+      writeFileSync(join(home, ".ssh", "authorized_keys"), `no-pty ${third}\n`);
+      run(third);
+      strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `no-pty ${third}\n`);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

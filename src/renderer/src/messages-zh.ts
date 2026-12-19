@@ -5123,7 +5123,7 @@ export const zh: Messages = {
       done: "完成",
       noticeTitle: "共享或使用这个登录之前",
       noticeAccess: "拿到这个登录的人，能看到服务器上这个账号下的一切。",
-      noticeBilling: "云电脑上的 Claude Code 用量，算在在那里登录 Claude Code 的人的账上。",
+      noticeBilling: "云电脑上的 Claude Code 用量，记在那台服务器上登录 Claude Code 的人的账上。",
       runOnServerAdmin: "在服务器上以管理员身份运行",
       runOnServerAs: (account) => `在服务器上以 ${account} 的身份运行`,
       runHere: {
@@ -5153,7 +5153,7 @@ export const zh: Messages = {
       hostPlaceholder: "主机名或地址",
       hostInvalid: "只写主机名、地址或 ssh 别名：不带用户名，不能有空格和特殊字符。",
       targetPending: "先填好共享账号名和服务器地址。",
-      reach: "队友的电脑必须能连到服务器：两台电脑要能互相连通，比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具。",
+      reach: "队友的电脑必须能连到服务器，比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具。",
       addHere: "也在这台电脑上添加",
       joinTitle: "加入云电脑",
       joinIntro: "管服务器的人把这台电脑的公钥加上去，你再用对方发来的 SSH 目标连接。",
