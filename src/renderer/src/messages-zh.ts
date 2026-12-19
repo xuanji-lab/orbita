@@ -3353,6 +3353,17 @@ export const zh: Messages = {
     xlsxReloadDiscard: (n) => `再点一次丢弃 ${n} 处改动`,
     xlsxOutOfWindow: (rows, cols) => `超出可编辑范围（前 ${grouped(rows)} 行 × ${grouped(cols)} 列），这几格没有写`,
     xlsxSharedFormula: (cell) => `${cell} 是共享公式的组长格，往里写值会让整组公式失去定义。先在 Excel 里改它。`,
+    xlsxSharedFormulaMember: (cell) =>
+      `${cell} 属于一组共享公式，单格改它会把整组公式拆坏。先在 Excel 里整组改。`,
+    xlsxProtectedSheet: (sheet) =>
+      `「${sheet}」是受保护的工作表，这里的写入都被拒绝了。先在 Excel 里取消保护，或在 Excel 里直接改。`,
+    xlsxUnsafeFormula: (cell, rule) =>
+      `${cell} 的公式用了 ${rule}（会联网或调用外部程序），这样的公式不能从这里写进去。`,
+    xlsxUnsafeRuleExternal: "外部工作簿引用",
+    xlsxUnsafeRuleUrl: "外部链接",
+    xlsxUnsafeRuleDepth: "过深的定义名引用链",
+    xlsxUnsafeRuleCycle: "循环引用的定义名",
+    xlsxFileLocked: "文件正被别的程序占用（Excel 或同步盘），这次没有写入。关掉那个程序再保存。",
     xlsxSaveFailed: (detail) => `保存失败：${detail}`,
     xlsxSheetMissing: "这次改动要写的那张表已经不在了（可能被改名或删掉），重新加载看看现在有哪些表。",
     xlsxUnsavedInGrid: "有未保存的改动：先保存或撤销，再切到渲染视图。",

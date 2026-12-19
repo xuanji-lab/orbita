@@ -1,5 +1,6 @@
 /**
- * xlsx 解析线程的持有者（`fs:read-xlsx` / `fs:write-xlsx` 都只经过它，不直接碰文件）。
+ * xlsx 解析线程的持有者（`fs:read-xlsx` / `fs:write-xlsx` / edit_office 的写前检查都只
+ * 经过它，不直接碰文件）。
  *
  * 一个常驻线程 + 按 id 对号在途请求：
  *   - 常驻：ExcelJS 与一份工作簿的解析都在这条线程里，反复起停反而更贵（切文件、
@@ -17,16 +18,19 @@
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { XlsxCellEdit, XlsxFingerprint, XlsxPreview, XlsxWriteResult } from "../../shared/xlsx.ts";
+import type { XlsxGuardInput, XlsxGuardRefusal } from "./guard.ts";
 
-/** worker 的一条请求：读一份工作簿，或把一批单元格改动写回去 */
+/** worker 的一条请求：读一份工作簿、把一批改动写回去，或做写前检查（保护表 / 共享公式 / 危险公式） */
 export type XlsxWorkerRequest =
   | { id: number; kind: "read"; path: string; sheet: number }
-  | { id: number; kind: "edit"; path: string; edits: XlsxCellEdit[]; expected?: XlsxFingerprint };
+  | { id: number; kind: "edit"; path: string; edits: XlsxCellEdit[]; expected?: XlsxFingerprint }
+  | { id: number; kind: "guard"; path: string; input: XlsxGuardInput };
 
-/** worker 的回执：成功带预览结果（读）或写回结论（写），失败带一句可读原因 */
+/** worker 的回执：成功带预览（读）/ 写回结论（写）/ 拒绝或 null（写前检查），失败带一句可读原因 */
 export type XlsxWorkerReply =
   | { id: number; ok: true; preview: XlsxPreview }
   | { id: number; ok: true; result: XlsxWriteResult }
+  | { id: number; ok: true; refusal: XlsxGuardRefusal | null }
   | { id: number; ok: false; error: string };
 
 interface PendingRequest {
@@ -121,7 +125,7 @@ export function readXlsxInWorker(
 }
 
 /**
- * 在同一个线程里把一批单元格改动写回去（见 `edit.ts`）。
+ * 在解析线程里把一批单元格改动写回去（见 `edit.ts`）。
  *
  * 走线程而不是主进程：写回要重新打包整份 zip（50 MB 的工作簿要几秒），在主进程里就是
  * 窗口卡住；而且**同一条线程串行处理消息**，同一份文件的两次保存天然排队。
@@ -137,6 +141,23 @@ export function writeXlsxInWorker(
     (reply) => ("result" in reply ? reply.result : undefined),
     timeoutMs,
     "保存",
+  );
+}
+
+/**
+ * 在同一个线程里做写前检查（`guard.ts`）：主进程只发消息，**不解包**工作簿。
+ * `null` = 可以写；否则回保护表 / 共享公式 / 危险公式 / 文件被占的拒绝。
+ */
+export function guardXlsxInWorker(
+  path: string,
+  input: XlsxGuardInput,
+  timeoutMs: number = XLSX_PARSE_TIMEOUT_MS,
+): Promise<XlsxGuardRefusal | null> {
+  return post(
+    (id) => ({ id, kind: "guard", path, input }),
+    (reply) => ("refusal" in reply ? reply.refusal : undefined),
+    timeoutMs,
+    "检查",
   );
 }
 
@@ -167,7 +188,7 @@ function post<T>(
           return;
         }
         const value = pick(reply);
-        if (value === undefined) reject(new Error("xlsx worker 的回执与请求对不上（读 / 写混了）"));
+        if (value === undefined) reject(new Error("xlsx worker 的回执与请求对不上（读 / 写 / 检查混了）"));
         else resolve(value);
       },
       reject,

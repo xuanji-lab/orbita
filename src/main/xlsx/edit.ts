@@ -14,17 +14,23 @@
  *
  * 几条硬规矩：
  *   1. **原子写**：先写同目录的临时文件再 rename 盖过去；失败就删临时文件，原文件不动。
+ *      文件被别的程序占着（Windows 的 EBUSY / EPERM / EACCES）回结构化的 `file-locked`，
+ *      不把 errno 甩给界面。
  *   2. **冲突闸**：调用方带来的指纹（mtime + size）与盘上不符就回 `conflict`、不写盘——
  *      agent 的 `edit_office` 改过同一份文件时，人这边的未保存改动不会被悄悄覆盖。
  *   3. **只认可编辑窗口**（`XLSX_PREVIEW_ROWS × XLSX_PREVIEW_COLS`）：面板没显示过的格
  *      不写，越界回 `out-of-window`，不静默丢弃。
  *   4. **不重算**：写进去的公式只有 `<f>` 没有 `<v>`——我们不是计算引擎，假装算过就是
  *      在表里放假数据。界面据此标「未计算」，数值要 Excel 打开后才更新。
+ *   5. **保护表一律不写**：工作表 XML 里有 `<sheetProtection>` 就拒（`protected-sheet`），
+ *      不看 allow* 标志——那是 Excel 界面里的允许项，不是「程序化写入安全」。
+ *   6. **共享公式一律不碰**：组长（`<f t="shared" ref="…">`）与成员（`t="shared"` 无 ref）
+ *      的单格写值 / 清空 / 改公式都拒绝（`shared-formula`）——现有 API 没有「整组替换」
+ *      语义，拒绝比悄悄改坏别处的公式好。
+ *   7. **危险公式不进文件**：`WEBSERVICE` / `RTD` / `DDE` / `CALL` / `HYPERLINK` / `IMAGE`
+ *      之类，以及外部工作簿引用 / URL / 定义名间接引用（见 `formula.ts`）回 `unsafe-formula`。
  *
- * 共享公式（`<f t="shared" ref="C2:C100" si="0">`）：组长格的定义是整组公式的来源。
- * 改它的**公式原文**没问题（组还在，新文本就是新的定义）；往它里面写**值**或清空会让
- * 整组失去定义、成员格全废——那种情况拒绝，回 `shared-formula`。成员格随便改（它不
- * 是别人的来源）。
+ * 字符串值一律写 `t="inlineStr"`：`= + - @` 开头的字符串也是文本，不会被当成公式。
  *
  * **带前缀的 OOXML**（`<x:worksheet>` / `<x:row>`，OfficeCLI 重写过的文件）：写回时
  * 沿用文件自己的前缀，不去改它的写法——`read.ts` 的兼容模式只归一化内存副本，原文件
@@ -34,7 +40,7 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import JSZip from "jszip";
-import { xlsxColumnIndex, xlsxColumnLabel } from "../../shared/office.ts";
+import { xlsxColumnLabel } from "../../shared/office.ts";
 import {
   XLSX_MAX_BYTES,
   XLSX_PREVIEW_COLS,
@@ -43,6 +49,23 @@ import {
   type XlsxFingerprint,
   type XlsxWriteResult,
 } from "../../shared/xlsx.ts";
+import { unsafeFormulaOf } from "./formula.ts";
+import { LOCKED_DETAIL, isLockedError } from "./locked.ts";
+import {
+  OLE2_MAGIC,
+  ZIP_MAGIC,
+  attributeOf,
+  columnOfRef,
+  definedNamesOf,
+  escapeXml,
+  hasSheetProtection,
+  readWorkbookIndex,
+  refOf,
+  scanCells,
+  scanRows,
+  sharedFormulaOf,
+  startsWithBytes,
+} from "./ooxml.ts";
 
 export interface XlsxEditOptions {
   /** 以下三个只为测试注入更小的上限，生产路径用契约常量 */
@@ -63,235 +86,20 @@ interface CellEdit {
   formula: string | null;
 }
 
-/** zip 的本地文件头（真正的 .xlsx 是 OOXML = zip 容器） */
-const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
-/** OLE2 复合文档头：加密的 .xlsx 与旧版 .xls 都长这样 */
-const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0];
-
 const failMessage = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
+
+/** 结构化 file-locked（原文件没动；detail 不带 errno 原文） */
+const fileLocked = (): XlsxWriteResult => ({ kind: "file-locked", detail: LOCKED_DETAIL });
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-/** XML 文本 / 属性值转义（`'` 与 `"` 都转：属性可能用任意一种引号写） */
-const XML_ESCAPES: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&apos;",
-};
-
-function escapeXml(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => XML_ESCAPES[char] ?? char);
-}
-
-/**
- * 读一个属性值。属性名可带命名空间前缀（`r:id`）、也接受 `x:name` 这种带前缀的变体
- * （OfficeCLI 重写过的文件可能整份换前缀）。`sheetId` 不会被当成 `id`：正则要求
- * 名字前面是空白或文档开头，所以「前面紧贴 `sheet`」的写法匹配不上。
- */
-export function attributeOf(attributes: string, name: string): string | null {
-  const pattern = new RegExp(
-    `(?:^|\\s)(?:[A-Za-z_][\\w.-]*:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
-  );
-  const match = pattern.exec(attributes);
-  if (match === null) return null;
-  return match[1] ?? match[2] ?? null;
-}
-
-/**
- * A1 写法 → 1-based 列号；不像单元格引用就回 null。
- * 列字母的换算与面板 / officecli 的路径同一套（`shared/office.ts` 的 xlsxColumn*）。
- */
-function columnOfRef(ref: string): number | null {
-  const match = /^([A-Za-z]{1,3})\d+$/.exec(ref.trim());
-  if (match === null) return null;
-  return xlsxColumnIndex(match[1] ?? "") + 1;
-}
-
-const refOf = (row: number, col: number): string => `${xlsxColumnLabel(col - 1)}${row}`;
-
-/** 文件头是不是指定的那几个字节 */
-function startsWithBytes(buffer: Uint8Array, magic: readonly number[]): boolean {
-  if (buffer.length < magic.length) return false;
-  return magic.every((byte, index) => buffer[index] === byte);
-}
-
-/** 工作簿里的一张表：名字 + 关系 id（再经 rels 换到 sheetN.xml） */
-interface SheetRef {
-  name: string;
-  rid: string | null;
-}
-
-/** `<sheets>` 里的 `<sheet name="…" r:id="…"/>`（前缀容忍） */
-function parseSheets(workbookXml: string): SheetRef[] {
-  const block = /<([A-Za-z_][\w.-]*:)?sheets\b[^>]*>([\s\S]*?)<\/\1?sheets>/.exec(workbookXml);
-  const inner = block?.[2] ?? "";
-  const sheets: SheetRef[] = [];
-  const pattern = /<([A-Za-z_][\w.-]*:)?sheet\b([^>]*?)\/?>/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(inner)) !== null) {
-    const attributes = match[2] ?? "";
-    const name = attributeOf(attributes, "name");
-    if (name === null) continue;
-    sheets.push({ name, rid: attributeOf(attributes, "id") });
-  }
-  return sheets;
-}
-
-/** `xl/_rels/workbook.xml.rels`：rId → 相对 workbook 的部件路径 */
-function parseRels(relsXml: string): Map<string, string> {
-  const targets = new Map<string, string>();
-  const pattern = /<([A-Za-z_][\w.-]*:)?Relationship\b([^>]*?)\/?>/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(relsXml)) !== null) {
-    const attributes = match[2] ?? "";
-    // 只看工作表关系：styles / sharedStrings 这些 id 撞不上，但 Type 判定更稳
-    const type = attributeOf(attributes, "Type") ?? "";
-    if (type !== "" && !/\/worksheet$/.test(type)) continue;
-    const id = attributeOf(attributes, "Id");
-    const target = attributeOf(attributes, "Target");
-    if (id === null || target === null) continue;
-    targets.set(id, target);
-  }
-  return targets;
-}
-
-/** rels 里的目标（可能绝对 `/xl/…`、可能相对 `worksheets/…`）→ zip 里的键 */
-function resolvePartKey(workbookPath: string, target: string): string {
-  if (target.startsWith("/")) return target.replace(/^\/+/, "");
-  const base = workbookPath.split("/").slice(0, -1);
-  for (const segment of target.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") base.pop();
-    else base.push(segment);
-  }
-  return base.join("/");
-}
-
-/** `_rels/.rels` 里的 officeDocument 目标（正常就是 `xl/workbook.xml`） */
-function officeDocumentKey(relsXml: string): string | null {
-  const pattern = /<([A-Za-z_][\w.-]*:)?Relationship\b([^>]*?)\/?>/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(relsXml)) !== null) {
-    const attributes = match[2] ?? "";
-    const type = attributeOf(attributes, "Type") ?? "";
-    if (!/\/officeDocument$/.test(type)) continue;
-    const target = attributeOf(attributes, "Target");
-    if (target !== null) return target.replace(/^\/+/, "");
-  }
-  return null;
-}
-
-/** 一行 `<row>`：`start`/`end` 是它在 sheetData 里的位置（`inner` 只在不自闭合时有值） */
-interface RowElement {
-  number: number;
-  prefix: string;
-  attributes: string;
-  inner: string;
-  selfClosing: boolean;
-  start: number;
-  end: number;
-}
-
-/** 一格 `<c>`：`start`/`end` 是它在行内的位置，`body` 是不含开闭标签的内容 */
-interface CellElement {
-  col: number;
-  attributes: string;
-  body: string;
-  start: number;
-  end: number;
-}
-
-const OPEN_TAG = (name: string): RegExp => new RegExp(`<([A-Za-z_][\\w.-]*:)?${name}\\b([^>]*?)(/?)>`, "g");
-
-/** 扫出 sheetData 里的行（行不嵌套，所以找下一个闭合标签就够） */
-function scanRows(inner: string): RowElement[] | null {
-  const rows: RowElement[] = [];
-  const open = OPEN_TAG("row");
-  let match: RegExpExecArray | null;
-  let previous = 0;
-  while ((match = open.exec(inner)) !== null) {
-    const prefix = match[1] ?? "";
-    const attributes = match[2] ?? "";
-    const selfClosing = (match[3] ?? "") === "/";
-    const start = match.index;
-    const afterOpen = open.lastIndex;
-    let body = "";
-    let end = afterOpen;
-    if (!selfClosing) {
-      const close = inner.indexOf(`</${prefix}row>`, afterOpen);
-      if (close < 0) return null; // 结构坏了：让调用方按 corrupt 拒绝
-      body = inner.slice(afterOpen, close);
-      end = close + `</${prefix}row>`.length;
-    }
-    const raw = attributeOf(attributes, "r");
-    const parsed = raw === null ? null : Number.parseInt(raw, 10);
-    const number = parsed !== null && Number.isFinite(parsed) ? parsed : previous + 1;
-    rows.push({ number, prefix, attributes, inner: body, selfClosing, start, end });
-    previous = number;
-    open.lastIndex = end;
-  }
-  return rows;
-}
-
-/** 扫出一行里的格（格也不嵌套） */
-function scanCells(inner: string): CellElement[] | null {
-  const cells: CellElement[] = [];
-  const open = OPEN_TAG("c");
-  let match: RegExpExecArray | null;
-  let previous = 0;
-  while ((match = open.exec(inner)) !== null) {
-    const prefix = match[1] ?? "";
-    const attributes = match[2] ?? "";
-    const selfClosing = (match[3] ?? "") === "/";
-    const start = match.index;
-    const afterOpen = open.lastIndex;
-    let body = "";
-    let end = afterOpen;
-    if (!selfClosing) {
-      const close = inner.indexOf(`</${prefix}c>`, afterOpen);
-      if (close < 0) return null;
-      body = inner.slice(afterOpen, close);
-      end = close + `</${prefix}c>`.length;
-    }
-    const raw = attributeOf(attributes, "r");
-    const col = raw === null ? null : columnOfRef(raw);
-    cells.push({ col: col ?? previous + 1, attributes, body, start, end });
-    previous = cells[cells.length - 1]?.col ?? previous + 1;
-    open.lastIndex = end;
-  }
-  return cells;
-}
-
-/** 单元格 body 里的 `<f …>`（共享公式判定要用它的属性） */
-function formulaTagOf(body: string): { attributes: string; text: string } | null {
-  const match = /<([A-Za-z_][\w.-]*:)?f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1?f>)/.exec(body);
-  if (match === null) return null;
-  return { attributes: match[2] ?? "", text: match[3] ?? "" };
-}
-
-/** 这一格是不是共享公式的**组长**（`t="shared"` 且带 `ref="…"`） */
-function sharedMasterOf(body: string): { attributes: string; formulaAttrs: string } | null {
-  const tag = formulaTagOf(body);
-  if (tag === null) return null;
-  if ((attributeOf(tag.attributes, "t") ?? "") !== "shared") return null;
-  const ref = attributeOf(tag.attributes, "ref");
-  if (ref === null || ref.trim() === "") return null;
-  return { attributes: tag.attributes, formulaAttrs: tag.attributes };
-}
-
 /** 一格的 XML。样式（`s`）原样带上；公式优先于值；null 值 = 清空但留样式 */
-function cellXml(prefix: string, row: number, col: number, style: string | null, edit: CellEdit, formulaAttrs: string | null): string {
+function cellXml(prefix: string, row: number, col: number, style: string | null, edit: CellEdit): string {
   const p = prefix;
   const attrs = [` r="${refOf(row, col)}"`];
   if (style !== null && style !== "") attrs.push(` s="${escapeXml(style)}"`);
-  if (edit.formula !== null) {
-    // 共享公式组长：组的属性（t="shared" ref si）必须留着，否则成员格失去定义
-    const inner = formulaAttrs === null ? "" : formulaAttrs;
-    return `<${p}c${attrs.join("")}><${p}f${inner}>${escapeXml(edit.formula)}</${p}f></${p}c>`;
-  }
+  if (edit.formula !== null) return `<${p}c${attrs.join("")}><${p}f>${escapeXml(edit.formula)}</${p}f></${p}c>`;
   if (edit.value === null) return `<${p}c${attrs.join("")}/>`;
   if (typeof edit.value === "number") {
     return `<${p}c${attrs.join("")}><${p}v>${edit.value}</${p}v></${p}c>`;
@@ -304,9 +112,12 @@ function cellXml(prefix: string, row: number, col: number, style: string | null,
 
 interface RowPatchResult {
   inner: string;
-  /** 往共享公式组长里写值 / 清空：整组会失去定义，这一格不写 */
-  refused: CellEdit | null;
+  /** 往共享公式（组长或成员）里写值 / 清空 / 改公式：整组会失去定义，这一格不写 */
+  refused: SharedFormulaRefusal | null;
 }
+
+/** 被共享公式拒掉的那一格（role 进回执） */
+type SharedFormulaRefusal = CellEdit & { role: "master" | "member" };
 
 /** 一行的改写：目标格替换、缺的格按列序插入，其它格与空白一个字节不动 */
 function patchRow(inner: string, prefix: string, row: number, edits: readonly CellEdit[]): RowPatchResult {
@@ -317,21 +128,21 @@ function patchRow(inner: string, prefix: string, row: number, edits: readonly Ce
   for (const edit of edits) {
     const existing = cells.find((cell) => cell.col === edit.col);
     if (existing !== undefined) {
-      const master = sharedMasterOf(existing.body);
-      if (master !== null && edit.formula === null) return { inner, refused: edit };
+      // 共享公式的组长与成员都不单独改写：组长是整组定义的来源，成员的公式由组长推出来
+      const shared = sharedFormulaOf(existing.body);
+      if (shared !== null) return { inner, refused: { ...edit, role: shared.role } };
       const style = attributeOf(existing.attributes, "s");
-      const keepFormulaAttrs = master !== null ? master.formulaAttrs : null;
       ops.push({
         start: existing.start,
         end: existing.end,
-        text: cellXml(prefix, row, edit.col, style, edit, keepFormulaAttrs),
+        text: cellXml(prefix, row, edit.col, style, edit),
         order: edit.col,
       });
       continue;
     }
     const anchor = cells.find((cell) => cell.col > edit.col);
     const at = anchor?.start ?? inner.length;
-    ops.push({ start: at, end: at, text: cellXml(prefix, row, edit.col, null, edit, null), order: edit.col });
+    ops.push({ start: at, end: at, text: cellXml(prefix, row, edit.col, null, edit), order: edit.col });
   }
   ops.sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order);
 
@@ -382,7 +193,10 @@ function expandDimension(xml: string, maxRow: number, maxCol: number): string {
  * 把一批改动打进一张表的 XML。返回 null = 结构不像一张工作表（调用方按 corrupt 拒绝）。
  * 除 `sheetData` 里被改的那几格（以及为新行、新格插入的标签）之外，整段 XML 原样保留。
  */
-function patchSheetXml(xml: string, edits: readonly CellEdit[]): { xml: string } | { refused: CellEdit } | null {
+function patchSheetXml(
+  xml: string,
+  edits: readonly CellEdit[],
+): { xml: string } | { refused: SharedFormulaRefusal } | null {
   const open = /<([A-Za-z_][\w.-]*:)?sheetData\b([^>]*?)(\/?)>/.exec(xml);
   if (open === null) return null;
   const prefix = open[1] ?? "";
@@ -427,7 +241,7 @@ function patchSheetXml(xml: string, edits: readonly CellEdit[]): { xml: string }
     const inner = rowEdits
       .slice()
       .sort((a, b) => a.col - b.col)
-      .map((edit) => cellXml(prefix, rowNumber, edit.col, null, edit, null))
+      .map((edit) => cellXml(prefix, rowNumber, edit.col, null, edit))
       .join("");
     additions.push({ row: rowNumber, text: `<${prefix}row r="${rowNumber}">${inner}</${prefix}row>` });
   }
@@ -488,7 +302,8 @@ function normalizeEdit(edit: XlsxCellEdit, index: number): CellEdit | string {
 /**
  * 把一批单元格改动写回一份 .xlsx（调用方已过白名单并确认 `.xlsx` 扩展名）。
  *
- * 见文件顶注释：只动目标单元格的 XML，原子写，冲突闸，窗口闸，不重算公式。
+ * 见文件顶注释：只动目标单元格的 XML，原子写，冲突闸，窗口闸，不重算公式；
+ * 保护表、共享公式、危险公式在写盘前拒绝。
  * `expected` 缺席 = 不比对指纹（内部 / 测试用；界面永远带指纹）。
  */
 export async function writeXlsxCells(
@@ -511,7 +326,13 @@ export async function writeXlsxCells(
   }
   for (const edit of byCell.values()) normalized.push(edit);
 
-  const stats = await stat(path);
+  // stat / readFile 也可能被独占锁拦住（FileShare.None 在读的时候就 EBUSY / EPERM，
+  // 等不到 rename）；这两步同样给结构化结论，原文件没动。
+  const stats = await stat(path).catch((cause: unknown) => {
+    if (isLockedError(cause)) return null;
+    throw cause;
+  });
+  if (stats === null) return fileLocked();
   if (!stats.isFile()) throw new Error(`Not a file: ${path}`);
   if (stats.size > limit) return { kind: "too-large", limit, size: stats.size };
   if (expected !== undefined && (stats.size !== expected.size || stats.mtimeMs !== expected.mtimeMs)) {
@@ -539,7 +360,13 @@ export async function writeXlsxCells(
     };
   }
 
-  const bytes = await readFile(path);
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(path);
+  } catch (cause) {
+    if (isLockedError(cause)) return fileLocked();
+    throw cause;
+  }
   if (startsWithBytes(bytes, OLE2_MAGIC)) {
     return { kind: "unreadable", reason: "password", detail: "OLE2 container (encrypted workbook or legacy .xls)" };
   }
@@ -554,15 +381,28 @@ export async function writeXlsxCells(
     return { kind: "unreadable", reason: "corrupt", detail: failMessage(cause) };
   }
 
-  // 工作簿部件：正常在 xl/workbook.xml，位置由 _rels/.rels 说了算（自定义布局也认）
-  const rootRels = zip.file("_rels/.rels");
-  const workbookKey = (rootRels === null ? null : officeDocumentKey(await rootRels.async("string"))) ?? "xl/workbook.xml";
-  const workbookEntry = zip.file(workbookKey);
-  if (workbookEntry === null) return { kind: "unreadable", reason: "corrupt", detail: `missing ${workbookKey}` };
-  const workbookXml = await workbookEntry.async("string");
-
-  const sheets = parseSheets(workbookXml);
+  const opened = await readWorkbookIndex(zip);
+  if (!opened.ok) return { kind: "unreadable", reason: "corrupt", detail: opened.detail };
+  const { sheets, partOf, workbookXml } = opened.index;
   const names = sheets.map((sheet) => sheet.name);
+  if (names.length === 0) return { kind: "unreadable", reason: "corrupt", detail: "workbook has no sheets" };
+
+  // 危险公式：在打补丁之前、看完整份工作簿（定义名可能把 WEBSERVICE 藏起来）之后
+  const definedNames = definedNamesOf(workbookXml);
+  for (const edit of normalized) {
+    if (edit.formula === null) continue;
+    const unsafe = unsafeFormulaOf(edit.formula, definedNames);
+    if (unsafe !== null) {
+      return {
+        kind: "unsafe-formula",
+        sheet: edit.sheet,
+        row: edit.row,
+        col: edit.col,
+        rule: unsafe.rule,
+        detail: unsafe.detail,
+      };
+    }
+  }
 
   // 需要改哪几张表：表名 → 那张表的 zip 键
   const wanted = new Set(normalized.map((edit) => edit.sheet));
@@ -570,17 +410,6 @@ export async function writeXlsxCells(
     if (!names.includes(name)) {
       return { kind: "unreadable", reason: "sheet-missing", detail: `No sheet named "${name}"`, sheets: names };
     }
-  }
-  const relsKey = `${dirname(workbookKey).replace(/\\/g, "/")}/_rels/${basename(workbookKey)}.rels`;
-  const relsEntry = zip.file(relsKey);
-  if (relsEntry === null) return { kind: "unreadable", reason: "corrupt", detail: `missing ${relsKey}` };
-  const targets = parseRels(await relsEntry.async("string"));
-  const partOf = new Map<string, string>();
-  for (const sheet of sheets) {
-    const target = sheet.rid === null ? undefined : targets.get(sheet.rid);
-    if (target === undefined) continue;
-    const key = resolvePartKey(workbookKey, target);
-    if (zip.file(key) !== null) partOf.set(sheet.name, key);
   }
 
   // 逐张表打补丁（先在内存里全部算完，任何一张拒绝就整体不写）
@@ -592,17 +421,30 @@ export async function writeXlsxCells(
     const entry = zip.file(key);
     if (entry === null) return { kind: "unreadable", reason: "corrupt", detail: `missing ${key}` };
     const xml = await entry.async("string");
+    // 保护表：不看 allow* 标志，这张表的所有写入都拒绝
+    if (hasSheetProtection(xml)) {
+      return {
+        kind: "protected-sheet",
+        sheet: name,
+        detail: "The worksheet is protected (sheetProtection); writes through this path are refused",
+      };
+    }
     const sheetEdits = normalized.filter((edit) => edit.sheet === name);
     const patched = patchSheetXml(xml, sheetEdits);
     if (patched === null) return { kind: "unreadable", reason: "corrupt", detail: `${key} has no sheetData` };
     if ("refused" in patched) {
       const refused = patched.refused;
+      const where = refOf(refused.row, refused.col);
       return {
         kind: "shared-formula",
         sheet: refused.sheet,
         row: refused.row,
         col: refused.col,
-        detail: `${refOf(refused.row, refused.col)} 是共享公式的组长格，往里写值会让整组公式失去定义`,
+        role: refused.role,
+        detail:
+          refused.role === "master"
+            ? `${where} is the head of a shared formula; changing it alone would leave the whole group undefined`
+            : `${where} is a member of a shared formula group; changing it alone would break the group`,
       };
     }
     zip.file(key, patched.xml);
@@ -622,6 +464,9 @@ export async function writeXlsxCells(
     await commit(tempPath, path);
   } catch (cause) {
     await unlink(tempPath).catch(() => undefined);
+    // 文件被 Excel / WPS / 同步盘占着时 Windows 回 EBUSY / EPERM / EACCES：给结构化结论，
+    // 不把 errno 原文甩到界面上
+    if (isLockedError(cause)) return fileLocked();
     return { kind: "failed", error: failMessage(cause) };
   }
 

@@ -3578,6 +3578,18 @@ export const en = {
       `Outside the editable range (first ${grouped(rows)} rows × ${grouped(cols)} columns) — those cells were not written`,
     xlsxSharedFormula: (cell: string) =>
       `${cell} is the head of a shared formula; writing a value there would leave the whole group undefined. Change it in Excel first.`,
+    xlsxSharedFormulaMember: (cell: string) =>
+      `${cell} belongs to a shared formula group; changing that one cell would break the group. Change the whole group in Excel first.`,
+    xlsxProtectedSheet: (sheet: string) =>
+      `"${sheet}" is a protected worksheet, so this write was refused. Unprotect it in Excel, or make the change in Excel directly.`,
+    xlsxUnsafeFormula: (cell: string, rule: string) =>
+      `The formula at ${cell} uses ${rule}, which can reach the network or run external code — it cannot be written from here.`,
+    xlsxUnsafeRuleExternal: "an external workbook reference",
+    xlsxUnsafeRuleUrl: "an external link",
+    xlsxUnsafeRuleDepth: "a deeply nested defined-name chain",
+    xlsxUnsafeRuleCycle: "a circular defined-name chain",
+    xlsxFileLocked:
+      "The file is open in another program (Excel or a sync client), so nothing was written. Close that program and save again.",
     xlsxSaveFailed: (detail: string) => `Save failed: ${detail}`,
     xlsxSheetMissing:
       "The sheet these changes belong to no longer exists (renamed or removed) — reload to see the current sheets.",
