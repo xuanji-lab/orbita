@@ -294,15 +294,12 @@ def read_workspaces(home):
     return workspaces
 
 
-def read_ledger(home, people):
-    # 账本（~/.orbita-shared/ledger.jsonl，第二层 start/stop 追加）给两个署名口径：
-    # - author：每条会话第一个 start 记录的 by（谁开的）
-    # - last_by：最近一条 start / turn 记录的 by（最后一轮是谁发的话）；账本是追加写的，
-    #   最后读到的就是最近的
-    # 账本大了只读尾 4MB（最早的 start 可能丢——署名变 null，可接受，不换整读大文件）
+def ledger_owner_ids(home, people):
+    # 账本（~/.orbita-shared/ledger.jsonl，第二层 start/stop 追加）里每条会话第一个 start 的 by（谁开的，只认名册里有的 id）。
+    # 账本大了只读尾 4MB——它只是 owners.json 的来源之一（老版本助手只记账、不登记会话的主人），不直接当署名用：
+    # 每次 session_owners 看到这里有、owners.json 没有的，就补进 owners.json，此后账本再长也丢不了
     path = os.path.join(shared_dir(home), "ledger.jsonl")
-    authors = {}
-    last_by = {}
+    found = {}
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as handle:
@@ -310,7 +307,7 @@ def read_ledger(home, people):
                 handle.seek(size - LEDGER_TAIL_BYTES)
             data = handle.read().decode("utf-8", "replace")
     except OSError:
-        return authors, last_by
+        return found
     for line in data.splitlines():
         try:
             obj = json.loads(line)
@@ -318,17 +315,85 @@ def read_ledger(home, people):
             continue
         if not isinstance(obj, dict):
             continue
-        kind = obj.get("kind")
-        if kind not in ("start", "turn"):
+        if obj.get("kind") != "start":
             continue
         sid = obj.get("sessionId")
         author = sanitize_author(obj.get("by"), people)
-        if not isinstance(sid, str) or author is None:
+        if not is_uuid(sid) or author is None:
             continue
-        if kind == "start" and sid not in authors:
-            authors[sid] = author
-        last_by[sid] = author
-    return authors, last_by
+        if sid not in found:
+            found[sid] = author["id"]
+    return found
+
+
+def owner_map(entries):
+    # owners.json 的条目 → 会话 id → 主人 id；坏条目跳过，同一会话以先登记的为准
+    owners = {}
+    for entry in entries:
+        sid = entry.get("sessionId")
+        pid = entry.get("id")
+        if is_uuid(sid) and isinstance(pid, str) and PERSON_ID_RE.match(pid) is not None and sid not in owners:
+            owners[sid] = pid
+    return owners
+
+
+def session_used(home, sid, claude_config_dir):
+    # 这个会话 id 在这台机器上用过没有：有对话记录（~/.claude/projects 或客户端指定的配置目录下），或助手为它起过回合（runs/<sid>）
+    if os.path.isdir(os.path.join(shared_dir(home), "runs", sid)):
+        return True
+    roots = [os.path.join(home, ".claude", "projects")]
+    if claude_config_dir:
+        roots.append(os.path.join(claude_config_dir, "projects"))
+    for root in roots:
+        try:
+            projects = os.listdir(root)
+        except OSError:
+            continue
+        for project in projects:
+            if os.path.isfile(os.path.join(root, project, sid + ".jsonl")):
+                return True
+    return False
+
+
+def session_owners(home, people, claim=None):
+    # 会话的主人（2026-12-19）：~/.orbita-shared/owners.json = {"owners": [{"sessionId", "id", "at"}]}，只增不改、先登记的为准。
+    # 列表的署名与「谁能接着聊 / 停」（require_owner）都只看这一份，界面与拒绝对不上的情况不存在。
+    # 来源两处，都在 owners.lock 下写：
+    # - 账本尾窗里的第一个 start（老版本助手开的会话）：看到 owners.json 还没有就补上。改版后第一次跑时第一个 start 已经出了尾窗的，
+    #   补不回来，一直未署名（谁都只能看）；
+    # - 新开（claim = (会话 id, 我的 id)，调用方已确认这个 id 在本机没用过）：还没有主人才记我；两个人同时新开同一个 id，锁里只有一个记上。
+    # 回 会话 id → {"id", "name"}，名字按名册现查；主人不在名册里的不回（= 未署名）
+    ledger = ledger_owner_ids(home, people)
+    owners = owner_map(read_entries_raw(home, "owners"))
+    if (claim is not None and claim[0] not in owners) or any(sid not in owners for sid in ledger):
+        def mutate(entries):
+            current = owner_map(entries)
+            now = int(time.time() * 1000)
+            for sid, pid in ledger.items():
+                if sid not in current:
+                    entries.append({"sessionId": sid, "id": pid, "at": now})
+                    current[sid] = pid
+            if claim is not None and claim[0] not in current:
+                entries.append({"sessionId": claim[0], "id": claim[1], "at": now})
+                current[claim[0]] = claim[1]
+            return entries, current
+
+        owners = mutate_entries(home, "owners", mutate)
+    named = {}
+    for sid, pid in owners.items():
+        author = me_of(people, pid)
+        if author is not None:
+            named[sid] = author
+    return named
+
+
+def require_owner(home, sid, identity_id, claim):
+    # 只有开会话的人能接着聊、能停：客户端的主进程按快照先拒一次，这里是第二道。主人是别人的、没有主人的一律拒。
+    # claim = 新开、且这个 id 在本机没用过：还没有主人就记我。用过却没有主人的（命令行 / 别的工具开的、改版前出了账本尾窗的）
+    # 不认领——同列表里「未署名、谁都只能看」一致
+    owner = session_owners(home, read_people(home), (sid, identity_id) if claim else None).get(sid)
+    if owner is None or owner["id"] != identity_id:
+        raise HelperError("not-owner", "only the person who started this session can continue or stop it")
 
 
 def pid_alive(pid):
@@ -490,7 +555,7 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, last_by, dirs, people):
+def scan_session(path, sid, now, home, authors, dirs):
     try:
         stat = os.stat(path)
     except OSError:
@@ -514,8 +579,6 @@ def scan_session(path, sid, now, home, authors, last_by, dirs, people):
         "state": state,
         "lastActiveAt": int(stat.st_mtime * 1000),
         "author": authors.get(sid),
-        "drivenBy": sanitize_author(live.get("by"), people) if live is not None else None,
-        "lastDrivenBy": last_by.get(sid),
     }
 
 
@@ -526,7 +589,7 @@ def cmd_list(args):
     now = time.time()
     home = os.path.expanduser("~")
     people = read_people(home)
-    authors, last_by = read_ledger(home, people)
+    authors = session_owners(home, people)
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
@@ -542,7 +605,7 @@ def cmd_list(args):
                 sid = name[:-len(".jsonl")]
                 if not is_uuid(sid):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, last_by, dirs, people)
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs)
                 if info is None:
                     continue
                 bucket = by_dir[info["dir"]]
@@ -740,6 +803,9 @@ def cmd_start(args):
     if claude_config_dir and not claude_config_dir.startswith("/"):
         raise HelperError("invalid", "claudeConfigDir must be an absolute path")
     by = require_identity(home, args)
+    # 不是我的会话不起回合（在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy）。新开的在这里登记主人
+    claim = args.get("resume") is not True and not session_used(home, sid, claude_config_dir)
+    require_owner(home, sid, by["id"], claim)
     turn_id = uuid.uuid4().hex[:12]
     locks = os.path.join(shared_dir(home), "locks")
     runs = os.path.join(shared_dir(home), "runs", sid)
@@ -900,6 +966,8 @@ def cmd_stop(args):
     if TURN_ID_RE.match(turn_id) is None:
         raise HelperError("invalid", "turnId is malformed")
     home = os.path.expanduser("~")
+    # 只有开会话的人能停（不论这一轮是谁起的）
+    require_owner(home, sid, args.get("identityId"), False)
     pid_path = os.path.join(shared_dir(home), "runs", sid, turn_id + ".pid")
     try:
         with open(pid_path, "r", encoding="utf-8") as handle:
@@ -940,7 +1008,7 @@ def cmd_stop(args):
         pass
     append_ledger(home, {
         "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "stop",
-        # 停的人：名册里有就记 id，没有记 null（停不要求起名——停下跑飞的回合不该被拦）
+        # 停的人：就是会话的主人（require_owner 过了）；照旧按名册记 id
         "by": sanitize_author({"id": args.get("identityId")}, read_people(home)), "cwd": "", "title": "",
     })
     return {"stopped": True}
@@ -977,7 +1045,7 @@ def find_session_file(home, sid, registered_dirs):
 
 def ledger_turns(home, sid):
     # 这条会话的账本回合（kind=start，带 by / t / 提示词前 80 字），给主进程把回合对用户消息上。
-    # 尾部窗口与 read_ledger 同一个：老回合可能出窗，宁缺毋错
+    # 尾部窗口与 ledger_owner_ids 同一个：老回合可能出窗，宁缺毋错
     path = os.path.join(shared_dir(home), "ledger.jsonl")
     people = read_people(home)
     turns = []

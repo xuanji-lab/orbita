@@ -277,8 +277,6 @@ describe("helper list", () => {
             state: "waiting",
             lastActiveAt: now - 30 * 60 * 1000,
             author: null,
-            drivenBy: null,
-            lastDrivenBy: null,
           },
         ],
       },
@@ -296,8 +294,6 @@ describe("helper list", () => {
             state: "waiting",
             lastActiveAt: now - 3 * 60 * 60 * 1000,
             author: null,
-            drivenBy: null,
-            lastDrivenBy: null,
           },
         ],
       },
@@ -324,7 +320,7 @@ describe("helper list", () => {
     assert.equal(states.get(SID_D), "running"); // tool_use + 2 分钟内
   });
 
-  test("署名与「最后一轮谁发的」来自账本；活着的回合 = running + drivenBy", async () => {
+  test("署名来自账本的第一个 start；活着的回合 = running；不再回共同驾驶时代的 drivenBy / lastDrivenBy", async () => {
     const now = Date.now();
     await writeRegistry([{ id: "ws-l", dir: "/ledger", name: "账本" }]);
     await makeSession("-ledger", SID_A, [userLine("/ledger", "问"), assistantText("/ledger")], now - 60 * 1000);
@@ -335,7 +331,6 @@ describe("helper list", () => {
       { id: ID_SAM, name: "Sam Lee" },
     ]);
     const me = { id: ID_ME, name: "Alex Lin" };
-    const sam = { id: ID_SAM, name: "Sam Lee" };
     await writeFile(
       join(shared, "ledger.jsonl"),
       [
@@ -354,18 +349,17 @@ describe("helper list", () => {
     assert.deepEqual(data.me, me);
     const found = data.workspaces[0]?.sessions[0];
     assert.equal(found?.["state"], "running"); // 活着的回合压过文件尾口径
-    assert.deepEqual(found?.["author"], me); // 第一个 start = 署名
-    assert.deepEqual(found?.["lastDrivenBy"], sam); // 最近一条 turn = 最后一轮谁发的
-    assert.deepEqual(found?.["drivenBy"], sam); // pid 文件里的 by = 正在让它干活的人
+    assert.deepEqual(found?.["author"], me); // 第一个 start = 署名（后面的 turn 是谁的不影响）
+    // 只有开会话的人能接着聊（2026-12-19）：「谁在让它干活」「最后一轮谁发的」不再回
+    assert.equal(Object.hasOwn(found ?? {}, "drivenBy"), false);
+    assert.equal(Object.hasOwn(found ?? {}, "lastDrivenBy"), false);
 
-    // 改名：名册一改，这个人过去的会话（作者、最后一轮、正在干活）全换新名字——包括他自己看到的
+    // 改名：名册一改，这个人的名字处处换新——包括他自己看到的、读记录时活回合上的署名
     const renamed = await runHelper({ cmd: "name-set", args: { identityId: ID_SAM, name: "Samantha" } });
     assert.equal(renamed.code, 0);
     const again = await runHelper({ cmd: "list", args: { identityId: ID_SAM } });
     const data2 = (again.json as { data: { workspaces: { sessions: Record<string, unknown>[] }[]; me: unknown } }).data;
     assert.deepEqual(data2.me, { id: ID_SAM, name: "Samantha" });
-    assert.deepEqual(data2.workspaces[0]?.sessions[0]?.["lastDrivenBy"], { id: ID_SAM, name: "Samantha" });
-    assert.deepEqual(data2.workspaces[0]?.sessions[0]?.["drivenBy"], { id: ID_SAM, name: "Samantha" });
     assert.deepEqual(data2.workspaces[0]?.sessions[0]?.["author"], me);
     // 读记录那条路（对话区）同一口径：活回合的署名也是新名字
     const transcript = await runHelper({ cmd: "transcript", args: { sessionId: SID_A, offset: 0 } });
@@ -379,6 +373,8 @@ describe("helper list", () => {
     await makeSession("-old-ledger", SID_B, [userLine("/old-ledger", "新的"), assistantText("/old-ledger")], now - 2 * 60 * 1000);
     await writePeople([{ id: ID_ME, name: "Alex Lin" }]);
     const shared = join(home, ".orbita-shared");
+    // 上一条测试的 list 已把 SID_A 的主人登记进 owners.json（只增不删）；这里演的是一台只有旧账本的机器
+    await rm(join(shared, "owners.json"), { force: true });
     await writeFile(
       join(shared, "ledger.jsonl"),
       [
@@ -394,7 +390,6 @@ describe("helper list", () => {
     const data = (reply.json as { data: { workspaces: { sessions: Record<string, unknown>[] }[] } }).data;
     const byId = new Map(data.workspaces[0]?.sessions.map((s) => [s["id"], s]));
     assert.equal(byId.get(SID_A)?.["author"], null); // 旧条目：不署名（归进「未署名」），不显示里面记着的名字 / 邮箱
-    assert.equal(byId.get(SID_A)?.["lastDrivenBy"], null);
     assert.deepEqual(byId.get(SID_B)?.["author"], { id: ID_ME, name: "Alex Lin" });
     // 读记录的回合署名同一口径：旧条目不回
     const transcript = await runHelper({ cmd: "transcript", args: { sessionId: SID_A, offset: 0 } });

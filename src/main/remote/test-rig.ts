@@ -174,6 +174,18 @@ export async function nameOnRig(rig: TestRig, identityId: string, name: string):
 }
 
 /**
+ * 在 rig 的「云电脑」账本里记一笔：这条会话是 identityId 经 Orbita 开的（第一个 start，老版本助手只记这一笔）。
+ * 只有开会话的人能续、能停（助手的 require_owner）；助手下一次跑时把它补进 owners.json。测试里直接摆出来的会话文件
+ * （像命令行开的）先记上主人，才能以「续」的方式接着聊
+ */
+export async function ownSessionOnRig(rig: TestRig, sessionId: string, identityId: string): Promise<void> {
+  const shared = join(rig.home, ".orbita-shared");
+  await mkdir(shared, { recursive: true, mode: 0o700 });
+  const line = JSON.stringify({ t: 1, sessionId, turnId: "000000000000", kind: "start", by: { id: identityId }, cwd: "", title: "" });
+  await writeFile(join(shared, "ledger.jsonl"), `${line}\n`, { flag: "a", mode: 0o600 });
+}
+
+/**
  * 云端副本的读者（shared/cloud-mirror.ts 文件头「读一条副本的完整步骤」的可执行版本）：
  * meta → 打开那一代的日志（ENOENT 回去重读 meta，至多 5 次）→ 从句柄读恰好 meta.bytes 字节。
  * null = 副本不在。between 在「读完 meta」与「打开日志之后、读之前」各调一次，测试拿它把写方插进这两个缝里

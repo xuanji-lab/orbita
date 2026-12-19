@@ -38,8 +38,6 @@ function makeExec(state: { title: string; samName?: string }): { exec: (request:
                   state: "waiting",
                   lastActiveAt: 1_799_999_000_000, // 固定值：内容指纹不因它变
                   author: state.samName === undefined ? null : { id: SAM_ID, name: state.samName },
-                  drivenBy: null,
-                  lastDrivenBy: null,
                 },
               ],
             },

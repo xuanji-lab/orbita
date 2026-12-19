@@ -235,6 +235,9 @@ const SETUP_OFF = "cloud computer setup service not available";
 /** 镜像会话的发话 / 停回这句（英文技术事实） */
 const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
 
+/** 别人的 / 未署名的会话的发话 / 停回这句（英文技术事实；同 chat-service.ts 的口径） */
+const NOT_MINE = "this session was not started by you; only the person who started it can send to it or stop it";
+
 /** 对话区没开（没配 remote.json）时读 / 发 / 停都回这句（英文技术事实，句子由 renderer 按语言拼） */
 const CHAT_OFF = "remote chat not available (no remote.json)";
 
@@ -269,15 +272,17 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!isRemoteSendArgs(raw)) throw new Error("invalid remote send args");
     if (fixture === null) return chat?.send(raw) ?? { started: false, failure: "offline", detail: CHAT_OFF };
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
-    // 镜像会话（主人本机的会话）：fixture 同真实一支，不论界面怎么问都拒
-    if (raw.mirror !== undefined || fixture.isMirror(raw)) return { started: false, failure: "read-only", detail: READ_ONLY };
+    // 不是我的（镜像 / 别人的 / 未署名的）：fixture 同真实一支，不论界面怎么问都拒
+    const readOnly = fixture.readOnlyReason(raw);
+    if (readOnly !== null) return { started: false, failure: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.send(raw);
   });
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
     if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");
     if (fixture === null) return chat?.stop(raw) ?? { stopped: false, reason: "offline", detail: CHAT_OFF };
     if (!known(raw)) throw new Error("unknown shared workspace");
-    if (raw.mirror !== undefined || fixture.isMirror(raw)) return { stopped: false, reason: "read-only", detail: READ_ONLY };
+    const readOnly = fixture.readOnlyReason(raw);
+    if (readOnly !== null) return { stopped: false, reason: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.stop(raw);
   });
   ipcMain.handle(remoteChatChannels.watch, (event, raw: unknown): void => {

@@ -8,7 +8,8 @@
  * 量级照真实数字造（2026-12-05 服务器 gpubox：8 个目录、32 条 Claude Code 会话，最多的一个目录 16 条）：
  * 满载 = 三个共享工作区（名字是用户起的，按一起用它的人分）：「orbita」我 + 周航（labbox）、「生成模型」我 + Sam Lee
  * （gpubox；我 12 条、Sam Lee 18 条（4 在跑、2 停在等回复、1 出错）、未署名 6 条）、「游戏开发」我 + jordan（gpubox）。
- * 「等我」的（停在等回复且最后一轮是我发的）全场只有 2 条：生成模型里我自己的一条、Sam Lee 小组里我问过的一条。
+ * 「等我」的（停在等回复、且是我开的）全场只有 1 条：生成模型里我自己的那条。
+ * 只有开会话的人能接着聊（2026-12-19）：别人的、未署名的行打开都是只读的（输入框停用、说是谁的），我的照常能发能停。
  *
  * 身份（2026-12-18：每台云电脑一份名册，名字自己起）：各台云电脑的名册与「本机记着的我」放在模块里的
  * FIXTURE_IDENTITIES（设置页起名 / 改名 / 认领改它，侧栏快照与对话区的署名按它现查），于是不连服务器也看得到：
@@ -93,21 +94,15 @@ const ME: RemoteAuthor = { id: fixturePersonId("me"), name: "Alex Lin" };
 const SAM: RemoteAuthor = { id: fixturePersonId("sam"), name: "Sam Lee" };
 const ZHOU: RemoteAuthor = { id: fixturePersonId("zhou"), name: "周航" };
 const JORDAN: RemoteAuthor = { id: fixturePersonId("jordan"), name: "jordan" };
-type Who = "me" | "sam" | "zhou" | "jordan";
-const PEOPLE: Readonly<Record<Who, RemoteAuthor>> = { me: ME, sam: SAM, zhou: ZHOU, jordan: JORDAN };
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-/** 一条会话的造法：标题、状态、多久之前动的、谁正在让它干活 */
+/** 一条会话的造法：标题、状态、多久之前动的 */
 interface Row {
   title: string;
   state?: RemoteSessionState;
   ago: number;
-  /** 谁正在让它干活 */
-  drivenBy?: Who;
-  /** 最后一轮是谁发的；缺省 = 正在用它的人，没人在用就是开它的人 */
-  last?: Who;
 }
 
 function rows(host: string, dir: string, author: RemoteAuthor | null, list: readonly Row[], now: number, prefix: string): RemoteSessionSummary[] {
@@ -119,8 +114,6 @@ function rows(host: string, dir: string, author: RemoteAuthor | null, list: read
     author,
     state: row.state ?? "idle",
     lastActiveAt: now - row.ago,
-    drivenBy: row.drivenBy === undefined ? null : PEOPLE[row.drivenBy],
-    lastDrivenBy: row.last !== undefined ? PEOPLE[row.last] : row.drivenBy !== undefined ? PEOPLE[row.drivenBy] : author,
   }));
 }
 
@@ -134,7 +127,7 @@ const HOST_ORBITA = "labbox";
 const DDPM_ME: readonly Row[] = [
   { title: "推第 3 节的泛化界：把 score matching 误差拆成两项", state: "waiting", ago: 4 * MIN },
   { title: "跑 CIFAR-10 记忆化实验，n=500 到 50k 五档", state: "running", ago: 1 * MIN },
-  { title: "核对 Kadkhodaie 2024 的几何自适应论证", state: "running", ago: 6 * MIN, drivenBy: "sam" },
+  { title: "核对 Kadkhodaie 2024 的几何自适应论证", state: "running", ago: 6 * MIN },
   { title: "整理附录 B 的引理编号", ago: 52 * MIN },
   { title: "画训练集大小与 FID 的关系图", ago: 3 * HOUR },
   { title: "写 related work 的扩散模型记忆化一段", ago: 5 * HOUR },
@@ -153,8 +146,8 @@ const DDPM_SAM: readonly Row[] = [
   { title: "Sweep learning rate for the 50k split", state: "running", ago: 3 * MIN },
   { title: "生成 1 万张样本算最近邻距离", state: "running", ago: 8 * MIN },
   { title: "Draft section 5 experiments text", state: "waiting", ago: 12 * MIN },
-  // Sam Lee 开的会话，但最后一轮是我问的：在等我（橙色），落在 Sam Lee 的小组里
-  { title: "确认最近邻用 DINOv2 还是像素空间", state: "waiting", ago: 35 * MIN, last: "me" },
+  // Sam Lee 开的会话停在等回复：等的是 Sam Lee（只有他能接着聊），不亮橙
+  { title: "确认最近邻用 DINOv2 还是像素空间", state: "waiting", ago: 35 * MIN },
   { title: "Fix OOM in eval loop on 4090", state: "failed", ago: 18 * MIN },
   { title: "合并两份实验日志的表头", ago: 1 * HOUR },
   { title: "Check seeds are logged per run", ago: 2 * HOUR },
@@ -171,7 +164,7 @@ const DDPM_SAM: readonly Row[] = [
 
 /** 未署名的 6 条（经 Orca 或命令行开的） */
 const DDPM_UNSIGNED: readonly Row[] = [
-  { title: "claude -p 'summarize logs/run_0412'", state: "running", ago: 5 * MIN, drivenBy: "sam" },
+  { title: "claude -p 'summarize logs/run_0412'", state: "running", ago: 5 * MIN },
   { title: "检查 GPU 占用", ago: 40 * MIN },
   { title: "Resume: fix flaky test", ago: 7 * HOUR },
   { title: "批量重命名 figures", ago: 1 * DAY },
@@ -252,8 +245,6 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
       // 主人不在线：不说在跑（契约：只有主人在线且那条在跑才是 running）
       state: row.online && row.state === "running" ? ("running" as const) : ("idle" as const),
       lastActiveAt: now - row.ago,
-      drivenBy: null,
-      lastDrivenBy: null,
       origin: { kind: "mirror" as const, linkId: fixtureLinkId(row.link), syncedAt: now - row.synced, ownerOnline: row.online, readable: row.readable ?? true },
     }))
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
@@ -349,12 +340,7 @@ export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSna
   ].map((w) => ({
     ...w,
     me: meOn(w.host),
-    sessions: w.sessions.map((s) => ({
-      ...s,
-      author: resolveAuthor(w.host, s.author),
-      drivenBy: resolveAuthor(w.host, s.drivenBy),
-      lastDrivenBy: resolveAuthor(w.host, s.lastDrivenBy),
-    })),
+    sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
   }));
   return { ...base, workspaces, fixture: true };
 }
@@ -453,8 +439,8 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // 每份读结果都带 fixture: true，界面据此标一枚「fixture」角标，不让人以为真的发到了云电脑上。
 // 场景按会话标题挑（标题都在上面的满载 / 平常数据里）：
 // - 「推第 3 节的泛化界…」：长记录（220 条以上，含工具行、代码块、长输出），停在等我
-// - 「确认最近邻用 DINOv2 还是像素空间」：我和 Sam Lee 交替发话，最后一轮是我的，停在等我
-// - 「把 U-Net 换成 DiT-S…」：Sam Lee 的回合在跑，逐字增量（partial 每 100ms 长一截，写完落成记录再写下一段）
+// - 「确认最近邻用 DINOv2 还是像素空间」：Sam Lee 的会话，几轮都是他问的，停在等他（我打开是只读的）
+// - 「把 U-Net 换成 DiT-S…」：Sam Lee 的回合在跑，逐字增量（partial 每 100ms 长一截，写完落成记录再写下一段）；我看得见、不能发不能停
 // - 「Sweep learning rate for the 50k split」：经命令行起的回合在跑，没有逐字，每 1.5 秒多一条整消息（对照）
 // - 「跑 CIFAR-10 记忆化实验…」：我的回合在跑，同样会长
 // - 「Resume: fix flaky test」：未署名（经命令行发的），用户消息没有署名
@@ -462,8 +448,8 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // - 「检查 GPU 占用」：读的时候连不上云电脑（offline）
 // - 「Fix OOM in eval loop…」：上一个回合以出错结束（turnFailure failed）
 // - 「合并两份实验日志的表头」：云电脑上的 Claude 登录失效（turnFailure auth）
-// 发话：文本里带「离线」→ offline；带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；
-// 有人在跑 → busy。
+// 发话：不是我的（别人的 / 未署名的 / 镜像）→ read-only（ipc.ts 按 readOnlyReason 先拒）；文本里带「离线」→ offline；
+// 带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；我的回合在跑（另一台电脑发的）→ busy。
 
 const MODEL = { provider: "anthropic", id: "claude-opus-4-5" } as const;
 
@@ -586,9 +572,9 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
   if (title.startsWith("确认最近邻用 DINOv2")) {
     const lines: [RemoteAuthor, string, string][] = [
       [SAM, "最近邻距离用 DINOv2 特征还是像素空间？我倾向 DINOv2，像素空间对平移太敏感。", "两种都可以算。DINOv2 特征对语义近似更稳，像素空间 L2 更容易解释。我先各跑 1000 张看分布。"],
-      [ME, "两种都跑，画在一张图里，横轴是距离分位数。", "已跑完：DINOv2 下记忆化样本在 0.02 分位以内明显聚集，像素空间几乎分不开。图在 figs/nn_dist.pdf。"],
+      [SAM, "两种都跑，画在一张图里，横轴是距离分位数。", "已跑完：DINOv2 下记忆化样本在 0.02 分位以内明显聚集，像素空间几乎分不开。图在 figs/nn_dist.pdf。"],
       [SAM, "那正文就用 DINOv2，附录放像素空间的对照。阈值怎么定？", "建议用训练集内部最近邻距离的 1% 分位作阈值，这样不依赖生成样本。"],
-      [ME, "阈值按你说的定。把 1% 分位的具体数值和对应的记忆化比例列个表给我。", "| n | 阈值 | 记忆化比例 |\n|---|---|---|\n| 1k | 0.183 | 41.2% |\n| 5k | 0.201 | 12.7% |\n| 50k | 0.214 | 0.8% |\n\n比例随 n 下降的速度和第 3 节的界一致。"],
+      [SAM, "阈值按你说的定。把 1% 分位的具体数值和对应的记忆化比例列个表给我。", "| n | 阈值 | 记忆化比例 |\n|---|---|---|\n| 1k | 0.183 | 41.2% |\n| 5k | 0.201 | 12.7% |\n| 50k | 0.214 | 0.8% |\n\n比例随 n 下降的速度和第 3 节的界一致。"],
     ];
     lines.forEach(([who, ask, answer], i) => {
       const at = now - (lines.length - i) * 9 * 60_000;
@@ -839,9 +825,21 @@ export class RemoteChatFixture {
     return remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === ref.host && w.dir === ref.dir);
   }
 
-  /** 快照里这条是不是镜像会话（主人本机的会话，只读：发话 / 停一律拒） */
-  isMirror(ref: RemoteSessionRef): boolean {
+  /** 快照里这条是不是镜像会话（主人本机的会话） */
+  private isMirror(ref: RemoteSessionRef): boolean {
     return this.summaries.get(ref.sessionId)?.origin !== undefined;
+  }
+
+  /**
+   * 这条会话我只能看的原因（ipc.ts 据此拒发话 / 停），口径同 RemoteChatService.readOnlyReason：镜像 → mirror；
+   * 按当下的快照（改名 / 认领之后「我」会变）author 不是这台云电脑上的我 → not-mine；我的、或快照里没有（新开）→ null
+   */
+  readOnlyReason(ref: RemoteSessionRef): "mirror" | "not-mine" | null {
+    if (ref.mirror !== undefined || this.isMirror(ref)) return "mirror";
+    const workspace = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === ref.host && w.dir === ref.dir);
+    const session = workspace?.sessions.find((s) => s.id === ref.sessionId);
+    if (workspace === undefined || session === undefined) return null;
+    return session.author !== null && session.author.id === workspace.me ? null : "not-mine";
   }
 
   private chat(ref: RemoteSessionRef): ChatState {

@@ -26,8 +26,6 @@ function session(id: string, overrides: Record<string, unknown> = {}): Record<st
     state: "waiting",
     lastActiveAt: NOW - 60_000,
     author: null,
-    drivenBy: null,
-    lastDrivenBy: null,
     ...overrides,
   };
 }
@@ -82,7 +80,8 @@ describe("syncRemote", () => {
             me: ME_AUTHOR,
             workspaces: [
               workspace("/home/dev/ddpm", [
-                session("11111111-1111-4111-8111-111111111111", { author: ME_AUTHOR, lastDrivenBy: SAM }),
+                // 老版本助手还会回 drivenBy / lastDrivenBy（共同驾驶时代的字段）：照收，不带进摘要
+                session("11111111-1111-4111-8111-111111111111", { author: ME_AUTHOR, drivenBy: SAM, lastDrivenBy: SAM }),
                 session("22222222-2222-4222-8222-222222222222"),
                 { id: "not-a-uuid", title: "坏", state: "idle", lastActiveAt: NOW }, // 丢
               ], { name: "扩散模型泛化" }),
@@ -120,7 +119,8 @@ describe("syncRemote", () => {
     );
     const first = snapshot.workspaces[0]?.sessions[0];
     assert.equal(first?.author?.id, ME_AUTHOR.id);
-    assert.equal(first?.lastDrivenBy?.id, SAM.id); // 最后一轮是 Sam 发的话
+    assert.equal(Reflect.has(first ?? {}, "lastDrivenBy"), false);
+    assert.equal(Reflect.has(first ?? {}, "drivenBy"), false);
     assert.equal(first?.host, "gpubox");
     assert.equal(first?.dir, "/home/dev/ddpm");
   });
@@ -144,8 +144,6 @@ describe("syncRemote", () => {
               author: null,
               state: "waiting",
               lastActiveAt: NOW - 120_000,
-              drivenBy: null,
-              lastDrivenBy: null,
             },
           ],
         },

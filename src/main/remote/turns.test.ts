@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const ME = { identityId: testPersonId("a") };
@@ -76,7 +76,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
-  test("同一会话第二个 start 吃 busy（带正在让它干活的人）；stop 杀掉进程组、记账、tail 变 done", async () => {
+  test("同一会话第二个 start（我另一台电脑，同一个身份）吃 busy（带锁里的人）；stop 杀掉进程组、记账、tail 变 done", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {
       const workDir = join(rig.root, "proj");
@@ -89,8 +89,9 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
         dir: workDir,
         sessionId: SID,
         prompt: "插队",
+        resume: true,
         claudePath,
-        ...SAM,
+        ...ME,
       });
       assert.equal(second.started, false);
       if (!second.started) assert.deepEqual(second.busy, { id: ME.identityId, name: "Alex" }); // 锁文件里写的持有者（名字按名册查）
@@ -110,6 +111,38 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     }
   });
 
+  test("只有开会话的人能续、能停（助手按 owners.json 认主人，第二道防线）：别人续 / 停我的会话、谁续未署名的会话都吃 not-owner，回合不受影响", async () => {
+    const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
+    try {
+      const workDir = join(rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      await prepare(rig, workDir);
+      const record = join(rig.root, "record.txt");
+      const claudePath = await installFakeClaude(rig, record);
+      const mine = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "我开的", claudePath, ...ME });
+      assert.ok(mine.started);
+      const notOwner = (error: unknown): boolean => error instanceof HelperCallError && error.code === "not-owner";
+      // Sam 续我的会话：不论有没有回合在跑，都是 not-owner（不是 busy，也不进锁）
+      await assert.rejects(startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "替他说", resume: true, claudePath, ...SAM }), notOwner);
+      // Sam 假装「新开」同一个 id：同样拒（已有主人）
+      await assert.rejects(startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "替他说", resume: false, claudePath, ...SAM }), notOwner);
+      // Sam 停我的回合：拒，回合还在跑；不带身份的停也拒
+      await assert.rejects(stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, ...SAM }), notOwner);
+      await assert.rejects(stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, identityId: null }), notOwner);
+      assert.equal((await tailTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, offset: 0 })).done, false);
+      // 我（任何一台电脑）停得了
+      assert.equal((await stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, ...ME })).stopped, true);
+      // 未署名的会话（没有主人：命令行 / 别的工具开的）：谁都续不了，我也一样
+      const unsigned = "aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb";
+      await assert.rejects(startTurn(rig.exec, "local", { dir: workDir, sessionId: unsigned, prompt: "x", resume: true, claudePath, ...ME }), notOwner);
+      const ledger = await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8");
+      assert.ok(!ledger.includes(SAM.identityId), "被拒的请求不记账");
+      assert.ok(!(await readFile(record, "utf8")).includes("--resume"), "被拒的请求没起 claude");
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
   test("续会话用 --resume；stop 一个没在跑的回合回 not-running", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "1" });
     try {
@@ -118,6 +151,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       await prepare(rig, workDir);
       const record = join(rig.root, "record.txt");
       const claudePath = await installFakeClaude(rig, record);
+      await ownSessionOnRig(rig, SID, ME.identityId); // 这条是我开的：只有开它的人能续
       const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "续", resume: true, claudePath, ...ME });
       assert.ok(started.started);
       await waitFor(async () => (await tailTurn(rig.exec, "local", { sessionId: SID, turnId: started.turnId, offset: 0 })).done, 6000, "回合结束");
