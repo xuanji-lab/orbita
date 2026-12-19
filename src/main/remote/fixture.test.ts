@@ -48,3 +48,20 @@ test("fixture 的共享只演状态：同步中 → 已同步；「游戏开发�
     fixture.removeWorkspace({ host: "gpubox", dir });
   }
 });
+
+test("full 场景的会话保留天数：一台默认 30 天（要提示）、一台调长过（不提示）、一台读不懂", () => {
+  const fixture = new RemoteSetupFixture("full", null);
+  const days = fixture.get().computers.map((computer) => {
+    const probe = fixture.probe({ id: computer.id });
+    return [computer.name, probe.reachable ? (probe.retention?.days ?? null) : null];
+  });
+  assert.deepEqual(
+    days.filter(([, d]) => d !== null),
+    [
+      ["gpubox", 3650],
+      ["labbox", "default"],
+      ["mac-mini", 14],
+      ["render-box", "unknown"],
+    ],
+  );
+});

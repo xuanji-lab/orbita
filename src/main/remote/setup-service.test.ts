@@ -187,6 +187,89 @@ describe("探测（测试连接）", () => {
     }
   });
 
+  test("会话保留天数：读 Orbita 用的那个登录目录的 settings.json（只读）；缺省 = default，读不懂 = unknown", async () => {
+    const { rig, setup } = await makeRig();
+    try {
+      const home = rig.home;
+      const claudeDir = join(home, ".claude");
+      await mkdir(claudeDir, { recursive: true });
+      const settings = join(claudeDir, "settings.json");
+      const probeDays = async (claudeConfigDir: string | null = null): Promise<unknown> => {
+        const probe = await setup.probe({ draft: { name: "x", ssh: "local", claudeConfigDir } });
+        assert.ok(probe.reachable);
+        return probe.retention === undefined ? undefined : [probe.retention.dir, probe.retention.days];
+      };
+      // 自动、没有可用登录：回落到 ~/.claude
+      assert.deepEqual(await probeDays(), [claudeDir, "default"]); // 文件不在
+      const cases: [string, unknown][] = [
+        ["{}", "default"],
+        [JSON.stringify({ theme: "dark" }), "default"],
+        [JSON.stringify({ cleanupPeriodDays: 90, theme: "dark" }), 90],
+        [JSON.stringify({ cleanupPeriodDays: 3650 }), 3650],
+        ["{not json", "unknown"],
+        ["", "unknown"],
+        ["[]", "unknown"],
+        ["30", "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: 0 }), "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: -5 }), "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: 1.5 }), "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: "30" }), "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: true }), "unknown"],
+        [JSON.stringify({ cleanupPeriodDays: null }), "unknown"],
+      ];
+      for (const [content, expected] of cases) {
+        await writeFile(settings, content, "utf8");
+        assert.deepEqual(await probeDays(), [claudeDir, expected], content);
+      }
+      // 读不了（权限）与「settings.json 是个目录」：unknown
+      await writeFile(settings, JSON.stringify({ cleanupPeriodDays: 90 }), "utf8");
+      await chmod(settings, 0o000);
+      if (process.getuid?.() !== 0) assert.deepEqual(await probeDays(), [claudeDir, "unknown"]);
+      await chmod(settings, 0o600);
+      // 配置了登录目录：读它，不读 ~/.claude
+      const custom = join(rig.root, "custom-login");
+      await mkdir(custom, { recursive: true });
+      await writeFile(join(custom, "settings.json"), JSON.stringify({ cleanupPeriodDays: 7 }), "utf8");
+      assert.deepEqual(await probeDays(custom), [custom, 7]);
+      // 自动且有可用的登录目录：读那个
+      const profile = join(home, ".config", "orca", "claude-profiles", "p1", "home");
+      await credentials(profile, { accessToken: SECRET, refreshToken: SECRET, expiresAt: Date.now() - 1000 });
+      assert.deepEqual(await probeDays(), [profile, "default"]);
+      await mkdir(join(profile, "settings.json"));
+      assert.deepEqual(await probeDays(), [profile, "unknown"]);
+      // 只读：探测没改任何一个 settings.json
+      assert.equal(await readFile(settings, "utf8"), JSON.stringify({ cleanupPeriodDays: 90 }));
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("旧版助手不回保留天数：探测照样成功，没有 retention", async () => {
+    const answers = [
+      { code: 0, stdout: "home:/home/dev\npy3:yes\n", stderr: "", timedOut: false, spawnError: null },
+    ];
+    let calls = 0;
+    const setup = new CloudSetupService({
+      configPath: "/nonexistent/remote.json",
+      exec: (request: SshExecRequest): Promise<SshExecResult> => {
+        calls += 1;
+        const fixed = answers[0];
+        if (calls === 1 && fixed !== undefined) return Promise.resolve(fixed);
+        // 助手：已就位（版本对得上）与 probe 的回答都走这里；probe 回旧格式（loginDirs 里没有 retention）
+        if (request.command.startsWith("python3 ")) {
+          const reply = { ok: true, data: { home: "/home/dev", claudePath: null, python3: true, people: [], me: null, loginDirs: [{ dir: "/home/dev/.claude", usable: true, expiresAt: null }] } };
+          return Promise.resolve({ code: 0, stdout: `${JSON.stringify(reply)}\n`, stderr: "", timedOut: false, spawnError: null });
+        }
+        return Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null });
+      },
+      requestSidebarSync: () => undefined,
+    });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "x", claudeConfigDir: null } });
+    assert.ok(probe.reachable, JSON.stringify(probe));
+    assert.equal(probe.retention, undefined);
+    assert.equal(probe.loginDir?.dir, "/home/dev/.claude");
+  });
+
   test("连不上：回细分原因码与原话", async () => {
     const setup = new CloudSetupService({
       configPath: "/nonexistent/remote.json",

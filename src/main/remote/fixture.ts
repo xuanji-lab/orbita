@@ -42,6 +42,7 @@ import type {
   CloudListDirsArgs,
   CloudListDirsResult,
   CloudLoginDir,
+  CloudRetention,
   CloudNameResult,
   CloudPerson,
   CloudProbe,
@@ -1021,7 +1022,10 @@ interface FixtureComputer {
   probe: CloudProbe;
 }
 
-function okProbe(loginDirs: CloudLoginDir[], extra?: { claudePath?: string | null; python3?: boolean }): CloudProbe {
+function okProbe(
+  loginDirs: CloudLoginDir[],
+  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention },
+): CloudProbe {
   return {
     reachable: true,
     // 名册里的我与全体在 RemoteSetupFixture.probe 里按 FIXTURE_IDENTITIES 现填
@@ -1032,6 +1036,7 @@ function okProbe(loginDirs: CloudLoginDir[], extra?: { claudePath?: string | nul
     python3: extra?.python3 ?? true,
     loginDirs,
     loginDir: loginDirs.find((d) => d.usable) ?? null,
+    ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
   };
 }
 
@@ -1039,11 +1044,15 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
   const good = (dir: string, days: number): CloudLoginDir => ({ dir, usable: true, expiresAt: now + days * DAY_MS });
   const gpubox: FixtureComputer = {
     computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null, me: null },
-    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }]),
+    // 保留天数已调长（≥ 365）：卡上不提示
+    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }], {
+      retention: { dir: `${HOME}/.config/orca/claude-profiles/main/home`, days: 3650 },
+    }),
   };
   const labbox: FixtureComputer = {
     computer: { id: "labbox", name: "labbox", ssh: "dev@labbox", claudeConfigDir: null, me: null },
-    probe: okProbe([good(`${HOME}/.claude`, 9)]),
+    // Claude Code 默认的 30 天：卡上提示，给改成 3650 的命令
+    probe: okProbe([good(`${HOME}/.claude`, 9)], { retention: { dir: `${HOME}/.claude`, days: "default" } }),
   };
   if (kind === "empty") return [];
   if (kind === "typical") return [gpubox, labbox];
@@ -1056,12 +1065,16 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     },
     {
       computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null, me: null },
-      probe: okProbe([{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }]),
+      // 写明了 14 天、登录目录不在家目录下 .claude 的位置：命令里写这个目录的绝对路径
+      probe: okProbe([{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }], {
+        retention: { dir: "/Users/alex/.claude", days: 14 },
+      }),
     },
     {
       computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null },
       // 全新的云电脑：名册是空的，起名时没有「这是我」可选
-      probe: okProbe([good("/home/render/.claude", 30)]),
+      // settings.json 读不懂：中性的一行，不给命令
+      probe: okProbe([good("/home/render/.claude", 30)], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
     },
     {
       computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null, me: null },
@@ -1076,7 +1089,7 @@ function draftProbe(draft: CloudComputerDraft): CloudProbe {
   if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
   if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
-  return okProbe([{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }]);
+  return okProbe([{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
 }
 
 const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "generative-models", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
