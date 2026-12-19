@@ -2,7 +2,8 @@
  * 共享工作区的 fixture 数据源（原型阶段唯一的数据源）。
  *
  * 由环境变量 ORBITA_REMOTE_FIXTURE=<场景名> 打开：full（满载）/ typical（平常）/ empty（连上了没会话）/
- * none（开了这个功能、还没有任何共享工作区）/ offline（连不上）。**全部是合成数据**：不读真实会话、不连服务器、不碰密钥。时间都按「现在往前推」造，
+ * none（开了这个功能、还没有任何共享工作区）/ offline（gpubox 连不上：侧栏照样列两小时前同步到的那份平常场景，
+ * 一律不说在跑 / 在等，打开会话读不到、发话 / 停 / 留言 / 起名都回连不上）。**全部是合成数据**：不读真实会话、不连服务器、不碰密钥。时间都按「现在往前推」造，
  * 截图任何时候拍，行尾的「多久没动」都对得上场景。
  *
  * 量级照真实数字造（2026-12-05 服务器 gpubox：8 个目录、32 条 Claude Code 会话，最多的一个目录 16 条）：
@@ -31,6 +32,11 @@
  * jordan 写给所有人的（没看过）；Sam Lee 写给我、我已标完成的；一个已经从名册里移除的人写给所有人的（不署名）；
  * Sam Lee 写给 jordan 的（别人之间的）。发、标完成 / 重新打开、撤回都在内存里改，主进程的拒绝同真实一支；
  * offline 场景发留言回连不上（草稿留在输入框里）。
+ *
+ * 断开一段时间（2026-12-20）：ORBITA_REMOTE_FIXTURE_OFFLINE=<多久后断开，毫秒>[,<多久后连回来，毫秒>]（从应用启动算，
+ * ipc.ts 读它调 setFixtureOfflineWindow）让任一场景的 gpubox 在这段时间里连不上：侧栏照样列断开那一刻的那份（同真实
+ * 数据源的「上次同步」，source.ts 的 offlineWorkspace），读 / 发 / 停 / 留言 / 起名都回连不上；到点连回来，整份换回在线的。
+ * 断开前打开过的会话在本机缓存里（fixture 自己的缓存目录），断开后再打开看到缓存与「连不上」那句；没打开过的看到「没在这台电脑上打开过」。
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
@@ -70,6 +76,7 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
+import { offlineWorkspace } from "./source.ts";
 import type {
   RemoteAuthor,
   RemoteOmitted,
@@ -358,18 +365,72 @@ export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSna
   // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
   // 新建 / 移除共享工作区（RemoteSetupFixture）改的是模块里的名单增减，这里合进去
   // 署名与「我」按各台云电脑的名册现查（FIXTURE_IDENTITIES）：设置页里改名 / 认领之后，下一份快照就变
+  // gpubox 连不上时（offline 场景 / 断开的那段时间）：它的工作区是断开那一刻同步到的那份（会话的时刻停在那时），
+  // 再经 offlineWorkspace 标连不上、不说在跑 / 在等——同真实数据源
+  const since = fixtureOfflineSince(scene, now);
   const base = remoteFixtureBase(scene, now);
+  const frozen = since === null ? null : remoteFixtureBase(scene, since);
   const workspaces = [
-    ...base.workspaces.filter((w) => !FIXTURE_REMOVED.has(`${w.host}\u0000${w.dir}`)),
-    ...FIXTURE_ADDED.map((w) => ({ ...w, connection: { status: "online" as const, syncedAt: now - 2_000 } })),
-  ].map((w) => ({
-    ...w,
-    me: meOn(w.host),
-    sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
-    notes: notesOf(scene, w.host, w.dir, now),
-  }));
+    ...base.workspaces
+      .map((w) => (w.host === HOST ? (frozen?.workspaces.find((old) => old.dir === w.dir) ?? w) : w))
+      .filter((w) => !FIXTURE_REMOVED.has(`${w.host}\u0000${w.dir}`)),
+    ...FIXTURE_ADDED.map((w) => ({ ...w, connection: { status: "online" as const, syncedAt: (w.host === HOST ? since : null) ?? now - 2_000 } })),
+  ].map((w) => {
+    const filled: RemoteWorkspace = {
+      ...w,
+      me: meOn(w.host),
+      sessions: w.sessions.map((s) => ({ ...s, author: resolveAuthor(w.host, s.author) })),
+      notes: notesOf(scene, w.host, w.dir, now),
+    };
+    return since !== null && w.host === HOST ? offlineWorkspace(filled, now, "timeout") : filled;
+  });
   return { ...base, workspaces, fixture: true };
 }
+
+/** ORBITA_REMOTE_FIXTURE_OFFLINE 给的那段时间（绝对时刻；until = null 一直连不上）；没给 = null */
+let FIXTURE_OFFLINE_WINDOW: { from: number; until: number | null } | null = null;
+/** offline 场景：「两小时前最后一次同步上」的那一刻（第一次拼快照时定下，之后不动——「上次同步于」跟着变旧） */
+let FIXTURE_OFFLINE_SCENE_SINCE: number | null = null;
+
+/** ipc.ts 按 ORBITA_REMOTE_FIXTURE_OFFLINE 设（测试也用）；null = 不断开 */
+export function setFixtureOfflineWindow(window: { from: number; until: number | null } | null): void {
+  FIXTURE_OFFLINE_WINDOW = window;
+}
+
+/**
+ * ORBITA_REMOTE_FIXTURE_OFFLINE 的值 → 断开的那段时间（绝对时刻）。「<断开>」或「<断开>,<连回来>」，毫秒、从 now 算；
+ * 连回来不晚于断开、或写得不对 → null（不断开，打一行警告）
+ */
+export function fixtureOfflineWindowFromEnv(raw: string | undefined, now: number): { from: number; until: number | null } | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const parts = raw.split(",").map((part) => part.trim());
+  const numbers = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+  const [after, back] = numbers;
+  if (parts.length > 2 || after === undefined || Number.isNaN(after) || (back !== undefined && (Number.isNaN(back) || back <= after))) {
+    console.warn(`[remote] ORBITA_REMOTE_FIXTURE_OFFLINE=${raw} 看不懂（要「<断开毫秒>」或「<断开毫秒>,<连回来毫秒>」），不断开`);
+    return null;
+  }
+  return { from: now + after, until: back === undefined ? null : now + back };
+}
+
+/** gpubox 此刻连不上的话，最后一次同步上的时刻；连得上回 null */
+function fixtureOfflineSince(scene: RemoteFixtureScene, now: number): number | null {
+  if (scene === "offline") {
+    FIXTURE_OFFLINE_SCENE_SINCE ??= now - 2 * HOUR;
+    return FIXTURE_OFFLINE_SCENE_SINCE;
+  }
+  const window = FIXTURE_OFFLINE_WINDOW;
+  if (window === null || now < window.from || (window.until !== null && now >= window.until)) return null;
+  return window.from;
+}
+
+/** 这台云电脑此刻在 fixture 里连不上吗（只有 gpubox 会断） */
+export function fixtureHostOffline(scene: RemoteFixtureScene, host: string, now: number): boolean {
+  return host === HOST && fixtureOfflineSince(scene, now) !== null;
+}
+
+/** fixture 里「连不上」的那句技术细节（同 ssh 超时） */
+const FIXTURE_TIMEOUT = "ssh: connect to host gpubox port 22: Operation timed out";
 
 // ———————————————————— 留言：内存里的一份 ————————————————————
 
@@ -494,8 +555,8 @@ export class RemoteNotesFixture {
   post(args: RemoteNotePostArgs): RemoteNotePostResult {
     const workspace = this.workspace(args.host, args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "unknown-workspace", detail: `${args.workspaceId} (fixture)` };
-    // offline 场景演「云电脑已经连不上」：侧栏可能还画着睡前那份在线的快照，发 / 改照样连不上（同读记录）
-    if (this.scene === "offline" || workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    // 云电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
+    if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
     const me = workspace.me;
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
     if (args.to === me) return { ok: false, failure: "invalid", detail: "a note cannot be addressed to its author" };
@@ -525,8 +586,8 @@ export class RemoteNotesFixture {
   update(args: RemoteNoteUpdateArgs): RemoteNoteUpdateResult {
     const workspace = this.workspace(args.host, args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "not-found", detail: `${args.workspaceId} (fixture)` };
-    // offline 场景演「云电脑已经连不上」：侧栏可能还画着睡前那份在线的快照，发 / 改照样连不上（同读记录）
-    if (this.scene === "offline" || workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
+    // 云电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
+    if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
     const me = workspace.me;
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
     const note = workspace.notes.items.find((n) => n.id === args.noteId);
@@ -626,24 +687,11 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
     // 开了这个功能（数据源在），但一个共享工作区都还没建
     return { workspaces: [] };
   }
-  // offline：演「电脑睡醒、云电脑已经连不上」。侧栏先是睡前同步到的那份（平常那组，两小时前，一律画成空闲——
-  // 在跑 / 等回复是会过期的事实）；点开其中一条，读一律连不上（RemoteChatFixture.read）：本机缓存里有它的，先看到
-  // 缓存，说「连不上云电脑，这是多久前看到的内容」。读第一次发现连不上之后侧栏变成连不上（同真实数据源：读失败
-  // 催一次侧栏同步），开着的那条照旧留着缓存
-  const last = remoteFixtureBase("typical", now - 2 * HOUR);
-  return {
-    workspaces: last.workspaces.map((w) => ({
-      ...w,
-      connection: FIXTURE_OFFLINE_NOTICED.noticed
-        ? { status: "offline", triedAt: now, reason: "timeout", syncedAt: now - 2 * HOUR }
-        : { status: "online", syncedAt: now - 2 * HOUR },
-      sessions: w.sessions.map((session) => ({ ...session, state: "idle" })),
-    })),
-  };
+  // offline：演「云电脑连不上」。底子是平常那组；remoteFixture 拿两小时前那一刻的这份、标连不上（fixtureOfflineSince）。
+  // 点开其中一条，读一律连不上（RemoteChatFixture.read）：本机缓存里有它的，看到缓存与「这是多久前看到的内容」；
+  // 没有的，看到「没在这台电脑上打开过」
+  return remoteFixtureBase("typical", now);
 }
-
-/** offline 场景：对话区的读是否已经发现连不上（发现之前侧栏是睡前那份，之后是「连不上」） */
-const FIXTURE_OFFLINE_NOTICED = { noticed: false };
 
 // ———————————————————— 对话区 fixture：合成记录、发话、停、进展 ————————————————————
 //
@@ -1110,13 +1158,7 @@ export class RemoteChatFixture {
   }
 
   read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
-    if (this.scene === "offline") {
-      if (!FIXTURE_OFFLINE_NOTICED.noticed) {
-        FIXTURE_OFFLINE_NOTICED.noticed = true;
-        this.onSnapshot(remoteFixture(this.scene, Date.now()));
-      }
-      return { ok: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out", fixture: true };
-    }
+    if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT, fixture: true };
     const state = this.chat(ref);
     if (FIXTURE_UNSHARED.has(ref.sessionId)) {
       return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };
@@ -1153,12 +1195,32 @@ export class RemoteChatFixture {
       push(result);
     };
     emit();
+    // 断开 / 连回来（ORBITA_REMOTE_FIXTURE_OFFLINE）：每秒看一眼，变了推一份（连回来推整份，同真实一支的轮询恢复）
+    let offline = fixtureHostOffline(this.scene, ref.host, Date.now());
+    const edges = setInterval(() => {
+      const now = fixtureHostOffline(this.scene, ref.host, Date.now());
+      if (now === offline) return;
+      offline = now;
+      if (!now) cursor = undefined;
+      emit();
+    }, 1_000);
+    const stopEdges = (): void => clearInterval(edges);
+    const stop = this.watchInner(ref, emit);
+    return () => {
+      stopEdges();
+      stop();
+    };
+  }
+
+  private watchInner(ref: RemoteSessionRef, emit: () => void): () => void {
     if (this.isMirror(ref)) return this.watchMirror(ref, emit);
     const streaming = this.chat(ref).stream;
     if (streaming !== undefined) {
       const timer = setInterval(() => {
         const state = this.chat(ref);
         if (state.turn === null || state.stream === undefined) return;
+        // 连不上时看不到：先不往下长，连回来接着长
+        if (fixtureHostOffline(this.scene, ref.host, Date.now())) return;
         if (stepStream(state, ref.sessionId)) emit();
       }, 100);
       this.timers.set(ref.sessionId, timer);
@@ -1167,6 +1229,8 @@ export class RemoteChatFixture {
     const timer = setInterval(() => {
       const state = this.chat(ref);
       if (state.turn === null) return;
+      // 连不上时云电脑上照样在跑，只是看不到：先不往下放，连回来接着放
+      if (fixtureHostOffline(this.scene, ref.host, Date.now())) return;
       // 开场那句还在写：先再长一截，下一拍整句连同工具调用落成记录
       const lead = leadText(state.script[0]);
       const writing = state.partial;
@@ -1210,7 +1274,7 @@ export class RemoteChatFixture {
         this.onSnapshot(remoteFixture(this.scene, Date.now()));
         return;
       }
-      if (this.mirrorInfo(ref)?.ownerOnline !== true) return;
+      if (this.mirrorInfo(ref)?.ownerOnline !== true || fixtureHostOffline(this.scene, ref.host, Date.now())) return;
       const next = state.script.shift();
       if (next === undefined) return;
       state.records.push({ ...next, timestamp: Date.now() });
@@ -1227,7 +1291,7 @@ export class RemoteChatFixture {
   }
 
   send(args: RemoteSendArgs): RemoteSendResult {
-    if (args.text.includes("离线")) return { started: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
+    if (args.text.includes("离线") || fixtureHostOffline(this.scene, args.host, Date.now())) return { started: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (args.text.includes("没登录")) {
       return { started: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired (/home/dev/.claude expired 2026-12-02)" };
     }
@@ -1253,6 +1317,7 @@ export class RemoteChatFixture {
   }
 
   stop(args: RemoteStopArgs): RemoteStopResult {
+    if (fixtureHostOffline(this.scene, args.host, Date.now())) return { stopped: false, reason: "offline", detail: FIXTURE_TIMEOUT };
     const state = this.chat(args);
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
     state.turn = null;
@@ -1381,12 +1446,19 @@ export class RemoteSetupFixture {
     return [...this.linkViews.values()];
   }
 
+  /** 这台此刻的探测结果：gpubox 断开的那段时间（offline 场景 / ORBITA_REMOTE_FIXTURE_OFFLINE）一律连不上 */
+  private probeOf(entry: FixtureComputer): CloudProbe {
+    if (!fixtureHostOffline(this.scene, entry.computer.name, Date.now())) return entry.probe;
+    return { reachable: false, reason: "timeout", detail: FIXTURE_TIMEOUT };
+  }
+
   /** 共享：只演状态（同步中 → 已同步 / 传不上去），什么都不传 */
   link(args: CloudLinkArgs): CloudLinkResult {
     if (this.linkViews.has(args.localWorkspaceId)) return { ok: false, failure: "already-linked", detail: "already shared" };
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
-    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const host = entry.computer.name;
     if (meOn(host) === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
     const target = remoteFixture(this.scene, Date.now()).workspaces.find((w) => w.host === host && w.id === args.cloudWorkspaceId);
@@ -1411,7 +1483,7 @@ export class RemoteSetupFixture {
   unlink(args: CloudUnlinkArgs): CloudUnlinkResult {
     const view = this.linkViews.get(args.localWorkspaceId);
     if (view === undefined) return { ok: true, deleted: true };
-    if (view.state === "failing" || view.state === "pending-unlink") {
+    if (view.state === "failing" || view.state === "pending-unlink" || fixtureHostOffline(this.scene, view.computerName, Date.now())) {
       this.linkViews.set(args.localWorkspaceId, { ...view, state: "pending-unlink", failure: null, pendingSessions: 0 });
       this.emitLinks();
       return { ok: true, deleted: false };
@@ -1497,8 +1569,9 @@ export class RemoteSetupFixture {
   setName(args: CloudSetNameArgs): CloudNameResult {
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
-    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
-    if (!entry.probe.python3) return { ok: false, failure: "invalid", detail: "python3: command not found" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    if (!probe.python3) return { ok: false, failure: "invalid", detail: "python3: command not found" };
     const identity = identityOf(entry.computer.name);
     const name = args.name.trim();
     const id = identity.local?.id ?? randomBytes(16).toString("hex");
@@ -1516,7 +1589,8 @@ export class RemoteSetupFixture {
   adopt(args: CloudAdoptArgs): CloudNameResult {
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
-    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const identity = identityOf(entry.computer.name);
     const name = identity.people.get(args.personId);
     if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
@@ -1528,16 +1602,18 @@ export class RemoteSetupFixture {
     if ("draft" in args) return draftProbe(args.draft);
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
-    if (!entry.probe.reachable || !entry.probe.python3) return entry.probe;
+    const probe = this.probeOf(entry);
+    if (!probe.reachable || !probe.python3) return probe;
     const host = entry.computer.name;
     const me = meOn(host);
-    return { ...entry.probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: peopleOf(host) };
+    return { ...probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: peopleOf(host) };
   }
 
   listDirs(args: CloudListDirsArgs): CloudListDirsResult {
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
-    if (entry === undefined || !entry.probe.reachable) {
-      return { ok: false, failure: "offline", detail: entry !== undefined && !entry.probe.reachable ? entry.probe.detail : "no such computer" };
+    const probe = entry === undefined ? null : this.probeOf(entry);
+    if (entry === undefined || probe === null || !probe.reachable) {
+      return { ok: false, failure: "offline", detail: probe !== null && !probe.reachable ? probe.detail : "no such computer" };
     }
     const path = args.path ?? HOME;
     if (path === "/root" || path === `${HOME}/private`) return { ok: false, failure: "permission", detail: `ls: cannot open directory '${path}': Permission denied` };
@@ -1560,7 +1636,8 @@ export class RemoteSetupFixture {
   addWorkspace(args: CloudAddWorkspaceArgs): CloudWorkspaceResult {
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
     if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
-    if (!entry.probe.reachable) return { ok: false, failure: "offline", detail: entry.probe.detail };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const host = entry.computer.name;
     if (remoteFixture(this.scene, Date.now()).workspaces.some((w) => w.host === host && w.dir === args.dir)) {
       return { ok: false, failure: "duplicate", detail: args.dir };
@@ -1571,6 +1648,7 @@ export class RemoteSetupFixture {
   }
 
   removeWorkspace(args: CloudRemoveWorkspaceArgs): CloudWorkspaceResult {
+    if (fixtureHostOffline(this.scene, args.host, Date.now())) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     const added = FIXTURE_ADDED.findIndex((w) => w.host === args.host && w.dir === args.dir);
     if (added >= 0) FIXTURE_ADDED.splice(added, 1);
     else FIXTURE_REMOVED.add(`${args.host}\u0000${args.dir}`);

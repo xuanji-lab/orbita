@@ -9,10 +9,10 @@
  * 所以停在等回复、且是我开的（author.id === me）才算等我；别人的会话停下了 = 「停下了」，画成空闲的样子（不亮饼）、
  * 不进任何计数、可以退到「再显示」后面——那是别人的下一步，不是我的。
  */
-import type { RemoteSessionSummary } from "@shared/remote-sessions";
+import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { aggregateRunStates } from "../features/notify/completion-notice.ts";
 import type { Messages } from "../messages-en.ts";
-import { sessionAgeLabel } from "./relative-time.ts";
+import { relativeTime, sessionAgeLabel } from "./relative-time.ts";
 import type { PieFill } from "./status-pie.ts";
 
 /** 停在等回复、且是我开的（只有我能接着聊）：在等我 */
@@ -160,4 +160,69 @@ export function mirrorRowText(
     ...(origin.ownerOnline ? [] : [t.remoteMirror.rowOwnerOffline(synced)]),
   ].join("\n");
   return { marker, tip, age: origin.ownerOnline ? sessionAgeLabel(session.lastActiveAt, now, t) : t.remoteMirror.rowSynced(synced) };
+}
+
+/**
+ * 连不上的云电脑（2026-12-20）：侧栏照样列上次同步到的那份（会话不说在跑 / 在等，主进程已经改成空闲），
+ * 「连不上 + 上次同步于多久前」每台云电脑只说一次——说在快照里它的第一个共享工作区里。回那些工作区。
+ * 只看快照里的数据，别的页面（队友页）同样能用
+ */
+export function staleNoticeWorkspaces(workspaces: readonly RemoteWorkspace[]): Set<RemoteWorkspace> {
+  const hosts = new Set<string>();
+  const first = new Set<RemoteWorkspace>();
+  for (const workspace of workspaces) {
+    if (workspace.connection.status !== "offline" || hosts.has(workspace.host)) continue;
+    hosts.add(workspace.host);
+    first.add(workspace);
+  }
+  return first;
+}
+
+/**
+ * 连不上的共享工作区上次同步于多久前（「2 小时前」）；在线或从没同步过回 null。
+ * 侧栏的那一句与留言视图的那一句都用它：同一份数据（connection.syncedAt）、同一种说法，两处说的一样
+ */
+export function staleAge(workspace: RemoteWorkspace, t: Messages): string | null {
+  const connection = workspace.connection;
+  if (connection.status !== "offline" || connection.syncedAt === null) return null;
+  return relativeTime(connection.syncedAt, t);
+}
+
+/** 连不上的那一句：连不上 {云电脑}：{原因}。下面是上次同步到的名单（多久前）。在线回 null */
+export function staleLine(workspace: RemoteWorkspace, t: Messages): string | null {
+  const connection = workspace.connection;
+  if (connection.status !== "offline") return null;
+  return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
+}
+
+/**
+ * 主区此刻在看什么的指纹（节顶那一句收不收按它）：盖着的页（设置 / 周看板）、开着的远程会话、留言视图、本地会话、
+ * 文件视图，加上「新任务」的次数——本来就在首页时点新任务，前几样都不变，也算去做别的了
+ */
+export function sectionNavKey(view: {
+  overlay: string | null;
+  remoteChat: string | null;
+  notes: { host: string; workspaceId: string } | null;
+  local: string | null;
+  files: { mode: string; workspaceId: string } | null;
+  newTask: number;
+}): string {
+  return JSON.stringify([view.overlay, view.remoteChat, view.notes, view.local, view.files, view.newTask]);
+}
+
+/** 共享工作区节顶那一句：说了什么、是不是因为某台云电脑连不上（null = 不是）、说的时候主区在看什么 */
+export interface SectionNote {
+  text: string;
+  host: string | null;
+  nav: string;
+}
+
+/**
+ * 节顶那一句还留不留（2026-12-20）：它回答的是一次点击，不是常驻状态。用户去看别的了（主区换了：nav 变了）→ 收起；
+ * 因为某台云电脑连不上而说的，快照里那台又连上了 → 收起。快照还在读（null）时不凭它收
+ */
+export function sectionNoteStays(note: SectionNote, workspaces: readonly RemoteWorkspace[] | null, nav: string): boolean {
+  if (note.nav !== nav) return false;
+  if (note.host === null || workspaces === null) return true;
+  return !workspaces.some((workspace) => workspace.host === note.host && workspace.connection.status === "online");
 }

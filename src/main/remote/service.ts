@@ -18,15 +18,22 @@
  * 留言（notes.ts）跟着同一次同步回来：这里按云电脑缓存上次读到的留言（list 带指纹，没变助手只回 unchanged），
  * 并给每条盖上本机记的看过（<configDir>/remote-notes-seen.json）。标看过（markNotesSeen）不连云电脑：
  * 记下、重新盖一遍、推给订阅者。
+ *
+ * 连不上时照样列（2026-12-20）：每台云电脑同步上时把它那一份存在本机（last-sync.ts）；应用启动后第一次同步拿它当
+ * 「上一份」，于是连不上的云电脑照样列出上次同步到的工作区、会话与留言（标 offline、上次同步于多久前，见
+ * source.ts 的 offlineWorkspace）。连上了就整份换成真的，不合并。同步上时顺手清掉本机缓存里这台云电脑上已经
+ * 不在名单里的会话（view-cache.ts 的 pruneHost）。
  */
 import { dirname, join } from "node:path";
 import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
-import type { RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
+import type { RemoteSnapshot, RemoteWorkspace, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
-import { loadRemoteConfig, type RemoteConfig } from "./config.ts";
+import { loadRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
-import { syncRemote } from "./source.ts";
+import type { LastSyncStore } from "./last-sync.ts";
+import { syncRemote, type HostListing } from "./source.ts";
+import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
 /** 一台云电脑最近一次没同步上的原因（细分码 + ssh / 助手的原话，已截断） */
@@ -50,13 +57,23 @@ export interface RemoteServiceDeps {
   heartbeatMs?: number;
   /** 本机记「看过哪些留言」的文件；默认与 remote.json 同目录的 remote-notes-seen.json */
   notesSeenPath?: string;
+  /** 每台云电脑上一次同步到的那份（连不上 / 重启后照样列）；不给 = 只记在内存里（老测试） */
+  lastSync?: LastSyncStore | null;
+  /** 远程会话的本机缓存：同步上时清掉已经不在名单里的会话；不给 = 不清 */
+  viewCache?: ViewCache | null;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache">> & {
     exec: SshExecutor;
     loadConfig: () => Promise<RemoteConfig | null>;
+    lastSync: LastSyncStore | null;
+    viewCache: ViewCache | null;
   };
+  /** 本机存的「上次同步」读过了没有（只在启动后第一次同步时当「上一份」用） */
+  private storedLoaded = false;
+  /** 云电脑 id → 上次按它清本机缓存时的名单指纹（名单没变不再清） */
+  private readonly pruned = new Map<string, string>();
   private snapshot: RemoteSnapshot | null = null;
   /** 区分「还没同步过」与「同步过、结果是 null（配置没了）」 */
   private synced = false;
@@ -84,6 +101,8 @@ export class RemoteService {
       heartbeatMs: deps.heartbeatMs ?? 60_000,
       configPath: deps.configPath,
       loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
+      lastSync: deps.lastSync ?? null,
+      viewCache: deps.viewCache ?? null,
     };
   }
 
@@ -191,6 +210,46 @@ export class RemoteService {
     this.broadcast(this.snapshot);
   }
 
+  /**
+   * 启动后第一次同步之前：本机存的每台云电脑「上次同步」拼成一份「上一份快照」（连不上的照样列）；
+   * 顺手删掉 remote.json 里已经没有的云电脑的那一份。之后不再读（内存里的就是最新的）
+   */
+  private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
+    const store = this.deps.lastSync;
+    if (store === null || this.storedLoaded) return null;
+    this.storedLoaded = true;
+    await store.retain(config.hosts.map((host) => host.id)).catch(() => undefined);
+    const workspaces: RemoteWorkspace[] = [];
+    for (const host of config.hosts) {
+      const stored = await store.load(host.id, host.name);
+      if (stored !== null) workspaces.push(...stored.workspaces);
+    }
+    return { workspaces };
+  }
+
+  /**
+   * 同步上了的云电脑：它那一份存到本机（后台写）；名单变了就按它清本机缓存里已经不在的会话（后台）。
+   * 到了上限的工作区不清（见 view-cache.ts 的 pruneHost）
+   */
+  private remember(next: RemoteSnapshot, syncedAt: number, listed: readonly { host: RemoteHostConfig; listing: readonly HostListing[] }[]): void {
+    for (const { host, listing } of listed) {
+      const workspaces = next.workspaces.filter((workspace) => workspace.host === host.name);
+      if (this.deps.lastSync !== null) void this.deps.lastSync.save(host.id, syncedAt, workspaces);
+      const cache = this.deps.viewCache;
+      if (cache === null) continue;
+      const byDir = listing.map((entry) => {
+        const workspace = workspaces.find((candidate) => candidate.dir === entry.dir);
+        return { dir: entry.dir, capped: entry.capped, keys: workspace === undefined ? [] : cacheKeysOf(host.id, workspace) };
+      });
+      const key = JSON.stringify(byDir);
+      if (this.pruned.get(host.id) === key) continue;
+      this.pruned.set(host.id, key);
+      void cache.pruneHost(host.id, byDir).catch((error: unknown) => {
+        console.warn(`[remote] 清本机缓存失败：${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  }
+
   /** 逐个发给仍登记着的订阅者；一个订阅者的 sink 炸了不拖累别人 */
   private broadcast(snapshot: RemoteSnapshot | null): void {
     for (const sink of this.subscribers.values()) {
@@ -222,11 +281,14 @@ export class RemoteService {
     }
     let next: RemoteSnapshot;
     const failures = new Map<string, RemoteHostFailure>();
+    const listed: { host: RemoteHostConfig; listing: readonly HostListing[] }[] = [];
+    const now = this.deps.now();
     try {
       next = await syncRemote(this.deps.exec, {
         config,
-        now: this.deps.now(),
-        previous: this.snapshot,
+        now,
+        previous: this.snapshot ?? (await this.storedSnapshot(config)),
+        onHostSynced: (host, listing) => listed.push({ host, listing }),
         onHostFailure: (host, failure) => {
           failures.set(
             host.name,
@@ -237,6 +299,7 @@ export class RemoteService {
         },
         notesCache: this.notesCache,
       });
+      this.remember(next, now, listed);
       await this.seen.load();
       next = withSeen(next, config, this.seen);
     } catch (error) {
@@ -246,7 +309,7 @@ export class RemoteService {
       return this.snapshot;
     }
     this.failures = failures;
-    this.syncedAt = this.deps.now();
+    this.syncedAt = now;
     const changed = !this.synced || contentKey(next) !== this.lastKey;
     // 内容没变就不推——但 syncedAt 每次同步都在走，光靠它会每 5 秒推一次空更新；
     // 太久没推就推一次心跳，让界面上的「上次同步于…」不落灰
@@ -260,6 +323,11 @@ export class RemoteService {
     }
     return next;
   }
+}
+
+/** 一台云电脑一个工作区里列出来的会话 → 本机缓存的键（与 chat-service 打开时的口径一致） */
+function cacheKeysOf(hostId: string, workspace: RemoteWorkspace): ViewCacheKey[] {
+  return workspace.sessions.map((session) => ({ hostId, dir: workspace.dir, sessionId: session.id, linkId: session.origin?.linkId ?? null }));
 }
 
 /** 内容指纹：连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */

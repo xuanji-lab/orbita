@@ -13,6 +13,8 @@ import type {
   RemoteWorkspace,
 } from "@shared/remote-sessions";
 import type { ReadOthersCard } from "@shared/agent-ipc";
+import type { Messages } from "../../messages-en.ts";
+import { relativeTime } from "../../shell/relative-time.ts";
 
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
@@ -190,8 +192,9 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
       failure: { failure: result.failure, detail: result.detail },
       loading: false,
       fixture: current.fixture || result.fixture === true,
-      // 读失败时正在写的那段已经无从续上，不再画
-      partial: null,
+      // 读失败时正在写的那段已经无从续上，不再画；停下时留着的那段（stopped）是已经定了的样子，照旧留着
+      // （「已停止」那句与「连不上」那句各说各的事，不矛盾；2026-12-20）
+      partial: current.partial?.stopped === true ? current.partial : null,
     };
   }
   let records: RemoteRecord[];
@@ -298,4 +301,14 @@ export function remoteComposerState(data: RemoteChatData, readOnly: boolean): Re
 export function authorLabelOf(author: RemoteAuthor | null | undefined, me: string): string | null {
   if (author === null || author === undefined || author.id === me) return null;
   return author.name;
+}
+
+/**
+ * 连不上云电脑时对话区底部那一句：显示着的是本机缓存（云电脑还没确认过）就说那是多久前看到的；
+ * 什么都没有（没缓存、这次也没读到过）就说这条没在这台电脑上打开过、暂时没有内容（2026-12-20，侧栏的旧名单里点开的）；
+ * 读到过一些、后来断了，照旧说连不上哪台
+ */
+export function offlineText(t: Messages, host: string, data: RemoteChatData): string {
+  if (data.cachedAt !== null) return t.remoteChat.cachedOffline(relativeTime(data.cachedAt, t));
+  return data.records.length === 0 ? t.remoteChat.neverOpenedOffline(host) : t.remoteChat.offline(host);
 }

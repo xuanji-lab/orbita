@@ -1,9 +1,22 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@shared/remote-sessions";
+import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
-import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
+import {
+  groupByPerson,
+  isArchivedMirror,
+  mirrorRowText,
+  remotePieState,
+  sectionNavKey,
+  sectionNoteStays,
+  staleAge,
+  staleLine,
+  staleNoticeWorkspaces,
+  summarizePerson,
+  visibleRemote,
+  waitingForMe,
+} from "./remote-groups.ts";
 
 /** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
@@ -203,5 +216,101 @@ describe("主人归档了的副本（2026-12-19）", () => {
     strictEqual(en.remoteMirror.archivedEntry(3), "Archived · 3");
     strictEqual(zh.remoteMirror.archivedEntry(3), "已归档 · 3 条");
     strictEqual(zh.remoteMirror.archivedEntry(1200), "已归档 · 1,200 条");
+  });
+});
+
+describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
+  const HOUR = 60 * 60_000;
+  function ws(host: string, dir: string, connection: RemoteWorkspace["connection"]): RemoteWorkspace {
+    return { id: `ws-${dir}`, host, dir, name: dir, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
+  }
+  const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
+
+  it("每台连不上的云电脑只说一次：说在它在快照里的第一个工作区；在线的不说", () => {
+    const a1 = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
+    const b1 = ws("labbox", "b1", { status: "online", syncedAt: Date.now() });
+    const a2 = ws("gpubox", "a2", offline(Date.now() - 2 * HOUR));
+    const c1 = ws("render", "c1", offline(Date.now() - HOUR));
+    const c2 = ws("render", "c2", offline(Date.now() - HOUR));
+    const first = staleNoticeWorkspaces([a1, b1, a2, c1, c2]);
+    deepStrictEqual([a1, b1, a2, c1, c2].map((w) => first.has(w)), [true, false, false, true, false]);
+    strictEqual(staleNoticeWorkspaces([b1]).size, 0);
+  });
+
+  it("那一句：连不上哪台、为什么、下面是多久前同步到的名单（EN 两句之间有空格；ZH 纯中文）；从没同步过另说；在线回 null", () => {
+    const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
+    strictEqual(staleLine(stale, en), "Can't reach cloud computer gpubox: connection timed out. This is the list as last synced 2h ago.");
+    strictEqual(staleLine(stale, zh), "连不上云电脑 gpubox：连接超时。下面是上次同步到的名单，同步于 2 小时前。");
+    strictEqual(staleLine(ws("gpubox", "a1", offline(null)), en), "Can't reach cloud computer gpubox: connection timed out. Never synced.");
+    strictEqual(staleLine(ws("gpubox", "a1", { status: "online", syncedAt: Date.now() }), en), null);
+  });
+
+  it("多久前：侧栏与留言视图同一个说法（都来自 connection.syncedAt）；在线 / 没同步过回 null", () => {
+    const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
+    strictEqual(staleAge(stale, en), "2h ago");
+    strictEqual(en.notes.offline("gpubox", staleAge(stale, en)), "Can't reach cloud computer gpubox. These are the notes as last synced 2h ago.");
+    strictEqual(zh.notes.offline("gpubox", staleAge(stale, zh)), "连不上云电脑 gpubox，这里是 2 小时前同步到的留言。");
+    strictEqual(staleAge(ws("gpubox", "a1", offline(null)), en), null);
+    strictEqual(staleAge(ws("gpubox", "a1", { status: "online", syncedAt: 1 }), en), null);
+  });
+});
+
+describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
+  function ws(host: string, status: "online" | "offline"): RemoteWorkspace {
+    const connection: RemoteWorkspace["connection"] =
+      status === "online" ? { status, syncedAt: 1 } : { status, triedAt: 2, reason: "timeout", syncedAt: 1 };
+    return { id: `ws-${host}`, host, dir: `/srv/${host}`, name: host, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
+  }
+  const refused = { text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
+
+  it("连不上时点了新开：那台还连不上、主区没换 → 留着", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
+  });
+  it("那台连上了 → 收起（别的云电脑在线不算）", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "online")], "nav-1"), false);
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
+  });
+  it("用户去看别的了（打开会话 / 留言 / 设置：主区指纹变了）→ 收起；不论因不因为连不上", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline")], "nav-2"), false);
+    strictEqual(sectionNoteStays({ ...refused, host: null }, [ws("gpubox", "offline")], "nav-2"), false);
+  });
+  it("不是因为连不上的（新建失败等）：主区没换就留着，不看连接；快照还在读时不凭它收", () => {
+    strictEqual(sectionNoteStays({ ...refused, host: null }, [ws("gpubox", "online")], "nav-1"), true);
+    strictEqual(sectionNoteStays(refused, null, "nav-1"), true);
+  });
+});
+
+describe("sectionNavKey：去做别的了（新任务也算）", () => {
+  type View = Parameters<typeof sectionNavKey>[0];
+  const home: View = { overlay: null, remoteChat: null, notes: null, local: null, files: null, newTask: 0 };
+  const refused = (nav: string) => ({ text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
+  const offline: RemoteWorkspace[] = [
+    {
+      id: "ws-g",
+      host: "gpubox",
+      dir: "/srv/g",
+      name: "g",
+      me: "Me",
+      connection: { status: "offline", triedAt: 2, reason: "timeout", syncedAt: 1 },
+      sessions: [],
+      notes: { items: [], truncated: false, people: [] },
+    },
+  ];
+  const stays = (from: View, to: View): boolean => sectionNoteStays(refused(sectionNavKey(from)), offline, sectionNavKey(to));
+
+  it("什么都没换：留着", () => {
+    strictEqual(stays(home, { ...home }), true);
+  });
+  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 留言视图点新任务：收起", () => {
+    strictEqual(stays(home, { ...home, newTask: 1 }), false);
+    strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
+    strictEqual(stays({ ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
+  });
+  it("打开会话 / 留言 / 设置 / 文件：收起", () => {
+    strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);
+    strictEqual(stays(home, { ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }), false);
+    strictEqual(stays(home, { ...home, overlay: "settings" }), false);
+    strictEqual(stays(home, { ...home, local: "l1" }), false);
+    strictEqual(stays(home, { ...home, files: { mode: "browse", workspaceId: "w" } }), false);
   });
 });

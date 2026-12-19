@@ -1083,6 +1083,46 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
     });
   }
 
+  // 连不上时照样列（2026-12-20）× F8：快照里有这个工作区，但它是本机存的旧名单（offline）——视图照常建起来轮询，
+  // 不进待定；先画缓存（没缓存就什么都不画，只说连不上）；连上之后自己接上，只接一次（一个 reset、一个订阅者）
+  for (const cached of [true, false]) {
+    test(`打开时快照是存着的旧名单（连不上）${cached ? "、有缓存" : "、没打开过"}：连上后自己接上，只接一次`, async () => {
+      const rig = await makeRig();
+      const cacheDir = join(rig.rig.root, "view-cache");
+      const net = makeNet(rig);
+      const stale: RemoteSnapshot = {
+        workspaces: rig.snapshot.workspaces.map((w) => ({ ...w, connection: { status: "offline" as const, triedAt: 2, reason: "timeout" as const, syncedAt: 1 } })),
+      };
+      const chat = rig.makeChat(net.streamer, { exec: net.exec, cache: new ViewCache({ dir: cacheDir, debounceMs: 20 }), getSnapshot: () => stale });
+      const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+      try {
+        await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+        if (cached) await openOnce(rig, cacheDir, SID, 2);
+        net.offline = true;
+        const pushes: RemoteTranscriptUpdate[] = [];
+        await chat.watch({}, ref, (update) => pushes.push(update));
+        await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told offline");
+        const first = pushes[0]?.result;
+        if (cached) assert.ok(first?.ok === true && first.cached !== undefined, "先画缓存");
+        else assert.ok(first?.ok === false && first.failure === "offline", "没缓存：只说连不上（界面说没在这台电脑上打开过）");
+        assert.equal(live(pushes).length, 0, "连不上时没有一推冒充云电脑确认过");
+        await sleep(300);
+        const failures = pushes.filter((update) => !update.result.ok).length;
+        assert.ok(failures <= 2, `同一个失败不反复推（${failures}）`);
+        net.offline = false;
+        await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered without retry");
+        await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 也起来了");
+        await sleep(300);
+        assert.equal(live(pushes).filter((result) => result.reset).length, 1, "只接一次：一个 reset");
+        assert.equal(chat.watcherCount, 1);
+        assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一"]);
+      } finally {
+        chat.stopAll();
+        await rig.rig.cleanup();
+      }
+    });
+  }
+
   test("打开时连不上、follow 一直连不上（退避到顶）：轮询照样把视图接回来", async () => {
     const rig = await makeRig();
     const net = makeNet(rig);

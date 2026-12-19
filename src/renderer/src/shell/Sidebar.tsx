@@ -34,7 +34,7 @@ import { unseenForMe } from "../features/remote/remote-notes.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, sectionNavKey, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -846,6 +846,14 @@ export function Sidebar(props: {
             {remote !== null && (remote !== "loading" || remoteSlow) && !filtered && (
               <SharedSection
                 chat={props.remoteChat}
+                nav={sectionNavKey({
+                  overlay: props.overlay,
+                  remoteChat: props.remoteChat.activeId,
+                  notes: props.remoteChat.notesActive,
+                  local: openId,
+                  files: props.filesView,
+                  newTask: props.newTaskSignal,
+                })}
                 onChanged={() => void api.remote.list().then((next) => setRemote(next))}
                 onOpenCloudSettings={props.onOpenCloudSettings}
                 snapshot={remote}
@@ -1515,14 +1523,25 @@ function SharedSection(props: {
   onChanged: () => void;
   /** 一台云电脑都没配时「+」去设置 › 云电脑 */
   onOpenCloudSettings: () => void;
+  /** 主区此刻在看什么（会话 / 留言 / 设置 / 文件…）的指纹：变了 = 用户去做别的了，节顶那一句收起 */
+  nav: string;
 }) {
   const t = useT();
-  const [note, setNote] = useState<string | null>(null);
+  /**
+   * 节顶那一句：回答一次点击的（新建失败、移除失败、连不上时点了新开），不是常驻状态——用户去看别的就收起；
+   * 带云电脑的（因为连不上），那台连上了也收起（sectionNoteStays）
+   */
+  const [noteState, setNoteState] = useState<SectionNote | null>(null);
+  const setNote = (text: string, host: string | null = null): void => setNoteState({ text, host, nav: props.nav });
+  const note = noteState !== null && sectionNoteStays(noteState, props.snapshot === "loading" ? null : props.snapshot.workspaces, props.nav) ? noteState.text : null;
+  useEffect(() => {
+    if (noteState !== null && note === null) setNoteState(null);
+  }, [noteState, note]);
   const folded = isGroupFolded(props.groups, SHARED_SECTION_FOLD_KEY);
   const snapshot = props.snapshot;
   /** 刚登记的那一组（快照重读后滚进视野一次，新组排在节的末尾、可能在屏外） */
   const [justAdded, setJustAdded] = useState<string | null>(null);
-  const flow = useNewSharedFlow((message) => setNote(message), props.onChanged, setJustAdded, props.onOpenCloudSettings);
+  const flow = useNewSharedFlow((message) => (message === null ? setNoteState(null) : setNote(message)), props.onChanged, setJustAdded, props.onOpenCloudSettings);
   useEffect(() => {
     if (justAdded === null) return;
     const el = document.querySelector(`[data-shared-key="${CSS.escape(justAdded)}"]`);
@@ -1633,6 +1652,7 @@ function SharedSection(props: {
                 onRemoved={props.onChanged}
                 onNote={setNote}
                 onOpenCloudSettings={props.onOpenCloudSettings}
+                staleNotice={staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
               />
             );
           })
@@ -1663,10 +1683,12 @@ function SharedWorkspaceGroup(props: {
   onRemoved: () => void;
   /** 组的稳定 key（新建后滚进视野用） */
   sharedKey: string;
-  /** 移除失败的一句话（写在节里） */
-  onNote: (message: string) => void;
+  /** 移除失败 / 连不上时点了新开的一句话（写在节里）；host = 因为连不上这台（它连上了就收起） */
+  onNote: (message: string, host?: string) => void;
   /** 我还没在这台云电脑上起名：组里的出口去设置 › 云电脑 */
   onOpenCloudSettings: () => void;
+  /** 连不上、且是这台云电脑在快照里的第一个工作区：「连不上 + 上次同步于」写在这一组（每台只说一次） */
+  staleNotice: boolean;
 }) {
   const t = useT();
   const { workspace } = props;
@@ -1781,7 +1803,11 @@ function SharedWorkspaceGroup(props: {
                         onSelect: () =>
                           void api.remoteSetup
                             .removeWorkspace({ host: workspace.host, dir: workspace.dir })
-                            .then((result) => (result.ok ? props.onRemoved() : props.onNote(t.cloud.addFailed[result.failure])))
+                            .then((result) =>
+                              result.ok
+                                ? props.onRemoved()
+                                : props.onNote(t.cloud.addFailed[result.failure], result.failure === "offline" ? workspace.host : undefined),
+                            )
                             .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
                       },
                     ]
@@ -1810,10 +1836,11 @@ function SharedWorkspaceGroup(props: {
             {me !== null && (
               <IconButton
                 label={t.remote.newHere}
-                title={t.remote.newHere}
+                title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere}
                 size={20}
-                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
-                onClick={() => openChat(null)}
+                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
+                // 连不上时不开空会话，在节里说一句为什么
+                onClick={() => (offline ? props.onNote(t.remote.newHereOffline(workspace.host), workspace.host) : openChat(null))}
                 style={{ borderRadius: "var(--radius-xs)" }}
               >
                 <Icon name="plus" size={14} />
@@ -1861,7 +1888,8 @@ function SharedWorkspaceGroup(props: {
               )}
             </div>
           )}
-          {conn.status === "offline" ? (
+          {/* 连不上（2026-12-20）：这一句每台云电脑只说一次，下面照样列上次同步到的那份（行的状态主进程已改成空闲） */}
+          {props.staleNotice && (
             <PanelEmpty
               tone="danger"
               icon="server-off"
@@ -1869,13 +1897,10 @@ function SharedWorkspaceGroup(props: {
               className="sidebar-empty"
               exit={retrying ? undefined : { label: t.remote.retry, onClick: retry }}
             >
-              {retrying
-                ? t.remote.retrying
-                : `${t.remote.offline(workspace.host, t.remote.reason[conn.reason])}${
-                    conn.syncedAt === null ? t.remote.offlineNever : t.remote.offlineSince(relativeTime(conn.syncedAt, t))
-                  }`}
+              {retrying ? t.remote.retrying : staleLine(workspace, t)}
             </PanelEmpty>
-          ) : me === null ? (
+          )}
+          {me === null ? (
             <PanelEmpty
               icon="user"
               hint={t.remote.needNameHint}

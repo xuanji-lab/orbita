@@ -155,6 +155,7 @@ import { registerNotifyIpc } from "./notify/ipc.ts";
 import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
+import { LastSyncStore } from "./remote/last-sync.ts";
 import { broadcastCloudLinks, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { MirrorService } from "./remote/mirror.ts";
@@ -649,25 +650,31 @@ void app.whenReady().then(async () => {
   // 共享工作区（remote:*）：数据源二选一——ORBITA_REMOTE_FIXTURE 开 fixture（优先）；
   // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
   // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
-  const remoteService = new RemoteService({ configPath: join(configDir, "remote.json") });
-  // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
-  // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
-  // 设置 › 云电脑与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
-  // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
   const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
   // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去云电脑核对。fixture 用另一个目录，
   // 合成数据与真的缓存互不相混
   const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
+  // 每台云电脑上次同步到的侧栏名单（last-sync.ts）：连不上 / 重启后照样列。fixture 同样用另一个目录
+  const remoteLastSync = new LastSyncStore({ dir: join(configDir, remoteScene === null ? "remote-last-sync" : "remote-last-sync-fixture") });
+  const remoteService = new RemoteService({ configPath: join(configDir, "remote.json"), lastSync: remoteLastSync, viewCache: remoteViewCache });
+  // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
+  // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
+  // 设置 › 云电脑与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
+  // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
   const cloudSetup = new CloudSetupService({
     configPath: join(configDir, "remote.json"),
     requestSidebarSync: () => void remoteService.sync(),
     // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动；
-    // 它下面的会话缓存删掉
+    // 它下面的会话缓存、存着的上次同步名单删掉
     onComputerRemoved: (id) => {
       void mirror?.dropComputer(id);
       void remoteViewCache.removeHost(id);
+      void remoteLastSync.removeHost(id);
     },
-    onWorkspaceRemoved: (id, dir) => void remoteViewCache.removeWorkspace(id, dir),
+    onWorkspaceRemoved: (id, dir) => {
+      void remoteViewCache.removeWorkspace(id, dir);
+      void remoteLastSync.removeWorkspace(id, dir);
+    },
   });
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
