@@ -2339,6 +2339,7 @@ function ChatViewBody(props: {
         <RevertPreviewContext.Provider value={revertPreview}>
         <TranscriptColumn
           preview={revertPreview}
+          sendable={remote === undefined || !remote.disabled}
           transcript={session.transcript}
           compactions={session.compactions}
           marks={session.marks}
@@ -2394,6 +2395,11 @@ function ChatViewBody(props: {
 const TranscriptColumn = memo(function TranscriptColumn(props: {
   /** 回退 / 撤销预演：回退时切点之后的往来变淡加删除线；撤销时那一轮的轮尾卡描边 */
   preview: RevertPreview;
+  /**
+   * 空会话那一行「还没有消息，发出第一条」：只在这里发得出去时说。远程会话发不了（别人的只读、连不上、读不出来）
+   * 时不说——为什么是空的由对话区底部的说明交代（2026-12-20）
+   */
+  sendable: boolean;
   transcript: readonly TranscriptItem[];
   compactions: readonly CompactedRecord[];
   /** 子会话 PR4a：盘上读回的通道标记，与 compactions 同一条纪律（见 mergeSideRecords） */
@@ -3103,6 +3109,7 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
         !props.loadingHistory &&
         props.phase === "idle" &&
         props.turnError === null &&
+        props.sendable &&
         foreign?.kind !== "mirror" && (
           <StatusLine>{t.chat.noMessages}</StatusLine>
         )}

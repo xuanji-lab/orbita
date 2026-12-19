@@ -4965,6 +4965,7 @@ export const zh: Messages = {
     offline: (host) => `连不上云电脑 ${host}。`,
     checkingCloud: "正在检查云端是否有更新…",
     cachedOffline: (age) => `连不上云电脑，这是${latinGap(age, "before")}${age}看到的内容。`,
+    neverOpenedOffline: (host) => `连不上云电脑 ${host}，这条会话也没在这台电脑上打开过，暂时没有内容可看。`,
     missing: "这条会话的文件在云电脑上找不到了。",
     unreadable: "这条会话的记录读不出来。",
     retry: "重试",
@@ -5225,9 +5226,8 @@ export const zh: Messages = {
     hostOnline: (host, synced) => `云电脑 ${host} · 在线 · ${synced}同步`,
     hostStale: (synced) => `${synced}同步`,
     hostOffline: "连不上",
-    offline: (host, reason) => `连不上云电脑 ${host}：${reason}。`,
-    offlineSince: (synced) => `上次同步在 ${synced}。`,
-    offlineNever: "还没同步过。",
+    offline: (host, reason, synced) =>
+      `连不上云电脑 ${host}：${reason}。${synced === null ? "还没同步过。" : `下面是上次同步到的名单，同步于${latinGap(synced, "before")}${synced}。`}`,
     reason: {
       timeout: "连接超时",
       refused: "对方拒绝连接",
@@ -5249,6 +5249,7 @@ export const zh: Messages = {
     actionOpen: "打开远程会话",
     actionNew: "在云电脑上新开会话",
     newHere: "在云电脑上新开会话",
+    newHereOffline: (host) => `连不上云电脑 ${host}，现在没法在上面新开会话。`,
   },
   notes: {
     entry: "留言",
@@ -5301,7 +5302,8 @@ export const zh: Messages = {
     aboutFilterEmpty: "没有关于这条会话的留言。",
     showAll: "看全部留言",
     truncated: "更早的留言不再显示：云电脑上只留最近的。",
-    offline: (host) => `连不上云电脑 ${host}，这里是上次同步到的留言。`,
+    offline: (host, synced) =>
+      `连不上云电脑 ${host}，${synced === null ? "这里是上次同步到的留言。" : `这里是${latinGap(synced, "before")}${synced}同步到的留言。`}`,
     leaveNote: (name) => `给 ${name} 留言`,
     aboutIndicator: (count) => `${count} 条关于这条会话、还没完成的留言`,
   },

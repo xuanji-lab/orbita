@@ -6,7 +6,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { ReadOthersCard } from "@shared/agent-ipc";
-import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, remoteTargetOfCloudCard, transcriptWithPartial } from "./remote-chat.ts";
+import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, offlineText, remoteComposerState, remoteTargetOfCloudCard, transcriptWithPartial } from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
 const SAM: RemoteAuthor = { id: "b".repeat(32), name: "Sam Lee" };
@@ -293,5 +293,26 @@ describe("remoteTargetOfCloudCard（read_others 卡的「只读打开」）", ()
     strictEqual(mirrored.notMine, undefined);
     deepStrictEqual(mirrored.mirror, { linkId: "l-1", owner: "周航", mine: false, readable: true, ownerOnline: false, syncedAt: 1000 });
     strictEqual(mirrored.fixture, true);
+  });
+});
+
+describe("offlineText：连不上时对话区底部那一句（2026-12-20）", () => {
+  const failure = { failure: "offline" as const, detail: "ssh: connect to host gpubox port 22: Operation timed out" };
+  it("显示着本机缓存：说那是多久前看到的", () => {
+    const data = { ...EMPTY_REMOTE_CHAT, failure, cachedAt: Date.now() - 2 * 60 * 60_000 };
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach the cloud computer. This is what you saw 2h ago.");
+    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑，这是 2 小时前看到的内容。");
+  });
+  it("没缓存、也什么都没读到（旧名单里点开、没在这台电脑上打开过）：说清楚为什么是空的", () => {
+    const data = { ...EMPTY_REMOTE_CHAT, failure, loading: false };
+    strictEqual(
+      offlineText(en, "gpubox", data),
+      "Can't reach cloud computer gpubox, and this session hasn't been opened on this computer before, so there's nothing to show yet.",
+    );
+    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑 gpubox，这条会话也没在这台电脑上打开过，暂时没有内容可看。");
+  });
+  it("这次读到过一些、后来断了：照旧说连不上哪台", () => {
+    const data = { ...EMPTY_REMOTE_CHAT, failure, records: [{ id: "r1", role: "user" as const, content: [{ type: "text" as const, text: "x" }], timestamp: 1 }] };
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach cloud computer gpubox.");
   });
 });

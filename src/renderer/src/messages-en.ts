@@ -5263,6 +5263,7 @@ export const en = {
     offline: (host: string) => `Can't reach cloud computer ${host}.`,
     checkingCloud: "Checking the cloud computer for updates…",
     cachedOffline: (age: string) => `Can't reach the cloud computer. This is what you saw ${age}.`,
+    neverOpenedOffline: (host: string) => `Can't reach cloud computer ${host}, and this session hasn't been opened on this computer before, so there's nothing to show yet.`,
     missing: "This session's file is no longer on the cloud computer.",
     unreadable: "This session's record can't be read.",
     retry: "Retry",
@@ -5533,9 +5534,8 @@ export const en = {
     hostOnline: (host: string, synced: string) => `Cloud computer ${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
-    offline: (host: string, reason: string) => `Can't reach cloud computer ${host}: ${reason}.`,
-    offlineSince: (synced: string) => `Last synced ${synced}.`,
-    offlineNever: "Never synced.",
+    offline: (host: string, reason: string, synced: string | null) =>
+      `Can't reach cloud computer ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {
       timeout: "connection timed out",
       refused: "connection refused",
@@ -5557,6 +5557,7 @@ export const en = {
     actionOpen: "open a remote session",
     actionNew: "start a session on the cloud computer",
     newHere: "New session on the cloud computer",
+    newHereOffline: (host: string) => `Can't reach cloud computer ${host}, so a new session can't start there now.`,
   },
   /**
    * 共享工作区里的留言（2026-12-19）：侧栏的「留言」入口、留言视图、写留言、别人会话里的「给他留言」、
@@ -5613,7 +5614,8 @@ export const en = {
     aboutFilterEmpty: "No notes about this session.",
     showAll: "Show all notes",
     truncated: "Older notes aren't shown: the cloud computer keeps only the most recent ones.",
-    offline: (host: string) => `Can't reach cloud computer ${host}. These are the notes as last synced.`,
+    offline: (host: string, synced: string | null) =>
+      `Can't reach cloud computer ${host}. ${synced === null ? "These are the notes as last synced." : `These are the notes as last synced ${synced}.`}`,
     leaveNote: (name: string) => `Leave a note for ${name}`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },

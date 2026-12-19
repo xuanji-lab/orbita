@@ -37,6 +37,7 @@ import { RemoteAuthorsContext } from "./remote-authors-context.ts";
 import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
+  offlineText,
   remoteComposerState,
   transcriptWithPartial,
   type RemoteChatData,
@@ -473,13 +474,6 @@ function RemoteNotices(props: {
 }
 
 /**
- * 连不上云电脑时那一句：显示着的是本机缓存（云电脑还没确认过）就说那是多久前看到的；否则照旧说连不上哪台
- */
-function offlineText(t: Messages, host: string, data: RemoteChatData): string {
-  return data.cachedAt === null ? t.remoteChat.offline(host) : t.remoteChat.cachedOffline(relativeTime(data.cachedAt, t));
-}
-
-/**
  * 镜像会话的提示行：恒有一行只读说明（在谁的电脑上跑、只有那台能发话或停）；主人不在线时说「这里是多久前同步到的」；
  * 不再共享 / 格式看不了 / 连不上各一句。读失败时记录照留（mergeRemoteRead），所以这些都只是说明，不清屏
  */
@@ -517,7 +511,8 @@ function MirrorNotices(props: {
           />
         )
       )}
-      {!gone && !unsupported && !state.ownerOnline && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
+      {/* 连不上云电脑时不说主人在不在线（看不到；上面那句已经说了连不上） */}
+      {!gone && !unsupported && !state.ownerOnline && failure?.failure !== "offline" && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
       <Notice icon="lock" exit={props.leaveNote}>
         {t.remoteMirror.readOnly(where)}
       </Notice>

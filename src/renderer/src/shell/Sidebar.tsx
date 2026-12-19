@@ -34,7 +34,7 @@ import { unseenForMe } from "../features/remote/remote-notes.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, staleLine, staleNoticeWorkspaces, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -1633,6 +1633,7 @@ function SharedSection(props: {
                 onRemoved={props.onChanged}
                 onNote={setNote}
                 onOpenCloudSettings={props.onOpenCloudSettings}
+                staleNotice={staleNoticeWorkspaces(snapshot.workspaces).has(shared)}
               />
             );
           })
@@ -1667,6 +1668,8 @@ function SharedWorkspaceGroup(props: {
   onNote: (message: string) => void;
   /** 我还没在这台云电脑上起名：组里的出口去设置 › 云电脑 */
   onOpenCloudSettings: () => void;
+  /** 连不上、且是这台云电脑在快照里的第一个工作区：「连不上 + 上次同步于」写在这一组（每台只说一次） */
+  staleNotice: boolean;
 }) {
   const t = useT();
   const { workspace } = props;
@@ -1810,10 +1813,11 @@ function SharedWorkspaceGroup(props: {
             {me !== null && (
               <IconButton
                 label={t.remote.newHere}
-                title={t.remote.newHere}
+                title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere}
                 size={20}
-                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
-                onClick={() => openChat(null)}
+                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
+                // 连不上时不开空会话，在节里说一句为什么
+                onClick={() => (offline ? props.onNote(t.remote.newHereOffline(workspace.host)) : openChat(null))}
                 style={{ borderRadius: "var(--radius-xs)" }}
               >
                 <Icon name="plus" size={14} />
@@ -1861,7 +1865,8 @@ function SharedWorkspaceGroup(props: {
               )}
             </div>
           )}
-          {conn.status === "offline" ? (
+          {/* 连不上（2026-12-20）：这一句每台云电脑只说一次，下面照样列上次同步到的那份（行的状态主进程已改成空闲） */}
+          {props.staleNotice && (
             <PanelEmpty
               tone="danger"
               icon="server-off"
@@ -1869,13 +1874,10 @@ function SharedWorkspaceGroup(props: {
               className="sidebar-empty"
               exit={retrying ? undefined : { label: t.remote.retry, onClick: retry }}
             >
-              {retrying
-                ? t.remote.retrying
-                : `${t.remote.offline(workspace.host, t.remote.reason[conn.reason])}${
-                    conn.syncedAt === null ? t.remote.offlineNever : t.remote.offlineSince(relativeTime(conn.syncedAt, t))
-                  }`}
+              {retrying ? t.remote.retrying : staleLine(workspace, t)}
             </PanelEmpty>
-          ) : me === null ? (
+          )}
+          {me === null ? (
             <PanelEmpty
               icon="user"
               hint={t.remote.needNameHint}
