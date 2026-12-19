@@ -239,3 +239,138 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
 }
+/*
+ * 添加云电脑的搭建引导（SetupGuide.tsx）：第一问的三个选项一样大（跳过引导不藏成小字链接）；
+ * 步骤是带序号的列表，每步一句话 + 一条可复制的命令，命令上方一行小字标明在哪儿跑。
+ */
+.cloud-guide-intro {
+  margin: 0;
+}
+.cloud-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.cloud-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  text-align: left;
+  cursor: pointer;
+  transition: var(--transition-hover);
+}
+.cloud-choice:hover {
+  border-color: var(--color-border-strong);
+}
+.cloud-choice:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.cloud-choice > .orbita-icon {
+  color: var(--color-text-secondary);
+}
+.cloud-choice-text {
+  display: grid;
+  gap: var(--space-0-5);
+}
+.cloud-choice-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+}
+.cloud-choice-hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.cloud-steps {
+  margin: 0;
+  list-style: decimal;
+  padding-left: var(--space-5);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+/* 步骤保持 list-item（要序号）：步与步、步里的各块之间用外边距隔开，不改 display */
+.cloud-step + .cloud-step {
+  margin-top: var(--space-3);
+}
+.cloud-step > * + * {
+  margin-top: var(--space-1-5);
+}
+.cloud-step::marker {
+  color: var(--color-text-tertiary);
+}
+.cloud-key {
+  display: grid;
+  gap: var(--space-1-5);
+}
+.cloud-key-label {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-key-text {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-key-text[data-bad] {
+  color: var(--color-danger);
+}
+.cloud-key-again,
+.cloud-use-mine {
+  justify-self: start;
+}
+.cloud-use-mine {
+  margin-left: 0;
+  font-size: var(--font-size-sm);
+}
+.cloud-cmd-block {
+  display: grid;
+  gap: var(--space-1);
+}
+.cloud-cmd-where {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.cloud-key-paste {
+  height: auto;
+  min-height: 4.5em;
+  padding: var(--space-1-5) var(--space-2-5);
+  resize: vertical;
+}
+.cloud-account-input {
+  width: 240px;
+}
+/* 收尾按钮上方的提醒：警示色描边 + 图标，正文两句 */
+.cloud-notice {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 50%, transparent);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+.cloud-notice > .orbita-icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--color-warning);
+}
+.cloud-notice-title {
+  font-weight: var(--weight-semibold);
+}
+.cloud-notice p {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-secondary);
+}
+.cloud-foot-gap {
+  flex: 1;
+}
