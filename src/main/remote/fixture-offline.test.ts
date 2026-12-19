@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import type { RemoteReadResult } from "../../shared/remote-sessions.ts";
 import {
   fixtureHostOffline,
   fixtureOfflineWindowFromEnv,
@@ -134,4 +135,79 @@ describe("断开的那段时间（满载场景）", () => {
       stop();
     }
   });
+});
+
+/** 跑着的回合的形状（同 fixture-readonly.test.ts）：没回结果的调用只能是最后一条，且后面不再写正文；在写的正文前面没有这一轮的工具调用 */
+function assertRunningShape(read: RemoteReadResult, where: string): void {
+  assert.ok(read.ok, where);
+  if (read.turn === null) return;
+  const records = read.records;
+  const lastUser = records.findLastIndex((item) => item.role === "user");
+  const answered = new Set(records.flatMap((item) => (item.role === "tool" ? [item.toolCallId] : [])));
+  const writing = read.partial ?? null;
+  const partial = writing !== null && (writing.text !== "" || writing.thinking !== "");
+  assert.notEqual(writing?.stopped, true, `${where}: 在跑的回合带着「已停止」的半截`);
+  records.forEach((item, index) => {
+    if (item.role !== "assistant") return;
+    for (const block of item.content) {
+      if (block.type !== "toolCall" || answered.has(block.toolCallId)) continue;
+      assert.equal(index, records.length - 1, `${where}: 没回结果的调用后面又有记录`);
+      assert.equal(partial, false, `${where}: 没回结果的调用后面在写正文`);
+    }
+  });
+  if (partial) {
+    const calls = records.slice(lastUser + 1).some((item) => item.role === "assistant" && item.content.some((block) => block.type === "toolCall"));
+    assert.equal(calls, false, `${where}: 在写的正文跟在这一轮的工具调用后面`);
+  }
+}
+
+test("回合跑到一半断开、再连回来：连不上时不往下放；连回来推整份，回合照旧在跑、形状对（不读成被打断、没有「已停止」）", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  setFixtureOfflineWindow(null);
+  const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
+  const refOf = (prefix: string) => {
+    const row = generative?.sessions.find((s) => s.title.startsWith(prefix));
+    assert.ok(row !== undefined, prefix);
+    return { host: row.host, dir: row.dir, sessionId: row.id };
+  };
+  const chat = new RemoteChatFixture("full");
+  for (const [name, ref, start] of [
+    ["我发话起的", refOf("整理附录 B 的引理编号"), true],
+    ["已经在跑的", refOf("跑 CIFAR-10 记忆化实验"), false],
+  ] as const) {
+    setFixtureOfflineWindow(null);
+    let turnId: string | null = null;
+    if (start) {
+      const sent = chat.send({ ...ref, isNew: false, text: "接着跑" });
+      assert.ok("turnId" in sent && sent.started);
+      turnId = sent.turnId;
+    }
+    const pushes: RemoteReadResult[] = [];
+    const stop = chat.watch(ref, (result) => pushes.push(result));
+    try {
+      t.mock.timers.tick(1_500);
+      const before = chat.read(ref, undefined);
+      assert.ok(before.ok && before.turn !== null, name);
+      turnId ??= before.turn.turnId;
+      const recordsBefore = before.records.length;
+      setFixtureOfflineWindow({ from: Date.now(), until: Date.now() + 10_000 });
+      for (let i = 0; i < 6; i++) t.mock.timers.tick(1_000);
+      const during = pushes.filter((result) => !result.ok);
+      assert.equal(during.length, 1, `${name}: 断开时推一份连不上`);
+      assert.ok(during[0] !== undefined && !during[0].ok && during[0].failure === "offline");
+      for (let i = 0; i < 6; i++) t.mock.timers.tick(1_000);
+      // 连不上那一推之后的第一推：整份
+      const back = pushes[pushes.findIndex((result) => !result.ok) + 1];
+      assert.ok(back !== undefined && back.ok && back.reset, `${name}: 连回来推整份`);
+      assert.equal(back.turn?.turnId, turnId, `${name}: 还是同一轮在跑`);
+      assert.equal(back.records.length, recordsBefore, `${name}: 连不上时云电脑那边看不到，不往下放`);
+      assertRunningShape(back, `${name} 连回来`);
+      for (let i = 0; i < 6; i++) {
+        t.mock.timers.tick(1_500);
+        assertRunningShape(chat.read(ref, undefined), `${name} 之后第 ${i + 1} 拍`);
+      }
+    } finally {
+      stop();
+    }
+  }
 });

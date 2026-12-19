@@ -379,3 +379,19 @@ describe("落盘", () => {
     assert.deepEqual((await new ViewCache({ dir }).load(KEY))?.cached, { confirmedAt: 9000 });
   });
 });
+
+describe("停下留着的半截回复（partial.stopped）不进缓存（2026-12-20）", () => {
+  test("observe 收到带半截回复的一推（在写的、停下留着的）：只存记录；读回来没有 partial、也不冒充确认过的内容", async () => {
+    const cache = new ViewCache({ dir, debounceMs: 60_000 });
+    cache.observe(KEY, ok([user("a", "一")], true, { partial: { turnId: "t1", text: "写到一半", thinking: "", stopped: true } }));
+    cache.observe(KEY, ok([], false, { partial: { turnId: "t2", text: "正在写", thinking: "" } }));
+    await cache.flush();
+    cache.release(KEY);
+    const loaded = await new ViewCache({ dir }).load(KEY);
+    assert.ok(loaded !== null);
+    assert.deepEqual(texts(loaded), ["一"]);
+    assert.equal(loaded.partial ?? null, null);
+    assert.equal(JSON.stringify(loaded).includes("写到一半"), false);
+    assert.equal((await readFile(join(dir, (await jsonFiles())[0] ?? ""), "utf8")).includes("写到一半"), false);
+  });
+});
