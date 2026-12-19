@@ -196,6 +196,7 @@ import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-ou
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
 import { ForeignFileRef, isNotSyncedImage, NotSyncedImage, OmittedRecordLine, OtherSessionToolLine, useForeignTranscript } from "./foreign-transcript.tsx";
+import { useUnansweredWording } from "./unanswered-calls.ts";
 import { isReadablePath } from "./chat-paths.ts";
 import { onRevealBoardRequest, requestOpenPanel, requestOpenPluginBoard } from "../../shell/open-panel.ts";
 import {
@@ -5308,6 +5309,7 @@ function TurnProcessLine(props: {
   renderStep: (step: ProcessStep) => ReactNode;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   const { unit } = props;
   const [open, setOpen] = useFoldState(`proc:${unit.key}`);
   const live = unit.live && !unit.answering;
@@ -5463,6 +5465,8 @@ function TurnProcessLine(props: {
   const imagesByCall = assignImages(unit.steps, props.toolResults);
   const images = imagesOf(unit.steps, imagesByCall);
   const interrupted = processInterrupted(unit.steps, props.interruptedCalls);
+  // 云电脑上还没确认过的内容（unanswered-calls.ts）：不说怎么收场，也不写「工作了多久」——那几步只是上次看到时还没有结果
+  const unseen = interrupted && unanswered.head === null;
   return (
     <div style={{ display: "grid", gap: "var(--space-1)", minWidth: 0 }}>
       <CollapseRow dense open={open} onToggle={() => setOpen((value) => !value)}>
@@ -5473,12 +5477,12 @@ function TurnProcessLine(props: {
             </span>
           )}
           <span className="proc-say">
-            {interrupted ? (
-              // 被用户打断的一轮：头一句直说「被你打断」，不写「工作了 X 秒」（看起来像正常做完）
+            {unseen ? null : interrupted ? (
+              // 被用户打断的一轮：头一句直说「被你打断」（别人的会话：「已中断」），不写「工作了 X 秒」（看起来像正常做完）
               <>
                 <span className="proc-interrupted">
                   <Icon name="circle-off" size={13} strokeWidth={1.8} />
-                  {t.chat.processInterrupted}
+                  {unanswered.head}
                 </span>
                 <span className="proc-sep">·</span>
               </>
@@ -6608,6 +6612,7 @@ function ToolLine(props: {
   sessionId?: string;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   // 外来记录（foreign-transcript.tsx）：下面几种工具的专用卡都会对本机动手（装 / 卸本机插件、开本机看板、暂停本机自动化、
   // 接本机浏览器的交接、对本机通道说话）——按的是那台机器上的东西，在这里一律照通用骨架画成只读的一行
   const foreign = useForeignTranscript();
@@ -6842,7 +6847,7 @@ function ToolLine(props: {
             }}
           >
             <Icon
-              name={failed ? "triangle-alert" : interrupted ? "circle-off" : skillUse !== null ? "book-open" : "plug"}
+              name={failed ? "triangle-alert" : interrupted ? unanswered.icon : skillUse !== null ? "book-open" : "plug"}
               size={13}
               strokeWidth={1.8}
               style={{
@@ -6880,7 +6885,7 @@ function ToolLine(props: {
               {summary}
             </span>
           )}
-          {interrupted && <span style={SLOT.status}>{t.chat.toolInterrupted}</span>}
+          {interrupted && <span style={SLOT.status}>{unanswered.step}</span>}
         </CollapseRow>
         {open && expandable && (
           <>
@@ -6911,7 +6916,7 @@ function ToolLine(props: {
                 failed
                   ? "triangle-alert"
                   : interrupted
-                    ? "circle-off"
+                    ? unanswered.icon
                     : skillUse !== null
                       ? "book-open"
                       : toolIcon(props.toolName)
@@ -6997,7 +7002,7 @@ function ToolLine(props: {
         {runClock !== null && <span style={SLOT.status}>{runClock}</span>}
         {runExpected !== null && <span style={SLOT.status}>{runExpected}</span>}
         {/* 已中断（无结果帧且永不回来）：静止的中性状态词——不再呼吸、不假装在跑 */}
-        {interrupted && <span style={SLOT.status}>{t.chat.toolInterrupted}</span>}
+        {interrupted && <span style={SLOT.status}>{unanswered.step}</span>}
         {/* shell 类的执行耗时（落定后显示）——慢命令不展开也讲清楚花在哪 */}
         {shellDuration !== null && <span style={SLOT.status}>{shellDuration}</span>}
         {/* B-1：read_task 的任务卡动作——「Open」跳到被读的 task（与侧栏点击同语义）。
@@ -7163,6 +7168,7 @@ function HandoffToolLine(props: {
   interrupted: boolean;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   const [gone, setGone] = useState(false);
   const reason = toolCallSummary("request_user_action", props.input) ?? "";
   const outcome = handoffOutcome(props.result);
@@ -7174,7 +7180,7 @@ function HandoffToolLine(props: {
         kicker={t.browser.handoffKicker}
         icon="user"
         title={reason}
-        status={{ text: t.chat.toolInterrupted, color: "var(--color-text-tertiary)", active: false }}
+        status={{ text: unanswered.step, color: "var(--color-text-tertiary)", active: false }}
         preview={t.browser.handoffWhere}
       />
     );
@@ -7285,14 +7291,15 @@ function ChannelSendToolLine(props: {
   channel: ChannelViewContext;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   const record = typeof props.input === "object" && props.input !== null ? (props.input as Record<string, unknown>) : {};
   // 已中断：消息从未发出（结果帧永远不来）——不能按「已回复 / 已报告」的语气画
   // 成功胶囊，换成静止的中性中断行
   if (props.interrupted && props.result === undefined) {
     return (
       <ChannelToolMarkLine
-        icon="circle-off"
-        text={t.chat.toolInterrupted}
+        icon={unanswered.icon}
+        text={unanswered.step}
         tone="neutral"
         running={false}
       />
@@ -7359,6 +7366,7 @@ function ToolGroupLine(props: {
   sessionId?: string;
 }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   const { group } = props;
   // 挂载时的相态决定初始展开：活跃轮里长出来的组铺开，idle 会话（旧历史）收着。
   // 卸载再挂回时优先恢复用户最后的选择；只有「活跃 → 落定」这个真转场才自动收。
@@ -7409,7 +7417,7 @@ function ToolGroupLine(props: {
         {/* 已中断（中性色）：这几次调用从未发生——折了也不能无声消失，但也不染红
             （不是失败，是没跑） */}
         {!shownOpen && status.interrupted > 0 && (
-          <span style={SLOT.status}>{t.chat.interruptedCount(status.interrupted)}</span>
+          <span style={SLOT.status}>{unanswered.count(status.interrupted)}</span>
         )}
       </CollapseRow>
       {shownOpen && (

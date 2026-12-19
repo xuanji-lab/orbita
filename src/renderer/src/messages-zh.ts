@@ -2431,12 +2431,14 @@ export const zh: Messages = {
     tools: (n) => `工具 ${n}`,
     failedCount: (n) => `${n} 个失败`,
     toolInterrupted: "已中断 · 未执行",
+    toolUnseen: "上次看到时还没有结果",
     /* computer_type 的入参文本默认折叠：它是模型打进去的原文，可能含隐私 / 凭据 */
     typedChars: (count) => `输入了 ${count} 个字符`,
     showInput: "展开输入",
     hideInput: "收起输入",
     commandCardOpen: "在右栏打开",
     interruptedCount: (n) => `${n} 个已中断`,
+    unseenCount: (n) => `${n} 个上次看到时还没有结果`,
     toolRead: "读取",
     toolSearch: "搜索",
     toolWrite: "写入",
@@ -2495,6 +2497,7 @@ export const zh: Messages = {
     // 跑着时点开后，现场块头一行改成「工作中」（正在做的那一步在列表最后一行）
     processLiveWorking: "工作中",
     processInterrupted: "被你打断",
+    processEnded: "已中断",
     // 过程里改了目标：展开时那一步的动作词；落定态那一句话里也带一个
     goalChangedStep: "改了目标",
     processGoalChanged: "改了目标",

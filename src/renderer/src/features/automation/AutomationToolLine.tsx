@@ -1,4 +1,5 @@
 import type { ToolTranscriptItem } from "@earendil-works/pi-protocol";
+import { useUnansweredWording } from "../chat/unanswered-calls.ts";
 import { useT } from "../../locale.ts";
 import { EXIT_CARD_KICKER, EXIT_CARD_STYLE, ExitCard } from "../chat/ExitCard";
 import { Icon } from "../../shell/Icon";
@@ -25,6 +26,7 @@ export function automationCardOf(result: ToolTranscriptItem | undefined): Automa
 
 export function AutomationToolLine(props: { result: ToolTranscriptItem | undefined; interrupted: boolean }) {
   const t = useT();
+  const unanswered = useUnansweredWording();
   const a = t.automation;
   const ui = useAutomationUi();
   const card = automationCardOf(props.result);
@@ -35,7 +37,7 @@ export function AutomationToolLine(props: { result: ToolTranscriptItem | undefin
           className={props.interrupted ? undefined : "orbita-breath"}
           style={{ ...EXIT_CARD_KICKER, color: props.interrupted ? "var(--color-text-tertiary)" : "var(--color-accent)" }}
         >
-          {props.interrupted ? t.chat.toolInterrupted : a.title}
+          {props.interrupted ? unanswered.step : a.title}
         </span>
       </div>
     );

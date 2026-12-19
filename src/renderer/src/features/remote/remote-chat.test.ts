@@ -13,6 +13,7 @@ import {
   offlineText,
   remoteComposerState,
   remoteTargetOfCloudCard,
+  remoteUnansweredCalls,
   transcriptWithPartial,
   type RemoteChatData,
 } from "./remote-chat.ts";
@@ -354,5 +355,58 @@ describe("停下留着的半截回复 × 连不上（2026-12-20）", () => {
   it("还在写的那段：连不上就不再画（无从续上）", () => {
     const shown = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ turnId: "t1", text: "正在写", thinking: "" }));
     strictEqual(mergeRemoteRead(shown, offline).partial, null);
+  });
+});
+
+describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12-20）", () => {
+  const TURN = { turnId: "t1", by: ME, startedAt: 1 };
+  const records = [user("u1", "跑 CIFAR-10 记忆化实验")];
+  const confirmed = (turn: typeof TURN | null): RemoteChatData =>
+    mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true, records, cursor: "1", turn }));
+  const cached: RemoteReadResult = { ok: true, records, authors: [], reset: true, cursor: "", turn: null, cached: { confirmedAt: 1234 } };
+  const offline: RemoteReadResult = { ok: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
+  const views: [string, RemoteChatData][] = [
+    ["读取中", EMPTY_REMOTE_CHAT],
+    ["本机缓存那一推", mergeRemoteRead(EMPTY_REMOTE_CHAT, cached)],
+    ["缓存之后连不上", mergeRemoteRead(mergeRemoteRead(EMPTY_REMOTE_CHAT, cached), offline)],
+    ["没有缓存、连不上", mergeRemoteRead(EMPTY_REMOTE_CHAT, offline)],
+    ["确认过、在跑，后来连不上", mergeRemoteRead(confirmed(TURN), offline)],
+    ["确认过、没在跑，后来连不上", mergeRemoteRead(confirmed(null), offline)],
+  ];
+
+  it("R2：没被云电脑这次确认过的内容（读取中 / 缓存 / 连不上），谁的都只说「上次看到时还没有结果」", () => {
+    for (const [name, data] of views) {
+      for (const owner of ["mine", "others", "mirror"] as const) strictEqual(remoteUnansweredCalls(data, owner), "unseen", `${name} × ${owner}`);
+    }
+  });
+
+  it("R1：确认过、我自己的会话——「被你打断」（没在跑；在跑时那几步本来就不算中断，措辞同样是 by-you）", () => {
+    strictEqual(remoteUnansweredCalls(confirmed(null), "mine"), "by-you");
+    strictEqual(remoteUnansweredCalls(confirmed(TURN), "mine"), "by-you");
+  });
+
+  it("R3：确认过、别人的 / 未署名的——「已中断」，不说「你」；在跑照旧在跑", () => {
+    strictEqual(remoteUnansweredCalls(confirmed(null), "others"), "ended");
+    strictEqual(remoteUnansweredCalls(confirmed(TURN), "others"), "ended");
+  });
+
+  it("R3：镜像副本——读结果不带运行态，turn 为 null 时分不清，只说没看到结果；有在跑的一轮时之前的几轮确实收场了", () => {
+    strictEqual(remoteUnansweredCalls(confirmed(null), "mirror"), "unseen");
+    strictEqual(remoteUnansweredCalls(confirmed(TURN), "mirror"), "ended");
+  });
+
+  it("R4：缓存 → 云电脑确认，自己换成真状态；确认过的又连不上 → 回到没看到结果", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached);
+    strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
+    data = mergeRemoteRead(data, offline);
+    strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
+    data = mergeRemoteRead(data, ok({ reset: true, records, cursor: "1", turn: TURN }));
+    strictEqual(remoteUnansweredCalls(data, "mine"), "by-you");
+    strictEqual(data.turn, TURN);
+    data = mergeRemoteRead(data, ok({ records: [], cursor: "2", turn: null }));
+    strictEqual(remoteUnansweredCalls(data, "mine"), "by-you");
+    strictEqual(remoteUnansweredCalls(data, "others"), "ended");
+    data = mergeRemoteRead(data, offline);
+    strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
   });
 });
