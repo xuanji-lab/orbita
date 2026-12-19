@@ -2,6 +2,8 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteReadResult } from "@shared/remote-sessions";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
 import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial } from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
@@ -50,8 +52,8 @@ describe("mergeRemoteRead", () => {
 describe("镜像会话（只读副本）", () => {
   it("输入框恒为只读（哪怕没有回合、读失败也一样：只读的理由优先）", () => {
     const base = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true }));
-    strictEqual(remoteComposerState(base, ME.id, true).kind, "read-only");
-    strictEqual(remoteComposerState({ ...base, failure: { failure: "missing", detail: "" } }, ME.id, true).kind, "read-only");
+    strictEqual(remoteComposerState(base, true).kind, "read-only");
+    strictEqual(remoteComposerState({ ...base, failure: { failure: "missing", detail: "" } }, true).kind, "read-only");
   });
 
   it("同步状态跟着读结果走；读失败（不再共享 / 连不上）时留着上一次的，记录也不清", () => {
@@ -79,13 +81,32 @@ describe("镜像会话（只读副本）", () => {
 });
 
 describe("remoteComposerState", () => {
-  it("没有回合能发；我的回合 = mine；别人或命令行的 = other；读失败 = blocked", () => {
+  it("我的会话：没有回合能发；有一轮在跑 = mine（我另一台电脑发的也是我的，能停）；读失败 = blocked", () => {
     const base = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true }));
-    strictEqual(remoteComposerState(base, ME.id, false).kind, "ready");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: ME, startedAt: 0 } }, ME.id, false).kind, "mine");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: SAM, startedAt: 0 } }, ME.id, false).kind, "other");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: null, startedAt: 0 } }, ME.id, false).kind, "other");
-    strictEqual(remoteComposerState({ ...base, failure: { failure: "unreadable", detail: "" } }, ME.id, false).kind, "blocked");
+    strictEqual(remoteComposerState(base, false).kind, "ready");
+    const running = { ...base, turn: { turnId: "t", by: ME, startedAt: 0 } };
+    deepStrictEqual(remoteComposerState(running, false), { kind: "mine", turn: running.turn });
+    strictEqual(remoteComposerState({ ...base, failure: { failure: "unreadable", detail: "" } }, false).kind, "blocked");
+  });
+
+  it("不是我的会话（别人的 / 未署名的）：恒为只读，没有回合也不能发；在跑的那一轮只带出来画运行态", () => {
+    const base = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true }));
+    deepStrictEqual(remoteComposerState(base, true), { kind: "read-only", turn: null });
+    const running = { ...base, turn: { turnId: "t", by: SAM, startedAt: 0 } };
+    deepStrictEqual(remoteComposerState(running, true), { kind: "read-only", turn: running.turn });
+    // 读失败时不再画运行态（无从续上），仍是只读
+    deepStrictEqual(remoteComposerState({ ...running, failure: { failure: "offline", detail: "" } }, true), { kind: "read-only", turn: null });
+  });
+});
+
+describe("只读说明的文案（中英两份的原样）", () => {
+  it("别人的会话只说名字；未署名的另有一句；输入框占位写只读", () => {
+    strictEqual(en.remoteChat.othersSession("Sam Lee"), "This is Sam Lee's session, and only they can continue it.");
+    strictEqual(zh.remoteChat.othersSession("Sam Lee"), "这是 Sam Lee 的会话，只有本人能接着聊。");
+    strictEqual(en.remoteChat.unsignedSession, "This session has no owner on record, so no one can continue it here.");
+    strictEqual(zh.remoteChat.unsignedSession, "这条会话没有署名，在这里谁都不能接着聊。");
+    strictEqual(en.remoteChat.placeholderReadOnly, "Read-only");
+    strictEqual(zh.remoteChat.placeholderReadOnly, "只读");
   });
 });
 

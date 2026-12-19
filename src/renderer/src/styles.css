@@ -1583,20 +1583,10 @@ button.ws-fold {
 
 /*
  * 共享工作区（服务器上的会话，Sidebar.tsx 的 SharedWorkspaceGroup）。
- * 远程会话行没有悬停动作（星标 / 菜单还没接上），行尾的「多久没动」与「谁在用」悬停时也留着。
+ * 远程会话行没有悬停动作（没有星标 / 菜单 / 复制分叉：别人的会话只能看），行尾的「多久没动」悬停时也留着。
  */
 .task-row[data-remote] .task-row-rest {
   opacity: 1;
-}
-/* 「谁正在让它干活」：小人图标 + 名字，xs 次级墨（比时间重一档：它是此刻的事实，时间是背景） */
-.shared-driver {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  margin-inline-end: var(--space-1-5);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
 }
 /*
  * 镜像会话行（别人本机会话的只读副本）：行尾「X 的电脑」——显示器图标 + 次级墨小字，太长截断（整句「在 X 的电脑上运行 · 只读」

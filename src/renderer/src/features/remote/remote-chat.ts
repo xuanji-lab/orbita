@@ -25,7 +25,14 @@ export interface RemoteChatTarget {
    * 缺席 = 云电脑上的 Claude Code 会话
    */
   mirror?: RemoteChatMirror;
+  /**
+   * 云电脑上**不是我开的**会话（2026-12-19：只有开它的人能接着聊）：别人的（带他自己起的名字）/ 未署名的。
+   * 照样看记录、跟着实时输出，输入框停用并说是谁的（主进程也拒发话 / 停）。缺席 = 我的，或新开的。镜像会话不用它
+   */
+  notMine?: RemoteNotMine;
 }
+
+export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned" };
 
 export interface RemoteChatMirror {
   linkId: string;
@@ -165,19 +172,23 @@ export function transcriptWithPartial(
 export type RemoteComposerState =
   /** 能发 */
   | { kind: "ready" }
-  /** 我的回合在跑：运行态 + 停 */
+  /**
+   * 我的会话有一轮在跑：运行态 + 停。只有我能在我的会话里发话，所以在跑的这一轮就是我的（可能是我另一台电脑发的，
+   * 同一个身份）；万一是老版本客户端替别人起的，我作为主人也能停
+   */
   | { kind: "mine"; turn: RemoteTurn }
-  /** 别人（或经命令行）的回合在跑：停用 + 写明是谁 + 停 */
-  | { kind: "other"; turn: RemoteTurn }
   /** 连不上 / 读不出来：停用（记录读不到就无从续） */
   | { kind: "blocked" }
-  /** 镜像会话：在主人自己的电脑上跑，谁都不能在这里发话或停（主进程也拒） */
-  | { kind: "read-only" };
+  /**
+   * 不是我的会话（镜像 / 别人的 / 未署名的）：停用、说明是谁的，没有停（主进程也拒）。turn = 此刻在跑的那一轮，
+   * 只用来把运行态画出来（照样跟着看）
+   */
+  | { kind: "read-only"; turn: RemoteTurn | null };
 
-export function remoteComposerState(data: RemoteChatData, me: string, mirror: boolean): RemoteComposerState {
-  if (mirror) return { kind: "read-only" };
+export function remoteComposerState(data: RemoteChatData, readOnly: boolean): RemoteComposerState {
+  if (readOnly) return { kind: "read-only", turn: data.failure === null ? data.turn : null };
   if (data.failure !== null) return { kind: "blocked" };
-  if (data.turn !== null) return data.turn.by !== null && data.turn.by.id === me ? { kind: "mine", turn: data.turn } : { kind: "other", turn: data.turn };
+  if (data.turn !== null) return { kind: "mine", turn: data.turn };
   return { kind: "ready" };
 }
 

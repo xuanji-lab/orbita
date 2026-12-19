@@ -8,7 +8,7 @@ import type { RemoteConfig } from "./config.ts";
 import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { ensureHelper } from "./helper-client.ts";
 import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
-import { installStreamingFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -66,6 +66,8 @@ async function makeRig(): Promise<Rig> {
   const meId = testPersonId("a");
   await nameOnRig(rig, meId, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
+  // SID 是我经 Orbita 开的会话：只有开它的人能续（助手按账本认主人）
+  await ownSessionOnRig(rig, SID, meId);
   const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }], links: [] };
   const snapshot: RemoteSnapshot = {

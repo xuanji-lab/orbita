@@ -450,7 +450,6 @@ describe("镜像会话：列表（行为 1、2）", () => {
     assert.equal(row.origin?.linkId, linkId);
     assert.equal(row.origin?.ownerOnline, true);
     assert.equal(row.origin?.readable, true);
-    assert.equal(row.drivenBy, null);
     assert.equal(team?.workspaces[0]?.me, READER);
     assert.ok(!JSON.stringify(team).includes("私有标题"));
 

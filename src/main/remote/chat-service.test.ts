@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
+import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
@@ -23,6 +23,7 @@ interface Rig {
   workDir: string;
   sidebarSyncs: () => number;
   snapshot: RemoteSnapshot;
+  config: RemoteConfig;
 }
 
 /** 全链路测试台：真助手（临时 HOME）+ 假快照 + 假 claude */
@@ -52,7 +53,7 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
     },
     intervalMs: 30,
   });
-  return { rig, chat, workDir, sidebarSyncs: () => sidebarSyncs, snapshot };
+  return { rig, chat, workDir, sidebarSyncs: () => sidebarSyncs, snapshot, config };
 }
 
 function refOf(rig: Rig, sessionId: string): { host: string; dir: string; sessionId: string } {
@@ -318,6 +319,95 @@ describe("RemoteChatService 发话 / 停", () => {
         return false;
       }, 5000, "turnFailure 检出");
       assert.equal(failure, "auth");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+/** 侧栏快照里的一行（只用到 id 与署名） */
+function listed(rig: Rig, id: string, author: RemoteAuthor | null): RemoteSessionSummary {
+  return { host: "本地扮演的服务器", dir: rig.workDir, id, title: "t", author, state: "idle", lastActiveAt: 1 };
+}
+
+describe("只有开会话的人能接着聊（2026-12-19）", () => {
+  const SAM: RemoteAuthor = { id: testPersonId("b"), name: "Sam Lee" };
+
+  test("别人的、未署名的会话：发话（续 / 冒充新开）与停在主进程就拒（read-only），一个助手调用都不发", async () => {
+    const rig = await makeChatRig();
+    try {
+      rig.snapshot.workspaces[0]?.sessions.push(listed(rig, SID, SAM), listed(rig, SID2, null));
+      const calls = rig.rig.calls();
+      for (const sid of [SID, SID2]) {
+        const ref = refOf(rig, sid);
+        for (const isNew of [false, true]) {
+          assert.deepEqual(await rig.chat.send({ ...ref, isNew, text: "替他说一句" }), {
+            started: false,
+            failure: "read-only",
+            detail: "this session was not started by you; only the person who started it can send to it",
+          });
+        }
+        assert.deepEqual(await rig.chat.stop({ ...ref, turnId: "abcdef012345" }), {
+          stopped: false,
+          reason: "read-only",
+          detail: "this session was not started by you; only the person who started it can stop it",
+        });
+      }
+      assert.equal(rig.rig.calls(), calls, "被拒的发话 / 停没有产生任何 ssh 调用");
+      assert.equal(rig.sidebarSyncs(), 0);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("我的会话（含我另一台电脑上开的，同一个身份）照常续、停；另一台在跑时这台发吃 busy、写明是我", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "30" });
+    try {
+      const ref = refOf(rig, SID);
+      const first = await rig.chat.send({ ...ref, isNew: true, text: "在台式机上开" });
+      assert.ok(first.started);
+      rig.snapshot.workspaces[0]?.sessions.push(listed(rig, SID, { id: ME_ID, name: "Alex" }));
+      // 另一台电脑：认领了同一个名字（同一个身份 id）的另一个客户端
+      const laptop = new RemoteChatService({
+        exec: rig.rig.exec,
+        loadConfig: () => Promise.resolve(rig.config),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+      });
+      const busy = await laptop.send({ ...ref, isNew: false, text: "笔记本上接着说" });
+      assert.ok(!busy.started && "busy" in busy);
+      assert.deepEqual(busy.busy, { id: ME_ID, name: "Alex" });
+      assert.deepEqual(await laptop.stop({ ...ref, turnId: first.turnId }), { stopped: true });
+      const resumed = await laptop.send({ ...ref, isNew: false, text: "笔记本上接着说" });
+      assert.ok(resumed.started);
+      assert.deepEqual(await rig.chat.stop({ ...ref, turnId: resumed.turnId }), { stopped: true });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("快照里还没有这条（刚开、侧栏没同步到）：主进程交给助手，助手按它记着的主人认出不是 Sam 的，同样回 read-only，我的回合不受影响", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "30" });
+    try {
+      const ref = refOf(rig, SID);
+      const mine = await rig.chat.send({ ...ref, isNew: true, text: "我开的" });
+      assert.ok(mine.started);
+      await nameOnRig(rig.rig, SAM.id, SAM.name);
+      const samConfig: RemoteConfig = { ...rig.config, hosts: rig.config.hosts.map((host) => ({ ...host, me: SAM })) };
+      const samSnapshot: RemoteSnapshot = { workspaces: (rig.snapshot.workspaces ?? []).map((w) => ({ ...w, me: SAM.id, sessions: [] })) };
+      const sam = new RemoteChatService({
+        exec: rig.rig.exec,
+        loadConfig: () => Promise.resolve(samConfig),
+        getSnapshot: () => samSnapshot,
+        requestSidebarSync: () => undefined,
+      });
+      const sent = await sam.send({ ...ref, isNew: false, text: "替他说" });
+      assert.ok(!sent.started && "failure" in sent && sent.failure === "read-only", JSON.stringify(sent));
+      const stopped = await sam.stop({ ...ref, turnId: mine.turnId });
+      assert.equal(stopped.stopped ? "stopped" : stopped.reason, "read-only");
+      const live = await rig.chat.read(ref);
+      assert.equal(live.ok ? live.turn?.turnId : null, mine.turnId, "我的回合还在跑");
+      assert.deepEqual(await rig.chat.stop({ ...ref, turnId: mine.turnId }), { stopped: true });
     } finally {
       await rig.rig.cleanup();
     }

@@ -3,7 +3,10 @@
  *
  * 一台服务器上的一个项目目录 = 侧栏里的一个共享工作区组；组里的会话来自同一台机器，
  * 但可能是不同的人开的（我 / 朋友 / 经 Orca 或命令行开、账本里没有署名的）。
- * 主进程只回**摘要**（标题、状态、最后活动、谁开的、谁正在让它干活），不回对话内容。
+ * 主进程只回**摘要**（标题、状态、最后活动、谁开的），不回对话内容。
+ *
+ * 规矩（2026-12-19 产品定）：**只有开会话的人能接着聊**。别人的会话、未署名的会话，谁都只能看——
+ * 不能发话、不能停、也没有复制 / 分叉的入口。同一个人在几台电脑上用同一个身份 id，几台都算他自己。
  *
  * 现阶段数据源只有 fixture（环境变量 ORBITA_REMOTE_FIXTURE 打开）；没开时 list 回 null，
  * 侧栏不出现共享工作区，行为与没有这个功能时一样。
@@ -14,7 +17,7 @@ import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 /**
  * 远程会话的状态（Claude Code 一侧的口径，不是本地 SessionRunState）：
  * - running：正在跑一轮
- * - waiting：一轮跑完、轮到人说话，还没有人回（是不是在等我看 lastDrivenBy；很久没人回由数据源降成 idle）
+ * - waiting：一轮跑完、轮到人说话，还没有人回（只有开它的人能回：author.id === me 才算等我；很久没人回由数据源降成 idle）
  * - failed：最近一轮出错停下
  * - idle：没在跑、也不在等（做完且看过，或很久没动）
  */
@@ -47,20 +50,12 @@ export interface RemoteSessionSummary {
   state: RemoteSessionState;
   /** 最后活动时间（epoch ms） */
   lastActiveAt: number;
-  /** 此刻正在让它干活的人；null = 没人在用 */
-  drivenBy: RemoteAuthor | null;
-  /**
-   * 最后一轮是谁发的话；账本里没有就是 null。用来判断「等回复」是不是在等我：
-   * state === "waiting" 且 lastDrivenBy.id === 所在工作区的 me 才算等我（橙色只给等我的）；
-   * 别人发的那一轮停下了不算等我，null 一律不算。
-   */
-  lastDrivenBy: RemoteAuthor | null;
   /**
    * 这条不是云电脑上的 Claude Code 会话，而是某人**本机**会话经云电脑同步来的只读副本（2026-12-19，
    * 云端布局见 shared/cloud-mirror.ts）。缺席 = 云电脑上的 Claude Code 会话。
    * 规矩：看得见取决于记录在哪（云电脑上有副本），能不能动取决于它在哪跑（主人自己的电脑）——
    * 谁都不能在这里发话或停；author 是主人（id 同他在这台云电脑上的身份，名字按名册现查），
-   * drivenBy / lastDrivenBy 恒为 null，state 只会是 running（主人在线且那条在跑）或 idle。
+   * state 只会是 running（主人在线且那条在跑）或 idle。
    * 本机自己共享上去的那些不在快照里（它们已经在本地工作区里了）；author.id 等于 me 的是我**另一台**电脑传的。
    */
   origin?: RemoteMirrorOrigin;
@@ -168,8 +163,10 @@ export function isRemoteWorkspaceRef(value: unknown): value is RemoteWorkspaceRe
 // ———————————————————— 对话区：读记录 / 发话 / 停 / 订阅增量（2026-12-05） ————————————————————
 //
 // 点开一条远程会话 = 在主对话区用本地会话同一套渲染组件看它的记录；在里面发话 = 在云电脑上起一个
-// Claude Code 回合（免确认模式，无界面没法弹确认）。同一条会话同一时间只能一个人发；任何人都能停
-// 任何人的回合（服务器记下是谁停的）。主进程只在有人看着某条会话时轮询它（约 2 秒一次增量）。
+// Claude Code 回合（免确认模式，无界面没法弹确认）。只有开它的人（author.id === me）能发、能停；
+// 别人的、未署名的只读（read-only），主进程按快照里这条的署名拒，云电脑上的助手按它记着的会话主人再拒一次
+// （主人一经记下就不会因为账本变长而丢）。
+// 同一个人两台电脑同时发：一条会话同一时间只跑一轮，后到的吃 busy。主进程只在有人看着某条会话时轮询它。
 
 /** Claude Code 会话 id 的形状：UUID（新开时由客户端生成） */
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -188,7 +185,8 @@ export interface RemoteSessionRef extends RemoteWorkspaceRef {
   sessionId: string;
   /**
    * 在场 = 镜像会话（摘要的 origin.linkId）：读云电脑上 mirrors/<linkId>/ 里的副本，不去找 Claude Code 的会话文件。
-   * 发话 / 停对镜像会话一律拒（read-only）——主进程按它、也按快照里这条会话的来历挡，不只靠界面停用
+   * 发话 / 停对镜像会话一律拒（read-only）——主进程按它、也按快照里这条会话的来历挡，不只靠界面停用。
+   * 不在场的也可能只读：快照里这条的 author 不是我（别人的 / 未署名的），同样拒
    */
   mirror?: { linkId: string };
 }
@@ -318,12 +316,15 @@ export type RemoteSendFailure =
   | "no-login"
   /** 我还没在这台云电脑上起名：不起回合，界面带去设置 › 云电脑起名 */
   | "no-name"
-  /** 镜像会话（主人本机的会话）：只有主人能发，主进程不调助手、直接拒 */
+  /**
+   * 不是我的会话，只能看：镜像会话（在主人自己的电脑上跑）、别人开的、未署名的。快照里认得出来的主进程不调助手、
+   * 直接拒；快照里还没有的由云电脑上的助手按它记着的会话主人拒（not-owner）
+   */
   | "read-only";
 
 export type RemoteSendResult =
   | { started: true; turnId: string }
-  /** 有人的回合正在跑（busy = 那个人；经 Orca / 命令行起的是 null），这一句没发出去 */
+  /** 已有一轮在跑（只有我能发，多半是我在另一台电脑上发的；busy = 锁里记的那个人，查不到是 null），这一句没发出去 */
   | { started: false; busy: RemoteAuthor | null }
   | { started: false; failure: RemoteSendFailure; detail: string };
 
@@ -332,7 +333,7 @@ export interface RemoteStopArgs extends RemoteSessionRef {
   turnId: string;
 }
 
-/** read-only = 镜像会话，只有主人能停（主进程不调助手、直接拒） */
+/** read-only = 不是我的会话（镜像 / 别人的 / 未署名的），只有开它的人能停；口径同 RemoteSendFailure 的 read-only */
 export type RemoteStopResult = { stopped: true } | { stopped: false; reason: "not-running" | "offline" | "read-only"; detail: string };
 
 /** 订阅推送的载荷：哪一条会话、读到了什么 */

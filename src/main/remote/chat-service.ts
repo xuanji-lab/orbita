@@ -14,6 +14,8 @@
  *   最后一个订阅者走了 → 停掉 follow（kill 本机 ssh，云电脑上的 follow 读到 stdin EOF 退出）。
  * - 发话 / 停：走 turns.ts 的 startTurn / stopTurn；claudeConfigDir / claudePath 从 remote.json 的
  *   主机配置取（不从 renderer 传）。成功后立刻触发一次侧栏快照同步 + 该会话的订阅者立刻刷新。
+ * - 只有开会话的人能发、能停（2026-12-19）：快照里这条的 author 不是我（别人的 / 未署名的）或它是镜像会话，一律 read-only，
+ *   不调助手（readOnlyReason）。快照里还没有的（刚新开、侧栏还没同步到）照常交给助手，助手按它记着的会话主人再拒一次（not-owner → read-only）。
  * - 失败原因码按契约：offline / spawn / unknown-workspace / no-login / no-name / read-only（send），offline / missing /
  *   unreadable / unsupported-format（read），not-running / offline / read-only（stop）。回合结束后的失败（含 Claude
  *   登录失效 auth）走 chunk 的 turnFailure。
@@ -29,7 +31,7 @@
  *   且里面又列出了同一关联下的这条时立刻查一次；此外最多每 mirrorRecheckMs（默认 30 秒）查一次兜底。
  *   查到副本回来了 → 视图整份从头读（不沿用旧的代号 / 偏移：关联重建后代号可能撞上旧的）、清掉失败、推一次 reset、
  *   follow 接着跟；还是没有 / 连不上 → 什么都不推（界面继续说「不再共享」，不闪）。
- * - 发话 / 停一律 read-only，不调助手：ref 带 mirror，或快照里这条会话是副本，都算——不只靠界面停用。
+ * - 发话 / 停一律 read-only，不调助手：ref 带 mirror，或快照里这条会话是副本，都算——不只靠界面停用（readOnlyReason）。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { MIRROR_FORMAT } from "../../shared/cloud-mirror.ts";
@@ -194,6 +196,10 @@ const MIRROR_MAX_PAGES = 160;
 /** 副本的同步状态比手上的旧多少以内算「迟到的旧观察」丢掉（再旧就当云电脑的钟被往回拨了） */
 const STALE_STATE_MS = 60_000;
 
+/** 别人的 / 未署名的会话：发话 / 停的拒绝原话（英文技术事实；界面按快照的署名自己拼句子） */
+const NOT_MINE_SEND = "this session was not started by you; only the person who started it can send to it";
+const NOT_MINE_STOP = "this session was not started by you; only the person who started it can stop it";
+
 /** persisted 表的上限：只有最近几条消息会被 partial 用到 */
 const PERSISTED_KEEP = 200;
 
@@ -271,18 +277,19 @@ export class RemoteChatService {
     return `${ref.host}${ref.dir}${ref.sessionId}${ref.mirror?.linkId ?? ""}`;
   }
 
-  /** 镜像会话（只读）：ref 带 mirror，或快照里这条会话是副本。主进程据此拒发话 / 停，不只靠界面停用 */
-  private isMirrorSession(ref: RemoteSessionRef): boolean {
-    if (ref.mirror !== undefined) return true;
-    const snapshot = this.deps.getSnapshot();
-    return (
-      snapshot?.workspaces.some(
-        (workspace) =>
-          workspace.host === ref.host &&
-          workspace.dir === ref.dir &&
-          workspace.sessions.some((session) => session.id === ref.sessionId && session.origin !== undefined),
-      ) ?? false
-    );
+  /**
+   * 这条会话我只能看的原因（主进程据此拒发话 / 停，不只靠界面停用）；null = 是我的，或快照里还没有它（新开）：
+   * - mirror：ref 带 mirror，或快照里这条是副本（在主人自己的电脑上跑）；
+   * - not-mine：快照里这条的 author 不是这个工作区的 me（别人开的；未署名的 author 为 null，也算）。
+   * 「我」用快照的 me，与侧栏分组同一个口径（界面停用与主进程拒绝不会对不上）
+   */
+  private readOnlyReason(ref: RemoteSessionRef): "mirror" | "not-mine" | null {
+    if (ref.mirror !== undefined) return "mirror";
+    const workspace = this.deps.getSnapshot()?.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
+    const session = workspace?.sessions.find((candidate) => candidate.id === ref.sessionId);
+    if (workspace === undefined || session === undefined) return null;
+    if (session.origin !== undefined) return "mirror";
+    return session.author !== null && session.author.id === workspace.me ? null : "not-mine";
   }
 
   /** ref → 主机配置 + 「工作区在当前快照里」校验。快照还没有 = 没法校验 = 当连不上处理 */
@@ -1050,8 +1057,12 @@ export class RemoteChatService {
   // ---------------------------------------------------------------------------
 
   async send(args: RemoteSessionRef & { isNew: boolean; text: string }): Promise<RemoteSendResult> {
-    if (this.isMirrorSession(args)) {
+    const readOnly = this.readOnlyReason(args);
+    if (readOnly === "mirror") {
       return { started: false, failure: "read-only", detail: "this session runs on its owner's computer; only they can send to it" };
+    }
+    if (readOnly === "not-mine") {
+      return { started: false, failure: "read-only", detail: NOT_MINE_SEND };
     }
     const resolved = await this.resolve(args);
     if ("failure" in resolved) {
@@ -1089,13 +1100,21 @@ export class RemoteChatService {
       if (error instanceof HelperCallError && error.code === "no-identity") {
         return { started: false, failure: "no-name", detail: error.message };
       }
+      // 快照里还没有这条（或快照旧了），助手按它记着的会话主人认出不是我的
+      if (error instanceof HelperCallError && error.code === "not-owner") {
+        return { started: false, failure: "read-only", detail: error.message };
+      }
       return { started: false, failure: "spawn", detail: error instanceof Error ? error.message : String(error) };
     }
   }
 
   async stop(args: RemoteSessionRef & { turnId: string }): Promise<RemoteStopResult> {
-    if (this.isMirrorSession(args)) {
+    const readOnly = this.readOnlyReason(args);
+    if (readOnly === "mirror") {
       return { stopped: false, reason: "read-only", detail: "this session runs on its owner's computer; only they can stop it" };
+    }
+    if (readOnly === "not-mine") {
+      return { stopped: false, reason: "read-only", detail: NOT_MINE_STOP };
     }
     const resolved = await this.resolve(args);
     if ("failure" in resolved) {
@@ -1112,6 +1131,7 @@ export class RemoteChatService {
       return { stopped: true };
     } catch (error) {
       if (error instanceof HelperTransportError) return { stopped: false, reason: "offline", detail: error.message };
+      if (error instanceof HelperCallError && error.code === "not-owner") return { stopped: false, reason: "read-only", detail: error.message };
       return { stopped: false, reason: "not-running", detail: error instanceof Error ? error.message : String(error) };
     }
   }

@@ -56,8 +56,6 @@ interface HelperSession {
   state: RemoteSessionState;
   lastActiveAt: number;
   author: RemoteAuthor | null;
-  drivenBy: RemoteAuthor | null;
-  lastDrivenBy: RemoteAuthor | null;
 }
 
 function parseHelperSession(raw: unknown): HelperSession | null {
@@ -76,8 +74,6 @@ function parseHelperSession(raw: unknown): HelperSession | null {
     state: state as RemoteSessionState,
     lastActiveAt,
     author: parseAuthor(Reflect.get(raw, "author")),
-    drivenBy: parseAuthor(Reflect.get(raw, "drivenBy")),
-    lastDrivenBy: parseAuthor(Reflect.get(raw, "lastDrivenBy")),
   };
 }
 
@@ -208,8 +204,6 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
     author: session.author,
     state: downgradeStaleWaiting(session, now).state,
     lastActiveAt: session.lastActiveAt,
-    drivenBy: session.drivenBy,
-    lastDrivenBy: session.lastDrivenBy,
   };
 }
 
@@ -229,8 +223,6 @@ function mirrorSummary(
     author: mirror.owner,
     state: online && mirror.running ? "running" : "idle",
     lastActiveAt: mirror.changedAt - clock.skew,
-    drivenBy: null,
-    lastDrivenBy: null,
     origin: { kind: "mirror", linkId: mirror.linkId, syncedAt: mirror.syncedAt - clock.skew, ownerOnline: online, readable: mirror.readable },
   };
 }

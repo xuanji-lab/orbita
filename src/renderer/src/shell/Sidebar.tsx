@@ -32,7 +32,7 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
-import { drivenByLabel, groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -1696,7 +1696,8 @@ function SharedWorkspaceGroup(props: {
   const [removeStep, setRemoveStep] = useState(false);
   /**
    * 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键）。镜像会话（别人本机会话的副本）带上它的来历：
-   * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态
+   * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态。
+   * 云电脑上不是我开的（别人的 / 未署名的）带上 notMine：只有开它的人能接着聊，打开是只读的（2026-12-19）
    */
   const openChat = (sessionId: string, title: string, isNew: boolean, origin?: RemoteSessionSummary["origin"], author?: RemoteSessionSummary["author"]): void =>
     props.chat.onOpen({
@@ -1708,6 +1709,9 @@ function SharedWorkspaceGroup(props: {
       workspaceName: workspace.name,
       me: me ?? "",
       fixture: props.fixture,
+      ...(isNew || origin !== undefined || (author !== null && author !== undefined && author.id === me)
+        ? {}
+        : { notMine: author === null || author === undefined ? { kind: "unsigned" as const } : { kind: "person" as const, name: author.name } }),
       ...(origin === undefined
         ? {}
         : {
@@ -1953,13 +1957,13 @@ function SharedPersonGroup(props: {
   const opened = props.activeId === null ? undefined : group.sessions.find((s) => s.id === props.activeId);
   const visible = opened !== undefined && !shown.includes(opened) ? [...shown, opened] : shown;
   const hidden = group.sessions.length - visible.length;
-  // 等回复分两种：最后一轮是我发的 = 在等我（橙）；否则是别人那一轮停下了，等的是那个人
+  // 等回复分两种：我开的 = 在等我（橙）；别人开的停下了，等的是那个人（只有他能接着聊）；未署名的不说等谁
   const waitingLabel = (session: RemoteSessionSummary): string =>
     waitingForMe(session, props.me)
       ? t.remote.stateWaitingMe
-      : session.lastDrivenBy === null
+      : session.author === null
         ? t.remote.stateWaitingAnyone
-        : t.remote.stateWaitingOther(session.lastDrivenBy.name);
+        : t.remote.stateWaitingOther(session.author.name);
   const stateLabel = (session: RemoteSessionSummary): string =>
     session.state === "running"
       ? t.remote.stateRunning
@@ -2013,7 +2017,6 @@ function SharedPersonGroup(props: {
         <>
           {visible.map((session) => {
             const pie = remotePieState(session, props.me);
-            const driver = drivenByLabel(session, who, props.me);
             // 镜像会话：在谁的电脑上（只说名字）；主人不在线时行尾时间写成「多久前同步」（文案拼法见 remote-groups.ts）
             const origin = session.origin;
             const mirror = mirrorRowText(session, props.me, stateLabel(session), props.now, t);
@@ -2039,12 +2042,6 @@ function SharedPersonGroup(props: {
                 />
                 <span className="task-row-tail">
                   <span className="task-row-rest" aria-hidden="true">
-                    {driver !== null && (
-                      <span className="shared-driver" title={t.remote.drivenByTip(driver)}>
-                        <Icon name="user" size={12} strokeWidth={1.8} />
-                        {t.remote.drivenBy(driver)}
-                      </span>
-                    )}
                     {mirror !== null && origin !== undefined && (
                       <span className="shared-mirror" data-unreadable={origin.readable ? undefined : "true"}>
                         <Icon name="monitor" size={12} strokeWidth={1.8} />

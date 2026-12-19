@@ -5,8 +5,8 @@
  * （经 Orca / 命令行开的、账本里没有署名的）垫底。小组收起时组头那一行要自己说清进度：
  * 几条在跑、几条在等我、几条出错（与本地工作区折叠时同一个 aggregateRunStates），以及多久之前。
  *
- * **橙色只给「在等我」**（2026-11-17 定的规矩，2026-12-05 用到共享工作区）：停在等回复、且最后一轮是我发的
- * （lastDrivenBy.id === me）才算等我；别人发的那一轮停下了 = 「停下了」，画成空闲的样子（不亮饼）、
+ * **橙色只给「在等我」**（2026-11-17 定的规矩，2026-12-05 用到共享工作区）：只有开会话的人能接着聊（2026-12-19），
+ * 所以停在等回复、且是我开的（author.id === me）才算等我；别人的会话停下了 = 「停下了」，画成空闲的样子（不亮饼）、
  * 不进任何计数、可以退到「再显示」后面——那是别人的下一步，不是我的。
  */
 import type { RemoteSessionSummary } from "@shared/remote-sessions";
@@ -15,9 +15,9 @@ import type { Messages } from "../messages-en.ts";
 import { sessionAgeLabel } from "./relative-time.ts";
 import type { PieFill } from "./status-pie.ts";
 
-/** 停在等回复、且最后一轮是我发的：在等我 */
+/** 停在等回复、且是我开的（只有我能接着聊）：在等我 */
 export function waitingForMe(session: RemoteSessionSummary, me: string): boolean {
-  return session.state === "waiting" && session.lastDrivenBy !== null && session.lastDrivenBy.id === me;
+  return session.state === "waiting" && session.author !== null && session.author.id === me;
 }
 
 /**
@@ -38,7 +38,7 @@ function rankOf(session: RemoteSessionSummary, me: string): number {
 }
 
 /** 小组的主人：我 / 某个人（身份键 + 显示名）/ 未署名 */
-export type PersonKey = { kind: "me" } | { kind: "person"; id: string; name: string } | { kind: "unsigned" };
+type PersonKey = { kind: "me" } | { kind: "person"; id: string; name: string } | { kind: "unsigned" };
 
 export interface PersonGroup {
   /** 折叠状态等用的稳定 key：me / person:<身份键> / unsigned */
@@ -110,18 +110,6 @@ export function summarizePerson(sessions: readonly RemoteSessionSummary[], me: s
   let latest: RemoteSessionSummary | null = null;
   for (const session of sessions) if (latest === null || session.lastActiveAt > latest.lastActiveAt) latest = session;
   return { states, latest };
-}
-
-/**
- * 行尾要不要写「谁在用」（回显示名）：有人正在让它干活，且那个人不是这个小组的主人（朋友的小组里
- * 朋友自己在跑，不用再说一遍）。按身份键比，不按名字。未署名小组没有主人，有人在用就写。
- */
-export function drivenByLabel(session: RemoteSessionSummary, who: PersonKey, me: string): string | null {
-  const driver = session.drivenBy;
-  if (driver === null) return null;
-  if (who.kind === "me" && driver.id === me) return null;
-  if (who.kind === "person" && driver.id === who.id) return null;
-  return driver.name;
 }
 
 /**
