@@ -10,6 +10,7 @@
  * sender 的生命周期翻成退订）：sender 销毁、主框架整页导航（重载 / Cmd+R）、渲染进程没了，
  * 都自动退订——页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
  */
+import { homedir } from "node:os";
 import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import {
   isRemoteReadArgs,
@@ -44,6 +45,7 @@ import {
   remoteSetupPushChannels,
   type CloudLinkResult,
   type CloudLinkView,
+  type CloudPublicKey,
   type CloudUnlinkResult,
   type CloudListDirsResult,
   type CloudNameResult,
@@ -52,6 +54,7 @@ import {
   type CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
+import { readLocalPublicKeys } from "./local-keys.ts";
 import type { MirrorService } from "./mirror.ts";
 import type { CloudSetupService } from "./setup-service.ts";
 import type { RemoteService } from "./service.ts";
@@ -224,6 +227,8 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture !== null) fixture.syncNow(raw);
     else await mirror?.syncNow(raw);
   });
+  // 本机公钥（搭建引导）：读的是这台电脑自己的 ~/.ssh，与云电脑无关——fixture 开着也读真的（验收时给假 HOME）
+  ipcMain.handle(remoteSetupChannels.localKeys, (): Promise<CloudPublicKey[]> => readLocalPublicKeys(homedir()));
 }
 
 /** 上传服务没建（理论上不会，index.ts 恒建）时共享回这句（英文技术事实） */
