@@ -168,6 +168,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           .map((session) => toSummary(host.name, workspace.dir, session, now))
           .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
         workspaces.push({
+          id: workspace.id,
           host: host.name,
           dir: workspace.dir,
           name: workspace.name,

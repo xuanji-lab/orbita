@@ -10,6 +10,7 @@
  * 配了同一台云电脑的人看到同一份。Orbita 用系统自带的 ssh、不保存任何密码：能不能连上取决于本机的
  * ssh 密钥是否已加到云电脑上。
  */
+import { isCloudWorkspaceId } from "./cloud-mirror.ts";
 
 /** 一台已配置的云电脑（remote.json 里的一条） */
 export interface CloudComputer {
@@ -183,12 +184,89 @@ export type CloudNameResult =
   | { ok: true; settings: CloudSettings }
   | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid"; detail: string };
 
+// ———————————— 把本地工作区共享到云电脑（主人侧，2026-12-19） ————————————
+//
+// 本机的会话默认谁也看不到。主人可以把一个本地工作区共享到某台云电脑上的一个共享工作区：Orbita 把这个工作区里
+// 没归档的根会话的对话记录（去掉图片与意图召回卡）传一份只读副本上去、之后持续追平；能登录那台云电脑的人看得到，
+// 但只能看——发话、停都只在主人这边。停止共享删掉云电脑上的副本（别人已经看过的收不回）。云端布局见 shared/cloud-mirror.ts。
+
+/** 共享：哪个本地工作区、到哪台云电脑上的哪个共享工作区（id 取自侧栏快照的 RemoteWorkspace.id） */
+export interface CloudLinkArgs {
+  localWorkspaceId: string;
+  computerId: string;
+  cloudWorkspaceId: string;
+}
+
+/**
+ * 共享的结果。
+ * - offline：连不上这台云电脑（没共享上，什么都没记）
+ * - no-name：我还没在这台云电脑上起名（界面带去设置 › 云电脑起名）
+ * - unknown-workspace：那个共享工作区已经不在云电脑的名单里了
+ * - already-linked：这个本地工作区已经共享着（一个本地工作区至多共享到一处）
+ * - not-found：没有这台云电脑或这个本地工作区
+ * - invalid：云电脑上的助手跑不了或回了意外的东西，detail 是原话
+ */
+export type CloudLinkResult =
+  | { ok: true }
+  | { ok: false; failure: "offline" | "no-name" | "unknown-workspace" | "already-linked" | "not-found" | "invalid"; detail: string };
+
+export interface CloudUnlinkArgs {
+  localWorkspaceId: string;
+}
+
+/**
+ * 停止共享：本机立刻停止上传。deleted = 云电脑上的副本已经删了；false = 连不上，记下了，连上之后再删
+ * （这期间状态是 pending-unlink）。这个本地工作区本来就没共享时也回 ok（deleted: true），幂等。
+ */
+export type CloudUnlinkResult = { ok: true; deleted: boolean };
+
+/**
+ * 一个共享着的本地工作区此刻的同步状态：
+ * - syncing：正在传 / 有新记录等着传（正常状态的一部分，不是故障）
+ * - synced：云电脑上的副本与本机一致
+ * - failing：传不上去（连不上、我的名字在那台云电脑的名册里没了、助手报错），本机照常干活，退避重试
+ * - target-missing：云电脑上的那个共享工作区被人从名单里移除了，不再上传（等主人停止共享）
+ * - pending-unlink：已停止共享，云电脑上的副本还没删掉（连不上），连上之后删
+ */
+export type CloudLinkState = "syncing" | "synced" | "failing" | "target-missing" | "pending-unlink";
+
+/** 传不上去的原因（句子由 renderer 拼） */
+export type CloudLinkFailure =
+  | { reason: "offline"; unreachable: CloudUnreachable; detail: string }
+  | { reason: "no-name"; detail: string }
+  | { reason: "helper"; detail: string };
+
+export interface CloudLinkView {
+  localWorkspaceId: string;
+  computerId: string;
+  /** 云电脑的显示名（设置里起的） */
+  computerName: string;
+  cloudWorkspaceId: string;
+  /** 共享工作区在名单里的名字（共享时记下的；连不上时照样能显示） */
+  cloudWorkspaceName: string;
+  state: CloudLinkState;
+  /** 本机钟：最近一次与云电脑完全一致的时刻；从没同步成功过是 null */
+  syncedAt: number | null;
+  /** 还有几条会话的新记录没传上去 */
+  pendingSessions: number;
+  /**
+   * 有几条会话的推送被云电脑上的助手确定性地拒了，暂时跳过（别的会话照传；整份替换、「立即同步」或 1 小时后再试）。
+   * 与 state 独立：synced 也可能带着它
+   */
+  rejectedSessions: number;
+  /** state 为 failing 时的原因；其余为 null */
+  failure: CloudLinkFailure | null;
+}
+
 export const remoteSetupChannels = {
   /** 读云电脑配置（没有 remote.json 时 computers 为空） */
   get: "remote-setup:get",
   add: "remote-setup:add",
   update: "remote-setup:update",
-  /** 只是本机不再连它，云电脑上的东西不动 */
+  /**
+   * 只是本机不再连它，云电脑上的东西不动：共享到它的本地工作区在本机停止上传（关联记录一并丢掉），
+   * 云电脑上的副本保持最后一次同步的样子
+   */
   remove: "remote-setup:remove",
   setName: "remote-setup:set-name",
   adopt: "remote-setup:adopt",
@@ -196,6 +274,19 @@ export const remoteSetupChannels = {
   listDirs: "remote-setup:list-dirs",
   addWorkspace: "remote-setup:add-workspace",
   removeWorkspace: "remote-setup:remove-workspace",
+  /** 把本地工作区共享到云电脑（CloudLinkArgs → CloudLinkResult） */
+  linkWorkspace: "remote-setup:link-workspace",
+  /** 停止共享并删除云电脑上的副本（CloudUnlinkArgs → CloudUnlinkResult） */
+  unlinkWorkspace: "remote-setup:unlink-workspace",
+  /** 全部共享着的本地工作区的状态（CloudLinkView[]） */
+  links: "remote-setup:links",
+  /** 立刻同步一次（入参 CloudUnlinkArgs 同形：哪个本地工作区） */
+  syncNow: "remote-setup:sync-now",
+} as const;
+
+/** 主进程 → 所有窗口：共享状态变了，载荷是整份 CloudLinkView[] */
+export const remoteSetupPushChannels = {
+  links: "remote-setup:links-changed",
 } as const;
 
 // ———————————— 入参校验（主进程与 renderer 共用；IPC 入参一律当不可信） ————————————
@@ -308,6 +399,25 @@ export function isPersonName(value: unknown): value is string {
 /** 身份 id：32 位小写十六进制（客户端用随机数生成；与云电脑上的助手同一条） */
 export function isPersonId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
+/** 本地工作区 id：本机 randomUUID 生成（workspace/store.ts）；会拼进配置、日志，白名单比转义可靠 */
+function isLocalWorkspaceId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+}
+
+export function isCloudLinkArgs(value: unknown): value is CloudLinkArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    isLocalWorkspaceId(Reflect.get(value, "localWorkspaceId")) &&
+    isId(Reflect.get(value, "computerId")) &&
+    isCloudWorkspaceId(Reflect.get(value, "cloudWorkspaceId"))
+  );
+}
+
+export function isCloudUnlinkArgs(value: unknown): value is CloudUnlinkArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isLocalWorkspaceId(Reflect.get(value, "localWorkspaceId"));
 }
 
 export function isCloudSetNameArgs(value: unknown): value is CloudSetNameArgs {

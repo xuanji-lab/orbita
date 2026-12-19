@@ -97,6 +97,12 @@ export interface SessionStoreHooks {
   onLogSeeded?: (id: string, records: readonly SessionRecord[], logBytes: number) => void;
   /** 会话删除（级联的每一条都会过） */
   onRemoved?: (id: string) => void;
+  /**
+   * meta 落盘之后（`writeMeta` 的唯一收口：标题、归档、迁移工作区、每条记录带的 updatedAt 都过它），内存索引已是新值。
+   * 消费者是共享上传（main/remote/mirror.ts）：会话被迁出共享的工作区 / 归档时要当场把云电脑上的副本删掉，
+   * 不能等定期对账——「迁出即不再共享」是隐私预期。同步调用、不 await，消费者只做 O(1) 的标脏。
+   */
+  onMetaWritten?: (id: string) => void;
 }
 
 const META_SUFFIX = ".meta.json";
@@ -287,6 +293,15 @@ export class SessionStore {
     const normalized = parseSessionMeta(meta);
     if (normalized === null) this.metaById.delete(meta.id);
     else this.metaById.set(meta.id, normalized);
+    this.hooks.onMetaWritten?.(meta.id);
+  }
+
+  /**
+   * 内存索引里的 meta（同步、不读盘）；不在索引里是 undefined。给日志钩子的消费者在钩子里 O(1) 判断
+   * 「这条会话归谁」用（共享上传：只有共享着的工作区里的会话才值得标脏）。索引建好之前调用拿到的可能缺条目。
+   */
+  indexedMeta(id: string): SessionMeta | undefined {
+    return this.metaById.get(id);
   }
 
   private metaPath(id: string): string {

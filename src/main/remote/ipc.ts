@@ -10,7 +10,7 @@
  * sender 的生命周期翻成退订）：sender 销毁、主框架整页导航（重载 / Cmd+R）、渲染进程没了，
  * 都自动退订——页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
  */
-import { ipcMain, type WebContents } from "electron";
+import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import {
   isRemoteReadArgs,
   isRemoteSendArgs,
@@ -30,6 +30,8 @@ import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteSetupFixt
 import {
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
+  isCloudLinkArgs,
+  isCloudUnlinkArgs,
   isCloudComputerDraft,
   isCloudComputerId,
   isCloudComputerUpdate,
@@ -38,6 +40,10 @@ import {
   isCloudRemoveWorkspaceArgs,
   isCloudSetNameArgs,
   remoteSetupChannels,
+  remoteSetupPushChannels,
+  type CloudLinkResult,
+  type CloudLinkView,
+  type CloudUnlinkResult,
   type CloudListDirsResult,
   type CloudNameResult,
   type CloudProbe,
@@ -45,6 +51,7 @@ import {
   type CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
+import type { MirrorService } from "./mirror.ts";
 import type { CloudSetupService } from "./setup-service.ts";
 import type { RemoteService } from "./service.ts";
 
@@ -61,6 +68,7 @@ export function registerRemoteIpc(
   service: RemoteService | null,
   chat: RemoteChatService | null,
   setup: CloudSetupService | null = null,
+  mirror: MirrorService | null = null,
 ): void {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -115,7 +123,14 @@ export function registerRemoteIpc(
   });
 
   registerRemoteChatIpc(scene, chat);
-  registerRemoteSetupIpc(scene, setup);
+  registerRemoteSetupIpc(scene, setup, mirror);
+}
+
+/** 共享状态（整份）推给所有窗口：上传服务（index.ts 建它时传进去）与 fixture 共用 */
+export function broadcastCloudLinks(views: CloudLinkView[]): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(remoteSetupPushChannels.links, views);
+  }
 }
 
 /**
@@ -123,10 +138,10 @@ export function registerRemoteIpc(
  * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
  * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
  */
-function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null): void {
+function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null, mirror: MirrorService | null): void {
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
-  const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind);
+  const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
   /** 真实一支：没有设置服务（理论上不会，index.ts 恒建）时抛，界面按调用失败处理 */
   const real = (): CloudSetupService => {
     if (setup === null) throw new Error(SETUP_OFF);
@@ -187,7 +202,31 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
     return fixture.removeWorkspace(raw);
   });
+  // 共享本地工作区（主人侧上传，mirror.ts）。上传服务只在 fixture 关着时建；两者都没有时界面拿到空名单 / 连不上
+  ipcMain.handle(remoteSetupChannels.links, (): CloudLinkView[] | Promise<CloudLinkView[]> =>
+    fixture !== null ? fixture.links() : mirror === null ? [] : mirror.links(),
+  );
+  ipcMain.handle(remoteSetupChannels.linkWorkspace, async (_e, raw: unknown): Promise<CloudLinkResult> => {
+    if (!isCloudLinkArgs(raw)) throw new Error("invalid link-workspace args");
+    if (fixture === null) return mirror === null ? { ok: false, failure: "offline", detail: MIRROR_OFF } : mirror.link(raw);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fixture.link(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.unlinkWorkspace, async (_e, raw: unknown): Promise<CloudUnlinkResult> => {
+    if (!isCloudUnlinkArgs(raw)) throw new Error("invalid unlink-workspace args");
+    if (fixture === null) return mirror === null ? { ok: true, deleted: true } : mirror.unlink(raw);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fixture.unlink(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.syncNow, async (_e, raw: unknown): Promise<void> => {
+    if (!isCloudUnlinkArgs(raw)) throw new Error("invalid sync-now args");
+    if (fixture !== null) fixture.syncNow(raw);
+    else await mirror?.syncNow(raw);
+  });
 }
+
+/** 上传服务没建（理论上不会，index.ts 恒建）时共享回这句（英文技术事实） */
+const MIRROR_OFF = "workspace sharing service not available";
 
 /** 设置服务没建（理论上不会）时回这句（英文技术事实） */
 const SETUP_OFF = "cloud computer setup service not available";

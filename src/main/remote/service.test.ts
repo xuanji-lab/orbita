@@ -8,6 +8,7 @@ import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 const SAM_ID = "b".repeat(32);
 const CONFIG: RemoteConfig = {
   hosts: [{ id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null, me: { id: "a".repeat(32), name: "Alex Lin" } }],
+  links: [],
 };
 
 function okResult(data: unknown): SshExecResult {

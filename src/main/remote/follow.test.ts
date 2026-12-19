@@ -68,9 +68,9 @@ async function makeRig(): Promise<Rig> {
   await nameOnRig(rig, meId, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
   const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
-  const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }] };
+  const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }], links: [] };
   const snapshot: RemoteSnapshot = {
-    workspaces: [{ host: HOST, dir: workDir, name: "ddpm", me: meId, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+    workspaces: [{ id: "ws-000000000001", host: HOST, dir: workDir, name: "ddpm", me: meId, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
   };
   let syncs = 0;
   return {

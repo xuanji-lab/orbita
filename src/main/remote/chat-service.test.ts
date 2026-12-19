@@ -14,7 +14,7 @@ const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
 const ME_ID = testPersonId("a");
 
 function makeConfig(claudePath: string | null, me: { id: string; name: string } | null = { id: ME_ID, name: "Alex" }): RemoteConfig {
-  return { hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath, me }] };
+  return { hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath, me }], links: [] };
 }
 
 interface Rig {
@@ -39,7 +39,7 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
   const config = makeConfig(claudePath);
   const snapshot: RemoteSnapshot = {
     workspaces: [
-      { host: "本地扮演的服务器", dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [] },
+      { id: "ws-000000000001", host: "本地扮演的服务器", dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [] },
     ],
   };
   let sidebarSyncs = 0;
@@ -203,6 +203,7 @@ describe("RemoteChatService 发话 / 停", () => {
       const ghostDir = join(rig.rig.root, "ghost");
       await mkdir(ghostDir, { recursive: true });
       rig.snapshot.workspaces.push({
+        id: "ws-000000000002",
         host: "本地扮演的服务器",
         dir: ghostDir,
         name: "ghost",

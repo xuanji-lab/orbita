@@ -154,7 +154,8 @@ import { registerNotifyIpc } from "./notify/ipc.ts";
 import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
-import { registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { broadcastCloudLinks, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { MirrorService } from "./remote/mirror.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
@@ -556,11 +557,27 @@ void app.whenReady().then(async () => {
   // 状态卡摘要（2026-11-27）：每条会话一份 sessions/<id>.status.json，record 落盘的同一处推进；
   // 先于 SessionStore 建——它的钩子（onRecordAppended 等）在构造时就接上
   const statusDigests = new StatusDigestStore(join(configDir, "sessions"));
+  // 共享上传（把共享着的本地工作区的会话传一份只读副本到云电脑，remote/mirror.ts）在下面建（要 remote.json 与工作区存储）；
+  // 钩子先接上、晚绑定。没有共享着的工作区时它的钩子立刻返回：不建定时器、不读文件、不连网
+  let mirror: MirrorService | null = null;
   const sessions = new SessionStore(join(configDir, "sessions"), join(configDir, "workbenches"), channels, {
-    onRecordAppended: (id) => statusDigests.touch(id),
-    onLogReplaced: (id) => statusDigests.invalidate(id),
-    onLogSeeded: (id, records, logBytes) => statusDigests.seed(id, records, logBytes),
-    onRemoved: (id) => void statusDigests.remove(id),
+    onRecordAppended: (id) => {
+      statusDigests.touch(id);
+      mirror?.onRecordAppended(id);
+    },
+    onLogReplaced: (id) => {
+      statusDigests.invalidate(id);
+      mirror?.onLogReplaced(id);
+    },
+    onLogSeeded: (id, records, logBytes) => {
+      statusDigests.seed(id, records, logBytes);
+      mirror?.onLogSeeded(id);
+    },
+    onRemoved: (id) => {
+      void statusDigests.remove(id);
+      mirror?.onRemoved(id);
+    },
+    onMetaWritten: (id) => mirror?.onMetaWritten(id),
   });
   /**
    * 电脑使用的会话授权（2026-11-27）：提问表 + 栅门。位置在 sessions 之后、窗口接线之前——
@@ -637,6 +654,8 @@ void app.whenReady().then(async () => {
   const cloudSetup = new CloudSetupService({
     configPath: join(configDir, "remote.json"),
     requestSidebarSync: () => void remoteService.sync(),
+    // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动
+    onComputerRemoved: (id) => void mirror?.dropComputer(id),
   });
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
@@ -644,7 +663,20 @@ void app.whenReady().then(async () => {
     requestSidebarSync: () => void remoteService.sync(),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
   });
-  registerRemoteIpc(remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]), remoteService, remoteChat, cloudSetup);
+  const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
+  // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的云电脑
+  if (remoteScene === null) {
+    mirror = new MirrorService({
+      configPath: join(configDir, "remote.json"),
+      sessions,
+      hasLocalWorkspace: async (id) => (await workspaces.list()).some((workspace) => workspace.id === id),
+      clientVersion: app.getVersion(),
+      running: () => [...phases].filter(([, phase]) => phase !== "idle").map(([id]) => id),
+      onChange: broadcastCloudLinks,
+    });
+    app.on("before-quit", () => void mirror?.stop());
+  }
+  registerRemoteIpc(remoteScene, remoteService, remoteChat, cloudSetup, mirror);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，
@@ -1187,6 +1219,8 @@ void app.whenReady().then(async () => {
   // 子会话：主进程按 phase 事件维护的活会话状态——channel/requests.ts 靠它判断
   // 投递目标此刻是不是空闲（空闲退化 submit，在跑才 steer）
   const phases = new Map<string, SessionPhase>();
+  // 共享上传开工（读 remote.json 里的关联、对账）：放在 phases 建好之后——推送要带「此刻在跑的会话」
+  void mirror?.start().catch((error: unknown) => console.error("[mirror] 启动失败", error));
   const channelReconciler = new ChannelReconciler({ sessions, channels, phases, broadcast: broadcastChannelEvent });
   const channelIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const cancelChannelIdleClose = (sessionId: string): void => {
@@ -1407,6 +1441,7 @@ void app.whenReady().then(async () => {
     // （failed(null) 本来就要转发给 renderer，告诉它进程挂了）。
     if (event.type === "phase") {
       phases.set(event.sessionId, event.phase);
+      mirror?.onPhase(event.sessionId);
       if (event.phase === "idle") scheduleChannelIdleClose(event.sessionId);
       else cancelChannelIdleClose(event.sessionId);
     }
@@ -2126,6 +2161,8 @@ void app.whenReady().then(async () => {
   });
   // 工作区移除时连带删它的 skill 集合目录（只是链接，不伤中心存储）
   registerWorkspaceIpc(workspaces, async (id) => {
+    // 共享着的工作区被移除：停止共享、删云电脑上的副本（连不上就记着，连上再删）
+    await mirror?.onWorkspaceRemoved(id);
     await skills.removeWorkspace(id);
     // 插件的「只在这些工作区」名单里摘掉它（摘空转停用）
     await plugins.removeWorkspace(id);

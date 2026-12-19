@@ -26,7 +26,7 @@ export interface SshExecRequest {
   target: string;
   /** 远端命令串（动态部分必须已用 quotePosix 包好） */
   command: string;
-  /** 写给远端命令的 stdin（上传助手脚本用）；不给就是空 */
+  /** 写给远端命令的 stdin（上传助手脚本、镜像推送的数据体）；不给就是空 */
   stdin?: string;
   /** 整条命令的超时；到点杀子进程 */
   timeoutMs: number;

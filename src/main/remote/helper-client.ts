@@ -81,6 +81,8 @@ export async function ensureHelper(exec: SshExecutor, target: string, source: st
 /**
  * 调用助手的一个命令，回 data 字段。helperPath 由 ensureHelper 给（每次同步现取，
  * 哈希变了自动用新文件）。timeoutMs 默认 30 秒：list 扫几十个文件实测远低于此。
+ * stdin：数据体（镜像推送的记录）走 stdin 不走 argv——argv 单个参数有长度上限（Linux 128 KiB），
+ * 头部（命令与各段的长度、摘要）仍在 argv 里。
  */
 export async function callHelper<T>(
   exec: SshExecutor,
@@ -88,12 +90,14 @@ export async function callHelper<T>(
   helperPath: string,
   payload: { cmd: string; args: Record<string, unknown> },
   timeoutMs = 30_000,
+  stdin?: string,
 ): Promise<T> {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const result = await exec({
     target,
     command: `python3 "${helperPath}" ${quotePosix(encoded)}`,
     timeoutMs,
+    ...(stdin === undefined ? {} : { stdin }),
   });
   if (isTransportFailure(result)) throw transportError(result);
   // 助手恒输出一行 JSON； stdout 混入别的（profile 脚本乱打印）时取最后一行非空的

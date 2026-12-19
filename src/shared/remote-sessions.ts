@@ -71,6 +71,11 @@ export type RemoteConnection =
   | { status: "offline"; triedAt: number; reason: RemoteOfflineReason; syncedAt: number | null };
 
 export interface RemoteWorkspace {
+  /**
+   * 云电脑名单（~/.orbita-shared/workspaces.json）里这个共享工作区的 id（`ws-` + 12 位十六进制，助手登记时生成）。
+   * 把本地工作区共享到这里时按它指（目录可能被改名、同名目录可能被重新登记，id 不会）
+   */
+  id: string;
   host: string;
   dir: string;
   /** 工作区的名字：服务器名单（~/.orbita-shared/workspaces.json）里登记的那个，两边的人看到同一个 */

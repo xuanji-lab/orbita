@@ -17,6 +17,9 @@ async function credentials(dir: string, oauth: Record<string, unknown>): Promise
   await writeFile(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: oauth }), "utf8");
 }
 
+/** setup-service 通知上传侧「这台云电脑移除了」的记录（onComputerRemoved） */
+const dropped: string[] = [];
+
 interface Rig {
   rig: TestRig;
   configPath: string;
@@ -34,6 +37,7 @@ async function makeRig(): Promise<Rig> {
     requestSidebarSync: () => {
       syncs += 1;
     },
+    onComputerRemoved: (id) => dropped.push(id),
   });
   return { rig, configPath, syncs: () => syncs, setup };
 }
@@ -66,8 +70,25 @@ describe("云电脑配置的增删改（原子写 remote.json）", () => {
       const config = await loadRemoteConfig(configPath);
       assert.deepEqual(config?.hosts[0], { id, name: "云电脑", ssh: "100.64.0.10", claudeConfigDir: "/home/dev/.claude", claudePath: "/opt/claude", me: null });
       await assert.rejects(setup.add({ name: "云电脑", ssh: "x", claudeConfigDir: null }), /already exists/);
+      // 这台上有一条共享关联：移除云电脑只丢本机的关联记录（并通知上传侧停手），云电脑上的副本不动
+      const withLink = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
+      withLink["links"] = [
+        {
+          linkId: "lk-0123456789abcdef",
+          localWorkspaceId: "0a0a0a0a-0000-4000-8000-000000000001",
+          computerId: id,
+          cloudWorkspaceId: "ws-0123456789ab",
+          cloudWorkspaceName: "game",
+          ownerId: "aa".repeat(16),
+          linkedAt: 1,
+        },
+      ];
+      await writeFile(configPath, JSON.stringify(withLink), "utf8");
+      assert.equal((await loadRemoteConfig(configPath))?.links.length, 1);
       const removed = await setup.remove(id);
       assert.deepEqual(removed.computers, []);
+      assert.deepEqual((await loadRemoteConfig(configPath))?.links, []);
+      assert.deepEqual(dropped, [id]);
       assert.equal(syncs(), 3);
       // 没留临时文件
       assert.deepEqual((await readdir(join(rig.root, "config"))).filter((name) => name.endsWith(".tmp")), []);
@@ -102,7 +123,7 @@ describe("云电脑配置的增删改（原子写 remote.json）", () => {
     const { rig, configPath } = await makeRig();
     try {
       await assert.rejects(
-        saveRemoteConfig(configPath, { hosts: [{ id: "x", name: "x", ssh: "bad host", claudeConfigDir: null, claudePath: null, me: null }] }),
+        saveRemoteConfig(configPath, { hosts: [{ id: "x", name: "x", ssh: "bad host", claudeConfigDir: null, claudePath: null, me: null }], links: [] }),
         /would not parse back/,
       );
     } finally {
@@ -191,7 +212,7 @@ describe("自动登录目录与发话", () => {
     await writeFile(claude, `#!/bin/sh\ncat > /dev/null\necho "$CLAUDE_CONFIG_DIR" > "${join(rig.rig.root, "config-dir.txt")}"\n`, "utf8");
     await chmod(claude, 0o755);
     const snapshot: RemoteSnapshot = {
-      workspaces: [{ host: "本地", dir: workDir, name: "ddpm", me: null, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+      workspaces: [{ id: "ws-000000000001", host: "本地", dir: workDir, name: "ddpm", me: null, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
     };
     const chat = new RemoteChatService({
       exec: rig.rig.exec,
