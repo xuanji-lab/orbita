@@ -158,6 +158,16 @@ describe("edit_office", () => {
     );
   });
 
+  test("稳定的拒绝码要留在工具错误文本里（保护表 / 共享公式 / 危险公式 / 文件锁）", async () => {
+    for (const code of ["protected-sheet", "shared-formula", "unsafe-formula", "file-locked"] as const) {
+      const { tool: edit } = tool("edit_office", { ok: false, error: "the write was refused", code });
+      await assert.rejects(
+        () => edit.execute("c1", { path: "/ws/a.xlsx", ops: [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }] }, undefined),
+        new RegExp(`${code}: the write was refused`),
+      );
+    }
+  });
+
   test("坏 ops 在本地就拦住，不发请求", async () => {
     const { tool: edit, seen } = tool("edit_office", { ok: false, error: "x" });
     await assert.rejects(() => edit.execute("c1", { path: "/ws/a.xlsx", ops: [] }, undefined), /non-empty/);

@@ -37,3 +37,28 @@ describe("Excel 的「保存」只有一个入口", () => {
     assert.match(view, /onUndoAll=\{undoAll\}/);
   });
 });
+
+describe("保存失败的每种结构化结论都有界面文案", () => {
+  it("写回契约里的每个 kind 都在 describeWriteFailure 里有一个分支", () => {
+    const start = view.indexOf("function describeWriteFailure");
+    const end = view.indexOf("function unreadableMessage");
+    assert.ok(start > 0 && end > start, "找不到 describeWriteFailure");
+    const block = view.slice(start, end);
+    const kinds = [
+      "conflict",
+      "out-of-window",
+      "too-large",
+      "protected-sheet",
+      "shared-formula",
+      "unsafe-formula",
+      "file-locked",
+      "unreadable",
+      "failed",
+    ];
+    for (const kind of kinds) {
+      assert.ok(block.includes(`case "${kind}"`), `describeWriteFailure 少了 ${kind} 的文案`);
+    }
+    // 共享公式的组长 / 成员各说各的（成员不是「组长格」）
+    assert.ok(block.includes("xlsxSharedFormulaMember"));
+  });
+});

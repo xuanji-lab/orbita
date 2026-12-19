@@ -9,13 +9,14 @@
  */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ExcelJS, { type Buffer as ExcelJsBuffer } from "exceljs";
 import JSZip from "jszip";
 import { writeXlsxCells } from "./edit.ts";
 import { readXlsxPreview } from "./read.ts";
+import { holdExclusive, waitReadable } from "./hold-lock.test-util.ts";
 import { XLSX_MAX_BYTES, XLSX_PREVIEW_COLS, XLSX_PREVIEW_ROWS } from "../../shared/xlsx.ts";
 
 let dir = "";
@@ -81,6 +82,35 @@ async function sampleWorkbook(path: string): Promise<void> {
 
 /** 目标工作表在 zip 里的键（ExcelJS 总是把第一张表写成 sheet1.xml） */
 const SHEET_PART = "xl/worksheets/sheet1.xml";
+
+/**
+ * 保护表样张：Locked 带 `<sheetProtection>`（且开了几个 allow 标志），Open 不保护。
+ * allow 标志不影响判定：表被保护就整张拒。
+ */
+async function protectedWorkbook(path: string): Promise<void> {
+  const workbook = new ExcelJS.Workbook();
+  const locked = workbook.addWorksheet("Locked");
+  locked.getCell("A1").value = "keep";
+  locked.getCell("B2").value = 1;
+  await locked.protect("pw", { selectLockedCells: true, formatCells: true, insertRows: true });
+  const open = workbook.addWorksheet("Open");
+  open.getCell("A1").value = "free";
+  await workbook.xlsx.writeFile(path);
+}
+
+/** 往 workbook.xml 里插一条**公式型**定义名（ExcelJS 只会写引用型，危险函数只能手造） */
+async function withDefinedName(path: string, name: string, formula: string): Promise<void> {
+  const zip = await readZip(path);
+  const part = zip.file("xl/workbook.xml");
+  assert.ok(part !== null);
+  const xml = await part.async("string");
+  const block = `<definedNames><definedName name="${name}">${formula}</definedName></definedNames>`;
+  const patched = xml.includes("</definedNames>")
+    ? xml.replace("</definedNames>", `${block}</definedNames>`)
+    : xml.replace("</workbook>", `${block}</workbook>`);
+  zip.file("xl/workbook.xml", patched);
+  await writeFile(path, await zip.generateAsync({ type: "nodebuffer" }));
+}
 
 const readZip = async (path: string): Promise<JSZip> => JSZip.loadAsync(await readFile(path));
 
@@ -451,27 +481,42 @@ describe("writeXlsxCells —— 拒绝的时候一个字节都不写", () => {
     assert.equal(Buffer.compare(before, await readFile(path)), 0);
   });
 
-  test("共享公式组长：写值被拒（会让整组失去定义），写公式则保留组的属性", async () => {
+  test("共享公式：组长与成员的单格写值 / 清空 / 改公式都拒绝；混合批次整批不写", async () => {
     const path = join(dir, "book.xlsx");
     await sampleWorkbook(path);
     const before = await readFile(path);
-    const refused = await writeXlsxCells(path, [{ sheet: "Data", row: 2, col: 4, value: 1 }]);
-    assert.equal(refused.kind, "shared-formula");
-    if (refused.kind !== "shared-formula") return;
-    assert.deepEqual([refused.sheet, refused.row, refused.col], ["Data", 2, 4]);
+    const cases: { row: number; role: "master" | "member"; value?: string | number | null; formula?: string }[] = [
+      { row: 2, role: "master", value: 1 },
+      { row: 2, role: "master", value: null },
+      { row: 2, role: "master", formula: "C2*3" },
+      { row: 3, role: "member", value: 100 },
+      { row: 3, role: "member", value: null },
+      { row: 3, role: "member", formula: "C3*3" },
+    ];
+    for (const entry of cases) {
+      const edit =
+        entry.formula === undefined
+          ? { sheet: "Data", row: entry.row, col: 4, value: entry.value ?? null }
+          : { sheet: "Data", row: entry.row, col: 4, formula: entry.formula };
+      const refused = await writeXlsxCells(path, [edit]);
+      assert.equal(refused.kind, "shared-formula", `应拒绝：${JSON.stringify(edit)}`);
+      if (refused.kind !== "shared-formula") continue;
+      assert.deepEqual([refused.sheet, refused.row, refused.col], ["Data", entry.row, 4]);
+      assert.equal(refused.role, entry.role);
+      assert.equal(Buffer.compare(before, await readFile(path)), 0, `${entry.role} 被拒时文件不该变`);
+    }
+
+    // 混合批次：一个合法格 + 一个成员格 → 整批不写（全有全无）
+    const mixed = await writeXlsxCells(path, [
+      { sheet: "Data", row: 5, col: 3, value: 42 },
+      { sheet: "Data", row: 3, col: 4, value: 100 },
+    ]);
+    assert.equal(mixed.kind, "shared-formula");
     assert.equal(Buffer.compare(before, await readFile(path)), 0);
 
-    const written = await writeXlsxCells(path, [{ sheet: "Data", row: 2, col: 4, formula: "C2*3" }]);
-    assert.equal(written.kind, "ok");
+    // 组还在：两格仍是 t="shared"，没有被单格改写拆掉
     const xml = await sheetXml(path);
-    const tag = cellTag(xml, "D2");
-    assert.equal(/<f t="shared" ref="D2:D4" si="0">C2\*3<\/f>/.test(tag), true, "组的属性要留着");
-    assert.equal(tag.includes("<v>"), false);
-
-    // 成员格随便改（它不是任何格子的来源）
-    const member = await writeXlsxCells(path, [{ sheet: "Data", row: 3, col: 4, value: 100 }]);
-    assert.equal(member.kind, "ok");
-    assert.equal((await openWorkbook(path)).data.getCell("D3").value, 100);
+    assert.equal((xml.match(/<f t="shared"/g) ?? []).length, 3);
   });
 
   test("原子写失败：原文件一个字节不动，临时文件不残留", async () => {
@@ -534,4 +579,203 @@ describe("writeXlsxCells —— 带前缀的 OOXML（OfficeCLI 重写过的文�
     // 原来带前缀的元素没被换回无前缀的写法
     assert.match(after, /<x:sheetData/);
   });
+});
+
+
+describe("writeXlsxCells —— 保护表：所有写入都拒绝", () => {
+  test("值 / 公式 / 清空都回 protected-sheet，文件一个字节不动", async () => {
+    const path = join(dir, "protected.xlsx");
+    await protectedWorkbook(path);
+    const before = await readFile(path);
+    const edits = [
+      { sheet: "Locked", row: 1, col: 1, value: "overwrite" },
+      { sheet: "Locked", row: 3, col: 1, formula: "SUM(B2:B4)" },
+      { sheet: "Locked", row: 2, col: 2, value: null },
+    ];
+    for (const edit of edits) {
+      const result = await writeXlsxCells(path, [edit]);
+      assert.equal(result.kind, "protected-sheet", `应拒绝：${JSON.stringify(edit)}`);
+      if (result.kind !== "protected-sheet") continue;
+      assert.equal(result.sheet, "Locked");
+      assert.equal(Buffer.compare(before, await readFile(path)), 0);
+    }
+  });
+
+  test("混合批次：保护表一条 + 不保护表一条 → 整批不写；只写不保护表照常成功，非目标部件不变", async () => {
+    const path = join(dir, "protected.xlsx");
+    await protectedWorkbook(path);
+    const beforeEntries = await zipEntries(await JSZip.loadAsync(await readFile(path)));
+    const before = await readFile(path);
+    const mixed = await writeXlsxCells(path, [
+      { sheet: "Locked", row: 1, col: 1, value: "x" },
+      { sheet: "Open", row: 2, col: 1, value: "fine" },
+    ]);
+    assert.equal(mixed.kind, "protected-sheet");
+    assert.equal(Buffer.compare(before, await readFile(path)), 0, "整批都不落盘");
+
+    const openOnly = await writeXlsxCells(path, [{ sheet: "Open", row: 2, col: 1, value: "fine" }]);
+    assert.equal(openOnly.kind, "ok");
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.readFile(path);
+    assert.equal(workbook.getWorksheet("Open")?.getCell("A2").value, "fine");
+    assert.equal(workbook.getWorksheet("Locked")?.getCell("A1").value, "keep");
+
+    // 被保护表自己的 XML 逐字节不变；其它非目标部件也都不变
+    const afterEntries = await zipEntries(await JSZip.loadAsync(await readFile(path)));
+    for (const [name, bytes] of beforeEntries) {
+      if (name === "xl/worksheets/sheet2.xml") continue; // 这次只改了 Open
+      assert.equal(Buffer.compare(bytes, afterEntries.get(name) as Buffer), 0, `${name} 被改动了`);
+    }
+  });
+});
+
+describe("writeXlsxCells —— 危险公式不进文件", () => {
+  test("WEBSERVICE / 嵌套 / _xlfn / 外部工作簿 / URL：回 unsafe-formula 并带位置", async () => {
+    const path = join(dir, "book.xlsx");
+    await sampleWorkbook(path);
+    const before = await readFile(path);
+    const cases: { formula: string; rule: string }[] = [
+      { formula: '=WEBSERVICE("https://example.com")', rule: "WEBSERVICE" },
+      { formula: '=IF(B2>0,SUM(B2:B4),WEBSERVICE("https://example.com"))', rule: "WEBSERVICE" },
+      { formula: '=_xlfn.HYPERLINK("https://example.com","x")', rule: "HYPERLINK" },
+      { formula: "=[1]Sheet1!A1", rule: "external-reference" },
+      { formula: '=INDIRECT("[book.xlsx]Sheet1!A1")', rule: "external-reference" },
+      { formula: '="https://example.com/a.csv"', rule: "url" },
+    ];
+    for (const entry of cases) {
+      const result = await writeXlsxCells(path, [{ sheet: "Data", row: 5, col: 3, formula: entry.formula }]);
+      assert.equal(result.kind, "unsafe-formula", `应拒绝：${entry.formula}`);
+      if (result.kind !== "unsafe-formula") continue;
+      assert.deepEqual([result.sheet, result.row, result.col], ["Data", 5, 3]);
+      assert.equal(result.rule, entry.rule);
+      assert.equal(Buffer.compare(before, await readFile(path)), 0);
+    }
+  });
+
+  test("定义名间接引用：=EVIL() 展开成 WEBSERVICE 也拒绝；正常公式照常写", async () => {
+    const path = join(dir, "defined.xlsx");
+    await sampleWorkbook(path);
+    await withDefinedName(path, "EVIL", 'WEBSERVICE("https://example.com")');
+    const before = await readFile(path);
+    const blocked = await writeXlsxCells(path, [{ sheet: "Data", row: 5, col: 3, formula: "=EVIL()" }]);
+    assert.equal(blocked.kind, "unsafe-formula");
+    if (blocked.kind === "unsafe-formula") assert.equal(blocked.rule, "WEBSERVICE");
+    assert.equal(Buffer.compare(before, await readFile(path)), 0);
+
+    const safe = await writeXlsxCells(path, [{ sheet: "Data", row: 5, col: 3, formula: "=SUM(B2:B4)" }]);
+    assert.equal(safe.kind, "ok");
+  });
+
+  test("普通公式不误伤：SUM / IF / 结构化引用照常写进去", async () => {
+    const path = join(dir, "book.xlsx");
+    await sampleWorkbook(path);
+    const result = await writeXlsxCells(path, [
+      { sheet: "Data", row: 5, col: 3, formula: "=SUM(B2:B4)" },
+      { sheet: "Data", row: 6, col: 3, formula: '=IF(B2>0,"ok","no")' },
+    ]);
+    assert.equal(result.kind, "ok");
+  });
+});
+
+describe("writeXlsxCells —— 字符串按字面量写", () => {
+  test("= + - @ 开头的字符串仍是 inlineStr，不会被解释成公式", async () => {
+    const path = join(dir, "book.xlsx");
+    await sampleWorkbook(path);
+    const values = ["=SUM(B2:B4)", "+1", "-1", "@x", "- 1"];
+    const result = await writeXlsxCells(
+      path,
+      values.map((value, index) => ({ sheet: "Data", row: 5 + index, col: 3, value })),
+    );
+    assert.equal(result.kind, "ok");
+    const xml = await sheetXml(path);
+    for (const [index, value] of values.entries()) {
+      const tag = cellTag(xml, `C${5 + index}`);
+      assert.match(tag, /t="inlineStr"/, `${value} 应写成文本`);
+      assert.equal(tag.includes("<f>"), false, `${value} 不该变成公式`);
+    }
+    const { data } = await openWorkbook(path);
+    for (const [index, value] of values.entries()) {
+      assert.equal(data.getCell(`C${5 + index}`).value, value);
+    }
+    const preview = await readXlsxPreview(path);
+    assert.equal(preview.kind, "workbook");
+    if (preview.kind !== "workbook") return;
+    assert.equal(preview.sheet.rows[4]?.[2]?.text, values[0]);
+    assert.equal(preview.sheet.rows[4]?.[2]?.formula, undefined);
+  });
+});
+
+describe("writeXlsxCells —— 文件被占用（EBUSY / EPERM / EACCES）", () => {
+  const lockedError = (code: string): Error =>
+    Object.assign(new Error(`${code}: resource busy or locked, rename`), { code });
+
+  test("三种 errno 都回 file-locked；detail 不带 errno，临时文件清理、原文件不动", async () => {
+    const path = join(dir, "book.xlsx");
+    await sampleWorkbook(path);
+    const before = await readFile(path);
+    for (const code of ["EBUSY", "EPERM", "EACCES"]) {
+      const result = await writeXlsxCells(
+        path,
+        [{ sheet: "Data", row: 5, col: 3, value: 42 }],
+        undefined,
+        {
+          commit: async () => {
+            throw lockedError(code);
+          },
+        },
+      );
+      assert.equal(result.kind, "file-locked", `${code} 应回 file-locked`);
+      if (result.kind !== "file-locked") continue;
+      assert.doesNotMatch(result.detail, /EBUSY|EPERM|EACCES|errno/);
+      assert.equal(Buffer.compare(before, await readFile(path)), 0);
+      const leftovers = (await readdir(dir)).filter((name) => name !== "book.xlsx");
+      assert.deepEqual(leftovers, [], `${code} 失败后不该残留临时文件`);
+    }
+  });
+
+  test(
+    "真实 EPERM（Windows 只读属性挡住 rename）：同样回 file-locked",
+    { skip: process.platform === "win32" ? false : "只读属性在 POSIX 上不挡 rename" },
+    async () => {
+      const path = join(dir, "book.xlsx");
+      await sampleWorkbook(path);
+      const before = await readFile(path);
+      await chmod(path, 0o444);
+      try {
+        const result = await writeXlsxCells(path, [{ sheet: "Data", row: 5, col: 3, value: 42 }]);
+        assert.equal(result.kind, "file-locked");
+        if (result.kind === "file-locked") assert.doesNotMatch(result.detail, /EPERM|errno/);
+      } finally {
+        await chmod(path, 0o666);
+      }
+      assert.equal(Buffer.compare(before, await readFile(path)), 0);
+      const leftovers = (await readdir(dir)).filter((name) => name !== "book.xlsx");
+      assert.deepEqual(leftovers, []);
+    },
+  );
+
+  test(
+    "真实独占锁（FileShare.None）：readFile 阶段就回 file-locked，原文件不变",
+    { skip: process.platform === "win32" ? false : "FileShare.None 是 Windows 语义" },
+    async () => {
+      const path = join(dir, "book.xlsx");
+      await sampleWorkbook(path);
+      const before = await readFile(path);
+      const release = await holdExclusive(path, dir);
+      try {
+        const result = await writeXlsxCells(path, [{ sheet: "Data", row: 5, col: 3, value: 42 }]);
+        assert.equal(result.kind, "file-locked");
+        if (result.kind === "file-locked") assert.doesNotMatch(result.detail, /EBUSY|EPERM|EACCES|errno/);
+      } finally {
+        release();
+      }
+      await waitReadable(path);
+      assert.equal(Buffer.compare(before, await readFile(path)), 0);
+      // hold-*.ps1 / hold-*.ready 是锁工具自己留下的；不能有 .orbita-tmp
+      const leftovers = (await readdir(dir)).filter(
+        (name) => name !== "book.xlsx" && !name.startsWith("hold-"),
+      );
+      assert.deepEqual(leftovers, []);
+    },
+  );
 });

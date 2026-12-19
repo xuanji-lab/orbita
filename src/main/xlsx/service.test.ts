@@ -151,3 +151,33 @@ describe("writeXlsxInWorker", () => {
     await assert.rejects(promise, /对不上/);
   });
 });
+
+describe("guardXlsxInWorker", () => {
+  const input = { sheets: ["S"], regions: [], formulas: [] } as const;
+
+  test("发出的是检查请求（kind=guard），refusal=null 也是成功的回执", async () => {
+    const promise = service.guardXlsxInWorker("/tmp/a.xlsx", input);
+    const worker = lastWorker();
+    const message = worker.sent.at(-1) as { id: number; kind: string; input?: unknown } | undefined;
+    assert.equal(message?.kind, "guard");
+    assert.deepEqual(message?.input, input);
+    worker.emit("message", { id: lastRequestId(worker), ok: true, refusal: null });
+    assert.equal(await promise, null);
+  });
+
+  test("refusal 落到 promise（保护表）", async () => {
+    const promise = service.guardXlsxInWorker("/tmp/b.xlsx", input);
+    const worker = lastWorker();
+    const refusal = { kind: "protected-sheet", sheet: "S", detail: "x" } as const;
+    worker.emit("message", { id: lastRequestId(worker), ok: true, refusal });
+    assert.deepEqual(await promise, refusal);
+  });
+
+  test("回执对不上（给了写的回执）→ reject", async () => {
+    const promise = service.guardXlsxInWorker("/tmp/c.xlsx", input);
+    const worker = lastWorker();
+    const result = { kind: "ok", cells: 0, size: 1, modifiedAt: 0 } as const;
+    worker.emit("message", { id: lastRequestId(worker), ok: true, result });
+    await assert.rejects(promise, /对不上/);
+  });
+});

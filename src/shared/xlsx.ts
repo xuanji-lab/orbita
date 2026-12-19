@@ -178,12 +178,43 @@ export type XlsxWriteResult =
       sheets?: string[];
     }
   /**
-   * 这格是**共享公式的组长**（`<f t="shared" ref="…">`），而这次要往它里面写值 / 清空：
-   * 组长一没了定义，整组引用它的成员格就全废了。写公式进去不受影响（组的定义还在）。
+   * 这格属于一组**共享公式**（`<f t="shared" …>`）：组长（带 `ref`）的定义是整组公式的
+   * 来源，成员（`si` 指向组长）的公式也是从定义推出来的。单格写值 / 清空 / 改公式都会让
+   * 整组失去定义或算出不一样的东西，所以一律拒绝——真要整组换，得在 Excel 里整块改。
    * 拒绝比悄悄改坏别处的公式好——界面上说清「先在 Excel 里改它」。
    */
-  | { kind: "shared-formula"; sheet: string; row: number; col: number; detail: string }
-  /** 其它没料到的失败（临时文件写不了、rename 被占用 …）：原文件没动 */
+  | {
+      kind: "shared-formula";
+      sheet: string;
+      row: number;
+      col: number;
+      role: "master" | "member";
+      detail: string;
+    }
+  /**
+   * 这张表被保护（工作表 XML 里有 `<sheetProtection>`）：**所有写入都拒绝**，不看它的
+   * allow* 标志——那些标志描述的是 Excel 界面里允许什么，不是「程序化写入安全」。
+   */
+  | { kind: "protected-sheet"; sheet: string; detail: string }
+  /**
+   * 公式里出现了网络 / 外部执行函数，或引用了外部工作簿 / URL。`rule` 是命中的函数名
+   * （`WEBSERVICE`、`RTD`、`DDE` …）或 `external-reference` / `url` /
+   * `defined-name-depth` / `defined-name-cycle`。
+   */
+  | {
+      kind: "unsafe-formula";
+      sheet: string;
+      row: number;
+      col: number;
+      rule: string;
+      detail: string;
+    }
+  /**
+   * 文件被别的程序占着（Windows 的 EBUSY / EPERM / EACCES）：原文件没动，临时文件已清理。
+   * `detail` 是给界面的**事实**（不携带原始 errno 文本），句子由 renderer 按语言拼。
+   */
+  | { kind: "file-locked"; detail: string }
+  /** 其它没料到的失败（临时文件写不了、rename 失败 …）：原文件没动 */
   | { kind: "failed"; error: string };
 
 /** 本面板认的表格格式。只认 .xlsx：.xls（旧二进制格式）、.xlsm、ods 都不进这条通道 */

@@ -513,11 +513,28 @@ function describeWriteFailure(result: XlsxWriteResult, t: ReturnType<typeof useT
       return { text: t.files.xlsxOutOfWindow(result.rows, result.cols), reload: false };
     case "too-large":
       return { text: t.files.tooLarge(formatSize(result.size), formatSize(result.limit)), reload: false };
-    case "shared-formula":
+    case "shared-formula": {
+      const cell = `${xlsxColumnLabel(result.col - 1)}${result.row}`;
       return {
-        text: t.files.xlsxSharedFormula(`${xlsxColumnLabel(result.col - 1)}${result.row}`),
+        text:
+          result.role === "member"
+            ? t.files.xlsxSharedFormulaMember(cell)
+            : t.files.xlsxSharedFormula(cell),
         reload: false,
       };
+    }
+    case "protected-sheet":
+      return { text: t.files.xlsxProtectedSheet(result.sheet), reload: false };
+    case "unsafe-formula":
+      return {
+        text: t.files.xlsxUnsafeFormula(
+          `${xlsxColumnLabel(result.col - 1)}${result.row}`,
+          unsafeRuleText(result.rule, t),
+        ),
+        reload: false,
+      };
+    case "file-locked":
+      return { text: t.files.xlsxFileLocked, reload: false };
     case "unreadable":
       return {
         text:
@@ -531,6 +548,15 @@ function describeWriteFailure(result: XlsxWriteResult, t: ReturnType<typeof useT
     default:
       return { text: t.files.xlsxSaved, reload: false };
   }
+}
+
+/** 公式安全闸的 rule → 界面文案（函数名保留原样，其余翻成人话） */
+function unsafeRuleText(rule: string, t: ReturnType<typeof useT>): string {
+  if (rule === "external-reference") return t.files.xlsxUnsafeRuleExternal;
+  if (rule === "url") return t.files.xlsxUnsafeRuleUrl;
+  if (rule === "defined-name-depth") return t.files.xlsxUnsafeRuleDepth;
+  if (rule === "defined-name-cycle") return t.files.xlsxUnsafeRuleCycle;
+  return rule;
 }
 
 /** 读不开的三种原因各说各的人话；技术原文留给 detail 副行 */

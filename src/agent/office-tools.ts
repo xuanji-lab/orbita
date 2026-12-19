@@ -190,7 +190,10 @@ export function createOfficeTools(
       '{op:"set",path:"/slide[1]/shape[@id=100000]",props:{text:"Q3 results"}} (pptx text), ' +
       '{op:"add",path:"/slide[1]",type:"textbox",props:{text:"Hi",x:"2cm",y:"1cm",w:"20cm",h:"3cm"}} (path = parent), ' +
       '{op:"remove",path:"/slide[2]/shape[@id=100004]"}. ' +
-      "props use officecli property names (value, formula, numberformat, bold, text, x, y, width, height, size…). " +
+      "props use officecli property names (value, formula, arrayformula, numberformat, bold, text, x, y, width, height, size…). " +
+      "For .xlsx cells: `value` is the literal cell value and `text` is a literal string alias (both are written as text — " +
+      "`= + - @` prefixed strings stay text); write formulas ONLY through `formula` or `arrayformula` (both are checked for " +
+      "network / external-execution functions; when both are given the array formula wins). Prop names are case-insensitive. " +
       "A batch is atomic: if one op fails nothing is written, so retry with the failing op fixed.",
     parameters: {
       type: "object",
@@ -205,7 +208,7 @@ export function createOfficeTools(
               op: { type: "string", enum: ["set", "add", "remove"] },
               path: { type: "string", description: "Target path (for add: the parent to add into)." },
               type: { type: "string", description: 'Element type for add: "slide", "shape", "textbox", "table" …' },
-              props: { type: "object", description: "officecli properties, e.g. {\"value\":42} or {\"text\":\"Hi\",\"x\":\"2cm\"}." },
+              props: { type: "object", description: "officecli properties, e.g. {\"value\":42} or {\"text\":\"Hi\",\"x\":\"2cm\"}. For .xlsx cells, value/text are written literally; formulas only via formula or arrayformula; prop names are case-insensitive." },
             },
             required: ["op", "path"],
           },
@@ -219,7 +222,10 @@ export function createOfficeTools(
       const parsed = parseOfficeOps(args["ops"]);
       if (!parsed.ok) throw new Error(parsed.error);
       const outcome = await call({ kind: "edit", file, ops: parsed.ops }, signal);
-      if (!outcome.ok) throw new Error(outcome.error);
+      if (!outcome.ok) {
+        // 保留稳定 code：模型与日志靠它区分「保护表 / 共享公式 / 危险公式 / 文件被占」
+        throw new Error(outcome.code === undefined ? outcome.error : `${outcome.code}: ${outcome.error}`);
+      }
       if (outcome.kind !== "edit") throw new Error("Unexpected reply from the app");
       return { content: [{ type: "text" as const, text: describeEdit(outcome) }], details: {} };
     },

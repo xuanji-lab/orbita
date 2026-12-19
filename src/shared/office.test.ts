@@ -156,6 +156,18 @@ describe("buildOfficeBatch", () => {
     const { items } = buildOfficeBatch([{ op: "set", path: "Sheet1/B2", props: { value: 1 } }]);
     assert.equal(items.length, 0);
   });
+
+  test("字符串值原样透传：= + - @ 开头也不转成 formula（字面量语义不在这一层改写）", () => {
+    const values = ["=1+1", "=SUM(A1:A2)", "+1", "-1", "@x", "00123"];
+    const { items } = buildOfficeBatch(
+      values.map((value, index) => ({ op: "set", path: `/Sheet1/A${index + 1}`, props: { value } })),
+    );
+    assert.deepEqual(
+      items.map((item) => item.props),
+      values.map((value) => ({ value })),
+    );
+    assert.equal(items.some((item) => item.props !== undefined && "formula" in item.props), false);
+  });
 });
 
 describe("parseOfficeBatchReport", () => {

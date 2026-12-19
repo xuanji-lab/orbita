@@ -161,6 +161,16 @@ export type OfficeAgentRequest =
     }
   | { kind: "edit"; file: string; ops: OfficeOp[] };
 
+/**
+ * 一次 `edit_office` 被拒的稳定原因码。模型与日志认这几个词，界面（如果有）也不靠句子匹配；
+ * 文案仍由调用方按语言拼，主进程只给 code + 事实。
+ */
+export type OfficeEditFailureCode =
+  | "protected-sheet"
+  | "shared-formula"
+  | "unsafe-formula"
+  | "file-locked";
+
 /** 主进程 → agent 的回执 */
 export type OfficeAgentOutcome =
   | { ok: true; kind: "read"; text: string }
@@ -175,7 +185,12 @@ export type OfficeAgentOutcome =
       /** 这批改动之前的备份是否存在（可回退） */
       canRevert: boolean;
     }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** 已知的拒绝原因（保护表 / 共享公式 / 危险公式 / 文件被占用）；其它失败没有 */
+      code?: OfficeEditFailureCode;
+    };
 
 /** 回退失败的原因（文案由 renderer 按语言拼；`io` 是系统原话，照原样给） */
 export type OfficeRevertFailure =
