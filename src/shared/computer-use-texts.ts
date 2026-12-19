@@ -165,6 +165,10 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   browserUploadNotFile(path: string): string;
   browserUploadEmpty(path: string): string;
   browserUploadBadName(path: string): string;
+  /** 宿主路径不在本会话能读的根里（含 symlink / junction 解析后越界） */
+  browserUploadOutside(path: string): string;
+  /** 路径落在明确禁止的位置（应用 userData / secrets.json / .ssh） */
+  browserUploadForbidden(path: string): string;
   browserShotShape: string;
   /** 宿主管道里的编程错误（动作被送错了车道）：不是给用户看的操作建议，但它会进回执 */
   internalWrongLane(action: string, lane: string): string;
@@ -231,6 +235,8 @@ export interface ComputerUseUiTexts extends ComputerUseReceiptTexts {
   leaseRevoked(reason: string): string;
   leaseBusy(holderTitle: string): string;
   uiaFocusRemoved: string;
+  /** 宿主侧取消位：撤销 / 急停把在飞的 dispatch 结掉时的原因（不要重试） */
+  requestCancelled: string;
   isolationNoPointer: string;
   deliveryConfirmed: string;
   deliveryPartial: string;
@@ -436,6 +442,13 @@ const ZH: ComputerUseBaseTexts = {
   browserUploadNotFile: (path) => `这不是一个文件：${path}`,
   browserUploadEmpty: (path) => `这个文件是空的（0 字节）：${path}`,
   browserUploadBadName: (path) => `文件名不可用：${path}`,
+  browserUploadOutside: (path) =>
+    `这个路径不在本次会话能读取的目录里（工作台、会话 cwd、附加目录、下载目录）：${path}。` +
+    "把文件放进这些目录之一再上传；符号链接解析后落在目录外也会被拒。",
+  browserUploadForbidden: (path) =>
+    `这个路径是禁止上传的：${path}（保守的文件名 / 扩展名名单，大小写不敏感：secrets.json、providers.json、` +
+    "settings.json、auth.json、credentials.json、cookies.json、mcp.json、.env / .env.*、id_rsa、id_ed25519、" +
+    "*.pem / *.key / *.pfx / *.p12，以及 .ssh 目录）。同目录下的普通文件照常可传。",
   browserShotShape: "cdp-shot 的回执缺尺寸字段（width / height / nativeWidth / nativeHeight）",
   internalWrongLane: (action, lane) => `内部错误：${action} 不该进 ${lane} 这一层。`,
   tooManyBrowsers: (max) => computerUseBrowserErrors.tooMany(max),
@@ -514,6 +527,9 @@ const ZH: ComputerUseBaseTexts = {
   leaseRevoked: (reason) => computerUseLeaseErrors.revoked(reason),
   leaseBusy: (title) => computerUseLeaseErrors.busy(title),
   uiaFocusRemoved: computerUseUiaErrors.focusRemoved,
+  requestCancelled:
+    "这条电脑使用请求已被取消（用户停止 / 急停）：不再等它跑完，也不要把它的结果当生效。" +
+    "不要重试：先告诉用户发生了什么，由用户决定要不要继续。",
   isolationNoPointer: computerUseIsolationErrors.noPointer,
   deliveryConfirmed: "读回证据对上了，动作已经生效，可以继续下一步。",
   deliveryPartial:
@@ -715,6 +731,14 @@ const EN: ComputerUseBaseTexts = {
   browserUploadNotFile: (path) => `That is not a file: ${path}`,
   browserUploadEmpty: (path) => `That file is empty (0 bytes): ${path}`,
   browserUploadBadName: (path) => `The file name is unusable: ${path}`,
+  browserUploadOutside: (path) =>
+    `That path is outside the directories this session may read (workbench, session cwd, attached directories, ` +
+    `downloads): ${path}. Put the file in one of them and upload again; symlinks that resolve outside are refused too.`,
+  browserUploadForbidden: (path) =>
+    `That path is not allowed for upload: ${path} (a conservative file-name / extension list, case-insensitive: ` +
+    "secrets.json, providers.json, settings.json, auth.json, credentials.json, cookies.json, mcp.json, " +
+    ".env / .env.*, id_rsa, id_ed25519, *.pem / *.key / *.pfx / *.p12, and .ssh directories). " +
+    "Ordinary files in the same folder are still uploadable.",
   browserShotShape:
     "The cdp-shot reply is missing size fields (width / height / nativeWidth / nativeHeight)",
   internalWrongLane: (action, lane) => `Internal error: ${action} must not reach the ${lane} layer.`,
@@ -819,6 +843,10 @@ const EN: ComputerUseBaseTexts = {
     "The focus action has been removed: Element.SetFocus moves the keyboard focus of the whole desktop, which " +
     "contradicts the UIA lane's premise that it does not touch the desktop. To move focus, click the target " +
     "control with computer_click, or use invoke (which usually focuses it too) / setValue (which needs no focus).",
+  requestCancelled:
+    "This computer-use request was cancelled (the user stopped it or used the emergency stop): it is no longer " +
+    "waited for, and its result must not be treated as applied. Do not retry: tell the user what happened and " +
+    "let them decide whether to continue.",
   isolationNoPointer:
     "This isolation tier (isolated session / L2b) has no real mouse or keyboard: the session is RDP-shaped, so " +
     "SendInput returns success while the pointer never moves. Pixel click / type / key / scroll are therefore " +

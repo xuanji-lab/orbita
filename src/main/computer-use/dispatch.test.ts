@@ -11,7 +11,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createComputerUseDispatcher } from "./dispatch.ts";
-import { createComputerUseLease, type LeaseClock } from "./lease.ts";
+import { createComputerUseLease, type ComputerUseLease, type LeaseClock } from "./lease.ts";
 import { COMPUTER_USE_DESKTOP_KEY, sessionDesktopKey } from "../../shared/computer-use.ts";
 import { setComputerUseUiLanguage } from "./ui-language.ts";
 import type { ComputerUseToolOutcome, ComputerUseToolRequest } from "../../shared/computer-use.ts";
@@ -68,6 +68,7 @@ function setup(titles: Record<string, string> = {}) {
   const clock = fakeClock();
   const lease = createComputerUseLease({ clock });
   const calls: string[] = [];
+  const cancelCalls: string[] = [];
   const dispatcher = createComputerUseDispatcher({
     lease,
     titleOf: titled(titles),
@@ -79,8 +80,11 @@ function setup(titles: Record<string, string> = {}) {
       calls.push(`browser:${sessionId}`);
       return { ok: true, text: "页面打开了" };
     },
+    cancelGuest: (sessionId) => {
+      cancelCalls.push(sessionId);
+    },
   });
-  return { clock, lease, dispatcher, calls };
+  return { clock, lease, dispatcher, calls, cancelCalls };
 }
 
 describe("接线：computer_* 走桌面独占", () => {
@@ -420,5 +424,379 @@ describe("接线：回执出口的语言闸", () => {
     } finally {
       setComputerUseUiLanguage("zh");
     }
+  });
+});
+
+// ── 宿主侧取消位（PR1）：撤销 / 急停把在飞的那条结掉，并立刻放资源 ─────────
+describe("接线：取消位（cancel / resume）", () => {
+  test("空闲 cancel 不通知桥端（开轮胶水每轮都会调 cancel，不能杀空闲的 CDP worker）", () => {
+    const { dispatcher, cancelCalls } = setup({ A: "任务甲" });
+    // 模拟 submitTurn：setTurnOrigin → onTurnAbandoned → cancel → resume，此前用过浏览器
+    dispatcher.cancel("A");
+    dispatcher.resume("A");
+    dispatcher.cancel("A");
+    assert.deepEqual(cancelCalls, [], "没有在飞命令就不该写桥标记（那会杀 CDP worker / Edge）");
+  });
+
+  test("有在飞命令时 cancel 仍通知桥端（cancelGuest），且不等待它完成", async () => {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    const cancelCalls: string[] = [];
+    let resolveRun: (() => void) | undefined;
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => "任务甲",
+      runPixels: async () => ({ ok: true, text: "点完了" }),
+      runBrowser: async () => {
+        await new Promise<void>((resolve) => {
+          resolveRun = resolve;
+        });
+        return { ok: true, text: "页面打开了" };
+      },
+      cancelGuest: (sessionId) => {
+        cancelCalls.push(sessionId);
+        return new Promise<void>(() => undefined); // 永不完成：cancel 不许等它
+      },
+    });
+    const flight = dispatcher.dispatch("A", NAVIGATE);
+    await flush();
+    await flush();
+    dispatcher.cancel("A");
+    assert.deepEqual(cancelCalls, ["A"], "在飞命令被取消时要通知桥（它得停注入 / 杀 worker）");
+    resolveRun?.();
+    const outcome = await flight;
+    assert.equal(outcome.ok, false);
+  });
+
+  test("在飞时 cancelGuest 抛错 / 异步失败不改变宿主侧取消语义", async () => {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    let resolveRun: (() => void) | undefined;
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => "任务甲",
+      runPixels: async () => ({ ok: true, text: "不该跑到这里" }),
+      runBrowser: async () => {
+        await new Promise<void>((resolve) => {
+          resolveRun = resolve;
+        });
+        return { ok: true, text: "页面打开了" };
+      },
+      cancelGuest: () => {
+        throw new Error("映射目录抖了");
+      },
+    });
+    // 空闲时取消：桥根本不被告知，宿主侧照样生效
+    dispatcher.cancel("A");
+    assert.equal((await dispatcher.dispatch("A", SCREENSHOT)).ok, false);
+    dispatcher.resume("A");
+
+    // 在飞时取消：cancelGuest 抛错也不能把宿主取消拖垮
+    const flight = dispatcher.dispatch("A", NAVIGATE);
+    await flush();
+    await flush();
+    assert.doesNotThrow(() => dispatcher.cancel("A"));
+    resolveRun?.();
+    const outcome = await flight;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.error, /已被取消/);
+  });
+
+  /** 可控的 runPixels：返回一个手动 resolve 的 promise，用来模拟「命令正在飞」 */
+  function setupDeferred(titles: Record<string, string> = { A: "任务甲", B: "任务乙" }) {
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    const calls: string[] = [];
+    const pending: Array<() => void> = [];
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: titled(titles),
+      runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`pixels:${sessionId}`);
+        await new Promise<void>((resolve) => pending.push(resolve));
+        return { ok: true, text: "点完了" };
+      },
+      runBrowser: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`browser:${sessionId}`);
+        await new Promise<void>((resolve) => pending.push(resolve));
+        return { ok: true, text: "页面打开了" };
+      },
+    });
+    return { clock, lease, dispatcher, calls, pending };
+  }
+
+  test("在飞的命令被取消：结果丢掉、回「已取消」、租约立刻释放", async () => {
+    setComputerUseUiLanguage("en");
+    try {
+      const { lease, dispatcher, calls, pending } = setupDeferred();
+      const flight = dispatcher.dispatch("A", SCREENSHOT);
+      await flush();
+      await flush();
+      assert.deepEqual(calls, ["pixels:A"]);
+      assert.equal(lease.owner("desktop:exclusive")?.sessionId, "A");
+
+      dispatcher.cancel("A");
+      // 资源立刻放：B 不用等到 idle 线
+      assert.equal(lease.owner("desktop:exclusive"), null);
+      pending.shift()?.();
+      const outcome = await flight;
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /was cancelled/);
+      assert.doesNotMatch(outcome.ok ? "" : outcome.error, /点完了/);
+    } finally {
+      setComputerUseUiLanguage("zh");
+    }
+  });
+
+  test("取消不是消费式：cancel 后连续 3 条命令全部被拦，resume 后恢复", async () => {
+    setComputerUseUiLanguage("zh");
+    const { dispatcher, calls, pending } = setupDeferred();
+    dispatcher.cancel("A");
+    for (let index = 0; index < 3; index++) {
+      const blocked = await dispatcher.dispatch("A", SCREENSHOT);
+      assert.equal(blocked.ok, false, `第 ${index + 1} 条`);
+      assert.match(blocked.ok ? "" : blocked.error, /已被取消/);
+    }
+    assert.deepEqual(calls, [], "resume 之前到达的命令一条都不许下发");
+
+    dispatcher.resume("A");
+    const resumed = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    pending.shift()?.();
+    assert.deepEqual(await resumed, { ok: true, text: "点完了" });
+    assert.deepEqual(calls, ["pixels:A"]);
+  });
+
+  test("取消标记不被新命令消费：在飞期间 cancel，新命令先到，在飞结果仍然作废", async () => {
+    setComputerUseUiLanguage("zh");
+    const { dispatcher, calls, pending } = setupDeferred();
+    const inFlight = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    dispatcher.cancel("A");
+
+    // 新命令先到：它被拦下，但不会替在飞的那条“签收”/消费取消标记
+    const newcomer = await dispatcher.dispatch("A", SCREENSHOT);
+    assert.equal(newcomer.ok, false);
+    assert.match(newcomer.ok ? "" : newcomer.error, /已被取消/);
+
+    pending.shift()?.();
+    const old = await inFlight;
+    assert.equal(old.ok, false, "在飞的那条即使新命令先到也不许翻身");
+    assert.match(old.ok ? "" : old.error, /已被取消/);
+    assert.deepEqual(calls, ["pixels:A"]);
+  });
+
+  test("没有命令在飞时取消：下一条命令被拦下、不下发；resume 后恢复", async () => {
+    setComputerUseUiLanguage("zh");
+    const { lease, dispatcher, calls, pending } = setupDeferred();
+    // A 先拿着桌面（模拟上一轮），然后急停：没有 dispatch 在飞
+    await lease.acquire("desktop:exclusive", "A", "任务甲");
+    dispatcher.cancel("A");
+    assert.equal(lease.owner("desktop:exclusive"), null);
+
+    // 取消之后到达的第一条命令必须被入口拦下（消费式：只拦这一条）
+    const blocked = await dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.ok ? "" : blocked.error, /已被取消/);
+    assert.deepEqual(calls, [], "取消后到达的新命令不许下发");
+
+    // resume（回到 idle / 新一轮开始）清位：下一条照常下发
+    dispatcher.resume("A");
+    const resumed = dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
+    await flush();
+    await flush();
+    pending.shift()?.();
+    assert.deepEqual(await resumed, { ok: true, text: "点完了" });
+    assert.deepEqual(calls, ["pixels:A"]);
+  });
+
+  test("取消标记只由 resume 清掉：没有命令在飞时 cancel，后续多条都拦；resume 后放行", async () => {
+    setComputerUseUiLanguage("zh");
+    const { dispatcher, calls, pending } = setupDeferred();
+    dispatcher.cancel("A");
+    assert.equal((await dispatcher.dispatch("A", SCREENSHOT)).ok, false);
+    assert.equal((await dispatcher.dispatch("A", SCREENSHOT)).ok, false);
+    dispatcher.resume("A");
+
+    const second = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    pending.shift()?.();
+    assert.deepEqual(await second, { ok: true, text: "点完了" });
+    assert.deepEqual(calls, ["pixels:A"]);
+  });
+
+  test("旧在飞命令 resume 后完成仍然作废（resume 不重置轮次代号）", async () => {
+    setComputerUseUiLanguage("zh");
+    const { dispatcher, calls, pending } = setupDeferred();
+    const old = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    dispatcher.cancel("A");
+    dispatcher.resume("A");
+
+    // 新命令（新代号）先跑并成功
+    const fresh = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    assert.equal(pending.length, 2);
+    pending[0]?.();
+    pending[1]?.();
+    assert.equal((await old).ok, false, "旧在飞命令属于被取消的那一轮");
+    assert.deepEqual(await fresh, { ok: true, text: "点完了" });
+    assert.deepEqual(calls, ["pixels:A", "pixels:A"]);
+  });
+
+  test("窗口截图 / UIA 直通路径：真正 runPixels 之前就检查取消，不下发", async () => {
+    setComputerUseUiLanguage("zh");
+    const { dispatcher, calls } = setupDeferred();
+    dispatcher.cancel("A");
+    const windowShot = await dispatcher.dispatch("A", { action: "screenshot", maxWidth: 1280, window: 4321 });
+    const uia = await dispatcher.dispatch("A", { action: "uia-act", window: 4321, ref: "g1:r2", perform: "invoke" });
+    assert.equal(windowShot.ok, false);
+    assert.equal(uia.ok, false);
+    assert.deepEqual(calls, [], "直通路径也不能把已取消的命令真发下去");
+  });
+
+  test("取消落在 preflight 之前：命令被拦且不遗留租约", async () => {
+    setComputerUseUiLanguage("zh");
+    const clock = fakeClock();
+    const lease = createComputerUseLease({ clock });
+    let releaseTitle: (() => void) | undefined;
+    const calls: string[] = [];
+    const dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => {
+        await new Promise<void>((resolve) => {
+          releaseTitle = resolve;
+        });
+        return "会话A";
+      },
+      runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`pixels:${sessionId}`);
+        return { ok: true, text: "点完了" };
+      },
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "" }),
+    });
+    const flight = dispatcher.dispatch("A", SCREENSHOT);
+    await flush();
+    await flush();
+    dispatcher.cancel("A");
+    releaseTitle?.();
+    const outcome = await flight;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.error, /已被取消/);
+    assert.deepEqual(calls, []);
+    assert.equal(lease.owner("desktop:exclusive"), null, "取消发生在 preflight 之前，不能留下租约");
+  });
+
+  test("旧轮晚回来的命令不能放掉新轮正在持有的桌面（resume 后 epoch 不匹配 ≠ 取消态）", async () => {
+    setComputerUseUiLanguage("zh");
+    const { clock, lease, dispatcher, calls, pending } = setupDeferred();
+    // 旧轮的 click 在飞，拿着 desktop:exclusive
+    const old = dispatcher.dispatch("A", { action: "click", x: 1, y: 2 });
+    await flush();
+    await flush();
+    assert.deepEqual(calls, ["pixels:A"]);
+    assert.equal(lease.owner("desktop:exclusive")?.sessionId, "A");
+
+    // 撤销 → 新轮开始：旧轮的结果作废，但不许它回来时放掉新轮的锁
+    dispatcher.cancel("A");
+    dispatcher.resume("A");
+    const fresh = dispatcher.dispatch("A", { action: "click", x: 3, y: 4 });
+    await flush();
+    await flush();
+    assert.equal(pending.length, 2);
+    assert.equal(lease.owner("desktop:exclusive")?.sessionId, "A", "新轮已拿到桌面");
+
+    // 旧轮此刻才回来：结果作废，但不能替新轮把锁放掉
+    pending[0]?.();
+    const stale = await old;
+    assert.equal(stale.ok, false);
+    assert.match(stale.ok ? "" : stale.error, /已被取消/);
+    assert.equal(lease.owner("desktop:exclusive")?.sessionId, "A", "新轮的租约仍归 A");
+
+    // 其它会话抢不到；被拦下且不下发
+    const other = dispatcher.dispatch("B", SCREENSHOT);
+    await flush();
+    assert.equal(lease.queueDepth("desktop:exclusive"), 1);
+    clock.advance(30_000);
+    const blocked = await other;
+    assert.equal(blocked.ok, false);
+    assert.deepEqual(calls, ["pixels:A", "pixels:A"], "B 一次都没下发");
+
+    // 新轮正常收尾
+    pending[1]?.();
+    assert.deepEqual(await fresh, { ok: true, text: "点完了" });
+  });
+
+  test("sandbox_* 同样受取消位约束（浏览器车道也在下发口后面）", async () => {
+    setComputerUseUiLanguage("en");
+    try {
+      const { dispatcher, calls, pending } = setupDeferred();
+      const flight = dispatcher.dispatch("A", NAVIGATE);
+      await flush();
+      await flush();
+      assert.deepEqual(calls, ["browser:A"]);
+      dispatcher.cancel("A");
+      pending.shift()?.();
+      const outcome = await flight;
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /was cancelled/);
+    } finally {
+      setComputerUseUiLanguage("zh");
+    }
+  });
+
+  test("排队期间被取消：拿到租约也不真的下发（下发前最后一道检查）", async () => {
+    setComputerUseUiLanguage("zh");
+    const { lease, dispatcher, calls } = setupDeferred();
+    await lease.acquire("desktop:exclusive", "A", "任务甲");
+    const flight = dispatcher.dispatch("B", SCREENSHOT);
+    await flush();
+    await flush();
+    dispatcher.cancel("B");
+    lease.release("desktop:exclusive", "A");
+    const outcome = await flight;
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.error, /已被取消/);
+    assert.deepEqual(calls, []);
+  });
+
+  test("cancel 落在 preflight 之后、runWithLease 的 acquire 与 run 之间：不真正下发、不遗留学租约", async () => {
+    setComputerUseUiLanguage("zh");
+    const clock = fakeClock();
+    const realLease = createComputerUseLease({ clock });
+    const calls: string[] = [];
+    let dispatcher: ReturnType<typeof createComputerUseDispatcher> | undefined;
+    /** preflight 是第 1 次 acquire，runWithLease 内部是第 2 次；在它上面落下 cancel */
+    let acquires = 0;
+    const lease: ComputerUseLease = {
+      ...realLease,
+      acquire: async (key, sessionId, title) => {
+        acquires += 1;
+        if (acquires === 2) dispatcher?.cancel(sessionId);
+        return await realLease.acquire(key, sessionId, title);
+      },
+    };
+    dispatcher = createComputerUseDispatcher({
+      lease,
+      titleOf: async () => "会话A",
+      runPixels: async (sessionId): Promise<ComputerUseToolOutcome> => {
+        calls.push(`pixels:${sessionId}`);
+        return { ok: true, text: "点完了" };
+      },
+      runBrowser: async (): Promise<ComputerUseToolOutcome> => ({ ok: true, text: "" }),
+    });
+
+    const outcome = await dispatcher.dispatch("A", SCREENSHOT);
+    assert.equal(acquires, 2, "preflight + runWithLease 的两次 acquire 都发生了");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.error, /已被取消/);
+    assert.doesNotMatch(outcome.ok ? "" : outcome.error, /点完了/);
+    assert.deepEqual(calls, [], "取消态下命令一次都不许下发");
+    assert.equal(realLease.owner("desktop:exclusive"), null, "被重新拿到的锁要放掉，不留给下一轮");
   });
 });

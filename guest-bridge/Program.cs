@@ -135,11 +135,21 @@ internal static class Program
     //   127.0.0.1，并多一个 loopback 字段。为什么：L2b 后端（isolation-session）跑在**用户自己
     //   这台 Windows 的另一个登录会话**里，同一套防火墙——在那里关防火墙就是改用户整机设置
     //   （红线）。.wsb（Windows Sandbox）那条路**不带**它，行为与 0.15.0 逐字一致。
-    private const string Version = "0.15.1";
+    // 0.16.0（后端门控）：多了启动参数 `--backend=wsb|isolation`。CDP 首启失败时**只有 WSB**
+    //   允许带 `--no-sandbox` 重试（沙箱本身是 VM）；L2b（isolation-session）跑在用户自己的
+    //   内核上，那会把 Chromium 的沙箱拆掉，所以它只做一次不带 `--no-sandbox` 的普通重试，
+    //   仍失败就建议切回 WSB。**未传后端的旧启动脚本默认不允许** no-sandbox（安全默认）。
+    // 0.17.0（取消协议）：宿主撤销 / 急停时往 `out\cancel\<安全化会话 id>.json` 写一枚标记
+    //   （原子写，不等待回执）。桥的轻量 watcher 消费它：像素命令在 chunk / 注入之间停止，
+    //   CDP worker 按 pid 整棵树杀掉并给在飞的宿主命令回 cancelled；下一条命令会自动重新拉起。
+    //   标记一次性消费，新命令开始前先清掉该会话的旧标记——旧 cancel 不许误伤下一轮。
+    private const string Version = "0.17.0";
     private const string CmdDirName = "cmd";          // out 下的命令目录
+    internal const string CancelDirName = "cancel";   // out 下的取消标记目录（0.17.0）
     internal const string ReqSuffix = ".req.json";    // 宿主写：命令请求
     internal const string RespSuffix = ".resp.json";  // 桥写：执行结果
     private const int PollIntervalMs = 250;           // 命令轮询间隔
+    private const int CancelPollIntervalMs = 200;     // 取消标记的检查间隔
 
     // TCP 行协议的握手标记（与 shared/computer-use.ts 的 bridgeTcpHello 严格一致，一个字母都不能差）
     internal const string TcpHelloType = "hello";
@@ -162,6 +172,32 @@ internal static class Program
     private static string _cmdDir = "";
     /** --no-browser：测试模式，CDP 的“启动 Edge”直接报错（绝不 Process.Start msedge.exe） */
     internal static bool BrowserDisabled = false;
+    /**
+     * 桥跑在哪个隔离后端上（`--backend=wsb|isolation`；空串 = 旧启动脚本没传）。
+     * **安全默认是空串**：只有显式 `wsb` 才允许 CDP 的 `--no-sandbox` 重试——
+     * 未传参数时默认禁止（见 CdpSession.AllowNoSandboxRetry）。
+     */
+    internal static string Backend = "";
+
+    // ---- 取消（0.17.0）--------------------------------------------------------
+    //
+    // 取消标记按**安全化会话 id** 落在 out\cancel\<key>.json。watcher 只检查「已知会话」
+    // （像素命令 / CDP 命令里出现过的 key），不做目录枚举——映射目录的枚举会被 RDP 驱动器
+    // 重定向缓存卡住（见 PollOnce 的文件头），取消通道不能踩同一个坑。
+    private static readonly object CancelGate = new object();
+    /** 取消标记文件的读 / 删串行化：命令开始与 watcher 不能同时读同一枚标记判新旧 */
+    private static readonly object CancelFileGate = new object();
+    /**
+     * 已被取消的会话 → 取消标记的 cancelledAt（毫秒）。**不再只是布尔**：命令开始时要拿它
+     * 和请求里的 sentAt 比，小于 sentAt 的是上一轮遗留，不能吃掉本轮的取消。
+     */
+    private static readonly Dictionary<string, long> PixelCancelled =
+        new Dictionary<string, long>(StringComparer.Ordinal);
+    /** 每个会话当前正在执行的命令的 sentAt（缺省 long.MinValue = 旧宿主没带时间戳） */
+    private static readonly Dictionary<string, long> ActiveSentAt =
+        new Dictionary<string, long>(StringComparer.Ordinal);
+    /** watcher 要盯的会话（命令里出现过就登记；进程重启后自然清空） */
+    private static readonly HashSet<string> CancelSessions = new HashSet<string>(StringComparer.Ordinal);
 
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
@@ -295,6 +331,8 @@ internal static class Program
             if (args[i] == "--selftest-launch") return RunLaunchSelfTest();
             // 会话 id 安全化的自测（纯函数：CDP 会话键直接拼进 profile 目录，这一关失守就是路径穿越）
             if (args[i] == "--selftest-session") return RunSessionSelfTest();
+            // 取消标记的纯函数自测（按会话隔离 / 一次性消费 / 路径安全化；不注入、不启进程）
+            if (args[i] == "--selftest-cancel") return RunCancelSelfTest();
             // 浏览器选择的自测（纯函数：注入假的「文件存在性」，不碰真实磁盘、不起任何进程）
             if (args[i] == "--selftest-browser") return RunBrowserSelfTest();
             // 浏览器错误页判定的自测（纯函数：不启动任何进程、不碰 Edge）
@@ -368,6 +406,16 @@ internal static class Program
         // 必须在通告之前——bridge.json 里带了端口才代表 TCP 可用（宿主靠这个字段判断）
         TcpChannel.Start();
 
+        // 旧取消标记的清理（2026-12-11 P1 回归）：上一次沙箱生命周期里宿主写下、桥没来得及
+        // 消费的标记，在本次启动时已经失去意义；不先清掉的话 watcher 一看到已知会话的旧
+        // 标记就会把刚拉起的 worker 连同 Edge 杀掉。**只在启动时枚举一次**——稳态的 watcher
+        // 仍然只直探已知会话的文件，不做目录枚举。
+        ClearStaleCancelMarkers();
+
+        // 取消通道（0.17.0）：独立线程盯 out\cancel\<key>.json。必须在命令循环之前起来，
+        // 否则一条正在分块发送的长文本没有任何机会被叫停。
+        StartCancelWatch();
+
         // 就绪通告：bridge.json 出现 = 命令循环已上线（宿主据此宣布沙箱 running）
         WriteBridgeJson();
 
@@ -385,6 +433,230 @@ internal static class Program
     internal static string CmdDir
     {
         get { return _cmdDir; }
+    }
+
+    // ---- 取消协议（0.17.0）----------------------------------------------------
+
+    /** 像素命令的会话键：缺省与 CDP 一致回落 default（老宿主不带 session 也照常工作） */
+    internal static string PixelSessionKey(string raw)
+    {
+        return CdpSessions.SafeSessionId(ExtractString(raw, "session"));
+    }
+
+    private static string CancelMarkerPath(string key)
+    {
+        return Path.Combine(_outDir, CancelDirName, key + ".json");
+    }
+
+    /**
+     * 启动时清空 out\cancel 下的旧标记（一次性 Directory.GetFiles，失败只记日志）。
+     * 旧标记属于上一个沙箱生命周期：桥重启后它既不是「本轮取消」，也没有在飞命令可停，
+     * 留着只会让 watcher 在第一条命令登记会话时杀掉新建的 worker。
+     */
+    internal static void ClearStaleCancelMarkers()
+    {
+        string dir = Path.Combine(_outDir, CancelDirName);
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            string[] files = Directory.GetFiles(dir);
+            for (int i = 0; i < files.Length; i++)
+            {
+                try { File.Delete(files[i]); }
+                catch (Exception ex) { Log("清理旧取消标记失败（" + files[i] + "）：" + ex.Message); }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("清理旧取消标记目录失败：" + ex.Message);
+        }
+    }
+
+    /** 命令里出现过这个会话：watcher 从这一刻起替它看取消标记 */
+    internal static void RegisterCancelSession(string key)
+    {
+        if (key == null || key.Length == 0) return;
+        lock (CancelGate) { CancelSessions.Add(key); }
+    }
+
+    /**
+     * 新命令开始：先按 **sentAt / cancelledAt** 判断取消标记是这一轮还是上一轮遗留。
+     * 返回 true = 这条命令已被本轮取消（调用方回 cancelled，不许下发）。
+     *
+     * 竞态背景：宿主可能先写 req、再写 cancel，而桥这时还没轮询到 req。旧实现无条件消费
+     * 标记，会把「本轮取消」当旧标记吃掉。现在：cancelledAt >= sentAt = 本轮；< sentAt = 旧标记。
+     * watcher 抢先消费掉文件时也安全——内存里的取消位同样带时间戳。
+     *
+     * 旧宿主（请求里没有 sentAt）沿用改动前的语义：命令开始一律消费 / 清位（它无法区分先后）。
+     */
+    internal static bool BeginPixelCommand(string key, string raw)
+    {
+        RegisterCancelSession(key);
+        long sentAt;
+        bool hasSentAt = TryExtractTimestamp(raw, "sentAt", out sentAt);
+
+        long markerAt;
+        bool hasMarker = ConsumeCancelMarker(key, out markerAt);
+
+        lock (CancelGate)
+        {
+            // 在飞期间的取消检查用它：旧宿主的命令按 long.MinValue 算，任何已记录的取消都命中。
+            ActiveSentAt[key] = hasSentAt ? sentAt : long.MinValue;
+
+            if (hasMarker)
+            {
+                long known;
+                // watcher 可能刚记录过同一枚标记；取较新的那个，不把取消时刻改小。
+                if (!PixelCancelled.TryGetValue(key, out known) || markerAt > known)
+                    PixelCancelled[key] = markerAt;
+            }
+
+            long cancelledAt;
+            if (!PixelCancelled.TryGetValue(key, out cancelledAt)) return false;
+
+            if (!hasSentAt)
+            {
+                // 旧宿主：与改动前一致，新命令开始就清掉（它没有时间戳可判新旧）
+                PixelCancelled.Remove(key);
+                return false;
+            }
+            if (cancelledAt >= sentAt) return true; // 本轮取消：命令不下发
+            PixelCancelled.Remove(key);             // 旧标记：消费掉，这条命令放行
+            return false;
+        }
+    }
+
+    /**
+     * 吃掉这个会话遗留的取消标记（一次性消费），并取出它的 cancelledAt。
+     * 没有标记 / 读失败 / 删不掉都回 false（删不掉时 watcher 下一轮还会再试）。
+     * 标记里没有 cancelledAt（旧宿主 / 旧格式）= long.MaxValue：按「本轮取消」处理，宁可停一轮。
+     */
+    internal static bool ConsumeCancelMarker(string key, out long cancelledAt)
+    {
+        cancelledAt = 0;
+        // 与 watcher 的「看 / 读 / 删」串行：否则 watcher 可能先看见文件、命令开始这边又把它
+        // 判成旧标记放行，watcher 随后才置位并杀掉刚转给 worker 的新命令。
+        lock (CancelFileGate)
+        {
+            try
+            {
+                string path = CancelMarkerPath(key);
+                if (!File.Exists(path)) return false;
+                string text = null;
+                try { text = File.ReadAllText(path, Encoding.UTF8); }
+                catch (Exception ex) { Log("读取消标记失败（" + key + "）：" + ex.Message); }
+                if (!TryExtractTimestamp(text, "cancelledAt", out cancelledAt)) cancelledAt = long.MaxValue;
+                try { File.Delete(path); }
+                catch (Exception ex)
+                {
+                    // 删不掉仍按「已看见」处理：如果它是本轮取消，必须停；旧标记留着也无害
+                    // （时间戳小于后续命令的 sentAt，下一次开始会再消费）。
+                    Log("清理旧取消标记失败（" + key + "）：" + ex.Message);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("清理旧取消标记失败（" + key + "）：" + ex.Message);
+                return false;
+            }
+        }
+    }
+
+    /** 数字字段（毫秒时间戳）：有且能解析才算数。旧宿主没有这个字段。 */
+    private static bool TryExtractTimestamp(string json, string field, out long value)
+    {
+        value = 0;
+        if (json == null) return false;
+        string raw = ExtractNumber(json, field);
+        if (raw == null) return false;
+        return long.TryParse(raw, System.Globalization.NumberStyles.Integer, null, out value);
+    }
+
+    /** 这条命令是不是本轮取消：取消时刻不早于命令发出时刻。 */
+    internal static bool IsPixelCancelled(string key)
+    {
+        lock (CancelGate)
+        {
+            long cancelledAt;
+            if (!PixelCancelled.TryGetValue(key, out cancelledAt)) return false;
+            long sentAt;
+            if (!ActiveSentAt.TryGetValue(key, out sentAt)) sentAt = long.MinValue;
+            return cancelledAt >= sentAt;
+        }
+    }
+
+    internal static void MarkPixelCancelled(string key, long cancelledAt)
+    {
+        lock (CancelGate) { PixelCancelled[key] = cancelledAt; }
+    }
+
+    /** 取消回执（与 ok:false 同一条路；cancelled 是新字段，老宿主不读也不坏） */
+    internal static string CancelledReceipt()
+    {
+        return "{\"ok\":false,\"cancelled\":true,\"delivery\":\"failed\",\"error\":"
+            + JsonQuote("用户撤销了这一轮：后续注入已停止（已经发生的动作不会回滚）") + "}";
+    }
+
+    private static void StartCancelWatch()
+    {
+        Thread thread = new Thread(CancelWatchLoop);
+        thread.IsBackground = true;
+        thread.Name = "cancel-watch";
+        thread.Start();
+    }
+
+    /**
+     * 只检查已知会话的标记文件（File.Exists 直探，不做目录枚举——理由见 PollOnce）。
+     * 消费顺序：删文件成功之后才置位 / 杀 worker；删不掉就下一轮再试，避免标记永远留着
+     * 把后续每一只新 worker 都杀死。
+     */
+    private static void CancelWatchLoop()
+    {
+        while (true)
+        {
+            try
+            {
+                List<string> keys;
+                lock (CancelGate) { keys = new List<string>(CancelSessions); }
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    string key = keys[i];
+                    string path = CancelMarkerPath(key);
+                    // 看 / 读 / 删 与命令开始处的消费串行（防止旧标记被两边同时判成不同结果）
+                    lock (CancelFileGate)
+                    {
+                        bool exists;
+                        try { exists = File.Exists(path); }
+                        catch { continue; }
+                        if (!exists) continue;
+                        long markerAt = long.MaxValue;
+                        // 先读时间戳再删（删掉之后就没法判新旧了）：读失败按「本轮取消」处理。
+                        try
+                        {
+                            string text = File.ReadAllText(path, Encoding.UTF8);
+                            long parsed;
+                            if (TryExtractTimestamp(text, "cancelledAt", out parsed)) markerAt = parsed;
+                        }
+                        catch { }
+                        try { File.Delete(path); }
+                        catch (Exception ex)
+                        {
+                            Log("删除取消标记失败（" + key + "）：" + ex.Message);
+                            continue;
+                        }
+                        MarkPixelCancelled(key, markerAt);
+                    }
+                    Log("收到取消标记：会话 " + key + "（停止像素注入，杀 CDP worker）");
+                    WorkerHost.CancelSession(key);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("取消监视异常：" + ex.Message);
+            }
+            Thread.Sleep(CancelPollIntervalMs);
+        }
     }
 
     /**
@@ -423,6 +695,16 @@ internal static class Program
             {
                 testHooks = true;
                 WorkerHost.TestHooks = true;
+                continue;
+            }
+            if (args[i].StartsWith("--backend=", StringComparison.Ordinal))
+            {
+                string value = args[i].Substring("--backend=".Length);
+                if (!SetBackend(value))
+                {
+                    Log("--backend 只认 wsb / isolation，实得：" + value);
+                    return 1;
+                }
                 continue;
             }
             if (args[i] == "--parent-pid" && i + 1 < args.Length)
@@ -560,6 +842,18 @@ internal static class Program
 
     // ---- 参数解析 ----
 
+    /** 后端参数的唯一入口：只认 wsb / isolation（大小写不敏感），其余返回 false。 */
+    private static bool SetBackend(string value)
+    {
+        string normalized = value == null ? "" : value.Trim().ToLowerInvariant();
+        if (normalized == "wsb" || normalized == "isolation")
+        {
+            Backend = normalized;
+            return true;
+        }
+        return false;
+    }
+
     private static bool ParseArgs(string[] args)
     {
         int i = 0;
@@ -598,6 +892,18 @@ internal static class Program
             if (flag == "--loopback")
             {
                 TcpChannel.LoopbackOnly = true;
+                continue;
+            }
+            // 桥跑在哪个后端上（0.16.0）：决定 CDP 首启失败时能不能带 --no-sandbox 重试。
+            // WSB 是 VM，可以是；L2b（isolation-session）在用户自己的内核上，绝不能。
+            // 旧启动脚本不传 → 空串 → 安全默认禁止。
+            if (flag.StartsWith("--backend=", StringComparison.Ordinal))
+            {
+                if (!SetBackend(flag.Substring("--backend=".Length)))
+                {
+                    Log("--backend 只认 wsb / isolation，实得：" + flag.Substring("--backend=".Length));
+                    return false;
+                }
                 continue;
             }
             // 测试缝（只有 --selftest-worker 起子桥时带）：认 worker-* 命令，并把一条 worker
@@ -672,7 +978,10 @@ internal static class Program
             // 老宿主不认识这几个字段，忽略即可。
             .Append(TcpChannel.FirewallField(TcpChannel.FirewallAllowed))
             .Append(TcpChannel.FirewallStateField(TcpChannel.FirewallDisabled))
-            .Append(TcpChannel.LoopbackField(TcpChannel.LoopbackOnly));
+            .Append(TcpChannel.LoopbackField(TcpChannel.LoopbackOnly))
+            // 后端（0.16.0）：宿主排查时第一眼能看出这只桥是 WSB 还是 L2b（no-sandbox 门控的依据）。
+            // 旧启动脚本没传时写空串——安全默认就是「未声明 = 不允许 no-sandbox」。
+            .Append(",\"backend\":").Append(JsonQuote(Backend));
         if (TcpChannel.Port > 0 && TcpChannel.Token.Length > 0)
         {
             json.Append(",\"port\":").Append(TcpChannel.Port)
@@ -1540,6 +1849,9 @@ internal static class Program
      */
     private static string ExecuteClick(string raw)
     {
+        string key = PixelSessionKey(raw);
+        // 本轮取消（cancelledAt >= sentAt）在参数校验 / dryRun 之前就拦下：ctx 已排队，勿下发。
+        if (BeginPixelCommand(key, raw)) return CancelledReceipt();
         int x, y;
         string bad = ReadPoint(raw, "click", out x, out y);
         if (bad != null) return bad;
@@ -1565,6 +1877,8 @@ internal static class Program
 
         try
         {
+            // 取消（0.17.0）：宿主撤销 / 急停落在 dryRun 之后、真正注入之前——一次都不送。
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             // 让路闸门（0.11.0）：动作**开送之前**问一次「用户是不是正在用这个桌面」。
             // 放在 dryRun 之后：dryRun 不注入，没有任何理由让它等。
             InputHook.GateResult gate = InputHook.GateForPixelAction("click");
@@ -1583,6 +1897,8 @@ internal static class Program
             int forceTake = TestForceInsertTake(raw, batch.Length, out forceError);
             if (forceError != null)
                 return "{\"ok\":false,\"delivery\":\"failed\",\"error\":" + JsonQuote(forceError) + "}";
+            // 取消检查放在注入前最后一刻：准入 / 让路闸门都要花时间，期间用户可能已经点了停。
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             // 只送前 forceTake 个（0 = 整批），而比较始终对着**整批长度**——否则截短之后
             // sent == batch.Length 就会把真实的 partial 吞成 dispatched
             uint sent = SendInputsFirst(batch, forceTake);
@@ -1596,6 +1912,7 @@ internal static class Program
                 return PartialReceipt((uint)batch.Length, sent, plan, released, releaseError, gate.ReplySuffix,
                     Admission.JsonFields(admit));
             }
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             Log("点击 (" + x + ", " + y + ") " + button + (dbl ? " ×2" : ""));
             return DispatchedReceipt(gate.ReplySuffix, admit);
         }
@@ -1617,11 +1934,14 @@ internal static class Program
         if (text == null)
             return "{\"ok\":false,\"delivery\":\"failed\",\"error\":\"type 需要 text 字段（字符串）\"}";
 
+        string key = PixelSessionKey(raw);
+        if (BeginPixelCommand(key, raw)) return CancelledReceipt();
         if (ExtractBool(raw, "dryRun"))
             return "{\"ok\":true,\"dryRun\":true,\"text\":" + JsonQuote(text) + ",\"length\":" + text.Length + "}";
 
         try
         {
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             InputHook.GateResult gate = InputHook.GateForPixelAction("type");
             if (!gate.Allowed) return gate.GiveUpJson;
             int at = 0;
@@ -1638,6 +1958,8 @@ internal static class Program
                 return "{\"ok\":false,\"delivery\":\"failed\",\"error\":" + JsonQuote(forceError) + "}";
             while (at < text.Length)
             {
+                // 取消（0.17.0）：只在 chunk 之间停。已送出的 chunk 不回滚，后面的一个字都不再送。
+                if (IsPixelCancelled(key)) return CancelledReceipt();
                 int chunk = Math.Min(TYPE_CHUNK_CHARS, text.Length - at);
                 INPUT[] inputs = new INPUT[chunk * 2];
                 for (int j = 0; j < chunk; j++)
@@ -1662,6 +1984,7 @@ internal static class Program
                 }
                 at += chunk;
             }
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             Log("已输入 " + text.Length + " 个字符");
             return DispatchedReceipt(gate.ReplySuffix);
         }
@@ -1681,6 +2004,8 @@ internal static class Program
      */
     private static string ExecuteKey(string raw)
     {
+        string key = PixelSessionKey(raw);
+        if (BeginPixelCommand(key, raw)) return CancelledReceipt();
         string spec = ExtractString(raw, "key");
         if (spec == null || spec.Trim().Length == 0)
             return "{\"ok\":false,\"delivery\":\"failed\",\"error\":\"key 需要 key 字段（如 enter / ctrl+a / alt+f4）\"}";
@@ -1712,6 +2037,7 @@ internal static class Program
 
         try
         {
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             InputHook.GateResult gate = InputHook.GateForPixelAction("key");
             if (!gate.Allowed) return gate.GiveUpJson;
             ushort main = vks[vks.Count - 1];
@@ -1727,6 +2053,7 @@ internal static class Program
             int forceTake = TestForceInsertTake(raw, batch.Length, out forceError);
             if (forceError != null)
                 return "{\"ok\":false,\"delivery\":\"failed\",\"error\":" + JsonQuote(forceError) + "}";
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             // 只送前 forceTake 个（0 = 整批），比较对着**整批长度**（截短的一超靠 SendInputsFirst）
             uint sent = SendInputsFirst(batch, forceTake);
             if (sent < (uint)batch.Length)
@@ -1739,6 +2066,7 @@ internal static class Program
                 Log("按键只插入 " + sent + "/" + batch.Length + " 个事件（补发松开 " + plan.Ups.Count + " 个）");
                 return PartialReceipt((uint)batch.Length, sent, plan, released, releaseError, gate.ReplySuffix, null);
             }
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             Log("按键 " + spec);
             return DispatchedReceipt(gate.ReplySuffix);
         }
@@ -1754,6 +2082,8 @@ internal static class Program
      * 这里乘 WHEEL_DELTA 得到 Windows 的 wheel 数据（wheel 正数向上，所以取负）。*/
     private static string ExecuteScroll(string raw)
     {
+        string key = PixelSessionKey(raw);
+        if (BeginPixelCommand(key, raw)) return CancelledReceipt();
         int x, y;
         string bad = ReadPoint(raw, "scroll", out x, out y);
         if (bad != null) return bad;
@@ -1776,12 +2106,14 @@ internal static class Program
 
         try
         {
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             InputHook.GateResult gate = InputHook.GateForPixelAction("scroll");
             if (!gate.Allowed) return gate.GiveUpJson;
             int wheelData = -deltaY * WHEEL_DELTA;
             INPUT[] inputs = new INPUT[2];
             inputs[0] = MoveInput(x, y);
             inputs[1] = MouseInput(0, 0, MOUSEEVENTF_WHEEL, wheelData);
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             // 测试缝（--test-hooks）：与其它像素命令同一条缝（滚轮只有前面那次指针移动可截）
             string forceError;
             int forceTake = TestForceInsertTake(raw, inputs.Length, out forceError);
@@ -1798,6 +2130,7 @@ internal static class Program
                 return PartialReceipt((uint)inputs.Length, sent, plan, released, releaseError, gate.ReplySuffix,
                     Admission.JsonFields(admit));
             }
+            if (IsPixelCancelled(key)) return CancelledReceipt();
             Log("滚动 (" + x + ", " + y + ") deltaY=" + deltaY);
             return DispatchedReceipt(gate.ReplySuffix, admit);
         }
@@ -2730,6 +3063,113 @@ internal static class Program
         return failures.Count == 0 ? 0 : 1;
     }
 
+    // ---- 取消标记的自测（--selftest-cancel）----------------------------------------
+    //
+    // 验的是四件容易写错的事：标记按**安全化会话键**落盘（不能路径穿越）、按会话隔离
+    //（A 的取消不许停 B 的下一轮）、新命令开始必须把**旧**标记吃掉（上一轮的急停不追杀新轮），
+    // 以及**req 先落盘、cancel 后落盘、桥稍后才处理**时，本轮取消不能被当旧标记吃掉。
+    // 后两条直接走真正的像素入口（type + dryRun，不注入）：回执必须是 cancelled，不是 ok。
+    // 不调 SendInput、不起任何进程：真注入在宿主上是红线。
+    private static int RunCancelSelfTest()
+    {
+        List<string> failures = new List<string>();
+        int cases = 0;
+        string tmp = Path.Combine(Path.GetTempPath(), "orbita-cancel-selftest-" + Guid.NewGuid().ToString("N"));
+        _outDir = tmp;
+        _cmdDir = Path.Combine(tmp, CmdDirName);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tmp, CancelDirName));
+
+            // ── 启动清理：上一个沙箱生命周期遗留的标记不能活到本次启动（否则 watcher 会杀新 worker）──
+            string staleA = Path.Combine(tmp, CancelDirName, "stale-a.json");
+            string staleB = Path.Combine(tmp, CancelDirName, "stale-b.json");
+            AtomicWrite(staleA, Encoding.UTF8.GetBytes("{\"session\":\"a\",\"cancelledAt\":1}"));
+            AtomicWrite(staleB, Encoding.UTF8.GetBytes("{\"session\":\"b\",\"cancelledAt\":2}"));
+            Directory.CreateDirectory(_cmdDir);
+            string keepPath = Path.Combine(_cmdDir, "keep.req.json");
+            AtomicWrite(keepPath, Encoding.UTF8.GetBytes("{}"));
+            ClearStaleCancelMarkers();
+            CheckTrue(failures, ref cases, "启动清理：out\\cancel 下的旧标记全被删掉",
+                !File.Exists(staleA) && !File.Exists(staleB));
+            CheckTrue(failures, ref cases, "启动清理只动 out\\cancel（命令目录不动）", File.Exists(keepPath));
+            File.Delete(keepPath);
+
+            string keyA = PixelSessionKey("{\"session\":\"../../会话 A\"}");
+            string keyB = PixelSessionKey("{\"session\":\"B\"}");
+            CheckTrue(failures, ref cases, "会话键安全化后不含路径分隔符",
+                keyA.IndexOf('/') < 0 && keyA.IndexOf('\\') < 0 && keyA.IndexOf("..", StringComparison.Ordinal) < 0);
+            CheckTrue(failures, ref cases, "两个会话得到不同键",
+                !String.Equals(keyA, keyB, StringComparison.Ordinal));
+
+            string markerA = CancelMarkerPath(keyA);
+            AtomicWrite(markerA, Encoding.UTF8.GetBytes("{\"session\":\"A\"}"));
+            CheckTrue(failures, ref cases, "取消标记落在 out\\cancel\\<键>.json", File.Exists(markerA));
+            BeginPixelCommand(keyA, "{}");
+            CheckTrue(failures, ref cases, "新命令开始：旧取消标记被一次性消费（文件删除）", !File.Exists(markerA));
+
+            MarkPixelCancelled(keyA, long.MaxValue);
+            CheckTrue(failures, ref cases, "取消位按会话隔离：A 被标、B 不受影响",
+                IsPixelCancelled(keyA) && !IsPixelCancelled(keyB));
+            BeginPixelCommand(keyA, "{}");
+            CheckTrue(failures, ref cases, "新命令开始：A 的取消位被清掉", !IsPixelCancelled(keyA));
+            MarkPixelCancelled(keyA, long.MaxValue);
+            BeginPixelCommand(keyB, "{}");
+            CheckTrue(failures, ref cases, "清 B 不会动到 A（A 的取消位仍在）", IsPixelCancelled(keyA));
+            BeginPixelCommand(keyA, "{}");
+            CheckTrue(failures, ref cases, "A 自己的下一条命令才清掉 A", !IsPixelCancelled(keyA));
+
+            // ── 竞态回归：req 先写（sentAt 小）、cancel 后写（cancelledAt 大）、桥随后才处理 ──
+            string keyRace = CdpSessions.SafeSessionId("race");
+            AtomicWrite(CancelMarkerPath(keyRace),
+                Encoding.UTF8.GetBytes("{\"session\":\"race\",\"cancelledAt\":2000}"));
+            string raceResp = ExecuteType(
+                "{\"command\":\"type\",\"session\":\"race\",\"text\":\"x\",\"dryRun\":true,\"sentAt\":1000}");
+            CheckTrue(failures, ref cases, "本轮取消（cancelledAt >= sentAt）：dryRun 命令回 cancelled，不是 ok",
+                raceResp.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && raceResp.IndexOf("\"ok\":true", StringComparison.Ordinal) < 0
+                && raceResp.IndexOf("\"dryRun\":true", StringComparison.Ordinal) < 0);
+            CheckTrue(failures, ref cases, "本轮取消的标记也被消费掉（下一条不受影响）",
+                !File.Exists(CancelMarkerPath(keyRace)));
+            string raceNext = ExecuteType(
+                "{\"command\":\"type\",\"session\":\"race\",\"text\":\"x\",\"dryRun\":true,\"sentAt\":3000}");
+            CheckTrue(failures, ref cases, "取消之后的下一轮（sentAt 更大）正常 dryRun",
+                raceNext.IndexOf("\"cancelled\":true", StringComparison.Ordinal) < 0
+                && raceNext.IndexOf("\"dryRun\":true", StringComparison.Ordinal) >= 0);
+
+            // ── 旧标记：cancelledAt < sentAt → 消费后放行 ──
+            string keyOld = CdpSessions.SafeSessionId("old");
+            AtomicWrite(CancelMarkerPath(keyOld),
+                Encoding.UTF8.GetBytes("{\"session\":\"old\",\"cancelledAt\":1000}"));
+            string oldResp = ExecuteType(
+                "{\"command\":\"type\",\"session\":\"old\",\"text\":\"x\",\"dryRun\":true,\"sentAt\":2000}");
+            CheckTrue(failures, ref cases, "旧标记（cancelledAt < sentAt）：消费并放行，dryRun 正常",
+                oldResp.IndexOf("\"dryRun\":true", StringComparison.Ordinal) >= 0
+                && oldResp.IndexOf("\"cancelled\":true", StringComparison.Ordinal) < 0);
+            CheckTrue(failures, ref cases, "旧标记也被一次性消费", !File.Exists(CancelMarkerPath(keyOld)));
+
+            // ── watcher 抢先消费：内存取消位同样带时间戳，仍能拦下已排队的命令 ──
+            string keyWatcher = CdpSessions.SafeSessionId("watcher");
+            MarkPixelCancelled(keyWatcher, 5000);
+            string watcherResp = ExecuteType(
+                "{\"command\":\"type\",\"session\":\"watcher\",\"text\":\"x\",\"dryRun\":true,\"sentAt\":4000}");
+            CheckTrue(failures, ref cases, "watcher 先消费标记：cancelledAt >= sentAt 仍回 cancelled",
+                watcherResp.IndexOf("\"cancelled\":true", StringComparison.Ordinal) >= 0
+                && watcherResp.IndexOf("\"ok\":true", StringComparison.Ordinal) < 0);
+            string watcherNext = ExecuteType(
+                "{\"command\":\"type\",\"session\":\"watcher\",\"text\":\"x\",\"dryRun\":true,\"sentAt\":6000}");
+            CheckTrue(failures, ref cases, "watcher 消费后的下一轮（sentAt 更大）正常 dryRun",
+                watcherNext.IndexOf("\"dryRun\":true", StringComparison.Ordinal) >= 0
+                && watcherNext.IndexOf("\"cancelled\":true", StringComparison.Ordinal) < 0);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+        Console.WriteLine(BuildSelfTestJson(failures, cases));
+        return failures.Count == 0 ? 0 : 1;
+    }
+
     // ---- 前台还原判定的自测（--selftest-foreground）--------------------------------
     //
     // 判据是「回执那一刻 GetForegroundWindow() == 起 Edge 之前那个窗口」，不是「我们调过
@@ -2873,6 +3313,18 @@ internal static class Program
             probe.BuildArgsForTest(0, true, false).IndexOf("--headless=new", StringComparison.Ordinal) >= 0);
         CheckTrue(failures, ref cases, "参数：重试路径才带 --no-sandbox",
             probe.BuildArgsForTest(0, false, true).IndexOf("--no-sandbox", StringComparison.Ordinal) >= 0);
+
+        // ⑩ 后端门控（0.16.0）：只有 WSB 允许 no-sandbox 重试；L2b / 未声明一律禁止
+        CheckTrue(failures, ref cases, "后端门控：wsb 允许 no-sandbox 重试",
+            CdpSession.ShouldRetryWithNoSandbox("wsb"));
+        CheckTrue(failures, ref cases, "后端门控：isolation 不允许 no-sandbox 重试",
+            !CdpSession.ShouldRetryWithNoSandbox("isolation"));
+        CheckTrue(failures, ref cases, "后端门控：未声明后端（旧启动脚本）= 安全默认禁止",
+            !CdpSession.ShouldRetryWithNoSandbox(""));
+        CheckTrue(failures, ref cases, "后端门控：大小写宽容（WSB）",
+            CdpSession.ShouldRetryWithNoSandbox("WSB"));
+        CheckTrue(failures, ref cases, "后端门控：自测进程（未传 --backend）实际不允许",
+            !CdpSession.AllowNoSandboxRetry);
 
         Console.WriteLine(BuildSelfTestJson(failures, cases));
         return failures.Count == 0 ? 0 : 1;

@@ -12,6 +12,8 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   COMPACTION_PERCENT,
   effectiveIntentSettings,
   effectiveAllowNetwork,
+  effectiveAllowClipboard,
+  effectiveAllowAudioInput,
   effectiveGuestAllowExe,
   effectiveGuestBrowser,
   effectiveComputerUseBackend,
@@ -25,6 +27,8 @@ import { GALAXY_TILT, galaxyBatterySaverOf, galaxyZoomOf, galaxyAzimuthOf, galax
   THEME_PREFERENCES,
 } from "./settings.ts";
 import {
+  COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT,
+  COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DEFAULT_BACKEND,
   COMPUTER_USE_DEFAULT_BROWSER,
@@ -855,6 +859,41 @@ describe("parseSettings 的 computerUse（沙箱出网开关）", () => {
 
   it("只认识的键留下，同一个子对象里的未知字段丢掉", () => {
     deepStrictEqual(parseComputerUse({ allowNetwork: true, proxy: "http://x" }), { allowNetwork: true });
+  });
+});
+
+describe("parseSettings 的 computerUse.allowClipboard / allowAudioInput（安全开关，缺省关）", () => {
+  it("缺席 = 不落键；生效值按缺省（两个都是不允许，与 .wsb 渲染同一份常量）", () => {
+    deepStrictEqual(COMPUTER_USE_DEFAULT_ALLOW_CLIPBOARD, false);
+    deepStrictEqual(COMPUTER_USE_DEFAULT_ALLOW_AUDIO_INPUT, false);
+    deepStrictEqual(parseSettings({}).computerUse, undefined);
+    deepStrictEqual(effectiveAllowClipboard(undefined), false);
+    deepStrictEqual(effectiveAllowAudioInput(undefined), false);
+    deepStrictEqual(effectiveAllowClipboard({ computerUse: {} }), false);
+    deepStrictEqual(effectiveAllowAudioInput({ computerUse: { allowNetwork: false } }), false);
+  });
+
+  it("合法布尔原样保留，两个方向都认；只认布尔", () => {
+    deepStrictEqual(parseComputerUse({ allowClipboard: true }), { allowClipboard: true });
+    deepStrictEqual(parseComputerUse({ allowAudioInput: true }), { allowAudioInput: true });
+    deepStrictEqual(effectiveAllowClipboard({ computerUse: { allowClipboard: true } }), true);
+    deepStrictEqual(effectiveAllowAudioInput({ computerUse: { allowAudioInput: true } }), true);
+    // 手改出来的字符串 / 数字当缺席："false" 是真值，当真值用会把「关掉」变成「开着」
+    deepStrictEqual(parseComputerUse({ allowClipboard: "true", allowAudioInput: 0 }), undefined);
+  });
+
+  it("老设置文件没有新键：解析不改写、行为按安全缺省", () => {
+    deepStrictEqual(parseComputerUse({ allowNetwork: true }), { allowNetwork: true });
+    deepStrictEqual(effectiveAllowClipboard(parseSettings({ computerUse: { allowNetwork: true } })), false);
+    deepStrictEqual(effectiveAllowAudioInput(parseSettings({ computerUse: { allowNetwork: true } })), false);
+  });
+
+  it("三个开关可以只写一个（按键合并在 store 层）", () => {
+    deepStrictEqual(
+      parseComputerUse({ allowNetwork: false, allowClipboard: true, allowAudioInput: true, browser: "edge" }),
+      { allowNetwork: false, allowClipboard: true, allowAudioInput: true, browser: "edge" },
+    );
+    deepStrictEqual(parseComputerUse({ allowClipboard: true, proxy: "x" }), { allowClipboard: true });
   });
 });
 

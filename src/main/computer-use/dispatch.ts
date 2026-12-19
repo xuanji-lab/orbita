@@ -66,6 +66,12 @@ export interface ComputerUseDispatcherDeps {
    * 不传就是旧行为——单测不需要知道档位这回事，生产在 index.ts 一律传。
    */
   desktopKey?: (sessionId: string) => string;
+  /**
+   * 通知 guest 桥「这一轮取消了」：宿主往映射目录写一枚取消标记，桥在命令执行中途
+   * 自行停止后续注入 / CDP 消息。**不等待回执**（取消本身必须立刻返回），也允许失败：
+   * 桥没在跑 / 映射目录抖一下就退化成「宿主侧不再等结果」，与旧行为一致。
+   */
+  cancelGuest?: (sessionId: string) => void | Promise<void>;
 }
 
 export interface ComputerUseDispatcher {
@@ -73,12 +79,72 @@ export interface ComputerUseDispatcher {
   dispatch(sessionId: string, request: ComputerUseToolRequest): Promise<ComputerUseToolOutcome>;
   /** 桌面键被硬上限收回过：这个会话的下一条命令要看到终态错误 */
   noteHoldExpired(sessionId: string): void;
-  /** 会话删了 / 重开了：忘掉它的硬上限标记 */
+  /** 会话删了 / 重开了：忘掉它的硬上限标记与取消位 */
   forget(sessionId: string): void;
+  /**
+   * 撤销 / 急停：立刻释放这个会话的资源，把这个会话标成取消，并让它的轮次代号 +1。
+   *
+   * **无论有没有命令在飞都置位**：急停时一个会话可能只是在思考，而下一条命令可能紧接着
+   * 到达（工具调用已经进了队列、还没拿到租约）。只在有在飞命令时置位，会把「用户已经说了停」
+   * 之后到达的那条命令照常下发。
+   *
+   * 取消**不是一次性的消费标记**：在 resume 之前到达的每一条命令都要被拦（标记只由 resume
+   * 清掉）。同样重要的是代号：入口记下当时的轮次代号，命令回来时代号对不上就说明它属于已被
+   * 取消的那一轮——即使中间 resume 过，旧在飞的结果也一律作废。
+   *
+   * 桥端有 cancel 协议（0.17.0）：回调 `deps.cancelGuest` 往 guest 写一枚取消标记，
+   * 桥会停止还在分块发送的像素注入、杀掉该会话的 CDP worker 并回 cancelled 回执。
+   * **已经发生的物理动作不保证回滚**——这里保证的是「不再继续发新的」。
+   *
+   * **只在确有条命令在飞时才通知桥**（2026-12-11 P1 回归）：开轮胶水每轮都会
+   * setTurnOrigin → onTurnAbandoned → cancel，空闲轮也有这一次。若照样写桥标记，桥的
+   * watcher 会把该会话的 CDP worker（连同 Edge）杀掉——已用浏览器发下一条消息就算一次，
+   * 标签页全丢。宿主的 epoch / 租约 / 取消位与在飞计数无关，空闲时照旧生效。
+   */
+  cancel(sessionId: string): void;
+  /**
+   * 会话回到 idle / 新一轮开始：清取消标记（否则上一轮的取消会误伤下一轮的第一条命令）。
+   * **不重置轮次代号**：旧在飞命令完成后仍会因代号不匹配被作废。
+   */
+  resume(sessionId: string): void;
 }
 
 export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): ComputerUseDispatcher {
   const expiredSessions = new Set<string>();
+  /** 被撤销 / 急停的会话：入口一律拦，直到 resume；不是消费式 */
+  const cancelled = new Set<string>();
+  /**
+   * 每会话的轮次代号：cancel 一次 +1，resume 不动它。命令在入口记下代号，
+   * 执行前后都对一次——对不上就说明这条命令的开头已经被取消过，结果不许再算数。
+   */
+  const cancelEpoch = new Map<string, number>();
+  /**
+   * 每会话在飞命令数：dispatch 入口 +1、所有出口（含提前返回）−1。
+   * 只有 >0 时 cancel 才通知桥——桥端取消会杀 CDP worker，空闲轮不该付这个代价。
+   */
+  const inFlight = new Map<string, number>();
+  const beginFlight = (sessionId: string): void => {
+    inFlight.set(sessionId, (inFlight.get(sessionId) ?? 0) + 1);
+  };
+  const endFlight = (sessionId: string): void => {
+    const remaining = (inFlight.get(sessionId) ?? 0) - 1;
+    if (remaining > 0) inFlight.set(sessionId, remaining);
+    else inFlight.delete(sessionId);
+  };
+  const hasFlight = (sessionId: string): boolean => (inFlight.get(sessionId) ?? 0) > 0;
+  const epochOf = (sessionId: string): number => cancelEpoch.get(sessionId) ?? 0;
+  /** 这条命令是否已被 cancel 作废（取消标记在，或入口之后代号变过） */
+  const invalidated = (sessionId: string, entryEpoch: number): boolean =>
+    cancelled.has(sessionId) || epochOf(sessionId) !== entryEpoch;
+  /**
+   * 只有会话**仍处于取消状态**时才放资源。旧一轮的在飞命令回来时代号也可能对不上，
+   * 但如果中间已经 resume、新一轮又拿到了同一把租约，无条件 release 会替新轮把锁放掉
+   * （2026-12-11 验收后的竞态：旧轮晚回来的 click 把新轮的 desktop:exclusive 释放了）。
+   */
+  const releaseIfStillCancelled = (sessionId: string): void => {
+    if (cancelled.has(sessionId)) deps.lease.releaseSession(sessionId);
+  };
+  const cancelledOutcome = (): ComputerUseToolOutcome => ({ ok: false, error: cuTexts().requestCancelled });
 
   /**
    * 出口的**最后一道语言闸**（2026-11-28）：回执里的错误串只要是中文、而界面是英文，就换成
@@ -95,7 +161,13 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
   const dispatchInner = async (
     sessionId: string,
     request: ComputerUseToolRequest,
+    entryEpoch: number,
   ): Promise<ComputerUseToolOutcome> => {
+    /** 不占租约的直通道（窗口截图 / UIA）仍要在真正 runPixels 前看一次取消 */
+    if (invalidated(sessionId, entryEpoch)) {
+      releaseIfStillCancelled(sessionId);
+      return cancelledOutcome();
+    }
     // 按窗口截图**不占桌面租约**：PrintWindow 读的是目标窗口自己的合成 surface，
     // 被别人完全遮住也拍得到（2026-10-25 真沙箱实测与可见时逐像素一致），也不移动焦点、
     // 不改变前后台。它和「唯一一块屏幕」没有冲突，所以不进队列——这正是本 PR 的产品收益：
@@ -123,32 +195,109 @@ export function createComputerUseDispatcher(deps: ComputerUseDispatcherDeps): Co
       return { ok: false, error: cuTexts().leaseHoldExpired(COMPUTER_USE_LEASE.holdMaxMs / 60_000) };
     }
     const title = await deps.titleOf(sessionId);
+    // 读标题是异步的：期间可能已经 cancel（随后还可能 resume）。真正 acquire 之前再判一次，
+    // 免得已取消的旧命令把锁拿进来，给 Resume 之后的新一轮添乱。
+    if (invalidated(sessionId, entryEpoch)) {
+      releaseIfStillCancelled(sessionId);
+      return cancelledOutcome();
+    }
     // 这里**只是预检**（拿得到就立刻拿到，拿不到就是排队 / 报错），真正的 acquire 在
     // runWithLease 里——两处都要读同一个标题，所以先读一次 meta 交下去。预检拿到的锁
     // 紧接着被 runWithLease 的 acquire 命中（同一会话幂等续期），不会多占一个位置。
     const preflight = await deps.lease.acquire(key, sessionId, title);
     if (!preflight.ok) return { ok: false, error: preflight.error };
-    return await runWithLease({
+    // 排到队头之后再对一次代号与取消标记：cancel 可能在排队期间落下（cancel 会
+    // releaseSession，队列会前进），也不能在用户说了停之后又把那条命令真的发出去。
+    if (invalidated(sessionId, entryEpoch)) {
+      releaseIfStillCancelled(sessionId);
+      return cancelledOutcome();
+    }
+    const outcome: ComputerUseToolOutcome = await runWithLease({
       lease: deps.lease,
       key,
       sessionId,
       title,
-      run: async () =>
-        browser
+      run: async () => {
+        // acquire 成功之后、真正下发之前再判一次：cancel 可能落在预检之后、
+        // runWithLease 内部 acquire 与 run 之间（排队期间被 releaseSession 放下，
+        // 又在这里重新拿到锁）。取消态下的命令不许再下发给桥。
+        if (invalidated(sessionId, entryEpoch)) {
+          releaseIfStillCancelled(sessionId);
+          return cancelledOutcome();
+        }
+        return browser
           ? await deps.runBrowser(sessionId, request)
-          : await deps.runPixels(sessionId, request),
+          : await deps.runPixels(sessionId, request);
+      },
       rejected: (error) => ({ ok: false, error }),
     });
+    // 执行期间被取消 / 被推进到下一轮：结果一律丢掉。
+    // **不能无条件 release**：epoch 对不上也可能只是中间 resume 过、新一轮已拿到同一把租约。
+    if (invalidated(sessionId, entryEpoch)) {
+      releaseIfStillCancelled(sessionId);
+      return cancelledOutcome();
+    }
+    return outcome;
   };
 
   const dispatch = async (
     sessionId: string,
     request: ComputerUseToolRequest,
-  ): Promise<ComputerUseToolOutcome> => localized(await dispatchInner(sessionId, request));
+  ): Promise<ComputerUseToolOutcome> => {
+    // 在飞计数覆盖**整条** dispatch（含入口拦截与所有提前返回）：cancel 判断的是「这一刻
+    // 是否真的有条命令在跑」，不是「这个会话本轮有没有用过电脑」。
+    beginFlight(sessionId);
+    try {
+      // 取消标记在**下发前**看一次：撤销 / 急停可能落在工具调用已经到达、还没排上租约的那一刻。
+      // 不是消费式——在 resume 之前到达的每一条命令都拦，否则会漏掉后面紧跟的那几条。
+      if (cancelled.has(sessionId)) return localized(cancelledOutcome());
+      const entryEpoch = epochOf(sessionId);
+      const outcome = await dispatchInner(sessionId, request, entryEpoch);
+      // 下发**后**再对一次代号：跑的过程中被取消，就把这一次的结果丢掉——桥端取消是 best-effort
+      // （0.17.0 的标记可能晚到，已发生的物理动作也不回滚），但模型不该再拿它当「已经做到了」
+      //（用户已经说了停）。
+      // 同上：epoch 不匹配不意味着现在仍被取消（中间可能已经 resume），只有仍在取消态才放锁。
+      if (invalidated(sessionId, entryEpoch)) {
+        releaseIfStillCancelled(sessionId);
+        return localized(cancelledOutcome());
+      }
+      return localized(outcome);
+    } finally {
+      endFlight(sessionId);
+    }
+  };
 
   return {
     dispatch,
     noteHoldExpired: (sessionId) => expiredSessions.add(sessionId),
-    forget: (sessionId) => expiredSessions.delete(sessionId),
+    forget: (sessionId) => {
+      expiredSessions.delete(sessionId);
+      cancelled.delete(sessionId);
+      cancelEpoch.delete(sessionId);
+    },
+    cancel: (sessionId) => {
+      // 通知桥先发（不 await）：写标记是磁盘操作，但取消的语义必须是同步生效的，
+      // 不能让一个慢映射目录把 cancel 本身拖住。桥回不回执都不影响下面这张取消位。
+      // **只在有在飞命令时**：桥端取消会杀该会话的 CDP worker / Edge，而开轮胶水每轮都会
+      // 调一次 cancel；空闲轮也写标记的话，用户每发一条消息浏览器就重启一次、标签页全丢。
+      if (deps.cancelGuest !== undefined && hasFlight(sessionId)) {
+        try {
+          const pending = deps.cancelGuest(sessionId);
+          if (pending !== undefined) void pending.catch(() => undefined);
+        } catch {
+          // 桥端取消是 best-effort：宿主侧的取消位与资源释放不依赖它成功。
+        }
+      }
+      // 资源先放：等在队列里的下一个会话不必等到 idle 线 / 硬上限。
+      deps.lease.releaseSession(sessionId);
+      // 轮次代号先 +1：在飞命令回来时对不上，结果作废（哪怕中间 resume 过）。
+      cancelEpoch.set(sessionId, epochOf(sessionId) + 1);
+      // 不管有没有在飞命令都置位：取消之后、resume 之前到达的每一条命令都要被拦。
+      cancelled.add(sessionId);
+    },
+    resume: (sessionId) => {
+      // 只清标记，不动代号：旧在飞命令仍按代号作废，新命令按当前代号放行。
+      cancelled.delete(sessionId);
+    },
   };
 }

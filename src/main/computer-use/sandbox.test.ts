@@ -9,6 +9,7 @@ import {
   COMPUTER_USE_CMD_DIR,
   COMPUTER_USE_DEFAULT_ALLOWED_APPS,
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
+  safeBrowserSessionId,
   type SandboxStatus,
 } from "../../shared/computer-use.ts";
 import { parseBridgeInfo, waitForBridgeInfo } from "./bridge-ready.ts";
@@ -269,6 +270,8 @@ describe("renderWsbXml", () => {
     assert.ok(command.includes("mklink /J C:\\orbita-bridge C:\\Users\\WDAGUtilityAccount\\Desktop\\bin"));
     assert.ok(command.includes("mklink /J C:\\orbita-out C:\\Users\\WDAGUtilityAccount\\Desktop\\out"));
     assert.ok(command.includes("C:\\orbita-bridge\\orbita-guest-bridge.exe --out-dir C:\\orbita-out"));
+    // 后端声明（0.16.0）：只有 WSB 允许 CDP 首启失败后带 --no-sandbox 重试
+    assert.ok(command.includes("--backend=wsb"), "WSB 的 LogonCommand 必须声明 --backend=wsb");
     assert.ok(command.includes("1&gt; C:\\orbita-out\\bridge.log 2&gt;&amp;1"), "桥的日志应重定向进 out 目录（诊断通道）");
     assert.ok(!command.includes("--token"), "文件协议没有 token");
     assert.ok(!command.includes("--listen-port"), "文件协议没有端口");
@@ -393,6 +396,50 @@ describe("renderWsbXml", () => {
     assert.ok(renderWsbXml({ ...base, allowNetwork: true }).includes("<Networking>Default</Networking>"));
     assert.ok(renderWsbXml({ ...base, allowNetwork: false }).includes("<Networking>Disable</Networking>"));
     assert.ok(!renderWsbXml({ ...base, allowNetwork: false }).includes("Default"), "关掉时不能留一个 Default 在文档里");
+  });
+
+  test("安全键：vGPU / AudioInput / VideoInput / ProtectedClient / PrinterRedirection / ClipboardRedirection 显式写出", () => {
+    const base = { bridgeDir: "C:\\a\\bin", outputDir: "C:\\b\\out" };
+    // 不传 = shared 的缺省（两个都是不允许）；视频 / ProtectedClient / 打印机固定写当前平台缺省值
+    const defaults = renderWsbXml({ ...base, arch: "x64" });
+    assert.ok(defaults.includes("<vGPU>Enable</vGPU>"), defaults);
+    assert.ok(defaults.includes("<AudioInput>Disable</AudioInput>"), defaults);
+    assert.ok(defaults.includes("<VideoInput>Disable</VideoInput>"), defaults);
+    assert.ok(defaults.includes("<ProtectedClient>Disable</ProtectedClient>"), defaults);
+    assert.ok(defaults.includes("<PrinterRedirection>Disable</PrinterRedirection>"), defaults);
+    assert.ok(defaults.includes("<ClipboardRedirection>Disable</ClipboardRedirection>"), defaults);
+    assertLegalWsb(defaults);
+
+    // 打开两个 opt-in：只变这两项
+    const opted = renderWsbXml({ ...base, arch: "x64", allowClipboard: true, allowAudioInput: true });
+    assert.ok(opted.includes("<ClipboardRedirection>Enable</ClipboardRedirection>"), opted);
+    assert.ok(opted.includes("<AudioInput>Enable</AudioInput>"), opted);
+    assert.ok(opted.includes("<VideoInput>Disable</VideoInput>"), `视频输入没有开关，始终显式关：${opted}`);
+
+    // Arm64 上 WSB 的 vGPU 缺省是 Disable：显式写的是「当前默认值」，不是无条件 Enable
+    assert.ok(renderWsbXml({ ...base, arch: "arm64" }).includes("<vGPU>Disable</vGPU>"));
+  });
+
+  test("安全键顺序：vGPU → Networking → AudioInput → VideoInput → ProtectedClient → PrinterRedirection → ClipboardRedirection → MemoryInMB → MappedFolders → LogonCommand", () => {
+    const xml = renderWsbXml({ bridgeDir: "C:\\a\\bin", outputDir: "C:\\b\\out", arch: "x64" });
+    const order = [
+      "<vGPU>",
+      "<Networking>",
+      "<AudioInput>",
+      "<VideoInput>",
+      "<ProtectedClient>",
+      "<PrinterRedirection>",
+      "<ClipboardRedirection>",
+      "<MemoryInMB>",
+      "<MappedFolders>",
+      "<LogonCommand>",
+    ];
+    let last = -1;
+    for (const tag of order) {
+      const at = xml.indexOf(tag);
+      assert.ok(at > last, `${tag} 应在上一项之后（at ${at}, last ${last}）`);
+      last = at;
+    }
   });
 
   test("出网开关不动元素顺序：Networking 仍在 MemoryInMB 之前，且仍是合法 XML", () => {
@@ -624,6 +671,62 @@ describe("沙箱出网开关（allowNetwork）", () => {
       harness.announceBridge();
       assert.deepEqual(await startPromise, { ok: true }, "悬挂不该把启动卡死");
       assert.equal(harness.controller.status().state, "running");
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
+// ── 剪贴板 / 麦克风：与出网同一读法（start() 读一次、缺省关）──────────────────
+describe("沙箱剪贴板 / 麦克风开关（allowClipboard / allowAudioInput）", () => {
+  const readWsb = async (harness: Harness): Promise<string> => readFile(join(harness.dir, "session.wsb"), "utf8");
+
+  test("不注入 getter = shared 的缺省（两个都关）", async () => {
+    const harness = await makeHarness();
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawnedWsb[0] ?? null);
+      const xml = await readWsb(harness);
+      assert.ok(xml.includes("<ClipboardRedirection>Disable</ClipboardRedirection>"), xml);
+      assert.ok(xml.includes("<AudioInput>Disable</AudioInput>"), xml);
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("getter 返回 true → 显式 Enable；启动照常成功", async () => {
+    const harness = await makeHarness({ allowClipboard: async () => true, allowAudioInput: async () => true });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawnedWsb[0] ?? null);
+      const xml = await readWsb(harness);
+      assert.ok(xml.includes("<ClipboardRedirection>Enable</ClipboardRedirection>"), xml);
+      assert.ok(xml.includes("<AudioInput>Enable</AudioInput>"), xml);
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("读设置抛错：按安全缺省（关）启动，并留日志", async () => {
+    const harness = await makeHarness({
+      allowClipboard: () => {
+        throw new Error("settings.json 读不动");
+      },
+    });
+    try {
+      const startPromise = harness.controller.start();
+      await waitFor(() => harness.spawnedWsb[0] ?? null);
+      assert.ok((await readWsb(harness)).includes("<ClipboardRedirection>Disable</ClipboardRedirection>"));
+      assert.ok(
+        harness.logs.some((line) => line.includes("读剪贴板开关失败")),
+        `日志里应留下原因：\n${harness.logs.join("\n")}`,
+      );
+      harness.announceBridge();
+      assert.deepEqual(await startPromise, { ok: true });
     } finally {
       await harness.close();
     }
@@ -1977,9 +2080,15 @@ describe("guest 关机：首选路径", () => {
 // ── agent 工具的 guest 命令下发（PR2：click / type / key / scroll）────────────
 
 describe("guest 命令下发", () => {
-  /** 把桥看到的请求收窄成 Record，断言字段用 */
-  const fieldsOf = (harness: Harness, index: number): Record<string, unknown> =>
-    harness.requests[index] as unknown as Record<string, unknown>;
+  /**
+   * 把桥看到的请求收窄成 Record，断言字段用。sentAt 是内部时间戳（每次不同），
+   * 这里剥掉；它本身由下面那条 every 断言统一检查。
+   */
+  const fieldsOf = (harness: Harness, index: number): Record<string, unknown> => {
+    const rest = { ...(harness.requests[index] as unknown as Record<string, unknown>) };
+    delete rest.sentAt;
+    return rest;
+  };
 
   test("不在 running → 直接拒绝（消息里带“去哪儿启动”），一个 req 都不落盘", async () => {
     const harness = await makeHarness();
@@ -2018,6 +2127,11 @@ describe("guest 命令下发", () => {
 
       const commands = harness.requests.slice(1).map((req) => req.command);
       assert.deepEqual(commands, ["click", "type", "key", "scroll"]);
+      // 内部字段：每条命令都盖发出时刻（桥用它给取消标记判新旧）
+      assert.ok(
+        harness.requests.every((req) => typeof (req as unknown as Record<string, unknown>)["sentAt"] === "number"),
+        "每条 guest 命令都应带 sentAt",
+      );
       // 序号从 1 起：start() 把上一局的序号归零，桥的快路径（直探 cmd-000001）第一条即命中
       assert.deepEqual(harness.requests.map((req) => req.seq), [1, 2, 3, 4, 5]);
       // 点击 / 滚动多一个准入白名单字段（应用级准入，0.11.0）；没注入 getter 时是内置默认
@@ -2242,6 +2356,31 @@ describe("车道闸门文案：双语", () => {
       assert.ok(shot.ok === false && /没有在运行/.test(shot.error));
     } finally {
       await chinese.close();
+    }
+  });
+});
+
+// ── 桥端取消标记（0.17.0）────────────────────────────────────────────────
+
+describe("取消标记：路径安全与会话归一化", () => {
+  test("cancelGuest 把标记写进 out/cancel/<安全化会话 id>.json", async () => {
+    const harness = await makeHarness();
+    try {
+      await harness.controller.cancelGuest("..\\evil/中文会话");
+      const cancelDir = join(harness.dir, "out", "cancel");
+      const files = await readdir(cancelDir);
+      const expected = `${safeBrowserSessionId("..\\evil/中文会话")}.json`;
+      assert.deepEqual(files, [expected]);
+      assert.doesNotMatch(expected, /[\/]|\.\./);
+      // 标记带毫秒 cancelledAt：桥用它和请求的 sentAt 比，判断是这一轮取消还是旧标记
+      const marker = JSON.parse(await readFile(join(cancelDir, expected), "utf8")) as { cancelledAt?: unknown };
+      assert.equal(typeof marker.cancelledAt, "number");
+
+      // 同一个会话重复取消是幂等的：覆盖同一个文件，不新增
+      await harness.controller.cancelGuest("..\\evil/中文会话");
+      assert.deepEqual(await readdir(cancelDir), [expected]);
+    } finally {
+      await harness.close();
     }
   });
 });

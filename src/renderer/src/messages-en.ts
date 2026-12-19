@@ -1242,6 +1242,23 @@ export const en = {
     allowNetworkLocked:
       "This backend runs in a separate logon session on your own computer and cannot block the network: it uses your machine's network, and this switch changes nothing either way.",
     allowNetworkAria: "Sandbox network access",
+    /** Clipboard / microphone are written into the .wsb only; L2b and QEMU ignore them. */
+    allowWsbOnlyLocked:
+      "Takes effect only with the Windows Sandbox backend: the isolated-session and QEMU backends do not read these settings, so changing them there does nothing.",
+    allowClipboard: "Share clipboard with the sandbox",
+    allowClipboardInfo:
+      "Off keeps the host clipboard out of the sandbox: nothing you copy (passwords, tokens, files) can be pasted inside. The agent uploads files explicitly through sandbox_upload instead.",
+    allowClipboardBelow:
+      "Off by default (the Windows Sandbox default is On). Takes effect the next time the sandbox starts. "
+      + "Only the Windows Sandbox backend reads this; the isolated-session and QEMU backends do not use a .wsb file.",
+    allowClipboardAria: "Sandbox clipboard sharing",
+    allowAudioInput: "Let the sandbox use the microphone",
+    allowAudioInputInfo:
+      "Off keeps host audio input away from the sandbox: pages and apps inside cannot record. The agent does not need a microphone.",
+    allowAudioInputBelow:
+      "Off by default (the Windows Sandbox default is On). Takes effect the next time the sandbox starts. "
+      + "Only the Windows Sandbox backend reads this; the isolated-session and QEMU backends do not use a .wsb file.",
+    allowAudioInputAria: "Sandbox microphone access",
     browser: "Sandbox browser",
     browserInfo:
       "Which browser the agent drives inside the sandbox. Edge is the default because the sandbox image already has it: nothing extra to prepare, and it reaches CDP about a second faster than Chrome installed from the host.",

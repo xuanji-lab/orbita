@@ -31,9 +31,14 @@ import { DICTATION_PROVIDERS } from "@shared/voice";
 import { CompactViz } from "./CompactViz";
 import { COMPACTION_CHOICES } from "./compact-viz.ts";
 import {
+  allowAudioInputEnabled,
+  allowAudioInputPatch,
+  allowClipboardEnabled,
+  allowClipboardPatch,
   allowNetworkEnabled,
   allowNetworkPatch,
   allowNetworkRow,
+  wsbOnlyRow,
   backendChoice,
   backendChoicesView,
   backendPatch,
@@ -2196,6 +2201,9 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
   const visual = statusVisual(status.state, t);
   /** 出网开关：缺席 = 允许（UI 自己兜缺省，否则新用户看到 Off、沙箱实际在联网） */
   const allowNetwork = allowNetworkEnabled(props.settings);
+  /** 剪贴板 / 麦克风：缺席 = 不允许（UI 自己兜缺省，否则新用户看到的与 .wsb 实际写的不是一回事） */
+  const allowClipboard = allowClipboardEnabled(props.settings);
+  const allowAudioInput = allowAudioInputEnabled(props.settings);
   /** 沙箱浏览器：缺席 = Edge（同上，UI 自己兜缺省） */
   const browser = browserChoice(props.settings);
   /** 隔离后端：缺席 = Windows 沙箱（P2 是可选升级，不是默认路径） */
@@ -2216,6 +2224,9 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
    * wsb / qemu 照常。**已存的值不动**——只是不让编辑（换回能断网的后端时选择还在）。
    */
   const networkRow = allowNetworkRow(backend, t);
+  /** 剪贴板 / 麦克风只写进 .wsb：非 Windows 沙箱后端不读它们，所以那一档两行不可操作并给出原因。
+      已存的值不动——换回 wsb 时用户原来的选择还在。 */
+  const wsbOnly = wsbOnlyRow(backend, t);
   /** 错误行：在途调用的失败原话优先（更新），其次是状态机停在 error 时的 message。
       用户中途「关闭」取消启动时主进程回「启动已取消」——如实显示，它解释了为什么
       沙箱回到了未启动；下一次动作即清掉。 */
@@ -2347,6 +2358,36 @@ function ComputerUseView(props: { settings: AppSettings; onChange: (patch: Setti
               disabled={!networkRow.editable}
               onClick={() => props.onChange(allowNetworkPatch(false))}
             >
+              {t.common.off}
+            </Chip>
+          </span>
+        </SettingRow>
+        {/* 两个安全开关（缺省关）：.wsb 显式写 ClipboardRedirection / AudioInput，
+            平台缺省是开，这里刻意收紧——宿主剪贴板里的密码 / 令牌、麦克风不该默认交给沙箱。 */}
+        <SettingRow
+          name={t.computerUse.allowClipboard}
+          info={t.computerUse.allowClipboardInfo}
+          below={<p className="cu-hint">{wsbOnly.editable ? t.computerUse.allowClipboardBelow : wsbOnly.reason}</p>}
+        >
+          <span className="set-chips" role="group" aria-label={t.computerUse.allowClipboardAria}>
+            <Chip active={allowClipboard} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowClipboardPatch(true))}>
+              {t.common.on}
+            </Chip>
+            <Chip active={!allowClipboard} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowClipboardPatch(false))}>
+              {t.common.off}
+            </Chip>
+          </span>
+        </SettingRow>
+        <SettingRow
+          name={t.computerUse.allowAudioInput}
+          info={t.computerUse.allowAudioInputInfo}
+          below={<p className="cu-hint">{wsbOnly.editable ? t.computerUse.allowAudioInputBelow : wsbOnly.reason}</p>}
+        >
+          <span className="set-chips" role="group" aria-label={t.computerUse.allowAudioInputAria}>
+            <Chip active={allowAudioInput} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowAudioInputPatch(true))}>
+              {t.common.on}
+            </Chip>
+            <Chip active={!allowAudioInput} disabled={!wsbOnly.editable} onClick={() => props.onChange(allowAudioInputPatch(false))}>
               {t.common.off}
             </Chip>
           </span>

@@ -11,7 +11,7 @@
  */
 import { beforeEach, test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applySandboxBrowserRequest, CdpSession, type CdpGuest } from "./cdp.ts";
@@ -564,7 +564,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
         resp: { ok: true, path: fields["path"], fileName: "report 2026.pdf" },
       }),
     } });
-    const cdp = new CdpSession(guest, outDir);
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [sourceDir] });
 
     try {
       const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
@@ -591,7 +591,7 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
     const source = path.join(sourceDir, "slash.pdf");
     writeFileSync(source, "bytes");
     const { guest, calls } = fakeGuest({ running: true });
-    const cdp = new CdpSession(guest, outDir);
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [sourceDir] });
 
     try {
       const outcome = await run(cdp, {
@@ -633,6 +633,196 @@ describe("上传 / 下载：宿主侧的文件搬运", () => {
       assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
     } finally {
       rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：宿主路径不在会话根里 → 拒，不 stat、不发命令", async () => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    const other = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-other-"));
+    const outside = path.join(other, "outside.txt");
+    writeFileSync(outside, "should not leave the host");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [allowed] });
+
+    try {
+      const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: outside });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
+      assert.equal(readFileSync(outside, "utf8"), "should not leave the host");
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：相对路径直接拒（不许靠进程 cwd 猜根）", async () => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    writeFileSync(path.join(allowed, "relative.txt"), "bytes");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [allowed] });
+    try {
+      const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: "relative.txt" });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：根内 symlink 指向根外也拒（realpath 双判）", async (t) => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    const other = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-other-"));
+    const outside = path.join(other, "outside.txt");
+    writeFileSync(outside, "linked secret");
+    const link = path.join(allowed, "link.txt");
+    try {
+      symlinkSync(outside, link, "file");
+    } catch {
+      t.skip("当前环境不能创建 symlink（Windows 需要开发者模式 / 提权）");
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+      return;
+    }
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [allowed] });
+    try {
+      const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: link });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /outside the directories|不在本次会话能读取的目录/);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：根里恰好有 secrets.json / .ssh → 即使落在根内也拒", async () => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    const secrets = path.join(allowed, "secrets.json");
+    writeFileSync(secrets, "{}");
+    const sshDir = path.join(allowed, ".ssh");
+    mkdirSync(sshDir, { recursive: true });
+    const key = path.join(sshDir, "id_rsa");
+    writeFileSync(key, "PRIVATE KEY");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [allowed] });
+    try {
+      for (const source of [secrets, key]) {
+        const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
+        assert.equal(outcome.ok, false, source);
+        assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/, source);
+      }
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：保守敏感名单（大小写不敏感）：凭据 / 会话 / 私钥一律拒，普通工作台文件照常可传", async () => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    const sensitive = [
+      "providers.json",
+      "settings.json",
+      "AUTH.json",
+      "Credentials.json",
+      "cookies.json",
+      "mcp.json",
+      ".env",
+      ".env.local",
+      ".ENV.PROD",
+      "id_rsa",
+      "ID_ED25519",
+      "cert.PEM",
+      "bundle.key",
+      "identity.pfx",
+      "store.P12",
+    ];
+    for (const name of sensitive) writeFileSync(path.join(allowed, name), "sensitive");
+    // 普通文件（包括同目录下的点文件）仍然照常可传：名单只按文件名看，不整棵禁目录
+    const normal = path.join(allowed, "notes.txt");
+    writeFileSync(normal, "workbench file");
+    const normalDot = path.join(allowed, ".notes.txt");
+    writeFileSync(normalDot, "workbench dotfile");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, { roots: async () => [allowed] });
+    try {
+      for (const name of sensitive) {
+        const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: path.join(allowed, name) });
+        assert.equal(outcome.ok, false, name);
+        assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/, name);
+      }
+      assert.equal(
+        calls.some((call) => call.command === computerUseGuestCommands.cdpUpload),
+        false,
+        "敏感文件一条都不许下发给 guest",
+      );
+
+      const allowedOutcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: normal });
+      assert.equal(allowedOutcome.ok, true, allowedOutcome.ok ? "" : allowedOutcome.error);
+      // 第二个普通文件：让 "允许" 不是只对第一条出现
+      const dotOutcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: normalDot });
+      assert.equal(dotOutcome.ok, true, dotOutcome.ok ? "" : dotOutcome.error);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), true);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：denied 路径禁读（就算它恰好落在某个会话根里）", async () => {
+    const outDir = tempOutDir();
+    const allowed = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-root-"));
+    const privateDir = path.join(allowed, "userData-private");
+    mkdirSync(privateDir, { recursive: true });
+    const providers = path.join(privateDir, "providers.json");
+    writeFileSync(providers, "{}");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, {
+      roots: async () => [allowed],
+      denied: [privateDir],
+    });
+    try {
+      const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: providers });
+      assert.equal(outcome.ok, false);
+      assert.match(outcome.ok ? "" : outcome.error, /not allowed for upload|禁止上传/);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), false);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(allowed, { recursive: true, force: true });
+    }
+  });
+
+  test("upload：工作台文件在 userData 子树里照常可传（只禁 secrets.json，不整棵禁 userData）", async () => {
+    const outDir = tempOutDir();
+    const userData = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-userdata-"));
+    const workbench = path.join(userData, "workbenches", "s1");
+    mkdirSync(workbench, { recursive: true });
+    const source = path.join(workbench, "notes.txt");
+    writeFileSync(source, "workbench file");
+    const { guest, calls } = fakeGuest({ running: true });
+    const cdp = new CdpSession(guest, outDir, undefined, undefined, {
+      roots: async () => [workbench],
+      denied: [path.join(userData, "secrets.json")],
+    });
+    try {
+      const outcome = await run(cdp, { action: "sandbox-upload", selector: "#file", path: source });
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+      assert.equal(calls.some((call) => call.command === computerUseGuestCommands.cdpUpload), true);
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+      rmSync(userData, { recursive: true, force: true });
     }
   });
 

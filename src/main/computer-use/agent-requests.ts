@@ -23,14 +23,23 @@
  * 密码框遮罩（桥 0.12.0）：截图回执带 capture（遮了几个密码框、清单过没过期、用户是不是
  * 正在打字），captureNote 把它翻成一句人话追在正文后面——**没遮必须明说**：让模型以为
  * 遮了比不遮更坏（它会放心地读图）。
+ *
+ * 首图 fail-closed（PR1）：WSB / L2b 这类有 UIA 的后端，截图出图前必须能证明「遮罩状态可信」：
+ *   · 还没有任何控件清单（maskListed=false）→ 不退图（没挡过密码框的图不进上下文）；
+ *   · 清单过期（maskStale=true）→ 不退图；
+ *   · 老桥根本没有 capture 字段 → 无法断言，也不退图，并明说升级 / 重启。
+ * 模型看到的是一句「先 computer_uia list 再截图」的下一步，而不是一张可能露密码的图。
+ * 没有 UIA 的后端（L3 Linux 桌面）不受此限：它根本没有密码框遮罩这回事，不会冒充可信。
  */
 import {
+  COMPUTER_USE_MASK_CACHE_MAX_AGE_MS,
   captureNote,
   computerUseGuestCommands,
   parseComputerUseDelivery,
   parseComputerUseEvidence,
   settleComputerUseDelivery,
   type ComputerUseAdmission,
+  type ComputerUseCaptureInfo,
   type ComputerUseDelivery,
   type ComputerUseGuestCommand,
   type ComputerUseScreenshotResult,
@@ -134,9 +143,14 @@ export async function applyComputerUseRequest(
       case "screenshot": {
         // screenshot + window = 按窗口截图（桥 0.9.0）。它不占桌面租约（理由见
         // shared/computer-use.ts 的 isWindowScreenshotRequest），回执的几何是**窗口**的像素
-        if (request.window !== undefined) return await windowShot(controller, request.window, request.maxWidth);
+        if (request.window !== undefined) {
+          return await windowShot(controller, request.window, request.maxWidth, uiaCapableOf(controller, capabilities));
+        }
         const shot = await controller.screenshot(request.maxWidth);
         if (!shot.ok) return { ok: false, error: shot.error };
+        // 首图 fail-closed：遮罩状态不可信就不出图（见文件头）。
+        const blocked = maskUnavailable(shot.capture, uiaCapableOf(controller, capabilities));
+        if (blocked !== null) return { ok: false, error: blocked };
         return {
           ok: true,
           text:
@@ -156,6 +170,7 @@ export async function applyComputerUseRequest(
       case "click": {
         const button = request.button ?? "left";
         const reply = await controller.guestCommand(computerUseGuestCommands.click, {
+          session: sessionId,
           x: request.x,
           y: request.y,
           button,
@@ -175,7 +190,10 @@ export async function applyComputerUseRequest(
         };
       }
       case "type": {
-        const reply = await controller.guestCommand(computerUseGuestCommands.type, { text: request.text });
+        const reply = await controller.guestCommand(computerUseGuestCommands.type, {
+          session: sessionId,
+          text: request.text,
+        });
         if (!reply.ok) return failedReply(reply, evidence);
         const delivery = deliveryOf(reply.resp, evidence);
         return {
@@ -187,7 +205,10 @@ export async function applyComputerUseRequest(
         };
       }
       case "key": {
-        const reply = await controller.guestCommand(computerUseGuestCommands.key, { key: request.key });
+        const reply = await controller.guestCommand(computerUseGuestCommands.key, {
+          session: sessionId,
+          key: request.key,
+        });
         if (!reply.ok) return failedReply(reply, evidence);
         const delivery = deliveryOf(reply.resp, evidence);
         return {
@@ -199,6 +220,7 @@ export async function applyComputerUseRequest(
       }
       case "scroll": {
         const reply = await controller.guestCommand(computerUseGuestCommands.scroll, {
+          session: sessionId,
           x: request.x,
           y: request.y,
           deltaY: request.deltaY,
@@ -291,7 +313,34 @@ function evidenceOf(controller: ComputerUseGuest, capabilities: SandboxCapabilit
 }
 
 /**
- * 后端声明的证据级别 → 这一层能不能出这个档位。**拿不到任何读回的后端
+ * 这个后端有没有 UI Automation（有没有密码框遮罩这回事）。与 `evidenceOf` 同一条读法：
+ * 优先当前后端的能力声明，没有时退一步读控制器自己声明的那份；拿不到就按 false（不冒充可信）。
+ */
+function uiaCapableOf(controller: ComputerUseGuest, capabilities: SandboxCapabilities | null): boolean {
+  if (capabilities !== null) return capabilities.uia;
+  const declared: unknown = (controller as { capabilities?: unknown }).capabilities;
+  if (typeof declared !== "object" || declared === null) return false;
+  return (declared as { uia?: unknown }).uia === true;
+}
+
+/**
+ * 首图 fail-closed 的唯一判据：返回 null = 这张图可以出；返回字符串 = 不出图的原因（给模型的人话）。
+ *
+ * `uiaCapable=false`（L3 Linux 桌面）时只查 capture 自己的自相矛盾（有 capture 但未列 / 过期），
+ * 不把「没有 capture」当成可疑——那个后端压根没有隐藏字段，强行要它报遮罩等于永久禁用截图。
+ */
+function maskUnavailable(capture: ComputerUseCaptureInfo | undefined, uiaCapable: boolean): string | null {
+  const texts = cuTexts();
+  if (capture === undefined) return uiaCapable ? texts.rcptCaptureUnavailableOldBridge : null;
+  if (!capture.maskListed) return texts.rcptCaptureUnavailableNotListed;
+  if (capture.maskStale) {
+    const ttlSeconds = COMPUTER_USE_MASK_CACHE_MAX_AGE_MS / 1000;
+    return texts.rcptCaptureUnavailableStale(Math.max(0, Math.round(capture.maskCacheAgeMs / 1000)), ttlSeconds);
+  }
+  return null;
+}
+
+/** 后端声明的证据级别 → 这一层能不能出这个档位。**拿不到任何读回的后端
  * （`evidence: "none"`）永远不出 `confirmed` / `suspected_noop`**，一律降成 `unverifiable`。
  *
  * 为什么不仅靠「这次没有证据」那一条闸门（settleComputerUseDelivery）：那道闸门只能拦
@@ -404,6 +453,7 @@ async function windowShot(
   controller: ComputerUseGuest,
   target: string | number,
   maxWidth: number | undefined,
+  uiaCapable: boolean,
 ): Promise<ComputerUseToolOutcome> {
   const size = maxWidth === undefined ? {} : { maxWidth };
   const options = typeof target === "number" ? { hwnd: target, ...size } : { title: target, ...size };
@@ -413,6 +463,9 @@ async function windowShot(
     const candidates = typeof target === "string" ? await candidateLine(controller) : "";
     return { ok: false, error: shot.error + candidates };
   }
+  // 与整桌面截图同一道门：遮罩状态不可信就不出图（两条车道共用一份判据）。
+  const blocked = maskUnavailable(shot.capture, uiaCapable);
+  if (blocked !== null) return { ok: false, error: blocked };
   const texts = cuTexts();
   return {
     ok: true,
