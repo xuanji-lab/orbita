@@ -1,30 +1,36 @@
 /**
  * 云电脑设置与共享工作区登记的主进程实现（契约在 shared/remote-setup.ts）：
- * - 云电脑配置的增删改 / 我的名字：读改写 `<configDir>/remote.json`（原子写，写操作串行），改完立刻
+ * - 云电脑配置的增删改：读改写 `<configDir>/remote.json`（原子写，写操作串行），改完立刻
  *   触发一次侧栏快照同步；
- * - 探测（测试连接）：连不连得上（细分原因码）、身份、家目录、claude 在不在（只看路径可执行，绝不运行）、
+ * - 我在每台云电脑上的身份（2026-12-18）：起名 / 改名（助手 name-set 在云电脑的名册里查重并写入，成功后
+ *   本机记下 id 与名字）、认领名册里已有的一条（「这是我」，助手 whoami 核对它还在）。身份按云电脑各算各的；
+ *   连不上时本机记着的不动；
+ * - 探测（测试连接）：连不连得上（细分原因码）、名册里的我与全体、家目录、claude 在不在（只看路径可执行，绝不运行）、
  *   python3、Claude Code 登录目录候选（只读「有没有非空令牌 / 到期时刻」，令牌不出云电脑）；
  * - 登录目录的自动选择：配置里 claudeConfigDir 为 null 时，发话用探测选出的 loginDir（按主机缓存
  *   5 分钟，不每次发话都探测）；一个可用的都没有时发话直接失败，不照样起回合——没带登录目录的裸跑
  *   曾把一份凭据文件清空（2026-12-05）；
  * - 共享工作区：列目录（起点 = 家目录）、登记、移除（只删名单条目）。
  */
-import { hostname as osHostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import type {
   CloudAddWorkspaceArgs,
+  CloudAdoptArgs,
   CloudComputerDraft,
   CloudComputerUpdate,
-  CloudIdentity,
   CloudListDirsArgs,
   CloudListDirsResult,
   CloudLoginDir,
+  CloudNameResult,
+  CloudPerson,
   CloudProbe,
   CloudProbeArgs,
   CloudRemoveWorkspaceArgs,
+  CloudSetNameArgs,
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
+import { isPersonId, isPersonName } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, saveRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -41,7 +47,6 @@ export interface CloudSetupDeps {
   exec?: SshExecutor;
   /** 配置 / 名单变了：立刻同步一次侧栏快照 */
   requestSidebarSync: () => void;
-  hostname?: string;
   now?: () => number;
   /** 探测结果缓存多久（发话选登录目录用），默认 5 分钟 */
   probeTtlMs?: number;
@@ -50,22 +55,33 @@ export interface CloudSetupDeps {
 const PROBE_TTL_MS = 5 * 60_000;
 
 function emptyConfig(): RemoteConfig {
-  return { hosts: [], meName: null };
+  return { hosts: [] };
 }
 
 function newComputerId(): string {
   return `cloud-${randomBytes(6).toString("hex")}`;
 }
 
-function parseIdentity(raw: unknown, fallbackName: string): CloudIdentity {
-  if (typeof raw === "object" && raw !== null) {
-    const id = Reflect.get(raw, "id");
-    const name = Reflect.get(raw, "name");
-    if (typeof id === "string" && id !== "" && typeof name === "string" && name !== "") {
-      return { id, name, verified: Reflect.get(raw, "verified") === true };
-    }
+/** 新身份的 id：128 位随机数（不由主机名 / IP / 账号推出来） */
+function newPersonId(): string {
+  return randomBytes(16).toString("hex");
+}
+
+/** 助手回的一个人（过了 ssh 边界，再校验一遍） */
+function parsePerson(raw: unknown): CloudPerson | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id = Reflect.get(raw, "id");
+  const name = Reflect.get(raw, "name");
+  return isPersonId(id) && isPersonName(name) ? { id, name } : null;
+}
+
+function parsePeople(raw: unknown): CloudPerson[] {
+  const people: CloudPerson[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const person = parsePerson(item);
+    if (person !== null) people.push(person);
   }
-  return { id: `claimed:${fallbackName}`, name: fallbackName, verified: false };
+  return people;
 }
 
 function parseLoginDirs(raw: unknown): CloudLoginDir[] {
@@ -98,7 +114,6 @@ export class CloudSetupService {
     this.deps = {
       ...deps,
       exec: deps.exec ?? createSystemSshExecutor(),
-      hostname: deps.hostname ?? osHostname(),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
     };
@@ -110,8 +125,7 @@ export class CloudSetupService {
 
   private toSettings(config: RemoteConfig): CloudSettings {
     return {
-      computers: config.hosts.map((host) => ({ id: host.id, name: host.name, ssh: host.ssh, claudeConfigDir: host.claudeConfigDir })),
-      meName: config.meName,
+      computers: config.hosts.map((host) => ({ id: host.id, name: host.name, ssh: host.ssh, claudeConfigDir: host.claudeConfigDir, me: host.me })),
     };
   }
 
@@ -135,7 +149,7 @@ export class CloudSetupService {
     return this.mutate((config) => {
       const name = draft.name.trim();
       if (config.hosts.some((host) => host.name === name)) throw new Error(`a cloud computer named "${name}" already exists`);
-      const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null };
+      const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
       return { ...config, hosts: [...config.hosts, host] };
     });
   }
@@ -161,8 +175,54 @@ export class CloudSetupService {
     return this.mutate((config) => ({ ...config, hosts: config.hosts.filter((host) => host.id !== id) }));
   }
 
-  setMeName(name: string | null): Promise<CloudSettings> {
-    return this.mutate((config) => ({ ...config, meName: name === null ? null : name.trim() }));
+  // ---------------------------------------------------------------------------
+  // 我在这台云电脑上的身份
+  // ---------------------------------------------------------------------------
+
+  /** 把本机记着的「我在 hostId 上是谁」换成 me（只改这一台） */
+  private rememberMe(hostId: string, me: CloudPerson): Promise<CloudSettings> {
+    this.probes.delete(hostId);
+    return this.mutate((config) => ({ ...config, hosts: config.hosts.map((host) => (host.id === hostId ? { ...host, me } : host)) }));
+  }
+
+  /**
+   * 起名 / 改名：本机在这台上还没有身份就新生成一个 id，有就沿用（改名；名册被清过时按同一个 id 重新登记）。
+   * 查重与写入由助手在云电脑上一把锁里做完；成功后本机记下。连不上 / 名字被占：本机记着的不动
+   */
+  async setName(args: CloudSetNameArgs): Promise<CloudNameResult> {
+    const host = await this.hostById(args.computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    const identityId = host.me?.id ?? newPersonId();
+    let person: CloudPerson | null;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      person = parsePerson(
+        await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "name-set", args: { identityId, name: args.name.trim() } }),
+      );
+    } catch (error) {
+      return nameFailure(error);
+    }
+    if (person === null || person.id !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
+    return { ok: true, settings: await this.rememberMe(host.id, person) };
+  }
+
+  /**
+   * 认领（「这是我」）：从另一台设备连同一台云电脑时，用名册里已有的那一条的 id，不新建身份。
+   * 先问助手那一条还在不在（顺便拿到它现在的名字）；不在 = not-found。不做核验——能 ssh 上来就是信任边界
+   */
+  async adopt(args: CloudAdoptArgs): Promise<CloudNameResult> {
+    const host = await this.hostById(args.computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    let me: CloudPerson | null;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "whoami", args: { identityId: args.personId } });
+      me = typeof data === "object" && data !== null ? parsePerson(Reflect.get(data, "me")) : null;
+    } catch (error) {
+      return nameFailure(error);
+    }
+    if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    return { ok: true, settings: await this.rememberMe(host.id, me) };
   }
 
   // ---------------------------------------------------------------------------
@@ -170,12 +230,17 @@ export class CloudSetupService {
   // ---------------------------------------------------------------------------
 
   async probe(args: CloudProbeArgs): Promise<CloudProbe> {
-    if ("draft" in args) return this.probeTarget(args.draft.ssh, args.draft.claudeConfigDir, null);
+    if ("draft" in args) return this.probeTarget(args.draft.ssh, args.draft.claudeConfigDir, null, null);
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
     if (host === undefined) return { reachable: false, reason: "unknown", detail: `no cloud computer with id ${args.id}` };
-    const result = await this.probeTarget(host.ssh, host.claudeConfigDir, host.claudePath);
+    const result = await this.probeTarget(host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
+    // 我在别的设备上改过名：本机记着的名字跟上（在别的云电脑上起名时拿它当默认值）
+    if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
+      const fresh = result.me;
+      await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === fresh.id ? { ...h, me: fresh } : h)) }));
+    }
     return result;
   }
 
@@ -183,7 +248,7 @@ export class CloudSetupService {
     return `${host.ssh}\n${host.claudeConfigDir ?? ""}`;
   }
 
-  private async probeTarget(ssh: string, claudeConfigDir: string | null, claudePath: string | null): Promise<CloudProbe> {
+  private async probeTarget(ssh: string, claudeConfigDir: string | null, claudePath: string | null, identityId: string | null): Promise<CloudProbe> {
     const pre = await this.deps.exec({ target: ssh, command: PREFLIGHT, timeoutMs: 20_000 });
     if (pre.timedOut || pre.spawnError !== null || pre.code === 255 || pre.code === null) {
       return { reachable: false, reason: cloudUnreachableOf(pre), detail: (pre.spawnError ?? pre.stderr).trim().slice(0, 300) || `exit ${String(pre.code)}` };
@@ -195,17 +260,16 @@ export class CloudSetupService {
     };
     const home = field("home:") ?? "";
     const python3 = field("py3:") === "yes";
-    const meName = (await this.config()).meName ?? this.deps.hostname;
     if (!python3) {
-      // 没有 python3：Orbita 的助手跑不了，身份与登录目录都查不出；连通性本身是好的
-      return { reachable: true, identity: parseIdentity(null, meName), home, claudePath: field("claude:"), python3: false, loginDirs: [], loginDir: null };
+      // 没有 python3：Orbita 的助手跑不了，名册与登录目录都查不出；连通性本身是好的
+      return { reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, loginDirs: [], loginDir: null };
     }
     let data: unknown;
     try {
       const helperPath = await ensureHelper(this.deps.exec, ssh);
       data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, {
         cmd: "probe",
-        args: { name: meName, device: this.deps.hostname, claudeConfigDir: claudeConfigDir ?? "", claudePath: claudePath ?? "" },
+        args: { ...(identityId === null ? {} : { identityId }), claudeConfigDir: claudeConfigDir ?? "", claudePath: claudePath ?? "" },
       });
     } catch (error) {
       if (error instanceof HelperTransportError) return { reachable: false, reason: error.unreachable, detail: error.detail };
@@ -219,9 +283,11 @@ export class CloudSetupService {
       claudeConfigDir !== null
         ? (loginDirs.find((entry) => entry.dir === claudeConfigDir) ?? { dir: claudeConfigDir, usable: false, expiresAt: null })
         : (loginDirs.find((entry) => entry.usable) ?? null);
+    const me = parsePerson(Reflect.get(data, "me"));
     return {
       reachable: true,
-      identity: parseIdentity(Reflect.get(data, "identity"), meName),
+      me: me !== null && me.id === identityId ? me : null,
+      people: parsePeople(Reflect.get(data, "people")),
       home: typeof helperHome === "string" && helperHome !== "" ? helperHome : home,
       claudePath: typeof helperClaude === "string" ? helperClaude : field("claude:"),
       python3: true,
@@ -242,7 +308,7 @@ export class CloudSetupService {
     if (cached !== undefined && cached.key === this.probeKey(host) && this.deps.now() - cached.at < this.deps.probeTtlMs && cached.result.reachable) {
       result = cached.result;
     } else {
-      result = await this.probeTarget(host.ssh, null, host.claudePath);
+      result = await this.probeTarget(host.ssh, null, host.claudePath, host.me?.id ?? null);
       this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     }
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };
@@ -280,14 +346,9 @@ export class CloudSetupService {
   async addWorkspace(args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
-    const config = await this.config();
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {
-      await addRemoteWorkspace(this.deps.exec, host.ssh, {
-        dir: args.dir,
-        name: args.name.trim(),
-        claimedName: config.meName ?? this.deps.hostname,
-        device: this.deps.hostname,
-      });
+      await addRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir, name: args.name.trim(), identityId: host.me.id });
     } catch (error) {
       return workspaceFailure(error);
     }
@@ -309,9 +370,16 @@ export class CloudSetupService {
   }
 }
 
+function nameFailure(error: unknown): Extract<CloudNameResult, { ok: false }> {
+  if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError && error.code === "name-taken") return { ok: false, failure: "taken", detail: error.message };
+  return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+}
+
 function workspaceFailure(error: unknown): Extract<CloudWorkspaceResult, { ok: false }> {
   if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
   if (error instanceof HelperCallError) {
+    if (error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
     const code = error.code;
     if (code === "duplicate" || code === "missing" || code === "invalid" || code === "not-found") {
       return { ok: false, failure: code, detail: error.message };

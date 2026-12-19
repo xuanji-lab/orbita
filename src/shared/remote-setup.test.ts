@@ -2,12 +2,16 @@ import { strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   isCloudAddWorkspaceArgs,
+  isCloudAdoptArgs,
   isCloudComputerDraft,
   isCloudListDirsArgs,
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
-  isMeName,
+  isCloudSetNameArgs,
+  isPersonId,
+  isPersonName,
   isSshTarget,
+  personNameProblem,
 } from "./remote-setup.ts";
 
 describe("SSH 目标", () => {
@@ -47,9 +51,41 @@ describe("配置与新建的入参", () => {
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "gpubox", dir: "/home/dev/orbita" }), true);
     strictEqual(isCloudRemoveWorkspaceArgs({ host: "", dir: "/x" }), false);
   });
-  it("我的名字：null 清掉，或 1–40 字", () => {
-    strictEqual(isMeName(null), true);
-    strictEqual(isMeName("alex"), true);
-    strictEqual(isMeName(""), false);
+  it("人名：去首尾空白后 1–40 个字符（按字符数，不按 UTF-16 单元），不含控制字符；必填，没有 null", () => {
+    strictEqual(isPersonName("alex"), true);
+    strictEqual(isPersonName("  周航 "), true);
+    strictEqual(isPersonName("字".repeat(40)), true);
+    strictEqual(isPersonName("😀".repeat(40)), true);
+    strictEqual(isPersonName("x".repeat(41)), false);
+    strictEqual(isPersonName("   "), false);
+    strictEqual(isPersonName("a\tb"), false);
+    strictEqual(isPersonName("a\u0085b"), false);
+    strictEqual(isPersonName("Alex\ud800"), false); // 落单的代理项写不成 UTF-8
+    strictEqual(isPersonName(null), false);
+  });
+  it("人名哪里不行：空着不解释；太长、控制 / 改写方向的字符、只有看不见的字符各有原因", () => {
+    strictEqual(personNameProblem("  "), "empty");
+    strictEqual(personNameProblem("x".repeat(41)), "too-long");
+    strictEqual(personNameProblem("Alex\u202eniL"), "bad-char"); // RLO 会把后面的界面文字倒过来
+    strictEqual(personNameProblem("\u2067Alex"), "bad-char");
+    strictEqual(personNameProblem("\u200b"), "invisible");
+    strictEqual(personNameProblem("\u200b \u200d\ufeff"), "invisible");
+    strictEqual(isPersonName("\u200b"), false);
+    // 格式字符夹在看得见的字里不拒（零宽连接符是 emoji 序列的正当组成）；查重时助手忽略它们
+    strictEqual(personNameProblem("Alex Lin\u200b"), null);
+    strictEqual(personNameProblem("\u{1F469}\u200d\u{1F4BB} Sam"), null);
+  });
+  it("身份 id：32 位小写十六进制（客户端随机生成），邮箱 / claimed: 之类都不是", () => {
+    strictEqual(isPersonId("0123456789abcdef0123456789abcdef"), true);
+    strictEqual(isPersonId("0123456789ABCDEF0123456789ABCDEF"), false);
+    strictEqual(isPersonId("me@example.com"), false);
+    strictEqual(isPersonId("claimed:Alex"), false);
+  });
+  it("起名 / 认领的入参", () => {
+    strictEqual(isCloudSetNameArgs({ computerId: "gpubox", name: "Alex" }), true);
+    strictEqual(isCloudSetNameArgs({ computerId: "gpubox", name: "" }), false);
+    strictEqual(isCloudSetNameArgs({ computerId: "../x", name: "Alex" }), false);
+    strictEqual(isCloudAdoptArgs({ computerId: "gpubox", personId: "0123456789abcdef0123456789abcdef" }), true);
+    strictEqual(isCloudAdoptArgs({ computerId: "gpubox", personId: "Alex" }), false);
   });
 });

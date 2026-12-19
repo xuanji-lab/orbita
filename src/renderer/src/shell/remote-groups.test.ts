@@ -4,7 +4,7 @@ import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@sh
 import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
 
 /** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
-const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}`, device: "mac", verified: true });
+const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
 
 let seq = 0;
 /** last = 最后一轮是谁发的；缺省同开它的人 */
@@ -39,7 +39,7 @@ describe("groupByPerson", () => {
   it("按身份键分，不按名字：同名不同人分开，小组名取最近一条上的显示名", () => {
     const a = s("a@x", "idle", 10);
     const b = s("b@x", "idle", 20);
-    const renamed = { ...s("a@x", "idle", 30), author: { id: "a@x", name: "新名字", device: "", verified: false } };
+    const renamed = { ...s("a@x", "idle", 30), author: { id: "a@x", name: "新名字" } };
     const groups = groupByPerson([a, b, { ...b, id: "b2", author: { ...who("b@x"), name: "显示名-a@x" } }, renamed], "me@x");
     deepStrictEqual(groups.map((g) => g.key), ["person:a@x", "person:b@x"]);
     const first = groups[0]?.who;

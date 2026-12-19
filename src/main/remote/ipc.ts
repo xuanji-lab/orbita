@@ -29,15 +29,17 @@ import {
 import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteSetupFixture, type RemoteFixtureScene } from "./fixture.ts";
 import {
   isCloudAddWorkspaceArgs,
+  isCloudAdoptArgs,
   isCloudComputerDraft,
   isCloudComputerId,
   isCloudComputerUpdate,
   isCloudListDirsArgs,
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
-  isMeName,
+  isCloudSetNameArgs,
   remoteSetupChannels,
   type CloudListDirsResult,
+  type CloudNameResult,
   type CloudProbe,
   type CloudSettings,
   type CloudWorkspaceResult,
@@ -131,7 +133,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     return setup;
   };
   ipcMain.handle(remoteSetupChannels.get, (): CloudSettings | Promise<CloudSettings> =>
-    fixture !== null ? fixture.get() : setup === null ? { computers: [], meName: null } : setup.get(),
+    fixture !== null ? fixture.get() : setup === null ? { computers: [] } : setup.get(),
   );
   ipcMain.handle(remoteSetupChannels.add, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
     if (!isCloudComputerDraft(raw)) throw new Error("invalid cloud computer draft");
@@ -145,9 +147,22 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
     return fixture !== null ? fixture.remove(raw) : real().remove(raw);
   });
-  ipcMain.handle(remoteSetupChannels.setMeName, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isMeName(raw)) throw new Error("invalid name");
-    return fixture !== null ? fixture.setMeName(raw) : real().setMeName(raw);
+  /** fixture 下起名 / 认领成功：像真实一支的「改完同步侧栏」一样，给这个窗口补推一份快照（「我」与署名跟着变） */
+  const pushFixture = (sender: WebContents, result: CloudNameResult): CloudNameResult => {
+    if (scene !== null && result.ok && !sender.isDestroyed()) sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
+    return result;
+  };
+  ipcMain.handle(remoteSetupChannels.setName, async (event, raw: unknown): Promise<CloudNameResult> => {
+    if (!isCloudSetNameArgs(raw)) throw new Error("invalid set-name args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.setName(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return pushFixture(event.sender, fixture.setName(raw));
+  });
+  ipcMain.handle(remoteSetupChannels.adopt, async (event, raw: unknown): Promise<CloudNameResult> => {
+    if (!isCloudAdoptArgs(raw)) throw new Error("invalid adopt args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.adopt(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return pushFixture(event.sender, fixture.adopt(raw));
   });
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");

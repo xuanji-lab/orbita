@@ -3,27 +3,34 @@
  *
  * 版式照模型服务页的卡片墙（card-wall.css 的 .pv-cards / .pv-vcard，按钮与输入框用 providers-view.css 的
  * .pv-btn / .pv-input），不另造卡片语言：
- * - 每台云电脑一张卡：名字 + 状态角标、SSH 目标、云电脑认出的我是谁（核实 / 自报）、有没有 Claude Code、
+ * - 每台云电脑一张卡：名字 + 状态角标、SSH 目标、我在这台上叫什么（可改名）、有没有 Claude Code、
  *   登录目录与有效期（过期醒目，给指引）；连不上时说原因与下一步。卡底「编辑 · 移除」，移除行内二次确认。
  * - 添加 / 编辑在墙下就地展开（不弹窗）：名字、SSH 目标、测试连接（结果就地写）；不能免密登录时给一条可复制的
  *   ssh-copy-id 命令，不做密码框（Orbita 不保存密码）。登录目录默认自动，收在「高级」里，没有可用的才自动展开。
- * - 「我的名字」：Tailscale 查不到身份时的自报署名。
+ * - 我在每台云电脑上的名字（2026-12-18）：身份按云电脑各算各的，名字由本人起、同一台上不重名。连上一台还没起名的
+ *   云电脑（刚添加的、或改版前加的），墙下就地展开起名面板（同添加 / 编辑那一块的版式），说清这个名字是什么、
+ *   谁看得到、以后在哪改；预填我在别的云电脑上的名字。名字被占就说被占、请换一个；名册里已经有我（另一台设备
+ *   起的）时可以在「这是我」里认领——认领要行内确认（写明会以谁的身份出现），确认句里给出选错时的退路
+ *   （移除再添加这台云电脑：本机记着的身份清掉，名册不动）。卡上「改名」打开同一块面板。
+ * - 名字太长、含控制 / 方向字符、只有看不见的字符时，在输入框下直接说为什么不能用（空着不用解释）。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../settings/card-wall.css";
 import "../settings/providers-view.css";
 import "./cloud.css";
-import type { CloudComputer, CloudComputerDraft, CloudProbe, CloudSettings, CloudUnreachable } from "@shared/remote-setup";
-import { isCloudComputerName, isSshTarget } from "@shared/remote-setup";
+import type { CloudComputer, CloudComputerDraft, CloudNameResult, CloudPerson, CloudProbe, CloudSettings, CloudUnreachable } from "@shared/remote-setup";
+import { isCloudComputerName, isSshTarget, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
-import { SettingGroup, SettingRow } from "../settings/SettingRow";
+import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { copyIdCommand, healthOf, loginStateOf, shortDate } from "./cloud-view.ts";
+import { copyIdCommand, healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
 
 type Editing = { kind: "add" } | { kind: "edit"; computer: CloudComputer } | null;
+
+type Reachable = Extract<CloudProbe, { reachable: true }>;
 
 export function CloudSettingsView(props: { now?: number }) {
   const t = useT();
@@ -31,6 +38,8 @@ export function CloudSettingsView(props: { now?: number }) {
   /** 每台的探测结果；undefined = 正在连 */
   const [probes, setProbes] = useState<ReadonlyMap<string, CloudProbe>>(new Map());
   const [editing, setEditing] = useState<Editing>(null);
+  /** 卡上点了「改名」的那一台 */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const now = props.now ?? Date.now();
 
@@ -71,6 +80,14 @@ export function CloudSettingsView(props: { now?: number }) {
     );
   }
   const computers = settings.computers;
+  /**
+   * 起名面板给哪一台：点了「改名」的那台；否则第一台连上了却还没起名的（起名是必需的，不等用户去找）。
+   * 添加 / 编辑面板开着时先不出，免得两块叠在一起
+   */
+  const renameTarget = renaming === null ? undefined : computers.find((c) => c.id === renaming);
+  const firstUnnamed = computers.find((c) => needsName(probes.get(c.id)));
+  const namingComputer = editing !== null ? undefined : (renameTarget ?? firstUnnamed);
+  const namingProbe = namingComputer === undefined ? undefined : probes.get(namingComputer.id);
   return (
     <div className="set-page cloud-page">
       <SettingGroup label={t.cloud.title}>
@@ -89,6 +106,7 @@ export function CloudSettingsView(props: { now?: number }) {
                 now={now}
                 editing={editing?.kind === "edit" && editing.computer.id === computer.id}
                 onEdit={() => setEditing({ kind: "edit", computer })}
+                onRename={() => setRenaming(computer.id)}
                 onRemove={() => void api.remoteSetup.remove(computer.id).then((next) => apply(next))}
               />
             ))}
@@ -119,37 +137,162 @@ export function CloudSettingsView(props: { now?: number }) {
             }}
           />
         )}
-      </SettingGroup>
-      <SettingGroup label={t.cloud.meNameTitle}>
-        <MeNameRow value={settings.meName} onCommit={(name) => void api.remoteSetup.setMeName(name).then((next) => setSettings(next))} />
+        {namingComputer !== undefined && namingProbe !== undefined && namingProbe.reachable && (
+          <IdentityEditor
+            key={`${namingComputer.id}:${renameTarget === undefined ? "first" : "rename"}`}
+            computer={namingComputer}
+            probe={namingProbe}
+            renaming={renameTarget !== undefined}
+            // 预填：本机记着的这台上的名字（名册被清过时）→ 我在别的云电脑上的名字 → 空
+            suggestion={namingComputer.me?.name ?? computers.find((c) => c.id !== namingComputer.id && c.me !== null)?.me?.name ?? ""}
+            onCancel={renameTarget === undefined ? undefined : () => setRenaming(null)}
+            onDone={(next) => {
+              setRenaming(null);
+              apply(next, [namingComputer.id]);
+            }}
+          />
+        )}
       </SettingGroup>
     </div>
   );
 }
 
-function MeNameRow(props: { value: string | null; onCommit: (name: string | null) => void }) {
+/**
+ * 起名 / 改名面板（墙下就地展开，同添加 / 编辑那一块的版式）：说清这个名字是什么、谁看得到、以后在哪改；
+ * 名字被占就说被占、请换一个。第一次起名时，名册里已有的人列在「这是我」下面，可以认领（另一台设备上的自己）。
+ */
+function IdentityEditor(props: {
+  computer: CloudComputer;
+  probe: Reachable;
+  renaming: boolean;
+  suggestion: string;
+  /** 第一次起名没有取消：起名是必需的 */
+  onCancel: (() => void) | undefined;
+  onDone: (settings: CloudSettings) => void;
+}) {
   const t = useT();
-  const [draft, setDraft] = useState(props.value ?? "");
-  const commit = (): void => {
-    const trimmed = draft.trim();
-    const next = trimmed === "" ? null : trimmed;
-    if (next === props.value || (next !== null && !isCloudComputerName(next))) return;
-    props.onCommit(next);
+  const { computer, probe } = props;
+  const [name, setName] = useState(props.renaming ? (probe.me?.name ?? props.suggestion) : props.suggestion);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  /** 点了「这是我」里的哪一个、等确认 */
+  const [adopting, setAdopting] = useState<CloudPerson | null>(null);
+  const nameProblem = personNameProblem(name);
+  const valid = nameProblem === null && !(props.renaming && name.trim() === probe.me?.name);
+  /** 输入框下的说明：助手 / 调用的失败优先；否则本地校验不过的原因（空着不说） */
+  const hint =
+    problem ??
+    (nameProblem === "too-long"
+      ? t.cloud.identityNameProblem["too-long"](PERSON_NAME_MAX)
+      : nameProblem === "bad-char" || nameProblem === "invisible"
+        ? t.cloud.identityNameProblem[nameProblem]
+        : null);
+  const others = probe.people.filter((person) => person.id !== probe.me?.id);
+  // 面板在卡片墙下面：从侧栏「起个名字」跳过来时卡片多会看不到它，打开时滚进视野并聚焦输入框
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    inputRef.current?.scrollIntoView({ block: "center" });
+    inputRef.current?.focus();
+  }, [computer.id]);
+  const finish = (result: Promise<CloudNameResult>, attempted: string): void => {
+    setBusy(true);
+    setProblem(null);
+    void result
+      .then((outcome) => {
+        if (outcome.ok) props.onDone(outcome.settings);
+        else if (outcome.failure === "taken") {
+          setProblem(props.renaming || others.length === 0 ? t.cloud.identityTaken(attempted) : `${t.cloud.identityTaken(attempted)} ${t.cloud.identityTakenAdopt}`);
+        } else setProblem(t.cloud.identityFailed[outcome.failure]);
+      })
+      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(false));
+  };
+  const save = (): void => {
+    if (!valid || busy) return;
+    const trimmed = name.trim();
+    finish(api.remoteSetup.setName({ computerId: computer.id, name: trimmed }), trimmed);
   };
   return (
-    <SettingRow name={t.cloud.meNameTitle} info={t.cloud.meNameInfo}>
-      <input
-        className="pv-input cloud-me-input"
-        value={draft}
-        placeholder={t.cloud.meNamePlaceholder}
-        maxLength={40}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") commit();
-        }}
-      />
-    </SettingRow>
+    <div className="cloud-editor cloud-identity" data-computer={computer.id}>
+      <div className="cloud-editor-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
+      <p className="set-row-desc cloud-identity-intro">{t.cloud.identityIntro(computer.name)}</p>
+      {!props.renaming && <p className="cloud-field-hint">{t.cloud.identityRequired}</p>}
+      <label className="cloud-field">
+        <span>{t.cloud.identityLabel}</span>
+        <span className="cloud-field-row">
+          <input
+            ref={inputRef}
+            className="pv-input cloud-me-input"
+            value={name}
+            placeholder={t.cloud.identityPlaceholder}
+            aria-invalid={hint !== null ? true : undefined}
+            onChange={(event) => {
+              setName(event.target.value);
+              setProblem(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") save();
+            }}
+          />
+          <button type="button" className="pv-btn accent" disabled={!valid || busy} onClick={save}>
+            {busy && <Icon name="loader-circle" size={13} spin />}
+            {t.cloud.identitySave}
+          </button>
+        </span>
+        {hint !== null && (
+          <span className="cloud-field-hint" data-bad role="alert">
+            {hint}
+          </span>
+        )}
+      </label>
+      {!props.renaming && others.length > 0 && (
+        <div className="cloud-field">
+          <span>{t.cloud.adoptTitle}</span>
+          <span className="cloud-field-hint">{t.cloud.adoptIntro}</span>
+          <div className="cloud-people">
+            {others.map((person) => (
+              <button
+                key={person.id}
+                type="button"
+                className="pv-btn sm"
+                disabled={busy}
+                aria-pressed={adopting?.id === person.id}
+                onClick={() => setAdopting(person)}
+              >
+                <Icon name="user" size={12} strokeWidth={1.8} />
+                {person.name}
+              </button>
+            ))}
+          </div>
+          {adopting !== null && (
+            <div className="cloud-adopt-confirm" role="alert">
+              <span>{t.cloud.adoptAsk(adopting.name, computer.name)}</span>
+              <span className="cloud-field-hint">{t.cloud.adoptUndo}</span>
+              <span className="cloud-confirm">
+                <button
+                  type="button"
+                  className="notice-exit"
+                  disabled={busy}
+                  onClick={() => finish(api.remoteSetup.adopt({ computerId: computer.id, personId: adopting.id }), adopting.name)}
+                >
+                  {t.cloud.adoptConfirm(adopting.name)}
+                </button>
+                <button type="button" className="notice-exit" disabled={busy} onClick={() => setAdopting(null)}>
+                  {t.cloud.cancel}
+                </button>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+      {props.onCancel !== undefined && (
+        <div className="cloud-editor-foot">
+          <button type="button" className="pv-btn" onClick={props.onCancel}>
+            {t.cloud.cancel}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -160,11 +303,14 @@ function CloudCard(props: {
   now: number;
   editing: boolean;
   onEdit: () => void;
+  onRename: () => void;
   onRemove: () => void;
 }) {
   const t = useT();
   const [armed, setArmed] = useState(false);
   const { computer, probe } = props;
+  /** 名册里的我（连上时）；连不上 / 还在连时用本机记着的那份，不丢 */
+  const shownMe = probe !== undefined && probe.reachable && probe.python3 ? probe.me : computer.me;
   const health = probe === undefined ? null : healthOf(probe);
   return (
     <div className="pv-vcard cloud-card" data-health={health ?? "checking"} data-editing={props.editing || undefined}>
@@ -188,10 +334,23 @@ function CloudCard(props: {
       <dl className="cloud-facts">
         <dt>{t.cloud.sshLabel}</dt>
         <dd className="cloud-mono">{computer.ssh}</dd>
+        <dt>{t.cloud.me}</dt>
+        <dd data-bad={(shownMe === null && probe !== undefined && probe.reachable && probe.python3) || undefined} data-me>
+          {shownMe === null ? (
+            t.cloud.meNone
+          ) : probe !== undefined && !probe.reachable ? (
+            t.cloud.meRemembered(shownMe.name)
+          ) : (
+            <span className="cloud-me-name">{shownMe.name}</span>
+          )}
+          {shownMe !== null && probe !== undefined && probe.reachable && probe.python3 && (
+            <button type="button" className="notice-exit" onClick={props.onRename}>
+              {t.cloud.rename}
+            </button>
+          )}
+        </dd>
         {probe !== undefined && probe.reachable && (
           <>
-            <dt>{t.cloud.me}</dt>
-            <dd>{probe.identity.verified ? t.cloud.meVerified(probe.identity.name) : t.cloud.meClaimed(probe.identity.name)}</dd>
             <dt>{t.cloud.claude}</dt>
             <dd data-bad={probe.claudePath === null || !probe.python3 || undefined}>
               {probe.claudePath === null ? t.cloud.claudeMissing : t.cloud.claudeFound}
@@ -363,8 +522,6 @@ function CloudEditor(props: {
           <p className="cloud-test-ok" role="status">
             <Icon name="circle-check" size={13} strokeWidth={1.8} />
             {t.cloud.testOk}{" "}
-            {tested.identity.verified ? t.cloud.meVerified(tested.identity.name) : t.cloud.meClaimed(tested.identity.name)}
-            {" · "}
             {tested.claudePath === null ? t.cloud.claudeMissing : `${t.cloud.claude} ${t.cloud.claudeFound}`}
           </p>
         ) : (

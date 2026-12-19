@@ -1,5 +1,8 @@
 /**
- * 共享工作区的真实数据源：配置（只有主机）→ 每台主机 ensureHelper + whoami + list → RemoteSnapshot。
+ * 共享工作区的真实数据源：配置（主机 + 我在各台上的身份 id）→ 每台主机 ensureHelper + list → RemoteSnapshot。
+ *
+ * 身份按云电脑各算各的（2026-12-18）：list 带上本机记着的这台上的身份 id，助手按云电脑上的名册查回「我」
+ * （名册里没有 = 没起名 = 工作区的 me 为 null，界面只给起名入口）。不再按 Tailscale 查、不拿主机名兜底。
  *
  * 工作区名单在服务器上（~/.orbita-shared/workspaces.json，助手 list 自己读）：配了同一台主机的
  * 人看到同一份名单、同一个名字。名单里登记的目录已经不存在时助手照样回（missing 标记），
@@ -22,6 +25,7 @@ import type {
 import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { parseAuthor } from "./transcript.ts";
 
 /** waiting 超过 24 小时没动 → idle（任务书口径；纯函数，测试直接喂） */
 export const STALE_WAITING_MS = 24 * 60 * 60 * 1000;
@@ -35,15 +39,6 @@ export function downgradeStaleWaiting<T extends { state: RemoteSessionState; las
 
 const SESSION_STATES: readonly string[] = ["running", "waiting", "failed", "idle"];
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-function parseAuthor(raw: unknown): RemoteAuthor | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const id = Reflect.get(raw, "id");
-  const name = Reflect.get(raw, "name");
-  if (typeof id !== "string" || id === "" || typeof name !== "string" || name === "") return null;
-  const device = Reflect.get(raw, "device");
-  return { id, name, device: typeof device === "string" ? device : "", verified: Reflect.get(raw, "verified") === true };
-}
 
 /** 助手回的单个会话（还没挂 host / dir —— 那两个由所属工作区决定） */
 interface HelperSession {
@@ -104,44 +99,31 @@ function parseHelperWorkspace(raw: unknown): HelperWorkspace | null {
 
 export interface RemoteSyncInput {
   config: RemoteConfig;
-  /** 本机设备名（os.hostname()）：whoami 自报用 */
-  hostname: string;
   now: number;
-  /** 上一次同步到的快照（离线时保留会话用）；从没同步过是 null */
+  /** 上一次同步到的快照（离线时保留会话与「我」用）；从没同步过是 null */
   previous: RemoteSnapshot | null;
-  /** 验证过的身份缓存（hostId → whoami 结果），跨同步存活；retry 时由调用方清 */
-  whoamiCache: Map<string, RemoteAuthor>;
 }
 
 /** 单台主机的一次同步结果 */
 interface HostResult {
-  whoami: RemoteAuthor | null;
+  /** 名册里的我；null = 没起名（或名册里没有本机记着的 id） */
+  me: RemoteAuthor | null;
   workspaces: HelperWorkspace[];
 }
 
-async function syncHost(exec: SshExecutor, host: RemoteHostConfig, input: RemoteSyncInput): Promise<HostResult> {
+async function syncHost(exec: SshExecutor, host: RemoteHostConfig): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
-  let whoami = input.whoamiCache.get(host.id) ?? null;
-  if (whoami === null) {
-    const args = { name: input.config.meName ?? input.hostname, device: input.hostname };
-    try {
-      whoami = parseAuthor(await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "whoami", args }));
-      // 只缓存验证过的身份：自报身份可能随配置改，每次现查（一次 ssh 调用，有连接复用，便宜）
-      if (whoami !== null && whoami.verified) input.whoamiCache.set(host.id, whoami);
-    } catch (error) {
-      // 身份查不到不拖垮 list：whoami 回 null（me 用自报兜底），list 照样跑。
-      // 传输真断了的话，下一步 list 会同样失败、按离线处理
-      console.warn(`[remote] ${host.name} 的 whoami 失败：${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  const data = await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "list", args: {} });
+  const args = host.me === null ? {} : { identityId: host.me.id };
+  const data = await callHelper<unknown>(exec, host.ssh, helperPath, { cmd: "list", args });
   const rawWorkspaces = typeof data === "object" && data !== null ? Reflect.get(data, "workspaces") : null;
   const workspaces: HelperWorkspace[] = [];
   for (const raw of Array.isArray(rawWorkspaces) ? rawWorkspaces : []) {
     const workspace = parseHelperWorkspace(raw);
     if (workspace !== null) workspaces.push(workspace);
   }
-  return { whoami, workspaces };
+  const me = typeof data === "object" && data !== null ? parseAuthor(Reflect.get(data, "me")) : null;
+  // 助手回的「我」必须就是本机记着的那个 id（防一个回错了的助手把别人当成我）
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -160,8 +142,7 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
 
 /**
  * 全量同步一次。主机之间并行；一台挂了不拖另一台。
- * me 的口径：任一主机 whoami 出来的身份（各台答案一致——问的是本机）；都问不到就沿用上次的，
- * 上次也没有就按配置自报（claimed:）。
+ * 「我」按主机各算各的，挂在该主机的每个工作区上（RemoteWorkspace.me）；连不上的主机沿用上次同步到的。
  * 快照里的工作区顺序：主机按配置顺序，各主机内按服务器名单的顺序。
  */
 export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Promise<RemoteSnapshot> {
@@ -170,19 +151,18 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        byHost.set(host.id, { result: await syncHost(exec, host, input), failure: null });
+        byHost.set(host.id, { result: await syncHost(exec, host), failure: null });
       } catch (failure) {
         byHost.set(host.id, { result: null, failure });
       }
     }),
   );
   const workspaces: RemoteWorkspace[] = [];
-  let me: string | null = null;
   for (const host of config.hosts) {
     const synced = byHost.get(host.id);
     if (synced === undefined) continue;
     if (synced.result !== null) {
-      if (me === null && synced.result.whoami !== null) me = synced.result.whoami.id;
+      const me = synced.result.me?.id ?? null;
       for (const workspace of synced.result.workspaces) {
         const sessions = workspace.sessions
           .map((session) => toSummary(host.name, workspace.dir, session, now))
@@ -192,6 +172,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           dir: workspace.dir,
           name: workspace.name,
           ...(workspace.missing ? { missing: true as const } : {}),
+          me,
           connection: { status: "online", syncedAt: now },
           sessions,
         });
@@ -209,8 +190,5 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       });
     }
   }
-  if (me === null) {
-    me = previous?.me ?? `claimed:${config.meName ?? input.hostname}`;
-  }
-  return { me, workspaces };
+  return { workspaces };
 }

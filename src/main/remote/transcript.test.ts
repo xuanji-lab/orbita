@@ -165,8 +165,8 @@ describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）",
 });
 
 describe("attributeTurns（账本回合 → 用户消息署名）", () => {
-  const ME: RemoteAuthor = { id: "me@example.com", name: "Alex Lin", device: "mac", verified: true };
-  const SAM: RemoteAuthor = { id: "partner@example.com", name: "Sam Lee", device: "mbp", verified: true };
+  const ME: RemoteAuthor = { id: "a".repeat(32), name: "Alex Lin" };
+  const SAM: RemoteAuthor = { id: "b".repeat(32), name: "Sam Lee" };
   const T0 = Date.parse("2026-12-05T10:00:00Z");
 
   function userRecord(id: string, text: string, timestamp: number) {

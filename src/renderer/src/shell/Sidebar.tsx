@@ -1349,7 +1349,13 @@ type NewSharedStage =
  * 新建共享工作区：菜单内容随阶段换（同会话行「移到…」那种 keepOpen 的二段式），起名在菜单外就地一行。
  * 云电脑名单在挂载时读一次（决定「+」是开菜单还是去设置），每次打开菜单再读一次。
  */
-function useNewSharedFlow(onNote: (message: string | null) => void, onChanged: () => void, onAdded: (key: string) => void) {
+function useNewSharedFlow(
+  onNote: (message: string | null) => void,
+  onChanged: () => void,
+  onAdded: (key: string) => void,
+  /** 选到一台我还没起名的云电脑：去设置 › 云电脑起名（起名之前不能在它上面登记共享工作区） */
+  onOpenCloudSettings: () => void,
+) {
   const t = useT();
   const [computers, setComputers] = useState<CloudComputer[] | null>(null);
   const [stage, setStage] = useState<NewSharedStage>({ stage: "idle" });
@@ -1389,7 +1395,7 @@ function useNewSharedFlow(onNote: (message: string | null) => void, onChanged: (
     setStage({ stage: "computers" });
     void loadComputers().then((list) => {
       const only = list[0];
-      if (list.length === 1 && only !== undefined) openFolder(only, null);
+      if (list.length === 1 && only !== undefined && only.me !== null) openFolder(only, null);
     });
   };
   const onOpenChange = useCallback((open: boolean) => openChangeRef.current(open), []);
@@ -1441,15 +1447,18 @@ function useNewSharedFlow(onNote: (message: string | null) => void, onChanged: (
       ...(computers === null
         ? [{ id: "loading", label: t.cloud.checking, icon: "loader-circle" as const, fact: true }]
         : computers.map(
-            (computer): MenuItem => ({
-              id: `c:${computer.id}`,
-              label: computer.name,
-              subLabel: computer.ssh,
-              subLabelMono: true,
-              icon: "server",
-              keepOpen: true,
-              onSelect: () => openFolder(computer, null),
-            }),
+            (computer): MenuItem =>
+              computer.me === null
+                ? { id: `c:${computer.id}`, label: computer.name, hint: t.cloud.needsName, icon: "server", onSelect: onOpenCloudSettings }
+                : {
+                    id: `c:${computer.id}`,
+                    label: computer.name,
+                    subLabel: computer.ssh,
+                    subLabelMono: true,
+                    icon: "server",
+                    keepOpen: true,
+                    onSelect: () => openFolder(computer, null),
+                  },
           )),
     ];
   }
@@ -1498,7 +1507,7 @@ function SharedSection(props: {
   const snapshot = props.snapshot;
   /** 刚登记的那一组（快照重读后滚进视野一次，新组排在节的末尾、可能在屏外） */
   const [justAdded, setJustAdded] = useState<string | null>(null);
-  const flow = useNewSharedFlow((message) => setNote(message), props.onChanged, setJustAdded);
+  const flow = useNewSharedFlow((message) => setNote(message), props.onChanged, setJustAdded, props.onOpenCloudSettings);
   useEffect(() => {
     if (justAdded === null) return;
     const el = document.querySelector(`[data-shared-key="${CSS.escape(justAdded)}"]`);
@@ -1515,7 +1524,8 @@ function SharedSection(props: {
   useEffect(() => {
     if (activeId === null || snapshot === "loading") return;
     for (const workspace of snapshot.workspaces) {
-      const group = groupByPerson(workspace.sessions, snapshot.me).find((g) => g.sessions.some((s) => s.id === activeId));
+      if (workspace.me === null) continue;
+      const group = groupByPerson(workspace.sessions, workspace.me).find((g) => g.sessions.some((s) => s.id === activeId));
       if (group === undefined) continue;
       const wsKey = foldKeyForShared(workspace.host, workspace.dir);
       onGroups((current) => unfoldGroup(unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey), foldKeyForPerson(wsKey, group.key)));
@@ -1599,7 +1609,6 @@ function SharedSection(props: {
                 key={key}
                 sharedKey={key}
                 workspace={shared}
-                me={snapshot.me}
                 foldKey={key}
                 groups={props.groups}
                 onGroups={props.onGroups}
@@ -1608,6 +1617,7 @@ function SharedSection(props: {
                 fixture={snapshot.fixture === true}
                 onRemoved={props.onChanged}
                 onNote={setNote}
+                onOpenCloudSettings={props.onOpenCloudSettings}
               />
             );
           })
@@ -1627,7 +1637,6 @@ function SharedSection(props: {
  */
 function SharedWorkspaceGroup(props: {
   workspace: RemoteWorkspace;
-  me: string;
   foldKey: string;
   groups: SidebarGroupState;
   onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
@@ -1641,9 +1650,16 @@ function SharedWorkspaceGroup(props: {
   sharedKey: string;
   /** 移除失败的一句话（写在节里） */
   onNote: (message: string) => void;
+  /** 我还没在这台云电脑上起名：组里的出口去设置 › 云电脑 */
+  onOpenCloudSettings: () => void;
 }) {
   const t = useT();
   const { workspace } = props;
+  /**
+   * 我在这台云电脑上的身份 id；null = 还没起名（2026-12-18：名字是必需的）。没起名时组里不列会话、
+   * 不出「新开」，只给起名的入口——起名之前不能用这台云电脑上的共享工作区
+   */
+  const me = workspace.me;
   /** 更多操作菜单里「移除」按下了一次（第二下才真移除） */
   const [removeStep, setRemoveStep] = useState(false);
   /** 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键） */
@@ -1655,7 +1671,7 @@ function SharedWorkspaceGroup(props: {
       isNew,
       title,
       workspaceName: workspace.name,
-      me: props.me,
+      me: me ?? "",
       fixture: props.fixture,
     });
   /** 「原型未接上」的那句话；点下一处没接上的动作时换掉 */
@@ -1665,8 +1681,8 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
-  const agg = folded ? aggregateRunStates(workspace.sessions.map((s) => remotePieState(s, props.me))) : [];
-  const people = groupByPerson(workspace.sessions, props.me);
+  const agg = folded && me !== null ? aggregateRunStates(workspace.sessions.map((s) => remotePieState(s, me))) : [];
+  const people = me === null ? [] : groupByPerson(workspace.sessions, me);
   /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
   const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
   const hostTitle =
@@ -1770,16 +1786,18 @@ function SharedWorkspaceGroup(props: {
                 </IconButton>
               )}
             />
-            <IconButton
-              label={t.remote.newHere}
-              title={t.remote.newHere}
-              size={20}
-              // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
-              onClick={() => openChat(crypto.randomUUID(), "", true)}
-              style={{ borderRadius: "var(--radius-xs)" }}
-            >
-              <Icon name="plus" size={14} />
-            </IconButton>
+            {me !== null && (
+              <IconButton
+                label={t.remote.newHere}
+                title={t.remote.newHere}
+                size={20}
+                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
+                onClick={() => openChat(crypto.randomUUID(), "", true)}
+                style={{ borderRadius: "var(--radius-xs)" }}
+              >
+                <Icon name="plus" size={14} />
+              </IconButton>
+            )}
           </span>
           {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前 */}
           <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
@@ -1813,6 +1831,15 @@ function SharedWorkspaceGroup(props: {
                     conn.syncedAt === null ? t.remote.offlineNever : t.remote.offlineSince(relativeTime(conn.syncedAt, t))
                   }`}
             </PanelEmpty>
+          ) : me === null ? (
+            <PanelEmpty
+              icon="user"
+              hint={t.remote.needNameHint}
+              className="sidebar-empty"
+              exit={{ label: t.remote.needNameExit, onClick: props.onOpenCloudSettings }}
+            >
+              {t.remote.needName(workspace.host)}
+            </PanelEmpty>
           ) : people.length === 0 ? (
             <PanelEmpty icon="message-square-dashed" hint={t.remote.emptyHint} className="sidebar-empty">
               {t.remote.empty}
@@ -1824,7 +1851,7 @@ function SharedWorkspaceGroup(props: {
                 <SharedPersonGroup
                   key={key}
                   group={group}
-                  me={props.me}
+                  me={me}
                   now={now}
                   folded={isGroupFolded(props.groups, key)}
                   onToggle={() => props.onGroups((current) => toggleGroupFold(current, key))}
@@ -1870,8 +1897,9 @@ function SharedPersonGroup(props: {
   const { group } = props;
   const who = group.who;
   const name = who.kind === "me" ? t.remote.me : who.kind === "unsigned" ? t.remote.unsigned : who.name;
-  const devices = [...new Set(group.sessions.map((s) => s.author?.device ?? "").filter((d) => d !== ""))].join("、");
-  const headTip = who.kind === "unsigned" ? t.remote.unsignedTip : devices === "" ? name : t.remote.personTip(name, devices);
+  // 悬停说明只有名字（别人看到的只有名字：没有设备、主机、IP、邮箱）；「我」的那组写明别人看到的我叫什么
+  const myName = who.kind === "me" ? (group.sessions.find((s) => s.author !== null)?.author?.name ?? null) : null;
+  const headTip = who.kind === "unsigned" ? t.remote.unsignedTip : myName !== null ? t.remote.meTip(myName) : name;
   const summary = props.folded ? summarizePerson(group.sessions, props.me) : null;
   // 打开着的那条排在「再显示」后面时单独补在末尾（同 visibleWithOpen：不然组展开了、高亮的那行却藏着）
   const shown = props.folded ? [] : visibleRemote(group.sessions, props.limit, props.me);

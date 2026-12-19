@@ -6,16 +6,15 @@ import type { RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote
 import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
 const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
 
-function makeConfig(claudePath: string | null): RemoteConfig {
-  return {
-    hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath }],
-    meName: "Alex",
-  };
+const ME_ID = testPersonId("a");
+
+function makeConfig(claudePath: string | null, me: { id: string; name: string } | null = { id: ME_ID, name: "Alex" }): RemoteConfig {
+  return { hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath, me }] };
 }
 
 interface Rig {
@@ -31,16 +30,16 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
   const rig = await makeTestRig(options.fakeClaudeSleep === undefined ? {} : { FAKE_CLAUDE_SLEEP: options.fakeClaudeSleep });
   const workDir = join(rig.root, "proj");
   await mkdir(workDir, { recursive: true });
-  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", claimedName: "Alex", device: "test-mac" });
+  await nameOnRig(rig, ME_ID, "Alex");
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID });
   let claudePath: string | null = null;
   if (options.withClaude !== false) {
     claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
   }
   const config = makeConfig(claudePath);
   const snapshot: RemoteSnapshot = {
-    me: "claimed:Alex",
     workspaces: [
-      { host: "本地扮演的服务器", dir: workDir, name: "ddpm", connection: { status: "online", syncedAt: 1 }, sessions: [] },
+      { host: "本地扮演的服务器", dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [] },
     ],
   };
   let sidebarSyncs = 0;
@@ -51,7 +50,6 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
     requestSidebarSync: () => {
       sidebarSyncs += 1;
     },
-    hostname: "test-mac",
     intervalMs: 30,
   });
   return { rig, chat, workDir, sidebarSyncs: () => sidebarSyncs, snapshot };
@@ -141,7 +139,6 @@ describe("RemoteChatService 读记录", () => {
         loadConfig: () => Promise.resolve(makeConfig(null)),
         getSnapshot: () => null,
         requestSidebarSync: () => undefined,
-        hostname: "test-mac",
       });
       const offline = await noSnapshot.read(refOf(rig, SID));
       assert.deepEqual(offline.ok ? null : [offline.failure], ["offline"]);
@@ -209,6 +206,7 @@ describe("RemoteChatService 发话 / 停", () => {
         host: "本地扮演的服务器",
         dir: ghostDir,
         name: "ghost",
+        me: ME_ID,
         connection: { status: "online", syncedAt: 1 },
         sessions: [],
       });
@@ -220,7 +218,6 @@ describe("RemoteChatService 发话 / 停", () => {
         loadConfig: () => Promise.resolve(makeConfig(null)),
         getSnapshot: () => rig.snapshot,
         requestSidebarSync: () => undefined,
-        hostname: "test-mac",
       });
       const offline = await offlineChat.send({ ...refOf(rig, SID), isNew: true, text: "x" });
       assert.ok(!offline.started && "failure" in offline && offline.failure === "offline");
@@ -240,7 +237,55 @@ describe("RemoteChatService 发话 / 停", () => {
       assert.ok(early.ok, `窗口期不该 missing：${early.ok ? "" : early.detail}`);
       assert.equal(early.records.length, 0);
       assert.equal(early.turn?.turnId, sent.turnId); // 活回合在，输入框显示「我的回合在跑」
-      assert.equal(early.turn?.by?.name, "Alex");
+      assert.deepEqual(early.turn?.by, { id: ME_ID, name: "Alex" });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("没起名不起回合：本机没记身份 → no-name（一条 ssh 都不发）；名册里没有本机记着的 id → no-name", async () => {
+    const rig = await makeChatRig();
+    try {
+      const calls = rig.rig.calls();
+      const nameless = new RemoteChatService({
+        exec: rig.rig.exec,
+        loadConfig: () => Promise.resolve(makeConfig(null, null)),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+      });
+      const refused = await nameless.send({ ...refOf(rig, SID), isNew: true, text: "x" });
+      assert.ok(!refused.started && "failure" in refused && refused.failure === "no-name");
+      assert.equal(rig.rig.calls(), calls);
+      // 本机记着一个 id，但云电脑的名册里没有（名册被清过）：助手拒，同样是 no-name
+      const forgotten = new RemoteChatService({
+        exec: rig.rig.exec,
+        loadConfig: () => Promise.resolve(makeConfig(null, { id: testPersonId("f"), name: "Alex" })),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+      });
+      const refused2 = await forgotten.send({ ...refOf(rig, SID), isNew: true, text: "x" });
+      assert.ok(!refused2.started && "failure" in refused2 && refused2.failure === "no-name");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("改名之后，对话区里这个人过去的消息署名换成新名字（账本只记 id，名字按名册现查）", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "你好" });
+      assert.ok(sent.started);
+      // 账本按「同文 + 时间相近」把回合对到用户行上：时间戳取现在，才对得上刚起的回合
+      await appendSessionLines(rig, SID, [{ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "你好" } }]);
+      const authorOfFirst = async (): Promise<unknown> => {
+        const result = await rig.chat.read(ref);
+        return result.ok ? result.authors[0]?.author : null;
+      };
+      await waitFor(async () => (await authorOfFirst()) !== null && (await authorOfFirst()) !== undefined, 5000, "用户消息对上署名");
+      assert.deepEqual(await authorOfFirst(), { id: ME_ID, name: "Alex" });
+      await nameOnRig(rig.rig, ME_ID, "Alexander");
+      assert.deepEqual(await authorOfFirst(), { id: ME_ID, name: "Alexander" });
     } finally {
       await rig.rig.cleanup();
     }

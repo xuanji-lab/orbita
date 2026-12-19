@@ -8,6 +8,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnLineStream, type SshExecRequest, type SshExecResult, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
+import { callHelper, ensureHelper } from "./helper-client.ts";
 
 export interface TestRig {
   home: string;
@@ -154,4 +155,17 @@ export async function installStreamingFakeClaude(rig: TestRig, recordPath: strin
   );
   await chmod(claudePath, 0o755);
   return claudePath;
+}
+
+/** 测试里的身份 id（32 位十六进制，同客户端生成的形状）：一个种子字符重复 32 次，好认 */
+export function testPersonId(seed: string): string {
+  return seed.repeat(32).slice(0, 32);
+}
+
+/**
+ * 在 rig 的「云电脑」上起名（走生产同一条 name-set 命令）：写路径（起回合、登记工作区）要求名册里有这个 id
+ */
+export async function nameOnRig(rig: TestRig, identityId: string, name: string): Promise<void> {
+  const helperPath = await ensureHelper(rig.exec, "local");
+  await callHelper(rig.exec, "local", helperPath, { cmd: "name-set", args: { identityId, name } });
 }

@@ -10,16 +10,12 @@
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
+import { parseAuthor } from "./transcript.ts";
 import { optionalModel, requireNonNegativeInt, requirePosixDir, requirePrompt, requireTurnId, requireUuid } from "./validate.ts";
 
-export interface TurnCaller {
-  /** Tailscale 查不到身份时的自报名（配置里的 me.name）；缺省用设备名 */
-  name?: string;
-  /** 本机设备名（os.hostname()） */
-  device: string;
-}
-
-export interface StartTurnArgs extends TurnCaller {
+export interface StartTurnArgs {
+  /** 我在这台云电脑上的身份 id（remote.json 里记着的）：助手按名册核对，不在名册里就拒（no-identity） */
+  identityId: string;
   /** 服务器上的工作目录（共享工作区登记的目录） */
   dir: string;
   /** 新会话由客户端生成 UUID；续会话用已有 id */
@@ -35,15 +31,6 @@ export interface StartTurnArgs extends TurnCaller {
 
 export type StartTurnResult = { started: true; turnId: string } | { started: false; busy: RemoteAuthor | null };
 
-function parseAuthorShape(raw: unknown): RemoteAuthor | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const id = Reflect.get(raw, "id");
-  const name = Reflect.get(raw, "name");
-  if (typeof id !== "string" || id === "" || typeof name !== "string") return null;
-  const device = Reflect.get(raw, "device");
-  return { id, name, device: typeof device === "string" ? device : "", verified: Reflect.get(raw, "verified") === true };
-}
-
 export async function startTurn(exec: SshExecutor, target: string, args: StartTurnArgs): Promise<StartTurnResult> {
   const payload = {
     cmd: "start",
@@ -55,8 +42,7 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
       model: optionalModel(args.model),
       claudePath: args.claudePath ?? undefined,
       claudeConfigDir: args.claudeConfigDir ?? undefined,
-      name: args.name,
-      device: args.device,
+      identityId: args.identityId,
     },
   };
   const helperPath = await ensureHelper(exec, target);
@@ -67,12 +53,14 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
     if (typeof turnId !== "string") throw new Error("start returned started without turnId");
     return { started: true, turnId };
   }
-  return { started: false, busy: parseAuthorShape(Reflect.get(data, "busy")) };
+  return { started: false, busy: parseAuthor(Reflect.get(data, "busy")) };
 }
 
-export interface StopTurnArgs extends TurnCaller {
+export interface StopTurnArgs {
   sessionId: string;
   turnId: string;
+  /** 停的人在这台云电脑上的身份 id；还没起名是 null（停不要求起名，账本里记成不署名） */
+  identityId: string | null;
 }
 
 export async function stopTurn(
@@ -85,8 +73,7 @@ export async function stopTurn(
     args: {
       sessionId: requireUuid(args.sessionId, "sessionId"),
       turnId: requireTurnId(args.turnId),
-      name: args.name,
-      device: args.device,
+      ...(args.identityId === null ? {} : { identityId: args.identityId }),
     },
   };
   const helperPath = await ensureHelper(exec, target);

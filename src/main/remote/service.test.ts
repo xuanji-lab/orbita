@@ -5,30 +5,25 @@ import type { RemoteConfig } from "./config.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 
+const SAM_ID = "b".repeat(32);
 const CONFIG: RemoteConfig = {
-  hosts: [{ id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null }],
-  meName: null,
+  hosts: [{ id: "gpubox", name: "gpubox", ssh: "100.64.0.10", claudeConfigDir: null, claudePath: null, me: { id: "a".repeat(32), name: "Alex Lin" } }],
 };
 
 function okResult(data: unknown): SshExecResult {
   return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
 }
 
-/** 会数 whoami 次数、list 回固定一条会话的假执行器 */
-function makeExec(state: { title: string }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; whoamiCalls: () => number } {
-  let whoamiCalls = 0;
+/** 会数 list 次数、list 回固定一条会话（Sam 开的，名字取 state.samName = 云电脑名册里他现在的名字）的假执行器 */
+function makeExec(state: { title: string; samName?: string }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; listCalls: () => number } {
+  let listCalls = 0;
   const exec = (request: SshExecRequest): Promise<SshExecResult> => {
     if (request.command.startsWith("test -f") || request.command.startsWith("mkdir -p")) return Promise.resolve(okResult(null));
     if (request.command.startsWith("python3 ")) {
-      const encoded = /'([A-Za-z0-9_-]+={0,2})'/.exec(request.command)?.[1] ?? "";
-      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string };
-      if (payload.cmd === "whoami") {
-        whoamiCalls += 1;
-        // verified: true 才会进缓存——retry 清缓存的断言才有意义
-        return Promise.resolve(okResult({ id: "me@example.com", name: "Alex Lin", device: "test-mac", verified: true }));
-      }
+      listCalls += 1;
       return Promise.resolve(
         okResult({
+          me: { id: "a".repeat(32), name: "Alex Lin" },
           workspaces: [
             {
               id: "ws-ddpm",
@@ -41,7 +36,7 @@ function makeExec(state: { title: string }): { exec: (request: SshExecRequest) =
                   title: state.title,
                   state: "waiting",
                   lastActiveAt: 1_799_999_000_000, // 固定值：内容指纹不因它变
-                  author: null,
+                  author: state.samName === undefined ? null : { id: SAM_ID, name: state.samName },
                   drivenBy: null,
                   lastDrivenBy: null,
                 },
@@ -53,7 +48,7 @@ function makeExec(state: { title: string }): { exec: (request: SshExecRequest) =
     }
     return Promise.resolve({ code: 2, stdout: "", stderr: "不认识", timedOut: false, spawnError: null });
   };
-  return { exec, whoamiCalls: () => whoamiCalls };
+  return { exec, listCalls: () => listCalls };
 }
 
 /** 一个假订阅者：key 当 webContents 用（对象身份），pushed 收它收到的每一份快照 */
@@ -72,7 +67,6 @@ function makeService(overrides: {
   return new RemoteService({
     configPath: "/nonexistent/remote.json",
     exec: overrides.exec ?? makeExec({ title: "会话" }).exec,
-    hostname: "test-mac",
     intervalMs: overrides.intervalMs ?? 30,
     heartbeatMs: overrides.heartbeatMs ?? 60_000,
     loadConfig: overrides.loadConfig ?? (() => Promise.resolve(overrides.config === undefined ? CONFIG : overrides.config)),
@@ -97,9 +91,9 @@ describe("RemoteService", () => {
     const service = makeService({ exec: exec.exec });
     const first = await service.list();
     assert.equal(first?.workspaces.length, 1);
-    assert.equal(exec.whoamiCalls(), 1);
+    assert.equal(exec.listCalls(), 1);
     const second = await service.list();
-    assert.equal(exec.whoamiCalls(), 1); // 没再同步
+    assert.equal(exec.listCalls(), 1); // 没再同步
     assert.equal(second?.workspaces[0]?.sessions[0]?.title, "会话");
     service.stop();
   });
@@ -180,16 +174,32 @@ describe("RemoteService", () => {
     service.stop();
   });
 
-  test("retry 立刻同步并重查身份（清 whoami 缓存）", async () => {
+  test("retry 立刻重新同步（list 有最近快照时不再问）", async () => {
     const exec = makeExec({ title: "会话" });
     const service = makeService({ exec: exec.exec });
     await service.list();
-    assert.equal(exec.whoamiCalls(), 1);
-    await service.list(); // verified 身份已缓存，不再查
-    assert.equal(exec.whoamiCalls(), 1);
+    assert.equal(exec.listCalls(), 1);
+    await service.list(); // 有最近快照：直接回
+    assert.equal(exec.listCalls(), 1);
     const snapshot = await service.retry({ host: "gpubox", dir: "/home/dev/ddpm" });
-    assert.equal(exec.whoamiCalls(), 2); // retry 清了缓存：重新同步 + 重查身份
+    assert.equal(exec.listCalls(), 2);
     assert.equal(snapshot?.workspaces[0]?.connection.status, "online");
+    assert.equal(snapshot?.workspaces[0]?.me, "a".repeat(32));
+    service.stop();
+  });
+
+  test("有人改了名（名册里的名字变了）：快照内容变了，推给订阅者，过去的会话换成新名字", async () => {
+    const state = { title: "会话", samName: "Sam Lee" };
+    const service = makeService({ exec: makeExec(state).exec, intervalMs: 20 });
+    const sub = makeSubscriber();
+    service.subscribe(sub.key, sub.sink);
+    await sleep(60);
+    assert.equal(sub.pushed.at(-1)?.workspaces[0]?.sessions[0]?.author?.name, "Sam Lee");
+    const before = sub.pushed.length;
+    state.samName = "Samantha";
+    await sleep(80);
+    assert.ok(sub.pushed.length > before);
+    assert.deepEqual(sub.pushed.at(-1)?.workspaces[0]?.sessions[0]?.author, { id: SAM_ID, name: "Samantha" });
     service.stop();
   });
 

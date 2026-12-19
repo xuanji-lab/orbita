@@ -59,8 +59,7 @@ export function parseAuthor(raw: unknown): RemoteAuthor | null {
   const id = Reflect.get(raw, "id");
   const name = Reflect.get(raw, "name");
   if (typeof id !== "string" || id === "" || typeof name !== "string" || name === "") return null;
-  const device = Reflect.get(raw, "device");
-  return { id, name, device: typeof device === "string" ? device : "", verified: Reflect.get(raw, "verified") === true };
+  return { id, name };
 }
 
 export function parseLedgerTurn(raw: unknown): LedgerTurn | null {

@@ -4,8 +4,8 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteReadResult } from "@shared/remote-sessions";
 import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial } from "./remote-chat.ts";
 
-const ME: RemoteAuthor = { id: "me@x", name: "我", device: "MacBook Air", verified: true };
-const SAM: RemoteAuthor = { id: "sam@x", name: "Sam Lee", device: "MacBook Pro", verified: true };
+const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
+const SAM: RemoteAuthor = { id: "b".repeat(32), name: "Sam Lee" };
 const user = (id: string, text: string): TranscriptItem => ({ id, role: "user", content: [{ type: "text", text }], timestamp: 1 });
 const ok = (over: Partial<Extract<RemoteReadResult, { ok: true }>>): RemoteReadResult => ({
   ok: true,
@@ -59,11 +59,12 @@ describe("remoteComposerState", () => {
 });
 
 describe("authorLabelOf", () => {
-  it("我不标、没署名不标，别人写名字（有设备名带上）", () => {
+  it("我不标、没署名不标，别人只写名字（没有设备、主机、IP、邮箱）", () => {
     strictEqual(authorLabelOf(ME, ME.id), null);
     strictEqual(authorLabelOf(null, ME.id), null);
-    strictEqual(authorLabelOf(SAM, ME.id), "Sam Lee · MacBook Pro");
-    strictEqual(authorLabelOf({ ...SAM, device: "" }, ME.id), "Sam Lee");
+    strictEqual(authorLabelOf(SAM, ME.id), "Sam Lee");
+    // 改名：同一个 id 换了名字，标签跟着名字走
+    strictEqual(authorLabelOf({ ...SAM, name: "Samantha" }, ME.id), "Samantha");
   });
 });
 

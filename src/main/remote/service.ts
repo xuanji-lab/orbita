@@ -11,12 +11,11 @@
  * - 没有订阅者不轮询；第一个订阅者触发立刻同步 + 开表，最后一个走了就停表。
  *
  * list（IPC）：没配置回 null；同步过就直接回最近快照（轮询在保鲜），没同步过就现同步一次。
- * retry（IPC）：清掉对应主机的身份缓存，立刻全量同步一次，回新快照。
+ * retry（IPC）：立刻全量同步一次，回新快照。
  * 配置文件每次同步现读：手改 remote.json 不用重启。文件被删 → 推一次 null，之后继续等它回来。
  * 同步去重：上一次还没完就又到点了，共享同一个 Promise（ssh 有连接复用，但没必要叠着跑）。
  */
-import { hostname as osHostname } from "node:os";
-import type { RemoteAuthor, RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
+import type { RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import { loadRemoteConfig, type RemoteConfig } from "./config.ts";
 import { syncRemote } from "./source.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -28,7 +27,6 @@ export interface RemoteServiceDeps {
   /** remote.json 的路径（<configDir>/remote.json） */
   configPath: string;
   exec?: SshExecutor;
-  hostname?: string;
   now?: () => number;
   intervalMs?: number;
   /** 测试注入；默认 loadRemoteConfig(configPath) */
@@ -52,12 +50,10 @@ export class RemoteService {
   /** 订阅者：key 是 IPC 层的 webContents（对象身份），value 是推快照的口子 */
   private readonly subscribers = new Map<object, SnapshotSink>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private readonly whoamiCache = new Map<string, RemoteAuthor>();
 
   constructor(deps: RemoteServiceDeps) {
     this.deps = {
       exec: deps.exec ?? createSystemSshExecutor(),
-      hostname: deps.hostname ?? osHostname(),
       now: deps.now ?? (() => Date.now()),
       intervalMs: deps.intervalMs ?? 5000,
       heartbeatMs: deps.heartbeatMs ?? 60_000,
@@ -78,13 +74,10 @@ export class RemoteService {
     return this.sync();
   }
 
-  /** IPC retry：立刻全量同步；ref 里的主机顺便重查身份（用户可能就是来修身份的） */
-  async retry(ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
+  /** IPC retry：立刻全量同步（ref 只是告诉我们用户在哪一组点的；同步本来就是全量的） */
+  async retry(_ref: RemoteWorkspaceRef): Promise<RemoteSnapshot | null> {
     const config = await this.deps.loadConfig();
     if (config === null) return null;
-    for (const host of config.hosts) {
-      if (host.name === ref.host || host.id === ref.host) this.whoamiCache.delete(host.id);
-    }
     return this.sync();
   }
 
@@ -174,10 +167,8 @@ export class RemoteService {
     try {
       next = await syncRemote(this.deps.exec, {
         config,
-        hostname: this.deps.hostname,
         now: this.deps.now(),
         previous: this.snapshot,
-        whoamiCache: this.whoamiCache,
       });
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug：保留现状，本轮不推，
@@ -203,11 +194,11 @@ export class RemoteService {
 /** 内容指纹：连接时刻（syncedAt / triedAt）每次同步都变，不参与「变没变」的判断 */
 function contentKey(snapshot: RemoteSnapshot): string {
   return JSON.stringify({
-    me: snapshot.me,
     workspaces: snapshot.workspaces.map((workspace) => ({
       host: workspace.host,
       dir: workspace.dir,
       name: workspace.name,
+      me: workspace.me,
       missing: workspace.missing === true,
       status: workspace.connection.status,
       reason: workspace.connection.status === "offline" ? workspace.connection.reason : null,

@@ -5,10 +5,18 @@ import { join } from "node:path";
 import { HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, sleep, waitFor } from "./test-rig.ts";
+import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 
 const SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
-const ME = { name: "Alex", device: "test-mac" };
+const ME = { identityId: testPersonId("a") };
+const SAM = { identityId: testPersonId("b") };
+
+/** 起名（Alex、Sam）+ 登记工作区：start 只认名单里的目录，也只认名册里的人 */
+async function prepare(rig: TestRig, workDir: string): Promise<void> {
+  await nameOnRig(rig, ME.identityId, "Alex");
+  await nameOnRig(rig, SAM.identityId, "Sam");
+  await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", ...ME });
+}
 
 describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命令路径）", () => {
   test("start 返回后回合还在跑（脱离调用存活），tail 按偏移续读到收尾，账本记 start + turn", async () => {
@@ -16,7 +24,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" }); // start 只认名单里的目录
+      await prepare(rig, workDir);
       const record = join(rig.root, "claude-record.txt");
       const claudePath = await installFakeClaude(rig, record);
       const started = await startTurn(rig.exec, "local", {
@@ -56,13 +64,13 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       assert.ok(recorded.includes(`CLAUDE_CONFIG_DIR=${join(rig.root, "claude-config")}`));
       assert.ok(recorded.includes(`PWD=${await realpath(workDir)}`)); // pwd 解软链（macOS /var → /private/var）
       assert.equal(await readFile(`${record}.stdin`, "utf8"), "你好，写个笑话");
-      // 账本：start（署名为自报身份）+ turn（exit 0）
+      // 账本：start + turn（exit 0）；署名只记 id（名字在名册里，读的时候现查）
       const ledger = await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8");
       const kinds = ledger.trim().split("\n").map((line) => (JSON.parse(line) as { kind: string; exit?: number }).kind);
       assert.deepEqual(kinds, ["start", "turn"]);
-      const turn = JSON.parse(ledger.trim().split("\n")[1] ?? "{}") as { exit: number; by: { id: string } };
+      const turn = JSON.parse(ledger.trim().split("\n")[1] ?? "{}") as { exit: number; by: Record<string, unknown> };
       assert.equal(turn.exit, 0);
-      assert.equal(turn.by.id, "claimed:Alex");
+      assert.deepEqual(turn.by, { id: ME.identityId });
     } finally {
       await rig.cleanup();
     }
@@ -73,7 +81,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" }); // start 只认名单里的目录
+      await prepare(rig, workDir);
       const claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
       const first = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "第一回合", claudePath, ...ME });
       assert.ok(first.started);
@@ -82,11 +90,10 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
         sessionId: SID,
         prompt: "插队",
         claudePath,
-        name: "Sam",
-        device: "sam-mac",
+        ...SAM,
       });
       assert.equal(second.started, false);
-      if (!second.started) assert.equal(second.busy?.name, "Alex"); // 锁文件里写的持有者
+      if (!second.started) assert.deepEqual(second.busy, { id: ME.identityId, name: "Alex" }); // 锁文件里写的持有者（名字按名册查）
       // stop：杀掉进程组（假 claude 还在 sleep 30）
       const stopped = await stopTurn(rig.exec, "local", { sessionId: SID, turnId: first.turnId, ...ME });
       assert.equal(stopped.stopped, true);
@@ -108,7 +115,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" }); // start 只认名单里的目录
+      await prepare(rig, workDir);
       const record = join(rig.root, "record.txt");
       const claudePath = await installFakeClaude(rig, record);
       const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "续", resume: true, claudePath, ...ME });
@@ -127,7 +134,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" }); // start 只认名单里的目录
+      await prepare(rig, workDir);
       const claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
       const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "悄悄话", claudePath, ...ME });
       assert.ok(started.started);
@@ -163,7 +170,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
         (error: unknown) => error instanceof HelperCallError && error.code === "unknown-workspace",
       );
       // 登记之后，子目录也能起（名单按「等于或在其之下」算）
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" });
+      await prepare(rig, workDir);
       const started = await startTurn(rig.exec, "local", { dir: subDir, sessionId: SID, prompt: "x", claudePath, ...ME });
       assert.ok(started.started);
       await stopTurn(rig.exec, "local", { sessionId: SID, turnId: started.turnId, ...ME });
@@ -195,7 +202,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       );
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" }); // start 只认名单里的目录
+      await prepare(rig, workDir);
       const claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
       const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "x", claudePath, ...ME });
       assert.ok(started.started);
@@ -214,7 +221,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "测试工作区", device: "test-mac" });
+      await prepare(rig, workDir);
       const claudePath = join(rig.fakeBin, "claude");
       // 回归：包装进程删 pid 文件比 start 第一次看见它还快时，start 曾经报 start-failed
       await writeFile(claudePath, "#!/bin/sh\ncat > /dev/null\nexit 1\n", "utf8");
