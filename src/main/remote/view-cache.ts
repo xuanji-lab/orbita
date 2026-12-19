@@ -20,7 +20,11 @@
  * 会话本机解析缓存本身就要半秒以上，首屏收益不大。总量 256 MiB，超了按「最近打开」（文件 mtime，读时摸一下）
  * 从最久没打开的删起：够放几个最大的、几百条平常大小的。被删掉 = 下次打开走第一次打开的「读取中」。
  *
- * 不缓存的：侧栏列表、没打开过的会话（不预取）。
+ * 已经不在的会话（2026-12-20）：一台云电脑同步上时，它下面、会话已经不在这份名单里的缓存删掉（pruneHost）——停止共享 /
+ * 删掉 / 留在本地的会话，内容不在本机留到下次打开。助手每个工作区至多列 500 条：到了上限的工作区不删（没列出来的
+ * 不等于不在）。有人正看着的那条不删（它不在了时自己会收到「不在了」）。
+ *
+ * 不缓存的：侧栏列表（那是 last-sync.ts）、没打开过的会话（不预取）。
  */
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat, unlink, utimes } from "node:fs/promises";
@@ -254,6 +258,27 @@ export class ViewCache {
   /** 这台云电脑上的一个共享工作区从本机移除了：它下面的缓存全部删掉 */
   async removeWorkspace(hostId: string, dir: string): Promise<void> {
     await this.removeByPrefix(`${digest(hostId, 16)}-${digest(dir, 16)}-`);
+  }
+
+  /**
+   * 一台云电脑同步上了：listing 是它这次列出来的每个共享工作区（目录、是否到了上限、列出来的会话的键）。
+   * 它下面的缓存里，工作区已经不在的、或工作区列全了但会话不在其中的，删掉；到了上限的工作区不动；
+   * 有人正看着（内存里有）或在写的不动。回删掉的条数
+   */
+  async pruneHost(hostId: string, listing: readonly { dir: string; capped: boolean; keys: readonly ViewCacheKey[] }[]): Promise<number> {
+    const prefix = `${digest(hostId, 16)}-`;
+    const byDir = new Map(listing.map((workspace) => [digest(workspace.dir, 16), workspace]));
+    const keep = new Set(listing.flatMap((workspace) => workspace.keys.map((key) => this.fileOf(key))));
+    let removed = 0;
+    for (const name of await this.names()) {
+      if (!name.startsWith(prefix) || !name.endsWith(".json") || keep.has(name)) continue;
+      if (this.live.has(name) || this.writing.has(name)) continue;
+      const workspace = byDir.get(name.slice(prefix.length, prefix.length + 16));
+      if (workspace !== undefined && workspace.capped) continue;
+      await unlink(join(this.dir, name)).catch(() => undefined);
+      removed += 1;
+    }
+    return removed;
   }
 
   private async removeByPrefix(prefix: string): Promise<void> {

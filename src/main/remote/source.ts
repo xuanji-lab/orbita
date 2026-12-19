@@ -9,9 +9,10 @@
  * 这里原样透传，不悄悄吞掉。
  *
  * 连不上（HelperTransportError）或助手坏了（HelperCallError）：这台主机的所有工作区标 offline、
- * 带上次同步到的那份会话（契约：offline 不清空）；别的主机不受影响（并行同步、各自标状态）。
- * 「waiting 超 24 小时降 idle」在这里做（任务书口径），running / failed 保留原样——它们描述的是
- * 「上次见到时」，连接状态已经告诉用户这份数据旧了。
+ * 带上次同步到的那份会话与留言（契约：offline 不清空；上一份可以来自本机存的「上次同步」，见 last-sync.ts，
+ * 应用重启后连不上也列得出来）；别的主机不受影响（并行同步、各自标状态）。连不上时的会话一律不说「在跑 / 在等」
+ * （offlineWorkspace：2026-12-20 定的口径——旧名单里不许有看着像此刻的状态），出错的照旧标出错（那是已经发生过的事）。
+ * 「waiting 超 24 小时降 idle」在这里做（任务书口径）。
  *
  * 助手回的 JSON 过了 ssh 与进程边界，在这里再校验一遍形状才进契约类型。
  *
@@ -29,6 +30,7 @@
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
 import type {
   RemoteAuthor,
+  RemoteOfflineReason,
   RemoteSessionState,
   RemoteSessionSummary,
   RemoteSnapshot,
@@ -186,6 +188,37 @@ export interface RemoteSyncInput {
    * 这里就地更新；不给 = 每次都要全量
    */
   notesCache?: Map<string, HostNotes>;
+  /**
+   * 一台主机这次同步上了时调：它各个共享工作区的会话是不是列全了（助手每个工作区最多回 500 条 Claude Code 会话、
+   * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
+   */
+  onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[]) => void;
+}
+
+/** 一台主机同步上时，一个共享工作区的名单是否完整（列出来的会话 / 副本都没到助手的上限） */
+export interface HostListing {
+  dir: string;
+  /** 会话或副本有一样到了上限：没列出来的不等于不在 */
+  capped: boolean;
+}
+
+/** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
+const HELPER_LIST_CAP = 500;
+
+/**
+ * 连不上的云电脑上的一个共享工作区（old 是上一次同步到的那份）：标 offline、上次成功同步的时刻照旧；
+ * 会话不说「在跑 / 在等」（那是此刻的事，此刻看不到）、副本不说主人在线；出错的照旧（已经发生过的事）。
+ * 真实数据源与 fixture 共用
+ */
+export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: RemoteOfflineReason): RemoteWorkspace {
+  return {
+    ...old,
+    connection: { status: "offline", triedAt, reason, syncedAt: old.connection.syncedAt },
+    sessions: old.sessions.map((session) => {
+      if (session.origin !== undefined) return { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } };
+      return session.state === "running" || session.state === "waiting" ? { ...session, state: "idle" } : session;
+    }),
+  };
 }
 
 /** 单台主机的一次同步结果 */
@@ -289,6 +322,13 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       const clock = { cloudNow, skew: cloudNow === null ? 0 : cloudSkew(cloudNow, now) };
       // 本机自己共享到这台上的关联：那些会话就在本地工作区里，不再以副本出现一遍
       const ownLinks = new Set(config.links.filter((link) => link.computerId === host.id).map((link) => link.linkId));
+      input.onHostSynced?.(
+        host,
+        synced.result.workspaces.map((workspace) => ({
+          dir: workspace.dir,
+          capped: workspace.sessions.length >= HELPER_LIST_CAP || workspace.mirrors.length >= HELPER_LIST_CAP,
+        })),
+      );
       for (const workspace of synced.result.workspaces) {
         const mirrors = workspace.mirrors
           .filter((mirror) => !ownLinks.has(mirror.linkId))
@@ -316,14 +356,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
       `[remote] ${host.name}（${host.ssh}）同步失败：${synced.failure instanceof Error ? synced.failure.message : String(synced.failure)}`,
     );
     for (const old of previous?.workspaces.filter((workspace) => workspace.host === host.name) ?? []) {
-      workspaces.push({
-        ...old,
-        connection: { status: "offline", triedAt: now, reason, syncedAt: old.connection.syncedAt },
-        // 连不上云电脑就看不到主人还在不在：副本不说在跑、不说主人在线（同步时刻照旧）
-        sessions: old.sessions.map((session) =>
-          session.origin === undefined ? session : { ...session, state: "idle", origin: { ...session.origin, ownerOnline: false } },
-        ),
-      });
+      workspaces.push(offlineWorkspace(old, now, reason));
     }
   }
   return { workspaces };

@@ -28,7 +28,16 @@ import {
   type RemoteStopResult,
   type RemoteTranscriptUpdate,
 } from "../../shared/remote-sessions.ts";
-import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteNotesFixture, RemoteSetupFixture, type RemoteFixtureScene } from "./fixture.ts";
+import {
+  isRemoteFixtureScene,
+  RemoteChatFixture,
+  remoteFixture,
+  RemoteNotesFixture,
+  RemoteSetupFixture,
+  fixtureOfflineWindowFromEnv,
+  setFixtureOfflineWindow,
+  type RemoteFixtureScene,
+} from "./fixture.ts";
 import {
   isRemoteNotePostArgs,
   isRemoteNotesSeenArgs,
@@ -146,14 +155,23 @@ export function registerRemoteIpc(
   });
 
   // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
-  const chatFixture =
-    scene === null
-      ? null
-      : new RemoteChatFixture(scene, (snapshot) => {
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
-          }
-        });
+  const broadcastFixture = (snapshot: RemoteSnapshot): void => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
+    }
+  };
+  const chatFixture = scene === null ? null : new RemoteChatFixture(scene, broadcastFixture);
+  // ORBITA_REMOTE_FIXTURE_OFFLINE=<多久后断开>[,<多久后连回来>]（毫秒，从现在算）：gpubox 在这段时间里连不上；
+  // 断开与连回来的那一刻各推一份快照（真实一支是 5 秒一次的同步发现的）
+  const offlineWindow = scene === null ? null : fixtureOfflineWindowFromEnv(process.env["ORBITA_REMOTE_FIXTURE_OFFLINE"], Date.now());
+  if (scene !== null && offlineWindow !== null) {
+    setFixtureOfflineWindow(offlineWindow);
+    const now = Date.now();
+    for (const at of [offlineWindow.from, offlineWindow.until]) {
+      if (at !== null) setTimeout(() => broadcastFixture(remoteFixture(scene, Date.now())), Math.max(0, at - now) + 50).unref();
+    }
+    console.log(`[remote] fixture：gpubox ${offlineWindow.from - now} 毫秒后断开${offlineWindow.until === null ? "" : `，${offlineWindow.until - now} 毫秒后连回来`}`);
+  }
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   registerRemoteSetupIpc(scene, setup, mirror);
   registerRemoteNotesIpc(scene, service, notes);
