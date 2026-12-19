@@ -129,6 +129,7 @@ import {
   mcpFailureLead,
   mcpInputSummary,
   readTaskCard,
+  isOtherSessionResult,
   showImageCard,
   unreferencedShowImages,
   type ShowImageEntry,
@@ -193,7 +194,7 @@ import { ImageRefCountContext, MarkdownBlock, TaskTitlesContext } from "./Markdo
 import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-outputs.ts";
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
-import { ForeignFileRef, isNotSyncedImage, NotSyncedImage, OmittedRecordLine, useForeignTranscript } from "./foreign-transcript.tsx";
+import { ForeignFileRef, isNotSyncedImage, NotSyncedImage, OmittedRecordLine, OtherSessionToolLine, useForeignTranscript } from "./foreign-transcript.tsx";
 import { isReadablePath } from "./chat-paths.ts";
 import { onRevealBoardRequest, requestOpenPanel, requestOpenPluginBoard } from "../../shell/open-panel.ts";
 import {
@@ -5756,6 +5757,15 @@ function StepRowInner(props: {
   const planView = call.toolName === PLAN_TOOL_NAME ? planCallView(props.plan, call.toolCallId) : null;
   const goalChange = useContext(GoalChangeContext).get(call.toolCallId);
   const peerTitle = useContext(PeerTitleContext);
+  const foreign = useForeignTranscript();
+  // 副本里读别的会话的那一步：内容没有同步（上传时拿掉了），这一行就是一句占位，没有可展开的东西（同 ToolLine）
+  if (foreign !== null && isOtherSessionResult(result)) {
+    return (
+      <li className="proc-step-li">
+        <OtherSessionToolLine />
+      </li>
+    );
+  }
   const v: StepVerb =
     goalChange !== undefined
       ? { verb: t.chat.goalChangedStep, object: goalChange, raw: null }
@@ -6604,6 +6614,8 @@ function ToolLine(props: {
     setOpen((value) => !value);
   };
 
+  // 副本里读别的会话的结果：内容没有同步（上传时拿掉了），画一句占位，不走「调用 + 摘要 + 展开」
+  if (!local && isOtherSessionResult(result)) return <OtherSessionToolLine />;
   // install_plugin：留下的是一行「已装上 X · [卸载]」或「装上 X　[安装] [看详情]」，不是「调用 + 摘要」。
   // 失败 / 没有那一行（already）/ 还在跑照通用骨架走
   if (props.toolName === "install_plugin" && local) {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mirrorLine } from "./mirror-transform.ts";
+import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
 
 const PIXELS = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk";
 
@@ -77,4 +77,87 @@ test("改写后超过 8 MiB 的一行 → 占位行（留 id / role / timestamp 
   const image = JSON.stringify({ id: "u2", role: "user", content: [{ type: "image", data: "A".repeat(LIMIT * 2), mimeType: "image/png" }], timestamp: 5000 });
   const scrubbed = JSON.parse(mirrorLine(image) ?? "null") as { content: Record<string, unknown>[] };
   assert.equal(scrubbed.content[0]?.["omitted"], "not-synced");
+});
+
+const OTHER = "别的会话里的秘密-c41e";
+
+function readTaskResult(toolName: string): Record<string, unknown> {
+  return {
+    id: "t9",
+    role: "tool",
+    toolCallId: "call-9",
+    toolName,
+    input: { task: `${OTHER} 的标题` },
+    content: [{ type: "text", text: `# ${OTHER}\n全文……` }],
+    details: { readTask: { id: "s-other", title: OTHER, workspaceId: "w-private" } },
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    timestamp: 4000,
+    status: "complete",
+    isError: false,
+  };
+}
+
+test("读别的会话的工具结果（read_task / read_others）：留在原位，内容、入参、details 都拿掉，带 other-session 标记", () => {
+  for (const name of ["read_task", "read_others"]) {
+    const text = mirrorLine(JSON.stringify(readTaskResult(name))) ?? "";
+    assert.ok(!text.includes(OTHER), name);
+    assert.deepEqual(JSON.parse(text), {
+      id: "t9",
+      role: "tool",
+      toolCallId: "call-9",
+      toolName: name,
+      timestamp: 4000,
+      status: "complete",
+      isError: false,
+      input: {},
+      content: [],
+      omitted: "other-session",
+    });
+  }
+  // 失败的 read_task（报错文本里也可能带候选标题）同样拿掉
+  const failed = mirrorLine(JSON.stringify({ ...readTaskResult("read_task"), status: "error", isError: true })) ?? "";
+  assert.ok(!failed.includes(OTHER));
+  assert.equal((JSON.parse(failed) as { isError: unknown }).isError, true);
+});
+
+test("发起调用的助手记录：read_task / read_others 的调用块入参换成 {}；别的调用与文字原样", () => {
+  const line = JSON.stringify({
+    id: "a9",
+    role: "assistant",
+    content: [
+      { type: "text", text: "我去读一下" },
+      { type: "toolCall", toolCallId: "call-9", toolName: "read_task", input: { task: OTHER } },
+      { type: "toolCall", toolCallId: "call-10", toolName: "read_others", input: { who: OTHER } },
+      { type: "toolCall", toolCallId: "call-11", toolName: "read", input: { path: "/repo/a.ts" } },
+    ],
+    model: { provider: "p", id: "m" },
+    timestamp: 3999,
+    status: "complete",
+  });
+  const text = mirrorLine(line) ?? "";
+  assert.ok(!text.includes(OTHER));
+  const out = JSON.parse(text) as { content: Record<string, unknown>[] };
+  assert.deepEqual(out.content[0], { type: "text", text: "我去读一下" });
+  assert.deepEqual(out.content[1], { type: "toolCall", toolCallId: "call-9", toolName: "read_task", input: {}, omitted: "other-session" });
+  assert.deepEqual(out.content[2], { type: "toolCall", toolCallId: "call-10", toolName: "read_others", input: {}, omitted: "other-session" });
+  assert.deepEqual(out.content[3], { type: "toolCall", toolCallId: "call-11", toolName: "read", input: { path: "/repo/a.ts" } });
+});
+
+test("没有读别的会话的行一个字节不变；只是正文里提到 read_task 这个词也不动", () => {
+  const line = JSON.stringify({ id: "u5", role: "user", content: [{ type: "text", text: "用 read_task 看看那条" }], timestamp: 1 });
+  assert.equal(mirrorLine(line), `${line}\n`);
+  assert.equal(readsOtherSession(line), false);
+  const tool = JSON.stringify({ id: "t5", role: "tool", toolCallId: "c", toolName: "read", input: { path: "read_task.md" }, content: [], timestamp: 1, status: "complete", isError: false });
+  assert.equal(mirrorLine(tool), `${tool}\n`);
+  assert.equal(readsOtherSession(tool), false);
+});
+
+test("readsOtherSession：认结果行与调用块（升级后的清扫用它找受影响的副本）", () => {
+  assert.equal(readsOtherSession(JSON.stringify(readTaskResult("read_task"))), true);
+  assert.equal(readsOtherSession(JSON.stringify(readTaskResult("read_others"))), true);
+  assert.equal(
+    readsOtherSession(JSON.stringify({ id: "a", role: "assistant", content: [{ type: "toolCall", toolCallId: "c", toolName: "read_task", input: {} }], timestamp: 1 })),
+    true,
+  );
+  assert.equal(readsOtherSession('{"role":"tool","toolName":"read_task"'), false);
 });

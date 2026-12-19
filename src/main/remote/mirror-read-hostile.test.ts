@@ -319,3 +319,61 @@ describe("日志行当不可信数据：坏的、不像样的、长着别的脸�
     assert.equal(JSON.stringify(view[0]).includes("一改"), true);
   });
 });
+
+describe("读别的会话的工具结果（2026-12-19）", () => {
+  const SECRET = "别的会话的原话-91af";
+  const result = (patch: Record<string, unknown>): Record<string, unknown> => ({
+    id: "t1",
+    role: "tool",
+    toolCallId: "c1",
+    toolName: "read_task",
+    input: {},
+    content: [],
+    timestamp: 5,
+    status: "complete",
+    isError: false,
+    omitted: "other-session",
+    ...patch,
+  });
+
+  test("上传侧改写出来的那一行：照常读成一条 tool 记录（不是占位行、不是读不了），带 other-session 标记", () => {
+    // 改写出来的行同时就是「老读者」看到的样子：它是合法的普通记录，老读者走同一条 sanitizeItem，得到一条空结果
+    const record = recordFromMirrorLine(JSON.stringify(result({}))) as unknown as Record<string, unknown> | null;
+    assert.ok(record !== null);
+    assert.equal(record["role"], "tool");
+    assert.equal(record["omitted"], "other-session");
+    assert.deepEqual(record["content"], []);
+  });
+
+  test("手写进来的带着内容、任务卡、入参：一律清空，只认标记", () => {
+    const line = JSON.stringify(
+      result({ input: { task: SECRET }, content: [{ type: "text", text: SECRET }], details: { readTask: { id: "x", title: SECRET } } }),
+    );
+    const record = recordFromMirrorLine(line);
+    assert.ok(record !== null);
+    assert.ok(!JSON.stringify(record).includes(SECRET));
+    assert.equal("details" in record, false);
+  });
+
+  test("调用块入参是 {}（带标记）：助手记录照常读，不丢块", () => {
+    const record = recordFromMirrorLine(
+      JSON.stringify({
+        id: "a1",
+        role: "assistant",
+        content: [{ type: "toolCall", toolCallId: "c1", toolName: "read_task", input: {}, omitted: "other-session" }],
+        model: { provider: "p", id: "m" },
+        timestamp: 4,
+        status: "complete",
+      }),
+    ) as unknown as { content: unknown[] } | null;
+    assert.equal(record?.content.length, 1);
+  });
+
+  test("别的 omitted 值不认（不是这两种标记的 tool 记录照普通结果读，标记去掉）", () => {
+    const record = recordFromMirrorLine(
+      JSON.stringify(result({ omitted: "whatever", content: [{ type: "text", text: "普通结果" }] })),
+    ) as unknown as Record<string, unknown> | null;
+    assert.equal(record?.["omitted"], undefined);
+    assert.deepEqual(record?.["content"], [{ type: "text", text: "普通结果" }]);
+  });
+});

@@ -229,10 +229,20 @@ export type RemoteReadFailure =
  * 镜像会话里的一条记录：主人本地日志里的 `SessionRecord` 经上传改写（main/remote/mirror-transform.ts）、读者校验与
  * 回退折叠之后的样子。意图召回卡不在（上传时整行不传）。与主人本机的区别只在两处，渲染侧据此画占位：
  * - 图片块的 data 是空串、带 `omitted: "not-synced"`（图没有同步）；
- * - 改写后太大没有上传的一条：同 role、content 为空、顶层带 `omitted: "too-large"` 与 `omittedBytes`（见 RemoteOmitted）。
+ * - 改写后太大没有上传的一条：同 role、content 为空、顶层带 `omitted: "too-large"` 与 `omittedBytes`（见 RemoteOmitted）；
+ * - 读别的会话的工具结果（read_task / read_others）：同一条 tool 记录，content 为空、input 为 {}、没有 details，
+ *   顶层带 `omitted: "other-session"`（见 RemoteOtherSession）；发起调用的助手记录里那几个 toolCall 块的 input 为 {}。
  * Claude Code 会话的记录是它的子集（只有 user / assistant / tool）。
  */
 export type RemoteRecord = Exclude<SessionRecord, IntentRecallRecord>;
+
+/**
+ * 读别的会话的工具结果（2026-12-19）：上传时拿掉了内容——被读的会话不一定共享了。渲染侧画「读了另一条会话，
+ * 内容没有同步」，不当空结果
+ */
+export interface RemoteOtherSession {
+  omitted: "other-session";
+}
 
 /** 太大没有同步的一条（读者把占位行摆回原位时盖在记录上的标记） */
 export interface RemoteOmitted {

@@ -12,7 +12,8 @@
  *
  * 占位：上传时太大没传的一行（{id, role, timestamp, toolCallId?, toolName?, omitted: "too-large", omittedBytes}）
  * 换成同 role、content 为空、带 RemoteOmitted 标记的一条，摆回原位，渲染侧画「太大，没有同步」。图片块的 data 是空串、
- * 带 omitted: "not-synced"，原样留着，渲染侧画占位。
+ * 带 omitted: "not-synced"，原样留着，渲染侧画占位。读别的会话的工具结果（omitted: "other-session"）：内容、入参、details
+ * 一律清空再交出去（上传侧已拿掉；手写进来的也不画），渲染侧画「读了另一条会话，内容没有同步」。
  *
  * 生效视图 = 逐行解析 → foldReverts（store.ts 导出的那一份，与主人本机同一套折叠）→ 同 id 的后一条原地顶替前一条
  * （副本里不该有重复 id；有了也不让渲染的 key 撞车）。
@@ -205,6 +206,14 @@ function sanitizeItem(raw: Raw): TranscriptItem | null {
     case "tool":
       if (!isId(raw["toolCallId"]) || typeof raw["toolName"] !== "string") return null;
       if (typeof raw["status"] !== "string" || !TOOL_STATUS.includes(raw["status"]) || typeof raw["isError"] !== "boolean") return null;
+      if (raw["omitted"] === "other-session") {
+        // 读别的会话的结果：只认标记，不认里面的任何内容（副本是谁都能写的目录，带着 details 的卡照样不画）
+        out["content"] = [];
+        out["input"] = {};
+        delete out["details"];
+        break;
+      }
+      delete out["omitted"];
       out["content"] = raw["content"].filter((block) => keepBlock(block, ["text", "image"])).map(cleanBlock);
       break;
     default:

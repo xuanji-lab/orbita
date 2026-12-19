@@ -37,7 +37,10 @@
  * - 每一行是 Orbita 的 SessionRecord（shared/session.ts）经改写后的样子：intent-recall 整行不在；图片的
  *   data 是空串、带 `omitted: "not-synced"`、没有 `original`。改写后超过 8 MiB 的一行换成占位行
  *   `{id, role, timestamp, toolCallId?, toolName?, omitted: "too-large", omittedBytes}`：顶层带 `omitted: "too-large"`
- *   的行画「这一条太大，没有同步」，不当普通记录解析。读者用 parseLogLine + 回退折叠得到与主人同样的生效视图。
+ *   的行画「这一条太大，没有同步」，不当普通记录解析。读别的会话的工具（read_task / read_others，2026-12-19 加）
+ *   的结果行只剩 id / role / toolCallId / toolName / timestamp / status / isError，content 为 []、input 为 {}、
+ *   没有 details，顶层带 `omitted: "other-session"`；发起它的助手记录里，这些 toolCall 块的 input 为 {}、带同一个
+ *   标记。它们仍是合法的普通记录：不认这个标记的老读者看到的是一条空的工具结果，所以 format.version 不升。读者用 parseLogLine + 回退折叠得到与主人同样的生效视图。
  * - format：本版写 `{name: "orbita.session-jsonl", version: 1}`（name 用「生产方命名空间.格式名」）。不认识的
  *   format.name、或更高的 format.version：照常列出（标题来自 meta），不解析内容。
  * - archived（2026-12-19 加）：主人在本机把这条会话归档了。归档只为侧栏清爽，不影响谁能读——副本照传、照留，

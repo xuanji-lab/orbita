@@ -63,6 +63,17 @@ export function isNotSyncedImage(image: { data: string }): boolean {
   return image.data === "";
 }
 
+/** 读别的会话的那一行：被读的会话不一定共享了，内容没有同步——画一句占位，不画空结果、不给任务卡 */
+export function OtherSessionToolLine() {
+  const t = useT();
+  return (
+    <div className="chat-foreign-omitted" data-other-session title={t.remoteMirror.otherSessionTip}>
+      <Icon name="book-open" size={13} strokeWidth={1.8} />
+      {t.remoteMirror.otherSession}
+    </div>
+  );
+}
+
 /** 太大没有同步的一条（占位行摆回原位后的样子；契约 RemoteOmitted） */
 export function OmittedRecordLine(props: { bytes: number }) {
   const t = useT();

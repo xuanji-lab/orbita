@@ -7,6 +7,7 @@ import { composeChannelBatchPrompt, composeChannelPrompt } from "../../../../sha
 import { splitEchoBlocks } from "../../../../shared/prompt-attachments.ts";
 import { COMMAND_TIMEOUT_DEFAULT_SECONDS, COMMAND_TIMEOUT_FLOOR_SECONDS } from "../../../../shared/permission.ts";
 import {
+  isOtherSessionResult,
   answerText,
   branchAnchorEntries,
   branchAnchorIds,
@@ -2078,5 +2079,21 @@ describe("运行时钟文案（en / zh）", () => {
     assert.equal(zh.chat.expectedAbout("40 秒"), "预计约 40 秒");
     assert.equal(en.chat.slowerThanExpected, "slower than expected");
     assert.equal(zh.chat.slowerThanExpected, "比预计慢");
+  });
+});
+
+describe("副本里读别的会话的结果（2026-12-19）", () => {
+  test("isOtherSessionResult 只认 other-session 标记；本机记录、太大的占位都不是", () => {
+    const base = { id: "t", role: "tool", toolCallId: "c", toolName: "read_task", input: {}, content: [], timestamp: 1, status: "complete", isError: false };
+    assert.equal(isOtherSessionResult({ ...base, omitted: "other-session" }), true);
+    assert.equal(isOtherSessionResult(base), false);
+    assert.equal(isOtherSessionResult({ ...base, omitted: "too-large", omittedBytes: 9 }), false);
+    assert.equal(isOtherSessionResult(undefined), false);
+  });
+
+  test("占位文字（EN / ZH）", () => {
+    assert.equal(en.remoteMirror.otherSession, "Read another session; its content was not synced.");
+    assert.equal(zh.remoteMirror.otherSession, "读了另一条会话，内容没有同步过来。");
+    assert.ok(en.remoteMirror.otherSessionTip.length > 0 && zh.remoteMirror.otherSessionTip.length > 0);
   });
 });

@@ -5000,6 +5000,8 @@ export const zh: Messages = {
     image: "图片没有同步",
     imageTip: "图片留在会话运行的那台电脑上，同步的只有对话。",
     tooLarge: (size: string) => `这一条太大（${size}），没有同步。`,
+    otherSession: "读了另一条会话，内容没有同步过来。",
+    otherSessionTip: "它读的那条会话不一定共享了，读到的内容只留在主人的电脑上。",
     localPanel: (where: string, what: string) => `这条会话${where}运行，这里的${what}是本机的，和它无关。`,
     localPanelHint: "同步的只有对话，文件留在那台电脑上。",
   },

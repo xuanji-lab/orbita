@@ -5301,6 +5301,9 @@ export const en = {
     image: "Image not synced",
     imageTip: "Images stay on the computer this session runs on; only the conversation is synced.",
     tooLarge: (size: string) => `This entry was too large to sync (${size}).`,
+    /** 读别的会话的工具结果（read_task / read_others）：上传时拿掉了内容 */
+    otherSession: "Read another session; its content was not synced.",
+    otherSessionTip: "The session it read may not be shared, so what it read stays on the owner's computer.",
     localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
     localPanelHint: "Only the conversation is synced; files stay on that computer.",
   },

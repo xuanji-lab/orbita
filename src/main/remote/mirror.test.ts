@@ -907,6 +907,184 @@ describe("共享上传：留在本地（2026-12-19）", () => {
   });
 });
 
+/** 别的会话里的东西：出现在 read_task 的结果、任务卡、调用入参里，任何时候都不该到云电脑上 */
+const FOREIGN = "没共享的那条会话-b7e3";
+
+function readTaskCall(callId: string): TranscriptItem {
+  counter += 1;
+  return {
+    id: `a${String(counter)}`,
+    role: "assistant",
+    content: [
+      { type: "text", text: "我去读一下那条" },
+      { type: "toolCall", toolCallId: callId, toolName: "read_task", input: { task: `${FOREIGN}-标题` } },
+    ],
+    model: { provider: "zai", id: "glm-5.3" },
+    timestamp: 2000 + counter,
+    status: "complete",
+    stopReason: "toolUse",
+  } as unknown as TranscriptItem;
+}
+
+function readTaskResult(callId: string): TranscriptItem {
+  counter += 1;
+  return {
+    id: `t${String(counter)}`,
+    role: "tool",
+    toolCallId: callId,
+    toolName: "read_task",
+    input: { task: `${FOREIGN}-标题` },
+    content: [{ type: "text", text: `# ${FOREIGN}\n那条会话的全文` }],
+    details: { readTask: { id: "s-private", title: `${FOREIGN}-卡片` } },
+    timestamp: 2000 + counter,
+    status: "complete",
+    isError: false,
+  } as unknown as TranscriptItem;
+}
+
+/** 云电脑上已经找不到别的会话的内容（换代途中文件会在遍历时被删：那一次不算，下一次再看） */
+async function foreignGone(): Promise<boolean> {
+  try {
+    return !(await everythingOnCloud()).includes(FOREIGN);
+  } catch {
+    return false;
+  }
+}
+
+/** 一条读过别的会话的共享会话：用户一句、调用、结果、助手转述之外的一句 */
+async function sessionReading(id: string): Promise<void> {
+  await h.store.ensureSession(meta(id, WS_SHARED));
+  await h.store.record(id, userItem("看看另一条会话说了什么"));
+  await h.store.record(id, readTaskCall(`call-${id.slice(0, 4)}`));
+  await h.store.record(id, readTaskResult(`call-${id.slice(0, 4)}`));
+}
+
+describe("共享上传：读别的会话的工具结果不进副本（2026-12-19）", () => {
+  test("read_task 的结果、任务卡、调用入参：断网、丢回执、推送在路上被杀、重启都不让它到云电脑上；行留在原位、副本仍逐行等于改写", async () => {
+    await sessionReading(S1);
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    // 断网时又读一次
+    h.offline = true;
+    await h.store.record(S1, readTaskCall("call-off"));
+    await h.store.record(S1, readTaskResult("call-off"));
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    h.offline = false;
+    await settled(linkId, S1);
+    // 丢回执
+    h.dropPushReply = 1;
+    await h.store.record(S1, readTaskCall("call-drop"));
+    await h.store.record(S1, readTaskResult("call-drop"));
+    await waitFor(async () => h.dropPushReply === 0, 5000, "reply dropped");
+    await settled(linkId, S1);
+    // 推送在路上被杀，关着的时候又读一次，重启
+    h.pushReplyDelayMs = 300;
+    await h.store.record(S1, readTaskCall("call-kill"));
+    await h.store.record(S1, readTaskResult("call-kill"));
+    await waitFor(async () => h.inFlight > 0, 3000, "push in flight");
+    await h.mirror.stop();
+    h.pushReplyDelayMs = 0;
+    await h.store.record(S1, readTaskCall("call-closed"));
+    await h.store.record(S1, readTaskResult("call-closed"));
+    await h.restart();
+    await settled(linkId, S1);
+    assert.ok(!h.requests.some((text) => text.includes(FOREIGN)), "任何一次助手调用都没带过别的会话的内容");
+    assert.ok(!(await everythingOnCloud()).includes(FOREIGN));
+    const lines = (await cloud(linkId, S1))?.text.split("\n").filter((line) => line !== "") ?? [];
+    const results = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((record) => record["toolName"] === "read_task");
+    assert.equal(results.length, 5, "每一次结果都留在原位");
+    for (const record of results) {
+      assert.equal(record["omitted"], "other-session");
+      assert.deepEqual(record["content"], []);
+      assert.equal("details" in record, false);
+    }
+  });
+
+  test("升级：老版本传上去的副本里有 read_task 结果 → 第一次启动只把受影响的那几条整份换一代，别的不动；记上 transformRev 之后再启动什么都不重传", async () => {
+    // 6 条共享会话，其中 2 条读过别的会话
+    const plain = [S2, S3, S4, "55555555-5555-4555-8555-555555555555"];
+    for (const id of plain) {
+      await h.store.ensureSession(meta(id, WS_SHARED));
+      await h.store.record(id, userItem(`普通会话 ${id.slice(0, 4)}`));
+    }
+    const affected = [S1, "66666666-6666-4666-8666-666666666666"];
+    for (const id of affected) await sessionReading(id);
+    const all = [...affected, ...plain];
+    const linkId = await linkShared();
+    for (const id of all) await settled(linkId, id);
+    await h.mirror.stop();
+    // 造出「老版本传的」副本：受影响的两条，云端日志换成没有删改的原始行（老版本的 mirrorLine 对这些行是原样），
+    // meta 的 bytes 跟着改（source 不动：本地日志没变）；关联记录去掉 transformRev（升级前建的关联没有这个键）
+    const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    for (const id of affected) {
+      const metaPath = join(dir, `${id}.meta.json`);
+      const cloudMetaRaw = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+      const raw = await readFile(join(h.sessionsDir, `${id}.jsonl`));
+      await writeFile(join(dir, `${id}.g${String(cloudMetaRaw["generation"])}.jsonl`), raw);
+      await writeFile(metaPath, JSON.stringify({ ...cloudMetaRaw, bytes: raw.length }));
+    }
+    assert.ok((await everythingOnCloud()).includes(FOREIGN), "老副本里确实有");
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    assert.equal(config.links[0]?.["transformRev"], 2, "新建的关联直接记着当前版");
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const generations = new Map<string, unknown>();
+    for (const id of all) generations.set(id, (await cloudMeta(linkId, id))?.["generation"]);
+    const since = h.pushes.length;
+    const probe = watchPresence(linkId, all);
+    await h.restart();
+    await waitFor(foreignGone, 5000, "old copies cleaned");
+    for (const id of all) await settled(linkId, id);
+    await waitFor(async () => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"] === 2, 3000, "transformRev recorded");
+    // 代价：推了数据的只有受影响的两条（每条整份换一代：stage + commit）；别的四条一步都没推，代号不变
+    const touched = [...new Set(h.pushes.slice(since).flat())].sort();
+    assert.deepEqual(touched, [...affected].sort());
+    for (const id of plain) assert.equal((await cloudMeta(linkId, id))?.["generation"], generations.get(id));
+    for (const id of affected) assert.notEqual((await cloudMeta(linkId, id))?.["generation"], generations.get(id));
+    for (const id of all) assert.ok(await inSync(linkId, id));
+    await assertAlwaysPresent(probe);
+    // 再启动：已记上，不扫、不推数据
+    const again = h.pushes.length;
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
+    await sleep(200);
+    assert.deepEqual(h.pushes.slice(again).flat(), []);
+  });
+
+  test("升级清扫撞上故障（换代推送在路上被杀、断网）：重启后接着换，最终干净；没换完之前不记 transformRev", async () => {
+    await sessionReading(S1);
+    const linkId = await linkShared();
+    await settled(linkId, S1);
+    await h.mirror.stop();
+    const dir = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions");
+    const metaPath = join(dir, `${S1}.meta.json`);
+    const cloudMetaRaw = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
+    const raw = await readFile(join(h.sessionsDir, `${S1}.jsonl`));
+    await writeFile(join(dir, `${S1}.g${String(cloudMetaRaw["generation"])}.jsonl`), raw);
+    await writeFile(metaPath, JSON.stringify({ ...cloudMetaRaw, bytes: raw.length }));
+    const config = JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] };
+    delete config.links[0]?.["transformRev"];
+    await writeFile(h.configPath, JSON.stringify(config));
+    const rev = async (): Promise<unknown> => (JSON.parse(await readFile(h.configPath, "utf8")) as { links: Record<string, unknown>[] }).links[0]?.["transformRev"];
+    // 换代的推送在路上时退出
+    h.pushReplyDelayMs = 400;
+    await h.restart();
+    await waitFor(async () => h.inFlight > 0 && h.sent.at(-1) === "mirror-push", 3000, "regeneration push in flight");
+    await h.mirror.stop();
+    h.pushReplyDelayMs = 0;
+    assert.equal(await rev(), undefined);
+    // 断网启动：扫了、标了，但推不出去，也不记
+    h.offline = true;
+    await h.restart();
+    await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
+    assert.equal(await rev(), undefined);
+    h.offline = false;
+    await waitFor(async () => (await rev()) === 2, 5000, "recorded after the sweep finished");
+    await settled(linkId, S1);
+    await waitFor(foreignGone, 3000, "no foreign content on the cloud");
+  });
+});
+
 describe("共享上传：不挡本机、没共享时零开销", () => {
   test("没有任何关联：钩子立刻返回——不建定时器、不读会话文件、不调助手", async () => {
     let timers = 0;

@@ -37,6 +37,13 @@
  * 停止共享：先把本机的关联标成 pendingUnlink（原子写 remote.json）并立刻停止上传，再请云电脑删整个关联目录
  * （先改名进 .trash，对读者立刻消失）；连不上就记着，连上之后删。移除一台云电脑（设置里）只丢本机的关联，不删副本。
  *
+ * 改写规则变了怎么办（2026-12-19，读别的会话的工具结果不再上传）：「副本 = 本地日志逐行过 mirrorLine 的拼接」
+ * 只在上传那一刻成立，续传游标不记录是哪一版 mirrorLine 改写的。所以每条关联记一个 transformRev（remote.json）：
+ * 低于 MIRROR_TRANSFORM_REV 的关联在第一次对账后清扫一遍——逐条读本机日志里云端已覆盖的那一段（只读本机盘，
+ * 不调助手），找带着读别的会话的工具结果 / 调用的行；有的整份换一代（走整份替换的同一条路），没有的不动。
+ * 受影响的全部换完、这一轮同步成功了才把 transformRev 记上；中途失败、退出、重启都会从头再扫（换过的那几条
+ * 再扫还是「受影响」，会再换一次——多传，不漏）。新建的关联直接记上当前版（云端还什么都没有）。
+ *
  * 删副本只认正面证据（2026-12-19 评审后定：删副本是这个服务对别人视图唯一的破坏性动作）。一条副本只在这些时候删：
  * - 本地这条会话的 meta 在（内存索引里，或索引里没有时现读盘），且写着归到了别的工作区 / 不是根会话
  *   （**归档不算**：归档的照传照留）；
@@ -47,14 +54,16 @@
  * 评审时这里出过事：退出时在飞的对账回来，按「已不在 runtimes 里」把这个关联的全部副本当成该删的删光了。
  */
 import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { isMirroredSession, MIRROR_OWNER_ONLINE_MS, parseMirrorLink, parseMirrorSessionMeta, type MirrorSource } from "../../shared/cloud-mirror.ts";
 import type { CloudLinkArgs, CloudLinkFailure, CloudLinkResult, CloudLinkState, CloudLinkView, CloudUnlinkArgs, CloudUnlinkResult } from "../../shared/remote-setup.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { isNotFound } from "../fs-errors.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig, type RemoteLinkConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
-import { mirrorLine } from "./mirror-transform.ts";
+import { mirrorLine, readsOtherSession } from "./mirror-transform.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
 /** 上传侧要从会话存储拿的三样（SessionStore 的子集；测试可以直接给真 SessionStore） */
@@ -171,6 +180,13 @@ interface LinkRuntime {
    */
   uploading: Set<string>;
   staging: Map<string, Staging>;
+  /**
+   * 改写规则升级后的清扫（见文件头）：null = 这条关联不用扫或已扫完记上了；否则是这次清扫标了要换代的会话，
+   * 它们都换完（不在 regenerate、不在 staging）且一轮同步成功，就把 transformRev 记进 remote.json
+   */
+  sweep: Set<string> | null;
+  /** 这个运行时已经扫过一遍了（扫完到记上之间不重复扫；失败重试也不重扫，regenerate 里记着要换的） */
+  swept: boolean;
   /** 推送被助手确定性地拒了的会话 → 到什么时候之前不再试（见文件头「失败」） */
   rejected: Map<string, number>;
   state: CloudLinkState;
@@ -187,6 +203,33 @@ interface LinkRuntime {
   inFlight: Promise<void> | null;
   again: boolean;
   disposed: boolean;
+}
+
+/**
+ * 逐行改写规则的版本：mirrorLine 改了「哪些内容不上传」就加一。
+ * 1 = 最早的（图不传、意图召回卡不传、太大的换占位）；2 = 读别的会话的工具结果与调用入参不传
+ */
+const MIRROR_TRANSFORM_REV = 2;
+
+/** 本机日志的前 bytes 个字节里有没有一行带着读别的会话的工具（老版本改写会原样传上去的那种） */
+async function logReadsOtherSession(path: string, bytes: number): Promise<boolean> {
+  if (bytes <= 0) return false;
+  let stream: ReturnType<typeof createReadStream>;
+  try {
+    stream = createReadStream(path, { start: 0, end: bytes - 1, encoding: "utf8" });
+    const lines = createInterface({ input: stream, crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (readsOtherSession(line)) {
+        lines.close();
+        stream.destroy();
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    if (isNotFound(error)) return false; // 日志不在了：删副本那条路管它
+    throw error;
+  }
 }
 
 /** 推送里的一条（头部进 argv，数据体按顺序拼进 stdin） */
@@ -518,6 +561,8 @@ export class MirrorService {
       ownerId: host.me.id,
       linkedAt: this.deps.now(),
       pendingUnlink: false,
+      // 新关联：云端还什么都没有，没有老版本改写的副本要扫
+      transformRev: MIRROR_TRANSFORM_REV,
     };
     const next = await mutateRemoteConfig(this.deps.configPath, (current) => ({
       ...current,
@@ -597,6 +642,8 @@ export class MirrorService {
       regenerate: new Set(),
       uploading: new Set(),
       staging: new Map(),
+      sweep: null,
+      swept: (link.transformRev ?? 0) >= MIRROR_TRANSFORM_REV,
       rejected: new Map(),
       state: link.pendingUnlink ? "pending-unlink" : "syncing",
       failure: null,
@@ -741,6 +788,7 @@ export class MirrorService {
         rt.failures = 0;
         rt.slow = false;
         if (rt.state === "synced") rt.syncedAt = this.deps.now();
+        await this.finishSweep(rt);
       }
     } catch (error) {
       // 作废了：这一次就此收手，状态也不动（运行时已经不在了，没人看）
@@ -803,7 +851,32 @@ export class MirrorService {
     for (const meta of await this.deps.sessions.list()) {
       if (this.linkOf(meta) === rt) rt.dirty.add(meta.id);
     }
+    if (!rt.swept) {
+      // 改写规则升级后的清扫：只读本机盘，按云端每条副本已覆盖的字节数看那一段（之后的新行本来就按新规则传）
+      const sweep = new Set<string>();
+      for (const [id, copy] of cloud) {
+        if (await logReadsOtherSession(this.deps.sessions.recordPath(id), copy.source.bytes)) sweep.add(id);
+      }
+      this.ensureLive(rt);
+      for (const id of sweep) rt.regenerate.add(id);
+      rt.sweep = sweep;
+      rt.swept = true;
+    }
     return true;
+  }
+
+  /** 清扫标的都换完了、这一轮同步成功了：把 transformRev 记进 remote.json（原子写），之后不再扫 */
+  private async finishSweep(rt: LinkRuntime): Promise<void> {
+    const sweep = rt.sweep;
+    if (sweep === null || rt.state !== "synced") return;
+    // 副本已经不在云端的（这期间删掉、迁出、留在本地了）不用再等它换代
+    if ([...sweep].some((id) => rt.cloud?.has(id) === true && (rt.regenerate.has(id) || rt.staging.has(id)))) return;
+    await mutateRemoteConfig(this.deps.configPath, (current) => ({
+      ...current,
+      links: current.links.map((link) => (link.linkId === rt.link.linkId ? { ...link, transformRev: MIRROR_TRANSFORM_REV } : link)),
+    }));
+    rt.link = { ...rt.link, transformRev: MIRROR_TRANSFORM_REV };
+    rt.sweep = null;
   }
 
   private async upload(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
@@ -908,6 +981,8 @@ export class MirrorService {
         // conflict：云端不是我以为的样子（上一次提交了、回执丢了；或换代暂存对不上）→ 采用回执里的现状重算
         if (result?.meta === null) cloud.delete(id);
         else if (result !== undefined && result.meta !== null) cloud.set(id, result.meta);
+        // 换代途中撞上冲突：照样要换（锚点对得上时只有这个标记记得——改写规则升级后的清扫就是这种）
+        if (rt.staging.has(id)) rt.regenerate.add(id);
         await this.abortOne(rt, id);
         const count = (conflicts.get(id) ?? 0) + 1;
         conflicts.set(id, count);

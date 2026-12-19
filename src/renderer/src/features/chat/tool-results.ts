@@ -48,6 +48,11 @@ export function indexToolResults(records: readonly TranscriptRecord[]): ToolResu
   return index;
 }
 
+/** 读别的会话的工具结果在副本里被拿掉了内容（契约 shared/remote-sessions.ts 的 RemoteOtherSession）。只有副本里会有 */
+export function isOtherSessionResult(result: object | undefined): boolean {
+  return result !== undefined && Reflect.get(result, "omitted") === "other-session";
+}
+
 /** 记录上的「太大没有同步」标记（读者把占位行摆回原位时盖的，见 shared/remote-sessions.ts 的 RemoteOmitted） */
 function omittedBytesOf(record: object): number | null {
   if (Reflect.get(record, "omitted") !== "too-large") return null;
