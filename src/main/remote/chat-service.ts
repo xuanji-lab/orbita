@@ -314,9 +314,10 @@ export class RemoteChatService {
     sessionId: string,
   ): Promise<{ ok: true; added: string[]; changed: boolean } | ReadFailure> {
     if (view.mirror !== null) return this.pullMirror(view, view.mirror, host, sessionId);
+    const sentOffset = view.offset;
     let fetched;
     try {
-      fetched = await fetchTranscript(this.deps.exec, host.ssh, { sessionId, offset: view.offset });
+      fetched = await fetchTranscript(this.deps.exec, host.ssh, { sessionId, offset: sentOffset });
     } catch (error) {
       if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
       if (error instanceof HelperCallError && (error.code === "not-found" || error.code === "forbidden")) {
@@ -324,6 +325,20 @@ export class RemoteChatService {
         return { ok: false, failure: "missing", detail: error.message };
       }
       return { ok: false, failure: "unreadable", detail: error instanceof Error ? error.message : String(error) };
+    }
+    // 不变式（与镜像会话的 pullMirror 同一条）：view.offset 只进不退；view.lines 恰好是会话文件 [0, view.offset) 的
+    // 每一行、各一次。拉取在飞时 follow 可能已经把同一段及之后的行吃进视图：再按发出时的起点追加，行会重复、偏移被
+    // 拨回去（follow 随后按这个旧偏移重连，又把那一段再送一遍）。所以视图的偏移已不是发出时的那个，这次结果整个丢掉
+    // （行、偏移、回合状态都不动——follow 推来的更新）
+    if (view.offset !== sentOffset) return { ok: true, added: [], changed: false };
+    if (fetched.offset < sentOffset) {
+      // 文件比视图读到的还短：被换了 / 截短了（助手把超出的偏移夹到文件末尾）。手里的行不再是它的前缀：清空从头重读一次
+      view.lines = [];
+      view.records = [];
+      view.offset = 0;
+      view.size = 0;
+      const reread = await this.pullInto(view, host, sessionId);
+      return reread.ok ? { ...reread, changed: true } : reread;
     }
     if (fetched.lines.length > 0) {
       const converted = this.convert([...view.lines, ...fetched.lines]);
