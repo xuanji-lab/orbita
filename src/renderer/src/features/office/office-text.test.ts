@@ -34,6 +34,8 @@ describe("office 文案：中文逐字不变、英文不露中文", () => {
     const cases: [OfficeRenderFailure, string][] = [
       [{ code: "unsupported-format" }, "只有 .xlsx / .pptx 走 Office 渲染"],
       [{ code: "html-too-large", megabytes: 9, limitMegabytes: 8 }, "渲染结果 9 MB，超过 8 MB 上限（已退回数据视图）"],
+      [{ code: "preview-unsafe", references: 2 }, "渲染结果含 2 处外部资源引用，已拦截（退回数据视图）"],
+      [{ code: "render-stderr-too-large", limitKilobytes: 64 }, "OfficeCLI 的错误日志超过 64 KB，渲染已中止"],
       [{ code: "render-timeout", seconds: 60 }, "OfficeCLI 渲染超时（60 秒）"],
       [{ code: "render-failed", exit: 3, output: "boom" }, "OfficeCLI 渲染失败（exit 3）：boom"],
       [{ code: "render-no-html", preview: "<html" }, "OfficeCLI 没有输出 HTML（前 120 字：<html）"],
@@ -79,6 +81,8 @@ describe("office 文案：中文逐字不变、英文不露中文", () => {
       ),
       officeRenderFailureText({ code: "unsupported-format" }, en.office),
       officeRenderFailureText({ code: "html-too-large", megabytes: 9, limitMegabytes: 8 }, en.office),
+      officeRenderFailureText({ code: "preview-unsafe", references: 2 }, en.office),
+      officeRenderFailureText({ code: "render-stderr-too-large", limitKilobytes: 64 }, en.office),
       officeRenderFailureText({ code: "render-timeout", seconds: 60 }, en.office),
       officeRenderFailureText({ code: "render-failed", exit: 3, output: "boom" }, en.office),
       officeRenderFailureText({ code: "render-no-html", preview: "<html" }, en.office),

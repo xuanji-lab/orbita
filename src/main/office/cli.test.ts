@@ -16,9 +16,12 @@ import {
   officeChildEnv,
   officeCliFileName,
   parseOfficeVersion,
+  renderOfficeHtml,
   resolveOfficeCli,
   runOfficeCli,
+  type OfficeRunResult,
 } from "./cli.ts";
+import { OFFICE_HTML_MAX_BYTES } from "../../shared/office.ts";
 
 let dir = "";
 before(async () => {
@@ -116,7 +119,7 @@ describe("resolveOfficeCli", () => {
       ],
       async (bin) => {
         tried.push(bin);
-        return { code: 0, stdout: "1.0.158", stderr: "", elapsedMs: 5, timedOut: false };
+        return { code: 0, stdout: "1.0.158", stderr: "", elapsedMs: 5, timedOut: false, overflow: null, stdoutBytes: 7 };
       },
     );
     assert.equal(result.ok, true);
@@ -132,12 +135,14 @@ describe("resolveOfficeCli", () => {
     const legacy = join(resources, "bin", "officecli.exe");
     const candidates = () =>
       officeCliCandidates({ packaged: true, resourcesPath: resources, appPath, platform: "win32", arch: "x64", envVars: {} });
-    const okRunner = async (): Promise<{ code: number; stdout: string; stderr: string; elapsedMs: number; timedOut: boolean }> => ({
+    const okRunner = async (): Promise<OfficeRunResult> => ({
       code: 0,
       stdout: "1.0.158",
       stderr: "",
       elapsedMs: 5,
       timedOut: false,
+      overflow: null,
+      stdoutBytes: 7,
     });
 
     // 新旧都在：用新的（独立子目录，不挂在 resources/bin 的 PATH 上）
@@ -169,6 +174,8 @@ describe("resolveOfficeCli", () => {
       stderr: "boom",
       elapsedMs: 5,
       timedOut: false,
+      overflow: null,
+      stdoutBytes: 0,
     }));
     assert.equal(result.ok, false);
     assert.ok(!result.ok);
@@ -196,12 +203,99 @@ describe("runOfficeCli（真 spawn node）", () => {
     assert.ok(Date.now() - started < 4000, "超时后应立刻返回，不等子进程自己退出");
   });
 
-  test("输出超上限：杀掉并按超时同样报（不把几十 MB 塞进 IPC）", async () => {
+  test("输出超上限：杀掉、不保留半截输出、按 overflow 报（不以超时冒充）", async () => {
     const result = await runOfficeCli(
       process.execPath,
       ["-e", "process.stdout.write('x'.repeat(200000));setTimeout(()=>{},8000)"],
       { timeoutMs: 10_000, maxBytes: 1024 },
     );
-    assert.equal(result.timedOut, true);
+    assert.deepEqual(result.overflow, { stream: "stdout", limitBytes: 1024 });
+    assert.equal(result.timedOut, false);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stdoutBytes > 1024);
+  });
+
+  test("stderr 也按字节封顶：超限同样杀进程且不留半截", async () => {
+    const result = await runOfficeCli(
+      process.execPath,
+      ["-e", "process.stderr.write('e'.repeat(200000));setTimeout(()=>{},8000)"],
+      { timeoutMs: 10_000, stderrMaxBytes: 1024 },
+    );
+    assert.deepEqual(result.overflow, { stream: "stderr", limitBytes: 1024 });
+    assert.equal(result.stderr, "");
+  });
+
+  test("UTF-8 跨 chunk：汉字被切在两个 chunk 里也不乱码（stdout）", async () => {
+    // 4 字节 = 「中」(3B) + 「文」的第一个字节：不做流式解码就会各丢半个字
+    const script = [
+      "const buf=Buffer.from('中文测试');",
+      "process.stdout.write(buf.subarray(0,4));",
+      "setTimeout(()=>process.stdout.write(buf.subarray(4)),80);",
+    ].join("");
+    const result = await runOfficeCli(process.execPath, ["-e", script], { timeoutMs: 10_000 });
+    assert.equal(result.stdout, "中文测试");
+    assert.equal(result.stdout.includes("\uFFFD"), false);
+  });
+
+  test("UTF-8 跨 chunk：stderr 同样不乱码，收尾 flush 不留残字", async () => {
+    const script = [
+      "const buf=Buffer.from('错误信息');",
+      "process.stderr.write(buf.subarray(0,5));",
+      "setTimeout(()=>process.stderr.write(buf.subarray(5)),80);",
+    ].join("");
+    const result = await runOfficeCli(process.execPath, ["-e", script], { timeoutMs: 10_000 });
+    assert.equal(result.stderr, "错误信息");
+  });
+});
+
+describe("renderOfficeHtml（假 runner）", () => {
+  const html = "<!DOCTYPE html><html><body>x</body></html>";
+
+  test("读的时候就把 8 MB 字节上限交给 runner", async () => {
+    let seen: number | undefined;
+    const result = await renderOfficeHtml("/bin/officecli", "/tmp/a.xlsx", async (_bin, _args, options) => {
+      seen = options.maxBytes;
+      return {
+        code: 0,
+        stdout: html,
+        stderr: "",
+        elapsedMs: 3,
+        timedOut: false,
+        overflow: null,
+        stdoutBytes: Buffer.byteLength(html, "utf8"),
+      };
+    });
+    assert.equal(result.ok, true);
+    assert.equal(seen, OFFICE_HTML_MAX_BYTES);
+  });
+
+  test("stdout 超限 → html-too-large（9 MB / 8 MB），不按超时报", async () => {
+    const result = await renderOfficeHtml("/bin/officecli", "/tmp/a.xlsx", async () => ({
+      code: null,
+      stdout: "",
+      stderr: "",
+      elapsedMs: 900,
+      timedOut: false,
+      overflow: { stream: "stdout", limitBytes: OFFICE_HTML_MAX_BYTES },
+      stdoutBytes: OFFICE_HTML_MAX_BYTES + 1,
+    }));
+    assert.equal(result.ok, false);
+    assert.ok(!result.ok);
+    assert.deepEqual(result.failure, { code: "html-too-large", megabytes: 9, limitMegabytes: 8 });
+  });
+
+  test("stderr 超限 → render-stderr-too-large（带上限 KB），不当成 HTML 太大", async () => {
+    const result = await renderOfficeHtml("/bin/officecli", "/tmp/a.xlsx", async () => ({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      elapsedMs: 900,
+      timedOut: false,
+      overflow: { stream: "stderr", limitBytes: 65536 },
+      stdoutBytes: 0,
+    }));
+    assert.equal(result.ok, false);
+    assert.ok(!result.ok);
+    assert.deepEqual(result.failure, { code: "render-stderr-too-large", limitKilobytes: 64 });
   });
 });

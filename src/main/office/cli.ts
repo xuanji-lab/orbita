@@ -24,8 +24,10 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   OFFICE_BATCH_TIMEOUT_MS,
+  OFFICE_HTML_MAX_BYTES,
   OFFICE_PROBE_TIMEOUT_MS,
   OFFICE_READ_TIMEOUT_MS,
   OFFICE_RENDER_TIMEOUT_MS,
@@ -41,14 +43,24 @@ export interface OfficeCandidate {
   source: OfficeBinSource;
 }
 
-/** 一次命令的结果（超时也走这里，`timedOut` 与 `code` 一起说明发生了什么） */
+/** 一次命令的结果（超时 / 超限都走这里，`timedOut` / `overflow` 各自说明发生了什么） */
 export interface OfficeRunResult {
   code: number | null;
   stdout: string;
   stderr: string;
   elapsedMs: number;
   timedOut: boolean;
+  /**
+   * 超限被杀：哪条流越过了上限、上限是多少（null = 没超限）。
+   * 超限的那条流**不保留内容**——半截输出既不能解析，也不该进 IPC。
+   */
+  overflow: { stream: "stdout" | "stderr"; limitBytes: number } | null;
+  /** 读到的 stdout 原始字节数（超限时用它说清「实际超过多少」） */
+  stdoutBytes: number;
 }
+
+/** stderr 只用来报错，64 KB 已经很宽（实测失败信息都在几百字节内） */
+export const OFFICE_STDERR_MAX_BYTES = 64 * 1024;
 
 /**
  * 子进程的环境：**必须加 `OFFICECLI_NO_AUTO_RESIDENT=1`**。
@@ -83,7 +95,7 @@ export function officeChildEnv(
 export type OfficeRunner = (
   bin: string,
   args: readonly string[],
-  options: { timeoutMs?: number; maxBytes?: number; stdin?: string },
+  options: { timeoutMs?: number; maxBytes?: number; stderrMaxBytes?: number; stdin?: string },
 ) => Promise<OfficeRunResult>;
 
 /** 可执行文件名（Windows 带 .exe） */
@@ -174,24 +186,34 @@ export function parseOfficeVersion(stdout: string): string | null {
 /**
  * 跑一条 officecli 命令。超时分档（见 shared/office.ts 的四个常量：验活 15 s，
  * 读 / 渲染 / 批写各 60 s——实测同类命令能在 0.3–24 s 之间跳，15 s 会误杀正常调用），
- * 到点按进程树杀；stdout / stderr 各封顶 maxBytes（默认 32 MB，html 渲染用得上），
- * 超过就杀掉并按超时同样的方式报（一个把内存吃干的输出不该落进 IPC）。
+ * 到点按进程树杀；stdout / stderr 各封顶（stdout 默认 32 MB，stderr 64 KB），
+ * 按**原始字节**累计，超了就杀并按结构化 `overflow` 报（一个把内存吃干的输出不该进 IPC）。
+ *
+ * 中文必须用流式解码：pipe 的 chunk 边界是任意的（一个 3 字节的汉字可能被切在
+ * 两个 chunk 里），`chunk.toString("utf8")` 会把它解成 U+FFFD，攒起来的正文就成了乱码。
+ * `StringDecoder` 会留住不完整的尾字节，`end()` 在收尾时把残渣 flush 出来。
  */
 export function runOfficeCli(
   bin: string,
   args: readonly string[],
-  options: { timeoutMs?: number; maxBytes?: number; stdin?: string } = {},
+  options: { timeoutMs?: number; maxBytes?: number; stderrMaxBytes?: number; stdin?: string } = {},
 ): Promise<OfficeRunResult> {
   const timeoutMs = options.timeoutMs ?? OFFICE_READ_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
+  const stderrMaxBytes = options.stderrMaxBytes ?? OFFICE_STDERR_MAX_BYTES;
   return new Promise<OfficeRunResult>((resolve) => {
     const started = Date.now();
     let stdout = "";
     let stderr = "";
-    let bytes = 0;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
     let timedOut = false;
-    let overflow = false;
+    let overflow: OfficeRunResult["overflow"] = null;
+    let stdoutDropped = false;
+    let stderrDropped = false;
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     /** 杀了还不退时的兜底计时器：close 事件没来也要兑现 promise，工具不能永远挂着 */
     let force: ReturnType<typeof setTimeout> | null = null;
     // POSIX 下独立进程组：杀的时候连带子进程；Windows 走 taskkill /T
@@ -225,7 +247,10 @@ export function runOfficeCli(
       settled = true;
       clearTimeout(timer);
       if (force !== null) clearTimeout(force);
-      resolve({ code, stdout, stderr, elapsedMs: Date.now() - started, timedOut: timedOut || overflow });
+      // flush 解码器里剩下的半截 UTF-8 序列（超限清空的那条流不再补）
+      if (!stdoutDropped) stdout += stdoutDecoder.end();
+      if (!stderrDropped) stderr += stderrDecoder.end();
+      resolve({ code, stdout, stderr, elapsedMs: Date.now() - started, timedOut, overflow, stdoutBytes });
     };
     /** 超时 / 输出超限：先杀树，2 秒还没 close 就自己收尾（taskkill 也可能失败） */
     const abort = (): void => {
@@ -237,16 +262,28 @@ export function runOfficeCli(
       abort();
     }, timeoutMs);
     child.stdout.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > maxBytes) {
-        overflow = true;
+      if (overflow !== null) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBytes) {
+        overflow = { stream: "stdout", limitBytes: maxBytes };
+        stdout = "";
+        stdoutDropped = true;
         abort();
         return;
       }
-      stdout += chunk.toString("utf8");
+      stdout += stdoutDecoder.write(chunk);
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      if (stderr.length < 64 * 1024) stderr += chunk.toString("utf8");
+      if (overflow !== null) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > stderrMaxBytes) {
+        overflow = { stream: "stderr", limitBytes: stderrMaxBytes };
+        stderr = "";
+        stderrDropped = true;
+        abort();
+        return;
+      }
+      stderr += stderrDecoder.write(chunk);
     });
     child.on("error", (cause: Error) => {
       stderr = `${stderr}${cause.message}`;
@@ -300,9 +337,34 @@ export async function renderOfficeHtml(
   file: string,
   run: OfficeRunner,
 ): Promise<{ ok: true; html: string; elapsedMs: number } | { ok: false; failure: OfficeRenderFailure }> {
-  const result = await run(bin, ["view", file, "html"], { timeoutMs: OFFICE_RENDER_TIMEOUT_MS });
+  // 读的时候就把上限交给 runner：8 MB 之后的字节不必再收进内存
+  const result = await run(bin, ["view", file, "html"], {
+    timeoutMs: OFFICE_RENDER_TIMEOUT_MS,
+    maxBytes: OFFICE_HTML_MAX_BYTES,
+  });
+  const limitMegabytes = Math.round(OFFICE_HTML_MAX_BYTES / 1024 / 1024);
+  if (result.overflow !== null && result.overflow.stream === "stdout") {
+    return {
+      ok: false,
+      failure: {
+        code: "html-too-large",
+        megabytes: Math.max(limitMegabytes + 1, Math.ceil(result.stdoutBytes / 1024 / 1024)),
+        limitMegabytes,
+      },
+    };
+  }
   if (result.timedOut) {
     return { ok: false, failure: { code: "render-timeout", seconds: Math.round(OFFICE_RENDER_TIMEOUT_MS / 1000) } };
+  }
+  if (result.overflow !== null) {
+    // stderr 超限（引擎刷了几十 KB 的错误日志）：不是 HTML 太大，按渲染中止报
+    return {
+      ok: false,
+      failure: {
+        code: "render-stderr-too-large",
+        limitKilobytes: Math.round(result.overflow.limitBytes / 1024),
+      },
+    };
   }
   const html = result.stdout;
   if (result.code !== 0) {
@@ -333,6 +395,9 @@ export async function getOfficeText(
   run: OfficeRunner,
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const result = await run(bin, ["get", file, path, "--depth", String(depth)], { timeoutMs: OFFICE_READ_TIMEOUT_MS });
+  if (result.overflow !== null) {
+    return { ok: false, error: `OfficeCLI output exceeded ${result.overflow.limitBytes} bytes on ${result.overflow.stream} and was killed` };
+  }
   if (result.timedOut) return { ok: false, error: `OfficeCLI read timed out after ${Math.round(OFFICE_READ_TIMEOUT_MS / 1000)} seconds` };
   if (result.code !== 0) {
     return { ok: false, error: `OfficeCLI read failed (exit ${String(result.code)}): ${(result.stderr || result.stdout).trim().slice(0, 300)}` };

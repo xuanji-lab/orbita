@@ -4,7 +4,16 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { officeDocumentHtml, officeShellStyle, officeValuePreview, stripEventAttributes, stripScripts, PPTX_DESIGN_WIDTH } from "./office-frame.ts";
+import {
+  officeDocumentHtml,
+  officePreviewDocument,
+  officeShellStyle,
+  officeValuePreview,
+  stripEventAttributes,
+  stripScripts,
+  withContentSecurityPolicy,
+  PPTX_DESIGN_WIDTH,
+} from "./office-frame.ts";
 
 const html = `<!DOCTYPE html><html><head><title>x</title>
 <script type="importmap">{"imports":{"three":"https://evil.example/three.js"}}</script>
@@ -60,6 +69,54 @@ describe("officeDocumentHtml", () => {
   test("没有 <head> 的 HTML 也能注入（样式与 CSP 放最前面）", () => {
     const doc = officeDocumentHtml({ html: "<div data-path=\"/A1\">x</div>", format: "xlsx", width: 500, accent: "accent-from-theme" });
     assert.ok(doc.indexOf("Content-Security-Policy") < doc.indexOf("<div"));
+  });
+
+  test("iframe / object / meta refresh / javascript: URL 在 iframe 前就删掉", () => {
+    const dirty = `<html><head><meta http-equiv="refresh" content="0;url=https://evil/"></head><body>
+<iframe src="https://evil/f"></iframe><object data="https://evil/o"></object>
+<a href="javascript:alert(1)">x</a><img src="data:image/png;base64,AA">
+</body></html>`;
+    const doc = officeDocumentHtml({ html: dirty, format: "xlsx", width: 700, accent: "accent-from-theme" });
+    assert.equal(/(iframe|object)/i.test(doc), false);
+    assert.equal(/refresh/i.test(doc), false);
+    assert.equal(/javascript:/i.test(doc), false);
+    assert.equal(doc.includes("evil"), false);
+    assert.match(doc, /data:image\/png;base64,AA/);
+  });
+
+  test("文件自带的宽 CSP 被替换成严格策略（不让宽策略借已有 CSP 活下来）", () => {
+    const hostile = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src *; script-src *"></head><body>x</body></html>`;
+    const doc = officeDocumentHtml({ html: hostile, format: "xlsx", width: 700, accent: "accent-from-theme" });
+    assert.equal((doc.match(/Content-Security-Policy/gi) ?? []).length, 1);
+    assert.match(doc, /img-src data:/);
+    assert.equal(/default-src\s*\*/i.test(doc), false);
+  });
+
+  test("withContentSecurityPolicy：严格策略已存在时不再重复注入（连续两遍内容不变）", () => {
+    const once = withContentSecurityPolicy(`<html><head></head><body>x</body></html>`);
+    const twice = withContentSecurityPolicy(once);
+    assert.equal(twice, once);
+    assert.equal((once.match(/Content-Security-Policy/gi) ?? []).length, 1);
+  });
+
+  test("连续两次 officeDocumentHtml：外壳样式不叠加、CSP 一条、内容逐字稳定", () => {
+    const input = `<html><head><style>p{color:red}</style></head><body><p data-path="/A1">x</p></body></html>`;
+    const once = officeDocumentHtml({ html: input, format: "pptx", width: 800, accent: "accent-from-theme" });
+    const twice = officeDocumentHtml({ html: once, format: "pptx", width: 800, accent: "accent-from-theme" });
+    assert.equal(twice, once);
+    assert.equal((once.match(/<style\b/gi) ?? []).length, 2); // 原文 1 + 外壳 1
+    assert.equal((twice.match(/<style\b/gi) ?? []).length, 2);
+    assert.equal((twice.match(/orbita-office-shell/gi) ?? []).length, 1);
+    assert.equal((twice.match(/Content-Security-Policy/gi) ?? []).length, 1);
+  });
+
+  test("officePreviewDocument 只负责外壳样式：宽度变化不改正文", () => {
+    const sanitized = `<html><head></head><body><div data-path="/slide[1]">s</div></body></html>`;
+    const narrow = officePreviewDocument({ sanitizedHtml: sanitized, format: "pptx", width: 800, accent: "accent" });
+    const wide = officePreviewDocument({ sanitizedHtml: sanitized, format: "pptx", width: 4000, accent: "accent" });
+    assert.match(narrow, /zoom:0\.6031/);
+    assert.match(wide, /zoom:1\.0000/);
+    assert.match(narrow, /data-path="\/slide\[1\]"/);
   });
 });
 

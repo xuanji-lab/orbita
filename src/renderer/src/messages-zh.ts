@@ -3433,6 +3433,8 @@ export const zh: Messages = {
     renderUnsupportedFormat: "只有 .xlsx / .pptx 走 Office 渲染",
     htmlTooLarge: (megabytes, limitMegabytes) =>
       `渲染结果 ${megabytes} MB，超过 ${limitMegabytes} MB 上限（已退回数据视图）`,
+    previewUnsafe: (references) => `渲染结果含 ${references} 处外部资源引用，已拦截（退回数据视图）`,
+    renderStderrTooLarge: (limitKilobytes) => `OfficeCLI 的错误日志超过 ${limitKilobytes} KB，渲染已中止`,
     renderTimeout: (seconds) => `OfficeCLI 渲染超时（${seconds} 秒）`,
     renderFailed: (exit, output) => `OfficeCLI 渲染失败（exit ${exit}）：${output}`,
     renderNoHtml: (preview) => `OfficeCLI 没有输出 HTML（前 120 字：${preview}）`,

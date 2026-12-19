@@ -98,6 +98,8 @@ const ALLOWED_LATIN = new Set([
   "JPEG",
   "GIF",
   "WebP",
+  // 体积计量单位（与 MB / GB 同类；office 渲染的错误日志上限写 64 KB）
+  "KB",
   "MB",
   // 内存与模型文件的计量单位（向量模型页的设备一行）
   "GB",
