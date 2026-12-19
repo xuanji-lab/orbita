@@ -55,6 +55,7 @@ import type {
 import type {
   RemoteAuthor,
   RemoteOmitted,
+  RemoteOtherSession,
   RemoteReadFailure,
   RemoteReadResult,
   RemoteRecord,
@@ -688,6 +689,12 @@ function tooLargeTool(id: string, callId: string, toolName: string, bytes: numbe
   return { id, role: "tool", toolCallId: callId, toolName, input: null, content: [], timestamp: at, status: "complete", isError: false, ...mark };
 }
 
+/** 读别的会话的工具结果（同 mirror-read.ts 交出来的样子：内容、入参、details 都没有，带 other-session 标记） */
+function otherSessionTool(id: string, callId: string, at: number): RemoteRecord {
+  const mark: RemoteOtherSession = { omitted: "other-session" };
+  return { id, role: "tool", toolCallId: callId, toolName: "read_task", input: {}, content: [], timestamp: at, status: "complete", isError: false, ...mark };
+}
+
 /**
  * 镜像会话的初始记录（按标题挑）：
  * - 「把采样器换成 DPM-Solver++…」：压缩界碑、带图的提问（图没同步）、读主人电脑上的文件、截图没同步、
@@ -702,6 +709,18 @@ function initialMirrorChat(summary: RemoteSessionSummary, now: number): ChatStat
   const title = summary.title;
   if (summary.origin?.readable === false) {
     return { ...base, failure: { failure: "unsupported-format", detail: "orbita.session-jsonl v2" } };
+  }
+  if (title === "Baseline FID numbers") {
+    // 读了另一条会话：副本里结果只剩 other-session 标记，调用入参是 {}（同 mirror-read.ts 交出来的样子）
+    const at = summary.lastActiveAt - 3 * MIN;
+    base.records.push(
+      userItem(`${seed}-u0`, "Pull the baseline FID numbers from last week's run notes.", at),
+      assistantCall(`${seed}-a0`, "Reading the run notes first.", `${seed}-c0`, "read_task", {}, at + 5_000),
+      otherSessionTool(`${seed}-t0`, `${seed}-c0`, at + 9_000),
+      assistantText(`${seed}-a1`, "Baseline: FID 21.7 at 50 steps, 20.9 at 100 steps.", summary.lastActiveAt),
+    );
+    base.authors.push({ recordId: `${seed}-u0`, author: summary.author });
+    return base;
   }
   if (title.startsWith("把采样器换成 DPM-Solver++")) {
     const at = now - 40 * MIN;
