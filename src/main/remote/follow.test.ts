@@ -1,13 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RemoteReadResult, RemoteRecord, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, persistedBlocksOf } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { ensureHelper } from "./helper-client.ts";
-import type { SshStream, SshStreamer } from "./ssh-exec.ts";
+import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
 import { installStreamingFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
@@ -56,7 +56,7 @@ interface Rig {
   workDir: string;
   sessionFile: (sid: string) => string;
   syncs: () => number;
-  makeChat: (streamer: SshStreamer | null, extra?: { partialThrottleMs?: number; backoffMs?: number[] }) => RemoteChatService;
+  makeChat: (streamer: SshStreamer | null, extra?: { partialThrottleMs?: number; backoffMs?: number[]; exec?: SshExecutor }) => RemoteChatService;
 }
 
 async function makeRig(): Promise<Rig> {
@@ -79,7 +79,7 @@ async function makeRig(): Promise<Rig> {
     syncs: () => syncs,
     makeChat: (streamer, extra) =>
       new RemoteChatService({
-        exec: rig.exec,
+        exec: extra?.exec ?? rig.exec,
         streamer,
         loadConfig: () => Promise.resolve(config),
         getSnapshot: () => snapshot,
@@ -546,6 +546,131 @@ describe("RemoteChatService 流式跟随", () => {
       const texts = mergedRecords(pushes).map(textOf);
       assert.ok(!texts.includes("No response requested."), JSON.stringify(texts));
       assert.ok(!texts.includes("Continue from where you left off."), JSON.stringify(texts));
+    } finally {
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+});
+
+describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
+  /** 助手命令名（transcript / tail / …）；不是助手调用回空串 */
+  function helperCmd(command: string): string {
+    const encoded = /'([A-Za-z0-9_-]+)'$/.exec(command)?.[1];
+    if (encoded === undefined) return "";
+    const payload: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    const cmd = typeof payload === "object" && payload !== null ? Reflect.get(payload, "cmd") : null;
+    return typeof cmd === "string" ? cmd : "";
+  }
+
+  /** 视图手里的会话文件行（私有状态，只给这里查不变式） */
+  function viewLines(chat: RemoteChatService): string[] {
+    const views: unknown = Reflect.get(chat, "watchViews");
+    assert.ok(views instanceof Map);
+    const lines: string[] = [];
+    for (const view of views.values()) {
+      const own: unknown = Reflect.get(view as object, "lines");
+      assert.ok(Array.isArray(own));
+      for (const line of own) lines.push(String(line));
+    }
+    return lines;
+  }
+
+  function cursorsForward(pushes: RemoteTranscriptUpdate[]): void {
+    const cursors = okResults(pushes).map((result) => Number(result.cursor));
+    for (let i = 1; i < cursors.length; i += 1) {
+      assert.ok((cursors[i] ?? 0) >= (cursors[i - 1] ?? 0), `cursor moved backwards: ${JSON.stringify(cursors)}`);
+    }
+  }
+
+  test("扣住的一次拉取在 follow 吃过同一段之后才回来：不再追加、偏移不退；行不重复，之后照常跟", async () => {
+    const rig = await makeRig();
+    let streamsDown = false;
+    const streams: SshStream[] = [];
+    const streamer: SshStreamer = (request) => {
+      if (streamsDown) {
+        setTimeout(() => request.onExit({ code: 255, signal: null, stderr: "ssh: connect to host x port 22: Connection refused", spawnError: null, killed: false }), 10);
+        return { kill: () => undefined };
+      }
+      const stream = rig.rig.stream(request);
+      streams.push(stream);
+      return stream;
+    };
+    let hold: Promise<void> | null = null;
+    let held = 0;
+    let release: () => void = () => undefined;
+    const exec: SshExecutor = async (request) => {
+      const result = await rig.rig.exec(request);
+      const gate = hold;
+      if (gate !== null && held === 0 && helperCmd(request.command) === "transcript") {
+        held += 1;
+        await gate;
+      }
+      return result;
+    };
+    const chat = rig.makeChat(streamer, { exec });
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("一"), assistantRow("a1", { type: "text", text: "答一" })]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
+      // follow 断开：退回轮询；下一次轮询读到「二 / 答二」，结果扣住
+      streamsDown = true;
+      for (const stream of streams) stream.kill();
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await appendRows(rig, SID, [userRow("二"), assistantRow("a2", { type: "text", text: "答二" })]);
+      await waitFor(async () => held > 0, 5000, "poll held");
+      // follow 连回来：先吃「二 / 答二」，再吃「三」
+      streamsDown = false;
+      await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "follow 吃了二 / 答二");
+      await appendRows(rig, SID, [userRow("三")]);
+      await waitFor(async () => mergedRecords(pushes).length === 5, 5000, "follow 吃了三");
+      // 放行那次过时的拉取
+      hold = null;
+      release();
+      await sleep(800);
+      cursorsForward(pushes);
+      // 之后照常跟
+      await appendRows(rig, SID, [userRow("四")]);
+      await waitFor(async () => mergedRecords(pushes).length === 6, 5000, "follow 吃了四");
+      await sleep(300);
+      cursorsForward(pushes);
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "二", "答二", "三", "四"]);
+      const lines = viewLines(chat);
+      assert.equal(new Set(lines).size, lines.length, "视图的行里有重复");
+      const source = (await readFile(rig.sessionFile(SID), "utf8")).split("\n").filter((line) => line !== "");
+      assert.deepEqual(lines, source, "视图的行恰好是会话文件的每一行");
+      assert.equal(Number(okResults(pushes).at(-1)?.cursor), Buffer.byteLength(await readFile(rig.sessionFile(SID), "utf8")));
+    } finally {
+      release();
+      chat.stopAll();
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("只靠轮询时会话文件被换成更短的：视图从头重读，不把新文件的行接在旧的后面", async () => {
+    const rig = await makeRig();
+    const chat = rig.makeChat(null);
+    const ref = { host: HOST, dir: rig.workDir, sessionId: SID };
+    try {
+      await appendRows(rig, SID, [userRow("旧的一"), assistantRow("o1", { type: "text", text: "旧的答一" }), userRow("旧的二"), assistantRow("o2", { type: "text", text: "旧的答二" })]);
+      const pushes: RemoteTranscriptUpdate[] = [];
+      await chat.watch({}, ref, (update) => pushes.push(update));
+      await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "首屏");
+      // 换成一份更短的文件（原子替换）
+      const path = rig.sessionFile(SID);
+      const fresh = [await sessionRow(rig, userRow("新的一"))];
+      await writeFile(`${path}.tmp`, fresh.map((row) => `${JSON.stringify(row)}\n`).join(""), "utf8");
+      await rename(`${path}.tmp`, path);
+      await waitFor(async () => mergedRecords(pushes).map(textOf).join() === "新的一", 5000, "换成新文件的内容");
+      await appendRows(rig, SID, [assistantRow("n1", { type: "text", text: "新的答一" })]);
+      await waitFor(async () => mergedRecords(pushes).length === 2, 5000, "新文件之后的追加");
+      assert.deepEqual(mergedRecords(pushes).map(textOf), ["新的一", "新的答一"]);
+      const lines = viewLines(chat);
+      assert.deepEqual(lines, (await readFile(path, "utf8")).split("\n").filter((line) => line !== ""));
     } finally {
       chat.stopAll();
       await rig.rig.cleanup();
