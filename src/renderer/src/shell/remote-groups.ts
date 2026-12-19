@@ -194,3 +194,20 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
   if (connection.status !== "offline") return null;
   return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
+
+/** 共享工作区节顶那一句：说了什么、是不是因为某台云电脑连不上（null = 不是）、说的时候主区在看什么 */
+export interface SectionNote {
+  text: string;
+  host: string | null;
+  nav: string;
+}
+
+/**
+ * 节顶那一句还留不留（2026-12-20）：它回答的是一次点击，不是常驻状态。用户去看别的了（主区换了：nav 变了）→ 收起；
+ * 因为某台云电脑连不上而说的，快照里那台又连上了 → 收起。快照还在读（null）时不凭它收
+ */
+export function sectionNoteStays(note: SectionNote, workspaces: readonly RemoteWorkspace[] | null, nav: string): boolean {
+  if (note.nav !== nav) return false;
+  if (note.host === null || workspaces === null) return true;
+  return !workspaces.some((workspace) => workspace.host === note.host && workspace.connection.status === "online");
+}

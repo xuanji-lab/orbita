@@ -8,6 +8,7 @@ import {
   isArchivedMirror,
   mirrorRowText,
   remotePieState,
+  sectionNoteStays,
   staleAge,
   staleLine,
   staleNoticeWorkspaces,
@@ -250,5 +251,30 @@ describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
     strictEqual(zh.notes.offline("gpubox", staleAge(stale, zh)), "连不上云电脑 gpubox，这里是 2 小时前同步到的留言。");
     strictEqual(staleAge(ws("gpubox", "a1", offline(null)), en), null);
     strictEqual(staleAge(ws("gpubox", "a1", { status: "online", syncedAt: 1 }), en), null);
+  });
+});
+
+describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
+  function ws(host: string, status: "online" | "offline"): RemoteWorkspace {
+    const connection: RemoteWorkspace["connection"] =
+      status === "online" ? { status, syncedAt: 1 } : { status, triedAt: 2, reason: "timeout", syncedAt: 1 };
+    return { id: `ws-${host}`, host, dir: `/srv/${host}`, name: host, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
+  }
+  const refused = { text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
+
+  it("连不上时点了新开：那台还连不上、主区没换 → 留着", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
+  });
+  it("那台连上了 → 收起（别的云电脑在线不算）", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "online")], "nav-1"), false);
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
+  });
+  it("用户去看别的了（打开会话 / 留言 / 设置：主区指纹变了）→ 收起；不论因不因为连不上", () => {
+    strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline")], "nav-2"), false);
+    strictEqual(sectionNoteStays({ ...refused, host: null }, [ws("gpubox", "offline")], "nav-2"), false);
+  });
+  it("不是因为连不上的（新建失败等）：主区没换就留着，不看连接；快照还在读时不凭它收", () => {
+    strictEqual(sectionNoteStays({ ...refused, host: null }, [ws("gpubox", "online")], "nav-1"), true);
+    strictEqual(sectionNoteStays(refused, null, "nav-1"), true);
   });
 });
