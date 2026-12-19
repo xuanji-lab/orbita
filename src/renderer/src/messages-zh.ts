@@ -5302,8 +5302,6 @@ export const zh: Messages = {
     aboutFilterEmpty: "没有关于这条会话的留言。",
     showAll: "看全部留言",
     truncated: "更早的留言不再显示：云电脑上只留最近的。",
-    offline: (host, synced) =>
-      `连不上云电脑 ${host}，${synced === null ? "这里是上次同步到的留言。" : `这里是${latinGap(synced, "before")}${synced}同步到的留言。`}`,
     leaveNote: (name) => `给 ${name} 留言`,
     aboutIndicator: (count) => `${count} 条关于这条会话、还没完成的留言`,
   },
@@ -5330,6 +5328,8 @@ export const zh: Messages = {
     noOneHint: (host) => `登录 ${host} 并起了名字的人都能在这里开会话，开了就会出现在这一页。`,
     noSessions: "同伴们还没在这里开过会话。",
     noSessionsHint: "他们在这里开的会话会按人列在这一页。",
+    offline: (host, reason, synced) =>
+      `连不上云电脑 ${host}：${reason}。${synced === null ? "还没同步过。" : `这里是上次同步到的会话与留言，同步于${latinGap(synced, "before")}${synced}。`}`,
   },
   share: {
     action: "共享到云电脑",

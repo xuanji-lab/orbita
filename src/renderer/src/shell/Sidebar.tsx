@@ -1901,7 +1901,8 @@ function SharedWorkspaceGroup(props: {
         </span>
       </div>
 
-      {!folded && me !== null && mine !== null && teammatesText !== null && summary !== null && (
+      {/* 没起名的组平时只有组头；连不上、又轮到它说那一句时，那一句照样在（每台云电脑只说一次，不能因为没起名就没了） */}
+      {!folded && ((me !== null && mine !== null && teammatesText !== null && summary !== null) || props.staleNotice) && (
         <div className="tree-children">
           {note !== null && (
             <p className="sidebar-move-note" role="status">
@@ -1921,44 +1922,48 @@ function SharedWorkspaceGroup(props: {
               {retrying ? t.remote.retrying : staleLine(workspace, t)}
             </PanelEmpty>
           )}
-          {/* 我的：最近三条直接列（等我 > 出错 > 在跑 > 其余），其余与我归档了的副本收进「我的全部 N 条」 */}
-          {mine.shown.map((session) => row(session, me))}
-          {allMine && mine.rest.map((session) => row(session, me))}
-          {openedRest !== undefined && row(openedRest, me)}
-          {mine.rest.length > 0 && (
-            <NavRow
-              icon={allMine ? "chevron-up" : "chevron-down"}
-              label={allMine ? t.teammates.mineFewer : t.teammates.mineAll(mine.total)}
-              active={false}
-              tone="var(--color-text-tertiary)"
-              onClick={() => setAllMine((open) => !open)}
-              style={{ color: "var(--color-text-tertiary)" }}
-              ariaExpanded={allMine}
-            />
+          {me !== null && mine !== null && teammatesText !== null && summary !== null && (
+            <>
+              {/* 我的：最近三条直接列（等我 > 出错 > 在跑 > 其余），其余与我归档了的副本收进「我的全部 N 条」 */}
+              {mine.shown.map((session) => row(session, me))}
+              {allMine && mine.rest.map((session) => row(session, me))}
+              {openedRest !== undefined && row(openedRest, me)}
+              {mine.rest.length > 0 && (
+                <NavRow
+                  icon={allMine ? "chevron-up" : "chevron-down"}
+                  label={allMine ? t.teammates.mineFewer : t.teammates.mineAll(mine.total)}
+                  active={false}
+                  tone="var(--color-text-tertiary)"
+                  onClick={() => setAllMine((open) => !open)}
+                  style={{ color: "var(--color-text-tertiary)" }}
+                  ariaExpanded={allMine}
+                />
+              )}
+              {/*
+                同伴（2026-12-20）：别人的会话、未署名的、归档的副本、留言都收进同伴页；侧栏只留这一行——几人、几条在跑，
+                以及侧栏共享区唯一的角标：给我的新留言数
+              */}
+              <div className="task-row" data-remote="true" data-teammates-row={`${workspace.host}/${workspace.id}`} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                <NavRow
+                  icon="users"
+                  label={teammatesText.text}
+                  // 窄侧栏里带着角标时整句可能被截：悬停说明里给全句（角标的数也说一遍）
+                  hint={[teammatesText.text, ...(summary.newNotes > 0 ? [t.notes.entryTip(summary.newNotes)] : []), t.teammates.rowTip].join("\n")}
+                  active={teammatesActive}
+                  tone={teammatesText.quiet ? "var(--color-text-tertiary)" : undefined}
+                  onClick={() => openTeammates()}
+                  style={{ flex: 1, minWidth: 0, ...(teammatesText.quiet ? { color: "var(--color-text-tertiary)" } : {}) }}
+                  trailing={
+                    summary.newNotes > 0 ? (
+                      <span className="shared-badge" role="img" aria-label={t.notes.entryTip(summary.newNotes)}>
+                        {summary.newNotes}
+                      </span>
+                    ) : undefined
+                  }
+                />
+              </div>
+            </>
           )}
-          {/*
-            同伴（2026-12-20）：别人的会话、未署名的、归档的副本、留言都收进同伴页；侧栏只留这一行——几人、几条在跑，
-            以及侧栏共享区唯一的角标：给我的新留言数
-          */}
-          <div className="task-row" data-remote="true" data-teammates-row={`${workspace.host}/${workspace.id}`} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-            <NavRow
-              icon="users"
-              label={teammatesText.text}
-              // 窄侧栏里带着角标时整句可能被截：悬停说明里给全句（角标的数也说一遍）
-              hint={[teammatesText.text, ...(summary.newNotes > 0 ? [t.notes.entryTip(summary.newNotes)] : []), t.teammates.rowTip].join("\n")}
-              active={teammatesActive}
-              tone={teammatesText.quiet ? "var(--color-text-tertiary)" : undefined}
-              onClick={() => openTeammates()}
-              style={{ flex: 1, minWidth: 0, ...(teammatesText.quiet ? { color: "var(--color-text-tertiary)" } : {}) }}
-              trailing={
-                summary.newNotes > 0 ? (
-                  <span className="shared-badge" role="img" aria-label={t.notes.entryTip(summary.newNotes)}>
-                    {summary.newNotes}
-                  </span>
-                ) : undefined
-              }
-            />
-          </div>
         </div>
       )}
     </div>

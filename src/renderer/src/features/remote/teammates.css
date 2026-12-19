@@ -17,6 +17,10 @@
   flex: none;
   padding: var(--space-4) var(--space-6) 0;
 }
+/* 连不上时页顶那一句：在页签下面、两个页签共用 */
+.tm-stale {
+  padding-top: var(--space-3);
+}
 .tm-head-row {
   display: flex;
   flex-wrap: wrap;

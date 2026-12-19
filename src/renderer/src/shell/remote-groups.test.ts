@@ -223,11 +223,9 @@ describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
     strictEqual(staleLine(ws("gpubox", "a1", { status: "online", syncedAt: Date.now() }), en), null);
   });
 
-  it("多久前：侧栏与留言视图同一个说法（都来自 connection.syncedAt）；在线 / 没同步过回 null", () => {
+  it("多久前：侧栏与同伴页同一个说法（都来自 connection.syncedAt，同伴页那句见 teammates.test.ts）；在线 / 没同步过回 null", () => {
     const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
     strictEqual(staleAge(stale, en), "2h ago");
-    strictEqual(en.notes.offline("gpubox", staleAge(stale, en)), "Can't reach cloud computer gpubox. These are the notes as last synced 2h ago.");
-    strictEqual(zh.notes.offline("gpubox", staleAge(stale, zh)), "连不上云电脑 gpubox，这里是 2 小时前同步到的留言。");
     strictEqual(staleAge(ws("gpubox", "a1", offline(null)), en), null);
     strictEqual(staleAge(ws("gpubox", "a1", { status: "online", syncedAt: 1 }), en), null);
   });
@@ -283,6 +281,12 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
     strictEqual(stays(home, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
+  });
+  it("连不上时点了「+」被拒、接着点侧栏「同伴」一行打开同伴页：那一句收起（同伴页在指纹里）", () => {
+    const page = { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } };
+    strictEqual(stays(home, page), false);
+    strictEqual(stays(page, { ...page }), true, "同伴页一直开着、别的没换：留着");
+    strictEqual(stays(page, { ...home, teammates: { host: "gpubox", workspaceId: "ws-other" } }), false, "换到另一个工作区的同伴页");
   });
   it("打开会话 / 同伴页（侧栏「同伴」一行）/ 设置 / 文件：收起", () => {
     strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);

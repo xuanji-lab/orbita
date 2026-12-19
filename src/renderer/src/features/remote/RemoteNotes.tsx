@@ -24,7 +24,6 @@ import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { Notice } from "../chat/ChatView";
 import { SelectButton } from "../settings/SettingControls";
-import { staleAge } from "../../shell/remote-groups.ts";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { noteAboutOf, noteSections, notePersonName, notesToMarkSeen, noteTaskDraft, type LocalSessionRef, type NoteSectionKey } from "./remote-notes.ts";
 import "../settings/providers-view.css";
@@ -120,7 +119,6 @@ export function RemoteNotes(props: {
     <div className="notes-view">
       <div className="notes-scroll">
         <div className="notes-col">
-          {workspace.connection.status === "offline" && <Notice icon="info">{t.notes.offline(workspace.host, staleAge(workspace, t))}</Notice>}
           {filterTitle !== null && (
             <Notice icon="list-filter" exit={{ label: t.notes.showAll, onClick: () => props.onFilter(null) }}>
               {t.notes.aboutFilter(filterTitle)}

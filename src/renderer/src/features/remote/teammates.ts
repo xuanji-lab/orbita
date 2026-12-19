@@ -10,13 +10,15 @@
  *   除我以外的署名人——不看云电脑的名册（名册里没在这里开过会话的人，页里不会出现）。只有未署名的会话时
  *   说几条未署名；别人一条会话都没有时是安静的「还没有别人」，哪怕名册里有人。名册只给留言页签选收件人用。
  *   在跑 = 不是我开的、此刻在跑的（未署名的也算，归档副本不算）。
+ * - 连不上的云电脑（2026-12-20）：快照里是上次同步到的那份。「同伴」一行只说人数（不说「几条在跑」），
+ *   同伴页每人那句摘要不说状态（只写最近一条多久前），页顶说一次「连不上 + 多久前同步到的」（teammatesStaleLine）。
  * - 侧栏选中：同伴页开着，或主对话区开着的是这个共享工作区里别人的 / 未署名的会话（只读打开的那些），
  *   就是这个共享工作区的「同伴」一行。
  */
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { aggregateRunStates } from "../notify/completion-notice.ts";
 import type { Messages } from "../../messages-en.ts";
-import { groupByPerson, isArchivedMirror, remotePieState, type PersonGroup } from "../../shell/remote-groups.ts";
+import { groupByPerson, isArchivedMirror, remotePieState, staleAge, type PersonGroup } from "../../shell/remote-groups.ts";
 import type { RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe } from "./remote-notes.ts";
 
@@ -49,7 +51,7 @@ export function myRows(sessions: readonly RemoteSessionSummary[], me: string): M
 interface TeammatesSummary {
   /** 在这里至少有一条会话（含归档副本）的、除我以外的署名人数 */
   people: number;
-  /** 不是我开的、此刻在跑的（未署名的也算；归档的副本不算） */
+  /** 不是我开的、此刻在跑的（未署名的也算；归档的副本不算）；连不上时恒为 0——那是旧名单，不说「在跑」 */
   running: number;
   /** 不是我开的会话条数（含未署名、含归档副本）：0 = 这里还没有别人的会话 */
   sessions: number;
@@ -64,7 +66,7 @@ export function teammatesSummary(workspace: RemoteWorkspace, me: string): Teamma
   for (const session of others) if (session.author !== null) people.add(session.author.id);
   return {
     people: people.size,
-    running: others.filter((session) => session.state === "running" && !isArchivedMirror(session)).length,
+    running: workspace.connection.status === "offline" ? 0 : others.filter((session) => session.state === "running" && !isArchivedMirror(session)).length,
     sessions: others.length,
     newNotes: unseenForMe(workspace.notes, me),
   };
@@ -82,11 +84,25 @@ export function teammateGroups(sessions: readonly RemoteSessionSummary[], me: st
   return groupByPerson(sessions, me).filter((group) => group.who.kind !== "me");
 }
 
-/** 同伴页一个人那一节标题旁的一句摘要：「1 条出错 · 5 条在跑」；没有亮着的写最近一条多久前由调用方补 */
-export function teammateStateText(group: PersonGroup, me: string, t: Messages): string {
+/**
+ * 同伴页一个人那一节标题旁的一句摘要：「1 条出错 · 5 条在跑」；没有亮着的写最近一条多久前由调用方补。
+ * 连不上（live = false）时是空串：列的是上次同步到的那份，不替它说现在谁在跑、谁出错
+ */
+export function teammateStateText(group: PersonGroup, me: string, live: boolean, t: Messages): string {
+  if (!live) return "";
   return aggregateRunStates(group.sessions.map((session) => remotePieState(session, me)))
     .map((entry) => t.teammates.stateCount[entry.state](entry.count))
     .join(" · ");
+}
+
+/**
+ * 同伴页连不上时页顶那一句（两个页签共用、整页只说一次）：连不上哪台、为什么、这里的会话与留言是多久前同步到的——
+ * 原因与「多久前」与侧栏那一句同源（connection.reason、staleAge）。在线回 null
+ */
+export function teammatesStaleLine(workspace: RemoteWorkspace, t: Messages): string | null {
+  const connection = workspace.connection;
+  if (connection.status !== "offline") return null;
+  return t.teammates.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
 
 /** 主对话区开着的远程会话是不是别人的（别人的 / 未署名的 / 别人的副本，含归档了的）：只读打开的那些 */

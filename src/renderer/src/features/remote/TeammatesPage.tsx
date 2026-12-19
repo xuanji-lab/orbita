@@ -14,14 +14,14 @@ import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessi
 import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { StatusPie } from "../../shell/StatusPie";
-import { mirrorRowText, remotePieState, remoteStateLabel, staleLine, type PersonGroup } from "../../shell/remote-groups.ts";
+import { mirrorRowText, remotePieState, remoteStateLabel, type PersonGroup } from "../../shell/remote-groups.ts";
 import { sessionAgeLabel } from "../../shell/relative-time.ts";
 import { useT } from "../../locale.ts";
 import { Notice } from "../chat/ChatView";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe, type LocalSessionRef } from "./remote-notes.ts";
 import { RemoteNotes, type RemoteNotesTarget } from "./RemoteNotes.tsx";
-import { TEAMMATE_PAGE_SIZE, teammateGroups, teammateStateText } from "./teammates.ts";
+import { TEAMMATE_PAGE_SIZE, teammateGroups, teammatesStaleLine, teammateStateText } from "./teammates.ts";
 import "./teammates.css";
 
 export type TeammatesTab = "sessions" | "notes";
@@ -85,6 +85,8 @@ export function TeammatesPage(props: {
   }, []);
 
   const newNotes = workspace === null || me === null ? 0 : unseenForMe(workspace.notes, me);
+  // 连不上：页顶说一次（两个页签共用），下面两个页签都是上次同步到的那份
+  const stale = workspace === null ? null : teammatesStaleLine(workspace, t);
   const tabs: { id: TeammatesTab; label: string }[] = [
     { id: "sessions", label: t.teammates.tabSessions },
     { id: "notes", label: t.notes.entry },
@@ -106,8 +108,8 @@ export function TeammatesPage(props: {
           <h2 className="tm-title">
             <span className="tm-title-name">{workspace?.name ?? t.teammates.title}</span>
             {workspace !== null && (
-              <span className="ws-host">
-                <Icon name="server" size={12} strokeWidth={1.8} />
+              <span className="ws-host" data-offline={workspace.connection.status === "offline" || undefined}>
+                <Icon name={workspace.connection.status === "offline" ? "server-off" : "server"} size={12} strokeWidth={1.8} />
                 {workspace.host}
               </span>
             )}
@@ -139,6 +141,13 @@ export function TeammatesPage(props: {
             })}
           </div>
         </div>
+        {stale !== null && (
+          <div className="tm-col tm-stale">
+            <Notice icon="server-off" tone="bad">
+              {stale}
+            </Notice>
+          </div>
+        )}
       </div>
       <div
         ref={sessionsRef}
@@ -206,18 +215,11 @@ function SessionsTab(props: {
   const { workspace } = props;
   if (workspace === null) return <PanelEmpty icon="message-square-dashed">{t.notes.aboutGone}</PanelEmpty>;
   const me = workspace.me;
-  // 连不上：照数据说（原因 + 上次同步多久前），下面列的是上次同步到的那份（与侧栏同一句 staleLine）
-  const stale = staleLine(workspace, t);
-  const offline =
-    stale !== null ? (
-      <Notice icon="server-off" tone="bad">
-        {stale}
-      </Notice>
-    ) : null;
+  // 连不上时那一句在页顶（两个页签共用）；这里只把「不说现在的状态」传给每一节
+  const live = workspace.connection.status !== "offline";
   if (me === null) {
     return (
       <>
-        {offline}
         <PanelEmpty icon="user" hint={t.remote.needNameHint} exit={{ label: t.remote.needNameExit, onClick: props.onOpenCloudSettings }}>
           {t.remote.needName(workspace.host)}
         </PanelEmpty>
@@ -230,7 +232,6 @@ function SessionsTab(props: {
   const open = (session: RemoteSessionSummary): void => props.onOpenChat(remoteChatTarget(workspace, props.fixture, session));
   return (
     <>
-      {offline}
       {groups.length === 0 &&
         (roster.length === 0 ? (
           <PanelEmpty icon="user" hint={t.teammates.noOneHint(workspace.host)}>
@@ -246,6 +247,7 @@ function SessionsTab(props: {
           key={group.key}
           group={group}
           me={me}
+          live={live}
           now={now}
           expanded={props.expanded.has(group.key)}
           onExpanded={() => props.onExpanded(toggled(props.expanded, group.key))}
@@ -262,6 +264,8 @@ function SessionsTab(props: {
 function PersonSection(props: {
   group: PersonGroup;
   me: string;
+  /** 连得上：节头摘要说状态；连不上只写最近一条多久前 */
+  live: boolean;
   now: number;
   expanded: boolean;
   onExpanded: () => void;
@@ -273,7 +277,7 @@ function PersonSection(props: {
   const { group } = props;
   const who = group.who;
   const name = who.kind === "person" ? who.name : who.kind === "unsigned" ? t.remote.unsigned : t.remote.me;
-  const summary = teammateStateText(group, props.me, t);
+  const summary = teammateStateText(group, props.me, props.live, t);
   const latest = group.sessions[0] === undefined ? null : Math.max(...group.sessions.map((s) => s.lastActiveAt));
   const shown = props.expanded ? group.sessions : group.sessions.slice(0, TEAMMATE_PAGE_SIZE);
   const hidden = group.sessions.length - shown.length;

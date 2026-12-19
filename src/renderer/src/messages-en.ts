@@ -5614,8 +5614,6 @@ export const en = {
     aboutFilterEmpty: "No notes about this session.",
     showAll: "Show all notes",
     truncated: "Older notes aren't shown: the cloud computer keeps only the most recent ones.",
-    offline: (host: string, synced: string | null) =>
-      `Can't reach cloud computer ${host}. ${synced === null ? "These are the notes as last synced." : `These are the notes as last synced ${synced}.`}`,
     leaveNote: (name: string) => `Leave a note for ${name}`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },
@@ -5643,6 +5641,9 @@ export const en = {
     noOneHint: (host: string) => `Anyone who signs in to ${host} and chooses a name can start sessions here; they show up on this page.`,
     noSessions: "Your teammates haven't started a session here yet.",
     noSessionsHint: "Sessions they start here show up on this page, grouped by person.",
+    /** 连不上时页顶那一句（两个页签共用，只说一次）：同侧栏那句的原因与「多久前」（staleAge） */
+    offline: (host: string, reason: string, synced: string | null) =>
+      `Can't reach cloud computer ${host}: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
   },
   /** 把本地工作区共享到云电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
   share: {

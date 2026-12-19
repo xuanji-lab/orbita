@@ -6,7 +6,7 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import type { RemoteChatTarget } from "./remote-chat.ts";
 import { noteSections, notesToMarkSeen } from "./remote-notes.ts";
-import { myRows, teammateGroups, teammatesRowText, teammatesSelection, teammatesSummary, teammateStateText } from "./teammates.ts";
+import { myRows, teammateGroups, teammatesRowText, teammatesSelection, teammatesStaleLine, teammatesSummary, teammateStateText } from "./teammates.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -177,10 +177,16 @@ describe("teammateGroups / teammateStateText（同伴页「会话」页签）", 
       [session(SAM, "running", 1), session(SAM, "running", 2), session(SAM, "failed", 3), session(SAM, "waiting", 4), session(SAM, "idle", 5)],
       ME,
     );
-    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, en), "1 failed · 2 running");
-    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, zh), "1 条出错 · 2 条在跑");
+    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, true, en), "1 failed · 2 running");
+    strictEqual(sam === undefined ? "" : teammateStateText(sam, ME, true, zh), "1 条出错 · 2 条在跑");
     const [idle] = teammateGroups([session(SAM, "idle", 1)], ME);
-    strictEqual(idle === undefined ? "x" : teammateStateText(idle, ME, en), "");
+    strictEqual(idle === undefined ? "x" : teammateStateText(idle, ME, true, en), "");
+  });
+
+  it("连不上（live = false）：节头不说状态（空串，调用方写最近一条多久前）——哪怕快照里写着在跑、出错", () => {
+    const [sam] = teammateGroups([session(SAM, "running", 1), session(SAM, "failed", 2)], ME);
+    strictEqual(sam === undefined ? "x" : teammateStateText(sam, ME, false, en), "");
+    strictEqual(sam === undefined ? "x" : teammateStateText(sam, ME, false, zh), "");
   });
 });
 
@@ -231,5 +237,38 @@ describe("notesToMarkSeen（同伴页：留言只在留言页签显示着时才�
   it("留言页签显示着：记看得见的、没看过的；已完成那节收着时不算它里面的", () => {
     deepStrictEqual(notesToMarkSeen(true, sections, false), [unseenToMe.id]);
     deepStrictEqual(notesToMarkSeen(true, sections, true), [unseenToMe.id, doneUnseen.id]);
+  });
+});
+
+describe("连不上的云电脑（2026-12-20：同伴一行、同伴页带上旧名单的规矩）", () => {
+  const HOUR = 3_600_000;
+  const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
+  const roster = { items: [note(SAM, ME)], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };
+
+  it("「同伴」一行只说人数，不说几条在跑（哪怕快照里写着在跑）；角标照旧", () => {
+    const ws = workspace([session(SAM, "running", 1), session(SAM, "running", 2), session(JORDAN, "idle", 3)], {
+      connection: offline(Date.now() - 2 * HOUR),
+      notes: roster,
+    });
+    const summary = teammatesSummary(ws, ME);
+    strictEqual(summary.running, 0);
+    strictEqual(summary.newNotes, 1);
+    deepStrictEqual(teammatesRowText(summary, en), { text: "Teammates · 2 people", quiet: false });
+    strictEqual(teammatesRowText(summary, zh).text, "同伴 · 2 人");
+  });
+
+  it("没有别人的会话时照旧是安静的「还没有别人」；只有未署名的照旧说未署名", () => {
+    const quiet = teammatesSummary(workspace([session(ME, "idle", 1)], { connection: offline(1), notes: roster }), ME);
+    deepStrictEqual(teammatesRowText(quiet, en), { text: "Teammates · no one else yet", quiet: true });
+    const unsigned = teammatesSummary(workspace([session(null, "idle", 1)], { connection: offline(1) }), ME);
+    strictEqual(teammatesRowText(unsigned, zh).text, "同伴 · 1 条未署名的会话");
+  });
+
+  it("同伴页页顶那一句：连不上哪台、为什么、会话与留言是多久前同步到的（与侧栏同一个「多久前」）；从没同步过另说；在线回 null", () => {
+    const stale = workspace([], { connection: offline(Date.now() - 2 * HOUR) });
+    strictEqual(teammatesStaleLine(stale, en), "Can't reach cloud computer gpubox: connection timed out. These are the sessions and notes as last synced 2h ago.");
+    strictEqual(teammatesStaleLine(stale, zh), "连不上云电脑 gpubox：连接超时。这里是上次同步到的会话与留言，同步于 2 小时前。");
+    strictEqual(teammatesStaleLine(workspace([], { connection: offline(null) }), en), "Can't reach cloud computer gpubox: connection timed out. Never synced.");
+    strictEqual(teammatesStaleLine(workspace([]), en), null);
   });
 });
