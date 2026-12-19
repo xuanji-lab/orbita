@@ -192,8 +192,9 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
       failure: { failure: result.failure, detail: result.detail },
       loading: false,
       fixture: current.fixture || result.fixture === true,
-      // 读失败时正在写的那段已经无从续上，不再画
-      partial: null,
+      // 读失败时正在写的那段已经无从续上，不再画；停下时留着的那段（stopped）是已经定了的样子，照旧留着
+      // （「已停止」那句与「连不上」那句各说各的事，不矛盾；2026-12-20）
+      partial: current.partial?.stopped === true ? current.partial : null,
     };
   }
   let records: RemoteRecord[];

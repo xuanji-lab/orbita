@@ -6,7 +6,16 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { ReadOthersCard } from "@shared/agent-ipc";
-import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, offlineText, remoteComposerState, remoteTargetOfCloudCard, transcriptWithPartial } from "./remote-chat.ts";
+import {
+  authorLabelOf,
+  EMPTY_REMOTE_CHAT,
+  mergeRemoteRead,
+  offlineText,
+  remoteComposerState,
+  remoteTargetOfCloudCard,
+  transcriptWithPartial,
+  type RemoteChatData,
+} from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
 const SAM: RemoteAuthor = { id: "b".repeat(32), name: "Sam Lee" };
@@ -314,5 +323,36 @@ describe("offlineText：连不上时对话区底部那一句（2026-12-20）", (
   it("这次读到过一些、后来断了：照旧说连不上哪台", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, records: [{ id: "r1", role: "user" as const, content: [{ type: "text" as const, text: "x" }], timestamp: 1 }] };
     strictEqual(offlineText(en, "gpubox", data), "Can't reach cloud computer gpubox.");
+  });
+});
+
+describe("停下留着的半截回复 × 连不上（2026-12-20）", () => {
+  const ok = (partial: RemoteChatData["partial"]): RemoteReadResult => ({
+    ok: true,
+    records: [{ id: "u1", role: "user", content: [{ type: "text", text: "跑一下" }], timestamp: 1 }],
+    authors: [],
+    reset: true,
+    cursor: "c1",
+    turn: null,
+    turnFailure: null,
+    partial,
+  });
+  const offline: RemoteReadResult = { ok: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
+
+  it("停下留着的那段：连不上之后照旧留着（「已停止」与「连不上」各说各的），连回来的整份照常换上", () => {
+    const stopped = { turnId: "t1", text: "写到一半", thinking: "", stopped: true as const };
+    const shown = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok(stopped));
+    const cut = mergeRemoteRead(shown, offline);
+    deepStrictEqual(cut.partial, stopped);
+    strictEqual(cut.failure?.failure, "offline");
+    strictEqual(offlineText(en, "gpubox", cut), "Can't reach cloud computer gpubox.");
+    const back = mergeRemoteRead(cut, ok(null));
+    strictEqual(back.partial, null);
+    strictEqual(back.failure, null);
+  });
+
+  it("还在写的那段：连不上就不再画（无从续上）", () => {
+    const shown = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ turnId: "t1", text: "正在写", thinking: "" }));
+    strictEqual(mergeRemoteRead(shown, offline).partial, null);
   });
 });
