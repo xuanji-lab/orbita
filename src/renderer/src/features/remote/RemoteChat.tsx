@@ -61,11 +61,26 @@ export function RemoteChat(props: {
   onCreated: () => void;
   /** 登录不可用时的出口：去设置 › 云电脑 */
   onOpenCloudSettings: () => void;
+  /**
+   * 留言（2026-12-19）：别人的会话里「给他留言」（预填收件人与关于这条，打开留言视图）；
+   * 我自己的会话里有几条关于它的 open 留言（工具条上一个小标记，点开留言视图只看关于它的）
+   */
+  notes: {
+    aboutCount: number;
+    /**
+     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台云电脑的名册里；
+     * App 按当下的快照查（会话的署名 id），查不到是 null，不出「给他留言」
+     */
+    leaveTo: { name: string } | null;
+    onLeave: () => void;
+    onOpenAbout: () => void;
+  };
 }) {
   const t = useT();
   const { target } = props;
   const [data, setData] = useState<RemoteChatData>(target.isNew ? { ...EMPTY_REMOTE_CHAT, loading: false } : EMPTY_REMOTE_CHAT);
-  const [draft, setDraft] = useState("");
+  // 「从这条留言开个任务」：新开的会话带着预填的文字进来，不发，发不发由人定
+  const [draft, setDraft] = useState(target.initialDraft ?? "");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 「重试」：重新看一次（订阅即推全量） */
@@ -152,7 +167,17 @@ export function RemoteChat(props: {
     running: composerState.kind === "mine",
     onSend: send,
     onStop: stop,
-    bar: <RemoteBar host={target.host} workspace={target.workspaceName} fixture={data.fixture || target.fixture} foreign={foreign} />,
+    bar: (
+      <RemoteBar
+        host={target.host}
+        workspace={target.workspaceName}
+        fixture={data.fixture || target.fixture}
+        foreign={foreign}
+        // 只在我自己的会话里出：别人的会话那边有「给他留言」，镜像会话不在留言的范围里
+        notesAbout={target.notMine === undefined && mirror === undefined && !target.isNew ? props.notes.aboutCount : 0}
+        onOpenNotes={props.notes.onOpenAbout}
+      />
+    ),
     notices: (
       <RemoteNotices
         mirror={mirror}
@@ -161,6 +186,7 @@ export function RemoteChat(props: {
         host={target.host}
         data={data}
         notMine={target.notMine}
+        leaveNote={props.notes.leaveTo === null ? undefined : { label: t.notes.leaveNote(props.notes.leaveTo.name), onClick: props.notes.onLeave }}
         problem={problem}
         onRetry={() => setWatchNonce((n) => n + 1)}
         onOpenCloudSettings={props.onOpenCloudSettings}
@@ -265,7 +291,15 @@ function remoteSession(
  * 输入框底栏：固定的「Claude Code · 云电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
  * 镜像会话换成「只读 · 在 X 的电脑上运行」（没有免确认那一句：这里什么都不会执行）
  */
-function RemoteBar(props: { host: string; workspace: string; fixture: boolean; foreign: ForeignTranscript }) {
+function RemoteBar(props: {
+  host: string;
+  workspace: string;
+  fixture: boolean;
+  foreign: ForeignTranscript;
+  /** 关于这条会话的 open 留言有几条；0 不画 */
+  notesAbout: number;
+  onOpenNotes: () => void;
+}) {
   const t = useT();
   return (
     <span className="remote-bar">
@@ -285,6 +319,19 @@ function RemoteBar(props: { host: string; workspace: string; fixture: boolean; f
             {t.remoteChat.autoExec}
           </span>
         </>
+      )}
+      {props.notesAbout > 0 && (
+        // 只画图标与数，整句放在提示里：工具条窄，一句话会挤掉主机标记
+        <button
+          type="button"
+          className="remote-marker remote-notes-marker"
+          title={t.notes.aboutIndicator(props.notesAbout)}
+          aria-label={t.notes.aboutIndicator(props.notesAbout)}
+          onClick={props.onOpenNotes}
+        >
+          <Icon name="message-square" size={13} strokeWidth={1.8} />
+          {props.notesAbout}
+        </button>
       )}
       {props.fixture && (
         <span className="remote-fixture" title={t.remoteChat.fixtureTip}>
@@ -323,11 +370,13 @@ function RemoteNotices(props: {
   data: RemoteChatData;
   /** 不是我开的会话（别人的 / 未署名的）：恒有一行只读说明；undefined = 我的 */
   notMine: RemoteNotMine | undefined;
+  /** 别人的会话（含镜像副本）：只读说明那行的出口「给他留言」（写给他，关于这条）；undefined = 不出 */
+  leaveNote: { label: string; onClick: () => void } | undefined;
   problem: ActionProblem | null;
   onRetry: () => void;
   onOpenCloudSettings: () => void;
 }) {
-  const { t, data, problem } = props;
+  const { t, data, problem, notMine } = props;
   const failure = data.failure;
   const noLogin = problem !== null && problem.kind === "send" && problem.failure === "no-login";
   const noName = problem !== null && problem.kind === "send" && problem.failure === "no-name";
@@ -337,7 +386,17 @@ function RemoteNotices(props: {
       ? data.turnFailure.detail
       : null;
   if (props.mirror !== undefined) {
-    return <MirrorNotices t={t} host={props.host} mirror={props.mirror} foreign={props.foreign} data={data} onRetry={props.onRetry} />;
+    return (
+      <MirrorNotices
+        t={t}
+        host={props.host}
+        mirror={props.mirror}
+        foreign={props.foreign}
+        data={data}
+        onRetry={props.onRetry}
+        leaveNote={props.mirror.mine ? undefined : props.leaveNote}
+      />
+    );
   }
   return (
     <>
@@ -351,8 +410,14 @@ function RemoteNotices(props: {
         />
       )}
       {/* 只有开它的人能接着聊：只说是谁的（名字），不说设备、主机 */}
-      {props.notMine !== undefined && (
-        <Notice icon="lock">{props.notMine.kind === "person" ? t.remoteChat.othersSession(props.notMine.name) : t.remoteChat.unsignedSession}</Notice>
+      {notMine !== undefined && (
+        <Notice
+          icon="lock"
+          // 别人的会话不能接着聊，留句话给他是这里的出路（主入口）；未署名的没人可写给
+          exit={notMine.kind === "person" ? props.leaveNote : undefined}
+        >
+          {notMine.kind === "person" ? t.remoteChat.othersSession(notMine.name) : t.remoteChat.unsignedSession}
+        </Notice>
       )}
       {/*
         登录不可用：上一回合以登录失效结束（turnFailure auth），或这一句因为云电脑上没有可用登录没起来（no-login）——
@@ -422,6 +487,8 @@ function MirrorNotices(props: {
   foreign: ForeignTranscript;
   data: RemoteChatData;
   onRetry: () => void;
+  /** 别人的副本（归档了的也是）：只读那行的出口「给他留言」 */
+  leaveNote: { label: string; onClick: () => void } | undefined;
 }) {
   const { t, mirror, data } = props;
   const where = foreignWhere(props.foreign, t);
@@ -448,7 +515,9 @@ function MirrorNotices(props: {
         )
       )}
       {!gone && !unsupported && !state.ownerOnline && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
-      <Notice icon="lock">{t.remoteMirror.readOnly(where)}</Notice>
+      <Notice icon="lock" exit={props.leaveNote}>
+        {t.remoteMirror.readOnly(where)}
+      </Notice>
     </>
   );
 }
