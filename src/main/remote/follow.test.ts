@@ -11,6 +11,7 @@ import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
 import { installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
+import { NO_NOTES } from "./notes.ts";
 
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
 const SID2 = "dddddddd-3333-4333-8333-dddddddddddd";
@@ -76,7 +77,7 @@ async function makeRig(): Promise<Rig> {
   const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }], links: [] };
   const snapshot: RemoteSnapshot = {
-    workspaces: [{ id: "ws-000000000001", host: HOST, dir: workDir, name: "ddpm", me: meId, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+    workspaces: [{ id: "ws-000000000001", host: HOST, dir: workDir, name: "ddpm", me: meId, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES }],
   };
   let syncs = 0;
   return {

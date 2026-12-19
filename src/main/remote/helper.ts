@@ -630,7 +630,10 @@ def cmd_list(args):
     mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], people, now_cloud)
     for item in result:
         item["mirrors"] = mirrors.get(item["id"], [])
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud}
+    # 留言跟着同一次 list 走（不另轮询）：客户端带上次的指纹（notesSig），没变只多一次 stat、回一个 unchanged；
+    # 名册每次都回（很小）：留言里只有 id，名字由客户端现查，改名不必等留言文件变
+    notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
+    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "people": people_list(people), "notes": notes}
 
 
 # ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
@@ -2561,6 +2564,272 @@ def cmd_probe(args):
     }
 
 
+# ---- 留言（2026-12-19）：~/.orbita-shared/notes.jsonl ----
+#
+# 只追加、一行一条记录，在 notes.lock 下写（flock）。0600。写之前若文件末尾不是换行（上一次写到一半被 kill），
+# 先补一个换行：半截行自成一行、读的时候当坏行跳过，不会把下一条粘坏。四种记录：
+#   {"v":1,"kind":"note","id":<16 位十六进制>,"ws":<共享工作区 id>,"from":<身份 id>,"to":<身份 id 或 "everyone">,
+#    "text":<去过首尾空白的正文>,"about":<会话 UUID 或 null>,"at":<ms>}
+#   {"v":1,"kind":"state","note":<id>,"state":"open"|"done","by":<身份 id>,"at":<ms>}
+#   {"v":1,"kind":"retract","note":<id>,"by":<身份 id>,"at":<ms>}
+#   {"v":1,"kind":"compacted","at":<ms>}：压缩后文件的第一行，说明更早的已经丢了
+# 读（fold_notes）：只读文件最后 NOTES_READ_BYTES，坏行跳过；状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效），
+# 撤回的整条不回；最多回最近的 NOTES_MAX_RETURNED 条（整台云电脑）。读不全（文件更大 / 压缩过 / 超过条数）标 truncated。
+# 界：追加之后文件超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头，临时文件 + rename）——
+# 读者本来就只读最后那一段，看到的不变。撤回只是不再显示：原文留在文件里，直到被压缩掉。
+# 记录里只有身份 id，没有名字：客户端按 list 回的名册现查（改名即变、被移除的人不署名）。
+# 留言是给人看的纯文本：本脚本没有任何命令把它交给 claude，客户端也不放进任何会话的上下文。
+
+NOTES_READ_BYTES = 1048576
+NOTES_COMPACT_BYTES = 4194304
+NOTES_MAX_RETURNED = 300
+MAX_NOTE_TEXT = 2000
+NOTE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+WS_ID_RE = re.compile(r"^ws-[0-9a-f]{12}$")
+# JavaScript String.prototype.trim 的那张表（空白 + 行终止符 + BOM）：客户端按 trim 之后算长度，这里按同一张表 strip
+JS_TRIM = "".join(chr(code) for code in [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680] + list(range(0x2000, 0x200B)) + [0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF])
+
+
+def clean_note_text(value):
+    # 与客户端 noteTextProblem 同一条：去首尾空白后 1–2000 个码点；换行、制表符以外的控制字符（含回车）、
+    # 落单的代理项、改写方向的控制符一律拒。不合格回 None
+    if not isinstance(value, str):
+        return None
+    text = value.strip(JS_TRIM)
+    if not text:
+        return None
+    for ch in text:
+        if (unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\t\n") or ch in BIDI_CONTROLS:
+            return None
+    if len(text) > MAX_NOTE_TEXT:
+        return None
+    return text
+
+
+def notes_path(home):
+    return os.path.join(shared_dir(home), "notes.jsonl")
+
+
+def notes_sig(home):
+    # 留言文件此刻的指纹：list 带着上次的来，没变就不重读、不重传（每 5 秒一次的同步只多一次 stat）
+    try:
+        st = os.stat(notes_path(home))
+    except OSError:
+        return "none"
+    return str(st.st_ino) + ":" + str(st.st_size) + ":" + str(st.st_mtime_ns)
+
+
+def note_may(note, who, action):
+    # 撤回只有作者；标完成 / 重新打开是作者与收件人，写给所有人的谁都行（调用方已确认 who 在名册里）
+    if action == "retract":
+        return note["from"] == who
+    return note["from"] == who or note["to"] == "everyone" or note["to"] == who
+
+
+def is_person_id(value):
+    return isinstance(value, str) and PERSON_ID_RE.match(value) is not None
+
+
+def parse_note_record(obj):
+    nid = obj.get("id")
+    ws = obj.get("ws")
+    sender = obj.get("from")
+    to = obj.get("to")
+    about = obj.get("about")
+    at = obj.get("at")
+    text = clean_note_text(obj.get("text"))
+    if not isinstance(nid, str) or NOTE_ID_RE.match(nid) is None:
+        return None
+    if not isinstance(ws, str) or WS_ID_RE.match(ws) is None:
+        return None
+    if not is_person_id(sender) or (to != "everyone" and not is_person_id(to)):
+        return None
+    if (about is not None and not is_uuid(about)) or text is None or not is_count(at):
+        return None
+    return {"id": nid, "ws": ws, "from": sender, "to": to, "text": text, "about": about, "at": at, "state": "open", "doneBy": None, "doneAt": None}
+
+
+def fold_notes(home):
+    # 回 (新 → 旧的留言列表, truncated)。文件没有 = 没人留过言
+    try:
+        with open(notes_path(home), "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            start = max(0, size - NOTES_READ_BYTES)
+            # 从窗口前一个字节读起：它是换行，窗口恰好从行首开始，不多丢一行
+            handle.seek(max(0, start - 1))
+            data = handle.read(size - max(0, start - 1))
+    except OSError:
+        return [], False
+    truncated = start > 0
+    if start > 0:
+        cut = data.find(b"\n")
+        data = data[cut + 1:] if cut >= 0 else b""
+    notes = {}
+    for raw in data.split(b"\n"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        kind = obj.get("kind")
+        if kind == "compacted":
+            truncated = True
+            continue
+        if kind == "note":
+            note = parse_note_record(obj)
+            if note is not None and note["id"] not in notes:
+                notes[note["id"]] = note
+            continue
+        target = notes.get(obj.get("note")) if isinstance(obj.get("note"), str) else None
+        by = obj.get("by")
+        at = obj.get("at")
+        if target is None or not is_person_id(by) or not is_count(at):
+            continue
+        if kind == "retract" and note_may(target, by, "retract"):
+            del notes[target["id"]]
+        elif kind == "state" and obj.get("state") in ("open", "done") and note_may(target, by, "state"):
+            done = obj.get("state") == "done"
+            target["state"] = obj.get("state")
+            target["doneBy"] = by if done else None
+            target["doneAt"] = at if done else None
+    items = sorted(notes.values(), key=lambda item: item["at"], reverse=True)
+    if len(items) > NOTES_MAX_RETURNED:
+        items = items[:NOTES_MAX_RETURNED]
+        truncated = True
+    return items, truncated
+
+
+def list_notes(home, known_sig, ws_ids):
+    # list 的留言部分：指纹没变回 unchanged（客户端沿用上一份），变了回这些共享工作区的全部留言
+    sig = notes_sig(home)
+    if known_sig == sig:
+        return {"sig": sig, "unchanged": True}
+    items, truncated = fold_notes(home)
+    return {"sig": sig, "items": [item for item in items if item["ws"] in ws_ids], "truncated": truncated}
+
+
+def compact_notes(home):
+    # 在 notes.lock 里调：改写成最后 NOTES_READ_BYTES 的整行（compacted 行打头），读者看到的不变
+    path = notes_path(home)
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        handle.seek(max(0, size - NOTES_READ_BYTES - 1))
+        data = handle.read()
+    cut = data.find(b"\n")
+    keep = data[cut + 1:] if cut >= 0 else b""
+    header = (json.dumps({"v": 1, "kind": "compacted", "at": now_ms()}) + "\n").encode("utf-8")
+    temp = path + ".tmp-" + str(os.getpid())
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        write_all(fd, header + keep)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temp, path)
+
+
+def append_note_record(home, build):
+    # build(当前折叠结果 id → 留言) → 要追加的记录（None = 不用写）；在锁里调，权限按锁里那一刻的折叠结果判——
+    # 两个人同时撤回 / 标记，后到的看得见先到的。整行一次 write（锁里，不会与别的客户端交错）+ fsync
+    ensure_dir0700(shared_dir(home))
+    path = notes_path(home)
+    lockpath = os.path.join(shared_dir(home), "notes.lock")
+    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        items, _ = fold_notes(home)
+        record = build({item["id"]: item for item in items})
+        if record is not None:
+            line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+            fd = open_private(path, True)
+            try:
+                size = os.fstat(fd).st_size
+                if size > 0:
+                    with open(path, "rb") as check:
+                        check.seek(size - 1)
+                        if check.read(1) != b"\n":
+                            line = b"\n" + line
+                write_all(fd, line)
+                os.fsync(fd)
+                size = os.fstat(fd).st_size
+            finally:
+                os.close(fd)
+            if size > NOTES_COMPACT_BYTES:
+                compact_notes(home)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return record
+
+
+def require_note_id(args):
+    nid = args.get("noteId")
+    if not isinstance(nid, str) or NOTE_ID_RE.match(nid) is None:
+        raise HelperError("invalid", "noteId must be 16 lowercase hex characters")
+    return nid
+
+
+def cmd_note_post(args):
+    # 作者是调用方的身份（名册里没有 = 没起名，不能留言）；收件人得在名册里、不是自己；工作区得在名单里
+    home = os.path.expanduser("~")
+    ws = args.get("workspaceId")
+    to = args.get("to")
+    about = args.get("about")
+    text = clean_note_text(args.get("text"))
+    if not isinstance(ws, str) or WS_ID_RE.match(ws) is None:
+        raise HelperError("invalid", "workspaceId must be ws- followed by 12 lowercase hex characters")
+    if text is None:
+        raise HelperError("invalid", "text must be 1-" + str(MAX_NOTE_TEXT) + " characters after trimming, with no control characters other than newline and tab")
+    if about is not None and not is_uuid(about):
+        raise HelperError("invalid", "about must be a session id or null")
+    if to != "everyone" and not is_person_id(to):
+        raise HelperError("invalid", "to must be a person id or everyone")
+    me = require_identity(home, args)["id"]
+    if to == me:
+        raise HelperError("invalid", "a note cannot be addressed to its author")
+    if to != "everyone" and to not in read_people(home):
+        raise HelperError("unknown-recipient", "no such person on this cloud computer")
+    if ws not in set(entry["id"] for entry in read_workspaces(home)):
+        raise HelperError("unknown-workspace", "no shared workspace with this id")
+
+    def build(_notes):
+        return {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
+
+    record = append_note_record(home, build)
+    return {"id": record["id"], "at": record["at"]}
+
+
+def change_note(args, action, record_of):
+    # 标记 / 撤回共用：留言得在（折叠窗口里、没被撤回），调用方得有权（note_may）。refusal：not-found / not-allowed
+    home = os.path.expanduser("~")
+    nid = require_note_id(args)
+    me = require_identity(home, args)["id"]
+
+    def build(notes):
+        note = notes.get(nid)
+        if note is None:
+            raise HelperError("not-found", "no such note (retracted, or older than what is kept)")
+        if not note_may(note, me, action):
+            raise HelperError("not-allowed", "only the author" + ("" if action == "retract" else " or the recipient") + " can do this")
+        return record_of(note, me)
+
+    append_note_record(home, build)
+    return {"id": nid}
+
+
+def cmd_note_mark(args):
+    state = args.get("state")
+    if state not in ("open", "done"):
+        raise HelperError("invalid", "state must be open or done")
+    # 已经是这个状态：不追加（幂等），也不算错
+    return change_note(args, "state", lambda note, me: None if note["state"] == state else {"v": 1, "kind": "state", "note": note["id"], "state": state, "by": me, "at": now_ms()})
+
+
+def cmd_note_retract(args):
+    return change_note(args, "retract", lambda note, me: {"v": 1, "kind": "retract", "note": note["id"], "by": me, "at": now_ms()})
+
+
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--run":
         # 回合包装进程（start 派生的脱离终端的子进程）：不进 JSON 协议，退出码即结果
@@ -2600,6 +2869,9 @@ def main():
         "mirror-state": cmd_mirror_state,
         "mirror-remove": cmd_mirror_remove,
         "mirror-unlink": cmd_mirror_unlink,
+        "note-post": cmd_note_post,
+        "note-mark": cmd_note_mark,
+        "note-retract": cmd_note_retract,
     }
     if cmd == "mirror-push":
         # 数据体走 stdin（argv 有单参数长度上限）；超上限整批拒

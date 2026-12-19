@@ -162,6 +162,7 @@ import { RemoteChatService } from "./remote/chat-service.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
 import { loadRemoteConfig } from "./remote/config.ts";
 import { RemoteService } from "./remote/service.ts";
+import { RemoteNotesService } from "./remote/notes.ts";
 import { PanelUsageStore } from "./panel-usage/store.ts";
 import { registerRightPanelMemoryIpc } from "./right-panel-memory/ipc.ts";
 import { RightPanelMemoryStore } from "./right-panel-memory/store.ts";
@@ -687,8 +688,24 @@ void app.whenReady().then(async () => {
     });
     app.on("before-quit", () => void mirror?.stop());
   }
-  // read_others（agent 读云电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）
-  const cloudSessions = registerRemoteIpc(remoteScene, remoteService, remoteChat, join(configDir, "remote.json"), cloudSetup, mirror, remoteViewCache);
+  // 留言（remote:note-*）：发 / 改经 ssh 交给助手，成功后立刻同步一次侧栏快照（留言跟着快照走，不另轮询）
+  const remoteNotes = new RemoteNotesService({
+    loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
+    getSnapshot: () => remoteService.currentSnapshot,
+    sync: () => remoteService.sync(),
+  });
+  // read_others（agent 读云电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
+  // 它只读会话，留言不在它能读的范围里（留言从不进模型）
+  const cloudSessions = registerRemoteIpc(
+    remoteScene,
+    remoteService,
+    remoteChat,
+    join(configDir, "remote.json"),
+    cloudSetup,
+    mirror,
+    remoteViewCache,
+    remoteNotes,
+  );
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，

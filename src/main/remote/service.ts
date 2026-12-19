@@ -14,11 +14,18 @@
  * retry（IPC）：立刻全量同步一次，回新快照。
  * 配置文件每次同步现读：手改 remote.json 不用重启。文件被删 → 推一次 null，之后继续等它回来。
  * 同步去重：上一次还没完就又到点了，共享同一个 Promise（ssh 有连接复用，但没必要叠着跑）。
+ *
+ * 留言（notes.ts）跟着同一次同步回来：这里按云电脑缓存上次读到的留言（list 带指纹，没变助手只回 unchanged），
+ * 并给每条盖上本机记的看过（<configDir>/remote-notes-seen.json）。标看过（markNotesSeen）不连云电脑：
+ * 记下、重新盖一遍、推给订阅者。
  */
+import { dirname, join } from "node:path";
+import type { RemoteNotesSeenArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspaceRef } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, type RemoteConfig } from "./config.ts";
 import { HelperTransportError } from "./helper-client.ts";
+import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import { syncRemote } from "./source.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
@@ -41,10 +48,12 @@ export interface RemoteServiceDeps {
   loadConfig?: () => Promise<RemoteConfig | null>;
   /** 内容没变时也推一次的心跳间隔（刷新「上次同步」的显示）；默认 60 秒 */
   heartbeatMs?: number;
+  /** 本机记「看过哪些留言」的文件；默认与 remote.json 同目录的 remote-notes-seen.json */
+  notesSeenPath?: string;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath">> & {
     exec: SshExecutor;
     loadConfig: () => Promise<RemoteConfig | null>;
   };
@@ -62,8 +71,12 @@ export class RemoteService {
   /** 订阅者：key 是 IPC 层的 webContents（对象身份），value 是推快照的口子 */
   private readonly subscribers = new Map<object, SnapshotSink>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** 各台云电脑上次读到的留言（键 = host.id）：list 带它的指纹，没变助手不重传 */
+  private readonly notesCache = new Map<string, HostNotes>();
+  private readonly seen: NotesSeenStore;
 
   constructor(deps: RemoteServiceDeps) {
+    this.seen = new NotesSeenStore(deps.notesSeenPath ?? join(dirname(deps.configPath), "remote-notes-seen.json"));
     this.deps = {
       exec: deps.exec ?? createSystemSshExecutor(),
       now: deps.now ?? (() => Date.now()),
@@ -156,6 +169,28 @@ export class RemoteService {
     return this.inFlight;
   }
 
+  /**
+   * 把一些留言记成看过（打开留言视图时看得见的那些）：只写本机，不连云电脑。有变化就重新盖一遍看过、推给所有订阅者。
+   * 工作区不在快照里、我还没起名：什么都不做
+   */
+  async markNotesSeen(args: RemoteNotesSeenArgs): Promise<void> {
+    const snapshot = this.currentSnapshot;
+    const workspace = snapshot?.workspaces.find((candidate) => candidate.host === args.host && candidate.id === args.workspaceId);
+    if (snapshot === null || workspace === undefined || workspace.me === null) return;
+    const config = await this.deps.loadConfig();
+    const host = config?.hosts.find((candidate) => candidate.name === args.host);
+    if (config === null || host === undefined) return;
+    const known = new Set(workspace.notes.items.map((note) => note.id));
+    if (!(await this.seen.mark(seenKey(host.id, workspace.me), args.noteIds.filter((id) => known.has(id))))) return;
+    // 等着的同步可能正要换快照：以此刻手上最新的为准再盖一遍
+    const latest = this.snapshot;
+    if (latest === null) return;
+    this.snapshot = withSeen(latest, config, this.seen);
+    this.lastKey = contentKey(this.snapshot);
+    this.lastPushAt = this.deps.now();
+    this.broadcast(this.snapshot);
+  }
+
   /** 逐个发给仍登记着的订阅者；一个订阅者的 sink 炸了不拖累别人 */
   private broadcast(snapshot: RemoteSnapshot | null): void {
     for (const sink of this.subscribers.values()) {
@@ -200,7 +235,10 @@ export class RemoteService {
               : { reason: "unknown", detail: (failure instanceof Error ? failure.message : String(failure)).slice(0, 200) },
           );
         },
+        notesCache: this.notesCache,
       });
+      await this.seen.load();
+      next = withSeen(next, config, this.seen);
     } catch (error) {
       // syncRemote 内部已按主机兜错，走到这说明是没想到的 bug：保留现状，本轮不推，
       // 别让定时器每 5 秒抛一次未处理的 rejection
@@ -236,6 +274,7 @@ function contentKey(snapshot: RemoteSnapshot): string {
       status: workspace.connection.status,
       reason: workspace.connection.status === "offline" ? workspace.connection.reason : null,
       sessions: workspace.sessions,
+      notes: workspace.notes,
     })),
   });
 }

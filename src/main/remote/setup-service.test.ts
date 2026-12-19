@@ -9,6 +9,7 @@ import { CloudSetupService } from "./setup-service.ts";
 import { syncRemote } from "./source.ts";
 import { cloudUnreachableOf, offlineReasonOf, type SshExecRequest, type SshExecResult } from "./ssh-exec.ts";
 import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { NO_NOTES } from "./notes.ts";
 
 const SECRET = "sk-ant-oat01-THIS-MUST-NEVER-LEAVE-THE-CLOUD";
 
@@ -298,7 +299,7 @@ describe("自动登录目录与发话", () => {
     await writeFile(claude, `#!/bin/sh\ncat > /dev/null\necho "$CLAUDE_CONFIG_DIR" > "${join(rig.rig.root, "config-dir.txt")}"\n`, "utf8");
     await chmod(claude, 0o755);
     const snapshot: RemoteSnapshot = {
-      workspaces: [{ id: "ws-000000000001", host: "本地", dir: workDir, name: "ddpm", me: null, connection: { status: "online", syncedAt: 1 }, sessions: [] }],
+      workspaces: [{ id: "ws-000000000001", host: "本地", dir: workDir, name: "ddpm", me: null, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES }],
     };
     const chat = new RemoteChatService({
       exec: rig.rig.exec,

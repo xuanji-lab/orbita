@@ -1,0 +1,544 @@
+/**
+ * 留言：云电脑上的助手（note-post / note-mark / note-retract、list 带回的留言）与主进程（RemoteNotesService、
+ * source 的解析、本机记的看过）。助手走生产同一条命令路径（本地 shell 执行器扮演 ssh，HOME 是临时目录），
+ * 不碰真服务器、不碰本机的 ~/.orbita-shared。
+ */
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NOTE_TEXT_MAX, type RemoteNoteUpdateArgs } from "../../shared/remote-notes.ts";
+import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
+import type { RemoteConfig } from "./config.ts";
+import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
+import { NotesSeenStore, parseHelperNotes, RemoteNotesService, seenKey, withSeen, workspaceNotes } from "./notes.ts";
+import { RemoteService } from "./service.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { addRemoteWorkspace } from "./workspaces.ts";
+
+const ME = testPersonId("a");
+const SAM = testPersonId("b");
+const JORDAN = testPersonId("c");
+const NOBODY = testPersonId("d");
+const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+interface ListedNote {
+  id: string;
+  ws: string;
+  from: string;
+  to: string;
+  text: string;
+  about: string | null;
+  state: string;
+  doneBy: string | null;
+}
+interface ListData {
+  people: { id: string; name: string }[];
+  notes: { sig: string; unchanged?: true; items?: ListedNote[]; truncated?: boolean };
+}
+
+/** rig 上起三个人、登记一个共享工作区，回工作区 id */
+async function prepare(rig: TestRig): Promise<string> {
+  await nameOnRig(rig, ME, "Alex");
+  await nameOnRig(rig, SAM, "Sam");
+  await nameOnRig(rig, JORDAN, "Jordan");
+  const dir = join(rig.root, "proj");
+  await mkdir(dir, { recursive: true });
+  const entry = await addRemoteWorkspace(rig.exec, "local", { dir, name: "测试工作区", identityId: ME });
+  return entry.id;
+}
+
+async function helper<T>(rig: TestRig, cmd: string, args: Record<string, unknown>): Promise<T> {
+  return callHelper<T>(rig.exec, "local", await ensureHelper(rig.exec, "local"), { cmd, args });
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof HelperCallError) return error.code;
+    throw error;
+  }
+  return "ok";
+}
+
+async function post(rig: TestRig, from: string, ws: string, to: string, text: string, about: string | null = null): Promise<string> {
+  const data = await helper<{ id: string }>(rig, "note-post", { identityId: from, workspaceId: ws, to, text, about });
+  return data.id;
+}
+
+async function listNotes(rig: TestRig, notesSig?: string): Promise<ListData> {
+  return helper<ListData>(rig, "list", { identityId: ME, ...(notesSig === undefined ? {} : { notesSig }) });
+}
+
+function notesFile(rig: TestRig): string {
+  return join(rig.home, ".orbita-shared", "notes.jsonl");
+}
+
+async function withRig(run: (rig: TestRig, ws: string) => Promise<void>): Promise<void> {
+  const rig = await makeTestRig();
+  try {
+    await run(rig, await prepare(rig));
+  } finally {
+    await rig.cleanup();
+  }
+}
+
+describe("助手：发留言", () => {
+  test("发出去 list 就带回来：作者是调用方、正文去过首尾空白、文件与锁都是 0600；名册每次都回", async () => {
+    await withRig(async (rig, ws) => {
+      const id = await post(rig, ME, ws, SAM, "  消融我来跑，\n文字你来写  ", SESSION);
+      assert.match(id, /^[0-9a-f]{16}$/);
+      const data = await listNotes(rig);
+      assert.deepEqual(
+        data.people.map((p) => p.name),
+        ["Alex", "Jordan", "Sam"],
+      );
+      const note = data.notes.items?.[0];
+      assert.equal(note?.from, ME);
+      assert.equal(note?.to, SAM);
+      assert.equal(note?.text, "消融我来跑，\n文字你来写");
+      assert.equal(note?.about, SESSION);
+      assert.equal(note?.state, "open");
+      assert.equal(note?.ws, ws);
+      assert.equal((await stat(notesFile(rig))).mode & 0o777, 0o600);
+      assert.equal((await stat(join(rig.home, ".orbita-shared", "notes.lock"))).mode & 0o777, 0o600);
+    });
+  });
+
+  test("拒绝：没起名、正文越界、写给自己、收件人不在名册、工作区不在名单、about / 收件人 / 工作区形状不对", async () => {
+    await withRig(async (rig, ws) => {
+      const base = { identityId: ME, workspaceId: ws, to: SAM, text: "x", about: null };
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, identityId: NOBODY })), "no-identity");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, identityId: undefined })), "no-identity");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: " \n\t " })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "﻿" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "x".repeat(NOTE_TEXT_MAX + 1) })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: ` ${"x".repeat(NOTE_TEXT_MAX)} ` })), "ok");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "\u{1F600}".repeat(NOTE_TEXT_MAX) })), "ok");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "a\r\nb" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "a\u0000b" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: "a‮b" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, text: 42 })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: ME })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: NOBODY })), "unknown-recipient");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: "Sam" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, workspaceId: "ws-ffffffffffff" })), "unknown-workspace");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, workspaceId: "../ws" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, about: "../../etc" })), "invalid");
+      // 越界的一条都没写进去：只有那两条 2000 字的
+      assert.equal((await listNotes(rig)).notes.items?.length, 2);
+    });
+  });
+});
+
+describe("助手：标完成 / 重新打开 / 撤回", () => {
+  test("收件人与作者能标完成、重新打开（记下是谁）；旁人不行；写给所有人的谁都行", async () => {
+    await withRig(async (rig, ws) => {
+      const toSam = await post(rig, ME, ws, SAM, "给 Sam 的");
+      const toAll = await post(rig, SAM, ws, "everyone", "给所有人的");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: toSam, state: "done" })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: SAM, noteId: toSam, state: "done" })), "ok");
+      let items = (await listNotes(rig)).notes.items ?? [];
+      assert.equal(items.find((n) => n.id === toSam)?.state, "done");
+      assert.equal(items.find((n) => n.id === toSam)?.doneBy, SAM);
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: toSam, state: "open" })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: ME, noteId: toSam, state: "open" })), "ok");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: toAll, state: "done" })), "ok");
+      items = (await listNotes(rig)).notes.items ?? [];
+      assert.equal(items.find((n) => n.id === toSam)?.state, "open");
+      assert.equal(items.find((n) => n.id === toSam)?.doneBy, null);
+      assert.equal(items.find((n) => n.id === toAll)?.doneBy, JORDAN);
+      // 已经是这个状态：幂等，不再追加一行
+      const before = (await readFile(notesFile(rig), "utf8")).split("\n").length;
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: toAll, state: "done" })), "ok");
+      assert.equal((await readFile(notesFile(rig), "utf8")).split("\n").length, before);
+    });
+  });
+
+  test("撤回只有作者；撤回之后 list 不再带它，再改它是 not-found", async () => {
+    await withRig(async (rig, ws) => {
+      const toSam = await post(rig, ME, ws, SAM, "撤回我");
+      const toAll = await post(rig, SAM, ws, "everyone", "给所有人的");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: SAM, noteId: toSam })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: toAll })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: toSam })), "ok");
+      const items = (await listNotes(rig)).notes.items ?? [];
+      assert.deepEqual(
+        items.map((n) => n.id),
+        [toAll],
+      );
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: toSam })), "not-found");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: SAM, noteId: toSam, state: "done" })), "not-found");
+    });
+  });
+
+  test("拒绝：没起名、留言 id / 状态形状不对", async () => {
+    await withRig(async (rig, ws) => {
+      const id = await post(rig, ME, ws, SAM, "x");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: NOBODY, noteId: id, state: "done" })), "no-identity");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: NOBODY, noteId: id })), "no-identity");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: ME, noteId: "../x", state: "done" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: ME, noteId: id, state: "closed" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: 7 })), "invalid");
+    });
+  });
+});
+
+describe("助手：读的界与卫生", () => {
+  test("指纹没变回 unchanged；变了回全量", async () => {
+    await withRig(async (rig, ws) => {
+      const empty = await listNotes(rig);
+      assert.equal(empty.notes.sig, "none");
+      assert.deepEqual(empty.notes.items, []);
+      assert.equal((await listNotes(rig, "none")).notes.unchanged, true);
+      await post(rig, ME, ws, SAM, "一");
+      const first = await listNotes(rig, "none");
+      assert.equal(first.notes.items?.length, 1);
+      const again = await listNotes(rig, first.notes.sig);
+      assert.equal(again.notes.unchanged, true);
+      assert.equal(again.notes.items, undefined);
+    });
+  });
+
+  test("坏行跳过不致命；上一次写到一半留下的半截行不会粘坏下一条；手写的越权记录不生效", async () => {
+    await withRig(async (rig, ws) => {
+      const good = await post(rig, ME, ws, SAM, "好的一条");
+      await appendFile(notesFile(rig), 'not json\n{"kind":"note","id":"zz"}\n[1,2]\n');
+      // 写不成 UTF-8 的一行
+      await appendFile(notesFile(rig), Buffer.from([0x7b, 0xff, 0xfe, 0x7d, 0x0a]));
+      // 越权：旁人标完成、收件人撤回——读的时候按同一条规矩再核，不生效
+      await appendFile(notesFile(rig), `${JSON.stringify({ v: 1, kind: "state", note: good, state: "done", by: JORDAN, at: 1 })}\n`);
+      await appendFile(notesFile(rig), `${JSON.stringify({ v: 1, kind: "retract", note: good, by: SAM, at: 1 })}\n`);
+      // 写到一半被 kill：没有换行收尾
+      await appendFile(notesFile(rig), '{"v":1,"kind":"note","id":"0123456789abcdef","ws":"');
+      const next = await post(rig, SAM, ws, ME, "半截之后的一条");
+      const items = (await listNotes(rig)).notes.items ?? [];
+      assert.deepEqual(items.map((n) => n.id).sort(), [good, next].sort());
+      assert.equal(items.find((n) => n.id === good)?.state, "open");
+    });
+  });
+
+  test("最多回 300 条（标 truncated）；文件超过 1 MiB 只读尾巴（标 truncated）", async () => {
+    await withRig(async (rig, ws) => {
+      const shared = join(rig.home, ".orbita-shared");
+      const line = (i: number, text: string): string =>
+        `${JSON.stringify({ v: 1, kind: "note", id: i.toString(16).padStart(16, "0"), ws, from: SAM, to: ME, text, about: null, at: 1000 + i })}\n`;
+      await writeFile(join(shared, "notes.jsonl"), Array.from({ length: 320 }, (_, i) => line(i, "短")).join(""), { mode: 0o600 });
+      let data = await listNotes(rig);
+      assert.equal(data.notes.items?.length, 300);
+      assert.equal(data.notes.truncated, true);
+      // 新 → 旧：最新的在前，最旧的 20 条被截掉
+      assert.equal(data.notes.items?.[0]?.id, (319).toString(16).padStart(16, "0"));
+      // 每条约 1.2 KB × 1000 条 ≈ 1.2 MiB：只读最后 1 MiB
+      await writeFile(join(shared, "notes.jsonl"), Array.from({ length: 1000 }, (_, i) => line(i, "长".repeat(400))).join(""), { mode: 0o600 });
+      data = await listNotes(rig);
+      assert.equal(data.notes.truncated, true);
+      assert.ok((data.notes.items?.length ?? 0) <= 300);
+      assert.equal(data.notes.items?.[0]?.id, (999).toString(16).padStart(16, "0"));
+    });
+  });
+
+  test("追加之后超过 4 MiB：在锁里压成最后 1 MiB（compacted 打头），看到的不变、仍标 truncated", async () => {
+    await withRig(async (rig, ws) => {
+      const shared = join(rig.home, ".orbita-shared");
+      const line = (i: number): string =>
+        `${JSON.stringify({ v: 1, kind: "note", id: i.toString(16).padStart(16, "0"), ws, from: SAM, to: ME, text: "长".repeat(600), about: null, at: 1000 + i })}\n`;
+      const count = Math.ceil((4 * 1024 * 1024) / Buffer.byteLength(line(0)));
+      await writeFile(join(shared, "notes.jsonl"), Array.from({ length: count }, (_, i) => line(i)).join(""), { mode: 0o600 });
+      const newest = await post(rig, ME, ws, SAM, "压缩之后还在");
+      const size = (await stat(notesFile(rig))).size;
+      assert.ok(size <= 1024 * 1024 + 200, `size ${size}`);
+      const raw = await readFile(notesFile(rig), "utf8");
+      assert.match(raw.split("\n")[0] ?? "", /"kind": ?"compacted"/);
+      assert.equal((await stat(notesFile(rig))).mode & 0o777, 0o600);
+      const data = await listNotes(rig);
+      assert.equal(data.notes.truncated, true);
+      assert.equal(data.notes.items?.[0]?.id, newest);
+    });
+  });
+
+  test("几个客户端同时发、同时标：一条不丢、行不交错", async () => {
+    await withRig(async (rig, ws) => {
+      const clients = [ME, SAM, JORDAN, ME, SAM, JORDAN];
+      const perClient = 8;
+      const ids = await Promise.all(
+        clients.map(async (who, index) => {
+          const mine: string[] = [];
+          for (let i = 0; i < perClient; i += 1) {
+            mine.push(await post(rig, who, ws, "everyone", `客户端 ${index} 第 ${i} 条 ${"字".repeat(500)}`));
+          }
+          return mine;
+        }),
+      );
+      const all = ids.flat();
+      assert.equal(new Set(all).size, clients.length * perClient);
+      // 同时标完成：都是写给所有人的，谁标都行
+      await Promise.all(all.slice(0, 12).map((id, i) => helper(rig, "note-mark", { identityId: clients[i % clients.length], noteId: id, state: "done" })));
+      const raw = await readFile(notesFile(rig), "utf8");
+      const lines = raw.split("\n").filter((l) => l !== "");
+      assert.equal(lines.length, clients.length * perClient + 12);
+      for (const l of lines) assert.doesNotThrow(() => JSON.parse(l), l.slice(0, 80));
+      const items = (await listNotes(rig)).notes.items ?? [];
+      assert.equal(items.length, clients.length * perClient);
+      assert.equal(items.filter((n) => n.state === "done").length, 12);
+    });
+  });
+});
+
+// ———————————————————— 主进程 ————————————————————
+
+function workspaceWith(ws: string, overrides: Partial<RemoteWorkspace> = {}): RemoteWorkspace {
+  return {
+    id: ws,
+    host: "本地",
+    dir: "/proj",
+    name: "测试工作区",
+    me: ME,
+    connection: { status: "online", syncedAt: 1 },
+    sessions: [{ host: "本地", dir: "/proj", id: SESSION, title: "一条会话", author: { id: SAM, name: "Sam" }, state: "idle", lastActiveAt: 1 }],
+    notes: {
+      items: [],
+      truncated: false,
+      people: [
+        { id: ME, name: "Alex" },
+        { id: SAM, name: "Sam" },
+        { id: JORDAN, name: "Jordan" },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+const CONFIG: RemoteConfig = {
+  hosts: [{ id: "h1", name: "本地", ssh: "local", claudeConfigDir: null, claudePath: null, me: { id: ME, name: "Alex" } }],
+  links: [],
+};
+
+describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () => {
+  test("每一种拒绝都不连云电脑；过了才交给助手，成功后同步一次", async () => {
+    await withRig(async (rig, ws) => {
+      let snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws)] };
+      let syncs = 0;
+      const service = new RemoteNotesService({
+        exec: rig.exec,
+        loadConfig: async () => CONFIG,
+        getSnapshot: () => snapshot,
+        sync: async () => {
+          syncs += 1;
+        },
+      });
+      const okPost = { host: "本地", workspaceId: ws, to: SAM, text: "你好", about: null };
+      const calls = rig.calls();
+      const refusals = [
+        await service.post({ ...okPost, host: "别的云电脑" }),
+        await service.post({ ...okPost, workspaceId: "ws-ffffffffffff" }),
+        await service.post({ ...okPost, to: ME }),
+        await service.post({ ...okPost, to: NOBODY }),
+        await service.post({ ...okPost, about: "11111111-1111-4111-8111-111111111111" }),
+      ];
+      assert.deepEqual(
+        refusals.map((r) => (r.ok ? "ok" : r.failure)),
+        ["offline", "unknown-workspace", "invalid", "unknown-recipient", "invalid"],
+      );
+      snapshot = { workspaces: [workspaceWith(ws, { me: null })] };
+      const noName = await service.post(okPost);
+      assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
+      assert.equal(rig.calls(), calls, "拒绝不该调助手");
+      assert.equal(syncs, 0);
+
+      snapshot = { workspaces: [workspaceWith(ws)] };
+      assert.deepEqual(await service.post({ ...okPost, about: SESSION }), { ok: true });
+      assert.equal(syncs, 1);
+      const posted = (await listNotes(rig)).notes.items?.[0];
+      assert.equal(posted?.about, SESSION);
+    });
+  });
+
+  test("改：不在快照里、越权（旁人标、收件人撤回）都不调助手；已经是那个状态的什么都不做", async () => {
+    await withRig(async (rig, ws) => {
+      const toSam = await post(rig, SAM, ws, JORDAN, "Sam 给 Jordan 的");
+      const toMe = await post(rig, SAM, ws, ME, "Sam 给我的");
+      const raw = parseHelperNotes((await listNotes(rig)).notes, undefined);
+      const notes = workspaceNotes(raw, ws, workspaceWith(ws).notes.people, 0);
+      const snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws, { notes })] };
+      let syncs = 0;
+      const service = new RemoteNotesService({
+        exec: rig.exec,
+        loadConfig: async () => CONFIG,
+        getSnapshot: () => snapshot,
+        sync: async () => {
+          syncs += 1;
+        },
+      });
+      const calls = rig.calls();
+      const update = (noteId: string, action: RemoteNoteUpdateArgs["action"]): Promise<unknown> =>
+        service.update({ host: "本地", workspaceId: ws, noteId, action }).then((r) => (r.ok ? "ok" : r.failure));
+      assert.equal(await update("ffffffffffffffff", "done"), "not-found");
+      assert.equal(await update(toSam, "done"), "not-allowed");
+      assert.equal(await update(toSam, "retract"), "not-allowed");
+      assert.equal(await update(toMe, "retract"), "not-allowed");
+      assert.equal(await update(toMe, "reopen"), "ok");
+      assert.equal(rig.calls(), calls, "拒绝与无事可做都不该调助手");
+      assert.equal(await update(toMe, "done"), "ok");
+      assert.equal(syncs, 1);
+      assert.equal((await listNotes(rig)).notes.items?.find((n) => n.id === toMe)?.doneBy, ME);
+    });
+  });
+
+  test("快照旧了、助手那边已经不一样：按助手的拒绝回（名册里没有我了 → no-name；别人刚撤回 → not-found）", async () => {
+    await withRig(async (rig, ws) => {
+      const toMe = await post(rig, SAM, ws, ME, "马上被撤回");
+      const raw = parseHelperNotes((await listNotes(rig)).notes, undefined);
+      const snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws, { notes: workspaceNotes(raw, ws, workspaceWith(ws).notes.people, 0) })] };
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => snapshot, sync: async () => undefined });
+      await helper(rig, "note-retract", { identityId: SAM, noteId: toMe });
+      const gone = await service.update({ host: "本地", workspaceId: ws, noteId: toMe, action: "done" });
+      assert.equal(gone.ok ? "ok" : gone.failure, "not-found");
+      const stranger = new RemoteNotesService({
+        exec: rig.exec,
+        loadConfig: async () => ({ ...CONFIG, hosts: [{ ...CONFIG.hosts[0]!, me: { id: NOBODY, name: "X" } }] }),
+        getSnapshot: () => ({ workspaces: [workspaceWith(ws, { me: NOBODY })] }),
+        sync: async () => undefined,
+      });
+      const noName = await stranger.post({ host: "本地", workspaceId: ws, to: SAM, text: "x", about: null });
+      assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
+    });
+  });
+});
+
+describe("主进程：读到的留言", () => {
+  test("名字按名册现查：改名即变；被移除的人 name 为 null；时刻按钟差换到本机钟", () => {
+    const host = parseHelperNotes(
+      {
+        sig: "1:2:3",
+        items: [
+          { id: "0123456789abcdef", ws: "ws-0123456789ab", from: SAM, to: "everyone", text: "a", about: null, at: 50_000, state: "done", doneBy: NOBODY, doneAt: 60_000 },
+          { id: "fedcba9876543210", ws: "ws-0123456789ab", from: NOBODY, to: ME, text: "b", about: null, at: 40_000, state: "open", doneBy: null, doneAt: null },
+          { id: "bad", ws: "ws-0123456789ab", from: SAM, to: ME, text: "c", about: null, at: 1, state: "open" },
+          { id: "1111111111111111", ws: "ws-0123456789ab", from: SAM, to: ME, text: "  不是 trim 过的  ", about: null, at: 1, state: "open" },
+        ],
+        truncated: false,
+      },
+      undefined,
+    );
+    assert.equal(host.items.length, 2);
+    const notes = workspaceNotes(host, "ws-0123456789ab", [{ id: SAM, name: "Sam（改了名）" }], 10_000);
+    assert.equal(notes.items[0]?.from.name, "Sam（改了名）");
+    assert.equal(notes.items[0]?.doneBy?.name, null);
+    assert.equal(notes.items[0]?.at, 40_000);
+    assert.equal(notes.items[1]?.from.name, null);
+    assert.equal(notes.items[1]?.from.id, NOBODY);
+    assert.deepEqual(workspaceNotes(host, "ws-ffffffffffff", [], 0).items, []);
+  });
+
+  test("unchanged：指纹对得上沿用手上那份；对不上当空的、清掉指纹（下次必回全量）", () => {
+    const previous = parseHelperNotes({ sig: "1:2:3", items: [], truncated: true }, undefined);
+    assert.equal(parseHelperNotes({ sig: "1:2:3", unchanged: true }, previous), previous);
+    const empty = { sig: "", items: [], truncated: false };
+    assert.deepEqual(parseHelperNotes({ sig: "9:9:9", unchanged: true }, previous), empty);
+    assert.deepEqual(parseHelperNotes(null, previous), empty);
+  });
+});
+
+describe("主进程：看过记在本机", () => {
+  test("按云电脑与身份分、原子写、重启后还在、有界", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-notes-seen-test-"));
+    try {
+      const path = join(dir, "remote-notes-seen.json");
+      const store = new NotesSeenStore(path);
+      await store.load();
+      assert.equal(await store.mark(seenKey("h1", ME), ["0123456789abcdef"]), true);
+      assert.equal(await store.mark(seenKey("h1", ME), ["0123456789abcdef"]), false);
+      assert.equal(store.has(seenKey("h1", ME), "0123456789abcdef"), true);
+      assert.equal(store.has(seenKey("h2", ME), "0123456789abcdef"), false);
+      assert.equal(store.has(seenKey("h1", SAM), "0123456789abcdef"), false);
+      assert.equal((await stat(path)).mode & 0o777, 0o600);
+      const reopened = new NotesSeenStore(path);
+      await reopened.load();
+      assert.equal(reopened.has(seenKey("h1", ME), "0123456789abcdef"), true);
+      // 有界：每份至多 2000 条（旧的先丢），至多 64 份
+      const many = Array.from({ length: 2100 }, (_, i) => i.toString(16).padStart(16, "0"));
+      await reopened.mark(seenKey("h1", ME), many);
+      assert.equal(reopened.has(seenKey("h1", ME), many[0]!), false);
+      assert.equal(reopened.has(seenKey("h1", ME), many[2099]!), true);
+      for (let i = 0; i < 70; i += 1) await reopened.mark(seenKey(`k${i}`, ME), ["0123456789abcdef"]);
+      const saved = JSON.parse(await readFile(path, "utf8")) as { seen: Record<string, string[]> };
+      assert.equal(Object.keys(saved.seen).length, 64);
+      assert.equal(saved.seen[seenKey("h1", ME)], undefined);
+      // 坏文件：当全没看过，不抛
+      await writeFile(path, "{坏", "utf8");
+      const broken = new NotesSeenStore(path);
+      await broken.load();
+      assert.equal(broken.has(seenKey("k69", ME), "0123456789abcdef"), false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("RemoteService：同步回来的留言盖上看过；标看过只写本机、推一次；别人的工作区 / 没起名的不记", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-notes-seen-test-"));
+    try {
+      const note = { id: "0123456789abcdef", ws: "ws-0123456789ab", from: SAM, to: ME, text: "看我", about: null, at: 1, state: "open", doneBy: null, doneAt: null };
+      let listCalls = 0;
+      const sentSigs: unknown[] = [];
+      const exec: SshExecutor = async (request) => {
+        if (request.command.startsWith("test -f")) return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+        listCalls += 1;
+        const encoded = /'([A-Za-z0-9_-]+)'/.exec(request.command)?.[1] ?? "";
+        const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { args: { notesSig?: string } };
+        sentSigs.push(payload.args.notesSig);
+        const notes = payload.args.notesSig === "1:2:3" ? { sig: "1:2:3", unchanged: true } : { sig: "1:2:3", items: [note], truncated: false };
+        const data = {
+          workspaces: [{ id: "ws-0123456789ab", dir: "/proj", name: "p", missing: false, sessions: [], mirrors: [] }],
+          me: { id: ME, name: "Alex" },
+          now: 1,
+          people: [
+            { id: ME, name: "Alex" },
+            { id: SAM, name: "Sam" },
+          ],
+          notes,
+        };
+        return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
+      };
+      const service = new RemoteService({
+        configPath: join(dir, "remote.json"),
+        exec,
+        now: () => 1,
+        loadConfig: async () => CONFIG,
+      });
+      const pushed: (RemoteSnapshot | null)[] = [];
+      service.subscribe({}, (snapshot) => pushed.push(snapshot));
+      const first = await service.sync();
+      assert.equal(first?.workspaces[0]?.notes.items[0]?.seen, false);
+      await service.markNotesSeen({ host: "本地", workspaceId: "ws-0123456789ab", noteIds: ["0123456789abcdef", "ffffffffffffffff"] });
+      assert.equal(service.currentSnapshot?.workspaces[0]?.notes.items[0]?.seen, true);
+      assert.equal(pushed.at(-1)?.workspaces[0]?.notes.items[0]?.seen, true);
+      const saved = JSON.parse(await readFile(join(dir, "remote-notes-seen.json"), "utf8")) as { seen: Record<string, string[]> };
+      assert.deepEqual(saved.seen[seenKey("h1", ME)], ["0123456789abcdef"]);
+      // 下一次同步：带指纹、助手回 unchanged、沿用上一份，看过仍在
+      const second = await service.sync();
+      assert.equal(sentSigs.at(-1), "1:2:3");
+      assert.equal(second?.workspaces[0]?.notes.items[0]?.seen, true);
+      assert.equal(second?.workspaces[0]?.notes.items[0]?.text, "看我");
+      assert.ok(listCalls >= 2);
+      // 不在快照里的工作区：什么都不做
+      await service.markNotesSeen({ host: "本地", workspaceId: "ws-ffffffffffff", noteIds: ["0123456789abcdef"] });
+      service.stop();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("withSeen：没起名的工作区全算没看过", () => {
+    const store = new NotesSeenStore("/nonexistent/never-written.json");
+    const workspace = workspaceWith("ws-0123456789ab", {
+      me: null,
+      notes: { ...workspaceWith("ws-0123456789ab").notes, items: [{ id: "0123456789abcdef", from: { id: SAM, name: "Sam" }, to: "everyone", text: "a", at: 1, about: null, state: "open", doneBy: null, doneAt: null, seen: true }] },
+    });
+    const out = withSeen({ workspaces: [workspace] }, CONFIG, store);
+    assert.equal(out.workspaces[0]?.notes.items[0]?.seen, false);
+  });
+});

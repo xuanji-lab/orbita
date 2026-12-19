@@ -29,7 +29,8 @@ import type { ChatSession } from "../features/chat/useChatSession";
 import { childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
-import type { RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { unseenForMe } from "../features/remote/remote-notes.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
@@ -125,12 +126,22 @@ export interface RemoteChatNav {
   onClose: () => void;
   /** 快照里打开着的那条的标题变了（新开的会话发出第一句后有了标题）：主对话区的胶囊跟着换 */
   onTitle: (sessionId: string, title: string) => void;
+  /** 主对话区正开着哪个共享工作区的留言视图（那一行高亮）；null = 没开 */
+  notesActive: { host: string; workspaceId: string } | null;
+  /** 打开一个共享工作区的留言视图 */
+  onOpenNotes: (host: string, workspaceId: string) => void;
 }
 
 export function Sidebar(props: {
   session: ChatSession;
   /** 共享工作区里的远程会话在主对话区打开（App 持有状态） */
   remoteChat: RemoteChatNav;
+  /**
+   * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）；loading = 还没回。
+   * slow = 读了超过 400ms 还没回才画「读取中」（没配云电脑的人那边订阅即推 null，不能闪一下）。
+   * App 持有订阅（留言视图也读它）；set 给「重试」与新建 / 移除之后的重读
+   */
+  remote: { snapshot: RemoteSnapshot | null | "loading"; slow: boolean; set: (next: RemoteSnapshot | null) => void };
   /** 去设置 › 云电脑（一台云电脑都没配时，共享工作区节头的「+」带过去） */
   onOpenCloudSettings: () => void;
   /**
@@ -245,31 +256,10 @@ export function Sidebar(props: {
     overrides: new Set<string>(),
     pages: new Map<string, number>(),
   });
-  /**
-   * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）。
-   * 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；组头的「重试」走 retry 换一份新的。
-   * fixture 模式（ORBITA_REMOTE_FIXTURE）订阅即推一份。
-   */
-  const [remote, setRemote] = useState<RemoteSnapshot | null | "loading">("loading");
-  /**
-   * 读了超过 400ms 还没回才画「读取中」：没配云电脑的人那边订阅即推 null，
-   * 不能让一节「共享工作区」在他们的侧栏里闪一下。
-   */
-  const [remoteSlow, setRemoteSlow] = useState(false);
+  /** 共享工作区的快照（App 持有订阅：留言视图也读它），组头的「重试」与新建 / 移除后的重读走 setRemote */
+  const { snapshot: remote, slow: remoteSlow, set: setRemote } = props.remote;
   /** 共享着的本地工作区（主人侧上传的状态，主进程推整份）；组头的共享键、行菜单的「留在本地」按它画 */
   const cloudLinks = useCloudLinks();
-  useEffect(() => {
-    const timer = setTimeout(() => setRemoteSlow(true), 400);
-    // 订阅推送：主进程有订阅者时每 5 秒同步、变了推过来；第一份快照（含 null）结束「读取中」
-    const unsubscribe = api.remote.subscribe((snapshot) => {
-      clearTimeout(timer);
-      setRemote(snapshot);
-    });
-    return () => {
-      clearTimeout(timer);
-      unsubscribe();
-    };
-  }, []);
   // 收起态页头点「新任务」（App 发的 nonce 信号）：展开后 TASKS 组跟着展开，
   // 新会话不落进收着的组里（与工具栏左胶囊「新任务」同一条纪律，信号从 App 来）
   useEffect(() => {
@@ -1692,32 +1682,7 @@ function SharedWorkspaceGroup(props: {
    * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态。
    * 云电脑上不是我开的（别人的 / 未署名的）带上 notMine：只有开它的人能接着聊，打开是只读的（2026-12-19）
    */
-  const openChat = (sessionId: string, title: string, isNew: boolean, origin?: RemoteSessionSummary["origin"], author?: RemoteSessionSummary["author"]): void =>
-    props.chat.onOpen({
-      host: workspace.host,
-      dir: workspace.dir,
-      sessionId,
-      isNew,
-      title,
-      workspaceName: workspace.name,
-      me: me ?? "",
-      fixture: props.fixture,
-      ...(isNew || origin !== undefined || (author !== null && author !== undefined && author.id === me)
-        ? {}
-        : { notMine: author === null || author === undefined ? { kind: "unsigned" as const } : { kind: "person" as const, name: author.name } }),
-      ...(origin === undefined
-        ? {}
-        : {
-            mirror: {
-              linkId: origin.linkId,
-              owner: author?.name ?? null,
-              mine: author !== null && author !== undefined && author.id === me,
-              readable: origin.readable,
-              ownerOnline: origin.ownerOnline,
-              syncedAt: origin.syncedAt,
-            },
-          }),
-    });
+  const openChat = (session: RemoteSessionSummary | null): void => props.chat.onOpen(remoteChatTarget(workspace, props.fixture, session));
   /** 「原型未接上」的那句话；点下一处没接上的动作时换掉 */
   const [note, setNote] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -1727,6 +1692,10 @@ function SharedWorkspaceGroup(props: {
   const offline = conn.status === "offline";
   // 归档了的副本不进组头的进度（同本地：归档的不在主列表里）
   const agg = folded && me !== null ? aggregateRunStates(workspace.sessions.filter((s) => !isArchivedMirror(s)).map((s) => remotePieState(s, me))) : [];
+  /** 该我看、还没看过的留言（我自己写的不算）；没起名的不算 */
+  const newNotes = me === null ? 0 : unseenForMe(workspace.notes, me);
+  const notesActive = props.chat.notesActive?.host === workspace.host && props.chat.notesActive.workspaceId === workspace.id;
+  const openNotes = (): void => props.chat.onOpenNotes(workspace.host, workspace.id);
   const people = me === null ? [] : groupByPerson(workspace.sessions, me);
   /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
   const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
@@ -1779,6 +1748,13 @@ function SharedWorkspaceGroup(props: {
           {workspace.name}
         </strong>
         <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "var(--space-1-5)" }}>
+          {/* 收起时「留言」那一行看不见：有给我的新留言就在组头说一声（点它打开留言视图） */}
+          {folded && newNotes > 0 && (
+            <button type="button" className="shared-notes-head" title={t.notes.entryTip(newNotes)} aria-label={t.notes.entryTip(newNotes)} onClick={openNotes}>
+              <Icon name="message-square" size={12} strokeWidth={1.8} />
+              {newNotes}
+            </button>
+          )}
           {agg.length > 0 && (
             <span className="run-agg ws-agg" aria-label={agg.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
               {agg.map((a) => (
@@ -1837,7 +1813,7 @@ function SharedWorkspaceGroup(props: {
                 title={t.remote.newHere}
                 size={20}
                 // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建
-                onClick={() => openChat(crypto.randomUUID(), "", true)}
+                onClick={() => openChat(null)}
                 style={{ borderRadius: "var(--radius-xs)" }}
               >
                 <Icon name="plus" size={14} />
@@ -1861,6 +1837,29 @@ function SharedWorkspaceGroup(props: {
               <Icon name="triangle-alert" size={13} strokeWidth={1.8} />
               {note}
             </p>
+          )}
+          {/*
+            留言（2026-12-19）：每个共享工作区一行，在按人分的小组上面；后面的数是给我（或所有人）的、我还没看过的。
+            起了名才有（没起名的人组里只有起名入口）；连不上时也在，看的是上次同步到的
+          */}
+          {me !== null && (
+            <div className="task-row" data-remote="true" style={{ display: "flex", alignItems: "center", gap: 2 }}>
+              <NavRow
+                icon="message-square"
+                label={t.notes.entry}
+                hint={t.notes.entryTip(newNotes)}
+                active={notesActive}
+                onClick={openNotes}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              {newNotes > 0 && (
+                <span className="task-row-tail">
+                  <span className="task-row-rest" aria-hidden="true">
+                    <span className="shared-notes-count">{newNotes}</span>
+                  </span>
+                </span>
+              )}
+            </div>
           )}
           {conn.status === "offline" ? (
             <PanelEmpty
@@ -1904,7 +1903,7 @@ function SharedWorkspaceGroup(props: {
                   expanded={props.groups.pages.has(key)}
                   onMore={() => props.onGroups((current) => showMoreInGroup(current, key))}
                   onLess={() => props.onGroups((current) => showLessInGroup(current, key))}
-                  onOpen={(session) => openChat(session.id, session.title, false, session.origin, session.author)}
+                  onOpen={openChat}
                   activeId={props.chat.activeId}
                 />
               );

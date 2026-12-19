@@ -28,7 +28,16 @@ import {
   type RemoteStopResult,
   type RemoteTranscriptUpdate,
 } from "../../shared/remote-sessions.ts";
-import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteSetupFixture, type RemoteFixtureScene } from "./fixture.ts";
+import { isRemoteFixtureScene, RemoteChatFixture, remoteFixture, RemoteNotesFixture, RemoteSetupFixture, type RemoteFixtureScene } from "./fixture.ts";
+import {
+  isRemoteNotePostArgs,
+  isRemoteNotesSeenArgs,
+  isRemoteNoteUpdateArgs,
+  remoteNotesChannels,
+  type RemoteNotePostResult,
+  type RemoteNoteUpdateResult,
+} from "../../shared/remote-notes.ts";
+import type { RemoteNotesService } from "./notes.ts";
 import {
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
@@ -83,6 +92,7 @@ export function registerRemoteIpc(
   setup: CloudSetupService | null = null,
   mirror: MirrorService | null = null,
   viewCache: ViewCache | null = null,
+  notes: RemoteNotesService | null = null,
 ): CloudSessionsReader {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -146,9 +156,47 @@ export function registerRemoteIpc(
         });
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   registerRemoteSetupIpc(scene, setup, mirror);
+  registerRemoteNotesIpc(scene, service, notes);
   return scene === null || chatFixture === null
     ? createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat })
     : createFixtureCloudSessionsReader(scene, chatFixture);
+}
+
+/** 留言服务没建（没配 remote.json 的老路径；index.ts 恒建）时回这句（英文技术事实） */
+const NOTES_OFF = "shared workspace notes not available";
+
+/**
+ * 留言（remoteNotesChannels）：fixture 开时走 RemoteNotesFixture（内存里的一份，改完推快照给所有窗口），否则发 / 改走
+ * RemoteNotesService（notes.ts：主进程先按快照拒，再经 ssh 交给助手），看过走 RemoteService（只写本机，推订阅者）。
+ * 入参一律先过 shared/remote-notes.ts 的校验函数。留言本身跟着快照推，没有读通道
+ */
+function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: RemoteService, notes: RemoteNotesService | null): void {
+  const fixture =
+    scene === null
+      ? null
+      : new RemoteNotesFixture(scene, (snapshot) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
+          }
+        });
+  ipcMain.handle(remoteNotesChannels.post, async (_e, raw: unknown): Promise<RemoteNotePostResult> => {
+    if (!isRemoteNotePostArgs(raw)) throw new Error("invalid note-post args");
+    if (fixture === null) return notes === null ? { ok: false, failure: "offline", detail: NOTES_OFF } : notes.post(raw);
+    // 一次网络往返的样子：界面的「正在发」看得见
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.post(raw);
+  });
+  ipcMain.handle(remoteNotesChannels.update, async (_e, raw: unknown): Promise<RemoteNoteUpdateResult> => {
+    if (!isRemoteNoteUpdateArgs(raw)) throw new Error("invalid note-update args");
+    if (fixture === null) return notes === null ? { ok: false, failure: "offline", detail: NOTES_OFF } : notes.update(raw);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return fixture.update(raw);
+  });
+  ipcMain.handle(remoteNotesChannels.seen, async (_e, raw: unknown): Promise<void> => {
+    if (!isRemoteNotesSeenArgs(raw)) throw new Error("invalid notes-seen args");
+    if (fixture !== null) fixture.markSeen(raw);
+    else await service.markNotesSeen(raw);
+  });
 }
 
 /** 共享状态（整份）推给所有窗口：上传服务（index.ts 建它时传进去）与 fixture 共用 */

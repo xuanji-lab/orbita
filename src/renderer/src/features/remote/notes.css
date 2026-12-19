@@ -1,0 +1,199 @@
+/*
+ * 共享工作区的留言视图（RemoteNotes.tsx）。按钮与输入框沿用模型服务页（providers-view.css 的 pv-*），
+ * 提示行与空态沿用对话区（Notice / PanelEmpty）。不另造卡片：一条留言是一段文字，条与条之间一道发丝线。
+ */
+/* 主槽是块级容器：占满它的高，自己里面上滚下钉 */
+.notes-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.notes-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-6) var(--space-6) var(--space-4);
+}
+/* 与对话正文同一列宽，读起来不用扫过整个屏幕 */
+.notes-col {
+  display: grid;
+  gap: var(--space-3);
+  max-width: 720px;
+  margin: 0 auto;
+}
+.notes-section {
+  display: grid;
+}
+.notes-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  justify-self: start;
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.notes-section-toggle {
+  cursor: pointer;
+}
+.notes-section-toggle:hover {
+  color: var(--color-text-secondary);
+}
+.note {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.note-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+}
+.note-who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+  color: var(--color-text-primary);
+}
+.note-age {
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+/* 正文：纯文本，保留换行；长串（链接、路径）在任意处断开，不撑破列 */
+.note-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-reading);
+  color: var(--color-text-primary);
+}
+.note[data-state="done"] .note-text {
+  color: var(--color-text-secondary);
+}
+.note-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.note-about,
+.note-done-by {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+button.note-about {
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+button.note-about:hover {
+  color: var(--color-accent);
+}
+.note-about-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1);
+}
+.note-acts:empty {
+  display: none;
+}
+.notes-truncated {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+/* 底部写留言：钉在视图底，与上面的列同宽 */
+.notes-foot {
+  flex: none;
+  padding: var(--space-3) var(--space-6) var(--space-4);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.notes-compose {
+  display: grid;
+  gap: var(--space-2);
+}
+.notes-compose-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.notes-compose-label {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.notes-compose-about {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+.notes-compose-about-clear {
+  display: inline-flex;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.notes-compose-about-clear:hover {
+  color: var(--color-text-primary);
+}
+.notes-compose-text {
+  width: 100%;
+  height: auto;
+  padding: var(--space-2) var(--space-3);
+  resize: vertical;
+  font-family: var(--font-family-base);
+  line-height: var(--line-height-reading);
+}
+.notes-compose-visibility {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.notes-compose-bad {
+  font-size: var(--font-size-xs);
+  color: var(--color-danger);
+}

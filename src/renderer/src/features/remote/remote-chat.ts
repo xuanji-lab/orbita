@@ -3,7 +3,15 @@
  * 和 React 无关，配了测试（remote-chat.test.ts）。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import type { RemoteAuthor, RemoteReadFailure, RemoteReadResult, RemoteRecord, RemoteTurn } from "@shared/remote-sessions";
+import type {
+  RemoteAuthor,
+  RemoteReadFailure,
+  RemoteReadResult,
+  RemoteRecord,
+  RemoteSessionSummary,
+  RemoteTurn,
+  RemoteWorkspace,
+} from "@shared/remote-sessions";
 import type { ReadOthersCard } from "@shared/agent-ipc";
 
 /** 在主对话区打开的那条远程会话 */
@@ -31,9 +39,54 @@ export interface RemoteChatTarget {
    * 照样看记录、跟着实时输出，输入框停用并说是谁的（主进程也拒发话 / 停）。缺席 = 我的，或新开的。镜像会话不用它
    */
   notMine?: RemoteNotMine;
+  /** 新开时预填进输入框的文字（「从这条留言开个任务」）；不发，发不发由人定 */
+  initialDraft?: string;
 }
 
 export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned" };
+
+/**
+ * 打开 / 新开一条远程会话要带的背景（侧栏的行、留言里的「关于」链接、「从这条留言开个任务」共用）：
+ * 工作区名、本机身份键；镜像会话带上它的来历；云电脑上不是我开的带上 notMine（打开是只读的）。
+ * session 为 null = 新开（客户端生成 UUID，第一句话发出去才在云电脑上建）
+ */
+export function remoteChatTarget(
+  workspace: RemoteWorkspace,
+  fixture: boolean,
+  session: RemoteSessionSummary | null,
+  initialDraft?: string,
+): RemoteChatTarget {
+  const me = workspace.me;
+  const author = session?.author ?? null;
+  const origin = session?.origin;
+  const mine = author !== null && author.id === me;
+  return {
+    host: workspace.host,
+    dir: workspace.dir,
+    sessionId: session?.id ?? crypto.randomUUID(),
+    isNew: session === null,
+    title: session?.title ?? "",
+    workspaceName: workspace.name,
+    me: me ?? "",
+    fixture,
+    ...(session === null || origin !== undefined || mine
+      ? {}
+      : { notMine: author === null ? { kind: "unsigned" as const } : { kind: "person" as const, name: author.name } }),
+    ...(origin === undefined
+      ? {}
+      : {
+          mirror: {
+            linkId: origin.linkId,
+            owner: author?.name ?? null,
+            mine,
+            readable: origin.readable,
+            ownerOnline: origin.ownerOnline,
+            syncedAt: origin.syncedAt,
+          },
+        }),
+    ...(initialDraft === undefined ? {} : { initialDraft }),
+  };
+}
 
 /**
  * read_others 的卡 → 远程对话区的打开目标（与侧栏点开那一行同一套口径，见 Sidebar 的 openChat）：

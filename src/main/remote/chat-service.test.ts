@@ -7,6 +7,7 @@ import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { NO_NOTES } from "./notes.ts";
 
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
 const SID2 = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
@@ -40,7 +41,7 @@ async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: st
   const config = makeConfig(claudePath);
   const snapshot: RemoteSnapshot = {
     workspaces: [
-      { id: "ws-000000000001", host: "本地扮演的服务器", dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [] },
+      { id: "ws-000000000001", host: "本地扮演的服务器", dir: workDir, name: "ddpm", me: ME_ID, connection: { status: "online", syncedAt: 1 }, sessions: [], notes: NO_NOTES },
     ],
   };
   let sidebarSyncs = 0;
@@ -211,6 +212,7 @@ describe("RemoteChatService 发话 / 停", () => {
         me: ME_ID,
         connection: { status: "online", syncedAt: 1 },
         sessions: [],
+        notes: NO_NOTES,
       });
       const unknown = await rig.chat.send({ host: "本地扮演的服务器", dir: ghostDir, sessionId: SID, isNew: true, text: "x" });
       assert.ok(!unknown.started && "failure" in unknown && unknown.failure === "unknown-workspace");

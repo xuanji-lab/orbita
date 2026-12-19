@@ -1680,6 +1680,34 @@ button.ws-fold {
 .shared-person-spacer {
   flex: 1;
 }
+/*
+ * 共享工作区的「留言」行（每组一行，在按人分的小组上面）：行尾是给我的、还没看过的留言数——半粗主墨、等宽数字，
+ * 比行尾时间（三级灰）重一档就够，不上色（橙色只给「在等我」的会话）。组收起时同一个数挂在组头，可点
+ */
+.shared-notes-count {
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+.shared-notes-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.shared-notes-head:hover {
+  background: var(--option-hover-bg);
+}
 
 /* ===== 聊天面板：行级 hover / 悬停浮现 ===== */
 
@@ -11164,6 +11192,17 @@ a.latex-setup-action {
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
   cursor: default;
+}
+/* 我自己那条会话里「关于它的留言」小标记：同主机标记的字，可点（打开留言视图，只看关于它的） */
+.remote-notes-marker {
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  line-height: var(--line-height-ui);
+  cursor: pointer;
+}
+.remote-notes-marker:hover {
+  color: var(--color-accent);
 }
 .remote-fixture {
   flex: none;
