@@ -26,6 +26,7 @@ import { randomBytes } from "node:crypto";
 import type { AgentEvent, ReadOthersCard, ReadOthersOutcome } from "../../shared/agent-ipc.ts";
 import type {
   RemoteOfflineReason,
+  RemoteRecord,
   RemoteReadResult,
   RemoteSessionRef,
   RemoteSessionSummary,
@@ -182,13 +183,19 @@ function wherePhrase(workspace: RemoteWorkspace, session: RemoteSessionSummary, 
   const origin = session.origin;
   if (origin === undefined) return "runs on the cloud computer";
   const whose = isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s computer`;
-  const copy = `read-only copy from ${whose}, synced ${ago(now - origin.syncedAt)}, owner ${origin.ownerOnline ? "online" : "offline"}`;
+  const copy = `read-only copy from ${whose}, synced ${ago(now - origin.syncedAt)}, owner ${origin.ownerOnline ? "online" : "offline"}${origin.archived === true ? `, ${ARCHIVED_SHORT}` : ""}`;
   return origin.readable ? copy : `${copy}, ${UNSUPPORTED_SHORT}`;
 }
 
 /** 镜像副本格式本版认不得：界面那句话（remoteMirror.unsupported）的英文原样 */
 const UNSUPPORTED = "This copy was written in a format this version of Orbita can't read. Update Orbita to see it.";
 const UNSUPPORTED_SHORT = "written in a format this version of Orbita can't read";
+/** 主人在本机归档了的副本：云电脑上照留、照样读得到，只是主人不再把它当在做的事 */
+const ARCHIVED_SHORT = "archived by its owner (still readable)";
+
+/** 目录的先后：没归档的在前，同一类里按最近活动 */
+const listingOrder = (a: Entry, b: Entry): number =>
+  Number(a.session.origin?.archived === true) - Number(b.session.origin?.archived === true) || b.session.lastActiveAt - a.session.lastActiveAt;
 
 /** 连不上的原因：细分码的人话（码本身也带上，方便对照设置页） */
 const REASON_TEXT: Record<CloudUnreachable | RemoteOfflineReason, string> = {
@@ -249,7 +256,8 @@ export function buildCloudIndex(listing: CloudListing, now: number, person?: str
 
   // 预算：先给每条算好行，按最近活动挑，直到装不下
   const reserve = lines.join("\n").length + 1_500 + listing.workspaces.length * 200;
-  const byRecency = [...wanted].sort((a, b) => b.session.lastActiveAt - a.session.lastActiveAt);
+  // 预算紧时先留没归档的：归档的副本照列（读得到），但排在后面
+  const byRecency = [...wanted].sort(listingOrder);
   const kept = new Set<string>();
   let used = reserve;
   for (const entry of byRecency) {
@@ -265,7 +273,7 @@ export function buildCloudIndex(listing: CloudListing, now: number, person?: str
     lines.push("", hostHeading(host, workspaces, listing, now));
     for (const workspace of workspaces) {
       const here = wanted.filter((entry) => entry.workspace === workspace);
-      const shown = here.filter((entry) => kept.has(entry.ref)).sort((a, b) => b.session.lastActiveAt - a.session.lastActiveAt);
+      const shown = here.filter((entry) => kept.has(entry.ref)).sort(listingOrder);
       const missing = workspace.missing === true ? " · its folder no longer exists on the cloud computer" : "";
       const unnamed = workspace.me === null || workspace.me === "" ? " · you have not chosen a name on this cloud computer, so none of its sessions are marked as yours" : "";
       lines.push(`  Shared workspace ${quoted(workspace.name)} (${quoted(workspace.dir)}) · ${here.length} session${here.length === 1 ? "" : "s"}${person === undefined ? "" : ` by ${quoted(person)}`}${missing}${unnamed}`);
@@ -324,7 +332,7 @@ function sessionHeader(entry: Entry, roundCount: number, now: number, fixture: b
   const runs =
     origin === undefined
       ? `Runs on the cloud computer · state: ${session.state}`
-      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}`;
+      : `Runs on ${isMine(workspace, session) ? "your other computer" : session.author === null ? "its owner's computer" : `${quoted(session.author.name)}'s own computer`}; this is a read-only copy synced ${ago(now - origin.syncedAt)} (${iso(origin.syncedAt)}) · owner ${origin.ownerOnline ? "online" : "offline — the copy may be behind what they have"}${origin.archived === true ? ` · ${ARCHIVED_SHORT}` : ""}`;
   return [
     `Session on a cloud computer · read-only, not imported${fixture ? " · development fixture data" : ""}.`,
     `Title: ${quoted(session.title)}`,
@@ -382,6 +390,16 @@ function readFailureText(entry: Entry, result: Extract<RemoteReadResult, { ok: f
     case "unreadable":
       return `Could not read ${title}: this session's record can't be read (${result.detail.slice(0, 200)}).`;
   }
+}
+
+// ── 副本里拿掉了的内容 ──
+
+/** 副本里读别的会话的那一步（上传时拿掉了结果，mirror-transform.ts）：给模型一句固定的话，不当空结果 */
+const OTHER_SESSION_NOTE = "[read another session; content not synced]";
+
+function withOmittedNote(record: RemoteRecord): RemoteRecord {
+  if (record.role !== "tool" || Reflect.get(record, "omitted") !== "other-session") return record;
+  return { ...record, content: [{ type: "text", text: OTHER_SESSION_NOTE }] };
 }
 
 // ── 引文边界 ──
@@ -452,7 +470,7 @@ export async function applyReadOthers(
     result.mirror === undefined || entry.session.origin === undefined
       ? entry
       : { ...entry, session: { ...entry.session, origin: { ...entry.session.origin, syncedAt: result.mirror.syncedAt, ownerOnline: result.mirror.ownerOnline } } };
-  const records = result.records;
+  const records = result.records.map(withOmittedNote);
   const roundCount = numberRounds(records).length;
   const token = boundaryToken();
   const header = sessionHeader(current, roundCount, at, listing.fixture, token);

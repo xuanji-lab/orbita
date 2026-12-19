@@ -4,7 +4,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentEvent } from "../../shared/agent-ipc.ts";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -12,6 +12,8 @@ import type { RemoteReadResult, RemoteSessionRef, RemoteSessionSummary, RemoteSn
 import { RemoteChatService } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { RemoteChatFixture } from "./fixture.ts";
+import { mirrorLine } from "./mirror-transform.ts";
+import { ViewCache } from "./view-cache.ts";
 import {
   applyReadOthers,
   buildCloudIndex,
@@ -577,6 +579,133 @@ describe("read_others 不在对话区服务里攒视图", () => {
       await waitFor(() => Promise.resolve(pushes.length > before), 5000, "界面那条收到新行");
       assert.equal(pushes.at(-1), 1);
       chat.unwatch(key);
+      assert.equal(chat.retainedViewCount, 0);
+      chat.stopAll();
+      service.stop();
+    } finally {
+      await rig.cleanup();
+    }
+  });
+});
+
+describe("read_others 与归档的副本、副本里拿掉的内容", () => {
+  test("归档的副本照列（读得到），行里写明归档了，排在没归档的后面", async () => {
+    const text = await listText(fixtureReader());
+    const line = text.split("\n").find((candidate) => candidate.includes('"Baseline FID numbers"'));
+    assert.ok(line !== undefined, "archived copy is listed");
+    assert.match(line, /read-only copy from "Sam Lee"'s computer, .* archived by its owner \(still readable\) · ref: cloud:/);
+    // 同一个共享工作区里：所有没归档的行都在归档的行前面
+    const group = text.slice(text.indexOf('Shared workspace "生成模型"'), text.indexOf('Shared workspace "游戏开发"'));
+    const rows = group.split("\n").filter((candidate) => candidate.startsWith("    - "));
+    const firstArchived = rows.findIndex((row) => row.includes("archived by its owner"));
+    assert.ok(firstArchived > 0);
+    assert.ok(rows.slice(firstArchived).every((row) => row.includes("archived by its owner")), "archived rows come last");
+    // 预算紧时先留没归档的
+    const fresh = session(1, { origin: { kind: "mirror", linkId: "lk-0000000000000001", readable: true, ownerOnline: true, syncedAt: NOW, archived: true } });
+    const older = Array.from({ length: 400 }, (_, index) => session(index + 2, { lastActiveAt: NOW - (index + 2) * 86_400_000 }));
+    const tight = buildCloudIndex(listingOf([workspace("h1", "ws-000000000001", [fresh, ...older])]), NOW);
+    assert.match(tight, /not listed to stay within the size budget/);
+    assert.doesNotMatch(tight, /"task number 1"/);
+  });
+
+  test("读归档的副本与读别的副本一样；副本里读别的会话的那一步给一句固定的话，不是空结果", async () => {
+    const reader = fixtureReader();
+    const ref = refFor(await listText(reader), "Baseline FID numbers");
+    const outcome = await applyReadOthers(reader, request({ session: ref }), undefined, () => "bbbbbbbbbbbb");
+    assert.ok(outcome.ok, outcome.ok ? "" : outcome.error);
+    assert.match(outcome.text, /this is a read-only copy synced .* · archived by its owner \(still readable\)/);
+    assert.match(outcome.text, /\*\*Tool · read_task\*\*\n\n```text\n\[read another session; content not synced\]\n```/);
+    assert.match(outcome.text, /Baseline: FID 21\.7 at 50 steps/);
+    assert.equal(outcome.card?.mirror?.linkId !== undefined, true);
+  });
+});
+
+describe("read_others 的记录上传到云电脑时拿干净（mirror-transform 的 other-session）", () => {
+  test("用工具真实产出的记录形状：结果卡、正文、ref 与入参经 mirrorLine 之后一个都不剩", async () => {
+    const reader = fixtureReader();
+    const ref = refFor(await listText(reader), "关卡编辑器的撤销栈");
+    const outcome = await applyReadOthers(reader, request({ session: ref, rounds: "1" }));
+    assert.ok(outcome.ok && outcome.card !== null);
+    const card = outcome.card;
+    const call = {
+      id: "a1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "Let me check." },
+        { type: "toolCall", toolCallId: "c1", toolName: "read_others", input: { session: ref, rounds: "1" } },
+        { type: "toolCall", toolCallId: "c2", toolName: "read_others", input: { person: "jordan" } },
+      ],
+      model: { id: "m", provider: "p" },
+      timestamp: 1,
+      status: "complete",
+      stopReason: "toolUse",
+    };
+    const result = { id: "t1", role: "tool", toolCallId: "c1", toolName: "read_others", input: { session: ref, rounds: "1" }, content: [{ type: "text", text: outcome.text }], details: { readOthers: card }, timestamp: 2, status: "complete", isError: false };
+    const failed = { ...result, id: "t2", toolCallId: "c2", input: { person: "jordan" }, content: [{ type: "text", text: `No session … ${ref}` }], details: {}, status: "error", isError: true };
+    const out = [call, result, failed].map((record) => mirrorLine(JSON.stringify(record)) ?? "").join("");
+    for (const secret of [ref, card.title, card.sessionId, card.mirror?.linkId ?? "", card.dir, card.workspaceName, "jordan", "好的，已处理", "quoted record", '"rounds"', '"person"', '"session"', "readOthers"]) {
+      assert.ok(secret !== "" && !out.includes(secret), `mirrored lines still contain ${secret}`);
+    }
+    assert.match(out, /"omitted":"other-session"/);
+    assert.match(out, /Let me check\./);
+  });
+});
+
+describe("read_others 不碰对话区的本机缓存", () => {
+  test("配了缓存：工具读一条不读、不写、不删缓存目录，回的是云电脑上现在的内容", async () => {
+    const rig = await makeTestRig();
+    try {
+      const meId = testPersonId("a");
+      const workDir = join(rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      await nameOnRig(rig, meId, "Alex");
+      await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
+      const sid = "aaaaaaaa-2222-4222-8222-cccccccccccc";
+      const projectDir = join(rig.home, ".claude", "projects", "-proj");
+      await mkdir(projectDir, { recursive: true });
+      const cwd = await realpath(workDir);
+      const lines = [
+        { type: "user", message: { role: "user", content: "云上现在的问题" } },
+        { type: "assistant", message: { id: "m1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "云上现在的回答" }] } },
+      ].map((line, index) => JSON.stringify({ uuid: `u${index}`, parentUuid: index === 0 ? null : `u${index - 1}`, timestamp: new Date(1_800_000_000_000 + index * 1000).toISOString(), cwd, sessionId: sid, ...line }));
+      await writeFile(join(projectDir, `${sid}.jsonl`), `${lines.join("\n")}\n`, "utf8");
+      const config: RemoteConfig = { hosts: [{ id: "local", name: "local", ssh: "local", claudeConfigDir: null, claudePath: null, me: { id: meId, name: "Alex" } }], links: [] };
+
+      // 缓存里先放一份过时的（上次界面看到的）
+      const cacheDir = join(rig.root, "view-cache");
+      const seed = new ViewCache({ dir: cacheDir, debounceMs: 0 });
+      const stale: RemoteReadResult = {
+        ok: true,
+        records: [{ id: "old-1", role: "user", content: [{ type: "text", text: "缓存里过时的内容" }], timestamp: 1 }],
+        authors: [],
+        reset: true,
+        cursor: "0",
+        turn: null,
+      };
+      seed.observe({ hostId: "local", dir: workDir, sessionId: sid, linkId: null }, stale);
+      await seed.flush();
+      const snapshotOf = async (): Promise<string[]> =>
+        Promise.all((await readdir(cacheDir)).sort().map(async (name) => `${name}:${(await stat(join(cacheDir, name))).mtimeMs}:${await readFile(join(cacheDir, name), "utf8")}`));
+      const before = await snapshotOf();
+      assert.equal(before.length, 1);
+
+      const service = new RemoteService({ configPath: "/nonexistent", exec: rig.exec, loadConfig: () => Promise.resolve(config) });
+      const chat = new RemoteChatService({
+        exec: rig.exec,
+        loadConfig: () => Promise.resolve(config),
+        getSnapshot: () => service.currentSnapshot,
+        requestSidebarSync: () => undefined,
+        cache: new ViewCache({ dir: cacheDir, debounceMs: 0 }),
+      });
+      const reader = createCloudSessionsReader({ loadConfig: () => Promise.resolve(config), service, chat });
+      const listed = await applyReadOthers(reader, request());
+      assert.ok(listed.ok, listed.ok ? "" : listed.error);
+      const read = await applyReadOthers(reader, request({ session: refFor(listed.text, "云上现在的问题") }));
+      assert.ok(read.ok, read.ok ? "" : read.error);
+      assert.match(read.text, /云上现在的回答/);
+      assert.doesNotMatch(read.text, /缓存里过时的内容/);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepEqual(await snapshotOf(), before);
       assert.equal(chat.retainedViewCount, 0);
       chat.stopAll();
       service.stop();
