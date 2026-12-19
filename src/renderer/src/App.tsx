@@ -43,6 +43,7 @@ import { SessionCapsule } from "./shell/SessionCapsule";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
 import type { RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
+import { teammatesSelection } from "./features/remote/teammates.ts";
 import { noteRecipientOf, openNotesAbout } from "./features/remote/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
@@ -2064,8 +2065,12 @@ export function App() {
             },
             onClose: () => setRemoteChat(null),
             onTitle: remoteTitleChanged,
-            notesActive: teammatesPage === null ? null : { host: teammatesPage.host, workspaceId: teammatesPage.workspaceId },
-            onOpenNotes: (host, workspaceId) => openTeammates({ host, workspaceId, tab: "notes", about: null, compose: null }),
+            teammatesActive: teammatesSelection(
+              teammatesPage,
+              remoteChat,
+              remoteSnapshot === null || remoteSnapshot === "loading" ? [] : remoteSnapshot.workspaces,
+            ),
+            onOpenTeammates: (host, workspaceId, tab) => openTeammates({ host, workspaceId, about: null, compose: null, ...(tab === undefined ? {} : { tab }) }),
           }}
           remote={{ snapshot: remoteSnapshot, slow: remoteSlow, set: setRemoteSnapshot }}
           onOpenCloudSettings={() => {

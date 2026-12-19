@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
+import { aggregateRunStates } from "../features/notify/completion-notice.ts";
 import {
   groupByPerson,
   isArchivedMirror,
@@ -14,8 +15,6 @@ import {
   staleAge,
   staleLine,
   staleNoticeWorkspaces,
-  summarizePerson,
-  visibleRemote,
   waitingForMe,
 } from "./remote-groups.ts";
 
@@ -71,38 +70,8 @@ describe("groupByPerson", () => {
   });
 });
 
-describe("visibleRemote", () => {
-  it("亮着的全列，空闲的补到 limit", () => {
-    const sorted = [s("M", "running", 1), s("M", "idle", 9), s("M", "idle", 8)];
-    strictEqual(visibleRemote(sorted, 2, "Me").length, 2);
-  });
-
-  it("亮着的比 limit 多时不藏（7 条亮着、limit 5 → 列 7 条）", () => {
-    const sorted = [
-      ...Array.from({ length: 7 }, (_, i) => s("M", "running", i)),
-      ...Array.from({ length: 11 }, (_, i) => s("M", "idle", i)),
-    ];
-    strictEqual(visibleRemote(sorted, 5, "Me").length, 7);
-  });
-});
-
-describe("summarizePerson", () => {
-  it("各档条数按等回复 > 出错 > 在跑，最近动的是活动时间最大的那条", () => {
-    const list = [s("M", "running", 10), s("M", "idle", 30), s("M", "waiting", 5), s("M", "running", 1), s("M", "failed", 2)];
-    const summary = summarizePerson(list, "M");
-    deepStrictEqual(summary.states, [
-      { state: "waiting", count: 1 },
-      { state: "failed", count: 1 },
-      { state: "running", count: 2 },
-    ]);
-    strictEqual(summary.latest?.lastActiveAt, 30);
-  });
-
-  it("全空闲：没有亮着的档；空小组没有最近一条", () => {
-    deepStrictEqual(summarizePerson([s("M", "idle", 1)], "Me").states, []);
-    strictEqual(summarizePerson([], "Me").latest, null);
-  });
-});
+/** 一组的亮着的档（同伴页节头那句摘要、侧栏组头收起时的进度都按它数） */
+const statesOf = (list: readonly RemoteSessionSummary[], me: string) => aggregateRunStates(list.map((x) => remotePieState(x, me)));
 
 describe("等我 / 别人停下了", () => {
   it("只有开它的人能接着聊：停在等回复、且是我开的才算等我（橙）；别人的、未署名的停下了都不亮", () => {
@@ -122,15 +91,14 @@ describe("等我 / 别人停下了", () => {
     strictEqual(remoteStateLabel(s("Sam", "idle", 1), "Me", en), en.remote.stateIdle);
   });
 
-  it("别人停下了不进计数、不算亮着（可以退到「再显示」后面），排在亮着的后面", () => {
+  it("别人停下了不进计数、不算亮着，排在亮着的后面", () => {
     const list = [s("Sam", "waiting", 50), s("Sam", "running", 10), s("Sam", "failed", 5)];
-    deepStrictEqual(summarizePerson(list, "Me").states, [
+    deepStrictEqual(statesOf(list, "Me"), [
       { state: "failed", count: 1 },
       { state: "running", count: 1 },
     ]);
     const [group] = groupByPerson(list, "Me");
     deepStrictEqual(group?.sessions.map((x) => x.lastActiveAt), [5, 10, 50]);
-    strictEqual(visibleRemote(group?.sessions ?? [], 1, "Me").length, 2);
   });
 });
 
@@ -208,7 +176,7 @@ describe("主人归档了的副本（2026-12-19）", () => {
     deepStrictEqual(ann?.sessions, []);
     deepStrictEqual(ann?.archived.map((x) => x.id), [onlyArchived.id]);
     // 收起时的进度只看普通行：归档的那条在跑也不亮
-    deepStrictEqual(summarizePerson(sam?.sessions ?? [], "Me").states, []);
+    deepStrictEqual(statesOf(sam?.sessions ?? [], "Me"), []);
     strictEqual(isArchivedMirror(newArchived), true);
     strictEqual(isArchivedMirror(live), false);
     strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "云电脑上的 Claude Code 会话没有归档这回事");
@@ -292,7 +260,7 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
 
 describe("sectionNavKey：去做别的了（新任务也算）", () => {
   type View = Parameters<typeof sectionNavKey>[0];
-  const home: View = { overlay: null, remoteChat: null, notes: null, local: null, files: null, newTask: 0 };
+  const home: View = { overlay: null, remoteChat: null, teammates: null, local: null, files: null, newTask: 0 };
   const refused = (nav: string) => ({ text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
   const offline: RemoteWorkspace[] = [
     {
@@ -311,14 +279,14 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
   it("什么都没换：留着", () => {
     strictEqual(stays(home, { ...home }), true);
   });
-  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 留言视图点新任务：收起", () => {
+  it("点新任务（哪怕本来就在首页、别的都没变）、从远程会话 / 同伴页点新任务：收起", () => {
     strictEqual(stays(home, { ...home, newTask: 1 }), false);
     strictEqual(stays({ ...home, remoteChat: "s1" }, { ...home, newTask: 1 }), false);
-    strictEqual(stays({ ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
+    strictEqual(stays({ ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }, { ...home, newTask: 1 }), false);
   });
-  it("打开会话 / 留言 / 设置 / 文件：收起", () => {
+  it("打开会话 / 同伴页（侧栏「同伴」一行）/ 设置 / 文件：收起", () => {
     strictEqual(stays(home, { ...home, remoteChat: "s1" }), false);
-    strictEqual(stays(home, { ...home, notes: { host: "gpubox", workspaceId: "ws-g" } }), false);
+    strictEqual(stays(home, { ...home, teammates: { host: "gpubox", workspaceId: "ws-g" } }), false);
     strictEqual(stays(home, { ...home, overlay: "settings" }), false);
     strictEqual(stays(home, { ...home, local: "l1" }), false);
     strictEqual(stays(home, { ...home, files: { mode: "browse", workspaceId: "w" } }), false);

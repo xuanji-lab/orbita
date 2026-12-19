@@ -30,11 +30,11 @@ import { childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
-import { unseenForMe } from "../features/remote/remote-notes.ts";
+import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { groupByPerson, isArchivedMirror, mirrorRowText, remotePieState, sectionNavKey, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote, summarizePerson, visibleRemote, waitingForMe, type PersonGroup } from "./remote-groups.ts";
+import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -58,7 +58,6 @@ import {
   TASKS_FOLD_KEY,
   WORKSPACES_FOLD_KEY,
   SHARED_SECTION_FOLD_KEY,
-  foldKeyForPerson,
   foldKeyForShared,
   foldKeyForWorkspace,
   groupVisibleLimit,
@@ -126,10 +125,13 @@ export interface RemoteChatNav {
   onClose: () => void;
   /** 快照里打开着的那条的标题变了（新开的会话发出第一句后有了标题）：主对话区的胶囊跟着换 */
   onTitle: (sessionId: string, title: string) => void;
-  /** 主对话区正开着哪个共享工作区的留言视图（那一行高亮）；null = 没开 */
-  notesActive: { host: string; workspaceId: string } | null;
-  /** 打开一个共享工作区的留言视图 */
-  onOpenNotes: (host: string, workspaceId: string) => void;
+  /**
+   * 侧栏里选中的「同伴」一行：同伴页开着，或主对话区开着的是那个共享工作区里别人的会话（teammatesSelection）；
+   * null = 没有
+   */
+  teammatesActive: { host: string; workspaceId: string } | null;
+  /** 打开一个共享工作区的同伴页；tab 给了就停在那个页签（组头的留言角标给 notes），否则回到上次停的页签 */
+  onOpenTeammates: (host: string, workspaceId: string, tab?: "notes") => void;
 }
 
 export function Sidebar(props: {
@@ -849,7 +851,7 @@ export function Sidebar(props: {
                 nav={sectionNavKey({
                   overlay: props.overlay,
                   remoteChat: props.remoteChat.activeId,
-                  notes: props.remoteChat.notesActive,
+                  teammates: props.remoteChat.teammatesActive,
                   local: openId,
                   files: props.filesView,
                   newTask: props.newTaskSignal,
@@ -1550,27 +1552,29 @@ function SharedSection(props: {
     setJustAdded(null);
   }, [justAdded, snapshot]);
   /**
-   * 主对话区打开了一条远程会话：它在侧栏里要看得见（同本地 openWorkspaceId 那条纪律）——节、所在共享工作区、
-   * 所在的人的小组各展开一次，再把那一行滚进视野。只在打开的会话变的时候做一次：之后用户再折上，尊重用户。
+   * 主对话区打开了一条远程会话、或同伴页：它在侧栏里要看得见（同本地 openWorkspaceId 那条纪律）——节与所在共享工作区
+   * 各展开一次，再把那一行（我的会话行，或别人的会话 / 同伴页对应的「同伴」一行）滚进视野。只在打开的东西变的时候做一次：
+   * 之后用户再折上，尊重用户。
    */
   const activeId = props.chat.activeId;
+  const teammates = props.chat.teammatesActive;
+  const teammatesKey = teammates === null ? null : `${teammates.host}/${teammates.workspaceId}`;
   const { onGroups } = props;
   useEffect(() => {
-    if (activeId === null || snapshot === "loading") return;
-    for (const workspace of snapshot.workspaces) {
-      if (workspace.me === null) continue;
-      const group = groupByPerson(workspace.sessions, workspace.me).find((g) => [...g.sessions, ...g.archived].some((s) => s.id === activeId));
-      if (group === undefined) continue;
-      const wsKey = foldKeyForShared(workspace.host, workspace.dir);
-      onGroups((current) => unfoldGroup(unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey), foldKeyForPerson(wsKey, group.key)));
-      const frame = requestAnimationFrame(() =>
-        document.querySelector(`[data-remote-id="${CSS.escape(activeId)}"]`)?.scrollIntoView({ block: "nearest" }),
-      );
-      return () => cancelAnimationFrame(frame);
-    }
-    return undefined;
-    // 只认「打开的是哪条」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
-  }, [activeId]);
+    if (snapshot === "loading" || (activeId === null && teammates === null)) return undefined;
+    const workspace =
+      teammates !== null
+        ? snapshot.workspaces.find((w) => w.host === teammates.host && w.id === teammates.workspaceId)
+        : snapshot.workspaces.find((w) => w.sessions.some((s) => s.id === activeId));
+    if (workspace === undefined) return undefined;
+    const wsKey = foldKeyForShared(workspace.host, workspace.dir);
+    onGroups((current) => unfoldGroup(unfoldGroup(current, SHARED_SECTION_FOLD_KEY), wsKey));
+    const selector =
+      teammatesKey !== null ? `[data-teammates-row="${CSS.escape(teammatesKey)}"]` : `[data-remote-id="${CSS.escape(activeId ?? "")}"]`;
+    const frame = requestAnimationFrame(() => document.querySelector(selector)?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+    // 只认「打开的是哪条 / 哪一页」：快照每 5 秒推一次，不能每次都把用户折上的组再打开
+  }, [activeId, teammatesKey]);
   // 打开着的那条在快照里的标题：变了就告诉主对话区（新开的会话第一句发出去后，快照里才有它和它的标题）
   const { onTitle } = props.chat;
   const activeTitle =
@@ -1666,8 +1670,9 @@ function SharedSection(props: {
  * 区别只在组头：行尾一个主机标记（服务器图标 + 主机名，一组只写一次——Orca 每行重复一遍 IP）
  * 与连接状态（在线不出声，同步旧了写多久前，连不上转红）。
  *
- * 组里按人分小组（我 / 其他人 / 未署名），每个小组能折叠；收起时小组头那一行自己说清进度
- * （SharedPersonGroup）。整组收起时组头汇总全部会话的运行态（与本地工作区折叠时同一个 aggregateRunStates）。
+ * 组里只回答「我接着做哪条」（2026-12-20 侧栏减负）：我最近的三条、「我的全部 N 条」、一行「同伴」（几人、几条在跑、
+ * 给我的新留言数）。别人的会话、未署名的、归档的副本、留言都在同伴页（主对话区）。没起名的组只有组头一行和起名入口。
+ * 整组收起时组头汇总我的会话的运行态（与本地工作区折叠时同一个 aggregateRunStates），有新留言时挂角标。
  * 没接上的动作（打开远程会话、在服务器上新开）只在组里写一句「原型未接上」，不假装成功。
  */
 function SharedWorkspaceGroup(props: {
@@ -1712,13 +1717,20 @@ function SharedWorkspaceGroup(props: {
   const now = Date.now();
   const conn = workspace.connection;
   const offline = conn.status === "offline";
-  // 归档了的副本不进组头的进度（同本地：归档的不在主列表里）
-  const agg = folded && me !== null ? aggregateRunStates(workspace.sessions.filter((s) => !isArchivedMirror(s)).map((s) => remotePieState(s, me))) : [];
-  /** 该我看、还没看过的留言（我自己写的不算）；没起名的不算 */
-  const newNotes = me === null ? 0 : unseenForMe(workspace.notes, me);
-  const notesActive = props.chat.notesActive?.host === workspace.host && props.chat.notesActive.workspaceId === workspace.id;
-  const openNotes = (): void => props.chat.onOpenNotes(workspace.host, workspace.id);
-  const people = me === null ? [] : groupByPerson(workspace.sessions, me);
+  // 收起时组头的进度只数我的（同伴在做什么归「同伴」一行与同伴页；归档了的副本不算，同本地：归档的不在主列表里）
+  const agg =
+    folded && me !== null
+      ? aggregateRunStates(workspace.sessions.filter((s) => s.author?.id === me && !isArchivedMirror(s)).map((s) => remotePieState(s, me)))
+      : [];
+  const mine = me === null ? null : myRows(workspace.sessions, me);
+  const summary = me === null ? null : teammatesSummary(workspace, me);
+  const teammatesText = summary === null ? null : teammatesRowText(summary, t);
+  const teammatesActive = props.chat.teammatesActive?.host === workspace.host && props.chat.teammatesActive.workspaceId === workspace.id;
+  const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
+  /** 「我的全部 N 条」展开着（不记住：每次都从收着开始，同本地侧栏的已归档） */
+  const [allMine, setAllMine] = useState(false);
+  // 打开着的那条在「全部」里、而「全部」收着：单独补在三条下面（同 visibleWithOpen：不然高亮的那行藏着）
+  const openedRest = mine === null || allMine || props.chat.activeId === null ? undefined : mine.rest.find((s) => s.id === props.chat.activeId);
   /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
   const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
   const hostTitle =
@@ -1730,6 +1742,44 @@ function SharedWorkspaceGroup(props: {
     setRetrying(true);
     void props.onRetry().finally(() => setRetrying(false));
   };
+  /**
+   * 我的一行：与本地会话行同一套（.task-row + NavRow + 行尾静止层），没有悬停动作，行尾时间常显（data-remote）。
+   * 我另一台电脑共享上来的副本、我归档了的副本只挂一个安静的图标（整句在悬停说明里），不写「谁的电脑」
+   */
+  const row = (session: RemoteSessionSummary, viewer: string): React.ReactNode => {
+    const pie = remotePieState(session, viewer);
+    const state = remoteStateLabel(session, viewer, t);
+    const mirror = mirrorRowText(session, viewer, state, now, t);
+    const archived = isArchivedMirror(session);
+    const hint = [
+      mirror !== null ? mirror.tip : pie === null ? `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}` : t.time.lastActiveAt(session.lastActiveAt),
+      ...(archived ? [t.teammates.mineArchived] : []),
+    ].join("\n");
+    return (
+      <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+        <NavRow
+          icon={null}
+          label={session.title}
+          hint={hint}
+          active={session.id === props.chat.activeId}
+          bar={pie ?? undefined}
+          barTitle={state}
+          onClick={() => openChat(session)}
+          style={{ flex: 1, minWidth: 0 }}
+        />
+        <span className="task-row-tail">
+          <span className="task-row-rest" aria-hidden="true">
+            {mirror !== null && (
+              <span className="shared-mirror">
+                <Icon name={archived ? "archive" : "monitor"} size={12} strokeWidth={1.8} />
+              </span>
+            )}
+            <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, now, t)}</span>
+          </span>
+        </span>
+      </div>
+    );
+  };
   return (
     <div className="workspace-group" data-shared-key={props.sharedKey}>
       <div
@@ -1738,7 +1788,7 @@ function SharedWorkspaceGroup(props: {
           if ((event.target as HTMLElement).closest("button") !== null) return;
           toggle();
         }}
-        title={t.remote.workspaceTip(workspace.host, workspace.dir)}
+        title={me === null ? t.remote.needName(workspace.host) : t.remote.workspaceTip(workspace.host, workspace.dir)}
         style={{
           display: "grid",
           gridTemplateColumns: "22px minmax(0,1fr) auto",
@@ -1770,11 +1820,22 @@ function SharedWorkspaceGroup(props: {
           {workspace.name}
         </strong>
         <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "var(--space-1-5)" }}>
-          {/* 收起时「留言」那一行看不见：有给我的新留言就在组头说一声（点它打开留言视图） */}
-          {folded && newNotes > 0 && (
-            <button type="button" className="shared-notes-head" title={t.notes.entryTip(newNotes)} aria-label={t.notes.entryTip(newNotes)} onClick={openNotes}>
-              <Icon name="message-square" size={12} strokeWidth={1.8} />
-              {newNotes}
+          {/* 没起名：组里什么都不列，这一行就是全部——起名的入口（为什么要起名，起名的对话框里说） */}
+          {me === null && (
+            <button type="button" className="shared-name-link" onClick={props.onOpenCloudSettings}>
+              {t.remote.needNameExit}
+            </button>
+          )}
+          {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴页的留言页签） */}
+          {folded && summary !== null && summary.newNotes > 0 && (
+            <button
+              type="button"
+              className="shared-badge"
+              title={t.notes.entryTip(summary.newNotes)}
+              aria-label={t.notes.entryTip(summary.newNotes)}
+              onClick={() => openTeammates("notes")}
+            >
+              {summary.newNotes}
             </button>
           )}
           {agg.length > 0 && (
@@ -1857,7 +1918,7 @@ function SharedWorkspaceGroup(props: {
         </span>
       </div>
 
-      {!folded && (
+      {!folded && me !== null && mine !== null && teammatesText !== null && summary !== null && (
         <div className="tree-children">
           {note !== null && (
             <p className="sidebar-move-note" role="status">
@@ -1865,30 +1926,7 @@ function SharedWorkspaceGroup(props: {
               {note}
             </p>
           )}
-          {/*
-            留言（2026-12-19）：每个共享工作区一行，在按人分的小组上面；后面的数是给我（或所有人）的、我还没看过的。
-            起了名才有（没起名的人组里只有起名入口）；连不上时也在，看的是上次同步到的
-          */}
-          {me !== null && (
-            <div className="task-row" data-remote="true" style={{ display: "flex", alignItems: "center", gap: 2 }}>
-              <NavRow
-                icon="message-square"
-                label={t.notes.entry}
-                hint={t.notes.entryTip(newNotes)}
-                active={notesActive}
-                onClick={openNotes}
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              {newNotes > 0 && (
-                <span className="task-row-tail">
-                  <span className="task-row-rest" aria-hidden="true">
-                    <span className="shared-notes-count">{newNotes}</span>
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-          {/* 连不上（2026-12-20）：这一句每台云电脑只说一次，下面照样列上次同步到的那份（行的状态主进程已改成空闲） */}
+          {/* 连不上（2026-12-20）：这一句每台云电脑只说一次（它在快照里的第一个共享工作区），下面照样列上次同步到的那份 */}
           {props.staleNotice && (
             <PanelEmpty
               tone="danger"
@@ -1900,208 +1938,45 @@ function SharedWorkspaceGroup(props: {
               {retrying ? t.remote.retrying : staleLine(workspace, t)}
             </PanelEmpty>
           )}
-          {me === null ? (
-            <PanelEmpty
-              icon="user"
-              hint={t.remote.needNameHint}
-              className="sidebar-empty"
-              exit={{ label: t.remote.needNameExit, onClick: props.onOpenCloudSettings }}
-            >
-              {t.remote.needName(workspace.host)}
-            </PanelEmpty>
-          ) : people.length === 0 ? (
-            <PanelEmpty icon="message-square-dashed" hint={t.remote.emptyHint} className="sidebar-empty">
-              {t.remote.empty}
-            </PanelEmpty>
-          ) : (
-            people.map((group) => {
-              const key = foldKeyForPerson(props.foldKey, group.key);
-              return (
-                <SharedPersonGroup
-                  key={key}
-                  group={group}
-                  me={me}
-                  now={now}
-                  folded={isGroupFolded(props.groups, key)}
-                  onToggle={() => props.onGroups((current) => toggleGroupFold(current, key))}
-                  limit={groupVisibleLimit(props.groups, key)}
-                  expanded={props.groups.pages.has(key)}
-                  onMore={() => props.onGroups((current) => showMoreInGroup(current, key))}
-                  onLess={() => props.onGroups((current) => showLessInGroup(current, key))}
-                  onOpen={openChat}
-                  activeId={props.chat.activeId}
-                />
-              );
-            })
+          {/* 我的：最近三条直接列（等我 > 出错 > 在跑 > 其余），其余与我归档了的副本收进「我的全部 N 条」 */}
+          {mine.shown.map((session) => row(session, me))}
+          {allMine && mine.rest.map((session) => row(session, me))}
+          {openedRest !== undefined && row(openedRest, me)}
+          {mine.rest.length > 0 && (
+            <NavRow
+              icon={allMine ? "chevron-up" : "chevron-down"}
+              label={allMine ? t.teammates.mineFewer : t.teammates.mineAll(mine.total)}
+              active={false}
+              tone="var(--color-text-tertiary)"
+              onClick={() => setAllMine((open) => !open)}
+              style={{ color: "var(--color-text-tertiary)" }}
+              ariaExpanded={allMine}
+            />
           )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * 共享工作区里一个人的小组。小组头和会话行同一套几何（行首 14px 槽 + 名字线），层级靠字（sm 半粗次级墨，
- * 与「工作区」「任务」节标题同一种组标签）读，不另加缩进——侧栏只有两条左起线。
- *
- * **收起不等于看不见进度**：收起时小组头那一行写最近动的是哪一条、各档亮着几条、多久之前。
- * 展开时这些由行自己说，小组头只剩名字和条数。亮着的行（在跑 / 等回复 / 出错）全部列出，
- * 空闲的只列到上限，其余收进「再显示 N 条」——做完且看过的旧会话自己退到后面。
- */
-function SharedPersonGroup(props: {
-  group: PersonGroup;
-  me: string;
-  now: number;
-  folded: boolean;
-  onToggle: () => void;
-  limit: number;
-  expanded: boolean;
-  onMore: () => void;
-  onLess: () => void;
-  onOpen: (session: RemoteSessionSummary) => void;
-  /** 主对话区正开着的那条（行高亮） */
-  activeId: string | null;
-}) {
-  const t = useT();
-  const { group } = props;
-  const who = group.who;
-  const name = who.kind === "me" ? t.remote.me : who.kind === "unsigned" ? t.remote.unsigned : who.name;
-  // 悬停说明只有名字（别人看到的只有名字：没有设备、主机、IP、邮箱）；「我」的那组写明别人看到的我叫什么
-  const myName = who.kind === "me" ? ([...group.sessions, ...group.archived].find((s) => s.author !== null)?.author?.name ?? null) : null;
-  const headTip = who.kind === "unsigned" ? t.remote.unsignedTip : myName !== null ? t.remote.meTip(myName) : name;
-  const summary = props.folded ? summarizePerson(group.sessions, props.me) : null;
-  // 打开着的那条排在「再显示」后面时单独补在末尾（同 visibleWithOpen：不然组展开了、高亮的那行却藏着）
-  const shown = props.folded ? [] : visibleRemote(group.sessions, props.limit, props.me);
-  const opened = props.activeId === null ? undefined : group.sessions.find((s) => s.id === props.activeId);
-  const visible = opened !== undefined && !shown.includes(opened) ? [...shown, opened] : shown;
-  const hidden = group.sessions.length - visible.length;
-  /** 小组末尾的「已归档 · N」展开着（不记住：每次都从收着开始，同本地侧栏的已归档） */
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  // 收着的时候打开着的那条是归档副本：单独补在入口下面（同 visibleWithOpen）
-  const openedArchived = props.activeId === null ? undefined : group.archived.find((s) => s.id === props.activeId);
-  const archivedShown = archivedOpen ? group.archived : openedArchived === undefined ? [] : [openedArchived];
-  // 等回复分两种：我开的 = 在等我（橙）；别人开的停下了，等的是那个人（只有他能接着聊）；未署名的不说等谁
-  const waitingLabel = (session: RemoteSessionSummary): string =>
-    waitingForMe(session, props.me)
-      ? t.remote.stateWaitingMe
-      : session.author === null
-        ? t.remote.stateWaitingAnyone
-        : t.remote.stateWaitingOther(session.author.name);
-  const stateLabel = (session: RemoteSessionSummary): string =>
-    session.state === "running"
-      ? t.remote.stateRunning
-      : session.state === "waiting"
-        ? waitingLabel(session)
-        : session.state === "failed"
-          ? t.remote.stateFailed
-          : t.remote.stateIdle;
-  /** 一行（普通行与归档入口下的行同一个样子） */
-  const row = (session: RemoteSessionSummary): React.ReactNode => {
-    const pie = remotePieState(session, props.me);
-    // 镜像会话：在谁的电脑上（只说名字）；主人不在线时行尾时间写成「多久前同步」（文案拼法见 remote-groups.ts）
-    const origin = session.origin;
-    const mirror = mirrorRowText(session, props.me, stateLabel(session), props.now, t);
-    const rowHint =
-      mirror !== null
-        ? mirror.tip
-        : pie === null
-          ? `${stateLabel(session)} · ${t.time.lastActiveAt(session.lastActiveAt)}`
-          : t.time.lastActiveAt(session.lastActiveAt);
-    return (
-      // 与本地会话行同一套行（.task-row + NavRow + 行尾静止层）；没有悬停动作，行尾时间常显（data-remote）
-      <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-        <NavRow
-          icon={null}
-          label={session.title}
-          // 不亮饼的行（空闲、别人停下了）没有饼的悬停说明：状态写进整行的悬停说明
-          hint={rowHint}
-          active={session.id === props.activeId}
-          bar={pie ?? undefined}
-          barTitle={stateLabel(session)}
-          onClick={() => props.onOpen(session)}
-          style={{ flex: 1, minWidth: 0 }}
-        />
-        <span className="task-row-tail">
-          <span className="task-row-rest" aria-hidden="true">
-            {mirror !== null && origin !== undefined && (
-              <span className="shared-mirror" data-unreadable={origin.readable ? undefined : "true"}>
-                <Icon name="monitor" size={12} strokeWidth={1.8} />
-                <span>{mirror.marker}</span>
-              </span>
-            )}
-            <span className="task-row-age">{mirror !== null ? mirror.age : sessionAgeLabel(session.lastActiveAt, props.now, t)}</span>
-          </span>
-        </span>
-      </div>
-    );
-  };
-  return (
-    <div className="shared-person">
-      <button
-        type="button"
-        className="option-row shared-person-head"
-        aria-expanded={!props.folded}
-        title={
-          summary === null || summary.latest === null
-            ? headTip
-            : `${headTip}\n${t.remote.latestTip(summary.latest.title, sessionAgeLabel(summary.latest.lastActiveAt, props.now, t))}`
-        }
-        onClick={props.onToggle}
-      >
-        {/* 行首槽放开合 chevron（同「再显示 N 条」那一行的槽），不另挂人像：收起时这一行要留给进度，288px 里每 20px 都要省 */}
-        <span className="shared-person-glyph">
-          <FoldChevron folded={props.folded} />
-        </span>
-        <span className="shared-person-name">{name}</span>
-        {summary === null ? (
-          // 只数普通行；只有归档副本的人不写 0
-          group.sessions.length > 0 && <span className="shared-person-count">{group.sessions.length}</span>
-        ) : (
-          <>
-            {/* 收起时只留人名、各档条数与多久之前（2026-12-05 用户定：最近那条的标题在窄侧栏里只剩几个字，去掉）；
-                最近那条的标题进悬停说明 */}
-            <span className="shared-person-spacer" />
-            {summary.states.length > 0 && (
-              <span className="run-agg" aria-label={summary.states.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
-                {summary.states.map((a) => (
-                  <span key={a.state} title={runStateLabel(a.state, t)}>
-                    <StatusPie state={a.state} />
-                    {a.count}
+          {/*
+            同伴（2026-12-20）：别人的会话、未署名的、归档的副本、留言都收进同伴页；侧栏只留这一行——几人、几条在跑，
+            以及侧栏共享区唯一的角标：给我的新留言数
+          */}
+          <div className="task-row" data-remote="true" data-teammates-row={`${workspace.host}/${workspace.id}`} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+            <NavRow
+              icon="users"
+              label={teammatesText.text}
+              // 窄侧栏里带着角标时整句可能被截：悬停说明里给全句（角标的数也说一遍）
+              hint={[teammatesText.text, ...(summary.newNotes > 0 ? [t.notes.entryTip(summary.newNotes)] : []), t.teammates.rowTip].join("\n")}
+              active={teammatesActive}
+              tone={teammatesText.quiet ? "var(--color-text-tertiary)" : undefined}
+              onClick={() => openTeammates()}
+              style={{ flex: 1, minWidth: 0, ...(teammatesText.quiet ? { color: "var(--color-text-tertiary)" } : {}) }}
+              trailing={
+                summary.newNotes > 0 ? (
+                  <span className="shared-badge" role="img" aria-label={t.notes.entryTip(summary.newNotes)}>
+                    {summary.newNotes}
                   </span>
-                ))}
-              </span>
-            )}
-            {summary.latest !== null && (
-              <span className="task-row-age">{sessionAgeLabel(summary.latest.lastActiveAt, props.now, t)}</span>
-            )}
-          </>
-        )}
-      </button>
-      {!props.folded && (
-        <>
-          {visible.map(row)}
-          <ShowMoreRow
-            hidden={hidden}
-            next={Math.min(WORKSPACE_PAGE_SIZE, hidden)}
-            expanded={props.expanded}
-            onMore={props.onMore}
-            onLess={props.onLess}
-          />
-          {/* 主人归档了的副本：一个收着的入口垫在最后，点开列出来（打开、只读、标记都同普通行） */}
-          {group.archived.length > 0 && (
-            <div data-archived-mirrors={archivedOpen ? "open" : "closed"}>
-              <NavRow
-                icon={archivedOpen ? "chevron-up" : "archive"}
-                label={t.remoteMirror.archivedEntry(group.archived.length)}
-                hint={t.remoteMirror.archivedTip}
-                active={false}
-                tone="var(--color-text-tertiary)"
-                onClick={() => setArchivedOpen((open) => !open)}
-              />
-              {archivedShown.map(row)}
-            </div>
-          )}
-        </>
+                ) : undefined
+              }
+            />
+          </div>
+        </div>
       )}
     </div>
   );
@@ -2462,6 +2337,10 @@ function NavRow(props: {
   /** 给了就整行可拖（会话行拖进输入框 = 任务引用）；由它往 dataTransfer 里写数据 */
   onDragStart?: ((event: React.DragEvent<HTMLButtonElement>) => void) | undefined;
   style?: React.CSSProperties;
+  /** 标题后、行内的尾巴（「同伴」一行的新留言角标）：在按钮里面，读屏读得到它的说明 */
+  trailing?: React.ReactNode;
+  /** 这一行是开合键（「我的全部 N 条」）：给读屏说展开着没有 */
+  ariaExpanded?: boolean;
 }) {
   const disabled = props.disabled === true;
   const clickable = !disabled && props.onClick !== undefined;
@@ -2471,7 +2350,8 @@ function NavRow(props: {
       className="option-row"
       title={props.hint}
       disabled={disabled}
-      aria-pressed={clickable ? props.active : undefined}
+      aria-pressed={clickable && props.ariaExpanded === undefined ? props.active : undefined}
+      aria-expanded={props.ariaExpanded}
       // 选中的视觉与是否可点无关（原 selectionStyle({ selected: props.active, … })
       // 不看 clickable）；aria-pressed 只在可点时才挂——两者分开，样式只认 data-active
       data-active={props.active || undefined}
@@ -2521,6 +2401,7 @@ function NavRow(props: {
       >
         {props.label}
       </span>
+      {props.trailing}
     </button>
   );
 }

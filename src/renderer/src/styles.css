@@ -1704,29 +1704,25 @@ button.ws-fold {
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
-.shared-notes-count {
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-primary);
-}
-.shared-notes-head {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1);
+/* 收起时组头上的角标是个按钮（点开同伴页的留言页签）：去掉按钮的底与边 */
+button.shared-badge {
   border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--color-text-primary);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.shared-notes-head:hover {
-  background: var(--option-hover-bg);
+/* 没起名的共享工作区：组头一行里的「起名字」 */
+.shared-name-link {
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--color-accent);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.shared-name-link:hover {
+  text-decoration: underline;
 }
 
 /* ===== 聊天面板：行级 hover / 悬停浮现 ===== */

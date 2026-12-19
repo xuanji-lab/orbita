@@ -1,16 +1,14 @@
 /**
- * 共享工作区组里的「按人分小组」与小组摘要（纯函数，Sidebar 的 SharedWorkspaceGroup 用）。
+ * 共享工作区里的「按人分小组」与行的说法（纯函数；侧栏我的那几条、同伴页按人分节用，见 features/remote/teammates.ts）。
  *
  * 一个共享工作区里的会话按开它的人分成小组：「我」在最前，其他人按最近动静排，未署名
- * （经 Orca / 命令行开的、账本里没有署名的）垫底。小组收起时组头那一行要自己说清进度：
- * 几条在跑、几条在等我、几条出错（与本地工作区折叠时同一个 aggregateRunStates），以及多久之前。
+ * （经 Orca / 命令行开的、账本里没有署名的）垫底。
  *
  * **橙色只给「在等我」**（2026-11-17 定的规矩，2026-12-05 用到共享工作区）：只有开会话的人能接着聊（2026-12-19），
  * 所以停在等回复、且是我开的（author.id === me）才算等我；别人的会话停下了 = 「停下了」，画成空闲的样子（不亮饼）、
  * 不进任何计数、可以退到「再显示」后面——那是别人的下一步，不是我的。
  */
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
-import { aggregateRunStates } from "../features/notify/completion-notice.ts";
 import type { Messages } from "../messages-en.ts";
 import { relativeTime, sessionAgeLabel } from "./relative-time.ts";
 import type { PieFill } from "./status-pie.ts";
@@ -111,31 +109,6 @@ export function groupByPerson(sessions: readonly RemoteSessionSummary[], me: str
 }
 
 /**
- * 小组展开时列哪几条：亮着的（在跑 / 等我 / 出错）**全部列出**，其余补到 limit 为止，
- * 收进「再显示 N 条」。亮着的不许藏在 Show more 后面——那正是「折叠了就看不见进度」的另一种形式。
- * sessions 须已按 groupByPerson 排过序（亮着的在前）。
- */
-export function visibleRemote(sessions: readonly RemoteSessionSummary[], limit: number, me: string): RemoteSessionSummary[] {
-  const active = sessions.filter((s) => remotePieState(s, me) !== null).length;
-  return sessions.slice(0, Math.max(limit, active));
-}
-
-export interface PersonSummary {
-  /** 亮着的档与条数（等我 > 出错 > 在跑），没有亮着的是空数组；别人停下了的不计 */
-  states: ReturnType<typeof aggregateRunStates>;
-  /** 最近动的那一条；小组为空时 null */
-  latest: RemoteSessionSummary | null;
-}
-
-/** 小组收起时组头那一行要说的话：各档条数 + 最近动的那一条（标题进悬停说明，时间写在行尾） */
-export function summarizePerson(sessions: readonly RemoteSessionSummary[], me: string): PersonSummary {
-  const states = aggregateRunStates(sessions.map((s) => remotePieState(s, me)));
-  let latest: RemoteSessionSummary | null = null;
-  for (const session of sessions) if (latest === null || session.lastActiveAt > latest.lastActiveAt) latest = session;
-  return { states, latest };
-}
-
-/**
  * 一行的状态怎么说（状态饼与行的悬停说明）。等回复分两种：我开的 = 在等我；别人开的停下了，等的是那个人
  * （只有他能接着聊）；未署名的不说等谁
  */
@@ -208,18 +181,19 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
 }
 
 /**
- * 主区此刻在看什么的指纹（节顶那一句收不收按它）：盖着的页（设置 / 周看板）、开着的远程会话、留言视图、本地会话、
+ * 主区此刻在看什么的指纹（节顶那一句收不收按它）：盖着的页（设置 / 周看板）、开着的远程会话、同伴页（侧栏选中的
+ * 「同伴」一行）、本地会话、
  * 文件视图，加上「新任务」的次数——本来就在首页时点新任务，前几样都不变，也算去做别的了
  */
 export function sectionNavKey(view: {
   overlay: string | null;
   remoteChat: string | null;
-  notes: { host: string; workspaceId: string } | null;
+  teammates: { host: string; workspaceId: string } | null;
   local: string | null;
   files: { mode: string; workspaceId: string } | null;
   newTask: number;
 }): string {
-  return JSON.stringify([view.overlay, view.remoteChat, view.notes, view.local, view.files, view.newTask]);
+  return JSON.stringify([view.overlay, view.remoteChat, view.teammates, view.local, view.files, view.newTask]);
 }
 
 /** 共享工作区节顶那一句：说了什么、是不是因为某台云电脑连不上（null = 不是）、说的时候主区在看什么 */
