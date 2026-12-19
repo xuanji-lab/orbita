@@ -4,6 +4,7 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteReadResult } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
+import { relativeTime } from "../../shell/relative-time.ts";
 import { authorLabelOf, EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial } from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
@@ -46,6 +47,61 @@ describe("mergeRemoteRead", () => {
     strictEqual(data.authors.get("b"), null);
     strictEqual(data.turnFailure?.code, "auth");
     strictEqual(data.fixture, false);
+  });
+});
+
+describe("本机缓存先显示（chunk.cached）", () => {
+  const cached = (records: TranscriptItem[], confirmedAt: number): RemoteReadResult => ({
+    ok: true,
+    records,
+    authors: [],
+    reset: true,
+    cursor: "",
+    turn: null,
+    cached: { confirmedAt },
+  });
+
+  it("还什么都没显示时用缓存：记录画出来、不再「读取中」，记下确认时刻；云电脑回了真的就整份换掉、清掉确认时刻", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
+    strictEqual(data.loading, false);
+    strictEqual(data.cachedAt, 1234);
+    strictEqual(data.records.length, 1);
+    data = mergeRemoteRead(data, ok({ reset: true, records: [user("b", "真的")], cursor: "9" }));
+    strictEqual(data.cachedAt, null);
+    deepStrictEqual(data.records.map((r) => r.id), ["b"]);
+  });
+
+  it("连不上：缓存的内容与确认时刻都留着（「这是多久前看到的」）；连回来清掉", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
+    data = mergeRemoteRead(data, { ok: false, failure: "offline", detail: "ssh: connect to host example.com port 22: Connection refused" });
+    strictEqual(data.cachedAt, 1234);
+    strictEqual(data.records.length, 1);
+    strictEqual(data.failure?.failure, "offline");
+    data = mergeRemoteRead(data, ok({ reset: true, records: [user("a", "缓存的"), user("c", "新的")] }));
+    strictEqual(data.cachedAt, null);
+    strictEqual(data.failure, null);
+  });
+
+  it("已经显示着内容（重试、发话后重看）时来的缓存一推不换回去", () => {
+    const live = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true, records: [user("a", "1"), user("b", "2")], cursor: "5" }));
+    strictEqual(mergeRemoteRead(live, cached([user("a", "1")], 1)), live);
+  });
+
+  it("文案：检查中一句；连不上那句接上 relativeTime 的每种样子都通顺（中英两份原样）", () => {
+    strictEqual(en.remoteChat.checkingCloud, "Checking the cloud computer for updates…");
+    strictEqual(zh.remoteChat.checkingCloud, "正在检查云端是否有更新…");
+    const now = Date.now();
+    const cases: [number, string, string][] = [
+      [now - 10_000, "Can't reach the cloud computer. This is what you saw just now.", "连不上云电脑，这是刚刚看到的内容。"],
+      [now - 5 * 60_000, "Can't reach the cloud computer. This is what you saw 5m ago.", "连不上云电脑，这是 5 分钟前看到的内容。"],
+      [now - 3 * 3_600_000, "Can't reach the cloud computer. This is what you saw 3h ago.", "连不上云电脑，这是 3 小时前看到的内容。"],
+      [now - 4 * 86_400_000, "Can't reach the cloud computer. This is what you saw 4d ago.", "连不上云电脑，这是 4 天前看到的内容。"],
+      [now - 400 * 86_400_000, "Can't reach the cloud computer. This is what you saw 400d ago.", "连不上云电脑，这是 400 天前看到的内容。"],
+    ];
+    for (const [at, enText, zhText] of cases) {
+      strictEqual(en.remoteChat.cachedOffline(relativeTime(at, en)), enText);
+      strictEqual(zh.remoteChat.cachedOffline(relativeTime(at, zh)), zhText);
+    }
   });
 });
 

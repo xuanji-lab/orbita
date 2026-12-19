@@ -5252,6 +5252,8 @@ export const en = {
     stopFailed: (detail: string) => `Not stopped: ${detail}`,
     loading: "Reading the session…",
     offline: (host: string) => `Can't reach cloud computer ${host}.`,
+    checkingCloud: "Checking the cloud computer for updates…",
+    cachedOffline: (age: string) => `Can't reach the cloud computer. This is what you saw ${age}.`,
     missing: "This session's file is no longer on the cloud computer.",
     unreadable: "This session's record can't be read.",
     retry: "Retry",

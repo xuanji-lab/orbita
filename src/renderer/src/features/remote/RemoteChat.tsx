@@ -341,10 +341,11 @@ function RemoteNotices(props: {
   }
   return (
     <>
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
       {failure !== null && (
         <DetailNotice
           tone="bad"
-          text={failure.failure === "offline" ? t.remoteChat.offline(props.host) : failure.failure === "missing" ? t.remoteChat.missing : t.remoteChat.unreadable}
+          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing : t.remoteChat.unreadable}
           detail={failure.detail}
           exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
         />
@@ -404,6 +405,13 @@ function RemoteNotices(props: {
 }
 
 /**
+ * 连不上云电脑时那一句：显示着的是本机缓存（云电脑还没确认过）就说那是多久前看到的；否则照旧说连不上哪台
+ */
+function offlineText(t: Messages, host: string, data: RemoteChatData): string {
+  return data.cachedAt === null ? t.remoteChat.offline(host) : t.remoteChat.cachedOffline(relativeTime(data.cachedAt, t));
+}
+
+/**
  * 镜像会话的提示行：恒有一行只读说明（在谁的电脑上跑、只有那台能发话或停）；主人不在线时说「这里是多久前同步到的」；
  * 不再共享 / 格式看不了 / 连不上各一句。读失败时记录照留（mergeRemoteRead），所以这些都只是说明，不清屏
  */
@@ -424,6 +432,7 @@ function MirrorNotices(props: {
   const unsupported = !mirror.readable || (failure !== null && failure.failure === "unsupported-format");
   return (
     <>
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
       {gone ? (
         <Notice icon="info">{t.remoteMirror.noLongerShared}</Notice>
       ) : unsupported ? (
@@ -432,7 +441,7 @@ function MirrorNotices(props: {
         failure !== null && (
           <DetailNotice
             tone="bad"
-            text={failure.failure === "offline" ? t.remoteChat.offline(props.host) : t.remoteChat.unreadable}
+            text={failure.failure === "offline" ? offlineText(t, props.host, data) : t.remoteChat.unreadable}
             detail={failure.detail}
             exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
           />

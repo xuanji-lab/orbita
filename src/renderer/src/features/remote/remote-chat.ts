@@ -65,6 +65,11 @@ export interface RemoteChatData {
   partial: { turnId: string; text: string; thinking: string } | null;
   /** 镜像会话的同步状态（契约 chunk.mirror）；读失败时留着上一次的 */
   mirror: { syncedAt: number; ownerOnline: boolean } | null;
+  /**
+   * 显示着的是本机缓存（契约 chunk.cached）、云电脑还没确认：它上一次确认的时刻。云电脑回了真内容就清成 null；
+   * 读失败时留着（「连不上云电脑，这是多久前看到的内容」）
+   */
+  cachedAt: number | null;
 }
 
 export const EMPTY_REMOTE_CHAT: RemoteChatData = {
@@ -78,6 +83,7 @@ export const EMPTY_REMOTE_CHAT: RemoteChatData = {
   fixture: false,
   partial: null,
   mirror: null,
+  cachedAt: null,
 };
 
 /**
@@ -85,6 +91,8 @@ export const EMPTY_REMOTE_CHAT: RemoteChatData = {
  * 读失败只记下原因，手里的记录不清空（失败不该让已经看到的东西消失）。
  */
 export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResult): RemoteChatData {
+  // 本机缓存那一推只在还什么都没显示时用：已经显示着内容（重试、发话后重看）就不换回去——手上的不会比缓存旧
+  if (result.ok && result.cached !== undefined && !current.loading) return current;
   if (!result.ok) {
     return {
       ...current,
@@ -121,6 +129,7 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
     fixture: result.fixture === true,
     partial: result.partial ?? null,
     mirror: result.mirror ?? current.mirror,
+    cachedAt: result.cached?.confirmedAt ?? null,
   };
 }
 
