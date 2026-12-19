@@ -2467,6 +2467,37 @@ def login_dir_state(directory, now_ms):
     return {"dir": directory, "usable": False, "expiresAt": expires_ms}
 
 
+SETTINGS_MAX_BYTES = 1 << 20
+
+
+def retention_of(directory):
+    # Claude Code 的会话保留天数：登录目录 settings.json 里的 cleanupPeriodDays。只读。
+    # 正整数 = 写明的天数；"default" = 文件或键不在（Claude Code 默认 30 天）；
+    # "unknown" = 读不了 / 太大 / 不是合法 JSON / 顶层不是对象 / 值不是正整数（布尔不算整数）
+    path = os.path.join(directory, "settings.json")
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(SETTINGS_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return "default"
+    except OSError:
+        return "unknown"
+    if len(raw) > SETTINGS_MAX_BYTES:
+        return "unknown"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    if "cleanupPeriodDays" not in data:
+        return "default"
+    value = data["cleanupPeriodDays"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return "unknown"
+    return value
+
+
 def cmd_probe(args):
     # 「测试连接」：名册里的我与全体、家目录、claude 在不在、可用的 Claude Code 登录目录候选。只读，不跑 claude
     home = os.path.expanduser("~")
@@ -2493,7 +2524,9 @@ def cmd_probe(args):
         if real in seen or not os.path.isdir(candidate):
             continue
         seen.add(real)
-        dirs.append(login_dir_state(candidate, now_ms))
+        entry = login_dir_state(candidate, now_ms)
+        entry["retention"] = retention_of(candidate)
+        dirs.append(entry)
     # 推荐顺序：可用的在前；同为可用时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；其余保持候选顺序
     order = {id(entry): index for index, entry in enumerate(dirs)}
     # 不可用的之间只按候选顺序（配置的 → Orca 的 profile → ~/.claude）

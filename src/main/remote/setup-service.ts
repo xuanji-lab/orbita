@@ -25,6 +25,8 @@ import type {
   CloudPerson,
   CloudProbe,
   CloudProbeArgs,
+  CloudRetention,
+  CloudRetentionDays,
   CloudRemoveWorkspaceArgs,
   CloudSetNameArgs,
   CloudSettings,
@@ -99,6 +101,26 @@ function parseLoginDirs(raw: unknown): CloudLoginDir[] {
     dirs.push({ dir, usable: Reflect.get(item, "usable") === true, expiresAt: typeof expiresAt === "number" ? expiresAt : null });
   }
   return dirs;
+}
+
+/** 助手回的保留天数：正整数（上限给个宽松的 10^7，防离谱值）、"default"、"unknown"；别的（旧版助手没有这一项）回 null */
+function parseRetentionDays(raw: unknown): CloudRetentionDays | null {
+  if (raw === "default" || raw === "unknown") return raw;
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 10_000_000 ? raw : null;
+}
+
+/**
+ * Orbita 在这台云电脑上用的登录目录的保留天数：用的那个（配置的，或自动选中的第一个可用的）；
+ * 自动又一个可用的都没有时，回落到家目录下 .claude（claude 不设 CLAUDE_CONFIG_DIR 时的默认位置）
+ */
+function retentionOf(rawDirs: unknown, used: CloudLoginDir | null, home: string): CloudRetention | undefined {
+  const dir = used?.dir ?? `${home.replace(/\/+$/, "")}/.claude`;
+  for (const item of Array.isArray(rawDirs) ? rawDirs : []) {
+    if (typeof item !== "object" || item === null || Reflect.get(item, "dir") !== dir) continue;
+    const days = parseRetentionDays(Reflect.get(item, "retention"));
+    return days === null ? undefined : { dir, days };
+  }
+  return undefined;
 }
 
 /** 探测：先用纯 shell 看家目录 / python3 / claude（没有 python3 也能回话），有 python3 再让助手读身份与登录目录 */
@@ -298,15 +320,18 @@ export class CloudSetupService {
         ? (loginDirs.find((entry) => entry.dir === claudeConfigDir) ?? { dir: claudeConfigDir, usable: false, expiresAt: null })
         : (loginDirs.find((entry) => entry.usable) ?? null);
     const me = parsePerson(Reflect.get(data, "me"));
+    const probedHome = typeof helperHome === "string" && helperHome !== "" ? helperHome : home;
+    const retention = retentionOf(Reflect.get(data, "loginDirs"), loginDir, probedHome);
     return {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
       people: parsePeople(Reflect.get(data, "people")),
-      home: typeof helperHome === "string" && helperHome !== "" ? helperHome : home,
+      home: probedHome,
       claudePath: typeof helperClaude === "string" ? helperClaude : field("claude:"),
       python3: true,
       loginDirs,
       loginDir,
+      ...(retention === undefined ? {} : { retention }),
     };
   }
 

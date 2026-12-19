@@ -5044,6 +5044,8 @@ export const zh: Messages = {
     copied: "已复制",
     showDetail: "看原话",
     hideDetail: "收起",
+    showCommand: "展开整条命令",
+    hideCommand: "收起命令",
     nameLabel: "名字",
     namePlaceholder: "比如 实验室的服务器",
     sshField: "SSH 目标",
@@ -5165,6 +5167,16 @@ export const zh: Messages = {
       keySend: "把它发给管服务器的人。这是公钥，可以放心发；私钥永远不要发给任何人。",
       joinTarget: "对方加好之后，填上对方发来的 SSH 目标，测试连接。",
       passwordAlt: "如果你已经能用密码登录这台服务器，也可以自己把公钥加上去：",
+      stepRetention: (defaultDays, days) =>
+        `Claude Code 默认会删除超过 ${defaultDays} 天的会话，团队在这台服务器上的会话也一样。把这个账号的保留天数设为 ${days}，让它们能保留得久得多：`,
+    },
+    retention: {
+      short: (days, isDefault) =>
+        `这台云电脑上的 Claude Code 会删除超过 ${days} 天的会话${isDefault ? "（这是它的默认值）" : ""}。从各人自己电脑共享上来的副本不受影响。`,
+      fix: (days) => `想保留得久得多，把保留天数设为 ${days}：`,
+      noCommand: "这个登录目录的路径里有放进命令不安全的字符，请手动把它的 settings.json 里的 cleanupPeriodDays 改大。",
+      unknown: "读不出这台云电脑上的 Claude Code 会把会话保留多久：它的设置文件读不了，或者里面的值不对。",
+      runAsLogin: "在服务器上以 Orbita 登录用的账号运行",
     },
   },
   remote: {

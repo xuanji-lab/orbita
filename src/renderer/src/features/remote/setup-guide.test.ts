@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -14,6 +14,9 @@ import {
   isServerHost,
   KEYGEN_COMMAND,
   passwordInstallCommand,
+  RETENTION_DAYS,
+  retentionCommand,
+  retentionNoticeOf,
   sshTargetFor,
   switchAccountCommand,
 } from "./setup-guide.ts";
@@ -183,6 +186,122 @@ describe("搭建引导的命令：这台电脑上", () => {
       strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519", line), null);
       strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519.pub", `${line}\nrm -rf ~`), null);
       strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519.pub", "-----BEGIN OPENSSH PRIVATE KEY-----"), null);
+    }
+  });
+});
+
+describe("卡上要不要提示会话保留天数", () => {
+  it("默认（30）与一年以内提示；一年及以上不提示；读不出给中性的一句", () => {
+    deepStrictEqual(retentionNoticeOf("default"), { kind: "short", days: 30, isDefault: true });
+    deepStrictEqual(retentionNoticeOf(1), { kind: "short", days: 1, isDefault: false });
+    deepStrictEqual(retentionNoticeOf(364), { kind: "short", days: 364, isDefault: false });
+    strictEqual(retentionNoticeOf(365), null);
+    strictEqual(retentionNoticeOf(3650), null);
+    deepStrictEqual(retentionNoticeOf("unknown"), { kind: "unknown" });
+  });
+});
+
+describe("会话保留天数的命令（在服务器上，python3）", () => {
+  it("引导里与探测到家目录下 .claude 时写 ~/.claude；别的目录写绝对路径；不安全的路径不出命令", () => {
+    const home = retentionCommand("default");
+    ok(home !== null && home.startsWith("python3 -c '") && home.endsWith("' ~/.claude"));
+    strictEqual(retentionCommand({ dir: "/home/team/.claude", home: "/home/team" }), home);
+    strictEqual(retentionCommand({ dir: "/home/team/.claude", home: "/home/team/" }), home);
+    ok(retentionCommand({ dir: "/srv/claude-team/cfg", home: "/home/team" })?.endsWith("' /srv/claude-team/cfg"));
+    for (const bad of ["/srv/claude team", "/srv/x'y", "/srv/$(id)", "/srv/a;b", "relative/dir", "~/x", "/srv/\u00e9", "/srv/a\nb", "/srv/`id`", ""]) {
+      strictEqual(retentionCommand({ dir: bad, home: "/home/team" }), null, bad);
+    }
+  });
+
+  it("那段 python 里没有单引号（整段在 sh 单引号里）", () => {
+    const command = retentionCommand("default") ?? "";
+    const inner = command.slice("python3 -c '".length, -"' ~/.claude".length);
+    ok(!inner.includes("'"));
+    strictEqual(RETENTION_DAYS, 3650);
+  });
+
+  // 真的跑（本机 sh + python3、假 HOME，不连任何服务器、不碰真实 ~/.claude）
+  const pythonOk = process.platform !== "win32" && spawnSync("python3", ["-c", "pass"]).status === 0;
+  it("在假 HOME 里跑：建目录与文件、保留别的键与权限、坏文件一字不动、软链不跟、跑两遍一样、跟随别的登录目录", { skip: !pythonOk }, () => {
+    const root = mkdtempSync(join(tmpdir(), "orbita-retention-test-"));
+    try {
+      const home = join(root, "home");
+      mkdirSync(home);
+      const claude = join(home, ".claude");
+      const settings = join(claude, "settings.json");
+      const run = (command: string | null): { status: number | null; stdout: string; stderr: string } => {
+        ok(command !== null);
+        const result = spawnSync("sh", ["-c", `umask 022; ${command}`], { env: { PATH: process.env["PATH"] ?? "", HOME: home }, encoding: "utf8" });
+        return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+      };
+      const command = retentionCommand("default");
+      const leftovers = (dir: string): string[] => readdirSync(dir).filter((name) => name.startsWith(".settings.json."));
+
+      // 1. 目录和文件都不在：建出来，只有这一个键，权限按 umask（644）
+      strictEqual(run(command).status, 0);
+      deepStrictEqual(JSON.parse(readFileSync(settings, "utf8")), { cleanupPeriodDays: 3650 });
+      strictEqual(statSync(settings).mode & 0o777, 0o644);
+
+      // 2. 已有别的键、权限 600、原来写着 30：别的键与顺序都在，权限照旧
+      writeFileSync(settings, JSON.stringify({ theme: "dark", cleanupPeriodDays: 30, permissions: { allow: ["Bash(ls:*)"] }, "名字": "值" }));
+      chmodSync(settings, 0o600);
+      strictEqual(run(command).status, 0);
+      const after = JSON.parse(readFileSync(settings, "utf8")) as Record<string, unknown>;
+      deepStrictEqual(after, { theme: "dark", cleanupPeriodDays: 3650, permissions: { allow: ["Bash(ls:*)"] }, "名字": "值" });
+      deepStrictEqual(Object.keys(after), ["theme", "cleanupPeriodDays", "permissions", "名字"]);
+      strictEqual(statSync(settings).mode & 0o777, 0o600);
+      deepStrictEqual(leftovers(claude), []);
+
+      // 3. 跑第二遍：什么都不写（内容、mtime 都不变），退出 0
+      const before = statSync(settings).mtimeMs;
+      const content = readFileSync(settings);
+      const again = run(command);
+      strictEqual(again.status, 0);
+      ok(again.stdout.startsWith("already 3650"), again.stdout);
+      deepStrictEqual(readFileSync(settings), content);
+      strictEqual(statSync(settings).mtimeMs, before);
+
+      // 4. 坏文件：不是合法 JSON / 顶层不是对象 / 空文件——一个字节都不动，非零退出，一行说明
+      for (const bad of ["{\"theme\": \"dark\",", "[1, 2]", "\"30\"", "", "\u00ff\u00fe"]) {
+        writeFileSync(settings, bad, "latin1");
+        const raw = readFileSync(settings);
+        const result = run(command);
+        ok(result.status !== 0 && result.status !== null, bad);
+        deepStrictEqual(readFileSync(settings), raw, bad);
+        strictEqual(result.stderr.trim().split("\n").length, 1, result.stderr);
+        ok(result.stderr.startsWith("not changed: "), result.stderr);
+        deepStrictEqual(leftovers(claude), []);
+      }
+
+      // 5. settings.json 是软链：不跟、不替换，指向的文件与软链本身都原样
+      rmSync(settings);
+      const real = join(root, "dotfiles-settings.json");
+      writeFileSync(real, JSON.stringify({ theme: "light" }));
+      symlinkSync(real, settings);
+      const linked = run(command);
+      ok(linked.status !== 0 && linked.stderr.includes("is a symlink"), linked.stderr);
+      ok(lstatSync(settings).isSymbolicLink());
+      strictEqual(readlinkSync(settings), real);
+      strictEqual(readFileSync(real, "utf8"), JSON.stringify({ theme: "light" }));
+
+      // 6. settings.json 是目录：不动
+      rmSync(settings);
+      mkdirSync(settings);
+      ok(run(command).status !== 0);
+      ok(statSync(settings).isDirectory());
+
+      // 7. 别的登录目录（绝对路径）：改那里，~/.claude 不碰
+      rmSync(settings, { recursive: true });
+      const custom = join(root, "srv", "claude-team");
+      const customCommand = retentionCommand({ dir: custom, home });
+      strictEqual(run(customCommand).status, 0);
+      deepStrictEqual(JSON.parse(readFileSync(join(custom, "settings.json"), "utf8")), { cleanupPeriodDays: 3650 });
+      deepStrictEqual(readdirSync(claude), []);
+
+      // 8. 路径里有空格：不出命令（界面只提示）
+      strictEqual(retentionCommand({ dir: join(root, "with space"), home }), null);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

@@ -39,6 +39,9 @@ const ALLOWED_LATIN = new Set([
   "VPN",
   "PowerShell",
   "claude",
+  // 会话保留天数（2026-12-19）：Claude Code 设置文件的文件名与键名，手动改时要照着找
+  "settings.json",
+  "cleanupPeriodDays",
   // 品牌
   "orbita",
   "GitHub",
@@ -586,6 +589,36 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
       }
       const all = JSON.stringify(table.cloud, (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
       doesNotMatch(all, /ssh-copy-id/);
+    }
+  });
+});
+
+describe("会话保留天数的文案（2026-12-19）", () => {
+  test("说「删除超过 N 天的会话」，不说什么时候删；共享上来的副本不受影响", () => {
+    deepStrictEqual(
+      [en.cloud.retention.short(30, true), en.cloud.retention.short(14, false)],
+      [
+        "Claude Code deletes sessions on this cloud computer that are older than 30 days (its default). Copies shared from people's own computers are not affected.",
+        "Claude Code deletes sessions on this cloud computer that are older than 14 days. Copies shared from people's own computers are not affected.",
+      ],
+    );
+    deepStrictEqual(
+      [zh.cloud.retention.short(30, true), zh.cloud.retention.short(14, false)],
+      [
+        "这台云电脑上的 Claude Code 会删除超过 30 天的会话（这是它的默认值）。从各人自己电脑共享上来的副本不受影响。",
+        "这台云电脑上的 Claude Code 会删除超过 14 天的会话。从各人自己电脑共享上来的副本不受影响。",
+      ],
+    );
+    deepStrictEqual([en.cloud.retention.fix(3650), zh.cloud.retention.fix(3650)], ["To keep them much longer, set the retention to 3650 days:", "想保留得久得多，把保留天数设为 3650："]);
+  });
+
+  test("不说 3650 是上限、不说永久", () => {
+    for (const table of [en, zh]) {
+      const all = JSON.stringify(
+        [table.cloud.retention, table.cloud.guide.stepRetention],
+        (_key, value: unknown) => (typeof value === "function" ? String((value as (...args: unknown[]) => unknown)(30, 3650)) : value),
+      );
+      doesNotMatch(all, /forever|permanent|maximum|max\b|never delete|永久|永远|上限|最多|不会删/i);
     }
   });
 });

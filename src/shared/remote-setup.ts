@@ -79,6 +79,22 @@ export interface CloudLoginDir {
   expiresAt: number | null;
 }
 
+/**
+ * Claude Code 在一个登录目录里的会话保留天数（2026-12-19）：它会删掉 `<登录目录>/projects/` 下超过这么多天的会话记录，
+ * 天数是那个目录 settings.json 里的 cleanupPeriodDays。
+ * - 正整数：写明的天数；
+ * - "default"：文件或这个键不在——用 Claude Code 的默认值（官方文档：30 天）；
+ * - "unknown"：文件读不了、不是合法 JSON、顶层不是对象，或值不是正整数。
+ * 只读这一个文件；托管设置（managed settings）等更高优先级的来源不看。
+ */
+export type CloudRetentionDays = number | "default" | "unknown";
+
+export interface CloudRetention {
+  /** 读的是哪个登录目录（Orbita 在这台云电脑上用的那个；自动且没有可用的时回落到家目录下 .claude） */
+  dir: string;
+  days: CloudRetentionDays;
+}
+
 /** 探测一台云电脑（测试连接）的结果 */
 export type CloudProbe =
   | { reachable: false; reason: CloudUnreachable; /** ssh 的原话，界面可展开看 */ detail: string }
@@ -101,6 +117,11 @@ export type CloudProbe =
       loginDirs: CloudLoginDir[];
       /** 实际会用的那个：配置里指定了就是它，否则自动选第一个可用的；一个可用的都没有是 null */
       loginDir: CloudLoginDir | null;
+      /**
+       * 那个登录目录的会话保留天数。可选：旧版助手不回这一项，照样能解析（界面不提示）；
+       * 没有 python3、找不到可读的登录目录时也没有
+       */
+      retention?: CloudRetention;
     };
 
 /** 探测的入参：已保存的一台（按 id），或还没保存的草稿（测试连接用） */

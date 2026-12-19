@@ -28,7 +28,7 @@ import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
-import { GuideChooser, JoinLead, KeyHandoff, ProvideGuide, SharingNotice, type GuidePath } from "./SetupGuide.tsx";
+import { GuideChooser, JoinLead, KeyHandoff, ProvideGuide, RetentionNotice, SharingNotice, type GuidePath } from "./SetupGuide.tsx";
 
 /**
  * 添加走到哪一步：ask = 第一问（提供 / 加入 / 跳过）；provide = 提供服务器的引导；join = 加入的引导 + 表单；
@@ -384,6 +384,13 @@ function CloudCard(props: {
           </>
         )}
       </dl>
+      {probe !== undefined && probe.reachable && probe.retention !== undefined && (
+        <RetentionNotice
+          retention={probe.retention}
+          home={probe.home}
+          account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null}
+        />
+      )}
       {probe !== undefined && !probe.reachable && (
         <Unreachable reason={probe.reason} detail={probe.detail} ssh={computer.ssh} compact />
       )}
