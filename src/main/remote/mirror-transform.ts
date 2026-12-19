@@ -10,6 +10,15 @@
  *   深度扫一遍：图会出现在用户消息与工具结果的 content 块里（pi 的 ToolTranscriptItem.content 是顶层的
  *   text | image 块，没有更深的嵌套），也会出现在工具结果的 details 里——show_image 的卡片
  *   `details.showImage.images[]` 是 `{data, mimeType, name}`，**没有 type 字段**，只按 type 找会漏（2026-12-19 核对）。
+ * - 读别的会话的工具（read_task；read_others 是这一叠里另一条分支加的工具，按名字先认上，它落地就在网内）：
+ *   结果那一行留在原位，但只留摆位与状态要的几个标量（id、role、toolCallId、toolName、timestamp、status、
+ *   isError），content 换成空、input 换成 {}、details 整个不要（任务卡里有被读会话的标题），加
+ *   `omitted: "other-session"`；发起调用的助手记录里，这些工具调用块的入参同样换成 {}（入参里有标题或 id）。
+ *   为什么：被读的会话不一定共享了（别的工作区、留在本地的、外部导入的 Kimi 会话），原样上传就等于替主人把
+ *   没共享的东西传了出去——与意图召回卡整行不传是同一个理由。**不按「被读的那条其实也共享着」开例外**：
+ *   这是一个逐行的纯函数，不知道也不该去查别的会话共享没有；共享着的，队友本来就能直接打开它。
+ *   限度（写在这里免得被当成全部）：助手自己的话里照样可以转述它读到的；用户消息里的 `<referenced_task …/>`
+ *   指针照样带着标题；别的工具（读工作区外的文件、shell 输出）不在这条规则里。
  * - 改写后仍超过 MIRROR_MAX_LINE_BYTES（8 MiB，含换行）的一行换成占位行（2026-12-19 评审后加）：
  *   `{id, role, timestamp, toolCallId?, toolName?, omitted: "too-large", omittedBytes}`——只留把它摆回原位
  *   需要的几个标量（各自原本就在这一行里，字符串截到 200 字），omittedBytes 是改写后它本来要占的字节数。
@@ -32,6 +41,59 @@ function isImageCarrier(value: Record<string, unknown>): boolean {
   if (value["type"] === "image") return true;
   const mime = value["mimeType"];
   return typeof mime === "string" && mime.toLowerCase().startsWith("image/");
+}
+
+/**
+ * 读别的会话的工具：结果与调用入参都不上传（见文件头）。按名字认——read_others 在这一叠的另一条分支里，
+ * 它落地时不用再改这里
+ */
+const OTHER_SESSION_TOOLS: ReadonlySet<string> = new Set(["read_task", "read_others"]);
+/** 拿掉了内容的结果行 / 调用块上的标记（读者画「读了另一条会话，内容没有同步」） */
+const OTHER_SESSION_OMITTED = "other-session";
+/** 结果行只留这些标量：把它摆回原位、画出状态够用了 */
+const OTHER_SESSION_KEPT = ["id", "role", "toolCallId", "toolName", "timestamp", "status", "isError"] as const;
+
+function isOtherSessionCall(block: unknown): block is Record<string, unknown> {
+  if (typeof block !== "object" || block === null || Array.isArray(block)) return false;
+  const record = block as Record<string, unknown>;
+  if (record["type"] !== "toolCall") return false;
+  const name = record["toolName"] ?? record["name"];
+  return typeof name === "string" && OTHER_SESSION_TOOLS.has(name);
+}
+
+/**
+ * 这一行带着读别的会话的工具结果或调用（改写会把它们拿掉）。上传器升级后的一次性清扫用它找出
+ * 「云端那份是老版本改写的、里面可能有别的会话内容」的副本（mirror.ts 的 transformRev）
+ */
+export function readsOtherSession(line: string): boolean {
+  if (![...OTHER_SESSION_TOOLS].some((name) => line.includes(name))) return false; // 粗筛：绝大多数行一次 includes 就过
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  if (record["role"] === "tool") return typeof record["toolName"] === "string" && OTHER_SESSION_TOOLS.has(record["toolName"]);
+  return record["role"] === "assistant" && Array.isArray(record["content"]) && record["content"].some(isOtherSessionCall);
+}
+
+/** 读别的会话的那几处换成标记（原地改；回替换之后的整条记录） */
+function redactOtherSessions(record: Record<string, unknown>): Record<string, unknown> {
+  if (record["role"] === "tool" && typeof record["toolName"] === "string" && OTHER_SESSION_TOOLS.has(record["toolName"])) {
+    const kept: Record<string, unknown> = {};
+    for (const key of OTHER_SESSION_KEPT) if (record[key] !== undefined) kept[key] = record[key];
+    return { ...kept, input: {}, content: [], omitted: OTHER_SESSION_OMITTED };
+  }
+  if (record["role"] === "assistant" && Array.isArray(record["content"])) {
+    record["content"] = record["content"].map((block: unknown) => {
+      if (!isOtherSessionCall(block)) return block;
+      const { input: _input, arguments: _args, ...rest } = block;
+      return { ...rest, input: {}, omitted: OTHER_SESSION_OMITTED };
+    });
+  }
+  return record;
 }
 
 /** 改写后一行（含换行符）的字节上限；超过的换成占位行（见文件头） */
@@ -82,7 +144,7 @@ export function mirrorLine(line: string): string | null {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   if ((parsed as { role?: unknown }).role === "intent-recall") return null;
-  const record = parsed as Record<string, unknown>;
+  const record = redactOtherSessions(parsed as Record<string, unknown>);
   if (!scrub(record, 0)) return null;
   const out = `${JSON.stringify(record)}\n`;
   // 先按 UTF-16 长度粗筛（一个码元至多 3 字节），绝大多数行不用真去量字节

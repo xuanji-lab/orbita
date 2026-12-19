@@ -64,6 +64,11 @@ export interface RemoteLinkConfig {
   linkedAt: number;
   /** 已停止共享、云电脑上的副本还没删掉（连不上）：不再上传，连上之后删 */
   pendingUnlink: boolean;
+  /**
+   * 这条关联的云端副本已按第几版逐行改写核对过（mirror.ts 的 MIRROR_TRANSFORM_REV）。缺席 = 0：升级前建的关联，
+   * 云端可能还有老版本改写传上去的行（读别的会话的工具结果），启动后清扫一遍、换掉受影响的副本，清完才记上
+   */
+  transformRev?: number;
 }
 
 export interface RemoteConfig {
@@ -135,6 +140,9 @@ function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>
     ownerId,
     linkedAt: typeof linkedAt === "number" && Number.isFinite(linkedAt) ? linkedAt : 0,
     pendingUnlink: raw["pendingUnlink"] === true,
+    ...(typeof raw["transformRev"] === "number" && Number.isSafeInteger(raw["transformRev"]) && raw["transformRev"] > 0
+      ? { transformRev: raw["transformRev"] }
+      : {}),
   };
 }
 
@@ -211,6 +219,7 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
     ownerId: link.ownerId,
     linkedAt: link.linkedAt,
     ...(link.pendingUnlink ? { pendingUnlink: true } : {}),
+    ...(link.transformRev === undefined ? {} : { transformRev: link.transformRev }),
   }));
   return `${JSON.stringify(links.length === 0 ? { hosts } : { hosts, links }, null, 2)}\n`;
 }
