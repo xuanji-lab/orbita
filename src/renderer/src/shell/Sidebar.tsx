@@ -1783,19 +1783,12 @@ function SharedWorkspaceGroup(props: {
   return (
     <div className="workspace-group" data-shared-key={props.sharedKey}>
       <div
-        className="ws-head"
+        className="ws-head shared-ws-head"
         onClick={(event) => {
           if ((event.target as HTMLElement).closest("button") !== null) return;
           toggle();
         }}
         title={me === null ? t.remote.needName(workspace.host) : t.remote.workspaceTip(workspace.host, workspace.dir)}
-        style={{
-          display: "grid",
-          gridTemplateColumns: "22px minmax(0,1fr) auto",
-          alignItems: "center",
-          gap: "var(--space-1)",
-          minHeight: "var(--control-height-md)",
-        }}
       >
         <button
           type="button"
@@ -1807,114 +1800,104 @@ function SharedWorkspaceGroup(props: {
         >
           <Icon name={folded ? "folder" : "folder-open"} size={14} strokeWidth={1.8} />
         </button>
-        <strong
-          style={{
-            minWidth: 0,
-            fontSize: "var(--font-size-base)",
-            fontWeight: "var(--weight-semibold)",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          {workspace.name}
-        </strong>
-        <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "var(--space-1-5)" }}>
-          {/* 没起名：组里什么都不列，这一行就是全部——起名的入口（为什么要起名，起名的对话框里说） */}
-          {me === null && (
-            <button type="button" className="shared-name-link" onClick={props.onOpenCloudSettings}>
-              {t.remote.needNameExit}
-            </button>
-          )}
-          {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴页的留言页签） */}
-          {folded && summary !== null && summary.newNotes > 0 && (
-            <button
-              type="button"
-              className="shared-badge"
-              title={t.notes.entryTip(summary.newNotes)}
-              aria-label={t.notes.entryTip(summary.newNotes)}
-              onClick={() => openTeammates("notes")}
-            >
-              {summary.newNotes}
-            </button>
-          )}
-          {agg.length > 0 && (
-            <span className="run-agg ws-agg" aria-label={agg.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
-              {agg.map((a) => (
-                <span key={a.state} title={runStateLabel(a.state, t)}>
-                  <StatusPie state={a.state} />
-                  {a.count}
-                </span>
-              ))}
-            </span>
-          )}
-          <span className="ws-head-acts">
-            {/* 更多操作：从共享工作区里移除（菜单内二段式确认，同会话行的删除 / 归档） */}
-            <Menu
-              items={
-                removeStep
-                  ? [
-                      { id: "ask", label: t.cloud.removeWorkspaceAsk, fact: true },
-                      { id: "cancel", label: t.cloud.cancel, icon: "x", keepOpen: true, onSelect: () => setRemoveStep(false) },
-                      {
-                        id: "confirm",
-                        label: t.cloud.removeWorkspace,
-                        icon: "trash-2",
-                        danger: true,
-                        onSelect: () =>
-                          void api.remoteSetup
-                            .removeWorkspace({ host: workspace.host, dir: workspace.dir })
-                            .then((result) =>
-                              result.ok
-                                ? props.onRemoved()
-                                : props.onNote(t.cloud.addFailed[result.failure], result.failure === "offline" ? workspace.host : undefined),
-                            )
-                            .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
-                      },
-                    ]
-                  : [{ id: "remove", label: t.cloud.removeWorkspace, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setRemoveStep(true) }]
-              }
-              align="end"
-              placement="right"
-              panelMinWidth={220}
-              panelMaxWidth={280}
-              onOpenChange={(open) => {
-                if (!open) setRemoveStep(false);
-              }}
-              trigger={({ open, toggle }) => (
-                <IconButton
-                  label={t.cloud.moreActions}
-                  title={t.cloud.moreActions}
-                  size={20}
-                  ariaExpanded={open}
-                  onClick={toggle}
-                  style={{ borderRadius: "var(--radius-xs)", color: "var(--color-text-tertiary)" }}
-                >
-                  <Icon name="ellipsis-vertical" size={13} />
-                </IconButton>
-              )}
-            />
-            {me !== null && (
+        {/* 组头挤不下时谁先让：同步多久前 → 主机名 → 工作区名（留最小宽）→ 起名字，见 .shared-ws-head */}
+        <strong className="shared-ws-name">{workspace.name}</strong>
+        {/* 没起名：组里什么都不列，这一行就是全部——起名的入口（为什么要起名，起名的对话框里说） */}
+        {me === null && (
+          <button type="button" className="shared-name-link" onClick={props.onOpenCloudSettings}>
+            {t.remote.needNameExit}
+          </button>
+        )}
+        {/* 收起时「同伴」那一行看不见：给我的新留言数挂在组头（点它打开同伴页的留言页签） */}
+        {folded && summary !== null && summary.newNotes > 0 && (
+          <button
+            type="button"
+            className="shared-badge"
+            title={t.notes.entryTip(summary.newNotes)}
+            aria-label={t.notes.entryTip(summary.newNotes)}
+            onClick={() => openTeammates("notes")}
+          >
+            {summary.newNotes}
+          </button>
+        )}
+        {agg.length > 0 && (
+          <span className="run-agg ws-agg" aria-label={agg.map((a) => `${runStateLabel(a.state, t)} ${a.count}`).join(" · ")}>
+            {agg.map((a) => (
+              <span key={a.state} title={runStateLabel(a.state, t)}>
+                <StatusPie state={a.state} />
+                {a.count}
+              </span>
+            ))}
+          </span>
+        )}
+        <span className="ws-head-acts">
+          {/* 更多操作：从共享工作区里移除（菜单内二段式确认，同会话行的删除 / 归档） */}
+          <Menu
+            items={
+              removeStep
+                ? [
+                    { id: "ask", label: t.cloud.removeWorkspaceAsk, fact: true },
+                    { id: "cancel", label: t.cloud.cancel, icon: "x", keepOpen: true, onSelect: () => setRemoveStep(false) },
+                    {
+                      id: "confirm",
+                      label: t.cloud.removeWorkspace,
+                      icon: "trash-2",
+                      danger: true,
+                      onSelect: () =>
+                        void api.remoteSetup
+                          .removeWorkspace({ host: workspace.host, dir: workspace.dir })
+                          .then((result) =>
+                            result.ok
+                              ? props.onRemoved()
+                              : props.onNote(t.cloud.addFailed[result.failure], result.failure === "offline" ? workspace.host : undefined),
+                          )
+                          .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
+                    },
+                  ]
+                : [{ id: "remove", label: t.cloud.removeWorkspace, icon: "trash-2", danger: true, keepOpen: true, onSelect: () => setRemoveStep(true) }]
+            }
+            align="end"
+            placement="right"
+            panelMinWidth={220}
+            panelMaxWidth={280}
+            onOpenChange={(open) => {
+              if (!open) setRemoveStep(false);
+            }}
+            trigger={({ open, toggle }) => (
               <IconButton
-                label={t.remote.newHere}
-                title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere}
+                label={t.cloud.moreActions}
+                title={t.cloud.moreActions}
                 size={20}
-                // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
-                // 连不上时不开空会话，在节里说一句为什么
-                onClick={() => (offline ? props.onNote(t.remote.newHereOffline(workspace.host), workspace.host) : openChat(null))}
-                style={{ borderRadius: "var(--radius-xs)" }}
+                ariaExpanded={open}
+                onClick={toggle}
+                style={{ borderRadius: "var(--radius-xs)", color: "var(--color-text-tertiary)" }}
               >
-                <Icon name="plus" size={14} />
+                <Icon name="ellipsis-vertical" size={13} />
               </IconButton>
             )}
-          </span>
-          {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前 */}
-          <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
+          />
+          {me !== null && (
+            <IconButton
+              label={t.remote.newHere}
+              title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere}
+              size={20}
+              // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
+              // 连不上时不开空会话，在节里说一句为什么
+              onClick={() => (offline ? props.onNote(t.remote.newHereOffline(workspace.host), workspace.host) : openChat(null))}
+              style={{ borderRadius: "var(--radius-xs)" }}
+            >
+              <Icon name="plus" size={14} />
+            </IconButton>
+          )}
+        </span>
+        {/* 主机标记：一组只写一次；连不上转红，同步旧了补一句多久前 */}
+        <span className="ws-host" data-offline={offline || undefined} title={hostTitle}>
+          <span className="ws-host-main">
             <Icon name={offline ? "server-off" : "server"} size={12} strokeWidth={1.8} />
-            {workspace.host}
-            {offline && <span>{t.remote.hostOffline}</span>}
-            {stale && <span>{t.remote.hostStale(relativeTime(conn.syncedAt, t))}</span>}
+            <span className="ws-host-name">{workspace.host}</span>
           </span>
+          {offline && <span>{t.remote.hostOffline}</span>}
+          {stale && <span>{t.remote.hostStale(relativeTime(conn.syncedAt, t))}</span>}
         </span>
       </div>
 

@@ -1635,6 +1635,67 @@ button.ws-fold {
   color: var(--color-danger);
 }
 /*
+ * 共享工作区的组头：一排弹性项（不是本地组头那种三列网格），挤不下时按顺序让位——先是「同步多久前 / 连不上」（整句拿掉），
+ * 再是主机名（省略到只剩图标），再是工作区名（至少留 64px，超出省略号），最后才是「起名字」（那是这一行唯一的
+ * 出口，不能先没了）。flex-shrink 的悬殊倍数就是这个顺序：按「基准宽 × 倍数」分摊，倍数大的先缩到底才轮到下一个。
+ * 动作键、角标、运行态不缩。
+ * 侧栏拖到最窄（240）、悬停出动作键、带「起名字」时也不出横向滚动条。
+ */
+.shared-ws-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--control-height-md);
+}
+.shared-ws-head > * {
+  flex: none;
+}
+.shared-ws-head > .shared-ws-name {
+  flex: 1 1000 auto;
+  min-width: 64px;
+  overflow: hidden;
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shared-ws-head > .shared-name-link {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shared-ws-head > .ws-host {
+  flex: 0 1000000 auto;
+  /* 主机名可以省略到只剩服务器图标，图标本身不裁（12px 图标 + 右内边距） */
+  min-width: calc(12px + var(--space-1));
+  /*
+   * 「同步多久前 / 连不上」要么整句在、要么整句不在（缩成「labbox s」不像话）：标记里允许折行、只露第一行，
+   * 放不下的那一句就折到看不见的第二行。第一项（图标 + 主机名）永远在第一行，自己省略号。
+   */
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  height: 1lh;
+  overflow: hidden;
+}
+.ws-host-main {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+.ws-host-main > svg {
+  flex: none;
+}
+.ws-host-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/*
  * 按人的小组头：与会话行同一套几何（左内边距 --space-1 + 14px 槽 + --space-2），名字落在会话标题那条线上；
  * 名字是安静的组标签（sm 半粗次级墨）。右内边距 --space-1：收起时行尾的时间与会话行的时间落在同一条血线上。
  */
