@@ -292,6 +292,13 @@ export interface RemoteTranscriptChunk {
    * ownerOnline 同侧栏的口径。主人不在线时界面说「这里是 {syncedAt} 同步到的内容」
    */
   mirror?: { syncedAt: number; ownerOnline: boolean };
+  /**
+   * 只有「先显示本机缓存」的那一推才有（2026-12-19）：这份是本机上次看到的内容，不是云电脑此刻的；
+   * confirmedAt 是云电脑最后一次确认过它的本机时刻。数据源随后去云电脑核对：核对完的下一推不带它，且是整份
+   * reset（云电脑上的真内容整份换上，被改写过也不会接在缓存后面）；连不上时推 offline 失败，界面留着这份，
+   * 说是多久前看到的。界面已经显示着内容时（重试、发话后重看）收到它不换——手上的不会比缓存旧。
+   */
+  cached?: { confirmedAt: number };
 }
 
 export type RemoteReadResult =
