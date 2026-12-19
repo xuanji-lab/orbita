@@ -3,14 +3,13 @@ import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@shared/remote-sessions";
 import { en } from "../messages-en.ts";
 import { zh } from "../messages-zh.ts";
-import { drivenByLabel, groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
+import { groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
 
 /** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
 
 let seq = 0;
-/** last = 最后一轮是谁发的；缺省同开它的人 */
-function s(author: string | null, state: RemoteSessionState, at: number, drivenBy: string | null = null, last: string | null = author): RemoteSessionSummary {
+function s(author: string | null, state: RemoteSessionState, at: number): RemoteSessionSummary {
   seq += 1;
   return {
     host: "gpubox",
@@ -20,8 +19,6 @@ function s(author: string | null, state: RemoteSessionState, at: number, drivenB
     author: author === null ? null : who(author),
     state,
     lastActiveAt: at,
-    drivenBy: drivenBy === null ? null : who(drivenBy),
-    lastDrivenBy: last === null ? null : who(last),
   };
 }
 
@@ -94,32 +91,23 @@ describe("summarizePerson", () => {
 });
 
 describe("等我 / 别人停下了", () => {
-  it("停在等回复、最后一轮是我发的才算等我（橙）；别人发的、或账本里没有，都不亮", () => {
-    strictEqual(waitingForMe(s("Sam", "waiting", 1, null, "Me"), "Me"), true);
-    strictEqual(remotePieState(s("Sam", "waiting", 1, null, "Me"), "Me"), "waiting");
+  it("只有开它的人能接着聊：停在等回复、且是我开的才算等我（橙）；别人的、未署名的停下了都不亮", () => {
+    strictEqual(waitingForMe(s("Me", "waiting", 1), "Me"), true);
+    strictEqual(remotePieState(s("Me", "waiting", 1), "Me"), "waiting");
+    strictEqual(waitingForMe(s("Sam", "waiting", 1), "Me"), false);
     strictEqual(remotePieState(s("Sam", "waiting", 1), "Me"), null);
-    strictEqual(remotePieState(s(null, "waiting", 1, null, null), "Me"), null);
+    strictEqual(remotePieState(s(null, "waiting", 1), "Me"), null);
   });
 
   it("别人停下了不进计数、不算亮着（可以退到「再显示」后面），排在亮着的后面", () => {
-    const list = [s("Sam", "waiting", 50), s("Sam", "running", 10), s("Sam", "waiting", 5, null, "Me")];
+    const list = [s("Sam", "waiting", 50), s("Sam", "running", 10), s("Sam", "failed", 5)];
     deepStrictEqual(summarizePerson(list, "Me").states, [
-      { state: "waiting", count: 1 },
+      { state: "failed", count: 1 },
       { state: "running", count: 1 },
     ]);
     const [group] = groupByPerson(list, "Me");
     deepStrictEqual(group?.sessions.map((x) => x.lastActiveAt), [5, 10, 50]);
     strictEqual(visibleRemote(group?.sessions ?? [], 1, "Me").length, 2);
-  });
-});
-
-describe("drivenByLabel", () => {
-  it("小组主人自己在用不写，别人在用写名字；未署名有人在用就写", () => {
-    strictEqual(drivenByLabel(s("Sam", "running", 1, "Sam"), { kind: "person", id: "Sam", name: "显示名-Sam" }, "Me"), null);
-    strictEqual(drivenByLabel(s("Me", "running", 1, "Sam"), { kind: "me" }, "Me"), "显示名-Sam");
-    strictEqual(drivenByLabel(s("Me", "running", 1, "Me"), { kind: "me" }, "Me"), null);
-    strictEqual(drivenByLabel(s(null, "running", 1, "Me"), { kind: "unsigned" }, "Me"), "显示名-Me");
-    strictEqual(drivenByLabel(s(null, "idle", 1), { kind: "unsigned" }, "Me"), null);
   });
 });
 
@@ -138,8 +126,6 @@ describe("mirrorRowText：镜像行的标记、悬停提示、行尾时间（中
       author,
       state: "idle",
       lastActiveAt: at(2026, 12, 19, 14, 40),
-      drivenBy: null,
-      lastDrivenBy: null,
       origin: { kind: "mirror", linkId: "lk-0123456789abcdef", syncedAt, ownerOnline, readable: true },
     };
   }

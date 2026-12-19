@@ -6,9 +6,10 @@
  * Markdown、运行中的样子和本地会话逐像素同一套。ChatView 只多认一个 `remote` 输入区说明（RemoteComposerSpec）：
  * 不走本地模型、不出附件与语音、提示行换成远程自己的。
  *
- * 规矩（2026-12-05 主会话定）：
- * - 同一条会话同一时间只能一个人发：别人的回合在跑时输入停用、写明是谁、给「停」；我的回合在跑是正常的运行态 + 停。
- *   任何人都能停任何人的回合。这一版不排队（我的回合在跑时也不能再发）。
+ * 规矩（2026-12-05 主会话定，2026-12-19 收紧）：
+ * - 只有开会话的人能接着聊：别人的、未署名的会话照样看记录、跟着实时输出，但输入框停用、写明是谁的（target.notMine），
+ *   没有停；主进程也拒发话 / 停。我的会话（含我在另一台电脑上开的，同一个身份）照常发、停。
+ * - 一条会话同一时间只跑一轮：我的会话有一轮在跑是正常的运行态 + 停（我另一台电脑发的也一样）。这一版不排队。
  * - 别人发的话在气泡上方标名字；经 Orca / 命令行发的没有署名，不标。
  * - 云电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
  * - 新开：客户端生成 UUID，第一句话发出去才在云电脑上建会话。
@@ -41,6 +42,7 @@ import {
   type RemoteChatData,
   type RemoteChatMirror,
   type RemoteChatTarget,
+  type RemoteNotMine,
 } from "./remote-chat.ts";
 
 /** 发话 / 停没成功时，输入框上方那一行要说的 */
@@ -85,8 +87,9 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  const composerState = remoteComposerState(data, target.me, mirror !== undefined);
-  const turn = composerState.kind === "mine" || composerState.kind === "other" ? composerState.turn : null;
+  const composerState = remoteComposerState(data, mirror !== undefined || target.notMine !== undefined);
+  // 在跑的这一轮：我的（能停）或别人会话里的（只画运行态）
+  const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
   const send = (): void => {
     const text = draft.trim();
@@ -108,7 +111,8 @@ export function RemoteChat(props: {
       .finally(() => setSending(false));
   };
   const stop = (): void => {
-    if (turn === null) return;
+    if (composerState.kind !== "mine") return;
+    const turn = composerState.turn;
     void api.remote
       .stop({ ...ref, turnId: turn.turnId })
       .then((result) => {
@@ -130,20 +134,21 @@ export function RemoteChat(props: {
     [props.base, target, transcript, split, turn, sending, data.loading, draft],
   );
 
-  const driver = turn?.by ?? null;
   const spec: RemoteComposerSpec = {
-    // 有回合在跑（别人的或我的）：输入停用，占位字留空——别人的由上方那一行说清是谁、怎么停，
-    // 我的由运行态与停止键说清；停用的输入框里写「发消息」是自相矛盾
+    // 只读：写明只读（为什么由上方那一行说）；我的回合在跑：占位字留空，由运行态与停止键说清——
+    // 停用的输入框里写「发消息」是自相矛盾
     placeholder:
       composerState.kind === "read-only"
-        ? t.remoteMirror.placeholder
-        : composerState.kind === "other" || composerState.kind === "mine"
+        ? mirror !== undefined
+          ? t.remoteMirror.placeholder
+          : t.remoteChat.placeholderReadOnly
+        : composerState.kind === "mine"
           ? ""
           : target.isNew
             ? t.remoteChat.placeholderNew
             : t.remoteChat.placeholder(target.workspaceName),
     disabled: composerState.kind !== "ready" || sending,
-    // 发送键只在「我的回合」变成停止键（一次点击，同本地会话）；别人的回合只能从上方那行停，且要再确认一次
+    // 发送键只在「我的回合」变成停止键（一次点击，同本地会话）；不是我的会话没有停
     running: composerState.kind === "mine",
     onSend: send,
     onStop: stop,
@@ -155,10 +160,9 @@ export function RemoteChat(props: {
         t={t}
         host={target.host}
         data={data}
-        other={composerState.kind === "other" ? driver : undefined}
+        notMine={target.notMine}
         problem={problem}
         onRetry={() => setWatchNonce((n) => n + 1)}
-        onStop={stop}
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
     ),
@@ -310,42 +314,6 @@ function DetailNotice(props: { tone?: "bad"; icon?: "lock" | "info" | "user"; te
   );
 }
 
-/**
- * 别人的回合在跑：说清是谁，给「停下这一轮」。停别人的要多一步——误触就打断了别人正在跑的活，而且对方看不到
- * 是谁、为什么停（服务器只记一笔）。第一下原地换成「停下 X 正在跑的这一轮？ 停下 · 取消」，第二下才停
- * （同会话菜单里删除的二段式，不弹窗）。停自己的回合是输入框里的停止键，一下就停，同本地会话。
- */
-function OtherRunningNotice(props: { t: Messages; other: RemoteAuthor | null; onStop: () => void }) {
-  const { t } = props;
-  const [armed, setArmed] = useState(false);
-  const who = props.other?.name ?? t.remote.unsigned;
-  if (armed) {
-    return (
-      <Notice icon="info">
-        {t.remoteChat.stopAsk(who)}
-        <button
-          type="button"
-          className="notice-exit"
-          onClick={() => {
-            setArmed(false);
-            props.onStop();
-          }}
-        >
-          {t.remoteChat.stopConfirm}
-        </button>
-        <button type="button" className="notice-exit" onClick={() => setArmed(false)}>
-          {t.common.cancel}
-        </button>
-      </Notice>
-    );
-  }
-  return (
-    <Notice icon="info" exit={{ label: t.remoteChat.stopTurn, onClick: () => setArmed(true) }}>
-      {props.other === null ? t.remoteChat.anonRunning : t.remoteChat.otherRunning(props.other.name)}
-    </Notice>
-  );
-}
-
 function RemoteNotices(props: {
   /** 镜像会话：只读的说明、主人不在线、不再共享、格式看不了 */
   mirror: RemoteChatMirror | undefined;
@@ -353,11 +321,10 @@ function RemoteNotices(props: {
   t: Messages;
   host: string;
   data: RemoteChatData;
-  /** 别人（或命令行）的回合在跑：那个人；undefined = 不是这种情况 */
-  other: RemoteAuthor | null | undefined;
+  /** 不是我开的会话（别人的 / 未署名的）：恒有一行只读说明；undefined = 我的 */
+  notMine: RemoteNotMine | undefined;
   problem: ActionProblem | null;
   onRetry: () => void;
-  onStop: () => void;
   onOpenCloudSettings: () => void;
 }) {
   const { t, data, problem } = props;
@@ -382,7 +349,10 @@ function RemoteNotices(props: {
           exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
         />
       )}
-      {props.other !== undefined && <OtherRunningNotice t={t} other={props.other} onStop={props.onStop} />}
+      {/* 只有开它的人能接着聊：只说是谁的（名字），不说设备、主机 */}
+      {props.notMine !== undefined && (
+        <Notice icon="lock">{props.notMine.kind === "person" ? t.remoteChat.othersSession(props.notMine.name) : t.remoteChat.unsignedSession}</Notice>
+      )}
       {/*
         登录不可用：上一回合以登录失效结束（turnFailure auth），或这一句因为云电脑上没有可用登录没起来（no-login）——
         同一处、同一句指引，带去设置 › 云电脑的入口。输入框不因此停用，草稿留着，修好登录直接重发
