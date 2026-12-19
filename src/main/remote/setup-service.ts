@@ -8,8 +8,9 @@
  * - 探测（测试连接）：连不连得上（细分原因码）、名册里的我与全体、家目录、claude 在不在（只看路径可执行，绝不运行）、
  *   python3、Claude Code 登录目录候选（只读「有没有非空令牌 / 到期时刻」，令牌不出云电脑）；
  * - 登录目录的自动选择：配置里 claudeConfigDir 为 null 时，发话用探测选出的 loginDir（按主机缓存
- *   5 分钟，不每次发话都探测）；一个可用的都没有时发话直接失败，不照样起回合——没带登录目录的裸跑
- *   曾把一份凭据文件清空（2026-12-05）；
+ *   5 分钟，不每次发话都探测）。usable 优先、其次 unknown（看不出 ≠ 没登录：登录可能在 macOS 钥匙串、
+ *   环境变量或 apiKeyHelper 里，2026-12-20）；候选全是明确过期的 expired 时发话直接失败，不照样起回合——
+ *   没带登录目录的裸跑曾把一份凭据文件清空（2026-12-05）。真没登录时回合会以认证失败结束，界面照 turnFailure auth 提示；
  * - 共享工作区：列目录（起点 = 家目录）、登记、移除（只删名单条目）。
  */
 import { randomBytes } from "node:crypto";
@@ -21,6 +22,7 @@ import type {
   CloudListDirsArgs,
   CloudListDirsResult,
   CloudLoginDir,
+  CloudLoginState,
   CloudNameResult,
   CloudPerson,
   CloudProbe,
@@ -93,16 +95,34 @@ function parsePeople(raw: unknown): CloudPerson[] {
   return people;
 }
 
+/**
+ * 助手回的一个登录目录的状态。新助手回 state（三态）；旧助手只回 usable（两态）：usable=true 照旧可用；
+ * usable=false 且带到期时刻 = 文件里有过期的令牌（旧助手只在 claudeAiOauth 里读到到期时刻时才回它）→ expired；
+ * usable=false 不带到期时刻 = 没文件 / 读不了 / 清空过，看不出 → unknown
+ */
+function parseLoginState(item: object, expiresAt: number | null): CloudLoginState {
+  const state = Reflect.get(item, "state");
+  if (state === "usable" || state === "expired" || state === "unknown") return state;
+  if (Reflect.get(item, "usable") === true) return "usable";
+  return expiresAt === null ? "unknown" : "expired";
+}
+
 function parseLoginDirs(raw: unknown): CloudLoginDir[] {
   const dirs: CloudLoginDir[] = [];
   for (const item of Array.isArray(raw) ? raw : []) {
     if (typeof item !== "object" || item === null) continue;
     const dir = Reflect.get(item, "dir");
-    const expiresAt = Reflect.get(item, "expiresAt");
+    const rawExpires = Reflect.get(item, "expiresAt");
     if (typeof dir !== "string" || !dir.startsWith("/")) continue;
-    dirs.push({ dir, usable: Reflect.get(item, "usable") === true, expiresAt: typeof expiresAt === "number" ? expiresAt : null });
+    const expiresAt = typeof rawExpires === "number" ? rawExpires : null;
+    dirs.push({ dir, state: parseLoginState(item, expiresAt), expiresAt });
   }
   return dirs;
+}
+
+/** 自动选登录目录：usable 优先，其次 unknown（看不出不挡），expired 不选；候选顺序是助手排好的推荐顺序 */
+function autoLoginDir(dirs: CloudLoginDir[]): CloudLoginDir | null {
+  return dirs.find((entry) => entry.state === "usable") ?? dirs.find((entry) => entry.state === "unknown") ?? null;
 }
 
 /** 助手回的保留天数：正整数（上限给个宽松的 10^7，防离谱值）、"default"、"unknown"；别的（旧版助手没有这一项）回 null */
@@ -321,8 +341,8 @@ export class CloudSetupService {
     const helperClaude = Reflect.get(data, "claudePath");
     const loginDir =
       claudeConfigDir !== null
-        ? (loginDirs.find((entry) => entry.dir === claudeConfigDir) ?? { dir: claudeConfigDir, usable: false, expiresAt: null })
-        : (loginDirs.find((entry) => entry.usable) ?? null);
+        ? (loginDirs.find((entry) => entry.dir === claudeConfigDir) ?? { dir: claudeConfigDir, state: "unknown", expiresAt: null })
+        : autoLoginDir(loginDirs);
     const me = parsePerson(Reflect.get(data, "me"));
     const probedHome = typeof helperHome === "string" && helperHome !== "" ? helperHome : home;
     const retention = retentionOf(Reflect.get(data, "loginDirs"), loginDir, probedHome);
@@ -355,8 +375,10 @@ export class CloudSetupService {
       this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     }
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };
-    if (result.loginDir === null || !result.loginDir.usable) {
-      return { ok: false, failure: "no-login", detail: "no usable Claude Code login found on this cloud computer" };
+    // 只有「候选都明确过期」才拒；一个候选都没有（没有 ~/.claude 之类）= 看不出，用 claude 的默认登录照样起回合
+    if (result.loginDir === null) {
+      if (result.loginDirs.length === 0) return { ok: true, claudeConfigDir: null };
+      return { ok: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired" };
     }
     const defaultDir = `${result.home.replace(/\/+$/, "")}/.claude`;
     return { ok: true, claudeConfigDir: result.loginDir.dir === defaultDir ? null : result.loginDir.dir };

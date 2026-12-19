@@ -4,7 +4,7 @@ import type { RemoteNote, RemoteWorkspaceNotes } from "@shared/remote-notes";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { noteRecipientOf, noteSections, notePersonName, noteTaskDraft, openNotesAbout, unseenForMe } from "./remote-notes.ts";
+import { noteAboutOf, noteRecipientOf, noteSections, notePersonName, noteTaskDraft, openNotesAbout, unseenForMe } from "./remote-notes.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -138,5 +138,22 @@ describe("noteRecipientOf（只读会话里「给他留言」写给谁）", () =
     strictEqual(noteRecipientOf(workspace(ME), "gone"), null);
     strictEqual(noteRecipientOf(workspace(null), "sam"), null);
     strictEqual(noteRecipientOf(workspace(ME), "nope"), null);
+  });
+});
+
+describe("noteAboutOf（留言关于的会话在哪：主人那边自己共享上去的会话不在快照里）", () => {
+  const cloud: RemoteSessionSummary = { host: "gpubox", dir: "/srv/gen", id: "cloud-1", title: "云上的", author: { id: ME, name: "我" }, state: "idle", lastActiveAt: 1 };
+  const local = [
+    { id: "local-1", title: "本机共享上去的" },
+    { id: "local-archived", title: "归档了的本机会话" },
+  ];
+  it("快照里有 = cloud（含我自己的云端会话）；快照里没有、本机有（含归档的）= local；都没有 = null", () => {
+    deepStrictEqual(noteAboutOf("cloud-1", [cloud], local), { kind: "cloud", session: cloud });
+    deepStrictEqual(noteAboutOf("local-1", [cloud], local), { kind: "local", session: local[0] });
+    deepStrictEqual(noteAboutOf("local-archived", [cloud], local), { kind: "local", session: local[1] });
+    strictEqual(noteAboutOf("gone", [cloud], local), null);
+  });
+  it("同一个 id 两边都有时按快照（云电脑上的那份）", () => {
+    deepStrictEqual(noteAboutOf("cloud-1", [cloud], [{ id: "cloud-1", title: "x" }])?.kind, "cloud");
   });
 });

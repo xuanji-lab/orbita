@@ -178,12 +178,13 @@ describe("探测（测试连接）", () => {
       assert.equal(draft.me, null); // 草稿（还没保存）不带身份：没起名
       assert.deepEqual(draft.people, []);
       const profileB = join(home, ".config", "orca", "claude-profiles", "bbb", "home");
-      assert.deepEqual(draft.loginDirs.map((entry) => [entry.dir, entry.usable]), [
-        [profileB, true],
-        [join(home, ".config", "orca", "claude-profiles", "aaa", "home"), false],
-        [join(home, ".claude"), false],
+      // usable → unknown（清空过的 ~/.claude：令牌空了，看不出）→ expired（只有过期的访问令牌）
+      assert.deepEqual(draft.loginDirs.map((entry) => [entry.dir, entry.state]), [
+        [profileB, "usable"],
+        [join(home, ".claude"), "unknown"],
+        [join(home, ".config", "orca", "claude-profiles", "aaa", "home"), "expired"],
       ]);
-      assert.equal(draft.loginDirs.at(-1)?.expiresAt, null); // 清空过的文件 expiresAt 是 0：当「看不出」
+      assert.equal(draft.loginDirs[1]?.expiresAt, null); // 清空过的文件 expiresAt 是 0：当「看不出」
       assert.equal(draft.loginDir?.dir, profileB);
       await assert.rejects(stat(join(rig.root, "CLAUDE-WAS-RUN")), "探测运行了 claude");
     } finally {
@@ -248,6 +249,85 @@ describe("探测（测试连接）", () => {
     }
   });
 
+  test("登录三态（真助手）：没文件 / 读不懂 / 没有 claudeAiOauth = unknown，访问令牌过期且无刷新令牌 = expired；自动选 usable → unknown，expired 不选", async () => {
+    const { rig, setup } = await makeRig();
+    try {
+      const home = rig.home;
+      const profile = (name: string): string => join(home, ".config", "orca", "claude-profiles", name, "home");
+      const probeDirs = async (): Promise<{ dirs: [string, string, number | null][]; chosen: string | null }> => {
+        const probe = await setup.probe({ draft: { name: "x", ssh: "local", claudeConfigDir: null } });
+        assert.ok(probe.reachable);
+        assert.ok(!JSON.stringify(probe).includes(SECRET), "令牌内容出现在探测结果里");
+        return { dirs: probe.loginDirs.map((entry) => [entry.dir, entry.state, entry.expiresAt]), chosen: probe.loginDir?.dir ?? null };
+      };
+      // 一个候选都没有（连 ~/.claude 都不在）：没有可选的，loginDir 为 null
+      assert.deepEqual(await probeDirs(), { dirs: [], chosen: null });
+      // ~/.claude 在、没有凭据文件（macOS 钥匙串 / API key 的样子）：unknown，自动选它
+      await mkdir(join(home, ".claude"), { recursive: true });
+      assert.deepEqual(await probeDirs(), { dirs: [[join(home, ".claude"), "unknown", null]], chosen: join(home, ".claude") });
+      // 过期的 profile 不抢在 unknown 前面
+      const past = Date.now() - 60_000;
+      await credentials(profile("a-expired"), { accessToken: SECRET, expiresAt: past });
+      // 读不懂的、顶层没有 claudeAiOauth 的、只有访问令牌却没写到期的：都看不出
+      await mkdir(profile("b-garbled"), { recursive: true });
+      await writeFile(join(profile("b-garbled"), ".credentials.json"), "{not json", "utf8");
+      await mkdir(profile("c-other"), { recursive: true });
+      await writeFile(join(profile("c-other"), ".credentials.json"), JSON.stringify({ somethingElse: { accessToken: SECRET } }), "utf8");
+      await credentials(profile("d-nodate"), { accessToken: SECRET });
+      const got = await probeDirs();
+      assert.deepEqual(got.dirs, [
+        [join(home, ".claude"), "unknown", null], // unknown 里 ~/.claude 在前（不设 CLAUDE_CONFIG_DIR 的 claude 用它）
+        [profile("b-garbled"), "unknown", null],
+        [profile("c-other"), "unknown", null],
+        [profile("d-nodate"), "unknown", null],
+        [profile("a-expired"), "expired", past],
+      ]);
+      assert.equal(got.chosen, join(home, ".claude"));
+      // 有可用的：usable 排最前、被选中
+      await credentials(profile("e-good"), { accessToken: SECRET, expiresAt: Date.now() + 3_600_000 });
+      const withGood = await probeDirs();
+      assert.equal(withGood.dirs[0]?.[0], profile("e-good"));
+      assert.equal(withGood.dirs[0]?.[1], "usable");
+      assert.equal(withGood.chosen, profile("e-good"));
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("旧版助手（两态 usable）的回答照样解析：usable=false 带到期时刻 = expired，不带 = unknown（可选）", async () => {
+    const dirs = [
+      { dir: "/home/dev/.config/orca/claude-profiles/p/home", usable: false, expiresAt: 1_000 },
+      { dir: "/home/dev/.claude", usable: false, expiresAt: null },
+    ];
+    const setup = new CloudSetupService({
+      configPath: "/nonexistent/remote.json",
+      exec: (request: SshExecRequest): Promise<SshExecResult> => {
+        if (request.command.startsWith("python3 ")) {
+          const reply = { ok: true, data: { home: "/home/dev", claudePath: null, python3: true, people: [], me: null, loginDirs: dirs } };
+          return Promise.resolve({ code: 0, stdout: `${JSON.stringify(reply)}\n`, stderr: "", timedOut: false, spawnError: null });
+        }
+        const stdout = request.command.includes("printf 'home:") ? "home:/home/dev\npy3:yes\n" : "";
+        return Promise.resolve({ code: 0, stdout, stderr: "", timedOut: false, spawnError: null });
+      },
+      requestSidebarSync: () => undefined,
+    });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "x", claudeConfigDir: null } });
+    assert.ok(probe.reachable, JSON.stringify(probe));
+    assert.deepEqual(
+      probe.loginDirs.map((entry) => [entry.dir, entry.state]),
+      [
+        ["/home/dev/.config/orca/claude-profiles/p/home", "expired"],
+        ["/home/dev/.claude", "unknown"],
+      ],
+    );
+    assert.equal(probe.loginDir?.dir, "/home/dev/.claude");
+    // 旧格式里的 usable=true 照旧可用
+    dirs.splice(0, dirs.length, { dir: "/home/dev/.claude", usable: true, expiresAt: null });
+    const fresh = await setup.probe({ draft: { name: "x", ssh: "x", claudeConfigDir: null } });
+    assert.ok(fresh.reachable);
+    assert.equal(fresh.loginDir?.state, "usable");
+  });
+
   test("旧版助手不回保留天数：探测照样成功，没有 retention", async () => {
     const answers = [
       { code: 0, stdout: "home:/home/dev\npy3:yes\n", stderr: "", timedOut: false, spawnError: null },
@@ -286,13 +366,16 @@ describe("探测（测试连接）", () => {
 });
 
 describe("自动登录目录与发话", () => {
-  async function chatRig(rig: Rig, loginOk: boolean): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
+  async function chatRig(rig: Rig, login: "ok" | "expired" | "no-file"): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
     const workDir = join(rig.rig.root, "proj");
     await mkdir(workDir, { recursive: true });
     const id = await addNamed(rig);
     assert.ok((await rig.setup.addWorkspace({ computerId: id, dir: workDir, name: "ddpm" })).ok);
-    if (loginOk) await credentials(join(rig.rig.home, ".config", "orca", "claude-profiles", "p", "home"), { refreshToken: SECRET });
-    else await credentials(join(rig.rig.home, ".claude"), { accessToken: "", refreshToken: "" });
+    if (login === "ok") await credentials(join(rig.rig.home, ".config", "orca", "claude-profiles", "p", "home"), { refreshToken: SECRET });
+    // 明确过期：只有访问令牌，已过到期时刻
+    else if (login === "expired") await credentials(join(rig.rig.home, ".claude"), { accessToken: SECRET, expiresAt: Date.now() - 60_000 });
+    // 看不出：~/.claude 在，没有凭据文件（登录在钥匙串 / 环境变量里的样子）
+    else await mkdir(join(rig.rig.home, ".claude"), { recursive: true });
     // 假 claude：只记下 CLAUDE_CONFIG_DIR
     await mkdir(join(rig.rig.home, ".local", "bin"), { recursive: true });
     const claude = join(rig.rig.home, ".local", "bin", "claude");
@@ -311,10 +394,10 @@ describe("自动登录目录与发话", () => {
     return { chat, workDir, host: "本地" };
   }
 
-  test("一个可用的登录都没有：发话直接失败（no-login），不起回合", async () => {
+  test("候选全是明确过期的：发话直接失败（no-login），不起回合", async () => {
     const rig = await makeRig();
     try {
-      const { chat, workDir, host } = await chatRig(rig, false);
+      const { chat, workDir, host } = await chatRig(rig, "expired");
       const sent = await chat.send({ host, dir: workDir, sessionId: "aaaaaaaa-5555-4555-8555-aaaaaaaaaaaa", isNew: true, text: "你好" });
       assert.ok(!sent.started && "failure" in sent && sent.failure === "no-login", JSON.stringify(sent));
       await assert.rejects(stat(join(rig.rig.root, "config-dir.txt")), "不该起回合");
@@ -327,7 +410,7 @@ describe("自动登录目录与发话", () => {
   test("自动：用探测选出的登录目录起回合；探测按主机缓存，第二次发话不再探测", async () => {
     const rig = await makeRig();
     try {
-      const { chat, workDir, host } = await chatRig(rig, true);
+      const { chat, workDir, host } = await chatRig(rig, "ok");
       const sid = "bbbbbbbb-5555-4555-8555-bbbbbbbbbbbb";
       const sent = await chat.send({ host, dir: workDir, sessionId: sid, isNew: true, text: "你好" });
       assert.ok(sent.started, JSON.stringify(sent));
@@ -345,6 +428,37 @@ describe("自动登录目录与发话", () => {
       const again = await rig.setup.resolveLoginDir(computer);
       assert.ok(again.ok);
       assert.equal(rig.rig.calls(), before, "第二次没有再探测");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("看不出登录（云电脑上没有凭据文件）：照样起回合，不设 CLAUDE_CONFIG_DIR", async () => {
+    const rig = await makeRig();
+    try {
+      const { chat, workDir, host } = await chatRig(rig, "no-file");
+      const sent = await chat.send({ host, dir: workDir, sessionId: "cccccccc-5555-4555-8555-cccccccccccc", isNew: true, text: "你好" });
+      assert.ok(sent.started, JSON.stringify(sent));
+      const deadline = Date.now() + 5000;
+      let written: string | null = null;
+      while (Date.now() < deadline) {
+        written = await readFile(join(rig.rig.root, "config-dir.txt"), "utf8").catch(() => null);
+        if (written !== null) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(written?.trim(), "", "用的是 claude 的默认登录（没设 CLAUDE_CONFIG_DIR）");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("一个登录目录候选都没有（连 ~/.claude 都不在）：不拒，用 claude 的默认登录", async () => {
+    const rig = await makeRig();
+    try {
+      await rig.setup.add({ name: "本地", ssh: "local", claudeConfigDir: null });
+      const computer = (await loadRemoteConfig(rig.configPath))?.hosts[0];
+      assert.ok(computer !== undefined);
+      assert.deepEqual(await rig.setup.resolveLoginDir(computer), { ok: true, claudeConfigDir: null });
     } finally {
       await rig.rig.cleanup();
     }
@@ -494,6 +608,14 @@ describe("我在每台云电脑上的名字（起名 / 改名 / 认领）", () =
       const clash = await rig.setup.setName({ computerId: id, name: "sam lee" });
       assert.ok(!clash.ok && clash.failure === "taken");
       assert.equal((await rig.setup.get()).computers[0]?.me?.name, "Alexander");
+      // 空白全不算：「samlee」「Sam　Lee」也撞；改成自己名字的空格变体可以，本机记下本人写的样子
+      for (const variant of ["samlee", "Sam\u3000Lee"]) {
+        const spaced = await rig.setup.setName({ computerId: id, name: variant });
+        assert.ok(!spaced.ok && spaced.failure === "taken", variant);
+      }
+      const ownVariant = await rig.setup.setName({ computerId: id, name: "Alex ander" });
+      assert.ok(ownVariant.ok, JSON.stringify(ownVariant));
+      assert.equal(ownVariant.settings.computers[0]?.me?.name, "Alex ander");
     } finally {
       await rig.rig.cleanup();
     }

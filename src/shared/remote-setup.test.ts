@@ -13,6 +13,7 @@ import {
   isPersonId,
   isPersonName,
   isSshTarget,
+  personNameKey,
   personNameProblem,
 } from "./remote-setup.ts";
 
@@ -218,5 +219,14 @@ describe("公钥校验（搭建引导：队友贴来的、本机读到的都走�
       strictEqual(parsed.ok, true, text);
       if (parsed.ok) strictEqual(SAFE_LINE.test(parsed.line), true, parsed.line);
     }
+  });
+});
+
+describe("名字的比较口径 personNameKey（与助手 name_key 同一条；对照测试在 main/remote/helper.test.ts）", () => {
+  it("空白全不算（含全角空格、不换行空格）、格式字符不算、不分大小写、全角归一", () => {
+    for (const variant of ["小 林", "小　林", " 小\u00a0林 ", "小\u200b林"]) strictEqual(personNameKey(variant), personNameKey("小林"), variant);
+    for (const variant of ["samlee", "SAM LEE", "Ｓａｍ Ｌｅｅ", "Sam\u2009Lee", "Sam\tLee"]) strictEqual(personNameKey(variant), personNameKey("Sam Lee"), variant);
+    strictEqual(personNameKey("Straße"), personNameKey("STRASSE"));
+    strictEqual(personNameKey("Sam Lee") === personNameKey("Sam Li"), false);
   });
 });

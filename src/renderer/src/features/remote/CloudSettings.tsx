@@ -430,14 +430,14 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now
       </dd>
     );
   }
+  // 看不出（没有凭据文件等）：中性的一行，不报过期、不催登录，照样能发话
+  if (state.kind === "unknown") return <dd title={state.dir?.dir}>{t.cloud.loginUnknown}</dd>;
   return (
     <dd data-bad>
       <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-      {state.kind === "none"
-        ? t.cloud.loginNone
-        : state.latest === null || state.latest.expiresAt === null
-          ? t.cloud.loginExpiredNoDate
-          : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now))}
+      {state.latest === null || state.latest.expiresAt === null
+        ? t.cloud.loginExpiredNoDate
+        : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now))}
     </dd>
   );
 }
@@ -499,7 +499,8 @@ function CloudEditor(props: {
   const sshOk = isSshTarget(ssh.trim());
   const draft: CloudComputerDraft = { name: name.trim(), ssh: ssh.trim(), claudeConfigDir: loginDir };
   const valid = isCloudComputerName(name) && sshOk;
-  const noUsable = probe !== null && probe.reachable && !probe.loginDirs.some((d) => d.usable);
+  // 只有候选全是明确过期的才提示（看不出的 unknown 照样能用）
+  const noUsable = probe !== null && probe.reachable && probe.loginDirs.length > 0 && probe.loginDirs.every((d) => d.state === "expired");
   const [advanced, setAdvanced] = useState(false);
   const advancedOpen = advanced || noUsable;
   const test = (): void => {
@@ -567,15 +568,19 @@ function CloudEditor(props: {
                 {t.cloud.loginDirAuto}
               </label>
               {probe.loginDirs.map((d) => (
-                <label key={d.dir} data-bad={!d.usable || undefined}>
+                <label key={d.dir} data-bad={d.state === "expired" || undefined}>
                   <input type="radio" checked={loginDir === d.dir} onChange={() => setLoginDir(d.dir)} />
                   <span className="cloud-mono">{d.dir}</span>
                   <span className="cloud-sub">
-                    {d.expiresAt === null
+                    {d.state === "unknown"
                       ? t.cloud.loginDirUnknown
-                      : d.usable
-                        ? t.cloud.loginDirUsable(shortDate(d.expiresAt, props.now))
-                        : t.cloud.loginDirExpired(shortDate(d.expiresAt, props.now))}
+                      : d.expiresAt === null
+                        ? d.state === "usable"
+                          ? t.cloud.loginDirSignedIn
+                          : t.cloud.loginExpiredNoDate
+                        : d.state === "usable"
+                          ? t.cloud.loginDirUsable(shortDate(d.expiresAt, props.now))
+                          : t.cloud.loginDirExpired(shortDate(d.expiresAt, props.now))}
                   </span>
                 </label>
               ))}

@@ -160,11 +160,13 @@ BIDI_CONTROLS = frozenset(chr(code) for code in list(range(0x202A, 0x202F)) + li
 
 
 def name_key(name):
-    # 比较口径：NFKC（全角 / 兼容字符归一）+ 去掉格式字符（Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……
-    # 看不见，不该造出一个「看着一样」的新名字）+ 空白折叠 + casefold（比 lower 更彻底的不分大小写）。
-    # 形近的跨文种字母（拉丁 A 与西里尔 А）不管
+    # 比较口径（与客户端 shared/remote-setup.ts 的 personNameKey 同一条）：NFKC（全角 / 兼容字符归一）+ 去掉格式字符
+    # （Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……看不见，不该造出一个「看着一样」的新名字）+ 去掉所有空白
+    # （2026-12-20 用户定：「小林」「小 林」「小　林」、「Sam Lee」「samlee」是同一个名字；str.split() 认全部 Unicode
+    # 空白，含 U+3000 与不换行空格）+ casefold（比 lower 更彻底的不分大小写）。形近的跨文种字母（拉丁 A 与西里尔 А）不管。
+    # 只用于查重；存的名字保留本人写的空格。名册里已经同时有的旧变体不动（不迁移，两条都照常用）
     visible = "".join(ch for ch in unicodedata.normalize("NFKC", name) if unicodedata.category(ch) != "Cf")
-    return " ".join(visible.split()).casefold()
+    return "".join(visible.split()).casefold()
 
 
 def clean_person_name(value):
@@ -2458,17 +2460,21 @@ def find_claude(home, configured):
 def login_dir_state(directory, now_ms):
     # 只读出「有没有非空的令牌、过期时间」：令牌本身绝不出这个函数（不回传、不写日志）。
     # .credentials.json 形如 {"claudeAiOauth": {"accessToken", "refreshToken", "expiresAt"}}；
-    # expiresAt 是访问令牌的到期时刻（一小时级），有刷新令牌时 claude 会自己续——
-    # 所以有刷新令牌 = 可用、到期时刻看不出（null）；只有访问令牌时以它的到期为准
+    # expiresAt 是访问令牌的到期时刻（一小时级），有刷新令牌时 claude 会自己续。三态（契约 CloudLoginState）：
+    # - usable：有刷新令牌（到期时刻看不出，null），或访问令牌没到期；
+    # - expired：只有访问令牌、且已过到期时刻——文件明确说过期了；
+    # - unknown：没有文件 / 读不了 / 没有 claudeAiOauth / 令牌被清空 / 看不出到期。登录不一定在这个文件里：
+    #   macOS 存在钥匙串，也可以是 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、apiKeyHelper 等
+    #   （code.claude.com/docs/en/iam「Credential management」「Authentication precedence」），看不出不等于没登录
     path = os.path.join(directory, ".credentials.json")
     try:
         with open(path, "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
-        return {"dir": directory, "usable": False, "expiresAt": None}
+        return {"dir": directory, "state": "unknown", "expiresAt": None}
     oauth = raw.get("claudeAiOauth") if isinstance(raw, dict) else None
     if not isinstance(oauth, dict):
-        return {"dir": directory, "usable": False, "expiresAt": None}
+        return {"dir": directory, "state": "unknown", "expiresAt": None}
     access = oauth.get("accessToken")
     refresh = oauth.get("refreshToken")
     expires = oauth.get("expiresAt")
@@ -2478,10 +2484,10 @@ def login_dir_state(directory, now_ms):
     expires_ms = int(expires) if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0 else None
     del access, refresh, raw, oauth
     if has_refresh:
-        return {"dir": directory, "usable": True, "expiresAt": None}
-    if has_access and expires_ms is not None and expires_ms > now_ms:
-        return {"dir": directory, "usable": True, "expiresAt": expires_ms}
-    return {"dir": directory, "usable": False, "expiresAt": expires_ms}
+        return {"dir": directory, "state": "usable", "expiresAt": None}
+    if has_access and expires_ms is not None:
+        return {"dir": directory, "state": "usable" if expires_ms > now_ms else "expired", "expiresAt": expires_ms}
+    return {"dir": directory, "state": "unknown", "expiresAt": expires_ms}
 
 
 SETTINGS_MAX_BYTES = 1 << 20
@@ -2544,13 +2550,17 @@ def cmd_probe(args):
         entry = login_dir_state(candidate, now_ms)
         entry["retention"] = retention_of(candidate)
         dirs.append(entry)
-    # 推荐顺序：可用的在前；同为可用时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；其余保持候选顺序
+    # 推荐顺序：usable → unknown → expired。同为 usable 时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；
+    # 同为 unknown 时 ~/.claude 在前：不设 CLAUDE_CONFIG_DIR 的 claude 就用它（钥匙串的默认条目、它 settings.json 里的
+    # apiKeyHelper 都跟着它）；其余保持候选顺序（配置的 → Orca 的 profile → ~/.claude）
     order = {id(entry): index for index, entry in enumerate(dirs)}
-    # 不可用的之间只按候选顺序（配置的 → Orca 的 profile → ~/.claude）
+    rank = {"usable": 0, "unknown": 1, "expired": 2}
+    default_dir = os.path.realpath(os.path.join(home, ".claude"))
     dirs.sort(key=lambda entry: (
-        0 if entry["usable"] else 1,
-        (0 if entry["expiresAt"] is None else 1) if entry["usable"] else 0,
-        -(entry["expiresAt"] or 0) if entry["usable"] else 0,
+        rank[entry["state"]],
+        (0 if entry["expiresAt"] is None else 1) if entry["state"] == "usable" else 0,
+        -(entry["expiresAt"] or 0) if entry["state"] == "usable" else 0,
+        (0 if os.path.realpath(entry["dir"]) == default_dir else 1) if entry["state"] == "unknown" else 0,
         order[id(entry)],
     ))
     people = read_people(home)

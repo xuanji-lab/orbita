@@ -230,6 +230,13 @@ describe("partial（正在写的那段）", () => {
     strictEqual(transcriptWithPartial([asked], { turnId: "t", text: "新", thinking: "" }, 90_000).at(-1)?.timestamp, 95_000);
   });
 
+  it("没写完就停了（stopped）：留下停下时的那段，装成 aborted 的 assistant（不再是流式帧）", () => {
+    const out = transcriptWithPartial([user("u", "q")], { turnId: "t", text: "写到一半", thinking: "", stopped: true });
+    const last = out.at(-1);
+    strictEqual(last?.role === "assistant" && last.status, "aborted");
+    deepStrictEqual(last?.role === "assistant" ? last.content : [], [{ type: "text", text: "写到一半" }]);
+  });
+
   it("没有 partial / 空 partial 原样返回", () => {
     const records = [user("u", "q")];
     strictEqual(transcriptWithPartial(records, null), records);

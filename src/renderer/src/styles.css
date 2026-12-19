@@ -11168,6 +11168,14 @@ a.latex-setup-action {
  * 输入框底栏：固定标记替换本地的模型芯片——同芯片的字号与次级墨，但不是按钮（点不开、不换）；
  * 「发出去直接执行」常驻但不吵：三级墨小字 + 一枚闪电；合成数据的角标只在 fixture 下出现，警示色描边小字。
  */
+/*
+ * 顶部留白与本地会话一致（2026-12-20 验收反馈）：本地会话右上角常驻「状态」小钮，chat-status.css 给对话区顶上让出
+ * 一条（.pane-main:has(.cs-collapsed) .chat-pane），滚上去的正文在离标题栏一段距离处收住；远程会话没有那枚钮，
+ * 正文直接顶到卡片上沿、在标题下面被切掉半行。给远程会话（含镜像副本）同样高的一条，两边看着一样
+ */
+.chat-pane:has(.remote-bar) {
+  padding-top: calc(var(--control-height-sm) + var(--space-3));
+}
 .remote-bar {
   display: inline-flex;
   align-items: center;

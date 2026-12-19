@@ -179,3 +179,13 @@ export function retentionNoticeOf(days: CloudRetentionDays): { kind: "short"; da
   const effective = days === "default" ? CLAUDE_DEFAULT_RETENTION_DAYS : days;
   return effective < RETENTION_NOTICE_BELOW ? { kind: "short", days: effective, isDefault: days === "default" } : null;
 }
+
+/** 复制按钮的结果：剪贴板写进去了才算 copied；被拒（没有焦点、权限、系统剪贴板出错）是 failed，不假装成功 */
+export async function copyText(write: (text: string) => Promise<void>, text: string): Promise<"copied" | "failed"> {
+  try {
+    await write(text);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}

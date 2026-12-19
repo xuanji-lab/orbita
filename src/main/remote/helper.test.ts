@@ -12,6 +12,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPER_SOURCE } from "./helper.ts";
+import { personNameKey } from "../../shared/remote-setup.ts";
 
 let root = "";
 let home = "";
@@ -96,6 +97,7 @@ async function writeRegistry(dirs: { id: string; dir: string; name: string }[]):
 /** 名册里的身份 id（客户端随机生成的 32 位十六进制；这里取好认的定值） */
 const ID_ME = "aa".repeat(16);
 const ID_SAM = "bb".repeat(16);
+const ID_ALEX = "cc".repeat(16);
 
 /** 直接写名册（~/.orbita-shared/people.json），模拟云电脑上已有的人 */
 async function writePeople(people: { id: string; name: string }[]): Promise<void> {
@@ -165,6 +167,58 @@ describe("helper 身份：名册、起名、改名", () => {
     // 自己改自己名字的大小写不算撞（撞的是别人）
     const own = await runHelper({ cmd: "name-set", args: { identityId: ID_SAM, name: "sam lee" } });
     assert.equal(own.code, 0);
+  });
+
+  test("空白全不算（2026-12-20）：小林 = 小 林 = 小　林、Sam Lee = samlee，不换行空格等 Unicode 空白同样不算；存的名字保留本人写的空格", async () => {
+    await writePeople([
+      { id: ID_SAM, name: "Sam Lee" },
+      { id: ID_ALEX, name: "小林" },
+    ]);
+    for (const attempt of ["SamLee", "samlee", "S a m L e e", "Sam\u3000Lee", "Sam\u00a0Lee", "Sam\u2009Lee", "小 林", "小　林", " 小\u00a0林 "]) {
+      const reply = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: attempt } });
+      assert.equal(reply.json?.error?.code, "name-taken", JSON.stringify(attempt));
+    }
+    // 自己改成自己名字的空格变体：允许，存本人写的样子
+    const own = await runHelper({ cmd: "name-set", args: { identityId: ID_SAM, name: "SamLee" } });
+    assert.deepEqual((own.json as { data: unknown }).data, { id: ID_SAM, name: "SamLee" });
+    const spaced = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "Jo  Ann" } });
+    assert.deepEqual((spaced.json as { data: unknown }).data, { id: ID_ME, name: "Jo  Ann" });
+  });
+
+  test("旧名册里已经同时有「小林」与「小 林」：不迁移，两条照常认；新的认领撞上任何一条都拒", async () => {
+    await writePeople([
+      { id: ID_SAM, name: "小林" },
+      { id: ID_ALEX, name: "小 林" },
+    ]);
+    const whoami = await runHelper({ cmd: "whoami", args: { identityId: ID_ALEX } });
+    const data = (whoami.json as { data: { me: unknown; people: { id: string }[] } }).data;
+    assert.deepEqual(data.me, { id: ID_ALEX, name: "小 林" });
+    assert.deepEqual(data.people.map((p) => p.id).sort(), [ID_ALEX, ID_SAM].sort());
+    const third = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "小林" } });
+    assert.equal(third.json?.error?.code, "name-taken");
+    // 两人之一改成别的名字照常
+    const moved = await runHelper({ cmd: "name-set", args: { identityId: ID_ALEX, name: "林小" } });
+    assert.equal(moved.code, 0);
+  });
+
+  test("客户端的 personNameKey 与助手的 name_key 一致（真 Python 查重结果对照）", async () => {
+    const pairs: [string, string][] = [
+      ["小林", "小 林"],
+      ["小林", "小　林"],
+      ["Sam Lee", "samlee"],
+      ["Sam Lee", "Ｓａｍ\u00a0Ｌｅｅ"],
+      ["Sam Lee", "Sam\u200bLee"],
+      ["Straße", "STRASSE"],
+      ["Sam Lee", "Sam Li"],
+      ["小林", "小森"],
+      ["Ann", "Anne"],
+    ];
+    for (const [held, attempt] of pairs) {
+      await writePeople([{ id: ID_SAM, name: held }]);
+      const reply = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: attempt } });
+      const helperSame = reply.json?.error?.code === "name-taken";
+      assert.equal(personNameKey(held) === personNameKey(attempt), helperSame, `${held} / ${attempt}`);
+    }
   });
 
   test("只差看不见的格式字符（零宽空格 / 连接符 / 不连接符、BOM、方向记号、软连字符）也算同名；emoji 里的零宽连接符照存", async () => {

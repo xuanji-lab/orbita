@@ -117,7 +117,8 @@ export async function waitFor(condition: () => Promise<boolean>, timeoutMs: numb
 /**
  * 会吐逐字增量的假 claude（python3）：按 `$HOME/fake-plan.json` 的步骤走，步骤是
  * `{"out": <对象>}`（写一行到 stdout，即回合的 ndjson）、`{"session": <对象>}`（往会话文件追加一行，
- * 扮演 Claude Code 落盘；自动补 cwd 与 sessionId）、`{"sleep": 秒}`。会话 id 取自 argv 的
+ * 扮演 Claude Code 落盘；自动补 cwd 与 sessionId）、`{"sleep": 秒}`、`{"stderr": <一行文字>}`（写一行原话到 stderr，
+ * 扮演 claude 没走到 stream-json 就报错）、`{"exit": 退出码}`。会话 id 取自 argv 的
  * --session-id / --resume，会话文件写在 $HOME/.claude/projects/-proj/<id>.jsonl。
  * 同时把 argv 记到 recordPath（断言 --include-partial-messages 用）。
  */
@@ -146,6 +147,11 @@ export async function installStreamingFakeClaude(rig: TestRig, recordPath: strin
       "    elif 'out' in step:",
       "        sys.stdout.write(json.dumps(step['out']) + '\\n')",
       "        sys.stdout.flush()",
+      "    elif 'stderr' in step:",
+      "        sys.stderr.write(step['stderr'] + '\\n')",
+      "        sys.stderr.flush()",
+      "    elif 'exit' in step:",
+      "        sys.exit(step['exit'])",
       "    elif 'session' in step:",
       "        row = dict(step['session'])",
       "        row.setdefault('cwd', os.path.realpath(os.getcwd()))",

@@ -36,7 +36,7 @@ export interface CloudComputer {
  * 一个人在某台云电脑上的身份：名册（云电脑上的 ~/.orbita-shared/people.json）里的一条。
  * 身份按云电脑各算各的（2026-12-18 用户定）：同一个人在不同云电脑上可以叫不同的名字，id 互不相干。
  * id 是客户端随机生成的不透明串，不由主机名 / IP / 账号推出来；名字由本人起，同一台云电脑上不重名
- * （去首尾空白、Unicode 规范化、不分大小写之后比）。
+ * （比较口径见 personNameKey：空白全不算、不分大小写；存的名字保留本人写的空格）。
  */
 export interface CloudPerson {
   id: string;
@@ -70,11 +70,20 @@ export interface CloudComputerUpdate extends CloudComputerDraft {
  */
 export type CloudUnreachable = "no-key" | "host-key" | "not-found" | "timeout" | "refused" | "unknown";
 
+/**
+ * 一个登录目录里 Claude Code 登录的状态（2026-12-20 起三态，只看 `<目录>/.credentials.json`）：
+ * - usable：文件里有能用的令牌（有刷新令牌，或访问令牌还没到期）；
+ * - expired：文件明确说过期了——访问令牌已过到期时刻、又没有刷新令牌。只有这一态挡发话；
+ * - unknown：没有这个文件、读不了、没有 claudeAiOauth，或令牌被清空 / 看不出到期。Claude Code 的登录不一定在
+ *   这个文件里：macOS 存在钥匙串，也可以是环境变量里的 API key / 令牌或 apiKeyHelper（官方文档
+ *   code.claude.com/docs/en/iam「Credential management」「Authentication precedence」）。看不出 ≠ 没登录，不挡。
+ */
+export type CloudLoginState = "usable" | "expired" | "unknown";
+
 /** 云电脑上的一个 Claude Code 登录目录 */
 export interface CloudLoginDir {
   dir: string;
-  /** 有登录凭据且没过期 */
-  usable: boolean;
+  state: CloudLoginState;
   /** 凭据过期时刻（epoch ms）；看不出来是 null */
   expiresAt: number | null;
 }
@@ -115,7 +124,10 @@ export type CloudProbe =
       python3: boolean;
       /** 云电脑上找到的 Claude Code 登录目录候选，按推荐顺序 */
       loginDirs: CloudLoginDir[];
-      /** 实际会用的那个：配置里指定了就是它，否则自动选第一个可用的；一个可用的都没有是 null */
+      /**
+       * 实际会用的那个：配置里指定了就是它；自动时 usable 优先、其次 unknown，过期的不选。
+       * null = 自动且没有可选的：候选全是 expired（发话会被拒），或一个候选都没有（用 claude 的默认登录，不拒）
+       */
       loginDir: CloudLoginDir | null;
       /**
        * 那个登录目录的会话保留天数。可选：旧版助手不回这一项，照样能解析（界面不提示）；
@@ -413,6 +425,16 @@ export function personNameProblem(value: string): PersonNameProblem | null {
   if ([...trimmed].length > PERSON_NAME_MAX) return "too-long";
   if (trimmed.replace(/[\p{Cf}\s]/gu, "") === "") return "invisible";
   return null;
+}
+
+/**
+ * 名字的比较口径（2026-12-20 起，与云电脑上助手的 name_key 同一条）：NFKC（全角 / 兼容字符归一）→ 去掉格式字符
+ * （Cf：零宽字符、BOM、方向记号……看不见）→ 去掉**所有**空白（含全角空格 U+3000、不换行空格等 Unicode 空白：
+ * 「小林」「小 林」「小　林」是同一个名字）→ 不分大小写（先转大写再转小写，逼近 Python 的 casefold：ß = SS = ss）。
+ * 只用于查重 / 比较，存的、显示的名字不变。已经同时在名册里的旧变体不迁移，只管新起的名字与改名。
+ */
+export function personNameKey(name: string): string {
+  return name.normalize("NFKC").replace(/[\p{Cf}\s]/gu, "").toUpperCase().toLowerCase();
 }
 
 export function isPersonName(value: unknown): value is string {

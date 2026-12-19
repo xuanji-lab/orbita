@@ -516,7 +516,8 @@ describe("read_others 的花费（R8）：真助手（临时 HOME），数 ssh �
       // 对照：界面第一次打开这条（对话区服务的 read，不带游标）花多少
       const uiChat = new RemoteChatService({ exec: rig.exec, loadConfig: () => Promise.resolve(config), getSnapshot: () => service.currentSnapshot, requestSidebarSync: () => undefined });
       before = rig.calls();
-      const ui = await uiChat.read({ host: "local", dir: workDir, sessionId: sid });
+      // 界面拿的目录来自快照：登记时存的是 realpath（临时目录在 macOS 上是 /var → /private/var 的符号链接）
+      const ui = await uiChat.read({ host: "local", dir: cwd, sessionId: sid });
       const uiCalls = rig.calls() - before;
       assert.ok(ui.ok);
 
@@ -574,7 +575,8 @@ describe("read_others 不在对话区服务里攒视图", () => {
       const key = {};
       const listed = await applyReadOthers(reader, request());
       assert.ok(listed.ok, listed.ok ? "" : listed.error);
-      await chat.watch(key, { host: "local", dir: workDir, sessionId: sidOf(0) }, (update) => pushes.push(update.result.ok ? update.result.records.length : -1));
+      // 目录用快照里的口径（登记存的是 realpath）
+      await chat.watch(key, { host: "local", dir: cwd, sessionId: sidOf(0) }, (update) => pushes.push(update.result.ok ? update.result.records.length : -1));
       assert.equal(chat.retainedViewCount, 1);
 
       for (let index = 1; index <= 50; index += 1) {

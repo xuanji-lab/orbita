@@ -58,6 +58,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
+import { personNameKey } from "../../shared/remote-setup.ts";
 import {
   noteActionAllowed,
   type RemoteNote,
@@ -347,20 +348,9 @@ function meOn(host: string): string | null {
   return identity.local !== null && identity.people.has(identity.local.id) ? identity.local.id : null;
 }
 
-/** 名字的比较口径（同助手的 name_key：NFKC、折叠空白、不分大小写） */
-/** 比较口径同助手的 name_key：NFKC、去掉格式字符（零宽字符等）、折叠空白、不分大小写 */
-function nameKey(name: string): string {
-  return name
-    .normalize("NFKC")
-    .replace(/\p{Cf}/gu, "")
-    .split(/\s+/)
-    .filter((part) => part !== "")
-    .join(" ")
-    .toLowerCase();
-}
 
 function peopleOf(host: string): CloudPerson[] {
-  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => nameKey(a.name).localeCompare(nameKey(b.name)));
+  return [...identityOf(host).people.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => personNameKey(a.name).localeCompare(personNameKey(b.name)));
 }
 
 /** 按场景造一份快照；now 由调用方给（测试可控） */
@@ -736,7 +726,7 @@ interface ChatState {
   /** 逐字增量的模拟（只有「把 U-Net 换成 DiT-S」那条）：要逐字写出来的几段回复，与写到哪了 */
   stream?: StreamSim;
   /** 正在写、还没落进 records 的那条（契约的 partial） */
-  partial?: { turnId: string; text: string; thinking: string } | null;
+  partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /** 镜像会话：有人看着几秒之后主人停止共享（「试一下 EMA 衰减」那条） */
   unshareAfter?: number;
 }
@@ -766,11 +756,24 @@ const STREAM_MESSAGES: { thinking: string; text: string }[] = [
   },
 ];
 
-function scriptFor(seed: string, at: number, count: number): Item[] {
+/**
+ * 我自己发话起的回合：第一个工具之前先逐字写的这句开场（partial 只在这里出现——真实数据源里在写的正文
+ * 只会是这一轮的尾巴，不会写在一个还没回结果的工具调用后面；写在工具之后又会被画成「在回答」、过程块提前落定）
+ */
+const SEND_LEAD = "先把上一步的结果过一遍，确认 checkpoint 存好了，再接着跑下一个 seed。";
+
+/** 脚本下一条若是带开场正文的 assistant，返回那句正文 */
+function leadText(item: Item | undefined): string | null {
+  if (item === undefined || item.role !== "assistant") return null;
+  for (const block of item.content) if (block.type === "text") return block.text;
+  return null;
+}
+
+function scriptFor(seed: string, at: number, count: number, lead = "接着跑下一个 seed。"): Item[] {
   const out: Item[] = [];
   for (let i = 0; i < count; i++) {
     const t = at + i * 1_500;
-    if (i % 2 === 0) out.push(assistantCall(`${seed}-live-a${i}`, i === 0 ? "接着跑下一个 seed。" : "", `${seed}-live-c${i}`, "bash", { command: `python train.py --arch dit-s --seed ${i / 2 + 1}` }, t));
+    if (i % 2 === 0) out.push(assistantCall(`${seed}-live-a${i}`, i === 0 ? lead : "", `${seed}-live-c${i}`, "bash", { command: `python train.py --arch dit-s --seed ${i / 2 + 1}` }, t));
     else out.push(toolItem(`${seed}-live-t${i}`, `${seed}-live-c${i - 1}`, "bash", { command: `python train.py --arch dit-s --seed ${(i - 1) / 2 + 1}` }, `step ${i * 500}  loss=${(1.9 - i * 0.03).toFixed(3)}  fid=${(31 - i * 0.4).toFixed(1)}`, t));
   }
   return out;
@@ -1164,17 +1167,28 @@ export class RemoteChatFixture {
     const timer = setInterval(() => {
       const state = this.chat(ref);
       if (state.turn === null) return;
+      // 开场那句还在写：先再长一截，下一拍整句连同工具调用落成记录
+      const lead = leadText(state.script[0]);
+      const writing = state.partial;
+      if (writing !== undefined && writing !== null && writing.stopped !== true && lead !== null && writing.text.length < lead.length * 0.7) {
+        state.partial = { ...writing, text: lead.slice(0, Math.ceil(lead.length * 0.7)) };
+        emit();
+        return;
+      }
       const next = state.script.shift();
       if (next === undefined) {
         // 脚本放完：我自己起的回合收尾（Sam Lee 那条一直跑，截图要它在跑）
         if (state.turn.by?.id === ME.id) {
           state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, "这一轮做完了。结果已写进 results/，需要我接着做什么？", Date.now()));
           state.turn = null;
+          state.partial = null;
           emit();
         }
         return;
       }
       state.records.push({ ...next, timestamp: Date.now() });
+      // 在写的那句落成了记录（契约：整条进 records 时 partial 同一次推送里清掉）
+      state.partial = null;
       emit();
     }, 1_500);
     this.timers.set(ref.sessionId, timer);
@@ -1215,7 +1229,7 @@ export class RemoteChatFixture {
   send(args: RemoteSendArgs): RemoteSendResult {
     if (args.text.includes("离线")) return { started: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
     if (args.text.includes("没登录")) {
-      return { started: false, failure: "no-login", detail: "no-login: no usable Claude Code login under /home/dev (.claude expired 2026-12-02)" };
+      return { started: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired (/home/dev/.claude expired 2026-12-02)" };
     }
     if (args.text.includes("起不来")) {
       return { started: false, failure: "spawn", detail: "bash: line 1: claude: command not found（退出码 127）" };
@@ -1231,9 +1245,10 @@ export class RemoteChatFixture {
     state.authors.push({ recordId: id, author: me });
     const turnId = createHash("sha1").update(id).digest("hex").slice(0, 12);
     state.turn = { turnId, by: me, startedAt: now };
-    // 新回合起来，上一回合的失败清掉（契约语义）
+    // 新回合起来，上一回合的失败清掉、停下时留着的半截回复换成这一轮开场在写的那句（契约语义）
     state.turnFailure = null;
-    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4);
+    state.partial = { turnId, text: SEND_LEAD.slice(0, Math.ceil(SEND_LEAD.length * 0.35)), thinking: "" };
+    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4, SEND_LEAD);
     return { started: true, turnId };
   }
 
@@ -1242,7 +1257,9 @@ export class RemoteChatFixture {
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
     state.turn = null;
     state.script = [];
-    state.partial = null;
+    // 同真实一支：停下那一刻写出来的半截回复留着、标 stopped（契约 partial.stopped）
+    const left = state.partial ?? null;
+    state.partial = left === null || (left.text === "" && left.thinking === "") ? null : { ...left, stopped: true };
     delete state.stream;
     return { stopped: true };
   }
@@ -1268,6 +1285,11 @@ interface FixtureComputer {
   probe: CloudProbe;
 }
 
+/** 同真实一支（setup-service autoLoginDir）：usable 优先，其次 unknown，expired 不选 */
+function autoLoginDir(loginDirs: CloudLoginDir[]): CloudLoginDir | null {
+  return loginDirs.find((d) => d.state === "usable") ?? loginDirs.find((d) => d.state === "unknown") ?? null;
+}
+
 function okProbe(
   loginDirs: CloudLoginDir[],
   extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention },
@@ -1281,17 +1303,17 @@ function okProbe(
     claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
     python3: extra?.python3 ?? true,
     loginDirs,
-    loginDir: loginDirs.find((d) => d.usable) ?? null,
+    loginDir: autoLoginDir(loginDirs),
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
   };
 }
 
 function fixtureComputers(kind: "empty" | "typical" | "full", now: number): FixtureComputer[] {
-  const good = (dir: string, days: number): CloudLoginDir => ({ dir, usable: true, expiresAt: now + days * DAY_MS });
+  const good = (dir: string, days: number): CloudLoginDir => ({ dir, state: "usable", expiresAt: now + days * DAY_MS });
   const gpubox: FixtureComputer = {
     computer: { id: "gpubox", name: "gpubox", ssh: "dev@100.64.0.10", claudeConfigDir: null, me: null },
     // 保留天数已调长（≥ 365）：卡上不提示
-    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, usable: false, expiresAt: now - 3 * DAY_MS }], {
+    probe: okProbe([good(`${HOME}/.config/orca/claude-profiles/main/home`, 21), { dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 3 * DAY_MS }], {
       retention: { dir: `${HOME}/.config/orca/claude-profiles/main/home`, days: 3650 },
     }),
   };
@@ -1312,7 +1334,7 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     {
       computer: { id: "mac-mini", name: "mac-mini", ssh: "alex@mac-mini", claudeConfigDir: null, me: null },
       // 写明了 14 天、登录目录不在家目录下 .claude 的位置：命令里写这个目录的绝对路径
-      probe: okProbe([{ dir: "/Users/alex/.claude", usable: false, expiresAt: now - 2 * DAY_MS }], {
+      probe: okProbe([{ dir: "/Users/alex/.claude", state: "expired", expiresAt: now - 2 * DAY_MS }], {
         retention: { dir: "/Users/alex/.claude", days: 14 },
       }),
     },
@@ -1320,7 +1342,8 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
       computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null },
       // 全新的云电脑：名册是空的，起名时没有「这是我」可选
       // settings.json 读不懂：中性的一行，不给命令
-      probe: okProbe([good("/home/render/.claude", 30)], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
+      // 没有 .credentials.json（登录在钥匙串 / 环境变量里）：登录一行是中性的「看不出」，照样能发话
+      probe: okProbe([{ dir: "/home/render/.claude", state: "unknown", expiresAt: null }], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
     },
     {
       computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null, me: null },
@@ -1335,7 +1358,7 @@ function draftProbe(draft: CloudComputerDraft): CloudProbe {
   if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
   if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
-  return okProbe([{ dir: `${HOME}/.claude`, usable: true, expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
+  return okProbe([{ dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
 }
 
 const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "generative-models", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
@@ -1450,7 +1473,7 @@ export class RemoteSetupFixture {
       if (sshChanged) at.probe = draftProbe(next);
       if (at.probe.reachable) {
         const dir = next.claudeConfigDir;
-        const chosen = dir === null ? (at.probe.loginDirs.find((d) => d.usable) ?? null) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
+        const chosen = dir === null ? autoLoginDir(at.probe.loginDirs) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
         at.probe = { ...at.probe, loginDir: chosen };
       }
     }
@@ -1480,7 +1503,7 @@ export class RemoteSetupFixture {
     const name = args.name.trim();
     const id = identity.local?.id ?? randomBytes(16).toString("hex");
     for (const [otherId, otherName] of identity.people) {
-      if (otherId !== id && nameKey(otherName) === nameKey(name)) {
+      if (otherId !== id && personNameKey(otherName) === personNameKey(name)) {
         return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${otherName}` };
       }
     }

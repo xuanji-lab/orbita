@@ -5,7 +5,7 @@
  * 视图里的分节：给我的 → 给所有人的 → 我写的 → 别人之间的（都只放 open 的），已完成的单独一节、默认收着。
  */
 import type { RemoteNote, RemoteNotePerson, RemoteWorkspaceNotes } from "@shared/remote-notes";
-import type { RemoteWorkspace } from "@shared/remote-sessions";
+import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import type { Messages } from "../../messages-en.ts";
 
 /** 这条算不算进侧栏的数（不看 seen） */
@@ -76,4 +76,29 @@ export function noteRecipientOf(workspace: RemoteWorkspace, sessionId: string): 
   const author = workspace.sessions.find((session) => session.id === sessionId)?.author ?? null;
   if (workspace.me === null || author === null || author.id === workspace.me) return null;
   return workspace.notes.people.find((person) => person.id === author.id) ?? null;
+}
+
+/** 本机的一条会话（留言 about 找标题、打开本地任务用）：只要 id 与标题 */
+export interface LocalSessionRef {
+  id: string;
+  title: string;
+}
+
+/**
+ * 留言关于的那条会话在哪：
+ * - cloud：在这个共享工作区的快照里（云电脑上的会话，含我自己的、别人的、镜像副本与归档了的副本），按远程会话打开；
+ * - local：快照里按规矩没有的、**本机**共享上去的会话（主人这边看留言时，2026-12-20 验收反馈）——在本机会话里
+ *   （含归档的）按 id 找到，打开本地任务；
+ * - null：两边都没有，真的不在了（「关于一条已不在列表里的会话」）。
+ * 会话 id 是 UUID，两边按 id 对上不会认错
+ */
+export function noteAboutOf(
+  sessionId: string,
+  cloud: readonly RemoteSessionSummary[],
+  local: readonly LocalSessionRef[],
+): { kind: "cloud"; session: RemoteSessionSummary } | { kind: "local"; session: LocalSessionRef } | null {
+  const inCloud = cloud.find((session) => session.id === sessionId);
+  if (inCloud !== undefined) return { kind: "cloud", session: inCloud };
+  const inLocal = local.find((session) => session.id === sessionId);
+  return inLocal === undefined ? null : { kind: "local", session: inLocal };
 }
