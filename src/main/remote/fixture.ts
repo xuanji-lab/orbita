@@ -726,7 +726,7 @@ interface ChatState {
   /** 逐字增量的模拟（只有「把 U-Net 换成 DiT-S」那条）：要逐字写出来的几段回复，与写到哪了 */
   stream?: StreamSim;
   /** 正在写、还没落进 records 的那条（契约的 partial） */
-  partial?: { turnId: string; text: string; thinking: string } | null;
+  partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /** 镜像会话：有人看着几秒之后主人停止共享（「试一下 EMA 衰减」那条） */
   unshareAfter?: number;
 }
@@ -756,11 +756,24 @@ const STREAM_MESSAGES: { thinking: string; text: string }[] = [
   },
 ];
 
-function scriptFor(seed: string, at: number, count: number): Item[] {
+/**
+ * 我自己发话起的回合：第一个工具之前先逐字写的这句开场（partial 只在这里出现——真实数据源里在写的正文
+ * 只会是这一轮的尾巴，不会写在一个还没回结果的工具调用后面；写在工具之后又会被画成「在回答」、过程块提前落定）
+ */
+const SEND_LEAD = "先把上一步的结果过一遍，确认 checkpoint 存好了，再接着跑下一个 seed。";
+
+/** 脚本下一条若是带开场正文的 assistant，返回那句正文 */
+function leadText(item: Item | undefined): string | null {
+  if (item === undefined || item.role !== "assistant") return null;
+  for (const block of item.content) if (block.type === "text") return block.text;
+  return null;
+}
+
+function scriptFor(seed: string, at: number, count: number, lead = "接着跑下一个 seed。"): Item[] {
   const out: Item[] = [];
   for (let i = 0; i < count; i++) {
     const t = at + i * 1_500;
-    if (i % 2 === 0) out.push(assistantCall(`${seed}-live-a${i}`, i === 0 ? "接着跑下一个 seed。" : "", `${seed}-live-c${i}`, "bash", { command: `python train.py --arch dit-s --seed ${i / 2 + 1}` }, t));
+    if (i % 2 === 0) out.push(assistantCall(`${seed}-live-a${i}`, i === 0 ? lead : "", `${seed}-live-c${i}`, "bash", { command: `python train.py --arch dit-s --seed ${i / 2 + 1}` }, t));
     else out.push(toolItem(`${seed}-live-t${i}`, `${seed}-live-c${i - 1}`, "bash", { command: `python train.py --arch dit-s --seed ${(i - 1) / 2 + 1}` }, `step ${i * 500}  loss=${(1.9 - i * 0.03).toFixed(3)}  fid=${(31 - i * 0.4).toFixed(1)}`, t));
   }
   return out;
@@ -1154,17 +1167,28 @@ export class RemoteChatFixture {
     const timer = setInterval(() => {
       const state = this.chat(ref);
       if (state.turn === null) return;
+      // 开场那句还在写：先再长一截，下一拍整句连同工具调用落成记录
+      const lead = leadText(state.script[0]);
+      const writing = state.partial;
+      if (writing !== undefined && writing !== null && writing.stopped !== true && lead !== null && writing.text.length < lead.length * 0.7) {
+        state.partial = { ...writing, text: lead.slice(0, Math.ceil(lead.length * 0.7)) };
+        emit();
+        return;
+      }
       const next = state.script.shift();
       if (next === undefined) {
         // 脚本放完：我自己起的回合收尾（Sam Lee 那条一直跑，截图要它在跑）
         if (state.turn.by?.id === ME.id) {
           state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-done-${state.records.length}`, "这一轮做完了。结果已写进 results/，需要我接着做什么？", Date.now()));
           state.turn = null;
+          state.partial = null;
           emit();
         }
         return;
       }
       state.records.push({ ...next, timestamp: Date.now() });
+      // 在写的那句落成了记录（契约：整条进 records 时 partial 同一次推送里清掉）
+      state.partial = null;
       emit();
     }, 1_500);
     this.timers.set(ref.sessionId, timer);
@@ -1221,9 +1245,10 @@ export class RemoteChatFixture {
     state.authors.push({ recordId: id, author: me });
     const turnId = createHash("sha1").update(id).digest("hex").slice(0, 12);
     state.turn = { turnId, by: me, startedAt: now };
-    // 新回合起来，上一回合的失败清掉（契约语义）
+    // 新回合起来，上一回合的失败清掉、停下时留着的半截回复换成这一轮开场在写的那句（契约语义）
     state.turnFailure = null;
-    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4);
+    state.partial = { turnId, text: SEND_LEAD.slice(0, Math.ceil(SEND_LEAD.length * 0.35)), thinking: "" };
+    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4, SEND_LEAD);
     return { started: true, turnId };
   }
 
@@ -1232,7 +1257,9 @@ export class RemoteChatFixture {
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
     state.turn = null;
     state.script = [];
-    state.partial = null;
+    // 同真实一支：停下那一刻写出来的半截回复留着、标 stopped（契约 partial.stopped）
+    const left = state.partial ?? null;
+    state.partial = left === null || (left.text === "" && left.thinking === "") ? null : { ...left, stopped: true };
     delete state.stream;
     return { stopped: true };
   }
