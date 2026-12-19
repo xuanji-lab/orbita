@@ -47,14 +47,45 @@ describe("mergeRemoteRead", () => {
   });
 });
 
+describe("镜像会话（只读副本）", () => {
+  it("输入框恒为只读（哪怕没有回合、读失败也一样：只读的理由优先）", () => {
+    const base = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true }));
+    strictEqual(remoteComposerState(base, ME.id, true).kind, "read-only");
+    strictEqual(remoteComposerState({ ...base, failure: { failure: "missing", detail: "" } }, ME.id, true).kind, "read-only");
+  });
+
+  it("同步状态跟着读结果走；读失败（不再共享 / 连不上）时留着上一次的，记录也不清", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true, records: [user("a", "1")], mirror: { syncedAt: 100, ownerOnline: true } }));
+    deepStrictEqual(data.mirror, { syncedAt: 100, ownerOnline: true });
+    data = mergeRemoteRead(data, ok({ mirror: { syncedAt: 200, ownerOnline: false } }));
+    deepStrictEqual(data.mirror, { syncedAt: 200, ownerOnline: false });
+    data = mergeRemoteRead(data, { ok: false, failure: "missing", detail: "link missing" });
+    deepStrictEqual(data.mirror, { syncedAt: 200, ownerOnline: false });
+    strictEqual(data.records.length, 1);
+    strictEqual(data.failure?.failure, "missing");
+  });
+
+  it("「不再共享」之后副本回来了（主进程复查到、推一次 reset）：整份换成新内容，失败清掉", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true, records: [user("a", "1")], mirror: { syncedAt: 100, ownerOnline: true } }));
+    data = mergeRemoteRead(data, { ok: false, failure: "missing", detail: "copy missing" });
+    data = mergeRemoteRead(data, ok({ reset: true, records: [user("a", "1"), user("b", "2")], mirror: { syncedAt: 300, ownerOnline: true } }));
+    strictEqual(data.failure, null);
+    deepStrictEqual(
+      data.records.map((record) => record.id),
+      ["a", "b"],
+    );
+    deepStrictEqual(data.mirror, { syncedAt: 300, ownerOnline: true });
+  });
+});
+
 describe("remoteComposerState", () => {
   it("没有回合能发；我的回合 = mine；别人或命令行的 = other；读失败 = blocked", () => {
     const base = mergeRemoteRead(EMPTY_REMOTE_CHAT, ok({ reset: true }));
-    strictEqual(remoteComposerState(base, ME.id).kind, "ready");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: ME, startedAt: 0 } }, ME.id).kind, "mine");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: SAM, startedAt: 0 } }, ME.id).kind, "other");
-    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: null, startedAt: 0 } }, ME.id).kind, "other");
-    strictEqual(remoteComposerState({ ...base, failure: { failure: "unreadable", detail: "" } }, ME.id).kind, "blocked");
+    strictEqual(remoteComposerState(base, ME.id, false).kind, "ready");
+    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: ME, startedAt: 0 } }, ME.id, false).kind, "mine");
+    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: SAM, startedAt: 0 } }, ME.id, false).kind, "other");
+    strictEqual(remoteComposerState({ ...base, turn: { turnId: "t", by: null, startedAt: 0 } }, ME.id, false).kind, "other");
+    strictEqual(remoteComposerState({ ...base, failure: { failure: "unreadable", detail: "" } }, ME.id, false).kind, "blocked");
   });
 });
 

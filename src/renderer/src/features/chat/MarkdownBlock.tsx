@@ -33,6 +33,7 @@ import { openLocalMedia } from "../files/open-media-link.ts";
 import { citationIdOfHref, citationTitle, remarkCitationMarkers } from "./citation-markers.ts";
 import { CitationOpenContext, CitationTableContext } from "./citation-context.ts";
 import { ChatImageSizeContext, resolveChatPath, useChatFileScope, useChatImage } from "./chat-file-scope.ts";
+import { ForeignFileRef, useForeignTranscript } from "./foreign-transcript.tsx";
 import { requestOpenPanel } from "../../shell/open-panel.ts";
 // 提醒框（`> [!note]`）的样式 = 文档面板阅读视图那一份（`.chat-md .callout`），回答里与文档里长一个样
 import "../doc-panel/doc-panel.css";
@@ -235,13 +236,29 @@ function RenderFailed(props: { message: string }) {
   );
 }
 
+/** 链接里的文件路径给人看的样子：file: 去掉协议、百分号编码解开；解不开就原样 */
+function hrefPath(href: string): string {
+  try {
+    return decodeURIComponent(href.replace(/^file:\/\//i, ""));
+  } catch {
+    return href;
+  }
+}
+
 function ExternalAnchor(props: AnchorProps) {
   const { href, children, node: _node, ...rest } = props;
+  const foreign = useForeignTranscript();
   const citeId = citationIdOfHref(href);
   if (citeId !== null) return <CitationAnchor id={citeId} label={children} />;
   const external = href !== undefined && /^(https?:|mailto:)/i.test(href);
   // 指向本机音 / 视频文件的绝对路径：在右侧文件面板打开播放（其它本地路径照旧吞掉）
   const mediaPath = external ? null : localMediaPathOfHref(href);
+  // 外来记录（foreign-transcript.tsx）：那是别的机器上的路径，不在本机打开
+  if (mediaPath !== null && foreign !== null) return <ForeignFileRef foreign={foreign} path={mediaPath} />;
+  // 其它指向文件的链接（绝对 / 相对路径、file:）：本机会话里照旧吞掉；外来记录里说清楚它在那台电脑上、没有同步，免得像一个点不动的坏链接
+  if (foreign !== null && !external && href !== undefined && href !== "" && !href.startsWith("#")) {
+    return <ForeignFileRef foreign={foreign} path={hrefPath(href)} />;
+  }
   return (
     <a
       {...rest}
@@ -274,7 +291,10 @@ function ExternalAnchor(props: AnchorProps) {
  */
 function CitationAnchor(props: { id: string; label: ReactNode }) {
   const citation = useContext(CitationTableContext).get(props.id);
-  const open = useContext(CitationOpenContext);
+  // 外来记录里的引用指向那台机器上的 PDF：只给悬停原文，不在本机文件面板里跳
+  const foreign = useForeignTranscript();
+  const appOpen = useContext(CitationOpenContext);
+  const open = foreign === null ? appOpen : null;
   if (citation === undefined) return <>{`[^${props.id}]`}</>;
   const title = citationTitle(citation.page, citation.text);
   if (open === null) {
@@ -307,7 +327,10 @@ function CitationAnchor(props: { id: string; label: ReactNode }) {
 function ChatImage(props: ImageProps) {
   const src = typeof props.src === "string" ? props.src : "";
   const scope = useChatFileScope();
+  const foreign = useForeignTranscript();
   const remote = /^[a-z][a-z0-9+.-]*:/i.test(src) && !/^file:/i.test(src) && !/^[A-Za-z]:[\\/]/.test(src);
+  // 外来记录：本地路径（绝对 / 相对 / file:）都是那台机器上的，不读本机盘，说明在哪
+  if (foreign !== null && !remote && src !== "") return <ForeignFileRef foreign={foreign} path={src.replace(/^file:\/\//i, "")} icon="image" />;
   const path = remote || src === "" ? null : resolveChatPath(src, scope?.cwd ?? null);
   if (path === null) return <ImagePlaceholder {...props} />;
   return <LocalChatImage path={path} alt={typeof props.alt === "string" ? props.alt : ""} fallback={props} />;
@@ -368,7 +391,9 @@ function BubbleImageRef(props: ImageProps) {
   const t = useT();
   const src = typeof props.src === "string" ? props.src : "";
   const scope = useChatFileScope();
+  const foreign = useForeignTranscript();
   const remote = /^[a-z][a-z0-9+.-]*:/i.test(src) && !/^file:/i.test(src) && !/^[A-Za-z]:[\\/]/.test(src);
+  if (foreign !== null && !remote && src !== "") return <ForeignFileRef foreign={foreign} path={src.replace(/^file:\/\//i, "")} icon="image" />;
   const path = remote || src === "" ? null : resolveChatPath(src, scope?.cwd ?? null);
   if (path === null) return <ImagePlaceholder {...props} />;
   const name = path.split(/[\\/]/).pop() ?? path;

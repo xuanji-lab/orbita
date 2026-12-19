@@ -139,6 +139,21 @@ describe("indexToolResults", () => {
 });
 
 describe("flattenRenderUnits", () => {
+  test("镜像副本里太大没同步的一条摆成 omitted 单元；工具结果照常挂回调用行，不进轮内容", () => {
+    const big = { id: "a2", role: "assistant", content: [], timestamp: 5, omitted: "too-large", omittedBytes: 2048 };
+    const bigTool = { ...toolItem({ toolCallId: "r1", toolName: "read" }), timestamp: 6, omitted: "too-large", omittedBytes: 9 };
+    const records = [assistantItem("a1", [readCall("r1", "a.ts")]), big, bigTool] as SessionRecord[];
+    const units = flattenRenderUnits(records);
+    assert.deepEqual(
+      units.map((unit) => unit.kind),
+      ["toolCall", "omitted", "omitted"],
+    );
+    assert.deepEqual(units[1], { kind: "omitted", key: "a2:omitted", bytes: 2048, timestamp: 5 });
+    assert.equal(indexToolResults(records).has("r1"), true);
+    // 没有 omitted 标记的照旧：不产占位
+    assert.equal(flattenRenderUnits([assistantItem("a3", [{ type: "text", text: "x" }])]).some((unit) => unit.kind === "omitted"), false);
+  });
+
   test("assistant 按块拆，user 整条一个单元，tool item 不产生单元——它挂在调用行上", () => {
     const units = flattenRenderUnits([
       userItem,

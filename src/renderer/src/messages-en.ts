@@ -5256,6 +5256,41 @@ export const en = {
     turnAuth: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
     turnFailed: "The last turn stopped on an error.",
   },
+  /**
+   * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
+   * 外来记录里文件 / 图 / 太大的占位（features/chat/foreign-transcript.tsx）。只说人自己起的名字，不说设备、主机、IP
+   */
+  remoteMirror: {
+    whereOwner: (name: string) => `on ${name}'s computer`,
+    whereMine: "on your other computer",
+    whereUnknown: "on its owner's computer",
+    whereCloud: (host: string) => `on cloud computer ${host}`,
+    rowMarker: (name: string) => `${name}'s computer`,
+    rowMarkerMine: "Your other computer",
+    rowMarkerUnknown: "Owner's computer",
+    rowTip: (where: string, state: string) => `Runs ${where} · read-only copy · ${state}`,
+    rowSynced: (age: string) => `synced ${age}`,
+    rowOwnerOffline: (synced: string) => `Owner offline · synced ${synced}`,
+    rowUnreadable: "Written in a format this version can't read",
+    barMarker: (where: string) => `Read-only · runs ${where}`,
+    barTip: (workspace: string, host: string) => `A synced copy in shared workspace ${workspace} on cloud computer ${host}. Only the computer it runs on can send to it or stop it.`,
+    readOnly: (where: string) => `This session runs ${where}. Only that computer can send to it or stop it; this is a synced, read-only copy.`,
+    placeholder: "Read-only copy",
+    ownerOffline: (who: string, synced: string) => `${who} isn't online right now. This is the copy as synced ${synced}.`,
+    whoMine: "Your other computer",
+    whoUnknown: "Its owner",
+    syncedAt: (synced: string) => `Synced ${synced}.`,
+    noLongerShared: "This session is no longer shared: it was deleted, archived or moved out of the shared workspace, or sharing stopped. What you last saw stays here, and if it comes back this view picks it up by itself. If the owner stopped sharing and then shared the workspace again, open the session from the sidebar.",
+    unsupported: "This copy was written in a format this version of Orbita can't read. Update Orbita to see it.",
+    file: (name: string, where: string) => `${name} · ${where}, not synced`,
+    fileTip: (path: string, where: string) => `${path}\nThis file is ${where} and wasn't synced, so it can't be opened here.`,
+    filesNote: (where: string) => `These files are ${where} and weren't synced, so they can't be opened here.`,
+    image: "Image not synced",
+    imageTip: "Images stay on the computer this session runs on; only the conversation is synced.",
+    tooLarge: (size: string) => `This entry was too large to sync (${size}).`,
+    localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
+    localPanelHint: "Only the conversation is synced; files stay on that computer.",
+  },
   /** 设置 › 云电脑；侧栏新建 / 移除共享工作区 */
   cloud: {
     title: "Cloud computers",

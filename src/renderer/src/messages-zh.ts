@@ -10,6 +10,25 @@ import { builtinCommand } from "./features/chat/builtin-commands.ts";
 /** 计数的写法：千分位（与英文表同一种写法，20000 → 20,000） */
 const grouped = (count: number): string => count.toLocaleString("en-US");
 
+/** 中文里夹的名字 / 数字：贴着拉丁字母或数字的一侧空一格（「jordan 现在不在线」「是 3 小时前」），贴着汉字的不空 */
+const latinGap = (text: string, side: "before" | "after"): string => {
+  // 模板字符串转一次：消息表的测试会拿数字当参数调每个函数
+  const value = `${text}`;
+  const edge = side === "after" ? value.slice(-1) : value.slice(0, 1);
+  return /[A-Za-z0-9]/.test(edge) ? " " : "";
+};
+
+/**
+ * 侧栏镜像行的「…同步」：sessionAgeLabel 的几种样子（刚刚 / N 分钟 / N 小时 / 昨天 / N 天 / 月-日 / 年-月-日）
+ * 各自接上——时长补「前」（3 小时前同步），「刚刚 / 昨天」直接接，日期与「同步」之间空一格
+ */
+const syncedAgo = (age: string): string => {
+  const value = `${age}`;
+  if (/^\d+ (分钟|小时|天)$/.test(value)) return `${value}前同步`;
+  if (/^\d/.test(value)) return `${value} 同步`;
+  return `${value}同步`;
+};
+
 const THINKING_ZH: Record<ThinkingLevel, string> = {
   off: "关",
   minimal: "极低",
@@ -4942,6 +4961,38 @@ export const zh: Messages = {
     sendNoName: "没发出去：你还没在这台云电脑上起名字。到云电脑设置里起一个，然后再发一次。",
     turnAuth: "这台云电脑上的 Claude Code 登录失效了。到云电脑上重新登录 Claude Code，或在设置的云电脑页里看登录目录，然后再发一次。",
     turnFailed: "上一轮出错停下了。",
+  },
+  remoteMirror: {
+    whereOwner: (name: string) => `在 ${name} 的电脑上`,
+    whereMine: "在你的另一台电脑上",
+    whereUnknown: "在主人自己的电脑上",
+    whereCloud: (host: string) => `在云电脑 ${host} 上`,
+    rowMarker: (name: string) => `${name} 的电脑`,
+    rowMarkerMine: "你的另一台电脑",
+    rowMarkerUnknown: "主人的电脑",
+    rowTip: (where: string, state: string) => `${where}运行 · 只读副本 · ${state}`,
+    rowSynced: (age: string) => syncedAgo(age),
+    rowOwnerOffline: (synced: string) => `主人不在线 · ${syncedAgo(synced)}`,
+    rowUnreadable: "记录格式这个版本看不了",
+    barMarker: (where: string) => `只读 · ${where}运行`,
+    barTip: (workspace: string, host: string) => `云电脑 ${host} 上共享工作区 ${workspace} 里同步来的副本。只有它运行的那台电脑能发话或停下。`,
+    readOnly: (where: string) => `这条会话${where}运行，只有那台电脑能发话或停下；这里是同步来的只读副本。`,
+    placeholder: "只读副本",
+    ownerOffline: (who: string, synced: string) =>
+      `${who}${latinGap(who, "after")}现在不在线，这里是${latinGap(synced, "before")}${synced}同步到的内容。`,
+    whoMine: "你的另一台电脑",
+    whoUnknown: "主人",
+    syncedAt: (synced: string) => `${synced}同步。`,
+    noLongerShared: "这条会话不再共享了：被删除、归档、移出了共享工作区，或主人停止了共享。你最后看到的内容还留在这里；它回来时这里会自己接上。主人若是停止共享后又重新共享了这个工作区，请在侧栏里重新点开它。",
+    unsupported: "这份副本的记录格式这个版本的 Orbita 看不了，更新 Orbita 后再看。",
+    file: (name: string, where: string) => `${name} · ${where}，没有同步`,
+    fileTip: (path: string, where: string) => `${path}\n这个文件${where}，没有同步过来，这里打不开。`,
+    filesNote: (where: string) => `这些文件${where}，没有同步过来，这里打不开。`,
+    image: "图片没有同步",
+    imageTip: "图片留在会话运行的那台电脑上，同步的只有对话。",
+    tooLarge: (size: string) => `这一条太大（${size}），没有同步。`,
+    localPanel: (where: string, what: string) => `这条会话${where}运行，这里的${what}是本机的，和它无关。`,
+    localPanelHint: "同步的只有对话，文件留在那台电脑上。",
   },
   cloud: {
     title: "云电脑",

@@ -22,6 +22,7 @@ import {
   remotePushChannels,
   type RemoteReadResult,
   type RemoteSendResult,
+  type RemoteSessionRef,
   type RemoteSnapshot,
   type RemoteStopResult,
   type RemoteTranscriptUpdate,
@@ -231,6 +232,9 @@ const MIRROR_OFF = "workspace sharing service not available";
 /** 设置服务没建（理论上不会）时回这句（英文技术事实） */
 const SETUP_OFF = "cloud computer setup service not available";
 
+/** 镜像会话的发话 / 停回这句（英文技术事实） */
+const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
+
 /** 对话区没开（没配 remote.json）时读 / 发 / 停都回这句（英文技术事实，句子由 renderer 按语言拼） */
 const CHAT_OFF = "remote chat not available (no remote.json)";
 
@@ -242,7 +246,15 @@ const CHAT_OFF = "remote chat not available (no remote.json)";
  * 渲染进程没了自动退订。
  */
 function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null): void {
-  const fixture = scene === null ? null : new RemoteChatFixture(scene);
+  // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
+  const fixture =
+    scene === null
+      ? null
+      : new RemoteChatFixture(scene, (snapshot) => {
+          for (const window of BrowserWindow.getAllWindows()) {
+            if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
+          }
+        });
   if (fixture !== null) console.log(`[remote] 对话区用 fixture 合成数据（ORBITA_REMOTE_FIXTURE=${scene}），发话 / 停都是假响应`);
   const watching = new Map<WebContents, () => void>();
   const known = (ref: { host: string; dir: string }): boolean => fixture !== null && fixture.knowsWorkspace(ref);
@@ -257,19 +269,28 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!isRemoteSendArgs(raw)) throw new Error("invalid remote send args");
     if (fixture === null) return chat?.send(raw) ?? { started: false, failure: "offline", detail: CHAT_OFF };
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
+    // 镜像会话（主人本机的会话）：fixture 同真实一支，不论界面怎么问都拒
+    if (raw.mirror !== undefined || fixture.isMirror(raw)) return { started: false, failure: "read-only", detail: READ_ONLY };
     return fixture.send(raw);
   });
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
     if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");
     if (fixture === null) return chat?.stop(raw) ?? { stopped: false, reason: "offline", detail: CHAT_OFF };
     if (!known(raw)) throw new Error("unknown shared workspace");
+    if (raw.mirror !== undefined || fixture.isMirror(raw)) return { stopped: false, reason: "read-only", detail: READ_ONLY };
     return fixture.stop(raw);
   });
   ipcMain.handle(remoteChatChannels.watch, (event, raw: unknown): void => {
     if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");
     const sender = event.sender;
     watching.get(sender)?.();
-    const ref = { host: raw.host, dir: raw.dir, sessionId: raw.sessionId };
+    // 镜像会话的 ref 带 mirror（读的是云电脑上的副本，不是 Claude Code 的会话文件）：一路带下去
+    const ref: RemoteSessionRef = {
+      host: raw.host,
+      dir: raw.dir,
+      sessionId: raw.sessionId,
+      ...(raw.mirror === undefined ? {} : { mirror: { linkId: raw.mirror.linkId } }),
+    };
     if (fixture === null && chat === null) {
       const update: RemoteTranscriptUpdate = { ...ref, result: { ok: false, failure: "offline", detail: CHAT_OFF } };
       sender.send(remoteChatChannels.transcript, update);

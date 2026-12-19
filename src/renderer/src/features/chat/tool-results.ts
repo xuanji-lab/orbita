@@ -48,6 +48,13 @@ export function indexToolResults(records: readonly TranscriptRecord[]): ToolResu
   return index;
 }
 
+/** 记录上的「太大没有同步」标记（读者把占位行摆回原位时盖的，见 shared/remote-sessions.ts 的 RemoteOmitted） */
+function omittedBytesOf(record: object): number | null {
+  if (Reflect.get(record, "omitted") !== "too-large") return null;
+  const bytes: unknown = Reflect.get(record, "omittedBytes");
+  return typeof bytes === "number" && Number.isFinite(bytes) ? bytes : 0;
+}
+
 /**
  * 渲染单元：records 摊平后的最小渲染单位。user 整条一个单元，assistant 按块拆，
  * 界碑自成单元。key 跨渲染稳定（`${item.id}:${blockIndex}`），折叠展开状态靠它保住。
@@ -77,7 +84,9 @@ export type RenderUnit =
     }
   | { kind: "fileTurn"; key: string; record: FileTurnView }
   | { kind: "revertMark"; key: string; record: RevertRecord }
-  | { kind: "intentRecall"; key: string; record: IntentRecallRecord };
+  | { kind: "intentRecall"; key: string; record: IntentRecallRecord }
+  /** 镜像副本里太大没有同步的一条（契约 RemoteOmitted）：摆回原位画一行占位，内容是空的 */
+  | { kind: "omitted"; key: string; bytes: number; timestamp: number };
 
 /** toolCall 单元的别名：分组函数的输入输出都说它。 */
 export type ToolCallUnit = Extract<RenderUnit, { kind: "toolCall" }>;
@@ -124,6 +133,12 @@ export function flattenRenderUnits(records: readonly TranscriptRecord[]): Render
         });
       });
       continue;
+    }
+    // 太大没有同步的一条（只有共享工作区的镜像副本里有）：一行占位；工具结果照常挂回调用行（空的、已完成）
+    const omitted = omittedBytesOf(record);
+    if (omitted !== null) {
+      units.push({ kind: "omitted", key: `${record.id}:omitted`, bytes: omitted, timestamp: record.timestamp });
+      if (record.role !== "tool") continue;
     }
     if (record.role === "tool") continue;
     // 文件账三件（revert.ts）：轮尾账自成卡片、回退界碑自成标记行（FileTurnCard）；
@@ -504,7 +519,8 @@ function isTurnContent(entry: RenderEntry): boolean {
     entry.kind !== "channelMark" &&
     entry.kind !== "fileTurn" &&
     entry.kind !== "revertMark" &&
-    entry.kind !== "intentRecall"
+    entry.kind !== "intentRecall" &&
+    entry.kind !== "omitted"
   );
 }
 

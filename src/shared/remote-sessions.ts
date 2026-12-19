@@ -8,7 +8,8 @@
  * 现阶段数据源只有 fixture（环境变量 ORBITA_REMOTE_FIXTURE 打开）；没开时 list 回 null，
  * 侧栏不出现共享工作区，行为与没有这个功能时一样。
  */
-import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { isLinkId } from "./cloud-mirror.ts";
+import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 
 /**
  * 远程会话的状态（Claude Code 一侧的口径，不是本地 SessionRunState）：
@@ -54,6 +55,31 @@ export interface RemoteSessionSummary {
    * 别人发的那一轮停下了不算等我，null 一律不算。
    */
   lastDrivenBy: RemoteAuthor | null;
+  /**
+   * 这条不是云电脑上的 Claude Code 会话，而是某人**本机**会话经云电脑同步来的只读副本（2026-12-19，
+   * 云端布局见 shared/cloud-mirror.ts）。缺席 = 云电脑上的 Claude Code 会话。
+   * 规矩：看得见取决于记录在哪（云电脑上有副本），能不能动取决于它在哪跑（主人自己的电脑）——
+   * 谁都不能在这里发话或停；author 是主人（id 同他在这台云电脑上的身份，名字按名册现查），
+   * drivenBy / lastDrivenBy 恒为 null，state 只会是 running（主人在线且那条在跑）或 idle。
+   * 本机自己共享上去的那些不在快照里（它们已经在本地工作区里了）；author.id 等于 me 的是我**另一台**电脑传的。
+   */
+  origin?: RemoteMirrorOrigin;
+}
+
+/** 镜像会话的来历（RemoteSessionSummary.origin） */
+export interface RemoteMirrorOrigin {
+  kind: "mirror";
+  /** 云电脑上 mirrors/<linkId>/：主人那台电脑上的一条共享关联 */
+  linkId: string;
+  /**
+   * 最近一次成功同步的时刻。云电脑的钟盖的（不是主人的钟），按这次同步量到的「云电脑钟 − 本机钟」换算到本机钟，
+   * 界面直接拿它算「多久前同步」
+   */
+  syncedAt: number;
+  /** 主人的 Orbita 此刻在线（云电脑钟：now − link.aliveAt < MIRROR_OWNER_ONLINE_MS） */
+  ownerOnline: boolean;
+  /** 本版认得这条副本的记录格式（isReadableMirrorFormat）；false = 照常列出，打开时说这个版本看不了 */
+  readable: boolean;
 }
 
 /**
@@ -158,8 +184,13 @@ export function isUuid(value: unknown): value is string {
 
 /** 指到某个共享工作区里的某条会话 */
 export interface RemoteSessionRef extends RemoteWorkspaceRef {
-  /** Claude Code 会话 id（UUID） */
+  /** Claude Code 会话 id（UUID）；镜像会话是主人本机的会话 id（小写 UUID） */
   sessionId: string;
+  /**
+   * 在场 = 镜像会话（摘要的 origin.linkId）：读云电脑上 mirrors/<linkId>/ 里的副本，不去找 Claude Code 的会话文件。
+   * 发话 / 停对镜像会话一律拒（read-only）——主进程按它、也按快照里这条会话的来历挡，不只靠界面停用
+   */
+  mirror?: { linkId: string };
 }
 
 /** 此刻在跑的回合：谁发的、从什么时候 */
@@ -187,20 +218,38 @@ export type RemoteReadFailure =
   /** 会话文件不在了（被删 / 被挪走） */
   | "missing"
   /** 会话文件在，但解析不了（格式不认识 / 写坏了） */
-  | "unreadable";
+  | "unreadable"
+  /** 镜像会话的记录格式本版不认识（别的客户端 / 更新的 Orbita 写的）：不解析内容 */
+  | "unsupported-format";
+
+/**
+ * 镜像会话里的一条记录：主人本地日志里的 `SessionRecord` 经上传改写（main/remote/mirror-transform.ts）、读者校验与
+ * 回退折叠之后的样子。意图召回卡不在（上传时整行不传）。与主人本机的区别只在两处，渲染侧据此画占位：
+ * - 图片块的 data 是空串、带 `omitted: "not-synced"`（图没有同步）；
+ * - 改写后太大没有上传的一条：同 role、content 为空、顶层带 `omitted: "too-large"` 与 `omittedBytes`（见 RemoteOmitted）。
+ * Claude Code 会话的记录是它的子集（只有 user / assistant / tool）。
+ */
+export type RemoteRecord = Exclude<SessionRecord, IntentRecallRecord>;
+
+/** 太大没有同步的一条（读者把占位行摆回原位时盖在记录上的标记） */
+export interface RemoteOmitted {
+  omitted: "too-large";
+  /** 改写后它本来要占的字节数 */
+  omittedBytes: number;
+}
 
 /**
  * 一次读到的记录（读一次 / 订阅推送共用这个形状）。
  *
- * - records：可渲染的往来记录，就是本地会话用的 pi `TranscriptItem`（`SessionRecord` 里往来消息那一支），
- *   渲染组件不用改。Claude Code 的 jsonl 由数据源翻成这个形状：用户消息 → user，助手的文字 / 思考 /
- *   工具调用 → assistant 的块，工具结果 → tool。压缩界碑、通道标记等 Orbita 自己的记录类型远程没有。
+ * - records：可渲染的记录（RemoteRecord）。Claude Code 的 jsonl 由数据源翻成本地会话用的 pi `TranscriptItem`：
+ *   用户消息 → user，助手的文字 / 思考 / 工具调用 → assistant 的块，工具结果 → tool（压缩界碑等 Orbita 自己的
+ *   记录类型那边没有）；镜像会话的记录本来就是 Orbita 的，压缩界碑、通道标记、文件账三件都在，回退已折叠。
  * - reset：true = records 是从头开始的全量（第一次读、或文件被改写到游标对不上），渲染方整份替换；
  *   false = 只是游标之后新增的，接在后面。同一个 id 再出现 = 那条更新了（如流式中的助手消息补全），按 id 覆盖。
  * - cursor：不透明的游标（数据源自己定含义，比如文件字节偏移），下次读「这之后新增的」时原样带回。
  */
 export interface RemoteTranscriptChunk {
-  records: TranscriptItem[];
+  records: RemoteRecord[];
   /** records 里用户消息的署名（只列这一批里出现的） */
   authors: RemoteUserAuthor[];
   reset: boolean;
@@ -225,6 +274,11 @@ export interface RemoteTranscriptChunk {
    * text = 已经写出来的正文，thinking = 已经写出来的思考过程（都是从头累积的全文，不是增量片段）。
    */
   partial?: { turnId: string; text: string; thinking: string } | null;
+  /**
+   * 镜像会话才有：副本此刻的同步状态。syncedAt 是云电脑钟换算到本机钟的「最近一次成功同步」（同 RemoteMirrorOrigin），
+   * ownerOnline 同侧栏的口径。主人不在线时界面说「这里是 {syncedAt} 同步到的内容」
+   */
+  mirror?: { syncedAt: number; ownerOnline: boolean };
 }
 
 export type RemoteReadResult =
@@ -263,7 +317,9 @@ export type RemoteSendFailure =
    */
   | "no-login"
   /** 我还没在这台云电脑上起名：不起回合，界面带去设置 › 云电脑起名 */
-  | "no-name";
+  | "no-name"
+  /** 镜像会话（主人本机的会话）：只有主人能发，主进程不调助手、直接拒 */
+  | "read-only";
 
 export type RemoteSendResult =
   | { started: true; turnId: string }
@@ -276,7 +332,8 @@ export interface RemoteStopArgs extends RemoteSessionRef {
   turnId: string;
 }
 
-export type RemoteStopResult = { stopped: true } | { stopped: false; reason: "not-running" | "offline"; detail: string };
+/** read-only = 镜像会话，只有主人能停（主进程不调助手、直接拒） */
+export type RemoteStopResult = { stopped: true } | { stopped: false; reason: "not-running" | "offline" | "read-only"; detail: string };
 
 /** 订阅推送的载荷：哪一条会话、读到了什么 */
 export interface RemoteTranscriptUpdate extends RemoteSessionRef {
@@ -303,7 +360,9 @@ export const remoteChatChannels = {
  * 「工作区必须在当前快照里」只有主进程知道，由 handler 再查一遍（不在就回 unknown-workspace / 抛）。
  */
 export function isRemoteSessionRef(value: unknown): value is RemoteSessionRef {
-  return isRemoteWorkspaceRef(value) && isUuid(Reflect.get(value, "sessionId"));
+  if (!isRemoteWorkspaceRef(value) || !isUuid(Reflect.get(value, "sessionId"))) return false;
+  const mirror: unknown = Reflect.get(value, "mirror");
+  return mirror === undefined || (typeof mirror === "object" && mirror !== null && isLinkId(Reflect.get(mirror, "linkId")));
 }
 
 export function isRemoteReadArgs(value: unknown): value is RemoteReadArgs {

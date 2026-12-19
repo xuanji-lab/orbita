@@ -5,6 +5,7 @@ import { useT } from "../../locale.ts";
 import type { FileTurnView, RevertRecord } from "@shared/revert";
 import { pathParts } from "./path-parts.ts";
 import { RevertPreviewContext } from "./revert-preview.ts";
+import { foreignWhere, useForeignTranscript } from "./foreign-transcript.tsx";
 
 /**
  * 轮尾卡片家族 —— 每轮 assistant 结束后插在对话流的文件账（FileTurnRecord）与
@@ -60,6 +61,8 @@ export function FileTurnCard(props: {
 }) {
   const t = useT();
   const preview = useContext(RevertPreviewContext);
+  // 外来记录（共享工作区里的远程会话 / 别人本机会话的副本）：这些文件在那台机器上——不给撤销、不去审查面板，只说明在哪
+  const foreign = useForeignTranscript();
   // 撤销预演中的那一轮：描边加重 + 自动展开，底部确认栏说的就是这张卡里的文件
   const previewing = preview?.kind === "undo" && preview.turnId === props.record.id;
   const [open, setOpen] = useState(false);
@@ -69,7 +72,8 @@ export function FileTurnCard(props: {
   const removed = changes.reduce((sum, change) => sum + change.removed, 0);
   // 只有批量网页变动、没有文件改动的轮不出这张卡：批量网页变动并进结尾那摞（TurnOutputsBlock 的「N 个网页 · 批量生成」）
   if (changes.length === 0) return null;
-  const review = props.onOpenFile;
+  const review = foreign === null ? props.onOpenFile : undefined;
+  const where = foreign === null ? null : foreignWhere(foreign, t);
   return (
     <div className="file-turn-card" data-previewing={previewing || undefined}>
       <div className="ftc-head">
@@ -88,7 +92,7 @@ export function FileTurnCard(props: {
             <Stats added={added} removed={removed} />
           </span>
         </button>
-        {props.undone ? (
+        {where !== null ? null : props.undone ? (
           <span className="ftc-undone">
             <Icon name="check" size={11} strokeWidth={1.8} />
             {t.chat.fileCardUndone}
@@ -120,6 +124,7 @@ export function FileTurnCard(props: {
                   key={change.path}
                   type="button"
                   className="ftc-row"
+                  title={where === null ? undefined : t.remoteMirror.fileTip(change.path, where)}
                   disabled={review === undefined}
                   onClick={() => review?.(change.path)}
                 >
@@ -133,6 +138,12 @@ export function FileTurnCard(props: {
               );
             })}
           </div>
+          {where !== null && (
+            <div className="ftc-foreign">
+              <Icon name="monitor" size={12} strokeWidth={1.8} />
+              {t.remoteMirror.filesNote(where)}
+            </div>
+          )}
           <button type="button" className="ftc-fold" onClick={() => setOpen(false)}>
             {t.chat.fileCardFold}
           </button>

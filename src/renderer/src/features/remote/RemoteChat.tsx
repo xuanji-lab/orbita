@@ -12,6 +12,12 @@
  * - 别人发的话在气泡上方标名字；经 Orca / 命令行发的没有署名，不标。
  * - 云电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
  * - 新开：客户端生成 UUID，第一句话发出去才在云电脑上建会话。
+ *
+ * 镜像会话（target.mirror：某人本机会话经云电脑同步来的只读副本，2026-12-19）同一个组件：
+ * - 「看得见取决于记录在哪，能不能动取决于它在哪跑」：输入框恒停用并写明原因（在谁的电脑上跑），主进程也拒发话 / 停；
+ * - 副本里是 Orbita 自己的记录（界碑、通道标记、文件账三件都在，回退已折叠）：按本地会话同一份 splitRecords 分槽；
+ * - 主人不在线时写明「这里是多久前同步到的」；不再共享 / 格式看不了各有一句，不是错误循环（主进程已停止追问）。
+ * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，对话区里按路径开本机文件的入口一律换成说明。
  */
 import { useEffect, useMemo, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -22,9 +28,20 @@ import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { ChatView, Notice, type RemoteComposerSpec } from "../chat/ChatView";
+import { ForeignTranscriptContext, foreignWhere, type ForeignTranscript } from "../chat/foreign-transcript.tsx";
+import { splitRecords, type SplitRecords } from "../chat/session-states.ts";
 import type { ChatSession } from "../chat/useChatSession";
+import { relativeTime } from "../../shell/relative-time.ts";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
-import { EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial, type RemoteChatData, type RemoteChatTarget } from "./remote-chat.ts";
+import {
+  EMPTY_REMOTE_CHAT,
+  mergeRemoteRead,
+  remoteComposerState,
+  transcriptWithPartial,
+  type RemoteChatData,
+  type RemoteChatMirror,
+  type RemoteChatTarget,
+} from "./remote-chat.ts";
 
 /** 发话 / 停没成功时，输入框上方那一行要说的 */
 type ActionProblem =
@@ -51,7 +68,16 @@ export function RemoteChat(props: {
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 「重试」：重新看一次（订阅即推全量） */
   const [watchNonce, setWatchNonce] = useState(0);
-  const ref = useMemo(() => ({ host: target.host, dir: target.dir, sessionId: target.sessionId }), [target.host, target.dir, target.sessionId]);
+  const mirrorLink = target.mirror?.linkId;
+  const ref = useMemo(
+    () => ({ host: target.host, dir: target.dir, sessionId: target.sessionId, ...(mirrorLink === undefined ? {} : { mirror: { linkId: mirrorLink } }) }),
+    [target.host, target.dir, target.sessionId, mirrorLink],
+  );
+  const mirror = target.mirror;
+  const foreign = useMemo<ForeignTranscript>(
+    () => (mirror === undefined ? { kind: "cloud", host: target.host } : { kind: "mirror", owner: mirror.owner, mine: mirror.mine }),
+    [mirror, target.host],
+  );
 
   // 看着这条会话：订阅即推一份全量，之后有新增才推；切走 / 卸载退订（主进程没人看就不轮询）
   useEffect(() => {
@@ -59,7 +85,7 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  const composerState = remoteComposerState(data, target.me);
+  const composerState = remoteComposerState(data, target.me, mirror !== undefined);
   const turn = composerState.kind === "mine" || composerState.kind === "other" ? composerState.turn : null;
 
   const send = (): void => {
@@ -92,14 +118,16 @@ export function RemoteChat(props: {
       .catch((cause: unknown) => setProblem({ kind: "stop", detail: cause instanceof Error ? cause.message : String(cause) }));
   };
 
+  // 记录分槽（往来消息 / 界碑 / 通道标记 / 文件账三件），与本地会话同一份分法；Claude Code 会话只有往来消息
+  const split = useMemo(() => splitRecords(data.records), [data.records]);
   // 正在写的那段（partial）装成最后一条 streaming 的 assistant，走本地流式输出同一套渲染
   const transcript = useMemo(
-    () => transcriptWithPartial(data.records, data.partial, data.turn?.startedAt ?? null),
-    [data.records, data.partial, data.turn],
+    () => transcriptWithPartial(split.items, data.partial, data.turn?.startedAt ?? null),
+    [split.items, data.partial, data.turn],
   );
   const session = useMemo(
-    () => remoteSession(props.base, target, transcript, turn !== null || sending, data.loading, draft, setDraft),
-    [props.base, target, transcript, turn, sending, data.loading, draft],
+    () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
+    [props.base, target, transcript, split, turn, sending, data.loading, draft],
   );
 
   const driver = turn?.by ?? null;
@@ -107,19 +135,23 @@ export function RemoteChat(props: {
     // 有回合在跑（别人的或我的）：输入停用，占位字留空——别人的由上方那一行说清是谁、怎么停，
     // 我的由运行态与停止键说清；停用的输入框里写「发消息」是自相矛盾
     placeholder:
-      composerState.kind === "other" || composerState.kind === "mine"
-        ? ""
-        : target.isNew
-          ? t.remoteChat.placeholderNew
-          : t.remoteChat.placeholder(target.workspaceName),
+      composerState.kind === "read-only"
+        ? t.remoteMirror.placeholder
+        : composerState.kind === "other" || composerState.kind === "mine"
+          ? ""
+          : target.isNew
+            ? t.remoteChat.placeholderNew
+            : t.remoteChat.placeholder(target.workspaceName),
     disabled: composerState.kind !== "ready" || sending,
     // 发送键只在「我的回合」变成停止键（一次点击，同本地会话）；别人的回合只能从上方那行停，且要再确认一次
     running: composerState.kind === "mine",
     onSend: send,
     onStop: stop,
-    bar: <RemoteBar host={target.host} workspace={target.workspaceName} fixture={data.fixture || target.fixture} />,
+    bar: <RemoteBar host={target.host} workspace={target.workspaceName} fixture={data.fixture || target.fixture} foreign={foreign} />,
     notices: (
       <RemoteNotices
+        mirror={mirror}
+        foreign={foreign}
         t={t}
         host={target.host}
         data={data}
@@ -135,7 +167,9 @@ export function RemoteChat(props: {
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
   return (
     <RemoteAuthorsContext.Provider value={authors}>
-      <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+      <ForeignTranscriptContext.Provider value={foreign}>
+        <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+      </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
   );
 }
@@ -149,6 +183,7 @@ function remoteSession(
   base: ChatSession,
   target: RemoteChatTarget,
   records: readonly TranscriptItem[],
+  split: SplitRecords,
   running: boolean,
   loading: boolean,
   draft: string,
@@ -164,9 +199,9 @@ function remoteSession(
     loadingOlder: false,
     olderPages: 0,
     loadOlder: noop,
-    compactions: [],
-    compactionCount: 0,
-    marks: [],
+    compactions: split.compactions,
+    compactionCount: split.compactions.length,
+    marks: split.marks,
     phase,
     retry: null,
     turnError: null,
@@ -193,9 +228,9 @@ function remoteSession(
     inConversation: true,
     renameSession: noop,
     branchFrom: noop,
-    fileTurns: [],
-    reverts: [],
-    undos: [],
+    fileTurns: split.fileTurns,
+    reverts: split.reverts,
+    undos: split.undos,
     revertToMessage: noop,
     revertDialog: null,
     revertBusy: false,
@@ -215,23 +250,38 @@ function remoteSession(
     intentRun: null,
     intentAsk: null,
     computerUseConsentAsk: null,
+    // 这条会话不是本机的：撤销授权、粘贴块都只该作用于本机会话
+    revokeComputerUseConsent: noop,
+    addPasteBlock: () => -1,
     pendingEcho: null,
   };
 }
 
-/** 输入框底栏：固定的「Claude Code · 云电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标 */
-function RemoteBar(props: { host: string; workspace: string; fixture: boolean }) {
+/**
+ * 输入框底栏：固定的「Claude Code · 云电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
+ * 镜像会话换成「只读 · 在 X 的电脑上运行」（没有免确认那一句：这里什么都不会执行）
+ */
+function RemoteBar(props: { host: string; workspace: string; fixture: boolean; foreign: ForeignTranscript }) {
   const t = useT();
   return (
     <span className="remote-bar">
-      <span className="remote-marker" title={t.remoteChat.markerTip(props.workspace, props.host)}>
-        <Icon name="server" size={13} strokeWidth={1.8} />
-        {t.remoteChat.marker(props.host)}
-      </span>
-      <span className="remote-autoexec" title={t.remoteChat.autoExecTip}>
-        <Icon name="zap" size={12} strokeWidth={1.8} />
-        {t.remoteChat.autoExec}
-      </span>
+      {props.foreign.kind === "mirror" ? (
+        <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
+          <Icon name="monitor" size={13} strokeWidth={1.8} />
+          {t.remoteMirror.barMarker(foreignWhere(props.foreign, t))}
+        </span>
+      ) : (
+        <>
+          <span className="remote-marker" title={t.remoteChat.markerTip(props.workspace, props.host)}>
+            <Icon name="server" size={13} strokeWidth={1.8} />
+            {t.remoteChat.marker(props.host)}
+          </span>
+          <span className="remote-autoexec" title={t.remoteChat.autoExecTip}>
+            <Icon name="zap" size={12} strokeWidth={1.8} />
+            {t.remoteChat.autoExec}
+          </span>
+        </>
+      )}
       {props.fixture && (
         <span className="remote-fixture" title={t.remoteChat.fixtureTip}>
           {t.remoteChat.fixture}
@@ -297,6 +347,9 @@ function OtherRunningNotice(props: { t: Messages; other: RemoteAuthor | null; on
 }
 
 function RemoteNotices(props: {
+  /** 镜像会话：只读的说明、主人不在线、不再共享、格式看不了 */
+  mirror: RemoteChatMirror | undefined;
+  foreign: ForeignTranscript;
   t: Messages;
   host: string;
   data: RemoteChatData;
@@ -316,6 +369,9 @@ function RemoteNotices(props: {
     : data.turn === null && data.turnFailure !== null && data.turnFailure.code === "auth"
       ? data.turnFailure.detail
       : null;
+  if (props.mirror !== undefined) {
+    return <MirrorNotices t={t} host={props.host} mirror={props.mirror} foreign={props.foreign} data={data} onRetry={props.onRetry} />;
+  }
   return (
     <>
       {failure !== null && (
@@ -378,15 +434,71 @@ function RemoteNotices(props: {
 }
 
 /**
+ * 镜像会话的提示行：恒有一行只读说明（在谁的电脑上跑、只有那台能发话或停）；主人不在线时说「这里是多久前同步到的」；
+ * 不再共享 / 格式看不了 / 连不上各一句。读失败时记录照留（mergeRemoteRead），所以这些都只是说明，不清屏
+ */
+function MirrorNotices(props: {
+  t: Messages;
+  host: string;
+  mirror: RemoteChatMirror;
+  foreign: ForeignTranscript;
+  data: RemoteChatData;
+  onRetry: () => void;
+}) {
+  const { t, mirror, data } = props;
+  const where = foreignWhere(props.foreign, t);
+  const failure = data.failure;
+  const state = data.mirror ?? { syncedAt: mirror.syncedAt, ownerOnline: mirror.ownerOnline };
+  const who = mirror.mine ? t.remoteMirror.whoMine : (mirror.owner ?? t.remoteMirror.whoUnknown);
+  const gone = failure !== null && failure.failure === "missing";
+  const unsupported = !mirror.readable || (failure !== null && failure.failure === "unsupported-format");
+  return (
+    <>
+      {gone ? (
+        <Notice icon="info">{t.remoteMirror.noLongerShared}</Notice>
+      ) : unsupported ? (
+        <Notice icon="info">{t.remoteMirror.unsupported}</Notice>
+      ) : (
+        failure !== null && (
+          <DetailNotice
+            tone="bad"
+            text={failure.failure === "offline" ? t.remoteChat.offline(props.host) : t.remoteChat.unreadable}
+            detail={failure.detail}
+            exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
+          />
+        )
+      )}
+      {!gone && !unsupported && !state.ownerOnline && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
+      <Notice icon="lock">{t.remoteMirror.readOnly(where)}</Notice>
+    </>
+  );
+}
+
+/**
  * 远程会话打开时，右栏里依赖本机工作目录的面板（文件、审查、上下文）：不显示本机的内容（那和这条会话无关，
  * 会误导），换成一句说明。远程文件浏览这一版不做。
  */
-export function RemoteLocalPanelNote(props: { host: string; kind: "files" | "review" | "context" }) {
+export function RemoteLocalPanelNote(props: {
+  host: string;
+  kind: "files" | "review" | "context" | "docs" | "slides";
+  mirror: RemoteChatMirror | undefined;
+}) {
   const t = useT();
+  const what = props.kind === "docs" || props.kind === "slides" ? t.remoteChat.localPanelKind.files : t.remoteChat.localPanelKind[props.kind];
+  if (props.mirror !== undefined) {
+    const where = foreignWhere({ kind: "mirror", owner: props.mirror.owner, mine: props.mirror.mine }, t);
+    return (
+      <div style={{ padding: "var(--space-3)" }}>
+        <PanelEmpty icon="monitor" hint={t.remoteMirror.localPanelHint}>
+          {t.remoteMirror.localPanel(where, what)}
+        </PanelEmpty>
+      </div>
+    );
+  }
   return (
     <div style={{ padding: "var(--space-3)" }}>
       <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint}>
-        {t.remoteChat.localPanel(props.host, t.remoteChat.localPanelKind[props.kind])}
+        {t.remoteChat.localPanel(props.host, what)}
       </PanelEmpty>
     </div>
   );

@@ -219,3 +219,97 @@ describe("syncRemote", () => {
     assert.equal(snapshot.workspaces[0]?.sessions[0]?.state, "idle");
   });
 });
+
+describe("syncRemote：镜像会话（别人本机会话的副本）", () => {
+  const LINK = "lk-00000000000000a1";
+  const OWN_LINK = "lk-00000000000000b2";
+  function mirror(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id,
+      linkId: LINK,
+      ownerId: SAM.id,
+      owner: SAM,
+      title: "调参记录",
+      format: { name: "orbita.session-jsonl", version: 1 },
+      changedAt: CLOUD_NOW - 30_000,
+      syncedAt: CLOUD_NOW - 20_000,
+      aliveAt: CLOUD_NOW - 10_000,
+      running: false,
+      ...overrides,
+    };
+  }
+  /** 云电脑的钟比本机快 1 小时：时刻要换到本机钟 */
+  const CLOUD_NOW = NOW + 3_600_000;
+  const A = "aaaaaaaa-1111-4111-8111-111111111111";
+  const B = "bbbbbbbb-2222-4222-8222-222222222222";
+  const C = "cccccccc-3333-4333-8333-333333333333";
+  const D = "dddddddd-4444-4444-8444-444444444444";
+  const E = "eeeeeeee-5555-4555-8555-555555555555";
+
+  test("翻成带来历的摘要：时刻换到本机钟；主人不在线不说在跑；名册对不上不署名；本机自己的关联不出现；格式不认识照列", async () => {
+    const { exec } = fakeExecutor({
+      list: (target) =>
+        target === "100.64.0.10"
+          ? okResult({
+              me: ME_AUTHOR,
+              now: CLOUD_NOW,
+              workspaces: [
+                workspace("/home/dev/ddpm", [session("11111111-1111-4111-8111-111111111111")], {
+                  mirrors: [
+                    mirror(A, { running: true }),
+                    mirror(B, { running: true, aliveAt: CLOUD_NOW - 10 * 60_000 }),
+                    mirror(C, { owner: { id: "f".repeat(32), name: "冒名" } }),
+                    mirror(D, { linkId: OWN_LINK }),
+                    mirror(E, { format: { name: "orbita.session-jsonl", version: 9 } }),
+                    mirror("../../etc/passwd"),
+                    mirror("ffffffff-6666-4666-8666-666666666666", { linkId: "../lk" }),
+                  ],
+                }),
+              ],
+            })
+          : okResult({ workspaces: [], me: null }),
+    });
+    const config: RemoteConfig = {
+      hosts: [GPUBOX, LABBOX],
+      links: [
+        { linkId: OWN_LINK, localWorkspaceId: "w", computerId: "gpubox", cloudWorkspaceId: "ws-x", cloudWorkspaceName: "x", ownerId: ME_AUTHOR.id, linkedAt: 1, pendingUnlink: false },
+      ],
+    };
+    const snapshot = await syncRemote(exec, { config, now: NOW, previous: null });
+    const rows = snapshot.workspaces[0]?.sessions ?? [];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    assert.deepEqual([...byId.keys()].sort(), ["11111111-1111-4111-8111-111111111111", A, B, C, E].sort());
+    const a = byId.get(A);
+    assert.deepEqual(a?.origin, { kind: "mirror", linkId: LINK, syncedAt: NOW - 20_000, ownerOnline: true, readable: true });
+    assert.equal(a?.state, "running");
+    assert.equal(a?.lastActiveAt, NOW - 30_000);
+    assert.deepEqual(a?.author, SAM);
+    assert.equal(byId.get(B)?.state, "idle", "主人不在线：link.json 写着在跑也不说在跑");
+    assert.equal(byId.get(B)?.origin?.ownerOnline, false);
+    assert.equal(byId.get(C)?.author, null, "owner 与 ownerId 对不上：不挂到别人名下");
+    assert.equal(byId.get(E)?.origin?.readable, false);
+    assert.equal(snapshot.workspaces[0]?.sessions[0]?.id, A, "与云端会话按最后活动混排");
+  });
+
+  test("老助手没回 now：副本照列，一律按主人不在线；连不上时沿用的旧副本不说在跑、不说主人在线", async () => {
+    const { exec } = fakeExecutor({
+      list: (target) =>
+        target === "100.64.0.10" ? okResult({ me: ME_AUTHOR, workspaces: [workspace("/home/dev/ddpm", [], { mirrors: [mirror(A, { running: true })] })] }) : okResult({ workspaces: [], me: null }),
+    });
+    const first = await syncRemote(exec, { config: CONFIG, now: NOW, previous: null });
+    assert.equal(first.workspaces[0]?.sessions[0]?.state, "idle");
+    assert.equal(first.workspaces[0]?.sessions[0]?.origin?.ownerOnline, false);
+    const running: RemoteSnapshot = {
+      workspaces: (first.workspaces ?? []).map((w) => ({
+        ...w,
+        sessions: w.sessions.map((s) => (s.origin === undefined ? s : { ...s, state: "running" as const, origin: { ...s.origin, ownerOnline: true } })),
+      })),
+    };
+    const { exec: down } = fakeExecutor({ list: () => sshFailure("ssh: connect to host x port 22: Connection refused") });
+    const offline = await syncRemote(down, { config: CONFIG, now: NOW + 5000, previous: running });
+    const row = offline.workspaces[0]?.sessions[0];
+    assert.equal(row?.state, "idle");
+    assert.equal(row?.origin?.ownerOnline, false);
+    assert.equal(row?.origin?.syncedAt, first.workspaces[0]?.sessions[0]?.origin?.syncedAt);
+  });
+});

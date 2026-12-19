@@ -1,7 +1,9 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RemoteAuthor, RemoteSessionState, RemoteSessionSummary } from "@shared/remote-sessions";
-import { drivenByLabel, groupByPerson, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
+import { en } from "../messages-en.ts";
+import { zh } from "../messages-zh.ts";
+import { drivenByLabel, groupByPerson, mirrorRowText, remotePieState, summarizePerson, visibleRemote, waitingForMe } from "./remote-groups.ts";
 
 /** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
@@ -118,5 +120,62 @@ describe("drivenByLabel", () => {
     strictEqual(drivenByLabel(s("Me", "running", 1, "Me"), { kind: "me" }, "Me"), null);
     strictEqual(drivenByLabel(s(null, "running", 1, "Me"), { kind: "unsigned" }, "Me"), "显示名-Me");
     strictEqual(drivenByLabel(s(null, "idle", 1), { kind: "unsigned" }, "Me"), null);
+  });
+});
+
+describe("mirrorRowText：镜像行的标记、悬停提示、行尾时间（中英两份的原样）", () => {
+  /** 本地时间构造：与运行机器的时区无关 */
+  const at = (y: number, mo: number, d: number, h = 0, mi = 0): number => new Date(y, mo - 1, d, h, mi).getTime();
+  const NOW = at(2026, 12, 19, 14, 50);
+  const SAM: RemoteAuthor = { id: "sam", name: "Sam Lee" };
+  const ME: RemoteAuthor = { id: "me", name: "Alex Lin" };
+  function mirror(author: RemoteAuthor | null, syncedAt: number, ownerOnline: boolean): RemoteSessionSummary {
+    return {
+      host: "gpubox",
+      dir: "/srv/p",
+      id: "m1",
+      title: "调参",
+      author,
+      state: "idle",
+      lastActiveAt: at(2026, 12, 19, 14, 40),
+      drivenBy: null,
+      lastDrivenBy: null,
+      origin: { kind: "mirror", linkId: "lk-0123456789abcdef", syncedAt, ownerOnline, readable: true },
+    };
+  }
+
+  it("悬停提示用整句的地点：英文有 on，中文是「在…上运行」；行尾标记仍是短的", () => {
+    const online = (author: RemoteAuthor | null, t: typeof en) => mirrorRowText(mirror(author, NOW, true), "me", t.remote.stateIdle, NOW, t);
+    deepStrictEqual(online(SAM, en), { marker: "Sam Lee's computer", tip: "Runs on Sam Lee's computer · read-only copy · Idle", age: "10m" });
+    strictEqual(online(ME, en)?.tip, "Runs on your other computer · read-only copy · Idle");
+    strictEqual(online(ME, en)?.marker, "Your other computer");
+    strictEqual(online(null, en)?.tip, "Runs on its owner's computer · read-only copy · Idle");
+    deepStrictEqual(online(SAM, zh), { marker: "Sam Lee 的电脑", tip: "在 Sam Lee 的电脑上运行 · 只读副本 · 空闲", age: "10 分钟" });
+    strictEqual(online(ME, zh)?.tip, "在你的另一台电脑上运行 · 只读副本 · 空闲");
+    strictEqual(online(null, zh)?.tip, "在主人自己的电脑上运行 · 只读副本 · 空闲");
+  });
+
+  it("主人不在线：sessionAgeLabel 的每种样子接「同步」都通顺（时长加「前」，昨天 / 日期不加）", () => {
+    const cases: [number, string, string][] = [
+      [NOW - 20_000, "synced now", "刚刚同步"],
+      [at(2026, 12, 19, 14, 45), "synced 5m", "5 分钟前同步"],
+      [at(2026, 12, 19, 11, 50), "synced 3h", "3 小时前同步"],
+      [at(2026, 12, 18, 20, 0), "synced 1d", "昨天同步"],
+      [at(2026, 12, 16, 9, 0), "synced 3d", "3 天前同步"],
+      [at(2026, 12, 10, 9, 0), "synced 12-10", "12-10 同步"],
+      [at(2025, 3, 2, 9, 0), "synced 2025-03-02", "2025-03-02 同步"],
+    ];
+    for (const [syncedAt, enAge, zhAge] of cases) {
+      const e = mirrorRowText(mirror(SAM, syncedAt, false), "me", en.remote.stateIdle, NOW, en);
+      const z = mirrorRowText(mirror(SAM, syncedAt, false), "me", zh.remote.stateIdle, NOW, zh);
+      strictEqual(e?.age, enAge);
+      strictEqual(z?.age, zhAge);
+      strictEqual(e?.tip, `Runs on Sam Lee's computer · read-only copy · Idle\nOwner offline · ${enAge}`);
+      strictEqual(z?.tip, `在 Sam Lee 的电脑上运行 · 只读副本 · 空闲\n主人不在线 · ${zhAge}`);
+    }
+  });
+
+  it("不是镜像行回 null", () => {
+    strictEqual(mirrorRowText(s("Sam", "idle", 1), "me", "", NOW, en), null);
   });
 });

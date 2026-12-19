@@ -506,9 +506,10 @@ export function revertOptimisticTurn(
 
 /**
  * 一段记录按槽分流：模型消息进 pi 的归约器，其余各进各的桶（seedFromDisk 与
- * prependOlder 共用一份分法——两处各写一遍迟早漂移）。
+ * prependOlder 共用一份分法——两处各写一遍迟早漂移）。共享工作区里别人本机会话的副本
+ * （features/remote/RemoteChat.tsx）也走这一份：副本里的记录与本机日志同一套形状。
  */
-interface SplitRecords {
+export interface SplitRecords {
   items: TranscriptItem[];
   compactions: CompactedRecord[];
   marks: ChannelMarkRecord[];
@@ -518,7 +519,7 @@ interface SplitRecords {
   intentRecalls: IntentRecallRecord[];
 }
 
-function splitRecords(transcript: readonly SessionRecord[]): SplitRecords {
+export function splitRecords(transcript: readonly SessionRecord[]): SplitRecords {
   const split: SplitRecords = {
     items: [],
     compactions: [],

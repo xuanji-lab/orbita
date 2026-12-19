@@ -1598,6 +1598,28 @@ button.ws-fold {
   color: var(--color-text-secondary);
   white-space: nowrap;
 }
+/*
+ * 镜像会话行（别人本机会话的只读副本）：行尾「X 的电脑」——显示器图标 + 次级墨小字，太长截断（整句「在 X 的电脑上运行 · 只读」
+ * 在悬停提示与对话区的条上）；行很窄，标记让出宽度给标题。主人不在线时时间写成「多久前同步」
+ */
+.shared-mirror {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  min-width: 0;
+  max-width: 108px;
+  margin-inline-end: var(--space-1-5);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.shared-mirror > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shared-mirror[data-unreadable="true"] {
+  color: var(--color-text-tertiary);
+}
 /* 组头的主机标记：服务器图标 + 主机名，一组只写一次；等宽小字三级墨，右缘对齐会话行的时间 */
 .ws-host {
   display: inline-flex;
@@ -6685,6 +6707,43 @@ html {
   color: var(--color-text-tertiary);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
+}
+/*
+ * 外来记录（镜像副本 / 云电脑会话，features/chat/foreign-transcript.tsx）里的文件引用与没同步的图：一颗不可点的小签，
+ * 与读不到的本地图同一副骨架（三级墨、细描边）；太大没同步的一条自成一行，同样三级墨
+ */
+.chat-foreign-file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 1px var(--space-1-5);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+/* 轮尾文件账卡展开后的一行：这些文件在那台机器上（外来记录） */
+.ftc-foreign {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
+}
+.chat-foreign-omitted {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-block: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px dashed var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-sm);
 }
 /* 用户气泡里的图片语法：一颗小签（见 MarkdownBlock 的 BubbleImageRef），与附件芯片同一副骨架 */
 .chat-md .chat-img-ref {

@@ -33,6 +33,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -560,7 +561,13 @@ def cmd_list(args):
                 "sessions": sessions,
             }
         )
-    return {"workspaces": result, "me": me_of(people, args.get("identityId"))}
+    # 本机会话的只读副本（mirrors/）：只读 link.json 与 meta，按共享工作区的 id 归组；now 是云电脑的钟（客户端据此判断主人在不在线、
+    # 换算「多久前同步」）
+    now_cloud = now_ms()
+    mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], people, now_cloud)
+    for item in result:
+        item["mirrors"] = mirrors.get(item["id"], [])
+    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud}
 
 
 # ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
@@ -1004,7 +1011,10 @@ def ledger_turns(home, sid):
 
 def cmd_transcript(args):
     # 只读：回从 offset 起的完整行（不切半行）、新偏移、文件大小、活着的回合、账本回合。
-    # 会话文件必须属于某个已登记的共享工作区（按记录里的 cwd 归属，与 list 同一口径）
+    # 会话文件必须属于某个已登记的共享工作区（按记录里的 cwd 归属，与 list 同一口径）。
+    # 带 mirror 的是本机会话的只读副本：走 cmd_mirror_transcript，不碰 ~/.claude
+    if "mirror" in args:
+        return cmd_mirror_transcript(args)
     sid = args.get("sessionId")
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
@@ -1432,9 +1442,13 @@ def cmd_follow(args):
 
 
 def run_follow(args):
-    # follow 不走一行 JSON 的协议：出错也是一个事件行；对端断了安静退出（不写 traceback）
+    # follow 不走一行 JSON 的协议：出错也是一个事件行；对端断了安静退出（不写 traceback）。
+    # 带 mirror 的跟一条本机会话的只读副本（cmd_mirror_follow）
     try:
-        cmd_follow(args)
+        if "mirror" in args:
+            cmd_mirror_follow(args)
+        else:
+            cmd_follow(args)
     except FollowClosed:
         pass
     except HelperError as error:
@@ -1898,6 +1912,444 @@ def cmd_mirror_unlink(args):
         os.replace(directory, doomed)
     shutil.rmtree(doomed, ignore_errors=True)
     return {"deleted": True, "existed": True}
+
+
+# ---- 副本的读的一半：list 的 mirrors、transcript / follow 的 mirror 分支（2026-12-19） ----
+#
+# 读者的规矩照 src/shared/cloud-mirror.ts 的文件头：只信 meta；读那一代日志的前 meta.bytes 字节；日志打不开（ENOENT）=
+# 读 meta 与打开之间换了代或删了，回去重读 meta，至多 5 次，仍不成按「暂时读不到」处理；meta 不在 = 副本不在；
+# link.json 不在 = 关联不在。读者不拿锁、从不写这棵树。
+#
+# mirrors/ 能登录这台云电脑的人谁都能写（没有 ACL），所以这里读到的一切都当不可信：
+# - 路径只由校验过的 linkId / 小写 UUID / 整数代号拼出来，不用文件里的任何字符串拼路径；
+# - 目录用 lstat 确认是真目录（不是软链），文件用 O_NOFOLLOW | O_NONBLOCK 打开、fstat 确认是普通文件——
+#   软链出不了 mirrors/，FIFO / 设备文件不会把助手卡死；
+# - link.json / meta 有大小上限，字段逐个校验，不对就当这条不在（列表里不出现；打开时回 unreadable）；
+# - 一次 list 扫的关联数、每个共享工作区扫的 meta 数有上限；一条副本的总字节数有上限（超了不读，回 too-large）；
+# - 助手从不解析日志内容，只按 meta.bytes 截、按换行切；内容由客户端当不可信数据校验（main/remote/mirror-read.ts）。
+# list 只读 link.json 与 meta，从不打开日志。
+
+MIRROR_MAX_JSON = 65536
+MIRROR_MAX_LINKS_SCANNED = 1000
+MIRROR_MAX_METAS_SCANNED = 5000
+MIRROR_MAX_COPY_BYTES = 256 * 1024 * 1024
+MIRROR_READ_BATCH = 2 * 1024 * 1024
+MIRROR_FOLLOW_BATCH = 524288
+# 一行最长 8 MiB（上传侧超了换占位行）；读者多留一点余量，再长的当坏行跳过
+MIRROR_MAX_LINE = 9 * 1024 * 1024
+MIRROR_READ_TRIES = 5
+
+
+def real_dir(path):
+    # 真目录（lstat：软链不算）
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def open_regular(path):
+    # 只读打开一个普通文件：不跟软链、不在 FIFO 上卡住。回 (fd, None) 或 (None, "missing" | "bad")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError:
+        return None, "bad"
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None, "bad"
+    except OSError:
+        os.close(fd)
+        return None, "bad"
+    return fd, None
+
+
+def read_small_json(path):
+    # link.json / meta：普通文件、不超过 MIRROR_MAX_JSON、是一个 JSON 对象。回 (obj, None) 或 (None, "missing" | "bad")
+    fd, problem = open_regular(path)
+    if fd is None:
+        return None, problem
+    try:
+        if os.fstat(fd).st_size > MIRROR_MAX_JSON:
+            return None, "bad"
+        data = os.read(fd, MIRROR_MAX_JSON + 1)
+    except OSError:
+        return None, "bad"
+    finally:
+        os.close(fd)
+    if len(data) > MIRROR_MAX_JSON:
+        return None, "bad"
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "bad"
+    return (value, None) if isinstance(value, dict) else (None, "bad")
+
+
+def file_sig(path):
+    # 变没变的签名（lstat：不跟软链）；不在是 None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def reader_link(home, link_id):
+    # 一个关联的 link.json（读者口径，同 cloud-mirror.ts 的 parseMirrorLink）。回 (link, None) 或 (None, "missing" | "bad")
+    root = mirrors_root(home)
+    directory = os.path.join(root, link_id)
+    if not real_dir(root) or not real_dir(directory):
+        return None, "missing"
+    raw, problem = read_small_json(os.path.join(directory, "link.json"))
+    if raw is None:
+        return None, problem
+    ws_id = raw.get("cloudWorkspaceId")
+    owner = raw.get("ownerId")
+    alive = raw.get("aliveAt")
+    running = raw.get("running")
+    if raw.get("linkId") != link_id or not isinstance(ws_id, str) or CLOUD_WS_ID_RE.match(ws_id) is None:
+        return None, "bad"
+    if not isinstance(owner, str) or PERSON_ID_RE.match(owner) is None or not is_count(alive):
+        return None, "bad"
+    ids = [sid for sid in (running if isinstance(running, list) else [])[:MIRROR_MAX_RUNNING] if isinstance(sid, str) and LOWER_UUID_RE.match(sid) is not None]
+    return {"linkId": link_id, "cloudWorkspaceId": ws_id, "ownerId": owner, "aliveAt": alive, "running": ids}, None
+
+
+def reader_meta(sessions_dir, sid):
+    # 一条副本的 meta（读者用得着的字段，同 parseMirrorSessionMeta 的口径，source 不看）。回 (meta, None) 或 (None, "missing" | "bad")
+    raw, problem = read_small_json(os.path.join(sessions_dir, sid + ".meta.json"))
+    if raw is None:
+        return None, problem
+    fmt = raw.get("format")
+    title = raw.get("title")
+    if raw.get("sessionId") != sid or not isinstance(fmt, dict) or not isinstance(fmt.get("name"), str) or not is_count(fmt.get("version")):
+        return None, "bad"
+    if not isinstance(title, str) or not is_count(raw.get("generation")) or raw["generation"] < 1 or not is_count(raw.get("bytes")):
+        return None, "bad"
+    if not is_count(raw.get("changedAt")) or not is_count(raw.get("syncedAt")):
+        return None, "bad"
+    return {
+        "sessionId": sid,
+        "format": {"name": fmt["name"][:100], "version": fmt["version"]},
+        "title": " ".join(title.split())[:MAX_TITLE],
+        "generation": raw["generation"],
+        "bytes": raw["bytes"],
+        "changedAt": raw["changedAt"],
+        "syncedAt": raw["syncedAt"],
+    }, None
+
+
+def mirror_format_ok(meta, accept):
+    # 客户端说自己认得哪种格式（name + 最高 version）；不认得的不传内容
+    if not isinstance(accept, dict):
+        return True
+    return meta["format"]["name"] == accept.get("name") and is_count(accept.get("version")) and meta["format"]["version"] <= accept["version"]
+
+
+def list_mirrors(home, ws_ids, people, now):
+    # 每个登记着的共享工作区的副本摘要（只读 link.json 与 meta，不打开日志）。回 {ws_id: [摘要…]}，按 changedAt 新→旧，各自封顶
+    out = {ws_id: [] for ws_id in ws_ids}
+    root = mirrors_root(home)
+    if not ws_ids or not real_dir(root):
+        return out
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    scanned = {ws_id: 0 for ws_id in ws_ids}
+    links = 0
+    for link_id in names:
+        if LINK_ID_RE.match(link_id) is None:
+            continue  # .trash、临时文件、乱放的东西
+        links += 1
+        if links > MIRROR_MAX_LINKS_SCANNED:
+            break
+        link, _problem = reader_link(home, link_id)
+        if link is None or link["cloudWorkspaceId"] not in out:
+            continue  # 坏的关联、或目标共享工作区已不在名单里：不给人看
+        ws_id = link["cloudWorkspaceId"]
+        sessions_dir = os.path.join(root, link_id, "sessions")
+        if not real_dir(sessions_dir):
+            continue
+        try:
+            files = sorted(os.listdir(sessions_dir))
+        except OSError:
+            continue
+        owner = me_of(people, link["ownerId"])
+        running = set(link["running"])
+        for name in files:
+            if not name.endswith(".meta.json"):
+                continue
+            sid = name[: -len(".meta.json")]
+            if LOWER_UUID_RE.match(sid) is None:
+                continue
+            if scanned[ws_id] >= MIRROR_MAX_METAS_SCANNED:
+                break
+            scanned[ws_id] += 1
+            meta, _problem = reader_meta(sessions_dir, sid)
+            if meta is None:
+                continue
+            out[ws_id].append({
+                "id": sid,
+                "linkId": link_id,
+                "ownerId": link["ownerId"],
+                "owner": owner,
+                "title": meta["title"],
+                "format": meta["format"],
+                "changedAt": meta["changedAt"],
+                "syncedAt": meta["syncedAt"],
+                "aliveAt": link["aliveAt"],
+                "running": sid in running,
+            })
+    for ws_id in out:
+        out[ws_id].sort(key=lambda item: item["changedAt"], reverse=True)
+        del out[ws_id][MAX_SESSIONS_PER_WORKSPACE:]
+    return out
+
+
+def require_mirror_ref(args):
+    # transcript / follow 的 mirror 分支的入参：{mirror: {linkId, cloudWorkspaceId}, sessionId（小写 UUID）}
+    mirror = args.get("mirror")
+    if not isinstance(mirror, dict):
+        raise HelperError("invalid", "mirror must be an object")
+    link_id = mirror.get("linkId")
+    ws_id = mirror.get("cloudWorkspaceId")
+    sid = args.get("sessionId")
+    if not isinstance(link_id, str) or LINK_ID_RE.match(link_id) is None:
+        raise HelperError("invalid", "linkId must be lk- followed by 16 lowercase hex characters")
+    if not isinstance(ws_id, str) or CLOUD_WS_ID_RE.match(ws_id) is None:
+        raise HelperError("invalid", "cloudWorkspaceId must be ws- followed by 12 lowercase hex characters")
+    if not isinstance(sid, str) or LOWER_UUID_RE.match(sid) is None:
+        raise HelperError("invalid", "sessionId must be a lowercase UUID")
+    return link_id, ws_id, sid
+
+
+def mirror_locate(home, link_id, ws_id, sid):
+    # 关联与这条副本的 meta（打开前的校验）：目标共享工作区还在名单里、关联确实指向它、meta 在且像样。
+    # 不在回 not-found（界面说「不再共享」），坏了回 unreadable；返回 (link, sessions_dir, meta)
+    if ws_id not in cloud_workspace_ids(home):
+        raise HelperError("not-found", "the shared workspace is no longer registered")
+    link, problem = reader_link(home, link_id)
+    if link is None:
+        raise HelperError("not-found" if problem == "missing" else "unreadable", "link " + problem)
+    if link["cloudWorkspaceId"] != ws_id:
+        raise HelperError("not-found", "this link does not point at that shared workspace")
+    sessions_dir = os.path.join(mirrors_root(home), link_id, "sessions")
+    if not real_dir(sessions_dir):
+        raise HelperError("not-found", "session copy missing")
+    meta, problem = reader_meta(sessions_dir, sid)
+    if meta is None:
+        raise HelperError("not-found" if problem == "missing" else "unreadable", "session copy " + problem)
+    return link, sessions_dir, meta
+
+
+def mirror_open_log(home, link_id, ws_id, sid):
+    # 读者规矩第 1–2 步：读 meta → 打开那一代的日志；ENOENT 回去重读 meta，至多 5 次。
+    # 回 (link, meta, fd)；fd 为 None = 这一阵一直在换代（暂时读不到，下次再读）
+    for _attempt in range(MIRROR_READ_TRIES):
+        link, sessions_dir, meta = mirror_locate(home, link_id, ws_id, sid)
+        if meta["bytes"] > MIRROR_MAX_COPY_BYTES:
+            raise HelperError("too-large", "session copy is " + str(meta["bytes"]) + " bytes")
+        fd, problem = open_regular(os.path.join(sessions_dir, sid + ".g" + str(meta["generation"]) + ".jsonl"))
+        if fd is not None:
+            return link, meta, fd
+        if problem != "missing":
+            raise HelperError("unreadable", "session log is not a regular file")
+    return link, meta, None
+
+
+def mirror_read_lines(fd, offset, end, batch):
+    # 第 3 步：从已打开的句柄读 [offset, end) 里的完整行，一批至多 batch 字节（单行超过就一直读到它的换行，至多
+    # MIRROR_MAX_LINE，再长的当坏行跳过）。回 (lines, new_offset, short)；short = 文件比 meta.bytes 短（不该发生）
+    if offset >= end:
+        return [], offset, False
+    data = b""
+    position = offset
+    limit = min(end - offset, batch)
+    while True:
+        chunk = os.pread(fd, limit - len(data), position)
+        if not chunk:
+            return [], offset, True
+        data += chunk
+        position += len(chunk)
+        if len(data) >= limit:
+            break
+    cut = data.rfind(b"\n")
+    while cut < 0:
+        if position >= end:
+            return [], offset, False  # 提交的一段不以换行结尾：不该发生，等下次
+        if len(data) > MIRROR_MAX_LINE:
+            # 疯掉的单行：跳到它的换行之后（或读到 end 为止）
+            while position < end:
+                chunk = os.pread(fd, min(batch, end - position), position)
+                if not chunk:
+                    return [], offset, True
+                nl = chunk.find(b"\n")
+                if nl >= 0:
+                    return [], position + nl + 1, False
+                position += len(chunk)
+            return [], end, False
+        chunk = os.pread(fd, min(batch, end - position), position)
+        if not chunk:
+            return [], offset, True
+        start = len(data)
+        data += chunk
+        position += len(chunk)
+        nl = data.find(b"\n", start)
+        cut = nl
+    lines = []
+    for raw in data[:cut].split(b"\n"):
+        if len(raw) > MIRROR_MAX_LINE or not raw.strip():
+            continue
+        lines.append(raw.decode("utf-8", "replace"))
+    return lines, offset + cut + 1, False
+
+
+def mirror_state_out(link, meta, now):
+    return {
+        "title": meta["title"],
+        "format": meta["format"],
+        "syncedAt": meta["syncedAt"],
+        "changedAt": meta["changedAt"],
+        "aliveAt": link["aliveAt"],
+        "running": meta["sessionId"] in link["running"],
+        "now": now,
+    }
+
+
+def cmd_mirror_transcript(args):
+    # transcript 的 mirror 分支：回 [offset, meta.bytes) 里的完整行（一次至多约 2 MiB）。
+    # 客户端带着上次的 generation；代号变了（主人那边整份换过）从 0 读，回 reset。不认得的格式不传内容
+    link_id, ws_id, sid = require_mirror_ref(args)
+    offset = args.get("offset")
+    want = args.get("generation")
+    if not is_count(offset):
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    home = os.path.expanduser("~")
+    link, meta, fd = mirror_open_log(home, link_id, ws_id, sid)
+    out = mirror_state_out(link, meta, now_ms())
+    out.update({"generation": meta["generation"], "size": meta["bytes"], "lines": [], "offset": offset, "reset": False, "pending": False, "unsupported": False})
+    if not mirror_format_ok(meta, args.get("accept")):
+        if fd is not None:
+            os.close(fd)
+        out.update({"unsupported": True, "offset": 0})
+        return out
+    if want != meta["generation"]:
+        out.update({"reset": True, "offset": 0})
+        offset = 0
+    elif offset > meta["bytes"]:
+        out.update({"reset": True, "offset": 0})
+        offset = 0  # 同一代只会变长：游标比提交的还长 = 客户端记错了，从头来
+    if fd is None:
+        out["pending"] = True
+        return out
+    try:
+        lines, new_offset, short = mirror_read_lines(fd, offset, meta["bytes"], MIRROR_READ_BATCH)
+    finally:
+        os.close(fd)
+    if short:
+        out["pending"] = True
+        return out
+    out.update({"lines": lines, "offset": new_offset})
+    return out
+
+
+def cmd_mirror_follow(args):
+    # follow 的 mirror 分支（长驻）。事件：
+    #   {"kind":"hello","offset","size","generation","mirror":{...}}   开跟；generation 与客户端带来的不同 = 从 0 来
+    #   {"kind":"lines","from","offset","generation","lines":[...]}   新的完整行；generation 变了时 from 为 0，客户端整份换掉
+    #   {"kind":"mirror", ...}                                          标题 / 同步时刻 / 主人在线与否变了
+    #   {"kind":"hb","t"}  {"kind":"bye","reason":"idle"}  {"kind":"error","code","message"}（not-found = 副本 / 关联没了）
+    link_id, ws_id, sid = require_mirror_ref(args)
+    offset = args.get("offset")
+    generation = args.get("generation")
+    if not is_count(offset):
+        raise HelperError("invalid", "offset must be a non-negative integer")
+    poll = follow_num(args, "pollMs", 250, 20, 2000) / 1000.0
+    heartbeat = follow_num(args, "heartbeatSec", 15, 0.1, 60)
+    idle_limit = follow_num(args, "idleSec", 1800, 0.5, 86400)
+    watch_stdin = args.get("watchStdin") is not False
+    accept = args.get("accept")
+    home = os.path.expanduser("~")
+    root = mirrors_root(home)
+    link_path = os.path.join(root, link_id, "link.json")
+    meta_path = os.path.join(root, link_id, "sessions", sid + ".meta.json")
+    registry_path = os.path.join(shared_dir(home), "workspaces.json")
+
+    link, meta, fd = mirror_open_log(home, link_id, ws_id, sid)
+    if fd is not None:
+        os.close(fd)
+    if not mirror_format_ok(meta, accept):
+        raise HelperError("unsupported-format", meta["format"]["name"] + " v" + str(meta["format"]["version"]))
+    if generation != meta["generation"] or offset > meta["bytes"]:
+        offset = 0
+    generation = meta["generation"]
+    state = mirror_state_out(link, meta, now_ms())
+    follow_emit({"kind": "hello", "offset": offset, "size": meta["bytes"], "generation": generation, "mirror": state})
+    sigs = (file_sig(link_path), file_sig(meta_path), file_sig(registry_path))
+    dirty = True
+    last_change = time.time()
+    last_emit = time.time()
+    while True:
+        now = time.time()
+        emitted = False
+        current = (file_sig(link_path), file_sig(meta_path), file_sig(registry_path))
+        if current != sigs:
+            sigs = current
+            dirty = True
+        if dirty:
+            # 关联 / 副本 / 名单变了：按读者规矩重读（不在了 = not-found，跟随结束）
+            link, meta, fd = mirror_open_log(home, link_id, ws_id, sid)
+            if not mirror_format_ok(meta, accept):
+                if fd is not None:
+                    os.close(fd)
+                raise HelperError("unsupported-format", meta["format"]["name"] + " v" + str(meta["format"]["version"]))
+            dirty = fd is None  # 一直在换代：下一拍再来
+            if fd is not None:
+                try:
+                    if meta["generation"] != generation:
+                        generation = meta["generation"]
+                        offset = 0
+                        lines, new_offset, short = mirror_read_lines(fd, 0, meta["bytes"], MIRROR_FOLLOW_BATCH)
+                        if short:
+                            dirty = True
+                        else:
+                            follow_emit({"kind": "lines", "from": 0, "offset": new_offset, "generation": generation, "lines": lines})
+                            offset = new_offset
+                            emitted = True
+                    while not dirty and offset < meta["bytes"]:
+                        lines, new_offset, short = mirror_read_lines(fd, offset, meta["bytes"], MIRROR_FOLLOW_BATCH)
+                        if short:
+                            dirty = True
+                            break
+                        if new_offset == offset:
+                            break
+                        follow_emit({"kind": "lines", "from": offset, "offset": new_offset, "generation": generation, "lines": lines})
+                        offset = new_offset
+                        emitted = True
+                    if offset < meta["bytes"]:
+                        dirty = True  # 还有没读完的（一批放不下）：下一拍接着
+                finally:
+                    os.close(fd)
+                next_state = mirror_state_out(link, meta, now_ms())
+                if {k: v for k, v in next_state.items() if k != "now"} != {k: v for k, v in state.items() if k != "now"}:
+                    state = next_state
+                    follow_emit(dict({"kind": "mirror"}, **state))
+                    emitted = True
+                if emitted:
+                    last_change = now
+        if emitted:
+            last_emit = now
+        elif now - last_emit >= heartbeat:
+            follow_emit({"kind": "hb", "t": now_ms()})
+            last_emit = now
+        if now - last_change >= idle_limit:
+            follow_emit({"kind": "bye", "reason": "idle"})
+            return
+        follow_wait(poll, watch_stdin)
 
 
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
