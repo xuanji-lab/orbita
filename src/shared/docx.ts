@@ -42,6 +42,20 @@ export const DOCX_MAX_PAGES = 500;
 export const DOCX_AUTOSAVE_DELAY_MS = 1500;
 
 /**
+ * Orbita 智能体写进 Word 文档的固定修订作者名。
+ *
+ * 刻意写死、不跟界面语言或系统账户名走：一份文档可能在中文 / 英文界面、不同机器之间
+ * 来回保存，修订记录里的「谁改的」必须是同一个稳定身份；保存时的作者戳（metadata.ts）
+ * 也据此把 AI 修订与用户本人的修订、批注区分开，不把 AI 的署名洗成保存人。
+ */
+export const DOCX_AI_AUTHOR = "Orbita AI";
+
+/** 判断一个作者名是不是 Orbita 智能体的固定署名（去首尾空白后精确比较） */
+export function isDocxAiAuthor(author: string): boolean {
+  return author.trim() === DOCX_AI_AUTHOR;
+}
+
+/**
  * 一页大约装多少段（Word 默认版式、正文 12pt 量级）。只在**挂载引擎之前**粗估页数时用：
  * 精确页数只有排完版才知道，而排版 800 页的文档会把面板冻住两分钟（实测 828 页的
  * 样本要 125 s）——所以这里宁可用一个粗估数先把「这份文档不该在应用内打开」说出来。
@@ -254,9 +268,9 @@ export type DocxEditOutcome =
 /**
  * 主进程 → renderer 的编辑请求信封（renderer 按 requestId 回执）。
  *
- * `author` 由主进程给，**模型不能选**：docx 里的修订署名是「用户本人改的」——与保存时
- * 套用的作者戳（main/docx/metadata.ts）同一口径。谁改的（agent / 人）由我们自己的
- * 改动账（`revisionIds` 分组）区分，不靠作者名。
+ * `author` 由主进程给，**模型不能选**：agent 写进去的修订固定署名 {@link DOCX_AI_AUTHOR}
+ * （不随界面语言变化）；用户批注 / 手动编辑仍用打开时主进程给的用户名。保存时的作者戳
+ * （main/docx/metadata.ts）保留 AI 修订署名，不把它当成待清洗的工具名。
  */
 export interface DocxEditRequestMessage {
   requestId: string;

@@ -1,6 +1,6 @@
 import { describe, it, test } from "node:test";
 import { strictEqual } from "node:assert/strict";
-import { estimateDocxPages, isDocxFile, sameDocxPath } from "./docx.ts";
+import { DOCX_AI_AUTHOR, estimateDocxPages, isDocxAiAuthor, isDocxFile, sameDocxPath } from "./docx.ts";
 
 describe("estimateDocxPages", () => {
   test("显式分页符与段落数取大者", () => {
@@ -33,5 +33,15 @@ describe("sameDocxPath", () => {
     strictEqual(sameDocxPath("/Users/me/A.docx", "/Users/me/a.docx"), false);
     strictEqual(sameDocxPath("/Users/me/a.docx/", "/Users/me/a.docx"), true);
     strictEqual(sameDocxPath("/Users/me/a.docx", "/Users/me/b.docx"), false);
+  });
+});
+
+describe("DOCX_AI_AUTHOR", () => {
+  test("固定作者名不随界面语言变化", () => {
+    strictEqual(DOCX_AI_AUTHOR, "Orbita AI");
+    strictEqual(isDocxAiAuthor("Orbita AI"), true);
+    strictEqual(isDocxAiAuthor("  Orbita AI  "), true);
+    strictEqual(isDocxAiAuthor("Orbita"), false);
+    strictEqual(isDocxAiAuthor("李四"), false);
   });
 });

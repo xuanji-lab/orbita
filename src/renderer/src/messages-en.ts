@@ -4122,7 +4122,7 @@ export const en = {
         : `${groups} revision${groups === 1 ? "" : "s"} written, ${skipped} not applied (see the tool result).`,
     agentEditNothing: "That edit changed nothing (the replacement text equals the original).",
     agentWriting: "The agent is writing a revision…",
-    agentAuthor: "Orbita",
+    agentAuthor: "Orbita AI",
     stampNote: (n: number) => `Added paragraph ids to ${n} paragraph${n === 1 ? "" : "s"} (Word-compatible, body untouched) so edits can name the exact paragraph.`,
     stampFailed:
       "Couldn't add paragraph ids (the package may be signed): locating works for this session only — after saving and reopening you'll need to select again.",

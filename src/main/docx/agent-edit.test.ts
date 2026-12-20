@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DocxAgentEditRequest, DocxEditOutcome, DocxEditRequestMessage } from "../../shared/docx.ts";
+import { DOCX_AI_AUTHOR, type DocxAgentEditRequest, type DocxEditOutcome, type DocxEditRequestMessage } from "../../shared/docx.ts";
 import type { FileRoot } from "../../shared/files.ts";
 import { applyDocxEditRequest } from "./agent-edit.ts";
 
@@ -56,6 +56,8 @@ describe("applyDocxEditRequest", () => {
     const message = sent[0] as DocxEditRequestMessage;
     assert.equal(message.request.path, join(root, "paper.docx"));
     assert.equal(message.sessionId, "s1");
+    assert.equal(message.author, DOCX_AI_AUTHOR);
+    assert.equal(message.author, "Orbita AI");
     assert.equal(message.request.workspaceId, "w1");
     assert.equal(message.request.replace, "新话");
   });

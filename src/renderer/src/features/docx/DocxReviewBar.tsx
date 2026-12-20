@@ -11,7 +11,7 @@
  * 没有改动时整块不渲染——空审阅条是噪音。
  */
 import type { DocxChangeRow } from "./docx-review.ts";
-import { describeRow, reviewLineText } from "./docx-review.ts";
+import { describeRow, reviewAuthorLabel, reviewLineText } from "./docx-review.ts";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 
@@ -73,7 +73,7 @@ export function DocxReviewBar(props: {
                 <span className="docx-review-what">{describeRow(row, t.docx, ordinal)}</span>
               )}
               <span className="docx-review-meta">
-                {row.ours ? t.docx.reviewAgent : row.author === "" ? t.docx.reviewAgent : row.author}
+                {reviewAuthorLabel(row, t.docx)}
                 {row.reanchored ? ` · ${t.docx.reviewReanchored}` : ""}
               </span>
             </button>

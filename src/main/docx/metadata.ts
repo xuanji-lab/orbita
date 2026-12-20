@@ -16,6 +16,7 @@
  * Word 的语义在每次保存时更新为用户。
  */
 import { userInfo } from "node:os";
+import { isDocxAiAuthor } from "../../shared/docx.ts";
 import { readZipEntryText, rewriteZipEntries } from "./zip.ts";
 
 /**
@@ -104,9 +105,16 @@ function decodeXmlText(value: string): string {
   });
 }
 
-/** 空值也算「不是用户写的」：Word 新建但没填作者时 creator 是空元素 */
+/**
+ * 空值也算「不是用户写的」：Word 新建但没填作者时 creator 是空元素。
+ *
+ * 例外：Orbita 智能体的固定署名 `Orbita AI` 是真实修订作者，不是要清洗的工具名——
+ * 命中 `orbita` 标记也不能改，否则保存一次就把 AI 修订洗成保存人。
+ */
 function isToolName(value: string): boolean {
-  const normalized = decodeXmlText(value).trim().toLowerCase();
+  const decoded = decodeXmlText(value).trim();
+  if (isDocxAiAuthor(decoded)) return false;
+  const normalized = decoded.toLowerCase();
   if (normalized === "") return true;
   return TOOL_MARKERS.some((marker) => normalized.includes(marker));
 }

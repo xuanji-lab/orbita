@@ -3858,7 +3858,7 @@ export const zh: Messages = {
       skipped === 0 ? `已写入 ${groups} 组修订，在下面的审阅条里逐条裁决。` : `已写入 ${groups} 组修订，${skipped} 条没写进去（原因见工具回执）。`,
     agentEditNothing: "这一条没有改动文档（原文与替换文本相同）。",
     agentWriting: "智能体正在写入修订…",
-    agentAuthor: "Orbita",
+    agentAuthor: "Orbita AI",
     stampNote: (n) => `已为文档补齐 ${n} 个段落标识（Word 兼容，不影响正文），用于精确说明改哪一段。`,
     stampFailed: "这份文档的段落标识补不上（可能是签名文档）：本次打开内的定位可用，存盘重开后需要重新选中。",
     /* 工具条补齐（2026-11-22）：段落样式 / 对齐 / 列表 —— 只放在 folio 真支持的按钮后面 */

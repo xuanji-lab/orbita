@@ -15,7 +15,7 @@
  * 不会被序列化进文件）。所以重开后退回上面的启发式折叠——如实写在报告里。
  */
 import type { FolioReviewChange } from "@stll/folio-core/ai-edits";
-import type { DocxEditGroup } from "@shared/docx";
+import { DOCX_AI_AUTHOR, isDocxAiAuthor, type DocxEditGroup } from "../../../../shared/docx.ts";
 
 /** 审阅条上的一行 */
 export interface DocxChangeRow {
@@ -254,4 +254,19 @@ export function describeRow(row: DocxChangeRow, texts: DocxDescribeTexts, ordina
         ? texts.describeDelete(clip(row.before))
         : texts.describeReplace(clip(row.before), clip(row.after));
   return `${where}${quotes}${ordinal > 0 ? "" : texts.describeUnknownRange}`;
+}
+
+/**
+ * 审阅条一行显示的作者标签。
+ *
+ * 本会话里的 agent 改动（有 `revisionIds` 账）与重开文档后只剩 `w:author` 的 AI 修订，
+ * 都统一显示固定署名 Orbita AI——不因语言 / 是否重开而变成别的名字；其他人的修订与
+ * 批注照原名显示，空作者才退回界面文案。
+ */
+export function reviewAuthorLabel(
+  row: Pick<DocxChangeRow, "author" | "ours">,
+  texts: { reviewAgent: string },
+): string {
+  if (row.ours || isDocxAiAuthor(row.author)) return DOCX_AI_AUTHOR;
+  return row.author === "" ? texts.reviewAgent : row.author;
 }
