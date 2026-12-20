@@ -66,6 +66,16 @@ async function classify(bytes: Uint8Array): Promise<{ invalid: DocxInvalidReason
 }
 
 /**
+ * 一份字节「能不能当 docx 打开」的结论：`null` = 完整包，否则是打不开的原因。
+ * 打开流程与「另存副本」共用这一道判据——副本也要是 Word 能打开的包，
+ * 不能把半截 zip 写成 .docx 交给用户。
+ */
+export async function docxPackageProblem(bytes: Uint8Array): Promise<DocxInvalidReason | null> {
+  const result = await classify(bytes);
+  return "invalid" in result ? result.invalid : null;
+}
+
+/**
  * 读一份 docx 给 renderer。`limit` 只为测试注入小上限，生产路径用契约常量。
  * 大小判定在读之前：50 MB 的文件整个读进内存再丢掉没有意义。
  */

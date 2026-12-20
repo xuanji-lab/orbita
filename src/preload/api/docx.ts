@@ -11,6 +11,8 @@ import type {
   DocxEditReplyMessage,
   DocxEditRequestMessage,
   DocxOpenResult,
+  DocxSaveAsRequest,
+  DocxSaveAsResult,
   DocxSaveRequest,
   DocxSaveResult,
 } from "../../shared/docx.ts";
@@ -21,6 +23,12 @@ export const docxApi = {
   open: (req: FileListRequest): Promise<DocxOpenResult> => ipcRenderer.invoke(ipcChannels.docxOpen, req),
   /** 写回整份 .docx；expectedHash 与磁盘现状不一致时回 conflict，一个字节都不写 */
   save: (req: DocxSaveRequest): Promise<DocxSaveResult> => ipcRenderer.invoke(ipcChannels.docxSave, req),
+  /**
+   * 把当前内存版本另存为副本（原生保存对话框）。拒绝存回原文件——覆盖只走 `save`，
+   * 那里有冲突检测；副本保存成功也不代表原文件已保存。
+   */
+  saveAs: (req: DocxSaveAsRequest): Promise<DocxSaveAsResult> =>
+    ipcRenderer.invoke(ipcChannels.docxSaveAs, req),
   /** 订阅 agent 的 docx 编辑请求；返回值取消订阅（编辑器卸载时必须调，别留一份死宿主） */
   onEditRequest: (handler: (message: DocxEditRequestMessage) => void): (() => void) => {
     const listener = (_event: unknown, message: DocxEditRequestMessage): void => handler(message);

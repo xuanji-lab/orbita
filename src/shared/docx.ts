@@ -81,6 +81,29 @@ export function sameDocxPath(a: string, b: string): boolean {
   return windows ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+/** 路径末段的文件名去掉 `.docx`。只按字符串切（不碰文件系统），renderer 与主进程共用 */
+export function docxFileStem(path: string): string {
+  const last = path.split(/[\\/]/).filter((part) => part !== "").pop() ?? "";
+  return last.replace(/\.docx$/i, "");
+}
+
+/**
+ * 另存副本对话框里的默认文件名。**界面文案由 renderer 按语言拼好传进来**（`suggestedName`），
+ * 主进程只用这个值——英文界面不能因为主进程写了一句中文就露出中文。
+ *
+ * 这里只做值的处理，不做判断之外的事：去目录部分（防止建议名带路径）、去掉控制字符、
+ * 补上 `.docx`；缺席 / 为空 / 只剩分隔符时回退 ASCII 的 `<原名> copy.docx`。
+ */
+export function docxCopyFileName(suggestedName: string | undefined, sourcePath: string): string {
+  const segment = (suggestedName ?? "")
+    .split(/[\\/]/)
+    .filter((part) => part.trim() !== "")
+    .pop() ?? "";
+  const cleaned = segment.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (cleaned === "") return `${docxFileStem(sourcePath)} copy.docx`;
+  return isDocxFile(cleaned) ? cleaned : `${cleaned}.docx`;
+}
+
 /** docx 的读写请求：形状与 `fs:read` 完全一致（root/dir 白名单同一道） */
 export type DocxTarget = FileListRequest;
 
@@ -281,6 +304,37 @@ export interface DocxSaveRequest {
   /** 引擎序列化出来的整份 docx */
   data: Uint8Array;
 }
+
+/**
+ * `docx:save-as`：把编辑器里**当前内存版本**另存为一份副本（冲突 / 写盘失败时的出口）。
+ *
+ * `target` 只用来给保存对话框一个默认目录与文件名，并据此拒绝「存回原文件」——
+ * 原文件是用户的数据，副本通道不能变成绕过冲突检测的第二条覆盖路径。
+ */
+export interface DocxSaveAsRequest {
+  target: DocxTarget;
+  /**
+   * 保存对话框里的默认文件名，**由 renderer 按界面语言拼好**（`t.docx.saveCopyDefaultName`）。
+   * 主进程不造界面文案：缺席时回退 ASCII 的 `<原名> copy.docx`（见 `docxCopyFileName`）。
+   */
+  suggestedName?: string;
+  /** 引擎序列化出来的整份 docx（当前内存版本，不是磁盘上的那一份） */
+  data: Uint8Array;
+}
+
+/**
+ * `docx:save-as` 的回执。四件事都是值：用户取消、存回原路径、选的名字不是 docx、
+ * 内容不是完整 docx 包——界面上各自一句话，不混进异常。真正的 IO 故障照旧抛。
+ */
+export type DocxSaveAsResult =
+  /** 副本写好了。**这不代表原文件已保存**：原来的未保存状态原样留着 */
+  | { kind: "saved"; path: string; size: number; modifiedAt: number; hash: string }
+  /** 用户关掉了保存对话框 */
+  | { kind: "cancelled" }
+  /** 选中的就是原文件（或与原文件同一路径）：这是覆盖，走正常保存，不从这里写 */
+  | { kind: "same-path"; path: string }
+  /** `extension` = 选的名字不是 .docx；`not-docx` = 字节不是完整 docx 包 */
+  | { kind: "invalid"; reason: "extension" | "not-docx" };
 
 /**
  * `docx:save` 的回执。**冲突是值不是异常**：外部改了文件是正常会发生的事，

@@ -32,6 +32,7 @@ import type {
 import {
   DOCX_AUTOSAVE_DELAY_MS,
   DOCX_MAX_PAGES,
+  docxFileStem,
   estimateDocxPages,
   type DocxPackageStats,
 } from "@shared/docx";
@@ -79,6 +80,7 @@ import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { docxFacts, docxRepackReasons, type DocxFactsNode, type DocxRepackReason } from "./docx-change.ts";
 import { registerDocxFlush, type DocxFlushOutcome } from "./docx-flush.ts";
+import { decideSave } from "./docx-save-guard.ts";
 import { applyTocHeal, collectTocFacts, layoutCoversDocument, planTocHeal, type TocHealLayout } from "./toc-heal.ts";
 
 /**
@@ -92,6 +94,10 @@ import { applyTocHeal, collectTocFacts, layoutCoversDocument, planTocHeal, type 
  *  4. **保真闸门**：保存前若判定引擎会整份重排（判据与实测见 docx-change.ts 顶注释），
  *     先提示并等确认；自动保存遇到这种情况不写盘，只把提示挂出来——静默重排会让用户
  *     看不见版式整体挪动。上一版由主进程在覆盖前备份进应用数据目录。
+ *  5. **冲突 / 写盘失败的出口**：磁盘已被外部改过时不覆盖、也不静默清掉未保存；
+ *     「关掉」只收起提示（冲突事实还在，下次保存 / 切走会重新拦下）；重新读盘必须确认；
+ *     冲突条与保存失败条都提供「另存副本」（写当前内存版本，原文件不动）。
+ *     判定本身在 docx-save-guard.ts（纯函数，带单测）。
  *
  * 不做（留给后续 PR）：表格增删行 / 图片替换 / 页面设置 / 页眉页脚 / 样式管理器 / 域编辑。
  * 2026-11-22 补了工具条（段落样式 / 对齐 / 列表）与批注（列表 + 新建），能力边界见
@@ -368,6 +374,11 @@ function DocxSurface(props: {
   const [saveState, setSaveState] = useState<SaveState>({ kind: "clean" });
   const [gate, setGate] = useState<DocxRepackReason[] | null>(null);
   const [conflict, setConflict] = useState<"changed" | "missing" | null>(null);
+  /** 点过「重新读盘」之后是否在等确认：取消就留在编辑器里，不卸载 */
+  const [reloadAsk, setReloadAsk] = useState(false);
+  /** 另存副本的结果（成功 / 失败都只说一句，成功不代表原文件已保存） */
+  const [copyNote, setCopyNote] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
+  const [copyBusy, setCopyBusy] = useState(false);
   const [fatal, setFatal] = useState<string | null>(null);
   const [backupPath, setBackupPath] = useState<string | null>(null);
   /** 保存失败的原始信息：状态栏只写一句「保存失败」，细节放提示条（长报错不挤工具栏） */
@@ -462,6 +473,8 @@ function DocxSurface(props: {
   const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
   const conflictRef = useRef(false);
+  /** 冲突的那一种（changed / missing）：「关掉」提示条之后重新挂出来时要说到点上 */
+  const conflictKindRef = useRef<"changed" | "missing">("changed");
   /** 最新一版保存 / flush：键盘监听、定时器与登记表都经过它们，闭包不会读到旧的 state */
   const saveRef = useRef<(kind: "auto" | "manual") => void>(() => undefined);
   const flushRef = useRef<(cause: "manual" | "leave") => Promise<DocxFlushOutcome>>(async () => ({
@@ -964,15 +977,28 @@ function DocxSurface(props: {
     async (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
       const ref = editorRef.current;
       if (ref === null) return { ok: true };
-      if (!hasUnsaved()) return { ok: true };
-      if (conflictRef.current) return { ok: false, reason: "conflict" };
-      if (oversizeRef.current) return { ok: false, reason: "failed" };
+      const decision = decideSave({
+        hasUnsaved: hasUnsaved(),
+        conflict: conflictRef.current,
+        oversize: oversizeRef.current,
+        lastWriteOk: lastWriteOkRef.current,
+        enginePending: ref.hasPendingChanges(),
+      });
+      if (decision.kind === "nothing") return { ok: true };
+      if (decision.kind === "blocked-conflict") {
+        // 「关掉」只收起提示条：磁盘已变这件事没消失，未保存的改动也还在。
+        // 这里把它重新摆出来，不写盘、不清标志、不重排自动保存
+        setConflict(conflictKindRef.current);
+        setSaveState({ kind: "failed", message: t.docx.conflictShort });
+        return { ok: false, reason: "conflict" };
+      }
+      if (decision.kind === "blocked-oversize") return { ok: false, reason: "failed" };
       /*
        * 「撤销回到磁盘上的那一份」这条捷径**只在最后一次写盘成功时才可信**。
        * 写盘失败之后引擎也会说 hasPendingChanges=false（它在交给宿主之前就提交了
        * 基线），照它清标志就是评审复现的那条永久丢字路径。
        */
-      if (lastWriteOkRef.current && !ref.hasPendingChanges()) {
+      if (decision.kind === "clear-clean") {
         pendingRef.current = false;
         dirtyRef.current = false;
         setSaveState({ kind: "clean" });
@@ -1021,13 +1047,24 @@ function DocxSurface(props: {
         });
         if (result.kind === "conflict") {
           conflictRef.current = true;
+          conflictKindRef.current = result.reason;
           setConflict(result.reason);
           setSaveState({ kind: "failed", message: t.docx.conflictShort });
           setSaveDetail(null);
+          /*
+           * 冲突 = 这一版一个字节都没落盘。引擎此时已经提交了基线（它以「交给宿主」为
+           * 分界），所以「上次写盘成功」不成立了；待存事实必须留着，否则关掉提示条
+           * 再存一次 / 切走会把改动静默清成「未改动」。
+           */
+          pendingRef.current = true;
+          dirtyRef.current = true;
+          lastWriteOkRef.current = false;
           return { ok: false, reason: "conflict" };
         }
         hashRef.current = result.hash;
         setBackupPath(result.backupPath ?? null);
+        // 真正写盘成功之后，之前那句「副本已存」已经过时
+        setCopyNote(null);
         if (nowFacts !== null) baselineRef.current = nowFacts;
         confirmedRef.current = false;
         setGate(null);
@@ -1118,6 +1155,59 @@ function DocxSurface(props: {
     void enqueueSave(kind);
   };
   flushRef.current = flushNow;
+
+  /**
+   * 另存副本（冲突 / 写盘失败时的出口）：把编辑器**当前内存版本**序列化出来，交给主进程
+   * 弹原生保存对话框写一份新文件。
+   *
+   * 三条纪律：
+   * - 不改原文件的状态：成功后只报「副本存哪了」，不清 pending、不换 hash、不把状态弄成
+   *   已保存（副本不等于原文件已保存）；
+   * - 不存回原文件：拒绝由主进程判（那是覆盖，必须走带冲突检测的正常保存）；
+   * - 写盘失败不影响原文件：副本只是一个额外出口，失败就如实说一句。
+   */
+  const saveCopy = useCallback(async (): Promise<boolean> => {
+    const ref = editorRef.current;
+    if (ref === null) {
+      setCopyNote({ tone: "danger", text: t.docx.saveCopyUnavailable });
+      return false;
+    }
+    setCopyBusy(true);
+    setCopyNote(null);
+    try {
+      engineFallbackRef.current = false;
+      const buffer = await ref.save();
+      if (buffer === null) {
+        setCopyNote({ tone: "danger", text: t.docx.saveCopyUnavailable });
+        return false;
+      }
+      const result = await api.docx.saveAs({
+        target: request,
+        // 默认文件名由界面按语言拼好再交给主进程：主进程不造文案，英文界面不会露中文
+        suggestedName: t.docx.saveCopyDefaultName(docxFileStem(request.dir)),
+        data: new Uint8Array(buffer),
+      });
+      if (result.kind === "saved") {
+        setCopyNote({ tone: "info", text: t.docx.saveCopyDone(result.path) });
+        return true;
+      }
+      if (result.kind === "cancelled") return false;
+      if (result.kind === "same-path") {
+        setCopyNote({ tone: "danger", text: t.docx.saveCopySamePath });
+        return false;
+      }
+      setCopyNote({ tone: "danger", text: t.docx.saveCopyNotDocx });
+      return false;
+    } catch (cause: unknown) {
+      setCopyNote({
+        tone: "danger",
+        text: t.docx.saveCopyFailed(cause instanceof Error ? cause.message : String(cause)),
+      });
+      return false;
+    } finally {
+      setCopyBusy(false);
+    }
+  }, [request, t]);
 
   // 登记给「切标签 / 关标签 / 切会话 / 关窗口」的闸门（docx-flush.ts）
   useEffect(() => {
@@ -1583,19 +1673,69 @@ function DocxSurface(props: {
           <Icon name="triangle-alert" size={14} />
           <span>{conflict === "missing" ? t.docx.conflictMissing : t.docx.conflictChanged}</span>
           <div className="docx-note-actions">
-            <button className="quiet-control docx-note-button" onClick={props.onReload}>
+            <button
+              className="quiet-control docx-note-button"
+              disabled={copyBusy}
+              onClick={() => void saveCopy()}
+            >
+              {t.docx.saveCopy}
+            </button>
+            <button className="quiet-control docx-note-button" onClick={() => setReloadAsk(true)}>
               {t.docx.reload}
             </button>
             <button
               className="quiet-control docx-note-button"
               onClick={() => {
-                conflictRef.current = false;
+                // 「关掉」只收起提示条：冲突与未保存的改动都还在，下一次保存 / 切走
+                // 会把它重新摆出来（见 performSave 的 blocked-conflict）
                 setConflict(null);
+                setReloadAsk(false);
               }}
             >
               {t.docx.dismiss}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* 重新读盘要确认：它会把未保存的改动丢掉。取消就留在编辑器里，先另存副本也行 */}
+      {reloadAsk && (
+        <div className="docx-note" data-tone="danger" role="alert">
+          <Icon name="triangle-alert" size={14} />
+          <span>{t.docx.reloadConfirm}</span>
+          <div className="docx-note-actions">
+            <button className="quiet-control docx-note-button" onClick={() => setReloadAsk(false)}>
+              {t.common.cancel}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              disabled={copyBusy}
+              onClick={() => void saveCopy()}
+            >
+              {t.docx.saveCopy}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              data-primary=""
+              onClick={() => {
+                setReloadAsk(false);
+                props.onReload();
+              }}
+            >
+              {t.docx.reloadConfirmAction}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {copyNote !== null && (
+        <div
+          className="docx-note"
+          data-tone={copyNote.tone}
+          role={copyNote.tone === "danger" ? "alert" : "status"}
+        >
+          <Icon name={copyNote.tone === "danger" ? "octagon-x" : "check"} size={14} />
+          <span>{copyNote.text}</span>
         </div>
       )}
 
@@ -1612,6 +1752,13 @@ function DocxSurface(props: {
               }}
             >
               {t.docx.retrySave}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              disabled={copyBusy}
+              onClick={() => void saveCopy()}
+            >
+              {t.docx.saveCopy}
             </button>
           </div>
         </div>
@@ -1685,10 +1832,26 @@ function DocxSurface(props: {
         </div>
       )}
 
-      {saveDetail !== null && saveState.kind === "failed" && (
+      {/*
+       * 写盘失败条：只要失败还没被一次成功的写盘收掉就一直摆着（打字后状态变回「未保存」
+       * 也照样在）——「另存副本」这个出口不能因为用户又敲了一个字就消失
+       */}
+      {saveDetail !== null && conflict === null && (
         <div className="docx-note" data-tone="danger" role="alert">
           <Icon name="octagon-x" size={14} />
           <span>{saveDetail}</span>
+          <div className="docx-note-actions">
+            <button className="quiet-control docx-note-button" onClick={() => void flushNow("manual")}>
+              {t.docx.retrySave}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              disabled={copyBusy}
+              onClick={() => void saveCopy()}
+            >
+              {t.docx.saveCopy}
+            </button>
+          </div>
         </div>
       )}
 

@@ -4048,6 +4048,19 @@ export const en = {
     conflictMissing: "This file was deleted on disk. Nothing was written.",
     reload: "Reload from disk",
     dismiss: "Dismiss",
+    /** 冲突 / 写盘失败时的出口：把当前内存版本另存为一份副本（不动原文件） */
+    saveCopy: "Save a copy",
+    /* Default file name in the save-as dialog (renderer owns UI text; main only uses the value) */
+    saveCopyDefaultName: (stem: string) => `${stem} copy.docx`,
+    saveCopyDone: (path: string) =>
+      `Copy saved to ${path}. This file is still unsaved — your changes are still in the editor.`,
+    saveCopySamePath: "A copy can't be saved over the original file — pick another name or folder.",
+    saveCopyNotDocx: "The editor's content isn't a complete Word package, so no copy was written.",
+    saveCopyUnavailable: "The editor didn't produce the current document, so no copy was written.",
+    saveCopyFailed: (message: string) => `Couldn't save a copy: ${message}`,
+    /** 重新读盘前必须确认：它会把没保存的改动丢掉 */
+    reloadConfirm: "Reloading from disk discards the edits that aren't saved. Save a copy first if you want to keep them.",
+    reloadConfirmAction: "Reload anyway",
     /** 保真闸门：这次保存会整份重新生成文档，先把原因说清楚 */
     repackLead: (reasons: string) => `This save rewrites the whole document (${reasons}).`,
     repackReason: {
