@@ -112,6 +112,10 @@ type LoadState =
       stamp: DocxParaIdStamp;
       /** 批注 / 修订的署名（主进程给）；空串由引擎退回默认名 */
       author: string;
+      /** 这个窗口拿到了写权；false = 另一个窗口正开着它，这里只读 */
+      writable: boolean;
+      /** 写权令牌（writable 时非空）：保存与卸载还权都带着它 */
+      leaseId: string | null;
     };
 
 /** 读盘 + 分派空态。换文件或刷新时代整份重来（引擎按 hash 重新挂载） */
@@ -135,7 +139,18 @@ export function DocxView(props: {
     api.docx
       .open(request)
       .then((result) => {
-        if (!alive) return;
+        if (!alive) {
+          /*
+           * 打断的打开：这份结果没人接（切走了 / 换文件了），但主进程已经按它登记了
+           * 写权。没人接的租约必须在这里还掉，否则它要等到整个窗口关掉才释放
+           * （另一份窗口会一直看到「另一个窗口在编辑」）。令牌匹配才生效，所以
+           * 如果新一次打开已经换发了租约，这一次还权只是 no-op。
+           */
+          if (result.kind === "docx" && result.leaseId !== null) {
+            void api.docx.release({ leaseId: result.leaseId }).catch(() => undefined);
+          }
+          return;
+        }
         if (result.kind === "docx") {
           setState({
             status: "ready",
@@ -146,6 +161,8 @@ export function DocxView(props: {
             stats: result.stats,
             stamp: result.stamp,
             author: result.author,
+            writable: result.writable,
+            leaseId: result.leaseId,
           });
         } else if (result.kind === "too-large") {
           setState({ status: "too-large", limit: result.limit, size: result.size });
@@ -163,6 +180,21 @@ export function DocxView(props: {
     // request 每次渲染都是新对象：按它的字段与刷新令牌重读，不按对象身份
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  /*
+   * 写权还回去（关标签 / 切面板 / 换文件时的卸载）。**只认同一条令牌**：重复挂载、
+   * 乱序卸载（React StrictMode）不会把后来那条租约收掉；主进程那边还权幂等。
+   * 窗口销毁 / 导航时 renderer 来不及还也没关系，主进程按 webContents 兜底收。
+   */
+  const leaseId = state.status === "ready" ? state.leaseId : null;
+  useEffect(() => {
+    if (leaseId === null) return undefined;
+    return () => {
+      void api.docx.release({ leaseId }).catch(() => {
+        // 还权失败没有可补救的动作：主进程会在窗口销毁 / 导航时收掉它
+      });
+    };
+  }, [leaseId]);
 
   const openDefault = (): void => {
     void api.files.open(request).catch(() => {
@@ -322,6 +354,8 @@ function DocxSurface(props: {
     modifiedAt: number;
     stamp: DocxParaIdStamp;
     author: string;
+    writable: boolean;
+    leaseId: string | null;
   };
   onQuote?: (quote: TextQuote) => void;
   onReload: () => void;
@@ -345,6 +379,11 @@ function DocxSurface(props: {
   const viewRef = useRef<EditorView | null>(null);
   const [pages, setPages] = useState(0);
   const [oversize, setOversize] = useState(false);
+  /**
+   * 保存被主进程回 `read-only`（写权已经不在这个窗口）。这时必须整体切只读：编辑器
+   * 仍可输入的话，改动会进内存却永远不会落盘——「能改但不记账」比直接只读更伤。
+   */
+  const [writeLost, setWriteLost] = useState(false);
   const [format, setFormat] = useState<FormatState>(NO_FORMAT);
   /** 工具条形态：面板宽度量出来之后才从「宽」降到「窄」 */
   const [density, setDensity] = useState<ToolbarDensity>("wide");
@@ -461,6 +500,21 @@ function DocxSurface(props: {
   const engineFallbackRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
+  /**
+   * 是否只读（写权在另一个窗口 / 页数超上限）。和 `oversizeRef` 分开记：改动 / 保存
+   * 的路径在闭包里拿不到 state，只能读 ref，而且要能单独说清“不是写权”这件事。
+   * 初始值来自 open 的回执：只读窗口一开始就不能写，不等第一次保存才拒。
+   */
+  const readOnlyRef = useRef(!opened.writable);
+  /*
+   * 一次新的打开（重读盘 / 换了文件）会带来新的写权结论：reload 后哈希可能没变，
+   * 组件不会因 key 重挂，所以这里按 `opened` 身份复位——上一次「保存被拒」的只读态
+   * 不能跟着新租约留到下一轮。
+   */
+  useEffect(() => {
+    readOnlyRef.current = !opened.writable;
+    setWriteLost(false);
+  }, [opened]);
   const conflictRef = useRef(false);
   /** 最新一版保存 / flush：键盘监听、定时器与登记表都经过它们，闭包不会读到旧的 state */
   const saveRef = useRef<(kind: "auto" | "manual") => void>(() => undefined);
@@ -622,6 +676,9 @@ function DocxSurface(props: {
    * 状态栏在那段时间里说着「未改动」，切走就没人救了。
    */
   const markDirty = useCallback(() => {
+    // 只读（另一个窗口持有写权）时根本不应产生待存改动：引擎已经锁了输入，
+    // 这里再兜一道，免得引擎的初始化 / 程序化写入把状态带成“未保存”
+    if (readOnlyRef.current) return;
     editSeqRef.current += 1;
     dirtyRef.current = true;
     pendingRef.current = true;
@@ -727,6 +784,11 @@ function DocxSurface(props: {
    */
   const runAgentEdit = useCallback(
     async (next: DocxAgentEditRequest, author: string) => {
+      // 只读窗口不当写入口：主进程按租约只会把请求送给持有者，这里再兜一道
+      // （令牌刚被收掉 / 界面状态与主进程不一致时）
+      if (readOnlyRef.current) {
+        return { ok: false as const, reason: "readonly" as const, error: t.docx.readOnlyCannotEdit };
+      }
       setEditBusy(true);
       try {
         for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -899,6 +961,7 @@ function DocxSurface(props: {
    * 只信引擎则既慢又会漏掉写盘失败的那一版。
    */
   const hasUnsaved = (): boolean => {
+    if (readOnlyRef.current) return false;
     if (pendingRef.current || dirtyRef.current) return true;
     return editorRef.current?.hasPendingChanges() ?? false;
   };
@@ -964,6 +1027,8 @@ function DocxSurface(props: {
     async (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
       const ref = editorRef.current;
       if (ref === null) return { ok: true };
+      // 只读窗口不写盘：没有写权时连序列化都不做（保存请求会被主进程拒掉）
+      if (readOnlyRef.current) return { ok: true };
       if (!hasUnsaved()) return { ok: true };
       if (conflictRef.current) return { ok: false, reason: "conflict" };
       if (oversizeRef.current) return { ok: false, reason: "failed" };
@@ -1016,9 +1081,22 @@ function DocxSurface(props: {
         }
         const result = await api.docx.save({
           target: request,
+          leaseId: opened.leaseId ?? "",
           expectedHash: hashRef.current,
           data: new Uint8Array(buffer),
         });
+        if (result.kind === "read-only") {
+          /*
+           * 写权已经不在这个窗口了（只在界面状态与主进程出租约不一致时能到这）：
+           * 不动磁盘，停在失败态，不再自动重试（重试也只会再被拒一次）。
+           */
+          readOnlyRef.current = true;
+          setWriteLost(true);
+          setSaveState({ kind: "failed", message: t.docx.readOnlyWriteDenied });
+          setSaveDetail(t.docx.readOnlyElsewhere);
+          setLeaveBlocked(false);
+          return { ok: false, reason: "failed" };
+        }
         if (result.kind === "conflict") {
           conflictRef.current = true;
           setConflict(result.reason);
@@ -1145,6 +1223,7 @@ function DocxSurface(props: {
       if (command && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
         event.stopPropagation();
+        if (readOnlyRef.current) return;
         if (timerRef.current !== null) {
           window.clearTimeout(timerRef.current);
           timerRef.current = null;
@@ -1220,8 +1299,14 @@ function DocxSurface(props: {
     syncFormat();
   };
 
-  const statusText =
-    saveState.kind === "saving"
+  /**
+   * 引擎锁输入的两个口子：页数超上限（只读），或这份文档的写权在另一个窗口
+   * （`writable:false`）。两者都是「可以看，不能改」：工具栏、快捷保存、自动保存一起关。
+   */
+  const locked = oversize || !opened.writable || writeLost;
+  const statusText = !opened.writable || writeLost
+    ? t.docx.readOnly
+    : saveState.kind === "saving"
       ? t.docx.saving
       : saveState.kind === "saved"
         ? t.docx.saved
@@ -1265,7 +1350,7 @@ function DocxSurface(props: {
          * 实测「applied 有回执、文档里没有标记」，而 agent 的修订只能走这条路。
          * 并发打字的防护换在写入那一刻：锚点按偏移 + 引文重新校验，命中不了就拒绝写入。
          */
-        readOnly={oversize}
+        readOnly={locked}
         author={docxAuthor}
         comments={controlComments ? comments : undefined}
         onCommentsChange={onCommentsChange}
@@ -1401,7 +1486,7 @@ function DocxSurface(props: {
           choices={styleChoices}
           value={format.styleId}
           compact={!wideTools}
-          disabled={oversize}
+          disabled={locked}
           onChange={(styleId) => runCommand(applyStyle(styleId))}
         />
         <span className="docx-bar-sep" aria-hidden="true" />
@@ -1409,21 +1494,21 @@ function DocxSurface(props: {
           icon="bold"
           label={t.docx.bold}
           pressed={format.bold}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => runCommand(toggleBold)}
         />
         <DocxTool
           icon="italic"
           label={t.docx.italic}
           pressed={format.italic}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => runCommand(toggleItalic)}
         />
         <DocxTool
           icon="underline"
           label={t.docx.underline}
           pressed={format.underline}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => runCommand(toggleUnderline)}
         />
         {wideTools ? (
@@ -1432,21 +1517,21 @@ function DocxSurface(props: {
               icon="align-left"
               label={t.docx.alignLeft}
               pressed={format.alignment === "left"}
-              disabled={oversize}
+              disabled={locked}
               onClick={() => runCommand(alignLeft)}
             />
             <DocxTool
               icon="align-center"
               label={t.docx.alignCenter}
               pressed={format.alignment === "center"}
-              disabled={oversize}
+              disabled={locked}
               onClick={() => runCommand(alignCenter)}
             />
             <DocxTool
               icon="align-right"
               label={t.docx.alignRight}
               pressed={format.alignment === "right"}
-              disabled={oversize}
+              disabled={locked}
               onClick={() => runCommand(alignRight)}
             />
           </>
@@ -1454,7 +1539,7 @@ function DocxSurface(props: {
           <DocxMenuTool
             icon={alignmentIcon(format.alignment)}
             label={t.docx.paragraphMenu}
-            disabled={oversize}
+            disabled={locked}
             items={alignmentItems}
           />
         )}
@@ -1464,14 +1549,14 @@ function DocxSurface(props: {
               icon="list"
               label={t.docx.bulletList}
               pressed={format.list === "bullet"}
-              disabled={oversize}
+              disabled={locked}
               onClick={() => runCommand(toggleBulletList)}
             />
             <DocxTool
               icon="list-ordered"
               label={t.docx.numberedList}
               pressed={format.list === "numbered"}
-              disabled={oversize}
+              disabled={locked}
               onClick={() => runCommand(toggleNumberedList)}
             />
           </>
@@ -1479,7 +1564,7 @@ function DocxSurface(props: {
           <DocxMenuTool
             icon={listIcon(format.list)}
             label={t.docx.listMenu}
-            disabled={oversize}
+            disabled={locked}
             items={listItems}
           />
         )}
@@ -1487,14 +1572,14 @@ function DocxSurface(props: {
           icon="message-square"
           label={t.docx.commentAdd}
           pressed={commentDraft !== null}
-          disabled={oversize || !hasSelection}
+          disabled={locked || !hasSelection}
           onClick={startComment}
         />
         <span className="docx-bar-sep" aria-hidden="true" />
         <DocxTool
           icon="undo-2"
           label={t.docx.undo}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => {
             editorRef.current?.undo();
             syncFormat();
@@ -1503,7 +1588,7 @@ function DocxSurface(props: {
         <DocxTool
           icon="redo-2"
           label={t.docx.redo}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => {
             editorRef.current?.redo();
             syncFormat();
@@ -1519,7 +1604,7 @@ function DocxSurface(props: {
         <DocxTool
           icon="save"
           label={backupPath === null ? t.common.save : t.docx.savedWithBackup(backupPath)}
-          disabled={oversize}
+          disabled={locked}
           onClick={() => saveRef.current("manual")}
         />
       </div>
@@ -1575,6 +1660,20 @@ function DocxSurface(props: {
         <div className="docx-note" role="status">
           <Icon name="info" size={14} />
           <span>{t.docx.oversize(DOCX_MAX_PAGES, pages)}</span>
+        </div>
+      )}
+
+      {/* 写权在另一个窗口：这里只读。给一个重读入口——那个窗口关掉这份文档后，
+          重新读盘就会重新申请写权，不必先关掉整个标签 */}
+      {(!opened.writable || writeLost) && (
+        <div className="docx-note" role="status">
+          <Icon name="lock" size={14} />
+          <span>{t.docx.readOnlyElsewhere}</span>
+          <div className="docx-note-actions">
+            <button className="quiet-control docx-note-button" onClick={props.onReload}>
+              {t.docx.reload}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1760,7 +1859,7 @@ function DocxSurface(props: {
       <DocxReviewBar
         rows={reviewRows}
         ordinals={reviewOrdinals}
-        busy={editBusy}
+        busy={editBusy || locked}
         onResolve={resolveRow}
         onAll={resolveAll}
         onLocate={locateRow}

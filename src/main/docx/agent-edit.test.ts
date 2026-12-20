@@ -1,23 +1,26 @@
 /**
- * agent 的 `edit_docx` 在主进程这一层：白名单与转发。
+ * agent 的 `edit_docx` 在主进程这一层：白名单、写权租约与会话归属。
  *
- * 这一层**什么都不写**，所以能钉住的也只有两件事：路径该不该放行、转发时填了什么。
- * 放行的判据与 `fs:read` 同一道（realpath 之后判根内、只认 .docx）；不通过就回一句
- * 模型看得懂的话，绝不让一个有问题的路径走到 renderer。
+ * 这一层**什么都不写**，所以能钉住的是：路径该不该放行、请求该不该转给这个会话、
+ * 转发时填了什么、以及转给了哪条租约。放行的判据与 `fs:read` 同一道（realpath 之后判
+ * 根内、只认 .docx）；写权按文件身份（realpath + dev/ino）找持有窗口，没有租约回
+ * not-open，会话 / 工作区对不上回 readonly——绝不兑底写盘。
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DocxAgentEditRequest, DocxEditOutcome, DocxEditRequestMessage } from "../../shared/docx.ts";
 import type { FileRoot } from "../../shared/files.ts";
-import { applyDocxEditRequest } from "./agent-edit.ts";
+import { applyDocxEditRequest, type DocxEditDeps } from "./agent-edit.ts";
+import { DocxLeaseRegistry, docxIdentity, type DocxLease } from "./lease.ts";
 
 let root = "";
 let outside = "";
 let roots: FileRoot[] = [];
 const sent: DocxEditRequestMessage[] = [];
+const dispatched: DocxLease[] = [];
 
 const request = (path: string): DocxAgentEditRequest => ({
   sessionId: "s1",
@@ -27,10 +30,26 @@ const request = (path: string): DocxAgentEditRequest => ({
   find: "旧话",
 });
 
-const capture = async (message: DocxEditRequestMessage): Promise<DocxEditOutcome> => {
+const capture = async (message: DocxEditRequestMessage, lease: DocxLease): Promise<DocxEditOutcome> => {
   sent.push(message);
+  dispatched.push(lease);
   return { ok: true, path: message.request.path, groups: [], skipped: [], note: null };
 };
+
+/** 登记一份文档的写权（模拟「某个窗口已经把它打开」） */
+async function leasFor(
+  path: string,
+  owner: { webContentsId: number; sessionId: string | null; workspaceId: string | null },
+): Promise<{ leases: DocxLeaseRegistry; lease: DocxLease }> {
+  const identity = await docxIdentity(path);
+  assert.ok(identity !== null);
+  const leases = new DocxLeaseRegistry();
+  const grant = leases.acquire({ key: identity.key, path: identity.path, owner });
+  assert.equal(grant.granted, true);
+  return { leases, lease: grant.lease };
+}
+
+const deps = (leases: DocxLeaseRegistry): DocxEditDeps => ({ roots, leases, dispatch: capture });
 
 before(async () => {
   const base = await realpath(await mkdtemp(join(tmpdir(), "orbita-docx-agent-")));
@@ -48,11 +67,22 @@ after(async () => {
 });
 
 describe("applyDocxEditRequest", () => {
-  it("根内的 .docx：转发给 renderer，路径换成 realpath，作者与会话信息由主进程填", async () => {
+  it("根内的 .docx + 本会话持有写权：转发给持有者，路径换成 realpath", async () => {
     sent.length = 0;
-    const outcome = await applyDocxEditRequest({ roots, dispatch: capture }, { sessionId: "s1", workspaceId: "w1", request: request(join(root, "paper.docx")) });
+    dispatched.length = 0;
+    const { leases, lease } = await leasFor(join(root, "paper.docx"), {
+      webContentsId: 3,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "paper.docx")),
+    });
     assert.equal(outcome.ok, true);
     assert.equal(sent.length, 1);
+    assert.equal(dispatched[0], lease);
     const message = sent[0] as DocxEditRequestMessage;
     assert.equal(message.request.path, join(root, "paper.docx"));
     assert.equal(message.sessionId, "s1");
@@ -60,35 +90,180 @@ describe("applyDocxEditRequest", () => {
     assert.equal(message.request.replace, "新话");
   });
 
+  it("文档没在任何窗口里打开：not-open，不转发", async () => {
+    sent.length = 0;
+    const leases = new DocxLeaseRegistry();
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "paper.docx")),
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok === false ? outcome.reason : "", "not-open");
+    assert.equal(sent.length, 0);
+  });
+
+  it("另一个会话持有写权：readonly，不转发", async () => {
+    sent.length = 0;
+    const { leases } = await leasFor(join(root, "paper.docx"), {
+      webContentsId: 9,
+      sessionId: "other-session",
+      workspaceId: "w1",
+    });
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "paper.docx")),
+    });
+    assert.equal(outcome.ok === false ? outcome.reason : "", "readonly");
+    assert.match(outcome.ok === false ? outcome.error : "", /另一个会话/);
+    assert.equal(sent.length, 0);
+  });
+
+  it("同一个会话但工作区对不上：readonly，不转发", async () => {
+    sent.length = 0;
+    const { leases } = await leasFor(join(root, "paper.docx"), {
+      webContentsId: 9,
+      sessionId: "s1",
+      workspaceId: "other-workspace",
+    });
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "paper.docx")),
+    });
+    assert.equal(outcome.ok === false ? outcome.reason : "", "readonly");
+    assert.equal(sent.length, 0);
+  });
+
+  it("硬链接别名与大小写变体都认成同一份文档（路由到同一个持有者）", async () => {
+    const original = join(root, "paper.docx");
+    const alias = join(root, "paper-alias.docx");
+    try {
+      await link(original, alias);
+    } catch {
+      // 非 NTFS 卷不支持硬链接：跳过这一条，不假装通过
+      return;
+    }
+    const { leases, lease } = await leasFor(original, {
+      webContentsId: 4,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    sent.length = 0;
+    dispatched.length = 0;
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(alias),
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(dispatched[0], lease);
+    if (process.platform === "win32") {
+      const upper = join(root, "PAPER.DOCX");
+      const second = await applyDocxEditRequest(deps(leases), {
+        sessionId: "s1",
+        workspaceId: "w1",
+        request: request(upper),
+      });
+      assert.equal(second.ok, true);
+    }
+  });
+
+  it("保存换 inode 后（已重绑）：agent 编辑仍路由到同一个 owner", async () => {
+    const target = join(root, "paper-save.docx");
+    await writeFile(target, "PK v1");
+    const { leases, lease } = await leasFor(target, {
+      webContentsId: 5,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    // 模拟保存：临时文件 + rename 覆盖（换 inode），再按新身份重绑
+    const temp = join(root, "paper-save.tmp");
+    await writeFile(temp, "PK v2");
+    await rename(temp, target);
+    const identity = await docxIdentity(target);
+    assert.ok(identity !== null);
+    leases.rebind(lease.leaseId, identity);
+
+    sent.length = 0;
+    dispatched.length = 0;
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(target),
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(dispatched[0], lease);
+  });
+
+  it("文件在外部被换掉、租约还没重绑：仍按路径路由到 owner（不是 not-open）", async () => {
+    const target = join(root, "paper-external.docx");
+    await writeFile(target, "PK v1");
+    const { leases, lease } = await leasFor(target, {
+      webContentsId: 6,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    const temp = join(root, "paper-external.tmp");
+    await writeFile(temp, "PK v2");
+    await rename(temp, target);
+
+    sent.length = 0;
+    dispatched.length = 0;
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(target),
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(dispatched[0], lease);
+  });
+
   it("根外（工作区旁边那份）：拒绝，不转发", async () => {
     sent.length = 0;
-    const outcome = await applyDocxEditRequest(
-      { roots, dispatch: capture },
-      { sessionId: "s1", workspaceId: "w1", request: request(join(outside, "elsewhere.docx")) },
-    );
+    const { leases } = await leasFor(join(outside, "elsewhere.docx"), {
+      webContentsId: 3,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(outside, "elsewhere.docx")),
+    });
     assert.equal(outcome.ok, false);
     assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
     assert.equal(sent.length, 0);
   });
 
   it("不是 .docx：拒绝", async () => {
-    const outcome = await applyDocxEditRequest(
-      { roots, dispatch: capture },
-      { sessionId: "s1", workspaceId: "w1", request: request(join(root, "notes.txt")) },
-    );
+    const leases = new DocxLeaseRegistry();
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "notes.txt")),
+    });
     assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
   });
 
   it("相对路径：拒绝（agent 进程负责拼绝对路径）", async () => {
-    const outcome = await applyDocxEditRequest({ roots, dispatch: capture }, { sessionId: "s1", workspaceId: "w1", request: request("paper.docx") });
+    const leases = new DocxLeaseRegistry();
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request("paper.docx"),
+    });
     assert.equal(outcome.ok === false ? outcome.reason : "", "invalid");
   });
 
   it("文件不在磁盘上：拒绝，并说清是哪一份", async () => {
-    const outcome = await applyDocxEditRequest(
-      { roots, dispatch: capture },
-      { sessionId: "s1", workspaceId: "w1", request: request(join(root, "gone.docx")) },
-    );
+    const leases = new DocxLeaseRegistry();
+    const outcome = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(join(root, "gone.docx")),
+    });
     assert.equal(outcome.ok, false);
     assert.match(outcome.ok === false ? outcome.error : "", /不在磁盘上/);
   });

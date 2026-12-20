@@ -20,12 +20,15 @@ import {
 } from "../../shared/docx.ts";
 import type { FileRoot } from "../../shared/files.ts";
 import { isInside } from "../path-boundary.ts";
+import { docxIdentity, type DocxLease, type DocxLeaseRegistry } from "./lease.ts";
 
 export interface DocxEditDeps {
   /** 这条会话允许的根（主进程现算，见 resolveFileRoots） */
   roots: readonly FileRoot[];
-  /** 把请求交给 renderer（测试注入一个假的） */
-  dispatch: (message: DocxEditRequestMessage) => Promise<DocxEditOutcome>;
+  /** 写权租约表：只认持有写权的那个窗口，不按「第一个主窗口」猜 */
+  leases: Pick<DocxLeaseRegistry, "findByIdentity">;
+  /** 把请求交给持有写权的窗口（测试注入一个假的）；第二个参数是那条租约 */
+  dispatch: (message: DocxEditRequestMessage, lease: DocxLease) => Promise<DocxEditOutcome>;
 }
 
 /** 路径 → 白名单内的真实路径；不在根内 / 不是 docx / 不存在都回一句人话 */
@@ -64,6 +67,31 @@ export async function applyDocxEditRequest(
 ): Promise<DocxEditOutcome> {
   const target = await resolveTarget(deps.roots, event.request.path);
   if ("error" in target) return { ok: false, reason: "invalid", error: target.error };
+  /*
+   * 写权按文件身份找（realpath + dev/ino）：路径的大小写变体、软链接、硬链接都落到
+   * 同一条租约。没有租约 = 这份文档没在任何窗口里打开，回 not-open（绝不兑底写盘）。
+   */
+  const identity = await docxIdentity(target.path);
+  // 按身份找；保存刚换过 inode / 文件在外部被换掉时退回路径（见 lease.findByIdentity）
+  const lease = identity === null ? undefined : deps.leases.findByIdentity(identity);
+  if (identity === null || lease === undefined) {
+    return {
+      ok: false,
+      reason: "not-open",
+      error: `这份文档现在没有在应用内打开：${target.path}。请让用户在文件面板里打开它再改。`,
+    };
+  }
+  /*
+   * 会话 / 工作区对不上就不是「这条会话的文档」：另一条会话的 agent 只能看到自己的
+   * 会话上下文，改这里会让修订落在用户没在看的那个窗口里。只读拒绝，不改内容。
+   */
+  if (lease.owner.sessionId !== event.sessionId || lease.owner.workspaceId !== (event.workspaceId ?? null)) {
+    return {
+      ok: false,
+      reason: "readonly",
+      error: `这份文档正在另一个会话或工作区里打开（持有写权的不是当前会话）：${target.path}。请到那个会话的窗口里改，或先在那里关掉这份文档。`,
+    };
+  }
   const message: DocxEditRequestMessage = {
     requestId: `docx-edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     sessionId: event.sessionId,
@@ -72,5 +100,5 @@ export async function applyDocxEditRequest(
     // 路径已在主进程核准（realpath 之后），renderer 拿它去认「是不是我这份文档」
     request: { ...event.request, path: target.path, sessionId: event.sessionId, workspaceId: event.workspaceId },
   };
-  return deps.dispatch(message);
+  return deps.dispatch(message, lease);
 }

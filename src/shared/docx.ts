@@ -18,6 +18,12 @@
  * 主进程用同一个 `resolveFileRoots` + `whitelistedPath` 现算，这条通道不能变成
  * 「读写任意文件」。判据用 realpath 之后的路径：改名成 foo.docx 的软链接指向别的
  * 类型同样被拒。
+ *
+ * **同一份文档只有一个写者**：`docx:open` 在主进程登记一张按文件身份（realpath +
+ * dev/ino）的写权租约，第一个窗口拿到 `writable:true` + `leaseId`，后来打开同一份的
+ * 窗口只读（`writable:false`）。保存必须带 `leaseId`，非持有者回 `read-only` 且一个
+ * 字节都不写；编辑器卸载 / 关标签时用 `docx:release` 还权（窗口导航、渲染进程崩溃、
+ * 销毁由主进程兜底收掉）。agent 的 `edit_docx` 也按租约找到持有写权的那个窗口。
  */
 import type { FileListRequest } from "./files.ts";
 
@@ -116,10 +122,29 @@ export type DocxOpenResult =
        * `hash` 仍是**磁盘原始内容**的 hash——保存时拿它判冲突，两边不能换。
        */
       stamp: DocxParaIdStamp;
+      /**
+       * 这个窗口拿到了这份文档的写权。false = 同一份文档已经在另一个窗口里打开
+       * （那份窗口在写），这里只读：编辑与保存都禁用，保存请求也会被主进程拒掉。
+       */
+      writable: boolean;
+      /**
+       * 写权令牌：`writable` 时非空，保存与还权都带着它。主进程只认「同一条租约 +
+       * 同一个 webContents」，所以重复挂载 / 乱序卸载（React StrictMode）不会误删。
+       */
+      leaseId: string | null;
     }
   /** 超过 DOCX_MAX_BYTES：不读内容，面板给「用默认应用打开」 */
   | { kind: "too-large"; limit: number; size: number; modifiedAt: number }
   | { kind: "invalid"; reason: DocxInvalidReason; size: number; modifiedAt: number };
+
+/**
+ * 读包模块（`main/docx/read.ts`）的回执：docx 分支**还没有写权结论**。
+ * 租约要在 IPC 层按文件身份登记才知道这个窗口是不是持有者，`docx:open` 再把
+ * `writable` / `leaseId` 补上，才是 renderer 拿到的 `DocxOpenResult`。
+ */
+export type DocxReadResult =
+  | Omit<Extract<DocxOpenResult, { kind: "docx" }>, "writable" | "leaseId">
+  | Extract<DocxOpenResult, { kind: "too-large" | "invalid" }>;
 
 /**
  * 打开时为文档补齐的段落标识（w14:paraId）的结果。
@@ -276,6 +301,8 @@ export const DOCX_EDIT_TIMEOUT_MS = 10_000;
 
 export interface DocxSaveRequest {
   target: DocxTarget;
+  /** `docx:open` 发下来的写权令牌；不是这条租约的持有者 = 只读，一个字节都不写 */
+  leaseId: string;
   /** 打开（或上次保存）时那份磁盘内容的 hash；与磁盘现状不一致 = 冲突 */
   expectedHash: string;
   /** 引擎序列化出来的整份 docx */
@@ -293,4 +320,24 @@ export type DocxSaveResult =
    */
   | { kind: "saved"; size: number; modifiedAt: number; hash: string; backupPath: string | null }
   /** 磁盘内容与 expectedHash 不一致（`missing` = 文件在外部被删了）：一个字节都没写 */
-  | { kind: "conflict"; reason: "changed" | "missing"; modifiedAt: number | null };
+  | { kind: "conflict"; reason: "changed" | "missing"; modifiedAt: number | null }
+  /**
+   * 这个窗口不持有这份文档的写权（令牌不是它的 / 租约已随窗口生命周期收掉）：
+   * 一个字节都没写。只读不是异常——界面停在只读态，让用户去持有写权的那个窗口。
+   */
+  | { kind: "read-only"; reason: "not-owner" };
+
+/**
+ * `docx:release`：把写权还回主进程（编辑器卸载 / 关标签）。
+ *
+ * 只需要令牌：路径可能已经在外部被改名 / 删除，按路径再认一次身份会让「还权」
+ * 在那种情况下悄悄失败，那份文档就再也写不了（直到窗口关掉）。
+ */
+export interface DocxReleaseRequest {
+  leaseId: string;
+}
+
+/** `docx:release` 的回执：租约还在且属于这个窗口才算 `released:true`；重复还权是 no-op */
+export interface DocxReleaseResult {
+  released: boolean;
+}
