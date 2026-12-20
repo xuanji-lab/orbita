@@ -7,7 +7,7 @@
  */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import type { OfficeRunResult } from "./cli.ts";
 import type { OfficeRunner } from "./cli.ts";
 import { officeChangesFromCellEdits } from "../../shared/office.ts";
 import { OfficeService } from "./service.ts";
+import { OfficeRenderCache } from "./render-cache.ts";
 
 let dir = "";
 let bin = "";
@@ -363,5 +364,391 @@ describe("edit → 清单 → 回退", () => {
     ]);
     assert.deepEqual(order, ["start", "end", "start", "end"]);
     assert.equal((await queued.changesOf("s1", file)).items.length, 2);
+  });
+});
+
+/** 渲染测试用假 officecli：view 把文件内容原样拼进 HTML，便于断言有没有拿到新内容 */
+function contentRunner(options: {
+  viewFailures?: number;
+  viewTimeout?: boolean;
+  viewDelayMs?: number;
+  version?: string;
+} = {}): {
+  run: OfficeRunner;
+  calls: Call[];
+  stats: { active: number; maxActive: number; views: number };
+} {
+  const calls: Call[] = [];
+  const stats = { active: 0, maxActive: 0, views: 0 };
+  let viewFailuresLeft = options.viewFailures ?? 0;
+  const run: OfficeRunner = async (_bin, argv, opts): Promise<OfficeRunResult> => {
+    calls.push({ argv, stdin: opts.stdin });
+    const done = (code: number, stdout: string): OfficeRunResult => ({
+      code,
+      stdout,
+      stderr: code === 0 ? "" : "failed",
+      elapsedMs: 7,
+      timedOut: false,
+    });
+    if (argv[0] === "--version") return done(0, `${options.version ?? "1.0.158"}\n`);
+    if (argv[0] === "view") {
+      stats.views += 1;
+      stats.active += 1;
+      stats.maxActive = Math.max(stats.maxActive, stats.active);
+      try {
+        if (options.viewDelayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.viewDelayMs));
+        if (options.viewTimeout === true) {
+          return { code: null, stdout: "", stderr: "", elapsedMs: 15_000, timedOut: true };
+        }
+        if (viewFailuresLeft > 0) {
+          viewFailuresLeft -= 1;
+          return done(1, "");
+        }
+        const text = await readFile(String(argv[1]), "utf8");
+        return done(0, `<!DOCTYPE html><html><body><div data-path="/Sheet1/A1">${text}</div></body></html>`);
+      } finally {
+        stats.active -= 1;
+      }
+    }
+    if (argv[0] === "get") return done(0, `/Sheet1\n/Sheet1/B2 (cell) "42"\n`);
+    if (argv[0] === "batch") {
+      const items = JSON.parse(opts.stdin ?? "[]") as { command: string; path?: string; parent?: string; type?: string }[];
+      if (items.every((item) => item.command === "get")) {
+        return done(
+          0,
+          JSON.stringify({
+            success: true,
+            data: {
+              results: items.map((item, index) => ({ index, success: true, output: { results: [{ path: item.path, text: "42" }] } })),
+            },
+          }),
+        );
+      }
+      await writeFile(String(argv[1]), `AFTER:${JSON.stringify(items)}`);
+      return done(
+        0,
+        JSON.stringify({
+          success: true,
+          data: {
+            results: items.map((item, index) => ({
+              index,
+              success: true,
+              output: item.command === "add" ? "Added" : `Updated ${item.path}: value=99`,
+            })),
+          },
+        }),
+      );
+    }
+    return done(2, "");
+  };
+  return { run, calls, stats };
+}
+
+function serviceWith(
+  runner: OfficeRunner,
+  options: { configuredPath?: () => Promise<string | undefined>; renderCache?: OfficeRenderCache } = {},
+): OfficeService {
+  return new OfficeService({
+    configuredPath: options.configuredPath ?? (async () => undefined),
+    candidatesFor: () => [{ path: bin, source: "settings" }],
+    backupDir: async () => join(dir, "backups"),
+    run: runner,
+    now: () => 1_700_000_000_000,
+    ...(options.renderCache === undefined ? {} : { renderCache: options.renderCache }),
+  });
+}
+
+describe("render cache / in-flight / concurrency", () => {
+  test("缓存命中：同文件未变时第二次 render 不 spawn view", async () => {
+    const { run, stats } = contentRunner();
+    const office = serviceWith(run);
+    const first = await office.render(file);
+    assert.ok(first.kind === "html");
+    assert.match(first.html, /ORIGINAL/);
+    assert.equal(stats.views, 1);
+    const second = await office.render(file);
+    assert.ok(second.kind === "html");
+    assert.match(second.html, /ORIGINAL/);
+    assert.equal(stats.views, 1, "缓存命中不该再起子进程");
+  });
+
+  test("键含 realpath+mtime+size+版本：外部改写后不返回旧 HTML", async () => {
+    const { run, stats } = contentRunner();
+    const office = serviceWith(run);
+    await office.render(file);
+    assert.equal(stats.views, 1);
+
+    // 等长改写 + 抬 mtime：只变 mtime/size 也要 miss
+    await writeFile(file, "REPLACED");
+    const future = new Date(Date.now() + 5_000);
+    await utimes(file, future, future);
+    const afterEdit = await office.render(file);
+    assert.ok(afterEdit.kind === "html");
+    assert.match(afterEdit.html, /REPLACED/);
+    assert.doesNotMatch(afterEdit.html, /ORIGINAL/);
+    assert.equal(stats.views, 2);
+
+    // 只变 size（mtime 不动）也要 miss
+    await writeFile(file, "REPLACED-LONGER");
+    await utimes(file, future, future);
+    const afterSize = await office.render(file);
+    assert.ok(afterSize.kind === "html");
+    assert.match(afterSize.html, /REPLACED-LONGER/);
+    assert.equal(stats.views, 3);
+  });
+
+  test("OfficeCLI 版本变化使缓存失效；invalidate() 清空缓存", async () => {
+    const { run, stats } = contentRunner();
+    let version = "1.0.158";
+    let configured: string | undefined;
+    const dynamic: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "--version") {
+        return { code: 0, stdout: `${version}\n`, stderr: "", elapsedMs: 1, timedOut: false };
+      }
+      return run(b, argv, opts);
+    };
+    const office = serviceWith(dynamic, { configuredPath: async () => configured });
+    await office.render(file);
+    assert.equal(stats.views, 1);
+    // 切到另一个显式路径 → current() 重新验活拿到新版本号 → 键变化
+    version = "1.0.159";
+    configured = join(dir, "officecli2.exe");
+    await writeFile(configured, "");
+    await office.render(file);
+    assert.equal(stats.views, 2, "版本变了必须 miss");
+    await office.render(file);
+    assert.equal(stats.views, 2, "新版本号下命中缓存");
+    office.invalidate();
+    await office.render(file);
+    assert.equal(stats.views, 3, "invalidate() 清掉渲染缓存");
+  });
+
+  test("编辑 / 回退 / 网格保存后不返回旧 HTML", async () => {
+    const { run, stats } = contentRunner();
+    const office = serviceWith(run);
+    const initial = await office.render(file);
+    assert.ok(initial.kind === "html");
+    assert.match(initial.html, /ORIGINAL/);
+    assert.equal(stats.views, 1);
+
+    const edited = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.equal(edited.ok, true);
+    const afterEdit = await office.render(file);
+    assert.ok(afterEdit.kind === "html");
+    assert.match(afterEdit.html, /AFTER:/);
+    assert.doesNotMatch(afterEdit.html, /ORIGINAL/);
+    assert.equal(stats.views, 2);
+
+    const reverted = await office.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    const afterRevert = await office.render(file);
+    assert.ok(afterRevert.kind === "html");
+    assert.match(afterRevert.html, /ORIGINAL/);
+    assert.equal(stats.views, 3);
+
+    const saved = await office.saveGridEdits(
+      "s1",
+      file,
+      async () => {
+        await writeFile(file, "GRID-SAVED");
+        return { kind: "ok", cells: 1, size: 10, modifiedAt: 99 };
+      },
+      officeChangesFromCellEdits([{ sheet: "Sheet1", row: 2, col: 2, value: 7, before: "42" }], 1_700_000_000_000),
+    );
+    assert.equal(saved.kind, "ok");
+    const afterGrid = await office.render(file);
+    assert.ok(afterGrid.kind === "html");
+    assert.match(afterGrid.html, /GRID-SAVED/);
+    assert.equal(stats.views, 4);
+  });
+
+  test("同文件并发 render 合并成一次 in-flight", async () => {
+    const { run, stats } = contentRunner({ viewDelayMs: 30 });
+    const office = serviceWith(run);
+    const results = await Promise.all([office.render(file), office.render(file), office.render(file), office.render(file)]);
+    assert.equal(stats.views, 1, "同键在途只该 spawn 一次");
+    assert.equal(stats.maxActive, 1);
+    for (const result of results) {
+      assert.ok(result.kind === "html");
+      assert.match(result.html, /ORIGINAL/);
+    }
+  });
+
+  test("全局并发 ≤2：不同文件同时渲染也排队", async () => {
+    const { run, stats } = contentRunner({ viewDelayMs: 25 });
+    const office = serviceWith(run);
+    const files = await Promise.all(
+      Array.from({ length: 5 }, async (_value, index) => {
+        const path = join(dir, `book-${String(index)}.xlsx`);
+        await writeFile(path, `BOOK-${String(index)}`);
+        return path;
+      }),
+    );
+    const results = await Promise.all(files.map((path) => office.render(path)));
+    assert.equal(stats.views, 5);
+    assert.ok(stats.maxActive <= 2, `同时在跑 ${String(stats.maxActive)} 个渲染，超过上限 2`);
+    assert.equal(stats.maxActive, 2, "有 5 个不同文件时应该吃满 2 个并发位");
+    results.forEach((result, index) => {
+      assert.ok(result.kind === "html");
+      assert.match(result.html, new RegExp(`BOOK-${String(index)}`));
+    });
+  });
+
+  test("失败 / 超时不缓存：下一次重试会重新 spawn，仍按原因降级", async () => {
+    const failing = contentRunner({ viewFailures: 1 });
+    const office = serviceWith(failing.run);
+    const first = await office.render(file);
+    assert.equal(first.kind, "unavailable");
+    assert.ok(first.kind === "unavailable" && first.failure.code === "render-failed");
+    const second = await office.render(file);
+    assert.ok(second.kind === "html");
+    assert.equal(failing.stats.views, 2, "失败不进缓存，第二次必须重跑");
+
+    const timingOut = contentRunner({ viewTimeout: true });
+    const officeTimeout = serviceWith(timingOut.run);
+    const timeout1 = await officeTimeout.render(file);
+    assert.ok(timeout1.kind === "unavailable" && timeout1.failure.code === "render-timeout");
+    const timeout2 = await officeTimeout.render(file);
+    assert.ok(timeout2.kind === "unavailable" && timeout2.failure.code === "render-timeout");
+    assert.equal(timingOut.stats.views, 2, "超时（被杀）不缓存");
+  });
+
+  test("缓存有界：注入小预算后 LRU 淘汰，旧文件会重新 spawn", async () => {
+    const { run, stats } = contentRunner();
+    const office = serviceWith(run, { renderCache: new OfficeRenderCache({ maxEntries: 1 }) });
+    const other = join(dir, "other.xlsx");
+    await writeFile(other, "OTHER");
+    await office.render(file);
+    assert.equal(stats.views, 1);
+    await office.render(other);
+    assert.equal(stats.views, 2);
+    await office.render(file);
+    assert.equal(stats.views, 3, "预算 1 条时第一份已被淘汰");
+    await office.render(file);
+    assert.equal(stats.views, 3, "刚渲染的那份仍在缓存里");
+  });
+
+  test("50 轮并发编辑按入队顺序执行（失效不抢到 queue 之前）", async () => {
+    const base = contentRunner();
+    const order: number[] = [];
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        const items = JSON.parse(opts.stdin) as { props?: { value?: number } }[];
+        order.push(Number(items[0]?.props?.value));
+      }
+      return base.run(b, argv, opts);
+    };
+    const office = serviceWith(run);
+    const edits = Array.from({ length: 50 }, (_value, index) =>
+      office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: index } }]),
+    );
+    const outcomes = await Promise.all(edits);
+    assert.equal(outcomes.every((outcome) => outcome.ok), true);
+    assert.deepEqual(
+      order,
+      Array.from({ length: 50 }, (_value, index) => index),
+      "同文件的编辑必须按提交顺序入队执行",
+    );
+    assert.match(await readFile(file, "utf8"), /"value":"49"/);
+    assert.equal((await office.changesOf("s1", file)).items.length, 50);
+  });
+
+  test("50 轮并发网格保存同样按入队顺序执行", async () => {
+    const { run } = contentRunner();
+    const office = serviceWith(run);
+    const order: number[] = [];
+    const saves = Array.from({ length: 50 }, (_value, index) =>
+      office.saveGridEdits(
+        "s1",
+        file,
+        async () => {
+          order.push(index);
+          await writeFile(file, `GRID-${String(index)}`);
+          return { kind: "ok", cells: 1, size: 10, modifiedAt: index };
+        },
+        [],
+      ),
+    );
+    const results = await Promise.all(saves);
+    assert.equal(results.every((result) => result.kind === "ok"), true);
+    assert.deepEqual(
+      order,
+      Array.from({ length: 50 }, (_value, index) => index),
+      "网格保存必须按提交顺序入队执行",
+    );
+    assert.equal(await readFile(file, "utf8"), "GRID-49");
+  });
+
+  test("同 tick / 等长外部改写：stat 三件套不变也必 miss（内容 sha256）", async () => {
+    const { run, stats } = contentRunner();
+    const office = serviceWith(run);
+    const stamp = new Date(1_700_000_000_000);
+    await writeFile(file, "CONTENT1");
+    await utimes(file, stamp, stamp);
+    const before = await stat(file, { bigint: true });
+    const first = await office.render(file);
+    assert.ok(first.kind === "html");
+    assert.match(first.html, /CONTENT1/);
+    assert.equal(stats.views, 1);
+
+    // 等长改写 + 同一个 mtime（模拟同一 OS tick 内的外部保存）
+    await writeFile(file, "CONTENT2");
+    await utimes(file, stamp, stamp);
+    const after = await stat(file, { bigint: true });
+    assert.equal(after.mtimeNs.toString(), before.mtimeNs.toString());
+    assert.equal(after.size.toString(), before.size.toString());
+
+    const second = await office.render(file);
+    assert.ok(second.kind === "html");
+    assert.match(second.html, /CONTENT2/);
+    assert.doesNotMatch(second.html, /CONTENT1/);
+    assert.equal(stats.views, 2, "stat 没变但内容变了，仍然必须重新渲染");
+  });
+
+  test("渲染期间外部改动：不返回旧 HTML，按新指纹重跑一次", async () => {
+    let releaseFirst: () => void = () => undefined;
+    let notifyStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let views = 0;
+    const run: OfficeRunner = async (_bin, argv): Promise<OfficeRunResult> => {
+      const done = (code: number, stdout: string): OfficeRunResult => ({
+        code,
+        stdout,
+        stderr: code === 0 ? "" : "failed",
+        elapsedMs: 5,
+        timedOut: false,
+      });
+      if (argv[0] === "--version") return done(0, "1.0.158\n");
+      if (argv[0] === "view") {
+        views += 1;
+        if (views === 1) {
+          notifyStarted();
+          await gate;
+          return done(0, '<!DOCTYPE html><html><body><div data-path="/Sheet1/A1">ORIGINAL</div></body></html>');
+        }
+        const text = await readFile(file, "utf8");
+        return done(0, `<!DOCTYPE html><html><body><div data-path="/Sheet1/A1">${text}</div></body></html>`);
+      }
+      return done(2, "");
+    };
+    const office = serviceWith(run);
+    const pending = office.render(file);
+    await started;
+    await writeFile(file, "CHANGED-DURING-RENDER");
+    releaseFirst();
+    const result = await pending;
+    assert.ok(result.kind === "html");
+    assert.match(result.html, /CHANGED-DURING-RENDER/);
+    assert.doesNotMatch(result.html, /ORIGINAL/);
+    assert.equal(views, 2, "渲染期间变了就重跑一次");
+    const again = await office.render(file);
+    assert.ok(again.kind === "html");
+    assert.match(again.html, /CHANGED-DURING-RENDER/);
+    assert.equal(views, 2, "重跑结果应当已进缓存");
   });
 });

@@ -16,9 +16,10 @@
  *   4. 同一份文件的编辑排队（一次只跑一批）——用户可能在两个窗口里同时点；
  *   5. 落盘后广播 `office:changed`，面板重新渲染 + 网格重读。
  */
-import { copyFile, mkdir, readFile, readdir, unlink } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { createHash } from "node:crypto";
+import { basename, join, resolve } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import {
@@ -38,6 +39,12 @@ import {
   type OfficeStatus,
   type OfficeUnavailableReason,
 } from "../../shared/office.ts";
+import {
+  ConcurrencyLimiter,
+  OFFICE_RENDER_CONCURRENCY,
+  OfficeRenderCache,
+  renderCacheKey,
+} from "./render-cache.ts";
 import { fillMissingFormulaCaches, formulaCellKey, isNumericValue } from "./xlsx-cache.ts";
 import type { XlsxWriteResult } from "../../shared/xlsx.ts";
 import {
@@ -50,6 +57,13 @@ import {
   type OfficeRunResult,
   type OfficeRunner,
 } from "./cli.ts";
+
+/** 一份文件的渲染身份：stat 三件套之外必须带内容 sha256（同 tick 等长改写兜底） */
+interface RenderFileIdentity {
+  mtimeNs: string;
+  size: string;
+  contentHash: string;
+}
 
 /** 一份文件这一批改动的账（备份 + 累积的清单） */
 interface ChangeBatch {
@@ -82,6 +96,8 @@ export interface OfficeServiceDeps {
   /** 测试注入：换掉真 spawn / 时间 */
   run?: OfficeRunner;
   now?: () => number;
+  /** 测试注入：自定义渲染缓存预算（生产用默认 32 项 / 64 MB） */
+  renderCache?: OfficeRenderCache;
 }
 
 /**
@@ -101,15 +117,24 @@ export class OfficeService {
   private probe: ProbeResult | null = null;
   private miss: { failure: OfficeUnavailableReason; at: number } | null = null;
   private probedFor = "";
+  private readonly renderCache: OfficeRenderCache;
+  private readonly renderLimiter = new ConcurrencyLimiter(OFFICE_RENDER_CONCURRENCY);
+  private readonly renderFlights = new Map<string, { file: string; promise: Promise<OfficeRenderResult> }>();
+  private readonly renderGenerations = new Map<string, number>();
+  private renderEpoch = 0;
 
   constructor(deps: OfficeServiceDeps) {
     this.deps = deps;
+    this.renderCache = deps.renderCache ?? new OfficeRenderCache();
   }
 
-  /** 设置改了 / 用户点「重新检测」：丢掉验活缓存 */
+  /** 设置改了 / 用户点「重新检测」：丢掉验活缓存与渲染缓存（二进制可能换了） */
   invalidate(): void {
     this.probe = null;
     this.miss = null;
+    this.renderEpoch += 1;
+    this.renderCache.clear();
+    this.renderFlights.clear();
   }
 
   /** 当前二进制（已验活）；不可用时 failure 说明试过哪儿 */
@@ -152,9 +177,136 @@ export class OfficeService {
   async render(file: string): Promise<OfficeRenderResult> {
     const current = await this.current();
     if (!current.ok) return { kind: "unavailable", failure: { code: "not-installed", reason: current.failure } };
-    const rendered = await renderOfficeHtml(current.bin, file, this.runner);
-    if (!rendered.ok) return { kind: "unavailable", failure: rendered.failure };
-    return { kind: "html", html: rendered.html, version: current.version, elapsedMs: rendered.elapsedMs };
+    const canonical = await this.canonicalPath(file);
+    const identity = await this.fileIdentity(canonical);
+    if (identity === null) {
+      // 文件 stat 不到（被删 / 无权限）：仍然让 officecli 试一次，拿到它原来的失败原因；
+      // 不进缓存、不参与在途合并（没有可用的失效依据）。
+      const rendered = await this.renderLimiter.run(() => renderOfficeHtml(current.bin, file, this.runner));
+      if (!rendered.ok) return { kind: "unavailable", failure: rendered.failure };
+      return { kind: "html", html: rendered.html, version: current.version, elapsedMs: rendered.elapsedMs };
+    }
+    const key = renderCacheKey({
+      realPath: canonical,
+      mtimeNs: identity.mtimeNs,
+      size: identity.size,
+      contentHash: identity.contentHash,
+      version: current.version,
+    });
+    const cached = this.renderCache.get(key);
+    if (cached !== undefined) return { kind: "html", html: cached, version: current.version, elapsedMs: 0 };
+    const existing = this.renderFlights.get(key);
+    if (existing !== undefined) return await existing.promise;
+    const tracked = this.renderWithRetry(
+      current,
+      file,
+      canonical,
+      identity,
+      this.renderEpoch,
+      this.renderGenerations.get(canonical) ?? 0,
+    ).finally(() => {
+      const entry = this.renderFlights.get(key);
+      if (entry !== undefined && entry.promise === tracked) this.renderFlights.delete(key);
+    });
+    this.renderFlights.set(key, { file: canonical, promise: tracked });
+    return await tracked;
+  }
+
+  /**
+   * 真正跑一次渲染，并在返回前复核文件指纹 / 失效代数：
+   *   - 未变（stat 与内容 sha256 都一致）：写进缓存并返回；
+   *   - 渲染期间被编辑 / 回退 / 外部改动：不写缓存，按新指纹重跑一次（最多两次），
+   *     避免把改前的旧 HTML 交给改后发起的调用方；
+   *   - 失败（含超时 / 输出不像 HTML）：原样降级，不写缓存。
+   */
+  private async renderWithRetry(
+    current: { bin: string; version: string },
+    file: string,
+    canonical: string,
+    initial: RenderFileIdentity,
+    initialEpoch: number,
+    initialGeneration: number,
+  ): Promise<OfficeRenderResult> {
+    let identity = initial;
+    let epoch = initialEpoch;
+    let generation = initialGeneration;
+    let attempt = 0;
+    for (;;) {
+      const key = renderCacheKey({
+        realPath: canonical,
+        mtimeNs: identity.mtimeNs,
+        size: identity.size,
+        contentHash: identity.contentHash,
+        version: current.version,
+      });
+      const cached = this.renderCache.get(key);
+      if (cached !== undefined) return { kind: "html", html: cached, version: current.version, elapsedMs: 0 };
+      const rendered = await this.renderLimiter.run(() => renderOfficeHtml(current.bin, file, this.runner));
+      if (!rendered.ok) return { kind: "unavailable", failure: rendered.failure };
+      const result: OfficeRenderResult = {
+        kind: "html",
+        html: rendered.html,
+        version: current.version,
+        elapsedMs: rendered.elapsedMs,
+      };
+      const after = await this.fileIdentity(canonical);
+      const unchanged =
+        after !== null &&
+        after.mtimeNs === identity.mtimeNs &&
+        after.size === identity.size &&
+        after.contentHash === identity.contentHash &&
+        epoch === this.renderEpoch &&
+        generation === (this.renderGenerations.get(canonical) ?? 0);
+      if (unchanged) {
+        this.renderCache.set(key, canonical, rendered.html);
+        return result;
+      }
+      if (after === null) return result;
+      attempt += 1;
+      if (attempt >= 2) return result;
+      // 渲染期间文件 / 缓存代数变了：按新指纹重来一次（缓存可能已被新渲染填上）
+      identity = after;
+      epoch = this.renderEpoch;
+      generation = this.renderGenerations.get(canonical) ?? 0;
+    }
+  }
+
+  private async canonicalPath(file: string): Promise<string> {
+    try {
+      return await realpath(file);
+    } catch {
+      return resolve(file);
+    }
+  }
+
+  /**
+   * 渲染前的文件身份：**先异步读内容算 sha256，再取 stat**。mtime/size 在同 tick 内可能
+   * 完全不变（Word 保存 / 脚本覆写常见），内容哈希才能判定「文件到底换没换」。
+   * 读不到（被删 / 无权限）返回 null：走原来的无缓存降级路径。
+   */
+  private async fileIdentity(path: string): Promise<RenderFileIdentity | null> {
+    try {
+      const bytes = await readFile(path);
+      const info = await stat(path, { bigint: true });
+      return {
+        mtimeNs: info.mtimeNs.toString(),
+        size: info.size.toString(),
+        contentHash: createHash("sha256").update(bytes).digest("hex"),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 一份文件变了（编辑 / 回退 / 通知）：清掉它的缓存、在途合并，并抬代数阻止旧在途结果回填 */
+  private async invalidateRender(file: string): Promise<void> {
+    const canonical = await this.canonicalPath(file);
+    this.renderGenerations.set(canonical, (this.renderGenerations.get(canonical) ?? 0) + 1);
+    this.renderCache.invalidateFile(canonical);
+    for (const [key, flight] of this.renderFlights) {
+      if (flight.file !== canonical) continue;
+      this.renderFlights.delete(key);
+    }
   }
 
   /** 读一个 DOM 子树给 agent（路径语法与预览里的 data-path 同源） */
@@ -222,7 +374,11 @@ export class OfficeService {
 
   /** agent 的一次批改（`edit_office`） */
   edit(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
-    return this.queue(this.key(sessionId, file), () => this.applyEdits(sessionId, file, ops));
+    // 失效必须在队列任务第一句：先 await realpath 再入队会让同文件的调用乱序
+    return this.queue(this.key(sessionId, file), async () => {
+      await this.invalidateRender(file);
+      return this.applyEdits(sessionId, file, ops);
+    });
   }
 
   /**
@@ -240,12 +396,14 @@ export class OfficeService {
     changes: readonly OfficeChange[],
   ): Promise<XlsxWriteResult> {
     return this.queue(this.key(sessionId, file), async () => {
+      await this.invalidateRender(file);
       const batch = await this.ensureBackup(sessionId, file, this.now());
       const result = await apply();
       if (result.kind !== "ok") {
         await this.discardEmptyBatch(sessionId, file, batch);
         return result;
       }
+      await this.invalidateRender(file);
       await this.record(sessionId, file, batch, changes);
       this.notify(file, changes.length);
       return result;
@@ -254,7 +412,10 @@ export class OfficeService {
 
   /** 回退这一批（用备份还原整份文件） */
   revert(sessionId: string, file: string): Promise<OfficeRevertResult> {
-    return this.queue(this.key(sessionId, file), () => this.revertBatch(sessionId, file));
+    return this.queue(this.key(sessionId, file), async () => {
+      await this.invalidateRender(file);
+      return this.revertBatch(sessionId, file);
+    });
   }
 
   private get runner(): OfficeRunner {
@@ -382,6 +543,7 @@ export class OfficeService {
       };
       const { items: changes, failures } = officeChangesFromBatch(ops, synthetic, readResults, startedAt);
       await this.fillFormulaCaches(current.bin, file);
+      await this.invalidateRender(file);
       await this.record(sessionId, file, batch, changes);
       this.notify(file, changes.length);
       return {
@@ -401,6 +563,7 @@ export class OfficeService {
     }
     const { items: changes, failures } = officeChangesFromBatch(ops, report, readResults, startedAt);
     await this.fillFormulaCaches(current.bin, file);
+    await this.invalidateRender(file);
     await this.record(sessionId, file, batch, changes);
     this.notify(file, changes.length);
     return {
@@ -496,6 +659,7 @@ export class OfficeService {
     }
     const restored = batch.items.length;
     this.batches.delete(key);
+    await this.invalidateRender(file);
     // 回退成功 = 这一批结束：备份与清单一起删掉（留着就是下一轮编辑认领到旧备份）
     if (batch.backup !== null) {
       await unlink(`${batch.backup}.json`).catch(() => undefined);
