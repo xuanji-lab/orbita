@@ -36,7 +36,7 @@ import {
   type LatexPlan,
   type LatexProjectConfig,
 } from "./resolve.ts";
-import { closureContains, includeClosure, newestInClosure } from "./includes.ts";
+import { closureContains, includeClosure, newestInClosure, realIncludeDeps } from "./includes.ts";
 
 /** 项目探测里算「源码」的扩展名：改这些会让 PDF 过期 */
 const SOURCE_EXTS = new Set([".tex", ".bib", ".cls", ".sty"]);
@@ -195,11 +195,16 @@ export function describeLatexProject(
 
   /** 每个 root 的闭包：只在算 focusedRoot（给了 file）时建；否则只为 active root 建 */
   const closures = new Map<string, ReturnType<typeof includeClosure>>();
+  /** 闭包的读取边界：授权根（给了就用它，兼容 root 在子目录、`\input{../shared/…}` 的
+   * 正常论文）；没给时用项目目录——不给授权就按项目自己收窄，不复用文件面板的权。 */
+  const includeBoundary = options.boundary !== undefined && options.boundary.length > 0
+    ? options.boundary
+    : dir;
   const closureOf = (rootPath: string): ReturnType<typeof includeClosure> => {
     const key = pathKey(rootPath);
     const cached = closures.get(key);
     if (cached !== undefined) return cached;
-    const closure = includeClosure(resolve(dir, rootPath));
+    const closure = includeClosure(resolve(dir, rootPath), realIncludeDeps, includeBoundary);
     closures.set(key, closure);
     return closure;
   };

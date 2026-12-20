@@ -152,4 +152,31 @@ describe("scanUnusedCitations —— 只认当前 root 的包含闭包", () => {
     assert.equal(report.rootFound, false);
     assert.deepEqual(report.entries, []);
   });
+
+  test("`\\input{../outside}` 的根外文件不读：它引的 beta 仍算未使用", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-unused-outside-"));
+    try {
+      const proj = join(dir, "proj");
+      await mkdir(proj);
+      await mkdir(join(dir, "outside"));
+      await writeFile(join(proj, "main.tex"), [
+        "\\documentclass{article}",
+        "\\cite{alpha}",
+        "\\input{../outside/ch}",
+        "\\bibliography{refs}",
+      ].join(LF));
+      await writeFile(join(dir, "outside", "ch.tex"), "\\citep{beta}");
+      await writeFile(join(proj, "refs.bib"), [
+        "@article{alpha, title = {A}, year = {2020}}",
+        "@article{beta, title = {B}, year = {2021}}",
+      ].join(LF));
+
+      const report = scanUnusedCitations(join(proj, "main.tex"), collectCiteLibrary(proj));
+      assert.equal(report.rootFound, true);
+      assert.deepEqual(report.entries.map((item) => item.key), ["beta"], "根外文件里的 \\cite 不算数");
+      assert.equal(report.truncated, true, "有根外目标：清单可能不全");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

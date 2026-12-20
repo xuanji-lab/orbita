@@ -23,12 +23,15 @@ import {
   includeKey,
   readSourceText,
   realIncludeDeps,
+  type IncludeBoundary,
   type IncludeDeps,
 } from "./includes.ts";
 
 export interface LatexNavOptions {
   /** 当前打开的文件（绝对路径）：据此算「它属于哪些 root」与聚合用的 `root` */
   file?: string | null;
+  /** 读取边界（授权根）；省略时用项目目录（`buildIncludeGraph` 的缺省） */
+  boundary?: IncludeBoundary;
 }
 
 /** 绝对路径 → 相对项目目录、正斜杠（界面与测试都按这一种形状断言） */
@@ -51,7 +54,7 @@ export function buildLatexNav(
   deps: IncludeDeps = realIncludeDeps,
 ): LatexNav {
   const dir = resolve(projectDir);
-  const graph = buildIncludeGraph(dir, roots, deps);
+  const graph = buildIncludeGraph(dir, roots, deps, options.boundary);
 
   const files: LatexNavFile[] = [];
   for (const node of graph.nodes.values()) {

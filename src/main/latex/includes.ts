@@ -18,19 +18,33 @@
  * 上限（深度 4 / 文件 200 / 单文件 2 MB）**只防病态仓，不静默**：撞上限置
  * `truncated`，调用方退回项目级判定，宁可多报一次「脏」，也不漏掉一次该编的改动。
  *
+ * **读取边界**（2026-12）：源文件里的 `\input{../../../secret}` 或绝对路径能让这张图
+ * 去读项目外的文件——闭包与图都**只读边界内的文件**。判据两道：先词法（resolve 之后
+ * 是否在边界内），再 realpath（symlink / junction 解析后是否仍在边界内）。边界由调用方
+ * 给（文件面板的授权根 / 项目目录）；不给时闭包用 root 所在目录、图用项目目录，
+ * 宁可小不可大。
+ * 根外目标**在读取之前**就被拒绝：它不进 `files` / `nodes`，只记进 `outside` / `limits`，
+ * 并把 `truncated` 置真——闭包不全这件事不能瞒着调用方。
+ *
  * subfiles 的单章编译（`\documentclass[../main.tex]{subfiles}`）这一轮不做，但闭包
  * 已经认 `\subfile`：root 模型不挡它——单章自己的 root 就是那份 .tex，闭包只跟它
  * 包含的文件，不会把整本拖进来。
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
+import { isInside } from "../path-boundary.ts";
 import { stripTexComments } from "./index.ts";
 
 export interface IncludeClosure {
   /** 闭包里的文件（绝对路径、去重、已 resolve；不保证都存在） */
   files: string[];
-  /** 撞到深度 / 文件数 / 体积上限：闭包可能不全 */
+  /** 撞到深度 / 文件数 / 体积上限，或有根外目标被拒绝：闭包可能不全 */
   truncated: boolean;
+  /**
+   * 解析到了、但落在读取边界之外因此**没有读**的目标（绝对路径、去重、按发现顺序）。
+   * 闭包不含它们；有内容时 `truncated` 同时为真，调用方据此退回更保守的判定。
+   */
+  outside: string[];
 }
 
 /** 文件数上限：真实论文的闭包在几十份量级；200 给到「一章一个文件 + 图片不用管」 */
@@ -46,6 +60,12 @@ export interface IncludeDeps {
   read(path: string): string;
   exists(path: string): boolean;
   size(path: string): number | null;
+  /**
+   * 解析 symlink / junction 之后的真实路径；读不出来（不存在 / 无权限）回 null。
+   * 可选：缺省走 `realpathSync.native`。注入假盘时不给它——不存在的东西没有真实路径，
+   * 判据会退回词法那一档（读也读不到内容）。
+   */
+  realpath?(path: string): string | null;
 }
 
 export const realIncludeDeps: IncludeDeps = {
@@ -59,22 +79,50 @@ export const realIncludeDeps: IncludeDeps = {
       return null;
     }
   },
+  realpath: (path) => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return null;
+    }
+  },
 };
+
+/**
+ * 读取边界：一个目录或一组目录（含它们自己）。调用方给的是**授权根**
+ * （文件面板白名单 / 项目目录），不是「看起来像项目」的猜测。
+ */
+export type IncludeBoundary = string | readonly string[];
 
 /**
  * 从 `rootPath` 出发的 include 闭包（含 root 自己）。
  *
- * 读不了 root（不存在 / 没权限）时回 **null**：调用方必须退回项目级 mtime，
- * 「读不到」不等于「没有包含」。
+ * 读不了 root（不存在 / 没权限 / 在读取边界外）时回 **null**：调用方必须退回项目级
+ * mtime，「读不到」不等于「没有包含」。边界缺省是 root 所在目录。
  */
 export function includeClosure(
   rootPath: string,
   deps: IncludeDeps = realIncludeDeps,
+  boundary?: IncludeBoundary,
 ): IncludeClosure | null {
   const root = resolve(rootPath);
+  const inside = boundaryGuard(boundary, dirname(root), deps);
   const files: string[] = [];
+  const outside: string[] = [];
+  const outsideSeen = new Set<string>();
   const seen = new Map<string, true>();
   let truncated = false;
+
+  /** 根外目标：不读、不进闭包，但记下来——闭包不全这件事要说出去 */
+  const reject = (path: string): void => {
+    const key = pathKey(path);
+    if (outsideSeen.has(key)) return;
+    outsideSeen.add(key);
+    outside.push(resolve(path));
+  };
+
+  // root 本身在边界外：当作「读不到」（绝不先读再判）
+  if (!inside(root)) return null;
 
   const add = (path: string): boolean => {
     const key = pathKey(path);
@@ -100,6 +148,10 @@ export function includeClosure(
       const text = depth === 0 ? rootText : readSourceText(deps, file);
       if (text === null) continue;
       for (const target of includesOf(text, dirname(file), deps)) {
+        if (!inside(target)) {
+          reject(target);
+          continue;
+        }
         if (!add(target)) continue;
         next.push(target);
       }
@@ -107,7 +159,62 @@ export function includeClosure(
     }
     frontier = next;
   }
-  return { files, truncated };
+  // 深度到顶时还有没展开的一层：闭包不全，如实说（否则调用方以为它是完整的）
+  if (frontier.length > 0) truncated = true;
+  return { files, truncated: truncated || outside.length > 0, outside };
+}
+
+function boundaryRoots(boundary: IncludeBoundary | undefined, fallback: string): string[] {
+  const list = boundary === undefined
+    ? [fallback]
+    : typeof boundary === "string"
+      ? [boundary]
+      : boundary;
+  const roots = list.map((item) => resolve(item));
+  return roots.length === 0 ? [resolve(fallback)] : roots;
+}
+
+function realPathOf(deps: IncludeDeps, path: string): string | null {
+  try {
+    return deps.realpath === undefined ? realpathSync.native(path) : deps.realpath(path);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 读取边界的判定器：路径必须落在某个边界根里。
+ *
+ * 两道判据：词法（resolve 之后，Windows 大小写不敏感由 `isInside` 处理），再 realpath
+ * （两侧都解析 symlink / junction 后再判一次——根内一个链接指向根外，解析后落在根外，
+ * 当场不放）。目标不存在 / 读不出真实路径时只信词法：那时内容也读不到。
+ *
+ * 同一个路径只判一次（图里一个文件一条边，重复路径很多）。
+ */
+function boundaryGuard(
+  boundary: IncludeBoundary | undefined,
+  fallback: string,
+  deps: IncludeDeps,
+): (path: string) => boolean {
+  const roots = boundaryRoots(boundary, fallback);
+  const realRoots: string[] = [];
+  for (const root of roots) {
+    const real = realPathOf(deps, root);
+    if (real !== null) realRoots.push(real);
+  }
+  const cache = new Map<string, boolean>();
+  return (path: string): boolean => {
+    const key = pathKey(path);
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    let ok = roots.some((root) => isInside(root, path));
+    if (ok && realRoots.length > 0) {
+      const real = realPathOf(deps, path);
+      if (real !== null) ok = realRoots.some((root) => isInside(root, real));
+    }
+    cache.set(key, ok);
+    return ok;
+  };
 }
 
 /** 读一份 .tex：超过上限 / 读不了时 null（不是错误，只是「看不见」） */
@@ -249,12 +356,19 @@ export function candidatesOf(
  * **不瞎猜**：候选全落空就是 unresolved（调用方据此提示「找不到这个文件」），
  * 不退回「第一个候选」——那样会跳到一个不存在的路径上。闭包（mtime 层）才需要
  * 记下「没找到的那个路径」，它走 `candidatesOf` 自己取第一个。
+ *
+ * **这里不管读取边界**：调用方（图）还要在读到内容前判一次，没通过就不读。
  */
 export function resolveInclude(
   name: string,
   bases: readonly string[],
   deps: IncludeDeps = realIncludeDeps,
 ): string | null {
+  return firstExisting(name, bases, deps);
+}
+
+/** 候选里第一个存在的文件；一个都不存在回 null */
+function firstExisting(name: string, bases: readonly string[], deps: IncludeDeps): string | null {
   for (const candidate of candidatesOf(name, bases)) {
     if (deps.exists(candidate)) return candidate;
   }
@@ -285,7 +399,7 @@ export interface IncludeNode {
 }
 
 /** 撞上限的那一种，`at` 是撞上的那个文件 */
-export type IncludeLimitKind = "depth" | "nodes" | "cycle";
+export type IncludeLimitKind = "depth" | "nodes" | "cycle" | "outside";
 
 export interface IncludeLimit {
   kind: IncludeLimitKind;
@@ -323,13 +437,19 @@ export const INCLUDE_MAX_NODES = 2000;
  *
  * 环（A→B→A）与深度 / 文件数上限都记进 `limits`，不静默：边仍然指向目标（它能
  * 点开、能标出类型），只是不再往下展开。
+ *
+ * **读取边界**：root 与每条边的目标都要在 `boundary` 内（缺省是项目目录）。根外目标
+ * 不建节点、不读内容：边记成 `target: null`（与「找不到」同一档——它确实读不到），
+ * 同时记一条 `{ kind: "outside" }` 上限，`truncated` 置真。
  */
 export function buildIncludeGraph(
   projectDir: string,
   roots: readonly string[],
   deps: IncludeDeps = realIncludeDeps,
+  boundary?: IncludeBoundary,
 ): IncludeGraph {
   const dir = resolve(projectDir);
+  const inside = boundaryGuard(boundary, dir, deps);
   const nodes = new Map<string, IncludeNode>();
   const limits: IncludeLimit[] = [];
   let nodesCapped = false;
@@ -360,6 +480,11 @@ export function buildIncludeGraph(
 
   for (const root of roots) {
     const rootPath = resolve(root);
+    // root 本身在边界外：不建节点、不读，但要说出来
+    if (!inside(rootPath)) {
+      limits.push({ kind: "outside", at: rootPath });
+      continue;
+    }
     const rootNode = ensure(rootPath);
     if (rootNode === null) break;
     addRoot(rootNode, rootPath);
@@ -376,14 +501,20 @@ export function buildIncludeGraph(
       const text = readSourceText(deps, path);
       if (text === null) return;
       const bases = [rootDir, dirname(path), dir];
-      node.includes = includeRefs(text).map((ref) => ({
-        command: ref.command,
-        raw: ref.raw,
-        line: ref.line,
-        argFrom: ref.argFrom,
-        argTo: ref.argTo,
-        target: resolveInclude(ref.raw, bases, deps),
-      }));
+      node.includes = includeRefs(text).map((ref) => {
+        const hit = firstExisting(ref.raw, bases, deps);
+        // 根外目标：不读内容，边按 unresolved 记（它确实打不开）
+        const outsideHit = hit !== null && !inside(hit);
+        if (outsideHit) limits.push({ kind: "outside", at: hit });
+        return {
+          command: ref.command,
+          raw: ref.raw,
+          line: ref.line,
+          argFrom: ref.argFrom,
+          argTo: ref.argTo,
+          target: hit === null || outsideHit ? null : hit,
+        };
+      });
       for (const edge of node.includes) {
         if (edge.target === null) continue;
         const child = ensure(edge.target);
