@@ -13,7 +13,7 @@
  * 纯模块（不 import electron），可被 node --test 直接测。
  */
 import PptxGenJS from "pptxgenjs";
-import { IMAGE_MIME, type ImageInfo } from "../../shared/image-size.ts";
+import { IMAGE_MIME, readImageInfo, type ImageInfo } from "../../shared/image-size.ts";
 import { BASIC_FONTS } from "../../shared/slides-export.ts";
 import { footerElement } from "../../shared/slides-footer.ts";
 import {
@@ -224,7 +224,9 @@ function placeholderLabel(src: string): string {
 function addImage(slide: PptxGenJS.Slide, element: ImageElement, opts: PptxOptions): void {
   const asset = opts.assets.get(element.src);
   const rotate = element.rotate === undefined ? {} : { rotate: element.rotate };
-  if (asset === undefined) {
+  // 魔数定身份：改名的文本 / 坏图不许被塞进 PPTX（表里漏掉或魔数不对都走占位框）
+  const detected = asset === undefined ? null : readImageInfo(asset.bytes);
+  if (asset === undefined || detected === null) {
     slide.addText(placeholderLabel(element.src), {
       x: inches(element.x),
       y: inches(element.y),
@@ -241,10 +243,10 @@ function addImage(slide: PptxGenJS.Slide, element: ImageElement, opts: PptxOptio
     });
     return;
   }
-  const mime = asset.info === null ? "image/png" : IMAGE_MIME[asset.info.format];
+  const mime = IMAGE_MIME[detected.format];
   const data = `${mime};base64,${Buffer.from(asset.bytes).toString("base64")}`;
-  const natural = asset.info;
-  if (natural === null || natural.width <= 0 || natural.height <= 0) {
+  const natural = asset.info ?? detected;
+  if (natural.width <= 0 || natural.height <= 0) {
     slide.addImage({ data, x: inches(element.x), y: inches(element.y), w: inches(element.w), h: inches(element.h), ...rotate });
     return;
   }

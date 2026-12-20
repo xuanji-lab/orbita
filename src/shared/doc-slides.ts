@@ -58,7 +58,10 @@ function lineTable(text: string): { offset: number; body: string; eol: number }[
     const nl = text.indexOf("\n", offset);
     const end = nl === -1 ? text.length : nl;
     const raw = text.slice(offset, end);
-    rows.push({ offset, body: raw.endsWith("\r") ? raw.slice(0, -1) : raw, eol: end });
+    const withoutCr = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    // UTF-8 BOM 不是内容：只在匹配 / 取页内容时剥掉，行首偏移跟着跳过它，原文里的字节仍由调用方保留
+    const first = rows.length === 0 && withoutCr.charCodeAt(0) === 0xfeff;
+    rows.push({ offset: first ? offset + 1 : offset, body: first ? withoutCr.slice(1) : withoutCr, eol: end });
     if (nl === -1) break;
     offset = nl + 1;
   }

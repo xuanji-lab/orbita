@@ -59,4 +59,11 @@ describe("marpToDeck", () => {
   it("空文稿也给一页空白", () => {
     assert.equal(marpToDeck("", "T").slides.length, 1);
   });
+
+  it("UTF-8 BOM 开头：首页标题与文字不丢，也不把 BOM 写进文本", () => {
+    const deck = marpToDeck(`\uFEFF${md}`, "T", new Map([["hawker.png", { src: "d.assets/hawker.png", width: 800, height: 600 }]]));
+    assert.equal(deck.slides.length, 3);
+    const first = deck.slides[0]?.elements[0];
+    assert.equal(first?.kind === "text" ? richTextToPlain(first.html) : null, "花园城市");
+  });
 });
