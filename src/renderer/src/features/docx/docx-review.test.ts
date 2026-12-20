@@ -9,9 +9,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { FolioReviewChange } from "@stll/folio-core/ai-edits";
-import type { DocxEditGroup } from "@shared/docx";
-import { buildReviewRows, describeRow, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
+import { DOCX_AI_AUTHOR, type DocxEditGroup } from "../../../../shared/docx.ts";
+import { buildReviewRows, describeRow, reviewAuthorLabel, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
 import { resolveRevisionGroup } from "./docx-apply.ts";
+import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import type { DocxEditorRef } from "@stll/folio-react";
 
@@ -276,5 +277,36 @@ describe("链式合并：同一处连续改两次（评审 P2）", () => {
     assert.equal(rows[0]?.before, "旧A");
     assert.equal(rows[0]?.after, "新C");
     assert.deepEqual(rows[0]?.revisionIds, [1, 2, 3, 4]);
+  });
+});
+
+describe("Orbita AI 修订署名（重开文档后仍认得出）", () => {
+  it("重开的 AI 替换（del + ins 同作者同时刻）折成一行，作者是 Orbita AI", () => {
+    const rows = buildReviewRows(
+      [],
+      [
+        change(11, "deletion", DOCX_AI_AUTHOR, "旧话"),
+        change(12, "insertion", DOCX_AI_AUTHOR, "新话"),
+      ],
+    );
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0]?.revisionIds, [11, 12]);
+    assert.equal(rows[0]?.author, DOCX_AI_AUTHOR);
+    assert.equal(rows[0]?.author, "Orbita AI");
+    assert.equal(rows[0]?.ours, false);
+    assert.equal(rows[0]?.kind, "replace");
+  });
+
+  it("审阅条作者标签：本会话 agent 行 / 重开的 Orbita AI 行都显示固定名，用户行照原名", () => {
+    assert.equal(reviewAuthorLabel({ author: "李四", ours: true }, zh.docx), "Orbita AI");
+    assert.equal(reviewAuthorLabel({ author: DOCX_AI_AUTHOR, ours: false }, zh.docx), "Orbita AI");
+    assert.equal(reviewAuthorLabel({ author: DOCX_AI_AUTHOR, ours: false }, en.docx), "Orbita AI");
+    assert.equal(reviewAuthorLabel({ author: "导师", ours: false }, zh.docx), "导师");
+    assert.equal(reviewAuthorLabel({ author: "", ours: false }, en.docx), en.docx.reviewAgent);
+  });
+
+  it("两个语言的 agentAuthor 都是固定 Orbita AI（不随界面语言变）", () => {
+    assert.equal(zh.docx.agentAuthor, DOCX_AI_AUTHOR);
+    assert.equal(en.docx.agentAuthor, DOCX_AI_AUTHOR);
   });
 });

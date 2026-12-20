@@ -30,6 +30,7 @@ import type {
   DocxParaIdStamp,
 } from "@shared/docx";
 import {
+  DOCX_AI_AUTHOR,
   DOCX_AUTOSAVE_DELAY_MS,
   DOCX_MAX_PAGES,
   estimateDocxPages,
@@ -737,7 +738,7 @@ function DocxSurface(props: {
           // 引擎的可编辑视图是**延迟创建**的：用户还没在文档里点过，视图可能根本不存于。
           // 写入前主动要一份（同工具栏命令的做法），再等一拍让引擎把它建出来
           if (attempt > 0) ref.ensureEditorView({ focus: false });
-          const outcome = applyDocxEdit({ ref, author: author === "" ? t.docx.agentAuthor : author }, next);
+          const outcome = applyDocxEdit({ ref, author: author === "" ? DOCX_AI_AUTHOR : author }, next);
           if (outcome.ok === false && outcome.reason === "not-ready") {
             await sleep(150);
             continue;

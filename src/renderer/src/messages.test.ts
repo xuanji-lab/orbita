@@ -145,6 +145,8 @@ const ALLOWED_LATIN = new Set([
   "Agent",
   "WebDev",
   "Orbita",
+  // Orbita 智能体写入 Word 修订时的固定作者名（两个语言同一写法，不译）
+  "AI",
   // 意图系统的本机服务与管线（召回走它；界面里只有名字没有第二写法）
   "intent-lab",
   "DeepSeek",

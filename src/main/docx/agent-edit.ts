@@ -11,8 +11,8 @@
  */
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { systemUserName } from "./metadata.ts";
 import {
+  DOCX_AI_AUTHOR,
   isDocxFile,
   type DocxAgentEditRequest,
   type DocxEditOutcome,
@@ -67,8 +67,9 @@ export async function applyDocxEditRequest(
   const message: DocxEditRequestMessage = {
     requestId: `docx-edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     sessionId: event.sessionId,
-    // 修订署名是用户本人（与保存时的作者戳同一口径，见 metadata.ts）；模型不能指定
-    author: systemUserName(),
+    // agent 写进去的修订固定署名 Orbita AI（不随界面语言 / 系统账户名变化）；
+    // 用户批注与手动编辑仍走 opened.author；模型不能指定作者
+    author: DOCX_AI_AUTHOR,
     // 路径已在主进程核准（realpath 之后），renderer 拿它去认「是不是我这份文档」
     request: { ...event.request, path: target.path, sessionId: event.sessionId, workspaceId: event.workspaceId },
   };

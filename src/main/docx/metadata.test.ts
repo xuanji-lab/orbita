@@ -6,6 +6,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import JSZip from "jszip";
+import { DOCX_AI_AUTHOR } from "../../shared/docx.ts";
 import { stampDocxAuthor, systemUserName } from "./metadata.ts";
 import { readZipEntryText } from "./zip.ts";
 
@@ -219,5 +220,63 @@ describe("stampDocxAuthor / 字节纪律", () => {
 
   test("systemUserName 非空（真机账户名）", () => {
     assert.ok(systemUserName().length > 0);
+  });
+});
+
+describe("stampDocxAuthor / Orbita AI 署名与用户署名", () => {
+  test("AI 修订的 w:ins / w:del author 保持 Orbita AI，不被保存人洗掉", async () => {
+    const document =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+      `<w:p><w:del w:id="1" w:author="${DOCX_AI_AUTHOR}" w:date="2026-10-22T15:59:25Z"><w:r><w:delText>旧话</w:delText></w:r></w:del>` +
+      `<w:ins w:id="2" w:author="${DOCX_AI_AUTHOR}" w:date="2026-10-22T15:59:25Z"><w:r><w:t>新话</w:t></w:r></w:ins></w:p>` +
+      `</w:body></w:document>`;
+    const out = stampDocxAuthor(await zipOf({ "word/document.xml": document }), { name: "李四", now: NOW });
+    const doc = text(out, "word/document.xml");
+    assert.match(doc, /w:author="Orbita AI"/);
+    assert.doesNotMatch(doc, /w:author="李四"/);
+    assert.match(doc, /<w:del /);
+    assert.match(doc, /<w:ins /);
+  });
+
+  test("原 creator 保留，lastModifiedBy 是当前保存用户；AI 修订不被 core 戳动", async () => {
+    const core = CORE("张三");
+    const document =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+      `<w:p><w:ins w:id="2" w:author="${DOCX_AI_AUTHOR}" w:date="2026-10-22T15:59:25Z"><w:r><w:t>新话</w:t></w:r></w:ins></w:p>` +
+      `</w:body></w:document>`;
+    const out = stampDocxAuthor(await zipOf({ "docProps/core.xml": core, "word/document.xml": document }), {
+      name: "李四",
+      now: NOW,
+    });
+    const stampedCore = text(out, "docProps/core.xml");
+    assert.match(stampedCore, /<dc:creator>张三<\/dc:creator>/);
+    assert.match(stampedCore, /<cp:lastModifiedBy>李四<\/cp:lastModifiedBy>/);
+    assert.match(text(out, "word/document.xml"), /w:author="Orbita AI"/);
+  });
+
+  test("creator 本身就是 Orbita AI 时也不当作工具名替换", async () => {
+    const out = stampDocxAuthor(await zipOf({ "docProps/core.xml": CORE(DOCX_AI_AUTHOR) }), {
+      name: "李四",
+      now: NOW,
+    });
+    const stampedCore = text(out, "docProps/core.xml");
+    assert.match(stampedCore, /<dc:creator>Orbita AI<\/dc:creator>/);
+    assert.match(stampedCore, /<cp:lastModifiedBy>李四<\/cp:lastModifiedBy>/);
+  });
+
+  test("comments.xml 里用户与 AI 的 author 都保持原样", async () => {
+    const comments =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
+      `<w:comment w:id="0" w:author="李四" w:initials="李" w:date="2026-10-22T15:59:25Z"><w:p><w:r><w:t>用户批注</w:t></w:r></w:p></w:comment>` +
+      `<w:comment w:id="1" w:author="${DOCX_AI_AUTHOR}" w:initials="OA" w:date="2026-10-22T15:59:25Z"><w:p><w:r><w:t>AI 批注</w:t></w:r></w:p></w:comment>` +
+      `</w:comments>`;
+    const out = stampDocxAuthor(await zipOf({ "word/comments.xml": comments }), { name: "李四", now: NOW });
+    const after = text(out, "word/comments.xml");
+    assert.match(after, /w:author="李四"/);
+    assert.match(after, /w:author="Orbita AI"/);
+    assert.doesNotMatch(after, /stella|pandoc/i);
   });
 });
