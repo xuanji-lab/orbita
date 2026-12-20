@@ -2,7 +2,7 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { RequestBroker } from "./request-broker.ts";
 import { createSlidesTools } from "./slides-tools.ts";
@@ -32,6 +32,16 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
   await rm(outside, { recursive: true, force: true });
 });
+
+/**
+ * 在 linkPath 造一个指向 target 目录的链接。
+ * Windows 无符号链接权限时 symlink 会 EPERM；junction 不需要特权（只能指目录，用例里再取目录内的文件）。
+ * POSIX 仍用真 symlink。
+ */
+async function linkDir(target: string, linkPath: string): Promise<void> {
+  if (process.platform === "win32") await symlink(target, linkPath, "junction");
+  else await symlink(target, linkPath);
+}
 
 async function run(name: string, params: Record<string, unknown>) {
   const tool = tools[name] as ToolDefinition;
@@ -138,19 +148,31 @@ describe("slides tools", () => {
     await assert.rejects(() => run("slides_insert_image", { path, slide: 4, image_path: "attached:3" }), /Only 1 attached image/);
   });
 
-  it("图片来源闸：../ 越界、工作区外绝对路径、symlink 指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", async () => {
+  it("图片来源闸：../ 越界、工作区外绝对路径、链接（Windows junction / POSIX symlink）指到外面都拒（insert_image 与 write 的图片槽位同一道闸）", async () => {
     const path = "花园城市新加坡.slides.json";
-    await writeFile(join(outside, "secret.png"), PNG);
-    // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟
-    const parentRelative = `../${join(outside, "secret.png").split("/").slice(-2).join("/")}`;
+    const secret = join(outside, "secret.png");
+    await writeFile(secret, PNG);
+    // ../ 越界：outside 与 dir 同在 tmpdir 下，是 dir 的兄弟；relative 按平台分隔符构造
+    const parentRelative = relative(dir, secret);
+    assert.ok(parentRelative.startsWith(`..${sep}`) && !isAbsolute(parentRelative), `应构造出工作区外的相对路径：${parentRelative}`);
     await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: parentRelative }), /outside the workspace/);
-    await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: join(outside, "secret.png") }), /outside the workspace/);
-    await symlink(join(outside, "secret.png"), join(dir, "link.png"));
-    await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: "link.png" }), /outside the workspace/);
-    await assert.rejects(
-      () => run("slides_write", { path, slides: [{ layout: "image-right", slots: { title: "x", bullets: ["a"], image: join(outside, "secret.png") } }] }),
-      /outside the workspace/,
-    );
+    await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: secret }), /outside the workspace/);
+    const linkDirPath = join(dir, "outside-link");
+    await linkDir(outside, linkDirPath);
+    try {
+      const linkedImage = join("outside-link", "secret.png");
+      await assert.rejects(() => run("slides_insert_image", { path, slide: 3, image_path: linkedImage }), /outside the workspace/);
+      await assert.rejects(
+        () => run("slides_write", { path, slides: [{ layout: "image-right", slots: { title: "x", bullets: ["a"], image: secret } }] }),
+        /outside the workspace/,
+      );
+      await assert.rejects(
+        () => run("slides_write", { path, slides: [{ layout: "image-right", slots: { title: "x", bullets: ["a"], image: linkedImage } }] }),
+        /outside the workspace/,
+      );
+    } finally {
+      await rm(linkDirPath, { recursive: true, force: true });
+    }
     // 越界的图没有被拷进 assets
     assert.equal((await readdir(join(dir, "花园城市新加坡.assets"))).includes("secret.png"), false);
     // 根外且不存在：仍报找不到（不泄露「外面有没有这个文件」之外的信息，也不当成越界）
