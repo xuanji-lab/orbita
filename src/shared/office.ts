@@ -136,6 +136,12 @@ export interface OfficeChanges {
   /** 这批改动开始前的备份（在主进程的 userData 里；回退用它还原） */
   backup: string | null;
   startedAt: number | null;
+  /**
+   * 这批改动被**中断在写盘途中**（agent 那一轮被停，OfficeCLI 已 spawn 后被杀）：
+   * 无法确认到底写进去了什么，所以清单可能不完整甚至为空。backup 是这批开始前的整份
+   * 文件，回退能把这一批整个撤掉——UI 不能因为 items 为空就不显示回退入口。
+   */
+  interrupted?: boolean;
 }
 
 /** `edit_office` 的一次操作。add 的 path 是**父路径**（往哪加），set/remove 是目标路径 */

@@ -10614,6 +10614,11 @@ a.latex-setup-action {
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
+.office-changes-note {
+  margin: 0 0 var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
 .office-changes-actions {
   display: flex;
   align-items: center;

@@ -22,6 +22,7 @@ import {
 } from "../agent/session-roots.ts";
 import { isInside } from "../path-boundary.ts";
 import type { DocxExporter } from "./export.ts";
+import { isAborted } from "../abort.ts";
 
 export interface DocxExportSettings {
   pandocPath: string | null;
@@ -34,14 +35,25 @@ export interface DocxExportEvent {
   request: DocxExportRequest;
 }
 
+/** 取消时的回执（只会在迟到回执里出现，agent 已丢掉那次等待） */
+const CANCELLED_OUTCOME: DocxExportOutcome = {
+  ok: false,
+  code: "cancelled",
+  error: "The export was stopped before it finished. pandoc was terminated and the target file was left untouched.",
+  warnings: [],
+};
+
 export async function applyDocxExportRequest(
   exporter: Pick<DocxExporter, "export">,
   sessions: SessionRootsSource,
   workspaces: WorkspaceRootsSource,
   settings: () => Promise<DocxExportSettings>,
   event: DocxExportEvent,
+  signal?: AbortSignal,
 ): Promise<DocxExportOutcome> {
   try {
+    // 那一轮已经被停掉：授权与模板体检都不必做，直接回「已停止」（工具那边已按 Stopped 返回）
+    if (isAborted(signal)) return CANCELLED_OUTCOME;
     const roots = await sessionAuthorizedRoots(sessions, workspaces, event.sessionId);
     if (roots.length === 0) {
       return { ok: false, code: "out-of-scope", error: "This session has no authorized directory.", warnings: [] };
@@ -67,14 +79,17 @@ export async function applyDocxExportRequest(
 
     const current = await settings();
     const mode = isDocxTemplateMode(current.templateMode) ? current.templateMode : "default";
-    return await exporter.export({
-      sourcePath: source.path,
-      outPath: out.path,
-      pandocPath: current.pandocPath ?? undefined,
-      explicitTemplate,
-      templateMode: mode,
-      customTemplatePath: current.customTemplatePath,
-    });
+    return await exporter.export(
+      {
+        sourcePath: source.path,
+        outPath: out.path,
+        pandocPath: current.pandocPath ?? undefined,
+        explicitTemplate,
+        templateMode: mode,
+        customTemplatePath: current.customTemplatePath,
+      },
+      signal,
+    );
   } catch (cause) {
     return {
       ok: false,

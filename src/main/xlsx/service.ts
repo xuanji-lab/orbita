@@ -10,6 +10,9 @@
  *     `exit` 若无条件清空 pending，就会把新线程的在途请求一起拒掉（评审在 #341 抓到）。
  *   - 有内存上限与总超时：50 MB 限的是压缩后大小，病态工作簿解压后可以吃掉几个 GB。
  *     超时或撞上限就**丢弃整条线程**（半途的解析没法中断），下一次请求重建。
+ *   - **取消只结自己**（2026-12-20）：宿主切文件 / 切表 / 卸载时带 AbortSignal，只从
+ *     在途表里摘掉那一条并拒掉它；线程不杀、其他在途请求不受牵连（线程是好用的，
+ *     只是这一条没人等了）。它随后交回的回执按不认识的 id 丢弃。
  *
  * 线程入口是打包产物 `out/main/xlsx-worker.js`（与本文件同目录），不是 `worker.ts`
  * 源码：dev 与打包后都是「主进程 bundle 的邻居」。
@@ -35,6 +38,8 @@ interface PendingRequest {
   reject: (error: Error) => void;
   /** 总超时计时器（settle 时清掉，别让它在结果回来以后还挂着） */
   timer: ReturnType<typeof setTimeout>;
+  /** 取消监听器（送进来的 AbortSignal 的）；settle 时摘掉 */
+  detach?: () => void;
 }
 
 /**
@@ -45,6 +50,12 @@ export const XLSX_PARSE_TIMEOUT_MS = 60_000;
 
 /** 解析线程的堆上限（MB）：正常工作簿远用不到；撞上就是病态文件，丢掉重建 */
 export const XLSX_WORKER_HEAP_MB = 1024;
+
+/**
+ * 一条请求被宿主取消（切文件 / 切表 / 面板卸载）时的错误。**只结这一条**：
+ * 解析线程不能中断、也不丢弃——同一条线程上别的在途请求照常回执（线程本身是好用的）。
+ */
+export const XLSX_CANCELLED_MESSAGE = "xlsx request cancelled";
 
 let worker: Worker | null = null;
 let nextId = 1;
@@ -57,12 +68,14 @@ function settle(id: number): PendingRequest | undefined {
   if (request === undefined) return undefined;
   pending.delete(id);
   clearTimeout(request.timer);
+  request.detach?.();
   return request;
 }
 
 function failPending(reason: string): void {
   for (const request of pending.values()) {
     clearTimeout(request.timer);
+    request.detach?.();
     request.reject(new Error(reason));
   }
   pending.clear();
@@ -106,17 +119,20 @@ function ensureWorker(): Worker {
 /**
  * 在解析线程里读一份 .xlsx（调用方已过白名单并确认扩展名）。
  * `timeoutMs` 只为测试注入更短的时限（同 read.ts 的 maxRows 一类），生产走常量。
+ * `signal` 是宿主的取消（切文件 / 切表 / 卸载）：只拒这一条，不杀线程、不牵连其他在途。
  */
 export function readXlsxInWorker(
   path: string,
   sheet: number,
   timeoutMs: number = XLSX_PARSE_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<XlsxPreview> {
   return post(
     (id) => ({ id, kind: "read", path, sheet }),
     (reply) => ("preview" in reply ? reply.preview : undefined),
     timeoutMs,
     "解析",
+    signal,
   );
 }
 
@@ -131,12 +147,14 @@ export function writeXlsxInWorker(
   edits: readonly XlsxCellEdit[],
   expected?: XlsxFingerprint,
   timeoutMs: number = XLSX_PARSE_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<XlsxWriteResult> {
   return post(
     (id) => ({ id, kind: "edit", path, edits: [...edits], ...(expected === undefined ? {} : { expected }) }),
     (reply) => ("result" in reply ? reply.result : undefined),
     timeoutMs,
     "保存",
+    signal,
   );
 }
 
@@ -149,7 +167,10 @@ function post<T>(
   pick: (reply: Extract<XlsxWorkerReply, { ok: true }>) => T | undefined,
   timeoutMs: number,
   label: string,
+  signal?: AbortSignal,
 ): Promise<T> {
+  // 已经取消了：连消息都不发（线程那边不必为一个没人等的请求白跑一遍解析）
+  if (signal?.aborted === true) return Promise.reject(new Error(XLSX_CANCELLED_MESSAGE));
   const target = ensureWorker();
   const id = nextId++;
   return new Promise<T>((resolve, reject) => {
@@ -160,7 +181,13 @@ function post<T>(
       failPending(`xlsx worker timed out after ${Math.round(timeoutMs / 1000)}s`);
       reject(new Error(`${label}超时（${Math.round(timeoutMs / 1000)} 秒），这个工作簿可能太大了`));
     }, timeoutMs);
-    pending.set(id, {
+    const onAbort = (): void => {
+      // 只结自己：从在途表里摘掉，线程留着（同线程上的其他请求还要它）。
+      // 线程随后交回的回执因为 id 不认识了被静默丢弃（见 ensureWorker 的 message 处理）。
+      if (settle(id) === undefined) return;
+      reject(new Error(XLSX_CANCELLED_MESSAGE));
+    };
+    const entry: PendingRequest = {
       settle: (reply) => {
         if (!reply.ok) {
           reject(new Error(reply.error));
@@ -172,7 +199,17 @@ function post<T>(
       },
       reject,
       timer,
-    });
+    };
+    pending.set(id, entry);
+    if (signal !== undefined) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.detach = () => signal.removeEventListener("abort", onAbort);
+      // 登记与挂监听之间 signal 刚好被触发：监听不会补发，自己补一刀（也不发消息）
+      if (signal.aborted === true) {
+        onAbort();
+        return;
+      }
+    }
     target.postMessage(request(id));
   });
 }

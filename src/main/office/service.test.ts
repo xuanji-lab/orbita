@@ -57,7 +57,8 @@ function fakeRunner(options: { failWrite?: boolean; failWrites?: number; timeout
     if (argv[0] === "get") return done(0, "/Sheet1\n/Sheet1/B2 (cell) \"42\"\n");
     if (argv[0] === "batch") {
       if (options.timeoutWrite === true) {
-        return { code: null, stdout: "", stderr: "", elapsedMs: 15_000, timedOut: true };
+        // 真 runOfficeCli 的超时只可能发生在进程已经起来之后
+        return { code: null, stdout: "", stderr: "", elapsedMs: 15_000, timedOut: true, spawned: true };
       }
       const items = JSON.parse(opts.stdin ?? "[]") as { command: string; path?: string; parent?: string; type?: string; props?: Record<string, string> }[];
       if (items.every((item) => item.command === "get")) {
@@ -269,15 +270,21 @@ describe("edit → 清单 → 回退", () => {
     assert.deepEqual(await readdir(join(dir, "backups")), []);
   });
 
-  test("写批次超时：回 ok:false 并说明备份位置，不把超时当成功", async () => {
+  test("写批次超时（已 spawn）：不当成功，保留备份与清单并说明可回退", async () => {
     const { run } = fakeRunner({ timeoutWrite: true });
     const office = service(run);
     const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
     assert.equal(outcome.ok, false);
-    assert.ok(!outcome.ok);
+    if (outcome.ok) return;
     assert.match(outcome.error, /timed out/);
-    // 空备份已经删掉：提示不能再说「备份还在 at —」
-    assert.doesNotMatch(outcome.error, /at —/);
+    assert.match(outcome.error, /may have been modified/);
+    assert.match(outcome.error, /revert the whole batch/);
+    // 与取消同一条规则：超时也可能已 rename，备份与落盘清单都要留着
+    const names = await readdir(join(dir, "backups"));
+    assert.equal(names.length, 2, `超时后备份与清单都应保留，实际：${names.join(", ")}`);
+    const changes = await office.changesOf("s1", file);
+    assert.notEqual(changes.backup, null);
+    assert.equal(changes.interrupted, true);
   });
 
   test("坏操作（全是不合法路径）→ 直接报错，不 spawn 写批次", async () => {
@@ -363,5 +370,339 @@ describe("edit → 清单 → 回退", () => {
     ]);
     assert.deepEqual(order, ["start", "end", "start", "end"]);
     assert.equal((await queued.changesOf("s1", file)).items.length, 2);
+  });
+});
+
+describe("取消（宿主停止这一轮）", () => {
+  /**
+   * 写批次时触发取消，并按真 runOfficeCli 被杀时的形状回 cancelled。
+   * `spawned` 是安全分界：false = 确定没起来（文件没动），true = 可能已写（结果不确定）。
+   */
+  function cancellingRunner(
+    controller: AbortController,
+    options: { spawned: boolean; writeBeforeAbort?: string },
+  ): OfficeRunner {
+    const base = fakeRunner().run;
+    return async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        if (options.writeBeforeAbort !== undefined) await writeFile(file, options.writeBeforeAbort);
+        controller.abort();
+        return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: options.spawned };
+      }
+      return base(b, argv, opts);
+    };
+  }
+
+  test("确定没 spawn 的取消：回 ok:false，空备份与清单都不留（无孤儿）", async () => {
+    const controller = new AbortController();
+    const office = service(cancellingRunner(controller, { spawned: false }));
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /cancelled before it could write/);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL", "没 spawn 就不该改盘");
+    assert.deepEqual(await readdir(join(dir, "backups")), [], "确定没写：空备份要删掉");
+    assert.equal((await office.changesOf("s1", file)).items.length, 0);
+  });
+
+  test("已 spawn 后取消：文件已改、备份保留、清单落盘可 adopt、可回退", async () => {
+    const controller = new AbortController();
+    const office = service(cancellingRunner(controller, { spawned: true, writeBeforeAbort: "AFTER-CANCEL" }));
+    const outcome = await office.edit(
+      "s1",
+      file,
+      [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }],
+      controller.signal,
+    );
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /may have been modified/);
+    assert.equal(await readFile(file, "utf8"), "AFTER-CANCEL", "测试前提：fake OfficeCLI 已经落盘");
+
+    // 备份 + 落盘清单都在（items 可以是空，但备份必须留）
+    const names = await readdir(join(dir, "backups"));
+    assert.equal(names.length, 2, `备份与清单都应保留，实际：${names.join(", ")}`);
+    assert.equal(names.some((name) => name.endsWith(".json")), true, "清单要落盘，重启后才认领得到");
+
+    const live = await office.changesOf("s1", file);
+    assert.notEqual(live.backup, null, "内存里这一批仍可回退");
+    assert.equal(live.interrupted, true, "UI 要知道这是「写盘途中被中断」而不是没有改动");
+
+    // 模拟重启：新的 service 内存里没有这一批，只能从备份旁边的清单 adopt
+    const restarted = service(cancellingRunner(controller, { spawned: false }));
+    const adopted = await restarted.changesOf("s1", file);
+    assert.notEqual(adopted.backup, null, "重启后要认领到这份备份");
+    assert.equal(adopted.interrupted, true);
+    const reverted = await restarted.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL", "回退把整批撤回到编辑之前");
+    assert.deepEqual(await readdir(join(dir, "backups")), [], "回退后备份与清单一起删");
+  });
+
+  test("已 spawn 后取消、同批前面已有成功改动：备份与已有清单都保留，回退仍可用", async () => {
+    const controller = new AbortController();
+    let writes = 0;
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        writes += 1;
+        if (writes === 1) return base(b, argv, opts);
+        controller.abort();
+        return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = service(run);
+    const first = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    assert.equal(first.ok, true);
+    const second = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/C3", props: { value: 2 } }], controller.signal);
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.match(second.error, /cancelled/);
+
+    const changes = await office.changesOf("s1", file);
+    assert.equal(changes.items.length, 1, "先成功的那条改动还在清单里");
+    assert.notEqual(changes.backup, null, "它的备份不能被取消路径删掉");
+    const reverted = await office.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
+  });
+
+  test("排队期间就被取消：不 spawn、不做备份", async () => {
+    const { run, calls } = fakeRunner();
+    const office = service(run);
+    const controller = new AbortController();
+    controller.abort();
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }], controller.signal);
+    assert.equal(outcome.ok, false);
+    assert.deepEqual(calls, [], "已取消的请求不该再起一个 OfficeCLI 进程");
+    assert.deepEqual(await readdir(join(dir, "backups")).catch(() => []), []);
+  });
+});
+
+describe("写超时（与取消同一条数据安全规则）", () => {
+  /** 写批次先落盘再超时（fake OfficeCLI 已经 rename 完但没来得及回执，真实会发生） */
+  function writeThenTimeoutRunner(spawned: boolean, content: string): OfficeRunner {
+    const base = fakeRunner().run;
+    return async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        await writeFile(file, content);
+        return { code: null, stdout: "", stderr: "", elapsedMs: 60_000, timedOut: true, spawned };
+      }
+      return base(b, argv, opts);
+    };
+  }
+
+  test("写盘后超时：文件已改、备份与清单都在、重启 adopt 后能整批回退", async () => {
+    const office = service(writeThenTimeoutRunner(true, "AFTER-TIMEOUT"));
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /timed out/);
+    assert.match(outcome.error, /may have been modified/);
+    assert.equal(await readFile(file, "utf8"), "AFTER-TIMEOUT", "测试前提：fake OfficeCLI 已经落盘");
+
+    const names = await readdir(join(dir, "backups"));
+    assert.equal(names.length, 2, `备份 + .json 都要留，实际：${names.join(", ")}`);
+    assert.equal(names.some((name) => name.endsWith(".json")), true);
+
+    const live = await office.changesOf("s1", file);
+    assert.equal(live.interrupted, true);
+    assert.notEqual(live.backup, null);
+
+    // 模拟重启：新 service 只能从磁盘认领这一批
+    const restarted = service(fakeRunner().run);
+    const adopted = await restarted.changesOf("s1", file);
+    assert.notEqual(adopted.backup, null);
+    assert.equal(adopted.interrupted, true);
+    const reverted = await restarted.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
+    assert.deepEqual(await readdir(join(dir, "backups")), []);
+  });
+
+  test("超时但进程没起来（spawned:false）：文件确定没动，空备份仍删掉", async () => {
+    const office = service(writeThenTimeoutRunner(false, "ORIGINAL"));
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 99 } }]);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /nothing was written/);
+    assert.deepEqual(await readdir(join(dir, "backups")), []);
+    assert.equal((await office.changesOf("s1", file)).items.length, 0);
+  });
+});
+
+describe("OfficeCLI 同目录暂存清理（F2）", () => {
+  const TEMP_HEX = "a".repeat(32);
+
+  test("取消后：本次新出现的 .<stem>.batch-<uuid>. <ext> 被清掉，运行前就有的残留不碰", async () => {
+    const controller = new AbortController();
+    const freshTemp = join(dir, `.book.batch-${TEMP_HEX}.xlsx`);
+    const preexisting = join(dir, `.book.batch-${"b".repeat(32)}.xlsx`);
+    await writeFile(preexisting, "left by an earlier crash");
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        await writeFile(freshTemp, "half-written");
+        await writeFile(file, "AFTER-CANCEL");
+        controller.abort();
+        return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = service(run);
+    await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }], controller.signal);
+    assert.equal(existsSync(freshTemp), false, "本次被杀的进程留下的暂存必须清掉");
+    assert.equal(existsSync(preexisting), true, "不是本次新出现的文件（可能是别人的 / 上次残留）不能删");
+  });
+
+  test("超时后：同样清掉本次新出现的暂存", async () => {
+    const freshTemp = join(dir, `.book.batch-${"c".repeat(32)}.xlsx`);
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        await writeFile(freshTemp, "half-written");
+        return { code: null, stdout: "", stderr: "", elapsedMs: 60_000, timedOut: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = service(run);
+    await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    assert.equal(existsSync(freshTemp), false);
+  });
+});
+
+describe("中断批次的生命周期（F1 / F4 / F5）", () => {
+  test("F1 中断 edit 之后再遇读阶段取消：backup + json 仍在，adopt 后仍可回退", async () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    let phase: "write" | "read" = "write";
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch") {
+        if (phase === "write" && opts.stdin?.includes('"set"') === true) {
+          await writeFile(file, "AFTER-INTERRUPT");
+          first.abort();
+          return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+        }
+        if (phase === "read") {
+          second.abort();
+          return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+        }
+      }
+      return base(b, argv, opts);
+    };
+    const office = service(run);
+    const interrupted = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }], first.signal);
+    assert.equal(interrupted.ok, false);
+    assert.equal(await readFile(file, "utf8"), "AFTER-INTERRUPT");
+
+    phase = "read";
+    const secondOutcome = await office.edit(
+      "s1",
+      file,
+      [{ op: "set", path: "/Sheet1/C3", props: { value: 2 } }],
+      second.signal,
+    );
+    assert.equal(secondOutcome.ok, false);
+    if (secondOutcome.ok) return;
+    assert.match(secondOutcome.error, /cancelled before it could write/);
+
+    // 关键：读阶段取消的 discardEmptyBatch 不能把中断批次的备份删掉
+    const names = await readdir(join(dir, "backups"));
+    assert.equal(names.length, 2, `中断批次的备份与清单必须还在，实际：${names.join(", ")}`);
+    assert.equal(names.some((name) => name.endsWith(".json")), true);
+
+    const restarted = service(fakeRunner().run);
+    const adopted = await restarted.changesOf("s1", file);
+    assert.notEqual(adopted.backup, null);
+    assert.equal(adopted.interrupted, true);
+    const reverted = await restarted.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
+  });
+
+  test("F4 没有工作台时取消：不得声称「备份已保留」，要说清无法回退", async () => {
+    const controller = new AbortController();
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        controller.abort();
+        return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async () => null,
+      run,
+      now: () => 1,
+    });
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }], controller.signal);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /no backup was kept/);
+    assert.match(outcome.error, /cannot be reverted/);
+    assert.doesNotMatch(outcome.error, /A backup of the file .* was kept at/);
+  });
+
+  test("F4 没有工作台时超时：同样不声称备份已保留", async () => {
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        return { code: null, stdout: "", stderr: "", elapsedMs: 60_000, timedOut: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async () => null,
+      run,
+      now: () => 1,
+    });
+    const outcome = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    assert.equal(outcome.ok, false);
+    if (outcome.ok) return;
+    assert.match(outcome.error, /no backup was kept/);
+    assert.doesNotMatch(outcome.error, /A backup of the file .* was kept at/);
+  });
+
+  test("F5 中断之后再成功编辑：中断标记清掉（标题回到本轮改动），备份仍是最早那份，回退仍可用", async () => {
+    const controller = new AbortController();
+    let interruptedOnce = false;
+    const base = fakeRunner().run;
+    const run: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true && !interruptedOnce) {
+        interruptedOnce = true;
+        await writeFile(file, "AFTER-INTERRUPT");
+        controller.abort();
+        return { code: null, stdout: "", stderr: "", elapsedMs: 5, timedOut: false, cancelled: true, spawned: true };
+      }
+      return base(b, argv, opts);
+    };
+    const office = service(run);
+    const interrupted = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }], controller.signal);
+    assert.equal(interrupted.ok, false);
+    assert.equal((await office.changesOf("s1", file)).interrupted, true);
+    const backupBefore = (await office.changesOf("s1", file)).backup;
+    assert.notEqual(backupBefore, null);
+
+    const success = await office.edit("s1", file, [{ op: "set", path: "/Sheet1/C3", props: { value: 2 } }]);
+    assert.equal(success.ok, true);
+    const changes = await office.changesOf("s1", file);
+    assert.equal(changes.interrupted, undefined, "成功落盘后不再显示「被中断」");
+    assert.equal(changes.items.length, 1);
+    assert.equal(changes.backup, backupBefore, "备份仍是这一批开始前的那份，不重新做");
+
+    // 落盘清单也不带中断标记：重启后 UI 标题同样显示本轮改动
+    const restarted = service(fakeRunner().run);
+    const adopted = await restarted.changesOf("s1", file);
+    assert.equal(adopted.interrupted, undefined);
+    assert.equal(adopted.items.length, 1);
+    const reverted = await restarted.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal(await readFile(file, "utf8"), "ORIGINAL");
   });
 });

@@ -256,6 +256,8 @@ export type DocxExportErrorCode =
   | "formula-degraded"
   | "table-degraded"
   | "pandoc-failed"
+  /** 用户 / 宿主停掉了这一轮：pandoc 已被杀，目标文件未动，半截 tmp 已删 */
+  | "cancelled"
   | "write-failed";
 
 export interface DocxExportFailure {

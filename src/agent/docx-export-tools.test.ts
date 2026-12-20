@@ -5,6 +5,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createDocxExportTools, DOCX_EXPORT_TOOL_NAMES } from "./docx-export-tools.ts";
+import { RequestBroker } from "./request-broker.ts";
 import type { DocxExportOutcome } from "../shared/docx-export.ts";
 
 /** pi 的 execute 带 onUpdate / ExtensionContext；工具都不用，按三参调 */
@@ -144,6 +145,24 @@ describe("export_docx 工具", () => {
     });
     const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
     await assert.rejects(() => execute(tool, { source: "a.tex", out: "a.docx" }), /^Error: Table gate: /);
+  });
+
+  test("取消（真 broker）：工具立即拒掉、主进程收到取消；主进程的 cancelled 回执也有可读前缀", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const broker = new RequestBroker((event) => sent.push(event as Record<string, unknown>));
+    const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
+    const controller = new AbortController();
+    const running = executeWithSignal(tool, { source: "a.md", out: "a.docx" }, controller.signal);
+    controller.abort();
+    await assert.rejects(running, /Stopped/);
+    const requestId = String(sent.find((event) => event.type === "docxExportRequest")?.requestId);
+    assert.equal(sent.find((event) => event.type === "cancelAgentRequest")?.requestId, requestId);
+    assert.equal(broker.inFlight, 0);
+
+    // 主进程一侧自己先收尾了（没赶上取消）：cancelled 不是「成功」，也不能说成泛化的失败
+    const stopped = brokerOf({ ok: false, code: "cancelled", error: "stopped by host", warnings: [] });
+    const [tool2] = createDocxExportTools(stopped.broker, "s1", { cwd: "/w" });
+    await assert.rejects(() => execute(tool2, { source: "a.md", out: "a.docx" }), /^Error: Word export stopped: /);
   });
 
   test("缺参数 / 已停止：不发明回执", async () => {

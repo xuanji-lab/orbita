@@ -350,6 +350,11 @@ export const ipcChannels = {
   /** 取消一次还在扫的 `fs:line-index`（单向，载荷就是请求里的 `requestId`；没有对应请求就什么都不做） */
   fsLineIndexCancel: "fs:line-index-cancel",
   /**
+   * 取消一次在解析的 `fs:read-xlsx`（单向，载荷就是请求里的 `requestId`；没有对应请求就
+   * 什么都不做）。只结这一条请求：同一条 worker 线程上别的在途请求照常回执。
+   */
+  fsXlsxCancel: "fs:xlsx-cancel",
+  /**
    * 按行读一段（回 `FileLines`）：载荷只有 `indexId` + `startLine` + `count`，**不接受
    * 路径**——令牌已绑定白名单校验过的文件。文件被改写回 `stale`、令牌过期回 `expired`，
    * 都不猜内容；只是变长则接着扫索引再读。
@@ -1721,9 +1726,22 @@ export type AgentEvent =
    */
   | { type: "officeRequest"; requestId: string; sessionId: string; request: OfficeAgentRequest }
   /**
+   * 取消一条在途的 agent 请求（目前用于会起外部进程的两类：OfficeCLI 与 pandoc）。
+   *
+   * 为什么必须发这一条：工具那一轮的 AbortSignal 只放开了 **agent 进程里的等待**——
+   * OfficeCLI / pandoc 跑在主进程，不知道这一轮已经被停了，就会继续跑到自己的超时
+   * （最坏 240 秒），期间占着文件句柄，还可能留下半截 tmp 与没人认领的备份。
+   *
+   * requestId 与请求事件里的同一个；主进程按它找回登记的 AbortController 并 abort，
+   * 信号一路传到 spawn（杀整棵进程树）与清理逻辑。找不到（已完成 / 已经取消过 /
+   * 这类请求本来就不登记）就什么都不做——取消是幂等的、不必回执。
+   */
+  | { type: "cancelAgentRequest"; requestId: string }
+  /**
    * Word 导出：agent 的 export_docx 请求（形状见 shared/docx-export.ts）。
    * pandoc 进程、模板体检、OOXML 后处理与原子写都在主进程（latexRequest 同一条边界：
-   * 外部进程 + 机器级模板 + 文件授权只该有一份）。回 docxExportResult。
+   * 外部进程 + 机器级模板 + 文件授权只该有一份）。回 docxExportResult；
+   * 被停掉时用 cancelAgentRequest 取消（pandoc 进程树一起杀）。
    */
   | { type: "docxExportRequest"; requestId: string; sessionId: string; request: DocxExportRequest }
   /**

@@ -3647,6 +3647,9 @@ export const en = {
     copyImage: "Copy as image",
     copied: "Copied",
     changes: (n: number) => (n === 1 ? "1 change this round" : `${n} changes this round`),
+    interruptedTitle: "The last edit was interrupted",
+    interruptedBody:
+      "It was stopped while the file was being written, so the exact changes cannot be listed. The backup is the file from before that edit — reverting restores that whole batch.",
     revert: "Revert this batch",
     authorYou: "You",
     authorAgent: "Agent",

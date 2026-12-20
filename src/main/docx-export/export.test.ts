@@ -5,10 +5,11 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
-import { createDocxExporter, parsePandocWarnings, isMathWarning, type DocxExportDeps, type PandocRunResult } from "./export.ts";
+import { createDocxExporter, parsePandocWarnings, isMathWarning, spawnPandoc, type DocxExportDeps, type PandocRunResult } from "./export.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
 
 const VERSION = { major: 3, minor: 12, patch: 1 };
@@ -288,5 +289,125 @@ describe("导出", () => {
     });
     assert.equal(wrong.ok, false);
     if (!wrong.ok) assert.equal(wrong.code, "out-of-scope");
+  });
+});
+
+describe("取消：pandoc 被杀、半截 tmp 删掉、目标文件不动", () => {
+  test("导出中途被停止 → code cancelled；现有目标一个字节不动；没有 .tmp.docx 留下", async () => {
+    const h = await harness({});
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD CONTENT");
+
+    const controller = new AbortController();
+    let sawSignal = false;
+    h.deps.runPandoc = async (_pandocPath, args, runOptions) => {
+      sawSignal = runOptions.signal === controller.signal;
+      const target = args[args.indexOf("--output") + 1] as string;
+      // pandoc 被杀时留下的半截产物：就是它必须在 finally 里被删掉
+      await writeFile(target, "HALF WRITTEN");
+      controller.abort();
+      return { code: null, stdout: "", stderr: "", timedOut: false, spawnError: null, cancelled: true };
+    };
+
+    const result = await createDocxExporter(h.deps).export(
+      { sourcePath: source, outPath: out, templateMode: "project" },
+      controller.signal,
+    );
+    assert.equal(sawSignal, true, "取消信号必须一路传到 runPandoc");
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "cancelled");
+    assert.match(result.error, /stopped/);
+    assert.equal(await readFile(out, "utf8"), "OLD CONTENT");
+    assert.deepEqual(
+      (await readdir(h.dir)).filter((name) => name.includes(".tmp.docx")),
+      [],
+      "半截临时产物不能留",
+    );
+  });
+
+  test("pandoc 结束后才到的取消（setTimeout(abort, 0)）：不替换目标、tmp 清掉、回 cancelled", async () => {
+    const h = await harness({});
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD CONTENT");
+
+    const controller = new AbortController();
+    h.deps.runPandoc = async (_pandocPath, args) => {
+      // pandoc 正常写完产物、退出码 0，取消在这一拍之后才到（用户正好在这时点了停止）
+      const target = args[args.indexOf("--output") + 1] as string;
+      await writeFile(target, await docxOf(BODY));
+      // 产物已经写好、退出码 0；取消在这一拍之后才到。用 0ms/1ms 两个计时器把「abort 先于
+      // 导出继续」钉成确定时序（同一轮事件循环里 0 一定先于 1），不靠机器快慢。
+      setTimeout(() => controller.abort(), 0);
+      await new Promise<void>((resolve) => setTimeout(resolve, 1));
+      return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+    };
+
+    const result = await createDocxExporter(h.deps).export(
+      { sourcePath: source, outPath: out, templateMode: "project" },
+      controller.signal,
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "cancelled");
+    assert.equal(await readFile(out, "utf8"), "OLD CONTENT", "晚到的取消也绝不能替换目标文件");
+    assert.deepEqual(
+      (await readdir(h.dir)).filter((name) => name.includes(".tmp.docx")),
+      [],
+      "半截临时产物要删掉",
+    );
+  });
+
+  test("开始前就已经取消：不跑 pandoc", async () => {
+    const h = await harness({});
+    const source = join(h.dir, "paper.md");
+    await writeFile(source, sourceText);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await createDocxExporter(h.deps).export(
+      { sourcePath: source, outPath: join(h.dir, "paper.docx"), templateMode: "project" },
+      controller.signal,
+    );
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "cancelled");
+    assert.equal(h.calls.length, 0);
+  });
+
+  test("真 spawn：取消杀整棵进程树，pandoc 拉起的孙进程不会留到取消之后写文件", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-pandoc-cancel-"));
+    try {
+      const marker = join(dir, "grandchild-marker.txt");
+      const grandchild = join(dir, "grandchild.js");
+      const parent = join(dir, "parent.js");
+      await writeFile(
+        grandchild,
+        `const { writeFileSync } = require("node:fs");\nsetTimeout(() => writeFileSync(process.argv[2], "alive"), 2500);\n`,
+      );
+      await writeFile(
+        parent,
+        `const { spawn } = require("node:child_process");\n` +
+          `spawn(process.execPath, [${JSON.stringify(grandchild)}, process.argv[2]], { stdio: "ignore" });\n` +
+          `setInterval(() => {}, 1000);\n`,
+      );
+      const controller = new AbortController();
+      const running = spawnPandoc(process.execPath, [parent, marker], {
+        cwd: dir,
+        timeoutMs: 30_000,
+        signal: controller.signal,
+      });
+      setTimeout(() => controller.abort(), 300);
+      const result = await running;
+      assert.equal(result.cancelled, true);
+      assert.equal(result.timedOut, false, "取消不是超时，原因不能混");
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      assert.equal(existsSync(marker), false, "孙进程也要一起被杀");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -22,8 +22,10 @@ export interface DefaultTemplateOptions {
   cacheDir: string;
   pandocPath: string;
   version: PandocVersion;
-  /** `pandoc --print-default-data-file reference.docx` 的字节；失败回 null */
-  printReference: (pandocPath: string) => Promise<Uint8Array | null>;
+  /** `pandoc --print-default-data-file reference.docx` 的字节；失败回 null。signal = 那一轮被停掉 */
+  printReference: (pandocPath: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
+  /** 宿主取消（agent 那一轮被停止）：传到 printReference（杀 pandoc），并且不写半截模板 */
+  signal?: AbortSignal;
 }
 
 export interface DefaultTemplateResult {
@@ -84,10 +86,12 @@ export async function ensureDefaultTemplate(options: DefaultTemplateOptions): Pr
   }
 
   try {
-    const reference = await options.printReference(options.pandocPath);
+    const reference = await options.printReference(options.pandocPath, options.signal);
     if (reference === null || reference.byteLength < 1024) {
       return { path: null, error: "pandoc did not return its built-in reference.docx" };
     }
+    // 被停止：不要再把一份已经没人要的模板写进 userData（下次还用它，反而更难查）
+    if (options.signal?.aborted === true) return { path: null, error: "cancelled" };
     const patched = makeChineseDefaultTemplate(reference);
     await mkdir(dirname(target), { recursive: true });
     await writeBytesAtomic(target, patched);

@@ -120,23 +120,17 @@ export function createDocxExportTools(
       if (out === undefined) throw new Error('"out" is required (a .docx path).');
 
       if (signal?.aborted === true) throw new Error("Stopped");
-      const pending = broker.request<DocxExportOutcome>(
+      // signal 一并交给 broker：被停掉时它会先发 cancelAgentRequest（主进程杀 pandoc
+      // 进程树、删半截 tmp），再立刻拒掉这次等待；之后到的回执按不认识丢弃
+      const result = await broker.request<DocxExportOutcome>(
         {
           type: "docxExportRequest",
           sessionId,
           request: { source, out, ...(template === undefined ? {} : { template }) },
         },
         DOCX_EXPORT_BROKER_TIMEOUT_MS,
+        signal,
       );
-      const result =
-        signal === undefined
-          ? await pending
-          : await Promise.race([
-              pending,
-              new Promise<never>((_resolve, reject) =>
-                signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
-              ),
-            ]);
 
       if (!result.ok) {
         const prefix =
@@ -146,7 +140,9 @@ export function createDocxExportTools(
               ? "Table gate: "
               : result.code === "pandoc-too-old" || result.code === "pandoc-missing"
                 ? "pandoc: "
-                : "Word export failed: ";
+                : result.code === "cancelled"
+                  ? "Word export stopped: "
+                  : "Word export failed: ";
         throw new Error(
           `${prefix}${result.error}` +
             (result.warnings.length === 0

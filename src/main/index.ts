@@ -29,6 +29,7 @@ import {
   type ThemePreference,
 } from "../shared/settings.ts"
 import { AgentHost, resolveRuntimePath } from "./agent/host.ts";
+import { RequestCancellationRegistry } from "./agent/request-cancellation.ts";
 import { agentEnv, bundledBinDir } from "./agent/search-bins.ts";
 import { OFFICECLI_PATH_ENV, resolveOfficecliPath } from "./agent/officecli-bin.ts";
 import { PI_PACKAGE_DIR_ENV, piPackageDir } from "./agent/pi-package.ts";
@@ -1252,9 +1253,20 @@ void app.whenReady().then(async () => {
     [CATALOG_CACHE_ENV]: join(configDir, "model-catalog-cache.json"),
     ...(existsSync(join(piPackage, "package.json")) ? { [PI_PACKAGE_DIR_ENV]: piPackage } : {}),
   };
+  const agentRequestCancellation = new RequestCancellationRegistry();
   const agentHost = new AgentHost(resolveRuntimePath(__dirname), agentProcessEnv, (event) => {
     // MCP 的连接状态由 agent 进程报上来（连接是它建的），主进程缓存最后一次快照给管理面看
     if (event.type === "mcp") mcpIpc.onAgentSnapshot(event.servers);
+    /*
+     * 工具那一轮被停止（用户点停止 / 抢跑 / 删会话）：杀掉主进程里还在跑的外部进程。
+     * 只靠 agent 端的 AbortSignal 只放开了它的等待，OfficeCLI / pandoc 会一直跑到自己的
+     * 超时，期间占着文件句柄、留着半截 tmp 与备份。取消是幂等的，没有登记就什么都不做，
+     * 也不回执（迟到回执由 agent 的 broker 按 requestId 丢弃）。
+     */
+    if (event.type === "cancelAgentRequest") {
+      agentRequestCancellation.cancel(event.requestId);
+      return;
+    }
     // 4-3：agent 工具的写盘请求——主进程落盘、回执、广播刷新。
     if (event.type === "skillWriteRequest") {
       void applySkillWrite(skills, sessions, event).then((result) => {
@@ -1392,6 +1404,9 @@ void app.whenReady().then(async () => {
     // 这一轮停了（完成、被用户停掉、出错）：还挂着的交接按取消结掉——等它的那次工具调用已经不在了
     if (event.type === "phase" && event.phase === "idle") {
       browserSandbox.cancelSessionHandoff(event.sessionId);
+      // 兜底：这一轮已经没有工具在跑了，还挂着登记的请求一律取消（agent 被强杀 /
+      // 取消消息未送到时，外部进程不能靠自己的超时收尾）
+      agentRequestCancellation.cancelSession(event.sessionId);
       /*
        * 电脑使用授权挂起的提问一并作废（2026-11-27 验收 P1）：这一轮已经结束，
        * 那个提问不可能再被回答。**按 cancelled 结，不按 denied**——用户没有表态；
@@ -1411,6 +1426,8 @@ void app.whenReady().then(async () => {
       // agent 进程整个没了：所有租约持有者与等待者都不存在了（工具调用已随进程消失），
       // 留着只会让下一个会话排满 30 秒再报一句「被某个会话占着」
       computerUseLease.revoke(cuTexts().leaseReasonAgentExited);
+      // 在途的 OfficeCLI / pandoc 也没人等了：杀进程树，别让它们拖到超时
+      agentRequestCancellation.cancelAll();
       // 挂起的授权提问也没人再回答了：按 cancelled 结掉（不写 meta），renderer 收行
       computerUseConsentWaiter.cancelAll();
       closeChannelsForLostProcess();
@@ -1518,6 +1535,9 @@ void app.whenReady().then(async () => {
     // Word 导出：pandoc 进程、模板体检、OOXML 后处理与原子写都在主进程（latexRequest
     // 同一条边界）。同样任何路径都回执
     if (event.type === "docxExportRequest") {
+      // 登记取消：工具被停时 agent 会发 cancelAgentRequest，信号传到 pandoc（杀进程树）；
+      // 落定（无论成败）后注销
+      const signal = agentRequestCancellation.begin(event.requestId, event.sessionId);
       void applyDocxExportRequest(
         docxExporter,
         sessions,
@@ -1531,6 +1551,7 @@ void app.whenReady().then(async () => {
           };
         },
         event,
+        signal,
       )
         .then((outcome) => agentHost.answerDocxExport(event.requestId, outcome))
         .catch((cause: unknown) =>
@@ -1540,20 +1561,24 @@ void app.whenReady().then(async () => {
             error: cause instanceof Error ? cause.message : String(cause),
             warnings: [],
           }),
-        );
+        )
+        .finally(() => agentRequestCancellation.end(event.requestId));
       return;
     }
     // LaTeX：agent 的 compile_latex——latexmk 进程与 .log 解析都在主进程（terminalRequest
     // 同一条边界）。同样任何路径都回执，否则那次工具调用会永远等下去
     if (event.type === "officeRequest") {
-      void applyOfficeRequest(office, sessions, workspaces, event)
+      // 同 docxExportRequest：登记取消 → 信号传到 OfficeCLI（杀进程树、删空备份）
+      const signal = agentRequestCancellation.begin(event.requestId, event.sessionId);
+      void applyOfficeRequest(office, sessions, workspaces, event, signal)
         .then((outcome) => agentHost.answerOffice(event.requestId, outcome))
         .catch((cause: unknown) =>
           agentHost.answerOffice(event.requestId, {
             ok: false,
             error: cause instanceof Error ? cause.message : String(cause),
           }),
-        );
+        )
+        .finally(() => agentRequestCancellation.end(event.requestId));
       return;
     }
     if (event.type === "latexRequest") {

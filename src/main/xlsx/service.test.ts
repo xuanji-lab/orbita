@@ -151,3 +151,37 @@ describe("writeXlsxInWorker", () => {
     await assert.rejects(promise, /对不上/);
   });
 });
+
+describe("取消（切文件 / 切表 / 卸载）", () => {
+  test("只结自己：被取消的那条立刻拒掉，同线程上的另一条照常回执，线程不杀", async () => {
+    const controller = new AbortController();
+    const doomed = service.readXlsxInWorker("/tmp/doomed.xlsx", 0, undefined, controller.signal);
+    const worker = lastWorker();
+    const doomedId = lastRequestId(worker);
+    const survivor = service.readXlsxInWorker("/tmp/survivor.xlsx", 0);
+    const survivorId = lastRequestId(worker);
+    assert.notEqual(doomedId, survivorId);
+
+    controller.abort();
+    await assert.rejects(doomed, new RegExp(service.XLSX_CANCELLED_MESSAGE));
+    assert.equal(worker.terminated, false, "取消一条请求不能丢整条线程（别的请求还要它）");
+
+    worker.emit("message", { id: survivorId, ok: true, preview });
+    assert.deepEqual(await survivor, preview);
+
+    // 被取消那条的迟到回执：id 已经不认识了，静默丢弃
+    worker.emit("message", { id: doomedId, ok: true, preview });
+  });
+
+  test("已经取消的请求连消息都不发", async () => {
+    const worker = lastWorker();
+    const sentBefore = worker.sent.length;
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => service.readXlsxInWorker("/tmp/nope.xlsx", 0, undefined, controller.signal),
+      new RegExp(service.XLSX_CANCELLED_MESSAGE),
+    );
+    assert.equal(worker.sent.length, sentBefore, "线程不该为一个没人等的请求白跑解析");
+  });
+});

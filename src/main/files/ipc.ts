@@ -50,6 +50,8 @@ import { issueMediaUrl, type MediaTokens } from "./media-stream.ts";
  */
 /** 在途的行索引请求：`<窗口 id>:<requestId>` → 它的取消控制器 */
 const pendingIndexes = new Map<string, AbortController>();
+/** 在途的 xlsx 预览请求（同一条纪律）：取消只结自己 */
+const pendingXlsx = new Map<string, AbortController>();
 
 const pendingKey = (senderId: number, requestId: string): string => `${senderId}:${requestId}`;
 
@@ -161,12 +163,29 @@ export function registerFilesIpc(
    * 读一份 .xlsx 的结构化预览（同白名单，外加只认 .xlsx）。**解析在 worker 线程里**：
    * 大工作簿的解压 + 建模型有一段秒级的同步计算，主进程直接读会把窗口卡住（见
    * main/xlsx/service.ts 顶注释）。扩展名判定同样用 realpath 之后的路径。
+   *
+   * 取消：`requestId` 在**任何 await 之前**登记（与行索引同一条纪律）。取消只结这一条：
+   * 同一条线程上别的在途请求照常回执；线程本身不杀（解析没法中途中断，也没必要）。
    */
-  ipcMain.handle(ipcChannels.fsReadXlsx, async (_event, req: XlsxReadRequest): Promise<XlsxPreview> => {
-    const roots = await resolveFileRoots(workspaces, sessions, req);
-    const path = await whitelistedPath(roots, req);
-    if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
-    return readXlsxInWorker(path, req.sheet ?? 0);
+  ipcMain.handle(ipcChannels.fsReadXlsx, async (event, req: XlsxReadRequest): Promise<XlsxPreview> => {
+    const key = req.requestId === undefined ? null : pendingKey(event.sender.id, req.requestId);
+    const controller = key === null ? null : new AbortController();
+    if (key !== null && controller !== null) pendingXlsx.set(key, controller);
+    try {
+      const roots = await resolveFileRoots(workspaces, sessions, req);
+      const path = await whitelistedPath(roots, req);
+      if (!isXlsxFile(path)) throw new Error(`Not an .xlsx file: ${path}`);
+      return await readXlsxInWorker(path, req.sheet ?? 0, undefined, controller?.signal);
+    } finally {
+      // 同一个 requestId 被重用（renderer 的 bug）时不删别人的登记
+      if (key !== null && controller !== null && pendingXlsx.get(key) === controller) pendingXlsx.delete(key);
+    }
+  });
+
+  /** 取消一次还在解析的 .xlsx 预览：没有对应请求（已完成 / 从没发过）就什么都不做 */
+  ipcMain.on(ipcChannels.fsXlsxCancel, (event, requestId: unknown) => {
+    if (typeof requestId !== "string") return;
+    pendingXlsx.get(pendingKey(event.sender.id, requestId))?.abort();
   });
 
   /**
