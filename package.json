@@ -102,6 +102,7 @@
   },
   "patchedDependencies": {
     "@earendil-works/pi-ai@0.84.3": "patches/@earendil-works%2Fpi-ai@0.84.3.patch",
+    "@stll/folio-core@0.62.0": "patches/@stll%2Ffolio-core@0.62.0.patch",
     "@earendil-works/pi-coding-agent@0.84.3": "patches/@earendil-works%2Fpi-coding-agent@0.84.3.patch"
   },
   "build": {

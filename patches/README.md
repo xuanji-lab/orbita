@@ -1,8 +1,8 @@
-# pi patch 清单
+# 依赖 patch 清单
 
-适用精确锁版本 `@earendil-works/*` **0.84.3**。pi 升级后 patch 打不上时 `bun install`
-会当场报错——按下面的意图在新版本上重打；重打前先确认新版是否已原生支持该行为，
-支持了就直接删 patch。
+适用精确锁版本：`@earendil-works/*` **0.84.3**、`@stll/folio-core` **0.62.0**。
+依赖升级后 patch 打不上时 `bun install` 会当场报错——按下面的意图在新版本上重打；
+重打前先确认新版是否已原生支持该行为，支持了就直接删 patch。
 
 ## @earendil-works/pi-ai — api.kimi.com 认作 Moonshot 端点
 
@@ -53,3 +53,21 @@ MSYS 路径折算（`/c/Users/x` → `C:\Users\x`）、`~\` 展开与 `file://` 
 
 **行为守卫**：`src/agent/file-tracker.test.ts`（断言 `resolveToolPath === resolveToCwd`，并逐形态比对）。
 pi 升级后若原生导出了它，删掉这两行 patch。
+
+
+## @stll/folio-core — `spliceXml` 线性化（大文档盖章）
+
+`dist/docx/selectiveXmlPatch.js`（`spliceXml`）：旧实现按 start 降序对每处 splice 做一次
+`result.slice(0, start) + newXml + result.slice(end)`，每处都复制整串 XML，12 852 段要
+18.3 s、17 004 段要 31.7 s，直接撞上主进程盖章的 20 s 超时（`stamp.reason="timeout"`），
+大文档的 paraId 永远落不了盘、锚点每次重开失效。patch 改为先按 start 降序收集
+`xml.slice(end, cursor)` 与 `newXml` 片段，最后 `chunks.reverse().join("")` 一次拼出结果；
+重叠区间拒绝（`end > unpatchedEnd` 返回 null）与 `patchBreaksCommentRangeBalance`
+注释范围平衡守卫原样保留，输入顺序与同位置插入顺序也与旧实现逐字节一致
+（O(n²) → O(n)）。实测 12 852 处 2.3–2.9 ms、17 004 处 3.0–3.2 ms。
+
+**行为守卫**：`src/main/docx/selective-xml-patch.test.ts`（公开子路径
+`@stll/folio-core/docx/selectiveXmlPatch` 导入 `spliceXml`，300 组随机非重叠补丁与旧算法
+逐字节对照、重叠 / 嵌套 / 同起点 null、注释平衡守卫、12 852 / 17 004 处补丁阈值 < 4 s；
+另跑真实 12 852 段 `ensureParaIds` 一次盖章 + 二次幂等，并连同 `src/main/docx/stamp.test.ts`
+的盖章降级回归）。folio 升级后若上游已线性化，删掉这段 patch 与测试即可。
