@@ -65,6 +65,18 @@ describe("parseDeck —— 分页", () => {
     assert.equal(deck.pages.length, 2);
     assert.equal(deck.pages[1]?.text, "# B");
   });
+
+  it("UTF-8 BOM：首页与文本不丢，front matter 仍认得，替换时不改写 BOM 以外的原文", () => {
+    const text = `\uFEFF${FIVE}`;
+    const deck = parseDeck(text);
+    assert.equal(deck.pages.length, 5);
+    assert.equal(deck.pages[0]?.text, "# 一");
+    assert.ok(deck.head?.includes("marp: true"));
+    assert.equal(isDeckText(text), true);
+    const next = replacePage(text, 1, "# 二改");
+    assert.equal(next.charCodeAt(0), 0xfeff);
+    assert.equal(parseDeck(next).pages[1]?.text, "# 二改");
+  });
 });
 
 describe("isDeckText", () => {

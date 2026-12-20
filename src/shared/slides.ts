@@ -800,9 +800,11 @@ export interface ParsedDeck {
 
 /** 文本 → Deck。JSON 都读不出来就抛（调用方把原因告诉用户）；其余字段宽进 */
 export function parseDeck(text: string): ParsedDeck {
+  // UTF-8 BOM（Windows 记事本 / VS 常写）不是 JSON 的一部分：只在解析前剥掉，不改调用方的原文
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(source);
   } catch (cause) {
     throw new Error(`不是合法的 JSON：${cause instanceof Error ? cause.message : String(cause)}`);
   }

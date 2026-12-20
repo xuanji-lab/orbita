@@ -6,48 +6,22 @@
  *   渲染与画布 / 缩略图 / 播放共用 `shared/slides-render.ts`，所以「导出来歪」不会发生；
  * - html：同一份渲染 + 翻页脚本，图片内联成 data URI → 单文件、断网能开；
  * - pptx / pptx-basic：`pptx.ts` 逐元素映射。
- * 图片只从演示文稿自己所在目录读（realpath 之后仍须落在该目录内，堵 symlink 逃逸），单张 ≤ 30 MB。
+ * 图片只从演示文稿自己所在目录读（realpath 之后仍须落在该目录内，堵 symlink 逃逸），单张 ≤ 30 MB，
+ * 资产总张数 / 总字节有上限且在校验魔数与读取前预检（见 `export-assets.ts`）。
  */
 import { BrowserWindow } from "electron";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { IMAGE_MIME, readImageInfo } from "../../shared/image-size.ts";
+import { IMAGE_MIME } from "../../shared/image-size.ts";
 import type { SlidesExportFormat } from "../../shared/slides-export.ts";
-import { CANVAS_SIZE, DECK_MAX_BYTES, parseDeck, type Deck } from "../../shared/slides.ts";
+import { CANVAS_SIZE } from "../../shared/slides.ts";
 import { renderDeckDocument } from "../../shared/slides-render.ts";
 import { printSlidesPdf } from "../doc-panel/export-pdf.ts";
-import { realpathInside } from "../path-boundary.ts";
+import { loadAssets, loadDeck } from "./export-assets.ts";
 import { buildPptx, type PptxAsset } from "./pptx.ts";
 
-const ASSET_MAX_BYTES = 30 * 1024 * 1024;
-
-export async function loadDeck(realPath: string): Promise<Deck> {
-  const info = await stat(realPath);
-  if (info.size > DECK_MAX_BYTES) throw new Error(`演示文稿文件太大（${info.size} 字节）`);
-  return parseDeck(await readFile(realPath, "utf8")).deck;
-}
-
-/** 读 deck 里引用到的全部图片；读不到的不进表（导出时画占位，不让一张坏图拦住整份导出） */
-export async function loadAssets(deck: Deck, deckDir: string): Promise<Map<string, PptxAsset>> {
-  const assets = new Map<string, PptxAsset>();
-  for (const slide of deck.slides) {
-    for (const element of slide.elements) {
-      if (element.kind !== "image" || assets.has(element.src)) continue;
-      const real = await realpathInside(join(deckDir, element.src), [deckDir]);
-      if (real === null) continue;
-      try {
-        const size = (await stat(real)).size;
-        if (size > ASSET_MAX_BYTES) continue;
-        const bytes = new Uint8Array(await readFile(real));
-        assets.set(element.src, { bytes, info: readImageInfo(bytes) });
-      } catch {
-        // 读不了：当没有
-      }
-    }
-  }
-  return assets;
-}
+export { loadAssets, loadDeck };
 
 function dataUriOf(asset: PptxAsset): string {
   const mime = asset.info === null ? "application/octet-stream" : IMAGE_MIME[asset.info.format];

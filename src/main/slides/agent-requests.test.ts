@@ -72,6 +72,17 @@ describe("applySlidesRequest", () => {
     assert.deepEqual(out, { ok: false, error: "没有第 9 页" });
   });
 
+  it("资产超限导出失败：结构化 ok:false，且不覆盖已有输出目标", async () => {
+    await writeFile(join(dir, "keep.pdf"), "OLD");
+    const out = await applySlidesRequest(
+      { roots: roots(), exportDeck: async () => { throw new Error("演示文稿图片总大小超出上限（500 MB，上限 64 MB），无法导出"); } },
+      { path: join(dir, "d.slides.json"), format: "pdf", out: "keep.pdf" },
+    );
+    assert.equal(out.ok, false);
+    if (!out.ok) assert.match(out.error, /总大小超出上限/);
+    assert.equal(await readFile(join(dir, "keep.pdf"), "utf8"), "OLD");
+  });
+
   it("默认文件名：png 带页号，通用字体 pptx 带 -basic", () => {
     assert.ok(defaultOutPath("/a/花园.slides.json", "png", 3).endsWith("花园-p3.png"));
     assert.ok(defaultOutPath("/a/花园.slides.json", "pptx-basic", undefined).endsWith("花园-basic.pptx"));
