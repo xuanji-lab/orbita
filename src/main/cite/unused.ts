@@ -18,6 +18,7 @@ import {
   includeClosure,
   readSourceText,
   realIncludeDeps,
+  type IncludeBoundary,
   type IncludeDeps,
 } from "../latex/includes.ts";
 
@@ -203,15 +204,19 @@ export function unusedCitations(
  * 从当前 root 出发：算包含闭包、读闭包里的 .tex、再判定。
  *
  * root 读不到时 `rootFound:false`（界面说「认不出当前 root」），不是错误：文件面板
- * 的日常里有还没选主文件的项目。闭包撞上限或某份文件读不了时置 `truncated`——清单
- * 可能少报「被引用」，不敢说它完整。
+ * 的日常里有还没选主文件的项目。闭包撞上限、有根外目标被拒、或某份文件读不了时置
+ * `truncated`——清单可能少报「被引用」，不敢说它完整。
+ *
+ * `boundary` 是读取边界（授权根）：`\input{../outside}` 这种根外目标不读——它引的
+ * 文献也就不算「已引用」。
  */
 export function scanUnusedCitations(
   rootPath: string,
   library: CiteLibrary,
   deps: IncludeDeps = realIncludeDeps,
+  boundary?: IncludeBoundary,
 ): CiteUnusedReport {
-  const closure = includeClosure(rootPath, deps);
+  const closure = includeClosure(rootPath, deps, boundary);
   if (closure === null) {
     return unusedCitations(library, [], { rootFound: false, truncated: false });
   }

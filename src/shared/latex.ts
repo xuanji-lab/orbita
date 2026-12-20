@@ -899,8 +899,8 @@ export type LatexIndexOutcome = { found: false } | { found: true; index: LatexPr
  * - **大纲**（跨文件聚合）：要每个文件按出现顺序的章节，以及包含命令插在哪里。
  *
  * `target: null` 就是 unresolved（找不到文件）：**不瞎猜**，界面据此提示一句。
- * `truncated` / `limits` 记录撞到的深度、文件数、环上限；有上限时大纲可能不全，
- * 但图里已经有的边仍然可用。
+ * `truncated` / `limits` 记录撞到的深度、文件数、环上限，以及落在读取边界外而没读的
+ * 目标；有上限时大纲可能不全，但图里已经有的边仍然可用。
  */
 export interface LatexNavEdge {
   /** 命令名，不带反斜杠（input / include / subfile / …） */
@@ -945,7 +945,8 @@ export interface LatexNavFile {
 
 /** 撞到的上限种类；`at` 是撞上的那个文件（绝对路径） */
 export interface LatexNavLimit {
-  kind: "depth" | "nodes" | "cycle";
+  /** `outside` = 目标解析到了但落在读取边界外（不读内容，边记作 unresolved） */
+  kind: "depth" | "nodes" | "cycle" | "outside";
   at: string;
 }
 
@@ -965,7 +966,7 @@ export interface LatexNav {
    */
   focusRoots: string[];
   files: LatexNavFile[];
-  /** 有上限被撞到（深度 / 文件数 / 环）：大纲可能不全 */
+  /** 有上限被撞到（深度 / 文件数 / 环 / 根外目标）：大纲可能不全 */
   truncated: boolean;
   limits: LatexNavLimit[];
 }

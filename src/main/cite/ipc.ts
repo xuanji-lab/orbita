@@ -24,6 +24,7 @@ import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { describeLatexProject } from "../latex/project.ts";
 import { locateLatexProject } from "../latex/ipc.ts";
+import { realIncludeDeps } from "../latex/includes.ts";
 import { collectCiteLibrary } from "./library.ts";
 import { searchCite } from "./search.ts";
 import { writeCiteEntry } from "./save.ts";
@@ -56,7 +57,7 @@ export function registerCiteIpc(workspaces: WorkspaceStore, sessions: SessionSto
               bibFiles: library.files.length,
               truncated: false,
             }
-          : scanUnusedCitations(resolve(project.dir, rootRelative), library);
+          : scanUnusedCitations(resolve(project.dir, rootRelative), library, realIncludeDeps, located.boundary);
       return { found: true, library, unused };
     },
   );

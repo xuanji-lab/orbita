@@ -262,7 +262,9 @@ export function registerLatexIpc(
     const roots = project.roots.map((root) => resolve(project.dir, root.path));
     return {
       found: true,
-      nav: buildLatexNav(project.dir, roots, { file: located.file }),
+      // 读取边界与闭包 / 文件面板同一道授权根：`\input{../shared/…}` 这种跨目录的正常
+      // 论文还能上图，越出工作区的不读。
+      nav: buildLatexNav(project.dir, roots, { file: located.file, boundary: located.boundary }),
     };
   });
 

@@ -302,6 +302,29 @@ describe("describeLatexProject —— 多 root", () => {
     }
   });
 
+  test("闭包的读取边界是授权根：root 在子目录、`\\input{../shared/…}` 仍算在闭包里", () => {
+    const root = withProject((dir) => {
+      mkdirSync(join(dir, "chapters"));
+      mkdirSync(join(dir, "shared"));
+      writeFileSync(join(dir, "chapters", "main.tex"), "\\documentclass{article}\n\\input{../shared/pre}\n");
+      writeFileSync(join(dir, "shared", "pre.tex"), "\\newcommand{\\x}{1}\n");
+    });
+    try {
+      // 项目目录是 chapters/；授权根是整个工作区：跨目录的包含进闭包
+      const wide = describeLatexProject(join(root, "chapters"), {
+        file: join(root, "shared", "pre.tex"),
+        boundary: [root],
+      });
+      assert.equal(wide.focusedRoot, "main.tex");
+
+      // 不给授权根：读取边界收窄到项目目录，`../shared` 不读
+      const narrow = describeLatexProject(join(root, "chapters"), { file: join(root, "shared", "pre.tex") });
+      assert.equal(narrow.focusedRoot, null);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("roots[] 带每个 root 的产物目录与产物；jobname 编出的 PDF 也找得到", () => {
     const root = withProject((dir) => {
       mkdirSync(join(dir, ".orbita"));
