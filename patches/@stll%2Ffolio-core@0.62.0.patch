@@ -1,0 +1,27 @@
+diff --git a/dist/docx/selectiveXmlPatch.js b/dist/docx/selectiveXmlPatch.js
+index 50bb139..1c0529d 100644
+--- a/dist/docx/selectiveXmlPatch.js
++++ b/dist/docx/selectiveXmlPatch.js
+@@ -518,13 +518,19 @@ function buildPatchedNoteXml(originalXml, serializedXml, changedIds) {
+ * end, so its original offsets cannot be applied to the resulting string.
+ */
+ const spliceXml = (xml, splices) => {
+-	let result = xml;
++	// [orbita patch] 按 start 降序收集 chunks 后一次 join，避免每处补丁都整串复制（O(n²) → O(n)）
++	const ordered = [...splices].toSorted((a, b) => b.start - a.start);
+ 	let unpatchedEnd = xml.length;
+-	for (const { start, end, newXml } of [...splices].toSorted((a, b) => b.start - a.start)) {
++	let cursor = xml.length;
++	const chunks = [];
++	for (const { start, end, newXml } of ordered) {
+ 		if (end > unpatchedEnd) return null;
+-		result = result.slice(0, start) + newXml + result.slice(end);
++		chunks.push(xml.slice(end, cursor), newXml);
++		cursor = start;
+ 		unpatchedEnd = start;
+ 	}
++	chunks.push(xml.slice(0, cursor));
++	const result = chunks.reverse().join("");
+ 	return patchBreaksCommentRangeBalance(xml, result) ? null : result;
+ };
+ const spliceSupportsRootNamespaces = ({ originalXml, serializedXml, fragments, originalRoot, serializedRoot }) => {
