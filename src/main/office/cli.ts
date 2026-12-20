@@ -24,6 +24,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isAborted } from "../abort.ts";
 import {
   OFFICE_BATCH_TIMEOUT_MS,
   OFFICE_PROBE_TIMEOUT_MS,
@@ -41,13 +42,26 @@ export interface OfficeCandidate {
   source: OfficeBinSource;
 }
 
-/** 一次命令的结果（超时也走这里，`timedOut` 与 `code` 一起说明发生了什么） */
+/** 一次命令的结果（超时也走这里，`timedOut` 与 `code` 一起说明发生了什么；
+ * `cancelled` 只在调用方的 AbortSignal 被触发时出现——调用方据此区分「用户停了」
+ * 与「它自己超时」，两者都会杀整棵进程树） */
 export interface OfficeRunResult {
   code: number | null;
   stdout: string;
   stderr: string;
   elapsedMs: number;
   timedOut: boolean;
+  cancelled?: boolean;
+  /** 子进程真的起来了（`child.pid` 存在）：取消时调用方据此判「结果不确定」，不能当作没写过 */
+  spawned?: boolean;
+}
+
+/** runner 的调用选项：`signal` 来自主进程的取消登记表（agent 那一轮被停止） */
+export interface OfficeRunOptions {
+  timeoutMs?: number;
+  maxBytes?: number;
+  stdin?: string;
+  signal?: AbortSignal;
 }
 
 /**
@@ -83,7 +97,7 @@ export function officeChildEnv(
 export type OfficeRunner = (
   bin: string,
   args: readonly string[],
-  options: { timeoutMs?: number; maxBytes?: number; stdin?: string },
+  options: OfficeRunOptions,
 ) => Promise<OfficeRunResult>;
 
 /** 可执行文件名（Windows 带 .exe） */
@@ -176,21 +190,30 @@ export function parseOfficeVersion(stdout: string): string | null {
  * 读 / 渲染 / 批写各 60 s——实测同类命令能在 0.3–24 s 之间跳，15 s 会误杀正常调用），
  * 到点按进程树杀；stdout / stderr 各封顶 maxBytes（默认 32 MB，html 渲染用得上），
  * 超过就杀掉并按超时同样的方式报（一个把内存吃干的输出不该落进 IPC）。
+ *
+ * `options.signal` 是宿主取消（agent 那一轮被停止）：一触发就杀整棵进程树，并以
+ * `cancelled: true` 兑现 promise——与超时的区别只在调用方怎么说这句原因，杀法一样。
  */
 export function runOfficeCli(
   bin: string,
   args: readonly string[],
-  options: { timeoutMs?: number; maxBytes?: number; stdin?: string } = {},
+  options: OfficeRunOptions = {},
 ): Promise<OfficeRunResult> {
   const timeoutMs = options.timeoutMs ?? OFFICE_READ_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
+  const signal = options.signal;
   return new Promise<OfficeRunResult>((resolve) => {
+    if (signal?.aborted === true) {
+      resolve({ code: null, stdout: "", stderr: "", elapsedMs: 0, timedOut: false, cancelled: true, spawned: false });
+      return;
+    }
     const started = Date.now();
     let stdout = "";
     let stderr = "";
     let bytes = 0;
     let settled = false;
     let timedOut = false;
+    let cancelled = false;
     let overflow = false;
     /** 杀了还不退时的兜底计时器：close 事件没来也要兑现 promise，工具不能永远挂着 */
     let force: ReturnType<typeof setTimeout> | null = null;
@@ -202,6 +225,9 @@ export function runOfficeCli(
       stdio: ["pipe", "pipe", "pipe"],
       env: officeChildEnv(),
     });
+    // pid 存在 = 进程真的起来了。取消 / 超时时调用方靠它区分「确定没开始」与「结果不确定」：
+    // 后者绝不能把这次备份当成没人需要的孤儿。
+    const spawned = child.pid !== undefined;
     const killTree = (): void => {
       const pid = child.pid;
       if (pid === undefined) return;
@@ -220,22 +246,42 @@ export function runOfficeCli(
         }
       }
     };
+    const detachAbort = (): void => {
+      signal?.removeEventListener("abort", onAbort);
+    };
     const settle = (code: number | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (force !== null) clearTimeout(force);
-      resolve({ code, stdout, stderr, elapsedMs: Date.now() - started, timedOut: timedOut || overflow });
+      detachAbort();
+      resolve({
+        code,
+        stdout,
+        stderr,
+        elapsedMs: Date.now() - started,
+        timedOut: timedOut || overflow,
+        spawned,
+        ...(cancelled ? { cancelled: true } : {}),
+      });
     };
-    /** 超时 / 输出超限：先杀树，2 秒还没 close 就自己收尾（taskkill 也可能失败） */
+    /** 超时 / 输出超限 / 宿主取消：先杀树，2 秒还没 close 就自己收尾（taskkill 也可能失败） */
     const abort = (): void => {
       killTree();
       if (force === null) force = setTimeout(() => settle(null), 2_000);
+    };
+    const onAbort = (): void => {
+      if (settled || cancelled) return;
+      cancelled = true;
+      abort();
     };
     const timer = setTimeout(() => {
       timedOut = true;
       abort();
     }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // 起进程与挂监听之间 signal 刚好被触发：监听不会补发，自己补一刀
+    if (isAborted(signal)) onAbort();
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > maxBytes) {
@@ -331,8 +377,13 @@ export async function getOfficeText(
   path: string,
   depth: number,
   run: OfficeRunner,
+  signal?: AbortSignal,
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  const result = await run(bin, ["get", file, path, "--depth", String(depth)], { timeoutMs: OFFICE_READ_TIMEOUT_MS });
+  const result = await run(bin, ["get", file, path, "--depth", String(depth)], {
+    timeoutMs: OFFICE_READ_TIMEOUT_MS,
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (result.cancelled === true) return { ok: false, error: "OfficeCLI read was cancelled (the turn was stopped); the document was not changed" };
   if (result.timedOut) return { ok: false, error: `OfficeCLI read timed out after ${Math.round(OFFICE_READ_TIMEOUT_MS / 1000)} seconds` };
   if (result.code !== 0) {
     return { ok: false, error: `OfficeCLI read failed (exit ${String(result.code)}): ${(result.stderr || result.stdout).trim().slice(0, 300)}` };
@@ -350,7 +401,7 @@ export async function runOfficeBatch(
   file: string,
   items: readonly unknown[],
   run: OfficeRunner,
-  options: { bestEffort?: boolean } = {},
+  options: { bestEffort?: boolean; signal?: AbortSignal } = {},
 ): Promise<OfficeRunResult & { argv: string[] }> {
   const argv = [
     "batch",
@@ -364,6 +415,7 @@ export async function runOfficeBatch(
   const result = await run(bin, argv, {
     timeoutMs: OFFICE_BATCH_TIMEOUT_MS,
     stdin: JSON.stringify(items),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   return { ...result, argv };
 }

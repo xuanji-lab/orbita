@@ -1139,15 +1139,21 @@ function useXlsxPreview(request: FileListRequest, sheet: number, reloadToken: nu
   const extra = extraWorkspaceId ?? null;
   useEffect(() => {
     const id = ++token.current;
+    // 请求带一个一次性号码：切文件 / 切表 / 卸载时告诉主进程别再解析了。取消只结这一条
+    // （同一线程上别的在途请求照常回；线程不杀），回执到时 token 已经换了，下面会丢弃。
+    const requestId = crypto.randomUUID();
     setState((prev) => ({ data: prev.data, loading: true, error: null }));
     api.files
-      .readXlsx({ sessionId, workspaceId, ...(extra === null ? {} : { extraWorkspaceId: extra }), root, dir, sheet })
+      .readXlsx({ sessionId, workspaceId, ...(extra === null ? {} : { extraWorkspaceId: extra }), root, dir, sheet, requestId })
       .then((data) => {
         if (token.current === id) setState({ data, loading: false, error: null });
       })
       .catch((cause: unknown) => {
         if (token.current === id) setState((prev) => ({ data: prev.data, loading: false, error: failMessage(cause, t, locale) }));
       });
+    return () => {
+      api.files.cancelXlsx(requestId);
+    };
   }, [sessionId, workspaceId, extra, root, dir, sheet, reloadToken]);
   return state;
 }

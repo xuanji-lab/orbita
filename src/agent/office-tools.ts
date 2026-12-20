@@ -118,20 +118,15 @@ export function createOfficeTools(
   sessionId: string,
   context: OfficeToolContext,
 ): ToolDefinition[] {
-  /** 发请求并等回执；这一轮被停掉（abort）就立刻放手（latex-tools.ts 同款） */
+  /** 发请求并等回执；这一轮被停掉（abort）就立刻放手——broker 同时会告诉主进程
+   * 杀掉 OfficeCLI 的进程树（cancelAgentRequest），不让它跑到自己的超时。 */
   const call = async (request: OfficeAgentRequest, signal: AbortSignal | undefined): Promise<OfficeAgentOutcome> => {
     if (signal?.aborted === true) throw new Error("Stopped");
-    const pending = broker.request<OfficeAgentOutcome>(
+    return broker.request<OfficeAgentOutcome>(
       { type: "officeRequest", sessionId, request },
       BROKER_TIMEOUT_MS,
+      signal,
     );
-    if (signal === undefined) return pending;
-    return Promise.race([
-      pending,
-      new Promise<never>((_resolve, reject) =>
-        signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true }),
-      ),
-    ]);
   };
 
   const resolveFile = (raw: unknown): string => {

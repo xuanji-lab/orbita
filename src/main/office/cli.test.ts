@@ -8,6 +8,7 @@
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -203,5 +204,60 @@ describe("runOfficeCli（真 spawn node）", () => {
       { timeoutMs: 10_000, maxBytes: 1024 },
     );
     assert.equal(result.timedOut, true);
+  });
+
+  test("取消：立刻返回 cancelled，不等子进程自己退出", async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    const running = runOfficeCli(process.execPath, ["-e", "setTimeout(()=>{},8000)"], {
+      timeoutMs: 30_000,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 150);
+    const result = await running;
+    assert.equal(result.cancelled, true);
+    assert.equal(result.spawned, true, "mid-flight 取消：进程已经起来了，调用方必须按「结果不确定」处理");
+    assert.equal(result.timedOut, false, "取消不是超时，原因不能混");
+    assert.ok(Date.now() - started < 4000, "取消后应立刻兑现，不等 taskkill 的兜底窗口也行，但不能等 8 秒");
+  });
+
+  test("还没起进程就取消：cancelled 且 spawned:false（调用方据此判「确定没写」）", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runOfficeCli(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
+      timeoutMs: 30_000,
+      signal: controller.signal,
+    });
+    assert.equal(result.cancelled, true);
+    assert.equal(result.spawned, false, "没起过进程：文件一个字节都没动，空备份可以安全删掉");
+  });
+
+  test("取消杀整棵进程树：officecli 拉起的孙进程不会留到取消之后写文件", async () => {
+    // officecli 会起子进程（resident、格式转换一类）；只杀直接子进程会漏掉它们。
+    // 这里用两个 node 脚本造一棵树：父进程 spawn 孙进程，孙进程 2.5 秒后写一个标记。
+    const marker = join(dir, "grandchild-marker.txt");
+    const grandchild = join(dir, "grandchild.js");
+    const parent = join(dir, "parent.js");
+    await writeFile(
+      grandchild,
+      `const { writeFileSync } = require("node:fs");\nsetTimeout(() => writeFileSync(process.argv[2], "alive"), 2500);\n`,
+    );
+    await writeFile(
+      parent,
+      `const { spawn } = require("node:child_process");\n` +
+        `spawn(process.execPath, [${JSON.stringify(grandchild)}, process.argv[2]], { stdio: "ignore" });\n` +
+        `setInterval(() => {}, 1000);\n`,
+    );
+
+    const controller = new AbortController();
+    const running = runOfficeCli(process.execPath, [parent, marker], {
+      timeoutMs: 30_000,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 300);
+    const result = await running;
+    assert.equal(result.cancelled, true);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal(existsSync(marker), false, "孙进程应该在取消时一起被杀，不能 2.5 秒后还活着写出文件");
   });
 });

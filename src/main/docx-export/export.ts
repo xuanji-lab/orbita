@@ -32,6 +32,7 @@ import { ensureDefaultTemplate } from "./default-template.ts";
 import { postProcessDocx } from "./postprocess.ts";
 import { inspectDocxTemplate } from "./template.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
+import { isAborted } from "../abort.ts";
 
 /** pandoc 一次转换的硬上限。真实论文（几百页 + 图）实测 < 30 秒；5 分钟足够慢机器 */
 export const PANDOC_TIMEOUT_MS = DOCX_EXPORT_TIMEOUT_MS;
@@ -44,13 +45,20 @@ export interface PandocRunResult {
   stderr: string;
   timedOut: boolean;
   spawnError: string | null;
+  /** 宿主的 AbortSignal 触发了：pandoc 已被杀，这不是它自己报的错 */
+  cancelled?: boolean;
 }
 
 export interface DocxExportDeps {
   probe: (explicit?: string) => Promise<PandocProbeResult>;
-  runPandoc: (pandocPath: string, args: readonly string[], options: { cwd: string; timeoutMs: number }) => Promise<PandocRunResult>;
+  runPandoc: (
+    pandocPath: string,
+    args: readonly string[],
+    options: { cwd: string; timeoutMs: number; signal?: AbortSignal },
+  ) => Promise<PandocRunResult>;
   /** `pandoc --print-default-data-file reference.docx` */
-  printReference: (pandocPath: string) => Promise<Uint8Array | null>;
+  /** `pandoc --print-default-data-file reference.docx`。signal = 那一轮被停掉（杀进程，不写模板） */
+  printReference: (pandocPath: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
   cacheDir: string;
 }
 
@@ -112,9 +120,17 @@ function degradationMessage(snippets: readonly string[], warnings: readonly stri
 }
 
 export function createDocxExporter(deps: DocxExportDeps) {
+  /** 被停止时的回执：一个码 + 一句给模型的话（什么产物都没留下） */
+  const cancelled = (warnings: readonly string[]): DocxExportOutcome => ({
+    ok: false,
+    code: "cancelled",
+    error: "The export was stopped before it finished. pandoc was terminated, the half-written temp file was removed, and the existing target file was left untouched.",
+    warnings: [...warnings],
+  });
   return {
-    async export(options: DocxExportOptions): Promise<DocxExportOutcome> {
+    async export(options: DocxExportOptions, signal?: AbortSignal): Promise<DocxExportOutcome> {
       const warnings: string[] = [];
+      if (isAborted(signal)) return cancelled(warnings);
       const sourceStats = await stat(options.sourcePath).catch(() => null);
       if (sourceStats === null || !sourceStats.isFile()) {
         return {
@@ -173,11 +189,12 @@ export function createDocxExporter(deps: DocxExportDeps) {
         }
       }
 
-      const template = await resolveTemplate(deps, options, probe, warnings);
+      const template = await resolveTemplate(deps, options, probe, warnings, signal);
       if (template.error !== null || template.report === null) {
         return { ok: false, code: "template-invalid", error: template.error ?? "Template could not be read.", warnings };
       }
       warnings.push(...template.warnings);
+      if (isAborted(signal)) return cancelled(warnings);
 
       const tempPath = temporaryOutput(options.outPath);
       const plan = buildPandocArgs({
@@ -192,8 +209,11 @@ export function createDocxExporter(deps: DocxExportDeps) {
         const run = await deps.runPandoc(probe.path, plan.args, {
           cwd: dirname(options.sourcePath),
           timeoutMs: PANDOC_TIMEOUT_MS,
+          ...(signal === undefined ? {} : { signal }),
         });
         const pandocWarnings = parsePandocWarnings(run.stderr);
+        // 被停止：pandoc 已被杀，半截 tmp 在 finally 里删，目标文件一个字节未动
+        if (run.cancelled === true) return cancelled(pandocWarnings);
         if (run.spawnError !== null) {
           return { ok: false, code: "pandoc-failed", error: `pandoc could not be started: ${run.spawnError}`, warnings: [] };
         }
@@ -214,11 +234,17 @@ export function createDocxExporter(deps: DocxExportDeps) {
             warnings: pandocWarnings,
           };
         }
+        // pandoc 已经退出、但取消可能正好在它退出前后到达（例如 setTimeout(abort, 0)）：
+        // 这时它的产物没人要了，不能拿去后处理 / 替换目标文件。
+        if (isAborted(signal)) return cancelled(pandocWarnings);
 
         // 关掉 Word 的「更新域」提示之外还要自己再看一眼：pandoc 的 texmath 告警与
         // 字面 `$...$` 是公式降级的两个证据，任何一条就判失败。
         const mathWarnings = pandocWarnings.filter(isMathWarning);
         const raw = await readFile(tempPath);
+        // readFile 是异步的：取消可能就落在这一段里（setTimeout(abort, 0) 的典型时序）。
+        // 后处理与写盘前各再查一次，任何一次命中都不碰目标文件、由 finally 删 tmp。
+        if (isAborted(signal)) return cancelled(pandocWarnings);
         const processed = await postProcessDocx(raw);
         const formulasBroken = processed.mathResidue.length > 0 || mathWarnings.length > 0;
         if (formulasBroken) {
@@ -230,6 +256,8 @@ export function createDocxExporter(deps: DocxExportDeps) {
           };
         }
         warnings.push(...pandocWarnings, ...processed.warnings);
+        // 最后一关：后处理是异步的，取消可能在这段时间到达。已取消就绝不替换目标文件。
+        if (isAborted(signal)) return cancelled(warnings);
 
         await writeBytesAtomic(options.outPath, processed.bytes);
         const stats: DocxExportStats = { ...processed.stats, bytes: processed.bytes.byteLength };
@@ -286,6 +314,7 @@ async function resolveTemplate(
   options: DocxExportOptions,
   probe: PandocProbeResult,
   warnings: string[],
+  signal?: AbortSignal,
 ): Promise<ResolvedTemplate> {
   if (options.explicitTemplate !== undefined && options.explicitTemplate !== null) {
     return inspectPath(options.explicitTemplate, "custom");
@@ -318,6 +347,7 @@ async function resolveTemplate(
     pandocPath: probe.path,
     version: probe.version,
     printReference: deps.printReference,
+    ...(signal === undefined ? {} : { signal }),
   });
   if (made.path === null) {
     warnings.push(`Could not prepare the built-in template (${made.error ?? "unknown error"}); pandoc's own default styles are used.`);
@@ -360,13 +390,18 @@ async function inspectPath(path: string, requested: DocxTemplateMode): Promise<R
   return { path, report, warnings: [], error: null };
 }
 
-/** 生产环境的 pandoc 执行（spawn + 超时杀进程树 + stderr 截断） */
+/** 生产环境的 pandoc 执行（spawn + 超时杀进程树 + stderr 截断）；signal = 那一轮被停掉，
+ * 一触发就杀整棵进程树并以 `cancelled: true` 兑现 promise（export.ts 据此删 tmp、不碰目标） */
 export function spawnPandoc(
   pandocPath: string,
   args: readonly string[],
-  options: { cwd: string; timeoutMs: number },
+  options: { cwd: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<PandocRunResult> {
   return new Promise((resolve) => {
+    if (isAborted(options.signal)) {
+      resolve({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: null, cancelled: true });
+      return;
+    }
     let child: ChildProcess;
     try {
       child = spawn(pandocPath, [...args], { cwd: options.cwd, windowsHide: true });
@@ -380,13 +415,18 @@ export function spawnPandoc(
       });
       return;
     }
+    const signal = options.signal;
     let stdout = "";
     let stderr = "";
     let settled = false;
+    const detachAbort = (): void => {
+      signal?.removeEventListener("abort", onAbort);
+    };
     const finish = (result: PandocRunResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      detachAbort();
       resolve(result);
     };
     const timer = setTimeout(() => {
@@ -394,6 +434,13 @@ export function spawnPandoc(
       finish({ code: null, stdout, stderr, timedOut: true, spawnError: null });
     }, options.timeoutMs);
     timer.unref();
+    const onAbort = (): void => {
+      killTree(child);
+      finish({ code: null, stdout, stderr, timedOut: false, spawnError: null, cancelled: true });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // 起进程与挂监听之间 signal 刚好被触发：监听不会补发，自己补一刀
+    if (signal?.aborted === true) onAbort();
 
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdout.length < STDERR_LIMIT) stdout += chunk.toString("utf8");
@@ -419,34 +466,53 @@ function killTree(child: ChildProcess): void {
   setTimeout(() => child.kill("SIGKILL"), 1500).unref();
 }
 
-/** 生产环境的 `--print-default-data-file`（stdout 是二进制，单独收） */
-export function printReferenceDoc(pandocPath: string): Promise<Uint8Array | null> {
+/** 生产环境的 `--print-default-data-file`（stdout 是二进制，单独收）；signal 一触发就杀 pandoc */
+export function printReferenceDoc(pandocPath: string, signal?: AbortSignal): Promise<Uint8Array | null> {
   return new Promise((resolve) => {
+    if (isAborted(signal)) {
+      resolve(null);
+      return;
+    }
     const child = spawn(pandocPath, ["--print-default-data-file", "reference.docx"], { windowsHide: true });
     const chunks: Buffer[] = [];
     let size = 0;
+    const detachAbort = (): void => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (value: Uint8Array | null): void => {
+      detachAbort();
+      resolve(value);
+    };
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      killTree(child);
+      finish(null);
+    };
     const timer = setTimeout(() => {
       killTree(child);
-      resolve(null);
+      finish(null);
     }, 30_000);
     timer.unref();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // 起进程与挂监听之间 signal 刚好被触发：监听不会补发，自己补一刀
+    if (signal?.aborted === true) onAbort();
     child.stdout?.on("data", (chunk: Buffer) => {
       size += chunk.length;
       // reference.docx 约 11 KB；超过 8 MB 说明这个 pandoc 行为不对，不值得继续收
       if (size > 8 * 1024 * 1024) {
         killTree(child);
-        resolve(null);
+        finish(null);
         return;
       }
       chunks.push(chunk);
     });
     child.on("error", () => {
       clearTimeout(timer);
-      resolve(null);
+      finish(null);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve(code === 0 && size > 1024 ? new Uint8Array(Buffer.concat(chunks)) : null);
+      finish(code === 0 && size > 1024 ? new Uint8Array(Buffer.concat(chunks)) : null);
     });
   });
 }

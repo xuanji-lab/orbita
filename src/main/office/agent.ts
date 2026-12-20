@@ -19,6 +19,7 @@ import {
 import type { OfficeService } from "./service.ts";
 import type { SessionRootsSource, WorkspaceRootsSource } from "../agent/session-roots.ts";
 import { sessionAuthorizedRoots } from "../agent/session-roots.ts";
+import { isAborted } from "../abort.ts";
 
 /** 会话工作台目录（备份落在这里）。SessionStore 结构上满足它，测试不必造整个 store */
 export interface OfficeWorkbenchSource {
@@ -46,6 +47,12 @@ function validateOps(request: Extract<OfficeAgentRequest, { kind: "edit" }>): { 
   return { ok: true };
 }
 
+/** 取消时的回执（工具那边已经按 Stopped 返回了；这条只会落在迟到回执里被丢弃） */
+const CANCELLED_OUTCOME: OfficeAgentOutcome = {
+  ok: false,
+  error: "OfficeCLI was cancelled because the turn was stopped (nothing was written)",
+};
+
 /**
  * 一次 office 请求。**任何路径都回执**——挂着不回的话 agent 进程里那次工具调用
  * 会永远等下去（terminalRequest 同一条纪律）。
@@ -55,13 +62,17 @@ export async function applyOfficeRequest(
   sessions: SessionRootsSource & OfficeWorkbenchSource,
   workspaces: WorkspaceRootsSource,
   event: { sessionId: string; request: OfficeAgentRequest },
+  signal?: AbortSignal,
 ): Promise<OfficeAgentOutcome> {
   try {
     const { request } = event;
+    // 那一轮已经被停掉：连授权都不用算（主进程登记表在请求进来时就建了 signal）
+    if (isAborted(signal)) return CANCELLED_OUTCOME;
     if (officeFormatOf(request.file) === null) {
       return { ok: false, error: `Only .xlsx and .pptx are handled here (got "${request.file}")` };
     }
     const roots = await sessionAuthorizedRoots(sessions, workspaces, event.sessionId);
+    if (isAborted(signal)) return CANCELLED_OUTCOME;
     // 工作台也放行（会话自己的草稿区；文件面板同样能看到它）
     let workbench: string | null = null;
     try {
@@ -80,13 +91,13 @@ export async function applyOfficeRequest(
       const path = request.path === undefined ? "/" : normalizeOfficePath(request.path);
       if (path === null) return { ok: false, error: `path must be a /-rooted document path (got "${String(request.path)}")` };
       const depth = Number.isFinite(request.depth) ? Math.max(1, Math.min(6, Math.floor(request.depth ?? 2))) : 2;
-      const result = await office.read(real, path, depth);
+      const result = await office.read(real, path, depth, signal);
       if (!result.ok) return { ok: false, error: result.error };
       return { ok: true, kind: "read", text: result.text };
     }
     const valid = validateOps(request);
     if (!valid.ok) return { ok: false, error: valid.error };
-    return await office.edit(event.sessionId, real, request.ops);
+    return await office.edit(event.sessionId, real, request.ops, signal);
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
   }

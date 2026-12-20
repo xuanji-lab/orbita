@@ -7,9 +7,11 @@
  *
  * **写盘纪律**：
  *   1. 一次编辑先备份（**这批改动的第一次**编辑时做，之后追加到同一份清单里）；
- *      这一批一次都没改成（atomic 回滚 / 超时 / 批次被拒）就删掉刚做的空备份**并注销
- *      这一批**——下一次编辑重新备份（否则失败之后成功的改动会落进一个 backup:null
- *      的批次里，回退按钮永远是灰的）；
+ *      这一批一次都没改成（atomic 回滚 / 批次被拒），或取消 / 超时时**确定没 spawn**
+ *      出 OfficeCLI，就删掉刚做的空备份**并注销这一批**——下一次编辑重新备份（否则
+ *      失败之后成功的改动会落进一个 backup:null 的批次里，回退按钮永远是灰的）；
+ *      **取消 / 超时时已经 spawn 过的不在此列**：它可能已经 rename 落盘，结果不确定，
+ *      备份与这一批都留着（batch 打 `interrupted`，清单照常落盘，可整批回退）；
  *   2. 改前的旧值用一条独立的 `--best-effort` 读批次取（读不改盘，空格子的 get 失败
  *      不该把整批回滚）；
  *   3. 真正的写批次用 officecli 默认的 atomic（任何一项失败整批不落盘）；
@@ -38,6 +40,8 @@ import {
   type OfficeStatus,
   type OfficeUnavailableReason,
 } from "../../shared/office.ts";
+import { isAborted } from "../abort.ts";
+import { snapshotOfficeBatchTemps, sweepOfficeBatchTemps } from "./temp-sweep.ts";
 import { fillMissingFormulaCaches, formulaCellKey, isNumericValue } from "./xlsx-cache.ts";
 import type { XlsxWriteResult } from "../../shared/xlsx.ts";
 import {
@@ -51,12 +55,46 @@ import {
   type OfficeRunner,
 } from "./cli.ts";
 
+/**
+ * 一次被宿主取消的编辑 / 读，且**确定这一请求没有写**（还没 spawn 出 OfficeCLI，或只跑了读批次）。
+ * 句子是给模型的（不是产品文案），写英文；关键是它不能说「成功」。不断言「没有备份」——
+ * 同一批前面可能已经有成功的改动，那份备份要留着（回退用）。
+ */
+const CANCELLED_ERROR =
+  "OfficeCLI was cancelled before it could write anything for this request (the turn was stopped; the file was not changed by it)";
+
+/**
+ * 取消 / 超时时 OfficeCLI **已经 spawn**：它可能已经把整批写进盘又被杀掉。这时调用方拿不到
+ * 「写了没写」的结论，唯一安全的做法是**保留备份**，让用户能整批回退。
+ *
+ * `backup` 是实际留下的备份路径：没有工作台时备份根本做不出来，这时**不能说「备份已保留」**
+ * ——让模型如实告诉用户「文件可能已改，且没有备份可回退」。
+ */
+function uncertainFailure(kind: "cancelled" | "timed out", seconds: number, backup: string | null): string {
+  const what =
+    kind === "cancelled"
+      ? "OfficeCLI was cancelled after the write had started"
+      : `OfficeCLI timed out after ${seconds}s and was killed after the write had started`;
+  if (backup === null) {
+    return (
+      `${what}, so the file may have been modified. This session has no workbench, so no backup was kept ` +
+      "and this batch cannot be reverted — tell the user the change may have been applied."
+    );
+  }
+  return (
+    `${what}, so the file may have been modified. A backup of the file from before this batch was kept at ` +
+    `${backup}: the user can revert the whole batch from the preview panel.`
+  );
+}
+
 /** 一份文件这一批改动的账（备份 + 累积的清单） */
 interface ChangeBatch {
   /** 这批改动开始前的备份；null = 备份失败 / 会话没有工作台（清单照记，但不能回退） */
   backup: string | null;
   items: OfficeChange[];
   startedAt: number;
+  /** 写盘途中被中断（OfficeCLI 已 spawn 后被杀）：清单不完整，但备份必须留着 */
+  interrupted?: boolean;
 }
 
 /**
@@ -68,6 +106,8 @@ interface ChangeBatchFile {
   file: string;
   startedAt: number;
   items: OfficeChange[];
+  /** 写盘途中被中断：items 可能为空，但备份仍可回退（见 shared/office.ts 的 OfficeChanges） */
+  interrupted?: boolean;
 }
 
 export interface OfficeServiceDeps {
@@ -157,11 +197,17 @@ export class OfficeService {
     return { kind: "html", html: rendered.html, version: current.version, elapsedMs: rendered.elapsedMs };
   }
 
-  /** 读一个 DOM 子树给 agent（路径语法与预览里的 data-path 同源） */
-  async read(file: string, path: string, depth: number): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  /** 读一个 DOM 子树给 agent（路径语法与预览里的 data-path 同源）；signal = 那一轮被停掉 */
+  async read(
+    file: string,
+    path: string,
+    depth: number,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const current = await this.current();
     if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
-    const result = await getOfficeText(current.bin, file, path, depth, this.runner);
+    if (isAborted(signal)) return { ok: false, error: CANCELLED_ERROR };
+    const result = await getOfficeText(current.bin, file, path, depth, this.runner, signal);
     if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, text: result.text };
   }
@@ -174,6 +220,7 @@ export class OfficeService {
       items: batch?.items ?? [],
       backup: batch?.backup ?? null,
       startedAt: batch?.startedAt ?? null,
+      ...(batch?.interrupted === true ? { interrupted: true } : {}),
     };
   }
 
@@ -201,7 +248,13 @@ export class OfficeService {
       }
       if (meta.file !== file || !Array.isArray(meta.items)) continue;
       if (best === null || meta.startedAt > best.startedAt) {
-        best = { backup, items: meta.items, startedAt: meta.startedAt, key };
+        best = {
+          backup,
+          items: meta.items,
+          startedAt: meta.startedAt,
+          ...(meta.interrupted === true ? { interrupted: true } : {}),
+          key,
+        };
       }
     }
     if (best === null) return null;
@@ -213,16 +266,21 @@ export class OfficeService {
   private async persist(batch: ChangeBatch, file: string): Promise<void> {
     if (batch.backup === null) return;
     try {
-      const payload: ChangeBatchFile = { file, startedAt: batch.startedAt, items: batch.items };
+      const payload: ChangeBatchFile = {
+        file,
+        startedAt: batch.startedAt,
+        items: batch.items,
+        ...(batch.interrupted === true ? { interrupted: true } : {}),
+      };
       await writeJsonAtomic(`${batch.backup}.json`, payload);
     } catch {
       // 清单落不了盘：这一轮照常用，重启后认领不到而已
     }
   }
 
-  /** agent 的一次批改（`edit_office`） */
-  edit(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
-    return this.queue(this.key(sessionId, file), () => this.applyEdits(sessionId, file, ops));
+  /** agent 的一次批改（`edit_office`）；signal = 那一轮被停掉，一路传到 spawn（杀进程树） */
+  edit(sessionId: string, file: string, ops: readonly OfficeOp[], signal?: AbortSignal): Promise<OfficeAgentOutcome> {
+    return this.queue(this.key(sessionId, file), () => this.applyEdits(sessionId, file, ops, signal));
   }
 
   /**
@@ -310,12 +368,18 @@ export class OfficeService {
    * 要计算值（get 会求值）再写回；没有缺缓存的格就什么都不做（不 spawn、不写盘）。
    * 失败只记一行日志，不影响这次编辑（网格对缺缓存有 `—` 占位兜底）。
    */
-  private async fillFormulaCaches(bin: string, file: string): Promise<void> {
+  private async fillFormulaCaches(bin: string, file: string, signal?: AbortSignal): Promise<void> {
     if (officeFormatOf(file) !== "xlsx") return;
+    // 已经停了：写已经落盘（不能回退），补缓存只是锦上添花，别再起外部进程
+    if (isAborted(signal)) return;
     try {
       await fillMissingFormulaCaches(file, async (cells) => {
         const items = cells.map(({ sheet, cell }) => ({ command: "get", path: `/${sheet}/${cell}` }));
-        const run = await runOfficeBatch(bin, file, items, this.runner, { bestEffort: true });
+        const run = await runOfficeBatch(bin, file, items, this.runner, {
+          bestEffort: true,
+          ...(signal === undefined ? {} : { signal }),
+        });
+        if (run.cancelled === true) return new Map<string, string>();
         const report = parseOfficeBatchReport(run.stdout);
         const values = new Map<string, string>();
         cells.forEach(({ sheet, cell }, index) => {
@@ -330,9 +394,17 @@ export class OfficeService {
     }
   }
 
-  private async applyEdits(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
+  private async applyEdits(
+    sessionId: string,
+    file: string,
+    ops: readonly OfficeOp[],
+    signal?: AbortSignal,
+  ): Promise<OfficeAgentOutcome> {
+    // 排队期间被停掉：连备份都不做（否则就是一个没人需要、也没人认领的空备份）
+    if (isAborted(signal)) return { ok: false, error: CANCELLED_ERROR };
     const current = await this.current();
     if (!current.ok) return { ok: false, error: this.missingHint(current.failure) };
+    if (isAborted(signal)) return { ok: false, error: CANCELLED_ERROR };
     if (officeFormatOf(file) === null) {
       return { ok: false, error: `Not an Office file I can edit (only .xlsx / .pptx): ${file}` };
     }
@@ -345,20 +417,61 @@ export class OfficeService {
     // 1) 读旧值（best-effort：读不改盘，空格子的 get 失败不是错误）
     let readResults: OfficeBatchResultItem[] = [];
     if (reads.length > 0) {
-      const readRun = await runOfficeBatch(current.bin, file, reads, this.runner, { bestEffort: true });
+      const readRun = await runOfficeBatch(current.bin, file, reads, this.runner, {
+        bestEffort: true,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (readRun.cancelled === true || isAborted(signal)) {
+        await this.discardEmptyBatch(sessionId, file, batch);
+        return { ok: false, error: CANCELLED_ERROR };
+      }
       const readReport = parseOfficeBatchReport(readRun.stdout);
       if (readReport.parsed) readResults = readReport.results;
     }
 
-    // 2) 写（默认 atomic）
-    const writeRun = await runOfficeBatch(current.bin, file, items, this.runner);
+    // 2) 写（默认 atomic）。OfficeCLI 在目标同目录暂存 `.<stem>.batch-<uuid>.<ext>`，
+    // 被强杀时会把这份暂存留在原地——运行前拍快照，运行后只删本次新出现的那些（见 temp-sweep.ts）。
+    const tempBefore = await snapshotOfficeBatchTemps(file);
+    let writeRun: Awaited<ReturnType<typeof runOfficeBatch>>;
+    try {
+      writeRun = await runOfficeBatch(current.bin, file, items, this.runner, {
+        ...(signal === undefined ? {} : { signal }),
+      });
+    } finally {
+      await sweepOfficeBatchTemps(file, tempBefore);
+    }
+    if (writeRun.cancelled === true) {
+      // 已经 spawn 过：OfficeCLI 可能已把整批写进盘又被杀掉，结果不确定。**备份绝不能删**——
+      // 它是这一批开始前的整份文件，也是用户唯一能回退的途径。保留这一批并把清单落盘
+      // （items 可以为空），重启 / 界面仍然认领得到这份备份。
+      if (writeRun.spawned === true) {
+        batch.interrupted = true;
+        await this.persist(batch, file);
+        // 面板要重读一次才看得到这条「被中断、可回退」的批次（items 可能为空，notify 的
+        // 计数闸门在这里不适用）
+        this.deps.notify?.(file);
+        return { ok: false, error: uncertainFailure("cancelled", 0, batch.backup) };
+      }
+      // 确定没起来（连 pid 都没有）或还在排队阶段：文件一个字节没动，空备份没人需要。
+      // 同一批前面已有成功的编辑时 discardEmptyBatch 不会删（items 非空）。
+      await this.discardEmptyBatch(sessionId, file, batch);
+      return { ok: false, error: CANCELLED_ERROR };
+    }
     if (writeRun.timedOut) {
+      const seconds = Math.round(OFFICE_BATCH_TIMEOUT_MS / 1000);
+      // 超时与取消同一条数据安全规则：进程已经起来过就可能已经 rename 落盘，结果不确定。
+      // 备份绝不能删——保留这一批 + 落盘清单（items 可为空），重启 / 面板仍能认领并整批回退。
+      if (writeRun.spawned === true) {
+        batch.interrupted = true;
+        await this.persist(batch, file);
+        this.deps.notify?.(file);
+        return { ok: false, error: uncertainFailure("timed out", seconds, batch.backup) };
+      }
+      // 连进程都没起来（例如刚 spawn 就失败）：文件确定没动，空备份没人需要
       await this.discardEmptyBatch(sessionId, file, batch);
       return {
         ok: false,
-        error:
-          `OfficeCLI timed out after ${Math.round(OFFICE_BATCH_TIMEOUT_MS / 1000)}s and was killed (nothing was written; ` +
-          `${batch.backup === null ? "nothing to revert" : `a backup of the earlier edits in this batch is still at ${batch.backup}`}).`,
+        error: `OfficeCLI timed out after ${seconds}s and was killed before it could start writing (nothing was written; nothing to revert).`,
       };
     }
     const report = parseOfficeBatchReport(writeRun.stdout);
@@ -381,7 +494,7 @@ export class OfficeService {
         })),
       };
       const { items: changes, failures } = officeChangesFromBatch(ops, synthetic, readResults, startedAt);
-      await this.fillFormulaCaches(current.bin, file);
+      await this.fillFormulaCaches(current.bin, file, signal);
       await this.record(sessionId, file, batch, changes);
       this.notify(file, changes.length);
       return {
@@ -400,7 +513,7 @@ export class OfficeService {
       return { ok: false, error: this.describeReportFailure(report) };
     }
     const { items: changes, failures } = officeChangesFromBatch(ops, report, readResults, startedAt);
-    await this.fillFormulaCaches(current.bin, file);
+    await this.fillFormulaCaches(current.bin, file, signal);
     await this.record(sessionId, file, batch, changes);
     this.notify(file, changes.length);
     return {
@@ -449,12 +562,16 @@ export class OfficeService {
   }
 
   /**
-   * 一次都没改成（atomic 回滚 / 超时 / 批次被拒）：这次新做的备份没人需要，删掉别留孤儿；
-   * **并把这一批从 `batches` 里注销**。空批次 + 没有备份已经不再是一批——留着它，下一次
-   * 编辑会原样拿回它（backup: null），改动照记、回退却永远不可用。
+   * 确定没写成（atomic 回滚 / 超时 / 批次被拒 / 取消时没 spawn）：这次新做的备份没人需要，
+   * 删掉别留孤儿；**并把这一批从 `batches` 里注销**。空批次 + 没有备份已经不再是一批——
+   * 留着它，下一次编辑会原样拿回它（backup: null），改动照记、回退却永远不可用。
+   * **已 spawn 后取消不能走这里**：那时文件可能已改，备份必须留（见 applyEdits）。
    */
   private async discardEmptyBatch(sessionId: string, file: string, batch: ChangeBatch): Promise<void> {
     if (batch.items.length > 0) return;
+    // 写盘途中被中断 / 超时的批次：那个备份是用户在「文件可能已改」时唯一的回退途径，
+    // 任何调用方（后来的取消 / 超时 / 批次被拒 / 网格保存失败）都不能删它。
+    if (batch.interrupted === true) return;
     const key = this.key(sessionId, file);
     if (this.batches.get(key) === batch) this.batches.delete(key);
     if (batch.backup === null) return;
@@ -466,6 +583,9 @@ export class OfficeService {
     if (changes.length === 0) return;
     const key = this.key(sessionId, file);
     batch.items.push(...changes);
+    // 这一批后来又有一次成功落盘：写盘结果不再是「不确定」，中断标记到此为止。备份没变
+    // （仍是这一批开始前的整份文件），清单现在能列出这一批的改动，回退语义不变。
+    delete batch.interrupted;
     this.batches.set(key, batch);
     await this.persist(batch, file);
   }

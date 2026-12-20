@@ -59,4 +59,58 @@ describe("RequestBroker", () => {
     if (!result.ok) assert.match(result.error, /回执/);
     broker.resolve(String((sent[0] as Record<string, unknown>).requestId), { ok: true, card: null, text: "late" });
   });
+
+  test("取消：立刻拒掉等待，并先发 cancelAgentRequest（同一个 requestId）给主进程", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const broker = new RequestBroker((event) => sent.push(event as Record<string, unknown>));
+    const controller = new AbortController();
+    const pending = broker.request<ReadTaskOutcome>(
+      { type: "officeRequest", sessionId: "s1" },
+      undefined,
+      controller.signal,
+    );
+    const requestId = String(sent[0]?.requestId);
+    assert.equal(sent[0]?.type, "officeRequest");
+
+    controller.abort();
+    await assert.rejects(pending, /Stopped/);
+    assert.equal(broker.inFlight, 0, "取消后不能留登记（否则迟到回执还会结掉一次）");
+
+    const cancel = sent.find((event) => event.type === "cancelAgentRequest");
+    assert.ok(cancel !== undefined, "必须告诉主进程去杀进程树");
+    assert.equal(cancel.requestId, requestId, "取消要用请求的同一个 requestId");
+
+    // 迟到回执：requestId 已经不认识，静默丢弃（不抛、不复活那个 promise）
+    broker.resolve(requestId, { ok: true, card: null, text: "late" });
+  });
+
+  test("取消前就已经 aborted：连请求都不发", async () => {
+    const sent: object[] = [];
+    const broker = new RequestBroker((event) => sent.push(event));
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => broker.request<ReadTaskOutcome>({ type: "officeRequest" }, undefined, controller.signal),
+      /Stopped/,
+    );
+    assert.deepEqual(sent, []);
+    assert.equal(broker.inFlight, 0);
+  });
+
+  test("正常回执与取消互不串线：取消一条，另一条照常拿到结果", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const broker = new RequestBroker((event) => sent.push(event as Record<string, unknown>));
+    const controller = new AbortController();
+    const doomed = broker.request<ReadTaskOutcome>({ type: "officeRequest" }, undefined, controller.signal);
+    const survivor = broker.request<ReadTaskOutcome>({ type: "docxExportRequest" }, undefined);
+    const doomedId = String(sent[0]?.requestId);
+    const survivorId = String(sent[1]?.requestId);
+    controller.abort();
+    await assert.rejects(doomed, /Stopped/);
+    broker.resolve(survivorId, { ok: true, card: null, text: "done" });
+    const result = await survivor;
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.text, "done");
+    broker.resolve(doomedId, { ok: false, error: "late" });
+  });
 });

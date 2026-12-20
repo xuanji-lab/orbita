@@ -382,15 +382,22 @@ export function OfficeChangesPanel(props: {
   };
 
   const items = changes?.items ?? [];
-  if (items.length === 0) return null;
+  /*
+   * 写盘途中被中断的批次：清单可能是空的（不知道到底写进去了什么），但备份是这一批开始前
+   * 的整份文件，回退能把这一批整个撤掉。**不能因为 items 为空就不显示**——那正是用户最
+   * 需要回退入口的时候。
+   */
+  const interrupted = changes?.interrupted === true && changes.backup !== null;
+  if (items.length === 0 && !interrupted) return null;
   return (
     <section className="office-changes">
       <button type="button" className="office-changes-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
-        {t.office.changes(items.length)}
+        {interrupted ? t.office.interruptedTitle : t.office.changes(items.length)}
       </button>
       {open && (
         <div className="office-changes-body">
+          {interrupted && <p className="office-changes-note">{t.office.interruptedBody}</p>}
           <ul className="office-change-list">
             {items.map((item) => (
               <li key={item.id} className="office-change">

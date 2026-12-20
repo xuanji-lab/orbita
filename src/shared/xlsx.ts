@@ -99,6 +99,13 @@ export type XlsxPreview =
 export interface XlsxReadRequest extends FileListRequest {
   /** 工作表下标（0-based）；不给 = 第一张 */
   sheet?: number;
+  /**
+   * renderer 自己起的一次性号码（与 `FileLineIndexRequest.requestId` 同一条纪律）：
+   * 切文件 / 切表 / 卸载时用 `fs:xlsx-cancel` 停掉还在解析的那一遍。它只在发起请求的
+   * 那个窗口之内有效，不是权限凭证；主进程也只结这一条请求，同线程上别的在途请求
+   * 不受牵连。
+   */
+  requestId?: string;
 }
 
 /** `.xlsx` 预览上限（50 MB）：再大的工作簿整份解压进内存会拖垮主进程 */

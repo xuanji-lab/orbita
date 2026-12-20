@@ -41,7 +41,7 @@ export const filesApi = {
    * 不动盘；null = 用户选了「保留我的」，强制写。
    */
   write: (req: FileWriteRequest): Promise<FileWriteResult> => ipcRenderer.invoke(ipcChannels.fsWrite, req),
-  /** 读一份 .xlsx 的结构化预览（同白名单，且须是 .xlsx） */
+  /** 读一份 .xlsx 的结构化预览（同白名单，且须是 .xlsx）；`requestId` 只为取消 */
   readXlsx: (req: XlsxReadRequest): Promise<XlsxPreview> => ipcRenderer.invoke(ipcChannels.fsReadXlsx, req),
   /**
    * 把一批单元格改动写回 .xlsx（同白名单，且须是 .xlsx）。`expected` 是预览回执里的
@@ -49,6 +49,8 @@ export const filesApi = {
    */
   writeXlsx: (req: XlsxWriteRequest): Promise<XlsxWriteResult> =>
     ipcRenderer.invoke(ipcChannels.fsWriteXlsx, req),
+  /** 取消一次还在解析的 readXlsx（切文件 / 切表 / 卸载时调；已完成的请求什么都不会发生） */
+  cancelXlsx: (requestId: string): void => ipcRenderer.send(ipcChannels.fsXlsxCancel, requestId),
   /** 读一份 .pptx 的只读大纲（同白名单，且须是 .pptx；只读，不含任何写入口） */
   readPptx: (req: PptxReadRequest): Promise<PptxPreview> => ipcRenderer.invoke(ipcChannels.fsReadPptx, req),
   /** 给音 / 视频文件要播放地址（同白名单，且须是媒体扩展名）；<audio> / <video> 拿它按 Range 流式读 */

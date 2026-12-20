@@ -3416,6 +3416,9 @@ export const zh: Messages = {
     copyImage: "复制为图片",
     copied: "已复制",
     changes: (n) => `本轮改动 · ${n} 处`,
+    interruptedTitle: "上次编辑被中断",
+    interruptedBody:
+      "写盘途中被停止，无法列出到底改了哪些内容。备份是这次编辑之前的整份文件——回退可以把这一批整个撤掉。",
     revert: "回退这批改动",
     authorYou: "你",
     authorAgent: "智能体",
