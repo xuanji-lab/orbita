@@ -99,6 +99,11 @@ export type DocxInvalidReason = "password" | "not-docx" | "corrupt" | "missing";
 export type DocxOpenResult =
   | {
       kind: "docx";
+      /**
+       * 主进程 realpath 之后的绝对路径。**「打开中」登记与导出锁都用它**：renderer
+       * 手里的 `request.dir` 与它可能只差大小写 / 分隔符，主进程的登记表要同一口径。
+       */
+      path: string;
       data: Uint8Array;
       size: number;
       modifiedAt: number;
@@ -280,6 +285,33 @@ export interface DocxSaveRequest {
   expectedHash: string;
   /** 引擎序列化出来的整份 docx */
   data: Uint8Array;
+  /**
+   * 用户已在「这次保存会让某类内容整类消失」的提示上确认。**只有界面点过「仍然保存」
+   * 才置 true**；模型 / 自动保存都不传。
+   */
+  allowFidelityLoss?: boolean;
+}
+
+/** 落盘前拒绝的机器原因（与 `read.ts` 的 DocxInvalidReason 同口径，密码包单独一码） */
+export type DocxIntegrityReason = "encrypted" | "not-zip" | "corrupt-zip" | "no-document" | "bad-xml";
+
+/** 六类保真事实；顺序即界面展示顺序 */
+export const DOCX_FIDELITY_FEATURES = [
+  "header-footer",
+  "footnotes",
+  "equations",
+  "text-boxes",
+  "content-controls",
+  "sections",
+] as const;
+
+export type DocxFidelityFeature = (typeof DOCX_FIDELITY_FEATURES)[number];
+
+/** 一类东西在保存前有、保存后整类没了 */
+export interface DocxFidelityLoss {
+  feature: DocxFidelityFeature;
+  before: number;
+  after: number;
 }
 
 /**
@@ -290,7 +322,60 @@ export type DocxSaveResult =
   /**
    * 写入成功。`backupPath` 是上一版被复制到应用数据目录的位置（首次保存 / 磁盘上
    * 原本没有文件时是 null）；`hash` 是新内容的 hash，renderer 拿它做下一次的 expectedHash。
+   * `fidelityLosses` 非空 = 用户确认后写下去的，界面仍要说一句丢了什么。
    */
-  | { kind: "saved"; size: number; modifiedAt: number; hash: string; backupPath: string | null }
+  | {
+      kind: "saved";
+      size: number;
+      modifiedAt: number;
+      hash: string;
+      backupPath: string | null;
+      fidelityLosses: DocxFidelityLoss[];
+    }
   /** 磁盘内容与 expectedHash 不一致（`missing` = 文件在外部被删了）：一个字节都没写 */
-  | { kind: "conflict"; reason: "changed" | "missing"; modifiedAt: number | null };
+  | { kind: "conflict"; reason: "changed" | "missing"; modifiedAt: number | null }
+  /**
+   * 原文件带 OOXML 数字签名：**一个字节都没写**，原文件与签名保持有效。
+   * 界面引导「另存副本」（`docx:save-copy`），副本明确标成未签名。
+   */
+  | { kind: "signed"; signatureParts: string[] }
+  /** 产物不是能打开的 docx（坏 zip / 缺正文 / XML 错）：不覆盖原文件 */
+  | { kind: "invalid"; reason: DocxIntegrityReason; detail: string | null }
+  /** 这次保存会让某类内容整类消失：先拦下，用户确认后才写 */
+  | { kind: "fidelity"; losses: DocxFidelityLoss[] };
+
+/**
+ * `docx:presence` 的入参：只动主进程的「打开中」登记表。`path` 用 `docx:open`
+ * 回执里的 realpath；`present=false` 只删调用方自己名下的登记。
+ */
+export interface DocxPresenceRequest {
+  path: string;
+  present: boolean;
+}
+
+/**
+ * 另存副本：签名文档的唯一出口（策略 A）。写入路径由主进程生成（与原文件同目录、
+ * 自动挑不撞名的名字），renderer 只给原文档的 target 与当前序列化字节。
+ */
+export interface DocxSaveCopyRequest {
+  target: DocxTarget;
+  data: Uint8Array;
+}
+
+export type DocxSaveCopyResult =
+  /**
+   * 副本写成功。`unsigned` 是事实：签名部件已被摘掉（或本来就没有）；
+   * `signaturesRemoved` 是摘掉了几个（原包有签名而这里是 0 = 结构异常，界面要说清）。
+   */
+  | {
+      kind: "saved";
+      path: string;
+      size: number;
+      modifiedAt: number;
+      hash: string;
+      unsigned: boolean;
+      signaturesRemoved: number;
+    }
+  | { kind: "invalid"; reason: DocxIntegrityReason; detail: string | null }
+  /** 副本写不了：原文件不见了 / 99 个候选名都占着 / 选名后落盘前被别人抢了 */
+  | { kind: "failed"; reason: "missing" | "no-copy-name" | "name-taken" };

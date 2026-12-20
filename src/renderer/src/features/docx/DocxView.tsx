@@ -26,6 +26,7 @@ import type {
   DocxAgentEditRequest,
   DocxAnchor,
   DocxEditGroup,
+  DocxFidelityLoss,
   DocxInvalidReason,
   DocxParaIdStamp,
 } from "@shared/docx";
@@ -39,6 +40,7 @@ import { QUOTE_MAX_CHARS, type TextQuote } from "@shared/quote";
 import { anchorFromSelection, blockAt, blockOrdinalMap } from "./docx-anchor.ts";
 import { applyDocxEdit, resolveRevisionGroup } from "./docx-apply.ts";
 import { registerDocxEditHost } from "./docx-edit-host.ts";
+import { createDocxPresence } from "./docx-presence.ts";
 import { buildReviewRows, rowNeedsContext, type DocxChangeRow } from "./docx-review.ts";
 import { DocxReviewBar } from "./DocxReviewBar.tsx";
 import { DocxCommentsBar } from "./DocxCommentsBar.tsx";
@@ -104,6 +106,8 @@ type LoadState =
   | { status: "invalid"; reason: DocxInvalidReason }
   | {
       status: "ready";
+      /** 主进程 realpath 后的路径：presence 登记与导出锁的同一口径 */
+      path: string;
       data: Uint8Array;
       hash: string;
       size: number;
@@ -113,6 +117,15 @@ type LoadState =
       /** 批注 / 修订的署名（主进程给）；空串由引擎退回默认名 */
       author: string;
     };
+
+/**
+ * renderer 级「打开中」单例：只有这一份登记表，StrictMode 的两次执行才能收敛。
+ * 发送失败（IPC 断开）不影响界面：主进程有窗口销毁 / 导航 / 崩溃兜底。
+ */
+const docxPresence = createDocxPresence({
+  present: (path, present) => api.docx.present({ path, present }),
+});
+const retainDocxPresence = (path: string): (() => void) => docxPresence.retain(path);
 
 /** 读盘 + 分派空态。换文件或刷新时代整份重来（引擎按 hash 重新挂载） */
 export function DocxView(props: {
@@ -139,6 +152,7 @@ export function DocxView(props: {
         if (result.kind === "docx") {
           setState({
             status: "ready",
+            path: result.path,
             data: result.data,
             hash: result.hash,
             size: result.size,
@@ -237,6 +251,7 @@ export function DocxView(props: {
       // hash 变 = 磁盘上是另一份文档（重新加载 / 外部改过）：整份重新挂载引擎
       key={`${request.dir}:${state.hash}`}
       request={request}
+      docxPath={state.path}
       opened={state}
       {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
       onReload={() => setAttempt((n) => n + 1)}
@@ -315,6 +330,8 @@ const EDIT_KEYS = new Set(["Backspace", "Delete", "Enter", "Tab"]);
  */
 function DocxSurface(props: {
   request: FileListRequest;
+  /** `docx:open` 回执里的 realpath：打开中登记用的键 */
+  docxPath: string;
   opened: {
     data: Uint8Array;
     hash: string;
@@ -459,6 +476,27 @@ function DocxSurface(props: {
    * docx-change.ts 认得的多，这次保存的产物也不写盘，改成走同一条确认流程。
    */
   const engineFallbackRef = useRef(false);
+  /**
+   * 主进程拒绝了覆盖：这份磁盘文件带数字签名（`signatureParts` 非空）。
+   * 策略 A：原文件与签名保持有效，界面只提供「另存副本」。
+   */
+  const signedRef = useRef(false);
+  const [signedParts, setSignedParts] = useState<string[] | null>(null);
+  /** 另存副本的进度 / 结果（界面只在这里显示一句人话，不另造第二套状态） */
+  const [copyState, setCopyState] = useState<
+    | { kind: "busy" }
+    | { kind: "saved"; path: string; unsigned: boolean }
+    | { kind: "failed"; message: string }
+    | null
+  >(null);
+  /** 主进程判出「这次保存会让某类内容整类消失」：先拦下，用户确认后才带旗再写 */
+  const [fidelityLoss, setFidelityLoss] = useState<DocxFidelityLoss[] | null>(null);
+  const allowFidelityRef = useRef(false);
+  /**
+   * 另存副本时的改动序号。副本存好之后用户没再改（`editSeqRef` 没动），切走就不算丢字；
+   * 再改过就还是得先另存一份新的（原文件永远不动）。
+   */
+  const copySeqRef = useRef(-1);
   const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
   const conflictRef = useRef(false);
@@ -967,6 +1005,9 @@ function DocxSurface(props: {
       if (!hasUnsaved()) return { ok: true };
       if (conflictRef.current) return { ok: false, reason: "conflict" };
       if (oversizeRef.current) return { ok: false, reason: "failed" };
+      // 签名文档：原文件一个字节都不能动（策略 A）。界面已经挂着「另存副本」的笔记，
+      // 自动保存不要再反复撞同一扇门
+      if (signedRef.current) return { ok: false, reason: "blocked" };
       /*
        * 「撤销回到磁盘上的那一份」这条捷径**只在最后一次写盘成功时才可信**。
        * 写盘失败之后引擎也会说 hasPendingChanges=false（它在交给宿主之前就提交了
@@ -1018,18 +1059,51 @@ function DocxSurface(props: {
           target: request,
           expectedHash: hashRef.current,
           data: new Uint8Array(buffer),
+          allowFidelityLoss: allowFidelityRef.current,
         });
         if (result.kind === "conflict") {
           conflictRef.current = true;
+          allowFidelityRef.current = false;
           setConflict(result.reason);
           setSaveState({ kind: "failed", message: t.docx.conflictShort });
           setSaveDetail(null);
           return { ok: false, reason: "conflict" };
         }
+        if (result.kind === "signed") {
+          // 原文件带 OOXML 数字签名：这里**没有写入任何内容**。
+          signedRef.current = true;
+          setSignedParts(result.signatureParts);
+          setCopyState(null);
+          setSaveState({ kind: "failed", message: t.docx.signedShort });
+          setSaveDetail(null);
+          pendingRef.current = true;
+          lastWriteOkRef.current = false;
+          return { ok: false, reason: "blocked" };
+        }
+        if (result.kind === "invalid") {
+          // 引擎序列化出的不是能打开的 docx：主进程拒绝了，原文件没动。
+          // 不做自动重试（同一份坏字节重发多少次都一样），等用户手动保存
+          setSaveState({ kind: "failed", message: t.docx.saveFailed });
+          setSaveDetail(t.docx.saveInvalid);
+          pendingRef.current = true;
+          lastWriteOkRef.current = false;
+          return { ok: false, reason: "failed" };
+        }
+        if (result.kind === "fidelity") {
+          // 这次保存会让某类内容整类消失：先让用户看见清单，确认后才写
+          setFidelityLoss(result.losses);
+          setSaveState({ kind: "failed", message: t.docx.saveFailed });
+          setSaveDetail(null);
+          pendingRef.current = true;
+          lastWriteOkRef.current = false;
+          return { ok: false, reason: "blocked" };
+        }
         hashRef.current = result.hash;
         setBackupPath(result.backupPath ?? null);
         if (nowFacts !== null) baselineRef.current = nowFacts;
         confirmedRef.current = false;
+        allowFidelityRef.current = false;
+        setFidelityLoss(null);
         setGate(null);
         setSaveDetail(null);
         setLeaveBlocked(false);
@@ -1037,6 +1111,10 @@ function DocxSurface(props: {
         lastWriteOkRef.current = true;
         autoRetryRef.current = 0;
         pendingRef.current = false;
+        if (result.fidelityLosses.length > 0) {
+          // 用户确认过「仍然保存」：写成功了，但丢了什么必须说一句
+          setEditNote(t.docx.fidelitySaved(result.fidelityLosses.map((loss) => t.docx.fidelityFeature[loss.feature]).join(t.common.listSeparator)));
+        }
         if (editSeqRef.current === seqAtStart && !ref.hasPendingChanges()) {
           dirtyRef.current = false;
           setSaveState({ kind: "saved", at: result.modifiedAt });
@@ -1075,6 +1153,39 @@ function DocxSurface(props: {
     [request, t],
   );
 
+  /**
+   * 签名文档的唯一保存出口：另存副本。
+   * 再序列化一次（不用上一次的字节）：用户可能在看见提示后又改了几笔，副本应当是
+   * 现在屏幕上这一份。主进程会把副本里的签名部件摘掉——界面明确写「副本未签名」。
+   */
+  const saveSignedCopy = useCallback(async (): Promise<void> => {
+    const ref = editorRef.current;
+    if (ref === null) return;
+    setCopyState({ kind: "busy" });
+    try {
+      const seqAtStart = editSeqRef.current;
+      const buffer = await ref.save();
+      if (buffer === null) {
+        setCopyState({ kind: "failed", message: t.docx.saveFailed });
+        return;
+      }
+      const result = await api.docx.saveCopy({ target: request, data: new Uint8Array(buffer) });
+      if (result.kind === "saved") {
+        // 记的是**序列化开始前**的序号：保存期间又敲的字不在这份副本里，切走仍要拦
+        copySeqRef.current = seqAtStart;
+        setCopyState({ kind: "saved", path: result.path, unsigned: result.unsigned });
+        return;
+      }
+      if (result.kind === "invalid") {
+        setCopyState({ kind: "failed", message: t.docx.saveInvalid });
+        return;
+      }
+      setCopyState({ kind: "failed", message: t.docx.copyFailed });
+    } catch (cause) {
+      setCopyState({ kind: "failed", message: cause instanceof Error ? cause.message : t.docx.saveFailed });
+    }
+  }, [request, t]);
+
   /** 排进串行队列：一次只跑一个保存，后来的等前一个结算 */
   const enqueueSave = useCallback(
     (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
@@ -1095,6 +1206,10 @@ function DocxSurface(props: {
    */
   const flushNow = useCallback(
     async (cause: "manual" | "leave" = "manual"): Promise<DocxFlushOutcome> => {
+      // 签名文档：副本已经存过、之后没再改 → 切走不丢东西（原文件本来就不该动）
+      if (signedRef.current && copySeqRef.current >= 0 && copySeqRef.current === editSeqRef.current) {
+        return { ok: true };
+      }
       for (let round = 0; round < 3; round += 1) {
         const outcome = await enqueueSave("manual");
         if (!outcome.ok) {
@@ -1126,6 +1241,12 @@ function DocxSurface(props: {
       pending: () => hasUnsaved(),
     });
   }, [request.dir]);
+
+  // 打开 / 关闭是**同一条生命周期**：挂载即声明打开，卸载延迟声明关闭。
+  // 延迟让 React StrictMode 的「挂→卸→挂」收敛成打开（否则 dev 实例里导出锁
+  // 会被第二轮的卸载抹掉）；真实卸载 / 换标签才真的关闭。页面刷新与 renderer
+  // 崩溃由主进程按导航 / 进程消失兜底清（main/docx/ipc.ts）。
+  useEffect(() => retainDocxPresence(props.docxPath), [props.docxPath]);
 
   /**
    * 键盘：Ctrl/Cmd+S 保存；其余编辑键**立刻**标脏。
@@ -1682,6 +1803,73 @@ function DocxSurface(props: {
               {t.docx.saveAnyway}
             </button>
           </div>
+        </div>
+      )}
+
+      {fidelityLoss !== null && conflict === null && signedParts === null && (
+        <div className="docx-note" role="alert">
+          <Icon name="triangle-alert" size={14} />
+          <span>
+            {t.docx.fidelityLead(fidelityLoss.map((loss) => t.docx.fidelityFeature[loss.feature]).join(t.common.listSeparator))}
+            {" "}
+            {t.docx.backupHint}
+          </span>
+          <div className="docx-note-actions">
+            <button className="quiet-control docx-note-button" onClick={() => setFidelityLoss(null)}>
+              {t.common.cancel}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              data-primary=""
+              onClick={() => {
+                allowFidelityRef.current = true;
+                setFidelityLoss(null);
+                saveRef.current("manual");
+              }}
+            >
+              {t.docx.saveAnyway}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {signedParts !== null && conflict === null && (
+        <div className="docx-note" role="alert">
+          <Icon name="shield-check" size={14} />
+          <span>{t.docx.signedLead}</span>
+          <div className="docx-note-actions">
+            <button
+              className="quiet-control docx-note-button"
+              onClick={() => {
+                setSignedParts(null);
+                setCopyState(null);
+              }}
+            >
+              {t.docx.dismiss}
+            </button>
+            <button
+              className="quiet-control docx-note-button"
+              data-primary=""
+              disabled={copyState?.kind === "busy"}
+              onClick={() => void saveSignedCopy()}
+            >
+              {copyState?.kind === "busy" ? t.docx.saving : t.docx.saveCopy}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {copyState?.kind === "saved" && (
+        <div className="docx-note" role="status">
+          <Icon name="copy" size={14} />
+          <span>{t.docx.copySaved(copyState.path, copyState.unsigned)}</span>
+        </div>
+      )}
+
+      {copyState?.kind === "failed" && (
+        <div className="docx-note" data-tone="danger" role="alert">
+          <Icon name="octagon-x" size={14} />
+          <span>{copyState.message}</span>
         </div>
       )}
 

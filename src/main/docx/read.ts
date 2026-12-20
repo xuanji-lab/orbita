@@ -94,6 +94,8 @@ export async function readDocxFile(path: string, limit: number = DOCX_MAX_BYTES)
 
   return {
     kind: "docx",
+    // realpath 由 ipc.ts 的 whitelistedTargetPath 给；这里是同一份绝对路径
+    path,
     // Buffer 过 IPC 结构化克隆后是 Uint8Array；契约上直接写成它，renderer 交给引擎不必再转
     data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
     size,

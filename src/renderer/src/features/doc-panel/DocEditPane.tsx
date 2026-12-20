@@ -7,6 +7,7 @@ import { SlidesEditorPane } from "../slides-editor/SlidesEditor";
 import { DOC_PAPERS, type DocPaper } from "@shared/settings";
 import { api } from "../../api";
 import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { docExportErrorMessage } from "./doc-export-error.ts";
 import { Icon } from "../../shell/Icon";
 import { IconButton } from "../../shell/IconButton";
 import { Chip } from "../../shell/Chip";
@@ -223,7 +224,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
         const result = await api.docs.exportDoc({ sessionId, workspaceId, path, format, text: session.text });
         if (result.saved !== null) setNote({ text: t.doc.exported(result.saved), tone: "ok" });
       } catch (cause) {
-        setNote({ text: t.doc.exportFailed(ipcErrorText(cause)), tone: "danger" });
+        setNote({ text: t.doc.exportFailed(docExportErrorMessage(cause, t.doc.exportInvalidDocx)), tone: "danger" });
       } finally {
         setExporting(false);
       }

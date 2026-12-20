@@ -49,6 +49,7 @@ function fakeExporter(): { exporter: Pick<DocxExporter, "export">; calls: DocxEx
           pandocVersion: "3.12.1",
           inputFormat: "markdown",
           lists: { toc: false, figures: false, tables: false },
+          backupPath: null,
         };
       },
     },

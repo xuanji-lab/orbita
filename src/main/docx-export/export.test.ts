@@ -64,6 +64,8 @@ async function harness(options: {
   code?: number;
   probe?: PandocProbeResult;
   printReference?: (path: string) => Promise<Uint8Array | null>;
+  isOpenInApp?: (path: string) => boolean;
+  backupDir?: string;
 }): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-docx-export-"));
   const calls: { args: readonly string[]; cwd: string }[] = [];
@@ -85,6 +87,8 @@ async function harness(options: {
     },
     printReference: options.printReference ?? (async () => null),
     cacheDir: join(dir, "cache"),
+    ...(options.isOpenInApp === undefined ? {} : { isOpenInApp: options.isOpenInApp }),
+    ...(options.backupDir === undefined ? {} : { backupDir: options.backupDir }),
   };
   return { deps, dir, calls };
 }
@@ -288,5 +292,66 @@ describe("导出", () => {
     });
     assert.equal(wrong.ok, false);
     if (!wrong.ok) assert.equal(wrong.code, "out-of-scope");
+  });
+
+  test("目标此刻开在应用内：open-in-editor，不跑 pandoc，原文件一个字节都不动", async () => {
+    const h = await harness({});
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD");
+    const deps: DocxExportDeps = { ...h.deps, isOpenInApp: (path) => path === out };
+    const result = await createDocxExporter(deps).export({ sourcePath: source, outPath: out, templateMode: "project" });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "open-in-editor");
+    assert.match(result.error, /open in the in-app editor/);
+    assert.equal(h.calls.length, 0, "连 pandoc 都不该起");
+    assert.equal(await readFile(out, "utf8"), "OLD");
+  });
+
+  test("转换期间目标被打开：落盘前锁内再判一次，仍然拒绝", async () => {
+    let checks = 0;
+    const h = await harness({ isOpenInApp: () => { checks += 1; return checks > 1; } });
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD");
+    const result = await createDocxExporter(h.deps).export({ sourcePath: source, outPath: out, templateMode: "project" });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.code, "open-in-editor");
+    assert.ok(checks >= 2, "落盘前必须在锁内再判一次");
+    assert.equal(await readFile(out, "utf8"), "OLD");
+  });
+
+  test("覆盖已有目标前留一份上一版（备份目录里是覆盖前的字节）", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-docx-export-backup-"));
+    const backupDir = join(dir, "backups");
+    const h = await harness({ backupDir });
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD TARGET");
+    const result = await createDocxExporter(h.deps).export({ sourcePath: source, outPath: out, templateMode: "project" });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    assert.ok(result.backupPath !== null && result.backupPath.startsWith(backupDir));
+    assert.equal(await readFile(result.backupPath, "utf8"), "OLD TARGET");
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("pandoc 产出坏包：不覆盖目标（output-invalid / 写盘阶段失败），原文件不动", async () => {
+    // 两个根元素：后处理不会把它变好，落盘前的包校验必须拦下
+    const h = await harness({ documentXml: `${BODY}<w:document/>` });
+    const source = join(h.dir, "paper.md");
+    const out = join(h.dir, "paper.docx");
+    await writeFile(source, sourceText);
+    await writeFile(out, "OLD");
+    const result = await createDocxExporter(h.deps).export({ sourcePath: source, outPath: out, templateMode: "project" });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.ok(["output-invalid", "write-failed"].includes(result.code), result.code);
+    assert.equal(await readFile(out, "utf8"), "OLD");
   });
 });

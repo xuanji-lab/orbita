@@ -27,6 +27,9 @@ import {
   type DocxExportStats,
 } from "../../shared/docx-export.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
+import { backupExistingDocx } from "../docx/write.ts";
+import { inspectDocxPackage } from "../docx/integrity.ts";
+import { withDocxPathLock } from "../docx/path-lock.ts";
 import { buildPandocArgs, detectInputFormat, latexTableEnvironments } from "./argv.ts";
 import { ensureDefaultTemplate } from "./default-template.ts";
 import { postProcessDocx } from "./postprocess.ts";
@@ -52,6 +55,13 @@ export interface DocxExportDeps {
   /** `pandoc --print-default-data-file reference.docx` */
   printReference: (pandocPath: string) => Promise<Uint8Array | null>;
   cacheDir: string;
+  /**
+   * 应用内此刻正开着这份 docx（路径锁，见 docx/open-registry.ts）。命中就拒绝覆盖：
+   * 编辑器手里是旧内容，覆盖完下一次保存就是冲突，用户还会以为屏幕上那份就是磁盘那份。
+   */
+  isOpenInApp?: (path: string) => boolean;
+  /** 覆盖已有目标前把上一版复制到这里（与保存同一套保留策略）；不给就不备份 */
+  backupDir?: string;
 }
 
 export interface DocxExportOptions {
@@ -111,6 +121,17 @@ function degradationMessage(snippets: readonly string[], warnings: readonly stri
   return parts.join(" ");
 }
 
+/** 落盘前在锁内发现目标被打开：抛出给外层 catch 归成 open-in-editor（不写一个字） */
+class ExportRefusedByOpenEditor extends Error {
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`Target opened in the editor: ${path}`);
+    this.name = "ExportRefusedByOpenEditor";
+    this.path = path;
+  }
+}
+
 export function createDocxExporter(deps: DocxExportDeps) {
   return {
     async export(options: DocxExportOptions): Promise<DocxExportOutcome> {
@@ -135,6 +156,18 @@ export function createDocxExporter(deps: DocxExportDeps) {
       }
       if (extname(options.outPath).toLowerCase() !== ".docx") {
         return { ok: false, code: "out-of-scope", error: "The output path must end with .docx.", warnings };
+      }
+      // 路径锁先判一次（省掉 30 秒的 pandoc 白跑）；真正落盘前在锁内再判一次——
+      // 用户完全可能在转换期间把目标打开
+      if (deps.isOpenInApp?.(options.outPath) === true) {
+        return {
+          ok: false,
+          code: "open-in-editor",
+          error:
+            `The target ${options.outPath} is open in the in-app editor, so it was not overwritten. ` +
+            "Close it there first (or export to another path) and run again. Nothing was written.",
+          warnings,
+        };
       }
 
       const probe = await deps.probe(options.pandocPath);
@@ -231,7 +264,30 @@ export function createDocxExporter(deps: DocxExportDeps) {
         }
         warnings.push(...pandocWarnings, ...processed.warnings);
 
-        await writeBytesAtomic(options.outPath, processed.bytes);
+        // 产物必须是能打开的 docx：pandoc / 后处理的任何一步出了坏包，都不该让它
+        // 盖掉一份好文件（半截 docx 比一次明确的失败糟得多）
+        const produced = inspectDocxPackage(processed.bytes);
+        if (!produced.ok) {
+          return {
+            ok: false,
+            code: "output-invalid",
+            error:
+              `pandoc produced a package that is not a readable .docx (${produced.reason}${produced.detail === null ? "" : `: ${produced.detail}`}). ` +
+              "Nothing was written; the existing target is unchanged.",
+            warnings: pandocWarnings,
+          };
+        }
+
+        let backupPath: string | null = null;
+        await withDocxPathLock(options.outPath, async () => {
+          if (deps.isOpenInApp?.(options.outPath) === true) {
+            throw new ExportRefusedByOpenEditor(options.outPath);
+          }
+          if (deps.backupDir !== undefined) {
+            backupPath = await backupExistingDocx(options.outPath, deps.backupDir);
+          }
+          await writeBytesAtomic(options.outPath, processed.bytes);
+        });
         const stats: DocxExportStats = { ...processed.stats, bytes: processed.bytes.byteLength };
         return {
           ok: true,
@@ -245,8 +301,19 @@ export function createDocxExporter(deps: DocxExportDeps) {
           pandocVersion: formatPandocVersion(probe.version),
           inputFormat: format,
           lists: processed.lists,
+          backupPath,
         };
       } catch (cause) {
+        if (cause instanceof ExportRefusedByOpenEditor) {
+          return {
+            ok: false,
+            code: "open-in-editor",
+            error:
+              `The target ${cause.path} was opened in the in-app editor while the export was running, so it was not overwritten. ` +
+              "Close it there first (or export to another path) and run again. Nothing was written.",
+            warnings,
+          };
+        }
         return {
           ok: false,
           code: "write-failed",
