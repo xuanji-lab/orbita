@@ -242,6 +242,8 @@ export interface DocxExportSuccess {
   inputFormat: DocxInputFormat;
   /** 自动插入的目录 / 图表目录（按输入有无） */
   lists: { toc: boolean; figures: boolean; tables: boolean };
+  /** 目标已存在时，上一版被复制进应用数据目录的位置；没有上一版 / 没配备份根 = null */
+  backupPath: string | null;
 }
 
 /**
@@ -250,6 +252,10 @@ export interface DocxExportSuccess {
 export type DocxExportErrorCode =
   | "source-missing"
   | "out-of-scope"
+  /** 目标 docx 正开在应用内：拒绝覆盖，原文件与编辑器内容都不动 */
+  | "open-in-editor"
+  /** pandoc / 后处理产出的不是能打开的 docx：不覆盖目标 */
+  | "output-invalid"
   | "pandoc-missing"
   | "pandoc-too-old"
   | "template-invalid"

@@ -21,6 +21,9 @@ import {
   type DocxEditReplyMessage,
   type DocxEditRequestMessage,
   type DocxOpenResult,
+  type DocxPresenceRequest,
+  type DocxSaveCopyRequest,
+  type DocxSaveCopyResult,
   type DocxSaveRequest,
   type DocxSaveResult,
 } from "../../shared/docx.ts";
@@ -32,7 +35,8 @@ import { resolveFileRoots } from "../files/roots.ts";
 import { whitelistedTargetPath } from "../files/list.ts";
 import { readDocxFile } from "./read.ts";
 import { ensureParaIdStamp } from "./stamp.ts";
-import { saveDocxFile } from "./write.ts";
+import { saveDocxCopy, saveDocxFile } from "./write.ts";
+import { clearDocxOwner, markDocxClosed, markDocxOpen, shouldClearOnNavigation } from "./open-registry.ts";
 
 /** 在途的 docx 编辑请求：按 requestId 对号，renderer 回执时结账 */
 interface PendingEdit {
@@ -68,7 +72,31 @@ export function dispatchDocxEdit(message: DocxEditRequestMessage): Promise<DocxE
  * 不进工作区——工作区里多出来的文件会出现在文件面板与 git 状态里。
  */
 export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionStore, backupDir: string): void {
-  ipcMain.handle(ipcChannels.docxOpen, async (_event, req: FileListRequest): Promise<DocxOpenResult> => {
+  // 「打开中」登记的生命周期兜底（只挂一次）。renderer 正常卸载会发 presence=false，
+  // 但下面三种情况 React 的卸载清理根本不会跑，必须在主进程按「页面已经不在了」清：
+  //   - 页面刷新 / HMR 全量重载（renderer 换了新 JS 环境，旧登记没有主人）；
+  //   - renderer 崩溃（进程没了，谁也发不了关闭）；
+  //   - 窗口销毁。
+  // 不清的后果是导出被「打开中」永久拒绝，而界面上根本没有这个标签可关。
+  const watchedSenders = new Set<number>();
+  const watchSender = (sender: Electron.WebContents): void => {
+    if (watchedSenders.has(sender.id)) return;
+    watchedSenders.add(sender.id);
+    sender.once("destroyed", () => {
+      watchedSenders.delete(sender.id);
+      clearDocxOwner(sender.id);
+    });
+    sender.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+      // 主框架的非 in-place 导航 = 整页重新加载（Ctrl+R / 应用内重载）；旧页面的
+      // 编辑器已经没了。in-page（hash / history.pushState）不动登记。
+      if (shouldClearOnNavigation(isInPlace, isMainFrame)) clearDocxOwner(sender.id);
+    });
+    sender.on("render-process-gone", () => {
+      clearDocxOwner(sender.id);
+    });
+  };
+
+  ipcMain.handle(ipcChannels.docxOpen, async (event, req: FileListRequest): Promise<DocxOpenResult> => {
     const roots = await resolveFileRoots(workspaces, sessions, req);
     // 打开也走 whitelistedTargetPath：文件在打开这一刻已经被外部删掉时，要回
     // invalid(missing) 让面板说一句人话，而不是把「目录不存在」的原始报错糊上去
@@ -78,10 +106,25 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     if (!isDocxFile(target.path)) throw new Error(`Not a Word document: ${target.path}`);
     const result = await readDocxFile(target.path);
     if (result.kind !== "docx") return result;
+    // 读盘**不登记**「打开中」：登记由实际挂载的编辑器发 `docx:presence`（见下）。
+    // 读盘与编辑器挂载之间隔着 StrictMode 的双执行与异步渲染，在这里登记会被
+    // 一次「挂→卸」清掉，dev 实例里导出锁就完全失效（2026-12-20 独立验收复现）。
+    watchSender(event.sender);
     // 盖章：判据是包里的 paraId 覆盖率（见 stamp.ts）。`hash` 仍是磁盘原始内容的 hash，
     // 保存时的冲突判据不能换成盖章后的字节。
     const stamped = await ensureParaIdStamp(result.data, result.stats);
-    return { ...result, data: stamped.data, stamp: stamped.stamp };
+    // 带回 realpath：renderer 的 presence 用它登记，和导出的 outPath 同一口径
+    return { ...result, path: target.path, data: stamped.data, stamp: stamped.stamp };
+  });
+
+  ipcMain.handle(ipcChannels.docxPresence, (event, req: DocxPresenceRequest): void => {
+    // 只动登记表：不校验白名单、不读盘。恶意 renderer 能做的只是把某个路径标成
+    // 「打开中」（只会多拒绝导出），不会读写任何文件；`present=false` 也只删
+    // 调用方自己名下的登记。
+    if (typeof req?.path !== "string" || req.path === "") return;
+    watchSender(event.sender);
+    if (req.present === true) markDocxOpen(event.sender.id, req.path);
+    else markDocxClosed(event.sender.id, req.path);
   });
 
   ipcMain.handle(ipcChannels.docxSave, async (_event, req: DocxSaveRequest): Promise<DocxSaveResult> => {
@@ -98,7 +141,18 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
       expectedHash: req.expectedHash,
       data: req.data,
       backupDir,
+      allowFidelityLoss: req.allowFidelityLoss === true,
     });
+  });
+
+  ipcMain.handle(ipcChannels.docxSaveCopy, async (_event, req: DocxSaveCopyRequest): Promise<DocxSaveCopyResult> => {
+    const roots = await resolveFileRoots(workspaces, sessions, req.target);
+    const target = await whitelistedTargetPath(roots, req.target);
+    if ("missing" in target) return { kind: "failed", reason: "missing" };
+    if (!isDocxFile(target.path)) throw new Error(`Not a Word document: ${target.path}`);
+    if (!(req.data instanceof Uint8Array)) throw new Error("docx:save-copy expects the serialized document bytes");
+    // 副本名在同一目录生成（该目录已过白名单）；原文件一个字节不动
+    return saveDocxCopy({ path: target.path, data: req.data });
   });
 
   // renderer 对 agent 编辑请求的回执。迟到的回执（已超时）直接丢弃——丢弃比结算两次安全

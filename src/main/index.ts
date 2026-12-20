@@ -122,6 +122,7 @@ import { registerWorkspaceIpc } from "./workspace/ipc.ts";
 import { WorkspaceStore } from "./workspace/store.ts";
 import { registerFilesIpc } from "./files/ipc.ts";
 import { registerDocxIpc } from "./docx/ipc.ts";
+import { isDocxOpenInApp } from "./docx/open-registry.ts";
 import { applyDocxEditRequest } from "./docx/agent-edit.ts";
 import { dispatchDocxEdit } from "./docx/ipc.ts";
 import { installMediaProtocol, registerMediaScheme } from "./files/media-protocol.ts";
@@ -2172,6 +2173,9 @@ void app.whenReady().then(async () => {
     runPandoc: spawnPandoc,
     printReference: printReferenceDoc,
     cacheDir: docxTemplatesDir,
+    // 导出不得覆盖正开在应用内的 docx（编辑器手里是旧内容）；覆盖已有目标前留一份上一版
+    isOpenInApp: isDocxOpenInApp,
+    backupDir: join(configDir, "docx-backups"),
   });
   registerDocxExportIpc({
     probe: docxProbe,

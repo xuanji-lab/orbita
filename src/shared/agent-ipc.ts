@@ -396,6 +396,17 @@ export const ipcChannels = {
    */
   docxSave: "docx:save",
   /**
+   * 签名文档的另存副本出口（策略 A）：主进程与原文件同目录挑不撞名的名字，先摘掉
+   * `_xmlsignatures/` 再写。原文件一个字节不动。
+   */
+  docxSaveCopy: "docx:save-copy",
+  /**
+   * renderer 声明「这份 docx 现在还开着 / 已经关了」。**只动登记表**（不读盘、不写盘），
+   * 由 renderer 的 open/close 生命周期按路径归一后串行发送：React StrictMode 的
+   * 挂→卸→挂要收敛成「开」，真实卸载 / 换标签才收敛成「关」。
+   */
+  docxPresence: "docx:presence",
+  /**
    * agent 的 `edit_docx`：主进程把请求转给 renderer 里**活的** docx 编辑器（`docx.ts` 的
    * `DocxEditRequestMessage`），由它按锚点写 tracked-changes 修订。renderer 用
    * `docxEditReply` 回执——写入口只能是一个（活的编辑器），agent 不碰磁盘。

@@ -26,6 +26,7 @@ import {
   type DocWriteResult,
 } from "../../shared/doc.ts";
 import { writeBytesAtomic, writeTextAtomic } from "../atomic-write.ts";
+import { inspectDocxPackage } from "../docx/integrity.ts";
 import { realpathInside } from "../path-boundary.ts";
 import { resolveFileRoots } from "../files/roots.ts";
 import type { SessionStore } from "../session/store.ts";
@@ -123,6 +124,12 @@ export function registerDocIpc(workspaces: WorkspaceStore, sessions: SessionStor
     const title = basename(real).replace(/\.(?:md|markdown|txt)$/i, "");
     const text = req.text ?? (await readDoc(roots, real)).text;
     const built = await buildDocExport({ format: req.format, text, docReal: real, roots, title, printPdf: printDocPdf });
+    // 生成出来的 docx 必须是能打开的包：保存对话框已经弹过了，这里再失败就宁可让用户
+    // 重导，也不写一份坏包。文案留给 renderer（主进程只给原因码，见 AGENTS 的 IPC 纪律）
+    if (built.ext === "docx") {
+      const check = inspectDocxPackage(built.bytes);
+      if (!check.ok) throw new Error(`docx-invalid:${check.reason}`);
+    }
     const suffix = req.format === "md-plain" ? " (通用)" : "";
     const options = {
       defaultPath: join(dirname(real), `${title}${suffix}.${built.ext}`),

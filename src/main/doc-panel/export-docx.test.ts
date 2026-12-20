@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import JSZip from "jszip";
 import mammoth from "mammoth";
 import { markdownToDocx, sniffImage } from "./export-docx.ts";
+import { inspectDocxPackage } from "../docx/integrity.ts";
 
 const SAMPLE = [
   "# Q4 计划",
@@ -210,5 +211,18 @@ describe("图片文件头", () => {
     assert.deepEqual(sniffImage(jpg), { type: "jpg", width: 30, height: 20 });
     assert.equal(sniffImage(Buffer.from("RIFFxxxxWEBPVP8 ")), null);
     assert.equal(sniffImage(Buffer.alloc(3)), null);
+  });
+});
+
+describe("生成产物能过落盘前的包校验", () => {
+  it("markdownToDocx 的字节：zip / word/document.xml / XML 良构都通过（doc-panel 导出的闸门）", async () => {
+    const bytes = await markdownToDocx(SAMPLE);
+    const check = inspectDocxPackage(bytes);
+    assert.equal(check.ok, true, check.ok ? "" : `${check.reason}: ${check.detail ?? ""}`);
+    if (check.ok) {
+      assert.ok(check.facts.parts.includes("word/document.xml"));
+      assert.equal(check.facts.signed, false);
+      assert.ok(check.facts.features.sections >= 1, "默认模板应当带 sectPr");
+    }
   });
 });

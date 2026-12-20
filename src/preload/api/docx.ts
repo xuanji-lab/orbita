@@ -11,6 +11,9 @@ import type {
   DocxEditReplyMessage,
   DocxEditRequestMessage,
   DocxOpenResult,
+  DocxPresenceRequest,
+  DocxSaveCopyRequest,
+  DocxSaveCopyResult,
   DocxSaveRequest,
   DocxSaveResult,
 } from "../../shared/docx.ts";
@@ -21,6 +24,13 @@ export const docxApi = {
   open: (req: FileListRequest): Promise<DocxOpenResult> => ipcRenderer.invoke(ipcChannels.docxOpen, req),
   /** 写回整份 .docx；expectedHash 与磁盘现状不一致时回 conflict，一个字节都不写 */
   save: (req: DocxSaveRequest): Promise<DocxSaveResult> => ipcRenderer.invoke(ipcChannels.docxSave, req),
+  /**
+   * 签名文档另存副本：路径由主进程生成（同目录、不撞名），签名部件会被摘掉。
+   * 原文件与签名保持有效。
+   */
+  saveCopy: (req: DocxSaveCopyRequest): Promise<DocxSaveCopyResult> => ipcRenderer.invoke(ipcChannels.docxSaveCopy, req),
+  /** 声明「这份还开着 / 已经关了」，只动主进程的打开中登记表；重复调无副作用 */
+  present: (req: DocxPresenceRequest): Promise<void> => ipcRenderer.invoke(ipcChannels.docxPresence, req),
   /** 订阅 agent 的 docx 编辑请求；返回值取消订阅（编辑器卸载时必须调，别留一份死宿主） */
   onEditRequest: (handler: (message: DocxEditRequestMessage) => void): (() => void) => {
     const listener = (_event: unknown, message: DocxEditRequestMessage): void => handler(message);

@@ -972,6 +972,7 @@ export const zh: Messages = {
     exportedCut: (path, pages) => `已导出到 ${path}。第 ${pages} 页内容超出，被裁掉了。`,
     exported: (path) => `已导出到 ${path}`,
     exportFailed: (message) => `导出失败：${message}`,
+    exportInvalidDocx: "生成的 Word 文件不完整，没有写入任何文件。",
     viewRead: "阅读",
     viewSource: "源码",
     viewSwitch: "文档视图",
@@ -3811,6 +3812,28 @@ export const zh: Messages = {
     unloadBlocked: "还有改动没保存成功，关闭被拦下了。可以重试保存，或者明确放弃后关闭。",
     unloadSaved: "改动已经存好了——再关一次（或再刷新一次）就安全了。",
     writeBlocked: "这个文件写不进去：它现在是只读的，或者正被别的程序占用。",
+    /* 2026-12-19 策略 A：签名文档禁止覆盖原文件，另存副本；副本未签名 */
+    signedShort: "这份文档带数字签名，没有覆盖",
+    signedLead:
+      "这份 Word 文档带数字签名。保存会作废签名，所以原文件没有被覆盖，签名仍然有效。要继续改，可以另存一份副本——副本未签名，原签名不适用于副本。",
+    saveCopy: "另存副本",
+    copySaved: (path, unsigned) =>
+      unsigned
+        ? `已另存副本：${path}。副本未签名，原签名不适用于副本；原文件与签名没有改动。`
+        : `已另存副本：${path}。签名部件没能完全摘掉，请在 Word 里确认副本的签名状态；原文件没有改动。`,
+    copyFailed: "另存副本失败：没能写出新文件（原文件没有改动）。",
+    saveInvalid: "保存被阻止：编辑器生成的内容不是有效的 Word 文档。原文件没有改动。",
+    /* 保真闸门：某类内容会整类消失时先拦下，用户确认后才写 */
+    fidelityLead: (features) => `这次保存会让这些内容整类消失：${features}。`,
+    fidelityFeature: {
+      "header-footer": "页眉页脚",
+      footnotes: "脚注",
+      equations: "Word 公式",
+      "text-boxes": "文本框",
+      "content-controls": "内容控件",
+      sections: "分节",
+    },
+    fidelitySaved: (features) => `已按你的确认保存；以下内容在这次保存中丢失：${features}。`,
     retrySave: "重试保存",
     closeAnyway: "放弃并关闭",
     savedWithBackup: (path) => `保存（上一版：${path}）`,

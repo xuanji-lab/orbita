@@ -150,6 +150,18 @@ function inflateEntry(bytes: Uint8Array, header: ZipEntryHeader): Uint8Array {
   throw new Error(`zip: 不支持的压缩方式 ${header.method}`);
 }
 
+/**
+ * 中央目录里的条目名（保持原顺序）。不是合法 zip / ZIP64 / 头部损坏时返回 null。
+ * 只要名单：签名检测、部件清单与「页眉页脚还在不在」都靠它，不用解压。
+ */
+export function listZipEntryNames(bytes: Uint8Array): string[] | null {
+  try {
+    return readCentralDirectory(bytes).names;
+  } catch {
+    return null;
+  }
+}
+
 /** 读一个条目的文本内容；条目不存在返回 null。只给少量 XML 用，不适合整包扫描 */
 export function readZipEntryText(bytes: Uint8Array, name: string): string | null {
   let entries: ZipEntryHeader[];
@@ -187,13 +199,16 @@ function crc32(bytes: Uint8Array): number {
 /**
  * 按 `targets` 点名改写条目内容。`transform` 收到条目的 UTF-8 文本，返回新文本表示要改，
  * 返回 null（或原样返回）表示不动——**没改的条目连压缩后的字节都不重算**。
+ * `drop` 里的条目整条丢掉（签名部件那种「留着就是撒谎」的东西）。
  * 结构性问题（不是 zip / ZIP64 / 头部损坏）抛错，由调用方决定要不要退回原字节。
  */
 export function rewriteZipEntries(
   bytes: Uint8Array,
   targets: readonly string[],
   transform: (name: string, text: string) => string | null,
+  drop: ReadonlySet<string> | readonly string[] = [],
 ): Uint8Array {
+  const dropped = drop instanceof Set ? drop : new Set(drop);
   const { entries, names } = readCentralDirectory(bytes);
   const wanted = new Set(targets);
   const chunks: Buffer[] = [];
@@ -208,6 +223,7 @@ export function rewriteZipEntries(
   for (let index = 0; index < entries.length; index += 1) {
     const header = entries[index]!;
     const name = names[index]!;
+    if (dropped.has(name)) continue;
     if (viewOf(bytes).getUint32(header.localOffset, true) !== SIG_LOCAL) {
       throw new Error(`zip: 条目 ${name} 的本地头损坏`);
     }

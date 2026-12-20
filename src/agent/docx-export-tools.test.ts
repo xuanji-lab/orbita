@@ -78,6 +78,7 @@ const success: DocxExportOutcome = {
   pandocVersion: "3.12.1",
   inputFormat: "markdown",
   lists: { toc: true, figures: false, tables: true },
+  backupPath: null,
 };
 
 describe("export_docx 工具", () => {

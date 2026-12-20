@@ -1053,6 +1053,7 @@ export const en = {
     exportedCut: (path: string, pages: string) => `Exported to ${path}. Page ${pages} run past the slide and were cut off.`,
     exported: (path: string) => `Exported to ${path}`,
     exportFailed: (message: string) => `Export failed: ${message}`,
+    exportInvalidDocx: "The generated Word file was incomplete, so nothing was written.",
     viewRead: "Read",
     viewSource: "Source",
     viewSwitch: "Document view",
@@ -4067,6 +4068,28 @@ export const en = {
     unloadSaved: "Your edits are saved now — close or reload again when you're ready.",
     /** 写盘被权限 / 占用挡住（EPERM / EACCES / EBUSY 的人话版） */
     writeBlocked: "This file can't be written: it is read-only, or another program is holding it open.",
+    /* signed documents (policy A): never overwrite the original, save an unsigned copy instead */
+    signedShort: "Signed document — not overwritten",
+    signedLead:
+      "This Word document carries a digital signature. Saving would invalidate it, so the original was not overwritten and its signature is still valid. To keep editing, save a copy — the copy is unsigned and the original signature does not apply to it.",
+    saveCopy: "Save a copy",
+    copySaved: (path: string, unsigned: boolean) =>
+      unsigned
+        ? `Copy saved to ${path}. The copy is unsigned — the original signature does not apply to it; the original file and its signature are unchanged.`
+        : `Copy saved to ${path}, but its signature parts could not all be removed — check the copy's signature state in Word. The original file is unchanged.`,
+    copyFailed: "Could not save a copy (the original file is unchanged).",
+    saveInvalid: "Save blocked: the editor produced something that is not a valid Word document. The original file was not changed.",
+    /* fidelity gate: a whole class of content would disappear; ask before writing */
+    fidelityLead: (features: string) => `This save would drop these entirely: ${features}.`,
+    fidelityFeature: {
+      "header-footer": "headers and footers",
+      footnotes: "footnotes",
+      equations: "Word equations",
+      "text-boxes": "text boxes",
+      "content-controls": "content controls",
+      sections: "sections",
+    },
+    fidelitySaved: (features: string) => `Saved as you confirmed; these were lost in the save: ${features}.`,
     retrySave: "Retry save",
     closeAnyway: "Close anyway",
     savedWithBackup: (path: string) => `Save (previous version: ${path})`,
