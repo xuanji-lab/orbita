@@ -86,3 +86,56 @@ describe("HandoffWatcher", () => {
     assert.deepEqual(timers, [HANDOFF_CHECK_MS]);
   });
 });
+
+describe("HandoffWatcher：一轮正在问时又来了 kick", () => {
+  /** checkAll 由测试手动放行：能卡在「正在问」的那一刻 */
+  function held() {
+    const calls: boolean[] = [];
+    const releases: ((anyRunning: boolean) => void)[] = [];
+    const timers: { ms: number; cleared: boolean }[] = [];
+    const watcher = new HandoffWatcher(
+      {
+        checkAll: (force: boolean) => {
+          calls.push(force);
+          return new Promise<boolean>((resolve) => releases.push(resolve));
+        },
+      },
+      {
+        set: (_run, ms) => {
+          const timer = { ms, cleared: false };
+          timers.push(timer);
+          return timer;
+        },
+        clear: (handle) => {
+          (handle as { cleared: boolean }).cleared = true;
+        },
+      },
+    );
+    return { watcher, calls, releases, timers };
+  }
+
+  it("唤醒的 kick 撞上看守自己的一轮：那一轮结束后立刻再问一轮，而且是 force（无视退避）；那一轮说没有在跑的也照问", async () => {
+    const { watcher, calls, releases } = held();
+    watcher.kick(false); // 看守自己的一轮
+    watcher.kick(true); // 唤醒
+    assert.deepEqual(calls, [false]);
+    releases[0]?.(false);
+    await settle();
+    assert.deepEqual(calls, [false, true]);
+  });
+
+  it("几次 kick 撞上同一轮只补一轮，force 取「或」；补的那一轮结束后照常按有没有在跑的排", async () => {
+    const { watcher, calls, releases, timers } = held();
+    watcher.kick(false);
+    watcher.kick(false);
+    watcher.kick(true);
+    watcher.kick(false);
+    releases[0]?.(true);
+    await settle();
+    assert.deepEqual(calls, [false, true]);
+    releases[1]?.(true);
+    await settle();
+    assert.deepEqual(calls, [false, true]);
+    assert.deepEqual(timers.filter((timer) => !timer.cleared).map((timer) => timer.ms), [HANDOFF_CHECK_MS]);
+  });
+});

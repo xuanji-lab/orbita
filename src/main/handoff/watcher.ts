@@ -12,6 +12,8 @@ export class HandoffWatcher {
   private readonly clearTimer: (handle: unknown) => void;
   private timer: unknown = null;
   private running = false;
+  /** 正在问的那一轮里又来了 kick（唤醒 / 启动）：那一轮结束后立刻再问一轮；值 = 那一轮要不要无视退避 */
+  private again: boolean | null = null;
   private stopped = false;
 
   constructor(
@@ -39,8 +41,9 @@ export class HandoffWatcher {
       this.timer = null;
     }
     if (this.running) {
-      // 正在问的那一轮结束后会自己排下一轮；补一轮免得这次的「立刻」被吞
-      this.schedule(1_000);
+      // 正在问的那一轮可能是唤醒之前开始的（问到一半睡着了）：结束后立刻再问一轮，force 取几次 kick 的「或」——
+      // 唤醒来的 kick 要无视退避，不能因为撞上了一轮就被吞掉
+      this.again = (this.again ?? false) || force;
       return;
     }
     this.running = true;
@@ -52,6 +55,12 @@ export class HandoffWatcher {
       })
       .then((anyRunning) => {
         this.running = false;
+        const again = this.again;
+        this.again = null;
+        if (again !== null) {
+          this.kick(again);
+          return;
+        }
         if (anyRunning) this.schedule(HANDOFF_CHECK_MS);
       });
   }
