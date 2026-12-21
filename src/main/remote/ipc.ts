@@ -401,7 +401,9 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   });
   ipcMain.handle(remoteChatChannels.send, (_event, raw: unknown): RemoteSendResult | Promise<RemoteSendResult> => {
     if (!isRemoteSendArgs(raw)) throw new Error("invalid remote send args");
-    if (fixture === null) return chat?.send(raw) ?? { started: false, failure: "offline", detail: CHAT_OFF };
+    // 「智能体交来的」只由主进程的交接自己标（main/handoff/）：界面递来的同名字段不往下传
+    const { byAgent: _byAgent, ...args } = raw as typeof raw & { byAgent?: unknown };
+    if (fixture === null) return chat?.send(args) ?? { started: false, failure: "offline", detail: CHAT_OFF };
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
     // 不是我的（镜像 / 别人的 / 未署名的）：fixture 同真实一支，不论界面怎么问都拒
     const readOnly = fixture.readOnlyReason(raw);
