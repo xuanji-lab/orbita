@@ -62,13 +62,15 @@ export interface CloudComputerUpdate extends CloudComputerDraft {
 /**
  * 连不上的原因码（句子与下一步由 renderer 拼）：
  * - no-key：主机连上了，但这台电脑还不能免密登录它（Permission denied / publickey）——最常见，本机公钥要先加到云电脑上
- * - host-key：云电脑的主机指纹对不上 / 没确认过（Host key verification failed），要先在终端里手动 ssh 一次确认
+ * - host-key：这台电脑还没记过云电脑的主机密钥（第一次连）：界面读出指纹请人确认（hostKeyScan / hostKeyTrust）
+ * - host-key-changed：云电脑的主机密钥和这台电脑记着的不一样了（REMOTE HOST IDENTIFICATION HAS CHANGED）——
+ *   可能是重装，也可能是有人冒充：从不一键接受，只说清楚、留给人在终端里手动处理（2026-12-21 定）
  * - not-found：主机名解析不了（Could not resolve hostname）——名字写错，或两台电脑之间不通（不在同一网络、VPN / 组网没开）
  * - timeout：连接超时（主机不在线 / 网络不通）
  * - refused：主机拒绝连接（ssh 服务没开）
  * - unknown：其他，detail 里是原话
  */
-export type CloudUnreachable = "no-key" | "host-key" | "not-found" | "timeout" | "refused" | "unknown";
+export type CloudUnreachable = "no-key" | "host-key" | "host-key-changed" | "not-found" | "timeout" | "refused" | "unknown";
 
 /**
  * 一个登录目录里 Claude Code 登录的状态（2026-12-20 起三态，只看 `<目录>/.credentials.json`）：
@@ -315,8 +317,18 @@ export const remoteSetupChannels = {
   links: "remote-setup:links",
   /** 立刻同步一次（入参 CloudUnlinkArgs 同形：哪个本地工作区） */
   syncNow: "remote-setup:sync-now",
-  /** 本机的 SSH 公钥（无入参 → CloudPublicKey[]）：搭建引导给「加入别人的」那一方看、复制给服务器主人 */
+  /** 本机的 SSH 公钥（无入参 → CloudPublicKey[]）：连不上（no-key）时给人看、复制给管云电脑的人 */
   localKeys: "remote-setup:local-keys",
+  /** 本机还没有 SSH 密钥时生成一把（无入参 → CloudGenerateKeyResult）：ed25519、默认位置、无口令，绝不覆盖已有的文件 */
+  generateKey: "remote-setup:generate-key",
+  /** 第一次连一台云电脑：读出它的主机密钥与指纹，先不信任（CloudHostKeyScanArgs → CloudHostKeyScan） */
+  hostKeyScan: "remote-setup:host-key-scan",
+  /** 人确认了指纹：把读出来的那一把（按 token 认，不重新连）记进本机 known_hosts（CloudHostKeyTrustArgs → CloudHostKeyTrustResult） */
+  hostKeyTrust: "remote-setup:host-key-trust",
+  /** 邀请同事：把同事的公钥追加到云电脑那个账号的 authorized_keys（CloudAuthorizeKeyArgs → CloudAuthorizeKeyResult） */
+  authorizeKey: "remote-setup:authorize-key",
+  /** 云电脑自己的主机密钥指纹：走已有的连接读云电脑上的主机公钥，不做未认证的扫描（入参云电脑 id → CloudHostFingerprints） */
+  hostFingerprints: "remote-setup:host-fingerprints",
 } as const;
 
 /** 主进程 → 所有窗口：共享状态变了，载荷是整份 CloudLinkView[] */
@@ -519,9 +531,10 @@ const COMMENT_MAX = 100;
  * - multi-line：多于一行（一次只贴一把）；
  * - unknown-type：开头不是认的密钥类型（含带 command="…" 等选项前缀的 authorized_keys 行）；
  * - bad-body：密钥本体不是 base64，或解出来的类型名与声明的不一致（复制残缺）；
- * - too-long：超过 16 KB
+ * - too-long：超过 16 KB；
+ * - control-char：去掉首尾空白后还夹着控制字符（换行以外的 C0 / C1，字段间的制表符除外）——整行拒，不只丢注释
  */
-type PublicKeyProblem = "empty" | "private-key" | "multi-line" | "unknown-type" | "bad-body" | "too-long";
+type PublicKeyProblem = "empty" | "private-key" | "multi-line" | "unknown-type" | "bad-body" | "too-long" | "control-char";
 
 export type PublicKeyParse =
   | {
@@ -543,6 +556,8 @@ export function parsePublicKey(text: string): PublicKeyParse {
   if (trimmed === "") return { ok: false, problem: "empty" };
   if (trimmed.length > PUBLIC_KEY_MAX) return { ok: false, problem: "too-long" };
   if (/[\r\n\u2028\u2029]/.test(trimmed)) return { ok: false, problem: "multi-line" };
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(trimmed)) return { ok: false, problem: "control-char" };
   const match = /^(\S+)(?:[ \t]+(\S+))?(?:[ \t]+(.*))?$/.exec(trimmed);
   const type = match?.[1] ?? "";
   if (!PUBLIC_KEY_FIELDS.has(type)) return { ok: false, problem: "unknown-type" };
@@ -571,4 +586,80 @@ function isKeyBody(body: string, type: string): boolean {
     at += length;
   }
   return fields.length === PUBLIC_KEY_FIELDS.get(type) && fields[0] === type && (type !== "ssh-ed25519" || fields[1]?.length === 32);
+}
+
+// ———————————— 一条路添加云电脑（2026-12-21）：生成密钥、第一次连的主机指纹、邀请同事 ————————————
+//
+// 添加只问 SSH 地址。连不上时就地给下一步：不接受这台电脑的钥 → 本机公钥（没有就一键生成）；第一次连 → 读出主机指纹请人
+// 确认，确认的正是读出来的那一把（按 token 记，确认时不重新连）；主机密钥变了 → 只说清楚，不一键接受。
+// 连上的云电脑可以邀请同事：把同事贴来的公钥经 Orbita 自己的连接追加到那个账号的 authorized_keys。
+
+export type CloudGenerateKeyResult =
+  | { ok: true; key: CloudPublicKey }
+  /** exists = 默认位置已经有密钥文件（一个字节都不动）；failed = ssh-keygen 跑不起来或失败，detail 是原话 */
+  | { ok: false; failure: "exists" | "failed"; detail: string };
+
+export interface CloudHostKeyScanArgs {
+  ssh: string;
+}
+
+/** 读出来、还没信任的一把主机密钥 */
+export interface CloudHostKey {
+  /** 确认时交回来的凭据：主进程按它找回读出来的那一行，不重新连 */
+  token: string;
+  /** 密钥类型，如 ssh-ed25519 */
+  type: string;
+  /** SHA256:… （与 ssh 自己显示的同一种写法） */
+  fingerprint: string;
+}
+
+export type CloudHostKeyScan =
+  | { ok: true; key: CloudHostKey }
+  /**
+   * changed = 这台电脑已经记着这台主机的别的密钥（不一键接受）；unsupported = 这种配置下 Orbita 做不了
+   * （ssh 配置读不出、known_hosts 是 none 等），照旧请人在终端里手动 ssh 一次；failed = 没读到密钥，detail 是原话
+   */
+  | { ok: false; failure: "changed" | "unsupported" | "failed"; detail: string };
+
+export interface CloudHostKeyTrustArgs {
+  token: string;
+}
+
+export type CloudHostKeyTrustResult =
+  | { ok: true }
+  /** expired = token 不认识或放太久了（重新读一次）；changed = 读完之后这台电脑又记上了别的密钥；failed = 写不进 known_hosts */
+  | { ok: false; failure: "expired" | "changed" | "failed"; detail: string };
+
+export interface CloudAuthorizeKeyArgs {
+  computerId: string;
+  /** parsePublicKey 重新拼出的那一行（非规范形状一律拒） */
+  key: string;
+}
+
+export type CloudAuthorizeKeyResult =
+  /** added = false：这把钥已经在了（按「类型 本体」比，不管注释与选项），什么都没写 */
+  | { ok: true; added: boolean }
+  | { ok: false; failure: "offline" | "invalid" | "not-found"; detail: string };
+
+/** 云电脑主机密钥的指纹，按新客户端第一次连时会看到的顺序（ed25519 → ecdsa → rsa）；读不到是空数组 */
+export type CloudHostFingerprints = { type: string; fingerprint: string }[];
+
+export function isCloudHostKeyScanArgs(value: unknown): value is CloudHostKeyScanArgs {
+  return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh"));
+}
+
+export function isCloudHostKeyTrustArgs(value: unknown): value is CloudHostKeyTrustArgs {
+  return typeof value === "object" && value !== null && typeof Reflect.get(value, "token") === "string" && /^[0-9a-f]{32}$/.test(String(Reflect.get(value, "token")));
+}
+
+/** 公钥必须已是规范的一行（parsePublicKey 拼出来的样子）：带选项前缀、私钥、多行、控制字符都过不去 */
+export function isCanonicalPublicKey(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const parsed = parsePublicKey(value);
+  return parsed.ok && parsed.line === value;
+}
+
+export function isCloudAuthorizeKeyArgs(value: unknown): value is CloudAuthorizeKeyArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isCanonicalPublicKey(Reflect.get(value, "key"));
 }

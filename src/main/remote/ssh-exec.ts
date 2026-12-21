@@ -86,13 +86,16 @@ export function offlineReasonOf(result: Pick<SshExecResult, "timedOut" | "stderr
 /**
  * 设置页「测试连接」的细分原因码（契约 CloudUnreachable）。与侧栏快照的 offlineReasonOf 是两套码，
  * 各用各的、互不串：侧栏只分 timeout / refused / auth / unknown，设置页要告诉用户下一步做什么，
- * 所以把 auth 拆成 no-key（密钥没加到云电脑）与 host-key（主机指纹没确认 / 变了），另加 not-found。
+ * 所以把 auth 拆成 no-key（密钥没加到云电脑）、host-key（第一次连、主机指纹没确认过）与 host-key-changed
+ * （主机密钥变了），另加 not-found。
  * 同样按 stderr 文本分类（OpenSSH 的原话，连接类失败恒退 255）。
  */
 export function cloudUnreachableOf(result: Pick<SshExecResult, "timedOut" | "stderr" | "spawnError">): CloudUnreachable {
   if (result.timedOut) return "timeout";
   const text = `${result.spawnError ?? ""}\n${result.stderr}`.toLowerCase();
-  if (/host key verification failed|remote host identification has changed|no .{0,20}host key is known/.test(text)) return "host-key";
+  // 变了的先判：ssh 在「变了」时也会打 Host key verification failed，不能被当成第一次连
+  if (/remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/.test(text)) return "host-key-changed";
+  if (/host key verification failed|no .{0,20}host key is known/.test(text)) return "host-key";
   if (/could not resolve hostname|name or service not known|nodename nor servname|no address associated|temporary failure in name resolution/.test(text)) {
     return "not-found";
   }

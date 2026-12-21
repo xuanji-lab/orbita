@@ -12,6 +12,14 @@ import {
   type CloudUnlinkArgs,
   type CloudUnlinkResult,
   type CloudAdoptArgs,
+  type CloudAuthorizeKeyArgs,
+  type CloudAuthorizeKeyResult,
+  type CloudGenerateKeyResult,
+  type CloudHostFingerprints,
+  type CloudHostKeyScan,
+  type CloudHostKeyScanArgs,
+  type CloudHostKeyTrustArgs,
+  type CloudHostKeyTrustResult,
   type CloudComputerDraft,
   type CloudComputerUpdate,
   type CloudListDirsArgs,
@@ -47,8 +55,18 @@ export const remoteSetupApi = {
   unlinkWorkspace: (args: CloudUnlinkArgs): Promise<CloudUnlinkResult> => ipcRenderer.invoke(remoteSetupChannels.unlinkWorkspace, args),
   links: (): Promise<CloudLinkView[]> => ipcRenderer.invoke(remoteSetupChannels.links),
   syncNow: (args: CloudUnlinkArgs): Promise<void> => ipcRenderer.invoke(remoteSetupChannels.syncNow, args),
-  /** 本机 ~/.ssh 下 ssh 默认身份的公钥（只读 *.pub，搭建引导给人看、复制） */
+  /** 本机 ~/.ssh 下 ssh 默认身份的公钥（只读 *.pub，给人看、复制给管云电脑的人） */
   localKeys: (): Promise<CloudPublicKey[]> => ipcRenderer.invoke(remoteSetupChannels.localKeys),
+  /** 本机还没有密钥时生成一把（ed25519、默认位置、无口令；已有就不动） */
+  generateKey: (): Promise<CloudGenerateKeyResult> => ipcRenderer.invoke(remoteSetupChannels.generateKey),
+  /** 第一次连：读出主机密钥的指纹（先不信任） */
+  hostKeyScan: (args: CloudHostKeyScanArgs): Promise<CloudHostKeyScan> => ipcRenderer.invoke(remoteSetupChannels.hostKeyScan, args),
+  /** 人确认了指纹：记下读出来的那一把 */
+  hostKeyTrust: (args: CloudHostKeyTrustArgs): Promise<CloudHostKeyTrustResult> => ipcRenderer.invoke(remoteSetupChannels.hostKeyTrust, args),
+  /** 邀请同事：把公钥追加到云电脑那个账号的 authorized_keys */
+  authorizeKey: (args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> => ipcRenderer.invoke(remoteSetupChannels.authorizeKey, args),
+  /** 云电脑自己的主机密钥指纹（邀请消息里给同事核对） */
+  hostFingerprints: (computerId: string): Promise<CloudHostFingerprints> => ipcRenderer.invoke(remoteSetupChannels.hostFingerprints, computerId),
   /** 共享状态变了（整份）；回退订函数 */
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);

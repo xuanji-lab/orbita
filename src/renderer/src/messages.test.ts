@@ -559,15 +559,9 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
     );
   });
 
-  test("命令在哪儿跑说清楚：服务器上 / 这台电脑的终端 / 这台电脑的 PowerShell", () => {
-    deepStrictEqual(
-      [en.cloud.guide.runOnServerAdmin, en.cloud.guide.runOnServerAs("team"), en.cloud.guide.runHere.posix, en.cloud.guide.runHere.powershell],
-      ["Run on the server, as an administrator", "Run on the server, as team", "Run on this computer, in Terminal", "Run on this computer, in PowerShell"],
-    );
-    deepStrictEqual(
-      [zh.cloud.guide.runOnServerAdmin, zh.cloud.guide.runOnServerAs("team"), zh.cloud.guide.runHere.posix, zh.cloud.guide.runHere.powershell],
-      ["在服务器上以管理员身份运行", "在服务器上以 team 的身份运行", "在这台电脑的终端里运行", "在这台电脑的 PowerShell 里运行"],
-    );
+  test("命令在哪儿跑说清楚（教程里只剩服务器上的命令）", () => {
+    deepStrictEqual([en.cloud.guide.runOnServerAdmin, en.cloud.guide.runOnServerAs("team")], ["Run on the server, as an administrator", "Run on the server, as team"]);
+    deepStrictEqual([zh.cloud.guide.runOnServerAdmin, zh.cloud.guide.runOnServerAs("team")], ["在服务器上以管理员身份运行", "在服务器上以 team 的身份运行"]);
   });
 
   test("共享账号为什么不用自己的、Claude Code 怎么装（不编安装命令）", () => {
@@ -589,6 +583,35 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
       }
       const all = JSON.stringify(table.cloud, (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
       doesNotMatch(all, /ssh-copy-id/);
+    }
+  });
+});
+
+describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () => {
+  test("邀请消息：带 SSH 地址与三步；有指纹时多一句「核对一致再继续」，没有时一个字都不提指纹", () => {
+    const fp = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+    for (const table of [en, zh]) {
+      const withFp = table.cloud.invite.message("dev@gpubox", fp);
+      const without = table.cloud.invite.message("dev@gpubox", null);
+      match(withFp, /dev@gpubox/);
+      match(withFp, /\n1\. .*\n2\. .*dev@gpubox.*\n3\. /);
+      strictEqual(withFp.split(fp).length, 2);
+      doesNotMatch(without, /SHA256|指纹|fingerprint/i);
+      ok(withFp.startsWith(without));
+    }
+    match(zh.cloud.invite.message("dev@gpubox", fp), /应该是 SHA256:.*。一致再点继续；对不上就先别继续/);
+    match(en.cloud.invite.message("dev@gpubox", fp), /It should be SHA256:.*\. Continue only if it matches; if it doesn't, stop/);
+  });
+
+  test("第一次连的确认说人话：这串字符认的是服务器、找给地址的人核对、对不上别继续", () => {
+    strictEqual(zh.cloud.connect.hostKeyExplain, "这串字符是这台服务器的身份标识。给你地址的人能告诉你它应该是什么；对不上就不要继续。");
+    strictEqual(en.cloud.connect.hostKeyExplain, "This string identifies the server. Whoever gave you the address can tell you what it should be. If it doesn't match, don't continue.");
+  });
+
+  test("添加这条路上不出现命令：新文案里没有 ssh-keygen / sudo / authorized_keys", () => {
+    for (const table of [en, zh]) {
+      const all = JSON.stringify([table.cloud.connect, table.cloud.invite], (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
+      doesNotMatch(all, /ssh-keygen|sudo|authorized_keys|ssh-copy-id/);
     }
   });
 });

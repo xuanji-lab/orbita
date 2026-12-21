@@ -11,7 +11,8 @@
  * 参数是 base64url 的 JSON，输出恒为一行 JSON。
  *
  * 安全口径（任务书原话）：所有入参当不可信——会话 id 必须是 UUID、目录必须是绝对路径；
- * 绝不拼 shell 字符串、绝不 eval。本脚本不读 ~/.ssh、不碰 ~/.claude 里除 sessions 外的任何文件。
+ * 绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰 authorized_keys 一个文件、只追加（邀请同事，authorize-key，2026-12-21），
+ * 不读私钥；不碰 ~/.claude 里除 sessions 外的任何文件。
  * 各台主机的登录用户 / 家目录可以不同：所有远端路径都在这里用 os.path.expanduser("~") 展开，
  * 客户端从不传绝对的家目录假设。
  */
@@ -2589,6 +2590,162 @@ def cmd_probe(args):
     }
 
 
+# ---- 邀请同事：把同事的公钥追加到这个账号的 authorized_keys（2026-12-21） ----
+#
+# 客户端（renderer 与主进程）已经按 parsePublicKey 校验过、交来规范的一行；这里再按同一条校验一遍（过了 ssh 边界都当不可信）：
+# 认的类型、标准 base64 且解出来的字段数与类型对得上、注释只含安全字符；带选项前缀、私钥、多行、控制字符一律拒。
+# 写法：~/.ssh 不在就建（700），authorized_keys 不在就建（600）；在的不改权限。只追加、不重写不重排，flock 串行；
+# 已经有这把钥（按「类型 本体」比，不管注释、不管前面的选项；# 开头的注释行不算）就什么都不写，回 added=false。
+# 末尾没有换行先补一个，免得新钥接在上一把的行尾。只用默认的 ~/.ssh/authorized_keys（sshd 的 AuthorizedKeysFile 改过的不管）
+
+PUBLIC_KEY_FIELDS = {
+    "ssh-ed25519": 2,
+    "ssh-rsa": 3,
+    "ecdsa-sha2-nistp256": 3,
+    "ecdsa-sha2-nistp384": 3,
+    "ecdsa-sha2-nistp521": 3,
+    "sk-ssh-ed25519@openssh.com": 3,
+    "sk-ecdsa-sha2-nistp256@openssh.com": 4,
+}
+SAFE_KEY_COMMENT_RE = re.compile(r"^[A-Za-z0-9@._+=:,-]+(?: [A-Za-z0-9@._+=:,-]+)*$")
+KEY_BODY_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+MAX_PUBLIC_KEY = 16384
+MAX_KEY_COMMENT = 100
+MAX_AUTHORIZED_KEYS_BYTES = 1048576
+
+
+def key_fields(blob):
+    # SSH 线格式：一串「4 字节大端长度 + 内容」；残缺回 None
+    fields = []
+    at = 0
+    while at < len(blob):
+        if at + 4 > len(blob):
+            return None
+        length = int.from_bytes(blob[at:at + 4], "big")
+        at += 4
+        if at + length > len(blob):
+            return None
+        fields.append(blob[at:at + length])
+        at += length
+    return fields
+
+
+def clean_public_key(value):
+    # 规范的一行「类型 本体[ 注释]」，单个空格隔开；不合格回 None，合格回 (类型, 本体, 原行)
+    if not isinstance(value, str) or len(value) > MAX_PUBLIC_KEY:
+        return None
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value):
+        return None
+    if "PRIVATE KEY" in value or "PuTTY-User-Key-File" in value:
+        return None
+    parts = value.split(" ")
+    if len(parts) < 2:
+        return None
+    key_type, body = parts[0], parts[1]
+    if key_type not in PUBLIC_KEY_FIELDS:
+        return None
+    if len(body) < 16 or len(body) % 4 != 0 or KEY_BODY_RE.match(body) is None:
+        return None
+    try:
+        blob = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    fields = key_fields(blob)
+    if fields is None or len(fields) != PUBLIC_KEY_FIELDS[key_type] or fields[0] != key_type.encode("ascii"):
+        return None
+    if key_type == "ssh-ed25519" and len(fields[1]) != 32:
+        return None
+    if len(parts) > 2:
+        comment = " ".join(parts[2:])
+        if len(comment) > MAX_KEY_COMMENT or SAFE_KEY_COMMENT_RE.match(comment) is None:
+            return None
+    return key_type, body, value
+
+
+def authorized_has(content, key_type, body):
+    pattern = re.compile(r"(^|\s)" + re.escape(key_type) + r"\s+" + re.escape(body) + r"(\s|$)")
+    for line in content.split("\n"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if pattern.search(stripped) is not None:
+            return True
+    return False
+
+
+def cmd_authorize_key(args):
+    parsed = clean_public_key(args.get("key"))
+    if parsed is None:
+        raise HelperError("invalid", "key must be a single OpenSSH public key line without options")
+    key_type, body, line = parsed
+    home = os.path.expanduser("~")
+    ssh_dir = os.path.join(home, ".ssh")
+    if not os.path.lexists(ssh_dir):
+        os.mkdir(ssh_dir, 0o700)
+        os.chmod(ssh_dir, 0o700)
+    elif not os.path.isdir(ssh_dir):
+        raise HelperError("invalid", "~/.ssh is not a directory")
+    path = os.path.join(ssh_dir, "authorized_keys")
+    created = False
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND)
+    try:
+        if created:
+            os.fchmod(fd, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise HelperError("invalid", "~/.ssh/authorized_keys is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        if size > MAX_AUTHORIZED_KEYS_BYTES:
+            raise HelperError("invalid", "~/.ssh/authorized_keys is too large")
+        content = os.pread(fd, size, 0) if size > 0 else b""
+        if authorized_has(content.decode("utf-8", "replace"), key_type, body):
+            return {"added": False}
+        prefix = b"\n" if content and not content.endswith(b"\n") else b""
+        write_all(fd, prefix + (line + "\n").encode("ascii"))
+        return {"added": True}
+    finally:
+        os.close(fd)
+
+
+# ---- 这台云电脑自己的主机密钥指纹（邀请消息里给同事核对，2026-12-21） ----
+#
+# 读 sshd 的主机公钥（/etc/ssh/ssh_host_*_key.pub，本来就是谁都能读的），算出与 ssh 显示的同一种 SHA256 指纹。
+# 按新客户端第一次连时 OpenSSH 默认会选的顺序排：ed25519 → ecdsa（256 / 384 / 521）→ rsa。
+# sshd_config 里 HostKey 指到别处的不管（读不到就是空，邀请消息里不写指纹）。只读，不经网络
+
+SSH_HOST_KEY_DIR = "/etc/ssh"
+HOST_KEY_ORDER = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"]
+
+
+def cmd_host_keys(args):
+    found = {}
+    try:
+        names = sorted(os.listdir(SSH_HOST_KEY_DIR))
+    except OSError:
+        names = []
+    for name in names:
+        if not (name.startswith("ssh_host_") and name.endswith("_key.pub")):
+            continue
+        try:
+            with open(os.path.join(SSH_HOST_KEY_DIR, name), "rb") as handle:
+                raw = handle.read(MAX_PUBLIC_KEY + 1)
+        except OSError:
+            continue
+        parts = raw.decode("ascii", "replace").strip().split()
+        if len(raw) > MAX_PUBLIC_KEY or len(parts) < 2:
+            continue
+        parsed = clean_public_key(parts[0] + " " + parts[1])
+        if parsed is None or parsed[0] not in HOST_KEY_ORDER or parsed[0] in found:
+            continue
+        digest = base64.b64encode(hashlib.sha256(base64.b64decode(parsed[1])).digest()).decode("ascii").rstrip("=")
+        found[parsed[0]] = "SHA256:" + digest
+    return {"keys": [{"type": key_type, "fingerprint": found[key_type]} for key_type in HOST_KEY_ORDER if key_type in found]}
+
+
 # ---- 留言（2026-12-19）：~/.orbita-shared/notes.jsonl ----
 #
 # 只追加、一行一条记录，在 notes.lock 下写（flock）。0600。写之前若文件末尾不是换行（上一次写到一半被 kill），
@@ -2897,6 +3054,8 @@ def main():
         "note-post": cmd_note_post,
         "note-mark": cmd_note_mark,
         "note-retract": cmd_note_retract,
+        "authorize-key": cmd_authorize_key,
+        "host-keys": cmd_host_keys,
     }
     if cmd == "mirror-push":
         # 数据体走 stdin（argv 有单参数长度上限）；超上限整批拒

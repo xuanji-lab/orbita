@@ -1,20 +1,66 @@
 /*
- * 设置 › 云电脑（CloudSettings.tsx）。卡片外壳、按钮、输入框沿用模型服务页（card-wall.css / providers-view.css），
- * 这里只放云电脑卡自己的几样：状态角标、事实清单、连不上的说明与命令、就地展开的编辑区。
+ * 设置 › 云电脑（CloudSettings.tsx）。按钮、输入框沿用模型服务页（providers-view.css）；
+ * 这里放云电脑自己的几样：一行一台的卡与它的「详情」、状态角标、事实清单、连不上的下一步、就地展开的添加 / 编辑 / 邀请 / 起名。
  */
 .cloud-intro {
   margin: 0 0 var(--space-2);
 }
-/* 云电脑卡不是整卡可点（卡上有编辑 / 移除两个动作）：不抬阴影、不变指针 */
-.cloud-card {
-  cursor: default;
-  grid-template-rows: auto auto 1fr auto;
+/* 一台一行（2026-12-21）：列表竖排，卡是面底 + 淡边；窄窗口时一行里的几样自然折行，行尾那组仍钉在右边 */
+.cloud-list {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 880px;
 }
-.cloud-card:hover {
-  box-shadow: none;
+.cloud-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-panel);
 }
 .cloud-card[data-editing] {
   border-color: var(--color-border-strong);
+}
+.cloud-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+.cloud-row-name {
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+.cloud-row-ssh {
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.cloud-row-me {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-row-me[data-bad] {
+  color: var(--color-warning);
+}
+.cloud-row-trailing {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1-5);
+}
+.cloud-details {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.cloud-add {
+  justify-self: start;
 }
 /* 状态角标：在线 = 成功色小字；连不上 / 要处理 = 警示与出错色；正在连 = 三级墨 + 转圈 */
 .cloud-badge {
@@ -95,18 +141,6 @@
 .cloud-danger {
   color: var(--color-danger);
 }
-/* 「添加云电脑」：同卡片墙的一格，虚线描边、内容居中，三级墨 */
-.pv-cards.large .cloud-add {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1-5);
-  border-style: dashed;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-base);
-}
 /* 连不上的说明：一行原因 + 下一步，no-key 时多一条可复制的命令 */
 .cloud-unreach {
   display: grid;
@@ -144,6 +178,10 @@
   font-family: var(--font-family-mono);
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
+}
+/* 邀请消息是一段话：正文字体，不用等宽 */
+.cloud-cmd[data-prose] code {
+  font-family: var(--font-family-base);
 }
 .cloud-detail-toggle {
   justify-self: start;
@@ -242,53 +280,10 @@
   color: var(--color-text-primary);
 }
 /*
- * 添加云电脑的搭建引导（SetupGuide.tsx）：第一问的三个选项一样大（跳过引导不藏成小字链接）；
- * 步骤是带序号的列表，每步一句话 + 一条可复制的命令，命令上方一行小字标明在哪儿跑。
+ * 准备一台服务器的教程（SetupGuide.tsx）：步骤是带序号的列表，每步一句话 + 一条可复制的命令，命令上方一行小字标明在哪儿跑。
  */
 .cloud-guide-intro {
   margin: 0;
-}
-.cloud-choices {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
-}
-.cloud-choice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1-5);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-panel);
-  color: var(--color-text-primary);
-  font-family: var(--font-family-base);
-  text-align: left;
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-.cloud-choice:hover {
-  border-color: var(--color-border-strong);
-}
-.cloud-choice:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.cloud-choice > .orbita-icon {
-  color: var(--color-text-secondary);
-}
-.cloud-choice-text {
-  display: grid;
-  gap: var(--space-0-5);
-}
-.cloud-choice-title {
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-semibold);
-}
-.cloud-choice-hint {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
 }
 .cloud-steps {
   margin: 0;
@@ -406,4 +401,67 @@
   justify-self: start;
   margin-left: 0;
   font-size: var(--font-size-xs);
+}
+/* 添加（只问地址）：地址框占满一行；教程链接安静地待在底部左边 */
+.cloud-address {
+  flex: 1;
+  min-width: 0;
+}
+/* 「还没有服务器？」是一条安静的链接：二级墨、常规字重，不抢主操作（多一层选择器压过全局的 .notice-exit） */
+.cloud-editor-foot .cloud-prepare {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-secondary);
+}
+/* 刚加上、起名面板上方那一句（缺 Claude Code / 登录过期 / 看不出登录）：信息色图标，不挡 */
+.cloud-connect-note {
+  display: flex;
+  gap: var(--space-1-5);
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-connect-note > .orbita-icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--color-warning);
+}
+/* 第一次连：指纹单独一块、等宽，人逐字核对 */
+.cloud-hostkey {
+  display: grid;
+  gap: var(--space-1-5);
+  font-size: var(--font-size-sm);
+}
+.cloud-fingerprint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-muted);
+}
+.cloud-fingerprint code {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+.cloud-hostkey-explain {
+  margin: 0;
+  color: var(--color-text-primary);
+}
+.cloud-hostkey-actions,
+.cloud-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cloud-notice .cloud-invite-actions {
+  margin-top: var(--space-2);
 }

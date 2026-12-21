@@ -5,16 +5,16 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { parsePublicKey, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
+import { parsePublicKey, type CloudProbe, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
 import {
   authorizeKeyCommand,
-  clientShellOf,
+  connectStepOf,
+  defaultComputerName,
+  keySummary,
   copyText,
   createAccountCommand,
   isAccountName,
   isServerHost,
-  KEYGEN_COMMAND,
-  passwordInstallCommand,
   RETENTION_DAYS,
   retentionCommand,
   retentionNoticeOf,
@@ -42,21 +42,6 @@ function valid(text: string): ValidPublicKey {
   if (!parsed.ok) throw new Error(`not a key: ${parsed.problem}`);
   return parsed;
 }
-
-/** PowerShell 单引号串的字面值：去掉外层单引号，两个单引号还原成一个（PowerShell 的规则；单引号里别的字符都不特殊） */
-function powershellSingleQuoted(literal: string): string {
-  ok(literal.startsWith("'") && literal.endsWith("'"), literal);
-  const inner = literal.slice(1, -1);
-  // 里面落单的单引号会提前闭合字符串
-  ok(!inner.replaceAll("''", "").includes("'"), inner);
-  return inner.replaceAll("''", "'");
-}
-
-describe("搭建引导的命令：平台", () => {
-  it("win32 用 PowerShell，其余（darwin、linux、未知）用 POSIX shell", () => {
-    deepStrictEqual(["win32", "darwin", "linux", ""].map(clientShellOf), ["powershell", "posix", "posix", "posix"]);
-  });
-});
 
 describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
   it("建账号、切换账号；账号名不合法不出命令", () => {
@@ -86,18 +71,9 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
   });
 
   it("弯引号（两种）、逗号、! ^ = /、非 ASCII、不间断空格：isSshTarget 放得过，但不进可复制的命令", () => {
-    const line = edLine("me@laptop");
     for (const host of ["lab\u2019box", "lab\u2018box", "lab,box", "lab!box", "lab^box", "lab=box", "lab/box", "實驗室", "labbox\u00e9", "lab\u00a0box"]) {
       strictEqual(isServerHost(host), false, host);
       strictEqual(sshTargetFor("team", host), null, host);
-      for (const shell of ["posix", "powershell"] as const) {
-        strictEqual(passwordInstallCommand(shell, `alice@${host}`, "id_ed25519.pub", line), null, `${shell} ${host}`);
-        strictEqual(passwordInstallCommand(shell, host, "id_ed25519.pub", line), null, `${shell} ${host}`);
-      }
-    }
-    // 用户部分同样收窄
-    for (const user of ["al\u2019ice", "a,b", "a!b", "a=b", "\u00e9"]) {
-      strictEqual(passwordInstallCommand("powershell", `${user}@labbox`, "id_ed25519.pub", line), null, user);
     }
   });
 
@@ -155,38 +131,6 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `no-pty ${third}\n`);
     } finally {
       rmSync(home, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("搭建引导的命令：这台电脑上", () => {
-  const line = edLine("me@laptop");
-
-  it("生成密钥：终端与 PowerShell 同一条", () => {
-    strictEqual(KEYGEN_COMMAND, "ssh-keygen -t ed25519");
-  });
-
-  it("macOS / Linux：已能用密码登录时用 ssh-copy-id，指明哪一把", () => {
-    strictEqual(passwordInstallCommand("posix", "team@labbox", "id_ed25519.pub", line), "ssh-copy-id -i ~/.ssh/id_ed25519.pub team@labbox");
-  });
-
-  it("Windows：绝不出 ssh-copy-id；ssh 登录一次跑同一条服务器命令，整串在 PowerShell 单引号里、没有双引号", () => {
-    const command = passwordInstallCommand("powershell", "team@labbox", "id_ed25519.pub", line);
-    ok(command !== null);
-    ok(!command.includes("ssh-copy-id"));
-    ok(!command.includes('"'));
-    ok(command.startsWith("ssh team@labbox '"));
-    strictEqual(powershellSingleQuoted(command.slice("ssh team@labbox ".length)), authorizeKeyCommand(valid(line)));
-  });
-
-  it("目标、文件名、公钥任一不合法：不出命令", () => {
-    for (const shell of ["posix", "powershell"] as const) {
-      strictEqual(passwordInstallCommand(shell, "team@labbox;id", "id_ed25519.pub", line), null);
-      strictEqual(passwordInstallCommand(shell, "-oProxyCommand=x", "id_ed25519.pub", line), null);
-      strictEqual(passwordInstallCommand(shell, "team@labbox", "../../etc/passwd", line), null);
-      strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519", line), null);
-      strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519.pub", `${line}\nrm -rf ~`), null);
-      strictEqual(passwordInstallCommand(shell, "team@labbox", "id_ed25519.pub", "-----BEGIN OPENSSH PRIVATE KEY-----"), null);
     }
   });
 });
@@ -324,5 +268,58 @@ describe("复制按钮", () => {
       }, "x"),
       "failed",
     );
+  });
+});
+
+const reachable = (extra: Partial<Extract<CloudProbe, { reachable: true }>> = {}): CloudProbe => ({
+  reachable: true,
+  me: null,
+  people: [],
+  home: "/home/dev",
+  claudePath: "/home/dev/.local/bin/claude",
+  python3: true,
+  loginDirs: [{ dir: "/home/dev/.claude", state: "usable", expiresAt: null }],
+  loginDir: { dir: "/home/dev/.claude", state: "usable", expiresAt: null },
+  ...extra,
+});
+
+describe("添加云电脑：连一次之后的下一步（2026-12-21）", () => {
+  it("连不上：不接受钥 → 公钥；第一次连 → 指纹；钥变了 → 单独一步；其余照原因", () => {
+    const off = (reason: Extract<CloudProbe, { reachable: false }>["reason"]): CloudProbe => ({ reachable: false, reason, detail: "" });
+    deepStrictEqual(connectStepOf(off("no-key")), { kind: "key" });
+    deepStrictEqual(connectStepOf(off("host-key")), { kind: "host-key" });
+    deepStrictEqual(connectStepOf(off("host-key-changed")), { kind: "host-key-changed" });
+    deepStrictEqual(connectStepOf(off("timeout")), { kind: "unreachable", reason: "timeout" });
+    deepStrictEqual(connectStepOf(off("not-found")), { kind: "unreachable", reason: "not-found" });
+  });
+  it("连上了：没有 python3 停下；缺 Claude Code、登录过期、看不出登录说一句但不挡；都好就是 ready", () => {
+    deepStrictEqual(connectStepOf(reachable({ python3: false, claudePath: null })), { kind: "python3" });
+    deepStrictEqual(connectStepOf(reachable({ claudePath: null })), { kind: "ready", note: "claude" });
+    const expired = { dir: "/home/dev/.claude", state: "expired" as const, expiresAt: 1 };
+    deepStrictEqual(connectStepOf(reachable({ loginDirs: [expired], loginDir: null })), { kind: "ready", note: "login-expired" });
+    deepStrictEqual(connectStepOf(reachable({ loginDirs: [], loginDir: null })), { kind: "ready", note: "login-unknown" });
+    deepStrictEqual(connectStepOf(reachable()), { kind: "ready", note: null });
+  });
+});
+
+describe("从 SSH 地址推默认的显示名", () => {
+  it("主机名取第一段，IP 原样，不带用户；重名加 -2、-3；不超过 40 个字符", () => {
+    strictEqual(defaultComputerName("dev@gpubox.lab.example", []), "gpubox");
+    strictEqual(defaultComputerName("labbox", []), "labbox");
+    strictEqual(defaultComputerName("dev@100.64.0.10", []), "100.64.0.10");
+    strictEqual(defaultComputerName("fe80::1%eth0", []), "fe80::1%eth0");
+    strictEqual(defaultComputerName("dev@gpubox", ["gpubox"]), "gpubox-2");
+    strictEqual(defaultComputerName("dev@gpubox", ["gpubox", "gpubox-2"]), "gpubox-3");
+    const long = "a".repeat(60);
+    strictEqual(defaultComputerName(long, []).length, 40);
+    strictEqual(defaultComputerName(long, ["a".repeat(40)]), `${"a".repeat(38)}-2`);
+  });
+});
+
+describe("邀请同事：确认里写明的类型与注释", () => {
+  it("ED25519 带注释、RSA 不带注释", () => {
+    deepStrictEqual(keySummary(valid(edLine("sam@laptop"))), { type: "ED25519", comment: "sam@laptop" });
+    deepStrictEqual(keySummary(valid(edLine("Sam Lee laptop"))), { type: "ED25519", comment: "Sam Lee laptop" });
+    deepStrictEqual(keySummary(valid(edLine())), { type: "ED25519", comment: null });
   });
 });

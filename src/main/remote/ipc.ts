@@ -50,6 +50,9 @@ import type { RemoteNotesService } from "./notes.ts";
 import {
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
+  isCloudAuthorizeKeyArgs,
+  isCloudHostKeyScanArgs,
+  isCloudHostKeyTrustArgs,
   isCloudLinkArgs,
   isCloudUnlinkArgs,
   isCloudComputerDraft,
@@ -63,6 +66,11 @@ import {
   remoteSetupPushChannels,
   type CloudLinkResult,
   type CloudLinkView,
+  type CloudAuthorizeKeyResult,
+  type CloudGenerateKeyResult,
+  type CloudHostFingerprints,
+  type CloudHostKeyScan,
+  type CloudHostKeyTrustResult,
   type CloudPublicKey,
   type CloudUnlinkResult,
   type CloudListDirsResult,
@@ -72,7 +80,8 @@ import {
   type CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
-import { readLocalPublicKeys } from "./local-keys.ts";
+import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
+import { HostKeyService } from "./host-key.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -316,8 +325,41 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture !== null) fixture.syncNow(raw);
     else await mirror?.syncNow(raw);
   });
-  // 本机公钥（搭建引导）：读的是这台电脑自己的 ~/.ssh，与云电脑无关——fixture 开着也读真的（验收时给假 HOME）
-  ipcMain.handle(remoteSetupChannels.localKeys, (): Promise<CloudPublicKey[]> => readLocalPublicKeys(homedir()));
+  // 本机公钥 / 生成密钥 / 第一次连的主机指纹：fixture 开着时全是合成的（不读、不写本机 ~/.ssh，不跑 ssh），
+  // 按 SSH 地址确定地给结果（见 fixture.ts 的说明）；关着时读写这台电脑自己的 ~/.ssh
+  const hostKeys = fixture === null ? new HostKeyService({ home: homedir() }) : null;
+  ipcMain.handle(remoteSetupChannels.localKeys, (): CloudPublicKey[] | Promise<CloudPublicKey[]> =>
+    fixture !== null ? fixture.localKeys() : readLocalPublicKeys(homedir()),
+  );
+  ipcMain.handle(remoteSetupChannels.generateKey, async (): Promise<CloudGenerateKeyResult> => {
+    if (fixture === null) return generateLocalKey(homedir());
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.generateKey();
+  });
+  ipcMain.handle(remoteSetupChannels.hostKeyScan, async (_e, raw: unknown): Promise<CloudHostKeyScan> => {
+    if (!isCloudHostKeyScanArgs(raw)) throw new Error("invalid host-key-scan args");
+    if (hostKeys !== null) return hostKeys.scan(raw.ssh);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fixture === null ? { ok: false, failure: "unsupported", detail: SETUP_OFF } : fixture.hostKeyScan(raw.ssh);
+  });
+  ipcMain.handle(remoteSetupChannels.hostKeyTrust, (_e, raw: unknown): CloudHostKeyTrustResult | Promise<CloudHostKeyTrustResult> => {
+    if (!isCloudHostKeyTrustArgs(raw)) throw new Error("invalid host-key-trust args");
+    if (hostKeys !== null) return hostKeys.trust(raw.token);
+    return fixture === null ? { ok: false, failure: "failed", detail: SETUP_OFF } : fixture.hostKeyTrust(raw.token);
+  });
+  // 邀请同事：入参（规范的一行公钥）在这里校验一遍，主进程服务与云电脑上的助手各再校验一遍
+  ipcMain.handle(remoteSetupChannels.authorizeKey, async (_e, raw: unknown): Promise<CloudAuthorizeKeyResult> => {
+    if (!isCloudAuthorizeKeyArgs(raw)) throw new Error("invalid authorize-key args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.authorizeKey(raw);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return fixture.authorizeKey(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.hostFingerprints, async (_e, raw: unknown): Promise<CloudHostFingerprints> => {
+    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    if (fixture === null) return setup === null ? [] : setup.hostFingerprints(raw);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return fixture.hostFingerprints(raw);
+  });
 }
 
 /** 上传服务没建（理论上不会，index.ts 恒建）时共享回这句（英文技术事实） */

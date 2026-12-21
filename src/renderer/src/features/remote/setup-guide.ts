@@ -1,25 +1,12 @@
 /**
- * 设置 › 云电脑 › 添加 的搭建引导：界面上给人复制的命令（纯函数，React 无关，配测试）。
- *
- * Orbita 只教、不动手：这里拼出的命令由用户自己在终端里跑，Orbita 不执行其中任何一条。
- * 两类命令，跑在哪由函数名与界面标签说清楚：
- * - 在服务器上跑的：恒为 POSIX shell（服务器是 Linux）；
- * - 在这台电脑上跑的：按本机平台——macOS / Linux 是 POSIX shell，Windows 是 PowerShell（系统自带的 OpenSSH 客户端）。
- *   Windows 上没有 ssh-copy-id，绝不给它。
- * 平台由调用方作参数传进来（界面给 api.platform），不在这里读本机平台——测试才能把三种都覆盖到。
- *
- * 拼进命令的只有校验过的东西：账号名（白名单）、SSH 目标（isSshTarget 之上再收窄到 ASCII 字母数字与少数符号）、
- * 公钥（parsePublicKey 重新拼出的一行，只含安全字符）、公钥文件名（ssh 默认身份的固定名字）。
- * 校验不过就不出命令（回 null），不靠转义兜底。
+ * 设置 › 云电脑 的纯逻辑（React 无关，配测试）：
+ * - 添加云电脑（2026-12-21 起只问 SSH 地址）：连接结果读成下一步、从地址推一个默认的显示名、邀请同事时公钥的类型与注释；
+ * - 「还没有服务器？怎么准备一台」那份教程里给人复制的命令。教程只教、不动手：命令由用户自己在服务器上跑，
+ *   恒为 POSIX shell（服务器是 Linux）。拼进命令的只有校验过的东西：账号名（白名单）、服务器地址（isSshTarget 之上再收窄到
+ *   ASCII 字母数字与少数符号）、公钥（parsePublicKey 重新拼出的一行，只含安全字符）。校验不过就不出命令（回 null），不靠转义兜底。
  */
-import { isSshTarget, parsePublicKey, type CloudRetentionDays, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
-
-/** 这台电脑上的命令用哪种 shell 写 */
-type ClientShell = "posix" | "powershell";
-
-export function clientShellOf(platform: string): ClientShell {
-  return platform === "win32" ? "powershell" : "posix";
-}
+import { isSshTarget, type CloudProbe, type CloudRetentionDays, type CloudUnreachable, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
+import { loginStateOf } from "./cloud-view.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -76,7 +63,7 @@ const KEYS = "~/.ssh/authorized_keys";
  * - 已经有这把钥（按「类型 本体」查，不管注释）就什么都不做——跑两遍不会重复、不会坏；以 # 开头的注释行不算
  *   （服务器主人把某人的钥注释掉＝收回，重新加要真加上）；前面带选项（no-pty 等）的同一把钥算已有，不动它；
  * - 文件末尾没有换行时先补一个，免得新钥接在上一把的行尾、把两把都弄坏。
- * 只用单引号、不用双引号与 $：同一串原样塞进 PowerShell 的单引号里（见 passwordInstallCommand）也不变样
+ * 只用单引号、不用双引号与 $
  */
 export function authorizeKeyCommand(key: ValidPublicKey): string {
   const [type = "", body = ""] = key.line.split(" ");
@@ -87,31 +74,6 @@ export function authorizeKeyCommand(key: ValidPublicKey): string {
     `chmod 600 ${KEYS}`,
     `{ grep -v '^[[:space:]]*#' ${KEYS} | grep -qF -- '${type} ${body}' || { if tail -c1 ${KEYS} | grep -q .; then echo >> ${KEYS}; fi; printf '%s\\n' '${key.line}' >> ${KEYS}; }; }`,
   ].join(" && ");
-}
-
-/**
- * 在这台电脑上：生成一把密钥。macOS / Linux 的终端与 Windows 的 PowerShell（自带 OpenSSH）是同一条，
- * 一路回车就存到 ssh 默认会用的位置；界面按平台说「在终端里」还是「在 PowerShell 里」
- */
-export const KEYGEN_COMMAND = "ssh-keygen -t ed25519";
-
-/** 本机公钥文件名：只认 ssh 默认身份的那几个（主进程回来的也当不可信） */
-function isDefaultKeyFile(file: string): boolean {
-  return /^id_(ed25519|ecdsa|rsa|ed25519_sk|ecdsa_sk)\.pub$/.test(file);
-}
-
-/**
- * 在这台电脑上：已经能用密码登录服务器时，自己把本机公钥加上去（不经服务器主人）。
- * - POSIX：ssh-copy-id，-i 指明是哪一把；
- * - PowerShell：没有 ssh-copy-id。用 ssh 登录一次、在服务器上跑 authorizeKeyCommand；整串放进 PowerShell 的单引号
- *   （单引号里 $ 不展开，内含的单引号写成两个），里面没有双引号——Windows PowerShell 5.1 传给外部程序时会弄丢内嵌的双引号。
- * 目标、文件名、公钥任一不合法回 null
- */
-export function passwordInstallCommand(shell: ClientShell, target: string, file: string, keyLine: string): string | null {
-  const key = parsePublicKey(keyLine);
-  if (!isCommandTarget(target) || !isDefaultKeyFile(file) || !key.ok) return null;
-  if (shell === "posix") return `ssh-copy-id -i ~/.ssh/${file} ${target}`;
-  return `ssh ${target} '${authorizeKeyCommand(key).replaceAll("'", "''")}'`;
 }
 
 /** 建议的会话保留天数（约十年）。Claude Code 文档没写上限，这个值没在真的 Claude Code 上验过 */
@@ -188,4 +150,71 @@ export async function copyText(write: (text: string) => Promise<void>, text: str
   } catch {
     return "failed";
   }
+}
+
+// ———————————— 添加云电脑：一条路（2026-12-21） ————————————
+
+/**
+ * 连一次之后的下一步：
+ * - key：不接受这台电脑的钥（给本机公钥 / 生成一把）；host-key：第一次连（读指纹请人确认）；
+ *   host-key-changed：主机密钥变了（只说清楚，不一键接受）；unreachable：其余连不上（原来的原因与下一步）；
+ * - python3：连上了但没有 python3——Orbita 的助手跑不了、起不了名，停在这里；
+ * - ready：可以加上、去起名。note 是连上了但缺的那一样（没找到 Claude Code / 登录过期 / 看不出登录），一句话说出来、不挡
+ */
+type ConnectStep =
+  | { kind: "key" }
+  | { kind: "host-key" }
+  | { kind: "host-key-changed" }
+  | { kind: "unreachable"; reason: Exclude<CloudUnreachable, "no-key" | "host-key" | "host-key-changed"> }
+  | { kind: "python3" }
+  | { kind: "ready"; note: "claude" | "login-expired" | "login-unknown" | null };
+
+export function connectStepOf(probe: CloudProbe): ConnectStep {
+  if (!probe.reachable) {
+    const reason = probe.reason;
+    if (reason === "no-key") return { kind: "key" };
+    if (reason === "host-key") return { kind: "host-key" };
+    if (reason === "host-key-changed") return { kind: "host-key-changed" };
+    return { kind: "unreachable", reason };
+  }
+  if (!probe.python3) return { kind: "python3" };
+  if (probe.claudePath === null) return { kind: "ready", note: "claude" };
+  const login = loginStateOf(probe).kind;
+  return { kind: "ready", note: login === "expired" ? "login-expired" : login === "unknown" ? "login-unknown" : null };
+}
+
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * 不再先问显示名：从 SSH 地址推一个。主机名取第一段（gpubox.lab.example → gpubox）；IP 与带冒号的（IPv6）原样；
+ * 截到 40 个字符；与已有的重名时加 -2、-3……（显示名在本机不能重，详情里随时可以改）
+ */
+export function defaultComputerName(ssh: string, taken: readonly string[]): string {
+  const host = ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
+  const first = IPV4.test(host) || host.includes(":") ? host : (host.split(".")[0] ?? "");
+  const base = (first === "" ? host : first).slice(0, 40);
+  if (!taken.includes(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${String(n)}`;
+    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    if (!taken.includes(candidate)) return candidate;
+  }
+}
+
+/** 公钥类型给人看的名字 */
+const KEY_TYPE_LABEL: Readonly<Record<string, string>> = {
+  "ssh-ed25519": "ED25519",
+  "ssh-rsa": "RSA",
+  "ecdsa-sha2-nistp256": "ECDSA",
+  "ecdsa-sha2-nistp384": "ECDSA",
+  "ecdsa-sha2-nistp521": "ECDSA",
+  "sk-ssh-ed25519@openssh.com": "ED25519-SK",
+  "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK",
+};
+
+/** 邀请同事的确认里写明的：类型与注释（注释通常是 user@host；没有是 null）。只接 parsePublicKey 通过的 */
+export function keySummary(key: Extract<PublicKeyParse, { ok: true }>): { type: string; comment: string | null } {
+  const [type = "", , ...rest] = key.line.split(" ");
+  const comment = rest.join(" ");
+  return { type: KEY_TYPE_LABEL[type] ?? type, comment: comment === "" ? null : comment };
 }
