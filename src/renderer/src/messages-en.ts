@@ -4067,6 +4067,12 @@ export const en = {
     unloadSaved: "Your edits are saved now — close or reload again when you're ready.",
     /** 写盘被权限 / 占用挡住（EPERM / EACCES / EBUSY 的人话版） */
     writeBlocked: "This file can't be written: it is read-only, or another program is holding it open.",
+    /* the write lease sits in another window (one writer per docx) */
+    readOnly: "Read-only",
+    readOnlyElsewhere:
+      "This document is being edited in another tab or window, so it is read-only here. Once that tab or window closes this file, press Reload to edit it here.",
+    readOnlyWriteDenied: "The save was refused: this window no longer holds the write lease for this document.",
+    readOnlyCannotEdit: "This document is open for editing in another window, so it can't be changed here.",
     retrySave: "Retry save",
     closeAnyway: "Close anyway",
     savedWithBackup: (path: string) => `Save (previous version: ${path})`,

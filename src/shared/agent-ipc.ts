@@ -392,9 +392,20 @@ export const ipcChannels = {
   /**
    * 把引擎序列化出的整份 docx 写回磁盘（同 root/dir 白名单）。expectedHash 与磁盘
    * 现状不一致就回 conflict、一个字节都不写；写入走原子写 + 同路径串行，覆盖前把
-   * 上一版复制进应用数据目录的 docx-backups。
+   * 上一版复制进应用数据目录的 docx-backups。**必须带 `docx:open` 发下的写权令牌**：
+   * 非持有者回 `read-only`，同样一个字节都不写。
    */
   docxSave: "docx:save",
+  /**
+   * 还回写权（编辑器卸载 / 关标签）：只带令牌，重复调用是 no-op。窗口导航、渲染进程
+   * 崩溃、webContents 销毁由主进程兜底收租约，renderer 来不及还也不会卡住那份文件。
+   */
+  docxRelease: "docx:release",
+  /**
+   * 更新租约的 owner 元数据（活跃标签的会话 / 工作区变了）：带当前令牌 + 当前 target，
+   * 主进程验证令牌 / 窗口 / 文档后更新，agent 路由据此按新会话 / 工作区找到这个标签。
+   */
+  docxLeaseUpdate: "docx:lease-update",
   /**
    * agent 的 `edit_docx`：主进程把请求转给 renderer 里**活的** docx 编辑器（`docx.ts` 的
    * `DocxEditRequestMessage`），由它按锚点写 tracked-changes 修订。renderer 用

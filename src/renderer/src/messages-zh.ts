@@ -3811,6 +3811,12 @@ export const zh: Messages = {
     unloadBlocked: "还有改动没保存成功，关闭被拦下了。可以重试保存，或者明确放弃后关闭。",
     unloadSaved: "改动已经存好了——再关一次（或再刷新一次）就安全了。",
     writeBlocked: "这个文件写不进去：它现在是只读的，或者正被别的程序占用。",
+    /* 写权在另一个窗口（同一份 docx 只有一个窗口能写） */
+    readOnly: "只读",
+    readOnlyElsewhere:
+      "这份文档正在另一个标签页或窗口里编辑，这里只能看。那边关掉这份文档后，点「重新读盘」就能在这里编辑。",
+    readOnlyWriteDenied: "保存被拒绝了：这份文档的写权已经不在这个窗口。",
+    readOnlyCannotEdit: "这份文档现在由另一个窗口编辑，这个窗口不能改。",
     retrySave: "重试保存",
     closeAnyway: "放弃并关闭",
     savedWithBackup: (path) => `保存（上一版：${path}）`,

@@ -13,7 +13,7 @@ import JSZip from "jszip";
 import {
   DOCX_MAX_BYTES,
   type DocxInvalidReason,
-  type DocxOpenResult,
+  type DocxReadResult,
   type DocxPackageStats,
 } from "../../shared/docx.ts";
 import { systemUserName } from "./metadata.ts";
@@ -69,7 +69,7 @@ async function classify(bytes: Uint8Array): Promise<{ invalid: DocxInvalidReason
  * 读一份 docx 给 renderer。`limit` 只为测试注入小上限，生产路径用契约常量。
  * 大小判定在读之前：50 MB 的文件整个读进内存再丢掉没有意义。
  */
-export async function readDocxFile(path: string, limit: number = DOCX_MAX_BYTES): Promise<DocxOpenResult> {
+export async function readDocxFile(path: string, limit: number = DOCX_MAX_BYTES): Promise<DocxReadResult> {
   let stats: Awaited<ReturnType<typeof stat>>;
   try {
     stats = await stat(path);

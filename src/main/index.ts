@@ -121,9 +121,9 @@ import { installCloseToTray, loadTrayIcon, type AppTray } from "./window/tray.ts
 import { registerWorkspaceIpc } from "./workspace/ipc.ts";
 import { WorkspaceStore } from "./workspace/store.ts";
 import { registerFilesIpc } from "./files/ipc.ts";
-import { registerDocxIpc } from "./docx/ipc.ts";
+import { registerDocxIpc, docxLeases } from "./docx/ipc.ts";
 import { applyDocxEditRequest } from "./docx/agent-edit.ts";
-import { dispatchDocxEdit } from "./docx/ipc.ts";
+import { dispatchDocxEdit } from "./docx/dispatch.ts";
 import { installMediaProtocol, registerMediaScheme } from "./files/media-protocol.ts";
 import { MediaTokens } from "./files/media-stream.ts";
 import { applyDocRequest } from "./doc-panel/agent-requests.ts";
@@ -1445,10 +1445,16 @@ void app.whenReady().then(async () => {
       return;
     }
     // docx 指哪打哪：agent 的 edit_docx。**写入在 renderer 里活着的编辑器**（docx:edit-reply
-    // 回来结账），主进程只判白名单并把请求送进窗口。同样任何路径都回执
+    // 回来结账），主进程只判白名单，并按写权租约把请求送进**持有写权**的那个窗口
+    // （多窗口 / 只读窗口存在时，不能拿「第一个主窗口」碰运气）。同样任何路径都回执
     if (event.type === "docxEditRequest") {
       void resolveFileRoots(workspaces, sessions, { sessionId: event.sessionId, workspaceId: event.workspaceId })
-        .then((roots) => applyDocxEditRequest({ roots, dispatch: dispatchDocxEdit }, event))
+        .then((roots) =>
+          applyDocxEditRequest(
+            { roots, leases: docxLeases, dispatch: (message, lease) => dispatchDocxEdit(message, lease.owner) },
+            event,
+          ),
+        )
         .then((outcome) => agentHost.answerDocxEdit(event.requestId, outcome))
         .catch((cause: unknown) =>
           agentHost.answerDocxEdit(event.requestId, {
