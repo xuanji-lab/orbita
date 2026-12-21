@@ -364,4 +364,135 @@ describe("edit → 清单 → 回退", () => {
     assert.deepEqual(order, ["start", "end", "start", "end"]);
     assert.equal((await queued.changesOf("s1", file)).items.length, 2);
   });
+
+  test("跨 session 同一文件（realpath）互斥：edit / saveGridEdits 串行，批次账不串线", async () => {
+    const { run } = fakeRunner();
+    const order: string[] = [];
+    let tick = 1_700_000_000_000;
+    const slow: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        order.push("agent-start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("agent-end");
+      }
+      return run(b, argv, opts);
+    };
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async () => join(dir, "backups"),
+      run: slow,
+      now: () => tick++,
+    });
+    // 同一 realpath 的另一种写法（Windows 正斜杠，别的平台仍走同一路径）
+    const alias = process.platform === "win32" ? file.replace(/\\/g, "/") : file;
+    const grid = office.saveGridEdits(
+      "s2",
+      alias,
+      async () => {
+        order.push("grid-start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("grid-end");
+        await writeFile(file, "AFTER-GRID");
+        return { kind: "ok", cells: 1, size: 10, modifiedAt: 2 };
+      },
+      officeChangesFromCellEdits([{ sheet: "Sheet1", row: 3, col: 2, value: 9, before: "1" }], 2),
+    );
+    const edited = office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    const [gridResult, editResult] = await Promise.all([grid, edited]);
+    assert.equal(gridResult.kind, "ok");
+    assert.equal(editResult.ok, true);
+    assert.deepEqual(order, ["grid-start", "grid-end", "agent-start", "agent-end"], "跨 session 同文件不交叉执行");
+
+    const backups = (await readdir(join(dir, "backups"))).filter((name) => !name.endsWith(".json"));
+    assert.equal(backups.length, 2, "两个 session 的批次各有自己的备份");
+    const s1 = await office.changesOf("s1", file);
+    const s2 = await office.changesOf("s2", alias);
+    assert.equal(s1.items.length, 1);
+    assert.equal(s1.items[0]?.path, "/Sheet1/B2");
+    assert.equal(s2.items.length, 1);
+    assert.equal(s2.items[0]?.path, "/Sheet1/B3");
+    assert.notEqual(s1.backup, s2.backup);
+
+    const reverted = await office.revert("s1", file);
+    assert.equal(reverted.ok, true);
+    assert.equal((await office.changesOf("s1", file)).items.length, 0);
+    assert.equal((await office.changesOf("s2", alias)).items.length, 1, "回退 s1 不串到 s2 的账");
+  });
+
+  test("null session 网格保存：只走文件队列与 agent 编辑互斥，不建备份、不记账", async () => {
+    const { run } = fakeRunner();
+    const order: string[] = [];
+    const backupDirs: string[] = [];
+    const slow: OfficeRunner = async (b, argv, opts) => {
+      if (argv[0] === "batch" && opts.stdin?.includes('"set"') === true) {
+        order.push("agent-start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("agent-end");
+      }
+      return run(b, argv, opts);
+    };
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async (sessionId) => {
+        backupDirs.push(sessionId);
+        return join(dir, "backups", sessionId);
+      },
+      run: slow,
+      now: () => 1_700_000_000_000,
+    });
+    const alias = process.platform === "win32" ? file.replace(/\\/g, "/") : file;
+    const grid = office.saveGridEdits(
+      null,
+      alias,
+      async () => {
+        order.push("grid-start");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("grid-end");
+        await writeFile(file, "AFTER-NULL-GRID");
+        return { kind: "ok", cells: 1, size: 10, modifiedAt: 2 };
+      },
+      officeChangesFromCellEdits([{ sheet: "Sheet1", row: 4, col: 2, value: 9, before: "1" }], 2),
+    );
+    const edited = office.edit("s1", file, [{ op: "set", path: "/Sheet1/B2", props: { value: 1 } }]);
+    const [gridResult, editResult] = await Promise.all([grid, edited]);
+    assert.equal(gridResult.kind, "ok");
+    assert.equal(editResult.ok, true);
+    assert.deepEqual(order, ["grid-start", "grid-end", "agent-start", "agent-end"], "null session 仍与 agent 编辑串行");
+    assert.deepEqual(backupDirs, ["s1"], "只有 agent 编辑走了备份目录，null 网格保存不备份");
+    const backups = (await readdir(join(dir, "backups", "s1"))).filter((name) => !name.endsWith(".json"));
+    assert.equal(backups.length, 1, "null 网格保存不产生备份");
+    const s1 = await office.changesOf("s1", file);
+    assert.deepEqual(
+      s1.items.map((item) => item.path),
+      ["/Sheet1/B2"],
+      "null 网格保存不记进任何批次账",
+    );
+  });
+
+  test("null session 网格保存失败：原样回结果，不碰备份目录", async () => {
+    const { run } = fakeRunner();
+    let backupCalls = 0;
+    const office = new OfficeService({
+      configuredPath: async () => undefined,
+      candidatesFor: () => [{ path: bin, source: "settings" }],
+      backupDir: async () => {
+        backupCalls += 1;
+        return join(dir, "backups");
+      },
+      run,
+      now: () => 1,
+    });
+    const conflict = { kind: "conflict", size: 8, modifiedAt: 5 } as const;
+    const result = await office.saveGridEdits(
+      null,
+      file,
+      async () => conflict,
+      officeChangesFromCellEdits([{ sheet: "Sheet1", row: 1, col: 1, value: 1 }], 1),
+    );
+    assert.equal(result, conflict);
+    assert.equal(backupCalls, 0);
+    assert.equal(existsSync(join(dir, "backups")), false);
+  });
 });

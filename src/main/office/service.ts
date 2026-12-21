@@ -16,9 +16,10 @@
  *   4. 同一份文件的编辑排队（一次只跑一批）——用户可能在两个窗口里同时点；
  *   5. 落盘后广播 `office:changed`，面板重新渲染 + 网格重读。
  */
+import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, unlink } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { writeJsonAtomic } from "../atomic-write.ts";
 import { writeBytesAtomic } from "../atomic-write.ts";
 import {
@@ -221,8 +222,8 @@ export class OfficeService {
   }
 
   /** agent 的一次批改（`edit_office`） */
-  edit(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
-    return this.queue(this.key(sessionId, file), () => this.applyEdits(sessionId, file, ops));
+  async edit(sessionId: string, file: string, ops: readonly OfficeOp[]): Promise<OfficeAgentOutcome> {
+    return this.queue(this.queueKey(file), () => this.applyEdits(sessionId, file, ops));
   }
 
   /**
@@ -232,14 +233,17 @@ export class OfficeService {
    * 出现在清单里。
    *
    * `changes` 是面板算好的清单条目（含作者与「旧 → 新」文本，见 shared/office.ts）。
+   * `sessionId` 为 null（新任务还没铸出会话 id）：只走文件队列与 agent 的编辑互斥，
+   * 不建备份、不记批次账（没有会话工作台可归属）。
    */
-  saveGridEdits(
-    sessionId: string,
+  async saveGridEdits(
+    sessionId: string | null,
     file: string,
     apply: () => Promise<XlsxWriteResult>,
     changes: readonly OfficeChange[],
   ): Promise<XlsxWriteResult> {
-    return this.queue(this.key(sessionId, file), async () => {
+    if (sessionId === null) return this.queue(this.queueKey(file), apply);
+    return this.queue(this.queueKey(file), async () => {
       const batch = await this.ensureBackup(sessionId, file, this.now());
       const result = await apply();
       if (result.kind !== "ok") {
@@ -253,8 +257,8 @@ export class OfficeService {
   }
 
   /** 回退这一批（用备份还原整份文件） */
-  revert(sessionId: string, file: string): Promise<OfficeRevertResult> {
-    return this.queue(this.key(sessionId, file), () => this.revertBatch(sessionId, file));
+  async revert(sessionId: string, file: string): Promise<OfficeRevertResult> {
+    return this.queue(this.queueKey(file), () => this.revertBatch(sessionId, file));
   }
 
   private get runner(): OfficeRunner {
@@ -265,8 +269,24 @@ export class OfficeService {
     return this.deps.now ?? Date.now;
   }
 
+  /** 批次账（备份 / 改动清单）的键：仍按 session + 文件分，不同会话的账不串线 */
   private key(sessionId: string, file: string): string {
     return `${sessionId}\u0000${file}`;
+  }
+
+  /**
+   * 互斥队列的键：按文件 realpath 归一，**跨 session 共用**——同一份文件在两个窗口 /
+   * 两个会话里同时改，也要串行（备份才代表「这次改动之前」的文件）。realpath 失败
+   * （文件刚被删等）保守回退原路径；Windows 路径大小写不敏感，键上折叠。
+   */
+  private queueKey(file: string): string {
+    let canonical: string;
+    try {
+      canonical = realpathSync(file);
+    } catch {
+      canonical = resolve(file);
+    }
+    return process.platform === "win32" ? canonical.toLowerCase() : canonical;
   }
 
   /** OfficeCLI 不可用时给 agent 的英文提示（工具结果，不是产品文案） */
@@ -290,7 +310,7 @@ export class OfficeService {
     );
   }
 
-  /** 同一个文件一次只跑一批；不同的文件互不阻塞 */
+  /** 同一个文件（realpath）一次只跑一批；不同的文件互不阻塞 */
   private queue<T>(key: string, task: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(key) ?? Promise.resolve();
     const next = previous.then(task, task);
@@ -437,7 +457,8 @@ export class OfficeService {
       if (dir !== null) {
         await mkdir(dir, { recursive: true });
         const stamp = new Date(startedAt).toISOString().replace(/[:.]/g, "-");
-        const backup = join(dir, `${stamp}-${basename(file)}`);
+        // 随机后缀：同会话里不同目录下同名文件、或同一毫秒地两批，备份不会互相覆盖
+        const backup = join(dir, `${stamp}-${randomBytes(3).toString("hex")}-${basename(file)}`);
         await copyFile(file, backup);
         batch.backup = backup;
       }
