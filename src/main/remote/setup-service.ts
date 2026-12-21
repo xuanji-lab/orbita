@@ -11,12 +11,17 @@
  *   5 分钟，不每次发话都探测）。usable 优先、其次 unknown（看不出 ≠ 没登录：登录可能在 macOS 钥匙串、
  *   环境变量或 apiKeyHelper 里，2026-12-20）；候选全是明确过期的 expired 时发话直接失败，不照样起回合——
  *   没带登录目录的裸跑曾把一份凭据文件清空（2026-12-05）。真没登录时回合会以认证失败结束，界面照 turnFailure auth 提示；
- * - 共享工作区：列目录（起点 = 家目录）、登记、移除（只删名单条目）。
+ * - 共享工作区：列目录（起点 = 家目录）、登记、移除（只删名单条目）；
+ * - 邀请同事（2026-12-21）：把同事的公钥经已有的连接追加到这个账号的 authorized_keys（助手 authorize-key，
+ *   主进程与助手各校验一遍）；读云电脑自己的主机密钥指纹放进邀请消息（助手 host-keys，不做未认证的扫描）。
  */
 import { randomBytes } from "node:crypto";
 import type {
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
+  CloudAuthorizeKeyArgs,
+  CloudAuthorizeKeyResult,
+  CloudHostFingerprints,
   CloudComputerDraft,
   CloudComputerUpdate,
   CloudListDirsArgs,
@@ -34,7 +39,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { isPersonId, isPersonName } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isPersonId, isPersonName } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -382,6 +387,51 @@ export class CloudSetupService {
     }
     const defaultDir = `${result.home.replace(/\/+$/, "")}/.claude`;
     return { ok: true, claudeConfigDir: result.loginDir.dir === defaultDir ? null : result.loginDir.dir };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 邀请同事
+  // ---------------------------------------------------------------------------
+
+  /** 把同事的公钥追加到这台云电脑那个账号的 authorized_keys；已经有了回 added=false */
+  async authorizeKey(args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> {
+    if (!isCanonicalPublicKey(args.key)) return { ok: false, failure: "invalid", detail: "not a single canonical public key line" };
+    const host = await this.hostById(args.computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "authorize-key", args: { key: args.key } });
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+      return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+    }
+    const added = typeof data === "object" && data !== null ? Reflect.get(data, "added") : undefined;
+    if (typeof added !== "boolean") return { ok: false, failure: "invalid", detail: "authorize-key returned an unexpected shape" };
+    return { ok: true, added };
+  }
+
+  /** 云电脑自己的主机密钥指纹（经已有的连接读）；读不到（连不上、没有 python3、助手报错）回空数组，邀请消息里就不写 */
+  async hostFingerprints(computerId: string): Promise<CloudHostFingerprints> {
+    const host = await this.hostById(computerId);
+    if (host === null) return [];
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "host-keys", args: {} });
+      const keys: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "keys") : null;
+      const out: CloudHostFingerprints = [];
+      for (const item of Array.isArray(keys) ? keys : []) {
+        if (typeof item !== "object" || item === null) continue;
+        const type: unknown = Reflect.get(item, "type");
+        const fingerprint: unknown = Reflect.get(item, "fingerprint");
+        if (typeof type === "string" && /^[a-z0-9@.-]{1,64}$/.test(type) && typeof fingerprint === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) {
+          out.push({ type, fingerprint });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   // ---------------------------------------------------------------------------

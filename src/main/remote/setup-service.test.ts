@@ -137,11 +137,14 @@ describe("云电脑配置的增删改（原子写 remote.json）", () => {
 });
 
 describe("连不上的细分原因码（设置页）与侧栏原因码互不串", () => {
-  test("no-key / host-key / not-found / refused / timeout / unknown", () => {
+  test("no-key / host-key / host-key-changed / not-found / refused / timeout / unknown", () => {
     const of = (stderr: string, timedOut = false): string => cloudUnreachableOf({ stderr, timedOut, spawnError: null });
     assert.equal(of("dev@100.64.0.10: Permission denied (publickey)."), "no-key");
     assert.equal(of("Host key verification failed."), "host-key");
-    assert.equal(of("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@"), "host-key");
+    assert.equal(of("No ED25519 host key is known for gpubox and you have requested strict checking.\nHost key verification failed."), "host-key");
+    // 变了：哪怕后面也跟着 Host key verification failed，也不能当成第一次连（第一次连会给一键确认）
+    assert.equal(of("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed."), "host-key-changed");
+    assert.equal(of("Host key for gpubox has changed and you have requested strict checking.\nHost key verification failed."), "host-key-changed");
     assert.equal(of("ssh: Could not resolve hostname trx5O: nodename nor servname provided, or not known"), "not-found");
     assert.equal(of("ssh: connect to host x port 22: Connection refused"), "refused");
     assert.equal(of("ssh: connect to host x port 22: Operation timed out"), "timeout");

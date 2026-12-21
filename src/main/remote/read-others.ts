@@ -201,6 +201,7 @@ const listingOrder = (a: Entry, b: Entry): number =>
 const REASON_TEXT: Record<CloudUnreachable | RemoteOfflineReason, string> = {
   "no-key": "this computer's SSH key is not accepted there",
   "host-key": "its SSH host key is not confirmed or has changed",
+  "host-key-changed": "its SSH host key has changed from the one this computer knows",
   "not-found": "its host name could not be resolved",
   timeout: "the connection timed out",
   refused: "the connection was refused",

@@ -43,7 +43,14 @@ import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
+  CloudAuthorizeKeyArgs,
+  CloudAuthorizeKeyResult,
   CloudComputer,
+  CloudGenerateKeyResult,
+  CloudHostFingerprints,
+  CloudHostKeyScan,
+  CloudHostKeyTrustResult,
+  CloudPublicKey,
   CloudLinkArgs,
   CloudLinkResult,
   CloudLinkView,
@@ -76,6 +83,7 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
+import { sshFingerprint } from "./host-key.ts";
 import { offlineWorkspace } from "./source.ts";
 import type {
   RemoteAuthor,
@@ -1390,10 +1398,17 @@ export class RemoteChatFixture {
 // ———————————————————— 云电脑设置与新建共享工作区的 fixture（2026-12-05） ————————————————————
 //
 // ORBITA_CLOUD_FIXTURE=empty|typical|full 定初始的云电脑名单（缺省：满载场景给 6 台，其余 2 台）。
-// 全是合成数据：不读 remote.json、不发 ssh。测试连接（按草稿探测）按 SSH 目标确定地给结果：
-// - 用户名是 alice → no-key（主机连上了，这台电脑还不能免密登录）
-// - 主机名里带 old → timeout（主机连不上）
-// - 主机名里带 nohost → not-found
+// 全是合成数据：不读 remote.json、不发 ssh、不碰本机 ~/.ssh。添加（按草稿探测）按 SSH 地址的主机名确定地给结果
+// （形状与真实一支相同）：
+// - 用户名是 alice，或主机名里带 nokey → no-key（不接受这台电脑的钥；本机有一把合成的公钥可复制）
+// - 主机名里带 nolocalkey → no-key，且本机「还没有密钥」：给「生成一把」，生成后回一把合成的公钥
+// - 主机名里带 newhost → host-key（第一次连）：读出合成的指纹，确认后再连就通了；指纹由主机名定，
+//   加好之后在它的卡上「邀请同事」，消息里的指纹与这里显示的是同一串
+// - 主机名里带 changedhost → host-key-changed（主机密钥变了，不给一键接受）
+// - 主机名里带 noclaude / nopython / expired / unknownlogin → 连上了，但没找到 Claude Code / 没有 python3 /
+//   登录已过期 / 看不出登录
+// - 主机名里带 teambox → 通了，名册里已经有 Alex Lin（另一台设备起的）与 Sam Lee：演查重与「这是我」
+// - 主机名里带 old → timeout；带 nohost → not-found
 // - 其余 → 通了
 // 列目录：家目录 /home/dev；/home/dev/datasets 下有 320 个子目录（截断在 200）；/root 与
 // /home/dev/private 没有权限；连不上的那台一律 offline。
@@ -1473,13 +1488,52 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
   ];
 }
 
-function draftProbe(draft: CloudComputerDraft): CloudProbe {
-  const [user, host] = draft.ssh.includes("@") ? draft.ssh.split("@") : ["", draft.ssh];
-  if (user === "alice") return { reachable: false, reason: "no-key", detail: `${draft.ssh}: Permission denied (publickey).` };
-  if ((host ?? "").includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
-  if ((host ?? "").includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
+function hostOf(ssh: string): string {
+  return ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
+}
+
+function field(bytes: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(bytes.length);
+  return Buffer.concat([length, bytes]);
+}
+
+/** 合成的 ed25519 公钥本体（由种子定，形状与真的一样：线格式、32 字节） */
+function syntheticEd25519(seed: string): string {
+  return Buffer.concat([field(Buffer.from("ssh-ed25519")), field(createHash("sha256").update(seed).digest())]).toString("base64");
+}
+
+/** 一台主机的合成主机指纹：添加时第一次连显示的与邀请消息里的是同一串 */
+function fixtureHostFingerprint(host: string): string {
+  return sshFingerprint(syntheticEd25519(`host:${host}`));
+}
+
+function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): CloudProbe {
+  const user = draft.ssh.includes("@") ? draft.ssh.slice(0, draft.ssh.indexOf("@")) : "";
+  const host = hostOf(draft.ssh);
+  if (user === "alice" || host.includes("nokey") || host.includes("nolocalkey")) {
+    return { reachable: false, reason: "no-key", detail: `${draft.ssh}: Permission denied (publickey).` };
+  }
+  if (host.includes("changedhost")) {
+    return {
+      reachable: false,
+      reason: "host-key-changed",
+      detail: `@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key verification failed.`,
+    };
+  }
+  if (host.includes("newhost") && !trusted.has(host)) {
+    return { reachable: false, reason: "host-key", detail: `No ED25519 host key is known for ${host} and you have requested strict checking.\nHost key verification failed.` };
+  }
+  if (host.includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
+  if (host.includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
-  return okProbe([{ dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS }], { retention: { dir: `${HOME}/.claude`, days: "default" } });
+  const usable: CloudLoginDir = { dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS };
+  const retention: CloudRetention = { dir: `${HOME}/.claude`, days: "default" };
+  if (host.includes("nopython")) return okProbe([], { python3: false });
+  if (host.includes("noclaude")) return okProbe([usable], { claudePath: null, retention });
+  if (host.includes("expired")) return okProbe([{ dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 2 * DAY_MS }], { retention });
+  if (host.includes("unknownlogin")) return okProbe([{ dir: `${HOME}/.claude`, state: "unknown", expiresAt: null }], { retention });
+  return okProbe([usable], { retention });
 }
 
 const LIGHT_DIRS = ["datasets", "ddpm-generalization-theory", "game-dev", "generative-models", "notes", "orbita", "papers", "private", "scratch", "thesis-figures"];
@@ -1491,6 +1545,14 @@ export class RemoteSetupFixture {
   /** 共享着的本地工作区（本地工作区 id → 状态） */
   private readonly linkViews = new Map<string, CloudLinkView>();
   private readonly onLinks: (views: CloudLinkView[]) => void;
+  /** 确认过主机指纹的主机（newhost 一类：确认之后再连就通了） */
+  private readonly trustedHosts = new Set<string>();
+  /** 读出来等确认的主机密钥：token → 主机 */
+  private readonly pendingHostKeys = new Map<string, string>();
+  /** 本机的合成密钥：有一把 / 还没有（连过 nolocalkey 之后）/ 刚生成的 */
+  private localKey: "present" | "gone" | "generated" = "present";
+  /** 每台云电脑上 authorized_keys 里的钥（「类型 本体」） */
+  private readonly authorized = new Map<string, Set<string>>();
 
   constructor(scene: RemoteFixtureScene, kind: "empty" | "typical" | "full" | null, onLinks: (views: CloudLinkView[]) => void = () => undefined) {
     this.scene = scene;
@@ -1589,7 +1651,11 @@ export class RemoteSetupFixture {
   add(draft: CloudComputerDraft): CloudSettings {
     this.seq += 1;
     const id = `${draft.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 40) || "cloud"}-${this.seq}`;
-    this.computers.push({ computer: { id, name: draft.name.trim(), ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, me: null }, probe: draftProbe(draft) });
+    this.computers.push({ computer: { id, name: draft.name.trim(), ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, me: null }, probe: draftProbe(draft, this.trustedHosts) });
+    if (hostOf(draft.ssh).includes("teambox")) {
+      // 名册里已经有人：Alex Lin（我在另一台设备上起的）与 Sam Lee——演查重与「这是我」
+      FIXTURE_IDENTITIES.set(draft.name.trim(), { local: null, people: new Map([[ME.id, ME.name], [SAM.id, SAM.name]]) });
+    }
     return this.get();
   }
 
@@ -1598,7 +1664,7 @@ export class RemoteSetupFixture {
     if (at !== undefined) {
       const sshChanged = at.computer.ssh !== next.ssh;
       at.computer = { id: next.id, name: next.name.trim(), ssh: next.ssh, claudeConfigDir: next.claudeConfigDir, me: null };
-      if (sshChanged) at.probe = draftProbe(next);
+      if (sshChanged) at.probe = draftProbe(next, this.trustedHosts);
       if (at.probe.reachable) {
         const dir = next.claudeConfigDir;
         const chosen = dir === null ? autoLoginDir(at.probe.loginDirs) : (at.probe.loginDirs.find((d) => d.dir === dir) ?? null);
@@ -1655,7 +1721,11 @@ export class RemoteSetupFixture {
   }
 
   probe(args: CloudProbeArgs): CloudProbe {
-    if ("draft" in args) return draftProbe(args.draft);
+    if ("draft" in args) {
+      // 连过 nolocalkey：本机「还没有密钥」，直到生成一把
+      if (hostOf(args.draft.ssh).includes("nolocalkey") && this.localKey === "present") this.localKey = "gone";
+      return draftProbe(args.draft, this.trustedHosts);
+    }
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
     const probe = this.probeOf(entry);
@@ -1663,6 +1733,58 @@ export class RemoteSetupFixture {
     const host = entry.computer.name;
     const me = meOn(host);
     return { ...probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: peopleOf(host) };
+  }
+
+  localKeys(): CloudPublicKey[] {
+    if (this.localKey === "gone") return [];
+    const seed = this.localKey === "generated" ? "local:generated" : "local:present";
+    return [{ file: "id_ed25519.pub", line: `ssh-ed25519 ${syntheticEd25519(seed)} alex@laptop` }];
+  }
+
+  generateKey(): CloudGenerateKeyResult {
+    if (this.localKey !== "gone") return { ok: false, failure: "exists", detail: "~/.ssh/id_ed25519 already exists" };
+    this.localKey = "generated";
+    const key = this.localKeys()[0];
+    return key === undefined ? { ok: false, failure: "failed", detail: "no key" } : { ok: true, key };
+  }
+
+  hostKeyScan(ssh: string): CloudHostKeyScan {
+    const host = hostOf(ssh);
+    if (host.includes("changedhost")) return { ok: false, failure: "changed", detail: "this computer already knows a different host key for " + host };
+    const token = randomBytes(16).toString("hex");
+    this.pendingHostKeys.set(token, host);
+    return { ok: true, key: { token, type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(host) } };
+  }
+
+  hostKeyTrust(token: string): CloudHostKeyTrustResult {
+    const host = this.pendingHostKeys.get(token);
+    if (host === undefined) return { ok: false, failure: "expired", detail: "read the host key again" };
+    this.pendingHostKeys.delete(token);
+    this.trustedHosts.add(host);
+    return { ok: true };
+  }
+
+  /** 邀请同事：同真实一支的口径——已有（按「类型 本体」）回 added=false */
+  authorizeKey(args: CloudAuthorizeKeyArgs): CloudAuthorizeKeyResult {
+    const entry = this.computers.find((c) => c.computer.id === args.computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    if (!probe.python3) return { ok: false, failure: "invalid", detail: "python3: command not found" };
+    const [type = "", body = ""] = args.key.split(" ");
+    const keys = this.authorized.get(entry.computer.id) ?? new Set<string>();
+    this.authorized.set(entry.computer.id, keys);
+    if (keys.has(`${type} ${body}`)) return { ok: true, added: false };
+    keys.add(`${type} ${body}`);
+    return { ok: true, added: true };
+  }
+
+  hostFingerprints(computerId: string): CloudHostFingerprints {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return [];
+    const probe = this.probeOf(entry);
+    if (!probe.reachable || !probe.python3) return [];
+    return [{ type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(hostOf(entry.computer.ssh)) }];
   }
 
   listDirs(args: CloudListDirsArgs): CloudListDirsResult {
