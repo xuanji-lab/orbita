@@ -68,6 +68,7 @@ import { useLatexLint } from "./useLatexLint.ts";
 import { issueAbsolutePath } from "./latex-diagnostics.ts";
 import type { CiteVerification } from "@shared/cite";
 import { closeDecision, isEditableLatexFile } from "./editor-state.ts";
+import { runSwitchGate } from "./switch-gate.ts";
 import { useEditorCollab } from "./useEditorCollab.ts";
 import type { EditorHunk } from "./editor-collab.ts";
 import type { FlushOutcome, TexEditorHandle } from "./TexEditorPane.tsx";
@@ -233,6 +234,13 @@ export function FilesPanel(props: {
   /** 打开的文件标签（按打开顺序排队）；激活的就是面板正显示的那个 */
   const [tabs, setTabs] = useState<readonly FileTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+  /**
+   * 当前激活标签的最新值。切换闸门里有异步等待（docx 落盘 / 新建文档 IPC），
+   * 闭包里的 `activePath` 可能已经落后——闸门一律读这个 ref，避免拿旧路径去
+   * flush 而把真正打开着的那份文档漏过去。
+   */
+  const activePathRef = useRef<string | null>(activePath);
+  activePathRef.current = activePath;
   /**
    * PDF 标签（pdf-tab.ts）：**项目产物的事实**开成的标签，而不是「有 LaTeX 项目
    * 就长出来的一块面板」。open 是用户开着的那几个（关掉 = 第二栏收掉），
@@ -1254,7 +1262,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
    * 切标签 / 关标签都会让还没落盘的字无声消失（2026-10-24 评审复现）。
    */
   const leaveActive = (next: () => void): void => {
-    void flushDocxForLeave(activePath).then((outcome) => {
+    void flushDocxForLeave(activePathRef.current).then((outcome) => {
       if (outcome.ok) next();
     });
   };
@@ -1326,37 +1334,74 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
   }, [scrollTabIntoView]);
 
   /**
-   * 切换激活标签前的保存闸：当前编辑器脏就先 flush，**冲突 / 写盘失败时不切走**。
-   * 切走会让 TexEditorPane 卸载，而卸载时的兜底保存一旦撞上冲突，那份未保存文本
-   * 就再也拿不回来了（验收实测的丢字路径）。flush 成功后由这里统一 setActivePath；
-   * 本来干净 / 没有编辑器就直接切。
+   * 统一切换闸门（`runSwitchGate`）：先等当前 docx 落盘，再等 .tex 的脏改动存掉，
+   * **两者都成功才 `apply`**（建 / 复用新标签 + setActivePath）。任一失败就原地不动：
+   * 当前文档、未保存状态与内存文本都留着，不给用户「看着已经切过去」的假象。
+   *
+   * 被拦下时把标签条拉回真正的激活标签：点击已经让浏览器把被点的标签滚进视口，
+   * 不拉回来眼前就是那个并没切过去的标签（延到下一帧，浏览器的聚焦滚动排在点击后面）。
+   */
+  const runGate = useCallback(
+    (next: string | null, apply: () => void): void => {
+      const from = activePathRef.current;
+      const handle = from === null ? undefined : editorsRef.current.get(from);
+      void runSwitchGate({
+        flushDocx: () => flushDocxForLeave(from),
+        ...(handle === undefined
+          ? {}
+          : { tex: { isDirty: () => handle.isDirty(), flush: () => handle.flush() } }),
+        apply,
+      }).then((result) => {
+        if (result.kind === "switched") return;
+        // docx 的失败提示在 docx 视图里（保真闸门 / 冲突 / 写盘失败各有文案），
+        // 这里只补 .tex 自己那句，不另造第二套错误界面。
+        if (result.kind === "tex-blocked") setEditorNotice(t.editor.resolveConflictBeforeSwitch);
+        window.requestAnimationFrame(() => scrollActiveTabIntoView());
+      });
+    },
+    [scrollActiveTabIntoView, t],
+  );
+
+  /**
+   * 切到另一个标签（标签点击 / Enter、问题抽屉、跨文件大纲、SyncTeX 反查…）。
+   * 切换只走 `runGate`：两道闸过了才改 activePath。
    */
   const switchTo = useCallback(
     (next: string | null): void => {
       // 切回文件标签 = 单栏回到源码（PDF 标签仍在标签条里，点它再切回来）
       setPdfFocused(false);
-      if (next === activePath) return;
-      const current = activePath === null ? undefined : editorsRef.current.get(activePath);
-      if (current === undefined || !current.isDirty()) {
+      if (next === activePathRef.current) return;
+      runGate(next, () => {
         setActivePath(next);
         setActivePdfPath(null);
-        return;
-      }
-      void current.flush().then((outcome) => {
-        if (outcome === "saved" || outcome === "clean") {
-          setActivePath(next);
-          setActivePdfPath(null);
-          return;
-        }
-        setEditorNotice(t.editor.resolveConflictBeforeSwitch);
-        // 点击已经把被点的标签滚进视口（浏览器对聚焦元素的默认行为）；把可视区
-        // 拉回真正的激活标签，否则看起来像已经切过去了。
-        // 延到下一帧：浏览器的「聚焦滚动」排在点击处理器之后，当场 scrollTo 会被它盖掉
-        window.requestAnimationFrame(() => scrollActiveTabIntoView());
       });
     },
-    [activePath, scrollActiveTabIntoView, t],
+    [runGate],
   );
+
+  /**
+   * 「先建 / 复用标签，再切过去」的入口共用这道闸（文件树 `openFile`、新建
+   * `createDocument`、文档内跳转 `openTarget`、附图行 `openSentImage`）。
+   *
+   * `prepare` 只在**两道闸都通过之后**执行（往 tabs 里建 / 复用标签）；失败时不执行，
+   * 于是也不会留下一个「看着像已经切过去」的新标签。
+   *
+   * 这里绝不能再调 `switchTo`：那会让本次切换绕过 .tex 的异步落盘（F1 的成因——
+   * prepare 里 switchTo 起了 flush，闸门函数随后无条件 setActivePath，CodeMirror
+   * 在 flush 回来之前就卸载了）。
+   */
+  const activatePath = (next: string | null, prepare?: () => void): void => {
+    if (next === activePathRef.current) {
+      prepare?.();
+      return;
+    }
+    setPdfFocused(false);
+    runGate(next, () => {
+      prepare?.();
+      setActivePath(next);
+      setActivePdfPath(null);
+    });
+  };
 
   // 预览打开时 Esc 关当前激活标签（原型同语义）；没有激活标签回报「没处理」，
   // 让 App 继续把 Esc 用在关面板上。由 App 的全局监听派发过来（见 props.escapeRef）
@@ -1391,12 +1436,11 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
       if (narrowRef.current) setTreeOn(false);
       return;
     }
-    // 两道闸门：docx 先落盘（组件卸载就丢字），再由 switchTo 处理 .tex 的脏改动。
-    // **先建/复用标签再切**：switchTo 只改 activePath，标签本身要在这里进 tabs，
+    // 统一闸门（docx 落盘 → .tex 脏改动）都过了，才建 / 复用标签并切过去。
+    // **先建/复用标签再切**：只改 activePath 不够，标签本身要在这里进 tabs，
     // 否则行变选中而面板里没有标签（2026-11 集成分支的合并回归）。
-    leaveActive(() => {
+    activatePath(path, () => {
       setTabs((prev) => openTab(prev, root.path, path));
-      switchTo(path);
       if (narrowRef.current) setTreeOn(false);
     });
   };
@@ -1413,10 +1457,13 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
       .create({ sessionId, workspaceId, kind })
       .then((created) => {
         tree.refresh();
-        setTabs((prev) => openTab(prev, root.path, created.path));
-        setActivePath(created.path);
-        setOpenInEdit((prev) => new Set(prev).add(created.path));
-        if (narrowRef.current) setTreeOn(false);
+        // 新建即切换也必须过同一道闸：当前 docx 没落盘就不切（新文件已建好，
+        // 但不开标签、不切走，用户处理完保存再点一次即可）
+        activatePath(created.path, () => {
+          setTabs((prev) => openTab(prev, root.path, created.path));
+          setOpenInEdit((prev) => new Set(prev).add(created.path));
+          if (narrowRef.current) setTreeOn(false);
+        });
       })
       .catch((cause: unknown) => {
         setActionError(t.doc.newFailed(ipcErrorText(cause)));
@@ -1430,11 +1477,18 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
       if (narrowRef.current) setTreeOn(false);
       return;
     }
-    leaveActive(() => {
+    activatePath(ref, () => {
       setTabs((prev) => openTab(prev, "", ref, name));
-      switchTo(ref);
       if (narrowRef.current) setTreeOn(false);
     });
+  };
+
+  /**
+   * 文档视图里的双链 / 内部跳转：Word 文档的第四个切换入口，同样要过落盘闸。
+   * 失败时原地不动，提示由 docx 视图挂出来。
+   */
+  const openTarget = (root: string, path: string): void => {
+    activatePath(path, () => setTabs((prev) => openTab(prev, root, path)));
   };
 
   /**
@@ -2023,13 +2077,13 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                       title={tab.path}
                       onClick={() => {
                         if (active) setPdfFocused(false);
-                        else leaveActive(() => switchTo(tab.path));
+                        else switchTo(tab.path);
                       }}
                       onKeyDown={(event) => {
                         if (event.key !== "Enter") return;
                         event.preventDefault();
                         if (active) setPdfFocused(false);
-                        else leaveActive(() => switchTo(tab.path));
+                        else switchTo(tab.path);
                       }}
                     >
                       <FileTypeIcon name={name} size={14} />
@@ -2431,10 +2485,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                     filePath: leftPath ?? shownTab.path,
                   })}
                   onCloseTab={() => closeOne(leftPath ?? shownTab.path)}
-                  onOpenTarget={(root, path) => {
-                    setTabs((prev) => openTab(prev, root, path));
-                    setActivePath(path);
-                  }}
+                  onOpenTarget={openTarget}
                   // .pptx 大纲的页列表宽（拖动落在 settings，与另三条拆分同一个通道）
                   pptxPagesWidth={props.settings.pptxPagesWidth}
                   onPptxPagesWidth={(width) => props.onSettingsChange({ pptxPagesWidth: width })}
