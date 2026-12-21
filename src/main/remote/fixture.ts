@@ -778,6 +778,25 @@ interface ChatState {
   partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /** 镜像会话：有人看着几秒之后主人停止共享（「试一下 EMA 衰减」那条） */
   unshareAfter?: number;
+  /**
+   * 发出去、还没落进会话文件的那句（2026-12-21）：同真实一支，claude -p 起来要几秒，用户那一行在第一段回复出来前后才落盘。
+   * 到 at 才进 records；在那之前回合已经在跑（锁在），记录里还没有它
+   */
+  pendingUser?: { id: string; text: string; author: RemoteAuthor; at: number };
+}
+
+/** 发出去到用户那一行落进会话文件隔多久（fixture 演真实的空档；真实的 claude -p 起来要几秒） */
+const FIXTURE_USER_DELAY_MS = 3_000;
+
+/** 发出去的那句到点了：落进记录，开场那句开始写（契约：partial 与这一轮一起出现）。落了回 true */
+function landPendingUser(state: ChatState, now: number): boolean {
+  const pending = state.pendingUser;
+  if (pending === undefined || now < pending.at || state.turn === null) return false;
+  delete state.pendingUser;
+  state.records.push(userItem(pending.id, pending.text, now));
+  state.authors.push({ recordId: pending.id, author: pending.author });
+  state.partial = { turnId: state.turn.turnId, text: SEND_LEAD.slice(0, Math.ceil(SEND_LEAD.length * 0.35)), thinking: "" };
+  return true;
 }
 
 /** 逐字模拟：一段一段地写（先思考、再正文），每 100ms 长一截；写完落成一条记录，停 0.7 秒再写下一段 */
@@ -1180,6 +1199,7 @@ export class RemoteChatFixture {
       return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };
     }
     if (state.failure !== undefined) return { ok: false, failure: state.failure.failure, detail: state.failure.detail, fixture: true };
+    landPendingUser(state, Date.now());
     const mirror = this.mirrorInfo(ref);
     const from = cursor === undefined ? 0 : Number.parseInt(cursor, 10);
     const reset = cursor === undefined || !Number.isFinite(from) || from > state.records.length;
@@ -1247,6 +1267,11 @@ export class RemoteChatFixture {
       if (state.turn === null) return;
       // 连不上时云电脑上照样在跑，只是看不到：先不往下放，连回来接着放
       if (fixtureHostOffline(this.scene, ref.host, Date.now())) return;
+      // 发出去的那句还没落进会话文件：到点就落（连同开场那句开始写），不到点什么都不长
+      if (state.pendingUser !== undefined) {
+        if (landPendingUser(state, Date.now())) emit();
+        return;
+      }
       // 开场那句还在写：先再长一截，下一拍整句连同工具调用落成记录
       const lead = leadText(state.script[0]);
       const writing = state.partial;
@@ -1318,17 +1343,17 @@ export class RemoteChatFixture {
     if (meId === null) return { started: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
     const state = this.chat(args);
     if (state.turn !== null) return { started: false, busy: resolveAuthor(args.host, state.turn.by) };
-    const id = `${args.sessionId.slice(0, 8)}-sent-${state.records.length}`;
+    // id 带上发出去的时刻：同一句话连发两次也是两条
     const now = Date.now();
-    state.records.push(userItem(id, args.text, now));
+    const id = `${args.sessionId.slice(0, 8)}-sent-${state.records.length}-${now.toString(36)}`;
     const me: RemoteAuthor = { id: meId, name: identityOf(args.host).people.get(meId) ?? "" };
-    state.authors.push({ recordId: id, author: me });
     const turnId = createHash("sha1").update(id).digest("hex").slice(0, 12);
     state.turn = { turnId, by: me, startedAt: now };
-    // 新回合起来，上一回合的失败清掉、停下时留着的半截回复换成这一轮开场在写的那句（契约语义）
+    // 新回合起来，上一回合的失败清掉、停下时留着的半截回复清掉（契约语义）；用户那一行与开场那句过一会儿一起出现
     state.turnFailure = null;
-    state.partial = { turnId, text: SEND_LEAD.slice(0, Math.ceil(SEND_LEAD.length * 0.35)), thinking: "" };
-    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + 1_500, 4, SEND_LEAD);
+    state.partial = null;
+    state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS };
+    state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + FIXTURE_USER_DELAY_MS + 1_500, 4, SEND_LEAD);
     return { started: true, turnId };
   }
 
@@ -1338,6 +1363,8 @@ export class RemoteChatFixture {
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
     state.turn = null;
     state.script = [];
+    // 还没落进会话文件就停了：那一行不会再来（界面那边把这句留着，见 renderer 的 remote-echo.ts）
+    delete state.pendingUser;
     // 同真实一支：停下那一刻写出来的半截回复留着、标 stopped（契约 partial.stopped）
     const left = state.partial ?? null;
     state.partial = left === null || (left.text === "" && left.thinking === "") ? null : { ...left, stopped: true };

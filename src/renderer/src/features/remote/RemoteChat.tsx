@@ -20,7 +20,7 @@
  * - 主人不在线时写明「这里是多久前同步到的」；不再共享 / 格式看不了各有一句，不是错误循环（主进程已停止追问）。
  * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，对话区里按路径开本机文件的入口一律换成说明。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
 import { api } from "../../api";
@@ -35,6 +35,7 @@ import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
+import { ECHO_GRACE_MS, echoOf, echoPhase, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
 import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
@@ -105,7 +106,56 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  const composerState = remoteComposerState(data, mirror !== undefined || target.notMine !== undefined);
+  // 刚发出去、还没落进云电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const echo = echoOf(ref);
+  const setEcho = (next: RemoteEcho | null): void => {
+    setEchoOf(ref, next);
+    rerender();
+  };
+  const echoNow = echo === null ? null : echoPhase(echo, data, Date.now());
+  useEffect(() => {
+    if (echo === null) return;
+    if (echoNow === "delivered") {
+      setEchoOf(ref, null);
+      rerender();
+      return;
+    }
+    const seen = observeEcho(echo, data);
+    if (seen !== echo) {
+      setEchoOf(ref, seen);
+      rerender();
+      return;
+    }
+    // 一直没看到它在跑：过了宽限重算一次（期间可能一次推送都没有）
+    if (echoNow === "pending" && !echo.seenRunning) {
+      const timer = setTimeout(rerender, Math.max(0, echo.sentAt + ECHO_GRACE_MS - Date.now()) + 50);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [echo, echoNow, data, ref]);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  // 没送达的那句：输入框空着就自动放回去（这次打开里放过一次就不再放，免得删掉又冒出来）；不空就给一个「放回输入框」
+  const [putBackFor, setPutBackFor] = useState<string | null>(null);
+  const putBack = (): void => {
+    if (echo === null) return;
+    const text = echo.text;
+    setDraft((current) => (current.trim() === "" ? text : `${current}\n\n${text}`));
+    setPutBackFor(echo.turnId);
+  };
+  useEffect(() => {
+    if (echo === null || echoNow !== "undelivered" || putBackFor === echo.turnId || draft.trim() !== "") return;
+    setDraft(echo.text);
+    setPutBackFor(echo.turnId);
+  }, [echo, echoNow, putBackFor, draft]);
+  // 运行态：云电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
+  const shown = useMemo(() => {
+    const turnNow = turnWithEcho(data, echo, echoNow);
+    return turnNow === data.turn ? data : { ...data, turn: turnNow };
+  }, [data, echo, echoNow]);
+
+  const composerState = remoteComposerState(shown, mirror !== undefined || target.notMine !== undefined);
   // 在跑的这一轮：我的（能停）或别人会话里的（只画运行态）
   const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
@@ -118,6 +168,8 @@ export function RemoteChat(props: {
       .send({ ...ref, isNew: target.isNew, text })
       .then((result) => {
         if (result.started) {
+          // 这句马上画在对话最后，直到云电脑的记录里有了它（不先消失再出现）
+          setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setDraft("");
           if (target.isNew) props.onCreated();
           // 回合起来了：立刻重看一次，不等下一拍轮询（我的消息与运行态马上出现）
@@ -143,9 +195,10 @@ export function RemoteChat(props: {
   // 记录分槽（往来消息 / 界碑 / 通道标记 / 文件账三件），与本地会话同一份分法；Claude Code 会话只有往来消息
   const split = useMemo(() => splitRecords(data.records), [data.records]);
   // 正在写的那段（partial）装成最后一条 streaming 的 assistant，走本地流式输出同一套渲染
+  // 还没落进记录的那句排在正在写的回复之前（真记录落下来就在同一个位置换成它）
   const transcript = useMemo(
-    () => transcriptWithPartial(split.items, data.partial, data.turn?.startedAt ?? null),
-    [split.items, data.partial, data.turn],
+    () => transcriptWithPartial(itemsWithEcho(split.items, echo, echoNow), shown.partial, shown.turn?.startedAt ?? null),
+    [split.items, echo, echoNow, shown.partial, shown.turn],
   );
   const session = useMemo(
     () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
@@ -191,6 +244,7 @@ export function RemoteChat(props: {
         notMine={target.notMine}
         leaveNote={props.notes.leaveTo === null ? undefined : { label: t.notes.leaveNote(props.notes.leaveTo.name), onClick: props.notes.onLeave }}
         problem={problem}
+        undelivered={echo !== null && echoNow === "undelivered" ? { putBack: putBackFor === echo.turnId ? null : putBack } : null}
         onRetry={() => setWatchNonce((n) => n + 1)}
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
@@ -380,6 +434,8 @@ function RemoteNotices(props: {
   /** 别人的会话（含镜像副本）：只读说明那行的出口「给他留言」（写给他，关于这条）；undefined = 不出 */
   leaveNote: { label: string; onClick: () => void } | undefined;
   problem: ActionProblem | null;
+  /** 刚发出去的那句没送达（remote-echo.ts）：putBack = null 表示已经放回输入框 */
+  undelivered: { putBack: (() => void) | null } | null;
   onRetry: () => void;
   onOpenCloudSettings: () => void;
 }) {
@@ -452,6 +508,15 @@ function RemoteNotices(props: {
       )}
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
         <DetailNotice tone="bad" text={t.remoteChat.turnFailed} detail={data.turnFailure.detail} />
+      )}
+      {/* 刚发出去的那句：这一轮结束了，会话里始终没有它——这句不丢：上面照旧画着，放回输入框 */}
+      {props.undelivered !== null && (
+        <Notice
+          icon="info"
+          exit={props.undelivered.putBack === null ? undefined : { label: t.remoteChat.echoPutBack, onClick: props.undelivered.putBack }}
+        >
+          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack : t.remoteChat.echoUndelivered}
+        </Notice>
       )}
       {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
       {data.turn === null && data.partial?.stopped === true && <Notice icon="square">{t.remoteChat.partialStopped}</Notice>}

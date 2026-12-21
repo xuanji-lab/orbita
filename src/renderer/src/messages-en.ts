@@ -5284,6 +5284,10 @@ export const en = {
     sendLoginExpired: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
     turnFailed: "The last turn stopped on an error.",
     partialStopped: "Stopped. The unfinished reply above is kept as it was when it stopped; Claude Code didn't save it, so the next turn won't see it.",
+    /** 刚发出去的那句：这一轮结束了，云电脑上的会话里始终没有它（remote-echo.ts） */
+    echoUndelivered: "Your last message above didn't reach the session on the cloud computer: the turn ended without it.",
+    echoPutBack: "Put it back in the input box",
+    echoUndeliveredBack: "Your last message above didn't reach the session on the cloud computer (the turn ended without it). It's back in the input box; edit it and send again.",
   },
   /**
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、

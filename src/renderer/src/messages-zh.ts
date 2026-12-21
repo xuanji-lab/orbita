@@ -4984,6 +4984,9 @@ export const zh: Messages = {
     sendLoginExpired: "这台云电脑上的 Claude Code 登录过期了。到云电脑上重新登录 Claude Code，或在设置的云电脑页里看登录目录，然后再发一次。",
     turnFailed: "上一轮出错停下了。",
     partialStopped: "已停止。上面没写完的回复按停下时的样子留着；Claude Code 没有保存它，下一轮看不到它。",
+    echoUndelivered: "上面最后那句没有进到云电脑上的会话：这一轮已经结束，会话里没有它。",
+    echoPutBack: "放回输入框",
+    echoUndeliveredBack: "上面最后那句没有进到云电脑上的会话（这一轮已经结束，会话里没有它），已经放回输入框，改好可以再发。",
   },
   remoteMirror: {
     whereOwner: (name: string) => `在 ${name} 的电脑上`,

@@ -185,6 +185,8 @@ test("回合跑到一半断开、再连回来：连不上时不往下放；连�
     const pushes: RemoteReadResult[] = [];
     const stop = chat.watch(ref, (result) => pushes.push(result));
     try {
+      // 发出去的那句过 3 秒才落进会话文件（fixture 演真实的空档，2026-12-21）：等它落了再断开
+      t.mock.timers.tick(1_500);
       t.mock.timers.tick(1_500);
       const before = chat.read(ref, undefined);
       assert.ok(before.ok && before.turn !== null, name);
