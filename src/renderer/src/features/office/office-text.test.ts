@@ -2,7 +2,7 @@ import { deepStrictEqual, doesNotMatch } from "node:assert/strict";
 import { describe, test } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { officeProbeText, officeRenderFailureText, officeRevertFailureText } from "./office-text.ts";
+import { officeBatchStateText, officeDiscardFailureText, officeProbeText, officeRenderFailureText, officeRevertFailureText } from "./office-text.ts";
 import type { OfficeRenderFailure } from "../../../../shared/office.ts";
 
 const CJK_OR_FULLWIDTH = /[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff01-\uff5e]/;
@@ -44,13 +44,14 @@ describe("office 文案：中文逐字不变、英文不露中文", () => {
     }
   });
 
-  test("回退失败：四种原因，io 原样回系统的话", () => {
+  test("回退失败：五种原因，io 原样回系统的话", () => {
     deepStrictEqual(
       [
         officeRevertFailureText({ code: "no-session" }, zh.office),
         officeRevertFailureText({ code: "no-edits" }, zh.office),
         officeRevertFailureText({ code: "no-backup" }, zh.office),
         officeRevertFailureText({ code: "file-locked" }, zh.office),
+        officeRevertFailureText({ code: "backup-damaged" }, zh.office),
         officeRevertFailureText({ code: "io", detail: "EIO: disk" }, zh.office),
       ],
       [
@@ -58,8 +59,34 @@ describe("office 文案：中文逐字不变、英文不露中文", () => {
         "这个文件没有可回退的改动",
         "这一批没有备份（备份失败，或这条会话没有工作台），没法回退",
         "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
+        "备份不完整或已损坏，已拒绝回退（原文件没有动）",
         "EIO: disk",
       ],
+    );
+  });
+
+  test("放弃备份失败 / 中断批次状态：中文逐字、英文不露中文", () => {
+    deepStrictEqual(
+      [
+        officeDiscardFailureText({ code: "no-session" }, zh.office),
+        officeDiscardFailureText({ code: "no-edits" }, zh.office),
+        officeDiscardFailureText({ code: "not-discardable" }, zh.office),
+        officeDiscardFailureText({ code: "io", detail: "EBUSY" }, zh.office),
+      ],
+      [
+        "这条会话还没有 id，找不到这批改动的备份",
+        "这个文件没有可放弃的备份",
+        "这一批改动可以回退，不能直接放弃",
+        "放弃备份失败：EBUSY",
+      ],
+    );
+    deepStrictEqual(
+      [
+        officeBatchStateText("preparing", zh.office),
+        officeBatchStateText("prepared", zh.office),
+        officeBatchStateText("uncertain", zh.office),
+      ],
+      ["备份正在写入时上次编辑中断了", "上次编辑中断，备份已保留", "上次编辑超时或结果不确定，备份已保留"],
     );
   });
 
@@ -87,6 +114,14 @@ describe("office 文案：中文逐字不变、英文不露中文", () => {
       officeRevertFailureText({ code: "no-edits" }, en.office),
       officeRevertFailureText({ code: "no-backup" }, en.office),
       officeRevertFailureText({ code: "file-locked" }, en.office),
+      officeRevertFailureText({ code: "backup-damaged" }, en.office),
+      officeDiscardFailureText({ code: "no-session" }, en.office),
+      officeDiscardFailureText({ code: "no-edits" }, en.office),
+      officeDiscardFailureText({ code: "not-discardable" }, en.office),
+      officeDiscardFailureText({ code: "io", detail: "EBUSY" }, en.office),
+      officeBatchStateText("preparing", en.office),
+      officeBatchStateText("prepared", en.office),
+      officeBatchStateText("uncertain", en.office),
     ];
     for (const text of rendered) doesNotMatch(text, CJK_OR_FULLWIDTH);
   });

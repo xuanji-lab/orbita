@@ -429,6 +429,8 @@ export const ipcChannels = {
   officeRender: "office:render",
   officeChanges: "office:changes",
   officeRevert: "office:revert",
+  /** 用户显式「放弃备份」（只对中断留下的 prepared / uncertain 批次） */
+  officeDiscard: "office:discard",
   officeCapture: "office:capture",
   officeChanged: "office:changed",
   /** 另存为：把当前文字存成新文件（先弹保存对话框）；原文件只读 / 被删时的出路 */

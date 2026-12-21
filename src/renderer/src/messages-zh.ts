@@ -3416,7 +3416,20 @@ export const zh: Messages = {
     copyImage: "复制为图片",
     copied: "已复制",
     changes: (n) => `本轮改动 · ${n} 处`,
+    /** items 为空但备份还在：编辑中断留下的可恢复批次（P0-6） */
+    changesPending: "有一份可回退的备份",
+    /** 崩在准备阶段的空壳：没有备份也没有改动，只能清掉 */
+    changesEmpty: "上次编辑中断，没有留下备份",
+    emptyBatchNote: "这一批没有备份也没有改动，只能清掉这条记录",
     revert: "回退这批改动",
+    discardBackup: "放弃这份备份",
+    recoverableBackup: "上次编辑中断，这批改动的备份还在，可以整批回退",
+    statePreparing: "备份正在写入时上次编辑中断了",
+    statePrepared: "上次编辑中断，备份已保留",
+    stateUncertain: "上次编辑超时或结果不确定，备份已保留",
+    discardNoEdits: "这个文件没有可放弃的备份",
+    discardNotAllowed: "这一批改动可以回退，不能直接放弃",
+    discardFailed: (detail) => `放弃备份失败：${detail}`,
     authorYou: "你",
     authorAgent: "智能体",
     retry: "重试渲染",
@@ -3440,6 +3453,7 @@ export const zh: Messages = {
     revertNoEdits: "这个文件没有可回退的改动",
     revertNoBackup: "这一批没有备份（备份失败，或这条会话没有工作台），没法回退",
     revertFileLocked: "文件正被另一个程序占用（Excel / PowerPoint / 预览可能开着它），关掉它再回退",
+    revertBackupDamaged: "备份不完整或已损坏，已拒绝回退（原文件没有动）",
   },
   latex: {
     aria: "LaTeX 编译",
