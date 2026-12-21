@@ -41,7 +41,9 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
-import type { RemoteChatTarget } from "./features/remote/remote-chat.ts";
+import { remoteChatTarget, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
+import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
+import type { HandoffView } from "@shared/handoff";
 import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
 import { teammatesSelection } from "./features/remote/teammates.ts";
 import { noteRecipientOf, openNotesAbout } from "./features/remote/remote-notes.ts";
@@ -508,6 +510,52 @@ export function App() {
       },
     };
   };
+  /**
+   * 交给云电脑的事（main/handoff/）：主进程推来的整份放进 handoff-store；某台云电脑连不上超过 24 小时，
+   * 用户收到一次系统通知（不开轮，主进程只推一次）
+   */
+  const tRef = useRef(t);
+  tRef.current = t;
+  useEffect(
+    () =>
+      api.handoff.onEvent((event) => {
+        if (event.type === "changed") {
+          handoffStore.changed(event.parentId, event.handoffs);
+          return;
+        }
+        const words = tRef.current.subSessions.handoff;
+        void api.focus
+          .notifyDone({
+            title: words.noticeTitle(event.host),
+            body: words.noticeBody(event.host, event.count, Math.max(24, Math.floor((Date.now() - event.since) / 3_600_000))),
+          })
+          .catch(() => undefined);
+      }),
+    [],
+  );
+  /** 点子会话面板里交接的那一行：在主对话区打开云电脑上那条会话（快照里找得到就照侧栏点开的样子，找不到按交接的账拼） */
+  const openHandoff = (view: HandoffView): void => {
+    const workspace =
+      remoteSnapshot === null || remoteSnapshot === "loading"
+        ? null
+        : (remoteSnapshot.workspaces.find((w) => w.host === view.host && w.dir === view.dir) ?? null);
+    const summary = workspace?.sessions.find((entry) => entry.id === view.sessionId) ?? null;
+    setOverlay(null);
+    setRemoteChat(
+      workspace !== null && summary !== null
+        ? remoteChatTarget(workspace, remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true, summary)
+        : {
+            host: view.host,
+            dir: view.dir,
+            sessionId: view.sessionId,
+            isNew: false,
+            title: view.title,
+            workspaceName: view.workspaceName,
+            me: workspace?.me ?? "",
+            fixture: view.fixture === true,
+          },
+    );
+  };
   const remoteWorkspaceOf = (host: string, workspaceId: string): RemoteWorkspace | null =>
     remoteSnapshot === null || remoteSnapshot === "loading"
       ? null
@@ -881,12 +929,14 @@ export function App() {
    * 入口出现但点开是空的，或入口消失了通道数据还在算。
    */
   const subSessionChildren = channelParentId === null ? [] : childSessions(session.sessions, channelParentId);
-  const hasSubSessions = subSessionChildren.length > 0;
+  /** 交给云电脑的那些也是这条会话的子：同一个面板、同一个计数 */
+  const subSessionHandoffs = useHandoffs(channelParentId);
+  const hasSubSessions = subSessionChildren.length + subSessionHandoffs.length > 0;
   /** 「在等你」的子会话数（question）：右栏入口的角标，为 0 不显示 */
   const waitingOnYou = subSessionChildren.filter((meta) => {
     const status = subSessionStatusOf(meta.id, channelSummaries.get(meta.id)?.status, engine);
     return status === "waiting";
-  }).length;
+  }).length + subSessionHandoffs.filter((view) => view.state === "blocked").length;
 
   /**
    * 面板两层状态机（`sub-sessions-state.ts`，原样搬自旧 wip）：App 持有，
@@ -2526,6 +2576,8 @@ export function App() {
                     providersError={providersError}
                   starredModels={settings.starredModels ?? []}
                   onToggleStarModel={toggleStarModel}
+                  handoffs={subSessionHandoffs}
+                  onOpenHandoff={openHandoff}
                 />
               ) : null}
               </Fragment>
@@ -2542,7 +2594,7 @@ export function App() {
           automation={{ running: runningCount(automations.automations) }}
           subSessions={
             channelParentId !== null && hasSubSessions
-              ? { count: subSessionChildren.length, waiting: waitingOnYou }
+              ? { count: subSessionChildren.length + subSessionHandoffs.length, waiting: waitingOnYou }
               : null
           }
           completionNotice={completionNotice}

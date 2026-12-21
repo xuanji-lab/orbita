@@ -46,6 +46,10 @@ export interface StepVerbWords {
   askUser: string;
   report: string;
   delegate: string;
+  /** 交给云电脑（handoff_to_cloud）、查 / 停一条交接 */
+  handoff: string;
+  checkHandoff: string;
+  stopHandoff: string;
   reply: string;
   /** 子会话报告给主会话：按 kind 说（done / question / failed / progress） */
   reportDone: string;
@@ -94,6 +98,9 @@ const VERB_OF_TOOL: Readonly<Record<string, keyof Omit<StepVerbWords, "mcp">>> =
   request_user_action: "askUser",
   report_to_parent: "report",
   delegate: "delegate",
+  handoff_to_cloud: "handoff",
+  check_handoff: "checkHandoff",
+  stop_handoff: "stopHandoff",
   reply_subsession: "reply",
   memory_search: "memorySearch",
   memory_revise: "memoryEdit",
@@ -198,6 +205,7 @@ function objectOf(toolName: string, record: Record<string, unknown>): string | n
     case "update_goal":
       return str(record["goal"]);
     case "delegate":
+    case "handoff_to_cloud":
       return str(record["title"]);
     // 读一条时入参只有 ref（cloud:…，不给人看）；谁的 · 标题等结果卡来了由行自己补。列目录时按人收窄的名字是对象
     case "read_others":

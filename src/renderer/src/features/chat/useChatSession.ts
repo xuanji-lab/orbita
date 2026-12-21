@@ -12,6 +12,7 @@ import { splitEchoBlocks } from "../../../../shared/prompt-attachments.ts";
 import { delegateOrderFromTranscript, orderForDelivery, type HeldReport } from "./channel-hold.ts";
 import { deliverChannelSubmission } from "./channel-delivery.ts";
 import { channelHold, holdNow, installReadingListeners } from "./channel-hold-store.ts";
+import { handoffStore } from "./handoff-store.ts";
 import {
   EMPTY_ENTRY,
   dequeue,
@@ -82,7 +83,7 @@ import { recordAssistantStart } from "./stats-format.ts";
 import type { ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-protocol";
 import { isThinkingLevel, type ThinkingLevel } from "@shared/thinking";
 import { modelThinkingLevels } from "@shared/model-defaults";
-import type { AgentEvent, AgentStats, BuiltinProvider, RetryStatus, SubmitAgentInput } from "@shared/agent-ipc";
+import type { AgentEvent, AgentStats, BuiltinProvider, ChannelEvent, RetryStatus, SubmitAgentInput } from "@shared/agent-ipc";
 import { composeChannelBatchPrompt, composeChannelPrompt, userRepliesNote, userRepliesSincePreviousReport } from "@shared/channel";
 import type { ProviderDto } from "@shared/provider";
 import { useBuiltinCatalog, usableProviders } from "../settings/model-menu";
@@ -938,7 +939,8 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
           item,
           peer: {
             id: item.childId,
-            title: sessionsRef.current.find((meta) => meta.id === item.childId)?.title ?? "",
+            // 交给云电脑的那些没有本机 meta：标题从交接的镜像里取
+            title: sessionsRef.current.find((meta) => meta.id === item.childId)?.title ?? handoffStore.titleOf(item.childId) ?? "",
             // 子工作台随事件携带（主进程派生），每条回报都重新告知模型——就算 delegate
             // 回执被压缩掉，路径也会随这条信封回来
             workbench: item.childWorkbench,
@@ -1123,7 +1125,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
    * 只认 `message.from === "child"` 的事件。
    */
   useEffect(() => {
-    const off = api.channel.onEvent((event) => {
+    const receive = (event: ChannelEvent): void => {
       if (event.type !== "message") return;
       // 用户在收件箱里直接回答了子会话：它早先攒着的 question 不必再留着
       if (event.message.from === "parent") {
@@ -1163,8 +1165,25 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
       // nextDeliverable 在这里会拿到 null，是安全的 no-op——真正的投递等这一轮
       // phase 回 idle 时上面那个 agent.onEvent 效果里的 deliverNext 调用点接手。
       deliverNext(event.parentId);
-    });
-    return off;
+    };
+    const off = api.channel.onEvent(receive);
+    // 交给云电脑的回报：主进程推的那一刻这个窗口可能还没起来（合上电脑期间交回的、启动时查到的），
+    // 起来时取一次「交回了、还没收到」的那些，走同一条路（攒着 / 入队都按消息 id 去重）
+    let alive = true;
+    void api.handoff
+      .pending()
+      .then((reports) => {
+        if (!alive) return;
+        for (const report of reports) {
+          handoffStore.remember(report.childId, report.title);
+          receive({ type: "message", parentId: report.parentId, childId: report.childId, message: report.message, childWorkbench: "" });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      off();
+    };
   }, [applyStates, deliverNext]);
 
   /**

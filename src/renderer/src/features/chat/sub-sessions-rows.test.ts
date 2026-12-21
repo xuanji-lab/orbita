@@ -7,6 +7,8 @@ import {
   childActivityOf,
   elapsedText,
   groupPanelRows,
+  handoffRowState,
+  handoffSecondLine,
   nextTickIn,
   panelGroupOf,
   panelRowState,
@@ -249,5 +251,38 @@ describe("走表与时长", () => {
     strictEqual(elapsedText(45_000, zh), "45 秒");
     strictEqual(elapsedText(192_000, zh), "3 分钟");
     strictEqual(elapsedText(3_900_000, zh), "1 小时 5 分");
+  });
+});
+
+describe("交给云电脑的那些（交接）", () => {
+  const view = {
+    state: "running" as const,
+    host: "gpubox",
+    checkedAt: 1000,
+    unreachableSince: null,
+  };
+  const when = (at: number): string => `@${at}`;
+
+  it("状态映射：卡住 = 在问你（进「要你看」组）；做完 / 失败 / 停了各归各组", () => {
+    deepStrictEqual(
+      (["running", "blocked", "done", "failed", "stopped"] as const).map((state) => handoffRowState({ state })),
+      ["running", "waiting", "done", "failed", "stopped"],
+    );
+    strictEqual(panelGroupOf(handoffRowState({ state: "blocked" })), "attention");
+  });
+
+  it("第二行：在哪台上跑；连不上写上次查到的时刻（还没查到过另说）；卡住写问题；失败写分类不写原文；停了说谁停的", () => {
+    strictEqual(handoffSecondLine(view, zh, when).text, "在 gpubox 上跑");
+    const down = handoffSecondLine({ ...view, unreachableSince: 2000 }, zh, when);
+    strictEqual(down.text, "连不上 · 上次查到 @1000");
+    strictEqual(down.tone, "warning");
+    strictEqual(handoffSecondLine({ ...view, unreachableSince: 2000, checkedAt: null }, en, when).text, "can't reach · not checked yet");
+    strictEqual(handoffSecondLine({ ...view, state: "blocked", lastLine: "用 v1 还是 v2？" }, zh, when).text, "用 v1 还是 v2？");
+    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "auth", detail: "401 Please run /login" } }, zh, when).text, "云电脑上的 Claude Code 登录失效了");
+    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "failed", detail: "Traceback ..." } }, zh, when).text, "云电脑上这一轮失败了");
+    strictEqual(handoffSecondLine({ ...view, state: "stopped", stoppedBy: "agent" }, zh, when).text, "智能体停了它");
+    strictEqual(handoffSecondLine({ ...view, state: "stopped", stoppedBy: "user" }, zh, when).text, zh.subSessions.stoppedByYou);
+    // 交回了的不再说连不上：结果已经在手里
+    strictEqual(handoffSecondLine({ ...view, state: "done", lastLine: "做完了", unreachableSince: 2000 }, zh, when).text, "做完了");
   });
 });

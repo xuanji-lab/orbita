@@ -296,6 +296,12 @@ function PersonSection(props: {
       >
         <span className="tm-row-pie">{pie !== null && <StatusPie state={pie} title={state} />}</span>
         <span className="tm-row-title">{session.title}</span>
+        {session.byAgent === true && (
+          <span className="shared-mirror" title={t.teammates.byAgentTip}>
+            <Icon name="bot" size={12} strokeWidth={1.8} />
+            <span>{t.teammates.byAgent}</span>
+          </span>
+        )}
         {mirror !== null && session.origin !== undefined && (
           <span className="shared-mirror" data-unreadable={session.origin.readable ? undefined : "true"}>
             <Icon name="monitor" size={12} strokeWidth={1.8} />

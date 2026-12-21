@@ -2020,6 +2020,23 @@ button.ssp-group-toggle:hover {
   text-overflow: ellipsis;
 }
 
+/* 在哪台电脑上跑（有交给云电脑的时每行都标）：本机灰，云电脑用 accent 字；短（图标 + 主机名），不让位，标题先省略 */
+.ssp-place {
+  flex: none;
+  max-width: 40%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.ssp-place[data-cloud="true"] {
+  color: var(--color-accent);
+}
+
 .ssp-time,
 .ssp-elapsed {
   font-size: var(--font-size-xs);

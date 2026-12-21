@@ -19,6 +19,7 @@ import { selectTranscript } from "@earendil-works/pi-coding-agent/client";
 import { createPortal } from "react-dom";
 import { childSessions, type SessionMeta, type TranscriptRecord } from "@shared/session";
 import type { ChannelMessage, ChannelSummary } from "@shared/channel";
+import type { HandoffView } from "@shared/handoff";
 import { modelDisplayName } from "@shared/model-defaults";
 import type { ModelPair } from "@shared/settings";
 import { Icon, type IconName } from "../../shell/Icon";
@@ -43,6 +44,8 @@ import {
   elapsedText,
   FOLDED_GROUPS,
   groupPanelRows,
+  handoffRowState,
+  handoffSecondLine,
   nextTickIn,
   panelRowState,
   panelSecondLine,
@@ -103,9 +106,14 @@ export function SubSessionsPanel(props: {
   /** 模型星标（AppSettings.starredModels）与开关：会话层的模型卡片与输入卡同一张，星标也同一份 */
   starredModels: readonly ModelPair[];
   onToggleStarModel: (pair: ModelPair) => void;
+  /** 这条会话交给云电脑的那些（handoff-store 的镜像）：与本机子会话同列 */
+  handoffs: readonly HandoffView[];
+  /** 点交接的行：在远程对话区打开云电脑上那条会话 */
+  onOpenHandoff: (view: HandoffView) => void;
 }) {
   const t = useT();
   const children = childSessions(props.session.sessions, props.parentId);
+  const total = children.length + props.handoffs.length;
   const { summaries, ready: summariesReady } = useChannelSummariesState(props.parentId);
   // 通道全文（收件箱行的最新一句）：hook 必须在两层分支之前——列表层用它，会话层
   // 不用也不能少这一条（hook 数量不能随层切换变，同 ChatView 首页分支的纪律）
@@ -194,13 +202,13 @@ export function SubSessionsPanel(props: {
     <RightPanelFrame
       header={
         <>
-          <PanelTitle icon={FEATURE_ICON.subsessions} title={t.rail.subSessions(children.length)} tip={t.subSessions.of(props.parentTitle)} />
-          <ListWaitingCount children={children} summaries={summaries} engine={props.engine} />
+          <PanelTitle icon={FEATURE_ICON.subsessions} title={t.rail.subSessions(total)} tip={t.subSessions.of(props.parentTitle)} />
+          <ListWaitingCount children={children} handoffs={props.handoffs} summaries={summaries} engine={props.engine} />
         </>
       }
       contentKey="list"
     >
-      {children.length === 0 ? (
+      {total === 0 ? (
         <PanelEmpty icon={FEATURE_ICON.subsessions}>{t.subSessions.none}</PanelEmpty>
       ) : (
         <SubSessionList
@@ -213,6 +221,8 @@ export function SubSessionsPanel(props: {
           engine={props.engine}
           session={props.session}
           onOpenChild={props.onOpenChild}
+          handoffs={props.handoffs}
+          onOpenHandoff={props.onOpenHandoff}
         />
       )}
     </RightPanelFrame>
@@ -222,14 +232,16 @@ export function SubSessionsPanel(props: {
 /** 页头「N 个在等你」：在问你（与右栏图标条的角标、顶栏胶囊同一口径；失败在「要你看」组里，不算「在等你」） */
 function ListWaitingCount(props: {
   children: readonly SessionMeta[];
+  handoffs: readonly HandoffView[];
   summaries: ReadonlyMap<string, ChannelSummary>;
   engine: SessionEngine;
 }) {
   const t = useT();
-  const count = props.children.filter((meta) => {
-    const status = subSessionStatusOf(meta.id, props.summaries.get(meta.id)?.status, props.engine);
-    return status === "waiting";
-  }).length;
+  const count =
+    props.children.filter((meta) => {
+      const status = subSessionStatusOf(meta.id, props.summaries.get(meta.id)?.status, props.engine);
+      return status === "waiting";
+    }).length + props.handoffs.filter((view) => view.state === "blocked").length;
   if (count === 0) return null;
   return (
     <span className="inbox-waiting-count" style={{ color: "var(--color-warning)" }}>
@@ -256,7 +268,12 @@ function saveUnfolded(parentId: string, unfolded: ReadonlySet<PanelGroup>): void
 }
 
 interface PanelRow {
-  meta: SessionMeta;
+  /** 本机子会话的 id / 交接 id（通道账本里同是 childId） */
+  key: string;
+  parentId: string;
+  title: string;
+  /** 交给云电脑的那条（本机子会话没有） */
+  cloud: HandoffView | null;
   state: PanelRowState;
   line: PanelSecondLine;
   /** 通道最后一条消息的时间（没有往来 = 建立时间）：行尾「N 分钟前」与组内排序 */
@@ -276,9 +293,11 @@ function SubSessionList(props: {
   engine: SessionEngine;
   session: ChatSession;
   onOpenChild: (childId: string) => void;
+  handoffs: readonly HandoffView[];
+  onOpenHandoff: (view: HandoffView) => void;
 }) {
   const t = useT();
-  const { children, summaries, summariesReady, channels, engine, session } = props;
+  const { children, summaries, summariesReady, channels, engine, session, handoffs } = props;
   // 转录尾巴只给「通道还开着」的读（在跑什么、计划在做哪步）；交回 / 失败 / 停止的不读，四十个里只读在跑的那十几个；
   // 摘要没回来之前一个都不读（见 openChildIds）
   const openIds = useMemo(
@@ -328,7 +347,10 @@ function SubSessionList(props: {
       t,
     );
     return {
-      meta,
+      key: meta.id,
+      parentId: meta.parentId ?? "",
+      title: meta.title,
+      cloud: null,
       state,
       line,
       lastAt: last !== undefined ? last.createdAt : meta.createdAt,
@@ -336,14 +358,31 @@ function SubSessionList(props: {
       model: modelName(meta.modelId),
     };
   });
+  // 交给云电脑的：状态与第二行按交接的账（主进程推来的整份），同组同排
+  for (const view of handoffs) {
+    rows.push({
+      key: view.id,
+      parentId: view.parentId,
+      title: view.title,
+      cloud: view,
+      state: handoffRowState(view),
+      line: handoffSecondLine(view, t, (at) => relativeTime(at, t)),
+      lastAt: view.checkedAt ?? view.createdAt,
+      since: null,
+      model: "",
+    });
+  }
+  /** 有交给云电脑的时，每一行都标在哪台电脑上跑；全是本机的就不标（不给常见情形加噪音） */
+  const showPlace = handoffs.length > 0;
+  const open = (row: PanelRow): void => (row.cloud === null ? props.onOpenChild(row.key) : props.onOpenHandoff(row.cloud));
   // 「待讨论」：交回了、主会话还没看到的（不打岔攒着的）单列一组放最上面——内容在这里看、在这里回复，
   // 不进主会话的对话流；点「现在讨论」才合成一条交给主会话。其余行照旧分组。
   const hold = useChannelHold(props.parentId);
   const heldChildIds = new Set(hold?.held.map((item) => item.childId));
   const heldRows = rows
-    .filter((row) => heldChildIds.has(row.meta.id))
+    .filter((row) => heldChildIds.has(row.key))
     .sort((a, b) => Number(b.state === "waiting") - Number(a.state === "waiting") || b.lastAt - a.lastAt);
-  const groups = groupPanelRows(rows.filter((row) => !heldChildIds.has(row.meta.id)));
+  const groups = groupPanelRows(rows.filter((row) => !heldChildIds.has(row.key)));
   // 走表：只有在跑工具的行才走；窗口不在前台停；不到一分钟按秒、否则按分钟跳（nextTickIn）
   useTicker(
     rows.flatMap((row) => (row.since === null ? [] : [row.since])),
@@ -377,7 +416,7 @@ function SubSessionList(props: {
           </header>
           <div className="ssp-card">
             {heldRows.map((row) => (
-              <SubSessionRow key={row.meta.id} row={row} now={now} held onClick={() => props.onOpenChild(row.meta.id)} />
+              <SubSessionRow key={row.key} row={row} now={now} held showPlace={showPlace} onClick={() => open(row)} />
             ))}
           </div>
         </section>
@@ -410,7 +449,7 @@ function SubSessionList(props: {
             )}
             <div className="ssp-card">
               {list.map((row) => (
-                <SubSessionRow key={row.meta.id} row={row} now={now} onClick={() => props.onOpenChild(row.meta.id)} />
+                <SubSessionRow key={row.key} row={row} now={now} showPlace={showPlace} onClick={() => open(row)} />
               ))}
             </div>
           </section>
@@ -425,16 +464,19 @@ function SubSessionList(props: {
  * 第二行是这一状态下有用的那句话，在跑的行尾走表。「在问你」的行多一个［去回答］，点开回答框（ChannelReplyBox）。
  * 行按钮与回答框 / 去回答是兄弟（button 不能嵌 button）。
  */
-function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void; held?: boolean }) {
+function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void; held?: boolean; showPlace: boolean }) {
   const t = useT();
   const { row } = props;
   const [answering, setAnswering] = useState(false);
-  const title = row.meta.title === "" ? t.subSessions.untitled : row.meta.title;
+  const title = row.title === "" ? t.subSessions.untitled : row.title;
+  const cloud = row.cloud;
+  // 失败的原文（云电脑上的报错，多半是英文）放悬停里；第二行写分类
+  const tip = cloud?.failure === undefined ? title : `${title}\n${cloud.failure.detail}`;
   const running = row.state === "running" || row.state === "stuck";
   const elapsed = row.since === null ? null : props.now - row.since;
   return (
     <div className="ssp-row" data-state={row.state}>
-      <button type="button" className="ssp-row-main" onClick={props.onClick} title={title}>
+      <button type="button" className="ssp-row-main" onClick={props.onClick} title={tip}>
         <span className="ssp-bot" title={t.subSessions.rowStatus[row.state === "stuck" ? "running" : row.state]}>
           <Icon name={FEATURE_ICON.subsessions} size={14} strokeWidth={1.8} />
         </span>
@@ -442,6 +484,17 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
           <span className="ssp-l1">
             <span className="ssp-title">{title}</span>
             {row.model !== "" && <span className="model-name-label">{row.model}</span>}
+            {props.showPlace && (
+              <span
+                className="ssp-place"
+                data-cloud={cloud === null ? undefined : "true"}
+                title={cloud === null ? t.subSessions.handoff.localTip : t.subSessions.handoff.cloudTip(cloud.host, cloud.workspaceName)}
+              >
+                <Icon name={cloud === null ? "monitor" : "server"} size={11} strokeWidth={1.8} />
+                {/* 云电脑只写主机名：服务器图标与 accent 色已经在说「云电脑」，整句在悬停里（窄栏里写全会被省略成「云电…」） */}
+                {cloud === null ? t.subSessions.handoff.local : cloud.host}
+              </span>
+            )}
             {!running && <span className="ssp-time row-trailing">{relativeTime(row.lastAt, t)}</span>}
           </span>
           <span className="ssp-l2" data-tone={row.line.tone}>
@@ -459,15 +512,21 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
           </span>
         </span>
       </button>
-      {/* 失败 / 中断优先给恢复动作；其它待讨论 / 在问你的行保留原回答框。 */}
-      {row.state === "failed" || row.state === "interrupted" ? (
+      {/* 失败 / 中断优先给恢复动作；其它待讨论 / 在问你的行保留原回答框。
+          交给云电脑的：在跑的给「停下」；失败的不给恢复（不自动重试，智能体已经知道了，要不要再交由它和你定）；
+          在问你的回答框同一个（channel:speak，主进程按交接 id 续上云电脑上那条会话） */}
+      {cloud !== null && row.state === "running" ? (
         <div className="ssp-answer">
-          <SubSessionRecoveryActions parentId={row.meta.parentId ?? ""} childId={row.meta.id} />
+          <HandoffStopButton view={cloud} />
+        </div>
+      ) : cloud === null && (row.state === "failed" || row.state === "interrupted") ? (
+        <div className="ssp-answer">
+          <SubSessionRecoveryActions parentId={row.parentId} childId={row.key} />
         </div>
       ) : (row.state === "waiting" || props.held === true) && (
         <div className="ssp-answer">
           {answering ? (
-            <ChannelReplyBox parentId={row.meta.parentId ?? ""} childId={row.meta.id} autoFocus onCancel={() => setAnswering(false)} />
+            <ChannelReplyBox parentId={row.parentId} childId={row.key} autoFocus onCancel={() => setAnswering(false)} />
           ) : (
             <button type="button" className="card-btn" onClick={() => setAnswering(true)}>
               {row.state === "waiting" ? t.subSessions.answer : t.channelHold.reply}
@@ -476,6 +535,35 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
         </div>
       )}
     </div>
+  );
+}
+
+/** 交接行的「停下」：用户停的，智能体之后不能再接着它（同本机子会话被用户终止）。失败就地亮错 */
+function HandoffStopButton(props: { view: HandoffView }) {
+  const t = useT();
+  const [stopping, setStopping] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const stop = (): void => {
+    if (stopping) return;
+    setStopping(true);
+    setError(null);
+    void api.handoff
+      .stop({ parentId: props.view.parentId, handoffId: props.view.id })
+      .catch((cause: unknown) => setError(t.subSessions.handoff.stopFailed(cause instanceof Error ? cause.message : String(cause))))
+      .finally(() => setStopping(false));
+  };
+  return (
+    <>
+      {error !== null && (
+        <p role="alert" className="channel-reply-error">
+          {error}
+        </p>
+      )}
+      <button type="button" className="card-btn" disabled={stopping} title={t.subSessions.handoff.stopTip} onClick={stop}>
+        <Icon name="octagon-x" size={12} strokeWidth={1.8} />
+        {t.subSessions.handoff.stop}
+      </button>
+    </>
   );
 }
 
