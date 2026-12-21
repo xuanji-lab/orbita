@@ -5252,6 +5252,14 @@ export const en = {
     marker: (host: string) => `Claude Code · ${host}`,
     markerTip: (workspace: string, host: string) => `${workspace} · cloud computer ${host}. Not a local model: this runs Claude Code on the cloud computer.`,
     autoExec: "Runs without asking",
+    /** 模型与思考档的选择（我自己的云电脑会话，2026-12-21）：默认 = 云电脑的默认，什么都不传 */
+    modelDefault: "Cloud default",
+    modelMenuDefault: "This cloud computer's default",
+    modelTip: "The model from your next message on: aliases Claude Code on the cloud computer accepts. Remembered on this computer only; teammates aren't affected.",
+    effortDefault: "Default effort",
+    effortTip: "Thinking effort from your next message on: a level the model doesn't support falls back to a lower one it does. Remembered on this computer only; teammates aren't affected.",
+    /** 失败的那一轮选过模型 / 思考档：what = 「opus · 高」这样的说法 */
+    turnFailedChoice: (what: string) => ` That turn used ${what}: Claude Code on the cloud computer may not accept that choice, or this login can't use it. Switch back to the cloud default and try again.`,
     autoExecTip: "Claude Code on the cloud computer runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.",
     fixture: "Synthetic data",
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a cloud computer.",
@@ -5284,6 +5292,10 @@ export const en = {
     sendLoginExpired: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
     turnFailed: "The last turn stopped on an error.",
     partialStopped: "Stopped. The unfinished reply above is kept as it was when it stopped; Claude Code didn't save it, so the next turn won't see it.",
+    /** 刚发出去的那句：这一轮结束了，云电脑上的会话里始终没有它（remote-echo.ts） */
+    echoUndelivered: "Your last message above didn't reach the session on the cloud computer: the turn ended without it.",
+    echoPutBack: "Put it back in the input box",
+    echoUndeliveredBack: "Your last message above didn't reach the session on the cloud computer (the turn ended without it). It's back in the input box; edit it and send again.",
   },
   /**
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
@@ -5475,6 +5487,8 @@ export const en = {
       provideTitle: "Provide a cloud computer",
       provideIntro: "You need a Linux server with ssh and python3, administrator rights on it, and a way for your teammates' computers to reach it.",
       accountLabel: "Shared account name",
+      /** 名字是自己起的（2026-12-21 用户卡在这一格：没说清是现编的） */
+      accountHint: "Make one up, for example orbita; the next step creates a new account with this name on the server.",
       accountInvalid: "Lowercase letters, digits, - and _, starting with a letter or _, at most 32.",
       stepAccount: "Create a dedicated account for sharing instead of using your own: everyone who gets this login can read everything that account can read.",
       stepAccountNote: "This is the common form on Linux and needs administrator rights; some systems differ.",

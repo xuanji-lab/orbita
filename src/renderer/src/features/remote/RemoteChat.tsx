@@ -20,11 +20,14 @@
  * - 主人不在线时写明「这里是多久前同步到的」；不再共享 / 格式看不了各有一句，不是错误循环（主进程已停止追问）。
  * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，对话区里按路径开本机文件的入口一律换成说明。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
+import { REMOTE_EFFORTS } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
+import { Chip } from "../../shell/Chip";
 import { Icon } from "../../shell/Icon";
+import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -36,9 +39,20 @@ import type { ChatSession } from "../chat/useChatSession";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
 import {
+  choiceArgs,
+  noteSentChoice,
+  REMOTE_MODEL_ALIASES,
+  remoteChoiceOf,
+  sentChoiceOf,
+  setRemoteChoice,
+  type RemoteChoice,
+} from "./remote-choice.ts";
+import { ECHO_GRACE_MS, echoOf, echoPhase, echoStopAnswered, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
+import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
+  remoteChoosable,
   remoteComposerState,
   remoteUnansweredCalls,
   transcriptWithPartial,
@@ -94,6 +108,14 @@ export function RemoteChat(props: {
     [target.host, target.dir, target.sessionId, mirrorLink],
   );
   const mirror = target.mirror;
+  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按云电脑 + 共享工作区记在这台电脑上
+  const choosable = remoteChoosable(target);
+  const [choice, setChoiceState] = useState<RemoteChoice>(() => remoteChoiceOf(target.host, target.dir));
+  useEffect(() => setChoiceState(remoteChoiceOf(target.host, target.dir)), [target.host, target.dir]);
+  const choose = (next: RemoteChoice): void => {
+    setRemoteChoice(target.host, target.dir, next);
+    setChoiceState(next);
+  };
   const foreign = useMemo<ForeignTranscript>(
     () => (mirror === undefined ? { kind: "cloud", host: target.host } : { kind: "mirror", owner: mirror.owner, mine: mirror.mine }),
     [mirror, target.host],
@@ -105,7 +127,56 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  const composerState = remoteComposerState(data, mirror !== undefined || target.notMine !== undefined);
+  // 刚发出去、还没落进云电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const echo = echoOf(ref);
+  const setEcho = (next: RemoteEcho | null): void => {
+    setEchoOf(ref, next);
+    rerender();
+  };
+  const echoNow = echo === null ? null : echoPhase(echo, data, Date.now());
+  useEffect(() => {
+    if (echo === null) return;
+    if (echoNow === "delivered") {
+      setEchoOf(ref, null);
+      rerender();
+      return;
+    }
+    const seen = observeEcho(echo, data);
+    if (seen !== echo) {
+      setEchoOf(ref, seen);
+      rerender();
+      return;
+    }
+    // 一直没看到它在跑：过了宽限重算一次（期间可能一次推送都没有）
+    if (echoNow === "pending" && !echo.seenRunning) {
+      const timer = setTimeout(rerender, Math.max(0, echo.sentAt + ECHO_GRACE_MS - Date.now()) + 50);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [echo, echoNow, data, ref]);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  // 没送达的那句：输入框空着就自动放回去（这次打开里放过一次就不再放，免得删掉又冒出来）；不空就给一个「放回输入框」
+  const [putBackFor, setPutBackFor] = useState<string | null>(null);
+  const putBack = (): void => {
+    if (echo === null) return;
+    const text = echo.text;
+    setDraft((current) => (current.trim() === "" ? text : `${current}\n\n${text}`));
+    setPutBackFor(echo.turnId);
+  };
+  useEffect(() => {
+    if (echo === null || echoNow !== "undelivered" || putBackFor === echo.turnId || draft.trim() !== "") return;
+    setDraft(echo.text);
+    setPutBackFor(echo.turnId);
+  }, [echo, echoNow, putBackFor, draft]);
+  // 运行态：云电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
+  const shown = useMemo(() => {
+    const turnNow = turnWithEcho(data, echo, echoNow);
+    return turnNow === data.turn ? data : { ...data, turn: turnNow };
+  }, [data, echo, echoNow]);
+
+  const composerState = remoteComposerState(shown, mirror !== undefined || target.notMine !== undefined);
   // 在跑的这一轮：我的（能停）或别人会话里的（只画运行态）
   const turn = composerState.kind === "mine" || composerState.kind === "read-only" ? composerState.turn : null;
 
@@ -115,9 +186,12 @@ export function RemoteChat(props: {
     setSending(true);
     setProblem(null);
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text })
+      .send({ ...ref, isNew: target.isNew, text, ...choiceArgs(choice) })
       .then((result) => {
         if (result.started) {
+          noteSentChoice(ref, result.turnId, choice);
+          // 这句马上画在对话最后，直到云电脑的记录里有了它（不先消失再出现）
+          setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setDraft("");
           if (target.isNew) props.onCreated();
           // 回合起来了：立刻重看一次，不等下一拍轮询（我的消息与运行态马上出现）
@@ -134,6 +208,14 @@ export function RemoteChat(props: {
     void api.remote
       .stop({ ...ref, turnId: turn.turnId })
       .then((result) => {
+        // 停的是刚发出去、还没落进记录的那一轮：停了 / 本来就没在跑，运行态马上收起，下一次读说没送达就不等宽限
+        if (result.stopped || result.reason === "not-running") {
+          const current = echoOf(ref);
+          if (current !== null) {
+            const answered = echoStopAnswered(current, turn.turnId, dataRef.current);
+            if (answered !== current) setEcho(answered);
+          }
+        }
         if (!result.stopped) setProblem({ kind: "stop", detail: result.detail });
         setWatchNonce((n) => n + 1);
       })
@@ -143,9 +225,10 @@ export function RemoteChat(props: {
   // 记录分槽（往来消息 / 界碑 / 通道标记 / 文件账三件），与本地会话同一份分法；Claude Code 会话只有往来消息
   const split = useMemo(() => splitRecords(data.records), [data.records]);
   // 正在写的那段（partial）装成最后一条 streaming 的 assistant，走本地流式输出同一套渲染
+  // 还没落进记录的那句排在正在写的回复之前（真记录落下来就在同一个位置换成它）
   const transcript = useMemo(
-    () => transcriptWithPartial(split.items, data.partial, data.turn?.startedAt ?? null),
-    [split.items, data.partial, data.turn],
+    () => transcriptWithPartial(itemsWithEcho(split.items, echo, echoNow), shown.partial, shown.turn?.startedAt ?? null),
+    [split.items, echo, echoNow, shown.partial, shown.turn],
   );
   const session = useMemo(
     () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
@@ -179,6 +262,7 @@ export function RemoteChat(props: {
         // 只在我自己的会话里出：别人的会话那边有「给他留言」，镜像会话不在留言的范围里
         notesAbout={target.notMine === undefined && mirror === undefined && !target.isNew ? props.notes.aboutCount : 0}
         onOpenNotes={props.notes.onOpenAbout}
+        choice={choosable ? { value: choice, onChange: choose } : null}
       />
     ),
     notices: (
@@ -191,6 +275,8 @@ export function RemoteChat(props: {
         notMine={target.notMine}
         leaveNote={props.notes.leaveTo === null ? undefined : { label: t.notes.leaveNote(props.notes.leaveTo.name), onClick: props.notes.onLeave }}
         problem={problem}
+        failedChoice={data.turnFailure === null ? null : sentChoiceOf(ref, data.turnFailure.turnId)}
+        undelivered={echo !== null && echoNow === "undelivered" ? { putBack: putBackFor === echo.turnId ? null : putBack } : null}
         onRetry={() => setWatchNonce((n) => n + 1)}
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
@@ -306,10 +392,13 @@ function RemoteBar(props: {
   /** 关于这条会话的 open 留言有几条；0 不画 */
   notesAbout: number;
   onOpenNotes: () => void;
+  /** 模型与思考档的选择；null = 不出（只读的会话：别人的、副本） */
+  choice: { value: RemoteChoice; onChange: (next: RemoteChoice) => void } | null;
 }) {
   const t = useT();
   return (
     <span className="remote-bar">
+      {props.choice !== null && <RemoteChoosers value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
           <Icon name="monitor" size={13} strokeWidth={1.8} />
@@ -349,6 +438,61 @@ function RemoteBar(props: {
   );
 }
 
+/**
+ * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是云电脑上的 Claude Code 认的。
+ * 第一项是「这台云电脑的默认」（什么都不传）
+ */
+function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
+  const t = useT();
+  const { value } = props;
+  const modelItems: MenuItem[] = [
+    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
+    ...REMOTE_MODEL_ALIASES.map((alias): MenuItem => ({
+      id: alias,
+      label: alias,
+      checked: value.model === alias,
+      onSelect: () => props.onChange({ ...value, model: alias }),
+    })),
+  ];
+  // 记着的值不在别名表里（手改过的完整型号名）：照样列出来、勾上，不假装是默认
+  if (value.model !== null && !(REMOTE_MODEL_ALIASES as readonly string[]).includes(value.model)) {
+    modelItems.push({ id: value.model, label: value.model, checked: true, onSelect: () => undefined });
+  }
+  const effortItems: MenuItem[] = [
+    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
+    ...REMOTE_EFFORTS.map((level): MenuItem => ({
+      id: level,
+      label: t.thinkingLevel(level, null),
+      checked: value.effort === level,
+      onSelect: () => props.onChange({ ...value, effort: level }),
+    })),
+  ];
+  return (
+    <>
+      <Menu
+        items={modelItems}
+        placement="above"
+        panelMinWidth={160}
+        trigger={({ open, toggle }) => (
+          <Chip active={open} title={t.remoteChat.modelTip} onClick={toggle} chevron className="chip-model remote-choice">
+            {value.model ?? t.remoteChat.modelDefault}
+          </Chip>
+        )}
+      />
+      <Menu
+        items={effortItems}
+        placement="above"
+        panelMinWidth={112}
+        trigger={({ open, toggle }) => (
+          <Chip active={open} title={t.remoteChat.effortTip} onClick={toggle} chevron className="chip-think remote-choice">
+            {value.effort === null ? t.remoteChat.effortDefault : t.thinkingLevel(value.effort, null)}
+          </Chip>
+        )}
+      />
+    </>
+  );
+}
+
 /** 一句可展开原话的出错行（原话是 ssh / Claude Code 给的，照原样给人看） */
 function DetailNotice(props: { tone?: "bad"; icon?: "lock" | "info" | "user"; text: string; detail: string; exit?: { label: string; onClick: () => void } }) {
   const t = useT();
@@ -380,6 +524,10 @@ function RemoteNotices(props: {
   /** 别人的会话（含镜像副本）：只读说明那行的出口「给他留言」（写给他，关于这条）；undefined = 不出 */
   leaveNote: { label: string; onClick: () => void } | undefined;
   problem: ActionProblem | null;
+  /** 失败的那一轮发的时候选过模型 / 思考档（不是默认）：失败那句后面说清楚可能是这个选择的问题；null = 没选过 */
+  failedChoice: RemoteChoice | null;
+  /** 刚发出去的那句没送达（remote-echo.ts）：putBack = null 表示已经放回输入框 */
+  undelivered: { putBack: (() => void) | null } | null;
   onRetry: () => void;
   onOpenCloudSettings: () => void;
 }) {
@@ -451,7 +599,28 @@ function RemoteNotices(props: {
         />
       )}
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
-        <DetailNotice tone="bad" text={t.remoteChat.turnFailed} detail={data.turnFailure.detail} />
+        <DetailNotice
+          tone="bad"
+          text={
+            props.failedChoice === null
+              ? t.remoteChat.turnFailed
+              : `${t.remoteChat.turnFailed}${t.remoteChat.turnFailedChoice(
+                  [props.failedChoice.model, props.failedChoice.effort === null ? null : t.thinkingLevel(props.failedChoice.effort, null)]
+                    .filter((part): part is string => part !== null)
+                    .join(" · "),
+                )}`
+          }
+          detail={data.turnFailure.detail}
+        />
+      )}
+      {/* 刚发出去的那句：这一轮结束了，会话里始终没有它——这句不丢：上面照旧画着，放回输入框 */}
+      {props.undelivered !== null && (
+        <Notice
+          icon="info"
+          exit={props.undelivered.putBack === null ? undefined : { label: t.remoteChat.echoPutBack, onClick: props.undelivered.putBack }}
+        >
+          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack : t.remoteChat.echoUndelivered}
+        </Notice>
       )}
       {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
       {data.turn === null && data.partial?.stopped === true && <Notice icon="square">{t.remoteChat.partialStopped}</Notice>}

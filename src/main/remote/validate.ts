@@ -2,6 +2,7 @@
  * 共享工作区写路径（起 / 停 / 读回合、名单管理）的入参校验。
  * 主进程先校验一遍（坏的当场抛，不发 ssh），助手在服务器上再校验一遍——两边都当入参不可信。
  */
+import { isRemoteEffort, isRemoteModel, type RemoteEffort } from "../../shared/remote-sessions.ts";
 import { HelperCallError } from "./helper-client.ts";
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -37,13 +38,18 @@ export function requirePrompt(value: string): string {
   return value;
 }
 
+/** 模型（进远端 argv 的 --model）：与契约同一个形状（Claude Code 的别名或完整型号名，不以 - 开头、无空白、至多 64 个） */
 export function optionalModel(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  if (trimmed === "" || trimmed.length > 80 || /[\s]/.test(trimmed)) {
-    throw new HelperCallError("invalid", "model 名字形状不对");
-  }
-  return trimmed;
+  if (!isRemoteModel(value)) throw new HelperCallError("invalid", "model 名字形状不对");
+  return value;
+}
+
+/** 思考档（进远端 argv 的 --effort）：只收契约里那几档 */
+export function optionalEffort(value: string | undefined): RemoteEffort | undefined {
+  if (value === undefined) return undefined;
+  if (!isRemoteEffort(value)) throw new HelperCallError("invalid", "effort 不是认得的档位");
+  return value;
 }
 
 export function requireNonNegativeInt(value: number, field: string): number {

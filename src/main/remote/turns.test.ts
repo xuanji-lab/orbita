@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { HelperCallError } from "./helper-client.ts";
+import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { startTurn, stopTurn, tailTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { installFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
@@ -265,6 +265,86 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
         const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: sid, prompt: "秒退", claudePath, ...ME });
         assert.ok(started.started, `第 ${String(i)} 次`);
       }
+    } finally {
+      await rig.cleanup();
+    }
+  });
+});
+
+describe("这一轮的模型与思考档（2026-12-21，真 python 助手 + 假 claude 记 argv）", () => {
+  async function argvOf(rig: TestRig, record: string): Promise<string> {
+    await waitFor(async () => (await readFile(record, "utf8").catch(() => "")).includes("argv:"), 6000, "假 claude 起来");
+    return (await readFile(record, "utf8")).split("\n")[0] ?? "";
+  }
+
+  test("选了：argv 里是 --model <别名> --effort <档>；没选：两个都不出现（云电脑的默认）", async () => {
+    const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
+    try {
+      const workDir = join(rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      await prepare(rig, workDir);
+      const chosen = join(rig.root, "chosen.txt");
+      const claudeChosen = await installFakeClaude(rig, chosen);
+      const one = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "选了", model: "sonnet[1m]", effort: "xhigh", claudePath: claudeChosen, ...ME });
+      assert.ok(one.started);
+      const argv = await argvOf(rig, chosen);
+      assert.ok(argv.includes(" --model sonnet[1m]"), argv);
+      assert.ok(argv.includes(" --effort xhigh"), argv);
+      await waitFor(async () => (await tailTurn(rig.exec, "local", { sessionId: SID, turnId: one.turnId, offset: 0 })).done, 6000, "回合结束");
+
+      const plain = join(rig.root, "plain.txt");
+      const claudePlain = await installFakeClaude(rig, plain);
+      const two = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "没选", resume: true, claudePath: claudePlain, ...ME });
+      assert.ok(two.started);
+      const bare = await argvOf(rig, plain);
+      assert.ok(!bare.includes("--model") && !bare.includes("--effort"), bare);
+      await waitFor(async () => (await tailTurn(rig.exec, "local", { sessionId: SID, turnId: two.turnId, offset: 0 })).done, 6000, "回合结束");
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("主进程先拒：形状不对的模型 / 不认得的档位当场抛 invalid，一次 ssh 都不发", async () => {
+    const rig = await makeTestRig();
+    try {
+      const workDir = join(rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      const before = rig.calls();
+      for (const bad of [{ model: "--dangerously-skip-permissions" }, { model: "opus sonnet" }, { model: "Opus" }, { effort: "ultracode" }, { effort: "off" }]) {
+        await assert.rejects(
+          startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "x", ...bad, ...ME }),
+          (error: unknown) => error instanceof HelperCallError && error.code === "invalid",
+          JSON.stringify(bad),
+        );
+      }
+      assert.equal(rig.calls(), before);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+
+  test("助手再拒（绕过客户端直接调）：坏模型 / 坏档位回 invalid、不起回合；不认得的字段照旧忽略（老助手不认 effort 也是这样：照默认跑、不报错）", async () => {
+    const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
+    try {
+      const workDir = join(rig.root, "proj");
+      await mkdir(workDir, { recursive: true });
+      await prepare(rig, workDir);
+      const record = join(rig.root, "record.txt");
+      const claudePath = await installFakeClaude(rig, record);
+      const helper = await ensureHelper(rig.exec, "local");
+      const base = { dir: workDir, sessionId: SID, prompt: "直接调", claudePath, identityId: ME.identityId };
+      for (const bad of [{ model: "-p" }, { model: "opus\n" }, { model: ["opus"] }, { effort: "ultracode" }, { effort: 3 }]) {
+        await assert.rejects(
+          callHelper(rig.exec, "local", helper, { cmd: "start", args: { ...base, ...bad } }),
+          (error: unknown) => error instanceof HelperCallError && error.code === "invalid",
+          JSON.stringify(bad),
+        );
+      }
+      // 将来的字段（或老助手眼里的 effort）：不认得就不看，回合照常起
+      const started = await callHelper<{ started: boolean }>(rig.exec, "local", helper, { cmd: "start", args: { ...base, futureField: "x" } });
+      assert.equal(started.started, true);
+      const argv = await argvOf(rig, record);
+      assert.ok(!argv.includes("futureField") && !argv.includes("--model") && !argv.includes("--effort"), argv);
     } finally {
       await rig.cleanup();
     }

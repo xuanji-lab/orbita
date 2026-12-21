@@ -82,7 +82,8 @@ test("offline 场景：侧栏照样列两小时前同步到的那份（平常那
   assert.equal(chat.readOnlyReason({ host: sams.host, dir: sams.dir, sessionId: sams.id }), "not-mine");
 });
 
-test("fixture 停下我起的回合：在写的半截回复留着、标 stopped；再发一句就换成新一轮在写的", () => {
+test("fixture 停下我起的回合：在写的半截回复留着、标 stopped；再发一句就换成新一轮在写的", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
   const row = generative?.sessions.find((s) => s.title.startsWith("整理附录 B 的引理编号"));
   assert.ok(row !== undefined);
@@ -90,6 +91,9 @@ test("fixture 停下我起的回合：在写的半截回复留着、标 stopped�
   const chat = new RemoteChatFixture("full");
   const sent = chat.send({ ...ref, isNew: false, text: "把引理编号按出现顺序重排" });
   assert.ok("turnId" in sent && sent.started);
+  // 用户那一行与开场那句过几秒才出现（同真实一支，2026-12-21）：等它们出来再停
+  t.mock.timers.tick(3_000);
+  assert.ok(chat.read(ref, undefined).ok);
   assert.deepEqual(chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
   const after = chat.read(ref, undefined);
   assert.ok(after.ok);
@@ -99,9 +103,49 @@ test("fixture 停下我起的回合：在写的半截回复留着、标 stopped�
   assert.notEqual(after.partial?.text, "");
   const again = chat.send({ ...ref, isNew: false, text: "接着来" });
   assert.ok(again.started);
+  t.mock.timers.tick(3_000);
   const next = chat.read(ref, undefined);
   assert.ok(next.ok);
   assert.equal(next.partial?.stopped, undefined);
+});
+
+test("fixture 发出去之后：回合马上在跑，用户那一行过几秒才落进记录；还没落就停了，那一行就不会再来", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
+  const row = generative?.sessions.find((s) => s.title.startsWith("整理附录 B 的引理编号"));
+  assert.ok(row !== undefined);
+  const ref = { host: row.host, dir: row.dir, sessionId: row.id };
+  const chat = new RemoteChatFixture("full");
+  const texts = (read: RemoteReadResult): string[] =>
+    read.ok ? read.records.flatMap((r) => (r.role === "user" && r.content[0]?.type === "text" ? [r.content[0].text] : [])) : [];
+  const before = texts(chat.read(ref, undefined)).length;
+  const sent = chat.send({ ...ref, isNew: false, text: "同一句" });
+  assert.ok("turnId" in sent && sent.started);
+  const early = chat.read(ref, undefined);
+  assert.ok(early.ok && early.turn?.turnId === sent.turnId);
+  assert.equal(texts(early).length, before);
+  assert.equal(early.partial ?? null, null);
+  t.mock.timers.tick(3_000);
+  const landed = chat.read(ref, undefined);
+  assert.deepEqual(texts(landed).slice(before), ["同一句"]);
+  assert.ok(landed.ok && landed.partial !== null && landed.partial !== undefined);
+  // 同一句再发一次：是另一条（id 不同）
+  assert.deepEqual(chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
+  const second = chat.send({ ...ref, isNew: false, text: "同一句" });
+  assert.ok("turnId" in second && second.started);
+  t.mock.timers.tick(3_000);
+  const twice = chat.read(ref, undefined);
+  assert.deepEqual(texts(twice).slice(before), ["同一句", "同一句"]);
+  assert.ok(twice.ok);
+  const ids = twice.records.filter((r) => r.role === "user").slice(before).map((r) => r.id);
+  assert.notEqual(ids[0], ids[1]);
+  // 还没落就停：那一行不会再来
+  assert.deepEqual(chat.stop({ ...ref, turnId: second.turnId }), { stopped: true });
+  const third = chat.send({ ...ref, isNew: false, text: "来不及落" });
+  assert.ok("turnId" in third && third.started);
+  assert.deepEqual(chat.stop({ ...ref, turnId: third.turnId }), { stopped: true });
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(texts(chat.read(ref, undefined)).slice(before), ["同一句", "同一句"]);
 });
 
 /**
@@ -175,4 +219,32 @@ test("fixture 在跑的回合跨几拍看：不出现被打断的调用，在写
   assert.equal(end.turn, null);
   assert.equal(end.partial, null);
   assert.equal(sawPartial, true);
+});
+
+test("fixture 的模型与思考档（2026-12-21）：照收；选 fable 演「用不了这个模型」——几秒后这一轮失败、那一行不来", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
+  const row = generative?.sessions.find((s) => s.title.startsWith("画训练集大小与 FID 的关系图"));
+  assert.ok(row !== undefined);
+  const ref = { host: row.host, dir: row.dir, sessionId: row.id };
+  const chat = new RemoteChatFixture("full");
+  const users = (): number => {
+    const read = chat.read(ref, undefined);
+    return read.ok ? read.records.filter((r) => r.role === "user").length : -1;
+  };
+  const before = users();
+  const ok = chat.send({ ...ref, isNew: false, text: "换 sonnet 跑", model: "sonnet", effort: "high" });
+  assert.ok("turnId" in ok && ok.started);
+  t.mock.timers.tick(3_000);
+  assert.equal(users(), before + 1);
+  assert.deepEqual(chat.stop({ ...ref, turnId: ok.turnId }), { stopped: true });
+  const refused = chat.send({ ...ref, isNew: false, text: "换 fable 跑", model: "fable" });
+  assert.ok("turnId" in refused && refused.started);
+  t.mock.timers.tick(3_000);
+  const after = chat.read(ref, undefined);
+  assert.ok(after.ok);
+  assert.equal(after.turn, null);
+  assert.equal(after.turnFailure?.turnId, refused.turnId);
+  assert.equal(after.turnFailure?.code, "failed");
+  assert.equal(users(), before + 1);
 });

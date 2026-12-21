@@ -54,6 +54,9 @@ MAX_TRANSCRIPT_READ = 2097152
 MAX_TURNS_RETURNED = 200
 MAX_DIRS_LISTED = 200
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+# 这一轮的模型与思考档（进 claude 的 argv）：与客户端契约同一个形状 / 同一份档位；不给 = 云电脑的默认
+MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-\[\]]{0,63}$")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 PERSON_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -807,6 +810,12 @@ def cmd_start(args):
         raise HelperError("invalid", "claudePath must be an absolute path")
     if claude_config_dir and not claude_config_dir.startswith("/"):
         raise HelperError("invalid", "claudeConfigDir must be an absolute path")
+    model = args.get("model")
+    if model is not None and (not isinstance(model, str) or MODEL_RE.fullmatch(model) is None):
+        raise HelperError("invalid", "model is malformed")
+    effort = args.get("effort")
+    if effort is not None and effort not in EFFORTS:
+        raise HelperError("invalid", "effort is not a known level")
     by = require_identity(home, args)
     # 不是我的会话不起回合（在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy）。新开的在这里登记主人
     claim = args.get("resume") is not True and not session_used(home, sid, claude_config_dir)
@@ -840,7 +849,8 @@ def cmd_start(args):
         "dir": directory,
         "prompt": prompt,
         "resume": args.get("resume") is True,
-        "model": clean_str(args.get("model"), 80),
+        "model": model or "",
+        "effort": effort or "",
         "claudePath": claude_path,
         "claudeConfigDir": claude_config_dir,
         "by": by,
@@ -922,8 +932,13 @@ def cmd_run(payload_path, lock_fd_text):
         # 「Stream responses」一节；事件形状见 cmd_follow 上方的注释）
         argv += ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
                  "--permission-mode", "bypassPermissions"]
-        if payload.get("model"):
+        # 模型 / 思考档：start 校验过形状；这里再认一遍（payload 文件在 0700 目录里，只防自己写坏）。
+        # 官方说明 code.claude.com/docs/en/cli-reference「CLI flags」：--model 收别名或完整型号名，
+        # --effort 设这一个会话的档位
+        if MODEL_RE.fullmatch(payload.get("model") or "") is not None:
             argv += ["--model", payload["model"]]
+        if payload.get("effort") in EFFORTS:
+            argv += ["--effort", payload["effort"]]
         env = dict(os.environ)
         if payload.get("claudeConfigDir"):
             env["CLAUDE_CONFIG_DIR"] = payload["claudeConfigDir"]
