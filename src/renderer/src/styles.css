@@ -11304,6 +11304,12 @@ a.latex-setup-action {
     display: none;
   }
 }
+/* 我自己的会话多了模型与思考档两枚芯片（2026-12-21）：输入框没那么宽时「发出去直接执行」先让位（悬停标记仍有完整说明） */
+@container (max-width: 640px) {
+  .remote-bar:has(.remote-choice) .remote-autoexec {
+    display: none;
+  }
+}
 /* 出错行展开的原话：等宽、三级墨、限高可滚，对齐提示行的字 */
 .remote-detail {
   margin: 0 0 var(--space-1) var(--content-hem);

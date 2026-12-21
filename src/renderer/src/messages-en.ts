@@ -5252,6 +5252,14 @@ export const en = {
     marker: (host: string) => `Claude Code · ${host}`,
     markerTip: (workspace: string, host: string) => `${workspace} · cloud computer ${host}. Not a local model: this runs Claude Code on the cloud computer.`,
     autoExec: "Runs without asking",
+    /** 模型与思考档的选择（我自己的云电脑会话，2026-12-21）：默认 = 云电脑的默认，什么都不传 */
+    modelDefault: "Cloud default",
+    modelMenuDefault: "This cloud computer's default",
+    modelTip: "The model from your next message on: aliases Claude Code on the cloud computer accepts. Remembered on this computer only; teammates aren't affected.",
+    effortDefault: "Default effort",
+    effortTip: "Thinking effort from your next message on: a level the model doesn't support falls back to a lower one it does. Remembered on this computer only; teammates aren't affected.",
+    /** 失败的那一轮选过模型 / 思考档：what = 「opus · 高」这样的说法 */
+    turnFailedChoice: (what: string) => ` That turn used ${what}: Claude Code on the cloud computer may not accept that choice, or this login can't use it. Switch back to the cloud default and try again.`,
     autoExecTip: "Claude Code on the cloud computer runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.",
     fixture: "Synthetic data",
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a cloud computer.",

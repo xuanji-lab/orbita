@@ -220,3 +220,31 @@ test("fixture 在跑的回合跨几拍看：不出现被打断的调用，在写
   assert.equal(end.partial, null);
   assert.equal(sawPartial, true);
 });
+
+test("fixture 的模型与思考档（2026-12-21）：照收；选 fable 演「用不了这个模型」——几秒后这一轮失败、那一行不来", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const generative = remoteFixture("full", Date.now()).workspaces.find((w) => w.name === "生成模型");
+  const row = generative?.sessions.find((s) => s.title.startsWith("画训练集大小与 FID 的关系图"));
+  assert.ok(row !== undefined);
+  const ref = { host: row.host, dir: row.dir, sessionId: row.id };
+  const chat = new RemoteChatFixture("full");
+  const users = (): number => {
+    const read = chat.read(ref, undefined);
+    return read.ok ? read.records.filter((r) => r.role === "user").length : -1;
+  };
+  const before = users();
+  const ok = chat.send({ ...ref, isNew: false, text: "换 sonnet 跑", model: "sonnet", effort: "high" });
+  assert.ok("turnId" in ok && ok.started);
+  t.mock.timers.tick(3_000);
+  assert.equal(users(), before + 1);
+  assert.deepEqual(chat.stop({ ...ref, turnId: ok.turnId }), { stopped: true });
+  const refused = chat.send({ ...ref, isNew: false, text: "换 fable 跑", model: "fable" });
+  assert.ok("turnId" in refused && refused.started);
+  t.mock.timers.tick(3_000);
+  const after = chat.read(ref, undefined);
+  assert.ok(after.ok);
+  assert.equal(after.turn, null);
+  assert.equal(after.turnFailure?.turnId, refused.turnId);
+  assert.equal(after.turnFailure?.code, "failed");
+  assert.equal(users(), before + 1);
+});

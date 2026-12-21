@@ -17,6 +17,14 @@ import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
 
+/**
+ * 输入框出不出模型与思考档的选择（2026-12-21）：只有我自己的云电脑会话（含新开的）——只有它能发话；
+ * 别人的、未署名的、副本都只读，不出
+ */
+export function remoteChoosable(target: Pick<RemoteChatTarget, "mirror" | "notMine">): boolean {
+  return target.mirror === undefined && target.notMine === undefined;
+}
+
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
   host: string;

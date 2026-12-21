@@ -23,8 +23,11 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
+import { REMOTE_EFFORTS } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
+import { Chip } from "../../shell/Chip";
 import { Icon } from "../../shell/Icon";
+import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -35,11 +38,21 @@ import { UnansweredCallsContext } from "../chat/unanswered-calls.ts";
 import type { ChatSession } from "../chat/useChatSession";
 import { relativeTime } from "../../shell/relative-time.ts";
 import { RemoteAuthorsContext } from "./remote-authors-context.ts";
+import {
+  choiceArgs,
+  noteSentChoice,
+  REMOTE_MODEL_ALIASES,
+  remoteChoiceOf,
+  sentChoiceOf,
+  setRemoteChoice,
+  type RemoteChoice,
+} from "./remote-choice.ts";
 import { ECHO_GRACE_MS, echoOf, echoPhase, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
 import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
+  remoteChoosable,
   remoteComposerState,
   remoteUnansweredCalls,
   transcriptWithPartial,
@@ -95,6 +108,14 @@ export function RemoteChat(props: {
     [target.host, target.dir, target.sessionId, mirrorLink],
   );
   const mirror = target.mirror;
+  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按云电脑 + 共享工作区记在这台电脑上
+  const choosable = remoteChoosable(target);
+  const [choice, setChoiceState] = useState<RemoteChoice>(() => remoteChoiceOf(target.host, target.dir));
+  useEffect(() => setChoiceState(remoteChoiceOf(target.host, target.dir)), [target.host, target.dir]);
+  const choose = (next: RemoteChoice): void => {
+    setRemoteChoice(target.host, target.dir, next);
+    setChoiceState(next);
+  };
   const foreign = useMemo<ForeignTranscript>(
     () => (mirror === undefined ? { kind: "cloud", host: target.host } : { kind: "mirror", owner: mirror.owner, mine: mirror.mine }),
     [mirror, target.host],
@@ -165,9 +186,10 @@ export function RemoteChat(props: {
     setSending(true);
     setProblem(null);
     void api.remote
-      .send({ ...ref, isNew: target.isNew, text })
+      .send({ ...ref, isNew: target.isNew, text, ...choiceArgs(choice) })
       .then((result) => {
         if (result.started) {
+          noteSentChoice(ref, result.turnId, choice);
           // 这句马上画在对话最后，直到云电脑的记录里有了它（不先消失再出现）
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setDraft("");
@@ -232,6 +254,7 @@ export function RemoteChat(props: {
         // 只在我自己的会话里出：别人的会话那边有「给他留言」，镜像会话不在留言的范围里
         notesAbout={target.notMine === undefined && mirror === undefined && !target.isNew ? props.notes.aboutCount : 0}
         onOpenNotes={props.notes.onOpenAbout}
+        choice={choosable ? { value: choice, onChange: choose } : null}
       />
     ),
     notices: (
@@ -244,6 +267,7 @@ export function RemoteChat(props: {
         notMine={target.notMine}
         leaveNote={props.notes.leaveTo === null ? undefined : { label: t.notes.leaveNote(props.notes.leaveTo.name), onClick: props.notes.onLeave }}
         problem={problem}
+        failedChoice={data.turnFailure === null ? null : sentChoiceOf(ref, data.turnFailure.turnId)}
         undelivered={echo !== null && echoNow === "undelivered" ? { putBack: putBackFor === echo.turnId ? null : putBack } : null}
         onRetry={() => setWatchNonce((n) => n + 1)}
         onOpenCloudSettings={props.onOpenCloudSettings}
@@ -360,10 +384,13 @@ function RemoteBar(props: {
   /** 关于这条会话的 open 留言有几条；0 不画 */
   notesAbout: number;
   onOpenNotes: () => void;
+  /** 模型与思考档的选择；null = 不出（只读的会话：别人的、副本） */
+  choice: { value: RemoteChoice; onChange: (next: RemoteChoice) => void } | null;
 }) {
   const t = useT();
   return (
     <span className="remote-bar">
+      {props.choice !== null && <RemoteChoosers value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
           <Icon name="monitor" size={13} strokeWidth={1.8} />
@@ -403,6 +430,61 @@ function RemoteBar(props: {
   );
 }
 
+/**
+ * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是云电脑上的 Claude Code 认的。
+ * 第一项是「这台云电脑的默认」（什么都不传）
+ */
+function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
+  const t = useT();
+  const { value } = props;
+  const modelItems: MenuItem[] = [
+    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
+    ...REMOTE_MODEL_ALIASES.map((alias): MenuItem => ({
+      id: alias,
+      label: alias,
+      checked: value.model === alias,
+      onSelect: () => props.onChange({ ...value, model: alias }),
+    })),
+  ];
+  // 记着的值不在别名表里（手改过的完整型号名）：照样列出来、勾上，不假装是默认
+  if (value.model !== null && !(REMOTE_MODEL_ALIASES as readonly string[]).includes(value.model)) {
+    modelItems.push({ id: value.model, label: value.model, checked: true, onSelect: () => undefined });
+  }
+  const effortItems: MenuItem[] = [
+    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
+    ...REMOTE_EFFORTS.map((level): MenuItem => ({
+      id: level,
+      label: t.thinkingLevel(level, null),
+      checked: value.effort === level,
+      onSelect: () => props.onChange({ ...value, effort: level }),
+    })),
+  ];
+  return (
+    <>
+      <Menu
+        items={modelItems}
+        placement="above"
+        panelMinWidth={160}
+        trigger={({ open, toggle }) => (
+          <Chip active={open} title={t.remoteChat.modelTip} onClick={toggle} chevron className="chip-model remote-choice">
+            {value.model ?? t.remoteChat.modelDefault}
+          </Chip>
+        )}
+      />
+      <Menu
+        items={effortItems}
+        placement="above"
+        panelMinWidth={112}
+        trigger={({ open, toggle }) => (
+          <Chip active={open} title={t.remoteChat.effortTip} onClick={toggle} chevron className="chip-think remote-choice">
+            {value.effort === null ? t.remoteChat.effortDefault : t.thinkingLevel(value.effort, null)}
+          </Chip>
+        )}
+      />
+    </>
+  );
+}
+
 /** 一句可展开原话的出错行（原话是 ssh / Claude Code 给的，照原样给人看） */
 function DetailNotice(props: { tone?: "bad"; icon?: "lock" | "info" | "user"; text: string; detail: string; exit?: { label: string; onClick: () => void } }) {
   const t = useT();
@@ -434,6 +516,8 @@ function RemoteNotices(props: {
   /** 别人的会话（含镜像副本）：只读说明那行的出口「给他留言」（写给他，关于这条）；undefined = 不出 */
   leaveNote: { label: string; onClick: () => void } | undefined;
   problem: ActionProblem | null;
+  /** 失败的那一轮发的时候选过模型 / 思考档（不是默认）：失败那句后面说清楚可能是这个选择的问题；null = 没选过 */
+  failedChoice: RemoteChoice | null;
   /** 刚发出去的那句没送达（remote-echo.ts）：putBack = null 表示已经放回输入框 */
   undelivered: { putBack: (() => void) | null } | null;
   onRetry: () => void;
@@ -507,7 +591,19 @@ function RemoteNotices(props: {
         />
       )}
       {data.turn === null && data.turnFailure !== null && data.turnFailure.code === "failed" && (
-        <DetailNotice tone="bad" text={t.remoteChat.turnFailed} detail={data.turnFailure.detail} />
+        <DetailNotice
+          tone="bad"
+          text={
+            props.failedChoice === null
+              ? t.remoteChat.turnFailed
+              : `${t.remoteChat.turnFailed}${t.remoteChat.turnFailedChoice(
+                  [props.failedChoice.model, props.failedChoice.effort === null ? null : t.thinkingLevel(props.failedChoice.effort, null)]
+                    .filter((part): part is string => part !== null)
+                    .join(" · "),
+                )}`
+          }
+          detail={data.turnFailure.detail}
+        />
       )}
       {/* 刚发出去的那句：这一轮结束了，会话里始终没有它——这句不丢：上面照旧画着，放回输入框 */}
       {props.undelivered !== null && (

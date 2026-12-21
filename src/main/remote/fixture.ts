@@ -711,6 +711,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // - 「Check seeds are logged per run」：Sam Lee 的会话，上一轮跑到一半就断了——最后一步工具调用没有结果、没有回合在跑
 // 发话：不是我的（别人的 / 未署名的 / 镜像）→ read-only（ipc.ts 按 readOnlyReason 先拒）；文本里带「离线」→ offline；
 // 带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；我的回合在跑（另一台电脑发的）→ busy。
+// 发出去的那句过 3 秒才落进记录（同真实一支的空档）；选了模型 fable → 3 秒后这一轮失败、那一行不来（演「用不了这个模型」）。
 
 const MODEL = { provider: "anthropic", id: "claude-opus-4-5" } as const;
 
@@ -782,17 +783,27 @@ interface ChatState {
    * 发出去、还没落进会话文件的那句（2026-12-21）：同真实一支，claude -p 起来要几秒，用户那一行在第一段回复出来前后才落盘。
    * 到 at 才进 records；在那之前回合已经在跑（锁在），记录里还没有它
    */
-  pendingUser?: { id: string; text: string; author: RemoteAuthor; at: number };
+  pendingUser?: { id: string; text: string; author: RemoteAuthor; at: number; fail?: string };
 }
 
 /** 发出去到用户那一行落进会话文件隔多久（fixture 演真实的空档；真实的 claude -p 起来要几秒） */
 const FIXTURE_USER_DELAY_MS = 3_000;
+
+/** fixture 里「这台云电脑用不了所选模型」那一轮的失败原话（合成的，不是 Claude Code 的原文） */
+const FIXTURE_MODEL_REFUSED = "（合成数据）model not available on this login: fable";
 
 /** 发出去的那句到点了：落进记录，开场那句开始写（契约：partial 与这一轮一起出现）。落了回 true */
 function landPendingUser(state: ChatState, now: number): boolean {
   const pending = state.pendingUser;
   if (pending === undefined || now < pending.at || state.turn === null) return false;
   delete state.pendingUser;
+  if (pending.fail !== undefined) {
+    // 选的模型这台云电脑用不了（fixture 拿 fable 演）：这一轮以失败结束，会话里不会有那一行
+    state.turnFailure = { turnId: state.turn.turnId, code: "failed", detail: pending.fail };
+    state.turn = null;
+    state.script = [];
+    return true;
+  }
   state.records.push(userItem(pending.id, pending.text, now));
   state.authors.push({ recordId: pending.id, author: pending.author });
   state.partial = { turnId: state.turn.turnId, text: SEND_LEAD.slice(0, Math.ceil(SEND_LEAD.length * 0.35)), thinking: "" };
@@ -1352,7 +1363,9 @@ export class RemoteChatFixture {
     // 新回合起来，上一回合的失败清掉、停下时留着的半截回复清掉（契约语义）；用户那一行与开场那句过一会儿一起出现
     state.turnFailure = null;
     state.partial = null;
-    state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS };
+    // 模型 / 思考档（2026-12-21）：照收（契约已验过形状）；选 fable 演「这台云电脑用不了这个模型」——几秒后这一轮失败、那一行不来
+    const fail = args.model === "fable" ? FIXTURE_MODEL_REFUSED : undefined;
+    state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS, ...(fail === undefined ? {} : { fail }) };
     state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + FIXTURE_USER_DELAY_MS + 1_500, 4, SEND_LEAD);
     return { started: true, turnId };
   }

@@ -1,0 +1,94 @@
+/**
+ * 云电脑会话的模型与思考档（2026-12-21）：输入框底栏两个选择，从下一句起生效。
+ * 记在这台电脑上（localStorage），按「云电脑 + 共享工作区」记：不上传，队友不受影响；默认 = 云电脑的默认（什么都不传）。
+ *
+ * 选项是云电脑上的 Claude Code 认的，不是 Orbita 的服务商列表：
+ * - 模型：Claude Code 的模型别名（code.claude.com/docs/en/model-config「Model aliases」）。default 那一项就是第一项
+ *   「这台云电脑的默认」（不传 --model）；其余按表里的说法列出。
+ * - 思考档：--effort 收的档位（/cli-reference「CLI flags」），ultracode 不列（不是档位）。
+ *
+ * 存储可注入，测试用内存实现。读回来的值按契约再验一遍（手改过的坏值当没选）。
+ */
+import { isRemoteEffort, isRemoteModel, type RemoteEffort, type RemoteSessionRef } from "../../../../shared/remote-sessions.ts";
+
+export interface RemoteChoice {
+  /** null = 云电脑的默认 */
+  model: string | null;
+  effort: RemoteEffort | null;
+}
+
+export const DEFAULT_CHOICE: RemoteChoice = { model: null, effort: null };
+
+/** 菜单里的模型别名（第一项「这台云电脑的默认」不在这里）。顺序：常用的在前，带 1M 上下文与特殊模式的在后 */
+export const REMOTE_MODEL_ALIASES = ["opus", "sonnet", "haiku", "fable", "best", "opusplan", "opus[1m]", "sonnet[1m]"] as const;
+
+export interface ChoiceStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const KEY = "orbita.remote-choice.v1";
+/** 最多记多少个工作区：超出的丢最早的 */
+const MAX_ENTRIES = 100;
+
+function browserStorage(): ChoiceStorage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+const entryKey = (host: string, dir: string): string => JSON.stringify([host, dir]);
+
+function readAll(storage: ChoiceStorage | null): Record<string, unknown> {
+  if (storage === null) return {};
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(KEY) ?? "null");
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? { ...(parsed as Record<string, unknown>) } : {};
+  } catch {
+    return {};
+  }
+}
+
+export function remoteChoiceOf(host: string, dir: string, storage: ChoiceStorage | null = browserStorage()): RemoteChoice {
+  const raw = readAll(storage)[entryKey(host, dir)];
+  if (typeof raw !== "object" || raw === null) return DEFAULT_CHOICE;
+  const model: unknown = Reflect.get(raw, "model");
+  const effort: unknown = Reflect.get(raw, "effort");
+  return { model: isRemoteModel(model) ? model : null, effort: isRemoteEffort(effort) ? effort : null };
+}
+
+export function setRemoteChoice(host: string, dir: string, choice: RemoteChoice, storage: ChoiceStorage | null = browserStorage()): void {
+  if (storage === null) return;
+  const all = readAll(storage);
+  const key = entryKey(host, dir);
+  // 重新插入 = 记为最近用过；都是默认就不占地方
+  delete all[key];
+  if (choice.model !== null || choice.effort !== null) all[key] = { ...(choice.model === null ? {} : { model: choice.model }), ...(choice.effort === null ? {} : { effort: choice.effort }) };
+  const keys = Object.keys(all);
+  for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) delete all[stale];
+  try {
+    storage.setItem(KEY, JSON.stringify(all));
+  } catch {
+    // 满了 / 被禁：记不住就记不住
+  }
+}
+
+/** 发话的入参里带哪些：默认的不带 */
+export function choiceArgs(choice: RemoteChoice): { model?: string; effort?: RemoteEffort } {
+  return { ...(choice.model === null ? {} : { model: choice.model }), ...(choice.effort === null ? {} : { effort: choice.effort }) };
+}
+
+/** 每一轮发的时候选的是什么（按会话 + 回合 id 记）：这一轮失败时说清楚可能是这个选择的问题 */
+const sent = new Map<string, RemoteChoice>();
+const sentKey = (ref: RemoteSessionRef, turnId: string): string => JSON.stringify([ref.host, ref.dir, ref.sessionId, turnId]);
+
+export function noteSentChoice(ref: RemoteSessionRef, turnId: string, choice: RemoteChoice): void {
+  if (choice.model === null && choice.effort === null) return;
+  sent.set(sentKey(ref, turnId), choice);
+}
+
+export function sentChoiceOf(ref: RemoteSessionRef, turnId: string): RemoteChoice | null {
+  return sent.get(sentKey(ref, turnId)) ?? null;
+}
