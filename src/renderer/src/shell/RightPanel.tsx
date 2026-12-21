@@ -2,13 +2,11 @@ import { createContext, useEffect, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "../shell/Icon";
 import { IconButton } from "./IconButton";
-import { clampRightPanelWidth, RIGHT_PANEL_WIDTH_DEFAULT } from "@shared/settings";
 import { startPointerDrag } from "./pointer-drag.ts";
-import { usePaneTotalWidth } from "./side-width.ts";
+import type { PanelLayout } from "./right-panel-layout.ts";
 import { useT } from "../locale.ts";
 import { ToolbarPanelSlotContext } from "./Toolbar";
 import { useScrolledEdge } from "./WorkspaceFilterBar.tsx";
-import { docOverlayWidth } from "../features/doc-panel/doc-panel-width.ts";
 
 /**
  * 右侧面板壳（2026-09-13 裁决）：Skills / MCP / 辅助对话三个菜单共用这**一个**
@@ -17,32 +15,35 @@ import { docOverlayWidth } from "../features/doc-panel/doc-panel-width.ts";
  *
  * 宽度变量 `--right-panel-w` 由调用方注入（面板位唯一的宽度记忆，Q3：共用）。
  * 拖宽热区骑在左缘竖线上，拖动中禁过渡（同 .drawer.dragging 的纪律）实时跟手；
- * 双击热区回 320。窄窗（<960px）转右侧锚定覆盖层，进入滑入 + 淡入（right-panel-in）。
+ * 双击热区回 320。pane 放不下「右栏地板 + 对话列绝对底线」时转右侧锚定覆盖层，进入滑入 + 淡入（right-panel-in）。
  */
 export function RightPanelSlot(props: {
   open: boolean;
   /** null = 还没有记过 */
   width: number | null;
   /**
-   * 自带版式规则的面板（文档 / 演示文稿）：给了它，宽度与是否转覆盖层都由它按量到的 pane 宽决定
-   * （聊天列留底线、放不下转覆盖层），不再走 1/3–2/3 夹取与 <960 的窗口判定。
+   * 版式规则：按量到的 pane 宽（父级宽 = 对话主区 + 右栏）决定并排多宽、是否转覆盖层、是否太挤。
+   * 普通页用 shell/right-panel-layout.ts 的 rightPanelLayout（对话列留 480 / 330 两条底线），
+   * 文档 / 演示文稿用 docPanelLayout。2026-12-02 起普通页也走这里，不再按「窗口 < 960」一刀切转覆盖层。
    */
-  resolveLayout?: (pane: number, wanted: number | null, windowWidth: number) => { overlay: boolean; width: number; tight?: boolean; squeezed?: boolean };
-  narrow: boolean;
+  resolveLayout: (pane: number, wanted: number | null, windowWidth: number) => PanelLayout;
   /**
    * 铺满主区（布局 B「稿件为主」）：稿件工作台取代对话卡的位置、对话收到右侧一栏，
    * 这时右栏位不再是「固定宽的侧栏」，宽度由 `.pane[data-layout="paper"]` 的
-   * flex 分配，拖宽热区也不该存在（左缘已是卡片外沿）。宽度仍算、仍报，只是不生效。
+   * flex 分配，拖宽热区也不该存在（左缘已是卡片外沿）。宽度仍算、仍报，只是不生效；
+   * 也不报覆盖层 / 太挤（对话栏的宽由布局 B 自己的 CSS 夹取管）。
    */
   fill?: boolean;
-  /** 实际是不是覆盖层（窄窗，或 resolveLayout 判定放不下）：工具栏的右栏胶囊要跟 */
+  /** 实际是不是覆盖层（resolveLayout 判定放不下）：工具栏的右栏胶囊要跟 */
   onOverlay?: (overlay: boolean) => void;
-  /** 自带版式的面板：并排但被挤得比它自己的下限还窄（调用方可据此腾地方，比如收起左侧栏） */
+  /** 并排但对话列已低于首选宽（或文档面板被挤 / 被压窄）：调用方据此收起左侧栏腾地方 */
   onTight?: (tight: boolean) => void;
+  /** 量到的 pane 宽（0 = 还没量到）：App 拿它判断「窗口宽回来了，自动收起的侧栏能不能还原」 */
+  onPaneWidth?: (pane: number) => void;
   onWidthChange: (width: number) => void;
   onWidthCommit: (width: number) => void;
   /**
-   * 把**实际渲染**的宽度（夹过 1/3–2/3 之后）报给调用方——工具栏的右栏胶囊要跟它
+   * 把**实际渲染**的宽度（夹过之后）报给调用方——工具栏的右栏胶囊要跟它
    * 对齐。工具栏原先拿盘上的原始宽度自己算：窗口缩小后右栏被夹窄、胶囊还是旧宽，
    * 压到会话胶囊与左上角（2026-10-19 用户验收）。宽度只在这里夹一次，别处只读。
    */
@@ -50,46 +51,31 @@ export function RightPanelSlot(props: {
   children: React.ReactNode;
 }) {
   const t = useT();
-  const { narrow, open } = props;
+  const { open } = props;
   const fill = props.fill === true;
   const asideRef = useRef<HTMLElement | null>(null);
   /** 拖宽中禁掉 width 过渡——实时跟手（同 .drawer.dragging 的纪律） */
   const [resizing, setResizing] = useState(false);
   /**
-   * 区间是 pane（chat 主区 + 右栏）的 1/3–2/3，所以**渲染时也要夹一次**，不只拖动时：
-   * 盘上那个宽度可能是在更宽的窗口（或另一台显示器）上存的。只夹渲染值、
-   * 不回写 settings；窄窗转覆盖层时宽度写死 320，那时不量也不夹。
+   * **渲染时也要夹**，不只拖动时：盘上那个宽度可能是在更宽的窗口（或另一台显示器）上存的。
+   * 只夹渲染值、不回写 settings——窗口宽回来，右栏回到用户记住的宽度。
+   * 量的是父级（pane）宽：覆盖层时右栏脱离文档流，父级宽仍是 pane，不会因为转覆盖层而来回跳；
+   * 也不像「自己 + 对话区」相加那样依赖右栏此刻的渲染宽（那种量法在右栏宽于 pane 时会自洽地卡住）。
    */
   const resolveLayout = props.resolveLayout;
-  const paneTotal = usePaneTotalWidth(asideRef, !narrow && resolveLayout === undefined);
-  // 自带版式的面板按「父级 = pane」的宽度算：覆盖层时右栏脱离文档流，父级宽仍是 pane，
-  // 所以量它不会因为转覆盖层而变（不会来回跳）
-  const paneWidth = useParentWidth(asideRef, resolveLayout !== undefined);
+  const paneWidth = useParentWidth(asideRef);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  // 切到文档 / 演示文稿版式（resolveLayout 出现）时重读一次窗口宽：它只在 resize 事件里更新，不重读就是旧值
-  const hasOwnLayout = resolveLayout !== undefined;
-  useEffect(() => {
-    setWindowWidth(window.innerWidth);
-  }, [hasOwnLayout]);
   useEffect(() => {
     const onResize = (): void => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const own = resolveLayout?.(paneWidth, props.width, windowWidth);
-  // 自带版式的面板自己判定并排还是覆盖层，不看 <960 的窗口断点（窄窗里它照样能并排：聊天列守底线、面板挤窄）
-  const overlay = own === undefined ? narrow : own.overlay;
-  const width =
-    own !== undefined
-      ? own.width
-      : narrow
-        ? RIGHT_PANEL_WIDTH_DEFAULT
-        : paneTotal > 0
-          ? clampRightPanelWidth(props.width ?? RIGHT_PANEL_WIDTH_DEFAULT, paneTotal)
-          : (props.width ?? RIGHT_PANEL_WIDTH_DEFAULT);
+  const own = resolveLayout(paneWidth, props.width, windowWidth);
+  const overlay = !fill && own.overlay;
+  const width = own.width;
   const renderedWidth = width;
-  // squeezed（想要的宽被聊天列底线压低）与 tight 一样要让 App 先收侧栏，所以一起报
-  const tight = own !== undefined && !own.overlay && (own.tight === true || own.squeezed === true);
+  // squeezed（文档面板：想要的宽被聊天列底线压低）与 tight 一样要让 App 先收侧栏，所以一起报
+  const tight = !fill && !own.overlay && (own.tight === true || own.squeezed === true);
   const onTight = props.onTight;
   useEffect(() => {
     onTight?.(tight);
@@ -98,14 +84,18 @@ export function RightPanelSlot(props: {
   useEffect(() => {
     onOverlay?.(overlay);
   }, [overlay, onOverlay]);
+  const onPaneWidth = props.onPaneWidth;
+  useEffect(() => {
+    onPaneWidth?.(paneWidth);
+  }, [paneWidth, onPaneWidth]);
   const onRenderedWidth = props.onRenderedWidth;
   useEffect(() => {
     onRenderedWidth?.(renderedWidth);
   }, [renderedWidth, onRenderedWidth]);
 
   /**
-   * 拖宽（4-0）：左移变宽。区间**按 pane 算**——右栏 ∈ [P/3, 2P/3]，
-   * P = chat 主区 + 右栏（2026-09-22 wafo 裁决：这一对只管 chat 与右栏，与左侧栏无关），
+   * 拖宽（4-0）：左移变宽。区间与渲染同一套（resolveLayout）：普通页右栏 ∈ [P/3, 2P/3]
+   * 且给对话列留 480（P = chat 主区 + 右栏，2026-09-22 wafo 裁决：比例只管 chat 与右栏），
    * 地板见 clampRightPanelWidth。
    * P 在拖动中恒定：pane 让出多少面板就长多少，所以不必每帧重测。
    * 拖动中不做动画；松手不 snap；双击热区回 320（同样夹一次）。
@@ -114,10 +104,7 @@ export function RightPanelSlot(props: {
     const panel = asideRef.current;
     if (panel === null) return;
     const startWidth = panel.getBoundingClientRect().width;
-    const clamp = (value: number): number =>
-      resolveLayout !== undefined
-        ? resolveLayout(paneWidth, value, windowWidth).width
-        : clampRightPanelWidth(value, paneTotal);
+    const clamp = (value: number): number => resolveLayout(paneWidth, value, windowWidth).width;
     const started = startPointerDrag(event, {
       cursor: "col-resize",
       onMove: (delta) => props.onWidthChange(clamp(startWidth - delta.x)),
@@ -136,7 +123,7 @@ export function RightPanelSlot(props: {
       style={
         {
           "--right-panel-w": `${width}px`,
-          // 窄窗覆盖层的定位基准是 .layer（pane 无 position）——右侧让过 rail 一条；
+          // 覆盖层的定位基准是 .layer（pane 无 position）——右侧让过 rail 一条；
           // 那时壳需要自己的面：设计系统「Floating layers」的实色底 + 发丝边 + popover
           // 阴影。不用玻璃：没有 blur，半透明的它压在聊天正文上，底下的字会直接漏上来。
           // top 从工具栏下面算（--chrome-height）：.layer 从窗口顶边开始，工具栏是绝对
@@ -163,11 +150,7 @@ export function RightPanelSlot(props: {
         <span
           onPointerDown={startResize}
           onDoubleClick={() =>
-            props.onWidthCommit(
-              resolveLayout !== undefined
-                ? resolveLayout(paneWidth, null, windowWidth).width
-                : clampRightPanelWidth(RIGHT_PANEL_WIDTH_DEFAULT, paneTotal),
-            )
+            props.onWidthCommit(resolveLayout(paneWidth, null, windowWidth).width)
           }
           title={t.common.dragResize}
           style={{
@@ -188,12 +171,17 @@ export function RightPanelSlot(props: {
   );
 }
 
-/** 量父级元素的宽（RightPanelSlot 的父级 = pane）。`active` 为假不量，返回 0 */
-function useParentWidth(ref: React.RefObject<HTMLElement | null>, active: boolean): number {
+/**
+ * 量父级元素的宽（RightPanelSlot 的父级 = pane）。量不到返回 0。
+ * 只用 ResizeObserver，**不要**再挂 window resize 去量：窗口跨过 960 断点时，resize 事件里
+ * 同步量到的是「侧栏还没收起」那一瞬的 pane（1200→900 时是 540），而 ResizeObserver 在帧末
+ * 看到的前后都是 840、不会再报——state 就卡在 540、右栏一直是覆盖层（2026-12-02 实测踩到）。
+ */
+function useParentWidth(ref: React.RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0);
   useEffect(() => {
     const parent = ref.current?.parentElement ?? null;
-    if (!active || parent === null) {
+    if (parent === null) {
       setWidth(0);
       return undefined;
     }
@@ -205,7 +193,7 @@ function useParentWidth(ref: React.RefObject<HTMLElement | null>, active: boolea
     const observer = new ResizeObserver(measure);
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [ref, active]);
+  }, [ref]);
   return width;
 }
 
