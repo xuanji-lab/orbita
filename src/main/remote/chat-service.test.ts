@@ -178,6 +178,58 @@ describe("RemoteChatService watch", () => {
 });
 
 describe("RemoteChatService 发话 / 停", () => {
+  test("选的模型与思考档原样交到助手的 start、进 claude 的 argv；没选两个字段都不出现", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      // 记下每次助手调用的命令（payload 是 argv 里的 base64url JSON），只看 start
+      const starts: Record<string, unknown>[] = [];
+      const exec: typeof rig.rig.exec = (request) => {
+        const encoded = /python3 "[^"]+" '?([A-Za-z0-9_-]+)'?$/.exec(request.command)?.[1];
+        if (encoded !== undefined) {
+          const payload: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+          if (typeof payload === "object" && payload !== null && Reflect.get(payload, "cmd") === "start") starts.push(Reflect.get(payload, "args") as Record<string, unknown>);
+        }
+        return rig.rig.exec(request);
+      };
+      const chat = new RemoteChatService({
+        exec,
+        loadConfig: () => Promise.resolve(rig.config),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+        intervalMs: 30,
+      });
+      const record = join(rig.rig.root, "record.txt");
+      const argv = async (): Promise<string> => {
+        await waitFor(async () => (await readFileOrEmpty(record)).includes("argv:"), 6000, "假 claude 起来");
+        return (await readFile(record, "utf8")).split("\n")[0] ?? "";
+      };
+      const ref = refOf(rig, SID);
+      const turnEnded = async (): Promise<boolean> => {
+        const read = await chat.read(ref);
+        return read.ok && read.turn === null;
+      };
+      const chosen = await chat.send({ ...ref, isNew: true, text: "选了", model: "sonnet[1m]", effort: "xhigh" });
+      assert.ok(chosen.started);
+      assert.equal(starts.length, 1);
+      assert.equal(starts[0]?.["model"], "sonnet[1m]");
+      assert.equal(starts[0]?.["effort"], "xhigh");
+      const first = await argv();
+      assert.ok(first.includes(" --model sonnet[1m]") && first.includes(" --effort xhigh"), first);
+      await waitFor(turnEnded, 6000, "回合结束");
+
+      await writeFile(record, "", "utf8");
+      const plain = await chat.send({ ...ref, isNew: false, text: "没选" });
+      assert.ok(plain.started);
+      assert.equal(starts.length, 2);
+      assert.ok(!("model" in (starts[1] ?? {})) && !("effort" in (starts[1] ?? {})), JSON.stringify(starts[1]));
+      const second = await argv();
+      assert.ok(!second.includes("--model") && !second.includes("--effort"), second);
+      await waitFor(turnEnded, 6000, "回合结束");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
   test("发话起了回合、触发侧栏同步、账本署名；同会话再发吃 busy；停掉后 not-running", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "30" });
     try {
