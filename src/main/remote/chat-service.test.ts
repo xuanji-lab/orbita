@@ -587,3 +587,58 @@ describe("交给云电脑：问一轮的结局（turnOutcome，2026-12-21）", (
     }
   });
 });
+
+describe("turnOutcome 的边角（验收补，2026-12-21）", () => {
+  test("问的时候还没有快照 / remote.json 里没这台：当连不上（unreachable），不当这一轮失败", async () => {
+    const ref = { host: "本地扮演的服务器", dir: "/srv/x", sessionId: SID };
+    let execCalls = 0;
+    const exec = () => {
+      execCalls += 1;
+      return Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null });
+    };
+    const noSnapshot = new RemoteChatService({ exec, loadConfig: () => Promise.resolve(makeConfig(null)), getSnapshot: () => null, requestSidebarSync: () => undefined });
+    assert.equal((await noSnapshot.turnOutcome(ref, "0123456789ab")).state, "unreachable");
+    const noHost = new RemoteChatService({
+      exec,
+      loadConfig: () => Promise.resolve({ hosts: [], links: [] }),
+      getSnapshot: () => ({ workspaces: [] }),
+      requestSidebarSync: () => undefined,
+    });
+    assert.equal((await noHost.turnOutcome(ref, "0123456789ab")).state, "unreachable");
+    assert.equal(execCalls, 0);
+  });
+
+  test("最后的 result 行比 256 KB 的尾窗还长：往前多读一段接起来，照样拿到完整的回答", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const claudePath = join(rig.rig.fakeBin, "claude");
+      await writeFile(
+        claudePath,
+        [
+          "#!/bin/sh",
+          "cat > /dev/null",
+          'echo \'{"type":"system","subtype":"init"}\'',
+          "printf '%s' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"BEGIN'",
+          "head -c 400000 /dev/zero | tr '\\0' 'x'",
+          "printf '%s\\n' '\\nORBITA-STATUS: done\"}'",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
+      assert.ok(sent.started, JSON.stringify(sent));
+      let outcome: { state: string; failure?: unknown; finalText?: string | null } = { state: "running" };
+      await waitFor(async () => {
+        outcome = await rig.chat.turnOutcome(ref, sent.turnId);
+        return outcome.state === "ended";
+      }, 8000, "回合结束");
+      assert.equal(outcome.failure, null);
+      assert.equal(outcome.finalText?.length, "BEGIN".length + 400_000 + "\nORBITA-STATUS: done".length);
+      assert.ok(outcome.finalText?.startsWith("BEGINxxx"));
+      assert.ok(outcome.finalText?.endsWith("x\nORBITA-STATUS: done"));
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});

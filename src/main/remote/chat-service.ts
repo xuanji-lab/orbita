@@ -223,6 +223,11 @@ const NOT_MINE_STOP = "this session was not started by you; only the person who 
 const PAST_END = 2 ** 40;
 /** 结束后读回合输出的最后这么多字节（同 detectTurnFailure 的窗口） */
 const TAIL_WINDOW = 262_144;
+/**
+ * 尾窗里没找到 result 行（这一行本身比尾窗还长，尾窗从行中间开始）时，再从末尾往前读这么多字节找一次。
+ * 只在结束了、又没找到回答时读一次（助手一页 256 KB，至多 16 次 ssh）；再长的回答当没有
+ */
+const RESULT_WINDOW_MAX = 4 * 1024 * 1024;
 
 /** persisted 表的上限：只有最近几条消息会被 partial 用到 */
 const PERSISTED_KEEP = 200;
@@ -1268,11 +1273,18 @@ export class RemoteChatService {
         turnId,
         offset: Math.max(0, probe.size - TAIL_WINDOW),
       });
-      const failure = parseTurnFailure(turnId, { data: tail.data });
+      let data = tail.data;
+      let finalText = lastResultText(data);
+      if (finalText === null && probe.size > TAIL_WINDOW) {
+        // result 行比尾窗还长：往前多读一段，逐页接起来再找
+        data = await this.readTurnRange(resolved.host.ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
+        finalText = lastResultText(data);
+      }
+      const failure = parseTurnFailure(turnId, { data });
       return {
         state: "ended",
         failure: failure === null ? null : { code: failure.code, detail: failure.detail },
-        finalText: lastResultText(tail.data),
+        finalText,
       };
     } catch (error) {
       if (error instanceof HelperTransportError) return { state: "unreachable", detail: error.message };
@@ -1282,6 +1294,19 @@ export class RemoteChatService {
       // 助手回了看不懂的东西等：不当结束（会话可能还在跑），当这一次没问到
       return { state: "unreachable", detail: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  /** 一轮输出的 [from, to) 字节，按助手的页（256 KB）接起来 */
+  private async readTurnRange(target: string, sessionId: string, turnId: string, from: number, to: number): Promise<string> {
+    let offset = from;
+    let data = "";
+    while (offset < to) {
+      const page = await tailTurn(this.deps.exec, target, { sessionId, turnId, offset });
+      if (page.offset <= offset) break;
+      data += page.data;
+      offset = page.offset;
+    }
+    return data;
   }
 
   /**
