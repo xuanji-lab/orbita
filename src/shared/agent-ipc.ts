@@ -402,6 +402,11 @@ export const ipcChannels = {
    */
   docxRelease: "docx:release",
   /**
+   * 更新租约的 owner 元数据（活跃标签的会话 / 工作区变了）：带当前令牌 + 当前 target，
+   * 主进程验证令牌 / 窗口 / 文档后更新，agent 路由据此按新会话 / 工作区找到这个标签。
+   */
+  docxLeaseUpdate: "docx:lease-update",
+  /**
    * agent 的 `edit_docx`：主进程把请求转给 renderer 里**活的** docx 编辑器（`docx.ts` 的
    * `DocxEditRequestMessage`），由它按锚点写 tracked-changes 修订。renderer 用
    * `docxEditReply` 回执——写入口只能是一个（活的编辑器），agent 不碰磁盘。

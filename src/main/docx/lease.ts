@@ -11,8 +11,17 @@
  *      + `dev:ino`（NTFS / ext4 上硬链接共享同一个 inode）。同一份文件的别名路径、大小写
  *      变体、硬链接都落到同一个 key。拿不到 inode 的文件系统退回 realpath 小写。
  *   2. **租约带令牌（leaseId）**：renderer 卸载时拿它来还，主进程只认「同一条 + 同一个
- *      webContents」。React StrictMode 的重复挂载 / 乱序卸载因此不会误删后一条租约，
+ *      窗口」。React StrictMode 的重复挂载 / 乱序卸载因此不会误删后一条租约，
  *      还权是幂等的（还两次、还一条已被替换的，都只是 no-op）。
+ *      **owner 键是 webContentsId + sessionId + workspaceId**（2026-12-21 三轮）：同一
+ *      窗口里不同会话 / 工作区的标签打开同一份文档，不是同一个写者——后开者只读，
+ *      不能像「同一 owner 重开」（StrictMode / 重载）那样轮换令牌接管。
+ *      **但 owner 的会话 / 工作区是会变的元数据**（四轮）：新任务从 null 拿到正式
+ *      sessionId、切了工作区——活跃标签凭令牌发 `updateOwner`（`docx:lease-update`）
+ *      更新它，重读盘凭令牌 `reuse`（`acquire` 的 `reuseLeaseId`）更新并轮换令牌；
+ *      新标签没有令牌、别的标签的令牌文档对不上，都改不了。**保存只认令牌 + 窗口 +
+ *      文档身份**（`canWrite` + `docxSaveDenial`），不再比请求里的会话 / 工作区——
+ *      否则用户换一下工作区、或者新任务刚拿到 sessionId，就把自己的保存挡在门外。
  *   3. **窗口侧的生命周期由主进程兜底**：导航（整页刷新）、渲染进程没了、webContents
  *      销毁都收掉它名下的全部租约——renderer 崩溃时来不及还，不能让那份文件永远写不了。
  *   4. **保存换 inode 要重绑**（2026-12-21 二轮）：保存走「临时文件 + rename」，落盘后
@@ -40,6 +49,14 @@ export interface DocxLeaseOwner {
   webContentsId: number;
   sessionId: string | null;
   workspaceId: string | null;
+}
+
+/**
+ * 是不是同一个写者。三样都要对上：同一个窗口里不同会话 / 工作区的两个标签是**两个**
+ * owner——它们看到的是两份独立的编辑器状态，不能共享一份写权。
+ */
+export function sameDocxLeaseOwner(a: DocxLeaseOwner, b: DocxLeaseOwner): boolean {
+  return a.webContentsId === b.webContentsId && a.sessionId === b.sessionId && a.workspaceId === b.workspaceId;
 }
 
 export interface DocxLease {
@@ -96,10 +113,18 @@ export async function docxIdentity(path: string): Promise<DocxIdentity | null> {
   return { key: docxPathKey(real), path: real };
 }
 
+/** 租约指向的是不是这份文档（身份 key 或正规路径；保存换 inode 之后路径仍对得上） */
+function sameDocument(lease: DocxLease, identity: DocxIdentity): boolean {
+  return lease.key === identity.key || docxPathKey(lease.path) === docxPathKey(identity.path);
+}
+
 /**
  * 保存前的写权判定。`null` = 放行；否则是拒绝原因（两种都回结构化 read-only、一个字节不写）：
- * - `not-owner`：令牌不在 / 不是这个窗口的；
+ * - `not-owner`：令牌不在 / 不是这个窗口的（别的标签没令牌，自然落这里）；
  * - `other-document`：令牌是这个窗口的，但它绑在另一份文档上（同一窗口开着两个标签）。
+ *
+ * **不比请求里的 session / workspace**（四轮）：那两样是 owner 的元数据，会随新任务
+ * 拿到 sessionId、切工作区、重读盘而变；保存的授权是令牌 + 窗口 + 文档身份。
  */
 export function docxSaveDenial(
   leases: Pick<DocxLeaseRegistry, "canWrite" | "get">,
@@ -115,21 +140,59 @@ export function docxSaveDenial(
 
 /**
  * 写权租约表。持有关系只存内存（应用进程退出就没了——没有要跨会话保留的理由）。
- */export class DocxLeaseRegistry {
+ */
+export class DocxLeaseRegistry {
   private readonly byKey = new Map<string, DocxLease>();
   private readonly byLeaseId = new Map<string, DocxLease>();
   private readonly watched = new Set<number>();
 
   /**
-   * 申请写权。同一个窗口重复申请（重载 / 重挂载 / StrictMode）总是放行，并换发新令牌——
-   * 旧令牌的还权随后到来就是 no-op，不会把新租约收掉。
+   * 申请写权。**同一个 owner**（同窗口 + 同会话 + 同工作区）重复申请（StrictMode / 重挂载）
+   * 总是放行并换发新令牌——旧令牌的还权随后到来就是 no-op，不会把新租约收掉。不同 owner
+   * （别的窗口，或同一窗口里的另一个会话 / 工作区标签）一律只读，保住先开者的租约与令牌。
+   *
+   * `reuseLeaseId`（四轮）：同一活跃标签「重新读盘」时手里那条令牌。令牌在、同窗口、且
+   * 指着**同一份文档**，就视为本标签重开：更新 owner 元数据并轮换令牌（新标签没令牌、
+   * 别的标签的令牌对不上文档，都走不到这条，仍按普通申请只读）。
    */
-  acquire(input: { key: string; path: string; owner: DocxLeaseOwner }): DocxLeaseGrant {
+  acquire(input: {
+    key: string;
+    path: string;
+    owner: DocxLeaseOwner;
+    reuseLeaseId?: string | null;
+  }): DocxLeaseGrant {
+    const reuse =
+      typeof input.reuseLeaseId === "string" && input.reuseLeaseId !== ""
+        ? this.byLeaseId.get(input.reuseLeaseId)
+        : undefined;
+    if (
+      reuse !== undefined &&
+      reuse.owner.webContentsId === input.owner.webContentsId &&
+      (reuse.key === input.key || docxPathKey(reuse.path) === docxPathKey(input.path))
+    ) {
+      return this.rotate(reuse, input);
+    }
     const existing = this.byKey.get(input.key);
-    if (existing !== undefined && existing.owner.webContentsId !== input.owner.webContentsId) {
+    if (existing !== undefined && !sameDocxLeaseOwner(existing.owner, input.owner)) {
       return { granted: false, lease: existing };
     }
-    if (existing !== undefined) this.byLeaseId.delete(existing.leaseId);
+    return this.rotate(existing, input);
+  }
+
+  /** 换发令牌 / 更新 owner 元数据 / 重挂身份。`existing` 为 undefined 时新建一条。 */
+  private rotate(
+    existing: DocxLease | undefined,
+    input: { key: string; path: string; owner: DocxLeaseOwner },
+  ): DocxLeaseGrant {
+    if (existing !== undefined) {
+      if (this.byKey.get(existing.key) === existing) this.byKey.delete(existing.key);
+      this.byLeaseId.delete(existing.leaseId);
+    }
+    // 新身份上若压着另一条（陈旧）租约，让它让位：磁盘上只有这一份，写者只能一个
+    const clash = this.byKey.get(input.key);
+    if (clash !== undefined && clash !== existing) this.byLeaseId.delete(clash.leaseId);
+    // 新对象而不是改旧对象：旧 grant / 旧引用保留它们那一代的令牌与 owner，不会被
+    // 后来的轮换悄悄改写（测试与调用方拿到的都是那一刻的快照）。
     const lease: DocxLease = {
       key: input.key,
       path: input.path,
@@ -139,6 +202,28 @@ export function docxSaveDenial(
     this.byKey.set(lease.key, lease);
     this.byLeaseId.set(lease.leaseId, lease);
     return { granted: true, lease };
+  }
+
+  /**
+   * 更新租约的 owner 元数据（活跃标签的会话 / 工作区变了：新任务拿到正式 sessionId、
+   * 切了工作区）。只认**令牌 + 同窗口 + 同一份文档**——别的标签没有令牌或文档对不上，
+   * 改不了。返回更新后的租约；验证不过回 undefined。
+   */
+  updateOwner(input: {
+    leaseId: string;
+    webContentsId: number;
+    identity: DocxIdentity;
+    owner: DocxLeaseOwner;
+  }): DocxLease | undefined {
+    const lease = this.byLeaseId.get(input.leaseId);
+    if (lease === undefined || lease.owner.webContentsId !== input.webContentsId) return undefined;
+    if (!sameDocument(lease, input.identity)) return undefined;
+    lease.owner = {
+      webContentsId: input.webContentsId,
+      sessionId: input.owner.sessionId,
+      workspaceId: input.owner.workspaceId,
+    };
+    return lease;
   }
 
   /** 按令牌还权；只有租约还在、且是这个窗口的才真的收掉。幂等。 */
@@ -205,7 +290,10 @@ export function docxSaveDenial(
     return this.byLeaseId.get(leaseId);
   }
 
-  /** 这个窗口拿着这条令牌时才有写权（保存走这条；令牌不对 = 只读） */
+  /**
+   * 这个窗口拿着这条令牌时才有写权（保存走这条；令牌不对 = 只读）。文档是不是这一份
+   * 由 `docxSaveDenial` 另比；会话 / 工作区不参与保存授权（见文件头第 2 条）。
+   */
   canWrite(leaseId: string, webContentsId: number): boolean {
     const lease = this.byLeaseId.get(leaseId);
     return lease !== undefined && lease.owner.webContentsId === webContentsId;

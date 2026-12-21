@@ -3814,7 +3814,7 @@ export const zh: Messages = {
     /* 写权在另一个窗口（同一份 docx 只有一个窗口能写） */
     readOnly: "只读",
     readOnlyElsewhere:
-      "这份文档正在另一个窗口里编辑，这里只能看。那个窗口关掉这份文档后，点「重新读盘」就能在这里编辑。",
+      "这份文档正在另一个标签页或窗口里编辑，这里只能看。那边关掉这份文档后，点「重新读盘」就能在这里编辑。",
     readOnlyWriteDenied: "保存被拒绝了：这份文档的写权已经不在这个窗口。",
     readOnlyCannotEdit: "这份文档现在由另一个窗口编辑，这个窗口不能改。",
     retrySave: "重试保存",

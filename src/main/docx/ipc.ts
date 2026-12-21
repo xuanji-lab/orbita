@@ -13,6 +13,8 @@
  *      `docx:save` 必须带令牌，非持有者回 `read-only`、一个字节都不写；`docx:release`
  *      还权。窗口导航 / 渲染进程崩溃 / webContents 销毁由租约兜底收掉。
  *      同一窗口的 open 按到达次序串行（`SerialQueue`）；保存落盘后按新 inode 重绑租约。
+ *      四轮：保存授权只认令牌 + 窗口 + 文档身份（不比请求的会话 / 工作区）；活跃标签
+ *      可用 `docx:lease-update` 更新租约的会话 / 工作区，重读盘用 `reuseLeaseId` 续租。
  *   3. **agent 的 `edit_docx` 中转**：按租约找到持有写权的窗口（`dispatch.ts`），并把
  *      会话 / 工作区对不上的请求拒在门外——另一条会话的 agent 不能改这一份。
  */
@@ -21,13 +23,15 @@ import { ipcChannels } from "../../shared/agent-ipc.ts";
 import {
   isDocxFile,
   type DocxEditReplyMessage,
+  type DocxLeaseUpdateRequest,
+  type DocxLeaseUpdateResult,
+  type DocxOpenRequest,
   type DocxOpenResult,
   type DocxReleaseRequest,
   type DocxReleaseResult,
   type DocxSaveRequest,
   type DocxSaveResult,
 } from "../../shared/docx.ts";
-import type { FileListRequest } from "../../shared/files.ts";
 import type { SessionStore } from "../session/store.ts";
 import type { WorkspaceStore } from "../workspace/store.ts";
 import { resolveFileRoots } from "../files/roots.ts";
@@ -56,12 +60,12 @@ const docxOpenQueue = new SerialQueue();
  * 不进工作区——工作区里多出来的文件会出现在文件面板与 git 状态里。
  */
 export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionStore, backupDir: string): void {
-  ipcMain.handle(ipcChannels.docxOpen, (event, req: FileListRequest): Promise<DocxOpenResult> => {
+  ipcMain.handle(ipcChannels.docxOpen, (event, req: DocxOpenRequest): Promise<DocxOpenResult> => {
     const queueKey = `${event.sender.id}\u0000${docxPathKey(req.dir)}`;
     return docxOpenQueue.run(queueKey, () => openDocx(event, req));
   });
 
-  async function openDocx(event: Electron.IpcMainInvokeEvent, req: FileListRequest): Promise<DocxOpenResult> {
+  async function openDocx(event: Electron.IpcMainInvokeEvent, req: DocxOpenRequest): Promise<DocxOpenResult> {
     const roots = await resolveFileRoots(workspaces, sessions, req);
     // 打开也走 whitelistedTargetPath：文件在打开这一刻已经被外部删掉时，要回
     // invalid(missing) 让面板说一句人话，而不是把「目录不存在」的原始报错糊上去
@@ -82,6 +86,9 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     const grant = docxLeases.acquire({
       key: identity.key,
       path: identity.path,
+      // 重新读盘：活跃标签带着自己当前那条令牌来，验证通过就续租（更新 owner + 轮换令牌）。
+      // 新标签没有令牌、别的标签的令牌对不上文档，都走普通申请（另一会话只读）。
+      reuseLeaseId: typeof req.reuseLeaseId === "string" ? req.reuseLeaseId : null,
       owner: {
         webContentsId: event.sender.id,
         sessionId: req.sessionId ?? null,
@@ -103,8 +110,9 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
   ipcMain.handle(ipcChannels.docxSave, async (event, req: DocxSaveRequest): Promise<DocxSaveResult> => {
     /*
      * 写权先判：不是持有者的保存**一个字节都不动**（P0-2）。令牌是主进程发的，要同时
-     * 对上 webContents 与**这一份**文档（同一窗口开着两个标签时，拿 A 的令牌写 B
-     * 仍是非持有者）。
+     * 对上窗口与**这一份**文档（另一个标签没令牌、或拿别的文档的令牌写都不算数）；
+     * **不比请求的会话 / 工作区**——那两样是 owner 元数据，会随新任务拿到 sessionId、
+     * 切工作区而变，拿它们卡保存等于用户换个工作区就把自己挡在门外。
      */
     if (typeof req.leaseId !== "string" || !docxLeases.canWrite(req.leaseId, event.sender.id)) {
       return { kind: "read-only", reason: "not-owner" };
@@ -147,6 +155,31 @@ export function registerDocxIpc(workspaces: WorkspaceStore, sessions: SessionSto
     if (typeof req.leaseId !== "string") return { released: false };
     return { released: docxLeases.release(req.leaseId, event.sender.id) };
   });
+
+  // 活跃标签的会话 / 工作区变了（新任务拿到正式 sessionId、切工作区）：更新租约的 owner
+  // 元数据，agent 的 edit_docx 才能按完整 owner 找到这个标签。只验证令牌 + 窗口 + 文档
+  // （不要求目标在新根的 whitelist 里：文档已经在这个标签里打开着，租约本身就是授权）。
+  ipcMain.handle(
+    ipcChannels.docxLeaseUpdate,
+    async (event, req: DocxLeaseUpdateRequest): Promise<DocxLeaseUpdateResult> => {
+      if (typeof req.leaseId !== "string" || req.target === undefined || typeof req.target.dir !== "string") {
+        return { updated: false };
+      }
+      const identity = await docxIdentity(req.target.dir);
+      if (identity === null) return { updated: false };
+      const lease = docxLeases.updateOwner({
+        leaseId: req.leaseId,
+        webContentsId: event.sender.id,
+        identity,
+        owner: {
+          webContentsId: event.sender.id,
+          sessionId: req.target.sessionId ?? null,
+          workspaceId: req.target.workspaceId ?? null,
+        },
+      });
+      return { updated: lease !== undefined };
+    },
+  );
 
   // renderer 对 agent 编辑请求的回执。迟到的回执（已超时）直接丢弃——丢弃比结算两次安全
   ipcMain.handle(ipcChannels.docxEditReply, (event, reply: DocxEditReplyMessage): void => {

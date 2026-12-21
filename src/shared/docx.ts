@@ -91,6 +91,17 @@ export function sameDocxPath(a: string, b: string): boolean {
 export type DocxTarget = FileListRequest;
 
 /**
+ * `docx:open` 的请求。
+ *
+ * `reuseLeaseId`（四轮）：同一活跃标签「重新读盘」时带上它当前持有的写权令牌。主进程
+ * 验证（令牌在、同窗口、同一份文档）后更新 owner 元数据并轮换令牌，标签保住写权；
+ * 新标签没有令牌、别的标签的令牌文档对不上，都仍按普通申请（另一会话只读）。
+ */
+export interface DocxOpenRequest extends FileListRequest {
+  reuseLeaseId?: string | null;
+}
+
+/**
  * 打不开的原因：`password` 是加密包（OLE2 容器），`not-docx` 不是 zip，`corrupt` 是
  * zip 里没有正文，`missing` 是文件在打开这一刻已经不在了（外部删除 / 改名——
  * 同一份文档可能正开着编辑器，用户在别处把它删了，再点刷新）。
@@ -340,4 +351,22 @@ export interface DocxReleaseRequest {
 /** `docx:release` 的回执：租约还在且属于这个窗口才算 `released:true`；重复还权是 no-op */
 export interface DocxReleaseResult {
   released: boolean;
+}
+
+/**
+ * `docx:lease-update`：活跃标签的会话 / 工作区变了（新任务从 null 拿到正式 sessionId、
+ * 切了工作区），把租约的 owner 元数据改成当前的 `target`。幂等：重复 / 迟到的更新
+ * 只要令牌还在就只是再写一次同样的值。
+ *
+ * 主进程验证**令牌 + 同窗口 + 同一份文档**；另一标签没有令牌 / 文档对不上，回
+ * `updated:false`。这样 agent 的 `edit_docx` 按完整 owner（窗口 + 会话 + 工作区）路由时
+ * 不会因为用户换了工作区就拒掉正确的标签。
+ */
+export interface DocxLeaseUpdateRequest {
+  leaseId: string;
+  target: DocxTarget;
+}
+
+export interface DocxLeaseUpdateResult {
+  updated: boolean;
 }

@@ -132,26 +132,40 @@ export function DocxView(props: {
   /** 页数粗估超过上限时，用户仍然坚持打开 */
   const [forced, setForced] = useState(false);
 
+  /**
+   * 这个视图此刻持有的写权令牌（跨「重新读盘」保留）。重新读盘时作为 `reuseLeaseId`
+   * 带给主进程续租；换到新令牌 / 变成只读 / 卸载时把旧令牌还掉（令牌匹配才生效）。
+   */
+  const heldLeaseRef = useRef<string | null>(null);
+  const releaseLease = (leaseId: string): void => {
+    void api.docx.release({ leaseId }).catch(() => {
+      // 还权失败没有可补救的动作：主进程会在窗口销毁 / 导航时收掉它
+    });
+  };
+
   const key = `${request.root}\u0000${request.dir}\u0000${request.extraWorkspaceId ?? ""}\u0000${props.reloadToken}\u0000${attempt}`;
   useEffect(() => {
     let alive = true;
     setState({ status: "loading" });
+    const reuseLeaseId = heldLeaseRef.current;
     api.docx
-      .open(request)
+      .open(reuseLeaseId === null ? request : { ...request, reuseLeaseId })
       .then((result) => {
         if (!alive) {
           /*
            * 打断的打开：这份结果没人接（切走了 / 换文件了），但主进程已经按它登记了
            * 写权。没人接的租约必须在这里还掉，否则它要等到整个窗口关掉才释放
-           * （另一份窗口会一直看到「另一个窗口在编辑」）。令牌匹配才生效，所以
-           * 如果新一次打开已经换发了租约，这一次还权只是 no-op。
+           * （另一份标签页会一直看到「另一个标签页或窗口在编辑」）。令牌匹配才生效，
+           * 所以如果新一次打开已经换发了租约，这一次还权只是 no-op。
            */
-          if (result.kind === "docx" && result.leaseId !== null) {
-            void api.docx.release({ leaseId: result.leaseId }).catch(() => undefined);
-          }
+          if (result.kind === "docx" && result.leaseId !== null) releaseLease(result.leaseId);
           return;
         }
         if (result.kind === "docx") {
+          const previous = heldLeaseRef.current;
+          heldLeaseRef.current = result.leaseId;
+          // 续租会轮换令牌：旧令牌在这里还掉（已被替换 → no-op）；只读则把旧令牌还掉
+          if (previous !== null && previous !== result.leaseId) releaseLease(previous);
           setState({
             status: "ready",
             data: result.data,
@@ -164,10 +178,15 @@ export function DocxView(props: {
             writable: result.writable,
             leaseId: result.leaseId,
           });
-        } else if (result.kind === "too-large") {
-          setState({ status: "too-large", limit: result.limit, size: result.size });
         } else {
-          setState({ status: "invalid", reason: result.reason });
+          const previous = heldLeaseRef.current;
+          heldLeaseRef.current = null;
+          if (previous !== null) releaseLease(previous);
+          if (result.kind === "too-large") {
+            setState({ status: "too-large", limit: result.limit, size: result.size });
+          } else {
+            setState({ status: "invalid", reason: result.reason });
+          }
         }
       })
       .catch((cause: unknown) => {
@@ -186,15 +205,31 @@ export function DocxView(props: {
    * 乱序卸载（React StrictMode）不会把后来那条租约收掉；主进程那边还权幂等。
    * 窗口销毁 / 导航时 renderer 来不及还也没关系，主进程按 webContents 兜底收。
    */
-  const leaseId = state.status === "ready" ? state.leaseId : null;
   useEffect(() => {
-    if (leaseId === null) return undefined;
     return () => {
-      void api.docx.release({ leaseId }).catch(() => {
-        // 还权失败没有可补救的动作：主进程会在窗口销毁 / 导航时收掉它
-      });
+      const leaseId = heldLeaseRef.current;
+      heldLeaseRef.current = null;
+      if (leaseId !== null) releaseLease(leaseId);
     };
-  }, [leaseId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /*
+   * 同一活跃标签的会话 / 工作区变了（新任务从 null 拿到正式 sessionId、切了工作区）：
+   * 把租约的 owner 元数据更新成当前的，agent 的 edit_docx 才能按完整 owner 找到这里。
+   * 幂等；只有持有令牌的标签才更新得动（主进程验证令牌 + 窗口 + 文档）。
+   */
+  const activeLeaseId = state.status === "ready" ? state.leaseId : null;
+  const sessionId = request.sessionId;
+  const workspaceId = request.workspaceId;
+  useEffect(() => {
+    if (activeLeaseId === null) return;
+    void api.docx.updateLease({ leaseId: activeLeaseId, target: request }).catch(() => {
+      // 更新失败没有可补救的：下一次会话 / 工作区变化或重读盘会再带当前 target
+    });
+    // request 每次渲染都是新对象：按令牌与会变的这两个字段触发，不按对象身份
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLeaseId, sessionId, workspaceId]);
 
   const openDefault = (): void => {
     void api.files.open(request).catch(() => {

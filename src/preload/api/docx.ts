@@ -13,22 +13,27 @@ import { ipcChannels } from "../../shared/agent-ipc.ts";
 import type {
   DocxEditReplyMessage,
   DocxEditRequestMessage,
+  DocxLeaseUpdateRequest,
+  DocxLeaseUpdateResult,
+  DocxOpenRequest,
   DocxOpenResult,
   DocxReleaseRequest,
   DocxReleaseResult,
   DocxSaveRequest,
   DocxSaveResult,
 } from "../../shared/docx.ts";
-import type { FileListRequest } from "../../shared/files.ts";
 
 export const docxApi = {
   /** 读整份 .docx + 内容 hash（超过上限回 too-large，加密 / 坏包回 invalid） */
-  open: (req: FileListRequest): Promise<DocxOpenResult> => ipcRenderer.invoke(ipcChannels.docxOpen, req),
+  open: (req: DocxOpenRequest): Promise<DocxOpenResult> => ipcRenderer.invoke(ipcChannels.docxOpen, req),
   /** 写回整份 .docx；expectedHash 与磁盘现状不一致回 conflict，不是写权持有者回 read-only */
   save: (req: DocxSaveRequest): Promise<DocxSaveResult> => ipcRenderer.invoke(ipcChannels.docxSave, req),
   /** 还回写权（关标签 / 编辑器卸载）；幂等，迟到或重复的还权不会误删新租约 */
   release: (req: DocxReleaseRequest): Promise<DocxReleaseResult> =>
     ipcRenderer.invoke(ipcChannels.docxRelease, req),
+  /** 更新租约的会话 / 工作区（活跃标签切换上下文）；幂等，验证不过回 updated:false */
+  updateLease: (req: DocxLeaseUpdateRequest): Promise<DocxLeaseUpdateResult> =>
+    ipcRenderer.invoke(ipcChannels.docxLeaseUpdate, req),
   /** 订阅 agent 的 docx 编辑请求；返回值取消订阅（编辑器卸载时必须调，别留一份死宿主） */
   onEditRequest: (handler: (message: DocxEditRequestMessage) => void): (() => void) => {
     const listener = (_event: unknown, message: DocxEditRequestMessage): void => handler(message);

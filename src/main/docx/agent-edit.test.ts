@@ -136,6 +136,99 @@ describe("applyDocxEditRequest", () => {
     assert.equal(sent.length, 0);
   });
 
+  it("同一窗口另一个会话 / 工作区的标签打开：不夺写权；该会话 agent 编辑回 readonly，原会话仍路由", async () => {
+    const target = join(root, "paper-cross-session.docx");
+    await writeFile(target, "PK fake");
+    const { leases, lease } = await leasFor(target, {
+      webContentsId: 7,
+      sessionId: "s1",
+      workspaceId: "w1",
+    });
+    const identity = await docxIdentity(target);
+    assert.ok(identity !== null);
+
+    // 同一 webContents、同工作区，另一个会话的标签试图打开同一份文档
+    const otherSession = leases.acquire({
+      key: identity.key,
+      path: identity.path,
+      owner: { webContentsId: 7, sessionId: "s2", workspaceId: "w1" },
+    });
+    assert.equal(otherSession.granted, false);
+    assert.equal(otherSession.lease.leaseId, lease.leaseId);
+    // 同一会话、另一个工作区同样只读
+    const otherWorkspace = leases.acquire({
+      key: identity.key,
+      path: identity.path,
+      owner: { webContentsId: 7, sessionId: "s1", workspaceId: "w2" },
+    });
+    assert.equal(otherWorkspace.granted, false);
+
+    // 另一会话的 agent 编辑：readonly，不转发
+    sent.length = 0;
+    dispatched.length = 0;
+    const denied = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s2",
+      workspaceId: "w1",
+      request: request(target),
+    });
+    assert.equal(denied.ok === false ? denied.reason : "", "readonly");
+    assert.equal(sent.length, 0);
+
+    // 原会话（第一标签）不受影响：仍路由到原 owner
+    const allowed = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s1",
+      workspaceId: "w1",
+      request: request(target),
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(dispatched[0], lease);
+  });
+
+  it("新任务 null→正式 sessionId / 切工作区：updateOwner 后 agent 按新上下文路由，旧上下文 readonly", async () => {
+    const target = join(root, "paper-lease-update.docx");
+    await writeFile(target, "PK fake");
+    const { leases, lease } = await leasFor(target, {
+      webContentsId: 8,
+      sessionId: null,
+      workspaceId: null,
+    });
+    const identity = await docxIdentity(target);
+    assert.ok(identity !== null);
+
+    // 新任务刚拿到正式 sessionId、会话绑到工作区：活跃标签把租约 owner 更新过去
+    const updated = leases.updateOwner({
+      leaseId: lease.leaseId,
+      webContentsId: 8,
+      identity,
+      owner: { webContentsId: 8, sessionId: "s-real", workspaceId: "w-real" },
+    });
+    assert.equal(updated?.leaseId, lease.leaseId);
+
+    // 新上下文（正式 sessionId + 工作区）：agent 编辑成功路由到该标签
+    sent.length = 0;
+    dispatched.length = 0;
+    const allowed = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s-real",
+      workspaceId: "w-real",
+      request: request(target),
+    });
+    assert.equal(allowed.ok, true);
+    assert.equal(dispatched[0], lease);
+
+    // 旧上下文（null / null 已不是 owner）：readonly，不转发
+    sent.length = 0;
+    const denied = await applyDocxEditRequest(deps(leases), {
+      sessionId: "s-real",
+      workspaceId: null,
+      request: request(target),
+    });
+    assert.equal(denied.ok === false ? denied.reason : "", "readonly");
+    assert.equal(sent.length, 0);
+
+    // 保存授权只看令牌 + 窗口 + 文档：会话 / 工作区变了，令牌依然可写
+    assert.equal(leases.canWrite(lease.leaseId, 8), true);
+  });
+
   it("硬链接别名与大小写变体都认成同一份文档（路由到同一个持有者）", async () => {
     const original = join(root, "paper.docx");
     const alias = join(root, "paper-alias.docx");

@@ -4070,7 +4070,7 @@ export const en = {
     /* the write lease sits in another window (one writer per docx) */
     readOnly: "Read-only",
     readOnlyElsewhere:
-      "This document is being edited in another window, so it is read-only here. Once that window closes this file, press Reload to edit it here.",
+      "This document is being edited in another tab or window, so it is read-only here. Once that tab or window closes this file, press Reload to edit it here.",
     readOnlyWriteDenied: "The save was refused: this window no longer holds the write lease for this document.",
     readOnlyCannotEdit: "This document is open for editing in another window, so it can't be changed here.",
     retrySave: "Retry save",
