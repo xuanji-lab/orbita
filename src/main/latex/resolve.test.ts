@@ -381,3 +381,100 @@ describe("argv 配方", () => {
     ]);
   });
 });
+
+describe("信任闸的事实（spawn 前拒绝的东西在计划里就标出来）", () => {
+  test("安全排版旗标不拒：magic options 原样进 argv，unsafeArgs 为空", () => {
+    const dir = project({
+      "main.tex": [
+        "% !TEX options = -interaction=batchmode -file-line-error -halt-on-error -no-shell-escape -synctex=1",
+        "\\documentclass{article}",
+      ].join("\n"),
+    });
+    const plan = resolveLatexPlan(dir, {});
+    assert.equal(plan.status, "ok");
+    if (plan.status !== "ok") return;
+    assert.deepEqual(plan.unsafeArgs, []);
+    const argv = plan.argv.join(" ");
+    for (const flag of ["-interaction=batchmode", "-file-line-error", "-halt-on-error", "-no-shell-escape", "-synctex=1"]) {
+      assert.ok(argv.includes(flag), `安全旗标 ${flag} 不该被丢掉`);
+    }
+  });
+
+  test("危险的 magic options 逐项标出来源与规则", () => {
+    const dir = project({
+      "main.tex": "% !TEX options = -shell-escape -jobname=evil\n\\documentclass{article}",
+    });
+    const plan = resolveLatexPlan(dir, {});
+    assert.equal(plan.status, "ok");
+    if (plan.status !== "ok") return;
+    assert.deepEqual(plan.unsafeArgs, [
+      { source: "magic-options", token: "-shell-escape", rule: "shell-escape" },
+      { source: "magic-options", token: "-jobname=evil", rule: "job-name" },
+    ]);
+  });
+
+  test("config.args 的 -outdir / -e / -cd / -usepretex 都被拒（描述项目时仍能解析 root）", () => {
+    const dir = project({
+      "main.tex": "\\documentclass{article}",
+      ".orbita/latex.json": JSON.stringify({
+        args: ["-outdir=elsewhere", "-e=print 1", "-cd", "-usepretex", "-auxdir=x"],
+      }),
+    });
+    const plan = resolveLatexPlan(dir, {});
+    assert.equal(plan.status, "ok");
+    if (plan.status !== "ok") return;
+    assert.deepEqual(
+      plan.unsafeArgs.map((entry) => [entry.token, entry.rule]),
+      [
+        ["-outdir=elsewhere", "output-dir"],
+        ["-e=print 1", "perl-eval"],
+        ["-cd", "change-dir"],
+        ["-usepretex", "pretex"],
+        ["-auxdir=x", "aux-dir"],
+      ],
+    );
+  });
+
+  test("白名单之外的新旗标一律不认（不靠黑名单追新旗标）", () => {
+    const dir = project({
+      "main.tex": "% !TEX options = -frobnicate\n\\documentclass{article}",
+    });
+    const plan = resolveLatexPlan(dir, {});
+    assert.equal(plan.status, "ok");
+    if (plan.status !== "ok") return;
+    assert.deepEqual(plan.unsafeArgs, [
+      { source: "magic-options", token: "-frobnicate", rule: "not-allowed" },
+    ]);
+  });
+
+  test("内置配方不需要确认；自定义 recipe 需要确认", () => {
+    const presetDir = project({
+      "main.tex": "\\documentclass{article}",
+      ".orbita/latex.json": JSON.stringify({
+        roots: [{ path: "main.tex", recipeId: "latexmk-xelatex" }],
+        activeRoot: "main.tex",
+      }),
+    });
+    const presetPlan = resolveLatexPlan(presetDir, {});
+    assert.equal(presetPlan.status, "ok");
+    if (presetPlan.status === "ok") {
+      assert.equal(presetPlan.requiresRecipeConfirmation, false);
+      assert.equal(presetPlan.unsafeArgs.length, 0);
+    }
+
+    const customDir = project({
+      "main.tex": "\\documentclass{article}",
+      ".orbita/latex.json": JSON.stringify({ recipe: ["latexmk", "-xelatex", "%DOCFILE%"] }),
+    });
+    const customPlan = resolveLatexPlan(customDir, {});
+    assert.equal(customPlan.status, "ok");
+    if (customPlan.status === "ok") assert.equal(customPlan.requiresRecipeConfirmation, true);
+  });
+
+  test("默认链不需要确认（没有 recipe 也没有配方预设）", () => {
+    const dir = project({ "main.tex": "\\documentclass{article}" });
+    const plan = resolveLatexPlan(dir, {});
+    assert.equal(plan.status, "ok");
+    if (plan.status === "ok") assert.equal(plan.requiresRecipeConfirmation, false);
+  });
+});

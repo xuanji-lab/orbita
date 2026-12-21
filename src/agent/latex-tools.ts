@@ -103,12 +103,22 @@ export function createLatexTools(
             ),
           ]);
     if (!result.ok) {
-      // 并发被拒是「稍后重试」，参数 / 授权失败是「改请求」——模型的两条路完全不同。
-      // reason 由 shared 的 LatexRejectReason 给出，文案保持英文（与其它工具一致）。
+      /*
+       * 三种失败对应三种下一步，文案不能混：
+       * - 自定义配方未确认：只有**用户**能在文件面板确认那条命令，模型改参数重试
+       *   毫无用处（甚至会被当成绕过确认）；
+       * - 危险参数：这是模型能自己改的（删掉写错的旗标）；
+       * - 并发被拒：等一会儿再试。
+       */
       const prefix =
-        result.reason === undefined
-          ? "LaTeX request rejected (fix the arguments or the directory and retry): "
-          : "LaTeX is busy (a build is already running — wait for it to finish, do not queue): ";
+        result.blocked === "recipe-confirmation-required"
+          ? "This project uses a custom LaTeX recipe that only the user can confirm in the file panel — " +
+            "do not retry with different arguments, and do not treat this as a build failure: "
+          : result.blocked === "unsafe-args"
+            ? "LaTeX refused to start because the project asks for unsafe arguments (fix the arguments and retry): "
+            : result.reason === undefined
+              ? "LaTeX request rejected (fix the arguments or the directory and retry): "
+              : "LaTeX is busy (a build is already running — wait for it to finish, do not queue): ";
       throw new Error(`${prefix}${result.error}`);
     }
     return { content: [{ type: "text" as const, text: describe(result.result) }], details: undefined };
@@ -132,7 +142,8 @@ export function createLatexTools(
       "<main>.pdf. Use it whenever the user wants their paper compiled, or after you edited .tex sources and need " +
       "to know whether it still builds. dir defaults to the session working directory; main picks a specific root; " +
       "file is the .tex you just edited, so its \"% !TEX root\" line decides which document gets built. " +
-      "Engine is detected from the document (CJK → xelatex) unless you pass one.",
+      "Engine is detected from the document (CJK → xelatex) unless you pass one. " +
+      "A custom recipe in .orbita/latex.json cannot be confirmed from here: the user must confirm that exact command in the file panel first.",
     promptSnippet:
       "Compile a LaTeX project with latexmk; returns status, pages, errors with file:line and raw lines, the log path, and the command that ran.",
     promptGuidelines: [
@@ -141,6 +152,7 @@ export function createLatexTools(
       "Diagnostics tagged source blg come from bibtex/biber; fix those in the .bib file, not in the .tex.",
       "The full log is on disk at the path in the `Log:` line — read it with offset when the tail is not enough.",
       "Do not start a second compile while one is running — the same project is mutex-guarded and the call is refused.",
+      "If the result says the custom recipe needs confirmation, ask the user to compile once from the file panel — do not change dir/main/engine to get around it.",
       "Layout warnings (Overfull/Underfull hbox) do not mean the build failed; leave them alone unless the user asks.",
       `Work in ${context.cwd} unless the user points at another directory.`,
     ],

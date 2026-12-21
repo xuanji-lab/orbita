@@ -3538,6 +3538,13 @@ export const zh: Messages = {
     recipeRecommended: "推荐",
     recipeSingleHint: (engine) => `用 ${engine} 跑一次——不含索引、术语表或文献步骤`,
     cleanUnavailable: "这条配方不用 latexmk，没有可用的清理命令",
+    /* ---------- 自定义配方的确认（主进程只回完整命令，句子在这里拼） ---------- */
+    recipeConfirmTitle: "确认自定义编译配方",
+    recipeConfirmBody: "这个项目配置了自定义编译配方，它会直接执行下面这条命令。确认后才会运行：",
+    recipeConfirmRun: "确认并运行",
+    recipeConfirmDismiss: "这次不编",
+    recipeNeedsManualCompile: "自定义编译配方要你手动确认：点「编译」查看完整命令并确认（保存时不会自动运行它）",
+    unsafeArgs: (n) => `有 ${n} 个编译参数不安全，已在启动前拒绝：请删掉主文件头部的选项行或项目配置里的这一项，再编译。`,
     /* ---------- PDF 标签（cap-tabs 里的普通标签） ---------- */
     openPdf: "打开 PDF",
     closePdf: "收起 PDF",
@@ -3577,6 +3584,8 @@ export const zh: Messages = {
       commentPreset: "这一处还没想好，先别动",
       backupFailed: "备份失败",
       compileFailed: "重编失败",
+      recipeNeedsConfirm:
+        "这个项目用的是自定义编译配方，要你在编译条上确认那条命令后才会运行——这里没有编译，也不会自动确认。",
     },
   },
 

@@ -280,6 +280,44 @@ describe("compile_latex —— 失败", () => {
     );
   });
 
+  test("自定义配方未确认：告诉模型「只有用户能在文件面板确认」，不要说改参数重试", async () => {
+    await assert.rejects(
+      () =>
+        runTool({
+          ok: false,
+          blocked: "recipe-confirmation-required",
+          error: "This project uses a custom LaTeX recipe (node build.mjs). A custom recipe runs only after the user confirms that exact command in the file panel.",
+          command: { executable: "node", args: ["build.mjs"], source: "config", cwd: "/repo/paper" },
+          confirmationToken: "a".repeat(64),
+        }),
+      (error: Error) => {
+        assert.match(error.message, /only the user can confirm in the file panel/i);
+        assert.match(error.message, /do not retry with different arguments/i);
+        assert.doesNotMatch(error.message, /fix the arguments/i);
+        assert.doesNotMatch(error.message, /is busy/i);
+        return true;
+      },
+    );
+  });
+
+  test("不安全参数：明确是「改参数重试」，而不是等用户确认", async () => {
+    await assert.rejects(
+      () =>
+        runTool({
+          ok: false,
+          blocked: "unsafe-args",
+          error: "This project asks for LaTeX arguments that are refused before anything is started: -shell-escape (config-args, shell-escape).",
+          unsafeArgs: [{ source: "config-args", token: "-shell-escape", rule: "shell-escape" }],
+        }),
+      (error: Error) => {
+        assert.match(error.message, /unsafe arguments/i);
+        assert.match(error.message, /fix the arguments/i);
+        assert.doesNotMatch(error.message, /file panel/i);
+        return true;
+      },
+    );
+  });
+
   test("未安装：给出安装建议，不排错列表", async () => {
     const text = await runTool({
       ok: true,

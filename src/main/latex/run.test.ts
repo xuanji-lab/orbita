@@ -8,12 +8,20 @@
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { LatexProbe } from "./probe.ts";
-import { cleanArgv, cleanResult, LatexRunner, readLogFile, tailLines } from "./run.ts";
-import { latexMaxConcurrent, LATEX_IDLE_TIMEOUT_MS, LATEX_TOTAL_TIMEOUT_MS, type LatexResult, type LatexRunOutcome } from "../../shared/latex.ts";
+import { cleanArgv, cleanResult, latexConfirmationToken, LatexRunner, readLogFile, tailLines } from "./run.ts";
+import {
+  latexMaxConcurrent,
+  LATEX_IDLE_TIMEOUT_MS,
+  LATEX_TOTAL_TIMEOUT_MS,
+  type LatexCommand,
+  type LatexCompileRequest,
+  type LatexResult,
+  type LatexRunOutcome,
+} from "../../shared/latex.ts";
 
 const roots: string[] = [];
 const nodeExe = process.execPath;
@@ -98,6 +106,36 @@ function resultOf(outcome: LatexRunOutcome): LatexResult {
   return outcome.result;
 }
 
+/**
+ * 自定义配方的两段式编译的第一段：未确认时必须被拦下，并回**完整命令 + 它的指纹**
+ * （`confirmationToken`）。界面确认条拿到的就是这两样，测试照同一条路走。
+ */
+async function confirmationFor(
+  runner: LatexRunner,
+  request: LatexCompileRequest,
+): Promise<{ token: string; command: LatexCommand }> {
+  const first = await runner.compile(request);
+  assert.equal(first.ok, false, "自定义配方未经确认不能开始编译");
+  assert.equal(first.ok ? null : first.blocked, "recipe-confirmation-required");
+  const command = first.ok ? undefined : first.command;
+  const token = first.ok ? undefined : first.confirmationToken;
+  assert.ok(command !== undefined, "拦截时必须回完整命令供界面确认");
+  assert.ok(token !== undefined, "拦截时必须回确认指纹");
+  assert.ok(command.executable.length > 0);
+  assert.equal(command.cwd, resolve(request.dir ?? ""));
+  assert.ok(command.args.length > 0, "自定义配方的 argv 不能是空的");
+  return { token, command };
+}
+
+/**
+ * 两段式编译的第二段：带着**用户看过的那条命令的指纹**重试——与文件面板确认条
+ * 同一个入口。测试里用 node 当假编译器的项目都走这里，不能绕过确认。
+ */
+async function compileConfirmed(runner: LatexRunner, request: LatexCompileRequest): Promise<LatexRunOutcome> {
+  const { token } = await confirmationFor(runner, request);
+  return runner.compile({ ...request, confirmationToken: token });
+}
+
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
@@ -117,6 +155,154 @@ describe("LatexRunner —— 拒绝路径", () => {
     const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
     assert.equal(result.status, "no-main-file");
     assert.match(result.errors[0]?.message ?? "", /No \.tex file/);
+  });
+});
+
+describe("LatexRunner —— 信任闸（危险参数 / 自定义配方确认）", () => {
+  test("自定义配方未确认：不 spawn、不建产物目录，回完整命令", async () => {
+    const dir = project({ "main.tex": "\\documentclass{article}" });
+    // 假编译器一跑就留 marker：用来证明「拒绝发生在 spawn 之前」
+    fakeCompiler(dir, [
+      'import { writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'writeFileSync(join(process.argv[2], ".spawned"), "");',
+    ]);
+
+    const outcome = await new LatexRunner(probe()).compile({ dir });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok ? null : outcome.blocked, "recipe-confirmation-required");
+    assert.equal(outcome.ok ? undefined : outcome.command?.executable, nodeExe);
+    assert.deepEqual(outcome.ok ? undefined : outcome.command?.args, [join(dir, "fake-compiler.mjs"), resolve(dir)]);
+    assert.equal(outcome.ok ? undefined : outcome.command?.cwd, resolve(dir));
+    assert.equal(outcome.ok ? undefined : outcome.command?.source, "config");
+    assert.match(outcome.ok ? "" : (outcome.confirmationToken ?? ""), /^[0-9a-f]{64}$/, "拦截时必须回指纹供界面确认");
+    assert.equal(existsSync(join(dir, ".spawned")), false, "未确认的自定义配方不能被 spawn");
+    assert.equal(existsSync(join(dir, "build")), false, "被拦下时建目录也不算「什么都没发生」");
+  });
+
+  test("用户确认后自定义配方可执行（P0-4：确认路径不是死路）", async () => {
+    const dir = project({ "main.tex": "\\documentclass{article}" });
+    fakeCompiler(dir, [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "const dir = process.argv[2];",
+      'writeFileSync(join(dir, ".spawned"), "");',
+      'mkdirSync(join(dir, "build"), { recursive: true });',
+      'writeFileSync(join(dir, "build", "main.log"), "Output written on build/main.pdf (2 pages, 9 bytes).\\n");',
+      'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake\\n");',
+    ]);
+
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
+    assert.equal(result.status, "ok");
+    assert.equal(result.command?.source, "config");
+    assert.equal(existsSync(join(dir, ".spawned")), true, "确认之后应当真的跑了");
+    assert.equal(result.pages, 2);
+  });
+
+  test("config.args 的 -shell-escape：spawn 前拒绝，带回逐项事实", async () => {
+    const dir = project({
+      "main.tex": "\\documentclass{article}",
+      ".orbita/latex.json": JSON.stringify({ args: ["-shell-escape"] }),
+    });
+
+    const outcome = await new LatexRunner(probe()).compile({ dir });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok ? null : outcome.blocked, "unsafe-args");
+    assert.deepEqual(outcome.ok ? undefined : outcome.unsafeArgs, [
+      { source: "config-args", token: "-shell-escape", rule: "shell-escape" },
+    ]);
+    assert.match(outcome.ok ? "" : outcome.error, /shell-escape/);
+    assert.equal(existsSync(join(dir, "build")), false);
+  });
+
+  test("magic options 的 -outdir 同样拒绝（不能覆盖 outDir）", async () => {
+    const dir = project({
+      "main.tex": "% !TEX options = -outdir=../elsewhere\n\\documentclass{article}",
+    });
+
+    const outcome = await new LatexRunner(probe()).compile({ dir });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok ? null : outcome.blocked, "unsafe-args");
+    const rejected = outcome.ok ? [] : (outcome.unsafeArgs ?? []);
+    assert.equal(rejected.length, 1);
+    assert.equal(rejected[0]?.source, "magic-options");
+    assert.equal(rejected[0]?.token, "-outdir=../elsewhere");
+    assert.equal(rejected[0]?.rule, "output-dir");
+  });
+
+  test("确认配方也绕不过危险参数：参数闸先于配方闸", async () => {
+    const dir = project({ "main.tex": "\\documentclass{article}" });
+    fakeCompiler(dir, ["process.exit(0);"]);
+    // 在同一份配置里再塞一个危险参数（args 与自定义 recipe 同时存在）
+    const configPath = join(dir, ".orbita", "latex.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(configPath, JSON.stringify({ ...config, args: ["-e", "print 1"] }), "utf8");
+
+    // 危险参数闸先于配方闸：token 对不对都轮不到它，任何指纹都该被 unsafe-args 拦下
+    const outcome = await new LatexRunner(probe()).compile({ dir, confirmationToken: "any-token" });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok ? null : outcome.blocked, "unsafe-args");
+    assert.equal(outcome.ok ? undefined : outcome.unsafeArgs?.[0]?.rule, "perl-eval");
+  });
+
+  test("TOCTOU：确认了 A 之后配置被改成 B，旧指纹失效——不 spawn，回 B 的命令与新指纹", async () => {
+    const dir = project({ "main.tex": "\\documentclass{article}" });
+    // A：留下 .spawned-a；B：留下 .spawned-b。两个 marker 一起证明谁真跑过
+    fakeCompiler(dir, [
+      'import { writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'writeFileSync(join(process.argv[2], ".spawned-a"), "");',
+    ]);
+    const runner = new LatexRunner(probe());
+    const confirmed = await confirmationFor(runner, { dir });
+
+    // 用户看到 A、还没点确认：仓库里的 .orbita/latex.json 被改成 B
+    const scriptB = join(dir, "fake-compiler-b.mjs");
+    writeFileSync(
+      scriptB,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'writeFileSync(join(process.argv[2], ".spawned-b"), "");',
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, ".orbita", "latex.json"),
+      JSON.stringify({ recipe: [nodeExe, scriptB, "%DIR%"] }),
+      "utf8",
+    );
+
+    // 点确认：回传的是 A 的指纹，主进程重新解析看到 B → 再次拦下，绝不 spawn
+    const second = await runner.compile({ dir, confirmationToken: confirmed.token });
+    assert.equal(second.ok, false, "确认 A 不等于授权 B");
+    assert.equal(second.ok ? null : second.blocked, "recipe-confirmation-required");
+    assert.equal(second.ok ? undefined : second.command?.args[0], scriptB, "回的是这一次真正会跑的命令 B");
+    assert.notEqual(second.ok ? undefined : second.confirmationToken, confirmed.token, "B 的指纹必须与 A 不同");
+    assert.match(second.ok ? "" : second.error, /changed since it was confirmed/i);
+    assert.equal(existsSync(join(dir, ".spawned-a")), false, "A 不能被跑起来");
+    assert.equal(existsSync(join(dir, ".spawned-b")), false, "B 也不能在没确认前被跑起来");
+
+    // 用户看了新命令、重新确认 B：这一次指纹对上了，B 正常运行
+    const tokenB = second.ok ? undefined : second.confirmationToken;
+    assert.ok(tokenB !== undefined);
+    const third = await runner.compile({ dir, confirmationToken: tokenB });
+    assert.equal(third.ok, true, third.ok ? "" : third.error);
+    assert.equal(existsSync(join(dir, ".spawned-b")), true, "确认 B 之后跑的就是 B");
+    assert.equal(existsSync(join(dir, ".spawned-a")), false, "跑 B 的时候不能顺手把 A 跑了");
+  });
+
+  test("指纹只绑 executable + args + cwd：同一命令稳定，任一改变都会变", () => {
+    const base = { executable: "node", args: ["build.mjs", "paper dir"], cwd: "/repo/paper" };
+    assert.equal(latexConfirmationToken(base), latexConfirmationToken({ ...base }));
+    assert.notEqual(latexConfirmationToken(base), latexConfirmationToken({ ...base, executable: "bash" }));
+    assert.notEqual(latexConfirmationToken(base), latexConfirmationToken({ ...base, args: ["build.mjs"] }));
+    assert.notEqual(latexConfirmationToken(base), latexConfirmationToken({ ...base, cwd: "/repo/other" }));
+    // 参数里的分隔符不能被拼成同一个串：["a b"] 与 ["a", "b"] 不是同一条命令
+    assert.notEqual(
+      latexConfirmationToken({ ...base, args: ["a b"] }),
+      latexConfirmationToken({ ...base, args: ["a", "b"] }),
+    );
   });
 });
 
@@ -143,7 +329,8 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
       pollIntervalMs: 10,
       now: () => clock,
     });
-    const pending = runner.compile({ dir });
+    const { token } = await confirmationFor(runner, { dir });
+    const pending = runner.compile({ dir, confirmationToken: token });
     await sleep(100);
     mkdirSync(join(dir, "build"), { recursive: true });
     const log = join(dir, "build", "main.log");
@@ -174,7 +361,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     ]);
     const runner = new LatexRunner(probe(), { idleTimeoutMs: 400, totalTimeoutMs: 30_000, pollIntervalMs: 50 });
     const started = Date.now();
-    const result = resultOf(await runner.compile({ dir }));
+    const result = resultOf(await compileConfirmed(runner, { dir }));
     const elapsed = Date.now() - started;
     assert.equal(result.status, "timeout");
     assert.equal(result.timeoutKind, "idle");
@@ -196,7 +383,7 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
     const dir = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { idleTimeoutMs: 200, totalTimeoutMs: 700, pollIntervalMs: 50 });
     const started = Date.now();
-    const result = resultOf(await runner.compile({ dir }));
+    const result = resultOf(await compileConfirmed(runner, { dir }));
     const elapsed = Date.now() - started;
     assert.equal(result.status, "timeout");
     assert.equal(result.timeoutKind, "total", "没有日志时不能按静默判卡住");
@@ -220,7 +407,8 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
       now: () => clock,
     });
     let settled = false;
-    const pending = runner.compile({ dir });
+    const { token } = await confirmationFor(runner, { dir });
+    const pending = runner.compile({ dir, confirmationToken: token });
     void pending.then(() => {
       settled = true;
     });
@@ -250,7 +438,8 @@ describe("LatexRunner —— 超时（日志静默与总时长两道闸）", () 
   test("取消：cancelAll 杀掉在编的进程，回 cancelled 而不是挂着", async () => {
     const dir = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { idleTimeoutMs: 30_000, totalTimeoutMs: 30_000 });
-    const pending = runner.compile({ dir });
+    const { token } = await confirmationFor(runner, { dir });
+    const pending = runner.compile({ dir, confirmationToken: token });
     await sleep(300);
     runner.cancelAll();
     const result = resultOf(await pending);
@@ -263,9 +452,10 @@ describe("LatexRunner —— 并发（按内存定上限，满了明确拒绝）
   test("同项目第二次请求被拒；第一次仍按取消收尾", async () => {
     const dir = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 30_000, totalMemoryBytes: 32 * 1024 ** 3 });
-    const first = runner.compile({ dir });
+    const { token } = await confirmationFor(runner, { dir });
+    const first = runner.compile({ dir, confirmationToken: token });
     await sleep(300);
-    const second = await runner.compile({ dir });
+    const second = await runner.compile({ dir, confirmationToken: token });
     assert.equal(second.ok, false);
     assert.equal(second.ok ? null : second.reason, "same-project");
     assert.match(second.ok ? "" : second.error, /already running/i);
@@ -277,9 +467,11 @@ describe("LatexRunner —— 并发（按内存定上限，满了明确拒绝）
     const a = texProject([nodeExe, ...HANG]);
     const b = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 30_000, totalMemoryBytes: 16 * 1024 ** 3 });
-    const first = runner.compile({ dir: a });
+    const tokenA = (await confirmationFor(runner, { dir: a })).token;
+    const tokenB = (await confirmationFor(runner, { dir: b })).token;
+    const first = runner.compile({ dir: a, confirmationToken: tokenA });
     await sleep(300);
-    const second = await runner.compile({ dir: b });
+    const second = await runner.compile({ dir: b, confirmationToken: tokenB });
     assert.equal(second.ok, false, "低内存机不允许第二个编译开跑");
     assert.equal(second.ok ? null : second.reason, "busy");
     assert.match(second.ok ? "" : second.error, /at most 1 at a time/);
@@ -293,10 +485,13 @@ describe("LatexRunner —— 并发（按内存定上限，满了明确拒绝）
     const b = texProject([nodeExe, ...HANG]);
     const c = texProject([nodeExe, ...HANG]);
     const runner = new LatexRunner(probe(), { totalTimeoutMs: 30_000, totalMemoryBytes: 32 * 1024 ** 3 });
-    const first = runner.compile({ dir: a });
-    const second = runner.compile({ dir: b });
+    const tokenA = (await confirmationFor(runner, { dir: a })).token;
+    const tokenB = (await confirmationFor(runner, { dir: b })).token;
+    const tokenC = (await confirmationFor(runner, { dir: c })).token;
+    const first = runner.compile({ dir: a, confirmationToken: tokenA });
+    const second = runner.compile({ dir: b, confirmationToken: tokenB });
     await sleep(400);
-    const third = await runner.compile({ dir: c });
+    const third = await runner.compile({ dir: c, confirmationToken: tokenC });
     assert.equal(third.ok, false);
     assert.equal(third.ok ? null : third.reason, "busy");
     assert.match(third.ok ? "" : third.error, /at most 2 at a time/);
@@ -345,7 +540,7 @@ describe("LatexRunner —— 产物定位（M2）", () => {
     mkdirSync(join(dir, ".orbita"), { recursive: true });
     writeFileSync(join(dir, ".orbita", "latex.json"), JSON.stringify(config), "utf8");
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok");
     assert.equal(result.pages, 2);
     assert.equal(result.pdf, join(resolve(dir), "main.pdf"));
@@ -384,7 +579,7 @@ describe("LatexRunner —— 只把 .pdf 当产物（xelatex 的 .xdv）", () =>
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok");
     assert.equal(result.pdf, join(resolve(dir), "build", "main.pdf"));
     assert.equal(result.pages, 1);
@@ -413,7 +608,7 @@ describe("LatexRunner —— 只把 .pdf 当产物（xelatex 的 .xdv）", () =>
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.pdf, null);
     assert.equal(result.pdfFresh, false);
     // 回 0 却没有 PDF 是假成功，得说清楚（不能悄悄交个 .xdv 蒙混过关）
@@ -446,7 +641,7 @@ describe("LatexRunner —— 只把 .pdf 当产物（xelatex 的 .xdv）", () =>
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok");
     assert.ok(result.pdf !== null && result.pdf.endsWith("main.PDF"), `拿到的是 ${String(result.pdf)}`);
   });
@@ -486,7 +681,7 @@ describe("LatexRunner —— 日志裸文件名与「本次新写」优先", () 
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok", result.errors.map((issue) => issue.message).join(" | "));
     assert.equal(result.pdf, join(resolve(dir), "build", "main.pdf"));
     assert.equal(result.pages, 2);
@@ -517,7 +712,7 @@ describe("LatexRunner —— 日志裸文件名与「本次新写」优先", () 
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok");
     assert.equal(result.pdf, join(resolve(dir), "main.pdf"));
     assert.equal(result.pdfFresh, true);
@@ -543,7 +738,7 @@ describe("LatexRunner —— 日志裸文件名与「本次新写」优先", () 
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.pdf, null);
     assert.equal(result.status, "compile-error");
     const messages = result.errors.map((issue) => issue.message).join(" | ");
@@ -582,7 +777,7 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
     );
 
     const runner = new LatexRunner(probe());
-    const first = resultOf(await runner.compile({ dir }));
+    const first = resultOf(await compileConfirmed(runner, { dir }));
     assert.equal(first.status, "compile-error");
     assert.equal(first.log?.fresh, true);
     assert.equal(first.errors[0]?.file, "main.tex");
@@ -590,7 +785,7 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
     assert.equal(first.pages, 1, "本次写出的日志里的页数应当可用");
     assert.equal(first.pdfFresh, true);
 
-    const second = resultOf(await runner.compile({ dir }));
+    const second = resultOf(await compileConfirmed(runner, { dir }));
     assert.equal(second.status, "compile-error");
     // 关键：诊断信息不能丢——错误照常来自那份没被重写的日志
     assert.equal(second.errors[0]?.file, "main.tex");
@@ -612,7 +807,7 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
       "utf8",
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "compile-error");
     assert.equal(result.log?.fresh, false);
     assert.equal(result.pages, null, "陈旧日志里的 7 页不能当成这一次的");
@@ -651,13 +846,13 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
     );
 
     const runner = new LatexRunner(probe());
-    const first = resultOf(await runner.compile({ dir }));
+    const first = resultOf(await compileConfirmed(runner, { dir }));
     assert.equal(first.status, "ok");
     assert.equal(first.log?.fresh, true);
     assert.equal(first.pages, 3);
     assert.equal(first.pdfFresh, true);
 
-    const second = resultOf(await runner.compile({ dir }));
+    const second = resultOf(await compileConfirmed(runner, { dir }));
     assert.equal(second.status, "ok", "无事可做仍然是一次成功");
     assert.equal(second.log?.fresh, false);
     assert.equal(second.pages, null, "旧日志里的 3 页不能当成这一次的");
@@ -680,7 +875,7 @@ describe("LatexRunner —— 陈旧日志与陈旧 PDF（M3/M4）", () => {
     mkdirSync(join(dir, ".orbita"), { recursive: true });
     writeFileSync(join(dir, ".orbita", "latex.json"), JSON.stringify(config), "utf8");
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "compile-error");
     assert.equal(result.pdf, join(resolve(dir), "build", "main.pdf"));
     assert.equal(result.pdfFresh, false);
@@ -725,7 +920,8 @@ describe("LatexRunner —— 清理辅助文件", () => {
     // 写进 .mjs 的第一行 `-e` 是语法错误，node 立刻退出、锁随之释放，clean 会合理地放行。
     fakeCompiler(dir, ["setTimeout(() => undefined, 60_000);"]);
     const runner = new LatexRunner(probe(), { idleTimeoutMs: 60_000, totalTimeoutMs: 60_000 });
-    const compiling = runner.compile({ dir });
+    const { token } = await confirmationFor(runner, { dir });
+    const compiling = runner.compile({ dir, confirmationToken: token });
     await sleep(200);
     const outcome = await runner.clean(dir);
     assert.equal(outcome.ok, false);
@@ -786,7 +982,7 @@ describe("LatexRunner —— 多产物与 jobname", () => {
       'writeFileSync(join(out, "main.log"), "Output written on build/main.pdf (3 pages, 111 bytes).\\nOutput written on build/appendix.pdf (2 pages, 22 bytes).\\n");',
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok", result.errors.map((item) => item.message).join(" | "));
     assert.equal(result.root?.path, "main.tex");
     assert.equal(result.main, "main.tex");
@@ -820,7 +1016,7 @@ describe("LatexRunner —— 多产物与 jobname", () => {
       { version: 2, activeRoot: "main.tex", roots: [{ path: "main.tex", jobname: "review" }] },
     );
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok", result.errors.map((item) => item.message).join(" | "));
     assert.equal(result.root?.jobname, "review");
     assert.equal(result.pdf, join(resolve(dir), "build", "review.pdf"));
@@ -840,7 +1036,7 @@ describe("LatexRunner —— 多产物与 jobname", () => {
       'writeFileSync(join(out, "main.log"), "Output written on build/main.pdf (1 page, 9 bytes).\\n");',
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok", result.errors.map((item) => item.message).join(" | "));
     const standalone = result.outputs.find((output) => output.path.endsWith("standalone.pdf"));
     assert.ok(standalone !== undefined);
@@ -863,7 +1059,7 @@ describe("LatexRunner —— 多产物与 jobname", () => {
       "for (let i = 0; i < 24; i += 1) writeFileSync(join(out, `extra-${String(i)}.pdf`), '%PDF-1.4 x');",
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "ok", result.errors.map((item) => item.message).join(" | "));
     assert.equal(result.outputs.length, 20);
     assert.equal(result.outputsTruncated, true);
@@ -890,7 +1086,7 @@ l.4 \foo
       "process.exit(1);",
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
 
     // 跑了什么命令：模型要能照着改配方
     assert.ok(result.command !== null);
@@ -941,7 +1137,7 @@ l.4 \foo
       'writeFileSync(join(dir, "build", "main.pdf"), "%PDF-1.4 fake");',
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.status, "warning-only", "引用未定义被 210 条 Overfull 挤掉时状态会错成 ok");
     assert.ok(
       result.diagnostics.some((issue) => issue.code === "citation-undefined"),
@@ -988,7 +1184,7 @@ describe("LatexRunner —— 日志诊断的来源步骤", () => {
       "process.exit(1);",
     ]);
 
-    const result = resultOf(await new LatexRunner(probe()).compile({ dir }));
+    const result = resultOf(await compileConfirmed(new LatexRunner(probe()), { dir }));
     assert.equal(result.steps.at(-1)?.rule, "xelatex");
     const issue = result.diagnostics.find((entry) => entry.source === "log");
     assert.ok(issue !== undefined);

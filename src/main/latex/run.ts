@@ -32,8 +32,14 @@
  *
  * 超时 / 取消都杀**整棵进程树**：latexmk 只是 Perl 驱动，真正干活的是 pdflatex /
  * bibtex 子进程；只杀 latexmk 会留下孤立的引擎进程继续占 CPU 与 .aux。
+ *
+ * 5. **信任闸**（见本文件的 trustGate，在任何 spawn / mkdir 之前）：`args` 与 magic
+ *    options 里的危险旗标一律拒绝；`.orbita/latex.json` 的自定义配方必须先由用户在
+ *    文件面板确认**那一条命令的指纹**（agent 无法代替确认；确认过的命令再被改动，
+ *    旧指纹就失效）。两者都先于进程启动，被拦下时磁盘上不会多出任何东西。
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { totalmem } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
@@ -205,7 +211,48 @@ export class LatexRunner {
     this.running += 1;
     this.progress.set(key, { step: null, run: null });
     try {
-      return { ok: true, result: await this.build(request, dir, key, started) };
+      const requestedEngine = request.engine;
+      const probe = await this.probeEnvironment();
+      if (!probe.ok || probe.latexmk === null) {
+        return {
+          ok: true,
+          result: emptyResult(
+            "not-installed",
+            requestedEngine ?? "pdf",
+            started,
+            [issue(probe.message)],
+            [],
+            requestedEngine === undefined ? "auto" : "request",
+          ),
+        };
+      }
+      const plan = resolveLatexPlan(dir, {
+        ...(request.main === undefined ? {} : { main: request.main }),
+        ...(request.file === undefined ? {} : { file: request.file }),
+        ...(requestedEngine === undefined ? {} : { engine: requestedEngine }),
+        ...(request.boundary === undefined ? {} : { boundary: request.boundary }),
+      });
+      if (plan.status !== "ok") {
+        const candidates = plan.candidates.length === 0 ? "" : ` Candidates: ${plan.candidates.join(", ")}.`;
+        return {
+          ok: true,
+          result: emptyResult(
+            plan.status,
+            requestedEngine ?? "pdf",
+            started,
+            [issue(`${plan.detail}${candidates}`)],
+            plan.candidates,
+            requestedEngine === undefined ? "auto" : "request",
+          ),
+        };
+      }
+      /*
+       * 信任闸：**任何 spawn / mkdir 之前**。危险参数先于配方确认：即使用户确认了一条
+       * 自定义配方，夹在 args / magic options 里的 `-shell-escape` 也不该搭车上路。
+       */
+      const blocked = trustGate(plan, probe.latexmk, request.confirmationToken);
+      if (blocked !== null) return blocked;
+      return { ok: true, result: await this.build(plan, probe.latexmk, request, key, started) };
     } finally {
       this.active.delete(key);
       this.cancelled.delete(key);
@@ -384,42 +431,13 @@ export class LatexRunner {
   }
 
   private async build(
+    plan: LatexPlan,
+    latexmk: string,
     request: LatexCompileRequest,
-    dir: string,
     key: string,
     started: number,
   ): Promise<LatexResult> {
     const requestedEngine = request.engine;
-
-    const probe = await this.probeEnvironment();
-    if (!probe.ok || probe.latexmk === null) {
-      return emptyResult(
-        "not-installed",
-        requestedEngine ?? "pdf",
-        started,
-        [issue(probe.message)],
-        [],
-        requestedEngine === undefined ? "auto" : "request",
-      );
-    }
-
-    const plan = resolveLatexPlan(dir, {
-      ...(request.main === undefined ? {} : { main: request.main }),
-      ...(request.file === undefined ? {} : { file: request.file }),
-      ...(requestedEngine === undefined ? {} : { engine: requestedEngine }),
-      ...(request.boundary === undefined ? {} : { boundary: request.boundary }),
-    });
-    if (plan.status !== "ok") {
-      const candidates = plan.candidates.length === 0 ? "" : ` Candidates: ${plan.candidates.join(", ")}.`;
-      return emptyResult(
-        plan.status,
-        requestedEngine ?? "pdf",
-        started,
-        [issue(`${plan.detail}${candidates}`)],
-        plan.candidates,
-        requestedEngine === undefined ? "auto" : "request",
-      );
-    }
 
     if (this.cancelled.has(key)) {
       return cancelledResult(plan.root, plan.engine, started, requestedEngine === undefined ? "auto" : "request");
@@ -481,7 +499,7 @@ export class LatexRunner {
       if (plan.steps.length > 1) this.progress.set(key, { step: step.tool, run: null });
       const stepStartedAt = this.now() - spawnStartedAt;
       const result = await this.spawnLatexmk(
-        step.command ?? probe.latexmk,
+        step.command ?? latexmk,
         step.argv,
         plan.dir,
         key,
@@ -620,7 +638,7 @@ export class LatexRunner {
       engineSource: plan.engineSource,
       root: plan.root,
       command: {
-        executable: ranStep.command ?? probe.latexmk,
+        executable: ranStep.command ?? latexmk,
         args: [...ranStep.argv],
         source: plan.config.recipe === undefined ? "default" : "config",
         cwd: plan.dir,
@@ -802,6 +820,78 @@ export class LatexRunner {
 function projectKey(dir: string): string {
   // Windows 文件系统大小写不敏感：同一项目的两次请求不该绕过互斥
   return process.platform === "win32" ? dir.toLowerCase() : dir;
+}
+
+/**
+ * 信任闸（**spawn 之前**，也不建目录、不写盘）：
+ *
+ * 1. `args` / magic options 里的危险旗标：拒绝并给出逐项事实（哪个 token、
+ *    写在哪一处、命中哪条规则）——白名单在 shared/latex-recipes.ts。
+ * 2. 自定义配方未经用户确认：回完整命令（executable / args / cwd）与它的指纹
+ *    （`confirmationToken`），由界面展示；用户确认后带着**同一个 token** 重试。
+ *    主进程每次请求都重新解析，再用这次解析出的命令重算 token——确认过 A 之后
+ *    配置被改成 B，旧 token 对不上，会再次拦下并回 B 的命令与新 token（TOCTOU）。
+ *    agent 路径永远拿不到这个确认。
+ *
+ * 顺序固定：危险参数先于配方确认——用户确认了一条配方，也不代表他确认了
+ * 夹在 args / magic options 里的 `-shell-escape`。返回 null = 放行。
+ */
+function trustGate(plan: LatexPlan, latexmk: string, confirmationToken: string | undefined): LatexRunOutcome | null {
+  if (plan.unsafeArgs.length > 0) {
+    const list = plan.unsafeArgs.map((entry) => `${entry.token} (${entry.source}, ${entry.rule})`).join(", ");
+    return {
+      ok: false,
+      blocked: "unsafe-args",
+      error:
+        `This project asks for LaTeX arguments that are refused before anything is started: ${list}. ` +
+        "Remove them from the % !TEX options line or the extra arguments in .orbita/latex.json — " +
+        "the output directory and jobname have their own validated fields, and shell escape has its own recipe preset.",
+      unsafeArgs: plan.unsafeArgs,
+    };
+  }
+  if (plan.requiresRecipeConfirmation) {
+    const command: LatexCommand = {
+      executable: plan.command ?? latexmk,
+      args: plan.argv,
+      source: "config",
+      cwd: plan.dir,
+    };
+    const token = latexConfirmationToken(command);
+    if (confirmationToken === token) return null;
+    /*
+     * 带了 token 但对不上 = 用户在确认条上看到的是**另一条**命令（配置在点确认之前
+     * 被改过 / 文件被换过）。说的不是「稍后重试」，是「再看一眼新的这条」。
+     */
+    const changed = confirmationToken !== undefined;
+    const advice = changed
+      ? "The recipe changed since it was confirmed, so the confirmed command is not the one that would run now. " +
+        "Nothing was started — show the user the new command and let them confirm it again."
+      : "A custom recipe runs only after the user confirms that exact command in the file panel; " +
+        "it cannot be confirmed from here. Ask the user to compile once from the file panel, " +
+        "or switch the project to one of the built-in recipes.";
+    return {
+      ok: false,
+      blocked: "recipe-confirmation-required",
+      error: `This project uses a custom LaTeX recipe (${[command.executable, ...command.args].join(" ")}). ${advice}`,
+      command,
+      confirmationToken: token,
+    };
+  }
+  return null;
+}
+
+/**
+ * 用户确认的到底是**哪一条命令**：`executable + args + cwd` 的 sha256。
+ *
+ * 只覆盖真正决定会发生什么的那三项（`source` 只是展示用的来源标签）。
+ * 用数组 JSON 编码，参数里带空格 / 引号 / 换行都不会与别的组合撞成同一个串。
+ */
+export function latexConfirmationToken(
+  command: Pick<LatexCommand, "executable" | "args" | "cwd">,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify(["orbita-latex-recipe:v1", command.executable, [...command.args], command.cwd]))
+    .digest("hex");
 }
 
 /**

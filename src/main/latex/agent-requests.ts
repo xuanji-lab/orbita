@@ -75,6 +75,13 @@ export async function applyLatexRequest(
       return { ok: false, error: "file must be a relative path inside dir (no absolute paths, no '..')." };
     }
     const engine = isLatexEngine(event.request.engine) ? event.request.engine : undefined;
+    /*
+     * **agent 永远不能确认自定义配方**：`confirmationToken` 只有在文件面板看过那条
+     * 命令之后才会产生，这里不转录它（即使模型在参数里塞了 `confirmationToken`，
+     * 下面的请求对象也没有这个字段）。理由：确认的意义是「人看过这条命令」；让模型
+     * 自报确认等于把任意命令执行变成一个参数。未确认时主进程回 `blocked`，工具文案
+     * 会告诉模型「请让用户在文件面板里确认」。
+     */
     return await runner.compile({
       dir: resolved.cwd,
       ...(main === undefined ? {} : { main }),
