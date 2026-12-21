@@ -9,7 +9,7 @@ import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { RemoteReadResult } from "@shared/remote-sessions";
 import { splitRecords } from "../chat/session-states.ts";
 import { EMPTY_REMOTE_CHAT, mergeRemoteRead, remoteComposerState, transcriptWithPartial, type RemoteChatData } from "./remote-chat.ts";
-import { ECHO_GRACE_MS, echoOf, echoPhase, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
+import { ECHO_GRACE_MS, echoOf, echoPhase, echoStopAnswered, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
 
 const ME = { id: "a".repeat(32), name: "我" };
 const T0 = 1_000_000;
@@ -95,9 +95,9 @@ describe("发出去到落进记录的空档（A1 / A2 / A3）", () => {
   test("记录里多出来的那一行字面不完全一样（云电脑那边改了空白等）：在跑的正是这一轮，也算到了，不画两份", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(data, "第一行\n\n第二行");
-    data = mergeRemoteRead(data, read([...HISTORY, user("u1", "第一行\n第二行 ")], TURN));
+    data = mergeRemoteRead(data, read([...HISTORY, user("u1", "第一行\n第二行 ", T0 + 3_000)], TURN));
     assert.equal(echoPhase(echo, data, T0), "delivered");
-    data = mergeRemoteRead(data, read([...HISTORY, user("u1", "完全不同的转写")], TURN));
+    data = mergeRemoteRead(data, read([...HISTORY, user("u1", "完全不同的转写", T0 + 3_000)], TURN));
     assert.equal(view(data, echo, T0).users.length, 2);
   });
 
@@ -165,5 +165,97 @@ describe("没送到 / 离开再回来（A5）", () => {
     assert.equal(echoOf({ ...ref, mirror: { linkId: "lk-0123456789abcdef" } }), null);
     setEchoOf(ref, null);
     assert.equal(echoOf(ref), null);
+  });
+});
+
+describe("空档里停掉（D1）", () => {
+  // 读结果照 fixture：发话后 700 ms 停，那一行还没落下来（FIXTURE_USER_DELAY_MS 之前），停了之后云电脑没有回合、也没有那一行
+  test("停的回音一到运行态马上收起；下一次确认过的读没有回合、没有这一行，就说没送达，不等宽限", () => {
+    const before = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    let echo = send(before, "空档里停掉");
+    assert.equal(view(before, echo, T0 + 700).running, TURN.turnId);
+    // 回音到的时候手上还是发话前那份（云电脑还没确认过这一轮在跑）
+    echo = echoStopAnswered(echo, TURN.turnId, before);
+    let shown = view(before, echo, T0 + 800);
+    assert.equal(shown.running, null);
+    assert.equal(shown.phase, "pending");
+    assert.equal(shown.users.at(-1), "空档里停掉");
+    // 停了之后重看：没有回合、没有那一行
+    const after = mergeRemoteRead(before, read(HISTORY, null));
+    shown = view(after, echo, T0 + 1_500);
+    assert.equal(shown.phase, "undelivered");
+    assert.equal(shown.running, null);
+    assert.equal(shown.users.at(-1), "空档里停掉");
+    assert.equal(shown.users.filter((text) => text === "空档里停掉").length, 1);
+  });
+
+  test("停了之后那一行还是落下来了：换成那条真记录，只有一份、不再说没送达", () => {
+    const before = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = echoStopAnswered(send(before, "停晚了一点"), TURN.turnId, before);
+    let data = mergeRemoteRead(before, read(HISTORY, null));
+    assert.equal(echoPhase(echo, data, T0 + 1_500), "undelivered");
+    data = mergeRemoteRead(data, read([...HISTORY, user("u1", "停晚了一点", T0 + 3_000)], null));
+    const shown = view(data, echo, T0 + 3_500);
+    assert.equal(shown.phase, "delivered");
+    assert.deepEqual(shown.users, ["整理附录 B 的引理编号", "停晚了一点"]);
+  });
+
+  test("回音之前的那份读说它在跑：也马上收起；之后的读还说在跑就照它", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    let echo = send(data, "停");
+    data = mergeRemoteRead(data, read(HISTORY, TURN));
+    echo = observeEcho(echo, data);
+    echo = echoStopAnswered(echo, TURN.turnId, data);
+    assert.equal(view(data, echo, T0 + 900).running, null);
+    data = mergeRemoteRead(data, read(HISTORY, TURN));
+    assert.equal(view(data, echo, T0 + 1_500).running, TURN.turnId);
+    assert.equal(echoPhase(echo, data, T0 + 1_500), "pending");
+  });
+
+  test("停的是别的回合：不动这一句", () => {
+    const data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = send(data, "x");
+    assert.equal(echoStopAnswered(echo, "ffffffffffff", data), echo);
+  });
+
+  test("没停、这一轮自己结束且云电脑报了失败：照旧马上没送达（不受停的规则影响）", () => {
+    let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = send(data, "自己失败");
+    data = mergeRemoteRead(data, read(HISTORY, null, { turnFailure: { turnId: TURN.turnId, code: "failed", detail: "error: unknown model" } }));
+    const shown = view(data, echo, T0 + 500);
+    assert.equal(shown.phase, "undelivered");
+    assert.equal(shown.running, null);
+  });
+});
+
+describe("发话时手上的记录落后于云电脑（D3）", () => {
+  test("下一次读带来发话前就在的用户消息（别的设备说的），我的回合在跑、那一行没落下：照旧画着那句", () => {
+    // 发话时显示着 [u0, a0]；云电脑上其实已经有 [u0, a0, u1, a1]（u1 是这一轮开始之前别的设备发的）
+    const stale = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = send(stale, "我这句");
+    const behind = [...HISTORY, user("u1", "另一台设备上说的", T0 - 60_000), reply("a1", "收到。")];
+    let data = mergeRemoteRead(stale, read(behind, TURN));
+    let shown = view(data, echo, T0 + 1_000);
+    assert.equal(shown.phase, "pending");
+    assert.equal(shown.users.at(-1), "我这句");
+    assert.equal(shown.running, TURN.turnId);
+    // 时间与回合开始同一毫秒的旧消息也不算（这一轮的那一行一定晚于开始）
+    data = mergeRemoteRead(stale, read([...HISTORY, user("u1", "另一台设备上说的"), reply("a1", "收到。")], TURN));
+    assert.equal(echoPhase(echo, data, T0 + 1_000), "pending");
+    // 我的那一行落下来、字面略有不同：在跑的正是这一轮、时间晚于开始，认它
+    data = mergeRemoteRead(data, read([...behind, user("u2", "我这句 ", T0 + 3_000)], TURN));
+    shown = view(data, echo, T0 + 3_000);
+    assert.equal(shown.phase, "delivered");
+    assert.equal(shown.users.filter((text) => text.startsWith("我这句")).length, 1);
+  });
+
+  test("云电脑不知道这一轮几时开始（startedAt = 0）：只认内容对得上的", () => {
+    const stale = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
+    const echo = send(stale, "我这句");
+    const unknownStart = (records: TranscriptItem[]): RemoteReadResult => read(records, null, { turn: { ...TURN, by: ME, startedAt: 0 } });
+    let data = mergeRemoteRead(stale, unknownStart([...HISTORY, user("u1", "转写不一样", T0 + 3_000)]));
+    assert.equal(echoPhase(echo, data, T0 + 3_000), "pending");
+    data = mergeRemoteRead(data, unknownStart([...HISTORY, user("u1", "转写不一样", T0 + 3_000), user("u2", "我这句", T0 + 3_000)]));
+    assert.equal(echoPhase(echo, data, T0 + 3_000), "delivered");
   });
 });

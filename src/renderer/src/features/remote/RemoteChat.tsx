@@ -47,7 +47,7 @@ import {
   setRemoteChoice,
   type RemoteChoice,
 } from "./remote-choice.ts";
-import { ECHO_GRACE_MS, echoOf, echoPhase, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
+import { ECHO_GRACE_MS, echoOf, echoPhase, echoStopAnswered, itemsWithEcho, observeEcho, setEchoOf, startEcho, turnWithEcho, type RemoteEcho } from "./remote-echo.ts";
 import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
@@ -208,6 +208,14 @@ export function RemoteChat(props: {
     void api.remote
       .stop({ ...ref, turnId: turn.turnId })
       .then((result) => {
+        // 停的是刚发出去、还没落进记录的那一轮：停了 / 本来就没在跑，运行态马上收起，下一次读说没送达就不等宽限
+        if (result.stopped || result.reason === "not-running") {
+          const current = echoOf(ref);
+          if (current !== null) {
+            const answered = echoStopAnswered(current, turn.turnId, dataRef.current);
+            if (answered !== current) setEcho(answered);
+          }
+        }
         if (!result.stopped) setProblem({ kind: "stop", detail: result.detail });
         setWatchNonce((n) => n + 1);
       })
