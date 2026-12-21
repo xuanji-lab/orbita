@@ -29,6 +29,8 @@ export interface StartTurnArgs {
   /** 主机配置里的 claudePath / claudeConfigDir（remote.json），没有传 null */
   claudePath?: string | null;
   claudeConfigDir?: string | null;
+  /** "agent" = 这一轮是我的 Orbita 智能体交来的（交接，shared/handoff.ts）：助手登记主人时另记一笔，列表据此标出来 */
+  via?: "agent";
 }
 
 export type StartTurnResult = { started: true; turnId: string } | { started: false; busy: RemoteAuthor | null };
@@ -46,6 +48,7 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
       claudePath: args.claudePath ?? undefined,
       claudeConfigDir: args.claudeConfigDir ?? undefined,
       identityId: args.identityId,
+      ...(args.via === "agent" ? { via: "agent" } : {}),
     },
   };
   const helperPath = await ensureHelper(exec, target);
@@ -126,4 +129,38 @@ export async function tailTurn(
     done: Reflect.get(data, "done") === true,
     size: typeof Reflect.get(data, "size") === "number" ? (Reflect.get(data, "size") as number) : 0,
   };
+}
+
+/**
+ * 一轮现在怎样了（交接的看守用，main/handoff/）：在跑 / 结束了（失败的分类与原文、最后的回答）/ 连不上。
+ * 结束只认回合进程退出（同 TailTurnResult.done 的说明）。真实一支由 RemoteChatService.turnOutcome 读回合输出的尾部，
+ * fixture 由 RemoteChatFixture.turnOutcome 按合成的时间表给
+ */
+export type TurnOutcome =
+  | { state: "running" }
+  | {
+      state: "ended";
+      /** 失败：auth = Claude Code 登录失效；failed = 出错 / 没起来 / 被杀。null = 正常结束 */
+      failure: { code: "auth" | "failed"; detail: string } | null;
+      /** 这一轮最后的回答（stream-json 的 result 事件的正文）；没有 result 就结束了是 null */
+      finalText: string | null;
+    }
+  | { state: "unreachable"; detail: string };
+
+/** 回合输出（ndjson）里最后一个 result 事件的正文；没有 / 解析不了 = null */
+export function lastResultText(data: string): string | null {
+  let found: string | null = null;
+  for (const line of data.split("\n")) {
+    if (!line.includes('"type":"result"') && !line.includes('"type": "result"')) continue;
+    let obj: unknown;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof obj !== "object" || obj === null || Reflect.get(obj, "type") !== "result") continue;
+    const text: unknown = Reflect.get(obj, "result");
+    if (typeof text === "string") found = text;
+  }
+  return found;
 }

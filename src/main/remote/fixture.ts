@@ -84,6 +84,7 @@ import {
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
 import { sshFingerprint } from "./host-key.ts";
+import type { TurnOutcome } from "./turns.ts";
 import { offlineWorkspace } from "./source.ts";
 import type {
   RemoteAuthor,
@@ -138,6 +139,8 @@ interface Row {
   title: string;
   state?: RemoteSessionState;
   ago: number;
+  /** 开它的人的 Orbita 智能体交给云电脑的（交接）：列表标「智能体交来的」 */
+  byAgent?: true;
 }
 
 function rows(host: string, dir: string, author: RemoteAuthor | null, list: readonly Row[], now: number, prefix: string): RemoteSessionSummary[] {
@@ -149,6 +152,7 @@ function rows(host: string, dir: string, author: RemoteAuthor | null, list: read
     author,
     state: row.state ?? "idle",
     lastActiveAt: now - row.ago,
+    ...(row.byAgent === true ? { byAgent: true as const } : {}),
   }));
 }
 
@@ -163,7 +167,7 @@ const DDPM_ME: readonly Row[] = [
   { title: "推第 3 节的泛化界：把 score matching 误差拆成两项", state: "waiting", ago: 4 * MIN },
   { title: "跑 CIFAR-10 记忆化实验，n=500 到 50k 五档", state: "running", ago: 1 * MIN },
   { title: "核对 Kadkhodaie 2024 的几何自适应论证", state: "running", ago: 6 * MIN },
-  { title: "整理附录 B 的引理编号", ago: 52 * MIN },
+  { title: "整理附录 B 的引理编号", ago: 52 * MIN, byAgent: true },
   { title: "画训练集大小与 FID 的关系图", ago: 3 * HOUR },
   { title: "写 related work 的扩散模型记忆化一段", ago: 5 * HOUR },
   { title: "排查 sampler 步长导致的 NaN", ago: 20 * HOUR },
@@ -179,7 +183,7 @@ const DDPM_SAM: readonly Row[] = [
   { title: "Ablation: remove time embedding, rerun 3 seeds", state: "running", ago: 1 * MIN },
   { title: "把 U-Net 换成 DiT-S，对比泛化差距", state: "running", ago: 2 * MIN },
   { title: "Sweep learning rate for the 50k split", state: "running", ago: 3 * MIN },
-  { title: "生成 1 万张样本算最近邻距离", state: "running", ago: 8 * MIN },
+  { title: "生成 1 万张样本算最近邻距离", state: "running", ago: 8 * MIN, byAgent: true },
   { title: "Draft section 5 experiments text", state: "waiting", ago: 12 * MIN },
   // Sam Lee 开的会话停在等回复：等的是 Sam Lee（只有他能接着聊），不亮橙
   { title: "确认最近邻用 DINOv2 还是像素空间", state: "waiting", ago: 35 * MIN },
@@ -792,6 +796,59 @@ interface ChatState {
    * 到 at 才进 records；在那之前回合已经在跑（锁在），记录里还没有它
    */
   pendingUser?: { id: string; text: string; author: RemoteAuthor; at: number; fail?: string };
+  /** 智能体交来的这一轮（交接，main/handoff/）：到点按合成的结局收尾，不走上面的脚本（有没有人看着都会结束） */
+  handoff?: { turnId: string; endsAt: number; outcome: FixtureHandoffOutcome };
+  /** 交接的回合结束后留下的结局：看守按回合 id 问（turnOutcome） */
+  ended?: Map<string, Extract<TurnOutcome, { state: "ended" }>>;
+}
+
+/**
+ * fixture 里交接的结局，按简报里的记号定（让智能体把记号写进简报即可演）：
+ * fixture-blocked → 卡住要你回答；fixture-auth → 云电脑上 Claude Code 登录失效；fixture-crash → 没有结果就结束了；
+ * 其余 → 做完。fixture-long 让这一轮跑 10 分钟（演在跑、停），否则约 20 秒结束
+ */
+type FixtureHandoffOutcome = "done" | "blocked" | "auth" | "crash";
+
+function fixtureHandoffPlan(text: string): { outcome: FixtureHandoffOutcome; durationMs: number } {
+  const outcome: FixtureHandoffOutcome = text.includes("fixture-blocked")
+    ? "blocked"
+    : text.includes("fixture-auth")
+      ? "auth"
+      : text.includes("fixture-crash")
+        ? "crash"
+        : "done";
+  return { outcome, durationMs: text.includes("fixture-long") ? 600_000 : FIXTURE_HANDOFF_MS };
+}
+
+/** 交接的一轮在 fixture 里跑多久 */
+const FIXTURE_HANDOFF_MS = 20_000;
+
+/** 交接的一轮到点了：按结局落最后一条回答 / 失败，回合结束。变了回 true */
+function settleHandoff(state: ChatState, sessionId: string, now: number): boolean {
+  const handoff = state.handoff;
+  if (handoff === undefined || state.turn === null || state.turn.turnId !== handoff.turnId || now < handoff.endsAt) return false;
+  delete state.handoff;
+  const ended = state.ended ?? new Map<string, Extract<TurnOutcome, { state: "ended" }>>();
+  state.ended = ended;
+  const turnId = handoff.turnId;
+  if (handoff.outcome === "auth") {
+    const detail = "（合成数据）Failed to authenticate. API Error: 401 · Please run /login";
+    state.turnFailure = { turnId, code: "auth", detail };
+    ended.set(turnId, { state: "ended", failure: { code: "auth", detail }, finalText: null });
+  } else if (handoff.outcome === "crash") {
+    ended.set(turnId, { state: "ended", failure: null, finalText: null });
+  } else {
+    const text =
+      handoff.outcome === "blocked"
+        ? "（合成数据）数据集里有两个版本的标注：v1 是人工标的、v2 是模型补标的，结论会差不少。\n\nORBITA-STATUS: blocked — 用 v1 还是 v2 的标注？"
+        : "（合成数据）做完了：三个 seed 都跑完，结果写进 results/handoff.md，均值 FID 18.6。\n\nORBITA-STATUS: done";
+    state.records.push(assistantText(`${sessionId.slice(0, 8)}-handoff-${state.records.length}`, text, now));
+    ended.set(turnId, { state: "ended", failure: null, finalText: text });
+  }
+  state.turn = null;
+  state.partial = null;
+  state.script = [];
+  return true;
 }
 
 /** 发出去到用户那一行落进会话文件隔多久（fixture 演真实的空档；真实的 claude -p 起来要几秒） */
@@ -1214,6 +1271,7 @@ export class RemoteChatFixture {
   read(ref: RemoteSessionRef, cursor: string | undefined): RemoteReadResult {
     if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { ok: false, failure: "offline", detail: FIXTURE_TIMEOUT, fixture: true };
     const state = this.chat(ref);
+    settleHandoff(state, ref.sessionId, Date.now());
     if (FIXTURE_UNSHARED.has(ref.sessionId)) {
       return { ok: false, failure: "missing", detail: "the owner stopped sharing this session", fixture: true };
     }
@@ -1286,6 +1344,11 @@ export class RemoteChatFixture {
       if (state.turn === null) return;
       // 连不上时云电脑上照样在跑，只是看不到：先不往下放，连回来接着放
       if (fixtureHostOffline(this.scene, ref.host, Date.now())) return;
+      // 交接的一轮不放脚本：到点收尾（看守问的时候也会收，谁先到谁收）
+      if (state.handoff !== undefined) {
+        if (settleHandoff(state, ref.sessionId, Date.now())) emit();
+        return;
+      }
       // 发出去的那句还没落进会话文件：到点就落（连同开场那句开始写），不到点什么都不长
       if (state.pendingUser !== undefined) {
         if (landPendingUser(state, Date.now())) emit();
@@ -1350,7 +1413,8 @@ export class RemoteChatFixture {
     this.timers.delete(sessionId);
   }
 
-  send(args: RemoteSendArgs): RemoteSendResult {
+  /** byAgent：智能体交来的（交接）——这一轮按简报里的记号到点收尾，见 fixtureHandoffPlan */
+  send(args: RemoteSendArgs, options: { byAgent?: boolean } = {}): RemoteSendResult {
     if (args.text.includes("离线") || fixtureHostOffline(this.scene, args.host, Date.now())) return { started: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (args.text.includes("没登录")) {
       return { started: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired (/home/dev/.claude expired 2026-12-02)" };
@@ -1371,11 +1435,41 @@ export class RemoteChatFixture {
     // 新回合起来，上一回合的失败清掉、停下时留着的半截回复清掉（契约语义）；用户那一行与开场那句过一会儿一起出现
     state.turnFailure = null;
     state.partial = null;
+    if (options.byAgent === true) {
+      // 交接：简报这一行直接落进记录（不演开场那句），到点按记号收尾
+      const plan = fixtureHandoffPlan(args.text);
+      state.records.push(userItem(id, args.text, now));
+      state.authors.push({ recordId: id, author: me });
+      state.script = [];
+      state.handoff = { turnId, endsAt: now + plan.durationMs, outcome: plan.outcome };
+      return { started: true, turnId };
+    }
     // 模型 / 思考档（2026-12-21）：照收（契约已验过形状）；选 fable 演「这台云电脑用不了这个模型」——几秒后这一轮失败、那一行不来
     const fail = args.model === "fable" ? FIXTURE_MODEL_REFUSED : undefined;
     state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS, ...(fail === undefined ? {} : { fail }) };
     state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + FIXTURE_USER_DELAY_MS + 1_500, 4, SEND_LEAD);
     return { started: true, turnId };
+  }
+
+  /**
+   * 交接的看守问一轮怎样了（同 RemoteChatService.turnOutcome 的形状）：连不上（含 ORBITA_REMOTE_FIXTURE_OFFLINE 的窗口）回
+   * unreachable；还在跑回 running；到点了先收尾再回结局。不认识的回合（应用重启过，fixture 的内存没了）当作「合上电脑的
+   * 那段时间里做完了」：补一条做完的回答再回结局，演重启后接上没交回的活
+   */
+  turnOutcome(ref: RemoteSessionRef, turnId: string): TurnOutcome {
+    if (fixtureHostOffline(this.scene, ref.host, Date.now())) return { state: "unreachable", detail: FIXTURE_TIMEOUT };
+    const state = this.chat(ref);
+    settleHandoff(state, ref.sessionId, Date.now());
+    if (state.turn !== null && state.turn.turnId === turnId) return { state: "running" };
+    const known = state.ended?.get(turnId);
+    if (known !== undefined) return known;
+    const text = "（合成数据）你不在的时候做完了：结果写进 results/handoff.md。\n\nORBITA-STATUS: done";
+    state.records.push(assistantText(`${ref.sessionId.slice(0, 8)}-handoff-${state.records.length}`, text, Date.now()));
+    const outcome: Extract<TurnOutcome, { state: "ended" }> = { state: "ended", failure: null, finalText: text };
+    const ended = state.ended ?? new Map<string, Extract<TurnOutcome, { state: "ended" }>>();
+    ended.set(turnId, outcome);
+    state.ended = ended;
+    return outcome;
   }
 
   stop(args: RemoteStopArgs): RemoteStopResult {
@@ -1384,6 +1478,13 @@ export class RemoteChatFixture {
     if (state.turn === null || state.turn.turnId !== args.turnId) return { stopped: false, reason: "not-running", detail: "这一轮已经结束了" };
     state.turn = null;
     state.script = [];
+    // 交接的一轮被停：看守再问这一轮时回「结束了、没有结果」
+    if (state.handoff !== undefined) {
+      const ended = state.ended ?? new Map<string, Extract<TurnOutcome, { state: "ended" }>>();
+      ended.set(state.handoff.turnId, { state: "ended", failure: null, finalText: null });
+      state.ended = ended;
+      delete state.handoff;
+    }
     // 还没落进会话文件就停了：那一行不会再来（界面那边把这句留着，见 renderer 的 remote-echo.ts）
     delete state.pendingUser;
     // 同真实一支：停下那一刻写出来的半截回复留着、标 stopped（契约 partial.stopped）

@@ -521,3 +521,69 @@ describe("parseTurnFailure", () => {
     assert.equal(parseTurnFailure("t1", { data: "Warning: error: not at the start\n" }), null);
   });
 });
+
+describe("交给云电脑：问一轮的结局（turnOutcome，2026-12-21）", () => {
+  test("在跑 → running；结束 → ended 带最后的 result 正文；智能体开的在账本 start 里记 via agent", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const claudePath = join(rig.rig.fakeBin, "claude");
+      await writeFile(
+        claudePath,
+        [
+          "#!/bin/sh",
+          "cat > /dev/null",
+          'echo \'{"type":"system","subtype":"init"}\'',
+          "sleep 1",
+          // printf %s：dash 的 echo 会把 \\n 变成真换行，result 那一行就断了
+          'printf \'%s\\n\' \'{"type":"result","subtype":"success","is_error":false,"result":"三组都跑完了\\nORBITA-STATUS: done"}\'',
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
+      assert.ok(sent.started, JSON.stringify(sent));
+      assert.deepEqual(await rig.chat.turnOutcome(ref, sent.turnId), { state: "running" });
+      let outcome: unknown = null;
+      await waitFor(async () => {
+        outcome = await rig.chat.turnOutcome(ref, sent.turnId);
+        return (outcome as { state: string }).state === "ended";
+      }, 6000, "回合结束");
+      assert.deepEqual(outcome, { state: "ended", failure: null, finalText: "三组都跑完了\nORBITA-STATUS: done" });
+      const ledger = (await readFile(join(rig.rig.home, ".orbita-shared", "ledger.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { kind: string; via?: string });
+      assert.equal(ledger.find((entry) => entry.kind === "start")?.via, "agent");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("登录失效 → ended + auth；没有这一轮的输出 → ended + failed；连不上 → unreachable", async () => {
+    const rig = await makeChatRig({ fakeClaudeSleep: "0" });
+    try {
+      const claudePath = join(rig.rig.fakeBin, "claude");
+      await writeFile(claudePath, "#!/bin/sh\ncat > /dev/null\necho 'Not logged in · Please run /login' >&2\nexit 1\n", "utf8");
+      const ref = refOf(rig, SID);
+      const sent = await rig.chat.send({ ...ref, isNew: true, text: "交接", byAgent: true });
+      assert.ok(sent.started);
+      let outcome: { state: string; failure?: { code: string } | null; finalText?: string | null } = { state: "running" };
+      await waitFor(async () => {
+        outcome = await rig.chat.turnOutcome(ref, sent.turnId);
+        return outcome.state === "ended";
+      }, 6000, "回合结束");
+      assert.equal(outcome.failure?.code, "auth");
+      assert.equal(outcome.finalText, null);
+      const missing = await rig.chat.turnOutcome(ref, "0123456789ab");
+      assert.equal(missing.state, "ended");
+      assert.equal(missing.state === "ended" ? missing.failure?.code : null, "failed");
+      const offlineChat = new RemoteChatService({
+        exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection timed out", timedOut: false, spawnError: null }),
+        loadConfig: () => Promise.resolve(makeConfig(null)),
+        getSnapshot: () => rig.snapshot,
+        requestSidebarSync: () => undefined,
+      });
+      assert.equal((await offlineChat.turnOutcome(ref, sent.turnId)).state, "unreachable");
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});

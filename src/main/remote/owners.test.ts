@@ -210,3 +210,43 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
     }
   });
 });
+
+describe("智能体开的会话（交给云电脑，2026-12-21）", () => {
+  test("start 带 via agent：owners.json 那条记 via、账本 start 记 via、列表里这条带 byAgent；不带的没有；老的 owners 条目（没有 via）照旧", async () => {
+    const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
+    try {
+      const SID_AGENT = "aaaaaaaa-3333-4333-8333-000000000001";
+      const SID_PLAIN = "aaaaaaaa-3333-4333-8333-000000000002";
+      const { workDir, claudePath } = await prepare(rig);
+      const byAgent = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID_AGENT, prompt: "交接", via: "agent", claudePath, ...ME });
+      assert.ok(byAgent.started);
+      const plain = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID_PLAIN, prompt: "我自己开的", claudePath, ...ME });
+      assert.ok(plain.started);
+      for (const [sid, turnId] of [[SID_AGENT, byAgent.turnId], [SID_PLAIN, plain.turnId]] as const) {
+        await stopTurn(rig.exec, "local", { sessionId: sid, turnId, ...ME });
+        await writeTranscript(join(rig.home, ".claude", "projects"), sid, workDir);
+      }
+      const owners = (await ownersFile(rig)) as { sessionId: string; id: string; via?: string }[];
+      assert.equal(owners.find((entry) => entry.sessionId === SID_AGENT)?.via, "agent");
+      assert.equal(owners.find((entry) => entry.sessionId === SID_PLAIN)?.via, undefined);
+      const ledger = (await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { kind: string; sessionId: string; via?: string });
+      assert.equal(ledger.find((entry) => entry.kind === "start" && entry.sessionId === SID_AGENT)?.via, "agent");
+      assert.equal(ledger.find((entry) => entry.kind === "start" && entry.sessionId === SID_PLAIN)?.via, undefined);
+      const helperPath = await ensureHelper(rig.exec, "local");
+      const listed = await callHelper<{ workspaces: { sessions: { id: string; author: unknown; byAgent?: boolean }[] }[] }>(rig.exec, "local", helperPath, {
+        cmd: "list",
+        args: SAM,
+      });
+      const sessions = new Map(listed.workspaces.flatMap((workspace) => workspace.sessions.map((session) => [session.id, session] as const)));
+      // 队友（Sam）看列表：署名是 Alex，标着是智能体开的
+      assert.deepEqual(sessions.get(SID_AGENT)?.author, ALEX);
+      assert.equal(sessions.get(SID_AGENT)?.byAgent, true);
+      assert.equal(sessions.get(SID_PLAIN)?.byAgent, undefined);
+    } finally {
+      await rig.cleanup();
+    }
+  });
+});

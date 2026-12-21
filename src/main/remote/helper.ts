@@ -361,7 +361,7 @@ def session_used(home, sid, claude_config_dir):
     return False
 
 
-def session_owners(home, people, claim=None):
+def session_owners(home, people, claim=None, via=None):
     # 会话的主人（2026-12-19）：~/.orbita-shared/owners.json = {"owners": [{"sessionId", "id", "at"}]}，只增不改、先登记的为准。
     # 列表的署名与「谁能接着聊 / 停」（require_owner）都只看这一份，界面与拒绝对不上的情况不存在。
     # 来源两处，都在 owners.lock 下写：
@@ -380,7 +380,12 @@ def session_owners(home, people, claim=None):
                     entries.append({"sessionId": sid, "id": pid, "at": now})
                     current[sid] = pid
             if claim is not None and claim[0] not in current:
-                entries.append({"sessionId": claim[0], "id": claim[1], "at": now})
+                entry = {"sessionId": claim[0], "id": claim[1], "at": now}
+                # 智能体交给云电脑的（交接）：主人照旧是这个人，另记一笔 via，列表据此标「智能体交来的」。
+                # 老助手读写 owners.json 时整条照抄（read_entries_raw 保留全部字段），这一笔不会丢
+                if via == "agent":
+                    entry["via"] = "agent"
+                entries.append(entry)
                 current[claim[0]] = claim[1]
             return entries, current
 
@@ -393,11 +398,21 @@ def session_owners(home, people, claim=None):
     return named
 
 
-def require_owner(home, sid, identity_id, claim):
+def agent_sessions(home):
+    # owners.json 里登记时带 via=agent 的会话（智能体交给云电脑的）；读不出 / 老条目都当人开的
+    found = set()
+    for entry in read_entries_raw(home, "owners"):
+        sid = entry.get("sessionId")
+        if entry.get("via") == "agent" and is_uuid(sid):
+            found.add(sid)
+    return found
+
+
+def require_owner(home, sid, identity_id, claim, via=None):
     # 只有开会话的人能接着聊、能停：客户端的主进程按快照先拒一次，这里是第二道。主人是别人的、没有主人的一律拒。
     # claim = 新开、且这个 id 在本机没用过：还没有主人就记我。用过却没有主人的（命令行 / 别的工具开的、改版前出了账本尾窗的）
     # 不认领——同列表里「未署名、谁都只能看」一致
-    owner = session_owners(home, read_people(home), (sid, identity_id) if claim else None).get(sid)
+    owner = session_owners(home, read_people(home), (sid, identity_id) if claim else None, via).get(sid)
     if owner is None or owner["id"] != identity_id:
         raise HelperError("not-owner", "only the person who started this session can continue or stop it")
 
@@ -561,7 +576,7 @@ def workspace_of(cwd, dirs):
     return best
 
 
-def scan_session(path, sid, now, home, authors, dirs):
+def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset()):
     try:
         stat = os.stat(path)
     except OSError:
@@ -578,7 +593,7 @@ def scan_session(path, sid, now, home, authors, dirs):
         return None
     live = live_turn(home, sid)
     state = "running" if live is not None else classify_state(last_message_line(tail_objs, head_objs), stat.st_mtime, now)
-    return {
+    info = {
         "id": sid,
         "dir": workspace,
         "title": pick_title(head_objs, tail_objs),
@@ -586,6 +601,10 @@ def scan_session(path, sid, now, home, authors, dirs):
         "lastActiveAt": int(stat.st_mtime * 1000),
         "author": authors.get(sid),
     }
+    # 只在是的时候带：老客户端不认这个键，照旧显示
+    if sid in agent_sids:
+        info["byAgent"] = True
+    return info
 
 
 def cmd_list(args):
@@ -596,6 +615,7 @@ def cmd_list(args):
     home = os.path.expanduser("~")
     people = read_people(home)
     authors = session_owners(home, people)
+    agent_sids = agent_sessions(home)
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
     by_dir = {entry["dir"]: [] for entry in workspaces}
@@ -611,7 +631,7 @@ def cmd_list(args):
                 sid = name[:-len(".jsonl")]
                 if not is_uuid(sid):
                     continue  # 不是会话文件（Claude Code 的会话 id 恒为 UUID）
-                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs)
+                info = scan_session(os.path.join(project_dir, name), sid, now, home, authors, dirs, agent_sids)
                 if info is None:
                     continue
                 bucket = by_dir[info["dir"]]
@@ -818,9 +838,11 @@ def cmd_start(args):
     if effort is not None and effort not in EFFORTS:
         raise HelperError("invalid", "effort is not a known level")
     by = require_identity(home, args)
+    # via=agent：这一轮是我的 Orbita 智能体交来的（交接）。别的值一律当没有
+    via = "agent" if args.get("via") == "agent" else None
     # 不是我的会话不起回合（在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy）。新开的在这里登记主人
     claim = args.get("resume") is not True and not session_used(home, sid, claude_config_dir)
-    require_owner(home, sid, by["id"], claim)
+    require_owner(home, sid, by["id"], claim, via)
     turn_id = uuid.uuid4().hex[:12]
     locks = os.path.join(shared_dir(home), "locks")
     runs = os.path.join(shared_dir(home), "runs", sid)
@@ -857,6 +879,8 @@ def cmd_start(args):
         "by": by,
         "startedAt": int(time.time() * 1000),
     }
+    if via is not None:
+        payload["via"] = via
     # 提示词走文件（0600）不进命令行：ps 对同机的其他用户可见
     payload_path = os.path.join(runs, turn_id + ".json")
     payload_fd = os.open(payload_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -908,10 +932,14 @@ def cmd_run(payload_path, lock_fd_text):
     home = os.path.expanduser("~")
     runs = os.path.join(shared_dir(home), "runs", sid)
     started = time.time()
-    append_ledger(home, {
+    start_record = {
         "t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start",
         "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
-    })
+    }
+    # 智能体交来的这一轮在账本里也记一笔（老助手读账本只认它认识的键）
+    if payload.get("via") == "agent":
+        start_record["via"] = "agent"
+    append_ledger(home, start_record)
     claude = clean_str(payload.get("claudePath"), 512)
     if not claude:
         candidate = os.path.join(home, ".local", "bin", "claude")
