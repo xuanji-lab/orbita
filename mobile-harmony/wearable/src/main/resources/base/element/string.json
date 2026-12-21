@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Orbita 手表端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "看任务与停止当前一轮"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Orbita"
+    }
+  ]
+}

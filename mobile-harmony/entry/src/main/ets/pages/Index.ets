@@ -1,0 +1,691 @@
+/**
+ * 根页面：只做两件事——把 `Controller` 的状态镜像成本页的可观察字段，再把内容按 props 交给
+ * `shell/AppShell.ets`。路由（单栏 / 双栏、返回栈）全在外壳里，这里不自己碰 Navigation。
+ *
+ * 为什么路由不在本页：平板要「清单 + 对话」双栏，而手机上仍是单栏 push。两套形态共用同一个
+ * `Navigation` 与 `NavPathStack`，模式随窗口宽窄切换（`NavigationMode.Stack` / `.Split`）。
+ * 一旦拆成两个页面或两套路由，切换断点时当前打开的那条会话就会丢，返回语义也会分裂。
+ *
+ * 多端：窗口内容尺寸（vp）由 `shell/Breakpoint.ets` 的 `WindowSizeWatcher` 盯住——
+ * 2in1 自由窗口与平板分屏下不能拿整屏高度当窗口高度。
+ *
+ * 数据：`store/Boot.ets` 组装出的 `Controller` 是唯一真源，这里只做两件事——
+ * 1. `aboutToAppear` 调 `boot.start()`：有凭据直接进 main 并起常驻连接，没有就停在配对页；
+ * 2. `subscribe` 把 `AppState` 镜像成本页的 `@State`（可观察的字符串 / 数组 / 数字），
+ *    再按 props 送给四屏。界面不自己存业务状态，动作一律回调 `Controller`。
+ *
+ * 两件附加的事也在这里接线（详情在各自模块）：回前台 → `EntryAbility` 发事件（`shell/AppEvents.ets`）
+ * → `Controller.resume()`；未读点 → `store/ReadMarks.ets`（preferences 里的「读到哪儿」）
+ * 按清单派生出 `unreadIds`，再交给清单画那一枚小圆点。
+ *
+ * 开发入口只剩两颗：「主题」与「协议探针」——探针排障要用，主题用来核对深浅色。
+ * 数据集 / 链接状态那两颗演示键随真数据一起来掉了（`model/` 下的假数据不再被界面引用）。
+ */
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
+import {
+  AppState,
+  Boot,
+  ChatSlot,
+  Controller,
+  PendingReply,
+  SendProblem,
+  SessionSummary,
+  TailEntry,
+  paletteOf,
+} from 'common';
+import {
+  breakpointOf,
+  isSplitBreakpoint,
+  readWidthOf,
+  SMALL_HEIGHT,
+  WindowSizeWatcher,
+  WindowViewport,
+  WINDOW_WIDTH_KEY,
+} from '../shell/Breakpoint';
+import { AppShell } from '../shell/AppShell';
+import { AppEvent } from '../shell/AppEvents';
+import { Attend } from '../shell/Attend';
+import { ReadMarks } from '../store/ReadMarks';
+import { QueueView } from '../ui/ChatScreen';
+
+@Entry
+@Component
+struct Index {
+  /** boot | pair | main（照 Controller 的 AppState.phase） */
+  @State phase: string = 'boot';
+  /** 深色 = 玄 */
+  @State dark: boolean = false;
+  /** open | connecting | waiting | stopped | rejected */
+  @State linkKind: string = 'stopped';
+  /** 电脑名（连接状态里报的；没连上时用凭据里的） */
+  @State hostName: string = '';
+  /** 配对时的地址，主机条用它判「经 Tailscale / 经局域网」 */
+  @State address: string = '';
+  /** 断线时「最后同步」的时刻；0 = 还没断过 */
+  @State lastSyncAt: number = 0;
+  /** loading | ready | failed */
+  @State listState: string = 'loading';
+  /** 电脑上的清单比这份多（tail 只放得下最近的一批） */
+  @State truncated: boolean = false;
+  /** 清单，已按 `AppState.order` 排好 */
+  @State sessions: SessionSummary[] = [];
+  /** 这次打开过的「跑完 / 出错」（返回清单后离组） */
+  @State viewed: string[] = [];
+  /** 未读（本地「读到哪儿」派生的会话 id）：清单在标题前画一枚小圆点 */
+  @State unreadIds: string[] = [];
+  /** 通知权限确定没开：清单底部一条安静提示（点了重新申请 / 打开系统设置） */
+  @State notifyBlocked: boolean = false;
+  /** 回前台的一句补报（'' = 不显示）：离开期间跑完 / 出错 / 等你各有几件 */
+  @State recap: string = '';
+  /** 配对页：正在配对 / 失败分型 / 上次输的地址 */
+  @State pairingBusy: boolean = false;
+  @State pairingProblem: string = '';
+  @State pairingAddress: string = '';
+  /** 打开着的会话 id（'' = 没开） */
+  @State openId: string = '';
+  /** 打开着的那条：标题、工作区、状态（已把「打开那一刻」的跑完 / 出错算进去） */
+  @State chatTitle: string = '';
+  @State chatWorkspace: string = '';
+  @State chatState: string = '';
+  @State chatRunning: boolean = false;
+  /** 尾部（停在最后一条；往上翻会接在头里） */
+  @State chatEntries: TailEntry[] = [];
+  @State chatHasMore: boolean = false;
+  @State chatLoading: boolean = false;
+  @State chatLoadingOlder: boolean = false;
+  @State chatFailed: boolean = false;
+  /** 这条会话的排队条（sending | queued | failed；sent 的由界面自己收起来） */
+  @State chatReplies: QueueView[] = [];
+  @State chatStopFailed: boolean = false;
+  /** 窗口内容尺寸（vp）；拿不到窗口时按大屏兜底（900 高 = 不收紧组上限） */
+  @State windowWidth: number = 360;
+  @State windowHeight: number = 900;
+  private watcher: WindowSizeWatcher = new WindowSizeWatcher();
+  private controller: Controller | null = null;
+  private unsubscribe: (() => void) | null = null;
+  /** 宿主 Ability 的上下文：前台事件与已读记录都要它（拿不到就是 null，功能各自退化成不做） */
+  private hostContext: common.UIAbilityContext | null = null;
+  /** 前台事件的处理函数（存住引用，`eventHub.off` 要同一个） */
+  private foregroundHandler: (() => void) | null = null;
+  /** 后台事件的处理函数 */
+  private backgroundHandler: (() => void) | null = null;
+  /** 点通知进来的处理函数；参数是 sessionId */
+  private openSessionHandler: ((sessionId: string) => void) | null = null;
+  /** 「读到哪儿」（preferences）：未读点由它派生 */
+  private read: ReadMarks | null = null;
+  /** 本地通知：策略 + 平台发布 */
+  private attend: Attend = new Attend();
+  /** 本页是否在前台：后台到达的完成才允许提醒，已读位置也不在后台推进 */
+  private visible: boolean = true;
+  /** 通知冷启动 / 热启动带进来的会话，等清单里出现后再打开 */
+  private pendingNotifySession: string = '';
+  /** 回前台等清单刷新：记下离开时的 `listSeq`，前进后才做补报（-1 = 不在等） */
+  private recapFromSeq: number = -1;
+  /** 等清单刷新的截止时刻：过了就不再补报（免得几分钟后才到的一次推送被当成「离开期间」） */
+  private recapUntil: number = 0;
+
+  aboutToAppear(): void {
+    // 键盘弹起时压缩页面高度，而不是把整页往上推——默认 OFFSET 会把对话页顶栏
+    // （返回 / 标题 / 停止键）推出屏幕外（2026-11-29 真机联调发现）
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    // 一上来跟随系统深浅色
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.dark = ctx.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    } catch (e) {
+      this.dark = false;
+    }
+    // 窗口内容尺寸（不是整屏）：断点与小屏判断都跟着它走
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.watcher.start(ctx, (viewport: WindowViewport) => {
+        this.windowWidth = viewport.width;
+        this.windowHeight = viewport.height;
+        // 发布给深组件（`ui/Icon.ets` 按它决定平板 / 分屏上要不要降档）：窗口变宽变窄、
+        // 旋转、分屏都在这一条回调上，不另开监听。拿不到窗口就不会写，Icon 按窄屏走。
+        AppStorage.setOrCreate(WINDOW_WIDTH_KEY, viewport.width);
+      });
+    } catch (e) {
+      // 拿不到窗口就按大屏处理：宁可不收紧，也不要在能放下的屏幕上少露两行
+      this.windowWidth = 360;
+      this.windowHeight = 900;
+    }
+    // 组装 + 启动：有凭据 → 进 main 并起连接；没有 → 停在配对页（都由 state 推过来）
+    const boot = new Boot((): number => Date.now());
+    const controller = boot.value;
+    this.controller = controller;
+    this.unsubscribe = controller.subscribe((state: AppState): void => {
+      this.applyState(state);
+    });
+    this.applyState(controller.getState());
+    boot.start().then((): void => {
+    }, (): void => {
+    });
+
+    // 回到前台：`EntryAbility` 只发事件（`shell/AppEvents.ets`），恢复由本页按真状态决定。
+    // 已读记录同样挂在这个上下文上：读盘是异步的，读完再按最新状态刷一遍未读点。
+    this.bindHostContext();
+  }
+
+  /** 拿宿主上下文 → 订阅前台事件 → 读已读记录（任何一步拿不到就退化成「不做」，不影响四屏） */
+  private bindHostContext(): void {
+    try {
+      this.hostContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    } catch (e) {
+      this.hostContext = null;
+    }
+    const ctx = this.hostContext;
+    if (ctx === null) {
+      return;
+    }
+    const handler = (): void => {
+      this.onAppForeground();
+    };
+    this.foregroundHandler = handler;
+    try {
+      ctx.eventHub.on(AppEvent.Foreground, handler);
+    } catch (e) {
+      this.foregroundHandler = null;
+    }
+    const background = (): void => {
+      this.onAppBackground();
+    };
+    this.backgroundHandler = background;
+    try {
+      ctx.eventHub.on(AppEvent.Background, background);
+    } catch (e) {
+      this.backgroundHandler = null;
+    }
+    const openSession = (sessionId: string): void => {
+      this.pendingNotifySession = sessionId;
+      this.reapplyState();
+    };
+    this.openSessionHandler = openSession;
+    try {
+      ctx.eventHub.on(AppEvent.OpenSession, openSession);
+    } catch (e) {
+      this.openSessionHandler = null;
+    }
+    // 通知：冷启动从 AppStorage 取一次 sessionId；没有就让页面正常起来
+    const pending: string = AppStorage.get<string>('orbita.notify.session') ?? '';
+    if (pending !== '') {
+      this.pendingNotifySession = pending;
+      AppStorage.setOrCreate('orbita.notify.session', '');
+    }
+    this.attend.start(ctx).then((): void => {
+      if (this.phase === 'main' && this.visible) {
+        this.checkNotifyPermission();
+      }
+    }, (): void => {
+    });
+    const read = new ReadMarks();
+    read.load(ctx).then((): void => {
+      // 读到盘之后才把 read 交给 applyState：否则第一帧会拿空表 `seed` 出错的基线，
+      // 再被盘上的记录盖回去（老记录被新基线盖掉，未读点就没了）
+      this.read = read;
+      this.reapplyState();
+    }, (): void => {
+      // 理论上走不到（`ReadMarks.load` 自己吞了异常、只会 resolve）；留着不让人以为漏了分支
+    });
+  }
+
+  /** 重放一次当前状态（读盘完成 / 异步补充后刷界面） */
+  private reapplyState(): void {
+    const controller = this.controller;
+    if (controller !== null) {
+      this.applyState(controller.getState());
+    }
+  }
+
+  /**
+   * 前台恢复：已配对就交给 `Controller.resume()`——
+   * 断着时立刻重连（连上后自己重放清单与订阅），还开着时只轻量重拉一次清单。
+   * 补报等清单真刷新过（`listSeq` 前进）再算，否则拿的是离开前的旧快照。
+   */
+  private onAppForeground(): void {
+    this.visible = true;
+    const controller = this.controller;
+    if (controller === null || this.phase !== 'main') {
+      return;
+    }
+    // 回到前台：正在看的那条已经算「看到」，把它的提醒收起；再让已读位置跟上
+    this.attend.clear(this.openId);
+    this.recap = '';
+    this.recapFromSeq = -1;
+    this.reapplyState();
+    this.recapFromSeq = controller.getState().listSeq;
+    this.recapUntil = Date.now() + 10000;
+    this.refreshNotifyPermission();
+    controller.resume();
+  }
+
+  private onAppBackground(): void {
+    this.visible = false;
+    const controller = this.controller;
+    if (controller !== null && this.phase === 'main') {
+      // 记下离开时的会话状态：回来时拿它算一句「离开期间…」
+      this.attend.markLeave(controller.getState());
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.watcher.stop();
+    if (this.unsubscribe !== null) {
+      this.unsubscribe();
+      this.unsubscribe = null;
+    }
+    const ctx = this.hostContext;
+    const foreground = this.foregroundHandler;
+    if (ctx !== null && foreground !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.Foreground, foreground);
+      } catch (e) {
+        // 退订失败只意味着将来多收一条前台事件（幂等：resume 自己看状态），不报错
+      }
+    }
+    const background = this.backgroundHandler;
+    if (ctx !== null && background !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.Background, background);
+      } catch (e) {
+      }
+    }
+    const openSession = this.openSessionHandler;
+    if (ctx !== null && openSession !== null) {
+      try {
+        ctx.eventHub.off(AppEvent.OpenSession, openSession);
+      } catch (e) {
+      }
+    }
+    this.foregroundHandler = null;
+    this.backgroundHandler = null;
+    this.openSessionHandler = null;
+  }
+
+  /** `AppState` → 本页的可观察字段（每次都整份覆盖；旧快照不改） */
+  private applyState(state: AppState): void {
+    this.phase = state.phase;
+    this.linkKind = state.link.kind;
+    this.listState = state.listState;
+    this.truncated = state.truncated;
+    this.lastSyncAt = state.link.kind === 'open' ? 0 : state.link.since;
+
+    // 电脑名：连上后以电脑自报的为准，没连上时用凭据里的
+    if (state.link.kind === 'open') {
+      this.hostName = state.link.hostName;
+    } else if (state.credentials !== null) {
+      this.hostName = state.credentials.hostName;
+    } else {
+      this.hostName = state.hostName;
+    }
+    if (state.credentials !== null) {
+      this.address = state.credentials.address;
+    } else {
+      this.address = state.pairing.address;
+    }
+
+    this.pairingBusy = state.pairing.busy;
+    this.pairingProblem = state.pairing.problem;
+    this.pairingAddress = state.pairing.address;
+
+    // 清单：顺序真源是 order，Map 只按 id 取
+    const list: SessionSummary[] = [];
+    for (let i = 0; i < state.order.length; i += 1) {
+      const row = state.sessions.get(state.order[i]);
+      if (row !== undefined) {
+        list.push(row);
+      }
+    }
+    this.sessions = list;
+    this.applyUnread(list, state.openId);
+
+    const viewed: string[] = [];
+    state.viewed.forEach((id: string): void => {
+      viewed.push(id);
+    });
+    this.viewed = viewed;
+
+    this.openId = state.openId;
+    this.chatStopFailed = state.stopFailed;
+    this.applyOpenSession(state);
+
+    // 通知：先观察这次状态（后台完成 / 等你 / 出错），再把已经不再需要的槽收掉
+    this.attend.observe(state, this.visible);
+    this.clearRunningNotices(state);
+    if (this.visible && state.openId !== '') {
+      this.attend.clear(state.openId);
+    }
+    this.consumePendingNotify(state);
+    this.notifyBlocked = this.attend.needsAttention();
+    // 回前台后第一份刷新过的清单到了：和离开时的状态比一比，说一句「离开期间…」
+    if (this.recapFromSeq >= 0) {
+      if (state.listSeq > this.recapFromSeq) {
+        this.recapFromSeq = -1;
+        const summary: string = this.attend.returnSummary(state);
+        if (summary !== '') {
+          this.recap = summary;
+        }
+      } else if (state.link.kind === 'open' && Date.now() > this.recapUntil) {
+        // 连着却迟迟没刷新（比如被限速挡回去）：不再把之后才到的推送当成「离开期间」
+        this.recapFromSeq = -1;
+      }
+    }
+    if (this.phase === 'main' && this.visible) {
+      this.checkNotifyPermission();
+    }
+  }
+
+  /** 首次查 / 弹出通知权限（页面只需在首帧与前台各推一次；查过之后自己不再弹） */
+  private checkNotifyPermission(): void {
+    this.attend.ensurePermission().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+    });
+  }
+
+  /** 前台安静重查（用户在系统设置里改过，回来就跟上），不弹窗 */
+  private refreshNotifyPermission(): void {
+    this.attend.refreshPermission().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+    });
+  }
+
+  /** 通知开着 → 清单底部那条提示自己收起；没开 → 露出来 */
+  private applyNotifyHint(): void {
+    this.notifyBlocked = this.attend.needsAttention();
+  }
+
+  /** 这一轮又开始跑了：上一轮的完成 / 等你提醒已经过时 */
+  private clearRunningNotices(state: AppState): void {
+    for (let i = 0; i < state.order.length; i += 1) {
+      const row = state.sessions.get(state.order[i]);
+      if (row !== undefined && row.state === 'running') {
+        this.attend.clear(row.id);
+      }
+    }
+  }
+
+  /** 点通知进来时清单可能还没到：等这条会话出现再打开 */
+  private consumePendingNotify(state: AppState): void {
+    if (this.pendingNotifySession === '') {
+      return;
+    }
+    if (state.sessions.has(this.pendingNotifySession)) {
+      const id: string = this.pendingNotifySession;
+      this.pendingNotifySession = '';
+      this.openSession(id);
+    }
+  }
+
+  /**
+   * 未读点：`ReadMarks`（preferences 里的「读到哪儿」）按这份清单派生。
+   * - 第一次见到的会话先定基线（不把历史任务都点成未读）；
+   * - 正在看的那条把已读位置推到现在的 `updatedAt`（关掉时不会反手冒出一枚点）。
+   * 纯本地派生，不碰服务端协议。
+   */
+  private applyUnread(list: SessionSummary[], openId: string): void {
+    const read = this.read;
+    if (read === null) {
+      // 还没读到盘（或上下文拿不到）：这一帧不画点，读到后会重放一次 applyState
+      this.unreadIds = [];
+      return;
+    }
+    read.seed(list);
+    // 只在 App 真在前台时推进已读位置：后台完成的任务回前台后仍应有一枚未读点
+    if (this.visible) {
+      read.trackOpen(list, openId);
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (read.isUnread(list[i])) {
+        ids.push(list[i].id);
+      }
+    }
+    this.unreadIds = ids;
+  }
+
+  /** 打开着的那条会话：摘要、槽（loading / 尾部）、排队条 */
+  private applyOpenSession(state: AppState): void {
+    if (state.openId === '') {
+      this.chatTitle = '';
+      this.chatWorkspace = '';
+      this.chatState = '';
+      this.chatRunning = false;
+      this.chatEntries = [];
+      this.chatHasMore = false;
+      this.chatLoading = false;
+      this.chatLoadingOlder = false;
+      this.chatFailed = false;
+      this.chatReplies = [];
+      return;
+    }
+
+    const row = state.sessions.get(state.openId);
+    if (row === undefined) {
+      this.chatTitle = '';
+      this.chatWorkspace = '';
+      this.chatState = '';
+      this.chatRunning = false;
+    } else {
+      this.chatTitle = row.title;
+      this.chatWorkspace = row.workspaceName === null ? '' : row.workspaceName;
+      // 打开那一刻是跑完 / 出错、未读清掉后电脑推成 idle：顶栏仍写原来那个词
+      if (row.state === 'idle' && state.openedState !== '') {
+        this.chatState = state.openedState;
+      } else {
+        this.chatState = row.state;
+      }
+      this.chatRunning = row.state === 'running';
+    }
+
+    const slot: ChatSlot | undefined = state.chats.get(state.openId);
+    if (slot === undefined) {
+      this.chatEntries = [];
+      this.chatHasMore = false;
+      this.chatLoading = false;
+      this.chatLoadingOlder = false;
+      this.chatFailed = false;
+    } else {
+      if (slot.tail === null) {
+        this.chatEntries = [];
+        this.chatHasMore = false;
+      } else {
+        this.chatEntries = slot.tail.entries;
+        this.chatHasMore = slot.tail.hasMore;
+      }
+      this.chatLoading = slot.loading;
+      this.chatLoadingOlder = slot.loadingOlder;
+      this.chatFailed = slot.failed;
+    }
+
+    // 只取这条会话的排队条：别的会话留在后台，切回来还在
+    const queue: QueueView[] = [];
+    for (let i = 0; i < state.replies.length; i += 1) {
+      const item: PendingReply = state.replies[i];
+      if (item.sessionId === state.openId) {
+        const view: QueueView = {
+          requestId: item.requestId,
+          text: item.text,
+          status: item.status,
+          error: item.error === null ? '' : item.error.message,
+        };
+        queue.push(view);
+      }
+    }
+    this.chatReplies = queue;
+  }
+
+  private breakpoint(): string {
+    return breakpointOf(this.windowWidth);
+  }
+
+  /** lg / xl 且已配对：清单与对话并排（与 `shell/AppShell.ets` 同一套判据） */
+  private split(): boolean {
+    return this.phase === 'main' && isSplitBreakpoint(this.breakpoint());
+  }
+
+  /** 外壳的最大宽度：双栏要把整窗让给两栏；单栏超过 720 / 800vp（xl）就限宽居中（手机不受影响） */
+  private shellMaxWidth(): number {
+    if (this.split()) {
+      return this.windowWidth;
+    }
+    const cap: number = readWidthOf(this.breakpoint());
+    return this.windowWidth > cap ? cap : this.windowWidth;
+  }
+
+  /** 配对：交给 Controller（地址解析、凭据落盘、进 main 都在那边） */
+  private pair(address: string, code: string): void {
+    if (this.controller !== null) {
+      this.controller.pair(address, code);
+    }
+  }
+
+  /** 断线里的重试 / 宽限窗用完后重开一个窗 */
+  private retry(): void {
+    if (this.controller !== null) {
+      this.controller.retry();
+    }
+  }
+
+  /** 电脑认不出这台手机了：丢凭据、回配对页 */
+  private rePair(): void {
+    if (this.controller !== null) {
+      this.controller.rePair();
+    }
+  }
+
+  /** 清单里点了一条：只开数据；导航（单栏 push / 双栏进右栏）由 AppShell 决定 */
+  private openSession(id: string): void {
+    this.attend.clear(id);
+    if (this.controller !== null) {
+      this.controller.openSession(id);
+    }
+  }
+
+  /** 关掉打开着的会话：只关数据；返回栈由 AppShell 跟着 openId 收敛 */
+  private closeSession(): void {
+    if (this.controller !== null) {
+      this.controller.closeSession();
+    }
+  }
+
+  /** 发一句：'' = 交给电脑了；其余是 `SendProblem` 的原因（断线 / 队列满 …），界面据此提示并留草稿 */
+  private send(text: string): Promise<string> {
+    if (this.controller === null) {
+      return Promise.resolve(SendProblem.Offline);
+    }
+    return this.controller.sendReply(text);
+  }
+
+  /** 用户主动点「开启通知」：重新拉起系统弹窗；系统不再弹就打开通知设置页 */
+  private enableNotify(): void {
+    this.attend.requestPermissionNow().then((): void => {
+      this.applyNotifyHint();
+    }, (): void => {
+      this.applyNotifyHint();
+    });
+  }
+
+  private dismissRecap(): void {
+    this.recap = '';
+  }
+
+  private stop(): void {
+    if (this.controller !== null) {
+      this.controller.stop();
+    }
+  }
+
+  private loadEarlier(): void {
+    if (this.controller !== null) {
+      this.controller.loadEarlier();
+    }
+  }
+
+  private dismissReply(requestId: string): void {
+    if (this.controller !== null) {
+      this.controller.dismissReply(requestId);
+    }
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        AppShell({
+          dark: this.dark,
+          breakpoint: this.breakpoint(),
+          phase: this.phase,
+          small: this.windowHeight < SMALL_HEIGHT,
+          linkKind: this.linkKind,
+          hostName: this.hostName,
+          address: this.address,
+          lastSyncAt: this.lastSyncAt,
+          listState: this.listState,
+          truncated: this.truncated,
+          sessions: this.sessions,
+          viewed: this.viewed,
+          unread: this.unreadIds,
+          notifyBlocked: this.notifyBlocked,
+          recap: this.recap,
+          pairingBusy: this.pairingBusy,
+          pairingProblem: this.pairingProblem,
+          pairingAddress: this.pairingAddress,
+          openId: this.openId,
+          chatTitle: this.chatTitle,
+          chatWorkspace: this.chatWorkspace,
+          chatState: this.chatState,
+          chatRunning: this.chatRunning,
+          chatEntries: this.chatEntries,
+          chatHasMore: this.chatHasMore,
+          chatLoading: this.chatLoading,
+          chatLoadingOlder: this.chatLoadingOlder,
+          chatFailed: this.chatFailed,
+          chatReplies: this.chatReplies,
+          chatStopFailed: this.chatStopFailed,
+          onSelect: (id: string): void => {
+            this.openSession(id);
+          },
+          onClose: (): void => {
+            this.closeSession();
+          },
+          onRetry: (): void => {
+            this.retry();
+          },
+          onRePair: (): void => {
+            this.rePair();
+          },
+          onPair: (address: string, code: string): void => {
+            this.pair(address, code);
+          },
+          onSend: (text: string): Promise<string> => this.send(text),
+          onStop: (): void => {
+            this.stop();
+          },
+          onLoadEarlier: (): void => {
+            this.loadEarlier();
+          },
+          onDismiss: (requestId: string): void => {
+            this.dismissReply(requestId);
+          },
+          onEnableNotify: (): void => {
+            this.enableNotify();
+          },
+          onDismissRecap: (): void => {
+            this.dismissRecap();
+          },
+        })
+        .width('100%')
+        .height('100%')
+      }
+      .width('100%')
+      .height('100%')
+      // 单栏超过 720vp 限宽居中；双栏把整窗让给两栏（右栏正文自己限宽）
+      .constraintSize({ maxWidth: this.shellMaxWidth() })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(paletteOf(this.dark).bgApp)
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "module": {
+    // 模块名与目录名一致：hvigor 用「本地依赖名 ∈ 项目模块名」解析 file:../common，
+    // 模块名带 "/" 或 scope 会解析不到（common/oh-package.json5 顶部有同一段理由）
+    "name": "wearable",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    // 与 entry 的 deviceTypes（phone / tablet / 2in1）没有交集：同一个 app 包里两端各装各的 HAP
+    "deviceTypes": [
+      "wearable"
+    ],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "requestPermissions": [
+      {
+        // 常驻 WebSocket 要联网（与 entry 同一条权限）
+        "name": "ohos.permission.INTERNET"
+      }
+    ],
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": true,
+        "skills": [
+          {
+            "entities": [
+              "entity.system.home"
+            ],
+            "actions": [
+              "ohos.want.action.home"
+            ]
+          }
+        ]
+      }
+    ]
+    // 不做备份 ability：手表端只有内存里的缓存与 Asset 里的凭据，没有要备份的本地文件
+  }
+}

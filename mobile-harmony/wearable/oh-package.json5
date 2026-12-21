@@ -1,0 +1,12 @@
+{
+  "name": "wearable",
+  "version": "1.0.0",
+  "description": "Orbita 鸿蒙手表端（独立 wearable HAP）：圆屏清单 + 一条任务，数据复用 common 的协议与状态机。",
+  "main": "",
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+    // 与 entry 同一个 HAR：协议、状态机、凭据、文案与 token 全在 common，手表端不另写连接逻辑
+    "common": "file:../common"
+  }
+}
