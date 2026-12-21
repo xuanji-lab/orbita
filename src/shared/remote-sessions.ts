@@ -60,6 +60,12 @@ export interface RemoteSessionSummary {
    * 本机自己共享上去的那些不在快照里（它们已经在本地工作区里了）；author.id 等于 me 的是我**另一台**电脑传的。
    */
   origin?: RemoteMirrorOrigin;
+  /**
+   * 这条会话是开它的人的 Orbita 智能体交给云电脑的（交接，shared/handoff.ts）：助手账本里它第一轮的 start 带
+   * via=agent。署名仍是那个人（author），界面在旁边标「智能体交来的」，读的人分得清是人发的还是智能体发的。
+   * 缺席 = 人发的（或老账本）
+   */
+  byAgent?: true;
 }
 
 /** 镜像会话的来历（RemoteSessionSummary.origin） */
