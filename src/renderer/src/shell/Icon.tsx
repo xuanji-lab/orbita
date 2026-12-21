@@ -37,6 +37,7 @@ import chevronRight from "../../../../design-system/assets/icons/lucide/chevron-
 import chevronUp from "../../../../design-system/assets/icons/lucide/chevron-up.svg?raw";
 import clock from "../../../../design-system/assets/icons/lucide/clock.svg?raw";
 import copy from "../../../../design-system/assets/icons/lucide/copy.svg?raw";
+import columns3 from "../../../../design-system/assets/icons/lucide/columns-3.svg?raw";
 import cornerDownLeft from "../../../../design-system/assets/icons/lucide/corner-down-left.svg?raw";
 import cornerUpRight from "../../../../design-system/assets/icons/lucide/corner-up-right.svg?raw";
 import cpu from "../../../../design-system/assets/icons/lucide/cpu.svg?raw";
@@ -216,6 +217,7 @@ const ICONS = {
   "circle-dashed": circleDashed,
   "circle-off": circleOff,
   copy,
+  "columns-3": columns3,
   "corner-down-left": cornerDownLeft,
   "corner-up-right": cornerUpRight,
   cpu,

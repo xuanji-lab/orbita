@@ -30,3 +30,39 @@
   -webkit-mask-image: linear-gradient(90deg, transparent, var(--color-text-primary) var(--space-6), var(--color-text-primary) calc(100% - var(--space-6)), transparent);
   mask-image: linear-gradient(90deg, transparent, var(--color-text-primary) var(--space-6), var(--color-text-primary) calc(100% - var(--space-6)), transparent);
 }
+
+/* 可见滑块是滚动层的兄弟；宿主负责 position: relative。无溢出时组件不渲染。 */
+.h-scroll-bar {
+  position: absolute;
+  z-index: 2;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: var(--space-0-5);
+  height: var(--space-3);
+  border-radius: 999px;
+  touch-action: none;
+}
+
+.h-scroll-bar:hover,
+.h-scroll-bar:focus-within {
+  background: var(--color-bg-muted);
+}
+
+.h-scroll-thumb {
+  position: absolute;
+  top: var(--space-0-5);
+  bottom: var(--space-0-5);
+  min-width: var(--space-4);
+  border-radius: 999px;
+  background: var(--color-border-strong);
+  cursor: grab;
+}
+
+.h-scroll-thumb:hover,
+.h-scroll-thumb[data-dragging] {
+  background: var(--color-text-tertiary);
+}
+
+.h-scroll-thumb[data-dragging] {
+  cursor: grabbing;
+}
