@@ -8,14 +8,14 @@ import { SLIDE_BACKGROUNDS, SLIDE_DEFAULT_TEXT, SLIDE_PAGE_WHITE } from "../../.
 import { THEME_IDS, presetTheme, resolveTheme } from "../../../../shared/slides-theme.ts";
 import { SLIDE_CSS, type RenderContext } from "../../../../shared/slides-render.ts";
 import { api } from "../../api";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { failMessage } from "../../fail-message.ts";
 import { Icon } from "../../shell/Icon";
 import { IconButton } from "../../shell/IconButton";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { SelectButton } from "../settings/SettingControls";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
 import { useOpenDoc } from "../doc-panel/useOpenDoc.ts";
 import type { ExternalChange } from "../doc-panel/doc-session.ts";
 import { setOpenDocument } from "../doc-panel/open-document.ts";
@@ -51,6 +51,7 @@ export function SlidesEditorPane(props: {
   onClose?: () => void;
 }) {
   const t = useT();
+  const language = useLocale();
   const { sessionId, workspaceId, path } = props;
   const externalRef = useRef<(change: ExternalChange) => void>(() => undefined);
   const doc = useOpenDoc({ sessionId, workspaceId, path }, (change) => externalRef.current(change), false, deckMerge);
@@ -118,6 +119,7 @@ function DeckWorkspace(props: {
   onQuote?: (quote: TextQuote) => void;
 }) {
   const t = useT();
+  const language = useLocale();
   const { session, sessionId, workspaceId, path } = props;
   const editor = useDeckEditor(session, props.initialText, props.externalRef);
   const { deck } = editor;
@@ -320,10 +322,10 @@ function DeckWorkspace(props: {
         commitRef.current(working);
         if (lastId !== null) setSelection(new Set([lastId]));
       } catch (cause) {
-        setNote({ text: t.slides.imageFailed(ipcErrorText(cause)), tone: "danger" });
+        setNote({ text: t.slides.imageFailed(failMessage(cause, t, language)), tone: "danger" });
       }
     },
-    [sessionId, workspaceId, path, assets, t],
+    [sessionId, workspaceId, path, assets, t, language],
   );
 
   // ── 剪贴板：复制 / 剪切 / 粘贴（图片优先，其次本画布复制的元素，最后纯文字成文字框） ──
@@ -462,7 +464,7 @@ function DeckWorkspace(props: {
       const result = await api.docs.exportSlides({ sessionId, workspaceId, path, format, ...(format === "png" ? { page: index + 1 } : {}) });
       if (result.saved !== null) setNote({ text: t.doc.exported(result.saved), tone: "ok" });
     } catch (cause) {
-      setNote({ text: t.doc.exportFailed(ipcErrorText(cause)), tone: "danger" });
+      setNote({ text: t.doc.exportFailed(failMessage(cause, t, language)), tone: "danger" });
     } finally {
       setExporting(false);
     }

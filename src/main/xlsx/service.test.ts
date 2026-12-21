@@ -110,14 +110,14 @@ describe("readXlsxInWorker", () => {
   test("超时：拒掉这条请求、丢弃整条线程，下一次请求重建", async () => {
     const slow = service.readXlsxInWorker("/tmp/slow.xlsx", 0, 20);
     const timedOut = lastWorker();
-    await assert.rejects(slow, /解析超时/);
+    await assert.rejects(slow, /"code":"xlsx-read-timeout"/);
     assert.equal(timedOut.terminated, true, "超时线程要被丢弃");
 
     const next = service.readXlsxInWorker("/tmp/next.xlsx", 0, 20);
     const replacement = lastWorker();
     assert.notEqual(replacement, timedOut, "超时之后要重建线程，不能再用被丢弃的那条");
     // 收尾：让它也超时，别给测试进程留一个悬着的计时器
-    await assert.rejects(next, /解析超时/);
+    await assert.rejects(next, /"code":"xlsx-read-timeout"/);
   });
 
   test("worker 回执 ok:false：reject 带原因", async () => {
@@ -148,6 +148,6 @@ describe("writeXlsxInWorker", () => {
     const promise = service.writeXlsxInWorker("/tmp/b.xlsx", [{ sheet: "S", row: 1, col: 1, value: 1 }]);
     const worker = lastWorker();
     worker.emit("message", { id: lastRequestId(worker), ok: true, preview });
-    await assert.rejects(promise, /对不上/);
+    await assert.rejects(promise, /"code":"xlsx-worker-mismatch"/);
   });
 });

@@ -13,6 +13,13 @@ import type { ProviderDto } from "../../shared/provider.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import { DEFAULT_SETTINGS, type AvatarModelChoice } from "../../shared/settings.ts";
 import type { Workspace } from "../../shared/workspace.ts";
+import { uiFailurePayload, uiFailureOf, uiFailureText } from "../../shared/failure.ts";
+
+/** 结果对象里的 error 是原因码载体：翻成「码 + 参数」（与模型看到的技术行同一句），断言码与事实 */
+const technical = (error: string): string => {
+  const failure = uiFailureOf(error);
+  return failure === null ? error : uiFailureText(failure);
+};
 
 async function readJsonFile(path: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
@@ -66,7 +73,7 @@ function harness(ws: Workspace, root: string | null, overrides: Partial<AvatarDe
       if (args[0] !== "policy") h.scripts.push([...args]);
       return { code: 0, stdout: "{}", stderr: "" };
     },
-    loadImage: async (path) => `data:${path.split("/").pop()}`,
+    loadImage: async (path) => `data:${path.split(/[\\/]/).pop()}`,
     emit: (job) => void h.emitted.push(job),
     now: () => 1000,
     newId: () => `s${++n}`,
@@ -199,7 +206,7 @@ describe("AvatarJobs：生成", () => {
     const none = harness(ws, null);
     const a = await none.jobs.generate({ workspaceId: "w1", bodyId: "main" });
     assert.equal(a.ok, false);
-    assert.match((a as { error: string }).error, /行星造物/);
+    assert.match(technical((a as { error: string }).error), /planet-plugin-missing/);
     const { root } = await fixture();
     const noModel = harness(ws, root, { resolveModel: async () => ({ ok: false, error: "没有可用模型" }) });
     const b = await noModel.jobs.generate({ workspaceId: "w1", bodyId: "main" });
@@ -275,7 +282,7 @@ describe("AvatarJobs：这一轮用哪个模型", () => {
     const closed = harness(ws, root, withResolver(undefined));
     const a = await closed.jobs.generate({ workspaceId: "w1", bodyId: "main", model: { providerId: "zhipu-coding", modelId: "glm-5.3" } });
     assert.equal(a.ok, false);
-    assert.match((a as { error: string }).error, /zhipu-coding\/glm-5\.3/);
+    assert.match(technical((a as { error: string }).error), /providerId=zhipu-coding, modelId=glm-5\.3/);
     assert.equal(closed.metas.length, 0);
     assert.equal(closed.submitted.length, 0);
     // 没有活任务：同一颗可以接着再试
@@ -313,7 +320,7 @@ describe("AvatarJobs：进度与收尾", () => {
     const ended = h.emitted[h.emitted.length - 1] as AvatarJob;
     assert.equal(ended.state, "ready");
     assert.equal(ended.slots[2]?.state, "failed");
-    assert.match(ended.slots[2]?.reason ?? "", /没交图/);
+    assert.match(technical(ended.slots[2]?.reason ?? ""), /avatar-slot-ended/);
     // 有候选不标待出图
     assert.equal(h.scripts.length, 0);
   });
@@ -347,7 +354,7 @@ describe("AvatarJobs：进度与收尾", () => {
     const last = h.emitted[h.emitted.length - 1] as AvatarJob;
     assert.equal(last.state, "failed");
     assert.match(last.error ?? "", /plan/);
-    assert.match(last.slots[0]?.reason ?? "", /超时/);
+    assert.equal(technical(last.slots[0]?.reason ?? ""), "avatar-slot-ended (reason=timeout)");
   });
 });
 
@@ -359,7 +366,7 @@ describe("AvatarJobs：停下", () => {
     const result = (await h.jobs.cancel({ workspaceId: "w1", bodyId: "main" })) as { ok: true; job: AvatarJob };
     assert.equal(result.job.state, "pending");
     assert.equal(result.job.error, null);
-    assert.match(result.job.slots[0]?.reason ?? "", /停下/);
+    assert.equal(technical(result.job.slots[0]?.reason ?? ""), "avatar-slot-ended (reason=cancelled)");
     assert.deepEqual(h.aborted, ["s1"]);
   });
 });
@@ -392,7 +399,8 @@ describe("AvatarJobs：挑选与重建", () => {
     await writeManifest(dir, [slot(1, "model_svg", "model_svg", "done")], [{ id: "r1-s1", slot: 1, backend: "model_svg", file: "candidates/r1-s1-a1.svg" }]);
     await writeFile(join(dir, "candidates", "r1-s1-a1.svg"), "<svg/>");
     const bad = await h.jobs.select({ workspaceId: "w1", bodyId: "main", candidateId: "r1-s1" });
-    assert.deepEqual(bad, { ok: false, error: "插件写设计稿没成：这张图现在过不了校验：圆外不透明" });
+    assert.equal(bad.ok, false);
+    assert.equal(technical((bad as { error: string }).error), "avatar-design-write (detail=这张图现在过不了校验：圆外不透明)");
     assert.deepEqual((await readJsonFile(join(ws.path, "planet", "galaxy.json")))["main"], { flip: true });
     const missing = await h.jobs.select({ workspaceId: "w1", bodyId: "main", candidateId: "r9-s1" });
     assert.equal(missing.ok, false);
@@ -406,7 +414,7 @@ describe("AvatarJobs：挑选与重建", () => {
     await writeFile(join(dir, "candidates", "r1-s1-a1.png"), "png");
     const got = (await h.jobs.get({ workspaceId: "w1", bodyId: "rec" })) as { ok: true; job: AvatarJob };
     assert.equal(got.job.state, "ready");
-    assert.match(got.job.slots[1]?.reason ?? "", /上次没出完/);
+    assert.equal(technical(got.job.slots[1]?.reason ?? ""), "avatar-slot-ended (reason=interrupted)");
     await h.jobs.select({ workspaceId: "w1", bodyId: "rec", candidateId: "r1-s1" });
     assert.deepEqual(h.scripts, []);
     const galaxy = await readJsonFile(join(ws.path, "planet", "galaxy.json"));
@@ -626,7 +634,7 @@ describe("AvatarJobs：「用生图工具」开关", () => {
     const h = policyHarness(ws, null);
     const result = await h.jobs.renderPolicy();
     assert.equal(result.ok, false);
-    assert.match((result as { error: string }).error, /行星造物/);
+    assert.match(technical((result as { error: string }).error), /planet-plugin-missing/);
   });
 
   it("读：策略文件还没有 = 关、未决定；image_first 与 image_only = 开；svg = 关", async () => {
@@ -661,7 +669,7 @@ describe("AvatarJobs：「用生图工具」开关", () => {
     const h = policyHarness(ws, root, { run: async () => ({ code: 1, stdout: "", stderr: "Traceback (most recent call last): ModuleNotFoundError: No module named 'PIL'" }), calls: [] });
     const result = await h.jobs.renderPolicy();
     assert.equal(result.ok, false);
-    assert.match((result as { error: string }).error, /出图脚本|脚本/);
+    assert.match(technical((result as { error: string }).error), /avatar-script-failed/);
   });
 
   it("拨到「用生图工具」：经脚本写成 image_only；文件里原有的 prefer / avoid / 重画上限 / 备注一个不清掉", async () => {
@@ -729,7 +737,8 @@ describe("AvatarJobs：「用生图工具」开关", () => {
     });
     const result = await h.jobs.setRenderPolicy({ mode: "image_tool" });
     assert.equal(result.ok, false);
-    assert.match((result as { error: string }).error, /原则只能是/);
+    assert.match(technical((result as { error: string }).error), /avatar-policy-write/);
+    assert.match(technical((result as { error: string }).error), /原则只能是/);
     assert.equal(await readFile(file, "utf8"), before);
   });
 

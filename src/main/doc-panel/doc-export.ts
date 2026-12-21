@@ -6,6 +6,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, relative, sep } from "node:path";
 import type { DocExportDocFormat } from "../../shared/doc.ts";
 import type { FileRoot } from "../../shared/files.ts";
+import { uiFailure } from "../../shared/failure.ts";
 import { ofmToPlainMarkdown } from "../../shared/ofm/plain.ts";
 import { findWikiLinks, isImageName } from "../../shared/ofm/syntax.ts";
 import { documentHtml, markdownToHtmlBody } from "./doc-html.ts";
@@ -58,7 +59,7 @@ export async function buildDocExport(opts: {
     return { bytes, ext: "docx" };
   }
   if (format === "pdf") {
-    if (opts.printPdf === undefined) throw new Error("这里没有打印能力，无法导出 PDF");
+    if (opts.printPdf === undefined) throw uiFailure({ code: "doc-export-no-print" });
     const body = await markdownToHtmlBody(text, async (target) => {
       const image = await read(target);
       return image === null ? null : `data:${MIME[image.ext] ?? "application/octet-stream"};base64,${Buffer.from(image.bytes).toString("base64")}`;

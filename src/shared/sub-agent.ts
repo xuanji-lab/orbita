@@ -27,6 +27,7 @@ import {
   starSolarMass,
 } from "./galaxy-scale.ts";
 import { checkSystem, LEGACY_ORBIT_E, LEGACY_ORBIT_OMEGA_DEG, type OrbitSpec } from "./orbit-physics.ts";
+import { uiFailurePayload } from "./failure.ts";
 
 export const SUB_AGENTS_DIR = "agents";
 export const SUB_AGENT_FILE = "agent.json";
@@ -147,35 +148,35 @@ function sameName(a: string, b: string): boolean {
 }
 
 function checkName(name: unknown, context: SubAgentContext, selfId: string | null): Checked<string> {
-  if (typeof name !== "string" || name.trim() === "") return { ok: false, error: "name 不能为空。" };
+  if (typeof name !== "string" || name.trim() === "") return { ok: false, error: uiFailurePayload({ code: "sub-agent-name-empty" }) };
   const trimmed = name.trim();
   const length = nameLengthOf(trimmed);
-  if (length > SUB_AGENT_NAME_MAX) return { ok: false, error: `name 最多 ${SUB_AGENT_NAME_MAX} 个字，现在 ${length} 个。` };
+  if (length > SUB_AGENT_NAME_MAX) return { ok: false, error: uiFailurePayload({ code: "sub-agent-name-too-long", max: SUB_AGENT_NAME_MAX, length }) };
   if (context.mainName !== null && context.mainName.trim() !== "" && sameName(trimmed, context.mainName)) {
-    return { ok: false, error: `「${trimmed}」是主星（主智能体）的名字，子智能体换一个名字。` };
+    return { ok: false, error: uiFailurePayload({ code: "sub-agent-name-is-star", name: trimmed }) };
   }
   const clash = context.agents.find((agent) => agent.id !== selfId && sameName(agent.name, trimmed));
-  if (clash !== undefined) return { ok: false, error: `已经有一个叫「${clash.name}」的子智能体（id ${clash.id}），换个名字，或用 update 改它。` };
+  if (clash !== undefined) return { ok: false, error: uiFailurePayload({ code: "sub-agent-name-taken", name: clash.name, id: clash.id }) };
   return { ok: true, value: trimmed };
 }
 
 function checkRole(role: unknown): Checked<string> {
-  if (typeof role !== "string" || role.trim() === "") return { ok: false, error: "role（职能提示词）不能为空。" };
+  if (typeof role !== "string" || role.trim() === "") return { ok: false, error: uiFailurePayload({ code: "sub-agent-role-empty" }) };
   const length = [...role].length;
-  if (length > SUB_AGENT_ROLE_MAX) return { ok: false, error: `role 最多 ${SUB_AGENT_ROLE_MAX} 个字，现在 ${length} 个。` };
+  if (length > SUB_AGENT_ROLE_MAX) return { ok: false, error: uiFailurePayload({ code: "sub-agent-role-too-long", max: SUB_AGENT_ROLE_MAX, length }) };
   return { ok: true, value: role.trim() };
 }
 
 function checkModel(model: unknown): Checked<string | undefined> {
   if (model === undefined) return { ok: true, value: undefined };
-  if (typeof model !== "string" || model.trim() === "" || model.length > 200) return { ok: false, error: "modelId 要是非空的模型 id。" };
+  if (typeof model !== "string" || model.trim() === "" || model.length > 200) return { ok: false, error: uiFailurePayload({ code: "sub-agent-model-invalid" }) };
   return { ok: true, value: model.trim() };
 }
 
 function checkSurface(path: unknown): Checked<string | undefined> {
   if (path === undefined) return { ok: true, value: undefined };
-  if (typeof path !== "string" || path.trim() === "") return { ok: false, error: "surfacePath 要是图片文件的绝对路径。" };
-  if (!/\.(png|jpe?g|webp)$/i.test(path)) return { ok: false, error: "surfacePath 只认 png / jpg / webp 图片。" };
+  if (typeof path !== "string" || path.trim() === "") return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-path-invalid" }) };
+  if (!/\.(png|jpe?g|webp)$/i.test(path)) return { ok: false, error: uiFailurePayload({ code: "sub-agent-surface-ext" }) };
   return { ok: true, value: path };
 }
 
@@ -190,17 +191,14 @@ export interface CheckedCreate {
 
 /** 新建的校验：名字长度与冲突、职能非空、质量不越过主星（上限跟着主星走）、名单没满 */
 export function checkCreate(raw: unknown, context: SubAgentContext): Checked<CheckedCreate> {
-  if (!isRecord(raw)) return { ok: false, error: "参数要是一个对象。" };
+  if (!isRecord(raw)) return { ok: false, error: uiFailurePayload({ code: "sub-agent-not-object" }) };
   // 主星越重带得越多：容量按物理层算（0.3 M☉ → 3 颗 … 1.0 M☉ → 8 颗）
   const capacity = subAgentCapacity(context.starMassEarth);
   if (context.agents.length >= capacity) {
-    const solar = starSolarMass(starMassOrFloor(context.starMassEarth) * MASS_UNIT_PER_EARTH);
-    return {
-      ok: false,
-      error: `这颗主星（${Number(solar.toFixed(2))} M☉）最多带 ${capacity} 颗行星，现在已经有 ${context.agents.length} 颗，子智能体尚未创建。先删掉一颗，或在星系设计里把主星调重（主星越重带得越多，1.0 M☉ 最多 8 颗）。`,
-    };
+    const solar = Number(starSolarMass(starMassOrFloor(context.starMassEarth) * MASS_UNIT_PER_EARTH).toFixed(2));
+    return { ok: false, error: uiFailurePayload({ code: "sub-agent-capacity", solar, capacity, count: context.agents.length }) };
   }
-  if (context.agents.length >= context.max) return { ok: false, error: `这座星系已经有 ${context.agents.length} 个子智能体，最多 ${context.max} 个。先删掉一个再建。` };
+  if (context.agents.length >= context.max) return { ok: false, error: uiFailurePayload({ code: "sub-agent-limit", count: context.agents.length, max: context.max }) };
   const name = checkName(raw["name"], context, null);
   if (!name.ok) return name;
   const role = checkRole(raw["role"]);
@@ -213,19 +211,24 @@ export function checkCreate(raw: unknown, context: SubAgentContext): Checked<Che
   const massRaw = raw["massEarth"];
   let massEarth = Math.min(SUB_AGENT_MASS_DEFAULT, cap);
   if (massRaw !== undefined) {
-    if (typeof massRaw !== "number" || !Number.isFinite(massRaw) || massRaw <= 0) return { ok: false, error: "massEarth 要是正数（单位 M⊕）。" };
-    if (massRaw < SUB_AGENT_MASS_EARTH.min) return { ok: false, error: `massEarth 至少 ${SUB_AGENT_MASS_EARTH.min} M⊕。` };
+    if (typeof massRaw !== "number" || !Number.isFinite(massRaw) || massRaw <= 0) return { ok: false, error: uiFailurePayload({ code: "sub-agent-mass-positive" }) };
+    if (massRaw < SUB_AGENT_MASS_EARTH.min) return { ok: false, error: uiFailurePayload({ code: "sub-agent-mass-min", min: SUB_AGENT_MASS_EARTH.min }) };
     if (massRaw > cap) {
+      const percent = SUB_AGENT_MASS_RATIO * 100;
+      const star = context.starMassEarth;
       return {
         ok: false,
-        error: `massEarth ${massRaw} M⊕ 越过了上限 ${cap} M⊕：行星质量不能超过主星的 ${SUB_AGENT_MASS_RATIO * 100}%（主星 ${context.starMassEarth ?? `未知，按 ${STAR_MASS_EARTH_FLOOR}`} M⊕），也不超过 ${SUB_AGENT_MASS_EARTH.max} M⊕。`,
+        error:
+          star === null
+            ? uiFailurePayload({ code: "sub-agent-mass-cap-unknown", value: massRaw, cap, percent, floor: STAR_MASS_EARTH_FLOOR, max: SUB_AGENT_MASS_EARTH.max })
+            : uiFailurePayload({ code: "sub-agent-mass-cap", value: massRaw, cap, percent, star, max: SUB_AGENT_MASS_EARTH.max }),
       };
     }
     massEarth = massRaw;
   }
   const compRaw = raw["composition"];
   if (compRaw !== undefined && compRaw !== "rock" && compRaw !== "ice" && compRaw !== "gas") {
-    return { ok: false, error: 'composition 只能是 "rock" / "ice" / "gas"。' };
+    return { ok: false, error: uiFailurePayload({ code: "sub-agent-composition-invalid" }) };
   }
   const composition: SubAgentComposition = compRaw === "ice" || compRaw === "gas" ? compRaw : "rock";
   return {
@@ -251,10 +254,10 @@ export interface CheckedUpdate {
 
 /** 改的校验：id 要在名单上，给了的字段逐个校验（改名照样查冲突，跳过它自己） */
 export function checkUpdate(raw: unknown, context: SubAgentContext): Checked<CheckedUpdate> {
-  if (!isRecord(raw)) return { ok: false, error: "参数要是一个对象。" };
+  if (!isRecord(raw)) return { ok: false, error: uiFailurePayload({ code: "sub-agent-not-object" }) };
   const id = raw["id"];
   if (!isSubAgentId(id) || !context.agents.some((agent) => agent.id === id)) {
-    return { ok: false, error: `没有 id 为 ${JSON.stringify(id)} 的子智能体（先用 list_sub_agents 看看有哪些）。` };
+    return { ok: false, error: uiFailurePayload({ code: "sub-agent-id-not-listed", id: String(JSON.stringify(id)) }) };
   }
   const out: CheckedUpdate = { id };
   if (raw["name"] !== undefined) {
@@ -279,7 +282,7 @@ export function checkUpdate(raw: unknown, context: SubAgentContext): Checked<Che
     if (surface.value !== undefined) out.surfacePath = surface.value;
   }
   if (out.name === undefined && out.role === undefined && out.modelId === undefined && out.surfacePath === undefined) {
-    return { ok: false, error: "没有要改的字段（name / role / modelId / surfacePath 至少给一个）。" };
+    return { ok: false, error: uiFailurePayload({ code: "sub-agent-nothing-to-change" }) };
   }
   return { ok: true, value: out };
 }

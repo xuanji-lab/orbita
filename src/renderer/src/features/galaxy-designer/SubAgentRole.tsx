@@ -4,7 +4,8 @@ import { SUB_AGENT_NAME_MAX, SUB_AGENT_ROLE_MAX } from "@shared/sub-agent";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { PanelButton, PanelGroupHead } from "../../shell/RightPanel";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import type { PlanetDesign } from "./design.ts";
 
 /**
@@ -27,6 +28,7 @@ function dateOf(ms: number): string {
 
 export function RoleSection(props: { workspaceId: string; planet: PlanetDesign }) {
   const t = useT();
+  const locale = useLocale();
   const tg = t.galaxyDesigner;
   const { planet } = props;
   const profile = planet.profile ?? null;
@@ -74,7 +76,7 @@ export function RoleSection(props: { workspaceId: string; planet: PlanetDesign }
     if (result.ok) {
       dirty.current = false;
       setSave({ kind: "saved" });
-    } else setSave({ kind: "error", message: result.error });
+    } else setSave({ kind: "error", message: failMessage(result.error, t, locale) });
   };
   const onChange = (text: string): void => {
     dirty.current = true;
@@ -85,7 +87,7 @@ export function RoleSection(props: { workspaceId: string; planet: PlanetDesign }
   };
   const remove = async (): Promise<void> => {
     const result = await api.planet.deleteSubAgent({ workspaceId: props.workspaceId, id });
-    if (!result.ok) setSave({ kind: "error", message: result.error });
+    if (!result.ok) setSave({ kind: "error", message: failMessage(result.error, t, locale) });
     setConfirming(false);
   };
   const name = planet.name.trim() || tg.unnamedPlanet;
@@ -150,6 +152,7 @@ export function RoleSection(props: { workspaceId: string; planet: PlanetDesign }
 /** max = 这颗主星最多带几颗（物理层容量，≤ PLANET_AGENTS_MAX）；主进程建之前还会按同一条再查一遍 */
 export function NewSubAgentForm(props: { workspaceId: string; count: number; max: number; onDone: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const tg = t.galaxyDesigner;
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
@@ -164,7 +167,7 @@ export function NewSubAgentForm(props: { workspaceId: string; count: number; max
     const result = await api.planet.createSubAgent({ workspaceId: props.workspaceId, input: { name, role } });
     setBusy(false);
     if (result.ok) props.onDone();
-    else setError(result.error);
+    else setError(failMessage(result.error, t, locale));
   };
   return (
     <div className="gd-new" data-form="new-subagent">

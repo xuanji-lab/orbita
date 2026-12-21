@@ -12,12 +12,19 @@ import type { SessionMeta } from "../../shared/session.ts";
 import type { SubAgentsChanged } from "../../shared/sub-agent.ts";
 import { auToDisplay, displayToAu, MASS_UNIT_PER_EARTH, orbitClearance, seededStarMass, STAR_MASS } from "../../shared/galaxy-scale.ts";
 import { ladderDisplay } from "../../shared/sub-agent.ts";
+import { uiFailureOf, uiFailureText } from "../../shared/failure.ts";
+
+/** 结果对象里的 error 是原因码载体：翻成「码 + 参数」（与模型看到的技术行同一句），断言码与事实 */
+const technical = (error: string): string => {
+  const failure = uiFailureOf(error);
+  return failure === null ? error : uiFailureText(failure);
+};
 
 async function workspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), "orbita-subagents-"));
 }
 
-const fakeSurface = async (path: string): Promise<string | null> => (/\.(png|jpg|webp)$/.test(path) ? `data:${path.split("/").pop()}` : null);
+const fakeSurface = async (path: string): Promise<string | null> => (/\.(png|jpg|webp)$/.test(path) ? `data:${path.split(/[\\/]/).pop()}` : null);
 
 function counter(): () => string {
   let n = 0;
@@ -84,25 +91,28 @@ describe("SubAgentStore：建", () => {
   it("校验：同名（含主星、不分大小写）、职能空、名字太长、质量越过主星、地表读不到、名单满", async () => {
     const dir = await seeded();
     const store = new SubAgentStore({ newId: counter() });
-    const fail = async (raw: unknown, needle: string): Promise<void> => {
+    const fail = async (raw: unknown, needle: string | RegExp): Promise<void> => {
       const result = await store.create(dir, raw, "chat");
       assert.equal(result.ok, false, JSON.stringify(raw));
-      if (!result.ok) assert.match(result.error, new RegExp(needle));
+      if (result.ok) return;
+      const line = technical(result.error);
+      if (typeof needle === "string") assert.ok(line.includes(needle), `${line} 应当包含 ${needle}`);
+      else assert.match(line, needle);
     };
-    await fail({ name: "聆箴", role: "x" }, "已经有一个叫「聆箴」");
-    await fail({ name: "烛霓", role: "x" }, "主星");
-    await fail({ name: "新的", role: "   " }, "role");
-    await fail({ name: "一".repeat(25), role: "x" }, "最多 24");
+    await fail({ name: "聆箴", role: "x" }, "sub-agent-name-taken \(name=聆箴");
+    await fail({ name: "烛霓", role: "x" }, "sub-agent-name-is-star");
+    await fail({ name: "新的", role: "   " }, "sub-agent-role-empty");
+    await fail({ name: "一".repeat(25), role: "x" }, "max=24");
     // 主星 600 M⊕ → 上限 4（夹在绝对上限）；给 5 越界
-    await fail({ name: "新的", role: "x", massEarth: 5 }, "越过了上限 4");
-    await fail({ name: "新的", role: "x", surfacePath: join(dir, "nope.png") }, "读不到");
-    await fail({ name: "新的", role: "x", surfacePath: "relative.png" }, "绝对路径");
+    await fail({ name: "新的", role: "x", massEarth: 5 }, "cap=4");
+    await fail({ name: "新的", role: "x", surfacePath: join(dir, "nope.png") }, "sub-agent-surface-unreadable");
+    await fail({ name: "新的", role: "x", surfacePath: "relative.png" }, "sub-agent-surface-not-absolute");
     // 前面的校验失败都没有写进去
     const before = await readJsonFile(join(dir, "planet", "galaxy.json"));
     assert.equal((before["planets"] as unknown[]).length, 1);
     // 名单上限与轨道容量是两件事：直接备一份 8 颗名单，checkCreate 应先报名额满
     await writeFile(join(dir, "planet", "galaxy.json"), JSON.stringify({ version: 1, main: {}, planets: Array.from({ length: 8 }, (_, i) => ({ id: `p${i}`, name: `p${i}`, massEarth: 0.1, orbit: 19 + i })) }));
-    await fail({ name: "第九颗", role: "x" }, "最多 8");
+    await fail({ name: "第九颗", role: "x" }, /sub-agent-(capacity|limit)/);
     await rm(dir, { recursive: true });
   });
 
@@ -126,7 +136,7 @@ describe("SubAgentStore：建", () => {
     );
     const result = await new SubAgentStore({ newId: counter() }).create(dir, { name: "挤不下", role: "x", massEarth: 2 }, "chat");
     assert.equal(result.ok, false);
-    if (!result.ok) assert.match(result.error, /增加主星质量|调远/);
+    if (!result.ok) assert.match(technical(result.error), /sub-agent-no-orbit/);
     const galaxy = await readJsonFile(join(dir, "planet", "galaxy.json"));
     assert.equal((galaxy["planets"] as unknown[]).length, 2);
     assert.deepEqual(await readdir(join(dir, "planet")), ["design.json", "galaxy.json"], "没有半个档案");
@@ -148,7 +158,7 @@ describe("SubAgentStore：建", () => {
       const agentsBefore = await readdir(join(dir, "planet", "agents"));
       const over = await store.create(dir, { name: "多一颗", role: "x" }, "chat");
       assert.equal(over.ok, false);
-      if (!over.ok) assert.match(over.error, new RegExp(`${massEarth / 100} M☉）最多带 ${capacity} 颗行星`));
+      if (!over.ok) assert.equal(technical(over.error).startsWith(`sub-agent-capacity (solar=${massEarth / 100}, capacity=${capacity},`), true, technical(over.error));
       assert.equal(createHash("sha256").update(await readFile(galaxyPath)).digest("hex"), before);
       assert.deepEqual(await readdir(join(dir, "planet", "agents")), agentsBefore);
       await rm(dir, { recursive: true });

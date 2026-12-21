@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileRoot } from "../../shared/files.ts";
+import { uiFailureOf } from "../../shared/failure.ts";
 import { DocWatchers, createDoc, hashText, listDocs, readDoc, resolveDocPath, writeDoc } from "./service.ts";
 
 let dir: string;
@@ -22,18 +23,26 @@ after(async () => {
 
 const target = (path: string) => ({ sessionId: null, workspaceId: null, path });
 
+/** 主进程只回原因码（句子在 renderer 拼）：断言 code，不断言中文原文 */
+async function rejectsWithCode(promise: Promise<unknown>, code: string): Promise<void> {
+  await assert.rejects(promise, (cause: unknown) => {
+    assert.equal(uiFailureOf(cause)?.code, code);
+    return true;
+  });
+}
+
 describe("白名单", () => {
   it("根外的 .md、软链接跳板、非 .md、不存在的文件都拒", async () => {
     await writeFile(join(outside, "secret.md"), "x");
-    await assert.rejects(readDoc(roots, join(outside, "secret.md")), /不在这条会话允许/);
+    await rejectsWithCode(readDoc(roots, join(outside, "secret.md")), "doc-outside");
     await symlink(join(outside, "secret.md"), join(dir, "link.md"));
-    await assert.rejects(readDoc(roots, join(dir, "link.md")), /不在这条会话允许/);
+    await rejectsWithCode(readDoc(roots, join(dir, "link.md")), "doc-outside");
     await writeFile(join(dir, "a.png"), "x");
-    await assert.rejects(readDoc(roots, join(dir, "a.png")), /只能打开文档文件/);
+    await rejectsWithCode(readDoc(roots, join(dir, "a.png")), "doc-unsupported");
     // .txt / .markdown 与 .md 一样可当文档打开
     await writeFile(join(dir, "a.txt"), "纯文本");
     assert.equal((await readDoc(roots, join(dir, "a.txt"))).text, "纯文本");
-    await assert.rejects(readDoc(roots, join(dir, "nope.md")), /DOC_GONE|不在这条会话允许/);
+    await assert.rejects(readDoc(roots, join(dir, "nope.md")), /DOC_GONE/);
     await assert.rejects(resolveDocPath([{ kind: "attachments", label: "a", path: dir, exists: true }], join(dir, "link.md")));
   });
 });
@@ -144,7 +153,7 @@ describe("文件被移走 / 删除（S1）", () => {
     await rename(path, join(outside, "moved-away.md"));
     await assert.rejects(readDoc(roots, path), /^Error: DOC_GONE: 文件被移走或删除了/);
     await assert.rejects(writeDoc(roots, { ...target(path), text: "y", expectedHash: file.hash }), /DOC_GONE/);
-    await assert.rejects(readDoc(roots, join(outside, "nope.md")), /不在这条会话允许的目录里/);
+    await rejectsWithCode(readDoc(roots, join(outside, "nope.md")), "doc-outside");
   });
 });
 
@@ -175,13 +184,13 @@ describe("新建", () => {
   });
 
   it("工作区目录不存在：报错而不是建到别处", async () => {
-    await assert.rejects(
+    await rejectsWithCode(
       createDoc([{ kind: "workspace", label: "x", path: join(dir, "gone"), exists: false }], {
         sessionId: null,
         workspaceId: null,
         kind: "doc",
       }),
-      /无处新建/,
+      "doc-no-workspace",
     );
   });
 });
@@ -345,6 +354,6 @@ describe("子会话工作台（subsession 根）里的文档", () => {
     const file = await readDoc(withChild, report);
     assert.equal(file.text, "子会话的报告\n");
     // 不带这条根就读不到（白名单只认本会话的后代）
-    await assert.rejects(readDoc(roots, report), /不在这条会话允许的目录里/);
+    await rejectsWithCode(readDoc(roots, report), "doc-outside");
   });
 });

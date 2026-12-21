@@ -4,6 +4,7 @@
  * 信任边界在主进程。建完 / 改完广播 subAgentsChanged：renderer 重读星系，聊天里新建的弹出设计面板停在它上面。
  */
 import type { AgentEvent } from "../../shared/agent-ipc.ts";
+import { uiFailureOf, uiFailureText } from "../../shared/failure.ts";
 import { AVATAR_INSTRUCTION_MAX } from "../../shared/planet-avatar.ts";
 import type { SessionMeta } from "../../shared/session.ts";
 import type { AppSettings } from "../../shared/settings.ts";
@@ -39,6 +40,15 @@ export async function subAgentScope(
   return { ok: true, workspace };
 }
 
+/**
+ * 工具回执是给模型看的：结果对象里的 `error: string` 可能装着 `ui-failure:` 原因码载体，
+ * 翻成「码 + 参数」的技术行（doc / slides 的 agent 路径同款），别把界面 JSON 丢给模型。
+ */
+function modelError(error: string): string {
+  const failure = uiFailureOf(error);
+  return failure === null ? error : uiFailureText(failure);
+}
+
 function describe(agent: SubAgentListItem): string {
   const role = agent.role === null ? "(no role yet)" : agent.role.split("\n")[0]?.slice(0, 120) ?? "";
   const bits = [
@@ -67,7 +77,7 @@ export async function applySubAgentRequest(
   }
   if (request.action === "create") {
     const created = await deps.store.create(workspace.path, request.input, "chat", workspace.id);
-    if (!created.ok) return { ok: false, error: created.error };
+    if (!created.ok) return { ok: false, error: modelError(created.error) };
     deps.broadcast({ workspaceId: workspace.id, subAgentId: created.value.id, action: "created", source: "chat", sessionId: event.sessionId });
     let pending = "";
     if (request.input.surfacePath === undefined) {
@@ -76,7 +86,7 @@ export async function applySubAgentRequest(
       pending =
         avatar !== null && avatar.ok
           ? " Avatar candidates are now being generated in the background by the planet-forge plugin; they appear in the Galaxy Design panel and the user picks one there — do not generate or set an avatar image yourself."
-          : ` Its avatar is the code-drawn default sphere for now (image pending${avatar === null ? "" : `: avatar generation did not start — ${avatar.error}`}).`;
+          : ` Its avatar is the code-drawn default sphere for now (image pending${avatar === null ? "" : `: avatar generation did not start — ${modelError(avatar.error)}`}).`;
     }
     return {
       ok: true,
@@ -102,7 +112,7 @@ export async function applySubAgentRequest(
     };
   }
   const updated = await deps.store.update(workspace.path, request.input, "chat");
-  if (!updated.ok) return { ok: false, error: updated.error };
+  if (!updated.ok) return { ok: false, error: modelError(updated.error) };
   deps.broadcast({ workspaceId: workspace.id, subAgentId: updated.value.id, action: "updated", source: "chat", sessionId: event.sessionId });
   return { ok: true, id: updated.value.id, text: `Sub-agent "${updated.value.name}" (id ${updated.value.id}) updated.` };
 }

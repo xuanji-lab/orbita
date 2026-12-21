@@ -14,6 +14,7 @@
  * 有插件设计稿（主星的 planet/design.json、行星伴随文件里登记的 design）时再跑插件的 `select` 写稿，两边同源。
  */
 import { defaultThinkingLevel } from "./model-defaults.ts";
+import { uiFailurePayload } from "./failure.ts";
 import { isProviderEnabled, type ProviderDto } from "./provider.ts";
 import type { AppSettings, AvatarModelChoice, ModelPair } from "./settings.ts";
 import type { ThinkingLevel } from "./thinking.ts";
@@ -351,16 +352,15 @@ export function checkAvatarModel(pair: ModelPair, providers: readonly ProviderDt
   return { ok: true };
 }
 
-/** 主进程回给面板的错误句（avatar 这条路上的错误都是中文原句，同文件其它地方） */
+/** 主进程回给面板的错误（结果对象里的 `error: string` 装的是 `ui-failure:` 原因码载体，界面由 failMessage 拼句） */
 export function avatarModelError(reason: AvatarModelUnavailable): string {
-  const id = `${reason.providerId}/${reason.modelId}`;
   switch (reason.kind) {
     case "provider_off":
-      return `出图用的模型 ${reason.modelId} 所在的服务商「${reason.providerName}」已关闭。到设置 › 模型服务打开它，或在形象一节的模型菜单里换一个。`;
+      return uiFailurePayload({ code: "avatar-model-provider-off", modelId: reason.modelId, providerName: reason.providerName ?? "" });
     case "model_gone":
-      return `出图用的模型 ${id} 已不在服务商的模型列表里。到设置 › 模型服务重新拉取，或在形象一节的模型菜单里换一个。`;
+      return uiFailurePayload({ code: "avatar-model-gone", providerId: reason.providerId, modelId: reason.modelId });
     default:
-      return `出图用的模型 ${id} 的服务商已被删除。在形象一节的模型菜单里换一个。`;
+      return uiFailurePayload({ code: "avatar-model-provider-deleted", providerId: reason.providerId, modelId: reason.modelId });
   }
 }
 
@@ -382,7 +382,7 @@ export function resolveAvatarModel(input: {
 }): AvatarModelResolution {
   const picked = pickAvatarModel(input.settings.avatarModel, input.session, input.settings, input.providers);
   const chosen = input.requested ?? picked;
-  if (chosen === null) return { ok: false, error: "会话栏还没有可用模型：先在会话栏选一个模型，或在形象一节的模型菜单里挑一个。" };
+  if (chosen === null) return { ok: false, error: uiFailurePayload({ code: "avatar-model-none" }) };
   const check = checkAvatarModel(chosen, input.providers);
   if (!check.ok) return { ok: false, error: avatarModelError(check.reason) };
   const sameAsPicked = picked !== null && picked.providerId === chosen.providerId && picked.modelId === chosen.modelId;

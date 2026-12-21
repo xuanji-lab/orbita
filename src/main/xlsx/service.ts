@@ -17,6 +17,7 @@
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { XlsxCellEdit, XlsxFingerprint, XlsxPreview, XlsxWriteResult } from "../../shared/xlsx.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 
 /** worker 的一条请求：读一份工作簿，或把一批单元格改动写回去 */
 export type XlsxWorkerRequest =
@@ -116,7 +117,7 @@ export function readXlsxInWorker(
     (id) => ({ id, kind: "read", path, sheet }),
     (reply) => ("preview" in reply ? reply.preview : undefined),
     timeoutMs,
-    "解析",
+    "read",
   );
 }
 
@@ -136,7 +137,7 @@ export function writeXlsxInWorker(
     (id) => ({ id, kind: "edit", path, edits: [...edits], ...(expected === undefined ? {} : { expected }) }),
     (reply) => ("result" in reply ? reply.result : undefined),
     timeoutMs,
-    "保存",
+    "write",
   );
 }
 
@@ -148,7 +149,7 @@ function post<T>(
   request: (id: number) => XlsxWorkerRequest,
   pick: (reply: Extract<XlsxWorkerReply, { ok: true }>) => T | undefined,
   timeoutMs: number,
-  label: string,
+  op: "read" | "write",
 ): Promise<T> {
   const target = ensureWorker();
   const id = nextId++;
@@ -158,7 +159,7 @@ function post<T>(
       if (pending === undefined) return;
       discard(target);
       failPending(`xlsx worker timed out after ${Math.round(timeoutMs / 1000)}s`);
-      reject(new Error(`${label}超时（${Math.round(timeoutMs / 1000)} 秒），这个工作簿可能太大了`));
+      reject(new Error(uiFailurePayload({ code: op === "read" ? "xlsx-read-timeout" : "xlsx-write-timeout", seconds: Math.round(timeoutMs / 1000) })));
     }, timeoutMs);
     pending.set(id, {
       settle: (reply) => {
@@ -167,7 +168,7 @@ function post<T>(
           return;
         }
         const value = pick(reply);
-        if (value === undefined) reject(new Error("xlsx worker 的回执与请求对不上（读 / 写混了）"));
+        if (value === undefined) reject(new Error(uiFailurePayload({ code: "xlsx-worker-mismatch" })));
         else resolve(value);
       },
       reject,

@@ -6,7 +6,8 @@ import { isDeckPath } from "@shared/slides";
 import { SlidesEditorPane } from "../slides-editor/SlidesEditor";
 import { DOC_PAPERS, type DocPaper } from "@shared/settings";
 import { api } from "../../api";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { failMessage } from "../../fail-message.ts";
+import { useLocale } from "../../locale.ts";
 import { Icon } from "../../shell/Icon";
 import { IconButton } from "../../shell/IconButton";
 import { Chip } from "../../shell/Chip";
@@ -71,6 +72,7 @@ export interface DocEditPaneProps {
 
 function MarkdownEditPane(props: DocEditPaneProps) {
   const t = useT();
+  const language = useLocale();
   const { sessionId, workspaceId, path } = props;
   const { paper, setPaper } = useDocPaper();
   // 外部合并结果怎么落进屏幕由具体视图（文档 / 演示文稿）决定，它们把处理函数挂在这里
@@ -149,7 +151,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
       if (result.inside && props.onOpenPath !== undefined) props.onOpenPath(result.saved);
       else setNote({ text: t.doc.savedAs(result.saved), tone: "ok" });
     } catch (cause) {
-      setNote({ text: t.doc.saveAsFailed(ipcErrorText(cause)), tone: "danger" });
+      setNote({ text: t.doc.saveAsFailed(failMessage(cause, t, language)), tone: "danger" });
     }
   }, [doc.session, sessionId, workspaceId, path, props, t]);
 
@@ -166,7 +168,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
       if (props.onOpenPath !== undefined) props.onOpenPath(converted.path);
       else setNote({ text: `${t.slides.newFormat}：${converted.path}`, tone: "ok" });
     } catch (cause) {
-      setNote({ text: t.slides.convertFailed(ipcErrorText(cause)), tone: "danger" });
+      setNote({ text: t.slides.convertFailed(failMessage(cause, t, language)), tone: "danger" });
     } finally {
       setConverting(false);
     }
@@ -205,7 +207,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
         );
       }
     } catch (cause) {
-      setNote({ text: t.doc.exportFailed(ipcErrorText(cause)), tone: "danger" });
+      setNote({ text: t.doc.exportFailed(failMessage(cause, t, language)), tone: "danger" });
     } finally {
       setExporting(false);
     }
@@ -223,7 +225,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
         const result = await api.docs.exportDoc({ sessionId, workspaceId, path, format, text: session.text });
         if (result.saved !== null) setNote({ text: t.doc.exported(result.saved), tone: "ok" });
       } catch (cause) {
-        setNote({ text: t.doc.exportFailed(ipcErrorText(cause)), tone: "danger" });
+        setNote({ text: t.doc.exportFailed(failMessage(cause, t, language)), tone: "danger" });
       } finally {
         setExporting(false);
       }
@@ -294,7 +296,7 @@ function MarkdownEditPane(props: DocEditPaneProps) {
         else session.edit(`${session.text.replace(/\n*$/, "\n\n")}${markdown}\n`);
         bumpEnv();
       } catch (cause) {
-        setNote({ text: t.doc.insertImageFailed(ipcErrorText(cause)), tone: "danger" });
+        setNote({ text: t.doc.insertImageFailed(failMessage(cause, t, language)), tone: "danger" });
       }
     },
     [doc.session, sessionId, workspaceId, path, t, bumpEnv],

@@ -56,6 +56,7 @@ describe("agent 的 doc_export 请求", () => {
     assert.ok(!ext2.ok);
     await writeFile(join(dir, "a.png"), "x");
     const notDoc = await applyDocRequest({ roots, printPdf }, { path: join(dir, "a.png"), format: "md" });
-    assert.ok(!notDoc.ok && /只能打开文档/.test(notDoc.error));
+    // 工具回执是给模型看的：结构化失败翻成「码 + 参数」，不再是中文句子
+    assert.ok(!notDoc.ok && /^doc-unsupported \(path=/.test(notDoc.error));
   });
 });

@@ -12,6 +12,7 @@ import { BrowserWindow } from "electron";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { uiFailure } from "../../shared/failure.ts";
 import { IMAGE_MIME, readImageInfo } from "../../shared/image-size.ts";
 import type { SlidesExportFormat } from "../../shared/slides-export.ts";
 import { CANVAS_SIZE, DECK_MAX_BYTES, parseDeck, type Deck } from "../../shared/slides.ts";
@@ -24,7 +25,7 @@ const ASSET_MAX_BYTES = 30 * 1024 * 1024;
 
 export async function loadDeck(realPath: string): Promise<Deck> {
   const info = await stat(realPath);
-  if (info.size > DECK_MAX_BYTES) throw new Error(`演示文稿文件太大（${info.size} 字节）`);
+  if (info.size > DECK_MAX_BYTES) throw uiFailure({ code: "slides-deck-too-large", bytes: info.size });
   return parseDeck(await readFile(realPath, "utf8")).deck;
 }
 
@@ -108,12 +109,12 @@ export async function exportDeck(deckPath: string, format: SlidesExportFormat, p
     case "html":
       return { bytes: Buffer.from(renderDeckDocument(deck, ctx, "web"), "utf8"), pages: deck.slides.length };
     case "pdf":
-      if (deck.slides.length === 0) throw new Error("演示文稿没有页，无法导出 PDF");
+      if (deck.slides.length === 0) throw uiFailure({ code: "slides-deck-empty" });
       return { bytes: await printSlidesPdf(renderDeckDocument(deck, ctx, "print"), deck.slides.length), pages: deck.slides.length };
     case "png": {
       const n = page ?? 1;
       if (!Number.isInteger(n) || n < 1 || n > deck.slides.length) {
-        throw new Error(`没有第 ${String(n)} 页（共 ${deck.slides.length} 页，页号从 1 起）`);
+        throw uiFailure({ code: "slides-page-missing", page: n, total: deck.slides.length });
       }
       const canvas = CANVAS_SIZE[deck.aspect];
       const bytes = await capturePng(renderDeckDocument(deck, ctx, "png", n - 1), canvas.w * 2, canvas.h * 2);

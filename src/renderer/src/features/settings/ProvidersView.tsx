@@ -52,7 +52,7 @@ import {
   urlSuffix,
 } from "./providers-view-model.ts";
 import { assignEntries, assignHint, assignPreview, type AssignPreview } from "./providers-assign.ts";
-import { useT } from "../../locale.ts";
+import { useLocale, useT } from "../../locale.ts";
 import { ModelAvatar } from "./ModelAvatar";
 import { PriceCapabilityChart } from "./PriceCapabilityChart";
 import { shouldShowPriceChart } from "./price-chart-model.ts";
@@ -60,7 +60,7 @@ import { rateInputText, usdOf } from "../../utils/money.ts";
 import { useBuiltinCatalog } from "./model-menu";
 import { VendorLogo } from "./VendorLogo";
 import { QuotaBlock } from "./QuotaBlock";
-import { ipcErrorText } from "../../utils/ipc-error.ts";
+import { failMessage } from "../../fail-message.ts";
 
 /**
  * Provider 设置面 —— 两层：**卡片墙**（每个目录条目一张卡，加过的挂「已添加」角标，顶部搜索 /
@@ -91,6 +91,7 @@ export function ProvidersView(props: {
   onCollapseRail: (() => void) | null;
 }) {
   const t = useT();
+  const language = useLocale();
   const [providers, setProviders] = useState<ProviderDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** 页面四态：卡片墙 / 某个实例的详情 / 新建表单 / 给导入的会话分配模型 */
@@ -177,9 +178,9 @@ export function ProvidersView(props: {
       // 当前选中的没了（刚被删 / 首次进入）→ 落到第一个，右栏永远有着落
       setSelectedId((cur) => (cur !== null && list.some((p) => p.id === cur) ? cur : (list[0]?.id ?? null)));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
     }
-  }, []);
+  }, [t, language]);
 
   useEffect(() => {
     void refresh();
@@ -297,7 +298,7 @@ export function ProvidersView(props: {
     try {
       await api.provider.reorder([...nextIds]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
       await refresh();
     }
   };
@@ -424,7 +425,7 @@ export function ProvidersView(props: {
     try {
       setStatus(await run());
     } catch (cause) {
-      setStatus({ tone: "bad", text: cause instanceof Error ? cause.message : String(cause) });
+      setStatus({ tone: "bad", text: failMessage(cause, t, language) });
     }
   };
 
@@ -512,7 +513,7 @@ export function ProvidersView(props: {
       if (result.quotaInvalidated) setQuotaRevision((n) => n + 1);
       setStatus({ tone: "ok", text: t.providers.oauthLoggedIn(account) });
     } catch (cause) {
-      setStatus(oauthCancelled.current ? null : { tone: "bad", text: ipcErrorText(cause) });
+      setStatus(oauthCancelled.current ? null : { tone: "bad", text: failMessage(cause, t, language) });
     } finally {
       setLoggingIn(false);
       setDeviceCode(null);
@@ -539,7 +540,7 @@ export function ProvidersView(props: {
       .catch((cause) => {
         setModelTests((prev) => ({
           ...prev,
-          [id]: { tone: "bad", text: cause instanceof Error ? cause.message : String(cause) },
+          [id]: { tone: "bad", text: failMessage(cause, t, language) },
         }));
       });
   };
@@ -600,7 +601,7 @@ export function ProvidersView(props: {
         return false;
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
       return false;
     }
     setIssues([]);
@@ -694,7 +695,7 @@ export function ProvidersView(props: {
         return;
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
       return;
     }
     setSelectedId(id);
@@ -720,7 +721,7 @@ export function ProvidersView(props: {
     try {
       await api.provider.setDisabled({ id, disabled });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
       return;
     }
     await refresh();
@@ -731,7 +732,7 @@ export function ProvidersView(props: {
     try {
       await api.provider.remove(selectedId);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failMessage(cause, t, language));
       return;
     }
     // 同一家还有别的实例就留在这家的详情页，删光了回卡片墙

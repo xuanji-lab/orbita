@@ -1037,7 +1037,7 @@ export const en = {
     saving: "Saving…",
     dirty: "Unsaved",
     saveFailed: (message: string) => `Couldn't save: ${message}`,
-    loadFailed: "Couldn't open this file for editing",
+    loadFailed: "Couldn't open this file for editing.",
     titlePlaceholder: "Title",
     bodyPlaceholder: "Write here, or ask the agent on the left to write…",
     editorLabel: "Document editor",
@@ -3450,6 +3450,173 @@ export const en = {
     attachMissing: (path: string) => `The folder no longer exists: ${path}`,
     attachNotDirectory: (path: string) => `That path is not a folder: ${path}`,
     workspaceMissing: (workspaceId: string) => `That workspace no longer exists: ${workspaceId}`,
+    terminalStartTimeout: "The terminal did not start in time",
+    terminalRuntimeTimeout: "The terminal helper did not start in time",
+    terminalRuntimeExited: "The terminal helper exited",
+    docUnsupported: (path: string) => `Only documents (.md / .markdown / .txt) or .slides.json can be opened: ${path}`,
+    docOutside: (path: string) => `“${path}” is outside the folders this task may use`,
+    docNotFile: (path: string) => `That is not a file: ${path}`,
+    docTooLarge: (bytes: number, path: string) => `The file is too large (${bytes} bytes) to open as a document: ${path}`,
+    docWriteTooLarge: "The document is too large to save",
+    docNoWorkspace: "The workspace folder is missing, so there is nowhere to create a document",
+    docNameExhausted: "Too many documents already use that name · try another",
+    docNotImage: (path: string) => `That is not an image file: ${path}`,
+    docImageTooLarge: "The image is too large (over 25 MB)",
+    docImageNoDir: "The document is not inside a writable folder, so there is nowhere to put the image",
+    docAttachmentOutside: "The attachment folder is outside the workspace",
+    docImageNameConflict: "An attachment with that name already exists · try again",
+    docExportNoPrint: "Printing is not available here, so PDF export cannot run",
+    docExportPagesMismatch: (pdfPages: number, deckPages: number) =>
+      `The PDF has ${pdfPages} pages but the deck has ${deckPages} · nothing was saved`,
+    slidesBadFormat: (format: string) => `That export format is not supported: ${format}`,
+    slidesBadAssetPath: (src: string) => `That image path is not valid: ${src}`,
+    slidesAssetMissing: (src: string) => `That image could not be found: ${src}`,
+    slidesAssetTooLarge: "The image is too large",
+    slidesAssetTooLargeMb: (megabytes: number) => `The image is too large (${megabytes} MB, 30 MB max)`,
+    slidesAssetUnsupported: "That is not a supported image",
+    slidesAssetUnsupportedList: "That is not a supported image (PNG, JPEG, GIF or WebP only)",
+    slidesAssetEmpty: "The image file is empty",
+    slidesAssetNameConflict: "An image with that name already exists · try another name",
+    slidesConvertNotMd: "Only .md decks can be converted",
+    slidesConvertNameExhausted: "Too many decks already use that name · try another",
+    slidesDeckTooLarge: (bytes: number) => `The deck file is too large (${bytes} bytes)`,
+    slidesDeckEmpty: "The deck has no pages, so it cannot be exported as PDF",
+    slidesPageMissing: (page: number, total: number) =>
+      `There is no page ${page} (the deck has ${total} pages, numbered from 1)`,
+    providerOauthCancelled: "Sign-in was cancelled",
+    providerOauthTimeoutCallback: "Sign-in did not finish in time (after approving in the browser, come back to Orbita)",
+    providerOauthTimeoutReturn: "Sign-in did not finish in time (after approving in the browser, return to this computer)",
+    providerOauthNoFlow: (kind: string) => `There is no browser sign-in flow for “${kind}”`,
+    providerOauthPiMissing: (kind: string) => `Pi has no OAuth sign-in for ${kind}`,
+    providerOauthNoMethod: "The sign-in flow offered no usable method",
+    providerOauthNeedsKey: "This step needs a key typed in; browser sign-in cannot do it",
+    providerOauthUnexpectedCallback: "The callback server received an unexpected address",
+    providerOauthMissingFields: "The token response is missing fields",
+    providerOauthTokenHttp: (status: number, detail: string) => `Claude token endpoint returned ${status}: ${detail}`,
+    providerOauthTokenNetwork: (detail: string) => `Claude token request failed: ${detail}`,
+    providerOauthTokenJson: (detail: string) => `Claude token endpoint returned unparseable JSON: ${detail}`,
+    planetWorkspaceMissing: "That workspace no longer exists",
+    focusWorkspaceMissing: (workspaceId: string) => `The workspace ${workspaceId} no longer exists (it may have just been removed)`,
+    xlsxPackFailed: (detail: string) => `Could not pack the workbook: ${detail}`,
+    skillNotFound: (slug: string) => `That skill does not exist: ${slug}`,
+    workspaceNameInvalid: (name: string, reason: string, char: string): string => {
+      const head = `“${name}” cannot be a workspace name: `;
+      switch (reason) {
+        case "dots":
+          return `${head}it cannot be . or ..`;
+        case "slash":
+          return `${head}it cannot contain / (that would make nested folders)`;
+        case "nul":
+          return `${head}it cannot contain a null byte`;
+        case "windows-path":
+          return `${head}it cannot look like a path (a drive letter or a leading backslash)`;
+        case "backslash":
+          return `${head}it cannot contain \\ on Windows (that would make nested folders)`;
+        case "invalid-char":
+          return `${head}it cannot contain ${char} on Windows`;
+        case "control":
+          return `${head}it cannot contain control characters`;
+        case "trailing":
+          return `${head}it cannot end with a dot or a space (Windows drops it, so the folder would not match the name)`;
+        case "reserved":
+          return `${head}it cannot be a reserved Windows device name (CON / NUL / COM1 and the like)`;
+        default:
+          return `${head}it cannot be empty`;
+      }
+    },
+    xlsxReadTimeout: (seconds: number) => `Parsing timed out after ${seconds} seconds · this workbook may be too large`,
+    xlsxWriteTimeout: (seconds: number) => `Saving timed out after ${seconds} seconds · this workbook may be too large`,
+    xlsxWorkerMismatch: "The xlsx worker's reply does not match the request (a read and a write got mixed up)",
+    avatarNotReady: "Avatar rendering is not ready yet",
+    memoryInitFailed: (detail: string) => `The memory service failed to start: ${detail} (restart Orbita and try again)`,
+    memoryNotRunning: "The memory service is not running (start it, or try again in a moment)",
+    memoryMutateTimeout: "The memory service did not answer in time (it may be reorganising; try again in a moment)",
+    memoryStopped: "The memory service stopped",
+    memoryDownloadInterrupted: "The memory service exited during the download, so it was interrupted",
+    memoryDownloadFailed: "The model download failed",
+    memoryDownloadNotStarted: "The memory service could not be started, so the model download did not begin",
+    memoryHistoryServiceStopped:
+      "The memory service stopped partway (switched off or the process exited), so this is paused · press Continue to resume from where it stopped",
+    memoryHistoryChoreStreak:
+      "The chore model failed several extractions in a row (quota or key?), so this is paused · the failed segments are kept and retried on the next start",
+    memoryHistoryFlushStopped: "The memory service stopped partway, so the final flush did not finish; it continues on the next start",
+    memoryHistoryNoChore: "No chore model is configured (Settings › Model services › Chore model)",
+    memoryHistoryServiceStart: "The memory service could not be started",
+    planetPluginMissing:
+      "The Planet Forge plugin (planet-forge) is not installed · avatar rendering goes through its skill and scripts, so install it and try again",
+    avatarBodyMissing: "That planet is not in this galaxy",
+    avatarBusyGenerating: "This body is already rendering · wait for this set to finish, or stop it first",
+    avatarBusySelecting: "This set is still rendering · pick one when it finishes",
+    avatarInstructionEmpty: "The change request cannot be empty",
+    avatarInstructionTooLong: (max: number) => `A change request holds up to ${max} characters`,
+    avatarBaseOutside: "That base candidate is not inside this body's surfaces/ folder",
+    avatarBaseMissing: (candidateId: string) => `There is no base candidate ${candidateId}`,
+    avatarBaseGone: (candidateId: string) => `The base candidate image is gone: ${candidateId}`,
+    avatarSurfaceOutside: "The current surface is not inside planet/, so it cannot be used as a base",
+    avatarHistoryWrite: (detail: string) => `Could not record the change request in planet/: ${detail}`,
+    avatarSessionStart: (detail: string) => `The background render session did not start: ${detail}`,
+    avatarPolicyWrite: (detail: string) => `Could not change the rendering rule: ${detail}`,
+    avatarPolicyExit: (code: number) => `Could not change the rendering rule: the plugin exited with code ${code}`,
+    avatarCandidateMissing: (candidateId: string) => `There is no candidate ${candidateId}`,
+    avatarCandidateOutside: "That candidate is not inside this body's surfaces/ folder",
+    avatarCandidateNotInPlanet: "That candidate is not inside planet/",
+    avatarCandidateGone: (file: string) => `The candidate image is gone: ${file}`,
+    avatarDesignWrite: (detail: string) => `The plugin could not write its design file: ${detail}`,
+    avatarPluginNote: "The plugin is not installed, so only galaxy.json was written and its design file was left alone",
+    avatarNoPlan: "The agent never ran the plugin's plan, so this set never started rendering",
+    avatarSlotEnded: (reason: string): string =>
+      reason === "timeout"
+        ? "It timed out and this slot never delivered an image"
+        : reason === "interrupted"
+          ? "The last run did not finish (the app quit or it was interrupted), so this slot never delivered an image"
+          : reason === "cancelled"
+            ? "You stopped it, so this slot never delivered an image"
+            : reason === "process-gone"
+              ? "The agent process went away, so this slot never delivered an image"
+              : "The agent's turn ended, so this slot never delivered an image",
+    avatarSlotExhausted: "Every backend has been tried",
+    avatarScriptFailed: (detail: string) => `The plugin's render script did not run: ${detail}`,
+    avatarScriptGarbage: (detail: string) => `The plugin's render script did not say anything usable: ${detail}`,
+    avatarModelNone:
+      "No model is available in the composer yet · pick one there, or pick one in the model menu of the Avatar section",
+    avatarModelProviderOff: (modelId: string, providerName: string) =>
+      `The provider of the avatar model ${modelId}, “${providerName}”, is turned off. Turn it back on in Settings › Model services, or pick another model in the Avatar section.`,
+    avatarModelGone: (providerId: string, modelId: string) =>
+      `The avatar model ${providerId}/${modelId} is no longer in the provider's model list. Fetch the list again in Settings › Model services, or pick another model in the Avatar section.`,
+    avatarModelProviderDeleted: (providerId: string, modelId: string) =>
+      `The provider of the avatar model ${providerId}/${modelId} was deleted. Pick another model in the Avatar section.`,
+    subAgentNotObject: "The input must be an object.",
+    subAgentNameEmpty: "name cannot be empty.",
+    subAgentNameTooLong: (max: number, length: number) => `name holds up to ${max} characters; this one has ${length}.`,
+    subAgentNameIsStar: (name: string) => `“${name}” is the name of the main star (the main agent) · give the sub-agent another name.`,
+    subAgentNameTaken: (name: string, id: string) => `A sub-agent named “${name}” already exists (id ${id}) · rename it, or change it with update.`,
+    subAgentRoleEmpty: "role (the role prompt) cannot be empty.",
+    subAgentRoleTooLong: (max: number, length: number) => `role holds up to ${max} characters; this one has ${length}.`,
+    subAgentModelInvalid: "modelId must be a non-empty model id.",
+    subAgentSurfacePathInvalid: "surfacePath must be the absolute path of an image file.",
+    subAgentSurfaceExt: "surfacePath must be a png / jpg / webp image.",
+    subAgentCapacity: (solar: number, capacity: number, count: number) =>
+      `This star (${solar} M☉) carries at most ${capacity} planets and already has ${count}, so the sub-agent was not created. Delete one, or make the star heavier in Galaxy Design (a heavier star carries more: 1.0 M☉ carries 8).`,
+    subAgentLimit: (count: number, max: number) => `This galaxy already has ${count} sub-agents and holds at most ${max}. Delete one first.`,
+    subAgentMassPositive: "massEarth must be a positive number (in M⊕).",
+    subAgentMassMin: (min: number) => `massEarth must be at least ${min} M⊕.`,
+    subAgentMassCap: (value: number, cap: number, percent: number, star: number, max: number) =>
+      `massEarth ${value} M⊕ is above the cap of ${cap} M⊕: a planet cannot exceed ${percent}% of its star (the star is ${star} M⊕), nor ${max} M⊕.`,
+    subAgentMassCapUnknown: (value: number, cap: number, percent: number, floor: number, max: number) =>
+      `massEarth ${value} M⊕ is above the cap of ${cap} M⊕: a planet cannot exceed ${percent}% of its star (the star is unknown, counted as ${floor} M⊕), nor ${max} M⊕.`,
+    subAgentCompositionInvalid: 'composition must be one of "rock" / "ice" / "gas".',
+    subAgentIdNotListed: (id: string) => `There is no sub-agent with id ${id} (use list_sub_agents to see them).`,
+    subAgentNothingToChange: "Nothing to change (give at least one of name / role / modelId / surfacePath).",
+    subAgentNotFound: (id: string) => `There is no sub-agent with id ${id}.`,
+    subAgentSurfaceNotAbsolute: "surfacePath must be an absolute path.",
+    subAgentSurfaceNotFile: (path: string) => `surfacePath is not a file: ${path}`,
+    subAgentSurfaceUnreadable: (path: string) => `surfacePath cannot be read: ${path}`,
+    subAgentSurfaceTooLarge: (megabytes: number) => `The surface image is too large (${megabytes} MB, 20 MB max).`,
+    subAgentSurfaceOutside: "The surface image would land outside the planet folder.",
+    subAgentNoOrbit:
+      "There is no room on the orbits: make the star heavier, or move the neighbouring planets outward. No valid free orbit exists at this mass, so the sub-agent was not created.",
+    subAgentRoleRequired: "This sub-agent has no role yet · the first update must give role.",
+    subAgentNameRequired: "This sub-agent has no name yet · the first update must give name.",
   },
   files: {
     title: "Files",

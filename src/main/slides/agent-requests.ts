@@ -5,6 +5,7 @@
  */
 import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { uiFailureOf, uiFailureText } from "../../shared/failure.ts";
 import type { FileRoot } from "../../shared/files.ts";
 import { SLIDES_EXPORT_EXT, type SlidesAgentRequest, type SlidesOutcome } from "../../shared/slides-export.ts";
 import { isDeckPath } from "../../shared/slides.ts";
@@ -50,6 +51,7 @@ export async function applySlidesRequest(deps: SlidesAgentDeps, request: SlidesA
     await writeBytesAtomic(out, exported.bytes);
     return { ok: true, path: out, bytes: exported.bytes.length, pages: exported.pages };
   } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    const failure = uiFailureOf(cause);
+    return { ok: false, error: failure === null ? (cause instanceof Error ? cause.message : String(cause)) : uiFailureText(failure) };
   }
 }

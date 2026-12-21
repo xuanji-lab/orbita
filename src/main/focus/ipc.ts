@@ -10,6 +10,7 @@
  */
 import { Notification, ipcMain, powerMonitor } from "electron";
 import { ipcChannels } from "../../shared/agent-ipc.ts";
+import { uiFailurePayload } from "../../shared/failure.ts";
 import type {
   FocusChangeEntry,
   FocusChanges,
@@ -40,7 +41,7 @@ export function registerFocusIpc(
     if (typeof raw !== "string") return { kind: "error", message: "invalid focus changes request" };
     const workspace = (await workspaces.list()).find((item) => item.id === raw);
     if (workspace === undefined) {
-      return { kind: "error", message: `工作区 ${raw} 不存在（可能刚被移除）` };
+      return { kind: "error", message: uiFailurePayload({ code: "focus-workspace-missing", workspaceId: raw }) };
     }
     try {
       return await gitWorkdirChanges(realGitRunner, workspace.path);

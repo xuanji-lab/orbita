@@ -4,7 +4,8 @@ import { api } from "../../api";
 import { Chip } from "../../shell/Chip";
 import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
-import { useT } from "../../locale.ts";
+import { useT, useLocale } from "../../locale.ts";
+import { failMessage } from "../../fail-message.ts";
 import { SettingGroup, SettingRow } from "../settings/SettingRow";
 import "../settings/settings-view.css";
 import { useVectorStatus } from "./useMemory.ts";
@@ -31,6 +32,7 @@ function megabytes(bytes: number): string {
  */
 export function VectorModelView(props: { choreLabel: string | null; onOpenGeneral: () => void }) {
   const t = useT();
+  const locale = useLocale();
   const vector = useVectorStatus(true);
   const [switchTo, setSwitchTo] = useState<MemoryVectorModel["id"] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -41,7 +43,7 @@ export function VectorModelView(props: { choreLabel: string | null; onOpenGenera
     try {
       await api.memory.vectorSet(patch);
     } catch (cause) {
-      setProblem(t.memory.failed(cause instanceof Error ? cause.message : String(cause)));
+      setProblem(t.memory.failed(failMessage(cause, t, locale)));
     }
     vector.reload();
   };
@@ -49,9 +51,9 @@ export function VectorModelView(props: { choreLabel: string | null; onOpenGenera
     setProblem(null);
     try {
       const outcome = await api.memory.vectorDownload();
-      if (!outcome.ok) setProblem(t.memory.fileFailed(outcome.error ?? ""));
+      if (!outcome.ok) setProblem(t.memory.fileFailed(outcome.error === undefined ? "" : failMessage(outcome.error, t, locale)));
     } catch (cause) {
-      setProblem(t.memory.fileFailed(cause instanceof Error ? cause.message : String(cause)));
+      setProblem(t.memory.fileFailed(failMessage(cause, t, locale)));
     }
     vector.reload();
   };
@@ -185,7 +187,7 @@ export function VectorModelView(props: { choreLabel: string | null; onOpenGenera
                 </>
               ) : (
                 <>
-                  {file.kind === "failed" && <span className="mem-error">{t.memory.fileFailed(file.error)}</span>}
+                  {file.kind === "failed" && <span className="mem-error">{t.memory.fileFailed(file.error === "" ? "" : failMessage(file.error, t, locale))}</span>}
                   {file.kind === "none" && <span className="mem-page-hint">{t.memory.fileNone}</span>}
                   <button type="button" className="mem-btn" onClick={() => void startDownload()}>
                     <Icon name="download" size={12} strokeWidth={1.8} />
