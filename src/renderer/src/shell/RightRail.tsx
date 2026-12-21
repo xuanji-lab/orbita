@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type ComponentProps } from "react";
+import { Fragment, useEffect, useRef, useState, type ComponentProps } from "react";
 import { Icon, type IconName } from "./Icon";
 import { Menu, type MenuItem } from "./Menu";
 import { useT } from "../locale.ts";
@@ -92,7 +92,7 @@ export function RightRail(props: {
    * 角标只在有运行时出现（没有「未读」这类计数——自动化的结果在面板里那条任务下面看）。
    * 归「智能体」组、常驻条上（tooltip 带运行数）。
    */
-  automation: { running: number };
+  automation: { running: number; received: number };
   subSessions: { count: number; waiting: number } | null;
   /**
    * 后台会话跑完的提醒卡（2026-10-10）：弹在主槽右上角。null = 没有提醒。
@@ -123,9 +123,16 @@ export function RightRail(props: {
   const t = useT();
   // 铃铛锚点（外部关闭判定要排除它）+ 弹层开关；开关在本体（右栏不重建），不随内容变
   const [bellOpen, setBellOpen] = useState(false);
+  const [automationReceiving, setAutomationReceiving] = useState(false);
   const [bellAnchor, setBellAnchor] = useState<HTMLSpanElement | null>(null);
   const bellCardRef = useRef<HTMLDivElement | null>(null);
   useBellDismiss(bellOpen, () => setBellOpen(false), bellAnchor, bellCardRef);
+  useEffect(() => {
+    if (props.automation.received <= 0) return;
+    setAutomationReceiving(true);
+    const timer = window.setTimeout(() => setAutomationReceiving(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [props.automation.received]);
   const openBell = (): void => {
     if (!bellOpen) props.bell.onOpened();
     setBellOpen(!bellOpen);
@@ -219,6 +226,7 @@ export function RightRail(props: {
       lit: props.panel === "automation",
       onSelect: toggle("automation"),
       badge: props.automation.running,
+      receiving: automationReceiving,
     },
     // 收起来以后再看的：全部在「更多」菜单里（记忆库在设置里，不在右栏）
     ...fromApp("archived", { group: "shelf", inMore: true }),
@@ -238,6 +246,8 @@ export function RightRail(props: {
         lit={item.lit}
         onClick={item.onSelect}
         badge={item.badge}
+        receiving={item.receiving === true}
+        entryId={item.id}
       />
     );
     return button;
@@ -310,6 +320,8 @@ interface RailItem extends RailPlacement {
   onSelect: () => void;
   /** 角标（铃铛未读 / 子会话在等你）；缺席或 0 不渲染 */
   badge?: number;
+  /** 收纳标记抵达时，自动化入口短促亮一次 */
+  receiving?: boolean;
 }
 
 /**
@@ -326,6 +338,8 @@ function RailEntryButton(props: {
   onClick: () => void;
   /** 未读角标；缺席或 0 不渲染 */
   badge?: number;
+  entryId?: string;
+  receiving?: boolean;
 }) {
   return (
     <button
@@ -334,6 +348,8 @@ function RailEntryButton(props: {
       title={props.label}
       aria-label={props.label}
       aria-pressed={props.lit}
+      data-rail-entry={props.entryId}
+      data-receiving={props.receiving === true || undefined}
       onClick={props.onClick}
       style={{
         width: 28, // 控件台阶 24·28·32（control-scale.ts）

@@ -1,0 +1,240 @@
+/* 派发前确认仍是一张 ExitCard；新增的只是卡内两问与一次收纳动效，不另造卡片语言。 */
+.dispatch-card,
+.dispatch-stored {
+  min-width: 0;
+  container: dispatch / inline-size;
+}
+
+.dispatch-proposal {
+  align-items: flex-start !important;
+}
+
+.dispatch-proposal .exit-card-text {
+  flex-basis: 0;
+}
+
+.dispatch-proposal .exit-card-sub,
+.dispatch-proposal .exit-card-preview {
+  white-space: normal;
+}
+
+.dispatch-body {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-1) 0 0 calc(var(--control-height-sm) + var(--space-3));
+  font-size: var(--font-size-sm);
+}
+
+.dispatch-question {
+  display: grid;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.dispatch-label {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-semibold);
+}
+
+.dispatch-choices {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.dispatch-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--list-item-rich);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dispatch-choice[aria-pressed="true"] {
+  background: var(--color-bg-active);
+}
+
+.dispatch-model,
+.dispatch-evidence {
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+
+.dispatch-model strong {
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+}
+
+.dispatch-model > span,
+.dispatch-evidence > span:last-child {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.dispatch-evidence {
+  flex: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dispatch-when {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.dispatch-when .dispatch-label {
+  grid-column: 1;
+}
+
+.dispatch-when .auto-seg {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.dispatch-note,
+.dispatch-loading,
+.dispatch-error {
+  margin: 0;
+  line-height: var(--line-height-ui);
+}
+
+.dispatch-note,
+.dispatch-loading {
+  color: var(--color-text-tertiary);
+}
+
+.dispatch-error {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.dispatch-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dispatch-return {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.dispatch-confirm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-height: var(--control-height-md);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-semibold);
+}
+
+/* 整卡只淡出；由一个小闹钟标记沿真实 rail 坐标表达去向，不飞整张大卡。 */
+.dispatch-travel-mark {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: grid;
+  place-items: center;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-panel);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  animation: dispatch-travel var(--duration-exit) var(--ease-in-out) forwards;
+}
+
+.dispatch-card[data-storing="true"] {
+  pointer-events: none;
+  animation: dispatch-store var(--duration-exit) var(--ease-in-out) forwards;
+}
+
+.dispatch-stored {
+  animation: dispatch-arrive var(--duration-enter) var(--ease-out-quint);
+}
+
+@keyframes dispatch-store {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dispatch-travel {
+  from {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dispatch-dx)), calc(-50% + var(--dispatch-dy))) scale(0.75);
+  }
+}
+
+@keyframes dispatch-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--space-2) * -1));
+  }
+}
+
+@container dispatch (max-width: 520px) {
+  .dispatch-body {
+    padding-left: 0;
+  }
+
+  .dispatch-choice {
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .dispatch-evidence {
+    text-align: left;
+  }
+}
+
+@container dispatch (max-width: 420px) {
+  .dispatch-choice {
+    display: grid;
+  }
+
+  .dispatch-evidence {
+    grid-auto-flow: column;
+    justify-content: start;
+    gap: var(--space-2);
+  }
+
+  .dispatch-return {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dispatch-card[data-storing="true"],
+  .dispatch-stored {
+    animation: none;
+  }
+
+  .dispatch-card[data-storing="true"] {
+    visibility: hidden;
+  }
+
+  .dispatch-travel-mark {
+    display: none;
+  }
+}

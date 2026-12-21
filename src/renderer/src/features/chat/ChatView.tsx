@@ -242,6 +242,8 @@ import { firstComputerUseToolCallId, groupHoldsPendingAsk, pendingComputerUseToo
 import { AutomationRunBar } from "../automation/AutomationRunBar";
 import { AutomationToolLine } from "../automation/AutomationToolLine";
 import { AutomationWakeLine } from "../automation/AutomationWakeLine";
+import { DispatchConfirmCard } from "../automation/DispatchConfirmCard";
+import { dispatchProposalOf } from "../automation/dispatch-model.ts";
 import { joinWakeText } from "../automation/automation-view.ts";
 import { useAutomationRunSessions } from "../automation/automation-context.ts";
 import { parseAutomationHeader } from "../../../../shared/automation.ts";
@@ -1528,6 +1530,7 @@ function ChatViewBody(props: {
   const channel = useMemo<ChannelViewContext>(
     () => ({
       ownSessionId: openId,
+      ownWorkspaceId: session.workspaceId,
       ownSide,
       ownParentId,
       titles,
@@ -1545,6 +1548,7 @@ function ChatViewBody(props: {
     }),
     [
       openId,
+      session.workspaceId,
       ownSide,
       ownParentId,
       titles,
@@ -7009,7 +7013,17 @@ function DelegateToolLine(props: {
   channel: ChannelViewContext;
 }) {
   const card = delegateCard(props.result);
+  const proposal = dispatchProposalOf(props.input);
   const taskPreview = deriveSessionTitle(toolCallSummary("delegate", props.input) ?? "");
+  if (proposal !== null && card === null && !props.interrupted) {
+    return (
+      <DispatchConfirmCard
+        proposal={proposal}
+        workspaceId={props.channel.ownWorkspaceId ?? null}
+        modelNameOf={props.channel.modelNameOf}
+      />
+    );
+  }
   if (card === null) {
     return (
       <DelegateCardView

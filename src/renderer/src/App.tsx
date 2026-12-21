@@ -1583,6 +1583,8 @@ export function App() {
   // 自动化：数据钩子 App 持有一份，右栏面板与对话里的卡片共用
   const automations = useAutomations();
   const [automationFocus, setAutomationFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [automationReceipt, setAutomationReceipt] = useState(0);
+  const notifyAutomationStored = useCallback(() => setAutomationReceipt((value) => value + 1), []);
   const openAutomationPanel = useCallback((automationId?: string): void => {
     setRightPanel("automation");
     if (automationId !== undefined) setAutomationFocus((current) => ({ id: automationId, nonce: (current?.nonce ?? 0) + 1 }));
@@ -1739,8 +1741,8 @@ export function App() {
     [closeOnboarding, session],
   );
   const automationUi = useMemo<AutomationUi>(
-    () => ({ automations: automations.automations, loaded: automations.load.kind === "ready", openPanel: openAutomationPanel, act: automations.act }),
-    [automations.automations, automations.load.kind, automations.act, openAutomationPanel],
+    () => ({ automations: automations.automations, loaded: automations.load.kind === "ready", openPanel: openAutomationPanel, create: automations.create, notifyStored: notifyAutomationStored, act: automations.act }),
+    [automations.automations, automations.load.kind, automations.create, automations.act, openAutomationPanel, notifyAutomationStored],
   );
   // 运行会话 id 集：按**内容**稳定——会话列表每跑完一轮都会换新数组，集合没变就别让订阅它的每条用户消息重渲染
   const runSessionKey = session.sessions
@@ -2356,7 +2358,7 @@ export function App() {
           railEntries={railEntries}
           intentAvailable={settings.experimentalFeatures?.["intent-system"] === true}
           orchestraAvailable={orchestrate}
-          automation={{ running: runningCount(automations.automations) }}
+          automation={{ running: runningCount(automations.automations), received: automationReceipt }}
           subSessions={
             channelParentId !== null && hasSubSessions
               ? { count: subSessionChildren.length, waiting: waitingOnYou }
