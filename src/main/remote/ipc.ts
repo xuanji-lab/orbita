@@ -88,6 +88,8 @@ import { createCloudSessionsReader, createFixtureCloudSessionsReader, type Cloud
 import type { CloudSetupService } from "./setup-service.ts";
 import type { RemoteService } from "./service.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
+import { fixtureHandoffCloud, realHandoffCloud } from "../handoff/cloud.ts";
+import type { HandoffCloud } from "../handoff/service.ts";
 
 /** 读环境变量里的场景名；不认识的当没开，并在主进程日志里说一句（不静默吞掉拼错的名字） */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -98,9 +100,9 @@ export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtur
 }
 
 /**
- * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者——与侧栏、对话区同一个数据源：
- * fixture 开着就读同一份合成数据（同一个 RemoteChatFixture），否则包住同一个 RemoteService / RemoteChatService。
- * configPath = remote.json（读者每次现读，判断配没配云电脑）
+ * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者，与交接（main/handoff/）用的云电脑接口——
+ * 与侧栏、对话区同一个数据源：fixture 开着就读同一份合成数据（同一个 RemoteChatFixture），否则包住同一个
+ * RemoteService / RemoteChatService。configPath = remote.json（读者每次现读，判断配没配云电脑）
  */
 export function registerRemoteIpc(
   scene: RemoteFixtureScene | null,
@@ -111,7 +113,7 @@ export function registerRemoteIpc(
   mirror: MirrorService | null = null,
   viewCache: ViewCache | null = null,
   notes: RemoteNotesService | null = null,
-): CloudSessionsReader {
+): { reader: CloudSessionsReader; handoffCloud: HandoffCloud } {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
@@ -186,9 +188,11 @@ export function registerRemoteIpc(
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   registerRemoteSetupIpc(scene, setup, mirror);
   registerRemoteNotesIpc(scene, service, notes);
-  return scene === null || chatFixture === null
-    ? createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat })
-    : createFixtureCloudSessionsReader(scene, chatFixture);
+  if (scene === null || chatFixture === null) {
+    const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
+    return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }) };
+  }
+  return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture) };
 }
 
 /** 留言服务没建（没配 remote.json 的老路径；index.ts 恒建）时回这句（英文技术事实） */
@@ -397,7 +401,9 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   });
   ipcMain.handle(remoteChatChannels.send, (_event, raw: unknown): RemoteSendResult | Promise<RemoteSendResult> => {
     if (!isRemoteSendArgs(raw)) throw new Error("invalid remote send args");
-    if (fixture === null) return chat?.send(raw) ?? { started: false, failure: "offline", detail: CHAT_OFF };
+    // 「智能体交来的」只由主进程的交接自己标（main/handoff/）：界面递来的同名字段不往下传
+    const { byAgent: _byAgent, ...args } = raw as typeof raw & { byAgent?: unknown };
+    if (fixture === null) return chat?.send(args) ?? { started: false, failure: "offline", detail: CHAT_OFF };
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
     // 不是我的（镜像 / 别人的 / 未署名的）：fixture 同真实一支，不论界面怎么问都拒
     const readOnly = fixture.readOnlyReason(raw);

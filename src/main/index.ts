@@ -71,6 +71,10 @@ import { IntentIngestTracker } from "./agent/intent-ingest.ts";
 import { postIntentIngest, postIntentInvalidate } from "./agent/intent-lab-client.ts";
 import { effectiveIntentSettings } from "../shared/settings.ts";
 import { broadcastChannelEvent, broadcastClosureNotices, registerChannelIpc } from "./channel/ipc.ts";
+import { HandoffStore } from "./handoff/store.ts";
+import { HandoffService } from "./handoff/service.ts";
+import { HandoffWatcher } from "./handoff/watcher.ts";
+import { broadcastHandoffEvent, registerHandoffIpc } from "./handoff/ipc.ts";
 import { StartupClosureQueue } from "./channel/startup-closures.ts";
 import { ChannelReconciler } from "./channel/reconcile.ts";
 import { broadcastAutomationEvent, registerAutomationIpc } from "./automation/ipc.ts";
@@ -703,7 +707,7 @@ void app.whenReady().then(async () => {
   });
   // read_others（agent 读云电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
   // 它只读会话，留言不在它能读的范围里（留言从不进模型）
-  const cloudSessions = registerRemoteIpc(
+  const { reader: cloudSessions, handoffCloud } = registerRemoteIpc(
     remoteScene,
     remoteService,
     remoteChat,
@@ -715,6 +719,21 @@ void app.whenReady().then(async () => {
   );
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
+  // 交给云电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
+  // 看守有在跑的交接时每分钟问一次，启动（建完主窗口后）与唤醒时立刻问
+  const handoffs = new HandoffService({
+    store: new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json")),
+    cloud: handoffCloud,
+    channels,
+    sessions,
+    broadcastChannel: broadcastChannelEvent,
+    broadcast: broadcastHandoffEvent,
+    onRunning: () => handoffWatcher.ensure(),
+  });
+  const handoffWatcher = new HandoffWatcher(handoffs);
+  registerHandoffIpc(handoffs);
+  powerMonitor.on("resume", () => handoffWatcher.kick(true));
+  app.on("before-quit", () => handoffWatcher.stop());
   // 右栏按会话记忆（right-panel-memory:*）：每条会话离开时右栏开着哪个面板、停在面板的哪一层，
   // 只存路径数据；跨重启保留。独立小文件而不挤进 settings：整份几百条、改得勤，不该走设置的广播
   registerRightPanelMemoryIpc(new RightPanelMemoryStore(join(configDir, "right-panel-memory.json")));
@@ -1677,6 +1696,17 @@ void app.whenReady().then(async () => {
     }
     // read_others：读云电脑上的会话（ssh 与快照都在主进程）。读者只有三个读方法（remote/read-others.ts），
     // 这条路径发不了话、停不了回合。同样任何路径都回执
+    // 交给云电脑：起 / 查 / 停在主进程（ssh 与交接的账都在这里）。任何路径都回执
+    if (event.type === "handoffRequest") {
+      const { type: _type, requestId, sessionId, ...action } = event;
+      void handoffs
+        .handle(sessionId, action)
+        .then((outcome) => agentHost.answerHandoff(requestId, outcome))
+        .catch((cause: unknown) =>
+          agentHost.answerHandoff(requestId, { ok: false, error: cause instanceof Error ? cause.message : String(cause) }),
+        );
+      return;
+    }
     if (event.type === "readOthersRequest") {
       void applyReadOthers(cloudSessions, event)
         .then((result) => agentHost.answerReadOthers(event.requestId, result))
@@ -2383,6 +2413,8 @@ void app.whenReady().then(async () => {
     cancelBrowserHandoff: (sessionId) => browserSandbox.cancelSessionHandoff(sessionId),
     phases,
     broadcast: broadcastChannelEvent,
+    // 交给云电脑的那些也挂在父会话名下：reply / 用户回答 / 用户停指到它们时改走交接
+    handoffs,
     subAgents: {
       profile: async (workspaceId, id) => {
         const workspace = (await workspaces.list()).find((each) => each.id === workspaceId);
@@ -2563,6 +2595,8 @@ void app.whenReady().then(async () => {
       return [];
     })
     .then((notices) => startupClosures.resolve(notices));
+  // 上次退出时还没交回的交接：建完主窗口就问一次（合上电脑的那段时间里多半已经做完了）
+  handoffWatcher.kick(true);
 
   // macOS：点 dock 图标且无窗口时重开——同样先读一次设置再建窗口（SettingsStore
   // 有缓存，命中时同步可得），用的是这一刻的最新值，不是冷启动时的旧 initialSettings

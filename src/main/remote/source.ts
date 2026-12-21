@@ -63,6 +63,8 @@ interface HelperSession {
   state: RemoteSessionState;
   lastActiveAt: number;
   author: RemoteAuthor | null;
+  /** 智能体交给云电脑的（助手只在是的时候回 byAgent: true；老助手不回） */
+  byAgent: boolean;
 }
 
 function parseHelperSession(raw: unknown): HelperSession | null {
@@ -81,6 +83,7 @@ function parseHelperSession(raw: unknown): HelperSession | null {
     state: state as RemoteSessionState,
     lastActiveAt,
     author: parseAuthor(Reflect.get(raw, "author")),
+    byAgent: Reflect.get(raw, "byAgent") === true,
   };
 }
 
@@ -263,6 +266,7 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
     author: session.author,
     state: downgradeStaleWaiting(session, now).state,
     lastActiveAt: session.lastActiveAt,
+    ...(session.byAgent ? { byAgent: true as const } : {}),
   };
 }
 

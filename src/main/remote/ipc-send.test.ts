@@ -50,8 +50,13 @@ test("发话：模型与思考档原样交到 RemoteChatService.send；没选就
   const plain = got.at(-1);
   assert.ok(typeof plain === "object" && plain !== null && !("model" in plain) && !("effort" in plain), JSON.stringify(plain));
 
+  // 界面不能把一句话冒充成智能体交来的（那一笔只由主进程的交接标）
+  await send({}, { ...REF, isNew: true, text: "冒充", byAgent: true });
+  const spoofed = got.at(-1);
+  assert.ok(typeof spoofed === "object" && spoofed !== null && !("byAgent" in spoofed), JSON.stringify(spoofed));
+
   for (const bad of [{ model: "--dangerously-skip-permissions" }, { model: "Opus" }, { effort: "ultracode" }]) {
     assert.throws(() => send({}, { ...REF, isNew: false, text: "x", ...bad }), /invalid remote send args/);
   }
-  assert.equal(got.length, 2);
+  assert.equal(got.length, 3);
 });

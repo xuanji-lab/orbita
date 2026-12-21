@@ -17,6 +17,7 @@ import { docsApi } from "./api/docs.ts";
 import { excerptApi } from "./api/excerpt.ts";
 import { filesApi } from "./api/files.ts";
 import { focusApi } from "./api/focus.ts";
+import { handoffApi } from "./api/handoff.ts";
 import { latexApi } from "./api/latex.ts";
 import { officeApi } from "./api/office.ts";
 import { powerApi } from "./api/power.ts";
@@ -66,6 +67,7 @@ const api = {
   docxExport: docxExportApi,
   docs: docsApi,
   focus: focusApi,
+  handoff: handoffApi,
   power: powerApi,
   notify: notifyApi,
   terminal: terminalApi,

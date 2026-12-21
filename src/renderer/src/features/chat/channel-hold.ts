@@ -15,6 +15,7 @@
  */
 import { channelStatus, sortChannelMessages, type ChannelMessage, type ChannelMessageKind } from "../../../../shared/channel.ts";
 import type { TranscriptRecord } from "../../../../shared/session.ts";
+import { handoffCardOf } from "../../../../shared/handoff.ts";
 
 /**
  * 「静止」的窗口：最后一次滚动 / 选字 / 键盘输入之后过这么久才算读完。
@@ -154,13 +155,24 @@ export function orderForDelivery(
     .flatMap((group) => group.list);
 }
 
-/** 界面上 delegate 调用的出现顺序：assistant 的 toolCall 顺序，按 toolCallId 对到结果里的 childId。 */
+/** 起一个子的工具：本机的 delegate，与交给云电脑的 handoff_to_cloud（交接 id 就是它在通道里的 childId） */
+const SPAWN_TOOLS: ReadonlySet<string> = new Set(["delegate", "handoff_to_cloud"]);
+
+/**
+ * 界面上 delegate / handoff_to_cloud 调用的出现顺序：assistant 的 toolCall 顺序，按 toolCallId 对到结果里的
+ * childId（交接是卡里的 handoffId）。几条一起交回时按起的先后投。
+ */
 export function delegateOrderFromTranscript(records: readonly TranscriptRecord[]): readonly string[] {
   const childByCall = new Map<string, string>();
   for (const record of records) {
-    if (record.role !== "tool" || record.toolName !== "delegate") continue;
+    if (record.role !== "tool" || !SPAWN_TOOLS.has(record.toolName)) continue;
     const details: unknown = record.details;
     if (typeof details !== "object" || details === null) continue;
+    if (record.toolName === "handoff_to_cloud") {
+      const card = handoffCardOf(details);
+      if (card !== null) childByCall.set(record.toolCallId, card.handoffId);
+      continue;
+    }
     const delegate = (details as Record<string, unknown>)["delegate"];
     if (typeof delegate !== "object" || delegate === null) continue;
     const childId = (delegate as Record<string, unknown>)["childId"];
@@ -170,7 +182,7 @@ export function delegateOrderFromTranscript(records: readonly TranscriptRecord[]
   for (const record of records) {
     if (record.role !== "assistant") continue;
     for (const block of record.content) {
-      if (block.type !== "toolCall" || block.toolName !== "delegate") continue;
+      if (block.type !== "toolCall" || !SPAWN_TOOLS.has(block.toolName)) continue;
       const childId = childByCall.get(block.toolCallId);
       // 结果按完成先后返回（己→辛→庚），调用在 assistant 里的顺序才是界面顺序（己→庚→辛）
       if (childId !== undefined && !out.includes(childId)) out.push(childId);

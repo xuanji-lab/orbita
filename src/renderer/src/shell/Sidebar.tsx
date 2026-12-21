@@ -1754,6 +1754,7 @@ function SharedWorkspaceGroup(props: {
     const hint = [
       mirror !== null ? mirror.tip : pie === null ? `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}` : t.time.lastActiveAt(session.lastActiveAt),
       ...(archived ? [t.teammates.mineArchived] : []),
+      ...(session.byAgent === true ? [t.teammates.byAgentTip] : []),
     ].join("\n");
     return (
       <div key={session.id} className="task-row" data-remote="true" data-remote-id={session.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -1769,6 +1770,11 @@ function SharedWorkspaceGroup(props: {
         />
         <span className="task-row-tail">
           <span className="task-row-rest" aria-hidden="true">
+            {session.byAgent === true && (
+              <span className="shared-mirror">
+                <Icon name="bot" size={12} strokeWidth={1.8} />
+              </span>
+            )}
             {mirror !== null && (
               <span className="shared-mirror">
                 <Icon name={archived ? "archive" : "monitor"} size={12} strokeWidth={1.8} />

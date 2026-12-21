@@ -60,7 +60,7 @@ import {
 } from "./mirror-read.ts";
 import type { LoginResolution } from "./setup-service.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
-import { startTurn, stopTurn } from "./turns.ts";
+import { lastResultText, startTurn, stopTurn, tailTurn, type TurnOutcome } from "./turns.ts";
 import { attributeTurns, fetchTranscript, recordsFromClaudeCodeLines, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshExecutor, type SshStreamer } from "./ssh-exec.ts";
 
@@ -218,6 +218,16 @@ const STALE_STATE_MS = 60_000;
 /** 别人的 / 未署名的会话：发话 / 停的拒绝原话（英文技术事实；界面按快照的署名自己拼句子） */
 const NOT_MINE_SEND = "this session was not started by you; only the person who started it can send to it";
 const NOT_MINE_STOP = "this session was not started by you; only the person who started it can stop it";
+
+/** turnOutcome 先问 done 时用的偏移：越过任何真实文件的末尾，助手夹到末尾、不回内容 */
+const PAST_END = 2 ** 40;
+/** 结束后读回合输出的最后这么多字节（同 detectTurnFailure 的窗口） */
+const TAIL_WINDOW = 262_144;
+/**
+ * 尾窗里没找到 result 行（这一行本身比尾窗还长，尾窗从行中间开始）时，再从末尾往前读这么多字节找一次。
+ * 只在结束了、又没找到回答时读一次（助手一页 256 KB，至多 16 次 ssh）；再长的回答当没有
+ */
+const RESULT_WINDOW_MAX = 4 * 1024 * 1024;
 
 /** persisted 表的上限：只有最近几条消息会被 partial 用到 */
 const PERSISTED_KEEP = 200;
@@ -1158,7 +1168,8 @@ export class RemoteChatService {
   // 发话 / 停
   // ---------------------------------------------------------------------------
 
-  async send(args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string }): Promise<RemoteSendResult> {
+  /** byAgent：这一轮是本机 Orbita 智能体交来的（交接，main/handoff/）——助手登记主人时另记一笔，列表据此标出来 */
+  async send(args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string; byAgent?: boolean }): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);
     if (readOnly === "mirror") {
       return { started: false, failure: "read-only", detail: "this session runs on its owner's computer; only they can send to it" };
@@ -1192,6 +1203,7 @@ export class RemoteChatService {
         claudePath: resolved.host.claudePath,
         claudeConfigDir,
         identityId: me.id,
+        ...(args.byAgent === true ? { via: "agent" as const } : {}),
       });
       if (!result.started) return { started: false, busy: result.busy };
       this.afterTurnChanged();
@@ -1239,6 +1251,62 @@ export class RemoteChatService {
       if (error instanceof HelperCallError && error.code === "not-owner") return { stopped: false, reason: "read-only", detail: error.message };
       return { stopped: false, reason: "not-running", detail: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  /**
+   * 交接的看守问「这一轮怎样了」（main/handoff/）：读这一轮输出的尾部，不读整份会话记录（长跑的会话记录可能有几十 MB，
+   * 每分钟问一次读不起）。先拿一个越过末尾的偏移问一次（只回 done 与 size，不回内容）；结束了再读最后 256KB 找
+   * result 事件——失败的分类同 detectTurnFailure（parseTurnFailure），最后的回答是 result 事件的正文。
+   * 连不上 = unreachable（看守退避再问）；这一轮没有输出文件 = 没起来，按失败；工作区已不在名单里也按失败（读不到了）
+   */
+  async turnOutcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome> {
+    const resolved = await this.resolve(ref);
+    if ("failure" in resolved) {
+      if (resolved.failure === "offline") return { state: "unreachable", detail: resolved.detail };
+      return { state: "ended", failure: { code: "failed", detail: resolved.detail }, finalText: null };
+    }
+    try {
+      const probe = await tailTurn(this.deps.exec, resolved.host.ssh, { sessionId: ref.sessionId, turnId, offset: PAST_END });
+      if (!probe.done) return { state: "running" };
+      const tail = await tailTurn(this.deps.exec, resolved.host.ssh, {
+        sessionId: ref.sessionId,
+        turnId,
+        offset: Math.max(0, probe.size - TAIL_WINDOW),
+      });
+      let data = tail.data;
+      let finalText = lastResultText(data);
+      if (finalText === null && probe.size > TAIL_WINDOW) {
+        // result 行比尾窗还长：往前多读一段，逐页接起来再找
+        data = await this.readTurnRange(resolved.host.ssh, ref.sessionId, turnId, Math.max(0, probe.size - RESULT_WINDOW_MAX), probe.size);
+        finalText = lastResultText(data);
+      }
+      const failure = parseTurnFailure(turnId, { data });
+      return {
+        state: "ended",
+        failure: failure === null ? null : { code: failure.code, detail: failure.detail },
+        finalText,
+      };
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { state: "unreachable", detail: error.message };
+      if (error instanceof HelperCallError && error.code === "not-found") {
+        return { state: "ended", failure: { code: "failed", detail: "the turn left no output (it did not start)" }, finalText: null };
+      }
+      // 助手回了看不懂的东西等：不当结束（会话可能还在跑），当这一次没问到
+      return { state: "unreachable", detail: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /** 一轮输出的 [from, to) 字节，按助手的页（256 KB）接起来 */
+  private async readTurnRange(target: string, sessionId: string, turnId: string, from: number, to: number): Promise<string> {
+    let offset = from;
+    let data = "";
+    while (offset < to) {
+      const page = await tailTurn(this.deps.exec, target, { sessionId, turnId, offset });
+      if (page.offset <= offset) break;
+      data += page.data;
+      offset = page.offset;
+    }
+    return data;
   }
 
   /**

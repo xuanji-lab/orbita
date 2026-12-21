@@ -32,7 +32,7 @@ import {
   type ChannelMessage,
 } from "../../shared/channel.ts";
 import { defaultThinkingLevel } from "../../shared/model-defaults.ts";
-import { detectReplyLang, isReplyLang } from "../../shared/reply-language.ts";
+import { detectReplyLang, isReplyLang, type ReplyLang } from "../../shared/reply-language.ts";
 import { isProviderEnabled, type ProviderDto } from "../../shared/provider.ts";
 import { deriveSessionTitle, type SessionMeta } from "../../shared/session.ts";
 import type { AppSettings, ModelPair } from "../../shared/settings.ts";
@@ -64,6 +64,31 @@ export interface ChannelDeps {
    * 工作区不在 / 名单上没有 / 档案读不出都是 null（applyDelegate 据此拒绝，不静默退化成临时子会话）
    */
   subAgents: { profile(workspaceId: string, id: string): Promise<SubAgentProfile | null> };
+  /**
+   * 交给云电脑的那些（main/handoff/service.ts）：它们在通道里是这个父会话的「子」，但没有本机会话 meta。
+   * 父的 reply（reply_subsession）、用户在面板里回答（channel:speak）、用户停（channel:stop）指到交接 id 时改走这里——
+   * 续 / 停的是云电脑上那条会话。缺席 = 没有交接（老测试）
+   */
+  handoffs?: ChannelHandoffs;
+}
+
+interface ChannelHandoffs {
+  owns(parentId: string, handoffId: string): Promise<boolean>;
+  reply(
+    parentId: string,
+    handoffId: string,
+    text: string,
+    author: "model" | "user",
+    lang?: ReplyLang,
+  ): Promise<{ ok: true; message: ChannelMessage } | { ok: false; error: string }>;
+  stopByUser(parentId: string, handoffId: string): Promise<void>;
+}
+
+/** 这个 id 是不是父会话的一条交接（没有本机 meta 的「子」） */
+async function handoffOf(deps: ChannelDeps, parentId: string, childId: string): Promise<ChannelHandoffs | null> {
+  const handoffs = deps.handoffs;
+  if (handoffs === undefined) return null;
+  return (await handoffs.owns(parentId, childId)) ? handoffs : null;
 }
 
 function errorMessage(cause: unknown): string {
@@ -361,6 +386,15 @@ export async function applyChannelSend(
   }
 
   const child = await deps.sessions.readMeta(event.to.childId);
+  if (child === null) {
+    // 交给云电脑的那条：续同一条云电脑会话（模型的话；被用户停了的由 handoffs.reply 拒）
+    const handoffs = await handoffOf(deps, sender.id, event.to.childId);
+    if (handoffs !== null) {
+      if (event.kind !== "reply") return { ok: false, error: `"${event.kind}" is not valid for a hand-off; only "reply" is allowed.` };
+      const replied = await handoffs.reply(sender.id, event.to.childId, text, "model", isReplyLang(event.replyLang) ? event.replyLang : undefined);
+      return replied.ok ? { ok: true, messageId: replied.message.id } : replied;
+    }
+  }
   if (child === null || child.parentId !== sender.id) {
     return { ok: false, error: `Session ${event.to.childId} is not a sub-session of this session.` };
   }
@@ -411,10 +445,20 @@ export async function applySpeak(deps: ChannelDeps, input: ChannelSpeakInput): P
   const parent = await deps.sessions.readMeta(input.parentId);
   if (parent === null) throw new Error(`Session ${input.parentId} was not found.`);
   const child = await deps.sessions.readMeta(input.childId);
+  const text = input.text.trim();
+  if (child === null) {
+    // 用户在面板里回答交给云电脑的那条：以用户的名义续同一条云电脑会话
+    const handoffs = await handoffOf(deps, parent.id, input.childId);
+    if (handoffs !== null) {
+      if (text === "") throw new Error("Message text must not be empty.");
+      const replied = await handoffs.reply(parent.id, input.childId, text, "user", detectReplyLang(text) ?? undefined);
+      if (!replied.ok) throw new Error(replied.error);
+      return replied.message;
+    }
+  }
   if (child === null || child.parentId !== parent.id) {
     throw new Error(`Session ${input.childId} is not a sub-session of ${input.parentId}.`);
   }
-  const text = input.text.trim();
   if (text === "") throw new Error("Message text must not be empty.");
 
   const key: ChannelKey = { parentId: parent.id, childId: child.id };
@@ -463,6 +507,14 @@ export async function applyStop(deps: ChannelDeps, input: ChannelStopInput): Pro
   const parent = await deps.sessions.readMeta(input.parentId);
   if (parent === null) throw new Error(`Session ${input.parentId} was not found.`);
   const child = await deps.sessions.readMeta(input.childId);
+  if (child === null) {
+    // 交给云电脑的那条：停云电脑上那一轮（用户停的，之后模型不能再续它）
+    const handoffs = await handoffOf(deps, parent.id, input.childId);
+    if (handoffs !== null) {
+      await handoffs.stopByUser(parent.id, input.childId);
+      return;
+    }
+  }
   if (child === null || child.parentId !== parent.id) {
     throw new Error(`Session ${input.childId} is not a sub-session of ${input.parentId}.`);
   }

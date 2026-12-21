@@ -211,6 +211,38 @@ describe("合并投递的顺序", () => {
     deepStrictEqual(orderForDelivery([report("c4", "c4", "done"), report("c2", "c2", "done"), report("c1", "c1", "done")], (id) => delegatedAt.get(id) ?? ({ c2: 50, c4: 60 })[id] ?? Infinity).map((item) => item.childId), ["c1", "c2", "c4"]);
   });
 
+  it("交给云电脑的（handoff_to_cloud）与本机子会话按界面上起的先后一起排：交接 id 取自结果卡", () => {
+    const handoffId = "00000000-0000-4000-8000-000000000001";
+    const records: TranscriptRecord[] = [
+      {
+        id: "assistant-mixed",
+        role: "assistant",
+        content: [
+          { type: "toolCall", toolCallId: "call-h", toolName: "handoff_to_cloud", input: { title: "云上" } },
+          { type: "toolCall", toolCallId: "call-c1", toolName: "delegate", input: { title: "本机" } },
+        ],
+        model: { provider: "test", id: "m" },
+        timestamp: 50,
+        status: "complete",
+        stopReason: "stop",
+      },
+      { id: "t-c1", role: "tool", toolCallId: "call-c1", toolName: "delegate", input: {}, content: [], timestamp: 60, status: "complete", isError: false, details: { delegate: { childId: "c1" } } },
+      {
+        id: "t-h",
+        role: "tool",
+        toolCallId: "call-h",
+        toolName: "handoff_to_cloud",
+        input: {},
+        content: [],
+        timestamp: 70,
+        status: "complete",
+        isError: false,
+        details: { handoff: { handoffId, title: "云上", host: "gpubox", dir: "/srv/x", workspaceName: "x", sessionId: "s", state: "running" } },
+      },
+    ];
+    deepStrictEqual(delegateOrderFromTranscript(records), [handoffId, "c1"]);
+  });
+
   it("不改入参", () => {
     const list = [report("b", "c2", "done"), report("a", "c1", "done")];
     orderForDelivery(list, rank);

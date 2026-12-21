@@ -2710,6 +2710,9 @@ export const en = {
       askUser: "Asked you",
       report: "Reported",
       delegate: "Handed off",
+      handoff: "Sent to cloud computer",
+      checkHandoff: "Checked cloud task",
+      stopHandoff: "Stopped cloud task",
       reply: "Replied to",
       reportDone: "Reported to parent",
       reportQuestion: "Asked parent",
@@ -2975,7 +2978,7 @@ export const en = {
     thinking: "Thinking",
     stuck: "Stuck",
     toolLabel: (id: string) =>
-      ({ web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
+      ({ handoff_to_cloud: "send to cloud", check_handoff: "check cloud task", stop_handoff: "stop cloud task", web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
     stuckTip: (minutes: number) => `The same call has run for ${minutes} min`,
     stoppedByYou: "You stopped it",
     idleLine: "This turn ended without handing back",
@@ -3012,6 +3015,25 @@ export const en = {
     stopHint: "Aborts this turn and closes the channel — only you can re-open it",
     stopConfirm: "Stop it",
     stoppedHint: "Already stopped — speak as the parent in the channel to re-open.",
+    /** 交给云电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
+    handoff: {
+      local: "this computer",
+      cloudTip: (host: string, workspace: string) =>
+        `Runs on the cloud computer ${host} (shared workspace "${workspace}"). Click to open that session.`,
+      localTip: "Runs on this computer",
+      runningOn: (host: string) => `running on ${host}`,
+      unreachable: (when: string) => `can't reach · last checked ${when}`,
+      neverReached: "can't reach · not checked yet",
+      failedAuth: "Claude Code on the cloud computer is signed out",
+      failed: "The turn on the cloud computer failed",
+      stoppedByAgent: "The agent stopped it",
+      stop: "Stop",
+      stopTip: "Stop this cloud task: the turn on the cloud computer stops and the agent can't continue it",
+      stopFailed: (why: string) => `Couldn't stop: ${why}`,
+      noticeTitle: (host: string) => `Can't reach ${host}`,
+      noticeBody: (host: string, count: number, hours: number) =>
+        `${count} ${count === 1 ? "task" : "tasks"} sent to ${host} ${count === 1 ? "has" : "have"} had no news for ${hours} hours. Orbita keeps trying.`,
+    },
   },
 
   /** 会话引擎（useChatSession）报给界面的错误 */
@@ -5690,6 +5712,8 @@ export const en = {
     mineAll: (total: number) => `All ${total} of mine`,
     mineFewer: "Show fewer of mine",
     mineArchived: "Archived on your other computer · read-only copy",
+    byAgent: "by agent",
+    byAgentTip: "An Orbita agent started this session in the signed person's name (a task sent to the cloud computer)",
     tabs: "Teammates",
     tabSessions: "Sessions",
     tabNotes: "Notes",

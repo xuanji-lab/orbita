@@ -8,6 +8,7 @@
  * `node --test` 直接加载。
  */
 import type { ChannelEndInfo, ChannelMessage, ChannelStatus } from "@shared/channel";
+import type { HandoffView } from "@shared/handoff";
 import type { Messages } from "../../messages-en.ts";
 
 /**
@@ -365,4 +366,52 @@ export function elapsedText(ms: number, t: Messages): string {
   if (h > 0) return t.subSessions.elapsedHM(h, m);
   if (m > 0) return t.subSessions.elapsedM(m);
   return t.subSessions.elapsedS(total % 60);
+}
+
+// ───────────────────────── 交给云电脑的那些（handoff_to_cloud，2026-12-21） ─────────────────────────
+//
+// 与本机子会话同列、同分组：状态按交接的账映射到行状态（卡住等回答 = 在问你，同本机子会话的 question）；
+// 连不上不是状态，是第二行的一句话（「连不上 · 上次查到 …」），状态仍是上次查到的那个。
+
+/** 交接 → 行状态 */
+export function handoffRowState(view: Pick<HandoffView, "state">): PanelRowState {
+  switch (view.state) {
+    case "running":
+      return "running";
+    case "blocked":
+      return "waiting";
+    case "done":
+      return "done";
+    case "failed":
+      return "failed";
+    default:
+      return "stopped";
+  }
+}
+
+/** 交接行的第二行。`when` 把时刻写成「5 分钟前」（relativeTime；组件给，这里不碰界面时钟） */
+export function handoffSecondLine(
+  view: Pick<HandoffView, "state" | "host" | "lastLine" | "failure" | "stoppedBy" | "checkedAt" | "unreachableSince">,
+  t: Messages,
+  when: (at: number) => string,
+): PanelSecondLine {
+  const line = (text: string, tone: PanelSecondLine["tone"]): PanelSecondLine => ({ text, lead: null, since: null, mono: false, tone });
+  const words = t.subSessions.handoff;
+  // 连不上只对还没交回的说：交回了的结果已经在手里，查不查得到与它无关
+  if ((view.state === "running" || view.state === "blocked") && view.unreachableSince !== null) {
+    return line(view.checkedAt === null ? words.neverReached : words.unreachable(when(view.checkedAt)), "warning");
+  }
+  switch (view.state) {
+    case "running":
+      return line(words.runningOn(view.host), "default");
+    case "blocked":
+      return line(view.lastLine ?? t.subSessions.rowStatus.waiting, "default");
+    case "done":
+      return line(view.lastLine ?? t.subSessions.rowStatus.done, "quiet");
+    case "failed":
+      // 分类是主信号；云电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
+      return line(view.failure?.code === "auth" ? words.failedAuth : words.failed, "danger");
+    default:
+      return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");
+  }
 }

@@ -34,6 +34,7 @@ import type { TerminalToolOutcome, TerminalToolRequest } from "./terminal.ts";
 import type { LatexCompileRequest, LatexPackageOutcome, LatexRunOutcome } from "./latex.ts";
 import type { OfficeAgentOutcome, OfficeAgentRequest } from "./office.ts";
 import type { DocxExportOutcome, DocxExportRequest } from "./docx-export.ts";
+import type { HandoffAction, HandoffOutcome } from "./handoff.ts";
 import type {
   ChannelDelivery,
   ChannelKey,
@@ -1371,6 +1372,8 @@ export type AgentCommand =
   | ({ type: "readTaskResult"; requestId: string } & ReadTaskOutcome)
   /** read_others：主进程对 readOthersRequest 的回执（readTaskResult 同款 ok 双分支） */
   | ({ type: "readOthersResult"; requestId: string } & ReadOthersOutcome)
+  /** 交给云电脑：主进程对 handoffRequest 的回执（readOthersResult 同款 ok 双分支） */
+  | ({ type: "handoffResult"; requestId: string } & HandoffOutcome)
   /** 插件：主进程对 pluginInstallRequest 的回执（立即回，不等用户；ok 双分支） */
   | ({ type: "pluginInstallResult"; requestId: string } & PluginAgentInstallOutcome)
   /** 插件：主进程对 pluginPreviewRequest 的回执 */
@@ -1714,6 +1717,12 @@ export type AgentEvent =
    * 主进程只拿只读的那几个方法（main/remote/read-others.ts 的 CloudSessionsReader），这条路径发不了话、停不了回合。
    */
   | { type: "readOthersRequest"; requestId: string; sessionId: string; session?: string; rounds?: string; person?: string }
+  /**
+   * 交给云电脑（handoff_to_cloud / check_handoff / stop_handoff，shared/handoff.ts）：起一条云电脑会话、查它、停它。
+   * **都在主进程**（ssh、快照与「还没交回的活」的账都在那里）；只有根会话能发（子会话不注册这几件工具，主进程也拒）。
+   * 续同一条云电脑会话不走这里：reply_subsession 带交接 id（同一条通道，见 main/channel/requests.ts）
+   */
+  | ({ type: "handoffRequest"; requestId: string; sessionId: string } & HandoffAction)
   /**
    * 记忆系统：轮前召回的问答（readTaskRequest 同一条
    * requestId 边界）。agent 进程不碰 userData——存储在记忆服务进程，主进程转发。
