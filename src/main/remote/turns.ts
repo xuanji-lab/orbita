@@ -11,7 +11,7 @@ import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
-import { optionalModel, requireNonNegativeInt, requirePosixDir, requirePrompt, requireTurnId, requireUuid } from "./validate.ts";
+import { optionalEffort, optionalModel, requireNonNegativeInt, requirePosixDir, requirePrompt, requireTurnId, requireUuid } from "./validate.ts";
 
 export interface StartTurnArgs {
   /** 我在这台云电脑上的身份 id（remote.json 里记着的）：助手按名册核对，不在名册里就拒（no-identity） */
@@ -23,7 +23,9 @@ export interface StartTurnArgs {
   prompt: string;
   /** true = 续（--resume），false = 新（--session-id） */
   resume?: boolean;
+  /** 这一轮的模型与思考档（--model / --effort）；缺席 = 云电脑的默认 */
   model?: string;
+  effort?: string;
   /** 主机配置里的 claudePath / claudeConfigDir（remote.json），没有传 null */
   claudePath?: string | null;
   claudeConfigDir?: string | null;
@@ -40,6 +42,7 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
       prompt: requirePrompt(args.prompt),
       resume: args.resume === true,
       model: optionalModel(args.model),
+      effort: optionalEffort(args.effort),
       claudePath: args.claudePath ?? undefined,
       claudeConfigDir: args.claudeConfigDir ?? undefined,
       identityId: args.identityId,

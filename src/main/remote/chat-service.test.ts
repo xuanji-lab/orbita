@@ -462,4 +462,10 @@ describe("parseTurnFailure", () => {
       "failed",
     );
   });
+  test("回合开始前就拒了命令行（不认 --effort / --model 的值）：没有 result、只有一句「error:」→ failed，原话给界面；有 result 时不看它", () => {
+    const line = "error: option '--effort <level>' argument 'turbo' is invalid. Allowed choices are low, medium, high, xhigh, max.";
+    assert.deepEqual(parseTurnFailure("t1", { data: `${line}\n` }), { turnId: "t1", code: "failed", detail: line });
+    assert.equal(parseTurnFailure("t1", { data: `${line}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "好" })}\n` }), null);
+    assert.equal(parseTurnFailure("t1", { data: "Warning: error: not at the start\n" }), null);
+  });
 });

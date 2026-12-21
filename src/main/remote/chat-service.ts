@@ -1158,7 +1158,7 @@ export class RemoteChatService {
   // 发话 / 停
   // ---------------------------------------------------------------------------
 
-  async send(args: RemoteSessionRef & { isNew: boolean; text: string }): Promise<RemoteSendResult> {
+  async send(args: RemoteSessionRef & { isNew: boolean; text: string; model?: string; effort?: string }): Promise<RemoteSendResult> {
     const readOnly = this.readOnlyReason(args);
     if (readOnly === "mirror") {
       return { started: false, failure: "read-only", detail: "this session runs on its owner's computer; only they can send to it" };
@@ -1186,6 +1186,9 @@ export class RemoteChatService {
         sessionId: args.sessionId,
         prompt: args.text,
         resume: !args.isNew,
+        // 模型 / 思考档：界面选了才带；没选 = 云电脑的默认（什么都不传）
+        ...(args.model === undefined ? {} : { model: args.model }),
+        ...(args.effort === undefined ? {} : { effort: args.effort }),
         claudePath: resolved.host.claudePath,
         claudeConfigDir,
         identityId: me.id,
@@ -1385,7 +1388,10 @@ export function classifyTurnFailure(turnId: string, detail: string): TurnFailure
 /**
  * 从 ndjson 文本里找 is_error 的 result 事件；认证失效单独成码（见 detectTurnFailure）。
  * 没有 is_error 的 result、却有一行不是 JSON 的认证失败原话（claude 的 stderr 与 stdout 并在同一个文件里：
- * 它没走到 stream-json 就退出时只留下一句话）→ 也算 auth，原话给界面
+ * 它没走到 stream-json 就退出时只留下一句话）→ 也算 auth，原话给界面。
+ * 整份输出里一个 result 事件都没有、却有一行以「error:」开头的原话（claude 在回合开始前就拒了命令行，比如这台云电脑上的
+ * Claude Code 不认 --effort / --model 的值：官方说明 /headless「Basic usage」——传了无效的参数，Claude Code 在运行开始前
+ * 把错误写到 stderr）→ failed，原话给界面（2026-12-21：选了模型 / 思考档之后的失败要读得懂）
  */
 export function parseTurnFailure(turnId: string, tailData: unknown): TurnFailure | null {
   if (typeof tailData !== "object" || tailData === null) return null;
@@ -1393,10 +1399,14 @@ export function parseTurnFailure(turnId: string, tailData: unknown): TurnFailure
   if (typeof text !== "string") return null;
   let failure: TurnFailure | null = null;
   let plainAuth: string | null = null;
+  let plainError: string | null = null;
+  let sawResult = false;
   for (const line of text.split("\n")) {
+    if (line.includes('"type":"result"') || line.includes('"type": "result"')) sawResult = true;
     if (!line.includes('"is_error"')) {
       const plain = line.trim();
       if (plain !== "" && !plain.startsWith("{") && AUTH_FAILURE.test(plain)) plainAuth = plain;
+      else if (/^error:/i.test(plain)) plainError = plain;
       continue;
     }
     let obj: unknown;
@@ -1410,5 +1420,7 @@ export function parseTurnFailure(turnId: string, tailData: unknown): TurnFailure
     const resultText = Reflect.get(obj, "result");
     failure = classifyTurnFailure(turnId, typeof resultText === "string" ? resultText : JSON.stringify(obj));
   }
-  return failure ?? (plainAuth === null ? null : classifyTurnFailure(turnId, plainAuth));
+  if (failure !== null) return failure;
+  if (plainAuth !== null) return classifyTurnFailure(turnId, plainAuth);
+  return plainError !== null && !sawResult ? classifyTurnFailure(turnId, plainError) : null;
 }

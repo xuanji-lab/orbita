@@ -186,6 +186,30 @@ const TURN_ID_RE = /^[0-9a-f]{12}$/;
 /** 一次发话的文本上限（UTF-8 字节；服务器端同一个上限） */
 export const REMOTE_PROMPT_MAX_BYTES = 64 * 1024;
 
+/**
+ * 发话时可选的模型（2026-12-21）：照原样交给云电脑上的 `claude -p --model`。不给 = 云电脑的默认（什么都不传）。
+ * 形状只放 Claude Code 的模型别名与完整型号名会用到的字符（小写字母、数字、. - [ ]，字母或数字开头、至多 64 个）：
+ * 它最后进 argv，开头不许是「-」，不许有空白。官方说明：code.claude.com/docs/en/cli-reference「CLI flags」的 --model，
+ * 别名表见 /model-config「Model aliases」。
+ */
+const REMOTE_MODEL_RE = /^[a-z0-9][a-z0-9.\-[\]]{0,63}$/;
+
+export function isRemoteModel(value: unknown): value is string {
+  return typeof value === "string" && REMOTE_MODEL_RE.test(value);
+}
+
+/**
+ * 发话时可选的思考档：`claude -p --effort` 收的档位（code.claude.com/docs/en/cli-reference「CLI flags」的 --effort；
+ * /model-config「Adjust effort level」）。ultracode 不收：它不是档位而是另一套功能，且要较新的 Claude Code。
+ * 不给 = 云电脑的默认（不传，由那边的设置与模型默认档决定）。
+ */
+export const REMOTE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type RemoteEffort = (typeof REMOTE_EFFORTS)[number];
+
+export function isRemoteEffort(value: unknown): value is RemoteEffort {
+  return typeof value === "string" && (REMOTE_EFFORTS as readonly string[]).includes(value);
+}
+
 export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_RE.test(value);
 }
@@ -329,6 +353,10 @@ export interface RemoteReadArgs extends RemoteSessionRef {
 export interface RemoteSendArgs extends RemoteSessionRef {
   isNew: boolean;
   text: string;
+  /** 这一句用哪个模型（Claude Code 的别名或完整型号名）；缺席 = 云电脑的默认 */
+  model?: string;
+  /** 这一句的思考档；缺席 = 云电脑的默认 */
+  effort?: RemoteEffort;
 }
 
 /** 发话失败的原因码 */
@@ -402,12 +430,16 @@ export function isRemoteReadArgs(value: unknown): value is RemoteReadArgs {
   return cursor === undefined || (typeof cursor === "string" && cursor.length <= 256);
 }
 
-/** 文本非空（去掉首尾空白后）且不超过 REMOTE_PROMPT_MAX_BYTES 字节 */
+/** 文本非空（去掉首尾空白后）且不超过 REMOTE_PROMPT_MAX_BYTES 字节；模型与思考档缺席或形状对 */
 export function isRemoteSendArgs(value: unknown): value is RemoteSendArgs {
   if (!isRemoteSessionRef(value)) return false;
   const isNew: unknown = Reflect.get(value, "isNew");
   const text: unknown = Reflect.get(value, "text");
   if (typeof isNew !== "boolean" || typeof text !== "string" || text.trim() === "") return false;
+  const model: unknown = Reflect.get(value, "model");
+  const effort: unknown = Reflect.get(value, "effort");
+  if (model !== undefined && !isRemoteModel(model)) return false;
+  if (effort !== undefined && !isRemoteEffort(effort)) return false;
   return new TextEncoder().encode(text).length <= REMOTE_PROMPT_MAX_BYTES;
 }
 
