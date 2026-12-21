@@ -23,12 +23,13 @@
  *    （无风扇机型两个引擎一起跑会降频，反而更慢）。**满了就明确拒绝，不排队**：
  *    排队会让模型以为工具卡住，也让「一次只跑一个」的降频意图落空。
  *    被拒不是编译结局，走 `{ ok: false, reason }`——那时我们连进程都没起。
- * 5. **超时看日志静默，不看总时长**：日志连续 LATEX_IDLE_TIMEOUT_MS（300 秒）没有
- *    新的落盘变化才判卡住，另加 LATEX_TOTAL_TIMEOUT_MS（10 分钟）总时长封顶。
- *    阈值不是 90 秒：TeX 的 .log 按 4 KiB 块落盘，实测合法的 lualatex 编译可以
- *    连续 105 秒 stat 不动、最终 256.8 秒成功；90 秒会在 93.1 秒误杀它。
- *    判活信号只认产物日志的增长 / mtime：stdout 不能当信号（latexmk 在结束前
- *    几乎不说话），日志被轮换或还没生成时按进程存活处理（交给总时长闸）。
+ * 5. **超时只看总时长**：LATEX_TOTAL_TIMEOUT_MS（10 分钟）封顶，另加用户点取消。
+ *    曾经还有一道「日志静默 300 秒就杀」的闸，已删除：TeX 在算大 TikZ / Lua /
+ *    shell-escape 时本来就不写日志，那道闸会杀掉**正在干活**的编译（实测合法
+ *    lualatex 可以连续 105 秒 stat 不动、256.8 秒才出 PDF）。静默现在只用来在
+ *    编译条上显示一句中性提示（LATEX_SILENT_HINT_MS），不改变结局。
+ *    判活信号仍只认产物日志的增长 / mtime：stdout 不能当信号（latexmk 在结束前
+ *    几乎不说话）；日志被轮换或还没生成时不累计静默（无依据），交给总时长闸。
  *
  * 超时 / 取消都杀**整棵进程树**：latexmk 只是 Perl 驱动，真正干活的是 pdflatex /
  * bibtex 子进程；只杀 latexmk 会留下孤立的引擎进程继续占 CPU 与 .aux。
@@ -40,7 +41,6 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path
 import {
   LATEX_MAX_OUTPUTS,
   LATEX_CLEAN_TIMEOUT_MS,
-  LATEX_IDLE_TIMEOUT_MS,
   LATEX_LOG_TAIL_LIMIT,
   LATEX_MAX_LOG_BYTES,
   LATEX_TOTAL_TIMEOUT_MS,
@@ -63,7 +63,6 @@ import {
   type LatexResult,
   type LatexRunOutcome,
   type LatexStatus,
-  type LatexTimeoutKind,
 } from "../../shared/latex.ts";
 import { createLatexProbe, type LatexProbe } from "./probe.ts";
 import { parseBlg } from "./parse-blg.ts";
@@ -79,8 +78,14 @@ const STDERR_LIMIT = 2000;
 
 interface ProcessOutcome {
   code: number | null;
-  /** 非 null = 被超时杀掉。idle 与 total 的下一步动作不同（改源码 vs 拆文档），要带出去 */
+  /** 非 null = 被总时长封顶杀掉（status = timeout）；两个事实给界面拼句子 */
   timeout: TimeoutInfo | null;
+  /**
+   * latexmk 自己说了 `Nothing to do`（源文件没变、PDF 已是最新）。
+   * **这是成功判据的第一证据**：它比拿 PDF / 主文件的 mtime 比更准——只 touch 一下
+   * 主文件（内容没变）时 mtime 是新的，但 PDF 确实不用重写。
+   */
+  nothingToDo: boolean;
   cancelled: boolean;
   spawnError: string | null;
   stderr: string;
@@ -94,9 +99,6 @@ interface StepRun {
 }
 
 interface TimeoutInfo {
-  kind: LatexTimeoutKind;
-  /** 被停时的日志静默时长 */
-  silentMs: number;
   /** 从 spawn 到被停的总时长 */
   elapsedMs: number;
   /** 整个运行期间见过任何候选日志吗。false = 自定义 recipe 没写 .log，文案要说清 */
@@ -105,9 +107,7 @@ interface TimeoutInfo {
 
 /** 构造参数只给测试留口：超时值要能在测试里缩到几百毫秒 */
 export interface LatexRunnerOptions {
-  /** 日志静默上限；默认 LATEX_IDLE_TIMEOUT_MS（300 秒） */
-  idleTimeoutMs?: number;
-  /** 总时长硬上限；默认 LATEX_TOTAL_TIMEOUT_MS（10 分钟） */
+  /** 总时长硬上限；默认 LATEX_TOTAL_TIMEOUT_MS（10 分钟）。**唯一的自动停手闸** */
   totalTimeoutMs?: number;
   /** 看日志 mtime 的间隔；默认 1 秒。测试调小，不必靠真等 90 秒做唯一覆盖 */
   pollIntervalMs?: number;
@@ -130,7 +130,6 @@ export interface LatexRunnerOptions {
 
 export class LatexRunner {
   private readonly probe: LatexProbe;
-  private readonly idleTimeoutMs: number;
   private readonly totalTimeoutMs: number;
   private readonly pollIntervalMs: number;
   /** 这台机器允许的同时编译数：构造时按总内存定死（运行中内存不会变） */
@@ -150,7 +149,10 @@ export class LatexRunner {
   private readonly cancelled = new Set<string>();
   private running = 0;
   /** 编译中的进度（latexmk stdout 的 `Run number N of rule 'x'`）；key = 项目 */
-  private readonly progress = new Map<string, { step: string | null; run: number | null }>();
+  private readonly progress = new Map<
+    string,
+    { step: string | null; run: number | null; lastOutputAt: number | null }
+  >();
   /**
    * 缺包反查（`latex_packages`）。**不碰编译路径**：一条反查要起 tlmgr（本机实测
    * 3 个名字 5.2 秒），只有模型按需调用时才走到这里。缓存由 packages.ts 管。
@@ -160,7 +162,6 @@ export class LatexRunner {
   /** deps 只给测试与将来换探测实现留口；生产默认走真盘 + 真 execFile */
   constructor(probe: LatexProbe = createLatexProbe(), options: LatexRunnerOptions = {}) {
     this.probe = probe;
-    this.idleTimeoutMs = options.idleTimeoutMs ?? LATEX_IDLE_TIMEOUT_MS;
     this.totalTimeoutMs = options.totalTimeoutMs ?? LATEX_TOTAL_TIMEOUT_MS;
     this.pollIntervalMs = options.pollIntervalMs ?? 1_000;
     this.totalMemoryBytes = options.totalMemoryBytes ?? totalmem();
@@ -203,7 +204,7 @@ export class LatexRunner {
     }
     this.active.add(key);
     this.running += 1;
-    this.progress.set(key, { step: null, run: null });
+    this.progress.set(key, { step: null, run: null, lastOutputAt: null });
     try {
       return { ok: true, result: await this.build(request, dir, key, started) };
     } finally {
@@ -223,10 +224,13 @@ export class LatexRunner {
     const key = projectKey(dir === "" ? process.cwd() : resolve(dir));
     const running = this.active.has(key);
     const entry = this.progress.get(key);
+    const lastOutputAt = running ? (entry?.lastOutputAt ?? null) : null;
     return {
       running,
       step: running ? (entry?.step ?? null) : null,
       run: running ? (entry?.run ?? null) : null,
+      // 静默只陈述事实：多久没看到日志变化。没有日志可看时不报（不猜）
+      silentMs: lastOutputAt === null ? null : Math.max(0, this.now() - lastOutputAt),
     };
   }
 
@@ -358,10 +362,12 @@ export class LatexRunner {
         plan.dir,
         key,
         [],
+        // 清理也要能找到引擎（`latexmk -c` 不跑引擎，但同一条 spawn 管线不留两条路径）
+        probe.binDirs,
         // 清理没有步骤可言（只跑一条 latexmk -c），也不收集时序
         null,
-        // 两道闸都设成 60 秒：没有日志可看时 idle 只会被 total 兑掉（见 spawnLatexmk 的说明）
-        { idle: LATEX_CLEAN_TIMEOUT_MS, total: LATEX_CLEAN_TIMEOUT_MS },
+        // 清理只看总时长：没有日志可看的工序，静默度没意义（见 spawnLatexmk 的说明）
+        { total: LATEX_CLEAN_TIMEOUT_MS },
       );
       if (this.cancelled.has(key)) return { ok: false, error: "Clean was cancelled." };
       if (outcome.spawnError !== null) {
@@ -474,11 +480,24 @@ export class LatexRunner {
     let outcome: ProcessOutcome | null = null;
     for (const [index, step] of plan.steps.entries()) {
       if (this.cancelled.has(key)) {
-        outcome = { code: null, timeout: null, cancelled: true, spawnError: null, stderr: "" };
+        outcome = {
+          code: null,
+          timeout: null,
+          nothingToDo: false,
+          cancelled: true,
+          spawnError: null,
+          stderr: "",
+        };
         break;
       }
       // 多步链的进度：报「正在跑哪个工具」，run 留空（latexmk 的轮次只对它自己有意义）
-      if (plan.steps.length > 1) this.progress.set(key, { step: step.tool, run: null });
+      if (plan.steps.length > 1) {
+        this.progress.set(key, {
+          step: step.tool,
+          run: null,
+          lastOutputAt: this.progress.get(key)?.lastOutputAt ?? null,
+        });
+      }
       const stepStartedAt = this.now() - spawnStartedAt;
       const result = await this.spawnLatexmk(
         step.command ?? probe.latexmk,
@@ -486,6 +505,7 @@ export class LatexRunner {
         plan.dir,
         key,
         logCandidates,
+        probe.binDirs,
         // 多步链里每一趟 latexmk 的轮次都从 1 重新数，混在一起会拼出假的轮次
         plan.steps.length === 1 ? rawSteps : null,
       );
@@ -568,7 +588,16 @@ export class LatexRunner {
     // 这条只查日志给的路径，**不进 outputs**（.xdv / .dvi 不是给用户开的产物）
     const nonPdfOutput =
       pdfPath === null ? firstNonPdf(logStale ? [] : parsed.outputs, outDirs, plan.dir) : null;
-    const upToDate = pdfIsCurrent(pdfPath, plan.mainPath);
+    /*
+     * 成功判据的第一面是 latexmk 自己说的话：源文件没变时它打印 `Nothing to do`、
+     * 不重写 PDF。只 touch 主文件（内容没变、mtime 变新）时 mtime 比较会把这种正常
+     * 结局误判成失败（D4）——所以先认它，mtime 只当兜底。
+     *
+     * 兜底为什么还留着：自定义 recipe（tectonic / 自写脚本）不打印 latexmk 的这句话，
+     * 那时只有「PDF 不早于主文件」这一个通用信号可用。
+     */
+    const upToDate =
+      (outcome.nothingToDo && pdfPath !== null) || pdfIsCurrent(pdfPath, plan.mainPath);
     const errors = diagnostics.filter((entry) => entry.kind === "error");
     const warnings = diagnostics.filter((entry) => entry.kind !== "error");
 
@@ -582,14 +611,12 @@ export class LatexRunner {
     };
 
     let status: LatexStatus;
-    let timeoutKind: LatexTimeoutKind | null = null;
     if (outcome.cancelled) {
       status = "cancelled";
     } else if (outcome.timeout !== null) {
       status = "timeout";
-      timeoutKind = outcome.timeout.kind;
-      // 静默超时与总时长封顶对模型的下一步不同，文案上就必须分开；
-      // 句子留给界面拼（messages），这里只给模型英文 + 四个事实
+      // 自动停手只剩总时长这一类（静默那道闸已删除）
+      // 句子留给界面拼（messages），这里只给模型英文 + 两个事实
       add(timeoutIssue(outcome.timeout));
     } else if (outcome.spawnError !== null) {
       status = "compile-error";
@@ -652,16 +679,17 @@ export class LatexRunner {
       warnings,
       // 只有编译失败才带日志尾巴：成功时几千行日志进模型上下文是纯浪费
       logTail: status === "compile-error" ? tailLines(logText, LATEX_LOG_TAIL_LIMIT) : null,
-      timeoutKind,
     };
   }
 
   /**
    * 起 latexmk 并等结果。stdout 只扫进度行（排空管道也防止子进程被背压卡住）。
    *
-   * 超时判据是**候选日志的「大小 + mtime」有没有变**（见文件头第 5 条）：任何一份
-   * 变了就算活跃；日志被删（轮换）或一份都还没生成时按进程存活处理——那种沉默
-   * 不能算在进程头上，交给总时长闸。
+   * 停手只有两道闸：总时长与用户取消。日志静默**不杀进程**——静默可能只是引擎在
+   * 计算（大 TikZ / Lua / shell-escape），主进程只把静默时长报给编译条当提示。
+   *
+   * 判活 / 静默的信号是候选日志的「大小 + mtime」有没有变：任何一份变了就算活跃；
+   * 日志被删（轮换）或一份都还没生成时静默不累计（没有依据），交给总时长闸。
    */
   private spawnLatexmk(
     command: string,
@@ -669,10 +697,12 @@ export class LatexRunner {
     cwd: string,
     key: string,
     logPaths: readonly string[],
+    /** TeX 的 bin 目录（探测结果）：前置到子进程 PATH，否则 latexmk 找不到引擎 */
+    binDirs: readonly string[],
     /** 步骤时序的收集器（只记 `Run number N of rule 'x'`，不判成败）；清理时为 null */
     steps: RawStep[] | null = null,
-    /** 超时闸。默认实例级（300 秒静默 / 10 分钟总长）；清理用同一个 spawn 管线但不看日志 */
-    timeouts: { idle: number; total: number } = { idle: this.idleTimeoutMs, total: this.totalTimeoutMs },
+    /** 总时长闸。默认实例级（10 分钟）；清理用同一个 spawn 管线但只看 60 秒 */
+    timeouts: { total: number } = { total: this.totalTimeoutMs },
   ): Promise<ProcessOutcome> {
     return new Promise((resolvePromise) => {
       let settled = false;
@@ -688,6 +718,8 @@ export class LatexRunner {
       const child = spawn(command, argv, {
         cwd,
         windowsHide: true,
+        // latexmk 只是个 Perl 驱动：不给它 TeX 的 bin 目录，它就找不到 pdflatex / xelatex
+        env: latexPathEnv(process.env, binDirs),
         // POSIX 上自成进程组：杀的时候一次带走 latexmk + 引擎 + bibtex
         detached: process.platform !== "win32",
         // stdout 只用来读进度（latexmk 的 "Run number N of rule 'x'"），其余丢弃
@@ -708,10 +740,19 @@ export class LatexRunner {
        * （格式随版本变，且一行 .log 已经够诊断）。
        */
       let stdoutTail = "";
+      /**
+       * latexmk 说「无事可做」了吗。它在源文件没变时打印
+       * `Latexmk: Nothing to do for 'main.tex'.` 并且**不重写 PDF**——这是正常结局，
+       * 不是编译失败（真机：只 touch 主文件、内容没变时 mtime 比较会误判，D4）。
+       * 只认这一句，不认「All targets are up-to-date」之类的新旧版本差异：前者是
+       * 4.x 全系都有的输出。
+       */
+      let nothingToDo = false;
       /** 已经记过的最晚一轮（tail 会重复匹配同一条；轮次是 latexmk 的全局计数） */
       let recordedRun: number | null = null;
       child.stdout?.on("data", (chunk: Buffer) => {
         stdoutTail = (stdoutTail + chunk.toString("utf8")).slice(-4096);
+        if (/Nothing to do/i.test(stdoutTail)) nothingToDo = true;
         const matches = [...stdoutTail.matchAll(/Run number (\d+) of rule '([^']+)'/g)];
         for (const match of matches) {
           const run = Number(match[1]);
@@ -721,7 +762,12 @@ export class LatexRunner {
         }
         const last = matches[matches.length - 1];
         if (last === undefined) return;
-        this.progress.set(key, { step: last[2] ?? null, run: Number(last[1]) });
+        const entry = this.progress.get(key);
+        this.progress.set(key, {
+          step: last[2] ?? null,
+          run: Number(last[1]),
+          lastOutputAt: entry?.lastOutputAt ?? null,
+        });
       });
 
       const finish = (outcome: ProcessOutcome): void => {
@@ -733,16 +779,17 @@ export class LatexRunner {
         resolvePromise(outcome);
       };
 
-      const stall = (kind: LatexTimeoutKind, silentMs: number): void => {
+      const stall = (): void => {
         if (stalled) return;
         stalled = true;
-        timeout = { kind, silentMs, elapsedMs: this.now() - spawnedAt, sawLog };
+        timeout = { elapsedMs: this.now() - spawnedAt, sawLog };
         killTree(child);
         // 进程树可能杀不干净（权限 / 句柄）：宽限之后照常回报，别把 agent 的工具调用挂死
         graceTimer = setTimeout(() => {
           finish({
             code: null,
             timeout,
+            nothingToDo,
             cancelled: this.cancelled.has(key),
             spawnError: null,
             stderr,
@@ -767,13 +814,14 @@ export class LatexRunner {
           seen.set(path, signature);
           sawLog = true;
         }
-        // 一份日志都不存在时按进程存活处理：沉默的起点还没有依据
+        // 一份日志都不存在时静默不累计：没有依据（不能把「没有日志」当成「没有活动」）
         if (active || seen.size === 0) lastActivityAt = now;
-        const elapsedMs = now - spawnedAt;
-        if (elapsedMs >= timeouts.total) {
-          stall("total", now - lastActivityAt);
-        } else if (now - lastActivityAt >= timeouts.idle) {
-          stall("idle", now - lastActivityAt);
+        // 把「最近一次看到输出」报给编译条：静默超过阈值时显示中性提示，不杀进程
+        const entry = this.progress.get(key);
+        if (entry !== undefined && seen.size > 0) entry.lastOutputAt = lastActivityAt;
+        // 现在唯一的自动停手闸：总时长
+        if (now - spawnedAt >= timeouts.total) {
+          stall();
         }
       }, this.pollIntervalMs);
 
@@ -781,6 +829,8 @@ export class LatexRunner {
         finish({
           code: null,
           timeout,
+          // 起不来时 stdout 里没有 latexmk 的话，不算无事可做
+          nothingToDo: false,
           cancelled: this.cancelled.has(key),
           spawnError: error.message,
           stderr,
@@ -790,6 +840,7 @@ export class LatexRunner {
         finish({
           code,
           timeout,
+          nothingToDo,
           cancelled: this.cancelled.has(key),
           spawnError: null,
           stderr,
@@ -816,6 +867,39 @@ function cleanDirOf(plan: LatexPlan): string {
 /** `latexmk -c` 的 argv。`-outdir` 必须与编译时一致，否则它找不到那组 aux */
 export function cleanArgv(targetDir: string, mainName: string): string[] {
   return ["-c", "-interaction=nonstopmode", `-outdir=${targetDir}`, mainName];
+}
+
+/**
+ * 子进程环境：把 TeX 的 bin 目录前置到 PATH，**其余环境变量原样保留**。
+ *
+ * 为什么必须显式给 env：`spawn` 不传 `env` 就继承 `process.env.PATH`。打包后的
+ * macOS 应用从访达启动时 PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，而 latexmk
+ * 是靠兜底目录（`/Library/TeX/texbin` 等）找到的——目录不在 PATH 上，latexmk
+ * 自己再调 `pdflatex` 就 `command not found`。同一个毛病也碰得上「设置里指定的
+ * latexmk 不在 PATH 上」。
+ *
+ * Windows 的路径变量大小写不定（`Path` / `PATH` / `path`）：**复用已有的那个键名**，
+ * 不再多写一个——同时给 `Path` 与 `PATH` 在不同版本 / 工具链上行为不一致。
+ * 目录只去重前缀内部；PATH 里原有的条目一个不删。
+ */
+export function latexPathEnv(
+  base: NodeJS.ProcessEnv,
+  binDirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const dirs = [...new Set(binDirs.map((dir) => dir.trim()).filter((dir) => dir !== ""))];
+  // 没有 TeX 目录可加：不动环境（不凭空插一个空 PATH）
+  if (dirs.length === 0) return base;
+  const delimiter = platform === "win32" ? ";" : ":";
+  const key =
+    platform === "win32"
+      ? (Object.keys(base).find((name) => name.toUpperCase() === "PATH") ?? "Path")
+      : "PATH";
+  const current = base[key] ?? "";
+  return {
+    ...base,
+    [key]: [...dirs, ...(current === "" ? [] : [current])].join(delimiter),
+  };
 }
 
 /** 目录里的文件名（排序）；目录不存在 / 读不了回 null（= 没编过） */
@@ -1114,6 +1198,8 @@ function withPdfExtension(path: string): string {
 /**
  * 「回 0 却没有 PDF」到底该说什么。区别很重要：dvi-only 的 recipe 确实编出了东西，
  * 文案要让用户知道不是白编，而不是让他以为引擎什么都没干。
+ *
+ * 文案本地化交给 i18n 分支的 `LatexIssue` 机制（本分支不另建消息表）。
  */
 function missingPdfMessage(nonPdfOutput: string | null, dirs: readonly string[]): string {
   if (nonPdfOutput === null) {
@@ -1361,7 +1447,6 @@ function emptyResult(
     errors,
     warnings: [],
     logTail: null,
-    timeoutKind: null,
   };
 }
 
@@ -1384,12 +1469,11 @@ function seconds(ms: number): string {
 
 /**
  * 超时的合成诊断：**只陈述“我们观察到了什么”，不断言原因**。
- * - idle：没新日志输出。可能是长时间计算、等交互输入，也可能真是死循环——
- *   日志按 4 KiB 块落盘，合法编译也会长时间不动，所以不能写成“死循环”。
- * - total：到了总时长上限。日志可能一直在长，也可能根本没写（自定义 recipe），
- *   所以按 sawLog 分成两句，不说“它一直在写日志”。
+ * **只有 total 一种**：idle 不再杀进程（见 shared 的 LATEX_SILENT_HINT_MS），
+ * 所以日志可能一直在长，也可能根本没写（自定义 recipe），按 sawLog 分两句。
  *
- * `message` 是给模型看的英文；界面用 `timeout` 里的四个事实按语言拼（messages 表）。
+ * `message` 是给模型看的英文；界面用 `timeout` 里的两个事实按语言拼（messages 表），
+ * 本分支不另建消息表。
  */
 function timeoutIssue(timeout: TimeoutInfo): LatexIssue {
   return {
@@ -1399,8 +1483,6 @@ function timeoutIssue(timeout: TimeoutInfo): LatexIssue {
     code: "timeout",
     message: timeoutMessage(timeout),
     timeout: {
-      kind: timeout.kind,
-      silentMs: timeout.silentMs,
       elapsedMs: timeout.elapsedMs,
       sawLog: timeout.sawLog,
     },
@@ -1408,12 +1490,6 @@ function timeoutIssue(timeout: TimeoutInfo): LatexIssue {
 }
 
 function timeoutMessage(timeout: TimeoutInfo): string {
-  if (timeout.kind === "idle") {
-    return (
-      `Compilation produced no new log output for ${seconds(timeout.silentMs)} s ` +
-      "(it may be a long computation, a prompt waiting for input, or a loop); the whole process tree was terminated."
-    );
-  }
   if (!timeout.sawLog) {
     return (
       `Compilation hit the total time limit (${seconds(timeout.elapsedMs)} s) with no usable log output ` +

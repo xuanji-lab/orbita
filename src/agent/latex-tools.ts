@@ -22,7 +22,6 @@ import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
-  LATEX_IDLE_TIMEOUT_MS,
   LATEX_REPLY_MAX_CHARS,
   LATEX_TOTAL_TIMEOUT_MS,
   isLatexEngine,
@@ -530,15 +529,13 @@ function statusLine(result: LatexResult): string {
     );
   }
   if (result.status === "timeout") {
-    // 静默与总时长封顶的下一步不同：前者要先判断是不是真的卡住，后者可以拆文档/等机器空闲。
-    // 不写“死循环”：日志按 4 KiB 块落盘，合法但耗时的编译也会长时间没有新输出（见 shared 常量注释）。
+    // 现在只有总时长封顶一种超时（静默不再杀进程，见 shared 的 LATEX_SILENT_HINT_MS）：
+    // 下一步是拆文档 / 等机器空闲，不是「判断它是不是卡住了」。
     const totalMinutes = String(LATEX_TOTAL_TIMEOUT_MS / 60_000);
-    return result.timeoutKind === "total"
-      ? `LaTeX build hit the total time limit (${totalMinutes} minutes) and was killed after ${seconds}s (${engine}). ` +
-          "The document did not finish in time — split it into smaller parts or retry when the machine is free."
-      : `LaTeX build produced no new log output for ${String(LATEX_IDLE_TIMEOUT_MS / 1000)} seconds ` +
-          `and was killed after ${seconds}s (${engine}). A silent build can be a long computation, a package ` +
-          "waiting for input, or an infinite loop — check the partial errors below before assuming the source is broken.";
+    return (
+      `LaTeX build hit the total time limit (${totalMinutes} minutes) and was killed after ${seconds}s (${engine}). ` +
+      "The document did not finish in time — split it into smaller parts or retry when the machine is free."
+    );
   }
   if (result.status === "cancelled") {
     return `LaTeX build was cancelled after ${seconds}s (the app is shutting down or the build was stopped).`;

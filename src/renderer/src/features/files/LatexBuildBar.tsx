@@ -33,6 +33,7 @@ import {
   formatDuration,
   formatElapsed,
   shortcutLabel,
+  silentHintMinutes,
   successStatus,
   type LatexBarState,
 } from "./latex-workbench.ts";
@@ -364,6 +365,16 @@ function statusOf(input: {
   }
   if (state === "running") {
     const elapsed = input.startedAt === null ? "0:00" : formatElapsed(input.now - input.startedAt);
+    // 安静超过阈值：中性提示，不是错误（编译还在跑，可能只是在算大 TikZ / Lua）
+    const silentMinutes = silentHintMinutes(input.progress?.silentMs ?? null);
+    if (silentMinutes !== null) {
+      return (
+        <>
+          <Icon name="loader-circle" size={12} spin />
+          {t.latex.runningSilent(silentMinutes, elapsed)}
+        </>
+      );
+    }
     const step = stepLabel(input.progress, t);
     return (
       <>

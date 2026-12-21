@@ -47,6 +47,7 @@ import {
   issueLocation,
   latexBarState,
   pdfStale,
+  pdfStillCurrent,
 } from "./latex-workbench.ts";
 import { useLatexWorkbench } from "./useLatexWorkbench.ts";
 import {
@@ -825,6 +826,10 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
     lastStatus: latex.last?.status ?? null,
     stale: pdfStale(latex.project?.pdf?.modifiedAt ?? null, latex.project?.sourceModifiedAt ?? null),
     hasPdf: latex.project?.pdf !== null && latex.project !== undefined,
+    // 上一次编译没重写 PDF + 源码此后没动过 → 它说的「已是最新」仍算数（见 latexBarState）
+    lastPdfFresh: latex.last?.pdfFresh ?? false,
+    lastFinishedAt: latex.last?.finishedAt ?? null,
+    sourceModifiedAt: latex.project?.sourceModifiedAt ?? null,
   });
   /**
    * 编译条 / 问题行只给**项目里的 LaTeX 文件**（.tex / .bib / .sty / .cls 与这份项目的
@@ -2069,7 +2074,14 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
                     const fact = pdfFacts.find((item) => samePath(item.path, path));
                     if (fact === undefined) return null;
                     const active = activePdfPath !== null && samePath(activePdfPath, path);
-                    const stale = pdfStale(fact.modifiedAt, latex.project?.sourceModifiedAt ?? null);
+                    const stale =
+                      pdfStale(fact.modifiedAt, latex.project?.sourceModifiedAt ?? null) &&
+                      // 上一次编译自己担保过「已是最新」的那份 PDF，不让 mtime 反超再亮脏点
+                      !pdfStillCurrent({
+                        pdfPath: fact.path,
+                        sourceModifiedAt: latex.project?.sourceModifiedAt ?? null,
+                        last: latex.last,
+                      });
                     const pages = fact.pages;
                     return (
                       <div
