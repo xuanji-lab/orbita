@@ -23,7 +23,7 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, posix, relative, resolve, sep, win32 } from "node:path";
 import type {
   LatexForwardOutcome,
   LatexReverseOutcome,
@@ -228,6 +228,8 @@ export function toPdfRect(box: SynctexViewBox): LatexSyncRect {
  * `synctex` 可执行文件：与 latexmk 同目录（TeX Live / MiKTeX 都把整套工具装在一起）。
  * latexmk 是 PATH 上的裸名字时（dirname = "."），同目录探测不会命中，直接回裸名字
  * 让 OS 顺着同一条 PATH 找——那里也一定有 synctex。
+ * 拆路径按传入的 `platform` 选 win32 / posix 规则：生产传 process.platform，与宿主 path 是同一套；
+ * 单测在 Mac 上验 Windows 分支时，宿主 path 认不出 `G:\...` 里的反斜杠。
  */
 export function synctexCommand(
   latexmk: string | null,
@@ -236,9 +238,10 @@ export function synctexCommand(
 ): string {
   const names = platform === "win32" ? ["synctex.exe", "synctex.bat", "synctex.cmd", "synctex"] : ["synctex"];
   if (latexmk !== null && latexmk !== "") {
-    const dir = dirname(latexmk);
+    const path = platform === "win32" ? win32 : posix;
+    const dir = path.dirname(latexmk);
     for (const name of names) {
-      const candidate = join(dir, name);
+      const candidate = path.join(dir, name);
       if (exists(candidate)) return candidate;
     }
   }

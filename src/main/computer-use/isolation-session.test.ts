@@ -26,6 +26,7 @@ import {
   type IsolationSessionSdk,
 } from "./isolation-session.ts";
 import type { SandboxProcess } from "./sandbox.ts";
+import { cuTexts } from "./ui-language.ts";
 
 const READY_MS = 300;
 const POLL_MS = 10;
@@ -120,7 +121,9 @@ function serveCommandFiles(workspace: string): () => void {
   const tick = (): void => {
     if (stopped) return;
     void (async () => {
-      await mkdir(cmdDir, { recursive: true }).catch(() => undefined);
+      // 不替宿主建 cmd 目录：宿主发命令前自己会建（bridge-client 的 mkdir）。这里若每 10ms
+      // mkdir 一次，会和假 deprovision 的 rm 工作区赛跑——rm 中途被塞回目录报 ENOTEMPTY，
+      // 或删完又被建回来，验残留那步就判「工作区还在」，stop 回 ok:false（满载时偶发红）。
       const names = await readdir(cmdDir).catch(() => [] as string[]);
       for (const name of names) {
         if (!name.endsWith(".req.json")) continue;
@@ -262,11 +265,18 @@ describe("IsolationSessionController", () => {
   });
 
   it("工作区落点：exe / launcher / out / bridge.json 都在工作区下面", () => {
-    const layout = workspaceLayout("C:\\Users\\A-1\\Shared");
-    assert.equal(layout.exe, "C:\\Users\\A-1\\Shared\\bridge.exe");
-    assert.equal(layout.launcher, "C:\\Users\\A-1\\Shared\\start-bridge.cmd");
-    assert.equal(layout.outDir, "C:\\Users\\A-1\\Shared\\out");
-    assert.equal(layout.bridgeInfo, "C:\\Users\\A-1\\Shared\\out\\bridge.json");
+    // workspaceLayout 用宿主的 path.join：宿主写这些文件，会话在 Windows 里按同一绝对路径读。
+    // 生产只在 Windows 上跑（start 先拒非 win32），所以 Windows 上钉死反斜杠的真实形态；
+    // 其他平台（开发机上跑单测）按宿主分隔符验同一个结构——本文件别的用例正是拿 tmp 下的
+    // POSIX 工作区真建真读，workspaceLayout 不能改成写死 path.win32。
+    const win = process.platform === "win32";
+    const root = win ? "C:\\Users\\A-1\\Shared" : "/Users/A-1/Shared";
+    const sep = win ? "\\" : "/";
+    const layout = workspaceLayout(root);
+    assert.equal(layout.exe, `${root}${sep}bridge.exe`);
+    assert.equal(layout.launcher, `${root}${sep}start-bridge.cmd`);
+    assert.equal(layout.outDir, `${root}${sep}out`);
+    assert.equal(layout.bridgeInfo, `${root}${sep}out${sep}bridge.json`);
   });
 
   it("非 Windows 直接拒（先报平台，再谈文件）", async () => {
@@ -425,11 +435,20 @@ describe("IsolationSessionController", () => {
     const harness = await makeHarness();
     harness.sdk.silentBridge = true;
     const starting = harness.controller.start();
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // 等到桥已起、start 停在「等桥通告」上再 stop——这才是这条用例要测的「启动中」。
+    // 原来固定睡 40ms：满载时 start 可能还在往工作区拷桥 / 建 out，stop 的 deprovision 删工作区
+    // 与它赛跑（ENOTEMPTY 或删完又被建回来），stop 判残留回 ok:false。那是另一条时序，不在这里碰运气。
+    const deadline = Date.now() + 5_000;
+    while (!harness.sdk.calls.includes("spawn")) {
+      assert.ok(Date.now() < deadline, "start 5 秒内没走到 spawn");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
     const stopped = await harness.controller.stop();
     const started = await starting;
-    assert.equal(stopped.ok, true);
+    assert.equal(stopped.ok, true, stopped.ok ? "" : stopped.error);
     assert.equal(started.ok, false);
+    // 是被取消，而不是等满 READY_MS 超时（假桥不通告，不 stop 也会失败）
+    assert.equal(started.ok === false ? started.error : "", cuTexts().startCancelled);
     assert.notEqual(harness.controller.status().state, "running");
   });
 
