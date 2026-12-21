@@ -2,7 +2,7 @@
  * 第一次连的主机密钥：注入的执行器扮演 ssh（-G 读配置、按参数里的临时 known_hosts 写一行），ssh-keygen 用本机真的
  * （-F 查、-H 散列、-l 算指纹对照）。不连任何主机，不碰真 ~/.ssh。
  */
-import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -138,6 +138,18 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     global.ssh.present(ed.line);
     const fromGlobal = await global.service.scan("dev@gpubox");
     deepStrictEqual(fromGlobal.ok ? "ok" : fromGlobal.failure, "changed");
+  });
+
+  it("临时文件里读出两把不同的合格主机密钥：不知道该显示哪把，读失败、不发令牌，known_hosts 一个字节不写", async () => {
+    const { userFile, ssh, service, temp } = await setup("two-keys");
+    const a = hostKey("ed25519", root);
+    const b = hostKey("ecdsa", root);
+    ssh.present(`${a.line}\ngpubox ${b.line}`);
+    const scan = await service.scan("dev@gpubox");
+    deepStrictEqual(scan.ok ? "ok" : scan.failure, "failed");
+    ok(!("key" in scan), "读失败还给了令牌");
+    await rejects(readFile(userFile, "utf8"));
+    deepStrictEqual(execFileSync("ls", ["-A", temp], { encoding: "utf8" }).trim(), "");
   });
 
   it("读的时候 ssh 自己说密钥变了：changed", async () => {

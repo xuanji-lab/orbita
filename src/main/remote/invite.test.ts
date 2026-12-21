@@ -123,6 +123,29 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
+  test("助手的控制字符关：注释后面跟换行 / 回车、注释里夹 C1 字符，都拒，一个字节不写；去掉这些字符的同一行照常写进去", async () => {
+    // 注释的正则用的是 match + $，$ 会在末尾那个 \n 之前匹配上，所以末尾换行只靠控制字符那一关拦
+    await withService(async (rig) => {
+      const helper = join(rig.root, "helper.py");
+      await writeFile(helper, HELPER_SOURCE, "utf8");
+      const authorize = (key: string): { ok: boolean; result?: { added: boolean }; error?: { code: string } } => {
+        const encoded = Buffer.from(JSON.stringify({ cmd: "authorize-key", args: { key } }), "utf8").toString("base64url");
+        const run = spawnSync("python3", [helper, encoded], { env: { PATH: "/usr/bin:/bin", HOME: rig.home }, encoding: "utf8" });
+        return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as { ok: boolean; result?: { added: boolean }; error?: { code: string } };
+      };
+      const key = edKey();
+      for (const bad of [`${key} sam@laptop\n`, `${key} sam@laptop\r`, `${key} sam\u0085laptop`, `${key} sam@laptop\u0085`, `${key}\n`]) {
+        const reply = authorize(bad);
+        assert.equal(reply.ok, false, JSON.stringify(bad));
+        assert.equal(reply.error?.code, "invalid", JSON.stringify(bad));
+      }
+      await assert.rejects(stat(join(rig.home, ".ssh", "authorized_keys")));
+      const good = authorize(`${key} sam@laptop`);
+      assert.equal(good.ok, true);
+      assert.equal(await readFile(join(rig.home, ".ssh", "authorized_keys"), "utf8"), `${key} sam@laptop\n`);
+    });
+  });
+
   test("没有这台云电脑：not-found；连不上：offline", async () => {
     await withService(async (_rig, setup) => {
       const missing = await setup.authorizeKey({ computerId: "nope", key: edKey() });
