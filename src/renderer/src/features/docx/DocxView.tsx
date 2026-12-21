@@ -79,6 +79,7 @@ import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { docxFacts, docxRepackReasons, type DocxFactsNode, type DocxRepackReason } from "./docx-change.ts";
 import { registerDocxFlush, type DocxFlushOutcome } from "./docx-flush.ts";
+import { DOCX_HISTORY_LIMIT, createDocxHistoryTrim } from "./docx-history.ts";
 import { applyTocHeal, collectTocFacts, layoutCoversDocument, planTocHeal, type TocHealLayout } from "./toc-heal.ts";
 
 /**
@@ -287,6 +288,12 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.set
 const ANCHOR_DEBOUNCE_MS = 150;
 
 /**
+ * 空闲收缩的轮询间隔：`docx-history.ts` 判「够不够久」，这里只管多久问一次。
+ * 3 s 比空闲阈值（6 s）细一半，停手后最多 9 s 历史就收到保存档。
+ */
+const HISTORY_IDLE_POLL_MS = 3000;
+
+/**
  * 保存前那次目录自愈的结果（issue #276），只为界面提示；计数是「这次改了什么 / 什么没算出来」。
  * `noLayout` = 屏幕上还没有分页（排版没跑完），这一轮没有页码可对齐。
  */
@@ -438,6 +445,23 @@ function DocxSurface(props: {
    * 内容且上一次确实成功）才清。
    */
   const pendingRef = useRef(false);
+  /**
+   * 文档历史的收缩器（决策与计时见 `docx-history.ts` 顶注释）。编辑期上限由
+   * `DocxEditor` 的 `historyMaxEntries`（下方 JSX）约束；这里只接引擎的 trim，
+   * 在保存成功后与空闲时收到更小的一档。`pending` 与 `hasUnsaved()` 同源：
+   * 不靠引擎单方面说「干净」（写盘失败后它会误报，见 pendingRef 的注释）。
+   */
+  const [historyTrim] = useState(() =>
+    createDocxHistoryTrim({
+      trim: (keep) => {
+        editorRef.current?.trimHistory(keep);
+      },
+      undoCount: () => editorRef.current?.getHistoryStats().undoCount ?? 0,
+      pending: () =>
+        pendingRef.current || dirtyRef.current || (editorRef.current?.hasPendingChanges() ?? false),
+      now: () => Date.now(),
+    }),
+  );
   /** 上一次写盘是否成功：决定「引擎说干净」能不能信 */
   const lastWriteOkRef = useRef(true);
   /** 连续自动重试次数（写盘失败后按退避重试，别无限敲同一扇打不开的门） */
@@ -625,6 +649,8 @@ function DocxSurface(props: {
     editSeqRef.current += 1;
     dirtyRef.current = true;
     pendingRef.current = true;
+    // 用户输入与 Agent 写入都经过这里：空闲计时按「文档最后一次改动」起算
+    historyTrim.noteEdit();
     // 又改了：上一次关窗口/刷新被拦下时的那句反馈已经过时，收掉
     setUnloadState((prev) => (prev === "none" ? prev : "none"));
     // 已经是 dirty 就返回同一个对象（React 跳过这次更新）：否则每敲一个字都整树重渲染
@@ -634,7 +660,7 @@ function DocxSurface(props: {
       timerRef.current = null;
       saveRef.current("auto");
     }, DOCX_AUTOSAVE_DELAY_MS);
-  }, []);
+  }, [historyTrim]);
 
   /* ── N2：审阅条、选区锚点、agent 写入 ───────────────────────────────────── */
 
@@ -1078,14 +1104,21 @@ function DocxSurface(props: {
   /** 排进串行队列：一次只跑一个保存，后来的等前一个结算 */
   const enqueueSave = useCallback(
     (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
-      const next = chainRef.current.then(
-        () => performSave(kind),
-        () => performSave(kind),
-      );
+      const next = chainRef.current
+        .then(
+          () => performSave(kind),
+          () => performSave(kind),
+        )
+        .then((outcome) => {
+          // 只有保存成功且已经干净才收缩历史；失败 / 冲突 / 闸门拦下一条不动
+          // （判据与理由见 docx-history.ts）。trim 不 reset，当前文档不受影响。
+          historyTrim.afterSave(outcome);
+          return outcome;
+        });
       chainRef.current = next.catch(() => undefined);
       return next;
     },
-    [performSave],
+    [historyTrim, performSave],
   );
 
   /**
@@ -1118,6 +1151,17 @@ function DocxSurface(props: {
     void enqueueSave(kind);
   };
   flushRef.current = flushNow;
+
+  /**
+   * 空闲收缩：停手一段时间且没有待存改动，就把文档历史收到保存档。
+   * 定时器只问「到点没有」，判断与执行都在 docx-history.ts / trimHistory 里。
+   */
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      historyTrim.pollIdle();
+    }, HISTORY_IDLE_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [historyTrim]);
 
   // 登记给「切标签 / 关标签 / 切会话 / 关窗口」的闸门（docx-flush.ts）
   useEffect(() => {
@@ -1260,6 +1304,8 @@ function DocxSurface(props: {
       <DocxEditor
         documentBuffer={opened.data}
         ref={editorRef}
+        // 编辑期历史上限：每条是一整份 Document 模型，默认 100 条会在长文持续编辑时吃光内存
+        historyMaxEntries={DOCX_HISTORY_LIMIT}
         /*
          * **只读只看页数**：回合内不锁输入。folio 在只读视图上会把这次 dispatch 丢掉——
          * 实测「applied 有回执、文档里没有标记」，而 agent 的修订只能走这条路。
