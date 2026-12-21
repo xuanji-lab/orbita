@@ -1170,8 +1170,12 @@ export const en = {
     },
     capabilityGroup: "Capability check",
     sandboxFeature: "Windows Sandbox",
+    /** 能力卡标题按后端取：microsandbox 不是 Windows Sandbox，标题不能跟着写错 */
+    sandboxFeatureMicrosandbox: "Sandbox (Linux microVM)",
     sandboxFeatureInfo:
       "Computer use works inside a Windows Sandbox — a throwaway copy of Windows the agent drives. Your desktop's keyboard, mouse and files are never touched, and everything inside the sandbox is discarded when it closes.",
+    sandboxFeatureInfoMicrosandbox:
+      "Computer use works inside a sandbox — an isolated Linux microVM the agent drives. Your desktop's keyboard, mouse and files are never touched; stopping keeps this instance's disk for the next start, and it is removed when you reset it.",
     probe: "Check",
     probeIdle: "Not checked yet",
     probing: "Checking…",
@@ -1197,6 +1201,7 @@ export const en = {
       wsb: "Windows Sandbox (L2)",
       "isolation-session": "Multi-session isolation (L2b)",
       qemu: "Linux desktop VM (L3)",
+      microsandbox: "Linux microVM (microsandbox)",
     },
     // Developer backend (qemu). The switch name lives in shared/computer-use.ts
     // (COMPUTER_USE_DEV_BACKENDS_ENV); these are only the three UI sentences.
@@ -1207,8 +1212,33 @@ export const en = {
       "Developer backend (experimental): bring your own images and QEMU — run scripts/p3-desktop/build-image.mjs and scripts/p3-desktop/build-ramdisk.mjs in the repo first. It only has screenshots, clicks and typing: no UIA control tree, no browser debugging channel, no host file mapping and no snapshots.",
     backendDevBlockedStart:
       "This level is a developer backend and its switch is off, so starting it will be refused (see the Isolation backend row).",
+    backendMicrosandboxBlocked:
+      "The microsandbox backend is selected but not enabled: start the app with ORBITA_CU_MICROSANDBOX=1 and bring your own msb.exe, libkrunfw.dll and a built template; starting it will be refused.",
+    backendMicrosandboxBlockedStart:
+      "This level is the experimental microsandbox backend and its switch is off, so starting it will be refused (see the Isolation backend row).",
     backendListFailed:
       "Could not read the list of backends: fell back to the two defaults (no developer backend). Your stored selection was not changed; restart the app and try again.",
+    microsandboxProbe: "microVM readiness",
+    microsandboxProbeInfo:
+      "Checks the platform, WHP, the msb version and SHA-256, the template manifest and the snapshot group; any failing check is explained here.",
+    microsandboxReady: "Template, msb and WHP checks all passed.",
+    microsandboxNotProbed: "No probe result yet; starting checks again.",
+    microsandboxProbing: "Checking the microVM environment…",
+    microsandboxViewer: "Open viewer",
+    microsandboxViewerFailed: "Could not open the viewer: ",
+    microsandboxBlockers: {
+      "feature-disabled": "The microsandbox backend is not enabled (ORBITA_CU_MICROSANDBOX).",
+      "unsupported-platform": "This platform is not Windows.",
+      "whp-unavailable": "Windows Hypervisor Platform is not enabled (Settings › Turn Windows features on or off).",
+      "whp-unknown": "Could not read the WHP state (the command failed or timed out).",
+      "msb-missing": "No usable msb.exe was found.",
+      "libkrunfw-missing": "libkrunfw.dll is missing next to msb.exe.",
+      "msb-version-mismatch": "The msb version does not match the template manifest.",
+      "msb-hash-mismatch": "The msb SHA-256 does not match the template manifest.",
+      "template-missing": "The template manifest or snapshot group is missing.",
+      "template-corrupt": "The template manifest is corrupt.",
+      "template-unhealthy": "The template health check has not passed.",
+    },
     isolationSessionRow: "Multi-session dependency",
     isolationSessionInfo:
       "One OS session per agent comes from Microsoft's MXC (IsolationSession): it needs a Node runtime that can load native modules plus the IsoSession service that ships with Windows. When it is unavailable this row says what is missing.",
@@ -1236,11 +1266,16 @@ export const en = {
     /** 后端断不了网时（L2b）拿来替掉上面那句：那一档里 "off keeps it off the network" 是做不到的承诺 */
     allowNetworkInfoLocked:
       "This backend runs in a separate logon session on your own computer and cannot block its network: it uses this machine's network, so this row only records what you want — On or Off changes nothing.",
+    /** microsandbox 是独立 VM，不是另一个登录会话：归因不能套 L2b 那句 */
+    allowNetworkInfoLockedMicrosandbox:
+      "This backend is an isolated Linux VM on your computer and cannot block its network yet: it uses this machine's network, so this row only records what you want — On or Off changes nothing.",
     allowNetworkBelow:
       "Takes effect the next time the sandbox starts; a running sandbox keeps the setting it started with.",
     /** 后端做不到断网时（L2b）行底那一句：为什么这一行不可操作。不说 "off"——那是假的 */
     allowNetworkLocked:
       "This backend runs in a separate logon session on your own computer and cannot block the network: it uses your machine's network, and this switch changes nothing either way.",
+    allowNetworkLockedMicrosandbox:
+      "This backend is an isolated Linux VM on your computer and cannot block its network yet: it uses this machine's network, and this switch changes nothing either way.",
     allowNetworkAria: "Sandbox network access",
     browser: "Sandbox browser",
     browserInfo:
@@ -1253,6 +1288,8 @@ export const en = {
     // change one and the other follows
     sandboxStateInfo:
       "Starting waits for the sandbox to register itself (up to three minutes; the first start prepares the base image and takes noticeably longer — if it times out, just retry); stopping closes it and discards everything inside. After an error, Start retries and Stop resets.",
+    sandboxStateInfoMicrosandbox:
+      "Starting waits for the guest bridge (the template snapshot is ready, so it usually takes seconds); stopping only stops the instance and keeps its disk, so the next start reuses it. After an error, Start retries and Stop resets.",
     states: {
       off: "Off",
       starting: "Starting…",
@@ -1263,9 +1300,11 @@ export const en = {
     // Stopping is a wrap-up, not a failure: the guest shuts itself down and the VM goes away
     // (19s+ in real testing; closing right after start also waits for the sandbox to log in).
     stoppingNote: "Wrapping up: up to 1–2 minutes. The sandbox is destroyed, its window closes by itself — no need to press Stop again.",
+    stoppingNoteMicrosandbox: "Stopping this microVM: the disk is kept, so the next start picks up where it left off.",
     start: "Start",
     stop: "Stop",
     stopConfirm: "Close the sandbox?",
+    stopConfirmMicrosandbox: "Stop this microVM? The disk is kept, so the next start continues from here.",
     stopConfirmAction: "Stop anyway",
     leaseRow: "Desktop in use",
     leaseRowInfo:

@@ -18,6 +18,7 @@ import type {
   ComputerUseGuestCommand,
   ComputerUseStartResult,
   ComputerUseStopResult,
+  ComputerUseViewerResult,
   SandboxStatus,
 } from "../../shared/computer-use.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
@@ -28,7 +29,7 @@ import { cuTexts } from "./ui-language.ts";
  * 后端 id。`wsb` / `isolation-session` 是设置页可选的两个（shared 的 ComputerUseBackend）；
  * `qemu` 是 P3 的第三个位置：类型先齐，实现接在 P3-2，设置项到那时才开。
  */
-export type SandboxProviderId = "wsb" | "isolation-session" | "qemu";
+export type SandboxProviderId = "wsb" | "isolation-session" | "qemu" | "microsandbox";
 
 /**
  * 一个后端能做什么。**只写事实，不写愿望**：值取自这个后端已经在做的事，不是计划里打算做的事。
@@ -74,8 +75,10 @@ export interface SandboxCapabilities {
   /** guest 里 chromium 的调试口（cdp-* 车道） */
   cdp: boolean;
   /**
-   * 浏览器车道的上传/下载：要把宿主文件放进 guest 的**映射目录**。
-   * false = guest 里没有那个目录（文件会落进 guest 内部、宿主永远拿不到），必须在宿主侧就拒。
+   * 浏览器车道的上传/下载：宿主能不能把文件真正送进 guest、再把下载物取回宿主。
+   *   true  = WSB 的映射目录（宿主 `out/` ↔ guest `C:\orbita-out`），或 microsandbox 的
+   *           guest bridge `/files/*`（宿主逐字节 PUT/GET，会话根内 realpath 前缀校验）。
+   *   false = guest 里没有可用的传输通道（文件会落进 guest 内部、宿主永远拿不到），宿主侧就拒。
    */
   sandboxFiles: boolean;
   /** 桌面粒度：一块共享屏幕（全局独占）还是每会话一个桌面（每会话一把租约） */
@@ -117,6 +120,11 @@ export interface SandboxProvider extends ComputerUseGuest {
   subscribeStatus?(listener: (status: SandboxStatus) => void): void;
   /** 应用退出时的总清理（WSB 是同步的、其余是异步的，所以两边都允许） */
   dispose(): void | Promise<void>;
+  /**
+   * **可选**：打开这块桌面的 Viewer（noVNC）。只有带 guest 内浏览器的后端（microsandbox）
+   * 实现；其余不实现，设置页回一条明确原因。返回的 URL 由主进程交给内置浏览器。
+   */
+  openViewer?(): Promise<ComputerUseViewerResult>;
 }
 
 /** 一个后端都没在跑时，车道方法回给用户/模型的话（三个后端同源，别各写一份） */

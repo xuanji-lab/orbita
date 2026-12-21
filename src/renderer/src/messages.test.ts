@@ -52,6 +52,18 @@ const ALLOWED_LATIN = new Set([
   "QEMU",
   "WHPX",
   "Hyper-V",
+  // microsandbox（L4）：厂商名、二进制名、WHP 与模板清单——用户要照着设置页/报错去放文件、看状态
+  "microsandbox",
+  "microVM",
+  "msb",
+  "msb.exe",
+  "libkrunfw.dll",
+  "WHP",
+  "Hypervisor",
+  "Platform",
+  "manifest",
+  "Viewer",
+  "SHA-256",
   "guest",
   // 开发者后端的门（电脑使用）：环境变量名与仓库里的构建脚本——用户要照抄的字面量。
   // 环境变量 ORBITA_CU_DEV_BACKENDS 被分词成四段；脚本路径里的目录被「路径先剔掉」规则
@@ -60,6 +72,7 @@ const ALLOWED_LATIN = new Set([
   "CU",
   "DEV",
   "BACKENDS",
+  "MICROSANDBOX",
   "scripts",
   // 设置 › 语音：通话的语音合成厂商（2026-11-24）
   "ElevenLabs",

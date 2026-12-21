@@ -24,12 +24,15 @@ import {
   COMPUTER_USE_DEFAULT_ALLOW_NETWORK,
   COMPUTER_USE_DESKTOP_KEY,
   devBackendsEnabled,
+  microsandboxEnabled,
   type ComputerUseRunningFacts,
   type ComputerUseBackend,
   type ComputerUseProbeResult,
   type ComputerUseScreenshotResult,
   type ComputerUseStartResult,
   type ComputerUseStopResult,
+  type ComputerUseViewerResult,
+  type MicrosandboxProbe,
   type ComputerUseUiaActResult,
   type ComputerUseUiaAction,
   type ComputerUseUiaListResult,
@@ -39,6 +42,7 @@ import {
 } from "../../shared/computer-use.ts";
 import type { ComputerUseGuest } from "./agent-requests.ts";
 import type { IsolationSessionController, IsolationSessionProbe } from "./isolation-session.ts";
+import { MicrosandboxSandboxProvider } from "./microsandbox.ts";
 import { QemuSandboxProvider } from "./qemu.ts";
 import {
   sandboxNotRunningText,
@@ -67,6 +71,16 @@ export interface ComputerUseRuntimeDeps {
    */
   devBackends?: () => boolean;
   /**
+   * microsandbox 后端是否放行。缺省读 `ORBITA_CU_MICROSANDBOX`（缺席 = 关）。
+   * 与 devBackends 同一条纪律：启动时读一次，单测注入常量。
+   */
+  microsandboxEnabled?: () => boolean;
+  /**
+   * microsandbox 后端（L4）。不传就用默认配置自己造一个——与 qemu 同一条接线：
+   * 门面造的 provider 必须经 onStatus 广播状态，否则设置页停不掉它。
+   */
+  microsandbox?: SandboxProvider;
+  /**
    * 当前设置里的「允许沙箱出网」（每次 start 现读）。只有 QEMU 后端用它——WSB 的开关
    * 由控制器自己的 deps.allowNetwork 读，L2b 根本做不到（backendNetworkControl）。
    * 缺省 = 允许（与 effectiveAllowNetwork 同缺省；不传它的调用方是单测 / 不关心网络的环境）。
@@ -94,6 +108,10 @@ export interface ComputerUseRuntime extends ComputerUseGuest {
   probe(): Promise<ComputerUseProbeResult>;
   /** 现在实际在跑哪个后端（两个都没跑 = null）。只用于日志与状态文案 */
   runningBackend(): ComputerUseBackend | null;
+  /** microsandbox 的详细探测（只读）；没接这个后端时回一条 unsupported 结果 */
+  microsandboxProbe(): Promise<MicrosandboxProbe>;
+  /** 打开当前后端的 Viewer（只有 microsandbox 实现） */
+  openViewer(): Promise<ComputerUseViewerResult>;
   /**
    * 正在跑的那只启动时定下来的事实；一只都没跑 = null。**agent 那边一律以它为准**：
    * 设置是「下一次启动」的意图，不是现在这个沙箱的样子。
@@ -127,12 +145,30 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
       ...(onStatus === undefined ? {} : { onStatus }),
     });
   /**
+   * microsandbox（L4）。**只有 feature flag 打开时才造**：关闭时连 provider 都不存在，
+   * 现有三档的行为与列表完全不变（PR1-1）。构造本身只读路径，不 spawn / 不建目录。
+   */
+  const microsandboxOn = deps.microsandboxEnabled ?? (() => microsandboxEnabled(process.env));
+  const microsandbox: SandboxProvider | null =
+    deps.microsandbox ??
+    (microsandboxOn()
+      ? new MicrosandboxSandboxProvider({
+          ...(onStatus === undefined ? {} : { onStatus }),
+        })
+      : null);
+  /**
    * 注入进来的 provider（单测的真 provider + 假 VM、或将来的换实现）不走上面的构造参数，
    * 但仍须接到同一条广播上——这条 P0 的成因就是「有一条路没接上」。
    * 没有 subscribeStatus 的实现（纯假件）自然跳过：它们自己决定要不要发事件。
    */
   if (deps.qemu !== undefined && onStatus !== undefined) qemu.subscribeStatus?.(onStatus);
-  const providers: readonly SandboxProvider[] = [deps.isolation, deps.wsb, qemu];
+  if (deps.microsandbox !== undefined && onStatus !== undefined) microsandbox?.subscribeStatus?.(onStatus);
+  const providers: readonly SandboxProvider[] = [
+    deps.isolation,
+    deps.wsb,
+    qemu,
+    ...(microsandbox === null ? [] : [microsandbox]),
+  ];
 
   /** 本门面亲手启动的那一局的两个事实；没在跑 = null。见 ComputerUseRunningFacts 的理由 */
   let startedFacts: ComputerUseRunningFacts | null = null;
@@ -149,6 +185,10 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
   const controllerOf = (backend: ComputerUseBackend): SandboxProvider => {
     if (backend === "wsb") return deps.wsb;
     if (backend === "isolation-session") return deps.isolation;
+    if (backend === "microsandbox") {
+      if (microsandbox === null) throw new Error(cuTexts().microsandboxRefusal);
+      return microsandbox;
+    }
     return qemu;
   };
 
@@ -168,6 +208,28 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     const devAllowed = deps.devBackends ?? (() => devBackendsEnabled(process.env));
     if (wanted === "qemu" && !devAllowed()) {
       return { ok: false, error: cuTexts().devBackendRefusal };
+    }
+    /**
+     * microsandbox 的 feature flag 是**真闸门**，不是只藏 UI：关闭时即使 settings.json
+     * 里手写 `microsandbox`，start 也在这里拒，且不会先把别的后端停掉。
+     */
+    if (wanted === "microsandbox" && (microsandbox === null || !microsandboxOn())) {
+      return { ok: false, error: cuTexts().microsandboxRefusal };
+    }
+    /**
+     * 探测复核放在「停别的后端」**之前**：模板 / 二进制可能在两次点击之间被删掉。
+     * 一个本来起不来的档位不该先把正在跑的沙箱拆掉再报错（与 qemu 那道门同一个理由）。
+     * 设置页在探测没完成 / 没通过时已经把「启动」置灰，这里是第二道。
+     */
+    if (wanted === "microsandbox" && microsandbox !== null) {
+      const provider = microsandbox as SandboxProvider & { probe?: () => Promise<MicrosandboxProbe> };
+      if (provider.probe !== undefined) {
+        const probe = await provider.probe();
+        if (!probe.ready) {
+          const codes = probe.blockers.map((blocker) => blocker.code).join(" / ");
+          return { ok: false, error: cuTexts().msbNotReady(codes) };
+        }
+      }
     }
     // 三个后端各自一份整机资源（WSB 的 VM / MXC 的 OS 会话 / QEMU 的 VM），同时起两只是
     // 两份隔离同时在跑：设置页说不清现在用的是哪个，租约也说不对。所以先停别的。
@@ -288,6 +350,38 @@ export function createComputerUseRuntime(deps: ComputerUseRuntimeDeps): Computer
     stop,
     probe,
     runningBackend: running,
+    microsandboxProbe: async (): Promise<MicrosandboxProbe> => {
+      if (microsandbox === null) {
+        return {
+          ready: false,
+          platform: process.platform,
+          whp: "unknown",
+          msb: { present: false, path: "", version: null, sha256: null, expectedVersion: null, expectedSha256: null },
+          template: { present: false, healthy: false, manifestPath: "", snapshot: null, bridgeVersion: null, error: null },
+          blockers: [{ code: "feature-disabled", facts: { env: "ORBITA_CU_MICROSANDBOX" } }],
+        };
+      }
+      const provider = microsandbox as SandboxProvider & { probe?: () => Promise<MicrosandboxProbe> };
+      if (provider.probe === undefined) {
+        return {
+          ready: false,
+          platform: process.platform,
+          whp: "unknown",
+          msb: { present: false, path: "", version: null, sha256: null, expectedVersion: null, expectedSha256: null },
+          template: { present: false, healthy: false, manifestPath: "", snapshot: null, bridgeVersion: null, error: null },
+          blockers: [{ code: "feature-disabled", facts: { reason: "provider has no probe" } }],
+        };
+      }
+      return provider.probe();
+    },
+    openViewer: async (): Promise<ComputerUseViewerResult> => {
+      const provider = runningProvider();
+      if (provider === null) return { ok: false, error: cuTexts().viewerNotRunning };
+      if (provider.openViewer === undefined) {
+        return { ok: false, error: cuTexts().viewerNoBackend(provider.id) };
+      }
+      return provider.openViewer();
+    },
     capabilities: (): SandboxCapabilities | null => runningProvider()?.capabilities ?? null,
     desktopKey: (sessionId: string): string => {
       const provider = runningProvider();
