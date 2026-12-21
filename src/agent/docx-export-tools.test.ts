@@ -135,8 +135,7 @@ describe("export_docx 工具", () => {
     await assert.rejects(() => execute(tool2, { source: "a.md", out: "a.docx" }), /Word export failed: boom[\s\S]*Warnings/);
   });
 
-  test("LaTeX 表格降级 → 抛 Table gate 前缀（模型该改源文件）", async () => {
-    const { broker } = brokerOf({
+  test("LaTeX 表格降级 → 抛 Table gate 前缀（模型该改源文件）", async () => {    const { broker } = brokerOf({
       ok: false,
       code: "table-degraded",
       error: "The source uses LaTeX table environment(s): \begin{tabular}.",
@@ -144,6 +143,21 @@ describe("export_docx 工具", () => {
     });
     const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
     await assert.rejects(() => execute(tool, { source: "a.tex", out: "a.docx" }), /^Error: Table gate: /);
+  });
+
+  test("资源越界 → 抛 Resource boundary 前缀与越界清单（模型该把文件挪进工作区）", async () => {
+    const { broker } = brokerOf({
+      ok: false,
+      code: "resource-outside-workspace",
+      error: "The source references files outside this session's authorized directories: ![x](../s.png) → C:\\s.png. Nothing was written.",
+      warnings: [],
+      resources: [{ ref: "![x](../s.png)", path: "C:\\s.png", source: "markdown-image" }],
+    });
+    const [tool] = createDocxExportTools(broker, "s1", { cwd: "/w" });
+    await assert.rejects(
+      () => execute(tool, { source: "a.md", out: "a.docx" }),
+      /^Error: Resource boundary: The source references files outside/,
+    );
   });
 
   test("缺参数 / 已停止：不发明回执", async () => {
