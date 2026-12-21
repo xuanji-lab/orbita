@@ -60,6 +60,20 @@ describe("applyDocxEditRequest", () => {
     assert.equal(message.request.replace, "新话");
   });
 
+  it("信封带两道绝对时限：软 deadline 10 s、硬 deadline 60 s（注入时钟）", async () => {
+    sent.length = 0;
+    const outcome = await applyDocxEditRequest(
+      { roots, dispatch: capture, now: () => 1_000_000 },
+      { sessionId: "s1", workspaceId: "w1", request: request(join(root, "paper.docx")) },
+    );
+    assert.equal(outcome.ok, true);
+    assert.equal(sent.length, 1);
+    const message = sent[0] as DocxEditRequestMessage;
+    assert.equal(message.softDeadline, 1_000_000 + 10_000);
+    assert.equal(message.hardDeadline, 1_000_000 + 60_000);
+    assert.ok(message.hardDeadline > message.softDeadline);
+  });
+
   it("根外（工作区旁边那份）：拒绝，不转发", async () => {
     sent.length = 0;
     const outcome = await applyDocxEditRequest(

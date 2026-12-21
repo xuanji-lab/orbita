@@ -6,6 +6,7 @@ import { after, before, describe, test } from "node:test";
 import JSZip from "jszip";
 import * as ncanvas from "@napi-rs/canvas";
 import { createReadToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { DocxEditOutcome } from "../shared/docx.ts";
 import { createDocxTools } from "./docx-tools.ts";
 import { RequestBroker } from "./request-broker.ts";
 
@@ -565,5 +566,76 @@ describe("edit_docx：锚点必须带文本佐证（验收 R1）", () => {
     const { tool, calls } = tools();
     await tool.execute("call-5", { path: join(dir, "full.docx"), replace: "X", find: "流域出" }, undefined, undefined, undefined as never);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe("edit_docx：busy / late 的回执文案（软超时与硬超时不再混为一谈）", () => {
+  /** 桩 broker：直接回一份给定的 outcome（这一组钉的是文案，不是链路） */
+  function toolReplying(outcome: DocxEditOutcome): ToolDefinition {
+    const broker = { request: () => Promise.resolve(outcome) } as unknown as RequestBroker;
+    return createDocxTools(broker, "session-1", dir)[1]!;
+  }
+
+  const runOutcome = async (outcome: DocxEditOutcome): Promise<string> => {
+    const tool = toolReplying(outcome);
+    const result = await tool.execute(
+      "call-1",
+      { path: join(dir, "full.docx"), replace: "X", find: "流域出" },
+      undefined,
+      undefined,
+      undefined as never,
+    );
+    return result.content[0]?.type === "text" ? result.content[0].text : "";
+  };
+
+  test("软超时（明确未写）：说「没写」，不劝盲目重试", async () => {
+    const text = await runOutcome({
+      ok: false,
+      reason: "busy",
+      notWritten: true,
+      error: "请求已过软时限，一个字都没有写进文档。",
+    });
+    assert.match(text, /not written/);
+    assert.match(text, /Nothing was written/);
+    assert.doesNotMatch(text, /try again/);
+    assert.match(text, /read_docx/);
+  });
+
+  test("硬超时（状态不确定）：说明不确定，要求先检查文档", async () => {
+    const text = await runOutcome({
+      ok: false,
+      reason: "busy",
+      error: "编辑器在硬时限内没有回执，改动是否已写入不确定。",
+    });
+    assert.match(text, /outcome unknown/);
+    assert.match(text, /uncertain/);
+    assert.match(text, /check the document/);
+    assert.doesNotMatch(text, /try again/);
+  });
+
+  test("迟到成功：明说已写入但回执迟到，别重发", async () => {
+    const text = await runOutcome({
+      ok: true,
+      path: join(dir, "full.docx"),
+      groups: [{ id: "edit_docx", blockId: "B1", revisionIds: [7, 8], before: "旧话", after: "新话", reanchored: false }],
+      skipped: [],
+      note: null,
+      late: true,
+    });
+    assert.match(text, /arrived late/);
+    assert.match(text, /已写入，但回执迟到/);
+    assert.match(text, /do not send it again/);
+  });
+
+  test("窗口内的正常成功：不出现 late 文案（正常路径不回归）", async () => {
+    const text = await runOutcome({
+      ok: true,
+      path: join(dir, "full.docx"),
+      groups: [{ id: "edit_docx", blockId: "B1", revisionIds: [7, 8], before: "旧话", after: "新话", reanchored: false }],
+      skipped: [],
+      note: null,
+    });
+    assert.match(text, /1 tracked change written/);
+    assert.doesNotMatch(text, /arrived late/);
   });
 });
