@@ -303,6 +303,8 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
           aria-invalid={accountOk ? undefined : true}
           onChange={(event) => setAccount(event.target.value)}
         />
+        {/* 名字是自己起的，下一步拿它在服务器上新建账号（2026-12-21 用户卡在这一格） */}
+        <span className="cloud-field-hint">{g.accountHint}</span>
         {!accountOk && (
           <span className="cloud-field-hint" data-bad>
             {g.accountInvalid}

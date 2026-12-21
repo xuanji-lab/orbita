@@ -5175,6 +5175,7 @@ export const zh: Messages = {
       provideTitle: "提供云电脑",
       provideIntro: "你需要一台装了 ssh 和 python3 的 Linux 服务器、它的管理员权限，并且队友的电脑能连到它。",
       accountLabel: "共享账号名",
+      accountHint: "自己起一个，比如 orbita；下一步会在服务器上用这个名字新建一个账号。",
       accountInvalid: "小写字母、数字、- 和 _，以字母或 _ 开头，至多 32 个。",
       stepAccount: "专门建一个用来共享的账号，别用你自己的：拿到这个登录的人，能读这个账号能读的一切。",
       stepAccountNote: "这是 Linux 上常见的写法，要有管理员权限；有的系统写法不同。",

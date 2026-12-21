@@ -5487,6 +5487,8 @@ export const en = {
       provideTitle: "Provide a cloud computer",
       provideIntro: "You need a Linux server with ssh and python3, administrator rights on it, and a way for your teammates' computers to reach it.",
       accountLabel: "Shared account name",
+      /** 名字是自己起的（2026-12-21 用户卡在这一格：没说清是现编的） */
+      accountHint: "Make one up, for example orbita; the next step creates a new account with this name on the server.",
       accountInvalid: "Lowercase letters, digits, - and _, starting with a letter or _, at most 32.",
       stepAccount: "Create a dedicated account for sharing instead of using your own: everyone who gets this login can read everything that account can read.",
       stepAccountNote: "This is the common form on Linux and needs administrator rights; some systems differ.",
