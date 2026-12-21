@@ -4046,6 +4046,14 @@ export const en = {
     conflictShort: "File changed on disk",
     conflictChanged: "This file changed on disk after you opened it. Nothing was written.",
     conflictMissing: "This file was deleted on disk. Nothing was written.",
+    /** 外部把它换成了打不开的包（参数是 invalid 那条原因的人话） */
+    conflictCorrupt: (reason: string) => `This file was replaced on disk with something that cannot be opened: ${reason} Nothing was written.`,
+    conflictTooLarge: (size: string, limit: string) =>
+      `This file was replaced on disk by a ${size} file (in-app limit ${limit}): it is no longer read here, and it is never overwritten by an autosave. Edit it in the default app.`,
+    keepMine: "Keep mine and overwrite",
+    overwriteHint: "Keeping my version overwrites the version on disk; the previous version is backed up first.",
+    lockedShort: "File open in Word",
+    locked: (name: string) => `This file is open in Word (${name}). Close it there, then retry the save — nothing was written.`,
     reload: "Reload from disk",
     dismiss: "Dismiss",
     /** 保真闸门：这次保存会整份重新生成文档，先把原因说清楚 */

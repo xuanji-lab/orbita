@@ -31,6 +31,7 @@ import type {
 } from "@shared/docx";
 import {
   DOCX_AUTOSAVE_DELAY_MS,
+  DOCX_MAX_BYTES,
   DOCX_MAX_PAGES,
   estimateDocxPages,
   type DocxPackageStats,
@@ -79,6 +80,8 @@ import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelButton, PanelLine } from "../../shell/RightPanel";
 import { docxFacts, docxRepackReasons, type DocxFactsNode, type DocxRepackReason } from "./docx-change.ts";
 import { registerDocxFlush, type DocxFlushOutcome } from "./docx-flush.ts";
+import { externalConflictFor, overwriteExpectedHash, type DocxExternalConflict } from "./docx-external.ts";
+import { startDocxWatch } from "./docx-watch-lifecycle.ts";
 import { applyTocHeal, collectTocFacts, layoutCoversDocument, planTocHeal, type TocHealLayout } from "./toc-heal.ts";
 
 /**
@@ -258,6 +261,36 @@ type SaveState =
   | { kind: "saved"; at: number }
   | { kind: "failed"; message: string };
 
+/**
+ * 冲突提示条上的情况：外部改动（changed / missing / 换成坏包 / 太大）与 Word 的 `~$` 占用。
+ * 文案在 messages 表里按 kind 拼；这里只存事实。
+ */
+type DocxConflict = DocxExternalConflict | { kind: "locked"; lockName: string };
+
+/**
+ * watcher 已经得出的**更具体**的事实（被删 / 换成坏包 / 太大）。保存侧只知道「变了」，
+ * 它来的时候不能把这几条盖成笼统的「被改过」——用户接下来选哪条路全看这几句。
+ */
+function preciseConflict(conflict: DocxConflict): boolean {
+  return conflict.kind === "missing" || conflict.kind === "corrupt" || conflict.kind === "too-large";
+}
+
+/** 冲突提示条上的那句话（文案全部来自 messages；这里只分派） */
+function conflictText(t: ReturnType<typeof useT>, conflict: DocxConflict): string {
+  switch (conflict.kind) {
+    case "missing":
+      return t.docx.conflictMissing;
+    case "corrupt":
+      return t.docx.conflictCorrupt(t.docx.invalid[conflict.reason]);
+    case "too-large":
+      return t.docx.conflictTooLarge(formatBytes(conflict.size), formatBytes(DOCX_MAX_BYTES));
+    case "locked":
+      return t.docx.locked(conflict.lockName);
+    default:
+      return t.docx.conflictChanged;
+  }
+}
+
 type MarkState = { bold: boolean; italic: boolean; underline: boolean };
 
 /**
@@ -367,7 +400,13 @@ function DocxSurface(props: {
   const [commentNote, setCommentNote] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>({ kind: "clean" });
   const [gate, setGate] = useState<DocxRepackReason[] | null>(null);
-  const [conflict, setConflict] = useState<"changed" | "missing" | null>(null);
+  const [conflict, setConflict] = useState<DocxConflict | null>(null);
+  /**
+   * `conflict` 的镜像：盘上事件的监听器在 mount 时就注册了，它读不到之后各次 setState 的
+   * 新值；「too-large 又要回到了我这一份」需要知道**现在**挂的是不是 too-large。
+   */
+  const conflictStateRef = useRef<DocxConflict | null>(null);
+  conflictStateRef.current = conflict;
   const [fatal, setFatal] = useState<string | null>(null);
   const [backupPath, setBackupPath] = useState<string | null>(null);
   /** 保存失败的原始信息：状态栏只写一句「保存失败」，细节放提示条（长报错不挤工具栏） */
@@ -462,6 +501,12 @@ function DocxSurface(props: {
   const timerRef = useRef<number | null>(null);
   const oversizeRef = useRef(false);
   const conflictRef = useRef(false);
+  /**
+   * 用户点了「保留我的版本并覆盖」：下一次保存拿外部版本的 hash 当 expectedHash。
+   * 只给那一次用（用完清掉）——它不能变成常驻的 hashRef，否则之后的保存会以一份
+   * 我们没真正写过的内容为基线。
+   */
+  const forcedHashRef = useRef<string | null>(null);
   /** 最新一版保存 / flush：键盘监听、定时器与登记表都经过它们，闭包不会读到旧的 state */
   const saveRef = useRef<(kind: "auto" | "manual") => void>(() => undefined);
   const flushRef = useRef<(cause: "manual" | "leave") => Promise<DocxFlushOutcome>>(async () => ({
@@ -469,6 +514,54 @@ function DocxSurface(props: {
   }));
 
   const getView = (): EditorView | null => viewRef.current;
+
+  /**
+   * 盘上监听：外部改动 / 删除 / 换成坏包都走同一条冲突提示，**不自动重载**——
+   * 屏幕上可能还有没存下来的改动。
+   *
+   * 自己保存的回声由两道挡掉：主进程保存成功后 `acknowledge` 新 hash（fs 事件与下一轮
+   * 轮询都只会看到「和基线一样」）；这里再用手里的 hash 比对一次。渲染器只负责
+   * 「提示 / 阻止自动保存」，不碰内存里的文档。
+   */
+  useEffect(() => {
+    let alive = true;
+    // 监听的身份是「本次 mount 的 watchId」：旧 mount 的 unwatch 可能比新 mount 的
+    // watch 晚到（两条 IPC 并发），不带它会把刚建好的监听拆掉，之后的外部改动再也
+    // 报不出来（实测：关标签再打开，一半概率静默）。
+    const off = api.docx.onChanged((event) => {
+      if (!alive) return;
+      const next = externalConflictFor(hashRef.current, request.dir, event);
+      if (next === null) return;
+      if (next.kind === "restored") {
+        // 盘上又回到了我们手里这一份（先换成 60 MB 再换回来）：只收掉 too-large 并解除
+        // 阻塞——它是「这里不再读它」的闸，内容回来了就该放行。changed / corrupt 不是
+        // 一次内容回声能证明解决的，不因此误清。
+        if (conflictStateRef.current?.kind === "too-large") {
+          conflictRef.current = false;
+          setConflict(null);
+          // 被 too-large 挡住的自保存现在可以继续了（没有改动就是空跑）
+          if (hasUnsaved()) saveRef.current("auto");
+        }
+        return;
+      }
+      conflictRef.current = true;
+      setConflict(next);
+    });
+    // 开监听与收监听交给生命周期 helper：watch 是 invoke，主进程要先 await 白名单 /
+    // realpath 才登记，cleanup 当场 unwatch 会删不到，随后登记落地就成了永远不收的
+    // watcher（StrictMode 双 mount 必漏一个）。dispose 等本次 watch 有结果再 unwatch。
+    const watch = startDocxWatch({
+      watch: (watchId) => api.docx.watch({ ...request, expectedHash: hashRef.current, watchId }),
+      unwatch: (watchId) => api.docx.unwatch({ watchId }),
+    });
+    return () => {
+      alive = false;
+      off();
+      void watch.dispose();
+    };
+    // 组件按 request.dir + opened.hash 重新挂载；request 对象每次渲染都是新的，不按身份重开
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request.dir, request.root, opened.hash]);
 
   /**
    * 实际页数。`getTotalPages()` 这一版**不可靠**：同一份 828 页的文档它回报 1，
@@ -963,6 +1056,10 @@ function DocxSurface(props: {
   const performSave = useCallback(
     async (kind: "auto" | "manual"): Promise<DocxFlushOutcome> => {
       const ref = editorRef.current;
+      // 「保留我的版本」给的那份 expectedHash 只供紧接的这一次保存用：提前取走并清掉，
+      // 任何一条提前返回的路（没改动 / 已在冲突里 / 超页只读）都不会留着一份旧 hash
+      const forcedHash = forcedHashRef.current;
+      forcedHashRef.current = null;
       if (ref === null) return { ok: true };
       if (!hasUnsaved()) return { ok: true };
       if (conflictRef.current) return { ok: false, reason: "conflict" };
@@ -1014,19 +1111,63 @@ function DocxSurface(props: {
           setGate(["engine"]);
           return { ok: false, reason: "blocked" };
         }
+        const expectedHash = forcedHash ?? hashRef.current;
         const result = await api.docx.save({
           target: request,
-          expectedHash: hashRef.current,
+          expectedHash,
           data: new Uint8Array(buffer),
         });
         if (result.kind === "conflict") {
+          if (result.reason === "locked") {
+            // Word 还开着：不是内容冲突，锁消失后重试就能过。不置 conflictRef——
+            // 否则自动重试会被自己的闸门拦住，用户去关 Word 也不会恢复。
+            // 占用期间每 5 s 探一次（不计入写盘失败次数：那组计数是给权限错误的）。
+            setConflict({ kind: "locked", lockName: result.lockName });
+            setSaveState({ kind: "failed", message: t.docx.lockedShort });
+            setSaveDetail(null);
+            pendingRef.current = true;
+            lastWriteOkRef.current = false;
+            autoRetryRef.current = 0;
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null;
+              saveRef.current("auto");
+            }, AUTO_RETRY_MS);
+            return { ok: false, reason: "failed" };
+          }
           conflictRef.current = true;
-          setConflict(result.reason);
+          // 保存侧只知「变了」+ 磁盘 hash；watcher 可能已经说出了更具体的事实
+          // （被删了、被换成坏包、太大）。那条文案不能被「被改过」盖掉——用户按
+          // 「重新读盘 / 用默认应用打开」的判断全在它上面。
+          if (result.reason === "too-large") {
+            // 盘上文件已超上限：主进程一个字节都没读（write.ts 先 stat）。
+            // 这条「太大」必须取代笼统的「被改过」，并继续挡住保存。
+            setConflict((prev) =>
+              prev !== null && preciseConflict(prev) ? prev : { kind: "too-large", size: result.size },
+            );
+          } else {
+            setConflict((prev) => {
+              if (prev !== null && preciseConflict(prev)) return prev;
+              if (result.reason === "missing") return { kind: "missing" };
+              return { kind: "changed", hash: result.hash };
+            });
+          }
           setSaveState({ kind: "failed", message: t.docx.conflictShort });
           setSaveDetail(null);
           return { ok: false, reason: "conflict" };
         }
         hashRef.current = result.hash;
+        // 上一轮是 Word 占用：这次写成功了，把占用提示收掉（外部改动的提示保留）。
+        // 另：如果提示是「自己刚保存」的迟到回声（hash 就是这次写出的内容），一并收掉。
+        setConflict((prev) => {
+          if (prev === null) return prev;
+          const ownEcho = (prev.kind === "changed" || prev.kind === "corrupt") && prev.hash === result.hash;
+          if (prev.kind === "locked" || ownEcho) {
+            if (ownEcho) conflictRef.current = false;
+            return null;
+          }
+          return prev;
+        });
         setBackupPath(result.backupPath ?? null);
         if (nowFacts !== null) baselineRef.current = nowFacts;
         confirmedRef.current = false;
@@ -1118,6 +1259,21 @@ function DocxSurface(props: {
     void enqueueSave(kind);
   };
   flushRef.current = flushNow;
+
+  /**
+   * 用户明确选「保留我的版本并覆盖」（changed / corrupt）：把外部版本的 hash 交给
+   * 下一次保存当 expectedHash，清掉「别存了」的闸，再存一次。
+   *
+   * 这不是「忽略冲突」：主进程会先备份磁盘上那一版（`writeBackup`），且这一次写的是
+   * 用户眼前看到的内容。仍以 `hashRef` 为基线就会永远撞同一个 hash，把用户困在
+   * 「重新读盘丢改动」那一条路上（P0-3 复现的死胡同）。
+   */
+  const overwriteExternal = (externalHash: string): void => {
+    forcedHashRef.current = externalHash;
+    conflictRef.current = false;
+    setConflict(null);
+    saveRef.current("manual");
+  };
 
   // 登记给「切标签 / 关标签 / 切会话 / 关窗口」的闸门（docx-flush.ts）
   useEffect(() => {
@@ -1394,6 +1550,13 @@ function DocxSurface(props: {
     setCommentNote(outcome === undefined || outcome === "none" ? t.docx.commentAnchorMissing : null);
   };
 
+  /**
+   * 这一条冲突能不能「保留我的版本」、拿哪个 hash 当下一次 expectedHash（
+   * 判定在 docx-external.ts，这里只接）。没有待存改动时没有可保留的版本。
+   */
+  const overwriteHash =
+    conflict === null || conflict.kind === "locked" ? null : overwriteExpectedHash(conflict, hasUnsaved());
+
   return (
     <div className="docx-view" ref={rootRef} data-oversize={oversize ? "" : undefined}>
       <div className="docx-bar">
@@ -1581,20 +1744,57 @@ function DocxSurface(props: {
       {conflict !== null && (
         <div className="docx-note" data-tone="danger" role="alert">
           <Icon name="triangle-alert" size={14} />
-          <span>{conflict === "missing" ? t.docx.conflictMissing : t.docx.conflictChanged}</span>
+          <span>
+            {conflictText(t, conflict)}
+            {overwriteHash !== null ? ` ${t.docx.overwriteHint}` : ""}
+          </span>
           <div className="docx-note-actions">
-            <button className="quiet-control docx-note-button" onClick={props.onReload}>
-              {t.docx.reload}
-            </button>
-            <button
-              className="quiet-control docx-note-button"
-              onClick={() => {
-                conflictRef.current = false;
-                setConflict(null);
-              }}
-            >
-              {t.docx.dismiss}
-            </button>
+            {conflict.kind === "locked" && (
+              <button
+                className="quiet-control docx-note-button"
+                data-primary=""
+                onClick={() => {
+                  // 用户已经去 Word 里关掉了：重新计数，再试一次
+                  autoRetryRef.current = 0;
+                  saveRef.current("manual");
+                }}
+              >
+                {t.docx.retrySave}
+              </button>
+            )}
+            {overwriteHash !== null && (
+              <button
+                className="quiet-control docx-note-button"
+                data-primary=""
+                onClick={() => overwriteExternal(overwriteHash)}
+              >
+                {t.docx.keepMine}
+              </button>
+            )}
+            {conflict.kind === "too-large" && (
+              <button className="quiet-control docx-note-button" onClick={() => void api.files.open(request).catch(() => undefined)}>
+                <Icon name="external-link" size={14} />
+                {t.files.openDefault}
+              </button>
+            )}
+            {conflict.kind !== "locked" && (
+              <button className="quiet-control docx-note-button" onClick={props.onReload}>
+                {t.docx.reload}
+              </button>
+            )}
+            {/* changed / corrupt 不给「知道了」：关掉提示不等于解决冲突，下一次保存会原样撞回来
+                （评审复现的死胡同）；要么保留我的版本，要么重新读盘，二选一。 */}
+            {(conflict.kind === "locked" || conflict.kind === "missing" || conflict.kind === "too-large") && (
+              <button
+                className="quiet-control docx-note-button"
+                onClick={() => {
+                  conflictRef.current = false;
+                  setConflict(null);
+                }}
+              >
+                {t.docx.dismiss}
+              </button>
+            )}
           </div>
         </div>
       )}
