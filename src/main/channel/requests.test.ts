@@ -801,3 +801,56 @@ describe("用户的语言（lang）：父会话算好、随通道消息送进子
     assert.equal(short.lang, undefined);
   });
 });
+
+describe("交给云电脑的那些（没有本机 meta 的子）", () => {
+  const HANDOFF = "00000000-0000-4000-8000-000000000001";
+  function withHandoffs() {
+    const calls: { op: string; parentId: string; handoffId: string; text?: string; author?: string }[] = [];
+    const rigged = fakeDeps();
+    rigged.deps.handoffs = {
+      owns: async (parentId, handoffId) => parentId === PARENT && handoffId === HANDOFF,
+      reply: async (parentId, handoffId, text, author) => {
+        calls.push({ op: "reply", parentId, handoffId, text, author });
+        return { ok: true, message: { id: "m-reply", from: "parent", author, kind: "reply", text, delivery: "followUp", createdAt: 1 } };
+      },
+      stopByUser: async (parentId, handoffId) => {
+        calls.push({ op: "stop", parentId, handoffId });
+      },
+    };
+    return { ...rigged, calls };
+  }
+
+  test("reply_subsession 指到交接 id：改走交接续同一条云电脑会话（作者 model），不开本机轮", async () => {
+    await sessions.ensureSession(baseMeta({ id: PARENT }));
+    const { deps, calls, submitCalls, steerCalls } = withHandoffs();
+    const outcome = await applyChannelSend(deps, channelSendEvent({ sessionId: PARENT, to: { childId: HANDOFF }, kind: "reply", text: "用 v2" }));
+    assert.deepEqual(outcome, { ok: true, messageId: "m-reply" });
+    assert.deepEqual(calls, [{ op: "reply", parentId: PARENT, handoffId: HANDOFF, text: "用 v2", author: "model" }]);
+    assert.equal(submitCalls.length + steerCalls.length, 0);
+    const task = await applyChannelSend(deps, channelSendEvent({ sessionId: PARENT, to: { childId: HANDOFF }, kind: "task", text: "x" }));
+    assert.equal(task.ok, false);
+  });
+
+  test("别的会话的交接 id 照旧「不是你的子会话」", async () => {
+    await sessions.ensureSession(baseMeta({ id: OTHER }));
+    const { deps, calls } = withHandoffs();
+    const outcome = await applyChannelSend(deps, channelSendEvent({ sessionId: OTHER, to: { childId: HANDOFF }, kind: "reply", text: "x" }));
+    assert.equal(outcome.ok, false);
+    assert.deepEqual(calls, []);
+  });
+
+  test("面板里回答 / 停：作者 user 续交接、停交接", async () => {
+    await sessions.ensureSession(baseMeta({ id: PARENT }));
+    const { deps, calls } = withHandoffs();
+    const message = await applySpeak(deps, { parentId: PARENT, childId: HANDOFF, text: "用 v2 的数据", delivery: "steer" });
+    assert.equal(message.id, "m-reply");
+    await applyStop(deps, { parentId: PARENT, childId: HANDOFF });
+    assert.deepEqual(
+      calls.map((call) => [call.op, call.author]),
+      [
+        ["reply", "user"],
+        ["stop", undefined],
+      ],
+    );
+  });
+});

@@ -161,3 +161,22 @@ test("readsOtherSession：认结果行与调用块（升级后的清扫用它找
   );
   assert.equal(readsOtherSession('{"role":"tool","toolName":"read_task"'), false);
 });
+
+test("交给云电脑的工具（handoff_to_cloud / check_handoff / stop_handoff）：结果里引着云电脑会话的话，拿掉；调用块里交出去的简报照传", () => {
+  const WORKER = "云电脑那条会话最后说的话";
+  for (const name of ["handoff_to_cloud", "check_handoff", "stop_handoff"]) {
+    const result = { ...readTaskResult(name), content: [{ type: "text", text: `--- BEGIN worker message ---\n${WORKER}` }], details: { handoff: { title: WORKER } } };
+    const text = mirrorLine(JSON.stringify(result)) ?? "";
+    assert.ok(!text.includes(WORKER), name);
+    assert.equal((JSON.parse(text) as { omitted: unknown }).omitted, "other-session");
+    assert.equal(readsOtherSession(JSON.stringify(result)), true);
+  }
+  const call = JSON.stringify({
+    id: "a10",
+    role: "assistant",
+    content: [{ type: "toolCall", toolCallId: "call-12", toolName: "handoff_to_cloud", input: { workspace: "论文", title: "跑消融", brief: "跑三组消融实验" } }],
+    timestamp: 5000,
+    status: "complete",
+  });
+  assert.equal(mirrorLine(call), `${call}\n`);
+});

@@ -5,6 +5,7 @@
  * 只做三件事：懒启动进程、把命令发进去、把事件广播给窗口。业务判断全在两端，不在这里。
  */
 import type { SubAgentToolOutcome } from "../../shared/sub-agent.ts";
+import type { HandoffOutcome } from "../../shared/handoff.ts";
 import type {
   AgentCommand,
   AgentEvent,
@@ -515,6 +516,15 @@ export class AgentHostCore {
       ok: result.ok,
       ...(result.status === undefined ? {} : { status: result.status }),
       ...(result.error === undefined ? {} : { error: result.error }),
+    } satisfies AgentCommand);
+  }
+
+  /** 交给云电脑（handoffRequest）的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */
+  answerHandoff(requestId: string, result: HandoffOutcome): void {
+    this.child?.postMessage({
+      type: "handoffResult",
+      requestId,
+      ...(result.ok ? { ok: true as const, card: result.card, text: result.text } : { ok: false as const, error: result.error }),
     } satisfies AgentCommand);
   }
 

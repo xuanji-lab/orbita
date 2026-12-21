@@ -48,6 +48,16 @@ function isImageCarrier(value: Record<string, unknown>): boolean {
  * 它落地时不用再改这里
  */
 const OTHER_SESSION_TOOLS: ReadonlySet<string> = new Set(["read_task", "read_others"]);
+/**
+ * 交给云电脑的工具：结果里引着云电脑那条会话最后说的话，同样拿掉；调用入参（交出去的任务说明）是这条会话
+ * 自己写的，照传——读副本的人看得到交了什么出去
+ */
+const HANDOFF_TOOLS: ReadonlySet<string> = new Set(["handoff_to_cloud", "check_handoff", "stop_handoff"]);
+
+/** 这条工具结果行的内容要拿掉 */
+function redactsResultOf(name: unknown): boolean {
+  return typeof name === "string" && (OTHER_SESSION_TOOLS.has(name) || HANDOFF_TOOLS.has(name));
+}
 /** 拿掉了内容的结果行 / 调用块上的标记（读者画「读了另一条会话，内容没有同步」） */
 const OTHER_SESSION_OMITTED = "other-session";
 /** 结果行只留这些标量：把它摆回原位、画出状态够用了 */
@@ -66,7 +76,7 @@ function isOtherSessionCall(block: unknown): block is Record<string, unknown> {
  * 「云端那份是老版本改写的、里面可能有别的会话内容」的副本（mirror.ts 的 transformRev）
  */
 export function readsOtherSession(line: string): boolean {
-  if (![...OTHER_SESSION_TOOLS].some((name) => line.includes(name))) return false; // 粗筛：绝大多数行一次 includes 就过
+  if (![...OTHER_SESSION_TOOLS, ...HANDOFF_TOOLS].some((name) => line.includes(name))) return false; // 粗筛：绝大多数行一次 includes 就过
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -75,13 +85,13 @@ export function readsOtherSession(line: string): boolean {
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
   const record = parsed as Record<string, unknown>;
-  if (record["role"] === "tool") return typeof record["toolName"] === "string" && OTHER_SESSION_TOOLS.has(record["toolName"]);
+  if (record["role"] === "tool") return redactsResultOf(record["toolName"]);
   return record["role"] === "assistant" && Array.isArray(record["content"]) && record["content"].some(isOtherSessionCall);
 }
 
 /** 读别的会话的那几处换成标记（原地改；回替换之后的整条记录） */
 function redactOtherSessions(record: Record<string, unknown>): Record<string, unknown> {
-  if (record["role"] === "tool" && typeof record["toolName"] === "string" && OTHER_SESSION_TOOLS.has(record["toolName"])) {
+  if (record["role"] === "tool" && redactsResultOf(record["toolName"])) {
     const kept: Record<string, unknown> = {};
     for (const key of OTHER_SESSION_KEPT) if (record[key] !== undefined) kept[key] = record[key];
     return { ...kept, input: {}, content: [], omitted: OTHER_SESSION_OMITTED };

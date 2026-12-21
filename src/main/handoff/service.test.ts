@@ -1,0 +1,541 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ChannelEvent } from "../../shared/agent-ipc.ts";
+import { composeChannelPrompt, type ChannelMessage } from "../../shared/channel.ts";
+import type { HandoffEvent } from "../../shared/handoff.ts";
+import type { RemoteSendResult, RemoteSessionRef, RemoteStopResult, RemoteWorkspace } from "../../shared/remote-sessions.ts";
+import type { SessionMeta } from "../../shared/session.ts";
+import { ChannelStore } from "../channel/store.ts";
+import type { TurnOutcome } from "../remote/turns.ts";
+import { HandoffService, type HandoffCloud } from "./service.ts";
+
+/** 连不上多久提醒用户一次（service.ts 里的 24 小时） */
+const NOTICE_MS = 24 * 60 * 60_000;
+import { HandoffStore } from "./store.ts";
+
+const PARENT = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const OTHER_PARENT = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+function meta(id: string, patch: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: "论文复现",
+    titleSource: "derived",
+    stats: null,
+    cwd: "/repo",
+    workspaceId: null,
+    providerId: "p",
+    modelId: "m",
+    thinkingLevel: "medium",
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    createdAt: 1,
+    updatedAt: 1,
+    ...patch,
+  };
+}
+
+function workspace(host: string, dir: string, name: string): RemoteWorkspace {
+  return {
+    id: `ws-${host}`,
+    host,
+    dir,
+    name,
+    me: "u-alex",
+    connection: { status: "online", syncedAt: 1 },
+    sessions: [],
+    notes: { items: [], truncated: false, people: [] },
+  };
+}
+
+/** 假云电脑：发出去的都记下；每一轮的结局由测试按 turnId 摆 */
+class FakeCloud implements HandoffCloud {
+  fixture = false;
+  list: RemoteWorkspace[] | null = [workspace("gpubox", "/srv/shared/paper", "论文"), workspace("labbox", "/data/sim", "仿真")];
+  sent: { ref: RemoteSessionRef; isNew: boolean; text: string; model?: string; effort?: string }[] = [];
+  stopped: { ref: RemoteSessionRef; turnId: string }[] = [];
+  outcomes = new Map<string, TurnOutcome>();
+  asked: string[] = [];
+  nextSend: RemoteSendResult | null = null;
+  nextStop: RemoteStopResult = { stopped: true };
+  hostDown = new Set<string>();
+  private turn = 0;
+
+  workspaces(): Promise<readonly RemoteWorkspace[] | null> {
+    return Promise.resolve(this.list);
+  }
+  send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: string }): Promise<RemoteSendResult> {
+    this.sent.push({ ref, ...args });
+    if (this.nextSend !== null) {
+      const result = this.nextSend;
+      this.nextSend = null;
+      return Promise.resolve(result);
+    }
+    this.turn += 1;
+    return Promise.resolve({ started: true, turnId: `turn-${this.turn}` });
+  }
+  stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult> {
+    this.stopped.push({ ref, turnId });
+    return Promise.resolve(this.nextStop);
+  }
+  outcome(ref: RemoteSessionRef, turnId: string): Promise<TurnOutcome> {
+    this.asked.push(turnId);
+    if (this.hostDown.has(ref.host)) return Promise.resolve({ state: "unreachable", detail: "ssh: connect timed out" });
+    return Promise.resolve(this.outcomes.get(turnId) ?? { state: "running" });
+  }
+}
+
+let dir = "";
+let channels: ChannelStore;
+let cloud: FakeCloud;
+let metas: Map<string, SessionMeta>;
+let channelEvents: ChannelEvent[];
+let events: HandoffEvent[];
+let clock: number;
+let ids: number;
+
+function service(): HandoffService {
+  return new HandoffService({
+    store: new HandoffStore(join(dir, "handoffs.json")),
+    cloud,
+    channels,
+    sessions: {
+      readMeta: (id) => Promise.resolve(metas.get(id) ?? null),
+      recordPath: (id) => join(dir, "sessions", `${id}.jsonl`),
+    },
+    broadcastChannel: (event) => channelEvents.push(event),
+    broadcast: (event) => events.push(event),
+    now: () => clock,
+    newId: () => {
+      ids += 1;
+      return `00000000-0000-4000-8000-${String(ids).padStart(12, "0")}`;
+    },
+    token: () => "tok",
+  });
+}
+
+const reports = (): Extract<ChannelEvent, { type: "message" }>[] =>
+  channelEvents.filter((event): event is Extract<ChannelEvent, { type: "message" }> => event.type === "message" && event.message.from === "child");
+
+async function startOne(svc: HandoffService, title = "跑消融实验", brief = "在 gpubox 上跑完三组消融，把表格写进 results/ablation.md"): Promise<string> {
+  const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title, brief });
+  assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.error);
+  if (!outcome.ok || outcome.card === null) throw new Error("not started");
+  return outcome.card.handoffId;
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "orbita-handoff-service-"));
+  channels = new ChannelStore(join(dir, "channels"));
+  cloud = new FakeCloud();
+  metas = new Map([[PARENT, meta(PARENT)], [OTHER_PARENT, meta(OTHER_PARENT)]]);
+  channelEvents = [];
+  events = [];
+  clock = 1_000_000;
+  ids = 0;
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+describe("起一条交接", () => {
+  it("在对的工作区新开一条会话、简报带状态行要求、通道第一条是简报、面板收到整份", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    assert.equal(cloud.sent.length, 1);
+    const sent = cloud.sent[0];
+    assert.equal(sent?.ref.host, "gpubox");
+    assert.equal(sent?.ref.dir, "/srv/shared/paper");
+    assert.equal(sent?.isNew, true);
+    assert.ok(sent?.text.startsWith("[Task handed over by an Orbita agent]"));
+    assert.ok(sent?.text.includes("在 gpubox 上跑完三组消融"));
+    assert.ok(sent?.text.includes("ORBITA-STATUS: done"));
+    assert.ok(sent?.text.includes("ORBITA-STATUS: blocked"));
+    assert.equal(sent?.model, undefined);
+    assert.equal(sent?.effort, undefined);
+    const ledger = await channels.load({ parentId: PARENT, childId: id });
+    assert.deepEqual(ledger.map((message) => [message.from, message.kind]), [["parent", "task"]]);
+    const views = await svc.views(PARENT);
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.state, "running");
+    assert.equal(views[0]?.host, "gpubox");
+    assert.ok(events.some((event) => event.type === "changed" && event.parentId === PARENT && event.handoffs.length === 1));
+  });
+
+  it("model / effort 原样带给云电脑；不认识的拒绝", async () => {
+    const svc = service();
+    const ok = await svc.handle(PARENT, { action: "start", workspace: "/data/sim", title: "t", brief: "b", model: "opus", effort: "high" });
+    assert.equal(ok.ok, true);
+    assert.equal(cloud.sent[0]?.ref.host, "labbox");
+    assert.equal(cloud.sent[0]?.model, "opus");
+    assert.equal(cloud.sent[0]?.effort, "high");
+    const bad = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b", effort: "turbo" });
+    assert.equal(bad.ok, false);
+    assert.equal(cloud.sent.length, 1);
+  });
+
+  it("拒绝都回成可读的结果，不抛：没配云电脑 / 不认识的工作区 / 简报太长 / 没起名 / 在忙 / 连不上", async () => {
+    const svc = service();
+    const unknown = await svc.handle(PARENT, { action: "start", workspace: "不存在", title: "t", brief: "b" });
+    assert.equal(unknown.ok, false);
+    if (!unknown.ok) assert.match(unknown.error, /No shared workspace matches/);
+    const long = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "x".repeat(70_000) });
+    assert.equal(long.ok, false);
+    if (!long.ok) assert.match(long.error, /too long/);
+    for (const [result, pattern] of [
+      [{ started: false, failure: "no-name", detail: "" }, /not chosen a name/],
+      [{ started: false, busy: null }, /busy/],
+      [{ started: false, failure: "offline", detail: "timeout" }, /can't be reached/],
+      [{ started: false, failure: "unknown-workspace", detail: "" }, /no longer a registered shared workspace/],
+    ] as const) {
+      cloud.nextSend = result;
+      const outcome = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+      assert.equal(outcome.ok, false);
+      if (!outcome.ok) assert.match(outcome.error, pattern);
+    }
+    cloud.list = null;
+    const none = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(none.ok, false);
+    assert.deepEqual(await svc.views(PARENT), []);
+  });
+
+  it("同一条会话至多 3 条没交回的（在跑 + 卡住都算）；别的会话不受影响", async () => {
+    const svc = service();
+    await startOne(svc, "一");
+    await startOne(svc, "二");
+    await startOne(svc, "三");
+    const fourth = await svc.handle(PARENT, { action: "start", workspace: "论文", title: "四", brief: "b" });
+    assert.equal(fourth.ok, false);
+    if (!fourth.ok) assert.match(fourth.error, /at most 3/);
+    const other = await svc.handle(OTHER_PARENT, { action: "start", workspace: "论文", title: "别的", brief: "b" });
+    assert.equal(other.ok, true);
+  });
+
+  it("子会话不能交（只给根会话）", async () => {
+    const CHILD = "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    metas.set(CHILD, meta(CHILD, { parentId: PARENT }));
+    const outcome = await service().handle(CHILD, { action: "start", workspace: "论文", title: "t", brief: "b" });
+    assert.equal(outcome.ok, false);
+  });
+});
+
+describe("交回", () => {
+  it("做完：worker 的最后一条按数据引用、状态 done；重复查、换一个服务实例（重启）都不再造第二条", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    assert.equal(await svc.checkAll(false), true);
+    assert.equal(reports().length, 0);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "三组都跑完了，表在 results/ablation.md。\nORBITA-STATUS: done" });
+    clock += 60_000;
+    assert.equal(await svc.checkAll(false), false);
+    assert.equal(reports().length, 1);
+    const report = reports()[0];
+    assert.equal(report?.message.kind, "done");
+    assert.equal(report?.childId, id);
+    assert.equal(report?.childWorkbench, "");
+    assert.ok(report?.message.text.includes("--- BEGIN worker message tok ---"));
+    assert.ok(report?.message.text.includes("三组都跑完了"));
+    await svc.checkAll(true);
+    await service().checkAll(true);
+    assert.equal(reports().length, 1);
+    const ledger = await channels.load({ parentId: PARENT, childId: id });
+    assert.equal(ledger.filter((message) => message.from === "child").length, 1);
+    const views = await svc.views(PARENT);
+    assert.equal(views[0]?.state, "done");
+    assert.equal(views[0]?.lastLine, "三组都跑完了，表在 results/ablation.md。");
+  });
+
+  it("交回的信封里交接 id 当子 id、没有工作台一行（复用子会话回报的信封）", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    const message = reports()[0]?.message as ChannelMessage;
+    const prompt = composeChannelPrompt(message, { id, title: "跑消融实验", workbench: "" });
+    assert.ok(prompt.includes(id));
+    assert.ok(!/workbench/i.test(prompt.split("\n").slice(0, 4).join("\n")), prompt);
+  });
+
+  it("卡住：blocked 带问题当 question 交回；回答续同一条云电脑会话", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "数据在两处都有。\nORBITA-STATUS: blocked — 用 v1 还是 v2 的数据？" });
+    await svc.checkAll(false);
+    const report = reports()[0];
+    assert.equal(report?.message.kind, "question");
+    assert.ok(report?.message.text.includes("用 v1 还是 v2 的数据？"));
+    assert.equal((await svc.views(PARENT))[0]?.state, "blocked");
+    assert.equal((await svc.views(PARENT))[0]?.lastLine, "用 v1 还是 v2 的数据？");
+    const replied = await svc.reply(PARENT, id, "用 v2", "model");
+    assert.equal(replied.ok, true);
+    const cont = cloud.sent[1];
+    assert.equal(cont?.isNew, false);
+    assert.equal(cont?.ref.sessionId, cloud.sent[0]?.ref.sessionId);
+    assert.ok(cont?.text.includes("用 v2"));
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+    // 下一轮做完：再交回一条（新的一轮，新的一条）
+    cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "用 v2 跑完了\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    assert.deepEqual(reports().map((event) => event.message.kind), ["question", "done"]);
+  });
+
+  it("失败：登录失效 / 没有结果就结束，带原因交回，不自动重试", async () => {
+    const svc = service();
+    const a = await startOne(svc, "一");
+    const b = await startOne(svc, "二");
+    cloud.outcomes.set("turn-1", { state: "ended", failure: { code: "auth", detail: "Invalid API key · Please run /login" }, finalText: null });
+    cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: null });
+    await svc.checkAll(false);
+    const [first, second] = reports();
+    assert.equal(first?.childId, a);
+    assert.equal(first?.message.kind, "failed");
+    assert.match(first?.message.text ?? "", /not logged in/);
+    assert.equal(second?.childId, b);
+    assert.equal(second?.message.kind, "failed");
+    assert.match(second?.message.text ?? "", /without a final answer/);
+    const views = await svc.views(PARENT);
+    assert.equal(views.find((view) => view.id === a)?.failure?.code, "auth");
+    assert.equal(cloud.sent.length, 2);
+    await svc.checkAll(true);
+    assert.equal(cloud.sent.length, 2);
+  });
+
+  it("几条同时做完：按起的先后交回，各一条", async () => {
+    const svc = service();
+    const first = await startOne(svc, "一");
+    clock += 1;
+    const second = await startOne(svc, "二");
+    clock += 1;
+    const third = await startOne(svc, "三");
+    for (const turn of ["turn-3", "turn-1", "turn-2"]) cloud.outcomes.set(turn, { state: "ended", failure: null, finalText: `${turn}\nORBITA-STATUS: done` });
+    await svc.checkAll(false);
+    assert.deepEqual(reports().map((event) => event.childId), [first, second, third]);
+  });
+
+  it("恰好一次：renderer 起来取 pending 能拿到；会话记录里出现指向它的标记后不再给", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    const again = service();
+    const pending = await again.pending();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.childId, id);
+    assert.equal(pending[0]?.title, "跑消融实验");
+    const messageId = pending[0]?.message.id ?? "";
+    await rm(join(dir, "sessions"), { recursive: true, force: true });
+    await mkdir(join(dir, "sessions"), { recursive: true });
+    await appendFile(
+      join(dir, "sessions", `${PARENT}.jsonl`),
+      `${JSON.stringify({ role: "channel-mark", id: "m1", peerId: id, messageId, from: "child", kind: "done", timestamp: 2 })}\n`,
+    );
+    assert.deepEqual(await again.pending(), []);
+    assert.deepEqual(await service().pending(), []);
+  });
+
+  it("交回的消息先落账再进通道账本：账本里缺了（上次断在中间）下次补上，不重复", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    // 模拟断在中间：通道账本只剩简报
+    const key = { parentId: PARENT, childId: id };
+    const ledger = await channels.load(key);
+    await rm(join(dir, "channels", PARENT, `${id}.jsonl`));
+    const task = ledger.find((message) => message.kind === "task");
+    if (task !== undefined) await channels.append(key, task);
+    await service().pending();
+    const after = await channels.load(key);
+    assert.equal(after.filter((message) => message.from === "child").length, 1);
+    await service().pending();
+    assert.equal((await channels.load(key)).filter((message) => message.from === "child").length, 1);
+  });
+
+  it("发起会话归档了：结果留在账本里，不推消息（不开轮）、不进 pending", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    metas.set(PARENT, meta(PARENT, { archived: true }));
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "好了\nORBITA-STATUS: done" });
+    await svc.checkAll(false);
+    assert.equal(reports().length, 0);
+    assert.deepEqual(await svc.pending(), []);
+    const ledger = await channels.load({ parentId: PARENT, childId: id });
+    assert.equal(ledger.filter((message) => message.kind === "done").length, 1);
+  });
+
+  it("发起会话删了：交接丢掉，云电脑上的会话不动（不停、不再问）", async () => {
+    const svc = service();
+    await startOne(svc);
+    metas.delete(PARENT);
+    assert.equal(await svc.checkAll(true), false);
+    assert.deepEqual(await svc.views(PARENT), []);
+    assert.deepEqual(cloud.stopped, []);
+    assert.deepEqual(cloud.asked, []);
+  });
+});
+
+describe("连不上", () => {
+  it("连不上记下从何时起、按台退避；连上了清掉；超过 24 小时只提醒一次", async () => {
+    const svc = service();
+    await startOne(svc);
+    cloud.hostDown.add("gpubox");
+    clock += 60_000;
+    await svc.checkAll(false);
+    const view = (await svc.views(PARENT))[0];
+    assert.equal(view?.unreachableSince, clock);
+    assert.equal(view?.state, "running");
+    assert.equal(view?.checkedAt, 1_000_000);
+    // 退避中：不到点不问
+    const asked = cloud.asked.length;
+    clock += 30_000;
+    await svc.checkAll(false);
+    assert.equal(cloud.asked.length, asked);
+    // 强制（启动 / 唤醒）不管退避
+    await svc.checkAll(true);
+    assert.equal(cloud.asked.length, asked + 1);
+    assert.equal(events.filter((event) => event.type === "unreachable-notice").length, 0);
+    clock += NOTICE_MS;
+    await svc.checkAll(true);
+    await svc.checkAll(true);
+    const notices = events.filter((event) => event.type === "unreachable-notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.type === "unreachable-notice" ? notices[0].host : "", "gpubox");
+    assert.equal(reports().length, 0);
+    cloud.hostDown.clear();
+    await svc.checkAll(true);
+    assert.equal((await svc.views(PARENT))[0]?.unreachableSince, null);
+  });
+
+  it("退避按台翻倍：连续连不上之后两分钟内不问、过了再问", async () => {
+    const svc = service();
+    await startOne(svc);
+    cloud.hostDown.add("gpubox");
+    await svc.checkAll(false);
+    clock += 61_000;
+    await svc.checkAll(false);
+    const asked = cloud.asked.length;
+    // 第二次失败后退避 2 分钟
+    clock += 90_000;
+    await svc.checkAll(false);
+    assert.equal(cloud.asked.length, asked);
+    clock += 31_000;
+    await svc.checkAll(false);
+    assert.equal(cloud.asked.length, asked + 1);
+  });
+});
+
+describe("查、停、续", () => {
+  it("check_handoff 回状态与 worker 最后一条（引用）；不是这条会话的查不到", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "完成\nORBITA-STATUS: done" });
+    const status = await svc.handle(PARENT, { action: "status", handoffId: id });
+    assert.equal(status.ok, true);
+    if (status.ok) {
+      assert.match(status.text, /State: finished/);
+      assert.ok(status.text.includes("--- BEGIN worker message tok ---"));
+      assert.equal(status.card?.state, "done");
+    }
+    const foreign = await svc.handle(OTHER_PARENT, { action: "status", handoffId: id });
+    assert.equal(foreign.ok, false);
+  });
+
+  it("智能体停：停云电脑上那一轮、状态 stopped、不再交回", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    const stopped = await svc.handle(PARENT, { action: "stop", handoffId: id });
+    assert.equal(stopped.ok, true);
+    assert.deepEqual(cloud.stopped.map((entry) => entry.turnId), ["turn-1"]);
+    assert.equal((await svc.views(PARENT))[0]?.stoppedBy, "agent");
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "x\nORBITA-STATUS: done" });
+    await svc.checkAll(true);
+    assert.equal(reports().length, 0);
+  });
+
+  it("用户在面板里停：通道落 stop（作者 user），之后模型的 reply 被拒、用户的能续", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    await svc.stopByUser(PARENT, id);
+    const ledger = await channels.load({ parentId: PARENT, childId: id });
+    assert.equal(ledger[ledger.length - 1]?.kind, "stop");
+    assert.equal(ledger[ledger.length - 1]?.author, "user");
+    const byModel = await svc.reply(PARENT, id, "继续", "model");
+    assert.equal(byModel.ok, false);
+    const byUser = await svc.reply(PARENT, id, "继续", "user");
+    assert.equal(byUser.ok, true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+  });
+
+  it("停的时候那一轮刚好结束了：收下结局照常交回，不改成停", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    cloud.nextStop = { stopped: false, reason: "not-running", detail: "" };
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "已经好了\nORBITA-STATUS: done" });
+    const outcome = await svc.handle(PARENT, { action: "stop", handoffId: id });
+    assert.equal(outcome.ok, true);
+    assert.equal((await svc.views(PARENT))[0]?.state, "done");
+    assert.equal(reports().length, 1);
+  });
+
+  it("在跑的不能续（等它交回）；停不了（连不上）回原因", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    const early = await svc.reply(PARENT, id, "再加一组", "model");
+    assert.equal(early.ok, false);
+    cloud.nextStop = { stopped: false, reason: "offline", detail: "timeout" };
+    const stop = await svc.handle(PARENT, { action: "stop", handoffId: id });
+    assert.equal(stop.ok, false);
+    assert.equal((await svc.views(PARENT))[0]?.state, "running");
+  });
+});
+
+describe("简报与状态行", () => {
+  it("认最后一行的状态行（容忍 markdown 修饰与各种破折号）；不在最后一行的不算", async () => {
+    const svc = service();
+    const cases: [string, string, string | null][] = [
+      ["做完了\nORBITA-STATUS: done", "done", null],
+      ["x\n**ORBITA-STATUS: blocked — 要哪个？**", "question", "要哪个？"],
+      ["x\nORBITA-STATUS: blocked: which one?", "question", "which one?"],
+      ["ORBITA-STATUS: blocked — 早了\n后面又写了一句", "done", null],
+    ];
+    for (const [index, [finalText]] of cases.entries()) {
+      clock += 1;
+      await startOne(svc, `t${index}`);
+      cloud.outcomes.set(`turn-${index + 1}`, { state: "ended", failure: null, finalText });
+      await svc.checkAll(false);
+    }
+    assert.deepEqual(reports().map((event) => event.message.kind), cases.map(([, kind]) => kind));
+    const views = await svc.views(PARENT);
+    for (const [index, [, , question]] of cases.entries()) {
+      if (question !== null) assert.equal(views.find((view) => view.title === `t${index}`)?.lastLine, question);
+    }
+  });
+
+  it("没写状态行按做完交回，并说明", async () => {
+    const svc = service();
+    await startOne(svc);
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "做完了" });
+    await svc.checkAll(false);
+    assert.equal(reports()[0]?.message.kind, "done");
+    assert.match(reports()[0]?.message.text ?? "", /did not end with a status line/);
+  });
+
+  it("简报不带用户名字，带发起会话标题；续一轮的那句也带状态行要求", async () => {
+    const svc = service();
+    const id = await startOne(svc);
+    const first = cloud.sent[0]?.text ?? "";
+    assert.ok(first.includes('"论文复现"'));
+    assert.ok(!first.includes("Alex"));
+    cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "x\nORBITA-STATUS: blocked — 哪个？" });
+    await svc.checkAll(false);
+    await svc.reply(PARENT, id, "第二个", "user");
+    const second = cloud.sent[1]?.text ?? "";
+    assert.ok(second.startsWith("[Reply from the session owner]"));
+    assert.ok(second.includes("ORBITA-STATUS: done"));
+  });
+});
