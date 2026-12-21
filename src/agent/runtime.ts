@@ -96,6 +96,7 @@ import { RequestBroker } from "./request-broker.ts";
 import { createStoreTools } from "./store-tools.ts";
 import { createMemoryTools, MEMORY_TOOL_NAMES } from "./memory-tools.ts";
 import { createReadOthersTool, createTaskTools } from "./task-tools.ts";
+import { createHandoffTools, HANDOFF_TOOL_NAMES } from "./handoff-tools.ts";
 import { createBrowserTools } from "./browser-tools.ts";
 import { COMPUTER_USE_TOOL_NAMES, computerUseTurnPlan, createComputerUseTools } from "./computer-tools.ts";
 import { createSandboxBrowserTools, SANDBOX_BROWSER_TOOL_NAMES } from "./sandbox-tools.ts";
@@ -782,6 +783,8 @@ function extraToolNames(
     "add_mcp_server",
     "read_task",
     ...(cloudSessions ? ["read_others"] : []),
+    // 交给云电脑：配了云电脑、且是根会话（子会话不能再往外交）
+    ...(cloudSessions && role === "root" ? HANDOFF_TOOL_NAMES : []),
     ...TERMINAL_TOOL_NAMES,
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
     ...LATEX_TOOL_NAMES,
@@ -1382,6 +1385,8 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
     ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId)] : []),
+    // 交给云电脑（./handoff-tools.ts）：同 read_others 只在配了云电脑时注册，且只给根会话
+    ...(cloudSessions && role === "root" ? createHandoffTools(requestBroker, command.sessionId) : []),
     ...createBrowserTools(requestBroker, command.sessionId),
     // computer use（PR2）：Windows 沙箱桌面上的像素工具组（截图 / 点击 / 打字 / 按键 /
     // 滚动）。**挂在实验功能「电脑使用」开关 + Windows 平台两道上**（computerUsePlan.tools）：
@@ -2307,6 +2312,11 @@ async function handle(command: AgentCommand): Promise<void> {
         ? { ok: true, card: command.card, text: command.text }
         : { ok: false, error: command.error ?? "Read failed" },
     );
+    return;
+  }
+  if (command.type === "handoffResult") {
+    // 交给云电脑的回执：形状即契约（ok 双分支），原样结掉在途 promise
+    requestBroker.resolve(command.requestId, command);
     return;
   }
   if (command.type === "readOthersResult") {
