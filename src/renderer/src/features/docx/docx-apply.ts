@@ -26,6 +26,8 @@ import {
   resolveFolioAIBlockRange,
   type FolioAIEditSnapshot,
 } from "@stll/folio-core/ai-edits";
+// `./*` 导出映射能到（与 docx-anchor.ts 用 clean-text 同一先例）：块 id 的两种形态由引擎定义
+import { getFolioParaIdFromBlockId, getSequentialFolioBlockIdIndex } from "@stll/folio-core/types/block-id";
 import type { DocxAgentEditRequest, DocxEditGroup, DocxEditOutcome, DocxEditSkip } from "@shared/docx";
 import { cleanBlockOf, type CleanBlock } from "./docx-anchor.ts";
 
@@ -68,6 +70,17 @@ export function searchText(text: string, needle: string): Hit[] {
   if (hits.length > 0) return hits;
 
   // 空白不敏感：两边都把连续空白压成一个空格，同时记下压平后每个字符对应的原文下标
+  /*
+   * 压平之前先粗筛一次（全文降级查找要扫成千上万个块，压平每个块不便宜）：
+   * 压平只会删掉多余的空白、把空白变成单个空格，**不会插入非空白字符**——所以引文里
+   * 每一段非空白片段若出现在压平后的文本里，就一定也出现在原文本里。任一片段在原文本里
+   * 找不到，压平后不可能命中。这只是提前退出的必要条件，命中判定仍全压在下面。
+   */
+  const flatNeedle = exact.replace(/\s+/g, " ").trim();
+  if (flatNeedle === "") return [];
+  for (const chunk of flatNeedle.split(" ")) {
+    if (chunk !== "" && !text.includes(chunk)) return [];
+  }
   const flat = { text: "", map: [] as number[] };
   let lastWasSpace = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -79,8 +92,6 @@ export function searchText(text: string, needle: string): Hit[] {
     lastWasSpace = space;
   }
   flat.map.push(text.length);
-  const flatNeedle = exact.replace(/\s+/g, " ").trim();
-  if (flatNeedle === "") return [];
   for (let at = flat.text.indexOf(flatNeedle); at !== -1; at = flat.text.indexOf(flatNeedle, at + 1)) {
     const start = flat.map[at] ?? 0;
     const end = flat.map[at + flatNeedle.length] ?? text.length;
@@ -92,6 +103,84 @@ export function searchText(text: string, needle: string): Hit[] {
 /** 严格唯一：只有一处命中才返回它 */
 export function pickOccurrence(hits: readonly Hit[]): Hit | null {
   return hits.length === 1 ? (hits[0] as Hit) : null;
+}
+
+interface BlockRange {
+  from: number;
+  to: number;
+}
+
+/**
+ * 块 id → PM 范围的一次性索引，语义与 `resolveFolioAIBlockRange` 相同：
+ * 活文档里按 paraId 找到的文本块优先，其次 snapshot 的 anchor（clamp 到文档大小），
+ * 最后按 `seq-NNNN` 的序号在**带文本的块**里数。
+ *
+ * 为什么不直接调引擎那个函数：它每次调用都 `doc.descendants` 扫全文找 paraId。
+ * 全文降级查找要对每个块调一次，20,000 段就是 O(n²)（实测秒级）。这里把这次遍历
+ * 收成构造时的一次，之后每个块都是 Map 查找——全文遍历次数与块数无关
+ * （docx-apply.test.ts 用遍历计数锁住）。
+ */
+interface BlockRangeIndex {
+  resolve(blockId: string): BlockRange | null;
+  /**
+   * 该范围的文本块节点。索引里没有才回退 `doc.nodeAt`——只有 snapshot 与活文档
+   * 对不上（stale）时才会走到。`doc.nodeAt` 在顶层子节点上逐个扫，对每个块调一次
+   * 也是 O(n²)（20,000 段实测 600+ ms），所以正常路径必须走索引。
+   */
+  nodeAt(from: number): Node | null;
+}
+
+function clampToDocSize(docSize: number, range: BlockRange): BlockRange {
+  return {
+    from: Math.min(Math.max(range.from, 0), docSize),
+    to: Math.min(Math.max(range.to, 0), docSize),
+  };
+}
+
+function createBlockRangeIndex(doc: Node, snapshot: FolioAIEditSnapshot): BlockRangeIndex {
+  const docSize = doc.content.size;
+  // 活文档：paraId → 第一个同 paraId 的文本块（与 findParagraphByParaId 同判定、同文档序）；
+  // 同时按 from 记下节点，后面的块内取文本不再 doc.nodeAt（那也是 O(n)）
+  const byParaId = new Map<string, BlockRange>();
+  const textblockAt = new Map<number, Node>();
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    textblockAt.set(pos, node);
+    const paraId: unknown = node.attrs["paraId"];
+    if (typeof paraId !== "string" || paraId.trim() === "" || byParaId.has(paraId)) return true;
+    byParaId.set(paraId, { from: pos, to: pos + node.nodeSize });
+    return true;
+  });
+  // snapshot 的 anchor：按块 id 存一份，同时给 seq 兜底留一份「带文本的块」的序列表
+  const byBlockId = new Map<string, BlockRange>();
+  const contentAnchors: (BlockRange | undefined)[] = [];
+  for (const block of snapshot.blocks) {
+    const content = isFolioAIContentBlock(block);
+    const anchor = snapshot.anchors[block.id];
+    if (anchor === undefined) {
+      if (content) contentAnchors.push(undefined);
+      continue;
+    }
+    const range = clampToDocSize(docSize, anchor);
+    byBlockId.set(block.id, range);
+    if (content) contentAnchors.push(range);
+  }
+  return {
+    resolve(blockId) {
+      const paraId = getFolioParaIdFromBlockId(blockId);
+      if (paraId !== null) {
+        const live = byParaId.get(paraId);
+        if (live !== undefined) return live;
+      }
+      const stored = byBlockId.get(blockId);
+      if (stored !== undefined) return stored;
+      const seq = getSequentialFolioBlockIdIndex(blockId);
+      return seq === null ? null : (contentAnchors[seq - 1] ?? null);
+    },
+    nodeAt(from) {
+      return textblockAt.get(from) ?? doc.nodeAt(from);
+    },
+  };
 }
 
 /** 片段在干净文本里的出现处（锚点失效后用引文重定位） */
@@ -185,12 +274,14 @@ function resolveRange(
 
   // ③ 没给块（或块已不在）：全文档找唯一一处
   if (wanted !== "") {
+    // 一次遍历建索引：不能对每个块调 resolveFolioAIBlockRange（那会各自扫全文）
+    const index = createBlockRangeIndex(doc, snapshot);
     const matches: FoundRange[] = [];
     for (const block of snapshot.blocks) {
       if (!isFolioAIContentBlock(block)) continue;
-      const range = resolveFolioAIBlockRange({ blockId: block.id, doc, snapshot });
+      const range = index.resolve(block.id);
       if (range === null) continue;
-      const node = doc.nodeAt(range.from);
+      const node = index.nodeAt(range.from);
       if (node === null || !node.isTextblock) continue;
       const clean = cleanBlockOf({ node, from: range.from });
       for (const hit of searchText(clean.text, wanted)) {
