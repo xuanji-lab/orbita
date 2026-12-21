@@ -31,6 +31,61 @@ export interface DocxFlushEntry {
 
 const entries = new Map<string, DocxFlushEntry>();
 
+/** 计时器接口（与 docx-save-scheduler 同一形状）：测试注入假表，按毫秒断言 */
+export interface DocxTimerApi {
+  setTimeout: (fn: () => void, ms: number) => number;
+  clearTimeout: (id: number) => void;
+}
+
+/**
+ * 在 ms 内等 `work` 结算；超时返回 fallback，并告诉调用方这是超时而不是成功。
+ *
+ * 超时后 `work` 继续在后台跑（写盘不能回滚），所以调用方必须把迟到回执当成不可信：
+ * DocxView 用保存轮次序号做到这一点（见 performSave 的 expiredEpochRef）。
+ * 这里只负责“不再无限等”——离场动作 10 秒内必须给出确定结论。
+ */
+export async function awaitWithin<T>(
+  work: Promise<T>,
+  ms: number,
+  fallback: T,
+  timer: DocxTimerApi,
+): Promise<{ value: T; timedOut: boolean }> {
+  let timerId: number | null = null;
+  const timeout = new Promise<{ value: T; timedOut: boolean }>((resolve) => {
+    timerId = timer.setTimeout(() => resolve({ value: fallback, timedOut: true }), ms);
+  });
+  // 先接住 work 的结算（或拒绝），避免超时后它的拒绝变成未处理异常
+  const settled = work.then(
+    (value): { value: T; timedOut: boolean } => ({ value, timedOut: false }),
+    (): { value: T; timedOut: boolean } => ({ value: fallback, timedOut: false }),
+  );
+  try {
+    return await Promise.race([settled, timeout]);
+  } finally {
+    if (timerId !== null) timer.clearTimeout(timerId);
+  }
+}
+
+/**
+ * 「把待存改动全部落盘」的轮次：一次写盘没抓到保存期间的新改动，就再排一轮，最多 3 轮。
+ * 三轮还不干净就是真有问题，交给调用方“别切走”。
+ *
+ * 抽成纯函数是为了让离场闸门的轮次逻辑可单测；`requestSave` 由保存调度器提供，
+ * 它保证同一时刻至多一次序列化 / 写盘。
+ */
+export async function flushDocxRounds(
+  requestSave: () => Promise<DocxFlushOutcome>,
+  pending: () => boolean,
+  rounds = 3,
+): Promise<DocxFlushOutcome> {
+  for (let round = 0; round < rounds; round += 1) {
+    const outcome = await requestSave();
+    if (!outcome.ok) return outcome;
+    if (!pending()) return { ok: true };
+  }
+  return pending() ? { ok: false, reason: "failed" } : { ok: true };
+}
+
 /** 登记一份打开着的 docx（键 = 文件绝对路径）。返回值是注销函数，挂载的 effect 直接 return 它 */
 export function registerDocxFlush(path: string, entry: DocxFlushEntry): () => void {
   entries.set(path, entry);
