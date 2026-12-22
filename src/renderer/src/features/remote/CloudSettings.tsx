@@ -18,6 +18,7 @@ import type { CloudComputer, CloudComputerDraft, CloudNameResult, CloudPerson, C
 import { isCloudComputerName, isSshTarget, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
+import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
@@ -282,7 +283,7 @@ function IdentityEditor(props: {
               setProblem(null);
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter") save();
+              if (isFieldSubmitKey(event, "enter")) save();
             }}
           />
           <button type="button" className="pv-btn accent" disabled={!valid || busy} onClick={save}>
@@ -537,7 +538,7 @@ function CloudEditor(props: {
               setTested(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") test();
+              if (isFieldSubmitKey(e, "enter")) test();
             }}
           />
           <button type="button" className="pv-btn" disabled={!sshOk || testing} onClick={test}>

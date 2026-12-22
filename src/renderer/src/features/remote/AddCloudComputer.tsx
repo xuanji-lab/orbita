@@ -12,6 +12,7 @@ import type { CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { isSshTarget } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
+import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import { Unreachable } from "./ConnectHelp.tsx";
 import { connectStepOf, defaultComputerName } from "./setup-guide.ts";
@@ -95,7 +96,7 @@ export function AddCloudComputer(props: {
               if (!busy) setPhase({ s: "idle" });
             }}
             onKeyDown={(event) => {
-              if (event.key === "Enter") connect();
+              if (isFieldSubmitKey(event, "enter")) connect();
             }}
           />
           {/* 下面给出下一步（指纹确认、生成密钥……）时，那一步才是主操作：连接按钮让出强调色 */}
