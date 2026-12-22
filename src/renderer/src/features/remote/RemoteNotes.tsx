@@ -17,6 +17,7 @@ import { NOTE_TEXT_MAX, noteActionAllowed, noteTextProblem, type NoteAction, typ
 import type { RemoteWorkspace } from "@shared/remote-sessions";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
+import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { Menu } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { relativeTime } from "../../shell/relative-time.ts";
@@ -366,7 +367,7 @@ function Compose(props: {
         aria-invalid={problem === "too-long" || problem === "bad-char" || undefined}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (isFieldSubmitKey(event, "mod-enter")) {
             event.preventDefault();
             send();
           }
