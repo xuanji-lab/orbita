@@ -89,7 +89,9 @@ import type {
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import {
+  commentBlockOf,
   noteActionAllowed,
+  type NoteAnchor,
   type RemoteNote,
   type RemoteNotePostArgs,
   type RemoteNotePostResult,
@@ -556,6 +558,7 @@ interface FixtureNote {
   state: "open" | "done";
   doneBy: string | null;
   doneAt: number | null;
+  anchor?: NoteAnchor;
 }
 
 function fixtureNoteId(seed: string): string {
@@ -587,7 +590,9 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
     doneBy: null,
     doneAt: null,
   });
-  const notes = [
+  const nearest = fixtureUuid("generative-sam-06");
+  const mineBound = fixtureUuid("generative-me-01");
+  const notes: FixtureNote[] = [
     note(
       "sam-to-me",
       SAM.id,
@@ -608,6 +613,25 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
     { ...note("sam-lr-done", SAM.id, ME.id, "50k 那档的学习率扫完了，结果在 runs/lr-sweep，最好的是 2e-4。", 1 * DAY, null), state: "done" as const, doneBy: ME.id, doneAt: now - 20 * HOUR },
     note("removed-to-all", REMOVED, "everyone", "数据集镜像放在 /data/cifar10-mirror，别再从网上下了。", 3 * DAY, null),
     note("sam-to-jordan", SAM.id, JORDAN.id, "jordan，4090 那张卡晚上空出来的话借我跑一晚 eval。", 5 * HOUR, null),
+    {
+      ...note("me-comment-threshold", ME.id, SAM.id, "1% 分位这个阈值在 n=1k 时偏松，能不能顺便报一下 0.5% 分位的结果？", 40 * MIN, nearest),
+      anchor: { turn: 3, role: "assistant", text: "建议用训练集内部最近邻距离的 1% 分位作阈值", before: "", after: "，这样不依赖生成样本。" },
+    },
+    {
+      ...note("me-comment-dinov2", ME.id, SAM.id, "这句可以直接放进正文的方法一节。", 3 * HOUR, nearest),
+      anchor: { turn: 1, role: "assistant", text: "DINOv2 特征对语义近似更稳", before: "两种都可以算。", after: "，像素空间 L2 更容易解释。" },
+      state: "done" as const,
+      doneBy: SAM.id,
+      doneAt: now - 2 * HOUR,
+    },
+    {
+      ...note("me-comment-gone", ME.id, SAM.id, "像素空间那组的 FID 对照放附录 C 还是 D？", 4 * HOUR, nearest),
+      anchor: { turn: 2, role: "assistant", text: "像素空间的 FID 对照放在附录 C 的第二张表里", before: "", after: "" },
+    },
+    {
+      ...note("sam-comment-bound", SAM.id, ME.id, "这里说「一致」有点强：n=5k 那档实测比例比界还低一半，正文里最好写成「不矛盾」。", 15 * MIN, mineBound),
+      anchor: { turn: 37, role: "assistant", text: "和实验里 mem_ratio 的走势一致", before: "下降，", after: "。\n\n改动如下：" },
+    },
   ];
   // 早就看过的两条：我自己写的不算，已完成的与被移除的人那条打开过
   FIXTURE_NOTES_SEEN.add(fixtureNoteId("sam-lr-done"));
@@ -634,6 +658,7 @@ function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: numb
       doneBy: note.doneBy === null ? null : person(note.doneBy),
       doneAt: note.doneAt,
       seen: FIXTURE_NOTES_SEEN.has(note.id),
+      ...(note.anchor === undefined ? {} : { anchor: note.anchor }),
     }));
   return { items, truncated: false, people: peopleOf(host) };
 }
@@ -670,8 +695,15 @@ export class RemoteNotesFixture {
     if (args.to !== "everyone" && !workspace.notes.people.some((p) => p.id === args.to)) {
       return { ok: false, failure: "unknown-recipient", detail: "no such person on this linked computer" };
     }
-    if (args.about !== null && !workspace.sessions.some((s) => s.id === args.about)) {
+    const about = args.about === null ? undefined : workspace.sessions.find((s) => s.id === args.about);
+    if (about === undefined && args.about !== null) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
+    }
+    if (args.anchor !== undefined) {
+      const blocked = about === undefined ? "unsigned" : commentBlockOf(workspace, about);
+      if (blocked !== null || about?.author?.id !== args.to) {
+        return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked ?? "not the owner"})` };
+      }
     }
     fixtureNotes(this.scene, Date.now()).push({
       id: randomBytes(8).toString("hex"),
@@ -685,6 +717,7 @@ export class RemoteNotesFixture {
       state: "open",
       doneBy: null,
       doneAt: null,
+      ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
     });
     this.push();
     return { ok: true };

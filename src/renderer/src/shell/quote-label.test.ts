@@ -54,6 +54,19 @@ describe("引用 chip 文案", () => {
     );
   });
 
+  test("引自队友会话：注脚说是谁的会话、第几轮、谁说的；未署名的不编名字", () => {
+    const session = { ref: "cloud:gpubox/ws-0123456789ab/0f8fad5b-d9cb-469f-a165-70867728950e", owner: "Sam Lee", title: "确认最近邻" };
+    const theirs = { text: "1% 分位", messageId: "a3", role: "assistant" as const, turn: 3, session };
+    assert.equal(quoteSource(theirs, zh), "Sam Lee 的会话 · 第 3 轮 · 智能体回复");
+    assert.equal(quoteSource({ ...theirs, role: "user" }, en), "Sam Lee's session · round 3 · Sam Lee's message");
+    assert.deepEqual(quoteNoteParts({ ...theirs, session: { ...session, owner: null }, role: "user" }, zh), {
+      lead: "未署名的会话 · 第 3 轮",
+      who: "消息",
+      size: "5 字",
+      file: null,
+    });
+  });
+
   test("收起态正文取前 20 字，超出才加省略号，空白压成一格", () => {
     const long = { text: "一二三四五六七八九十\n一二三四五六七八九十多", messageId: "m", role: "assistant" as const, turn: 2 };
     assert.equal(quotePreview(long), "一二三四五六七八九十 一二三四五六七八九…");

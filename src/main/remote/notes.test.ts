@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOTE_TEXT_MAX, type RemoteNoteUpdateArgs } from "../../shared/remote-notes.ts";
+import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, NOTE_TEXT_MAX, type NoteAnchor, type RemoteNoteUpdateArgs } from "../../shared/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { RemoteConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
@@ -33,6 +33,7 @@ interface ListedNote {
   about: string | null;
   state: string;
   doneBy: string | null;
+  anchor?: NoteAnchor;
 }
 interface ListData {
   people: { id: string; name: string }[];
@@ -288,6 +289,82 @@ describe("助手：读的界与卫生", () => {
   });
 });
 
+describe("助手：意见（带锚的留言）", () => {
+  const ANCHOR: NoteAnchor = { turn: 3, role: "assistant", text: "建议用 1% 分位作阈值", before: "建议用训练集内部最近邻距离的", after: "，这样不依赖生成样本。" };
+
+  /** Sam 开了 SESSION：主人记在 owners.json（同助手登记的那一份） */
+  async function samOwnsSession(rig: TestRig): Promise<void> {
+    await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
+  }
+
+  test("写给会话主人的意见：list 原样带回锚；改 / 撤回与留言同一套", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      const { id } = await helper<{ id: string }>(rig, "note-post", { identityId: ME, workspaceId: ws, to: SAM, text: "阈值偏松", about: SESSION, anchor: ANCHOR });
+      let listed = (await listNotes(rig)).notes.items?.find((n) => n.id === id);
+      assert.deepEqual(listed?.anchor, ANCHOR);
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: SAM, noteId: id, state: "done" })), "ok");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: JORDAN, noteId: id, state: "open" })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-mark", { identityId: ME, noteId: id, state: "open" })), "ok");
+      listed = (await listNotes(rig)).notes.items?.find((n) => n.id === id);
+      assert.equal(listed?.state, "open");
+      assert.deepEqual(listed?.anchor, ANCHOR);
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: SAM, noteId: id })), "not-allowed");
+      assert.equal(await codeOf(helper(rig, "note-retract", { identityId: ME, noteId: id })), "ok");
+    });
+  });
+
+  test("拒绝：锚的形状与长度、没有 about、写给所有人、未署名的会话、收件人不是主人；一条都没写进去", async () => {
+    await withRig(async (rig, ws) => {
+      const base = { identityId: ME, workspaceId: ws, to: SAM, text: "x", about: SESSION, anchor: ANCHOR };
+      assert.equal(await codeOf(helper(rig, "note-post", base)), "unaddressable");
+      await samOwnsSession(rig);
+      const bad = (anchor: unknown): Promise<string> => codeOf(helper(rig, "note-post", { ...base, anchor }));
+      assert.equal(await bad("第 3 轮"), "invalid");
+      assert.equal(await bad({ ...ANCHOR, turn: 0 }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, turn: 2.5 }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, turn: true }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, role: "tool" }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, text: " \n " }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, text: "字".repeat(NOTE_ANCHOR_TEXT_MAX + 1) }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, before: "字".repeat(NOTE_ANCHOR_CONTEXT_MAX + 1) }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, after: "a\u202eb" }), "invalid");
+      assert.equal(await bad({ ...ANCHOR, text: "a\u0000b" }), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, about: null })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: "everyone" })), "invalid");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, to: JORDAN })), "unaddressable");
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, identityId: SAM, to: JORDAN })), "unaddressable");
+      assert.deepEqual((await listNotes(rig)).notes.items, []);
+      assert.equal(await codeOf(helper(rig, "note-post", { ...base, anchor: { ...ANCHOR, text: "字".repeat(NOTE_ANCHOR_TEXT_MAX) } })), "ok");
+    });
+  });
+
+  test("文件里坏了的锚只丢锚，留言照样在；没有 about 或写给所有人的锚不认", async () => {
+    await withRig(async (rig, ws) => {
+      const line = (id: string, over: Record<string, unknown>): string =>
+        `${JSON.stringify({ v: 1, kind: "note", id, ws, from: SAM, to: ME, text: "t", about: SESSION, at: 1000, anchor: ANCHOR, ...over })}\n`;
+      await writeFile(
+        notesFile(rig),
+        line("0000000000000001", { anchor: { ...ANCHOR, role: "tool" } }) +
+          line("0000000000000002", { about: null }) +
+          line("0000000000000003", { to: "everyone" }) +
+          line("0000000000000004", {}),
+        { mode: 0o600 },
+      );
+      const items = (await listNotes(rig)).notes.items ?? [];
+      assert.deepEqual(
+        items.map((n) => [n.id, n.anchor === undefined ? "plain" : "comment"]).sort(),
+        [
+          ["0000000000000001", "plain"],
+          ["0000000000000002", "plain"],
+          ["0000000000000003", "plain"],
+          ["0000000000000004", "comment"],
+        ],
+      );
+    });
+  });
+});
+
 // ———————————————————— 主进程 ————————————————————
 
 function workspaceWith(ws: string, overrides: Partial<RemoteWorkspace> = {}): RemoteWorkspace {
@@ -388,6 +465,53 @@ describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () =
     });
   });
 
+  test("意见：先按快照拒（没起名、副本、未署名、自己的、主人不在名册、收件人不是主人），都不调助手；过了带着锚交给助手", async () => {
+    await withRig(async (rig, ws) => {
+      await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
+      const anchor: NoteAnchor = { turn: 1, role: "user", text: "一段话", before: "", after: "" };
+      const session = workspaceWith(ws).sessions[0]!;
+      let snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws)] };
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => snapshot, sync: async () => undefined });
+      const comment = { host: "本地", workspaceId: ws, to: SAM, text: "意见", about: SESSION, anchor };
+      const calls = rig.calls();
+      const refused = async (ws2: RemoteWorkspace, args = comment): Promise<string> => {
+        snapshot = { workspaces: [ws2] };
+        const result = await service.post(args);
+        return result.ok ? "ok" : `${result.failure}: ${result.detail}`;
+      };
+      const mirror = { ...session, origin: { kind: "mirror" as const, linkId: "l".repeat(16), syncedAt: 1, ownerOnline: true, readable: true } };
+      const results = [
+        await refused(workspaceWith(ws, { me: null })),
+        await refused(workspaceWith(ws, { sessions: [mirror] })),
+        await refused(workspaceWith(ws, { sessions: [{ ...session, author: null }] })),
+        await refused(workspaceWith(ws, { sessions: [{ ...session, author: { id: ME, name: "Alex" } }] }), { ...comment, to: JORDAN }),
+        await refused(workspaceWith(ws, { notes: { ...workspaceWith(ws).notes, people: [{ id: ME, name: "Alex" }, { id: JORDAN, name: "Jordan" }] } }), { ...comment, to: JORDAN }),
+        await refused(workspaceWith(ws), { ...comment, to: JORDAN }),
+      ];
+      assert.deepEqual(results, [
+        "no-name: no name chosen on 本地 yet",
+        "unaddressable: cannot comment on this session (mirror)",
+        "unaddressable: cannot comment on this session (unsigned)",
+        "unaddressable: cannot comment on this session (own)",
+        "unaddressable: cannot comment on this session (owner-gone)",
+        "unaddressable: a comment must be addressed to the session's owner",
+      ]);
+      assert.equal(rig.calls(), calls, "拒绝不该调助手");
+      assert.deepEqual(await refused(workspaceWith(ws)), "ok");
+      assert.deepEqual((await listNotes(rig)).notes.items?.[0]?.anchor, anchor);
+    });
+  });
+
+  test("意见：快照说是主人、助手那边记着的不是：按助手的 unaddressable 回", async () => {
+    await withRig(async (rig, ws) => {
+      await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: JORDAN, at: 1 }] }));
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => CONFIG, getSnapshot: () => ({ workspaces: [workspaceWith(ws)] }), sync: async () => undefined });
+      const anchor: NoteAnchor = { turn: 1, role: "user", text: "一段话", before: "", after: "" };
+      const result = await service.post({ host: "本地", workspaceId: ws, to: SAM, text: "意见", about: SESSION, anchor });
+      assert.equal(result.ok ? "ok" : result.failure, "unaddressable");
+    });
+  });
+
   test("快照旧了、助手那边已经不一样：按助手的拒绝回（名册里没有我了 → no-name；别人刚撤回 → not-found）", async () => {
     await withRig(async (rig, ws) => {
       const toMe = await post(rig, SAM, ws, ME, "马上被撤回");
@@ -436,6 +560,36 @@ describe("主进程：读到的留言", () => {
     const withFormer = workspaceNotes(host, "ws-0123456789ab", [], 0, [{ id: SAM, name: "Sam Lee" }]);
     assert.equal(withFormer.items[0]?.from.name, "Sam Lee");
     assert.deepEqual(withFormer.people, []);
+  });
+
+  test("锚：合格的带上；不合格、没有 about、写给所有人的只丢锚，留言还在", () => {
+    const anchor = { turn: 2, role: "assistant", text: "原文", before: "前", after: "后" };
+    const base = { ws: "ws-0123456789ab", from: SAM, to: ME, text: "t", about: SESSION, at: 1, state: "open", doneBy: null, doneAt: null };
+    const host = parseHelperNotes(
+      {
+        sig: "1:2:3",
+        items: [
+          { ...base, id: "0000000000000001", anchor },
+          { ...base, id: "0000000000000002", anchor: { ...anchor, turn: 0 } },
+          { ...base, id: "0000000000000003", anchor, about: null },
+          { ...base, id: "0000000000000004", anchor, to: "everyone" },
+          { ...base, id: "0000000000000005", anchor: { ...anchor, extra: "x" } },
+        ],
+        truncated: false,
+      },
+      undefined,
+    );
+    const notes = workspaceNotes(host, "ws-0123456789ab", [{ id: SAM, name: "Sam" }], 0);
+    assert.deepEqual(
+      notes.items.map((n) => [n.id, n.anchor ?? null]).sort(),
+      [
+        ["0000000000000001", anchor],
+        ["0000000000000002", null],
+        ["0000000000000003", null],
+        ["0000000000000004", null],
+        ["0000000000000005", anchor],
+      ],
+    );
   });
 
   test("unchanged：指纹对得上沿用手上那份；对不上当空的、清掉指纹（下次必回全量）", () => {

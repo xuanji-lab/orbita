@@ -41,6 +41,14 @@ describe("unseenForMe（侧栏留言数）", () => {
   it("一条都没有是 0", () => {
     strictEqual(unseenForMe(notes([]), ME), 0);
   });
+  it("写给我的意见（带锚的留言）同样算；我写给别人的意见不算", () => {
+    const anchor = { turn: 37, role: "assistant" as const, text: "走势一致", before: "", after: "" };
+    const items = [
+      note({ from: person(SAM), to: person(ME), about: "s1", anchor }),
+      note({ from: person(ME), to: person(SAM), about: "s2", anchor }),
+    ];
+    strictEqual(unseenForMe(notes(items), ME), 1);
+  });
 });
 
 describe("noteSections", () => {

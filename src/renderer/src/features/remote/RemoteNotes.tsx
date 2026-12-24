@@ -26,6 +26,7 @@ import type { Messages } from "../../messages-en.ts";
 import { Notice } from "../chat/ChatView";
 import { SelectButton } from "../settings/SettingControls";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
+import { passagePreview } from "./comments.ts";
 import { noteAboutOf, noteSections, notePersonName, notesToMarkSeen, noteTaskDraft, type LocalSessionRef, type NoteSectionKey } from "./remote-notes.ts";
 import "../settings/providers-view.css";
 import "./notes.css";
@@ -97,9 +98,10 @@ export function RemoteNotes(props: {
   }
 
   const sessionTitle = (id: string): string | null => noteAboutOf(id, workspace.sessions, props.localSessions)?.session.title ?? null;
-  const openSession = (id: string): void => {
+  const openSession = (id: string, note?: RemoteNote): void => {
     const about = noteAboutOf(id, workspace.sessions, props.localSessions);
-    if (about?.kind === "cloud") props.onOpenChat(remoteChatTarget(workspace, props.fixture, about.session));
+    const focus = note?.anchor === undefined ? {} : { focus: { kind: "note" as const, noteId: note.id, token: Date.now() } };
+    if (about?.kind === "cloud") props.onOpenChat({ ...remoteChatTarget(workspace, props.fixture, about.session), ...focus });
     else if (about?.kind === "local") props.onOpenLocal(about.session.id);
   };
   const startTask = (note: RemoteNote): void =>
@@ -203,7 +205,7 @@ function NoteItem(props: {
   me: string;
   /** about 那条会话在快照里的标题；不在了是 null */
   aboutTitle: string | null;
-  onOpenAbout: (sessionId: string) => void;
+  onOpenAbout: (sessionId: string, note?: RemoteNote) => void;
   onUpdate: (note: RemoteNote, action: NoteAction) => void;
   onStartTask: (note: RemoteNote) => void;
 }) {
@@ -221,6 +223,14 @@ function NoteItem(props: {
         <span className="note-who">{t.notes.fromTo(from, to)}</span>
         <span className="note-age">{relativeTime(note.at, t)}</span>
       </div>
+      {note.anchor !== undefined &&
+        (props.aboutTitle === null || note.about === null ? (
+          <p className="note-quote">{t.comments.noteQuote(passagePreview(note.anchor.text))}</p>
+        ) : (
+          <button type="button" className="note-quote" title={t.comments.jumpTitle} onClick={() => note.about !== null && props.onOpenAbout(note.about, note)}>
+            {t.comments.noteQuote(passagePreview(note.anchor.text))}
+          </button>
+        ))}
       {/* 纯文本：React 按文字插入，pre-wrap 保留换行；不解析 Markdown / HTML，链接不自动抓取 */}
       <p className="note-text">{note.text}</p>
       {(note.about !== null || (note.state === "done" && note.doneBy !== null)) && (
@@ -232,7 +242,7 @@ function NoteItem(props: {
                 {t.notes.aboutGone}
               </span>
             ) : (
-              <button type="button" className="note-about" onClick={() => note.about !== null && props.onOpenAbout(note.about)}>
+              <button type="button" className="note-about" onClick={() => note.about !== null && props.onOpenAbout(note.about, note)}>
                 <Icon name="message-square" size={12} strokeWidth={1.8} />
                 <span className="note-about-title">{t.notes.about(props.aboutTitle)}</span>
               </button>

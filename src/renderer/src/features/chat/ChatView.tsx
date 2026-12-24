@@ -287,6 +287,8 @@ import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import { pastedTextSize, splitUserTextBlocks } from "@shared/prompt-attachments";
 import { FileRefChip, PastedTextChip } from "../../shell/attachment-chips";
 import { findQuoteSource, locateQuote, nthUserMessageId, quoteFromSelection } from "./quote-select.ts";
+import { MessageAnnex, SelectionActionsContext, onRevealMessage, revealMessage } from "./transcript-extras.tsx";
+import { NOTE_ANCHOR_CONTEXT_MAX } from "@shared/remote-notes";
 import type { PromptImage } from "@shared/prompt-images";
 import type { ChannelMessage, ChannelMessageKind } from "@shared/channel";
 import { modelDisplayName, modelThinkingLevels } from "@shared/model-defaults";
@@ -444,6 +446,12 @@ export function ChatView(props: ChatViewProps) {
   // 迁移来的引用、被压缩掉的历史找不到就不可点）
   const jumpToQuote = useCallback(
     (quote: TextQuote): (() => void) | undefined => {
+      if (quote.session !== undefined) {
+        const ref = quote.session.ref;
+        const open = props.onOpenQuotedSession;
+        if (open === undefined || foreign !== null || !linkedSessionStore.get().some((linked) => linked.ref === ref)) return undefined;
+        return () => open(quote);
+      }
       const sourceId = findQuoteSource(session.transcript, quote);
       if (sourceId === null) return undefined;
       return () => {
@@ -451,7 +459,7 @@ export function ChatView(props: ChatViewProps) {
         if (pane !== null) highlightQuote(pane, sourceId, quote.text);
       };
     },
-    [session.transcript],
+    [session.transcript, props.onOpenQuotedSession, foreign],
   );
   // PDF 引用表：本会话 cite_pdf 核验过的引用，正文里的编号据此可点
   const citations = useMemo(() => collectCitations(session.transcript), [session.transcript]);
@@ -608,8 +616,12 @@ function scrollToTop(target: Element, rect: DOMRect, behavior: ScrollBehavior = 
  * 几个文本块（都带同一个 data-quote-id），挑包含这段原文的那块；逐字定位不到
  * （原文被 markdown 渲染改写得太多）就整块闪一下——至少把人带到对的地方。
  */
-function highlightQuote(pane: HTMLElement, messageId: string, text: string, behavior: ScrollBehavior = "smooth"): void {
+function highlightQuote(pane: HTMLElement, messageId: string, text: string, behavior: ScrollBehavior = "smooth", revealed = false): void {
   const blocks = Array.from(pane.querySelectorAll<HTMLElement>(`[data-quote-id="${CSS.escape(messageId)}"]`));
+  if (blocks.length === 0 && !revealed) {
+    revealMessage(messageId, () => highlightQuote(pane, messageId, text, "auto", true));
+    return;
+  }
   for (const block of blocks) {
     const nodes: Text[] = [];
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -669,6 +681,9 @@ function QuoteSelectionLayer(props: {
   const [candidate, setCandidate] = useState<QuoteCandidate | null>(null);
   const transcriptRef = useRef(props.transcript);
   transcriptRef.current = props.transcript;
+  const actions = useContext(SelectionActionsContext);
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
   const { paneRef } = props;
   const clearSelection = useCallback(() => window.getSelection()?.removeAllRanges(), []);
   /** 输入框、文档编辑器这类正在编辑的地方：里面的选区不归转录划选管 */
@@ -711,11 +726,12 @@ function QuoteSelectionLayer(props: {
         return;
       }
       const role = block.dataset["quoteRole"] === "user" ? "user" : "assistant";
-      const quote = quoteFromSelection(transcriptRef.current, block.dataset["quoteId"] ?? "", role, selection.toString());
-      if (quote === null) {
+      const found = quoteFromSelection(transcriptRef.current, block.dataset["quoteId"] ?? "", role, selection.toString());
+      if (found === null) {
         dismiss();
         return;
       }
+      const quote = actionsRef.current === null ? found : { ...found, context: selectionContext(block, range) };
       const rect = range.getBoundingClientRect();
       guard.captured();
       setCandidate({ quote, raw: selection.toString(), x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom });
@@ -768,8 +784,25 @@ function QuoteSelectionLayer(props: {
       onClearSelection={clearSelection}
       {...(props.onQuote === undefined ? {} : { onQuote: props.onQuote })}
       {...(props.onExcerpt === undefined ? {} : { onExcerpt: props.onExcerpt })}
+      {...(actions?.comment === undefined ? {} : { comment: actions.comment })}
+      {...(actions?.toConversation === undefined ? {} : { toConversation: actions.toConversation })}
     />
   );
+}
+
+/** 选区所在块里，选区前后各至多 NOTE_ANCHOR_CONTEXT_MAX 个字（渲染后的字，与划选拿到的同一套） */
+function selectionContext(block: HTMLElement, range: Range): { before: string; after: string } {
+  const head = document.createRange();
+  head.selectNodeContents(block);
+  head.setEnd(range.startContainer, range.startOffset);
+  const tail = document.createRange();
+  tail.selectNodeContents(block);
+  tail.setStart(range.endContainer, range.endOffset);
+  const before = Array.from(head.toString());
+  return {
+    before: before.slice(Math.max(0, before.length - NOTE_ANCHOR_CONTEXT_MAX)).join(""),
+    after: Array.from(tail.toString()).slice(0, NOTE_ANCHOR_CONTEXT_MAX).join(""),
+  };
 }
 
 /**
@@ -921,6 +954,8 @@ function ChatViewBody(props: {
   onOpenCloudSession?: (target: RemoteChatTarget) => void;
   /** 气泡里互联电脑会话的胶囊被点了（ref 是 cloud: 引用）：我的在主对话区、队友的在右栏打开。不给 = 胶囊不可点 */
   onOpenLinkedSession?: (ref: string) => void;
+  /** 引自队友会话的引用被点了：在右栏打开那条会话、停在那段原文上。不给 = 这种引用不可点（同原文不在本转录里的引用） */
+  onOpenQuotedSession?: (quote: TextQuote) => void;
   /** 右栏「子会话」面板的列表层（收件箱）：对话流里的「N 个子会话交回了」提示行的「在面板里看」。不给就不显示该按钮 */
   onOpenSubSessionsList?: () => void;
   /**
@@ -3096,6 +3131,7 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
     window.addEventListener(REVEAL_ENTRY_EVENT, onReveal);
     return () => window.removeEventListener(REVEAL_ENTRY_EVENT, onReveal);
   }, [flashEntry, revealVirtualRow]);
+  useEffect(() => onRevealMessage(() => rowIndexByKeyRef.current.keys(), revealVirtualRow), [revealVirtualRow]);
   // 状态卡里点看板缩略图：滚回对话里那次看板结果并原地展开（会话 id 对得上才接）。
   // 行在历史段（含被虚拟化卸下的）按 key 粗定位再等挂载；在实时尾段按 DOM 找；都没有（那一轮在更早的、还没翻出来的分页里）
   // 就退回打开右栏插件页——不在这里一路翻页：翻页要等多次落定，缩略图这一下点击不值得
@@ -4575,9 +4611,12 @@ function EntryView(props: {
     // streaming：正在流式的那条渲染成便宜的帧（不排公式、不高亮代码，见 stream-render.ts），
     // 落定后自动补渲
     return (
-      <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant">
-        <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
-      </div>
+      <>
+        <div className="assistant-prose" data-quote-id={entry.messageId} data-quote-role="assistant">
+          <MarkdownBlock text={entry.text} streaming={props.streamingIds.has(entry.messageId)} />
+        </div>
+        <MessageAnnex entryKey={entry.key} />
+      </>
     );
   }
   if (entry.kind === "thinking") {
@@ -5104,6 +5143,7 @@ function UserBubble(props: {
           )}
         </div>
       )}
+      <MessageAnnex entryKey={props.item.id} />
     </div>
   );
 }

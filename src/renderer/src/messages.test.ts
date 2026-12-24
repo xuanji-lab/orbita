@@ -752,7 +752,7 @@ describe("改名「互联」之后旧词不回来", () => {
   });
 
   test("互联这几张表里 zh 不说「云端」，en 不说 cloud", () => {
-    const tables = ["cloud", "remote", "remoteChat", "remoteMirror", "share", "notes", "teammates"] as const;
+    const tables = ["cloud", "remote", "remoteChat", "remoteMirror", "share", "notes", "comments", "teammates"] as const;
     const hits = (table: typeof zh | typeof en, bad: (text: string) => boolean): string[] =>
       tables.flatMap((name) => flatten(table[name], name).filter(({ text }) => bad(text)).map(({ path, text }) => `${path}: ${text}`));
     deepStrictEqual(hits(zh, (text) => text.includes("云端")), []);
@@ -781,6 +781,15 @@ describe("改名「互联」之后旧词不回来", () => {
     strictEqual(zh.remoteChat.refuseRef("gpubox"), "gpubox 上的智能体现在读不了别的会话，这里先不能引用。");
     strictEqual(zh.remoteChat.refuseRef("实验室"), "实验室上的智能体现在读不了别的会话，这里先不能引用。");
     strictEqual(en.remoteChat.refuseRef("gpubox"), "The agent on gpubox can't read other sessions yet, so they can't be referenced here.");
+  });
+
+  test("意见：发不出去、写不了的那一句写机器的名字", () => {
+    strictEqual(zh.comments.postFailed.offline("gpubox"), "没发出去：连不上 gpubox。意见还在框里。");
+    strictEqual(zh.comments.postFailed.offline("实验室"), "没发出去：连不上实验室。意见还在框里。");
+    strictEqual(en.comments.postFailed.offline("gpubox"), "Not sent: can't reach gpubox. Your comment stays here.");
+    strictEqual(zh.comments.blocked["no-name"]("gpubox"), "先在 gpubox 上起个名字才能写意见。");
+    strictEqual(zh.comments.visibility("gpubox"), "能登录 gpubox 的人都读得到。");
+    strictEqual(zh.comments.quoteRefused.remote("gpubox"), "主区开着 gpubox 上的会话，那里的输入框还收不了引用。");
   });
 
   test("会话胶囊上的名字：队友的写「谁 · 标题」", () => {

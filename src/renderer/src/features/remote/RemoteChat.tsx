@@ -63,6 +63,8 @@ import {
   type RemoteChatMirror,
   type RemoteChatTarget,
 } from "./remote-chat.ts";
+import { appendDraft } from "./comments.ts";
+import { useTranscriptComments, type CommentsBinding } from "./TranscriptComments.tsx";
 import "../settings/providers-view.css";
 
 /** 发话 / 停没成功时，输入框上方那一行要说的 */
@@ -86,6 +88,8 @@ export function RemoteChat(props: {
     aboutCount: number;
     onOpenAbout: () => void;
   };
+  /** 这条会话上的意见（快照里找得到它才有）；我的会话里写给我的可以交给智能体 */
+  comments: CommentsBinding | null;
 }) {
   const t = useT();
   const { target } = props;
@@ -234,6 +238,14 @@ export function RemoteChat(props: {
     () => remoteSession(props.base, target, transcript, split, turn !== null || sending, data.loading, draft, setDraft),
     [props.base, target, transcript, split, turn, sending, data.loading, draft],
   );
+  const handToAgent = useCallback(
+    (text: string) => {
+      setDraft((current) => appendDraft(current, text));
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
+    },
+    [setDraft],
+  );
+  const comments = useTranscriptComments({ binding: props.comments, transcript, onHandToAgent: handToAgent });
 
   const spec: RemoteComposerSpec = {
     // 只读（只剩我另一台电脑上的副本）：写明只读（为什么由上方那一行说）；我的回合在跑：占位字留空，由运行态与停止键说清——
@@ -268,6 +280,7 @@ export function RemoteChat(props: {
     notices: (
       <>
       {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
+      {comments.notices}
       <RemoteNotices
         mirror={mirror}
         foreign={foreign}
@@ -291,7 +304,7 @@ export function RemoteChat(props: {
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <UnansweredCallsContext.Provider value={unanswered}>
-          <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+          {comments.wrap(<ChatView session={session} remote={spec} bareHeader scrollToEnd />)}
         </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
@@ -302,7 +315,13 @@ export function RemoteChat(props: {
  * 别人的会话（队友的、未署名的、队友共享来的副本）在右栏当一份只读的文件看：同一份读法（先出缓存、连不上的那几句、
  * 跟着实时输出），同一个 ChatView，只是没有输入框。标题在右栏的顶部胶囊里（Drawer 给，拖得动）
  */
-export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarget; onOpenCloudSettings: () => void }) {
+export function RemoteReader(props: {
+  base: ChatSession;
+  target: RemoteChatTarget;
+  onOpenCloudSettings: () => void;
+  /** 这条会话上的意见与「引用到对话」（快照里找得到它才有） */
+  comments: CommentsBinding | null;
+}) {
   const t = useT();
   const { target } = props;
   const [data, setData] = useState<RemoteChatData>(EMPTY_REMOTE_CHAT);
@@ -327,6 +346,15 @@ export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarge
     () => remoteSession(props.base, target, transcript, split, data.turn !== null, data.loading, "", noop),
     [props.base, target, transcript, split, data.turn, data.loading],
   );
+  const comments = useTranscriptComments({ binding: props.comments, transcript, onHandToAgent: null });
+  const focus = target.focus;
+  const passageJump = useMemo(
+    () =>
+      focus?.kind === "passage"
+        ? { sessionId: target.sessionId, role: focus.role, text: focus.text, token: focus.token, ...(focus.turn === undefined ? {} : { turn: focus.turn }) }
+        : null,
+    [focus, target.sessionId],
+  );
   const spec: RemoteComposerSpec = {
     placeholder: "",
     disabled: true,
@@ -337,18 +365,21 @@ export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarge
     selfRef: target.cloudRef ?? null,
     bar: null,
     notices: (
-      <RemoteNotices
-        mirror={mirror}
-        foreign={foreign}
-        t={t}
-        host={target.host}
-        data={data}
-        problem={null}
-        failedChoice={null}
-        undelivered={null}
-        onRetry={() => setWatchNonce((n) => n + 1)}
-        onOpenCloudSettings={props.onOpenCloudSettings}
-      />
+      <>
+        {comments.notices}
+        <RemoteNotices
+          mirror={mirror}
+          foreign={foreign}
+          t={t}
+          host={target.host}
+          data={data}
+          problem={null}
+          failedChoice={null}
+          undelivered={null}
+          onRetry={() => setWatchNonce((n) => n + 1)}
+          onOpenCloudSettings={props.onOpenCloudSettings}
+        />
+      </>
     ),
   };
   const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
@@ -357,7 +388,7 @@ export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarge
     <RemoteAuthorsContext.Provider value={authors}>
       <ForeignTranscriptContext.Provider value={foreign}>
         <UnansweredCallsContext.Provider value={unanswered}>
-          <ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd />
+          {comments.wrap(<ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd excerptJump={passageJump} />)}
         </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>

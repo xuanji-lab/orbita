@@ -197,3 +197,23 @@ button.note-about:hover {
   font-size: var(--font-size-xs);
   color: var(--color-danger);
 }
+/* 意见在留言列表里：原文是正文上方一行引文，点了打开那条会话并停在原文上 */
+.note-quote {
+  margin: 0;
+  padding: 0 0 0 var(--space-2);
+  border: none;
+  border-left: 2px solid var(--color-border-default);
+  background: none;
+  text-align: left;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+button.note-quote {
+  cursor: pointer;
+}
+button.note-quote:hover {
+  color: var(--color-text-primary);
+}

@@ -49,6 +49,9 @@ import type { HandoffView } from "@shared/handoff";
 import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
 import { teammatesSelection } from "./features/remote/teammates.ts";
 import { openNotesAbout } from "./features/remote/remote-notes.ts";
+import { mainQuoteRefusal } from "./features/remote/comments.ts";
+import type { CommentsBinding } from "./features/remote/TranscriptComments.tsx";
+import type { TextQuote } from "@shared/quote";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
@@ -1336,6 +1339,53 @@ export function App() {
     const target = linkedTargetOf(remoteSnapshot, ref);
     if (target !== null) openRemoteSession(target);
   };
+  /** 点了引自队友会话的引用：在右栏打开那条会话，停在那段原文上 */
+  const openQuotedSession = (quote: TextQuote): void => {
+    if (quote.session === undefined) return;
+    const target = linkedTargetOf(remoteSnapshot, quote.session.ref);
+    if (target === null) return;
+    drawerFocusTokenRef.current += 1;
+    openRemoteSession({
+      ...target,
+      focus: { kind: "passage", role: quote.role, text: quote.text, token: drawerFocusTokenRef.current, ...(quote.turn === undefined ? {} : { turn: quote.turn }) },
+    });
+  };
+  /**
+   * 一条互联电脑会话上的意见要的背景：快照里的工作区与这条会话；右栏（队友的）多一个「引用到对话」——主区此刻收得下引用才给 add，
+   * 收不下给一句为什么
+   */
+  const commentsOf = (target: RemoteChatTarget, place: "main" | "panel"): CommentsBinding | null => {
+    if (target.isNew || remoteSnapshot === null || remoteSnapshot === "loading") return null;
+    const workspace = remoteSnapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null;
+    const summary = workspace?.sessions.find((entry) => entry.id === target.sessionId && entry.origin?.linkId === target.mirror?.linkId) ?? null;
+    if (workspace === null || summary === null) return null;
+    const refusal = mainQuoteRefusal(
+      overlay !== null
+        ? { kind: "overlay" }
+        : remoteChat !== null
+          ? { kind: "remote", host: remoteChat.host }
+          : teammatesPage !== null
+            ? { kind: "teammates" }
+            : { kind: "local", readOnly: session.readOnly },
+      t,
+    );
+    return {
+      workspace,
+      session: summary,
+      toConversation:
+        place === "main"
+          ? null
+          : refusal !== null
+            ? { why: refusal }
+            : {
+                add: (quote) => {
+                  session.addQuote(quote);
+                  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".pane-main textarea.composer-input")?.focus());
+                },
+              },
+      focus: target.focus?.kind === "note" ? { noteId: target.focus.noteId, token: target.focus.token } : null,
+    };
+  };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里
    * 打开那条来源会话——主槽不动，右栏从「意图」切过去。存在性在渲染时就判定
@@ -2287,6 +2337,7 @@ export function App() {
                   setOverlay("settings");
                 }}
                 notes={remoteChatNotes(remoteChat)}
+                comments={commentsOf(remoteChat, "main")}
               />
             ) : teammatesPage !== null ? (
               <TeammatesPage
@@ -2342,6 +2393,7 @@ export function App() {
                 intentOpenableIds={intentOpenableIds}
                 onOpenCloudSession={openRemoteSession}
                 onOpenLinkedSession={openLinkedSession}
+                onOpenQuotedSession={openQuotedSession}
               />
             )}
             {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}
@@ -2487,6 +2539,7 @@ export function App() {
                     setOverlay("settings");
                   }}
                   onOpenLinkedSession={openLinkedSession}
+                  commentsOf={(target) => commentsOf(target, "panel")}
                   onDockedChange={(list) =>
                     changeDocked(
                       // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开

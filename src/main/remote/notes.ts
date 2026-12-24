@@ -14,9 +14,12 @@
  */
 import { readFile } from "node:fs/promises";
 import {
+  commentBlockOf,
+  isNoteAnchor,
   noteActionAllowed,
   noteTextProblem,
   isNoteId,
+  type NoteAnchor,
   type RemoteNote,
   type RemoteNotePerson,
   type RemoteNotePostArgs,
@@ -47,6 +50,7 @@ interface HelperNote {
   state: "open" | "done";
   doneBy: string | null;
   doneAt: number | null;
+  anchor?: NoteAnchor;
 }
 
 /** 一台互联电脑上的留言（按互联电脑缓存：指纹没变时沿用） */
@@ -79,7 +83,21 @@ function parseHelperNote(raw: unknown): HelperNote | null {
   if (typeof text !== "string" || noteTextProblem(text) !== null || text !== text.trim()) return null;
   if ((about !== null && !isUuid(about)) || !isMs(at) || (state !== "open" && state !== "done")) return null;
   const done = state === "done" && isPersonId(doneBy) && isMs(doneAt);
-  return { id, ws, from, to, text, about, at, state: done ? "done" : "open", doneBy: done ? doneBy : null, doneAt: done ? doneAt : null };
+  const anchor: unknown = Reflect.get(raw, "anchor");
+  const anchored = isNoteAnchor(anchor) && about !== null && to !== "everyone";
+  return {
+    id,
+    ws,
+    from,
+    to,
+    text,
+    about,
+    at,
+    state: done ? "done" : "open",
+    doneBy: done ? doneBy : null,
+    doneAt: done ? doneAt : null,
+    ...(anchored ? { anchor: { turn: anchor.turn, role: anchor.role, text: anchor.text, before: anchor.before, after: anchor.after } } : {}),
+  };
 }
 
 /**
@@ -139,6 +157,7 @@ export function workspaceNotes(
       doneBy: note.doneBy === null ? null : person(note.doneBy),
       doneAt: note.doneAt === null ? null : note.doneAt - skew,
       seen: false,
+      ...(note.anchor === undefined ? {} : { anchor: note.anchor }),
     }));
   return { items, truncated: host.truncated, people: people.map((p) => ({ id: p.id, name: p.name })) };
 }
@@ -292,14 +311,27 @@ export class RemoteNotesService {
     if (args.to !== "everyone" && !workspace.notes.people.some((person) => person.id === args.to)) {
       return { ok: false, failure: "unknown-recipient", detail: "no such person on this linked computer" };
     }
-    if (args.about !== null && !workspace.sessions.some((session) => session.id === args.about)) {
+    const about = args.about === null ? undefined : workspace.sessions.find((session) => session.id === args.about);
+    if (about === undefined && args.about !== null) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
+    }
+    if (args.anchor !== undefined) {
+      const blocked = about === undefined ? "unsigned" : commentBlockOf(workspace, about);
+      if (blocked !== null) return { ok: false, failure: "unaddressable", detail: `cannot comment on this session (${blocked})` };
+      if (about?.author?.id !== args.to) return { ok: false, failure: "unaddressable", detail: "a comment must be addressed to the session's owner" };
     }
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
       await callHelper(this.deps.exec, host.ssh, helperPath, {
         cmd: "note-post",
-        args: { identityId: me, workspaceId: workspace.id, to: args.to, text: args.text.trim(), about: args.about },
+        args: {
+          identityId: me,
+          workspaceId: workspace.id,
+          to: args.to,
+          text: args.text.trim(),
+          about: args.about,
+          ...(args.anchor === undefined ? {} : { anchor: args.anchor }),
+        },
       });
     } catch (error) {
       if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.message };
@@ -307,7 +339,7 @@ export class RemoteNotesService {
         const failure =
           error.code === "no-identity"
             ? "no-name"
-            : error.code === "unknown-recipient" || error.code === "unknown-workspace"
+            : error.code === "unknown-recipient" || error.code === "unknown-workspace" || error.code === "unaddressable"
               ? error.code
               : "invalid";
         return { ok: false, failure, detail: error.message };
