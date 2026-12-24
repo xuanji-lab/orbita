@@ -44,13 +44,16 @@ import type {
   CloudMember,
   CloudRemovePersonArgs,
   CloudRemovePersonResult,
+  CloudRelay,
+  CloudRoute,
+  CloudRouteSetResult,
   CloudSetMarkArgs,
   CloudSetMarkResult,
   CloudSetNameArgs,
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs, sameSshAddress } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, sameSshAddress } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -489,7 +492,7 @@ export class CloudSetupService {
       await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === gone ? { ...h, me: null } : h)) }));
     }
     // 读到了名册（有 python3）：记进本机，连不上时卡上照样列
-    if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os);
+    if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os, result.route);
     // 我在别的设备上改过名：本机记着的名字跟上（在别的互联电脑上起名时拿它当默认值）
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
       const fresh = result.me;
@@ -552,6 +555,8 @@ export class CloudSetupService {
     const me = parsePerson(Reflect.get(data, "me"));
     const probedHome = typeof helperHome === "string" && helperHome !== "" ? helperHome : home;
     const retention = retentionOf(Reflect.get(data, "loginDirs"), loginDir, probedHome);
+    const rawRoute: unknown = Reflect.get(data, "route");
+    const route = "route" in data ? (rawRoute === null ? null : parseCloudRoute(rawRoute)) : undefined;
     const result: CloudProbe = {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
@@ -563,6 +568,7 @@ export class CloudSetupService {
       loginDirs,
       loginDir,
       ...(retention === undefined ? {} : { retention }),
+      ...(route === undefined ? {} : { route }),
     };
     return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
   }
@@ -590,6 +596,45 @@ export class CloudSetupService {
     }
     const defaultDir = `${result.home.replace(/\/+$/, "")}/.claude`;
     return { ok: true, claudeConfigDir: result.loginDir.dir === defaultDir ? null : result.loginDir.dir };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 线路
+  // ---------------------------------------------------------------------------
+
+  /**
+   * 定线路（助手 route-set：只听此刻的管理员）。中转站只带三样，地址由助手拼。成功后探测缓存与本机记着的那份跟上
+   */
+  async setRoute(computerId: string, choice: { kind: "direct" | "tailscale"; address: string } | { kind: "relay"; relay: CloudRelay }): Promise<CloudRouteSetResult> {
+    const host = await this.hostById(computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "route-set", args: { identityId: host.me.id, route: choice } });
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+      if (error instanceof HelperCallError && error.code === "not-manager") return { ok: false, failure: "not-manager", detail: error.message };
+      if (error instanceof HelperCallError && error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+      return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+    }
+    const route = parseCloudRoute(typeof data === "object" && data !== null ? Reflect.get(data, "route") : null);
+    if (route === null || route.kind !== choice.kind) return { ok: false, failure: "invalid", detail: "route-set returned an unexpected shape" };
+    await this.routeChanged(host.id, route);
+    return { ok: true, settings: await this.get(), route };
+  }
+
+  private async routeChanged(hostId: string, route: CloudRoute): Promise<void> {
+    const cached = this.probes.get(hostId);
+    if (cached !== undefined && cached.result.reachable) this.probes.set(hostId, { ...cached, result: { ...cached.result, route } });
+    await this.roster.routeChanged(hostId, route, this.deps.now());
+  }
+
+  /** 一台的显示名与地址（线路那几步要用）；没有这台是 null */
+  async computerOf(computerId: string): Promise<{ name: string; ssh: string } | null> {
+    const host = await this.hostById(computerId);
+    return host === null ? null : { name: host.name, ssh: host.ssh };
   }
 
   // ---------------------------------------------------------------------------

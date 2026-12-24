@@ -79,6 +79,13 @@ import type {
   CloudSetNameArgs,
   CloudSettings,
   CloudWorkspaceResult,
+  CloudAuthMethods,
+  CloudRelay,
+  CloudRelayDraft,
+  CloudRelayDrafts,
+  CloudRelayTestResult,
+  CloudRoute,
+  CloudRouteSetResult,
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import {
@@ -389,8 +396,14 @@ function identityOf(host: string): FixtureIdentity {
               : host === "studio"
                 ? // 我是成员、可以邀请：列表行上照样有「邀请同事」；Sam Lee 是管理员，一切正常
                   fixtureIdentity(me, [SAM, ME, JORDAN], { managers: [SAM], invite: [ME] })
-                : // render-box、nas、新加的：全新的互联电脑，名册是空的
-                  fixtureIdentity(null, [], { managers: [] });
+                : host === "lab-pc"
+                  ? // 我是管理员，地址是内网的 192.168.x，还没定线路
+                    fixtureIdentity(me, [ME, SAM], { managers: [ME] })
+                  : host === "nuc"
+                    ? // 我是成员、可以邀请，地址是 .lan，管理员 Sam Lee 还没定线路
+                      fixtureIdentity(me, [SAM, ME], { managers: [SAM], invite: [ME] })
+                    : // render-box、nas、新加的：全新的互联电脑，名册是空的
+                      fixtureIdentity(null, [], { managers: [] });
     FIXTURE_IDENTITIES.set(host, found);
   }
   return found;
@@ -438,8 +451,18 @@ function osOf(host: string): CloudOs {
 function rosterOf(host: string): CloudRoster | null {
   const identity = identityOf(host);
   if (identity.people.size === 0) return null;
-  return { people: membersOf(host), seenAt: Date.now() - 2 * 60 * 60 * 1000, os: osOf(host) };
+  return { people: membersOf(host), seenAt: Date.now() - 2 * 60 * 60 * 1000, os: osOf(host), route: FIXTURE_ROUTES.get(host) ?? null };
 }
+
+/**
+ * 各台定下的线路（互联电脑上的 route.json）：studio 走 Tailscale、mac-mini 走中转站、gpu-lab（连不上）上次看到的是直接连；
+ * gpubox、lab-pc、nuc 还没定。设置页定线路改它
+ */
+const FIXTURE_ROUTES = new Map<string, CloudRoute>([
+  ["studio", { kind: "tailscale", address: "dev@studio.example.ts.net" }],
+  ["mac-mini", { kind: "relay", address: "alex@relay.example.net:2222", relay: { host: "relay.example.net", port: 2222, account: "tunnel" } }],
+  ["gpu-lab", { kind: "direct", address: "dev@gpu-lab" }],
+]);
 
 /** 按场景造一份快照；now 由调用方给（测试可控） */
 export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
@@ -1681,6 +1704,14 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
       computer: { id: "nas", name: "nas", ssh: "admin@nas.local", claudeConfigDir: null, me: null, roster: null },
       probe: okProbe("nas", [], { claudePath: null, python3: false }),
     },
+    {
+      computer: { id: "lab-pc", name: "lab-pc", ssh: "dev@192.168.1.20", claudeConfigDir: null, me: null, roster: null },
+      probe: okProbe("lab-pc", [good("/home/dev/.claude", 30)]),
+    },
+    {
+      computer: { id: "nuc", name: "nuc", ssh: "dev@nuc.lan", claudeConfigDir: null, me: null, roster: null },
+      probe: okProbe("nuc", [good("/home/dev/.claude", 30)]),
+    },
   ];
 }
 
@@ -1801,6 +1832,10 @@ export class RemoteSetupFixture {
   private localKey: "present" | "gone" | "generated" = "present";
   /** 每台互联电脑上 authorized_keys 里的钥（「类型 本体」） */
   private readonly authorized = new Map<string, Set<string>>();
+  /** 问登录方式问到第几轮（主机 → 轮次与上一次问的时间）：一秒内连着问的算同一轮（开发模式下页面一打开会问两遍） */
+  private readonly authAsked = new Map<string, { round: number; at: number }>();
+  /** 中转站草稿（互联电脑 id → 三格） */
+  private readonly drafts = new Map<string, CloudRelayDraft>();
 
   constructor(
     scene: RemoteFixtureScene,
@@ -2084,7 +2119,12 @@ export class RemoteSetupFixture {
     if (!probe.reachable || !probe.python3) return probe;
     const host = entry.computer.name;
     const me = meOn(host);
-    return { ...probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: membersOf(host) };
+    return {
+      ...probe,
+      me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" },
+      people: membersOf(host),
+      route: FIXTURE_ROUTES.get(host) ?? null,
+    };
   }
 
   /**
@@ -2183,6 +2223,76 @@ export class RemoteSetupFixture {
     const probe = this.probeOf(entry);
     if (!probe.reachable || !probe.python3) return [];
     return fixtureHostFingerprints(hostOf(entry.computer.ssh));
+  }
+
+  /** 定线路：同助手 route-set（只听此刻的管理员）；中转站的地址是 <地址里的用户>@<中转站>:<端口> */
+  setRoute(computerId: string, choice: { kind: "direct" | "tailscale"; address: string } | { kind: "relay"; relay: CloudRelay }): CloudRouteSetResult {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    const host = entry.computer.name;
+    const me = meOn(host);
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    if (!identityOf(host).managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
+    const parsed = parseSshAddress(entry.computer.ssh);
+    const user = parsed.ok ? (parsed.address.user ?? "dev") : "dev";
+    const route: CloudRoute =
+      choice.kind === "relay" ? { kind: "relay", address: `${user}@${choice.relay.host}:${String(choice.relay.port)}`, relay: { ...choice.relay } } : { ...choice };
+    FIXTURE_ROUTES.set(host, route);
+    return { ok: true, settings: this.get(), route };
+  }
+
+  /**
+   * 密码登录关了没有：lab-pc 第一轮问是还开着（publickey,password），之后再问就关了（演「照着命令关掉、再查一次」）；
+   * gpubox 问不出来；其余只收密钥。record = false：「试一次」自己先问的那一下，不算一轮
+   */
+  authMethods(computerId: string, record = true): CloudAuthMethods {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { state: "unknown", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { state: "unknown", detail: probe.detail };
+    const host = entry.computer.name;
+    const now = Date.now();
+    const last = this.authAsked.get(host);
+    const round = last === undefined ? 0 : now - last.at > 1000 ? last.round + 1 : last.round;
+    if (record) this.authAsked.set(host, { round, at: now });
+    if (host === "lab-pc" && round === 0) return { state: "on", methods: ["publickey", "password"] };
+    if (host === HOST) return { state: "unknown", detail: `Connection closed by ${hostOf(entry.computer.ssh)} port 22` };
+    return { state: "off", methods: ["publickey"] };
+  }
+
+  /**
+   * 从中转站连一次：中转站地址里带 refuse → 连接被拒；silent → 没有回应；nohost → 名字解析不了；other → 对面不是这台；
+   * 其余对上了，线路存成中转站。同真的一支：这台还收密码登录时不试
+   */
+  relayTest(computerId: string, relay: CloudRelay): CloudRelayTestResult {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { outcome: "failed", detail: "no such computer" };
+    const auth = this.authMethods(computerId, false);
+    if (auth.state === "on") return { outcome: "password-on", detail: `this linked computer still accepts: ${auth.methods.join(", ")}` };
+    const at = `${relay.host} port ${String(relay.port)}`;
+    if (relay.host.includes("refuse")) return { outcome: "refused", detail: `ssh: connect to host ${at}: Connection refused` };
+    if (relay.host.includes("silent")) return { outcome: "timeout", detail: `ssh: connect to host ${at}: Operation timed out` };
+    if (relay.host.includes("nohost")) return { outcome: "not-found", detail: `ssh: Could not resolve hostname ${relay.host}: Name or service not known` };
+    const own = fixtureHostFingerprints(hostOf(entry.computer.ssh));
+    if (relay.host.includes("other")) {
+      const stranger = fixtureHostFingerprint(`relay:${relay.host}`);
+      return { outcome: "mismatch", detail: [`host key at ${relay.host}:${String(relay.port)}: ${stranger} (ssh-ed25519)`, ...own.map((k) => `host key of this linked computer: ${k.fingerprint} (${k.type})`)].join("\n") };
+    }
+    const saved = this.setRoute(computerId, { kind: "relay", relay });
+    if (!saved.ok) return { outcome: "save-failed", detail: `${saved.failure}: ${saved.detail}` };
+    this.drafts.delete(computerId);
+    return { outcome: "match", settings: saved.settings, route: saved.route };
+  }
+
+  relayDrafts(): CloudRelayDrafts {
+    return Object.fromEntries(this.drafts);
+  }
+
+  saveRelayDraft(computerId: string, draft: CloudRelayDraft): CloudRelayDrafts {
+    this.drafts.set(computerId, { host: draft.host, port: draft.port, account: draft.account, sshPort: draft.sshPort ?? "" });
+    return this.relayDrafts();
   }
 
   listDirs(args: CloudListDirsArgs): CloudListDirsResult {

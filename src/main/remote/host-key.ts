@@ -31,9 +31,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
+import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type CloudHostKeyTrustResult, type CloudUnreachable } from "../../shared/remote-setup.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
-import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
+import { cloudUnreachableOf, isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
 
 /** ssh 显示的那种指纹：SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
 export function sshFingerprint(body: string): string {
@@ -132,6 +132,9 @@ const FETCH_TIMEOUT_MS = 27_000;
 
 const CHANGED = /remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/i;
 
+/** 某个地址上此刻亮出来的那把主机密钥（读完就丢，不记进任何 known_hosts） */
+export type OfferedHostKey = { ok: true; type: string; fingerprint: string } | { ok: false; reason: CloudUnreachable; detail: string };
+
 export interface HostKeyServiceDeps {
   run?: LocalRunner;
   /** 本机家目录（ssh -G 吐出 ~ 开头的路径时用） */
@@ -215,6 +218,34 @@ export class HostKeyService {
       this.prune();
       this.pending.set(token, { lines: finalLines, name, userFile, knownFiles, fingerprint, at: this.now() });
       return { ok: true, key: { token, type, fingerprint } };
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * 读 target 上亮出来的主机密钥（中转站「试一次」）：同 scan 的那一次连接（临时 known_hosts、所有登录方式都关），
+   * 不查、不写本机的 known_hosts，也不留 token
+   */
+  async offered(target: string): Promise<OfferedHostKey> {
+    const work = await mkdtemp(join(this.tempRoot, "orbita-hostkey-"));
+    try {
+      const temp = join(work, "known_hosts");
+      const configPath = sshConfigPath(temp, this.platform);
+      if (configPath === null) return { ok: false, reason: "unknown", detail: `temporary path cannot be passed to ssh: ${temp}` };
+      const fetched = await retryOnceOnTimeout(
+        async (timeoutMs): Promise<LocalRunResult & { lines: string[] }> => {
+          const result = await this.run("ssh", hostKeyFetchArgs(target, configPath), timeoutMs);
+          const lines = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
+          return { ...result, lines };
+        },
+        { perTryMs: FETCH_TIMEOUT_MS, budgetMs: PATIENT_BUDGET_MS, isTimeout: (result) => result.lines.length === 0 && isConnectTimeout(result) },
+      );
+      const match = /^\S+ (\S+) ([A-Za-z0-9+/]+={0,2})$/.exec(fetched.lines[0] ?? "");
+      const [, type = "", body = ""] = match ?? [];
+      if (match !== null && parsePublicKey(`${type} ${body}`).ok) return { ok: true, type, fingerprint: sshFingerprint(body) };
+      const said = (fetched.spawnError ?? fetched.stderr).trim().slice(0, 300);
+      return { ok: false, reason: cloudUnreachableOf(fetched), detail: said || (fetched.timedOut ? stoppedWaiting(FETCH_TIMEOUT_MS) : "no host key was offered") };
     } finally {
       await rm(work, { recursive: true, force: true });
     }

@@ -739,3 +739,37 @@ describe("临时 known_hosts 的路径写成 ssh 配置值", () => {
     strictEqual(sshConfigPath('/tmp/a"b/known_hosts', "linux"), null);
   });
 });
+
+describe("中转站「试一次」读亮出来的主机密钥（offered）", () => {
+  it("读出来的那一把的指纹；带端口拆成 -p；不跑 ssh -G、不写本机任何 known_hosts", async () => {
+    const dir = join(root, "offered");
+    await mkdir(dir, { recursive: true });
+    const key = hostKey("ed25519", dir);
+    const fake = fakeSsh("");
+    fake.present(key.line);
+    fake.name("relay.example.net");
+    const service = new HostKeyService({ run: fake.run, home: dir, tempRoot: dir });
+    const offered = await service.offered("relay.example.net:2222");
+    deepStrictEqual(offered, { ok: true, type: "ssh-ed25519", fingerprint: key.fingerprint });
+    deepStrictEqual(fake.configArgs(), []);
+    deepStrictEqual(fake.fetchArgs()[0]?.slice(-4), ["2222", "--", "relay.example.net", "true"]);
+    ok(fake.fetchArgs()[0]?.includes("PasswordAuthentication=no"));
+  });
+
+  it("没读到钥：按 ssh 的原话分成拒绝 / 超时 / 解析不了", async () => {
+    const dir = join(root, "offered-fail");
+    await mkdir(dir, { recursive: true });
+    const cases: [string, string][] = [
+      ["ssh: connect to host relay.example.net port 2222: Connection refused", "refused"],
+      ["ssh: connect to host relay.example.net port 2222: Operation timed out", "timeout"],
+      ["ssh: Could not resolve hostname relay.example.net: Name or service not known", "not-found"],
+    ];
+    for (const [stderr, reason] of cases) {
+      const run: LocalRunner = () => Promise.resolve(ok0("", stderr, 255));
+      const service = new HostKeyService({ run, home: dir, tempRoot: dir });
+      const offered = await service.offered("relay.example.net:2222");
+      ok(!offered.ok);
+      strictEqual(offered.reason, reason, stderr);
+    }
+  });
+});
