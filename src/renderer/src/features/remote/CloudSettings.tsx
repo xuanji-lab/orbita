@@ -843,7 +843,7 @@ function StatusSection(props: {
 }
 
 /** 登录一行（how 见 statusDetailsOf）：头一行已经在说登录（过期 / 看不出）时只补哪天过期、哪个目录 */
-function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; computer: string; how: "full" | "expired-on" | "dir"; now: number; t: Messages }) {
+function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; computer: string; how: "full" | "expired-on" | "dir" | "keychain"; now: number; t: Messages }) {
   const { t } = props;
   const state = loginStateOf(props.probe);
   if (props.how === "expired-on" && state.kind === "expired") {
@@ -854,6 +854,17 @@ function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; comp
         <dd data-bad>
           {state.latest.expiresAt !== null && t.cloud.loginExpiredOn(shortDate(state.latest.expiresAt, props.now))}
           <span className="cloud-sub cloud-mono">{state.latest.dir}</span>
+        </dd>
+      </>
+    );
+  }
+  if (props.how === "keychain" && state.kind === "unknown") {
+    return (
+      <>
+        <dt>{t.cloud.login}</dt>
+        <dd>
+          {t.cloud.loginUnknownKeychain(props.computer)}
+          {state.dir !== null && <span className="cloud-sub cloud-mono">{state.dir.dir}</span>}
         </dd>
       </>
     );
@@ -885,7 +896,9 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; com
     );
   }
   // 看不出（没有凭据文件等）：中性的一行，不报过期、不催登录，照样能发话
-  if (state.kind === "unknown") return <dd title={state.dir?.dir}>{t.cloud.loginUnknown}</dd>;
+  if (state.kind === "unknown") {
+    return <dd title={state.dir?.dir}>{props.probe.os === "macos" ? t.cloud.loginUnknownKeychain(props.computer) : t.cloud.loginUnknown}</dd>;
+  }
   return (
     <dd data-bad>
       <Icon name="triangle-alert" size={12} strokeWidth={1.8} />

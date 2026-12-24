@@ -34,6 +34,15 @@ test("每种状态都有一个地址：不接受钥、第一次连、钥变了�
   );
 });
 
+test("Mac 上的两种：没装命令行工具（没有能用的 python3）、登录在钥匙串里（看不出）；系统都是 macos", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const got = ["dev@macnopython-box", "dev@macunknown-box"].map((ssh) => {
+    const probe = fixture.probe(draft(ssh));
+    return probe.reachable ? `${summary(probe)} os=${probe.os}` : probe.reason;
+  });
+  assert.deepEqual(got, ["ok python3=false claude=true login=none os=macos", "ok python3=true claude=true login=unknown os=macos"]);
+});
+
 test("本机没有密钥（连过 nolocalkey）：公钥为空，生成一把之后才有；已有时生成回 exists", () => {
   const fixture = new RemoteSetupFixture("full", "empty");
   assert.equal(fixture.localKeys().length, 1);

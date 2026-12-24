@@ -17,7 +17,7 @@ import { followRequest } from "./follow.ts";
 import { HELPER_SOURCE } from "./helper.ts";
 import { callHelper, ensureHelper, helperCommand, helperRemotePath, helperSha } from "./helper-client.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { assertNoRequestOnCommandLine, helperRequestOf, installFakeClaude, makeTestRig, testPersonId, waitFor } from "./test-rig.ts";
+import { assertNoRequestOnCommandLine, helperRequestOf, installFakeClaude, makeTestRig, relocateSystemDirs, testPersonId, waitFor } from "./test-rig.ts";
 import { startTurn } from "./turns.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
@@ -95,7 +95,8 @@ describe("助手的请求只走 stdin（结构）", () => {
       const bin = join(rig.home, ".orbita-shared", "bin");
       const files = (await readdir(bin)).sort();
       assert.deepEqual(files, [`helper-${helperSha(oldSource).slice(0, 12)}.py`, `helper-${helperSha().slice(0, 12)}.py`].sort());
-      assert.equal(await readFile(join(bin, `helper-${helperSha(oldSource).slice(0, 12)}.py`), "utf8"), oldSource);
+      // 底座把写死的系统目录换到了 sysroot 下（见 TestRig.sysroot），其余逐字节相同
+      assert.equal(await readFile(join(bin, `helper-${helperSha(oldSource).slice(0, 12)}.py`), "utf8"), relocateSystemDirs(oldSource, rig.sysroot));
     } finally {
       await rig.cleanup();
     }

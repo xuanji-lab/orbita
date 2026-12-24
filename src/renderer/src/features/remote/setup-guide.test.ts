@@ -307,7 +307,9 @@ describe("添加互联电脑：连一次之后的下一步（2026-12-21）", () 
     deepStrictEqual(connectStepOf(off("not-found")), { kind: "unreachable", reason: "not-found" });
   });
   it("连上了：没有 python3 停下；缺 Claude Code、登录过期、看不出登录说一句但不挡；都好就是 ready", () => {
-    deepStrictEqual(connectStepOf(reachable({ python3: false, claudePath: null })), { kind: "python3" });
+    deepStrictEqual(connectStepOf(reachable({ python3: false, claudePath: null })), { kind: "python3", mac: false });
+    // macOS 没装命令行工具（/usr/bin/python3 是空壳）：同样停下，句子里说装命令行工具
+    deepStrictEqual(connectStepOf(reachable({ python3: false, os: "macos" })), { kind: "python3", mac: true });
     deepStrictEqual(connectStepOf(reachable({ claudePath: null })), { kind: "ready", note: "claude" });
     const expired = { dir: "/home/dev/.claude", state: "expired" as const, expiresAt: 1 };
     deepStrictEqual(connectStepOf(reachable({ loginDirs: [expired], loginDir: null })), { kind: "ready", note: "login-expired" });

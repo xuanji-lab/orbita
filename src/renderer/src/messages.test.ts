@@ -42,6 +42,11 @@ const ALLOWED_LATIN = new Set([
   // 会话保留天数（2026-12-19）：Claude Code 设置文件的文件名与键名，手动改时要照着找
   "settings.json",
   "cleanupPeriodDays",
+  // Mac 当互联电脑：缺 python3 时照着敲的命令（xcode-select --install），看不出登录时照着跑的 claude doctor
+  "Mac",
+  "xcode-select",
+  "install",
+  "doctor",
   // 品牌
   "orbita",
   "GitHub",

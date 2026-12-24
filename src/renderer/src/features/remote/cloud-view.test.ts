@@ -75,7 +75,8 @@ describe("互联电脑状态：一件事、一个小点、一句话", () => {
   });
   it("小点：连不上红，要处理的琥珀；一切正常、还在连、登录看不出不画；有小点的状态卡一打开就展开", () => {
     strictEqual(statusDotOf({ kind: "offline", reason: "refused", slow: false }), "red");
-    for (const kind of ["python3", "unnamed", "claude", "login-expired"] as const) strictEqual(statusDotOf({ kind }), "amber", kind);
+    for (const kind of ["unnamed", "claude", "login-expired"] as const) strictEqual(statusDotOf({ kind }), "amber", kind);
+    for (const mac of [false, true]) strictEqual(statusDotOf({ kind: "python3", mac }), "amber", String(mac));
     for (const kind of ["ok", "checking", "login-unknown"] as const) {
       strictEqual(statusDotOf({ kind }), null, kind);
       strictEqual(statusStartsOpen({ kind }), false, kind);
@@ -245,5 +246,84 @@ describe("零散", () => {
     const now = new Date(2026, 11, 5).getTime();
     strictEqual(shortDate(new Date(2026, 11, 26).getTime(), now), "12-26");
     strictEqual(shortDate(new Date(2027, 0, 3).getTime(), now), "2027-01-03");
+  });
+});
+
+describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出说钥匙串", () => {
+  const mac: typeof base = { ...base, os: "macos" };
+  const unknownLogin = { loginDirs: [{ dir: "/Users/a/.claude", state: "unknown" as const, expiresAt: null }], loginDir: { dir: "/Users/a/.claude", state: "unknown" as const, expiresAt: null } };
+  const details = (probe: CloudProbe, viewer: "manager" | "member" = "manager") => statusDetailsOf(statusFactOf(probe), probe, viewer);
+
+  it("没有能跑的 python3：macOS 带 mac，别的系统不带；都是琥珀色、给再试一次", () => {
+    deepStrictEqual(statusFactOf({ ...mac, python3: false }), { kind: "python3", mac: true });
+    deepStrictEqual(statusFactOf({ ...base, python3: false }), { kind: "python3", mac: false });
+    deepStrictEqual(statusFactOf({ ...base, python3: false, os: "unknown" }), { kind: "python3", mac: false });
+    strictEqual(statusDotOf(statusFactOf({ ...mac, python3: false })), "amber");
+    deepStrictEqual(details({ ...mac, python3: false }), { claude: false, login: null, retry: true });
+  });
+
+  it("python3 那一句：Mac 上说命令行工具与 xcode-select --install（管理员）/ 告诉管理员（成员）；Linux 照旧", () => {
+    const fact = statusFactOf({ ...mac, python3: false });
+    strictEqual(
+      statusLineOf(fact, "manager", "", "alex@mac-mini", "mac-mini", zh),
+      "mac-mini 上没有能用的 python3，Orbita 用不了它：Mac 上的 python3 随命令行工具一起装，在 mac-mini 上运行 xcode-select --install 后再试一次",
+    );
+    strictEqual(
+      statusLineOf(fact, "manager", "", "alex@mac-mini", "mac-mini", en),
+      "mac-mini has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on mac-mini, then try again",
+    );
+    strictEqual(
+      statusLineOf(fact, "member", "周航", "alex@mac-mini", "mac-mini", zh),
+      "mac-mini 上没有能用的 python3，Orbita 用不了它（Mac 上它随命令行工具一起装），请告诉管理员周航",
+    );
+    strictEqual(
+      statusLineOf(fact, "member", "Sam Lee", "alex@mac-mini", "mac-mini", en),
+      "mac-mini has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell Sam Lee, who manages it",
+    );
+    // 名册看不出谁管：按管理员说
+    strictEqual(statusLineOf(fact, "member", "", "alex@mac-mini", "mac-mini", en), en.cloud.status.self.python3Mac("mac-mini"));
+    strictEqual(statusLineOf(statusFactOf({ ...base, python3: false }), "manager", "", "dev@gpubox", "gpubox", en), en.cloud.status.self.python3("gpubox"));
+  });
+
+  it("登录看不出（Mac 上没有凭据文件）：不挡、没有小点、不自动展开；详情补钥匙串那一句（有没有目录都补）", () => {
+    for (const probe of [{ ...mac, ...unknownLogin }, { ...mac, loginDirs: [], loginDir: null }]) {
+      const fact = statusFactOf(probe);
+      strictEqual(fact.kind, "login-unknown");
+      strictEqual(statusDotOf(fact), null);
+      strictEqual(statusStartsOpen(fact), false);
+      deepStrictEqual(details(probe), { claude: false, login: "keychain", retry: false });
+      // 成员不管修：不出登录一行
+      deepStrictEqual(details(probe, "member"), { claude: false, login: null, retry: false });
+    }
+    // Linux 上没有凭据文件（API key 一类的登录）：照旧只补目录
+    deepStrictEqual(details({ ...base, ...unknownLogin }), { claude: false, login: "dir", retry: false });
+    strictEqual(statusDotOf(statusFactOf({ ...base, ...unknownLogin })), null);
+  });
+
+  it("Mac 上文件明确说的照旧：有效到哪天是 ok，过期是 login-expired（琥珀色）", () => {
+    strictEqual(statusFactOf(mac).kind, "ok");
+    deepStrictEqual(details(mac), { claude: false, login: "full", retry: false });
+    const expired: typeof base = { ...mac, loginDirs: [{ dir: "/Users/a/.claude", state: "expired", expiresAt: 5 }], loginDir: null };
+    strictEqual(statusFactOf(expired).kind, "login-expired");
+    strictEqual(statusDotOf(statusFactOf(expired)), "amber");
+  });
+
+  it("钥匙串那一句与加电脑时那一句（中英）", () => {
+    strictEqual(
+      zh.cloud.loginUnknownKeychain("mac-mini"),
+      "从这里看不出 Claude Code 是否已登录：Mac 上它把登录存在钥匙串里。如果在 mac-mini 上对话失败，经 ssh 登上去运行 claude doctor，看有没有钥匙串的警告。",
+    );
+    strictEqual(
+      en.cloud.loginUnknownKeychain("mac-mini"),
+      "Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats on mac-mini fail, run claude doctor there over ssh and look for a Keychain warning.",
+    );
+    strictEqual(
+      zh.cloud.connect.python3Mac("工作室"),
+      "连上了，但工作室上没有能用的 python3，Orbita 要用它。Mac 上的 python3 随命令行工具一起装：在工作室上运行 xcode-select --install，装好之后再试一次。",
+    );
+    strictEqual(
+      en.cloud.connect.python3Mac("studio"),
+      "Connected, but studio has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on studio, then try again.",
+    );
   });
 });

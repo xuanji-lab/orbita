@@ -16,6 +16,11 @@ export interface TestRig {
   home: string;
   root: string;
   fakeBin: string;
+  /**
+   * 「互联电脑」的系统目录：远端命令串与上传的助手里写死的 /opt/homebrew/、/usr/local/ 都换到这下面。
+   * 跑测试的这台自己的 /usr/local/bin 里可能就有真的 claude，测试绝不能找到、更不能运行它
+   */
+  sysroot: string;
   exec: SshExecutor;
   /**
    * 流式执行器：远端命令串原样交给 `sh -c`，分行与 kill 走生产同一份 spawnLineStream。
@@ -57,21 +62,34 @@ export function helperRequestOf(request: { command: string; stdin?: string }): {
   return { cmd, args: args as Record<string, unknown> };
 }
 
+/** 把写死的系统目录换到 sysroot 下（只换路径开头的那几种写法） */
+export function relocateSystemDirs(text: string, sysroot: string): string {
+  return text.replace(/(^|[\s"'(=:\[])\/(opt\/homebrew|usr\/local)\//g, (_match, lead: string, dir: string) => `${lead}${sysroot}/${dir}/`);
+}
+
 export async function makeTestRig(extraEnv: Record<string, string> = {}): Promise<TestRig> {
   const root = await mkdtemp(join(tmpdir(), "orbita-turns-test-"));
   const home = join(root, "home");
   const fakeBin = join(root, "bin");
+  const sysroot = join(root, "sysroot");
   await mkdir(home, { recursive: true });
   await mkdir(fakeBin, { recursive: true });
+  await mkdir(sysroot, { recursive: true });
   let calls = 0;
   const env = { PATH: `${fakeBin}:/usr/bin:/bin:/opt/homebrew/bin`, HOME: home, ...extraEnv };
+  const relocate = (request: SshExecRequest): SshExecRequest => ({
+    ...request,
+    command: relocateSystemDirs(request.command, sysroot),
+    ...(request.stdin !== undefined && request.command.includes("cat > ") ? { stdin: relocateSystemDirs(request.stdin, sysroot) } : {}),
+  });
   const stream: SshStreamer = (request) => {
     assertNoRequestOnCommandLine(request.command);
-    return spawnLineStream("sh", ["-c", `${request.command}; exit $?`], { env }, request);
+    return spawnLineStream("sh", ["-c", `${relocateSystemDirs(request.command, sysroot)}; exit $?`], { env }, request);
   };
-  const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+  const exec = (original: SshExecRequest): Promise<SshExecResult> => {
     calls += 1;
-    assertNoRequestOnCommandLine(request.command);
+    assertNoRequestOnCommandLine(original.command);
+    const request = relocate(original);
     return new Promise((resolve, reject) => {
       const child = spawn("sh", ["-c", request.command], { env });
       let stdout = "";
@@ -99,6 +117,7 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
     home,
     root,
     fakeBin,
+    sysroot,
     exec,
     stream,
     calls: () => calls,
