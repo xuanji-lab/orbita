@@ -13,7 +13,7 @@ import type { SessionPhase, ThinkingLevel as PiThinkingLevel, TranscriptProgress
 import type { ThinkingLevel } from "./thinking.ts";
 import type { McpServer, McpStatus, McpStatusSnapshot } from "./mcp.ts";
 import type { ModelDecl } from "./provider.ts";
-import type { CompactedRecord } from "./session.ts";
+import type { ChatHandoffSource, CompactedRecord } from "./session.ts";
 import type { FileChangePayload, FileChangeView, MediaArtifact } from "./revert.ts";
 import type { PromptImage, SentImage } from "./prompt-images.ts";
 import type { PromptFileRef, SentFileRef } from "./prompt-attachments.ts";
@@ -876,6 +876,13 @@ export interface SubmitAgentInput extends AgentTurnContext {
    * 缺席 = 照常（在共享着的工作区里就共享）
    */
   keepLocal?: true;
+  /**
+   * 只在**开新会话的那一轮**有意义：这条是聊天探索（主进程建 meta 时落 meta.kind）。之后的轮次只看 meta，
+   * 不看载荷——一条已有的智能体会话不会因为载荷里多一个字段就变成聊天，反过来也一样
+   */
+  kind?: "chat";
+  /** 只在开新会话的那一轮有意义：这条智能体会话是从哪条聊天转交出来的（建 meta 时落 meta.fromChat） */
+  fromChat?: ChatHandoffSource;
 }
 
 /** 手动压缩（renderer → 主进程）。压缩是一次真实的 LLM 调用，同样要带全套开工上下文 */
@@ -1153,6 +1160,11 @@ export type AgentCommand =
        * runtime 把职能讲进系统提示。缺席 = 普通会话 / 档案读不到（降级成普通子会话，不拦开轮）。
        */
       subAgent?: SubAgentTurnIdentity;
+      /**
+       * 聊天探索的一轮（主进程按 meta.kind 判）：runtime 不给模型任何工具（pi 内建、MCP、自定义一个不留），
+       * 系统提示词整份换成聊天那份。缺席 = 智能体的一轮
+       */
+      chat?: true;
     }
   /**
    * 用 text（一条用户消息）异步生成会话标题（C-3）。**结果不当场返回**：标题
@@ -1266,6 +1278,8 @@ export type AgentCommand =
       backfill?: string[];
       /** 电脑使用：实验开关 + 沙箱出网，语义同 submit */
       computerUse?: ComputerUseTurnContext;
+      /** 聊天探索的一轮，语义同 submit */
+      chat?: true;
     }
   | {
       /**
@@ -1332,6 +1346,8 @@ export type AgentCommand =
       pluginTools?: boolean;
       /** read_others 的注册开关，语义同 submit */
       cloudSessions?: boolean;
+      /** 聊天探索的压缩，语义同 submit（压缩本身不用工具；带上它是为了不替聊天去连 MCP） */
+      chat?: true;
     }
   | { type: "listBuiltins" }
   /**
