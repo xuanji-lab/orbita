@@ -83,7 +83,8 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
-import { sshFingerprint } from "./host-key.ts";
+import { notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
+import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
 import { offlineWorkspace } from "./source.ts";
 import type {
@@ -1505,11 +1506,20 @@ export class RemoteChatFixture {
 // - 主机名里带 nolocalkey → no-key，且本机「还没有密钥」：给「生成一把」，生成后回一把合成的公钥
 // - 主机名里带 newhost → host-key（第一次连）：读出合成的指纹，确认后再连就通了；指纹由主机名定，
 //   加好之后在它的卡上「邀请同事」，消息里的指纹与这里显示的是同一串
+// - 主机名里带 trustfails → host-key：指纹读得出，点「一致，继续连接」时写不进 known_hosts（回 failed，原话是权限错误）
+// - 主机名里带 truststuck → host-key：指纹读得出、写进去了但核对没找到（带 recheck），接着连还是 host-key
+//   （演「记下了，ssh 还是不认」，看原话里两段都有）
+// - 主机名里带 recheckmiss → host-key：写进去了、核对没找到（带 recheck），接着连却通了（照常往下走，什么都不报）
 // - 主机名里带 changedhost → host-key-changed（主机密钥变了，不给一键接受）
 // - 主机名里带 noclaude / nopython / expired / unknownlogin → 连上了，但没找到 Claude Code / 没有 python3 /
 //   登录已过期 / 看不出登录
 // - 主机名里带 teambox → 通了，名册里已经有 Alex Lin（另一台设备起的）与 Sam Lee：演查重与「这是我」
-// - 主机名里带 old → timeout；带 nohost → not-found
+// - 主机名里带 old → timeout（没连到）；带 nohost → not-found
+// - 慢线路（设置页的探测，草稿与已保存的都算；每次模拟的 ssh 停 10 秒）：人手点的（添加时的连接、再试一次、编辑里的测试连接）
+//   走真实一支的 patientExecutor，打开页面时每张卡自己测的那一次（automatic）只跑一条、不再试。
+//   主机名里带 slowlink → 每次连接的第一条 ssh 交换版本串时超时、人手点的自动再试那条通了（之后照其余规则，
+//   比如 newhost-slowlink 接着是第一次连）；打开页面时它的卡停 10 秒说连不上，点「再试一次」才通。
+//   带 deadlink → 每条都交换版本串时超时，最后报超时（连到了、线路慢）；打开页面时停 10 秒就说连不上
 // - 其余 → 通了
 // 列目录：家目录 /home/dev；/home/dev/datasets 下有 320 个子目录（截断在 200）；/root 与
 // /home/dev/private 没有权限；连不上的那台一律 offline。
@@ -1609,6 +1619,17 @@ function fixtureHostFingerprint(host: string): string {
   return sshFingerprint(syntheticEd25519(`host:${host}`));
 }
 
+/** 交换版本串时超时：Windows 自带 OpenSSH 9.5 在慢而丢包的线路上打出来的两行 */
+function bannerTimeout(host: string): string {
+  return `Connection timed out during banner exchange\nConnection to ${host} port 22 timed out`;
+}
+
+/** 示例数据里「本机的 known_hosts」（只出现在原话里，从不读写） */
+const FIXTURE_KNOWN_HOSTS = "/Users/alex/.ssh/known_hosts";
+
+/** 慢线路上一次模拟的 ssh 停多久（界面上看得到「正在连」与等久了补的那一句） */
+const SLOW_ATTEMPT_MS = 10_000;
+
 function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): CloudProbe {
   const user = draft.ssh.includes("@") ? draft.ssh.slice(0, draft.ssh.indexOf("@")) : "";
   const host = hostOf(draft.ssh);
@@ -1622,9 +1643,10 @@ function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): Cl
       detail: `@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key verification failed.`,
     };
   }
-  if (host.includes("newhost") && !trusted.has(host)) {
+  if (host.includes("truststuck") || ((host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss")) && !trusted.has(host))) {
     return { reachable: false, reason: "host-key", detail: `No ED25519 host key is known for ${host} and you have requested strict checking.\nHost key verification failed.` };
   }
+  if (host.includes("deadlink")) return { reachable: false, reason: "timeout", detail: bannerTimeout(host) };
   if (host.includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
   if (host.includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
   const now = Date.now();
@@ -1836,6 +1858,29 @@ export class RemoteSetupFixture {
     return { ...probe, me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" }, people: peopleOf(host) };
   }
 
+  /**
+   * 设置页的探测（IPC 走这里）：地址里带 slowlink / deadlink 的（草稿，或已保存的那台）先过一遍模拟的 ssh（每条停 attemptMs）。
+   * 同真实一支：人手点的走 patientExecutor（超时再试一次）；automatic（打开页面时自己测的那一次）只跑一条、不再试——
+   * slowlink 的第一条就超时，所以打开页面时它的卡说连不上，点「再试一次」才通；deadlink 停一条的工夫就说连不上。
+   * 其余直接同 probe
+   */
+  async userProbe(args: CloudProbeArgs, attemptMs = SLOW_ATTEMPT_MS): Promise<CloudProbe> {
+    const ssh = "draft" in args ? args.draft.ssh : this.computers.find((c) => c.computer.id === args.id)?.computer.ssh;
+    const host = ssh === undefined ? "" : hostOf(ssh);
+    if (ssh === undefined || (!host.includes("slowlink") && !host.includes("deadlink"))) return this.probe(args);
+    let tries = 0;
+    const simulated = async (): Promise<SshExecResult> => {
+      tries += 1;
+      await new Promise((resolve) => setTimeout(resolve, attemptMs));
+      if (host.includes("deadlink") || tries === 1) return { code: 255, stdout: "", stderr: bannerTimeout(host), timedOut: false, spawnError: null };
+      return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
+    };
+    const exec = args.automatic === true ? simulated : patientExecutor(simulated);
+    const result = await exec({ target: ssh, command: "true", timeoutMs: 20_000 });
+    if (isConnectTimeout(result)) return { reachable: false, reason: cloudUnreachableOf(result), detail: result.stderr.trim() };
+    return this.probe(args);
+  }
+
   localKeys(): CloudPublicKey[] {
     if (this.localKey === "gone") return [];
     const seed = this.localKey === "generated" ? "local:generated" : "local:present";
@@ -1861,7 +1906,10 @@ export class RemoteSetupFixture {
     const host = this.pendingHostKeys.get(token);
     if (host === undefined) return { ok: false, failure: "expired", detail: "read the host key again" };
     this.pendingHostKeys.delete(token);
+    if (host.includes("trustfails")) return { ok: false, failure: "failed", detail: `EACCES: permission denied, open '${FIXTURE_KNOWN_HOSTS}'` };
     this.trustedHosts.add(host);
+    // truststuck：写进去了、核对没找到，接着连还是第一次连（draftProbe 不看 trustedHosts）；recheckmiss：核对没找到，接着连通了
+    if (host.includes("truststuck") || host.includes("recheckmiss")) return { ok: true, recheck: notFoundAfterWrite(host, FIXTURE_KNOWN_HOSTS, "") };
     return { ok: true };
   }
 

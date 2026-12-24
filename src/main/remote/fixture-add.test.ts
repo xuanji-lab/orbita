@@ -98,3 +98,98 @@ test("teambox：名册里已经有 Alex Lin 与 Sam Lee（演查重与「这是�
   const taken = fixture.setName({ computerId: id, name: "sam lee" });
   assert.equal(taken.ok ? "ok" : taken.failure, "taken");
 });
+
+test("trustfails：指纹读得出，确认时写不进 known_hosts（failed，原话是那个错误）；接着连还是第一次连", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  assert.equal(summary(fixture.probe(draft("dev@trustfails"))), "host-key");
+  const scan = fixture.hostKeyScan("dev@trustfails");
+  assert.ok(scan.ok);
+  assert.deepEqual(fixture.hostKeyTrust(scan.key.token), {
+    ok: false,
+    failure: "failed",
+    detail: "EACCES: permission denied, open '/Users/alex/.ssh/known_hosts'",
+  });
+  assert.equal(summary(fixture.probe(draft("dev@trustfails"))), "host-key");
+});
+
+test("truststuck：写进去了、核对没找到（recheck 写明文件与名字），接着连却还是第一次连", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  assert.equal(summary(fixture.probe(draft("dev@truststuck"))), "host-key");
+  const scan = fixture.hostKeyScan("dev@truststuck");
+  assert.ok(scan.ok);
+  const trust = fixture.hostKeyTrust(scan.key.token);
+  assert.ok(trust.ok);
+  assert.match(trust.recheck ?? "", /^wrote the host key for truststuck to \/Users\/alex\/\.ssh\/known_hosts, but ssh-keygen -F truststuck -f .* did not find it there afterwards$/);
+  const again = fixture.probe(draft("dev@truststuck"));
+  assert.equal(summary(again), "host-key");
+  assert.ok(!again.reachable && again.detail.includes("Host key verification failed."));
+});
+
+test("recheckmiss：写进去了、核对没找到（带 recheck），接着连却通了", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  assert.equal(summary(fixture.probe(draft("dev@recheckmiss"))), "host-key");
+  const scan = fixture.hostKeyScan("dev@recheckmiss");
+  assert.ok(scan.ok);
+  const trust = fixture.hostKeyTrust(scan.key.token);
+  assert.ok(trust.ok && trust.recheck !== undefined);
+  assert.equal(summary(fixture.probe(draft("dev@recheckmiss"))), "ok python3=true claude=true login=usable");
+});
+
+test("newhost：确认之后记下了、核对找得到（不带 recheck），接着连就通了", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const scan = fixture.hostKeyScan("dev@newhost");
+  assert.ok(scan.ok);
+  assert.deepEqual(fixture.hostKeyTrust(scan.key.token), { ok: true });
+  assert.equal(summary(fixture.probe(draft("dev@newhost"))), "ok python3=true claude=true login=usable");
+});
+
+test("slowlink：第一条 ssh 交换版本串时超时，自动再试的那条通了；newhost-slowlink 再试之后是第一次连", async () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  assert.equal(summary(await fixture.userProbe(draft("dev@slowlink"), 0)), "ok python3=true claude=true login=usable");
+  assert.equal(summary(await fixture.userProbe(draft("dev@newhost-slowlink"), 0)), "host-key");
+});
+
+test("deadlink：每条都交换版本串时超时，报 timeout，原话是那两行", async () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const probe = await fixture.userProbe(draft("dev@deadlink"), 0);
+  assert.deepEqual(probe, {
+    reachable: false,
+    reason: "timeout",
+    detail: "Connection timed out during banner exchange\nConnection to deadlink port 22 timed out",
+  });
+  assert.equal(summary(fixture.probe(draft("dev@deadlink"))), "timeout");
+});
+
+test("打开页面时自己测的那一次（automatic）：只跑一条、不再试——slowlink 的卡说连不上（线路慢），deadlink 也是；人手点的再试才通", async () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const idOf = (ssh: string) => fixture.add({ name: ssh, ssh, claudeConfigDir: null }).computers.find((c) => c.ssh === ssh)?.id ?? "";
+  const slowId = idOf("dev@slowlink");
+  const deadId = idOf("dev@deadlink");
+  const banner = (host: string) => ({ reachable: false, reason: "timeout", detail: `Connection timed out during banner exchange\nConnection to ${host} port 22 timed out` });
+  assert.deepEqual(await fixture.userProbe({ id: slowId, automatic: true }, 0), banner("slowlink"));
+  assert.deepEqual(await fixture.userProbe({ id: deadId, automatic: true }, 0), banner("deadlink"));
+  assert.equal(summary(await fixture.userProbe({ id: slowId }, 0)), "ok python3=true claude=true login=usable");
+  assert.deepEqual(await fixture.userProbe({ id: deadId }, 0), banner("deadlink"));
+  assert.deepEqual(await fixture.userProbe({ ...draft("dev@slowlink"), automatic: true }, 0), banner("slowlink"));
+});
+
+test("打开页面时自己测的那一次只停一条的工夫，人手点的停两条", async () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const id = fixture.add({ name: "dead", ssh: "dev@deadlink", claudeConfigDir: null }).computers.find((c) => c.ssh === "dev@deadlink")?.id ?? "";
+  let started = Date.now();
+  await fixture.userProbe({ id, automatic: true }, 100);
+  const automatic = Date.now() - started;
+  started = Date.now();
+  await fixture.userProbe({ id }, 100);
+  const clicked = Date.now() - started;
+  assert.ok(automatic >= 95 && automatic < 190, String(automatic));
+  assert.ok(clicked >= 195, String(clicked));
+});
+
+test("别的地址与已有的云电脑：userProbe 同 probe，不停", async () => {
+  const fixture = new RemoteSetupFixture("full", null);
+  const started = Date.now();
+  assert.equal(summary(await fixture.userProbe(draft("dev@team-server"))), "ok python3=true claude=true login=usable");
+  assert.deepEqual(await fixture.userProbe({ id: "gpu-lab" }), fixture.probe({ id: "gpu-lab" }));
+  assert.ok(Date.now() - started < 1_000);
+});
