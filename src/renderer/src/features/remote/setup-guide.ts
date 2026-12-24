@@ -2,10 +2,19 @@
  * 设置 › 云电脑 的纯逻辑（React 无关，配测试）：
  * - 添加云电脑（2026-12-21 起只问 SSH 地址）：连接结果读成下一步、从地址推一个默认的显示名、邀请同事时公钥的类型与注释；
  * - 「还没有服务器？怎么准备一台」那份教程里给人复制的命令。教程只教、不动手：命令由用户自己在服务器上跑，
- *   恒为 POSIX shell（服务器是 Linux）。拼进命令的只有校验过的东西：账号名（白名单）、服务器地址（isSshTarget 之上再收窄到
+ *   恒为 POSIX shell（服务器是 Linux）。拼进命令的只有校验过的东西：账号名（白名单）、服务器地址（parseSshAddress 之上再收窄到
  *   ASCII 字母数字与少数符号）、公钥（parsePublicKey 重新拼出的一行，只含安全字符）。校验不过就不出命令（回 null），不靠转义兜底。
  */
-import { isSshTarget, type CloudProbe, type CloudRetentionDays, type CloudUnreachable, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
+import {
+  parseSshAddress,
+  sameSshAddress,
+  type CloudComputer,
+  type CloudProbe,
+  type CloudRetentionDays,
+  type CloudUnreachable,
+  type PublicKeyParse,
+  type SshAddressProblem,
+} from "../../../../shared/remote-setup.ts";
 import { loginStateOf } from "./cloud-view.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
@@ -17,25 +26,53 @@ export function isAccountName(value: string): boolean {
 
 /**
  * 拼进可复制命令的主机部分：只许 ASCII 字母数字与 . _ : % -（IPv4、带 zone id 的 IPv6、ssh 别名都过）。
- * 比 isSshTarget 严：那条管的是直接交给 ssh 的参数（不经 shell）；这里的串要被人贴进 POSIX shell 或 PowerShell，
+ * 比 parseSshAddress 严：那条管的是直接交给 ssh 的参数（不经 shell）；这里的串要被人贴进 POSIX shell 或 PowerShell，
  * 弯引号（PowerShell 当引号）、逗号（PowerShell 拿它分参数）、! ^ = / 与非 ASCII 字符一律不要
  */
 const COMMAND_HOST = /^[A-Za-z0-9._:%-]+$/;
 const COMMAND_USER = /^[A-Za-z0-9._-]+$/;
 
-/** SSH 目标能不能原样拼进给人复制的命令：先过 isSshTarget，再过上面的窄字符集 */
+/** SSH 地址能不能原样拼进给人复制的文字：先过 parseSshAddress（端口已校验过是 1–65535 的数），再过上面的窄字符集 */
 function isCommandTarget(value: string): boolean {
-  if (!isSshTarget(value)) return false;
-  // isSshTarget 已保证至多一个 @、两边非空
-  const at = value.indexOf("@");
-  const user = at < 0 ? null : value.slice(0, at);
-  const host = at < 0 ? value : value.slice(at + 1);
+  const parsed = parseSshAddress(value);
+  if (!parsed.ok) return false;
+  const { user, host } = parsed.address;
   return COMMAND_HOST.test(host) && (user === null || COMMAND_USER.test(user));
 }
 
-/** 服务器地址（队友怎么找到它）：主机名、IP 或 ssh 配置里的别名；不带用户（用户就是共享账号） */
+/** 服务器地址（队友怎么找到它）：主机名、IP 或 ssh 配置里的别名，可带端口（转发机给的 1.2.3.4:2201）；不带用户（用户就是共享账号） */
 export function isServerHost(value: string): boolean {
   return !value.includes("@") && isCommandTarget(value);
+}
+
+/**
+ * 地址框下面那句说什么（2026-12-24）：空的、合格的不说（null）；端口写坏了、IPv6 带端口各有一句，其余是笼统的那句。
+ * 搭建引导里的服务器地址框（不许带用户）把带了用户的也算笼统的那句
+ */
+export function addressProblemOf(value: string, options?: { serverHost?: boolean }): SshAddressProblem | null {
+  if (value === "") return null;
+  const trimmed = value.trim();
+  const parsed = parseSshAddress(trimmed);
+  if (!parsed.ok) return parsed.problem;
+  return options?.serverHost === true && !isServerHost(trimmed) ? "invalid" : null;
+}
+
+/** 添加时：这个地址是不是已经添加过了（端口 22 与不写算同一台，见 sameSshAddress） */
+export function existingComputerOf<T extends Pick<CloudComputer, "ssh">>(computers: readonly T[], ssh: string): T | undefined {
+  return computers.find((computer) => sameSshAddress(computer.ssh, ssh));
+}
+
+/**
+ * 连不上时要不要补一句「核对一下端口号」：地址写了非 22 的端口，且原因是拒绝连接、或根本没连到的超时（连到了只是慢的不算——
+ * 端口是对的）。要补就回那个端口，不补是 null
+ */
+export function portHintOf(ssh: string, reason: CloudUnreachable, detail: string): number | null {
+  const parsed = parseSshAddress(ssh);
+  const port = parsed.ok ? parsed.address.port : null;
+  if (port === null || port === 22) return null;
+  if (reason === "refused") return port;
+  if (reason === "timeout" && timeoutKindOf(detail) !== "slow") return port;
+  return null;
 }
 
 /** 发给队友的 SSH 目标：共享账号@服务器地址；任一不合法回 null */
@@ -242,10 +279,11 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 /**
  * 不再先问显示名：从 SSH 地址推一个。主机名取第一段（gpubox.lab.example → gpubox）；IP 与带冒号的（IPv6）原样；
- * 截到 40 个字符；与已有的重名时加 -2、-3……（显示名在本机不能重，详情里随时可以改）
+ * 端口不算（dev@gpubox:2201 → gpubox）；截到 40 个字符；与已有的重名时加 -2、-3……（显示名在本机不能重，详情里随时可以改）
  */
 export function defaultComputerName(ssh: string, taken: readonly string[]): string {
-  const host = ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
+  const parsed = parseSshAddress(ssh);
+  const host = parsed.ok ? parsed.address.host : ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
   const first = IPV4.test(host) || host.includes(":") ? host : (host.split(".")[0] ?? "");
   const base = (first === "" ? host : first).slice(0, 40);
   if (!taken.includes(base)) return base;

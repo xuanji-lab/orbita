@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it } from "node:test";
 import {
@@ -17,8 +17,11 @@ import {
   isPersonId,
   isPersonName,
   isSshTarget,
+  parseSshAddress,
   personNameKey,
   personNameProblem,
+  sameSshAddress,
+  sshLogin,
 } from "./remote-setup.ts";
 
 describe("SSH 目标", () => {
@@ -35,12 +38,62 @@ describe("SSH 目标", () => {
   });
 });
 
+describe("SSH 地址可带端口（parseSshAddress）", () => {
+  it("用户@主机:端口 / 主机:端口：拆成用户、主机、端口；交给 ssh 的目标不带端口", () => {
+    deepStrictEqual(parseSshAddress("dev@gpubox:2201"), { ok: true, address: { user: "dev", host: "gpubox", port: 2201 } });
+    deepStrictEqual(parseSshAddress("10.0.0.5:2201"), { ok: true, address: { user: null, host: "10.0.0.5", port: 2201 } });
+    deepStrictEqual(parseSshAddress("gpubox:1"), { ok: true, address: { user: null, host: "gpubox", port: 1 } });
+    deepStrictEqual(parseSshAddress("gpubox:65535"), { ok: true, address: { user: null, host: "gpubox", port: 65535 } });
+    deepStrictEqual(parseSshAddress("gpubox:02201"), { ok: true, address: { user: null, host: "gpubox", port: 2201 } });
+    strictEqual(sshLogin({ user: "dev", host: "gpubox", port: 2201 }), "dev@gpubox");
+    strictEqual(sshLogin({ user: null, host: "10.0.0.5", port: 2201 }), "10.0.0.5");
+    strictEqual(isSshTarget("dev@gpubox:2201"), true);
+  });
+  it("不带端口的照旧：port 是 null，主机原样", () => {
+    deepStrictEqual(parseSshAddress("dev@gpubox"), { ok: true, address: { user: "dev", host: "gpubox", port: null } });
+    deepStrictEqual(parseSshAddress("my-box.tail1234.ts.net"), { ok: true, address: { user: null, host: "my-box.tail1234.ts.net", port: null } });
+  });
+  it("不带方括号的 IPv6（两个以上冒号）照旧合格、整串当主机、不拆端口", () => {
+    for (const v6 of ["::1", "fe80::1", "dev@fe80::1", "fe80::1%en0", "2001:db8::22"]) {
+      const parsed = parseSshAddress(v6);
+      ok(parsed.ok, v6);
+      strictEqual(parsed.address.port, null, v6);
+      strictEqual(parsed.address.host, v6.includes("@") ? v6.slice(v6.indexOf("@") + 1) : v6, v6);
+    }
+  });
+  it("端口写坏了：port（不是笼统的「地址不对」）", () => {
+    for (const bad of ["gpubox:", "gpubox:0", "gpubox:70000", "gpubox:65536", "gpubox:22a", "gpubox:-1", "dev@gpubox:+22", "gpubox:022010"]) {
+      deepStrictEqual(parseSshAddress(bad), { ok: false, problem: "port" }, bad);
+      strictEqual(isSshTarget(bad), false, bad);
+    }
+  });
+  it("方括号写法（IPv6 带端口）：ipv6-port；冒号前没有主机、其余老规矩：invalid", () => {
+    for (const v6 of ["[::1]:22", "dev@[fe80::1]:2201", "[::1]"]) deepStrictEqual(parseSshAddress(v6), { ok: false, problem: "ipv6-port" }, v6);
+    for (const bad of [":2201", "dev@:2201", "", " gpubox:22", "a b:22", "-p:22", "a@b@c:22", "gpubox:22;x", "[::1]:22;x", 7]) {
+      deepStrictEqual(parseSshAddress(bad), { ok: false, problem: "invalid" }, String(bad));
+    }
+  });
+  it("同一台：端口 22 与不写相同；别的端口、别的用户不同", () => {
+    strictEqual(sameSshAddress("dev@gpubox", "dev@gpubox:22"), true);
+    strictEqual(sameSshAddress("dev@gpubox:22", "dev@gpubox"), true);
+    strictEqual(sameSshAddress("dev@gpubox:2201", "dev@gpubox:02201"), true);
+    strictEqual(sameSshAddress("dev@gpubox", "dev@gpubox:2201"), false);
+    strictEqual(sameSshAddress("dev@gpubox:2201", "dev@gpubox:2202"), false);
+    strictEqual(sameSshAddress("dev@gpubox", "ops@gpubox"), false);
+    strictEqual(sameSshAddress("gpubox", "dev@gpubox"), false);
+    strictEqual(sameSshAddress("gpubox:", "gpubox:"), true);
+    strictEqual(sameSshAddress("gpubox:", "gpubox"), false);
+  });
+});
+
 describe("配置与新建的入参", () => {
   it("草稿：名字、SSH 目标、登录目录（null 或绝对路径）", () => {
     strictEqual(isCloudComputerDraft({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null }), true);
     strictEqual(isCloudComputerDraft({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: "/home/dev/.claude" }), true);
     strictEqual(isCloudComputerDraft({ name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: "relative" }), false);
     strictEqual(isCloudComputerDraft({ name: " ", ssh: "gpubox", claudeConfigDir: null }), false);
+    strictEqual(isCloudComputerDraft({ name: "gpubox", ssh: "dev@gpubox:2201", claudeConfigDir: null }), true);
+    strictEqual(isCloudComputerDraft({ name: "gpubox", ssh: "dev@gpubox:0", claudeConfigDir: null }), false);
   });
   it("探测：按 id 或按草稿", () => {
     strictEqual(isCloudProbeArgs({ id: "gpubox" }), true);

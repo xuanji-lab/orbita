@@ -71,7 +71,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { personNameKey } from "../../shared/remote-setup.ts";
+import { parseSshAddress, personNameKey } from "../../shared/remote-setup.ts";
 import {
   noteActionAllowed,
   type RemoteNote,
@@ -1515,6 +1515,9 @@ export class RemoteChatFixture {
 //   登录已过期 / 看不出登录
 // - 主机名里带 teambox → 通了，名册里已经有 Alex Lin（另一台设备起的）与 Sam Lee：演查重与「这是我」
 // - 主机名里带 old → timeout（没连到）；带 nohost → not-found
+// - 地址可带端口（2026-12-24），任何一种都照样走（dev@newhost:2201 也是第一次连）。确认过的指纹同 OpenSSH 按 [主机]:端口 记：
+//   同一主机换个端口要再确认一次。主机名里带 portbox → 只在 2201 端口上有 ssh：dev@portbox:2201 通了（之后照其余规则），
+//   不写端口或别的端口一律拒绝连接（演「拒绝连接、核对端口」那半句）
 // - 慢线路（设置页的探测，草稿与已保存的都算；每次模拟的 ssh 停 10 秒）：人手点的（添加时的连接、再试一次、编辑里的测试连接）
 //   走真实一支的 patientExecutor，打开页面时每张卡自己测的那一次（automatic）只跑一条、不再试。
 //   主机名里带 slowlink → 每次连接的第一条 ssh 交换版本串时超时、人手点的自动再试那条通了（之后照其余规则，
@@ -1599,8 +1602,23 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
   ];
 }
 
+/** 地址里的主机（不带用户与端口） */
 function hostOf(ssh: string): string {
+  const parsed = parseSshAddress(ssh);
+  if (parsed.ok) return parsed.address.host;
   return ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
+}
+
+/** 地址里的端口（没写是 22） */
+function portOf(ssh: string): number {
+  const parsed = parseSshAddress(ssh);
+  return (parsed.ok ? parsed.address.port : null) ?? 22;
+}
+
+/** known_hosts 里认这台的名字：同 OpenSSH，非 22 端口记成 [主机]:端口（确认过的按它记） */
+function knownNameOf(ssh: string): string {
+  const port = portOf(ssh);
+  return port === 22 ? hostOf(ssh) : `[${hostOf(ssh)}]:${String(port)}`;
 }
 
 function field(bytes: Buffer): Buffer {
@@ -1620,9 +1638,12 @@ function fixtureHostFingerprint(host: string): string {
 }
 
 /** 交换版本串时超时：Windows 自带 OpenSSH 9.5 在慢而丢包的线路上打出来的两行 */
-function bannerTimeout(host: string): string {
-  return `Connection timed out during banner exchange\nConnection to ${host} port 22 timed out`;
+function bannerTimeout(host: string, port: number): string {
+  return `Connection timed out during banner exchange\nConnection to ${host} port ${String(port)} timed out`;
 }
+
+/** portbox 只在这个端口上有 ssh */
+const PORTBOX_PORT = 2201;
 
 /** 示例数据里「本机的 known_hosts」（只出现在原话里，从不读写） */
 const FIXTURE_KNOWN_HOSTS = "/Users/alex/.ssh/known_hosts";
@@ -1633,6 +1654,11 @@ const SLOW_ATTEMPT_MS = 10_000;
 function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): CloudProbe {
   const user = draft.ssh.includes("@") ? draft.ssh.slice(0, draft.ssh.indexOf("@")) : "";
   const host = hostOf(draft.ssh);
+  const port = portOf(draft.ssh);
+  // 拒绝连接在登录之前（TCP 就没连上）
+  if (host.includes("portbox") && port !== PORTBOX_PORT) {
+    return { reachable: false, reason: "refused", detail: `ssh: connect to host ${host} port ${String(port)}: Connection refused` };
+  }
   if (user === "alice" || host.includes("nokey") || host.includes("nolocalkey")) {
     return { reachable: false, reason: "no-key", detail: `${draft.ssh}: Permission denied (publickey).` };
   }
@@ -1643,12 +1669,12 @@ function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): Cl
       detail: `@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key verification failed.`,
     };
   }
-  if (host.includes("truststuck") || ((host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss")) && !trusted.has(host))) {
+  if (host.includes("truststuck") || ((host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss")) && !trusted.has(knownNameOf(draft.ssh)))) {
     return { reachable: false, reason: "host-key", detail: `No ED25519 host key is known for ${host} and you have requested strict checking.\nHost key verification failed.` };
   }
-  if (host.includes("deadlink")) return { reachable: false, reason: "timeout", detail: bannerTimeout(host) };
+  if (host.includes("deadlink")) return { reachable: false, reason: "timeout", detail: bannerTimeout(host, port) };
   if (host.includes("nohost")) return { reachable: false, reason: "not-found", detail: `ssh: Could not resolve hostname ${host}: nodename nor servname provided, or not known` };
-  if (host.includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port 22: Operation timed out` };
+  if (host.includes("old")) return { reachable: false, reason: "timeout", detail: `ssh: connect to host ${host} port ${String(port)}: Operation timed out` };
   const now = Date.now();
   const usable: CloudLoginDir = { dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS };
   const retention: CloudRetention = { dir: `${HOME}/.claude`, days: "default" };
@@ -1872,7 +1898,7 @@ export class RemoteSetupFixture {
     const simulated = async (): Promise<SshExecResult> => {
       tries += 1;
       await new Promise((resolve) => setTimeout(resolve, attemptMs));
-      if (host.includes("deadlink") || tries === 1) return { code: 255, stdout: "", stderr: bannerTimeout(host), timedOut: false, spawnError: null };
+      if (host.includes("deadlink") || tries === 1) return { code: 255, stdout: "", stderr: bannerTimeout(host, portOf(ssh)), timedOut: false, spawnError: null };
       return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
     };
     const exec = args.automatic === true ? simulated : patientExecutor(simulated);
@@ -1898,7 +1924,8 @@ export class RemoteSetupFixture {
     const host = hostOf(ssh);
     if (host.includes("changedhost")) return { ok: false, failure: "changed", detail: "this computer already knows a different host key for " + host };
     const token = randomBytes(16).toString("hex");
-    this.pendingHostKeys.set(token, host);
+    // 记的是 known_hosts 里的名字（非 22 端口是 [主机]:端口）；指纹只看主机（同一台机器、同一把钥）
+    this.pendingHostKeys.set(token, knownNameOf(ssh));
     return { ok: true, key: { token, type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(host) } };
   }
 

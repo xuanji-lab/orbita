@@ -19,10 +19,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
-import type { CloudUnreachable } from "../../shared/remote-setup.ts";
+import { parseSshAddress, sshLogin, type CloudUnreachable } from "../../shared/remote-setup.ts";
 
 export interface SshExecRequest {
-  /** ssh 目标（remote.json 的 ssh 字段，如 100.64.0.10 或 dev@host） */
+  /** ssh 地址（remote.json 的 ssh 字段，如 100.64.0.10、dev@host 或 dev@host:2201；spawn 前由 sshTargetArgs 拆端口） */
   target: string;
   /** 远端命令串（动态部分必须已用 quotePosix 包好） */
   command: string;
@@ -59,6 +59,17 @@ export function quotePosix(value: string): string {
 /** 后台连接等连上的秒数（离线要发现得快） */
 const CONNECT_TIMEOUT_S = 8;
 
+/**
+ * 地址 → ssh 命令行末尾的「端口 + -- + 目标」（2026-12-24）。地址带端口（dev@host:2201）时给 `-p 2201 -- dev@host`：
+ * ssh 不认 `主机:端口` 这种写法，原样交过去它会去解析一个叫 host:2201 的主机。不带端口的原样 `-- 地址`，同以前。
+ * 本机所有为一台云电脑 spawn 的 ssh（一次性、流式、读主机指纹、ssh -G）都经过这里
+ */
+export function sshTargetArgs(target: string): string[] {
+  const parsed = parseSshAddress(target);
+  if (!parsed.ok || parsed.address.port === null) return ["--", target];
+  return ["-p", String(parsed.address.port), "--", sshLogin(parsed.address)];
+}
+
 /** ssh 参数（纯函数，测试直接断言）。controlPath 为 null（win32）时不开连接复用 */
 export function buildSshArgs(target: string, controlPath: string | null, connectTimeoutS: number = CONNECT_TIMEOUT_S): string[] {
   const args = [
@@ -71,8 +82,8 @@ export function buildSshArgs(target: string, controlPath: string | null, connect
   if (controlPath !== null) {
     args.push("-o", "ControlMaster=auto", "-o", `ControlPath=${controlPath}`, "-o", "ControlPersist=60");
   }
-  // "--" 之后是目标：目标以 - 开头也不会被当选项
-  args.push("--", target);
+  // "--" 之后是目标：目标以 - 开头也不会被当选项；带端口的拆成 -p（见 sshTargetArgs）
+  args.push(...sshTargetArgs(target));
   return args;
 }
 
@@ -183,7 +194,7 @@ export function patientExecutor(exec: SshExecutor, now: () => number = () => Dat
 
 /**
  * 控制 socket 的路径：tmpdir 下按 uid 一个短目录，文件名是目标的哈希（目标可能很长，
- * unix socket 路径有限长，见文件头）。目录权限 0700——socket 能被别人用就等于 ssh 身份借出去了。
+ * unix socket 路径有限长，见文件头）。哈希的是整个地址（含端口）：只差端口的两台各用各的连接。目录权限 0700——socket 能被别人用就等于 ssh 身份借出去了。
  */
 export function controlSocketPath(target: string, baseDir: string): string {
   const hash = createHash("sha256").update(target).digest("hex").slice(0, 16);

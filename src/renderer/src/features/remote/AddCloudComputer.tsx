@@ -1,6 +1,6 @@
 /**
  * 设置 › 云电脑 › 添加（2026-12-21 起一条路）：不再先问「这台服务器是谁的」。主人与同事看到的是同一屏——
- * 一个输入框（SSH 地址：主机 或 用户@主机）+「连接」。连一次之后：
+ * 一个输入框（SSH 地址：主机 或 用户@主机，可带 :端口）+「连接」。连一次之后：
  * - 通了：用从地址推出的显示名加上（详情里随时改名），接着在下面起名（同原来的起名面板：查重、「这是我」），起好就完了；
  *   连上了但没找到 Claude Code / 登录过期 / 看不出登录时，起名面板上方一句话说出来、不挡；
  * - 没有 python3：一句话、再试一次（Orbita 的助手要它，起不了名）；
@@ -10,13 +10,13 @@
  */
 import { useState } from "react";
 import type { CloudProbe, CloudSettings } from "@shared/remote-setup";
-import { isSshTarget } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
 import { Unreachable, Waiting } from "./ConnectHelp.tsx";
-import { connectStepOf, defaultComputerName, type HostKeyConfirmed } from "./setup-guide.ts";
+import { AddressHint } from "./SetupGuide.tsx";
+import { addressProblemOf, connectStepOf, defaultComputerName, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
 type Phase =
   | { s: "idle" }
@@ -41,8 +41,10 @@ export function AddCloudComputer(props: {
   /** 这一屏上确认过主机指纹的那一次 */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const trimmed = ssh.trim();
-  const valid = isSshTarget(trimmed);
-  const existing = props.settings.computers.find((computer) => computer.ssh === trimmed);
+  const problem = addressProblemOf(ssh);
+  const valid = ssh !== "" && problem === null;
+  // 端口 22 与不写算同一台（dev@gpubox:22 与 dev@gpubox）
+  const existing = valid ? existingComputerOf(props.settings.computers, trimmed) : undefined;
   const busy = phase.s === "connecting" || phase.s === "adding";
   const result = phase.s === "result" ? phase : null;
 
@@ -108,11 +110,7 @@ export function AddCloudComputer(props: {
             {c.connect}
           </button>
         </span>
-        {ssh !== "" && !valid && (
-          <span className="cloud-field-hint" data-bad>
-            {t.cloud.sshInvalid}
-          </span>
-        )}
+        <AddressHint problem={problem} invalid={t.cloud.sshInvalid} />
         {existing !== undefined && <span className="cloud-field-hint">{c.already(existing.name)}</span>}
       </label>
       {phase.s === "connecting" && <Waiting label={t.cloud.checking} />}

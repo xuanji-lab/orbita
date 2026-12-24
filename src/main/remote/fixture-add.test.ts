@@ -193,3 +193,36 @@ test("别的地址与已有的云电脑：userProbe 同 probe，不停", async (
   assert.deepEqual(await fixture.userProbe({ id: "gpu-lab" }), fixture.probe({ id: "gpu-lab" }));
   assert.ok(Date.now() - started < 1_000);
 });
+
+test("地址带端口（2026-12-24）：每种状态带上 :2201 走的是同一屏（portbox 以外）", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const addresses = ["dev@nokey-box", "alice@labbox", "dev@newhost", "dev@changedhost", "dev@noclaude-box", "dev@nopython-box", "dev@nohost", "dev@old-box", "dev@team-server"];
+  assert.deepEqual(
+    addresses.map((ssh) => summary(fixture.probe(draft(`${ssh}:2201`)))),
+    addresses.map((ssh) => summary(fixture.probe(draft(ssh)))),
+  );
+  const timeout = fixture.probe(draft("dev@old-box:2201"));
+  assert.ok(!timeout.reachable && timeout.detail.includes("port 2201"), JSON.stringify(timeout));
+});
+
+test("地址带端口：确认过的指纹按 [主机]:端口 记——确认 newhost:2201 之后它通了，newhost 与 newhost:2202 还要确认；指纹只看主机", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const scan = fixture.hostKeyScan("dev@newhost:2201");
+  assert.ok(scan.ok);
+  const plain = fixture.hostKeyScan("dev@newhost");
+  assert.ok(plain.ok);
+  assert.equal(scan.key.fingerprint, plain.key.fingerprint);
+  assert.deepEqual(fixture.hostKeyTrust(scan.key.token), { ok: true });
+  assert.equal(summary(fixture.probe(draft("dev@newhost:2201"))), "ok python3=true claude=true login=usable");
+  assert.equal(summary(fixture.probe(draft("dev@newhost"))), "host-key");
+  assert.equal(summary(fixture.probe(draft("dev@newhost:2202"))), "host-key");
+});
+
+test("portbox：只在 2201 上有 ssh——dev@portbox:2201 通了，不写端口与别的端口拒绝连接，原话里是那个端口", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  assert.equal(summary(fixture.probe(draft("dev@portbox:2201"))), "ok python3=true claude=true login=usable");
+  const plain = fixture.probe(draft("dev@portbox"));
+  assert.deepEqual(plain, { reachable: false, reason: "refused", detail: "ssh: connect to host portbox port 22: Connection refused" });
+  const other = fixture.probe(draft("dev@portbox:2202"));
+  assert.deepEqual(other, { reachable: false, reason: "refused", detail: "ssh: connect to host portbox port 2202: Connection refused" });
+});

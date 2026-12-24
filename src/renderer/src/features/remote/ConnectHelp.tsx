@@ -18,7 +18,7 @@ import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { CopyBox, useLocalKey } from "./SetupGuide.tsx";
-import { createGate, hostKeyStepOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { createGate, hostKeyStepOf, portHintOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
 /** 等了这么久还没结果，补一句「线路慢时会多等一会儿、自动再试一次」（第一次连接要等到 15 秒才算超时） */
 const STILL_TRYING_MS = 8_000;
@@ -147,11 +147,17 @@ function ChangedHostKey(props: { ssh: string; detail: string }) {
   );
 }
 
+/** 地址带非默认端口、又是拒绝 / 没连到时补的那半句（见 setup-guide.ts portHintOf）；不补是空串 */
+function portHint(text: { checkPort: (port: number) => string }, ssh: string, reason: CloudUnreachable, detail: string): string {
+  const port = portHintOf(ssh, reason, detail);
+  return port === null ? "" : ` ${text.checkPort(port)}`;
+}
+
 /** 超时：按原话说是连到了没答完，还是根本没连到；后面跟下一步 */
 function TimeoutWhy(props: { ssh: string; detail: string }) {
   const t = useT();
   const slow = timeoutKindOf(props.detail) === "slow";
-  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${t.cloud.next.timeout(slow)}`}</Why>;
+  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${t.cloud.next.timeout(slow)}${portHint(t.cloud, props.ssh, "timeout", props.detail)}`}</Why>;
 }
 
 type HostKeyState =
@@ -309,7 +315,7 @@ export function Unreachable(props: {
       {props.reason === "timeout" ? (
         <TimeoutWhy ssh={props.ssh} detail={props.detail} />
       ) : (
-        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}`}</Why>
+        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>
       )}
       <RawDetail detail={props.detail} />
       <RetryButton onRetry={props.onRetry} busy={props.busy} />

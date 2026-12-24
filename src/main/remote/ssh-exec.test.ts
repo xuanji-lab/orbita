@@ -10,6 +10,7 @@ import {
   patientExecutor,
   quotePosix,
   spawnLineStream,
+  sshTargetArgs,
   type SshExecRequest,
   type SshExecResult,
   type SshStreamExit,
@@ -32,6 +33,22 @@ describe("buildSshArgs", () => {
       "--",
       "100.64.0.10",
     ]);
+  });
+
+  test("地址带端口：-p 端口 在 -- 之前，-- 之后是不带端口的 用户@主机；其余参数与不带端口的一样", () => {
+    const plain = buildSshArgs("dev@gpubox", "/tmp/x/cm-abc");
+    const withPort = buildSshArgs("dev@gpubox:2201", "/tmp/x/cm-abc");
+    assert.deepEqual(withPort.slice(-4), ["-p", "2201", "--", "dev@gpubox"]);
+    assert.deepEqual(withPort.slice(0, -4), plain.slice(0, -2));
+    assert.deepEqual(buildSshArgs("10.0.0.5:2201", null).slice(-4), ["-p", "2201", "--", "10.0.0.5"]);
+    assert.ok(!withPort.some((arg) => arg.includes(":2201")), withPort.join(" "));
+  });
+
+  test("sshTargetArgs：不带端口与 IPv6 字面量原样；:22 也给 -p 22；不合格的不拆（原样在 -- 之后）", () => {
+    assert.deepEqual(sshTargetArgs("dev@gpubox"), ["--", "dev@gpubox"]);
+    assert.deepEqual(sshTargetArgs("dev@fe80::1"), ["--", "dev@fe80::1"]);
+    assert.deepEqual(sshTargetArgs("gpubox:22"), ["-p", "22", "--", "gpubox"]);
+    assert.deepEqual(sshTargetArgs("-oProxyCommand=x"), ["--", "-oProxyCommand=x"]);
   });
 
   test("没有控制 socket（win32）：不开连接复用", () => {
@@ -168,6 +185,9 @@ describe("controlSocketPath", () => {
     const a = controlSocketPath("100.64.0.10", "/tmp/orbita-ssh-501");
     assert.equal(a, controlSocketPath("100.64.0.10", "/tmp/orbita-ssh-501"));
     assert.notEqual(a, controlSocketPath("dev@100.64.0.10", "/tmp/orbita-ssh-501"));
+    // 只差端口的两台不共用一条连接
+    assert.notEqual(controlSocketPath("dev@100.64.0.10", "/tmp/orbita-ssh-501"), controlSocketPath("dev@100.64.0.10:2201", "/tmp/orbita-ssh-501"));
+    assert.notEqual(controlSocketPath("dev@100.64.0.10:2201", "/tmp/orbita-ssh-501"), controlSocketPath("dev@100.64.0.10:2202", "/tmp/orbita-ssh-501"));
     assert.ok(a.length < 86, `socket 路径要远低于 macOS 的 104 上限：${a.length}`);
   });
 });
@@ -201,6 +221,7 @@ describe("流式执行器", () => {
     assert.deepEqual(args.slice(0, 4), ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
     assert.ok(!args.some((arg) => arg.startsWith("ControlMaster")));
     assert.deepEqual(args.slice(-2), ["--", "host"]);
+    assert.deepEqual(buildSshStreamArgs("dev@host:2201", null).slice(-4), ["-p", "2201", "--", "dev@host"]);
   });
 
   test("spawnLineStream：跨块的半行攒到换行再给、CRLF 去掉、空行跳过；kill 后 onExit 恰好一次且标 killed", async () => {

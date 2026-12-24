@@ -15,7 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import "../settings/providers-view.css";
 import "./cloud.css";
 import type { CloudComputer, CloudComputerDraft, CloudNameResult, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
-import { isCloudComputerName, isSshTarget, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
+import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
@@ -27,8 +27,8 @@ import { AddCloudComputer } from "./AddCloudComputer.tsx";
 import { Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
 import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
-import { ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
-import type { HostKeyConfirmed } from "./setup-guide.ts";
+import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
+import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
 /** 墙下展开的是哪一块：添加（只问地址）/ 教程 / 编辑某一台 */
 type Editing = { kind: "add"; ssh: string } | { kind: "prepare" } | { kind: "edit"; computer: CloudComputer } | null;
@@ -519,7 +519,8 @@ function CloudEditor(props: {
   /** 在这个表单里确认过主机指纹的那一次 */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const probe = tested ?? props.probe ?? null;
-  const sshOk = isSshTarget(ssh.trim());
+  const sshProblem = addressProblemOf(ssh);
+  const sshOk = ssh !== "" && sshProblem === null;
   const draft: CloudComputerDraft = { name: name.trim(), ssh: ssh.trim(), claudeConfigDir: loginDir };
   const valid = isCloudComputerName(name) && sshOk;
   // 只有候选全是明确过期的才提示（看不出的 unknown 照样能用）
@@ -563,7 +564,7 @@ function CloudEditor(props: {
             {t.cloud.test}
           </button>
         </span>
-        {ssh !== "" && !sshOk && <span className="cloud-field-hint" data-bad>{t.cloud.sshInvalid}</span>}
+        <AddressHint problem={sshProblem} invalid={t.cloud.sshInvalid} />
       </label>
       {testing && <Waiting label={t.cloud.checking} />}
       {tested !== null &&
