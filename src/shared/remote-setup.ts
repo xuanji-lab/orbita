@@ -18,7 +18,10 @@ export interface CloudComputer {
   id: string;
   /** 显示名；共享工作区快照里的 `RemoteWorkspace.host` 就是它 */
   name: string;
-  /** SSH 目标：`主机` 或 `用户@主机`（主机可以是 Tailscale 名、IP、~/.ssh/config 里的别名） */
+  /**
+   * SSH 地址：`主机`、`用户@主机`，可选带端口 `主机:端口` / `用户@主机:端口`（主机可以是 Tailscale 名、IP、~/.ssh/config 里的别名）。
+   * 端口就存在这一个串里（2026-12-24）：给人看、给同事复制的都是它；真正 spawn ssh 时才拆成 `-p 端口` 与 `用户@主机`（parseSshAddress）
+   */
   ssh: string;
   /**
    * 用哪个 Claude Code 登录目录（CLAUDE_CONFIG_DIR）。null = 自动：探测时选第一个可用的。
@@ -344,16 +347,75 @@ export const remoteSetupPushChannels = {
 
 const SSH_FORBIDDEN = /[\s;|&<>`$(){}[\]\\'"*?~#]/;
 
+/** 拆开的 SSH 地址。port = null：没写端口（用 ssh 配置里的，通常是 22） */
+export interface SshAddress {
+  user: string | null;
+  host: string;
+  port: number | null;
+}
+
 /**
- * SSH 目标：非空、≤255、不以 - 开头（不被当成选项）、不含空白与 shell 元字符（与 remote.json 解析同一条）。
- * 形状是 `主机` 或 `用户@主机`，至多一个 @。
+ * 地址不合格的原因（界面按它说不同的话）：
+ * - port：写了端口、但不是 1–65535 的十进制数（`主机:`、`主机:0`、`主机:70000`、`主机:22a`、`主机:-1`）；
+ * - ipv6-port：方括号写法（`[::1]:22`）。IPv6 带端口这一步还不支持，不带端口的 IPv6 照旧直接写；
+ * - invalid：其余（空白、shell 元字符、多个 @、选项开头……）
  */
-export function isSshTarget(value: unknown): value is string {
-  if (typeof value !== "string") return false;
+export type SshAddressProblem = "invalid" | "port" | "ipv6-port";
+
+export type SshAddressParse = { ok: true; address: SshAddress } | { ok: false; problem: SshAddressProblem };
+
+/** 方括号写法：[v6] / [v6]:端口，前面可带 用户@ */
+const BRACKETED = /^(?:[^@[\]]+@)?\[[^\]]*\](?::.*)?$/;
+
+/**
+ * SSH 地址 → 用户 / 主机 / 端口（2026-12-24 起可带端口）。整串的规矩同以前：非空、≤255、不以 - 开头（不被当成选项）、
+ * 不含空白与 shell 元字符（与 remote.json 解析同一条），至多一个 @、两边非空。
+ * 主机部分恰好一个冒号 = `主机:端口`；两个及以上 = 不带端口的 IPv6 字面量（`fe80::1`，以前就能写，照旧原样当主机）。
+ * 端口只认十进制数字、1–65535；前导零按数值算（02201 即 2201）
+ */
+export function parseSshAddress(value: unknown): SshAddressParse {
+  if (typeof value !== "string") return { ok: false, problem: "invalid" };
   const v = value.trim();
-  if (v === "" || v.length > 255 || v !== value || v.startsWith("-") || SSH_FORBIDDEN.test(v)) return false;
+  if (v === "" || v.length > 255 || v !== value || v.startsWith("-")) return { ok: false, problem: "invalid" };
+  if (SSH_FORBIDDEN.test(v)) {
+    // 方括号本身在禁用字符里：除了方括号再没别的毛病的方括号写法，才说「IPv6 带端口还不支持」
+    return BRACKETED.test(v) && !SSH_FORBIDDEN.test(v.replace(/[[\]]/g, "")) ? { ok: false, problem: "ipv6-port" } : { ok: false, problem: "invalid" };
+  }
   const at = v.split("@");
-  return at.length <= 2 && at.every((part) => part !== "");
+  if (at.length > 2 || at.some((part) => part === "")) return { ok: false, problem: "invalid" };
+  const user = at.length === 2 ? (at[0] ?? "") : null;
+  const rest = at[at.length - 1] ?? "";
+  const colons = rest.split(":").length - 1;
+  if (colons !== 1) return { ok: true, address: { user, host: rest, port: null } };
+  const [host = "", portText = ""] = rest.split(":");
+  if (host === "") return { ok: false, problem: "invalid" };
+  if (!/^[0-9]{1,5}$/.test(portText)) return { ok: false, problem: "port" };
+  const port = Number(portText);
+  if (port < 1 || port > 65535) return { ok: false, problem: "port" };
+  return { ok: true, address: { user, host, port } };
+}
+
+/** SSH 地址合格（见 parseSshAddress） */
+export function isSshTarget(value: unknown): value is string {
+  return parseSshAddress(value).ok;
+}
+
+/** 交给 ssh 的目标：`用户@主机`（不带端口；端口走 -p） */
+export function sshLogin(address: SshAddress): string {
+  return address.user === null ? address.host : `${address.user}@${address.host}`;
+}
+
+/**
+ * 两个地址是不是同一台：用户、主机原样比，端口 22 与不写算同一个（ssh 的默认端口）。
+ * 不合格的地址只和一字不差的自己相同
+ */
+export function sameSshAddress(a: string, b: string): boolean {
+  if (a === b) return true;
+  const x = parseSshAddress(a);
+  const y = parseSshAddress(b);
+  if (!x.ok || !y.ok) return false;
+  const port = (address: SshAddress): number => address.port ?? 22;
+  return x.address.user === y.address.user && x.address.host === y.address.host && port(x.address) === port(y.address);
 }
 
 /** 显示名：去掉首尾空白后 1–40 个字符 */
