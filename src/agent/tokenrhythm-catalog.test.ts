@@ -2,7 +2,7 @@
  * 基元律动目录适配的测试：解析与过滤、字段映射、官方单价、注册进 pi 运行时、
  * 缓存与拉取退回。样本取自 2026-10-24 的真实抓取（字段名与取值照抄，只裁剪条数）。
  */
-import { test, describe } from "node:test";
+import { after, test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -293,11 +293,17 @@ describe("官方美元单价 —— 复用 officialRates，日期后缀去掉再
   });
 });
 
+// 本文件的运行时共用一个临时目录，各拿一份没人碰过的凭据文件；跑完统一删（测试失败也删）
+const authRoot = mkdtempSync(join(tmpdir(), "orbita-tokenrhythm-"));
+let authSeq = 0;
+after(() => rmSync(authRoot, { recursive: true, force: true }));
+
 /** 真 pi 运行时（不读 ~/.pi/agent、不联网），whitelist-consistency.test 同款 */
 async function freshRuntime(): Promise<ModelRuntime> {
+  authSeq += 1;
   return ModelRuntime.create({
     modelsPath: null,
-    authPath: join(mkdtempSync(join(tmpdir(), "orbita-tokenrhythm-")), "auth.json"),
+    authPath: join(authRoot, `auth-${authSeq}.json`),
   });
 }
 
