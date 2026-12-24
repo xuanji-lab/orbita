@@ -1,12 +1,12 @@
 /**
- * 云电脑设置与共享工作区登记的主进程实现（契约在 shared/remote-setup.ts）：
- * - 云电脑配置的增删改：读改写 `<configDir>/remote.json`（原子写，写操作串行），改完立刻
+ * 互联电脑设置与共享工作区登记的主进程实现（契约在 shared/remote-setup.ts）：
+ * - 互联电脑配置的增删改：读改写 `<configDir>/remote.json`（原子写，写操作串行），改完立刻
  *   触发一次侧栏快照同步；
- * - 我在每台云电脑上的身份（2026-12-18）：起名 / 改名（助手 name-set 在云电脑的名册里查重并写入，成功后
- *   本机记下 id 与名字）、认领名册里已有的一条（「这是我」，助手 whoami 核对它还在）。身份按云电脑各算各的；
+ * - 我在每台互联电脑上的身份（2026-12-18）：起名 / 改名（助手 name-set 在互联电脑的名册里查重并写入，成功后
+ *   本机记下 id 与名字）、认领名册里已有的一条（「这是我」，助手 whoami 核对它还在）。身份按互联电脑各算各的；
  *   连不上时本机记着的不动。添加时起好名字才写进 remote.json（addNamed，2026-12-24），不先存一台没起名的；
  * - 探测（测试连接）：连不连得上（细分原因码）、名册里的我与全体、家目录、claude 在不在（只看路径可执行，绝不运行）、
- *   python3、Claude Code 登录目录候选（只读「有没有非空令牌 / 到期时刻」，令牌不出云电脑）；
+ *   python3、Claude Code 登录目录候选（只读「有没有非空令牌 / 到期时刻」，令牌不出互联电脑）；
  * - 登录目录的自动选择：配置里 claudeConfigDir 为 null 时，发话用探测选出的 loginDir（按主机缓存
  *   5 分钟，不每次发话都探测）。usable 优先、其次 unknown（看不出 ≠ 没登录：登录可能在 macOS 钥匙串、
  *   环境变量或 apiKeyHelper 里，2026-12-20）；候选全是明确过期的 expired 时发话直接失败，不照样起回合——
@@ -17,7 +17,7 @@
  *   起名、认领、探测时把本机的公钥（ssh 默认身份的 *.pub，localKeys）报给助手，助手只记 authorized_keys 里确实有的那几把；
  *   助手说我被移除了（removed）：丢掉本机记着的「我」，重新起名时换一个新 id；
  * - 邀请同事（2026-12-21）：把同事的公钥经已有的连接追加到这个账号的 authorized_keys（助手 authorize-key，
- *   主进程与助手各校验一遍）；读云电脑自己的主机密钥指纹放进邀请消息（助手 host-keys，不做未认证的扫描）。
+ *   主进程与助手各校验一遍）；读互联电脑自己的主机密钥指纹放进邀请消息（助手 host-keys，不做未认证的扫描）。
  */
 import { randomBytes } from "node:crypto";
 import type {
@@ -59,7 +59,7 @@ import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./wor
 
 /** 发话前「用哪个登录目录」的结论 */
 export type LoginResolution =
-  /** claudeConfigDir = null：用云电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
+  /** claudeConfigDir = null：用互联电脑上 claude 的默认登录（~/.claude），不设 CLAUDE_CONFIG_DIR */
   | { ok: true; claudeConfigDir: string | null }
   | { ok: false; failure: "offline" | "no-login"; detail: string };
 
@@ -69,11 +69,11 @@ export interface CloudSetupDeps {
   /** 配置 / 名单变了：立刻同步一次侧栏快照 */
   requestSidebarSync: () => void;
   /**
-   * 一台云电脑从配置里移除了（共享到它的关联已随之从 remote.json 删掉）：上传服务据此停掉这些关联的定时器与在途状态。
+   * 一台互联电脑从配置里移除了（共享到它的关联已随之从 remote.json 删掉）：上传服务据此停掉这些关联的定时器与在途状态。
    * 不传 = 没有上传服务（测试）
    */
   onComputerRemoved?: (computerId: string) => void;
-  /** 一个共享工作区从这台云电脑上移除了（本机据此删掉它下面的会话缓存）。不传 = 不管 */
+  /** 一个共享工作区从这台互联电脑上移除了（本机据此删掉它下面的会话缓存）。不传 = 不管 */
   onWorkspaceRemoved?: (computerId: string, dir: string) => void;
   now?: () => number;
   /** 本机记着的名册存在哪（<configDir>/remote-roster.json）；不传 = 只在内存里（测试） */
@@ -147,7 +147,7 @@ function parseRetentionDays(raw: unknown): CloudRetentionDays | null {
 }
 
 /**
- * Orbita 在这台云电脑上用的登录目录的保留天数：用的那个（配置的，或自动选中的第一个可用的）；
+ * Orbita 在这台互联电脑上用的登录目录的保留天数：用的那个（配置的，或自动选中的第一个可用的）；
  * 自动又一个可用的都没有时，回落到家目录下 .claude（claude 不设 CLAUDE_CONFIG_DIR 时的默认位置）
  */
 function retentionOf(rawDirs: unknown, used: CloudLoginDir | null, home: string): CloudRetention | undefined {
@@ -238,7 +238,7 @@ export class CloudSetupService {
   add(draft: CloudComputerDraft): Promise<CloudSettings> {
     return this.mutate((config) => {
       const name = draft.name.trim();
-      if (config.hosts.some((host) => host.name === name)) throw new Error(`a cloud computer named "${name}" already exists`);
+      if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
       return { ...config, hosts: [...config.hosts, host] };
     });
@@ -248,8 +248,8 @@ export class CloudSetupService {
     this.probes.delete(update.id);
     return this.mutate((config) => {
       const name = update.name.trim();
-      if (!config.hosts.some((host) => host.id === update.id)) throw new Error(`no cloud computer with id ${update.id}`);
-      if (config.hosts.some((host) => host.id !== update.id && host.name === name)) throw new Error(`a cloud computer named "${name}" already exists`);
+      if (!config.hosts.some((host) => host.id === update.id)) throw new Error(`no linked computer with id ${update.id}`);
+      if (config.hosts.some((host) => host.id !== update.id && host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       return {
         ...config,
         // claudePath 不在契约里（手写配置才有）：编辑时原样保留
@@ -261,7 +261,7 @@ export class CloudSetupService {
   }
 
   /**
-   * 只是本机不再连它（2026-12-19 定）：共享到它的本地工作区的关联一并从本机丢掉、停止上传；云电脑上的副本保持
+   * 只是本机不再连它（2026-12-19 定）：共享到它的本地工作区的关联一并从本机丢掉、停止上传；互联电脑上的副本保持
    * 最后一次同步的样子（「停止共享」才删副本）。已停止共享、还在等连上删副本的关联也一起丢掉——本机不再连它了
    */
   async remove(id: string): Promise<CloudSettings> {
@@ -276,7 +276,7 @@ export class CloudSetupService {
   }
 
   // ---------------------------------------------------------------------------
-  // 我在这台云电脑上的身份
+  // 我在这台互联电脑上的身份
   // ---------------------------------------------------------------------------
 
   /** 把本机记着的「我在 hostId 上是谁」换成 me（只改这一台） */
@@ -287,11 +287,11 @@ export class CloudSetupService {
 
   /**
    * 起名 / 改名：本机在这台上还没有身份就新生成一个 id，有就沿用（改名；名册被清过时按同一个 id 重新登记）。
-   * 查重与写入由助手在云电脑上一把锁里做完；成功后本机记下。连不上 / 名字被占：本机记着的不动
+   * 查重与写入由助手在互联电脑上一把锁里做完；成功后本机记下。连不上 / 名字被占：本机记着的不动
    */
   async setName(args: CloudSetNameArgs): Promise<CloudNameResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let identityId = host.me?.id ?? newPersonId();
     let person: CloudPerson | null;
     let data: unknown;
@@ -318,12 +318,12 @@ export class CloudSetupService {
   }
 
   /**
-   * 认领（「这是我」）：从另一台设备连同一台云电脑时，用名册里已有的那一条的 id，不新建身份。
+   * 认领（「这是我」）：从另一台设备连同一台互联电脑时，用名册里已有的那一条的 id，不新建身份。
    * 先问助手那一条还在不在（顺便拿到它现在的名字）；不在 = not-found。不做核验——能 ssh 上来就是信任边界
    */
   async adopt(args: CloudAdoptArgs): Promise<CloudNameResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let me: CloudPerson | null;
     let data: unknown;
     try {
@@ -333,16 +333,16 @@ export class CloudSetupService {
     } catch (error) {
       return nameFailure(error);
     }
-    if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.rememberMe(host.id, me) };
   }
 
   /**
-   * 起好名字才加上（2026-12-24）：先在云电脑上起名（新身份，客户端生成 id）或认领名册里已有的那一条，成功了才写进
+   * 起好名字才加上（2026-12-24）：先在互联电脑上起名（新身份，客户端生成 id）或认领名册里已有的那一条，成功了才写进
    * remote.json——不再先存一台「还没起名」的半成品。名字被占、连不上：什么都不写。
    * 这个地址已经加过了：回 invalid、不重复加（界面在这之前就说了「已经添加过了」）。
-   * 显示名与已有的重了（起名的这几秒里另一处刚加了一台同名的）：加 -2、-3……而不是失败——云电脑上的名字已经起好了，
+   * 显示名与已有的重了（起名的这几秒里另一处刚加了一台同名的）：加 -2、-3……而不是失败——互联电脑上的名字已经起好了，
    * 这时候失败会把那个身份 id 丢掉
    */
   async addNamed(args: CloudAddNamedArgs): Promise<CloudNameResult> {
@@ -366,7 +366,7 @@ export class CloudSetupService {
         const personId = args.identity.personId;
         data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "whoami", args: { identityId: personId, ...keys } });
         me = typeof data === "object" && data !== null ? parsePerson(Reflect.get(data, "me")) : null;
-        if (me === null || me.id !== personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+        if (me === null || me.id !== personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
       }
     } catch (error) {
       return nameFailure(error);
@@ -403,11 +403,11 @@ export class CloudSetupService {
 
   /**
    * 设上 / 去掉一个标记（管理员、可以邀请）：助手 mark-set 在名册的锁里改那一条（取消最后一位管理员拒；我此刻不是管理员拒，
-   * 防过期的界面）。成功后本机记着的名册跟上。本机不另查我是不是管理员：以云电脑上的名册为准
+   * 防过期的界面）。成功后本机记着的名册跟上。本机不另查我是不是管理员：以互联电脑上的名册为准
    */
   async setMark(args: CloudSetMarkArgs): Promise<CloudSetMarkResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
     try {
@@ -426,12 +426,12 @@ export class CloudSetupService {
   }
 
   /**
-   * 把一个人从这台云电脑移除：助手 person-remove 在名册的锁里去掉他、删掉只记在他名下的公钥那几行（见 CloudRemovePersonArgs）。
+   * 把一个人从这台互联电脑移除：助手 person-remove 在名册的锁里去掉他、删掉只记在他名下的公钥那几行（见 CloudRemovePersonArgs）。
    * 名字去掉了就是成功；钥匙那一半照实带回（keys）
    */
   async removePerson(args: CloudRemovePersonArgs): Promise<CloudRemovePersonResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     if (args.personId === host.me.id) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
     let data: unknown;
@@ -458,7 +458,7 @@ export class CloudSetupService {
   // ---------------------------------------------------------------------------
 
   /**
-   * 设置页的探测（只从设置 › 云电脑来）。人手点的（添加时的「连接」、再试一次、编辑里的测试连接）人在等着看结论，
+   * 设置页的探测（只从设置 › 互联来）。人手点的（添加时的「连接」、再试一次、编辑里的测试连接）人在等着看结论，
    * 走 patientExecutor——多等一会儿连上、超时再试一次、合起来不超过 45 秒（ssh-exec.ts）。
    * automatic（打开页面时每张卡自己测的那一次）照旧：8 秒等连上、不重试，关着机的那台很快就说连不上。
    * 发话前探登录目录（resolveLoginDir）不走这里，照旧
@@ -468,7 +468,7 @@ export class CloudSetupService {
     if ("draft" in args) return (await this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null)).result;
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
-    if (host === undefined) return { reachable: false, reason: "unknown", detail: `no cloud computer with id ${args.id}` };
+    if (host === undefined) return { reachable: false, reason: "unknown", detail: `no linked computer with id ${args.id}` };
     const probed = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
     const result = probed.result;
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
@@ -479,7 +479,7 @@ export class CloudSetupService {
     }
     // 读到了名册（有 python3）：记进本机，连不上时卡上照样列
     if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os);
-    // 我在别的设备上改过名：本机记着的名字跟上（在别的云电脑上起名时拿它当默认值）
+    // 我在别的设备上改过名：本机记着的名字跟上（在别的互联电脑上起名时拿它当默认值）
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
       const fresh = result.me;
       await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === fresh.id ? { ...h, me: fresh } : h)) }));
@@ -557,7 +557,7 @@ export class CloudSetupService {
 
   /**
    * 发话前定登录目录。配置里指定了就用它（不探测）；自动（null）时用缓存的探测结果（5 分钟内），
-   * 过期或没有就现探一次。云电脑默认目录（家目录下 .claude）回 null：不设 CLAUDE_CONFIG_DIR，
+   * 过期或没有就现探一次。互联电脑默认目录（家目录下 .claude）回 null：不设 CLAUDE_CONFIG_DIR，
    * 让 claude 按它自己的默认走（设了会改变 .claude.json 的位置）。
    */
   async resolveLoginDir(host: RemoteHostConfig): Promise<LoginResolution> {
@@ -574,7 +574,7 @@ export class CloudSetupService {
     // 只有「候选都明确过期」才拒；一个候选都没有（没有 ~/.claude 之类）= 看不出，用 claude 的默认登录照样起回合
     if (result.loginDir === null) {
       if (result.loginDirs.length === 0) return { ok: true, claudeConfigDir: null };
-      return { ok: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired" };
+      return { ok: false, failure: "no-login", detail: "the Claude Code login on this linked computer has expired" };
     }
     const defaultDir = `${result.home.replace(/\/+$/, "")}/.claude`;
     return { ok: true, claudeConfigDir: result.loginDir.dir === defaultDir ? null : result.loginDir.dir };
@@ -584,11 +584,11 @@ export class CloudSetupService {
   // 邀请同事
   // ---------------------------------------------------------------------------
 
-  /** 把同事的公钥追加到这台云电脑那个账号的 authorized_keys；已经有了回 added=false */
+  /** 把同事的公钥追加到这台互联电脑那个账号的 authorized_keys；已经有了回 added=false */
   async authorizeKey(args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> {
     if (!isCanonicalPublicKey(args.key)) return { ok: false, failure: "invalid", detail: "not a single canonical public key line" };
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let data: unknown;
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
@@ -602,7 +602,7 @@ export class CloudSetupService {
     return { ok: true, added };
   }
 
-  /** 云电脑自己的主机密钥指纹（经已有的连接读）；读不到（连不上、没有 python3、助手报错）回空数组，邀请消息里就不写 */
+  /** 互联电脑自己的主机密钥指纹（经已有的连接读）；读不到（连不上、没有 python3、助手报错）回空数组，邀请消息里就不写 */
   async hostFingerprints(computerId: string): Promise<CloudHostFingerprints> {
     const host = await this.hostById(computerId);
     if (host === null) return [];
@@ -635,7 +635,7 @@ export class CloudSetupService {
 
   async listDirs(args: CloudListDirsArgs): Promise<CloudListDirsResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "missing", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "missing", detail: `no linked computer with id ${args.computerId}` };
     try {
       const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path);
       return { ok: true, path: listing.path, dirs: listing.entries, truncated: listing.truncated };
@@ -651,7 +651,7 @@ export class CloudSetupService {
 
   async addWorkspace(args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {
       await addRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir, name: args.name.trim(), identityId: host.me.id });
@@ -665,7 +665,7 @@ export class CloudSetupService {
   async removeWorkspace(args: CloudRemoveWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
-    if (host === undefined) return { ok: false, failure: "not-found", detail: `no cloud computer named "${args.host}"` };
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
     try {
       await removeRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir });
     } catch (error) {

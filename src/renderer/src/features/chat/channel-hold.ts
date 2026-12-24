@@ -155,7 +155,7 @@ export function orderForDelivery(
     .flatMap((group) => group.list);
 }
 
-/** 起一个子的工具：本机的 delegate，与交给云电脑的 handoff_to_cloud（交接 id 就是它在通道里的 childId） */
+/** 起一个子的工具：本机的 delegate，与交给互联电脑的 handoff_to_cloud（交接 id 就是它在通道里的 childId） */
 const SPAWN_TOOLS: ReadonlySet<string> = new Set(["delegate", "handoff_to_cloud"]);
 
 /**

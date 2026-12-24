@@ -309,7 +309,7 @@ describe("RemoteChatService 发话 / 停", () => {
       const refused = await nameless.send({ ...refOf(rig, SID), isNew: true, text: "x" });
       assert.ok(!refused.started && "failure" in refused && refused.failure === "no-name");
       assert.equal(rig.rig.calls(), calls);
-      // 本机记着一个 id，但云电脑的名册里没有（名册被清过）：助手拒，同样是 no-name
+      // 本机记着一个 id，但互联电脑的名册里没有（名册被清过）：助手拒，同样是 no-name
       const forgotten = new RemoteChatService({
         exec: rig.rig.exec,
         loadConfig: () => Promise.resolve(makeConfig(null, { id: testPersonId("f"), name: "Alex" })),
@@ -519,7 +519,7 @@ describe("parseTurnFailure", () => {
   });
 });
 
-describe("交给云电脑：问一轮的结局（turnOutcome，2026-12-21）", () => {
+describe("交给互联电脑：问一轮的结局（turnOutcome，2026-12-21）", () => {
   test("在跑 → running；结束 → ended 带最后的 result 正文；智能体开的在账本 start 里记 via agent", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {

@@ -1,14 +1,14 @@
 /**
- * 共享工作区的留言（契约在 shared/remote-notes.ts，云电脑上的存法见 helper.ts 的「留言」一节）。三件事：
+ * 共享工作区的留言（契约在 shared/remote-notes.ts，互联电脑上的存法见 helper.ts 的「留言」一节）。三件事：
  *
  * 1. 读：留言跟着侧栏快照的同一次 list 回来（source.ts 调 parseHelperNotes / workspaceNotes）。list 带上次的指纹，
- *    留言文件没变时助手只回 unchanged，这里沿用上一份（按云电脑缓存在 RemoteService 里）。名字不在留言里：按 list
+ *    留言文件没变时助手只回 unchanged，这里沿用上一份（按互联电脑缓存在 RemoteService 里）。名字不在留言里：按 list
  *    每次都回的名册现查，改名即变；不在名册里的人 name 为 null。时刻按这次 list 量到的钟差换到本机钟。
  * 2. 发 / 改（RemoteNotesService）：主进程按快照先拒——没起名、收件人不在名册、about 不是这个工作区的会话、
  *    不是作者 / 收件人（noteActionAllowed）——拒了就不调助手；过了再交给助手，助手在锁里按同一条规矩再拒一次。
  *    成功之后立刻同步一次快照，留言马上出现。连不上回 offline，界面把草稿留在输入框里。
- * 3. 看过（NotesSeenStore）：记在本机 <configDir>/remote-notes-seen.json，按「云电脑 id / 我在那台上的身份 id」分，
- *    原子写、有界（每份最多 NOTES_SEEN_KEEP 条、最多 NOTES_SEEN_KEYS 份，旧的先丢）。不记在云电脑上。
+ * 3. 看过（NotesSeenStore）：记在本机 <configDir>/remote-notes-seen.json，按「互联电脑 id / 我在那台上的身份 id」分，
+ *    原子写、有界（每份最多 NOTES_SEEN_KEEP 条、最多 NOTES_SEEN_KEYS 份，旧的先丢）。不记在互联电脑上。
  *
  * 留言不进模型：这里没有任何东西把它交给 agent 或放进会话的上下文 / 记忆。
  */
@@ -35,7 +35,7 @@ import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
 // ———————————————————— 读：助手 list 回的留言 ————————————————————
 
-/** 助手回的一条留言（云电脑的钟；人只有 id） */
+/** 助手回的一条留言（互联电脑的钟；人只有 id） */
 interface HelperNote {
   id: string;
   ws: string;
@@ -49,7 +49,7 @@ interface HelperNote {
   doneAt: number | null;
 }
 
-/** 一台云电脑上的留言（按云电脑缓存：指纹没变时沿用） */
+/** 一台互联电脑上的留言（按互联电脑缓存：指纹没变时沿用） */
 export interface HostNotes {
   /** 助手给的留言文件指纹；空串 = 没有可沿用的（下次 list 不带，助手必回全量） */
   sig: string;
@@ -83,7 +83,7 @@ function parseHelperNote(raw: unknown): HelperNote | null {
 }
 
 /**
- * list 回的 notes 一段 → 这台云电脑的留言。unchanged 且指纹对得上手上那份：沿用；对不上（手上没有）：当空的、
+ * list 回的 notes 一段 → 这台互联电脑的留言。unchanged 且指纹对得上手上那份：沿用；对不上（手上没有）：当空的、
  * 指纹清掉，下次 list 必回全量。形状不对的条目丢掉（过了 ssh 与进程边界，再校验一遍）
  */
 export function parseHelperNotes(raw: unknown, previous: HostNotes | undefined): HostNotes {
@@ -113,7 +113,7 @@ export function parseHelperPeople(raw: unknown): RemoteAuthor[] {
 }
 
 /**
- * 一个共享工作区的留言：这台云电脑的留言里 ws 是它的那些，名字按名册现查，时刻换到本机钟（skew = 云电脑钟 − 本机钟）。
+ * 一个共享工作区的留言：这台互联电脑的留言里 ws 是它的那些，名字按名册现查，时刻换到本机钟（skew = 互联电脑钟 − 本机钟）。
  * former = 被移除的人（助手 list 的 former，2026-12-24）：他们写过的、收过的留言照样署名，但不进收件人名单（people）。
  * seen 一律 false，由 RemoteService 按本机记的看过盖上（withSeen）
  */
@@ -147,12 +147,12 @@ export const NO_NOTES: RemoteWorkspaceNotes = { items: [], truncated: false, peo
 
 // ———————————————————— 看过：本机记 ————————————————————
 
-/** 每份（一台云电脑上的一个我）最多记多少条看过的 id：云电脑一次至多回 300 条，留余量 */
+/** 每份（一台互联电脑上的一个我）最多记多少条看过的 id：互联电脑一次至多回 300 条，留余量 */
 const NOTES_SEEN_KEEP = 2000;
-/** 最多记多少份（云电脑 × 身份）；多了丢最久没动的 */
+/** 最多记多少份（互联电脑 × 身份）；多了丢最久没动的 */
 const NOTES_SEEN_KEYS = 64;
 
-/** 看过的记录按这个分：云电脑 id（remote.json 的 host.id）+ 我在那台上的身份 id */
+/** 看过的记录按这个分：互联电脑 id（remote.json 的 host.id）+ 我在那台上的身份 id */
 export function seenKey(computerId: string, identityId: string): string {
   return `${computerId}/${identityId}`;
 }
@@ -220,7 +220,7 @@ export class NotesSeenStore {
 }
 
 /**
- * 给快照里每条留言盖上本机记的看过。hostId 按快照里的云电脑名从配置查（快照只有名字），我用工作区的 me；
+ * 给快照里每条留言盖上本机记的看过。hostId 按快照里的互联电脑名从配置查（快照只有名字），我用工作区的 me；
  * 没起名的工作区（me 为 null）全算没看过
  */
 export function withSeen(snapshot: RemoteSnapshot, config: RemoteConfig, store: NotesSeenStore): RemoteSnapshot {
@@ -267,15 +267,15 @@ export class RemoteNotesService {
     this.deps = { ...deps, exec: deps.exec ?? createSystemSshExecutor() };
   }
 
-  /** 云电脑配置 + 快照里的这个共享工作区 + 我（快照的 me，与侧栏同一个口径） */
+  /** 互联电脑配置 + 快照里的这个共享工作区 + 我（快照的 me，与侧栏同一个口径） */
   private async resolve(hostName: string, workspaceId: string): Promise<Resolved> {
     const config = await this.deps.loadConfig();
     const host = config?.hosts.find((candidate) => candidate.name === hostName);
-    if (host === undefined) return { failure: "offline", detail: `no cloud computer named "${hostName}" in remote.json` };
+    if (host === undefined) return { failure: "offline", detail: `no linked computer named "${hostName}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
     const workspace = snapshot.workspaces.find((candidate) => candidate.host === hostName && candidate.id === workspaceId);
-    if (workspace === undefined) return { failure: "missing", detail: `${workspaceId} is not a shared workspace on ${hostName}` };
+    if (workspace === undefined) return { failure: "missing", detail: `${workspaceId} is not a workspace on ${hostName}` };
     if (workspace.me === null || host.me === null || host.me.id !== workspace.me) {
       return { failure: "no-name", detail: `no name chosen on ${hostName} yet` };
     }
@@ -290,7 +290,7 @@ export class RemoteNotesService {
     const { host, workspace, me } = resolved;
     if (args.to === me) return { ok: false, failure: "invalid", detail: "a note cannot be addressed to its author" };
     if (args.to !== "everyone" && !workspace.notes.people.some((person) => person.id === args.to)) {
-      return { ok: false, failure: "unknown-recipient", detail: "no such person on this cloud computer" };
+      return { ok: false, failure: "unknown-recipient", detail: "no such person on this linked computer" };
     }
     if (args.about !== null && !workspace.sessions.some((session) => session.id === args.about)) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };

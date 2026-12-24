@@ -34,7 +34,7 @@ test("fixture 的镜像会话：Sam Lee / 我另一台 / jordan（离线）各�
   assert.ok(unreadable !== undefined);
   const failed = chat.read({ host: unreadable.host, dir: unreadable.dir, sessionId: unreadable.id }, undefined);
   assert.equal(failed.ok ? "ok" : failed.failure, "unsupported-format");
-  // 云电脑上我自己的 Claude Code 会话不是镜像、也不只读
+  // 互联电脑上我自己的 Claude Code 会话不是镜像、也不只读
   const cc = sessions.find((s) => s.origin === undefined && s.author?.name === "Alex Lin" && s.host === running.host);
   assert.ok(cc !== undefined);
   assert.equal(chat.readOnlyReason({ host: cc.host, dir: cc.dir, sessionId: cc.id }), null);

@@ -75,7 +75,7 @@ describe("本机缓存先显示（chunk.cached）", () => {
     cached: { confirmedAt },
   });
 
-  it("还什么都没显示时用缓存：记录画出来、不再「读取中」，记下确认时刻；云电脑回了真的就整份换掉、清掉确认时刻", () => {
+  it("还什么都没显示时用缓存：记录画出来、不再「读取中」，记下确认时刻；互联电脑回了真的就整份换掉、清掉确认时刻", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
     strictEqual(data.loading, false);
     strictEqual(data.cachedAt, 1234);
@@ -96,7 +96,7 @@ describe("本机缓存先显示（chunk.cached）", () => {
     strictEqual(data.failure, null);
   });
 
-  it("只显示着缓存时云电脑说不在了（missing）：缓存那份清掉，与没有缓存时打开一条不在了的会话一样", () => {
+  it("只显示着缓存时互联电脑说不在了（missing）：缓存那份清掉，与没有缓存时打开一条不在了的会话一样", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
     data = mergeRemoteRead(data, { ok: false, failure: "missing", detail: "the owner stopped sharing this session" });
     strictEqual(data.records.length, 0);
@@ -127,19 +127,20 @@ describe("本机缓存先显示（chunk.cached）", () => {
   });
 
   it("文案：检查中一句；连不上那句接上 relativeTime 的每种样子都通顺（中英两份原样）", () => {
-    strictEqual(en.remoteChat.checkingCloud, "Checking the cloud computer for updates…");
-    strictEqual(zh.remoteChat.checkingCloud, "正在检查云端是否有更新…");
+    strictEqual(en.remoteChat.checkingCloud("gpubox"), "Checking gpubox for updates…");
+    strictEqual(zh.remoteChat.checkingCloud("gpubox"), "正在看 gpubox 上有没有更新…");
+    strictEqual(zh.remoteChat.checkingCloud("实验室"), "正在看实验室上有没有更新…");
     const now = Date.now();
     const cases: [number, string, string][] = [
-      [now - 10_000, "Can't reach the cloud computer. This is what you saw just now.", "连不上云电脑，这是刚刚看到的内容。"],
-      [now - 5 * 60_000, "Can't reach the cloud computer. This is what you saw 5m ago.", "连不上云电脑，这是 5 分钟前看到的内容。"],
-      [now - 3 * 3_600_000, "Can't reach the cloud computer. This is what you saw 3h ago.", "连不上云电脑，这是 3 小时前看到的内容。"],
-      [now - 4 * 86_400_000, "Can't reach the cloud computer. This is what you saw 4d ago.", "连不上云电脑，这是 4 天前看到的内容。"],
-      [now - 400 * 86_400_000, "Can't reach the cloud computer. This is what you saw 400d ago.", "连不上云电脑，这是 400 天前看到的内容。"],
+      [now - 10_000, "Can't reach gpubox. This is what you saw just now.", "连不上 gpubox，这是刚刚看到的内容。"],
+      [now - 5 * 60_000, "Can't reach gpubox. This is what you saw 5m ago.", "连不上 gpubox，这是 5 分钟前看到的内容。"],
+      [now - 3 * 3_600_000, "Can't reach gpubox. This is what you saw 3h ago.", "连不上 gpubox，这是 3 小时前看到的内容。"],
+      [now - 4 * 86_400_000, "Can't reach gpubox. This is what you saw 4d ago.", "连不上 gpubox，这是 4 天前看到的内容。"],
+      [now - 400 * 86_400_000, "Can't reach gpubox. This is what you saw 400d ago.", "连不上 gpubox，这是 400 天前看到的内容。"],
     ];
     for (const [at, enText, zhText] of cases) {
-      strictEqual(en.remoteChat.cachedOffline(relativeTime(at, en)), enText);
-      strictEqual(zh.remoteChat.cachedOffline(relativeTime(at, zh)), zhText);
+      strictEqual(en.remoteChat.cachedOffline("gpubox", relativeTime(at, en)), enText);
+      strictEqual(zh.remoteChat.cachedOffline("gpubox", relativeTime(at, zh)), zhText);
     }
   });
 });
@@ -323,7 +324,7 @@ describe("remoteTargetOfCloudCard（read_others 卡的「只读打开」）", ()
     roundCount: 3,
   };
 
-  it("别人在云电脑上的会话：带 notMine（署名人），打开即只读", () => {
+  it("别人在互联电脑上的会话：带 notMine（署名人），打开即只读", () => {
     const target = remoteTargetOfCloudCard(card);
     deepStrictEqual(target.notMine, { kind: "person", name: "Sam Lee" });
     strictEqual(target.mirror, undefined);
@@ -345,20 +346,20 @@ describe("offlineText：连不上时对话区底部那一句（2026-12-20）", (
   const failure = { failure: "offline" as const, detail: "ssh: connect to host gpubox port 22: Operation timed out" };
   it("显示着本机缓存：说那是多久前看到的", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, cachedAt: Date.now() - 2 * 60 * 60_000 };
-    strictEqual(offlineText(en, "gpubox", data), "Can't reach the cloud computer. This is what you saw 2h ago.");
-    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑，这是 2 小时前看到的内容。");
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach gpubox. This is what you saw 2h ago.");
+    strictEqual(offlineText(zh, "gpubox", data), "连不上 gpubox，这是 2 小时前看到的内容。");
   });
   it("没缓存、也什么都没读到（旧名单里点开、没在这台电脑上打开过）：说清楚为什么是空的", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, loading: false };
     strictEqual(
       offlineText(en, "gpubox", data),
-      "Can't reach cloud computer gpubox, and this session hasn't been opened on this computer before, so there's nothing to show yet.",
+      "Can't reach gpubox, and this session hasn't been opened on this computer before, so there's nothing to show yet.",
     );
-    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑 gpubox，这条会话也没在这台电脑上打开过，暂时没有内容可看。");
+    strictEqual(offlineText(zh, "gpubox", data), "连不上 gpubox，这条会话也没在这台电脑上打开过，暂时没有内容可看。");
   });
   it("这次读到过一些、后来断了：照旧说连不上哪台", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, records: [{ id: "r1", role: "user" as const, content: [{ type: "text" as const, text: "x" }], timestamp: 1 }] };
-    strictEqual(offlineText(en, "gpubox", data), "Can't reach cloud computer gpubox.");
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach gpubox.");
   });
 });
 
@@ -381,7 +382,7 @@ describe("停下留着的半截回复 × 连不上（2026-12-20）", () => {
     const cut = mergeRemoteRead(shown, offline);
     deepStrictEqual(cut.partial, stopped);
     strictEqual(cut.failure?.failure, "offline");
-    strictEqual(offlineText(en, "gpubox", cut), "Can't reach cloud computer gpubox.");
+    strictEqual(offlineText(en, "gpubox", cut), "Can't reach gpubox.");
     const back = mergeRemoteRead(cut, ok(null));
     strictEqual(back.partial, null);
     strictEqual(back.failure, null);
@@ -409,7 +410,7 @@ describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12
     ["确认过、没在跑，后来连不上", mergeRemoteRead(confirmed(null), offline)],
   ];
 
-  it("R2：没被云电脑这次确认过的内容（读取中 / 缓存 / 连不上），谁的都只说「上次看到时还没有结果」", () => {
+  it("R2：没被互联电脑这次确认过的内容（读取中 / 缓存 / 连不上），谁的都只说「上次看到时还没有结果」", () => {
     for (const [name, data] of views) {
       for (const owner of ["mine", "others", "mirror"] as const) strictEqual(remoteUnansweredCalls(data, owner), "unseen", `${name} × ${owner}`);
     }
@@ -430,7 +431,7 @@ describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12
     strictEqual(remoteUnansweredCalls(confirmed(TURN), "mirror"), "ended");
   });
 
-  it("R4：缓存 → 云电脑确认，自己换成真状态；确认过的又连不上 → 回到没看到结果", () => {
+  it("R4：缓存 → 互联电脑确认，自己换成真状态；确认过的又连不上 → 回到没看到结果", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached);
     strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
     data = mergeRemoteRead(data, offline);

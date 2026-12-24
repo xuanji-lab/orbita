@@ -111,7 +111,7 @@ describe("parseRemoteConfig", () => {
     assert.equal(warns.length, 2);
   });
 
-  test("每台主机的 me（我在这台云电脑上的身份）：形状坏了当没起名，主机照留；写回去再读回来一样", () => {
+  test("每台主机的 me（我在这台互联电脑上的身份）：形状坏了当没起名，主机照留；写回去再读回来一样", () => {
     const parse = (me: unknown) => parseRemoteConfig({ hosts: [{ id: "h", name: "h", ssh: "h", me }] }, () => undefined).hosts[0]?.me;
     assert.equal(parse(undefined), null);
     assert.equal(parse({ name: "Alex" }), null); // 没有 id
@@ -124,7 +124,7 @@ describe("parseRemoteConfig", () => {
     assert.equal((JSON.parse(serializeRemoteConfig(config)) as Record<string, unknown>)["me"], undefined);
   });
 
-  test("links（共享着的本地工作区）：好的原样进来、写回去再读回来一样；指向没有的云电脑 / 重复 / 形状坏的丢掉；没有关联时不写 links 键", () => {
+  test("links（共享着的本地工作区）：好的原样进来、写回去再读回来一样；指向没有的互联电脑 / 重复 / 形状坏的丢掉；没有关联时不写 links 键", () => {
     const link = {
       linkId: "lk-0123456789abcdef",
       localWorkspaceId: "0a0a0a0a-0000-4000-8000-000000000001",

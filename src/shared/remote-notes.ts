@@ -2,21 +2,21 @@
  * 共享工作区里的留言 —— IPC 四层契约的第 1 层（2026-12-19）。
  *
  * 为什么有它：别人的会话只能看（只有开会话的人能接着聊），于是「我看了你那条，你再查一下 X」「消融我来跑，文字你来写」
- * 在产品里没有地方说。留言就是这条路：异步，存在云电脑上（~/.orbita-shared/notes.jsonl），对方下次连上时读到。
+ * 在产品里没有地方说。留言就是这条路：异步，存在互联电脑上（~/.orbita-shared/notes.jsonl），对方下次连上时读到。
  *
  * 规矩：
- * - 能登录那台云电脑的人都读得到每一条留言，不管写给谁。「写给谁」只是提醒谁该看，不是权限，界面也不暗示私密。
- * - 一条留言 open 或 done。收件人与作者能标完成 / 重新打开；写给所有人的，这台云电脑上起了名的人谁都能标（记下是谁）；
- *   作者能撤回自己的。别人一律不能改：主进程先拒，云电脑上的助手再拒。状态变化是追加的记录，读的人折叠。
+ * - 能登录那台互联电脑的人都读得到每一条留言，不管写给谁。「写给谁」只是提醒谁该看，不是权限，界面也不暗示私密。
+ * - 一条留言 open 或 done。收件人与作者能标完成 / 重新打开；写给所有人的，这台互联电脑上起了名的人谁都能标（记下是谁）；
+ *   作者能撤回自己的。别人一律不能改：主进程先拒，互联电脑上的助手再拒。状态变化是追加的记录，读的人折叠。
  * - 纯文本：界面按文字渲染、保留换行，不解析 Markdown / HTML，不抓取链接。
  * - **留言不进模型**：没有工具读它，也不放进任何会话的上下文或记忆。「从这条留言开个任务」只是把文字预填进输入框，发不发由人定。
- * - 看没看过记在本机（按云电脑与身份），不记在云电脑上。
+ * - 看没看过记在本机（按互联电脑与身份），不记在互联电脑上。
  */
 import { isUuid } from "./remote-sessions.ts";
 import { isCloudWorkspaceId } from "./cloud-mirror.ts";
 import { isPersonId } from "./remote-setup.ts";
 
-/** 留言正文的长度上限（去首尾空白后的字符数，按 Unicode 码点数；云电脑上的助手同一条） */
+/** 留言正文的长度上限（去首尾空白后的字符数，按 Unicode 码点数；互联电脑上的助手同一条） */
 export const NOTE_TEXT_MAX = 2000;
 
 /** 一次标记「看过」最多带几条 id（快照里一个共享工作区至多回 300 条，留余量） */
@@ -30,7 +30,7 @@ export function isNoteId(value: unknown): value is string {
 }
 
 /**
- * 正文哪里不行（null = 可以）。与云电脑上助手的 clean_note_text 同一条。
+ * 正文哪里不行（null = 可以）。与互联电脑上助手的 clean_note_text 同一条。
  * 去首尾空白的口径是 JavaScript 的 String.prototype.trim（空白 + 行终止符 + BOM）；助手按同一张表 strip，
  * 不用 Python 自己的 str.strip（两边的空白表不一样，边界上会一边收一边拒）。
  * 存与发的都是 trim 之后的文字。
@@ -50,7 +50,7 @@ export function noteTextProblem(text: string): NoteTextProblem | null {
 }
 
 /**
- * 留言里出现的一个人：id 是这台云电脑名册里的身份 id，name 读的时候按名册现查（改名即变）；
+ * 留言里出现的一个人：id 是这台互联电脑名册里的身份 id，name 读的时候按名册现查（改名即变）；
  * 不在名册里了（被移除）是 null，界面写「未署名」那一套话，绝不显示 id。
  */
 export interface RemoteNotePerson {
@@ -68,7 +68,7 @@ export interface RemoteNote {
   to: RemoteNotePerson | "everyone";
   /** 去过首尾空白的正文（纯文本，可能含换行） */
   text: string;
-  /** 留言时刻（云电脑的钟，已换算到本机钟） */
+  /** 留言时刻（互联电脑的钟，已换算到本机钟） */
   at: number;
   /** 关于哪条会话（这个共享工作区里的会话 id）；没有是 null */
   about: string | null;
@@ -76,7 +76,7 @@ export interface RemoteNote {
   /** state 为 done 时：谁标的、什么时候（本机钟）；open 时都是 null */
   doneBy: RemoteNotePerson | null;
   doneAt: number | null;
-  /** 我看过没有（本机记的，按云电脑与我在那台上的身份） */
+  /** 我看过没有（本机记的，按互联电脑与我在那台上的身份） */
   seen: boolean;
 }
 
@@ -85,11 +85,11 @@ export interface RemoteWorkspaceNotes {
   /** 新 → 旧 */
   items: RemoteNote[];
   /**
-   * true = 更早的留言没读进来（云电脑上的留言文件只读最后 1 MiB、每次最多回 300 条；文件压缩过也算）。
+   * true = 更早的留言没读进来（互联电脑上的留言文件只读最后 1 MiB、每次最多回 300 条；文件压缩过也算）。
    * 界面在列表末尾说一句
    */
   truncated: boolean;
-  /** 这台云电脑名册里的全部人（选收件人用），按名字排序 */
+  /** 这台互联电脑名册里的全部人（选收件人用），按名字排序 */
   people: { id: string; name: string }[];
 }
 
@@ -97,7 +97,7 @@ export interface RemoteWorkspaceNotes {
 export type NoteAction = "done" | "reopen" | "retract";
 
 /**
- * 我有没有权对这条留言做这件事（界面按它出按钮，主进程按它先拒，fixture 同一条；云电脑上的助手按同一条规矩再拒）：
+ * 我有没有权对这条留言做这件事（界面按它出按钮，主进程按它先拒，fixture 同一条；互联电脑上的助手按同一条规矩再拒）：
  * - retract：只有作者；
  * - done / reopen：作者、收件人；写给所有人的谁都行（me 是起了名的人）。
  * 只管权限、不管状态：对已经完成的再标完成不算越权，主进程当成什么都不用做
@@ -109,7 +109,7 @@ export function noteActionAllowed(note: Pick<RemoteNote, "from" | "to">, me: str
 
 /** 发一条留言 */
 export interface RemoteNotePostArgs {
-  /** 快照里的云电脑名（RemoteWorkspace.host） */
+  /** 快照里的互联电脑名（RemoteWorkspace.host） */
   host: string;
   /** 共享工作区 id（RemoteWorkspace.id） */
   workspaceId: string;
@@ -122,10 +122,10 @@ export interface RemoteNotePostArgs {
 
 /**
  * 发留言的失败原因（句子由 renderer 拼）：
- * - offline：连不上云电脑（草稿留在输入框里）
- * - no-name：我在这台云电脑上还没起名 / 名册里没有我了（界面带去起名）
+ * - offline：连不上互联电脑（草稿留在输入框里）
+ * - no-name：我在这台互联电脑上还没起名 / 名册里没有我了（界面带去起名）
  * - unknown-workspace：这个共享工作区已经不在名单里
- * - unknown-recipient：收件人不在这台云电脑的名册里了
+ * - unknown-recipient：收件人不在这台互联电脑的名册里了
  * - invalid：正文、收件人或 about 不合法（含写给自己），或助手回了意外的东西；detail 是原话
  */
 export type RemoteNotePostFailure = "offline" | "no-name" | "unknown-workspace" | "unknown-recipient" | "invalid";

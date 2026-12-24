@@ -1,5 +1,5 @@
 /**
- * 交接对云电脑的两种接法（HandoffCloud，见 service.ts）：
+ * 交接对互联电脑的两种接法（HandoffCloud，见 service.ts）：
  * - 真实一支：工作区名单走 read_others 同一个读者（快照新鲜就用，旧了同步一次），起 / 停 / 问一轮走对话区服务
  *   （RemoteChatService：与界面发话同一条路，只多带 byAgent）。问之前先确保快照在（对话区服务按快照认工作区；
  *   应用刚启动、侧栏还没同步过时没有快照，会被当成连不上）。
@@ -48,12 +48,12 @@ export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatF
       return Promise.resolve(chat.send({ ...ref, ...args }, { byAgent: true }));
     },
     stop: (ref, turnId) => {
-      if (!known(ref)) return Promise.resolve({ stopped: false, reason: "not-running", detail: "unknown shared workspace (fixture)" });
+      if (!known(ref)) return Promise.resolve({ stopped: false, reason: "not-running", detail: "unknown workspace (fixture)" });
       return Promise.resolve(chat.stop({ ...ref, turnId }));
     },
     outcome: (ref, turnId) => {
       if (!known(ref)) {
-        return Promise.resolve({ state: "ended", failure: { code: "failed", detail: `${ref.dir} is no longer a shared workspace (fixture)` }, finalText: null });
+        return Promise.resolve({ state: "ended", failure: { code: "failed", detail: `${ref.dir} is no longer a workspace (fixture)` }, finalText: null });
       }
       return Promise.resolve(chat.turnOutcome(ref, turnId));
     },

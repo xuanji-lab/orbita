@@ -12,7 +12,7 @@ export interface RemoteWorkspaceEntry {
   id: string;
   dir: string;
   name: string;
-  /** 登记它的人在这台云电脑上的身份 id（名字在名册里，不在名单里存第二份） */
+  /** 登记它的人在这台互联电脑上的身份 id（名字在名册里，不在名单里存第二份） */
   createdBy: string | null;
   createdAt: number;
 }
@@ -32,7 +32,7 @@ function parseEntry(raw: unknown): RemoteWorkspaceEntry | null {
 
 /**
  * 登记一个共享工作区。同一目录（按 realpath）重复登记会吃 HelperCallError("duplicate")；
- * identityId 不在云电脑的名册里（还没起名）吃 HelperCallError("no-identity")。
+ * identityId 不在互联电脑的名册里（还没起名）吃 HelperCallError("no-identity")。
  */
 export async function addRemoteWorkspace(
   exec: SshExecutor,

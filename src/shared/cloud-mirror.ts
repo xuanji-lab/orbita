@@ -1,8 +1,8 @@
 /**
- * 云电脑上「本机会话的只读副本」的布局契约（2026-12-19）。规格只活在代码里：本文件的类型 + 常量 + 校验、
+ * 互联电脑上「本机会话的只读副本」的布局契约（2026-12-19）。规格只活在代码里：本文件的类型 + 常量 + 校验、
  * 助手源码（main/remote/helper.ts 的 mirror-* 一节）的注释，以及断言盘上结果的测试——不另写规格文档。
  *
- * 主人把一个本地工作区共享到某台云电脑上的一个共享工作区（一条「关联」，linkId），主人的 Orbita 把这个工作区里
+ * 主人把一个本地工作区共享到某台互联电脑上的一个共享工作区（一条「关联」，linkId），主人的 Orbita 把这个工作区里
  * 根会话的记录逐行改写（去掉私密内容，见 main/remote/mirror-transform.ts）后传上去，之后持续追平。
  *
  * ```
@@ -32,7 +32,7 @@
  *   读到的因此只会是某一次提交时的完整副本（旧的或新的），不会报错、不会新旧混在一起。
  *   否决的另一条路：写方换代后把旧一代多留一阵。留多久没有对的答案（连着两次换代照样撞上），还要多占一份盘。
  * - generation 变了 = 主人那边的日志被整份换过，从 0 重读新的一代；同一个 generation 只会变长。
- *   generation 对同一个 linkId + sid 从不重复使用（新建副本时从云电脑钟的毫秒数起，之后逐代 +1），
+ *   generation 对同一个 linkId + sid 从不重复使用（新建副本时从互联电脑钟的毫秒数起，之后逐代 +1），
  *   所以「删了又传」不会被读者当成同一代的延续。
  * - 每一行是 Orbita 的 SessionRecord（shared/session.ts）经改写后的样子：intent-recall 整行不在；图片的
  *   data 是空串、带 `omitted: "not-synced"`、没有 `original`。改写后超过 8 MiB 的一行换成占位行
@@ -47,8 +47,8 @@
  *   读者把它收进这个人小组末尾的「已归档」里。只有 true 才写；缺席 = 没归档（老客户端传的副本都缺席）。
  *   老读者不认这个键、照常列出（看到的是归档之前的样子），所以它是 meta 上的一个加法、不是格式变化：
  *   format 管的是日志里每一行怎么读，与它无关，version 不升（升了老读者会把归档的副本当成「这个版本看不了」）。
- * - 时间：createdAt 是主人钟（只作信息）；changedAt / syncedAt / aliveAt 由助手按云电脑的钟盖，排序与时效只用它们。
- * - 主人在线 = 云电脑钟 now - link.aliveAt < MIRROR_OWNER_ONLINE_MS（主人的 Orbita 开着时每分钟至少盖一次）。
+ * - 时间：createdAt 是主人钟（只作信息）；changedAt / syncedAt / aliveAt 由助手按互联电脑的钟盖，排序与时效只用它们。
+ * - 主人在线 = 互联电脑钟 now - link.aliveAt < MIRROR_OWNER_ONLINE_MS（主人的 Orbita 开着时每分钟至少盖一次）。
  */
 
 import { rootSessions, type SessionMeta } from "./session.ts";
@@ -86,7 +86,7 @@ export function isLinkId(value: unknown): value is string {
   return typeof value === "string" && LINK_ID_RE.test(value);
 }
 
-/** 云电脑名单（workspaces.json）里共享工作区的 id：`ws-` + 12 位小写十六进制（助手登记时生成） */
+/** 互联电脑名单（workspaces.json）里共享工作区的 id：`ws-` + 12 位小写十六进制（助手登记时生成） */
 export function isCloudWorkspaceId(value: unknown): value is string {
   return typeof value === "string" && CLOUD_WORKSPACE_ID_RE.test(value);
 }
@@ -96,13 +96,13 @@ interface MirrorLink {
   linkId: string;
   /** 目标共享工作区（workspaces.json 的条目 id）；它从名单里没了，这个关联下的副本就不该再给人看 */
   cloudWorkspaceId: string;
-  /** 主人在这台云电脑上的身份 id（名册 people.json 的 id；名字读的时候按名册现查） */
+  /** 主人在这台互联电脑上的身份 id（名册 people.json 的 id；名字读的时候按名册现查） */
   ownerId: string;
   /** 写它的客户端（只作信息） */
   client: { name: string; version: string };
-  /** 云电脑钟 */
+  /** 互联电脑钟 */
   createdAt: number;
-  /** 云电脑钟：主人的 Orbita 最近一次推送 / 心跳 */
+  /** 互联电脑钟：主人的 Orbita 最近一次推送 / 心跳 */
   aliveAt: number;
   /** 主人那边此刻在跑的会话 id（随推送 / 心跳更新） */
   running: string[];
@@ -127,9 +127,9 @@ interface MirrorSessionMeta {
   /** 已提交的字节数：读者只读 `<sid>.g<generation>.jsonl` 的前这么多字节 */
   bytes: number;
   source: MirrorSource;
-  /** 云电脑钟：最近一次有新字节的提交 */
+  /** 互联电脑钟：最近一次有新字节的提交 */
   changedAt: number;
-  /** 云电脑钟：最近一次成功提交 */
+  /** 互联电脑钟：最近一次成功提交 */
   syncedAt: number;
   /** 主人在本机归档了它（只有 true 才写；缺席 = 没归档，见文件头） */
   archived: boolean;

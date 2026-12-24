@@ -1,5 +1,5 @@
 /**
- * 设置 › 云电脑 列表里一行「<名字> · 还没加完」（2026-12-24）：不是一张卡，一行字 + 「继续」「不加了」。
+ * 设置 › 互联 列表里一行「<名字> · 还没加完」（2026-12-24）：不是一张卡，一行字 + 「继续」「不加了」。
  * 「继续」回到添加那一屏、接着走；「不加了」行内确认一次：本机记着的那一条就忘掉，改版前已经存下、还没起名的那台从本机配置里移除。
  */
 import { useState } from "react";
@@ -35,7 +35,7 @@ export function UnfinishedRow(props: {
       <span className="join-unfinished-name">{m.unfinished(name)}</span>
       {asking ? (
         <span className="row-trailing cloud-confirm join-unfinished-actions" role="alert">
-          <span>{m.dropAsk}</span>
+          <span>{m.dropAsk(name)}</span>
           <button type="button" className="pv-btn sm" disabled={busy} onClick={drop}>
             {m.drop}
           </button>

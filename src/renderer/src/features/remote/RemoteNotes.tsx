@@ -6,7 +6,7 @@
  * - 每条：谁写给谁、多久前、正文（纯文本，保留换行，不解析 Markdown / HTML，链接不抓取）、关于哪条会话（点开它，
  *   不是我的就只读打开）、动作（标完成 / 重新打开 / 撤回 / 从这条开个任务），按 noteActionAllowed 出。
  * - 打开即把看得见的记成看过（只记在本机）。
- * - 底部写留言：收件人（这台云电脑名册里的人 + 所有人）、正文、发送。下面一句说清谁读得到——不暗示私密。
+ * - 底部写留言：收件人（这台互联电脑名册里的人 + 所有人）、正文、发送。下面一句说清谁读得到——不暗示私密。
  *   连不上：草稿留着、说一句。没有通知。
  *
  * 视觉沿用远程视图的那一套：提示行（Notice）、空态（PanelEmpty）、按钮与输入框（providers-view.css 的 pv-*），
@@ -109,7 +109,7 @@ export function RemoteNotes(props: {
     void api.remote
       .updateNote({ host: workspace.host, workspaceId: workspace.id, noteId: note.id, action })
       .then((result) => {
-        if (!result.ok) setProblem({ kind: "update", text: t.notes.updateFailed[result.failure], noName: result.failure === "no-name" });
+        if (!result.ok) setProblem({ kind: "update", text: t.notes.updateFailed[result.failure](workspace.host), noName: result.failure === "no-name" });
       })
       .catch((cause: unknown) => setProblem({ kind: "update", text: cause instanceof Error ? cause.message : String(cause), noName: false }));
   };
@@ -159,7 +159,7 @@ export function RemoteNotes(props: {
               </section>
             ))
           )}
-          {workspace.notes.truncated && <p className="notes-truncated">{t.notes.truncated}</p>}
+          {workspace.notes.truncated && <p className="notes-truncated">{t.notes.truncated(workspace.host)}</p>}
         </div>
       </div>
       {me !== null && (
@@ -174,7 +174,7 @@ export function RemoteNotes(props: {
                     : undefined
                 }
               >
-                {problem.kind === "post" ? t.notes.postFailed[problem.failure] : problem.text}
+                {problem.kind === "post" ? t.notes.postFailed[problem.failure](workspace.host) : problem.text}
               </Notice>
             )}
             <Compose
@@ -376,7 +376,7 @@ function Compose(props: {
       <div className="notes-compose-row">
         <span className="notes-compose-visibility">
           <Icon name="eye" size={12} strokeWidth={1.8} />
-          {t.notes.composeVisibility}
+          {t.notes.composeVisibility(workspace.host)}
         </span>
         {problem === "too-long" && <span className="notes-compose-bad">{t.notes.tooLong(over)}</span>}
         {problem === "bad-char" && <span className="notes-compose-bad">{t.notes.badChar}</span>}

@@ -1531,7 +1531,7 @@ export const en = {
       memory: "Memory",
       experimental: "Experimental",
       "computer-use": "Computer use",
-      cloud: "Cloud computers",
+      cloud: "Interconnect",
     },
     /** Office 渲染（OfficeCLI）：状态行 + 显式路径（绝对路径，留空走自动定位） */
     office: {
@@ -2594,7 +2594,7 @@ export const en = {
     tools: (n: number) => `tools ${n}`,
     failedCount: (n: number) => `${n} failed`,
     toolInterrupted: "Interrupted · not run",
-    /** 云电脑上的会话还没确认过的内容里、没等到结果的那一步（不说中断、不说谁） */
+    /** 互联电脑上的会话还没确认过的内容里、没等到结果的那一步（不说中断、不说谁） */
     toolUnseen: "No result yet when last seen",
     /* computer_type input is collapsed by default: it is the literal text the agent typed */
     typedChars: (count: number) => `typed ${count} characters`,
@@ -2611,7 +2611,7 @@ export const en = {
     /** 本轮统计行里的工具名：英文就写真实工具名（bash 3 · read 5） */
     rollupTool: (toolName: string) => (toolName === "update_plan" ? "plan" : toolName === "update_goal" ? "goal" : toolName),
     openTaskCard: (title: string) => `Open "${title}"`,
-    /** read_others 读了一条云电脑上的会话：卡上的「谁的 · 标题」与打开（只读的远程对话区） */
+    /** read_others 读了一条互联电脑上的会话：卡上的「谁的 · 标题」与打开（只读的远程对话区） */
     cloudCardWho: (author: string | null, mine: boolean) => (mine ? "You" : (author ?? "Unsigned")),
     openCloudCard: (title: string) => `Open "${title}" (read-only)`,
     open: "Open",
@@ -2667,7 +2667,7 @@ export const en = {
     // 这一轮被用户打断（有工具调用永远等不到结果）：过程行的头一句换成它，不再写「工作了 X 秒」
     processLiveWorking: "Working",
     processInterrupted: "Interrupted by you",
-    /** 别人的会话（云电脑确认过、没在跑）：中断了，但不是你 */
+    /** 别人的会话（互联电脑确认过、没在跑）：中断了，但不是你 */
     processEnded: "Interrupted",
     // 过程里改了目标：展开时那一步的动作词；落定态那一句话里也带一个
     goalChangedStep: "Changed goal",
@@ -2696,8 +2696,8 @@ export const en = {
       find: "Found",
       search: "Searched",
       readTask: "Read task",
-      readOthers: "Read cloud session",
-      listOthers: "List cloud sessions",
+      readOthers: "Read linked computer session",
+      listOthers: "List linked computer sessions",
       plan: "Plan",
       goal: "Goal",
       terminal: "Terminal",
@@ -2710,9 +2710,9 @@ export const en = {
       askUser: "Asked you",
       report: "Reported",
       delegate: "Handed off",
-      handoff: "Sent to cloud computer",
-      checkHandoff: "Checked cloud task",
-      stopHandoff: "Stopped cloud task",
+      handoff: "Sent to linked computer",
+      checkHandoff: "Checked handoff",
+      stopHandoff: "Stopped handoff",
       reply: "Replied to",
       reportDone: "Reported to parent",
       reportQuestion: "Asked parent",
@@ -2978,7 +2978,7 @@ export const en = {
     thinking: "Thinking",
     stuck: "Stuck",
     toolLabel: (id: string) =>
-      ({ handoff_to_cloud: "send to cloud", check_handoff: "check cloud task", stop_handoff: "stop cloud task", web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
+      ({ handoff_to_cloud: "send to linked computer", check_handoff: "check handoff", stop_handoff: "stop handoff", web_search: "web search", web_fetch: "fetch page", browser_navigate: "open page", browser_extract: "read page", terminal_read: "read terminal", terminal_execute: "run in terminal", read_pdf: "read PDF", read_docx: "read Word", report_to_parent: "report", reply_subsession: "reply" })[id] ?? "tool",
     stuckTip: (minutes: number) => `The same call has run for ${minutes} min`,
     stoppedByYou: "You stopped it",
     idleLine: "This turn ended without handing back",
@@ -3015,20 +3015,19 @@ export const en = {
     stopHint: "Aborts this turn and closes the channel — only you can re-open it",
     stopConfirm: "Stop it",
     stoppedHint: "Already stopped — speak as the parent in the channel to re-open.",
-    /** 交给云电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
+    /** 交给互联电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
     handoff: {
       local: "this computer",
-      cloudTip: (host: string, workspace: string) =>
-        `Runs on the cloud computer ${host} (shared workspace "${workspace}"). Click to open that session.`,
+      cloudTip: (host: string, workspace: string) => `Runs on ${host} (workspace "${workspace}"). Click to open that session.`,
       localTip: "Runs on this computer",
       runningOn: (host: string) => `running on ${host}`,
       unreachable: (when: string) => `can't reach · last checked ${when}`,
       neverReached: "can't reach · not checked yet",
-      failedAuth: "Claude Code on the cloud computer is signed out",
-      failed: "The turn on the cloud computer failed",
+      failedAuth: (host: string) => `Claude Code on ${host} is signed out`,
+      failed: (host: string) => `The turn on ${host} failed`,
       stoppedByAgent: "The agent stopped it",
       stop: "Stop",
-      stopTip: "Stop this cloud task: the turn on the cloud computer stops and the agent can't continue it",
+      stopTip: (host: string) => `Stop this task: the turn on ${host} stops and the agent can't continue it`,
       stopFailed: (why: string) => `Couldn't stop: ${why}`,
       noticeTitle: (host: string) => `Can't reach ${host}`,
       noticeBody: (host: string, count: number, hours: number) =>
@@ -4428,7 +4427,7 @@ export const en = {
       files: "Files",
       web: "Web pages",
       tasks: "Other sessions",
-      cloud: "Cloud computer sessions",
+      cloud: "Linked computer sessions",
       mcp: "MCP servers",
       skills: "Skills",
     },
@@ -4451,7 +4450,7 @@ export const en = {
     outside: "Outside the working folder",
     root: "Working folder",
     catalog: "Session list",
-    cloudCatalog: "Cloud session list",
+    cloudCatalog: "Linked computer session list",
     cloudMine: "You",
     cloudUnsigned: "Unsigned",
     external: "External",
@@ -5265,28 +5264,30 @@ export const en = {
     binaryFailed: "Could not save the binary pairing.",
   },
   /** 侧栏里的共享工作区（服务器上的 Claude Code 会话，按人分小组；原型阶段数据来自 fixture） */
-  /** 远程会话的对话区（共享工作区里云电脑上的 Claude Code） */
+  /** 远程会话的对话区（共享工作区里互联电脑上的 Claude Code） */
   remoteChat: {
-    openCloudSettings: "Open cloud computer settings",
-    localPanel: (host: string, what: string) => `This session runs on cloud computer ${host}; the ${what} here are this computer's and have nothing to do with it.`,
-    localPanelHint: "Browsing files on the cloud computer isn't available yet.",
+    openCloudSettings: "Open Interconnect settings",
+    localPanel: (host: string, what: string) => `This session runs on ${host}; the ${what} here are this computer's and have nothing to do with it.`,
+    localPanelHint: (host: string) => `Browsing files on ${host} isn't available yet.`,
     localPanelKind: { files: "files", review: "changes", context: "context" },
     marker: (host: string) => `Claude Code · ${host}`,
-    markerTip: (workspace: string, host: string) => `${workspace} · cloud computer ${host}. Not a local model: this runs Claude Code on the cloud computer.`,
+    markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Not a local model: this runs Claude Code on ${host}.`,
     autoExec: "Runs without asking",
-    /** 模型与思考档的选择（我自己的云电脑会话，2026-12-21）：默认 = 云电脑的默认，什么都不传 */
-    modelDefault: "Cloud default",
-    modelMenuDefault: "This cloud computer's default",
-    modelTip: "The model from your next message on: aliases Claude Code on the cloud computer accepts. Remembered on this computer only; teammates aren't affected.",
+    /** 模型与思考档的选择（我自己的互联电脑会话，2026-12-21）：默认 = 互联电脑的默认，什么都不传 */
+    modelDefault: "Default model",
+    modelMenuDefault: (host: string) => `${host}'s default`,
+    modelTip: (host: string) => `The model from your next message on: aliases Claude Code on ${host} accepts. Remembered on this computer only; teammates aren't affected.`,
     effortDefault: "Default effort",
     effortTip: "Thinking effort from your next message on: a level the model doesn't support falls back to a lower one it does. Remembered on this computer only; teammates aren't affected.",
     /** 失败的那一轮选过模型 / 思考档：what = 「opus · 高」这样的说法 */
-    turnFailedChoice: (what: string) => ` That turn used ${what}: Claude Code on the cloud computer may not accept that choice, or this login can't use it. Switch back to the cloud default and try again.`,
-    autoExecTip: "Claude Code on the cloud computer runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.",
+    turnFailedChoice: (what: string, host: string) =>
+      ` That turn used ${what}: Claude Code on ${host} may not accept that choice, or this login can't use it. Switch back to ${host}'s default and try again.`,
+    autoExecTip: (host: string) =>
+      `Claude Code on ${host} runs without confirmations (there is no screen to confirm on): what you send is carried out directly, including editing files and running commands.`,
     fixture: "Synthetic data",
-    fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a cloud computer.",
+    fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a linked computer.",
     placeholder: (workspace: string) => `Message Claude Code in ${workspace}`,
-    placeholderNew: "Send the first message to start this session on the cloud computer",
+    placeholderNew: (host: string) => `Send the first message to start this session on ${host}`,
     othersSession: (name: string) => `This is ${name}'s session. You can read it but not continue it.`,
     unsignedSession: "This session has no owner on record. You can read it but not continue it.",
     // 标题行上写是谁的会话（2026-12-24）；我自己的不写
@@ -5299,32 +5300,34 @@ export const en = {
     noteSeeAll: "See notes",
     newTitle: "New session",
     where: (workspace: string, host: string) => `${workspace} · ${host}`,
-    whereTip: (workspace: string, host: string, dir: string) => `Shared workspace ${workspace} · cloud computer ${host} · ${dir}`,
+    whereTip: (workspace: string, host: string, dir: string) => `${workspace} · ${host} · ${dir}`,
     stopFailed: (detail: string) => `Not stopped: ${detail}`,
     loading: "Reading the session…",
-    offline: (host: string) => `Can't reach cloud computer ${host}.`,
-    checkingCloud: "Checking the cloud computer for updates…",
-    cachedOffline: (age: string) => `Can't reach the cloud computer. This is what you saw ${age}.`,
-    neverOpenedOffline: (host: string) => `Can't reach cloud computer ${host}, and this session hasn't been opened on this computer before, so there's nothing to show yet.`,
-    missing: "This session's file is no longer on the cloud computer.",
+    offline: (host: string) => `Can't reach ${host}.`,
+    checkingCloud: (host: string) => `Checking ${host} for updates…`,
+    cachedOffline: (host: string, age: string) => `Can't reach ${host}. This is what you saw ${age}.`,
+    neverOpenedOffline: (host: string) => `Can't reach ${host}, and this session hasn't been opened on this computer before, so there's nothing to show yet.`,
+    missing: (host: string) => `This session's file is no longer on ${host}.`,
     unreadable: "This session's record can't be read.",
     retry: "Retry",
     showDetail: "Show the original message",
     hideDetail: "Hide",
     sendBusy: (name: string) => `Not sent: ${name} just started a turn.`,
     sendBusyAnon: "Not sent: someone just started a turn from the command line.",
-    sendOffline: "Not sent: can't reach the cloud computer.",
+    sendOffline: (host: string) => `Not sent: can't reach ${host}.`,
     sendSpawn: "The turn didn't start.",
-    sendUnknown: "Not sent: this folder is no longer a shared workspace.",
-    sendNoName: "Not sent: you haven't chosen a name on this cloud computer yet. Choose one in the cloud computer settings, then send again.",
-    turnAuth: "Claude Code isn't signed in on this cloud computer, or its login has expired. Sign in to Claude Code on the cloud computer, then send again.",
-    sendLoginExpired: "Claude Code's login on this cloud computer has expired. Log in to Claude Code again on the cloud computer, or set a login folder in the cloud computer settings, then send again.",
+    sendUnknown: (host: string) => `Not sent: this folder is no longer a workspace on ${host}.`,
+    sendNoName: (host: string) => `Not sent: you haven't chosen a name on ${host} yet. Choose one in the Interconnect settings, then send again.`,
+    turnAuth: (host: string) => `Claude Code isn't signed in on ${host}, or its login has expired. Sign in to Claude Code on ${host}, then send again.`,
+    sendLoginExpired: (host: string) =>
+      `Claude Code's login on ${host} has expired. Log in to Claude Code again on ${host}, or set a login folder in the Interconnect settings, then send again.`,
     turnFailed: "The last turn stopped on an error.",
     partialStopped: "Stopped. The unfinished reply above is kept as it was when it stopped; Claude Code didn't save it, so the next turn won't see it.",
-    /** 刚发出去的那句：这一轮结束了，云电脑上的会话里始终没有它（remote-echo.ts） */
-    echoUndelivered: "Your last message above didn't reach the session on the cloud computer: the turn ended without it.",
+    /** 刚发出去的那句：这一轮结束了，互联电脑上的会话里始终没有它（remote-echo.ts） */
+    echoUndelivered: (host: string) => `Your last message above didn't reach the session on ${host}: the turn ended without it.`,
     echoPutBack: "Put it back in the input box",
-    echoUndeliveredBack: "Your last message above didn't reach the session on the cloud computer (the turn ended without it). It's back in the input box; edit it and send again.",
+    echoUndeliveredBack: (host: string) =>
+      `Your last message above didn't reach the session on ${host} (the turn ended without it). It's back in the input box; edit it and send again.`,
   },
   /**
    * 共享工作区里别人本机会话的只读副本（2026-12-19，读的一半）：侧栏行的「在谁的电脑上」、对话区的只读说明与同步状态、
@@ -5334,7 +5337,7 @@ export const en = {
     whereOwner: (name: string) => `on ${name}'s computer`,
     whereMine: "on your other computer",
     whereUnknown: "on its owner's computer",
-    whereCloud: (host: string) => `on cloud computer ${host}`,
+    whereCloud: (host: string) => `on ${host}`,
     rowMarker: (name: string) => `${name}'s computer`,
     rowMarkerMine: "Your other computer",
     rowMarkerUnknown: "Owner's computer",
@@ -5346,7 +5349,7 @@ export const en = {
     rowOwnerOffline: (synced: string) => `Owner offline · synced ${synced}`,
     rowUnreadable: "Written in a format this version can't read",
     barMarker: (where: string) => `Read-only · runs ${where}`,
-    barTip: (workspace: string, host: string) => `A synced copy in shared workspace ${workspace} on cloud computer ${host}. Only the computer it runs on can send to it or stop it.`,
+    barTip: (workspace: string, host: string) => `A synced copy in workspace ${workspace} on ${host}. Only the computer it runs on can send to it or stop it.`,
     readOnly: (where: string) => `This session runs ${where}. Only that computer can send to it or stop it; this is a synced, read-only copy.`,
     placeholder: "Read-only copy",
     ownerOffline: (who: string, synced: string) => `${who} isn't online right now. This is the copy as synced ${synced}.`,
@@ -5367,16 +5370,17 @@ export const en = {
     localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
     localPanelHint: "Only the conversation is synced; files stay on that computer.",
   },
-  /** 设置 › 云电脑；侧栏新建 / 移除共享工作区 */
+  /** 设置 › 互联；侧栏新建 / 移除共享工作区 */
   cloud: {
-    title: "Cloud computers",
-    intro: "Orbita connects to cloud computers with your system's ssh and never stores passwords. Everyone set up with the same cloud computer sees the same shared workspaces.",
-    empty: "No cloud computers yet.",
+    title: "Interconnect",
+    intro: "Orbita connects to linked computers with your system's ssh and never stores passwords. Everyone set up with the same linked computer sees the same shared workspaces.",
+    empty: "No linked computers yet.",
     emptyHint: "Add one to share workspaces with others on it.",
-    add: "Add cloud computer",
+    add: "Add linked computer",
     edit: "Edit",
     remove: "Remove from my Orbita",
-    removeAsk: "Only this computer stops connecting to it; nothing on the cloud computer changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.",
+    removeAsk: (computer: string) =>
+      `Only this computer stops connecting to it; nothing on ${computer} changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.`,
     removeConfirm: "Remove",
     cancel: "Cancel",
     save: "Save",
@@ -5386,12 +5390,12 @@ export const en = {
     rename: "Change name",
     claude: "Claude Code",
     claudeFound: "found",
-    claudeMissing: "not found on this cloud computer",
+    claudeMissing: (computer: string) => `not found on ${computer}`,
     login: "Claude Code login",
     loginValid: (date: string) => `valid until ${date}`,
     loginValidNoDate: "signed in",
-    loginExpired: (date: string) => `Expired (${date}). Log in to Claude Code again on the cloud computer.`,
-    loginExpiredNoDate: "Expired. Log in to Claude Code again on the cloud computer.",
+    loginExpired: (date: string, computer: string) => `Expired (${date}). Log in to Claude Code again on ${computer}.`,
+    loginExpiredNoDate: (computer: string) => `Expired. Log in to Claude Code again on ${computer}.`,
     loginExpiredOn: (date: string) => `Expired ${date}`,
     loginUnknown: "Can't tell whether Claude Code is signed in here — it may use the system keychain or an API key.",
     reason: {
@@ -5406,15 +5410,15 @@ export const en = {
       unknown: (ssh: string) => `Can't connect to ${ssh}.`,
     },
     next: {
-      "no-key": "Orbita uses your system's ssh and doesn't store passwords. This computer's public key has to be added to the cloud computer first.",
+      "no-key": "Orbita uses your system's ssh and doesn't store passwords. This computer's public key has to be added to the linked computer first.",
       "host-key": "Run ssh once in Terminal to confirm the host key, then test again.",
-      "host-key-changed": "The server may have been reinstalled, or someone may be impersonating it. Ask whoever manages the cloud computer first; once you are sure, follow ssh's instructions in a terminal to remove the old entry, then connect again. Orbita will not accept it for you.",
+      "host-key-changed": "The server may have been reinstalled, or someone may be impersonating it. Ask whoever manages the linked computer first; once you are sure, follow ssh's instructions in a terminal to remove the old entry, then connect again. Orbita will not accept it for you.",
       "not-found": "Check the name, and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
       timeout: (slow = false): string =>
         slow
           ? "Trying again often works in this case. If it keeps happening, check the network between the two computers."
-          : "Check that the cloud computer is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
-      refused: "Check that ssh is enabled on the cloud computer.",
+          : "Check that the linked computer is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
+      refused: "Check that ssh is enabled on the linked computer.",
       unknown: "Open the original message for details.",
     },
     copy: "Copy",
@@ -5442,27 +5446,27 @@ export const en = {
     loginDirExpired: (date: string) => `expired ${date}`,
     loginDirUnknown: "can't tell (no credentials file)",
     loginDirSignedIn: "signed in",
-    loginDirTestFirst: "Test the connection to see the login folders on the cloud computer.",
-    // 我在这台云电脑上的名字（起名 / 改名 / 认领）
+    loginDirTestFirst: (computer: string) => `Test the connection to see the login folders on ${computer}.`,
+    // 我在这台互联电脑上的名字（起名 / 改名 / 认领）
     identityTitle: (computer: string) => `Your name on ${computer}`,
     identityRenameTitle: (computer: string) => `Change your name on ${computer}`,
     identityIntro: (computer: string) =>
-      `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you. You can change it later here in Settings › Cloud computers.`,
+      `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you. You can change it later here in Settings › Interconnect.`,
     identityIntroRename: (computer: string) =>
       `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you.`,
-    identityRequired: "Choose a name before using shared workspaces on this cloud computer.",
+    identityRequired: (computer: string) => `Choose a name before using workspaces on ${computer}.`,
     identityLabel: "Your name",
     identityPlaceholder: "e.g. Alex",
     identitySave: "Use this name",
-    identityTaken: (name: string) => `“${name}” is already taken on this cloud computer. Choose another name.`,
+    identityTaken: (name: string, computer: string) => `“${name}” is already taken on ${computer}. Choose another name.`,
     identityTakenAdopt: "If that's you on another device, pick it under “That's me” below instead.",
     identityFailed: {
-      offline: "Can't reach the cloud computer. Your name wasn't changed.",
-      invalid: "The cloud computer couldn't save this name.",
-      "not-found": "That entry is no longer on this cloud computer.",
+      offline: (computer: string) => `Can't reach ${computer}. Your name wasn't changed.`,
+      invalid: (computer: string) => `${computer} couldn't save this name.`,
+      "not-found": (computer: string) => `That entry is no longer on ${computer}.`,
     },
     adoptTitle: "That's me",
-    adoptIntro: "Already use Orbita on this cloud computer from another device? Pick yourself, and sessions from both devices will show as yours.",
+    adoptIntro: (computer: string) => `Already use Orbita on ${computer} from another device? Pick yourself, and sessions from both devices will show as yours.`,
     needsName: "choose your name first",
     identityNameProblem: {
       "too-long": (max: number) => `A name can be at most ${max} characters.`,
@@ -5472,9 +5476,10 @@ export const en = {
     adoptAsk: (name: string, computer: string) =>
       `Use “${name}” on ${computer} from this device? Your sessions from this device will show as ${name}'s, and ${name}'s sessions will show as yours. Only do this if ${name} is you.`,
     adoptConfirm: (name: string) => `Yes, I'm ${name}`,
-    adoptUndo: "Picked the wrong one? Remove this cloud computer here and add it again: you'll be asked for a name again, and nobody's name on the cloud computer changes.",
+    adoptUndo: (computer: string) =>
+      `Picked the wrong one? Remove ${computer} here and add it again: you'll be asked for a name again, and nobody's name on ${computer} changes.`,
     // 侧栏：新建 / 移除共享工作区
-    pickComputer: "On which cloud computer?",
+    pickComputer: "On which linked computer?",
     pickFolder: "Pick an existing folder",
     up: "Up one level",
     filter: "Filter folders",
@@ -5484,32 +5489,33 @@ export const en = {
     noSubdirs: "No subfolders here.",
     chooseHere: "Use this folder",
     dirsFailed: {
-      offline: "Can't reach the cloud computer.",
-      permission: "No permission to read this folder.",
-      missing: "This folder no longer exists.",
+      offline: (computer: string) => `Can't reach ${computer}.`,
+      permission: (_computer: string) => "No permission to read this folder.",
+      missing: (_computer: string) => "This folder no longer exists.",
     },
-    namePrompt: "Name this shared workspace",
+    namePrompt: "Name this workspace",
     addFailed: {
-      duplicate: "This folder is already a shared workspace.",
-      missing: "This folder no longer exists on the cloud computer.",
-      offline: "Can't reach the cloud computer.",
-      invalid: "The name or path isn't valid.",
-      "not-found": "That cloud computer is no longer set up.",
-      "no-name": "Choose your name on this cloud computer first, in Settings › Cloud computers.",
+      duplicate: (_computer: string) => "This folder is already a workspace.",
+      missing: (computer: string) => `This folder no longer exists on ${computer}.`,
+      offline: (computer: string) => `Can't reach ${computer}.`,
+      invalid: (_computer: string) => "The name or path isn't valid.",
+      "not-found": (computer: string) => `${computer} is no longer set up.`,
+      "no-name": (computer: string) => `Choose your name on ${computer} first, in Settings › Interconnect.`,
     },
-    removeWorkspace: "Remove from shared workspaces",
-    removeWorkspaceAsk: "Only removed from the list: the folder and its sessions stay on the cloud computer. Others set up with this cloud computer won't see it either.",
+    removeWorkspace: "Remove this workspace",
+    removeWorkspaceAsk: (computer: string) =>
+      `Only removed from the list: the folder and its sessions stay on ${computer}. Others set up with ${computer} won't see it either.`,
     moreActions: "More actions",
-    // 添加云电脑的搭建引导：提供服务器 / 加入别人的 / 跳过
+    // 添加互联电脑的搭建引导：提供服务器 / 加入别人的 / 跳过
     guide: {
       back: "Back",
       done: "Done",
       noticeTitle: "Before you share or use this login",
       noticeAccess: "Whoever has this login can see everything under that account on the server.",
-      noticeBilling: "Claude Code usage on the cloud computer is billed to whoever is logged in to Claude Code there.",
+      noticeBilling: "Claude Code usage on the linked computer is billed to whoever is logged in to Claude Code there.",
       runOnServerAdmin: "Run on the server, as an administrator",
       runOnServerAs: (account: string) => `Run on the server, as ${account}`,
-      provideTitle: "Provide a cloud computer",
+      provideTitle: "Provide a linked computer",
       provideIntro: "You need a Linux server with ssh and python3, administrator rights on it, and a way for your teammates' computers to reach it.",
       accountLabel: "Shared account name",
       /** 名字是自己起的（2026-12-21 用户卡在这一格：没说清是现编的） */
@@ -5540,7 +5546,7 @@ export const en = {
       stepRetention: (defaultDays: number, days: number) =>
         `Claude Code deletes sessions older than ${defaultDays} days by default, including your team's sessions on this server. Set this account's retention to ${days} days so they stay readable much longer:`,
     },
-    // 添加云电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
+    // 添加互联电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
     connect: {
       connect: "Connect",
       retry: "Try again",
@@ -5550,7 +5556,7 @@ export const en = {
       keyChecking: "Looking for this computer's SSH key…",
       keyFailed: "Couldn't read this computer's SSH keys.",
       keyLabel: (file: string) => `This computer's public key (${file})`,
-      keySend: "Send it to whoever manages the cloud computer, then try again once they've added it. It's the public half of the key and safe to send; never send anyone your private key.",
+      keySend: "Send it to whoever manages the linked computer, then try again once they've added it. It's the public half of the key and safe to send; never send anyone your private key.",
       noLocalKey: "This computer has no SSH key yet.",
       generate: "Create a key",
       generateExists: "This computer already has a key, and Orbita left it alone. Click Try again to read it.",
@@ -5564,75 +5570,75 @@ export const en = {
       hostKeyFailed: "Couldn't record this server's fingerprint on this computer, so ssh doesn't accept the server yet.",
       hostKeyStuck: (ssh: string) => `The fingerprint of ${ssh} was recorded, but ssh still doesn't accept this server.`,
       stillTrying: "On a slow line this waits longer and tries once more by itself, up to about 45 seconds.",
-      python3: "Connected, but this cloud computer has no python3, which Orbita needs. Install it, then try again.",
-      claude: "Connected, but Claude Code wasn't found on this cloud computer. You can chat there once it's installed.",
-      loginExpired: "Connected, but the Claude Code login on this cloud computer has expired. Log in to Claude Code again on the cloud computer.",
+      python3: (computer: string) => `Connected, but ${computer} has no python3, which Orbita needs. Install it, then try again.`,
+      claude: (computer: string) => `Connected, but Claude Code wasn't found on ${computer}. You can chat there once it's installed.`,
+      loginExpired: (computer: string) => `Connected, but the Claude Code login on ${computer} has expired. Log in to Claude Code again on ${computer}.`,
     },
-    // ———— Adding a cloud computer: one place, four steps (2026-12-24) ————
+    // ———— Adding a linked computer: one place, four steps (2026-12-24) ————
     join: {
-      back: "Cloud computers",
+      back: "Interconnect",
       title: (computer: string) => `Join ${computer}`,
-      step: { find: "Find the cloud computer", verify: "Make sure it's the right one", admit: "Let it know you", name: "Choose your name" },
+      step: { find: "Find the linked computer", verify: "Make sure it's the right one", admit: "Let it know you", name: "Choose your name" },
       findHint: "Paste the whole invitation a colleague sent you, or just type the address.",
       pasteLabel: "Invitation or address",
       pastePlaceholder: "Paste here… (or an address: host or user@host, optionally with :port)",
       understood: (what: string) => `Understood: ${what}`,
-      understoodFingerprints: (count: number) =>
-        `The invitation lists ${count === 1 ? "this cloud computer's host fingerprint" : `${String(count)} host fingerprints of this cloud computer`}; Orbita checks it in step 2.`,
+      understoodFingerprints: (count: number, computer: string | null) =>
+        `The invitation lists ${count === 1 ? `${computer ?? "this linked computer"}'s host fingerprint` : `${String(count)} host fingerprints of ${computer ?? "this linked computer"}`}; Orbita checks it in step 2.`,
       understoodUnreadable: "The host fingerprint in the invitation can't be read, so you'll check it yourself in step 2.",
       understoodNoFingerprint: "The invitation has no host fingerprint, so you'll check it yourself in step 2.",
-      noAddress: "There's no cloud computer address in this text.",
+      noAddress: "There's no linked computer address in this text.",
       twoAddresses: (first: string, second: string) => `This text has two different addresses (${first} and ${second}). Paste one invitation at a time.`,
       verifyLater: "So you don't connect to an impostor.",
-      admitLater: "Give your public key to whoever manages the cloud computer.",
+      admitLater: "Give your public key to whoever manages the linked computer.",
       nameLater: "What the others see.",
       found: (ssh: string) => `Found ${ssh}.`,
       verifiedInvitation: "Matches the invitation.",
       verifiedManual: "You checked its host fingerprint.",
       verifiedKnown: "This computer confirmed it before.",
       matching: "Matches the invitation; recording it…",
-      mismatch: "This cloud computer's host fingerprint is not the one in the invitation. Don't continue.",
+      mismatch: "This linked computer's host fingerprint is not the one in the invitation. Don't continue.",
       mismatchNext: "Ask the person who invited you. If the server was reinstalled, they should send you a fresh invitation; otherwise this may not be the machine they meant.",
       repaste: "Paste a new invitation",
       admitted: "It accepts this computer now.",
       keyNotYet: (ssh: string) => `${ssh} doesn't accept this computer's key yet. Everyone joining goes through this step.`,
       yourKey: (file: string) => `Your public key (${file})`,
-      sendKey: (invited: boolean) =>
-        `Send this line to ${invited ? "the person who invited you" : "whoever manages the cloud computer"}. Once they add it, this continues by itself.`,
+      sendKey: (invited: boolean, computer: string) =>
+        `Send this line to ${invited ? "the person who invited you" : `whoever manages ${computer}`}. Once they add it, this continues by itself.`,
       waiting: "Waiting for them to add it…",
       checkNow: "Check now",
       adoptToggle: "That's me (named on another device)",
       unfinished: (computer: string) => `${computer} · not finished`,
       resume: "Continue",
       drop: "Don't add",
-      dropAsk: "Stop adding this cloud computer?",
+      dropAsk: (computer: string) => `Stop adding ${computer}?`,
       ticked: (step: string, line: string) => `${step}: ${line}`,
     },
     // 卡：默认一行；改名、登录目录、保留天数、移除、原话都在「详情」里（2026-12-21）
     details: "Details",
     hideDetails: "Hide details",
     renameMe: "Change my name",
-    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与云电脑状态各是一张卡
+    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与互联电脑状态各是一张卡
     peopleCount: (n: number) => (n === 1 ? "1 person" : `${n} people`),
     address: "Address",
-    // What the cloud computer runs (tooltip on the row's icon, a line in the status card)
+    // What the linked computer runs (tooltip on the row's icon, a line in the status card)
     osLabel: "System",
     os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "Unknown system" },
     status: {
-      ok: "Cloud computer status: all good",
-      checking: "Cloud computer status: connecting…",
+      ok: "Status: all good",
+      checking: "Status: connecting…",
       // 我自己能做的（管理员，或名册看不出谁管）：事实加上该做什么
       self: {
-        unnamed: "You haven't chosen a name on this cloud computer yet. Choose one to use its shared workspaces",
-        python3: "This cloud computer has no python3, so Orbita can't use it. Install python3, then try again",
-        claude: "Claude Code isn't installed on this cloud computer. Install it, then try again",
-        "login-expired": "The Claude Code login has expired. Sign in again on the cloud computer",
-        "login-unknown": "Cloud computer status: can't tell whether Claude Code is signed in. If chats work, there's nothing to do",
+        unnamed: (computer: string) => `You haven't chosen a name on ${computer} yet. Choose one to use its workspaces`,
+        python3: (computer: string) => `${computer} has no python3, so Orbita can't use it. Install python3, then try again`,
+        claude: (computer: string) => `Claude Code isn't installed on ${computer}. Install it, then try again`,
+        "login-expired": (computer: string) => `The Claude Code login has expired. Sign in again on ${computer}`,
+        "login-unknown": (_computer: string) => "Status: can't tell whether Claude Code is signed in. If chats work, there's nothing to do",
       },
       // 成员：事实加上该告诉谁
       tell: {
-        python3: (who: string) => `This cloud computer has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
-        claude: (who: string) => `Claude Code isn't installed on this cloud computer. Please tell ${who}, who manages it`,
+        python3: (who: string, computer: string) => `${computer} has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
+        claude: (who: string, computer: string) => `Claude Code isn't installed on ${computer}. Please tell ${who}, who manages it`,
         "login-expired": (who: string) => `The Claude Code login has expired. Please tell ${who}, who manages it`,
         "login-unknown": (who: string) => `Can't tell whether Claude Code is signed in. If chats don't work, please tell ${who}, who manages it`,
       },
@@ -5659,19 +5665,19 @@ export const en = {
       stepDownKeep: "Stay a manager",
       removeAsk: {
         key: (name: string, computer: string) =>
-          `Remove ${name} from ${computer}? Their name leaves the people list and their computer can no longer connect to this cloud computer. Sessions they started stay.`,
+          `Remove ${name} from ${computer}? Their name leaves the people list and their computer can no longer connect to ${computer}. Sessions they started stay.`,
         noKey: (name: string, computer: string) =>
-          `Remove ${name} from ${computer}? Their name leaves the people list. This cloud computer has no record of which key they use, so their computer can still connect; to cut them off completely, delete their public key on the cloud computer by hand.`,
+          `Remove ${name} from ${computer}? Their name leaves the people list. ${computer} has no record of which key they use, so their computer can still connect; to cut them off completely, delete their public key on ${computer} by hand.`,
       },
       removeConfirm: "Remove",
       removeKeep: "Keep",
       removed: {
-        deleted: (name: string, n: number) =>
-          `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect to this cloud computer.`,
-        "none-recorded": (name: string) =>
-          `Removed ${name} from the people list. Their computer can still connect: this cloud computer has no record of their key. To cut them off completely, delete their public key on the cloud computer by hand.`,
-        "none-found": (name: string) =>
-          `Removed ${name} from the people list, but none of their keys were found in authorized_keys, so nothing was deleted. If they can still connect, delete their public key on the cloud computer by hand.`,
+        deleted: (name: string, n: number, computer: string) =>
+          `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect to ${computer}.`,
+        "none-recorded": (name: string, computer: string) =>
+          `Removed ${name} from the people list. Their computer can still connect: ${computer} has no record of their key. To cut them off completely, delete their public key on ${computer} by hand.`,
+        "none-found": (name: string, computer: string) =>
+          `Removed ${name} from the people list, but none of their keys were found in authorized_keys, so nothing was deleted. If they can still connect, delete their public key on ${computer} by hand.`,
         shared: (name: string, n: number) =>
           n > 0
             ? `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. A key they share with someone who stays was kept, so their computer may still connect.`
@@ -5680,13 +5686,13 @@ export const en = {
       },
       stale: (age: string) => `Can't connect right now. This is the list as seen ${age}.`,
       failed: {
-        "last-manager": "A cloud computer needs at least one manager.",
-        "not-found": "That person is no longer on this cloud computer.",
-        "no-name": "Choose your name on this cloud computer first.",
-        offline: "Couldn't connect to this cloud computer, so nothing changed.",
-        invalid: "That didn't work.",
-        self: "You can't remove yourself.",
-        "not-manager": "You're no longer a manager on this cloud computer.",
+        "last-manager": (computer: string) => `${computer} needs at least one manager.`,
+        "not-found": (computer: string) => `That person is no longer on ${computer}.`,
+        "no-name": (computer: string) => `Choose your name on ${computer} first.`,
+        offline: (computer: string) => `Couldn't connect to ${computer}, so nothing changed.`,
+        invalid: (_computer: string) => "That didn't work.",
+        self: (_computer: string) => "You can't remove yourself.",
+        "not-manager": (computer: string) => `You're no longer a manager on ${computer}.`,
       },
     },
     invite: {
@@ -5695,14 +5701,14 @@ export const en = {
       messageLabel: "Send this to your colleague:",
       message: (computer: string, ssh: string, fingerprints: readonly string[]) =>
         [
-          `You're invited to the cloud computer ${computer}. In Orbita, open Settings › Cloud computers › Add cloud computer and paste this whole message.`,
+          `You're invited to link with ${computer}. In Orbita, open Settings › Interconnect › Add linked computer and paste this whole message.`,
           "",
           `Name: ${computer}`,
           `Address: ${ssh}`,
           ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
         ].join("\n"),
-      fingerprintReading: "Reading this cloud computer's host fingerprint…",
-      fingerprintMissing: "Couldn't read this cloud computer's host fingerprint, so the message leaves it out.",
+      fingerprintReading: (computer: string) => `Reading the host fingerprint of ${computer}…`,
+      fingerprintMissing: (computer: string) => `Couldn't read the host fingerprint of ${computer}, so the message leaves it out.`,
       pasteLabel: "When your colleague sends their public key, paste it here:",
       add: (computer: string) => `Add to ${computer}`,
       confirmWho: (computer: string, home: string) => `Whoever holds this key will be able to log in to ${computer} and see everything under the account ${home}.`,
@@ -5711,43 +5717,43 @@ export const en = {
       added: (computer: string) => `Added. Ask your colleague to connect to ${computer} in Orbita again.`,
       already: (computer: string) => `This public key is already on ${computer}; nothing was added.`,
       failed: {
-        offline: "Couldn't reach this cloud computer; nothing was added.",
-        invalid: "The cloud computer couldn't add this public key.",
-        "not-found": "That cloud computer is no longer set up.",
+        offline: (computer: string) => `Couldn't reach ${computer}; nothing was added.`,
+        invalid: (computer: string) => `${computer} couldn't add this public key.`,
+        "not-found": (computer: string) => `${computer} is no longer set up.`,
       },
       close: "Close",
     },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {
-      short: (days: number, isDefault: boolean) =>
-        `Claude Code deletes sessions on this cloud computer that are older than ${days} days${isDefault ? " (its default)" : ""}. Copies shared from people's own computers are not affected.`,
+      short: (days: number, isDefault: boolean, computer: string) =>
+        `Claude Code deletes sessions on ${computer} that are older than ${days} days${isDefault ? " (its default)" : ""}. Copies shared from people's own computers are not affected.`,
       fix: (days: number) => `To keep them much longer, set the retention to ${days} days:`,
       noCommand: "This login folder's path has characters that aren't safe in a command. Raise cleanupPeriodDays in its settings.json by hand.",
-      unknown: "Couldn't read how long Claude Code keeps sessions on this cloud computer: its settings file is unreadable or has an unexpected value.",
+      unknown: (computer: string) => `Couldn't read how long Claude Code keeps sessions on ${computer}: its settings file is unreadable or has an unexpected value.`,
       runAsLogin: "Run on the server, as the account Orbita logs in with",
     },
   },
   remote: {
-    noneHint: "Everyone set up with the same cloud computer will see it.",
+    noneHint: "Everyone set up with the same linked computer will see it.",
     noneExit: "New from a folder",
-    loading: "Reading shared workspaces on the cloud computers…",
-    section: "Shared workspaces",
-    newShared: "New shared workspace",
-    actionNewShared: "create a shared workspace",
-    noneYet: "No shared workspaces on these cloud computers yet.",
+    loading: "Reading workspaces on the linked computers…",
+    section: "Interconnect",
+    newShared: "New workspace",
+    actionNewShared: "create a workspace",
+    noneYet: "No workspaces on the linked computers yet.",
     me: "Me",
     unsigned: "Unsigned",
     unsignedTip: "Opened through Orca or the command line; no name on record",
-    meTip: (name: string) => `You · others on this cloud computer see you as ${name}`,
-    needName: (host: string) => `Choose your name on ${host} to use its shared workspaces.`,
-    needNameHint: "It's the only thing others on this cloud computer will see about you.",
+    meTip: (name: string) => `You · others on this linked computer see you as ${name}`,
+    needName: (host: string) => `Choose your name on ${host} to use its workspaces.`,
+    needNameHint: (host: string) => `It's the only thing others on ${host} will see about you.`,
     needNameExit: "Choose a name",
-    workspaceTip: (host: string, dir: string) => `Shared workspace · cloud computer ${host} · ${dir}`,
-    hostOnline: (host: string, synced: string) => `Cloud computer ${host} · online · synced ${synced}`,
+    workspaceTip: (host: string, dir: string) => `${host} · ${dir}`,
+    hostOnline: (host: string, synced: string) => `${host} · online · synced ${synced}`,
     hostStale: (synced: string) => `synced ${synced}`,
     hostOffline: "unreachable",
     offline: (host: string, reason: string, synced: string | null) =>
-      `Can't reach cloud computer ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
+      `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `This is the list as last synced ${synced}.`}`,
     reason: {
       timeout: "connection timed out",
       refused: "connection refused",
@@ -5757,7 +5763,7 @@ export const en = {
     retry: "Retry",
     retrying: "Reconnecting…",
     empty: "No sessions in this folder yet.",
-    emptyHint: "Claude Code sessions started on the cloud computer show up here.",
+    emptyHint: "Claude Code sessions started on the linked computer show up here.",
     stateRunning: "Running",
     stateWaitingMe: "Waiting for your reply",
     stateWaitingOther: (name: string) => `Stopped, waiting for ${name} to reply`,
@@ -5767,9 +5773,9 @@ export const en = {
     latestTip: (title: string, age: string) => `Latest: ${title} · ${age}`,
     notWired: (what: string) => `Prototype, not wired up yet: ${what}.`,
     actionOpen: "open a remote session",
-    actionNew: "start a session on the cloud computer",
-    newHere: "New session on the cloud computer",
-    newHereOffline: (host: string) => `Can't reach cloud computer ${host}, so a new session can't start there now.`,
+    actionNew: "start a session on the linked computer",
+    newHere: (host: string) => `New session on ${host}`,
+    newHereOffline: (host: string) => `Can't reach ${host}, so a new session can't start there now.`,
   },
   /**
    * 共享工作区里的留言（2026-12-19）：侧栏的「留言」入口、留言视图、写留言、别人会话里的「给他留言」、
@@ -5798,7 +5804,7 @@ export const en = {
     taskDraft: (text: string, title: string) => `${text}\n\nRelated session: ${title}`,
     composeTo: "To",
     composePlaceholder: "Leave a note for a teammate",
-    composeVisibility: "Everyone who can sign in to this cloud computer can read every note, whoever it is for.",
+    composeVisibility: (host: string) => `Everyone who can sign in to ${host} can read every note, whoever it is for.`,
     composeAbout: (title: string) => `About: ${title}`,
     composeAboutClear: "Not about this session",
     send: "Send",
@@ -5806,18 +5812,18 @@ export const en = {
     tooLong: (over: number) => `${over} character${over === 1 ? "" : "s"} over the limit`,
     badChar: "Remove the control characters to send.",
     postFailed: {
-      offline: "Not sent: can't reach the cloud computer. Your note stays here.",
-      "no-name": "Not sent: choose your name on this cloud computer first.",
-      "unknown-workspace": "Not sent: this shared workspace is no longer on the cloud computer.",
-      "unknown-recipient": "Not sent: that person is no longer on this cloud computer.",
-      invalid: "Not sent: the cloud computer's helper refused it.",
+      offline: (host: string) => `Not sent: can't reach ${host}. Your note stays here.`,
+      "no-name": (host: string) => `Not sent: choose your name on ${host} first.`,
+      "unknown-workspace": (host: string) => `Not sent: this shared workspace is no longer on ${host}.`,
+      "unknown-recipient": (host: string) => `Not sent: that person is no longer on ${host}.`,
+      invalid: (host: string) => `Not sent: the helper on ${host} refused it.`,
     },
     updateFailed: {
-      offline: "Not changed: can't reach the cloud computer.",
-      "no-name": "Not changed: choose your name on this cloud computer first.",
-      "not-allowed": "Only the author or the recipient can change this note.",
-      "not-found": "This note is gone: it was retracted, or is too old to keep.",
-      invalid: "Not changed: the cloud computer's helper refused it.",
+      offline: (host: string) => `Not changed: can't reach ${host}.`,
+      "no-name": (host: string) => `Not changed: choose your name on ${host} first.`,
+      "not-allowed": (_host: string) => "Only the author or the recipient can change this note.",
+      "not-found": (_host: string) => "This note is gone: it was retracted, or is too old to keep.",
+      invalid: (host: string) => `Not changed: the helper on ${host} refused it.`,
     },
     chooseName: "Choose a name",
     empty: "No notes in this shared workspace yet.",
@@ -5825,7 +5831,7 @@ export const en = {
     aboutFilter: (title: string) => `Notes about ${title}`,
     aboutFilterEmpty: "No notes about this session.",
     showAll: "Show all notes",
-    truncated: "Older notes aren't shown: the cloud computer keeps only the most recent ones.",
+    truncated: (host: string) => `Older notes aren't shown: ${host} keeps only the most recent ones.`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },
   teammates: {
@@ -5839,7 +5845,7 @@ export const en = {
     mineFewer: "Show fewer of mine",
     mineArchived: "Archived on your other computer · read-only copy",
     byAgent: "by agent",
-    byAgentTip: "An Orbita agent started this session in the signed person's name (a task sent to the cloud computer)",
+    byAgentTip: "An Orbita agent started this session in the signed person's name (a task sent to a linked computer)",
     tabs: "Teammates",
     tabSessions: "Sessions",
     tabNotes: "Notes",
@@ -5856,33 +5862,33 @@ export const en = {
     noSessionsHint: "Sessions they start here show up on this page, grouped by person.",
     /** 连不上时页顶那一句（两个页签共用，只说一次）：同侧栏那句的原因与「多久前」（staleAge） */
     offline: (host: string, reason: string, synced: string | null) =>
-      `Can't reach cloud computer ${host}: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
+      `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
   },
-  /** 把本地工作区共享到云电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
+  /** 把本地工作区共享到互联电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
   share: {
-    action: "Share to a cloud computer",
-    title: "Share this workspace to a cloud computer",
+    action: "Share to a linked computer",
+    title: "Share this workspace to a linked computer",
     what: "Uploads a read-only copy of the conversations of this workspace's tasks, archived ones included (sub-tasks excluded), and keeps it up to date.",
-    /** 共享之前：这一下会传多少条（本机算的，不连云电脑） */
+    /** 共享之前：这一下会传多少条（本机算的，不连互联电脑） */
     preview: (total: number, archived: number) =>
       total === 0
         ? "Nothing to upload yet; conversations started here later are uploaded as they go."
         : `This will upload ${total} conversation${total === 1 ? "" : "s"}${archived === 0 ? "" : `, ${archived} of them archived`}.`,
     notWhat: "Images, attachments, file snapshots and intent-recall cards stay on this computer.",
-    who: "Anyone who can sign in to that cloud computer can read it. Only you can send messages or stop a task.",
-    undo: "Stopping sharing deletes the cloud copy, but what others have already read can't be taken back.",
-    pick: "Pick a shared workspace",
-    noTargets: "No shared workspaces on your cloud computers yet. Create one under Shared workspaces first.",
+    who: "Anyone who can sign in to that linked computer can read it. Only you can send messages or stop a task.",
+    undo: "Stopping sharing deletes the copy on the linked computer, but what others have already read can't be taken back.",
+    pick: "Pick a workspace",
+    noTargets: "No workspaces on your linked computers yet. Create one under Interconnect in the sidebar first.",
     offline: "unreachable",
     needsName: "choose a name first",
     sharing: "Sharing…",
     failed: {
-      offline: "Can't reach that cloud computer; nothing was shared.",
-      "no-name": "Choose your name on that cloud computer first (Settings › Cloud computers).",
-      "unknown-workspace": "That shared workspace is no longer on the cloud computer.",
-      "already-linked": "This workspace is already shared.",
-      "not-found": "That cloud computer or workspace no longer exists.",
-      invalid: "The cloud computer's helper couldn't do it.",
+      offline: (computer: string) => `Can't reach ${computer}; nothing was shared.`,
+      "no-name": (computer: string) => `Choose your name on ${computer} first (Settings › Interconnect).`,
+      "unknown-workspace": (computer: string) => `That workspace is no longer on ${computer}.`,
+      "already-linked": (_computer: string) => "This workspace is already shared.",
+      "not-found": (computer: string) => `${computer} or that workspace no longer exists.`,
+      invalid: (computer: string) => `The helper on ${computer} couldn't do it.`,
     },
     sharedTo: (computer: string, workspace: string) => `Shared to ${workspace} on ${computer}`,
     state: {
@@ -5891,24 +5897,24 @@ export const en = {
       syncedExcept: (age: string) => `Everything else up to date · synced ${age}`,
       syncing: (pending: number) => (pending > 0 ? `Syncing · ${pending} task${pending === 1 ? "" : "s"} waiting` : "Syncing"),
       failing: (reason: string) => `Not syncing (${reason}). Work here is unaffected; it retries by itself.`,
-      "target-missing": "That shared workspace was removed on the cloud computer. Nothing more is uploaded; stop sharing to clean up.",
-      "pending-unlink": "Sharing stopped. The cloud copy will be deleted as soon as the cloud computer is reachable.",
+      "target-missing": (computer: string) => `That workspace was removed on ${computer}. Nothing more is uploaded; stop sharing to clean up.`,
+      "pending-unlink": (computer: string) => `Sharing stopped. The copy on ${computer} will be deleted as soon as ${computer} is reachable.`,
     },
-    rejected: (count: number) =>
-      `The cloud computer rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
+    rejected: (count: number, computer: string) =>
+      `${computer} rejected ${count} task${count === 1 ? "" : "s"}; ${count === 1 ? "it is" : "they are"} skipped for now while the rest keep syncing. Retried in an hour, or use Sync now.`,
     reason: {
-      offline: "can't reach the cloud computer",
-      "no-name": "your name is no longer on that cloud computer",
-      helper: "the cloud computer's helper reported an error",
+      offline: (computer: string) => `can't reach ${computer}`,
+      "no-name": (computer: string) => `your name is no longer on ${computer}`,
+      helper: (computer: string) => `the helper on ${computer} reported an error`,
     },
     chooseName: "Choose a name",
     syncNow: "Sync now",
     stop: "Stop sharing…",
-    stopAsk: "The copy on the cloud computer is deleted. What others have already read can't be taken back.",
-    stopConfirm: "Stop sharing and delete the cloud copy",
+    stopAsk: (computer: string) => `The copy on ${computer} is deleted. What others have already read can't be taken back.`,
+    stopConfirm: "Stop sharing and delete the copy on the linked computer",
     cancel: "Cancel",
     statusTip: (computer: string, workspace: string, state: string) => `Shared to ${workspace} on ${computer} · ${state}`,
-    removeArmedTip: "Click again to remove. This workspace is shared: sharing stops and the cloud copy is deleted. The folder and its tasks stay — the tasks move to Tasks.",
+    removeArmedTip: "Click again to remove. This workspace is shared: sharing stops and the copy on the linked computer is deleted. The folder and its tasks stay — the tasks move to Tasks.",
   },
 };
 

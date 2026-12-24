@@ -1,13 +1,13 @@
 /**
- * 交给云电脑（hand-off）的契约 —— IPC 四层的第 1 层。
+ * 交给互联电脑（hand-off）的契约 —— IPC 四层的第 1 层。
  *
- * 产品口径（2026-12-21）：本机 Orbita 的智能体是路由，云电脑上的 Claude Code 是它的延伸。智能体用
- * handoff_to_cloud 把一件活交给某台云电脑的某个共享工作区：那边以「我」的名义新开一条会话、带着简报跑
+ * 产品口径（2026-12-21）：本机 Orbita 的智能体是路由，互联电脑上的 Claude Code 是它的延伸。智能体用
+ * handoff_to_cloud 把一件活交给某台互联电脑的某个共享工作区：那边以「我」的名义新开一条会话、带着简报跑
  * （claude -p，脱离 ssh，合上电脑照跑）；本机主进程记下这条「还没交回的活」（落盘，不在 renderer），
  * 启动时、唤醒时、有活没交回时大约每分钟问一次；做完 / 失败 / 卡住要人回答时，按子会话回报的同一条路
  * 交回给发起它的会话（通道账本 + channel 事件，「不打岔」照旧）。
  *
- * 在界面上它就是一个子会话：出现在发起会话的子会话面板里，标明在哪台云电脑上跑；打开看的是那条云电脑会话。
+ * 在界面上它就是一个子会话：出现在发起会话的子会话面板里，标明在哪台互联电脑上跑；打开看的是那条互联电脑会话。
  * 通道账本复用：`channels/<发起会话>/<交接 id>.jsonl`（交接 id 是 UUID，过会话 id 白名单），第一条是简报
  * （parent · task），交回是 child 侧的 done / question / failed，续上一轮是 parent 侧的 reply。
  */
@@ -18,7 +18,7 @@ export const HANDOFF_MAX_OPEN = 3;
 
 /**
  * 一条交接此刻的状态：
- * - running：云电脑上这一轮还在跑（或刚发出去、还没查到结束）
+ * - running：互联电脑上这一轮还在跑（或刚发出去、还没查到结束）
  * - done：这一轮结束了，worker 说做完了（或没写状态行，按做完交回）
  * - blocked：worker 说卡住了、要用户回答一个问题（状态行 blocked）
  * - failed：这一轮失败了（Claude Code 登录失效、出错退出、没有结果就结束了）
@@ -28,7 +28,7 @@ export type HandoffState = "running" | "done" | "blocked" | "failed" | "stopped"
 
 const HANDOFF_STATES: readonly HandoffState[] =["running", "done", "blocked", "failed", "stopped"];
 
-/** 失败的分类（句子由 renderer 按语言拼）：auth = 云电脑上 Claude Code 的登录失效；failed = 其余 */
+/** 失败的分类（句子由 renderer 按语言拼）：auth = 互联电脑上 Claude Code 的登录失效；failed = 其余 */
 export type HandoffFailureCode = "auth" | "failed";
 
 /**
@@ -41,12 +41,12 @@ export interface HandoffView {
   /** 发起它的本机会话 */
   parentId: string;
   title: string;
-  /** 云电脑（快照里的 host 名） */
+  /** 互联电脑（快照里的 host 名） */
   host: string;
   /** 共享工作区的显示名与目录 */
   workspaceName: string;
   dir: string;
-  /** 云电脑上那条 Claude Code 会话的 id */
+  /** 互联电脑上那条 Claude Code 会话的 id */
   sessionId: string;
   createdAt: number;
   state: HandoffState;
@@ -56,7 +56,7 @@ export interface HandoffView {
   stoppedBy?: "user" | "agent";
   /** worker 最后一条回答的第一行（done / blocked 才有）：面板第二行 */
   lastLine?: string;
-  /** 最后一次真的问到了云电脑的时刻；还没问到过是 null */
+  /** 最后一次真的问到了互联电脑的时刻；还没问到过是 null */
   checkedAt: number | null;
   /** 从这一刻起一直连不上（问到了就清掉）；null = 连得上 / 还没问过 */
   unreachableSince: number | null;
@@ -67,7 +67,7 @@ export interface HandoffView {
 /**
  * 主进程 → renderer 的推送：
  * - changed：这个发起会话名下的交接变了，整份换（面板重画）
- * - unreachable-notice：某台云电脑已经连不上超过 24 小时、上面还有没交回的活——只提醒用户一次，不开轮
+ * - unreachable-notice：某台互联电脑已经连不上超过 24 小时、上面还有没交回的活——只提醒用户一次，不开轮
  */
 export type HandoffEvent =
   | { type: "changed"; parentId: string; handoffs: HandoffView[] }
@@ -109,7 +109,7 @@ export function isHandoffStopArgs(value: unknown): value is HandoffStopArgs {
 
 /**
  * 交接工具（handoff_to_cloud / check_handoff / stop_handoff）结果 `details` 里的卡：只给 UI，不进模型上下文。
- * 画「交给云电脑 · 标题 · 哪台」、点开在远程对话区里看那条会话。
+ * 画「交给互联电脑 · 标题 · 哪台」、点开在远程对话区里看那条会话。
  */
 export interface HandoffCard {
   handoffId: string;
@@ -128,7 +128,7 @@ export type HandoffAction =
       action: "start";
       /** 共享工作区：显示名或目录（模型从 read_others 的目录 / 用户的话里拿） */
       workspace: string;
-      /** 有几台云电脑上有同名工作区时用它挑 */
+      /** 有几台互联电脑上有同名工作区时用它挑 */
       host?: string;
       title: string;
       brief: string;

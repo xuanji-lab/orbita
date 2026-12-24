@@ -206,7 +206,7 @@ export interface ContextTaskRow extends ContextRowBase {
 }
 
 /**
- * 「云电脑上的会话」组的一行：一次（或几次）read_others。与「其他会话」分开成组：读的是别人（或我在云电脑上）
+ * 「互联电脑上的会话」组的一行：一次（或几次）read_others。与「其他会话」分开成组：读的是别人（或我在互联电脑上）
  * 的记录，用户要一眼看得出「队友的会话被拉进了上下文」。
  */
 export interface ContextCloudRow extends ContextRowBase {
@@ -218,7 +218,7 @@ export interface ContextCloudRow extends ContextRowBase {
   author: string | null;
   /** 我的（或我另一台电脑共享上来的） */
   mine: boolean;
-  /** 目录模式（不带 session 参数列出云电脑上的会话） */
+  /** 目录模式（不带 session 参数列出互联电脑上的会话） */
   catalog: boolean;
   /** 读过的轮号串，多次合并；没指定过 = null */
   rounds: string[] | null;

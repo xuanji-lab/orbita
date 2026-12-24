@@ -25,15 +25,15 @@ import type { IntentRecallRecord, SessionRecord } from "./session.ts";
 export type RemoteSessionState = "running" | "waiting" | "failed" | "idle";
 
 /**
- * 会话的署名（2026-12-18 起：身份是每台云电脑上各自的一份，人自己起名）。
+ * 会话的署名（2026-12-18 起：身份是每台互联电脑上各自的一份，人自己起名）。
  *
- * 云电脑上有一份名册（~/.orbita-shared/people.json：id → 现在的名字）。id 是客户端第一次在这台云电脑上
+ * 互联电脑上有一份名册（~/.orbita-shared/people.json：id → 现在的名字）。id 是客户端第一次在这台互联电脑上
  * 起名时随机生成的不透明串（不由主机名 / IP / 账号推出来）；账本、回合锁里只记 id，名字读的时候按名册现查——
  * 所以改名之后，这个人过去的会话全部换成新名字。不在名册里的 id（含改版前的旧账本条目）不署名（null）。
  * 给别人看的只有名字：没有设备名、主机名、IP、邮箱。
  */
 export interface RemoteAuthor {
-  /** 这台云电脑名册里的身份 id（不同云电脑上的 id 互不相干） */
+  /** 这台互联电脑名册里的身份 id（不同互联电脑上的 id 互不相干） */
   id: string;
   /** 名册里现在的名字 */
   name: string;
@@ -52,16 +52,16 @@ export interface RemoteSessionSummary {
   /** 最后活动时间（epoch ms） */
   lastActiveAt: number;
   /**
-   * 这条不是云电脑上的 Claude Code 会话，而是某人**本机**会话经云电脑同步来的只读副本（2026-12-19，
-   * 云端布局见 shared/cloud-mirror.ts）。缺席 = 云电脑上的 Claude Code 会话。
-   * 规矩：看得见取决于记录在哪（云电脑上有副本），能不能动取决于它在哪跑（主人自己的电脑）——
-   * 谁都不能在这里发话或停；author 是主人（id 同他在这台云电脑上的身份，名字按名册现查），
+   * 这条不是互联电脑上的 Claude Code 会话，而是某人**本机**会话经互联电脑同步来的只读副本（2026-12-19，
+   * 云端布局见 shared/cloud-mirror.ts）。缺席 = 互联电脑上的 Claude Code 会话。
+   * 规矩：看得见取决于记录在哪（互联电脑上有副本），能不能动取决于它在哪跑（主人自己的电脑）——
+   * 谁都不能在这里发话或停；author 是主人（id 同他在这台互联电脑上的身份，名字按名册现查），
    * state 只会是 running（主人在线且那条在跑）或 idle。
    * 本机自己共享上去的那些不在快照里（它们已经在本地工作区里了）；author.id 等于 me 的是我**另一台**电脑传的。
    */
   origin?: RemoteMirrorOrigin;
   /**
-   * 这条会话是开它的人的 Orbita 智能体交给云电脑的（交接，shared/handoff.ts）：助手账本里它第一轮的 start 带
+   * 这条会话是开它的人的 Orbita 智能体交给互联电脑的（交接，shared/handoff.ts）：助手账本里它第一轮的 start 带
    * via=agent。署名仍是那个人（author），界面在旁边标「智能体交来的」，读的人分得清是人发的还是智能体发的。
    * 缺席 = 人发的（或老账本）
    */
@@ -71,14 +71,14 @@ export interface RemoteSessionSummary {
 /** 镜像会话的来历（RemoteSessionSummary.origin） */
 export interface RemoteMirrorOrigin {
   kind: "mirror";
-  /** 云电脑上 mirrors/<linkId>/：主人那台电脑上的一条共享关联 */
+  /** 互联电脑上 mirrors/<linkId>/：主人那台电脑上的一条共享关联 */
   linkId: string;
   /**
-   * 最近一次成功同步的时刻。云电脑的钟盖的（不是主人的钟），按这次同步量到的「云电脑钟 − 本机钟」换算到本机钟，
+   * 最近一次成功同步的时刻。互联电脑的钟盖的（不是主人的钟），按这次同步量到的「互联电脑钟 − 本机钟」换算到本机钟，
    * 界面直接拿它算「多久前同步」
    */
   syncedAt: number;
-  /** 主人的 Orbita 此刻在线（云电脑钟：now − link.aliveAt < MIRROR_OWNER_ONLINE_MS） */
+  /** 主人的 Orbita 此刻在线（互联电脑钟：now − link.aliveAt < MIRROR_OWNER_ONLINE_MS） */
   ownerOnline: boolean;
   /** 本版认得这条副本的记录格式（isReadableMirrorFormat）；false = 照常列出，打开时说这个版本看不了 */
   readable: boolean;
@@ -105,7 +105,7 @@ export type RemoteConnection =
 
 export interface RemoteWorkspace {
   /**
-   * 云电脑名单（~/.orbita-shared/workspaces.json）里这个共享工作区的 id（`ws-` + 12 位十六进制，助手登记时生成）。
+   * 互联电脑名单（~/.orbita-shared/workspaces.json）里这个共享工作区的 id（`ws-` + 12 位十六进制，助手登记时生成）。
    * 把本地工作区共享到这里时按它指（目录可能被改名、同名目录可能被重新登记，id 不会）
    */
   id: string;
@@ -120,8 +120,8 @@ export interface RemoteWorkspace {
    */
   missing?: true;
   /**
-   * 我在这台云电脑上的身份 id（RemoteAuthor.id 的口径）：author.id 等于它的会话归进「我」。
-   * null = 我还没在这台云电脑上起名（或名册里已经没有我的 id）——在起名之前不能用这台云电脑上的共享工作区，
+   * 我在这台互联电脑上的身份 id（RemoteAuthor.id 的口径）：author.id 等于它的会话归进「我」。
+   * null = 我还没在这台互联电脑上起名（或名册里已经没有我的 id）——在起名之前不能用这台互联电脑上的共享工作区，
    * 界面在组里只给起名的入口。连不上时沿用上一次同步到的。
    */
   me: string | null;
@@ -179,9 +179,9 @@ export function isRemoteWorkspaceRef(value: unknown): value is RemoteWorkspaceRe
 
 // ———————————————————— 对话区：读记录 / 发话 / 停 / 订阅增量（2026-12-05） ————————————————————
 //
-// 点开一条远程会话 = 在主对话区用本地会话同一套渲染组件看它的记录；在里面发话 = 在云电脑上起一个
+// 点开一条远程会话 = 在主对话区用本地会话同一套渲染组件看它的记录；在里面发话 = 在互联电脑上起一个
 // Claude Code 回合（免确认模式，无界面没法弹确认）。只有开它的人（author.id === me）能发、能停；
-// 别人的、未署名的只读（read-only），主进程按快照里这条的署名拒，云电脑上的助手按它记着的会话主人再拒一次
+// 别人的、未署名的只读（read-only），主进程按快照里这条的署名拒，互联电脑上的助手按它记着的会话主人再拒一次
 // （主人一经记下就不会因为账本变长而丢）。
 // 同一个人两台电脑同时发：一条会话同一时间只跑一轮，后到的吃 busy。主进程只在有人看着某条会话时轮询它。
 
@@ -193,7 +193,7 @@ const TURN_ID_RE = /^[0-9a-f]{12}$/;
 export const REMOTE_PROMPT_MAX_BYTES = 64 * 1024;
 
 /**
- * 发话时可选的模型（2026-12-21）：照原样交给云电脑上的 `claude -p --model`。不给 = 云电脑的默认（什么都不传）。
+ * 发话时可选的模型（2026-12-21）：照原样交给互联电脑上的 `claude -p --model`。不给 = 互联电脑的默认（什么都不传）。
  * 形状只放 Claude Code 的模型别名与完整型号名会用到的字符（小写字母、数字、. - [ ]，字母或数字开头、至多 64 个）：
  * 它最后进 argv，开头不许是「-」，不许有空白。官方说明：code.claude.com/docs/en/cli-reference「CLI flags」的 --model，
  * 别名表见 /model-config「Model aliases」。
@@ -207,7 +207,7 @@ export function isRemoteModel(value: unknown): value is string {
 /**
  * 发话时可选的思考档：`claude -p --effort` 收的档位（code.claude.com/docs/en/cli-reference「CLI flags」的 --effort；
  * /model-config「Adjust effort level」）。ultracode 不收：它不是档位而是另一套功能，且要较新的 Claude Code。
- * 不给 = 云电脑的默认（不传，由那边的设置与模型默认档决定）。
+ * 不给 = 互联电脑的默认（不传，由那边的设置与模型默认档决定）。
  */
 export const REMOTE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type RemoteEffort = (typeof REMOTE_EFFORTS)[number];
@@ -225,7 +225,7 @@ export interface RemoteSessionRef extends RemoteWorkspaceRef {
   /** Claude Code 会话 id（UUID）；镜像会话是主人本机的会话 id（小写 UUID） */
   sessionId: string;
   /**
-   * 在场 = 镜像会话（摘要的 origin.linkId）：读云电脑上 mirrors/<linkId>/ 里的副本，不去找 Claude Code 的会话文件。
+   * 在场 = 镜像会话（摘要的 origin.linkId）：读互联电脑上 mirrors/<linkId>/ 里的副本，不去找 Claude Code 的会话文件。
    * 发话 / 停对镜像会话一律拒（read-only）——主进程按它、也按快照里这条会话的来历挡，不只靠界面停用。
    * 不在场的也可能只读：快照里这条的 author 不是我（别人的 / 未署名的），同样拒
    */
@@ -252,7 +252,7 @@ export interface RemoteUserAuthor {
 
 /** 读不出记录的原因码（句子由 renderer 拼） */
 export type RemoteReadFailure =
-  /** 连不上这台云电脑 */
+  /** 连不上这台互联电脑 */
   | "offline"
   /** 会话文件不在了（被删 / 被挪走） */
   | "missing"
@@ -306,12 +306,12 @@ export interface RemoteTranscriptChunk {
   /** 此刻在跑的回合；null = 没有 */
   turn: RemoteTurn | null;
   /**
-   * true = 这是开发用的合成数据（ORBITA_REMOTE_FIXTURE），界面要标出来，不让人以为真的连着云电脑。
+   * true = 这是开发用的合成数据（ORBITA_REMOTE_FIXTURE），界面要标出来，不让人以为真的连着互联电脑。
    * 真实数据源不给这个字段。
    */
   fixture?: true;
   /**
-   * 最近一个已结束回合的失败；没有或正常结束是 null。auth = 云电脑上的 Claude 登录失效（没配登录目录 /
+   * 最近一个已结束回合的失败；没有或正常结束是 null。auth = 互联电脑上的 Claude 登录失效（没配登录目录 /
    * 登录过期），界面给单独指引；failed = 其他以出错结束的回合。detail 是 Claude Code 给的原话（已截断）。
    * 新回合起来时数据源会清掉它；一次性的 read 也会带（不依赖赶上「在跑 → 结束」那一下跳变）。
    */
@@ -326,14 +326,14 @@ export interface RemoteTranscriptChunk {
    */
   partial?: { turnId: string; text: string; thinking: string; stopped?: true } | null;
   /**
-   * 镜像会话才有：副本此刻的同步状态。syncedAt 是云电脑钟换算到本机钟的「最近一次成功同步」（同 RemoteMirrorOrigin），
+   * 镜像会话才有：副本此刻的同步状态。syncedAt 是互联电脑钟换算到本机钟的「最近一次成功同步」（同 RemoteMirrorOrigin），
    * ownerOnline 同侧栏的口径。主人不在线时界面说「这里是 {syncedAt} 同步到的内容」
    */
   mirror?: { syncedAt: number; ownerOnline: boolean };
   /**
-   * 只有「先显示本机缓存」的那一推才有（2026-12-19）：这份是本机上次看到的内容，不是云电脑此刻的；
-   * confirmedAt 是云电脑最后一次确认过它的本机时刻。数据源随后去云电脑核对：核对完的下一推不带它，且是整份
-   * reset（云电脑上的真内容整份换上，被改写过也不会接在缓存后面）；连不上时推 offline 失败，界面留着这份，
+   * 只有「先显示本机缓存」的那一推才有（2026-12-19）：这份是本机上次看到的内容，不是互联电脑此刻的；
+   * confirmedAt 是互联电脑最后一次确认过它的本机时刻。数据源随后去互联电脑核对：核对完的下一推不带它，且是整份
+   * reset（互联电脑上的真内容整份换上，被改写过也不会接在缓存后面）；连不上时推 offline 失败，界面留着这份，
    * 说是多久前看到的。界面已经显示着内容时（重试、发话后重看）收到它不换——手上的不会比缓存旧。
    */
   cached?: { confirmedAt: number };
@@ -359,30 +359,30 @@ export interface RemoteReadArgs extends RemoteSessionRef {
 export interface RemoteSendArgs extends RemoteSessionRef {
   isNew: boolean;
   text: string;
-  /** 这一句用哪个模型（Claude Code 的别名或完整型号名）；缺席 = 云电脑的默认 */
+  /** 这一句用哪个模型（Claude Code 的别名或完整型号名）；缺席 = 互联电脑的默认 */
   model?: string;
-  /** 这一句的思考档；缺席 = 云电脑的默认 */
+  /** 这一句的思考档；缺席 = 互联电脑的默认 */
   effort?: RemoteEffort;
 }
 
 /** 发话失败的原因码 */
 export type RemoteSendFailure =
-  /** 连不上云电脑 */
+  /** 连不上互联电脑 */
   | "offline"
   /** 连上了，但回合没起来（claude 不在 / 退出码非 0 / 助手脚本报错），detail 里是原话 */
   | "spawn"
-  /** 这个目录不是登记过的共享工作区（名单在云电脑上，可能刚被删掉） */
+  /** 这个目录不是登记过的共享工作区（名单在互联电脑上，可能刚被删掉） */
   | "unknown-workspace"
   /**
-   * 云电脑上的 Claude Code 登录明确过期了（登录目录设成自动、候选全是 expired；看不出的 unknown 不算）：数据源**不起回合**
-   * （硬跑会把凭据文件清空），界面与 turnFailure.code === "auth" 同一处、同一句指引，并带去设置 › 云电脑的入口。
+   * 互联电脑上的 Claude Code 登录明确过期了（登录目录设成自动、候选全是 expired；看不出的 unknown 不算）：数据源**不起回合**
+   * （硬跑会把凭据文件清空），界面与 turnFailure.code === "auth" 同一处、同一句指引，并带去设置 › 互联的入口。
    */
   | "no-login"
-  /** 我还没在这台云电脑上起名：不起回合，界面带去设置 › 云电脑起名 */
+  /** 我还没在这台互联电脑上起名：不起回合，界面带去设置 › 互联起名 */
   | "no-name"
   /**
    * 不是我的会话，只能看：镜像会话（在主人自己的电脑上跑）、别人开的、未署名的。快照里认得出来的主进程不调助手、
-   * 直接拒；快照里还没有的由云电脑上的助手按它记着的会话主人拒（not-owner）
+   * 直接拒；快照里还没有的由互联电脑上的助手按它记着的会话主人拒（not-owner）
    */
   | "read-only";
 

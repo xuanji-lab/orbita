@@ -1,5 +1,5 @@
 /**
- * 一条路添加云电脑的 fixture（2026-12-21）：每一种状态都能按 SSH 地址确定地走到，不连网、不碰本机 ~/.ssh；
+ * 一条路添加互联电脑的 fixture（2026-12-21）：每一种状态都能按 SSH 地址确定地走到，不连网、不碰本机 ~/.ssh；
  * 回的形状与真实一支相同（契约里的 CloudProbe / CloudHostKeyScan / …）。
  */
 import { test } from "node:test";
@@ -191,7 +191,7 @@ test("打开页面时自己测的那一次只停一条的工夫，人手点的�
   assert.ok(clicked >= 195, String(clicked));
 });
 
-test("别的地址与已有的云电脑：userProbe 同 probe，不停", async () => {
+test("别的地址与已有的互联电脑：userProbe 同 probe，不停", async () => {
   const fixture = new RemoteSetupFixture("full", null);
   const started = Date.now();
   assert.equal(summary(await fixture.userProbe(draft("dev@team-server"))), "ok python3=true claude=true login=usable");

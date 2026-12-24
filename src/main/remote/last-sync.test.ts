@@ -1,6 +1,6 @@
 /**
  * 本机存的「上次同步」（last-sync.ts）的单测：存取原样、改名后用现在的名字、坏的 / 版本不认识的 / 不是这台的删掉、
- * 内容没变不重写、移除云电脑 / 共享工作区、remote.json 里没有了的删掉。临时目录，不碰真的用户数据目录。
+ * 内容没变不重写、移除互联电脑 / 共享工作区、remote.json 里没有了的删掉。临时目录，不碰真的用户数据目录。
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -80,10 +80,10 @@ describe("存与取", () => {
     assert.ok(loaded !== null);
     assert.equal(loaded.syncedAt, T);
     assert.deepEqual(loaded.workspaces, [ws("/home/dev/ddpm"), ws("/home/dev/game", { missing: true })]);
-    assert.equal(await new LastSyncStore({ dir }).load("cloud-2", "labbox"), null, "别的云电脑没存");
+    assert.equal(await new LastSyncStore({ dir }).load("cloud-2", "labbox"), null, "别的互联电脑没存");
   });
 
-  test("云电脑改了名：读回来的主机名是现在的（键是 id）", async () => {
+  test("互联电脑改了名：读回来的主机名是现在的（键是 id）", async () => {
     await new LastSyncStore({ dir }).save("cloud-1", T, [ws("/home/dev/ddpm")]);
     const loaded = await new LastSyncStore({ dir }).load("cloud-1", "gpubox-2");
     assert.deepEqual(loaded?.workspaces.map((w) => [w.host, ...w.sessions.map((s) => s.host)]), [["gpubox-2", "gpubox-2", "gpubox-2", "gpubox-2"]]);
@@ -110,7 +110,7 @@ describe("坏的一律当没有、删掉", () => {
   const cases: [string, (good: Record<string, unknown>) => unknown][] = [
     ["JSON 坏了", () => "{not json"],
     ["版本不认识", (good) => ({ ...good, v: 2 })],
-    ["不是这台云电脑的", (good) => ({ ...good, hostId: "cloud-9" })],
+    ["不是这台互联电脑的", (good) => ({ ...good, hostId: "cloud-9" })],
     ["同步时刻不对", (good) => ({ ...good, syncedAt: "昨天" })],
     ["会话状态不认识", (good) => ({ ...good, workspaces: [{ ...ws("/home/dev/ddpm"), sessions: [{ ...ws("/home/dev/ddpm").sessions[0], state: "sleeping" }] }] })],
     ["会话不在这个工作区", (good) => ({ ...good, workspaces: [{ ...ws("/home/dev/ddpm"), sessions: [{ ...ws("/home/dev/ddpm").sessions[0], dir: "/elsewhere" }] }] })],
@@ -137,7 +137,7 @@ describe("坏的一律当没有、删掉", () => {
 });
 
 describe("删", () => {
-  test("移除云电脑：删它那一份，别的不动", async () => {
+  test("移除互联电脑：删它那一份，别的不动", async () => {
     const store = new LastSyncStore({ dir });
     await store.save("cloud-1", T, [ws("/home/dev/ddpm")]);
     await store.save("cloud-2", T, [ws("/home/dev/ddpm")]);
@@ -159,7 +159,7 @@ describe("删", () => {
     assert.deepEqual(await files(), []);
   });
 
-  test("retain：remote.json 里没有了的云电脑的那一份删掉（连同写到一半的临时文件），别的文件不碰", async () => {
+  test("retain：remote.json 里没有了的互联电脑的那一份删掉（连同写到一半的临时文件），别的文件不碰", async () => {
     const store = new LastSyncStore({ dir });
     await store.save("cloud-1", T, [ws("/home/dev/ddpm")]);
     await store.save("cloud-2", T, [ws("/home/dev/ddpm")]);

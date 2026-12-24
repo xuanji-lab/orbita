@@ -1,5 +1,5 @@
 /**
- * 远程会话的对话区：共享工作区里云电脑上的一条 Claude Code 会话，在主对话区打开。
+ * 远程会话的对话区：共享工作区里互联电脑上的一条 Claude Code 会话，在主对话区打开。
  *
  * **不另写一套消息列表**：把读到的记录装进一个 ChatSession 形状（本地会话那一份的副本，往来记录、运行态、
  * 草稿换成远程的，凡是会碰本地会话的动作一律换成空操作），交给同一个 ChatView 渲染——消息、工具行、
@@ -12,10 +12,10 @@
  *   没有停；主进程也拒发话 / 停。我的会话（含我在另一台电脑上开的，同一个身份）照常发、停。
  * - 一条会话同一时间只跑一轮：我的会话有一轮在跑是正常的运行态 + 停（我另一台电脑发的也一样）。这一版不排队。
  * - 别人发的话在气泡上方标名字；经 Orca / 命令行发的没有署名，不标。
- * - 云电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
- * - 新开：客户端生成 UUID，第一句话发出去才在云电脑上建会话。
+ * - 互联电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
+ * - 新开：客户端生成 UUID，第一句话发出去才在互联电脑上建会话。
  *
- * 镜像会话（target.mirror：某人本机会话经云电脑同步来的只读副本，2026-12-19）同一个组件：
+ * 镜像会话（target.mirror：某人本机会话经互联电脑同步来的只读副本，2026-12-19）同一个组件：
  * - 「看得见取决于记录在哪，能不能动取决于它在哪跑」：主进程拒发话 / 停；别人的副本同上不画输入框（留言小框 + 在谁的电脑上跑那一句），
  *   我另一台电脑上的副本仍是停用的输入框并写明原因；
  * - 副本里是 Orbita 自己的记录（界碑、通道标记、文件账三件都在，回退已折叠）：按本地会话同一份 splitRecords 分槽；
@@ -82,7 +82,7 @@ export function RemoteChat(props: {
   target: RemoteChatTarget;
   /** 新开的会话第一句发出去之后：调用方把 isNew 翻掉（侧栏高亮、胶囊标题跟着变） */
   onCreated: () => void;
-  /** 登录不可用时的出口：去设置 › 云电脑 */
+  /** 登录不可用时的出口：去设置 › 互联 */
   onOpenCloudSettings: () => void;
   /**
    * 留言：别人的会话里输入框的位置是「给他留言」的小框（写给他、关于这条，2026-12-24）；
@@ -91,7 +91,7 @@ export function RemoteChat(props: {
   notes: {
     aboutCount: number;
     /**
-     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台云电脑的名册里；
+     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台互联电脑的名册里；
      * App 按当下的快照查（会话的署名 id），查不到是 null，只留「只能看」那一句
      */
     leaveTo: { name: string } | null;
@@ -115,7 +115,7 @@ export function RemoteChat(props: {
     [target.host, target.dir, target.sessionId, mirrorLink],
   );
   const mirror = target.mirror;
-  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按云电脑 + 共享工作区记在这台电脑上
+  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按互联电脑 + 共享工作区记在这台电脑上
   const choosable = remoteChoosable(target);
   const [choice, setChoiceState] = useState<RemoteChoice>(() => remoteChoiceOf(target.host, target.dir));
   useEffect(() => setChoiceState(remoteChoiceOf(target.host, target.dir)), [target.host, target.dir]);
@@ -134,7 +134,7 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  // 刚发出去、还没落进云电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
+  // 刚发出去、还没落进互联电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const echo = echoOf(ref);
   const setEcho = (next: RemoteEcho | null): void => {
@@ -177,7 +177,7 @@ export function RemoteChat(props: {
     setDraft(echo.text);
     setPutBackFor(echo.turnId);
   }, [echo, echoNow, putBackFor, draft]);
-  // 运行态：云电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
+  // 运行态：互联电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
   const shown = useMemo(() => {
     const turnNow = turnWithEcho(data, echo, echoNow);
     return turnNow === data.turn ? data : { ...data, turn: turnNow };
@@ -197,7 +197,7 @@ export function RemoteChat(props: {
       .then((result) => {
         if (result.started) {
           noteSentChoice(ref, result.turnId, choice);
-          // 这句马上画在对话最后，直到云电脑的记录里有了它（不先消失再出现）
+          // 这句马上画在对话最后，直到互联电脑的记录里有了它（不先消失再出现）
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setDraft("");
           if (target.isNew) props.onCreated();
@@ -253,7 +253,7 @@ export function RemoteChat(props: {
         : composerState.kind === "mine"
           ? ""
           : target.isNew
-            ? t.remoteChat.placeholderNew
+            ? t.remoteChat.placeholderNew(target.host)
             : t.remoteChat.placeholder(target.workspaceName),
     disabled: composerState.kind !== "ready" || sending,
     // 发送键只在「我的回合」变成停止键（一次点击，同本地会话）；不是我的会话没有停
@@ -286,11 +286,11 @@ export function RemoteChat(props: {
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
     ),
-    ...(foot.kind === "mine" ? {} : { replacement: <OthersFootView key={`${target.host}:${target.sessionId}`} foot={foot} post={props.notes.post} onOpenNotes={props.notes.onOpenAbout} /> }),
+    ...(foot.kind === "mine" ? {} : { replacement: <OthersFootView key={`${target.host}:${target.sessionId}`} host={target.host} foot={foot} post={props.notes.post} onOpenNotes={props.notes.onOpenAbout} /> }),
   };
 
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
-  // 没等到结果的那几步怎么说：只有云电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
+  // 没等到结果的那几步怎么说：只有互联电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   return (
     <RemoteAuthorsContext.Provider value={authors}>
@@ -387,7 +387,7 @@ function remoteSession(
 }
 
 /**
- * 输入框底栏：固定的「Claude Code · 云电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
+ * 输入框底栏：固定的「Claude Code · 互联电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
  * 镜像会话换成「只读 · 在 X 的电脑上运行」（没有免确认那一句：这里什么都不会执行）
  */
 function RemoteBar(props: {
@@ -404,7 +404,7 @@ function RemoteBar(props: {
   const t = useT();
   return (
     <span className="remote-bar">
-      {props.choice !== null && <RemoteChoosers value={props.choice.value} onChange={props.choice.onChange} />}
+      {props.choice !== null && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
           <Icon name="monitor" size={13} strokeWidth={1.8} />
@@ -416,7 +416,7 @@ function RemoteBar(props: {
             <Icon name="server" size={13} strokeWidth={1.8} />
             {t.remoteChat.marker(props.host)}
           </span>
-          <span className="remote-autoexec" title={t.remoteChat.autoExecTip}>
+          <span className="remote-autoexec" title={t.remoteChat.autoExecTip(props.host)}>
             <Icon name="zap" size={12} strokeWidth={1.8} />
             {t.remoteChat.autoExec}
           </span>
@@ -445,14 +445,14 @@ function RemoteBar(props: {
 }
 
 /**
- * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是云电脑上的 Claude Code 认的。
- * 第一项是「这台云电脑的默认」（什么都不传）
+ * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是互联电脑上的 Claude Code 认的。
+ * 第一项是「这台互联电脑的默认」（什么都不传）
  */
-function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
+function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
   const t = useT();
   const { value } = props;
   const modelItems: MenuItem[] = [
-    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
+    { id: "default", label: t.remoteChat.modelMenuDefault(props.host), checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
     ...REMOTE_MODEL_ALIASES.map((alias): MenuItem => ({
       id: alias,
       label: alias,
@@ -465,7 +465,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
     modelItems.push({ id: value.model, label: value.model, checked: true, onSelect: () => undefined });
   }
   const effortItems: MenuItem[] = [
-    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
+    { id: "default", label: t.remoteChat.modelMenuDefault(props.host), checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
     ...REMOTE_EFFORTS.map((level): MenuItem => ({
       id: level,
       label: t.thinkingLevel(level, null),
@@ -480,7 +480,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
         placement="above"
         panelMinWidth={160}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.modelTip} onClick={toggle} chevron className="chip-model remote-choice">
+          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} chevron className="chip-model remote-choice">
             {value.model ?? t.remoteChat.modelDefault}
           </Chip>
         )}
@@ -503,7 +503,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
  * 别人的会话里输入框的位置：给他留言的一行小框（同留言视图的校验；Enter 发出，输入法组字中的 Enter 不算），
  * 发出去之后说一句留到哪里了（带「看留言」）；下面一句安静的「只能看」。写不了留言的只有那一句
  */
-function OthersFootView(props: { foot: Exclude<OthersFoot, { kind: "mine" }>; post: (text: string) => Promise<RemoteNotePostResult>; onOpenNotes: () => void }) {
+function OthersFootView(props: { host: string; foot: Exclude<OthersFoot, { kind: "mine" }>; post: (text: string) => Promise<RemoteNotePostResult>; onOpenNotes: () => void }) {
   const t = useT();
   const { foot } = props;
   const [text, setText] = useState("");
@@ -563,7 +563,7 @@ function OthersFootView(props: { foot: Exclude<OthersFoot, { kind: "mine" }>; po
           )}
           {outcome !== null && !outcome.ok && (
             <p className="remote-note-sent" data-bad="" role="alert">
-              {t.notes.postFailed[outcome.failure]}
+              {t.notes.postFailed[outcome.failure](props.host)}
             </p>
           )}
         </>
@@ -630,35 +630,35 @@ function RemoteNotices(props: {
   }
   return (
     <>
-      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud(props.host)}</Notice>}
       {failure !== null && (
         <DetailNotice
           tone="bad"
-          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing : t.remoteChat.unreadable}
+          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing(props.host) : t.remoteChat.unreadable}
           detail={failure.detail}
           exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
         />
       )}
       {/*
-        登录不可用：上一回合以认证失败结束（turnFailure auth），或这一句因为云电脑上的登录明确过期没起来（no-login）——
-        同一处、同一句指引，带去设置 › 云电脑的入口。输入框不因此停用，草稿留着，修好登录直接重发
+        登录不可用：上一回合以认证失败结束（turnFailure auth），或这一句因为互联电脑上的登录明确过期没起来（no-login）——
+        同一处、同一句指引，带去设置 › 互联的入口。输入框不因此停用，草稿留着，修好登录直接重发
       */}
       {authDetail !== null && (
         <DetailNotice
           tone="bad"
           icon="lock"
           // no-login = 发之前就知道登录明确过期了；回合真以认证失败结束（没登录 / 过期都可能）是 turnAuth
-          text={noLogin ? t.remoteChat.sendLoginExpired : t.remoteChat.turnAuth}
+          text={noLogin ? t.remoteChat.sendLoginExpired(props.host) : t.remoteChat.turnAuth(props.host)}
           detail={authDetail}
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
       )}
-      {/* 还没在这台云电脑上起名（侧栏本来就不让没起名的人进来，这里接住名册被清过等少见情况）：带去起名 */}
+      {/* 还没在这台互联电脑上起名（侧栏本来就不让没起名的人进来，这里接住名册被清过等少见情况）：带去起名 */}
       {noName && (
         <DetailNotice
           tone="bad"
           icon="user"
-          text={t.remoteChat.sendNoName}
+          text={t.remoteChat.sendNoName(props.host)}
           detail={problem.detail}
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
@@ -673,6 +673,7 @@ function RemoteNotices(props: {
                   [props.failedChoice.model, props.failedChoice.effort === null ? null : t.thinkingLevel(props.failedChoice.effort, null)]
                     .filter((part): part is string => part !== null)
                     .join(" · "),
+                  props.host,
                 )}`
           }
           detail={data.turnFailure.detail}
@@ -684,10 +685,10 @@ function RemoteNotices(props: {
           icon="info"
           exit={props.undelivered.putBack === null ? undefined : { label: t.remoteChat.echoPutBack, onClick: props.undelivered.putBack }}
         >
-          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack : t.remoteChat.echoUndelivered}
+          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack(props.host) : t.remoteChat.echoUndelivered(props.host)}
         </Notice>
       )}
-      {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
+      {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进互联电脑上的会话 */}
       {data.turn === null && data.partial?.stopped === true && <Notice icon="square">{t.remoteChat.partialStopped}</Notice>}
       {problem !== null &&
         !noLogin &&
@@ -701,10 +702,10 @@ function RemoteNotices(props: {
             tone="bad"
             text={
               problem.failure === "offline"
-                ? t.remoteChat.sendOffline
+                ? t.remoteChat.sendOffline(props.host)
                 : problem.failure === "spawn"
                   ? t.remoteChat.sendSpawn
-                  : t.remoteChat.sendUnknown
+                  : t.remoteChat.sendUnknown(props.host)
             }
             detail={problem.detail}
           />
@@ -734,7 +735,7 @@ function MirrorNotices(props: {
   const unsupported = !mirror.readable || (failure !== null && failure.failure === "unsupported-format");
   return (
     <>
-      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud(props.host)}</Notice>}
       {gone ? (
         <Notice icon="info">{t.remoteMirror.noLongerShared}</Notice>
       ) : unsupported ? (
@@ -749,7 +750,7 @@ function MirrorNotices(props: {
           />
         )
       )}
-      {/* 连不上云电脑时不说主人在不在线（看不到；上面那句已经说了连不上） */}
+      {/* 连不上互联电脑时不说主人在不在线（看不到；上面那句已经说了连不上） */}
       {!gone && !unsupported && !state.ownerOnline && failure?.failure !== "offline" && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
       {mirror.mine && <Notice icon="lock">{t.remoteMirror.readOnly(where)}</Notice>}
     </>
@@ -779,7 +780,7 @@ export function RemoteLocalPanelNote(props: {
   }
   return (
     <div style={{ padding: "var(--space-3)" }}>
-      <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint}>
+      <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint(props.host)}>
         {t.remoteChat.localPanel(props.host, what)}
       </PanelEmpty>
     </div>

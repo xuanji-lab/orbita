@@ -1,10 +1,10 @@
 /**
- * 云电脑会话的模型与思考档（2026-12-21）：输入框底栏两个选择，从下一句起生效。
- * 记在这台电脑上（localStorage），按「云电脑 + 共享工作区」记：不上传，队友不受影响；默认 = 云电脑的默认（什么都不传）。
+ * 互联电脑会话的模型与思考档（2026-12-21）：输入框底栏两个选择，从下一句起生效。
+ * 记在这台电脑上（localStorage），按「互联电脑 + 共享工作区」记：不上传，队友不受影响；默认 = 互联电脑的默认（什么都不传）。
  *
- * 选项是云电脑上的 Claude Code 认的，不是 Orbita 的服务商列表：
+ * 选项是互联电脑上的 Claude Code 认的，不是 Orbita 的服务商列表：
  * - 模型：Claude Code 的模型别名（code.claude.com/docs/en/model-config「Model aliases」）。default 那一项就是第一项
- *   「这台云电脑的默认」（不传 --model）；其余按表里的说法列出。
+ *   「这台互联电脑的默认」（不传 --model）；其余按表里的说法列出。
  * - 思考档：--effort 收的档位（/cli-reference「CLI flags」），ultracode 不列（不是档位）。
  *
  * 存储可注入，测试用内存实现。读回来的值按契约再验一遍（手改过的坏值当没选）。
@@ -12,14 +12,14 @@
 import { isRemoteEffort, isRemoteModel, type RemoteEffort, type RemoteSessionRef } from "../../../../shared/remote-sessions.ts";
 
 export interface RemoteChoice {
-  /** null = 云电脑的默认 */
+  /** null = 互联电脑的默认 */
   model: string | null;
   effort: RemoteEffort | null;
 }
 
 export const DEFAULT_CHOICE: RemoteChoice = { model: null, effort: null };
 
-/** 菜单里的模型别名（第一项「这台云电脑的默认」不在这里）。顺序：常用的在前，带 1M 上下文与特殊模式的在后 */
+/** 菜单里的模型别名（第一项「这台互联电脑的默认」不在这里）。顺序：常用的在前，带 1M 上下文与特殊模式的在后 */
 export const REMOTE_MODEL_ALIASES = ["opus", "sonnet", "haiku", "fable", "best", "opusplan", "opus[1m]", "sonnet[1m]"] as const;
 
 export interface ChoiceStorage {

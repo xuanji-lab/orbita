@@ -18,7 +18,7 @@ import { relativeTime } from "../../shell/relative-time.ts";
 import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
 
 /**
- * 输入框出不出模型与思考档的选择（2026-12-21）：只有我自己的云电脑会话（含新开的）——只有它能发话；
+ * 输入框出不出模型与思考档的选择（2026-12-21）：只有我自己的互联电脑会话（含新开的）——只有它能发话；
  * 别人的、未署名的、副本都只读，不出
  */
 export function remoteChoosable(target: Pick<RemoteChatTarget, "mirror" | "notMine">): boolean {
@@ -26,7 +26,7 @@ export function remoteChoosable(target: Pick<RemoteChatTarget, "mirror" | "notMi
 }
 
 /**
- * 别人的会话（2026-12-24）：云电脑上别人开的 / 未署名的，与别人本机会话的副本都算；我自己的（含我另一台电脑上的副本）、新开的不算。
+ * 别人的会话（2026-12-24）：互联电脑上别人开的 / 未署名的，与别人本机会话的副本都算；我自己的（含我另一台电脑上的副本）、新开的不算。
  * person = 写得出是谁的（名字）；unsigned = 没有署名（副本的主人名册里查不到也算）
  */
 export type OthersSession = { kind: "person"; name: string } | { kind: "unsigned" };
@@ -48,7 +48,7 @@ export function ownerTitleOf(target: Pick<RemoteChatTarget, "mirror" | "notMine"
 
 /**
  * 输入框的位置摆什么：mine = 输入框（我的会话、新开的，以及我另一台电脑上的副本——照旧是停用的输入框）；
- * 别人的会话不画输入框，换成给他留言（他还在这台云电脑的名册里才能写给他：leaveTo）+ 一句「只能看」；
+ * 别人的会话不画输入框，换成给他留言（他还在这台互联电脑的名册里才能写给他：leaveTo）+ 一句「只能看」；
  * 写不了留言（未署名、他已不在名册里）就只剩那一句
  */
 export type OthersFoot = { kind: "mine" } | { kind: "note"; to: string; line: string } | { kind: "line"; line: string };
@@ -56,7 +56,7 @@ export type OthersFoot = { kind: "mine" } | { kind: "note"; to: string; line: st
 export function othersFootOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">, leaveTo: { name: string } | null, t: Messages, mirrorLine: string): OthersFoot {
   const others = othersSessionOf(target);
   if (others === null) return { kind: "mine" };
-  // 副本那一句说在谁的电脑上跑（只有那台能接着聊）；云电脑上的说是谁的
+  // 副本那一句说在谁的电脑上跑（只有那台能接着聊）；互联电脑上的说是谁的
   const line = target.mirror !== undefined ? mirrorLine : others.kind === "person" ? t.remoteChat.othersSession(others.name) : t.remoteChat.unsignedSession;
   return leaveTo === null ? { kind: "line", line } : { kind: "note", to: leaveTo.name, line };
 }
@@ -77,12 +77,12 @@ export interface RemoteChatTarget {
   /** 快照是开发用合成数据：还没读过记录（新开）时也要标「合成数据」 */
   fixture: boolean;
   /**
-   * 镜像会话（某人本机会话同步来的只读副本，侧栏行的 origin）：读云电脑上的副本、输入框停用并说明为什么。
-   * 缺席 = 云电脑上的 Claude Code 会话
+   * 镜像会话（某人本机会话同步来的只读副本，侧栏行的 origin）：读互联电脑上的副本、输入框停用并说明为什么。
+   * 缺席 = 互联电脑上的 Claude Code 会话
    */
   mirror?: RemoteChatMirror;
   /**
-   * 云电脑上**不是我开的**会话（2026-12-19：只有开它的人能接着聊）：别人的（带他自己起的名字）/ 未署名的。
+   * 互联电脑上**不是我开的**会话（2026-12-19：只有开它的人能接着聊）：别人的（带他自己起的名字）/ 未署名的。
    * 照样看记录、跟着实时输出，输入框停用并说是谁的（主进程也拒发话 / 停）。缺席 = 我的，或新开的。镜像会话不用它
    */
   notMine?: RemoteNotMine;
@@ -94,8 +94,8 @@ export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned
 
 /**
  * 打开 / 新开一条远程会话要带的背景（侧栏的行、留言里的「关于」链接、「从这条留言开个任务」共用）：
- * 工作区名、本机身份键；镜像会话带上它的来历；云电脑上不是我开的带上 notMine（打开是只读的）。
- * session 为 null = 新开（客户端生成 UUID，第一句话发出去才在云电脑上建）
+ * 工作区名、本机身份键；镜像会话带上它的来历；互联电脑上不是我开的带上 notMine（打开是只读的）。
+ * session 为 null = 新开（客户端生成 UUID，第一句话发出去才在互联电脑上建）
  */
 export function remoteChatTarget(
   workspace: RemoteWorkspace,
@@ -137,7 +137,7 @@ export function remoteChatTarget(
 
 /**
  * read_others 的卡 → 远程对话区的打开目标（与侧栏点开那一行同一套口径，见 Sidebar 的 openChat）：
- * 镜像会话带来历（主人、是不是我另一台电脑的、格式认不认得、读的那一刻的同步状态）；云电脑上不是我开的带 notMine。
+ * 镜像会话带来历（主人、是不是我另一台电脑的、格式认不认得、读的那一刻的同步状态）；互联电脑上不是我开的带 notMine。
  * 卡里的同步状态是读的那一刻的，对话区打开后自己刷新
  */
 export function remoteTargetOfCloudCard(card: ReadOthersCard): RemoteChatTarget {
@@ -200,8 +200,8 @@ export interface RemoteChatData {
   /** 镜像会话的同步状态（契约 chunk.mirror）；读失败时留着上一次的 */
   mirror: { syncedAt: number; ownerOnline: boolean } | null;
   /**
-   * 显示着的是本机缓存（契约 chunk.cached）、云电脑还没确认：它上一次确认的时刻。云电脑回了真内容就清成 null；
-   * 读失败时留着（「连不上云电脑，这是多久前看到的内容」）
+   * 显示着的是本机缓存（契约 chunk.cached）、互联电脑还没确认：它上一次确认的时刻。互联电脑回了真内容就清成 null；
+   * 读失败时留着（「连不上互联电脑，这是多久前看到的内容」）
    */
   cachedAt: number | null;
 }
@@ -228,7 +228,7 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
   // 本机缓存那一推只在还什么都没显示时用：已经显示着内容（重试、发话后重看）就不换回去——手上的不会比缓存旧
   if (result.ok && result.cached !== undefined && !current.loading) return current;
   if (!result.ok) {
-    // 显示着的只是本机缓存（这次打开云电脑还没确认过）、云电脑却说副本不在了：缓存那份不再画，
+    // 显示着的只是本机缓存（这次打开互联电脑还没确认过）、互联电脑却说副本不在了：缓存那份不再画，
     // 与没有缓存时打开一条不在了的会话一样。确认过的内容照旧留着；连不上 / 格式看不了照旧留着缓存
     const dropCached = result.failure === "missing" && current.cachedAt !== null;
     return {
@@ -274,16 +274,16 @@ export function mergeRemoteRead(current: RemoteChatData, result: RemoteReadResul
 
 /**
  * 远程会话里没等到结果的工具调用怎么说（unanswered-calls.ts）。对话区判「这一步结果不会来了」只看记录里有没有结果帧、
- * 当前轮在不在跑——而轮在不在跑只有云电脑这次回过话才知道：
+ * 当前轮在不在跑——而轮在不在跑只有互联电脑这次回过话才知道：
  *
- * - 显示着的不是云电脑这次确认过的内容（第一份还没到、本机缓存那一推、读失败 / 连不上）→ unseen：
+ * - 显示着的不是互联电脑这次确认过的内容（第一份还没到、本机缓存那一推、读失败 / 连不上）→ unseen：
  *   缓存里那几步当时多半还在跑，不能说「被你打断」，也不能说「已中断」。
  * - 镜像副本（mirror）：读结果不带运行态（契约只有 ownerOnline，没有「主人那边这一轮还在跑」），
  *   turn 为 null 分不清是做完了、断了还是还在跑 → unseen；turn 不为 null 时之前那几轮的确收场了 → ended（不说是谁打断的）。
  * - 确认过、我自己的会话（owner = mine）→ by-you，与本地会话一样（在这台电脑上停的一轮照旧是「被你打断」）。
  * - 确认过、别人的 / 未署名的会话 → ended：断了，但不是「你」。
  *
- * 云电脑后来回了话（cachedAt 清成 null、failure 清掉），重算就换成真状态（RemoteChat 每次渲染都算）。
+ * 互联电脑后来回了话（cachedAt 清成 null、failure 清掉），重算就换成真状态（RemoteChat 每次渲染都算）。
  */
 export function remoteUnansweredCalls(data: RemoteChatData, owner: "mine" | "others" | "mirror"): UnansweredCalls {
   const confirmed = !data.loading && data.failure === null && data.cachedAt === null;
@@ -369,11 +369,11 @@ export function authorLabelOf(author: RemoteAuthor | null | undefined, me: strin
 }
 
 /**
- * 连不上云电脑时对话区底部那一句：显示着的是本机缓存（云电脑还没确认过）就说那是多久前看到的；
+ * 连不上互联电脑时对话区底部那一句：显示着的是本机缓存（互联电脑还没确认过）就说那是多久前看到的；
  * 什么都没有（没缓存、这次也没读到过）就说这条没在这台电脑上打开过、暂时没有内容（2026-12-20，侧栏的旧名单里点开的）；
  * 读到过一些、后来断了，照旧说连不上哪台
  */
 export function offlineText(t: Messages, host: string, data: RemoteChatData): string {
-  if (data.cachedAt !== null) return t.remoteChat.cachedOffline(relativeTime(data.cachedAt, t));
+  if (data.cachedAt !== null) return t.remoteChat.cachedOffline(host, relativeTime(data.cachedAt, t));
   return data.records.length === 0 ? t.remoteChat.neverOpenedOffline(host) : t.remoteChat.offline(host);
 }

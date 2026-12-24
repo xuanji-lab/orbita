@@ -1,7 +1,7 @@
 /**
- * 还没加完的云电脑（2026-12-24，契约在 shared/remote-setup.ts 的 CloudPendingAddition）：本机 <配置目录>/remote-pending.json。
+ * 还没加完的互联电脑（2026-12-24，契约在 shared/remote-setup.ts 的 CloudPendingAddition）：本机 <配置目录>/remote-pending.json。
  *
- * 添加要等别人把公钥加上，可能等一天：找到云电脑之后记下这一条，重启 Orbita 也在，设置 › 云电脑里是一行「还没加完」。
+ * 添加要等别人把公钥加上，可能等一天：找到互联电脑之后记下这一条，重启 Orbita 也在，设置 › 互联里是一行「还没加完」。
  * 起好名字（addNamed）才写进 remote.json，同时忘掉这一条；不加了也忘掉它。
  * - 同一个地址只留一条（端口 22 与不写算同一个，同 sameSshAddress）：再存一次就是更新，位置不变；
  * - 文件不在 = 空；坏了（不是 JSON、形状不对）也当空，不因为它挡住设置页——里面只有地址与名字，丢了重新贴一次邀请就是；

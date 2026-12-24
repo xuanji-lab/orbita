@@ -1,7 +1,7 @@
 /**
  * 共享工作区的配置 —— `<configDir>/remote.json`，手编辑（设置界面还没做）。
  *
- * 形状（2026-12-05 用户定的口径：「云电脑的功能的延伸。两个人都得配置上服务器，才能进入那个
+ * 形状（2026-12-05 用户定的口径：「互联电脑的功能的延伸。两个人都得配置上服务器，才能进入那个
  * 工作区。工作区是服务器上先创建好的」）：
  * ```json
  * {
@@ -11,19 +11,19 @@
  *               "me": { "id": "<32 位十六进制>", "name": "Alex" } }]
  * }
  * ```
- * 本地只配主机（界面文案叫「云电脑」）：配了同一台服务器的人自动看到它上面的共享工作区——
+ * 本地只配主机（界面文案叫「互联电脑」）：配了同一台服务器的人自动看到它上面的共享工作区——
  * 工作区名单在服务器上（`~/.orbita-shared/workspaces.json`，助手 list 自己读），不在本地。
  * `ssh` 是 SSH 地址（`host`、`user@host`，2026-12-24 起可带端口 `user@host:2201`）：不带端口的原样交给系统 ssh 当目标，
  * 带端口的在 spawn 前拆成 `-p 2201` 与 `user@host`（ssh-exec.ts sshTargetArgs）；端口就存在这个串里，没有单独的字段、不迁移。`claudeConfigDir` / `claudePath` 给第二层的
- * 起回合用，第一层只解析不使用。每台主机的 `me` 是「我在这台云电脑上是谁」（2026-12-18：身份按云电脑各算各的，
- * id 是第一次起名时本机随机生成的，名字是本人起的、云电脑名册里的那个）：没有 = 还没在这台上起名。
- * 本机记一份是为了连不上时也不丢、在别的云电脑起名时拿来当默认值；以云电脑上的名册为准。
+ * 起回合用，第一层只解析不使用。每台主机的 `me` 是「我在这台互联电脑上是谁」（2026-12-18：身份按互联电脑各算各的，
+ * id 是第一次起名时本机随机生成的，名字是本人起的、互联电脑名册里的那个）：没有 = 还没在这台上起名。
+ * 本机记一份是为了连不上时也不丢、在别的互联电脑起名时拿来当默认值；以互联电脑上的名册为准。
  * 改版前的全局 `me.name`（Tailscale 查不到时的自报名）不再读，下次写配置时自然丢掉。
  *
- * `links`（2026-12-19）：哪些本地工作区共享到了哪台云电脑上的哪个共享工作区（主人侧的上传，main/remote/mirror.ts）。
- * 每条会话传到哪了**不记在本机**——续传游标与数据一起提交在云电脑上（shared/cloud-mirror.ts）；本机只记关联本身，
- * 以及「已停止共享、云电脑上的副本还没删掉」（pendingUnlink：连不上时记下，连上之后删）。
- * 指向配置里没有的云电脑的关联在读入时丢掉：移除一台云电脑只是本机不再连它，共享到它的关联随之作废，云电脑上的副本保持原样。
+ * `links`（2026-12-19）：哪些本地工作区共享到了哪台互联电脑上的哪个共享工作区（主人侧的上传，main/remote/mirror.ts）。
+ * 每条会话传到哪了**不记在本机**——续传游标与数据一起提交在互联电脑上（shared/cloud-mirror.ts）；本机只记关联本身，
+ * 以及「已停止共享、互联电脑上的副本还没删掉」（pendingUnlink：连不上时记下，连上之后删）。
+ * 指向配置里没有的互联电脑的关联在读入时丢掉：移除一台互联电脑只是本机不再连它，共享到它的关联随之作废，互联电脑上的副本保持原样。
  *
  * 读进来逐字段校验：坏了的条目丢掉并记日志，不让一条坏数据拖死整份配置。文件不存在 = 功能没开
  * （list 回 null）；文件在但整个不是 JSON / 不是对象 = 当空配置（功能开着、一台主机都没有），
@@ -46,24 +46,24 @@ export interface RemoteHostConfig {
   claudeConfigDir: string | null;
   /** 远端 claude 可执行文件的绝对路径；没配是 null（远端依次试 ~/.local/bin/claude 与 PATH） */
   claudePath: string | null;
-  /** 我在这台云电脑上的身份（id + 记着的名字）；null = 还没在这台上起名 */
+  /** 我在这台互联电脑上的身份（id + 记着的名字）；null = 还没在这台上起名 */
   me: CloudPerson | null;
 }
 
 /** 一个共享着的本地工作区（主人侧） */
 export interface RemoteLinkConfig {
-  /** `lk-` + 16 位十六进制：云电脑上 mirrors/<linkId>/ */
+  /** `lk-` + 16 位十六进制：互联电脑上 mirrors/<linkId>/ */
   linkId: string;
   localWorkspaceId: string;
   computerId: string;
-  /** 目标共享工作区在云电脑名单里的 id（ws-…） */
+  /** 目标共享工作区在互联电脑名单里的 id（ws-…） */
   cloudWorkspaceId: string;
   /** 共享时记下的共享工作区名字（连不上时界面照样能说「共享到 X」） */
   cloudWorkspaceName: string;
-  /** 共享时我在那台云电脑上的身份 id（link.json 的 ownerId）；之后上传、删除都用它 */
+  /** 共享时我在那台互联电脑上的身份 id（link.json 的 ownerId）；之后上传、删除都用它 */
   ownerId: string;
   linkedAt: number;
-  /** 已停止共享、云电脑上的副本还没删掉（连不上）：不再上传，连上之后删 */
+  /** 已停止共享、互联电脑上的副本还没删掉（连不上）：不再上传，连上之后删 */
   pendingUnlink: boolean;
   /**
    * 这条关联的云端副本已按第几版逐行改写核对过（mirror.ts 的 MIRROR_TRANSFORM_REV）。缺席 = 0：升级前建的关联，
@@ -112,7 +112,7 @@ function parseHost(raw: unknown, seen: Set<string>): RemoteHostConfig | null {
   return { id, name, ssh, claudeConfigDir, claudePath, me: parseMe(raw["me"]) };
 }
 
-/** 本机记着的身份：形状不对就当没起名（主机本身照用——身份坏了不该让整台云电脑消失） */
+/** 本机记着的身份：形状不对就当没起名（主机本身照用——身份坏了不该让整台互联电脑消失） */
 function parseMe(raw: unknown): CloudPerson | null {
   if (!isRecord(raw)) return null;
   const id = raw["id"];
@@ -123,7 +123,7 @@ function parseMe(raw: unknown): CloudPerson | null {
 
 const LOCAL_WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 一条关联：字段不齐、指向没有的云电脑、与前面的重复（同一个 linkId 或同一个本地工作区）都丢掉 */
+/** 一条关联：字段不齐、指向没有的互联电脑、与前面的重复（同一个 linkId 或同一个本地工作区）都丢掉 */
 function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>): RemoteLinkConfig | null {
   if (!isRecord(raw)) return null;
   const { linkId, localWorkspaceId, computerId, cloudWorkspaceId, cloudWorkspaceName, ownerId, linkedAt } = raw;
@@ -170,7 +170,7 @@ export function parseRemoteConfig(raw: unknown, warn: (message: string) => void 
   if (raw["links"] !== undefined && !Array.isArray(raw["links"])) warn("[remote] links 不是数组，忽略");
   for (const entry of Array.isArray(raw["links"]) ? raw["links"] : []) {
     const link = parseLink(entry, hostIds, seenLinks);
-    if (link === null) warn(`[remote] 丢掉一条坏的或指向没有的云电脑的共享关联：${JSON.stringify(entry)?.slice(0, 200)}`);
+    if (link === null) warn(`[remote] 丢掉一条坏的或指向没有的互联电脑的共享关联：${JSON.stringify(entry)?.slice(0, 200)}`);
     else links.push(link);
   }
   return { hosts, links };

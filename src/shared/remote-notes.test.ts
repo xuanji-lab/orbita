@@ -16,7 +16,7 @@ const SAM = "b".repeat(32);
 const JORDAN = "c".repeat(32);
 const post = { host: "gpubox", workspaceId: "ws-0123456789ab", to: SAM, text: "消融我来跑", about: null };
 
-describe("留言正文（与云电脑上的助手同一条）", () => {
+describe("留言正文（与互联电脑上的助手同一条）", () => {
   it("去首尾空白后 1–2000 个字符，按码点数（emoji 算一个）", () => {
     strictEqual(noteTextProblem("  \n "), "empty");
     strictEqual(noteTextProblem("﻿"), "empty");

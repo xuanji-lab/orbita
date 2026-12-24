@@ -1,5 +1,5 @@
 /**
- * 交给云电脑（交接）的账：`<userData>/handoffs.json`，主进程独占（不在 renderer 的 localStorage——那边重载 / 清缓存
+ * 交给互联电脑（交接）的账：`<userData>/handoffs.json`，主进程独占（不在 renderer 的 localStorage——那边重载 / 清缓存
  * 就丢了，而「合上电脑、明天再开」正是这件功能的用法）。整份原子写（临时文件 + rename），条数很少（每条发起会话
  * 同时至多 3 条没交回的），不值得为它做追加日志。
  *

@@ -153,7 +153,7 @@ describe("noteAboutOf（留言关于的会话在哪：主人那边自己共享�
     deepStrictEqual(noteAboutOf("local-archived", [cloud], local), { kind: "local", session: local[1] });
     strictEqual(noteAboutOf("gone", [cloud], local), null);
   });
-  it("同一个 id 两边都有时按快照（云电脑上的那份）", () => {
+  it("同一个 id 两边都有时按快照（互联电脑上的那份）", () => {
     deepStrictEqual(noteAboutOf("cloud-1", [cloud], [{ id: "cloud-1", title: "x" }])?.kind, "cloud");
   });
 });

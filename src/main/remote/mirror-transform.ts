@@ -1,6 +1,6 @@
 /**
- * 上传前的逐行改写：本地会话日志（sessions/<id>.jsonl）的一行 → 云电脑副本里的一行（或整行不传）。
- * 纯函数；云电脑上的副本恰好是本地日志逐行过它之后的拼接（mirror.ts 的上传与测试都以此为准）。
+ * 上传前的逐行改写：本地会话日志（sessions/<id>.jsonl）的一行 → 互联电脑副本里的一行（或整行不传）。
+ * 纯函数；互联电脑上的副本恰好是本地日志逐行过它之后的拼接（mirror.ts 的上传与测试都以此为准）。
  *
  * 改写什么（shared/cloud-mirror.ts 的读者规矩里写着同一份）：
  * - 解析不了的行 → 不传（本地 parseLogLine 也跳过它；续传游标照样越过它）。
@@ -49,7 +49,7 @@ function isImageCarrier(value: Record<string, unknown>): boolean {
  */
 const OTHER_SESSION_TOOLS: ReadonlySet<string> = new Set(["read_task", "read_others"]);
 /**
- * 交给云电脑的工具：结果里引着云电脑那条会话最后说的话，同样拿掉；调用入参（交出去的任务说明）是这条会话
+ * 交给互联电脑的工具：结果里引着互联电脑那条会话最后说的话，同样拿掉；调用入参（交出去的任务说明）是这条会话
  * 自己写的，照传——读副本的人看得到交了什么出去
  */
 const HANDOFF_TOOLS: ReadonlySet<string> = new Set(["handoff_to_cloud", "check_handoff", "stop_handoff"]);

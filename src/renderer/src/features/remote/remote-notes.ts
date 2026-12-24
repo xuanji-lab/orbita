@@ -69,8 +69,8 @@ export function noteTaskDraft(note: RemoteNote, aboutTitle: string | null, t: Me
 }
 
 /**
- * 「给他留言」写给谁：这条会话是别人开的（云电脑上的、镜像副本、归档了的副本都算——它们都只读），
- * 开它的人还在这台云电脑的名册里，我也起了名。否则 null（未署名、我的、他已被移除、我没起名）
+ * 「给他留言」写给谁：这条会话是别人开的（互联电脑上的、镜像副本、归档了的副本都算——它们都只读），
+ * 开它的人还在这台互联电脑的名册里，我也起了名。否则 null（未署名、我的、他已被移除、我没起名）
  */
 export function noteRecipientOf(workspace: RemoteWorkspace, sessionId: string): { id: string; name: string } | null {
   const author = workspace.sessions.find((session) => session.id === sessionId)?.author ?? null;
@@ -86,7 +86,7 @@ export interface LocalSessionRef {
 
 /**
  * 留言关于的那条会话在哪：
- * - cloud：在这个共享工作区的快照里（云电脑上的会话，含我自己的、别人的、镜像副本与归档了的副本），按远程会话打开；
+ * - cloud：在这个共享工作区的快照里（互联电脑上的会话，含我自己的、别人的、镜像副本与归档了的副本），按远程会话打开；
  * - local：快照里按规矩没有的、**本机**共享上去的会话（主人这边看留言时，2026-12-20 验收反馈）——在本机会话里
  *   （含归档的）按 id 找到，打开本地任务；
  * - null：两边都没有，真的不在了（「关于一条已不在列表里的会话」）。

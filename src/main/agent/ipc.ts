@@ -174,7 +174,7 @@ export function registerAgentIpc(
    */
   setTurnOrigin: (sessionId: string, origin: ComputerUseTurnOrigin) => void = () => undefined,
   /**
-   * 这台 Orbita 配了云电脑没有（read-others.ts 的 CloudSessionsReader.available：remote.json 至少一台，或开着 fixture）。
+   * 这台 Orbita 配了互联电脑没有（read-others.ts 的 CloudSessionsReader.available：remote.json 至少一台，或开着 fixture）。
    * 每轮现问：配了才注册 read_others。undefined = 老夹具不传（不注册）
    */
   cloudSessions: () => Promise<boolean> = () => Promise.resolve(false),

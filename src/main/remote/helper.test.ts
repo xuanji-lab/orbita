@@ -106,7 +106,7 @@ function idName(reply: HelperReply): { id: unknown; name: unknown } {
   return { id: data["id"], name: data["name"] };
 }
 
-/** 直接写名册（~/.orbita-shared/people.json），模拟云电脑上已有的人 */
+/** 直接写名册（~/.orbita-shared/people.json），模拟互联电脑上已有的人 */
 async function writePeople(people: { id: string; name: string }[]): Promise<void> {
   const shared = join(home, ".orbita-shared");
   await mkdir(shared, { recursive: true });
@@ -143,7 +143,7 @@ describe("helper 身份：名册、起名、改名", () => {
     assert.deepEqual((before.json as { data: unknown }).data, { me: null, people: [], removed: false });
     const listed = await runHelper({ cmd: "list", args: { identityId: ID_ME } }, env);
     const listedData = (listed.json as { data: Record<string, unknown> }).data;
-    assert.equal(typeof listedData["now"], "number"); // 云电脑的钟（镜像会话判断主人在不在线用）
+    assert.equal(typeof listedData["now"], "number"); // 互联电脑的钟（镜像会话判断主人在不在线用）
     // 留言跟着 list 走：没人留过言是空的（文件不在，指纹 none）；名册每次都回
     assert.deepEqual(
       { ...listedData, now: 0 },

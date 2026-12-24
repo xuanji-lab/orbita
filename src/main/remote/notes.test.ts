@@ -1,5 +1,5 @@
 /**
- * 留言：云电脑上的助手（note-post / note-mark / note-retract、list 带回的留言）与主进程（RemoteNotesService、
+ * 留言：互联电脑上的助手（note-post / note-mark / note-retract、list 带回的留言）与主进程（RemoteNotesService、
  * source 的解析、本机记的看过）。助手走生产同一条命令路径（本地 shell 执行器扮演 ssh，HOME 是临时目录），
  * 不碰真服务器、不碰本机的 ~/.orbita-shared。
  */
@@ -318,7 +318,7 @@ const CONFIG: RemoteConfig = {
 };
 
 describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () => {
-  test("每一种拒绝都不连云电脑；过了才交给助手，成功后同步一次", async () => {
+  test("每一种拒绝都不连互联电脑；过了才交给助手，成功后同步一次", async () => {
     await withRig(async (rig, ws) => {
       let snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws)] };
       let syncs = 0;
@@ -448,7 +448,7 @@ describe("主进程：读到的留言", () => {
 });
 
 describe("主进程：看过记在本机", () => {
-  test("按云电脑与身份分、原子写、重启后还在、有界", async () => {
+  test("按互联电脑与身份分、原子写、重启后还在、有界", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-notes-seen-test-"));
     try {
       const path = join(dir, "remote-notes-seen.json");

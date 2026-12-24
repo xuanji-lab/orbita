@@ -180,7 +180,7 @@ describe("主人归档了的副本（2026-12-19）", () => {
     deepStrictEqual(statesOf(sam?.sessions ?? [], "Me"), []);
     strictEqual(isArchivedMirror(newArchived), true);
     strictEqual(isArchivedMirror(live), false);
-    strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "云电脑上的 Claude Code 会话没有归档这回事");
+    strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "互联电脑上的 Claude Code 会话没有归档这回事");
   });
 
   it("归档副本的行字同普通副本：主人不在线写「多久前同步」（中英）", () => {
@@ -198,14 +198,14 @@ describe("主人归档了的副本（2026-12-19）", () => {
   });
 });
 
-describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
+describe("连不上的互联电脑：旧名单的说明（2026-12-20）", () => {
   const HOUR = 60 * 60_000;
   function ws(host: string, dir: string, connection: RemoteWorkspace["connection"]): RemoteWorkspace {
     return { id: `ws-${dir}`, host, dir, name: dir, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
   }
   const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
 
-  it("每台连不上的云电脑只说一次：说在它在快照里的第一个工作区；在线的不说", () => {
+  it("每台连不上的互联电脑只说一次：说在它在快照里的第一个工作区；在线的不说", () => {
     const a1 = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
     const b1 = ws("labbox", "b1", { status: "online", syncedAt: Date.now() });
     const a2 = ws("gpubox", "a2", offline(Date.now() - 2 * HOUR));
@@ -218,9 +218,9 @@ describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
 
   it("那一句：连不上哪台、为什么、下面是多久前同步到的名单（EN 两句之间有空格；ZH 纯中文）；从没同步过另说；在线回 null", () => {
     const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
-    strictEqual(staleLine(stale, en), "Can't reach cloud computer gpubox: connection timed out. This is the list as last synced 2h ago.");
-    strictEqual(staleLine(stale, zh), "连不上云电脑 gpubox：连接超时。下面是上次同步到的名单，同步于 2 小时前。");
-    strictEqual(staleLine(ws("gpubox", "a1", offline(null)), en), "Can't reach cloud computer gpubox: connection timed out. Never synced.");
+    strictEqual(staleLine(stale, en), "Can't reach gpubox: connection timed out. This is the list as last synced 2h ago.");
+    strictEqual(staleLine(stale, zh), "连不上 gpubox：连接超时。下面是上次同步到的名单，同步于 2 小时前。");
+    strictEqual(staleLine(ws("gpubox", "a1", offline(null)), en), "Can't reach gpubox: connection timed out. Never synced.");
     strictEqual(staleLine(ws("gpubox", "a1", { status: "online", syncedAt: Date.now() }), en), null);
   });
 
@@ -238,12 +238,12 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
       status === "online" ? { status, syncedAt: 1 } : { status, triedAt: 2, reason: "timeout", syncedAt: 1 };
     return { id: `ws-${host}`, host, dir: `/srv/${host}`, name: host, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
   }
-  const refused = { text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
+  const refused = { text: "连不上 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
 
   it("连不上时点了新开：那台还连不上、主区没换 → 留着", () => {
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
   });
-  it("那台连上了 → 收起（别的云电脑在线不算）", () => {
+  it("那台连上了 → 收起（别的互联电脑在线不算）", () => {
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "online")], "nav-1"), false);
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
   });
@@ -260,7 +260,7 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
 describe("sectionNavKey：去做别的了（新任务也算）", () => {
   type View = Parameters<typeof sectionNavKey>[0];
   const home: View = { overlay: null, remoteChat: null, teammates: null, local: null, files: null, newTask: 0 };
-  const refused = (nav: string) => ({ text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
+  const refused = (nav: string) => ({ text: "连不上 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
   const offline: RemoteWorkspace[] = [
     {
       id: "ws-g",

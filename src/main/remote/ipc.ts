@@ -112,9 +112,9 @@ export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtur
 }
 
 /**
- * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者，与交接（main/handoff/）用的云电脑接口——
+ * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者，与交接（main/handoff/）用的互联电脑接口——
  * 与侧栏、对话区同一个数据源：fixture 开着就读同一份合成数据（同一个 RemoteChatFixture），否则包住同一个
- * RemoteService / RemoteChatService。configPath = remote.json（读者每次现读，判断配没配云电脑）
+ * RemoteService / RemoteChatService。configPath = remote.json（读者每次现读，判断配没配互联电脑）
  */
 export function registerRemoteIpc(
   scene: RemoteFixtureScene | null,
@@ -198,7 +198,7 @@ export function registerRemoteIpc(
     console.log(`[remote] fixture：gpubox ${offlineWindow.from - now} 毫秒后断开${offlineWindow.until === null ? "" : `，${offlineWindow.until - now} 毫秒后连回来`}`);
   }
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
-  // 还没加完的云电脑（pending-additions.ts）：remote.json 旁边另一个文件；fixture 用另一个文件，合成的地址不混进真的名单
+  // 还没加完的互联电脑（pending-additions.ts）：remote.json 旁边另一个文件；fixture 用另一个文件，合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
   registerRemoteSetupIpc(scene, setup, mirror, pending);
   registerRemoteNotesIpc(scene, service, notes);
@@ -254,7 +254,7 @@ export function broadcastCloudLinks(views: CloudLinkView[]): void {
 }
 
 /**
- * 云电脑设置 / 新建共享工作区（remoteSetupChannels）：fixture 开时（ORBITA_REMOTE_FIXTURE，初始名单由
+ * 互联电脑设置 / 新建共享工作区（remoteSetupChannels）：fixture 开时（ORBITA_REMOTE_FIXTURE，初始名单由
  * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
  * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
  */
@@ -271,15 +271,15 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     fixture !== null ? fixture.get() : setup === null ? { computers: [] } : setup.get(),
   );
   ipcMain.handle(remoteSetupChannels.add, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerDraft(raw)) throw new Error("invalid cloud computer draft");
+    if (!isCloudComputerDraft(raw)) throw new Error("invalid linked computer draft");
     return fixture !== null ? fixture.add(raw) : real().add(raw);
   });
   ipcMain.handle(remoteSetupChannels.update, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerUpdate(raw)) throw new Error("invalid cloud computer update");
+    if (!isCloudComputerUpdate(raw)) throw new Error("invalid linked computer update");
     return fixture !== null ? fixture.update(raw) : real().update(raw);
   });
   ipcMain.handle(remoteSetupChannels.remove, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     return fixture !== null ? fixture.remove(raw) : real().remove(raw);
   });
   /**
@@ -406,7 +406,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (hostKeys !== null) return hostKeys.recorded(raw.ssh, raw.expected);
     return fixture === null ? { kind: "unknown", detail: SETUP_OFF } : fixture.hostKeyRecorded(raw.ssh, raw.expected);
   });
-  // 邀请同事：入参（规范的一行公钥）在这里校验一遍，主进程服务与云电脑上的助手各再校验一遍
+  // 邀请同事：入参（规范的一行公钥）在这里校验一遍，主进程服务与互联电脑上的助手各再校验一遍
   ipcMain.handle(remoteSetupChannels.authorizeKey, async (_e, raw: unknown): Promise<CloudAuthorizeKeyResult> => {
     if (!isCloudAuthorizeKeyArgs(raw)) throw new Error("invalid authorize-key args");
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.authorizeKey(raw);
@@ -414,7 +414,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     return fixture.authorizeKey(raw);
   });
   ipcMain.handle(remoteSetupChannels.hostFingerprints, async (_e, raw: unknown): Promise<CloudHostFingerprints> => {
-    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     if (fixture === null) return setup === null ? [] : setup.hostFingerprints(raw);
     await new Promise((resolve) => setTimeout(resolve, 300));
     return fixture.hostFingerprints(raw);
@@ -425,7 +425,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
 const MIRROR_OFF = "workspace sharing service not available";
 
 /** 设置服务没建（理论上不会）时回这句（英文技术事实） */
-const SETUP_OFF = "cloud computer setup service not available";
+const SETUP_OFF = "linked computer setup service not available";
 
 /** 镜像会话的发话 / 停回这句（英文技术事实） */
 const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
@@ -451,7 +451,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   ipcMain.handle(remoteChatChannels.read, (_event, raw: unknown): RemoteReadResult | Promise<RemoteReadResult> => {
     if (!isRemoteReadArgs(raw)) throw new Error("invalid remote read args");
     if (fixture === null) return chat?.read(raw, raw.cursor) ?? { ok: false, failure: "offline", detail: CHAT_OFF };
-    if (!known(raw)) throw new Error("unknown shared workspace");
+    if (!known(raw)) throw new Error("unknown workspace");
     return fixture.read(raw, raw.cursor);
   });
   ipcMain.handle(remoteChatChannels.send, (_event, raw: unknown): RemoteSendResult | Promise<RemoteSendResult> => {
@@ -468,7 +468,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
     if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");
     if (fixture === null) return chat?.stop(raw) ?? { stopped: false, reason: "offline", detail: CHAT_OFF };
-    if (!known(raw)) throw new Error("unknown shared workspace");
+    if (!known(raw)) throw new Error("unknown workspace");
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { stopped: false, reason: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.stop(raw);
@@ -477,7 +477,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");
     const sender = event.sender;
     watching.get(sender)?.();
-    // 镜像会话的 ref 带 mirror（读的是云电脑上的副本，不是 Claude Code 的会话文件）：一路带下去
+    // 镜像会话的 ref 带 mirror（读的是互联电脑上的副本，不是 Claude Code 的会话文件）：一路带下去
     const ref: RemoteSessionRef = {
       host: raw.host,
       dir: raw.dir,
@@ -501,7 +501,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
       if (!known(ref)) {
         const update: RemoteTranscriptUpdate = {
           ...ref,
-          result: { ok: false, failure: "offline", detail: "unknown shared workspace (fixture)" },
+          result: { ok: false, failure: "offline", detail: "unknown workspace (fixture)" },
         };
         sender.send(remoteChatChannels.transcript, update);
         return;
@@ -531,12 +531,12 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   });
 }
 
-/** fixture 下「去云电脑核对」的样子：第一推晚这么久才到（第一次打开看得见「读取中」，有缓存时看得见「正在检查」） */
+/** fixture 下「去互联电脑核对」的样子：第一推晚这么久才到（第一次打开看得见「读取中」，有缓存时看得见「正在检查」） */
 const FIXTURE_CHECK_MS = 1200;
 
 /**
  * fixture 的订阅也走本机缓存（同 RemoteChatService.watch 的口径，缓存目录与真的分开）：先推上次看到的（带 cached），
- * 停一会儿再开 fixture 的订阅（它第一推是整份）；推出去的每一份喂给缓存。键里的云电脑用主机名（fixture 没有 id）
+ * 停一会儿再开 fixture 的订阅（它第一推是整份）；推出去的每一份喂给缓存。键里的互联电脑用主机名（fixture 没有 id）
  */
 function watchFixture(
   fixture: RemoteChatFixture,

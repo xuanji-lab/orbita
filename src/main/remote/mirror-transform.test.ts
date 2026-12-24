@@ -162,7 +162,7 @@ test("readsOtherSession：认结果行与调用块（升级后的清扫用它找
   assert.equal(readsOtherSession('{"role":"tool","toolName":"read_task"'), false);
 });
 
-test("交给云电脑的工具（handoff_to_cloud / check_handoff / stop_handoff）：结果里引着云电脑会话的话，拿掉；调用块里交出去的简报照传", () => {
+test("交给互联电脑的工具（handoff_to_cloud / check_handoff / stop_handoff）：结果里引着互联电脑会话的话，拿掉；调用块里交出去的简报照传", () => {
   const WORKER = "云电脑那条会话最后说的话";
   for (const name of ["handoff_to_cloud", "check_handoff", "stop_handoff"]) {
     const result = { ...readTaskResult(name), content: [{ type: "text", text: `--- BEGIN worker message ---\n${WORKER}` }], details: { handoff: { title: WORKER } } };

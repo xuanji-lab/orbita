@@ -30,11 +30,11 @@ const ALLOWED_LATIN = new Set([
   "OFFICECLI",
   // 其他应用的名字：共享工作区里「未署名」会话的来源（经 Orca 开的，2026-12-05）
   "Orca",
-  // 设置 › 云电脑（2026-12-05）：连云电脑的协议、身份核实用的组网产品、助手脚本要的程序名——用户照着排查要认得出
+  // 设置 › 互联（2026-12-05）：连互联电脑的协议、身份核实用的组网产品、助手脚本要的程序名——用户照着排查要认得出
   "SSH",
   "Tailscale",
   "python3",
-  // 云电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
+  // 互联电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
   // claude（Claude Code 的命令名：「运行一次 claude 并登录」）
   "VPN",
   "PowerShell",
@@ -101,7 +101,7 @@ const ALLOWED_LATIN = new Set([
   // 插件页：git 仓库地址、ssh 地址、WebSocket（协议名，原样照写）
   "git",
   "ssh",
-  // 云电脑地址带端口（2026-12-24）：带端口的 IPv6 还不支持（网络协议名，原样照写）
+  // 互联电脑地址带端口（2026-12-24）：带端口的 IPv6 还不支持（网络协议名，原样照写）
   "IPv6",
   "WebSocket",
   // 内置技能名（插件页「和智能体一起做一个」预填的 /skill: 点名，照写的字面量）
@@ -331,7 +331,8 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "voice.testOk": [["doubao"], ["stepfun"]],
   // 邀请消息：第三个参数是指纹列表（没有 / 一个 / 两个）；第 3 步那句按有没有邀请换说法
   "cloud.invite.message": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", ["1", "3"]]],
-  "cloud.join.sendKey": [[true], [false]],
+  "cloud.join.sendKey": [[true, "3"], [false, "3"]],
+  "cloud.join.understoodFingerprints": [[1, "3"], [3, null]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */
@@ -542,18 +543,18 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
   });
 });
 
-describe("云电脑搭建引导的文案（2026-12-19）", () => {
+describe("互联电脑搭建引导的文案（2026-12-19）", () => {
   test("两条路收尾前的提醒：登录能看到什么、Claude Code 用量算谁的——中英各一句，钉死", () => {
     deepStrictEqual(
       [en.cloud.guide.noticeAccess, en.cloud.guide.noticeBilling],
       [
         "Whoever has this login can see everything under that account on the server.",
-        "Claude Code usage on the cloud computer is billed to whoever is logged in to Claude Code there.",
+        "Claude Code usage on the linked computer is billed to whoever is logged in to Claude Code there.",
       ],
     );
     deepStrictEqual(
       [zh.cloud.guide.noticeAccess, zh.cloud.guide.noticeBilling],
-      ["拿到这个登录的人，能看到服务器上这个账号下的一切。", "云电脑上的 Claude Code 用量，记在那台服务器上登录 Claude Code 的人的账上。"],
+      ["拿到这个登录的人，能看到服务器上这个账号下的一切。", "互联电脑上的 Claude Code 用量，记在那台服务器上登录 Claude Code 的人的账上。"],
     );
     deepStrictEqual(
       [en.cloud.guide.reach, zh.cloud.guide.reach],
@@ -579,7 +580,7 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
     strictEqual(zh.cloud.guide.stepClaude("team"), "切换到 team，按 Claude Code 的官方说明在这个账号下安装它，然后运行一次 claude 并登录。");
   });
 
-  test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何云电脑文案都不提 ssh-copy-id", () => {
+  test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何互联电脑文案都不提 ssh-copy-id", () => {
     for (const table of [en, zh]) {
       const texts = [table.cloud.next["not-found"], table.cloud.next.timeout(), table.cloud.guide.reach];
       for (const text of texts) {
@@ -593,7 +594,7 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
 });
 
 describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
-  test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查云电脑开没开", () => {
+  test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查互联电脑开没开", () => {
     strictEqual(en.cloud.reason.timeout("dev@gpubox"), "Can't reach dev@gpubox: the connection timed out.");
     strictEqual(zh.cloud.reason.timeout("dev@gpubox"), "连不上 dev@gpubox：连接超时。");
     match(en.cloud.reason.timeout("dev@gpubox", true), /^Reached dev@gpubox, .*slow or unstable/);
@@ -614,16 +615,16 @@ describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
   });
 });
 
-describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () => {
-  test("邀请消息（2026-12-24 起）：一句「打开 设置 › 云电脑 › 添加云电脑，整段贴进去」，下面一行一项：名称、地址、每一个主机指纹", () => {
+describe("一条路添加互联电脑与邀请同事的文案（2026-12-21）", () => {
+  test("邀请消息（2026-12-24 起）：一句「打开 设置 › 互联 › 添加互联电脑，整段贴进去」，下面一行一项：名称、地址、每一个主机指纹", () => {
     const fps = ["SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"];
     strictEqual(
       zh.cloud.invite.message("gpubox", "dev@gpubox:2201", fps),
-      `邀请你加入云电脑 gpubox。在 Orbita 里打开 设置 › 云电脑 › 添加云电脑，把这一整段话贴进去。\n\n名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${fps[0]}\n主机指纹：${fps[1]}`,
+      `邀请你和 gpubox 互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。\n\n名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${fps[0]}\n主机指纹：${fps[1]}`,
     );
     strictEqual(
       en.cloud.invite.message("gpubox", "dev@gpubox:2201", fps),
-      `You're invited to the cloud computer gpubox. In Orbita, open Settings › Cloud computers › Add cloud computer and paste this whole message.\n\nName: gpubox\nAddress: dev@gpubox:2201\nHost fingerprint: ${fps[0]}\nHost fingerprint: ${fps[1]}`,
+      `You're invited to link with gpubox. In Orbita, open Settings › Interconnect › Add linked computer and paste this whole message.\n\nName: gpubox\nAddress: dev@gpubox:2201\nHost fingerprint: ${fps[0]}\nHost fingerprint: ${fps[1]}`,
     );
     for (const table of [en, zh]) {
       // 读不到指纹：不写指纹那几行，一个字都不提指纹
@@ -670,10 +671,11 @@ describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () 
   });
 });
 
-describe("添加云电脑的四步（2026-12-24）", () => {
+describe("添加互联电脑的四步（2026-12-24）", () => {
   test("四步的名字与做完后的那一行", () => {
-    deepStrictEqual(zh.cloud.join.step, { find: "找到云电脑", verify: "确认是这台", admit: "让云电脑认识你", name: "起个名字" });
-    strictEqual(zh.cloud.join.back, "云电脑");
+    deepStrictEqual(zh.cloud.join.step, { find: "找到互联电脑", verify: "确认是这台", admit: "让互联电脑认识你", name: "起个名字" });
+    strictEqual(zh.cloud.join.back, "互联");
+    strictEqual(en.cloud.join.back, "Interconnect");
     strictEqual(zh.cloud.join.title("gpubox"), "加入 gpubox");
     strictEqual(zh.cloud.join.verifiedInvitation, "和邀请里写的一致。");
     strictEqual(zh.cloud.join.verifiedKnown, "这台电脑以前确认过。");
@@ -690,27 +692,27 @@ describe("添加云电脑的四步（2026-12-24）", () => {
 
   test("第 3 步不是出错：说第一次都要走这一步；发给谁按有没有邀请换说法；自己会继续", () => {
     match(zh.cloud.join.keyNotYet("dev@gpubox"), /第一次加入都要走这一步/);
-    match(zh.cloud.join.sendKey(true), /发给邀请你的人。.*自己继续/);
-    match(zh.cloud.join.sendKey(false), /发给管这台云电脑的人/);
-    match(en.cloud.join.sendKey(true), /the person who invited you/);
-    match(en.cloud.join.sendKey(false), /whoever manages the cloud computer/);
+    match(zh.cloud.join.sendKey(true, "gpubox"), /发给邀请你的人。.*自己继续/);
+    match(zh.cloud.join.sendKey(false, "gpubox"), /发给管 gpubox 的人/);
+    match(en.cloud.join.sendKey(true, "gpubox"), /the person who invited you/);
+    match(en.cloud.join.sendKey(false, "gpubox"), /whoever manages gpubox/);
   });
 });
 
 describe("会话保留天数的文案（2026-12-19）", () => {
   test("说「删除超过 N 天的会话」，不说什么时候删；共享上来的副本不受影响", () => {
     deepStrictEqual(
-      [en.cloud.retention.short(30, true), en.cloud.retention.short(14, false)],
+      [en.cloud.retention.short(30, true, "gpubox"), en.cloud.retention.short(14, false, "gpubox")],
       [
-        "Claude Code deletes sessions on this cloud computer that are older than 30 days (its default). Copies shared from people's own computers are not affected.",
-        "Claude Code deletes sessions on this cloud computer that are older than 14 days. Copies shared from people's own computers are not affected.",
+        "Claude Code deletes sessions on gpubox that are older than 30 days (its default). Copies shared from people's own computers are not affected.",
+        "Claude Code deletes sessions on gpubox that are older than 14 days. Copies shared from people's own computers are not affected.",
       ],
     );
     deepStrictEqual(
-      [zh.cloud.retention.short(30, true), zh.cloud.retention.short(14, false)],
+      [zh.cloud.retention.short(30, true, "gpubox"), zh.cloud.retention.short(14, false, "gpubox")],
       [
-        "这台云电脑上的 Claude Code 会删除超过 30 天的会话（这是它的默认值）。从各人自己电脑共享上来的副本不受影响。",
-        "这台云电脑上的 Claude Code 会删除超过 14 天的会话。从各人自己电脑共享上来的副本不受影响。",
+        "gpubox 上的 Claude Code 会删除超过 30 天的会话（这是它的默认值）。从各人自己电脑共享上来的副本不受影响。",
+        "gpubox 上的 Claude Code 会删除超过 14 天的会话。从各人自己电脑共享上来的副本不受影响。",
       ],
     );
     deepStrictEqual([en.cloud.retention.fix(3650), zh.cloud.retention.fix(3650)], ["To keep them much longer, set the retention to 3650 days:", "想保留得久得多，把保留天数设为 3650："]);
@@ -724,5 +726,38 @@ describe("会话保留天数的文案（2026-12-19）", () => {
       );
       doesNotMatch(all, /forever|permanent|maximum|max\b|never delete|永久|永远|上限|最多|不会删/i);
     }
+  });
+});
+
+describe("改名「互联」之后旧词不回来", () => {
+  test("zh 表里没有「云电脑」，en 表里没有 cloud computer（不分大小写）", () => {
+    deepStrictEqual(flatten(zh).filter(({ text }) => text.includes("云电脑")).map(({ path, text }) => `${path}: ${text}`), []);
+    deepStrictEqual(flatten(en).filter(({ text }) => /cloud computer/i.test(text)).map(({ path, text }) => `${path}: ${text}`), []);
+  });
+
+  test("互联这几张表里 zh 不说「云端」，en 不说 cloud", () => {
+    const tables = ["cloud", "remote", "remoteChat", "remoteMirror", "share", "notes", "teammates"] as const;
+    const hits = (table: typeof zh | typeof en, bad: (text: string) => boolean): string[] =>
+      tables.flatMap((name) => flatten(table[name], name).filter(({ text }) => bad(text)).map(({ path, text }) => `${path}: ${text}`));
+    deepStrictEqual(hits(zh, (text) => text.includes("云端")), []);
+    deepStrictEqual(hits(en, (text) => /\bcloud\b/i.test(text)), []);
+  });
+
+  test("功能名：设置里与侧栏里写「互联」/ Interconnect；一台写「互联电脑」/ linked computer", () => {
+    deepStrictEqual([zh.settings.tabs.cloud, zh.cloud.title, zh.remote.section, zh.cloud.add], ["互联", "互联", "互联", "添加互联电脑"]);
+    deepStrictEqual([en.settings.tabs.cloud, en.cloud.title, en.remote.section, en.cloud.add], ["Interconnect", "Interconnect", "Interconnect", "Add linked computer"]);
+    deepStrictEqual([zh.cloud.status.ok, en.cloud.status.ok], ["状态：一切正常", "Status: all good"]);
+  });
+
+  test("带名字的句子：名字进句子，中文按拉丁字母补空格", () => {
+    strictEqual(zh.cloud.status.self.python3("gpubox"), "gpubox 上没有 python3，Orbita 用不了它：装上 python3 后再试一次");
+    strictEqual(zh.cloud.status.self.python3("实验室"), "实验室上没有 python3，Orbita 用不了它：装上 python3 后再试一次");
+    strictEqual(zh.remoteChat.offline("gpubox"), "连不上 gpubox。");
+    strictEqual(zh.remoteChat.whereTip("游戏开发", "gpubox", "/home/shared/game"), "游戏开发 · gpubox · /home/shared/game");
+    strictEqual(zh.remoteChat.sendOffline("gpubox"), "没发出去：连不上 gpubox。");
+    strictEqual(en.remoteChat.turnAuth("gpubox"), "Claude Code isn't signed in on gpubox, or its login has expired. Sign in to Claude Code on gpubox, then send again.");
+    strictEqual(zh.share.stopAsk("gpubox"), "gpubox 上的副本会被删掉。别人已经看过的内容收不回来。");
+    strictEqual(zh.share.state["pending-unlink"]("gpubox"), "已停止共享。gpubox 上的副本等连上就删掉。");
+    strictEqual(en.share.state["pending-unlink"]("gpubox"), "Sharing stopped. The copy on gpubox will be deleted as soon as gpubox is reachable.");
   });
 });

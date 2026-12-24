@@ -105,7 +105,7 @@ describe("groupSummaries", () => {
     deepStrictEqual(keys, ["rules", "files", "web"]);
   });
 
-  it("云电脑会话自成一组，排在工作区任务之后", () => {
+  it("互联电脑会话自成一组，排在工作区任务之后", () => {
     const groups = groupSummaries(
       inventory({
         tasks: { rows: [{ turn: 1, gone: false, tokens: 5, ref: "", title: null, external: false, catalog: true, rounds: null }], tokens: 5 },

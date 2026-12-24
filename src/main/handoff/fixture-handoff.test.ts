@@ -1,6 +1,6 @@
 /**
  * fixture 里演交接的每个状态（ORBITA_REMOTE_FIXTURE，开发与验收用）：做完 / 卡住 / 登录失效 / 没结果就结束 / 在跑时停 /
- * 连不上再连回来 / 重启后不认识的回合当作「不在时做完了」。真 HandoffService + 真 fixture 云电脑，时间用假时钟。
+ * 连不上再连回来 / 重启后不认识的回合当作「不在时做完了」。真 HandoffService + 真 fixture 互联电脑，时间用假时钟。
  * 单独一个文件（单独一个进程）：fixture 的「断开」时间段是模块里的状态
  */
 import { afterEach, beforeEach, describe, it, mock } from "node:test";

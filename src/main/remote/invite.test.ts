@@ -1,5 +1,5 @@
 /**
- * 邀请同事（2026-12-21）：把同事的公钥追加到云电脑那个账号的 authorized_keys、读云电脑自己的主机密钥指纹。
+ * 邀请同事（2026-12-21）：把同事的公钥追加到互联电脑那个账号的 authorized_keys、读互联电脑自己的主机密钥指纹。
  * 真 python3 跑真助手（测试台的本地 shell 扮演 ssh，HOME 是临时目录），不连任何主机。
  */
 import { describe, test } from "node:test";
@@ -82,7 +82,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("主进程先拒（不连云电脑）：选项前缀、私钥、多行、控制字符、非规范空白", async () => {
+  test("主进程先拒（不连互联电脑）：选项前缀、私钥、多行、控制字符、非规范空白", async () => {
     await withService(async (rig, setup, id) => {
       const key = edKey();
       const before = rig.calls();
@@ -144,7 +144,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
     });
   });
 
-  test("没有这台云电脑：not-found；连不上：offline", async () => {
+  test("没有这台互联电脑：not-found；连不上：offline", async () => {
     await withService(async (_rig, setup) => {
       const missing = await setup.authorizeKey({ computerId: "nope", key: edKey() });
       assert.equal(missing.ok ? "ok" : missing.failure, "not-found");
@@ -163,7 +163,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
   });
 });
 
-describe("云电脑自己的主机密钥指纹（邀请消息用，真助手）", () => {
+describe("互联电脑自己的主机密钥指纹（邀请消息用，真助手）", () => {
   test("读 ssh_host_*_key.pub，指纹与 ssh-keygen -l 一致；按 ed25519 → ecdsa → rsa 排；不认的文件跳过", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orbita-hostkeys-"));
     try {

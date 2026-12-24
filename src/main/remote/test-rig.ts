@@ -204,7 +204,7 @@ export function testPersonId(seed: string): string {
 }
 
 /**
- * 在 rig 的「云电脑」上起名（走生产同一条 name-set 命令）：写路径（起回合、登记工作区）要求名册里有这个 id
+ * 在 rig 的「互联电脑」上起名（走生产同一条 name-set 命令）：写路径（起回合、登记工作区）要求名册里有这个 id
  */
 export async function nameOnRig(rig: TestRig, identityId: string, name: string): Promise<void> {
   const helperPath = await ensureHelper(rig.exec, "local");
@@ -212,7 +212,7 @@ export async function nameOnRig(rig: TestRig, identityId: string, name: string):
 }
 
 /**
- * 在 rig 的「云电脑」账本里记一笔：这条会话是 identityId 经 Orbita 开的（第一个 start，老版本助手只记这一笔）。
+ * 在 rig 的「互联电脑」账本里记一笔：这条会话是 identityId 经 Orbita 开的（第一个 start，老版本助手只记这一笔）。
  * 只有开会话的人能续、能停（助手的 require_owner）；助手下一次跑时把它补进 owners.json。测试里直接摆出来的会话文件
  * （像命令行开的）先记上主人，才能以「续」的方式接着聊
  */

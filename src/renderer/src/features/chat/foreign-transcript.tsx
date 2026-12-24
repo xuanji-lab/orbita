@@ -1,5 +1,5 @@
 /**
- * 「这份记录不是本机的」（2026-12-19）：共享工作区里打开的会话——别人本机会话同步来的只读副本（mirror），或云电脑上的
+ * 「这份记录不是本机的」（2026-12-19）：共享工作区里打开的会话——别人本机会话同步来的只读副本（mirror），或互联电脑上的
  * Claude Code 会话（cloud）——记录里的路径都是**别的机器**上的。对话区里凡是会按路径打开 / 预览 / 读本机文件的入口
  * （回答里的本地图与链接、图片签、引用编号、结尾产物卡、过程缩略图、轮尾卡的文件行、大图里的原图、子会话 / 任务跳转、
  * 按会话 id 读本机账本的钩子）在它在场时一律不碰本机盘：换成一句「这个文件在 X 上，没有同步，这里打不开」。
@@ -18,7 +18,7 @@ import type { Messages } from "../../messages-en.ts";
 export type ForeignTranscript =
   /** 某人本机会话的副本：owner 是主人自己起的名字；mine = 我另一台电脑上的；名册里查不到时 owner 为 null */
   | { kind: "mirror"; owner: string | null; mine: boolean }
-  /** 云电脑上的 Claude Code 会话 */
+  /** 互联电脑上的 Claude Code 会话 */
   | { kind: "cloud"; host: string };
 
 export const ForeignTranscriptContext = createContext<ForeignTranscript | null>(null);
@@ -27,7 +27,7 @@ export function useForeignTranscript(): ForeignTranscript | null {
   return useContext(ForeignTranscriptContext);
 }
 
-/** 「在 X 上」：主人的电脑 / 我的另一台电脑 / 云电脑 */
+/** 「在 X 上」：主人的电脑 / 我的另一台电脑 / 互联电脑 */
 export function foreignWhere(foreign: ForeignTranscript, t: Messages): string {
   if (foreign.kind === "cloud") return t.remoteMirror.whereCloud(foreign.host);
   if (foreign.mine) return t.remoteMirror.whereMine;

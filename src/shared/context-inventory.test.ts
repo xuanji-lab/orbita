@@ -322,11 +322,11 @@ describe("其他会话组", () => {
     equal(ext?.catalog, false);
   });
 
-  it("read_others 自成云电脑会话组：目录一行、读过的会话一行（署名与标题来自结果卡，多次读合并轮号），不混进工作区任务", () => {
+  it("read_others 自成互联电脑会话组：目录一行、读过的会话一行（署名与标题来自结果卡，多次读合并轮号），不混进工作区任务", () => {
     const ref = "cloud:gpubox/ws-1/s-9";
     const card = { readOthers: { host: "gpubox", sessionId: "s-9", title: "调参记录", author: "Sam Lee", mine: false, mode: "briefing", roundCount: 12 } };
     const records = [
-      ...turnWithTool("read_others", {}, "云电脑会话目录"),
+      ...turnWithTool("read_others", {}, "互联电脑会话目录"),
       userItem("再看看 Sam 那条"),
       toolItem("read_others", { session: ref }, "头部与目录", card),
       toolItem("read_others", { session: ref, rounds: "2-4" }, "指定轮全文", card),

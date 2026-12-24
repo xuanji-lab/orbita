@@ -1,12 +1,12 @@
 /**
- * 设置 › 云电脑 › 添加云电脑（2026-12-24 起）：整块区域只做这一件事，四步从一开始就都摆着（逻辑在 join-flow.ts）——
- * 1 找到云电脑：一个框，整段邀请贴进来或只填地址（invitation.ts 读），读到了什么连接之前就写出来；连不上的原因照旧就地说。
+ * 设置 › 互联 › 添加互联电脑（2026-12-24 起）：整块区域只做这一件事，四步从一开始就都摆着（逻辑在 join-flow.ts）——
+ * 1 找到互联电脑：一个框，整段邀请贴进来或只填地址（invitation.ts 读），读到了什么连接之前就写出来；连不上的原因照旧就地说。
  * 2 确认是这台：贴了带指纹的邀请，Orbita 自己比、对上了自己打勾（主进程按 token 再逐字比一遍）；对不上停下说清楚、不给
  *   「仍然继续」。本机早就记着这台的，也拿记着的那几把跟邀请比（hostKeyRecorded），读不出才算「以前确认过」。手填地址的照旧请人核对（ConnectHelp.tsx 的那一屏）；本机以前确认过的自己打勾。
- * 3 让云电脑认识你：不是出错，是每个新同事必经的一步——中性的颜色，你的公钥（标明是你的）+ 复制 + 一句话；
+ * 3 让互联电脑认识你：不是出错，是每个新同事必经的一步——中性的颜色，你的公钥（标明是你的）+ 复制 + 一句话；
  *   开着这一屏时 Orbita 自己隔一会儿再看一次（join-flow.ts recheckDelayMs），对方一加上就往下走；手动再看一次留着、不是主角。
  * 4 起个名字：查重、「这是我」（收在一行里，点开才展开）、缺 python3 / 没找到 Claude Code 的那一句都在这里；预填我在别的
- *   云电脑上的名字。起好名字才真正加上（addNamed；改版前存下的那台走 setName / adopt），然后回到列表。
+ *   互联电脑上的名字。起好名字才真正加上（addNamed；改版前存下的那台走 setName / adopt），然后回到列表。
  * 找到之后就记下这一条（重启也在）；中途离开，列表里是一行「还没加完」，「继续」从这里接着走。
  * 键盘：一步成了「现在」，焦点落到那一步的主控件；打勾礼貌地念给读屏软件。
  */
@@ -379,7 +379,7 @@ function FindStep(props: {
         )}
         {ok !== null && (ok.source === "invitation" || ok.source === "legacy") && (
           <span className="cloud-field-hint">
-            {ok.fingerprints.length > 0 ? m.understoodFingerprints(ok.fingerprints.length) : ok.unreadableFingerprints ? m.understoodUnreadable : m.understoodNoFingerprint}
+            {ok.fingerprints.length > 0 ? m.understoodFingerprints(ok.fingerprints.length, ok.name) : ok.unreadableFingerprints ? m.understoodUnreadable : m.understoodNoFingerprint}
           </span>
         )}
         {read.kind === "address-problem" && <AddressHint problem={read.problem} invalid={t.cloud.sshInvalid} />}
@@ -425,7 +425,7 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   return (
     <div className="join-admit" data-step="key">
       <p className="join-text">{m.keyNotYet(props.target.ssh)}</p>
-      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={m.yourKey} note={m.sendKey(props.target.invited)} />
+      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={m.yourKey} note={m.sendKey(props.target.invited, props.target.name)} />
       <p className="join-waiting" role="status">
         <Icon name="loader-circle" size={12} spin />
         <span>{m.waiting}</span>
@@ -446,7 +446,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
   const m = t.cloud.join;
   const c = t.cloud.connect;
   const { target, probe } = props;
-  // 预填：云电脑上已经记着的我的名字（本机配置被清过时）→ 我在别的云电脑上的名字 → 空
+  // 预填：互联电脑上已经记着的我的名字（本机配置被清过时）→ 我在别的互联电脑上的名字 → 空
   const [name, setName] = useState(props.probe.me?.name ?? props.suggestion);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -458,7 +458,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
       <div className="cloud-unreach" role="alert" data-step="python3">
         <p className="cloud-unreach-why">
           <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-          <span>{c.python3}</span>
+          <span>{c.python3(target.name)}</span>
         </p>
         <button type="button" className="pv-btn sm cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
           <Icon name={props.busy ? "loader-circle" : "refresh-cw"} size={12} strokeWidth={1.8} spin={props.busy} />
@@ -467,7 +467,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
       </div>
     );
   }
-  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude : step.note === "login-expired" ? c.loginExpired : step.note === "login-unknown" ? t.cloud.loginUnknown : null;
+  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude(target.name) : step.note === "login-expired" ? c.loginExpired(target.name) : step.note === "login-unknown" ? t.cloud.loginUnknown : null;
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null;
   const hint =
@@ -497,9 +497,11 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
         }
         setSaving(false);
         if (outcome.failure === "taken") {
-          setProblem(others.length === 0 ? t.cloud.identityTaken(attempted) : `${t.cloud.identityTaken(attempted)} ${t.cloud.identityTakenAdopt}`);
+          setProblem(
+            others.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`,
+          );
           if (others.length > 0) setAdoptOpen(true);
-        } else setProblem(t.cloud.identityFailed[outcome.failure]);
+        } else setProblem(t.cloud.identityFailed[outcome.failure](target.name));
       })
       .catch((cause: unknown) => {
         setSaving(false);
@@ -556,7 +558,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
           </button>
           {adoptOpen && (
             <div className="cloud-field">
-              <span className="cloud-field-hint">{t.cloud.adoptIntro}</span>
+              <span className="cloud-field-hint">{t.cloud.adoptIntro(target.name)}</span>
               <div className="cloud-people">
                 {others.map((person) => (
                   <button key={person.id} type="button" className="pv-btn sm" disabled={saving} aria-pressed={adopting?.id === person.id} onClick={() => setAdopting(person)}>
@@ -568,7 +570,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
               {adopting !== null && (
                 <div className="cloud-adopt-confirm" role="alert">
                   <span>{t.cloud.adoptAsk(adopting.name, target.name)}</span>
-                  <span className="cloud-field-hint">{t.cloud.adoptUndo}</span>
+                  <span className="cloud-field-hint">{t.cloud.adoptUndo(target.name)}</span>
                   <span className="cloud-confirm">
                     <button type="button" className="notice-exit" disabled={saving} onClick={() => submit({ personId: adopting.id }, adopting.name)}>
                       {t.cloud.adoptConfirm(adopting.name)}

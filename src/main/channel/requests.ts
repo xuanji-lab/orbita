@@ -65,9 +65,9 @@ export interface ChannelDeps {
    */
   subAgents: { profile(workspaceId: string, id: string): Promise<SubAgentProfile | null> };
   /**
-   * 交给云电脑的那些（main/handoff/service.ts）：它们在通道里是这个父会话的「子」，但没有本机会话 meta。
+   * 交给互联电脑的那些（main/handoff/service.ts）：它们在通道里是这个父会话的「子」，但没有本机会话 meta。
    * 父的 reply（reply_subsession）、用户在面板里回答（channel:speak）、用户停（channel:stop）指到交接 id 时改走这里——
-   * 续 / 停的是云电脑上那条会话。缺席 = 没有交接（老测试）
+   * 续 / 停的是互联电脑上那条会话。缺席 = 没有交接（老测试）
    */
   handoffs?: ChannelHandoffs;
 }
@@ -387,7 +387,7 @@ export async function applyChannelSend(
 
   const child = await deps.sessions.readMeta(event.to.childId);
   if (child === null) {
-    // 交给云电脑的那条：续同一条云电脑会话（模型的话；被用户停了的由 handoffs.reply 拒）
+    // 交给互联电脑的那条：续同一条互联电脑会话（模型的话；被用户停了的由 handoffs.reply 拒）
     const handoffs = await handoffOf(deps, sender.id, event.to.childId);
     if (handoffs !== null) {
       if (event.kind !== "reply") return { ok: false, error: `"${event.kind}" is not valid for a hand-off; only "reply" is allowed.` };
@@ -447,7 +447,7 @@ export async function applySpeak(deps: ChannelDeps, input: ChannelSpeakInput): P
   const child = await deps.sessions.readMeta(input.childId);
   const text = input.text.trim();
   if (child === null) {
-    // 用户在面板里回答交给云电脑的那条：以用户的名义续同一条云电脑会话
+    // 用户在面板里回答交给互联电脑的那条：以用户的名义续同一条互联电脑会话
     const handoffs = await handoffOf(deps, parent.id, input.childId);
     if (handoffs !== null) {
       if (text === "") throw new Error("Message text must not be empty.");
@@ -508,7 +508,7 @@ export async function applyStop(deps: ChannelDeps, input: ChannelStopInput): Pro
   if (parent === null) throw new Error(`Session ${input.parentId} was not found.`);
   const child = await deps.sessions.readMeta(input.childId);
   if (child === null) {
-    // 交给云电脑的那条：停云电脑上那一轮（用户停的，之后模型不能再续它）
+    // 交给互联电脑的那条：停互联电脑上那一轮（用户停的，之后模型不能再续它）
     const handoffs = await handoffOf(deps, parent.id, input.childId);
     if (handoffs !== null) {
       await handoffs.stopByUser(parent.id, input.childId);

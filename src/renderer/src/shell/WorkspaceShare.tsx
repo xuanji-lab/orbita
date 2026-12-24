@@ -1,7 +1,7 @@
 /**
- * 本地工作区组头的「共享到云电脑」（主人侧，2026-12-19）。上传与状态在主进程（main/remote/mirror.ts），这里只管：
+ * 本地工作区组头的「共享到互联电脑」（主人侧，2026-12-19）。上传与状态在主进程（main/remote/mirror.ts），这里只管：
  * - 没共享：悬停组头才出的一颗键（在 .ws-head-acts 里），菜单先讲清传什么、这一下会传多少条（本机现算，
- *   含几条归档的）、谁看得到、怎么撤，再列可选的共享工作区（按云电脑分组；连不上的置灰；还没起名的带去设置起名）。
+ *   含几条归档的）、谁看得到、怎么撤，再列可选的共享工作区（按互联电脑分组；连不上的置灰；还没起名的带去设置起名）。
  *   选中一个共享工作区即共享——条数在选之前就摆在眼前。
  * - 共享着：常显的状态键（不藏在悬停里——共享是隐私上的事实，得一眼看得见），菜单里是状态、立即同步、停止共享
  *   （菜单内两段式确认，先讲后果：云端副本删掉，别人已经看过的收不回）。
@@ -28,7 +28,7 @@ function stateIcon(link: CloudLinkView): { icon: IconName; color: string } {
 
 export function WorkspaceShare(props: {
   localWorkspaceId: string;
-  /** 侧栏的共享工作区快照（可选的目标从这里来）；null = 没开云电脑功能，整个键不出现 */
+  /** 侧栏的共享工作区快照（可选的目标从这里来）；null = 没开互联电脑功能，整个键不出现 */
   remote: RemoteSnapshot | null;
   link: CloudLinkView | undefined;
   /** 本机全部会话的 meta（「将上传多少条」按它现算） */
@@ -51,13 +51,13 @@ export function WorkspaceShare(props: {
 
   const fail = (cause: unknown): void => setNote(cause instanceof Error ? cause.message : String(cause));
 
-  const share = (computerId: string, cloudWorkspaceId: string): void => {
+  const share = (computer: CloudComputer, cloudWorkspaceId: string): void => {
     if (busy) return;
     setBusy(true);
     setNote(t.share.sharing);
     void api.remoteSetup
-      .linkWorkspace({ localWorkspaceId: local, computerId, cloudWorkspaceId })
-      .then((result) => setNote(result.ok ? null : t.share.failed[result.failure]))
+      .linkWorkspace({ localWorkspaceId: local, computerId: computer.id, cloudWorkspaceId })
+      .then((result) => setNote(result.ok ? null : t.share.failed[result.failure](computer.name)))
       .catch(fail)
       .finally(() => setBusy(false));
   };
@@ -96,7 +96,7 @@ export function WorkspaceShare(props: {
           hint: offline ? t.share.offline : unnamed ? t.share.needsName : undefined,
           disabled: offline || computer === undefined || busy,
           keepOpen: !unnamed,
-          onSelect: unnamed ? props.onOpenCloudSettings : () => computer !== undefined && share(computer.id, target.id),
+          onSelect: unnamed ? props.onOpenCloudSettings : () => computer !== undefined && share(computer, target.id),
         });
       }
     }
@@ -121,7 +121,7 @@ export function WorkspaceShare(props: {
       { id: "state", label: shareStateLine(current, props.now, t), fact: true },
     ];
     if (rejected) {
-      items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions), fact: true });
+      items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions, current.computerName), fact: true });
     }
     if (current.state === "failing" && current.failure?.reason === "no-name") {
       items.push({ id: "name", label: t.share.chooseName, icon: "user", onSelect: props.onOpenCloudSettings });
@@ -131,7 +131,7 @@ export function WorkspaceShare(props: {
       return [
         ...items,
         { id: "rule", label: "", rule: true },
-        { id: "ask", label: t.share.stopAsk, fact: true },
+        { id: "ask", label: t.share.stopAsk(current.computerName), fact: true },
         { id: "cancel", label: t.share.cancel, icon: "x", keepOpen: true, onSelect: () => setStopStep(false) },
         { id: "confirm", label: t.share.stopConfirm, icon: "trash-2", danger: true, keepOpen: true, disabled: busy, onSelect: stop },
         ...noteItem,
@@ -157,7 +157,7 @@ export function WorkspaceShare(props: {
       : t.share.statusTip(
           link.computerName,
           link.cloudWorkspaceName,
-          rejected ? `${shareStateLine(link, props.now, t)} · ${t.share.rejected(link.rejectedSessions)}` : shareStateLine(link, props.now, t),
+          rejected ? `${shareStateLine(link, props.now, t)} · ${t.share.rejected(link.rejectedSessions, link.computerName)}` : shareStateLine(link, props.now, t),
         );
   return (
     <Menu
@@ -168,7 +168,7 @@ export function WorkspaceShare(props: {
       panelMaxWidth={320}
       onOpenChange={(open) => {
         if (open && link === undefined) {
-          // 共享要云电脑的 id（快照里只有显示名）：打开时现取一份设置
+          // 共享要互联电脑的 id（快照里只有显示名）：打开时现取一份设置
           void api.remoteSetup.get().then((settings) => setComputers(settings.computers)).catch(fail);
         }
         if (!open) {

@@ -1,5 +1,5 @@
 /**
- * 助手的 mirror-* 命令（云电脑上的只读副本，写的一半）：真 python 跑真助手源码，HOME 指临时目录，断言盘上结果——
+ * 助手的 mirror-* 命令（互联电脑上的只读副本，写的一半）：真 python 跑真助手源码，HOME 指临时目录，断言盘上结果——
  * 这些断言就是 shared/cloud-mirror.ts 文件头那份布局契约的可执行版本。
  */
 import { describe, test, before, after, beforeEach } from "node:test";
@@ -133,7 +133,7 @@ describe("helper mirror-push", () => {
     await link();
   });
 
-  test("append：新副本从云电脑钟起代、提交点 meta 记 bytes 与 source；心跳盖 aliveAt / running", async () => {
+  test("append：新副本从互联电脑钟起代、提交点 meta 记 bytes 与 source；心跳盖 aliveAt / running", async () => {
     const line = '{"kind":"user","text":"hi"}\n';
     const reply = await push([appendItem(line, { generation: 0, bytes: 0 }, 100)], line);
     assert.equal(reply.ok, true);
@@ -141,7 +141,7 @@ describe("helper mirror-push", () => {
     assert.equal(results[0]?.ok, true);
     const meta = await metaOnDisk();
     assert.ok(meta !== null);
-    assert.ok(meta.generation > 1_000_000_000_000, "新副本的代号取云电脑钟的毫秒数");
+    assert.ok(meta.generation > 1_000_000_000_000, "新副本的代号取互联电脑钟的毫秒数");
     assert.equal(meta.bytes, Buffer.byteLength(line));
     assert.deepEqual(meta.source, { bytes: 100, anchor: ANCHOR });
     assert.equal(meta.title, "修登录页");

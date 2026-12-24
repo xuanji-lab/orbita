@@ -1,16 +1,16 @@
 /**
- * 每台云电脑「上一次同步到的」侧栏名单，存在本机（2026-12-20）：云电脑连不上时侧栏照样列它的共享工作区与会话
+ * 每台互联电脑「上一次同步到的」侧栏名单，存在本机（2026-12-20）：互联电脑连不上时侧栏照样列它的共享工作区与会话
  * （标着连不上、上次同步于多久前），应用重启后连不上也列得出来。
  *
- * 存什么：那台云电脑这次同步上时快照里属于它的工作区（RemoteWorkspace，连接状态 online、syncedAt = 同步时刻），
+ * 存什么：那台互联电脑这次同步上时快照里属于它的工作区（RemoteWorkspace，连接状态 online、syncedAt = 同步时刻），
  * 原样——会话摘要、副本来历、留言都在里面。看过哪些留言不靠它（RemoteService 每次按本机记的看过重新盖）。
- * 读回来时主机名换成 remote.json 里现在的名字（云电脑可以改名，键是它的 id）。
+ * 读回来时主机名换成 remote.json 里现在的名字（互联电脑可以改名，键是它的 id）。
  *
- * 落盘：<userData>/remote-last-sync/<云电脑 id 的摘要>.json，临时文件 + rename 原子写；同一台的写排队。
+ * 落盘：<userData>/remote-last-sync/<互联电脑 id 的摘要>.json，临时文件 + rename 原子写；同一台的写排队。
  * 内容变了才写；没变时至多一分钟写一次（只为让重启后「上次同步于多久前」不至于旧太多）。
- * 读到坏的（JSON 坏、版本不认识、云电脑 id 对不上、形状不对）：删掉、当没有。
+ * 读到坏的（JSON 坏、版本不认识、互联电脑 id 对不上、形状不对）：删掉、当没有。
  *
- * 删：移除一台云电脑删它那一份；移除一个共享工作区删那一份里它那一块；remote.json 里已经没有的云电脑，
+ * 删：移除一台互联电脑删它那一份；移除一个共享工作区删那一份里它那一块；remote.json 里已经没有的互联电脑，
  * 下次同步时删掉它的那一份。fixture 用另一个目录（index.ts 选），与真的互不相混。
  */
 import { createHash } from "node:crypto";
@@ -26,7 +26,7 @@ const VERSION = 1;
 /** 内容没变时，至多隔这么久重写一次（刷新存着的同步时刻） */
 const REFRESH_MS = 60_000;
 
-/** 存着的一台云电脑：上一次同步上的时刻与那时它的工作区 */
+/** 存着的一台互联电脑：上一次同步上的时刻与那时它的工作区 */
 export interface LastSync {
   syncedAt: number;
   workspaces: RemoteWorkspace[];
@@ -168,7 +168,7 @@ function contentOf(workspaces: readonly RemoteWorkspace[]): string {
 
 export class LastSyncStore {
   private readonly dir: string;
-  /** 云电脑 id → 上次写下的内容指纹与时刻（内容没变就隔一分钟才再写） */
+  /** 互联电脑 id → 上次写下的内容指纹与时刻（内容没变就隔一分钟才再写） */
   private readonly written = new Map<string, { content: string; at: number }>();
   /** 文件名 → 在写的那一次（同一台的写排队；删也排在后面） */
   private readonly writing = new Map<string, Promise<void>>();
@@ -177,7 +177,7 @@ export class LastSyncStore {
     this.dir = options.dir;
   }
 
-  /** 读一台云电脑存着的那份；没有 / 坏的回 null（坏的顺手删掉）。主机名换成 hostName */
+  /** 读一台互联电脑存着的那份；没有 / 坏的回 null（坏的顺手删掉）。主机名换成 hostName */
   async load(hostId: string, hostName: string): Promise<LastSync | null> {
     const file = fileOf(hostId);
     await this.writing.get(file);
@@ -198,7 +198,7 @@ export class LastSyncStore {
   }
 
   /**
-   * 一台云电脑这次同步上了：记下它的工作区（同步时刻 = syncedAt）。内容变了才写，没变时至多一分钟写一次。
+   * 一台互联电脑这次同步上了：记下它的工作区（同步时刻 = syncedAt）。内容变了才写，没变时至多一分钟写一次。
    * 写在后台排队，不挡同步
    */
   save(hostId: string, syncedAt: number, workspaces: readonly RemoteWorkspace[]): Promise<void> {
@@ -210,13 +210,13 @@ export class LastSyncStore {
     return this.queue(fileOf(hostId), () => writeTextAtomic(join(this.dir, fileOf(hostId)), text));
   }
 
-  /** 移除一台云电脑：删它那一份 */
+  /** 移除一台互联电脑：删它那一份 */
   removeHost(hostId: string): Promise<void> {
     this.written.delete(hostId);
     return this.queue(fileOf(hostId), () => unlink(join(this.dir, fileOf(hostId))).catch(() => undefined));
   }
 
-  /** 这台云电脑上的一个共享工作区从本机移除了：删那一份里它那一块（没有了就整份删） */
+  /** 这台互联电脑上的一个共享工作区从本机移除了：删那一份里它那一块（没有了就整份删） */
   async removeWorkspace(hostId: string, dir: string): Promise<void> {
     // 存回去的主机名无所谓：读的时候总换成 remote.json 里现在的
     const stored = await this.load(hostId, "");
@@ -231,7 +231,7 @@ export class LastSyncStore {
     await this.queue(fileOf(hostId), () => writeTextAtomic(join(this.dir, fileOf(hostId)), text));
   }
 
-  /** remote.json 里已经没有的云电脑：删它们的那一份（顺手删掉写到一半留下的临时文件） */
+  /** remote.json 里已经没有的互联电脑：删它们的那一份（顺手删掉写到一半留下的临时文件） */
   async retain(hostIds: readonly string[]): Promise<void> {
     const keep = new Set(hostIds.map(fileOf));
     let names: string[];

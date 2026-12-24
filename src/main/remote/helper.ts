@@ -61,7 +61,7 @@ MAX_DIRS_LISTED = 200
 # stdin 第一行（请求 JSON）的上限：提示词上限 65536 字符，utf-8 加 JSON 转义也远小于此
 MAX_REQUEST_LINE = 1048576
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-# 这一轮的模型与思考档（进 claude 的 argv）：与客户端契约同一个形状 / 同一份档位；不给 = 云电脑的默认
+# 这一轮的模型与思考档（进 claude 的 argv）：与客户端契约同一个形状 / 同一份档位；不给 = 互联电脑的默认
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-\[\]]{0,63}$")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -155,10 +155,10 @@ def harden_permissions(home):
         pass
 
 
-# ---- 身份：每台云电脑一份名册（2026-12-18） ----
+# ---- 身份：每台互联电脑一份名册（2026-12-18） ----
 #
 # ~/.orbita-shared/people.json = {"people": [{"id", "name", "createdAt", "updatedAt"}]}。
-# id 由客户端随机生成（32 位十六进制），名字由本人起；同一台云电脑上名字不重（去首尾空白、NFKC、
+# id 由客户端随机生成（32 位十六进制），名字由本人起；同一台互联电脑上名字不重（去首尾空白、NFKC、
 # 去掉不可见的格式字符、折叠空白、不分大小写之后比）。账本 / 回合锁 / pid 文件里只记 {"id"}，名字读的时候按名册现查：
 # 改名之后这个人过去的会话全部换成新名字。不在名册里的 id（含改版前的旧条目：Tailscale 登录名、
 # claimed:<名字>）一律不署名——旧条目只出现在没发布过的测试数据里，不迁移。
@@ -229,14 +229,14 @@ def require_identity(home, args):
     # 写路径（起回合、登记工作区）必须有名字：名册里没有这个 id 就拒，不拿任何东西兜底
     identity_id = args.get("identityId")
     if me_of(read_people(home), identity_id) is None:
-        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+        raise HelperError("no-identity", "no name chosen on this linked computer yet")
     return {"id": identity_id}
 
 
 # ---- 名册上的标记：管理员、可以邀请（2026-12-24） ----
 #
 # 名册里每条可以带 "manager": true、"invite": true。只是显示上的区分（管理员的卡上有维护用的东西，有「可以邀请」的成员
-# 看得到「邀请同事」），不是权限：除了把它们记在这里，助手不因为谁有没有标记拦任何事。两个标记互不牵连。每台云电脑至少一位管理员：
+# 看得到「邀请同事」），不是权限：除了把它们记在这里，助手不因为谁有没有标记拦任何事。两个标记互不牵连。每台互联电脑至少一位管理员：
 # - 第一个起名的人是管理员（name-set 在同一把锁里补上）；
 # - 改版前就有人、没记过管理员的名册（或记着的管理员那条已经坏了 / 不在了）：选起名最早的那一个——createdAt 最小，
 #   一样早或没记 createdAt 的按名册里的先后（没记的排在记了的后面）。读的时候（probe / whoami）发现没有就写回去，
@@ -294,9 +294,9 @@ def require_manager(entries, caller_id):
     # 防的是过期的界面：在另一台电脑上被取消了管理员，这边还显示成管理员、点了移除。回调用者那一条
     caller = next((entry for entry in roster_valid(entries) if entry["id"] == caller_id), None)
     if caller is None:
-        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+        raise HelperError("no-identity", "no name chosen on this linked computer yet")
     if caller.get("manager") is not True:
-        raise HelperError("not-manager", "you are no longer a manager on this cloud computer")
+        raise HelperError("not-manager", "you are no longer a manager on this linked computer")
     return caller
 
 
@@ -443,12 +443,12 @@ def cmd_mark_set(args):
         valid = roster_valid(entries)
         target = next((entry for entry in valid if entry["id"] == person_id), None)
         if target is None:
-            raise HelperError("not-found", "that person is no longer on this cloud computer")
+            raise HelperError("not-found", "that person is no longer on this linked computer")
         if value:
             target[mark] = True
         elif target.get(mark) is True:
             if mark == "manager" and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
-                raise HelperError("last-manager", "a cloud computer needs at least one manager")
+                raise HelperError("last-manager", "a linked computer needs at least one manager")
             del target[mark]
         return entries, {"people": members_of(entries)}
 
@@ -468,7 +468,7 @@ def cmd_name_set(args):
     key = name_key(name)
     home = os.path.expanduser("~")
     if identity_id in read_former(home):
-        raise HelperError("removed", "this identity was removed from this cloud computer")
+        raise HelperError("removed", "this identity was removed from this linked computer")
     keys = reported_keys(home, args)
 
     def mutate(entries):
@@ -479,7 +479,7 @@ def cmd_name_set(args):
                 continue
             other = clean_person_name(entry.get("name"))
             if other is not None and PERSON_ID_RE.match(str(entry.get("id"))) is not None and name_key(other) == key:
-                raise HelperError("name-taken", "name already taken on this cloud computer: " + other)
+                raise HelperError("name-taken", "name already taken on this linked computer: " + other)
         now = int(time.time() * 1000)
         if mine is None:
             mine = {"id": identity_id, "name": name, "createdAt": now, "updatedAt": now}
@@ -632,9 +632,9 @@ def cmd_person_remove(args):
         valid = roster_valid(entries)
         target = next((entry for entry in valid if entry["id"] == person_id), None)
         if target is None:
-            raise HelperError("not-found", "that person is no longer on this cloud computer")
+            raise HelperError("not-found", "that person is no longer on this linked computer")
         if target.get("manager") is True and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
-            raise HelperError("last-manager", "a cloud computer needs at least one manager")
+            raise HelperError("last-manager", "a linked computer needs at least one manager")
         name = clean_person_name(target.get("name"))
         theirs = entry_keys(target)
         remaining = [entry for entry in entries if entry.get("id") != person_id]
@@ -784,7 +784,7 @@ def session_owners(home, people, claim=None, via=None):
                     current[sid] = pid
             if claim is not None and claim[0] not in current:
                 entry = {"sessionId": claim[0], "id": claim[1], "at": now}
-                # 智能体交给云电脑的（交接）：主人照旧是这个人，另记一笔 via，列表据此标「智能体交来的」。
+                # 智能体交给互联电脑的（交接）：主人照旧是这个人，另记一笔 via，列表据此标「智能体交来的」。
                 # 老助手读写 owners.json 时整条照抄（read_entries_raw 保留全部字段），这一笔不会丢
                 if via == "agent":
                     entry["via"] = "agent"
@@ -802,7 +802,7 @@ def session_owners(home, people, claim=None, via=None):
 
 
 def agent_sessions(home):
-    # owners.json 里登记时带 via=agent 的会话（智能体交给云电脑的）；读不出 / 老条目都当人开的
+    # owners.json 里登记时带 via=agent 的会话（智能体交给互联电脑的）；读不出 / 老条目都当人开的
     found = set()
     for entry in read_entries_raw(home, "owners"):
         sid = entry.get("sessionId")
@@ -1055,7 +1055,7 @@ def cmd_list(args):
                 "sessions": sessions,
             }
         )
-    # 本机会话的只读副本（mirrors/）：只读 link.json 与 meta，按共享工作区的 id 归组；now 是云电脑的钟（客户端据此判断主人在不在线、
+    # 本机会话的只读副本（mirrors/）：只读 link.json 与 meta，按共享工作区的 id 归组；now 是互联电脑的钟（客户端据此判断主人在不在线、
     # 换算「多久前同步」）
     now_cloud = now_ms()
     mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], names, now_cloud)
@@ -1225,7 +1225,7 @@ def cmd_start(args):
     # 不然任何路径都能被起回合）。登记的是 realpath，这里也用 realpath 比
     registered = [entry["dir"] for entry in read_workspaces(home)]
     if workspace_of(real, registered) is None:
-        raise HelperError("unknown-workspace", "dir is not inside any registered shared workspace")
+        raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
     directory = real
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
@@ -1566,7 +1566,7 @@ def cmd_transcript(args):
             return {"lines": [], "offset": 0, "size": 0, "live": live_out, "turns": turns}
         raise HelperError("not-found", "no transcript file for this session")
     if workspace_of(cwd, registered) is None:
-        raise HelperError("forbidden", "session is not inside any registered shared workspace")
+        raise HelperError("forbidden", "session is not inside any registered workspace")
     size = os.path.getsize(path)
     if offset > size:
         offset = size  # 文件不会变小（只追加）；真变小了（被换了）从头重读由调用方决定
@@ -1864,7 +1864,7 @@ def cmd_follow(args):
         registered = [entry["dir"] for entry in read_workspaces(home)]
         found, cwd = find_session_file(home, sid, registered)
         if found is not None and workspace_of(cwd, registered) is None:
-            raise HelperError("forbidden", "session is not inside any registered shared workspace")
+            raise HelperError("forbidden", "session is not inside any registered workspace")
         return found
 
     def recent_start():
@@ -1990,7 +1990,7 @@ def run_follow(args):
 
 # ---- 本机会话的只读副本：mirrors/（2026-12-19） ----
 #
-# 主人把本地工作区共享到这台云电脑上的一个共享工作区，主人的 Orbita 把那个工作区里的会话记录（逐行改写过）传上来。
+# 主人把本地工作区共享到这台互联电脑上的一个共享工作区，主人的 Orbita 把那个工作区里的会话记录（逐行改写过）传上来。
 # 布局与读者的规矩在客户端 src/shared/cloud-mirror.ts 的文件头，这里是写的一半：
 #
 #   mirrors/.trash/<linkId>-<随机>/          正在删的关联
@@ -2008,7 +2008,7 @@ def run_follow(args):
 # 一个关联只有一个写者（主人的那台 Orbita，客户端自己串行），所以锁按关联一把（link.lock），不按会话分：
 # 少一批锁文件，也没有「删锁文件时另一个进程正拿着它」的竞态。助手从不解析记录内容：只做字节追加、长度与 sha256 校验。
 # 写入要求名册里有这个人（require_identity，同起回合 / 登记工作区）；删副本、删关联不要求（删自己的东西不该被名册拦住），
-# 但关联必须是这个 id 的（防手误碰了别人的关联——能登录这台云电脑的人本来就能改这些文件，这不是安全边界）。
+# 但关联必须是这个 id 的（防手误碰了别人的关联——能登录这台互联电脑的人本来就能改这些文件，这不是安全边界）。
 
 # 一次推送的数据体上限。客户端一批至多约 12 MiB（4 MiB 凑批 + 一步：≤2 MiB 的整行或单独一行；一行改写后不超过 8 MiB，
 # 超了换占位行——main/remote/mirror-transform.ts），所以正常客户端永远碰不到它
@@ -2153,7 +2153,7 @@ def remove_session_files(directory, sid, keep=None):
 
 
 def new_generation(meta):
-    # 换代 +1；新建的副本从云电脑钟的毫秒数起——删了又传的同一条会话不会复用旧的代号（读者据此知道不是同一份的延续）
+    # 换代 +1；新建的副本从互联电脑钟的毫秒数起——删了又传的同一条会话不会复用旧的代号（读者据此知道不是同一份的延续）
     if meta is not None:
         return meta["generation"] + 1
     return max(1, now_ms())
@@ -2310,7 +2310,7 @@ def cmd_mirror_link(args):
     }
     target = next((entry for entry in read_workspaces(home) if entry["id"] == ws_id), None)
     if target is None:
-        raise HelperError("unknown-workspace", "no shared workspace with id " + ws_id)
+        raise HelperError("unknown-workspace", "no workspace with id " + ws_id)
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
     ensure_dir0700(os.path.join(directory, "sessions"))
@@ -2385,7 +2385,7 @@ def cmd_mirror_push(args, data):
     sweep_mirror_trash(home)
     directory, link = owned_link(home, link_id, owner)
     if link.get("cloudWorkspaceId") not in cloud_workspace_ids(home):
-        raise HelperError("target-missing", "the shared workspace this link points at is no longer registered")
+        raise HelperError("target-missing", "the workspace this link points at is no longer registered")
     results = []
     with LinkLock(directory):
         # 锁里再确认关联还在：拿锁之前它可能刚被 mirror-unlink 改名进 .trash
@@ -2453,7 +2453,7 @@ def cmd_mirror_unlink(args):
 # 读 meta 与打开之间换了代或删了，回去重读 meta，至多 5 次，仍不成按「暂时读不到」处理；meta 不在 = 副本不在；
 # link.json 不在 = 关联不在。读者不拿锁、从不写这棵树。
 #
-# mirrors/ 能登录这台云电脑的人谁都能写（没有 ACL），所以这里读到的一切都当不可信：
+# mirrors/ 能登录这台互联电脑的人谁都能写（没有 ACL），所以这里读到的一切都当不可信：
 # - 路径只由校验过的 linkId / 小写 UUID / 整数代号拼出来，不用文件里的任何字符串拼路径；
 # - 目录用 lstat 确认是真目录（不是软链），文件用 O_NOFOLLOW | O_NONBLOCK 打开、fstat 确认是普通文件——
 #   软链出不了 mirrors/，FIFO / 设备文件不会把助手卡死；
@@ -2586,7 +2586,7 @@ def mirror_format_ok(meta, accept):
 def list_mirrors(home, ws_ids, people, now):
     # 每个登记着的共享工作区的副本摘要（只读 link.json 与 meta，不打开日志）。回 {ws_id: [摘要…]}，各自封顶
     # MAX_SESSIONS_PER_WORKSPACE 条：没归档的在前（新→旧），归档的在后（新→旧）——封顶只会挤掉最旧的归档副本，
-    # 不会因为归档的多就把没归档的挤出去。被挤掉的归档副本还在云电脑上，只是这次不列（侧栏「已归档 · N」也不数它）
+    # 不会因为归档的多就把没归档的挤出去。被挤掉的归档副本还在互联电脑上，只是这次不列（侧栏「已归档 · N」也不数它）
     out = {ws_id: [] for ws_id in ws_ids}
     root = mirrors_root(home)
     if not ws_ids or not real_dir(root):
@@ -2668,12 +2668,12 @@ def mirror_locate(home, link_id, ws_id, sid):
     # 关联与这条副本的 meta（打开前的校验）：目标共享工作区还在名单里、关联确实指向它、meta 在且像样。
     # 不在回 not-found（界面说「不再共享」），坏了回 unreadable；返回 (link, sessions_dir, meta)
     if ws_id not in cloud_workspace_ids(home):
-        raise HelperError("not-found", "the shared workspace is no longer registered")
+        raise HelperError("not-found", "the workspace is no longer registered")
     link, problem = reader_link(home, link_id)
     if link is None:
         raise HelperError("not-found" if problem == "missing" else "unreadable", "link " + problem)
     if link["cloudWorkspaceId"] != ws_id:
-        raise HelperError("not-found", "this link does not point at that shared workspace")
+        raise HelperError("not-found", "this link does not point at that workspace")
     sessions_dir = os.path.join(mirrors_root(home), link_id, "sessions")
     if not real_dir(sessions_dir):
         raise HelperError("not-found", "session copy missing")
@@ -3203,7 +3203,7 @@ def cmd_authorize_key(args):
         os.close(fd)
 
 
-# ---- 这台云电脑自己的主机密钥指纹（邀请消息里给同事核对，2026-12-21） ----
+# ---- 这台互联电脑自己的主机密钥指纹（邀请消息里给同事核对，2026-12-21） ----
 #
 # 读 sshd 的主机公钥（/etc/ssh/ssh_host_*_key.pub，本来就是谁都能读的），算出与 ssh 显示的同一种 SHA256 指纹。
 # 按新客户端第一次连时 OpenSSH 默认会选的顺序排：ed25519 → ecdsa（256 / 384 / 521）→ rsa。
@@ -3248,7 +3248,7 @@ def cmd_host_keys(args):
 #   {"v":1,"kind":"retract","note":<id>,"by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"compacted","at":<ms>}：压缩后文件的第一行，说明更早的已经丢了
 # 读（fold_notes）：只读文件最后 NOTES_READ_BYTES，坏行跳过；状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效），
-# 撤回的整条不回；最多回最近的 NOTES_MAX_RETURNED 条（整台云电脑）。读不全（文件更大 / 压缩过 / 超过条数）标 truncated。
+# 撤回的整条不回；最多回最近的 NOTES_MAX_RETURNED 条（整台互联电脑）。读不全（文件更大 / 压缩过 / 超过条数）标 truncated。
 # 界：追加之后文件超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头，临时文件 + rename）——
 # 读者本来就只读最后那一段，看到的不变。撤回只是不再显示：原文留在文件里，直到被压缩掉。
 # 记录里只有身份 id，没有名字：客户端按 list 回的名册现查（改名即变、被移除的人不署名）。
@@ -3463,9 +3463,9 @@ def cmd_note_post(args):
     if to == me:
         raise HelperError("invalid", "a note cannot be addressed to its author")
     if to != "everyone" and to not in read_people(home):
-        raise HelperError("unknown-recipient", "no such person on this cloud computer")
+        raise HelperError("unknown-recipient", "no such person on this linked computer")
     if ws not in set(entry["id"] for entry in read_workspaces(home)):
-        raise HelperError("unknown-workspace", "no shared workspace with this id")
+        raise HelperError("unknown-workspace", "no workspace with this id")
 
     def build(_notes):
         return {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
