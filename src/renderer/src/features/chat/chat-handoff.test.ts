@@ -1,0 +1,72 @@
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import type { SessionMeta } from "@shared/session";
+import { collapseTaskTags } from "../../../../shared/task-ref.ts";
+import { handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./chat-handoff.ts";
+
+const CHAT = "aaaaaaaa-1111-4111-8111-111111111111";
+
+function user(id: string, text: string): TranscriptItem {
+  return { id, role: "user", content: [{ type: "text", text }], timestamp: 0 } as TranscriptItem;
+}
+
+function said(id: string, text: string, status = "complete"): TranscriptItem {
+  return { id, role: "assistant", content: [{ type: "text", text }], timestamp: 0, status } as TranscriptItem;
+}
+
+function meta(id: string, over: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: id,
+    titleSource: "user",
+    cwd: "/w",
+    workspaceId: "ws",
+    providerId: "p",
+    modelId: "m",
+    mode: "skip",
+    thinkingLevel: "medium",
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    stats: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...over,
+  };
+}
+
+describe("聊天转交", () => {
+  test("锚点是最后一条落定的回答；还在回答、或还没有回答时没有锚点", () => {
+    const done = [user("u1", "问"), said("a1", "答"), user("u2", "再问"), said("a2", "再答")];
+    assert.equal(handoffAnchorOf(done, false), "a2");
+    assert.equal(handoffAnchorOf([user("u1", "问")], false), null);
+    assert.equal(handoffAnchorOf([...done, user("u3", "三问"), said("a3", "流", "streaming")], true), "a2");
+    assert.equal(handoffAnchorOf([], false), null);
+  });
+
+  test("第一句是聊天的引用加补的那句；气泡里折回一个引用胶囊；没补就用兜底句", () => {
+    const chat = { id: CHAT, title: "要不要换数据库" };
+    const text = handoffPrompt(chat, "  先列出迁移要动的表 ", "接着做");
+    assert.match(text, new RegExp(`<referenced_task id="${CHAT}" title="要不要换数据库" />`));
+    assert.match(text, /先列出迁移要动的表$/);
+    const collapsed = collapseTaskTags(text);
+    assert.deepEqual(collapsed.tasks, [chat]);
+    assert.match(handoffPrompt(chat, "   ", "接着做"), /接着做$/);
+  });
+
+  test("转交记号按回答分组、组内按先后；别的聊天转出来的、普通任务都不算", () => {
+    const sessions = [
+      meta("t2", { createdAt: 20, fromChat: { chatId: CHAT, afterItemId: "a1" } }),
+      meta("t1", { createdAt: 10, fromChat: { chatId: CHAT, afterItemId: "a1" } }),
+      meta("t3", { createdAt: 30, fromChat: { chatId: CHAT, afterItemId: "a2" } }),
+      meta("other", { fromChat: { chatId: "bbbbbbbb-2222-4222-8222-222222222222", afterItemId: "a1" } }),
+      meta("plain"),
+    ];
+    const marks = handoffMarksOf(sessions, CHAT);
+    assert.deepEqual([...marks.keys()].sort(), ["a1", "a2"]);
+    assert.deepEqual(marks.get("a1")?.map((m) => m.id), ["t1", "t2"]);
+    assert.deepEqual(marks.get("a2")?.map((m) => m.id), ["t3"]);
+  });
+});
