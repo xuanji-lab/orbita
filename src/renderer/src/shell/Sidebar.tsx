@@ -741,7 +741,7 @@ export function Sidebar(props: {
       >
         {props.showArchived && !overlayOpen && chatMode ? (
           <>
-            {archivedChats.length === 0 && <Empty icon={FEATURE_ICON.archived}>{t.sidebar.noArchived}</Empty>}
+            {archivedChats.length === 0 && <Empty icon={FEATURE_ICON.archived}>{t.sidebar.noArchivedChats}</Empty>}
             {archivedChats.map((meta) => (
               <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} />
             ))}
@@ -2581,7 +2581,7 @@ function SessionRow(props: {
             { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
             {
               id: "confirm",
-              label: t.sidebar.archiveTask,
+              label: meta.kind === "chat" ? t.sidebar.archiveChat : t.sidebar.archiveTask,
               icon: "archive",
               onSelect: () => session.archiveSession(meta.id, true),
             },
@@ -2662,7 +2662,7 @@ function SessionRow(props: {
                 },
             {
               id: "delete",
-              label: t.sidebar.deleteTask,
+              label: meta.kind === "chat" ? t.sidebar.deleteChat : t.sidebar.deleteTask,
               icon: "trash-2",
               danger: true,
               keepOpen: true,
@@ -2697,7 +2697,7 @@ function SessionRow(props: {
               </span>
             )
           }
-          label={meta.title === "" ? t.common.newTask : meta.title}
+          label={meta.title !== "" ? meta.title : meta.kind === "chat" ? t.sidebar.newChat : t.common.newTask}
           hint={localOnly ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}` : t.time.lastActiveAt(meta.updatedAt)}
           tone={status?.tone}
           iconTitle={status?.label}
@@ -2772,7 +2772,7 @@ function SessionRow(props: {
             panelMaxWidth={240}
             trigger={({ open, toggle }) => (
               <IconButton
-                label={t.sidebar.taskActions}
+                label={meta.kind === "chat" ? t.sidebar.chatActions : t.sidebar.taskActions}
                 size={20}
                 // 菜单开着时 CSS 的 :has([aria-expanded="true"]) 让悬停层继续显示、静止层继续让位
                 ariaExpanded={open}
