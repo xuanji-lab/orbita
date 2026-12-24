@@ -637,8 +637,6 @@ export const en = {
   },
 
   toolbar: {
-    copyId: "Copy session id",
-    copiedId: (id: string) => `Copied ${id}`,
     /** 专注模式还没落地：planned 的东西显示、禁用、说明为什么（设计系统规矩） */
     focusPlanned: "Focus mode (coming soon)",
   },
@@ -676,6 +674,7 @@ export const en = {
     pasteToken: (seq: number, lines: number) => `[Pasted ${seq} · ${plural(lines, "line")}]`,
     /** 输入框里粘贴胶囊上写的名字（原文的方括号与「Pasted」让给剪贴板图标） */
     pasteChipName: (seq: number, lines: number) => `${seq} · ${plural(lines, "line")}`,
+    linkedChipName: (owner: string, title: string) => `${owner} · ${title}`,
     pasteRunLabel: (lines: number) => `${plural(lines, "line")} · Collapse`,
     /** 意图召回的会话级开关（实验功能 intent-system）：输入框旁的小开关 */
     intentToggle: "Intent recall",
@@ -1405,6 +1404,8 @@ export const en = {
     checkHint: "Tick the tasks to move",
     checkDone: "Done",
     exportMarkdown: "Export as Markdown…",
+    copySessionId: "Copy session id",
+    copiedSessionId: "Copied session id",
     unarchive: "Unarchive",
     archive: "Archive…",
     /** 共享着的工作区里的行菜单：留在本地（两段式，先说后果）/ 共享这条 */
@@ -5289,18 +5290,10 @@ export const en = {
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a linked computer.",
     placeholder: (workspace: string) => `Message Claude Code in ${workspace}`,
     placeholderNew: (host: string) => `Send the first message to start this session on ${host}`,
-    othersSession: (name: string) => `This is ${name}'s session. You can read it but not continue it.`,
-    unsignedSession: "This session has no owner on record. You can read it but not continue it.",
-    // 标题行上写是谁的会话（2026-12-24）；我自己的不写
     ownerTitle: (name: string) => `${name}'s session`,
     ownerTitleUnsigned: "Unsigned session",
-    // 队友的会话里输入框换成给他留言（走留言同一条路，关于这条会话）
-    notePlaceholder: (name: string) => `Leave ${name} a note…`,
-    noteSend: "Leave note",
-    noteSent: (name: string) => `Note left for ${name}. They'll see it under Notes on the teammates page.`,
-    noteSeeAll: "See notes",
     newTitle: "New session",
-    where: (workspace: string, host: string) => `${workspace} · ${host}`,
+    refuseRef: (host: string) => `The agent on ${host} can't read other sessions yet, so they can't be referenced here.`,
     whereTip: (workspace: string, host: string, dir: string) => `${workspace} · ${host} · ${dir}`,
     stopFailed: (detail: string) => `Not stopped: ${detail}`,
     loading: "Reading the session…",

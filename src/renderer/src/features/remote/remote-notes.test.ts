@@ -4,7 +4,7 @@ import type { RemoteNote, RemoteWorkspaceNotes } from "@shared/remote-notes";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { noteAboutOf, noteRecipientOf, noteSections, notePersonName, noteTaskDraft, openNotesAbout, unseenForMe } from "./remote-notes.ts";
+import { noteAboutOf, noteSections, notePersonName, noteTaskDraft, openNotesAbout, unseenForMe } from "./remote-notes.ts";
 
 const ME = "a".repeat(32);
 const SAM = "b".repeat(32);
@@ -95,49 +95,6 @@ describe("notePersonName / noteTaskDraft", () => {
     const withTitle = noteTaskDraft(n, "训练曲线", zh);
     strictEqual(withTitle.includes(n.text), true);
     strictEqual(withTitle.includes("训练曲线"), true);
-  });
-});
-
-describe("noteRecipientOf（只读会话里「给他留言」写给谁）", () => {
-  const summary = (id: string, author: RemoteSessionSummary["author"], extra: Partial<RemoteSessionSummary> = {}): RemoteSessionSummary => ({
-    host: "gpubox",
-    dir: "/srv/gen",
-    id,
-    title: id,
-    author,
-    state: "idle",
-    lastActiveAt: 1,
-    ...extra,
-  });
-  const archivedCopy = summary("archived", { id: SAM, name: "Sam Lee" }, {
-    origin: { kind: "mirror", linkId: "l1", syncedAt: 1, ownerOnline: false, readable: true, archived: true },
-  });
-  const workspace = (me: string | null): RemoteWorkspace => ({
-    id: "ws-000000000001",
-    host: "gpubox",
-    dir: "/srv/gen",
-    name: "生成模型",
-    me,
-    connection: { status: "online", syncedAt: 1 },
-    sessions: [
-      summary("sam", { id: SAM, name: "Sam Lee" }),
-      summary("mine", { id: ME, name: "我" }),
-      summary("unsigned", null),
-      summary("gone", { id: JORDAN, name: "Jordan" }),
-      archivedCopy,
-    ],
-    notes: { items: [], truncated: false, people: [{ id: SAM, name: "Sam Lee" }, { id: ME, name: "我" }] },
-  });
-  it("别人的会话、归档了的副本：写给开它的人", () => {
-    deepStrictEqual(noteRecipientOf(workspace(ME), "sam"), { id: SAM, name: "Sam Lee" });
-    deepStrictEqual(noteRecipientOf(workspace(ME), "archived"), { id: SAM, name: "Sam Lee" });
-  });
-  it("我的、未署名的、作者已不在名册里的、我没起名、查不到的：没有", () => {
-    strictEqual(noteRecipientOf(workspace(ME), "mine"), null);
-    strictEqual(noteRecipientOf(workspace(ME), "unsigned"), null);
-    strictEqual(noteRecipientOf(workspace(ME), "gone"), null);
-    strictEqual(noteRecipientOf(workspace(null), "sam"), null);
-    strictEqual(noteRecipientOf(workspace(ME), "nope"), null);
   });
 });
 

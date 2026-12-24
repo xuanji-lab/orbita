@@ -6,7 +6,6 @@ import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { childSessions, rootSessions } from "@shared/session";
-import type { RemoteNotePostResult } from "@shared/remote-notes";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
 import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
@@ -42,12 +41,14 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
-import { ownerTitleOf, remoteChatTarget, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
+import { remoteCapsuleOf, remoteChatTarget, remoteOpenPlace, remoteReadingKey, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
+import { linkedRefOfTarget, linkedSessionStore, linkedSessionsOf, linkedTargetOf, withCloudRef } from "./features/remote/linked-sessions.ts";
+import { linkedDrag, taskDrag } from "./shell/ref-drop.ts";
 import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
 import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
 import { teammatesSelection } from "./features/remote/teammates.ts";
-import { noteRecipientOf, openNotesAbout } from "./features/remote/remote-notes.ts";
+import { openNotesAbout } from "./features/remote/remote-notes.ts";
 import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { WorkspaceCapsule } from "./shell/WorkspaceCapsule";
 import { OrchestraPanel } from "./features/chat/OrchestraPanel.tsx";
@@ -131,7 +132,7 @@ import type { ExcerptJump } from "./features/review/ExcerptsTab";
 import type { ExcerptJumpRequest } from "./features/chat/ChatView";
 import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type OrchestraEntry } from "@shared/settings";
 import { mainSessionOf } from "./features/chat/orchestra-data.ts";
-import { Drawer, type DockedTab } from "./shell/Drawer";
+import { Drawer, type DockedTab, type RemoteReading } from "./shell/Drawer";
 import { NEW_TASK_TAB, dockTab } from "./shell/drawer-state";
 import { isWindowInactive } from "./shell/window-activity.ts";
 import {
@@ -488,24 +489,19 @@ export function App() {
       unsubscribe();
     };
   }, []);
+  // 输入框画会话胶囊、发送时展开、气泡里的胶囊都读这一份（linked-sessions.ts）
+  useEffect(() => linkedSessionStore.set(linkedSessionsOf(remoteSnapshot)), [remoteSnapshot]);
   /**
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
-   * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条、能不能给开它的人留言
-   * （别人的，含镜像与归档了的副本；开它的人还在名册里才行，按署名 id 写给他，关于这条）
+   * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条
    */
   const remoteChatNotes = (target: RemoteChatTarget) => {
     const workspace =
       remoteSnapshot === null || remoteSnapshot === "loading"
         ? null
         : (remoteSnapshot.workspaces.find((w) => w.host === target.host && w.dir === target.dir) ?? null);
-    const recipient = workspace === null ? null : noteRecipientOf(workspace, target.sessionId);
     return {
       aboutCount: workspace === null || target.isNew ? 0 : openNotesAbout(workspace.notes, target.sessionId),
-      leaveTo: recipient,
-      post: (text: string): Promise<RemoteNotePostResult> =>
-        workspace === null || recipient === null
-          ? Promise.resolve({ ok: false, failure: "unknown-recipient", detail: "" })
-          : api.remote.postNote({ host: workspace.host, workspaceId: workspace.id, to: recipient.id, text, about: target.isNew ? null : target.sessionId }),
       onOpenAbout: () => {
         if (workspace !== null) openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: target.sessionId, compose: null });
       },
@@ -541,8 +537,7 @@ export function App() {
         ? null
         : (remoteSnapshot.workspaces.find((w) => w.host === view.host && w.dir === view.dir) ?? null);
     const summary = workspace?.sessions.find((entry) => entry.id === view.sessionId) ?? null;
-    setOverlay(null);
-    setRemoteChat(
+    openRemoteSession(
       workspace !== null && summary !== null
         ? remoteChatTarget(workspace, remoteSnapshot !== null && remoteSnapshot !== "loading" && remoteSnapshot.fixture === true, summary)
         : {
@@ -908,12 +903,12 @@ export function App() {
   const channelSummaries = useChannelSummaries(channelParentId);
 
   /**
-   * 工具栏会话胶囊的数据（2026-10-19 方案 B v2：对话卡不再有页头，标题 / id /
+   * 工具栏会话胶囊的数据（2026-10-19 方案 B v2：对话卡不再有页头，标题 /
    * 收工 / 子会话芯片 / 父会话面包屑全住这颗胶囊，见 SessionCapsule）。
    * 标题口径同旧页头：落盘的 meta 标题，没落盘就是「新任务」。
    */
-  const capsuleTitle = mainOpenMeta?.title ?? t.common.newTask;
-  const capsuleShortId = mainOpenId === "" ? null : mainOpenId.slice(0, 6);
+  // 还没起标题的会话（标题是空串）也写「新任务」：会话 id 不再摆在标题栏上，空标题会让整条栏空着
+  const capsuleTitle = mainOpenMeta?.title || t.common.newTask;
   const capsuleParentId = mainOpenMeta?.parentId;
 
   /** 编排：眼下这座星系（看着哪条会话就是它所在的工作区；New Task 页就是选中的工作区）——右栏编排面板跟它走 */
@@ -1313,6 +1308,33 @@ export function App() {
     drawerFocusTokenRef.current += 1;
     setDrawerFocus({ tab: id, token: drawerFocusTokenRef.current });
     setRightPanel("drawer");
+  };
+  /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
+  const [readings, setReadings] = useState<RemoteReading[]>([]);
+  /**
+   * 打开一条互联电脑上的会话（侧栏、同伴页、read_others 的卡、气泡里的胶囊、交接都走这里）：
+   * 我的在主对话区；别人的开在右栏的标签里，主对话区（连同输入框里的草稿）原样不动
+   */
+  const openRemoteSession = (opened: RemoteChatTarget): void => {
+    const target = withCloudRef(remoteSnapshot, opened);
+    if (remoteOpenPlace(target) === "main") {
+      setOverlay(null);
+      setRemoteChat(target);
+      return;
+    }
+    const key = remoteReadingKey(target);
+    setReadings((current) =>
+      current.some((reading) => reading.key === key)
+        ? current.map((reading) => (reading.key === key ? { key, target } : reading))
+        : [...current, { key, target }],
+    );
+    drawerFocusTokenRef.current += 1;
+    setDrawerFocus({ tab: key, token: drawerFocusTokenRef.current });
+    setRightPanel("drawer");
+  };
+  const openLinkedSession = (ref: string): void => {
+    const target = linkedTargetOf(remoteSnapshot, ref);
+    if (target !== null) openRemoteSession(target);
   };
   /**
    * 意图条目的「打开会话」（2026-10-14 用户裁决）：在**辅助对话**（右栏 drawer）里
@@ -1954,34 +1976,18 @@ export function App() {
         );
       })()
     ) : remoteChat !== null ? (
-      // 远程会话：标题 + 左端「共享工作区 · 互联电脑」（沿用会话胶囊，不新造一条栏）；不给改名（标题是互联电脑上的）
-      <SessionCapsule
-        title={remoteChat.title === "" ? t.remoteChat.newTitle : remoteChat.title}
-        shortId={remoteChat.isNew ? null : remoteChat.sessionId.slice(0, 6)}
-        crumb={null}
-        owner={ownerTitleOf(remoteChat, t) ?? undefined}
-        where={{
-          label: t.remoteChat.where(remoteChat.workspaceName, remoteChat.host),
-          title: t.remoteChat.whereTip(remoteChat.workspaceName, remoteChat.host, remoteChat.dir),
-        }}
-      />
+      // 不给改名：标题是互联电脑上的
+      (() => {
+        const capsule = remoteCapsuleOf(remoteChat, t);
+        const linked = linkedRefOfTarget(remoteChat);
+        return <SessionCapsule title={capsule.title} crumb={null} titleTip={capsule.tip} drag={linked === null ? undefined : linkedDrag(linked)} />;
+      })()
     ) : teammatesPage !== null ? (
-      // 同伴页：标题「同伴」+ 左端「共享工作区 · 互联电脑」（同远程会话的胶囊）
-      <SessionCapsule
-        title={t.teammates.title}
-        shortId={null}
-        crumb={null}
-        where={(() => {
-          const workspace = remoteWorkspaceOf(teammatesPage.host, teammatesPage.workspaceId);
-          return workspace === null
-            ? undefined
-            : { label: t.remoteChat.where(workspace.name, workspace.host), title: t.remoteChat.whereTip(workspace.name, workspace.host, workspace.dir) };
-        })()}
-      />
+      <SessionCapsule title={t.teammates.title} crumb={null} />
     ) : mainOpenId === "" && session.opened === null ? null : (
       <SessionCapsule
         title={capsuleTitle}
-        shortId={capsuleShortId}
+        drag={mainOpenId === "" ? undefined : taskDrag({ id: mainOpenId, title: mainOpenMeta?.title ?? "" })}
         onRename={mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title)}
         crumb={
           capsuleParentId !== undefined
@@ -2111,10 +2117,7 @@ export function App() {
           session={session}
           remoteChat={{
             activeId: remoteChat?.sessionId ?? null,
-            onOpen: (target) => {
-              setOverlay(null);
-              setRemoteChat(target);
-            },
+            onOpen: openRemoteSession,
             // 点了本地会话行：远程会话与同伴页都收起——点的就是同伴页之前开着的那条时 mainOpenId 不变、
             // 收起远程视图的 effect 不跑，只收远程会话的话同伴页还盖着，要点第二下
             onClose: () => {
@@ -2298,7 +2301,7 @@ export function App() {
                   setTeammatesPage((current) => (current === null ? null : { ...current, tab }));
                 }}
                 onFilter={(about) => setTeammatesPage((current) => (current === null ? null : { ...current, about }))}
-                onOpenChat={(target) => setRemoteChat(target)}
+                onOpenChat={openRemoteSession}
                 localSessions={session.sessions}
                 onOpenLocal={(id) => {
                   // 已经绑着这条时 mainOpenId 不变、收起远程视图的 effect 不跑：这里先收
@@ -2337,10 +2340,8 @@ export function App() {
                 onOpenContextPanel={openContextPanel}
                 onOpenSideChat={openInSideChat}
                 intentOpenableIds={intentOpenableIds}
-                onOpenCloudSession={(target) => {
-                  setOverlay(null);
-                  setRemoteChat(target);
-                }}
+                onOpenCloudSession={openRemoteSession}
+                onOpenLinkedSession={openLinkedSession}
               />
             )}
             {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}
@@ -2479,6 +2480,13 @@ export function App() {
                   docked={docked}
                   focus={drawerFocus}
                   onFocusConsumed={() => setDrawerFocus(null)}
+                  readings={readings}
+                  onCloseReading={(key) => setReadings((current) => current.filter((reading) => reading.key !== key))}
+                  onOpenCloudSettings={() => {
+                    setSettingsTab("cloud");
+                    setOverlay("settings");
+                  }}
+                  onOpenLinkedSession={openLinkedSession}
                   onDockedChange={(list) =>
                     changeDocked(
                       // 没发过首条消息的新任务占位不是 task，不落盘——重启后从选择卡重新开
@@ -2585,6 +2593,7 @@ export function App() {
                   onToggleStarModel={toggleStarModel}
                   handoffs={subSessionHandoffs}
                   onOpenHandoff={openHandoff}
+                  onOpenLinkedSession={openLinkedSession}
                 />
               ) : null}
               </Fragment>

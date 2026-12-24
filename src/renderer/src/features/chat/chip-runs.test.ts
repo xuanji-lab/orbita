@@ -144,6 +144,21 @@ describe("splitChipRuns —— 任务引用小签", () => {
   });
 });
 
+describe("splitChipRuns —— 互联电脑会话小签", () => {
+  it("[会话 xxxxxxxxxxxx] 切成 linkedRef，与任务小签同句各自切出", () => {
+    deepStrictEqual(splitChipRuns("对比 [会话 0123456789ab] 和 [任务 1b4f3bdbaaaa]", true), [
+      { kind: "text", text: "对比 " },
+      { kind: "linkedRef", text: "[会话 0123456789ab]" },
+      { kind: "text", text: " 和 " },
+      { kind: "taskRef", text: "[任务 1b4f3bdbaaaa]" },
+    ]);
+  });
+
+  it("位数不对的不认", () => {
+    deepStrictEqual(splitChipRuns("[会话 0123]", true), [{ kind: "text", text: "[会话 0123]" }]);
+  });
+});
+
 describe("splitChipRuns —— 图 N 小签", () => {
   it("正文里的 [图 N] 切成 imageRef，前后文字照旧", () => {
     deepStrictEqual(splitChipRuns("比较 [图 1] 和 [图 2] 吧", true), [

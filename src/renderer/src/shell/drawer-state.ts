@@ -59,7 +59,3 @@ export function tabLabel(tab: DockedTab, title: string | null, newTaskLabel: str
   return title ?? `${tab.slice(0, 6)}…`;
 }
 
-/** 短 id（前 6 位，同主会话胶囊）；新任务占位还没有 id = null */
-export function tabShortId(tab: DockedTab): string | null {
-  return tab === NEW_TASK_TAB ? null : tab.slice(0, 6);
-}

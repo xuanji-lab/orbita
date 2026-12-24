@@ -1,7 +1,8 @@
 import { useContext } from "react";
 import { createPortal } from "react-dom";
-import { Icon } from "./Icon";
-import { CapSessionId, CapTitle } from "./SessionCapsule";
+import { Icon, type IconName } from "./Icon";
+import { CapTitle } from "./SessionCapsule";
+import type { RefDrag } from "./ref-drop.ts";
 import { PanelIconButton } from "./RightPanel";
 import { ToolbarPanelSlotContext } from "./Toolbar";
 import { useHScroll } from "./h-scroll.ts";
@@ -13,17 +14,21 @@ import "./h-scroll.css";
  * 辅助对话在顶部右栏胶囊里的页头（2026-11-07 用户：「session 名字和加号应该放在顶部那个
  * bubble 里的」）：与文件 / 能力 / 选择器同一个思路——页头住胶囊，面板里只剩对话。
  *
- * 左段 = 当前激活的那条会话，写法与主会话胶囊同一套（CapTitle / CapSessionId，改名、复制 id 的行为只有一份）；右段 = 其它停靠的标签（灰、可 ×）
+ * 左段 = 当前激活的那条会话，写法与主会话胶囊同一套（CapTitle，改名与拖标题的行为只有一份；会话 id 不摆）；右段 = 其它停靠的标签（灰、可 ×）
  * + 「+」进选择器。标签多了在胶囊里横向滚动（h-scroll.ts：Shift+滚轮与普通竖滚轮都转横向、
  * 被裁的一侧淡出）。激活的标签住在左段当标题，所以它不在右段里——点右段一枚标签 = 与
  * 当前激活的互换位置。窄到放不下时：左段标题先省略号，标签区封顶占一半宽，「+」永远可见。
  */
 export function DrawerCap(props: {
-  /** 当前激活标签的信息：标题、短 id、改名；新任务占位没有 id（短 id / 改名都不摆） */
+  /** 当前激活标签的信息：标题、改名、拖标题带什么；新任务占位不能改名、拖不动 */
   active: {
     title: string;
-    shortId: string | null;
     onRename?: ((title: string) => void) | undefined;
+    /** 标题的悬停说明（右栏里读别人的会话：在哪、是谁的） */
+    tip?: string | undefined;
+    /** 标题前的图标；缺席 = 会话图标 */
+    icon?: IconName | undefined;
+    drag?: RefDrag | undefined;
   };
   /** 右段的其它标签（已排除激活的），按停靠顺序 */
   others: { tab: DockedTab; label: string }[];
@@ -46,10 +51,11 @@ export function DrawerCap(props: {
         <CapTitle
           title={props.active.title}
           onRename={props.active.onRename}
-          leading={<Icon name="message-square" size={16} strokeWidth={1.8} className="cap-dseg-icon" />}
+          tip={props.active.tip}
+          drag={props.active.drag}
+          leading={<Icon name={props.active.icon ?? "message-square"} size={16} strokeWidth={1.8} className="cap-dseg-icon" />}
         />
-        <CapSessionId shortId={props.active.shortId} />
-        {/* 关掉当前这条：悬停才显形，且和铅笔 / 复制一样住在左段里——它显形时只吃左段（标题）
+        {/* 关掉当前这条：悬停才显形，且和铅笔一样住在左段里——它显形时只吃左段（标题）
             的宽，不挤右边的标签区 / 「+」，右段的位置悬停前后一个像素不动 */}
         <button
           type="button"

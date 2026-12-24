@@ -57,7 +57,8 @@ import { outboxLanded, type OutboxEntry } from "../../../../shared/outbox.ts";
 import { admitImages, promptImagesBytes, readAsPromptImage, rejectionText, type ComposerImage } from "../../shell/composer-images.ts";
 import { PROMPT_IMAGE_MIME_TYPES, PROMPT_IMAGE_MAX_COUNT, type PromptImage } from "../../../../shared/prompt-images.ts";
 import { insertImageRefs, removeImageRef } from "../../../../shared/prompt-image-refs.ts";
-import { collapseTaskTags, expandTaskTokens, insertTaskToken, type TaskRef } from "../../../../shared/task-ref.ts";
+import { collapseTaskTags, expandTaskTokens, insertLinkedToken, insertTaskToken, type LinkedSessionRef, type TaskRef } from "../../../../shared/task-ref.ts";
+import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import {
   admitFileRefs,
   fileRefRejectionText,
@@ -233,6 +234,8 @@ export interface ChatSession {
   attachIncoming: (files: readonly File[], caret?: number) => Promise<{ text: string; caret: number } | null>;
   /** 把一条任务（侧栏会话行拖来的）以 [任务 xxxxxxxx] 小签追加到草稿末尾——拖在输入框之外松手的落点；框内按落点插入由 Composer 做 */
   appendTaskRef: (task: TaskRef) => void;
+  /** 同 appendTaskRef，追加的是互联电脑上一条会话的 [会话 xxxxxxxxxxxx] 小签 */
+  appendLinkedRef: (linked: LinkedSessionRef) => void;
   removeAttachment: (id: string) => void;
   /** 回形针「添加文件夹」：主进程目录选择器，选中目录按拖入同一套分拣入列 */
   attachFolderRefs: () => Promise<void>;
@@ -1900,6 +1903,14 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     [draftKey, writeDraft],
   );
 
+  const appendLinkedRef = useCallback(
+    (linked: LinkedSessionRef) => {
+      const before = draftsRef.current.get(draftKey)?.text ?? "";
+      writeDraft(draftKey, insertLinkedToken(before, before.length, linked).text);
+    },
+    [draftKey, writeDraft],
+  );
+
   /** 撤一张图：缩略图与正文里它的小签一起走，后面的图编号各减一（缩略图的角标与小签文字同步变） */
   const removeAttachment = useCallback(
     (id: string) => {
@@ -2292,7 +2303,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     // 句中的 [任务 xxxxxxxx] 就地展开成 <referenced_task id title />（shared/task-ref.ts）
     const raw = composeQuotedMessage(
       resolveQuotes(quotes),
-      expandTaskTokens(own, engine.sessions),
+      expandTaskTokens(own, engine.sessions, linkedSessionStore.get()),
       getOpenDocument() ?? undefined,
     );
     const text = assemblePasteDraft(raw, pasted);
@@ -3457,6 +3468,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     attachments,
     attachIncoming,
     appendTaskRef,
+    appendLinkedRef,
     removeAttachment,
     attachFolderRefs,
     files,

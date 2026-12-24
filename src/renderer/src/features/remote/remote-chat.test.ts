@@ -11,9 +11,12 @@ import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
-  othersFootOf,
   ownerTitleOf,
+  remoteCapsuleOf,
+  remoteChatTarget,
   remoteComposerState,
+  remoteOpenPlace,
+  remoteReadingKey,
   remoteTargetOfCloudCard,
   remoteUnansweredCalls,
   transcriptWithPartial,
@@ -195,46 +198,69 @@ describe("remoteComposerState", () => {
   });
 });
 
-describe("别人的会话：标题前的「X 的会话」、输入框位置的留言与一句「只能看」（中英两份的原样）", () => {
+describe("打开在哪：我的在主对话区，别人的开在右栏（每一种会话）", () => {
   const mirror = (over: Partial<RemoteChatMirror>): RemoteChatMirror => ({ linkId: "l", owner: "Sam Lee", mine: false, readable: true, ownerOnline: true, syncedAt: 0, ...over });
-  const MIRROR_LINE = "mirror-line";
-  it("我的会话（含新开的、我另一台电脑上的副本）：标题前没有东西，输入框照旧", () => {
-    strictEqual(ownerTitleOf({}, zh), null);
-    strictEqual(ownerTitleOf({ mirror: mirror({ mine: true }) }, zh), null);
-    deepStrictEqual(othersFootOf({}, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "mine" });
-    deepStrictEqual(othersFootOf({ mirror: mirror({ mine: true }) }, null, zh, MIRROR_LINE), { kind: "mine" });
+  it("我在互联电脑上的、新开的、我另一台电脑共享来的副本 → 主对话区", () => {
+    strictEqual(remoteOpenPlace({}), "main");
+    strictEqual(remoteOpenPlace({ mirror: mirror({ mine: true }) }), "main");
   });
-  it("别人的：标题前写他的名字；还在名册里就给他留言，那一句说只能看", () => {
-    const sams = { notMine: { kind: "person" as const, name: "Sam Lee" } };
-    strictEqual(ownerTitleOf(sams, zh), "Sam Lee 的会话");
-    strictEqual(ownerTitleOf(sams, en), "Sam Lee's session");
-    deepStrictEqual(othersFootOf(sams, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "note", to: "Sam Lee", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
-    strictEqual(zh.remoteChat.othersSession("周航"), "这是周航的会话，只能看，不能接着聊。");
-    strictEqual(en.remoteChat.othersSession("Sam Lee"), "This is Sam Lee's session. You can read it but not continue it.");
-    // 他已不在名册里（被移除了）：写不了留言，只剩那一句
-    deepStrictEqual(othersFootOf(sams, null, zh, MIRROR_LINE), { kind: "line", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
-    strictEqual(zh.remoteChat.notePlaceholder("Sam Lee"), "给 Sam Lee 留言…");
-    strictEqual(zh.remoteChat.notePlaceholder("周航"), "给周航留言…");
-    strictEqual(zh.remoteChat.noteSend, "留言");
-    strictEqual(en.remoteChat.notePlaceholder("Sam Lee"), "Leave Sam Lee a note…");
+  it("队友的、未署名的、队友共享来的副本（含主人名册里查不到的）、已被移出名单的人的 → 右栏", () => {
+    strictEqual(remoteOpenPlace({ notMine: { kind: "person", name: "Sam Lee" } }), "panel");
+    strictEqual(remoteOpenPlace({ notMine: { kind: "unsigned" } }), "panel");
+    strictEqual(remoteOpenPlace({ mirror: mirror({}) }), "panel");
+    strictEqual(remoteOpenPlace({ mirror: mirror({ owner: null }) }), "panel");
   });
-  it("会话的主人被移除了（名单里没有他、留言写给的人是 null）：标题照样写他的名字，底部只剩那一句、没有留言框", () => {
-    const removed = { notMine: { kind: "person" as const, name: "Sam Lee" } };
-    strictEqual(ownerTitleOf(removed, zh), "Sam Lee 的会话");
-    strictEqual(ownerTitleOf(removed, en), "Sam Lee's session");
-    deepStrictEqual(othersFootOf(removed, null, zh, MIRROR_LINE), { kind: "line", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
-    deepStrictEqual(othersFootOf(removed, null, en, MIRROR_LINE), { kind: "line", line: "This is Sam Lee's session. You can read it but not continue it." });
+  it("从快照拼出来的目标走同一条判断：署名是我 → 主对话区；别人 / 未署名 / 我没起名 → 右栏", () => {
+    const workspace = { id: "ws-1", host: "gpubox", dir: "/srv/a", name: "生成模型", me: ME.id, connection: { status: "online" as const, syncedAt: 0 }, sessions: [], notes: { items: [], people: [], seen: {} } } as never;
+    const session = (author: RemoteAuthor | null) => ({ host: "gpubox", dir: "/srv/a", id: "s-1", title: "t", author, state: "idle" as const, lastActiveAt: 0 });
+    strictEqual(remoteOpenPlace(remoteChatTarget(workspace, false, session(ME))), "main");
+    strictEqual(remoteOpenPlace(remoteChatTarget(workspace, false, session(SAM))), "panel");
+    strictEqual(remoteOpenPlace(remoteChatTarget(workspace, false, session(null))), "panel");
+    strictEqual(remoteOpenPlace(remoteChatTarget(workspace, false, null)), "main");
   });
-  it("未署名的：标题前写「未署名的会话」，只有一句，没有留言", () => {
-    const unsigned = { notMine: { kind: "unsigned" as const } };
-    strictEqual(ownerTitleOf(unsigned, zh), "未署名的会话");
-    strictEqual(ownerTitleOf(unsigned, en), "Unsigned session");
-    deepStrictEqual(othersFootOf(unsigned, null, zh, MIRROR_LINE), { kind: "line", line: "这条会话没有署名，只能看。" });
+  it("已被移出名单的队友的会话（署名还在，名册里没有他）→ 右栏；我没起名时连我署名的也不算我的", () => {
+    const removed = { id: "ws-1", host: "gpubox", dir: "/srv/a", name: "生成模型", me: ME.id, connection: { status: "online" as const, syncedAt: 0 }, sessions: [], notes: { items: [], people: [{ id: ME.id, name: ME.name }], seen: {} } } as never;
+    const unnamed = { id: "ws-1", host: "gpubox", dir: "/srv/a", name: "生成模型", me: null, connection: { status: "online" as const, syncedAt: 0 }, sessions: [], notes: { items: [], people: [], seen: {} } } as never;
+    const session = (author: RemoteAuthor | null) => ({ host: "gpubox", dir: "/srv/a", id: "s-1", title: "t", author, state: "idle" as const, lastActiveAt: 0 });
+    strictEqual(remoteOpenPlace(remoteChatTarget(removed, false, session(SAM))), "panel");
+    strictEqual(remoteOpenPlace(remoteChatTarget(unnamed, false, session(ME))), "panel");
   });
-  it("别人的副本：标题前同样写名字；那一句说在谁的电脑上跑（调用方给）", () => {
-    strictEqual(ownerTitleOf({ mirror: mirror({}) }, zh), "Sam Lee 的会话");
-    strictEqual(ownerTitleOf({ mirror: mirror({ owner: null }) }, zh), "未署名的会话");
-    deepStrictEqual(othersFootOf({ mirror: mirror({}) }, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "note", to: "Sam Lee", line: MIRROR_LINE });
+  it("右栏标签键：同一条同一个键；换台电脑、换个目录、换份副本都不同，且不像本机会话 id", () => {
+    const one = { host: "gpubox", dir: "/srv/a", sessionId: "s-1" };
+    strictEqual(remoteReadingKey(one), remoteReadingKey({ ...one }));
+    strictEqual(remoteReadingKey(one).startsWith("remote:"), true);
+    const keys = new Set([
+      remoteReadingKey(one),
+      remoteReadingKey({ ...one, host: "gpubox2" }),
+      remoteReadingKey({ ...one, dir: "/srv/b" }),
+      remoteReadingKey({ ...one, mirror: mirror({}) }),
+    ]);
+    strictEqual(keys.size, 4);
+  });
+});
+
+describe("会话标题行：只有标题，没有会话 id；在哪、谁的进悬停说明（中英两份的原样）", () => {
+  const base = { title: "推第 3 节", isNew: false, sessionId: "7d1e0c4a-1111-4222-8333-444455556666", workspaceName: "生成模型", host: "gpubox", dir: "/home/shared/gen" };
+  it("我的：只有标题；说明写工作区 · 互联电脑 · 目录", () => {
+    deepStrictEqual(remoteCapsuleOf(base, zh), { title: "推第 3 节", tip: "生成模型 · gpubox · /home/shared/gen" });
+  });
+  it("新开的：标题是「新会话」", () => {
+    deepStrictEqual(remoteCapsuleOf({ ...base, title: "" }, zh), { title: "新会话", tip: "生成模型 · gpubox · /home/shared/gen" });
+    strictEqual(remoteCapsuleOf({ ...base, title: "" }, en).title, "New session");
+  });
+  it("队友的：同样只有标题与说明，不出会话 id", () => {
+    deepStrictEqual(Object.keys(remoteCapsuleOf({ ...base, notMine: { kind: "person", name: "Sam Lee" } }, zh)).sort(), ["tip", "title"]);
+  });
+  it("别人的：说明末尾加是谁的（标题本身不加）；未署名、副本同理", () => {
+    const sams = remoteCapsuleOf({ ...base, notMine: { kind: "person", name: "Sam Lee" } }, zh);
+    strictEqual(sams.title, "推第 3 节");
+    strictEqual(sams.tip, "生成模型 · gpubox · /home/shared/gen · Sam Lee 的会话");
+    strictEqual(remoteCapsuleOf({ ...base, notMine: { kind: "person", name: "Sam Lee" } }, en).tip, "生成模型 · gpubox · /home/shared/gen · Sam Lee's session");
+    strictEqual(remoteCapsuleOf({ ...base, notMine: { kind: "unsigned" } }, zh).tip, "生成模型 · gpubox · /home/shared/gen · 未署名的会话");
+    strictEqual(remoteCapsuleOf({ ...base, notMine: { kind: "unsigned" } }, en).tip, "生成模型 · gpubox · /home/shared/gen · Unsigned session");
+    const copy = { linkId: "l", owner: "jordan", mine: false, readable: true, ownerOnline: false, syncedAt: 0 };
+    strictEqual(remoteCapsuleOf({ ...base, mirror: copy }, zh).tip, "生成模型 · gpubox · /home/shared/gen · jordan 的会话");
+    strictEqual(remoteCapsuleOf({ ...base, mirror: { ...copy, mine: true } }, zh).tip, "生成模型 · gpubox · /home/shared/gen");
   });
 });
 

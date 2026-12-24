@@ -110,6 +110,7 @@ export function SubSessionsPanel(props: {
   handoffs: readonly HandoffView[];
   /** 点交接的行：在远程对话区打开互联电脑上那条会话 */
   onOpenHandoff: (view: HandoffView) => void;
+  onOpenLinkedSession: (ref: string) => void;
 }) {
   const t = useT();
   const children = childSessions(props.session.sessions, props.parentId);
@@ -184,6 +185,7 @@ export function SubSessionsPanel(props: {
             providersError={props.providersError}
             hideComposer
             scrollToEnd
+            onOpenLinkedSession={props.onOpenLinkedSession}
           />
         </div>
         {child === undefined && (

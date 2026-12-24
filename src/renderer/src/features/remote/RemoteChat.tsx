@@ -1,5 +1,6 @@
 /**
- * 远程会话的对话区：共享工作区里互联电脑上的一条 Claude Code 会话，在主对话区打开。
+ * 远程会话的对话区：共享工作区里互联电脑上的一条 Claude Code 会话。我的在主对话区打开（RemoteChat），
+ * 别人的在右栏当一份只读的文件看（RemoteReader，住辅助对话的标签里）。
  *
  * **不另写一套消息列表**：把读到的记录装进一个 ChatSession 形状（本地会话那一份的副本，往来记录、运行态、
  * 草稿换成远程的，凡是会碰本地会话的动作一律换成空操作），交给同一个 ChatView 渲染——消息、工具行、
@@ -7,30 +8,28 @@
  * 不走本地模型、不出附件与语音、提示行换成远程自己的。
  *
  * 规矩（2026-12-05 主会话定，2026-12-19 收紧）：
- * - 只有开会话的人能接着聊：别人的、未署名的会话照样看记录、跟着实时输出，但不画输入框（2026-12-24）——
- *   那个位置是「给 X 留言…」的小框（走留言那条路）与一句「只能看」，未署名的只有那一句；标题行写「X 的会话」（App 给胶囊）。
- *   没有停；主进程也拒发话 / 停。我的会话（含我在另一台电脑上开的，同一个身份）照常发、停。
+ * - 只有开会话的人能接着聊：别人的、未署名的会话在右栏照样看记录、跟着实时输出，没有输入框、没有停；
+ *   主进程也拒发话 / 停。我的会话（含我在另一台电脑上开的，同一个身份）照常发、停。
+ * - 输入框不收会话引用（本机任务、互联电脑上的会话）：那边的智能体读不了别的会话，拖进来什么都不插，说一句为什么。
  * - 一条会话同一时间只跑一轮：我的会话有一轮在跑是正常的运行态 + 停（我另一台电脑发的也一样）。这一版不排队。
  * - 别人发的话在气泡上方标名字；经 Orca / 命令行发的没有署名，不标。
  * - 互联电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
  * - 新开：客户端生成 UUID，第一句话发出去才在互联电脑上建会话。
  *
  * 镜像会话（target.mirror：某人本机会话经互联电脑同步来的只读副本，2026-12-19）同一个组件：
- * - 「看得见取决于记录在哪，能不能动取决于它在哪跑」：主进程拒发话 / 停；别人的副本同上不画输入框（留言小框 + 在谁的电脑上跑那一句），
+ * - 「看得见取决于记录在哪，能不能动取决于它在哪跑」：主进程拒发话 / 停；别人的副本同上开在右栏，
  *   我另一台电脑上的副本仍是停用的输入框并写明原因；
  * - 副本里是 Orbita 自己的记录（界碑、通道标记、文件账三件都在，回退已折叠）：按本地会话同一份 splitRecords 分槽；
  * - 主人不在线时写明「这里是多久前同步到的」；不再共享 / 格式看不了各有一句，不是错误循环（主进程已停止追问）。
  * 两种远程会话都提供 ForeignTranscriptContext：记录里的路径是别的机器上的，对话区里按路径开本机文件的入口一律换成说明。
  */
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
-import { NOTE_TEXT_MAX, noteTextProblem, type RemoteNotePostFailure, type RemoteNotePostResult } from "@shared/remote-notes";
 import type { RemoteAuthor, RemoteSendFailure } from "@shared/remote-sessions";
 import { REMOTE_EFFORTS } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
 import { Chip } from "../../shell/Chip";
 import { Icon } from "../../shell/Icon";
-import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { useT } from "../../locale.ts";
@@ -56,14 +55,12 @@ import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
-  othersFootOf,
   remoteChoosable,
   remoteComposerState,
   remoteUnansweredCalls,
   transcriptWithPartial,
   type RemoteChatData,
   type RemoteChatMirror,
-  type OthersFoot,
   type RemoteChatTarget,
 } from "./remote-chat.ts";
 import "../settings/providers-view.css";
@@ -84,19 +81,9 @@ export function RemoteChat(props: {
   onCreated: () => void;
   /** 登录不可用时的出口：去设置 › 互联 */
   onOpenCloudSettings: () => void;
-  /**
-   * 留言：别人的会话里输入框的位置是「给他留言」的小框（写给他、关于这条，2026-12-24）；
-   * 我自己的会话里有几条关于它的 open 留言（工具条上一个小标记，点开留言视图只看关于它的）
-   */
+  /** 我自己的会话里有几条关于它的 open 留言（工具条上一个小标记，点开留言视图只看关于它的） */
   notes: {
     aboutCount: number;
-    /**
-     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台互联电脑的名册里；
-     * App 按当下的快照查（会话的署名 id），查不到是 null，只留「只能看」那一句
-     */
-    leaveTo: { name: string } | null;
-    /** 写给 leaveTo、关于这条会话（App 填好工作区与收件人） */
-    post: (text: string) => Promise<RemoteNotePostResult>;
     onOpenAbout: () => void;
   };
 }) {
@@ -104,7 +91,13 @@ export function RemoteChat(props: {
   const { target } = props;
   const [data, setData] = useState<RemoteChatData>(target.isNew ? { ...EMPTY_REMOTE_CHAT, loading: false } : EMPTY_REMOTE_CHAT);
   // 「从这条留言开个任务」：新开的会话带着预填的文字进来，不发，发不发由人定
-  const [draft, setDraft] = useState(target.initialDraft ?? "");
+  const [draft, setDraftState] = useState(target.initialDraft ?? "");
+  /** 刚把一条会话引用拖到了输入框上：说一句这里为什么不收；改了草稿就收起 */
+  const [refused, setRefused] = useState(false);
+  const setDraft = useCallback((next: string | ((current: string) => string)) => {
+    setDraftState(next);
+    setRefused(false);
+  }, []);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<ActionProblem | null>(null);
   /** 「重试」：重新看一次（订阅即推全量） */
@@ -242,8 +235,6 @@ export function RemoteChat(props: {
     [props.base, target, transcript, split, turn, sending, data.loading, draft],
   );
 
-  // 别人的会话：不画输入框，换成给他留言 + 一句「只能看」（remote-chat.ts othersFootOf）
-  const foot = othersFootOf(target, props.notes.leaveTo, t, t.remoteMirror.readOnly(foreignWhere(foreign, t)));
   const spec: RemoteComposerSpec = {
     // 只读（只剩我另一台电脑上的副本）：写明只读（为什么由上方那一行说）；我的回合在跑：占位字留空，由运行态与停止键说清——
     // 停用的输入框里写「发消息」是自相矛盾
@@ -266,13 +257,17 @@ export function RemoteChat(props: {
         workspace={target.workspaceName}
         fixture={data.fixture || target.fixture}
         foreign={foreign}
-        // 只在我自己的会话里出：别人的会话那边有「给他留言」，镜像会话不在留言的范围里
+        // 只在我自己的会话里出：镜像会话不在留言的范围里
         notesAbout={target.notMine === undefined && mirror === undefined && !target.isNew ? props.notes.aboutCount : 0}
         onOpenNotes={props.notes.onOpenAbout}
         choice={choosable ? { value: choice, onChange: choose } : null}
       />
     ),
+    onRefusedRef: () => setRefused(true),
+    selfRef: target.cloudRef ?? null,
     notices: (
+      <>
+      {refused && <Notice icon="info">{t.remoteChat.refuseRef(target.host)}</Notice>}
       <RemoteNotices
         mirror={mirror}
         foreign={foreign}
@@ -285,8 +280,8 @@ export function RemoteChat(props: {
         onRetry={() => setWatchNonce((n) => n + 1)}
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
+      </>
     ),
-    ...(foot.kind === "mine" ? {} : { replacement: <OthersFootView key={`${target.host}:${target.sessionId}`} host={target.host} foot={foot} post={props.notes.post} onOpenNotes={props.notes.onOpenAbout} /> }),
   };
 
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
@@ -297,6 +292,72 @@ export function RemoteChat(props: {
       <ForeignTranscriptContext.Provider value={foreign}>
         <UnansweredCallsContext.Provider value={unanswered}>
           <ChatView session={session} remote={spec} bareHeader scrollToEnd />
+        </UnansweredCallsContext.Provider>
+      </ForeignTranscriptContext.Provider>
+    </RemoteAuthorsContext.Provider>
+  );
+}
+
+/**
+ * 别人的会话（队友的、未署名的、队友共享来的副本）在右栏当一份只读的文件看：同一份读法（先出缓存、连不上的那几句、
+ * 跟着实时输出），同一个 ChatView，只是没有输入框。标题在右栏的顶部胶囊里（Drawer 给，拖得动）
+ */
+export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarget; onOpenCloudSettings: () => void }) {
+  const t = useT();
+  const { target } = props;
+  const [data, setData] = useState<RemoteChatData>(EMPTY_REMOTE_CHAT);
+  const [watchNonce, setWatchNonce] = useState(0);
+  const mirror = target.mirror;
+  const mirrorLink = mirror?.linkId;
+  const ref = useMemo(
+    () => ({ host: target.host, dir: target.dir, sessionId: target.sessionId, ...(mirrorLink === undefined ? {} : { mirror: { linkId: mirrorLink } }) }),
+    [target.host, target.dir, target.sessionId, mirrorLink],
+  );
+  useEffect(() => api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result))), [ref, watchNonce]);
+  const foreign = useMemo<ForeignTranscript>(
+    () => (mirror === undefined ? { kind: "cloud", host: target.host } : { kind: "mirror", owner: mirror.owner, mine: mirror.mine }),
+    [mirror, target.host],
+  );
+  const split = useMemo(() => splitRecords(data.records), [data.records]);
+  const transcript = useMemo(
+    () => transcriptWithPartial(split.items, data.partial, data.turn?.startedAt ?? null),
+    [split.items, data.partial, data.turn],
+  );
+  const session = useMemo(
+    () => remoteSession(props.base, target, transcript, split, data.turn !== null, data.loading, "", noop),
+    [props.base, target, transcript, split, data.turn, data.loading],
+  );
+  const spec: RemoteComposerSpec = {
+    placeholder: "",
+    disabled: true,
+    running: false,
+    onSend: noop,
+    onStop: noop,
+    onRefusedRef: noop,
+    selfRef: target.cloudRef ?? null,
+    bar: null,
+    notices: (
+      <RemoteNotices
+        mirror={mirror}
+        foreign={foreign}
+        t={t}
+        host={target.host}
+        data={data}
+        problem={null}
+        failedChoice={null}
+        undelivered={null}
+        onRetry={() => setWatchNonce((n) => n + 1)}
+        onOpenCloudSettings={props.onOpenCloudSettings}
+      />
+    ),
+  };
+  const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
+  const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : "others");
+  return (
+    <RemoteAuthorsContext.Provider value={authors}>
+      <ForeignTranscriptContext.Provider value={foreign}>
+        <UnansweredCallsContext.Provider value={unanswered}>
+          <ChatView session={session} remote={spec} hideComposer bareHeader scrollToEnd />
         </UnansweredCallsContext.Provider>
       </ForeignTranscriptContext.Provider>
     </RemoteAuthorsContext.Provider>
@@ -349,6 +410,7 @@ function remoteSession(
     addQuote: noop,
     removeQuote: noop,
     appendTaskRef: noop,
+    appendLinkedRef: noop,
     attachFileRef: noop,
     cwd: null,
     workspaceId: null,
@@ -496,80 +558,6 @@ function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (n
         )}
       />
     </>
-  );
-}
-
-/**
- * 别人的会话里输入框的位置：给他留言的一行小框（同留言视图的校验；Enter 发出，输入法组字中的 Enter 不算），
- * 发出去之后说一句留到哪里了（带「看留言」）；下面一句安静的「只能看」。写不了留言的只有那一句
- */
-function OthersFootView(props: { host: string; foot: Exclude<OthersFoot, { kind: "mine" }>; post: (text: string) => Promise<RemoteNotePostResult>; onOpenNotes: () => void }) {
-  const t = useT();
-  const { foot } = props;
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [outcome, setOutcome] = useState<{ ok: true } | { ok: false; failure: RemoteNotePostFailure } | null>(null);
-  const problem = noteTextProblem(text);
-  const over = [...text.trim()].length - NOTE_TEXT_MAX;
-  const send = (): void => {
-    if (problem !== null || sending) return;
-    setSending(true);
-    setOutcome(null);
-    void props
-      .post(text.trim())
-      .then((result) => {
-        if (result.ok) setText("");
-        setOutcome(result.ok ? { ok: true } : { ok: false, failure: result.failure });
-      })
-      .catch(() => setOutcome({ ok: false, failure: "offline" }))
-      .finally(() => setSending(false));
-  };
-  return (
-    <div className="remote-others-foot">
-      {foot.kind === "note" && (
-        <>
-          <div className="remote-note-row">
-            <input
-              className="pv-input"
-              value={text}
-              placeholder={t.remoteChat.notePlaceholder(foot.to)}
-              aria-label={t.remoteChat.notePlaceholder(foot.to)}
-              aria-invalid={problem === "too-long" || problem === "bad-char" || undefined}
-              onChange={(event) => {
-                setText(event.target.value);
-                if (outcome !== null && outcome.ok) setOutcome(null);
-              }}
-              onKeyDown={(event) => {
-                if (isFieldSubmitKey(event, "enter")) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <button type="button" className="pv-btn sm accent" disabled={problem !== null || sending} onClick={send}>
-              {sending ? t.notes.sending : t.remoteChat.noteSend}
-            </button>
-          </div>
-          {problem === "too-long" && <p className="remote-note-sent" data-bad="">{t.notes.tooLong(over)}</p>}
-          {problem === "bad-char" && <p className="remote-note-sent" data-bad="">{t.notes.badChar}</p>}
-          {outcome !== null && outcome.ok && (
-            <p className="remote-note-sent" role="status">
-              <Icon name="check" size={12} strokeWidth={2} />
-              {t.remoteChat.noteSent(foot.to)}
-              <button type="button" className="notice-exit" onClick={props.onOpenNotes}>
-                {t.remoteChat.noteSeeAll}
-              </button>
-            </p>
-          )}
-          {outcome !== null && !outcome.ok && (
-            <p className="remote-note-sent" data-bad="" role="alert">
-              {t.notes.postFailed[outcome.failure](props.host)}
-            </p>
-          )}
-        </>
-      )}
-      <p className="remote-others-line">{foot.line}</p>
-    </div>
   );
 }
 

@@ -9,7 +9,6 @@ import {
   otherTabs,
   replaceNewTab,
   tabLabel,
-  tabShortId,
 } from "./drawer-state.ts";
 
 describe("停靠标签", () => {
@@ -70,9 +69,5 @@ describe("胶囊右段的其它标签", () => {
     deepStrictEqual(tabLabel(NEW_TASK_TAB, null, "新任务"), "新任务");
     deepStrictEqual(tabLabel("abcdef123456", "查看论文", "新任务"), "查看论文");
     deepStrictEqual(tabLabel("abcdef123456", null, "新任务"), "abcdef…");
-  });
-  it("tabShortId：与主会话胶囊同取前 6 位；新任务占位还没有 id", () => {
-    deepStrictEqual(tabShortId("abcdef123456"), "abcdef");
-    deepStrictEqual(tabShortId(NEW_TASK_TAB), null);
   });
 });
