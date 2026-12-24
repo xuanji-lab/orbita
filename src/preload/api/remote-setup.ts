@@ -12,6 +12,10 @@ import {
   type CloudUnlinkArgs,
   type CloudUnlinkResult,
   type CloudAdoptArgs,
+  type CloudRemovePersonArgs,
+  type CloudRemovePersonResult,
+  type CloudSetMarkArgs,
+  type CloudSetMarkResult,
   type CloudAuthorizeKeyArgs,
   type CloudAuthorizeKeyResult,
   type CloudGenerateKeyResult,
@@ -44,6 +48,10 @@ export const remoteSetupApi = {
   setName: (args: CloudSetNameArgs): Promise<CloudNameResult> => ipcRenderer.invoke(remoteSetupChannels.setName, args),
   /** 「这是我」：认领名册里已有的一条 */
   adopt: (args: CloudAdoptArgs): Promise<CloudNameResult> => ipcRenderer.invoke(remoteSetupChannels.adopt, args),
+  /** 设上 / 去掉名册标记：管理员、可以邀请（取消最后一位管理员回 last-manager） */
+  setMark: (args: CloudSetMarkArgs): Promise<CloudSetMarkResult> => ipcRenderer.invoke(remoteSetupChannels.setMark, args),
+  /** 把一个人从这台云电脑移除，连同只记在他名下的公钥 */
+  removePerson: (args: CloudRemovePersonArgs): Promise<CloudRemovePersonResult> => ipcRenderer.invoke(remoteSetupChannels.removePerson, args),
   probe: (args: CloudProbeArgs): Promise<CloudProbe> => ipcRenderer.invoke(remoteSetupChannels.probe, args),
   listDirs: (args: CloudListDirsArgs): Promise<CloudListDirsResult> => ipcRenderer.invoke(remoteSetupChannels.listDirs, args),
   addWorkspace: (args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> => ipcRenderer.invoke(remoteSetupChannels.addWorkspace, args),

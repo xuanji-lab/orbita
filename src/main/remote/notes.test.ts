@@ -432,6 +432,10 @@ describe("主进程：读到的留言", () => {
     assert.equal(notes.items[1]?.from.name, null);
     assert.equal(notes.items[1]?.from.id, NOBODY);
     assert.deepEqual(workspaceNotes(host, "ws-ffffffffffff", [], 0).items, []);
+    // 被移除的人：留言照样署名，但不在收件人名单里
+    const withFormer = workspaceNotes(host, "ws-0123456789ab", [], 0, [{ id: SAM, name: "Sam Lee" }]);
+    assert.equal(withFormer.items[0]?.from.name, "Sam Lee");
+    assert.deepEqual(withFormer.people, []);
   });
 
   test("unchanged：指纹对得上沿用手上那份；对不上当空的、清掉指纹（下次必回全量）", () => {

@@ -233,6 +233,8 @@ interface HostResult {
   cloudNow: number | null;
   /** 这台云电脑的名册（留言的名字按它现查、选收件人用） */
   people: RemoteAuthor[];
+  /** 被移除的人（只用于给他们过去的留言署名；老助手不回：空） */
+  former: RemoteAuthor[];
   notes: HostNotes;
 }
 
@@ -253,8 +255,9 @@ async function syncHost(exec: SshExecutor, host: RemoteHostConfig, cachedNotes: 
   // 助手回的「我」必须就是本机记着的那个 id（防一个回错了的助手把别人当成我）
   const cloudNow = typeof data === "object" && data !== null ? cloudTime(data, "now") : null;
   const people = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
+  const former = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "former") : null);
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
-  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, notes };
+  return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes };
 }
 
 function toSummary(hostName: string, workspaceDir: string, session: HelperSession, now: number): RemoteSessionSummary {
@@ -349,7 +352,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
           me,
           connection: { status: "online", syncedAt: now },
           sessions,
-          notes: workspaceNotes(synced.result.notes, workspace.id, synced.result.people, clock.skew),
+          notes: workspaceNotes(synced.result.notes, workspace.id, synced.result.people, clock.skew, synced.result.former),
         });
       }
       continue;

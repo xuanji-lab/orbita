@@ -114,10 +114,17 @@ export function parseHelperPeople(raw: unknown): RemoteAuthor[] {
 
 /**
  * 一个共享工作区的留言：这台云电脑的留言里 ws 是它的那些，名字按名册现查，时刻换到本机钟（skew = 云电脑钟 − 本机钟）。
+ * former = 被移除的人（助手 list 的 former，2026-12-24）：他们写过的、收过的留言照样署名，但不进收件人名单（people）。
  * seen 一律 false，由 RemoteService 按本机记的看过盖上（withSeen）
  */
-export function workspaceNotes(host: HostNotes, workspaceId: string, people: readonly RemoteAuthor[], skew: number): RemoteWorkspaceNotes {
-  const names = new Map(people.map((person) => [person.id, person.name]));
+export function workspaceNotes(
+  host: HostNotes,
+  workspaceId: string,
+  people: readonly RemoteAuthor[],
+  skew: number,
+  former: readonly RemoteAuthor[] = [],
+): RemoteWorkspaceNotes {
+  const names = new Map([...former, ...people].map((person) => [person.id, person.name]));
   const person = (id: string): RemoteNotePerson => ({ id, name: names.get(id) ?? null });
   const items: RemoteNote[] = host.items
     .filter((note) => note.ws === workspaceId)

@@ -12,6 +12,10 @@
  *   环境变量或 apiKeyHelper 里，2026-12-20）；候选全是明确过期的 expired 时发话直接失败，不照样起回合——
  *   没带登录目录的裸跑曾把一份凭据文件清空（2026-12-05）。真没登录时回合会以认证失败结束，界面照 turnFailure auth 提示；
  * - 共享工作区：列目录（起点 = 家目录）、登记、移除（只删名单条目）；
+ * - 管理员与成员（2026-12-24）：探测 / 起名 / 认领读到的名册（带标记）记进本机（roster-cache.ts），设置页连不上时照样列；
+ *   设上 / 去掉标记（管理员、可以邀请）走助手 mark-set；移除一个人走 person-remove（连同只记在他名下的公钥）。
+ *   起名、认领、探测时把本机的公钥（ssh 默认身份的 *.pub，localKeys）报给助手，助手只记 authorized_keys 里确实有的那几把；
+ *   助手说我被移除了（removed）：丢掉本机记着的「我」，重新起名时换一个新 id；
  * - 邀请同事（2026-12-21）：把同事的公钥经已有的连接追加到这个账号的 authorized_keys（助手 authorize-key，
  *   主进程与助手各校验一遍）；读云电脑自己的主机密钥指纹放进邀请消息（助手 host-keys，不做未认证的扫描）。
  */
@@ -35,14 +39,21 @@ import type {
   CloudRetention,
   CloudRetentionDays,
   CloudRemoveWorkspaceArgs,
+  CloudKeyRemoval,
+  CloudMember,
+  CloudRemovePersonArgs,
+  CloudRemovePersonResult,
+  CloudSetMarkArgs,
+  CloudSetMarkResult,
   CloudSetNameArgs,
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { isCanonicalPublicKey, isPersonId, isPersonName } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
+import { parseMembers, RosterStore } from "./roster-cache.ts";
 import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
 
 /** 发话前「用哪个登录目录」的结论 */
@@ -64,6 +75,13 @@ export interface CloudSetupDeps {
   /** 一个共享工作区从这台云电脑上移除了（本机据此删掉它下面的会话缓存）。不传 = 不管 */
   onWorkspaceRemoved?: (computerId: string, dir: string) => void;
   now?: () => number;
+  /** 本机记着的名册存在哪（<configDir>/remote-roster.json）；不传 = 只在内存里（测试） */
+  rosterPath?: string;
+  /**
+   * 本机的公钥（一行一把，ssh 默认身份的 *.pub，见 local-keys.ts）：起名 / 认领 / 探测时报给助手，记在我名下（移除我时据此删钥）。
+   * 不传 = 不报（测试不碰真的 ~/.ssh）
+   */
+  localKeys?: () => Promise<readonly string[]>;
   /** 探测结果缓存多久（发话选登录目录用），默认 5 分钟 */
   probeTtlMs?: number;
 }
@@ -89,15 +107,6 @@ function parsePerson(raw: unknown): CloudPerson | null {
   const id = Reflect.get(raw, "id");
   const name = Reflect.get(raw, "name");
   return isPersonId(id) && isPersonName(name) ? { id, name } : null;
-}
-
-function parsePeople(raw: unknown): CloudPerson[] {
-  const people: CloudPerson[] = [];
-  for (const item of Array.isArray(raw) ? raw : []) {
-    const person = parsePerson(item);
-    if (person !== null) people.push(person);
-  }
-  return people;
 }
 
 /**
@@ -158,13 +167,15 @@ const PREFLIGHT = [
 ].join("; ");
 
 export class CloudSetupService {
-  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved">> & {
+  private readonly deps: Required<Omit<CloudSetupDeps, "exec" | "onComputerRemoved" | "onWorkspaceRemoved" | "rosterPath" | "localKeys">> & {
     exec: SshExecutor;
     onComputerRemoved: (computerId: string) => void;
     onWorkspaceRemoved: (computerId: string, dir: string) => void;
+    localKeys: () => Promise<readonly string[]>;
   };
   /** host id → 最近一次探测（键里含 ssh 与配置的登录目录：改了就作废） */
   private readonly probes = new Map<string, { at: number; key: string; result: CloudProbe }>();
+  private readonly roster: RosterStore;
 
   constructor(deps: CloudSetupDeps) {
     this.deps = {
@@ -174,16 +185,38 @@ export class CloudSetupService {
       onWorkspaceRemoved: deps.onWorkspaceRemoved ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
       probeTtlMs: deps.probeTtlMs ?? PROBE_TTL_MS,
+      localKeys: deps.localKeys ?? (() => Promise.resolve([])),
     };
+    this.roster = new RosterStore({ path: deps.rosterPath ?? null });
+  }
+
+  /** 报给助手的本机公钥：只要「类型 本体」（注释不出本机），至多 8 把；读不了就不报 */
+  private async keysArg(): Promise<{ keys?: string[] }> {
+    let lines: readonly string[];
+    try {
+      lines = await this.deps.localKeys();
+    } catch {
+      return {};
+    }
+    const keys = [...new Set(lines.map((line) => line.split(" ").slice(0, 2).join(" ")).filter(isCanonicalPublicKey))].slice(0, 8);
+    return keys.length === 0 ? {} : { keys };
   }
 
   private async config(): Promise<RemoteConfig> {
     return (await loadRemoteConfig(this.deps.configPath)) ?? emptyConfig();
   }
 
-  private toSettings(config: RemoteConfig): CloudSettings {
+  private async toSettings(config: RemoteConfig): Promise<CloudSettings> {
+    const rosters = await this.roster.all();
     return {
-      computers: config.hosts.map((host) => ({ id: host.id, name: host.name, ssh: host.ssh, claudeConfigDir: host.claudeConfigDir, me: host.me })),
+      computers: config.hosts.map((host) => ({
+        id: host.id,
+        name: host.name,
+        ssh: host.ssh,
+        claudeConfigDir: host.claudeConfigDir,
+        me: host.me,
+        roster: rosters.get(host.id) ?? null,
+      })),
     };
   }
 
@@ -232,6 +265,7 @@ export class CloudSetupService {
    */
   async remove(id: string): Promise<CloudSettings> {
     this.probes.delete(id);
+    await this.roster.remove(id, this.deps.now());
     const settings = await this.mutate((config) => ({
       hosts: config.hosts.filter((host) => host.id !== id),
       links: config.links.filter((link) => link.computerId !== id),
@@ -257,17 +291,28 @@ export class CloudSetupService {
   async setName(args: CloudSetNameArgs): Promise<CloudNameResult> {
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
-    const identityId = host.me?.id ?? newPersonId();
+    let identityId = host.me?.id ?? newPersonId();
     let person: CloudPerson | null;
+    let data: unknown;
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
-      person = parsePerson(
-        await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "name-set", args: { identityId, name: args.name.trim() } }),
-      );
+      const keys = await this.keysArg();
+      const nameSet = (id: string): Promise<unknown> =>
+        callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "name-set", args: { identityId: id, name: args.name.trim(), ...keys } });
+      try {
+        data = await nameSet(identityId);
+      } catch (error) {
+        // 本机记着的 id 被移除过（管理员把我移除了，之后又被重新邀请）：换一个新身份重来
+        if (!(error instanceof HelperCallError && error.code === "removed")) throw error;
+        identityId = newPersonId();
+        data = await nameSet(identityId);
+      }
+      person = parsePerson(data);
     } catch (error) {
       return nameFailure(error);
     }
     if (person === null || person.id !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
+    await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.rememberMe(host.id, person) };
   }
 
@@ -279,15 +324,81 @@ export class CloudSetupService {
     const host = await this.hostById(args.computerId);
     if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
     let me: CloudPerson | null;
+    let data: unknown;
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
-      const data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "whoami", args: { identityId: args.personId } });
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd: "whoami", args: { identityId: args.personId, ...(await this.keysArg()) } });
       me = typeof data === "object" && data !== null ? parsePerson(Reflect.get(data, "me")) : null;
     } catch (error) {
       return nameFailure(error);
     }
     if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.rememberMe(host.id, me) };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 管理员与成员名单
+  // ---------------------------------------------------------------------------
+
+  /** 改完名册之后：探测缓存与本机记着的名册都跟上 */
+  private async rosterChanged(hostId: string, people: CloudMember[]): Promise<CloudSettings> {
+    const cached = this.probes.get(hostId);
+    if (cached !== undefined && cached.result.reachable) this.probes.set(hostId, { ...cached, result: { ...cached.result, people } });
+    await this.roster.seen(hostId, people, this.deps.now());
+    return this.get();
+  }
+
+  /**
+   * 设上 / 去掉一个标记（管理员、可以邀请）：助手 mark-set 在名册的锁里改那一条（取消最后一位管理员拒；我此刻不是管理员拒，
+   * 防过期的界面）。成功后本机记着的名册跟上。本机不另查我是不是管理员：以云电脑上的名册为准
+   */
+  async setMark(args: CloudSetMarkArgs): Promise<CloudSetMarkResult> {
+    const host = await this.hostById(args.computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, {
+        cmd: "mark-set",
+        args: { identityId: host.me.id, personId: args.personId, mark: args.mark, value: args.value },
+      });
+    } catch (error) {
+      return rosterFailure(error);
+    }
+    const raw: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "people") : null;
+    if (!Array.isArray(raw)) return { ok: false, failure: "invalid", detail: "mark-set returned an unexpected shape" };
+    const people = parseMembers(raw);
+    return { ok: true, settings: await this.rosterChanged(host.id, people), people };
+  }
+
+  /**
+   * 把一个人从这台云电脑移除：助手 person-remove 在名册的锁里去掉他、删掉只记在他名下的公钥那几行（见 CloudRemovePersonArgs）。
+   * 名字去掉了就是成功；钥匙那一半照实带回（keys）
+   */
+  async removePerson(args: CloudRemovePersonArgs): Promise<CloudRemovePersonResult> {
+    const host = await this.hostById(args.computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    if (args.personId === host.me.id) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, {
+        cmd: "person-remove",
+        // 报上本机公钥：助手先把 authorized_keys 里有的记在我名下，我正在用的钥匙永远不删
+        args: { identityId: host.me.id, personId: args.personId, ...(await this.keysArg()) },
+      });
+    } catch (error) {
+      if (error instanceof HelperCallError && error.code === "self") return { ok: false, failure: "self", detail: error.message };
+      return rosterFailure(error);
+    }
+    const raw: unknown = typeof data === "object" && data !== null ? Reflect.get(data, "people") : null;
+    const keys = parseKeyRemoval(typeof data === "object" && data !== null ? Reflect.get(data, "keys") : null);
+    if (!Array.isArray(raw) || keys === null) return { ok: false, failure: "invalid", detail: "person-remove returned an unexpected shape" };
+    const people = parseMembers(raw);
+    return { ok: true, settings: await this.rosterChanged(host.id, people), people, keys };
   }
 
   // ---------------------------------------------------------------------------
@@ -302,12 +413,20 @@ export class CloudSetupService {
    */
   async probe(args: CloudProbeArgs): Promise<CloudProbe> {
     const exec = args.automatic === true ? this.deps.exec : patientExecutor(this.deps.exec, this.deps.now);
-    if ("draft" in args) return this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null);
+    if ("draft" in args) return (await this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null)).result;
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
     if (host === undefined) return { reachable: false, reason: "unknown", detail: `no cloud computer with id ${args.id}` };
-    const result = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
+    const probed = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
+    const result = probed.result;
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
+    // 我被移除了：本机记着的「我」作废（设置页请我重新起名，起名时换新 id）
+    if (probed.removed && host.me !== null) {
+      const gone = host.me.id;
+      await this.mutate((config) => ({ ...config, hosts: config.hosts.map((h) => (h.id === host.id && h.me?.id === gone ? { ...h, me: null } : h)) }));
+    }
+    // 读到了名册（有 python3）：记进本机，连不上时卡上照样列
+    if (result.reachable && result.python3) await this.roster.seen(host.id, result.people, this.deps.now(), result.os);
     // 我在别的设备上改过名：本机记着的名字跟上（在别的云电脑上起名时拿它当默认值）
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
       const fresh = result.me;
@@ -326,10 +445,11 @@ export class CloudSetupService {
     claudeConfigDir: string | null,
     claudePath: string | null,
     identityId: string | null,
-  ): Promise<CloudProbe> {
+  ): Promise<{ result: CloudProbe; removed: boolean }> {
+    const only = (result: CloudProbe): { result: CloudProbe; removed: boolean } => ({ result, removed: false });
     const pre = await exec({ target: ssh, command: PREFLIGHT, timeoutMs: 20_000 });
     if (pre.timedOut || pre.spawnError !== null || pre.code === 255 || pre.code === null) {
-      return { reachable: false, reason: cloudUnreachableOf(pre), detail: (pre.spawnError ?? pre.stderr).trim().slice(0, 300) || `exit ${String(pre.code)}` };
+      return only({ reachable: false, reason: cloudUnreachableOf(pre), detail: (pre.spawnError ?? pre.stderr).trim().slice(0, 300) || `exit ${String(pre.code)}` });
     }
     const lines = pre.stdout.split("\n");
     const field = (prefix: string): string | null => {
@@ -340,20 +460,24 @@ export class CloudSetupService {
     const python3 = field("py3:") === "yes";
     if (!python3) {
       // 没有 python3：Orbita 的助手跑不了，名册与登录目录都查不出；连通性本身是好的
-      return { reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, loginDirs: [], loginDir: null };
+      return only({ reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, os: "unknown", loginDirs: [], loginDir: null });
     }
     let data: unknown;
     try {
       const helperPath = await ensureHelper(exec, ssh);
       data = await callHelper<unknown>(exec, ssh, helperPath, {
         cmd: "probe",
-        args: { ...(identityId === null ? {} : { identityId }), claudeConfigDir: claudeConfigDir ?? "", claudePath: claudePath ?? "" },
+        args: {
+          ...(identityId === null ? {} : { identityId, ...(await this.keysArg()) }),
+          claudeConfigDir: claudeConfigDir ?? "",
+          claudePath: claudePath ?? "",
+        },
       });
     } catch (error) {
-      if (error instanceof HelperTransportError) return { reachable: false, reason: error.unreachable, detail: error.detail };
-      return { reachable: false, reason: "unknown", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) };
+      if (error instanceof HelperTransportError) return only({ reachable: false, reason: error.unreachable, detail: error.detail });
+      return only({ reachable: false, reason: "unknown", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) });
     }
-    if (typeof data !== "object" || data === null) return { reachable: false, reason: "unknown", detail: "probe returned no object" };
+    if (typeof data !== "object" || data === null) return only({ reachable: false, reason: "unknown", detail: "probe returned no object" });
     const loginDirs = parseLoginDirs(Reflect.get(data, "loginDirs"));
     const helperHome = Reflect.get(data, "home");
     const helperClaude = Reflect.get(data, "claudePath");
@@ -364,17 +488,19 @@ export class CloudSetupService {
     const me = parsePerson(Reflect.get(data, "me"));
     const probedHome = typeof helperHome === "string" && helperHome !== "" ? helperHome : home;
     const retention = retentionOf(Reflect.get(data, "loginDirs"), loginDir, probedHome);
-    return {
+    const result: CloudProbe = {
       reachable: true,
       me: me !== null && me.id === identityId ? me : null,
-      people: parsePeople(Reflect.get(data, "people")),
+      people: parseMembers(Reflect.get(data, "people")),
       home: probedHome,
       claudePath: typeof helperClaude === "string" ? helperClaude : field("claude:"),
       python3: true,
+      os: parseCloudOs(Reflect.get(data, "os")),
       loginDirs,
       loginDir,
       ...(retention === undefined ? {} : { retention }),
     };
+    return { result, removed: identityId !== null && Reflect.get(data, "removed") === true };
   }
 
   /**
@@ -389,7 +515,7 @@ export class CloudSetupService {
     if (cached !== undefined && cached.key === this.probeKey(host) && this.deps.now() - cached.at < this.deps.probeTtlMs && cached.result.reachable) {
       result = cached.result;
     } else {
-      result = await this.probeTarget(this.deps.exec, host.ssh, null, host.claudePath, host.me?.id ?? null);
+      result = (await this.probeTarget(this.deps.exec, host.ssh, null, host.claudePath, host.me?.id ?? null)).result;
       this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     }
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };
@@ -497,6 +623,33 @@ export class CloudSetupService {
     this.deps.requestSidebarSync();
     return { ok: true };
   }
+}
+
+/** 改名册（mark-set / person-remove）失败时的原因 */
+function rosterFailure(error: unknown): { ok: false; failure: "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string } {
+  if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+  if (error instanceof HelperCallError) {
+    if (error.code === "last-manager" || error.code === "not-found" || error.code === "not-manager") return { ok: false, failure: error.code, detail: error.message };
+    if (error.code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+  }
+  return { ok: false, failure: "invalid", detail: error instanceof Error ? error.message : String(error) };
+}
+
+/** 助手回的钥匙那一半（过了 ssh 边界，再校验一遍）；不认得回 null */
+function parseKeyRemoval(raw: unknown): CloudKeyRemoval | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const state: unknown = Reflect.get(raw, "state");
+  if (state === "none-recorded" || state === "none-found") return { state };
+  if (state === "deleted" || state === "shared") {
+    const count: unknown = Reflect.get(raw, "count");
+    const least = state === "deleted" ? 1 : 0;
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= least ? { state, count } : null;
+  }
+  if (state === "failed") {
+    const detail: unknown = Reflect.get(raw, "detail");
+    return { state, detail: typeof detail === "string" ? detail.slice(0, 300) : "" };
+  }
+  return null;
 }
 
 function nameFailure(error: unknown): Extract<CloudNameResult, { ok: false }> {

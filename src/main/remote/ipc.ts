@@ -50,6 +50,8 @@ import type { RemoteNotesService } from "./notes.ts";
 import {
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
+  isCloudRemovePersonArgs,
+  isCloudSetMarkArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
   isCloudHostKeyTrustArgs,
@@ -75,6 +77,8 @@ import {
   type CloudUnlinkResult,
   type CloudListDirsResult,
   type CloudNameResult,
+  type CloudRemovePersonResult,
+  type CloudSetMarkResult,
   type CloudProbe,
   type CloudSettings,
   type CloudWorkspaceResult,
@@ -268,8 +272,11 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
     return fixture !== null ? fixture.remove(raw) : real().remove(raw);
   });
-  /** fixture 下起名 / 认领成功：像真实一支的「改完同步侧栏」一样，给这个窗口补推一份快照（「我」与署名跟着变） */
-  const pushFixture = (sender: WebContents, result: CloudNameResult): CloudNameResult => {
+  /**
+   * fixture 下起名 / 认领 / 设标记 / 移除成功：像真实一支的「改完同步侧栏」一样，给这个窗口补推一份快照
+   * （「我」与署名跟着变；被移除的人不再是留言的收件人，他的会话里只剩「只能看」那一句）
+   */
+  const pushFixture = <T extends { ok: boolean }>(sender: WebContents, result: T): T => {
     if (scene !== null && result.ok && !sender.isDestroyed()) sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
     return result;
   };
@@ -284,6 +291,18 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.adopt(raw);
     await new Promise((resolve) => setTimeout(resolve, 400));
     return pushFixture(event.sender, fixture.adopt(raw));
+  });
+  ipcMain.handle(remoteSetupChannels.setMark, async (event, raw: unknown): Promise<CloudSetMarkResult> => {
+    if (!isCloudSetMarkArgs(raw)) throw new Error("invalid set-mark args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.setMark(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return pushFixture(event.sender, fixture.setMark(raw));
+  });
+  ipcMain.handle(remoteSetupChannels.removePerson, async (event, raw: unknown): Promise<CloudRemovePersonResult> => {
+    if (!isCloudRemovePersonArgs(raw)) throw new Error("invalid remove-person args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removePerson(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return pushFixture(event.sender, fixture.removePerson(raw));
   });
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
