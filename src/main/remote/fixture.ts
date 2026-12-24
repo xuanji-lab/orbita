@@ -1125,6 +1125,36 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
     };
     return base;
   }
+  if (title.startsWith("Plot memorization ratio vs dataset size")) {
+    // 队友的一条：宽代码块、表格、很长的一行路径——右栏窄到 360 时看它不出横向滚动
+    const id = `${seed}-u0`;
+    const at = summary.lastActiveAt - 5 * 60_000;
+    base.records.push(
+      userItem(id, "Plot memorization ratio vs dataset size from results/mem_ratio_by_n.csv, log-scale x axis.", at),
+      assistantText(
+        `${seed}-a0`,
+        [
+          "Done. The plot is in `figures/mem_ratio_vs_n.pdf`; the numbers behind it:",
+          "",
+          "| n | mem ratio | FID |",
+          "|---|---|---|",
+          "| 500 | 0.62 | 31.8 |",
+          "| 5k | 0.31 | 12.4 |",
+          "| 50k | 0.02 | 4.1 |",
+          "",
+          "```python",
+          "fig, ax = plt.subplots(figsize=(4.2, 3.0)); ax.semilogx(df['n'], df['mem_ratio'], marker='o', label='memorization ratio (nearest-neighbour distance < 1/3 of second nearest)')",
+          "ax.set_xlabel('training set size n'); ax.set_ylabel('ratio'); ax.legend(); fig.savefig('figures/mem_ratio_vs_n.pdf', bbox_inches='tight')",
+          "```",
+          "",
+          "Raw runs: results/runs/2026-12-23T14-05-11_cifar10_n50000_seed2_dinov2_nearest_neighbour_distances.parquet",
+        ].join("\n"),
+        summary.lastActiveAt,
+      ),
+    );
+    base.authors.push({ recordId: id, author: summary.author });
+    return base;
+  }
   if (title === "Untitled") {
     return { ...base, failure: { failure: "unreadable", detail: "第 1 行：Unexpected token '\\u0000' in JSON at position 0（会话文件可能写到一半被截断）" } };
   }
