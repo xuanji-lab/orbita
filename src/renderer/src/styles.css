@@ -11383,9 +11383,25 @@ a.latex-setup-action {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 32 = 头像 24 + 间隔 --space-2 */
+/* 40 = 头像 32 + 间隔 --space-2 */
 .user-author[data-with-avatar] {
-  padding-right: var(--space-8);
+  padding-right: calc(var(--space-8) + var(--space-2));
+}
+/* 互联电脑上的会话：一条回答上方「哪个模型答的」（20px 型号头像 + 名字），离下面的回答比行距近一半 */
+.reply-model-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding-left: var(--content-hem);
+  margin-bottom: calc(-1 * var(--space-2));
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.reply-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .user-bubble-row {
   display: flex;

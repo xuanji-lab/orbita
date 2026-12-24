@@ -214,10 +214,10 @@ describe("成员卡", () => {
     deepStrictEqual(memberMenuOf(sam, [me, sam], null, "unnamed", true), []);
   });
   it("我自己：改我的名字；管理员另有取消我的管理员，唯一的一位照样列出但点不了；从不移除自己", () => {
-    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", true).map((i) => i.kind), ["rename-me", "step-down-blocked"]);
+    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", true).map((i) => i.kind), ["rename-me", "picture-me", "step-down-blocked"]);
     const other = member(SAM, "Sam Lee", { manager: true });
-    deepStrictEqual(memberMenuOf(me, [me, other], ME, "manager", true).map((i) => i.kind), ["rename-me", "step-down"]);
-    deepStrictEqual(memberMenuOf(member(ME, "Alex Lin"), [other, member(ME, "Alex Lin")], ME, "member", true).map((i) => i.kind), ["rename-me"]);
+    deepStrictEqual(memberMenuOf(me, [me, other], ME, "manager", true).map((i) => i.kind), ["rename-me", "picture-me", "step-down"]);
+    deepStrictEqual(memberMenuOf(member(ME, "Alex Lin"), [other, member(ME, "Alex Lin")], ME, "member", true).map((i) => i.kind), ["rename-me", "picture-me"]);
   });
   it("等着确认的那一件：名单变了、连不上、他不在了就作废", () => {
     const other = member(SAM, "Sam Lee", { manager: true });

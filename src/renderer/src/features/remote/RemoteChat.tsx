@@ -284,7 +284,7 @@ export function RemoteChat(props: {
     ),
   };
 
-  const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
+  const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   // 没等到结果的那几步怎么说：只有互联电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   return (
@@ -351,7 +351,7 @@ export function RemoteReader(props: { base: ChatSession; target: RemoteChatTarge
       />
     ),
   };
-  const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
+  const authors = useMemo(() => ({ authors: data.authors, me: target.me, host: target.host }), [data.authors, target.me, target.host]);
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : "others");
   return (
     <RemoteAuthorsContext.Provider value={authors}>

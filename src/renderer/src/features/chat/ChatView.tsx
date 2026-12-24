@@ -310,6 +310,7 @@ import {
   type CompactedRecord,
   type SessionMeta,
   type TranscriptRecord,
+  UNASSIGNED_PROVIDER_ID,
 } from "@shared/session";
 import type { FileTurnView, RevertRecord, UndoRecord } from "@shared/revert";
 import type { ReadOthersCard, RetryStatus } from "@shared/agent-ipc";
@@ -320,8 +321,13 @@ import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { scopeChipAction } from "./scope-chip.ts";
 import { RemoteAuthorsContext } from "../remote/remote-authors-context.ts";
-import { authorLabelOf, remoteTargetOfCloudCard, type RemoteChatTarget } from "../remote/remote-chat.ts";
+import { authorLabelOf, isPartialRecordId, remoteTargetOfCloudCard, type RemoteChatTarget } from "../remote/remote-chat.ts";
+import type { RemoteAuthor } from "@shared/remote-sessions";
+import { ModelAvatar } from "../settings/ModelAvatar";
+import { replyModelMarks, type ReplyModel } from "./reply-model.ts";
 import { PersonAvatar } from "../remote/PersonAvatar.tsx";
+import { pictureOf } from "../remote/person-picture-urls.ts";
+import { usePersonPictures } from "../remote/usePersonPictures.ts";
 
 /**
  * 展开体的贴底跟随：chat 级滚动（上方 ChatView）同款语义的缩小版——内容增长
@@ -2649,6 +2655,16 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
   const onUndoTurn = useStableCallback(props.onUndoTurn);
   const onRevertTo = useStableCallback(props.onRevertTo);
 
+  const remoteChat = useContext(RemoteAuthorsContext) !== null;
+  const historyReplyModels = useMemo(
+    () => (remoteChat ? replyModelMarks(historySegment.turnView, historySegment.records, isPartialRecordId) : null),
+    [remoteChat, historySegment.turnView, historySegment.records],
+  );
+  const tailReplyModels = useMemo(
+    () => (remoteChat ? replyModelMarks(tailTurnView, tailRecords, isPartialRecordId) : null),
+    [remoteChat, tailTurnView, tailRecords],
+  );
+
   // 行作用域：历史段一份（字段全稳定 ⇒ 历史行 memo 命中）、尾段一份（每帧重建）
   const historyScope = useMemo<RowScope>(
     () => ({
@@ -2681,8 +2697,10 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
       onOpenIntentPanel: props.onOpenIntentPanel,
       onOpenMemoryReview: props.onOpenMemoryReview,
       cutRef,
+      replyModels: historyReplyModels,
     }),
     [
+      historyReplyModels,
       historySegment,
       ledger,
       toolsRunning,
@@ -2733,8 +2751,10 @@ const TranscriptColumn = memo(function TranscriptColumn(props: {
       onOpenIntentPanel: props.onOpenIntentPanel,
       onOpenMemoryReview: props.onOpenMemoryReview,
       cutRef,
+      replyModels: tailReplyModels,
     }),
     [
+      tailReplyModels,
       tailTurnView,
       tailRecords,
       tailToolResults,
@@ -3318,6 +3338,8 @@ interface RowScope {
   onOpenMemoryReview?: () => void;
   /** 回退预演切点那条虚线的落点 */
   cutRef: React.RefObject<HTMLDivElement | null>;
+  /** 互联电脑上的会话：每条回答第一行上方画哪个模型答的（行 key → 模型）；本地会话是 null */
+  replyModels: ReadonlyMap<string, ReplyModel> | null;
 }
 
 /**
@@ -3430,6 +3452,7 @@ const TranscriptRow = memo(function TranscriptRow(props: {
     );
   }
   const doomed = props.doomed;
+  const replyModel = scope.replyModels?.get(entry.key);
   return (
     <Fragment>
       {props.isCut && (
@@ -3439,6 +3462,7 @@ const TranscriptRow = memo(function TranscriptRow(props: {
         </div>
       )}
       <div className={doomed ? "revert-doomed" : "revert-keep"} data-entry-key={entry.key} data-kind={entry.kind}>
+      {replyModel !== undefined && <ReplyModelLine model={replyModel} name={scope.channel.modelNameOf(replyModel.id)} />}
       {entry.kind === "turnOutputs" ? (
         <TurnOutputsBlock unit={entry} toolResults={scope.toolResults} sessionId={scope.sessionId} channel={scope.channel} />
       ) : entry.kind === "turnProcess" ? (
@@ -4711,6 +4735,20 @@ function TurnRollupLine(props: {
   );
 }
 
+/**
+ * 互联电脑上的会话里一条回答上方的一行：答这一条的模型的头像（20px）与名字。只加高度，不动回答的宽与左缘。
+ * Claude Code 的记录不带服务商（orbita:unassigned），头像第三级落在 Claude 的标上
+ */
+function ReplyModelLine(props: { model: ReplyModel; name: string }) {
+  const provider = props.model.provider === UNASSIGNED_PROVIDER_ID || props.model.provider === "unknown" ? "claude" : props.model.provider;
+  return (
+    <div className="reply-model-line" data-model={props.model.id}>
+      <ModelAvatar modelId={props.model.id} provider={{ kindId: provider, label: props.name }} size={20} />
+      <span className="reply-model-name">{props.name}</span>
+    </div>
+  );
+}
+
 /** 折叠行只收已落定轮次，成员永远不在流式——空集占位，避免每次渲染新建 Set */
 const EMPTY_STREAMING_IDS: ReadonlySet<string> = new Set<string>();
 
@@ -4731,13 +4769,15 @@ function PendingEchoRow(props: { blocks: readonly string[] }) {
   return <UserBubble item={item} revertDisabled />;
 }
 
-/** 远程会话里别人发的话：气泡右边一个方头像（与型号头像同形，24 = 单行列表里的型号头像）；没署名、我发的原样 */
-function AuthoredBubble(props: { author: string | null; children: React.ReactNode }) {
-  if (props.author === null) return <>{props.children}</>;
+/** 远程会话里署了名的话（别人的、我自己的）：气泡右边一个 32px 的方头像，有图画图；没署名的原样 */
+function AuthoredBubble(props: { author: RemoteAuthor | null; children: React.ReactNode }) {
+  const remoteAuthors = useContext(RemoteAuthorsContext);
+  const pictures = usePersonPictures();
+  if (props.author === null || remoteAuthors === null) return <>{props.children}</>;
   return (
     <div className="user-bubble-row">
       {props.children}
-      <PersonAvatar name={props.author} size={24} />
+      <PersonAvatar name={props.author.name} size={32} picture={pictureOf(pictures, remoteAuthors.host, props.author.id, remoteAuthors.me)} />
     </div>
   );
 }
@@ -4841,7 +4881,8 @@ function UserBubble(props: {
   }, [text, expanded]);
   // 远程会话（共享工作区）：别人发的话在气泡上方写名字（有设备名带上），气泡右边一个方头像；我发的、经 Orca / 命令行发的（没署名）不标
   const remoteAuthors = useContext(RemoteAuthorsContext);
-  const authorLabel = remoteAuthors === null ? null : authorLabelOf(remoteAuthors.authors.get(props.item.id), remoteAuthors.me);
+  const author = remoteAuthors?.authors.get(props.item.id) ?? null;
+  const authorLabel = remoteAuthors === null ? null : authorLabelOf(author, remoteAuthors.me);
   return (
     <div className="user-turn" data-clamped={!expanded && overflowing ? "true" : undefined}>
       {authorLabel !== null && <div className="user-author" data-with-avatar={hasText || undefined}>{authorLabel}</div>}
@@ -4892,7 +4933,7 @@ function UserBubble(props: {
         </div>
       )}
       {hasText && (
-        <AuthoredBubble author={authorLabel}>
+        <AuthoredBubble author={author}>
         <div className="user-bubble" data-quote-id={props.item.id} data-quote-role="user">
           {/* 折叠裁剪落在内容自己的 wrapper 上（无 padding / 边框）：裁剪边正好是
               第 4 行底边，第 5 行整体藏在裁剪线以下。旧实现把 maxHeight 加在气泡

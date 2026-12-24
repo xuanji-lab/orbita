@@ -322,6 +322,13 @@ type AssistantItem = Extract<TranscriptItem, { role: "assistant" }>;
  * 这段话（正文以它开头）就不再画，同一段话不出现两遍。
  * 没写完就停了的那段（partial.stopped）：装成一条 aborted 的 assistant——不再是流式帧，停在停下时的样子。
  */
+const PARTIAL_PREFIX = "partial:";
+
+/** 还在逐字长、没落成记录的那一条（transcriptWithPartial 造的）：它的模型是借上一条的，不算数 */
+export function isPartialRecordId(id: string): boolean {
+  return id.startsWith(PARTIAL_PREFIX);
+}
+
 export function transcriptWithPartial(
   records: readonly TranscriptItem[],
   partial: RemoteChatData["partial"],
@@ -342,7 +349,7 @@ export function transcriptWithPartial(
     ...(partial.thinking === "" ? [] : [{ type: "thinking" as const, thinking: partial.thinking }]),
     ...(partial.text === "" ? [] : [{ type: "text" as const, text: partial.text }]),
   ];
-  const id = `partial:${partial.turnId}:${records.length}`;
+  const id = `${PARTIAL_PREFIX}${partial.turnId}:${records.length}`;
   // 「回应中 / 工作了 N 秒」从这一轮最早的回答时刻算：借上一条记录（通常是这一轮的提问）的时间，
   // 但不早于回合开始——提问那条还没落进记录时，上一条是很久以前的旧回答，借它会算出离谱的计时
   const timestamp = Math.max(last?.timestamp ?? 0, turnStartedAt ?? 0);

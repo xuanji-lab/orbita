@@ -274,19 +274,20 @@ export type MemberMenuItem =
   | { kind: "revoke-invite" }
   | { kind: "remove" }
   | { kind: "rename-me" }
+  | { kind: "picture-me" }
   | { kind: "step-down" }
   | { kind: "step-down-blocked" };
 
 /**
  * 一个人身上的「···」菜单有哪几项（空 = 不出「···」）。都要连得上、看的是此刻的名单（连不上时的旧名单只读）：
- * - 我自己：谁都有「改我的名字」；我是管理员时另有「取消我的管理员」（唯一的一位时点不了、写明原因）；
+ * - 我自己：谁都有「改我的名字」与紧跟着的「换头像」；我是管理员时另有「取消我的管理员」（唯一的一位时点不了、写明原因）；
  * - 别人：只有管理员看得到——设为 / 取消管理员；不是管理员的人另有让他邀请 / 不再让他邀请（管理员总能邀请，不列）；
  *   最后是移除（另起一组）
  */
 export function memberMenuOf(target: CloudMember, people: readonly CloudMember[], meId: string | null, role: CloudRole, live: boolean): MemberMenuItem[] {
   if (!live || meId === null) return [];
   if (target.id === meId) {
-    const items: MemberMenuItem[] = [{ kind: "rename-me" }];
+    const items: MemberMenuItem[] = [{ kind: "rename-me" }, { kind: "picture-me" }];
     if (role === "manager" && target.manager) items.push({ kind: managersOf(people).length > 1 ? "step-down" : "step-down-blocked" });
     return items;
   }

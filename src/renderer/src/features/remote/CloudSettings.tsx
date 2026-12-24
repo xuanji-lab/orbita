@@ -73,6 +73,9 @@ import {
   type StatusFact,
 } from "./cloud-view.ts";
 import { PersonAvatar } from "./PersonAvatar.tsx";
+import { PictureChooser } from "./PictureChooser.tsx";
+import { pictureOf } from "./person-picture-urls.ts";
+import { usePersonPictures } from "./usePersonPictures.ts";
 import { osIconOf } from "./os-mark.ts";
 import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
@@ -651,6 +654,8 @@ function MembersSection(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<RemovalNotice | null>(null);
   const [asked, setAsked] = useState<PendingMember | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const pictures = usePersonPictures();
   const pending = pendingMemberOf(asked, props.people, props.meId, props.role, props.live);
   // 名单在底下变了、这次确认不作数了：清掉，免得之后条件又满足时冒出一条旧的
   useEffect(() => {
@@ -686,6 +691,8 @@ function MembersSection(props: {
           ];
         case "rename-me":
           return [{ id: item.kind, label: t.cloud.renameMe, onSelect: props.onRename }];
+        case "picture-me":
+          return [{ id: item.kind, label: words.changePicture, onSelect: () => setChoosing(true) }];
         case "step-down":
           return [{ id: item.kind, label: words.stepDownMe, onSelect: () => setAsked({ kind: "step-down", personId: person.id }) }];
         case "step-down-blocked":
@@ -693,6 +700,7 @@ function MembersSection(props: {
       }
     });
   const pendingPerson = pending === null ? undefined : props.people.find((person) => person.id === pending.personId);
+  const meName = props.people.find((person) => person.id === props.meId)?.name ?? null;
   return (
     <div className="cloud-section cloud-members" data-stale={props.staleSince !== null || undefined}>
       <div className="cloud-section-title">{words.title}</div>
@@ -705,7 +713,19 @@ function MembersSection(props: {
             .join(words.captionSeparator);
           return (
             <li key={person.id} className="cloud-person" data-busy={busy === person.id || undefined}>
-              <PersonAvatar name={person.name} size={32} />
+              {person.id === props.meId ? (
+                <button
+                  type="button"
+                  className="cloud-person-picture"
+                  aria-label={words.changePicture}
+                  title={words.changePicture}
+                  onClick={() => setChoosing(true)}
+                >
+                  <PersonAvatar name={person.name} size={32} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
+                </button>
+              ) : (
+                <PersonAvatar name={person.name} size={32} picture={pictureOf(pictures, props.computer.name, person.id, props.meId)} />
+              )}
               <span className="cloud-person-text">
                 <span className="cloud-person-name">{person.name}</span>
                 {caption !== "" && <span className="cloud-person-caption">{caption}</span>}
@@ -734,6 +754,7 @@ function MembersSection(props: {
           );
         })}
       </ul>
+      {choosing && meName !== null && <PictureChooser name={meName} onClose={() => setChoosing(false)} />}
       {pending !== null && pendingPerson !== undefined && (
         <div className="cloud-confirm cloud-member-confirm" role="alert">
           <span>
