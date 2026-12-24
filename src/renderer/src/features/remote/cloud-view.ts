@@ -160,12 +160,12 @@ export function statusStartsOpen(fact: StatusFact): boolean {
  * （managers = 管理员的名字，已经用顿号连好；空 = 名册看不出谁管，按管理员说）。连不上：照旧说连不上的原因。
  * 我还没起名的那一句恒是对我说的
  */
-export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: string, ssh: string, t: Messages): string {
+export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: string, ssh: string, computer: string, t: Messages): string {
   if (fact.kind === "checking") return t.cloud.status.checking;
   if (fact.kind === "ok") return t.cloud.status.ok;
   if (fact.kind === "offline") return fact.reason === "timeout" ? t.cloud.reason.timeout(ssh, fact.slow) : t.cloud.reason[fact.reason](ssh);
-  if (fact.kind === "unnamed" || viewer === "manager" || managers === "") return t.cloud.status.self[fact.kind];
-  return t.cloud.status.tell[fact.kind](managers);
+  if (fact.kind === "unnamed" || viewer === "manager" || managers === "") return t.cloud.status.self[fact.kind](computer);
+  return t.cloud.status.tell[fact.kind](managers, computer);
 }
 
 /**

@@ -170,7 +170,7 @@ export function parseRemoteConfig(raw: unknown, warn: (message: string) => void 
   if (raw["links"] !== undefined && !Array.isArray(raw["links"])) warn("[remote] links 不是数组，忽略");
   for (const entry of Array.isArray(raw["links"]) ? raw["links"] : []) {
     const link = parseLink(entry, hostIds, seenLinks);
-    if (link === null) warn(`[remote] 丢掉一条坏的或指向没有的云电脑的共享关联：${JSON.stringify(entry)?.slice(0, 200)}`);
+    if (link === null) warn(`[remote] 丢掉一条坏的或指向没有的互联电脑的共享关联：${JSON.stringify(entry)?.slice(0, 200)}`);
     else links.push(link);
   }
   return { hosts, links };

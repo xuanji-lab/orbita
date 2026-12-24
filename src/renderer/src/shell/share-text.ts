@@ -24,9 +24,9 @@ export function shareStateLine(link: CloudLinkView, now: number, t: Messages): s
     case "syncing":
       return t.share.state.syncing(link.pendingSessions);
     case "failing":
-      return t.share.state.failing(t.share.reason[link.failure?.reason ?? "helper"]);
+      return t.share.state.failing(t.share.reason[link.failure?.reason ?? "helper"](link.computerName));
     default:
-      return t.share.state[link.state];
+      return t.share.state[link.state](link.computerName);
   }
 }
 

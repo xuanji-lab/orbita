@@ -35,7 +35,7 @@ export function UnfinishedRow(props: {
       <span className="join-unfinished-name">{m.unfinished(name)}</span>
       {asking ? (
         <span className="row-trailing cloud-confirm join-unfinished-actions" role="alert">
-          <span>{m.dropAsk}</span>
+          <span>{m.dropAsk(name)}</span>
           <button type="button" className="pv-btn sm" disabled={busy} onClick={drop}>
             {m.drop}
           </button>

@@ -253,7 +253,7 @@ export function RemoteChat(props: {
         : composerState.kind === "mine"
           ? ""
           : target.isNew
-            ? t.remoteChat.placeholderNew
+            ? t.remoteChat.placeholderNew(target.host)
             : t.remoteChat.placeholder(target.workspaceName),
     disabled: composerState.kind !== "ready" || sending,
     // 发送键只在「我的回合」变成停止键（一次点击，同本地会话）；不是我的会话没有停
@@ -286,7 +286,7 @@ export function RemoteChat(props: {
         onOpenCloudSettings={props.onOpenCloudSettings}
       />
     ),
-    ...(foot.kind === "mine" ? {} : { replacement: <OthersFootView key={`${target.host}:${target.sessionId}`} foot={foot} post={props.notes.post} onOpenNotes={props.notes.onOpenAbout} /> }),
+    ...(foot.kind === "mine" ? {} : { replacement: <OthersFootView key={`${target.host}:${target.sessionId}`} host={target.host} foot={foot} post={props.notes.post} onOpenNotes={props.notes.onOpenAbout} /> }),
   };
 
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
@@ -404,7 +404,7 @@ function RemoteBar(props: {
   const t = useT();
   return (
     <span className="remote-bar">
-      {props.choice !== null && <RemoteChoosers value={props.choice.value} onChange={props.choice.onChange} />}
+      {props.choice !== null && <RemoteChoosers host={props.host} value={props.choice.value} onChange={props.choice.onChange} />}
       {props.foreign.kind === "mirror" ? (
         <span className="remote-marker" title={t.remoteMirror.barTip(props.workspace, props.host)}>
           <Icon name="monitor" size={13} strokeWidth={1.8} />
@@ -416,7 +416,7 @@ function RemoteBar(props: {
             <Icon name="server" size={13} strokeWidth={1.8} />
             {t.remoteChat.marker(props.host)}
           </span>
-          <span className="remote-autoexec" title={t.remoteChat.autoExecTip}>
+          <span className="remote-autoexec" title={t.remoteChat.autoExecTip(props.host)}>
             <Icon name="zap" size={12} strokeWidth={1.8} />
             {t.remoteChat.autoExec}
           </span>
@@ -448,11 +448,11 @@ function RemoteBar(props: {
  * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是云电脑上的 Claude Code 认的。
  * 第一项是「这台云电脑的默认」（什么都不传）
  */
-function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
+function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
   const t = useT();
   const { value } = props;
   const modelItems: MenuItem[] = [
-    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
+    { id: "default", label: t.remoteChat.modelMenuDefault(props.host), checked: value.model === null, onSelect: () => props.onChange({ ...value, model: null }) },
     ...REMOTE_MODEL_ALIASES.map((alias): MenuItem => ({
       id: alias,
       label: alias,
@@ -465,7 +465,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
     modelItems.push({ id: value.model, label: value.model, checked: true, onSelect: () => undefined });
   }
   const effortItems: MenuItem[] = [
-    { id: "default", label: t.remoteChat.modelMenuDefault, checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
+    { id: "default", label: t.remoteChat.modelMenuDefault(props.host), checked: value.effort === null, onSelect: () => props.onChange({ ...value, effort: null }) },
     ...REMOTE_EFFORTS.map((level): MenuItem => ({
       id: level,
       label: t.thinkingLevel(level, null),
@@ -480,7 +480,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
         placement="above"
         panelMinWidth={160}
         trigger={({ open, toggle }) => (
-          <Chip active={open} title={t.remoteChat.modelTip} onClick={toggle} chevron className="chip-model remote-choice">
+          <Chip active={open} title={t.remoteChat.modelTip(props.host)} onClick={toggle} chevron className="chip-model remote-choice">
             {value.model ?? t.remoteChat.modelDefault}
           </Chip>
         )}
@@ -503,7 +503,7 @@ function RemoteChoosers(props: { value: RemoteChoice; onChange: (next: RemoteCho
  * 别人的会话里输入框的位置：给他留言的一行小框（同留言视图的校验；Enter 发出，输入法组字中的 Enter 不算），
  * 发出去之后说一句留到哪里了（带「看留言」）；下面一句安静的「只能看」。写不了留言的只有那一句
  */
-function OthersFootView(props: { foot: Exclude<OthersFoot, { kind: "mine" }>; post: (text: string) => Promise<RemoteNotePostResult>; onOpenNotes: () => void }) {
+function OthersFootView(props: { host: string; foot: Exclude<OthersFoot, { kind: "mine" }>; post: (text: string) => Promise<RemoteNotePostResult>; onOpenNotes: () => void }) {
   const t = useT();
   const { foot } = props;
   const [text, setText] = useState("");
@@ -563,7 +563,7 @@ function OthersFootView(props: { foot: Exclude<OthersFoot, { kind: "mine" }>; po
           )}
           {outcome !== null && !outcome.ok && (
             <p className="remote-note-sent" data-bad="" role="alert">
-              {t.notes.postFailed[outcome.failure]}
+              {t.notes.postFailed[outcome.failure](props.host)}
             </p>
           )}
         </>
@@ -634,7 +634,7 @@ function RemoteNotices(props: {
       {failure !== null && (
         <DetailNotice
           tone="bad"
-          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing : t.remoteChat.unreadable}
+          text={failure.failure === "offline" ? offlineText(t, props.host, data) : failure.failure === "missing" ? t.remoteChat.missing(props.host) : t.remoteChat.unreadable}
           detail={failure.detail}
           exit={{ label: t.remoteChat.retry, onClick: props.onRetry }}
         />
@@ -648,7 +648,7 @@ function RemoteNotices(props: {
           tone="bad"
           icon="lock"
           // no-login = 发之前就知道登录明确过期了；回合真以认证失败结束（没登录 / 过期都可能）是 turnAuth
-          text={noLogin ? t.remoteChat.sendLoginExpired : t.remoteChat.turnAuth}
+          text={noLogin ? t.remoteChat.sendLoginExpired(props.host) : t.remoteChat.turnAuth(props.host)}
           detail={authDetail}
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
@@ -658,7 +658,7 @@ function RemoteNotices(props: {
         <DetailNotice
           tone="bad"
           icon="user"
-          text={t.remoteChat.sendNoName}
+          text={t.remoteChat.sendNoName(props.host)}
           detail={problem.detail}
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
@@ -673,6 +673,7 @@ function RemoteNotices(props: {
                   [props.failedChoice.model, props.failedChoice.effort === null ? null : t.thinkingLevel(props.failedChoice.effort, null)]
                     .filter((part): part is string => part !== null)
                     .join(" · "),
+                  props.host,
                 )}`
           }
           detail={data.turnFailure.detail}
@@ -684,7 +685,7 @@ function RemoteNotices(props: {
           icon="info"
           exit={props.undelivered.putBack === null ? undefined : { label: t.remoteChat.echoPutBack, onClick: props.undelivered.putBack }}
         >
-          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack : t.remoteChat.echoUndelivered}
+          {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack(props.host) : t.remoteChat.echoUndelivered(props.host)}
         </Notice>
       )}
       {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
@@ -701,10 +702,10 @@ function RemoteNotices(props: {
             tone="bad"
             text={
               problem.failure === "offline"
-                ? t.remoteChat.sendOffline
+                ? t.remoteChat.sendOffline(props.host)
                 : problem.failure === "spawn"
                   ? t.remoteChat.sendSpawn
-                  : t.remoteChat.sendUnknown
+                  : t.remoteChat.sendUnknown(props.host)
             }
             detail={problem.detail}
           />
@@ -779,7 +780,7 @@ export function RemoteLocalPanelNote(props: {
   }
   return (
     <div style={{ padding: "var(--space-3)" }}>
-      <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint}>
+      <PanelEmpty icon="server" hint={t.remoteChat.localPanelHint(props.host)}>
         {t.remoteChat.localPanel(props.host, what)}
       </PanelEmpty>
     </div>

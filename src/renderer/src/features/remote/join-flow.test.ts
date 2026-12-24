@@ -105,7 +105,7 @@ describe("每一步那一行：做完的说确立了什么，后面的说它是�
   it("zh：刚打开 / 停在第 3 步（与邀请一致）/ 第 4 步（以前确认过）", () => {
     const m = zh.cloud.join;
     const lines = (progress: JoinProgress) => STEPS.map((step) => stepLine(progress, step, m));
-    deepStrictEqual(lines(startProgress()), ["把同事发来的邀请整段贴进来，或者直接填地址。", "防止连到冒充的机器。", "把你的公钥交给管这台云电脑的人。", "同事看到的你。"]);
+    deepStrictEqual(lines(startProgress()), ["把同事发来的邀请整段贴进来，或者直接填地址。", "防止连到冒充的机器。", "把你的公钥交给管那台互联电脑的人。", "同事看到的你。"]);
     const atAdmit = applyProbe(trustedHost(applyProbe(startProgress(), off("host-key"), { candidate }), "invitation"), off("no-key"));
     deepStrictEqual(lines(atAdmit), ["找到了 dev@gpubox:2201。", "和邀请里写的一致。", null, "同事看到的你。"]);
     const known = applyProbe(startProgress(), up, { candidate });
@@ -121,7 +121,7 @@ describe("每一步那一行：做完的说确立了什么，后面的说它是�
   });
 
   it("标题：知道名字了是「加入 名字」（贴进来的邀请里带的、或找到的那台），否则「添加云电脑」", () => {
-    strictEqual(headingOf(startProgress(), null, zh.cloud.join, zh.cloud.add), "添加云电脑");
+    strictEqual(headingOf(startProgress(), null, zh.cloud.join, zh.cloud.add), "添加互联电脑");
     strictEqual(headingOf(startProgress(), "gpubox", zh.cloud.join, zh.cloud.add), "加入 gpubox");
     strictEqual(headingOf(applyProbe(startProgress(), off("no-key"), { candidate: { ...candidate, name: "lab" } }), "gpubox", en.cloud.join, en.cloud.add), "Join lab");
   });

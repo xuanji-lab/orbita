@@ -83,20 +83,20 @@ describe("云电脑状态：一件事、一个小点、一句话", () => {
     strictEqual(statusStartsOpen({ kind: "offline", reason: "timeout", slow: false }), true);
   });
   it("一句话站在看的人的位置：管理员说该做什么，成员说该告诉谁；连不上照旧说原因（中英原样）", () => {
-    strictEqual(statusLineOf({ kind: "ok" }, "member", "周航", "dev@x", zh), "云电脑状态：一切正常");
-    strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", zh), "Claude Code 登录过期了：到云电脑上重新登录");
-    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "周航", "dev@x", zh), "Claude Code 登录过期了，请告诉管理员周航");
-    strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", zh), "这台云电脑上没有装 Claude Code，请告诉管理员 Sam Lee");
+    strictEqual(statusLineOf({ kind: "ok" }, "member", "周航", "dev@x", "gpubox", zh), "状态：一切正常");
+    strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", "gpubox", zh), "Claude Code 登录过期了：到 gpubox 上重新登录");
+    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "周航", "dev@x", "gpubox", zh), "Claude Code 登录过期了，请告诉管理员周航");
+    strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", "gpubox", zh), "gpubox 上没有装 Claude Code，请告诉管理员 Sam Lee");
     // 名册看不出谁管：按管理员说
-    strictEqual(statusLineOf({ kind: "claude" }, "member", "", "dev@x", zh), zh.cloud.status.self.claude);
+    strictEqual(statusLineOf({ kind: "claude" }, "member", "", "dev@x", "gpubox", zh), zh.cloud.status.self.claude("gpubox"));
     // 还没起名恒是对我说
-    strictEqual(statusLineOf({ kind: "unnamed" }, "member", "周航", "dev@x", zh), zh.cloud.status.self.unnamed);
-    strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", zh), "连不上 dev@x：连接超时。");
+    strictEqual(statusLineOf({ kind: "unnamed" }, "member", "周航", "dev@x", "gpubox", zh), zh.cloud.status.self.unnamed("gpubox"));
+    strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", "gpubox", zh), "连不上 dev@x：连接超时。");
     // 超时里「连到了但没及时回应」：头一行按原话说是哪一种（下面的说明只给下一步）
     const slow = statusFactOf({ reachable: false, reason: "timeout", detail: "Connection timed out during banner exchange" });
     deepStrictEqual(slow, { kind: "offline", reason: "timeout", slow: true });
-    strictEqual(statusLineOf(slow, "manager", "", "dev@x", zh), zh.cloud.reason.timeout("dev@x", true));
-    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "Sam Lee", "dev@x", en), en.cloud.status.tell["login-expired"]("Sam Lee"));
+    strictEqual(statusLineOf(slow, "manager", "", "dev@x", "gpubox", zh), zh.cloud.reason.timeout("dev@x", true));
+    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "Sam Lee", "dev@x", "gpubox", en), en.cloud.status.tell["login-expired"]("Sam Lee"));
   });
 });
 

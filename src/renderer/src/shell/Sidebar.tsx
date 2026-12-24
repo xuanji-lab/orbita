@@ -1443,7 +1443,7 @@ function useNewSharedFlow(
     ];
     if (listing === null) items.push({ id: "loading", label: t.cloud.loadingDirs, icon: "loader-circle", fact: true });
     else if (!listing.ok) {
-      items.push({ id: "failed", label: t.cloud.dirsFailed[listing.failure], icon: "triangle-alert", fact: true, danger: true });
+      items.push({ id: "failed", label: t.cloud.dirsFailed[listing.failure](computer.name), icon: "triangle-alert", fact: true, danger: true });
       if (path !== null && path !== "/") items.push({ id: "up", label: t.cloud.up, icon: "arrow-up", keepOpen: true, onSelect: () => openFolder(computer, parentOf(path)) });
     } else {
       const here = listing.path;
@@ -1506,7 +1506,7 @@ function useNewSharedFlow(
         if (result.ok) {
           onChanged();
           onAdded(foldKeyForShared(target.computer.name, target.dir));
-        } else onNote(t.cloud.addFailed[result.failure]);
+        } else onNote(t.cloud.addFailed[result.failure](target.computer.name));
       })
       .catch((cause: unknown) => onNote(cause instanceof Error ? cause.message : String(cause)));
   };
@@ -1855,7 +1855,7 @@ function SharedWorkspaceGroup(props: {
             items={
               removeStep
                 ? [
-                    { id: "ask", label: t.cloud.removeWorkspaceAsk, fact: true },
+                    { id: "ask", label: t.cloud.removeWorkspaceAsk(workspace.host), fact: true },
                     { id: "cancel", label: t.cloud.cancel, icon: "x", keepOpen: true, onSelect: () => setRemoveStep(false) },
                     {
                       id: "confirm",
@@ -1868,7 +1868,7 @@ function SharedWorkspaceGroup(props: {
                           .then((result) =>
                             result.ok
                               ? props.onRemoved()
-                              : props.onNote(t.cloud.addFailed[result.failure], result.failure === "offline" ? workspace.host : undefined),
+                              : props.onNote(t.cloud.addFailed[result.failure](workspace.host), result.failure === "offline" ? workspace.host : undefined),
                           )
                           .catch((cause: unknown) => props.onNote(cause instanceof Error ? cause.message : String(cause))),
                     },
@@ -1897,8 +1897,8 @@ function SharedWorkspaceGroup(props: {
           />
           {me !== null && (
             <IconButton
-              label={t.remote.newHere}
-              title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere}
+              label={t.remote.newHere(workspace.host)}
+              title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere(workspace.host)}
               size={20}
               // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
               // 连不上时不开空会话，在节里说一句为什么

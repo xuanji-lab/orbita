@@ -374,6 +374,6 @@ export function authorLabelOf(author: RemoteAuthor | null | undefined, me: strin
  * 读到过一些、后来断了，照旧说连不上哪台
  */
 export function offlineText(t: Messages, host: string, data: RemoteChatData): string {
-  if (data.cachedAt !== null) return t.remoteChat.cachedOffline(relativeTime(data.cachedAt, t));
+  if (data.cachedAt !== null) return t.remoteChat.cachedOffline(host, relativeTime(data.cachedAt, t));
   return data.records.length === 0 ? t.remoteChat.neverOpenedOffline(host) : t.remoteChat.offline(host);
 }

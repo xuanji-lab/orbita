@@ -379,7 +379,7 @@ function FindStep(props: {
         )}
         {ok !== null && (ok.source === "invitation" || ok.source === "legacy") && (
           <span className="cloud-field-hint">
-            {ok.fingerprints.length > 0 ? m.understoodFingerprints(ok.fingerprints.length) : ok.unreadableFingerprints ? m.understoodUnreadable : m.understoodNoFingerprint}
+            {ok.fingerprints.length > 0 ? m.understoodFingerprints(ok.fingerprints.length, ok.name) : ok.unreadableFingerprints ? m.understoodUnreadable : m.understoodNoFingerprint}
           </span>
         )}
         {read.kind === "address-problem" && <AddressHint problem={read.problem} invalid={t.cloud.sshInvalid} />}
@@ -425,7 +425,7 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   return (
     <div className="join-admit" data-step="key">
       <p className="join-text">{m.keyNotYet(props.target.ssh)}</p>
-      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={m.yourKey} note={m.sendKey(props.target.invited)} />
+      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={m.yourKey} note={m.sendKey(props.target.invited, props.target.name)} />
       <p className="join-waiting" role="status">
         <Icon name="loader-circle" size={12} spin />
         <span>{m.waiting}</span>
@@ -458,7 +458,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
       <div className="cloud-unreach" role="alert" data-step="python3">
         <p className="cloud-unreach-why">
           <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-          <span>{c.python3}</span>
+          <span>{c.python3(target.name)}</span>
         </p>
         <button type="button" className="pv-btn sm cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
           <Icon name={props.busy ? "loader-circle" : "refresh-cw"} size={12} strokeWidth={1.8} spin={props.busy} />
@@ -467,7 +467,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
       </div>
     );
   }
-  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude : step.note === "login-expired" ? c.loginExpired : step.note === "login-unknown" ? t.cloud.loginUnknown : null;
+  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude(target.name) : step.note === "login-expired" ? c.loginExpired(target.name) : step.note === "login-unknown" ? t.cloud.loginUnknown : null;
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null;
   const hint =
@@ -497,9 +497,11 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
         }
         setSaving(false);
         if (outcome.failure === "taken") {
-          setProblem(others.length === 0 ? t.cloud.identityTaken(attempted) : `${t.cloud.identityTaken(attempted)} ${t.cloud.identityTakenAdopt}`);
+          setProblem(
+            others.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`,
+          );
           if (others.length > 0) setAdoptOpen(true);
-        } else setProblem(t.cloud.identityFailed[outcome.failure]);
+        } else setProblem(t.cloud.identityFailed[outcome.failure](target.name));
       })
       .catch((cause: unknown) => {
         setSaving(false);
@@ -556,7 +558,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
           </button>
           {adoptOpen && (
             <div className="cloud-field">
-              <span className="cloud-field-hint">{t.cloud.adoptIntro}</span>
+              <span className="cloud-field-hint">{t.cloud.adoptIntro(target.name)}</span>
               <div className="cloud-people">
                 {others.map((person) => (
                   <button key={person.id} type="button" className="pv-btn sm" disabled={saving} aria-pressed={adopting?.id === person.id} onClick={() => setAdopting(person)}>
@@ -568,7 +570,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
               {adopting !== null && (
                 <div className="cloud-adopt-confirm" role="alert">
                   <span>{t.cloud.adoptAsk(adopting.name, target.name)}</span>
-                  <span className="cloud-field-hint">{t.cloud.adoptUndo}</span>
+                  <span className="cloud-field-hint">{t.cloud.adoptUndo(target.name)}</span>
                   <span className="cloud-confirm">
                     <button type="button" className="notice-exit" disabled={saving} onClick={() => submit({ personId: adopting.id }, adopting.name)}>
                       {t.cloud.adoptConfirm(adopting.name)}

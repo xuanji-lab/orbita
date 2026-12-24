@@ -271,11 +271,11 @@ export class RemoteNotesService {
   private async resolve(hostName: string, workspaceId: string): Promise<Resolved> {
     const config = await this.deps.loadConfig();
     const host = config?.hosts.find((candidate) => candidate.name === hostName);
-    if (host === undefined) return { failure: "offline", detail: `no cloud computer named "${hostName}" in remote.json` };
+    if (host === undefined) return { failure: "offline", detail: `no linked computer named "${hostName}" in remote.json` };
     const snapshot = this.deps.getSnapshot();
     if (snapshot === null) return { failure: "offline", detail: "no sidebar snapshot yet (never synced)" };
     const workspace = snapshot.workspaces.find((candidate) => candidate.host === hostName && candidate.id === workspaceId);
-    if (workspace === undefined) return { failure: "missing", detail: `${workspaceId} is not a shared workspace on ${hostName}` };
+    if (workspace === undefined) return { failure: "missing", detail: `${workspaceId} is not a workspace on ${hostName}` };
     if (workspace.me === null || host.me === null || host.me.id !== workspace.me) {
       return { failure: "no-name", detail: `no name chosen on ${hostName} yet` };
     }
@@ -290,7 +290,7 @@ export class RemoteNotesService {
     const { host, workspace, me } = resolved;
     if (args.to === me) return { ok: false, failure: "invalid", detail: "a note cannot be addressed to its author" };
     if (args.to !== "everyone" && !workspace.notes.people.some((person) => person.id === args.to)) {
-      return { ok: false, failure: "unknown-recipient", detail: "no such person on this cloud computer" };
+      return { ok: false, failure: "unknown-recipient", detail: "no such person on this linked computer" };
     }
     if (args.about !== null && !workspace.sessions.some((session) => session.id === args.about)) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };

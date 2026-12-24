@@ -48,12 +48,12 @@ export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatF
       return Promise.resolve(chat.send({ ...ref, ...args }, { byAgent: true }));
     },
     stop: (ref, turnId) => {
-      if (!known(ref)) return Promise.resolve({ stopped: false, reason: "not-running", detail: "unknown shared workspace (fixture)" });
+      if (!known(ref)) return Promise.resolve({ stopped: false, reason: "not-running", detail: "unknown workspace (fixture)" });
       return Promise.resolve(chat.stop({ ...ref, turnId }));
     },
     outcome: (ref, turnId) => {
       if (!known(ref)) {
-        return Promise.resolve({ state: "ended", failure: { code: "failed", detail: `${ref.dir} is no longer a shared workspace (fixture)` }, finalText: null });
+        return Promise.resolve({ state: "ended", failure: { code: "failed", detail: `${ref.dir} is no longer a workspace (fixture)` }, finalText: null });
       }
       return Promise.resolve(chat.turnOutcome(ref, turnId));
     },

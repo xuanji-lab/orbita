@@ -559,7 +559,7 @@ function HandoffStopButton(props: { view: HandoffView }) {
           {error}
         </p>
       )}
-      <button type="button" className="card-btn" disabled={stopping} title={t.subSessions.handoff.stopTip} onClick={stop}>
+      <button type="button" className="card-btn" disabled={stopping} title={t.subSessions.handoff.stopTip(props.view.host)} onClick={stop}>
         <Icon name="octagon-x" size={12} strokeWidth={1.8} />
         {t.subSessions.handoff.stop}
       </button>

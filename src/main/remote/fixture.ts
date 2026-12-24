@@ -642,7 +642,7 @@ export class RemoteNotesFixture {
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
     if (args.to === me) return { ok: false, failure: "invalid", detail: "a note cannot be addressed to its author" };
     if (args.to !== "everyone" && !workspace.notes.people.some((p) => p.id === args.to)) {
-      return { ok: false, failure: "unknown-recipient", detail: "no such person on this cloud computer" };
+      return { ok: false, failure: "unknown-recipient", detail: "no such person on this linked computer" };
     }
     if (args.about !== null && !workspace.sessions.some((s) => s.id === args.about)) {
       return { ok: false, failure: "invalid", detail: "about must be a session in this shared workspace" };
@@ -1486,7 +1486,7 @@ export class RemoteChatFixture {
   send(args: RemoteSendArgs, options: { byAgent?: boolean } = {}): RemoteSendResult {
     if (args.text.includes("离线") || fixtureHostOffline(this.scene, args.host, Date.now())) return { started: false, failure: "offline", detail: FIXTURE_TIMEOUT };
     if (args.text.includes("没登录")) {
-      return { started: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired (/home/dev/.claude expired 2026-12-02)" };
+      return { started: false, failure: "no-login", detail: "the Claude Code login on this linked computer has expired (/home/dev/.claude expired 2026-12-02)" };
     }
     if (args.text.includes("起不来")) {
       return { started: false, failure: "spawn", detail: "bash: line 1: claude: command not found（退出码 127）" };
@@ -1951,7 +1951,7 @@ export class RemoteSetupFixture {
     const id = identity.local?.id ?? randomBytes(16).toString("hex");
     for (const [otherId, otherName] of identity.people) {
       if (otherId !== id && personNameKey(otherName) === personNameKey(name)) {
-        return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${otherName}` };
+        return { ok: false, failure: "taken", detail: `name already taken on this linked computer: ${otherName}` };
       }
     }
     identity.people.set(id, name);
@@ -1972,8 +1972,8 @@ export class RemoteSetupFixture {
     const identity = identityOf(host);
     const me = meOn(host);
     // 同助手：只听此刻的管理员（防过期的界面）
-    if (me !== null && !identity.managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this cloud computer" };
-    if (!identity.people.has(personId)) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    if (me !== null && !identity.managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
+    if (!identity.people.has(personId)) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     return { host, identity };
   }
 
@@ -1984,7 +1984,7 @@ export class RemoteSetupFixture {
     const marks = args.mark === "manager" ? target.identity.managers : target.identity.invite;
     if (args.value) marks.add(args.personId);
     else if (marks.has(args.personId)) {
-      if (args.mark === "manager" && marks.size <= 1) return { ok: false, failure: "last-manager", detail: "a cloud computer needs at least one manager" };
+      if (args.mark === "manager" && marks.size <= 1) return { ok: false, failure: "last-manager", detail: "a linked computer needs at least one manager" };
       marks.delete(args.personId);
     }
     return { ok: true, settings: this.get(), people: membersOf(target.host) };
@@ -1997,7 +1997,7 @@ export class RemoteSetupFixture {
     const { identity } = target;
     if (args.personId === meOn(target.host)) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
     if (identity.managers.has(args.personId) && identity.managers.size <= 1) {
-      return { ok: false, failure: "last-manager", detail: "a cloud computer needs at least one manager" };
+      return { ok: false, failure: "last-manager", detail: "a linked computer needs at least one manager" };
     }
     const name = identity.people.get(args.personId) ?? "";
     identity.people.delete(args.personId);
@@ -2024,11 +2024,11 @@ export class RemoteSetupFixture {
     if ("name" in args.identity) {
       const name = args.identity.name.trim();
       const clash = [...people.values()].find((other) => personNameKey(other) === personNameKey(name));
-      if (clash !== undefined) return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${clash}` };
+      if (clash !== undefined) return { ok: false, failure: "taken", detail: `name already taken on this linked computer: ${clash}` };
       me = { id: randomBytes(16).toString("hex"), name };
     } else {
       const name = people.get(args.identity.personId);
-      if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+      if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
       me = { id: args.identity.personId, name };
     }
     people.set(me.id, me.name);
@@ -2052,7 +2052,7 @@ export class RemoteSetupFixture {
     if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
     const identity = identityOf(entry.computer.name);
     const name = identity.people.get(args.personId);
-    if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     identity.local = { id: args.personId, name };
     return { ok: true, settings: this.get() };
   }

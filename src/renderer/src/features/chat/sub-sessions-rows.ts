@@ -410,7 +410,7 @@ export function handoffSecondLine(
       return line(view.lastLine ?? t.subSessions.rowStatus.done, "quiet");
     case "failed":
       // 分类是主信号；云电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
-      return line(view.failure?.code === "auth" ? words.failedAuth : words.failed, "danger");
+      return line(view.failure?.code === "auth" ? words.failedAuth(view.host) : words.failed(view.host), "danger");
     default:
       return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");
   }

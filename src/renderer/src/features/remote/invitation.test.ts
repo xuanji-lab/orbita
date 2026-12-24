@@ -40,6 +40,21 @@ describe("读邀请：Orbita 自己生成的那段话，中英两种都读得回
   });
 });
 
+describe("读邀请：改名前后的说法都认", () => {
+  it("旧说法 zh、旧说法 en、新说法 zh、新说法 en：读出来一模一样", () => {
+    const fields = (lines: readonly string[]): string => ["", ...lines, "地址：dev@gpubox:2201", `主机指纹：${FP_A}`, `主机指纹：${FP_B}`].join("\n");
+    const fieldsEn = (lines: readonly string[]): string => ["", ...lines, "Address: dev@gpubox:2201", `Host fingerprint: ${FP_A}`, `Host fingerprint: ${FP_B}`].join("\n");
+    const oldZh = `邀请你加入云电脑 gpubox。在 Orbita 里打开 设置 › 云电脑 › 添加云电脑，把这一整段话贴进去。\n${fields(["名称：gpubox"])}`;
+    const oldEn = `You're invited to the cloud computer gpubox. In Orbita, open Settings › Cloud computers › Add cloud computer and paste this whole message.\n${fieldsEn(["Name: gpubox"])}`;
+    const newZh = zh.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A, FP_B]);
+    const newEn = en.cloud.invite.message("gpubox", "dev@gpubox:2201", [FP_A, FP_B]);
+    strictEqual(newZh.startsWith("邀请你和 gpubox 互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑"), true);
+    strictEqual(newEn.startsWith("You're invited to link with gpubox. In Orbita, open Settings › Interconnect › Add linked computer"), true);
+    const expected = ok("dev@gpubox:2201", "gpubox", [FP_A, FP_B], "invitation");
+    for (const text of [oldZh, oldEn, newZh, newEn]) deepStrictEqual(readInvitation(text), expected, text);
+  });
+});
+
 function readKind(text: string, field: "name" | "ssh"): string | null {
   const read = readInvitation(text);
   return read.kind === "ok" ? read[field] : null;

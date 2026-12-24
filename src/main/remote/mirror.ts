@@ -530,7 +530,7 @@ export class MirrorService {
     }
     const config = await loadRemoteConfig(this.deps.configPath);
     const host = config?.hosts.find((candidate) => candidate.id === args.computerId);
-    if (host === undefined) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     const linkId = `lk-${randomBytes(8).toString("hex")}`;
     let workspaceName = "";

@@ -112,7 +112,7 @@ export function useLocalKey(): [LocalKey, () => void, (key: CloudPublicKey) => v
  * （以 SSH 目标里的账号在服务器上跑；目标没写账号时说「Orbita 登录用的账号」；目录路径不安全时只说、不给命令）；
  * 读不出时中性的一句、不给命令；够长时什么都不说
  */
-export function RetentionNotice(props: { retention: CloudRetention; home: string; account: string | null }) {
+export function RetentionNotice(props: { computer: string; retention: CloudRetention; home: string; account: string | null }) {
   const t = useT();
   const r = t.cloud.retention;
   const notice = retentionNoticeOf(props.retention.days);
@@ -122,7 +122,7 @@ export function RetentionNotice(props: { retention: CloudRetention; home: string
       <div className="cloud-retention" data-kind="unknown">
         <p className="cloud-retention-line">
           <Icon name="info" size={12} strokeWidth={1.8} />
-          <span>{r.unknown}</span>
+          <span>{r.unknown(props.computer)}</span>
         </p>
       </div>
     );
@@ -133,7 +133,7 @@ export function RetentionNotice(props: { retention: CloudRetention; home: string
     <div className="cloud-retention" data-kind="short">
       <p className="cloud-retention-line">
         <Icon name="clock" size={12} strokeWidth={1.8} />
-        <span>{r.short(notice.days, notice.isDefault)}</span>
+        <span>{r.short(notice.days, notice.isDefault, props.computer)}</span>
       </p>
       {command === null ? (
         <p className="cloud-retention-next">{r.noCommand}</p>

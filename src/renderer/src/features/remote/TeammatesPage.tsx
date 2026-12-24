@@ -220,7 +220,7 @@ function SessionsTab(props: {
   if (me === null) {
     return (
       <>
-        <PanelEmpty icon="user" hint={t.remote.needNameHint} exit={{ label: t.remote.needNameExit, onClick: props.onOpenCloudSettings }}>
+        <PanelEmpty icon="user" hint={t.remote.needNameHint(workspace.host)} exit={{ label: t.remote.needNameExit, onClick: props.onOpenCloudSettings }}>
           {t.remote.needName(workspace.host)}
         </PanelEmpty>
       </>

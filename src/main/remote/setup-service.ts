@@ -238,7 +238,7 @@ export class CloudSetupService {
   add(draft: CloudComputerDraft): Promise<CloudSettings> {
     return this.mutate((config) => {
       const name = draft.name.trim();
-      if (config.hosts.some((host) => host.name === name)) throw new Error(`a cloud computer named "${name}" already exists`);
+      if (config.hosts.some((host) => host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       const host: RemoteHostConfig = { id: newComputerId(), name, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, claudePath: null, me: null };
       return { ...config, hosts: [...config.hosts, host] };
     });
@@ -248,8 +248,8 @@ export class CloudSetupService {
     this.probes.delete(update.id);
     return this.mutate((config) => {
       const name = update.name.trim();
-      if (!config.hosts.some((host) => host.id === update.id)) throw new Error(`no cloud computer with id ${update.id}`);
-      if (config.hosts.some((host) => host.id !== update.id && host.name === name)) throw new Error(`a cloud computer named "${name}" already exists`);
+      if (!config.hosts.some((host) => host.id === update.id)) throw new Error(`no linked computer with id ${update.id}`);
+      if (config.hosts.some((host) => host.id !== update.id && host.name === name)) throw new Error(`a linked computer named "${name}" already exists`);
       return {
         ...config,
         // claudePath 不在契约里（手写配置才有）：编辑时原样保留
@@ -291,7 +291,7 @@ export class CloudSetupService {
    */
   async setName(args: CloudSetNameArgs): Promise<CloudNameResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let identityId = host.me?.id ?? newPersonId();
     let person: CloudPerson | null;
     let data: unknown;
@@ -323,7 +323,7 @@ export class CloudSetupService {
    */
   async adopt(args: CloudAdoptArgs): Promise<CloudNameResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let me: CloudPerson | null;
     let data: unknown;
     try {
@@ -333,7 +333,7 @@ export class CloudSetupService {
     } catch (error) {
       return nameFailure(error);
     }
-    if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+    if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
     await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.rememberMe(host.id, me) };
   }
@@ -366,7 +366,7 @@ export class CloudSetupService {
         const personId = args.identity.personId;
         data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "whoami", args: { identityId: personId, ...keys } });
         me = typeof data === "object" && data !== null ? parsePerson(Reflect.get(data, "me")) : null;
-        if (me === null || me.id !== personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+        if (me === null || me.id !== personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this linked computer" };
       }
     } catch (error) {
       return nameFailure(error);
@@ -407,7 +407,7 @@ export class CloudSetupService {
    */
   async setMark(args: CloudSetMarkArgs): Promise<CloudSetMarkResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     let data: unknown;
     try {
@@ -431,7 +431,7 @@ export class CloudSetupService {
    */
   async removePerson(args: CloudRemovePersonArgs): Promise<CloudRemovePersonResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     if (args.personId === host.me.id) return { ok: false, failure: "self", detail: "you cannot remove yourself" };
     let data: unknown;
@@ -468,7 +468,7 @@ export class CloudSetupService {
     if ("draft" in args) return (await this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null)).result;
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
-    if (host === undefined) return { reachable: false, reason: "unknown", detail: `no cloud computer with id ${args.id}` };
+    if (host === undefined) return { reachable: false, reason: "unknown", detail: `no linked computer with id ${args.id}` };
     const probed = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
     const result = probed.result;
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
@@ -574,7 +574,7 @@ export class CloudSetupService {
     // 只有「候选都明确过期」才拒；一个候选都没有（没有 ~/.claude 之类）= 看不出，用 claude 的默认登录照样起回合
     if (result.loginDir === null) {
       if (result.loginDirs.length === 0) return { ok: true, claudeConfigDir: null };
-      return { ok: false, failure: "no-login", detail: "the Claude Code login on this cloud computer has expired" };
+      return { ok: false, failure: "no-login", detail: "the Claude Code login on this linked computer has expired" };
     }
     const defaultDir = `${result.home.replace(/\/+$/, "")}/.claude`;
     return { ok: true, claudeConfigDir: result.loginDir.dir === defaultDir ? null : result.loginDir.dir };
@@ -588,7 +588,7 @@ export class CloudSetupService {
   async authorizeKey(args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> {
     if (!isCanonicalPublicKey(args.key)) return { ok: false, failure: "invalid", detail: "not a single canonical public key line" };
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     let data: unknown;
     try {
       const helperPath = await ensureHelper(this.deps.exec, host.ssh);
@@ -635,7 +635,7 @@ export class CloudSetupService {
 
   async listDirs(args: CloudListDirsArgs): Promise<CloudListDirsResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "missing", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "missing", detail: `no linked computer with id ${args.computerId}` };
     try {
       const listing = await listRemoteDirs(this.deps.exec, host.ssh, args.path);
       return { ok: true, path: listing.path, dirs: listing.entries, truncated: listing.truncated };
@@ -651,7 +651,7 @@ export class CloudSetupService {
 
   async addWorkspace(args: CloudAddWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const host = await this.hostById(args.computerId);
-    if (host === null) return { ok: false, failure: "not-found", detail: `no cloud computer with id ${args.computerId}` };
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${args.computerId}` };
     if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
     try {
       await addRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir, name: args.name.trim(), identityId: host.me.id });
@@ -665,7 +665,7 @@ export class CloudSetupService {
   async removeWorkspace(args: CloudRemoveWorkspaceArgs): Promise<CloudWorkspaceResult> {
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.name === args.host || candidate.id === args.host);
-    if (host === undefined) return { ok: false, failure: "not-found", detail: `no cloud computer named "${args.host}"` };
+    if (host === undefined) return { ok: false, failure: "not-found", detail: `no linked computer named "${args.host}"` };
     try {
       await removeRemoteWorkspace(this.deps.exec, host.ssh, { dir: args.dir });
     } catch (error) {

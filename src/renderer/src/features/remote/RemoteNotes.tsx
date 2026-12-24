@@ -109,7 +109,7 @@ export function RemoteNotes(props: {
     void api.remote
       .updateNote({ host: workspace.host, workspaceId: workspace.id, noteId: note.id, action })
       .then((result) => {
-        if (!result.ok) setProblem({ kind: "update", text: t.notes.updateFailed[result.failure], noName: result.failure === "no-name" });
+        if (!result.ok) setProblem({ kind: "update", text: t.notes.updateFailed[result.failure](workspace.host), noName: result.failure === "no-name" });
       })
       .catch((cause: unknown) => setProblem({ kind: "update", text: cause instanceof Error ? cause.message : String(cause), noName: false }));
   };
@@ -159,7 +159,7 @@ export function RemoteNotes(props: {
               </section>
             ))
           )}
-          {workspace.notes.truncated && <p className="notes-truncated">{t.notes.truncated}</p>}
+          {workspace.notes.truncated && <p className="notes-truncated">{t.notes.truncated(workspace.host)}</p>}
         </div>
       </div>
       {me !== null && (
@@ -174,7 +174,7 @@ export function RemoteNotes(props: {
                     : undefined
                 }
               >
-                {problem.kind === "post" ? t.notes.postFailed[problem.failure] : problem.text}
+                {problem.kind === "post" ? t.notes.postFailed[problem.failure](workspace.host) : problem.text}
               </Notice>
             )}
             <Compose
@@ -376,7 +376,7 @@ function Compose(props: {
       <div className="notes-compose-row">
         <span className="notes-compose-visibility">
           <Icon name="eye" size={12} strokeWidth={1.8} />
-          {t.notes.composeVisibility}
+          {t.notes.composeVisibility(workspace.host)}
         </span>
         {problem === "too-long" && <span className="notes-compose-bad">{t.notes.tooLong(over)}</span>}
         {problem === "bad-char" && <span className="notes-compose-bad">{t.notes.badChar}</span>}

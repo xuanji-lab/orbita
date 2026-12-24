@@ -229,7 +229,7 @@ def require_identity(home, args):
     # 写路径（起回合、登记工作区）必须有名字：名册里没有这个 id 就拒，不拿任何东西兜底
     identity_id = args.get("identityId")
     if me_of(read_people(home), identity_id) is None:
-        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+        raise HelperError("no-identity", "no name chosen on this linked computer yet")
     return {"id": identity_id}
 
 
@@ -294,9 +294,9 @@ def require_manager(entries, caller_id):
     # 防的是过期的界面：在另一台电脑上被取消了管理员，这边还显示成管理员、点了移除。回调用者那一条
     caller = next((entry for entry in roster_valid(entries) if entry["id"] == caller_id), None)
     if caller is None:
-        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+        raise HelperError("no-identity", "no name chosen on this linked computer yet")
     if caller.get("manager") is not True:
-        raise HelperError("not-manager", "you are no longer a manager on this cloud computer")
+        raise HelperError("not-manager", "you are no longer a manager on this linked computer")
     return caller
 
 
@@ -443,12 +443,12 @@ def cmd_mark_set(args):
         valid = roster_valid(entries)
         target = next((entry for entry in valid if entry["id"] == person_id), None)
         if target is None:
-            raise HelperError("not-found", "that person is no longer on this cloud computer")
+            raise HelperError("not-found", "that person is no longer on this linked computer")
         if value:
             target[mark] = True
         elif target.get(mark) is True:
             if mark == "manager" and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
-                raise HelperError("last-manager", "a cloud computer needs at least one manager")
+                raise HelperError("last-manager", "a linked computer needs at least one manager")
             del target[mark]
         return entries, {"people": members_of(entries)}
 
@@ -468,7 +468,7 @@ def cmd_name_set(args):
     key = name_key(name)
     home = os.path.expanduser("~")
     if identity_id in read_former(home):
-        raise HelperError("removed", "this identity was removed from this cloud computer")
+        raise HelperError("removed", "this identity was removed from this linked computer")
     keys = reported_keys(home, args)
 
     def mutate(entries):
@@ -479,7 +479,7 @@ def cmd_name_set(args):
                 continue
             other = clean_person_name(entry.get("name"))
             if other is not None and PERSON_ID_RE.match(str(entry.get("id"))) is not None and name_key(other) == key:
-                raise HelperError("name-taken", "name already taken on this cloud computer: " + other)
+                raise HelperError("name-taken", "name already taken on this linked computer: " + other)
         now = int(time.time() * 1000)
         if mine is None:
             mine = {"id": identity_id, "name": name, "createdAt": now, "updatedAt": now}
@@ -632,9 +632,9 @@ def cmd_person_remove(args):
         valid = roster_valid(entries)
         target = next((entry for entry in valid if entry["id"] == person_id), None)
         if target is None:
-            raise HelperError("not-found", "that person is no longer on this cloud computer")
+            raise HelperError("not-found", "that person is no longer on this linked computer")
         if target.get("manager") is True and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
-            raise HelperError("last-manager", "a cloud computer needs at least one manager")
+            raise HelperError("last-manager", "a linked computer needs at least one manager")
         name = clean_person_name(target.get("name"))
         theirs = entry_keys(target)
         remaining = [entry for entry in entries if entry.get("id") != person_id]
@@ -1225,7 +1225,7 @@ def cmd_start(args):
     # 不然任何路径都能被起回合）。登记的是 realpath，这里也用 realpath 比
     registered = [entry["dir"] for entry in read_workspaces(home)]
     if workspace_of(real, registered) is None:
-        raise HelperError("unknown-workspace", "dir is not inside any registered shared workspace")
+        raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
     directory = real
     if not is_uuid(sid):
         raise HelperError("invalid", "sessionId must be a UUID")
@@ -1566,7 +1566,7 @@ def cmd_transcript(args):
             return {"lines": [], "offset": 0, "size": 0, "live": live_out, "turns": turns}
         raise HelperError("not-found", "no transcript file for this session")
     if workspace_of(cwd, registered) is None:
-        raise HelperError("forbidden", "session is not inside any registered shared workspace")
+        raise HelperError("forbidden", "session is not inside any registered workspace")
     size = os.path.getsize(path)
     if offset > size:
         offset = size  # 文件不会变小（只追加）；真变小了（被换了）从头重读由调用方决定
@@ -1864,7 +1864,7 @@ def cmd_follow(args):
         registered = [entry["dir"] for entry in read_workspaces(home)]
         found, cwd = find_session_file(home, sid, registered)
         if found is not None and workspace_of(cwd, registered) is None:
-            raise HelperError("forbidden", "session is not inside any registered shared workspace")
+            raise HelperError("forbidden", "session is not inside any registered workspace")
         return found
 
     def recent_start():
@@ -2310,7 +2310,7 @@ def cmd_mirror_link(args):
     }
     target = next((entry for entry in read_workspaces(home) if entry["id"] == ws_id), None)
     if target is None:
-        raise HelperError("unknown-workspace", "no shared workspace with id " + ws_id)
+        raise HelperError("unknown-workspace", "no workspace with id " + ws_id)
     sweep_mirror_trash(home)
     directory = link_dir(home, link_id)
     ensure_dir0700(os.path.join(directory, "sessions"))
@@ -2385,7 +2385,7 @@ def cmd_mirror_push(args, data):
     sweep_mirror_trash(home)
     directory, link = owned_link(home, link_id, owner)
     if link.get("cloudWorkspaceId") not in cloud_workspace_ids(home):
-        raise HelperError("target-missing", "the shared workspace this link points at is no longer registered")
+        raise HelperError("target-missing", "the workspace this link points at is no longer registered")
     results = []
     with LinkLock(directory):
         # 锁里再确认关联还在：拿锁之前它可能刚被 mirror-unlink 改名进 .trash
@@ -2668,12 +2668,12 @@ def mirror_locate(home, link_id, ws_id, sid):
     # 关联与这条副本的 meta（打开前的校验）：目标共享工作区还在名单里、关联确实指向它、meta 在且像样。
     # 不在回 not-found（界面说「不再共享」），坏了回 unreadable；返回 (link, sessions_dir, meta)
     if ws_id not in cloud_workspace_ids(home):
-        raise HelperError("not-found", "the shared workspace is no longer registered")
+        raise HelperError("not-found", "the workspace is no longer registered")
     link, problem = reader_link(home, link_id)
     if link is None:
         raise HelperError("not-found" if problem == "missing" else "unreadable", "link " + problem)
     if link["cloudWorkspaceId"] != ws_id:
-        raise HelperError("not-found", "this link does not point at that shared workspace")
+        raise HelperError("not-found", "this link does not point at that workspace")
     sessions_dir = os.path.join(mirrors_root(home), link_id, "sessions")
     if not real_dir(sessions_dir):
         raise HelperError("not-found", "session copy missing")
@@ -3463,9 +3463,9 @@ def cmd_note_post(args):
     if to == me:
         raise HelperError("invalid", "a note cannot be addressed to its author")
     if to != "everyone" and to not in read_people(home):
-        raise HelperError("unknown-recipient", "no such person on this cloud computer")
+        raise HelperError("unknown-recipient", "no such person on this linked computer")
     if ws not in set(entry["id"] for entry in read_workspaces(home)):
-        raise HelperError("unknown-workspace", "no shared workspace with this id")
+        raise HelperError("unknown-workspace", "no workspace with this id")
 
     def build(_notes):
         return {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}

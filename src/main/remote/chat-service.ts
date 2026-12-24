@@ -336,7 +336,7 @@ export class RemoteChatService {
     }
     const workspace = snapshot.workspaces.find((candidate) => candidate.host === ref.host && candidate.dir === ref.dir);
     if (workspace === undefined) {
-      return { failure: "unknown-workspace", detail: `${ref.dir} is not a registered shared workspace on ${ref.host}` };
+      return { failure: "unknown-workspace", detail: `${ref.dir} is not a registered workspace on ${ref.host}` };
     }
     return { host, workspaceId: workspace.id };
   }

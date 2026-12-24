@@ -165,17 +165,17 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
   const detail = result.detail.slice(0, 200);
   switch (result.failure) {
     case "offline":
-      return `The cloud computer ${quoted(host)} can't be reached right now (${detail}). Nothing was started — try again later, or tell the user.`;
+      return `The linked computer ${quoted(host)} can't be reached right now (${detail}). Nothing was started — try again later, or tell the user.`;
     case "no-name":
-      return `The user has not chosen a name on the cloud computer ${quoted(host)} yet, so nothing can be started there. Tell the user to choose one in Settings › Cloud computers.`;
+      return `The user has not chosen a name on the linked computer ${quoted(host)} yet, so nothing can be started there. Tell the user to choose one in Settings › Interconnect.`;
     case "no-login":
-      return `Claude Code on the cloud computer ${quoted(host)} is not logged in (${detail}). Nothing was started; tell the user to log it in.`;
+      return `Claude Code on the linked computer ${quoted(host)} is not logged in (${detail}). Nothing was started; tell the user to log it in.`;
     case "unknown-workspace":
       return `${quoted(dir)} is no longer a registered shared workspace on ${quoted(host)}. Nothing was started.`;
     case "read-only":
       return `This cloud session is not the user's, so nothing can be sent to it (${detail}).`;
     case "spawn":
-      return `The cloud computer ${quoted(host)} could not start Claude Code (${detail}). Nothing is running.`;
+      return `The linked computer ${quoted(host)} could not start Claude Code (${detail}). Nothing is running.`;
   }
 }
 
@@ -255,17 +255,17 @@ export class HandoffService {
     const parent = await this.deps.sessions.readMeta(parentId);
     if (parent === null) return { ok: false, error: `Session ${parentId} was not found.` };
     if (parent.parentId !== undefined) {
-      return { ok: false, error: "This session is a sub-session; only a main session can hand work to a cloud computer." };
+      return { ok: false, error: "This session is a sub-session; only a main session can hand work to a linked computer." };
     }
     const title = action.title.replace(/\s+/g, " ").trim().slice(0, 120);
     const brief = action.brief.trim();
     if (title === "") return { ok: false, error: '"title" must not be empty.' };
     if (brief === "") return { ok: false, error: '"brief" must not be empty.' };
     if (action.model !== undefined && !isRemoteModel(action.model)) {
-      return { ok: false, error: `"model" ${quoted(action.model)} is not a Claude Code model name (an alias like opus / sonnet, or a full model id). Omit it to use the cloud computer's default.` };
+      return { ok: false, error: `"model" ${quoted(action.model)} is not a Claude Code model name (an alias like opus / sonnet, or a full model id). Omit it to use the linked computer's default.` };
     }
     if (action.effort !== undefined && !isRemoteEffort(action.effort)) {
-      return { ok: false, error: `"effort" must be one of ${REMOTE_EFFORTS.join(", ")}. Omit it to use the cloud computer's default.` };
+      return { ok: false, error: `"effort" must be one of ${REMOTE_EFFORTS.join(", ")}. Omit it to use the linked computer's default.` };
     }
     const records = await this.deps.store.list();
     const open = records.filter((record) => record.parentId === parentId && OPEN_STATES.has(record.state));
@@ -276,7 +276,7 @@ export class HandoffService {
       };
     }
     const workspaces = await this.deps.cloud.workspaces();
-    if (workspaces === null) return { ok: false, error: "No cloud computer is set up in this app, so there is nowhere to hand work to." };
+    if (workspaces === null) return { ok: false, error: "No linked computer is set up in this app, so there is nowhere to hand work to." };
     const picked = pickWorkspace(workspaces, action.workspace, action.host);
     if (!picked.ok) return picked;
     const workspace = picked.workspace;
@@ -318,9 +318,9 @@ export class HandoffService {
       ok: true,
       card: cardOf(record),
       text:
-        `Handed off to the cloud computer ${quoted(workspace.host)}, shared workspace ${quoted(workspace.name)} (${quoted(workspace.dir)}): ` +
+        `Handed off to the linked computer ${quoted(workspace.host)}, shared workspace ${quoted(workspace.name)} (${quoted(workspace.dir)}): ` +
         `a new cloud session (${ref.sessionId}) started there with your brief, signed as the user and marked as started by their agent. Hand-off id: ${record.id}. ` +
-        "It keeps running on the cloud computer even if this app quits or the computer sleeps. Its result (done / a question / failed) arrives later as a " +
+        "It keeps running on the linked computer even if this app quits or the computer sleeps. Its result (done / a question / failed) arrives later as a " +
         `<channel from="child"> block from this id — do not poll or wait for it; end this turn unless you have unrelated work. ` +
         "To answer its question or give it more work in the same cloud session, call reply_subsession with the hand-off id; check_handoff shows its state, stop_handoff stops it.",
     };
@@ -335,12 +335,12 @@ export class HandoffService {
     if (found.record.state === "running") await this.checkRecords([found.record], true);
     const record = (await this.deps.store.get(handoffId)) ?? found.record;
     const lines = [
-      `Hand-off ${quoted(record.title)} (id ${record.id}) on the cloud computer ${quoted(record.host)}, shared workspace ${quoted(record.workspaceName)} (${quoted(record.dir)}), cloud session ${record.sessionId}.`,
+      `Hand-off ${quoted(record.title)} (id ${record.id}) on the linked computer ${quoted(record.host)}, shared workspace ${quoted(record.workspaceName)} (${quoted(record.dir)}), cloud session ${record.sessionId}.`,
       `Started ${iso(record.createdAt)}. State: ${stateSentence(record)}`,
     ];
     if (record.unreachableSince !== null) {
       lines.push(
-        `The cloud computer can't be reached right now (since ${iso(record.unreachableSince)}); ` +
+        `The linked computer can't be reached right now (since ${iso(record.unreachableSince)}); ` +
           `${record.checkedAt === null ? "it has not been reached since the hand-off started" : `the state above is as of the last successful check at ${iso(record.checkedAt)}`}. Checking resumes on its own.`,
       );
     } else if (record.checkedAt !== null) {
@@ -361,7 +361,7 @@ export class HandoffService {
       const result = await this.deps.cloud.stop(refOf(record), record.turnId);
       if (!result.stopped) {
         if (result.reason === "offline") {
-          return { ok: false, error: `Could not stop it: the cloud computer ${quoted(record.host)} can't be reached (${result.detail.slice(0, 200)}). It may still be running there.` };
+          return { ok: false, error: `Could not stop it: the linked computer ${quoted(record.host)} can't be reached (${result.detail.slice(0, 200)}). It may still be running there.` };
         }
         if (result.reason === "read-only") return { ok: false, error: `Could not stop it: ${result.detail.slice(0, 200)}` };
         // not-running：这一轮刚好已经结束了——先把结局收下来（交回照常），不改成停
@@ -416,7 +416,7 @@ export class HandoffService {
       };
     }
     if (record.state === "running") {
-      return { ok: false, error: "This hand-off is still running on the cloud computer; its result will arrive as a channel block. Wait for it, or stop it with stop_handoff first." };
+      return { ok: false, error: "This hand-off is still running on the linked computer; its result will arrive as a channel block. Wait for it, or stop it with stop_handoff first." };
     }
     if (!OPEN_STATES.has(record.state)) {
       const open = (await this.deps.store.list()).filter((other) => other.parentId === parentId && OPEN_STATES.has(other.state));
@@ -540,13 +540,13 @@ export class HandoffService {
     const current = await this.deps.store.get(record.id);
     if (current === null || current.state !== "running" || current.turnId !== record.turnId) return null;
     const finalText = outcome.finalText === null ? undefined : outcome.finalText.slice(0, FINAL_TEXT_MAX);
-    const where = `Cloud hand-off ${quoted(record.title)} on the cloud computer ${quoted(record.host)} (shared workspace ${quoted(record.workspaceName)}, cloud session ${record.sessionId})`;
+    const where = `Cloud hand-off ${quoted(record.title)} on the linked computer ${quoted(record.host)} (shared workspace ${quoted(record.workspaceName)}, cloud session ${record.sessionId})`;
     let next: HandoffRecord;
     let message: ChannelMessage;
     const base = { id: this.newId(), from: "child" as const, author: "model" as const, delivery: "followUp" as const, createdAt: at };
     if (outcome.failure !== null || finalText === undefined) {
       const failure = outcome.failure ?? { code: "failed" as const, detail: "the turn ended without a final answer (it may have crashed or been killed)" };
-      const reason = failure.code === "auth" ? "Claude Code on the cloud computer is not logged in (its login expired)" : "the worker's turn failed";
+      const reason = failure.code === "auth" ? "Claude Code on the linked computer is not logged in (its login expired)" : "the worker's turn failed";
       next = { ...current, state: "failed", failure: { code: failure.code, detail: failure.detail.slice(0, 300) }, checkedAt: at, unreachableSince: null, ...(finalText === undefined ? {} : { finalText }) };
       message = {
         ...base,
@@ -702,13 +702,13 @@ function toView(record: HandoffRecord): HandoffView {
 function stateSentence(record: HandoffRecord): string {
   switch (record.state) {
     case "running":
-      return "running on the cloud computer.";
+      return "running on the linked computer.";
     case "done":
       return "finished.";
     case "blocked":
       return "blocked, waiting for an answer (continue it with reply_subsession).";
     case "failed":
-      return `failed (${record.failure?.code === "auth" ? "Claude Code on the cloud computer is not logged in" : "the turn failed"}${record.failure === undefined ? "" : `: ${record.failure.detail}`}).`;
+      return `failed (${record.failure?.code === "auth" ? "Claude Code on the linked computer is not logged in" : "the turn failed"}${record.failure === undefined ? "" : `: ${record.failure.detail}`}).`;
     case "stopped":
       return `stopped by ${record.stoppedBy === "user" ? "the user" : "you"}.`;
   }
@@ -736,7 +736,7 @@ function pickWorkspace(
   }
   const first = candidates[0];
   if (candidates.length > 1 || first === undefined) {
-    return { ok: false, error: `${quoted(wanted)} matches shared workspaces on several cloud computers (${candidates.map((workspace) => quoted(workspace.host)).join(", ")}); pass host to pick one.` };
+    return { ok: false, error: `${quoted(wanted)} matches shared workspaces on several linked computers (${candidates.map((workspace) => quoted(workspace.host)).join(", ")}); pass host to pick one.` };
   }
   return { ok: true, workspace: first };
 }

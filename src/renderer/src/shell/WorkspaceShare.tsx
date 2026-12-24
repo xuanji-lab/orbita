@@ -51,13 +51,13 @@ export function WorkspaceShare(props: {
 
   const fail = (cause: unknown): void => setNote(cause instanceof Error ? cause.message : String(cause));
 
-  const share = (computerId: string, cloudWorkspaceId: string): void => {
+  const share = (computer: CloudComputer, cloudWorkspaceId: string): void => {
     if (busy) return;
     setBusy(true);
     setNote(t.share.sharing);
     void api.remoteSetup
-      .linkWorkspace({ localWorkspaceId: local, computerId, cloudWorkspaceId })
-      .then((result) => setNote(result.ok ? null : t.share.failed[result.failure]))
+      .linkWorkspace({ localWorkspaceId: local, computerId: computer.id, cloudWorkspaceId })
+      .then((result) => setNote(result.ok ? null : t.share.failed[result.failure](computer.name)))
       .catch(fail)
       .finally(() => setBusy(false));
   };
@@ -96,7 +96,7 @@ export function WorkspaceShare(props: {
           hint: offline ? t.share.offline : unnamed ? t.share.needsName : undefined,
           disabled: offline || computer === undefined || busy,
           keepOpen: !unnamed,
-          onSelect: unnamed ? props.onOpenCloudSettings : () => computer !== undefined && share(computer.id, target.id),
+          onSelect: unnamed ? props.onOpenCloudSettings : () => computer !== undefined && share(computer, target.id),
         });
       }
     }
@@ -121,7 +121,7 @@ export function WorkspaceShare(props: {
       { id: "state", label: shareStateLine(current, props.now, t), fact: true },
     ];
     if (rejected) {
-      items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions), fact: true });
+      items.push({ id: "rejected", label: t.share.rejected(current.rejectedSessions, current.computerName), fact: true });
     }
     if (current.state === "failing" && current.failure?.reason === "no-name") {
       items.push({ id: "name", label: t.share.chooseName, icon: "user", onSelect: props.onOpenCloudSettings });
@@ -131,7 +131,7 @@ export function WorkspaceShare(props: {
       return [
         ...items,
         { id: "rule", label: "", rule: true },
-        { id: "ask", label: t.share.stopAsk, fact: true },
+        { id: "ask", label: t.share.stopAsk(current.computerName), fact: true },
         { id: "cancel", label: t.share.cancel, icon: "x", keepOpen: true, onSelect: () => setStopStep(false) },
         { id: "confirm", label: t.share.stopConfirm, icon: "trash-2", danger: true, keepOpen: true, disabled: busy, onSelect: stop },
         ...noteItem,
@@ -157,7 +157,7 @@ export function WorkspaceShare(props: {
       : t.share.statusTip(
           link.computerName,
           link.cloudWorkspaceName,
-          rejected ? `${shareStateLine(link, props.now, t)} · ${t.share.rejected(link.rejectedSessions)}` : shareStateLine(link, props.now, t),
+          rejected ? `${shareStateLine(link, props.now, t)} · ${t.share.rejected(link.rejectedSessions, link.computerName)}` : shareStateLine(link, props.now, t),
         );
   return (
     <Menu

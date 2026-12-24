@@ -212,7 +212,7 @@ export function CloudSettingsView(props: { now?: number }) {
                     if (!result.ok) {
                       // 界面过期了（我在另一台电脑上被取消了管理员）：重新探测一次，名单与菜单跟上
                       if (result.failure === "not-manager") apply(settings, [computer.id]);
-                      return t.cloud.members.failed[result.failure];
+                      return t.cloud.members.failed[result.failure](computer.name);
                     }
                     rosterChanged(computer.id, result.settings, result.people);
                     return null;
@@ -222,15 +222,15 @@ export function CloudSettingsView(props: { now?: number }) {
                   api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
                     if (!result.ok) {
                       if (result.failure === "not-manager") apply(settings, [computer.id]);
-                      return { text: t.cloud.members.failed[result.failure], bad: true, detail: "" };
+                      return { text: t.cloud.members.failed[result.failure](computer.name), bad: true, detail: "" };
                     }
                     rosterChanged(computer.id, result.settings, result.people);
                     const removed = t.cloud.members.removed;
                     const keys = result.keys;
-                    if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count), bad: false, detail: "" };
+                    if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count, computer.name), bad: false, detail: "" };
                     if (keys.state === "failed") return { text: removed.failed(person.name), bad: true, detail: keys.detail };
                     if (keys.state === "shared") return { text: removed.shared(person.name, keys.count), bad: true, detail: "" };
-                    return { text: removed[keys.state](person.name), bad: true, detail: "" };
+                    return { text: removed[keys.state](person.name, computer.name), bad: true, detail: "" };
                   })
                 }
               />
@@ -345,8 +345,12 @@ function IdentityEditor(props: {
       .then((outcome) => {
         if (outcome.ok) props.onDone(outcome.settings);
         else if (outcome.failure === "taken") {
-          setProblem(props.renaming || others.length === 0 ? t.cloud.identityTaken(attempted) : `${t.cloud.identityTaken(attempted)} ${t.cloud.identityTakenAdopt}`);
-        } else setProblem(t.cloud.identityFailed[outcome.failure]);
+          setProblem(
+            props.renaming || others.length === 0
+              ? t.cloud.identityTaken(attempted, computer.name)
+              : `${t.cloud.identityTaken(attempted, computer.name)} ${t.cloud.identityTakenAdopt}`,
+          );
+        } else setProblem(t.cloud.identityFailed[outcome.failure](computer.name));
       })
       .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false));
@@ -360,7 +364,7 @@ function IdentityEditor(props: {
     <div className="cloud-editor cloud-identity" data-computer={computer.id}>
       <div className="cloud-editor-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
       <p className="set-row-desc cloud-identity-intro">{props.renaming ? t.cloud.identityIntroRename(computer.name) : t.cloud.identityIntro(computer.name)}</p>
-      {!props.renaming && <p className="cloud-field-hint">{t.cloud.identityRequired}</p>}
+      {!props.renaming && <p className="cloud-field-hint">{t.cloud.identityRequired(computer.name)}</p>}
       <label className="cloud-field">
         <span>{t.cloud.identityLabel}</span>
         <span className="cloud-field-row">
@@ -392,7 +396,7 @@ function IdentityEditor(props: {
       {!props.renaming && others.length > 0 && (
         <div className="cloud-field">
           <span>{t.cloud.adoptTitle}</span>
-          <span className="cloud-field-hint">{t.cloud.adoptIntro}</span>
+          <span className="cloud-field-hint">{t.cloud.adoptIntro(computer.name)}</span>
           <div className="cloud-people">
             {others.map((person) => (
               <button
@@ -411,7 +415,7 @@ function IdentityEditor(props: {
           {adopting !== null && (
             <div className="cloud-adopt-confirm" role="alert">
               <span>{t.cloud.adoptAsk(adopting.name, computer.name)}</span>
-              <span className="cloud-field-hint">{t.cloud.adoptUndo}</span>
+              <span className="cloud-field-hint">{t.cloud.adoptUndo(computer.name)}</span>
               <span className="cloud-confirm">
                 <button
                   type="button"
@@ -479,7 +483,7 @@ function CloudCard(props: {
   const viewer = viewerOf(role, roster);
   const fact = statusFactOf(probe);
   const managerNames = members === null ? "" : managersOf(members.people).map((person) => person.name).join(t.cloud.members.nameSeparator);
-  const line = statusLineOf(fact, viewer, managerNames, computer.ssh, t);
+  const line = statusLineOf(fact, viewer, managerNames, computer.ssh, computer.name, t);
   const live = probe !== undefined && probe.reachable && probe.python3;
   return (
     <div className="cloud-item" data-editing={props.editing || undefined} data-open={open || undefined}>
@@ -780,13 +784,14 @@ function StatusSection(props: {
             {details.claude && (
               <>
                 <dt>{t.cloud.claude}</dt>
-                <dd data-bad>{t.cloud.claudeMissing}</dd>
+                <dd data-bad>{t.cloud.claudeMissing(computer.name)}</dd>
               </>
             )}
-            {details.login !== null && probe !== undefined && probe.reachable && <LoginRow probe={probe} how={details.login} now={props.now} t={t} />}
+            {details.login !== null && probe !== undefined && probe.reachable && <LoginRow probe={probe} computer={computer.name} how={details.login} now={props.now} t={t} />}
           </dl>
           {upkeep && probe.python3 && probe.retention !== undefined && (
             <RetentionNotice
+              computer={computer.name}
               retention={probe.retention}
               home={probe.home}
               account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null}
@@ -812,7 +817,7 @@ function StatusSection(props: {
           <div className="cloud-card-foot">
             {armed ? (
               <span className="cloud-confirm" role="alert">
-                <span>{t.cloud.removeAsk}</span>
+                <span>{t.cloud.removeAsk(computer.name)}</span>
                 <button type="button" className="notice-exit cloud-danger" onClick={props.onRemove}>
                   {t.cloud.removeConfirm}
                 </button>
@@ -838,7 +843,7 @@ function StatusSection(props: {
 }
 
 /** 登录一行（how 见 statusDetailsOf）：头一行已经在说登录（过期 / 看不出）时只补哪天过期、哪个目录 */
-function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; how: "full" | "expired-on" | "dir"; now: number; t: Messages }) {
+function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; computer: string; how: "full" | "expired-on" | "dir"; now: number; t: Messages }) {
   const { t } = props;
   const state = loginStateOf(props.probe);
   if (props.how === "expired-on" && state.kind === "expired") {
@@ -865,13 +870,13 @@ function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; how:
   return (
     <>
       <dt>{t.cloud.login}</dt>
-      <LoginFact probe={props.probe} now={props.now} t={t} />
+      <LoginFact probe={props.probe} computer={props.computer} now={props.now} t={t} />
     </>
   );
 }
 
 /** 登录一行的值：能用时只写有效到哪天；出了问题（过期）才写是哪个登录目录 */
-function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now: number; t: Messages }) {
+function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; computer: string; now: number; t: Messages }) {
   const { t } = props;
   const state = loginStateOf(props.probe);
   if (state.kind === "ok") {
@@ -885,8 +890,8 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now
     <dd data-bad>
       <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
       {state.latest === null || state.latest.expiresAt === null
-        ? t.cloud.loginExpiredNoDate
-        : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now))}
+        ? t.cloud.loginExpiredNoDate(props.computer)
+        : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now), props.computer)}
       {state.latest !== null && <span className="cloud-sub cloud-mono">{state.latest.dir}</span>}
     </dd>
   );
@@ -965,7 +970,7 @@ function CloudEditor(props: {
           <p className="cloud-test-ok" role="status">
             <Icon name="circle-check" size={13} strokeWidth={1.8} />
             {t.cloud.testOk}{" "}
-            {tested.claudePath === null ? t.cloud.claudeMissing : `${t.cloud.claude} ${t.cloud.claudeFound}`}
+            {tested.claudePath === null ? t.cloud.claudeMissing(props.initial.name) : `${t.cloud.claude} ${t.cloud.claudeFound}`}
           </p>
         ) : (
           <Unreachable
@@ -986,7 +991,7 @@ function CloudEditor(props: {
         <div className="cloud-field">
           <span>{t.cloud.loginDirLabel}</span>
           {probe === null || !probe.reachable ? (
-            <span className="cloud-field-hint">{t.cloud.loginDirTestFirst}</span>
+            <span className="cloud-field-hint">{t.cloud.loginDirTestFirst(props.initial.name)}</span>
           ) : (
             <div className="cloud-radios" role="radiogroup">
               <label>
@@ -1003,14 +1008,14 @@ function CloudEditor(props: {
                       : d.expiresAt === null
                         ? d.state === "usable"
                           ? t.cloud.loginDirSignedIn
-                          : t.cloud.loginExpiredNoDate
+                          : t.cloud.loginExpiredNoDate(props.initial.name)
                         : d.state === "usable"
                           ? t.cloud.loginDirUsable(shortDate(d.expiresAt, props.now))
                           : t.cloud.loginDirExpired(shortDate(d.expiresAt, props.now))}
                   </span>
                 </label>
               ))}
-              {noUsable && <span className="cloud-field-hint" data-bad>{t.cloud.loginExpiredNoDate}</span>}
+              {noUsable && <span className="cloud-field-hint" data-bad>{t.cloud.loginExpiredNoDate(props.initial.name)}</span>}
             </div>
           )}
         </div>

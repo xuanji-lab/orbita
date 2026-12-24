@@ -79,12 +79,12 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
         <span>{v.messageLabel}</span>
         {fingerprints === undefined ? (
           <span className="cloud-field-hint" role="status">
-            {v.fingerprintReading}
+            {v.fingerprintReading(computer.name)}
           </span>
         ) : (
           <>
             <CopyBox text={v.message(computer.name, computer.ssh, fingerprints)} prose />
-            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing}</span>}
+            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing(computer.name)}</span>}
           </>
         )}
       </div>
@@ -137,7 +137,7 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
       )}
       {outcome !== null && (
         <p className="cloud-key-text" data-bad={!outcome.ok || undefined} role="status" data-outcome={outcome.ok ? (outcome.added ? "added" : "already") : outcome.failure}>
-          {outcome.ok ? (outcome.added ? v.added(computer.name) : v.already(computer.name)) : v.failed[outcome.failure]}
+          {outcome.ok ? (outcome.added ? v.added(computer.name) : v.already(computer.name)) : v.failed[outcome.failure](computer.name)}
         </p>
       )}
       <div className="cloud-editor-foot">

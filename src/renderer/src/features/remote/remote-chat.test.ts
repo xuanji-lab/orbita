@@ -127,19 +127,19 @@ describe("本机缓存先显示（chunk.cached）", () => {
   });
 
   it("文案：检查中一句；连不上那句接上 relativeTime 的每种样子都通顺（中英两份原样）", () => {
-    strictEqual(en.remoteChat.checkingCloud, "Checking the cloud computer for updates…");
+    strictEqual(en.remoteChat.checkingCloud, "Checking the linked computer for updates…");
     strictEqual(zh.remoteChat.checkingCloud, "正在检查云端是否有更新…");
     const now = Date.now();
     const cases: [number, string, string][] = [
-      [now - 10_000, "Can't reach the cloud computer. This is what you saw just now.", "连不上云电脑，这是刚刚看到的内容。"],
-      [now - 5 * 60_000, "Can't reach the cloud computer. This is what you saw 5m ago.", "连不上云电脑，这是 5 分钟前看到的内容。"],
-      [now - 3 * 3_600_000, "Can't reach the cloud computer. This is what you saw 3h ago.", "连不上云电脑，这是 3 小时前看到的内容。"],
-      [now - 4 * 86_400_000, "Can't reach the cloud computer. This is what you saw 4d ago.", "连不上云电脑，这是 4 天前看到的内容。"],
-      [now - 400 * 86_400_000, "Can't reach the cloud computer. This is what you saw 400d ago.", "连不上云电脑，这是 400 天前看到的内容。"],
+      [now - 10_000, "Can't reach gpubox. This is what you saw just now.", "连不上 gpubox，这是刚刚看到的内容。"],
+      [now - 5 * 60_000, "Can't reach gpubox. This is what you saw 5m ago.", "连不上 gpubox，这是 5 分钟前看到的内容。"],
+      [now - 3 * 3_600_000, "Can't reach gpubox. This is what you saw 3h ago.", "连不上 gpubox，这是 3 小时前看到的内容。"],
+      [now - 4 * 86_400_000, "Can't reach gpubox. This is what you saw 4d ago.", "连不上 gpubox，这是 4 天前看到的内容。"],
+      [now - 400 * 86_400_000, "Can't reach gpubox. This is what you saw 400d ago.", "连不上 gpubox，这是 400 天前看到的内容。"],
     ];
     for (const [at, enText, zhText] of cases) {
-      strictEqual(en.remoteChat.cachedOffline(relativeTime(at, en)), enText);
-      strictEqual(zh.remoteChat.cachedOffline(relativeTime(at, zh)), zhText);
+      strictEqual(en.remoteChat.cachedOffline("gpubox", relativeTime(at, en)), enText);
+      strictEqual(zh.remoteChat.cachedOffline("gpubox", relativeTime(at, zh)), zhText);
     }
   });
 });
@@ -345,20 +345,20 @@ describe("offlineText：连不上时对话区底部那一句（2026-12-20）", (
   const failure = { failure: "offline" as const, detail: "ssh: connect to host gpubox port 22: Operation timed out" };
   it("显示着本机缓存：说那是多久前看到的", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, cachedAt: Date.now() - 2 * 60 * 60_000 };
-    strictEqual(offlineText(en, "gpubox", data), "Can't reach the cloud computer. This is what you saw 2h ago.");
-    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑，这是 2 小时前看到的内容。");
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach gpubox. This is what you saw 2h ago.");
+    strictEqual(offlineText(zh, "gpubox", data), "连不上 gpubox，这是 2 小时前看到的内容。");
   });
   it("没缓存、也什么都没读到（旧名单里点开、没在这台电脑上打开过）：说清楚为什么是空的", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, loading: false };
     strictEqual(
       offlineText(en, "gpubox", data),
-      "Can't reach cloud computer gpubox, and this session hasn't been opened on this computer before, so there's nothing to show yet.",
+      "Can't reach gpubox, and this session hasn't been opened on this computer before, so there's nothing to show yet.",
     );
-    strictEqual(offlineText(zh, "gpubox", data), "连不上云电脑 gpubox，这条会话也没在这台电脑上打开过，暂时没有内容可看。");
+    strictEqual(offlineText(zh, "gpubox", data), "连不上 gpubox，这条会话也没在这台电脑上打开过，暂时没有内容可看。");
   });
   it("这次读到过一些、后来断了：照旧说连不上哪台", () => {
     const data = { ...EMPTY_REMOTE_CHAT, failure, records: [{ id: "r1", role: "user" as const, content: [{ type: "text" as const, text: "x" }], timestamp: 1 }] };
-    strictEqual(offlineText(en, "gpubox", data), "Can't reach cloud computer gpubox.");
+    strictEqual(offlineText(en, "gpubox", data), "Can't reach gpubox.");
   });
 });
 
@@ -381,7 +381,7 @@ describe("停下留着的半截回复 × 连不上（2026-12-20）", () => {
     const cut = mergeRemoteRead(shown, offline);
     deepStrictEqual(cut.partial, stopped);
     strictEqual(cut.failure?.failure, "offline");
-    strictEqual(offlineText(en, "gpubox", cut), "Can't reach cloud computer gpubox.");
+    strictEqual(offlineText(en, "gpubox", cut), "Can't reach gpubox.");
     const back = mergeRemoteRead(cut, ok(null));
     strictEqual(back.partial, null);
     strictEqual(back.failure, null);

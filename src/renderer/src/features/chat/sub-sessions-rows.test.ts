@@ -278,8 +278,8 @@ describe("交给云电脑的那些（交接）", () => {
     strictEqual(down.tone, "warning");
     strictEqual(handoffSecondLine({ ...view, unreachableSince: 2000, checkedAt: null }, en, when).text, "can't reach · not checked yet");
     strictEqual(handoffSecondLine({ ...view, state: "blocked", lastLine: "用 v1 还是 v2？" }, zh, when).text, "用 v1 还是 v2？");
-    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "auth", detail: "401 Please run /login" } }, zh, when).text, "云电脑上的 Claude Code 登录失效了");
-    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "failed", detail: "Traceback ..." } }, zh, when).text, "云电脑上这一轮失败了");
+    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "auth", detail: "401 Please run /login" } }, zh, when).text, "gpubox 上的 Claude Code 登录失效了");
+    strictEqual(handoffSecondLine({ ...view, state: "failed", failure: { code: "failed", detail: "Traceback ..." } }, zh, when).text, "gpubox 上这一轮失败了");
     strictEqual(handoffSecondLine({ ...view, state: "stopped", stoppedBy: "agent" }, zh, when).text, "智能体停了它");
     strictEqual(handoffSecondLine({ ...view, state: "stopped", stoppedBy: "user" }, zh, when).text, zh.subSessions.stoppedByYou);
     // 交回了的不再说连不上：结果已经在手里

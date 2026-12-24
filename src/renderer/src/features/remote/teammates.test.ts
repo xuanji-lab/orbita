@@ -266,9 +266,9 @@ describe("连不上的云电脑（2026-12-20：同伴一行、同伴页带上旧
 
   it("同伴页页顶那一句：连不上哪台、为什么、会话与留言是多久前同步到的（与侧栏同一个「多久前」）；从没同步过另说；在线回 null", () => {
     const stale = workspace([], { connection: offline(Date.now() - 2 * HOUR) });
-    strictEqual(teammatesStaleLine(stale, en), "Can't reach cloud computer gpubox: connection timed out. These are the sessions and notes as last synced 2h ago.");
-    strictEqual(teammatesStaleLine(stale, zh), "连不上云电脑 gpubox：连接超时。这里是上次同步到的会话与留言，同步于 2 小时前。");
-    strictEqual(teammatesStaleLine(workspace([], { connection: offline(null) }), en), "Can't reach cloud computer gpubox: connection timed out. Never synced.");
+    strictEqual(teammatesStaleLine(stale, en), "Can't reach gpubox: connection timed out. These are the sessions and notes as last synced 2h ago.");
+    strictEqual(teammatesStaleLine(stale, zh), "连不上 gpubox：连接超时。这里是上次同步到的会话与留言，同步于 2 小时前。");
+    strictEqual(teammatesStaleLine(workspace([], { connection: offline(null) }), en), "Can't reach gpubox: connection timed out. Never synced.");
     strictEqual(teammatesStaleLine(workspace([]), en), null);
   });
 });

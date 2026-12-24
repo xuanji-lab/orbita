@@ -271,15 +271,15 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     fixture !== null ? fixture.get() : setup === null ? { computers: [] } : setup.get(),
   );
   ipcMain.handle(remoteSetupChannels.add, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerDraft(raw)) throw new Error("invalid cloud computer draft");
+    if (!isCloudComputerDraft(raw)) throw new Error("invalid linked computer draft");
     return fixture !== null ? fixture.add(raw) : real().add(raw);
   });
   ipcMain.handle(remoteSetupChannels.update, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerUpdate(raw)) throw new Error("invalid cloud computer update");
+    if (!isCloudComputerUpdate(raw)) throw new Error("invalid linked computer update");
     return fixture !== null ? fixture.update(raw) : real().update(raw);
   });
   ipcMain.handle(remoteSetupChannels.remove, (_e, raw: unknown): CloudSettings | Promise<CloudSettings> => {
-    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     return fixture !== null ? fixture.remove(raw) : real().remove(raw);
   });
   /**
@@ -414,7 +414,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     return fixture.authorizeKey(raw);
   });
   ipcMain.handle(remoteSetupChannels.hostFingerprints, async (_e, raw: unknown): Promise<CloudHostFingerprints> => {
-    if (!isCloudComputerId(raw)) throw new Error("invalid cloud computer id");
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     if (fixture === null) return setup === null ? [] : setup.hostFingerprints(raw);
     await new Promise((resolve) => setTimeout(resolve, 300));
     return fixture.hostFingerprints(raw);
@@ -425,7 +425,7 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
 const MIRROR_OFF = "workspace sharing service not available";
 
 /** 设置服务没建（理论上不会）时回这句（英文技术事实） */
-const SETUP_OFF = "cloud computer setup service not available";
+const SETUP_OFF = "linked computer setup service not available";
 
 /** 镜像会话的发话 / 停回这句（英文技术事实） */
 const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
@@ -451,7 +451,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   ipcMain.handle(remoteChatChannels.read, (_event, raw: unknown): RemoteReadResult | Promise<RemoteReadResult> => {
     if (!isRemoteReadArgs(raw)) throw new Error("invalid remote read args");
     if (fixture === null) return chat?.read(raw, raw.cursor) ?? { ok: false, failure: "offline", detail: CHAT_OFF };
-    if (!known(raw)) throw new Error("unknown shared workspace");
+    if (!known(raw)) throw new Error("unknown workspace");
     return fixture.read(raw, raw.cursor);
   });
   ipcMain.handle(remoteChatChannels.send, (_event, raw: unknown): RemoteSendResult | Promise<RemoteSendResult> => {
@@ -468,7 +468,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   ipcMain.handle(remoteChatChannels.stop, (_event, raw: unknown): RemoteStopResult | Promise<RemoteStopResult> => {
     if (!isRemoteStopArgs(raw)) throw new Error("invalid remote stop args");
     if (fixture === null) return chat?.stop(raw) ?? { stopped: false, reason: "offline", detail: CHAT_OFF };
-    if (!known(raw)) throw new Error("unknown shared workspace");
+    if (!known(raw)) throw new Error("unknown workspace");
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { stopped: false, reason: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.stop(raw);
@@ -501,7 +501,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
       if (!known(ref)) {
         const update: RemoteTranscriptUpdate = {
           ...ref,
-          result: { ok: false, failure: "offline", detail: "unknown shared workspace (fixture)" },
+          result: { ok: false, failure: "offline", detail: "unknown workspace (fixture)" },
         };
         sender.send(remoteChatChannels.transcript, update);
         return;

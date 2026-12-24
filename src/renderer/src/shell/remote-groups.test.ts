@@ -218,9 +218,9 @@ describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
 
   it("那一句：连不上哪台、为什么、下面是多久前同步到的名单（EN 两句之间有空格；ZH 纯中文）；从没同步过另说；在线回 null", () => {
     const stale = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
-    strictEqual(staleLine(stale, en), "Can't reach cloud computer gpubox: connection timed out. This is the list as last synced 2h ago.");
-    strictEqual(staleLine(stale, zh), "连不上云电脑 gpubox：连接超时。下面是上次同步到的名单，同步于 2 小时前。");
-    strictEqual(staleLine(ws("gpubox", "a1", offline(null)), en), "Can't reach cloud computer gpubox: connection timed out. Never synced.");
+    strictEqual(staleLine(stale, en), "Can't reach gpubox: connection timed out. This is the list as last synced 2h ago.");
+    strictEqual(staleLine(stale, zh), "连不上 gpubox：连接超时。下面是上次同步到的名单，同步于 2 小时前。");
+    strictEqual(staleLine(ws("gpubox", "a1", offline(null)), en), "Can't reach gpubox: connection timed out. Never synced.");
     strictEqual(staleLine(ws("gpubox", "a1", { status: "online", syncedAt: Date.now() }), en), null);
   });
 
@@ -238,7 +238,7 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
       status === "online" ? { status, syncedAt: 1 } : { status, triedAt: 2, reason: "timeout", syncedAt: 1 };
     return { id: `ws-${host}`, host, dir: `/srv/${host}`, name: host, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
   }
-  const refused = { text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
+  const refused = { text: "连不上 gpubox，现在没法在上面新开会话。", host: "gpubox", nav: "nav-1" };
 
   it("连不上时点了新开：那台还连不上、主区没换 → 留着", () => {
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
@@ -260,7 +260,7 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
 describe("sectionNavKey：去做别的了（新任务也算）", () => {
   type View = Parameters<typeof sectionNavKey>[0];
   const home: View = { overlay: null, remoteChat: null, teammates: null, local: null, files: null, newTask: 0 };
-  const refused = (nav: string) => ({ text: "连不上云电脑 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
+  const refused = (nav: string) => ({ text: "连不上 gpubox，现在没法在上面新开会话。", host: "gpubox", nav });
   const offline: RemoteWorkspace[] = [
     {
       id: "ws-g",
