@@ -1,8 +1,4 @@
-/**
- * 刚发出去的那句（remote-echo.ts）：发话成功到互联电脑记录里有它之间一直画着、只有一份、位置不动；运行态马上出来；
- * 这一轮结束了记录里始终没有它就说没送达；离开再回来还在。读结果的形状照 fixture（同真实一支）：
- * 发话成功后先是回合在跑、记录里还没有那一行，过几秒那一行与开场在写的回复一起出现。
- */
+/** 读结果的形状照 fixture：发话成功后先是回合在跑、记录里还没有那一行，过几秒那一行与开场在写的回复一起出现 */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -36,7 +32,6 @@ const read = (records: TranscriptItem[], turn: { turnId: string } | null, extra:
 });
 const TURN = { turnId: "0123456789ab" };
 
-/** RemoteChat 画出来的样子：往来消息（含那句与正在写的回复）、运行态 */
 function view(data: RemoteChatData, echo: RemoteEcho | null, now: number): { users: string[]; ids: string[]; running: string | null; phase: string | null } {
   const phase = echo === null ? null : echoPhase(echo, data, now);
   const turn = turnWithEcho(data, echo, phase);
@@ -57,12 +52,10 @@ describe("发出去到落进记录的空档（A1 / A2 / A3）", () => {
   test("发话成功那一刻起就画在最后、运行态用发话回的回合 id；记录里有了就换成真记录，同一个位置、只有一份", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     let echo: RemoteEcho | null = send(data, "把引理编号按出现顺序重排");
-    // 发话回来之后、下一次读还没回来：记录里没有它，互联电脑也还没说在跑
     let shown = view(data, echo, T0 + 10);
     assert.deepEqual(shown.users, ["整理附录 B 的引理编号", "把引理编号按出现顺序重排"]);
     assert.equal(shown.running, TURN.turnId);
     const at = shown.ids.length - 1;
-    // 重看：回合在跑，记录里还是没有那一行（claude -p 还在起）
     data = mergeRemoteRead(data, read(HISTORY, TURN));
     echo = observeEcho(echo, data);
     assert.equal(echo.seenRunning, true);
@@ -70,7 +63,6 @@ describe("发出去到落进记录的空档（A1 / A2 / A3）", () => {
     assert.deepEqual(shown.users, ["整理附录 B 的引理编号", "把引理编号按出现顺序重排"]);
     assert.equal(shown.running, TURN.turnId);
     assert.equal(shown.phase, "pending");
-    // 那一行落下来、开场那句开始写：真记录在同一个位置，只有一份，正在写的回复接在它后面
     data = mergeRemoteRead(data, read([...HISTORY, user("u1", "把引理编号按出现顺序重排", T0 + 3_000)], TURN, { partial: { turnId: TURN.turnId, text: "先把", thinking: "" } }));
     shown = view(data, echo, T0 + 3_000);
     assert.equal(shown.phase, "delivered");
@@ -180,7 +172,6 @@ describe("空档里停掉（D1）", () => {
     assert.equal(shown.running, null);
     assert.equal(shown.phase, "pending");
     assert.equal(shown.users.at(-1), "空档里停掉");
-    // 停了之后重看：没有回合、没有那一行
     const after = mergeRemoteRead(before, read(HISTORY, null));
     shown = view(after, echo, T0 + 1_500);
     assert.equal(shown.phase, "undelivered");

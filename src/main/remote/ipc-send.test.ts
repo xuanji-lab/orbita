@@ -1,10 +1,4 @@
-/**
- * remote:chat:send 的 IPC 处理：渲染端给的模型 / 思考档原样交给 RemoteChatService.send（不吞、不改），
- * 没给就不凭空多出字段；形状不对的在这一层就拒，碰不到 send。
- *
- * `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）——ipc-listeners.test.ts 同款做法。
- * 对话服务换成只记入参的假 RemoteChatService；不连任何互联电脑。
- */
+/** `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）。 */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { remoteChatChannels } from "../../shared/remote-sessions.ts";

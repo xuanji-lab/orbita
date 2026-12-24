@@ -1,8 +1,3 @@
-/**
- * 交接的 IPC —— 四层契约的第 2 层（契约在 shared/handoff.ts）。
- * list = 面板列这个发起会话名下的交接；stop = 面板里用户停；pending = renderer 起来后取「交回了、还没收到」的那些。
- * 推送：HandoffService 的 broadcast 经这里发给所有主窗口。
- */
 import { ipcMain } from "electron";
 import { handoffChannels, isHandoffStopArgs, type HandoffEvent, type HandoffPendingReport, type HandoffView } from "../../shared/handoff.ts";
 import { mainWindows } from "../window/main-windows.ts";

@@ -63,7 +63,7 @@ describe("人手点的连接：多等一会儿连上、超时再试一次、整�
   const answer = (stderr: string, code: number | null = 255, timedOut = false): SshExecResult => ({ code, stdout: "", stderr, timedOut, spawnError: null });
   const success: SshExecResult = { code: 0, stdout: "home:/home/dev\n", stderr: "", timedOut: false, spawnError: null };
 
-  /** 按顺序回 answers 的执行器；记下每一次的请求。可选：每次调用把假时钟往前拨 tick 毫秒 */
+  /** 可选：每次调用把假时钟往前拨 tick 毫秒 */
   function scripted(answers: SshExecResult[], clock?: { t: number; tick: number }) {
     const requests: SshExecRequest[] = [];
     const exec = (request: SshExecRequest): Promise<SshExecResult> => {
@@ -185,7 +185,6 @@ describe("controlSocketPath", () => {
     const a = controlSocketPath("100.64.0.10", "/tmp/orbita-ssh-501");
     assert.equal(a, controlSocketPath("100.64.0.10", "/tmp/orbita-ssh-501"));
     assert.notEqual(a, controlSocketPath("dev@100.64.0.10", "/tmp/orbita-ssh-501"));
-    // 只差端口的两台不共用一条连接
     assert.notEqual(controlSocketPath("dev@100.64.0.10", "/tmp/orbita-ssh-501"), controlSocketPath("dev@100.64.0.10:2201", "/tmp/orbita-ssh-501"));
     assert.notEqual(controlSocketPath("dev@100.64.0.10:2201", "/tmp/orbita-ssh-501"), controlSocketPath("dev@100.64.0.10:2202", "/tmp/orbita-ssh-501"));
     assert.ok(a.length < 86, `socket 路径要远低于 macOS 的 104 上限：${a.length}`);

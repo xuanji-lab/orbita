@@ -1,15 +1,8 @@
 /**
- * 远程会话的「看记录」：助手 transcript 命令的客户端 + jsonl → TranscriptItem 的转换 + 账本署名归因。
- *
- * 转换复用导入管线的同一条派生路径（claude-code.ts 清洗 → claude-legacy.ts 构造 Message →
- * importer.ts 的 entriesToRecords / withUserTexts），区别只在不落盘：pi entry 在内存里现包
- * （id 用序号、parentId 串直链），不碰本地会话库。
- *
- * 增量策略：**每次对「到目前为止的全部行」整份重转**，不做增量状态。理由：
- * - 正确性坑都在全局——用户回退重写会让已收的行作废（rewind）、排队消息要插到指定位置、
- *   工具调用与结果的配对可能跨两次增量；保留未决状态等于把 parseClaudeCodeSession 重写一遍；
- * - 成本可接受：只有来了新的完整行才重转（偏移没变 = 零工作），耗时见 remote-transcript 测试
- *   里的大会话实测（几千行 / 几 MB 级别，转换耗时可忽略，瓶颈在 ssh 往返）。
+ * 每次对「到目前为止的全部行」整份重转，不做增量状态：用户回退重写会让已收的行作废、排队消息要插到指定位置、
+ * 工具调用与结果的配对可能跨两次增量，保留未决状态等于把 parseClaudeCodeSession 重写一遍；
+ * 转换耗时可忽略，瓶颈在 ssh 往返。
+ * 转换复用导入管线的同一条派生路径，只是不落盘：pi entry 在内存里现包（id 用序号、parentId 串直链）。
  */
 import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -23,11 +16,6 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { requireNonNegativeInt, requireUuid } from "./validate.ts";
 
-// ---------------------------------------------------------------------------
-// 助手 transcript 命令的客户端
-// ---------------------------------------------------------------------------
-
-/** 账本里的一个回合（kind=start 的记录）：署名归因的原料 */
 export interface LedgerTurn {
   turnId: string;
   /** 回合开始的 epoch ms（包装进程记账的时刻，略早于用户行落盘） */
@@ -47,7 +35,6 @@ export interface LiveTurn {
 export interface HelperTranscript {
   /** 从请求偏移起的完整行（不含换行符；没读完时最后一行之后可能还有半行留在服务器） */
   lines: string[];
-  /** 下次从这个字节偏移接着读 */
   offset: number;
   size: number;
   live: LiveTurn | null;
@@ -108,19 +95,12 @@ export async function fetchTranscript(
   return { lines: rawLines.filter((line): line is string => typeof line === "string"), offset, size, live, turns };
 }
 
-// ---------------------------------------------------------------------------
-// jsonl 行 → TranscriptItem（全内存，不落盘）
-// ---------------------------------------------------------------------------
-
 /** Claude Code 在被打断的会话续跑时自己注入的一来一回（isMeta 提示 + 它的应答），对人没有信息量 */
 const RESUME_PROMPT_TEXT = "Continue from where you left off.";
 const RESUME_ANSWER_TEXT = "No response requested.";
 
 /**
- * 把那对续跑问答从原始行里剔掉（在清洗之前）。规则收窄到不误伤：
- * - 提示行：isMeta 的用户行、文本恰好是那句续跑提示（isMeta = 不是人写的）；
- * - 应答行：assistant 文本行、parentUuid 指向那条提示行、内容恰好只有那句应答。
- * 只剔应答行就够了——提示行进清洗后是 isMeta（display null），本就不进 transcript；
+ * 只剔应答行就够了：提示行进清洗后是 isMeta（display null），本就不进 transcript；
  * 但应答行是正常 assistant 行，不剔会显示成一条没头没尾的「No response requested.」。
  */
 export function dropResumeExchangeLines(lines: readonly string[]): string[] {
@@ -170,12 +150,10 @@ export function dropResumeExchangeLines(lines: readonly string[]): string[] {
 }
 
 export interface RemoteTranscriptData {
-  /** 可渲染记录：与本地会话的 ChatSession.transcript 同一个形状（pi TranscriptItem）。
-      远程没有压缩界碑 / 通道标记等 Orbita 自己的记录类型（那些只从 pi entry 来，这里不造） */
+  /** 远程没有压缩界碑 / 通道标记等 Orbita 自己的记录类型（那些只从 pi entry 来，这里不造） */
   records: TranscriptItem[];
   title: string | null;
   cwd: string | null;
-  /** 清洗统计（坏行 / 回退 / 排队消息 / 合成错误），排查用 */
   stats: { badLines: number; rewinds: number; queued: number; apiErrors: number };
 }
 
@@ -185,11 +163,7 @@ function isTranscriptItem(record: { role: string }): record is TranscriptItem {
   return record.role === "user" || record.role === "assistant" || record.role === "tool";
 }
 
-/**
- * 到目前为止的全部完整行 → 可渲染记录。与导入管线同一套清洗与派生（见文件头）；
- * 用户行里「不显示」的（isMeta 注入、通知等，displays 为 null）按导入同款规则滤掉，
- * 显示的换成用户原文。
- */
+/** 用户行里「不显示」的（isMeta 注入、通知等，displays 为 null）按导入同款规则滤掉，显示的换成用户原文。 */
 export function recordsFromClaudeCodeLines(rawLines: readonly string[]): RemoteTranscriptData {
   const lines = dropResumeExchangeLines(rawLines);
   const session = parseClaudeCodeSession(lines.join("\n"));
@@ -202,9 +176,7 @@ export function recordsFromClaudeCodeLines(rawLines: readonly string[]): RemoteT
     message,
   }));
   // userRowIndexes 的第 i 项是「第 i 条 user 消息来自 rows 里哪一行」——i 是 user 消息的序号，
-  // 不是 messages 里的下标（assistant / toolResult 也占下标）。entry id 必须按 user 消息的
-  // 实际下标取，拿序号当 id 会把原文与隐藏标记贴到别的消息上（2026-12-05 联调实抓：
-  // isMeta 续跑行的序号贴到了前一条用户消息上，那句用户原文被隐藏、续跑提示自己反而显示出来）
+  // 不是 messages 里的下标。entry id 必须按实际下标取，拿序号当 id 会把原文与隐藏标记贴到别的消息上
   const userEntryIds = messages.flatMap((message, index) => (message.role === "user" ? [`m${index}`] : []));
   const hidden = new Set<string>();
   const texts = new Map<string, string>();
@@ -225,10 +197,6 @@ export function recordsFromClaudeCodeLines(rawLines: readonly string[]): RemoteT
     stats: session.stats,
   };
 }
-
-// ---------------------------------------------------------------------------
-// 账本回合 → 用户消息的署名
-// ---------------------------------------------------------------------------
 
 function userTextOf(record: TranscriptItem): string {
   if (record.role !== "user") return "";

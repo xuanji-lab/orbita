@@ -1,9 +1,4 @@
-/**
- * 复现路径的界面那一半（2026-12-20）：fixture-unseen.test.ts 验过满载 fixture + 本机缓存推出来的那串读结果——
- * 缓存那一推（没有运行态、最后一步没有结果）→ 连不上 → 连回来整份、在跑。这里用同样形状的读结果，按 RemoteChat
- * 同一个顺序（mergeRemoteRead → remoteComposerState → splitRecords → interruptedToolCallIds + remoteUnansweredCalls）
- * 串起来，验对话区说什么：没被确认时不说「被你打断」，确认后换回真状态；别人的断在半路说「已中断」。
- */
+/** 读结果与 fixture-unseen.test.ts 验过的那串同一个形状，按 RemoteChat 同一个顺序串起来。 */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -41,13 +36,12 @@ const result = (id: string, callId: string, command: string): TranscriptItem => 
   isError: false,
 });
 
-/** 离开时那一份：头一步有结果，最后一步发出去、结果还没回 */
+/** 头一步有结果，最后一步发出去、结果还没回 */
 const LEFT = [user("u0", "跑 CIFAR-10 记忆化实验"), call("a0", "c0", "nvidia-smi"), result("t0", "c0", "nvidia-smi"), call("a1", "c1", "python train.py --n 500")];
 const CACHED: RemoteReadResult = { ok: true, records: LEFT, authors: [], reset: true, cursor: "", turn: null, turnFailure: null, cached: { confirmedAt: 1000 } };
 const OFFLINE: RemoteReadResult = { ok: false, failure: "offline", detail: "ssh: connect to host gpubox port 22: Operation timed out" };
 const BACK: RemoteReadResult = { ok: true, records: LEFT, authors: [], reset: true, cursor: "g1:4", turn: TURN, turnFailure: null };
 
-/** RemoteChat 交给对话区的：这一轮在不在跑、哪几步判成「结果不会来了」、怎么说 */
 function view(data: RemoteChatData, owner: "mine" | "others" | "mirror"): { turnActive: boolean; unanswered: string[]; mode: UnansweredCalls } {
   const composer = remoteComposerState(data, owner !== "mine");
   const turn = composer.kind === "mine" || composer.kind === "read-only" ? composer.turn : null;

@@ -1,7 +1,3 @@
-/**
- * 互联电脑会话的模型与思考档（remote-choice.ts）：按互联电脑 + 共享工作区记在这台电脑上、默认是互联电脑的默认、
- * 读回来的坏值当没选、发话入参里默认的不带；哪些会话出这两个选择（只有我自己的）。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";

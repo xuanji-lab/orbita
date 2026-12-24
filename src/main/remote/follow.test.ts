@@ -16,7 +16,6 @@ import { NO_NOTES } from "./notes.ts";
 const SID = "cccccccc-3333-4333-8333-cccccccccccc";
 const SID2 = "dddddddd-3333-4333-8333-dddddddddddd";
 const HOST = "本地扮演的服务器";
-/** 测试里的 follow：30ms 一轮、0.3 秒心跳 */
 const FAST = { pollMs: 30, heartbeatSec: 0.3 };
 
 function alive(pid: number): boolean {
@@ -32,7 +31,7 @@ async function waitGone(pid: number, what: string): Promise<void> {
   await waitFor(async () => !alive(pid), 5000, what);
 }
 
-/** 包一层流式执行器：记下每条连接的句柄与远端 follow 的 pid（来自 hello） */
+/** 远端 follow 的 pid 来自 hello */
 function tapStreamer(inner: SshStreamer): { streamer: SshStreamer; handles: SshStream[]; pids: number[]; connects: () => number } {
   const handles: SshStream[] = [];
   const pids: number[] = [];
@@ -72,7 +71,7 @@ async function makeRig(): Promise<Rig> {
   const meId = testPersonId("a");
   await nameOnRig(rig, meId, "Alex");
   await addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: meId });
-  // SID 是我经 Orbita 开的会话：只有开它的人能续（助手按账本认主人）
+  // 只有开它的人能续（助手按账本认主人）
   await ownSessionOnRig(rig, SID, meId);
   const claudePath = await installStreamingFakeClaude(rig, join(rig.root, "record.txt"));
   const config: RemoteConfig = { hosts: [{ id: "local", name: HOST, ssh: "local", claudeConfigDir: null, claudePath, me: { id: meId, name: "Alex" } }], links: [] };
@@ -104,7 +103,6 @@ async function makeRig(): Promise<Rig> {
 }
 
 let uuidCounter = 0;
-/** Claude Code 会话行（带 uuid 链 / 时间 / cwd） */
 async function sessionRow(rig: Rig, row: Record<string, unknown>): Promise<Record<string, unknown>> {
   uuidCounter += 1;
   return {
@@ -190,7 +188,7 @@ describe("助手 follow（真 python 跑内嵌源码）", () => {
       await appendRows(rig, SID, [assistantRow("m1", { type: "text", text: "回了" })]);
       await waitFor(async () => events.filter((event) => event.kind === "lines").length >= 2, 5000, "第二批行");
       const batches = events.filter((event): event is Extract<FollowEvent, { kind: "lines" }> => event.kind === "lines");
-      assert.equal(batches[1]?.from, batches[0]?.offset); // 首尾相接，不重不丢
+      assert.equal(batches[1]?.from, batches[0]?.offset);
       await waitFor(async () => events.some((event) => event.kind === "hb"), 3000, "心跳");
       handle.kill();
       await waitFor(async () => exited, 5000, "本机子进程退出");
@@ -222,7 +220,6 @@ describe("助手 follow（真 python 跑内嵌源码）", () => {
       assert.equal(idle.at(-1)?.kind, "bye");
       const missing = await run(SID2, {});
       assert.deepEqual(missing.map((event) => (event.kind === "error" ? event.code : event.kind)), ["not-found"]);
-      // 会话的 cwd 不在任何登记目录里
       const outsider = "eeeeeeee-3333-4333-8333-eeeeeeeeeeee";
       await writeFile(rig.sessionFile(outsider), `${JSON.stringify({ type: "user", cwd: "/elsewhere", message: { content: "x" } })}\n`, "utf8");
       const forbidden = await run(outsider, {});
@@ -240,7 +237,6 @@ describe("follow 解析是宽容的", () => {
     assert.equal(parseFollowEvent('{"kind":"delta","turnId":"t"}'), null);
     assert.deepEqual(parseFollowEvent('{"kind":"hb","t":1}'), { kind: "hb", t: 1 });
     assert.deepEqual(parseFollowEvent('{"kind":"hb"}'), { kind: "hb", t: null });
-    // 副本的状态事件：形状不对（缺 now）就丢
     assert.equal(parseFollowEvent('{"kind":"mirror","title":"x","syncedAt":1,"changedAt":1,"aliveAt":1}'), null);
   });
 
@@ -314,7 +310,6 @@ describe("RemoteChatService 流式跟随", () => {
       await waitFor(async () => okResults(pushes).at(-1)?.turn === null, 10_000, "回合结束");
       const after = okResults(pushes).at(-1);
       assert.deepEqual(after?.partial, { turnId: sent.turnId, text: "写到一半", thinking: "", stopped: true });
-      // 下一轮开始：清掉
       await writePlan(rig, [{ out: { type: "system", subtype: "init" } }, { sleep: 0.6 }, { out: { type: "result", subtype: "success", is_error: false, result: "好" } }]);
       const next = await chat.send({ ...ref, isNew: false, text: "接着" });
       assert.ok(next.started, JSON.stringify(next));
@@ -327,8 +322,7 @@ describe("RemoteChatService 流式跟随", () => {
     }
   });
 
-  // 没登录的 claude（假的；真 CLI 的说法见官方文档 code.claude.com/docs/en/errors「Not logged in · Please run /login」）：
-  // 两种样子——走到了 stream-json（is_error 的 result）、或没走到就只在 stderr 留一句话——都要让界面说「没登录」
+  // 没登录的 claude 两种样子——走到了 stream-json（is_error 的 result）、或没走到就只在 stderr 留一句话——都要让界面说「没登录」
   for (const shape of ["stream-json", "stderr"] as const) {
     test(`没登录的 claude 退出码非 0（${shape}）：follow 在线时回合结束就报 turnFailure auth，原话带上`, async () => {
       const rig = await makeRig();
@@ -373,7 +367,7 @@ describe("RemoteChatService 流式跟随", () => {
       await chat.watch({}, { host: HOST, dir: rig.workDir, sessionId: SID }, (update) => pushes.push(update));
       await waitFor(async () => chat.followState({ host: HOST, dir: rig.workDir, sessionId: SID }) === "live", 5000, "follow 在线");
       const record = await readFile(join(rig.rig.root, "record.txt"), "utf8").catch(() => "");
-      assert.equal(record, ""); // 还没发话
+      assert.equal(record, "");
       const sent = await chat.send({ host: HOST, dir: rig.workDir, sessionId: SID, isNew: false, text: "讲个故事" });
       assert.ok(sent.started);
       assert.ok(rig.syncs() >= 1, "发话后立刻触发侧栏同步（新开会话的标题靠它）");
@@ -521,7 +515,6 @@ describe("RemoteChatService 流式跟随", () => {
     const flaky: SshStreamer = (request) => {
       attempts += 1;
       if (broken) {
-        // 扮演连不上：ssh 直接 255 退出
         queueMicrotask(() => request.onExit({ code: 255, signal: null, stderr: "ssh: connect to host x port 22: Connection refused", spawnError: null, killed: false }));
         return { kill: () => undefined };
       }
@@ -558,19 +551,17 @@ describe("RemoteChatService 流式跟随", () => {
       const key = {};
       const refA = { host: HOST, dir: rig.workDir, sessionId: SID };
       const refB = { host: HOST, dir: rig.workDir, sessionId: SID2 };
-      // 1. 退订
       await chat.watch(key, refA, () => undefined);
       await waitFor(async () => tap.pids.length === 1, 5000, "A 的 follow");
       chat.unwatch(key);
       await waitGone(tap.pids[0] ?? 0, "退订后 A 的 follow 退出");
-      // 2. 同一窗口换看另一条（隐式退订旧的）
+      // 同一窗口换看另一条：隐式退订旧的
       await chat.watch(key, refA, () => undefined);
       await waitFor(async () => tap.pids.length === 2, 5000, "A 的 follow（第二次）");
       await chat.watch(key, refB, () => undefined);
       await waitFor(async () => tap.pids.length === 3, 5000, "B 的 follow");
       await waitGone(tap.pids[1] ?? 0, "换看后 A 的 follow 退出");
       assert.ok(alive(tap.pids[2] ?? 0));
-      // 3. 应用退出
       chat.stopAll();
       await waitGone(tap.pids[2] ?? 0, "stopAll 后 B 的 follow 退出");
     } finally {
@@ -612,7 +603,7 @@ describe("RemoteChatService 流式跟随", () => {
       const pushes: RemoteTranscriptUpdate[] = [];
       await chat.watch({}, ref, (update) => pushes.push(update));
       await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
-      // 续跑注入：isMeta 提示行 + 指向它的「No response requested.」应答行（形状同 transcript.test.ts 的回归用例）
+      // 续跑注入：isMeta 提示行 + 指向它的「No response requested.」应答行
       const prompt = await sessionRow(rig, {
         type: "user",
         isMeta: true,
@@ -701,12 +692,10 @@ describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
       await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "follow 吃了二 / 答二");
       await appendRows(rig, SID, [userRow("三")]);
       await waitFor(async () => mergedRecords(pushes).length === 5, 5000, "follow 吃了三");
-      // 放行那次过时的拉取
       hold = null;
       release();
       await sleep(800);
       cursorsForward(pushes);
-      // 之后照常跟
       await appendRows(rig, SID, [userRow("四")]);
       await waitFor(async () => mergedRecords(pushes).length === 6, 5000, "follow 吃了四");
       await sleep(300);
@@ -733,7 +722,6 @@ describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
       const pushes: RemoteTranscriptUpdate[] = [];
       await chat.watch({}, ref, (update) => pushes.push(update));
       await waitFor(async () => mergedRecords(pushes).length === 4, 5000, "首屏");
-      // 换成一份更短的文件（原子替换）
       const path = rig.sessionFile(SID);
       const fresh = [await sessionRow(rig, userRow("新的一"))];
       await writeFile(`${path}.tmp`, fresh.map((row) => `${JSON.stringify(row)}\n`).join(""), "utf8");
@@ -797,7 +785,6 @@ describe("回合结束 / 被停之后跟随仍在", () => {
       await appendRows(rig, SID, [userRow("一")]);
       await rewatch();
       await waitFor(async () => chat.followState(ref) === "live", 5000, "follow 在线");
-      // 1. 正常结束的回合
       await writePlan(rig, await replyPlan(rig, ["答", "一"]));
       const first = await chat.send({ ...ref, isNew: false, text: "一" });
       assert.ok(first.started);
@@ -807,7 +794,6 @@ describe("回合结束 / 被停之后跟随仍在", () => {
       assert.equal(chat.followState(ref), "live", "回合结束后 follow 仍在线");
       const pidAfterEnd = tap.pids.at(-1) ?? 0;
       assert.ok(alive(pidAfterEnd), "回合结束后远端 follow 进程还活着");
-      // 2. 被停的回合
       await writePlan(rig, [{ sleep: 0.3 }, streamEvent({ type: "message_start", message: { id: "msg_s" } }), streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "写到一半" } }), { sleep: 30 }]);
       const second = await chat.send({ ...ref, isNew: false, text: "二" });
       assert.ok(second.started);
@@ -821,10 +807,9 @@ describe("回合结束 / 被停之后跟随仍在", () => {
       assert.equal(chat.followState(ref), "live", "停后 follow 仍在线");
       const pidAfterStop = tap.pids.at(-1) ?? 0;
       assert.ok(alive(pidAfterStop), "停后远端 follow 进程还活着");
-      // 3. 之后的新行照样经 follow 推来（不是轮询）
+      // 新行照样经 follow 推来（不是轮询）
       await appendRows(rig, SID, [userRow("三")]);
       await waitFor(async () => mergedRecords(pushes).some((r) => textOf(r) === "三"), 3000, "停后新行");
-      // 只活着一个 follow（重看时旧的都退了）
       const living = tap.pids.filter(alive);
       assert.equal(living.length, 1, `活着的 follow：${JSON.stringify(living)}`);
     } finally {
@@ -902,7 +887,6 @@ describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () 
     return result.records.map(textOf);
   }
 
-  /** 打开一次、看到 count 条、关掉、落盘：缓存里有这条 */
   async function openOnce(rig: Rig, cacheDir: string, sid: string, count: number): Promise<void> {
     const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
     const chat = rig.makeChat(rig.rig.stream, { cache });
@@ -992,7 +976,6 @@ describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () 
         assert.deepEqual(first.records.map(textOf), ["旧的一", "旧的答一", "旧的二"]);
         assert.ok(live(pushes)[0]?.reset === true);
         assert.deepEqual(mergedRecords(pushes).map(textOf), expected);
-        // 之后的追加接在真的后面
         await waitFor(async () => chat.followState(ref) === "live", 5000, "follow live");
         await appendRows(rig, SID, [userRow("之后")]);
         await waitFor(async () => mergedRecords(pushes).length === expected.length + 1, 5000, "append");
@@ -1041,8 +1024,7 @@ describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () 
     }
   });
 
-  // F8（2026-12-20）：视图在「还对不上快照」时打开——原来 watch 回一次失败就不建视图，没人再轮询它，
-  // 只能等用户点「重试」。两种样子：刚启动快照还没有（null）、快照里暂时没有这个工作区（离线时侧栏少了它）
+  // 视图在「还对不上快照」时打开，两种样子：刚启动快照还没有（null）、快照里暂时没有这个工作区（离线时侧栏少了它）
   for (const shape of ["no-snapshot", "workspace-absent"] as const) {
     test(`打开时对不上快照（${shape}）、互联电脑也连不上：快照回来、连上之后自己接上，不用点重试`, async () => {
       const rig = await makeRig();
@@ -1071,7 +1053,7 @@ describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () 
     });
   }
 
-  // 连不上时照样列（2026-12-20）× F8：快照里有这个工作区，但它是本机存的旧名单（offline）——视图照常建起来轮询，
+  // 快照里有这个工作区，但它是本机存的旧名单（offline）：视图照常建起来轮询，
   // 不进待定；先画缓存（没缓存就什么都不画，只说连不上）；连上之后自己接上，只接一次（一个 reset、一个订阅者）
   for (const cached of [true, false]) {
     test(`打开时快照是存着的旧名单（连不上）${cached ? "、有缓存" : "、没打开过"}：连上后自己接上，只接一次`, async () => {
@@ -1210,7 +1192,6 @@ describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () 
       await chat.watch({}, ref, (update) => pushes.push(update));
       assert.ok(okResults(pushes)[0]?.cached !== undefined);
       assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "二", "答二"]);
-      // 下一次轮询读到「三」，结果扣住
       net.hold = new Promise<void>((resolve) => {
         release = resolve;
       });

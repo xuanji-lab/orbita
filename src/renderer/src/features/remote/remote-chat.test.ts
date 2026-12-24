@@ -193,7 +193,6 @@ describe("remoteComposerState", () => {
     deepStrictEqual(remoteComposerState(base, true), { kind: "read-only", turn: null });
     const running = { ...base, turn: { turnId: "t", by: SAM, startedAt: 0 } };
     deepStrictEqual(remoteComposerState(running, true), { kind: "read-only", turn: running.turn });
-    // 读失败时不再画运行态（无从续上），仍是只读
     deepStrictEqual(remoteComposerState({ ...running, failure: { failure: "offline", detail: "" } }, true), { kind: "read-only", turn: null });
   });
 });
@@ -269,7 +268,6 @@ describe("authorLabelOf", () => {
     strictEqual(authorLabelOf(ME, ME.id), null);
     strictEqual(authorLabelOf(null, ME.id), null);
     strictEqual(authorLabelOf(SAM, ME.id), "Sam Lee");
-    // 改名：同一个 id 换了名字，标签跟着名字走
     strictEqual(authorLabelOf({ ...SAM, name: "Samantha" }, ME.id), "Samantha");
   });
 });

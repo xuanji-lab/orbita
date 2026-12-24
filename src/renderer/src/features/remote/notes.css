@@ -1,7 +1,3 @@
-/*
- * 共享工作区的留言视图（RemoteNotes.tsx）。按钮与输入框沿用模型服务页（providers-view.css 的 pv-*），
- * 提示行与空态沿用对话区（Notice / PanelEmpty）。不另造卡片：一条留言是一段文字，条与条之间一道发丝线。
- */
 /* 主槽是块级容器：占满它的高，自己里面上滚下钉 */
 .notes-view {
   display: flex;
@@ -73,7 +69,7 @@
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
 }
-/* 正文：纯文本，保留换行；长串（链接、路径）在任意处断开，不撑破列 */
+/* 长串（链接、路径）在任意处断开，不撑破列 */
 .note-text {
   margin: 0;
   white-space: pre-wrap;
@@ -135,7 +131,6 @@ button.note-about:hover {
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
 }
-/* 底部写留言：钉在视图底，与上面的列同宽 */
 .notes-foot {
   flex: none;
   padding: var(--space-3) var(--space-6) var(--space-4);
@@ -197,7 +192,6 @@ button.note-about:hover {
   font-size: var(--font-size-xs);
   color: var(--color-danger);
 }
-/* 意见在留言列表里：原文是正文上方一行引文，点了打开那条会话并停在原文上 */
 .note-quote {
   margin: 0;
   padding: 0 0 0 var(--space-2);

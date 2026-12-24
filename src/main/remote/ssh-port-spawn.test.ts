@@ -1,8 +1,5 @@
 /**
- * 带端口的互联电脑（dev@gpubox:2201）：本机为它 spawn 的每一条 ssh 都带 `-p 2201`、目标是不带端口的 dev@gpubox（2026-12-24）。
- *
- * 把 node:child_process 的 spawn 换成只记参数的替身（ssh-exec.ts 与 local-run.ts 都从它 spawn），然后走生产的默认执行器：
- * 设置服务（探测、读主机指纹、邀请同事、列目录、登记工作区）、流式跟读、第一次连的读主机密钥（ssh -G）。
+ * 把 node:child_process 的 spawn 换成只记参数的替身（ssh-exec.ts 与 local-run.ts 都从它 spawn）；
  * 替身一律回「Permission denied」退 255——不连任何机器，只看命令行。
  */
 import { mock, test } from "node:test";
@@ -43,7 +40,6 @@ const { HostKeyService } = await import("./host-key.ts");
 
 const PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOdmWXbfDXoJ5/sQjM7x1rx4/4bFsVTDDf5UVg2GEU6C dev@laptop";
 
-/** 一条 ssh 的命令行里「端口 + -- + 目标」那一段 */
 function tail(args: readonly string[]): string[] {
   const dash = args.indexOf("--");
   return args.slice(Math.max(0, dash - 2), dash + 2);
@@ -77,7 +73,6 @@ test("带端口的互联电脑：设置服务、流式跟读、读主机密钥�
       ssh.some((call) => call.args[0] === "-G"),
       "读主机密钥没走到 ssh -G",
     );
-    // 助手的调用（读主机指纹、邀请同事、列目录、登记工作区）也走到了 spawn
     assert.ok(
       ssh.filter((call) => (call.args.at(-1) ?? "").includes("helper")).length >= 4,
       ssh.map((call) => call.args.at(-1)).join("\n"),

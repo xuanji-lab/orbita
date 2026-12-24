@@ -1,11 +1,4 @@
-/**
- * 管理员与成员的 fixture（ORBITA_REMOTE_FIXTURE=full，2026-12-24）：验收要看的几种互联电脑都在——
- * gpubox 我是管理员、Sam Lee 可以邀请且记着公钥、jordan 没记过公钥；mac-mini 我是成员（不能邀请）、Claude Code 登录过期；
- * studio 我是成员、可以邀请；labbox 我还没起名、名册里已经有人（被邀请来的），render-box 还没起名、名册是空的；
- * 连不上的 gpu-lab 有一份上次看到的名单（与系统）。设标记与移除一个人同真实一支的规矩。
- *
- * 名册是模块里的一份（FIXTURE_IDENTITIES），各个测试共用：改名册的放在后面，移除的放在最后。
- */
+/** 名册是模块里的一份（FIXTURE_IDENTITIES），各个测试共用：改名册的放在后面，移除的放在最后。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { CloudComputer, CloudMember, CloudProbe } from "../../shared/remote-setup.ts";
@@ -35,7 +28,7 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   const mac = reachable(fixture.probe({ id: "mac-mini" }));
   assert.equal(mac.me?.name, "Alex Lin");
   assert.deepEqual(marks(mac.people), ["Alex Lin", "周航 管理员"]);
-  assert.equal(mac.loginDir, null); // 候选全过期
+  assert.equal(mac.loginDir, null);
 
   const studio = reachable(fixture.probe({ id: "studio" }));
   assert.equal(studio.me?.name, "Alex Lin");
@@ -44,9 +37,7 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
 
   const labbox = reachable(fixture.probe({ id: "labbox" }));
   assert.equal(labbox.me, null);
-  // 被邀请来加入现成的团队：名册里已经有人（管理员周航）
   assert.deepEqual(labbox.people.filter((p) => p.manager).map((p) => p.name), ["周航"]);
-  // 全新的互联电脑：名册是空的，我起了名就是管理员
   const renderBox = reachable(fixture.probe({ id: "render-box" }));
   assert.equal(renderBox.me, null);
   assert.deepEqual(renderBox.people, []);
@@ -54,7 +45,6 @@ test("几种互联电脑：管理员、成员（登录过期）、可以邀请�
   const gpuLab = computer(fixture, "gpu-lab");
   assert.equal(fixture.probe({ id: "gpu-lab" }).reachable, false);
   assert.deepEqual(gpuLab.roster?.people.map((p) => [p.name, p.manager]), [["Alex Lin", false], ["Sam Lee", true]]);
-  // 系统（只是数据）：多数 Linux，mac-mini 是 macOS，render-box 看不出，没有 python3 的 nas 问不到；连不上的 gpu-lab 用记着的
   assert.deepEqual([gpubox.os, mac.os, studio.os, labbox.os, renderBox.os, reachable(fixture.probe({ id: "nas" })).os], ["linux", "macos", "linux", "linux", "unknown", "unknown"]);
   assert.equal(gpuLab.roster?.os, "linux");
 });
@@ -84,13 +74,11 @@ test("设上 / 去掉标记；最后一位管理员取消不了；两个标记�
   assert.ok(revoked.ok);
   assert.deepEqual(marks(revoked.people), ["Alex Lin 管理员 有钥", "jordan", "Sam Lee 有钥"]);
   assert.ok(fixture.setMark({ computerId: "gpubox", personId: sam, mark: "invite", value: true }).ok);
-  // 没起名的那台不能改；连不上的那台回 offline
   const labboxPerson = reachable(fixture.probe({ id: "labbox" })).people[0]?.id ?? "";
   const unnamed = fixture.setMark({ computerId: "labbox", personId: labboxPerson, mark: "manager", value: true });
   assert.ok(!unnamed.ok && unnamed.failure === "no-name");
   const offline = fixture.setMark({ computerId: "gpu-lab", personId: me, mark: "invite", value: true });
   assert.ok(!offline.ok && offline.failure === "offline");
-  // 我在 mac-mini 上是成员：设标记、移除人都回 not-manager（同真实助手），名册不动
   const macPeople = reachable(fixture.probe({ id: "mac-mini" })).people;
   const zhou = macPeople.find((p) => p.name === "周航")?.id ?? "";
   const stale = fixture.setMark({ computerId: "mac-mini", personId: zhou, mark: "manager", value: false });
@@ -125,7 +113,6 @@ test("移除：Sam Lee 记着公钥 → 删了钥匙；jordan 没记 → 只去�
   assert.deepEqual(removedJordan.people.map((p) => p.name), ["Alex Lin"]);
   const again = fixture.removePerson({ computerId: "gpubox", personId: sam });
   assert.ok(!again.ok && again.failure === "not-found");
-  // Sam 过去开的会话照样署他的名字（不是「未署名」）
   const authors = remoteFixture("full", Date.now())
     .workspaces.filter((w) => w.host === "gpubox")
     .flatMap((w) => w.sessions)

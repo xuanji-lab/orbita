@@ -1,8 +1,6 @@
 /**
  * 镜像副本当不可信数据读：mirrors/ 是能登录这台互联电脑的人谁都能写的目录，里面可能是任何东西。
- * 真助手（test-rig 的临时 HOME）+ 手摆的坏副本：坏的 link.json / meta / 日志行、荒唐的大小、路径样的 id、
- * 软链 / FIFO、不认识的格式——不许让助手或应用崩、不许读出 mirrors/ 之外的东西、不许当可信数据解析，
- * 好的那些照常读。读者从不写这棵树（前后整棵树逐字节相同）。
+ * 读者从不写这棵树（前后整棵树逐字节相同）。
  */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -41,7 +39,6 @@ function mirrorsDir(): string {
   return join(rig.home, ".orbita-shared", "mirrors");
 }
 
-/** 摆一条关联（link.json 可整个替换成任意内容） */
 async function putLink(linkId: string, link: unknown = undefined, ws = WS): Promise<string> {
   const dir = join(mirrorsDir(), linkId);
   await mkdir(join(dir, "sessions"), { recursive: true });
@@ -55,7 +52,6 @@ async function putLink(linkId: string, link: unknown = undefined, ws = WS): Prom
   return join(dir, "sessions");
 }
 
-/** 摆一条副本：meta（可覆盖字段）+ 那一代的日志 */
 async function putCopy(sessions: string, sid: string, log: string, patch: Record<string, unknown> = {}): Promise<void> {
   const meta = { sessionId: sid, format: FORMAT, title: "好的一条", createdAt: 1, generation: 1, bytes: Buffer.byteLength(log), source: {}, changedAt: 5, syncedAt: 5, ...patch };
   await writeFile(join(sessions, `${sid}.g1.jsonl`), log);
@@ -82,7 +78,6 @@ async function failure(promise: Promise<unknown>): Promise<string> {
   return "no-error";
 }
 
-/** 整棵 mirrors/ 的指纹（读者从不写它） */
 async function treeOf(dir: string): Promise<string> {
   const out: string[] = [];
   const walk = async (path: string): Promise<void> => {
@@ -132,14 +127,12 @@ describe("坏的关联与 meta：列表跳过它们，好的照常列", () => {
     await writeFile(join(outside, "link.json"), JSON.stringify({ linkId: "lk-00000000000000b7", cloudWorkspaceId: WS, ownerId: OWNER, aliveAt: 1, running: [] }));
     await putCopy(join(outside, "sessions"), "22222222-2222-4222-8222-222222222222", line(user("x", "外面的")));
     await symlink(outside, join(mirrorsDir(), "lk-00000000000000b7"));
-    // link.json 是软链 / FIFO
     const b8 = join(mirrorsDir(), "lk-00000000000000b8");
     await mkdir(join(b8, "sessions"), { recursive: true });
     await symlink(join(outside, "link.json"), join(b8, "link.json"));
     const b9 = join(mirrorsDir(), "lk-00000000000000b9");
     await mkdir(join(b9, "sessions"), { recursive: true });
     execFileSync("mkfifo", [join(b9, "link.json")]);
-    // 不像 linkId 的目录名、.trash、普通文件
     await mkdir(join(mirrorsDir(), "..evil"), { recursive: true });
     await mkdir(join(mirrorsDir(), ".trash", "lk-00000000000000c1"), { recursive: true });
     await writeFile(join(mirrorsDir(), "lk-00000000000000c2"), "a file, not a dir");

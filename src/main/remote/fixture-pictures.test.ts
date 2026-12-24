@@ -1,7 +1,3 @@
-/**
- * 合成数据里的头像图与「哪个模型答的」：Sam Lee 有一张代码画的图、jordan 与周航没有；我的图在内存里能换能去掉；
- * Sam Lee 那条 DINOv2 的会话里前两轮 Opus、第三轮 Sonnet、最后一轮记录里没写模型
- */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { inflateSync } from "node:zlib";

@@ -1,7 +1,3 @@
-/**
- * 邀请同事（2026-12-21）：把同事的公钥追加到互联电脑那个账号的 authorized_keys、读互联电脑自己的主机密钥指纹。
- * 真 python3 跑真助手（测试台的本地 shell 扮演 ssh，HOME 是临时目录），不连任何主机。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -20,7 +16,6 @@ function field(bytes: Buffer): Buffer {
   return Buffer.concat([length, bytes]);
 }
 
-/** 现生成的 ed25519 公钥（「类型 本体」） */
 function edKey(): string {
   const der = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" });
   return `ssh-ed25519 ${Buffer.concat([field(Buffer.from("ssh-ed25519")), field(der.subarray(der.length - 32))]).toString("base64")}`;

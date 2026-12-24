@@ -40,7 +40,6 @@ function field(bytes: Buffer): Buffer {
   return Buffer.concat([length, bytes]);
 }
 
-/** 现生成的 ed25519 公钥一行 */
 function edLine(comment = ""): string {
   const der = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" });
   const body = Buffer.concat([field(Buffer.from("ssh-ed25519")), field(der.subarray(der.length - 32))]).toString("base64");
@@ -115,7 +114,7 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
     }
   });
 
-  // 真的跑一遍（本机 sh、假 HOME，不连任何服务器）：建目录与权限、跑两遍不重复、末尾没换行的旧文件不被弄坏
+  // 本机 sh、假 HOME，不连任何服务器
   it("在假 HOME 里跑：权限 700 / 600、跑两遍只有一行、旧文件末尾缺换行时补上", { skip: process.platform === "win32" }, () => {
     const home = mkdtempSync(join(tmpdir(), "orbita-authkeys-test-"));
     try {
@@ -129,19 +128,17 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
       strictEqual(statSync(join(home, ".ssh", "authorized_keys")).mode & 0o777, 0o600);
       run(first);
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `${first}\n`);
-      // 同一把钥、换了注释：按本体查重，不再加
       run(first.replace("first@box", "renamed"));
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `${first}\n`);
       // 别人手改过、末尾没换行
       writeFileSync(join(home, ".ssh", "authorized_keys"), first);
       run(second);
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `${first}\n${second}\n`);
-      // 被注释掉的（服务器主人收回过）不算已有：重新加要真加上
+      // 被注释掉的（服务器主人收回过）不算已有
       const third = edLine("pat@laptop");
       writeFileSync(join(home, ".ssh", "authorized_keys"), `# ${third}\n  # ${third}\n`);
       run(third);
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `# ${third}\n  # ${third}\n${third}\n`);
-      // 前面带选项的同一把钥算已有，不动
       writeFileSync(join(home, ".ssh", "authorized_keys"), `no-pty ${third}\n`);
       run(third);
       strictEqual(readFileSync(join(home, ".ssh", "authorized_keys"), "utf8"), `no-pty ${third}\n`);
@@ -181,7 +178,7 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
     strictEqual(RETENTION_DAYS, 3650);
   });
 
-  // 真的跑（本机 sh + python3、假 HOME，不连任何服务器、不碰真实 ~/.claude）
+  // 假 HOME，不碰真实 ~/.claude
   const pythonOk = process.platform !== "win32" && spawnSync("python3", ["-c", "pass"]).status === 0;
   it("在假 HOME 里跑：建目录与文件、保留别的键与权限、坏文件一字不动、软链不跟、跑两遍一样、跟随别的登录目录", { skip: !pythonOk }, () => {
     const root = mkdtempSync(join(tmpdir(), "orbita-retention-test-"));
@@ -198,12 +195,10 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
       const command = retentionCommand("default");
       const leftovers = (dir: string): string[] => readdirSync(dir).filter((name) => name.startsWith(".settings.json."));
 
-      // 1. 目录和文件都不在：建出来，只有这一个键，权限按 umask（644）
       strictEqual(run(command).status, 0);
       deepStrictEqual(JSON.parse(readFileSync(settings, "utf8")), { cleanupPeriodDays: 3650 });
       strictEqual(statSync(settings).mode & 0o777, 0o644);
 
-      // 2. 已有别的键、权限 600、原来写着 30：别的键与顺序都在，权限照旧
       writeFileSync(settings, JSON.stringify({ theme: "dark", cleanupPeriodDays: 30, permissions: { allow: ["Bash(ls:*)"] }, "名字": "值" }));
       chmodSync(settings, 0o600);
       strictEqual(run(command).status, 0);
@@ -213,7 +208,6 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
       strictEqual(statSync(settings).mode & 0o777, 0o600);
       deepStrictEqual(leftovers(claude), []);
 
-      // 3. 跑第二遍：什么都不写（内容、mtime 都不变），退出 0
       const before = statSync(settings).mtimeMs;
       const content = readFileSync(settings);
       const again = run(command);
@@ -222,7 +216,6 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
       deepStrictEqual(readFileSync(settings), content);
       strictEqual(statSync(settings).mtimeMs, before);
 
-      // 4. 坏文件：不是合法 JSON / 顶层不是对象 / 空文件——一个字节都不动，非零退出，一行说明
       for (const bad of ["{\"theme\": \"dark\",", "[1, 2]", "\"30\"", "", "\u00ff\u00fe"]) {
         writeFileSync(settings, bad, "latin1");
         const raw = readFileSync(settings);
@@ -234,7 +227,6 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
         deepStrictEqual(leftovers(claude), []);
       }
 
-      // 5. settings.json 是软链：不跟、不替换，指向的文件与软链本身都原样
       rmSync(settings);
       const real = join(root, "dotfiles-settings.json");
       writeFileSync(real, JSON.stringify({ theme: "light" }));
@@ -245,13 +237,11 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
       strictEqual(readlinkSync(settings), real);
       strictEqual(readFileSync(real, "utf8"), JSON.stringify({ theme: "light" }));
 
-      // 6. settings.json 是目录：不动
       rmSync(settings);
       mkdirSync(settings);
       ok(run(command).status !== 0);
       ok(statSync(settings).isDirectory());
 
-      // 7. 别的登录目录（绝对路径）：改那里，~/.claude 不碰
       rmSync(settings, { recursive: true });
       const custom = join(root, "srv", "claude-team");
       const customCommand = retentionCommand({ dir: custom, home });
@@ -259,7 +249,6 @@ describe("会话保留天数的命令（在服务器上，python3）", () => {
       deepStrictEqual(JSON.parse(readFileSync(join(custom, "settings.json"), "utf8")), { cleanupPeriodDays: 3650 });
       deepStrictEqual(readdirSync(claude), []);
 
-      // 8. 路径里有空格：不出命令（界面只提示）
       strictEqual(retentionCommand({ dir: join(root, "with space"), home }), null);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -311,7 +300,7 @@ describe("添加互联电脑：连一次之后的下一步（2026-12-21）", () 
   });
   it("连上了：没有 python3 停下；缺 Claude Code、登录过期、看不出登录说一句但不挡；都好就是 ready", () => {
     deepStrictEqual(connectStepOf(reachable({ python3: false, claudePath: null })), { kind: "python3", mac: false });
-    // macOS 没装命令行工具（/usr/bin/python3 是空壳）：同样停下，句子里说装命令行工具
+    // /usr/bin/python3 是没装命令行工具时的空壳
     deepStrictEqual(connectStepOf(reachable({ python3: false, os: "macos" })), { kind: "python3", mac: true });
     deepStrictEqual(connectStepOf(reachable({ claudePath: null })), { kind: "ready", note: "claude" });
     const expired = { dir: "/home/dev/.claude", state: "expired" as const, expiresAt: 1 };
@@ -342,7 +331,6 @@ describe("地址带端口（2026-12-24）", () => {
     strictEqual(addressProblemOf("dev@[fe80::1]:2201"), "ipv6-port");
     for (const bad of ["a b", "gpubox;id", "a@b@c", " "]) strictEqual(addressProblemOf(bad), "invalid", bad);
     for (const good of ["", "dev@gpubox", "gpubox", "dev@gpubox:2201", "10.0.0.5:2201", "fe80::1", "dev@fe80::1%en0"]) strictEqual(addressProblemOf(good), null, good);
-    // 搭建引导的服务器地址：不许带用户；端口照样说端口
     strictEqual(addressProblemOf("labbox:2201", { serverHost: true }), null);
     strictEqual(addressProblemOf("dev@labbox", { serverHost: true }), "invalid");
     strictEqual(addressProblemOf("labbox:0", { serverHost: true }), "port");
@@ -437,7 +425,7 @@ describe("超时分两种：连到了但没答完 / 根本没连到", () => {
     strictEqual(timeoutKindOf("ssh_dispatch_run_fatal: Connection to 192.0.2.7 port 22: Operation timed out"), "slow");
     strictEqual(timeoutKindOf("Timeout, server gpubox not responding."), "slow");
     strictEqual(timeoutKindOf("Orbita stopped waiting after 27 s"), "slow");
-    // 只有交换版本串那一行（不跟 Connection to … timed out）：仍是 slow
+    // 不跟 Connection to … timed out
     strictEqual(timeoutKindOf("Connection timed out during banner exchange"), "slow");
   });
   it("TCP 连接超时、没有路由、网络不通：unreached；不是超时的原话：null", () => {

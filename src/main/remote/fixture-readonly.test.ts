@@ -16,16 +16,12 @@ test("fixture 也只让开会话的人接着聊：别人的、未署名的只读
     assert.ok(row !== undefined, prefix);
     return chat.readOnlyReason({ host: row.host, dir: row.dir, sessionId: row.id });
   };
-  // Sam Lee 的（逐字在跑的那条、停在等他的那条）、未署名的：只读
   assert.equal(reason("把 U-Net 换成 DiT-S"), "not-mine");
   assert.equal(reason("确认最近邻用 DINOv2"), "not-mine");
   assert.equal(reason("Resume: fix flaky test"), "not-mine");
-  // 我的：能发能停
   assert.equal(reason("跑 CIFAR-10 记忆化实验"), null);
   assert.equal(reason("推第 3 节的泛化界"), null);
-  // 镜像照旧
   assert.equal(reason("把采样器换成 DPM-Solver++"), "mirror");
-  // 新开（快照里还没有）
   assert.equal(chat.readOnlyReason({ host: generative.host, dir: generative.dir, sessionId: "0f0f0f0f-0000-4000-8000-000000000000" }), null);
 });
 
@@ -91,7 +87,7 @@ test("fixture 停下我起的回合：在写的半截回复留着、标 stopped�
   const chat = new RemoteChatFixture("full");
   const sent = chat.send({ ...ref, isNew: false, text: "把引理编号按出现顺序重排" });
   assert.ok("turnId" in sent && sent.started);
-  // 用户那一行与开场那句过几秒才出现（同真实一支，2026-12-21）：等它们出来再停
+  // 用户那一行与开场那句过几秒才出现（同真实一支）：等它们出来再停
   t.mock.timers.tick(3_000);
   assert.ok(chat.read(ref, undefined).ok);
   assert.deepEqual(chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
@@ -129,7 +125,6 @@ test("fixture 发出去之后：回合马上在跑，用户那一行过几秒才
   const landed = chat.read(ref, undefined);
   assert.deepEqual(texts(landed).slice(before), ["同一句"]);
   assert.ok(landed.ok && landed.partial !== null && landed.partial !== undefined);
-  // 同一句再发一次：是另一条（id 不同）
   assert.deepEqual(chat.stop({ ...ref, turnId: sent.turnId }), { stopped: true });
   const second = chat.send({ ...ref, isNew: false, text: "同一句" });
   assert.ok("turnId" in second && second.started);
@@ -189,7 +184,6 @@ test("fixture 在跑的回合跨几拍看：不出现被打断的调用，在写
   };
   const chat = new RemoteChatFixture("full");
 
-  // 已经在跑的那条：看 12 拍，每拍都对，且确实出现过「调用在跑」
   const running = refOf("跑 CIFAR-10 记忆化实验");
   let sawPending = false;
   const stopRunning = chat.watch(running, () => {
@@ -199,7 +193,6 @@ test("fixture 在跑的回合跨几拍看：不出现被打断的调用，在写
   stopRunning();
   assert.equal(sawPending, true);
 
-  // 我发话起的：从开场在写一直看到这一轮收尾
   const mine = refOf("整理附录 B 的引理编号");
   let sawPartial = false;
   const stopMine = chat.watch(mine, () => {

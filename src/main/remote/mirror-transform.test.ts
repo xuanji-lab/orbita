@@ -63,11 +63,10 @@ test("改写后超过 8 MiB 的一行 → 占位行（留 id / role / timestamp 
   const LIMIT = 8 * 1024 * 1024;
   const record = { id: "t9", role: "toolResult", toolCallId: "call-1", toolName: "bash", content: [{ type: "text", text: "" }], timestamp: 3000 };
   const shell = `${JSON.stringify(record)}\n`.length;
-  // 恰好 LIMIT 字节（含换行）：原样
   const exact = JSON.stringify({ ...record, content: [{ type: "text", text: "x".repeat(LIMIT - shell) }] });
   assert.equal(Buffer.byteLength(`${exact}\n`), LIMIT);
   assert.equal(mirrorLine(exact), `${exact}\n`);
-  // 多一个字节：占位。多字节字符按 UTF-8 字节量，不按字符数
+  // 按 UTF-8 字节量，不按字符数
   const over = JSON.stringify({ ...record, content: [{ type: "text", text: "x".repeat(LIMIT - shell + 1) }] });
   assert.equal(mirrorLine(over), `${JSON.stringify({ id: "t9", role: "toolResult", timestamp: 3000, toolCallId: "call-1", toolName: "bash", omitted: "too-large", omittedBytes: LIMIT + 1 })}\n`);
   const wide = JSON.stringify({ id: "a1", role: "assistant", content: [{ type: "text", text: "汉".repeat(Math.ceil(LIMIT / 3)) }], timestamp: 4000 });

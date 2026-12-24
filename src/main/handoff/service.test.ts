@@ -12,7 +12,6 @@ import { ChannelStore } from "../channel/store.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import { HandoffService, type HandoffCloud } from "./service.ts";
 
-/** 连不上多久提醒用户一次（service.ts 里的 24 小时） */
 const NOTICE_MS = 24 * 60 * 60_000;
 import { HandoffStore } from "./store.ts";
 
@@ -53,7 +52,6 @@ function workspace(host: string, dir: string, name: string): RemoteWorkspace {
   };
 }
 
-/** 假互联电脑：发出去的都记下；每一轮的结局由测试按 turnId 摆 */
 class FakeCloud implements HandoffCloud {
   fixture = false;
   list: RemoteWorkspace[] | null = [workspace("gpubox", "/srv/shared/paper", "论文"), workspace("labbox", "/data/sim", "仿真")];
@@ -278,7 +276,6 @@ describe("交回", () => {
     assert.equal(cont?.ref.sessionId, cloud.sent[0]?.ref.sessionId);
     assert.ok(cont?.text.includes("用 v2"));
     assert.equal((await svc.views(PARENT))[0]?.state, "running");
-    // 下一轮做完：再交回一条（新的一轮，新的一条）
     cloud.outcomes.set("turn-2", { state: "ended", failure: null, finalText: "用 v2 跑完了\nORBITA-STATUS: done" });
     await svc.checkAll(false);
     assert.deepEqual(reports().map((event) => event.message.kind), ["question", "done"]);
@@ -390,7 +387,6 @@ describe("连不上", () => {
     assert.equal(view?.unreachableSince, clock);
     assert.equal(view?.state, "running");
     assert.equal(view?.checkedAt, 1_000_000);
-    // 退避中：不到点不问
     const asked = cloud.asked.length;
     clock += 30_000;
     await svc.checkAll(false);
@@ -584,7 +580,6 @@ describe("验收补的几处（2026-12-21）", () => {
       await service().checkAll(true);
       assert.deepEqual(await service().pending(), []);
       assert.equal(reports().length, before);
-      // 已经结束的一轮不去停互联电脑
       assert.deepEqual(cloud.stopped, []);
     });
   }

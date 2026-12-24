@@ -1,12 +1,6 @@
 /**
- * 互联电脑会话转录里的意见（契约 shared/remote-notes.ts 的 NoteAnchor，纯逻辑在 comments.ts）。
- * RemoteChat（我的会话，主区）与 RemoteReader（队友的会话，右栏）各用一份 useTranscriptComments：
- * - 划选浮条上「写意见」「引用到对话」（只在队友的会话里出）；写意见在那条消息下面打开一个小编辑框；
- * - 每条消息下面挂它的意见（ChatView 的 MessageAnnex 口子）：open 的整条，done 的收成一行灰字、点开看；
- * - 被评的那段原文淡淡地高亮（CSS 自定义高亮，不改 DOM，不碰 ChatView 的渲染）；点意见里的原文滚过去闪一下；
- * - 原文找不回来的意见不丢：输入区上方一行说有几条，点开逐条列出存下的原文；
- * - 写给我的意见在视图里露出来就记成看过（同留言：看见即看过，只记在本机）。
- * 意见与留言一样是纯文本：React 按文字插入，不解析 Markdown / HTML，不抓链接；也不进模型——「交给智能体」只是往输入框里放一段草稿。
+ * 意见是纯文本，也不进模型：「交给智能体」只是往输入框里放一段草稿。
+ * 高亮用 CSS 自定义高亮，不改 DOM，不碰 ChatView 的渲染。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
@@ -46,16 +40,12 @@ import { notePersonName } from "./remote-notes.ts";
 import "../settings/providers-view.css";
 import "./comments.css";
 
-/** 一条互联电脑会话的意见要的背景（App 按快照拼好交进来） */
 export interface CommentsBinding {
   workspace: RemoteWorkspace;
-  /** 快照里的这条会话 */
   session: RemoteSessionSummary;
-  /**
-   * 「引用到对话」：主区此刻收得下就是 add，收不下就是一句为什么；null = 不出这一键也不出「写意见」（我自己的会话在主区）
-   */
+  /** 主区收得下是 add，收不下是一句为什么；null = 不出这一键也不出「写意见」（我自己的会话在主区） */
   toConversation: { add: (quote: TextQuote) => void } | { why: string } | null;
-  /** 从「留言」页签点开一条意见：滚到它的原文、闪一下（token 每次点都换） */
+  /** token 每次点都换 */
   focus: { noteId: string; token: number } | null;
 }
 
@@ -64,7 +54,7 @@ interface Editing {
   entryKey: string;
 }
 
-/** 画在页面上的意见高亮：每个视图一份，合起来交给 CSS.highlights（主区与右栏可能同时各有一份） */
+/** 每个视图一份：主区与右栏可能同时各有一份，合起来交给 CSS.highlights */
 const painted = new Map<symbol, Range[]>();
 
 function repaint(): void {
@@ -74,7 +64,7 @@ function repaint(): void {
   else CSS.highlights.set("orbita-comment", new Highlight(...ranges));
 }
 
-/** 这条意见的原文此刻在页面上的位置：在它那条消息的各个块里按前后文挑最像的一处；没挂载（虚拟化收起了）是 null */
+/** 没挂载（虚拟化收起了）是 null */
 function rangeOf(host: HTMLElement, messageId: string, anchor: NoteAnchor): Range | null {
   let best: { range: Range; score: number } | null = null;
   for (const block of host.querySelectorAll<HTMLElement>(`[data-quote-id="${CSS.escape(messageId)}"]`)) {
@@ -96,7 +86,7 @@ function rangeOf(host: HTMLElement, messageId: string, anchor: NoteAnchor): Rang
   return best?.range ?? null;
 }
 
-/** 滚到这段原文（落在转录区顶部偏下一点，不压在输入区后面）并闪一下，同跳回被引用的原文 */
+/** 落在转录区顶部偏下一点，不压在输入区后面 */
 function flash(range: Range, behavior: ScrollBehavior): void {
   const anchorNode = range.startContainer.parentElement;
   const container = anchorNode?.closest<HTMLElement>(".scroll") ?? null;
@@ -113,7 +103,7 @@ function flash(range: Range, behavior: ScrollBehavior): void {
 export function useTranscriptComments(args: {
   binding: CommentsBinding | null;
   transcript: readonly TranscriptItem[];
-  /** 我自己的会话（主区）：「交给智能体」把草稿放进这条会话的输入框；null = 不出这一键 */
+  /** null = 不出这一键 */
   onHandToAgent: ((draft: string) => void) | null;
 }): { wrap: (node: React.ReactNode) => React.ReactNode; notices: React.ReactNode } {
   const t = useT();
@@ -187,7 +177,7 @@ export function useTranscriptComments(args: {
     return true;
   }, []);
 
-  // 从「留言」页签点开：等转录读到那一轮、原文挂上页面再滚，只滚一次；收着的已完成那摞先展开
+  // 等转录读到那一轮、原文挂上页面再滚，只滚一次；收着的已完成那摞先展开
   const focusApplied = useRef(0);
   const focus = binding?.focus ?? null;
   useEffect(() => {
@@ -370,7 +360,7 @@ export function useTranscriptComments(args: {
   return { wrap, notices };
 }
 
-/** 锚在转录里定不了位（渲染后的字与记录对不上）时编辑框放哪：用户消息就是它，助手消息放在它最后一个文本块下面 */
+/** 渲染后的字与记录对不上时编辑框放哪：用户消息就是它，助手消息放在它最后一个文本块下面 */
 function fallbackEntry(transcript: readonly TranscriptItem[], messageId: string): string {
   const item = transcript.find((entry) => entry.id === messageId);
   if (item === undefined || item.role !== "assistant") return messageId;
@@ -381,16 +371,15 @@ function fallbackEntry(transcript: readonly TranscriptItem[], messageId: string)
   return `${messageId}:${last}`;
 }
 
-/** 一条意见：谁 · 多久前；原文（点了滚过去）；正文；动作按 noteActionAllowed 出 */
 function CommentItem(props: {
   note: RemoteNote;
   me: string;
   /** null = 原文不在页面上（找不回来的那几条），不可点 */
   onJump: (() => void) | null;
   onUpdate: (note: RemoteNote, action: NoteAction) => void;
-  /** 写给我、还没看过的：露出来时调它 */
+  /** 写给我、还没看过的才有 */
   onSeen: ((noteId: string) => void) | null;
-  /** 「交给智能体」：只在我自己的会话里、写给我的 open 意见上出 */
+  /** 只在我自己的会话里、写给我的 open 意见上出 */
   onHand: ((draft: string) => void) | null;
 }) {
   const t = useT();
@@ -476,7 +465,7 @@ function CommentItem(props: {
   );
 }
 
-/** 写一条意见：那段原文（长了截短）、输入框。Enter 发送（输入法确认候选词的 Enter 不算）、Shift+Enter 换行、Esc 关掉不留 */
+/** 输入法确认候选词的 Enter 不算发送 */
 function CommentEditor(props: { workspace: RemoteWorkspace; sessionId: string; owner: string; anchor: NoteAnchor; onClose: () => void }) {
   const t = useT();
   const { workspace } = props;

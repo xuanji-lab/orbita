@@ -103,7 +103,7 @@ describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）",
   });
 
   test("用户回退重写：旧枝作废，只留下新枝（rewind 需要全局视图，增量状态做不了）", () => {
-    // 真实的回退：新用户行的 parentUuid 指回被放弃那一轮之前的一行（claude-code.ts 文件头的口径）
+    // 真实的回退：新用户行的 parentUuid 指回被放弃那一轮之前的一行
     const u1 = line({ type: "user", uuid: "a", parentUuid: null, message: { role: "user", content: "第一版问题" } });
     const a1 = line({ type: "assistant", uuid: "b", parentUuid: "a", message: { id: "msg-1", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "第一版回答" }] } });
     const u2 = line({ type: "user", uuid: "c", parentUuid: "a", message: { role: "user", content: "第二版问题" } });
@@ -117,7 +117,7 @@ describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）",
   });
 
   test("停过再续：用户原文与用户消息不错位（2026-12-05 联调实抓的回归）", () => {
-    // 按真会话 903ff986 的行结构合成：很多行的 parent 指向中间的 attachment / system 行，
+    // 很多行的 parent 指向中间的 attachment / system 行，
     // 第二轮被 stop，第三轮前 Claude Code 自己注入 isMeta 续跑提示与它的一来一回
     const lines = [
       line({ type: "user", uuid: "q1", parentUuid: "ccdea5", message: { role: "user", content: "只回复这四个字：联调成功" } }),
@@ -126,7 +126,6 @@ describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）",
       line({ type: "user", uuid: "q2", parentUuid: "x2", message: { role: "user", content: "运行这条命令并等它结束" } }),
       line({ type: "assistant", uuid: "a2", parentUuid: "q2", message: { id: "m-a2", role: "assistant", model: "claude-opus-5-5", content: [{ type: "tool_use", id: "tool-1", name: "Bash", input: { command: "sleep 600" } }] } }),
       line({ type: "user", uuid: "r2", parentUuid: "a2", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: "（被停）" }] } }),
-      // 第三轮前：Claude Code 注入的续跑提示（isMeta，不是人写的）与它的应答
       line({ type: "user", uuid: "meta1", parentUuid: "x3", isMeta: true, message: { role: "user", content: "Continue from where you left off." } }),
       line({ type: "assistant", uuid: "nr1", parentUuid: "meta1", message: { id: "m-nr", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "No response requested." }] } }),
       line({ type: "user", uuid: "q3", parentUuid: "x4", message: { role: "user", content: "我第一句话让你回复哪四个字？" } }),
@@ -148,7 +147,6 @@ describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）",
       "用户「我第一句话让你回复哪四个字？」",
       "助手「联调成功」",
     ]);
-    // isMeta 续跑提示与「No response requested.」都不显示
     assert.ok(!JSON.stringify(records).includes("Continue from where you left off"));
     assert.ok(!JSON.stringify(records).includes("No response requested"));
   });

@@ -1,9 +1,4 @@
-/**
- * 共享工作区的名单管理（第二层）：加 / 删工作区、浏览服务器目录。
- *
- * 名单在服务器上（~/.orbita-shared/workspaces.json），两个人连同一台机器看到同一份。
- * 删除只动名单条目，绝不碰目录本身。
- */
+/** 删除只动名单条目，绝不碰目录本身。 */
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { requirePosixDir } from "./validate.ts";
@@ -41,7 +36,7 @@ export async function addRemoteWorkspace(
 ): Promise<RemoteWorkspaceEntry> {
   const name = args.name.trim();
   if (name === "" || name.length > 80) throw new HelperCallError("invalid", "工作区名字空或超长");
-  const dir = requirePosixDir(args.dir, "dir"); // 先校验再发 ssh
+  const dir = requirePosixDir(args.dir, "dir");
   const helperPath = await ensureHelper(exec, target);
   const data = await callHelper<unknown>(exec, target, helperPath, {
     cmd: "workspace-add",
@@ -52,10 +47,7 @@ export async function addRemoteWorkspace(
   return entry;
 }
 
-/**
- * 从名单里删掉一个工作区（只删条目，绝不碰目录）：按 id，或按目录（{ dir }，界面只知道快照里的目录）。
- * 不在名单里吃 HelperCallError("not-found")
- */
+/** 按 id，或按目录（{ dir }，界面只知道快照里的目录）。不在名单里吃 HelperCallError("not-found") */
 export async function removeRemoteWorkspace(exec: SshExecutor, target: string, which: string | { dir: string }): Promise<void> {
   const args =
     typeof which === "string"
@@ -76,7 +68,7 @@ export async function listRemoteDirs(
   target: string,
   path: string | null,
 ): Promise<{ path: string; dirs: string[]; entries: { name: string; registered: boolean }[]; truncated: boolean }> {
-  const dir = path === null ? null : requirePosixDir(path, "path"); // 先校验再发 ssh
+  const dir = path === null ? null : requirePosixDir(path, "path");
   const helperPath = await ensureHelper(exec, target);
   const data = await callHelper<unknown>(exec, target, helperPath, {
     cmd: "dirs",

@@ -1,7 +1,3 @@
-/*
- * 转录里的意见（TranscriptComments.tsx）：挂在消息下面的一列，与留言视图同一种样子——一条是一段带发丝分隔的文字，
- * 按钮与输入框沿用 pv-*。被评的原文用自定义高亮淡淡地标出来，不改 DOM。
- */
 ::highlight(orbita-comment) {
   background-color: color-mix(in srgb, var(--color-warning) 16%, transparent);
 }
@@ -67,7 +63,6 @@ button.comment-quote {
 button.comment-quote:hover {
   color: var(--color-text-primary);
 }
-/* 正文：纯文本，保留换行，长串在任意处断开（同留言） */
 .comment-text {
   margin: 0;
   white-space: pre-wrap;
@@ -157,7 +152,6 @@ button.comment-quote:hover {
   font-size: var(--font-size-xs);
   color: var(--color-danger);
 }
-/* 划选浮条上停用的那一键为什么停用：一句，占满浮条一行 */
 .quote-toolbar-why {
   flex-basis: 100%;
   margin: 0;

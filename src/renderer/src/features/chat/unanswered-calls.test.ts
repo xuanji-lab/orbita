@@ -1,6 +1,3 @@
-/**
- * 没等到结果的工具调用的措辞（unanswered-calls.ts）：三种说法各是什么；不提供 context 时（本地会话）与以前一字不差。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";

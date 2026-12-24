@@ -1,10 +1,4 @@
-/**
- * 复现路径的数据那一半（满载 fixture + 本机缓存，2026-12-20）：在线时打开我在跑的「跑 CIFAR-10 记忆化实验…」，
- * 跟到最后一步发出去、结果还没回时点去别处；断开后再打开——先推缓存那一份（没有运行态，最后一步没有结果），
- * 订阅回连不上；连回来推整份，回合照旧在跑。对话区拿这串读结果怎么说，见 renderer 的 remote-unanswered.test.ts。
- * 另验 Sam Lee 那条断在半路的会话（「Check seeds are logged per run」）：没在跑、最后一步没有结果。
- * 单独一个文件（单独一个进程）：断开的时间段是 fixture 模块里的状态。缓存写在临时目录。
- */
+/** 单独一个文件（单独一个进程）：断开的时间段是 fixture 模块里的状态 */
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -23,7 +17,6 @@ function generative(prefix: string): { host: string; dir: string; sessionId: str
   return { host: row.host, dir: row.dir, sessionId: row.id, author: row.author?.name ?? null };
 }
 
-/** 最后一条是 assistant、里面有没回结果的调用：回那几个调用 id */
 function unansweredTail(records: readonly RemoteRecord[]): string[] {
   const answered = new Set(records.flatMap((record) => (record.role === "tool" ? [record.toolCallId] : [])));
   const last = records.at(-1);

@@ -1,21 +1,12 @@
-/*
- * 设置 › 互联（CloudSettings.tsx）。按钮、输入框沿用模型服务页（providers-view.css）；
- * 这里放互联电脑自己的几样：一行一台的卡与它的「详情」、状态角标、事实清单、连不上的下一步、就地展开的添加 / 编辑 / 邀请 / 起名。
- */
 .cloud-intro {
   margin: 0 0 var(--space-2);
 }
-/* 一台一行（2026-12-21）：列表竖排，卡是面底 + 淡边；窄窗口时一行里的几样自然折行，行尾那组仍钉在右边 */
 .cloud-list {
   display: grid;
   gap: var(--space-2);
   max-width: 880px;
 }
-/*
- * 一台一张卡（2026-12-24 分层，用户：「卡片应该是一张大卡，里面分块」）：卡头是一行；展开是同一张卡变高，
- * 里面成员、互联电脑状态两块从上往下排，块与卡头、块与块之间只有一条一像素的线。只有卡这一层有边框与圆角。
- * 一条左边线：块的标题与内容都从卡头系统图标的位置起；一条右边线：「···」与状态的展开键和卡头的展开键同一列
- */
+/* 只有卡这一层有边框与圆角。块的标题与内容都从卡头系统图标的位置起；「···」与状态的展开键和卡头的展开键同一列 */
 .cloud-item {
   display: grid;
   gap: var(--space-2);
@@ -49,7 +40,6 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
 }
-/* 行首的系统图标（os-mark.ts）：二级墨；出了事的小点挂在它右上角 */
 .cloud-os {
   position: relative;
   display: inline-grid;
@@ -63,7 +53,7 @@
   display: inline-grid;
   place-items: center;
 }
-/* 系统图标角上的小点：只在出了事时画；是按钮（点了展开状态卡），点击区比点本身大一圈，外圈一道卡底色把它和图标隔开 */
+/* 点击区比点本身大一圈，外圈一道卡底色把它和图标隔开 */
 .cloud-dot {
   position: absolute;
   top: -5px;
@@ -117,8 +107,7 @@
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
 }
-/* 成员：一人一行（方头像 + 名字 + 一行小字）；「···」悬停或键盘落到这一行时显形，在卡头展开键那一列。
-   悬停底色往左多铺一点：头像仍和卡头的图标对齐 */
+/* 悬停底色往左多铺一点：头像仍和卡头的图标对齐 */
 .cloud-people-grid {
   display: grid;
   gap: var(--space-0-5);
@@ -167,7 +156,6 @@
 .cloud-person-more[data-open] {
   opacity: 1;
 }
-/* 我自己那一行的头像点了就是换头像：按钮不带自己的底与边，只在键盘落到上面时画焦点圈 */
 .cloud-person-picture {
   display: inline-grid;
   flex: none;
@@ -181,7 +169,6 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
-/* 换头像：成员这一块里的一条浅底（同确认句），左边是此刻的头像，拖图进来时描一圈虚线 */
 .cloud-picture-chooser {
   display: flex;
   align-items: flex-start;
@@ -210,7 +197,7 @@
   align-items: center;
   gap: var(--space-1-5);
 }
-/* 取消我的管理员 / 移除一个人：确认句与两个键、移除之后那一句，都是成员这一块里的一条浅底（没有边框，不像又一张卡） */
+/* 浅底不带边框：不像又一张卡 */
 .cloud-member-confirm {
   display: grid;
   gap: var(--space-1);
@@ -245,7 +232,6 @@
 .cloud-removed > pre {
   flex-basis: 100%;
 }
-/* 互联电脑状态：第一行是点 + 一句话 + 展开键（整行是一个按钮）；没事绿点，要处理琥珀，连不上红，还在连灰 */
 .cloud-status-head {
   display: flex;
   align-items: center;
@@ -301,10 +287,8 @@
 .cloud-add {
   justify-self: start;
 }
-/* 事实清单：左列名词（三级墨）、右列值，两列对齐 */
 .cloud-facts {
   display: grid;
-  /* 名称列按最长的那个（「Claude Code 登录」）定宽，不折行 */
   grid-template-columns: max-content minmax(0, 1fr);
   align-content: start;
   align-items: baseline;
@@ -329,7 +313,6 @@
 .cloud-facts dd[data-bad] {
   color: var(--color-danger);
 }
-/* 带警示图标的那一行（登录过期）：图标挂在第一行行首，长句在图标右边折行 */
 .cloud-facts dd[data-bad]:has(> .orbita-icon) {
   flex-wrap: nowrap;
   align-items: flex-start;
@@ -364,7 +347,6 @@
 .notice-exit.cloud-danger {
   color: var(--color-danger);
 }
-/* 连不上的说明：一行原因 + 下一步，no-key 时多一条可复制的命令 */
 .cloud-unreach {
   display: grid;
   gap: var(--space-1-5);
@@ -392,7 +374,7 @@
   border-radius: var(--radius-sm);
   background: var(--color-bg-muted);
 }
-/* pre-wrap：多行命令（会话保留天数那段 python）照原样分行显示；单行命令不受影响 */
+/* pre-wrap：多行命令（会话保留天数那段 python）照原样分行显示 */
 .cloud-cmd code {
   white-space: pre-wrap;
   flex: 1;
@@ -402,11 +384,11 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
 }
-/* 邀请消息是一段话：正文字体，不用等宽 */
+/* 邀请消息是一段话，不用等宽 */
 .cloud-cmd[data-prose] code {
   font-family: var(--font-family-base);
 }
-/* 多一层选择器压过全局 .notice-exit 的左外边距：与这一块的其余内容同一条左边 */
+/* 多一层选择器压过全局 .notice-exit 的左外边距 */
 .cloud-section .cloud-detail-toggle,
 .cloud-detail-toggle {
   justify-self: start;
@@ -416,7 +398,6 @@
 .cloud-detail {
   margin: 0;
 }
-/* 编辑区：就地展开在卡片墙下面，同卡片的外壳（面底 + 淡边 + 大圆角） */
 .cloud-editor {
   display: grid;
   gap: var(--space-3);
@@ -495,7 +476,6 @@
   flex-wrap: wrap;
   gap: var(--space-1-5);
 }
-/* 「这是我」的行内确认：写明会以谁的身份出现、选错了怎么退，确认 / 取消同卡底移除的二段式 */
 .cloud-adopt-confirm {
   display: flex;
   flex-direction: column;
@@ -504,9 +484,6 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-primary);
 }
-/*
- * 准备一台服务器的教程（SetupGuide.tsx）：步骤是带序号的列表，每步一句话 + 一条可复制的命令，命令上方一行小字标明在哪儿跑。
- */
 .cloud-guide-intro {
   margin: 0;
 }
@@ -517,7 +494,7 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
 }
-/* 步骤保持 list-item（要序号）：步与步、步里的各块之间用外边距隔开，不改 display */
+/* 步骤要保持 list-item 才有序号：用外边距隔开，不改 display */
 .cloud-step + .cloud-step {
   margin-top: var(--space-3);
 }
@@ -571,7 +548,6 @@
 .cloud-account-input {
   width: 240px;
 }
-/* 收尾按钮上方的提醒：警示色描边 + 图标，正文两句 */
 .cloud-notice {
   display: flex;
   gap: var(--space-2);
@@ -596,7 +572,6 @@
 .cloud-foot-gap {
   flex: 1;
 }
-/* 会话保留天数（卡上）：平静的一行（时钟图标、二级墨），偏短时下面跟一句与一条命令；读不出时三级墨 */
 .cloud-retention {
   display: grid;
   gap: var(--space-1-5);
@@ -627,12 +602,11 @@
   margin-left: 0;
   font-size: var(--font-size-xs);
 }
-/* 添加（只问地址）：地址框占满一行；教程链接安静地待在底部左边 */
 .cloud-address {
   flex: 1;
   min-width: 0;
 }
-/* 「还没有服务器？」是一条安静的链接：二级墨、常规字重，不抢主操作（多一层选择器压过全局的 .notice-exit） */
+/* 多一层选择器压过全局的 .notice-exit */
 .cloud-editor-foot .cloud-prepare {
   display: inline-flex;
   align-items: center;
@@ -642,7 +616,6 @@
   font-weight: var(--weight-regular);
   color: var(--color-text-secondary);
 }
-/* 刚加上、起名面板上方那一句（缺 Claude Code / 登录过期 / 看不出登录）：信息色图标，不挡 */
 .cloud-connect-note {
   display: flex;
   gap: var(--space-1-5);
@@ -655,7 +628,7 @@
   margin-top: var(--space-0-5);
   color: var(--color-warning);
 }
-/* 第一次连：指纹单独一块、等宽，人逐字核对 */
+/* 等宽：人要逐字核对 */
 .cloud-hostkey {
   display: grid;
   gap: var(--space-1-5);

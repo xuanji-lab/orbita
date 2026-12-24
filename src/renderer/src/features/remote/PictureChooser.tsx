@@ -7,10 +7,7 @@ import { pickPictureFile, PICTURE_ACCEPT, preparePicture, type PictureProblem } 
 import { PersonAvatar } from "./PersonAvatar.tsx";
 import { publishPersonPictures, usePersonPictures } from "./usePersonPictures.ts";
 
-/**
- * 换我的头像（成员卡里就地展开的一块）：选一张图、拖进来、或粘贴。图在本机裁好缩好再交给主进程；
- * 本机存下就算换好了，传到各台互联电脑在后台做。name 是我在这台互联电脑上的名字（没有图时画它的首字）
- */
+/** 本机存下就算换好了，传到各台互联电脑在后台做。name 只在没有图时画首字用 */
 export function PictureChooser(props: { name: string; onClose: () => void }) {
   const t = useT();
   const words = t.cloud.members.picture;

@@ -19,7 +19,6 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-/** 真 ssh-keygen 现生成一把主机密钥：回「类型 本体」与 ssh-keygen -l 算出的指纹 */
 function hostKey(kind: "ed25519" | "ecdsa" | "rsa", dir: string): { line: string; fingerprint: string } {
   const file = join(dir, `host_${kind}_${Math.random().toString(16).slice(2)}`);
   execFileSync("ssh-keygen", ["-q", "-t", kind, "-N", "", "-C", "", "-f", file]);
@@ -28,7 +27,7 @@ function hostKey(kind: "ed25519" | "ecdsa" | "rsa", dir: string): { line: string
   return { line: `${type} ${body}`, fingerprint };
 }
 
-/** 真 ssh-keygen -F：这个名字在这个文件里有没有记着（没找到时它退 1） */
+/** 没找到时 ssh-keygen -F 退 1 */
 function keygenFinds(name: string, file: string): boolean {
   try {
     return execFileSync("ssh-keygen", ["-F", name, "-f", file], { encoding: "utf8", stdio: "pipe" }).trim() !== "";
@@ -46,7 +45,6 @@ interface FakeSsh {
   /** ssh 写进临时 known_hosts 时用的名字 */
   name: (value: string) => void;
   fetchArgs: () => string[][];
-  /** 每次 ssh -G 的参数 */
   configArgs: () => string[][];
   stderr: (value: string) => void;
 }
@@ -229,7 +227,6 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     const fetch = ssh.fetchArgs()[0] ?? [];
     deepStrictEqual(fetch.slice(-5), ["-p", "2201", "--", "dev@gpubox", "true"]);
     ok(!fetch.some((arg) => arg.includes("gpubox:2201")), fetch.join(" "));
-    // 读的时候查「本机已经记着」也按 [gpubox]:2201
     ok(watched.lookups.every((lookup) => lookup[1] === "[gpubox]:2201"), JSON.stringify(watched.lookups));
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(userFile, "utf8"), `[gpubox]:2201 ${key.line}\n`);
@@ -456,7 +453,6 @@ describe("按邀请里的指纹确认（2026-12-24）：比的是这一次读出
 });
 
 describe("邀请里的指纹也比本机早就记着的那几把（2026-12-24）：只读 known_hosts，不连主机、不写", () => {
-  /** 一份自己的 ssh -G 输出（端口、别名可换）；known_hosts 内容由各个用例自己写 */
   async function recordedSetup(name: string, opts: { port?: number; alias?: string; user?: string; global?: string } = {}) {
     const dir = join(root, name);
     const home = join(dir, "home");

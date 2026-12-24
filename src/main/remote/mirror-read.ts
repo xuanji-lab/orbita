@@ -1,22 +1,8 @@
 /**
- * 共享工作区里读别人共享上来的本机会话（读的一半，2026-12-19）：助手 transcript 的 mirror 分支的客户端、
- * 副本里一行 → 一条可渲染记录（当不可信数据校验）、以及与主人本机同一份的回退折叠。
- *
- * 云端布局与读者规矩见 shared/cloud-mirror.ts；读盘的那一步（只信 meta、按 meta.bytes 截、日志不见了重读 meta）
- * 在助手里（helper.ts 的「副本的读的一半」），这里拿到的已是某一次提交时的完整行。
- *
- * 为什么每一行都要再校验：mirrors/ 是能登录这台互联电脑的人谁都能写的目录（没有 ACL）。本地会话的 parseLogLine 只
- * 校验 Orbita 自己的特殊记录（界碑、通道标记、文件账三件），往来消息原样当 TranscriptItem——本机日志是自己写的，
- * 这样没问题；副本里的却可能是任何东西，一条缺了 content 的「user」就能让渲染炸掉。所以先过 parseLogLine（落不落地
- * 的判定只有那一份），往来消息再逐字段校验：不认识的块丢掉、缺字段的整条丢掉、坏的 usage 去掉。
- *
- * 占位：上传时太大没传的一行（{id, role, timestamp, toolCallId?, toolName?, omitted: "too-large", omittedBytes}）
- * 换成同 role、content 为空、带 RemoteOmitted 标记的一条，摆回原位，渲染侧画「太大，没有同步」。图片块的 data 是空串、
- * 带 omitted: "not-synced"，原样留着，渲染侧画占位。读别的会话的工具结果（omitted: "other-session"）：内容、入参、details
- * 一律清空再交出去（上传侧已拿掉；手写进来的也不画），渲染侧画「读了另一条会话，内容没有同步」。
- *
- * 生效视图 = 逐行解析 → foldReverts（store.ts 导出的那一份，与主人本机同一套折叠）→ 同 id 的后一条原地顶替前一条
- * （副本里不该有重复 id；有了也不让渲染的 key 撞车）。
+ * 副本里的每一行都要再校验：mirrors/ 是能登录这台互联电脑的人谁都能写的目录（没有 ACL）。本地会话的 parseLogLine
+ * 只校验 Orbita 自己的特殊记录、往来消息原样放行（本机日志是自己写的）；副本里一条缺了 content 的「user」就能让渲染炸掉。
+ * 所以先过 parseLogLine，往来消息再逐字段校验：不认识的块丢掉、缺字段的整条丢掉、坏的 usage 去掉。
+ * 读盘的那一步（只信 meta、按 meta.bytes 截）在助手里，这里拿到的已是某一次提交时的完整行。
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import { MIRROR_FORMAT, MIRROR_OWNER_ONLINE_MS } from "../../shared/cloud-mirror.ts";
@@ -25,15 +11,13 @@ import { foldReverts, parseLogLine } from "../session/store.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 
-/** 副本此刻的同步状态（助手按 meta 与 link.json 回；时刻都是互联电脑的钟） */
+/** 时刻都是互联电脑的钟 */
 export interface MirrorState {
   title: string;
   syncedAt: number;
   changedAt: number;
   aliveAt: number;
-  /** 主人那边这条此刻在跑（link.json 的 running） */
   running: boolean;
-  /** 助手回这一份时互联电脑的钟 */
   now: number;
 }
 
@@ -42,7 +26,7 @@ function count(raw: object, key: string): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-/** 助手回的同步状态（过了 ssh 边界，再校验一遍）；形状不对回 null */
+/** 过了 ssh 边界，再校验一遍；形状不对回 null */
 export function parseMirrorState(raw: unknown): MirrorState | null {
   if (typeof raw !== "object" || raw === null) return null;
   const title: unknown = Reflect.get(raw, "title");
@@ -83,7 +67,7 @@ interface HelperMirrorTranscript {
   state: MirrorState;
 }
 
-/** 读一段副本：transcript 的 mirror 分支（只读到 meta.bytes；一次至多约 2 MiB，调用方按 offset 续读） */
+/** 一次至多约 2 MiB，调用方按 offset 续读 */
 export async function fetchMirrorTranscript(
   exec: SshExecutor,
   target: string,
@@ -126,10 +110,6 @@ export async function fetchMirrorTranscript(
     state,
   };
 }
-
-// ---------------------------------------------------------------------------
-// 一行 → 一条记录
-// ---------------------------------------------------------------------------
 
 type Raw = Record<string, unknown>;
 
@@ -186,7 +166,6 @@ function cleanBlock(block: unknown): unknown {
   return { type: "image", data: block["data"], mimeType: block["mimeType"], ...(block["omitted"] === "not-synced" ? { omitted: "not-synced" } : {}) };
 }
 
-/** 往来消息的逐字段校验；回校验后的一份（块过滤过、坏的 usage 去掉），整条不像样回 null */
 function sanitizeItem(raw: Raw): TranscriptItem | null {
   if (!isId(raw["id"]) || !isTime(raw["timestamp"]) || !Array.isArray(raw["content"])) return null;
   const out: Raw = { ...raw };
@@ -222,7 +201,6 @@ function sanitizeItem(raw: Raw): TranscriptItem | null {
   return out as unknown as TranscriptItem;
 }
 
-/** 太大没有同步的占位行 → 同 role、content 为空、带 RemoteOmitted 标记的一条（摆回原位，渲染侧画占位） */
 function fromPlaceholder(raw: Raw): (TranscriptItem & RemoteOmitted) | null {
   const bytes = raw["omittedBytes"];
   if (!isId(raw["id"]) || !isTime(raw["timestamp"]) || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) return null;
@@ -256,7 +234,6 @@ function fromPlaceholder(raw: Raw): (TranscriptItem & RemoteOmitted) | null {
 /** 占位行的签名：未转义的 "omitted":"too-large" 只能是某个对象的键值（字符串里的引号都转义了），没有它就不必多解析一次 */
 const PLACEHOLDER_MARK = '"omitted":"too-large"';
 
-/** 副本里的一行 → 一条可渲染记录；不认的、坏的回 null（跳过，不挡后面的） */
 export function recordFromMirrorLine(line: string): RemoteRecord | null {
   if (line.includes(PLACEHOLDER_MARK)) {
     let raw: unknown;
@@ -279,7 +256,6 @@ export function recordFromMirrorLine(line: string): RemoteRecord | null {
     case "file-turn":
     case "revert":
     case "undo":
-      // Orbita 自己的特殊记录：parseLogLine 已逐字段校验过
       return record;
     default:
       // intent-recall：上传时整行不传，万一有人手写进来也不画（卡里是别的会话的原话）；
@@ -288,9 +264,7 @@ export function recordFromMirrorLine(line: string): RemoteRecord | null {
   }
 }
 
-/**
- * 解析过的记录（按副本里的顺序）→ 生效视图：回退折叠（与主人本机同一份 foldReverts），同 id 的后一条原地顶替前一条
- */
+/** 同 id 的后一条原地顶替前一条：副本里不该有重复 id，有了也不让渲染的 key 撞车 */
 export function effectiveMirrorRecords(parsed: readonly RemoteRecord[]): RemoteRecord[] {
   const folded = foldReverts(parsed);
   const at = new Map<string, number>();

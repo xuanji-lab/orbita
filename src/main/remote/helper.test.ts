@@ -1,10 +1,3 @@
-/**
- * 助手脚本（helper.ts 里的 python）的集成测试：把 HELPER_SOURCE 写到临时目录，
- * 用真 python3 跑——与生产里「上传到服务器再跑」是同一份字节，python 写坏了这里当场红。
- *
- * HOME 指向临时目录，里面摆合成的 Claude Code 会话文件、工作区名单、名册、账本、runs/pid。
- * 不碰真服务器的任何东西。
- */
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -66,7 +59,7 @@ function runHelper(payload: unknown, env: Record<string, string> = {}): Promise<
   });
 }
 
-/** 写一条合成会话文件；lines 是 JSONL 的行对象，mtimeMs 决定「多久没动」 */
+/** mtimeMs 决定「多久没动」 */
 async function makeSession(project: string, sid: string, lines: unknown[], mtimeMs: number): Promise<void> {
   const dir = join(home, ".claude", "projects", project);
   await mkdir(dir, { recursive: true });
@@ -76,7 +69,7 @@ async function makeSession(project: string, sid: string, lines: unknown[], mtime
   await utimes(path, at, at);
 }
 
-/** 原样写会话文件内容（transcript 测试要控制结尾有没有换行） */
+/** transcript 测试要控制结尾有没有换行 */
 async function makeSessionRaw(project: string, sid: string, raw: string): Promise<void> {
   const dir = join(home, ".claude", "projects", project);
   await mkdir(dir, { recursive: true });
@@ -100,13 +93,11 @@ const ID_ME = "aa".repeat(16);
 const ID_SAM = "bb".repeat(16);
 const ID_ALEX = "cc".repeat(16);
 
-/** name-set 回的我（另带改完的名册 people，这里只比 id 与名字） */
 function idName(reply: HelperReply): { id: unknown; name: unknown } {
   const data = (reply.json as { data: Record<string, unknown> }).data;
   return { id: data["id"], name: data["name"] };
 }
 
-/** 直接写名册（~/.orbita-shared/people.json），模拟互联电脑上已有的人 */
 async function writePeople(people: { id: string; name: string }[]): Promise<void> {
   const shared = join(home, ".orbita-shared");
   await mkdir(shared, { recursive: true });
@@ -144,7 +135,6 @@ describe("helper 身份：名册、起名、改名", () => {
     const listed = await runHelper({ cmd: "list", args: { identityId: ID_ME } }, env);
     const listedData = (listed.json as { data: Record<string, unknown> }).data;
     assert.equal(typeof listedData["now"], "number"); // 互联电脑的钟（镜像会话判断主人在不在线用）
-    // 留言跟着 list 走：没人留过言是空的（文件不在，指纹 none）；名册每次都回
     assert.deepEqual(
       { ...listedData, now: 0 },
       { workspaces: [], me: null, now: 0, people: [], former: [], notes: { sig: "none", items: [], truncated: false } },
@@ -153,13 +143,12 @@ describe("helper 身份：名册、起名、改名", () => {
     assert.equal(set.code, 0);
     assert.deepEqual(idName(set), { id: ID_ME, name: "Alex Lin" }); // 存去掉首尾空白的
     const after = await runHelper({ cmd: "whoami", args: { identityId: ID_ME } }, env);
-    // 第一个起名的是管理员（标记见 helper-roles.test.ts，移除见 helper-remove.test.ts）
+    // 第一个起名的是管理员
     assert.deepEqual((after.json as { data: unknown }).data, {
       me: { id: ID_ME, name: "Alex Lin" },
       people: [{ id: ID_ME, name: "Alex Lin", manager: true, mayInvite: false, hasKey: false }],
       removed: false,
     });
-    // 名册文件 0600、原子写出来是合法 JSON
     const path = join(home, ".orbita-shared", "people.json");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     const onDisk = JSON.parse(await readFile(path, "utf8")) as { people: { id: string; name: string }[] };
@@ -208,7 +197,6 @@ describe("helper 身份：名册、起名、改名", () => {
     assert.deepEqual(data.people.map((p) => p.id).sort(), [ID_ALEX, ID_SAM].sort());
     const third = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "小林" } });
     assert.equal(third.json?.error?.code, "name-taken");
-    // 两人之一改成别的名字照常
     const moved = await runHelper({ cmd: "name-set", args: { identityId: ID_ALEX, name: "林小" } });
     assert.equal(moved.code, 0);
   });
@@ -287,7 +275,7 @@ describe("helper 身份：名册、起名、改名", () => {
     assert.equal(bare.json?.error?.code, "no-identity");
     const ok = await runHelper({ cmd: "workspace-add", args: { dir: workDir, name: "要名字", identityId: ID_SAM } });
     assert.equal(ok.code, 0);
-    assert.deepEqual((ok.json as { data: { createdBy: unknown } }).data.createdBy, { id: ID_SAM }); // 名单里只记 id
+    assert.deepEqual((ok.json as { data: { createdBy: unknown } }).data.createdBy, { id: ID_SAM });
     const start = await runHelper({
       cmd: "start",
       args: { dir: workDir, sessionId: "88888888-8888-4888-8888-888888888888", prompt: "hi", identityId: ID_ME },
@@ -395,7 +383,6 @@ describe("helper list", () => {
     await writeRegistry([{ id: "ws-l", dir: "/ledger", name: "账本" }]);
     await makeSession("-ledger", SID_A, [userLine("/ledger", "问"), assistantText("/ledger")], now - 60 * 1000);
     const shared = join(home, ".orbita-shared");
-    // 账本里只记 id；名字来自名册
     await writePeople([
       { id: ID_ME, name: "Alex Lin" },
       { id: ID_SAM, name: "Sam Lee" },
@@ -409,7 +396,6 @@ describe("helper list", () => {
       ].join("\n") + "\n",
       "utf8",
     );
-    // 活着的回合：pid 文件指向一个真活着的进程
     const sleeper = spawn("sleep", ["30"]);
     sleepers.push(sleeper);
     await mkdir(join(shared, "runs", SID_A), { recursive: true });
@@ -420,7 +406,7 @@ describe("helper list", () => {
     const found = data.workspaces[0]?.sessions[0];
     assert.equal(found?.["state"], "running"); // 活着的回合压过文件尾口径
     assert.deepEqual(found?.["author"], me); // 第一个 start = 署名（后面的 turn 是谁的不影响）
-    // 只有开会话的人能接着聊（2026-12-19）：「谁在让它干活」「最后一轮谁发的」不再回
+    // 只有开会话的人能接着聊：不回「谁在让它干活」「最后一轮谁发的」
     assert.equal(Object.hasOwn(found ?? {}, "drivenBy"), false);
     assert.equal(Object.hasOwn(found ?? {}, "lastDrivenBy"), false);
 
@@ -431,7 +417,6 @@ describe("helper list", () => {
     const data2 = (again.json as { data: { workspaces: { sessions: Record<string, unknown>[] }[]; me: unknown } }).data;
     assert.deepEqual(data2.me, { id: ID_SAM, name: "Samantha" });
     assert.deepEqual(data2.workspaces[0]?.sessions[0]?.["author"], me);
-    // 读记录那条路（对话区）同一口径：活回合的署名也是新名字
     const transcript = await runHelper({ cmd: "transcript", args: { sessionId: SID_A, offset: 0 } });
     assert.deepEqual((transcript.json as { data: { live: { by: unknown } } }).data.live.by, { id: ID_SAM, name: "Samantha" });
   });
@@ -461,7 +446,6 @@ describe("helper list", () => {
     const byId = new Map(data.workspaces[0]?.sessions.map((s) => [s["id"], s]));
     assert.equal(byId.get(SID_A)?.["author"], null); // 旧条目：不署名（归进「未署名」），不显示里面记着的名字 / 邮箱
     assert.deepEqual(byId.get(SID_B)?.["author"], { id: ID_ME, name: "Alex Lin" });
-    // 读记录的回合署名同一口径：旧条目不回
     const transcript = await runHelper({ cmd: "transcript", args: { sessionId: SID_A, offset: 0 } });
     assert.deepEqual((transcript.json as { data: { turns: unknown[] } }).data.turns, []);
   });
@@ -544,11 +528,10 @@ describe("helper transcript", () => {
     const first = await runHelper({ cmd: "transcript", args: { sessionId: SID_T, offset: 0 } });
     assert.equal(first.code, 0);
     const data = (first.json as { data: { lines: string[]; offset: number; size: number; live: unknown; turns: unknown[] } }).data;
-    assert.deepEqual(data.lines, [line1, line2]); // 半行没回来
+    assert.deepEqual(data.lines, [line1, line2]);
     assert.ok(data.offset < data.size); // 半行还在服务器上没读
     assert.equal(data.live, null);
     assert.deepEqual(data.turns, [{ turnId: "t1abc1234567", t: now - 5000, by: me, title: "第一句" }]);
-    // 半行补全之后再读：从上次偏移接着来，拿到完整的那条
     const line3 = JSON.stringify(userLine(workDir, "写完了"));
     await makeSessionRaw("-t-work", SID_T, `${line1}\n${line2}\n${line3}\n`);
     const second = await runHelper({ cmd: "transcript", args: { sessionId: SID_T, offset: data.offset } });
@@ -566,7 +549,6 @@ describe("helper transcript", () => {
     assert.equal(forbidden.json?.error?.code, "forbidden");
     const missing = await runHelper({ cmd: "transcript", args: { sessionId: SID_MISSING, offset: 0 } });
     assert.equal(missing.json?.error?.code, "not-found");
-    // 活回合：pid 文件指向活着的进程
     await makeSession("-t-work2", SID_T, [userLine(workDir, "在看")], Date.now());
     const sleeper = spawn("sleep", ["30"]);
     sleepers.push(sleeper);

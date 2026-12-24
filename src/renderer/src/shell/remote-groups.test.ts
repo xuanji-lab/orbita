@@ -19,7 +19,7 @@ import {
   waitingForMe,
 } from "./remote-groups.ts";
 
-/** 测试里身份键就用名字本身，显示名另起（证明分组认的是 id 不是名字） */
+/** 身份键就用名字本身，显示名另起：证明分组认的是 id 不是名字 */
 const who = (id: string): RemoteAuthor => ({ id, name: `显示名-${id}` });
 
 let seq = 0;
@@ -71,7 +71,6 @@ describe("groupByPerson", () => {
   });
 });
 
-/** 一组的亮着的档（同伴页节头那句摘要、侧栏组头收起时的进度都按它数） */
 const statesOf = (list: readonly RemoteSessionSummary[], me: string) => aggregateRunStates(list.map((x) => remotePieState(x, me)));
 
 describe("等我 / 别人停下了", () => {
@@ -176,7 +175,6 @@ describe("主人归档了的副本（2026-12-19）", () => {
     deepStrictEqual(sam?.archived.map((x) => x.id), [newArchived.id, oldArchived.id]);
     deepStrictEqual(ann?.sessions, []);
     deepStrictEqual(ann?.archived.map((x) => x.id), [onlyArchived.id]);
-    // 收起时的进度只看普通行：归档的那条在跑也不亮
     deepStrictEqual(statesOf(sam?.sessions ?? [], "Me"), []);
     strictEqual(isArchivedMirror(newArchived), true);
     strictEqual(isArchivedMirror(live), false);
@@ -301,11 +299,9 @@ describe("sectionNavKey：去做别的了（新任务也算）", () => {
 describe("sidebarActive：侧栏只亮主区放着的那一行（2026-12-24）", () => {
   type View = Parameters<typeof sidebarActive>[0];
   const page = { host: "gpubox", workspaceId: "ws-g" };
-  /** 亮着几行：本地、远程、同伴三样里不为 null 的个数 */
   const lit = (view: View): number => Object.values(sidebarActive(view)).filter((value) => value !== null).length;
 
   it("开着同伴页（之前开着一条本地会话）：只亮「同伴」，本地那一行让位", () => {
-    // 真机上的情形：点了「同伴 · 1 人」，主区换成同伴页，下面本地工作区里原来那条会话还亮着
     deepStrictEqual(sidebarActive({ overlay: null, remoteChat: null, teammates: page, local: "l1" }), { local: null, remote: null, teammates: page });
   });
   it("开着别人的只读会话：只亮「同伴」，那条会话与本地会话都不亮", () => {

@@ -1,8 +1,4 @@
-/**
- * 助手判断「这台机器跑什么系统」（2026-12-24，只用来显示列表行上的系统图标）：
- * 判断本身是一个纯函数 os_kind(系统名, sys.platform, os-release 的 ID)，这里把 HELPER_SOURCE 当模块载入、喂各种系统的原样值，
- * 不靠跑测试的这台是什么系统；probe 回的那一项在 setup-service.test.ts 里对着本机看
- */
+/** 把 HELPER_SOURCE 当模块载入、直接喂 os_kind 各种系统的原样值，不靠跑测试的这台是什么系统。 */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -14,7 +10,6 @@ import { HELPER_SOURCE } from "./helper.ts";
 
 const run = promisify(execFile);
 
-/** 载入助手（不跑 main），对每组入参调 os_kind，回它的答案 */
 async function osKinds(cases: readonly (readonly [string, string, string])[]): Promise<string[]> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-helper-os-"));
   try {

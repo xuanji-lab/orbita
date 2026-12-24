@@ -26,14 +26,11 @@ test("满载场景的留言：给我的（关于 Sam Lee 的一条会话）、�
   const removed = notes.find((n) => n.from.name === null);
   assert.ok(removed !== undefined && removed.to === "everyone");
   assert.ok(notes.some((n) => n.from.name === "Sam Lee" && n.to !== "everyone" && n.to.name === "jordan"));
-  // 新 → 旧
   assert.deepEqual(
     notes.map((n) => n.at),
     [...notes.map((n) => n.at)].sort((a, b) => b - a),
   );
-  // 选收件人的名册
   assert.deepEqual(ws.notes.people.map((p) => p.name).sort(), ["Alex Lin", "jordan", "Sam Lee"].sort());
-  // 别的工作区没有留言
   assert.ok(remoteFixture("full", Date.now()).workspaces.filter((w) => w.name !== "生成模型").every((w) => w.notes.items.length === 0));
 });
 
@@ -91,7 +88,6 @@ test("fixture 里发、标、撤回都在内存里改，推一份新快照；拒
   assert.equal(generative().notes.items.some((n) => n.id === mine.id), false);
   assert.equal(update(mine.id, "done"), "not-found");
 
-  // 看过：打开留言视图记成看过，之后不算新
   const unseen = generative().notes.items.filter((n) => !n.seen).map((n) => n.id);
   assert.ok(unseen.length > 0);
   fixture.markSeen({ host: ws.host, workspaceId: ws.id, noteIds: unseen });
@@ -106,7 +102,6 @@ test("offline 场景：发留言回连不上", () => {
   assert.equal(result.ok ? "ok" : result.failure, "offline");
 });
 
-/** 一条会话第 turn 轮某个角色说的话（纯文本拼起来） */
 function spoken(ws: ReturnType<typeof generative>, sessionId: string, turn: number, role: "user" | "assistant"): string {
   const read = new RemoteChatFixture("full").read({ host: ws.host, dir: ws.dir, sessionId }, undefined);
   assert.ok(read.ok);

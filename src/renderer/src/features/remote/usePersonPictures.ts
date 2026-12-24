@@ -1,7 +1,4 @@
-/**
- * 头像图的订阅（契约见 shared/remote-pictures.ts）：第一个订阅者读一次，之后主进程推来整份就换掉；
- * 每份字节由 person-picture-urls.ts 查过才造 blob: URL，换下一份时把上一份的 URL 收回
- */
+/** 第一个订阅者读一次，之后主进程推来整份就换掉；换下一份时把上一份的 blob: URL 收回 */
 import { useEffect, useSyncExternalStore } from "react";
 import type { PersonPictures } from "@shared/remote-pictures";
 import { api } from "../../api";
@@ -15,7 +12,6 @@ function blobUrl(bytes: Uint8Array, mime: string): string {
   return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: mime }));
 }
 
-/** 换上一整份（主进程推来的、或换图之后 IPC 直接回的） */
 export function publishPersonPictures(pictures: PersonPictures): void {
   const previous = current;
   current = pictureUrlsOf(pictures, blobUrl);

@@ -1,31 +1,12 @@
 /**
- * 第一次连一台互联电脑时的主机密钥（2026-12-21）：读出它的指纹给人确认，确认之后把**读出来的那一把**记进本机 known_hosts。
+ * 第一次连一台互联电脑时读出主机指纹给人确认，确认之后把读出来的那一把记进本机 known_hosts。
  *
- * 为什么不用 ssh-keyscan：它不认 ~/.ssh/config 里的别名（HostName / Port / ProxyJump / HostKeyAlias 都不管）。
- * 这里让系统 ssh 自己去读——它按用户的配置连（别名、端口、跳板机都照常），只把 known_hosts 换成一个新建的临时文件、
- * StrictHostKeyChecking=accept-new：ssh 在密钥交换时把对方的主机密钥写进临时文件，然后因为所有登录方式都关了而在认证这一步
- * 停下（远端什么都不跑）。写进临时文件的那一行用的就是 ssh 自己认的名字（含 [主机]:端口、HostKeyAlias；
- * Orbita 地址里写的端口经 -p 交给它，2026-12-24），
- * 之后照原样追加进用户的 known_hosts，下次连接 ssh 一定找得到它。
+ * 不用 ssh-keyscan：它不认 ~/.ssh/config 里的别名（HostName / Port / ProxyJump / HostKeyAlias）。这里让系统 ssh
+ * 按用户配置去连，只把 known_hosts 换成临时文件、StrictHostKeyChecking=accept-new、所有登录方式都关：ssh 把主机密钥
+ * 写进临时文件后在认证这一步停下（远端什么都不跑），那一行用的就是 ssh 自己认的名字，原样追加后下次一定找得到。
  *
- * 确认的正是读出来的那一把：读出来的行按随机 token 存在主进程内存里，人点「信任」交回 token，主进程只追加那一行，
- * 不重新连、不再读。之后的连接照旧严格检查（BatchMode）：对方换了钥就连不上，不会「确认了 A 却接受了 B」。
- * 贴了邀请的（2026-12-24）：界面交回 token 时带上邀请里写着的指纹，这里拿读的时候自己算出的、这一把的指纹逐字比，
- * 一个都不等就什么都不写——自动确认比的是这一次从服务器上读出来的钥，记下的也正是比过的那一把。
- *
- * 变了的不一键接受：
- * - 正常连接报 REMOTE HOST IDENTIFICATION HAS CHANGED → 原因码 host-key-changed，根本不走到这里；
- * - 读的时候 ssh 报变了，或读完发现本机（用户的与系统的 known_hosts）已经记着这个名字的任何一把钥（哪怕类型不同）
- *   → changed，只说清楚、留给人手动处理。确认时再查一遍（读完之后又被记上了也拒）。
- *
- * 做不了就说做不了（unsupported，界面回到原来那句「在终端里手动 ssh 一次」）：ssh -G 读不出配置、
- * UserKnownHostsFile 是 none、临时文件的路径放不进 ssh 的配置值。
- * HashKnownHosts=yes（Debian / Ubuntu 的默认）时先用 ssh-keygen -H 把那一行散列了再追加，同 ssh 自己写的样子。
- *
- * 追加完再核对（2026-12-24）：用 ssh-keygen -F、按同一个名字在刚写的那个文件里找一遍。找不到不挡人——
- * ssh 自己常常认得这一行（实测过：核对说没找到，接着的 ssh 却连上了）——回 ok 并带上核对的原话（recheck），
- * 写明写的是哪个文件、按什么名字找的；接着连还报第一次连时，界面把它和 ssh 的原话一起给人看。
- * 写本身失败（建不了、打不开、追加不进去）才是 failed。
+ * 确认的正是读出来的那一把：行按随机 token 存在主进程内存里，确认时只追加那一行，不重新连。之后的连接照旧严格检查，
+ * 对方换了钥就连不上。已经记着这个名字的任何一把钥（哪怕类型不同）就是 changed，不一键接受，留给人手动处理。
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
@@ -35,22 +16,21 @@ import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type 
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 import { cloudUnreachableOf, isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
 
-/** ssh 显示的那种指纹：SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
+/** SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
 export function sshFingerprint(body: string): string {
   return `SHA256:${createHash("sha256").update(Buffer.from(body, "base64")).digest("base64").replace(/=+$/, "")}`;
 }
 
-/** 读出来、等人确认的一把（只在主进程内存里） */
+/** 只在主进程内存里 */
 interface PendingHostKey {
-  /** 要追加进 known_hosts 的行（ssh 自己写的，散列过就是散列后的） */
+  /** ssh 自己写的，散列过就是散列后的 */
   lines: string;
-  /** ssh 在 known_hosts 里认的名字（未散列） */
+  /** 未散列 */
   name: string;
-  /** 追加到哪个文件：用户配置里的第一个 UserKnownHostsFile */
+  /** 用户配置里的第一个 UserKnownHostsFile */
   userFile: string;
-  /** 「本机已经记着」要查的全部文件 */
   knownFiles: string[];
-  /** 这一把的指纹（主进程读的时候自己算的）：按邀请核对时比的就是它 */
+  /** 主进程读的时候自己算的：按邀请核对时比的就是它 */
   fingerprint: string;
   at: number;
 }
@@ -58,7 +38,7 @@ interface PendingHostKey {
 const PENDING_TTL_MS = 10 * 60_000;
 const PENDING_MAX = 20;
 
-/** ssh -G 的一项：值里可能有几条路径（空格隔开，路径本身可能带空格：按「下一段像路径的开头」切） */
+/** 值里可能有几条路径（空格隔开，路径本身可能带空格：按「下一段像路径的开头」切） */
 function configValue(output: string, key: string): string | null {
   for (const line of output.split(/\r?\n/)) {
     const at = line.indexOf(" ");
@@ -68,10 +48,8 @@ function configValue(output: string, key: string): string | null {
 }
 
 /**
- * ssh -G 给出的 known_hosts 路径列表 → 本机路径。
- * Windows 上 PATH 里先有 Git for Windows 的 ssh 时，它打印 MSYS 形态的 /c/Users/...（或 /cygdrive/c/...），
- * 不是 C:\Users\...。不转回来 Node 会把它当成本盘根下的 c 目录，主机会被记到 C:\c\Users\... 的假 known_hosts，
- * 下一次 ssh 仍然读不到、仍要确认（2026-12-24 实测）。
+ * Windows 上 Git for Windows 的 ssh 打印 MSYS 形态的 /c/Users/...（或 /cygdrive/c/...）。不转回来 Node 会把它当成
+ * 本盘根下的 c 目录，主机被记到假 known_hosts，下一次 ssh 仍然读不到。
  */
 export function sshConfigPaths(value: string, home: string, platform: NodeJS.Platform = process.platform): string[] {
   return value
@@ -90,8 +68,8 @@ export function sshConfigPaths(value: string, home: string, platform: NodeJS.Pla
 }
 
 /**
- * 临时 known_hosts 的路径写成 ssh 配置值：整段放进双引号（路径可能带空格）；% 是 ssh 的展开符，写成 %%；
- * Windows 上反斜杠换成正斜杠（Windows 的 OpenSSH 认正斜杠，反斜杠在引号里可能被当转义）。含双引号的路径放不进去：null
+ * 整段放进双引号（路径可能带空格）；% 是 ssh 的展开符，写成 %%；Windows 上反斜杠换成正斜杠
+ * （反斜杠在引号里可能被当转义）。含双引号的路径放不进去：null
  */
 export function sshConfigPath(path: string, platform: NodeJS.Platform = process.platform): string | null {
   const normalized = platform === "win32" ? path.replaceAll("\\", "/") : path;
@@ -99,10 +77,6 @@ export function sshConfigPath(path: string, platform: NodeJS.Platform = process.
   return `"${normalized.replaceAll("%", "%%")}"`;
 }
 
-/**
- * 只为读主机密钥的那一次连接：严格不登录、不转发、不复用别的连接，known_hosts 换成临时文件。
- * 人手点的（设置页读指纹），等连上的时间同 patientExecutor（ssh-exec.ts）
- */
 export function hostKeyFetchArgs(target: string, tempConfigPath: string): string[] {
   const options = [
     "BatchMode=yes",
@@ -127,19 +101,18 @@ export function hostKeyFetchArgs(target: string, tempConfigPath: string): string
   return [...options.flatMap((option) => ["-o", option]), "-T", ...sshTargetArgs(target), "true"];
 }
 
-/** 读一次主机密钥的看门狗：原来的 20 秒，加上等连上多给的 7 秒 */
+/** 20 秒，加上人手点的连接等连上多给的 7 秒 */
 const FETCH_TIMEOUT_MS = 27_000;
 
 const CHANGED = /remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/i;
 
-/** 某个地址上此刻亮出来的那把主机密钥（读完就丢，不记进任何 known_hosts） */
+/** 读完就丢，不记进任何 known_hosts */
 export type OfferedHostKey = { ok: true; type: string; fingerprint: string } | { ok: false; reason: CloudUnreachable; detail: string };
 
 export interface HostKeyServiceDeps {
   run?: LocalRunner;
-  /** 本机家目录（ssh -G 吐出 ~ 开头的路径时用） */
+  /** ssh -G 吐出 ~ 开头的路径时用 */
   home: string;
-  /** 临时目录放在哪（默认系统临时目录） */
   tempRoot?: string;
   platform?: NodeJS.Platform;
   now?: () => number;
@@ -161,9 +134,8 @@ export class HostKeyService {
     this.now = deps.now ?? (() => Date.now());
   }
 
-  /** 读出 target 的主机密钥与指纹；本机已经记着这个名字的任何钥就是 changed */
   async scan(target: string): Promise<CloudHostKeyScan> {
-    // 地址带端口：-G 与读钥的那次都带 -p（sshTargetArgs）。ssh 据此把这一行记成 [主机]:端口，下面按这个名字查、写、核对
+    // ssh 据端口把这一行记成 [主机]:端口，下面按这个名字查、写、核对
     const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
     if (config.code !== 0) {
       return { ok: false, failure: "unsupported", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
@@ -183,7 +155,6 @@ export class HostKeyService {
       const temp = join(work, "known_hosts");
       const configPath = sshConfigPath(temp, this.platform);
       if (configPath === null) return { ok: false, failure: "unsupported", detail: `temporary path cannot be passed to ssh: ${temp}` };
-      // 慢线路上一次超时不算数：没读到钥、又是超时，就再读一次（同 patientExecutor 的口径，合起来不超过 45 秒）
       const fetched = await retryOnceOnTimeout(
         async (timeoutMs): Promise<LocalRunResult & { lines: string[] }> => {
           const result = await this.run("ssh", hostKeyFetchArgs(target, configPath), timeoutMs);
@@ -208,7 +179,7 @@ export class HostKeyService {
       if (hashed) {
         const hashing = await this.run("ssh-keygen", ["-H", "-f", temp], 15_000);
         const after = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
-        // 散列失败就照未散列的写（ssh 读两种都认），不因为这个挡住人
+        // 散列失败就照未散列的写（ssh 读两种都认）
         if (hashing.code === 0 && after.length === 1 && (after[0] ?? "").startsWith("|1|") && (after[0] ?? "").endsWith(` ${type} ${body}`)) {
           finalLines = `${after[0] ?? ""}\n`;
         }
@@ -223,10 +194,7 @@ export class HostKeyService {
     }
   }
 
-  /**
-   * 读 target 上亮出来的主机密钥（中转站「试一次」）：同 scan 的那一次连接（临时 known_hosts、所有登录方式都关），
-   * 不查、不写本机的 known_hosts，也不留 token
-   */
+  /** 不查、不写本机的 known_hosts，也不留 token */
   async offered(target: string): Promise<OfferedHostKey> {
     const work = await mkdtemp(join(this.tempRoot, "orbita-hostkey-"));
     try {
@@ -251,10 +219,7 @@ export class HostKeyService {
     }
   }
 
-  /**
-   * 人确认了（或按邀请核对）：只追加读出来的那一行（不重新连）。再查一遍本机有没有已经记着别的。
-   * expected = 邀请里写着的指纹：拿读的时候算出的这一把的指纹逐字比，一个都不等就不写（token 作废），回 mismatch
-   */
+  /** expected = 邀请里写着的指纹：与读出的这一把逐字比，一个都不等就不写（token 作废） */
   async trust(token: string, expected?: readonly string[]): Promise<CloudHostKeyTrustResult> {
     this.prune();
     const entry = this.pending.get(token);
@@ -271,20 +236,16 @@ export class HostKeyService {
     } catch (error) {
       return { ok: false, failure: "failed", detail: error instanceof Error ? error.message : String(error) };
     }
-    // 写完再核对：用 ssh 自己的工具、按同一个名字在刚写的那个文件里再找一遍。找不到不挡人（ssh 自己可能认得，
-    // 核对本身也可能出错），只把原话带回去：接着连还报第一次连时，界面拿它说明写了哪里、按什么名字找的
+    // 核对没找到不挡人：实测过 ssh 自己认得这一行而 ssh-keygen -F 找不到。只把原话带回去，接着连还报第一次连时给人看
     const check = await this.lookup(entry.name, entry.userFile);
     if (!check.found) return { ok: true, recheck: notFoundAfterWrite(entry.name, entry.userFile, check.said) };
     return { ok: true };
   }
 
   /**
-   * 贴了带指纹的邀请、本机却早就记着这台主机（2026-12-24）：按 ssh 认这台的名字（ssh -G 的 hostkeyalias，否则 hostname，
-   * 非 22 端口是 [主机]:端口——同 known_hosts 里的写法）在用户与系统的 known_hosts 里找记着的每一把（ssh-keygen -F 认散列过的行），
-   * 指纹全都在邀请里才算一致；有一把不在就是对不上。只读，什么都不写，也不连主机。
-   * 读不出（ssh -G 失败、没有文件、ssh-keygen 跑不起来、只有 @cert-authority / @revoked 那种行）就是 unknown：不说一致。
-   * 邀请里一个指纹都没有不是「不核对」：直接对不上
-   */
+ * 只读，不写也不连主机。本机记着的每一把指纹都在邀请里才算一致；读不出（只有 @cert-authority / @revoked 之类）是
+ * unknown，不说一致。邀请里一个指纹都没有：直接对不上
+ */
   async recorded(target: string, expected: readonly string[]): Promise<CloudHostKeyRecorded> {
     if (expected.length === 0) return { kind: "mismatch", detail: "the invitation lists no host fingerprint" };
     const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
@@ -306,7 +267,7 @@ export class HostKeyService {
       const result = await this.run("ssh-keygen", ["-F", name, "-f", file], 15_000);
       if (result.code !== 0) continue;
       for (const line of result.stdout.split(/\r?\n/)) {
-        // ssh-keygen -F 的输出：「# Host … found: line N」注释 + 那一行原样（散列过的照旧是 |1|…）；@ 开头的是证书颁发者 / 吊销，不是这台的钥
+        // @ 开头的是证书颁发者 / 吊销，不是这台的钥
         const fields = line.trim().split(/\s+/);
         if (line.trim() === "" || line.startsWith("#") || (fields[0] ?? "").startsWith("@")) continue;
         const [, type = "", body = ""] = fields;
@@ -319,7 +280,6 @@ export class HostKeyService {
     return { kind: "match" };
   }
 
-  /** 这些 known_hosts 里有没有记着 name 的任何一把钥（ssh-keygen -F 认散列过的行与 [主机]:端口） */
   private async knownAnywhere(name: string, files: readonly string[]): Promise<boolean> {
     for (const file of files) {
       try {
@@ -332,7 +292,6 @@ export class HostKeyService {
     return false;
   }
 
-  /** ssh-keygen -F name -f file：找到了没有，以及它说了什么（跑不起来 / 报错时的原话） */
   private async lookup(name: string, file: string): Promise<{ found: boolean; said: string }> {
     const result = await this.run("ssh-keygen", ["-F", name, "-f", file], 15_000);
     const found = result.code === 0 && result.stdout.split(/\r?\n/).some((line) => line.trim() !== "" && !line.startsWith("#"));
@@ -350,17 +309,14 @@ export class HostKeyService {
   }
 }
 
-/** 对不上邀请时的原话（只进「看原话」）：读出来的是哪一把、邀请里写的是哪些 */
 export function mismatchDetail(read: string, expected: readonly string[]): string {
   return [`host key read from the server: ${read}`, ...expected.map((fingerprint) => `fingerprint in the invitation: ${fingerprint}`)].join("\n");
 }
 
-/** 本机记着的和邀请对不上时的原话（只进「看原话」） */
 function recordedMismatchDetail(name: string, strangers: readonly string[], expected: readonly string[]): string {
   return [...strangers.map((fingerprint) => `host key this computer has recorded for ${name}: ${fingerprint}`), ...expected.map((fingerprint) => `fingerprint in the invitation: ${fingerprint}`)].join("\n");
 }
 
-/** 写进去了、ssh-keygen 却找不到时的原话（只进「看原话」）：写的是哪个文件、按什么名字找的（ssh-keygen 有话就附上） */
 export function notFoundAfterWrite(name: string, file: string, said: string): string {
   const base = `wrote the host key for ${name} to ${file}, but ssh-keygen -F ${name} -f ${file} did not find it there afterwards`;
   return said === "" ? base : `${base}: ${said}`;
@@ -375,8 +331,7 @@ async function readOptional(path: string): Promise<string> {
 }
 
 /**
- * 追加到用户的 known_hosts（同 ssh 自己记新主机的做法：追加，不重写、不重排；不走临时文件 + rename——
- * 那会把用户软链过去的 known_hosts 换成普通文件、丢掉原有权限）。目录不在就建（700）、文件不在就建（600）；
+ * 追加，不走临时文件 + rename：那会把用户软链过去的 known_hosts 换成普通文件、丢掉原有权限。
  * 末尾没有换行先补一个，免得新行接在上一行后面
  */
 async function appendKnownHost(file: string, lines: string): Promise<void> {

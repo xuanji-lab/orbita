@@ -1,31 +1,10 @@
 /**
- * 共享工作区的真实数据源：配置（主机 + 我在各台上的身份 id）→ 每台主机 ensureHelper + list → RemoteSnapshot。
- *
- * 身份按互联电脑各算各的（2026-12-18）：list 带上本机记着的这台上的身份 id，助手按互联电脑上的名册查回「我」
- * （名册里没有 = 没起名 = 工作区的 me 为 null，界面只给起名入口）。不再按 Tailscale 查、不拿主机名兜底。
- *
- * 工作区名单在服务器上（~/.orbita-shared/workspaces.json，助手 list 自己读）：配了同一台主机的
- * 人看到同一份名单、同一个名字。名单里登记的目录已经不存在时助手照样回（missing 标记），
- * 这里原样透传，不悄悄吞掉。
- *
- * 连不上（HelperTransportError）或助手坏了（HelperCallError）：这台主机的所有工作区标 offline、
- * 带上次同步到的那份会话与留言（契约：offline 不清空；上一份可以来自本机存的「上次同步」，见 last-sync.ts，
- * 应用重启后连不上也列得出来）；别的主机不受影响（并行同步、各自标状态）。连不上时的会话一律不说「在跑 / 在等」
- * （offlineWorkspace：2026-12-20 定的口径——旧名单里不许有看着像此刻的状态），出错的照旧标出错（那是已经发生过的事）。
- * 「waiting 超 24 小时降 idle」在这里做（任务书口径）。
- *
  * 助手回的 JSON 过了 ssh 与进程边界，在这里再校验一遍形状才进契约类型。
  *
- * 镜像会话（别人本机会话的只读副本，2026-12-19）：助手 list 每个共享工作区另回 mirrors（只读过 link.json 与 meta），
- * 这里翻成带 origin 的摘要、与 Claude Code 会话排在同一张表里（侧栏按 author.id 归人，主人的副本与他的云端会话同组）：
- * - 本机自己共享上去的（remote.json 的 links 里 computerId 是这台的）不进快照——它们就在本地工作区里；
- * - 时刻是互联电脑的钟：按这次 list 回的 now 量出钟差（取整到 10 秒），换到本机钟；
- * - 主人在线 = 互联电脑钟上离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS；不在线（或这台互联电脑连不上、沿用旧快照）
- *   时 state 一律 idle——绝不在主人不在的时候说「在跑」。
- *
- * 留言（2026-12-19，notes.ts）：同一次 list 带回来，不另调助手。list 带上次的留言文件指纹（按互联电脑缓存在 notesCache），
- * 没变时助手只回 unchanged、这里沿用；名字按 list 每次都回的名册现查；时刻同副本按钟差换到本机钟。连不上的互联电脑
- * 沿用上次同步到的那份（同会话列表）。
+ * 连不上或助手坏了：这台主机的所有工作区标 offline、带上次同步到的那份（offline 不清空）；别的主机不受影响。
+ * 名单里登记的目录已经不存在时助手照样回（missing 标记），这里原样透传，不悄悄吞掉。
+ * 镜像会话：本机自己共享上去的不进快照（它们就在本地工作区里）；主人不在线（或这台连不上）时 state 一律 idle——
+ * 绝不在主人不在的时候说「在跑」。
  */
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
 import type {
@@ -44,7 +23,7 @@ import type { PersonPictureStore } from "./pictures.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 
-/** waiting 超过 24 小时没动 → idle（任务书口径；纯函数，测试直接喂） */
+/** waiting 超过 24 小时没动 → idle */
 export const STALE_WAITING_MS = 24 * 60 * 60 * 1000;
 
 export function downgradeStaleWaiting<T extends { state: RemoteSessionState; lastActiveAt: number }>(session: T, now: number): T {
@@ -187,21 +166,17 @@ export interface RemoteSyncInput {
    * read_others 要说清「哪台连不上、为什么」，RemoteService 用它记下细分原因（不进快照、不进 IPC）
    */
   onHostFailure?: (host: RemoteHostConfig, failure: unknown) => void;
-  /**
-   * 各台互联电脑上次读到的留言（键 = remote.json 的 host.id）：list 带它的指纹，没变就沿用。
-   * 这里就地更新；不给 = 每次都要全量
-   */
+  /** 键 = remote.json 的 host.id；这里就地更新。不给 = 每次都要全量 */
   notesCache?: Map<string, HostNotes>;
   /**
    * 一台主机这次同步上了时调：它各个共享工作区的会话是不是列全了（助手每个工作区最多回 500 条 Claude Code 会话、
    * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
    */
   onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[]) => void;
-  /** 头像图：每台互联电脑 list 之后，我的图对齐、同事的图按版本号取新的（pictures.ts）；不给 = 不管图 */
+  /** 不给 = 不管图 */
   pictures?: Pick<PersonPictureStore, "syncHost">;
 }
 
-/** 一台主机同步上时，一个共享工作区的名单是否完整（列出来的会话 / 副本都没到助手的上限） */
 export interface HostListing {
   dir: string;
   /** 会话或副本有一样到了上限：没列出来的不等于不在 */
@@ -211,11 +186,7 @@ export interface HostListing {
 /** 助手 list 每个共享工作区最多回这么多条 Claude Code 会话、这么多条副本（helper.ts 的 MAX_SESSIONS_PER_WORKSPACE） */
 const HELPER_LIST_CAP = 500;
 
-/**
- * 连不上的互联电脑上的一个共享工作区（old 是上一次同步到的那份）：标 offline、上次成功同步的时刻照旧；
- * 会话不说「在跑 / 在等」（那是此刻的事，此刻看不到）、副本不说主人在线；出错的照旧（已经发生过的事）。
- * 真实数据源与 fixture 共用
- */
+/** 会话不说「在跑 / 在等」（那是此刻的事，此刻看不到）、副本不说主人在线；出错的照旧（已经发生过的事）。 */
 export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: RemoteOfflineReason): RemoteWorkspace {
   return {
     ...old,
@@ -227,14 +198,12 @@ export function offlineWorkspace(old: RemoteWorkspace, triedAt: number, reason: 
   };
 }
 
-/** 单台主机的一次同步结果 */
 interface HostResult {
   /** 名册里的我；null = 没起名（或名册里没有本机记着的 id） */
   me: RemoteAuthor | null;
   workspaces: HelperWorkspace[];
   /** 助手回 list 时互联电脑的钟（老助手不回：null，副本按「主人不在线」算） */
   cloudNow: number | null;
-  /** 这台互联电脑的名册（留言的名字按它现查、选收件人用） */
   people: RemoteAuthor[];
   /** 被移除的人（只用于给他们过去的留言署名；老助手不回：空） */
   former: RemoteAuthor[];
@@ -282,7 +251,6 @@ function toSummary(hostName: string, workspaceDir: string, session: HelperSessio
   };
 }
 
-/** 一条副本 → 摘要（时刻换到本机钟；主人不在线时不说在跑） */
 function mirrorSummary(
   hostName: string,
   workspaceDir: string,
@@ -309,11 +277,7 @@ function mirrorSummary(
   };
 }
 
-/**
- * 全量同步一次。主机之间并行；一台挂了不拖另一台。
- * 「我」按主机各算各的，挂在该主机的每个工作区上（RemoteWorkspace.me）；连不上的主机沿用上次同步到的。
- * 快照里的工作区顺序：主机按配置顺序，各主机内按服务器名单的顺序。
- */
+/** 主机之间并行；一台挂了不拖另一台。快照里的工作区顺序：主机按配置顺序，各主机内按服务器名单的顺序。 */
 export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Promise<RemoteSnapshot> {
   const { config, now, previous, notesCache } = input;
   const byHost = new Map<string, { result: HostResult | null; failure: unknown }>();

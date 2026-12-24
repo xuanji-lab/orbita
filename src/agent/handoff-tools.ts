@@ -3,16 +3,13 @@ import type { RequestBroker } from "./request-broker.ts";
 import type { HandoffAction, HandoffCard, HandoffOutcome } from "../shared/handoff.ts";
 
 /**
- * 交给互联电脑（main/handoff/service.ts，契约在 shared/handoff.ts）：handoff_to_cloud / check_handoff / stop_handoff。
- * 只在根会话、且配了互联电脑（开轮命令带 cloudSessions，同 read_others）时注册。续同一条互联电脑会话不另立工具：
- * reply_subsession 带交接 id——交回的消息本来就以子会话信封的形状到达，信封里说的回法就是它。
- *
- * 不经用户确认：产品把审批卡整套删掉了（shared/permission.ts 的说明），交出去即起。
+ * 续同一条互联电脑会话不另立工具：交回的消息以子会话信封的形状到达，reply_subsession 带交接 id 即可。
+ * 不经用户确认，交出去即起：产品没有审批卡。
  */
 
 /**
- * 等主进程回执的上限：起一条要先同步快照（ssh list）再 start（助手 45 秒），查一条要读回合输出尾巴，
- * 都比 broker 默认的 30 秒长。ssh 自己的超时兜底，这里只是别让 broker 先报「主进程没回执」
+ * 起一条要先同步快照（ssh list）再 start（助手 45 秒），查一条要读回合输出尾巴，都比 broker 默认的 30 秒长。
+ * ssh 自己的超时兜底，这里只是别让 broker 先报「主进程没回执」
  */
 const HANDOFF_TIMEOUT_MS = 150_000;
 
@@ -130,5 +127,4 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
   ];
 }
 
-/** 本轮注册了的交接工具名（权限说明与提示稳定性的名单，同 runtime 的 extraToolNames） */
 export const HANDOFF_TOOL_NAMES = ["handoff_to_cloud", "check_handoff", "stop_handoff"] as const;

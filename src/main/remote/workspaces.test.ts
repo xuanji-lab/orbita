@@ -16,7 +16,6 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
     try {
       const workDir = join(rig.root, "proj");
       await mkdir(workDir, { recursive: true });
-      // 没起名：拒（no-identity），不拿主机名或别的东西兜底
       await assert.rejects(
         addRemoteWorkspace(rig.exec, "local", { dir: workDir, name: "ddpm", identityId: ME_ID }),
         (error: unknown) => error instanceof HelperCallError && error.code === "no-identity",
@@ -27,7 +26,6 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       // 登记的是 realpath（macOS 的 /var 是 /private/var 的软链）
       assert.equal(entry.dir, await realpath(workDir));
       assert.equal(entry.createdBy, ME_ID);
-      // 名单文件真落在服务器的家目录（这里是临时 HOME），权限 0600
       const registryPath = join(rig.home, ".orbita-shared", "workspaces.json");
       const registry = JSON.parse(await readFile(registryPath, "utf8")) as {
         workspaces: { id: string }[];
@@ -35,7 +33,6 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       assert.equal(registry.workspaces.length, 1);
       assert.equal((await stat(registryPath)).mode & 0o777, 0o600);
       assert.equal((await stat(join(rig.home, ".orbita-shared"))).mode & 0o777, 0o700);
-      // 全链路：syncRemote 走本地 shell 执行器，名单与空会话列表进快照
       const config: RemoteConfig = {
         hosts: [{ id: "local", name: "本地扮演的服务器", ssh: "local", claudeConfigDir: null, claudePath: null, me: { id: ME_ID, name: "Alex" } }],
         links: [],
@@ -68,13 +65,12 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       );
       const before = rig.calls();
       await assert.rejects(addRemoteWorkspace(rig.exec, "local", { dir: "relative", name: "x", identityId: ME_ID }), HelperCallError);
-      assert.equal(rig.calls(), before); // 相对路径在主进程就抛了，没发 ssh
+      assert.equal(rig.calls(), before);
       await removeRemoteWorkspace(rig.exec, "local", entry.id);
       const registry = JSON.parse(await readFile(join(rig.home, ".orbita-shared", "workspaces.json"), "utf8")) as {
         workspaces: unknown[];
       };
       assert.equal(registry.workspaces.length, 0);
-      // 目录本身还在（只删名单条目，绝不碰目录）
       await mkdir(join(workDir, "子目录还在"));
       await assert.rejects(
         removeRemoteWorkspace(rig.exec, "local", entry.id),
@@ -97,7 +93,6 @@ describe("workspaces（名单在服务器上：两个人连同一台机器看到
       const listing = await listRemoteDirs(rig.exec, "local", base);
       assert.deepEqual(listing.dirs, ["alpha", "beta"]);
       assert.equal(listing.truncated, false);
-      // 封顶：201 个目录只回 200
       const many = join(rig.root, "many");
       await mkdir(many, { recursive: true });
       for (let index = 0; index < 201; index += 1) {

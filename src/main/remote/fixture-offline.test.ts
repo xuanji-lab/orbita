@@ -1,7 +1,4 @@
-/**
- * fixture 的「断开一段时间」（ORBITA_REMOTE_FIXTURE_OFFLINE）：环境变量怎么读、断开时侧栏 / 对话区 / 留言 / 设置怎么回、
- * 连回来整份换回在线的。单独一个文件（单独一个进程）：断开的时间段是模块里的状态
- */
+/** 单独一个文件（单独一个进程）：断开的时间段是模块里的状态 */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { RemoteReadResult } from "../../shared/remote-sessions.ts";
@@ -50,7 +47,6 @@ describe("断开的那段时间（满载场景）", () => {
       assert.ok(w.sessions.every((s) => s.origin === undefined || !s.origin.ownerOnline));
     }
     assert.ok(labbox.every((w) => w.connection.status === "online"));
-    // 同一批会话（没有凭空多出 / 少了），最后活动停在断开那一刻
     const frozen = remoteFixture("full", window.from);
     assert.deepEqual(
       gpubox.flatMap((w) => w.sessions.map((s) => [s.id, s.lastActiveAt])),
@@ -106,7 +102,6 @@ describe("断开的那段时间（满载场景）", () => {
     assert.equal(removed.ok ? "ok" : removed.failure, "offline");
     const linked = setup.link({ localWorkspaceId: "local-1", computerId: "gpubox", cloudWorkspaceId: generative.id });
     assert.equal(linked.ok ? "ok" : linked.failure, "offline");
-    // labbox 不受影响
     assert.equal(setup.probe({ id: "labbox" }).reachable, true);
 
     setFixtureOfflineWindow(null);
@@ -137,7 +132,7 @@ describe("断开的那段时间（满载场景）", () => {
   });
 });
 
-/** 跑着的回合的形状（同 fixture-readonly.test.ts）：没回结果的调用只能是最后一条，且后面不再写正文；在写的正文前面没有这一轮的工具调用 */
+/** 跑着的回合的形状：没回结果的调用只能是最后一条，且后面不再写正文；在写的正文前面没有这一轮的工具调用 */
 function assertRunningShape(read: RemoteReadResult, where: string): void {
   assert.ok(read.ok, where);
   if (read.turn === null) return;
@@ -185,7 +180,7 @@ test("回合跑到一半断开、再连回来：连不上时不往下放；连�
     const pushes: RemoteReadResult[] = [];
     const stop = chat.watch(ref, (result) => pushes.push(result));
     try {
-      // 发出去的那句过 3 秒才落进会话文件（fixture 演真实的空档，2026-12-21）：等它落了再断开
+      // 发出去的那句过 3 秒才落进会话文件（fixture 演真实的空档）：等它落了再断开
       t.mock.timers.tick(1_500);
       t.mock.timers.tick(1_500);
       const before = chat.read(ref, undefined);

@@ -1,9 +1,4 @@
-/**
- * 线路页：同事怎么连到一台互联电脑。占满设置这一块（同添加那一屏），上面一条「互联」回去。
- * 管理员看三条线路、选一条（直接连 / Tailscale 选了就存；中转站要从中转站连通一次、对上了才存）；
- * 成员只看一句线路是什么、自己要做的那几步；连不上时是本机记着的那份，只读。
- * 说什么、拼什么命令都在 route-guide.ts。
- */
+/** 中转站要从中转站连通一次、对上了才存；直接连 / Tailscale 选了就存。 */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./join.css";
 import "./route.css";
@@ -48,7 +43,7 @@ type RouteMessages = Messages["cloud"]["route"];
 
 const TAILSCALE_CONSOLE = "https://console.tailscale.com/admin/machines";
 
-/** 一个只复制的按钮（复制的东西不摆出来：「复制这 4 步」「复制要问他的话」） */
+/** 复制的东西不摆出来 */
 export function CopyButton(props: { text: string; label: string }) {
   const t = useT();
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
@@ -76,10 +71,7 @@ function ListItem(props: { n: number; children: ReactNode }) {
   );
 }
 
-/**
- * 同事（成员）要做的几步：第 3 步带检查的命令；copyAll 时下面有「复制这 4 步」。
- * inAddFlow：添加那一屏里只摆前 3 步（「回到 Orbita 贴邀请」他已经在做了）
- */
+/** inAddFlow：添加那一屏里只摆前 3 步，「回到 Orbita 贴邀请」他已经在做了 */
 export function TailscaleSteps(props: { computer: string; address: string; copyAll: boolean; theirs: boolean; inAddFlow?: boolean }) {
   const r = useT().cloud.route;
   const ping = tailscalePingCommand(props.address);
@@ -313,7 +305,7 @@ const EMPTY_DRAFT: CloudRelayDraft = { host: "", port: "", account: "", sshPort:
 type Auth = { state: "checking" } | CloudAuthMethods;
 type Trial = { state: "idle" } | { state: "busy" } | { state: "done"; result: CloudRelayTestResult };
 
-/** 中转站的五步：只有第 1 步（密码登录关了）与第 5 步（连通了）会打勾 */
+/** 只有第 1 步（密码登录关了）与第 5 步（连通了）会打勾 */
 function RelaySteps(props: {
   computer: CloudComputer;
   probe: Extract<CloudProbe, { reachable: true }>;
@@ -326,7 +318,7 @@ function RelaySteps(props: {
   const [auth, setAuth] = useState<Auth>({ state: "checking" });
   const [draft, setDraft] = useState<CloudRelayDraft | null>(null);
   const [trial, setTrial] = useState<Trial>({ state: "idle" });
-  /** 改了还没存的草稿：离开一格、离开这一页、试一次之前才存（不每敲一个字就写一次盘） */
+  /** 离开一格、离开这一页、试一次之前才存，不每敲一个字就写一次盘 */
   const unsaved = useRef<CloudRelayDraft | null>(null);
   const flush = (): Promise<unknown> => {
     const next = unsaved.current;

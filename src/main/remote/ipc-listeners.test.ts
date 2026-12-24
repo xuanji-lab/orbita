@@ -1,10 +1,8 @@
 /**
- * remote:* 的订阅不漏监听：每打开一条会话（remoteChat watch）、每次页面重载后重新订阅侧栏快照，
- * 都往 webContents 上挂 did-start-navigation / render-process-gone / destroyed；退订时三样都要摘掉，
- * 不然开到第 11 条 Electron 报 MaxListenersExceededWarning（2026-12-20 验收时见到）。
+ * 每次订阅都往 webContents 上挂 did-start-navigation / render-process-gone / destroyed；退订时三样都要摘掉，
+ * 不然开到第 11 条 Electron 报 MaxListenersExceededWarning。
  *
- * `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）——quota-ipc.test.ts 同款做法。
- * 对话区走 fixture（合成数据），侧栏订阅走一个只记订阅 / 退订的假 RemoteService；不连任何互联电脑。
+ * `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）。
  */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +29,7 @@ const { remoteFixture } = await import("./fixture.ts");
 type Service = Parameters<typeof registerRemoteIpc>[1];
 type Chat = Parameters<typeof registerRemoteIpc>[2];
 
-/** 假 webContents：真的 EventEmitter（监听计数是真的），send 收着不管 */
+/** 真的 EventEmitter：监听计数是真的 */
 class FakeSender extends EventEmitter {
   isDestroyed(): boolean {
     return false;
@@ -85,7 +83,6 @@ test("侧栏快照：页面重载（整页导航）后重新订阅 10 次，监�
     handler(remotePushChannels.subscribe)({ sender });
     handler(remotePushChannels.subscribe)({ sender });
     assert.deepEqual(counts(sender), [1, 1, 1], `第 ${i + 1} 次`);
-    // 重载：主框架的整页导航 → 退订
     sender.emit("did-start-navigation", {}, "app://reload", false, true);
     assert.deepEqual(counts(sender), [0, 0, 0], `第 ${i + 1} 次重载后`);
   }

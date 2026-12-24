@@ -1,14 +1,6 @@
 /**
- * 共享工作区的 IPC —— 四层契约的第 2 层（契约在 shared/remote-sessions.ts）。
- *
- * 数据源二选一：
- * - ORBITA_REMOTE_FIXTURE=<场景名> 打开 fixture（原型 / 截图用），优先于真实数据源；
- * - 否则走 RemoteService（经 SSH 读服务器，service.ts）。没配置 remote.json 时 list 回 null，
- *   侧栏不出现共享工作区，行为与没有这个功能时一样。
- *
- * 推送（remotePushChannels）：订阅按 webContents 记（service 不 import electron，这里把
- * sender 的生命周期翻成退订）：sender 销毁、主框架整页导航（重载 / Cmd+R）、渲染进程没了，
- * 都自动退订——页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
+ * 推送订阅按 webContents 记：sender 销毁、主框架整页导航（重载 / Cmd+R）、渲染进程没了都自动退订——
+ * 页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
  */
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -121,7 +113,7 @@ import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { fixtureHandoffCloud, realHandoffCloud } from "../handoff/cloud.ts";
 import type { HandoffCloud } from "../handoff/service.ts";
 
-/** 读环境变量里的场景名；不认识的当没开，并在主进程日志里说一句（不静默吞掉拼错的名字） */
+/** 不认识的当没开，并在主进程日志里说一句：不静默吞掉拼错的名字 */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
   if (raw === undefined || raw === "") return null;
   if (isRemoteFixtureScene(raw)) return raw;
@@ -129,11 +121,6 @@ export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtur
   return null;
 }
 
-/**
- * 注册 remote:* 的全部 handler，回 agent 工具 read_others 用的只读读者，与交接（main/handoff/）用的互联电脑接口——
- * 与侧栏、对话区同一个数据源：fixture 开着就读同一份合成数据（同一个 RemoteChatFixture），否则包住同一个
- * RemoteService / RemoteChatService。configPath = remote.json（读者每次现读，判断配没配互联电脑）
- */
 export function registerRemoteIpc(
   scene: RemoteFixtureScene | null,
   service: RemoteService,
@@ -145,10 +132,10 @@ export function registerRemoteIpc(
   notes: RemoteNotesService | null = null,
   pictures: PersonPictureStore | null = null,
 ): { reader: CloudSessionsReader; handoffCloud: HandoffCloud } {
-  // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
+  // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
   const fixtureDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
-  /** sender → 它的退订清理（摘监听 + 从 service 退订）。同一个 sender 只挂一份 */
+  /** 同一个 sender 只挂一份 */
   const subscriberCleanups = new Map<WebContents, () => void>();
 
   ipcMain.handle(remoteChannels.list, async (): Promise<RemoteSnapshot | null> => {
@@ -163,7 +150,6 @@ export function registerRemoteIpc(
   });
   ipcMain.handle(remotePushChannels.subscribe, (event): void => {
     if (scene !== null) {
-      // fixture：订阅即推一份给这个窗口（延迟同样生效，与 list 一致）
       const send = (): void => event.sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
       if (fixtureDelay > 0) setTimeout(send, fixtureDelay);
       else send();
@@ -198,7 +184,6 @@ export function registerRemoteIpc(
     subscriberCleanups.get(event.sender)?.();
   });
 
-  // fixture 里镜像会话停止共享时快照会变：推给所有窗口（真实一支由 RemoteService 的订阅推）
   const broadcastFixture = (snapshot: RemoteSnapshot): void => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed()) window.webContents.send(remotePushChannels.snapshot, snapshot);
@@ -217,7 +202,7 @@ export function registerRemoteIpc(
     console.log(`[remote] fixture：gpubox ${offlineWindow.from - now} 毫秒后断开${offlineWindow.until === null ? "" : `，${offlineWindow.until - now} 毫秒后连回来`}`);
   }
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
-  // 还没加完的互联电脑（pending-additions.ts）：remote.json 旁边另一个文件；fixture 用另一个文件，合成的地址不混进真的名单
+  // fixture 用另一个文件：合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
   registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
   registerRemoteNotesIpc(scene, service, notes);
@@ -229,14 +214,9 @@ export function registerRemoteIpc(
   return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture) };
 }
 
-/** 留言服务没建（没配 remote.json 的老路径；index.ts 恒建）时回这句（英文技术事实） */
 const NOTES_OFF = "shared workspace notes not available";
 
-/**
- * 留言（remoteNotesChannels）：fixture 开时走 RemoteNotesFixture（内存里的一份，改完推快照给所有窗口），否则发 / 改走
- * RemoteNotesService（notes.ts：主进程先按快照拒，再经 ssh 交给助手），看过走 RemoteService（只写本机，推订阅者）。
- * 入参一律先过 shared/remote-notes.ts 的校验函数。留言本身跟着快照推，没有读通道
- */
+/** 留言本身跟着快照推，没有读通道 */
 function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: RemoteService, notes: RemoteNotesService | null): void {
   const fixture =
     scene === null
@@ -266,7 +246,6 @@ function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: Remot
   });
 }
 
-/** 头像图（整份）推给所有窗口：头像存储（index.ts 建它时传进去）与 fixture 共用 */
 export function broadcastPersonPictures(pictures: PersonPictures): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send(remotePicturePushChannels.changed, pictures);
@@ -275,10 +254,6 @@ export function broadcastPersonPictures(pictures: PersonPictures): void {
 
 const PICTURES_OFF: PersonPictures = { mine: null, people: [] };
 
-/**
- * 头像图（remotePictureChannels）：fixture 开时走 PersonPicturesFixture（内存里的一份，不连互联电脑），否则走 PersonPictureStore。
- * 换图的入参先过 isPersonPictureBytes（渲染进程已经裁好、缩好）
- */
 function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: PersonPictureStore | null): void {
   const fixture = scene === null ? null : new PersonPicturesFixture(broadcastPersonPictures);
   const invalid: PersonPictureResult = { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
@@ -299,18 +274,13 @@ function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: Pers
   });
 }
 
-/** 共享状态（整份）推给所有窗口：上传服务（index.ts 建它时传进去）与 fixture 共用 */
 export function broadcastCloudLinks(views: CloudLinkView[]): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send(remoteSetupPushChannels.links, views);
   }
 }
 
-/**
- * 互联电脑设置 / 新建共享工作区（remoteSetupChannels）：fixture 开时（ORBITA_REMOTE_FIXTURE，初始名单由
- * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
- * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
- */
+/** fixture 的初始名单由 ORBITA_CLOUD_FIXTURE=empty|typical|full 定 */
 function registerRemoteSetupIpc(
   scene: RemoteFixtureScene | null,
   setup: CloudSetupService | null,
@@ -321,7 +291,6 @@ function registerRemoteSetupIpc(
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
   const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
-  /** 真实一支：没有设置服务（理论上不会，index.ts 恒建）时抛，界面按调用失败处理 */
   const real = (): CloudSetupService => {
     if (setup === null) throw new Error(SETUP_OFF);
     return setup;
@@ -341,10 +310,7 @@ function registerRemoteSetupIpc(
     if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
     return fixture !== null ? fixture.remove(raw) : real().remove(raw);
   });
-  /**
-   * fixture 下起名 / 认领 / 设标记 / 移除成功：像真实一支的「改完同步侧栏」一样，给这个窗口补推一份快照
-   * （「我」与署名跟着变；被移除的人不再是留言的收件人，他的会话里只剩「只能看」那一句）
-   */
+  /** fixture 下成功后给这个窗口补推一份快照，同真实一支的「改完同步侧栏」（「我」与署名跟着变） */
   const pushFixture = <T extends { ok: boolean }>(sender: WebContents, result: T): T => {
     if (scene !== null && result.ok && !sender.isDestroyed()) sender.send(remotePushChannels.snapshot, remoteFixture(scene, Date.now()));
     return result;
@@ -373,7 +339,6 @@ function registerRemoteSetupIpc(
     await new Promise((resolve) => setTimeout(resolve, 400));
     return pushFixture(event.sender, fixture.removePerson(raw));
   });
-  // 起好名字才加上：成功后忘掉还没加完的那一条（同一个地址）
   ipcMain.handle(remoteSetupChannels.addNamed, async (event, raw: unknown): Promise<CloudNameResult> => {
     if (!isCloudAddNamedArgs(raw)) throw new Error("invalid add-named args");
     let result: CloudNameResult;
@@ -397,7 +362,7 @@ function registerRemoteSetupIpc(
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
     if (fixture === null) return setup === null ? { reachable: false, reason: "unknown", detail: SETUP_OFF } : setup.probe(raw);
-    // 一次网络往返的样子：fixture 也停半秒，界面的「正在测试」看得见；慢线路（slowlink / deadlink）另外再停
+    // fixture 也停半秒，界面的「正在测试」看得见；慢线路（slowlink / deadlink）另外再停
     await new Promise((resolve) => setTimeout(resolve, 600));
     return fixture.userProbe(raw);
   });
@@ -417,7 +382,6 @@ function registerRemoteSetupIpc(
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removeWorkspace(raw);
     return fixture.removeWorkspace(raw);
   });
-  // 共享本地工作区（主人侧上传，mirror.ts）。上传服务只在 fixture 关着时建；两者都没有时界面拿到空名单 / 连不上
   ipcMain.handle(remoteSetupChannels.links, (): CloudLinkView[] | Promise<CloudLinkView[]> =>
     fixture !== null ? fixture.links() : mirror === null ? [] : mirror.links(),
   );
@@ -438,8 +402,7 @@ function registerRemoteSetupIpc(
     if (fixture !== null) fixture.syncNow(raw);
     else await mirror?.syncNow(raw);
   });
-  // 本机公钥 / 生成密钥 / 第一次连的主机指纹：fixture 开着时全是合成的（不读、不写本机 ~/.ssh，不跑 ssh），
-  // 按 SSH 地址确定地给结果（见 fixture.ts 的说明）；关着时读写这台电脑自己的 ~/.ssh
+  // fixture 开着时全是合成的：不读、不写本机 ~/.ssh，不跑 ssh
   const hostKeys = fixture === null ? new HostKeyService({ home: homedir() }) : null;
   ipcMain.handle(remoteSetupChannels.localKeys, (): CloudPublicKey[] | Promise<CloudPublicKey[]> =>
     fixture !== null ? fixture.localKeys() : readLocalPublicKeys(homedir()),
@@ -478,7 +441,6 @@ function registerRemoteSetupIpc(
     await new Promise((resolve) => setTimeout(resolve, 300));
     return fixture.hostFingerprints(raw);
   });
-  // 线路：fixture 开着时按主机名确定地给结果（fixture.ts），关着时问这台互联电脑 / 读中转站的主机密钥
   const route =
     fixture !== null || setup === null || hostKeys === null
       ? null
@@ -519,28 +481,18 @@ function registerRemoteSetupIpc(
   });
 }
 
-/** 上传服务没建（理论上不会，index.ts 恒建）时共享回这句（英文技术事实） */
 const MIRROR_OFF = "workspace sharing service not available";
 
-/** 设置服务没建（理论上不会）时回这句（英文技术事实） */
 const SETUP_OFF = "linked computer setup service not available";
 
-/** 镜像会话的发话 / 停回这句（英文技术事实） */
 const READ_ONLY = "this session runs on its owner's computer; only they can send to it or stop it";
 
-/** 别人的 / 未署名的会话的发话 / 停回这句（英文技术事实；同 chat-service.ts 的口径） */
 const NOT_MINE = "this session was not started by you; only the person who started it can send to it or stop it";
 
-/** 对话区没开（没配 remote.json）时读 / 发 / 停都回这句（英文技术事实，句子由 renderer 按语言拼） */
+/** 句子由 renderer 按语言拼 */
 const CHAT_OFF = "remote chat not available (no remote.json)";
 
-/**
- * 对话区（remoteChatChannels）：fixture 开时走 RemoteChatFixture（合成数据、假响应），否则走
- * RemoteChatService（真实数据源，chat-service.ts）。入参一律当不可信（UUID、游标、文本字节上限、
- * turnId 形状由 shared 的校验函数查；「工作区必须在当前快照里」fixture 查它的快照、真实服务查
- * 侧栏快照）。订阅按 webContents 记，一个窗口同时只看一条，watch 新的即退订旧的；页面导航 /
- * 渲染进程没了自动退订。
- */
+/** 入参一律当不可信。「工作区必须在当前快照里」：fixture 查它的快照、真实服务查侧栏快照。 */
 function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteChatService | null, fixture: RemoteChatFixture | null, viewCache: ViewCache | null): void {
   if (fixture !== null) console.log(`[remote] 对话区用 fixture 合成数据（ORBITA_REMOTE_FIXTURE=${scene}），发话 / 停都是假响应`);
   const watching = new Map<WebContents, () => void>();
@@ -558,7 +510,6 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     const { byAgent: _byAgent, ...args } = raw as typeof raw & { byAgent?: unknown };
     if (fixture === null) return chat?.send(args) ?? { started: false, failure: "offline", detail: CHAT_OFF };
     if (!known(raw)) return { started: false, failure: "unknown-workspace", detail: `${raw.host}:${raw.dir}` };
-    // 不是我的（镜像 / 别人的 / 未署名的）：fixture 同真实一支，不论界面怎么问都拒
     const readOnly = fixture.readOnlyReason(raw);
     if (readOnly !== null) return { started: false, failure: "read-only", detail: readOnly === "mirror" ? READ_ONLY : NOT_MINE };
     return fixture.send(raw);
@@ -575,7 +526,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");
     const sender = event.sender;
     watching.get(sender)?.();
-    // 镜像会话的 ref 带 mirror（读的是互联电脑上的副本，不是 Claude Code 的会话文件）：一路带下去
+    // 镜像会话的 ref 带 mirror（读的是互联电脑上的副本，不是 Claude Code 的会话文件）
     const ref: RemoteSessionRef = {
       host: raw.host,
       dir: raw.dir,
@@ -589,8 +540,7 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
     }
     let stopTicking: () => void;
     if (fixture === null) {
-      // 真实数据源：chat.watch 订阅即推全量，之后经 follow 长连接实时推（连不上时退回 2 秒轮询）；
-      // watcher 登记在 chat 里按 sender 记，退订时同一条会话没人看了就停掉 follow
+      // watcher 按 sender 记在 chat 里，退订时同一条会话没人看了就停掉 follow
       void chat?.watch(sender, ref, (update) => {
         if (!sender.isDestroyed()) sender.send(remoteChatChannels.transcript, update);
       });
@@ -629,13 +579,9 @@ function registerRemoteChatIpc(scene: RemoteFixtureScene | null, chat: RemoteCha
   });
 }
 
-/** fixture 下「去互联电脑核对」的样子：第一推晚这么久才到（第一次打开看得见「读取中」，有缓存时看得见「正在检查」） */
 const FIXTURE_CHECK_MS = 1200;
 
-/**
- * fixture 的订阅也走本机缓存（同 RemoteChatService.watch 的口径，缓存目录与真的分开）：先推上次看到的（带 cached），
- * 停一会儿再开 fixture 的订阅（它第一推是整份）；推出去的每一份喂给缓存。键里的互联电脑用主机名（fixture 没有 id）
- */
+/** 缓存目录与真的分开；键里的互联电脑用主机名（fixture 没有 id） */
 function watchFixture(
   fixture: RemoteChatFixture,
   cache: ViewCache | null,
