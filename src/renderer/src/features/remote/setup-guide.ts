@@ -17,6 +17,7 @@ import {
   type SshAddressProblem,
 } from "../../../../shared/remote-setup.ts";
 import { loginStateOf } from "./cloud-view.ts";
+import type { Messages } from "../../messages-en.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
 
@@ -274,6 +275,16 @@ const TIMED_OUT = /timed out|timeout|no route to host|network is unreachable/i;
 export function timeoutKindOf(detail: string): "slow" | "unreached" | null {
   if (REACHED_BUT_SLOW.test(detail)) return "slow";
   return TIMED_OUT.test(detail) ? "unreached" : null;
+}
+
+/**
+ * 连不上时的下一步那一句：知道这台叫什么（设置里的卡）就说名字；不知道（添加那一屏还没有名字）说「那台互联电脑」
+ */
+export function nextStepOf(t: Pick<Messages["cloud"], "next" | "nextOn">, reason: CloudUnreachable, detail: string, computer: string | null): string {
+  const slow = reason === "timeout" && timeoutKindOf(detail) === "slow";
+  if (reason === "timeout") return slow || computer === null ? t.next.timeout(slow) : t.nextOn.timeout(computer);
+  if (computer !== null && (reason === "refused" || reason === "host-key-changed")) return t.nextOn[reason](computer);
+  return t.next[reason];
 }
 
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;

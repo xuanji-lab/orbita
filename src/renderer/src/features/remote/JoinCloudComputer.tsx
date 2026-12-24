@@ -42,6 +42,8 @@ import {
 } from "./join-flow.ts";
 import { AddressHint, useLocalKey } from "./SetupGuide.tsx";
 import { connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { joinRouteSentenceOf } from "./route-guide.ts";
+import { TailscaleSteps } from "./RouteGuide.tsx";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -411,8 +413,24 @@ function FindStep(props: {
           onRetry={props.onConnect}
           confirmed={null}
           onConfirmed={() => props.onConnect()}
+          routeNote={<JoinRouteNote read={ok} />}
         />
       )}
+    </div>
+  );
+}
+
+/** 邀请里写着线路时，第 1 步连不上补的那几句：Tailscale 接着同事的 4 步；没写线路什么都不加 */
+function JoinRouteNote(props: { read: Extract<InvitationRead, { kind: "ok" }> }) {
+  const r = useT().cloud.route;
+  const { read } = props;
+  const computer = read.name ?? read.ssh;
+  const sentence = joinRouteSentenceOf(r, read.route, computer);
+  if (sentence === null) return null;
+  return (
+    <div className="route-join-note" data-route={read.route}>
+      <p>{sentence}</p>
+      {read.route === "tailscale" && <TailscaleSteps computer={computer} address={read.ssh} copyAll={false} theirs={false} inAddFlow />}
     </div>
   );
 }

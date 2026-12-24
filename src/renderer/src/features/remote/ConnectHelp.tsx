@@ -13,14 +13,14 @@
  * - 主机密钥变了（ChangedHostKey）：只说清楚，不给一键接受。
  * - 其余连不上（Unreachable）：原因的人话 + 下一步；原话可展开。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CloudHostKey, CloudPublicKey, CloudUnreachable } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { fingerprintMatches } from "./invitation.ts";
 import { CopyBox, useLocalKey, type LocalKey } from "./SetupGuide.tsx";
-import { createGate, hostKeyStepOf, portHintOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { createGate, hostKeyStepOf, nextStepOf, portHintOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
 /** 等了这么久还没结果，补一句「线路慢时会多等一会儿、自动再试一次」（第一次连接要等到 15 秒才算超时） */
 const STILL_TRYING_MS = 8_000;
@@ -153,12 +153,12 @@ function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean; he
 }
 
 /** 主机密钥变了：只说清楚，留给人手动处理 */
-function ChangedHostKey(props: { ssh: string; detail: string; headline?: boolean }) {
+function ChangedHostKey(props: { ssh: string; detail: string; headline?: boolean; computer: string | null }) {
   const t = useT();
   return (
     <div className="cloud-unreach" role="alert" data-step="host-key-changed">
       {props.headline !== true && <Why>{t.cloud.reason["host-key-changed"](props.ssh)}</Why>}
-      <p className="cloud-unreach-next">{t.cloud.next["host-key-changed"]}</p>
+      <p className="cloud-unreach-next">{nextStepOf(t.cloud, "host-key-changed", props.detail, props.computer)}</p>
       <RawDetail detail={props.detail} />
     </div>
   );
@@ -171,10 +171,10 @@ function portHint(text: { checkPort: (port: number) => string }, ssh: string, re
 }
 
 /** 超时：按原话说是连到了没答完，还是根本没连到；后面跟下一步 */
-function TimeoutWhy(props: { ssh: string; detail: string }) {
+function TimeoutWhy(props: { ssh: string; detail: string; computer: string | null }) {
   const t = useT();
   const slow = timeoutKindOf(props.detail) === "slow";
-  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${t.cloud.next.timeout(slow)}${portHint(t.cloud, props.ssh, "timeout", props.detail)}`}</Why>;
+  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${nextStepOf(t.cloud, "timeout", props.detail, props.computer)}${portHint(t.cloud, props.ssh, "timeout", props.detail)}`}</Why>;
 }
 
 type HostKeyState =
@@ -280,11 +280,11 @@ function HostKeyConfirm(props: {
   if (state.s === "reading") return <Waiting label={c.hostKeyReading(props.ssh)} />;
   if (state.s === "matching") return <Waiting label={t.cloud.join.matching} />;
   if (state.s === "mismatch") return <HostKeyMismatch detail={state.detail} onRepaste={props.onRepaste} />;
-  if (state.s === "changed") return <ChangedHostKey ssh={props.ssh} detail={state.detail} />;
+  if (state.s === "changed") return <ChangedHostKey ssh={props.ssh} detail={state.detail} computer={null} />;
   if (state.s === "timeout") {
     return (
       <div className="cloud-unreach" role="alert" data-step="host-key-timeout">
-        <TimeoutWhy ssh={props.ssh} detail={state.detail} />
+        <TimeoutWhy ssh={props.ssh} detail={state.detail} computer={null} />
         <RawDetail detail={state.detail} />
         <RetryButton onRetry={again} />
       </div>
@@ -388,9 +388,14 @@ export function Unreachable(props: {
   expected?: readonly string[];
   /** 对不上邀请时「重新贴一份邀请」 */
   onRepaste?: () => void;
+  /** 贴进来的邀请里写着线路时，「再试一次」上面那几句（route-guide.ts 的 joinRouteSentenceOf） */
+  routeNote?: ReactNode;
+  /** 这台叫什么（设置里的卡知道）：下一步那句说名字；添加那一屏还没有名字，不给 */
+  computer?: string;
 }) {
   const t = useT();
   const headline = props.headline === true;
+  const computer = props.computer ?? null;
   if (props.reason === "no-key") return <KeyNeeded ssh={props.ssh} onRetry={props.onRetry} busy={props.busy} headline={headline} />;
   if (props.reason === "host-key") {
     if (props.confirmed !== null && hostKeyStepOf(props.ssh, props.confirmed) === "stuck") {
@@ -407,19 +412,20 @@ export function Unreachable(props: {
       />
     );
   }
-  if (props.reason === "host-key-changed") return <ChangedHostKey ssh={props.ssh} detail={props.detail} headline={headline} />;
+  if (props.reason === "host-key-changed") return <ChangedHostKey ssh={props.ssh} detail={props.detail} headline={headline} computer={computer} />;
   return (
     <div className="cloud-unreach" role="alert" data-step={props.reason}>
       {headline ? (
         <p className="cloud-unreach-next">
-          {props.reason === "timeout" ? t.cloud.next.timeout(timeoutKindOf(props.detail) === "slow") : t.cloud.next[props.reason]}
+          {nextStepOf(t.cloud, props.reason, props.detail, computer)}
         </p>
       ) : props.reason === "timeout" ? (
-        <TimeoutWhy ssh={props.ssh} detail={props.detail} />
+        <TimeoutWhy ssh={props.ssh} detail={props.detail} computer={computer} />
       ) : (
-        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>
+        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${nextStepOf(t.cloud, props.reason, props.detail, computer)}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>
       )}
       <RawDetail detail={props.detail} />
+      {props.routeNote}
       <RetryButton onRetry={props.onRetry} busy={props.busy} />
     </div>
   );
