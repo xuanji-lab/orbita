@@ -29,7 +29,8 @@ import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePublicKey, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
-import { runLocal, type LocalRunner } from "./local-run.ts";
+import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
+import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, stoppedWaiting } from "./ssh-exec.ts";
 
 /** ssh 显示的那种指纹：SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
 export function sshFingerprint(body: string): string {
@@ -79,11 +80,14 @@ export function sshConfigPath(path: string, platform: NodeJS.Platform = process.
   return `"${normalized.replaceAll("%", "%%")}"`;
 }
 
-/** 只为读主机密钥的那一次连接：严格不登录、不转发、不复用别的连接，known_hosts 换成临时文件 */
+/**
+ * 只为读主机密钥的那一次连接：严格不登录、不转发、不复用别的连接，known_hosts 换成临时文件。
+ * 人手点的（设置页读指纹），等连上的时间同 patientExecutor（ssh-exec.ts）
+ */
 export function hostKeyFetchArgs(target: string, tempConfigPath: string): string[] {
   const options = [
     "BatchMode=yes",
-    "ConnectTimeout=8",
+    `ConnectTimeout=${String(PATIENT_CONNECT_TIMEOUT_S)}`,
     "StrictHostKeyChecking=accept-new",
     `UserKnownHostsFile=${tempConfigPath}`,
     "HashKnownHosts=no",
@@ -103,6 +107,9 @@ export function hostKeyFetchArgs(target: string, tempConfigPath: string): string
   ];
   return [...options.flatMap((option) => ["-o", option]), "-T", "--", target, "true"];
 }
+
+/** 读一次主机密钥的看门狗：原来的 20 秒，加上等连上多给的 7 秒 */
+const FETCH_TIMEOUT_MS = 27_000;
 
 const CHANGED = /remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/i;
 
@@ -153,10 +160,20 @@ export class HostKeyService {
       const temp = join(work, "known_hosts");
       const configPath = sshConfigPath(temp, this.platform);
       if (configPath === null) return { ok: false, failure: "unsupported", detail: `temporary path cannot be passed to ssh: ${temp}` };
-      const fetched = await this.run("ssh", hostKeyFetchArgs(target, configPath), 20_000);
+      // 慢线路上一次超时不算数：没读到钥、又是超时，就再读一次（同 patientExecutor 的口径，合起来不超过 45 秒）
+      const fetched = await retryOnceOnTimeout(
+        async (timeoutMs): Promise<LocalRunResult & { lines: string[] }> => {
+          const result = await this.run("ssh", hostKeyFetchArgs(target, configPath), timeoutMs);
+          const lines = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
+          const said = result.stderr.trim();
+          const stderr = !result.timedOut ? result.stderr : said === "" ? stoppedWaiting(timeoutMs) : `${stoppedWaiting(timeoutMs)}\n${said}`;
+          return { ...result, stderr, lines };
+        },
+        { perTryMs: FETCH_TIMEOUT_MS, budgetMs: PATIENT_BUDGET_MS, isTimeout: (result) => result.lines.length === 0 && isConnectTimeout(result) },
+      );
       const said = (fetched.spawnError ?? fetched.stderr).trim().slice(0, 300);
       if (CHANGED.test(fetched.stderr)) return { ok: false, failure: "changed", detail: said };
-      const lines = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
+      const { lines } = fetched;
       if (lines.length !== 1) return { ok: false, failure: "failed", detail: said || `read ${String(lines.length)} host keys` };
       const match = /^([^\s,|#@][^\s,]*) (\S+) ([A-Za-z0-9+/]+={0,2})$/.exec(lines[0] ?? "");
       const [, name = "", type = "", body = ""] = match ?? [];

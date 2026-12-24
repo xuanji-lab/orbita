@@ -30,6 +30,11 @@ export interface SshExecRequest {
   stdin?: string;
   /** 整条命令的超时；到点杀子进程 */
   timeoutMs: number;
+  /**
+   * ssh 等连上（TCP 连接 + 交换版本串）的秒数；不给是 8。只有人手点的连接（patientExecutor）给得更长，
+   * 后台的同步、跟读、上传、交接、发话都不给
+   */
+  connectTimeoutS?: number;
 }
 
 export interface SshExecResult {
@@ -51,13 +56,16 @@ export function quotePosix(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** 后台连接等连上的秒数（离线要发现得快） */
+const CONNECT_TIMEOUT_S = 8;
+
 /** ssh 参数（纯函数，测试直接断言）。controlPath 为 null（win32）时不开连接复用 */
-export function buildSshArgs(target: string, controlPath: string | null): string[] {
+export function buildSshArgs(target: string, controlPath: string | null, connectTimeoutS: number = CONNECT_TIMEOUT_S): string[] {
   const args = [
     "-o",
     "BatchMode=yes", // 非交互：要密码 / 要确认主机密钥就直接失败，不挂住等输入
     "-o",
-    "ConnectTimeout=8",
+    `ConnectTimeout=${String(connectTimeoutS)}`,
     "-T", // 不要 TTY
   ];
   if (controlPath !== null) {
@@ -106,6 +114,74 @@ export function cloudUnreachableOf(result: Pick<SshExecResult, "timedOut" | "std
 }
 
 /**
+ * 人手点的连接（设置 › 云电脑：添加时的「连接」、「再试一次」、编辑里的「测试连接」、确认指纹之后接着连、读主机指纹）
+ * 在慢而丢包的线路上不拿一次超时当结论（2026-12-24：有用户经中继组网连服务器，丢包七成、往返 0.3–0.9 秒，
+ * 同一条 ssh 一分钟内先超时、后又连得上）：
+ * - 等连上的时间从 8 秒放到 15 秒（TCP 重传与版本串交换都多几轮机会），每次的看门狗相应多给 7 秒；
+ * - 这一次的结论是超时（连不到，或连到了没答完）就自动再试一次，只这一种：认证、主机密钥、钥变了、找不到、拒绝都不重试——
+ *   再试也一样，还白让人多等；
+ * - 一次人手点的动作里所有 ssh（探测是三四条）合起来不超过 45 秒：到点还没完的照超时报。
+ * 后台的连接（侧栏同步、跟读、上传、交接、发话前探登录目录）不经过这里，照旧 8 秒、不重试——离线要发现得快。
+ */
+export const PATIENT_CONNECT_TIMEOUT_S = 15;
+const PATIENT_EXTRA_MS = (PATIENT_CONNECT_TIMEOUT_S - CONNECT_TIMEOUT_S) * 1000;
+export const PATIENT_BUDGET_MS = 45_000;
+/** 剩下的时间不到这么多就不再试了：几秒钟连不上一条慢线路，只是让人多等 */
+const MIN_RETRY_MS = 5_000;
+
+/** 我们自己的看门狗到点杀掉时补在原话前面的一句（ssh 被杀时多半什么都没来得及说）：界面据此知道是「连到了、没答完」 */
+export function stoppedWaiting(timeoutMs: number): string {
+  return `Orbita stopped waiting after ${String(Math.round(timeoutMs / 1000))} s`;
+}
+
+/** 这一次是不是「连接超时」：ssh 自己没连成（255 / 被杀 / 没退出码）且原因读成 timeout；spawn 失败不算 */
+export function isConnectTimeout(result: Pick<SshExecResult, "code" | "timedOut" | "stderr" | "spawnError">): boolean {
+  if (result.spawnError !== null) return false;
+  if (!result.timedOut && result.code !== 255 && result.code !== null) return false;
+  return cloudUnreachableOf(result) === "timeout";
+}
+
+/**
+ * 跑一次；结论是超时、剩下的时间还够就再跑一次（只一次）。attempt 拿到的是这一次的看门狗毫秒数：
+ * 不超过 perTryMs，也不超过剩下的总时间
+ */
+export async function retryOnceOnTimeout<R>(
+  attempt: (timeoutMs: number) => Promise<R>,
+  options: { perTryMs: number; budgetMs: number; isTimeout: (result: R) => boolean; now?: () => number },
+): Promise<R> {
+  const now = options.now ?? (() => Date.now());
+  const started = now();
+  const first = await attempt(Math.min(options.perTryMs, options.budgetMs));
+  if (!options.isTimeout(first)) return first;
+  const left = options.budgetMs - (now() - started);
+  if (left < MIN_RETRY_MS) return first;
+  return attempt(Math.min(options.perTryMs, left));
+}
+
+/**
+ * 给一次人手点的动作用的执行器（见上）：每条 ssh 多等一会儿连上、超时再试一次，整段共用一个 45 秒的期限。
+ * 只给能放心重跑的命令用（探测：只读的 shell、test -f、按内容哈希命名的助手上传、只读的助手 probe）
+ */
+export function patientExecutor(exec: SshExecutor, now: () => number = () => Date.now()): SshExecutor {
+  const deadline = now() + PATIENT_BUDGET_MS;
+  return async (request) => {
+    const left = deadline - now();
+    if (left <= 0) return { code: null, stdout: "", stderr: stoppedWaiting(PATIENT_BUDGET_MS), timedOut: true, spawnError: null };
+    let lastTimeoutMs = 0;
+    const result = await retryOnceOnTimeout(
+      (timeoutMs) => {
+        lastTimeoutMs = timeoutMs;
+        return exec({ ...request, connectTimeoutS: PATIENT_CONNECT_TIMEOUT_S, timeoutMs });
+      },
+      { perTryMs: request.timeoutMs + PATIENT_EXTRA_MS, budgetMs: left, isTimeout: isConnectTimeout, now },
+    );
+    if (!result.timedOut) return result;
+    const said = result.stderr.trim();
+    return { ...result, stderr: said === "" ? stoppedWaiting(lastTimeoutMs) : `${stoppedWaiting(lastTimeoutMs)}\n${said}` };
+  };
+}
+
+/**
  * 控制 socket 的路径：tmpdir 下按 uid 一个短目录，文件名是目标的哈希（目标可能很长，
  * unix socket 路径有限长，见文件头）。目录权限 0700——socket 能被别人用就等于 ssh 身份借出去了。
  */
@@ -129,7 +205,7 @@ export function createSystemSshExecutor(options?: { controlDir?: string | null }
   return (request) =>
     new Promise<SshExecResult>((resolve) => {
       const controlPath = controlDir === null ? null : controlSocketPath(request.target, controlDir);
-      const child = spawn("ssh", [...buildSshArgs(request.target, controlPath), request.command], {
+      const child = spawn("ssh", [...buildSshArgs(request.target, controlPath, request.connectTimeoutS), request.command], {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

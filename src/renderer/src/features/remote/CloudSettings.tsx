@@ -49,10 +49,11 @@ export function CloudSettingsView(props: { now?: number }) {
   const [error, setError] = useState<string | null>(null);
   const now = props.now ?? Date.now();
 
-  const probeAll = (computers: readonly CloudComputer[]): void => {
+  /** automatic：打开页面时自己测的那一遍（照旧的短等待、不重试）；其余都跟在人点了什么之后（慢线路上多等、超时再试） */
+  const probeAll = (computers: readonly CloudComputer[], automatic = false): void => {
     for (const computer of computers) {
       void api.remoteSetup
-        .probe({ id: computer.id })
+        .probe({ id: computer.id, automatic })
         .then((probe) => setProbes((current) => new Map(current).set(computer.id, probe)))
         .catch(() => undefined);
     }
@@ -73,7 +74,7 @@ export function CloudSettingsView(props: { now?: number }) {
       .get()
       .then((next) => {
         setSettings(next);
-        probeAll(next.computers);
+        probeAll(next.computers, true);
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, []);

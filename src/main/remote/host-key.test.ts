@@ -356,6 +356,73 @@ describe("确认之后用 ssh-keygen -F 在写的那个文件里再找一遍", (
   });
 });
 
+describe("慢线路上读主机指纹：等连上 15 秒，没读到钥又是超时就再读一次", () => {
+  /** 在 fakeSsh 外面包一层：前 failures 次读钥的 ssh 不写钥、回 stderr（扮演线路上丢了） */
+  function flaky(inner: LocalRunner, failures: number, stderr: string, code: number | null = 255): { run: LocalRunner; fetches: () => number } {
+    let fetches = 0;
+    const run: LocalRunner = async (file, args, timeoutMs) => {
+      if (file === "ssh" && args[0] !== "-G") {
+        fetches += 1;
+        if (fetches <= failures) return ok0("", stderr, code);
+      }
+      return inner(file, args, timeoutMs);
+    };
+    return { run, fetches: () => fetches };
+  }
+  const BANNER = "Connection timed out during banner exchange\nConnection to 192.0.2.7 port 22 timed out";
+
+  it("第一次超时、第二次读到：ok，读了两次；参数里等连上是 15 秒", async () => {
+    const { ssh, home, temp } = await setup("slow-once");
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const wrapped = flaky(ssh.run, 1, BANNER);
+    const service = new HostKeyService({ run: wrapped.run, home, tempRoot: temp });
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok, JSON.stringify(scan));
+    strictEqual(scan.key.fingerprint, key.fingerprint);
+    strictEqual(wrapped.fetches(), 2);
+    ok(ssh.fetchArgs().every((args) => args.includes("ConnectTimeout=15")));
+  });
+
+  it("两次都超时：failed，原话是 ssh 说的超时；只读两次", async () => {
+    const { ssh, home, temp } = await setup("slow-twice");
+    ssh.present(hostKey("ed25519", root).line);
+    const wrapped = flaky(ssh.run, 9, BANNER);
+    const service = new HostKeyService({ run: wrapped.run, home, tempRoot: temp });
+    const scan = await service.scan("dev@gpubox");
+    ok(!scan.ok);
+    strictEqual(scan.failure, "failed");
+    ok(scan.detail.includes("banner exchange"), scan.detail);
+    strictEqual(wrapped.fetches(), 2);
+  });
+
+  it("看门狗到点杀掉的：原话前面补「Orbita 等了多少秒」", async () => {
+    const { ssh, home, temp } = await setup("slow-killed");
+    ssh.present(hostKey("ed25519", root).line);
+    let fetches = 0;
+    const run: LocalRunner = async (file, args, timeoutMs) => {
+      if (file === "ssh" && args[0] !== "-G") {
+        fetches += 1;
+        return { code: null, stdout: "", stderr: "", timedOut: true, spawnError: null };
+      }
+      return ssh.run(file, args, timeoutMs);
+    };
+    const scan = await new HostKeyService({ run, home, tempRoot: temp }).scan("dev@gpubox");
+    ok(!scan.ok);
+    strictEqual(scan.detail, "Orbita stopped waiting after 27 s");
+    strictEqual(fetches, 2);
+  });
+
+  it("不是超时的不重读：没读到钥、ssh 说别的（找不到主机）", async () => {
+    const { ssh, home, temp } = await setup("not-timeout");
+    ssh.present(hostKey("ed25519", root).line);
+    const wrapped = flaky(ssh.run, 9, "ssh: Could not resolve hostname gpubox: Name or service not known");
+    const scan = await new HostKeyService({ run: wrapped.run, home, tempRoot: temp }).scan("dev@gpubox");
+    ok(!scan.ok);
+    strictEqual(wrapped.fetches(), 1);
+  });
+});
+
 describe("临时 known_hosts 的路径写成 ssh 配置值", () => {
   it("双引号包住（带空格的家目录）；% 写成 %%；Windows 的反斜杠换成正斜杠；含双引号的放不进去", () => {
     strictEqual(sshConfigPath("/tmp/orbita-hostkey-x/known_hosts", "linux"), '"/tmp/orbita-hostkey-x/known_hosts"');
