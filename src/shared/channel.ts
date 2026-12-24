@@ -315,7 +315,7 @@ export function composeChannelPrompt(
   peer: { id: string; title: string; workbench?: string },
 ): string {
   const title = cleanEnvelopeTitle(peer.title);
-  // 空串 = 对面没有本机工作台（交给云电脑的那条：活在云电脑上，见 shared/handoff.ts），不写这一行
+  // 空串 = 对面没有本机工作台（交给互联电脑的那条：活在互联电脑上，见 shared/handoff.ts），不写这一行
   const workbench =
     peer.workbench === undefined || peer.workbench === ""
       ? []

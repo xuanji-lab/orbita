@@ -242,7 +242,7 @@ export const ipcChannels = {
   sessionArchive: "session:archive",
   /**
    * 「留在本地」（2026-12-19）：载荷 (sessionId, boolean)，回 void。true = 这条会话不上传（共享着的工作区里也不），
-   * 已在云电脑上的副本随即删掉；false = 照常共享（整条传上去）。只落 meta（keepLocal），上传服务经 meta 写入钩子当场处理。
+   * 已在互联电脑上的副本随即删掉；false = 照常共享（整条传上去）。只落 meta（keepLocal），上传服务经 meta 写入钩子当场处理。
    * 侧栏行菜单的「留在本地 / 共享这条」用；新会话的开关不走这条，随首轮 submit 的 keepLocal 落盘
    */
   sessionSetKeepLocal: "session:set-keep-local",
@@ -1108,7 +1108,7 @@ export type AgentCommand =
        */
       pluginTools?: boolean;
       /**
-       * read_others 的注册开关：主进程每轮现算——ORBITA_REMOTE_FIXTURE 开着，或 remote.json 里至少配了一台云电脑，
+       * read_others 的注册开关：主进程每轮现算——ORBITA_REMOTE_FIXTURE 开着，或 remote.json 里至少配了一台互联电脑，
        * 才带 true。缺席 = 不注册（模型看不到这个工具，而不是调了再说「没配」）
        */
       cloudSessions?: boolean;
@@ -1372,7 +1372,7 @@ export type AgentCommand =
   | ({ type: "readTaskResult"; requestId: string } & ReadTaskOutcome)
   /** read_others：主进程对 readOthersRequest 的回执（readTaskResult 同款 ok 双分支） */
   | ({ type: "readOthersResult"; requestId: string } & ReadOthersOutcome)
-  /** 交给云电脑：主进程对 handoffRequest 的回执（readOthersResult 同款 ok 双分支） */
+  /** 交给互联电脑：主进程对 handoffRequest 的回执（readOthersResult 同款 ok 双分支） */
   | ({ type: "handoffResult"; requestId: string } & HandoffOutcome)
   /** 插件：主进程对 pluginInstallRequest 的回执（立即回，不等用户；ok 双分支） */
   | ({ type: "pluginInstallResult"; requestId: string } & PluginAgentInstallOutcome)
@@ -1523,14 +1523,14 @@ export type ReadTaskOutcome =
   | { ok: false; error: string };
 
 /**
- * read_others 读到的「云电脑上的哪一条、谁的」。**只给 UI、不入模型上下文**（同 ReadTaskCard 走 pi ToolResult 的
+ * read_others 读到的「互联电脑上的哪一条、谁的」。**只给 UI、不入模型上下文**（同 ReadTaskCard 走 pi ToolResult 的
  * `details`）：renderer 拿它画「谁的 · 标题」卡，点开在只读的远程对话区里打开那条会话（字段够拼 RemoteChatTarget，
  * 不用再查侧栏快照）。只在读了某一条时有；列目录没有卡。
  */
 export interface ReadOthersCard {
-  /** 快照里的云电脑名（RemoteSessionRef.host） */
+  /** 快照里的互联电脑名（RemoteSessionRef.host） */
   host: string;
-  /** 云电脑上共享工作区的目录（RemoteSessionRef.dir） */
+  /** 互联电脑上共享工作区的目录（RemoteSessionRef.dir） */
   dir: string;
   /** 会话 id（RemoteSessionRef.sessionId） */
   sessionId: string;
@@ -1541,10 +1541,10 @@ export interface ReadOthersCard {
   author: string | null;
   /** 是我开的（或我另一台电脑共享上来的） */
   mine: boolean;
-  /** 读的那一刻这台云电脑上「我」的身份 id（快照的 me；没起名是空串）：打开对话区时署名比对用 */
+  /** 读的那一刻这台互联电脑上「我」的身份 id（快照的 me；没起名是空串）：打开对话区时署名比对用 */
   me: string;
   /**
-   * 在场 = 镜像会话（某人本机会话的只读副本）：打开时读云电脑上的副本。同步状态是读的那一刻的，
+   * 在场 = 镜像会话（某人本机会话的只读副本）：打开时读互联电脑上的副本。同步状态是读的那一刻的，
    * 对话区打开后自己会刷新
    */
   mirror?: { linkId: string; readable: boolean; ownerOnline: boolean; syncedAt: number };
@@ -1559,7 +1559,7 @@ export interface ReadOthersCard {
 
 /**
  * readOthersRequest 的回执载荷：主进程组装，agent 进程翻成工具结果。
- * `session` 缺席 = 目录模式（列各台云电脑上的会话），card 为 null。
+ * `session` 缺席 = 目录模式（列各台互联电脑上的会话），card 为 null。
  */
 export type ReadOthersOutcome =
   | { ok: true; card: ReadOthersCard | null; text: string }
@@ -1711,16 +1711,16 @@ export type AgentEvent =
    */
   | { type: "readTaskRequest"; requestId: string; sessionId: string; task?: string; rounds?: string }
   /**
-   * agent 工具 read_others 的读请求：读云电脑上的会话（云端跑的 + 别人本机共享上去的只读副本），**读在主进程**
-   * （ssh 与快照都在那里）。session 缺席 = 目录模式（按云电脑 → 共享工作区列出，带每条的 ref）；有值 = 读那一条，
+   * agent 工具 read_others 的读请求：读互联电脑上的会话（云端跑的 + 别人本机共享上去的只读副本），**读在主进程**
+   * （ssh 与快照都在那里）。session 缺席 = 目录模式（按互联电脑 → 共享工作区列出，带每条的 ref）；有值 = 读那一条，
    * rounds 语法同 readTaskRequest。person 只对目录模式有效：只列署名里含这个名字的（不分大小写），太多时用它收窄。
    * 主进程只拿只读的那几个方法（main/remote/read-others.ts 的 CloudSessionsReader），这条路径发不了话、停不了回合。
    */
   | { type: "readOthersRequest"; requestId: string; sessionId: string; session?: string; rounds?: string; person?: string }
   /**
-   * 交给云电脑（handoff_to_cloud / check_handoff / stop_handoff，shared/handoff.ts）：起一条云电脑会话、查它、停它。
+   * 交给互联电脑（handoff_to_cloud / check_handoff / stop_handoff，shared/handoff.ts）：起一条互联电脑会话、查它、停它。
    * **都在主进程**（ssh、快照与「还没交回的活」的账都在那里）；只有根会话能发（子会话不注册这几件工具，主进程也拒）。
-   * 续同一条云电脑会话不走这里：reply_subsession 带交接 id（同一条通道，见 main/channel/requests.ts）
+   * 续同一条互联电脑会话不走这里：reply_subsession 带交接 id（同一条通道，见 main/channel/requests.ts）
    */
   | ({ type: "handoffRequest"; requestId: string; sessionId: string } & HandoffAction)
   /**

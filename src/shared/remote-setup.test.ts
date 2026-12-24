@@ -317,7 +317,7 @@ describe("公钥校验（搭建引导：队友贴来的、本机读到的都走�
   });
 });
 
-describe("一条路添加云电脑的入参（2026-12-21）", () => {
+describe("一条路添加互联电脑的入参（2026-12-21）", () => {
   const ed = realEd25519();
   it("邀请同事：公钥必须是规范的一行；选项前缀、私钥、多行、控制字符、多余空白、丢了注释的都拒", () => {
     strictEqual(isCloudAuthorizeKeyArgs({ computerId: "gpubox", key: ed }), true);
@@ -413,7 +413,7 @@ describe("名字的比较口径 personNameKey（与助手 name_key 同一条；�
   });
 });
 
-describe("云电脑的系统 parseCloudOs", () => {
+describe("互联电脑的系统 parseCloudOs", () => {
   it("认得的五个照收，其余（旧助手不回、拼错的、大小写不对的）一律 unknown", () => {
     for (const os of ["linux", "macos", "windows", "harmony", "unknown"]) strictEqual(parseCloudOs(os), os);
     for (const raw of [undefined, null, "", "Linux", "darwin", "freebsd", "win32", 1, {}]) strictEqual(parseCloudOs(raw), "unknown", String(raw));

@@ -1,18 +1,18 @@
 /**
- * 云电脑与共享工作区的「配置」契约 —— IPC 四层契约的第 1 层（2026-12-05）。
+ * 互联电脑与共享工作区的「配置」契约 —— IPC 四层契约的第 1 层（2026-12-05）。
  *
  * 让用户不用手改 `remote.json`、不用别人替他调函数就能用起来：
- * - 设置 › 云电脑：已配置的云电脑的读 / 增 / 改 / 删、探测一台云电脑（测试连接）、我在每台云电脑上的名字
+ * - 设置 › 互联：已配置的互联电脑的读 / 增 / 改 / 删、探测一台互联电脑（测试连接）、我在每台互联电脑上的名字
  *   （起名 / 改名 / 认领另一台设备上的自己）；
- * - 侧栏「共享工作区」的新建：列云电脑上的目录、登记一个共享工作区；组头的移除。
+ * - 侧栏「共享工作区」的新建：列互联电脑上的目录、登记一个共享工作区；组头的移除。
  *
- * 云电脑配置存在本机（remote.json，主进程原子写）；共享工作区的名单存在云电脑上（~/.orbita-shared/），
- * 配了同一台云电脑的人看到同一份。Orbita 用系统自带的 ssh、不保存任何密码：能不能连上取决于本机的
- * ssh 密钥是否已加到云电脑上。
+ * 互联电脑配置存在本机（remote.json，主进程原子写）；共享工作区的名单存在互联电脑上（~/.orbita-shared/），
+ * 配了同一台互联电脑的人看到同一份。Orbita 用系统自带的 ssh、不保存任何密码：能不能连上取决于本机的
+ * ssh 密钥是否已加到互联电脑上。
  */
 import { isCloudWorkspaceId } from "./cloud-mirror.ts";
 
-/** 一台已配置的云电脑（remote.json 里的一条） */
+/** 一台已配置的互联电脑（remote.json 里的一条） */
 export interface CloudComputer {
   /** 本机生成的稳定 id（增删改都按它） */
   id: string;
@@ -29,12 +29,12 @@ export interface CloudComputer {
    */
   claudeConfigDir: string | null;
   /**
-   * 本机记着的「我在这台云电脑上是谁」（remote.json 里存，连不上时也不丢）。null = 还没在这台云电脑上起名：
+   * 本机记着的「我在这台互联电脑上是谁」（remote.json 里存，连不上时也不丢）。null = 还没在这台互联电脑上起名：
    * 起名之前不能用它上面的共享工作区。
    */
   me: CloudPerson | null;
   /**
-   * 本机记着的这台云电脑的名册（最近一次连上时读到的，2026-12-24）：连不上时卡上照样列成员与管理员，标明是上次看到的。
+   * 本机记着的这台互联电脑的名册（最近一次连上时读到的，2026-12-24）：连不上时卡上照样列成员与管理员，标明是上次看到的。
    * null = 本机还没从它读到过名册
    */
   roster: CloudRoster | null;
@@ -43,37 +43,37 @@ export interface CloudComputer {
 /**
  * 名册里的一个人，连同两个标记（2026-12-24）：管理员、可以邀请同事。
  *
- * 两个标记都只是**显示上的区分**：能 ssh 登录这台云电脑的人技术上什么都能做，助手除了把标记记在名册里之外不拦任何事。
+ * 两个标记都只是**显示上的区分**：能 ssh 登录这台互联电脑的人技术上什么都能做，助手除了把标记记在名册里之外不拦任何事。
  * 管理员的卡上有维护用的东西（Claude Code 登录、会话保留天数）和成员名单上给别人设标记的菜单；
  * 成员的卡上只有自己用得到的，出了只有管理员能修的问题时告诉他该找谁。
  * 管理员总能邀请同事；成员要有「可以邀请」才看得到「邀请同事」。
- * 记在云电脑的名册里（people.json 每条的 manager: true / invite: true），所以每个人的 Orbita 看到的是同一份：
+ * 记在互联电脑的名册里（people.json 每条的 manager: true / invite: true），所以每个人的 Orbita 看到的是同一份：
  * 第一个起名的人是管理员；改版前就有人、没记过管理员的名册，由助手按起名先后选最早的那一个并写回去（只定一次）。
- * 每台云电脑至少一位管理员：取消最后一位会被拒（last-manager）。两个标记互不牵连：设为管理员、再取消，「可以邀请」还是原样
+ * 每台互联电脑至少一位管理员：取消最后一位会被拒（last-manager）。两个标记互不牵连：设为管理员、再取消，「可以邀请」还是原样
  */
 export interface CloudMember extends CloudPerson {
   manager: boolean;
   /** 名册里记着「可以邀请」（管理员不看它：总能邀请） */
   mayInvite: boolean;
   /**
-   * 名册里为他记着至少一把公钥（他的 Orbita 连上时报的、这台云电脑 authorized_keys 里确实有的那几把，2026-12-24）。
+   * 名册里为他记着至少一把公钥（他的 Orbita 连上时报的、这台互联电脑 authorized_keys 里确实有的那几把，2026-12-24）。
    * 移除他时据此决定能不能连同钥匙一起删、确认的话怎么说；公钥本身不发给客户端
    */
   hasKey: boolean;
 }
 
-/** 本机记着的一台云电脑的名册（见 CloudComputer.roster） */
+/** 本机记着的一台互联电脑的名册（见 CloudComputer.roster） */
 export interface CloudRoster {
   /** 按名字排序，同 CloudProbe.people */
   people: CloudMember[];
-  /** 本机钟：最近一次从云电脑读到这份名册的时刻 */
+  /** 本机钟：最近一次从互联电脑读到这份名册的时刻 */
   seenAt: number;
   /** 那次看到的它跑什么系统（同 CloudProbe.os）：连不上时列表行照样画它的系统图标 */
   os: CloudOs;
 }
 
 /**
- * 云电脑跑的是什么系统（2026-12-24，只用来显示：列表行上的系统图标）。助手在云电脑上自己判断，不问人：
+ * 互联电脑跑的是什么系统（2026-12-24，只用来显示：列表行上的系统图标）。助手在互联电脑上自己判断，不问人：
  * Python 的 platform.system() / sys.platform，鸿蒙另认 /etc/os-release 的 ID；判断不了就是 unknown，不猜。
  * 不拿它分支任何行为
  */
@@ -87,9 +87,9 @@ export function parseCloudOs(value: unknown): CloudOs {
 }
 
 /**
- * 一个人在某台云电脑上的身份：名册（云电脑上的 ~/.orbita-shared/people.json）里的一条。
- * 身份按云电脑各算各的（2026-12-18 用户定）：同一个人在不同云电脑上可以叫不同的名字，id 互不相干。
- * id 是客户端随机生成的不透明串，不由主机名 / IP / 账号推出来；名字由本人起，同一台云电脑上不重名
+ * 一个人在某台互联电脑上的身份：名册（互联电脑上的 ~/.orbita-shared/people.json）里的一条。
+ * 身份按互联电脑各算各的（2026-12-18 用户定）：同一个人在不同互联电脑上可以叫不同的名字，id 互不相干。
+ * id 是客户端随机生成的不透明串，不由主机名 / IP / 账号推出来；名字由本人起，同一台互联电脑上不重名
  * （比较口径见 personNameKey：空白全不算、不分大小写；存的名字保留本人写的空格）。
  */
 export interface CloudPerson {
@@ -115,9 +115,9 @@ export interface CloudComputerUpdate extends CloudComputerDraft {
 
 /**
  * 连不上的原因码（句子与下一步由 renderer 拼）：
- * - no-key：主机连上了，但这台电脑还不能免密登录它（Permission denied / publickey）——最常见，本机公钥要先加到云电脑上
- * - host-key：这台电脑还没记过云电脑的主机密钥（第一次连）：界面读出指纹请人确认（hostKeyScan / hostKeyTrust）
- * - host-key-changed：云电脑的主机密钥和这台电脑记着的不一样了（REMOTE HOST IDENTIFICATION HAS CHANGED）——
+ * - no-key：主机连上了，但这台电脑还不能免密登录它（Permission denied / publickey）——最常见，本机公钥要先加到互联电脑上
+ * - host-key：这台电脑还没记过互联电脑的主机密钥（第一次连）：界面读出指纹请人确认（hostKeyScan / hostKeyTrust）
+ * - host-key-changed：互联电脑的主机密钥和这台电脑记着的不一样了（REMOTE HOST IDENTIFICATION HAS CHANGED）——
  *   可能是重装，也可能是有人冒充：从不一键接受，只说清楚、留给人在终端里手动处理（2026-12-21 定）
  * - not-found：主机名解析不了（Could not resolve hostname）——名字写错，或两台电脑之间不通（不在同一网络、VPN / 组网没开）
  * - timeout：连接超时（主机不在线 / 网络不通）
@@ -136,7 +136,7 @@ export type CloudUnreachable = "no-key" | "host-key" | "host-key-changed" | "not
  */
 export type CloudLoginState = "usable" | "expired" | "unknown";
 
-/** 云电脑上的一个 Claude Code 登录目录 */
+/** 互联电脑上的一个 Claude Code 登录目录 */
 export interface CloudLoginDir {
   dir: string;
   state: CloudLoginState;
@@ -155,23 +155,23 @@ export interface CloudLoginDir {
 export type CloudRetentionDays = number | "default" | "unknown";
 
 export interface CloudRetention {
-  /** 读的是哪个登录目录（Orbita 在这台云电脑上用的那个；自动且没有可用的时回落到家目录下 .claude） */
+  /** 读的是哪个登录目录（Orbita 在这台互联电脑上用的那个；自动且没有可用的时回落到家目录下 .claude） */
   dir: string;
   days: CloudRetentionDays;
 }
 
-/** 探测一台云电脑（测试连接）的结果 */
+/** 探测一台互联电脑（测试连接）的结果 */
 export type CloudProbe =
   | { reachable: false; reason: CloudUnreachable; /** ssh 的原话，界面可展开看 */ detail: string }
   | {
       reachable: true;
       /**
        * 名册里的我（按本机记着的 id 查）；null = 没起名、名册里没有我的 id，或没有 python3（查不了）。
-       * 草稿（还没保存的云电脑）恒为 null
+       * 草稿（还没保存的互联电脑）恒为 null
        */
       me: CloudPerson | null;
       /**
-       * 这台云电脑名册里的全部人（「这是我」认领、成员名单用），按名字排序，带管理员与可以邀请两个标记；没有 python3 时为空。
+       * 这台互联电脑名册里的全部人（「这是我」认领、成员名单用），按名字排序，带管理员与可以邀请两个标记；没有 python3 时为空。
        * 连上时主进程顺手记进本机（CloudComputer.roster）
        */
       people: CloudMember[];
@@ -183,7 +183,7 @@ export type CloudProbe =
       python3: boolean;
       /** 它跑什么系统（助手判断的）；没有 python3、旧助手不回时是 unknown */
       os: CloudOs;
-      /** 云电脑上找到的 Claude Code 登录目录候选，按推荐顺序 */
+      /** 互联电脑上找到的 Claude Code 登录目录候选，按推荐顺序 */
       loginDirs: CloudLoginDir[];
       /**
        * 实际会用的那个：配置里指定了就是它；自动时 usable 优先、其次 unknown，过期的不选。
@@ -199,12 +199,12 @@ export type CloudProbe =
 
 /**
  * 探测的入参：已保存的一台（按 id），或还没保存的草稿（测试连接用）。
- * automatic = 没有人点、自己跑的那一次（打开设置 › 云电脑时每张卡测的那一遍）：照旧 8 秒等连上、超时不再试，
+ * automatic = 没有人点、自己跑的那一次（打开设置 › 互联时每张卡测的那一遍）：照旧 8 秒等连上、超时不再试，
  * 关着机的那台很快就说「连不上」；不给 = 人手点的（连接、再试一次、测试连接），在慢线路上多等、超时再试一次
  */
 export type CloudProbeArgs = ({ id: string } | { draft: CloudComputerDraft }) & { automatic?: boolean };
 
-/** 列云电脑上某个目录的子目录（新建共享工作区选文件夹用） */
+/** 列互联电脑上某个目录的子目录（新建共享工作区选文件夹用） */
 export interface CloudListDirsArgs {
   computerId: string;
   /** 绝对路径；null = 登录用户的家目录 */
@@ -229,7 +229,7 @@ export type CloudListDirsResult =
     }
   | { ok: false; failure: "offline" | "permission" | "missing"; detail: string };
 
-/** 登记一个共享工作区：哪台云电脑上的哪个已存在的目录，叫什么 */
+/** 登记一个共享工作区：哪台互联电脑上的哪个已存在的目录，叫什么 */
 export interface CloudAddWorkspaceArgs {
   computerId: string;
   dir: string;
@@ -240,13 +240,13 @@ export type CloudWorkspaceResult =
   | { ok: true }
   /**
    * duplicate = 这个目录已经登记过；missing = 目录不在了；offline = 连不上；invalid = 名字或路径不合法；
-   * no-name = 我还没在这台云电脑上起名（先去设置 › 云电脑）
+   * no-name = 我还没在这台互联电脑上起名（先去设置 › 互联）
    */
   | { ok: false; failure: "duplicate" | "missing" | "offline" | "invalid" | "not-found" | "no-name"; detail: string };
 
 /**
- * 移除一个共享工作区：按快照里的 host（云电脑名）+ dir 指。只从云电脑上的名单里拿掉，
- * 目录和会话都还在；配了这台云电脑的其他人也会看不到它。
+ * 移除一个共享工作区：按快照里的 host（互联电脑名）+ dir 指。只从互联电脑上的名单里拿掉，
+ * 目录和会话都还在；配了这台互联电脑的其他人也会看不到它。
  */
 export interface CloudRemoveWorkspaceArgs {
   host: string;
@@ -254,7 +254,7 @@ export interface CloudRemoveWorkspaceArgs {
 }
 
 /**
- * 在一台云电脑上起名 / 改名：本机在这台上还没有身份就新建一个（客户端生成随机 id），有就改它的名字。
+ * 在一台互联电脑上起名 / 改名：本机在这台上还没有身份就新建一个（客户端生成随机 id），有就改它的名字。
  * 名册里所有记着这个 id 的会话随之换名。
  */
 export interface CloudSetNameArgs {
@@ -263,8 +263,8 @@ export interface CloudSetNameArgs {
 }
 
 /**
- * 认领名册里已有的一个人（「这是我」）：从另一台设备连同一台云电脑时，不新建身份、用那一条的 id。
- * 没有口令：能 ssh 上这台云电脑就是信任边界（2026-12-18 用户定，不做核验）。
+ * 认领名册里已有的一个人（「这是我」）：从另一台设备连同一台互联电脑时，不新建身份、用那一条的 id。
+ * 没有口令：能 ssh 上这台互联电脑就是信任边界（2026-12-18 用户定，不做核验）。
  */
 export interface CloudAdoptArgs {
   computerId: string;
@@ -273,10 +273,10 @@ export interface CloudAdoptArgs {
 
 /**
  * 起名 / 改名 / 认领的结果。成功带回新的设置（本机记着的 me 已更新）。
- * - taken：这个名字在这台云电脑上已经有人用了（比较口径见 CloudPerson），换一个
- * - not-found：没有这台云电脑，或要认领的那一条已不在名册里
+ * - taken：这个名字在这台互联电脑上已经有人用了（比较口径见 CloudPerson），换一个
+ * - not-found：没有这台互联电脑，或要认领的那一条已不在名册里
  * - offline：连不上（本机记着的身份不变）
- * - invalid：名字不合法，或云电脑上的助手跑不了（没有 python3 等），detail 是原话
+ * - invalid：名字不合法，或互联电脑上的助手跑不了（没有 python3 等），detail 是原话
  */
 export type CloudNameResult =
   | { ok: true; settings: CloudSettings }
@@ -299,8 +299,8 @@ export interface CloudSetMarkArgs {
 /**
  * 成功带回改完的名册（按名字排序）与新的设置（本机记着的名册已更新）。
  * - last-manager：要取消的是最后一位管理员，名册不动
- * - not-found：没有这台云电脑，或那个人已不在名册里
- * - no-name：我还没在这台云电脑上起名
+ * - not-found：没有这台互联电脑，或那个人已不在名册里
+ * - no-name：我还没在这台互联电脑上起名
  * - not-manager：我此刻不是这台的管理员（界面过期了：在另一台电脑上被取消了），名册不动；界面重新探测一次刷新名单
  * - offline：连不上；invalid：助手跑不了或回了意外的东西，detail 是原话
  */
@@ -309,7 +309,7 @@ export type CloudSetMarkResult =
   | { ok: false; failure: "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string };
 
 /**
- * 把一个人从这台云电脑移除（管理员在成员名单的菜单里点的，2026-12-24 用户定）：名字从名册里去掉，
+ * 把一个人从这台互联电脑移除（管理员在成员名单的菜单里点的，2026-12-24 用户定）：名字从名册里去掉，
  * 连同名册里为他记着的公钥——共享账号的 authorized_keys 里那几行删掉（还留着的人也记着的同一把不删），他的电脑就连不上了。
  * 他开过的会话、副本、留言照样署他的名字。不能移除自己，不能移除最后一位管理员。
  * 主进程顺带报上本机的公钥：助手先把其中 authorized_keys 里有的记在点移除的人名下，点的人正在用的钥匙永远不删
@@ -342,13 +342,13 @@ export type CloudRemovePersonResult =
   | { ok: true; settings: CloudSettings; people: CloudMember[]; keys: CloudKeyRemoval }
   | { ok: false; failure: "self" | "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string };
 
-// ———————————— 把本地工作区共享到云电脑（主人侧，2026-12-19） ————————————
+// ———————————— 把本地工作区共享到互联电脑（主人侧，2026-12-19） ————————————
 //
-// 本机的会话默认谁也看不到。主人可以把一个本地工作区共享到某台云电脑上的一个共享工作区：Orbita 把这个工作区里
-// 没归档的根会话的对话记录（去掉图片与意图召回卡）传一份只读副本上去、之后持续追平；能登录那台云电脑的人看得到，
-// 但只能看——发话、停都只在主人这边。停止共享删掉云电脑上的副本（别人已经看过的收不回）。云端布局见 shared/cloud-mirror.ts。
+// 本机的会话默认谁也看不到。主人可以把一个本地工作区共享到某台互联电脑上的一个共享工作区：Orbita 把这个工作区里
+// 没归档的根会话的对话记录（去掉图片与意图召回卡）传一份只读副本上去、之后持续追平；能登录那台互联电脑的人看得到，
+// 但只能看——发话、停都只在主人这边。停止共享删掉互联电脑上的副本（别人已经看过的收不回）。云端布局见 shared/cloud-mirror.ts。
 
-/** 共享：哪个本地工作区、到哪台云电脑上的哪个共享工作区（id 取自侧栏快照的 RemoteWorkspace.id） */
+/** 共享：哪个本地工作区、到哪台互联电脑上的哪个共享工作区（id 取自侧栏快照的 RemoteWorkspace.id） */
 export interface CloudLinkArgs {
   localWorkspaceId: string;
   computerId: string;
@@ -357,12 +357,12 @@ export interface CloudLinkArgs {
 
 /**
  * 共享的结果。
- * - offline：连不上这台云电脑（没共享上，什么都没记）
- * - no-name：我还没在这台云电脑上起名（界面带去设置 › 云电脑起名）
- * - unknown-workspace：那个共享工作区已经不在云电脑的名单里了
+ * - offline：连不上这台互联电脑（没共享上，什么都没记）
+ * - no-name：我还没在这台互联电脑上起名（界面带去设置 › 互联起名）
+ * - unknown-workspace：那个共享工作区已经不在互联电脑的名单里了
  * - already-linked：这个本地工作区已经共享着（一个本地工作区至多共享到一处）
- * - not-found：没有这台云电脑或这个本地工作区
- * - invalid：云电脑上的助手跑不了或回了意外的东西，detail 是原话
+ * - not-found：没有这台互联电脑或这个本地工作区
+ * - invalid：互联电脑上的助手跑不了或回了意外的东西，detail 是原话
  */
 export type CloudLinkResult =
   | { ok: true }
@@ -373,7 +373,7 @@ export interface CloudUnlinkArgs {
 }
 
 /**
- * 停止共享：本机立刻停止上传。deleted = 云电脑上的副本已经删了；false = 连不上，记下了，连上之后再删
+ * 停止共享：本机立刻停止上传。deleted = 互联电脑上的副本已经删了；false = 连不上，记下了，连上之后再删
  * （这期间状态是 pending-unlink）。这个本地工作区本来就没共享时也回 ok（deleted: true），幂等。
  */
 export type CloudUnlinkResult = { ok: true; deleted: boolean };
@@ -381,10 +381,10 @@ export type CloudUnlinkResult = { ok: true; deleted: boolean };
 /**
  * 一个共享着的本地工作区此刻的同步状态：
  * - syncing：正在传 / 有新记录等着传（正常状态的一部分，不是故障）
- * - synced：云电脑上的副本与本机一致
- * - failing：传不上去（连不上、我的名字在那台云电脑的名册里没了、助手报错），本机照常干活，退避重试
- * - target-missing：云电脑上的那个共享工作区被人从名单里移除了，不再上传（等主人停止共享）
- * - pending-unlink：已停止共享，云电脑上的副本还没删掉（连不上），连上之后删
+ * - synced：互联电脑上的副本与本机一致
+ * - failing：传不上去（连不上、我的名字在那台互联电脑的名册里没了、助手报错），本机照常干活，退避重试
+ * - target-missing：互联电脑上的那个共享工作区被人从名单里移除了，不再上传（等主人停止共享）
+ * - pending-unlink：已停止共享，互联电脑上的副本还没删掉（连不上），连上之后删
  */
 export type CloudLinkState = "syncing" | "synced" | "failing" | "target-missing" | "pending-unlink";
 
@@ -397,18 +397,18 @@ export type CloudLinkFailure =
 export interface CloudLinkView {
   localWorkspaceId: string;
   computerId: string;
-  /** 云电脑的显示名（设置里起的） */
+  /** 互联电脑的显示名（设置里起的） */
   computerName: string;
   cloudWorkspaceId: string;
   /** 共享工作区在名单里的名字（共享时记下的；连不上时照样能显示） */
   cloudWorkspaceName: string;
   state: CloudLinkState;
-  /** 本机钟：最近一次与云电脑完全一致的时刻；从没同步成功过是 null */
+  /** 本机钟：最近一次与互联电脑完全一致的时刻；从没同步成功过是 null */
   syncedAt: number | null;
   /** 还有几条会话的新记录没传上去 */
   pendingSessions: number;
   /**
-   * 有几条会话的推送被云电脑上的助手确定性地拒了，暂时跳过（别的会话照传；整份替换、「立即同步」或 1 小时后再试）。
+   * 有几条会话的推送被互联电脑上的助手确定性地拒了，暂时跳过（别的会话照传；整份替换、「立即同步」或 1 小时后再试）。
    * 与 state 独立：synced 也可能带着它
    */
   rejectedSessions: number;
@@ -417,38 +417,38 @@ export interface CloudLinkView {
 }
 
 export const remoteSetupChannels = {
-  /** 读云电脑配置（没有 remote.json 时 computers 为空） */
+  /** 读互联电脑配置（没有 remote.json 时 computers 为空） */
   get: "remote-setup:get",
   add: "remote-setup:add",
   update: "remote-setup:update",
   /**
-   * 只是本机不再连它，云电脑上的东西不动：共享到它的本地工作区在本机停止上传（关联记录一并丢掉），
-   * 云电脑上的副本保持最后一次同步的样子
+   * 只是本机不再连它，互联电脑上的东西不动：共享到它的本地工作区在本机停止上传（关联记录一并丢掉），
+   * 互联电脑上的副本保持最后一次同步的样子
    */
   remove: "remote-setup:remove",
   setName: "remote-setup:set-name",
   adopt: "remote-setup:adopt",
   /** 设上 / 去掉名册标记：管理员、可以邀请（CloudSetMarkArgs → CloudSetMarkResult） */
   setMark: "remote-setup:set-mark",
-  /** 把一个人从这台云电脑移除，连同他的钥匙（CloudRemovePersonArgs → CloudRemovePersonResult） */
+  /** 把一个人从这台互联电脑移除，连同他的钥匙（CloudRemovePersonArgs → CloudRemovePersonResult） */
   removePerson: "remote-setup:remove-person",
   probe: "remote-setup:probe",
   listDirs: "remote-setup:list-dirs",
   addWorkspace: "remote-setup:add-workspace",
   removeWorkspace: "remote-setup:remove-workspace",
-  /** 把本地工作区共享到云电脑（CloudLinkArgs → CloudLinkResult） */
+  /** 把本地工作区共享到互联电脑（CloudLinkArgs → CloudLinkResult） */
   linkWorkspace: "remote-setup:link-workspace",
-  /** 停止共享并删除云电脑上的副本（CloudUnlinkArgs → CloudUnlinkResult） */
+  /** 停止共享并删除互联电脑上的副本（CloudUnlinkArgs → CloudUnlinkResult） */
   unlinkWorkspace: "remote-setup:unlink-workspace",
   /** 全部共享着的本地工作区的状态（CloudLinkView[]） */
   links: "remote-setup:links",
   /** 立刻同步一次（入参 CloudUnlinkArgs 同形：哪个本地工作区） */
   syncNow: "remote-setup:sync-now",
-  /** 本机的 SSH 公钥（无入参 → CloudPublicKey[]）：连不上（no-key）时给人看、复制给管云电脑的人 */
+  /** 本机的 SSH 公钥（无入参 → CloudPublicKey[]）：连不上（no-key）时给人看、复制给管互联电脑的人 */
   localKeys: "remote-setup:local-keys",
   /** 本机还没有 SSH 密钥时生成一把（无入参 → CloudGenerateKeyResult）：ed25519、默认位置、无口令，绝不覆盖已有的文件 */
   generateKey: "remote-setup:generate-key",
-  /** 第一次连一台云电脑：读出它的主机密钥与指纹，先不信任（CloudHostKeyScanArgs → CloudHostKeyScan） */
+  /** 第一次连一台互联电脑：读出它的主机密钥与指纹，先不信任（CloudHostKeyScanArgs → CloudHostKeyScan） */
   hostKeyScan: "remote-setup:host-key-scan",
   /** 人确认了指纹：把读出来的那一把（按 token 认，不重新连）记进本机 known_hosts（CloudHostKeyTrustArgs → CloudHostKeyTrustResult） */
   hostKeyTrust: "remote-setup:host-key-trust",
@@ -457,17 +457,17 @@ export const remoteSetupChannels = {
    * （CloudHostKeyRecordedArgs → CloudHostKeyRecorded）。只读，什么都不写
    */
   hostKeyRecorded: "remote-setup:host-key-recorded",
-  /** 邀请同事：把同事的公钥追加到云电脑那个账号的 authorized_keys（CloudAuthorizeKeyArgs → CloudAuthorizeKeyResult） */
+  /** 邀请同事：把同事的公钥追加到互联电脑那个账号的 authorized_keys（CloudAuthorizeKeyArgs → CloudAuthorizeKeyResult） */
   authorizeKey: "remote-setup:authorize-key",
-  /** 云电脑自己的主机密钥指纹：走已有的连接读云电脑上的主机公钥，不做未认证的扫描（入参云电脑 id → CloudHostFingerprints） */
+  /** 互联电脑自己的主机密钥指纹：走已有的连接读互联电脑上的主机公钥，不做未认证的扫描（入参互联电脑 id → CloudHostFingerprints） */
   hostFingerprints: "remote-setup:host-fingerprints",
-  /** 还没加完的云电脑（无入参 → CloudPendingAddition[]） */
+  /** 还没加完的互联电脑（无入参 → CloudPendingAddition[]） */
   pendingList: "remote-setup:pending-list",
   /** 记下 / 更新一台还没加完的（CloudPendingAddition → CloudPendingAddition[]；同一个地址只留一条） */
   pendingSave: "remote-setup:pending-save",
   /** 不加了：忘掉这个地址的那一条（CloudPendingForgetArgs → CloudPendingAddition[]） */
   pendingForget: "remote-setup:pending-forget",
-  /** 起好名字才真正加上：在云电脑上起名 / 认领，成功后才写进 remote.json（CloudAddNamedArgs → CloudNameResult） */
+  /** 起好名字才真正加上：在互联电脑上起名 / 认领，成功后才写进 remote.json（CloudAddNamedArgs → CloudNameResult） */
   addNamed: "remote-setup:add-named",
 } as const;
 
@@ -561,7 +561,7 @@ export function isPosixAbsPath(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && !value.includes("\0") && value.length <= 512;
 }
 
-/** 共享工作区名字：去掉首尾空白后 1–80 个字符（与云电脑上的助手同一条） */
+/** 共享工作区名字：去掉首尾空白后 1–80 个字符（与互联电脑上的助手同一条） */
 export function isSharedWorkspaceName(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && value.trim().length <= 80;
 }
@@ -617,11 +617,11 @@ export function isCloudRemoveWorkspaceArgs(value: unknown): value is CloudRemove
   return typeof host === "string" && host !== "" && isPosixAbsPath(Reflect.get(value, "dir"));
 }
 
-/** 人名的长度上限（去首尾空白后，按字符数；与云电脑上的助手同一条） */
+/** 人名的长度上限（去首尾空白后，按字符数；与互联电脑上的助手同一条） */
 export const PERSON_NAME_MAX = 40;
 
 /**
- * 人名哪里不行（null = 可以）。与云电脑上助手的 clean_person_name 同一条：
+ * 人名哪里不行（null = 可以）。与互联电脑上助手的 clean_person_name 同一条：
  * - empty：去首尾空白后什么都没有（界面上不用解释）；
  * - bad-char：控制字符、落单的代理项（写不成 UTF-8）、改写文字方向的控制符（会把名字周围的界面文字倒过来显示）；
  * - too-long：超过 40 个字符；
@@ -641,7 +641,7 @@ export function personNameProblem(value: string): PersonNameProblem | null {
 }
 
 /**
- * 名字的比较口径（2026-12-20 起，与云电脑上助手的 name_key 同一条）：NFKC（全角 / 兼容字符归一）→ 去掉格式字符
+ * 名字的比较口径（2026-12-20 起，与互联电脑上助手的 name_key 同一条）：NFKC（全角 / 兼容字符归一）→ 去掉格式字符
  * （Cf：零宽字符、BOM、方向记号……看不见）→ 去掉**所有**空白（含全角空格 U+3000、不换行空格等 Unicode 空白：
  * 「小林」「小 林」「小　林」是同一个名字）→ 不分大小写（先转大写再转小写，逼近 Python 的 casefold：ß = SS = ss）。
  * 只用于查重 / 比较，存的、显示的名字不变。已经同时在名册里的旧变体不迁移，只管新起的名字与改名。
@@ -654,7 +654,7 @@ export function isPersonName(value: unknown): value is string {
   return typeof value === "string" && personNameProblem(value) === null;
 }
 
-/** 身份 id：32 位小写十六进制（客户端用随机数生成；与云电脑上的助手同一条） */
+/** 身份 id：32 位小写十六进制（客户端用随机数生成；与互联电脑上的助手同一条） */
 export function isPersonId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 }
@@ -709,7 +709,7 @@ export const ROSTER_MAX = 500;
 
 // ———————————— 搭建引导：SSH 公钥（2026-12-19） ————————————
 //
-// 设置 › 云电脑 › 添加 的引导教人怎么做、自己不动手：不在服务器上跑任何命令、不碰私钥。
+// 设置 › 互联 › 添加 的引导教人怎么做、自己不动手：不在服务器上跑任何命令、不碰私钥。
 // 本机只读 ~/.ssh 下 ssh 默认会用的那几个 *.pub（主进程 remote/local-keys.ts）；队友贴来的公钥在界面里校验后
 // 拼成一条「在服务器上运行」的命令。两边用同一条校验：主进程读到的文件与 IPC 回来的字符串都当不可信。
 
@@ -808,11 +808,11 @@ function isKeyBody(body: string, type: string): boolean {
   return fields.length === PUBLIC_KEY_FIELDS.get(type) && fields[0] === type && (type !== "ssh-ed25519" || fields[1]?.length === 32);
 }
 
-// ———————————— 一条路添加云电脑（2026-12-21）：生成密钥、第一次连的主机指纹、邀请同事 ————————————
+// ———————————— 一条路添加互联电脑（2026-12-21）：生成密钥、第一次连的主机指纹、邀请同事 ————————————
 //
 // 添加只问 SSH 地址。连不上时就地给下一步：不接受这台电脑的钥 → 本机公钥（没有就一键生成）；第一次连 → 读出主机指纹请人
 // 确认，确认的正是读出来的那一把（按 token 记，确认时不重新连）；主机密钥变了 → 只说清楚，不一键接受。
-// 连上的云电脑可以邀请同事：把同事贴来的公钥经 Orbita 自己的连接追加到那个账号的 authorized_keys。
+// 连上的互联电脑可以邀请同事：把同事贴来的公钥经 Orbita 自己的连接追加到那个账号的 authorized_keys。
 
 export type CloudGenerateKeyResult =
   | { ok: true; key: CloudPublicKey }
@@ -887,7 +887,7 @@ export type CloudAuthorizeKeyResult =
   | { ok: true; added: boolean }
   | { ok: false; failure: "offline" | "invalid" | "not-found"; detail: string };
 
-/** 云电脑主机密钥的指纹，按新客户端第一次连时会看到的顺序（ed25519 → ecdsa → rsa）；读不到是空数组 */
+/** 互联电脑主机密钥的指纹，按新客户端第一次连时会看到的顺序（ed25519 → ecdsa → rsa）；读不到是空数组 */
 export type CloudHostFingerprints = { type: string; fingerprint: string }[];
 
 export function isCloudHostKeyScanArgs(value: unknown): value is CloudHostKeyScanArgs {
@@ -920,11 +920,11 @@ function isFingerprintList(value: unknown, min: number): value is string[] {
   return Array.isArray(value) && value.length >= min && value.length <= FINGERPRINTS_MAX && value.every(isHostFingerprint);
 }
 
-// ———————————— 还没加完的云电脑（2026-12-24） ————————————
+// ———————————— 还没加完的互联电脑（2026-12-24） ————————————
 //
-// 添加是一件要等别人的事（对方把公钥加上可能要一天）：找到云电脑之后，本机就记下这一条（地址、显示名、邀请里的指纹、
-// 第 2 步是怎么过的），重启 Orbita 也在；设置 › 云电脑里是安安静静的一行「还没加完 · 继续 / 不加了」。
-// 存在本机 <配置目录>/remote-pending.json（主进程原子写），不进 remote.json：起好名字之前它不是一台云电脑——
+// 添加是一件要等别人的事（对方把公钥加上可能要一天）：找到互联电脑之后，本机就记下这一条（地址、显示名、邀请里的指纹、
+// 第 2 步是怎么过的），重启 Orbita 也在；设置 › 互联里是安安静静的一行「还没加完 · 继续 / 不加了」。
+// 存在本机 <配置目录>/remote-pending.json（主进程原子写），不进 remote.json：起好名字之前它不是一台互联电脑——
 // 不出卡片、不进侧栏。起好名字（addNamed）才写进 remote.json，同时忘掉这一条。
 
 /** 第 2 步（确认是这台）是怎么过的：与邀请里写的一致 / 人核对过 / 这台电脑以前就记着它 */

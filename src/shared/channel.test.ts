@@ -465,7 +465,7 @@ describe("composeChannelPrompt / parseChannelPrompt", () => {
     strictEqual(prompt.includes("Parent session workbench"), false);
   });
 
-  it("workbench 是空串（交给云电脑的那条，没有本机工作台）：同样没有 workbench 行", () => {
+  it("workbench 是空串（交给互联电脑的那条，没有本机工作台）：同样没有 workbench 行", () => {
     const msg = message({ id: "m13", from: "child", kind: "done" });
     const prompt = composeChannelPrompt(msg, { id: "c1", title: "交出去的", workbench: "" });
     strictEqual(prompt.includes("workbench:"), false);
