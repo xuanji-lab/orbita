@@ -180,6 +180,34 @@ export function staleLine(workspace: RemoteWorkspace, t: Messages): string | nul
   return t.remote.offline(workspace.host, t.remote.reason[connection.reason], staleAge(workspace, t));
 }
 
+/** 侧栏里亮着的那一行：至多一样不为 null */
+export interface SidebarActive {
+  /** 本地会话行（会话 id） */
+  local: string | null;
+  /** 共享工作区里我的远程会话行（会话 id） */
+  remote: string | null;
+  /** 共享工作区的「同伴」一行（同伴页开着，或主区开着的是那个工作区里别人的会话） */
+  teammates: { host: string; workspaceId: string } | null;
+}
+
+/**
+ * 侧栏亮哪一行（2026-12-24）：主区放的是什么，就只亮它对应的那一行。
+ * 盖着设置 / 周看板 → 都不亮；同伴页开着或主区开着别人的会话 → 只亮「同伴」；主区开着我的远程会话 → 只亮那一行；
+ * 都不是 → 亮正打开的本地会话。原先本地那一行只在远程会话开着时让位，同伴页开着时（远程会话是空的）
+ * 它还亮着，侧栏同时亮两行。
+ */
+export function sidebarActive(view: {
+  overlay: string | null;
+  remoteChat: string | null;
+  teammates: { host: string; workspaceId: string } | null;
+  local: string | null;
+}): SidebarActive {
+  if (view.overlay !== null) return { local: null, remote: null, teammates: null };
+  if (view.teammates !== null) return { local: null, remote: null, teammates: view.teammates };
+  if (view.remoteChat !== null) return { local: null, remote: view.remoteChat, teammates: null };
+  return { local: view.local, remote: null, teammates: null };
+}
+
 /**
  * 主区此刻在看什么的指纹（节顶那一句收不收按它）：盖着的页（设置 / 周看板）、开着的远程会话、同伴页（侧栏选中的
  * 「同伴」一行）、本地会话、

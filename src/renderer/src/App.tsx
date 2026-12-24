@@ -2113,7 +2113,12 @@ export function App() {
               setOverlay(null);
               setRemoteChat(target);
             },
-            onClose: () => setRemoteChat(null),
+            // 点了本地会话行：远程会话与同伴页都收起——点的就是同伴页之前开着的那条时 mainOpenId 不变、
+            // 收起远程视图的 effect 不跑，只收远程会话的话同伴页还盖着，要点第二下
+            onClose: () => {
+              setRemoteChatState(null);
+              setTeammatesPage(null);
+            },
             onTitle: remoteTitleChanged,
             teammatesActive: teammatesSelection(
               teammatesPage,
