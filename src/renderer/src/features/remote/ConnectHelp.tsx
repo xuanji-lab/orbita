@@ -42,7 +42,7 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function RetryButton(props: { onRetry: () => void; busy?: boolean }) {
+export function RetryButton(props: { onRetry: () => void; busy?: boolean }) {
   const t = useT();
   return (
     <button type="button" className="pv-btn sm cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
@@ -76,7 +76,7 @@ function RawDetail(props: { detail: string }) {
 }
 
 /** 不接受这台电脑的钥：本机公钥（没有就生成一把）+ 发给管云电脑的人 + 再试一次 */
-function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean }) {
+function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean; headline: boolean }) {
   const t = useT();
   const c = t.cloud.connect;
   const [local, refresh, setKey] = useLocalKey();
@@ -95,7 +95,7 @@ function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean }) 
   };
   return (
     <div className="cloud-unreach cloud-key" role="alert" data-step="key">
-      <Why>{c.keyNotAccepted(props.ssh)}</Why>
+      {!props.headline && <Why>{c.keyNotAccepted(props.ssh)}</Why>}
       {local.state === "loading" && <p className="cloud-field-hint">{c.keyChecking}</p>}
       {local.state === "failed" && (
         <p className="cloud-key-text" data-bad>
@@ -136,11 +136,11 @@ function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean }) 
 }
 
 /** 主机密钥变了：只说清楚，留给人手动处理 */
-function ChangedHostKey(props: { ssh: string; detail: string }) {
+function ChangedHostKey(props: { ssh: string; detail: string; headline?: boolean }) {
   const t = useT();
   return (
     <div className="cloud-unreach" role="alert" data-step="host-key-changed">
-      <Why>{t.cloud.reason["host-key-changed"](props.ssh)}</Why>
+      {props.headline !== true && <Why>{t.cloud.reason["host-key-changed"](props.ssh)}</Why>}
       <p className="cloud-unreach-next">{t.cloud.next["host-key-changed"]}</p>
       <RawDetail detail={props.detail} />
     </div>
@@ -300,19 +300,26 @@ export function Unreachable(props: {
   busy?: boolean;
   confirmed: HostKeyConfirmed | null;
   onConfirmed: (recheck: string | null) => void;
+  /** 上面已经有一句说了连不上的原因（设置里状态卡的头一行）：这里不再说一遍，只给下一步、原话与再试一次 */
+  headline?: boolean;
 }) {
   const t = useT();
-  if (props.reason === "no-key") return <KeyNeeded ssh={props.ssh} onRetry={props.onRetry} busy={props.busy} />;
+  const headline = props.headline === true;
+  if (props.reason === "no-key") return <KeyNeeded ssh={props.ssh} onRetry={props.onRetry} busy={props.busy} headline={headline} />;
   if (props.reason === "host-key") {
     if (props.confirmed !== null && hostKeyStepOf(props.ssh, props.confirmed) === "stuck") {
       return <HostKeyStuck ssh={props.ssh} detail={stuckDetailOf(props.detail, props.confirmed)} onRetry={props.onRetry} busy={props.busy} />;
     }
     return <HostKeyConfirm ssh={props.ssh} detail={props.detail} onTrusted={props.onConfirmed} onRetry={props.onRetry} />;
   }
-  if (props.reason === "host-key-changed") return <ChangedHostKey ssh={props.ssh} detail={props.detail} />;
+  if (props.reason === "host-key-changed") return <ChangedHostKey ssh={props.ssh} detail={props.detail} headline={headline} />;
   return (
     <div className="cloud-unreach" role="alert" data-step={props.reason}>
-      {props.reason === "timeout" ? (
+      {headline ? (
+        <p className="cloud-unreach-next">
+          {props.reason === "timeout" ? t.cloud.next.timeout(timeoutKindOf(props.detail) === "slow") : t.cloud.next[props.reason]}
+        </p>
+      ) : props.reason === "timeout" ? (
         <TimeoutWhy ssh={props.ssh} detail={props.detail} />
       ) : (
         <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>

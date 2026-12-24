@@ -5056,29 +5056,25 @@ export const zh: Messages = {
     emptyHint: "添加一台，就能和配了同一台云电脑的人共用共享工作区。",
     add: "添加云电脑",
     edit: "编辑",
-    remove: "移除",
+    remove: "从我的 Orbita 里移除这台",
     removeAsk: "只是本机不再连它，云电脑上的东西不动。共享到它的工作区停止同步，云端副本保持最后一次同步的样子。",
     removeConfirm: "移除",
     cancel: "取消",
     save: "保存",
     checking: "正在连…",
-    online: "在线",
-    offline: "连不上",
-    attention: "要处理",
     sshLabel: "SSH",
     me: "我是",
-    meNone: "还没起名",
-    meRemembered: (name) => `${name} · 上次看到的`,
     rename: "改名",
     claude: "Claude Code",
     claudeFound: "已找到",
     claudeMissing: "这台云电脑上没找到",
-    python3Missing: "缺 python3（Orbita 的助手脚本要用）",
-    login: "登录",
-    loginOk: (dir, date) => `${dir} · 有效到 ${date}`,
-    loginOkNoDate: (dir) => dir,
+    login: "Claude Code 登录",
+    loginValid: (date) => `有效到 ${date}`,
+    loginValidNoDate: "已登录",
     loginExpired: (date) => `已过期（${date}）。到云电脑上重新登录 Claude Code。`,
     loginExpiredNoDate: "已过期。到云电脑上重新登录 Claude Code。",
+    // 状态卡的头一行已经说了过期、该怎么办：这一行只补哪天过期的
+    loginExpiredOn: (date) => `${date} 过期`,
     loginUnknown: "看不出这里的 Claude Code 是否已登录——它可能用的是系统钥匙串或 API 密钥。",
     reason: {
       "no-key": (ssh) => `这台电脑还不能免密登录 ${ssh}。`,
@@ -5130,6 +5126,8 @@ export const zh: Messages = {
     identityRenameTitle: (computer) => `改你在 ${computer} 上的名字`,
     identityIntro: (computer) =>
       `这个名字就是你在 Orbita 里、在 ${computer} 上的身份。用这台云电脑的人会在你的会话和消息上看到它，也只看到它。以后可以在设置 › 云电脑里改。`,
+    // 从「改我的名字」打开时：人已经在这里改了，不再说「以后可以在设置里改」
+    identityIntroRename: (computer) => `这个名字就是你在 Orbita 里、在 ${computer} 上的身份。用这台云电脑的人会在你的会话和消息上看到它，也只看到它。`,
     identityRequired: "起好名字，才能用这台云电脑上的共享工作区。",
     identityLabel: "你的名字",
     identityPlaceholder: "比如 小林",
@@ -5250,8 +5248,83 @@ export const zh: Messages = {
     // 卡：默认一行；改名、登录目录、保留天数、移除、原话都在「详情」里（2026-12-21）
     details: "详情",
     hideDetails: "收起详情",
-    meIs: (name) => `我是 ${name}`,
     renameMe: "改我的名字",
+    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与云电脑状态各是一张卡
+    peopleCount: (n) => `${n} 人`,
+    address: "地址",
+    // 云电脑跑的系统（列表行上的图标的提示、状态卡里的一行）；还没连上过、看不出来的是「系统未知」
+    osLabel: "系统",
+    os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "鸿蒙", unknown: "系统未知" },
+    status: {
+      ok: "云电脑状态：一切正常",
+      checking: "云电脑状态：正在连…",
+      // 我自己能做的（管理员，或名册看不出谁管）：事实加上该做什么
+      self: {
+        unnamed: "你还没在这台云电脑上起名，起了名才能用它上面的共享工作区",
+        python3: "这台云电脑上没有 python3，Orbita 用不了它：装上 python3 后再试一次",
+        claude: "这台云电脑上没有装 Claude Code：装好后再试一次",
+        "login-expired": "Claude Code 登录过期了：到云电脑上重新登录",
+        "login-unknown": "云电脑状态：看不出 Claude Code 有没有登录，能对话就不用管",
+      },
+      // 成员：事实加上该告诉谁
+      tell: {
+        python3: (who) => `这台云电脑上没有 python3，Orbita 用不了它，请告诉管理员${latinGap(who, "before")}${who}`,
+        claude: (who) => `这台云电脑上没有装 Claude Code，请告诉管理员${latinGap(who, "before")}${who}`,
+        "login-expired": (who) => `Claude Code 登录过期了，请告诉管理员${latinGap(who, "before")}${who}`,
+        "login-unknown": (who) => `看不出 Claude Code 有没有登录，如果用不了，请告诉管理员${latinGap(who, "before")}${who}`,
+      },
+    },
+    // 成员卡：方头像 + 名字 + 一行小字；管理员悬停别人出「···」菜单（只是分工，不是权限——文案不说「只有管理员能」）
+    members: {
+      title: "成员",
+      you: "你",
+      manager: "管理员",
+      mayInvite: "可以邀请",
+      captionSeparator: " · ",
+      nameSeparator: "、",
+      more: (name) => `${name}${latinGap(name, "after")}的更多操作`,
+      makeManager: "设为管理员",
+      unsetManager: "取消管理员",
+      grantInvite: "让他邀请同事",
+      revokeInvite: "不再让他邀请",
+      remove: "移除",
+      stepDownMe: "取消我的管理员",
+      lastManager: "你是唯一的管理员，先把另一位设为管理员",
+      stepDownAsk: "取消后你就是成员：不能再设管理员、让别人邀请同事或移除人，也看不到 Claude Code 登录那一行。要恢复，得请另一位管理员把你设回来。",
+      stepDownConfirm: "确定取消",
+      stepDownKeep: "先不取消",
+      removeAsk: {
+        key: (name, computer) =>
+          `把${latinGap(name, "before")}${name}${latinGap(name, "after")}从${latinGap(computer, "before")}${computer}${latinGap(computer, "after")}移除？他的名字会从成员里去掉，他的电脑也不能再连这台云电脑。他开过的会话还在。`,
+        noKey: (name, computer) =>
+          `把${latinGap(name, "before")}${name}${latinGap(name, "after")}从${latinGap(computer, "before")}${computer}${latinGap(computer, "after")}移除？他的名字会从成员里去掉。这台云电脑没有记下他用的是哪把钥匙，所以他的电脑还连得上；要彻底断开，得在云电脑上手动删掉他的公钥。`,
+      },
+      removeConfirm: "移除",
+      removeKeep: "先不移除",
+      removed: {
+        deleted: (name, n) => `已移除${latinGap(name, "before")}${name}，删掉了他的 ${n} 把钥匙，他的电脑连不上这台云电脑了。`,
+        "none-recorded": (name) =>
+          `已把${latinGap(name, "before")}${name}${latinGap(name, "after")}从成员里去掉。他的电脑还连得上：这台云电脑没有记下他用的钥匙，要彻底断开，得在云电脑上手动删掉他的公钥。`,
+        "none-found": (name) =>
+          `已把${latinGap(name, "before")}${name}${latinGap(name, "after")}从成员里去掉，但这台云电脑允许登录的公钥里没有他的，什么都没删。如果他还连得上，得在云电脑上手动删掉他的公钥。`,
+        // 他的钥匙里有留下的人（可能就是你）也在用的：那几把没删
+        shared: (name, n) =>
+          n > 0
+            ? `已移除${latinGap(name, "before")}${name}，删掉了他的 ${n} 把钥匙；还有他和留下的人共用的钥匙没删，他的电脑可能还连得上。`
+            : `已把${latinGap(name, "before")}${name}${latinGap(name, "after")}从成员里去掉，但他用的钥匙也有留下的人（可能就是你）在用，没有删，他的电脑还连得上。`,
+        failed: (name) => `已把${latinGap(name, "before")}${name}${latinGap(name, "after")}从成员里去掉，但允许登录的公钥清单没改成，他的电脑还连得上。`,
+      },
+      stale: (age) => `现在连不上，这是${latinGap(age, "before")}${age}看到的名单。`,
+      failed: {
+        "last-manager": "至少要留一位管理员。",
+        "not-found": "这个人已经不在这台云电脑的名册里了。",
+        "no-name": "先在这台云电脑上起个名字。",
+        offline: "连不上这台云电脑，没有改成。",
+        invalid: "没有改成。",
+        self: "不能移除你自己。",
+        "not-manager": "你已经不是这台云电脑的管理员了。",
+      },
+    },
     invite: {
       action: "邀请同事",
       title: (computer) => `邀请同事用 ${computer}`,

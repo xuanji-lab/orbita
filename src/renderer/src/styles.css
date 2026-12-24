@@ -1047,6 +1047,30 @@
   width: 100%;
   height: 100%;
 }
+/* 人的方头像（PersonAvatar，2026-12-24）：与型号头像同一种方块（圆角、淡边、muted 底），写名字的第一个字 */
+.person-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  user-select: none;
+}
+.person-avatar[data-size="lg"] {
+  font-size: var(--font-size-sm);
+}
+.person-avatar.has-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .option-row[aria-selected="true"] .model-avatar {
   border-color: transparent;
   outline-color: transparent;
