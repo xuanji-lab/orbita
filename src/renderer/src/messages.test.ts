@@ -735,6 +735,14 @@ describe("改名「互联」之后旧词不回来", () => {
     deepStrictEqual(flatten(en).filter(({ text }) => /cloud computer/i.test(text)).map(({ path, text }) => `${path}: ${text}`), []);
   });
 
+  test("互联这几张表里 zh 不说「云端」，en 不说 cloud", () => {
+    const tables = ["cloud", "remote", "remoteChat", "remoteMirror", "share", "notes", "teammates"] as const;
+    const hits = (table: typeof zh | typeof en, bad: (text: string) => boolean): string[] =>
+      tables.flatMap((name) => flatten(table[name], name).filter(({ text }) => bad(text)).map(({ path, text }) => `${path}: ${text}`));
+    deepStrictEqual(hits(zh, (text) => text.includes("云端")), []);
+    deepStrictEqual(hits(en, (text) => /\bcloud\b/i.test(text)), []);
+  });
+
   test("功能名：设置里与侧栏里写「互联」/ Interconnect；一台写「互联电脑」/ linked computer", () => {
     deepStrictEqual([zh.settings.tabs.cloud, zh.cloud.title, zh.remote.section, zh.cloud.add], ["互联", "互联", "互联", "添加互联电脑"]);
     deepStrictEqual([en.settings.tabs.cloud, en.cloud.title, en.remote.section, en.cloud.add], ["Interconnect", "Interconnect", "Interconnect", "Add linked computer"]);
@@ -749,5 +757,7 @@ describe("改名「互联」之后旧词不回来", () => {
     strictEqual(zh.remoteChat.sendOffline("gpubox"), "没发出去：连不上 gpubox。");
     strictEqual(en.remoteChat.turnAuth("gpubox"), "Claude Code isn't signed in on gpubox, or its login has expired. Sign in to Claude Code on gpubox, then send again.");
     strictEqual(zh.share.stopAsk("gpubox"), "gpubox 上的副本会被删掉。别人已经看过的内容收不回来。");
+    strictEqual(zh.share.state["pending-unlink"]("gpubox"), "已停止共享。gpubox 上的副本等连上就删掉。");
+    strictEqual(en.share.state["pending-unlink"]("gpubox"), "Sharing stopped. The copy on gpubox will be deleted as soon as gpubox is reachable.");
   });
 });

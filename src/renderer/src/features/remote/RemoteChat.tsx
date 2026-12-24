@@ -630,7 +630,7 @@ function RemoteNotices(props: {
   }
   return (
     <>
-      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud(props.host)}</Notice>}
       {failure !== null && (
         <DetailNotice
           tone="bad"
@@ -735,7 +735,7 @@ function MirrorNotices(props: {
   const unsupported = !mirror.readable || (failure !== null && failure.failure === "unsupported-format");
   return (
     <>
-      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud}</Notice>}
+      {failure === null && data.cachedAt !== null && <Notice icon="info">{t.remoteChat.checkingCloud(props.host)}</Notice>}
       {gone ? (
         <Notice icon="info">{t.remoteMirror.noLongerShared}</Notice>
       ) : unsupported ? (

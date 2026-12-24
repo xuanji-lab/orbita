@@ -127,8 +127,9 @@ describe("本机缓存先显示（chunk.cached）", () => {
   });
 
   it("文案：检查中一句；连不上那句接上 relativeTime 的每种样子都通顺（中英两份原样）", () => {
-    strictEqual(en.remoteChat.checkingCloud, "Checking the linked computer for updates…");
-    strictEqual(zh.remoteChat.checkingCloud, "正在检查云端是否有更新…");
+    strictEqual(en.remoteChat.checkingCloud("gpubox"), "Checking gpubox for updates…");
+    strictEqual(zh.remoteChat.checkingCloud("gpubox"), "正在看 gpubox 上有没有更新…");
+    strictEqual(zh.remoteChat.checkingCloud("实验室"), "正在看实验室上有没有更新…");
     const now = Date.now();
     const cases: [number, string, string][] = [
       [now - 10_000, "Can't reach gpubox. This is what you saw just now.", "连不上 gpubox，这是刚刚看到的内容。"],
