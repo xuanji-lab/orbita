@@ -196,7 +196,7 @@ export async function copyText(write: (text: string) => Promise<void>, text: str
  * 连一次之后的下一步：
  * - key：不接受这台电脑的钥（给本机公钥 / 生成一把）；host-key：第一次连（读指纹请人确认）；
  *   host-key-changed：主机密钥变了（只说清楚，不一键接受）；unreachable：其余连不上（原来的原因与下一步）；
- * - python3：连上了但没有 python3——Orbita 的助手跑不了、起不了名，停在这里；
+ * - python3：连上了但没有 python3——Orbita 的助手跑不了、起不了名，停在这里（mac：它是 macOS，句子里说装命令行工具）；
  * - ready：可以加上、去起名。note 是连上了但缺的那一样（没找到 Claude Code / 登录过期 / 看不出登录），一句话说出来、不挡
  */
 type ConnectStep =
@@ -204,7 +204,7 @@ type ConnectStep =
   | { kind: "host-key" }
   | { kind: "host-key-changed" }
   | { kind: "unreachable"; reason: Exclude<CloudUnreachable, "no-key" | "host-key" | "host-key-changed"> }
-  | { kind: "python3" }
+  | { kind: "python3"; mac: boolean }
   | { kind: "ready"; note: "claude" | "login-expired" | "login-unknown" | null };
 
 export function connectStepOf(probe: CloudProbe): ConnectStep {
@@ -215,7 +215,7 @@ export function connectStepOf(probe: CloudProbe): ConnectStep {
     if (reason === "host-key-changed") return { kind: "host-key-changed" };
     return { kind: "unreachable", reason };
   }
-  if (!probe.python3) return { kind: "python3" };
+  if (!probe.python3) return { kind: "python3", mac: probe.os === "macos" };
   if (probe.claudePath === null) return { kind: "ready", note: "claude" };
   const login = loginStateOf(probe).kind;
   return { kind: "ready", note: login === "expired" ? "login-expired" : login === "unknown" ? "login-unknown" : null };

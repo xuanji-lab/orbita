@@ -5089,6 +5089,8 @@ export const zh: Messages = {
     // 状态卡的头一行已经说了过期、该怎么办：这一行只补哪天过期的
     loginExpiredOn: (date) => `${date} 过期`,
     loginUnknown: "看不出这里的 Claude Code 是否已登录——它可能用的是系统钥匙串或 API 密钥。",
+    loginUnknownKeychain: (computer) =>
+      `从这里看不出 Claude Code 是否已登录：Mac 上它把登录存在钥匙串里。如果在${spaced(computer)}上对话失败，经 ssh 登上去运行 claude doctor，看有没有钥匙串的警告。`,
     reason: {
       "no-key": (ssh) => `这台电脑还不能免密登录 ${ssh}。`,
       "host-key": (ssh) => `${ssh} 的主机指纹还没确认过。`,
@@ -5252,6 +5254,8 @@ export const zh: Messages = {
       hostKeyStuck: (ssh) => `已经记下了 ${ssh} 的指纹，但 ssh 还是不认这台服务器。`,
       stillTrying: "线路慢的时候会多等一会儿、自动再试一次，最长大约 45 秒。",
       python3: (computer) => `连上了，但${spaced(computer)}上没有 python3，Orbita 要用它。装好之后再试一次。`,
+      python3Mac: (computer) =>
+        `连上了，但${spaced(computer)}上没有能用的 python3，Orbita 要用它。Mac 上的 python3 随命令行工具一起装：在${spaced(computer)}上运行 xcode-select --install，装好之后再试一次。`,
       claude: (computer) => `连上了，但${spaced(computer)}上没找到 Claude Code。装好之后才能在上面对话。`,
       loginExpired: (computer) => `连上了，但${spaced(computer)}上的 Claude Code 登录已过期。到${spaced(computer)}上重新登录 Claude Code。`,
     },
@@ -5311,6 +5315,8 @@ export const zh: Messages = {
       self: {
         unnamed: (computer) => `你还没在${spaced(computer)}上起名，起了名才能用它上面的工作区`,
         python3: (computer) => `${lead(computer)}上没有 python3，Orbita 用不了它：装上 python3 后再试一次`,
+        python3Mac: (computer) =>
+          `${lead(computer)}上没有能用的 python3，Orbita 用不了它：Mac 上的 python3 随命令行工具一起装，在${spaced(computer)}上运行 xcode-select --install 后再试一次`,
         claude: (computer) => `${lead(computer)}上没有装 Claude Code：装好后再试一次`,
         "login-expired": (computer) => `Claude Code 登录过期了：到${spaced(computer)}上重新登录`,
         "login-unknown": () => "状态：看不出 Claude Code 有没有登录，能对话就不用管",
@@ -5318,6 +5324,8 @@ export const zh: Messages = {
       // 成员：事实加上该告诉谁
       tell: {
         python3: (who, computer) => `${lead(computer)}上没有 python3，Orbita 用不了它，请告诉管理员${latinGap(who, "before")}${who}`,
+        python3Mac: (who, computer) =>
+          `${lead(computer)}上没有能用的 python3，Orbita 用不了它（Mac 上它随命令行工具一起装），请告诉管理员${latinGap(who, "before")}${who}`,
         claude: (who, computer) => `${lead(computer)}上没有装 Claude Code，请告诉管理员${latinGap(who, "before")}${who}`,
         "login-expired": (who) => `Claude Code 登录过期了，请告诉管理员${latinGap(who, "before")}${who}`,
         "login-unknown": (who) => `看不出 Claude Code 有没有登录，如果用不了，请告诉管理员${latinGap(who, "before")}${who}`,

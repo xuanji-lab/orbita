@@ -119,7 +119,8 @@ export type StatusFact =
   | { kind: "checking" }
   /** slow：超时里「连到了但没及时回应」的那一种（按 ssh 的原话分，同连不上的说明） */
   | { kind: "offline"; reason: CloudUnreachable; slow: boolean }
-  | { kind: "python3" }
+  /** mac：它是 macOS（python3 随命令行工具一起装，句子里说怎么装） */
+  | { kind: "python3"; mac: boolean }
   | { kind: "unnamed" }
   | { kind: "claude" }
   | { kind: "login-expired" }
@@ -129,7 +130,7 @@ export type StatusFact =
 export function statusFactOf(probe: CloudProbe | undefined): StatusFact {
   if (probe === undefined) return { kind: "checking" };
   if (!probe.reachable) return { kind: "offline", reason: probe.reason, slow: probe.reason === "timeout" && timeoutKindOf(probe.detail) === "slow" };
-  if (!probe.python3) return { kind: "python3" };
+  if (!probe.python3) return { kind: "python3", mac: probe.os === "macos" };
   if (probe.me === null) return { kind: "unnamed" };
   if (probe.claudePath === null) return { kind: "claude" };
   const login = loginStateOf(probe).kind;
@@ -164,7 +165,9 @@ export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: st
   if (fact.kind === "checking") return t.cloud.status.checking;
   if (fact.kind === "ok") return t.cloud.status.ok;
   if (fact.kind === "offline") return fact.reason === "timeout" ? t.cloud.reason.timeout(ssh, fact.slow) : t.cloud.reason[fact.reason](ssh);
-  if (fact.kind === "unnamed" || viewer === "manager" || managers === "") return t.cloud.status.self[fact.kind](computer);
+  const self = fact.kind === "unnamed" || viewer === "manager" || managers === "";
+  if (fact.kind === "python3" && fact.mac) return self ? t.cloud.status.self.python3Mac(computer) : t.cloud.status.tell.python3Mac(managers, computer);
+  if (self) return t.cloud.status.self[fact.kind](computer);
   return t.cloud.status.tell[fact.kind](managers, computer);
 }
 
@@ -172,12 +175,12 @@ export function statusLineOf(fact: StatusFact, viewer: CloudViewer, managers: st
  * 状态那一块展开后除了地址、系统还摆什么——只补头一行（statusLineOf）没说的（2026-12-24 验收：不再把头一行重说一遍）：
  * - claude：「Claude Code 没找到」一行（只给能修的人看；头一行说的就是它时不出；没有 python3 只在头一行说）；
  * - login：登录一行怎么写——full 有效到哪天 / 过期带目录 / 看不出；expired-on 头一行已说过期，只补哪天与目录；
- *   dir 头一行已说看不出，只补是哪个目录；null 不出；
+ *   dir 头一行已说看不出，只补是哪个目录；keychain 头一行已说看不出、它是 macOS：补一句登录在钥匙串里、对话失败时查什么；null 不出；
  * - retry：连得上但要处理（起名除外）时给「再试一次」，修好后在这里再测；连不上的下一步与再试一次在连不上的说明里
  */
 export interface StatusDetails {
   claude: boolean;
-  login: "full" | "expired-on" | "dir" | null;
+  login: "full" | "expired-on" | "dir" | "keychain" | null;
   retry: boolean;
 }
 
@@ -188,7 +191,10 @@ export function statusDetailsOf(fact: StatusFact, probe: CloudProbe | undefined,
   const loginRow = (): StatusDetails["login"] => {
     if (!upkeep || !probe.python3) return null;
     if (fact.kind === "login-expired") return login.kind === "expired" && login.latest !== null ? "expired-on" : null;
-    if (fact.kind === "login-unknown") return login.kind === "unknown" && login.dir !== null ? "dir" : null;
+    if (fact.kind === "login-unknown") {
+      if (probe.os === "macos") return "keychain";
+      return login.kind === "unknown" && login.dir !== null ? "dir" : null;
+    }
     return "full";
   };
   return {

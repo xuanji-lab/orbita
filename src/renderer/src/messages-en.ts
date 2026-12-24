@@ -5398,6 +5398,8 @@ export const en = {
     loginExpiredNoDate: (computer: string) => `Expired. Log in to Claude Code again on ${computer}.`,
     loginExpiredOn: (date: string) => `Expired ${date}`,
     loginUnknown: "Can't tell whether Claude Code is signed in here — it may use the system keychain or an API key.",
+    loginUnknownKeychain: (computer: string) =>
+      `Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats on ${computer} fail, run claude doctor there over ssh and look for a Keychain warning.`,
     reason: {
       "no-key": (ssh: string) => `This computer can't log in to ${ssh} without a password yet.`,
       "host-key": (ssh: string) => `${ssh}'s host key isn't confirmed yet.`,
@@ -5571,6 +5573,8 @@ export const en = {
       hostKeyStuck: (ssh: string) => `The fingerprint of ${ssh} was recorded, but ssh still doesn't accept this server.`,
       stillTrying: "On a slow line this waits longer and tries once more by itself, up to about 45 seconds.",
       python3: (computer: string) => `Connected, but ${computer} has no python3, which Orbita needs. Install it, then try again.`,
+      python3Mac: (computer: string) =>
+        `Connected, but ${computer} has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on ${computer}, then try again.`,
       claude: (computer: string) => `Connected, but Claude Code wasn't found on ${computer}. You can chat there once it's installed.`,
       loginExpired: (computer: string) => `Connected, but the Claude Code login on ${computer} has expired. Log in to Claude Code again on ${computer}.`,
     },
@@ -5631,6 +5635,8 @@ export const en = {
       self: {
         unnamed: (computer: string) => `You haven't chosen a name on ${computer} yet. Choose one to use its workspaces`,
         python3: (computer: string) => `${computer} has no python3, so Orbita can't use it. Install python3, then try again`,
+        python3Mac: (computer: string) =>
+          `${computer} has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on ${computer}, then try again`,
         claude: (computer: string) => `Claude Code isn't installed on ${computer}. Install it, then try again`,
         "login-expired": (computer: string) => `The Claude Code login has expired. Sign in again on ${computer}`,
         "login-unknown": (_computer: string) => "Status: can't tell whether Claude Code is signed in. If chats work, there's nothing to do",
@@ -5638,6 +5644,8 @@ export const en = {
       // 成员：事实加上该告诉谁
       tell: {
         python3: (who: string, computer: string) => `${computer} has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
+        python3Mac: (who: string, computer: string) =>
+          `${computer} has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell ${who}, who manages it`,
         claude: (who: string, computer: string) => `Claude Code isn't installed on ${computer}. Please tell ${who}, who manages it`,
         "login-expired": (who: string) => `The Claude Code login has expired. Please tell ${who}, who manages it`,
         "login-unknown": (who: string) => `Can't tell whether Claude Code is signed in. If chats don't work, please tell ${who}, who manages it`,
