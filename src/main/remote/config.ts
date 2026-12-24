@@ -44,7 +44,7 @@ export interface RemoteHostConfig {
   ssh: string;
   /** 远端 CLAUDE_CONFIG_DIR（第二层起回合用）；没配是 null */
   claudeConfigDir: string | null;
-  /** 远端 claude 可执行文件的绝对路径；没配是 null（远端依次试 ~/.local/bin/claude 与 PATH） */
+  /** 远端 claude 可执行文件的绝对路径；没配是 null（远端依次试 ~/.local/bin/claude、PATH、~/.claude/local/claude、Homebrew 的两个目录） */
   claudePath: string | null;
   /** 我在这台互联电脑上的身份（id + 记着的名字）；null = 还没在这台上起名 */
   me: CloudPerson | null;

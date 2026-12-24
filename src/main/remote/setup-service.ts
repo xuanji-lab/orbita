@@ -160,11 +160,22 @@ function retentionOf(rawDirs: unknown, used: CloudLoginDir | null, home: string)
   return undefined;
 }
 
-/** 探测：先用纯 shell 看家目录 / python3 / claude（没有 python3 也能回话），有 python3 再让助手读身份与登录目录 */
+/** python3 真跑一下最多等这么久（秒）：macOS 没装命令行工具时的空壳可能卡在等安装上 */
+const PYTHON3_CHECK_SECONDS = 5;
+
+/**
+ * 探测：先用纯 shell 看家目录 / 系统 / python3 / claude（没有 python3 也能回话），有 python3 再让助手读身份与登录目录。
+ * python3 的输出写临时文件而不是管道：空壳拉起的子进程被留下时，不会拖住命令替换和 ssh 通道
+ */
 const PREFLIGHT = [
   `printf 'home:%s\\n' "$HOME"`,
-  `if command -v python3 >/dev/null 2>&1; then echo py3:yes; else echo py3:no; fi`,
-  `c=$(command -v claude 2>/dev/null); for p in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$c"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then echo "claude:$p"; break; fi; done; true`,
+  `printf 'os:%s\\n' "$(uname -s 2>/dev/null)"`,
+  `t=$(mktemp 2>/dev/null) || t="$HOME/.orbita-py3-check"; ` +
+    `python3 -c 'print("orbita-py3-ok")' </dev/null >"$t" 2>/dev/null & p=$!; ` +
+    `( sleep ${String(PYTHON3_CHECK_SECONDS)}; kill -9 $p ) </dev/null >/dev/null 2>&1 & w=$!; ` +
+    `wait $p 2>/dev/null; s=$?; kill $w 2>/dev/null; ` +
+    `if [ "$s" = 0 ] && [ "$(cat "$t" 2>/dev/null)" = orbita-py3-ok ]; then echo py3:yes; else echo py3:no; fi; rm -f "$t"`,
+  `c=$(command -v claude 2>/dev/null); for p in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$c" /opt/homebrew/bin/claude /usr/local/bin/claude; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ]; then echo "claude:$p"; break; fi; done; true`,
 ].join("; ");
 
 export class CloudSetupService {
@@ -512,7 +523,8 @@ export class CloudSetupService {
     const python3 = field("py3:") === "yes";
     if (!python3) {
       // 没有 python3：Orbita 的助手跑不了，名册与登录目录都查不出；连通性本身是好的
-      return only({ reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, os: "unknown", loginDirs: [], loginDir: null });
+      const os = field("os:") === "Darwin" ? "macos" : "unknown";
+      return only({ reachable: true, me: null, people: [], home, claudePath: field("claude:"), python3: false, os, loginDirs: [], loginDir: null });
     }
     let data: unknown;
     try {

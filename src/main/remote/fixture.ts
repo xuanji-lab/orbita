@@ -1580,7 +1580,7 @@ export class RemoteChatFixture {
 // - 主机名里带 recheckmiss → host-key：写进去了、核对没找到（带 recheck），接着连却通了（照常往下走，什么都不报）
 // - 主机名里带 changedhost → host-key-changed（主机密钥变了，不给一键接受）
 // - 主机名里带 noclaude / nopython / expired / unknownlogin → 连上了，但没找到 Claude Code / 没有 python3 /
-//   登录已过期 / 看不出登录
+//   登录已过期 / 看不出登录；macnopython / macunknown 是 macOS 上的后两样（没装命令行工具 / 登录在钥匙串里）
 // - 主机名里带 teambox → 通了，名册里已经有 Alex Lin（另一台设备起的）与 Sam Lee：演查重与「这是我」
 // - 主机名里带 old → timeout（没连到）；带 nohost → not-found
 // - 地址可带端口（2026-12-24），任何一种都照样走（dev@newhost:2201 也是第一次连）。确认过的指纹同 OpenSSH 按 [主机]:端口 记：
@@ -1618,7 +1618,7 @@ function autoLoginDir(loginDirs: CloudLoginDir[]): CloudLoginDir | null {
 function okProbe(
   host: string,
   loginDirs: CloudLoginDir[],
-  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention },
+  extra?: { claudePath?: string | null; python3?: boolean; retention?: CloudRetention; os?: CloudOs },
 ): CloudProbe {
   return {
     reachable: true,
@@ -1628,7 +1628,7 @@ function okProbe(
     home: HOME,
     claudePath: extra?.claudePath === undefined ? `${HOME}/.local/bin/claude` : extra.claudePath,
     python3: extra?.python3 ?? true,
-    os: extra?.python3 === false ? "unknown" : osOf(host),
+    os: extra?.os ?? (extra?.python3 === false ? "unknown" : osOf(host)),
     loginDirs,
     loginDir: autoLoginDir(loginDirs),
     ...(extra?.retention === undefined ? {} : { retention: extra.retention }),
@@ -1772,7 +1772,9 @@ function draftProbe(draft: CloudComputerDraft, trusted: ReadonlySet<string>): Cl
   const now = Date.now();
   const usable: CloudLoginDir = { dir: `${HOME}/.claude`, state: "usable", expiresAt: now + 14 * DAY_MS };
   const retention: CloudRetention = { dir: `${HOME}/.claude`, days: "default" };
+  if (host.includes("macnopython")) return okProbe(host, [], { python3: false, os: "macos" });
   if (host.includes("nopython")) return okProbe(host, [], { python3: false });
+  if (host.includes("macunknown")) return okProbe(host, [{ dir: `${HOME}/.claude`, state: "unknown", expiresAt: null }], { retention, os: "macos" });
   if (host.includes("noclaude")) return okProbe(host, [usable], { claudePath: null, retention });
   if (host.includes("expired")) return okProbe(host, [{ dir: `${HOME}/.claude`, state: "expired", expiresAt: now - 2 * DAY_MS }], { retention });
   if (host.includes("unknownlogin")) return okProbe(host, [{ dir: `${HOME}/.claude`, state: "unknown", expiresAt: null }], { retention });

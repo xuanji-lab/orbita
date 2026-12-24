@@ -1346,17 +1346,15 @@ def cmd_run(payload_path, lock_fd_text):
     if payload.get("via") == "agent":
         start_record["via"] = "agent"
     append_ledger(home, start_record)
-    claude = clean_str(payload.get("claudePath"), 512)
-    if not claude:
-        candidate = os.path.join(home, ".local", "bin", "claude")
-        claude = candidate if os.path.exists(candidate) else (shutil.which("claude") or "")
+    claude = clean_str(payload.get("claudePath"), 512) or claude_for_run(home)
     exit_code = None
     error_message = None
     if not claude:
         error_message = "claude-not-found"
         try:
             with os.fdopen(open_private(os.path.join(runs, turn_id + ".err"), False), "w", encoding="utf-8") as handle:
-                handle.write("claude not found (tried claudePath, ~/.local/bin/claude, PATH)")
+                handle.write("claude not found (tried claudePath, ~/.local/bin/claude, PATH, ~/.claude/local/claude, "
+                             + ", ".join(SYSTEM_BIN_DIRS) + ")")
         except OSError:
             pass
     else:
@@ -1375,6 +1373,7 @@ def cmd_run(payload_path, lock_fd_text):
         if payload.get("effort") in EFFORTS:
             argv += ["--effort", payload["effort"]]
         env = dict(os.environ)
+        env["PATH"] = path_with_system_dirs(env.get("PATH", ""))
         if payload.get("claudeConfigDir"):
             env["CLAUDE_CONFIG_DIR"] = payload["claudeConfigDir"]
         try:
@@ -2890,21 +2889,39 @@ def cmd_mirror_follow(args):
 
 
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
+# macOS 上 ssh 起的非交互 shell 的 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，Homebrew 装的不在上面：排在 Linux 原有的找法之后
+SYSTEM_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+
+def first_executable(candidates):
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def system_claudes():
+    return [os.path.join(directory, "claude") for directory in SYSTEM_BIN_DIRS]
 
 
 def find_claude(home, configured):
     # 只看路径存在且可执行，绝不运行它（连 --version 也不跑：今天一次裸跑清空过一份凭据）
-    candidates = []
-    if configured:
-        candidates.append(configured)
-    candidates += [os.path.join(home, rel) for rel in CLAUDE_CANDIDATES_REL]
-    on_path = shutil.which("claude")
-    if on_path:
-        candidates.append(on_path)
-    for candidate in candidates:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return None
+    candidates = [configured] + [os.path.join(home, rel) for rel in CLAUDE_CANDIDATES_REL] + [shutil.which("claude")]
+    return first_executable(candidates + system_claudes())
+
+
+def claude_for_run(home):
+    candidates = [os.path.join(home, ".local", "bin", "claude"), shutil.which("claude"), os.path.join(home, ".claude", "local", "claude")]
+    return first_executable(candidates + system_claudes()) or ""
+
+
+def path_with_system_dirs(current):
+    # 用 Homebrew 的 npm 装的 claude 是 #!/usr/bin/env node 的脚本，node 也在 Homebrew 的目录里
+    parts = current.split(os.pathsep) if current else []
+    for directory in SYSTEM_BIN_DIRS:
+        if directory not in parts and os.path.isdir(directory):
+            parts.append(directory)
+    return os.pathsep.join(parts)
 
 
 def login_dir_state(directory, now_ms):
