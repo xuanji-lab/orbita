@@ -101,6 +101,8 @@ const ALLOWED_LATIN = new Set([
   // 插件页：git 仓库地址、ssh 地址、WebSocket（协议名，原样照写）
   "git",
   "ssh",
+  // 云电脑地址带端口（2026-12-24）：带端口的 IPv6 还不支持（网络协议名，原样照写）
+  "IPv6",
   "WebSocket",
   // 内置技能名（插件页「和智能体一起做一个」预填的 /skill: 点名，照写的字面量）
   "plugin-creator",
@@ -623,6 +625,30 @@ describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () 
     }
     match(zh.cloud.invite.message("dev@gpubox", fp), /应该是 SHA256:.*。一致再点继续；对不上就先别继续/);
     match(en.cloud.invite.message("dev@gpubox", fp), /It should be SHA256:.*\. Continue only if it matches; if it doesn't, stop/);
+  });
+
+  test("带端口的地址（2026-12-24）：邀请消息里原样是 用户@主机:端口（同事贴进添加框不用改），不出现 ssh 用户@主机:端口 这种跑不通的命令", () => {
+    for (const table of [en, zh]) {
+      const message = table.cloud.invite.message("dev@gpubox:2201", null);
+      match(message, /\n2\. .*dev@gpubox:2201/);
+      doesNotMatch(message, /ssh\s+(?:-\S+\s+)*dev@gpubox:2201/);
+      // 消息里的地址后面紧跟的不是能被当成地址一部分的字符
+      match(message, /dev@gpubox:2201(?=[\s,，。]|$)/);
+    }
+  });
+
+  test("带端口的地址：端口写坏了说的是 1 到 65535；IPv6 带端口说还不支持；连不上时补的那句带着端口号", () => {
+    match(en.cloud.sshPortInvalid, /1 to 65535/);
+    match(zh.cloud.sshPortInvalid, /1 到 65535/);
+    match(en.cloud.sshIpv6Port, /IPv6.*aren't supported yet/);
+    match(zh.cloud.sshIpv6Port, /IPv6.*暂时还不支持/);
+    strictEqual(en.cloud.checkPort(2201), "Also check that the port number 2201 is right.");
+    strictEqual(zh.cloud.checkPort(2201), "也核对一下端口号 2201 对不对。");
+    // 连不上的那句本身就带着地址（含端口）：「端口不对」看得出来
+    for (const table of [en, zh]) {
+      match(table.cloud.reason.refused("dev@gpubox:2201"), /dev@gpubox:2201/);
+      match(table.cloud.reason.timeout("dev@gpubox:2201"), /dev@gpubox:2201/);
+    }
   });
 
   test("第一次连的确认说人话：这串字符认的是服务器、找给地址的人核对、对不上别继续", () => {

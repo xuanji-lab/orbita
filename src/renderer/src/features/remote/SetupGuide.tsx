@@ -8,18 +8,18 @@
  * 可复制的一块（CopyBox）、本机公钥（useLocalKey）、卡上的会话保留天数提示（RetentionNotice）。
  */
 import { useCallback, useEffect, useState } from "react";
-import type { CloudPublicKey, CloudRetention } from "@shared/remote-setup";
+import type { CloudPublicKey, CloudRetention, SshAddressProblem } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon, type IconName } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import {
+  addressProblemOf,
   authorizeKeyCommand,
   CLAUDE_DEFAULT_RETENTION_DAYS,
   copyText,
   createAccountCommand,
   isAccountName,
-  isServerHost,
   RETENTION_DAYS,
   retentionCommand,
   retentionNoticeOf,
@@ -147,6 +147,21 @@ export function RetentionNotice(props: { retention: CloudRetention; home: string
   );
 }
 
+/**
+ * 地址框下面那句（添加、详情 › 编辑、搭建引导共用；problem 来自 setup-guide.ts addressProblemOf）：端口写坏了、IPv6 带端口
+ * 各说各的，其余是调用方给的那句笼统的
+ */
+export function AddressHint(props: { problem: SshAddressProblem | null; invalid: string }) {
+  const t = useT();
+  if (props.problem === null) return null;
+  const text = props.problem === "port" ? t.cloud.sshPortInvalid : props.problem === "ipv6-port" ? t.cloud.sshIpv6Port : props.invalid;
+  return (
+    <span className="cloud-field-hint" data-bad data-problem={props.problem}>
+      {text}
+    </span>
+  );
+}
+
 /** 准备一台服务器的四步；「也在这台电脑上添加」带着 SSH 地址回到添加界面 */
 export function ProvideGuide(props: { onBack: () => void; onDone: () => void; onAddHere: (ssh: string) => void }) {
   const t = useT();
@@ -160,6 +175,8 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
   const accountOk = isAccountName(account);
   const hostTrimmed = host.trim();
   const target = sshTargetFor(account, hostTrimmed);
+  /** 服务器地址框下面那句：只看去掉首尾空白后的（空的不说） */
+  const hostProblem = hostTrimmed === "" ? null : addressProblemOf(hostTrimmed, { serverHost: true });
   const parsed = keyText.trim() === "" ? null : parsePublicKey(keyText);
   const admin = { icon: "server" as const, label: g.runOnServerAdmin };
   const asAccount = { icon: "server" as const, label: g.runOnServerAs(account) };
@@ -253,14 +270,10 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
               className="pv-input cloud-mono"
               value={host}
               placeholder={g.hostPlaceholder}
-              aria-invalid={hostTrimmed !== "" && !isServerHost(hostTrimmed) ? true : undefined}
+              aria-invalid={hostProblem !== null ? true : undefined}
               onChange={(event) => setHost(event.target.value)}
             />
-            {hostTrimmed !== "" && !isServerHost(hostTrimmed) && (
-              <span className="cloud-field-hint" data-bad>
-                {g.hostInvalid}
-              </span>
-            )}
+            <AddressHint problem={hostProblem} invalid={g.hostInvalid} />
           </label>
           {target === null ? <span className="cloud-field-hint">{g.targetPending}</span> : <CopyBox text={target} />}
           <p className="cloud-field-hint">{g.reach}</p>

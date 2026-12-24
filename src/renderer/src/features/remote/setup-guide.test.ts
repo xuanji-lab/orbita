@@ -7,16 +7,19 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parsePublicKey, type CloudProbe, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
 import {
+  addressProblemOf,
   authorizeKeyCommand,
   connectStepOf,
   createGate,
   defaultComputerName,
+  existingComputerOf,
   hostKeyStepOf,
   keySummary,
   copyText,
   createAccountCommand,
   isAccountName,
   isServerHost,
+  portHintOf,
   RETENTION_DAYS,
   retentionCommand,
   retentionNoticeOf,
@@ -66,6 +69,12 @@ describe("搭建引导的命令：服务器上（POSIX，管理员）", () => {
       strictEqual(sshTargetFor("team", bad), null, bad);
     }
     strictEqual(sshTargetFor("Bad", "labbox"), null);
+  });
+
+  it("服务器地址可带端口（转发机给的 1.2.3.4:2201）：发给队友的是 账号@地址:端口；端口写坏的不出", () => {
+    strictEqual(sshTargetFor("team", "10.0.0.7:2201"), "team@10.0.0.7:2201");
+    strictEqual(sshTargetFor("team", "labbox:2201"), "team@labbox:2201");
+    for (const bad of ["labbox:", "labbox:0", "labbox:70000", "labbox:22a", "[::1]:22"]) strictEqual(sshTargetFor("team", bad), null, bad);
   });
 
   it("拼进命令的目标只许 ASCII 字母数字与 . _ : % -：IPv4、带 zone id 的 IPv6、ssh 别名照过", () => {
@@ -317,6 +326,57 @@ describe("从 SSH 地址推默认的显示名", () => {
     const long = "a".repeat(60);
     strictEqual(defaultComputerName(long, []).length, 40);
     strictEqual(defaultComputerName(long, ["a".repeat(40)]), `${"a".repeat(38)}-2`);
+  });
+});
+
+describe("地址带端口（2026-12-24）", () => {
+  it("地址框下面那句：端口写坏了是 port（host: / :0 / :70000 / :22a / :-1），方括号是 ipv6-port，其余老规矩 invalid；合格的、空的不说", () => {
+    for (const bad of ["gpubox:", "gpubox:0", "gpubox:70000", "dev@gpubox:22a", "gpubox:-1"]) strictEqual(addressProblemOf(bad), "port", bad);
+    strictEqual(addressProblemOf("[::1]:22"), "ipv6-port");
+    strictEqual(addressProblemOf("dev@[fe80::1]:2201"), "ipv6-port");
+    for (const bad of ["a b", "gpubox;id", "a@b@c", " "]) strictEqual(addressProblemOf(bad), "invalid", bad);
+    for (const good of ["", "dev@gpubox", "gpubox", "dev@gpubox:2201", "10.0.0.5:2201", "fe80::1", "dev@fe80::1%en0"]) strictEqual(addressProblemOf(good), null, good);
+    // 搭建引导的服务器地址：不许带用户；端口照样说端口
+    strictEqual(addressProblemOf("labbox:2201", { serverHost: true }), null);
+    strictEqual(addressProblemOf("dev@labbox", { serverHost: true }), "invalid");
+    strictEqual(addressProblemOf("labbox:0", { serverHost: true }), "port");
+    strictEqual(addressProblemOf("lab\u2019box", { serverHost: true }), "invalid");
+  });
+
+  it("已经添加过：端口 22 与不写算同一台（两个方向都认）；别的端口、别的用户是另一台", () => {
+    const computers = [
+      { id: "a", ssh: "dev@gpubox" },
+      { id: "b", ssh: "ops@labbox:22" },
+      { id: "c", ssh: "dev@fwd:2201" },
+    ];
+    strictEqual(existingComputerOf(computers, "dev@gpubox:22")?.id, "a");
+    strictEqual(existingComputerOf(computers, "dev@gpubox")?.id, "a");
+    strictEqual(existingComputerOf(computers, "ops@labbox")?.id, "b");
+    strictEqual(existingComputerOf(computers, "dev@fwd:2201")?.id, "c");
+    strictEqual(existingComputerOf(computers, "dev@gpubox:2201"), undefined);
+    strictEqual(existingComputerOf(computers, "dev@fwd"), undefined);
+    strictEqual(existingComputerOf(computers, "dev@fwd:2202"), undefined);
+    strictEqual(existingComputerOf(computers, "root@gpubox"), undefined);
+  });
+
+  it("默认显示名不算端口：dev@gpubox.lab:2201 → gpubox，IP 带端口 → IP；照常去重", () => {
+    strictEqual(defaultComputerName("dev@gpubox.lab.example:2201", []), "gpubox");
+    strictEqual(defaultComputerName("10.0.0.5:2201", []), "10.0.0.5");
+    strictEqual(defaultComputerName("dev@gpubox:2201", ["gpubox"]), "gpubox-2");
+    strictEqual(defaultComputerName("dev@gpubox:2201", ["gpubox", "gpubox-2"]), "gpubox-3");
+    strictEqual(defaultComputerName("dev@fe80::1", []), "fe80::1");
+  });
+
+  it("连不上时补「核对端口」：只在写了非 22 的端口、且是拒绝或根本没连到的超时；连到了只是慢、找不到主机、没写端口都不补", () => {
+    const tcp = "ssh: connect to host gpubox port 2201: Operation timed out";
+    const slow = "Connection timed out during banner exchange\nConnection to gpubox port 2201 timed out";
+    strictEqual(portHintOf("dev@gpubox:2201", "refused", "ssh: connect to host gpubox port 2201: Connection refused"), 2201);
+    strictEqual(portHintOf("dev@gpubox:2201", "timeout", tcp), 2201);
+    strictEqual(portHintOf("dev@gpubox:2201", "timeout", slow), null);
+    strictEqual(portHintOf("dev@gpubox:2201", "not-found", ""), null);
+    strictEqual(portHintOf("dev@gpubox:2201", "no-key", ""), null);
+    strictEqual(portHintOf("dev@gpubox", "refused", ""), null);
+    strictEqual(portHintOf("dev@gpubox:22", "refused", ""), null);
   });
 });
 
