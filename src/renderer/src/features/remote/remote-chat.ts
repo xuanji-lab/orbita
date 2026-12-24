@@ -25,6 +25,42 @@ export function remoteChoosable(target: Pick<RemoteChatTarget, "mirror" | "notMi
   return target.mirror === undefined && target.notMine === undefined;
 }
 
+/**
+ * 别人的会话（2026-12-24）：云电脑上别人开的 / 未署名的，与别人本机会话的副本都算；我自己的（含我另一台电脑上的副本）、新开的不算。
+ * person = 写得出是谁的（名字）；unsigned = 没有署名（副本的主人名册里查不到也算）
+ */
+export type OthersSession = { kind: "person"; name: string } | { kind: "unsigned" };
+
+export function othersSessionOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">): OthersSession | null {
+  if (target.mirror !== undefined) {
+    if (target.mirror.mine) return null;
+    return target.mirror.owner === null ? { kind: "unsigned" } : { kind: "person", name: target.mirror.owner };
+  }
+  return target.notMine ?? null;
+}
+
+/** 标题行上会话标题前的那一段：「Sam Lee 的会话」/「未署名的会话」；我自己的会话没有（null） */
+export function ownerTitleOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">, t: Messages): string | null {
+  const others = othersSessionOf(target);
+  if (others === null) return null;
+  return others.kind === "person" ? t.remoteChat.ownerTitle(others.name) : t.remoteChat.ownerTitleUnsigned;
+}
+
+/**
+ * 输入框的位置摆什么：mine = 输入框（我的会话、新开的，以及我另一台电脑上的副本——照旧是停用的输入框）；
+ * 别人的会话不画输入框，换成给他留言（他还在这台云电脑的名册里才能写给他：leaveTo）+ 一句「只能看」；
+ * 写不了留言（未署名、他已不在名册里）就只剩那一句
+ */
+export type OthersFoot = { kind: "mine" } | { kind: "note"; to: string; line: string } | { kind: "line"; line: string };
+
+export function othersFootOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">, leaveTo: { name: string } | null, t: Messages, mirrorLine: string): OthersFoot {
+  const others = othersSessionOf(target);
+  if (others === null) return { kind: "mine" };
+  // 副本那一句说在谁的电脑上跑（只有那台能接着聊）；云电脑上的说是谁的
+  const line = target.mirror !== undefined ? mirrorLine : others.kind === "person" ? t.remoteChat.othersSession(others.name) : t.remoteChat.unsignedSession;
+  return leaveTo === null ? { kind: "line", line } : { kind: "note", to: leaveTo.name, line };
+}
+
 /** 在主对话区打开的那条远程会话 */
 export interface RemoteChatTarget {
   host: string;

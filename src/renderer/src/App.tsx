@@ -6,6 +6,7 @@ import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
 import { childSessions, rootSessions } from "@shared/session";
+import type { RemoteNotePostResult } from "@shared/remote-notes";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
 import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
@@ -41,7 +42,7 @@ import { COLLAPSE_BREAKPOINT } from "./shell/window-tools.ts";
 import { Toolbar, ToolbarPanelSlotContext } from "./shell/Toolbar";
 import { SessionCapsule } from "./shell/SessionCapsule";
 import { RemoteChat, RemoteLocalPanelNote } from "./features/remote/RemoteChat.tsx";
-import { remoteChatTarget, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
+import { ownerTitleOf, remoteChatTarget, type RemoteChatTarget } from "./features/remote/remote-chat.ts";
 import { handoffStore, useHandoffs } from "./features/chat/handoff-store.ts";
 import type { HandoffView } from "@shared/handoff";
 import { TeammatesPage, type TeammatesMemory, type TeammatesTab, type TeammatesTarget } from "./features/remote/TeammatesPage.tsx";
@@ -490,7 +491,7 @@ export function App() {
   /**
    * 主对话区开着的远程会话与留言的接头：它在哪个共享工作区（按 host + dir 在当下的快照里找——侧栏点开、
    * read_others 的卡、留言里的链接都只保证带这两样）、关于它的未完成留言几条、能不能给开它的人留言
-   * （别人的，含镜像与归档了的副本；开它的人还在名册里才行，按署名 id 写给他）
+   * （别人的，含镜像与归档了的副本；开它的人还在名册里才行，按署名 id 写给他，关于这条）
    */
   const remoteChatNotes = (target: RemoteChatTarget) => {
     const workspace =
@@ -501,10 +502,10 @@ export function App() {
     return {
       aboutCount: workspace === null || target.isNew ? 0 : openNotesAbout(workspace.notes, target.sessionId),
       leaveTo: recipient,
-      onLeave: () => {
-        if (workspace !== null && recipient !== null)
-          openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: null, compose: { to: recipient.id, about: target.sessionId } });
-      },
+      post: (text: string): Promise<RemoteNotePostResult> =>
+        workspace === null || recipient === null
+          ? Promise.resolve({ ok: false, failure: "unknown-recipient", detail: "" })
+          : api.remote.postNote({ host: workspace.host, workspaceId: workspace.id, to: recipient.id, text, about: target.isNew ? null : target.sessionId }),
       onOpenAbout: () => {
         if (workspace !== null) openTeammates({ host: workspace.host, workspaceId: workspace.id, tab: "notes", about: target.sessionId, compose: null });
       },
@@ -1958,6 +1959,7 @@ export function App() {
         title={remoteChat.title === "" ? t.remoteChat.newTitle : remoteChat.title}
         shortId={remoteChat.isNew ? null : remoteChat.sessionId.slice(0, 6)}
         crumb={null}
+        owner={ownerTitleOf(remoteChat, t) ?? undefined}
         where={{
           label: t.remoteChat.where(remoteChat.workspaceName, remoteChat.host),
           title: t.remoteChat.whereTip(remoteChat.workspaceName, remoteChat.host, remoteChat.dir),

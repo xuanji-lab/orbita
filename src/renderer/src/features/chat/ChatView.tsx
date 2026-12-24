@@ -317,6 +317,7 @@ import type { Messages } from "../../messages-en.ts";
 import { scopeChipAction } from "./scope-chip.ts";
 import { RemoteAuthorsContext } from "../remote/remote-authors-context.ts";
 import { authorLabelOf, remoteTargetOfCloudCard, type RemoteChatTarget } from "../remote/remote-chat.ts";
+import { PersonAvatar } from "../remote/PersonAvatar.tsx";
 
 /**
  * 展开体的贴底跟随：chat 级滚动（上方 ChatView）同款语义的缩小版——内容增长
@@ -364,6 +365,11 @@ export interface RemoteComposerSpec {
   bar: React.ReactNode;
   /** 输入框上方的提示行（谁在用、出错、登录失效…），替换本地会话那几行 */
   notices: React.ReactNode;
+  /**
+   * 给了就不画输入框，在它的位置摆这个（队友的会话：给他留言的小框与一句「只能看」，2026-12-24）。
+   * 上方的提示行照旧；底栏（Claude Code · 云电脑名、模型与执行的选择）随输入框一起不画
+   */
+  replacement?: React.ReactNode;
 }
 
 /** 摘抄跳回原文的一次性请求（App 发起，ChatView 消费后滚到原文并闪一下）。 */
@@ -1848,7 +1854,9 @@ function ChatViewBody(props: {
   );
 
   const remote = props.remote;
-  const composer = remote !== undefined ? (
+  const composer = remote?.replacement !== undefined ? (
+    remote.replacement
+  ) : remote !== undefined ? (
     <Composer
       value={session.draft}
       onChange={session.setDraft}
@@ -4711,6 +4719,17 @@ function PendingEchoRow(props: { blocks: readonly string[] }) {
   return <UserBubble item={item} revertDisabled />;
 }
 
+/** 远程会话里别人发的话：气泡右边一个方头像（与型号头像同形，24 = 单行列表里的型号头像）；没署名、我发的原样 */
+function AuthoredBubble(props: { author: string | null; children: React.ReactNode }) {
+  if (props.author === null) return <>{props.children}</>;
+  return (
+    <div className="user-bubble-row">
+      {props.children}
+      <PersonAvatar name={props.author} size={24} />
+    </div>
+  );
+}
+
 function UserBubble(props: {
   item: Extract<TranscriptItem, { role: "user" }>;
   /** 「回到这里」：回退到这条消息之前（含原文放回输入框）；undefined = 不给入口 */
@@ -4807,12 +4826,12 @@ function UserBubble(props: {
     observer.observe(el);
     return () => observer.disconnect();
   }, [text, expanded]);
-  // 远程会话（共享工作区）：别人发的话在气泡上方写名字（有设备名带上）；我发的、经 Orca / 命令行发的（没署名）不标
+  // 远程会话（共享工作区）：别人发的话在气泡上方写名字（有设备名带上），气泡右边一个方头像；我发的、经 Orca / 命令行发的（没署名）不标
   const remoteAuthors = useContext(RemoteAuthorsContext);
   const authorLabel = remoteAuthors === null ? null : authorLabelOf(remoteAuthors.authors.get(props.item.id), remoteAuthors.me);
   return (
     <div className="user-turn" data-clamped={!expanded && overflowing ? "true" : undefined}>
-      {authorLabel !== null && <div className="user-author">{authorLabel}</div>}
+      {authorLabel !== null && <div className="user-author" data-with-avatar={hasText || undefined}>{authorLabel}</div>}
       {images.length > 0 && <UserImages images={images} />}
       {notSynced > 0 && <NotSyncedImages count={notSynced} />}
       {quotes.length > 0 && (
@@ -4860,6 +4879,7 @@ function UserBubble(props: {
         </div>
       )}
       {hasText && (
+        <AuthoredBubble author={authorLabel}>
         <div className="user-bubble" data-quote-id={props.item.id} data-quote-role="user">
           {/* 折叠裁剪落在内容自己的 wrapper 上（无 padding / 边框）：裁剪边正好是
               第 4 行底边，第 5 行整体藏在裁剪线以下。旧实现把 maxHeight 加在气泡
@@ -4889,6 +4909,7 @@ function UserBubble(props: {
             />
           )}
         </div>
+        </AuthoredBubble>
       )}
       <div className="msg-acts">
         {/* 记忆挂在用到它的那句话旁边（原型 .memrow，2026-10-30「信息挂在用到它的地方、按需展开」）：

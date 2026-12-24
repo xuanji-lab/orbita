@@ -4982,9 +4982,16 @@ export const zh: Messages = {
     fixtureTip: "开发用的合成数据：发话与停都是假响应，没有连到任何云电脑。",
     placeholder: (workspace) => `给 ${workspace} 的 Claude Code 发消息`,
     placeholderNew: "发出第一句话，就在云电脑上新开这条会话",
-    placeholderReadOnly: "只读",
-    othersSession: (name) => `这是 ${name} 的会话，只有本人能接着聊。`,
-    unsignedSession: "这条会话没有署名，在这里谁都不能接着聊。",
+    othersSession: (name) => `这是${latinGap(name, "before")}${name}${latinGap(name, "after")}的会话，只能看，不能接着聊。`,
+    unsignedSession: "这条会话没有署名，只能看。",
+    // 标题行上写是谁的会话（2026-12-24）；我自己的不写
+    ownerTitle: (name) => `${name}${latinGap(name, "after")}的会话`,
+    ownerTitleUnsigned: "未署名的会话",
+    // 队友的会话里输入框换成给他留言（走留言同一条路，关于这条会话）
+    notePlaceholder: (name) => `给${latinGap(name, "before")}${name}${latinGap(name, "after")}留言…`,
+    noteSend: "留言",
+    noteSent: (name) => `已留给${latinGap(name, "before")}${name}，他会在同伴页的留言里看到。`,
+    noteSeeAll: "看留言",
     newTitle: "新会话",
     where: (workspace, host) => `${workspace} · ${host}`,
     whereTip: (workspace, host, dir) => `共享工作区 ${workspace} · 云电脑 ${host} · ${dir}`,
@@ -5459,7 +5466,6 @@ export const zh: Messages = {
     aboutFilterEmpty: "没有关于这条会话的留言。",
     showAll: "看全部留言",
     truncated: "更早的留言不再显示：云电脑上只留最近的。",
-    leaveNote: (name) => `给 ${name} 留言`,
     aboutIndicator: (count) => `${count} 条关于这条会话、还没完成的留言`,
   },
   teammates: {

@@ -5287,9 +5287,16 @@ export const en = {
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a cloud computer.",
     placeholder: (workspace: string) => `Message Claude Code in ${workspace}`,
     placeholderNew: "Send the first message to start this session on the cloud computer",
-    placeholderReadOnly: "Read-only",
-    othersSession: (name: string) => `This is ${name}'s session, and only they can continue it.`,
-    unsignedSession: "This session has no owner on record, so no one can continue it here.",
+    othersSession: (name: string) => `This is ${name}'s session. You can read it but not continue it.`,
+    unsignedSession: "This session has no owner on record. You can read it but not continue it.",
+    // 标题行上写是谁的会话（2026-12-24）；我自己的不写
+    ownerTitle: (name: string) => `${name}'s session`,
+    ownerTitleUnsigned: "Unsigned session",
+    // 队友的会话里输入框换成给他留言（走留言同一条路，关于这条会话）
+    notePlaceholder: (name: string) => `Leave ${name} a note…`,
+    noteSend: "Leave note",
+    noteSent: (name: string) => `Note left for ${name}. They'll see it under Notes on the teammates page.`,
+    noteSeeAll: "See notes",
     newTitle: "New session",
     where: (workspace: string, host: string) => `${workspace} · ${host}`,
     whereTip: (workspace: string, host: string, dir: string) => `Shared workspace ${workspace} · cloud computer ${host} · ${dir}`,
@@ -5783,7 +5790,6 @@ export const en = {
     aboutFilterEmpty: "No notes about this session.",
     showAll: "Show all notes",
     truncated: "Older notes aren't shown: the cloud computer keeps only the most recent ones.",
-    leaveNote: (name: string) => `Leave a note for ${name}`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },
   teammates: {
