@@ -60,7 +60,7 @@ import type { TurnDirectories } from "../../shared/agent-ipc.ts";
 import { resolveTurnDirectories } from "./turn-directories.ts";
 import { SubAgentStore } from "../planet/sub-agents.ts";
 import type { SubAgentTurnIdentity } from "../../shared/sub-agent.ts";
-import { attributionOf } from "../../shared/session.ts";
+import { attributionOf, parseChatHandoffSource } from "../../shared/session.ts";
 import { computerUseTurnContext, turnFields } from "./turn-fields.ts";
 import { browserDownloadDir } from "../browser/download-dir.ts";
 import { AgentHost } from "./host.ts";
@@ -403,6 +403,40 @@ export function registerAgentIpc(
   };
 
 
+  const chatTurnPayload = async (input: SubmitAgentInput): Promise<{ images?: SentImage[]; files?: SentFileRef[]; pasted?: NonNullable<SubmitAgentInput["pasted"]> }> => ({
+    ...(await sentImages(input)),
+    ...(await sentFileRefs(input)),
+    ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}),
+  });
+
+  /** 首轮 meta 还没建，看载荷；之后只认 meta——渲染层改不了一条已有会话是不是聊天 */
+  const isChatTurn = async (input: { sessionId: string; kind?: "chat" }): Promise<boolean> => {
+    const meta = await sessions.readMeta(input.sessionId).catch(() => null);
+    return meta === null ? input.kind === "chat" : meta.kind === "chat";
+  };
+
+  /**
+   * 聊天的开轮环境：不属于任何工作区，没有 skill / MCP / 插件 / 互联 / 电脑使用。
+   * 工具本身由 runtime 按 chat 整个关掉，这里清空是为了不白读配置、不为聊天连 MCP。
+   */
+  const chatTurnFields = async (
+    input: SubmitAgentInput | CompactAgentInput,
+    provider: ProviderSecrets,
+    fresh?: false,
+  ): Promise<ReturnType<typeof turnFields>> =>
+    turnFields({ ...input, workspaceId: null }, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, {
+      skillsDirs: [],
+      directories: { attached: [], workbench: sessions.workbenchPath(input.sessionId) },
+      mcpServers: {},
+      compaction: await readCompaction(input.sessionId, fresh),
+      gitAttribution: false,
+      attributionLanguage: await readAttributionLanguage(),
+      computerUse: { ...(await readComputerUse()), enabled: false },
+      planFirst: false,
+      pluginTools: false,
+      cloudSessions: false,
+    });
+
   /**
    * 开轮 / 压缩 / 换模型的装配入口：同 resolveProviderSecrets，但「这家已关闭」按界面语言写成
    * 一句能行动的话（错误经 IPC 原样显示在输入框上方，与 provider 被删 / 无密钥的错误同一呈现）。
@@ -476,12 +510,14 @@ export function registerAgentIpc(
   function settleFirstTurn(input: SubmitAgentInput, piSessionFile: string | null): Promise<void> {
     if (piSessionFile === null) return Promise.resolve();
     const now = Date.now();
+    const chat = input.kind === "chat";
+    const fromChat = chat ? null : parseChatHandoffSource(input.fromChat);
     return sessions.ensureSession({
       id: input.sessionId,
       title: "",
       titleSource: "derived",
       cwd: input.cwd,
-      workspaceId: input.workspaceId,
+      workspaceId: chat ? null : input.workspaceId,
       piSessionFile,
       pinned: false,
       archived: false,
@@ -496,6 +532,8 @@ export function registerAgentIpc(
       // 输入框旁的「这条先不共享」：跟 meta 一起落，早于第一条记录——上传服务从来看不到它是可共享的。
       // 载荷只认 true（别的值当没开，与没开关的旧界面一样）
       ...(input.keepLocal === true ? { keepLocal: true as const } : {}),
+      ...(chat ? { kind: "chat" as const } : {}),
+      ...(fromChat === null ? {} : { fromChat }),
       createdAt: now,
       updatedAt: now,
     });
@@ -597,6 +635,11 @@ export function registerAgentIpc(
     // 记发起者与作废旧轮在同一拍：两者描述的都是「这一轮要换了」。
     setTurnOrigin(input.sessionId, origin);
     onTurnAbandoned(input.sessionId);
+    if (await isChatTurn(input)) {
+      await settleFirstTurn(input, await host.submit({ type: "submit", text: input.text, chat: true, ...(await chatTurnPayload(input)), ...(await chatTurnFields(input, provider, input.autoCompact)) }));
+      await maybeGenerateTitle(input);
+      return;
+    }
     const text = await prependInvocationDirectives(input.text, input.workspaceId);
     // 意图系统（实验）：开关开着才装配（intent / backfill）与存档（ingest）。
     // 返回空对象时命令与 main 一字不差
@@ -629,6 +672,10 @@ export function registerAgentIpc(
       }),
     });
     await settleFirstTurn(input, piSessionFile);
+    await maybeGenerateTitle(input);
+  }
+
+  async function maybeGenerateTitle(input: SubmitAgentInput): Promise<void> {
     // 标题生成（C-3）：门禁是 meta 的 titleSource 仍是 derived——用户改过名（user）
     // 或已生成过（auto）就不试；失败不改门禁，下一条用户消息自然重试。
     // fire-and-forget：生成在 agent 进程并发跑，这里不等它，成败也不碰发送。
@@ -660,6 +707,10 @@ export function registerAgentIpc(
     // 同 submitTurn：provider 解析失败时旧轮还在跑，不能先说完“已停止”
     setTurnOrigin(input.sessionId, "user");
     onTurnAbandoned(input.sessionId);
+    if (await isChatTurn(input)) {
+      await settleFirstTurn(input, await host.interrupt({ type: "interrupt", text: input.text, chat: true, ...(await chatTurnPayload(input)), ...(await chatTurnFields(input, provider, input.autoCompact)) }));
+      return;
+    }
     // interrupt 是排队消息的「立即发送」分支（会话还忙碌时）：与 submit 同一份组装，
     // 否则 /skill: 在这条路径以字面文本喂给模型
     const text = await prependInvocationDirectives(input.text, input.workspaceId);
@@ -677,6 +728,11 @@ export function registerAgentIpc(
     // 压缩轮不跑工具，发起者仍记 `user`（同一处规则，不按调用点各写一份）。
     setTurnOrigin(input.sessionId, "user");
     onTurnAbandoned(input.sessionId);
+    if (await isChatTurn(input)) {
+      const chatFile = await host.compact({ type: "compact", chat: true, ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...(await chatTurnFields(input, provider)) });
+      if (chatFile !== null) await sessions.setPiSessionFile(input.sessionId, chatFile);
+      return;
+    }
     const capabilities = await readCapabilities(input.workspaceId);
     const piSessionFile = await host.compact({ type: "compact", ...(input.instructions !== undefined ? { instructions: input.instructions } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: await readCloudSessions() }) });
     if (piSessionFile !== null) await sessions.setPiSessionFile(input.sessionId, piSessionFile);
