@@ -70,6 +70,8 @@ export interface CloudRoster {
   seenAt: number;
   /** 那次看到的它跑什么系统（同 CloudProbe.os）：连不上时列表行照样画它的系统图标 */
   os: CloudOs;
+  /** 那次看到的线路（同 CloudProbe.route）：连不上时照样显示上次知道的；null = 那时还没定，不在 = 没读到过 */
+  route?: CloudRoute | null;
 }
 
 /**
@@ -201,6 +203,8 @@ export type CloudProbe =
        * 没有 python3、找不到可读的登录目录时也没有
        */
       retention?: CloudRetention;
+      /** 这台互联电脑上定下的线路（同事怎么连到它）；null = 还没定；不在 = 旧版助手不回这一项 */
+      route?: CloudRoute | null;
     };
 
 /**
@@ -475,6 +479,16 @@ export const remoteSetupChannels = {
   pendingForget: "remote-setup:pending-forget",
   /** 起好名字才真正加上：在互联电脑上起名 / 认领，成功后才写进 remote.json（CloudAddNamedArgs → CloudNameResult） */
   addNamed: "remote-setup:add-named",
+  /** 管理员定线路：直接连或 Tailscale（CloudRouteSetArgs → CloudRouteSetResult）；中转站只经 relayTest 连通了才存 */
+  routeSet: "remote-setup:route-set",
+  /** 问这台互联电脑的 sshd 收哪几种登录方式，看密码登录关了没有（入参互联电脑 id → CloudAuthMethods）。不登录 */
+  authMethods: "remote-setup:auth-methods",
+  /** 从中转站连一次：读那个端口上的主机密钥，和这台互联电脑自己的比，一致才把线路存成中转站（CloudRelayTestArgs → CloudRelayTestResult） */
+  relayTest: "remote-setup:relay-test",
+  /** 本机记着的中转站草稿（无入参 → CloudRelayDrafts） */
+  relayDrafts: "remote-setup:relay-drafts",
+  /** 记下一台的中转站草稿（CloudRelayDraftArgs → CloudRelayDrafts） */
+  relayDraftSave: "remote-setup:relay-draft-save",
 } as const;
 
 /** 主进程 → 所有窗口：共享状态变了，载荷是整份 CloudLinkView[] */
@@ -992,4 +1006,143 @@ export function isCanonicalPublicKey(value: unknown): value is string {
 export function isCloudAuthorizeKeyArgs(value: unknown): value is CloudAuthorizeKeyArgs {
   if (typeof value !== "object" || value === null) return false;
   return isId(Reflect.get(value, "computerId")) && isCanonicalPublicKey(Reflect.get(value, "key"));
+}
+
+// ———————————— 线路：同事怎么连到一台互联电脑 ————————————
+//
+// 线路是互联电脑上的一条事实（~/.orbita-shared/route.json，只有管理员能改），连同卡上已经在读的东西一起读回来，
+// 本机像名册一样记一份（连不上时照样显示）。三种：
+// - direct：同一个内网，或它本身有公网地址；
+// - tailscale：每位同事装 Tailscale，管理员把这台分享给每个新同事；
+// - relay：这台互联电脑一直开着一条到某台有公网地址的机器（中转站）的 ssh -R，同事连 中转站:端口，什么都不用装。
+// 这些值会被拼进给人复制的命令：主机、账号、端口都按白名单收，地址过 parseSshAddress。
+
+export type CloudRouteKind = "direct" | "tailscale" | "relay";
+
+export const CLOUD_ROUTE_KINDS: readonly CloudRouteKind[] = ["direct", "tailscale", "relay"];
+
+/** 中转站：它的地址、同事连的那个端口（转发出来的）、转发用的账号 */
+export interface CloudRelay {
+  host: string;
+  port: number;
+  account: string;
+}
+
+/** address = 同事用的地址（邀请里写它）；中转站的是 <登录用户>@<中转站>:<端口>，由互联电脑上的助手拼 */
+export type CloudRoute = { kind: "direct" | "tailscale"; address: string } | { kind: "relay"; address: string; relay: CloudRelay };
+
+/** 中转站的地址：ASCII 字母数字、点、连字符，1–253 个，不以 - 开头 */
+export function isRelayHost(value: unknown): value is string {
+  return typeof value === "string" && /^(?!-)[A-Za-z0-9.-]{1,253}$/.test(value);
+}
+
+/** 转发用的账号：Linux 常见的账号名规矩 */
+export function isRelayAccount(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z_][a-z0-9_-]{0,31}$/.test(value);
+}
+
+export function isRelayPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+export function isCloudRelay(value: unknown): value is CloudRelay {
+  if (typeof value !== "object" || value === null) return false;
+  return isRelayHost(Reflect.get(value, "host")) && isRelayPort(Reflect.get(value, "port")) && isRelayAccount(Reflect.get(value, "account"));
+}
+
+/** 过了 ssh 边界或读自磁盘的一条线路：合格的照收（只留契约里的键），其余 null */
+export function parseCloudRoute(value: unknown): CloudRoute | null {
+  if (typeof value !== "object" || value === null) return null;
+  const kind: unknown = Reflect.get(value, "kind");
+  const address: unknown = Reflect.get(value, "address");
+  if (!isSshTarget(address)) return null;
+  if (kind === "direct" || kind === "tailscale") return { kind, address };
+  if (kind !== "relay") return null;
+  const relay: unknown = Reflect.get(value, "relay");
+  if (!isCloudRelay(relay)) return null;
+  return { kind, address, relay: { host: relay.host, port: relay.port, account: relay.account } };
+}
+
+/** 管理员直接定的那两种（中转站不走这里：连通了才存，见 relayTest） */
+export interface CloudRouteSetArgs {
+  computerId: string;
+  route: { kind: "direct" | "tailscale"; address: string };
+}
+
+/**
+ * 成功带回存下的线路与新的设置（本机记着的那份跟上）。
+ * not-manager：我此刻不是这台的管理员；no-name：还没起名；offline：连不上；invalid：值不合格或助手回了意外的东西
+ */
+export type CloudRouteSetResult =
+  | { ok: true; settings: CloudSettings; route: CloudRoute }
+  | { ok: false; failure: "offline" | "no-name" | "not-manager" | "not-found" | "invalid"; detail: string };
+
+export function isCloudRouteSetArgs(value: unknown): value is CloudRouteSetArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const route: unknown = Reflect.get(value, "route");
+  if (typeof route !== "object" || route === null) return false;
+  const kind: unknown = Reflect.get(route, "kind");
+  return isId(Reflect.get(value, "computerId")) && (kind === "direct" || kind === "tailscale") && isSshTarget(Reflect.get(route, "address"));
+}
+
+/**
+ * 这台互联电脑的 sshd 收哪几种登录方式（一次不登录的 ssh 问出来的）：
+ * - on：还收密码（password 或 keyboard-interactive 在里面）；off：只收别的（通常只有 publickey）；
+ * - unknown：问不出来（连不上、对方没回那一句、竟然让进了），detail 是原话
+ */
+export type CloudAuthMethods = { state: "on" | "off"; methods: string[] } | { state: "unknown"; detail: string };
+
+export interface CloudRelayTestArgs {
+  computerId: string;
+  relay: CloudRelay;
+}
+
+export function isCloudRelayTestArgs(value: unknown): value is CloudRelayTestArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isCloudRelay(Reflect.get(value, "relay"));
+}
+
+/**
+ * 从中转站连一次的结果：
+ * - match：对面就是这台互联电脑（主机指纹在它自己的指纹里），线路已经存成中转站；
+ * - password-on：这台互联电脑还收密码登录，不连中转站、不存（端口一开就对着整个互联网）；
+ * - mismatch：连上了，对面的主机指纹不是这台的；refused / timeout / not-found：连接被拒、没有回应、名字解析不了；
+ * - no-fingerprints：读不到这台互联电脑自己的指纹，没法比；failed：别的，detail 是原话；
+ * - save-failed：对上了，但存线路失败了（连不上这台、我不是管理员……），detail 是原话
+ */
+export type CloudRelayTestResult =
+  | { outcome: "match"; settings: CloudSettings; route: CloudRoute }
+  | { outcome: "password-on" | "mismatch" | "refused" | "timeout" | "not-found" | "no-fingerprints" | "failed" | "save-failed"; detail: string };
+
+/**
+ * 中转站这一步还没连通时，本机记着的几格（人填的原样，不一定合格）。sshPort 是中转站自己的 ssh 端口，
+ * 只用在常驻转发的命令里（空 = 22），不进存下的线路；旧的草稿没有这一项
+ */
+export interface CloudRelayDraft {
+  host: string;
+  port: string;
+  account: string;
+  sshPort?: string;
+}
+
+/** 互联电脑 id → 草稿 */
+export type CloudRelayDrafts = Record<string, CloudRelayDraft>;
+
+export interface CloudRelayDraftArgs {
+  computerId: string;
+  draft: CloudRelayDraft;
+}
+
+const RELAY_DRAFT_FIELD_MAX = 300;
+
+export function isCloudRelayDraft(value: unknown): value is CloudRelayDraft {
+  if (typeof value !== "object" || value === null) return false;
+  const fieldOk = (field: unknown): boolean => typeof field === "string" && field.length <= RELAY_DRAFT_FIELD_MAX;
+  const sshPort: unknown = Reflect.get(value, "sshPort");
+  return ["host", "port", "account"].every((key) => fieldOk(Reflect.get(value, key))) && (sshPort === undefined || fieldOk(sshPort));
+}
+
+export function isCloudRelayDraftArgs(value: unknown): value is CloudRelayDraftArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isCloudRelayDraft(Reflect.get(value, "draft"));
 }
