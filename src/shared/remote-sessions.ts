@@ -163,6 +163,21 @@ export const remotePushChannels = {
   snapshot: "remote:snapshot",
 } as const;
 
+/**
+ * 一条互联电脑会话的坐标：`cloud:<互联电脑>/<共享工作区 id>/<会话 id>`，镜像会话在会话 id 前多一段关联 id。
+ * 标题在人与人之间不唯一，会话 id 在互联电脑之间也可能重（同一条本机会话共享到两台互联电脑），所以三段都带上；
+ * 匹配按整串比，不解析（互联电脑的名字是人起的，里面可能有 /）。read_task / read_others 的 ref 与输入框里的会话胶囊共用它
+ */
+export function cloudRefOf(workspace: Pick<RemoteWorkspace, "host" | "id">, session: Pick<RemoteSessionSummary, "id" | "origin">): string {
+  const link = session.origin === undefined ? "" : `${session.origin.linkId}/`;
+  return `cloud:${workspace.host}/${workspace.id}/${link}${session.id}`;
+}
+
+/** 我的 = 署名的 id 就是这个工作区的 me；没起名（me 为 null 或空）时谁的都不是我的 */
+export function isMyRemoteSession(workspace: Pick<RemoteWorkspace, "me">, session: Pick<RemoteSessionSummary, "author">): boolean {
+  return session.author !== null && workspace.me !== null && workspace.me !== "" && session.author.id === workspace.me;
+}
+
 /** retry 的入参：哪一台主机上的哪个目录 */
 export interface RemoteWorkspaceRef {
   host: string;

@@ -1519,7 +1519,8 @@ export interface ReadTaskCard {
  * `task` 缺席 = 目录模式（列当前工作区的兄弟 task）：没有单一跳转目标，card 为 null。
  */
 export type ReadTaskOutcome =
-  | { ok: true; card: ReadTaskCard | null; text: string }
+  /** cloud = 读的是我在互联电脑上的一条（card 恒为 null）：卡的形状同 read_others，点开在主对话区打开 */
+  | { ok: true; card: ReadTaskCard | null; text: string; cloud?: ReadOthersCard }
   | { ok: false; error: string };
 
 /**
@@ -1708,10 +1709,12 @@ export type AgentEvent =
    * 范围是工作区而不是整仓——「之前两个会话」这类关系式指称只有拿着工作区
    * 索引才能解析（2026-09-21 复验：模型没有索引就靠前缀探测摸标题，12 次调用
    * 读错了组）。
+   * 读的是**我的**会话：本机的 task，加上我在互联电脑上的会话（目录另列一段，task 可以是 `cloud:` ref 或
+   * 其会话 id 的唯一前缀）；队友的会话归 readOthersRequest。
    */
   | { type: "readTaskRequest"; requestId: string; sessionId: string; task?: string; rounds?: string }
   /**
-   * agent 工具 read_others 的读请求：读互联电脑上的会话（云端跑的 + 别人本机共享上去的只读副本），**读在主进程**
+   * agent 工具 read_others 的读请求：读互联电脑上**队友的**会话（云端跑的 + 别人本机共享上去的只读副本；我自己的归 read_task），**读在主进程**
    * （ssh 与快照都在那里）。session 缺席 = 目录模式（按互联电脑 → 共享工作区列出，带每条的 ref）；有值 = 读那一条，
    * rounds 语法同 readTaskRequest。person 只对目录模式有效：只列署名里含这个名字的（不分大小写），太多时用它收窄。
    * 主进程只拿只读的那几个方法（main/remote/read-others.ts 的 CloudSessionsReader），这条路径发不了话、停不了回合。

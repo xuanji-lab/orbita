@@ -309,6 +309,16 @@ describe("其他会话组", () => {
     deepStrictEqual(row?.rounds, ["3,2-5"]);
   });
 
+  it("read_task 读我在互联电脑上的一条：标题取自挂在 readOthers 键下的卡", () => {
+    const ref = "cloud:gpubox/ws-1/s-7";
+    const card = { readOthers: { host: "gpubox", sessionId: "s-7", title: "我的调参", author: "Me", mine: true, mode: "briefing", roundCount: 3 } };
+    const records = [userItem("读我那条"), toolItem("read_task", { task: ref }, "正文", card), assistantItem()];
+    const inventory = buildContextInventory({ records, cwd: CWD, scope: "task" });
+    strictEqual(inventory.tasks.rows.length, 1);
+    strictEqual(inventory.tasks.rows[0]?.title, "我的调参");
+    strictEqual(inventory.tasks.rows[0]?.ref, ref);
+  });
+
   it("目录模式（不带 task）与外部会话（ext:）都能识别", () => {
     const records = [
       ...turnWithTool("read_task", {}, "工作区任务列表"),
