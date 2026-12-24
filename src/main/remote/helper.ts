@@ -3534,6 +3534,9 @@ def cmd_route_set(args):
 #   {"v":1,"kind":"state","note":<id>,"state":"open"|"done","by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"retract","note":<id>,"by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"compacted","at":<ms>}：压缩后文件的第一行，说明更早的已经丢了
+# 意见：note 记录多一个可选的 "anchor":{"turn","role","text","before","after"}（锚在 about 那条会话的一段原文上）。
+#   只在写给那条会话的主人、about 不为空时收；老助手读到这个字段不认得，照旧当成一条关于那条会话的普通留言。
+#   读的时候锚不合格（手改过文件）只丢锚、不丢留言。
 # 读（fold_notes）：只读文件最后 NOTES_READ_BYTES，坏行跳过；状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效），
 # 撤回的整条不回；最多回最近的 NOTES_MAX_RETURNED 条（整台互联电脑）。读不全（文件更大 / 压缩过 / 超过条数）标 truncated。
 # 界：追加之后文件超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头，临时文件 + rename）——
@@ -3565,6 +3568,38 @@ def clean_note_text(value):
     if len(text) > MAX_NOTE_TEXT:
         return None
     return text
+
+
+MAX_ANCHOR_TEXT = 1000
+MAX_ANCHOR_CONTEXT = 40
+MAX_ANCHOR_TURN = 100000
+
+
+def anchor_string(value, limit, required):
+    if not isinstance(value, str) or len(value) > limit:
+        return False
+    if required and not value.strip(JS_TRIM):
+        return False
+    for ch in value:
+        if (unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\t\n") or ch in BIDI_CONTROLS:
+            return False
+    return True
+
+
+def clean_note_anchor(value):
+    # 与客户端 isNoteAnchor 同一条规矩，改一边要改另一边
+    if not isinstance(value, dict):
+        return None
+    turn = value.get("turn")
+    role = value.get("role")
+    if not isinstance(turn, int) or isinstance(turn, bool) or turn < 1 or turn > MAX_ANCHOR_TURN or role not in ("user", "assistant"):
+        return None
+    text = value.get("text")
+    before = value.get("before")
+    after = value.get("after")
+    if not anchor_string(text, MAX_ANCHOR_TEXT, True) or not anchor_string(before, MAX_ANCHOR_CONTEXT, False) or not anchor_string(after, MAX_ANCHOR_CONTEXT, False):
+        return None
+    return {"turn": turn, "role": role, "text": text, "before": before, "after": after}
 
 
 def notes_path(home):
@@ -3607,7 +3642,11 @@ def parse_note_record(obj):
         return None
     if (about is not None and not is_uuid(about)) or text is None or not is_count(at):
         return None
-    return {"id": nid, "ws": ws, "from": sender, "to": to, "text": text, "about": about, "at": at, "state": "open", "doneBy": None, "doneAt": None}
+    note = {"id": nid, "ws": ws, "from": sender, "to": to, "text": text, "about": about, "at": at, "state": "open", "doneBy": None, "doneAt": None}
+    anchor = clean_note_anchor(obj.get("anchor")) if "anchor" in obj else None
+    if anchor is not None and about is not None and to != "everyone":
+        note["anchor"] = anchor
+    return note
 
 
 def fold_notes(home):
@@ -3749,13 +3788,28 @@ def cmd_note_post(args):
     me = require_identity(home, args)["id"]
     if to == me:
         raise HelperError("invalid", "a note cannot be addressed to its author")
-    if to != "everyone" and to not in read_people(home):
+    people = read_people(home)
+    if to != "everyone" and to not in people:
         raise HelperError("unknown-recipient", "no such person on this linked computer")
     if ws not in set(entry["id"] for entry in read_workspaces(home)):
         raise HelperError("unknown-workspace", "no workspace with this id")
+    anchor = None
+    if args.get("anchor") is not None:
+        anchor = clean_note_anchor(args.get("anchor"))
+        if anchor is None:
+            raise HelperError("invalid", "anchor must be {turn, role, text, before, after} within the limits")
+        if about is None or to == "everyone":
+            raise HelperError("invalid", "a comment must be about a session and addressed to one person")
+        # 主人以 owners.json 为准（同 require_owner），不信客户端快照
+        owner = session_owners(home, people).get(about)
+        if owner is None or owner["id"] != to:
+            raise HelperError("unaddressable", "a comment must be addressed to the person who started the session")
 
     def build(_notes):
-        return {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
+        record = {"v": 1, "kind": "note", "id": uuid.uuid4().hex[:16], "ws": ws, "from": me, "to": to, "text": text, "about": about, "at": now_ms()}
+        if anchor is not None:
+            record["anchor"] = anchor
+        return record
 
     record = append_note_record(home, build)
     return {"id": record["id"], "at": record["at"]}
