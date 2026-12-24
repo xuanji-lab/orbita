@@ -1,16 +1,26 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { outboxLanded, parseOutbox, OUTBOX_MAX } from "../../shared/outbox.ts";
 import { OutboxStore } from "./outbox.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const entry = (id: string, at = 1000) => ({ id, sessionId: "s1", draftKey: "home:main", text: `话 ${id}`, at });
 
 describe("发件箱：先落盘再开跑", () => {
   test("put 落盘、remove 删掉；重开 store 还读得到没删的；连发几条不互相覆盖", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "outbox-"));
+    const dir = await tempDir("outbox-");
     const store = new OutboxStore(dir);
     await Promise.all([store.put(entry("a", 1)), store.put(entry("b", 2)), store.put(entry("c", 3))]);
     await store.remove("b");
@@ -20,7 +30,7 @@ describe("发件箱：先落盘再开跑", () => {
   });
 
   test("坏文件 / 坏行：读成空或丢掉坏行，不抛；超出上限只留最新的", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "outbox-"));
+    const dir = await tempDir("outbox-");
     await writeFile(join(dir, "outbox.json"), "{not json");
     assert.deepEqual(await new OutboxStore(dir).list(), []);
     assert.deepEqual(parseOutbox({ entries: [entry("ok"), { id: "", sessionId: "s", draftKey: "", text: "", at: 1 }, null, "x"] }).map((e) => e.id), ["ok"]);

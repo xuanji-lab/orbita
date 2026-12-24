@@ -3,9 +3,9 @@
  * （下面几段就是 synctex 1.5 的原样 stdout，含 CRLF），不是我们编出来的理想格式：
  * 这一层的价值全在「发行版实际写什么」，用自己造的样本测等于测自己的假设。
  */
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -20,6 +20,18 @@ import {
   type SynctexDeps,
   type SynctexRunResult,
 } from "./synctex.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 /** `synctex view` 的真实输出：一行两盒（居中标题），同一页里出现两组坐标 */
 const VIEW_ONE_PAGE = [
@@ -343,7 +355,7 @@ describe("forwardSearch / reverseSearch", () => {
 
 describe("真 FS 上的路径映射（不跑 synctex）", () => {
   test("临时项目里的子目录文件，与 synctex 记下的 <root>/./sub/a.tex 对应上", () => {
-    const root = mkdtempSync(join(tmpdir(), "orbita-synctex-"));
+    const root = tempDir("orbita-synctex-");
     mkdirSync(join(root, "sub"), { recursive: true });
     writeFileSync(join(root, "sub", "a.tex"), "hi\n", "utf8");
     const hit = insideProject(root, join(root, ".", "sub", "a.tex"));

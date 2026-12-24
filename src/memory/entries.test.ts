@@ -2,13 +2,23 @@
  * 记忆条目存储（entries.ts）——层文件、行解析、追加去重与出处盖章。
  * 纯模块直测（node --test）：临时目录当 userData。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fromRevertedTurns, MemoryEntryStore, parseMemoryEntry, tokenOfScope } from "./entries.ts";
 import { MEMORY_MUTED_REVERTED, type MemoryEntry, type MemoryEpisode } from "../shared/memory.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 function entry(overrides: Record<string, unknown> = {}): unknown {
   return {
@@ -66,7 +76,7 @@ test("parseMemoryEntry：轮号去重排序、可选枚举不认识的当缺席"
 });
 
 test("appendScope：盖章 id/出处/episodeId，轮号夹回段内，时间位置取最新支撑轮", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const written = await store.appendScope("ws-1", episode(), [
     { type: "fact", text: "事实一", keywords: ["k"], turns: [2, 99] },
@@ -85,7 +95,7 @@ test("appendScope：盖章 id/出处/episodeId，轮号夹回段内，时间位�
 });
 
 test("appendScope：归一化文本去重（同作用域与 user 层都查）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   await store.appendScope("ws-1", episode(), [
     { type: "fact", text: "用户 用 bun", keywords: [], turns: [1] },
@@ -108,7 +118,7 @@ test("appendScope：归一化文本去重（同作用域与 user 层都查）", 
 });
 
 test("appendScope：偏好 / 经验没有 reason 的 draft 不落（契约承诺），事实允许", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const written = await store.appendScope("ws-1", episode(), [
     { type: "preference", text: "没理由的偏好", keywords: [], turns: [1] },
@@ -118,7 +128,7 @@ test("appendScope：偏好 / 经验没有 reason 的 draft 不落（契约承诺
 });
 
 test("listUser / listScope：文件不存在 = 空，坏行跳过", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   assert.deepEqual(await store.listUser(), []);
   assert.deepEqual(await store.listScope("ws-x"), []);
@@ -129,7 +139,7 @@ test("listUser / listScope：文件不存在 = 空，坏行跳过", async () => 
 });
 
 test("recordInjection：每轮一行（含零命中），只追加", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   await store.recordInjection({ sessionId: "s1", turn: 1, at: 1, hits: [] });
   await store.recordInjection({
@@ -184,7 +194,7 @@ test("parseMemoryEntry：agent 修订的条目要有出处会话与轮号，事�
 });
 
 test("appendScope：跨工作区偏好直接落 user 层（promotedFrom 记原 token），不进工作区层", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const written = await store.appendScope("ws-1", episode(), [
     { type: "preference", text: "回复用中文", reason: "用户说的", keywords: [], turns: [1], crossWorkspace: true },
@@ -202,7 +212,7 @@ test("appendScope：跨工作区偏好直接落 user 层（promotedFrom 记原 t
 });
 
 test("appendScope：conflictWith 指的旧条（本层或 user 层）直接标 stale；muted 的旧条不改判", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const [inScope, alreadyMuted] = await store.appendScope("ws-1", episode(), [
     { type: "preference", text: "汇报写成长段落", reason: "r", keywords: [], turns: [1] },
@@ -239,7 +249,7 @@ function episodeAt(at: number, episodeId = `ep_${at}`): MemoryEpisode {
 }
 
 test("appendScope：更早的说法后写进来（从历史生成）——它自己落成 stale，已有的新说法保持 active", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const [newer] = await store.appendScope("ws-1", episodeAt(29_000), [
     { type: "preference", text: "用户要求汇报分三点", reason: "r", keywords: [], turns: [1] },
@@ -258,7 +268,7 @@ test("appendScope：更早的说法后写进来（从历史生成）——它自
 });
 
 test("appendScope：旧说法插进已有链的时间位置（链按 at 先后）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const [first] = await store.appendScope("ws-1", episodeAt(10_000), [
     { type: "preference", text: "v10", reason: "r", keywords: [], turns: [1] },
@@ -279,7 +289,7 @@ test("appendScope：旧说法插进已有链的时间位置（链按 at 先后�
 });
 
 test("appendScope：实时的新说法（更晚）照旧顶掉旧条", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const [old] = await store.appendScope("ws-1", episodeAt(20_000), [
     { type: "preference", text: "汇报写整段", reason: "r", keywords: [], turns: [1] },
@@ -294,7 +304,7 @@ test("appendScope：实时的新说法（更晚）照旧顶掉旧条", async () 
 });
 
 test("appendRevision：新条同层、source agent、出处是会话那一轮、关键词沿用；旧条 stale", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const [old] = await store.appendScope("ws-1", episode(), [
     { type: "preference", text: "汇报写成长段落", reason: "r", keywords: ["汇报"], turns: [1] },
@@ -327,7 +337,7 @@ test("appendRevision：新条同层、source agent、出处是会话那一轮、
 });
 
 test("settleLegacyDecisions：旧的待确认按新规则落定一次；拍板过的照旧；只跑一次", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const token = store.tokenOf("ws-1");
   const rows = [
@@ -355,14 +365,14 @@ test("settleLegacyDecisions：旧的待确认按新规则落定一次；拍板�
 });
 
 test("settleLegacyDecisions：空库也落标记（之后新规则写的数据不再被扫）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   assert.deepEqual(await store.settleLegacyDecisions(), { promoted: 0, staled: 0 });
   assert.ok((await readdir(dir)).includes("legacy-decisions-settled.json"));
 });
 
 test("updateEntry / removeEntry：改一条与删一条（整层原子重写），不在幂等回 null", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const token = store.tokenOf("ws-1");
   await store.appendScope("ws-1", episode(), [
@@ -386,7 +396,7 @@ test("updateEntry / removeEntry：改一条与删一条（整层原子重写）�
 });
 
 test("moveEntry：搬家不做去重（搬家不是新建，重复文本不该静默丢条）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const from = store.tokenOf("ws-1");
   await store.appendScope("ws-1", episode(), [
@@ -407,7 +417,7 @@ test("moveEntry：搬家不做去重（搬家不是新建，重复文本不该�
 });
 
 test("moveEntry：先追加目标层再删源层，源层删除发生时目标已可读", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const from = store.tokenOf("ws-1");
   const seeded = await store.appendScope("ws-1", episode(), [
@@ -425,7 +435,7 @@ test("moveEntry：先追加目标层再删源层，源层删除发生时目标�
 });
 
 test("addManual：落指定层、盖 id/时间、偏好没 reason 拒收", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   const token = store.tokenOf("ws-1");
   const added = await store.addManual(token, {
@@ -448,7 +458,7 @@ test("addManual：落指定层、盖 id/时间、偏好没 reason 拒收", async
 });
 
 test("listLayers：只列装着条目的层，injections 不算层", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   assert.deepEqual(await store.listLayers(), []);
   await store.appendScope("ws-1", episode(), [{ type: "fact", text: "一", keywords: [], turns: [1] }]);
@@ -460,7 +470,7 @@ test("listLayers：只列装着条目的层，injections 不算层", async () =>
 });
 
 test("listInjections：读回含正文快照；坏行跳过", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new MemoryEntryStore(dir);
   await store.recordInjection({
     sessionId: "s1",
@@ -512,7 +522,7 @@ test("fromRevertedTurns：来源轮全部 ≥ 回退点才算；有一轮在前�
 });
 
 test("回退停用：全部来源轮被撤回的停用（含自动升层、agent 修订）；部分来源轮 / 手动 / 手改 / 别的会话 / 已停用的不动", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-entries-"));
+  const dir = await tempDir("orbita-entries-");
   const ws = tokenOfScope("ws-1");
   await seedLayers(dir, {
     [ws]: [
@@ -547,7 +557,7 @@ test("回退停用：全部来源轮被撤回的停用（含自动升层、agent
 });
 
 test("回退停用的连带：被停用条目顶掉的旧条恢复 active（跨层也找得到）；旧条也来自被撤回轮 / 后来又被别的说法顶过的，保守不动", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-entries-"));
+  const dir = await tempDir("orbita-entries-");
   const ws = tokenOfScope("ws-1");
   await seedLayers(dir, {
     [ws]: [
@@ -584,7 +594,7 @@ test("回退停用的连带：被停用条目顶掉的旧条恢复 active（跨�
 });
 
 test("applyRevert 锁里重判：计划之后用户手改了的条目不再停用；没有变化不碰盘", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-entries-"));
+  const dir = await tempDir("orbita-entries-");
   const ws = tokenOfScope("ws-1");
   await seedLayers(dir, { [ws]: [entry({ id: "mem_a", turns: [3] })] });
   const store = new MemoryEntryStore(dir);

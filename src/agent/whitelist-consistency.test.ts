@@ -7,9 +7,9 @@
  * 单测替身发现不了——替身就是照着其中一边写的。这里不造替身：遍历每个服务商条目 ×
  * 它会遇到的型号，两边各算一遍，逐字段比。以后往白名单加型号，这条测试自动把它纳入。
  */
-import { test, describe } from "node:test";
+import { after, test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -28,11 +28,18 @@ import { modelThinkingLevels, resolveModelDefaults } from "../shared/model-defau
 import { THINKING_LEVELS, type ThinkingLevel } from "../shared/thinking.ts";
 import { registerAndResolveModel, toBuiltinProvider } from "./model-registration.ts";
 
+// 整个文件共用一个临时目录：每个运行时仍各拿一份没人碰过的凭据文件（auth-<序号>.json），
+// 互不共享状态；以前每次 freshRuntime 都 mkdtemp 一个目录且从不删，一轮全量测试留下五千多个
+const authRoot = mkdtempSync(join(tmpdir(), "orbita-whitelist-"));
+let authSeq = 0;
+after(() => rmSync(authRoot, { recursive: true, force: true }));
+
 /** 真 pi 运行时，但不读用户的 ~/.pi/agent（凭据文件放临时目录，models.json 跳过，不联网） */
 async function freshRuntime(): Promise<ModelRuntime> {
+  authSeq += 1;
   return ModelRuntime.create({
     modelsPath: null,
-    authPath: join(mkdtempSync(join(tmpdir(), "orbita-whitelist-")), "auth.json"),
+    authPath: join(authRoot, `auth-${authSeq}.json`),
   });
 }
 

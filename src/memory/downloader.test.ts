@@ -2,13 +2,23 @@
  * 模型下载器（downloader.ts）——流式进度、sha256 校验、多源兜底、失败清临时文件。
  * 纯模块直测（node --test）：fetch 注入桩。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { downloadWithFallback, type DownloadFetch } from "./downloader.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const PAYLOAD = Buffer.from("模型文件内容（假）");
 
@@ -37,7 +47,7 @@ function fakeFetch(input: { failSources?: string[]; chunks?: number[][] }): Down
 }
 
 test("下载 + 边下边校验 sha256：成功落目标文件、进度序列对", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const target = join(dir, "model.gguf");
   const sha256 = createHash("sha256").update(PAYLOAD).digest("hex");
   const events: string[] = [];
@@ -55,7 +65,7 @@ test("下载 + 边下边校验 sha256：成功落目标文件、进度序列对"
 });
 
 test("sha256 不符：换下一个源；全挂返回失败并清临时文件", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const target = join(dir, "model.gguf");
   const outcome = await downloadWithFallback({
     sources: ["https://bad.example/m.gguf", "https://mirror.example/m.gguf"],
@@ -70,7 +80,7 @@ test("sha256 不符：换下一个源；全挂返回失败并清临时文件", a
 });
 
 test("首源 503：自动落到镜像源成功，中间不广播 failed", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const target = join(dir, "model.gguf");
   const sha256 = createHash("sha256").update(PAYLOAD).digest("hex");
   const sources: string[] = [];
@@ -92,7 +102,7 @@ test("首源 503：自动落到镜像源成功，中间不广播 failed", async 
 });
 
 test("大小不符（实收少于声明）：按失败处理，只广播一次 failed，不留临时文件", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const events: string[] = [];
   const outcome = await downloadWithFallback({
     sources: ["https://s.example/m.gguf"],
@@ -109,7 +119,7 @@ test("大小不符（实收少于声明）：按失败处理，只广播一次 f
 });
 
 test("实收超过声明大小：读到超限块立即中止，不继续消费响应流", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   let reads = 0;
   const outcome = await downloadWithFallback({
     sources: ["https://s.example/m.gguf"],
@@ -139,7 +149,7 @@ test("实收超过声明大小：读到超限块立即中止，不继续消费�
 });
 
 test("取消：不再尝试后续源，也不把用户取消广播成下载失败", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const controller = new AbortController();
   controller.abort();
   const events: string[] = [];
@@ -163,7 +173,7 @@ test("取消：不再尝试后续源，也不把用户取消广播成下载失�
 });
 
 test("源卡住（不再来数据）：超过卡住时限判这个源失败、换下一个源下完", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const target = join(dir, "m.gguf");
   const good = fakeFetch({});
   const events: string[] = [];
@@ -202,7 +212,7 @@ test("源卡住（不再来数据）：超过卡住时限判这个源失败、�
 });
 
 test("所有源都卡住：报一次 failed，错误里写明多久没收到数据，不留临时文件", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-dl-"));
+  const dir = await tempDir("orbita-dl-");
   const events: { phase: string; error?: string }[] = [];
   const outcome = await downloadWithFallback({
     sources: ["https://hang.example/m.gguf"],
