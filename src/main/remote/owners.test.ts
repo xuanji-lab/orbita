@@ -211,7 +211,7 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
   });
 });
 
-describe("智能体开的会话（交给云电脑，2026-12-21）", () => {
+describe("智能体开的会话（交给互联电脑，2026-12-21）", () => {
   test("start 带 via agent：owners.json 那条记 via、账本 start 记 via、列表里这条带 byAgent；不带的没有；老的 owners 条目（没有 via）照旧", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "30" });
     try {

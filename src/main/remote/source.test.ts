@@ -8,7 +8,7 @@ import { NO_NOTES } from "./notes.ts";
 import { helperRequestOf } from "./test-rig.ts";
 
 const NOW = 1_800_000_000_000;
-/** 我在 gpubox 上的身份；labbox 上是另一个、互不相干的 id（身份按云电脑各算各的） */
+/** 我在 gpubox 上的身份；labbox 上是另一个、互不相干的 id（身份按互联电脑各算各的） */
 const ME_AUTHOR = { id: "a".repeat(32), name: "Alex Lin" };
 const ME_ON_LABBOX = { id: "c".repeat(32), name: "小林" };
 const SAM = { id: "b".repeat(32), name: "Sam Lee" };
@@ -238,7 +238,7 @@ describe("syncRemote：镜像会话（别人本机会话的副本）", () => {
       ...overrides,
     };
   }
-  /** 云电脑的钟比本机快 1 小时：时刻要换到本机钟 */
+  /** 互联电脑的钟比本机快 1 小时：时刻要换到本机钟 */
   const CLOUD_NOW = NOW + 3_600_000;
   const A = "aaaaaaaa-1111-4111-8111-111111111111";
   const B = "bbbbbbbb-2222-4222-8222-222222222222";

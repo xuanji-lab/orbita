@@ -53,7 +53,7 @@ function workspace(host: string, dir: string, name: string): RemoteWorkspace {
   };
 }
 
-/** 假云电脑：发出去的都记下；每一轮的结局由测试按 turnId 摆 */
+/** 假互联电脑：发出去的都记下；每一轮的结局由测试按 turnId 摆 */
 class FakeCloud implements HandoffCloud {
   fixture = false;
   list: RemoteWorkspace[] | null = [workspace("gpubox", "/srv/shared/paper", "论文"), workspace("labbox", "/data/sim", "仿真")];
@@ -167,7 +167,7 @@ describe("起一条交接", () => {
     assert.ok(events.some((event) => event.type === "changed" && event.parentId === PARENT && event.handoffs.length === 1));
   });
 
-  it("model / effort 原样带给云电脑；不认识的拒绝", async () => {
+  it("model / effort 原样带给互联电脑；不认识的拒绝", async () => {
     const svc = service();
     const ok = await svc.handle(PARENT, { action: "start", workspace: "/data/sim", title: "t", brief: "b", model: "opus", effort: "high" });
     assert.equal(ok.ok, true);
@@ -179,7 +179,7 @@ describe("起一条交接", () => {
     assert.equal(cloud.sent.length, 1);
   });
 
-  it("拒绝都回成可读的结果，不抛：没配云电脑 / 不认识的工作区 / 简报太长 / 没起名 / 在忙 / 连不上", async () => {
+  it("拒绝都回成可读的结果，不抛：没配互联电脑 / 不认识的工作区 / 简报太长 / 没起名 / 在忙 / 连不上", async () => {
     const svc = service();
     const unknown = await svc.handle(PARENT, { action: "start", workspace: "不存在", title: "t", brief: "b" });
     assert.equal(unknown.ok, false);
@@ -261,7 +261,7 @@ describe("交回", () => {
     assert.ok(!/workbench/i.test(prompt.split("\n").slice(0, 4).join("\n")), prompt);
   });
 
-  it("卡住：blocked 带问题当 question 交回；回答续同一条云电脑会话", async () => {
+  it("卡住：blocked 带问题当 question 交回；回答续同一条互联电脑会话", async () => {
     const svc = service();
     const id = await startOne(svc);
     cloud.outcomes.set("turn-1", { state: "ended", failure: null, finalText: "数据在两处都有。\nORBITA-STATUS: blocked — 用 v1 还是 v2 的数据？" });
@@ -368,7 +368,7 @@ describe("交回", () => {
     assert.equal(ledger.filter((message) => message.kind === "done").length, 1);
   });
 
-  it("发起会话删了：交接丢掉，云电脑上的会话不动（不停、不再问）", async () => {
+  it("发起会话删了：交接丢掉，互联电脑上的会话不动（不停、不再问）", async () => {
     const svc = service();
     await startOne(svc);
     metas.delete(PARENT);
@@ -445,7 +445,7 @@ describe("查、停、续", () => {
     assert.equal(foreign.ok, false);
   });
 
-  it("智能体停：停云电脑上那一轮、状态 stopped、不再交回", async () => {
+  it("智能体停：停互联电脑上那一轮、状态 stopped、不再交回", async () => {
     const svc = service();
     const id = await startOne(svc);
     const stopped = await svc.handle(PARENT, { action: "stop", handoffId: id });
@@ -584,7 +584,7 @@ describe("验收补的几处（2026-12-21）", () => {
       await service().checkAll(true);
       assert.deepEqual(await service().pending(), []);
       assert.equal(reports().length, before);
-      // 已经结束的一轮不去停云电脑
+      // 已经结束的一轮不去停互联电脑
       assert.deepEqual(cloud.stopped, []);
     });
   }
@@ -615,7 +615,7 @@ describe("验收补的几处（2026-12-21）", () => {
     }
   });
 
-  it("云电脑上目录已经不在的共享工作区（missing）：按名字、按目录都挑不中，也不列在可用里，什么都不发", async () => {
+  it("互联电脑上目录已经不在的共享工作区（missing）：按名字、按目录都挑不中，也不列在可用里，什么都不发", async () => {
     cloud.list = [{ ...workspace("gpubox", "/srv/shared/gone", "旧项目"), missing: true }, workspace("labbox", "/data/sim", "仿真")];
     const svc = service();
     for (const name of ["旧项目", "/srv/shared/gone"]) {

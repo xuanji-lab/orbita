@@ -297,7 +297,7 @@ const reachable = (extra: Partial<Extract<CloudProbe, { reachable: true }>> = {}
   ...extra,
 });
 
-describe("添加云电脑：连一次之后的下一步（2026-12-21）", () => {
+describe("添加互联电脑：连一次之后的下一步（2026-12-21）", () => {
   it("连不上：不接受钥 → 公钥；第一次连 → 指纹；钥变了 → 单独一步；其余照原因", () => {
     const off = (reason: Extract<CloudProbe, { reachable: false }>["reason"]): CloudProbe => ({ reachable: false, reason, detail: "" });
     deepStrictEqual(connectStepOf(off("no-key")), { kind: "key" });

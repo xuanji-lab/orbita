@@ -1,5 +1,5 @@
 /**
- * 交给云电脑（交接）在主进程的落地：起、查、停、续，以及「没人看着时」的看守（契约与产品口径见 shared/handoff.ts）。
+ * 交给互联电脑（交接）在主进程的落地：起、查、停、续，以及「没人看着时」的看守（契约与产品口径见 shared/handoff.ts）。
  *
  * **复用子会话的通道，不另起一套**：一条交接就是发起会话名下的一条通道（`channels/<发起会话>/<交接 id>.jsonl`），
  * 简报是 parent · task，交回是 child 侧的 done / question / failed（author model：那是 worker 自己的话），续一轮是
@@ -12,9 +12,9 @@
  * 之后不再给。重复查、重启都不会再造一条：一轮只在从 running 落到终局的那一次造消息。
  *
  * 看守：有在跑的交接时大约每分钟问一次（每条只问这一轮的输出尾巴，见 RemoteChatService.turnOutcome），启动与唤醒时
- * 立刻问；某台云电脑连不上就按台退避（1、2、4、8 分钟……封顶 15 分钟），连续连不上超过 24 小时提醒用户一次（不开轮）。
+ * 立刻问；某台互联电脑连不上就按台退避（1、2、4、8 分钟……封顶 15 分钟），连续连不上超过 24 小时提醒用户一次（不开轮）。
  *
- * 纯核 + 依赖注入：不 import electron，node --test 用真 ChannelStore / HandoffStore + 假云电脑直测。
+ * 纯核 + 依赖注入：不 import electron，node --test 用真 ChannelStore / HandoffStore + 假互联电脑直测。
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -47,10 +47,10 @@ import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import type { HandoffRecord, HandoffStore } from "./store.ts";
 
-/** 交接对云电脑的全部所需（真实一支包住 RemoteChatService + 侧栏快照，fixture 包住 RemoteChatFixture，见 cloud.ts） */
+/** 交接对互联电脑的全部所需（真实一支包住 RemoteChatService + 侧栏快照，fixture 包住 RemoteChatFixture，见 cloud.ts） */
 export interface HandoffCloud {
   fixture: boolean;
-  /** 各台云电脑上的共享工作区（快照新鲜就用快照）；null = 这台 Orbita 没配云电脑 */
+  /** 各台互联电脑上的共享工作区（快照新鲜就用快照）；null = 这台 Orbita 没配互联电脑 */
   workspaces(): Promise<readonly RemoteWorkspace[] | null>;
   send(ref: RemoteSessionRef, args: { isNew: boolean; text: string; model?: string; effort?: RemoteEffort }): Promise<RemoteSendResult>;
   stop(ref: RemoteSessionRef, turnId: string): Promise<RemoteStopResult>;
@@ -76,7 +76,7 @@ export interface HandoffDeps {
 
 /** 有在跑的交接时多久问一次 */
 export const HANDOFF_CHECK_MS = 60_000;
-/** 一台云电脑连不上时退避的上限 */
+/** 一台互联电脑连不上时退避的上限 */
 const BACKOFF_MAX_MS = 15 * 60_000;
 /** 连续连不上这么久，提醒用户一次 */
 const HANDOFF_UNREACHABLE_NOTICE_MS = 24 * 60 * 60_000;
@@ -236,7 +236,7 @@ export class HandoffService {
   }
 
   /**
-   * 续同一条云电脑会话（reply_subsession 带交接 id = 模型续；子会话面板里回答 = 用户续）。
+   * 续同一条互联电脑会话（reply_subsession 带交接 id = 模型续；子会话面板里回答 = 用户续）。
    * 回 ok 带落进通道的那条 reply 的 id，失败回给模型看的原因
    */
   reply(
@@ -609,7 +609,7 @@ export class HandoffService {
     }
   }
 
-  /** 发起会话已经删了的：丢掉（云电脑上的会话不动） */
+  /** 发起会话已经删了的：丢掉（互联电脑上的会话不动） */
   private async dropOrphans(records: readonly HandoffRecord[]): Promise<void> {
     const gone = new Set<string>();
     for (const parentId of new Set(records.map((record) => record.parentId))) {
@@ -714,7 +714,7 @@ function stateSentence(record: HandoffRecord): string {
   }
 }
 
-/** 按名字或目录找共享工作区；几台云电脑上同名时要 host */
+/** 按名字或目录找共享工作区；几台互联电脑上同名时要 host */
 function pickWorkspace(
   workspaces: readonly RemoteWorkspace[],
   wanted: string,

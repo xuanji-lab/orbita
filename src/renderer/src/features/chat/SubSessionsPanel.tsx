@@ -106,9 +106,9 @@ export function SubSessionsPanel(props: {
   /** 模型星标（AppSettings.starredModels）与开关：会话层的模型卡片与输入卡同一张，星标也同一份 */
   starredModels: readonly ModelPair[];
   onToggleStarModel: (pair: ModelPair) => void;
-  /** 这条会话交给云电脑的那些（handoff-store 的镜像）：与本机子会话同列 */
+  /** 这条会话交给互联电脑的那些（handoff-store 的镜像）：与本机子会话同列 */
   handoffs: readonly HandoffView[];
-  /** 点交接的行：在远程对话区打开云电脑上那条会话 */
+  /** 点交接的行：在远程对话区打开互联电脑上那条会话 */
   onOpenHandoff: (view: HandoffView) => void;
 }) {
   const t = useT();
@@ -272,7 +272,7 @@ interface PanelRow {
   key: string;
   parentId: string;
   title: string;
-  /** 交给云电脑的那条（本机子会话没有） */
+  /** 交给互联电脑的那条（本机子会话没有） */
   cloud: HandoffView | null;
   state: PanelRowState;
   line: PanelSecondLine;
@@ -358,7 +358,7 @@ function SubSessionList(props: {
       model: modelName(meta.modelId),
     };
   });
-  // 交给云电脑的：状态与第二行按交接的账（主进程推来的整份），同组同排
+  // 交给互联电脑的：状态与第二行按交接的账（主进程推来的整份），同组同排
   for (const view of handoffs) {
     rows.push({
       key: view.id,
@@ -372,7 +372,7 @@ function SubSessionList(props: {
       model: "",
     });
   }
-  /** 有交给云电脑的时，每一行都标在哪台电脑上跑；全是本机的就不标（不给常见情形加噪音） */
+  /** 有交给互联电脑的时，每一行都标在哪台电脑上跑；全是本机的就不标（不给常见情形加噪音） */
   const showPlace = handoffs.length > 0;
   const open = (row: PanelRow): void => (row.cloud === null ? props.onOpenChild(row.key) : props.onOpenHandoff(row.cloud));
   // 「待讨论」：交回了、主会话还没看到的（不打岔攒着的）单列一组放最上面——内容在这里看、在这里回复，
@@ -470,7 +470,7 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
   const [answering, setAnswering] = useState(false);
   const title = row.title === "" ? t.subSessions.untitled : row.title;
   const cloud = row.cloud;
-  // 失败的原文（云电脑上的报错，多半是英文）放悬停里；第二行写分类
+  // 失败的原文（互联电脑上的报错，多半是英文）放悬停里；第二行写分类
   const tip = cloud?.failure === undefined ? title : `${title}\n${cloud.failure.detail}`;
   const running = row.state === "running" || row.state === "stuck";
   const elapsed = row.since === null ? null : props.now - row.since;
@@ -491,7 +491,7 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
                 title={cloud === null ? t.subSessions.handoff.localTip : t.subSessions.handoff.cloudTip(cloud.host, cloud.workspaceName)}
               >
                 <Icon name={cloud === null ? "monitor" : "server"} size={11} strokeWidth={1.8} />
-                {/* 云电脑只写主机名：服务器图标与 accent 色已经在说「云电脑」，整句在悬停里（窄栏里写全会被省略成「云电…」） */}
+                {/* 互联电脑只写主机名：服务器图标与 accent 色已经在说「互联电脑」，整句在悬停里（窄栏里写全会被省略成「互联电…」） */}
                 {cloud === null ? t.subSessions.handoff.local : cloud.host}
               </span>
             )}
@@ -513,8 +513,8 @@ function SubSessionRow(props: { row: PanelRow; now: number; onClick: () => void;
         </span>
       </button>
       {/* 失败 / 中断优先给恢复动作；其它待讨论 / 在问你的行保留原回答框。
-          交给云电脑的：在跑的给「停下」；失败的不给恢复（不自动重试，智能体已经知道了，要不要再交由它和你定）；
-          在问你的回答框同一个（channel:speak，主进程按交接 id 续上云电脑上那条会话） */}
+          交给互联电脑的：在跑的给「停下」；失败的不给恢复（不自动重试，智能体已经知道了，要不要再交由它和你定）；
+          在问你的回答框同一个（channel:speak，主进程按交接 id 续上互联电脑上那条会话） */}
       {cloud !== null && row.state === "running" ? (
         <div className="ssp-answer">
           <HandoffStopButton view={cloud} />

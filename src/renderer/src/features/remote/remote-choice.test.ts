@@ -1,5 +1,5 @@
 /**
- * 云电脑会话的模型与思考档（remote-choice.ts）：按云电脑 + 共享工作区记在这台电脑上、默认是云电脑的默认、
+ * 互联电脑会话的模型与思考档（remote-choice.ts）：按互联电脑 + 共享工作区记在这台电脑上、默认是互联电脑的默认、
  * 读回来的坏值当没选、发话入参里默认的不带；哪些会话出这两个选择（只有我自己的）。
  */
 import { describe, test } from "node:test";
@@ -23,7 +23,7 @@ function memory(): ChoiceStorage & { raw: () => string | null } {
 }
 
 describe("记着的选择", () => {
-  test("默认是云电脑的默认；按云电脑 + 共享工作区各记各的；改回默认就不占地方", () => {
+  test("默认是互联电脑的默认；按互联电脑 + 共享工作区各记各的；改回默认就不占地方", () => {
     const store = memory();
     assert.deepEqual(remoteChoiceOf("gpubox", "/home/shared/a", store), DEFAULT_CHOICE);
     setRemoteChoice("gpubox", "/home/shared/a", { model: "sonnet", effort: "high" }, store);

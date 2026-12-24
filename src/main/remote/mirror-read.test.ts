@@ -1,5 +1,5 @@
 /**
- * 共享工作区的读的一半（队友侧）的端到端测试：两个客户端对着同一台「云电脑」（test-rig 的临时 HOME，真助手）。
+ * 共享工作区的读的一半（队友侧）的端到端测试：两个客户端对着同一台「互联电脑」（test-rig 的临时 HOME，真助手）。
  * - 主人：真 SessionStore（临时目录）+ 真 MirrorService，把本地会话传上去（同 mirror.test.ts 的底座）；
  * - 队友：真 RemoteService（侧栏快照）+ 真 RemoteChatService（打开、跟随），follow 走 rig.stream 的真长驻助手。
  * 断言落在队友看到的东西上：快照里的行、订阅推来的记录（按 reset / id 覆盖攒成界面看到的那份）。
@@ -95,7 +95,7 @@ function host(id: string, me: string, name: string): RemoteHostConfig {
   return { id, name: BOX, ssh: "dev@example.com", claudeConfigDir: null, claudePath: null, me: { id: me, name } };
 }
 
-/** 队友自己的配置：一台云电脑，我在上面是 READER，没有共享任何东西 */
+/** 队友自己的配置：一台互联电脑，我在上面是 READER，没有共享任何东西 */
 const TEAM: RemoteConfig = { hosts: [host("cloud-t", READER, "Alex Lin")], links: [] };
 
 interface Harness {
@@ -444,7 +444,7 @@ describe("镜像会话：列表（行为 1、2）", () => {
     const team = await snapshotFor(TEAM);
     const row = mirrorRows(team).find((session) => session.id === S1);
     assert.ok(row !== undefined);
-    // 归在主人名下：author.id 是他在这台云电脑上的身份（与他的云端会话同一个 id，侧栏按它归组）；名字按名册现查
+    // 归在主人名下：author.id 是他在这台互联电脑上的身份（与他的云端会话同一个 id，侧栏按它归组）；名字按名册现查
     assert.deepEqual(row.author, { id: OWNER, name: "Sam Lee" });
     assert.equal(row.title, "调参记录");
     assert.equal(row.origin?.kind, "mirror");
@@ -729,8 +729,8 @@ describe("镜像会话：历史改写（行为 7）", () => {
   });
 });
 
-describe("镜像会话：没有云电脑 / 连不上（行为 8）", () => {
-  test("没配云电脑：快照为空、打开回 offline，不调任何助手", async () => {
+describe("镜像会话：没有互联电脑 / 连不上（行为 8）", () => {
+  test("没配互联电脑：快照为空、打开回 offline，不调任何助手", async () => {
     const reader = await makeReader({ hosts: [], links: [] });
     assert.deepEqual(reader.snapshot, { workspaces: [] });
     const pushes = await open(reader, { host: BOX, dir: "/srv/game", sessionId: S1, mirror: { linkId: "lk-0123456789abcdef" } });
@@ -758,7 +758,7 @@ describe("镜像会话：没有云电脑 / 连不上（行为 8）", () => {
     await sleep(1000);
     assert.equal(pushes.length, failures, "同一个失败不重复推");
     assert.deepEqual(merged(pushes), before, "最后的内容还在");
-    // 云电脑那边照常更新；连回来后接着跟上
+    // 互联电脑那边照常更新；连回来后接着跟上
     await h.store.record(S1, userItem("断网期间主人写的"));
     await settled(linkId, S1);
     h.teamOffline = false;
@@ -810,7 +810,7 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "follows after resume");
   });
 
-  test("关联目录在云电脑上被删、主人下一次同步按同一个关联 id 重建：视图中间说「不再共享」，之后自己接上", async () => {
+  test("关联目录在互联电脑上被删、主人下一次同步按同一个关联 id 重建：视图中间说「不再共享」，之后自己接上", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -1141,7 +1141,7 @@ describe("镜像副本：本机缓存先显示", () => {
       const first = pushes[0]?.result;
       assert.ok(first?.ok === true && first.cached !== undefined);
       assert.deepEqual(texts(first.records), ["一", "二", "assistant"]);
-      assert.ok(await sameAsOwner(pushes, S1), "云电脑回的第一推就把缓存整份换成真的");
+      assert.ok(await sameAsOwner(pushes, S1), "互联电脑回的第一推就把缓存整份换成真的");
       assert.ok(!texts(merged(pushes)).includes("二"));
       assertCursorsForward(live(pushes));
     });

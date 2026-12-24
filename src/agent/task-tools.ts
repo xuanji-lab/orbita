@@ -80,8 +80,8 @@ export function createTaskTools(broker: RequestBroker, sessionId: string): ToolD
 }
 
 /**
- * agent 读云电脑上的会话：read_others（main/remote/read-others.ts）。只在开轮命令带 cloudSessions 时注册
- * （配了云电脑或开着 fixture）——没配就看不到这个工具，而不是调了再被拒。
+ * agent 读互联电脑上的会话：read_others（main/remote/read-others.ts）。只在开轮命令带 cloudSessions 时注册
+ * （配了互联电脑或开着 fixture）——没配就看不到这个工具，而不是调了再被拒。
  *
  * 与 read_task 分开的理由：read_task 是「我在这台电脑上的任务」；这个跨到别人的记录、走网络、会因网络失败，
  * 要能单独描述、单独关掉。输出的形状（头部 + 目录 + 最近几轮 / 指定轮）与 read_task 同一份代码出。

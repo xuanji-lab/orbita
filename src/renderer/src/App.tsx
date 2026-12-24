@@ -441,7 +441,7 @@ export function App() {
 
   const { session, engine } = useChatSession(providers, t);
   /**
-   * 主对话区开着的远程会话（共享工作区里云电脑上的 Claude Code）；null = 主对话区是本地会话 / 首页。
+   * 主对话区开着的远程会话（共享工作区里互联电脑上的 Claude Code）；null = 主对话区是本地会话 / 首页。
    * 本地这边换了会话（侧栏点开、新任务、首页卡片…）就收起它——主对话区同一时刻只放一条。
    */
   const [remoteChat, setRemoteChatState] = useState<RemoteChatTarget | null>(null);
@@ -475,7 +475,7 @@ export function App() {
    * 放在 App：侧栏与留言视图、远程会话里的留言标记读同一份（原先在侧栏里）
    */
   const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteSnapshot | null | "loading">("loading");
-  /** 读了超过 400ms 还没回才画「读取中」：没配云电脑的人那边订阅即推 null，侧栏不能闪一下「共享工作区」 */
+  /** 读了超过 400ms 还没回才画「读取中」：没配互联电脑的人那边订阅即推 null，侧栏不能闪一下「共享工作区」 */
   const [remoteSlow, setRemoteSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setRemoteSlow(true), 400);
@@ -512,7 +512,7 @@ export function App() {
     };
   };
   /**
-   * 交给云电脑的事（main/handoff/）：主进程推来的整份放进 handoff-store；某台云电脑连不上超过 24 小时，
+   * 交给互联电脑的事（main/handoff/）：主进程推来的整份放进 handoff-store；某台互联电脑连不上超过 24 小时，
    * 用户收到一次系统通知（不开轮，主进程只推一次）
    */
   const tRef = useRef(t);
@@ -534,7 +534,7 @@ export function App() {
       }),
     [],
   );
-  /** 点子会话面板里交接的那一行：在主对话区打开云电脑上那条会话（快照里找得到就照侧栏点开的样子，找不到按交接的账拼） */
+  /** 点子会话面板里交接的那一行：在主对话区打开互联电脑上那条会话（快照里找得到就照侧栏点开的样子，找不到按交接的账拼） */
   const openHandoff = (view: HandoffView): void => {
     const workspace =
       remoteSnapshot === null || remoteSnapshot === "loading"
@@ -930,7 +930,7 @@ export function App() {
    * 入口出现但点开是空的，或入口消失了通道数据还在算。
    */
   const subSessionChildren = channelParentId === null ? [] : childSessions(session.sessions, channelParentId);
-  /** 交给云电脑的那些也是这条会话的子：同一个面板、同一个计数 */
+  /** 交给互联电脑的那些也是这条会话的子：同一个面板、同一个计数 */
   const subSessionHandoffs = useHandoffs(channelParentId);
   const hasSubSessions = subSessionChildren.length + subSessionHandoffs.length > 0;
   /** 「在等你」的子会话数（question）：右栏入口的角标，为 0 不显示 */
@@ -1954,7 +1954,7 @@ export function App() {
         );
       })()
     ) : remoteChat !== null ? (
-      // 远程会话：标题 + 左端「共享工作区 · 云电脑」（沿用会话胶囊，不新造一条栏）；不给改名（标题是云电脑上的）
+      // 远程会话：标题 + 左端「共享工作区 · 互联电脑」（沿用会话胶囊，不新造一条栏）；不给改名（标题是互联电脑上的）
       <SessionCapsule
         title={remoteChat.title === "" ? t.remoteChat.newTitle : remoteChat.title}
         shortId={remoteChat.isNew ? null : remoteChat.sessionId.slice(0, 6)}
@@ -1966,7 +1966,7 @@ export function App() {
         }}
       />
     ) : teammatesPage !== null ? (
-      // 同伴页：标题「同伴」+ 左端「共享工作区 · 云电脑」（同远程会话的胶囊）
+      // 同伴页：标题「同伴」+ 左端「共享工作区 · 互联电脑」（同远程会话的胶囊）
       <SessionCapsule
         title={t.teammates.title}
         shortId={null}

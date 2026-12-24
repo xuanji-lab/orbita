@@ -12,13 +12,13 @@
  * 「等我」的（停在等回复、且是我开的）全场只有 1 条：生成模型里我自己的那条。
  * 只有开会话的人能接着聊（2026-12-19）：别人的、未署名的行打开都是只读的（输入框停用、说是谁的），我的照常能发能停。
  *
- * 身份（2026-12-18：每台云电脑一份名册，名字自己起）：各台云电脑的名册与「本机记着的我」放在模块里的
+ * 身份（2026-12-18：每台互联电脑一份名册，名字自己起）：各台互联电脑的名册与「本机记着的我」放在模块里的
  * FIXTURE_IDENTITIES（设置页起名 / 改名 / 认领改它，侧栏快照与对话区的署名按它现查），于是不连服务器也看得到：
  * - gpubox：我叫 Alex Lin，名册里还有 Sam Lee、jordan。改名后侧栏「我」的悬停说明、对话区里别人眼中的我都换名字。
- * - labbox：本机还没在这台上起名（改版前加的云电脑）。侧栏的「orbita」组只给起名入口；设置页预填别的云电脑上
+ * - labbox：本机还没在这台上起名（改版前加的互联电脑）。侧栏的「orbita」组只给起名入口；设置页预填别的互联电脑上
  *   的名字 Alex Lin——它已被占（名册里那条是我从另一台设备起的），提交被拒；在「这是我」里认领它，
  *   orbita 里那 4 条就归进「我」。
- * - render-box：全新的云电脑，名册是空的：只有起名，没有「这是我」。
+ * - render-box：全新的互联电脑，名册是空的：只有起名，没有「这是我」。
  *
  * 共享本地工作区（主人侧上传，2026-12-19；RemoteSetupFixture 的 link* 方法）：不传任何东西，只演状态。
  * - 共享到 gpubox 的「生成模型」：同步中约 1.2 秒 → 已同步。
@@ -135,7 +135,7 @@ function fixturePersonId(seed: string): string {
   return createHash("sha1").update(`orbita-remote-fixture-person:${seed}`).digest("hex").slice(0, 32);
 }
 // 身份 id 是名册里的随机串；名字是这里的初始值，界面上显示的以 FIXTURE_IDENTITIES 的名册为准（改名即变）。
-// 「我」在各台云电脑上的那一条共用同一个合成 id——真实世界里各台的 id 互不相干，fixture 里没必要分开
+// 「我」在各台互联电脑上的那一条共用同一个合成 id——真实世界里各台的 id 互不相干，fixture 里没必要分开
 const ME: RemoteAuthor = { id: fixturePersonId("me"), name: "Alex Lin" };
 const SAM: RemoteAuthor = { id: fixturePersonId("sam"), name: "Sam Lee" };
 const ZHOU: RemoteAuthor = { id: fixturePersonId("zhou"), name: "周航" };
@@ -149,7 +149,7 @@ interface Row {
   title: string;
   state?: RemoteSessionState;
   ago: number;
-  /** 开它的人的 Orbita 智能体交给云电脑的（交接）：列表标「智能体交来的」 */
+  /** 开它的人的 Orbita 智能体交给互联电脑的（交接）：列表标「智能体交来的」 */
   byAgent?: true;
 }
 
@@ -169,7 +169,7 @@ function rows(host: string, dir: string, author: RemoteAuthor | null, list: read
 const GENERATIVE = "/home/shared/generative-models";
 const ORBITA = "/home/shared/orbita";
 const GAME = "/home/shared/game-dev";
-/** 「orbita」和周航共用的是另一台云电脑 */
+/** 「orbita」和周航共用的是另一台互联电脑 */
 const HOST_ORBITA = "labbox";
 
 /** 满载那组（放在「生成模型」里）：「我」的 12 条 */
@@ -251,7 +251,7 @@ const GAME_JORDAN: readonly Row[] = [
 const GAME_UNSIGNED: readonly Row[] = [{ title: "看一下 GPU 温度", ago: 2 * DAY }];
 
 /**
- * 镜像会话（某人本机的会话经云电脑同步来的只读副本，契约 RemoteSessionSummary.origin）：一行的造法。
+ * 镜像会话（某人本机的会话经互联电脑同步来的只读副本，契约 RemoteSessionSummary.origin）：一行的造法。
  * link = 主人那台电脑上的哪条共享关联（同一台电脑同一个 linkId）；online = 主人的 Orbita 此刻在线；
  * synced = 多久前同步到的；readable = false 演「更新的版本写的，这个版本看不了」；archived = 主人在本机归档了
  * （侧栏收进那个人小组末尾的「已归档 · N」）
@@ -313,7 +313,7 @@ function mirrorRows(host: string, dir: string, author: RemoteAuthor, list: reado
     .filter((summary) => !FIXTURE_UNSHARED.has(summary.id));
 }
 
-/** 名单里的工作区 id（ws- + 12 位十六进制，同助手登记时的形状）：由云电脑与目录定，每次启动一样 */
+/** 名单里的工作区 id（ws- + 12 位十六进制，同助手登记时的形状）：由互联电脑与目录定，每次启动一样 */
 function fixtureWorkspaceId(host: string, dir: string): string {
   return `ws-${createHash("sha1").update(`orbita-remote-fixture-ws:${host}:${dir}`).digest("hex").slice(0, 12)}`;
 }
@@ -332,12 +332,12 @@ function workspace(name: string, dir: string, sessions: RemoteSessionSummary[], 
   };
 }
 
-// ———————————————————— 身份：各台云电脑的名册 + 本机记着的我 ————————————————————
+// ———————————————————— 身份：各台互联电脑的名册 + 本机记着的我 ————————————————————
 
 interface FixtureIdentity {
   /** 本机记着的「我在这台上是谁」（remote.json 里那份）；null = 还没起名 */
   local: CloudPerson | null;
-  /** 云电脑上的名册：id → 名字（连不上的云电脑也留着，只是探测时拿不到） */
+  /** 互联电脑上的名册：id → 名字（连不上的互联电脑也留着，只是探测时拿不到） */
   people: Map<string, string>;
   /** 名册上的两个标记（2026-12-24）：管理员（第一个起名的人自动是）、可以邀请 */
   managers: Set<string>;
@@ -365,7 +365,7 @@ function fixtureIdentity(
   };
 }
 
-/** 云电脑名 → 身份状态（设置页的起名 / 改名 / 认领写它；快照与对话区的署名读它） */
+/** 互联电脑名 → 身份状态（设置页的起名 / 改名 / 认领写它；快照与对话区的署名读它） */
 const FIXTURE_IDENTITIES = new Map<string, FixtureIdentity>();
 
 function identityOf(host: string): FixtureIdentity {
@@ -378,7 +378,7 @@ function identityOf(host: string): FixtureIdentity {
           //（移除两人时的确认话不一样）
           fixtureIdentity(me, [ME, SAM, JORDAN], { managers: [ME], invite: [SAM], keyed: [ME, SAM] })
         : host === HOST_ORBITA
-          ? // 改版前加的云电脑：本机还没在这台上起名；名册里的 Alex Lin 是我从另一台设备起的，管理员是周航
+          ? // 改版前加的互联电脑：本机还没在这台上起名；名册里的 Alex Lin 是我从另一台设备起的，管理员是周航
             fixtureIdentity(null, [ZHOU, ME], { managers: [ZHOU] })
           : host === "mac-mini"
             ? // 我是成员（不能邀请）、周航是管理员；这台的 Claude Code 登录过期了：成员只看到该告诉谁
@@ -389,14 +389,14 @@ function identityOf(host: string): FixtureIdentity {
               : host === "studio"
                 ? // 我是成员、可以邀请：列表行上照样有「邀请同事」；Sam Lee 是管理员，一切正常
                   fixtureIdentity(me, [SAM, ME, JORDAN], { managers: [SAM], invite: [ME] })
-                : // render-box、nas、新加的：全新的云电脑，名册是空的
+                : // render-box、nas、新加的：全新的互联电脑，名册是空的
                   fixtureIdentity(null, [], { managers: [] });
     FIXTURE_IDENTITIES.set(host, found);
   }
   return found;
 }
 
-/** 名册里的一个人（按 id 现查名字，连同被移除的人）；都不在 = 不署名（与云电脑上的助手同一口径） */
+/** 名册里的一个人（按 id 现查名字，连同被移除的人）；都不在 = 不署名（与互联电脑上的助手同一口径） */
 function resolveAuthor(host: string, author: RemoteAuthor | null): RemoteAuthor | null {
   if (author === null) return null;
   const identity = identityOf(host);
@@ -422,7 +422,7 @@ function membersOf(host: string): CloudMember[] {
 }
 
 /**
- * 每台合成云电脑跑的系统（只是数据，没有行为差别）：多数 Linux（没列的、添加时测试连接的草稿都算 Linux），
+ * 每台合成互联电脑跑的系统（只是数据，没有行为差别）：多数 Linux（没列的、添加时测试连接的草稿都算 Linux），
  * mac-mini 是 macOS，render-box 看不出；nas 没有 python3，探测里恒为 unknown
  */
 const FIXTURE_OS: Readonly<Record<string, CloudOs>> = {
@@ -445,7 +445,7 @@ function rosterOf(host: string): CloudRoster | null {
 export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
   // 新建 / 移除共享工作区（RemoteSetupFixture）改的是模块里的名单增减，这里合进去
-  // 署名与「我」按各台云电脑的名册现查（FIXTURE_IDENTITIES）：设置页里改名 / 认领之后，下一份快照就变
+  // 署名与「我」按各台互联电脑的名册现查（FIXTURE_IDENTITIES）：设置页里改名 / 认领之后，下一份快照就变
   // gpubox 连不上时（offline 场景 / 断开的那段时间）：它的工作区是断开那一刻同步到的那份（会话的时刻停在那时），
   // 再经 offlineWorkspace 标连不上、不说在跑 / 在等——同真实数据源
   const since = fixtureOfflineSince(scene, now);
@@ -505,7 +505,7 @@ function fixtureOfflineSince(scene: RemoteFixtureScene, now: number): number | n
   return window.from;
 }
 
-/** 这台云电脑此刻在 fixture 里连不上吗（只有 gpubox 会断） */
+/** 这台互联电脑此刻在 fixture 里连不上吗（只有 gpubox 会断） */
 export function fixtureHostOffline(scene: RemoteFixtureScene, host: string, now: number): boolean {
   return host === HOST && fixtureOfflineSince(scene, now) !== null;
 }
@@ -538,7 +538,7 @@ function fixtureNoteId(seed: string): string {
 
 /** 每个场景第一次拼快照时造一份（时刻按那一刻往前推）；之后发 / 改都改它 */
 const FIXTURE_NOTES = new Map<RemoteFixtureScene, FixtureNote[]>();
-/** 看过的留言 id（fixture 只有一个「我」，不分云电脑） */
+/** 看过的留言 id（fixture 只有一个「我」，不分互联电脑） */
 const FIXTURE_NOTES_SEEN = new Set<string>();
 
 function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
@@ -590,7 +590,7 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
   return notes;
 }
 
-/** 一个共享工作区的留言：名字按这台云电脑当下的名册现查（改名即变、不在名册里的不署名） */
+/** 一个共享工作区的留言：名字按这台互联电脑当下的名册现查（改名即变、不在名册里的不署名） */
 function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: number): RemoteWorkspaceNotes {
   const identity = identityOf(host);
   const person = (id: string): { id: string; name: string | null } => ({ id, name: identity.people.get(id) ?? identity.former.get(id) ?? null });
@@ -636,7 +636,7 @@ export class RemoteNotesFixture {
   post(args: RemoteNotePostArgs): RemoteNotePostResult {
     const workspace = this.workspace(args.host, args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "unknown-workspace", detail: `${args.workspaceId} (fixture)` };
-    // 云电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
+    // 互联电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
     if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
     const me = workspace.me;
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
@@ -667,7 +667,7 @@ export class RemoteNotesFixture {
   update(args: RemoteNoteUpdateArgs): RemoteNoteUpdateResult {
     const workspace = this.workspace(args.host, args.workspaceId);
     if (workspace === undefined) return { ok: false, failure: "not-found", detail: `${args.workspaceId} (fixture)` };
-    // 云电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
+    // 互联电脑连不上（offline 场景 / 断开的那段时间）：发 / 改都回连不上（同读记录）
     if (workspace.connection.status === "offline") return { ok: false, failure: "offline", detail: "ssh transport failed (timeout): fixture" };
     const me = workspace.me;
     if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${args.host} yet` };
@@ -768,7 +768,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
     // 开了这个功能（数据源在），但一个共享工作区都还没建
     return { workspaces: [] };
   }
-  // offline：演「云电脑连不上」。底子是平常那组；remoteFixture 拿两小时前那一刻的这份、标连不上（fixtureOfflineSince）。
+  // offline：演「互联电脑连不上」。底子是平常那组；remoteFixture 拿两小时前那一刻的这份、标连不上（fixtureOfflineSince）。
   // 点开其中一条，读一律连不上（RemoteChatFixture.read）：本机缓存里有它的，看到缓存与「这是多久前看到的内容」；
   // 没有的，看到「没在这台电脑上打开过」
   return remoteFixtureBase("typical", now);
@@ -777,7 +777,7 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // ———————————————————— 对话区 fixture：合成记录、发话、停、进展 ————————————————————
 //
 // 只在 ORBITA_REMOTE_FIXTURE 开着时用（ipc.ts 的 fixture 分支）。记录全是合成的，不读真实会话；
-// 每份读结果都带 fixture: true，界面据此标一枚「fixture」角标，不让人以为真的发到了云电脑上。
+// 每份读结果都带 fixture: true，界面据此标一枚「fixture」角标，不让人以为真的发到了互联电脑上。
 // 场景按会话标题挑（标题都在上面的满载 / 平常数据里）：
 // - 「推第 3 节的泛化界…」：长记录（220 条以上，含工具行、代码块、长输出），停在等我
 // - 「确认最近邻用 DINOv2 还是像素空间」：Sam Lee 的会话，几轮都是他问的，停在等他（我打开是只读的）
@@ -786,9 +786,9 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // - 「跑 CIFAR-10 记忆化实验…」：我的回合在跑，同样会长
 // - 「Resume: fix flaky test」：未署名（经命令行发的），用户消息没有署名
 // - 「Untitled」：会话文件读不出来（unreadable）
-// - 「检查 GPU 占用」：读的时候连不上云电脑（offline）
+// - 「检查 GPU 占用」：读的时候连不上互联电脑（offline）
 // - 「Fix OOM in eval loop…」：上一个回合以出错结束（turnFailure failed）
-// - 「合并两份实验日志的表头」：云电脑上的 Claude 登录失效（turnFailure auth）
+// - 「合并两份实验日志的表头」：互联电脑上的 Claude 登录失效（turnFailure auth）
 // - 「Check seeds are logged per run」：Sam Lee 的会话，上一轮跑到一半就断了——最后一步工具调用没有结果、没有回合在跑
 // 发话：不是我的（别人的 / 未署名的 / 镜像）→ read-only（ipc.ts 按 readOnlyReason 先拒）；文本里带「离线」→ offline；
 // 带「起不来」→ 回合没起来（spawn，带原话）；带「没登录」→ no-login；我的回合在跑（另一台电脑发的）→ busy。
@@ -873,7 +873,7 @@ interface ChatState {
 
 /**
  * fixture 里交接的结局，按简报里的记号定（让智能体把记号写进简报即可演）：
- * fixture-blocked → 卡住要你回答；fixture-auth → 云电脑上 Claude Code 登录失效；fixture-crash → 没有结果就结束了；
+ * fixture-blocked → 卡住要你回答；fixture-auth → 互联电脑上 Claude Code 登录失效；fixture-crash → 没有结果就结束了；
  * 其余 → 做完。fixture-long 让这一轮跑 10 分钟（演在跑、停），否则约 20 秒结束
  */
 type FixtureHandoffOutcome = "done" | "blocked" | "auth" | "crash";
@@ -923,7 +923,7 @@ function settleHandoff(state: ChatState, sessionId: string, now: number): boolea
 /** 发出去到用户那一行落进会话文件隔多久（fixture 演真实的空档；真实的 claude -p 起来要几秒） */
 const FIXTURE_USER_DELAY_MS = 3_000;
 
-/** fixture 里「这台云电脑用不了所选模型」那一轮的失败原话（合成的，不是 Claude Code 的原文） */
+/** fixture 里「这台互联电脑用不了所选模型」那一轮的失败原话（合成的，不是 Claude Code 的原文） */
 const FIXTURE_MODEL_REFUSED = "（合成数据）model not available on this login: fable";
 
 /** 发出去的那句到点了：落进记录，开场那句开始写（契约：partial 与这一轮一起出现）。落了回 true */
@@ -932,7 +932,7 @@ function landPendingUser(state: ChatState, now: number): boolean {
   if (pending === undefined || now < pending.at || state.turn === null) return false;
   delete state.pendingUser;
   if (pending.fail !== undefined) {
-    // 选的模型这台云电脑用不了（fixture 拿 fable 演）：这一轮以失败结束，会话里不会有那一行
+    // 选的模型这台互联电脑用不了（fixture 拿 fable 演）：这一轮以失败结束，会话里不会有那一行
     state.turnFailure = { turnId: state.turn.turnId, code: "failed", detail: pending.fail };
     state.turn = null;
     state.script = [];
@@ -1303,7 +1303,7 @@ export class RemoteChatFixture {
 
   /**
    * 这条会话我只能看的原因（ipc.ts 据此拒发话 / 停），口径同 RemoteChatService.readOnlyReason：镜像 → mirror；
-   * 按当下的快照（改名 / 认领之后「我」会变）author 不是这台云电脑上的我 → not-mine；我的、或快照里没有（新开）→ null
+   * 按当下的快照（改名 / 认领之后「我」会变）author 不是这台互联电脑上的我 → not-mine；我的、或快照里没有（新开）→ null
    */
   readOnlyReason(ref: RemoteSessionRef): "mirror" | "not-mine" | null {
     if (ref.mirror !== undefined || this.isMirror(ref)) return "mirror";
@@ -1352,7 +1352,7 @@ export class RemoteChatFixture {
     const start = reset ? 0 : from;
     const records = state.records.slice(start);
     const ids = new Set(records.map((r) => r.id));
-    // 署名按这台云电脑的名册现查：改名之后，过去的消息也换成新名字
+    // 署名按这台互联电脑的名册现查：改名之后，过去的消息也换成新名字
     return {
       ok: true,
       records,
@@ -1411,7 +1411,7 @@ export class RemoteChatFixture {
     const timer = setInterval(() => {
       const state = this.chat(ref);
       if (state.turn === null) return;
-      // 连不上时云电脑上照样在跑，只是看不到：先不往下放，连回来接着放
+      // 连不上时互联电脑上照样在跑，只是看不到：先不往下放，连回来接着放
       if (fixtureHostOffline(this.scene, ref.host, Date.now())) return;
       // 交接的一轮不放脚本：到点收尾（看守问的时候也会收，谁先到谁收）
       if (state.handoff !== undefined) {
@@ -1513,7 +1513,7 @@ export class RemoteChatFixture {
       state.handoff = { turnId, endsAt: now + plan.durationMs, outcome: plan.outcome };
       return { started: true, turnId };
     }
-    // 模型 / 思考档（2026-12-21）：照收（契约已验过形状）；选 fable 演「这台云电脑用不了这个模型」——几秒后这一轮失败、那一行不来
+    // 模型 / 思考档（2026-12-21）：照收（契约已验过形状）；选 fable 演「这台互联电脑用不了这个模型」——几秒后这一轮失败、那一行不来
     const fail = args.model === "fable" ? FIXTURE_MODEL_REFUSED : undefined;
     state.pendingUser = { id, text: args.text, author: me, at: now + FIXTURE_USER_DELAY_MS, ...(fail === undefined ? {} : { fail }) };
     state.script = scriptFor(`${args.sessionId.slice(0, 8)}-${state.records.length}`, now + FIXTURE_USER_DELAY_MS + 1_500, 4, SEND_LEAD);
@@ -1565,9 +1565,9 @@ export class RemoteChatFixture {
 }
 
 
-// ———————————————————— 云电脑设置与新建共享工作区的 fixture（2026-12-05） ————————————————————
+// ———————————————————— 互联电脑设置与新建共享工作区的 fixture（2026-12-05） ————————————————————
 //
-// ORBITA_CLOUD_FIXTURE=empty|typical|full 定初始的云电脑名单（缺省：满载场景给 6 台，其余 2 台）。
+// ORBITA_CLOUD_FIXTURE=empty|typical|full 定初始的互联电脑名单（缺省：满载场景给 6 台，其余 2 台）。
 // 全是合成数据：不读 remote.json、不发 ssh、不碰本机 ~/.ssh。添加（按草稿探测）按 SSH 地址的主机名确定地给结果
 // （形状与真实一支相同）：
 // - 用户名是 alice，或主机名里带 nokey → no-key（不接受这台电脑的钥；本机有一把合成的公钥可复制）
@@ -1672,7 +1672,7 @@ function fixtureComputers(kind: "empty" | "typical" | "full", now: number): Fixt
     },
     {
       computer: { id: "render-box", name: "render-box", ssh: "render@10.0.0.42", claudeConfigDir: null, me: null, roster: null },
-      // 全新的云电脑：名册是空的，起名时没有「这是我」可选
+      // 全新的互联电脑：名册是空的，起名时没有「这是我」可选
       // settings.json 读不懂：中性的一行，不给命令
       // 没有 .credentials.json（登录在钥匙串 / 环境变量里）：登录一行是中性的「看不出」，照样能发话
       probe: okProbe("render-box", [{ dir: "/home/render/.claude", state: "unknown", expiresAt: null }], { retention: { dir: "/home/render/.claude", days: "unknown" } }),
@@ -1797,7 +1797,7 @@ export class RemoteSetupFixture {
   private readonly now: () => number;
   /** 本机的合成密钥：有一把 / 还没有（连过 nolocalkey 之后）/ 刚生成的 */
   private localKey: "present" | "gone" | "generated" = "present";
-  /** 每台云电脑上 authorized_keys 里的钥（「类型 本体」） */
+  /** 每台互联电脑上 authorized_keys 里的钥（「类型 本体」） */
   private readonly authorized = new Map<string, Set<string>>();
 
   constructor(
@@ -1932,7 +1932,7 @@ export class RemoteSetupFixture {
       // 同真实一支：移除只丢本机记着的「我在这台上是谁」，名册不动（认领错了的退路：移除再添加 = 重新起名）
       identityOf(this.computers[index]?.computer.name ?? "").local = null;
       this.computers.splice(index, 1);
-      // 同真实一支：共享到它的本地工作区在本机停止上传（关联丢掉），云电脑上的副本不动
+      // 同真实一支：共享到它的本地工作区在本机停止上传（关联丢掉），互联电脑上的副本不动
       for (const [local, view] of this.linkViews) if (view.computerId === id) this.linkViews.delete(local);
       this.emitLinks();
     }

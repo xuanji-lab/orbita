@@ -48,7 +48,7 @@ describe("realHandoffCloud", () => {
     ]);
   });
 
-  it("没配云电脑：workspaces 回 null", async () => {
+  it("没配互联电脑：workspaces 回 null", async () => {
     const cloud = realHandoffCloud({
       listing: () => Promise.resolve(null),
       chat: { send: () => Promise.reject(new Error("x")), stop: () => Promise.reject(new Error("x")), turnOutcome: () => Promise.reject(new Error("x")) },

@@ -361,13 +361,13 @@ export interface RemoteComposerSpec {
   running: boolean;
   onSend: () => void;
   onStop: () => void;
-  /** 输入框底栏：Claude Code · 云电脑名、免确认的说明、fixture 角标 */
+  /** 输入框底栏：Claude Code · 互联电脑名、免确认的说明、fixture 角标 */
   bar: React.ReactNode;
   /** 输入框上方的提示行（谁在用、出错、登录失效…），替换本地会话那几行 */
   notices: React.ReactNode;
   /**
    * 给了就不画输入框，在它的位置摆这个（队友的会话：给他留言的小框与一句「只能看」，2026-12-24）。
-   * 上方的提示行照旧；底栏（Claude Code · 云电脑名、模型与执行的选择）随输入框一起不画
+   * 上方的提示行照旧；底栏（Claude Code · 互联电脑名、模型与执行的选择）随输入框一起不画
    */
   replacement?: React.ReactNode;
 }
@@ -833,7 +833,7 @@ function ChatViewBody(props: {
   /** 有文件正拖在这个面板上方：输入框亮起落点虚线（拖放本身由外层 ChatView 接） */
   dropActive?: boolean;
   /**
-   * 远程会话（共享工作区里云电脑上的 Claude Code）：记录照本地会话同一套渲染，只换输入区——
+   * 远程会话（共享工作区里互联电脑上的 Claude Code）：记录照本地会话同一套渲染，只换输入区——
    * 不走本地模型（模型芯片换成 bar 里的固定标记）、不出附件 / 语音、提示行换成远程自己的那几行。
    * 缺席 = 本地会话，一切照旧。
    */
@@ -883,7 +883,7 @@ function ChatViewBody(props: {
    */
   onOpenSubSession?: (childId: string) => void;
   /**
-   * read_others 的卡「只读打开」：在主对话区打开那条云电脑上的会话（与侧栏点开同一个只读的远程对话区）。
+   * read_others 的卡「只读打开」：在主对话区打开那条互联电脑上的会话（与侧栏点开同一个只读的远程对话区）。
    * 只有主槽拿到它；不给 = 卡上不出打开（外来记录里也不出：那是别人机器上的配置）
    */
   onOpenCloudSession?: (target: RemoteChatTarget) => void;
@@ -5262,7 +5262,7 @@ function BranchRow(props: {
       >
         <Icon name={copied ? "check" : "copy"} size={12} strokeWidth={1.8} />
       </button>
-      {/* 远程会话（云电脑上的 Claude Code）没有「从这里分叉」：记录不在本机，分不出一条本地会话 */}
+      {/* 远程会话（互联电脑上的 Claude Code）没有「从这里分叉」：记录不在本机，分不出一条本地会话 */}
       {!remote && (
       <button
         type="button"
@@ -5486,7 +5486,7 @@ function TurnProcessLine(props: {
   const imagesByCall = assignImages(unit.steps, props.toolResults);
   const images = imagesOf(unit.steps, imagesByCall);
   const interrupted = processInterrupted(unit.steps, props.interruptedCalls);
-  // 云电脑上还没确认过的内容（unanswered-calls.ts）：不说怎么收场，也不写「工作了多久」——那几步只是上次看到时还没有结果
+  // 互联电脑上还没确认过的内容（unanswered-calls.ts）：不说怎么收场，也不写「工作了多久」——那几步只是上次看到时还没有结果
   const unseen = interrupted && unanswered.head === null;
   return (
     <div style={{ display: "grid", gap: "var(--space-1)", minWidth: 0 }}>

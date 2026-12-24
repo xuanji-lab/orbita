@@ -140,11 +140,11 @@ export function Sidebar(props: {
   remoteChat: RemoteChatNav;
   /**
    * 共享工作区（服务器上的 Claude Code 会话）的摘要快照；null = 没开数据源（侧栏不出现它）；loading = 还没回。
-   * slow = 读了超过 400ms 还没回才画「读取中」（没配云电脑的人那边订阅即推 null，不能闪一下）。
+   * slow = 读了超过 400ms 还没回才画「读取中」（没配互联电脑的人那边订阅即推 null，不能闪一下）。
    * App 持有订阅（留言视图也读它）；set 给「重试」与新建 / 移除之后的重读
    */
   remote: { snapshot: RemoteSnapshot | null | "loading"; slow: boolean; set: (next: RemoteSnapshot | null) => void };
-  /** 去设置 › 云电脑（一台云电脑都没配时，共享工作区节头的「+」带过去） */
+  /** 去设置 › 互联（一台互联电脑都没配时，共享工作区节头的「+」带过去） */
   onOpenCloudSettings: () => void;
   /**
    * 中卡现在盖着哪个面。**三者互斥是事实，所以用一个联合类型而不是两个 boolean**
@@ -1131,7 +1131,7 @@ function WorkspaceGroup(props: {
   onRowClick: (id: string, event: React.MouseEvent) => void;
   moveIdsFor: (id: string) => readonly string[];
   onMove: (ids: readonly string[], target: string | null) => void;
-  /** 共享到云电脑的键（WorkspaceShare）；没开云电脑功能时是 null */
+  /** 共享到互联电脑的键（WorkspaceShare）；没开互联电脑功能时是 null */
   share: React.ReactNode;
   /** 正共享着：共享键常显（不藏进悬停簇），删除的二次确认说明会停止共享并删云端副本 */
   shared: boolean;
@@ -1372,7 +1372,7 @@ function WorkspaceGroup(props: {
  * 新建（选服务器、选目录、起名）还没接上：点了在节里写一句「原型未接上」，不假装成功。
  * 一个都没有时只留一句空态——整节是否出现由调用方按「开没开数据源」定，不用这个功能的人看不到它。
  */
-/** 新建共享工作区那一串的状态（菜单里选云电脑 → 选文件夹；菜单外起名） */
+/** 新建共享工作区那一串的状态（菜单里选互联电脑 → 选文件夹；菜单外起名） */
 type NewSharedStage =
   | { stage: "idle" }
   | { stage: "computers" }
@@ -1380,13 +1380,13 @@ type NewSharedStage =
 
 /**
  * 新建共享工作区：菜单内容随阶段换（同会话行「移到…」那种 keepOpen 的二段式），起名在菜单外就地一行。
- * 云电脑名单在挂载时读一次（决定「+」是开菜单还是去设置），每次打开菜单再读一次。
+ * 互联电脑名单在挂载时读一次（决定「+」是开菜单还是去设置），每次打开菜单再读一次。
  */
 function useNewSharedFlow(
   onNote: (message: string | null) => void,
   onChanged: () => void,
   onAdded: (key: string) => void,
-  /** 选到一台我还没起名的云电脑：去设置 › 云电脑起名（起名之前不能在它上面登记共享工作区） */
+  /** 选到一台我还没起名的互联电脑：去设置 › 互联起名（起名之前不能在它上面登记共享工作区） */
   onOpenCloudSettings: () => void,
 ) {
   const t = useT();
@@ -1533,7 +1533,7 @@ function SharedSection(props: {
   active: SidebarActive;
   /** 新建 / 移除共享工作区之后：重读一次快照，让这一组出现 / 消失 */
   onChanged: () => void;
-  /** 一台云电脑都没配时「+」去设置 › 云电脑 */
+  /** 一台互联电脑都没配时「+」去设置 › 互联 */
   onOpenCloudSettings: () => void;
   /** 主区此刻在看什么（会话 / 留言 / 设置 / 文件…）的指纹：变了 = 用户去做别的了，节顶那一句收起 */
   nav: string;
@@ -1541,7 +1541,7 @@ function SharedSection(props: {
   const t = useT();
   /**
    * 节顶那一句：回答一次点击的（新建失败、移除失败、连不上时点了新开），不是常驻状态——用户去看别的就收起；
-   * 带云电脑的（因为连不上），那台连上了也收起（sectionNoteStays）
+   * 带互联电脑的（因为连不上），那台连上了也收起（sectionNoteStays）
    */
   const [noteState, setNoteState] = useState<SectionNote | null>(null);
   const setNote = (text: string, host: string | null = null): void => setNoteState({ text, host, nav: props.nav });
@@ -1597,9 +1597,9 @@ function SharedSection(props: {
   return (
     <div style={{ marginBottom: "var(--space-3)" }}>
       {/*
-        新建（2026-12-05）：「+」菜单里选云电脑（只有一台就跳过）→ 同一个菜单换成那台云电脑上的文件夹（从家目录起，
+        新建（2026-12-05）：「+」菜单里选互联电脑（只有一台就跳过）→ 同一个菜单换成那台互联电脑上的文件夹（从家目录起，
         能进子目录、回上一级，已登记的灰掉，菜单顶上可筛选）→ 菜单关上、在节里就地起名（预填目录名）→ 回车完成。
-        一台云电脑都没配时「+」直接去设置 › 云电脑。
+        一台互联电脑都没配时「+」直接去设置 › 互联。
       */}
       <NodeHeader
         label={t.remote.section}
@@ -1645,7 +1645,7 @@ function SharedSection(props: {
         (snapshot === "loading" ? (
           <Empty busy>{t.remote.loading}</Empty>
         ) : snapshot.workspaces.length === 0 ? (
-          // 配了云电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
+          // 配了互联电脑、上面还没有共享工作区：说清现在是什么、建了之后谁看得到，出口是新建（同节头的新建键）
           <Empty icon="server" hint={t.remote.noneHint}>
             {t.remote.noneYet}
           </Empty>
@@ -1703,16 +1703,16 @@ function SharedWorkspaceGroup(props: {
   sharedKey: string;
   /** 移除失败 / 连不上时点了新开的一句话（写在节里）；host = 因为连不上这台（它连上了就收起） */
   onNote: (message: string, host?: string) => void;
-  /** 我还没在这台云电脑上起名：组里的出口去设置 › 云电脑 */
+  /** 我还没在这台互联电脑上起名：组里的出口去设置 › 互联 */
   onOpenCloudSettings: () => void;
-  /** 连不上、且是这台云电脑在快照里的第一个工作区：「连不上 + 上次同步于」写在这一组（每台只说一次） */
+  /** 连不上、且是这台互联电脑在快照里的第一个工作区：「连不上 + 上次同步于」写在这一组（每台只说一次） */
   staleNotice: boolean;
 }) {
   const t = useT();
   const { workspace } = props;
   /**
-   * 我在这台云电脑上的身份 id；null = 还没起名（2026-12-18：名字是必需的）。没起名时组里不列会话、
-   * 不出「新开」，只给起名的入口——起名之前不能用这台云电脑上的共享工作区
+   * 我在这台互联电脑上的身份 id；null = 还没起名（2026-12-18：名字是必需的）。没起名时组里不列会话、
+   * 不出「新开」，只给起名的入口——起名之前不能用这台互联电脑上的共享工作区
    */
   const me = workspace.me;
   /** 更多操作菜单里「移除」按下了一次（第二下才真移除） */
@@ -1720,7 +1720,7 @@ function SharedWorkspaceGroup(props: {
   /**
    * 打开 / 新开一条：带上主对话区要的背景（工作区名、本机身份键）。镜像会话（别人本机会话的副本）带上它的来历：
    * 主人是谁（只是名字）、是不是我另一台电脑的、格式认不认得、侧栏这一刻看到的同步状态。
-   * 云电脑上不是我开的（别人的 / 未署名的）带上 notMine：只有开它的人能接着聊，打开是只读的（2026-12-19）
+   * 互联电脑上不是我开的（别人的 / 未署名的）带上 notMine：只有开它的人能接着聊，打开是只读的（2026-12-19）
    */
   const openChat = (session: RemoteSessionSummary | null): void => props.chat.onOpen(remoteChatTarget(workspace, props.fixture, session));
   /** 「原型未接上」的那句话；点下一处没接上的动作时换掉 */
@@ -1900,7 +1900,7 @@ function SharedWorkspaceGroup(props: {
               label={t.remote.newHere(workspace.host)}
               title={offline ? t.remote.newHereOffline(workspace.host) : t.remote.newHere(workspace.host)}
               size={20}
-              // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在云电脑上建。
+              // 新开：客户端生成 UUID，主对话区出一个空会话 + 输入框；第一句话发出去才在互联电脑上建。
               // 连不上时不开空会话，在节里说一句为什么
               onClick={() => (offline ? props.onNote(t.remote.newHereOffline(workspace.host), workspace.host) : openChat(null))}
               style={{ borderRadius: "var(--radius-xs)" }}
@@ -1920,7 +1920,7 @@ function SharedWorkspaceGroup(props: {
         </span>
       </div>
 
-      {/* 没起名的组平时只有组头；连不上、又轮到它说那一句时，那一句照样在（每台云电脑只说一次，不能因为没起名就没了） */}
+      {/* 没起名的组平时只有组头；连不上、又轮到它说那一句时，那一句照样在（每台互联电脑只说一次，不能因为没起名就没了） */}
       {!folded && ((me !== null && mine !== null && teammatesText !== null && summary !== null) || props.staleNotice) && (
         <div className="tree-children">
           {note !== null && (
@@ -1929,7 +1929,7 @@ function SharedWorkspaceGroup(props: {
               {note}
             </p>
           )}
-          {/* 连不上（2026-12-20）：这一句每台云电脑只说一次（它在快照里的第一个共享工作区），下面照样列上次同步到的那份 */}
+          {/* 连不上（2026-12-20）：这一句每台互联电脑只说一次（它在快照里的第一个共享工作区），下面照样列上次同步到的那份 */}
           {props.staleNotice && (
             <PanelEmpty
               tone="danger"
@@ -2046,7 +2046,7 @@ function NodeHeader(props: {
   inset?: boolean;
   /** 「+」菜单顶上带搜索框（共享工作区新建：文件夹很多时筛选） */
   addMenuSearchable?: boolean;
-  /** 「+」菜单开合的回声（共享工作区新建：打开时去读云电脑名单，关上时复位） */
+  /** 「+」菜单开合的回声（共享工作区新建：打开时去读互联电脑名单，关上时复位） */
   onAddMenuOpenChange?: (open: boolean) => void;
   /** 「+」菜单搜索框的占位字 */
   addMenuSearchPlaceholder?: string;

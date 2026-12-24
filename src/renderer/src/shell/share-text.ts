@@ -1,7 +1,7 @@
 /**
- * 「共享到云电脑」那颗键上的两句话（纯函数，WorkspaceShare 用；抽出来是为了能测——那两处中文拼法出过错）：
+ * 「共享到互联电脑」那颗键上的两句话（纯函数，WorkspaceShare 用；抽出来是为了能测——那两处中文拼法出过错）：
  * - 共享状态的一句（菜单首行与状态键的悬停说明共用）；
- * - 共享之前「将上传多少条」：本机按上传侧同一条规矩（isMirroredSession）数，不连云电脑。
+ * - 共享之前「将上传多少条」：本机按上传侧同一条规矩（isMirroredSession）数，不连互联电脑。
  */
 import { isMirroredSession } from "../../../shared/cloud-mirror.ts";
 import type { CloudLinkView } from "../../../shared/remote-setup.ts";

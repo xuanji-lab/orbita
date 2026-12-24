@@ -121,7 +121,7 @@ export function remoteStateLabel(session: RemoteSessionSummary, me: string, t: M
 }
 
 /**
- * 镜像行（别人本机会话经云电脑同步来的只读副本）在侧栏里写的三样：行尾的短标记（「Sam Lee 的电脑」）、悬停提示
+ * 镜像行（别人本机会话经互联电脑同步来的只读副本）在侧栏里写的三样：行尾的短标记（「Sam Lee 的电脑」）、悬停提示
  * （整句「在 Sam Lee 的电脑上运行 · 只读副本 · 空闲」，地点用整句的 where*，不用短标记）、行尾时间（主人不在线时
  * 写「多久前同步」，否则同普通行写最后活动）。只出主人自己起的名字。不是镜像行回 null
  */
@@ -148,8 +148,8 @@ export function mirrorRowText(
 }
 
 /**
- * 连不上的云电脑（2026-12-20）：侧栏照样列上次同步到的那份（会话不说在跑 / 在等，主进程已经改成空闲），
- * 「连不上 + 上次同步于多久前」每台云电脑只说一次——说在快照里它的第一个共享工作区里。回那些工作区。
+ * 连不上的互联电脑（2026-12-20）：侧栏照样列上次同步到的那份（会话不说在跑 / 在等，主进程已经改成空闲），
+ * 「连不上 + 上次同步于多久前」每台互联电脑只说一次——说在快照里它的第一个共享工作区里。回那些工作区。
  * 只看快照里的数据，别的页面（队友页）同样能用
  */
 export function staleNoticeWorkspaces(workspaces: readonly RemoteWorkspace[]): Set<RemoteWorkspace> {
@@ -173,7 +173,7 @@ export function staleAge(workspace: RemoteWorkspace, t: Messages): string | null
   return relativeTime(connection.syncedAt, t);
 }
 
-/** 连不上的那一句：连不上 {云电脑}：{原因}。下面是上次同步到的名单（多久前）。在线回 null */
+/** 连不上的那一句：连不上 {互联电脑}：{原因}。下面是上次同步到的名单（多久前）。在线回 null */
 export function staleLine(workspace: RemoteWorkspace, t: Messages): string | null {
   const connection = workspace.connection;
   if (connection.status !== "offline") return null;
@@ -224,7 +224,7 @@ export function sectionNavKey(view: {
   return JSON.stringify([view.overlay, view.remoteChat, view.teammates, view.local, view.files, view.newTask]);
 }
 
-/** 共享工作区节顶那一句：说了什么、是不是因为某台云电脑连不上（null = 不是）、说的时候主区在看什么 */
+/** 共享工作区节顶那一句：说了什么、是不是因为某台互联电脑连不上（null = 不是）、说的时候主区在看什么 */
 export interface SectionNote {
   text: string;
   host: string | null;
@@ -233,7 +233,7 @@ export interface SectionNote {
 
 /**
  * 节顶那一句还留不留（2026-12-20）：它回答的是一次点击，不是常驻状态。用户去看别的了（主区换了：nav 变了）→ 收起；
- * 因为某台云电脑连不上而说的，快照里那台又连上了 → 收起。快照还在读（null）时不凭它收
+ * 因为某台互联电脑连不上而说的，快照里那台又连上了 → 收起。快照还在读（null）时不凭它收
  */
 export function sectionNoteStays(note: SectionNote, workspaces: readonly RemoteWorkspace[] | null, nav: string): boolean {
   if (note.nav !== nav) return false;

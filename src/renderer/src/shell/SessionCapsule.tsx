@@ -19,7 +19,7 @@ export function SessionCapsule(props: {
   /** 左端面包屑「↑ 父标题」（子会话被 Open as main 时才有） */
   crumb: { title: string; onClick: () => void } | null;
   /**
-   * 左端的「在哪」（远程会话：共享工作区名 · 云电脑名）：只是说明，不可点；与 crumb 互斥（远程会话没有父会话）。
+   * 左端的「在哪」（远程会话：共享工作区名 · 互联电脑名）：只是说明，不可点；与 crumb 互斥（远程会话没有父会话）。
    * 缺席 = 不画。
    */
   where?: { label: string; title: string };

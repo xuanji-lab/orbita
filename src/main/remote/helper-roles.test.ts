@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { makeTestRig, type TestRig } from "./test-rig.ts";
 
-/** 每个测试一台干净的「云电脑」（test-rig：生产同一条上传与调用路径，请求走 stdin） */
+/** 每个测试一台干净的「互联电脑」（test-rig：生产同一条上传与调用路径，请求走 stdin） */
 let rig: TestRig | null = null;
 let home = "";
 let helperPath = "";

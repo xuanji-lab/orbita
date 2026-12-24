@@ -4,7 +4,7 @@
  * 不然开到第 11 条 Electron 报 MaxListenersExceededWarning（2026-12-20 验收时见到）。
  *
  * `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）——quota-ipc.test.ts 同款做法。
- * 对话区走 fixture（合成数据），侧栏订阅走一个只记订阅 / 退订的假 RemoteService；不连任何云电脑。
+ * 对话区走 fixture（合成数据），侧栏订阅走一个只记订阅 / 退订的假 RemoteService；不连任何互联电脑。
  */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";

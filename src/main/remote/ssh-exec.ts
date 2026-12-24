@@ -62,7 +62,7 @@ const CONNECT_TIMEOUT_S = 8;
 /**
  * 地址 → ssh 命令行末尾的「端口 + -- + 目标」（2026-12-24）。地址带端口（dev@host:2201）时给 `-p 2201 -- dev@host`：
  * ssh 不认 `主机:端口` 这种写法，原样交过去它会去解析一个叫 host:2201 的主机。不带端口的原样 `-- 地址`，同以前。
- * 本机所有为一台云电脑 spawn 的 ssh（一次性、流式、读主机指纹、ssh -G）都经过这里
+ * 本机所有为一台互联电脑 spawn 的 ssh（一次性、流式、读主机指纹、ssh -G）都经过这里
  */
 export function sshTargetArgs(target: string): string[] {
   const parsed = parseSshAddress(target);
@@ -105,7 +105,7 @@ export function offlineReasonOf(result: Pick<SshExecResult, "timedOut" | "stderr
 /**
  * 设置页「测试连接」的细分原因码（契约 CloudUnreachable）。与侧栏快照的 offlineReasonOf 是两套码，
  * 各用各的、互不串：侧栏只分 timeout / refused / auth / unknown，设置页要告诉用户下一步做什么，
- * 所以把 auth 拆成 no-key（密钥没加到云电脑）、host-key（第一次连、主机指纹没确认过）与 host-key-changed
+ * 所以把 auth 拆成 no-key（密钥没加到互联电脑）、host-key（第一次连、主机指纹没确认过）与 host-key-changed
  * （主机密钥变了），另加 not-found。
  * 同样按 stderr 文本分类（OpenSSH 的原话，连接类失败恒退 255）。
  */
@@ -125,7 +125,7 @@ export function cloudUnreachableOf(result: Pick<SshExecResult, "timedOut" | "std
 }
 
 /**
- * 人手点的连接（设置 › 云电脑：添加时的「连接」、「再试一次」、编辑里的「测试连接」、确认指纹之后接着连、读主机指纹）
+ * 人手点的连接（设置 › 互联：添加时的「连接」、「再试一次」、编辑里的「测试连接」、确认指纹之后接着连、读主机指纹）
  * 在慢而丢包的线路上不拿一次超时当结论（2026-12-24：有用户经中继组网连服务器，丢包七成、往返 0.3–0.9 秒，
  * 同一条 ssh 一分钟内先超时、后又连得上）：
  * - 等连上的时间从 8 秒放到 15 秒（TCP 重传与版本串交换都多几轮机会），每次的看门狗相应多给 7 秒；

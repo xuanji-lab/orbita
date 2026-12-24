@@ -1,5 +1,5 @@
 /**
- * 添加云电脑的四步（2026-12-24，React 无关，配测试）：找到云电脑 / 确认是这台 / 让云电脑认识你 / 起个名字。
+ * 添加互联电脑的四步（2026-12-24，React 无关，配测试）：找到互联电脑 / 确认是这台 / 让互联电脑认识你 / 起个名字。
  *
  * 四步从一开始就都摆着、顺序固定。哪一步是「现在」只由已经确立的事实定：
  * - 找到了（target）：ssh 到得了服务器——通了，或者停在认证这一边（不接受钥、第一次连、主机密钥变了）；
@@ -13,7 +13,7 @@
  *
  * 还没加完的那一条（CloudPendingAddition）从这里来：找到之后就记下，第 2 步过了再记一次怎么过的；
  * 「继续」从那一条接着走，已经确立的照样打勾，再探一次把能重新核对的核对一遍。
- * 改版前加上、还没起名的云电脑（remote.json 里 me 为空）同样算没加完，停在第 4 步。
+ * 改版前加上、还没起名的互联电脑（remote.json 里 me 为空）同样算没加完，停在第 4 步。
  */
 import {
   isCloudComputerName,
@@ -40,7 +40,7 @@ export interface JoinTarget {
   name: string;
   /** 邀请里写着的主机指纹；空 = 第 2 步由人自己核对 */
   fingerprints: string[];
-  /** 是从邀请来的（第 3 步说「发给邀请你的人」）；手填地址的说「发给管这台云电脑的人」 */
+  /** 是从邀请来的（第 3 步说「发给邀请你的人」）；手填地址的说「发给管这台互联电脑的人」 */
   invited: boolean;
   /** 改版前已经存进 remote.json、还没起名的那一台；新加的是 null（起好名字才存） */
   computerId: string | null;
@@ -171,7 +171,7 @@ export function newlyDone(before: JoinProgress, after: JoinProgress): StepId[] {
   return STEPS.filter((step) => stepState(before, step) !== "done" && stepState(after, step) === "done");
 }
 
-/** 标题：知道名字了（邀请里带的，或已经找到的那台）就是「加入 名字」，否则是「添加云电脑」 */
+/** 标题：知道名字了（邀请里带的，或已经找到的那台）就是「加入 名字」，否则是「添加互联电脑」 */
 export function headingOf(progress: JoinProgress, pastedName: string | null, m: JoinMessages, addTitle: string): string {
   const name = progress.target?.name ?? pastedName;
   return name === null ? addTitle : m.title(name);
@@ -201,7 +201,7 @@ export function displayNameFor(invited: string | null, ssh: string, taken: reado
   return defaultComputerName(ssh, taken);
 }
 
-/** 设置 › 云电脑 列表里一行「还没加完」 */
+/** 设置 › 互联 列表里一行「还没加完」 */
 export type UnfinishedRow = { kind: "pending"; addition: CloudPendingAddition } | { kind: "computer"; computer: CloudComputer };
 
 /** 加完了的（起好了名字的）才是卡片 */
@@ -210,7 +210,7 @@ export function finishedComputers(computers: readonly CloudComputer[]): CloudCom
 }
 
 /**
- * 还没加完的：改版前加上、还没起名的那几台，加上本机记着的那几条（地址已经是一台存下的云电脑的不算——
+ * 还没加完的：改版前加上、还没起名的那几台，加上本机记着的那几条（地址已经是一台存下的互联电脑的不算——
  * 那一条是另一处已经加完了留下的）
  */
 export function unfinishedRows(computers: readonly CloudComputer[], pending: readonly CloudPendingAddition[]): UnfinishedRow[] {

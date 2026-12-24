@@ -3,8 +3,8 @@ import type { RequestBroker } from "./request-broker.ts";
 import type { HandoffAction, HandoffCard, HandoffOutcome } from "../shared/handoff.ts";
 
 /**
- * 交给云电脑（main/handoff/service.ts，契约在 shared/handoff.ts）：handoff_to_cloud / check_handoff / stop_handoff。
- * 只在根会话、且配了云电脑（开轮命令带 cloudSessions，同 read_others）时注册。续同一条云电脑会话不另立工具：
+ * 交给互联电脑（main/handoff/service.ts，契约在 shared/handoff.ts）：handoff_to_cloud / check_handoff / stop_handoff。
+ * 只在根会话、且配了互联电脑（开轮命令带 cloudSessions，同 read_others）时注册。续同一条互联电脑会话不另立工具：
  * reply_subsession 带交接 id——交回的消息本来就以子会话信封的形状到达，信封里说的回法就是它。
  *
  * 不经用户确认：产品把审批卡整套删掉了（shared/permission.ts 的说明），交出去即起。

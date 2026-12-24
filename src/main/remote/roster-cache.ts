@@ -1,10 +1,10 @@
 /**
- * 本机记着的每台云电脑的名册（2026-12-24）：设置 › 云电脑 在连不上时照样列成员（标着是上次看到的），
+ * 本机记着的每台互联电脑的名册（2026-12-24）：设置 › 互联 在连不上时照样列成员（标着是上次看到的），
  * 列表行上照样写几个人。
  *
- * 存什么：每台云电脑（remote.json 里的 id）一条——最近一次连上时读到的名册（CloudMember[]，助手排好的顺序）、读到的本机时刻，
+ * 存什么：每台互联电脑（remote.json 里的 id）一条——最近一次连上时读到的名册（CloudMember[]，助手排好的顺序）、读到的本机时刻，
  * 以及那次探测看到的系统（CloudOs，列表行的系统图标；起名、设标记读到的名册不带它，沿用上次的）。
- * 以云电脑上的名册为准，这里只是它的一份旧照片。
+ * 以互联电脑上的名册为准，这里只是它的一份旧照片。
  *
  * 落盘：<configDir>/remote-roster.json（fixture 不用它），一个文件、写排队、原子写；内容没变时至多一分钟写一次
  * （只为刷新「上次看到」的时刻）。读到坏的整份当没有；坏的条目逐条丢掉。path = null 时只在内存里（测试）。
@@ -97,19 +97,19 @@ export class RosterStore {
     return map;
   }
 
-  /** 全部（设置页的 get 用）：云电脑 id → 名册 */
+  /** 全部（设置页的 get 用）：互联电脑 id → 名册 */
   async all(): Promise<ReadonlyMap<string, CloudRoster>> {
     return this.load();
   }
 
-  /** 从云电脑读到了一份名册；os 只有探测带（不给 = 沿用上次记着的，没记过是 unknown） */
+  /** 从互联电脑读到了一份名册；os 只有探测带（不给 = 沿用上次记着的，没记过是 unknown） */
   async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs): Promise<void> {
     const map = await this.load();
     map.set(hostId, { people: [...people], seenAt: at, os: os ?? map.get(hostId)?.os ?? "unknown" });
     await this.save(map, at);
   }
 
-  /** 移除了一台云电脑：丢掉它的那一条 */
+  /** 移除了一台互联电脑：丢掉它的那一条 */
   async remove(hostId: string, at: number): Promise<void> {
     const map = await this.load();
     if (!map.delete(hostId)) return;

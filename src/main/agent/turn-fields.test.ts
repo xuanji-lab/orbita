@@ -78,7 +78,7 @@ describe("turnFields", () => {
     assert.equal(turnFields(input, provider, "/pi", "/a", [], environment).pluginTools, false);
   });
 
-  test("cloudSessions 原样进命令：配了云电脑 = true（runtime 据此注册 read_others），没配 = false", () => {
+  test("cloudSessions 原样进命令：配了互联电脑 = true（runtime 据此注册 read_others），没配 = false", () => {
     assert.equal(turnFields(input, provider, "/pi", "/a", [], { ...environment, cloudSessions: true }).cloudSessions, true);
     assert.equal(turnFields(input, provider, "/pi", "/a", [], environment).cloudSessions, false);
   });

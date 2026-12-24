@@ -15,7 +15,7 @@ function okResult(data: unknown): SshExecResult {
   return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
 }
 
-/** 会数 list 次数、list 回固定一条会话（Sam 开的，名字取 state.samName = 云电脑名册里他现在的名字）的假执行器 */
+/** 会数 list 次数、list 回固定一条会话（Sam 开的，名字取 state.samName = 互联电脑名册里他现在的名字）的假执行器 */
 function makeExec(state: { title: string; samName?: string }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; listCalls: () => number } {
   let listCalls = 0;
   const exec = (request: SshExecRequest): Promise<SshExecResult> => {

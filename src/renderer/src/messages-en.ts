@@ -2594,7 +2594,7 @@ export const en = {
     tools: (n: number) => `tools ${n}`,
     failedCount: (n: number) => `${n} failed`,
     toolInterrupted: "Interrupted · not run",
-    /** 云电脑上的会话还没确认过的内容里、没等到结果的那一步（不说中断、不说谁） */
+    /** 互联电脑上的会话还没确认过的内容里、没等到结果的那一步（不说中断、不说谁） */
     toolUnseen: "No result yet when last seen",
     /* computer_type input is collapsed by default: it is the literal text the agent typed */
     typedChars: (count: number) => `typed ${count} characters`,
@@ -2611,7 +2611,7 @@ export const en = {
     /** 本轮统计行里的工具名：英文就写真实工具名（bash 3 · read 5） */
     rollupTool: (toolName: string) => (toolName === "update_plan" ? "plan" : toolName === "update_goal" ? "goal" : toolName),
     openTaskCard: (title: string) => `Open "${title}"`,
-    /** read_others 读了一条云电脑上的会话：卡上的「谁的 · 标题」与打开（只读的远程对话区） */
+    /** read_others 读了一条互联电脑上的会话：卡上的「谁的 · 标题」与打开（只读的远程对话区） */
     cloudCardWho: (author: string | null, mine: boolean) => (mine ? "You" : (author ?? "Unsigned")),
     openCloudCard: (title: string) => `Open "${title}" (read-only)`,
     open: "Open",
@@ -2667,7 +2667,7 @@ export const en = {
     // 这一轮被用户打断（有工具调用永远等不到结果）：过程行的头一句换成它，不再写「工作了 X 秒」
     processLiveWorking: "Working",
     processInterrupted: "Interrupted by you",
-    /** 别人的会话（云电脑确认过、没在跑）：中断了，但不是你 */
+    /** 别人的会话（互联电脑确认过、没在跑）：中断了，但不是你 */
     processEnded: "Interrupted",
     // 过程里改了目标：展开时那一步的动作词；落定态那一句话里也带一个
     goalChangedStep: "Changed goal",
@@ -3015,7 +3015,7 @@ export const en = {
     stopHint: "Aborts this turn and closes the channel — only you can re-open it",
     stopConfirm: "Stop it",
     stoppedHint: "Already stopped — speak as the parent in the channel to re-open.",
-    /** 交给云电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
+    /** 交给互联电脑的那些（handoff_to_cloud）：与本机子会话同列，标明在哪台电脑上跑 */
     handoff: {
       local: "this computer",
       cloudTip: (host: string, workspace: string) => `Runs on ${host} (workspace "${workspace}"). Click to open that session.`,
@@ -5264,7 +5264,7 @@ export const en = {
     binaryFailed: "Could not save the binary pairing.",
   },
   /** 侧栏里的共享工作区（服务器上的 Claude Code 会话，按人分小组；原型阶段数据来自 fixture） */
-  /** 远程会话的对话区（共享工作区里云电脑上的 Claude Code） */
+  /** 远程会话的对话区（共享工作区里互联电脑上的 Claude Code） */
   remoteChat: {
     openCloudSettings: "Open Interconnect settings",
     localPanel: (host: string, what: string) => `This session runs on ${host}; the ${what} here are this computer's and have nothing to do with it.`,
@@ -5273,7 +5273,7 @@ export const en = {
     marker: (host: string) => `Claude Code · ${host}`,
     markerTip: (workspace: string, host: string) => `${workspace} · ${host}. Not a local model: this runs Claude Code on ${host}.`,
     autoExec: "Runs without asking",
-    /** 模型与思考档的选择（我自己的云电脑会话，2026-12-21）：默认 = 云电脑的默认，什么都不传 */
+    /** 模型与思考档的选择（我自己的互联电脑会话，2026-12-21）：默认 = 互联电脑的默认，什么都不传 */
     modelDefault: "Linked computer default",
     modelMenuDefault: (host: string) => `${host}'s default`,
     modelTip: (host: string) => `The model from your next message on: aliases Claude Code on ${host} accepts. Remembered on this computer only; teammates aren't affected.`,
@@ -5323,7 +5323,7 @@ export const en = {
       `Claude Code's login on ${host} has expired. Log in to Claude Code again on ${host}, or set a login folder in the Interconnect settings, then send again.`,
     turnFailed: "The last turn stopped on an error.",
     partialStopped: "Stopped. The unfinished reply above is kept as it was when it stopped; Claude Code didn't save it, so the next turn won't see it.",
-    /** 刚发出去的那句：这一轮结束了，云电脑上的会话里始终没有它（remote-echo.ts） */
+    /** 刚发出去的那句：这一轮结束了，互联电脑上的会话里始终没有它（remote-echo.ts） */
     echoUndelivered: (host: string) => `Your last message above didn't reach the session on ${host}: the turn ended without it.`,
     echoPutBack: "Put it back in the input box",
     echoUndeliveredBack: (host: string) =>
@@ -5370,7 +5370,7 @@ export const en = {
     localPanel: (where: string, what: string) => `This session runs ${where}; the ${what} here are this computer's and have nothing to do with it.`,
     localPanelHint: "Only the conversation is synced; files stay on that computer.",
   },
-  /** 设置 › 云电脑；侧栏新建 / 移除共享工作区 */
+  /** 设置 › 互联；侧栏新建 / 移除共享工作区 */
   cloud: {
     title: "Interconnect",
     intro: "Orbita connects to linked computers with your system's ssh and never stores passwords. Everyone set up with the same linked computer sees the same shared workspaces.",
@@ -5447,7 +5447,7 @@ export const en = {
     loginDirUnknown: "can't tell (no credentials file)",
     loginDirSignedIn: "signed in",
     loginDirTestFirst: (computer: string) => `Test the connection to see the login folders on ${computer}.`,
-    // 我在这台云电脑上的名字（起名 / 改名 / 认领）
+    // 我在这台互联电脑上的名字（起名 / 改名 / 认领）
     identityTitle: (computer: string) => `Your name on ${computer}`,
     identityRenameTitle: (computer: string) => `Change your name on ${computer}`,
     identityIntro: (computer: string) =>
@@ -5506,7 +5506,7 @@ export const en = {
     removeWorkspaceAsk: (computer: string) =>
       `Only removed from the list: the folder and its sessions stay on ${computer}. Others set up with ${computer} won't see it either.`,
     moreActions: "More actions",
-    // 添加云电脑的搭建引导：提供服务器 / 加入别人的 / 跳过
+    // 添加互联电脑的搭建引导：提供服务器 / 加入别人的 / 跳过
     guide: {
       back: "Back",
       done: "Done",
@@ -5546,7 +5546,7 @@ export const en = {
       stepRetention: (defaultDays: number, days: number) =>
         `Claude Code deletes sessions older than ${defaultDays} days by default, including your team's sessions on this server. Set this account's retention to ${days} days so they stay readable much longer:`,
     },
-    // 添加云电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
+    // 添加互联电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
     connect: {
       connect: "Connect",
       retry: "Try again",
@@ -5574,7 +5574,7 @@ export const en = {
       claude: (computer: string) => `Connected, but Claude Code wasn't found on ${computer}. You can chat there once it's installed.`,
       loginExpired: (computer: string) => `Connected, but the Claude Code login on ${computer} has expired. Log in to Claude Code again on ${computer}.`,
     },
-    // ———— Adding a cloud computer: one place, four steps (2026-12-24) ————
+    // ———— Adding a linked computer: one place, four steps (2026-12-24) ————
     join: {
       back: "Interconnect",
       title: (computer: string) => `Join ${computer}`,
@@ -5618,10 +5618,10 @@ export const en = {
     details: "Details",
     hideDetails: "Hide details",
     renameMe: "Change my name",
-    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与云电脑状态各是一张卡
+    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与互联电脑状态各是一张卡
     peopleCount: (n: number) => (n === 1 ? "1 person" : `${n} people`),
     address: "Address",
-    // What the cloud computer runs (tooltip on the row's icon, a line in the status card)
+    // What the linked computer runs (tooltip on the row's icon, a line in the status card)
     osLabel: "System",
     os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "Unknown system" },
     status: {
@@ -5864,12 +5864,12 @@ export const en = {
     offline: (host: string, reason: string, synced: string | null) =>
       `Can't reach ${host}: ${reason}. ${synced === null ? "Never synced." : `These are the sessions and notes as last synced ${synced}.`}`,
   },
-  /** 把本地工作区共享到云电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
+  /** 把本地工作区共享到互联电脑（主人侧上传，2026-12-19）：工作区组头的共享键与它的菜单 */
   share: {
     action: "Share to a linked computer",
     title: "Share this workspace to a linked computer",
     what: "Uploads a read-only copy of the conversations of this workspace's tasks, archived ones included (sub-tasks excluded), and keeps it up to date.",
-    /** 共享之前：这一下会传多少条（本机算的，不连云电脑） */
+    /** 共享之前：这一下会传多少条（本机算的，不连互联电脑） */
     preview: (total: number, archived: number) =>
       total === 0
         ? "Nothing to upload yet; conversations started here later are uploaded as they go."

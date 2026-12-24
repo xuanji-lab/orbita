@@ -566,7 +566,7 @@ void app.whenReady().then(async () => {
   // 状态卡摘要（2026-11-27）：每条会话一份 sessions/<id>.status.json，record 落盘的同一处推进；
   // 先于 SessionStore 建——它的钩子（onRecordAppended 等）在构造时就接上
   const statusDigests = new StatusDigestStore(join(configDir, "sessions"));
-  // 共享上传（把共享着的本地工作区的会话传一份只读副本到云电脑，remote/mirror.ts）在下面建（要 remote.json 与工作区存储）；
+  // 共享上传（把共享着的本地工作区的会话传一份只读副本到互联电脑，remote/mirror.ts）在下面建（要 remote.json 与工作区存储）；
   // 钩子先接上、晚绑定。没有共享着的工作区时它的钩子立刻返回：不建定时器、不读文件、不连网
   let mirror: MirrorService | null = null;
   const sessions = new SessionStore(join(configDir, "sessions"), join(configDir, "workbenches"), channels, {
@@ -656,24 +656,24 @@ void app.whenReady().then(async () => {
   // 否则走 RemoteService 经 SSH 读服务器，<configDir>/remote.json 不在时 list 回 null、侧栏不出现它。
   // 订阅按 webContents 记（ipc.ts 把 sender 生命周期翻成退订），有订阅者时每 5 秒同步、变了逐个推
   const remoteScene = remoteFixtureSceneFromEnv(process.env["ORBITA_REMOTE_FIXTURE"]);
-  // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去云电脑核对。fixture 用另一个目录，
+  // 远程会话的本机缓存（view-cache.ts）：打开看过的会话先画上次看到的，再去互联电脑核对。fixture 用另一个目录，
   // 合成数据与真的缓存互不相混
   const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
-  // 每台云电脑上次同步到的侧栏名单（last-sync.ts）：连不上 / 重启后照样列。fixture 同样用另一个目录
+  // 每台互联电脑上次同步到的侧栏名单（last-sync.ts）：连不上 / 重启后照样列。fixture 同样用另一个目录
   const remoteLastSync = new LastSyncStore({ dir: join(configDir, remoteScene === null ? "remote-last-sync" : "remote-last-sync-fixture") });
   const remoteService = new RemoteService({ configPath: join(configDir, "remote.json"), lastSync: remoteLastSync, viewCache: remoteViewCache });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
-  // 设置 › 云电脑与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
+  // 设置 › 互联与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
   // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
   const cloudSetup = new CloudSetupService({
     configPath: join(configDir, "remote.json"),
-    // 本机记着的每台云电脑的名册（roster-cache.ts）：连不上时设置页照样列成员与管理员；fixture 不走这里
+    // 本机记着的每台互联电脑的名册（roster-cache.ts）：连不上时设置页照样列成员与管理员；fixture 不走这里
     rosterPath: join(configDir, "remote-roster.json"),
     // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
     localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
     requestSidebarSync: () => void remoteService.sync(),
-    // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动；
+    // 移除一台互联电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），互联电脑上的副本不动；
     // 它下面的会话缓存、存着的上次同步名单删掉
     onComputerRemoved: (id) => {
       void mirror?.dropComputer(id);
@@ -692,7 +692,7 @@ void app.whenReady().then(async () => {
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
   });
-  // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的云电脑
+  // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的互联电脑
   if (remoteScene === null) {
     mirror = new MirrorService({
       configPath: join(configDir, "remote.json"),
@@ -710,7 +710,7 @@ void app.whenReady().then(async () => {
     getSnapshot: () => remoteService.currentSnapshot,
     sync: () => remoteService.sync(),
   });
-  // read_others（agent 读云电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
+  // read_others（agent 读互联电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
   // 它只读会话，留言不在它能读的范围里（留言从不进模型）
   const { reader: cloudSessions, handoffCloud } = registerRemoteIpc(
     remoteScene,
@@ -722,9 +722,9 @@ void app.whenReady().then(async () => {
     remoteViewCache,
     remoteNotes,
   );
-  // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，云电脑上的 follow 读到 stdin EOF 自己退出
+  // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，互联电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
-  // 交给云电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
+  // 交给互联电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
   // 看守有在跑的交接时每分钟问一次，启动（建完主窗口后）与唤醒时立刻问
   const handoffs = new HandoffService({
     store: new HandoffStore(join(configDir, remoteScene === null ? "handoffs.json" : "handoffs-fixture.json")),
@@ -1699,9 +1699,9 @@ void app.whenReady().then(async () => {
         );
       return;
     }
-    // read_others：读云电脑上的会话（ssh 与快照都在主进程）。读者只有三个读方法（remote/read-others.ts），
+    // read_others：读互联电脑上的会话（ssh 与快照都在主进程）。读者只有三个读方法（remote/read-others.ts），
     // 这条路径发不了话、停不了回合。同样任何路径都回执
-    // 交给云电脑：起 / 查 / 停在主进程（ssh 与交接的账都在这里）。任何路径都回执
+    // 交给互联电脑：起 / 查 / 停在主进程（ssh 与交接的账都在这里）。任何路径都回执
     if (event.type === "handoffRequest") {
       const { type: _type, requestId, sessionId, ...action } = event;
       void handoffs
@@ -2245,7 +2245,7 @@ void app.whenReady().then(async () => {
   });
   // 工作区移除时连带删它的 skill 集合目录（只是链接，不伤中心存储）
   registerWorkspaceIpc(workspaces, async (id) => {
-    // 共享着的工作区被移除：停止共享、删云电脑上的副本（连不上就记着，连上再删）
+    // 共享着的工作区被移除：停止共享、删互联电脑上的副本（连不上就记着，连上再删）
     await mirror?.onWorkspaceRemoved(id);
     await skills.removeWorkspace(id);
     // 插件的「只在这些工作区」名单里摘掉它（摘空转停用）
@@ -2365,7 +2365,7 @@ void app.whenReady().then(async () => {
     // 这一轮是谁发起的（闸门据此判「用户此刻能不能回答」）：自动化开轮时写 automation，
     // 其余（renderer 手点 submit / interrupt / compact）写 user。
     (sessionId, origin) => computerUseTurnOrigins.set(sessionId, origin),
-    // read_others 只在配了云电脑（或开着 fixture）时注册
+    // read_others 只在配了互联电脑（或开着 fixture）时注册
     () => cloudSessions.available(),
   );
   // 子会话：派出 / 发信 / 代父发言 / 终止的依赖注入（channel/requests.ts 的纯核 + 这里的胶水）。
@@ -2418,7 +2418,7 @@ void app.whenReady().then(async () => {
     cancelBrowserHandoff: (sessionId) => browserSandbox.cancelSessionHandoff(sessionId),
     phases,
     broadcast: broadcastChannelEvent,
-    // 交给云电脑的那些也挂在父会话名下：reply / 用户回答 / 用户停指到它们时改走交接
+    // 交给互联电脑的那些也挂在父会话名下：reply / 用户回答 / 用户停指到它们时改走交接
     handoffs,
     subAgents: {
       profile: async (workspaceId, id) => {

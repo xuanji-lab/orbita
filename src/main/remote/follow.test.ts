@@ -834,7 +834,7 @@ describe("回合结束 / 被停之后跟随仍在", () => {
   });
 });
 
-describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => {
+describe("本机缓存先显示（互联电脑上的 Claude Code 会话）", () => {
   const OFFLINE_STDERR = "ssh: connect to host example.com port 22: Connection refused";
 
   /** 可控的网络：offline 时一次性调用回 ssh 255、长连接立刻断；hold 在场时第一次读会话的调用扣住 */
@@ -883,7 +883,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
     return net;
   }
 
-  /** 推给界面的成功结果里，云电脑真回的那些（先显示缓存的那一推除外） */
+  /** 推给界面的成功结果里，互联电脑真回的那些（先显示缓存的那一推除外） */
   function live(pushes: RemoteTranscriptUpdate[]): Extract<RemoteReadResult, { ok: true }>[] {
     return okResults(pushes).filter((result) => result.cached === undefined);
   }
@@ -947,7 +947,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
       release();
       await watching;
       const firstLive = live(pushes)[0];
-      assert.ok(firstLive?.reset === true, "云电脑回的第一推是整份 reset");
+      assert.ok(firstLive?.reset === true, "互联电脑回的第一推是整份 reset");
       assert.deepEqual(mergedRecords(pushes).map(textOf), ["一", "答一", "关着时写的"]);
       await waitFor(async () => chat.followState(ref) === "live", 5000, "follow live");
       await appendRows(rig, SID, [assistantRow("a2", { type: "text", text: "答二" })]);
@@ -1044,7 +1044,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
   // F8（2026-12-20）：视图在「还对不上快照」时打开——原来 watch 回一次失败就不建视图，没人再轮询它，
   // 只能等用户点「重试」。两种样子：刚启动快照还没有（null）、快照里暂时没有这个工作区（离线时侧栏少了它）
   for (const shape of ["no-snapshot", "workspace-absent"] as const) {
-    test(`打开时对不上快照（${shape}）、云电脑也连不上：快照回来、连上之后自己接上，不用点重试`, async () => {
+    test(`打开时对不上快照（${shape}）、互联电脑也连不上：快照回来、连上之后自己接上，不用点重试`, async () => {
       const rig = await makeRig();
       const cacheDir = join(rig.rig.root, "view-cache");
       const net = makeNet(rig);
@@ -1058,7 +1058,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
         await chat.watch({}, ref, (update) => pushes.push(update));
         await waitFor(async () => pushes.at(-1)?.result.ok === false, 5000, "told not reachable");
         await sleep(400);
-        // 侧栏同步回来了（快照有了这个工作区），云电脑也连上了：没有任何用户操作
+        // 侧栏同步回来了（快照有了这个工作区），互联电脑也连上了：没有任何用户操作
         snapshot = rig.snapshot;
         net.offline = false;
         await waitFor(async () => pushes.at(-1)?.result.ok === true, 5000, "recovered without retry");
@@ -1093,7 +1093,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
         const first = pushes[0]?.result;
         if (cached) assert.ok(first?.ok === true && first.cached !== undefined, "先画缓存");
         else assert.ok(first?.ok === false && first.failure === "offline", "没缓存：只说连不上（界面说没在这台电脑上打开过）");
-        assert.equal(live(pushes).length, 0, "连不上时没有一推冒充云电脑确认过");
+        assert.equal(live(pushes).length, 0, "连不上时没有一推冒充互联电脑确认过");
         await sleep(300);
         const failures = pushes.filter((update) => !update.result.ok).length;
         assert.ok(failures <= 2, `同一个失败不反复推（${failures}）`);
@@ -1159,7 +1159,7 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
     }
   });
 
-  test("别人的会话：缓存那份照样是只读——显示着缓存、云电脑还没回时，发话 / 停照旧被拒，不调任何助手", async () => {
+  test("别人的会话：缓存那份照样是只读——显示着缓存、互联电脑还没回时，发话 / 停照旧被拒，不调任何助手", async () => {
     const rig = await makeRig();
     const cacheDir = join(rig.rig.root, "view-cache");
     const net = makeNet(rig);

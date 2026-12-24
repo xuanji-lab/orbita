@@ -939,7 +939,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
           item,
           peer: {
             id: item.childId,
-            // 交给云电脑的那些没有本机 meta：标题从交接的镜像里取
+            // 交给互联电脑的那些没有本机 meta：标题从交接的镜像里取
             title: sessionsRef.current.find((meta) => meta.id === item.childId)?.title ?? handoffStore.titleOf(item.childId) ?? "",
             // 子工作台随事件携带（主进程派生），每条回报都重新告知模型——就算 delegate
             // 回执被压缩掉，路径也会随这条信封回来
@@ -1167,7 +1167,7 @@ export function useChatSessionEngine(providers: ProviderDto[], t: Messages): Ses
       deliverNext(event.parentId);
     };
     const off = api.channel.onEvent(receive);
-    // 交给云电脑的回报：主进程推的那一刻这个窗口可能还没起来（合上电脑期间交回的、启动时查到的），
+    // 交给互联电脑的回报：主进程推的那一刻这个窗口可能还没起来（合上电脑期间交回的、启动时查到的），
     // 起来时取一次「交回了、还没收到」的那些，走同一条路（攒着 / 入队都按消息 id 去重）
     let alive = true;
     void api.handoff

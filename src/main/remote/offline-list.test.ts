@@ -3,7 +3,7 @@
  * - 重启后连不上：列出上次同步到的工作区、会话、留言；标连不上、上次同步于那一刻；不说在跑 / 在等，副本不说主人在线
  * - 连回来：整份换成真的，不合并（连不上期间停止共享、改成只留本机、删掉的会话都不再出现）
  * - 同步上时清掉本机缓存里已经不在名单里的会话；到了上限的工作区不清
- * - 旧名单上点要连云电脑的动作（发话、停、留言、改留言状态）都回连不上
+ * - 旧名单上点要连互联电脑的动作（发话、停、留言、改留言状态）都回连不上
  * 假执行器扮演助手的 list；临时目录，不碰真的用户数据目录与 ~/.orbita-shared。
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -70,7 +70,7 @@ function workspace(id: string, dir: string, sessions: Record<string, unknown>[],
   return { id, dir, name: dir.slice(dir.lastIndexOf("/") + 1), missing: false, sessions, mirrors };
 }
 
-/** 第一次同步时云电脑上的样子：ddpm 里在跑 / 在等 / 出错 / 一条后来被删的，两条副本；game 一条；一条留言 */
+/** 第一次同步时互联电脑上的样子：ddpm 里在跑 / 在等 / 出错 / 一条后来被删的，两条副本；game 一条；一条留言 */
 function firstList(): Record<string, unknown> {
   return {
     me: ME,
@@ -246,7 +246,7 @@ describe("同步上时清本机缓存（隐私）", () => {
   });
   const key = (dir: string, sessionId: string, linkId: string | null = null, hostId = "cloud-1"): ViewCacheKey => ({ hostId, dir, sessionId, linkId });
 
-  test("名单里没有了的会话（删了的、副本没了的、整个工作区不再共享的）删掉；还在的、到了上限的工作区里的、别的云电脑的、正开着的都留着", async () => {
+  test("名单里没有了的会话（删了的、副本没了的、整个工作区不再共享的）删掉；还在的、到了上限的工作区里的、别的互联电脑的、正开着的都留着", async () => {
     const cache = new ViewCache({ dir: join(root, "view-cache"), debounceMs: 60_000 });
     const keep = [key(DDPM, RUNNING), key(DDPM, MIRROR_STAYS, LINK), key(BIG, "99999999-9999-4999-8999-999999999999"), key(DDPM, DELETED, null, "cloud-2")];
     const gone = [key(DDPM, DELETED), key(DDPM, MIRROR_KEEP_LOCAL, LINK), key(GAME, GAME_SESSION)];
@@ -290,7 +290,7 @@ describe("同步上时清本机缓存（隐私）", () => {
   });
 });
 
-describe("旧名单上要连云电脑的动作：一律回连不上，不悄悄吞掉", () => {
+describe("旧名单上要连互联电脑的动作：一律回连不上，不悄悄吞掉", () => {
   test("发话、新开、停、发留言、标留言完成都回 offline", async () => {
     await syncedOnce();
     clock = T_SYNC + 60 * 60_000;

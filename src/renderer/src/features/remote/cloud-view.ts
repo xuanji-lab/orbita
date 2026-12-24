@@ -1,8 +1,8 @@
 /**
- * 设置 › 云电脑 的纯逻辑（React 无关，配测试）：一台云电脑的探测结果与名册怎么读成列表的一行、成员卡、云电脑状态卡。
+ * 设置 › 互联 的纯逻辑（React 无关，配测试）：一台互联电脑的探测结果与名册怎么读成列表的一行、成员卡、互联电脑状态卡。
  *
  * 分层（2026-12-24 用户定）：一眼看到的只有系统图标、名字、几个人、邀请同事（与出了事时图标角上的一个小点）；展开是同一张卡里
- * 分隔开的两块——成员（方头像 + 名字 + 一行小字，管理员悬停别人出「···」菜单）与云电脑状态（一句话，出了事才展开）。
+ * 分隔开的两块——成员（方头像 + 名字 + 一行小字，管理员悬停别人出「···」菜单）与互联电脑状态（一句话，出了事才展开）。
  * 管理员与「可以邀请」只是显示上的区分（见 shared/remote-setup.ts 的 CloudMember）：给谁看什么由这里定，组件只管摆。
  */
 import type { CloudComputer, CloudLoginDir, CloudMember, CloudOs, CloudPerson, CloudProbe, CloudUnreachable } from "@shared/remote-setup";
@@ -28,7 +28,7 @@ export function loginStateOf(probe: Extract<CloudProbe, { reachable: true }>): L
 }
 
 /**
- * 连上了、助手跑得起来，但我还没在这台云电脑上起名（名册里没有本机记着的 id）：要起名才能用它上面的共享工作区。
+ * 连上了、助手跑得起来，但我还没在这台互联电脑上起名（名册里没有本机记着的 id）：要起名才能用它上面的共享工作区。
  * 还在连（undefined）或连不上不算——连不上时本机记着的名字照样显示，不催人起名
  */
 export function needsName(probe: CloudProbe | undefined): boolean {
@@ -70,7 +70,7 @@ export function roleOf(me: CloudPerson | null, people: readonly CloudMember[] | 
 }
 
 /**
- * 这台云电脑的名册读到了什么（连上时探测读到的，或本机记着的那份）：
+ * 这台互联电脑的名册读到了什么（连上时探测读到的，或本机记着的那份）：
  * - unreadable：怎么都读不到（没有 python3、也没记过）；
  * - empty：读到了，一个人都没有（我起了名就是第一个，即管理员）；
  * - people：读到了，已经有人
@@ -83,7 +83,7 @@ export function rosterStateOf(members: { people: readonly unknown[] } | null): R
 }
 
 /**
- * 云电脑状态卡是站在谁的位置说话：manager = 我自己能修（管理员；名册看不出谁管；还没起名而名册是空的或读不到——
+ * 互联电脑状态卡是站在谁的位置说话：manager = 我自己能修（管理员；名册看不出谁管；还没起名而名册是空的或读不到——
  * 我起了名就是管理员）；member = 告诉管理员（成员；还没起名、名册里已经有人——被邀请来加入现成的团队）
  */
 export type CloudViewer = "manager" | "member";
@@ -96,7 +96,7 @@ export function viewerOf(role: CloudRole, roster: RosterState): CloudViewer {
 
 /**
  * 我能不能邀请同事（列表行上的「邀请同事」，还要连得上）：管理员总能；成员要名册里记着「可以邀请」；还没起名时不出。
- * （2026-12-24 起从没起过名的云电脑不是卡、是一行「还没加完」；还会是 unnamed 的只有本机记着名字、名册里却没有了的那几台，
+ * （2026-12-24 起从没起过名的互联电脑不是卡、是一行「还没加完」；还会是 unnamed 的只有本机记着名字、名册里却没有了的那几台，
  * 那时名册是读到了的——原来「名册读不到就照改版前的样子」那一支走不到了，去掉）
  */
 export function mayInviteOf(role: CloudRole, me: CloudPerson | null, people: readonly CloudMember[] | null): boolean {
@@ -109,10 +109,10 @@ export function managersOf(people: readonly CloudMember[]): CloudMember[] {
   return people.filter((person) => person.manager);
 }
 
-// ———————————— 云电脑状态：一句话（行上小点的提示也是它） ————————————
+// ———————————— 互联电脑状态：一句话（行上小点的提示也是它） ————————————
 
 /**
- * 这台云电脑此刻的状态，按先后取第一样：还在连 → 连不上 → 没有 python3（助手跑不了，名也起不了）→ 我还没起名 →
+ * 这台互联电脑此刻的状态，按先后取第一样：还在连 → 连不上 → 没有 python3（助手跑不了，名也起不了）→ 我还没起名 →
  * 没装 Claude Code → 登录明确过期 → 登录看不出 → 一切正常
  */
 export type StatusFact =

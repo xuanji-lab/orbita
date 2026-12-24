@@ -79,7 +79,7 @@ describe("断开后再打开我在跑的那条（缓存 → 连不上 → 连回
     assert.deepEqual(view(data, "mine"), { turnActive: true, unanswered: [], mode: "by-you" });
   });
 
-  test("连回来时这一轮已经被我停了（云电脑说没在跑）：才是「被你打断」", () => {
+  test("连回来时这一轮已经被我停了（互联电脑说没在跑）：才是「被你打断」", () => {
     const data = mergeRemoteRead(mergeRemoteRead(EMPTY_REMOTE_CHAT, CACHED), { ...BACK, turn: null });
     const shown = view(data, "mine");
     assert.deepEqual(shown, { turnActive: false, unanswered: ["c1"], mode: "by-you" });
@@ -93,14 +93,14 @@ describe("断开后再打开我在跑的那条（缓存 → 连不上 → 连回
 
 describe("别人的 / 副本", () => {
   const ended: RemoteReadResult = { ...BACK, turn: null };
-  test("别人的、云电脑确认过没在跑：「已中断」，不说「你」", () => {
+  test("别人的、互联电脑确认过没在跑：「已中断」，不说「你」", () => {
     const shown = view(mergeRemoteRead(EMPTY_REMOTE_CHAT, ended), "others");
     assert.deepEqual(shown, { turnActive: false, unanswered: ["c1"], mode: "ended" });
     assert.equal(unansweredWording(shown.mode, zh).head, "已中断");
     assert.equal(unansweredWording(shown.mode, en).head, "Interrupted");
   });
 
-  test("别人的、云电脑说在跑：照旧在跑", () => {
+  test("别人的、互联电脑说在跑：照旧在跑", () => {
     assert.deepEqual(view(mergeRemoteRead(EMPTY_REMOTE_CHAT, BACK), "others"), { turnActive: true, unanswered: [], mode: "ended" });
   });
 

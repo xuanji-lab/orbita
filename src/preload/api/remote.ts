@@ -45,7 +45,7 @@ export const remoteApi = {
   },
   /** 对话区：读一条远程会话的记录（cursor 缺席 = 全量） */
   read: (args: RemoteReadArgs): Promise<RemoteReadResult> => ipcRenderer.invoke(remoteChatChannels.read, args),
-  /** 在云电脑上起一个回合（发话） */
+  /** 在互联电脑上起一个回合（发话） */
   send: (args: RemoteSendArgs): Promise<RemoteSendResult> => ipcRenderer.invoke(remoteChatChannels.send, args),
   /** 停某个回合（任何人都能停任何人的） */
   stop: (args: RemoteStopArgs): Promise<RemoteStopResult> => ipcRenderer.invoke(remoteChatChannels.stop, args),

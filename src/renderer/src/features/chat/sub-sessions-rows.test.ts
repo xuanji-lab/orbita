@@ -254,7 +254,7 @@ describe("走表与时长", () => {
   });
 });
 
-describe("交给云电脑的那些（交接）", () => {
+describe("交给互联电脑的那些（交接）", () => {
   const view = {
     state: "running" as const,
     host: "gpubox",

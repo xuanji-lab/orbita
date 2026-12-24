@@ -78,7 +78,7 @@ export function turnFields(
     planFirst: boolean;
     /** 插件工具的注册开关：true 才注册 install_plugin / preview_plugin / list_plugins */
     pluginTools: boolean;
-    /** read_others 的注册开关：配了云电脑（或开着 fixture）才 true，见 read-others.ts 的 CloudSessionsReader.available */
+    /** read_others 的注册开关：配了互联电脑（或开着 fixture）才 true，见 read-others.ts 的 CloudSessionsReader.available */
     cloudSessions: boolean;
     /** 所属工作区名字（store-tools 的 scope 指引讲归属用）；语义同命令字段——缺席 = 翻不出名字 */
     workspaceName?: string;

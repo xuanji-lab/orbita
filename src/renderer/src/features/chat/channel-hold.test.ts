@@ -211,7 +211,7 @@ describe("合并投递的顺序", () => {
     deepStrictEqual(orderForDelivery([report("c4", "c4", "done"), report("c2", "c2", "done"), report("c1", "c1", "done")], (id) => delegatedAt.get(id) ?? ({ c2: 50, c4: 60 })[id] ?? Infinity).map((item) => item.childId), ["c1", "c2", "c4"]);
   });
 
-  it("交给云电脑的（handoff_to_cloud）与本机子会话按界面上起的先后一起排：交接 id 取自结果卡", () => {
+  it("交给互联电脑的（handoff_to_cloud）与本机子会话按界面上起的先后一起排：交接 id 取自结果卡", () => {
     const handoffId = "00000000-0000-4000-8000-000000000001";
     const records: TranscriptRecord[] = [
       {

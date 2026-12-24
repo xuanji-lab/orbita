@@ -29,9 +29,9 @@ export interface StepVerbWords {
   find: string;
   search: string;
   readTask: string;
-  /** read_others：读云电脑上的一条会话 */
+  /** read_others：读互联电脑上的一条会话 */
   readOthers: string;
-  /** read_others 不带 session：列云电脑上的会话 */
+  /** read_others 不带 session：列互联电脑上的会话 */
   listOthers: string;
   plan: string;
   goal: string;
@@ -46,7 +46,7 @@ export interface StepVerbWords {
   askUser: string;
   report: string;
   delegate: string;
-  /** 交给云电脑（handoff_to_cloud）、查 / 停一条交接 */
+  /** 交给互联电脑（handoff_to_cloud）、查 / 停一条交接 */
   handoff: string;
   checkHandoff: string;
   stopHandoff: string;

@@ -16,7 +16,7 @@ import { parseAuthor } from "./transcript.ts";
 import { optionalEffort, optionalModel, requireNonNegativeInt, requirePosixDir, requirePrompt, requireTurnId, requireUuid } from "./validate.ts";
 
 export interface StartTurnArgs {
-  /** 我在这台云电脑上的身份 id（remote.json 里记着的）：助手按名册核对，不在名册里就拒（no-identity） */
+  /** 我在这台互联电脑上的身份 id（remote.json 里记着的）：助手按名册核对，不在名册里就拒（no-identity） */
   identityId: string;
   /** 服务器上的工作目录（共享工作区登记的目录） */
   dir: string;
@@ -25,7 +25,7 @@ export interface StartTurnArgs {
   prompt: string;
   /** true = 续（--resume），false = 新（--session-id） */
   resume?: boolean;
-  /** 这一轮的模型与思考档（--model / --effort）；缺席 = 云电脑的默认 */
+  /** 这一轮的模型与思考档（--model / --effort）；缺席 = 互联电脑的默认 */
   model?: string;
   effort?: string;
   /** 主机配置里的 claudePath / claudeConfigDir（remote.json），没有传 null */
@@ -67,7 +67,7 @@ export async function startTurn(exec: SshExecutor, target: string, args: StartTu
 export interface StopTurnArgs {
   sessionId: string;
   turnId: string;
-  /** 停的人在这台云电脑上的身份 id；还没起名是 null（停不要求起名，账本里记成不署名） */
+  /** 停的人在这台互联电脑上的身份 id；还没起名是 null（停不要求起名，账本里记成不署名） */
   identityId: string | null;
 }
 

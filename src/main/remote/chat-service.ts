@@ -6,12 +6,12 @@
  *   新 id → 按 id 覆盖」算（rewind 会让旧枝的记录消失，文件却只增不减）。
  * - 订阅（watch）：按 webContents 记（IPC 层翻生命周期），一个窗口同时只看一条（watch 新的即隐式
  *   退订旧的）。同一条会话不论几个窗口在看，共用一份「看着的视图」与**一条 follow 连接**（助手的长驻
- *   命令，见 follow.ts / helper.ts 的 cmd_follow）：云电脑上有新行立刻推过来；从 Orbita 发起的回合的
+ *   命令，见 follow.ts / helper.ts 的 cmd_follow）：互联电脑上有新行立刻推过来；从 Orbita 发起的回合的
  *   逐字增量在这里攒成「正在写的那条回复」的全文，节流约 100ms 经 `partial` 推给界面；整条消息落进
  *   会话文件（records 里有了）的那次推送里同时把它的 partial 清掉，同一段话不会出现两遍。
  *   follow 连不上或中途断开 → 退回每 2 秒轮询 transcript；follow 恢复（收到 hello）→ 轮询自动停。
  *   每个订阅者自己记「推给它的是什么」（id → JSON），新订阅者第一推恒为全量 reset。
- *   最后一个订阅者走了 → 停掉 follow（kill 本机 ssh，云电脑上的 follow 读到 stdin EOF 退出）。
+ *   最后一个订阅者走了 → 停掉 follow（kill 本机 ssh，互联电脑上的 follow 读到 stdin EOF 退出）。
  * - 发话 / 停：走 turns.ts 的 startTurn / stopTurn；claudeConfigDir / claudePath 从 remote.json 的
  *   主机配置取（不从 renderer 传）。成功后立刻触发一次侧栏快照同步 + 该会话的订阅者立刻刷新。
  * - 只有开会话的人能发、能停（2026-12-19）：快照里这条的 author 不是我（别人的 / 未署名的）或它是镜像会话，一律 read-only，
@@ -24,10 +24,10 @@
  * - 拉取走助手 transcript 的 mirror 分支（mirror-read.ts），游标是「代号 + 字节偏移」；每行当不可信数据校验成
  *   RemoteRecord 存着，生效视图 = 主人本机同一份 foldReverts（回退 / 撤销 / 压缩在读时折叠）。代号变了（主人那边整份
  *   换过）视图整份换掉，订阅者收到 reset；
- * - follow 带 {mirror, generation, accept}：新提交的行、同步状态（mirror 事件）、心跳里云电脑的钟都推过来；
+ * - follow 带 {mirror, generation, accept}：新提交的行、同步状态（mirror 事件）、心跳里互联电脑的钟都推过来；
  * - 副本 / 关联没了（停止共享、会话被删 / 归档 / 移出）→ missing，格式不认识 → unsupported-format：两者都停掉这条的
  *   follow 与 2 秒一次的轮询（不对着一个不在了的东西一直问），界面说清楚。但「没了」不一定是永久的（主人取消归档、
- *   上传端在同一个关联 id 下重建关联目录、云电脑那边一时读不到），所以停住的视图仍低频复查：侧栏同步出一份新快照、
+ *   上传端在同一个关联 id 下重建关联目录、互联电脑那边一时读不到），所以停住的视图仍低频复查：侧栏同步出一份新快照、
  *   且里面又列出了同一关联下的这条时立刻查一次；此外最多每 mirrorRecheckMs（默认 30 秒）查一次兜底。
  *   查到副本回来了 → 视图整份从头读（不沿用旧的代号 / 偏移：关联重建后代号可能撞上旧的）、清掉失败、推一次 reset、
  *   follow 接着跟；还是没有 / 连不上 → 什么都不推（界面继续说「不再共享」，不闪）。
@@ -83,7 +83,7 @@ interface MirrorView {
   /** 逐行校验过的记录（副本里的顺序，没折叠）；生效视图由它折叠出来 */
   parsed: RemoteRecord[];
   state: MirrorState | null;
-  /** 云电脑钟 − 本机钟（取整到 10 秒） */
+  /** 互联电脑钟 − 本机钟（取整到 10 秒） */
   skew: number;
   /** 副本没了 / 格式不认识：这条不再常规拉取、不再跟，只低频复查（见 recheckHalted） */
   halted: boolean;
@@ -163,7 +163,7 @@ interface Watcher {
   sentVersion: number;
   /** 上次推送的内容指纹：没变不推 */
   lastPushKey: string;
-  /** 本机缓存里这条的键（没开缓存、或配置里找不到这台云电脑时 null）：推给它的每一份都喂给缓存 */
+  /** 本机缓存里这条的键（没开缓存、或配置里找不到这台互联电脑时 null）：推给它的每一份都喂给缓存 */
   cacheKey: ViewCacheKey | null;
 }
 
@@ -212,7 +212,7 @@ type ReadFailure = Extract<RemoteReadResult, { ok: false }>;
 /** 镜像会话一次拉取最多续读几页（一页约 2 MiB；够一条 256 MiB 上限的副本读完） */
 const MIRROR_MAX_PAGES = 160;
 
-/** 副本的同步状态比手上的旧多少以内算「迟到的旧观察」丢掉（再旧就当云电脑的钟被往回拨了） */
+/** 副本的同步状态比手上的旧多少以内算「迟到的旧观察」丢掉（再旧就当互联电脑的钟被往回拨了） */
 const STALE_STATE_MS = 60_000;
 
 /** 别人的 / 未署名的会话：发话 / 停的拒绝原话（英文技术事实；界面按快照的署名自己拼句子） */
@@ -458,9 +458,9 @@ export class RemoteChatService {
 
   /** 助手回的同步状态 → 视图（钟差按这一次量） */
   private applyMirrorState(mirror: MirrorView, state: MirrorState): void {
-    // 按云电脑的钟只进不退：follow 没在线时发出去的一次拉取可能在 follow 的新状态之后才回来，
+    // 按互联电脑的钟只进不退：follow 没在线时发出去的一次拉取可能在 follow 的新状态之后才回来，
     // 它带的是更早的观察（主人还离线），不许盖掉新的（不然界面卡在「主人不在线」，follow 不会再推同一个状态）。
-    // 差一分钟以上当作云电脑的钟被往回拨了，照收，免得状态从此冻住
+    // 差一分钟以上当作互联电脑的钟被往回拨了，照收，免得状态从此冻住
     const current = mirror.state;
     if (current !== null && state.now < current.now && current.now - state.now < STALE_STATE_MS) return;
     mirror.state = state;
@@ -610,7 +610,7 @@ export class RemoteChatService {
       if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
     }
     // 先显示本机缓存（只读本机的 remote.json 与缓存文件，不碰网络）：上次看到的整份先推过去，界面说「正在检查」。
-    // 视图本身不从缓存起步——下面照旧从头向云电脑读，第一推是整份 reset，缓存被整份换成真的（view-cache.ts 文件头）
+    // 视图本身不从缓存起步——下面照旧从头向互联电脑读，第一推是整份 reset，缓存被整份换成真的（view-cache.ts 文件头）
     const cache = this.deps.cache ?? null;
     if (cache !== null) {
       const config = await this.deps.loadConfig();
@@ -1024,7 +1024,7 @@ export class RemoteChatService {
         this.pushView(view);
         return;
       case "hb":
-        // 心跳带着云电脑的钟：主人掉线（aliveAt 不再更新）靠它被看出来
+        // 心跳带着互联电脑的钟：主人掉线（aliveAt 不再更新）靠它被看出来
         if (event.t !== null && mirror.state !== null) {
           this.applyMirrorState(mirror, { ...mirror.state, now: event.t });
           this.pushView(view);
@@ -1181,7 +1181,7 @@ export class RemoteChatService {
     if ("failure" in resolved) {
       return { started: false, failure: resolved.failure, detail: resolved.detail };
     }
-    // 没起名不起回合（2026-12-18：名字是必需的，不拿主机名兜底）；界面带去设置 › 云电脑起名
+    // 没起名不起回合（2026-12-18：名字是必需的，不拿主机名兜底）；界面带去设置 › 互联起名
     const me = resolved.host.me;
     if (me === null) return { started: false, failure: "no-name", detail: `no name chosen on ${resolved.host.name} yet` };
     // 自动登录目录：用探测选出的那个；一个可用的都没有就不起回合（没带登录目录的裸跑曾清空过凭据文件）
@@ -1197,7 +1197,7 @@ export class RemoteChatService {
         sessionId: args.sessionId,
         prompt: args.text,
         resume: !args.isNew,
-        // 模型 / 思考档：界面选了才带；没选 = 云电脑的默认（什么都不传）
+        // 模型 / 思考档：界面选了才带；没选 = 互联电脑的默认（什么都不传）
         ...(args.model === undefined ? {} : { model: args.model }),
         ...(args.effort === undefined ? {} : { effort: args.effort }),
         claudePath: resolved.host.claudePath,
@@ -1213,7 +1213,7 @@ export class RemoteChatService {
       if (error instanceof HelperCallError && error.code === "unknown-workspace") {
         return { started: false, failure: "unknown-workspace", detail: error.message };
       }
-      // 本机记着的 id 不在云电脑的名册里（名册被清过）：同没起名
+      // 本机记着的 id 不在互联电脑的名册里（名册被清过）：同没起名
       if (error instanceof HelperCallError && error.code === "no-identity") {
         return { started: false, failure: "no-name", detail: error.message };
       }
@@ -1457,7 +1457,7 @@ export function classifyTurnFailure(turnId: string, detail: string): TurnFailure
  * 从 ndjson 文本里找 is_error 的 result 事件；认证失效单独成码（见 detectTurnFailure）。
  * 没有 is_error 的 result、却有一行不是 JSON 的认证失败原话（claude 的 stderr 与 stdout 并在同一个文件里：
  * 它没走到 stream-json 就退出时只留下一句话）→ 也算 auth，原话给界面。
- * 整份输出里一个 result 事件都没有、却有一行以「error:」开头的原话（claude 在回合开始前就拒了命令行，比如这台云电脑上的
+ * 整份输出里一个 result 事件都没有、却有一行以「error:」开头的原话（claude 在回合开始前就拒了命令行，比如这台互联电脑上的
  * Claude Code 不认 --effort / --model 的值：官方说明 /headless「Basic usage」——传了无效的参数，Claude Code 在运行开始前
  * 把错误写到 stderr）→ failed，原话给界面（2026-12-21：选了模型 / 思考档之后的失败要读得懂）
  */

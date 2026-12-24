@@ -519,7 +519,7 @@ export class AgentHostCore {
     } satisfies AgentCommand);
   }
 
-  /** 交给云电脑（handoffRequest）的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */
+  /** 交给互联电脑（handoffRequest）的回执。同 answerReadTask 的理由：不 ensure、发完即回。 */
   answerHandoff(requestId: string, result: HandoffOutcome): void {
     this.child?.postMessage({
       type: "handoffResult",

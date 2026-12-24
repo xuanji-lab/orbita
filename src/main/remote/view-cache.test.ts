@@ -1,5 +1,5 @@
 /**
- * 远程会话本机缓存（view-cache.ts）的单测：存取、坏的 / 版本不认识的删掉、键不相撞、淘汰、按云电脑 / 工作区删、
+ * 远程会话本机缓存（view-cache.ts）的单测：存取、坏的 / 版本不认识的删掉、键不相撞、淘汰、按互联电脑 / 工作区删、
  * 「不在了」删、去抖期间进程没了。临时目录，不碰真的用户数据目录。
  */
 import { describe, test, beforeEach, afterEach } from "node:test";
@@ -232,7 +232,7 @@ describe("坏的、旧的、对不上的：删掉、当没有", () => {
     await assert.rejects(stat(path));
   });
 
-  test("键：两台云电脑、两个工作区、同一会话 id 的镜像与非镜像，各是各的", async () => {
+  test("键：两台互联电脑、两个工作区、同一会话 id 的镜像与非镜像，各是各的", async () => {
     const keys: ViewCacheKey[] = [
       KEY,
       { ...KEY, hostId: "cloud-2" },
@@ -264,7 +264,7 @@ describe("删", () => {
     assert.equal(await cache.load(KEY), null);
   });
 
-  test("移除一台云电脑 / 一个工作区：只删它下面的", async () => {
+  test("移除一台互联电脑 / 一个工作区：只删它下面的", async () => {
     const keys = {
       a: KEY,
       b: { ...KEY, sessionId: "22222222-2222-4222-8222-222222222222" },

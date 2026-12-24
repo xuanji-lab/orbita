@@ -54,7 +54,7 @@ describe("isFieldSubmitKey · 单行框（enter）", () => {
     deepStrictEqual(isFieldSubmitKey(field({ key: "Escape" }), "enter"), false);
   });
 
-  // 真实事故：设置 › 云电脑填名字，中文输入法下按 Enter 上屏英文，名字直接被保存
+  // 真实事故：设置 › 互联填名字，中文输入法下按 Enter 上屏英文，名字直接被保存
   it("输入法组词中的 Enter 不是提交（isComposing）", () => {
     deepStrictEqual(isFieldSubmitKey(field({ isComposing: true }), "enter"), false);
   });

@@ -1,6 +1,6 @@
 /**
  * 共享上传（主人侧）的端到端测试：真 SessionStore（临时目录）+ 真助手（test-rig 的本地 shell 扮演 ssh，
- * HOME 指临时目录）。断言都落在云电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。
+ * HOME 指临时目录）。断言都落在互联电脑那侧的盘上：副本恰好等于本地日志逐行过 mirrorLine 之后的拼接。
  */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -95,13 +95,13 @@ interface Harness {
   mirror: MirrorService;
   configPath: string;
   sessionsDir: string;
-  /** 发到「云电脑」的每个命令名 */
+  /** 发到「互联电脑」的每个命令名 */
   sent: string[];
   views: CloudLinkView[];
   /** 连不上：每次调用都回 ssh 255 */
   offline: boolean;
   /**
-   * 只对 mirror-push：真执行了（云电脑上落了盘），但回执丢了。故障在**发出**时定（布置之前已经在飞的推送不受影响），
+   * 只对 mirror-push：真执行了（互联电脑上落了盘），但回执丢了。故障在**发出**时定（布置之前已经在飞的推送不受影响），
    * 布置故障前先 settled()：「云端已有」不等于「客户端拿到回执了」
    */
   dropPushReply: number;
@@ -119,7 +119,7 @@ interface Harness {
   running: string[];
   /** 每次 mirror-push（含心跳）写进 link.json 的 running */
   pushRunning: string[][];
-  /** 每次发到云电脑的完整请求（命令行 + stdin），查有没有带出某个 id */
+  /** 每次发到互联电脑的完整请求（命令行 + stdin），查有没有带出某个 id */
   requests: string[];
   /** 停掉现在的服务、建一个新的再 start（sessions 可换成别的数据源，比如索引还没建好的） */
   restart: (tuning?: MirrorTuning, sessions?: MirrorDeps["sessions"]) => Promise<void>;
@@ -310,7 +310,7 @@ async function inSync(linkId: string, id: string): Promise<boolean> {
   return copy !== null && copy.text === (await expected(id));
 }
 
-/** 云电脑整棵 HOME 里所有文件的内容拼起来（查有没有漏出去的东西） */
+/** 互联电脑整棵 HOME 里所有文件的内容拼起来（查有没有漏出去的东西） */
 async function everythingOnCloud(): Promise<string> {
   const out: string[] = [];
   const walk = async (dir: string): Promise<void> => {
@@ -326,7 +326,7 @@ async function everythingOnCloud(): Promise<string> {
 }
 
 describe("共享上传：什么时候传、传什么", () => {
-  test("没共享的工作区：它的会话怎么动都不产生任何助手调用，云电脑上没有它的 id、内容或字节", async () => {
+  test("没共享的工作区：它的会话怎么动都不产生任何助手调用，互联电脑上没有它的 id、内容或字节", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("公开的一句"));
     const linkId = await linkShared();
@@ -406,7 +406,7 @@ describe("共享上传：副本恰好等于本地（断网、回执丢失、崩�
     await assertAlwaysPresent(probe);
   });
 
-  test("推送在云电脑上提交了、回执丢了：下一次先对账，按云端 meta 里的游标续，不重复", async () => {
+  test("推送在互联电脑上提交了、回执丢了：下一次先对账，按云端 meta 里的游标续，不重复", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -415,10 +415,10 @@ describe("共享上传：副本恰好等于本地（断网、回执丢失、崩�
     h.dropPushReply = 1;
     await h.store.record(S1, userItem("二"));
     await h.store.record(S1, userItem("三"));
-    // 丢回执的那一次推送在发出时就定了；客户端看到失败时它已在云电脑上提交
+    // 丢回执的那一次推送在发出时就定了；客户端看到失败时它已在互联电脑上提交
     await waitFor(async () => h.views[0]?.state === "failing", 5000, "client saw a failure");
     assert.equal(h.dropPushReply, 0);
-    assert.ok(((await cloud(linkId, S1))?.text.split("\n").length ?? 0) > 2, "云电脑上已经提交了");
+    assert.ok(((await cloud(linkId, S1))?.text.split("\n").length ?? 0) > 2, "互联电脑上已经提交了");
     await waitFor(() => inSync(linkId, S1), 5000, "converged");
     await waitFor(async () => h.views[0]?.state === "synced", 5000, "synced");
     assert.equal((await cloud(linkId, S1))?.text.split("\n").length, 4);
@@ -562,7 +562,7 @@ describe("共享上传：删副本", () => {
     await waitFor(async () => (await loadRemoteConfig(h.configPath))?.links.length === 0, 5000, "local link dropped");
   });
 
-  test("移除云电脑（dropComputer）：只停本机这一侧，云端副本留着", async () => {
+  test("移除互联电脑（dropComputer）：只停本机这一侧，云端副本留着", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -678,7 +678,7 @@ describe("共享上传：归档不影响副本（2026-12-19）", () => {
     await waitFor(async () => h.views[0]?.state === "failing", 5000, "failing");
     h.offline = false;
     await waitFor(async () => (await cloudArchived(linkId, S1)) === true, 5000, "archived after reconnect");
-    // 丢回执：meta 在云电脑上换了、客户端没拿到回执
+    // 丢回执：meta 在互联电脑上换了、客户端没拿到回执
     await settled(linkId, S1);
     h.dropPushReply = 1;
     await h.store.setArchived(S1, false);
@@ -776,7 +776,7 @@ describe("共享上传：留在本地（2026-12-19）", () => {
     assert.ok(h.pushRunning.some((running) => running.includes(S2)), "在跑的照常写进 link.json");
     assert.ok(!h.pushRunning.some((running) => running.includes(S1)), "在跑也不透露它存在");
     const everything = await everythingOnCloud();
-    for (const leak of [S1, HIDDEN, "秘密标题-9a1f", "又一句"]) assert.ok(!everything.includes(leak), `云电脑上出现了 ${leak}`);
+    for (const leak of [S1, HIDDEN, "秘密标题-9a1f", "又一句"]) assert.ok(!everything.includes(leak), `互联电脑上出现了 ${leak}`);
     assert.equal(h.views[0]?.pendingSessions, 0);
     assert.equal(h.views[0]?.rejectedSessions, 0);
   });
@@ -838,7 +838,7 @@ describe("共享上传：留在本地（2026-12-19）", () => {
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
     await settled(linkId, S1);
-    // 丢回执：S1 的一次推送在云电脑上落了、回执丢了；紧接着切到留在本地
+    // 丢回执：S1 的一次推送在互联电脑上落了、回执丢了；紧接着切到留在本地
     h.dropPushReply = 1;
     await h.store.record(S1, userItem("二"));
     await waitFor(async () => h.dropPushReply === 0, 5000, "reply dropped");
@@ -905,7 +905,7 @@ describe("共享上传：留在本地（2026-12-19）", () => {
   });
 });
 
-/** 别的会话里的东西：出现在 read_task 的结果、任务卡、调用入参里，任何时候都不该到云电脑上 */
+/** 别的会话里的东西：出现在 read_task 的结果、任务卡、调用入参里，任何时候都不该到互联电脑上 */
 const FOREIGN = "没共享的那条会话-b7e3";
 
 function readTaskCall(callId: string): TranscriptItem {
@@ -940,7 +940,7 @@ function readTaskResult(callId: string): TranscriptItem {
   } as unknown as TranscriptItem;
 }
 
-/** 云电脑上已经找不到别的会话的内容（换代途中文件会在遍历时被删：那一次不算，下一次再看） */
+/** 互联电脑上已经找不到别的会话的内容（换代途中文件会在遍历时被删：那一次不算，下一次再看） */
 async function foreignGone(): Promise<boolean> {
   try {
     return !(await everythingOnCloud()).includes(FOREIGN);
@@ -958,7 +958,7 @@ async function sessionReading(id: string): Promise<void> {
 }
 
 describe("共享上传：读别的会话的工具结果不进副本（2026-12-19）", () => {
-  test("read_task 的结果、任务卡、调用入参：断网、丢回执、推送在路上被杀、重启都不让它到云电脑上；行留在原位、副本仍逐行等于改写", async () => {
+  test("read_task 的结果、任务卡、调用入参：断网、丢回执、推送在路上被杀、重启都不让它到互联电脑上；行留在原位、副本仍逐行等于改写", async () => {
     await sessionReading(S1);
     const linkId = await linkShared();
     await settled(linkId, S1);
@@ -1137,7 +1137,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     assert.deepEqual({ timers, reads, calls }, { timers: 0, reads: 0, calls: 0 });
   });
 
-  test("云电脑连不上（ssh 卡住）：record() 照常很快返回，钩子不等网络", async () => {
+  test("互联电脑连不上（ssh 卡住）：record() 照常很快返回，钩子不等网络", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await linkShared();
     const hanging = new MirrorService({
@@ -1162,7 +1162,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     }
   });
 
-  test("共享前置条件：没起名 → no-name；起过名但名册里没有（云电脑上被清了）→ no-name；共享工作区不在 → unknown-workspace；重复共享 → already-linked", async () => {
+  test("共享前置条件：没起名 → no-name；起过名但名册里没有（互联电脑上被清了）→ no-name；共享工作区不在 → unknown-workspace；重复共享 → already-linked", async () => {
     await writeFile(h.configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com" }] }));
     const noName = await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS });
     assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
@@ -1178,7 +1178,7 @@ describe("共享上传：不挡本机、没共享时零开销", () => {
     assert.equal(again.ok ? "ok" : again.failure, "already-linked");
   });
 
-  test("目标共享工作区在云电脑上被删了：状态 target-missing，不上传", async () => {
+  test("目标共享工作区在互联电脑上被删了：状态 target-missing，不上传", async () => {
     await h.store.ensureSession(meta(S1, WS_SHARED));
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
@@ -1333,10 +1333,10 @@ describe("共享上传：删副本只认正面证据，作废的运行时不再�
     await assertAlwaysPresent(probe);
   });
 
-  test("对账在路上时移除云电脑（dropComputer）：副本保持最后一次同步的样子，之后什么都不发", async () => {
+  test("对账在路上时移除互联电脑（dropComputer）：副本保持最后一次同步的样子，之后什么都不发", async () => {
     const linkId = await threeShared();
     const probe = watchPresence(linkId, S);
-    // 立即同步 = 先对账；让对账慢，趁它在路上移除云电脑（对账之后本该再推 S1 的新记录）
+    // 立即同步 = 先对账；让对账慢，趁它在路上移除互联电脑（对账之后本该再推 S1 的新记录）
     h.replyDelayMs = { "mirror-state": 600 };
     await h.store.record(S1, userItem("对账之后本该推的"));
     const running = h.mirror.syncNow({ localWorkspaceId: WS_SHARED });

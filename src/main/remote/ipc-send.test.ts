@@ -3,7 +3,7 @@
  * 没给就不凭空多出字段；形状不对的在这一层就拒，碰不到 send。
  *
  * `ipc.ts` 静态引 electron，这里换成替身（只记下 handler）——ipc-listeners.test.ts 同款做法。
- * 对话服务换成只记入参的假 RemoteChatService；不连任何云电脑。
+ * 对话服务换成只记入参的假 RemoteChatService；不连任何互联电脑。
  */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";

@@ -82,7 +82,7 @@ describe("断开的那段时间（满载场景）", () => {
     const sent = chat.send({ ...ref, isNew: false, text: "接着做" });
     assert.ok(!sent.started && "failure" in sent && sent.failure === "offline");
     const fresh = chat.send({ host: mine.host, dir: mine.dir, sessionId: "99999999-9999-4999-8999-999999999999", isNew: true, text: "新开" });
-    assert.ok(!fresh.started && "failure" in fresh && fresh.failure === "offline", "在云电脑上新开会话也回连不上");
+    assert.ok(!fresh.started && "failure" in fresh && fresh.failure === "offline", "在互联电脑上新开会话也回连不上");
     const stopped = chat.stop({ ...ref, turnId: "t1" });
     assert.ok(!stopped.stopped && stopped.reason === "offline");
 
@@ -202,7 +202,7 @@ test("回合跑到一半断开、再连回来：连不上时不往下放；连�
       const back = pushes[pushes.findIndex((result) => !result.ok) + 1];
       assert.ok(back !== undefined && back.ok && back.reset, `${name}: 连回来推整份`);
       assert.equal(back.turn?.turnId, turnId, `${name}: 还是同一轮在跑`);
-      assert.equal(back.records.length, recordsBefore, `${name}: 连不上时云电脑那边看不到，不往下放`);
+      assert.equal(back.records.length, recordsBefore, `${name}: 连不上时互联电脑那边看不到，不往下放`);
       assertRunningShape(back, `${name} 连回来`);
       for (let i = 0; i < 6; i++) {
         t.mock.timers.tick(1_500);

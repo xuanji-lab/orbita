@@ -112,7 +112,7 @@ export function Composer(props: {
   running?: boolean;
   bottomSlot?: React.ReactNode;
   /**
-   * 只收文字：不出附件（回形针）与听写（麦克风）。远程会话（云电脑上的 Claude Code）这一版只能发文字，
+   * 只收文字：不出附件（回形针）与听写（麦克风）。远程会话（互联电脑上的 Claude Code）这一版只能发文字，
    * 用不了的控件不摆出来。
    */
   plainText?: boolean;

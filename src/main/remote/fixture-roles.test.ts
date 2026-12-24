@@ -1,5 +1,5 @@
 /**
- * 管理员与成员的 fixture（ORBITA_REMOTE_FIXTURE=full，2026-12-24）：验收要看的几种云电脑都在——
+ * 管理员与成员的 fixture（ORBITA_REMOTE_FIXTURE=full，2026-12-24）：验收要看的几种互联电脑都在——
  * gpubox 我是管理员、Sam Lee 可以邀请且记着公钥、jordan 没记过公钥；mac-mini 我是成员（不能邀请）、Claude Code 登录过期；
  * studio 我是成员、可以邀请；labbox 我还没起名、名册里已经有人（被邀请来的），render-box 还没起名、名册是空的；
  * 连不上的 gpu-lab 有一份上次看到的名单（与系统）。设标记与移除一个人同真实一支的规矩。
@@ -26,7 +26,7 @@ function marks(people: CloudMember[]): string[] {
   return people.map((p) => `${p.name}${p.manager ? " 管理员" : ""}${p.mayInvite ? " 可以邀请" : ""}${p.hasKey ? " 有钥" : ""}`);
 }
 
-test("几种云电脑：管理员、成员（登录过期）、可以邀请的成员、还没起名；连不上的那台有上次看到的名单", () => {
+test("几种互联电脑：管理员、成员（登录过期）、可以邀请的成员、还没起名；连不上的那台有上次看到的名单", () => {
   const fixture = new RemoteSetupFixture("full", "full");
   const gpubox = reachable(fixture.probe({ id: "gpubox" }));
   assert.equal(gpubox.me?.name, "Alex Lin");
@@ -46,7 +46,7 @@ test("几种云电脑：管理员、成员（登录过期）、可以邀请的�
   assert.equal(labbox.me, null);
   // 被邀请来加入现成的团队：名册里已经有人（管理员周航）
   assert.deepEqual(labbox.people.filter((p) => p.manager).map((p) => p.name), ["周航"]);
-  // 全新的云电脑：名册是空的，我起了名就是管理员
+  // 全新的互联电脑：名册是空的，我起了名就是管理员
   const renderBox = reachable(fixture.probe({ id: "render-box" }));
   assert.equal(renderBox.me, null);
   assert.deepEqual(renderBox.people, []);
@@ -59,7 +59,7 @@ test("几种云电脑：管理员、成员（登录过期）、可以邀请的�
   assert.equal(gpuLab.roster?.os, "linux");
 });
 
-test("新加的云电脑上第一个起名的人是管理员", () => {
+test("新加的互联电脑上第一个起名的人是管理员", () => {
   const fixture = new RemoteSetupFixture("full", "empty");
   const id = fixture.add({ name: "fresh", ssh: "dev@fresh-box", claudeConfigDir: null }).computers[0]?.id ?? "";
   assert.equal(computer(fixture, id).roster, null);

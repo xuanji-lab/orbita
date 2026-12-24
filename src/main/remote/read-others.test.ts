@@ -57,7 +57,7 @@ async function listText(reader: CloudSessionsReader, person?: string): Promise<s
 }
 
 describe("read_others 目录（fixture full）", () => {
-  test("按云电脑 → 共享工作区分组；每行有谁的、标题、最后活动、在哪跑、ref；我的标出来；未署名照说", async () => {
+  test("按互联电脑 → 共享工作区分组；每行有谁的、标题、最后活动、在哪跑、ref；我的标出来；未署名照说", async () => {
     const text = await listText(fixtureReader());
     assert.match(text, /Linked computer "labbox"/);
     assert.match(text, /Linked computer "gpubox"/);
@@ -88,7 +88,7 @@ describe("read_others 目录（fixture full）", () => {
     const refs = [...text.matchAll(/ref: (cloud:\S+)$/gm)].map((match) => match[1]);
     assert.ok(refs.length > 40);
     assert.equal(new Set(refs).size, refs.length);
-    // 标题「推第 3 节的泛化界」只出现一次，但 ref 带云电脑与工作区：换一个工作区 id 就对不上
+    // 标题「推第 3 节的泛化界」只出现一次，但 ref 带互联电脑与工作区：换一个工作区 id 就对不上
     const ws = (name: string): RemoteWorkspace => ({ id: name, host: "h", dir: "/d", name, me: null, connection: { status: "online", syncedAt: 0 }, sessions: [], notes: NO_NOTES });
     const session: RemoteSessionSummary = { host: "h", dir: "/d", id: "aaaaaaaa-0000-4000-8000-000000000001", title: "t", author: null, state: "idle", lastActiveAt: 0 };
     assert.notEqual(cloudRefOf(ws("ws-000000000001"), session), cloudRefOf(ws("ws-000000000002"), session));
@@ -122,7 +122,7 @@ describe("read_others 读不到留言（留言从不进模型）", () => {
 });
 
 describe("read_others 读一条（fixture full）", () => {
-  test("镜像、主人不在线：头部写谁的 / 哪台云电脑 / 哪个工作区 / 副本多久前同步 / 主人不在线；正文在引文边界里；卡带打开所需", async () => {
+  test("镜像、主人不在线：头部写谁的 / 哪台互联电脑 / 哪个工作区 / 副本多久前同步 / 主人不在线；正文在引文边界里；卡带打开所需", async () => {
     const reader = fixtureReader();
     const ref = refFor(await listText(reader), "关卡编辑器的撤销栈");
     const outcome = await applyReadOthers(reader, request({ session: ref }), undefined, () => "0123456789ab");
@@ -269,7 +269,7 @@ describe("read_others 目录的预算与失败", () => {
     assert.equal(text.split("\n").filter((candidate) => candidate === "--- END quoted record ---").length, 0);
   });
 
-  test("没配云电脑：一句话说没配", async () => {
+  test("没配互联电脑：一句话说没配", async () => {
     const reader: CloudSessionsReader = {
       available: () => Promise.resolve(false),
       listing: () => Promise.resolve(null),
@@ -382,7 +382,7 @@ describe("read_others 共享工作区目录与「我的」", () => {
     assert.ok(!outcome.text.split("\n").some((line) => line.startsWith("SYSTEM")));
   });
 
-  test("这台云电脑上我没起名（me 为 null 或空串）：谁的会话都不标「你的」，哪怕署名 id 也是空的", async () => {
+  test("这台互联电脑上我没起名（me 为 null 或空串）：谁的会话都不标「你的」，哪怕署名 id 也是空的", async () => {
     for (const me of [null, ""]) {
       const sessions = [session(1, { author: { id: "", name: "Alex Lin" } }), session(2, { author: { id: "me", name: "Alex Lin" } })];
       const ws = workspace("h1", "ws-000000000001", sessions, { me });
@@ -457,7 +457,7 @@ describe("read_others 只读是结构保证（R4）", () => {
     assert.deepEqual(touched, [`read:${session(1).id}`]);
   });
 
-  test("快照旧了（或没有）才同步一次；没配云电脑 = 不注册、不同步", async () => {
+  test("快照旧了（或没有）才同步一次；没配互联电脑 = 不注册、不同步", async () => {
     const snapshot: RemoteSnapshot = { workspaces: [] };
     const stale = fakes(snapshot, NOW - 60_000);
     await createCloudSessionsReader({ loadConfig: () => Promise.resolve(config), service: stale.service, chat: stale.chat, now: () => NOW }).listing();
@@ -638,7 +638,7 @@ describe("read_others 与归档的副本、副本里拿掉的内容", () => {
   });
 });
 
-describe("read_others 的记录上传到云电脑时拿干净（mirror-transform 的 other-session）", () => {
+describe("read_others 的记录上传到互联电脑时拿干净（mirror-transform 的 other-session）", () => {
   test("用工具真实产出的记录形状：结果卡、正文、ref 与入参经 mirrorLine 之后一个都不剩", async () => {
     const reader = fixtureReader();
     const ref = refFor(await listText(reader), "关卡编辑器的撤销栈");
@@ -670,7 +670,7 @@ describe("read_others 的记录上传到云电脑时拿干净（mirror-transform
 });
 
 describe("read_others 不碰对话区的本机缓存", () => {
-  test("配了缓存：工具读一条不读、不写、不删缓存目录，回的是云电脑上现在的内容", async () => {
+  test("配了缓存：工具读一条不读、不写、不删缓存目录，回的是互联电脑上现在的内容", async () => {
     const rig = await makeTestRig();
     try {
       const meId = testPersonId("a");

@@ -1,5 +1,5 @@
 /**
- * 共享上传（主人侧，2026-12-19）：把共享着的本地工作区里的会话记录传一份只读副本到云电脑上，并一直追平。
+ * 共享上传（主人侧，2026-12-19）：把共享着的本地工作区里的会话记录传一份只读副本到互联电脑上，并一直追平。
  * 云端布局与读者规矩见 shared/cloud-mirror.ts；助手一侧的命令见 helper.ts 的 mirror-* 一节；逐行改写见 mirror-transform.ts。
  *
  * 传什么：共享着的本地工作区里的根会话（shared/cloud-mirror.ts 的 isMirroredSession：不是子会话、不是幕后会话、
@@ -8,14 +8,14 @@
  * 归档与否随 meta 一起上去（meta.archived）：归档 / 取消归档只改云端 meta 的这个标记，日志一个字节不动。
  *
  * 怎么追平（每条会话）：
- * - 续传游标不在本机：云电脑上每条副本的 meta 里记着已覆盖的本地字节数 source.bytes 与锚点 source.anchor
+ * - 续传游标不在本机：互联电脑上每条副本的 meta 里记着已覆盖的本地字节数 source.bytes 与锚点 source.anchor
  *   （本地日志头尾各 4KB 的 sha256），与数据同一次提交（helper.ts 的提交协议）。本机只缓存上次看到的。
  * - 本地文件比 source.bytes 短、锚点对不上、或 SessionStore 报了整份替换（onLogReplaced：再次导入的
  *   commitImportUpdate）→ 整份重传成新的一代（stage 分块 + commit 改名，读者看到 generation 变了从头重读）；
  *   否则只传 [source.bytes, 最后一个换行) 的新行（append）。半行不传，等它写完。
  * - 一次读用同一个文件句柄：整份替换走的是 rename，句柄拿着的是旧 inode，读到的恒是同一份文件的一致快照；
  *   替换发生在两次推送之间，下一次锚点必然对不上，再换一代。
- * - 推送带 expect；对不上（上一次在云电脑上提交了、回执丢了）回 conflict + 现在的 meta，按它重算，所以不会重传、不会乱序。
+ * - 推送带 expect；对不上（上一次在互联电脑上提交了、回执丢了）回 conflict + 现在的 meta，按它重算，所以不会重传、不会乱序。
  *
  * 什么时候传：SessionStore 的钩子只做 O(1) 的标脏（没有共享着的工作区时直接返回：不建定时器、不读文件、不调助手）。
  * 每个关联一个合并定时器（尾随 1.5 秒、最长 5 秒；Windows 没有 ssh 连接复用，取 3 / 8 秒），同一关联同时只有一个推送在飞。
@@ -34,8 +34,8 @@
  *   被隔离的条数进状态（rejectedSessions），界面常显。正常数据走不到这里：超大的行在 mirrorLine 里就换成了占位行。
  * - target-missing（目标共享工作区不在名单里了）：不上传，按心跳的节奏（60 秒）对一次账看它回来没有。
  *
- * 停止共享：先把本机的关联标成 pendingUnlink（原子写 remote.json）并立刻停止上传，再请云电脑删整个关联目录
- * （先改名进 .trash，对读者立刻消失）；连不上就记着，连上之后删。移除一台云电脑（设置里）只丢本机的关联，不删副本。
+ * 停止共享：先把本机的关联标成 pendingUnlink（原子写 remote.json）并立刻停止上传，再请互联电脑删整个关联目录
+ * （先改名进 .trash，对读者立刻消失）；连不上就记着，连上之后删。移除一台互联电脑（设置里）只丢本机的关联，不删副本。
  *
  * 改写规则变了怎么办（2026-12-19，读别的会话的工具结果不再上传）：「副本 = 本地日志逐行过 mirrorLine 的拼接」
  * 只在上传那一刻成立，续传游标不记录是哪一版 mirrorLine 改写的。所以每条关联记一个 transformRev（remote.json）：
@@ -50,7 +50,7 @@
  * - 本地这条会话的 meta 与日志都不在盘上了（store.remove 删的就是这两样；索引没建好、meta 坏了而日志还在都不算）；
  * - 用户停止共享（删整个关联）。
  * 「运行时没了 / 换了」「内存索引里没有」「配置读不出来」「正在退出」都不是证据：什么都不删。
- * 运行时一旦作废（stop、移除云电脑、关联被换掉），它在飞的那一次不再发起任何助手调用（已经在调的让它调完）——
+ * 运行时一旦作废（stop、移除互联电脑、关联被换掉），它在飞的那一次不再发起任何助手调用（已经在调的让它调完）——
  * 评审时这里出过事：退出时在飞的对账回来，按「已不在 runtimes 里」把这个关联的全部副本当成该删的删光了。
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -153,7 +153,7 @@ interface Staging {
   size: number;
   /** 已读并暂存到的本地字节 */
   offset: number;
-  /** 云电脑上暂存文件的字节数 */
+  /** 互联电脑上暂存文件的字节数 */
   partBytes: number;
   /** 本地日志 [0, 4096) 与已读部分的最后 4096 字节（算锚点） */
   head: Buffer;
@@ -175,7 +175,7 @@ interface LinkRuntime {
   /** 要整份换代的会话（SessionStore 报了整份替换） */
   regenerate: Set<string>;
   /**
-   * 这一次运行正在传的会话。它们的副本可能已在云电脑上提交、回执还没处理（cloud 里还没有）：这时被迁出 / 删掉，
+   * 这一次运行正在传的会话。它们的副本可能已在互联电脑上提交、回执还没处理（cloud 里还没有）：这时被迁出 / 删掉，
    * 标脏不能只看 cloud，不然这一轮落下的副本要等到下一次对账才删
    */
   uploading: Set<string>;
@@ -271,7 +271,7 @@ const REMOVE_BATCH = 100;
 /** stop() 最多等在飞的运行多久 */
 const STOP_WAIT_MS = 3000;
 
-/** 运行时已作废（stop / 移除云电脑 / 关联被换掉）：在飞的这一次就此收手，不再发起任何助手调用 */
+/** 运行时已作废（stop / 移除互联电脑 / 关联被换掉）：在飞的这一次就此收手，不再发起任何助手调用 */
 class RunAborted extends Error {}
 
 function sha256(data: Buffer): string {
@@ -511,7 +511,7 @@ export class MirrorService {
   // 共享 / 停止共享 / 立刻同步 / 状态（IPC）
   // ---------------------------------------------------------------------------
 
-  /** 共享状态（整份）；顺手按配置刷新云电脑的显示名 */
+  /** 共享状态（整份）；顺手按配置刷新互联电脑的显示名 */
   async links(): Promise<CloudLinkView[]> {
     const config = await loadRemoteConfig(this.deps.configPath).catch(() => null);
     for (const rt of this.runtimes.values()) {
@@ -582,7 +582,7 @@ export class MirrorService {
   }
 
   /**
-   * 停止共享：先在本机标 pendingUnlink 并停止上传（原子写），再删云电脑上的整个关联。
+   * 停止共享：先在本机标 pendingUnlink 并停止上传（原子写），再删互联电脑上的整个关联。
    * deleted = 已经删了；false = 连不上，记着，退避重试（状态 pending-unlink）
    */
   async unlink(args: CloudUnlinkArgs): Promise<CloudUnlinkResult> {
@@ -603,7 +603,7 @@ export class MirrorService {
     return { ok: true, deleted: !this.runtimes.has(args.localWorkspaceId) };
   }
 
-  /** 本地工作区被移除：共享着就停止共享（删云电脑上的副本，连不上就记着） */
+  /** 本地工作区被移除：共享着就停止共享（删互联电脑上的副本，连不上就记着） */
   async onWorkspaceRemoved(localWorkspaceId: string): Promise<void> {
     if (!this.runtimes.has(localWorkspaceId)) return;
     await this.unlink({ localWorkspaceId });
@@ -620,7 +620,7 @@ export class MirrorService {
     await this.runNow(rt);
   }
 
-  /** 一台云电脑从配置里移除了（setup-service 已从 remote.json 删掉这些关联）：本机这一侧收摊，云电脑上不动 */
+  /** 一台互联电脑从配置里移除了（setup-service 已从 remote.json 删掉这些关联）：本机这一侧收摊，互联电脑上不动 */
   async dropComputer(computerId: string): Promise<void> {
     for (const rt of [...this.runtimes.values()]) {
       if (rt.link.computerId === computerId) await this.dispose(rt);
@@ -751,12 +751,12 @@ export class MirrorService {
     const rejectedBefore = new Set(rt.rejected.keys());
     let ssh: string | null = null;
     try {
-      // 读不出配置（读盘出错）是暂时的失败，不是「云电脑没了」：走 catch 的退避，什么都不删、不收摊
+      // 读不出配置（读盘出错）是暂时的失败，不是「互联电脑没了」：走 catch 的退避，什么都不删、不收摊
       const config = await loadRemoteConfig(this.deps.configPath);
       this.ensureLive(rt);
       const host = config?.hosts.find((candidate) => candidate.id === rt.link.computerId);
       if (config === null || host === undefined || !config.links.some((link) => link.linkId === rt.link.linkId)) {
-        // 云电脑或这条关联已经不在配置里了（移除时 setup-service 会通知；这里兜底）：本机收摊，云电脑上不动
+        // 互联电脑或这条关联已经不在配置里了（移除时 setup-service 会通知；这里兜底）：本机收摊，互联电脑上不动
         await this.dispose(rt);
         this.emit();
         return;
@@ -1197,7 +1197,7 @@ export class MirrorService {
   }
 
   /**
-   * 这次运行的运行时还作数吗：作废（stop / 移除云电脑 / 停止共享删完）或被同一个工作区的新关联换掉了 → 抛 RunAborted。
+   * 这次运行的运行时还作数吗：作废（stop / 移除互联电脑 / 停止共享删完）或被同一个工作区的新关联换掉了 → 抛 RunAborted。
    * 每次发起助手调用前查一次（call 里），await 之后要据此做决定的地方也查
    */
   private ensureLive(rt: LinkRuntime): void {

@@ -75,7 +75,7 @@ describe("本机缓存先显示（chunk.cached）", () => {
     cached: { confirmedAt },
   });
 
-  it("还什么都没显示时用缓存：记录画出来、不再「读取中」，记下确认时刻；云电脑回了真的就整份换掉、清掉确认时刻", () => {
+  it("还什么都没显示时用缓存：记录画出来、不再「读取中」，记下确认时刻；互联电脑回了真的就整份换掉、清掉确认时刻", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
     strictEqual(data.loading, false);
     strictEqual(data.cachedAt, 1234);
@@ -96,7 +96,7 @@ describe("本机缓存先显示（chunk.cached）", () => {
     strictEqual(data.failure, null);
   });
 
-  it("只显示着缓存时云电脑说不在了（missing）：缓存那份清掉，与没有缓存时打开一条不在了的会话一样", () => {
+  it("只显示着缓存时互联电脑说不在了（missing）：缓存那份清掉，与没有缓存时打开一条不在了的会话一样", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached([user("a", "缓存的")], 1234));
     data = mergeRemoteRead(data, { ok: false, failure: "missing", detail: "the owner stopped sharing this session" });
     strictEqual(data.records.length, 0);
@@ -323,7 +323,7 @@ describe("remoteTargetOfCloudCard（read_others 卡的「只读打开」）", ()
     roundCount: 3,
   };
 
-  it("别人在云电脑上的会话：带 notMine（署名人），打开即只读", () => {
+  it("别人在互联电脑上的会话：带 notMine（署名人），打开即只读", () => {
     const target = remoteTargetOfCloudCard(card);
     deepStrictEqual(target.notMine, { kind: "person", name: "Sam Lee" });
     strictEqual(target.mirror, undefined);
@@ -409,7 +409,7 @@ describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12
     ["确认过、没在跑，后来连不上", mergeRemoteRead(confirmed(null), offline)],
   ];
 
-  it("R2：没被云电脑这次确认过的内容（读取中 / 缓存 / 连不上），谁的都只说「上次看到时还没有结果」", () => {
+  it("R2：没被互联电脑这次确认过的内容（读取中 / 缓存 / 连不上），谁的都只说「上次看到时还没有结果」", () => {
     for (const [name, data] of views) {
       for (const owner of ["mine", "others", "mirror"] as const) strictEqual(remoteUnansweredCalls(data, owner), "unseen", `${name} × ${owner}`);
     }
@@ -430,7 +430,7 @@ describe("remoteUnansweredCalls：没等到结果的那几步怎么说（2026-12
     strictEqual(remoteUnansweredCalls(confirmed(TURN), "mirror"), "ended");
   });
 
-  it("R4：缓存 → 云电脑确认，自己换成真状态；确认过的又连不上 → 回到没看到结果", () => {
+  it("R4：缓存 → 互联电脑确认，自己换成真状态；确认过的又连不上 → 回到没看到结果", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, cached);
     strictEqual(remoteUnansweredCalls(data, "mine"), "unseen");
     data = mergeRemoteRead(data, offline);

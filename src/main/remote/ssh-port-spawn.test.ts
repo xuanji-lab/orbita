@@ -1,5 +1,5 @@
 /**
- * 带端口的云电脑（dev@gpubox:2201）：本机为它 spawn 的每一条 ssh 都带 `-p 2201`、目标是不带端口的 dev@gpubox（2026-12-24）。
+ * 带端口的互联电脑（dev@gpubox:2201）：本机为它 spawn 的每一条 ssh 都带 `-p 2201`、目标是不带端口的 dev@gpubox（2026-12-24）。
  *
  * 把 node:child_process 的 spawn 换成只记参数的替身（ssh-exec.ts 与 local-run.ts 都从它 spawn），然后走生产的默认执行器：
  * 设置服务（探测、读主机指纹、邀请同事、列目录、登记工作区）、流式跟读、第一次连的读主机密钥（ssh -G）。
@@ -49,7 +49,7 @@ function tail(args: readonly string[]): string[] {
   return args.slice(Math.max(0, dash - 2), dash + 2);
 }
 
-test("带端口的云电脑：设置服务、流式跟读、读主机密钥的每一条 ssh 都是 -p 2201 -- dev@gpubox，没有一条的参数里还留着 :2201", async () => {
+test("带端口的互联电脑：设置服务、流式跟读、读主机密钥的每一条 ssh 都是 -p 2201 -- dev@gpubox，没有一条的参数里还留着 :2201", async () => {
   const root = await mkdtemp(join(tmpdir(), "orbita-port-spawn-"));
   try {
     const configPath = join(root, "config", "remote.json");
@@ -91,7 +91,7 @@ test("带端口的云电脑：设置服务、流式跟读、读主机密钥的�
   }
 });
 
-test("不带端口的云电脑：命令行同以前，没有 -p", async () => {
+test("不带端口的互联电脑：命令行同以前，没有 -p", async () => {
   spawned.length = 0;
   const root = await mkdtemp(join(tmpdir(), "orbita-port-spawn-"));
   try {

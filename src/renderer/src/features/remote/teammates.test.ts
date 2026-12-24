@@ -240,7 +240,7 @@ describe("notesToMarkSeen（同伴页：留言只在留言页签显示着时才�
   });
 });
 
-describe("连不上的云电脑（2026-12-20：同伴一行、同伴页带上旧名单的规矩）", () => {
+describe("连不上的互联电脑（2026-12-20：同伴一行、同伴页带上旧名单的规矩）", () => {
   const HOUR = 3_600_000;
   const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
   const roster = { items: [note(SAM, ME)], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };

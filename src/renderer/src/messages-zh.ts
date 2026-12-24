@@ -5228,7 +5228,7 @@ export const zh: Messages = {
       stepRetention: (defaultDays, days) =>
         `Claude Code 默认会删除超过 ${defaultDays} 天的会话，团队在这台服务器上的会话也一样。把这个账号的保留天数设为 ${days}，让它们能保留得久得多：`,
     },
-    // 添加云电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
+    // 添加互联电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
     connect: {
       connect: "连接",
       retry: "再试一次",
@@ -5255,7 +5255,7 @@ export const zh: Messages = {
       claude: (computer) => `连上了，但${spaced(computer)}上没找到 Claude Code。装好之后才能在上面对话。`,
       loginExpired: (computer) => `连上了，但${spaced(computer)}上的 Claude Code 登录已过期。到${spaced(computer)}上重新登录 Claude Code。`,
     },
-    // ———— 添加云电脑：一处、四步（2026-12-24） ————
+    // ———— 添加互联电脑：一处、四步（2026-12-24） ————
     join: {
       back: "互联",
       title: (computer) => `加入 ${computer}`,
@@ -5298,10 +5298,10 @@ export const zh: Messages = {
     details: "详情",
     hideDetails: "收起详情",
     renameMe: "改我的名字",
-    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与云电脑状态各是一张卡
+    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与互联电脑状态各是一张卡
     peopleCount: (n) => `${n} 人`,
     address: "地址",
-    // 云电脑跑的系统（列表行上的图标的提示、状态卡里的一行）；还没连上过、看不出来的是「系统未知」
+    // 互联电脑跑的系统（列表行上的图标的提示、状态卡里的一行）；还没连上过、看不出来的是「系统未知」
     osLabel: "系统",
     os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "鸿蒙", unknown: "系统未知" },
     status: {

@@ -1,5 +1,5 @@
 /**
- * 远程会话的对话区：共享工作区里云电脑上的一条 Claude Code 会话，在主对话区打开。
+ * 远程会话的对话区：共享工作区里互联电脑上的一条 Claude Code 会话，在主对话区打开。
  *
  * **不另写一套消息列表**：把读到的记录装进一个 ChatSession 形状（本地会话那一份的副本，往来记录、运行态、
  * 草稿换成远程的，凡是会碰本地会话的动作一律换成空操作），交给同一个 ChatView 渲染——消息、工具行、
@@ -12,10 +12,10 @@
  *   没有停；主进程也拒发话 / 停。我的会话（含我在另一台电脑上开的，同一个身份）照常发、停。
  * - 一条会话同一时间只跑一轮：我的会话有一轮在跑是正常的运行态 + 停（我另一台电脑发的也一样）。这一版不排队。
  * - 别人发的话在气泡上方标名字；经 Orca / 命令行发的没有署名，不标。
- * - 云电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
- * - 新开：客户端生成 UUID，第一句话发出去才在云电脑上建会话。
+ * - 互联电脑上的 Claude Code 免确认执行：输入框底栏常驻一句「发出去直接执行」。
+ * - 新开：客户端生成 UUID，第一句话发出去才在互联电脑上建会话。
  *
- * 镜像会话（target.mirror：某人本机会话经云电脑同步来的只读副本，2026-12-19）同一个组件：
+ * 镜像会话（target.mirror：某人本机会话经互联电脑同步来的只读副本，2026-12-19）同一个组件：
  * - 「看得见取决于记录在哪，能不能动取决于它在哪跑」：主进程拒发话 / 停；别人的副本同上不画输入框（留言小框 + 在谁的电脑上跑那一句），
  *   我另一台电脑上的副本仍是停用的输入框并写明原因；
  * - 副本里是 Orbita 自己的记录（界碑、通道标记、文件账三件都在，回退已折叠）：按本地会话同一份 splitRecords 分槽；
@@ -82,7 +82,7 @@ export function RemoteChat(props: {
   target: RemoteChatTarget;
   /** 新开的会话第一句发出去之后：调用方把 isNew 翻掉（侧栏高亮、胶囊标题跟着变） */
   onCreated: () => void;
-  /** 登录不可用时的出口：去设置 › 云电脑 */
+  /** 登录不可用时的出口：去设置 › 互联 */
   onOpenCloudSettings: () => void;
   /**
    * 留言：别人的会话里输入框的位置是「给他留言」的小框（写给他、关于这条，2026-12-24）；
@@ -91,7 +91,7 @@ export function RemoteChat(props: {
   notes: {
     aboutCount: number;
     /**
-     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台云电脑的名册里；
+     * 能给谁留言：这条是别人的（含镜像、归档了的副本——都只读），而开它的人在这台互联电脑的名册里；
      * App 按当下的快照查（会话的署名 id），查不到是 null，只留「只能看」那一句
      */
     leaveTo: { name: string } | null;
@@ -115,7 +115,7 @@ export function RemoteChat(props: {
     [target.host, target.dir, target.sessionId, mirrorLink],
   );
   const mirror = target.mirror;
-  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按云电脑 + 共享工作区记在这台电脑上
+  // 模型与思考档（remote-choice.ts）：只有我自己的会话能发话，也只有它出这两个选择；按互联电脑 + 共享工作区记在这台电脑上
   const choosable = remoteChoosable(target);
   const [choice, setChoiceState] = useState<RemoteChoice>(() => remoteChoiceOf(target.host, target.dir));
   useEffect(() => setChoiceState(remoteChoiceOf(target.host, target.dir)), [target.host, target.dir]);
@@ -134,7 +134,7 @@ export function RemoteChat(props: {
     return api.remote.watch(ref, (update) => setData((current) => mergeRemoteRead(current, update.result)));
   }, [ref, target.isNew, watchNonce]);
 
-  // 刚发出去、还没落进云电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
+  // 刚发出去、还没落进互联电脑记录的那句（remote-echo.ts）：按会话记在模块里，离开再回来还在
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const echo = echoOf(ref);
   const setEcho = (next: RemoteEcho | null): void => {
@@ -177,7 +177,7 @@ export function RemoteChat(props: {
     setDraft(echo.text);
     setPutBackFor(echo.turnId);
   }, [echo, echoNow, putBackFor, draft]);
-  // 运行态：云电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
+  // 运行态：互联电脑说的为准；还没说就用发话回的回合 id（停止键马上能用）
   const shown = useMemo(() => {
     const turnNow = turnWithEcho(data, echo, echoNow);
     return turnNow === data.turn ? data : { ...data, turn: turnNow };
@@ -197,7 +197,7 @@ export function RemoteChat(props: {
       .then((result) => {
         if (result.started) {
           noteSentChoice(ref, result.turnId, choice);
-          // 这句马上画在对话最后，直到云电脑的记录里有了它（不先消失再出现）
+          // 这句马上画在对话最后，直到互联电脑的记录里有了它（不先消失再出现）
           setEcho(startEcho(dataRef.current, { turnId: result.turnId, text }, Date.now()));
           setDraft("");
           if (target.isNew) props.onCreated();
@@ -290,7 +290,7 @@ export function RemoteChat(props: {
   };
 
   const authors = useMemo(() => ({ authors: data.authors, me: target.me }), [data.authors, target.me]);
-  // 没等到结果的那几步怎么说：只有云电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
+  // 没等到结果的那几步怎么说：只有互联电脑这次确认过、没在跑的我自己的会话才是「被你打断」（remote-chat.ts）
   const unanswered = remoteUnansweredCalls(data, mirror !== undefined ? "mirror" : target.notMine !== undefined ? "others" : "mine");
   return (
     <RemoteAuthorsContext.Provider value={authors}>
@@ -387,7 +387,7 @@ function remoteSession(
 }
 
 /**
- * 输入框底栏：固定的「Claude Code · 云电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
+ * 输入框底栏：固定的「Claude Code · 互联电脑名」（替换本地的模型芯片）、免确认的常驻说明、fixture 角标。
  * 镜像会话换成「只读 · 在 X 的电脑上运行」（没有免确认那一句：这里什么都不会执行）
  */
 function RemoteBar(props: {
@@ -445,8 +445,8 @@ function RemoteBar(props: {
 }
 
 /**
- * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是云电脑上的 Claude Code 认的。
- * 第一项是「这台云电脑的默认」（什么都不传）
+ * 模型与思考档：同本地输入框底栏的模型芯片与思考档芯片（Chip + 朝上开的 Menu），选项是互联电脑上的 Claude Code 认的。
+ * 第一项是「这台互联电脑的默认」（什么都不传）
  */
 function RemoteChoosers(props: { host: string; value: RemoteChoice; onChange: (next: RemoteChoice) => void }) {
   const t = useT();
@@ -640,8 +640,8 @@ function RemoteNotices(props: {
         />
       )}
       {/*
-        登录不可用：上一回合以认证失败结束（turnFailure auth），或这一句因为云电脑上的登录明确过期没起来（no-login）——
-        同一处、同一句指引，带去设置 › 云电脑的入口。输入框不因此停用，草稿留着，修好登录直接重发
+        登录不可用：上一回合以认证失败结束（turnFailure auth），或这一句因为互联电脑上的登录明确过期没起来（no-login）——
+        同一处、同一句指引，带去设置 › 互联的入口。输入框不因此停用，草稿留着，修好登录直接重发
       */}
       {authDetail !== null && (
         <DetailNotice
@@ -653,7 +653,7 @@ function RemoteNotices(props: {
           exit={{ label: t.remoteChat.openCloudSettings, onClick: props.onOpenCloudSettings }}
         />
       )}
-      {/* 还没在这台云电脑上起名（侧栏本来就不让没起名的人进来，这里接住名册被清过等少见情况）：带去起名 */}
+      {/* 还没在这台互联电脑上起名（侧栏本来就不让没起名的人进来，这里接住名册被清过等少见情况）：带去起名 */}
       {noName && (
         <DetailNotice
           tone="bad"
@@ -688,7 +688,7 @@ function RemoteNotices(props: {
           {props.undelivered.putBack === null ? t.remoteChat.echoUndeliveredBack(props.host) : t.remoteChat.echoUndelivered(props.host)}
         </Notice>
       )}
-      {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进云电脑上的会话 */}
+      {/* 没写完就停了：半截回复留在上面（画成停下时的样子），这里说清它没进互联电脑上的会话 */}
       {data.turn === null && data.partial?.stopped === true && <Notice icon="square">{t.remoteChat.partialStopped}</Notice>}
       {problem !== null &&
         !noLogin &&
@@ -750,7 +750,7 @@ function MirrorNotices(props: {
           />
         )
       )}
-      {/* 连不上云电脑时不说主人在不在线（看不到；上面那句已经说了连不上） */}
+      {/* 连不上互联电脑时不说主人在不在线（看不到；上面那句已经说了连不上） */}
       {!gone && !unsupported && !state.ownerOnline && failure?.failure !== "offline" && <Notice icon="info">{t.remoteMirror.ownerOffline(who, relativeTime(state.syncedAt, t))}</Notice>}
       {mirror.mine && <Notice icon="lock">{t.remoteMirror.readOnly(where)}</Notice>}
     </>

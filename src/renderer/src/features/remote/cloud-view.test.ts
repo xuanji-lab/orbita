@@ -58,7 +58,7 @@ const computer = (over: Partial<CloudComputer> = {}): CloudComputer => ({
   ...over,
 });
 
-describe("云电脑状态：一件事、一个小点、一句话", () => {
+describe("互联电脑状态：一件事、一个小点、一句话", () => {
   it("先后：还在连 → 连不上 → 没有 python3 → 还没起名 → 没装 Claude Code → 登录过期 → 看不出 → 一切正常", () => {
     strictEqual(statusFactOf(undefined).kind, "checking");
     deepStrictEqual(statusFactOf(offline), { kind: "offline", reason: "timeout", slow: false });

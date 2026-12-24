@@ -368,7 +368,7 @@ export function elapsedText(ms: number, t: Messages): string {
   return t.subSessions.elapsedS(total % 60);
 }
 
-// ───────────────────────── 交给云电脑的那些（handoff_to_cloud，2026-12-21） ─────────────────────────
+// ───────────────────────── 交给互联电脑的那些（handoff_to_cloud，2026-12-21） ─────────────────────────
 //
 // 与本机子会话同列、同分组：状态按交接的账映射到行状态（卡住等回答 = 在问你，同本机子会话的 question）；
 // 连不上不是状态，是第二行的一句话（「连不上 · 上次查到 …」），状态仍是上次查到的那个。
@@ -409,7 +409,7 @@ export function handoffSecondLine(
     case "done":
       return line(view.lastLine ?? t.subSessions.rowStatus.done, "quiet");
     case "failed":
-      // 分类是主信号；云电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
+      // 分类是主信号；互联电脑上的原文（多半是英文）进行的悬停提示，不替换可读原因（同 channelEndText）
       return line(view.failure?.code === "auth" ? words.failedAuth(view.host) : words.failed(view.host), "danger");
     default:
       return line(view.stoppedBy === "agent" ? words.stoppedByAgent : t.subSessions.stoppedByYou, "quiet");

@@ -15,13 +15,13 @@
  * 配置文件每次同步现读：手改 remote.json 不用重启。文件被删 → 推一次 null，之后继续等它回来。
  * 同步去重：上一次还没完就又到点了，共享同一个 Promise（ssh 有连接复用，但没必要叠着跑）。
  *
- * 留言（notes.ts）跟着同一次同步回来：这里按云电脑缓存上次读到的留言（list 带指纹，没变助手只回 unchanged），
- * 并给每条盖上本机记的看过（<configDir>/remote-notes-seen.json）。标看过（markNotesSeen）不连云电脑：
+ * 留言（notes.ts）跟着同一次同步回来：这里按互联电脑缓存上次读到的留言（list 带指纹，没变助手只回 unchanged），
+ * 并给每条盖上本机记的看过（<configDir>/remote-notes-seen.json）。标看过（markNotesSeen）不连互联电脑：
  * 记下、重新盖一遍、推给订阅者。
  *
- * 连不上时照样列（2026-12-20）：每台云电脑同步上时把它那一份存在本机（last-sync.ts）；应用启动后第一次同步拿它当
- * 「上一份」，于是连不上的云电脑照样列出上次同步到的工作区、会话与留言（标 offline、上次同步于多久前，见
- * source.ts 的 offlineWorkspace）。连上了就整份换成真的，不合并。同步上时顺手清掉本机缓存里这台云电脑上已经
+ * 连不上时照样列（2026-12-20）：每台互联电脑同步上时把它那一份存在本机（last-sync.ts）；应用启动后第一次同步拿它当
+ * 「上一份」，于是连不上的互联电脑照样列出上次同步到的工作区、会话与留言（标 offline、上次同步于多久前，见
+ * source.ts 的 offlineWorkspace）。连上了就整份换成真的，不合并。同步上时顺手清掉本机缓存里这台互联电脑上已经
  * 不在名单里的会话（view-cache.ts 的 pruneHost）。
  */
 import { dirname, join } from "node:path";
@@ -36,7 +36,7 @@ import { syncRemote, type HostListing } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
 
-/** 一台云电脑最近一次没同步上的原因（细分码 + ssh / 助手的原话，已截断） */
+/** 一台互联电脑最近一次没同步上的原因（细分码 + ssh / 助手的原话，已截断） */
 export interface RemoteHostFailure {
   reason: CloudUnreachable;
   detail: string;
@@ -57,7 +57,7 @@ export interface RemoteServiceDeps {
   heartbeatMs?: number;
   /** 本机记「看过哪些留言」的文件；默认与 remote.json 同目录的 remote-notes-seen.json */
   notesSeenPath?: string;
-  /** 每台云电脑上一次同步到的那份（连不上 / 重启后照样列）；不给 = 只记在内存里（老测试） */
+  /** 每台互联电脑上一次同步到的那份（连不上 / 重启后照样列）；不给 = 只记在内存里（老测试） */
   lastSync?: LastSyncStore | null;
   /** 远程会话的本机缓存：同步上时清掉已经不在名单里的会话；不给 = 不清 */
   viewCache?: ViewCache | null;
@@ -72,7 +72,7 @@ export class RemoteService {
   };
   /** 本机存的「上次同步」读过了没有（只在启动后第一次同步时当「上一份」用） */
   private storedLoaded = false;
-  /** 云电脑 id → 上次按它清本机缓存时的名单指纹（名单没变不再清） */
+  /** 互联电脑 id → 上次按它清本机缓存时的名单指纹（名单没变不再清） */
   private readonly pruned = new Map<string, string>();
   private snapshot: RemoteSnapshot | null = null;
   /** 区分「还没同步过」与「同步过、结果是 null（配置没了）」 */
@@ -88,7 +88,7 @@ export class RemoteService {
   /** 订阅者：key 是 IPC 层的 webContents（对象身份），value 是推快照的口子 */
   private readonly subscribers = new Map<object, SnapshotSink>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** 各台云电脑上次读到的留言（键 = host.id）：list 带它的指纹，没变助手不重传 */
+  /** 各台互联电脑上次读到的留言（键 = host.id）：list 带它的指纹，没变助手不重传 */
   private readonly notesCache = new Map<string, HostNotes>();
   private readonly seen: NotesSeenStore;
 
@@ -175,7 +175,7 @@ export class RemoteService {
     return this.syncedAt;
   }
 
-  /** 最近一次同步里没连上的云电脑（主机名 → 原因）；连上的不在里面 */
+  /** 最近一次同步里没连上的互联电脑（主机名 → 原因）；连上的不在里面 */
   get hostFailures(): ReadonlyMap<string, RemoteHostFailure> {
     return this.failures;
   }
@@ -189,7 +189,7 @@ export class RemoteService {
   }
 
   /**
-   * 把一些留言记成看过（打开留言视图时看得见的那些）：只写本机，不连云电脑。有变化就重新盖一遍看过、推给所有订阅者。
+   * 把一些留言记成看过（打开留言视图时看得见的那些）：只写本机，不连互联电脑。有变化就重新盖一遍看过、推给所有订阅者。
    * 工作区不在快照里、我还没起名：什么都不做
    */
   async markNotesSeen(args: RemoteNotesSeenArgs): Promise<void> {
@@ -211,8 +211,8 @@ export class RemoteService {
   }
 
   /**
-   * 启动后第一次同步之前：本机存的每台云电脑「上次同步」拼成一份「上一份快照」（连不上的照样列）；
-   * 顺手删掉 remote.json 里已经没有的云电脑的那一份。之后不再读（内存里的就是最新的）
+   * 启动后第一次同步之前：本机存的每台互联电脑「上次同步」拼成一份「上一份快照」（连不上的照样列）；
+   * 顺手删掉 remote.json 里已经没有的互联电脑的那一份。之后不再读（内存里的就是最新的）
    */
   private async storedSnapshot(config: RemoteConfig): Promise<RemoteSnapshot | null> {
     const store = this.deps.lastSync;
@@ -228,7 +228,7 @@ export class RemoteService {
   }
 
   /**
-   * 同步上了的云电脑：它那一份存到本机（后台写）；名单变了就按它清本机缓存里已经不在的会话（后台）。
+   * 同步上了的互联电脑：它那一份存到本机（后台写）；名单变了就按它清本机缓存里已经不在的会话（后台）。
    * 到了上限的工作区不清（见 view-cache.ts 的 pruneHost）
    */
   private remember(next: RemoteSnapshot, syncedAt: number, listed: readonly { host: RemoteHostConfig; listing: readonly HostListing[] }[]): void {
@@ -325,7 +325,7 @@ export class RemoteService {
   }
 }
 
-/** 一台云电脑一个工作区里列出来的会话 → 本机缓存的键（与 chat-service 打开时的口径一致） */
+/** 一台互联电脑一个工作区里列出来的会话 → 本机缓存的键（与 chat-service 打开时的口径一致） */
 function cacheKeysOf(hostId: string, workspace: RemoteWorkspace): ViewCacheKey[] {
   return workspace.sessions.map((session) => ({ hostId, dir: workspace.dir, sessionId: session.id, linkId: session.origin?.linkId ?? null }));
 }

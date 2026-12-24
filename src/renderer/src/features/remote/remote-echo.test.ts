@@ -1,5 +1,5 @@
 /**
- * 刚发出去的那句（remote-echo.ts）：发话成功到云电脑记录里有它之间一直画着、只有一份、位置不动；运行态马上出来；
+ * 刚发出去的那句（remote-echo.ts）：发话成功到互联电脑记录里有它之间一直画着、只有一份、位置不动；运行态马上出来；
  * 这一轮结束了记录里始终没有它就说没送达；离开再回来还在。读结果的形状照 fixture（同真实一支）：
  * 发话成功后先是回合在跑、记录里还没有那一行，过几秒那一行与开场在写的回复一起出现。
  */
@@ -57,7 +57,7 @@ describe("发出去到落进记录的空档（A1 / A2 / A3）", () => {
   test("发话成功那一刻起就画在最后、运行态用发话回的回合 id；记录里有了就换成真记录，同一个位置、只有一份", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     let echo: RemoteEcho | null = send(data, "把引理编号按出现顺序重排");
-    // 发话回来之后、下一次读还没回来：记录里没有它，云电脑也还没说在跑
+    // 发话回来之后、下一次读还没回来：记录里没有它，互联电脑也还没说在跑
     let shown = view(data, echo, T0 + 10);
     assert.deepEqual(shown.users, ["整理附录 B 的引理编号", "把引理编号按出现顺序重排"]);
     assert.equal(shown.running, TURN.turnId);
@@ -92,7 +92,7 @@ describe("发出去到落进记录的空档（A1 / A2 / A3）", () => {
     assert.equal(shown.users.filter((text) => text === "再跑一次").length, 2);
   });
 
-  test("记录里多出来的那一行字面不完全一样（云电脑那边改了空白等）：在跑的正是这一轮，也算到了，不画两份", () => {
+  test("记录里多出来的那一行字面不完全一样（互联电脑那边改了空白等）：在跑的正是这一轮，也算到了，不画两份", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(data, "第一行\n\n第二行");
     data = mergeRemoteRead(data, read([...HISTORY, user("u1", "第一行\n第二行 ", T0 + 3_000)], TURN));
@@ -134,7 +134,7 @@ describe("没送到 / 离开再回来（A5）", () => {
     assert.equal(echoPhase(echo, data, T0 + 600), "delivered");
   });
 
-  test("一直没看到它在跑、云电脑说没有回合：宽限之内照旧等（可能是发话前就在路上的那次读），过了宽限算没送达", () => {
+  test("一直没看到它在跑、互联电脑说没有回合：宽限之内照旧等（可能是发话前就在路上的那次读），过了宽限算没送达", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(data, "秒退");
     data = mergeRemoteRead(data, read(HISTORY, null));
@@ -169,12 +169,12 @@ describe("没送到 / 离开再回来（A5）", () => {
 });
 
 describe("空档里停掉（D1）", () => {
-  // 读结果照 fixture：发话后 700 ms 停，那一行还没落下来（FIXTURE_USER_DELAY_MS 之前），停了之后云电脑没有回合、也没有那一行
+  // 读结果照 fixture：发话后 700 ms 停，那一行还没落下来（FIXTURE_USER_DELAY_MS 之前），停了之后互联电脑没有回合、也没有那一行
   test("停的回音一到运行态马上收起；下一次确认过的读没有回合、没有这一行，就说没送达，不等宽限", () => {
     const before = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     let echo = send(before, "空档里停掉");
     assert.equal(view(before, echo, T0 + 700).running, TURN.turnId);
-    // 回音到的时候手上还是发话前那份（云电脑还没确认过这一轮在跑）
+    // 回音到的时候手上还是发话前那份（互联电脑还没确认过这一轮在跑）
     echo = echoStopAnswered(echo, TURN.turnId, before);
     let shown = view(before, echo, T0 + 800);
     assert.equal(shown.running, null);
@@ -218,7 +218,7 @@ describe("空档里停掉（D1）", () => {
     assert.equal(echoStopAnswered(echo, "ffffffffffff", data), echo);
   });
 
-  test("没停、这一轮自己结束且云电脑报了失败：照旧马上没送达（不受停的规则影响）", () => {
+  test("没停、这一轮自己结束且互联电脑报了失败：照旧马上没送达（不受停的规则影响）", () => {
     let data = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(data, "自己失败");
     data = mergeRemoteRead(data, read(HISTORY, null, { turnFailure: { turnId: TURN.turnId, code: "failed", detail: "error: unknown model" } }));
@@ -228,9 +228,9 @@ describe("空档里停掉（D1）", () => {
   });
 });
 
-describe("发话时手上的记录落后于云电脑（D3）", () => {
+describe("发话时手上的记录落后于互联电脑（D3）", () => {
   test("下一次读带来发话前就在的用户消息（别的设备说的），我的回合在跑、那一行没落下：照旧画着那句", () => {
-    // 发话时显示着 [u0, a0]；云电脑上其实已经有 [u0, a0, u1, a1]（u1 是这一轮开始之前别的设备发的）
+    // 发话时显示着 [u0, a0]；互联电脑上其实已经有 [u0, a0, u1, a1]（u1 是这一轮开始之前别的设备发的）
     const stale = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(stale, "我这句");
     const behind = [...HISTORY, user("u1", "另一台设备上说的", T0 - 60_000), reply("a1", "收到。")];
@@ -249,7 +249,7 @@ describe("发话时手上的记录落后于云电脑（D3）", () => {
     assert.equal(shown.users.filter((text) => text.startsWith("我这句")).length, 1);
   });
 
-  test("云电脑不知道这一轮几时开始（startedAt = 0）：只认内容对得上的", () => {
+  test("互联电脑不知道这一轮几时开始（startedAt = 0）：只认内容对得上的", () => {
     const stale = mergeRemoteRead(EMPTY_REMOTE_CHAT, read(HISTORY, null));
     const echo = send(stale, "我这句");
     const unknownStart = (records: TranscriptItem[]): RemoteReadResult => read(records, null, { turn: { ...TURN, by: ME, startedAt: 0 } });

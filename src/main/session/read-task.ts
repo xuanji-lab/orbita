@@ -451,7 +451,7 @@ function cardOf(meta: SessionMeta, mode: ReadTaskCard["mode"], roundCount: numbe
  * 被减掉这件事：截断不能是悄悄的。footer 接在最后、计入预算（read_others 用它收尾引文）。
  * 没有轮 = null（各调用方自己说「还没有消息」）。
  *
- * 头部由调用方给：read_task 是本机 task 的 meta，read_others 是云电脑上那条会话的署名与来历
+ * 头部由调用方给：read_task 是本机 task 的 meta，read_others 是互联电脑上那条会话的署名与来历
  * （main/remote/read-others.ts）——两处共用这一份目录 / 轮窗 / 预算，不各写一份。
  */
 export function briefingText(

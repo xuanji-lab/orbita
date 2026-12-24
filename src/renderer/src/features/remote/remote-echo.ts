@@ -1,9 +1,9 @@
 /**
- * 远程会话里刚发出去的那句（2026-12-21）。云电脑上的 claude -p 起来要几秒，起来之后才把用户那一行写进会话文件；
- * 在那之前云电脑的记录里没有它。以前发出去就清了输入框、等重看把它带回来，中间那几秒这句话哪儿都没有
+ * 远程会话里刚发出去的那句（2026-12-21）。互联电脑上的 claude -p 起来要几秒，起来之后才把用户那一行写进会话文件；
+ * 在那之前互联电脑的记录里没有它。以前发出去就清了输入框、等重看把它带回来，中间那几秒这句话哪儿都没有
  * （用户：「发完消息先消失，过一会儿回复来了才出现」）。
  *
- * 现在：发话成功的那一刻起，这句作为我的消息画在对话最后（在正在写的回复之前），直到云电脑的记录里有了它——
+ * 现在：发话成功的那一刻起，这句作为我的消息画在对话最后（在正在写的回复之前），直到互联电脑的记录里有了它——
  * 同一个位置换成真记录，只有一份。运行态（回应中、停止键）用发话回的回合 id 立刻出来，不等下一次读。
  * 这一轮结束了（或失败了）而记录里始终没有它：这句不丢，画着、下面一句说明，可以放回输入框。
  *
@@ -20,20 +20,20 @@ export interface RemoteEcho {
   sentAt: number;
   /** 发出去那一刻已经有的用户消息：之后多出来、内容对得上的那条就是它 */
   knownUserIds: readonly string[];
-  /** 云电脑确认过这一轮在跑（读结果里的 turn 是它） */
+  /** 互联电脑确认过这一轮在跑（读结果里的 turn 是它） */
   seenRunning: boolean;
   /**
    * 停这一轮的请求已经有了回音（停了 / 本来就没在跑）时手上那份读结果；没停过是 null。
-   * 从这一刻起不再用发话回的回合 id 顶替运行态；比它新的、云电脑确认过的读结果里没有回合也没有这一行，就是没送达，不等宽限
+   * 从这一刻起不再用发话回的回合 id 顶替运行态；比它新的、互联电脑确认过的读结果里没有回合也没有这一行，就是没送达，不等宽限
    */
   stopAnsweredOn: RemoteChatData | null;
 }
 
-/** pending = 还等着它落进云电脑的记录；delivered = 记录里有了；undelivered = 这一轮结束了，记录里始终没有它 */
+/** pending = 还等着它落进互联电脑的记录；delivered = 记录里有了；undelivered = 这一轮结束了，记录里始终没有它 */
 export type RemoteEchoPhase = "pending" | "delivered" | "undelivered";
 
 /**
- * 一直没看到这一轮在跑、云电脑也说没有回合在跑：等多久才认定它没送到。发话成功时回合已经起来了（助手看到了起来的标记才回），
+ * 一直没看到这一轮在跑、互联电脑也说没有回合在跑：等多久才认定它没送到。发话成功时回合已经起来了（助手看到了起来的标记才回），
  * 正常情况下下一次读就看得到它；这段宽限只兜「起来就秒退、两次读之间就结束了」那种
  */
 export const ECHO_GRACE_MS = 20_000;
@@ -47,7 +47,7 @@ function userTextOf(record: RemoteRecord): string {
   return record.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
 }
 
-/** 云电脑这次回过话：不是读取中、不是本机缓存、没有读失败 */
+/** 互联电脑这次回过话：不是读取中、不是本机缓存、没有读失败 */
 function confirmed(data: RemoteChatData): boolean {
   return !data.loading && data.failure === null && data.cachedAt === null;
 }
@@ -63,8 +63,8 @@ export function startEcho(
 /**
  * 认它落进记录的两条规则：
  * 1. 发话那一刻不认识的用户消息里，有一条内容（空白归一后）和它一样。
- * 2. 内容对不上，但在跑的正是这一轮，且那条用户消息的时间晚于云电脑记的这一轮开始时刻（startedAt，同一台机器的钟）——
- *    这一轮在跑时只有它自己那一行会落进来；而发话时手上的记录可能落后于云电脑（显示着缓存、或上次读之后
+ * 2. 内容对不上，但在跑的正是这一轮，且那条用户消息的时间晚于互联电脑记的这一轮开始时刻（startedAt，同一台机器的钟）——
+ *    这一轮在跑时只有它自己那一行会落进来；而发话时手上的记录可能落后于互联电脑（显示着缓存、或上次读之后
  *    别的设备又说过话），那些早就在的用户消息时间都早于这一轮开始，不能拿来顶它。startedAt 不知道（0）就只认规则 1。
  */
 export function echoPhase(echo: RemoteEcho, data: RemoteChatData, now: number): RemoteEchoPhase {
@@ -83,20 +83,20 @@ export function echoPhase(echo: RemoteEcho, data: RemoteChatData, now: number): 
   return echo.seenRunning || now - echo.sentAt >= ECHO_GRACE_MS ? "undelivered" : "pending";
 }
 
-/** 停这一轮的请求有了回音（停了，或云电脑说它本来就没在跑）：记下当时手上那份读结果。停的不是这一轮就回原对象 */
+/** 停这一轮的请求有了回音（停了，或互联电脑说它本来就没在跑）：记下当时手上那份读结果。停的不是这一轮就回原对象 */
 export function echoStopAnswered(echo: RemoteEcho, turnId: string, data: RemoteChatData): RemoteEcho {
   if (echo.turnId !== turnId || echo.stopAnsweredOn !== null) return echo;
   return { ...echo, stopAnsweredOn: data };
 }
 
-/** 记下「云电脑确认过这一轮在跑」；没变化回原对象 */
+/** 记下「互联电脑确认过这一轮在跑」；没变化回原对象 */
 export function observeEcho(echo: RemoteEcho, data: RemoteChatData): RemoteEcho {
   if (echo.seenRunning || !confirmed(data) || data.turn?.turnId !== echo.turnId) return echo;
   return { ...echo, seenRunning: true };
 }
 
 /**
- * 运行态用哪一轮：云电脑说的为准；它还没说（发话刚成功、下一次读还没回来）就用发话回的回合 id——
+ * 运行态用哪一轮：互联电脑说的为准；它还没说（发话刚成功、下一次读还没回来）就用发话回的回合 id——
  * 停止键马上能用，停的也正是这一轮。看到过它在跑之后、或停过它之后不再顶替（它结束了就是结束了）
  */
 export function turnWithEcho(data: RemoteChatData, echo: RemoteEcho | null, phase: RemoteEchoPhase | null): RemoteTurn | null {

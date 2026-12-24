@@ -1,7 +1,7 @@
 /**
  * 共享工作区的真实数据源：配置（主机 + 我在各台上的身份 id）→ 每台主机 ensureHelper + list → RemoteSnapshot。
  *
- * 身份按云电脑各算各的（2026-12-18）：list 带上本机记着的这台上的身份 id，助手按云电脑上的名册查回「我」
+ * 身份按互联电脑各算各的（2026-12-18）：list 带上本机记着的这台上的身份 id，助手按互联电脑上的名册查回「我」
  * （名册里没有 = 没起名 = 工作区的 me 为 null，界面只给起名入口）。不再按 Tailscale 查、不拿主机名兜底。
  *
  * 工作区名单在服务器上（~/.orbita-shared/workspaces.json，助手 list 自己读）：配了同一台主机的
@@ -19,12 +19,12 @@
  * 镜像会话（别人本机会话的只读副本，2026-12-19）：助手 list 每个共享工作区另回 mirrors（只读过 link.json 与 meta），
  * 这里翻成带 origin 的摘要、与 Claude Code 会话排在同一张表里（侧栏按 author.id 归人，主人的副本与他的云端会话同组）：
  * - 本机自己共享上去的（remote.json 的 links 里 computerId 是这台的）不进快照——它们就在本地工作区里；
- * - 时刻是云电脑的钟：按这次 list 回的 now 量出钟差（取整到 10 秒），换到本机钟；
- * - 主人在线 = 云电脑钟上离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS；不在线（或这台云电脑连不上、沿用旧快照）
+ * - 时刻是互联电脑的钟：按这次 list 回的 now 量出钟差（取整到 10 秒），换到本机钟；
+ * - 主人在线 = 互联电脑钟上离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS；不在线（或这台互联电脑连不上、沿用旧快照）
  *   时 state 一律 idle——绝不在主人不在的时候说「在跑」。
  *
- * 留言（2026-12-19，notes.ts）：同一次 list 带回来，不另调助手。list 带上次的留言文件指纹（按云电脑缓存在 notesCache），
- * 没变时助手只回 unchanged、这里沿用；名字按 list 每次都回的名册现查；时刻同副本按钟差换到本机钟。连不上的云电脑
+ * 留言（2026-12-19，notes.ts）：同一次 list 带回来，不另调助手。list 带上次的留言文件指纹（按互联电脑缓存在 notesCache），
+ * 没变时助手只回 unchanged、这里沿用；名字按 list 每次都回的名册现查；时刻同副本按钟差换到本机钟。连不上的互联电脑
  * 沿用上次同步到的那份（同会话列表）。
  */
 import { isLinkId, isReadableMirrorFormat } from "../../shared/cloud-mirror.ts";
@@ -63,7 +63,7 @@ interface HelperSession {
   state: RemoteSessionState;
   lastActiveAt: number;
   author: RemoteAuthor | null;
-  /** 智能体交给云电脑的（助手只在是的时候回 byAgent: true；老助手不回） */
+  /** 智能体交给互联电脑的（助手只在是的时候回 byAgent: true；老助手不回） */
   byAgent: boolean;
 }
 
@@ -87,7 +87,7 @@ function parseHelperSession(raw: unknown): HelperSession | null {
   };
 }
 
-/** 助手回的一条副本摘要（时刻是云电脑的钟） */
+/** 助手回的一条副本摘要（时刻是互联电脑的钟） */
 interface HelperMirror {
   id: string;
   linkId: string;
@@ -187,7 +187,7 @@ export interface RemoteSyncInput {
    */
   onHostFailure?: (host: RemoteHostConfig, failure: unknown) => void;
   /**
-   * 各台云电脑上次读到的留言（键 = remote.json 的 host.id）：list 带它的指纹，没变就沿用。
+   * 各台互联电脑上次读到的留言（键 = remote.json 的 host.id）：list 带它的指纹，没变就沿用。
    * 这里就地更新；不给 = 每次都要全量
    */
   notesCache?: Map<string, HostNotes>;
@@ -209,7 +209,7 @@ export interface HostListing {
 const HELPER_LIST_CAP = 500;
 
 /**
- * 连不上的云电脑上的一个共享工作区（old 是上一次同步到的那份）：标 offline、上次成功同步的时刻照旧；
+ * 连不上的互联电脑上的一个共享工作区（old 是上一次同步到的那份）：标 offline、上次成功同步的时刻照旧；
  * 会话不说「在跑 / 在等」（那是此刻的事，此刻看不到）、副本不说主人在线；出错的照旧（已经发生过的事）。
  * 真实数据源与 fixture 共用
  */
@@ -229,9 +229,9 @@ interface HostResult {
   /** 名册里的我；null = 没起名（或名册里没有本机记着的 id） */
   me: RemoteAuthor | null;
   workspaces: HelperWorkspace[];
-  /** 助手回 list 时云电脑的钟（老助手不回：null，副本按「主人不在线」算） */
+  /** 助手回 list 时互联电脑的钟（老助手不回：null，副本按「主人不在线」算） */
   cloudNow: number | null;
-  /** 这台云电脑的名册（留言的名字按它现查、选收件人用） */
+  /** 这台互联电脑的名册（留言的名字按它现查、选收件人用） */
   people: RemoteAuthor[];
   /** 被移除的人（只用于给他们过去的留言署名；老助手不回：空） */
   former: RemoteAuthor[];

@@ -37,7 +37,7 @@ export type FollowEvent =
   | { kind: "turn-end"; turnId: string; result: { isError: boolean; text: string } | null }
   | { kind: "ledger"; turns: LedgerTurn[] }
   | { kind: "delta"; turnId: string; messageId: string; index: number; channel: "text" | "thinking"; text: string }
-  /** t：云电脑的钟（只有跟副本时带，用来判断主人是否还在线） */
+  /** t：互联电脑的钟（只有跟副本时带，用来判断主人是否还在线） */
   | { kind: "hb"; t: number | null }
   | { kind: "bye"; reason: string }
   | { kind: "error"; code: string; message: string };

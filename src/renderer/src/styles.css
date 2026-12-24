@@ -2044,7 +2044,7 @@ button.ssp-group-toggle:hover {
   text-overflow: ellipsis;
 }
 
-/* 在哪台电脑上跑（有交给云电脑的时每行都标）：本机灰，云电脑用 accent 字；短（图标 + 主机名），不让位，标题先省略 */
+/* 在哪台电脑上跑（有交给互联电脑的时每行都标）：本机灰，互联电脑用 accent 字；短（图标 + 主机名），不让位，标题先省略 */
 .ssp-place {
   flex: none;
   max-width: 40%;
@@ -6855,7 +6855,7 @@ html {
   overflow-wrap: anywhere;
 }
 /*
- * 外来记录（镜像副本 / 云电脑会话，features/chat/foreign-transcript.tsx）里的文件引用与没同步的图：一颗不可点的小签，
+ * 外来记录（镜像副本 / 互联电脑会话，features/chat/foreign-transcript.tsx）里的文件引用与没同步的图：一颗不可点的小签，
  * 与读不到的本地图同一副骨架（三级墨、细描边）；太大没同步的一条自成一行，同样三级墨
  */
 .chat-foreign-file {
@@ -11282,7 +11282,7 @@ a.latex-setup-action {
 }
 
 /*
- * 远程会话（共享工作区里云电脑上的 Claude Code，features/remote/RemoteChat.tsx）。
+ * 远程会话（共享工作区里互联电脑上的 Claude Code，features/remote/RemoteChat.tsx）。
  * 输入框底栏：固定标记替换本地的模型芯片——同芯片的字号与次级墨，但不是按钮（点不开、不换）；
  * 「发出去直接执行」常驻但不吵：三级墨小字 + 一枚闪电；合成数据的角标只在 fixture 下出现，警示色描边小字。
  */
@@ -11419,7 +11419,7 @@ a.latex-setup-action {
   color: var(--color-danger);
 }
 
-/* 新建共享工作区：起名那一行（同本地「新建工作区」的就地命名行：文件夹槽 + InlineName；行尾是哪台云电脑） */
+/* 新建共享工作区：起名那一行（同本地「新建工作区」的就地命名行：文件夹槽 + InlineName；行尾是哪台互联电脑） */
 .shared-naming {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto;

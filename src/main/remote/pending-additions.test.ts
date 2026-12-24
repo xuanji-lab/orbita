@@ -1,5 +1,5 @@
 /**
- * 还没加完的云电脑：本机 remote-pending.json 的读写（临时目录，不碰真的配置目录）。
+ * 还没加完的互联电脑：本机 remote-pending.json 的读写（临时目录，不碰真的配置目录）。
  */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -21,7 +21,7 @@ const fp = `SHA256:${"a".repeat(42)}Q`;
 const gpubox: CloudPendingAddition = { ssh: "dev@gpubox", name: "gpubox", fingerprints: [fp], verified: null };
 const labbox: CloudPendingAddition = { ssh: "dev@labbox:2201", name: "labbox", fingerprints: [], verified: "manual" };
 
-describe("还没加完的云电脑：本机记着，重启也在", () => {
+describe("还没加完的互联电脑：本机记着，重启也在", () => {
   it("文件不在是空的；存两条、再读一个新的实例（像重启之后）照样在、顺序不变", async () => {
     const path = join(root, "a", "remote-pending.json");
     deepStrictEqual(await new PendingAdditionsStore(path).list(), []);

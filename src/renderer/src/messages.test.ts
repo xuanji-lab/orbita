@@ -30,11 +30,11 @@ const ALLOWED_LATIN = new Set([
   "OFFICECLI",
   // 其他应用的名字：共享工作区里「未署名」会话的来源（经 Orca 开的，2026-12-05）
   "Orca",
-  // 设置 › 云电脑（2026-12-05）：连云电脑的协议、身份核实用的组网产品、助手脚本要的程序名——用户照着排查要认得出
+  // 设置 › 互联（2026-12-05）：连互联电脑的协议、身份核实用的组网产品、助手脚本要的程序名——用户照着排查要认得出
   "SSH",
   "Tailscale",
   "python3",
-  // 云电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
+  // 互联电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
   // claude（Claude Code 的命令名：「运行一次 claude 并登录」）
   "VPN",
   "PowerShell",
@@ -101,7 +101,7 @@ const ALLOWED_LATIN = new Set([
   // 插件页：git 仓库地址、ssh 地址、WebSocket（协议名，原样照写）
   "git",
   "ssh",
-  // 云电脑地址带端口（2026-12-24）：带端口的 IPv6 还不支持（网络协议名，原样照写）
+  // 互联电脑地址带端口（2026-12-24）：带端口的 IPv6 还不支持（网络协议名，原样照写）
   "IPv6",
   "WebSocket",
   // 内置技能名（插件页「和智能体一起做一个」预填的 /skill: 点名，照写的字面量）
@@ -543,7 +543,7 @@ describe("界面文案走 messages（英文界面不露中文与全角标点）"
   });
 });
 
-describe("云电脑搭建引导的文案（2026-12-19）", () => {
+describe("互联电脑搭建引导的文案（2026-12-19）", () => {
   test("两条路收尾前的提醒：登录能看到什么、Claude Code 用量算谁的——中英各一句，钉死", () => {
     deepStrictEqual(
       [en.cloud.guide.noticeAccess, en.cloud.guide.noticeBilling],
@@ -580,7 +580,7 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
     strictEqual(zh.cloud.guide.stepClaude("team"), "切换到 team，按 Claude Code 的官方说明在这个账号下安装它，然后运行一次 claude 并登录。");
   });
 
-  test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何云电脑文案都不提 ssh-copy-id", () => {
+  test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何互联电脑文案都不提 ssh-copy-id", () => {
     for (const table of [en, zh]) {
       const texts = [table.cloud.next["not-found"], table.cloud.next.timeout(), table.cloud.guide.reach];
       for (const text of texts) {
@@ -594,7 +594,7 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
 });
 
 describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
-  test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查云电脑开没开", () => {
+  test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查互联电脑开没开", () => {
     strictEqual(en.cloud.reason.timeout("dev@gpubox"), "Can't reach dev@gpubox: the connection timed out.");
     strictEqual(zh.cloud.reason.timeout("dev@gpubox"), "连不上 dev@gpubox：连接超时。");
     match(en.cloud.reason.timeout("dev@gpubox", true), /^Reached dev@gpubox, .*slow or unstable/);
@@ -615,8 +615,8 @@ describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
   });
 });
 
-describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () => {
-  test("邀请消息（2026-12-24 起）：一句「打开 设置 › 云电脑 › 添加云电脑，整段贴进去」，下面一行一项：名称、地址、每一个主机指纹", () => {
+describe("一条路添加互联电脑与邀请同事的文案（2026-12-21）", () => {
+  test("邀请消息（2026-12-24 起）：一句「打开 设置 › 互联 › 添加互联电脑，整段贴进去」，下面一行一项：名称、地址、每一个主机指纹", () => {
     const fps = ["SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"];
     strictEqual(
       zh.cloud.invite.message("gpubox", "dev@gpubox:2201", fps),
@@ -671,7 +671,7 @@ describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () 
   });
 });
 
-describe("添加云电脑的四步（2026-12-24）", () => {
+describe("添加互联电脑的四步（2026-12-24）", () => {
   test("四步的名字与做完后的那一行", () => {
     deepStrictEqual(zh.cloud.join.step, { find: "找到互联电脑", verify: "确认是这台", admit: "让互联电脑认识你", name: "起个名字" });
     strictEqual(zh.cloud.join.back, "互联");

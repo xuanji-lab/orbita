@@ -1,5 +1,5 @@
 /**
- * 添加云电脑的四步（join-flow.ts）：哪一步是现在、每一步那一行说什么、第 3 步自己再看的节奏、还没加完的那一条。
+ * 添加互联电脑的四步（join-flow.ts）：哪一步是现在、每一步那一行说什么、第 3 步自己再看的节奏、还没加完的那一条。
  */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -120,7 +120,7 @@ describe("每一步那一行：做完的说确立了什么，后面的说它是�
     deepStrictEqual(STEPS.map((step) => stepLine(atAdmit, step, m)), ["Found dev@gpubox:2201.", "Matches the invitation.", null, "What the others see."]);
   });
 
-  it("标题：知道名字了是「加入 名字」（贴进来的邀请里带的、或找到的那台），否则「添加云电脑」", () => {
+  it("标题：知道名字了是「加入 名字」（贴进来的邀请里带的、或找到的那台），否则「添加互联电脑」", () => {
     strictEqual(headingOf(startProgress(), null, zh.cloud.join, zh.cloud.add), "添加互联电脑");
     strictEqual(headingOf(startProgress(), "gpubox", zh.cloud.join, zh.cloud.add), "加入 gpubox");
     strictEqual(headingOf(applyProbe(startProgress(), off("no-key"), { candidate: { ...candidate, name: "lab" } }), "gpubox", en.cloud.join, en.cloud.add), "Join lab");
@@ -218,7 +218,7 @@ describe("还没加完的那一条", () => {
     strictEqual(currentStep(applyProbe(resumed, off("no-key"))), "admit");
   });
 
-  it("列表：起好名字的才是卡片；没起名的与本机记着的是「还没加完」的行；记着的地址已经是一台云电脑了就不再列（22 与不写同一个）", () => {
+  it("列表：起好名字的才是卡片；没起名的与本机记着的是「还没加完」的行；记着的地址已经是一台互联电脑了就不再列（22 与不写同一个）", () => {
     const computers = [computer("gpubox", "dev@gpubox", true), computer("labbox", "dev@labbox", false)];
     deepStrictEqual(finishedComputers(computers).map((c) => c.id), ["gpubox"]);
     const pending = [

@@ -180,7 +180,7 @@ describe("主人归档了的副本（2026-12-19）", () => {
     deepStrictEqual(statesOf(sam?.sessions ?? [], "Me"), []);
     strictEqual(isArchivedMirror(newArchived), true);
     strictEqual(isArchivedMirror(live), false);
-    strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "云电脑上的 Claude Code 会话没有归档这回事");
+    strictEqual(isArchivedMirror(s("Sam", "idle", 1)), false, "互联电脑上的 Claude Code 会话没有归档这回事");
   });
 
   it("归档副本的行字同普通副本：主人不在线写「多久前同步」（中英）", () => {
@@ -198,14 +198,14 @@ describe("主人归档了的副本（2026-12-19）", () => {
   });
 });
 
-describe("连不上的云电脑：旧名单的说明（2026-12-20）", () => {
+describe("连不上的互联电脑：旧名单的说明（2026-12-20）", () => {
   const HOUR = 60 * 60_000;
   function ws(host: string, dir: string, connection: RemoteWorkspace["connection"]): RemoteWorkspace {
     return { id: `ws-${dir}`, host, dir, name: dir, me: "Me", connection, sessions: [], notes: { items: [], truncated: false, people: [] } };
   }
   const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
 
-  it("每台连不上的云电脑只说一次：说在它在快照里的第一个工作区；在线的不说", () => {
+  it("每台连不上的互联电脑只说一次：说在它在快照里的第一个工作区；在线的不说", () => {
     const a1 = ws("gpubox", "a1", offline(Date.now() - 2 * HOUR));
     const b1 = ws("labbox", "b1", { status: "online", syncedAt: Date.now() });
     const a2 = ws("gpubox", "a2", offline(Date.now() - 2 * HOUR));
@@ -243,7 +243,7 @@ describe("sectionNoteStays：节顶那一句只回答一次点击", () => {
   it("连不上时点了新开：那台还连不上、主区没换 → 留着", () => {
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
   });
-  it("那台连上了 → 收起（别的云电脑在线不算）", () => {
+  it("那台连上了 → 收起（别的互联电脑在线不算）", () => {
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "online")], "nav-1"), false);
     strictEqual(sectionNoteStays(refused, [ws("gpubox", "offline"), ws("labbox", "online")], "nav-1"), true);
   });

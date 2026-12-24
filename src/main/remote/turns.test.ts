@@ -277,7 +277,7 @@ describe("这一轮的模型与思考档（2026-12-21，真 python 助手 + 假 
     return (await readFile(record, "utf8")).split("\n")[0] ?? "";
   }
 
-  test("选了：argv 里是 --model <别名> --effort <档>；没选：两个都不出现（云电脑的默认）", async () => {
+  test("选了：argv 里是 --model <别名> --effort <档>；没选：两个都不出现（互联电脑的默认）", async () => {
     const rig = await makeTestRig({ FAKE_CLAUDE_SLEEP: "0" });
     try {
       const workDir = join(rig.root, "proj");

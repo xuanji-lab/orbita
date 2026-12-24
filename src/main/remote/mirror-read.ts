@@ -5,7 +5,7 @@
  * 云端布局与读者规矩见 shared/cloud-mirror.ts；读盘的那一步（只信 meta、按 meta.bytes 截、日志不见了重读 meta）
  * 在助手里（helper.ts 的「副本的读的一半」），这里拿到的已是某一次提交时的完整行。
  *
- * 为什么每一行都要再校验：mirrors/ 是能登录这台云电脑的人谁都能写的目录（没有 ACL）。本地会话的 parseLogLine 只
+ * 为什么每一行都要再校验：mirrors/ 是能登录这台互联电脑的人谁都能写的目录（没有 ACL）。本地会话的 parseLogLine 只
  * 校验 Orbita 自己的特殊记录（界碑、通道标记、文件账三件），往来消息原样当 TranscriptItem——本机日志是自己写的，
  * 这样没问题；副本里的却可能是任何东西，一条缺了 content 的「user」就能让渲染炸掉。所以先过 parseLogLine（落不落地
  * 的判定只有那一份），往来消息再逐字段校验：不认识的块丢掉、缺字段的整条丢掉、坏的 usage 去掉。
@@ -25,7 +25,7 @@ import { foldReverts, parseLogLine } from "../session/store.ts";
 import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 
-/** 副本此刻的同步状态（助手按 meta 与 link.json 回；时刻都是云电脑的钟） */
+/** 副本此刻的同步状态（助手按 meta 与 link.json 回；时刻都是互联电脑的钟） */
 export interface MirrorState {
   title: string;
   syncedAt: number;
@@ -33,7 +33,7 @@ export interface MirrorState {
   aliveAt: number;
   /** 主人那边这条此刻在跑（link.json 的 running） */
   running: boolean;
-  /** 助手回这一份时云电脑的钟 */
+  /** 助手回这一份时互联电脑的钟 */
   now: number;
 }
 
@@ -54,13 +54,13 @@ export function parseMirrorState(raw: unknown): MirrorState | null {
   return { title, syncedAt, changedAt, aliveAt, running: Reflect.get(raw, "running") === true, now };
 }
 
-/** 主人在线：云电脑的钟上，离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS */
+/** 主人在线：互联电脑的钟上，离他最近一次推送 / 心跳不到 MIRROR_OWNER_ONLINE_MS */
 export function ownerOnline(aliveAt: number, cloudNow: number): boolean {
   return cloudNow - aliveAt < MIRROR_OWNER_ONLINE_MS;
 }
 
 /**
- * 云电脑钟 − 本机钟，取整到 10 秒：把云电脑盖的时刻换到本机钟上画「多久前」。量的时候带着一次 ssh 往返的误差，
+ * 互联电脑钟 − 本机钟，取整到 10 秒：把互联电脑盖的时刻换到本机钟上画「多久前」。量的时候带着一次 ssh 往返的误差，
  * 取整让快照在钟差没变时逐字节相同（侧栏快照「没变不推」靠内容比较）
  */
 export function cloudSkew(cloudNow: number, localNow: number): number {

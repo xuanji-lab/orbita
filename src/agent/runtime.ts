@@ -774,7 +774,7 @@ function extraToolNames(
   subAgentTools: boolean,
   /** 电脑使用开着：这几件工具只在开着时注册，所以也只在开着时列给模型 */
   computerUse: boolean,
-  /** 配了云电脑：read_others 只在这时注册 */
+  /** 配了互联电脑：read_others 只在这时注册 */
   cloudSessions: boolean,
 ): string[] {
   return [
@@ -783,7 +783,7 @@ function extraToolNames(
     "add_mcp_server",
     "read_task",
     ...(cloudSessions ? ["read_others"] : []),
-    // 交给云电脑：配了云电脑、且是根会话（子会话不能再往外交）
+    // 交给互联电脑：配了互联电脑、且是根会话（子会话不能再往外交）
     ...(cloudSessions && role === "root" ? HANDOFF_TOOL_NAMES : []),
     ...TERMINAL_TOOL_NAMES,
     // LaTeX 编译：同样逐档判——plan 档下编译（会写 build/）被拒，manual 档下要问
@@ -934,7 +934,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   const automationTools = "automationTools" in command && command.automationTools === true && role === "root";
   // 插件工具：命令带 pluginTools 才注册 install_plugin / preview_plugin / list_plugins（子会话不装插件，只有根会话注册）
   const pluginTools = command.pluginTools === true && role === "root";
-  // read_others：主进程只在配了云电脑（或开着 fixture）时带 cloudSessions。子会话同 read_task 一样能读
+  // read_others：主进程只在配了互联电脑（或开着 fixture）时带 cloudSessions。子会话同 read_task 一样能读
   const cloudSessions = command.cloudSessions === true;
   // 子智能体工具：主进程只在编排形态 + 有工作区 + 根会话时带 subAgentTools；这里再叠一道「只给根会话」
   const subAgentTools = "subAgentTools" in command && command.subAgentTools === true && role === "root";
@@ -1385,7 +1385,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     ...(pluginTools ? createPluginTools(requestBroker, command.sessionId) : []),
     ...createTaskTools(requestBroker, command.sessionId),
     ...(cloudSessions ? [createReadOthersTool(requestBroker, command.sessionId)] : []),
-    // 交给云电脑（./handoff-tools.ts）：同 read_others 只在配了云电脑时注册，且只给根会话
+    // 交给互联电脑（./handoff-tools.ts）：同 read_others 只在配了互联电脑时注册，且只给根会话
     ...(cloudSessions && role === "root" ? createHandoffTools(requestBroker, command.sessionId) : []),
     ...createBrowserTools(requestBroker, command.sessionId),
     // computer use（PR2）：Windows 沙箱桌面上的像素工具组（截图 / 点击 / 打字 / 按键 /
@@ -2315,7 +2315,7 @@ async function handle(command: AgentCommand): Promise<void> {
     return;
   }
   if (command.type === "handoffResult") {
-    // 交给云电脑的回执：形状即契约（ok 双分支），原样结掉在途 promise
+    // 交给互联电脑的回执：形状即契约（ok 双分支），原样结掉在途 promise
     requestBroker.resolve(command.requestId, command);
     return;
   }

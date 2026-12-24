@@ -802,7 +802,7 @@ describe("用户的语言（lang）：父会话算好、随通道消息送进子
   });
 });
 
-describe("交给云电脑的那些（没有本机 meta 的子）", () => {
+describe("交给互联电脑的那些（没有本机 meta 的子）", () => {
   const HANDOFF = "00000000-0000-4000-8000-000000000001";
   function withHandoffs() {
     const calls: { op: string; parentId: string; handoffId: string; text?: string; author?: string }[] = [];
@@ -820,7 +820,7 @@ describe("交给云电脑的那些（没有本机 meta 的子）", () => {
     return { ...rigged, calls };
   }
 
-  test("reply_subsession 指到交接 id：改走交接续同一条云电脑会话（作者 model），不开本机轮", async () => {
+  test("reply_subsession 指到交接 id：改走交接续同一条互联电脑会话（作者 model），不开本机轮", async () => {
     await sessions.ensureSession(baseMeta({ id: PARENT }));
     const { deps, calls, submitCalls, steerCalls } = withHandoffs();
     const outcome = await applyChannelSend(deps, channelSendEvent({ sessionId: PARENT, to: { childId: HANDOFF }, kind: "reply", text: "用 v2" }));
