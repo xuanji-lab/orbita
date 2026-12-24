@@ -304,6 +304,8 @@ export type CloudLinkFailure =
 
 export interface CloudLinkView {
   localWorkspaceId: string;
+  /** 这次共享关联的 id：放进这个工作区共享的聊天记着它（SessionMeta.sharedTo） */
+  linkId: string;
   computerId: string;
   computerName: string;
   cloudWorkspaceId: string;
