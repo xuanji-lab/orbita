@@ -13,9 +13,12 @@ import {
   isCloudListDirsArgs,
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
+  isCloudRemovePersonArgs,
+  isCloudSetMarkArgs,
   isCloudSetNameArgs,
   isPersonId,
   isPersonName,
+  parseCloudOs,
   isSshTarget,
   parseSshAddress,
   personNameKey,
@@ -154,6 +157,23 @@ describe("配置与新建的入参", () => {
     strictEqual(isCloudSetNameArgs({ computerId: "../x", name: "Alex" }), false);
     strictEqual(isCloudAdoptArgs({ computerId: "gpubox", personId: "0123456789abcdef0123456789abcdef" }), true);
     strictEqual(isCloudAdoptArgs({ computerId: "gpubox", personId: "Alex" }), false);
+  });
+  it("设上 / 去掉名册标记的入参", () => {
+    const pid = "0123456789abcdef0123456789abcdef";
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, mark: "manager", value: true }), true);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, mark: "invite", value: false }), true);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, mark: "owner", value: true }), false);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, mark: "invite", value: "yes" }), false);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: "Alex", mark: "manager", value: true }), false);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, value: true }), false);
+    strictEqual(isCloudSetMarkArgs({ computerId: "gpubox", personId: pid, mark: "manager" }), false);
+  });
+  it("移除一个人的入参", () => {
+    const pid = "0123456789abcdef0123456789abcdef";
+    strictEqual(isCloudRemovePersonArgs({ computerId: "gpubox", personId: pid }), true);
+    strictEqual(isCloudRemovePersonArgs({ computerId: "gpubox", personId: "Sam Lee" }), false);
+    strictEqual(isCloudRemovePersonArgs({ computerId: "", personId: pid }), false);
+    strictEqual(isCloudRemovePersonArgs({ personId: pid }), false);
   });
 });
 
@@ -317,5 +337,12 @@ describe("名字的比较口径 personNameKey（与助手 name_key 同一条；�
     for (const variant of ["samlee", "SAM LEE", "Ｓａｍ Ｌｅｅ", "Sam\u2009Lee", "Sam\tLee"]) strictEqual(personNameKey(variant), personNameKey("Sam Lee"), variant);
     strictEqual(personNameKey("Straße"), personNameKey("STRASSE"));
     strictEqual(personNameKey("Sam Lee") === personNameKey("Sam Li"), false);
+  });
+});
+
+describe("云电脑的系统 parseCloudOs", () => {
+  it("认得的五个照收，其余（旧助手不回、拼错的、大小写不对的）一律 unknown", () => {
+    for (const os of ["linux", "macos", "windows", "harmony", "unknown"]) strictEqual(parseCloudOs(os), os);
+    for (const raw of [undefined, null, "", "Linux", "darwin", "freebsd", "win32", 1, {}]) strictEqual(parseCloudOs(raw), "unknown", String(raw));
   });
 });
