@@ -11,7 +11,8 @@
  * 命令行只有 `--stdin`，请求 JSON 是 stdin 的第一行（后面跟数据体），输出恒为一行 JSON。
  *
  * 安全口径（任务书原话）：所有入参当不可信——会话 id 必须是 UUID、目录必须是绝对路径；
- * 绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰 authorized_keys 一个文件、只追加（邀请同事，authorize-key，2026-12-21），
+ * 绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰 authorized_keys 一个文件：邀请同事只追加（authorize-key，2026-12-21）；
+ * 移除一个人时删掉名册里只记在他名下的那几把钥的行，其余逐字节不动、先留一份备份（person-remove，2026-12-24）。
  * 不读私钥；不碰 ~/.claude 里除 sessions 外的任何文件。
  * 各台主机的登录用户 / 家目录可以不同：所有远端路径都在这里用 os.path.expanduser("~") 展开，
  * 客户端从不传绝对的家目录假设。
@@ -32,6 +33,7 @@ import fcntl  # POSIX only：助手只跑在服务器（Linux / macOS）上，Wi
 import hashlib
 import json
 import os
+import platform
 import re
 import select
 import shutil
@@ -231,15 +233,232 @@ def require_identity(home, args):
     return {"id": identity_id}
 
 
+# ---- 名册上的标记：管理员、可以邀请（2026-12-24） ----
+#
+# 名册里每条可以带 "manager": true、"invite": true。只是显示上的区分（管理员的卡上有维护用的东西，有「可以邀请」的成员
+# 看得到「邀请同事」），不是权限：除了把它们记在这里，助手不因为谁有没有标记拦任何事。两个标记互不牵连。每台云电脑至少一位管理员：
+# - 第一个起名的人是管理员（name-set 在同一把锁里补上）；
+# - 改版前就有人、没记过管理员的名册（或记着的管理员那条已经坏了 / 不在了）：选起名最早的那一个——createdAt 最小，
+#   一样早或没记 createdAt 的按名册里的先后（没记的排在记了的后面）。读的时候（probe / whoami）发现没有就写回去，
+#   只定一次：之后各台客户端读到的都是写下的那一个，不会各算各的。写不进去（权限之类）时照同一条规矩现算，不报错；
+# - 取消最后一位管理员拒（last-manager）。
+# 老版本助手的 name-set 原样保留条目里不认识的键（它只改 name / updatedAt、追加新条目），所以老客户端改名、起名不会抹掉
+# 标记与记着的公钥（"keys"）；它追加的新条目没有标记 = 成员，正是对的。workspaces.json 等别的名单不碰。
+#
+# 每条还可以带 "keys": ["<类型> <本体>", ...]：这个人的 Orbita 连上时报来的本机公钥里、这个账号 authorized_keys 里确实有的那几把
+# （record_keys）。只存公钥（类型 + 本体，不存注释），每人至多 MAX_PERSON_KEYS 把；不回给客户端，只回 hasKey。
+# 移除一个人时据此删 authorized_keys 里的行（person-remove）。
+
+
+MAX_PERSON_KEYS = 8
+
+
+def roster_valid(entries):
+    # 名册里有效的条目（与 read_people 同一条口径：id 合法、名字合法、同一个 id 只认第一条），保持名册里的先后
+    seen = set()
+    valid = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        pid = entry.get("id")
+        if not isinstance(pid, str) or PERSON_ID_RE.match(pid) is None or pid in seen:
+            continue
+        if clean_person_name(entry.get("name")) is None:
+            continue
+        seen.add(pid)
+        valid.append(entry)
+    return valid
+
+
+def first_manager(valid):
+    # 没记过管理员时选谁：起名最早的（createdAt 最小）；一样早 / 没记的按名册里的先后
+    def order(item):
+        index, entry = item
+        created = entry.get("createdAt")
+        return (0, created, index) if is_count(created) else (1, 0, index)
+
+    return min(enumerate(valid), key=order)[1] if valid else None
+
+
+def assign_manager_if_none(entries):
+    # 名册里有人却没有一位管理员：补上一位（改的是 entries 里那一条）。补了回 True
+    valid = roster_valid(entries)
+    if not valid or any(entry.get("manager") is True for entry in valid):
+        return False
+    first_manager(valid)["manager"] = True
+    return True
+
+
+def require_manager(entries, caller_id):
+    # 设标记、移除一个人只听管理员的（在名册锁里、补记管理员之后查）。不是权限边界（大家共用一个账号），
+    # 防的是过期的界面：在另一台电脑上被取消了管理员，这边还显示成管理员、点了移除。回调用者那一条
+    caller = next((entry for entry in roster_valid(entries) if entry["id"] == caller_id), None)
+    if caller is None:
+        raise HelperError("no-identity", "no name chosen on this cloud computer yet")
+    if caller.get("manager") is not True:
+        raise HelperError("not-manager", "you are no longer a manager on this cloud computer")
+    return caller
+
+
+def entry_keys(entry):
+    # 一条名册记着的公钥：(类型, 本体) 的集合；记坏了的跳过
+    raw = entry.get("keys") if isinstance(entry, dict) else None
+    keys = set()
+    for item in raw if isinstance(raw, list) else []:
+        parsed = clean_public_key(item) if isinstance(item, str) else None
+        if parsed is not None:
+            keys.add((parsed[0], parsed[1]))
+    return keys
+
+
+def members_of(entries):
+    # 回给客户端的名册：带两个标记与「记没记着公钥」，按名字排序（同 people_list）。没记过管理员时按 first_manager 现算
+    valid = roster_valid(entries)
+    managers = set(entry["id"] for entry in valid if entry.get("manager") is True)
+    if not managers and valid:
+        managers.add(first_manager(valid)["id"])
+    members = []
+    for entry in valid:
+        members.append({
+            "id": entry["id"],
+            "name": clean_person_name(entry.get("name")),
+            "manager": entry["id"] in managers,
+            "mayInvite": entry.get("invite") is True,
+            "hasKey": len(entry_keys(entry)) > 0,
+        })
+    return sorted(members, key=lambda item: (name_key(item["name"]), item["id"]))
+
+
+def authorized_keys_path(home):
+    return os.path.join(home, ".ssh", "authorized_keys")
+
+
+def read_authorized_keys(home):
+    # 只读：authorized_keys 的内容（bytes）；不在是 b""，读不了 / 太大 / 不是普通文件抛 OSError
+    path = authorized_keys_path(home)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return b""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("~/.ssh/authorized_keys is not a regular file")
+        if info.st_size > MAX_AUTHORIZED_KEYS_BYTES:
+            raise OSError("~/.ssh/authorized_keys is too large")
+        return os.pread(fd, info.st_size, 0) if info.st_size > 0 else b""
+    finally:
+        os.close(fd)
+
+
+def reported_keys(home, args):
+    # 客户端报来的本机公钥（args.keys）里、这个账号 authorized_keys 里确实有的那几把：(类型, 本体) 的集合。
+    # 报来的不可信：逐条按 clean_public_key 校验、至多看 MAX_PERSON_KEYS 条；authorized_keys 读不了就当一把也没有（下次连上再记）
+    raw = args.get("keys")
+    if not isinstance(raw, list) or not raw:
+        return set()
+    wanted = set()
+    for item in raw[:MAX_PERSON_KEYS]:
+        parsed = clean_public_key(item) if isinstance(item, str) else None
+        if parsed is not None:
+            wanted.add((parsed[0], parsed[1]))
+    if not wanted:
+        return set()
+    try:
+        content = read_authorized_keys(home)
+    except OSError:
+        return set()
+    present = set(key for key in (authorized_line_key(line) for line in content.splitlines()) if key is not None)
+    return wanted & present
+
+
+def merge_keys(entry, keys):
+    # 把 keys 记进这一条（已记着的在前、新的按排序追加，至多 MAX_PERSON_KEYS 把）。记进了新的回 True
+    have = entry_keys(entry)
+    fresh = sorted(keys - have)
+    if not fresh:
+        return False
+    old = [item for item in entry.get("keys", []) if isinstance(item, str)] if isinstance(entry.get("keys"), list) else []
+    lines = old + [key_type + " " + body for key_type, body in fresh]
+    entry["keys"] = lines[:MAX_PERSON_KEYS]
+    return entry_keys(entry) != have
+
+
+def read_members(home, identity_id=None, keys=frozenset()):
+    # 读名册（probe / whoami 用）。顺手写回两样（锁里再查一遍：别的客户端可能刚写过）：
+    # 有人却没记过管理员时补一位；identity_id 在名册里、报来的 keys 里有还没记在他名下的，记上
+    entries = read_entries_raw(home, "people")
+    valid = roster_valid(entries)
+    mine = next((entry for entry in valid if entry["id"] == identity_id), None) if identity_id else None
+    needs_manager = bool(valid) and not any(entry.get("manager") is True for entry in valid)
+    needs_keys = mine is not None and bool(keys - entry_keys(mine))
+    if needs_manager or needs_keys:
+
+        def mutate(raw):
+            assign_manager_if_none(raw)
+            target = next((entry for entry in roster_valid(raw) if entry["id"] == identity_id), None)
+            if target is not None:
+                merge_keys(target, keys)
+            return raw, members_of(raw)
+
+        try:
+            return mutate_entries(home, "people", mutate)
+        except OSError:
+            pass  # 写不进去：照同一条规矩现算（members_of），下次读再试
+    return members_of(entries)
+
+
 def cmd_whoami(args):
-    # 我（按客户端记着的 id 查）+ 名册全体（「这是我」认领用）
-    people = read_people(os.path.expanduser("~"))
-    return {"me": me_of(people, args.get("identityId")), "people": people_list(people)}
+    # 我（按客户端记着的 id 查）+ 名册全体（「这是我」认领用，带标记）。认领成功的人报来的公钥顺手记上；
+    # removed = 这个 id 被移除过（客户端据此丢掉本机记着的「我」，重新起名）
+    home = os.path.expanduser("~")
+    people = read_people(home)
+    identity_id = args.get("identityId")
+    keys = reported_keys(home, args) if me_of(people, identity_id) is not None else set()
+    return {
+        "me": me_of(people, identity_id),
+        "people": read_members(home, identity_id, keys),
+        "removed": isinstance(identity_id, str) and identity_id in read_former(home),
+    }
+
+
+def cmd_mark_set(args):
+    # 设上 / 去掉一个标记（manager / invite）：只改那一条的这一个标记。点的人要在名册里有名字、而且此刻是管理员
+    # （require_manager：防过期的界面，不是权限边界）
+    home = os.path.expanduser("~")
+    me = require_identity(home, args)
+    person_id = args.get("personId")
+    if not isinstance(person_id, str) or PERSON_ID_RE.match(person_id) is None:
+        raise HelperError("invalid", "personId must be 32 lowercase hex characters")
+    mark = args.get("mark")
+    if mark not in ("manager", "invite"):
+        raise HelperError("invalid", "mark must be manager or invite")
+    value = args.get("value")
+    if not isinstance(value, bool):
+        raise HelperError("invalid", "value must be true or false")
+
+    def mutate(entries):
+        assign_manager_if_none(entries)
+        require_manager(entries, me["id"])
+        valid = roster_valid(entries)
+        target = next((entry for entry in valid if entry["id"] == person_id), None)
+        if target is None:
+            raise HelperError("not-found", "that person is no longer on this cloud computer")
+        if value:
+            target[mark] = True
+        elif target.get(mark) is True:
+            if mark == "manager" and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
+                raise HelperError("last-manager", "a cloud computer needs at least one manager")
+            del target[mark]
+        return entries, {"people": members_of(entries)}
+
+    return mutate_entries(home, "people", mutate)
 
 
 def cmd_name_set(args):
     # 起名 / 改名：名册里没有这个 id 就新建一条，有就改名字。查重与写入在同一把锁里——
-    # 两个客户端同时抢同一个空着的名字，只有一个成功，另一个拿到 name-taken
+    # 两个客户端同时抢同一个空着的名字，只有一个成功，另一个拿到 name-taken。
+    # 被移除过的 id 不能再起名（removed）：客户端换一个新 id 重来，重新邀请的人是一个新身份。报来的公钥同 whoami 记上
     identity_id = args.get("identityId")
     if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
         raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
@@ -247,6 +466,10 @@ def cmd_name_set(args):
     if name is None:
         raise HelperError("invalid", "name must be 1-40 characters with something visible and no control characters")
     key = name_key(name)
+    home = os.path.expanduser("~")
+    if identity_id in read_former(home):
+        raise HelperError("removed", "this identity was removed from this cloud computer")
+    keys = reported_keys(home, args)
 
     def mutate(entries):
         mine = None
@@ -259,13 +482,189 @@ def cmd_name_set(args):
                 raise HelperError("name-taken", "name already taken on this cloud computer: " + other)
         now = int(time.time() * 1000)
         if mine is None:
-            entries.append({"id": identity_id, "name": name, "createdAt": now, "updatedAt": now})
+            mine = {"id": identity_id, "name": name, "createdAt": now, "updatedAt": now}
+            entries.append(mine)
         else:
             mine["name"] = name
             mine["updatedAt"] = now
-        return entries, {"id": identity_id, "name": name}
+        merge_keys(mine, keys)
+        # 第一个起名的人是管理员；没记过管理员的老名册顺手按起名先后补上（不一定是这个人）
+        assign_manager_if_none(entries)
+        return entries, {"id": identity_id, "name": name, "people": members_of(entries)}
 
-    return mutate_entries(os.path.expanduser("~"), "people", mutate)
+    return mutate_entries(home, "people", mutate)
+
+
+# ---- 移除一个人（2026-12-24） ----
+#
+# 管理员在成员名单里点「移除」：在名册的锁里
+# 1. 这一条从 people.json 里删掉——新老助手都不再列他、「这是我」认领不到他、他的名字空出来（老客户端也一样：
+#    老助手只认 people.json）；
+# 2. 他的 id 与名字记进 removed.json（{"removed": [{id, name, removedAt}]}，至多 MAX_FORMER 条，最新的在后）：
+#    新助手按它给他过去的会话、副本、留言署名（read_names），name-set 拒绝这个 id 再起名。老助手不读它：老客户端上
+#    他过去的会话显示成未署名，老客户端用他的旧 id 改名会把他重新加回名册——都只在混用老版本时出现；
+# 3. authorized_keys 里删掉的行 = 钥匙本体等于记在他名下的某一把、且这一把没记在任何还留着的人名下（共享的钥不删）。
+#    点移除的人这次报来的本机公钥（args.keys）里 authorized_keys 确实有的，先记在他自己名下（同连上时）再算——
+#    点的人正在用的钥匙永远不删，哪怕之前没记过、或因为两台装机共用一份钥匙文件而记在了被移除的人名下。
+#    authorized_keys 是符号链接时改它指向的那个文件，链接本身不动，备份放在那个文件旁边。
+#    按 (类型, 本体) 比，不看注释；带选项前缀（command="…"、from="…"）的行照样认得出。别的行逐字节原样、顺序不变、
+#    空行与注释行都留着；文件权限不变；先把原内容整份写到 authorized_keys.orbita-backup（0600，每次移除覆盖上一份），
+#    再写临时文件、原子替换。钥匙那一半出了错不回滚名字：结果里照实说「他的电脑还连得上」（failed + 原话）。
+# 不能移除自己（self）、不能移除最后一位管理员（last-manager）；点的人此刻不是管理员（not-manager）也不做。
+
+MAX_FORMER = 500
+
+
+def read_former(home):
+    # 被移除的人：id → 名字（只用于署名；不算名册里的人）
+    names = {}
+    for entry in read_entries_raw(home, "removed"):
+        pid = entry.get("id")
+        name = clean_person_name(entry.get("name"))
+        if isinstance(pid, str) and PERSON_ID_RE.match(pid) is not None and name is not None:
+            names[pid] = name
+    return names
+
+
+def read_names(home):
+    # 署名用的名字：名册里的人 + 被移除的人（名册里的优先）
+    names = read_former(home)
+    names.update(read_people(home))
+    return names
+
+
+def authorized_line_key(line):
+    # authorized_keys 的一行（bytes，可带行尾）→ (类型, 本体)；空行、注释行、认不出的行回 None。
+    # 行首可以有选项（逗号隔开，带引号的值里可以有空格与转义的引号）：跳过选项再找钥
+    try:
+        text = line.decode("utf-8")
+    except UnicodeDecodeError:
+        text = line.decode("latin-1")
+    text = text.strip()
+    if not text or text.startswith("#"):
+        return None
+    if text.split(None, 1)[0] not in PUBLIC_KEY_FIELDS:
+        quoted = False
+        at = 0
+        while at < len(text):
+            ch = text[at]
+            if ch == "\\" and quoted and at + 1 < len(text):
+                at += 2
+                continue
+            if ch == '"':
+                quoted = not quoted
+            elif not quoted and ch in " \t":
+                break
+            at += 1
+        text = text[at:].strip()
+    parts = text.split()
+    if len(parts) < 2 or parts[0] not in PUBLIC_KEY_FIELDS:
+        return None
+    return parts[0], parts[1]
+
+
+def remove_authorized(home, doomed, spared=frozenset()):
+    # 删掉 authorized_keys 里钥匙在 doomed 里的行，回 (删了几行, 钥匙在 spared 里、留着的有几行)；读不了 / 写不进去抛 OSError。
+    # 没有要删的行就不写
+    # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在那个文件旁边）；指向的不是普通文件就不碰
+    path = os.path.realpath(authorized_keys_path(home))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # 只读开就能加锁；文件本身只读（0400）也照样能整份替换
+    except FileNotFoundError:
+        return 0, 0
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("~/.ssh/authorized_keys is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)  # 与 authorize-key 的追加串行（它拿到锁后会核对文件还是不是这一个）
+        info = os.fstat(fd)
+        if info.st_size > MAX_AUTHORIZED_KEYS_BYTES:
+            raise OSError("~/.ssh/authorized_keys is too large")
+        content = os.pread(fd, info.st_size, 0) if info.st_size > 0 else b""
+        lines = content.splitlines(True)
+        kept = [line for line in lines if authorized_line_key(line) not in doomed]
+        removed = len(lines) - len(kept)
+        left = sum(1 for line in kept if authorized_line_key(line) in spared)
+        if removed == 0:
+            return 0, left
+        mode = stat.S_IMODE(info.st_mode)
+        backup = path + ".orbita-backup"
+        write_bytes_atomic(backup, content, 0o600)
+        write_bytes_atomic(path, b"".join(kept), mode)
+        return removed, left
+    finally:
+        os.close(fd)
+
+
+def write_bytes_atomic(path, data, mode):
+    temp = path + ".tmp-" + str(os.getpid())
+    out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        write_all(out, data)
+        os.fchmod(out, mode)
+        os.fsync(out)
+    except BaseException:
+        os.close(out)
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    os.close(out)
+    os.replace(temp, path)
+
+
+def cmd_person_remove(args):
+    home = os.path.expanduser("~")
+    me = require_identity(home, args)
+    person_id = args.get("personId")
+    if not isinstance(person_id, str) or PERSON_ID_RE.match(person_id) is None:
+        raise HelperError("invalid", "personId must be 32 lowercase hex characters")
+    if person_id == me["id"]:
+        raise HelperError("self", "you cannot remove yourself")
+    mine = reported_keys(home, args)
+
+    def mutate(entries):
+        assign_manager_if_none(entries)
+        caller = require_manager(entries, me["id"])
+        # 点的人正在用的钥匙记到他自己名下（同连上时），下面算「还有人在用」时就算进去，永远不删
+        merge_keys(caller, mine)
+        valid = roster_valid(entries)
+        target = next((entry for entry in valid if entry["id"] == person_id), None)
+        if target is None:
+            raise HelperError("not-found", "that person is no longer on this cloud computer")
+        if target.get("manager") is True and sum(1 for entry in valid if entry.get("manager") is True) <= 1:
+            raise HelperError("last-manager", "a cloud computer needs at least one manager")
+        name = clean_person_name(target.get("name"))
+        theirs = entry_keys(target)
+        remaining = [entry for entry in entries if entry.get("id") != person_id]
+        others = set()
+        for entry in remaining:
+            others |= entry_keys(entry)
+        now = int(time.time() * 1000)
+
+        def remember(former):
+            former = [entry for entry in former if entry.get("id") != person_id]
+            former.append({"id": person_id, "name": name, "removedAt": now})
+            return former[-MAX_FORMER:], None
+
+        mutate_entries(home, "removed", remember)
+        spared = theirs & (others | mine)
+        if not theirs:
+            keys = {"state": "none-recorded"}
+        else:
+            try:
+                count, left = remove_authorized(home, theirs - spared, spared)
+                if left > 0:
+                    # 他的钥匙里有留下的人（或点移除的人自己）也在用、此刻还在 authorized_keys 里的：没删，他的电脑可能还连得上
+                    keys = {"state": "shared", "count": count}
+                else:
+                    keys = {"state": "deleted", "count": count} if count > 0 else {"state": "none-found"}
+            except OSError as error:
+                keys = {"state": "failed", "detail": str(error)[:300]}
+        return remaining, {"people": members_of(remaining), "keys": keys}
+
+    return mutate_entries(home, "people", mutate)
 
 
 def sanitize_author(raw, people):
@@ -618,7 +1017,9 @@ def cmd_list(args):
     now = time.time()
     home = os.path.expanduser("~")
     people = read_people(home)
-    authors = session_owners(home, people)
+    # 署名连被移除的人一起查（他过去的会话照样署他的名字）；「我」与名册只认还在名册里的
+    names = read_names(home)
+    authors = session_owners(home, names)
     agent_sids = agent_sessions(home)
     workspaces = read_workspaces(home)
     dirs = [entry["dir"] for entry in workspaces]
@@ -657,13 +1058,14 @@ def cmd_list(args):
     # 本机会话的只读副本（mirrors/）：只读 link.json 与 meta，按共享工作区的 id 归组；now 是云电脑的钟（客户端据此判断主人在不在线、
     # 换算「多久前同步」）
     now_cloud = now_ms()
-    mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], people, now_cloud)
+    mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], names, now_cloud)
     for item in result:
         item["mirrors"] = mirrors.get(item["id"], [])
     # 留言跟着同一次 list 走（不另轮询）：客户端带上次的指纹（notesSig），没变只多一次 stat、回一个 unchanged；
     # 名册每次都回（很小）：留言里只有 id，名字由客户端现查，改名不必等留言文件变
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "people": people_list(people), "notes": notes}
+    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "people": people_list(people),
+            "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
 
 # ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
@@ -861,7 +1263,7 @@ def cmd_start(args):
         holder = None
         try:
             with open(lock_path, "r", encoding="utf-8") as handle:
-                holder = sanitize_author(json.load(handle).get("by"), read_people(home))
+                holder = sanitize_author(json.load(handle).get("by"), read_names(home))
         except (OSError, ValueError):
             pass
         os.close(lock_fd)
@@ -1100,7 +1502,7 @@ def ledger_turns(home, sid):
     # 这条会话的账本回合（kind=start，带 by / t / 提示词前 80 字），给主进程把回合对用户消息上。
     # 尾部窗口与 ledger_owner_ids 同一个：老回合可能出窗，宁缺毋错
     path = os.path.join(shared_dir(home), "ledger.jsonl")
-    people = read_people(home)
+    people = read_names(home)
     turns = []
     try:
         size = os.path.getsize(path)
@@ -1158,7 +1560,7 @@ def cmd_transcript(args):
                 started = live.get("startedAt")
                 live_out = {
                     "turnId": clean_str(live.get("turnId"), 40),
-                    "by": sanitize_author(live.get("by"), read_people(home)),
+                    "by": sanitize_author(live.get("by"), read_names(home)),
                     "startedAt": int(started) if isinstance(started, (int, float)) else 0,
                 }
             return {"lines": [], "offset": 0, "size": 0, "live": live_out, "turns": turns}
@@ -1196,7 +1598,7 @@ def cmd_transcript(args):
         started = live.get("startedAt")
         live_out = {
             "turnId": clean_str(live.get("turnId"), 40),
-            "by": sanitize_author(live.get("by"), read_people(home)),
+            "by": sanitize_author(live.get("by"), read_names(home)),
             "startedAt": int(started) if isinstance(started, (int, float)) else 0,
         }
     return {
@@ -1323,7 +1725,7 @@ def follow_live_out(live, home):
     started = live.get("startedAt")
     return {
         "turnId": clean_str(live.get("turnId"), 40),
-        "by": sanitize_author(live.get("by"), read_people(home)),
+        "by": sanitize_author(live.get("by"), read_names(home)),
         "startedAt": int(started) if isinstance(started, (int, float)) else 0,
     }
 
@@ -2569,8 +2971,52 @@ def retention_of(directory):
     return value
 
 
+# ---- 这台机器跑什么系统（2026-12-24，只用来显示列表行上的系统图标，不拿它分支任何行为） ----
+#
+# 只认看得准的：platform.system()（uname 的系统名）与 sys.platform；鸿蒙另认 /etc/os-release 的 ID（openharmony / harmonyos），
+# 以及系统名本身叫 HarmonyOS / OpenHarmony / OHOS 的。都对不上就是 unknown，不猜。
+# 客户端只认 linux / macos / windows / harmony / unknown 五个值，别的一律当 unknown
+
+HARMONY_NAMES = ("harmonyos", "openharmony", "ohos")
+
+
+def os_kind(system, platform_name, release_id):
+    name = (system or "").strip().lower()
+    plat = (platform_name or "").strip().lower()
+    release = (release_id or "").strip().strip("\"'").lower()
+    if name in HARMONY_NAMES or plat.startswith("ohos") or release in ("openharmony", "harmonyos"):
+        return "harmony"
+    if name == "darwin" or plat == "darwin":
+        return "macos"
+    if name == "windows" or name.startswith(("cygwin", "msys", "mingw")) or plat in ("win32", "cygwin", "msys"):
+        return "windows"
+    if name == "linux" or plat.startswith("linux"):
+        return "linux"
+    return "unknown"
+
+
+def os_release_id():
+    try:
+        with open("/etc/os-release", "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle.read(65536).splitlines():
+                if line.startswith("ID="):
+                    return line[3:]
+    except OSError:
+        pass
+    return ""
+
+
+def this_os():
+    try:
+        system = platform.system()
+    except Exception:
+        system = ""
+    return os_kind(system, sys.platform, os_release_id())
+
+
 def cmd_probe(args):
-    # 「测试连接」：名册里的我与全体、家目录、claude 在不在、可用的 Claude Code 登录目录候选。只读，不跑 claude
+    # 「测试连接」：名册里的我与全体（带标记）、家目录、claude 在不在、可用的 Claude Code 登录目录候选。不跑 claude；
+    # 只读，例外是名册上补记（read_members）：没记过管理员的补一位、我报来的公钥还没记在我名下的记上
     home = os.path.expanduser("~")
     now_ms = int(time.time() * 1000)
     configured_claude = clean_str(args.get("claudePath"), 512)
@@ -2612,12 +3058,16 @@ def cmd_probe(args):
         order[id(entry)],
     ))
     people = read_people(home)
+    identity_id = args.get("identityId")
+    keys = reported_keys(home, args) if me_of(people, identity_id) is not None else set()
     return {
-        "me": me_of(people, args.get("identityId")),
-        "people": people_list(people),
+        "me": me_of(people, identity_id),
+        "people": read_members(home, identity_id, keys),
+        "removed": isinstance(identity_id, str) and identity_id in read_former(home),
         "home": home,
         "claudePath": find_claude(home, configured_claude if configured_claude.startswith("/") else ""),
         "python3": True,
+        "os": this_os(),
         "loginDirs": dirs,
     }
 
@@ -2718,18 +3168,28 @@ def cmd_authorize_key(args):
     elif not os.path.isdir(ssh_dir):
         raise HelperError("invalid", "~/.ssh is not a directory")
     path = os.path.join(ssh_dir, "authorized_keys")
-    created = False
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
-        created = True
-    except FileExistsError:
-        fd = os.open(path, os.O_RDWR | os.O_APPEND)
-    try:
+    while True:
+        created = False
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL, 0o600)
+            created = True
+        except FileExistsError:
+            fd = os.open(path, os.O_RDWR | os.O_APPEND)
         if created:
             os.fchmod(fd, 0o600)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
             raise HelperError("invalid", "~/.ssh/authorized_keys is not a regular file")
         fcntl.flock(fd, fcntl.LOCK_EX)
+        # 等锁的时候 person-remove 可能把文件原子替换掉了：追加到旧的那份等于没加，换新的那份重来
+        try:
+            same = os.stat(path).st_ino == os.fstat(fd).st_ino
+        except FileNotFoundError:
+            same = False
+        if same:
+            break
+        os.close(fd)
+    try:
         size = os.fstat(fd).st_size
         if size > MAX_AUTHORIZED_KEYS_BYTES:
             raise HelperError("invalid", "~/.ssh/authorized_keys is too large")
@@ -3073,6 +3533,8 @@ def main():
     commands = {
         "whoami": cmd_whoami,
         "name-set": cmd_name_set,
+        "mark-set": cmd_mark_set,
+        "person-remove": cmd_person_remove,
         "list": cmd_list,
         "workspace-add": cmd_workspace_add,
         "workspace-remove": cmd_workspace_remove,

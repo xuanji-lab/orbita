@@ -100,6 +100,12 @@ const ID_ME = "aa".repeat(16);
 const ID_SAM = "bb".repeat(16);
 const ID_ALEX = "cc".repeat(16);
 
+/** name-set 回的我（另带改完的名册 people，这里只比 id 与名字） */
+function idName(reply: HelperReply): { id: unknown; name: unknown } {
+  const data = (reply.json as { data: Record<string, unknown> }).data;
+  return { id: data["id"], name: data["name"] };
+}
+
 /** 直接写名册（~/.orbita-shared/people.json），模拟云电脑上已有的人 */
 async function writePeople(people: { id: string; name: string }[]): Promise<void> {
   const shared = join(home, ".orbita-shared");
@@ -134,20 +140,25 @@ describe("helper 身份：名册、起名、改名", () => {
     await chmod(fake, 0o755);
     const env = { SSH_CONNECTION: "100.64.1.5 51234 100.64.0.10 22" };
     const before = await runHelper({ cmd: "whoami", args: { identityId: ID_ME } }, env);
-    assert.deepEqual((before.json as { data: unknown }).data, { me: null, people: [] });
+    assert.deepEqual((before.json as { data: unknown }).data, { me: null, people: [], removed: false });
     const listed = await runHelper({ cmd: "list", args: { identityId: ID_ME } }, env);
     const listedData = (listed.json as { data: Record<string, unknown> }).data;
     assert.equal(typeof listedData["now"], "number"); // 云电脑的钟（镜像会话判断主人在不在线用）
     // 留言跟着 list 走：没人留过言是空的（文件不在，指纹 none）；名册每次都回
     assert.deepEqual(
       { ...listedData, now: 0 },
-      { workspaces: [], me: null, now: 0, people: [], notes: { sig: "none", items: [], truncated: false } },
+      { workspaces: [], me: null, now: 0, people: [], former: [], notes: { sig: "none", items: [], truncated: false } },
     );
     const set = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "  Alex Lin  " } }, env);
     assert.equal(set.code, 0);
-    assert.deepEqual((set.json as { data: unknown }).data, { id: ID_ME, name: "Alex Lin" }); // 存去掉首尾空白的
+    assert.deepEqual(idName(set), { id: ID_ME, name: "Alex Lin" }); // 存去掉首尾空白的
     const after = await runHelper({ cmd: "whoami", args: { identityId: ID_ME } }, env);
-    assert.deepEqual((after.json as { data: unknown }).data, { me: { id: ID_ME, name: "Alex Lin" }, people: [{ id: ID_ME, name: "Alex Lin" }] });
+    // 第一个起名的是管理员（标记见 helper-roles.test.ts，移除见 helper-remove.test.ts）
+    assert.deepEqual((after.json as { data: unknown }).data, {
+      me: { id: ID_ME, name: "Alex Lin" },
+      people: [{ id: ID_ME, name: "Alex Lin", manager: true, mayInvite: false, hasKey: false }],
+      removed: false,
+    });
     // 名册文件 0600、原子写出来是合法 JSON
     const path = join(home, ".orbita-shared", "people.json");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
@@ -164,7 +175,7 @@ describe("helper 身份：名册、起名、改名", () => {
       assert.equal(reply.json?.error?.code, "name-taken", attempt);
     }
     const whoami = await runHelper({ cmd: "whoami", args: { identityId: ID_ME } });
-    assert.deepEqual((whoami.json as { data: { people: unknown } }).data.people, [{ id: ID_SAM, name: "Sam Lee" }]);
+    assert.deepEqual((whoami.json as { data: { people: unknown } }).data.people, [{ id: ID_SAM, name: "Sam Lee", manager: true, mayInvite: false, hasKey: false }]);
     // 自己改自己名字的大小写不算撞（撞的是别人）
     const own = await runHelper({ cmd: "name-set", args: { identityId: ID_SAM, name: "sam lee" } });
     assert.equal(own.code, 0);
@@ -181,9 +192,9 @@ describe("helper 身份：名册、起名、改名", () => {
     }
     // 自己改成自己名字的空格变体：允许，存本人写的样子
     const own = await runHelper({ cmd: "name-set", args: { identityId: ID_SAM, name: "SamLee" } });
-    assert.deepEqual((own.json as { data: unknown }).data, { id: ID_SAM, name: "SamLee" });
+    assert.deepEqual(idName(own), { id: ID_SAM, name: "SamLee" });
     const spaced = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: "Jo  Ann" } });
-    assert.deepEqual((spaced.json as { data: unknown }).data, { id: ID_ME, name: "Jo  Ann" });
+    assert.deepEqual(idName(spaced), { id: ID_ME, name: "Jo  Ann" });
   });
 
   test("旧名册里已经同时有「小林」与「小 林」：不迁移，两条照常认；新的认领撞上任何一条都拒", async () => {
@@ -235,7 +246,7 @@ describe("helper 身份：名册、起名、改名", () => {
     // 存的是本人写的样子（格式字符不删）：👩‍💻 的零宽连接符删了就拆成两个 emoji
     const emoji = "\u{1F469}\u200d\u{1F4BB} Alex";
     const saved = await runHelper({ cmd: "name-set", args: { identityId: ID_ME, name: emoji } });
-    assert.deepEqual((saved.json as { data: unknown }).data, { id: ID_ME, name: emoji });
+    assert.deepEqual(idName(saved), { id: ID_ME, name: emoji });
   });
 
   test("坏入参：id 不是 32 位十六进制、名字空 / 超过 40 个字符 / 含控制字符 / 落单代理项 / 只有看不见的字符 / 改写方向的控制符 → invalid", async () => {
@@ -292,7 +303,7 @@ describe("helper list", () => {
     assert.equal(reply.code, 0);
     const data = (reply.json as { data: Record<string, unknown> }).data;
     assert.ok(Math.abs(Number(data["now"]) - Date.now()) < 60_000);
-    assert.deepEqual({ ...data, now: 0 }, { workspaces: [], me: null, now: 0, people: [], notes: { sig: "none", items: [], truncated: false } });
+    assert.deepEqual({ ...data, now: 0 }, { workspaces: [], me: null, now: 0, people: [], former: [], notes: { sig: "none", items: [], truncated: false } });
   });
 
   test("归属按会话的 cwd（不靠目录名转义猜），嵌套取最长；标题三级兜底；坏行跳过；非 UUID 跳过", async () => {
