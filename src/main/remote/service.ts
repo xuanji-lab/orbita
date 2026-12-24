@@ -32,6 +32,7 @@ import { loadRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./co
 import { HelperTransportError } from "./helper-client.ts";
 import { NotesSeenStore, seenKey, withSeen, type HostNotes } from "./notes.ts";
 import type { LastSyncStore } from "./last-sync.ts";
+import type { PersonPictureStore } from "./pictures.ts";
 import { syncRemote, type HostListing } from "./source.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -61,14 +62,17 @@ export interface RemoteServiceDeps {
   lastSync?: LastSyncStore | null;
   /** 远程会话的本机缓存：同步上时清掉已经不在名单里的会话；不给 = 不清 */
   viewCache?: ViewCache | null;
+  /** 头像图（pictures.ts）：每台互联电脑同步上时对齐我的图、取同事新的图；不给 = 不管图 */
+  pictures?: PersonPictureStore | null;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures">> & {
     exec: SshExecutor;
     loadConfig: () => Promise<RemoteConfig | null>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
+    pictures: PersonPictureStore | null;
   };
   /** 本机存的「上次同步」读过了没有（只在启动后第一次同步时当「上一份」用） */
   private storedLoaded = false;
@@ -103,6 +107,7 @@ export class RemoteService {
       loadConfig: deps.loadConfig ?? (() => loadRemoteConfig(deps.configPath)),
       lastSync: deps.lastSync ?? null,
       viewCache: deps.viewCache ?? null,
+      pictures: deps.pictures ?? null,
     };
   }
 
@@ -298,6 +303,7 @@ export class RemoteService {
           );
         },
         notesCache: this.notesCache,
+        ...(this.deps.pictures === null ? {} : { pictures: this.deps.pictures }),
       });
       this.remember(next, now, listed);
       await this.seen.load();

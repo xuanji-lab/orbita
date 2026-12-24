@@ -31,6 +31,7 @@ import {
 } from "../../shared/remote-sessions.ts";
 import {
   isRemoteFixtureScene,
+  PersonPicturesFixture,
   RemoteChatFixture,
   remoteFixture,
   RemoteNotesFixture,
@@ -48,6 +49,14 @@ import {
   type RemoteNoteUpdateResult,
 } from "../../shared/remote-notes.ts";
 import type { RemoteNotesService } from "./notes.ts";
+import {
+  isPersonPictureBytes,
+  remotePictureChannels,
+  remotePicturePushChannels,
+  type PersonPictureResult,
+  type PersonPictures,
+} from "../../shared/remote-pictures.ts";
+import type { PersonPictureStore } from "./pictures.ts";
 import {
   isCloudAddNamedArgs,
   isCloudAddWorkspaceArgs,
@@ -134,6 +143,7 @@ export function registerRemoteIpc(
   mirror: MirrorService | null = null,
   viewCache: ViewCache | null = null,
   notes: RemoteNotesService | null = null,
+  pictures: PersonPictureStore | null = null,
 ): { reader: CloudSessionsReader; handoffCloud: HandoffCloud } {
   // 只给原型截「读取中」用：ORBITA_REMOTE_FIXTURE_DELAY_MS 让 fixture 晚这么久才回（真实数据源不读它）
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -211,6 +221,7 @@ export function registerRemoteIpc(
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
   registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
   registerRemoteNotesIpc(scene, service, notes);
+  registerRemotePicturesIpc(scene, pictures);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
     return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }) };
@@ -252,6 +263,39 @@ function registerRemoteNotesIpc(scene: RemoteFixtureScene | null, service: Remot
     if (!isRemoteNotesSeenArgs(raw)) throw new Error("invalid notes-seen args");
     if (fixture !== null) fixture.markSeen(raw);
     else await service.markNotesSeen(raw);
+  });
+}
+
+/** 头像图（整份）推给所有窗口：头像存储（index.ts 建它时传进去）与 fixture 共用 */
+export function broadcastPersonPictures(pictures: PersonPictures): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send(remotePicturePushChannels.changed, pictures);
+  }
+}
+
+const PICTURES_OFF: PersonPictures = { mine: null, people: [] };
+
+/**
+ * 头像图（remotePictureChannels）：fixture 开时走 PersonPicturesFixture（内存里的一份，不连互联电脑），否则走 PersonPictureStore。
+ * 换图的入参先过 isPersonPictureBytes（渲染进程已经裁好、缩好）
+ */
+function registerRemotePicturesIpc(scene: RemoteFixtureScene | null, store: PersonPictureStore | null): void {
+  const fixture = scene === null ? null : new PersonPicturesFixture(broadcastPersonPictures);
+  const invalid: PersonPictureResult = { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
+  ipcMain.handle(remotePictureChannels.get, (): PersonPictures | Promise<PersonPictures> =>
+    fixture !== null ? fixture.view() : store === null ? PICTURES_OFF : store.view(),
+  );
+  ipcMain.handle(remotePictureChannels.set, async (_e, raw: unknown): Promise<PersonPictureResult> => {
+    if (!isPersonPictureBytes(raw)) return invalid;
+    if (fixture !== null) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return fixture.setMine(raw);
+    }
+    return store === null ? invalid : store.setMine(raw);
+  });
+  ipcMain.handle(remotePictureChannels.clear, async (): Promise<PersonPictureResult> => {
+    if (fixture !== null) return fixture.clearMine();
+    return store === null ? invalid : store.clearMine();
   });
 }
 
