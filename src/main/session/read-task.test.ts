@@ -424,6 +424,21 @@ describe("applyReadTask（真 store）", () => {
     assert.doesNotMatch(result.text, /answer 3/);
   });
 
+  test("转交出来的智能体会话（在别的工作区）按 id 读聊天：拿到的是聊天的原话与回答", async () => {
+    const CHAT = "44444444-5555-6666-7777-888888888888";
+    const AGENT = "55555555-6666-7777-8888-999999999999";
+    await sessions.ensureSession(meta(CHAT, "要不要换数据库", { kind: "chat" }));
+    await sessions.record(CHAT, userItem("c-u1", "我们在想把 SQLite 换成 Postgres"));
+    await sessions.record(CHAT, assistantItem("c-a1", "先看写并发：单机桌面应用里 SQLite 的 WAL 通常够用"));
+    await sessions.ensureSession(meta(AGENT, "", { workspaceId: W1, fromChat: { chatId: CHAT, afterItemId: "c-a1" } }));
+    const result = await applyReadTask(sessions, event({ sessionId: AGENT, task: CHAT }), workspacesStub(workspace(W1, "orbita")), noChannels);
+    assert.equal(result.ok, true);
+    if (!result.ok || result.card === null) return assert.fail("应该读到聊天的简报");
+    assert.equal(result.card.sessionId, CHAT);
+    assert.match(result.text, /SQLite 换成 Postgres/);
+    assert.match(result.text, /WAL 通常够用/);
+  });
+
   /** 我在互联电脑上的会话：记下被问了什么，按 task 回答 */
   const cloudStub = (answers: Record<string, string>) => {
     const asked: string[] = [];
