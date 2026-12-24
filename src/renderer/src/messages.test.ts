@@ -34,6 +34,13 @@ const ALLOWED_LATIN = new Set([
   "SSH",
   "Tailscale",
   "python3",
+  // 互联的线路页：Tailscale 的 DNS 功能名与它给的全名后缀、ssh 的登录方式名与配置项名、要管理员权限的命令名——照着排查要认得出
+  "MagicDNS",
+  "ts.net",
+  "password",
+  "keyboard-interactive",
+  "GatewayPorts",
+  "sudo",
   // 互联电脑搭建引导（2026-12-19）：VPN（网络类别的通称，中文里也照写）、PowerShell（Windows 自带的终端程序名）、
   // claude（Claude Code 的命令名：「运行一次 claude 并登录」）
   "VPN",
@@ -335,7 +342,11 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "voice.connecting": [["doubao"], ["stepfun"]],
   "voice.testOk": [["doubao"], ["stepfun"]],
   // 邀请消息：第三个参数是指纹列表（没有 / 一个 / 两个）；第 3 步那句按有没有邀请换说法
-  "cloud.invite.message": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", ["1", "3"]]],
+  "cloud.invite.message": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", ["1", "3"]], ["1", "3", [], "direct"], ["1", "3", [], "tailscale"], ["1", "3", [], "relay"]],
+  // 线路：参数是线路的名字；要问中转站主人的话有没填好的（中转站地址为 null）与填好的
+  "cloud.route.saved": [["Tailscale"]],
+  "cloud.route.lastKnown": [["Tailscale"]],
+  "cloud.route.ownerMessage": [[null, "2222", "3", "3", "3"], ["3", "2222", "3", "3", "3"]],
   "cloud.join.sendKey": [[true, "3"], [false, "3"]],
   "cloud.join.understoodFingerprints": [[1, "3"], [3, null]],
 };

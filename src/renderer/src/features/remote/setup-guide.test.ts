@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parsePublicKey, type CloudProbe, type PublicKeyParse } from "../../../../shared/remote-setup.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
 import {
   addressProblemOf,
   authorizeKeyCommand,
@@ -27,6 +29,7 @@ import {
   stuckDetailOf,
   switchAccountCommand,
   timeoutKindOf,
+  nextStepOf,
 } from "./setup-guide.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
@@ -443,5 +446,47 @@ describe("超时分两种：连到了但没答完 / 根本没连到", () => {
     strictEqual(timeoutKindOf("ssh: connect to host gpu-lab port 22: No route to host"), "unreached");
     strictEqual(timeoutKindOf("Host key verification failed."), null);
     strictEqual(timeoutKindOf(""), null);
+  });
+});
+
+describe("连不上时的下一步：卡上说名字，添加那一屏（还没有名字）照旧", () => {
+  const tcp = "ssh: connect to host gpu-lab port 22: Operation timed out";
+  const slow = "Connection timed out during banner exchange\nConnection to gpu-lab port 22 timed out";
+
+  it("设置里的卡（知道名字）：超时、拒绝、主机密钥变了都说这台的名字", () => {
+    strictEqual(
+      nextStepOf(zh.cloud, "timeout", tcp, "gpu-lab"),
+      "看看 gpu-lab 开着没有，以及两台电脑能不能互相连通（比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具）。",
+    );
+    strictEqual(nextStepOf(zh.cloud, "refused", "", "gpu-lab"), "看看 gpu-lab 上的 ssh 服务开了没有。");
+    strictEqual(nextStepOf(zh.cloud, "refused", "", "实验室"), "看看实验室上的 ssh 服务开了没有。");
+    ok(nextStepOf(zh.cloud, "host-key-changed", "", "gpu-lab").includes("先问管 gpu-lab 的人"));
+    strictEqual(
+      nextStepOf(en.cloud, "timeout", tcp, "gpu-lab"),
+      "Check that gpu-lab is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
+    );
+    strictEqual(nextStepOf(en.cloud, "refused", "", "gpu-lab"), "Check that ssh is enabled on gpu-lab.");
+    ok(nextStepOf(en.cloud, "host-key-changed", "", "gpu-lab").includes("Ask whoever manages gpu-lab first"));
+    for (const table of [zh, en]) {
+      for (const reason of ["timeout", "refused", "host-key-changed"] as const) {
+        const text = nextStepOf(table.cloud, reason, tcp, "gpu-lab");
+        ok(!text.includes("那台互联电脑") && !text.includes("the linked computer"), text);
+      }
+    }
+  });
+
+  it("添加那一屏（没有名字）：还是原来那几句", () => {
+    strictEqual(nextStepOf(zh.cloud, "timeout", tcp, null), zh.cloud.next.timeout(false));
+    strictEqual(nextStepOf(zh.cloud, "refused", "", null), zh.cloud.next.refused);
+    strictEqual(nextStepOf(en.cloud, "host-key-changed", "", null), en.cloud.next["host-key-changed"]);
+    ok(nextStepOf(zh.cloud, "timeout", tcp, null).startsWith("看看那台互联电脑开着没有"));
+  });
+
+  it("不提这台的那几句，有没有名字都一样（线路慢、名字解析不了、看原话）", () => {
+    for (const computer of ["gpu-lab", null]) {
+      strictEqual(nextStepOf(zh.cloud, "timeout", slow, computer), zh.cloud.next.timeout(true));
+      strictEqual(nextStepOf(zh.cloud, "not-found", "", computer), zh.cloud.next["not-found"]);
+      strictEqual(nextStepOf(en.cloud, "unknown", "", computer), en.cloud.next.unknown);
+    }
   });
 });

@@ -2,7 +2,7 @@
  * 读贴进「添加互联电脑」第 1 步那个框里的东西（2026-12-24，React 无关，配测试）：同事发来的一整段邀请，或者只是一个地址。
  *
  * 邀请的格式（邀请同事那一块生成，messages 的 cloud.invite.message）：一两句说明 + 一行一项、「标签：值」——
- *   名称：gpubox / 地址：dev@100.64.0.10:2201 / 主机指纹：SHA256:…（每把主机密钥一行）
+ *   名称：gpubox / 地址：dev@100.64.0.10:2201 / 主机指纹：SHA256:…（每把主机密钥一行）/ 线路：Tailscale（定了线路才有）
  * 人看得懂（没有编码过的串），也经得起聊天软件的折腾：
  * - 标签中英两套都认（中文的邀请贴进英文界面照样读），冒号全角半角都认（先做 NFKC），行首的「> 」引用、列表符号、
  *   零宽字符、不换行空格、首尾空行都先去掉；前后多出来的话不管；
@@ -21,6 +21,7 @@ import {
   parseSshAddress,
   personNameProblem,
   sameSshAddress,
+  type CloudRouteKind,
   type SshAddressProblem,
 } from "../../../../shared/remote-setup.ts";
 
@@ -37,20 +38,23 @@ export type InvitationRead =
       unreadableFingerprints: boolean;
       /** 读的是什么：新的邀请 / 改版前的邀请 / 一个地址 / 一条 ssh 命令 */
       source: "invitation" | "legacy" | "address" | "command";
+      /** 邀请里写着的线路（认得的值才要）；没写、写了认不得的值：不在 */
+      route?: CloudRouteKind;
     }
   | { kind: "address-problem"; problem: SshAddressProblem }
   | { kind: "two-addresses"; addresses: string[] }
   | { kind: "no-address" };
 
-type LabelKind = "name" | "address" | "fingerprint";
+type LabelKind = "name" | "address" | "fingerprint" | "route";
 
 /** 标签（NFKC 之后、小写比）：中英两套 */
-const LABEL = /^(名称|名字|name|ssh\s*地址|地址|ssh\s*address|address|ssh|主机指纹|指纹|host\s*key\s*fingerprint|host\s*fingerprint|fingerprint)\s*:(?!\/\/)\s*(.*)$/i;
+const LABEL = /^(名称|名字|name|ssh\s*地址|地址|ssh\s*address|address|ssh|主机指纹|指纹|host\s*key\s*fingerprint|host\s*fingerprint|fingerprint|线路|route)\s*:(?!\/\/)\s*(.*)$/i;
 
 function labelKind(label: string): LabelKind {
   const l = label.toLowerCase();
   if (l === "名称" || l === "名字" || l === "name") return "name";
   if (l.includes("指纹") || l.includes("fingerprint")) return "fingerprint";
+  if (l === "线路" || l === "route") return "route";
   return "address";
 }
 
@@ -155,8 +159,18 @@ function fromSshCommand(value: string): string | null {
   return dest;
 }
 
+/** 线路那一行的值（NFKC 之后、小写比）：中英两套 */
+function routeKindOf(raw: string): CloudRouteKind | null {
+  const value = raw.normalize("NFKC").trim().replace(/[。.]+$/, "").trim().toLowerCase();
+  if (value === "直接连" || value === "direct") return "direct";
+  if (value === "tailscale") return "tailscale";
+  if (value === "中转站" || value === "relay") return "relay";
+  return null;
+}
+
 interface Block {
   names: string[];
+  routes: CloudRouteKind[];
   /** 地址的原值（已清理）；合不合格之后再看 */
   addresses: string[];
   fingerprints: string[];
@@ -164,7 +178,7 @@ interface Block {
 }
 
 function emptyBlock(): Block {
-  return { names: [], addresses: [], fingerprints: [], badFingerprints: 0 };
+  return { names: [], routes: [], addresses: [], fingerprints: [], badFingerprints: 0 };
 }
 
 /** 切块时的进行状态：上一项是哪一种；标签后面没值、等下一行的；行尾被折断的指纹（已有的那截） */
@@ -182,6 +196,9 @@ function takeValue(state: Reading, block: Block, kind: LabelKind, rawValue: stri
   if (kind === "name") {
     const name = rawValue.trim().replace(/[。]+$/, "").trim();
     if (name !== "") block.names.push(name);
+  } else if (kind === "route") {
+    const route = routeKindOf(rawValue);
+    if (route !== null) block.routes.push(route);
   } else if (kind === "address") {
     const address = addressValue(rawValue);
     // 拆不出来（比如带了别的 ssh 选项）：留原文，之后按地址不合格说
@@ -255,7 +272,7 @@ function blocksOf(lines: readonly string[]): Block[] {
 const LEGACY_ADDRESS = /ssh\s*(?:地址|address)\s*:\s*([^\s,。、「」]+)/gi;
 const LEGACY_FINGERPRINT = /(?:应该是|should be)\s*(sha256[:：]\S*)/gi;
 
-function unique(values: readonly string[]): string[] {
+function unique<T>(values: readonly T[]): T[] {
   return [...new Set(values)];
 }
 
@@ -287,6 +304,7 @@ export function readInvitation(text: string): InvitationRead {
     if (!("ok" in chosen)) return chosen;
     const names = withAddress.flatMap((block) => block.names);
     const name = names.find((candidate) => personNameProblem(candidate) === null) ?? null;
+    const routes = unique(withAddress.flatMap((block) => block.routes));
     return {
       kind: "ok",
       ssh: chosen.ssh,
@@ -294,6 +312,7 @@ export function readInvitation(text: string): InvitationRead {
       fingerprints: unique(withAddress.flatMap((block) => block.fingerprints)),
       unreadableFingerprints: withAddress.some((block) => block.badFingerprints > 0),
       source: "invitation",
+      ...(routes.length === 1 && routes[0] !== undefined ? { route: routes[0] } : {}),
     };
   }
 

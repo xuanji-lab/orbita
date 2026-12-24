@@ -9,15 +9,26 @@
  *     确认后由主进程经 Orbita 自己的连接追加到那个账号的 authorized_keys（已经有了就说已经有了）。
  */
 import { useEffect, useState } from "react";
-import type { CloudAuthorizeKeyResult, CloudComputer, CloudProbe } from "@shared/remote-setup";
+import type { CloudAuthorizeKeyResult, CloudComputer, CloudProbe, CloudRoute } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { CopyBox } from "./SetupGuide.tsx";
 import { keySummary } from "./setup-guide.ts";
+import type { CloudViewer } from "./cloud-view.ts";
+import { inviteAddressOf, inviteRouteNoteOf, tailscaleStepsText, type InviteRouteNote } from "./route-guide.ts";
+import { CopyButton } from "./RouteGuide.tsx";
 
-export function InviteSheet(props: { computer: CloudComputer; probe: Extract<CloudProbe, { reachable: true }>; onClose: () => void }) {
+export function InviteSheet(props: {
+  computer: CloudComputer;
+  probe: Extract<CloudProbe, { reachable: true }>;
+  route: CloudRoute | null;
+  viewer: CloudViewer;
+  managerNames: string;
+  onRoute: () => void;
+  onClose: () => void;
+}) {
   const t = useT();
   const v = t.cloud.invite;
   const g = t.cloud.guide;
@@ -71,6 +82,8 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
       .finally(() => setBusy(false));
   };
   const summary = valid === null ? null : keySummary(valid);
+  const address = inviteAddressOf(computer.ssh, props.route);
+  const note = inviteRouteNoteOf(props.route, address, props.viewer);
 
   return (
     <div className="cloud-editor cloud-invite" data-computer={computer.id}>
@@ -83,7 +96,8 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
           </span>
         ) : (
           <>
-            <CopyBox text={v.message(computer.name, computer.ssh, fingerprints)} prose />
+            <CopyBox text={v.message(computer.name, address, fingerprints, props.route?.kind ?? null)} prose />
+            {note !== null && <InviteRouteLine note={note} computer={computer.name} address={address} managerNames={props.managerNames} onRoute={props.onRoute} />}
             {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing(computer.name)}</span>}
           </>
         )}
@@ -145,6 +159,42 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
           {v.close}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** 邀请正文下面那一句（inviteRouteNoteOf）：Tailscale 带「复制这 4 步」与「看步骤」，内网地址带「选一条线路」或请管理员定 */
+function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer: string; address: string; managerNames: string; onRoute: () => void }) {
+  const r = useT().cloud.route;
+  const { note } = props;
+  const link = (label: string) => (
+    <button type="button" className="notice-exit route-fact-link" onClick={props.onRoute}>
+      {label}
+      <Icon name="chevron-right" size={12} strokeWidth={1.8} />
+    </button>
+  );
+  if (note.kind === "relay") {
+    return (
+      <div className="route-invite-note" data-note="relay">
+        <p>{r.inviteRelay(props.computer)}</p>
+      </div>
+    );
+  }
+  if (note.kind === "tailscale") {
+    return (
+      <div className="route-invite-note" data-note="tailscale">
+        <p>{r.inviteTailscale(props.computer)}</p>
+        <span className="route-invite-actions">
+          <CopyButton text={tailscaleStepsText(r, props.computer, props.address)} label={r.copySteps} />
+          {link(r.seeSteps)}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="route-invite-note" data-note="private" role="alert">
+      <p>{r.invitePrivate(note.address)}</p>
+      {note.pick ? link(r.pickRoute) : props.managerNames !== "" && <p>{r.askManager(props.managerNames)}</p>}
     </div>
   );
 }

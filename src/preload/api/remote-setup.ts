@@ -41,6 +41,13 @@ import {
   type CloudSetNameArgs,
   type CloudSettings,
   type CloudWorkspaceResult,
+  type CloudAuthMethods,
+  type CloudRelayDraftArgs,
+  type CloudRelayDrafts,
+  type CloudRelayTestArgs,
+  type CloudRelayTestResult,
+  type CloudRouteSetArgs,
+  type CloudRouteSetResult,
 } from "../../shared/remote-setup.ts";
 
 export const remoteSetupApi = {
@@ -88,6 +95,14 @@ export const remoteSetupApi = {
   pendingList: (): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingList),
   pendingSave: (addition: CloudPendingAddition): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingSave, addition),
   pendingForget: (args: CloudPendingForgetArgs): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingForget, args),
+  /** 管理员定线路（直接连 / Tailscale） */
+  routeSet: (args: CloudRouteSetArgs): Promise<CloudRouteSetResult> => ipcRenderer.invoke(remoteSetupChannels.routeSet, args),
+  /** 这台互联电脑的 sshd 还收不收密码（不登录） */
+  authMethods: (computerId: string): Promise<CloudAuthMethods> => ipcRenderer.invoke(remoteSetupChannels.authMethods, computerId),
+  /** 从中转站连一次；对上了才存成中转站 */
+  relayTest: (args: CloudRelayTestArgs): Promise<CloudRelayTestResult> => ipcRenderer.invoke(remoteSetupChannels.relayTest, args),
+  relayDrafts: (): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDrafts),
+  relayDraftSave: (args: CloudRelayDraftArgs): Promise<CloudRelayDrafts> => ipcRenderer.invoke(remoteSetupChannels.relayDraftSave, args),
   /** 共享状态变了（整份）；回退订函数 */
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);

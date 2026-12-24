@@ -69,6 +69,9 @@ import {
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
   isCloudSetNameArgs,
+  isCloudRelayDraftArgs,
+  isCloudRelayTestArgs,
+  isCloudRouteSetArgs,
   remoteSetupChannels,
   remoteSetupPushChannels,
   type CloudLinkResult,
@@ -89,11 +92,17 @@ import {
   type CloudProbe,
   type CloudSettings,
   type CloudWorkspaceResult,
+  type CloudAuthMethods,
+  type CloudRelayDrafts,
+  type CloudRelayTestResult,
+  type CloudRouteSetResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { HostKeyService } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
+import { RouteService } from "./route.ts";
+import { runLocal } from "./local-run.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -200,7 +209,7 @@ export function registerRemoteIpc(
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
   // 还没加完的互联电脑（pending-additions.ts）：remote.json 旁边另一个文件；fixture 用另一个文件，合成的地址不混进真的名单
   const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
-  registerRemoteSetupIpc(scene, setup, mirror, pending);
+  registerRemoteSetupIpc(scene, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"));
   registerRemoteNotesIpc(scene, service, notes);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
@@ -258,7 +267,13 @@ export function broadcastCloudLinks(views: CloudLinkView[]): void {
  * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
  * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
  */
-function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null, mirror: MirrorService | null, pending: PendingAdditionsStore): void {
+function registerRemoteSetupIpc(
+  scene: RemoteFixtureScene | null,
+  setup: CloudSetupService | null,
+  mirror: MirrorService | null,
+  pending: PendingAdditionsStore,
+  relayDraftsPath: string,
+): void {
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
   const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
@@ -418,6 +433,45 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture === null) return setup === null ? [] : setup.hostFingerprints(raw);
     await new Promise((resolve) => setTimeout(resolve, 300));
     return fixture.hostFingerprints(raw);
+  });
+  // 线路：fixture 开着时按主机名确定地给结果（fixture.ts），关着时问这台互联电脑 / 读中转站的主机密钥
+  const route =
+    fixture !== null || setup === null || hostKeys === null
+      ? null
+      : new RouteService({
+          computer: (id) => setup.computerOf(id),
+          fingerprints: (id) => setup.hostFingerprints(id),
+          saveRelay: (id, relay) => setup.setRoute(id, { kind: "relay", relay }),
+          offered: (target) => hostKeys.offered(target),
+          run: runLocal,
+          draftsPath: relayDraftsPath,
+        });
+  ipcMain.handle(remoteSetupChannels.routeSet, async (_e, raw: unknown): Promise<CloudRouteSetResult> => {
+    if (!isCloudRouteSetArgs(raw)) throw new Error("invalid route-set args");
+    const choice = { kind: raw.route.kind, address: raw.route.address };
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.setRoute(raw.computerId, choice);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.setRoute(raw.computerId, choice);
+  });
+  ipcMain.handle(remoteSetupChannels.authMethods, async (_e, raw: unknown): Promise<CloudAuthMethods> => {
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
+    if (fixture === null) return route === null ? { state: "unknown", detail: SETUP_OFF } : route.authMethods(raw);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return fixture.authMethods(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.relayTest, async (_e, raw: unknown): Promise<CloudRelayTestResult> => {
+    if (!isCloudRelayTestArgs(raw)) throw new Error("invalid relay-test args");
+    if (fixture === null) return route === null ? { outcome: "failed", detail: SETUP_OFF } : route.relayTest(raw.computerId, raw.relay);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return fixture.relayTest(raw.computerId, raw.relay);
+  });
+  ipcMain.handle(remoteSetupChannels.relayDrafts, (): CloudRelayDrafts | Promise<CloudRelayDrafts> =>
+    fixture !== null ? fixture.relayDrafts() : route === null ? {} : route.drafts(),
+  );
+  ipcMain.handle(remoteSetupChannels.relayDraftSave, (_e, raw: unknown): CloudRelayDrafts | Promise<CloudRelayDrafts> => {
+    if (!isCloudRelayDraftArgs(raw)) throw new Error("invalid relay-draft args");
+    if (fixture !== null) return fixture.saveRelayDraft(raw.computerId, raw.draft);
+    return route === null ? {} : route.saveDraft(raw.computerId, raw.draft);
   });
 }
 

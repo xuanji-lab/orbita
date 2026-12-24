@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import platform
+import pwd
 import re
 import select
 import shutil
@@ -3086,6 +3087,7 @@ def cmd_probe(args):
         "python3": True,
         "os": this_os(),
         "loginDirs": dirs,
+        "route": read_route(home),
     }
 
 
@@ -3253,6 +3255,130 @@ def cmd_host_keys(args):
         digest = base64.b64encode(hashlib.sha256(base64.b64decode(parsed[1])).digest()).decode("ascii").rstrip("=")
         found[parsed[0]] = "SHA256:" + digest
     return {"keys": [{"type": key_type, "fingerprint": found[key_type]} for key_type in HOST_KEY_ORDER if key_type in found]}
+
+
+# ---- 线路：同事怎么连到这台（~/.orbita-shared/route.json） ----
+#
+# {"route": {"kind": "direct" | "tailscale" | "relay", "address": "<同事用的 ssh 地址>",
+#            "relay": {"host", "port", "account"}（只有 relay）, "setBy": "<id>", "updatedAt": ms}}。
+# 单独一个文件：名册怎么改都碰不到它。只有管理员能定（require_manager，同 mark-set 的口径）。这些值会被拼进给人复制的命令，
+# 读写两头都按同一份白名单收（与客户端 shared/remote-setup.ts 一致），读到不合格的当没定。
+# 中转站的地址由这里拼：<这个账号的登录名>@<中转站>:<端口>——同事连中转站的那个端口，登录的还是这个账号。
+
+ROUTE_KINDS = ("direct", "tailscale", "relay")
+RELAY_HOST_RE = re.compile(r"^(?!-)[A-Za-z0-9.-]{1,253}\Z")
+RELAY_ACCOUNT_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
+LOGIN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
+SSH_FORBIDDEN_RE = re.compile(r"[\s;|&<>" + "\x60" + r"$(){}\[\]\\'\"*?~#]")
+
+
+def is_port(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
+
+
+def is_ssh_address(value):
+    # 同客户端 parseSshAddress：非空、至多 255、不以 - 开头、没有空白与 shell 元字符、至多一个 @；恰好一个冒号时冒号后是 1–65535
+    if not isinstance(value, str) or value == "" or len(value) > 255 or value.strip() != value or value.startswith("-"):
+        return False
+    if SSH_FORBIDDEN_RE.search(value) is not None:
+        return False
+    parts = value.split("@")
+    if len(parts) > 2 or any(part == "" for part in parts):
+        return False
+    rest = parts[-1]
+    if rest.count(":") != 1:
+        return True
+    host, port_text = rest.split(":")
+    if host == "" or re.match(r"^[0-9]{1,5}\Z", port_text) is None:
+        return False
+    return 1 <= int(port_text) <= 65535
+
+
+def clean_relay(raw):
+    if not isinstance(raw, dict):
+        return None
+    host = raw.get("host")
+    port = raw.get("port")
+    account = raw.get("account")
+    if not isinstance(host, str) or RELAY_HOST_RE.match(host) is None:
+        return None
+    if not is_port(port) or not isinstance(account, str) or RELAY_ACCOUNT_RE.match(account) is None:
+        return None
+    return {"host": host, "port": port, "account": account}
+
+
+def clean_route(raw):
+    # 一条线路（读自磁盘）：合格的回 {"kind", "address"[, "relay"]}，其余 None
+    if not isinstance(raw, dict) or raw.get("kind") not in ROUTE_KINDS or not is_ssh_address(raw.get("address")):
+        return None
+    route = {"kind": raw["kind"], "address": raw["address"]}
+    if raw["kind"] == "relay":
+        relay = clean_relay(raw.get("relay"))
+        if relay is None:
+            return None
+        route["relay"] = relay
+    return route
+
+
+def route_path(home):
+    return os.path.join(shared_dir(home), "route.json")
+
+
+def read_route(home):
+    try:
+        with open(route_path(home), "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return clean_route(raw.get("route")) if isinstance(raw, dict) else None
+
+
+def login_name():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        return ""
+
+
+def cmd_route_set(args):
+    # 定线路：点的人要在名册里、而且此刻是管理员。direct / tailscale 带同事用的地址；relay 带中转站三样，地址在这里拼
+    home = os.path.expanduser("~")
+    me = require_identity(home, args)
+    raw = args.get("route")
+    if not isinstance(raw, dict) or raw.get("kind") not in ROUTE_KINDS:
+        raise HelperError("invalid", "route.kind must be direct, tailscale or relay")
+    if raw["kind"] == "relay":
+        relay = clean_relay(raw.get("relay"))
+        if relay is None:
+            raise HelperError("invalid", "relay needs a host, a port 1-65535 and an account name")
+        user = login_name()
+        if LOGIN_NAME_RE.match(user) is None:
+            raise HelperError("invalid", "this account's login name cannot be written into an address")
+        route = {"kind": "relay", "address": user + "@" + relay["host"] + ":" + str(relay["port"]), "relay": relay}
+    else:
+        if not is_ssh_address(raw.get("address")):
+            raise HelperError("invalid", "address must be host, user@host or user@host:port")
+        route = {"kind": raw["kind"], "address": raw["address"]}
+    entries = read_entries_raw(home, "people")
+    assign_manager_if_none(entries)
+    require_manager(entries, me["id"])
+    ensure_dir0700(shared_dir(home))
+    lockpath = os.path.join(shared_dir(home), "route.lock")
+    with os.fdopen(os.open(lockpath, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        stored = dict(route)
+        stored["setBy"] = me["id"]
+        stored["updatedAt"] = int(time.time() * 1000)
+        path = route_path(home)
+        temp = path + ".tmp-" + str(os.getpid())
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+            json.dump({"route": stored}, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    return {"route": route}
 
 
 # ---- 留言（2026-12-19）：~/.orbita-shared/notes.jsonl ----
@@ -3570,6 +3696,7 @@ def main():
         "note-retract": cmd_note_retract,
         "authorize-key": cmd_authorize_key,
         "host-keys": cmd_host_keys,
+        "route-set": cmd_route_set,
     }
     if cmd == "mirror-push":
         # 数据体是 stdin 里请求那一行之后的全部字节；超上限整批拒

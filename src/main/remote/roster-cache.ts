@@ -10,7 +10,7 @@
  * （只为刷新「上次看到」的时刻）。读到坏的整份当没有；坏的条目逐条丢掉。path = null 时只在内存里（测试）。
  */
 import { readFile } from "node:fs/promises";
-import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, type CloudMember, type CloudOs, type CloudRoster } from "../../shared/remote-setup.ts";
+import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, type CloudMember, type CloudOs, type CloudRoster, type CloudRoute } from "../../shared/remote-setup.ts";
 import { writeJsonAtomic } from "../atomic-write.ts";
 
 /** 文件格式版本：改了存的东西就加一，旧的一律当没有 */
@@ -55,7 +55,10 @@ function parseRoster(raw: unknown): CloudRoster | null {
   if (!isRecord(raw)) return null;
   const seenAt: unknown = Reflect.get(raw, "seenAt");
   if (typeof seenAt !== "number" || !Number.isFinite(seenAt) || seenAt <= 0) return null;
-  return { people: parseMembers(Reflect.get(raw, "people")), seenAt, os: parseCloudOs(Reflect.get(raw, "os")) };
+  const roster: CloudRoster = { people: parseMembers(Reflect.get(raw, "people")), seenAt, os: parseCloudOs(Reflect.get(raw, "os")) };
+  if (!("route" in raw)) return roster;
+  const route: unknown = Reflect.get(raw, "route");
+  return { ...roster, route: route === null ? null : parseCloudRoute(route) };
 }
 
 function isNotFound(error: unknown): boolean {
@@ -102,10 +105,24 @@ export class RosterStore {
     return this.load();
   }
 
-  /** 从互联电脑读到了一份名册；os 只有探测带（不给 = 沿用上次记着的，没记过是 unknown） */
-  async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs): Promise<void> {
+  /**
+   * 从互联电脑读到了一份名册；os 与 route 只有探测带（不给 = 沿用上次记着的；系统没记过是 unknown，线路没记过就不记）。
+   * route 为 null = 读到了：还没定
+   */
+  async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs, route?: CloudRoute | null): Promise<void> {
     const map = await this.load();
-    map.set(hostId, { people: [...people], seenAt: at, os: os ?? map.get(hostId)?.os ?? "unknown" });
+    const before = map.get(hostId);
+    const kept = route === undefined ? before?.route : route;
+    map.set(hostId, { people: [...people], seenAt: at, os: os ?? before?.os ?? "unknown", ...(kept === undefined ? {} : { route: kept }) });
+    await this.save(map, at);
+  }
+
+  /** 定了线路（名册没变）：只换线路那一项；还没记过这台的名册就不记 */
+  async routeChanged(hostId: string, route: CloudRoute, at: number): Promise<void> {
+    const map = await this.load();
+    const before = map.get(hostId);
+    if (before === undefined) return;
+    map.set(hostId, { ...before, route });
     await this.save(map, at);
   }
 

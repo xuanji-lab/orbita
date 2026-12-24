@@ -26,6 +26,7 @@ import type {
   CloudPendingAddition,
   CloudPerson,
   CloudProbe,
+  CloudRoute,
   CloudSettings,
 } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
@@ -43,6 +44,8 @@ import { finishedComputers, unfinishedRows, type JoinResume } from "./join-flow.
 import { UnfinishedRow } from "./UnfinishedRow.tsx";
 import { RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
+import { RouteGuide } from "./RouteGuide.tsx";
+import { routeOf, routeRowOf } from "./route-guide.ts";
 import {
   cloudRowOf,
   osOf,
@@ -74,10 +77,25 @@ import { osIconOf } from "./os-mark.ts";
 import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
-/** 展开的是哪一块：添加（占满这一块；resume = 从「还没加完」接着走）/ 教程 / 编辑某一台 */
-type Editing = { kind: "add"; ssh: string; resume: JoinResume | null } | { kind: "prepare" } | { kind: "edit"; computer: CloudComputer } | null;
+/** 展开的是哪一块：添加（占满这一块；resume = 从「还没加完」接着走）/ 教程 / 编辑某一台 / 某一台的线路页（占满这一块） */
+type Editing =
+  | { kind: "add"; ssh: string; resume: JoinResume | null }
+  | { kind: "prepare" }
+  | { kind: "edit"; computer: CloudComputer }
+  | { kind: "route"; computerId: string }
+  | null;
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
+
+/** 卡、邀请、线路页共用的：我是站在谁的位置看这台、管它的人叫什么 */
+function viewOfComputer(computer: CloudComputer, probe: CloudProbe | undefined, separator: string): { viewer: CloudViewer; managerNames: string } {
+  const members = membersOf(probe, computer);
+  const role = roleOf(shownMeOf(computer, probe), members?.people ?? null);
+  return {
+    viewer: viewerOf(role, rosterStateOf(members)),
+    managerNames: members === null ? "" : managersOf(members.people).map((person) => person.name).join(separator),
+  };
+}
 
 export function CloudSettingsView(props: { now?: number }) {
   const t = useT();
@@ -153,10 +171,40 @@ export function CloudSettingsView(props: { now?: number }) {
       return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, people });
     });
   };
+  /** 线路存下了：设置与这一台的探测结果马上换上新的线路 */
+  const routeChanged = (id: string, next: CloudSettings, route: CloudRoute): void => {
+    setSettings(next);
+    setProbes((current) => {
+      const probe = current.get(id);
+      return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, route });
+    });
+  };
+  const openRoute = (id: string): void => {
+    setInviting(null);
+    setEditing({ kind: "route", computerId: id });
+  };
   const openAdd = (): void => {
     setInviting(null);
     setEditing({ kind: "add", ssh: "", resume: null });
   };
+  const routeComputer = editing?.kind === "route" ? computers.find((c) => c.id === editing.computerId) : undefined;
+  if (routeComputer !== undefined) {
+    const routeProbe = probes.get(routeComputer.id);
+    const view = viewOfComputer(routeComputer, routeProbe, t.cloud.members.nameSeparator);
+    return (
+      <div className="set-page cloud-page">
+        <RouteGuide
+          key={routeComputer.id}
+          computer={routeComputer}
+          probe={routeProbe}
+          viewer={view.viewer}
+          managerNames={view.managerNames}
+          onBack={() => setEditing(null)}
+          onSaved={(next, route) => routeChanged(routeComputer.id, next, route)}
+        />
+      </div>
+    );
+  }
   if (editing?.kind === "add") {
     return (
       <div className="set-page cloud-page">
@@ -206,6 +254,7 @@ export function CloudSettingsView(props: { now?: number }) {
                   setInviting(computer.id);
                 }}
                 onReprobe={() => apply(settings, [computer.id])}
+                onRoute={() => openRoute(computer.id)}
                 onRemove={() => void api.remoteSetup.remove(computer.id).then((next) => apply(next))}
                 onSetMark={(personId, mark, value) =>
                   api.remoteSetup.setMark({ computerId: computer.id, personId, mark, value }).then((result) => {
@@ -279,7 +328,15 @@ export function CloudSettingsView(props: { now?: number }) {
           />
         )}
         {invitingComputer !== undefined && invitingProbe !== undefined && invitingProbe.reachable && (
-          <InviteSheet key={invitingComputer.id} computer={invitingComputer} probe={invitingProbe} onClose={() => setInviting(null)} />
+          <InviteSheet
+            key={invitingComputer.id}
+            computer={invitingComputer}
+            probe={invitingProbe}
+            route={routeOf(invitingComputer, invitingProbe)}
+            {...viewOfComputer(invitingComputer, invitingProbe, t.cloud.members.nameSeparator)}
+            onRoute={() => openRoute(invitingComputer.id)}
+            onClose={() => setInviting(null)}
+          />
         )}
         {namingComputer !== undefined && namingProbe !== undefined && namingProbe.reachable && (
           <IdentityEditor
@@ -458,6 +515,7 @@ function CloudCard(props: {
   onRename: () => void;
   onInvite: () => void;
   onReprobe: () => void;
+  onRoute: () => void;
   onRemove: () => void;
   /** 设上 / 去掉一个人的标记；回没改成的那一句（改成了是 null） */
   onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
@@ -479,10 +537,8 @@ function CloudCard(props: {
   const members = membersOf(probe, computer);
   const me = shownMeOf(computer, probe);
   const role = roleOf(me, members?.people ?? null);
-  const roster = rosterStateOf(members);
-  const viewer = viewerOf(role, roster);
+  const { viewer, managerNames } = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
   const fact = statusFactOf(probe);
-  const managerNames = members === null ? "" : managersOf(members.people).map((person) => person.name).join(t.cloud.members.nameSeparator);
   const line = statusLineOf(fact, viewer, managerNames, computer.ssh, computer.name, t);
   const live = probe !== undefined && probe.reachable && probe.python3;
   return (
@@ -556,6 +612,7 @@ function CloudCard(props: {
             onToggle={() => setStatusOpen(!(statusOpen ?? statusStartsOpen(fact)))}
             onEdit={props.onEdit}
             onReprobe={props.onReprobe}
+            onRoute={props.onRoute}
             onRemove={props.onRemove}
           />
         )}
@@ -746,6 +803,7 @@ function StatusSection(props: {
   onToggle: () => void;
   onEdit: () => void;
   onReprobe: () => void;
+  onRoute: () => void;
   onRemove: () => void;
 }) {
   const t = useT();
@@ -757,6 +815,7 @@ function StatusSection(props: {
   const upkeep = props.viewer === "manager" && probe !== undefined && probe.reachable;
   const os = osOf(computer, probe);
   const details = statusDetailsOf(props.fact, probe, props.viewer);
+  const routeRow = routeRowOf(routeOf(computer, probe), props.viewer);
   return (
     <div ref={props.ref} className="cloud-section cloud-status" data-tone={dot ?? (props.fact.kind === "checking" ? "checking" : "ok")}>
       <button type="button" className="cloud-status-head" aria-expanded={props.open} onClick={props.onToggle}>
@@ -774,6 +833,16 @@ function StatusSection(props: {
           <dl className="cloud-facts">
             <dt>{t.cloud.address}</dt>
             <dd className="cloud-mono">{computer.ssh}</dd>
+            <dt>{t.cloud.route.label}</dt>
+            <dd className="route-fact" data-route-row={routeRow.kind === "set" ? routeRow.route : "unset"}>
+              <span>{routeRow.kind === "set" ? t.cloud.route.kind[routeRow.route] : routeRow.pick ? t.cloud.route.unset : t.cloud.route.unsetMember}</span>
+              {(routeRow.kind === "set" || routeRow.pick) && (
+                <button type="button" className="notice-exit route-fact-link" onClick={props.onRoute}>
+                  {routeRow.kind === "set" ? (routeRow.link === "team" ? t.cloud.route.linkTeam : t.cloud.route.linkMine) : t.cloud.route.unsetPick}
+                  <Icon name="chevron-right" size={12} strokeWidth={1.8} />
+                </button>
+              )}
+            </dd>
             {os !== "unknown" && (
               <>
                 <dt>{t.cloud.osLabel}</dt>
@@ -806,6 +875,7 @@ function StatusSection(props: {
               reason={probe.reason}
               detail={probe.detail}
               ssh={computer.ssh}
+              computer={computer.name}
               onRetry={props.onReprobe}
               confirmed={confirmed}
               onConfirmed={(recheck) => {
@@ -990,6 +1060,7 @@ function CloudEditor(props: {
             reason={tested.reason}
             detail={tested.detail}
             ssh={ssh.trim()}
+            computer={props.initial.name}
             onRetry={test}
             busy={testing}
             confirmed={confirmed}

@@ -278,3 +278,57 @@ describe("指纹比较：逐字相等才算", () => {
     strictEqual(fingerprintMatches("", [""]), false);
   });
 });
+
+describe("邀请里的线路一行", () => {
+  it("写邀请：定了线路才多一行「线路：…」/「Route: …」，就在地址下面；没定与改版前一样", () => {
+    strictEqual(
+      zh.cloud.invite.message("studio", "dev@studio.example.ts.net", [FP_A], "tailscale"),
+      [
+        "邀请你和 studio 互联。在 Orbita 里打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去。",
+        "",
+        "名称：studio",
+        "地址：dev@studio.example.ts.net",
+        "线路：Tailscale",
+        `主机指纹：${FP_A}`,
+      ].join("\n"),
+    );
+    strictEqual(en.cloud.invite.message("mac-mini", "alex@relay.example.net:2222", [], "relay").split("\n")[4], "Route: Relay");
+    strictEqual(zh.cloud.invite.message("gpu-lab", "dev@gpu-lab", [], "direct").split("\n")[4], "线路：直接连");
+    strictEqual(zh.cloud.invite.message("gpubox", "dev@gpubox", [], null), zh.cloud.invite.message("gpubox", "dev@gpubox", []));
+    strictEqual(en.cloud.invite.message("gpubox", "dev@gpubox", [FP_A], null).includes("Route"), false);
+  });
+
+  it("读回来：中英两种、三种线路都认；中文的邀请贴进英文界面照样读", () => {
+    for (const table of [zh, en]) {
+      for (const route of ["direct", "tailscale", "relay"] as const) {
+        deepStrictEqual(readInvitation(table.cloud.invite.message("studio", "dev@studio.example.ts.net:2201", [FP_A, FP_B], route)), {
+          ...ok("dev@studio.example.ts.net:2201", "studio", [FP_A, FP_B], "invitation"),
+          route,
+        });
+      }
+    }
+  });
+
+  it("没有这一行、值认不得、两行说法不一：没有 route（照旧读出其余的）", () => {
+    deepStrictEqual(readInvitation(zh.cloud.invite.message("gpubox", "dev@gpubox", [FP_A])), ok("dev@gpubox", "gpubox", [FP_A], "invitation"));
+    deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox\n线路：飞鸽传书\n主机指纹：${FP_A}`), ok("dev@gpubox", "gpubox", [FP_A], "invitation"));
+    deepStrictEqual(readInvitation(`Name: gpubox\nAddress: dev@gpubox\nRoute: carrier pigeon`), ok("dev@gpubox", "gpubox", [], "invitation"));
+    deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox\n线路：中转站\n线路：直接连`), ok("dev@gpubox", "gpubox", [], "invitation"));
+  });
+
+  it("聊天软件折腾过的写法：大小写、半角冒号、引用、句号、值折到下一行", () => {
+    const expected = { ...ok("dev@gpubox", "gpubox", [], "invitation"), route: "tailscale" as const };
+    deepStrictEqual(readInvitation("名称：gpubox\n地址：dev@gpubox\nroute: TAILSCALE"), expected);
+    deepStrictEqual(readInvitation("> 名称: gpubox\n> 地址: dev@gpubox\n> 线路: Tailscale。"), expected);
+    deepStrictEqual(readInvitation("名称：gpubox\n地址：dev@gpubox\n线路：\nTailscale"), expected);
+    deepStrictEqual(readInvitation("名称：gpubox\n地址：dev@gpubox\n线路：中转站"), { ...expected, route: "relay" });
+    deepStrictEqual(readInvitation("Name: gpubox\nAddress: dev@gpubox\nRoute: direct"), { ...expected, route: "direct" });
+  });
+
+  it("线路一行夹在指纹中间、或被折断的指纹之后：指纹照样读得出", () => {
+    deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox\n主机指纹：${FP_A}\n线路：Tailscale\n主机指纹：${FP_B}`), {
+      ...ok("dev@gpubox", "gpubox", [FP_A, FP_B], "invitation"),
+      route: "tailscale",
+    });
+  });
+});
