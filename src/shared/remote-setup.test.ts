@@ -190,12 +190,10 @@ function field(content: string | Buffer): Buffer {
   return Buffer.concat([length, bytes]);
 }
 
-/** 公钥本体：类型名字段 + 其余字段，base64 */
 function wire(type: string, ...rest: (string | Buffer)[]): string {
   return Buffer.concat([field(type), ...rest.map(field)]).toString("base64");
 }
 
-/** 一把真的 ed25519 公钥（本进程现生成，只用公钥那一半） */
 function realEd25519(): string {
   const der = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" });
   return `ssh-ed25519 ${wire("ssh-ed25519", der.subarray(der.length - 32))}`;
@@ -298,7 +296,6 @@ describe("公钥校验（搭建引导：队友贴来的、本机读到的都走�
     for (const text of [`${ed} nul\u0000byte`, `${ed} bell\u0007`, `${ed} \u001b[31mred`, `${ed} del\u007f`, `${ed} c1\u0085x`, `ssh-ed25519\u0000${ed.slice(11)}`]) {
       deepStrictEqual(parsePublicKey(text), { ok: false, problem: "control-char" }, JSON.stringify(text));
     }
-    // 字段之间的制表符照旧可以
     strictEqual(parsePublicKey(`${ed}\talex@laptop`).ok, true);
   });
 

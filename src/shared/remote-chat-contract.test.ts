@@ -51,7 +51,7 @@ describe("对话区 IPC 入参校验", () => {
       strictEqual(isRemoteModel(model), true, model);
       strictEqual(isRemoteSendArgs({ ...send, model }), true, model);
     }
-    // 进 argv：不许 - 开头（会被当成另一个参数）、不许空白 / 引号 / 分号 / 大写、不许空、不许太长、不许非字符串
+    // 进 argv：- 开头会被当成另一个参数
     for (const model of ["", "-p", "--dangerously-skip-permissions", "opus sonnet", "opus\n", "opus;rm", "Opus", "a".repeat(65), "模型", "$(id)"]) {
       strictEqual(isRemoteModel(model), false, model);
       strictEqual(isRemoteSendArgs({ ...send, model }), false, model);
