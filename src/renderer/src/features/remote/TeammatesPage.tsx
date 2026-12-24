@@ -11,6 +11,7 @@
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
+import { linkedDrag, startRefDrag } from "../../shell/ref-drop.ts";
 import { Icon } from "../../shell/Icon";
 import { PanelEmpty } from "../../shell/PanelEmpty";
 import { StatusPie } from "../../shell/StatusPie";
@@ -18,6 +19,7 @@ import { mirrorRowText, remotePieState, remoteStateLabel, type PersonGroup } fro
 import { sessionAgeLabel } from "../../shell/relative-time.ts";
 import { useT } from "../../locale.ts";
 import { Notice } from "../chat/ChatView";
+import { linkedRefOf } from "./linked-sessions.ts";
 import { remoteChatTarget, type RemoteChatTarget } from "./remote-chat.ts";
 import { unseenForMe, type LocalSessionRef } from "./remote-notes.ts";
 import { RemoteNotes, type RemoteNotesTarget } from "./RemoteNotes.tsx";
@@ -254,6 +256,7 @@ function SessionsTab(props: {
           archivedOpen={props.archivedOpen.has(group.key)}
           onArchivedOpen={() => props.onArchivedOpen(toggled(props.archivedOpen, group.key))}
           onOpen={open}
+          onDragStart={(event, session) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, session)))}
         />
       ))}
     </>
@@ -272,6 +275,7 @@ function PersonSection(props: {
   archivedOpen: boolean;
   onArchivedOpen: () => void;
   onOpen: (session: RemoteSessionSummary) => void;
+  onDragStart: (event: React.DragEvent<HTMLButtonElement>, session: RemoteSessionSummary) => void;
 }) {
   const t = useT();
   const { group } = props;
@@ -293,6 +297,8 @@ function PersonSection(props: {
         data-remote-id={session.id}
         title={mirror !== null ? mirror.tip : `${state} · ${t.time.lastActiveAt(session.lastActiveAt)}`}
         onClick={() => props.onOpen(session)}
+        draggable
+        onDragStart={(event) => props.onDragStart(event, session)}
       >
         <span className="tm-row-pie">{pie !== null && <StatusPie state={pie} title={state} />}</span>
         <span className="tm-row-title">{session.title}</span>

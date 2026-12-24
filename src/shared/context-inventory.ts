@@ -548,7 +548,8 @@ export function buildContextInventory(input: ContextInventoryInput): ContextInve
       const task = stringField(params, "task") ?? "";
       const rounds = stringField(params, "rounds");
       const details = detailsRecord(record);
-      const title = cardField(details, "readTask", "title");
+      // 读我在互联电脑上的一条时卡挂在 readOthers 键下（同 read_others 的卡）
+      const title = cardField(details, "readTask", "title") ?? cardField(details, "readOthers", "title");
       const key = `task:${task}`;
       const existing = taskRows.get(key);
       if (existing === undefined) {

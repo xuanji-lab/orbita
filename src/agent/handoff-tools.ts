@@ -55,7 +55,7 @@ export function createHandoffTools(broker: RequestBroker, sessionId: string): To
         properties: {
           workspace: {
             type: "string",
-            description: "The shared workspace on the linked computer: its name (as read_others lists it) or its directory.",
+            description: "The shared workspace on the linked computer: its name (as read_task or read_others lists it) or its directory.",
           },
           host: {
             type: "string",

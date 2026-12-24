@@ -11,7 +11,7 @@ import remarkBreaks from "remark-breaks";
 // katex 的 CSS 必须与 rehype-katex 实际用的渲染器同版——直装 katex 已锁 0.16.47 对齐
 import "katex/dist/katex.min.css";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import { Component, createContext, memo, useMemo, useContext, useState } from "react";
+import { Component, createContext, memo, useMemo, useContext, useState, useSyncExternalStore } from "react";
 import type { Components } from "react-markdown";
 import type { PluggableList } from "unified";
 import { FenceHighlightContext, MdPre } from "./CodeBlock";
@@ -22,7 +22,8 @@ import { rehypePluginsFor, streamRenderPolicy } from "./stream-render.ts";
 import { splitMarkdownBlocks } from "./markdown-blocks.ts";
 import { CITATION_MARKER } from "../../../../shared/pdf-quote.ts";
 import { Icon } from "../../shell/Icon";
-import { parseTaskTokens } from "@shared/task-ref";
+import { linkedKey, parseLinkedTokens, parseTaskTokens, type LinkedSessionRef } from "@shared/task-ref";
+import { linkedChipName, linkedSessionStore } from "../remote/linked-sessions.ts";
 import { FEATURE_ICON } from "../../shell/feature-icons.ts";
 import { chipIconName, type ChipKind } from "../../shell/composer-chips.ts";
 import { pluginChipName } from "../plugins/plugin-names.ts";
@@ -492,6 +493,47 @@ function TaskRefChip(props: { token: string; classes: string[] }) {
   );
 }
 
+/** 这条用户消息里每个 [会话 xxxxxxxxxxxx] 指的会话（散列 → 标签里的事实，linkedChipRefs）。默认空 = 不画 */
+export const LinkedChipsContext = createContext<ReadonlyMap<string, LinkedSessionRef>>(new Map());
+
+/** 点开气泡里的会话胶囊（我的在主对话区、队友的在右栏）；null = 这里不给打开 */
+export const OpenLinkedSessionContext = createContext<((ref: string) => void) | null>(null);
+
+/** 气泡里的会话胶囊：快照里还列着它就能点开；不在了只剩名字（普通文字）；对不上标签的退回原文 */
+function LinkedRefChip(props: { token: string; classes: string[] }) {
+  const t = useT();
+  const refs = useContext(LinkedChipsContext);
+  const open = useContext(OpenLinkedSessionContext);
+  const listed = useSyncExternalStore(linkedSessionStore.subscribe, linkedSessionStore.get);
+  const key = parseLinkedTokens(props.token)[0]?.prefix ?? "";
+  const linked = refs.get(key);
+  if (linked === undefined) return <>{props.token}</>;
+  const name = linkedChipName(linked, t);
+  if (open === null || !listed.some((entry) => entry.ref === linked.ref)) return <>{name}</>;
+  return (
+    <span
+      className={props.classes.join(" ")}
+      title={name}
+      role="button"
+      tabIndex={0}
+      onClick={() => open(linked.ref)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        open(linked.ref);
+      }}
+    >
+      <Icon name={linked.mine ? "server" : "user"} size={12} strokeWidth={1.8} className="bubble-chip-icon" />
+      <span className="bubble-chip-target">{name}</span>
+    </span>
+  );
+}
+
+/** 标签里的事实按 token 里那段散列查（LinkedChipsContext 的 refs） */
+export function linkedChipRefs(linked: readonly LinkedSessionRef[]): ReadonlyMap<string, LinkedSessionRef> {
+  return new Map(linked.map((entry) => [linkedKey(entry.ref), entry]));
+}
+
 function ChipSpan(props: ComponentPropsWithoutRef<"span"> & { node?: unknown }) {
   const { className, children, node: _node, ...rest } = props;
   const classes = Array.isArray(className) ? className : typeof className === "string" ? className.split(/\s+/).filter(Boolean) : [];
@@ -507,6 +549,7 @@ function ChipSpan(props: ComponentPropsWithoutRef<"span"> & { node?: unknown }) 
   const token = String(children);
   if (classes.includes("bubble-chip-image")) return <ImageRefChip token={token} classes={classes} />;
   if (classes.includes("bubble-chip-task")) return <TaskRefChip token={token} classes={classes} />;
+  if (classes.includes("bubble-chip-linked")) return <LinkedRefChip token={token} classes={classes} />;
   const kind: ChipKind = token.startsWith("/mcp:") ? "mcp" : token.startsWith("/plugin:") ? "plugin" : "skill";
   const target = token.replace(/^\/(?:skill|mcp|plugin):/, "");
   return (

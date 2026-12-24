@@ -776,4 +776,15 @@ describe("改名「互联」之后旧词不回来", () => {
     strictEqual(zh.share.state["pending-unlink"]("gpubox"), "已停止共享。gpubox 上的副本等连上就删掉。");
     strictEqual(en.share.state["pending-unlink"]("gpubox"), "Sharing stopped. The copy on gpubox will be deleted as soon as gpubox is reachable.");
   });
+
+  test("互联电脑会话的输入框不收会话引用：那一句写机器的名字", () => {
+    strictEqual(zh.remoteChat.refuseRef("gpubox"), "gpubox 上的智能体现在读不了别的会话，这里先不能引用。");
+    strictEqual(zh.remoteChat.refuseRef("实验室"), "实验室上的智能体现在读不了别的会话，这里先不能引用。");
+    strictEqual(en.remoteChat.refuseRef("gpubox"), "The agent on gpubox can't read other sessions yet, so they can't be referenced here.");
+  });
+
+  test("会话胶囊上的名字：队友的写「谁 · 标题」", () => {
+    strictEqual(zh.composer.linkedChipName("Sam Lee", "推第 3 节"), "Sam Lee · 推第 3 节");
+    strictEqual(en.composer.linkedChipName("Sam Lee", "Fix the loader"), "Sam Lee · Fix the loader");
+  });
 });

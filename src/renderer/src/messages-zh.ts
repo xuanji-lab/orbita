@@ -584,8 +584,6 @@ export const zh: Messages = {
   },
 
   toolbar: {
-    copyId: "复制会话 ID",
-    copiedId: (id: string) => `已复制 ${id}`,
     /** 专注模式还没落地：planned 的东西显示、禁用、说明为什么（设计系统规矩） */
     focusPlanned: "专注模式（即将）",
   },
@@ -621,6 +619,7 @@ export const zh: Messages = {
     pastedCollapse: "收起粘贴",
     pasteToken: (seq, lines) => `[粘贴 ${seq} · ${lines} 行]`,
     pasteChipName: (seq, lines) => `粘贴${seq}·${lines}行`,
+    linkedChipName: (owner, title) => `${owner} · ${title}`,
     pasteRunLabel: (lines) => `${lines} 行 · 收起`,
     /** 意图召回的会话级开关（实验功能 intent-system）：输入框旁的小开关 */
     intentToggle: "意图召回",
@@ -1340,6 +1339,8 @@ export const zh: Messages = {
     checkHint: "勾选要迁移的任务",
     checkDone: "完成",
     exportMarkdown: "导出为 Markdown…",
+    copySessionId: "复制会话 id",
+    copiedSessionId: "已复制会话 id",
     unarchive: "取消归档",
     archive: "归档…",
     keepLocal: "留在本地…",
@@ -4987,18 +4988,10 @@ export const zh: Messages = {
     fixtureTip: "开发用的合成数据：发话与停都是假响应，没有连到任何互联电脑。",
     placeholder: (workspace) => `给 ${workspace} 的 Claude Code 发消息`,
     placeholderNew: (host) => `发出第一句话，就在${spaced(host)}上新开这条会话`,
-    othersSession: (name) => `这是${latinGap(name, "before")}${name}${latinGap(name, "after")}的会话，只能看，不能接着聊。`,
-    unsignedSession: "这条会话没有署名，只能看。",
-    // 标题行上写是谁的会话（2026-12-24）；我自己的不写
     ownerTitle: (name) => `${name}${latinGap(name, "after")}的会话`,
     ownerTitleUnsigned: "未署名的会话",
-    // 队友的会话里输入框换成给他留言（走留言同一条路，关于这条会话）
-    notePlaceholder: (name) => `给${latinGap(name, "before")}${name}${latinGap(name, "after")}留言…`,
-    noteSend: "留言",
-    noteSent: (name) => `已留给${latinGap(name, "before")}${name}，他会在同伴页的留言里看到。`,
-    noteSeeAll: "看留言",
     newTitle: "新会话",
-    where: (workspace, host) => `${workspace} · ${host}`,
+    refuseRef: (host) => `${lead(host)}上的智能体现在读不了别的会话，这里先不能引用。`,
     whereTip: (workspace, host, dir) => `${workspace} · ${host} · ${dir}`,
     stopFailed: (detail) => `没停下：${detail}`,
     loading: "正在读记录…",

@@ -656,6 +656,17 @@ export interface WorkspaceStoreReader {
   list(): Promise<Workspace[]>;
 }
 
+/**
+ * 我自己在互联电脑上的会话（main/remote/read-others.ts 的 createMyCloudSessions）：read_task 读的是「我的」会话，
+ * 不论在这台电脑上还是在互联电脑上。同样只有读：index = 目录里的那一段（没配互联电脑是空串），
+ * read = 按 cloud: ref 或会话 id 前缀读一条；null = 这不是我在互联电脑上的会话（调用方接着按本机 / 外部会话找）。
+ * 连不上是一句话（ok: true），不抛
+ */
+export interface MyCloudSessionsReader {
+  index(): Promise<string>;
+  read(task: string, rounds: string | undefined): Promise<ReadTaskOutcome | null>;
+}
+
 /** 外部目录独立成段：不伪装成 orbita 的本地 task，也不改变原有兄弟会话排序。 */
 function formatExternalIndex(summaries: readonly ExternalSessionSummary[]): string {
   if (summaries.length === 0) return "";
@@ -685,8 +696,8 @@ function externalMatches(ref: string, summaries: readonly ExternalSessionSummary
 }
 
 /**
- * readTaskRequest 的落点：先解本地会话；没命中再查外部最近目录，精确 ext ref 则直接读源。
- * 外部 reader 是可选依赖：旧测试与不带外部来源的装配保持原行为。
+ * readTaskRequest 的落点：先解本地会话；没命中再查我在互联电脑上的会话（id 前缀），再查外部最近目录；
+ * 精确 ext ref / cloud: ref 直接读源。外部与互联电脑两个 reader 都是可选依赖：不带它们的装配保持原行为。
  */
 export async function applyReadTask(
   sessions: SessionStoreReader,
@@ -694,6 +705,7 @@ export async function applyReadTask(
   workspaces: WorkspaceStoreReader,
   channels: ChannelStoreReader,
   external?: ExternalSessionReader,
+  cloud?: MyCloudSessionsReader,
 ): Promise<ReadTaskOutcome> {
   const metas = await sessions.list();
   const named = new Map((await workspaces.list()).map((workspace) => [workspace.id, workspace.name]));
@@ -722,17 +734,28 @@ export async function applyReadTask(
 
   // 精确 ext ref 是外部会话的强类型坐标，不与本地标题 / id 混着猜。
   if (ref.startsWith("ext:")) return readExternal(ref);
+  if (ref.startsWith("cloud:")) {
+    return (
+      (await cloud?.read(ref, event.rounds)) ?? {
+        ok: false,
+        error: `"${ref}" is not one of your sessions on the linked computers. A teammate's session is read with read_others.`,
+      }
+    );
+  }
 
-  // 目录模式：本地兄弟索引不变，外部最近会话另列一段。
+  // 目录模式：本地兄弟索引不变，我在互联电脑上的会话、外部最近会话各另列一段。
   if (ref === "") {
     const local = buildTaskIndex(metas, event.sessionId, here);
-    if (!local.ok || external === undefined) return local;
+    if (!local.ok) return local;
+    const mine = cloud === undefined ? "" : await cloud.index();
+    const withCloud = mine === "" ? local : { ...local, text: `${local.text}\n\n${mine}` };
+    if (external === undefined) return withCloud;
     try {
-      return { ...local, text: withExternalIndex(local.text, await external.list()) };
+      return { ...withCloud, text: withExternalIndex(withCloud.text, await external.list()) };
     } catch (cause) {
       return {
-        ...local,
-        text: `${local.text}\n\nExternal sessions could not be listed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        ...withCloud,
+        text: `${withCloud.text}\n\nExternal sessions could not be listed: ${cause instanceof Error ? cause.message : String(cause)}`,
       };
     }
   }
@@ -747,6 +770,8 @@ export async function applyReadTask(
   // 没命中 / 撞歧义都把兄弟索引附在后面：一次就能改道，不用再拿前缀试探
   const index = formatTaskIndex(metas, event.sessionId, here);
   if (match.kind === "notFound") {
+    const mine = await cloud?.read(ref, event.rounds);
+    if (mine !== undefined && mine !== null) return mine;
     if (external !== undefined) {
       try {
         const summaries = await external.list();

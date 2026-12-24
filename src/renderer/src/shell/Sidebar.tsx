@@ -35,7 +35,9 @@ import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
-import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
+import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
+import { COPIED_FEEDBACK_MS, copySessionIdItem } from "./session-id-copy.ts";
+import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import {
   type AppMode,
   SIDEBAR_AGE_CHOICES,
@@ -1779,6 +1781,7 @@ function SharedWorkspaceGroup(props: {
           bar={pie ?? undefined}
           barTitle={state}
           onClick={() => openChat(session)}
+          onDragStart={(event) => startRefDrag(event, linkedDrag(linkedRefOf(workspace, session)))}
           style={{ flex: 1, minWidth: 0 }}
         />
         <span className="task-row-tail">
@@ -2441,6 +2444,12 @@ function SessionRow(props: {
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
   const [step, setStep] = useState<"main" | "move" | "delete" | "archive" | "keep-local">("main");
+  const [idCopied, setIdCopied] = useState(false);
+  useEffect(() => {
+    if (!idCopied) return;
+    const timer = window.setTimeout(() => setIdCopied(false), COPIED_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [idCopied]);
   // 只有根会话有「共享与否」（子会话跟着根走，本来就不单独上传）
   const shareable = props.shared === true && rootSessions([meta]).length === 1;
   const localOnly = shareable && meta.keepLocal === true;
@@ -2584,6 +2593,10 @@ function SessionRow(props: {
               icon: "download",
               onSelect: () => session.exportSession(meta.id),
             },
+            copySessionIdItem(meta.id, idCopied, t, (id) => {
+              void navigator.clipboard.writeText(id);
+              setIdCopied(true);
+            }),
             // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
             ...(!shareable
               ? []
@@ -2655,13 +2668,7 @@ function SessionRow(props: {
           onDragStart={
             props.checkbox !== undefined
               ? undefined
-              : (event) => {
-                  event.dataTransfer.setData(
-                    TASK_REF_MIME,
-                    taskRefPayload({ id: meta.id, title: meta.title }),
-                  );
-                  event.dataTransfer.effectAllowed = "copy";
-                }
+              : (event) => startRefDrag(event, taskDrag({ id: meta.id, title: meta.title }))
           }
           style={{ flex: 1, minWidth: 0 }}
         />

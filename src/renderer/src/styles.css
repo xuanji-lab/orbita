@@ -355,7 +355,8 @@
 .composer-chip[data-kind="image"],
 .composer-chip[data-kind="task"],
 .bubble-chip-image,
-.bubble-chip-task {
+.bubble-chip-task,
+.bubble-chip-linked {
   --chip-hue: var(--color-text-secondary);
 }
 /* 插件 = 橙（与插件页头像同一档类别色） */
@@ -415,10 +416,17 @@
 }
 
 /* 气泡里的任务胶囊：标题可能很长，省略号截断，别把一行撑破 */
-.bubble-chip-task > .bubble-chip-target {
+.bubble-chip-task > .bubble-chip-target,
+.bubble-chip-linked > .bubble-chip-target {
   max-width: 16em;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.bubble-chip-linked[role="button"] {
+  cursor: pointer;
+}
+.bubble-chip-linked[role="button"]:hover {
+  --chip-fill: color-mix(in srgb, var(--chip-hue) 24%, var(--chip-ground));
 }
 
 /* 名字放不下（比原文宽）就省略号截断，胶囊不超出原文的格子 */
@@ -11387,38 +11395,6 @@ a.latex-setup-action {
   width: 100%;
   min-width: 0;
 }
-/* 队友的会话：输入框的位置是给他留言的小框与一句「只能看」 */
-.remote-others-foot {
-  display: grid;
-  gap: var(--space-1-5);
-  width: 100%;
-  min-width: 0;
-}
-.remote-note-row {
-  display: flex;
-  gap: var(--space-2);
-}
-.remote-note-row > input {
-  flex: 1;
-  min-width: 0;
-}
-.remote-others-line,
-.remote-note-sent {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-tertiary);
-}
-.remote-note-sent {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1-5);
-  color: var(--color-text-secondary);
-}
-.remote-note-sent[data-bad] {
-  color: var(--color-danger);
-}
-
 /* 新建共享工作区：起名那一行（同本地「新建工作区」的就地命名行：文件夹槽 + InlineName；行尾是哪台互联电脑） */
 .shared-naming {
   display: grid;

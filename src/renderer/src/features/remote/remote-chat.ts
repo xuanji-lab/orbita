@@ -13,6 +13,7 @@ import type {
   RemoteWorkspace,
 } from "@shared/remote-sessions";
 import type { ReadOthersCard } from "@shared/agent-ipc";
+import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import type { Messages } from "../../messages-en.ts";
 import { relativeTime } from "../../shell/relative-time.ts";
 import type { UnansweredCalls } from "../chat/unanswered-calls.ts";
@@ -39,7 +40,7 @@ export function othersSessionOf(target: Pick<RemoteChatTarget, "mirror" | "notMi
   return target.notMine ?? null;
 }
 
-/** 标题行上会话标题前的那一段：「Sam Lee 的会话」/「未署名的会话」；我自己的会话没有（null） */
+/** 「Sam Lee 的会话」/「未署名的会话」：标题的悬停说明里写是谁的；我自己的会话没有（null） */
 export function ownerTitleOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">, t: Messages): string | null {
   const others = othersSessionOf(target);
   if (others === null) return null;
@@ -47,21 +48,35 @@ export function ownerTitleOf(target: Pick<RemoteChatTarget, "mirror" | "notMine"
 }
 
 /**
- * 输入框的位置摆什么：mine = 输入框（我的会话、新开的，以及我另一台电脑上的副本——照旧是停用的输入框）；
- * 别人的会话不画输入框，换成给他留言（他还在这台互联电脑的名册里才能写给他：leaveTo）+ 一句「只能看」；
- * 写不了留言（未署名、他已不在名册里）就只剩那一句
+ * 点开一条互联电脑上的会话放在哪：我的（含我另一台电脑的副本、新开的）在主对话区，照旧能接着聊；
+ * 别人的（队友的、未署名的、队友共享来的副本、已不在名册里的人的）当一份只读的文件，开在右栏，主对话区原样不动
  */
-export type OthersFoot = { kind: "mine" } | { kind: "note"; to: string; line: string } | { kind: "line"; line: string };
-
-export function othersFootOf(target: Pick<RemoteChatTarget, "mirror" | "notMine">, leaveTo: { name: string } | null, t: Messages, mirrorLine: string): OthersFoot {
-  const others = othersSessionOf(target);
-  if (others === null) return { kind: "mine" };
-  // 副本那一句说在谁的电脑上跑（只有那台能接着聊）；互联电脑上的说是谁的
-  const line = target.mirror !== undefined ? mirrorLine : others.kind === "person" ? t.remoteChat.othersSession(others.name) : t.remoteChat.unsignedSession;
-  return leaveTo === null ? { kind: "line", line } : { kind: "note", to: leaveTo.name, line };
+export function remoteOpenPlace(target: Pick<RemoteChatTarget, "mirror" | "notMine">): "main" | "panel" {
+  return othersSessionOf(target) === null ? "main" : "panel";
 }
 
-/** 在主对话区打开的那条远程会话 */
+/** 右栏里读这条的标签键：带前缀，不与本机会话 id 撞；同一条（同一台、同一个目录、同一份副本）同一个键 */
+export function remoteReadingKey(target: Pick<RemoteChatTarget, "host" | "dir" | "sessionId" | "mirror">): string {
+  return `remote:${target.host}:${target.dir}:${target.mirror?.linkId ?? ""}:${target.sessionId}`;
+}
+
+/**
+ * 会话标题行（顶栏，与右栏里读别人会话的那一格同一套）：只有标题，和本机会话一样；
+ * 在哪（共享工作区 · 互联电脑 · 目录）与是谁的只进标题的悬停说明
+ */
+export function remoteCapsuleOf(
+  target: Pick<RemoteChatTarget, "title" | "workspaceName" | "host" | "dir" | "mirror" | "notMine">,
+  t: Messages,
+): { title: string; tip: string } {
+  const owner = ownerTitleOf(target, t);
+  const where = t.remoteChat.whereTip(target.workspaceName, target.host, target.dir);
+  return {
+    title: target.title === "" ? t.remoteChat.newTitle : target.title,
+    tip: owner === null ? where : `${where} · ${owner}`,
+  };
+}
+
+/** 打开的那条远程会话（主对话区里我的，右栏里别人的） */
 export interface RemoteChatTarget {
   host: string;
   dir: string;
@@ -82,12 +97,14 @@ export interface RemoteChatTarget {
    */
   mirror?: RemoteChatMirror;
   /**
-   * 互联电脑上**不是我开的**会话（2026-12-19：只有开它的人能接着聊）：别人的（带他自己起的名字）/ 未署名的。
-   * 照样看记录、跟着实时输出，输入框停用并说是谁的（主进程也拒发话 / 停）。缺席 = 我的，或新开的。镜像会话不用它
+   * 互联电脑上**不是我开的**会话（只有开它的人能接着聊）：别人的（带他自己起的名字）/ 未署名的。
+   * 开在右栏，只读、跟着实时输出，没有输入框（主进程也拒发话 / 停）。缺席 = 我的，或新开的。镜像会话不用它
    */
   notMine?: RemoteNotMine;
   /** 新开时预填进输入框的文字（「从这条留言开个任务」）；不发，发不发由人定 */
   initialDraft?: string;
+  /** 这条会话的 cloud: 引用（标题当胶囊拖出去要它）；新开的、快照里找不到的没有 */
+  cloudRef?: string;
 }
 
 export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned" };
@@ -106,7 +123,7 @@ export function remoteChatTarget(
   const me = workspace.me;
   const author = session?.author ?? null;
   const origin = session?.origin;
-  const mine = author !== null && author.id === me;
+  const mine = session !== null && isMyRemoteSession(workspace, session);
   return {
     host: workspace.host,
     dir: workspace.dir,
@@ -132,6 +149,7 @@ export function remoteChatTarget(
           },
         }),
     ...(initialDraft === undefined ? {} : { initialDraft }),
+    ...(session === null ? {} : { cloudRef: cloudRefOf(workspace, session) }),
   };
 }
 

@@ -191,10 +191,10 @@
   background: var(--color-accent-strong);
 }
 
-/* —— 会话胶囊（2026-11-22 改左对齐）：[父会话面包屑] [标题] [id] [复制]，成组靠左，和右栏面板标题同一条规矩 ——
+/* —— 会话胶囊（2026-11-22 改左对齐）：[父会话面包屑] [标题]，成组靠左，和右栏面板标题同一条规矩 ——
  * 胶囊的左缘由工具栏几何给（window-tools.ts 的 sessionCapsule：对话列左缘 + 右栏同款内缩；侧栏收起时
  * 紧跟左胶囊的专注键）。这里管组内：间距统一一个 --space-1，标题是唯一能缩的（min-width: 0 + 省略号），
- * 其余各保住自己的宽；悬停才出现的铅笔 / 复制键用 visibility 占位，显形时一个像素都不挪。 */
+ * 其余各保住自己的宽；悬停才出现的铅笔用 visibility 占位，显形时一个像素都不挪。 */
 .cap-sess {
   display: flex;
   align-items: center;
@@ -211,24 +211,14 @@
   height: 100%;
   /* 整颗胶囊豁免拖拽（像 Safari 地址栏本身拖不动窗口）。.titlebar 的 drag 会被继承，
    * 而拖拽区不把鼠标事件派给页面——:hover 只在指针恰好压到某个按钮（no-drag）时才成立：
-   * 悬停标题 / 短 id 复制键不出现，指针摸到隐形的复制键位置它才冒出来、铅笔陪着一起冒
+   * 悬停标题时铅笔不出现，指针摸到隐形的按钮位置它才冒出来
    * （2026-10-23 用户：「hover 显示复制 button 的逻辑不对」）。双击标题重命名同因收不到。
    * 工具栏其余空白仍是拖拽把手 */
   -webkit-app-region: no-drag;
 }
-/* 让位顺序（窄到哪一档丢哪样）：① 短 id 先藏（复制键仍在，悬停给提示）② 面包屑只留箭头 ③ 标题省略 */
-@container (max-width: 380px) {
-  .cap-sess .cap-sid {
-    display: none;
-  }
-}
+/* 让位顺序（窄到哪一档丢哪样）：① 面包屑只留箭头 ② 标题省略 */
 @container (max-width: 300px) {
-  .cap-sess /* 远程会话的「在哪」：同面包屑的字号与墨色，只是不可点 */
-.cap-where {
-  cursor: default;
-  max-width: 240px;
-}
-.cap-crumb > span {
+  .cap-sess .cap-crumb > span {
     display: none;
   }
 }
@@ -250,25 +240,21 @@
   overflow: hidden;
   gap: var(--space-0-5);
 }
-/* 远程会话里别人的那条：标题前一段「X 的会话」，次级墨，不被标题挤掉 */
-.cap-sess .cap-sc > .cap-owner {
-  flex: none;
-  margin-right: var(--space-1);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
 .cap-sess .cap-sr {
   flex: 0 0 auto;
   gap: var(--space-0-5);
 }
-/* 悬停才显形的铅笔 / 复制键占位 24 → 20：组内相邻两件的间距收在同一个节奏上 */
+/* 悬停才显形的铅笔占位 24 → 20：组内相邻两件的间距收在同一个节奏上 */
 .cap-sess .cap-sc > .cap-mini,
 .cap-sess .cap-sr > .cap-mini {
   width: var(--space-5);
   height: var(--space-5);
 }
-.cap-sess .cap-sid {
-  padding-left: 0;
+.cap-title[draggable="true"] {
+  cursor: grab;
+}
+.cap-title[draggable="true"]:active {
+  cursor: grabbing;
 }
 /* 标题是唯一的主体：titlebar 档、半粗、正墨 */
 .cap-title {
@@ -283,7 +269,7 @@
   min-width: 0;
   flex: 0 1 auto;
 }
-/* 24px 小圆格：铅笔 / 复制这些次要动作 */
+/* 24px 小圆格：铅笔这类次要动作 */
 .cap-mini {
   width: 24px;
   height: 24px;
@@ -299,14 +285,6 @@
 .toolbar-capsule:hover .cap-hov,
 .toolbar-capsule:focus-within .cap-hov {
   visibility: visible;
-}
-/* 短 id：等宽（business）· xs · 三级墨 */
-.cap-sid {
-  font-family: var(--font-family-business);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
-  letter-spacing: 0.02em;
-  padding: 0 var(--space-0-5) 0 var(--space-1-5);
 }
 /* 左端父会话面包屑（子会话被 Open as main 时才有） */
 .cap-crumb {
@@ -336,26 +314,6 @@
   background: var(--color-border-default);
   margin: 0 var(--space-1);
   flex: 0 0 auto;
-}
-/* 「已复制」轻提示：胶囊下方浮一颗小药丸，1.2s 后淡出（动画在组件里掐） */
-.cap-toast {
-  position: absolute;
-  top: 38px;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 24px;
-  padding: 0 var(--space-2-5);
-  border-radius: var(--radius-pill);
-  background: var(--color-bg-panel);
-  box-shadow: var(--shadow-popover);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-  z-index: 5;
-}
-.cap-toast .orbita-icon {
-  color: var(--color-success);
 }
 
 /* —— 右栏胶囊：左缘钉右栏分隔线、宽 = 右栏宽（几何由 Toolbar 算）；内容配方固定：
@@ -595,7 +553,7 @@
   color: var(--color-danger-fg);
 }
 
-/* —— 辅助对话的胶囊页头（DrawerCap）：左段 = 激活的会话（标题 · 短 id），
+/* —— 辅助对话的胶囊页头（DrawerCap）：左段 = 激活的会话（标题），
  *    右段 = 完成键 · 其它标签（横滚）· 「+」 —— */
 .cap-dcap {
   padding-left: var(--space-1);
@@ -609,8 +567,7 @@
   /* 标题再窄也留这么多（图标 + 两三个字）；让位到这里为止，右段不再被挤 */
   min-width: 72px;
 }
-.cap-dseg > .cap-mini,
-.cap-dseg > .cap-sid {
+.cap-dseg > .cap-mini {
   flex: 0 0 auto;
 }
 /* 改名中：标题变成输入框，左段吃满剩余宽（输入框要够写字），悬停小键让开 */
@@ -621,7 +578,7 @@
 .toolbar-capsule:hover .cap-dcap .cap-dseg:has(input) .cap-hov {
   display: none;
 }
-/* 左段是左对齐排的、右边有一截弹性空白（.cap-grow）：悬停才出现的小键（铅笔 / 复制 / 关闭）
+/* 左段是左对齐排的、右边有一截弹性空白（.cap-grow）：悬停才出现的小键（铅笔 / 关闭）
  * 直接 display 切换、吃那截空白，不像居中的会话胶囊那样 visibility 占位——占位会在窄栏里
  * 白白抢走标题的宽度 */
 .cap-dcap .cap-hov {
@@ -693,13 +650,7 @@
 .cap-dtab-x:hover {
   color: var(--color-text-primary);
 }
-/* 窄右栏：短 id 先让位（复制键仍在悬停里），把宽度还给标题 */
-@container (max-width: 440px) {
-  .cap-dcap .cap-dseg .cap-sid {
-    display: none;
-  }
-}
-/* 更窄：悬停才出现的铅笔 / 复制也不挂（改名仍可双击标题）。关闭当前这条的 × 不让：
+/* 更窄：悬停才出现的铅笔也不挂（改名仍可双击标题）。关闭当前这条的 × 不让：
  * 它是激活会话唯一的出口 */
 @container (max-width: 340px) {
   .cap-dcap .cap-dseg .cap-hov:not(.cap-dclose),

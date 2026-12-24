@@ -5,6 +5,10 @@ import { PanelEmpty } from "./PanelEmpty";
 import { relativeTime } from "./relative-time.ts";
 import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } from "./RightPanel";
 import { ChatView } from "../features/chat/ChatView";
+import { RemoteReader } from "../features/remote/RemoteChat";
+import { remoteCapsuleOf, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
+import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
+import { linkedDrag, taskDrag } from "./ref-drop.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
 import { rootSessions, type SessionMeta } from "@shared/session";
 import type { ModelPair } from "@shared/settings";
@@ -17,12 +21,17 @@ import {
   otherTabs,
   replaceNewTab,
   tabLabel,
-  tabShortId,
   type DockedTab,
 } from "./drawer-state";
 import { useT } from "../locale.ts";
 
 export type { DockedTab };
+
+/** 右栏里开着读的一条别人的会话（互联电脑上的）：标签键不与本机会话 id 撞（remoteReadingKey），不落盘 */
+export interface RemoteReading {
+  key: string;
+  target: RemoteChatTarget;
+}
 
 /**
  * 辅助对话 —— 右侧面板壳的三种内容之一（right-drawer-X，2026-09-13 并入统一壳）。
@@ -33,6 +42,8 @@ export type { DockedTab };
  * 内容 = 辅助对话，即**一个普通 task 的并排视图**（Q2 裁决）：渲染的就是主会话
  * 同一个 ChatView，不存在第二套 UI。空态直接是 task 选择器（2026-09-21 方案 A）：
  * rail 的「辅助对话」入口一点就到选择器，中间不再隔一层只有一个可点的卡。
+ *
+ * 别人在互联电脑上的会话也开成这里的标签（readings）：只读，没有输入框（RemoteReader），排在停靠的标签后面。
  */
 export function Drawer(props: {
   engine: SessionEngine;
@@ -56,9 +67,16 @@ export function Drawer(props: {
    */
   focus: { tab: string; token: number } | null;
   onFocusConsumed: () => void;
+  readings: readonly RemoteReading[];
+  onCloseReading: (key: string) => void;
+  onOpenCloudSettings: () => void;
+  onOpenLinkedSession: (ref: string) => void;
 }) {
   const t = useT();
-  const [activeTab, setActiveTab] = useState<DockedTab | null>(props.focus?.tab ?? props.docked[0] ?? null);
+  const allTabs: DockedTab[] = [...props.docked, ...props.readings.map((reading) => reading.key)];
+  const readingOf = (tab: DockedTab | null): RemoteReading | null =>
+    tab === null ? null : (props.readings.find((reading) => reading.key === tab) ?? null);
+  const [activeTab, setActiveTab] = useState<DockedTab | null>(props.focus?.tab ?? allTabs[0] ?? null);
   const [picking, setPicking] = useState(false);
   const [lastLeft, setLastLeft] = useState<DockedTab | null>(null);
 
@@ -88,10 +106,10 @@ export function Drawer(props: {
   // 过去标签条一直在，用户点一下就进去了；现在标签住胶囊、选择器态胶囊里没有它们，
   // 不补这一步就会困在选择器里。空态（真的没有标签）不受影响——docked 为空这条不触发
   useEffect(() => {
-    if (activeTab === null && props.docked.length > 0) setActiveTab(props.docked[0] ?? null);
+    if (activeTab === null && allTabs.length > 0) setActiveTab(allTabs[0] ?? null);
     // 只在标签「从无到有」时需要
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.docked.length]);
+  }, [allTabs.length]);
 
   /** 把某条 task 开进抽屉（切换 / 恢复共用）。已在本槽就不再重开。 */
   const openInDrawer = (id: string): void => {
@@ -103,6 +121,7 @@ export function Drawer(props: {
     // 记下刚被换下去的那条：它掉进胶囊右段，要把它滚进视野（DrawerCap.revealTab）
     if (activeTab !== null && activeTab !== tab) setLastLeft(activeTab);
     setActiveTab(tab);
+    if (readingOf(tab) !== null) return;
     if (tab === NEW_TASK_TAB) {
       // 新任务页 = 抽屉槽回首页（槽里原来开着的会话在它自己的槽里照跑，不受影响）。
       // 不重置的话槽还停在上一条会话，标题写「新任务」、下面却是旧对话，首句还会接在旧会话后面
@@ -119,19 +138,19 @@ export function Drawer(props: {
   };
 
   const close = (tab: DockedTab): void => {
-    const next = closeTab(props.docked, tab);
-    props.onDockedChange(next);
+    if (readingOf(tab) !== null) props.onCloseReading(tab);
+    else props.onDockedChange(closeTab(props.docked, tab));
     if (activeTab === tab) {
-      const neighbor = neighborTab(props.docked, tab);
+      const neighbor = neighborTab(allTabs, tab);
       setActiveTab(neighbor);
-      if (neighbor !== null && neighbor !== NEW_TASK_TAB) openInDrawer(neighbor);
+      if (neighbor !== null && neighbor !== NEW_TASK_TAB && readingOf(neighbor) === null) openInDrawer(neighbor);
     }
     setPicking(false);
   };
 
   // 激活的是某条落盘会话：确保它真的在本槽打开（首启恢复 / 切换共用）
   useEffect(() => {
-    if (activeTab === null || activeTab === NEW_TASK_TAB) return;
+    if (activeTab === null || activeTab === NEW_TASK_TAB || readingOf(activeTab) !== null) return;
     if (props.view.sessionId === activeTab || props.view.opened?.id === activeTab) return;
     props.view.openSession(activeTab);
     // 只在「激活标签」变化时才需要补打开
@@ -145,21 +164,31 @@ export function Drawer(props: {
   // 页头住顶部右栏胶囊（DrawerCap）：左段是激活的会话，右段是其它标签 + 「+」。
   // 激活的是落盘会话时，改名作用在抽屉槽正开着的那条——标签刚切换、槽还没
   // 换过来的那一帧不摆，免得改到上一条会话头上
-  const realTab = activeTab !== null && activeTab !== NEW_TASK_TAB ? activeTab : null;
+  const reading = readingOf(activeTab);
+  const realTab = activeTab !== null && activeTab !== NEW_TASK_TAB && reading === null ? activeTab : null;
   const activeMeta = realTab === null ? null : findMeta(props.engine, realTab);
+  const readingCap = reading === null ? null : remoteCapsuleOf(reading.target, t);
+  const readingLinked = reading === null ? null : linkedRefOfTarget(reading.target);
+  const readingDrag = readingLinked === null ? undefined : linkedDrag(readingLinked);
+  const labelOf = (tab: DockedTab): string => {
+    const other = readingOf(tab);
+    if (other !== null) return remoteCapsuleOf(other.target, t).title;
+    return tabLabel(tab, tab === NEW_TASK_TAB ? null : (findMeta(props.engine, tab)?.title ?? null), t.common.newTask);
+  };
   const cap =
     activeTab === null || showPicker ? null : (
       <DrawerCap
-        active={{
-          title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
-          shortId: tabShortId(activeTab),
-          onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
-        }}
-        others={otherTabs(props.docked, activeTab).map((tab) => ({
-          tab,
-          label: tabLabel(tab, tab === NEW_TASK_TAB ? null : (findMeta(props.engine, tab)?.title ?? null), t.common.newTask),
-        }))}
-        revealTab={lastLeft !== null && props.docked.includes(lastLeft) ? lastLeft : null}
+        active={
+          readingCap !== null
+            ? { title: readingCap.title, tip: readingCap.tip, icon: "user", drag: readingDrag }
+            : {
+                title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
+                drag: realTab === null ? undefined : taskDrag({ id: realTab, title: activeMeta?.title ?? "" }),
+                onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
+              }
+        }
+        others={otherTabs(allTabs, activeTab).map((tab) => ({ tab, label: labelOf(tab) }))}
+        revealTab={lastLeft !== null && allTabs.includes(lastLeft) ? lastLeft : null}
         onActivate={activate}
         onClose={close}
         onCloseActive={() => close(activeTab)}
@@ -180,6 +209,8 @@ export function Drawer(props: {
             // 空态时没有「回」的地方（身后无标签），返回键就不渲染
             onBack={activeTab === null ? null : () => setPicking(false)}
           />
+        ) : reading !== null ? (
+          <RemoteReader key={reading.key} base={props.view} target={reading.target} onOpenCloudSettings={props.onOpenCloudSettings} />
         ) : (
           // 辅助对话 = 主会话同一个 ChatView：标题头、消息列、输入卡全部同构（Q5/v9）。
           // 还没发过首条消息的新任务用极简首页——欢迎界面是主会话的仪式（wafo 2026-09-12）
@@ -190,6 +221,7 @@ export function Drawer(props: {
             onToggleStarModel={props.onToggleStarModel}
             onOpenProviders={props.onOpenProviders}
             homeBare={activeTab === NEW_TASK_TAB && props.view.sessionId === null}
+            onOpenLinkedSession={props.onOpenLinkedSession}
             // 会话信息住顶部胶囊（DrawerCap），卡内不再有标题行；对话从面板顶上开始
             bareHeader
             scrollToEnd

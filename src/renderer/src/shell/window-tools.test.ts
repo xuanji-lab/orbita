@@ -320,7 +320,7 @@ test("工具栏右栏胶囊只认右栏实际渲染宽（夹过 1/3–2/3），�
   assert.match(slot, /onRenderedWidth\?\.\(renderedWidth\)/, "RightPanelSlot 要把夹过的宽度报出去");
 });
 
-test("会话胶囊窄时逐级让位、不重叠：标题居左成组、只有标题能缩（省略号）、面包屑与 id 保内容宽", () => {
+test("会话胶囊窄时逐级让位、不重叠：标题居左成组、只有标题能缩（省略号）、面包屑保内容宽", () => {
   const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
   assert.match(css, /\.cap-sess \{[^}]*display:\s*flex[^}]*justify-content:\s*flex-start/s, "标题居左：flex 起点对齐，不再是三栏居中");
   assert.doesNotMatch(css, /grid-template-columns:\s*1fr minmax\(0, max-content\) 1fr/, "居中三栏网格已删");
@@ -328,7 +328,8 @@ test("会话胶囊窄时逐级让位、不重叠：标题居左成组、只有�
   assert.match(css, /\.cap-sess \.cap-sl \{[^}]*min-width:\s*max-content/s, "面包屑不许被压到内容以下");
   assert.match(css, /\.cap-sess \.cap-sc \{[^}]*flex:\s*0 1 auto/s, "标题是组里唯一能缩的");
   assert.match(css, /\.cap-title \{[^}]*min-width:\s*0/s, "flex 子项不设 min-width:0 省略号不生效");
-  assert.match(css, /@container \(max-width: 380px\) \{\s*\.cap-sess \.cap-sid \{\s*display:\s*none/, "第一档：短 id 先藏");
+  assert.match(css, /@container \(max-width: 300px\) \{\s*\.cap-sess \.cap-crumb > span \{\s*display:\s*none/, "第一档：面包屑只留箭头");
+  assert.doesNotMatch(css, /\.cap-sid\b/, "会话 id 已不在标题栏上");
 });
 
 test("窄窗右栏覆盖层从工具栏下面开始——不压住窗口三键与会话胶囊", () => {

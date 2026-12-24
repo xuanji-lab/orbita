@@ -1,4 +1,4 @@
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -191,7 +191,7 @@ import { useCloudLinks } from "../../shell/use-cloud-links.ts";
 import { InlineName } from "../../shell/InlineName";
 import { IconButton } from "../../shell/IconButton";
 import { Icon, type IconName } from "../../shell/Icon";
-import { ImageRefCountContext, MarkdownBlock, TaskTitlesContext } from "./MarkdownBlock";
+import { ImageRefCountContext, LinkedChipsContext, MarkdownBlock, OpenLinkedSessionContext, TaskTitlesContext, linkedChipRefs } from "./MarkdownBlock";
 import { childRunSettled, sessionOutputs, type SessionOutputs } from "./child-outputs.ts";
 import { subSessionRowStatus } from "./sub-sessions-rows.ts";
 import { ChatFileScopeContext, loadChatImage, openChatFile, revealChatFile, useChatFileScope, useChatImage, useChatRoots, type ChatFileScope } from "./chat-file-scope.ts";
@@ -274,12 +274,16 @@ import { ImageIndexBadge, ImageThumb } from "../../shell/ImageThumb";
 import { QuoteChip } from "../../shell/QuoteChip";
 import { parseQuotedMessage, type TextQuote } from "@shared/quote";
 import {
+  LINKED_SESSION_MIME,
   TASK_REF_MIME,
   taskIdKey,
   collapseTaskTags,
+  parseLinkedRefPayload,
   parseTaskRefPayload,
   type TaskRef,
 } from "@shared/task-ref";
+import { linkedSelfKey, refDropOf, taskSelfKey } from "../../shell/ref-drop.ts";
+import { linkedSessionStore } from "../remote/linked-sessions.ts";
 import { pastedTextSize, splitUserTextBlocks } from "@shared/prompt-attachments";
 import { FileRefChip, PastedTextChip } from "../../shell/attachment-chips";
 import { findQuoteSource, locateQuote, nthUserMessageId, quoteFromSelection } from "./quote-select.ts";
@@ -365,11 +369,17 @@ export interface RemoteComposerSpec {
   bar: React.ReactNode;
   /** 输入框上方的提示行（谁在用、出错、登录失效…），替换本地会话那几行 */
   notices: React.ReactNode;
-  /**
-   * 给了就不画输入框，在它的位置摆这个（队友的会话：给他留言的小框与一句「只能看」，2026-12-24）。
-   * 上方的提示行照旧；底栏（Claude Code · 互联电脑名、模型与执行的选择）随输入框一起不画
-   */
-  replacement?: React.ReactNode;
+  /** 拖进来的本机任务 / 互联电脑会话：不收（那边的智能体读不了别的会话），调它说一句为什么 */
+  onRefusedRef: () => void;
+  /** 这条会话的 cloud: 引用（拖它自己进来什么都不算）；拼不出来是 null */
+  selfRef: string | null;
+}
+
+/** 这条对话自己的「是谁」（ref-drop.ts）：远程会话按 cloud: 引用，本机按会话 id；还没有就是 null */
+function selfKeyOf(session: ChatSession, remote: RemoteComposerSpec | undefined): string | null {
+  if (remote !== undefined) return remote.selfRef === null ? null : linkedSelfKey(remote.selfRef);
+  const id = session.sessionId ?? session.opened?.id ?? null;
+  return id === null ? null : taskSelfKey(id);
 }
 
 /** 摘抄跳回原文的一次性请求（App 发起，ChatView 消费后滚到原文并闪一下）。 */
@@ -398,9 +408,11 @@ export function ChatView(props: ChatViewProps) {
   const [dropActive, setDropActive] = useState(false);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const accepts = props.hideComposer !== true && session.usable.length > 0 && !session.readOnly;
-  // 文件，或从侧栏拖来的一条任务（TASK_REF_MIME）——两样都收在整个面板上，落在输入框里的由 Composer 按落点处理
-  const carriesFiles = (event: React.DragEvent) =>
-    accepts && (event.dataTransfer.types.includes("Files") || event.dataTransfer.types.includes(TASK_REF_MIME));
+  // 文件，或从侧栏拖来的一条任务 / 互联电脑上的会话——都收在整个面板上，落在输入框里的由 Composer 按落点处理
+  const selfKey = selfKeyOf(session, props.remote);
+  const carriesFiles = (event: React.DragEvent) => accepts && refDropOf(event.dataTransfer.types, false, selfKey) !== null;
+  const refusesRef = (event: React.DragEvent) =>
+    props.remote !== undefined && props.hideComposer !== true && refDropOf(event.dataTransfer.types, true, selfKey) === "refuse";
   // 外来记录（foreign-transcript.tsx）：不给文件范围——它的路径是别的机器上的，不许拿本机的白名单去读
   const foreign = useForeignTranscript();
   // 回答里的本地图、过程缩略图、结尾产物的「打开」按这条会话能看到的目录读（chat-file-scope.ts）
@@ -501,6 +513,12 @@ export function ChatView(props: ChatViewProps) {
       ref={paneRef}
       style={{ display: "contents" }}
       onDragOver={(event) => {
+        if (refusesRef(event)) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "none";
+          props.remote?.onRefusedRef();
+          return;
+        }
         if (!carriesFiles(event)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
@@ -517,9 +535,15 @@ export function ChatView(props: ChatViewProps) {
         // Composer 已在落点处理过的（它 preventDefault 作信号）不再追加；输入框外松手 = 末尾
         if (event.defaultPrevented) return;
         event.preventDefault();
-        const task = parseTaskRefPayload(event.dataTransfer.getData(TASK_REF_MIME));
+        const kind = refDropOf(event.dataTransfer.types, false, selfKey);
+        if (kind === "linked") {
+          const linked = parseLinkedRefPayload(event.dataTransfer.getData(LINKED_SESSION_MIME));
+          if (linked !== null) session.appendLinkedRef(linked);
+          return;
+        }
+        const task = kind === "task" ? parseTaskRefPayload(event.dataTransfer.getData(TASK_REF_MIME)) : null;
         if (task !== null) session.appendTaskRef(task);
-        else void session.attachIncoming(filesOf(event.dataTransfer));
+        else if (kind === "files") void session.attachIncoming(filesOf(event.dataTransfer));
       }}
     >
       <QuoteJumpContext.Provider value={jumpToQuote}>
@@ -527,7 +551,9 @@ export function ChatView(props: ChatViewProps) {
           <ChatFileScopeContext.Provider value={foreign === null ? fileScope : null}>
             <PeerTitleContext.Provider value={peerTitle}>
               <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
-                <ChatViewBody {...props} dropActive={dropActive} />
+                <OpenLinkedSessionContext.Provider value={foreign === null ? (props.onOpenLinkedSession ?? null) : null}>
+                  <ChatViewBody {...props} dropActive={dropActive} />
+                </OpenLinkedSessionContext.Provider>
               </OpenCloudSessionContext.Provider>
             </PeerTitleContext.Provider>
           </ChatFileScopeContext.Provider>
@@ -887,6 +913,8 @@ function ChatViewBody(props: {
    * 只有主槽拿到它；不给 = 卡上不出打开（外来记录里也不出：那是别人机器上的配置）
    */
   onOpenCloudSession?: (target: RemoteChatTarget) => void;
+  /** 气泡里互联电脑会话的胶囊被点了（ref 是 cloud: 引用）：我的在主对话区、队友的在右栏打开。不给 = 胶囊不可点 */
+  onOpenLinkedSession?: (ref: string) => void;
   /** 右栏「子会话」面板的列表层（收件箱）：对话流里的「N 个子会话交回了」提示行的「在面板里看」。不给就不显示该按钮 */
   onOpenSubSessionsList?: () => void;
   /**
@@ -1646,6 +1674,7 @@ function ChatViewBody(props: {
     () => session.sessions.map((meta) => ({ id: meta.id, title: meta.title })),
     [session.sessions],
   );
+  const linkedTargets = useSyncExternalStore(linkedSessionStore.subscribe, linkedSessionStore.get);
   // 星系首页（原型 proto/home-galaxy）：主槽首页把工作区名拉到门面上，输入框里不再出现
   // 工作区芯片；右抽屉里的极简首页没有门面，芯片照旧（不然就没地方选新任务放在哪）
   const galaxyHome = homeActive && homeBare !== true;
@@ -1854,9 +1883,7 @@ function ChatViewBody(props: {
   );
 
   const remote = props.remote;
-  const composer = remote?.replacement !== undefined ? (
-    remote.replacement
-  ) : remote !== undefined ? (
+  const composer = remote !== undefined ? (
     <Composer
       value={session.draft}
       onChange={session.setDraft}
@@ -1876,6 +1903,8 @@ function ChatViewBody(props: {
       attachments={[]}
       onAttach={async () => null}
       tasks={[]}
+      onRefusedRef={remote.onRefusedRef}
+      selfKey={selfKeyOf(session, remote)}
       onRemoveAttachment={() => {}}
       onPickFolders={() => {}}
       files={[]}
@@ -1944,6 +1973,8 @@ function ChatViewBody(props: {
       attachments={session.attachments}
       onAttach={session.attachIncoming}
       tasks={taskTargets}
+      linked={linkedTargets}
+      selfKey={selfKeyOf(session, undefined)}
       onRemoveAttachment={session.removeAttachment}
       onPickFolders={session.attachFolderRefs}
       files={session.files}
@@ -2255,8 +2286,6 @@ function ChatViewBody(props: {
       <ComputerUseConsentContext.Provider value={consentCtx}>
       <Pane
         title={session.opened?.title || (sessionTitle(session.transcript) ?? t.common.newTask)}
-        badge={openId.slice(0, 6)}
-        badgeTitle={openId}
         scrollRef={scrollRef}
         onScroll={handleScroll}
         onWheelIntent={onWheelIntent}
@@ -3504,8 +3533,6 @@ const TranscriptRow = memo(function TranscriptRow(props: {
  */
 function Pane(props: {
   title: string;
-  badge: string;
-  badgeTitle: string;
   /** 有值才出现铅笔——首条消息还没发的会话还没有记录可改 */
   onRename?: ((title: string) => void) | undefined;
   /** 消息列的滚动容器：跟随/跳底逻辑在 ChatView，骨架只交出节点 */
@@ -3619,7 +3646,7 @@ function Pane(props: {
             {props.title}
           </strong>
         </InlineName>
-        {/* 铅笔夹在名字与 id 之间：它属于名字，不属于这条会话的其它动作 */}
+        {/* 铅笔紧跟名字：它属于名字，不属于这条会话的其它动作 */}
         {props.onRename !== undefined && !editing && (
           <IconButton
             label={t.chat.renameTask}
@@ -3629,21 +3656,6 @@ function Pane(props: {
             <Icon name="pencil-line" size={13} />
           </IconButton>
         )}
-        <span
-          title={props.badgeTitle}
-          style={{
-            flex: "0 0 auto",
-            padding: "2px 8px",
-            borderRadius: "var(--radius-md)",
-            background: "var(--color-bg-muted)",
-            color: "var(--color-text-secondary)",
-            fontFamily: "var(--font-family-business)",
-            fontSize: "var(--font-size-xs)",
-            fontWeight: "var(--weight-semibold)",
-          }}
-        >
-          {props.badge}
-        </span>
       </header>
       )}
 
@@ -4795,6 +4807,7 @@ function UserBubble(props: {
   // 已发出的 <referenced_task … /> 折回 [任务 xxxxxxxx]，气泡里画成胶囊（标题取自标签，会话删了也还在）
   const taskRefs = collapseTaskTags(parsed.text);
   const taskTitles = new Map(taskRefs.tasks.map((task) => [taskIdKey(task.id), task.title]));
+  const linkedRefs = linkedChipRefs(taskRefs.linked);
   const copyText = parsed.text;
   const pastedBlocks = split.pasted.map((content) => ({ content, lines: pastedTextSize(content).lines }));
   const fileRefs = split.files;
@@ -4889,7 +4902,9 @@ function UserBubble(props: {
           <div ref={clampRef} style={bubbleClampStyle(expanded)}>
             <ImageRefCountContext.Provider value={images.length}>
               <TaskTitlesContext.Provider value={taskTitles}>
-                <MarkdownBlock text={text} variant="bubble" />
+                <LinkedChipsContext.Provider value={linkedRefs}>
+                  <MarkdownBlock text={text} variant="bubble" />
+                </LinkedChipsContext.Provider>
               </TaskTitlesContext.Provider>
             </ImageRefCountContext.Provider>
           </div>
@@ -5692,7 +5707,7 @@ function ProcessChapterRowInner(props: {
     const change = goalChanges.get(call.toolCallId);
     if (change !== undefined) return `${t.chat.goalChangedStep} ${change}`;
     // 段下那排步骤：read_others 读过一条的写「谁的 · 标题」，不然几步都只剩同一个动词
-    const cloud = call.toolName === "read_others" ? readOthersCard(props.toolResults.get(call.toolCallId)) : null;
+    const cloud = call.toolName === "read_others" || call.toolName === "read_task" ? readOthersCard(props.toolResults.get(call.toolCallId)) : null;
     return cloud !== null ? `${t.chat.stepVerb.readOthers} ${cloudCardLabel(cloud, t)}` : stepLabel(call, t, props.skills, props.plan, peerTitle);
   };
   // 没有旁白也没有思考的段：按头一步起名（「读文件 handoff.txt」），不写「读取 3 次」这种统计
@@ -5815,7 +5830,7 @@ function StepRowInner(props: {
   const peerTitle = useContext(PeerTitleContext);
   const openCloud = useContext(OpenCloudSessionContext);
   // read_others 读了一条：对象写「谁的 · 标题」（入参里只有 ref，不给人看），行下给「只读打开」
-  const cloudCard = call.toolName === "read_others" && finished ? readOthersCard(result) : null;
+  const cloudCard = (call.toolName === "read_others" || call.toolName === "read_task") && finished ? readOthersCard(result) : null;
   const foreign = useForeignTranscript();
   // 副本里读别的会话的那一步：内容没有同步（上传时拿掉了），这一行就是一句占位，没有可展开的东西（同 ToolLine）
   if (foreign !== null && isOtherSessionResult(result)) {
@@ -6788,7 +6803,7 @@ function ToolLine(props: {
   // B-1：read_task 落定后 details 里带任务卡（running/error 帧没有）；别的工具不解析
   const taskCard = props.toolName === "read_task" && finished ? readTaskCard(result) : null;
   // read_others 读了一条：卡写「谁的 · 标题」，「打开」在只读的远程对话区里看（外来记录与辅助对话里没有打开）
-  const cloudCard = props.toolName === "read_others" && finished ? readOthersCard(result) : null;
+  const cloudCard = (props.toolName === "read_others" || props.toolName === "read_task") && finished ? readOthersCard(result) : null;
   const diff = finished ? editDiffText(result) : null;
   // 落在文档上的 edit / write：摘要写「文件名 · 第几节」
   const docLabel = docEditCallLabel(props.toolName, props.input, finished ? result : undefined);

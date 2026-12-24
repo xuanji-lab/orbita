@@ -80,7 +80,7 @@ export const HANDOFF_CHECK_MS = 60_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 /** 连续连不上这么久，提醒用户一次 */
 const HANDOFF_UNREACHABLE_NOTICE_MS = 24 * 60 * 60_000;
-/** worker 最后一条回答进交回消息时的上限（字符）：再长就截，模型要全文可以 read_others 读那条会话 */
+/** worker 最后一条回答进交回消息时的上限（字符）：再长就截，模型要全文可以 read_task 读那条会话（交出去的会话署名是我） */
 const FINAL_TEXT_MAX = 20_000;
 
 /** 连不上了 n 次之后下一次什么时候问：1、2、4、8 分钟……封顶 15 分钟 */

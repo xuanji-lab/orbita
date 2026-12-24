@@ -7,7 +7,19 @@ import { PastedTextCollapseContext } from "./attachment-chips";
 import type { TextQuote } from "@shared/quote";
 import { isPastedTextLarge, pastedTextSize } from "@shared/prompt-attachments";
 import { parseImageRefs, type ImageRefSpan } from "@shared/prompt-image-refs";
-import { TASK_REF_MIME, insertTaskToken, parseTaskRefPayload, resolveTaskTokens, type TaskRef } from "@shared/task-ref";
+import {
+  LINKED_SESSION_MIME,
+  TASK_REF_MIME,
+  insertLinkedToken,
+  insertTaskToken,
+  parseLinkedRefPayload,
+  parseTaskRefPayload,
+  resolveLinkedTokens,
+  resolveTaskTokens,
+  type LinkedSessionRef,
+  type TaskRef,
+} from "@shared/task-ref";
+import { refDropOf } from "./ref-drop.ts";
 import { FEATURE_ICON } from "./feature-icons.ts";
 import { dropIndexAtPoint } from "./drop-point.ts";
 import { filesOf, type ComposerImage } from "./composer-images.ts";
@@ -44,6 +56,7 @@ import { DictationStatus } from "../features/voice/DictationStatus.tsx";
 import { useT } from "../locale.ts";
 import { pluginChipName } from "../features/plugins/plugin-names.ts";
 import { usePluginNames } from "../features/plugins/usePluginNames.ts";
+import { linkedChipName } from "../features/remote/linked-sessions.ts";
 
 /**
  * 输入框。**跨首页与聊天页是同一个组件、同一个宽度**（R8-01 ②：宽度连续性）——
@@ -92,6 +105,8 @@ function syncMirror(textarea: HTMLTextAreaElement, mirror: HTMLDivElement): void
  * 放不下（名字比原文宽）时名字省略号截断，胶囊永远不超出 token 原文占的格子（超出会盖住后面的字）。
  * 五种胶囊一个长相，只是颜色不同：技能绿、MCP 蓝、插件橙；粘贴的长文本、附图「图 N」是中性灰。
  */
+const NO_LINKED: readonly LinkedSessionRef[] = [];
+
 function ChipFace(props: { icon: IconName; name: string }) {
   return (
     <span className="composer-chip-face" aria-hidden="true">
@@ -135,6 +150,15 @@ export function Composer(props: {
   onAttach: (files: readonly File[], caret?: number) => Promise<{ text: string; caret: number } | null>;
   /** 能被 [任务 xxxxxxxx] 指到的会话（id + 标题）：胶囊的名字、发送时的展开都查它；查不到的 token 只是普通文字 */
   tasks: readonly TaskRef[];
+  /** 能被 [会话 xxxxxxxxxxxx] 指到的互联电脑上的会话：同 tasks，查不到的 token 只是普通文字 */
+  linked?: readonly LinkedSessionRef[];
+  /**
+   * 给了 = 这个输入框不收会话引用（互联电脑会话的输入框）：拖进来的本机任务与互联电脑会话什么都不插，
+   * 拖到上方就调它（调用方说一句为什么）
+   */
+  onRefusedRef?: () => void;
+  /** 这条对话自己的「是谁」（ref-drop.ts）：把它自己拖进来什么都不算 */
+  selfKey?: string | null;
   onRemoveAttachment: (id: string) => void;
   /** 回形针菜单的「添加文件夹」：主进程目录选择器（Windows 不能与选文件同框，分两个入口） */
   onPickFolders: () => void;
@@ -175,6 +199,7 @@ export function Composer(props: {
   // textarea 的滚动位置：展开段的收起标签跟着内容滚（标签在镜像上量坐标，量法吃它）
   const [scrollTop, setScrollTop] = useState(0);
   const chips = useMemo(() => parseChips(props.value), [props.value]);
+  const linked = props.linked ?? NO_LINKED;
   // 插件 chip 写显示名（中文）；表由插件页与首次订阅填
   const pluginNames = usePluginNames();
   // 镜像里的 chip 段按起点找回那颗 chip（胶囊的名字要它）
@@ -187,7 +212,7 @@ export function Composer(props: {
   const snapToChips = (el: HTMLTextAreaElement, prev: TextSelection | null): void => {
     const next = { start: el.selectionStart, end: el.selectionEnd };
     // 任务胶囊（[任务 xxxxxxxx]）原文里的位置在屏幕上同样不存在，与技能胶囊一起吸
-    const ranges = [...parseChips(el.value), ...resolveTaskTokens(el.value, props.tasks)];
+    const ranges = [...parseChips(el.value), ...resolveTaskTokens(el.value, props.tasks), ...resolveLinkedTokens(el.value, linked)];
     const snapped = snapSelection(ranges, next, prev);
     if (snapped.start !== next.start || snapped.end !== next.end) {
       el.setSelectionRange(snapped.start, snapped.end, el.selectionDirection);
@@ -227,14 +252,19 @@ export function Composer(props: {
     () => (props.value.length > CHIPS_MAX_LENGTH ? [] : resolveTaskTokens(props.value, props.tasks)),
     [props.value, props.tasks],
   );
+  const linkedTokens = useMemo(
+    () => (props.value.length > CHIPS_MAX_LENGTH ? [] : resolveLinkedTokens(props.value, linked)),
+    [props.value, linked],
+  );
   const chipSpans = useMemo(
     () => [
       ...chips.map((chip) => ({ start: chip.start, end: chip.end, kind: chip.kind })),
       ...paintedPasteTokens.map((token) => ({ start: token.start, end: token.end })),
       ...imageRefs.map((ref) => ({ start: ref.start, end: ref.end })),
       ...taskTokens.map((token) => ({ start: token.start, end: token.end })),
+      ...linkedTokens.map((token) => ({ start: token.start, end: token.end })),
     ],
-    [chips, paintedPasteTokens, imageRefs, taskTokens],
+    [chips, paintedPasteTokens, imageRefs, taskTokens, linkedTokens],
   );
   const segments = useMemo(
     () =>
@@ -257,6 +287,7 @@ export function Composer(props: {
   const pasteAt = useMemo(() => new Map(paintedPasteTokens.map((token) => [token.start, token])), [paintedPasteTokens]);
   const imageRefAt = useMemo(() => new Map(imageRefs.map((ref) => [ref.start, ref])), [imageRefs]);
   const taskAt = useMemo(() => new Map(taskTokens.map((token) => [token.start, token])), [taskTokens]);
+  const linkedAt = useMemo(() => new Map(linkedTokens.map((token) => [token.start, token])), [linkedTokens]);
   const chipFaceAt = (offset: number): { kind: string; icon: IconName; name: string } | null => {
     const chip = chipAt.get(offset);
     if (chip !== undefined) {
@@ -273,6 +304,10 @@ export function Composer(props: {
     const task = taskAt.get(offset);
     if (task !== undefined) {
       return { kind: "task", icon: FEATURE_ICON.taskRef, name: task.task.title === "" ? t.common.newTask : task.task.title };
+    }
+    const session = linkedAt.get(offset);
+    if (session !== undefined) {
+      return { kind: "task", icon: session.linked.mine ? "server" : "user", name: linkedChipName(session.linked, t) };
     }
     return null;
   };
@@ -366,6 +401,18 @@ export function Composer(props: {
     if (!document.execCommand("insertText", false, next.inserted)) props.onChange(next.text);
     lastSelectionRef.current = { start: next.caret, end: next.caret };
   };
+  const insertLinkedAt = (session: LinkedSessionRef, at: number): void => {
+    const el = textareaRef.current;
+    const next = insertLinkedToken(props.value, at, session);
+    if (el === null) {
+      props.onChange(next.text);
+      return;
+    }
+    el.focus();
+    el.setSelectionRange(next.from, next.from);
+    if (!document.execCommand("insertText", false, next.inserted)) props.onChange(next.text);
+    lastSelectionRef.current = { start: next.caret, end: next.caret };
+  };
   // 拖动中途取消（Esc、拖出窗口）不一定触发 field 的 dragleave：全局兜底收掉竖线
   useEffect(() => {
     if (dropAt === null) return;
@@ -434,8 +481,15 @@ export function Composer(props: {
       <div
         className={`composer-field${pasteRuns.length > 0 ? " has-paste-run" : ""}`}
         onDragOver={(event) => {
-          const types = event.dataTransfer.types;
-          if (disabled || !(types.includes("Files") || types.includes(TASK_REF_MIME))) return;
+          const kind = refDropOf(event.dataTransfer.types, props.onRefusedRef !== undefined, props.selfKey ?? null);
+          if (kind === "refuse") {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "none";
+            if (dropAt !== null) setDropAt(null);
+            props.onRefusedRef?.();
+            return;
+          }
+          if (disabled || kind === null) return;
           event.preventDefault();
           const el = textareaRef.current;
           const index = el === null ? null : dropIndexAtPoint(el, event.clientX, event.clientY, dropRanges);
@@ -457,16 +511,25 @@ export function Composer(props: {
         }}
         onDrop={(event) => {
           setDropAt(null);
-          const types = event.dataTransfer.types;
-          const isTask = types.includes(TASK_REF_MIME);
-          if (disabled || !(isTask || types.includes("Files"))) return;
+          const kind = refDropOf(event.dataTransfer.types, props.onRefusedRef !== undefined, props.selfKey ?? null);
+          if (kind === "refuse") {
+            event.preventDefault();
+            props.onRefusedRef?.();
+            return;
+          }
+          if (disabled || kind === null) return;
           // preventDefault 同时是给外层 ChatView 的信号：这次已在落点处理过，别再追加到末尾
           event.preventDefault();
           const el = textareaRef.current;
           const index = el === null ? null : dropIndexAtPoint(el, event.clientX, event.clientY, dropRanges);
-          if (isTask) {
+          if (kind === "task") {
             const task = parseTaskRefPayload(event.dataTransfer.getData(TASK_REF_MIME));
             if (task !== null) insertTaskAt(task, index ?? props.value.length);
+            return;
+          }
+          if (kind === "linked") {
+            const session = parseLinkedRefPayload(event.dataTransfer.getData(LINKED_SESSION_MIME));
+            if (session !== null) insertLinkedAt(session, index ?? props.value.length);
             return;
           }
           const files = filesOf(event.dataTransfer);
@@ -709,8 +772,14 @@ export function Composer(props: {
                   resolveTaskTokens(el.value, props.tasks).find((token) =>
                     backspace ? token.end === el.selectionStart : token.start === el.selectionEnd,
                   ) ?? null;
+                const linkedToken =
+                  resolveLinkedTokens(el.value, linked).find((token) =>
+                    backspace ? token.end === el.selectionStart : token.start === el.selectionEnd,
+                  ) ?? null;
                 const span =
-                  taskToken !== null
+                  linkedToken !== null
+                    ? { start: linkedToken.start, end: linkedToken.end }
+                    : taskToken !== null
                     ? { start: taskToken.start, end: taskToken.end }
                     : chip !== null
                     ? { start: chip.start, end: chip.end }

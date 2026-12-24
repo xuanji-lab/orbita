@@ -68,16 +68,6 @@ export function noteTaskDraft(note: RemoteNote, aboutTitle: string | null, t: Me
   return aboutTitle === null ? note.text : t.notes.taskDraft(note.text, aboutTitle);
 }
 
-/**
- * 「给他留言」写给谁：这条会话是别人开的（互联电脑上的、镜像副本、归档了的副本都算——它们都只读），
- * 开它的人还在这台互联电脑的名册里，我也起了名。否则 null（未署名、我的、他已被移除、我没起名）
- */
-export function noteRecipientOf(workspace: RemoteWorkspace, sessionId: string): { id: string; name: string } | null {
-  const author = workspace.sessions.find((session) => session.id === sessionId)?.author ?? null;
-  if (workspace.me === null || author === null || author.id === workspace.me) return null;
-  return workspace.notes.people.find((person) => person.id === author.id) ?? null;
-}
-
 /** 本机的一条会话（留言 about 找标题、打开本地任务用）：只要 id 与标题 */
 export interface LocalSessionRef {
   id: string;
