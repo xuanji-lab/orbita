@@ -21,6 +21,8 @@ export function SessionCapsule(props: {
   titleTip?: string;
   /** 标题拖出去带什么（ref-drop.ts）；缺席 = 拖不动（新开的、还没落盘的） */
   drag?: RefDrag | undefined;
+  /** 标题右边的动作（聊天的「转交给智能体」）；缺席 = 不占位 */
+  trailing?: React.ReactNode;
 }) {
   const t = useT();
 
@@ -45,6 +47,7 @@ export function SessionCapsule(props: {
       <div className="cap-sc">
         <CapTitle title={props.title} onRename={props.onRename} tip={props.titleTip} drag={props.drag} />
       </div>
+      {props.trailing !== undefined && <div className="cap-sr">{props.trailing}</div>}
     </div>
   );
 }

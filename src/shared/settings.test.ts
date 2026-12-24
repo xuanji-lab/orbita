@@ -652,10 +652,10 @@ describe("parseSettings 的 boardDays（周看板一屏几天）", () => {
   });
 });
 
-describe("parseSettings 的 appMode（侧栏单智能体 / 编排）", () => {
-  it("只认 agent / orchestrate；缺席与坏值不落键（读侧缺席 = 单智能体）", () => {
-    for (const mode of ["agent", "orchestrate"]) deepStrictEqual(parseSettings({ appMode: mode }).appMode, mode);
-    for (const bad of ["Orchestrate", "", null, 1, ["agent"], "multi"]) deepStrictEqual("appMode" in parseSettings({ appMode: bad }), false);
+describe("parseSettings 的 appMode（侧栏聊天探索 / 智能体任务 / 编排）", () => {
+  it("只认 chat / agent / orchestrate；缺席与坏值不落键（读侧缺席 = 智能体任务）", () => {
+    for (const mode of ["chat", "agent", "orchestrate"]) deepStrictEqual(parseSettings({ appMode: mode }).appMode, mode);
+    for (const bad of ["Orchestrate", "Chat", "", null, 1, ["agent"], "multi"]) deepStrictEqual("appMode" in parseSettings({ appMode: bad }), false);
     deepStrictEqual("appMode" in parseSettings({}), false);
     deepStrictEqual(APP_MODE_DEFAULT, "agent");
   });

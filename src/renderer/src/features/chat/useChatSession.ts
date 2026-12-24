@@ -95,6 +95,7 @@ import { modelRequiredText } from "./model-required.ts";
 import { createLatestWins, readOpenDetail } from "./open-session.ts";
 import {
   SESSION_PAGE_RECORDS,
+  type ChatHandoffSource,
   type ChannelMarkRecord,
   type CompactedRecord,
   type SessionMeta,
@@ -154,10 +155,12 @@ export interface UndoDialogState {
  * - id 给了 = 发进这条已有会话（主智能体的常驻对话）：先把它打开进本槽（种好历史），在跑就排进它的队列，闲就直发；
  *   打开时盘上已经没有它（被删）就当没有：改开一条新会话，onCreated / onMissing 告诉调用方重记指针、提示一句。
  * - id 为 null = 开一条新会话；autoCompact: false = 这条会话不自动压缩（「新开专门的会话」），onCreated 拿到新 id。
+ * - kind: "chat"（只对 id 为 null 有意义）= 开的是一条聊天：不属于任何工作区，落在默认目录。
  */
 export interface SendInto {
   id: string | null;
   autoCompact?: false;
+  kind?: "chat";
   onCreated?: (id: string) => void;
   onMissing?: () => void;
 }
@@ -421,7 +424,7 @@ export interface ChatSession {
    * 开一条新任务并把这一句直接发出去（设置页「让 agent 修」用）。
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
-  startTaskAndSend: (workspace: Workspace | null, text: string) => Promise<boolean>;
+  startTaskAndSend: (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource }) => Promise<boolean>;
   /* ---------- 意图系统（实验功能 intent-system） ---------- */
   /** 终态召回卡（实时事件 + 盘上种子；同一 turn 只留最后一张） */
   intentRecalls: readonly IntentRecallRecord[];
@@ -2221,7 +2224,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       workspace: string | null,
       resume: { piSessionFile: string } | null,
       images?: readonly PromptImage[],
-      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true },
+      extras?: { files?: readonly ComposerFileRef[]; autoCompact?: false; thinking?: ThinkingLevel; keepLocal?: true; kind?: "chat"; fromChat?: ChatHandoffSource },
     ): Promise<void> => {
       if (model === null) {
         engine.setError(engine.modelMissingText());
@@ -2258,6 +2261,8 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
           ...(extras?.autoCompact === false && resume === null ? { autoCompact: false as const } : {}),
           // 同上，只在开新会话那一轮带：主进程建 meta 时落 keepLocal（早于第一条记录，什么都不会上传）
           ...(extras?.keepLocal === true && resume === null ? { keepLocal: true as const } : {}),
+          ...(extras?.kind === "chat" && resume === null ? { kind: "chat" as const } : {}),
+          ...(extras?.fromChat !== undefined && resume === null ? { fromChat: extras.fromChat } : {}),
         });
         // 新本子的首轮：submit 的开机确认（等 created → 建 meta）返回后侧栏才看得见它
         if (resume === null) engine.refreshSessions();
@@ -2414,12 +2419,13 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       // 再对旧会话发消息，工具目录不能跟着变）；新会话用本槽当前选择。
       const meta = id !== null ? engine.sessions.find((entry) => entry.id === id) ?? null : null;
       const resume = meta?.piSessionFile != null ? { piSessionFile: meta.piSessionFile } : null;
+      const newChat = id === null && into?.kind === "chat";
       // 没选就落兜底——输入卡上写着「Home」，不是一个用户看不见的默认
-      const target = meta?.cwd ?? cwd ?? engine.defaultCwd;
+      const target = meta?.cwd ?? (newChat ? engine.defaultCwd : (cwd ?? engine.defaultCwd));
       if (target === "") throw new Error(engine.messagesRef.current.session.noWorkspaceFolder);
-      const workspace = meta?.workspaceId ?? workspaceId ?? null;
+      const workspace = newChat ? null : (meta?.workspaceId ?? workspaceId ?? null);
       // 「这条先不共享」只管本槽的新会话；编排入口发进已有会话（into.id）的不带
-      const keepLocal = id === null && keepLocalNext;
+      const keepLocal = id === null && !newChat && keepLocalNext;
       if (id === null) {
         id = crypto.randomUUID();
         into?.onCreated?.(id);
@@ -2457,6 +2463,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
         files,
         ...(into?.autoCompact === false ? { autoCompact: false as const } : {}),
         ...(keepLocal ? { keepLocal: true as const } : {}),
+        ...(newChat ? { kind: "chat" as const } : {}),
       });
     } catch (cause) {
       engine.setError(cause instanceof Error ? cause.message : String(cause));
@@ -2773,7 +2780,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
    * 返回 false = 没能开（docx 有未落盘的改动 / 没选模型 / 没有工作目录），原因已进错误条。
    */
   const startTaskAndSend = useCallback(
-    async (workspace: Workspace | null, text: string): Promise<boolean> => {
+    async (workspace: Workspace | null, text: string, extras?: { fromChat?: ChatHandoffSource }): Promise<boolean> => {
       const outcome = await flushAllDocxForLeave();
       if (!outcome.ok) return false;
       if (model === null) {
@@ -2802,6 +2809,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
       });
       await submitTurn(crypto.randomUUID(), text, target, workspace === null ? null : workspace.id, null, [], {
         thinking: level,
+        ...(extras?.fromChat !== undefined ? { fromChat: extras.fromChat } : {}),
       });
       return true;
     },

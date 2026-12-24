@@ -527,6 +527,13 @@ export interface SessionMeta {
    */
   backstage?: "avatar";
   /**
+   * "chat" = 聊天探索：不给模型任何工具、不属于任何工作区（workspaceId 恒为 null，cwd 是默认目录），
+   * 只在侧栏的聊天形态里列出，从不进互联电脑。缺席 = 智能体会话（这个字段之前的会话都是）。
+   */
+  kind?: "chat";
+  /** 这条智能体会话是从哪条聊天的哪一轮回答之后转交出来的；聊天里那一行「已转交 · 打开」按它画 */
+  fromChat?: ChatHandoffSource;
+  /**
    * 上一次跑完时的用量快照（A1-Q1，2026-09-03 裁决）。
    * **null = 没有账本**（本字段之前存的会话，或还没跑过一轮）。
    *
@@ -542,6 +549,20 @@ export interface SessionMeta {
   stats: AgentStats | null;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ChatHandoffSource {
+  chatId: string;
+  /** 转交那一刻聊天里最后一条回答的 id */
+  afterItemId: string;
+}
+
+/** 磁盘上 / IPC 载荷里的转交来源：两个 id 都得是非空字符串，否则当没有 */
+export function parseChatHandoffSource(raw: unknown): ChatHandoffSource | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const chatId = str(Reflect.get(raw, "chatId"));
+  const afterItemId = str(Reflect.get(raw, "afterItemId"));
+  return chatId === null || afterItemId === null ? null : { chatId, afterItemId };
 }
 
 /** 打开一条会话拿到的东西：元数据 + 落盘的 transcript（**生效视图全量**） */
@@ -758,6 +779,7 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
   const attribution = parseAttribution(value["attribution"]);
   const computerUseConsent = parseComputerUseConsent(value["computerUseConsent"]);
   const computerUseConsentSource = parseComputerUseConsentSource(value["computerUseConsentSource"]);
+  const fromChat = parseChatHandoffSource(value["fromChat"]);
 
   return {
     id,
@@ -799,6 +821,8 @@ export function parseSessionMeta(raw: unknown): SessionMeta | null {
     ...(automationId === null || automationRun === null ? null : { automationRun }),
     ...(automationId !== null && value["promoted"] === true ? { promoted: true } : null),
     ...(value["backstage"] === "avatar" ? { backstage: "avatar" as const } : null),
+    ...(value["kind"] === "chat" ? { kind: "chat" as const } : null),
+    ...(fromChat === null ? null : { fromChat }),
     // 意图召回的会话级开关（实验功能 intent-system）：缺席 = 跟随设置里的
     // 新会话默认。只认布尔，坏值丢掉
     ...(value["intentEnabled"] === true || value["intentEnabled"] === false
@@ -836,12 +860,22 @@ export function sortSessions(sessions: readonly SessionMeta[]): SessionMeta[] {
  * 根会话：没有母会话、也不是自动化跑出来（且没被「转成普通会话」）的那些。
  * **左栏、首页最近、辅助对话选择器只列根会话**——三处消费者各自调用同一个函数，不各写一遍
  * `parentId === undefined`。自动化新开的会话（`automationId`）只从右栏自动化面板进，
- * 转成普通会话（`promoted`）之后才进这些列表。
+ * 转成普通会话（`promoted`）之后才进这些列表。聊天（`kind`）也不算：它们只在侧栏的聊天形态里列，
+ * 也因此不进互联电脑（isMirroredSession 吃这一条）。
  */
 export function rootSessions(sessions: readonly SessionMeta[]): SessionMeta[] {
   return sessions.filter(
-    (meta) => meta.parentId === undefined && meta.backstage === undefined && (meta.automationId === undefined || meta.promoted === true),
+    (meta) =>
+      meta.parentId === undefined &&
+      meta.backstage === undefined &&
+      meta.kind === undefined &&
+      (meta.automationId === undefined || meta.promoted === true),
   );
+}
+
+/** 聊天探索的会话（kind = "chat"），含归档的；侧栏聊天形态的列表与归档视图都从这里取 */
+export function chatSessions(sessions: readonly SessionMeta[]): SessionMeta[] {
+  return sessions.filter((meta) => meta.kind === "chat");
 }
 
 /**

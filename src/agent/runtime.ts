@@ -38,6 +38,7 @@ import { attachmentBlocks, composePromptText, splitEchoBlocks } from "../shared/
 import { buildRulesInventory } from "../shared/context-inventory.ts";
 import { abortCycle, killCycle, startCycle, type CycleSlot } from "./turn-cycle.ts";
 import { adaptSystemPrompt } from "./prompt-narration.ts";
+import { CHAT_NO_TOOLS, CHAT_SYSTEM_PROMPT } from "./chat-prompt.ts";
 import { ccBillingPatch } from "./cc-billing-patch.ts";
 import {
   attachMemoryBlocks,
@@ -947,6 +948,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
    * 模型会反复重试。宿主浏览器那组（browser_*）不经过沙箱，不受这条影响。
    */
   const computerUsePlan = computerUseTurnPlan(command.computerUse);
+  const chat = command.chat === true;
 
   // 工具闸门只剩抬超时、受保护路径与电脑使用预算（2026-11-16「只留放行」：没有档位判定、
   // 没有请示）。预算只在电脑使用工具组真的注册时挂上：关着时这些工具不存在，计数也无从谈起。
@@ -1053,6 +1055,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
             // 开始跑，幂等由该函数自己兑底。
             pi.on("before_agent_start", (event) => {
               planOptions.state.stopping = false;
+              if (chat) return { systemPrompt: CHAT_SYSTEM_PROMPT };
               // 段装配抽成了纯函数（./system-prompt.ts）：「派出 / 删除子会话前后整份
               // 提示词逐字节相同」这类断言可以直接对着它测，指纹记账也吃同一份段名单。
               // 开轮目录清单同样逐轮重讲：工作区挂新目录、换工作区，下一轮就生效。
@@ -1356,11 +1359,13 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
   // Home 会话没有工作区根：不往工具描述里加绑定行（与 resolveServersForWorkspace
   // 对 Home 跳过 `${workspaceFolder}` 那条同源）
   const mcpLabel = command.workspaceId === null ? "" : command.cwd;
-  await mcpHub.ensure(mcpScope, command.mcpServers, mcpLabel);
-  send({ type: "mcp", servers: mcpHub.describe() });
+  if (!chat) {
+    await mcpHub.ensure(mcpScope, command.mcpServers, mcpLabel);
+    send({ type: "mcp", servers: mcpHub.describe() });
+  }
   // 通道工具要读本会话的历史算用户的语言，而 session 在工具之后才创建：先留个槽，创建后填上
   let sessionForLang: AgentSession | undefined;
-  const customTools = [
+  const customTools = chat ? [] : [
     ...mcpHub.toolsFor(mcpScope),
     // read_pdf 不过 broker：附件副本与工作区 PDF 都在 agent read 边界内，直读（./pdf-tools.ts）
     // cite_pdf 与 read_pdf 同台常驻（2026-11-22 PDF 引用转正）
@@ -1476,6 +1481,7 @@ async function openTurn(command: OpenInput, isCompactionTurn: boolean): Promise<
     // 那是另一个应用的配置——这一刀收归己有的就是它
     thinkingLevel: command.thinkingLevel,
     ...(customTools.length > 0 ? { customTools } : {}),
+    ...(chat ? CHAT_NO_TOOLS : {}),
   });
   // 订阅车道改写的落点补全（cc-billing-stream.ts）：压缩 / 分支摘要绕过主循环的
   // before_provider_request，包一层 streamFunction 把改写给到每一条出站请求

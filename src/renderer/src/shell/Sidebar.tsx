@@ -26,7 +26,7 @@ import {
 import { api } from "../api";
 import { useExperimentalFeature } from "../experimental.ts";
 import type { ChatSession } from "../features/chat/useChatSession";
-import { childSessions, rootSessions, type SessionMeta } from "@shared/session";
+import { chatSessions, childSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
@@ -314,6 +314,10 @@ export function Sidebar(props: {
   /** 归档的从主列表里移走——**不是删除**，它们收在底部那一行后面 */
   const live = roots.filter((m) => !m.archived);
   const archived = roots.filter((m) => m.archived);
+  const chatMode = props.appMode === "chat";
+  const chats = chatSessions(session.sessions).sort((a, b) => b.updatedAt - a.updatedAt);
+  const liveChats = chats.filter((m) => !m.archived);
+  const archivedChats = chats.filter((m) => m.archived);
   // 已归档记一份「上次选的工作区」（没选过时默认当前会话所在的工作区）
   const subviewFallback = defaultFilter(openWorkspaceId, session.workspaces);
   const [archivedFilter, setArchivedFilter] = useWorkspaceFilter("archived", subviewFallback, session.workspaces, SESSION_FILTER_ALLOW);
@@ -626,12 +630,14 @@ export function Sidebar(props: {
         filesBody
       ) : (
       <>
-      <div role="tablist" style={{ display: "flex", gap: 4 }}>
-        <ModeChip icon="bot" active={props.appMode === "agent"} title={t.sidebar.agentModeTip} onClick={() => switchMode("agent")}>
+      <div role="tablist" className="mode-tabs" style={{ display: "flex", gap: 4 }}>
+        <ModeChip active={chatMode} title={t.sidebar.chatModeTip} onClick={() => switchMode("chat")}>
+          {t.sidebar.chatMode}
+        </ModeChip>
+        <ModeChip active={props.appMode === "agent"} title={t.sidebar.agentModeTip} onClick={() => switchMode("agent")}>
           {t.sidebar.agentMode}
         </ModeChip>
         <ModeChip
-          icon="workflow"
           active={props.appMode === "orchestrate"}
           title={t.sidebar.orchestrateTip}
           onClick={() => switchMode("orchestrate")}
@@ -707,12 +713,14 @@ export function Sidebar(props: {
             </IconButton>
             <NodeLabel>{t.sidebar.archived}</NodeLabel>
           </div>
-          <WorkspaceFilterBar
-            options={archivedOptions}
-            workspaces={session.workspaces}
-            selected={archivedFilter}
-            onSelect={setArchivedFilter}
-          />
+          {!chatMode && (
+            <WorkspaceFilterBar
+              options={archivedOptions}
+              workspaces={session.workspaces}
+              selected={archivedFilter}
+              onSelect={setArchivedFilter}
+            />
+          )}
         </div>
       )}
 
@@ -731,7 +739,14 @@ export function Sidebar(props: {
           listEdges.onScroll();
         }}
       >
-        {props.showArchived && !overlayOpen ? (
+        {props.showArchived && !overlayOpen && chatMode ? (
+          <>
+            {archivedChats.length === 0 && <Empty icon={FEATURE_ICON.archived}>{t.sidebar.noArchivedChats}</Empty>}
+            {archivedChats.map((meta) => (
+              <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} />
+            ))}
+          </>
+        ) : props.showArchived && !overlayOpen ? (
           <>
             {/*
               空了也停在这里、显示空态（2026-09-27 wafo：空的时候自动弹回主列表，点入口像按钮坏了）。
@@ -772,6 +787,28 @@ export function Sidebar(props: {
                 onClick={() => props.onSettingsTab(tab.id)}
               />
             ))}
+          </>
+        ) : chatMode ? (
+          <>
+            <NodeHeader
+              label={t.sidebar.chats}
+              addLabel={t.sidebar.newChat}
+              addIcon="plus"
+              onAdd={() => {
+                props.onOverlay(null);
+                session.newTask();
+              }}
+            />
+            {sessionList.error !== null && <ListError message={sessionList.error} onRetry={session.reloadSessions} />}
+            {session.loads.sessions.kind === "loading" && liveChats.length === 0 ? (
+              <Empty busy>{t.sidebar.loadingTasks}</Empty>
+            ) : liveChats.length === 0 ? (
+              <Empty icon="message-circle">{t.sidebar.noChats}</Empty>
+            ) : (
+              liveChats.map((meta) => (
+                <SessionRow key={meta.id} meta={meta} session={session} active={meta.id === openId} onClick={() => open(meta.id)} moveIds={[meta.id]} onMove={moveBatch} />
+              ))
+            )}
           </>
         ) : props.appMode === "orchestrate" ? (
           <>
@@ -2544,7 +2581,7 @@ function SessionRow(props: {
             { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
             {
               id: "confirm",
-              label: t.sidebar.archiveTask,
+              label: meta.kind === "chat" ? t.sidebar.archiveChat : t.sidebar.archiveTask,
               icon: "archive",
               onSelect: () => session.archiveSession(meta.id, true),
             },
@@ -2580,13 +2617,17 @@ function SessionRow(props: {
             },
             // Star / Unstar 与 Mark done / Reopen 都不在这儿——它们已经是行上的悬停标记
             // （一次点击，不必开菜单）。同一个动作留两个入口只会让菜单更长、更难扫
-            {
-              id: "move",
-              label: props.moveIds.length > 1 ? t.sidebar.moveCount(props.moveIds.length) : t.sidebar.moveTo,
-              icon: "folder",
-              keepOpen: true,
-              onSelect: () => setStep("move"),
-            },
+            ...(meta.kind === "chat"
+              ? []
+              : [
+                  {
+                    id: "move",
+                    label: props.moveIds.length > 1 ? t.sidebar.moveCount(props.moveIds.length) : t.sidebar.moveTo,
+                    icon: "folder" as const,
+                    keepOpen: true,
+                    onSelect: () => setStep("move"),
+                  },
+                ]),
             {
               id: "export",
               label: t.sidebar.exportMarkdown,
@@ -2621,7 +2662,7 @@ function SessionRow(props: {
                 },
             {
               id: "delete",
-              label: t.sidebar.deleteTask,
+              label: meta.kind === "chat" ? t.sidebar.deleteChat : t.sidebar.deleteTask,
               icon: "trash-2",
               danger: true,
               keepOpen: true,
@@ -2656,7 +2697,7 @@ function SessionRow(props: {
               </span>
             )
           }
-          label={meta.title === "" ? t.common.newTask : meta.title}
+          label={meta.title !== "" ? meta.title : meta.kind === "chat" ? t.sidebar.newChat : t.common.newTask}
           hint={localOnly ? `${t.time.lastActiveAt(meta.updatedAt)} · ${t.sidebar.localOnlyTip}` : t.time.lastActiveAt(meta.updatedAt)}
           tone={status?.tone}
           iconTitle={status?.label}
@@ -2731,7 +2772,7 @@ function SessionRow(props: {
             panelMaxWidth={240}
             trigger={({ open, toggle }) => (
               <IconButton
-                label={t.sidebar.taskActions}
+                label={meta.kind === "chat" ? t.sidebar.chatActions : t.sidebar.taskActions}
                 size={20}
                 // 菜单开着时 CSS 的 :has([aria-expanded="true"]) 让悬停层继续显示、静止层继续让位
                 ariaExpanded={open}
@@ -2867,7 +2908,6 @@ function ListError(props: { message: string; onRetry: () => void }) {
  * 它的选中是 accent **文字**，不是 accent 底 + 墨色字。
  */
 function ModeChip(props: {
-  icon: IconName;
   active?: boolean;
   disabled?: boolean;
   title?: string;
@@ -2890,11 +2930,11 @@ function ModeChip(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: "var(--space-1-5)",
-        // 等分起步，但不压到内容以下（min-width auto = 内容宽）：「Orchestrate Beta」放不进一半时它宽一点、
-        // 旁边窄一点，而不是把 Beta 挤出选中底
-        flex: 1,
+        // 按内容宽起步、余下的宽三枚平分：每枚两侧多出的留白一样，三个名字之间的间距才相等
+        // （等宽三分会让短名字「编排」两边空出一大截）
+        flex: "1 1 auto",
         height: "var(--control-height-sm)",
-        padding: "0 var(--space-2)",
+        padding: "0 var(--space-1-5)",
         border: 0,
         borderRadius: "var(--radius-md)",
         fontFamily: "var(--font-family-base)",
@@ -2903,7 +2943,6 @@ function ModeChip(props: {
         whiteSpace: "nowrap",
       }}
     >
-      <Icon name={props.icon} size={14} />
       {props.children}
     </button>
   );

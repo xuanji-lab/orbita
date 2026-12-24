@@ -552,7 +552,9 @@ export function ChatView(props: ChatViewProps) {
             <PeerTitleContext.Provider value={peerTitle}>
               <OpenCloudSessionContext.Provider value={foreign === null ? openCloudSession : null}>
                 <OpenLinkedSessionContext.Provider value={foreign === null ? (props.onOpenLinkedSession ?? null) : null}>
-                  <ChatViewBody {...props} dropActive={dropActive} />
+                  <ChatHandoffMarksContext.Provider value={props.handoffMarks ?? null}>
+                    <ChatViewBody {...props} dropActive={dropActive} />
+                  </ChatHandoffMarksContext.Provider>
                 </OpenLinkedSessionContext.Provider>
               </OpenCloudSessionContext.Provider>
             </PeerTitleContext.Provider>
@@ -578,6 +580,13 @@ export function ChatView(props: ChatViewProps) {
     </div>
   );
 }
+
+export interface ChatHandoffMarks {
+  marks: ReadonlyMap<string, readonly SessionMeta[]>;
+  onOpen: (taskId: string) => void;
+}
+
+const ChatHandoffMarksContext = createContext<ChatHandoffMarks | null>(null);
 
 /** 引用 → 跳回原文的处理器（undefined = 原文不在本转录里）。ChatView 外层提供，chip 们各自取 */
 const QuoteJumpContext = createContext<(quote: TextQuote) => (() => void) | undefined>(() => undefined);
@@ -995,15 +1004,25 @@ function ChatViewBody(props: {
    * 子会话面板不传，那里的 ChatView 保留卡内标题行。
    */
   bareHeader?: boolean;
+  /** 聊天探索的首页：只有输入框，发出去开一条聊天。看着的是一条聊天时不传也按聊天画：不出工作区芯片、意图与「先不共享」开关、上下文入口 */
+  chat?: boolean;
+  /** 对话页输入框正上方的一张小表（聊天的「转交给智能体」），与回退确认栏同位 */
+  footerSheet?: ReactNode;
+  /** 转交记号：挂在哪条回答后面 → 从那里转交出去的任务；点「打开」去那条任务 */
+  handoffMarks?: ChatHandoffMarks;
 }) {
   const t = useT();
   const { session, providersError, homeBare, hideComposer } = props;
+  const viewedChatId = session.sessionId ?? session.opened?.id ?? null;
+  const chat =
+    props.chat === true ||
+    (viewedChatId !== null && (session.sessions.find((meta) => meta.id === viewedChatId) ?? session.opened)?.kind === "chat");
   // 意图系统（实验功能）：确认卡、输入框开关挂它后面；转录里的终态卡另在
   // TranscriptColumn 里判（历史记录照渲染，入口才藏）
   const intentOn = useExperimentalFeature("intent-system");
   // 会话级开关只在根会话上出现（子会话不召回，开存在主会话）；没有会话（新任务）
   // 也不出——首条消息按设置里的新会话默认建
-  const intentToggleVisible = intentOn && session.opened !== null && session.opened.parentId === undefined;
+  const intentToggleVisible = intentOn && !chat && session.opened !== null && session.opened.parentId === undefined;
   const intentToggleOn =
     session.intentEnabled ?? session.opened?.intentEnabled ?? (props.intentNewSessionDefault === true);
   // 「这条先不共享」：只在新任务（还没有会话）、落在共享着的本地工作区里时出现；编排入口页的发送
@@ -1011,6 +1030,7 @@ function ChatViewBody(props: {
   const cloudLinks = useCloudLinks();
   const keepLocalVisible =
     props.orchestrate !== true &&
+    !chat &&
     session.sessionId === null &&
     session.opened === null &&
     session.workspaceId !== null &&
@@ -1677,7 +1697,7 @@ function ChatViewBody(props: {
   const linkedTargets = useSyncExternalStore(linkedSessionStore.subscribe, linkedSessionStore.get);
   // 星系首页（原型 proto/home-galaxy）：主槽首页把工作区名拉到门面上，输入框里不再出现
   // 工作区芯片；右抽屉里的极简首页没有门面，芯片照旧（不然就没地方选新任务放在哪）
-  const galaxyHome = homeActive && homeBare !== true;
+  const galaxyHome = homeActive && homeBare !== true && !chat;
   /**
    * 编排形态下的工作区自己的 New Task 页（侧栏点智能体行 / 工具栏新任务 / 星系名菜单选了某个工作区）：同一个首页，
    * 作用域落在这个工作区——输入框钉在底部（与聊天页同位同形），上方整块给这座星系，星系用真实数据。
@@ -1927,6 +1947,7 @@ function ChatViewBody(props: {
         if (homeActive && props.orchestrate !== true) startLeave();
         setMainRebuilt(false);
         if (entry !== undefined) submitEntry(entry.choice);
+        else if (chat && homeActive) session.sendInto({ id: null, kind: "chat" });
         else session.send();
       }}
       onStop={session.stop}
@@ -1944,7 +1965,9 @@ function ChatViewBody(props: {
                 : entry?.choice === "main"
                   ? t.agents.placeholderMain(scopeNameOf(session, t.agents.home))
                   : t.chat.placeholderTo(scopeNameOf(session, t.agents.home))
-              : t.chat.placeholderNew
+              : chat
+                ? t.chat.chatPlaceholderNew
+                : t.chat.placeholderNew
             : t.chat.placeholderReply
       }
       disabled={session.usable.length === 0 || session.readOnly}
@@ -1952,11 +1975,11 @@ function ChatViewBody(props: {
       bottomSlot={
         <ComposerBar
           session={session}
-          scopeChip={!galaxyHome && props.orchestrate !== true}
+          scopeChip={!galaxyHome && props.orchestrate !== true && !chat}
           starredModels={props.starredModels ?? []}
           onToggleStarModel={props.onToggleStarModel ?? (() => {})}
           onOpenProviders={props.onOpenProviders ?? (() => {})}
-          onOpenContext={props.onOpenContextPanel ?? null}
+          onOpenContext={chat ? null : (props.onOpenContextPanel ?? null)}
           leading={entryControl}
           intentToggle={
             intentToggleVisible
@@ -2262,7 +2285,7 @@ function ChatViewBody(props: {
           </div>
           {/* 记录组：在输入框下面（先写，再读别的活的进展），随 slogan 一起淡出。没有等你 / 进行中的
               活就整组不渲染——输入框下面留白，不留组名、子午线或空容器（2026-11-22 删掉「最近」组后的常态） */}
-          {logGroups.length > 0 && (
+          {!chat && logGroups.length > 0 && (
             <div className="home-fade home-fade-log">
               <HomeLog groups={logGroups} onOpen={openFromHome} />
             </div>
@@ -2304,6 +2327,7 @@ function ChatViewBody(props: {
         footer={
           <>
             {notices}
+            {props.footerSheet}
             {/* 回退 / 撤销的预演确认栏：与意图确认卡同位同配方（就地，不遮消息流） */}
             {session.revertDialog !== null && (
               <RevertPreviewBar
@@ -3777,11 +3801,12 @@ function scopeNameOf(session: ChatSession, homeLabel: string): string {
 
 /**
  * 工作区（星系）菜单：选一项 = 首页新任务放在哪 / 对话里把这条移到哪（scopeChipAction）。
- * 两个消费者：对话里输入框底栏的工作区芯片；首页门面里的星系名（原型 proto/home-galaxy：
- * 首页的输入框里不再出现工作区，「新任务放在哪」跟着名字搬到星系名上）。
+ * 消费者：对话里输入框底栏的工作区芯片；首页门面里的星系名（原型 proto/home-galaxy：
+ * 首页的输入框里不再出现工作区，「新任务放在哪」跟着名字搬到星系名上）；聊天转交小表里的「工作区」
+ * （绑在转交专用的槽上，那里永远是「新任务放在哪」）。
  * 给新工作区起名时触发器**原位**换成输入框（InlineName），视线不跳去侧栏。
  */
-function ScopeMenu(props: {
+export function ScopeMenu(props: {
   session: ChatSession;
   /** 起名输入框的宽：触发器的锚 span 是 shrink-to-fit，width:100% 会塌 */
   namingWidth: number;
@@ -5240,13 +5265,15 @@ function BranchRow(props: {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const remote = useContext(RemoteAuthorsContext) !== null;
+  const handedTo = useContext(ChatHandoffMarksContext);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1200);
     return () => window.clearTimeout(timer);
   }, [copied]);
   return (
-    // 图标按钮自带 6px 内边距（24 的台阶）：行左缩「血线 − 6」，字形落在正文同一根线上
+    <>
+    {/* 图标按钮自带 6px 内边距（24 的台阶）：行左缩「血线 − 6」，字形落在正文同一根线上 */}
     <div
       style={{
         display: "flex",
@@ -5311,6 +5338,24 @@ function BranchRow(props: {
           {formatSpeed(props.speed, t)}
         </span>
       )}
+    </div>
+    {handedTo?.marks.get(props.anchorItemId)?.map((task) => (
+      <HandoffMark key={task.id} title={task.title} onOpen={() => handedTo.onOpen(task.id)} />
+    ))}
+    </>
+  );
+}
+
+function HandoffMark(props: { title: string; onOpen: () => void }) {
+  const t = useT();
+  return (
+    <div className="chat-handoff-mark">
+      <Icon name="corner-up-right" size={12} strokeWidth={1.8} />
+      <span>{t.chat.handedOff}</span>
+      <span aria-hidden="true">·</span>
+      <button type="button" className="chat-handoff-open" title={t.chat.handedOffOpenTip(props.title || t.common.newTask)} onClick={props.onOpen}>
+        {t.chat.handedOffOpen}
+      </button>
     </div>
   );
 }
