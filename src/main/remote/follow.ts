@@ -12,8 +12,8 @@
  *   follow 用 stdin EOF + stdout EPIPE + 心跳写入三道发现对端没了（见 helper.ts 的 cmd_follow 注释）。
  */
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
-import { ensureHelper } from "./helper-client.ts";
-import { offlineReasonOf, quotePosix, type SshExecutor, type SshStream, type SshStreamer } from "./ssh-exec.ts";
+import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
+import { offlineReasonOf, type SshExecutor, type SshStream, type SshStreamer } from "./ssh-exec.ts";
 import { parseMirrorState, type MirrorState } from "./mirror-read.ts";
 import { parseAuthor, parseLedgerTurn, type LedgerTurn, type LiveTurn } from "./transcript.ts";
 import { requireNonNegativeInt, requireUuid } from "./validate.ts";
@@ -148,14 +148,16 @@ export function parseFollowEvent(line: string): FollowEvent | null {
   }
 }
 
-/** 远端命令串：参数压成一个 base64url 词再套单引号（与 callHelper 同一口径） */
-export function followCommand(helperPath: string, args: { sessionId: string; offset: number; extra?: Record<string, unknown> }): string {
+/** follow 的远端命令串与 stdin（与 callHelper 同一口径：命令行只有助手路径，请求是 stdin 的第一行） */
+export function followRequest(
+  helperPath: string,
+  args: { sessionId: string; offset: number; extra?: Record<string, unknown> },
+): { command: string; stdin: string } {
   const payload = {
     cmd: "follow",
     args: { sessionId: requireUuid(args.sessionId, "sessionId"), offset: requireNonNegativeInt(args.offset, "offset"), ...args.extra },
   };
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  return `python3 "${helperPath}" ${quotePosix(encoded)}`;
+  return { command: helperCommand(helperPath), stdin: helperStdin(payload) };
 }
 
 export const FOLLOW_BACKOFF_MS: readonly number[] = [1000, 2000, 5000, 15_000];
@@ -282,7 +284,7 @@ export class FollowStream {
       return;
     }
     if (generation !== this.generation) return;
-    const command = followCommand(helperPath, {
+    const { command, stdin } = followRequest(helperPath, {
       sessionId: this.options.sessionId,
       offset: this.options.getOffset(),
       extra: { ...this.options.getExtra(), ...this.options.helperArgs },
@@ -293,6 +295,7 @@ export class FollowStream {
     this.stream = this.options.streamer({
       target: this.options.target,
       command,
+      stdin,
       onLine: (line) => {
         if (generation !== this.generation) return;
         this.armStale(generation);

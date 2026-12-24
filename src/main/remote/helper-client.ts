@@ -3,16 +3,23 @@
  *
  * 上传：按内容哈希命名 `~/.orbita-shared/bin/helper-<sha256 前 12 位>.py`，先 `test -f`，缺了才传
  * （stdin 喂 `cat > 临时名 && mv`，mv 原子，两个客户端同时传同一份也只是互相覆盖同名字节）。
- * 调用：`python3 <路径> <base64url(JSON)>`，参数只有一个 base64url 词（字母数字加 -_=），
- * 再套单引号 quoting 兜底，远端 shell 没有注入面。远端命令串里的 $HOME 由远端 shell 展开——
+ * 调用：远端命令串恒为 `python3 "<路径>" --stdin`，请求（JSON {cmd, args}）一律走 stdin，不进命令行。
+ * 理由：命令行在服务器上对同机所有账号可见（ps / /proc/<pid>/cmdline），本机的 `ssh … <远端命令>` 也是同一串；
+ * 请求里有人写的字（提示词、交接说明、留言、名字），换什么编码放进命令行都等于公开。
+ * stdin 的排布（helperStdin）：第一行是请求的 JSON（JSON.stringify 不产生裸换行，所以一行装得下），
+ * 换行之后的全部字节是数据体（目前只有 mirror-push 用）；没有数据体就只有那一行。
+ * 命令串里只剩助手路径（内容哈希命名，不含任何人写的字），远端 shell 没有注入面；$HOME 由远端 shell 展开——
  * 客户端不需要知道远端家目录。
+ *
+ * 新旧并存：助手文件名带源码哈希，改了取参方式 = 新文件名，新客户端先传自己那一份再调；
+ * 服务器上老的 helper-<旧哈希>.py 原样留着，老客户端照旧用 argv 调它自己的那份，互不相碰。
  *
  * 错误分两类：传输失败（ssh 255 / 超时 / spawn 失败 → HelperTransportError，带离线原因）与
  * 助手自己报错（HelperCallError，带助手给的 code）。调用方按类决定标不标离线。
  */
 import { createHash } from "node:crypto";
 import { HELPER_SOURCE } from "./helper.ts";
-import { cloudUnreachableOf, offlineReasonOf, quotePosix, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
+import { cloudUnreachableOf, offlineReasonOf, type SshExecResult, type SshExecutor } from "./ssh-exec.ts";
 import type { RemoteOfflineReason } from "../../shared/remote-sessions.ts";
 import type { CloudUnreachable } from "../../shared/remote-setup.ts";
 
@@ -78,11 +85,20 @@ export async function ensureHelper(exec: SshExecutor, target: string, source: st
   return path;
 }
 
+/** 调助手的远端命令串：只有助手路径，请求在 stdin（helperStdin）。一次性调用与 follow 共用 */
+export function helperCommand(helperPath: string): string {
+  return `python3 "${helperPath}" --stdin`;
+}
+
+/** 喂给助手的 stdin：请求 JSON 一行 + 换行 + 数据体（可空）。助手按第一个换行切开 */
+export function helperStdin(request: { cmd: string; args: Record<string, unknown> }, body = ""): string {
+  return `${JSON.stringify(request)}\n${body}`;
+}
+
 /**
  * 调用助手的一个命令，回 data 字段。helperPath 由 ensureHelper 给（每次同步现取，
  * 哈希变了自动用新文件）。timeoutMs 默认 30 秒：list 扫几十个文件实测远低于此。
- * stdin：数据体（镜像推送的记录）走 stdin 不走 argv——argv 单个参数有长度上限（Linux 128 KiB），
- * 头部（命令与各段的长度、摘要）仍在 argv 里。
+ * body：数据体（镜像推送的记录），排在 stdin 里请求那一行之后；头部（命令与各段的长度、摘要）在请求里。
  */
 export async function callHelper<T>(
   exec: SshExecutor,
@@ -90,15 +106,9 @@ export async function callHelper<T>(
   helperPath: string,
   payload: { cmd: string; args: Record<string, unknown> },
   timeoutMs = 30_000,
-  stdin?: string,
+  body?: string,
 ): Promise<T> {
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const result = await exec({
-    target,
-    command: `python3 "${helperPath}" ${quotePosix(encoded)}`,
-    timeoutMs,
-    ...(stdin === undefined ? {} : { stdin }),
-  });
+  const result = await exec({ target, command: helperCommand(helperPath), timeoutMs, stdin: helperStdin(payload, body) });
   if (isTransportFailure(result)) throw transportError(result);
   // 助手恒输出一行 JSON； stdout 混入别的（profile 脚本乱打印）时取最后一行非空的
   const lines = result.stdout.split("\n").filter((line) => line.trim() !== "");

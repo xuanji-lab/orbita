@@ -22,7 +22,7 @@ import { mirrorLine } from "./mirror-transform.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
 import { ViewCache } from "./view-cache.ts";
-import { makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
 type MirrorTuning = NonNullable<MirrorDeps["tuning"]>;
@@ -135,9 +135,8 @@ let h: Harness;
 function commandOf(request: SshExecRequest): string {
   if (request.command.startsWith("test -f")) return "probe";
   if (request.command.startsWith("mkdir -p")) return "upload";
-  const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1];
-  if (encoded === undefined) return "other";
-  const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: Record<string, unknown> };
+  const payload = helperRequestOf(request);
+  if (payload === null) return "other";
   return payload.cmd === "transcript" && "mirror" in payload.args ? "transcript:mirror" : payload.cmd;
 }
 

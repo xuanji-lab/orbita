@@ -14,7 +14,7 @@ import { loadRemoteConfig } from "./config.ts";
 import { MirrorService } from "./mirror.ts";
 import { mirrorLine } from "./mirror-transform.ts";
 import type { SshExecRequest, SshExecResult, SshExecutor } from "./ssh-exec.ts";
-import { makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, makeTestRig, readMirrorCopy, sleep, waitFor, type TestRig } from "./test-rig.ts";
 
 /** 构造参数里的两样（mirror.ts 不为测试导出类型） */
 type MirrorDeps = ConstructorParameters<typeof MirrorService>[0];
@@ -71,7 +71,7 @@ function imageItem(): TranscriptItem {
   };
 }
 
-/** 解出 helper-client 发出的命令名（`python3 "<path>" '<b64>'`）；探测助手是 probe，上传助手是 upload */
+/** 解出 helper-client 发出的命令名（stdin 第一行的请求）；探测助手是 probe，上传助手是 upload */
 function commandOf(request: SshExecRequest): string {
   if (request.command.startsWith("test -f")) return "probe";
   if (request.command.startsWith("mkdir -p")) return "upload";
@@ -79,9 +79,7 @@ function commandOf(request: SshExecRequest): string {
 }
 
 function payloadOf(request: SshExecRequest): { cmd: string; args: { items?: { sessionId: string }[]; running?: string[] } } | null {
-  const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1];
-  if (encoded === undefined) return null;
-  return JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: { items?: { sessionId: string }[]; running?: string[] } };
+  return helperRequestOf(request) as { cmd: string; args: { items?: { sessionId: string }[]; running?: string[] } } | null;
 }
 
 /** 一次 mirror-push 带了哪些会话（心跳是空的） */

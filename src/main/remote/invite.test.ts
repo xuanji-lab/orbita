@@ -113,8 +113,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
         `${key} `,
         42,
       ]) {
-        const encoded = Buffer.from(JSON.stringify({ cmd: "authorize-key", args: { key: bad } }), "utf8").toString("base64url");
-        const run = spawnSync("python3", [helper, encoded], { env: { PATH: "/usr/bin:/bin", HOME: rig.home }, encoding: "utf8" });
+        const run = spawnSync("python3", [helper, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: rig.home }, input: `${JSON.stringify({ cmd: "authorize-key", args: { key: bad } })}\n`, encoding: "utf8" });
         const reply = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as { ok: boolean; error?: { code: string } };
         assert.equal(reply.ok, false, JSON.stringify(bad));
         assert.equal(reply.error?.code, "invalid", JSON.stringify(bad));
@@ -129,8 +128,7 @@ describe("邀请同事：把公钥追加到 authorized_keys（真助手）", () 
       const helper = join(rig.root, "helper.py");
       await writeFile(helper, HELPER_SOURCE, "utf8");
       const authorize = (key: string): { ok: boolean; result?: { added: boolean }; error?: { code: string } } => {
-        const encoded = Buffer.from(JSON.stringify({ cmd: "authorize-key", args: { key } }), "utf8").toString("base64url");
-        const run = spawnSync("python3", [helper, encoded], { env: { PATH: "/usr/bin:/bin", HOME: rig.home }, encoding: "utf8" });
+        const run = spawnSync("python3", [helper, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: rig.home }, input: `${JSON.stringify({ cmd: "authorize-key", args: { key } })}\n`, encoding: "utf8" });
         return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as { ok: boolean; result?: { added: boolean }; error?: { code: string } };
       };
       const key = edKey();
@@ -183,8 +181,7 @@ describe("云电脑自己的主机密钥指纹（邀请消息用，真助手）"
       assert.notEqual(source, HELPER_SOURCE);
       const helper = join(dir, "helper.py");
       await writeFile(helper, source, "utf8");
-      const encoded = Buffer.from(JSON.stringify({ cmd: "host-keys", args: {} }), "utf8").toString("base64url");
-      const run = spawnSync("python3", [helper, encoded], { env: { PATH: "/usr/bin:/bin", HOME: dir }, encoding: "utf8" });
+      const run = spawnSync("python3", [helper, "--stdin"], { env: { PATH: "/usr/bin:/bin", HOME: dir }, input: `${JSON.stringify({ cmd: "host-keys", args: {} })}\n`, encoding: "utf8" });
       const reply = JSON.parse(run.stdout.trim()) as { ok: boolean; data: { keys: { type: string; fingerprint: string }[] } };
       assert.deepEqual(reply.data.keys, [
         { type: "ssh-ed25519", fingerprint: expected["ssh-ed25519"] },

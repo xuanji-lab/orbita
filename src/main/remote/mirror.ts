@@ -232,7 +232,7 @@ async function logReadsOtherSession(path: string, bytes: number): Promise<boolea
   }
 }
 
-/** 推送里的一条（头部进 argv，数据体按顺序拼进 stdin） */
+/** 推送里的一条（头部进请求（stdin 第一行），数据体按顺序拼在请求行之后） */
 interface PushItem {
   sessionId: string;
   op: "append" | "stage" | "commit" | "meta";
@@ -1224,7 +1224,7 @@ export class MirrorService {
     }
   }
 
-  private async call(rt: LinkRuntime | null, host: RemoteHostConfig, cmd: string, args: Record<string, unknown>, stdin?: string): Promise<unknown> {
+  private async call(rt: LinkRuntime | null, host: RemoteHostConfig, cmd: string, args: Record<string, unknown>, body?: string): Promise<unknown> {
     if (rt !== null) this.ensureLive(rt);
     let helperPath = this.helperPaths.get(host.ssh);
     if (helperPath === undefined) {
@@ -1232,7 +1232,7 @@ export class MirrorService {
       this.helperPaths.set(host.ssh, helperPath);
     }
     if (rt !== null) this.ensureLive(rt);
-    return callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args }, this.deps.tuning.pushTimeoutMs, stdin);
+    return callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args }, this.deps.tuning.pushTimeoutMs, body);
   }
 
   // ---------------------------------------------------------------------------

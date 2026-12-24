@@ -43,9 +43,8 @@ interface Reply {
 }
 
 function runHelper(cmd: string, args: Record<string, unknown>, stdin = ""): Promise<Reply> {
-  const encoded = Buffer.from(JSON.stringify({ cmd, args }), "utf8").toString("base64url");
   return new Promise((resolve, reject) => {
-    const child = spawn("python3", [helperPath, encoded], { env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin", HOME: home } });
+    const child = spawn("python3", [helperPath, "--stdin"], { env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin", HOME: home } });
     let stdout = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.on("error", reject);
@@ -53,7 +52,7 @@ function runHelper(cmd: string, args: Record<string, unknown>, stdin = ""): Prom
       const parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null") as { ok: boolean; data?: Record<string, unknown>; error?: { code: string } };
       resolve({ code, ok: parsed.ok, data: parsed.data ?? {}, error: parsed.error?.code ?? null });
     });
-    child.stdin.end(stdin);
+    child.stdin.end(`${JSON.stringify({ cmd, args })}\n${stdin}`);
   });
 }
 

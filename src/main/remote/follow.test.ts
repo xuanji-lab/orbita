@@ -5,10 +5,10 @@ import { join } from "node:path";
 import type { RemoteReadResult, RemoteRecord, RemoteSnapshot, RemoteTranscriptUpdate } from "../../shared/remote-sessions.ts";
 import { RemoteChatService, persistedBlocksOf } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
-import { FollowStream, followCommand, parseFollowEvent, type FollowEvent } from "./follow.ts";
+import { FollowStream, followRequest, parseFollowEvent, type FollowEvent } from "./follow.ts";
 import { ensureHelper } from "./helper-client.ts";
 import type { SshExecutor, SshStream, SshStreamer } from "./ssh-exec.ts";
-import { installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, installStreamingFakeClaude, makeTestRig, nameOnRig, ownSessionOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 import { NO_NOTES } from "./notes.ts";
@@ -175,7 +175,7 @@ describe("助手 follow（真 python 跑内嵌源码）", () => {
       let exited = false;
       const handle = rig.rig.stream({
         target: "local",
-        command: followCommand(helperPath, { sessionId: SID, offset: 0, extra: FAST }),
+        ...followRequest(helperPath, { sessionId: SID, offset: 0, extra: FAST }),
         onLine: (line) => {
           const event = parseFollowEvent(line);
           if (event !== null) events.push(event);
@@ -210,7 +210,7 @@ describe("助手 follow（真 python 跑内嵌源码）", () => {
           const events: FollowEvent[] = [];
           rig.rig.stream({
             target: "local",
-            command: followCommand(helperPath, { sessionId: sid, offset: 0, extra: { ...FAST, ...extra } }),
+            ...followRequest(helperPath, { sessionId: sid, offset: 0, extra: { ...FAST, ...extra } }),
             onLine: (line) => {
               const event = parseFollowEvent(line);
               if (event !== null) events.push(event);
@@ -635,14 +635,6 @@ describe("RemoteChatService 流式跟随", () => {
 });
 
 describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
-  /** 助手命令名（transcript / tail / …）；不是助手调用回空串 */
-  function helperCmd(command: string): string {
-    const encoded = /'([A-Za-z0-9_-]+)'$/.exec(command)?.[1];
-    if (encoded === undefined) return "";
-    const payload: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-    const cmd = typeof payload === "object" && payload !== null ? Reflect.get(payload, "cmd") : null;
-    return typeof cmd === "string" ? cmd : "";
-  }
 
   /** 视图手里的会话文件行（私有状态，只给这里查不变式） */
   function viewLines(chat: RemoteChatService): string[] {
@@ -683,7 +675,7 @@ describe("拉取在飞时 follow 先到（轮询与 follow 交错）", () => {
     const exec: SshExecutor = async (request) => {
       const result = await rig.rig.exec(request);
       const gate = hold;
-      if (gate !== null && held === 0 && helperCmd(request.command) === "transcript") {
+      if (gate !== null && held === 0 && helperRequestOf(request)?.cmd === "transcript") {
         held += 1;
         await gate;
       }
@@ -871,13 +863,9 @@ describe("本机缓存先显示（云电脑上的 Claude Code 会话）", () => 
         if (net.offline) return { code: 255, stdout: "", stderr: OFFLINE_STDERR, timedOut: false, spawnError: null };
         const result = await rig.rig.exec(request);
         const gate = net.hold;
-        if (gate !== null && net.held === 0 && request.command.includes("'")) {
-          const encoded = /'([A-Za-z0-9_-]+)'$/.exec(request.command)?.[1] ?? "";
-          const payload: unknown = encoded === "" ? null : JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-          if (typeof payload === "object" && payload !== null && Reflect.get(payload, "cmd") === "transcript") {
-            net.held += 1;
-            await gate;
-          }
+        if (gate !== null && net.held === 0 && helperRequestOf(request)?.cmd === "transcript") {
+          net.held += 1;
+          await gate;
         }
         return result;
       },
