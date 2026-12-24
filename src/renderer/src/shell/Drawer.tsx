@@ -11,7 +11,7 @@ import { remoteCapsuleOf, type RemoteChatTarget } from "../features/remote/remot
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
-import { rootSessions, type SessionMeta } from "@shared/session";
+import { chatSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { ModelPair } from "@shared/settings";
 import {
   NEW_TASK_TAB,
@@ -263,8 +263,9 @@ function Picker(props: {
   const t = useT();
   const [query, setQuery] = useState("");
   // 子会话不进选择器（子会话 PR4c 2.3）：它唯一的入口是母会话的右栏 Sub-sessions
-  // 面板，并排打开挑的是「另一条 task」，不该在这里意外把某条子会话拽出来单独开
-  const candidates = rootSessions(props.sessions).filter((meta) => meta.id !== props.excludeId);
+  // 面板，并排打开挑的是「另一条 task」，不该在这里意外把某条子会话拽出来单独开。聊天照样能搜到、能并排开
+  const listed = new Set([...rootSessions(props.sessions), ...chatSessions(props.sessions)]);
+  const candidates = props.sessions.filter((meta) => listed.has(meta) && meta.id !== props.excludeId);
   const q = query.trim().toLowerCase();
   const shown = q === "" ? candidates : candidates.filter((meta) => meta.title.toLowerCase().includes(q));
   const onBack = props.onBack;

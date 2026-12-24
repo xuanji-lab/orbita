@@ -5,7 +5,7 @@ import { ExperimentalFeaturesContext } from "./experimental.ts";
 import { api } from "./api";
 import type { ProviderDto } from "@shared/provider";
 import { DEFAULT_SETTINGS, effectiveLanguage, type AppSettings, type DocPaper, type ModelPair, type SettingsPatch } from "@shared/settings";
-import { childSessions, rootSessions } from "@shared/session";
+import { chatSessions, childSessions, rootSessions } from "@shared/session";
 import type { ChimeReason } from "@shared/notify";
 import { useChatSession, useSessionView } from "./features/chat/useChatSession";
 import { effectiveIntentSettings, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf, galaxyZoomOf, galaxyDustDensityOf, GALAXY_DUST_KEEP, galaxyBatterySaverOf } from "@shared/settings";
@@ -20,6 +20,9 @@ import { designerClick, designerFollow, keepDesignerAcrossSessions } from "./fea
 import { ContextPanel, type TaskPanelTab } from "./features/context/ContextPanel.tsx";
 import { EMPTY_ENTRY } from "./features/chat/session-states.ts";
 import { ChatView } from "./features/chat/ChatView";
+import { ChatHandoffSheet } from "./features/chat/ChatHandoffSheet";
+import { Icon } from "./shell/Icon";
+import { handoffAnchorOf, handoffMarksOf, handoffPrompt } from "./features/chat/chat-handoff.ts";
 import { useChannelSummaries } from "./features/chat/useChannelSummaries";
 import { subSessionStatusOf } from "./features/chat/sub-sessions-rows";
 import { SubSessionsPanel } from "./features/chat/SubSessionsPanel";
@@ -133,7 +136,7 @@ import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
 import { liveFileOpen, onOpenPanelRequest, onOpenPluginBoardRequest, onOpenProgressRequest, requestOpenPanel } from "./shell/open-panel.ts";
 import type { ExcerptJump } from "./features/review/ExcerptsTab";
 import type { ExcerptJumpRequest } from "./features/chat/ChatView";
-import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type OrchestraEntry } from "@shared/settings";
+import { APP_MODE_DEFAULT, ORCHESTRA_ENTRY_DEFAULT, ORCHESTRA_VIEW_DEFAULT, BOARD_DAYS_DEFAULT, RIGHT_PANEL_WIDTH_DEFAULT, SIDEBAR_WIDTH_DEFAULT, type AppMode, type OrchestraEntry } from "@shared/settings";
 import { mainSessionOf } from "./features/chat/orchestra-data.ts";
 import { Drawer, type DockedTab, type RemoteReading } from "./shell/Drawer";
 import { NEW_TASK_TAB, dockTab } from "./shell/drawer-state";
@@ -237,6 +240,7 @@ export function App() {
   /** 侧栏停在哪一形态（settings.appMode；缺席 = 单智能体）：运行时仍是同一套内核，这里只决定侧栏与新任务页长什么样 */
   const appMode = settings.appMode ?? APP_MODE_DEFAULT;
   const orchestrate = appMode === "orchestrate";
+  const chatMode = appMode === "chat";
   /**
    * 进入编排（切过去，或启动时设置里就是编排）后先落在一座具体的星系上：编排没有「不属于任何工作区」的首页。
    * 只在列表读完后落一次；眼下已经在看某条会话 / 盖着设置页 / 首页已选了工作区就不动，不把人从手上的事里带走。
@@ -667,6 +671,10 @@ export function App() {
     const workspace = session.workspaces.find((item) => item.id === target);
     if (workspace !== undefined) session.newTaskIn(workspace);
   }, [orchestrate, overlay, session]);
+  // 聊天探索没有「这条会话」那一组面板：切进来时开着的那一块收起
+  useEffect(() => {
+    if (chatMode && rightPanel !== null && CHAT_HIDDEN_PANELS.has(rightPanel)) setRightPanel(null);
+  }, [chatMode, rightPanel]);
   // 切回单智能体时「编排」面板没有内容可画（它只属于编排形态）：收起右栏，不留一块空白框
   useEffect(() => {
     const allowed = panelForMode(rightPanel, orchestrate);
@@ -881,6 +889,55 @@ export function App() {
     setRemoteChat((current) => (current === null || current.sessionId !== sessionId || current.title === title ? current : { ...current, title, isNew: false }));
   }, []);
   const mainOpenMeta = session.sessions.find((m) => m.id === mainOpenId) ?? session.opened;
+  const viewingChat = mainOpenMeta?.kind === "chat";
+
+  // 打开的会话是哪一类，侧栏就停在哪一形态（从铃铛、引用胶囊、「已转交 · 打开」进来都一样）。
+  // 只看打开了什么，不看形态本身：切形态的那一下由 changeAppMode 先回首页，这里不跟着来回翻
+  const appModeRef = useRef(appMode);
+  appModeRef.current = appMode;
+  const openKind = mainOpenMeta == null ? null : (mainOpenMeta.kind ?? "agent");
+  useEffect(() => {
+    if (openKind === null) return;
+    const current = appModeRef.current;
+    if (openKind === "chat" && current !== "chat") changeSettings({ appMode: "chat" });
+    else if (openKind !== "chat" && current === "chat") changeSettings({ appMode: "agent" });
+  }, [mainOpenId, openKind, changeSettings]);
+  const changeAppMode = (next: AppMode): void => {
+    changeSettings({ appMode: next });
+    if (mainOpenId !== "" && (next === "chat") !== viewingChat) session.newTask();
+  };
+
+  /** 转交专用的槽：小表里的工作区菜单绑在它上面，转交出去的任务也在它里面开，主槽留在聊天上 */
+  const handoffView = useSessionView(engine, "handoff");
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  useEffect(() => {
+    setHandoffOpen(false);
+  }, [mainOpenId]);
+  const handoffAnchor = viewingChat ? handoffAnchorOf(session.transcript, session.phase !== "idle") : null;
+  const openHandoffSheet = (): void => {
+    const last = handoffView.workspaces.find((item) => item.id === (handoffView.workspaceId ?? latestWorkspaceId(session.sessions, session.workspaces)));
+    if (last === undefined) handoffView.newTask();
+    else handoffView.newTaskIn(last);
+    setHandoffOpen(true);
+  };
+  const confirmHandoff = async (extra: string): Promise<void> => {
+    if (handoffAnchor === null || mainOpenId === "") return;
+    const chatId = mainOpenId;
+    const workspace = handoffView.workspaces.find((item) => item.id === handoffView.workspaceId) ?? null;
+    setHandoffBusy(true);
+    const started = await handoffView.startTaskAndSend(
+      workspace,
+      handoffPrompt({ id: chatId, title: mainOpenMeta?.title ?? "" }, extra, t.chat.handoffFallback),
+      { fromChat: { chatId, afterItemId: handoffAnchor } },
+    );
+    setHandoffBusy(false);
+    if (started) setHandoffOpen(false);
+  };
+  const handoffMarks = useMemo(
+    () => (viewingChat ? { marks: handoffMarksOf(session.sessions, mainOpenId), onOpen: (id: string) => void session.openSession(id) } : undefined),
+    [viewingChat, session.sessions, mainOpenId, session.openSession],
+  );
 
   // 切会话那一拍：把离开会话此刻的布局记下，再恢复目标会话的（没记过 = 对话为主）。
   // paperLayout 进依赖是为了让「离开时」读到当前值；同会话内布局变化时下面早退
@@ -1666,8 +1723,8 @@ export function App() {
    * 点亮判定与点击落点在 `rail-subview.ts`（纯函数，带测试）：没亮 = 打开该子视图
    * 并**退出设置**——设置页里点入口以前只是在底下翻转开关，界面不动。
    */
-  // 子会话不参与归档（子会话 PR4c 2.3：session.ts 的契约），角标按根会话数
-  const archivedCount = rootSessions(session.sessions).filter((m) => m.archived).length;
+  // 子会话不参与归档（子会话 PR4c 2.3：session.ts 的契约），角标按根会话数；聊天形态里数的是归档的聊天（侧栏那页列的就是它们）
+  const archivedCount = (chatMode ? chatSessions(session.sessions) : rootSessions(session.sessions)).filter((m) => m.archived).length;
   const experimentalFeatures = settings.experimentalFeatures ?? {};
   // 「正在做」的插件草稿：agent 的 preview_plugin 扫过一个还没安装的文件夹时，按会话记下它的路径；
   // 正看着该会话就同时把右栏切到插件页（右栏版见 PluginDraftView）。这份只记在 renderer 内存里、只管「agent 预览时自动切右栏」；
@@ -2036,6 +2093,21 @@ export function App() {
       <SessionCapsule title={t.teammates.title} crumb={null} />
     ) : mainOpenId === "" && session.opened === null ? null : (
       <SessionCapsule
+        trailing={
+          viewingChat ? (
+            <button
+              type="button"
+              className="quiet-control cap-handoff"
+              aria-expanded={handoffOpen}
+              disabled={handoffAnchor === null}
+              title={handoffAnchor !== null ? t.chat.handoffTip : session.phase !== "idle" ? t.chat.handoffWaitReply : t.chat.handoffNeedsReply}
+              onClick={() => (handoffOpen ? setHandoffOpen(false) : openHandoffSheet())}
+            >
+              <Icon name="corner-up-right" size={13} strokeWidth={1.8} />
+              <span>{t.chat.handoff}</span>
+            </button>
+          ) : undefined
+        }
         title={capsuleTitle}
         drag={mainOpenId === "" ? undefined : taskDrag({ id: mainOpenId, title: mainOpenMeta?.title ?? "" })}
         onRename={mainOpenId === "" ? undefined : (title) => session.renameSession(mainOpenId, title)}
@@ -2207,7 +2279,7 @@ export function App() {
           usageSay={focus.say}
           usageCard={focus.card}
           appMode={appMode}
-          onAppMode={(next) => changeSettings({ appMode: next })}
+          onAppMode={changeAppMode}
           collapsed={sidebarCollapsed}
           onCollapsedChange={setSidebarCollapsed}
           newTaskSignal={newTaskSignal}
@@ -2369,6 +2441,13 @@ export function App() {
                 session={session}
                 providersError={providersError}
                 orchestrate={orchestrate}
+                chat={chatMode}
+                footerSheet={
+                  viewingChat && handoffOpen ? (
+                    <ChatHandoffSheet target={handoffView} busy={handoffBusy} onConfirm={(extra) => void confirmHandoff(extra)} onCancel={() => setHandoffOpen(false)} />
+                  ) : undefined
+                }
+                handoffMarks={handoffMarks}
                 entry={orchestrate && session.workspaceId !== null ? entryOf(session.workspaceId) : undefined}
                 onOpenVoiceSettings={openVoiceTab}
                 bareHeader
@@ -2396,8 +2475,8 @@ export function App() {
                 onOpenQuotedSession={openQuotedSession}
               />
             )}
-            {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角 */}
-            {chatStatusOn && overlay === null && mainSessionId !== null && (
+            {/* 「状态」卡（原型，设置 › 外观里的开关）：浮在对话区右上角；聊天没有它讲的那些事（子会话、终端、自动化） */}
+            {chatStatusOn && overlay === null && mainSessionId !== null && !viewingChat && (
               <ChatStatus
                 key={mainSessionId}
                 session={session}
@@ -2660,6 +2739,7 @@ export function App() {
           railEntries={railEntries}
           intentAvailable={settings.experimentalFeatures?.["intent-system"] === true}
           orchestraAvailable={orchestrate}
+          sessionPanels={!chatMode}
           automation={{ running: runningCount(automations.automations) }}
           subSessions={
             channelParentId !== null && hasSubSessions
@@ -2707,6 +2787,8 @@ export function App() {
 }
 
 /** 右栏面板种类 → 面板打开次数的键。「这条任务」（context）按页签分成 task / context，不在表里 */
+const CHAT_HIDDEN_PANELS: ReadonlySet<RightPanelKind> = new Set<RightPanelKind>(["context", "review", "files", "docs", "slides", "subsessions"]);
+
 const PANEL_USAGE_KEY_OF: Partial<Record<RightPanelKind, PanelUsageKey>> = {
   files: "files",
   review: "review",
