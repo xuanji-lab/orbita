@@ -87,6 +87,8 @@ export function RightRail(props: {
   intentAvailable: boolean;
   /** 编排面板入口：只在编排形态出现（单智能体的右栏一个像素都不变） */
   orchestraAvailable?: boolean;
+  /** 「这条会话」那一组（上下文 / 审查 / 文件 / 文档 / 演示 / 子会话）：聊天探索里没有，传 false */
+  sessionPanels?: boolean;
   /**
    * 自动化面板入口：running 是正在跑的自动化数，
    * 角标只在有运行时出现（没有「未读」这类计数——自动化的结果在面板里那条任务下面看）。
@@ -158,7 +160,7 @@ export function RightRail(props: {
 
   // 全部入口，**组内顺序即数组顺序**（条上的堆叠顺序，也是「更多」里的行序）。
   // 分组的理由见 rail-groups.ts；inMore = 收进「更多」
-  const items: RailItem[] = [
+  const sessionItems: RailItem[] = [
     // 这条会话在做什么、做过什么、脑子里装了什么
     { id: "context", group: "session", icon: FEATURE_ICON.task, label: t.rail.context, lit: props.panel === "context", onSelect: toggle("context") },
     { id: "review", group: "session", icon: FEATURE_ICON.review, label: t.rail.review, lit: props.panel === "review", onSelect: toggle("review") },
@@ -180,6 +182,9 @@ export function RightRail(props: {
             badge: props.subSessions.waiting,
           },
         ]),
+  ];
+  const items: RailItem[] = [
+    ...(props.sessionPanels === false ? [] : sessionItems),
     // 编排：这个工作区的全景（树状图 / 星系图 / 协作图），排在「智能体」组第一个
     ...(props.orchestraAvailable === true
       ? [
