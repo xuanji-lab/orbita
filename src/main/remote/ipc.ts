@@ -288,9 +288,9 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
     if (fixture === null) return setup === null ? { reachable: false, reason: "unknown", detail: SETUP_OFF } : setup.probe(raw);
-    // 一次网络往返的样子：fixture 也停半秒，界面的「正在测试」看得见
+    // 一次网络往返的样子：fixture 也停半秒，界面的「正在测试」看得见；慢线路（slowlink / deadlink）另外再停
     await new Promise((resolve) => setTimeout(resolve, 600));
-    return fixture.probe(raw);
+    return fixture.userProbe(raw);
   });
   ipcMain.handle(remoteSetupChannels.listDirs, async (_e, raw: unknown): Promise<CloudListDirsResult> => {
     if (!isCloudListDirsArgs(raw)) throw new Error("invalid list-dirs args");

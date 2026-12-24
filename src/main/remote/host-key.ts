@@ -18,13 +18,19 @@
  * 做不了就说做不了（unsupported，界面回到原来那句「在终端里手动 ssh 一次」）：ssh -G 读不出配置、
  * UserKnownHostsFile 是 none、临时文件的路径放不进 ssh 的配置值。
  * HashKnownHosts=yes（Debian / Ubuntu 的默认）时先用 ssh-keygen -H 把那一行散列了再追加，同 ssh 自己写的样子。
+ *
+ * 追加完再核对（2026-12-24）：用 ssh-keygen -F、按同一个名字在刚写的那个文件里找一遍。找不到不挡人——
+ * ssh 自己常常认得这一行（实测过：核对说没找到，接着的 ssh 却连上了）——回 ok 并带上核对的原话（recheck），
+ * 写明写的是哪个文件、按什么名字找的；接着连还报第一次连时，界面把它和 ssh 的原话一起给人看。
+ * 写本身失败（建不了、打不开、追加不进去）才是 failed。
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePublicKey, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
-import { runLocal, type LocalRunner } from "./local-run.ts";
+import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
+import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, stoppedWaiting } from "./ssh-exec.ts";
 
 /** ssh 显示的那种指纹：SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
 export function sshFingerprint(body: string): string {
@@ -74,11 +80,14 @@ export function sshConfigPath(path: string, platform: NodeJS.Platform = process.
   return `"${normalized.replaceAll("%", "%%")}"`;
 }
 
-/** 只为读主机密钥的那一次连接：严格不登录、不转发、不复用别的连接，known_hosts 换成临时文件 */
+/**
+ * 只为读主机密钥的那一次连接：严格不登录、不转发、不复用别的连接，known_hosts 换成临时文件。
+ * 人手点的（设置页读指纹），等连上的时间同 patientExecutor（ssh-exec.ts）
+ */
 export function hostKeyFetchArgs(target: string, tempConfigPath: string): string[] {
   const options = [
     "BatchMode=yes",
-    "ConnectTimeout=8",
+    `ConnectTimeout=${String(PATIENT_CONNECT_TIMEOUT_S)}`,
     "StrictHostKeyChecking=accept-new",
     `UserKnownHostsFile=${tempConfigPath}`,
     "HashKnownHosts=no",
@@ -98,6 +107,9 @@ export function hostKeyFetchArgs(target: string, tempConfigPath: string): string
   ];
   return [...options.flatMap((option) => ["-o", option]), "-T", "--", target, "true"];
 }
+
+/** 读一次主机密钥的看门狗：原来的 20 秒，加上等连上多给的 7 秒 */
+const FETCH_TIMEOUT_MS = 27_000;
 
 const CHANGED = /remote host identification has changed|host key for .{0,300} has changed|possible dns spoofing/i;
 
@@ -148,10 +160,20 @@ export class HostKeyService {
       const temp = join(work, "known_hosts");
       const configPath = sshConfigPath(temp, this.platform);
       if (configPath === null) return { ok: false, failure: "unsupported", detail: `temporary path cannot be passed to ssh: ${temp}` };
-      const fetched = await this.run("ssh", hostKeyFetchArgs(target, configPath), 20_000);
+      // 慢线路上一次超时不算数：没读到钥、又是超时，就再读一次（同 patientExecutor 的口径，合起来不超过 45 秒）
+      const fetched = await retryOnceOnTimeout(
+        async (timeoutMs): Promise<LocalRunResult & { lines: string[] }> => {
+          const result = await this.run("ssh", hostKeyFetchArgs(target, configPath), timeoutMs);
+          const lines = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
+          const said = result.stderr.trim();
+          const stderr = !result.timedOut ? result.stderr : said === "" ? stoppedWaiting(timeoutMs) : `${stoppedWaiting(timeoutMs)}\n${said}`;
+          return { ...result, stderr, lines };
+        },
+        { perTryMs: FETCH_TIMEOUT_MS, budgetMs: PATIENT_BUDGET_MS, isTimeout: (result) => result.lines.length === 0 && isConnectTimeout(result) },
+      );
       const said = (fetched.spawnError ?? fetched.stderr).trim().slice(0, 300);
       if (CHANGED.test(fetched.stderr)) return { ok: false, failure: "changed", detail: said };
-      const lines = (await readOptional(temp)).split(/\r?\n/).filter((line) => line.trim() !== "" && !line.startsWith("#"));
+      const { lines } = fetched;
       if (lines.length !== 1) return { ok: false, failure: "failed", detail: said || `read ${String(lines.length)} host keys` };
       const match = /^([^\s,|#@][^\s,]*) (\S+) ([A-Za-z0-9+/]+={0,2})$/.exec(lines[0] ?? "");
       const [, name = "", type = "", body = ""] = match ?? [];
@@ -191,6 +213,10 @@ export class HostKeyService {
     } catch (error) {
       return { ok: false, failure: "failed", detail: error instanceof Error ? error.message : String(error) };
     }
+    // 写完再核对：用 ssh 自己的工具、按同一个名字在刚写的那个文件里再找一遍。找不到不挡人（ssh 自己可能认得，
+    // 核对本身也可能出错），只把原话带回去：接着连还报第一次连时，界面拿它说明写了哪里、按什么名字找的
+    const check = await this.lookup(entry.name, entry.userFile);
+    if (!check.found) return { ok: true, recheck: notFoundAfterWrite(entry.name, entry.userFile, check.said) };
     return { ok: true };
   }
 
@@ -202,10 +228,16 @@ export class HostKeyService {
       } catch {
         continue;
       }
-      const found = await this.run("ssh-keygen", ["-F", name, "-f", file], 15_000);
-      if (found.code === 0 && found.stdout.split(/\r?\n/).some((line) => line.trim() !== "" && !line.startsWith("#"))) return true;
+      if ((await this.lookup(name, file)).found) return true;
     }
     return false;
+  }
+
+  /** ssh-keygen -F name -f file：找到了没有，以及它说了什么（跑不起来 / 报错时的原话） */
+  private async lookup(name: string, file: string): Promise<{ found: boolean; said: string }> {
+    const result = await this.run("ssh-keygen", ["-F", name, "-f", file], 15_000);
+    const found = result.code === 0 && result.stdout.split(/\r?\n/).some((line) => line.trim() !== "" && !line.startsWith("#"));
+    return { found, said: (result.spawnError ?? result.stderr).trim().slice(0, 300) };
   }
 
   private prune(): void {
@@ -217,6 +249,12 @@ export class HostKeyService {
       this.pending.delete(oldest);
     }
   }
+}
+
+/** 写进去了、ssh-keygen 却找不到时的原话（只进「看原话」）：写的是哪个文件、按什么名字找的（ssh-keygen 有话就附上） */
+export function notFoundAfterWrite(name: string, file: string, said: string): string {
+  const base = `wrote the host key for ${name} to ${file}, but ssh-keygen -F ${name} -f ${file} did not find it there afterwards`;
+  return said === "" ? base : `${base}: ${said}`;
 }
 
 async function readOptional(path: string): Promise<string> {

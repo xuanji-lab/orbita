@@ -138,8 +138,12 @@ export type CloudProbe =
       retention?: CloudRetention;
     };
 
-/** 探测的入参：已保存的一台（按 id），或还没保存的草稿（测试连接用） */
-export type CloudProbeArgs = { id: string } | { draft: CloudComputerDraft };
+/**
+ * 探测的入参：已保存的一台（按 id），或还没保存的草稿（测试连接用）。
+ * automatic = 没有人点、自己跑的那一次（打开设置 › 云电脑时每张卡测的那一遍）：照旧 8 秒等连上、超时不再试，
+ * 关着机的那台很快就说「连不上」；不给 = 人手点的（连接、再试一次、测试连接），在慢线路上多等、超时再试一次
+ */
+export type CloudProbeArgs = ({ id: string } | { draft: CloudComputerDraft }) & { automatic?: boolean };
 
 /** 列云电脑上某个目录的子目录（新建共享工作区选文件夹用） */
 export interface CloudListDirsArgs {
@@ -391,6 +395,8 @@ export function isCloudComputerId(value: unknown): value is string {
 
 export function isCloudProbeArgs(value: unknown): value is CloudProbeArgs {
   if (typeof value !== "object" || value === null) return false;
+  const automatic: unknown = Reflect.get(value, "automatic");
+  if (automatic !== undefined && typeof automatic !== "boolean") return false;
   if ("id" in value) return isId(Reflect.get(value, "id"));
   return isCloudComputerDraft(Reflect.get(value, "draft"));
 }
@@ -626,7 +632,11 @@ export interface CloudHostKeyTrustArgs {
 }
 
 export type CloudHostKeyTrustResult =
-  | { ok: true }
+  /**
+   * 写进了 known_hosts。recheck：写完用 ssh-keygen -F 再找、却没找到时的原话（写的哪个文件、按什么名字找、ssh-keygen 说了什么）。
+   * 不挡人——接着照常连（ssh 自己常常认得）；接着连还报第一次连时，界面把它和 ssh 的原话一起放进「看原话」
+   */
+  | { ok: true; recheck?: string }
   /** expired = token 不认识或放太久了（重新读一次）；changed = 读完之后这台电脑又记上了别的密钥；failed = 写不进 known_hosts */
   | { ok: false; failure: "expired" | "changed" | "failed"; detail: string };
 

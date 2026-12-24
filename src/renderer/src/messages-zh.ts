@@ -5085,7 +5085,7 @@ export const zh: Messages = {
       "host-key": (ssh) => `${ssh} 的主机指纹还没确认过。`,
       "host-key-changed": (ssh) => `${ssh} 的主机密钥和这台电脑记着的不一样了。`,
       "not-found": (ssh) => `找不到 ${ssh}：这个名字解析不了。`,
-      timeout: (ssh) => `连不上 ${ssh}：连接超时。`,
+      timeout: (ssh, slow = false) => (slow ? `连到了 ${ssh}，但它没有及时回应：线路慢或者不稳定。` : `连不上 ${ssh}：连接超时。`),
       refused: (ssh) => `${ssh} 拒绝了连接。`,
       unknown: (ssh) => `连不上 ${ssh}。`,
     },
@@ -5094,7 +5094,10 @@ export const zh: Messages = {
       "host-key": "在终端里手动 ssh 一次、确认主机指纹，再回来测试。",
       "host-key-changed": "可能是服务器重装过，也可能是有人在冒充它。先问管这台云电脑的人；确认没问题后，在终端里按 ssh 的提示删掉旧的记录再连。Orbita 不会替你接受。",
       "not-found": "检查名字有没有写错，以及两台电脑能不能互相连通（比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具）。",
-      timeout: "看看云电脑开着没有，以及两台电脑能不能互相连通（比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具）。",
+      timeout: (slow = false) =>
+        slow
+          ? "这种情况再试一次常常就能连上。总是这样的话，检查一下两台电脑之间的网络。"
+          : "看看云电脑开着没有，以及两台电脑能不能互相连通（比如在同一个网络里、通过 VPN，或者用 Tailscale 这类组网工具）。",
       refused: "看看云电脑上的 ssh 服务开了没有。",
       unknown: "展开原话看具体原因。",
     },
@@ -5233,7 +5236,9 @@ export const zh: Messages = {
       hostKeyExplain: "这串字符是这台服务器的身份标识。给你地址的人能告诉你它应该是什么；对不上就不要继续。",
       hostKeyTrust: "一致，继续连接",
       hostKeyExpired: "等得太久了，请重新读一次指纹。",
-      hostKeyFailed: "没能记下这个指纹。",
+      hostKeyFailed: "没能把这台服务器的指纹记到这台电脑上，所以 ssh 还不认它。",
+      hostKeyStuck: (ssh) => `已经记下了 ${ssh} 的指纹，但 ssh 还是不认这台服务器。`,
+      stillTrying: "线路慢的时候会多等一会儿、自动再试一次，最长大约 45 秒。",
       python3: "连上了，但这台云电脑上没有 python3，Orbita 要用它。装好之后再试一次。",
       claude: "连上了，但这台云电脑上没找到 Claude Code。装好之后才能在上面对话。",
       loginExpired: "连上了，但这台云电脑上的 Claude Code 登录已过期。到云电脑上重新登录 Claude Code。",

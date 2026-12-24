@@ -5,6 +5,7 @@
  *   连上了但没找到 Claude Code / 登录过期 / 看不出登录时，起名面板上方一句话说出来、不挡；
  * - 没有 python3：一句话、再试一次（Orbita 的助手要它，起不了名）；
  * - 不接受这台电脑的钥 / 第一次连 / 钥变了 / 其余连不上：就地给下一步（ConnectHelp.tsx），不出现任何命令。
+ *   这一屏记着确认过指纹的地址：确认之后接着连还报第一次连，就说「记下了，ssh 还是不认」，不再显示同一屏指纹。
  * 「还没有服务器？怎么准备一台」是底部一条安静的链接，点开才是原来的教程（SetupGuide.tsx）。
  */
 import { useState } from "react";
@@ -14,8 +15,8 @@ import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
 import { useT } from "../../locale.ts";
-import { Unreachable } from "./ConnectHelp.tsx";
-import { connectStepOf, defaultComputerName } from "./setup-guide.ts";
+import { Unreachable, Waiting } from "./ConnectHelp.tsx";
+import { connectStepOf, defaultComputerName, type HostKeyConfirmed } from "./setup-guide.ts";
 
 type Phase =
   | { s: "idle" }
@@ -37,6 +38,8 @@ export function AddCloudComputer(props: {
   const c = t.cloud.connect;
   const [ssh, setSsh] = useState(props.initialSsh);
   const [phase, setPhase] = useState<Phase>({ s: "idle" });
+  /** 这一屏上确认过主机指纹的那一次 */
+  const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const trimmed = ssh.trim();
   const valid = isSshTarget(trimmed);
   const existing = props.settings.computers.find((computer) => computer.ssh === trimmed);
@@ -112,7 +115,8 @@ export function AddCloudComputer(props: {
         )}
         {existing !== undefined && <span className="cloud-field-hint">{c.already(existing.name)}</span>}
       </label>
-      {busy && (
+      {phase.s === "connecting" && <Waiting label={t.cloud.checking} />}
+      {phase.s === "adding" && (
         <p className="cloud-field-hint" role="status">
           {t.cloud.checking}
         </p>
@@ -122,7 +126,19 @@ export function AddCloudComputer(props: {
           {phase.message}
         </p>
       )}
-      {result !== null && <ConnectResult key={`${result.ssh}:${String(result.attempt)}`} ssh={result.ssh} probe={result.probe} onRetry={connect} />}
+      {result !== null && (
+        <ConnectResult
+          key={`${result.ssh}:${String(result.attempt)}`}
+          ssh={result.ssh}
+          probe={result.probe}
+          onRetry={connect}
+          confirmed={confirmed}
+          onConfirmed={(recheck) => {
+            setConfirmed({ ssh: result.ssh, recheck });
+            connect();
+          }}
+        />
+      )}
       <div className="cloud-editor-foot">
         <button type="button" className="notice-exit cloud-prepare" onClick={props.onPrepare}>
           <Icon name="circle-help" size={12} strokeWidth={1.8} />
@@ -138,10 +154,27 @@ export function AddCloudComputer(props: {
 }
 
 /** 连一次没走到「加上」的那几种：就地的下一步 */
-function ConnectResult(props: { ssh: string; probe: CloudProbe; onRetry: () => void }) {
+function ConnectResult(props: {
+  ssh: string;
+  probe: CloudProbe;
+  onRetry: () => void;
+  confirmed: HostKeyConfirmed | null;
+  onConfirmed: (recheck: string | null) => void;
+}) {
   const t = useT();
   const { probe } = props;
-  if (!probe.reachable) return <Unreachable reason={probe.reason} detail={probe.detail} ssh={props.ssh} onRetry={props.onRetry} />;
+  if (!probe.reachable) {
+    return (
+      <Unreachable
+        reason={probe.reason}
+        detail={probe.detail}
+        ssh={props.ssh}
+        onRetry={props.onRetry}
+        confirmed={props.confirmed}
+        onConfirmed={props.onConfirmed}
+      />
+    );
+  }
   // 连上了还停在这里的只有没有 python3 这一种（其余都直接加上了）
   return (
     <div className="cloud-unreach" role="alert" data-step="python3">

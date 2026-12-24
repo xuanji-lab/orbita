@@ -368,6 +368,86 @@ describe("探测（测试连接）", () => {
   });
 });
 
+describe("设置页的探测在慢线路上多等、超时再试；发话前的探测不变", () => {
+  const BANNER = "Connection timed out during banner exchange\nConnection to 192.0.2.7 port 22 timed out";
+  /** 第 n 次 ssh（从 1 数）回 failing 里给的；其余照一台好好的云电脑答 */
+  function recording(failing: ReadonlyMap<number, SshExecResult>) {
+    const requests: SshExecRequest[] = [];
+    const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+      requests.push(request);
+      const fixed = failing.get(requests.length);
+      if (fixed !== undefined) return Promise.resolve(fixed);
+      if (request.command.startsWith("python3 ")) {
+        const reply = { ok: true, data: { home: "/home/dev", claudePath: null, python3: true, people: [], me: null, loginDirs: [] } };
+        return Promise.resolve({ code: 0, stdout: `${JSON.stringify(reply)}\n`, stderr: "", timedOut: false, spawnError: null });
+      }
+      const stdout = request.command.includes("printf 'home:") ? "home:/home/dev\npy3:yes\n" : "";
+      return Promise.resolve({ code: 0, stdout, stderr: "", timedOut: false, spawnError: null });
+    };
+    return { exec, requests };
+  }
+  const timedOut: SshExecResult = { code: 255, stdout: "", stderr: BANNER, timedOut: false, spawnError: null };
+  const host = { id: "slow", name: "slow", ssh: "dev@slow", claudeConfigDir: null, claudePath: null, me: null };
+
+  test("探测：第一次超时，自动再试一次就通了；每条 ssh 都是 15 秒连接", async () => {
+    const { exec, requests } = recording(new Map([[1, timedOut]]));
+    const setup = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec, requestSidebarSync: () => undefined });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "dev@slow", claudeConfigDir: null } });
+    assert.ok(probe.reachable, JSON.stringify(probe));
+    assert.equal(requests.filter((request) => request.command.includes("printf 'home:")).length, 2);
+    assert.ok(requests.every((request) => request.connectTimeoutS === 15));
+    assert.equal(requests[0]?.timeoutMs, 27_000);
+  });
+
+  test("探测：两次都超时就回 timeout 与 ssh 的原话", async () => {
+    const { exec } = recording(new Map([[1, timedOut], [2, timedOut]]));
+    const setup = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec, requestSidebarSync: () => undefined });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "dev@slow", claudeConfigDir: null } });
+    assert.deepEqual(probe, { reachable: false, reason: "timeout", detail: BANNER });
+  });
+
+  test("打开页面时自己测的那一次（automatic）：照旧 8 秒连接（不给 connectTimeoutS）、20 秒看门狗、超时不重试", async () => {
+    const { exec, requests } = recording(new Map([[1, timedOut]]));
+    const setup = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec, requestSidebarSync: () => undefined });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "dev@slow", claudeConfigDir: null }, automatic: true });
+    assert.deepEqual(probe, { reachable: false, reason: "timeout", detail: BANNER });
+    assert.deepEqual(
+      requests.map((request) => [request.timeoutMs, request.connectTimeoutS]),
+      [[20_000, undefined]],
+    );
+  });
+
+  test("automatic: false 与不给一样：人手点的，超时再试一次", async () => {
+    const { exec, requests } = recording(new Map([[1, timedOut]]));
+    const setup = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec, requestSidebarSync: () => undefined });
+    const probe = await setup.probe({ draft: { name: "x", ssh: "dev@slow", claudeConfigDir: null }, automatic: false });
+    assert.ok(probe.reachable, JSON.stringify(probe));
+    assert.ok(requests.every((request) => request.connectTimeoutS === 15));
+  });
+
+  test("发话前探登录目录（后台）：8 秒连接（不给 connectTimeoutS）、20 秒看门狗、超时不重试", async () => {
+    const { exec, requests } = recording(new Map([[1, timedOut]]));
+    const setup = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec, requestSidebarSync: () => undefined });
+    const login = await setup.resolveLoginDir(host);
+    assert.equal(login.ok ? "ok" : login.failure, "offline");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]?.connectTimeoutS, undefined);
+    assert.equal(requests[0]?.timeoutMs, 20_000);
+    // 通了的时候，助手的两条也照旧（15 / 30 秒、不给 connectTimeoutS）
+    const ok = recording(new Map());
+    const fresh = new CloudSetupService({ configPath: "/nonexistent/remote.json", exec: ok.exec, requestSidebarSync: () => undefined });
+    assert.ok((await fresh.resolveLoginDir(host)).ok);
+    assert.deepEqual(
+      ok.requests.map((request) => [request.timeoutMs, request.connectTimeoutS]),
+      [
+        [20_000, undefined],
+        [15_000, undefined],
+        [30_000, undefined],
+      ],
+    );
+  });
+});
+
 describe("自动登录目录与发话", () => {
   async function chatRig(rig: Rig, login: "ok" | "expired" | "no-file"): Promise<{ chat: RemoteChatService; workDir: string; host: string }> {
     const workDir = join(rig.rig.root, "proj");

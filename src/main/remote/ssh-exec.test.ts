@@ -5,9 +5,13 @@ import {
   buildSshStreamArgs,
   controlSocketPath,
   defaultControlDir,
+  isConnectTimeout,
   offlineReasonOf,
+  patientExecutor,
   quotePosix,
   spawnLineStream,
+  type SshExecRequest,
+  type SshExecResult,
   type SshStreamExit,
 } from "./ssh-exec.ts";
 
@@ -34,6 +38,107 @@ describe("buildSshArgs", () => {
     const args = buildSshArgs("dev@host", null);
     assert.ok(!args.some((arg) => arg.includes("ControlMaster")));
     assert.deepEqual(args.slice(-2), ["--", "dev@host"]);
+  });
+});
+
+describe("人手点的连接：多等一会儿连上、超时再试一次、整段不超过 45 秒", () => {
+  const BANNER = "Connection timed out during banner exchange\nConnection to 192.0.2.7 port 22 timed out";
+  const answer = (stderr: string, code: number | null = 255, timedOut = false): SshExecResult => ({ code, stdout: "", stderr, timedOut, spawnError: null });
+  const success: SshExecResult = { code: 0, stdout: "home:/home/dev\n", stderr: "", timedOut: false, spawnError: null };
+
+  /** 按顺序回 answers 的执行器；记下每一次的请求。可选：每次调用把假时钟往前拨 tick 毫秒 */
+  function scripted(answers: SshExecResult[], clock?: { t: number; tick: number }) {
+    const requests: SshExecRequest[] = [];
+    const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+      requests.push(request);
+      if (clock !== undefined) clock.t += clock.tick;
+      return Promise.resolve(answers[requests.length - 1] ?? success);
+    };
+    return { exec, requests };
+  }
+
+  test("后台的连接不变：不给 connectTimeoutS 就是 8 秒；给了才换", () => {
+    assert.ok(buildSshArgs("dev@host", null).includes("ConnectTimeout=8"));
+    assert.ok(buildSshArgs("dev@host", null, 15).includes("ConnectTimeout=15"));
+    assert.ok(buildSshStreamArgs("dev@host", null).includes("ConnectTimeout=8"));
+  });
+
+  test("一次超时（版本串交换没等到）：自动再试一次，第二次通了就回第二次；两次都是 15 秒连接、看门狗多给 7 秒", async () => {
+    const { exec, requests } = scripted([answer(BANNER), success]);
+    const result = await patientExecutor(exec)({ target: "dev@slow", command: "true", timeoutMs: 20_000 });
+    assert.deepEqual(result, success);
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.equal(request.connectTimeoutS, 15);
+      assert.equal(request.timeoutMs, 27_000);
+      assert.equal(request.command, "true");
+    }
+  });
+
+  test("两次都超时：只试两次，回最后那次的原话", async () => {
+    const { exec, requests } = scripted([answer(BANNER), answer("ssh: connect to host slow port 22: Connection timed out")]);
+    const result = await patientExecutor(exec)({ target: "dev@slow", command: "true", timeoutMs: 20_000 });
+    assert.equal(requests.length, 2);
+    assert.equal(result.stderr, "ssh: connect to host slow port 22: Connection timed out");
+  });
+
+  test("不是超时的不重试：认证、第一次连、钥变了、找不到、拒绝、没有 ssh、连上了的远端命令失败", async () => {
+    const once = [
+      answer("dev@x: Permission denied (publickey)."),
+      answer("No ED25519 host key is known for x and you have requested strict checking.\nHost key verification failed."),
+      answer("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed."),
+      answer("ssh: Could not resolve hostname x: Name or service not known"),
+      answer("ssh: connect to host x port 22: Connection refused"),
+      { code: null, stdout: "", stderr: "", timedOut: false, spawnError: "spawn ssh ENOENT" },
+      // 连上了、远端的命令自己说了 timeout：不是 ssh 的连接失败
+      answer("curl: (28) Operation timed out", 28),
+    ];
+    for (const first of once) {
+      const { exec, requests } = scripted([first, success]);
+      const result = await patientExecutor(exec)({ target: "x", command: "true", timeoutMs: 20_000 });
+      assert.equal(requests.length, 1, first.stderr || String(first.spawnError));
+      assert.deepEqual(result, first);
+    }
+  });
+
+  test("看门狗到点杀掉的也算超时、会再试；最后还是被杀的，原话前面补一句「Orbita 等了多少秒」", async () => {
+    const { exec, requests } = scripted([answer("", null, true), answer("", null, true)]);
+    const result = await patientExecutor(exec)({ target: "x", command: "true", timeoutMs: 20_000 });
+    assert.equal(requests.length, 2);
+    assert.equal(result.timedOut, true);
+    assert.equal(result.stderr, "Orbita stopped waiting after 27 s");
+  });
+
+  test("整段共用 45 秒：第二次的看门狗不超过剩下的；剩不到 5 秒就不再试；用完了的后续命令直接回超时", async () => {
+    const clock = { t: 0, tick: 30_000 };
+    const { exec, requests } = scripted([answer(BANNER), success], clock);
+    const run = patientExecutor(exec, () => clock.t);
+    await run({ target: "x", command: "first", timeoutMs: 20_000 });
+    // 第一次花了 30 秒（假时钟），第二次的看门狗 = 剩下的 15 秒
+    assert.deepEqual(
+      requests.map((request) => request.timeoutMs),
+      [27_000, 15_000],
+    );
+    // 又过了 30 秒：期限已过，后面的命令不再发 ssh
+    const late = await run({ target: "x", command: "second", timeoutMs: 15_000 });
+    assert.equal(requests.length, 2);
+    assert.equal(late.timedOut, true);
+    assert.match(late.stderr, /^Orbita stopped waiting after 45 s/);
+
+    const tight = { t: 0, tick: 41_000 };
+    const short = scripted([answer(BANNER), success], tight);
+    const result = await patientExecutor(short.exec, () => tight.t)({ target: "x", command: "true", timeoutMs: 20_000 });
+    assert.equal(short.requests.length, 1);
+    assert.equal(result.stderr, BANNER);
+  });
+
+  test("isConnectTimeout：ssh 没连成且原因是超时才算", () => {
+    assert.equal(isConnectTimeout(answer(BANNER)), true);
+    assert.equal(isConnectTimeout(answer("ssh: connect to host x port 22: Operation timed out")), true);
+    assert.equal(isConnectTimeout(answer("ssh: connect to host x port 22: No route to host")), true);
+    assert.equal(isConnectTimeout(answer("", null, true)), true);
+    assert.equal(isConnectTimeout(answer("Host key verification failed.")), false);
+    assert.equal(isConnectTimeout(answer("timed out", 1)), false);
   });
 });
 

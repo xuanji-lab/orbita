@@ -42,7 +42,7 @@ import type {
 import { isCanonicalPublicKey, isPersonId, isPersonName } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
-import { cloudUnreachableOf, createSystemSshExecutor, type SshExecutor } from "./ssh-exec.ts";
+import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
 import { addRemoteWorkspace, listRemoteDirs, removeRemoteWorkspace } from "./workspaces.ts";
 
 /** 发话前「用哪个登录目录」的结论 */
@@ -294,12 +294,19 @@ export class CloudSetupService {
   // 探测
   // ---------------------------------------------------------------------------
 
+  /**
+   * 设置页的探测（只从设置 › 云电脑来）。人手点的（添加时的「连接」、再试一次、编辑里的测试连接）人在等着看结论，
+   * 走 patientExecutor——多等一会儿连上、超时再试一次、合起来不超过 45 秒（ssh-exec.ts）。
+   * automatic（打开页面时每张卡自己测的那一次）照旧：8 秒等连上、不重试，关着机的那台很快就说连不上。
+   * 发话前探登录目录（resolveLoginDir）不走这里，照旧
+   */
   async probe(args: CloudProbeArgs): Promise<CloudProbe> {
-    if ("draft" in args) return this.probeTarget(args.draft.ssh, args.draft.claudeConfigDir, null, null);
+    const exec = args.automatic === true ? this.deps.exec : patientExecutor(this.deps.exec, this.deps.now);
+    if ("draft" in args) return this.probeTarget(exec, args.draft.ssh, args.draft.claudeConfigDir, null, null);
     const config = await this.config();
     const host = config.hosts.find((candidate) => candidate.id === args.id);
     if (host === undefined) return { reachable: false, reason: "unknown", detail: `no cloud computer with id ${args.id}` };
-    const result = await this.probeTarget(host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
+    const result = await this.probeTarget(exec, host.ssh, host.claudeConfigDir, host.claudePath, host.me?.id ?? null);
     this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     // 我在别的设备上改过名：本机记着的名字跟上（在别的云电脑上起名时拿它当默认值）
     if (result.reachable && result.me !== null && host.me !== null && result.me.id === host.me.id && result.me.name !== host.me.name) {
@@ -313,8 +320,14 @@ export class CloudSetupService {
     return `${host.ssh}\n${host.claudeConfigDir ?? ""}`;
   }
 
-  private async probeTarget(ssh: string, claudeConfigDir: string | null, claudePath: string | null, identityId: string | null): Promise<CloudProbe> {
-    const pre = await this.deps.exec({ target: ssh, command: PREFLIGHT, timeoutMs: 20_000 });
+  private async probeTarget(
+    exec: SshExecutor,
+    ssh: string,
+    claudeConfigDir: string | null,
+    claudePath: string | null,
+    identityId: string | null,
+  ): Promise<CloudProbe> {
+    const pre = await exec({ target: ssh, command: PREFLIGHT, timeoutMs: 20_000 });
     if (pre.timedOut || pre.spawnError !== null || pre.code === 255 || pre.code === null) {
       return { reachable: false, reason: cloudUnreachableOf(pre), detail: (pre.spawnError ?? pre.stderr).trim().slice(0, 300) || `exit ${String(pre.code)}` };
     }
@@ -331,8 +344,8 @@ export class CloudSetupService {
     }
     let data: unknown;
     try {
-      const helperPath = await ensureHelper(this.deps.exec, ssh);
-      data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, {
+      const helperPath = await ensureHelper(exec, ssh);
+      data = await callHelper<unknown>(exec, ssh, helperPath, {
         cmd: "probe",
         args: { ...(identityId === null ? {} : { identityId }), claudeConfigDir: claudeConfigDir ?? "", claudePath: claudePath ?? "" },
       });
@@ -376,7 +389,7 @@ export class CloudSetupService {
     if (cached !== undefined && cached.key === this.probeKey(host) && this.deps.now() - cached.at < this.deps.probeTtlMs && cached.result.reachable) {
       result = cached.result;
     } else {
-      result = await this.probeTarget(host.ssh, null, host.claudePath, host.me?.id ?? null);
+      result = await this.probeTarget(this.deps.exec, host.ssh, null, host.claudePath, host.me?.id ?? null);
       this.probes.set(host.id, { at: this.deps.now(), key: this.probeKey(host), result });
     }
     if (!result.reachable) return { ok: false, failure: "offline", detail: `${result.reason}: ${result.detail}` };

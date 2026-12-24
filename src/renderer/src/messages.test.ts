@@ -576,7 +576,7 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
 
   test("网络不点名必需的产品：Tailscale 只作为「比如」出现；任何云电脑文案都不提 ssh-copy-id", () => {
     for (const table of [en, zh]) {
-      const texts = [table.cloud.next["not-found"], table.cloud.next.timeout, table.cloud.guide.reach];
+      const texts = [table.cloud.next["not-found"], table.cloud.next.timeout(), table.cloud.guide.reach];
       for (const text of texts) {
         match(text, table === en ? /such as Tailscale/ : /Tailscale 这类/);
         match(text, /VPN/);
@@ -584,6 +584,28 @@ describe("云电脑搭建引导的文案（2026-12-19）", () => {
       const all = JSON.stringify(table.cloud, (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
       doesNotMatch(all, /ssh-copy-id/);
     }
+  });
+});
+
+describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
+  test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查云电脑开没开", () => {
+    strictEqual(en.cloud.reason.timeout("dev@gpubox"), "Can't reach dev@gpubox: the connection timed out.");
+    strictEqual(zh.cloud.reason.timeout("dev@gpubox"), "连不上 dev@gpubox：连接超时。");
+    match(en.cloud.reason.timeout("dev@gpubox", true), /^Reached dev@gpubox, .*slow or unstable/);
+    match(zh.cloud.reason.timeout("dev@gpubox", true), /^连到了 dev@gpubox，.*线路慢或者不稳定/);
+    match(en.cloud.next.timeout(true), /Trying again often works/);
+    match(zh.cloud.next.timeout(true), /再试一次常常就能连上/);
+    doesNotMatch(zh.cloud.next.timeout(true), /开着没有/);
+  });
+
+  test("记不下 / 记了还不认：说发生了什么，不出现 known_hosts 这类文件名", () => {
+    for (const text of [zh.cloud.connect.hostKeyFailed, zh.cloud.connect.hostKeyStuck("dev@gpubox"), zh.cloud.connect.stillTrying]) {
+      doesNotMatch(text, /known_hosts|ssh-keygen/);
+    }
+    match(zh.cloud.connect.hostKeyStuck("dev@gpubox"), /已经记下了 dev@gpubox 的指纹，但 ssh 还是不认/);
+    match(en.cloud.connect.hostKeyStuck("dev@gpubox"), /was recorded, but ssh still doesn't accept/);
+    match(zh.cloud.connect.stillTrying, /45 秒/);
+    match(en.cloud.connect.stillTrying, /45 seconds/);
   });
 });
 
