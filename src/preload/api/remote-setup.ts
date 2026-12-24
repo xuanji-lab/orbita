@@ -5,7 +5,10 @@ import { ipcRenderer } from "electron";
 import {
   remoteSetupChannels,
   remoteSetupPushChannels,
+  type CloudAddNamedArgs,
   type CloudAddWorkspaceArgs,
+  type CloudPendingAddition,
+  type CloudPendingForgetArgs,
   type CloudLinkArgs,
   type CloudLinkResult,
   type CloudLinkView,
@@ -23,6 +26,8 @@ import {
   type CloudHostKeyScan,
   type CloudHostKeyScanArgs,
   type CloudHostKeyTrustArgs,
+  type CloudHostKeyRecorded,
+  type CloudHostKeyRecordedArgs,
   type CloudHostKeyTrustResult,
   type CloudComputerDraft,
   type CloudComputerUpdate,
@@ -71,10 +76,18 @@ export const remoteSetupApi = {
   hostKeyScan: (args: CloudHostKeyScanArgs): Promise<CloudHostKeyScan> => ipcRenderer.invoke(remoteSetupChannels.hostKeyScan, args),
   /** 人确认了指纹：记下读出来的那一把 */
   hostKeyTrust: (args: CloudHostKeyTrustArgs): Promise<CloudHostKeyTrustResult> => ipcRenderer.invoke(remoteSetupChannels.hostKeyTrust, args),
+  /** 贴了带指纹的邀请、本机早就记着这台：拿记着的那几把跟邀请比（只读） */
+  hostKeyRecorded: (args: CloudHostKeyRecordedArgs): Promise<CloudHostKeyRecorded> => ipcRenderer.invoke(remoteSetupChannels.hostKeyRecorded, args),
   /** 邀请同事：把公钥追加到云电脑那个账号的 authorized_keys */
   authorizeKey: (args: CloudAuthorizeKeyArgs): Promise<CloudAuthorizeKeyResult> => ipcRenderer.invoke(remoteSetupChannels.authorizeKey, args),
   /** 云电脑自己的主机密钥指纹（邀请消息里给同事核对） */
   hostFingerprints: (computerId: string): Promise<CloudHostFingerprints> => ipcRenderer.invoke(remoteSetupChannels.hostFingerprints, computerId),
+  /** 起好名字才加上：在云电脑上起名 / 认领，成功了才写进本机配置 */
+  addNamed: (args: CloudAddNamedArgs): Promise<CloudNameResult> => ipcRenderer.invoke(remoteSetupChannels.addNamed, args),
+  /** 还没加完的云电脑（本机记着，重启也在） */
+  pendingList: (): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingList),
+  pendingSave: (addition: CloudPendingAddition): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingSave, addition),
+  pendingForget: (args: CloudPendingForgetArgs): Promise<CloudPendingAddition[]> => ipcRenderer.invoke(remoteSetupChannels.pendingForget, args),
   /** 共享状态变了（整份）；回退订函数 */
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);
