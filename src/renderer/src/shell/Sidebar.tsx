@@ -2930,9 +2930,9 @@ function ModeChip(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: "var(--space-1-5)",
-        // 等分起步，但不压到内容以下（min-width auto = 内容宽）：「编排 Beta」放不进三分之一时它宽一点、
-        // 旁边窄一点，而不是把 Beta 挤出选中底
-        flex: 1,
+        // 按内容宽起步、余下的宽三枚平分：每枚两侧多出的留白一样，三个名字之间的间距才相等
+        // （等宽三分会让短名字「编排」两边空出一大截）
+        flex: "1 1 auto",
         height: "var(--control-height-sm)",
         padding: "0 var(--space-1-5)",
         border: 0,
