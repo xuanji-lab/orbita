@@ -5637,6 +5637,7 @@ export const zh: Messages = {
       "no-name": (host) => `没发出去：先在${spaced(host)}上起个名字。`,
       "unknown-workspace": (host) => `没发出去：这个共享工作区已经不在${spaced(host)}上了。`,
       "unknown-recipient": (host) => `没发出去：这个人已经不在${spaced(host)}的名册里了。`,
+      unaddressable: (host) => `没发出去：${lead(host)}上记着的会话主人不是这个人。`,
       invalid: (host) => `没发出去：${lead(host)}上的助手拒收了。`,
     },
     updateFailed: {

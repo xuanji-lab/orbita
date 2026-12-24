@@ -5965,6 +5965,7 @@ export const en = {
       "no-name": (host: string) => `Not sent: choose your name on ${host} first.`,
       "unknown-workspace": (host: string) => `Not sent: this shared workspace is no longer on ${host}.`,
       "unknown-recipient": (host: string) => `Not sent: that person is no longer on ${host}.`,
+      unaddressable: (host: string) => `Not sent: ${host} doesn't record this person as the session's owner.`,
       invalid: (host: string) => `Not sent: the helper on ${host} refused it.`,
     },
     updateFailed: {

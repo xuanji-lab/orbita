@@ -1,8 +1,12 @@
 import { strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  NOTE_ANCHOR_CONTEXT_MAX,
+  NOTE_ANCHOR_TEXT_MAX,
   NOTE_SEEN_MAX_IDS,
   NOTE_TEXT_MAX,
+  commentBlockOf,
+  isNoteAnchor,
   isRemoteNotePostArgs,
   isRemoteNoteUpdateArgs,
   isRemoteNotesSeenArgs,
@@ -93,5 +97,64 @@ describe("留言的 IPC 入参校验", () => {
     strictEqual(isRemoteNotesSeenArgs({ ...seen, noteIds: [] }), true);
     strictEqual(isRemoteNotesSeenArgs({ ...seen, noteIds: ["x"] }), false);
     strictEqual(isRemoteNotesSeenArgs({ ...seen, noteIds: Array.from({ length: NOTE_SEEN_MAX_IDS + 1 }, () => "0123456789abcdef") }), false);
+  });
+});
+
+describe("意见的锚（与互联电脑上助手的 clean_note_anchor 同一条）", () => {
+  const anchor = { turn: 3, role: "assistant", text: "建议用 1% 分位作阈值", before: "这样不依赖", after: "。" };
+  const about = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+  it("轮号是 1 起的整数，角色只有两种，原文非空", () => {
+    strictEqual(isNoteAnchor(anchor), true);
+    strictEqual(isNoteAnchor({ ...anchor, before: "", after: "" }), true);
+    strictEqual(isNoteAnchor({ ...anchor, turn: 0 }), false);
+    strictEqual(isNoteAnchor({ ...anchor, turn: 1.5 }), false);
+    strictEqual(isNoteAnchor({ ...anchor, turn: "3" }), false);
+    strictEqual(isNoteAnchor({ ...anchor, role: "tool" }), false);
+    strictEqual(isNoteAnchor({ ...anchor, text: "  \n" }), false);
+    strictEqual(isNoteAnchor({ ...anchor, after: undefined }), false);
+    strictEqual(isNoteAnchor(null), false);
+  });
+
+  it("每个字段都有界，按码点数；控制字符与改写方向的字符不行", () => {
+    strictEqual(isNoteAnchor({ ...anchor, text: "\u{1F600}".repeat(NOTE_ANCHOR_TEXT_MAX) }), true);
+    strictEqual(isNoteAnchor({ ...anchor, text: "x".repeat(NOTE_ANCHOR_TEXT_MAX + 1) }), false);
+    strictEqual(isNoteAnchor({ ...anchor, before: "x".repeat(NOTE_ANCHOR_CONTEXT_MAX) }), true);
+    strictEqual(isNoteAnchor({ ...anchor, before: "x".repeat(NOTE_ANCHOR_CONTEXT_MAX + 1) }), false);
+    strictEqual(isNoteAnchor({ ...anchor, after: "y".repeat(NOTE_ANCHOR_CONTEXT_MAX + 1) }), false);
+    strictEqual(isNoteAnchor({ ...anchor, text: "a\rb" }), false);
+    strictEqual(isNoteAnchor({ ...anchor, after: "a\u202eb" }), false);
+    strictEqual(isNoteAnchor({ ...anchor, before: "a\nb\tc" }), true);
+  });
+
+  it("带锚的留言必须关于一条会话、写给一个人", () => {
+    const comment = { ...post, about, anchor };
+    strictEqual(isRemoteNotePostArgs(comment), true);
+    strictEqual(isRemoteNotePostArgs({ ...comment, about: null }), false);
+    strictEqual(isRemoteNotePostArgs({ ...comment, to: "everyone" }), false);
+    strictEqual(isRemoteNotePostArgs({ ...comment, anchor: { ...anchor, turn: -1 } }), false);
+    strictEqual(isRemoteNotePostArgs({ ...comment, anchor: "第 3 轮" }), false);
+  });
+
+  it("不带锚的留言照旧（锚是加出来的可选字段）", () => {
+    strictEqual(isRemoteNotePostArgs({ ...post, about }), true);
+    strictEqual(isRemoteNotePostArgs({ ...post, to: "everyone" }), true);
+  });
+});
+
+describe("一条会话上能不能写意见", () => {
+  const workspace = { me: ME, notes: { people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] } };
+  const sam = { author: { id: SAM, name: "Sam Lee" } };
+
+  it("队友署名、还在名册里的会话：写得了", () => {
+    strictEqual(commentBlockOf(workspace, sam), null);
+  });
+
+  it("没起名、副本、未署名、我自己的、主人已不在名册：各有原因", () => {
+    strictEqual(commentBlockOf({ ...workspace, me: null }, sam), "no-name");
+    strictEqual(commentBlockOf(workspace, { ...sam, origin: { kind: "mirror", linkId: "x", syncedAt: 0, ownerOnline: true, readable: true } }), "mirror");
+    strictEqual(commentBlockOf(workspace, { author: null }), "unsigned");
+    strictEqual(commentBlockOf(workspace, { author: { id: ME, name: "我" } }), "own");
+    strictEqual(commentBlockOf(workspace, { author: { id: JORDAN, name: "jordan" } }), "owner-gone");
   });
 });
