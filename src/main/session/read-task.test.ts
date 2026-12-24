@@ -16,6 +16,7 @@ import {
   resolveTaskReference,
   selectRounds,
   type ChannelStoreReader,
+  type MyCloudSessionsReader,
   type RoundChannelContext,
   type RoundsSelection,
   type WorkspaceStoreReader,
@@ -421,6 +422,38 @@ describe("applyReadTask（真 store）", () => {
     if (!result.ok) return;
     assert.match(result.text, /--- Round 1 ---/);
     assert.doesNotMatch(result.text, /answer 3/);
+  });
+
+  /** 我在互联电脑上的会话：记下被问了什么，按 task 回答 */
+  const cloudStub = (answers: Record<string, string>) => {
+    const asked: string[] = [];
+    const cloud: MyCloudSessionsReader = {
+      index: () => Promise.resolve("Your own sessions on the linked computers (stub)."),
+      read: (task) => {
+        asked.push(task);
+        const text = answers[task];
+        return Promise.resolve(text === undefined ? null : { ok: true, card: null, text });
+      },
+    };
+    return { cloud, asked };
+  };
+
+  test("我在互联电脑上的会话：目录另列一段；cloud: ref 直接去读；本机找不到的 id 前缀再问互联电脑；本机命中的不问", async () => {
+    const { cloud, asked } = cloudStub({ "cloud:gpubox/ws-1/s": "cloud body", "7d1e0c": "prefix body" });
+    const index = await applyReadTask(sessions, event({ task: undefined }), noWorkspaces, noChannels, undefined, cloud);
+    assert.ok(index.ok);
+    assert.match(index.text, /Tasks outside any workspace: 2 other tasks[\s\S]*\n\nYour own sessions on the linked computers \(stub\)\./);
+    const byRef = await applyReadTask(sessions, event({ task: "cloud:gpubox/ws-1/s" }), noWorkspaces, noChannels, undefined, cloud);
+    assert.deepEqual(byRef, { ok: true, card: null, text: "cloud body" });
+    const byPrefix = await applyReadTask(sessions, event({ task: "7d1e0c" }), noWorkspaces, noChannels, undefined, cloud);
+    assert.deepEqual(byPrefix, { ok: true, card: null, text: "prefix body" });
+    const local = await applyReadTask(sessions, event({ task: "fix composer" }), noWorkspaces, noChannels, undefined, cloud);
+    assert.ok(local.ok && local.card?.sessionId === S2);
+    assert.deepEqual(asked, ["cloud:gpubox/ws-1/s", "7d1e0c"]);
+    const unknown = await applyReadTask(sessions, event({ task: "cloud:gpubox/ws-1/other" }), noWorkspaces, noChannels, undefined, cloud);
+    assert.match(unknown.ok ? "" : unknown.error, /is not one of your sessions on the linked computers\. A teammate's session is read with read_others\./);
+    const noCloud = await applyReadTask(sessions, event({ task: "cloud:gpubox/ws-1/s" }), noWorkspaces, noChannels);
+    assert.equal(noCloud.ok, false);
   });
 
   test("读自己、无匹配、歧义都报错且错误可指导改道", async () => {

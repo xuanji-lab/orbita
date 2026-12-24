@@ -36,7 +36,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { applyMcpWrite, applySkillWrite } from "./agent/write-requests.ts";
 import { applyReadTask } from "./session/read-task.ts";
-import { applyReadOthers } from "./remote/read-others.ts";
+import { applyReadOthers, createMyCloudSessions } from "./remote/read-others.ts";
 import { registerImportIpc } from "./session/import-ipc.ts";
 import { CustomRootsStore, dirsOf, mergeCustomRoots } from "./session/import-custom-roots.ts";
 import { baseDir, DATA_ROOT_SPECS, findDataRoots, hasDirectory } from "./session/import-locate.ts";
@@ -722,6 +722,7 @@ void app.whenReady().then(async () => {
     remoteViewCache,
     remoteNotes,
   );
+  const myCloudSessions = createMyCloudSessions(cloudSessions);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，互联电脑上的 follow 读到 stdin EOF 自己退出
   app.on("before-quit", () => remoteChat.stopAll());
   // 交给互联电脑（main/handoff/）：账在 <userData>/handoffs.json（fixture 用另一份，合成数据与真的不相混）；
@@ -1724,7 +1725,7 @@ void app.whenReady().then(async () => {
       return;
     }
     if (event.type === "readTaskRequest") {
-      void applyReadTask(sessions, event, workspaces, channels, externalSessions)
+      void applyReadTask(sessions, event, workspaces, channels, externalSessions, myCloudSessions)
         .then((result) => agentHost.answerReadTask(event.requestId, result))
         .catch((cause: unknown) =>
           agentHost.answerReadTask(event.requestId, {
