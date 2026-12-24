@@ -47,6 +47,13 @@ describe("配置与新建的入参", () => {
     strictEqual(isCloudProbeArgs({ id: "../x" }), false);
     strictEqual(isCloudProbeArgs({ draft: { name: "x", ssh: "x", claudeConfigDir: null } }), true);
   });
+  it("探测：automatic 可选，给了必须是布尔", () => {
+    strictEqual(isCloudProbeArgs({ id: "gpubox", automatic: true }), true);
+    strictEqual(isCloudProbeArgs({ id: "gpubox", automatic: false }), true);
+    strictEqual(isCloudProbeArgs({ draft: { name: "x", ssh: "x", claudeConfigDir: null }, automatic: true }), true);
+    strictEqual(isCloudProbeArgs({ id: "gpubox", automatic: "yes" }), false);
+    strictEqual(isCloudProbeArgs({ id: "gpubox", automatic: null }), false);
+  });
   it("列目录：path 为 null（家目录）或绝对路径", () => {
     strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: null }), true);
     strictEqual(isCloudListDirsArgs({ computerId: "gpubox", path: "/home/dev" }), true);
