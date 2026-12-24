@@ -62,12 +62,26 @@ function configValue(output: string, key: string): string | null {
   return null;
 }
 
-function pathList(value: string, home: string): string[] {
+/**
+ * ssh -G 给出的 known_hosts 路径列表 → 本机路径。
+ * Windows 上 PATH 里先有 Git for Windows 的 ssh 时，它打印 MSYS 形态的 /c/Users/...（或 /cygdrive/c/...），
+ * 不是 C:\Users\...。不转回来 Node 会把它当成本盘根下的 c 目录，主机会被记到 C:\c\Users\... 的假 known_hosts，
+ * 下一次 ssh 仍然读不到、仍要确认（2026-12-24 实测）。
+ */
+export function sshConfigPaths(value: string, home: string, platform: NodeJS.Platform = process.platform): string[] {
   return value
     .split(/\s+(?=(?:\/|~|[A-Za-z]:[\\/]))/)
     .map((part) => part.trim())
     .filter((part) => part !== "")
-    .map((part) => (part === "~" ? home : part.startsWith("~/") || part.startsWith("~\\") ? join(home, part.slice(2)) : part));
+    .map((part) => {
+      if (part === "~") return home;
+      if (part.startsWith("~/") || part.startsWith("~\\")) return join(home, part.slice(2));
+      if (platform === "win32") {
+        const msys = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/.exec(part);
+        if (msys !== null) return `${String(msys[1]).toUpperCase()}:\\${(msys[2] ?? "").replaceAll("/", "\\")}`;
+      }
+      return part;
+    });
 }
 
 /**
@@ -146,13 +160,13 @@ export class HostKeyService {
       return { ok: false, failure: "unsupported", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
     }
     const userValue = configValue(config.stdout, "userknownhostsfile");
-    const userFiles = userValue === null ? [] : pathList(userValue, this.home);
+    const userFiles = userValue === null ? [] : sshConfigPaths(userValue, this.home, this.platform);
     const userFile = userFiles[0];
     if (userFile === undefined || userFile.toLowerCase() === "none") {
       return { ok: false, failure: "unsupported", detail: "UserKnownHostsFile is not set to a file" };
     }
     const globalValue = configValue(config.stdout, "globalknownhostsfile");
-    const knownFiles = [...userFiles, ...(globalValue === null ? [] : pathList(globalValue, this.home))].filter((file) => file.toLowerCase() !== "none");
+    const knownFiles = [...userFiles, ...(globalValue === null ? [] : sshConfigPaths(globalValue, this.home, this.platform))].filter((file) => file.toLowerCase() !== "none");
     const hashed = configValue(config.stdout, "hashknownhosts") === "yes";
 
     const work = await mkdtemp(join(this.tempRoot, "orbita-hostkey-"));

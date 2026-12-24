@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { HostKeyService, hostKeyFetchArgs, notFoundAfterWrite, sshConfigPath, sshFingerprint } from "./host-key.ts";
+import { HostKeyService, hostKeyFetchArgs, notFoundAfterWrite, sshConfigPath, sshConfigPaths, sshFingerprint } from "./host-key.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 
 let root = "";
@@ -267,6 +267,46 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     ok(scan.ok);
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(join(home, ".ssh", "known_hosts"), "utf8"), `gpubox ${key.line}\n`);
+  });
+
+  if (process.platform === "win32") {
+    it("Windows 上 Git for Windows 的 ssh 给 MSYS 路径：确认后写进它指向的 known_hosts（不是 C:\\c\\...）", async () => {
+      const dir = join(root, "msys-with-git-ssh");
+      const home = join(dir, "home");
+      const temp = join(dir, "tmp");
+      await mkdir(home, { recursive: true });
+      await mkdir(temp, { recursive: true });
+      const userFile = join(home, ".ssh", "known_hosts");
+      const toMsys = (value: string): string => `/${value.slice(0, 1).toLowerCase()}/${value.slice(3).replaceAll("\\", "/")}`;
+      const ssh = fakeSsh(`hashknownhosts no\nuserknownhostsfile ${toMsys(userFile)} ${toMsys(userFile + "2")}\nglobalknownhostsfile none\n`);
+      const key = hostKey("ed25519", root);
+      ssh.present(key.line);
+      const service = new HostKeyService({ run: ssh.run, home, tempRoot: temp });
+      const scan = await service.scan("dev@gpubox");
+      ok(scan.ok);
+      deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+      strictEqual(await readFile(userFile, "utf8"), `gpubox ${key.line}\n`);
+    });
+  }
+});
+
+describe("ssh -G 的 known_hosts 路径（Git for Windows 的 ssh 给的是 MSYS 形态）", () => {
+  it("win32：/c/... 与 /cygdrive/c/... 还原成盘符路径，带空格的家目录不拆", () => {
+    deepStrictEqual(
+      sshConfigPaths("/c/Users/Alex Lin/.ssh/known_hosts /c/Users/Alex Lin/.ssh/known_hosts2 /c/Users/Alex Lin/keys/my known_hosts", "C:\\Users\\Alex Lin", "win32"),
+      ["C:\\Users\\Alex Lin\\.ssh\\known_hosts", "C:\\Users\\Alex Lin\\.ssh\\known_hosts2", "C:\\Users\\Alex Lin\\keys\\my known_hosts"],
+    );
+    deepStrictEqual(sshConfigPaths("/cygdrive/d/keys/known_hosts", "C:\\Users\\Alex Lin", "win32"), ["D:\\keys\\known_hosts"]);
+  });
+
+  it("非 win32 的 /home/... 不动；~ 走 join(home, …)；Windows 原生 C:/... 原样", () => {
+    deepStrictEqual(sshConfigPaths("/home/alex/.ssh/known_hosts /etc/ssh/ssh_known_hosts", "/home/alex", "linux"), [
+      "/home/alex/.ssh/known_hosts",
+      "/etc/ssh/ssh_known_hosts",
+    ]);
+    const home = join(root, "tilde-home");
+    deepStrictEqual(sshConfigPaths("~/.ssh/known_hosts ~", home), [join(home, ".ssh/known_hosts"), home]);
+    deepStrictEqual(sshConfigPaths("C:/keys/known_hosts", "C:\\Users\\Alex Lin", "win32"), ["C:/keys/known_hosts"]);
   });
 });
 
