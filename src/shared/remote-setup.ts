@@ -179,9 +179,15 @@ export type CloudProbe =
       home: string;
       /** 找到的 claude 可执行文件路径；没找到是 null */
       claudePath: string | null;
-      /** 有没有 python3（Orbita 的助手脚本要它） */
+      /**
+       * 有没有能跑的 python3（Orbita 的助手脚本要它）：真跑一下、限时，只在 PATH 上找不算。
+       * macOS 没装命令行工具时 /usr/bin/python3 只是提示安装的空壳，算没有
+       */
       python3: boolean;
-      /** 它跑什么系统（助手判断的）；没有 python3、旧助手不回时是 unknown */
+      /**
+       * 它跑什么系统：有 python3 时是助手判断的；没有 python3 时只认 uname 说 Darwin 的（macos），其余 unknown；
+       * 旧助手不回时是 unknown
+       */
       os: CloudOs;
       /** 互联电脑上找到的 Claude Code 登录目录候选，按推荐顺序 */
       loginDirs: CloudLoginDir[];
