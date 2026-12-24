@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { HostKeyService, hostKeyFetchArgs, sshConfigPath, sshFingerprint } from "./host-key.ts";
+import { HostKeyService, hostKeyFetchArgs, notFoundAfterWrite, sshConfigPath, sshFingerprint } from "./host-key.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 
 let root = "";
@@ -267,6 +267,92 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     ok(scan.ok);
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(join(home, ".ssh", "known_hosts"), "utf8"), `gpubox ${key.line}\n`);
+  });
+});
+
+/** 在 fakeSsh 外面再包一层：记下每一次 ssh-keygen -F 的参数；hide 为真时 -F 一律答「没找到」（扮演写了却查不到） */
+function watchLookups(inner: LocalRunner): { run: LocalRunner; lookups: string[][]; hide: (value: boolean) => void } {
+  const lookups: string[][] = [];
+  let hidden = false;
+  const run: LocalRunner = async (file, args, timeoutMs) => {
+    if (file === "ssh-keygen" && args[0] === "-F") {
+      lookups.push([...args]);
+      if (hidden) return ok0("", "", 1);
+    }
+    return inner(file, args, timeoutMs);
+  };
+  return { run, lookups, hide: (value) => (hidden = value) };
+}
+
+describe("确认之后用 ssh-keygen -F 在写的那个文件里再找一遍", () => {
+  it("找得到：ok；核对用的正是追加时的名字（[主机]:端口）与文件", async () => {
+    const { userFile, ssh, home, temp } = await setup("verify-found");
+    const watched = watchLookups(ssh.run);
+    const service = new HostKeyService({ run: watched.run, home, tempRoot: temp });
+    const key = hostKey("ed25519", root);
+    ssh.name("[gpubox.lab]:2222");
+    ssh.present(key.line);
+    const scan = await service.scan("gpubox-alias");
+    ok(scan.ok);
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `[gpubox.lab]:2222 ${key.line}\n`);
+    deepStrictEqual(watched.lookups.at(-1), ["-F", "[gpubox.lab]:2222", "-f", userFile]);
+  });
+
+  it("写进去了却找不到：不挡人，回 ok 并带上核对的原话（写的是哪个文件、写完找不到）", async () => {
+    const { userFile, ssh, home, temp } = await setup("verify-missing");
+    const watched = watchLookups(ssh.run);
+    const service = new HostKeyService({ run: watched.run, home, tempRoot: temp });
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    watched.hide(true);
+    const result = await service.trust(scan.key.token);
+    ok(result.ok, JSON.stringify(result));
+    const recheck = result.recheck ?? "";
+    ok(recheck.includes(userFile), recheck);
+    ok(recheck.includes("did not find it there afterwards"), recheck);
+    strictEqual(recheck, notFoundAfterWrite("gpubox", userFile, ""));
+    deepStrictEqual(watched.lookups.at(-1), ["-F", "gpubox", "-f", userFile]);
+    // 那一行确实写了（只是 ssh-keygen 说找不到）：照实说，不回滚用户的文件
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${key.line}\n`);
+  });
+
+  it("核对时 ssh-keygen 跑不起来：照样 ok，原话里附上它的错误", async () => {
+    const { userFile, ssh, home, temp } = await setup("verify-spawn");
+    let broken = false;
+    const run: LocalRunner = async (file, args, timeoutMs) => {
+      if (broken && file === "ssh-keygen" && args[0] === "-F") return { code: null, stdout: "", stderr: "", timedOut: false, spawnError: "spawn ssh-keygen ENOENT" };
+      return ssh.run(file, args, timeoutMs);
+    };
+    const service = new HostKeyService({ run, home, tempRoot: temp });
+    ssh.present(hostKey("ed25519", root).line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    broken = true;
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true, recheck: notFoundAfterWrite("gpubox", userFile, "spawn ssh-keygen ENOENT") });
+  });
+
+  it("ssh-keygen 有话（跑不起来 / 报错）：附在原话后面", () => {
+    strictEqual(notFoundAfterWrite("gpubox", "/k", "spawn ssh-keygen ENOENT"), "wrote the host key for gpubox to /k, but ssh-keygen -F gpubox -f /k did not find it there afterwards: spawn ssh-keygen ENOENT");
+  });
+
+  it("写的时候就出错（known_hosts 的位置是个目录）：failed，原话是那个错误；不再去核对", async () => {
+    const { userFile, ssh, home, temp } = await setup("verify-throws");
+    const watched = watchLookups(ssh.run);
+    const service = new HostKeyService({ run: watched.run, home, tempRoot: temp });
+    await mkdir(userFile, { recursive: true });
+    ssh.present(hostKey("ed25519", root).line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok, JSON.stringify(scan));
+    const lookupsBefore = watched.lookups.length;
+    const result = await service.trust(scan.key.token);
+    ok(!result.ok, JSON.stringify(result));
+    strictEqual(result.failure, "failed");
+    ok(/EISDIR|illegal operation on a directory/i.test(result.detail), result.detail);
+    // 追加之前「本机已经记着别的吗」那一遍照查；追加失败之后不再核对
+    strictEqual(watched.lookups.length - lookupsBefore, 1);
   });
 });
 
