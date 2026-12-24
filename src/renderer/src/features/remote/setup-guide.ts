@@ -1,6 +1,7 @@
 /**
  * 设置 › 云电脑 的纯逻辑（React 无关，配测试）：
- * - 添加云电脑（2026-12-21 起只问 SSH 地址）：连接结果读成下一步、从地址推一个默认的显示名、邀请同事时公钥的类型与注释；
+ * - 添加云电脑（2026-12-21 起只问 SSH 地址；2026-12-24 起贴邀请，见 invitation.ts / join-flow.ts）：连接结果读成下一步、
+ *   从地址推一个默认的显示名、邀请同事时公钥的类型与注释；
  * - 「还没有服务器？怎么准备一台」那份教程里给人复制的命令。教程只教、不动手：命令由用户自己在服务器上跑，
  *   恒为 POSIX shell（服务器是 Linux）。拼进命令的只有校验过的东西：账号名（白名单）、服务器地址（parseSshAddress 之上再收窄到
  *   ASCII 字母数字与少数符号）、公钥（parsePublicKey 重新拼出的一行，只含安全字符）。校验不过就不出命令（回 null），不靠转义兜底。
@@ -285,7 +286,11 @@ export function defaultComputerName(ssh: string, taken: readonly string[]): stri
   const parsed = parseSshAddress(ssh);
   const host = parsed.ok ? parsed.address.host : ssh.includes("@") ? ssh.slice(ssh.indexOf("@") + 1) : ssh;
   const first = IPV4.test(host) || host.includes(":") ? host : (host.split(".")[0] ?? "");
-  const base = (first === "" ? host : first).slice(0, 40);
+  return uniqueComputerName((first === "" ? host : first).slice(0, 40), taken);
+}
+
+/** 显示名在本机不能重：与已有的重了加 -2、-3……（整个名字截在 40 个字符以内）。邀请里带来的名字也走这里 */
+export function uniqueComputerName(base: string, taken: readonly string[]): string {
   if (!taken.includes(base)) return base;
   for (let n = 2; ; n += 1) {
     const suffix = `-${String(n)}`;

@@ -147,12 +147,13 @@ describe("我是谁、谁管、谁能邀请", () => {
     strictEqual(rosterStateOf(null), "unreadable");
     strictEqual(rosterStateOf({ people: [] }), "empty");
   });
-  it("邀请同事：管理员总能；成员要有「可以邀请」；没起名只在名册读不到时照旧", () => {
-    strictEqual(mayInviteOf("manager", { id: ME, name: "Alex Lin" }, [me], "people"), true);
-    strictEqual(mayInviteOf("member", { id: SAM, name: "Sam Lee" }, [me, sam], "people"), true);
-    strictEqual(mayInviteOf("member", { id: ZHOU, name: "周航" }, [me, zhou], "people"), false);
-    strictEqual(mayInviteOf("unnamed", null, [me], "people"), false);
-    strictEqual(mayInviteOf("unnamed", null, null, "unreadable"), true);
+  it("邀请同事：管理员总能；成员要有「可以邀请」；没起名不出", () => {
+    strictEqual(mayInviteOf("manager", { id: ME, name: "Alex Lin" }, [me]), true);
+    strictEqual(mayInviteOf("member", { id: SAM, name: "Sam Lee" }, [me, sam]), true);
+    strictEqual(mayInviteOf("member", { id: ZHOU, name: "周航" }, [me, zhou]), false);
+    // 还没起名（本机记着名字、名册里没有了）：不出，名册读不读得到都一样
+    strictEqual(mayInviteOf("unnamed", null, [me]), false);
+    strictEqual(mayInviteOf("unnamed", null, null), false);
   });
 });
 

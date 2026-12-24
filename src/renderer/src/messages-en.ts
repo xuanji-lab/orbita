@@ -5542,8 +5542,6 @@ export const en = {
     },
     // 添加云电脑：只问 SSH 地址，连不上就地给下一步（2026-12-21）
     connect: {
-      intro: "Enter the SSH address to connect. Ask whoever manages the cloud computer for it.",
-      addressLabel: "SSH address",
       connect: "Connect",
       retry: "Try again",
       prepareLink: "No server yet? How to prepare one",
@@ -5559,7 +5557,8 @@ export const en = {
       generateFailed: "Couldn't create a key.",
       hostKeyReading: (ssh: string) => `Reading the host fingerprint of ${ssh}…`,
       hostKeyFirst: (ssh: string) => `First connection to ${ssh}. Its host fingerprint is:`,
-      hostKeyExplain: "This string identifies the server. Whoever gave you the address can tell you what it should be. If it doesn't match, don't continue.",
+      hostKeyExplain:
+        "This string identifies the server. If someone gave you the address, ask them what it should be and continue only if it matches. If it's a server you just set up yourself, continue.",
       hostKeyTrust: "It matches, continue",
       hostKeyExpired: "That took too long. Read the fingerprint again.",
       hostKeyFailed: "Couldn't record this server's fingerprint on this computer, so ssh doesn't accept the server yet.",
@@ -5568,7 +5567,46 @@ export const en = {
       python3: "Connected, but this cloud computer has no python3, which Orbita needs. Install it, then try again.",
       claude: "Connected, but Claude Code wasn't found on this cloud computer. You can chat there once it's installed.",
       loginExpired: "Connected, but the Claude Code login on this cloud computer has expired. Log in to Claude Code again on the cloud computer.",
-      addFailed: "Couldn't add this cloud computer.",
+    },
+    // ———— Adding a cloud computer: one place, four steps (2026-12-24) ————
+    join: {
+      back: "Cloud computers",
+      title: (computer: string) => `Join ${computer}`,
+      step: { find: "Find the cloud computer", verify: "Make sure it's the right one", admit: "Let it know you", name: "Choose your name" },
+      findHint: "Paste the whole invitation a colleague sent you, or just type the address.",
+      pasteLabel: "Invitation or address",
+      pastePlaceholder: "Paste here… (or an address: host or user@host, optionally with :port)",
+      understood: (what: string) => `Understood: ${what}`,
+      understoodFingerprints: (count: number) =>
+        `The invitation lists ${count === 1 ? "this cloud computer's host fingerprint" : `${String(count)} host fingerprints of this cloud computer`}; Orbita checks it in step 2.`,
+      understoodUnreadable: "The host fingerprint in the invitation can't be read, so you'll check it yourself in step 2.",
+      understoodNoFingerprint: "The invitation has no host fingerprint, so you'll check it yourself in step 2.",
+      noAddress: "There's no cloud computer address in this text.",
+      twoAddresses: (first: string, second: string) => `This text has two different addresses (${first} and ${second}). Paste one invitation at a time.`,
+      verifyLater: "So you don't connect to an impostor.",
+      admitLater: "Give your public key to whoever manages the cloud computer.",
+      nameLater: "What the others see.",
+      found: (ssh: string) => `Found ${ssh}.`,
+      verifiedInvitation: "Matches the invitation.",
+      verifiedManual: "You checked its host fingerprint.",
+      verifiedKnown: "This computer confirmed it before.",
+      matching: "Matches the invitation; recording it…",
+      mismatch: "This cloud computer's host fingerprint is not the one in the invitation. Don't continue.",
+      mismatchNext: "Ask the person who invited you. If the server was reinstalled, they should send you a fresh invitation; otherwise this may not be the machine they meant.",
+      repaste: "Paste a new invitation",
+      admitted: "It accepts this computer now.",
+      keyNotYet: (ssh: string) => `${ssh} doesn't accept this computer's key yet. Everyone joining goes through this step.`,
+      yourKey: (file: string) => `Your public key (${file})`,
+      sendKey: (invited: boolean) =>
+        `Send this line to ${invited ? "the person who invited you" : "whoever manages the cloud computer"}. Once they add it, this continues by itself.`,
+      waiting: "Waiting for them to add it…",
+      checkNow: "Check now",
+      adoptToggle: "That's me (named on another device)",
+      unfinished: (computer: string) => `${computer} · not finished`,
+      resume: "Continue",
+      drop: "Don't add",
+      dropAsk: "Stop adding this cloud computer?",
+      ticked: (step: string, line: string) => `${step}: ${line}`,
     },
     // 卡：默认一行；改名、登录目录、保留天数、移除、原话都在「详情」里（2026-12-21）
     details: "Details",
@@ -5655,15 +5693,13 @@ export const en = {
       action: "Invite a colleague",
       title: (computer: string) => `Invite a colleague to ${computer}`,
       messageLabel: "Send this to your colleague:",
-      message: (ssh: string, fingerprint: string | null) =>
+      message: (computer: string, ssh: string, fingerprints: readonly string[]) =>
         [
-          "We share a cloud computer in Orbita. To add it:",
-          "1. Open Orbita's Settings › Cloud computers › Add cloud computer",
-          `2. Enter this SSH address: ${ssh}, then click Connect`,
-          "3. If Orbita shows your computer's public key, send that line back to me",
-          ...(fingerprint === null
-            ? []
-            : ["", `The first time you connect, Orbita shows the cloud computer's host fingerprint. It should be ${fingerprint}. Continue only if it matches; if it doesn't, stop and tell me.`]),
+          `You're invited to the cloud computer ${computer}. In Orbita, open Settings › Cloud computers › Add cloud computer and paste this whole message.`,
+          "",
+          `Name: ${computer}`,
+          `Address: ${ssh}`,
+          ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
         ].join("\n"),
       fingerprintReading: "Reading this cloud computer's host fingerprint…",
       fingerprintMissing: "Couldn't read this cloud computer's host fingerprint, so the message leaves it out.",

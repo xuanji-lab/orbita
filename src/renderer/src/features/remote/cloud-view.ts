@@ -95,13 +95,14 @@ export function viewerOf(role: CloudRole, roster: RosterState): CloudViewer {
 }
 
 /**
- * 我能不能邀请同事（列表行上的「邀请同事」，还要连得上）：管理员总能；成员要名册里记着「可以邀请」；
- * 还没起名时不出——名册读不到（老云电脑、没有 python3）除外，那时照改版前的样子
+ * 我能不能邀请同事（列表行上的「邀请同事」，还要连得上）：管理员总能；成员要名册里记着「可以邀请」；还没起名时不出。
+ * （2026-12-24 起从没起过名的云电脑不是卡、是一行「还没加完」；还会是 unnamed 的只有本机记着名字、名册里却没有了的那几台，
+ * 那时名册是读到了的——原来「名册读不到就照改版前的样子」那一支走不到了，去掉）
  */
-export function mayInviteOf(role: CloudRole, me: CloudPerson | null, people: readonly CloudMember[] | null, roster: RosterState): boolean {
+export function mayInviteOf(role: CloudRole, me: CloudPerson | null, people: readonly CloudMember[] | null): boolean {
   if (role === "manager") return true;
   if (role === "member") return people?.find((person) => person.id === me?.id)?.mayInvite === true;
-  return roster === "unreadable";
+  return false;
 }
 
 export function managersOf(people: readonly CloudMember[]): CloudMember[] {
@@ -220,12 +221,11 @@ export function cloudRowOf(computer: Pick<CloudComputer, "me" | "roster">, probe
   const members = membersOf(probe, computer);
   const people = members?.people ?? null;
   const me = shownMeOf(computer, probe);
-  const roster = rosterStateOf(members);
   const connected = probe !== undefined && probe.reachable && probe.python3;
   return {
     os: osOf(computer, probe),
     count: people !== null && people.length > 0 ? people.length : null,
-    invite: connected && mayInviteOf(roleOf(me, people), me, people, roster),
+    invite: connected && mayInviteOf(roleOf(me, people), me, people),
     dot: statusDotOf(statusFactOf(probe)),
   };
 }
