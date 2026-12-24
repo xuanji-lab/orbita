@@ -160,7 +160,8 @@ import { registerBrowserIpc } from "./browser/ipc.ts";
 import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
-import { broadcastCloudLinks, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { broadcastCloudLinks, broadcastPersonPictures, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import { PersonPictureStore } from "./remote/pictures.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { readLocalPublicKeys } from "./remote/local-keys.ts";
 import { MirrorService } from "./remote/mirror.ts";
@@ -661,7 +662,18 @@ void app.whenReady().then(async () => {
   const remoteViewCache = new ViewCache({ dir: join(configDir, remoteScene === null ? "remote-view-cache" : "remote-view-cache-fixture") });
   // 每台互联电脑上次同步到的侧栏名单（last-sync.ts）：连不上 / 重启后照样列。fixture 同样用另一个目录
   const remoteLastSync = new LastSyncStore({ dir: join(configDir, remoteScene === null ? "remote-last-sync" : "remote-last-sync-fixture") });
-  const remoteService = new RemoteService({ configPath: join(configDir, "remote.json"), lastSync: remoteLastSync, viewCache: remoteViewCache });
+  // 头像图（pictures.ts）：我的那一份与同事的图都存在 configDir 下；换了图立刻同步一次，把它传到各台互联电脑。fixture 不走这里
+  const personPictures = new PersonPictureStore({
+    dir: configDir,
+    onChange: broadcastPersonPictures,
+    requestSync: () => void remoteService.sync(),
+  });
+  const remoteService = new RemoteService({
+    configPath: join(configDir, "remote.json"),
+    lastSync: remoteLastSync,
+    viewCache: remoteViewCache,
+    pictures: remoteScene === null ? personPictures : null,
+  });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
   // 设置 › 互联与新建共享工作区（remote-setup:*）：读写 remote.json、经 ssh 探测与登记；
@@ -679,6 +691,7 @@ void app.whenReady().then(async () => {
       void mirror?.dropComputer(id);
       void remoteViewCache.removeHost(id);
       void remoteLastSync.removeHost(id);
+      void personPictures.dropHost(id);
     },
     onWorkspaceRemoved: (id, dir) => {
       void remoteViewCache.removeWorkspace(id, dir);
@@ -721,6 +734,7 @@ void app.whenReady().then(async () => {
     mirror,
     remoteViewCache,
     remoteNotes,
+    remoteScene === null ? personPictures : null,
   );
   const myCloudSessions = createMyCloudSessions(cloudSessions);
   // 退出时停掉所有 follow 长连接：kill 本机 ssh 子进程，互联电脑上的 follow 读到 stdin EOF 自己退出

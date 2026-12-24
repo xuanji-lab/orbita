@@ -10,6 +10,8 @@ export interface RemoteAuthorsValue {
   authors: ReadonlyMap<string, RemoteAuthor | null>;
   /** 本机用户的身份键：署名等于它的不标 */
   me: string;
+  /** 这条会话所在的互联电脑（显示名）：按它查头像图 */
+  host: string;
 }
 
 export const RemoteAuthorsContext = createContext<RemoteAuthorsValue | null>(null);

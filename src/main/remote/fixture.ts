@@ -99,6 +99,9 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
+import { deflateSync } from "node:zlib";
+import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
+import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
@@ -818,21 +821,26 @@ function remoteFixtureBase(scene: RemoteFixtureScene, now: number): RemoteSnapsh
 // 发出去的那句过 3 秒才落进记录（同真实一支的空档）；选了模型 fable → 3 秒后这一轮失败、那一行不来（演「用不了这个模型」）。
 
 const MODEL = { provider: "anthropic", id: "claude-opus-4-5" } as const;
+/** 同一条会话里后来换了模型的那一轮 */
+const OTHER_MODEL = { provider: "anthropic", id: "claude-sonnet-4-5" } as const;
+/** 记录里没写是哪个模型答的（同 importer 对缺 message.model 的口径） */
+const NO_MODEL = { provider: UNASSIGNED_PROVIDER_ID, id: "unknown" } as const;
 
 type Item = TranscriptItem;
+type ItemModel = { provider: string; id: string };
 
 function userItem(id: string, text: string, at: number): Item {
   return { id, role: "user", content: [{ type: "text", text }], timestamp: at };
 }
-function assistantText(id: string, text: string, at: number): Item {
-  return { id, role: "assistant", content: [{ type: "text", text }], model: MODEL, timestamp: at, status: "complete", stopReason: "stop" };
+function assistantText(id: string, text: string, at: number, model: ItemModel = MODEL): Item {
+  return { id, role: "assistant", content: [{ type: "text", text }], model, timestamp: at, status: "complete", stopReason: "stop" };
 }
-function assistantCall(id: string, lead: string, callId: string, toolName: string, input: Record<string, string>, at: number): Item {
+function assistantCall(id: string, lead: string, callId: string, toolName: string, input: Record<string, string>, at: number, model: ItemModel = MODEL): Item {
   return {
     id,
     role: "assistant",
     content: [...(lead === "" ? [] : [{ type: "text" as const, text: lead }]), { type: "toolCall", toolCallId: callId, toolName, input }],
-    model: MODEL,
+    model,
     timestamp: at,
     status: "complete",
     stopReason: "toolUse",
@@ -1037,10 +1045,21 @@ function initialChat(summary: RemoteSessionSummary, now: number): ChatState {
       [SAM, "那正文就用 DINOv2，附录放像素空间的对照。阈值怎么定？", "建议用训练集内部最近邻距离的 1% 分位作阈值，这样不依赖生成样本。"],
       [SAM, "阈值按你说的定。把 1% 分位的具体数值和对应的记忆化比例列个表给我。", "| n | 阈值 | 记忆化比例 |\n|---|---|---|\n| 1k | 0.183 | 41.2% |\n| 5k | 0.201 | 12.7% |\n| 50k | 0.214 | 0.8% |\n\n比例随 n 下降的速度和第 3 节的界一致。"],
     ];
+    // 每一轮是谁答的：前两轮 Opus（第二轮先跑了一步工具，整轮只算一条回答），第三轮换成 Sonnet，最后一轮记录里没写模型
+    const models: ItemModel[] = [MODEL, MODEL, OTHER_MODEL, NO_MODEL];
     lines.forEach(([who, ask, answer], i) => {
       const at = now - (lines.length - i) * 9 * 60_000;
       const id = `${seed}-u${i}`;
-      base.records.push(userItem(id, ask, at), assistantText(`${seed}-a${i}`, answer, at + 30_000));
+      const model = models[i] ?? MODEL;
+      base.records.push(userItem(id, ask, at));
+      if (i === 1) {
+        const input = { command: "python scripts/nn_dist.py --features dinov2,pixel --n 1000" };
+        base.records.push(
+          assistantCall(`${seed}-a${i}c`, "两种特征各跑 1000 张。", `${seed}-c${i}`, "bash", input, at + 5_000, model),
+          toolItem(`${seed}-t${i}`, `${seed}-c${i}`, "bash", input, "dinov2: done (1000)\npixel: done (1000)\nsaved figs/nn_dist.pdf", at + 25_000),
+        );
+      }
+      base.records.push(assistantText(`${seed}-a${i}`, answer, at + 30_000, model));
       base.authors.push({ recordId: id, author: who });
     });
     return base;
@@ -2375,5 +2394,97 @@ export class RemoteSetupFixture {
     }
     this.emitLinks();
     return { ok: true };
+  }
+}
+
+// ———————————— 头像图（合成数据） ————————————
+//
+// Sam Lee 有一张图（下面在代码里画的抽象图案，不是照片），jordan、周航没有，画首字。我的图只在内存里：
+// 选图器在合成数据上照样能走完（选、换、去掉），重启就没了；绝不连真的互联电脑。
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(bytes: Buffer): number {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = (CRC_TABLE[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, "ascii");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+  return Buffer.concat([head, data, crc]);
+}
+
+/** 96×96 的 RGB PNG：斜向渐变的底上两个叠着的圆 */
+function abstractPicturePng(): Buffer {
+  const size = 96;
+  const rows: Buffer[] = [];
+  for (let y = 0; y < size; y++) {
+    const row = Buffer.alloc(1 + size * 3);
+    for (let x = 0; x < size; x++) {
+      const t = (x + y) / (2 * size);
+      let rgb = [Math.round(40 + 60 * t), Math.round(90 + 80 * t), Math.round(150 + 70 * t)];
+      if ((x - 34) ** 2 + (y - 40) ** 2 < 22 ** 2) rgb = [240, 190, 90];
+      if ((x - 60) ** 2 + (y - 58) ** 2 < 18 ** 2) rgb = rgb[0] === 240 ? [230, 120, 80] : [250, 245, 235];
+      row.set(rgb, 1 + x * 3);
+    }
+    rows.push(row);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(Buffer.concat(rows))),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const SAM_PICTURE = abstractPicturePng();
+
+/** 有名册的合成互联电脑（设置页与侧栏里出现的那几台） */
+const FIXTURE_PICTURE_HOSTS = [HOST, HOST_ORBITA, "gpu-lab", "mac-mini", "studio"];
+
+export class PersonPicturesFixture {
+  private mine: Buffer | null = null;
+  private readonly onChange: (pictures: PersonPictures) => void;
+
+  constructor(onChange: (pictures: PersonPictures) => void) {
+    this.onChange = onChange;
+  }
+
+  view(): PersonPictures {
+    const hosts = new Set([...FIXTURE_PICTURE_HOSTS, ...FIXTURE_IDENTITIES.keys()]);
+    const people = [...hosts]
+      .filter((host) => identityOf(host).people.has(SAM.id))
+      .map((host) => ({ host, personId: SAM.id, bytes: SAM_PICTURE }));
+    return { mine: this.mine, people };
+  }
+
+  setMine(bytes: Uint8Array): PersonPictureResult {
+    if (!isPersonPictureBytes(bytes)) return { ok: false, failure: "invalid", detail: "picture must be PNG, JPEG or WebP and at most the size limit" };
+    this.mine = Buffer.from(bytes);
+    return this.changed();
+  }
+
+  clearMine(): PersonPictureResult {
+    this.mine = null;
+    return this.changed();
+  }
+
+  private changed(): PersonPictureResult {
+    const pictures = this.view();
+    this.onChange(pictures);
+    return { ok: true, pictures };
   }
 }

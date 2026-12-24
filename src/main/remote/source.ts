@@ -40,6 +40,7 @@ import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperTransportError } from "./helper-client.ts";
 import { cloudSkew, ownerOnline } from "./mirror-read.ts";
 import { parseHelperNotes, parseHelperPeople, workspaceNotes, type HostNotes } from "./notes.ts";
+import type { PersonPictureStore } from "./pictures.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
 import { parseAuthor } from "./transcript.ts";
 
@@ -196,6 +197,8 @@ export interface RemoteSyncInput {
    * 500 条副本，到了上限就可能有还在的没列出来）。本机缓存按它清掉「已经不在」的会话（只清列全了的工作区）
    */
   onHostSynced?: (host: RemoteHostConfig, listing: readonly HostListing[]) => void;
+  /** 头像图：每台互联电脑 list 之后，我的图对齐、同事的图按版本号取新的（pictures.ts）；不给 = 不管图 */
+  pictures?: Pick<PersonPictureStore, "syncHost">;
 }
 
 /** 一台主机同步上时，一个共享工作区的名单是否完整（列出来的会话 / 副本都没到助手的上限） */
@@ -238,7 +241,12 @@ interface HostResult {
   notes: HostNotes;
 }
 
-async function syncHost(exec: SshExecutor, host: RemoteHostConfig, cachedNotes: HostNotes | undefined): Promise<HostResult> {
+async function syncHost(
+  exec: SshExecutor,
+  host: RemoteHostConfig,
+  cachedNotes: HostNotes | undefined,
+  pictures: Pick<PersonPictureStore, "syncHost"> | undefined,
+): Promise<HostResult> {
   const helperPath = await ensureHelper(exec, host.ssh);
   const args = {
     ...(host.me === null ? {} : { identityId: host.me.id }),
@@ -257,6 +265,7 @@ async function syncHost(exec: SshExecutor, host: RemoteHostConfig, cachedNotes: 
   const people = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
   const former = parseHelperPeople(typeof data === "object" && data !== null ? Reflect.get(data, "former") : null);
   const notes = parseHelperNotes(typeof data === "object" && data !== null ? Reflect.get(data, "notes") : null, cachedNotes);
+  await pictures?.syncHost(exec, host, helperPath, typeof data === "object" && data !== null ? Reflect.get(data, "people") : null);
   return { me: me !== null && me.id === host.me?.id ? me : null, workspaces, cloudNow, people, former, notes };
 }
 
@@ -311,7 +320,7 @@ export async function syncRemote(exec: SshExecutor, input: RemoteSyncInput): Pro
   await Promise.all(
     config.hosts.map(async (host) => {
       try {
-        const result = await syncHost(exec, host, notesCache?.get(host.id));
+        const result = await syncHost(exec, host, notesCache?.get(host.id), input.pictures);
         notesCache?.set(host.id, result.notes);
         byHost.set(host.id, { result, failure: null });
       } catch (failure) {

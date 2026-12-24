@@ -26,6 +26,23 @@ function toolResult(toolId: string, text: string): string {
   return line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: text }] } });
 }
 
+describe("recordsFromClaudeCodeLines：每条回答是哪个模型答的", () => {
+  test("记录里的 message.model 落到 record.model.id；换了模型的那一轮跟着换；没写、合成的错误回复是 unknown", () => {
+    const { records } = recordsFromClaudeCodeLines([
+      userText("第一问"),
+      line({ type: "assistant", message: { id: "m1", role: "assistant", model: "claude-opus-4-5", content: [{ type: "text", text: "甲" }] } }),
+      userText("第二问"),
+      line({ type: "assistant", message: { id: "m2", role: "assistant", model: "claude-sonnet-4-5-20250929", content: [{ type: "text", text: "乙" }] } }),
+      userText("第三问"),
+      line({ type: "assistant", message: { id: "m3", role: "assistant", content: [{ type: "text", text: "丙" }] } }),
+      userText("第四问"),
+      line({ type: "assistant", message: { id: "m4", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "丁" }] } }),
+    ]);
+    const models = records.flatMap((record) => (record.role === "assistant" ? [record.model.id] : []));
+    assert.deepEqual(models, ["claude-opus-4-5", "claude-sonnet-4-5-20250929", "unknown", "unknown"]);
+  });
+});
+
 describe("recordsFromClaudeCodeLines（复用导入管线的清洗与派生）", () => {
   test("用户原文进 transcript，assistant 文本与工具调用/结果成对渲染", () => {
     const { records, title, cwd } = recordsFromClaudeCodeLines([

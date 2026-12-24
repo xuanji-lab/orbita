@@ -663,9 +663,151 @@ def cmd_person_remove(args):
                     keys = {"state": "deleted", "count": count} if count > 0 else {"state": "none-found"}
             except OSError as error:
                 keys = {"state": "failed", "detail": str(error)[:300]}
+        drop_picture_file(home, person_id)
         return remaining, {"people": members_of(remaining), "keys": keys}
 
     return mutate_entries(home, "people", mutate)
+
+
+# ---- 头像图 ----
+#
+# 一个人一张图：字节存在 ~/.orbita-shared/pictures/<id>（0600，原子写），名册里他那一条记 "picture": <字节 sha256 的前 16 位>。
+# 写、删都在名册那把锁里，与改名同一条口径：只能改请求里那个 identityId 自己的、而且它得在名册里。
+# 只收 PNG / JPEG / WebP（按文件头认）、至多 MAX_PICTURE_BYTES。list 的名册每条带上 picture，客户端看它变了才来 picture-get 取字节。
+# 老版本助手不认 "picture"：它读名册时跳过这个键，改名（name-set）原样留着它；老助手的 person-remove 会留下一个没人指的文件，
+# picture-get 只给名册里记着版本号的人，那种文件不会被取走，下一次有人换图时顺手删掉。
+
+MAX_PICTURE_BYTES = 49152
+MAX_PICTURE_IDS = 64
+PICTURE_MARK_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def picture_format(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def pictures_dir(home):
+    return os.path.join(shared_dir(home), "pictures")
+
+
+def drop_picture_file(home, person_id):
+    try:
+        os.unlink(os.path.join(pictures_dir(home), person_id))
+    except OSError:
+        pass
+
+
+def picture_marks(entries):
+    marks = {}
+    for entry in roster_valid(entries):
+        mark = entry.get("picture")
+        if isinstance(mark, str) and PICTURE_MARK_RE.match(mark) is not None:
+            marks[entry["id"]] = mark
+    return marks
+
+
+def with_picture_marks(people, marks):
+    return [dict(person, picture=marks[person["id"]]) if person["id"] in marks else person for person in people]
+
+
+def decode_picture(raw):
+    # 客户端传来的图（base64）：解得开、不空、不超上限、文件头认得
+    if not isinstance(raw, str) or len(raw) > (MAX_PICTURE_BYTES // 3 + 2) * 4:
+        raise HelperError("invalid", "picture must be base64 of at most " + str(MAX_PICTURE_BYTES) + " bytes")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise HelperError("invalid", "picture is not valid base64")
+    if not data or len(data) > MAX_PICTURE_BYTES:
+        raise HelperError("invalid", "picture must be 1-" + str(MAX_PICTURE_BYTES) + " bytes")
+    if picture_format(data) is None:
+        raise HelperError("invalid", "picture must be PNG, JPEG or WebP")
+    return data
+
+
+def own_entry(entries, identity_id):
+    mine = next((entry for entry in roster_valid(entries) if entry["id"] == identity_id), None)
+    if mine is None:
+        raise HelperError("no-identity", "no name chosen on this linked computer yet")
+    return mine
+
+
+def cmd_picture_set(args):
+    identity_id = args.get("identityId")
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    data = decode_picture(args.get("data"))
+    mark = hashlib.sha256(data).hexdigest()[:16]
+    home = os.path.expanduser("~")
+
+    def mutate(entries):
+        mine = own_entry(entries, identity_id)
+        directory = pictures_dir(home)
+        ensure_dir0700(directory)
+        write_bytes_atomic(os.path.join(directory, identity_id), data, 0o600)
+        mine["picture"] = mark
+        keep = set(entry["id"] for entry in roster_valid(entries))
+        for name in os.listdir(directory):
+            if PERSON_ID_RE.match(name) is not None and name not in keep:
+                drop_picture_file(home, name)
+        return entries, {"picture": mark}
+
+    return mutate_entries(home, "people", mutate)
+
+
+def cmd_picture_remove(args):
+    identity_id = args.get("identityId")
+    if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
+        raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
+    home = os.path.expanduser("~")
+
+    def mutate(entries):
+        mine = own_entry(entries, identity_id)
+        mine.pop("picture", None)
+        drop_picture_file(home, identity_id)
+        return entries, {"picture": None}
+
+    return mutate_entries(home, "people", mutate)
+
+
+def read_picture(home, person_id):
+    fd, problem = open_regular(os.path.join(pictures_dir(home), person_id))
+    if fd is None:
+        return None
+    try:
+        if os.fstat(fd).st_size > MAX_PICTURE_BYTES:
+            return None
+        data = os.read(fd, MAX_PICTURE_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if not data or len(data) > MAX_PICTURE_BYTES or picture_format(data) is None:
+        return None
+    return data
+
+
+def cmd_picture_get(args):
+    # 只读：要的那几个人里，名册记着版本号、文件在、文件过得了检查的，回字节（base64）与版本号
+    raw = args.get("ids")
+    if not isinstance(raw, list) or len(raw) > MAX_PICTURE_IDS:
+        raise HelperError("invalid", "ids must be a list of at most " + str(MAX_PICTURE_IDS) + " person ids")
+    home = os.path.expanduser("~")
+    marks = picture_marks(read_entries_raw(home, "people"))
+    pictures = []
+    for pid in raw:
+        if not isinstance(pid, str) or PERSON_ID_RE.match(pid) is None or pid not in marks:
+            continue
+        data = read_picture(home, pid)
+        if data is not None:
+            pictures.append({"id": pid, "picture": marks[pid], "data": base64.b64encode(data).decode("ascii")})
+    return {"pictures": pictures}
 
 
 def sanitize_author(raw, people):
@@ -1065,7 +1207,9 @@ def cmd_list(args):
     # 留言跟着同一次 list 走（不另轮询）：客户端带上次的指纹（notesSig），没变只多一次 stat、回一个 unchanged；
     # 名册每次都回（很小）：留言里只有 id，名字由客户端现查，改名不必等留言文件变
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
-    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud, "people": people_list(people),
+    marks = picture_marks(read_entries_raw(home, "people"))
+    return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud,
+            "people": with_picture_marks(people_list(people), marks),
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
 
@@ -3678,6 +3822,9 @@ def main():
         "name-set": cmd_name_set,
         "mark-set": cmd_mark_set,
         "person-remove": cmd_person_remove,
+        "picture-set": cmd_picture_set,
+        "picture-remove": cmd_picture_remove,
+        "picture-get": cmd_picture_get,
         "list": cmd_list,
         "workspace-add": cmd_workspace_add,
         "workspace-remove": cmd_workspace_remove,
