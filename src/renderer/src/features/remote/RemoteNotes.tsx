@@ -1,17 +1,3 @@
-/**
- * 共享工作区的留言视图（主对话区，2026-12-19）。契约与规矩在 shared/remote-notes.ts。
- *
- * - 分节（remote-notes.ts 的 noteSections）：给我的 → 给所有人的 → 我写的 → 别人之间的，只放 open 的；
- *   已完成的单独一节、默认收着。about 过滤（从我那条会话里的小标记进来）只看关于那条会话的。
- * - 每条：谁写给谁、多久前、正文（纯文本，保留换行，不解析 Markdown / HTML，链接不抓取）、关于哪条会话（点开它，
- *   不是我的就只读打开）、动作（标完成 / 重新打开 / 撤回 / 从这条开个任务），按 noteActionAllowed 出。
- * - 打开即把看得见的记成看过（只记在本机）。
- * - 底部写留言：收件人（这台互联电脑名册里的人 + 所有人）、正文、发送。下面一句说清谁读得到——不暗示私密。
- *   连不上：草稿留着、说一句。没有通知。
- *
- * 视觉沿用远程视图的那一套：提示行（Notice）、空态（PanelEmpty）、按钮与输入框（providers-view.css 的 pv-*），
- * 不另造卡片——一条留言是一段带发丝分隔的文字。
- */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NOTE_TEXT_MAX, noteActionAllowed, noteTextProblem, type NoteAction, type RemoteNote, type RemoteNotePostFailure } from "@shared/remote-notes";
 import type { RemoteWorkspace } from "@shared/remote-sessions";
@@ -31,13 +17,12 @@ import { noteAboutOf, noteSections, notePersonName, notesToMarkSeen, noteTaskDra
 import "../settings/providers-view.css";
 import "./notes.css";
 
-/** 主对话区开着的留言视图 */
 export interface RemoteNotesTarget {
   host: string;
   workspaceId: string;
-  /** 只看关于这条会话的；null = 全部 */
+  /** null = 全部 */
   about: string | null;
-  /** 带着收件人 / 关于哪条打开写留言（「给他留言」进来的）；null = 不预填 */
+  /** null = 不预填 */
   compose: { to: string; about: string | null } | null;
   /** 每次从外面打开都换一个：同一个视图里再点「给他留言」也要把预填换上 */
   nonce: number;
@@ -47,19 +32,14 @@ type Problem = { kind: "post"; failure: RemoteNotePostFailure } | { kind: "updat
 
 export function RemoteNotes(props: {
   target: RemoteNotesTarget;
-  /** 快照里的这个共享工作区；不在了（被移除 / 还没读到）是 null */
+  /** 被移除或还没读到是 null */
   workspace: RemoteWorkspace | null;
   fixture: boolean;
-  /**
-   * 留言页签此刻显示着。同伴页两个页签都挂着（切页签不丢草稿与滚动位置），只有显示着才记看过
-   */
+  /** 同伴页两个页签都挂着（切页签不丢草稿与滚动位置），只有显示着才记看过 */
   shown: boolean;
   onFilter: (about: string | null) => void;
   onOpenChat: (target: RemoteChatTarget) => void;
-  /**
-   * 本机的会话（含归档的）：留言关于我从这台电脑共享上去的会话时，快照里按规矩没有它，
-   * 到这里按 id 找标题；点开打开那条本地任务
-   */
+  /** 留言关于我从这台电脑共享上去的会话时，快照里按规矩没有它，到这里按 id 找 */
   localSessions: readonly LocalSessionRef[];
   onOpenLocal: (sessionId: string) => void;
   onOpenCloudSettings: () => void;
@@ -75,7 +55,6 @@ export function RemoteNotes(props: {
     [workspace, me, target.about],
   );
 
-  // 显示出来即把看得见的记成看过（已完成的收着时不算看见；同伴页停在「会话」页签时一条都不算）；
   // 只记在本机，主进程推一份盖好看过的快照回来
   const unseen = notesToMarkSeen(props.shown, sections, doneOpen);
   const unseenKey = unseen.join(",");
@@ -199,11 +178,10 @@ function sectionLabel(key: Exclude<NoteSectionKey, "done">, t: Messages): string
   return key === "to-me" ? t.notes.sectionToMe : key === "to-everyone" ? t.notes.sectionToEveryone : key === "from-me" ? t.notes.sectionFromMe : t.notes.sectionOthers;
 }
 
-/** 一条留言：谁写给谁 · 多久前；正文；关于哪条会话；动作 */
 function NoteItem(props: {
   note: RemoteNote;
   me: string;
-  /** about 那条会话在快照里的标题；不在了是 null */
+  /** 不在了是 null */
   aboutTitle: string | null;
   onOpenAbout: (sessionId: string, note?: RemoteNote) => void;
   onUpdate: (note: RemoteNote, action: NoteAction) => void;
@@ -215,7 +193,7 @@ function NoteItem(props: {
   const from = notePersonName(note.from, me, t);
   const to = note.to === "everyone" ? t.notes.everyone : notePersonName(note.to, me, t);
   const can = (action: NoteAction): boolean => noteActionAllowed(note, me, action);
-  // 写给我的（或所有人的）才给「开个任务」：那是我该做的事
+  // 只有写给我的才是我该做的事
   const forMe = note.from.id !== me && (note.to === "everyone" || note.to.id === me);
   return (
     <article className="note" data-state={note.state}>
@@ -231,7 +209,7 @@ function NoteItem(props: {
             {t.comments.noteQuote(passagePreview(note.anchor.text))}
           </button>
         ))}
-      {/* 纯文本：React 按文字插入，pre-wrap 保留换行；不解析 Markdown / HTML，链接不自动抓取 */}
+      {/* 纯文本：pre-wrap 保留换行；不解析 Markdown / HTML，链接不自动抓取 */}
       <p className="note-text">{note.text}</p>
       {(note.about !== null || (note.state === "done" && note.doneBy !== null)) && (
         <div className="note-meta">
@@ -275,7 +253,7 @@ function NoteItem(props: {
           </button>
         )}
         {can("retract") && (
-          // 二段式：第一下说清后果（所有人都不再看到；读过的读过了），第二下才撤回；移开就复位
+          // 二段式：第一下说清后果（所有人都不再看到；读过的读过了），第二下才撤回
           <button
             type="button"
             className={retractArmed ? "pv-btn sm danger" : "pv-btn sm"}
@@ -296,7 +274,6 @@ function NoteItem(props: {
   );
 }
 
-/** 写留言：收件人、关于哪条（可去掉）、正文、发送。连不上 / 被拒时草稿留着 */
 function Compose(props: {
   workspace: RemoteWorkspace;
   me: string;
@@ -313,14 +290,14 @@ function Compose(props: {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
-  // 从外面带着预填再进来（「给他留言」）：换收件人与关于哪条，正文留着，光标落进正文
+  // 带着预填再进来：换收件人与关于哪条，正文留着
   useEffect(() => {
     if (props.preset === null) return;
     setTo(props.preset.to);
     setAbout(props.preset.about);
     textRef.current?.focus();
   }, [props.presetNonce]);
-  // 收件人不在名册里了（被移除）：回到所有人
+  // 收件人被移出名册：回到所有人
   const recipient = to === "everyone" ? null : (people.find((person) => person.id === to) ?? null);
   const effectiveTo = recipient === null ? "everyone" : recipient.id;
   const problem = noteTextProblem(text);

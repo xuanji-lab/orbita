@@ -1,8 +1,6 @@
 /**
- * 互联电脑上的会话里，每条回答上方那一行「哪个模型答的」：一条回答 = 一条用户消息之后、下一条用户消息之前的全部
- * 记录（中间的工具步骤都算这一条），这一行挂在视图里这条回答的第一行上。模型取这条回答里第一条写明了模型的记录；
- * 一条都没写明（Claude Code 记录里没有 message.model，转出来是 unknown）就不挂，不猜。
- * 还在逐字长的那一条不算：它的模型是借上一条的
+ * 一条回答 = 一条用户消息之后、下一条用户消息之前的全部记录；模型取其中第一条写明了模型的记录。
+ * 一条都没写明（Claude Code 记录里没有 message.model，转出来是 unknown）就不挂，不猜。还在逐字长的那一条不算：它的模型是借上一条的。
  */
 import type { TranscriptRecord } from "@shared/session";
 import type { TurnViewEntry } from "./tool-results.ts";
@@ -21,7 +19,7 @@ function knownModel(record: TranscriptRecord, isPartial: (id: string) => boolean
   return id === "" || id === "unknown" ? null : { id, provider };
 }
 
-/** 视图行的 key → 这一行上方要画的模型（只有每条回答的第一行有） */
+/** 只有每条回答的第一行有 */
 export function replyModelMarks(
   view: readonly TurnViewEntry[],
   records: readonly TranscriptRecord[],

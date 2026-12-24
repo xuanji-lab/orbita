@@ -1,8 +1,3 @@
-/*
- * 添加互联电脑的四步（JoinCloudComputer.tsx）与列表里那一行「还没加完」（UnfinishedRow.tsx），2026-12-24。
- * 整块区域只做这一件事：上面一条安静的「← 互联」，一个标题，四步竖排。做完的：勾 + 一行；现在的：展开；后面的：淡一点、一行。
- * 按钮、输入框、连不上的那几屏沿用 providers-view.css 与 cloud.css。
- */
 .join {
   display: grid;
   gap: var(--space-3);
@@ -116,7 +111,7 @@
   color: var(--color-text-secondary);
   overflow-wrap: anywhere;
 }
-/* 指纹对不上：要停下，但不是吓人的出错——警示色，不用出错红 */
+/* 要停下，但不是吓人的出错：警示色，不用出错红 */
 .join .cloud-unreach[data-step="host-key-mismatch"] .cloud-unreach-why {
   color: var(--color-warning);
 }
@@ -125,7 +120,7 @@
   display: grid;
   gap: var(--space-2);
 }
-/* 在等对方：中性、安静；「现在再看一次」是次要的 */
+/* 在等对方不是出错：中性、安静 */
 .join-waiting {
   display: inline-flex;
   flex-wrap: wrap;
@@ -152,7 +147,7 @@
   font-weight: var(--weight-regular);
   color: var(--color-text-secondary);
 }
-/* 只给读屏软件：打了勾的那一步念一遍 */
+/* 只给读屏软件 */
 .join-live {
   position: absolute;
   width: 1px;
@@ -177,8 +172,8 @@
 }
 
 /*
- * 列表里那一行「还没加完」：不是一张卡——没有底色、没有图标与小点、边框透明；但横向几何与卡头一样（cloud.css 的
- * .cloud-row：左 space-3、右 space-2，外加 1px 边），文字从卡头系统图标的左缘起，两个动作的右缘与卡头展开键同一列
+ * 不是一张卡，但横向几何与卡头一样（cloud.css 的 .cloud-row：左 space-3、右 space-2，外加 1px 边）：
+ * 文字从卡头系统图标的左缘起，两个动作的右缘与卡头展开键同一列
  */
 .join-unfinished {
   display: flex;

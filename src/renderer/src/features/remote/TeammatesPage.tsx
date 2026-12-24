@@ -1,13 +1,6 @@
 /**
- * 同伴页（主对话区，一个共享工作区一页，2026-12-20）：侧栏「同伴」一行打开。纯逻辑在 teammates.ts。
- *
- * - 页头：共享工作区名 · 互联电脑；两个页签「会话」/「留言」（留言页签带给我的新留言数，同侧栏那个角标）。
- * - 会话：一个人一节（别人按最近动静排，未署名垫底），节头一句摘要（「1 条出错 · 5 条在跑」）；行 = 状态饼、标题、
- *   副本的「谁的电脑」、多久前。每人先列 5 条，其余「再显示」；主人归档了的副本收在每节末尾。点一行 = 和原来一样只读打开。
- * - 留言：原来的留言视图原样搬进来（RemoteNotes）。两个页签都挂着、只是藏起没显示的那个：切页签不丢写了一半的留言，
- *   也不丢滚动位置；留言只在留言页签显示着时才记看过（notesToMarkSeen）。
- * - 从这一页打开别人的会话再回来（点侧栏「同伴」一行）：页签、各页签的滚动位置、展开过的「再显示」都还在
- *   （App 按工作区记在 memory 里，页面卸载时存、挂上时取）。
+ * 两个页签都挂着，只藏起没显示的那个：切页签不丢写了一半的留言，也不丢滚动位置。
+ * 离开时的样子由 App 按工作区记着：页面卸载时存、挂上时取。
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
@@ -28,33 +21,27 @@ import "./teammates.css";
 
 export type TeammatesTab = "sessions" | "notes";
 
-/** 主对话区开着的同伴页：留言页签的那些（about 过滤、带着预填写留言）照旧，多一个停在哪个页签 */
 export interface TeammatesTarget extends RemoteNotesTarget {
   tab: TeammatesTab;
 }
 
-/** 一页离开时要留下的样子（App 按工作区记着，回来时还原） */
 export interface TeammatesMemory {
   sessionsScroll: number;
   notesScroll: number;
-  /** 点过「再显示」的那几个人（小组 key） */
   expanded: string[];
-  /** 展开过归档副本的那几个人 */
   archivedOpen: string[];
 }
 
 export function TeammatesPage(props: {
   target: TeammatesTarget;
-  /** 快照里的这个共享工作区；不在了是 null */
+  /** 不在了是 null */
   workspace: RemoteWorkspace | null;
   fixture: boolean;
-  /** 这一页上次离开时的样子；没有是 undefined */
   memory: TeammatesMemory | undefined;
   onMemory: (memory: TeammatesMemory) => void;
   onTab: (tab: TeammatesTab) => void;
   onFilter: (about: string | null) => void;
   onOpenChat: (target: RemoteChatTarget) => void;
-  /** 本机的会话：留言关于我从这台电脑共享上去的会话时找标题、打开（同 RemoteNotes） */
   localSessions: readonly LocalSessionRef[];
   onOpenLocal: (sessionId: string) => void;
   onOpenCloudSettings: () => void;
@@ -66,7 +53,7 @@ export function TeammatesPage(props: {
   const [archivedOpen, setArchivedOpen] = useState<ReadonlySet<string>>(() => new Set(props.memory?.archivedOpen ?? []));
   const sessionsRef = useRef<HTMLDivElement>(null);
   const notesRef = useRef<HTMLDivElement>(null);
-  // 卸载时存下离开时的样子；挂上时把滚动位置还原（留言视图自己有滚动区：.notes-scroll）
+  // 留言视图自己有滚动区：.notes-scroll
   const latest = useRef({ expanded, archivedOpen });
   latest.current = { expanded, archivedOpen };
   const { onMemory } = props;
@@ -87,7 +74,6 @@ export function TeammatesPage(props: {
   }, []);
 
   const newNotes = workspace === null || me === null ? 0 : unseenForMe(workspace.notes, me);
-  // 连不上：页顶说一次（两个页签共用），下面两个页签都是上次同步到的那份
   const stale = workspace === null ? null : teammatesStaleLine(workspace, t);
   const tabs: { id: TeammatesTab; label: string }[] = [
     { id: "sessions", label: t.teammates.tabSessions },
@@ -202,7 +188,6 @@ function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
   return next;
 }
 
-/** 「会话」页签：一个人一节；连不上、没起名、没有别人、别人还没开过会话各有一句 */
 function SessionsTab(props: {
   workspace: RemoteWorkspace | null;
   fixture: boolean;
@@ -217,7 +202,7 @@ function SessionsTab(props: {
   const { workspace } = props;
   if (workspace === null) return <PanelEmpty icon="message-square-dashed">{t.notes.aboutGone}</PanelEmpty>;
   const me = workspace.me;
-  // 连不上时那一句在页顶（两个页签共用）；这里只把「不说现在的状态」传给每一节
+  // 连不上那一句在页顶，这里只告诉每一节不说现在的状态
   const live = workspace.connection.status !== "offline";
   if (me === null) {
     return (
@@ -263,11 +248,10 @@ function SessionsTab(props: {
   );
 }
 
-/** 一个人（或未署名）那一节 */
 function PersonSection(props: {
   group: PersonGroup;
   me: string;
-  /** 连得上：节头摘要说状态；连不上只写最近一条多久前 */
+  /** 连不上时只写最近一条多久前，不说状态 */
   live: boolean;
   now: number;
   expanded: boolean;

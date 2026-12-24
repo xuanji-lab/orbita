@@ -88,12 +88,9 @@ describe("互联电脑状态：一件事、一个小点、一句话", () => {
     strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", "gpubox", zh), "Claude Code 登录过期了：到 gpubox 上重新登录");
     strictEqual(statusLineOf({ kind: "login-expired" }, "member", "周航", "dev@x", "gpubox", zh), "Claude Code 登录过期了，请告诉管理员周航");
     strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", "gpubox", zh), "gpubox 上没有装 Claude Code，请告诉管理员 Sam Lee");
-    // 名册看不出谁管：按管理员说
     strictEqual(statusLineOf({ kind: "claude" }, "member", "", "dev@x", "gpubox", zh), zh.cloud.status.self.claude("gpubox"));
-    // 还没起名恒是对我说
     strictEqual(statusLineOf({ kind: "unnamed" }, "member", "周航", "dev@x", "gpubox", zh), zh.cloud.status.self.unnamed("gpubox"));
     strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", "gpubox", zh), "连不上 dev@x：连接超时。");
-    // 超时里「连到了但没及时回应」：头一行按原话说是哪一种（下面的说明只给下一步）
     const slow = statusFactOf({ reachable: false, reason: "timeout", detail: "Connection timed out during banner exchange" });
     deepStrictEqual(slow, { kind: "offline", reason: "timeout", slow: true });
     strictEqual(statusLineOf(slow, "manager", "", "dev@x", "gpubox", zh), zh.cloud.reason.timeout("dev@x", true));
@@ -114,7 +111,6 @@ describe("状态那一块展开后只补头一行没说的", () => {
   });
   it("没有 python3：只在头一行说，不再出 Claude Code 那一行的「缺 python3」，也没有登录一行；给再试一次", () => {
     deepStrictEqual(details({ ...base, python3: false }), { claude: false, login: null, retry: true });
-    // 没有 python3 又没装 Claude Code：头一行说 python3，Claude Code 那一行补上
     deepStrictEqual(details({ ...base, python3: false, claudePath: null }), { claude: true, login: null, retry: true });
   });
   it("没装 Claude Code：头一行说的就是它，不出那一行", () => {
@@ -152,7 +148,7 @@ describe("我是谁、谁管、谁能邀请", () => {
     strictEqual(mayInviteOf("manager", { id: ME, name: "Alex Lin" }, [me]), true);
     strictEqual(mayInviteOf("member", { id: SAM, name: "Sam Lee" }, [me, sam]), true);
     strictEqual(mayInviteOf("member", { id: ZHOU, name: "周航" }, [me, zhou]), false);
-    // 还没起名（本机记着名字、名册里没有了）：不出，名册读不读得到都一样
+    // 本机记着名字、名册里没有了
     strictEqual(mayInviteOf("unnamed", null, [me]), false);
     strictEqual(mayInviteOf("unnamed", null, null), false);
   });
@@ -166,7 +162,6 @@ describe("列表的一行", () => {
     const cached = computer({ roster: { people: [me, sam, jordan], seenAt: 5, os: "macos" } });
     deepStrictEqual(cloudRowOf(cached, offline), { os: "macos", count: 3, invite: false, dot: "red" });
     deepStrictEqual(cloudRowOf(computer(), undefined), { os: "unknown", count: null, invite: false, dot: null });
-    // 名册读到了但一个人都没有：不写「0 人」
     strictEqual(cloudRowOf(computer({ me: null }), { ...base, me: null, people: [] }).count, null);
     strictEqual(cloudRowOf(computer({ me: null, roster: { people: [], seenAt: 1, os: "linux" } }), offline).count, null);
   });
@@ -175,7 +170,6 @@ describe("列表的一行", () => {
     strictEqual(osOf(computer(), { ...base, python3: false, os: "unknown" }), "unknown");
     strictEqual(osOf(computer({ roster: { people: [], seenAt: 1, os: "windows" } }), { ...base, python3: false, os: "unknown" }), "windows");
     strictEqual(osOf(computer(), undefined), "unknown");
-    // 现在都是中性的服务器图标（来源清楚的标志还没有，见 os-mark.ts）；系统名写在提示里
     for (const os of ["linux", "macos", "windows", "harmony", "unknown"] as const) {
       strictEqual(osIconOf(os), "server", os);
       strictEqual(zh.cloud.os[os].length > 0 && en.cloud.os[os].length > 0, true, os);
@@ -223,7 +217,6 @@ describe("成员卡", () => {
     const other = member(SAM, "Sam Lee", { manager: true });
     const stepDown = { kind: "step-down" as const, personId: ME };
     deepStrictEqual(pendingMemberOf(stepDown, [me, other], ME, "manager", true), stepDown);
-    // 另一位管理员被取消了：我成了唯一的管理员，确认作废
     strictEqual(pendingMemberOf(stepDown, [me, sam], ME, "manager", true), null);
     const remove = { kind: "remove" as const, personId: SAM };
     deepStrictEqual(pendingMemberOf(remove, [me, sam], ME, "manager", true), remove);
@@ -280,7 +273,6 @@ describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出
       statusLineOf(fact, "member", "Sam Lee", "alex@mac-mini", "mac-mini", en),
       "mac-mini has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell Sam Lee, who manages it",
     );
-    // 名册看不出谁管：按管理员说
     strictEqual(statusLineOf(fact, "member", "", "alex@mac-mini", "mac-mini", en), en.cloud.status.self.python3Mac("mac-mini"));
     strictEqual(statusLineOf(statusFactOf({ ...base, python3: false }), "manager", "", "dev@gpubox", "gpubox", en), en.cloud.status.self.python3("gpubox"));
   });
@@ -292,10 +284,9 @@ describe("Mac 当互联电脑：缺 python3 说命令行工具、登录看不出
       strictEqual(statusDotOf(fact), null);
       strictEqual(statusStartsOpen(fact), false);
       deepStrictEqual(details(probe), { claude: false, login: "keychain", retry: false });
-      // 成员不管修：不出登录一行
       deepStrictEqual(details(probe, "member"), { claude: false, login: null, retry: false });
     }
-    // Linux 上没有凭据文件（API key 一类的登录）：照旧只补目录
+    // API key 一类的登录没有凭据文件
     deepStrictEqual(details({ ...base, ...unknownLogin }), { claude: false, login: "dir", retry: false });
     strictEqual(statusDotOf(statusFactOf({ ...base, ...unknownLogin })), null);
   });

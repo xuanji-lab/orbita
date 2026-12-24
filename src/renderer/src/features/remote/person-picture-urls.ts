@@ -1,15 +1,12 @@
-/**
- * 主进程给的头像图字节 → 画得出来的 URL。字节是别人的：每一份在这里按 isPersonPictureBytes 再查一遍，
- * 过了的才交给 makeUrl（界面里是 URL.createObjectURL 造的 blob:，测试里注入）；没过的当没有图，画首字
- */
+/** 字节是别人的：每一份在这里按 isPersonPictureBytes 再查一遍，没过的当没有图，画首字。 */
 import { isPersonPictureBytes, personPictureFormat, personPictureMime, type PersonPictures } from "../../../../shared/remote-pictures.ts";
 
 export interface PictureUrls {
   /** 我自己的图；null = 没设 */
   mine: string | null;
-  /** 一台互联电脑上一个人的图（host = 互联电脑的显示名）；没有是 undefined */
+  /** host = 互联电脑的显示名 */
   of: (host: string, personId: string) => string | undefined;
-  /** 造出来的全部 URL（换下一份时收回） */
+  /** 换下一份时收回 */
   urls: readonly string[];
 }
 
@@ -35,7 +32,7 @@ export function pictureUrlsOf(pictures: PersonPictures, makeUrl: (bytes: Uint8Ar
   return { mine, of: (host, personId) => byPerson.get(`${host}\n${personId}`), urls };
 }
 
-/** 一个人在这台互联电脑上的头像：是我就画本机那一份（与同事看到的是同一张），别人按名单查 */
+/** 是我就画本机那一份：与同事看到的是同一张 */
 export function pictureOf(pictures: PictureUrls, host: string, personId: string, meId: string | null): string | undefined {
   if (meId !== null && personId === meId) return pictures.mine ?? undefined;
   return pictures.of(host, personId);

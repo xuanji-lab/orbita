@@ -1,14 +1,10 @@
-/**
- * 交给互联电脑的交接在 renderer 这一侧的一份镜像：按发起会话存主进程推来的整份 HandoffView[]，
- * 面板（子会话列表）、右栏入口的计数、投递时找标题都读这一份。主进程是真值（shared/handoff.ts），
- * 这里只缓存与通知。
- */
+/** 主进程是真值（shared/handoff.ts），这里只缓存与通知。 */
 import { useEffect, useSyncExternalStore } from "react";
 import type { HandoffView } from "@shared/handoff";
 import { api } from "../../api";
 
 const byParent = new Map<string, readonly HandoffView[]>();
-/** 交接 id → 标题：投递信封里写子的名字用（交接没有本机 SessionMeta） */
+/** 投递信封里写子的名字用：交接没有本机 SessionMeta */
 const titles = new Map<string, string>();
 const listeners = new Set<() => void>();
 const asked = new Set<string>();
@@ -43,16 +39,13 @@ function ensureLoaded(parentId: string): void {
 }
 
 export const handoffStore = {
-  /** 主进程推来的 changed 事件（App 订阅一次，转给这里） */
   changed: (parentId: string, list: readonly HandoffView[]): void => put(parentId, list),
-  /** 启动时取回的回报带着标题：先记下，投递时用 */
   remember: (id: string, title: string): void => {
     titles.set(id, title);
   },
   titleOf: (id: string): string | undefined => titles.get(id),
 };
 
-/** 这个发起会话名下的交接（没有 = 空数组；parentId 为 null 也给空） */
 export function useHandoffs(parentId: string | null): readonly HandoffView[] {
   useEffect(() => {
     if (parentId !== null) ensureLoaded(parentId);

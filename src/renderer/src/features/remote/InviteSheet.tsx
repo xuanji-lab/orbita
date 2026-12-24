@@ -1,12 +1,6 @@
 /**
- * 卡上的「邀请同事」（2026-12-21）：就地展开在卡片下面（同添加 / 起名那一块的版式）。
- * (a) 一段可以直接发出去的话（2026-12-24 起）：一句「打开 设置 › 互联 › 添加互联电脑，把这一整段话贴进去」，
- *     下面一行一项：名称、地址、这台互联电脑的每一个主机指纹——同事整段贴进添加那一屏，Orbita 自己读、自己核对
- *     （invitation.ts）。指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），全写上：同事的 ssh 先拿到哪一种都对得上；
- *     读不到就不写指纹那几行，消息照样能用（同事那边第 2 步改成自己核对）；
- * (b) 同事发回公钥后贴在这里、加到这台互联电脑上。先校验（同教程里的 parsePublicKey 与它的提示：私钥当场清空、
- *     选项前缀 / 多行 / 控制字符都拒），再确认一次：拿着这把钥的人将能看到这个账号下的一切，写明密钥类型与注释；
- *     确认后由主进程经 Orbita 自己的连接追加到那个账号的 authorized_keys（已经有了就说已经有了）。
+ * 指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），每一个都写上：同事的 ssh 先拿到哪一种都对得上。
+ * 加公钥前要再确认一次：拿着这把钥的人将能看到这个账号下的一切。
  */
 import { useEffect, useState } from "react";
 import type { CloudAuthorizeKeyResult, CloudComputer, CloudProbe, CloudRoute } from "@shared/remote-setup";
@@ -163,7 +157,6 @@ export function InviteSheet(props: {
   );
 }
 
-/** 邀请正文下面那一句（inviteRouteNoteOf）：Tailscale 带「复制这 4 步」与「看步骤」，内网地址带「选一条线路」或请管理员定 */
 function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer: string; address: string; managerNames: string; onRoute: () => void }) {
   const r = useT().cloud.route;
   const { note } = props;

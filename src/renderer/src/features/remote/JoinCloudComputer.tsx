@@ -1,14 +1,5 @@
 /**
- * 设置 › 互联 › 添加互联电脑（2026-12-24 起）：整块区域只做这一件事，四步从一开始就都摆着（逻辑在 join-flow.ts）——
- * 1 找到互联电脑：一个框，整段邀请贴进来或只填地址（invitation.ts 读），读到了什么连接之前就写出来；连不上的原因照旧就地说。
- * 2 确认是这台：贴了带指纹的邀请，Orbita 自己比、对上了自己打勾（主进程按 token 再逐字比一遍）；对不上停下说清楚、不给
- *   「仍然继续」。本机早就记着这台的，也拿记着的那几把跟邀请比（hostKeyRecorded），读不出才算「以前确认过」。手填地址的照旧请人核对（ConnectHelp.tsx 的那一屏）；本机以前确认过的自己打勾。
- * 3 让互联电脑认识你：不是出错，是每个新同事必经的一步——中性的颜色，你的公钥（标明是你的）+ 复制 + 一句话；
- *   开着这一屏时 Orbita 自己隔一会儿再看一次（join-flow.ts recheckDelayMs），对方一加上就往下走；手动再看一次留着、不是主角。
- * 4 起个名字：查重、「这是我」（收在一行里，点开才展开）、缺 python3 / 没找到 Claude Code 的那一句都在这里；预填我在别的
- *   互联电脑上的名字。起好名字才真正加上（addNamed；改版前存下的那台走 setName / adopt），然后回到列表。
- * 找到之后就记下这一条（重启也在）；中途离开，列表里是一行「还没加完」，「继续」从这里接着走。
- * 键盘：一步成了「现在」，焦点落到那一步的主控件；打勾礼貌地念给读屏软件。
+ * 四步从一开始就都摆着，哪一步是「现在」由 join-flow.ts 定。起好名字才真正加上；找到之后就记下这一条（重启也在），中途离开从列表里「继续」接着走。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
@@ -55,13 +46,10 @@ export function JoinCloudComputer(props: {
   settings: CloudSettings;
   /** 从教程「也在这台电脑上添加」带回来的地址 */
   initialSsh: string;
-  /** 「继续」：从还没加完的那一条接着走 */
   resume: JoinResume | null;
   onBack: () => void;
   onPrepare: () => void;
-  /** 还没加完的名单变了（这一屏记下 / 更新了一条） */
   onPending: (list: CloudPendingAddition[]) => void;
-  /** 起好名字、加上了：回到列表 */
   onDone: (settings: CloudSettings) => void;
 }) {
   const t = useT();
@@ -70,11 +58,11 @@ export function JoinCloudComputer(props: {
   const read = useMemo(() => readInvitation(text), [text]);
   const [progress, setProgress] = useState<JoinProgress>(() => (props.resume === null ? startProgress() : resumeProgress(props.resume)));
   const progressRef = useRef(progress);
-  /** 人在等的那一次探测（连接、再试一次、继续时的那一次）；第 3 步自己再看的那几次不算 */
+  /** 人在等的那一次探测；第 3 步自己再看的那几次不算 */
   const [busy, setBusy] = useState(false);
-  /** 每探完一次 +1：结果那一块按它重建（同一种结果再来一次也是新的一屏） */
+  /** 结果那一块按它重建：同一种结果再来一次也是新的一屏 */
   const [attempt, setAttempt] = useState(0);
-  /** 这一屏上记下过指纹的那一次（记下了、ssh 还是报第一次连，就说「记下了，ssh 还是不认」） */
+  /** 记下了、ssh 还是报第一次连时，据此说「记下了，ssh 还是不认」 */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const [announce, setAnnounce] = useState("");
   const names = props.settings.computers.map((computer) => computer.name);
@@ -105,7 +93,7 @@ export function JoinCloudComputer(props: {
     probeOnce(target, false)
       .then(async (probe) => {
         const candidate = asCandidate ? target : undefined;
-        // 本机早就记着这台、邀请里又带着指纹：先让主进程拿记着的那几把比（问不成就当读不出，照旧算以前确认过）
+        // 问不成就当读不出，照旧算以前确认过
         const check = recordedCheckFor(progressRef.current, probe, candidate);
         const recorded =
           check === null
@@ -143,7 +131,7 @@ export function JoinCloudComputer(props: {
     else run(target, false);
   };
   const repaste = (): void => {
-    // 这份邀请对不上，不再记着它（等新的一份贴进来、找到了再记）
+    // 对不上的邀请不再记着，等新的一份贴进来、找到了再记
     const abandoned = progressRef.current.target;
     if (abandoned !== null && abandoned.computerId === null) {
       api.remoteSetup.pendingForget({ ssh: abandoned.ssh }).then(onPending).catch(() => undefined);
@@ -153,18 +141,16 @@ export function JoinCloudComputer(props: {
     update(startProgress());
   };
 
-  // 继续：再探一次，把能重新核对的核对一遍（已经确立的先照样打着勾）
   const resumed = useRef(false);
   useEffect(() => {
     if (resumed.current) return;
     resumed.current = true;
     const target = progressRef.current.target;
     if (target !== null) run(target, false);
-    // 只在打开时跑一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 第 3 步：开着这一屏时自己隔一会儿再看一次；对方加上了就往下走。没连到的那几次不显示（applyProbe quiet）
+  // 没连到的那几次不显示（applyProbe quiet）
   const admitSince = useRef<number | null>(null);
   const [tick, setTick] = useState(0);
   const waitingTarget = current === "admit" ? progress.target : null;
@@ -195,15 +181,15 @@ export function JoinCloudComputer(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingTarget, busy, tick]);
 
-  // 一步成了「现在」：焦点落到那一步的主控件（第一次打开时框自己 autoFocus）。主控件常常晚一点才出来
-  // （读完指纹、读完公钥，是子组件自己的状态），所以盯着这一步的内容，出来了再挪过去
+  // 主控件常常晚一点才出来（读完指纹、读完公钥，是子组件自己的状态），所以盯着这一步的内容，出来了再挪过去；
+  // 第一次打开时框自己 autoFocus
   const listRef = useRef<HTMLOListElement>(null);
   const lastFocused = useRef<StepId | null>(props.resume === null ? "find" : null);
   useEffect(() => {
     if (lastFocused.current === current) return;
     const body = listRef.current?.querySelector(`[data-join-step="${current}"]`);
     if (body === null || body === undefined) return;
-    // 主控件：输入框、主按钮（复制、生成密钥、一致继续、重新贴…）；安静的次要动作（notice-exit：再看一次、看原话）不算
+    // 安静的次要动作（notice-exit：再看一次、看原话）不算主控件
     const focusMain = (): boolean => {
       const main = body.querySelector<HTMLElement>("[data-focus], textarea, input, button:not([disabled]):not(.notice-exit)");
       if (main === null) return false;
@@ -212,7 +198,7 @@ export function JoinCloudComputer(props: {
       return true;
     };
     if (focusMain()) return;
-    // 还在等：先落在这一步的标题上；人自己挪进这一步了就不抢
+    // 人自己挪进这一步了就不抢
     if (!body.contains(document.activeElement)) body.querySelector<HTMLElement>(".join-step-title")?.focus();
     const observer = new MutationObserver(() => {
       if (body.contains(document.activeElement) && !document.activeElement?.classList.contains("join-step-title")) return observer.disconnect();
@@ -243,7 +229,7 @@ export function JoinCloudComputer(props: {
       );
     }
     if (target === null) return null;
-    // 继续时的那一次、起名前的那一次：还没有结果，先等；有了结果再探时，那一步的内容留着（不整块闪成「正在检查」）
+    // 有了结果再探时，那一步的内容留着，不整块闪成「正在检查」
     if (busy && outcome === null) return <Waiting label={t.cloud.checking} />;
     if (step === "verify") {
       if (progress.mismatch !== null) return <HostKeyMismatch key={attempt} detail={progress.mismatch} onRepaste={repaste} />;
@@ -336,13 +322,12 @@ export function JoinCloudComputer(props: {
   );
 }
 
-/** 第 1 步：一个框；读到了什么写在下面；连接；连不上的原因就地说 */
 function FindStep(props: {
   text: string;
   read: InvitationRead;
   existing: string | null;
   busy: boolean;
-  /** 还没找到时最近一次的结果（没到得了服务器的那几种） */
+  /** 还没找到时最近一次的结果 */
   outcome: CloudProbe | null;
   attempt: number;
   onText: (text: string) => void;
@@ -420,7 +405,6 @@ function FindStep(props: {
   );
 }
 
-/** 邀请里写着线路时，第 1 步连不上补的那几句：Tailscale 接着同事的 4 步；没写线路什么都不加 */
 function JoinRouteNote(props: { read: Extract<InvitationRead, { kind: "ok" }> }) {
   const r = useT().cloud.route;
   const { read } = props;
@@ -435,7 +419,7 @@ function JoinRouteNote(props: { read: Extract<InvitationRead, { kind: "ok" }> })
   );
 }
 
-/** 第 3 步：还不接受这台电脑的钥——正常的一步，不是出错。你的公钥 + 复制 + 一句话；Orbita 自己在等 */
+/** 正常的一步，不是出错 */
 function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => void }) {
   const t = useT();
   const m = t.cloud.join;
@@ -455,16 +439,13 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   );
 }
 
-/**
- * 第 4 步：起个名字（同原来的起名面板：查重、「这是我」认领、校验那几句）。新加的起好名字才写进本机配置（addNamed）；
- * 改版前存下的那台照旧 setName / adopt。缺 python3：起不了名，一句话 + 再试一次
- */
+/** 新加的起好名字才写进本机配置（addNamed）；旧版存下的那台照旧 setName / adopt */
 function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: string; busy: boolean; onRetry: () => void; onDone: (settings: CloudSettings) => void }) {
   const t = useT();
   const m = t.cloud.join;
   const c = t.cloud.connect;
   const { target, probe } = props;
-  // 预填：互联电脑上已经记着的我的名字（本机配置被清过时）→ 我在别的互联电脑上的名字 → 空
+  // 本机配置被清过时，互联电脑上记着的我的名字优先于我在别的互联电脑上的名字
   const [name, setName] = useState(props.probe.me?.name ?? props.suggestion);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

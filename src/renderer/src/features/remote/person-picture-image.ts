@@ -1,7 +1,4 @@
-/**
- * 选来的图 → 存的头像：先按文件头认格式（只认 PNG / JPEG / WebP，SVG 之类根本不解码），取正中的正方形，
- * 缩到 PERSON_PICTURE_SIZE 见方，编成 WebP；编出来超了上限就降质量再编。没有裁剪工具
- */
+/** 先按文件头认格式：只认 PNG / JPEG / WebP，SVG 之类根本不解码。 */
 import { isPersonPictureBytes, PERSON_PICTURE_SIZE, personPictureFormat, personPictureMime } from "../../../../shared/remote-pictures.ts";
 
 /** 选来的原图最多这么大（解码前就挡住，免得一张几百 MB 的图卡住界面） */
@@ -10,7 +7,6 @@ export const PICTURE_INPUT_MAX_BYTES = 20 * 1024 * 1024;
 const ACCEPTED = ["image/png", "image/jpeg", "image/webp"];
 export const PICTURE_ACCEPT = ACCEPTED.join(",");
 
-/** 依次试的 WebP 质量 */
 const QUALITIES = [0.86, 0.72, 0.55, 0.4];
 
 export type PictureProblem = "format" | "too-large" | "unreadable";
@@ -20,12 +16,11 @@ export function centreSquare(width: number, height: number): { sx: number; sy: n
   return { sx: Math.floor((width - side) / 2), sy: Math.floor((height - side) / 2), side };
 }
 
-/** 拖进来 / 粘贴进来的几个文件里取哪一个：头一个类型认得的；都不认得给头一个（好说「只能用…」）；没有文件是 null */
+/** 都不认得给头一个，好说「只能用…」 */
 export function pickPictureFile<T extends { type: string }>(files: readonly T[]): T | null {
   return files.find((file) => ACCEPTED.includes(file.type)) ?? files[0] ?? null;
 }
 
-/** 按质量从高到低编，取第一份过得了 isPersonPictureBytes 的 */
 export async function encodeWithin(encode: (quality: number) => Promise<Uint8Array | null>): Promise<Uint8Array | null> {
   for (const quality of QUALITIES) {
     const bytes = await encode(quality);

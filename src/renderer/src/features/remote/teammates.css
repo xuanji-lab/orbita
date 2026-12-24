@@ -1,7 +1,4 @@
-/*
- * 同伴页（TeammatesPage.tsx）。行的几何同侧栏会话行（状态饼槽 + 标题 + 行尾标记与时间），
- * 页签同设置页的安静控件；没有卡片：一个人一节，节头一行字。
- */
+/* 行的几何同侧栏会话行（状态饼槽 + 标题 + 行尾标记与时间） */
 .tm-page {
   display: flex;
   flex-direction: column;
@@ -17,7 +14,6 @@
   flex: none;
   padding: var(--space-4) var(--space-6) 0;
 }
-/* 连不上时页顶那一句：在页签下面、两个页签共用 */
 .tm-stale {
   padding-top: var(--space-3);
 }

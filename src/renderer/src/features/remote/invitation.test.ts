@@ -1,14 +1,10 @@
-/**
- * 贴进第 1 步那个框里的东西怎么读（invitation.ts）：邀请（新的、改版前的）、地址、ssh 命令，以及聊天软件折腾过的、
- * 故意捣乱的各种写法。指纹的比较（fingerprintMatches）只认逐字相等的规范写法。
- */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { fingerprintMatches, readInvitation, type InvitationRead } from "./invitation.ts";
 
-/** 三个看起来像真的指纹（第 43 个字符都是低 2 位为 0 的那 16 个之一） */
+/** 第 43 个字符都是低 2 位为 0 的那 16 个之一，看起来像真的指纹 */
 const FP_A = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 const FP_B = "SHA256:pq/7Yk1Zr2XvB0TqA8dnTn5JvUeO8H9n4Qk1pLs6rRw";
 const FP_C = "SHA256:0bQxk7XfI1cJ7m2c9vYd3JQe9u6t1o8XKk0n2kz5ZqA";
@@ -82,7 +78,6 @@ describe("经得起聊天软件的折腾", () => {
       const read = readInvitation(`名称：gpubox\n地址：dev@gpubox\n主机指纹：${FP_A}${tail}`);
       deepStrictEqual(read, ok("dev@gpubox", "gpubox", [], "invitation", true), tail);
     }
-    // 句末的标点照样算读到了（改版前那段话「应该是 SHA256:…。」）
     deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox\n主机指纹：${FP_A}。`), ok("dev@gpubox", "gpubox", [FP_A], "invitation"));
   });
 
@@ -120,7 +115,6 @@ describe("经得起聊天软件的折腾", () => {
   it("一行被折断：标签后面的值掉到下一行；指纹被折成两截，下一行恰好补满才接上", () => {
     deepStrictEqual(readInvitation(`名称：\ngpubox\n地址：\ndev@gpubox:2201\n主机指纹：\n${FP_A}\n主机指纹：${FP_B}`), expected);
     deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${FP_A.slice(0, 30)}\n${FP_A.slice(30)}\n主机指纹：${FP_B.slice(0, 7)}\n${FP_B.slice(7)}`), expected);
-    // 一个标签下面接着好几行指纹
     deepStrictEqual(readInvitation(`名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：\n${FP_A}\n${FP_B}`), expected);
   });
 
@@ -188,7 +182,6 @@ describe("只贴一个地址，或一条 ssh 命令", () => {
     deepStrictEqual(readInvitation("[::1]:22"), { kind: "address-problem", problem: "ipv6-port" });
     deepStrictEqual(readInvitation("dev@@gpubox"), { kind: "address-problem", problem: "invalid" });
     deepStrictEqual(readInvitation("地址：dev@gpubox:70000"), { kind: "address-problem", problem: "port" });
-    // 带了别的 ssh 选项（不猜它带不带值）、两个目标、-p 与 :端口 撞了：不硬读
     for (const text of ["ssh -i key dev@gpubox", "ssh dev@a dev@b", "ssh -p 2201 dev@gpubox:2202", "ssh -l dev dev@gpubox"]) {
       strictEqual(readInvitation(text).kind, "address-problem", text);
     }
@@ -210,9 +203,8 @@ describe("故意捣乱的输入", () => {
       { kind: "two-addresses", addresses: ["dev@gpubox", "dev@evilbox"] },
     );
     deepStrictEqual(readInvitation(`地址：dev@gpubox\n地址：dev@gpubox:22`), ok("dev@gpubox", null, [], "invitation"));
-    // 一个合格、一个写坏了：也不猜
     strictEqual(readInvitation(`地址：dev@gpubox\n地址：dev@gpu box`).kind, "two-addresses");
-    // 新旧两版各说一个地址：照新的那版（旧的句子不是标签行），不混
+    // 旧的句子不是标签行：照新的那版，不混
     deepStrictEqual(readInvitation(`地址：dev@gpubox\n\n2. 填上这个 SSH 地址：dev@evilbox，点「连接」`), ok("dev@gpubox", null, [], "invitation"));
   });
 
@@ -234,7 +226,7 @@ describe("故意捣乱的输入", () => {
       const read = readInvitation(`地址：dev@gpubox\n主机指纹：${bad}`);
       deepStrictEqual(read, ok("dev@gpubox", null, [], "invitation", true), bad);
     }
-    // 西里尔字母混进标签：不是标签，整行不算
+    // 标签的首字母是西里尔字母
     deepStrictEqual(readInvitation(`Аddress: dev@gpubox`), { kind: "no-address" });
   });
 

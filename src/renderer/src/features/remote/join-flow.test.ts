@@ -1,6 +1,3 @@
-/**
- * 添加互联电脑的四步（join-flow.ts）：哪一步是现在、每一步那一行说什么、第 3 步自己再看的节奏、还没加完的那一条。
- */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CloudComputer, CloudProbe } from "../../../../shared/remote-setup.ts";
@@ -205,7 +202,6 @@ describe("还没加完的那一条", () => {
     const notVerified = resumeProgress({ kind: "pending", addition: { ssh: "dev@gpubox", name: "gpubox", fingerprints: [], verified: null } });
     strictEqual(currentStep(notVerified), "verify");
     strictEqual(notVerified.target?.invited, false);
-    // 再探：钥早就加好了 → 第 4 步；主机指纹的记录没了 → 回到第 2 步（有指纹就自动再核对一次）
     strictEqual(currentStep(applyProbe(resumed, up)), "name");
     strictEqual(currentStep(applyProbe(resumed, off("host-key"))), "verify");
     strictEqual(applyProbe(resumed, off("no-key")).verified, "invitation");
