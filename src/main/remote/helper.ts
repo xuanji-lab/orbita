@@ -8,7 +8,7 @@
  * 的边界），python 本来也用不到它们；helper.test.ts 会真跑这份源码，写坏了当场红。
  *
  * 上传与调用见 helper-client.ts：按内容哈希传到 `~/.orbita-shared/bin/helper-<sha12>.py`，
- * 参数是 base64url 的 JSON，输出恒为一行 JSON。
+ * 命令行只有 `--stdin`，请求 JSON 是 stdin 的第一行（后面跟数据体），输出恒为一行 JSON。
  *
  * 安全口径（任务书原话）：所有入参当不可信——会话 id 必须是 UUID、目录必须是绝对路径；
  * 绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰 authorized_keys 一个文件、只追加（邀请同事，authorize-key，2026-12-21），
@@ -20,7 +20,9 @@
 /** 助手源码。改它 = 改哈希 = 服务器上会多一个新文件，旧的留着不碍事 */
 export const HELPER_SOURCE: string = String.raw`#!/usr/bin/env python3
 # Orbita shared-workspace helper. Stdlib only. Invoked as:
-#   python3 helper-<sha>.py <base64url(JSON {cmd, args})>
+#   python3 helper-<sha>.py --stdin
+# stdin: one line of JSON {cmd, args}, then (mirror-push only) the data body.
+# The request never comes on the command line: argv is visible to every account on the server (ps).
 # Always prints exactly one JSON line: {"ok": true, "data": ...} or
 # {"ok": false, "error": {"code": ..., "message": ...}} (exit 1).
 
@@ -54,6 +56,8 @@ MAX_TAIL_READ = 262144
 MAX_TRANSCRIPT_READ = 2097152
 MAX_TURNS_RETURNED = 200
 MAX_DIRS_LISTED = 200
+# stdin 第一行（请求 JSON）的上限：提示词上限 65536 字符，utf-8 加 JSON 转义也远小于此
+MAX_REQUEST_LINE = 1048576
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 # 这一轮的模型与思考档（进 claude 的 argv）：与客户端契约同一个形状 / 同一份档位；不给 = 云电脑的默认
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-\[\]]{0,63}$")
@@ -3046,15 +3050,18 @@ def main():
         if len(sys.argv) != 4:
             sys.exit(2)
         sys.exit(cmd_run(sys.argv[2], sys.argv[3]))
-    if len(sys.argv) != 2:
-        emit_fail("bad-invocation", "expected exactly one base64url argument")
+    if sys.argv[1:] != ["--stdin"]:
+        # 请求只认 stdin：命令行对同机所有账号可见（ps），请求里有人写的字（提示词、留言、名字）
+        emit_fail("bad-invocation", "expected --stdin; the request comes on stdin, never on the command line")
     harden_permissions(os.path.expanduser("~"))
+    # 第一行是请求；之后的字节是数据体（mirror-push），留在 sys.stdin.buffer 里给它读
+    line = sys.stdin.buffer.readline(MAX_REQUEST_LINE + 1)
+    if not line.endswith(b"\n"):
+        emit_fail("bad-invocation", "stdin must start with one request line (at most " + str(MAX_REQUEST_LINE) + " bytes)")
     try:
-        payload = sys.argv[1]
-        payload += "=" * (-len(payload) % 4)
-        request = json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
-    except (ValueError, binascii.Error, UnicodeDecodeError, UnicodeEncodeError):
-        emit_fail("bad-invocation", "argument is not base64url JSON")
+        request = json.loads(line.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        emit_fail("bad-invocation", "request line is not JSON")
     if not isinstance(request, dict):
         emit_fail("bad-invocation", "request is not an object")
     cmd = request.get("cmd")
@@ -3086,7 +3093,7 @@ def main():
         "host-keys": cmd_host_keys,
     }
     if cmd == "mirror-push":
-        # 数据体走 stdin（argv 有单参数长度上限）；超上限整批拒
+        # 数据体是 stdin 里请求那一行之后的全部字节；超上限整批拒
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
         if len(data) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")

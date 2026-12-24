@@ -5,6 +5,7 @@ import type { RemoteConfig, RemoteHostConfig } from "./config.ts";
 import { downgradeStaleWaiting, syncRemote, STALE_WAITING_MS } from "./source.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 import { NO_NOTES } from "./notes.ts";
+import { helperRequestOf } from "./test-rig.ts";
 
 const NOW = 1_800_000_000_000;
 /** 我在 gpubox 上的身份；labbox 上是另一个、互不相干的 id（身份按云电脑各算各的） */
@@ -35,7 +36,7 @@ function workspace(dir: string, sessions: Record<string, unknown>[], overrides: 
   return { id: `ws-${dir.length}`, dir, name: dir.slice(dir.lastIndexOf("/") + 1), missing: false, sessions, ...overrides };
 }
 
-/** 假执行器：认得 ensureHelper 的 test -f / 上传，与 python3 助手调用（解 base64url 分发） */
+/** 假执行器：认得 ensureHelper 的 test -f / 上传，与 python3 助手调用（按 stdin 第一行的请求分发） */
 function fakeExecutor(handlers: {
   list?: (target: string, args: Record<string, unknown>) => SshExecResult;
 }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; calls: string[] } {
@@ -44,9 +45,8 @@ function fakeExecutor(handlers: {
     calls.push(`${request.target} :: ${request.command.slice(0, 60)}`);
     if (request.command.startsWith("test -f")) return Promise.resolve(okResult(null));
     if (request.command.startsWith("mkdir -p")) return Promise.resolve(okResult(null));
-    if (request.command.startsWith("python3 ")) {
-      const encoded = /'([A-Za-z0-9_-]+={0,2})'/.exec(request.command)?.[1] ?? "";
-      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string; args: Record<string, unknown> };
+    const payload = helperRequestOf(request);
+    if (payload !== null) {
       if (payload.cmd === "list") {
         return Promise.resolve(handlers.list?.(request.target, payload.args) ?? okResult({ workspaces: [], me: null }));
       }

@@ -34,7 +34,7 @@ import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/t
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
-import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, staleLine, staleNoticeWorkspaces, type SectionNote } from "./remote-groups.ts";
+import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { TASK_REF_MIME, taskRefPayload } from "@shared/task-ref";
 import {
   type AppMode,
@@ -121,7 +121,7 @@ function filterEmptyText(
 export interface RemoteChatNav {
   activeId: string | null;
   onOpen: (target: RemoteChatTarget) => void;
-  /** 回到本地会话（点了本地会话行）：主对话区收起远程会话 */
+  /** 回到本地会话（点了本地会话行）：主对话区收起远程会话与同伴页 */
   onClose: () => void;
   /** 快照里打开着的那条的标题变了（新开的会话发出第一句后有了标题）：主对话区的胶囊跟着换 */
   onTitle: (sessionId: string, title: string) => void;
@@ -277,10 +277,17 @@ export function Sidebar(props: {
   const anyRunning = session.sessions.some((meta) => session.phaseOf(meta.id) !== "idle");
 
   const width = props.width;
-  /** 高亮哪一条：盖着别的面时谁也不高亮；否则在看历史就是那条，不然是活着的那条 */
-  // 主对话区开着远程会话时本地会话行都不亮（亮的是共享工作区里那一行）
-  const openId =
-    props.overlay !== null || props.remoteChat.activeId !== null ? null : (session.sessionId ?? session.opened?.id ?? null);
+  /**
+   * 高亮哪一行（sidebarActive）：盖着别的面时谁也不亮；主对话区开着远程会话或同伴页时本地会话行都不亮
+   * （亮的是共享工作区节里那一行）；否则在看历史就是那条，不然是活着的那条
+   */
+  const active = sidebarActive({
+    overlay: props.overlay,
+    remoteChat: props.remoteChat.activeId,
+    teammates: props.remoteChat.teammatesActive,
+    local: session.sessionId ?? session.opened?.id ?? null,
+  });
+  const openId = active.local;
   /**
    * 打开的会话落在收着的工作区组里（工作区默认折叠：从首页卡片 / 引用跳转等入口打开时
    * 常见），就把那组展开——不然左栏没有一行是高亮的，用户看不出自己在哪。
@@ -848,6 +855,7 @@ export function Sidebar(props: {
             {remote !== null && (remote !== "loading" || remoteSlow) && !filtered && (
               <SharedSection
                 chat={props.remoteChat}
+                active={active}
                 nav={sectionNavKey({
                   overlay: props.overlay,
                   remoteChat: props.remoteChat.activeId,
@@ -1519,8 +1527,10 @@ function SharedSection(props: {
   groups: SidebarGroupState;
   onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
   onRetry: (ref: { host: string; dir: string }) => Promise<void>;
-  /** 主对话区正开着哪条远程会话（行高亮）与打开 / 新开它 */
+  /** 主对话区正开着哪条远程会话（标题、滚进视野）与打开 / 新开它 */
   chat: RemoteChatNav;
+  /** 侧栏亮哪一行（sidebarActive）：行高亮只认它，主区放着别的时节里一行都不亮 */
+  active: SidebarActive;
   /** 新建 / 移除共享工作区之后：重读一次快照，让这一组出现 / 消失 */
   onChanged: () => void;
   /** 一台云电脑都没配时「+」去设置 › 云电脑 */
@@ -1652,6 +1662,7 @@ function SharedSection(props: {
                 onGroups={props.onGroups}
                 onRetry={() => props.onRetry({ host: shared.host, dir: shared.dir })}
                 chat={props.chat}
+                active={props.active}
                 fixture={snapshot.fixture === true}
                 onRemoved={props.onChanged}
                 onNote={setNote}
@@ -1682,6 +1693,8 @@ function SharedWorkspaceGroup(props: {
   onGroups: (update: (current: SidebarGroupState) => SidebarGroupState) => void;
   onRetry: () => Promise<void>;
   chat: RemoteChatNav;
+  /** 侧栏亮哪一行（sidebarActive） */
+  active: SidebarActive;
   /** 快照是开发用合成数据 */
   fixture: boolean;
   /** 从名单里移除之后（重读快照） */
@@ -1725,12 +1738,12 @@ function SharedWorkspaceGroup(props: {
   const mine = me === null ? null : myRows(workspace.sessions, me);
   const summary = me === null ? null : teammatesSummary(workspace, me);
   const teammatesText = summary === null ? null : teammatesRowText(summary, t);
-  const teammatesActive = props.chat.teammatesActive?.host === workspace.host && props.chat.teammatesActive.workspaceId === workspace.id;
+  const teammatesActive = props.active.teammates?.host === workspace.host && props.active.teammates.workspaceId === workspace.id;
   const openTeammates = (tab?: "notes"): void => props.chat.onOpenTeammates(workspace.host, workspace.id, tab);
   /** 「我的全部 N 条」展开着（不记住：每次都从收着开始，同本地侧栏的已归档） */
   const [allMine, setAllMine] = useState(false);
   // 打开着的那条在「全部」里、而「全部」收着：单独补在三条下面（同 visibleWithOpen：不然高亮的那行藏着）
-  const openedRest = mine === null || allMine || props.chat.activeId === null ? undefined : mine.rest.find((s) => s.id === props.chat.activeId);
+  const openedRest = mine === null || allMine || props.active.remote === null ? undefined : mine.rest.find((s) => s.id === props.active.remote);
   /** 同步旧了（超过 2 分钟）才在主机标记上写多久前；在线且新鲜时只是一个主机名 */
   const stale = conn.status === "online" && now - conn.syncedAt > 2 * 60_000;
   const hostTitle =
@@ -1762,7 +1775,7 @@ function SharedWorkspaceGroup(props: {
           icon={null}
           label={session.title}
           hint={hint}
-          active={session.id === props.chat.activeId}
+          active={session.id === props.active.remote}
           bar={pie ?? undefined}
           barTitle={state}
           onClick={() => openChat(session)}

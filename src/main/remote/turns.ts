@@ -5,7 +5,9 @@
  * 界面来接时直接用这三个函数。回合在服务器上脱离 ssh 存活（包装进程 + 进程组），
  * 断线重连后用 tailTurn 按偏移续读。
  *
- * 提示词不进远端命令行（ps 对同机其他用户可见）：走 0600 的 payload 文件 + claude 的 stdin。
+ * 提示词不进任何命令行（ps 对同机其他用户可见）：客户端到助手走 ssh 的 stdin（helper-client 的 helperStdin，
+ * 远端命令串只有助手路径与 --stdin，本机 ssh 的命令行也是这一串）；助手到 claude 走 0600 的 payload 文件
+ * （runs/<会话>/<回合>.json，只有共享账号读得到）+ claude 的 stdin。helper-stdin.test.ts 把这两段都测住。
  */
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";

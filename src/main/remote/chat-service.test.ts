@@ -6,7 +6,7 @@ import type { RemoteAuthor, RemoteSessionSummary, RemoteSnapshot, RemoteTranscri
 import { RemoteChatService, parseTurnFailure } from "./chat-service.ts";
 import type { RemoteConfig } from "./config.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
-import { installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, installFakeClaude, makeTestRig, nameOnRig, sleep, testPersonId, waitFor, type TestRig } from "./test-rig.ts";
 import { NO_NOTES } from "./notes.ts";
 
 const SID = "aaaaaaaa-2222-4222-8222-aaaaaaaaaaaa";
@@ -181,14 +181,11 @@ describe("RemoteChatService 发话 / 停", () => {
   test("选的模型与思考档原样交到助手的 start、进 claude 的 argv；没选两个字段都不出现", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
-      // 记下每次助手调用的命令（payload 是 argv 里的 base64url JSON），只看 start
+      // 记下每次助手调用的请求（stdin 第一行），只看 start
       const starts: Record<string, unknown>[] = [];
       const exec: typeof rig.rig.exec = (request) => {
-        const encoded = /python3 "[^"]+" '?([A-Za-z0-9_-]+)'?$/.exec(request.command)?.[1];
-        if (encoded !== undefined) {
-          const payload: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-          if (typeof payload === "object" && payload !== null && Reflect.get(payload, "cmd") === "start") starts.push(Reflect.get(payload, "args") as Record<string, unknown>);
-        }
+        const payload = helperRequestOf(request);
+        if (payload?.cmd === "start") starts.push(payload.args);
         return rig.rig.exec(request);
       };
       const chat = new RemoteChatService({

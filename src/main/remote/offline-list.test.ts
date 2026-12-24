@@ -19,6 +19,7 @@ import { RemoteNotesService } from "./notes.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecRequest, SshExecResult } from "./ssh-exec.ts";
 import { ViewCache, type ViewCacheKey } from "./view-cache.ts";
+import { helperRequestOf } from "./test-rig.ts";
 
 const ME = { id: "a".repeat(32), name: "Alex Lin" };
 const SAM = { id: "b".repeat(32), name: "Sam Lee" };
@@ -114,11 +115,7 @@ function fakeCloud(cloud: { online: boolean; list: () => Record<string, unknown>
   return (request) => {
     if (!cloud.online) return Promise.resolve(TIMEOUT);
     if (request.command.startsWith("test -f") || request.command.startsWith("mkdir -p")) return Promise.resolve(okResult(null));
-    if (request.command.startsWith("python3 ")) {
-      const encoded = /'([A-Za-z0-9_-]+={0,2})'/.exec(request.command)?.[1] ?? "";
-      const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { cmd: string };
-      if (payload.cmd === "list") return Promise.resolve(okResult(cloud.list()));
-    }
+    if (helperRequestOf(request)?.cmd === "list") return Promise.resolve(okResult(cloud.list()));
     return Promise.resolve({ code: 2, stdout: "", stderr: "假执行器不认识", timedOut: false, spawnError: null });
   };
 }

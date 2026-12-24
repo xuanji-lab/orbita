@@ -29,6 +29,34 @@ export interface TestRig {
   cleanup: () => Promise<void>;
 }
 
+/** 远端命令串里引用助手的只许这三种形状：探测、上传、`--stdin` 调用。请求（含人写的字）一个字节都不许进命令行 */
+const HELPER_PATH = String.raw`"\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py"`;
+const HELPER_COMMAND_SHAPES: readonly RegExp[] = [
+  new RegExp(`^test -f ${HELPER_PATH}$`),
+  new RegExp(String.raw`^mkdir -p "\$HOME/\.orbita-shared/bin" && cat > "\$HOME/\.orbita-shared/bin/helper-[0-9a-f]{12}\.py\.[0-9a-f]{8}\.tmp" && mv "[^"]+" ${HELPER_PATH}$`),
+  new RegExp(`^python3 ${HELPER_PATH} --stdin$`),
+];
+
+/** 命令串引用了助手却不是上面三种形状 = 请求漏到了命令行上（ps 对同机所有账号可见）：当场抛 */
+export function assertNoRequestOnCommandLine(command: string): void {
+  if (!command.includes("helper-")) return;
+  if (HELPER_COMMAND_SHAPES.some((shape) => shape.test(command))) return;
+  throw new Error(`helper command line carries more than the helper path: ${command.slice(0, 200)}`);
+}
+
+/** 助手调用的请求（stdin 第一行的 JSON）；不是助手调用回 null。假执行器按它分发 */
+export function helperRequestOf(request: { command: string; stdin?: string }): { cmd: string; args: Record<string, unknown> } | null {
+  if (!/^python3 "[^"]+" --stdin$/.test(request.command) || request.stdin === undefined) return null;
+  const newline = request.stdin.indexOf("\n");
+  if (newline < 0) return null;
+  const parsed: unknown = JSON.parse(request.stdin.slice(0, newline));
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const cmd = Reflect.get(parsed, "cmd");
+  const args = Reflect.get(parsed, "args");
+  if (typeof cmd !== "string" || typeof args !== "object" || args === null) return null;
+  return { cmd, args: args as Record<string, unknown> };
+}
+
 export async function makeTestRig(extraEnv: Record<string, string> = {}): Promise<TestRig> {
   const root = await mkdtemp(join(tmpdir(), "orbita-turns-test-"));
   const home = join(root, "home");
@@ -37,9 +65,13 @@ export async function makeTestRig(extraEnv: Record<string, string> = {}): Promis
   await mkdir(fakeBin, { recursive: true });
   let calls = 0;
   const env = { PATH: `${fakeBin}:/usr/bin:/bin:/opt/homebrew/bin`, HOME: home, ...extraEnv };
-  const stream: SshStreamer = (request) => spawnLineStream("sh", ["-c", `${request.command}; exit $?`], { env }, request);
+  const stream: SshStreamer = (request) => {
+    assertNoRequestOnCommandLine(request.command);
+    return spawnLineStream("sh", ["-c", `${request.command}; exit $?`], { env }, request);
+  };
   const exec = (request: SshExecRequest): Promise<SshExecResult> => {
     calls += 1;
+    assertNoRequestOnCommandLine(request.command);
     return new Promise((resolve, reject) => {
       const child = spawn("sh", ["-c", request.command], { env });
       let stdout = "";

@@ -42,9 +42,8 @@ interface HelperReply {
 }
 
 function runHelper(payload: unknown, env: Record<string, string> = {}): Promise<HelperReply> {
-  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   return new Promise((resolve, reject) => {
-    const child = spawn("python3", [helperPath, encoded], {
+    const child = spawn("python3", [helperPath, "--stdin"], {
       env: { PATH: `${fakeBin}:/usr/bin:/bin:/opt/homebrew/bin`, HOME: home, ...env },
     });
     let stdout = "";
@@ -62,6 +61,8 @@ function runHelper(payload: unknown, env: Record<string, string> = {}): Promise<
       }
       resolve({ code, json, raw: `${stdout}\n${stderr}` });
     });
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(`${JSON.stringify(payload)}\n`);
   });
 }
 
@@ -475,17 +476,32 @@ describe("helper list", () => {
     assert.equal((await stat(join(shared, "runs", SID_A, "t1.ndjson"))).mode & 0o777, 0o600);
   });
 
-  test("坏调用：非 base64 / 未知命令 → ok:false，退出码 1", async () => {
-    const bad = await new Promise<HelperReply>((resolve, reject) => {
-      const child = spawn("python3", [helperPath, "!!!not-base64!!!"], { env: { PATH: "/usr/bin:/bin", HOME: home } });
-      let stdout = "";
-      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
-      child.on("error", reject);
-      child.on("close", (code) => resolve({ code, json: JSON.parse(stdout) as HelperReply["json"], raw: stdout }));
-    });
-    assert.equal(bad.code, 1);
-    assert.equal(bad.json?.ok, false);
-    assert.equal(bad.json?.error?.code, "bad-invocation");
+  test("坏调用：请求放在命令行 / stdin 第一行不是 JSON / 没有换行 / 未知命令 → ok:false，退出码 1", async () => {
+    const invoke = (argv: string[], stdin: string): Promise<HelperReply> =>
+      new Promise<HelperReply>((resolve, reject) => {
+        const child = spawn("python3", [helperPath, ...argv], { env: { PATH: "/usr/bin:/bin", HOME: home } });
+        let stdout = "";
+        child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, json: JSON.parse(stdout) as HelperReply["json"], raw: stdout }));
+        child.stdin.on("error", () => undefined);
+        child.stdin.end(stdin);
+      });
+    // 老客户端的调法（base64url 的请求放在 argv）：新助手不认，请求只能走 stdin
+    const oldStyle = Buffer.from(JSON.stringify({ cmd: "whoami", args: {} }), "utf8").toString("base64url");
+    for (const [argv, stdin] of [
+      [[oldStyle], ""],
+      [["!!!not-base64!!!"], ""],
+      [["--stdin", oldStyle], `${JSON.stringify({ cmd: "whoami", args: {} })}\n`],
+      [["--stdin"], "not json\n"],
+      [["--stdin"], JSON.stringify({ cmd: "whoami", args: {} })],
+      [["--stdin"], ""],
+    ] as const) {
+      const bad = await invoke([...argv], stdin);
+      assert.equal(bad.code, 1, JSON.stringify(argv));
+      assert.equal(bad.json?.ok, false);
+      assert.equal(bad.json?.error?.code, "bad-invocation", JSON.stringify([argv, stdin]));
+    }
     const unknown = await runHelper({ cmd: "rm-rf", args: {} });
     assert.equal(unknown.code, 1);
     assert.equal(unknown.json?.error?.code, "unknown-command");

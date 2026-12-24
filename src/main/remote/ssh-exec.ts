@@ -265,6 +265,8 @@ export interface SshStreamRequest {
   target: string;
   /** 远端命令串（动态部分必须已用 quotePosix 包好） */
   command: string;
+  /** 连上就写进 stdin 的字节（助手的请求行）；写完不关——stdin 一直开着，远端靠它的 EOF 发现对端没了 */
+  stdin?: string;
   /** stdout 的每一个完整行（不含换行符）；半行攒到换行再给 */
   onLine: (line: string) => void;
   /** 进程退出（自己退、被 kill、spawn 失败都走这里，恰好一次） */
@@ -324,7 +326,7 @@ function installExitHook(): void {
 /**
  * 起一个长驻子进程并逐行回调 stdout（系统 ssh 与测试台共用这一份，测试走的就是生产的分行与 kill 逻辑）。
  *
- * stdin 一直开着、从不写：远端 follow 靠「stdin 读到 EOF」知道对端没了（ssh 没有 TTY 时远端收不到
+ * stdin 一直开着、除了开头那一段请求（request.stdin）不再写：远端 follow 靠「stdin 读到 EOF」知道对端没了（ssh 没有 TTY 时远端收不到
  * SIGHUP）。本机这端不论怎么没的——我们 kill、Orbita 正常退出、主进程崩溃——管道写端都会关，
  * ssh 把 EOF 转给远端，远端 follow 当场退出。
  */
@@ -332,7 +334,7 @@ export function spawnLineStream(
   file: string,
   args: readonly string[],
   options: SpawnOptions,
-  request: Pick<SshStreamRequest, "onLine" | "onExit">,
+  request: Pick<SshStreamRequest, "onLine" | "onExit" | "stdin">,
 ): SshStream {
   installExitHook();
   let killed = false;
@@ -398,6 +400,7 @@ export function spawnLineStream(
     stderr = (stderr + chunk.toString("utf8")).slice(-STREAM_STDERR_TAIL);
   });
   child.stdin?.on("error", () => undefined); // 远端早退时写端 EPIPE：结果看退出
+  if (request.stdin !== undefined && request.stdin !== "") child.stdin?.write(request.stdin);
   child.on("error", (error) => {
     spawnError = error.message;
     finish(null, null);

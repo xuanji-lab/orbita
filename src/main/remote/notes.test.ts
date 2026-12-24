@@ -15,7 +15,7 @@ import { callHelper, ensureHelper, HelperCallError } from "./helper-client.ts";
 import { NotesSeenStore, parseHelperNotes, RemoteNotesService, seenKey, withSeen, workspaceNotes } from "./notes.ts";
 import { RemoteService } from "./service.ts";
 import type { SshExecutor } from "./ssh-exec.ts";
-import { makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
+import { helperRequestOf, makeTestRig, nameOnRig, testPersonId, type TestRig } from "./test-rig.ts";
 import { addRemoteWorkspace } from "./workspaces.ts";
 
 const ME = testPersonId("a");
@@ -487,10 +487,9 @@ describe("主进程：看过记在本机", () => {
       const exec: SshExecutor = async (request) => {
         if (request.command.startsWith("test -f")) return { code: 0, stdout: "", stderr: "", timedOut: false, spawnError: null };
         listCalls += 1;
-        const encoded = /'([A-Za-z0-9_-]+)'/.exec(request.command)?.[1] ?? "";
-        const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as { args: { notesSig?: string } };
-        sentSigs.push(payload.args.notesSig);
-        const notes = payload.args.notesSig === "1:2:3" ? { sig: "1:2:3", unchanged: true } : { sig: "1:2:3", items: [note], truncated: false };
+        const sig = helperRequestOf(request)?.args.notesSig;
+        sentSigs.push(sig);
+        const notes = sig === "1:2:3" ? { sig: "1:2:3", unchanged: true } : { sig: "1:2:3", items: [note], truncated: false };
         const data = {
           workspaces: [{ id: "ws-0123456789ab", dir: "/proj", name: "p", missing: false, sessions: [], mirrors: [] }],
           me: { id: ME, name: "Alex" },
