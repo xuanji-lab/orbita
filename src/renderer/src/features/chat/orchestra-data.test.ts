@@ -79,8 +79,8 @@ describe("编排面板的树：列出这个工作区的全部 session", () => {
     assert.equal(tree.recent[0]?.children.length, 40);
   });
 
-  test("归档的、自动化开出来没转正的不列；主目录只列不属于任何工作区的", () => {
-    const sessions = [meta("arch", { archived: true }), meta("auto", { automationId: "x" }), meta("promoted", { automationId: "x", promoted: true }), meta("home", { workspaceId: null })];
+  test("归档的、聊天、自动化开出来没转正的不列；主目录只列不属于任何工作区的", () => {
+    const sessions = [meta("arch", { archived: true }), meta("auto", { automationId: "x" }), meta("promoted", { automationId: "x", promoted: true }), meta("home", { workspaceId: null }), meta("chat", { workspaceId: null, kind: "chat" })];
     assert.deepEqual(orchestraTree({ sessions, workspaceId: "ws", stateOf: none, now: NOW }).recent.map((n) => n.meta.id), ["promoted"]);
     assert.deepEqual(orchestraTree({ sessions, workspaceId: null, stateOf: none, now: NOW }).recent.map((n) => n.meta.id), ["home"]);
   });

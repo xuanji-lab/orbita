@@ -38,7 +38,7 @@ describe("scopeGalaxy —— 真实会话 → 星系", () => {
     assert.equal(layoutGalaxy(galaxy.spec).expectedOrbit !== null, true);
   });
 
-  test("行星 = 子会话 + 在跑 / 等你的根会话；其余根会话进碎石带；别的工作区、归档、未转正的自动化不算", () => {
+  test("行星 = 子会话 + 在跑 / 等你的根会话；其余根会话进碎石带；别的工作区、归档、聊天、未转正的自动化不算", () => {
     const sessions = [
       meta({ id: "a", updatedAt: 10 }),
       meta({ id: "b", updatedAt: 20 }),
@@ -48,6 +48,7 @@ describe("scopeGalaxy —— 真实会话 → 星系", () => {
       meta({ id: "old", updatedAt: 60, archived: true }),
       meta({ id: "auto", updatedAt: 70, automationId: "x" }),
       meta({ id: "other-child", updatedAt: 80, parentId: "other" }),
+      meta({ id: "chat", updatedAt: 90, kind: "chat" }),
     ];
     const galaxy = scopeGalaxy({ sessions, workspaceId: "ws", now: 100_000, stateOf: states({ b: "running", c: "done" }), starMass: 620, designedPlanet: null });
     assert.deepEqual(galaxy.planetIds, ["b", "a-child"]);
