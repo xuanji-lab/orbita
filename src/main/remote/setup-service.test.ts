@@ -1028,3 +1028,123 @@ describe("管理员与成员名单（真助手）", () => {
     }
   });
 });
+
+describe("起好名字才加上（addNamed，2026-12-24）", () => {
+  test("起一个新名字：云电脑上的名册与本机 remote.json 一起有了，me 记下；之前 remote.json 里什么都没有", async () => {
+    const rig = await makeRig();
+    try {
+      assert.equal(await loadRemoteConfig(rig.configPath), null);
+      const probe = await rig.setup.probe({ draft: { name: "gpubox", ssh: "local", claudeConfigDir: null } });
+      assert.ok(probe.reachable);
+      assert.equal(await loadRemoteConfig(rig.configPath), null); // 探测草稿不落盘
+      const result = await rig.setup.addNamed({ draft: { name: "gpubox", ssh: "local", claudeConfigDir: null }, identity: { name: " 小林 " } });
+      assert.ok(result.ok, JSON.stringify(result));
+      const [computer] = result.settings.computers;
+      assert.equal(computer?.name, "gpubox");
+      assert.equal(computer?.me?.name, "小林");
+      assert.match(computer?.me?.id ?? "", /^[0-9a-f]{32}$/);
+      assert.deepEqual((await loadRemoteConfig(rig.configPath))?.hosts.map((h) => h.me), [computer?.me]);
+      const after = await rig.setup.probe({ id: computer?.id ?? "" });
+      assert.ok(after.reachable);
+      assert.deepEqual(after.me, computer?.me);
+      assert.equal(rig.syncs(), 1);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("名字被占：回 taken，remote.json 一个字节都不写；换一个就加上", async () => {
+    const rig = await makeRig();
+    try {
+      await nameOnRig(rig.rig, testPersonId("b"), "Sam Lee");
+      const draft = { name: "gpubox", ssh: "local", claudeConfigDir: null };
+      const taken = await rig.setup.addNamed({ draft, identity: { name: "sam lee" } });
+      assert.ok(!taken.ok && taken.failure === "taken", JSON.stringify(taken));
+      assert.equal(await loadRemoteConfig(rig.configPath), null);
+      const ok = await rig.setup.addNamed({ draft, identity: { name: "Alex" } });
+      assert.ok(ok.ok);
+      assert.equal(ok.settings.computers.length, 1);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("「这是我」：认领名册里已有的 id；认领不在的 → not-found，什么都不写", async () => {
+    const rig = await makeRig();
+    try {
+      await nameOnRig(rig.rig, testPersonId("a"), "Alex Lin");
+      const draft = { name: "gpubox", ssh: "local", claudeConfigDir: null };
+      const ghost = await rig.setup.addNamed({ draft, identity: { personId: testPersonId("9") } });
+      assert.ok(!ghost.ok && ghost.failure === "not-found");
+      assert.equal(await loadRemoteConfig(rig.configPath), null);
+      const adopted = await rig.setup.addNamed({ draft, identity: { personId: testPersonId("a") } });
+      assert.ok(adopted.ok, JSON.stringify(adopted));
+      assert.deepEqual(adopted.settings.computers[0]?.me, { id: testPersonId("a"), name: "Alex Lin" });
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("「这是我」：助手回来的 me 换了一个人（id 不是认领的那个）：不认，回 not-found，remote.json 什么都不写", async () => {
+    const rig = await makeRig();
+    try {
+      await nameOnRig(rig.rig, testPersonId("a"), "Alex Lin");
+      await nameOnRig(rig.rig, testPersonId("b"), "Sam Lee");
+      // 扮演答错人的助手：whoami 的回答里把 a 换成 b（名册里真有 b，只是不是问的那个）
+      const exec = async (request: SshExecRequest): Promise<SshExecResult> => {
+        const result = await rig.rig.exec(request);
+        return request.stdin?.includes('"whoami"') === true ? { ...result, stdout: result.stdout.replaceAll(testPersonId("a"), testPersonId("b")).replaceAll("Alex Lin", "Sam Lee") } : result;
+      };
+      const setup = new CloudSetupService({ configPath: rig.configPath, exec, requestSidebarSync: () => undefined });
+      const result = await setup.addNamed({ draft: { name: "gpubox", ssh: "local", claudeConfigDir: null }, identity: { personId: testPersonId("a") } });
+      assert.ok(!result.ok && result.failure === "not-found", JSON.stringify(result));
+      assert.equal(await loadRemoteConfig(rig.configPath), null);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("起名与「这是我」都报上本机公钥（同 setName / adopt）：助手那一次调用带着 keys，名册里记在我名下", async () => {
+    const rig = await makeRig();
+    try {
+      const mine = fakeKey(5);
+      const sent: { cmd: string; keys: unknown }[] = [];
+      const exec = (request: SshExecRequest): Promise<SshExecResult> => {
+        const payload = /\{"cmd".*\}/.exec(request.stdin ?? "")?.[0];
+        if (payload !== undefined) {
+          const parsed = JSON.parse(payload) as { cmd: string; args?: { keys?: unknown } };
+          sent.push({ cmd: parsed.cmd, keys: parsed.args?.keys });
+        }
+        return rig.rig.exec(request);
+      };
+      const make = (configPath: string): CloudSetupService =>
+        new CloudSetupService({ configPath, exec, requestSidebarSync: () => undefined, localKeys: () => Promise.resolve([`${mine} alex@laptop`]) });
+      const draft = { name: "gpubox", ssh: "local", claudeConfigDir: null };
+      const named = await make(rig.configPath).addNamed({ draft, identity: { name: "Alex" } });
+      assert.ok(named.ok, JSON.stringify(named));
+      assert.deepEqual(sent.filter((call) => call.cmd === "name-set").map((call) => call.keys), [[mine]]);
+      const me = named.settings.computers[0]?.me?.id ?? "";
+      // 另一台设备（另一份 remote.json）认领同一个人：whoami 也带着 keys
+      sent.length = 0;
+      const adopted = await make(join(rig.rig.root, "other", "remote.json")).addNamed({ draft, identity: { personId: me } });
+      assert.ok(adopted.ok, JSON.stringify(adopted));
+      assert.deepEqual(sent.filter((call) => call.cmd === "whoami").map((call) => call.keys), [[mine]]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+
+  test("这个地址已经加过了（22 与不写同一个）：不重复加；显示名撞了已有的：加 -2，不丢云电脑上已经起好的名字", async () => {
+    const rig = await makeRig();
+    try {
+      await rig.setup.add({ name: "gpubox", ssh: "elsewhere", claudeConfigDir: null });
+      const dup = await rig.setup.addNamed({ draft: { name: "x", ssh: "elsewhere:22", claudeConfigDir: null }, identity: { name: "Alex" } });
+      assert.ok(!dup.ok && dup.failure === "invalid", JSON.stringify(dup));
+      const added = await rig.setup.addNamed({ draft: { name: "gpubox", ssh: "local", claudeConfigDir: null }, identity: { name: "Alex" } });
+      assert.ok(added.ok, JSON.stringify(added));
+      assert.deepEqual(added.settings.computers.map((c) => c.name), ["gpubox", "gpubox-2"]);
+    } finally {
+      await rig.rig.cleanup();
+    }
+  });
+});

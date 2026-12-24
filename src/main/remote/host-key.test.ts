@@ -376,6 +376,185 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
   }
 });
 
+describe("按邀请里的指纹确认（2026-12-24）：比的是这一次读出来的那一把，记下的也正是它", () => {
+  it("邀请里写着几把（ed25519、ecdsa、rsa），读出来的是其中一把：记下它，与人点确认时一模一样", async () => {
+    const { userFile, ssh, service } = await setup("invite-match");
+    const ed = hostKey("ed25519", root);
+    const ecdsa = hostKey("ecdsa", root);
+    const rsa = hostKey("rsa", root);
+    ssh.present(ecdsa.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    deepStrictEqual(await service.trust(scan.key.token, [ed.fingerprint, ecdsa.fingerprint, rsa.fingerprint]), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${ecdsa.line}\n`);
+  });
+
+  it("对不上：什么都不写、token 作废；原话里写着读出来的与邀请里的", async () => {
+    const { userFile, ssh, service } = await setup("invite-mismatch");
+    const real = hostKey("ed25519", root);
+    const invited = hostKey("ed25519", root);
+    ssh.present(real.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    const result = await service.trust(scan.key.token, [invited.fingerprint]);
+    ok(!result.ok && result.failure === "mismatch", JSON.stringify(result));
+    ok(result.detail.includes(real.fingerprint) && result.detail.includes(invited.fingerprint), result.detail);
+    await rejects(readFile(userFile, "utf8"), /ENOENT/);
+    const again = await service.trust(scan.key.token);
+    deepStrictEqual(again.ok ? "ok" : again.failure, "expired");
+  });
+
+  it("读完之后对方换了钥、邀请里写的正是新的那把：仍是 mismatch——比的是读出来的那一把，不是邀请自己，也不重新连", async () => {
+    const { userFile, ssh, service } = await setup("invite-swap");
+    const a = hostKey("ed25519", root);
+    const b = hostKey("ed25519", root);
+    ssh.present(a.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    ssh.present(b.line);
+    const fetches = ssh.fetchArgs().length;
+    const result = await service.trust(scan.key.token, [b.fingerprint]);
+    deepStrictEqual(result.ok ? "ok" : result.failure, "mismatch");
+    strictEqual(ssh.fetchArgs().length, fetches);
+    await rejects(readFile(userFile, "utf8"), /ENOENT/);
+  });
+
+  it("邀请里的指纹是空列表：不是「不核对」——对不上、什么都不写、token 作废", async () => {
+    const { userFile, ssh, service } = await setup("invite-empty");
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    const result = await service.trust(scan.key.token, []);
+    deepStrictEqual(result.ok ? "ok" : result.failure, "mismatch");
+    await rejects(readFile(userFile, "utf8"), /ENOENT/);
+    const again = await service.trust(scan.key.token);
+    deepStrictEqual(again.ok ? "ok" : again.failure, "expired");
+  });
+
+  it("只差一点的都不算：少一个字符（前缀）、改一个字符、大小写不同、前缀小写", async () => {
+    const key = hostKey("ed25519", root);
+    const body = key.fingerprint.slice("SHA256:".length);
+    const last = body.slice(-1);
+    const near = [
+      key.fingerprint.slice(0, -1),
+      `${key.fingerprint.slice(0, -1)}${last === "A" ? "E" : "A"}`,
+      `SHA256:${body.toLowerCase() === body ? body.toUpperCase() : body.toLowerCase()}`,
+      `sha256:${body}`,
+      `${key.fingerprint} `,
+    ];
+    for (const [index, candidate] of near.entries()) {
+      const { userFile, ssh, service } = await setup(`invite-near-${String(index)}`);
+      ssh.present(key.line);
+      const scan = await service.scan("dev@gpubox");
+      ok(scan.ok);
+      const result = await service.trust(scan.key.token, [candidate]);
+      deepStrictEqual(result.ok ? "ok" : result.failure, "mismatch", candidate);
+      await rejects(readFile(userFile, "utf8"), /ENOENT/);
+    }
+  });
+});
+
+describe("邀请里的指纹也比本机早就记着的那几把（2026-12-24）：只读 known_hosts，不连主机、不写", () => {
+  /** 一份自己的 ssh -G 输出（端口、别名可换）；known_hosts 内容由各个用例自己写 */
+  async function recordedSetup(name: string, opts: { port?: number; alias?: string; user?: string; global?: string } = {}) {
+    const dir = join(root, name);
+    const home = join(dir, "home");
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    const userFile = join(home, ".ssh", "known_hosts");
+    const globalFile = join(dir, "ssh_known_hosts");
+    if (opts.user !== undefined) await writeFile(userFile, opts.user);
+    if (opts.global !== undefined) await writeFile(globalFile, opts.global);
+    const config = [
+      "user dev",
+      "hostname gpubox",
+      `port ${String(opts.port ?? 22)}`,
+      ...(opts.alias === undefined ? [] : [`hostkeyalias ${opts.alias}`]),
+      `globalknownhostsfile ${globalFile}`,
+      `userknownhostsfile ${userFile} ${join(home, ".ssh", "known_hosts2")}`,
+    ].join("\n");
+    const ssh = fakeSsh(config);
+    const service = new HostKeyService({ run: ssh.run, home, tempRoot: dir });
+    return { userFile, ssh, service };
+  }
+
+  it("记着的那一把在邀请里：一致；文件一个字节都不动，也没有发起过连接", async () => {
+    const ed = hostKey("ed25519", root);
+    const other = hostKey("ecdsa", root);
+    const { userFile, ssh, service } = await recordedSetup("rec-match", { user: `gpubox ${ed.line}\n` });
+    deepStrictEqual(await service.recorded("dev@gpubox", [other.fingerprint, ed.fingerprint]), { kind: "match" });
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${ed.line}\n`);
+    strictEqual(ssh.fetchArgs().length, 0);
+  });
+
+  it("记着的那一把不在邀请里：对不上，原话里有记着的与邀请里的；文件不动", async () => {
+    const mine = hostKey("ed25519", root);
+    const invited = hostKey("ed25519", root);
+    const { userFile, service } = await recordedSetup("rec-mismatch", { user: `gpubox ${mine.line}\n` });
+    const result = await service.recorded("dev@gpubox", [invited.fingerprint]);
+    ok(result.kind === "mismatch", JSON.stringify(result));
+    ok(result.detail.includes(mine.fingerprint) && result.detail.includes(invited.fingerprint), result.detail);
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${mine.line}\n`);
+  });
+
+  it("带端口：按 [主机]:端口 找，不拿不带端口的那一行；反过来不带端口的地址也不拿 [主机]:端口 那一行", async () => {
+    const plain = hostKey("ed25519", root);
+    const ported = hostKey("ed25519", root);
+    const user = `gpubox ${plain.line}\n[gpubox]:2201 ${ported.line}\n`;
+    const on2201 = await recordedSetup("rec-port", { port: 2201, user });
+    deepStrictEqual(await on2201.service.recorded("dev@gpubox:2201", [ported.fingerprint]), { kind: "match" });
+    deepStrictEqual((await on2201.service.recorded("dev@gpubox:2201", [plain.fingerprint])).kind, "mismatch");
+    const on22 = await recordedSetup("rec-port-22", { user });
+    deepStrictEqual(await on22.service.recorded("dev@gpubox", [plain.fingerprint]), { kind: "match" });
+    deepStrictEqual((await on22.service.recorded("dev@gpubox", [ported.fingerprint])).kind, "mismatch");
+  });
+
+  it("HostKeyAlias：按别名找（不加端口，同 ssh）", async () => {
+    const key = hostKey("ed25519", root);
+    const { service } = await recordedSetup("rec-alias", { port: 2201, alias: "lab-gpu", user: `lab-gpu ${key.line}\n` });
+    deepStrictEqual(await service.recorded("dev@gpubox:2201", [key.fingerprint]), { kind: "match" });
+  });
+
+  it("散列过的行（HashKnownHosts=yes 写的）：照样认得，一致与对不上都分得清", async () => {
+    const key = hostKey("ed25519", root);
+    const stranger = hostKey("ed25519", root);
+    const { userFile, service } = await recordedSetup("rec-hashed", { user: `gpubox ${key.line}\n` });
+    execFileSync("ssh-keygen", ["-H", "-f", userFile], { stdio: "pipe" });
+    ok((await readFile(userFile, "utf8")).startsWith("|1|"));
+    deepStrictEqual(await service.recorded("dev@gpubox", [key.fingerprint]), { kind: "match" });
+    deepStrictEqual((await service.recorded("dev@gpubox", [stranger.fingerprint])).kind, "mismatch");
+  });
+
+  it("记着不止一种类型：每一把都在邀请里才一致；有一把不在（哪怕另一把在）就是对不上；系统的 known_hosts 也算", async () => {
+    const ed = hostKey("ed25519", root);
+    const rsa = hostKey("rsa", root);
+    const ecdsa = hostKey("ecdsa", root);
+    const both = await recordedSetup("rec-multi", { user: `gpubox ${ed.line}\ngpubox ${rsa.line}\n` });
+    deepStrictEqual(await both.service.recorded("dev@gpubox", [ed.fingerprint, ecdsa.fingerprint, rsa.fingerprint]), { kind: "match" });
+    const partial = await both.service.recorded("dev@gpubox", [ed.fingerprint]);
+    ok(partial.kind === "mismatch" && partial.detail.includes(rsa.fingerprint) && !partial.detail.includes(`recorded for gpubox: ${ed.fingerprint}`), JSON.stringify(partial));
+    const global = await recordedSetup("rec-global", { user: `gpubox ${ed.line}\n`, global: `gpubox ${ecdsa.line}\n` });
+    deepStrictEqual((await global.service.recorded("dev@gpubox", [ed.fingerprint])).kind, "mismatch");
+    deepStrictEqual(await global.service.recorded("dev@gpubox", [ed.fingerprint, ecdsa.fingerprint]), { kind: "match" });
+  });
+
+  it("读不出记着的是哪一把：unknown（不说一致）——没有文件、只有证书颁发者那种行、ssh -G 失败", async () => {
+    const key = hostKey("ed25519", root);
+    const none = await recordedSetup("rec-none");
+    deepStrictEqual((await none.service.recorded("dev@gpubox", [key.fingerprint])).kind, "unknown");
+    const ca = await recordedSetup("rec-ca", { user: `@cert-authority gpubox ${key.line}\n` });
+    deepStrictEqual((await ca.service.recorded("dev@gpubox", [key.fingerprint])).kind, "unknown");
+    const broken = new HostKeyService({ run: async () => ok0("", "bad config", 255), home: root, tempRoot: root });
+    deepStrictEqual((await broken.recorded("dev@gpubox", [key.fingerprint])).kind, "unknown");
+  });
+
+  it("邀请里一个指纹都没有不是「不核对」：直接对不上", async () => {
+    const key = hostKey("ed25519", root);
+    const { service } = await recordedSetup("rec-empty", { user: `gpubox ${key.line}\n` });
+    deepStrictEqual((await service.recorded("dev@gpubox", [])).kind, "mismatch");
+  });
+});
+
 describe("ssh -G 的 known_hosts 路径（Git for Windows 的 ssh 给的是 MSYS 形态）", () => {
   it("win32：/c/... 与 /cygdrive/c/... 还原成盘符路径，带空格的家目录不拆", () => {
     deepStrictEqual(

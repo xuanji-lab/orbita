@@ -90,7 +90,7 @@ function SharingNotice() {
   );
 }
 
-type LocalKey = { state: "loading" } | { state: "failed" } | { state: "ready"; key: CloudPublicKey | null };
+export type LocalKey = { state: "loading" } | { state: "failed" } | { state: "ready"; key: CloudPublicKey | null };
 
 /** 本机公钥（主进程读 ~/.ssh 下默认身份的 *.pub）：取第一把校验得过的；refresh 重读；set 直接放上刚生成的那一把 */
 export function useLocalKey(): [LocalKey, () => void, (key: CloudPublicKey) => void] {

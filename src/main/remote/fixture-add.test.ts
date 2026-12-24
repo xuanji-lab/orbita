@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isCanonicalPublicKey, parsePublicKey, type CloudProbe } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isHostFingerprint, parsePublicKey, type CloudProbe } from "../../shared/remote-setup.ts";
 import { RemoteSetupFixture } from "./fixture.ts";
 
 const draft = (ssh: string) => ({ draft: { name: ssh, ssh, claudeConfigDir: null } });
@@ -67,7 +67,12 @@ test("邀请消息里的指纹 = 同事第一次连那台主机时看到的指�
   fixture.hostKeyTrust(scan.key.token);
   const settings = fixture.add({ name: "newhost", ssh: "dev@newhost", claudeConfigDir: null });
   const id = settings.computers.find((c) => c.ssh === "dev@newhost")?.id ?? "";
-  assert.deepEqual(fixture.hostFingerprints(id), [{ type: "ssh-ed25519", fingerprint: scan.key.fingerprint }]);
+  // 三把（ed25519、ecdsa、rsa），第一次连读出来的是 ed25519 那把；都是规范的指纹、互不相同
+  const keys = fixture.hostFingerprints(id);
+  assert.deepEqual(keys.map((k) => k.type), ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"]);
+  assert.equal(keys[0]?.fingerprint, scan.key.fingerprint);
+  assert.ok(keys.every((k) => isHostFingerprint(k.fingerprint)));
+  assert.equal(new Set(keys.map((k) => k.fingerprint)).size, 3);
   // 不同主机，指纹不同
   const other = fixture.hostKeyScan("dev@newhost-2");
   assert.ok(other.ok);
@@ -225,4 +230,82 @@ test("portbox：只在 2201 上有 ssh——dev@portbox:2201 通了，不写端�
   assert.deepEqual(plain, { reachable: false, reason: "refused", detail: "ssh: connect to host portbox port 22: Connection refused" });
   const other = fixture.probe(draft("dev@portbox:2202"));
   assert.deepEqual(other, { reachable: false, reason: "refused", detail: "ssh: connect to host portbox port 2202: Connection refused" });
+});
+
+test("贴邀请（2026-12-24）：确认时带上邀请里的指纹——三把里有读出来的那把就记下；都不是就 mismatch、不记，接着连还是第一次连", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const other = fixture.hostKeyScan("dev@otherhost");
+  assert.ok(other.ok);
+  const wrong = fixture.hostKeyScan("dev@newhost");
+  assert.ok(wrong.ok);
+  const refused = fixture.hostKeyTrust(wrong.key.token, [other.key.fingerprint]);
+  assert.equal(refused.ok ? "ok" : refused.failure, "mismatch");
+  assert.equal(summary(fixture.probe(draft("dev@newhost"))), "host-key");
+  const right = fixture.hostKeyScan("dev@newhost");
+  assert.ok(right.ok);
+  assert.deepEqual(fixture.hostKeyTrust(right.key.token, [other.key.fingerprint, right.key.fingerprint]), { ok: true });
+  assert.equal(summary(fixture.probe(draft("dev@newhost"))), "ok python3=true claude=true login=usable");
+});
+
+test("贴邀请：空的指纹列表不是「不核对」——mismatch、不记", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const scan = fixture.hostKeyScan("dev@newhost");
+  assert.ok(scan.ok);
+  const refused = fixture.hostKeyTrust(scan.key.token, []);
+  assert.equal(refused.ok ? "ok" : refused.failure, "mismatch");
+  assert.equal(summary(fixture.probe(draft("dev@newhost"))), "host-key");
+});
+
+test("本机早就记着的主机按邀请核对：写的是它自己的指纹才一致；别人的 → mismatch；norecord / 没确认过的 → unknown；空列表 → mismatch", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const own = fixture.hostKeyScan("dev@labserver");
+  const stranger = fixture.hostKeyScan("dev@otherhost");
+  assert.ok(own.ok && stranger.ok);
+  assert.deepEqual(fixture.hostKeyRecorded("dev@labserver", [stranger.key.fingerprint, own.key.fingerprint]), { kind: "match" });
+  assert.equal(fixture.hostKeyRecorded("dev@labserver", [stranger.key.fingerprint]).kind, "mismatch");
+  assert.equal(fixture.hostKeyRecorded("dev@labserver", []).kind, "mismatch");
+  assert.equal(fixture.hostKeyRecorded("dev@norecord", [own.key.fingerprint]).kind, "unknown");
+  assert.equal(fixture.hostKeyRecorded("dev@newhost", [own.key.fingerprint]).kind, "unknown");
+});
+
+test("waitkey：过了主机指纹之后 20 秒内是 no-key，之后通了；newhost-waitkey 先是第一次连", () => {
+  let now = 1_000_000;
+  const fixture = new RemoteSetupFixture("full", "empty", () => undefined, () => now);
+  assert.equal(summary(fixture.probe(draft("dev@waitkey"))), "no-key");
+  now += 19_000;
+  assert.equal(summary(fixture.probe(draft("dev@waitkey"))), "no-key");
+  now += 1_000;
+  assert.equal(summary(fixture.probe(draft("dev@waitkey"))), "ok python3=true claude=true login=usable");
+  assert.equal(summary(fixture.probe(draft("dev@newhost-waitkey"))), "host-key");
+  now += 60_000; // 卡在第一次连的时候不算等钥的时间
+  const scan = fixture.hostKeyScan("dev@newhost-waitkey");
+  assert.ok(scan.ok);
+  fixture.hostKeyTrust(scan.key.token);
+  assert.equal(summary(fixture.probe(draft("dev@newhost-waitkey"))), "no-key");
+  now += 20_000;
+  assert.equal(summary(fixture.probe(draft("dev@newhost-waitkey"))), "ok python3=true claude=true login=usable");
+});
+
+test("起好名字才加上（addNamed）：之前名单里没有它；名字被占不加；teambox 的草稿就带着名册、可以认领；加过的地址不重复加", () => {
+  const fixture = new RemoteSetupFixture("full", "empty");
+  const teambox = { name: "teambox", ssh: "dev@teambox", claudeConfigDir: null };
+  const probe = fixture.probe({ draft: teambox });
+  assert.ok(probe.reachable);
+  assert.deepEqual(probe.people.map((p) => p.name), ["Alex Lin", "Sam Lee"]);
+  assert.deepEqual(fixture.get().computers, []);
+  const taken = fixture.addNamed({ draft: teambox, identity: { name: "SAM LEE" } });
+  assert.equal(taken.ok ? "ok" : taken.failure, "taken");
+  assert.deepEqual(fixture.get().computers, []);
+  const alex = probe.people.find((p) => p.name === "Alex Lin");
+  assert.ok(alex !== undefined);
+  const adopted = fixture.addNamed({ draft: teambox, identity: { personId: alex.id } });
+  assert.ok(adopted.ok);
+  assert.deepEqual(adopted.settings.computers.map((c) => [c.name, c.ssh, c.me?.name]), [["teambox", "dev@teambox", "Alex Lin"]]);
+  const again = fixture.addNamed({ draft: { ...teambox, ssh: "dev@teambox:22" }, identity: { name: "x" } });
+  assert.equal(again.ok ? "ok" : again.failure, "invalid");
+  const fresh = fixture.addNamed({ draft: { name: "teambox", ssh: "dev@team-server", claudeConfigDir: null }, identity: { name: "小林" } });
+  assert.ok(fresh.ok);
+  assert.deepEqual(fresh.settings.computers.map((c) => [c.name, c.me?.name]), [["teambox", "Alex Lin"], ["teambox-2", "小林"]]);
+  const offline = fixture.addNamed({ draft: { name: "x", ssh: "dev@nokey-box", claudeConfigDir: null }, identity: { name: "小林" } });
+  assert.equal(offline.ok ? "ok" : offline.failure, "offline");
 });

@@ -1,8 +1,9 @@
 /**
  * 卡上的「邀请同事」（2026-12-21）：就地展开在卡片下面（同添加 / 起名那一块的版式）。
- * (a) 一段可以直接发出去的话：SSH 地址 + 同事要做的三步（设置 › 云电脑 › 添加、填地址、把 Orbita 显示的公钥发回来），
- *     再加这台云电脑的主机指纹与一句「一致再继续」——指纹由主进程经已有的连接从云电脑上读（不做未认证的扫描），
- *     取新客户端第一次连时会看到的那一种（ed25519 优先）；读不到就整句不写，消息照样能用；
+ * (a) 一段可以直接发出去的话（2026-12-24 起）：一句「打开 设置 › 云电脑 › 添加云电脑，把这一整段话贴进去」，
+ *     下面一行一项：名称、地址、这台云电脑的每一个主机指纹——同事整段贴进添加那一屏，Orbita 自己读、自己核对
+ *     （invitation.ts）。指纹由主进程经已有的连接从云电脑上读（不做未认证的扫描），全写上：同事的 ssh 先拿到哪一种都对得上；
+ *     读不到就不写指纹那几行，消息照样能用（同事那边第 2 步改成自己核对）；
  * (b) 同事发回公钥后贴在这里、加到这台云电脑上。先校验（同教程里的 parsePublicKey 与它的提示：私钥当场清空、
  *     选项前缀 / 多行 / 控制字符都拒），再确认一次：拿着这把钥的人将能看到这个账号下的一切，写明密钥类型与注释；
  *     确认后由主进程经 Orbita 自己的连接追加到那个账号的 authorized_keys（已经有了就说已经有了）。
@@ -21,8 +22,8 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
   const v = t.cloud.invite;
   const g = t.cloud.guide;
   const { computer } = props;
-  /** undefined = 正在读；null = 读不到 */
-  const [fingerprint, setFingerprint] = useState<string | null | undefined>(undefined);
+  /** undefined = 正在读；空 = 读不到 */
+  const [fingerprints, setFingerprints] = useState<string[] | undefined>(undefined);
   const [keyText, setKeyText] = useState("");
   const [pastedPrivate, setPastedPrivate] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -31,11 +32,11 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
 
   useEffect(() => {
     let live = true;
-    setFingerprint(undefined);
+    setFingerprints(undefined);
     api.remoteSetup
       .hostFingerprints(computer.id)
-      .then((keys) => live && setFingerprint(keys[0]?.fingerprint ?? null))
-      .catch(() => live && setFingerprint(null));
+      .then((keys) => live && setFingerprints(keys.map((key) => key.fingerprint)))
+      .catch(() => live && setFingerprints([]));
     return () => {
       live = false;
     };
@@ -76,14 +77,14 @@ export function InviteSheet(props: { computer: CloudComputer; probe: Extract<Clo
       <div className="cloud-editor-title">{v.title(computer.name)}</div>
       <div className="cloud-field">
         <span>{v.messageLabel}</span>
-        {fingerprint === undefined ? (
+        {fingerprints === undefined ? (
           <span className="cloud-field-hint" role="status">
             {v.fingerprintReading}
           </span>
         ) : (
           <>
-            <CopyBox text={v.message(computer.ssh, fingerprint)} prose />
-            {fingerprint === null && <span className="cloud-field-hint">{v.fingerprintMissing}</span>}
+            <CopyBox text={v.message(computer.name, computer.ssh, fingerprints)} prose />
+            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing}</span>}
           </>
         )}
       </div>

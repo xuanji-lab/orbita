@@ -4,7 +4,7 @@
  *   触发一次侧栏快照同步；
  * - 我在每台云电脑上的身份（2026-12-18）：起名 / 改名（助手 name-set 在云电脑的名册里查重并写入，成功后
  *   本机记下 id 与名字）、认领名册里已有的一条（「这是我」，助手 whoami 核对它还在）。身份按云电脑各算各的；
- *   连不上时本机记着的不动；
+ *   连不上时本机记着的不动。添加时起好名字才写进 remote.json（addNamed，2026-12-24），不先存一台没起名的；
  * - 探测（测试连接）：连不连得上（细分原因码）、名册里的我与全体、家目录、claude 在不在（只看路径可执行，绝不运行）、
  *   python3、Claude Code 登录目录候选（只读「有没有非空令牌 / 到期时刻」，令牌不出云电脑）；
  * - 登录目录的自动选择：配置里 claudeConfigDir 为 null 时，发话用探测选出的 loginDir（按主机缓存
@@ -21,6 +21,7 @@
  */
 import { randomBytes } from "node:crypto";
 import type {
+  CloudAddNamedArgs,
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
   CloudAuthorizeKeyArgs,
@@ -49,7 +50,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs } from "../../shared/remote-setup.ts";
+import { isCanonicalPublicKey, isPersonId, isPersonName, parseCloudOs, sameSshAddress } from "../../shared/remote-setup.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
 import { callHelper, ensureHelper, HelperCallError, HelperTransportError } from "./helper-client.ts";
 import { cloudUnreachableOf, createSystemSshExecutor, patientExecutor, type SshExecutor } from "./ssh-exec.ts";
@@ -335,6 +336,57 @@ export class CloudSetupService {
     if (me === null || me.id !== args.personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
     await this.roster.seen(host.id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
     return { ok: true, settings: await this.rememberMe(host.id, me) };
+  }
+
+  /**
+   * 起好名字才加上（2026-12-24）：先在云电脑上起名（新身份，客户端生成 id）或认领名册里已有的那一条，成功了才写进
+   * remote.json——不再先存一台「还没起名」的半成品。名字被占、连不上：什么都不写。
+   * 这个地址已经加过了：回 invalid、不重复加（界面在这之前就说了「已经添加过了」）。
+   * 显示名与已有的重了（起名的这几秒里另一处刚加了一台同名的）：加 -2、-3……而不是失败——云电脑上的名字已经起好了，
+   * 这时候失败会把那个身份 id 丢掉
+   */
+  async addNamed(args: CloudAddNamedArgs): Promise<CloudNameResult> {
+    const ssh = args.draft.ssh;
+    if ((await this.config()).hosts.some((host) => sameSshAddress(host.ssh, ssh))) {
+      return { ok: false, failure: "invalid", detail: `${ssh} is already added` };
+    }
+    let me: CloudPerson | null;
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, ssh);
+      // 同 setName / adopt：报上本机公钥，名册里记在我名下（移除一个人时只删他的那几把）
+      const keys = await this.keysArg();
+      if ("name" in args.identity) {
+        const identityId = newPersonId();
+        data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "name-set", args: { identityId, name: args.identity.name.trim(), ...keys } });
+        const person = parsePerson(data);
+        if (person === null || person.id !== identityId) return { ok: false, failure: "invalid", detail: "name-set returned an unexpected shape" };
+        me = person;
+      } else {
+        const personId = args.identity.personId;
+        data = await callHelper<unknown>(this.deps.exec, ssh, helperPath, { cmd: "whoami", args: { identityId: personId, ...keys } });
+        me = typeof data === "object" && data !== null ? parsePerson(Reflect.get(data, "me")) : null;
+        if (me === null || me.id !== personId) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+      }
+    } catch (error) {
+      return nameFailure(error);
+    }
+    const person = me;
+    const id = newComputerId();
+    await this.mutate((config) => {
+      const taken = new Set(config.hosts.map((host) => host.name));
+      const host: RemoteHostConfig = {
+        id,
+        name: uniqueName(args.draft.name.trim(), taken),
+        ssh,
+        claudeConfigDir: args.draft.claudeConfigDir,
+        claudePath: null,
+        me: person,
+      };
+      return { ...config, hosts: [...config.hosts, host] };
+    });
+    await this.roster.seen(id, parseMembers(Reflect.get(data as object, "people")), this.deps.now());
+    return { ok: true, settings: await this.get() };
   }
 
   // ---------------------------------------------------------------------------
@@ -650,6 +702,16 @@ function parseKeyRemoval(raw: unknown): CloudKeyRemoval | null {
     return { state, detail: typeof detail === "string" ? detail.slice(0, 300) : "" };
   }
   return null;
+}
+
+/** 显示名在本机不重：重了加 -2、-3……（截到 40 个字符以内，同 renderer 的 defaultComputerName） */
+function uniqueName(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${String(n)}`;
+    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
 }
 
 function nameFailure(error: unknown): Extract<CloudNameResult, { ok: false }> {

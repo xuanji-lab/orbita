@@ -41,6 +41,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ImageContent, TranscriptItem } from "@earendil-works/pi-protocol";
 import type {
+  CloudAddNamedArgs,
   CloudAddWorkspaceArgs,
   CloudAdoptArgs,
   CloudAuthorizeKeyArgs,
@@ -48,6 +49,7 @@ import type {
   CloudComputer,
   CloudGenerateKeyResult,
   CloudHostFingerprints,
+  CloudHostKeyRecorded,
   CloudHostKeyScan,
   CloudHostKeyTrustResult,
   CloudPublicKey,
@@ -78,7 +80,7 @@ import type {
   CloudSettings,
   CloudWorkspaceResult,
 } from "../../shared/remote-setup.ts";
-import { parseSshAddress, personNameKey } from "../../shared/remote-setup.ts";
+import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import {
   noteActionAllowed,
   type RemoteNote,
@@ -90,7 +92,7 @@ import {
   type RemoteWorkspaceNotes,
 } from "../../shared/remote-notes.ts";
 import { NO_NOTES } from "./notes.ts";
-import { notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
+import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
 import { offlineWorkspace } from "./source.ts";
@@ -1589,6 +1591,13 @@ export class RemoteChatFixture {
 //   主机名里带 slowlink → 每次连接的第一条 ssh 交换版本串时超时、人手点的自动再试那条通了（之后照其余规则，
 //   比如 newhost-slowlink 接着是第一次连）；打开页面时它的卡停 10 秒说连不上，点「再试一次」才通。
 //   带 deadlink → 每条都交换版本串时超时，最后报超时（连到了、线路慢）；打开页面时停 10 秒就说连不上
+// - 主机名里带 waitkey（2026-12-24）→ 第一次探测之后 20 秒内是 no-key，之后通了：演「对方加上公钥之后，第 3 步自己往下走」。
+//   newhost-waitkey = 先第一次连、再等钥
+// - 贴邀请添加（2026-12-24）：每台主机有三把合成的主机密钥（ed25519、ecdsa、rsa），邀请消息里写三个指纹，第一次连读出来的
+//   是 ed25519 那把；确认时带上邀请里的指纹（expected）就逐字比，对不上回 mismatch、不记。
+//   起好名字才加上（addNamed）：同 setName 的查重；teambox 的草稿探测就带着名册（Alex Lin、Sam Lee），演「这是我」
+//   本机早就记着的主机（不是 newhost 一类）贴了带指纹的邀请：拿记着的 ed25519 那把比（hostKeyRecorded），
+//   邀请里写的是这台自己的指纹才一致；主机名里带 norecord → 读不出记着的，照旧算「以前确认过」
 // - 其余 → 通了
 // 列目录：家目录 /home/dev；/home/dev/datasets 下有 320 个子目录（截断在 200）；/root 与
 // /home/dev/private 没有权限；连不上的那台一律 offline。
@@ -1705,10 +1714,22 @@ function syntheticEd25519(seed: string): string {
   return Buffer.concat([field(Buffer.from("ssh-ed25519")), field(createHash("sha256").update(seed).digest())]).toString("base64");
 }
 
-/** 一台主机的合成主机指纹：添加时第一次连显示的与邀请消息里的是同一串 */
+/** 一台主机的合成主机指纹（ed25519 那把）：添加时第一次连读出来的就是它，邀请消息里也有它 */
 function fixtureHostFingerprint(host: string): string {
   return sshFingerprint(syntheticEd25519(`host:${host}`));
 }
+
+/** 一台主机的全部合成主机密钥指纹（邀请消息里写这三个）：ed25519 在前，另两把只是「别的类型」 */
+function fixtureHostFingerprints(host: string): CloudHostFingerprints {
+  return [
+    { type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(host) },
+    { type: "ecdsa-sha2-nistp256", fingerprint: sshFingerprint(syntheticEd25519(`host-ecdsa:${host}`)) },
+    { type: "ssh-rsa", fingerprint: sshFingerprint(syntheticEd25519(`host-rsa:${host}`)) },
+  ];
+}
+
+/** waitkey：第一次探测之后这么久才「被对方加上」 */
+const WAITKEY_MS = 20_000;
 
 /** 交换版本串时超时：Windows 自带 OpenSSH 9.5 在慢而丢包的线路上打出来的两行 */
 function bannerTimeout(host: string, port: number): string {
@@ -1769,14 +1790,23 @@ export class RemoteSetupFixture {
   private readonly onLinks: (views: CloudLinkView[]) => void;
   /** 确认过主机指纹的主机（newhost 一类：确认之后再连就通了） */
   private readonly trustedHosts = new Set<string>();
-  /** 读出来等确认的主机密钥：token → 主机 */
-  private readonly pendingHostKeys = new Map<string, string>();
+  /** 读出来等确认的主机密钥：token → known_hosts 里的名字与这一把的指纹 */
+  private readonly pendingHostKeys = new Map<string, { name: string; fingerprint: string }>();
+  /** waitkey 一类：主机 → 第一次探测的时刻 */
+  private readonly waitKeySince = new Map<string, number>();
+  private readonly now: () => number;
   /** 本机的合成密钥：有一把 / 还没有（连过 nolocalkey 之后）/ 刚生成的 */
   private localKey: "present" | "gone" | "generated" = "present";
   /** 每台云电脑上 authorized_keys 里的钥（「类型 本体」） */
   private readonly authorized = new Map<string, Set<string>>();
 
-  constructor(scene: RemoteFixtureScene, kind: "empty" | "typical" | "full" | null, onLinks: (views: CloudLinkView[]) => void = () => undefined) {
+  constructor(
+    scene: RemoteFixtureScene,
+    kind: "empty" | "typical" | "full" | null,
+    onLinks: (views: CloudLinkView[]) => void = () => undefined,
+    now: () => number = () => Date.now(),
+  ) {
+    this.now = now;
     this.scene = scene;
     this.computers = fixtureComputers(kind ?? (scene === "full" ? "full" : "typical"), Date.now());
     this.onLinks = onLinks;
@@ -1978,6 +2008,42 @@ export class RemoteSetupFixture {
     return { ok: true, settings: this.get(), people: membersOf(target.host), keys: keyed ? { state: "deleted", count: 1 } : { state: "none-recorded" } };
   }
 
+  /**
+   * 起好名字才加上（同真实一支 addNamed）：这个地址加过了回 invalid；先按草稿探测（连不上 / 没有 python3 不加），
+   * 起名查重同 setName、认领要在名册里；成功才进名单。显示名重了加 -2
+   */
+  addNamed(args: CloudAddNamedArgs): CloudNameResult {
+    const { draft } = args;
+    if (this.computers.some((c) => sameSshAddress(c.computer.ssh, draft.ssh))) return { ok: false, failure: "invalid", detail: `${draft.ssh} is already added` };
+    const probe = this.probe({ draft });
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    if (!probe.python3) return { ok: false, failure: "invalid", detail: "python3: command not found" };
+    const people = new Map(probe.people.map((p) => [p.id, p.name]));
+    const managers = probe.people.filter((p) => p.manager).map((p) => ({ id: p.id, name: p.name }));
+    let me: CloudPerson;
+    if ("name" in args.identity) {
+      const name = args.identity.name.trim();
+      const clash = [...people.values()].find((other) => personNameKey(other) === personNameKey(name));
+      if (clash !== undefined) return { ok: false, failure: "taken", detail: `name already taken on this cloud computer: ${clash}` };
+      me = { id: randomBytes(16).toString("hex"), name };
+    } else {
+      const name = people.get(args.identity.personId);
+      if (name === undefined) return { ok: false, failure: "not-found", detail: "that person is no longer on this cloud computer" };
+      me = { id: args.identity.personId, name };
+    }
+    people.set(me.id, me.name);
+    const taken = new Set(this.computers.map((c) => c.computer.name));
+    let displayName = draft.name.trim();
+    for (let n = 2; taken.has(displayName); n += 1) displayName = `${draft.name.trim().slice(0, 40 - String(n).length - 1)}-${String(n)}`;
+    this.seq += 1;
+    const id = `${displayName.toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0, 40) || "cloud"}-${this.seq}`;
+    // 同助手：第一个起名的人是管理员；起名 / 认领时报上本机公钥，名册里为我记着钥匙
+    const roster = [...people.entries()].map(([id, name]) => ({ id, name }));
+    FIXTURE_IDENTITIES.set(displayName, fixtureIdentity(me, roster, { managers: managers.length === 0 ? [me] : managers, keyed: [me] }));
+    this.computers.push({ computer: { id, name: displayName, ssh: draft.ssh, claudeConfigDir: draft.claudeConfigDir, me: null, roster: null }, probe });
+    return { ok: true, settings: this.get() };
+  }
+
   /** 「这是我」：认领名册里已有的一条 */
   adopt(args: CloudAdoptArgs): CloudNameResult {
     const entry = this.computers.find((c) => c.computer.id === args.computerId);
@@ -1993,9 +2059,22 @@ export class RemoteSetupFixture {
 
   probe(args: CloudProbeArgs): CloudProbe {
     if ("draft" in args) {
+      const host = hostOf(args.draft.ssh);
       // 连过 nolocalkey：本机「还没有密钥」，直到生成一把
-      if (hostOf(args.draft.ssh).includes("nolocalkey") && this.localKey === "present") this.localKey = "gone";
-      return draftProbe(args.draft, this.trustedHosts);
+      if (host.includes("nolocalkey") && this.localKey === "present") this.localKey = "gone";
+      const probe = draftProbe(args.draft, this.trustedHosts);
+      if (host.includes("waitkey") && (probe.reachable || probe.reason === "no-key")) {
+        // 过了主机指纹这一关才开始算：第一次到这里之后 20 秒内对方「还没加上」
+        const since = this.waitKeySince.get(host) ?? this.now();
+        this.waitKeySince.set(host, since);
+        if (this.now() - since < WAITKEY_MS) return { reachable: false, reason: "no-key", detail: `${args.draft.ssh}: Permission denied (publickey).` };
+      }
+      // teambox：名册里已经有人（我在另一台设备上起的 Alex Lin 与 Sam Lee），草稿探测就带着，起名时可以认领
+      if (probe.reachable && host.includes("teambox")) {
+        const people = [ME, SAM].map((p) => ({ id: p.id, name: p.name, manager: p.id === SAM.id, mayInvite: false, hasKey: false }));
+        return { ...probe, people: people.sort((a, b) => a.name.localeCompare(b.name)) };
+      }
+      return probe;
     }
     const entry = this.computers.find((c) => c.computer.id === args.id);
     if (entry === undefined) return { reachable: false, reason: "unknown", detail: "no such computer" };
@@ -2046,20 +2125,39 @@ export class RemoteSetupFixture {
     const host = hostOf(ssh);
     if (host.includes("changedhost")) return { ok: false, failure: "changed", detail: "this computer already knows a different host key for " + host };
     const token = randomBytes(16).toString("hex");
+    const fingerprint = fixtureHostFingerprint(host);
     // 记的是 known_hosts 里的名字（非 22 端口是 [主机]:端口）；指纹只看主机（同一台机器、同一把钥）
-    this.pendingHostKeys.set(token, knownNameOf(ssh));
-    return { ok: true, key: { token, type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(host) } };
+    this.pendingHostKeys.set(token, { name: knownNameOf(ssh), fingerprint });
+    return { ok: true, key: { token, type: "ssh-ed25519", fingerprint } };
   }
 
-  hostKeyTrust(token: string): CloudHostKeyTrustResult {
-    const host = this.pendingHostKeys.get(token);
-    if (host === undefined) return { ok: false, failure: "expired", detail: "read the host key again" };
+  /** 同真实一支：给了 expected 就拿读出来的那一把的指纹逐字比，对不上什么都不记 */
+  hostKeyTrust(token: string, expected?: readonly string[]): CloudHostKeyTrustResult {
+    const entry = this.pendingHostKeys.get(token);
+    if (entry === undefined) return { ok: false, failure: "expired", detail: "read the host key again" };
     this.pendingHostKeys.delete(token);
+    if (expected !== undefined && !expected.includes(entry.fingerprint)) return { ok: false, failure: "mismatch", detail: mismatchDetail(entry.fingerprint, expected) };
+    const host = entry.name;
     if (host.includes("trustfails")) return { ok: false, failure: "failed", detail: `EACCES: permission denied, open '${FIXTURE_KNOWN_HOSTS}'` };
     this.trustedHosts.add(host);
     // truststuck：写进去了、核对没找到，接着连还是第一次连（draftProbe 不看 trustedHosts）；recheckmiss：核对没找到，接着连通了
     if (host.includes("truststuck") || host.includes("recheckmiss")) return { ok: true, recheck: notFoundAfterWrite(host, FIXTURE_KNOWN_HOSTS, "") };
     return { ok: true };
+  }
+
+  /**
+   * 本机早就记着的主机按邀请核对（同真实一支：记着的每一把都在邀请里才一致）。示例里本机记着的是 ed25519 那一把：
+   * 没确认过的 newhost 一类本来就没记着；主机名里带 norecord → 读不出记着的是哪一把（unknown，照旧算以前确认过）
+   */
+  hostKeyRecorded(ssh: string, expected: readonly string[]): CloudHostKeyRecorded {
+    if (expected.length === 0) return { kind: "mismatch", detail: "the invitation lists no host fingerprint" };
+    const host = hostOf(ssh);
+    const name = knownNameOf(ssh);
+    const neverTrusted = (host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss")) && !this.trustedHosts.has(name);
+    if (host.includes("norecord") || neverTrusted) return { kind: "unknown", detail: `found no readable host key recorded for ${name}` };
+    const recorded = fixtureHostFingerprint(host);
+    if (expected.includes(recorded)) return { kind: "match" };
+    return { kind: "mismatch", detail: [`host key this computer has recorded for ${name}: ${recorded}`, ...expected.map((fp) => `fingerprint in the invitation: ${fp}`)].join("\n") };
   }
 
   /** 邀请同事：同真实一支的口径——已有（按「类型 本体」）回 added=false */
@@ -2082,7 +2180,7 @@ export class RemoteSetupFixture {
     if (entry === undefined) return [];
     const probe = this.probeOf(entry);
     if (!probe.reachable || !probe.python3) return [];
-    return [{ type: "ssh-ed25519", fingerprint: fixtureHostFingerprint(hostOf(entry.computer.ssh)) }];
+    return fixtureHostFingerprints(hostOf(entry.computer.ssh));
   }
 
   listDirs(args: CloudListDirsArgs): CloudListDirsResult {

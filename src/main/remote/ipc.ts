@@ -11,6 +11,7 @@
  * 都自动退订——页面重载不会跑 renderer 的清理函数，靠 renderer 自觉退订会只涨不降。
  */
 import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { BrowserWindow, ipcMain, type WebContents } from "electron";
 import {
   isRemoteReadArgs,
@@ -48,12 +49,16 @@ import {
 } from "../../shared/remote-notes.ts";
 import type { RemoteNotesService } from "./notes.ts";
 import {
+  isCloudAddNamedArgs,
   isCloudAddWorkspaceArgs,
   isCloudAdoptArgs,
   isCloudRemovePersonArgs,
   isCloudSetMarkArgs,
+  isCloudPendingAddition,
+  isCloudPendingForgetArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
+  isCloudHostKeyRecordedArgs,
   isCloudHostKeyTrustArgs,
   isCloudLinkArgs,
   isCloudUnlinkArgs,
@@ -72,6 +77,7 @@ import {
   type CloudGenerateKeyResult,
   type CloudHostFingerprints,
   type CloudHostKeyScan,
+  type CloudHostKeyRecorded,
   type CloudHostKeyTrustResult,
   type CloudPublicKey,
   type CloudUnlinkResult,
@@ -79,6 +85,7 @@ import {
   type CloudNameResult,
   type CloudRemovePersonResult,
   type CloudSetMarkResult,
+  type CloudPendingAddition,
   type CloudProbe,
   type CloudSettings,
   type CloudWorkspaceResult,
@@ -86,6 +93,7 @@ import {
 import type { RemoteChatService } from "./chat-service.ts";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { HostKeyService } from "./host-key.ts";
+import { PendingAdditionsStore } from "./pending-additions.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -190,7 +198,9 @@ export function registerRemoteIpc(
     console.log(`[remote] fixture：gpubox ${offlineWindow.from - now} 毫秒后断开${offlineWindow.until === null ? "" : `，${offlineWindow.until - now} 毫秒后连回来`}`);
   }
   registerRemoteChatIpc(scene, chat, chatFixture, viewCache);
-  registerRemoteSetupIpc(scene, setup, mirror);
+  // 还没加完的云电脑（pending-additions.ts）：remote.json 旁边另一个文件；fixture 用另一个文件，合成的地址不混进真的名单
+  const pending = new PendingAdditionsStore(join(dirname(configPath), scene === null ? "remote-pending.json" : "remote-pending-fixture.json"));
+  registerRemoteSetupIpc(scene, setup, mirror, pending);
   registerRemoteNotesIpc(scene, service, notes);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
@@ -248,7 +258,7 @@ export function broadcastCloudLinks(views: CloudLinkView[]): void {
  * ORBITA_CLOUD_FIXTURE=empty|typical|full 定）走 RemoteSetupFixture；否则走 CloudSetupService
  * （setup-service.ts：读写 remote.json、经 ssh 探测与登记）。入参一律先过 shared/remote-setup.ts 的校验函数。
  */
-function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null, mirror: MirrorService | null): void {
+function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSetupService | null, mirror: MirrorService | null, pending: PendingAdditionsStore): void {
   const kindRaw = process.env["ORBITA_CLOUD_FIXTURE"];
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
   const fixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
@@ -303,6 +313,27 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
     if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.removePerson(raw);
     await new Promise((resolve) => setTimeout(resolve, 400));
     return pushFixture(event.sender, fixture.removePerson(raw));
+  });
+  // 起好名字才加上：成功后忘掉还没加完的那一条（同一个地址）
+  ipcMain.handle(remoteSetupChannels.addNamed, async (event, raw: unknown): Promise<CloudNameResult> => {
+    if (!isCloudAddNamedArgs(raw)) throw new Error("invalid add-named args");
+    let result: CloudNameResult;
+    if (fixture === null) result = setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : await setup.addNamed(raw);
+    else {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      result = pushFixture(event.sender, fixture.addNamed(raw));
+    }
+    if (result.ok) await pending.forget(raw.draft.ssh);
+    return result;
+  });
+  ipcMain.handle(remoteSetupChannels.pendingList, (): Promise<CloudPendingAddition[]> => pending.list());
+  ipcMain.handle(remoteSetupChannels.pendingSave, (_e, raw: unknown): Promise<CloudPendingAddition[]> => {
+    if (!isCloudPendingAddition(raw)) throw new Error("invalid pending addition");
+    return pending.save(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.pendingForget, (_e, raw: unknown): Promise<CloudPendingAddition[]> => {
+    if (!isCloudPendingForgetArgs(raw)) throw new Error("invalid pending-forget args");
+    return pending.forget(raw.ssh);
   });
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");
@@ -367,8 +398,13 @@ function registerRemoteSetupIpc(scene: RemoteFixtureScene | null, setup: CloudSe
   });
   ipcMain.handle(remoteSetupChannels.hostKeyTrust, (_e, raw: unknown): CloudHostKeyTrustResult | Promise<CloudHostKeyTrustResult> => {
     if (!isCloudHostKeyTrustArgs(raw)) throw new Error("invalid host-key-trust args");
-    if (hostKeys !== null) return hostKeys.trust(raw.token);
-    return fixture === null ? { ok: false, failure: "failed", detail: SETUP_OFF } : fixture.hostKeyTrust(raw.token);
+    if (hostKeys !== null) return hostKeys.trust(raw.token, raw.expected);
+    return fixture === null ? { ok: false, failure: "failed", detail: SETUP_OFF } : fixture.hostKeyTrust(raw.token, raw.expected);
+  });
+  ipcMain.handle(remoteSetupChannels.hostKeyRecorded, (_e, raw: unknown): CloudHostKeyRecorded | Promise<CloudHostKeyRecorded> => {
+    if (!isCloudHostKeyRecordedArgs(raw)) throw new Error("invalid host-key-recorded args");
+    if (hostKeys !== null) return hostKeys.recorded(raw.ssh, raw.expected);
+    return fixture === null ? { kind: "unknown", detail: SETUP_OFF } : fixture.hostKeyRecorded(raw.ssh, raw.expected);
   });
   // 邀请同事：入参（规范的一行公钥）在这里校验一遍，主进程服务与云电脑上的助手各再校验一遍
   ipcMain.handle(remoteSetupChannels.authorizeKey, async (_e, raw: unknown): Promise<CloudAuthorizeKeyResult> => {

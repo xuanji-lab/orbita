@@ -452,10 +452,23 @@ export const remoteSetupChannels = {
   hostKeyScan: "remote-setup:host-key-scan",
   /** 人确认了指纹：把读出来的那一把（按 token 认，不重新连）记进本机 known_hosts（CloudHostKeyTrustArgs → CloudHostKeyTrustResult） */
   hostKeyTrust: "remote-setup:host-key-trust",
+  /**
+   * 贴了带指纹的邀请、这台电脑却早就记着这台主机（ssh 不再问）：拿本机 known_hosts 里记着的那几把跟邀请逐字比
+   * （CloudHostKeyRecordedArgs → CloudHostKeyRecorded）。只读，什么都不写
+   */
+  hostKeyRecorded: "remote-setup:host-key-recorded",
   /** 邀请同事：把同事的公钥追加到云电脑那个账号的 authorized_keys（CloudAuthorizeKeyArgs → CloudAuthorizeKeyResult） */
   authorizeKey: "remote-setup:authorize-key",
   /** 云电脑自己的主机密钥指纹：走已有的连接读云电脑上的主机公钥，不做未认证的扫描（入参云电脑 id → CloudHostFingerprints） */
   hostFingerprints: "remote-setup:host-fingerprints",
+  /** 还没加完的云电脑（无入参 → CloudPendingAddition[]） */
+  pendingList: "remote-setup:pending-list",
+  /** 记下 / 更新一台还没加完的（CloudPendingAddition → CloudPendingAddition[]；同一个地址只留一条） */
+  pendingSave: "remote-setup:pending-save",
+  /** 不加了：忘掉这个地址的那一条（CloudPendingForgetArgs → CloudPendingAddition[]） */
+  pendingForget: "remote-setup:pending-forget",
+  /** 起好名字才真正加上：在云电脑上起名 / 认领，成功后才写进 remote.json（CloudAddNamedArgs → CloudNameResult） */
+  addNamed: "remote-setup:add-named",
 } as const;
 
 /** 主进程 → 所有窗口：共享状态变了，载荷是整份 CloudLinkView[] */
@@ -830,6 +843,11 @@ export type CloudHostKeyScan =
 
 export interface CloudHostKeyTrustArgs {
   token: string;
+  /**
+   * 贴进来的邀请里写着的主机指纹（2026-12-24）：给了就由主进程拿 token 对应的那一把（这一次读出来的、它自己算的指纹）
+   * 逐字比对，一个都对不上就不写、回 mismatch。不给 = 人自己核对过（照旧直接记下）
+   */
+  expected?: string[];
 }
 
 export type CloudHostKeyTrustResult =
@@ -838,8 +856,25 @@ export type CloudHostKeyTrustResult =
    * 不挡人——接着照常连（ssh 自己常常认得）；接着连还报第一次连时，界面把它和 ssh 的原话一起放进「看原话」
    */
   | { ok: true; recheck?: string }
-  /** expired = token 不认识或放太久了（重新读一次）；changed = 读完之后这台电脑又记上了别的密钥；failed = 写不进 known_hosts */
-  | { ok: false; failure: "expired" | "changed" | "failed"; detail: string };
+  /**
+   * expired = token 不认识或放太久了（重新读一次）；changed = 读完之后这台电脑又记上了别的密钥；failed = 写不进 known_hosts；
+   * mismatch = 给了 expected，读出来的那一把的指纹不在里面（什么都没写，token 作废）
+   */
+  | { ok: false; failure: "expired" | "changed" | "failed" | "mismatch"; detail: string };
+
+export interface CloudHostKeyRecordedArgs {
+  ssh: string;
+  /** 邀请里写着的主机指纹（至少一个） */
+  expected: string[];
+}
+
+export type CloudHostKeyRecorded =
+  /** 本机按 ssh 认这台的名字（非 22 端口是 [主机]:端口）记着的每一把，指纹都在邀请里 */
+  | { kind: "match" }
+  /** 记着的里面有不在邀请里的：这台电脑认的这个名字，可能不是邀请你的人说的那台机器。detail 只进「看原话」 */
+  | { kind: "mismatch"; detail: string }
+  /** 读不出记着的是哪一把（ssh 配置读不出、ssh-keygen 跑不起来、只有证书颁发者的行……）：不说一致，照旧算「以前确认过」 */
+  | { kind: "unknown"; detail: string };
 
 export interface CloudAuthorizeKeyArgs {
   computerId: string;
@@ -860,7 +895,85 @@ export function isCloudHostKeyScanArgs(value: unknown): value is CloudHostKeySca
 }
 
 export function isCloudHostKeyTrustArgs(value: unknown): value is CloudHostKeyTrustArgs {
-  return typeof value === "object" && value !== null && typeof Reflect.get(value, "token") === "string" && /^[0-9a-f]{32}$/.test(String(Reflect.get(value, "token")));
+  if (typeof value !== "object" || value === null) return false;
+  const token: unknown = Reflect.get(value, "token");
+  const expected: unknown = Reflect.get(value, "expected");
+  return typeof token === "string" && /^[0-9a-f]{32}$/.test(token) && (expected === undefined || isFingerprintList(expected, 1));
+}
+
+export function isCloudHostKeyRecordedArgs(value: unknown): value is CloudHostKeyRecordedArgs {
+  return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh")) && isFingerprintList(Reflect.get(value, "expected"), 1);
+}
+
+/**
+ * 一个主机指纹的规范写法：SHA256: + 43 个标准 base64 字符（sha256 是 32 字节，不带末尾的 =）。
+ * 第 43 个字符只编码 4 位、低 2 位必须是 0：不是这 16 个字符之一的就不是真的指纹（复制坏了、或是凑出来的）
+ */
+export function isHostFingerprint(value: unknown): value is string {
+  return typeof value === "string" && /^SHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]$/.test(value);
+}
+
+/** 至多这么多个指纹（一台服务器通常 3 把主机密钥：ed25519、ecdsa、rsa） */
+const FINGERPRINTS_MAX = 16;
+
+function isFingerprintList(value: unknown, min: number): value is string[] {
+  return Array.isArray(value) && value.length >= min && value.length <= FINGERPRINTS_MAX && value.every(isHostFingerprint);
+}
+
+// ———————————— 还没加完的云电脑（2026-12-24） ————————————
+//
+// 添加是一件要等别人的事（对方把公钥加上可能要一天）：找到云电脑之后，本机就记下这一条（地址、显示名、邀请里的指纹、
+// 第 2 步是怎么过的），重启 Orbita 也在；设置 › 云电脑里是安安静静的一行「还没加完 · 继续 / 不加了」。
+// 存在本机 <配置目录>/remote-pending.json（主进程原子写），不进 remote.json：起好名字之前它不是一台云电脑——
+// 不出卡片、不进侧栏。起好名字（addNamed）才写进 remote.json，同时忘掉这一条。
+
+/** 第 2 步（确认是这台）是怎么过的：与邀请里写的一致 / 人核对过 / 这台电脑以前就记着它 */
+export type CloudHostVerified = "invitation" | "manual" | "known";
+
+export interface CloudPendingAddition {
+  ssh: string;
+  /** 显示名（邀请里带的，或从地址推的；已与本机的名字去过重） */
+  name: string;
+  /** 邀请里写着的主机指纹（规范写法）；手填地址的、旧版邀请没写的是空 */
+  fingerprints: string[];
+  /** 第 2 步过了没有、怎么过的；null = 还没过 */
+  verified: CloudHostVerified | null;
+}
+
+export interface CloudPendingForgetArgs {
+  ssh: string;
+}
+
+/** 起名的两种：起一个新名字，或认领名册里已有的那一条（「这是我」） */
+export type CloudIdentityChoice = { name: string } | { personId: string };
+
+export interface CloudAddNamedArgs {
+  draft: CloudComputerDraft;
+  identity: CloudIdentityChoice;
+}
+
+export function isCloudPendingAddition(value: unknown): value is CloudPendingAddition {
+  if (typeof value !== "object" || value === null) return false;
+  const verified: unknown = Reflect.get(value, "verified");
+  return (
+    isSshTarget(Reflect.get(value, "ssh")) &&
+    isCloudComputerName(Reflect.get(value, "name")) &&
+    isFingerprintList(Reflect.get(value, "fingerprints"), 0) &&
+    (verified === null || verified === "invitation" || verified === "manual" || verified === "known")
+  );
+}
+
+export function isCloudPendingForgetArgs(value: unknown): value is CloudPendingForgetArgs {
+  return typeof value === "object" && value !== null && isSshTarget(Reflect.get(value, "ssh"));
+}
+
+export function isCloudAddNamedArgs(value: unknown): value is CloudAddNamedArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const identity: unknown = Reflect.get(value, "identity");
+  if (typeof identity !== "object" || identity === null) return false;
+  const named = "name" in identity && !("personId" in identity) && isPersonName(Reflect.get(identity, "name"));
+  const adopted = "personId" in identity && !("name" in identity) && isPersonId(Reflect.get(identity, "personId"));
+  return isCloudComputerDraft(Reflect.get(value, "draft")) && (named || adopted);
 }
 
 /** 公钥必须已是规范的一行（parsePublicKey 拼出来的样子）：带选项前缀、私钥、多行、控制字符都过不去 */

@@ -10,6 +10,8 @@
  *
  * 确认的正是读出来的那一把：读出来的行按随机 token 存在主进程内存里，人点「信任」交回 token，主进程只追加那一行，
  * 不重新连、不再读。之后的连接照旧严格检查（BatchMode）：对方换了钥就连不上，不会「确认了 A 却接受了 B」。
+ * 贴了邀请的（2026-12-24）：界面交回 token 时带上邀请里写着的指纹，这里拿读的时候自己算出的、这一把的指纹逐字比，
+ * 一个都不等就什么都不写——自动确认比的是这一次从服务器上读出来的钥，记下的也正是比过的那一把。
  *
  * 变了的不一键接受：
  * - 正常连接报 REMOTE HOST IDENTIFICATION HAS CHANGED → 原因码 host-key-changed，根本不走到这里；
@@ -29,7 +31,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parsePublicKey, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
+import { parsePublicKey, type CloudHostKeyRecorded, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
 import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
 
@@ -48,6 +50,8 @@ interface PendingHostKey {
   userFile: string;
   /** 「本机已经记着」要查的全部文件 */
   knownFiles: string[];
+  /** 这一把的指纹（主进程读的时候自己算的）：按邀请核对时比的就是它 */
+  fingerprint: string;
   at: number;
 }
 
@@ -207,20 +211,27 @@ export class HostKeyService {
         }
       }
       const token = randomBytes(16).toString("hex");
+      const fingerprint = sshFingerprint(body);
       this.prune();
-      this.pending.set(token, { lines: finalLines, name, userFile, knownFiles, at: this.now() });
-      return { ok: true, key: { token, type, fingerprint: sshFingerprint(body) } };
+      this.pending.set(token, { lines: finalLines, name, userFile, knownFiles, fingerprint, at: this.now() });
+      return { ok: true, key: { token, type, fingerprint } };
     } finally {
       await rm(work, { recursive: true, force: true });
     }
   }
 
-  /** 人确认了：只追加读出来的那一行（不重新连）。再查一遍本机有没有已经记着别的 */
-  async trust(token: string): Promise<CloudHostKeyTrustResult> {
+  /**
+   * 人确认了（或按邀请核对）：只追加读出来的那一行（不重新连）。再查一遍本机有没有已经记着别的。
+   * expected = 邀请里写着的指纹：拿读的时候算出的这一把的指纹逐字比，一个都不等就不写（token 作废），回 mismatch
+   */
+  async trust(token: string, expected?: readonly string[]): Promise<CloudHostKeyTrustResult> {
     this.prune();
     const entry = this.pending.get(token);
     if (entry === undefined) return { ok: false, failure: "expired", detail: "read the host key again" };
     this.pending.delete(token);
+    if (expected !== undefined && !expected.includes(entry.fingerprint)) {
+      return { ok: false, failure: "mismatch", detail: mismatchDetail(entry.fingerprint, expected) };
+    }
     if (await this.knownAnywhere(entry.name, entry.knownFiles)) {
       return { ok: false, failure: "changed", detail: `this computer already knows a different host key for ${entry.name}` };
     }
@@ -234,6 +245,47 @@ export class HostKeyService {
     const check = await this.lookup(entry.name, entry.userFile);
     if (!check.found) return { ok: true, recheck: notFoundAfterWrite(entry.name, entry.userFile, check.said) };
     return { ok: true };
+  }
+
+  /**
+   * 贴了带指纹的邀请、本机却早就记着这台主机（2026-12-24）：按 ssh 认这台的名字（ssh -G 的 hostkeyalias，否则 hostname，
+   * 非 22 端口是 [主机]:端口——同 known_hosts 里的写法）在用户与系统的 known_hosts 里找记着的每一把（ssh-keygen -F 认散列过的行），
+   * 指纹全都在邀请里才算一致；有一把不在就是对不上。只读，什么都不写，也不连主机。
+   * 读不出（ssh -G 失败、没有文件、ssh-keygen 跑不起来、只有 @cert-authority / @revoked 那种行）就是 unknown：不说一致。
+   * 邀请里一个指纹都没有不是「不核对」：直接对不上
+   */
+  async recorded(target: string, expected: readonly string[]): Promise<CloudHostKeyRecorded> {
+    if (expected.length === 0) return { kind: "mismatch", detail: "the invitation lists no host fingerprint" };
+    const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
+    if (config.code !== 0) return { kind: "unknown", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
+    const host = configValue(config.stdout, "hostkeyalias") ?? configValue(config.stdout, "hostname");
+    if (host === null || host === "") return { kind: "unknown", detail: "ssh -G printed no hostname" };
+    const port = configValue(config.stdout, "port") ?? "22";
+    const name = port === "22" || configValue(config.stdout, "hostkeyalias") !== null ? host : `[${host}]:${port}`;
+    const files = [configValue(config.stdout, "userknownhostsfile"), configValue(config.stdout, "globalknownhostsfile")]
+      .flatMap((value) => (value === null ? [] : sshConfigPaths(value, this.home, this.platform)))
+      .filter((file) => file.toLowerCase() !== "none");
+    const recorded: string[] = [];
+    for (const file of files) {
+      try {
+        await stat(file);
+      } catch {
+        continue;
+      }
+      const result = await this.run("ssh-keygen", ["-F", name, "-f", file], 15_000);
+      if (result.code !== 0) continue;
+      for (const line of result.stdout.split(/\r?\n/)) {
+        // ssh-keygen -F 的输出：「# Host … found: line N」注释 + 那一行原样（散列过的照旧是 |1|…）；@ 开头的是证书颁发者 / 吊销，不是这台的钥
+        const fields = line.trim().split(/\s+/);
+        if (line.trim() === "" || line.startsWith("#") || (fields[0] ?? "").startsWith("@")) continue;
+        const [, type = "", body = ""] = fields;
+        if (parsePublicKey(`${type} ${body}`).ok) recorded.push(sshFingerprint(body));
+      }
+    }
+    if (recorded.length === 0) return { kind: "unknown", detail: `found no readable host key recorded for ${name}` };
+    const strangers = recorded.filter((fingerprint) => !expected.includes(fingerprint));
+    if (strangers.length > 0) return { kind: "mismatch", detail: recordedMismatchDetail(name, strangers, expected) };
+    return { kind: "match" };
   }
 
   /** 这些 known_hosts 里有没有记着 name 的任何一把钥（ssh-keygen -F 认散列过的行与 [主机]:端口） */
@@ -265,6 +317,16 @@ export class HostKeyService {
       this.pending.delete(oldest);
     }
   }
+}
+
+/** 对不上邀请时的原话（只进「看原话」）：读出来的是哪一把、邀请里写的是哪些 */
+export function mismatchDetail(read: string, expected: readonly string[]): string {
+  return [`host key read from the server: ${read}`, ...expected.map((fingerprint) => `fingerprint in the invitation: ${fingerprint}`)].join("\n");
+}
+
+/** 本机记着的和邀请对不上时的原话（只进「看原话」） */
+function recordedMismatchDetail(name: string, strangers: readonly string[], expected: readonly string[]): string {
+  return [...strangers.map((fingerprint) => `host key this computer has recorded for ${name}: ${fingerprint}`), ...expected.map((fingerprint) => `fingerprint in the invitation: ${fingerprint}`)].join("\n");
 }
 
 /** 写进去了、ssh-keygen 却找不到时的原话（只进「看原话」）：写的是哪个文件、按什么名字找的（ssh-keygen 有话就附上） */

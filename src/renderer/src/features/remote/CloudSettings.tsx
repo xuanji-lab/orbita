@@ -5,18 +5,29 @@
  *   展开是行下面的两张卡，按类分开：成员（方头像 + 名字，管理员悬停别人出「···」：设为 / 取消管理员、让他邀请、移除），
  *   云电脑状态（一句话，出了事才展开：地址、Claude Code 登录、会话保留天数、连不上的原因与原话、编辑、从我的 Orbita 里移除）。
  *   给谁看什么由 cloud-view.ts 定：成员看不到维护用的东西，出了只有管理员能修的问题只说一句该告诉谁。
- * - 添加（AddCloudComputer.tsx）：只问 SSH 地址，连不上就地给下一步，通了就加上、接着起名；
+ * - 添加（JoinCloudComputer.tsx，2026-12-24 起）：占满这一块，四步走完（贴邀请或填地址、确认是这台、让它认识你、起名）才加上；
+ *   中途离开的在列表里是一行「还没加完」（UnfinishedRow.tsx），改版前加上、还没起名的云电脑也是这样一行（不是卡）。
  *   「还没有服务器？怎么准备一台」点开才是原来的教程（SetupGuide.tsx）。编辑（详情里）还是原来的表单。
  * - 邀请同事（InviteSheet.tsx）：可以直接发出去的一段话（含主机指纹）+ 把同事的公钥加到这台云电脑上。
- * - 我在每台云电脑上的名字（2026-12-18）：身份按云电脑各算各的，名字由本人起、同一台上不重名。刚加上的、或连上了却还没起名的
- *   云电脑，墙下就地展开起名面板，说清这个名字是什么、谁看得到、以后在哪改；预填我在别的云电脑上的名字。名字被占就说被占；
- *   名册里已经有我（另一台设备起的）时可以在「这是我」里认领——认领要行内确认，确认句里给出选错时的退路。
+ * - 我在每台云电脑上的名字（2026-12-18）：身份按云电脑各算各的，名字由本人起、同一台上不重名。第一次起名在添加的第 4 步；
+ *   墙下的起名面板给成员菜单里的「改我的名字」，以及本机记着名字、云电脑上的名册里却没有了的那几台（名册被清过）。
+ *   名字被占就说被占；名册里已经有我（另一台设备起的）时可以在「这是我」里认领——认领要行内确认，确认句里给出选错时的退路。
  * - 改版前已经配好的云电脑（remote.json 里的老条目）照常显示、照常连，不用做任何迁移。
  */
 import { useEffect, useRef, useState } from "react";
 import "../settings/providers-view.css";
 import "./cloud.css";
-import type { CloudComputer, CloudComputerDraft, CloudMark, CloudMember, CloudNameResult, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
+import type {
+  CloudComputer,
+  CloudComputerDraft,
+  CloudMark,
+  CloudMember,
+  CloudNameResult,
+  CloudPendingAddition,
+  CloudPerson,
+  CloudProbe,
+  CloudSettings,
+} from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -27,7 +38,9 @@ import { relativeTime } from "../../shell/relative-time.ts";
 import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { AddCloudComputer } from "./AddCloudComputer.tsx";
+import { JoinCloudComputer } from "./JoinCloudComputer.tsx";
+import { finishedComputers, unfinishedRows, type JoinResume } from "./join-flow.ts";
+import { UnfinishedRow } from "./UnfinishedRow.tsx";
 import { RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
 import {
@@ -61,8 +74,8 @@ import { osIconOf } from "./os-mark.ts";
 import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
-/** 墙下展开的是哪一块：添加（只问地址）/ 教程 / 编辑某一台 */
-type Editing = { kind: "add"; ssh: string } | { kind: "prepare" } | { kind: "edit"; computer: CloudComputer } | null;
+/** 展开的是哪一块：添加（占满这一块；resume = 从「还没加完」接着走）/ 教程 / 编辑某一台 */
+type Editing = { kind: "add"; ssh: string; resume: JoinResume | null } | { kind: "prepare" } | { kind: "edit"; computer: CloudComputer } | null;
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -74,8 +87,8 @@ export function CloudSettingsView(props: { now?: number }) {
   const [editing, setEditing] = useState<Editing>(null);
   /** 卡上点了「改我的名字」的那一台 */
   const [renaming, setRenaming] = useState<string | null>(null);
-  /** 刚加上、接着起名的那一台，与连上了但缺的那一样（一句话） */
-  const [justAdded, setJustAdded] = useState<{ id: string; note: string | null } | null>(null);
+  /** 还没加完的那几条（本机记着的） */
+  const [pending, setPending] = useState<CloudPendingAddition[]>([]);
   /** 点了「邀请同事」的那一台 */
   const [inviting, setInviting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +122,7 @@ export function CloudSettingsView(props: { now?: number }) {
         probeAll(next.computers, true);
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+    api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
   }, []);
 
   if (settings === null) {
@@ -118,15 +132,16 @@ export function CloudSettingsView(props: { now?: number }) {
       </div>
     );
   }
-  const computers = settings.computers;
+  /** 卡片只给加完了的（起好了名字的）；还没加完的是一行（UnfinishedRow） */
+  const computers = finishedComputers(settings.computers);
+  const unfinished = unfinishedRows(settings.computers, pending);
   /**
-   * 起名面板给哪一台：点了「改我的名字」的那台；否则刚加上的那台；否则第一台连上了却还没起名的（起名是必需的，不等用户去找）。
-   * 添加 / 编辑 / 邀请开着时先不出，免得几块叠在一起
+   * 起名面板给哪一台：点了「改我的名字」的那台；否则第一台本机记着名字、云电脑上却没有了的（名册被清过；起名是必需的，不等用户去找）。
+   * 从没起过名的不在这里：它是一行「还没加完」，「继续」到添加那一屏的第 4 步。编辑 / 邀请开着时先不出，免得几块叠在一起
    */
   const renameTarget = renaming === null ? undefined : computers.find((c) => c.id === renaming);
-  const addedTarget = justAdded === null ? undefined : computers.find((c) => c.id === justAdded.id && needsName(probes.get(c.id)));
   const firstUnnamed = computers.find((c) => needsName(probes.get(c.id)));
-  const namingComputer = editing !== null || inviting !== null ? undefined : (renameTarget ?? addedTarget ?? firstUnnamed);
+  const namingComputer = editing !== null || inviting !== null ? undefined : (renameTarget ?? firstUnnamed);
   const namingProbe = namingComputer === undefined ? undefined : probes.get(namingComputer.id);
   const invitingComputer = inviting === null ? undefined : computers.find((c) => c.id === inviting);
   const invitingProbe = invitingComputer === undefined ? undefined : probes.get(invitingComputer.id);
@@ -140,13 +155,35 @@ export function CloudSettingsView(props: { now?: number }) {
   };
   const openAdd = (): void => {
     setInviting(null);
-    setEditing({ kind: "add", ssh: "" });
+    setEditing({ kind: "add", ssh: "", resume: null });
   };
+  if (editing?.kind === "add") {
+    return (
+      <div className="set-page cloud-page">
+        <JoinCloudComputer
+          key={`add:${editing.ssh}:${editing.resume === null ? "" : editing.resume.kind === "pending" ? editing.resume.addition.ssh : editing.resume.computer.id}`}
+          settings={settings}
+          initialSsh={editing.ssh}
+          resume={editing.resume}
+          onBack={() => setEditing(null)}
+          onPrepare={() => setEditing({ kind: "prepare" })}
+          onPending={setPending}
+          onDone={(next) => {
+            setEditing(null);
+            const known = new Set(settings.computers.map((c) => c.id));
+            const resumed = editing.resume?.kind === "computer" ? [editing.resume.computer.id] : [];
+            apply(next, [...next.computers.filter((c) => !known.has(c.id)).map((c) => c.id), ...resumed]);
+            api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
+          }}
+        />
+      </div>
+    );
+  }
   return (
     <div className="set-page cloud-page">
       <SettingGroup label={t.cloud.title}>
         <p className="set-row-desc cloud-intro">{t.cloud.intro}</p>
-        {computers.length === 0 && editing === null ? (
+        {computers.length === 0 && unfinished.length === 0 && editing === null ? (
           <PanelEmpty icon="server" hint={t.cloud.emptyHint} exit={{ label: t.cloud.add, onClick: openAdd }}>
             {t.cloud.empty}
           </PanelEmpty>
@@ -198,7 +235,19 @@ export function CloudSettingsView(props: { now?: number }) {
                 }
               />
             ))}
-            {editing?.kind !== "add" && editing?.kind !== "prepare" && (
+            {unfinished.map((row) => (
+              <UnfinishedRow
+                key={row.kind === "pending" ? `pending:${row.addition.ssh}` : row.computer.id}
+                row={row}
+                onResume={() => {
+                  setInviting(null);
+                  setEditing({ kind: "add", ssh: "", resume: row });
+                }}
+                onPendingChanged={setPending}
+                onSettingsChanged={(next) => apply(next)}
+              />
+            ))}
+            {editing?.kind !== "prepare" && (
               <button type="button" className="pv-btn cloud-add" onClick={openAdd}>
                 <Icon name="plus" size={14} strokeWidth={1.8} />
                 {t.cloud.add}
@@ -206,25 +255,11 @@ export function CloudSettingsView(props: { now?: number }) {
             )}
           </div>
         )}
-        {editing?.kind === "add" && (
-          <AddCloudComputer
-            key={`add:${editing.ssh}`}
-            settings={settings}
-            initialSsh={editing.ssh}
-            onCancel={() => setEditing(null)}
-            onPrepare={() => setEditing({ kind: "prepare" })}
-            onAdded={(next, id, note) => {
-              setEditing(null);
-              setJustAdded({ id, note });
-              apply(next, [id]);
-            }}
-          />
-        )}
         {editing?.kind === "prepare" && (
           <ProvideGuide
-            onBack={() => setEditing({ kind: "add", ssh: "" })}
+            onBack={() => setEditing({ kind: "add", ssh: "", resume: null })}
             onDone={() => setEditing(null)}
-            onAddHere={(ssh) => setEditing({ kind: "add", ssh })}
+            onAddHere={(ssh) => setEditing({ kind: "add", ssh, resume: null })}
           />
         )}
         {editing?.kind === "edit" && (
@@ -252,13 +287,11 @@ export function CloudSettingsView(props: { now?: number }) {
             computer={namingComputer}
             probe={namingProbe}
             renaming={renameTarget !== undefined}
-            note={renameTarget === undefined && justAdded?.id === namingComputer.id ? justAdded.note : null}
             // 预填：本机记着的这台上的名字（名册被清过时）→ 我在别的云电脑上的名字 → 空
             suggestion={namingComputer.me?.name ?? computers.find((c) => c.id !== namingComputer.id && c.me !== null)?.me?.name ?? ""}
             onCancel={renameTarget === undefined ? undefined : () => setRenaming(null)}
             onDone={(next) => {
               setRenaming(null);
-              setJustAdded(null);
               apply(next, [namingComputer.id]);
             }}
           />
@@ -276,8 +309,6 @@ function IdentityEditor(props: {
   computer: CloudComputer;
   probe: Reachable;
   renaming: boolean;
-  /** 刚加上时，连上了但缺的那一样（一句话；没有是 null） */
-  note: string | null;
   suggestion: string;
   /** 第一次起名没有取消：起名是必需的 */
   onCancel: (() => void) | undefined;
@@ -329,12 +360,6 @@ function IdentityEditor(props: {
     <div className="cloud-editor cloud-identity" data-computer={computer.id}>
       <div className="cloud-editor-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
       <p className="set-row-desc cloud-identity-intro">{props.renaming ? t.cloud.identityIntroRename(computer.name) : t.cloud.identityIntro(computer.name)}</p>
-      {props.note !== null && (
-        <p className="cloud-connect-note" role="status">
-          <Icon name="info" size={12} strokeWidth={1.8} />
-          <span>{props.note}</span>
-        </p>
-      )}
       {!props.renaming && <p className="cloud-field-hint">{t.cloud.identityRequired}</p>}
       <label className="cloud-field">
         <span>{t.cloud.identityLabel}</span>

@@ -329,6 +329,9 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "voice.failures.server": [["doubao"], ["stepfun"]],
   "voice.connecting": [["doubao"], ["stepfun"]],
   "voice.testOk": [["doubao"], ["stepfun"]],
+  // 邀请消息：第三个参数是指纹列表（没有 / 一个 / 两个）；第 3 步那句按有没有邀请换说法
+  "cloud.invite.message": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", ["1", "3"]]],
+  "cloud.join.sendKey": [[true], [false]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */
@@ -612,28 +615,27 @@ describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
 });
 
 describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () => {
-  test("邀请消息：带 SSH 地址与三步；有指纹时多一句「核对一致再继续」，没有时一个字都不提指纹", () => {
-    const fp = "SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+  test("邀请消息（2026-12-24 起）：一句「打开 设置 › 云电脑 › 添加云电脑，整段贴进去」，下面一行一项：名称、地址、每一个主机指纹", () => {
+    const fps = ["SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", "SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"];
+    strictEqual(
+      zh.cloud.invite.message("gpubox", "dev@gpubox:2201", fps),
+      `邀请你加入云电脑 gpubox。在 Orbita 里打开 设置 › 云电脑 › 添加云电脑，把这一整段话贴进去。\n\n名称：gpubox\n地址：dev@gpubox:2201\n主机指纹：${fps[0]}\n主机指纹：${fps[1]}`,
+    );
+    strictEqual(
+      en.cloud.invite.message("gpubox", "dev@gpubox:2201", fps),
+      `You're invited to the cloud computer gpubox. In Orbita, open Settings › Cloud computers › Add cloud computer and paste this whole message.\n\nName: gpubox\nAddress: dev@gpubox:2201\nHost fingerprint: ${fps[0]}\nHost fingerprint: ${fps[1]}`,
+    );
     for (const table of [en, zh]) {
-      const withFp = table.cloud.invite.message("dev@gpubox", fp);
-      const without = table.cloud.invite.message("dev@gpubox", null);
-      match(withFp, /dev@gpubox/);
-      match(withFp, /\n1\. .*\n2\. .*dev@gpubox.*\n3\. /);
-      strictEqual(withFp.split(fp).length, 2);
-      doesNotMatch(without, /SHA256|指纹|fingerprint/i);
-      ok(withFp.startsWith(without));
+      // 读不到指纹：不写指纹那几行，一个字都不提指纹
+      doesNotMatch(table.cloud.invite.message("gpubox", "dev@gpubox", []), /SHA256|指纹|fingerprint/i);
     }
-    match(zh.cloud.invite.message("dev@gpubox", fp), /应该是 SHA256:.*。一致再点继续；对不上就先别继续/);
-    match(en.cloud.invite.message("dev@gpubox", fp), /It should be SHA256:.*\. Continue only if it matches; if it doesn't, stop/);
   });
 
-  test("带端口的地址（2026-12-24）：邀请消息里原样是 用户@主机:端口（同事贴进添加框不用改），不出现 ssh 用户@主机:端口 这种跑不通的命令", () => {
+  test("带端口的地址（2026-12-24）：邀请消息里原样是 用户@主机:端口，不出现 ssh 用户@主机:端口 这种跑不通的命令", () => {
     for (const table of [en, zh]) {
-      const message = table.cloud.invite.message("dev@gpubox:2201", null);
-      match(message, /\n2\. .*dev@gpubox:2201/);
+      const message = table.cloud.invite.message("gpubox", "dev@gpubox:2201", []);
       doesNotMatch(message, /ssh\s+(?:-\S+\s+)*dev@gpubox:2201/);
-      // 消息里的地址后面紧跟的不是能被当成地址一部分的字符
-      match(message, /dev@gpubox:2201(?=[\s,，。]|$)/);
+      match(message, /dev@gpubox:2201$/m);
     }
   });
 
@@ -652,15 +654,46 @@ describe("一条路添加云电脑与邀请同事的文案（2026-12-21）", () 
   });
 
   test("第一次连的确认说人话：这串字符认的是服务器、找给地址的人核对、对不上别继续", () => {
-    strictEqual(zh.cloud.connect.hostKeyExplain, "这串字符是这台服务器的身份标识。给你地址的人能告诉你它应该是什么；对不上就不要继续。");
-    strictEqual(en.cloud.connect.hostKeyExplain, "This string identifies the server. Whoever gave you the address can tell you what it should be. If it doesn't match, don't continue.");
+    // 2026-12-24：同一句话照顾两种人——地址是别人给的（问对方、一致再继续）与服务器是自己刚装的（直接继续）
+    strictEqual(zh.cloud.connect.hostKeyExplain, "这串字符是这台服务器的身份标识。地址是别人给你的：问对方它应该是什么，一致再继续。服务器是你自己刚装好的：直接继续。");
+    strictEqual(
+      en.cloud.connect.hostKeyExplain,
+      "This string identifies the server. If someone gave you the address, ask them what it should be and continue only if it matches. If it's a server you just set up yourself, continue.",
+    );
   });
 
   test("添加这条路上不出现命令：新文案里没有 ssh-keygen / sudo / authorized_keys", () => {
     for (const table of [en, zh]) {
-      const all = JSON.stringify([table.cloud.connect, table.cloud.invite], (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
+      const all = JSON.stringify([table.cloud.connect, table.cloud.invite, table.cloud.join], (_key, value: unknown) => (typeof value === "function" ? String(value) : value));
       doesNotMatch(all, /ssh-keygen|sudo|authorized_keys|ssh-copy-id/);
     }
+  });
+});
+
+describe("添加云电脑的四步（2026-12-24）", () => {
+  test("四步的名字与做完后的那一行", () => {
+    deepStrictEqual(zh.cloud.join.step, { find: "找到云电脑", verify: "确认是这台", admit: "让云电脑认识你", name: "起个名字" });
+    strictEqual(zh.cloud.join.back, "云电脑");
+    strictEqual(zh.cloud.join.title("gpubox"), "加入 gpubox");
+    strictEqual(zh.cloud.join.verifiedInvitation, "和邀请里写的一致。");
+    strictEqual(zh.cloud.join.verifiedKnown, "这台电脑以前确认过。");
+    strictEqual(zh.cloud.join.unfinished("gpubox"), "gpubox · 还没加完");
+    strictEqual(en.cloud.join.unfinished("gpubox"), "gpubox · not finished");
+  });
+
+  test("指纹对不上：说先别继续、去问邀请你的人、重装过就请对方重发一份；没有「仍然继续」", () => {
+    match(zh.cloud.join.mismatch, /不一样。先别继续/);
+    match(zh.cloud.join.mismatchNext, /问邀请你的人.*重新发一份邀请/);
+    match(en.cloud.join.mismatchNext, /Ask the person who invited you.*fresh invitation/);
+    for (const table of [en, zh]) doesNotMatch(JSON.stringify(table.cloud.join), /anyway|仍然继续|还是继续/i);
+  });
+
+  test("第 3 步不是出错：说第一次都要走这一步；发给谁按有没有邀请换说法；自己会继续", () => {
+    match(zh.cloud.join.keyNotYet("dev@gpubox"), /第一次加入都要走这一步/);
+    match(zh.cloud.join.sendKey(true), /发给邀请你的人。.*自己继续/);
+    match(zh.cloud.join.sendKey(false), /发给管这台云电脑的人/);
+    match(en.cloud.join.sendKey(true), /the person who invited you/);
+    match(en.cloud.join.sendKey(false), /whoever manages the cloud computer/);
   });
 });
 

@@ -7,9 +7,14 @@ import {
   isCloudAddWorkspaceArgs,
   isCloudAuthorizeKeyArgs,
   isCloudHostKeyScanArgs,
+  isCloudHostKeyRecordedArgs,
   isCloudHostKeyTrustArgs,
+  isCloudAddNamedArgs,
   isCloudAdoptArgs,
   isCloudComputerDraft,
+  isCloudPendingAddition,
+  isCloudPendingForgetArgs,
+  isHostFingerprint,
   isCloudListDirsArgs,
   isCloudProbeArgs,
   isCloudRemoveWorkspaceArgs,
@@ -328,6 +333,74 @@ describe("一条路添加云电脑的入参（2026-12-21）", () => {
     strictEqual(isCloudHostKeyScanArgs({ ssh: "-oProxyCommand=x" }), false);
     strictEqual(isCloudHostKeyTrustArgs({ token: "0123456789abcdef0123456789abcdef" }), true);
     for (const token of ["", "xyz", "0123456789ABCDEF0123456789ABCDEF", 1]) strictEqual(isCloudHostKeyTrustArgs({ token }), false, String(token));
+  });
+});
+
+describe("贴邀请添加、还没加完的那一条（2026-12-24）", () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const fp = `SHA256:${"a".repeat(42)}Q`;
+  it("主机指纹的规范写法：SHA256: + 43 个标准 base64 字符，最后一个只能是低 2 位为 0 的那 16 个", () => {
+    strictEqual(isHostFingerprint(fp), true);
+    for (const last of "AEIMQUYcgkosw048") strictEqual(isHostFingerprint(`SHA256:${"B".repeat(42)}${last}`), true, last);
+    for (const bad of [
+      `SHA256:${"a".repeat(42)}R`, // 第 43 个编码了 32 字节以外的位
+      `sha256:${"a".repeat(42)}Q`, // 前缀不是规范写法（解析器负责规范化，契约只认规范的）
+      `SHA256:${"a".repeat(43)}Q`, // 44 个
+      `SHA256:${"a".repeat(41)}Q`, // 42 个
+      `SHA256:${"a".repeat(42)}Q=`, // 带了 =
+      `SHA256:${"-".repeat(42)}Q`, // base64url 的字符
+      `SHA256:${"а".repeat(42)}Q`, // 西里尔字母 а
+      `SHA256:${"ａ".repeat(42)}Q`, // 全角 ａ
+      ` ${fp}`,
+      `${fp}\n`,
+      `MD5:${"a".repeat(42)}Q`,
+      42,
+      null,
+    ]) {
+      strictEqual(isHostFingerprint(bad), false, JSON.stringify(bad));
+    }
+  });
+  it("已经记着的主机按邀请核对：地址合格、指纹 1–16 个规范的；空列表不是「不核对」，直接拒", () => {
+    strictEqual(isCloudHostKeyRecordedArgs({ ssh: "dev@gpubox:2201", expected: [fp] }), true);
+    for (const args of [{ ssh: "dev@gpubox", expected: [] }, { ssh: "dev@gpubox" }, { ssh: "-oProxyCommand=x", expected: [fp] }, { ssh: "dev@gpubox", expected: ["SHA256:short"] }, null]) {
+      strictEqual(isCloudHostKeyRecordedArgs(args), false, JSON.stringify(args));
+    }
+  });
+  it("确认指纹可以带上邀请里的指纹：要是 1–16 个规范的指纹；空的、坏的、太多的都拒", () => {
+    strictEqual(isCloudHostKeyTrustArgs({ token, expected: [fp] }), true);
+    strictEqual(isCloudHostKeyTrustArgs({ token, expected: Array.from({ length: 16 }, () => fp) }), true);
+    for (const expected of [[], [fp, "SHA256:short"], Array.from({ length: 17 }, () => fp), fp, [null], "x"]) {
+      strictEqual(isCloudHostKeyTrustArgs({ token, expected }), false, JSON.stringify(expected));
+    }
+  });
+  it("还没加完的那一条：地址、显示名、指纹、第 2 步怎么过的都要合格", () => {
+    const record = { ssh: "dev@gpubox:2201", name: "gpubox", fingerprints: [fp], verified: null };
+    strictEqual(isCloudPendingAddition(record), true);
+    for (const verified of ["invitation", "manual", "known"]) strictEqual(isCloudPendingAddition({ ...record, verified }), true);
+    for (const bad of [
+      { ...record, ssh: "-oProxyCommand=x" },
+      { ...record, ssh: "dev@gpubox:0" },
+      { ...record, name: "" },
+      { ...record, name: "x".repeat(41) },
+      { ...record, fingerprints: ["SHA256:short"] },
+      { ...record, fingerprints: undefined },
+      { ...record, verified: "yes" },
+      { ...record, verified: undefined },
+    ]) {
+      strictEqual(isCloudPendingAddition(bad), false, JSON.stringify(bad));
+    }
+    strictEqual(isCloudPendingForgetArgs({ ssh: "dev@gpubox" }), true);
+    strictEqual(isCloudPendingForgetArgs({ ssh: "a b" }), false);
+  });
+  it("起好名字才加上：草稿合格，起名二选一（新名字 / 认领一个 id），两样都给、都不给、不合格都拒", () => {
+    const draft = { name: "gpubox", ssh: "dev@gpubox", claudeConfigDir: null };
+    const id = "0123456789abcdef0123456789abcdef";
+    strictEqual(isCloudAddNamedArgs({ draft, identity: { name: "小林" } }), true);
+    strictEqual(isCloudAddNamedArgs({ draft, identity: { personId: id } }), true);
+    for (const identity of [{ name: "小林", personId: id }, {}, { name: "" }, { name: "a\u202eb" }, { personId: "nope" }, null, "小林"]) {
+      strictEqual(isCloudAddNamedArgs({ draft, identity }), false, JSON.stringify(identity));
+    }
+    strictEqual(isCloudAddNamedArgs({ draft: { ...draft, ssh: "a;b" }, identity: { name: "小林" } }), false);
   });
 });
 
