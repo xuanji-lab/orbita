@@ -2,12 +2,22 @@
  * 向量库（vector-store.ts）——布局、追加 / 原位重写、删除留洞、打分。
  * 纯模块直测（node --test）。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VectorStore, dotProductRank, normalize } from "./vector-store.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const DIMS = 4;
 
@@ -16,7 +26,7 @@ function vector(...values: number[]): Float32Array {
 }
 
 test("manifest：null 起步；reset 清库写新清单", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   assert.equal(await store.manifest(), null);
   await store.upsert("user", "mem_1", vector(1, 0, 0, 0), DIMS);
@@ -26,7 +36,7 @@ test("manifest：null 起步；reset 清库写新清单", async () => {
 });
 
 test("manifest：旧版没有行号布局版本，判为失效以触发整库重算", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   await writeFile(
     join(dir, "manifest.json"),
     `${JSON.stringify({ model: "embeddinggemma-2", dims: DIMS, updatedAt: 100 })}\n`,
@@ -36,7 +46,7 @@ test("manifest：旧版没有行号布局版本，判为失效以触发整库重
 });
 
 test("upsert：删掉中间行留洞后，新行不撞上仍存活的向量", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await store.upsert("user", "b", vector(0, 1, 0, 0), DIMS);
@@ -57,7 +67,7 @@ function rowOf(layer: { ids: string[]; matrix: Float32Array }, id: string): numb
 }
 
 test("upsert：删掉的是最后一行时，新行仍落在 bin 末尾之后，不指向被删行的旧向量", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await store.upsert("user", "b", vector(0, 1, 0, 0), DIMS);
@@ -72,7 +82,7 @@ test("upsert：删掉的是最后一行时，新行仍落在 bin 末尾之后，
 });
 
 test("upsert：bin 尾部有写到一半的残行时，新行覆盖残行对齐，不错位", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await appendFile(join(dir, "user.bin"), Buffer.alloc(5, 0xff)); // 追加到一半被杀
@@ -83,7 +93,7 @@ test("upsert：bin 尾部有写到一半的残行时，新行覆盖残行对齐�
 });
 
 test("upsert / load：追加与原位重写；打分点积降序", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await store.upsert("user", "b", vector(0, 1, 0, 0), DIMS);
@@ -102,7 +112,7 @@ test("upsert / load：追加与原位重写；打分点积降序", async () => {
 });
 
 test("remove：行号删、整层空了连文件删；bin 留洞但不炸 load", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await store.upsert("user", "b", vector(0, 1, 0, 0), DIMS);
@@ -115,7 +125,7 @@ test("remove：行号删、整层空了连文件删；bin 留洞但不炸 load",
 });
 
 test("load 容错：索引指向越界行（写到一半被杀）丢弃越界行", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   await store.upsert("user", "b", vector(0, 1, 0, 0), DIMS);
@@ -126,7 +136,7 @@ test("load 容错：索引指向越界行（写到一半被杀）丢弃越界行
 });
 
 test("dotProductRank：维度不符返回空（换模型过渡期宁缺勿错）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-vec-"));
+  const dir = await tempDir("orbita-vec-");
   const store = new VectorStore(dir);
   await store.upsert("user", "a", vector(1, 0, 0, 0), DIMS);
   const layer = (await store.load("user", DIMS))!;

@@ -1,4 +1,4 @@
-import { afterEach, describe, it } from "node:test";
+import { after, afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,9 +20,14 @@ async function readJsonFile(path: string): Promise<Record<string, unknown>> {
 
 const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
+/** fixture 建的临时目录：全部用例跑完统一删（测试失败也删；任务表已在 afterEach 里 dispose） */
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
 /** 一座有主星设计稿和一颗行星（rec，有档案）的星系；插件根里放一份 image_first 原则 */
 async function fixture(): Promise<{ ws: Workspace; root: string }> {
   const path = await mkdtemp(join(tmpdir(), "orbita-avatar-"));
+  tempDirs.push(path);
   await mkdir(join(path, "planet", "agents", "rec"), { recursive: true });
   await writeFile(join(path, "planet", "design.json"), JSON.stringify({ name: "烛霓", mass: { value: 600, unit: "M⊕" } }));
   await writeFile(
@@ -31,6 +36,7 @@ async function fixture(): Promise<{ ws: Workspace; root: string }> {
   );
   await writeFile(join(path, "planet", "agents", "rec", "agent.json"), JSON.stringify({ version: 1, id: "rec", name: "聆箴", role: "记忆系统调研", createdAt: 1, updatedAt: 1, source: "panel" }));
   const root = await mkdtemp(join(tmpdir(), "orbita-avatar-plugin-"));
+  tempDirs.push(root);
   await mkdir(join(root, "data"), { recursive: true });
   await writeFile(join(root, "data", "render-policy.json"), JSON.stringify({ label: "Qwen 2 张 + SVG 1 张", candidates: ["image_model", "image_model", "model_svg"] }));
   return { ws: { id: "w1", name: "orbita", path } as Workspace, root };

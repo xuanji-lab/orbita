@@ -1,8 +1,8 @@
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryCredentialStore, InMemoryModelsStore, type Api, type Model } from "@earendil-works/pi-ai";
@@ -11,8 +11,16 @@ import { KNOWN_PROVIDERS } from "../shared/known-providers.ts";
 import { CatalogRefresher, createModelRuntime, JsonFileModelsStore, piCatalogIds, refreshCatalogs } from "./model-catalog.ts";
 import type { FetchTokenrhythmResult } from "./tokenrhythm-catalog.ts";
 
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 function tempDir(): string {
-  return mkdtempSync(join(tmpdir(), "orbita-catalog-"));
+  const dir = mkdtempSync(join(tmpdir(), "orbita-catalog-"));
+  tempDirs.push(dir);
+  return dir;
 }
 
 /** 拿一条真的内建目录条目当模板，只换 id——远端目录的条目与内建同构 */

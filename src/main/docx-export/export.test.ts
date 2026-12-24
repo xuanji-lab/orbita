@@ -2,7 +2,7 @@
  * 导出流水线：pandoc 由假货代跑（写一份夹具 docx），验证
  * 模板选择 / 公式守门 / 失败不碰目标 / 临时文件清理 / 告警分级。
  */
-import { test, describe } from "node:test";
+import { after, test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,16 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { createDocxExporter, parsePandocWarnings, isMathWarning, type DocxExportDeps, type PandocRunResult } from "./export.ts";
 import type { PandocProbeResult } from "../../shared/docx-export.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const VERSION = { major: 3, minor: 12, patch: 1 };
 
@@ -65,7 +75,7 @@ async function harness(options: {
   probe?: PandocProbeResult;
   printReference?: (path: string) => Promise<Uint8Array | null>;
 }): Promise<Harness> {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-docx-export-"));
+  const dir = await tempDir("orbita-docx-export-");
   const calls: { args: readonly string[]; cwd: string }[] = [];
   const fixture = await docxOf(options.documentXml ?? BODY);
   const deps: DocxExportDeps = {

@@ -3,7 +3,7 @@
  * 合并与注入账本、没配模型的静默、启动清扫（闲置追认 / 半路提取续跑）。
  * 纯模块直测（node --test）：模型调用与时间注入。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,8 +51,14 @@ const FACT_REPLY = JSON.stringify([
   { text: "2026-10-29 用户决定了用 QUMem 的分类法", keywords: ["QUMem"], turns: [1, 2] },
 ]);
 
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
 async function tempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "orbita-memory-core-"));
+  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-core-"));
+  tempDirs.push(dir);
+  return dir;
 }
 
 function turnPayload(overrides: Record<string, unknown> = {}): Parameters<MemoryServiceCore["turnSettled"]>[0] {

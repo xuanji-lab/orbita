@@ -613,16 +613,21 @@ describe("边界：工作区三规则", () => {
 
   test("symlink 同址：orbita 工作区路径经 symlink 指向 Proma 工作区根 → 合并", async () => {
     const real = await mkdtemp(join(tmpdir(), "orbita-ws-real-"));
-    const link = join(root, "ws-link");
-    // 目录链接用 junction：Windows 上真 symlink 要特权（EPERM），POSIX 上该参数被忽略
-    await symlink(real, link, "junction");
-    await writePromaWorkspaces([{ id: "pw-9", name: "链接", projectRootPath: real }]);
-    const pi = await writePiSession("2026-09-01T00-00-00-000Z_sym-000000000000001.jsonl", real);
-    await writeIndex([{ id: "s-sym", title: "符号链接", piSessionFile: pi, workspaceId: "pw-9", createdAt: 1, updatedAt: 2 }]);
-    const report = await scanImport(deps({ workspaces: [orbitaWorkspace(link, "dddddddd-0000-4000-8000-000000000004")] }));
-    assert.equal(report.plan.length, 1);
-    assert.equal(report.plan[0]?.workspaceId, "dddddddd-0000-4000-8000-000000000004");
-    assert.equal(report.mergedWorkspaceIds.length, 1);
+    try {
+      const link = join(root, "ws-link");
+      // 目录链接用 junction：Windows 上真 symlink 要特权（EPERM），POSIX 上该参数被忽略
+      await symlink(real, link, "junction");
+      await writePromaWorkspaces([{ id: "pw-9", name: "链接", projectRootPath: real }]);
+      const pi = await writePiSession("2026-09-01T00-00-00-000Z_sym-000000000000001.jsonl", real);
+      await writeIndex([{ id: "s-sym", title: "符号链接", piSessionFile: pi, workspaceId: "pw-9", createdAt: 1, updatedAt: 2 }]);
+      const report = await scanImport(deps({ workspaces: [orbitaWorkspace(link, "dddddddd-0000-4000-8000-000000000004")] }));
+      assert.equal(report.plan.length, 1);
+      assert.equal(report.plan[0]?.workspaceId, "dddddddd-0000-4000-8000-000000000004");
+      assert.equal(report.mergedWorkspaceIds.length, 1);
+    } finally {
+      // root 由 afterEach 删；链接目标在 root 之外，自己删
+      await rm(real, { recursive: true, force: true });
+    }
   });
 
   test("header cwd 为空 → defaultCwd；agent-workspaces.json 读不到 → 全走无归属", async () => {

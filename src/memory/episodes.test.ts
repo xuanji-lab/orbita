@@ -2,11 +2,11 @@
  * 事件段状态机（episodes.ts）——准入判定、切段解析、落盘 / 搬移 / 归档的布局。
  * 纯模块直测（node --test）：临时目录当数据目录。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,6 +19,16 @@ import {
   toMemoryEpisode,
   truncateEpisode,
 } from "./episodes.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const TURN = { turn: 3, at: 5000, userText: "继续刚才的", assistantText: "好的" };
 
@@ -66,7 +76,7 @@ test("parseOpenEpisode：字段不齐当没有；extracted 宽松解读", () => 
 });
 
 test("EpisodeStore：开段原子写读；pending 搬移；归档只追加；坏文件当没有", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-memory-"));
+  const dir = await tempDir("orbita-memory-");
   const store = new EpisodeStore(dir);
   assert.equal(await store.loadOpen("s1"), null);
 
@@ -133,7 +143,7 @@ test("truncateEpisode：回退点之后的轮截掉，水位（toTurn / lastAt�
 });
 
 test("listPending：只读 pending/，不读各会话的开段文件", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-episodes-"));
+  const dir = await tempDir("orbita-episodes-");
   const store = new EpisodeStore(dir);
   const open = baseEpisode();
   await store.saveOpen(open);

@@ -3,13 +3,25 @@
  * 公开逆向描述构造（dev.to / agentworth.dev / codingagent2otel / memory-engine，
  * 见 codex.ts 文件头的依据说明）；首次接真实数据时以樊嘉铭的样本校准。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codexUserText, parseCodexRollout } from "./codex.ts";
 import { probeCodex, scanCodex, type CodexPaths } from "./importer.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 function line(type: string, payload: unknown, timestamp = "2026-09-12T10:00:00.000Z"): string {
   return JSON.stringify({ timestamp, type, payload });
@@ -103,7 +115,7 @@ const FAKE_DEPS = {
 } as unknown as Parameters<typeof scanCodex>[1];
 
 test("扫描：sessions/YYYY/MM/DD/rollout-*.jsonl 各成一条候选；无 assistant 的跳过", async () => {
-  const root = mkdtempSync(join(tmpdir(), "codex-"));
+  const root = tempDir("codex-");
   const paths = makeTree(root);
   // 一份没有 assistant 的（只有 user）
   const emptyDir = join(paths.sessionsDir, "2026", "09", "13");
@@ -129,7 +141,7 @@ test("扫描：sessions/YYYY/MM/DD/rollout-*.jsonl 各成一条候选；无 assi
 });
 
 test("探测：sessions 目录在 = found；不在 = not found", async () => {
-  const root = mkdtempSync(join(tmpdir(), "codex-probe-"));
+  const root = tempDir("codex-probe-");
   const paths = makeTree(root);
   const found = await probeCodex([paths]);
   assert.equal(found.id, "codex");

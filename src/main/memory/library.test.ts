@@ -3,15 +3,25 @@
  * 演变链）、按轮视图。纯模块直测（node --test）：临时目录放
  * 条目 / 事件段 / 注入账本，会话与工作区注入桩。
  */
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryLibrary } from "./library.ts";
 import { MemoryEntryStore, tokenOfScope } from "../../memory/entries.ts";
 import { EpisodeStore } from "../../memory/episodes.ts";
 import type { MemoryEntry } from "../../shared/memory.ts";
+
+// 本文件建的临时目录：跑完统一删（测试失败也删）
+const tempDirs: string[] = [];
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))));
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
 
 const WS_TOKEN = tokenOfScope("ws-1");
 const WS2_TOKEN = tokenOfScope("ws-2");
@@ -83,7 +93,7 @@ async function seed(dir: string): Promise<void> {
 }
 
 test("scopes：user 恒在；对得上工作区表的带名字；对不上是 Home（多个带短后缀）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const library = makeLibrary(dir, {
     workspaces: [
@@ -101,7 +111,7 @@ test("scopes：user 恒在；对得上工作区表的带名字；对不上是 Ho
 });
 
 test("scopes：多个 Home 带短 token 后缀区分", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   const entries = new MemoryEntryStore(dir);
   await entries.appendScope("/Users/a/Home", EPISODE, [
     { type: "fact", text: "a 家的事实", keywords: [], turns: [1] },
@@ -117,7 +127,7 @@ test("scopes：多个 Home 带短 token 后缀区分", async () => {
 });
 
 test("listEntries：标题 / 原话片段（最新支撑轮、截 300）/ 类型与作用域筛选", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const library = makeLibrary(dir, { titles: { s1: "审核PR验收顺序" } });
   const items = await library.listEntries({ token: WS_TOKEN });
@@ -139,7 +149,7 @@ test("listEntries：标题 / 原话片段（最新支撑轮、截 300）/ 类型
 });
 
 test("listEntries：演变链沿 conflictWith 串新旧（含自身，旧→新），无关联为空", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const library = makeLibrary(dir);
   const items = await library.listEntries({ token: WS_TOKEN });
@@ -154,7 +164,7 @@ test("listEntries：演变链沿 conflictWith 串新旧（含自身，旧→新�
 });
 
 test("sessionView：轮集合 = 账本 ∪ 新增；用到带快照", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const library = makeLibrary(dir, { metas: { s1: { workspaceId: "ws-1", cwd: "/x" } } });
   const view = await library.sessionView("s1");
@@ -166,7 +176,7 @@ test("sessionView：轮集合 = 账本 ∪ 新增；用到带快照", async () =
 });
 
 test("演变链节点带 source；agent 修订的新条接在链尾，状态如实", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const entries = new MemoryEntryStore(dir);
   const library = makeLibrary(dir);
@@ -192,7 +202,7 @@ test("演变链节点带 source；agent 修订的新条接在链尾，状态如�
 });
 
 test("sessionView：记住的条目带所在层 token 与演变链（审查页签的条目卡要能撤销）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const library = makeLibrary(dir, { metas: { s1: { workspaceId: "ws-1", cwd: "/x" } } });
   const view = await library.sessionView("s1");
@@ -204,7 +214,7 @@ test("sessionView：记住的条目带所在层 token 与演变链（审查页�
 });
 
 test("listEntries / sessionView：每个条目层文件只读一遍，结果照旧", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   const store = new MemoryEntryStore(dir);
   const expectedIds = new Set((await store.readAllLayers()).flatMap((layer) => layer.entries.map((entry) => entry.id)));
@@ -238,7 +248,7 @@ test("listEntries / sessionView：每个条目层文件只读一遍，结果照�
 });
 
 test("listEntries：原话片段只读归档与待提取段，不读各会话的开段文件", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   // 待提取段里的条目：原话片段从 pending/ 取
   const pendingEpisode = { ...EPISODE, episodeId: "ep_pending", turns: [{ turn: 1, at: 1000, userText: "待提取段里的原话", assistantText: "嗯" }] };
@@ -255,7 +265,7 @@ test("listEntries：原话片段只读归档与待提取段，不读各会话的
 });
 
 test("sessionView：meta 读不到 → token null 但视图照常（零轮）", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   const library = makeLibrary(dir, { metas: {} });
   const readMeta = async () => null;
   const lib = new MemoryLibrary(dir, {
@@ -270,7 +280,7 @@ test("sessionView：meta 读不到 → token null 但视图照常（零轮）", 
 });
 
 test("listEntries / sessionView：用过几次 = 注入账本里出现的轮数，最近一次取最晚那轮", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   await seed(dir);
   // 再记两轮：user 层那条又用了一次（更晚），ws-1 的新偏好第一次被用
   const entries = new MemoryEntryStore(dir);
@@ -292,7 +302,7 @@ test("listEntries / sessionView：用过几次 = 注入账本里出现的轮数�
 });
 
 test("演变链按原始问答时间（at）排：指针方向与时间相反的旧数据也是旧 → 新", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   const entries = new MemoryEntryStore(dir);
   const base = {
     type: "preference" as const,
@@ -318,7 +328,7 @@ test("演变链按原始问答时间（at）排：指针方向与时间相反的
 });
 
 test("scopes：会话指向已不在的工作区——起名用多数 cwd 的末段目录名、标 missing、排在最后，不露 token / id", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "orbita-lib-"));
+  const dir = await tempDir("orbita-lib-");
   const entries = new MemoryEntryStore(dir);
   const gone = "0161d576-0000-4000-8000-000000000000";
   await entries.appendScope(gone, { ...EPISODE, scopeId: gone }, [{ type: "fact", text: "导入会话的事实", keywords: [], turns: [1] }]);

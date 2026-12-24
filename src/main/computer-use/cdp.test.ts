@@ -9,7 +9,7 @@
  *   - 上传把文件拷进映射目录、下载把不可信文件名翻成宿主路径；
  *   - 失败文案带「可以退回像素工具」的降级指引（模型只有这句话能换道）。
  */
-import { beforeEach, test, describe } from "node:test";
+import { after, beforeEach, test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -86,9 +86,17 @@ function fakeGuest(options: FakeOptions = {}): { guest: CdpGuest; calls: Call[] 
   return { guest, calls };
 }
 
+/** 本文件建的临时映射目录：跑完统一删（测试失败也删） */
+const tempOutDirs: string[] = [];
+after(() => {
+  for (const dir of tempOutDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 /** 每个 test 自己的临时映射目录（上传 / 下载的宿主侧落点） */
 function tempOutDir(): string {
-  return mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-test-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "orbita-cdp-test-"));
+  tempOutDirs.push(dir);
+  return dir;
 }
 
 /** 默认会话（不传 sessionId 的调用等价于之前那个单浏览器） */
