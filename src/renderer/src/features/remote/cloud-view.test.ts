@@ -1,55 +1,243 @@
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CloudProbe } from "@shared/remote-setup";
-import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
+import type { CloudComputer, CloudMember, CloudProbe } from "@shared/remote-setup";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import {
+  cloudRowOf,
+  loginStateOf,
+  mayInviteOf,
+  memberCaptionOf,
+  memberMenuOf,
+  memberOrderOf,
+  needsName,
+  osOf,
+  pendingMemberOf,
+  roleOf,
+  rosterStateOf,
+  shortDate,
+  statusDetailsOf,
+  statusDotOf,
+  statusFactOf,
+  statusLineOf,
+  statusStartsOpen,
+  viewerOf,
+} from "./cloud-view.ts";
+import { osIconOf } from "./os-mark.ts";
+
+const ME = "a".repeat(32);
+const SAM = "b".repeat(32);
+const ZHOU = "c".repeat(32);
+const JORDAN = "d".repeat(32);
+
+const member = (id: string, name: string, over: Partial<CloudMember> = {}): CloudMember => ({ id, name, manager: false, mayInvite: false, hasKey: false, ...over });
+const me = member(ME, "Alex Lin", { manager: true });
+const sam = member(SAM, "Sam Lee", { mayInvite: true, hasKey: true });
+const zhou = member(ZHOU, "周航");
+const jordan = member(JORDAN, "jordan");
 
 const base: Extract<CloudProbe, { reachable: true }> = {
   reachable: true,
-  me: { id: "a".repeat(32), name: "Alex Lin" },
-  people: [{ id: "a".repeat(32), name: "Alex Lin" }],
+  me: { id: ME, name: "Alex Lin" },
+  people: [me, sam],
   home: "/home/a",
   claudePath: "/home/a/.local/bin/claude",
   python3: true,
+  os: "linux",
   loginDirs: [{ dir: "/home/a/.claude", state: "usable", expiresAt: 100 }],
   loginDir: { dir: "/home/a/.claude", state: "usable", expiresAt: 100 },
 };
+const offline: CloudProbe = { reachable: false, reason: "timeout", detail: "" };
+const computer = (over: Partial<CloudComputer> = {}): CloudComputer => ({
+  id: "gpubox",
+  name: "gpubox",
+  ssh: "dev@gpubox",
+  claudeConfigDir: null,
+  me: { id: ME, name: "Alex Lin" },
+  roster: null,
+  ...over,
+});
 
-describe("云电脑卡的状态", () => {
-  it("一切正常 = ok；连不上 = offline", () => {
-    strictEqual(healthOf(base), "ok");
-    strictEqual(healthOf({ reachable: false, reason: "timeout", detail: "" }), "offline");
-  });
-  it("登录过期 / 没装 claude / 没有 python3 = attention", () => {
-    const expired: typeof base = {
-      ...base,
-      loginDirs: [
-        { dir: "/x", state: "expired", expiresAt: 5 },
-        { dir: "/y", state: "expired", expiresAt: 9 },
-      ],
-      loginDir: null,
-    };
-    strictEqual(healthOf(expired), "attention");
+describe("云电脑状态：一件事、一个小点、一句话", () => {
+  it("先后：还在连 → 连不上 → 没有 python3 → 还没起名 → 没装 Claude Code → 登录过期 → 看不出 → 一切正常", () => {
+    strictEqual(statusFactOf(undefined).kind, "checking");
+    deepStrictEqual(statusFactOf(offline), { kind: "offline", reason: "timeout", slow: false });
+    strictEqual(statusFactOf({ ...base, python3: false, me: null }).kind, "python3");
+    strictEqual(statusFactOf({ ...base, me: null, claudePath: null }).kind, "unnamed");
+    strictEqual(statusFactOf({ ...base, claudePath: null }).kind, "claude");
+    const expired: typeof base = { ...base, loginDirs: [{ dir: "/x", state: "expired", expiresAt: 5 }, { dir: "/y", state: "expired", expiresAt: 9 }], loginDir: null };
+    strictEqual(statusFactOf(expired).kind, "login-expired");
     deepStrictEqual(loginStateOf(expired), { kind: "expired", latest: { dir: "/y", state: "expired", expiresAt: 9 } });
-    // 手动指定了一个过期的目录
-    const pinned: typeof base = { ...base, loginDirs: [{ dir: "/x", state: "expired", expiresAt: 5 }], loginDir: { dir: "/x", state: "expired", expiresAt: 5 } };
-    strictEqual(loginStateOf(pinned).kind, "expired");
-    strictEqual(healthOf({ ...base, claudePath: null }), "attention");
-    strictEqual(healthOf({ ...base, python3: false }), "attention");
+    const keychain: typeof base = { ...base, loginDirs: [{ dir: "/h", state: "unknown", expiresAt: null }], loginDir: { dir: "/h", state: "unknown", expiresAt: null } };
+    strictEqual(statusFactOf(keychain).kind, "login-unknown");
+    strictEqual(statusFactOf({ ...base, loginDirs: [], loginDir: null }).kind, "login-unknown");
+    strictEqual(statusFactOf(base).kind, "ok");
   });
-  it("看不出登录（没有凭据文件：钥匙串 / API key）= unknown，中性，卡片不报 attention", () => {
-    const keychain: typeof base = { ...base, loginDirs: [{ dir: "/home/a/.claude", state: "unknown", expiresAt: null }], loginDir: { dir: "/home/a/.claude", state: "unknown", expiresAt: null } };
-    deepStrictEqual(loginStateOf(keychain), { kind: "unknown", dir: { dir: "/home/a/.claude", state: "unknown", expiresAt: null } });
-    strictEqual(healthOf(keychain), "ok");
-    // 一个候选都没有：也是看不出，不是「没登录」
-    deepStrictEqual(loginStateOf({ ...base, loginDirs: [], loginDir: null }), { kind: "unknown", dir: null });
-    strictEqual(healthOf({ ...base, loginDirs: [], loginDir: null }), "ok");
+  it("小点：连不上红，要处理的琥珀；一切正常、还在连、登录看不出不画；有小点的状态卡一打开就展开", () => {
+    strictEqual(statusDotOf({ kind: "offline", reason: "refused", slow: false }), "red");
+    for (const kind of ["python3", "unnamed", "claude", "login-expired"] as const) strictEqual(statusDotOf({ kind }), "amber", kind);
+    for (const kind of ["ok", "checking", "login-unknown"] as const) {
+      strictEqual(statusDotOf({ kind }), null, kind);
+      strictEqual(statusStartsOpen({ kind }), false, kind);
+    }
+    strictEqual(statusStartsOpen({ kind: "offline", reason: "timeout", slow: false }), true);
   });
-  it("在这台电脑上还没起名 = 要起名、卡片 attention；连不上 / 没有 python3 时不催（问不到名册）", () => {
+  it("一句话站在看的人的位置：管理员说该做什么，成员说该告诉谁；连不上照旧说原因（中英原样）", () => {
+    strictEqual(statusLineOf({ kind: "ok" }, "member", "周航", "dev@x", zh), "云电脑状态：一切正常");
+    strictEqual(statusLineOf({ kind: "login-expired" }, "manager", "", "dev@x", zh), "Claude Code 登录过期了：到云电脑上重新登录");
+    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "周航", "dev@x", zh), "Claude Code 登录过期了，请告诉管理员周航");
+    strictEqual(statusLineOf({ kind: "claude" }, "member", "Sam Lee", "dev@x", zh), "这台云电脑上没有装 Claude Code，请告诉管理员 Sam Lee");
+    // 名册看不出谁管：按管理员说
+    strictEqual(statusLineOf({ kind: "claude" }, "member", "", "dev@x", zh), zh.cloud.status.self.claude);
+    // 还没起名恒是对我说
+    strictEqual(statusLineOf({ kind: "unnamed" }, "member", "周航", "dev@x", zh), zh.cloud.status.self.unnamed);
+    strictEqual(statusLineOf({ kind: "offline", reason: "timeout", slow: false }, "member", "周航", "dev@x", zh), "连不上 dev@x：连接超时。");
+    // 超时里「连到了但没及时回应」：头一行按原话说是哪一种（下面的说明只给下一步）
+    const slow = statusFactOf({ reachable: false, reason: "timeout", detail: "Connection timed out during banner exchange" });
+    deepStrictEqual(slow, { kind: "offline", reason: "timeout", slow: true });
+    strictEqual(statusLineOf(slow, "manager", "", "dev@x", zh), zh.cloud.reason.timeout("dev@x", true));
+    strictEqual(statusLineOf({ kind: "login-expired" }, "member", "Sam Lee", "dev@x", en), en.cloud.status.tell["login-expired"]("Sam Lee"));
+  });
+});
+
+describe("状态那一块展开后只补头一行没说的", () => {
+  const expired: typeof base = { ...base, loginDirs: [{ dir: "/x", state: "expired", expiresAt: 5 }], loginDir: null };
+  const keychain: typeof base = { ...base, loginDirs: [{ dir: "/h", state: "unknown", expiresAt: null }], loginDir: { dir: "/h", state: "unknown", expiresAt: null } };
+  const details = (probe: CloudProbe | undefined, viewer: "manager" | "member" = "manager") => statusDetailsOf(statusFactOf(probe), probe, viewer);
+  it("一切正常：登录一行写有效到哪天，没有 Claude Code 一行、没有再试一次", () => {
+    deepStrictEqual(details(base), { claude: false, login: "full", retry: false });
+  });
+  it("连不上、还在连：都不出（原因的下一步、原话、再试一次在连不上的说明里）", () => {
+    deepStrictEqual(details(offline), { claude: false, login: null, retry: false });
+    deepStrictEqual(details(undefined), { claude: false, login: null, retry: false });
+  });
+  it("没有 python3：只在头一行说，不再出 Claude Code 那一行的「缺 python3」，也没有登录一行；给再试一次", () => {
+    deepStrictEqual(details({ ...base, python3: false }), { claude: false, login: null, retry: true });
+    // 没有 python3 又没装 Claude Code：头一行说 python3，Claude Code 那一行补上
+    deepStrictEqual(details({ ...base, python3: false, claudePath: null }), { claude: true, login: null, retry: true });
+  });
+  it("没装 Claude Code：头一行说的就是它，不出那一行", () => {
+    deepStrictEqual(details({ ...base, claudePath: null }), { claude: false, login: "full", retry: true });
+  });
+  it("登录过期：只补哪天与目录；看不出：只补目录，没有目录就不出", () => {
+    deepStrictEqual(details(expired), { claude: false, login: "expired-on", retry: true });
+    deepStrictEqual(details(keychain), { claude: false, login: "dir", retry: false });
+    deepStrictEqual(details({ ...base, loginDirs: [], loginDir: null }), { claude: false, login: null, retry: false });
+  });
+  it("还没起名：头一行说起名，登录照常写，不给再试一次；成员看不到维护的几行", () => {
+    deepStrictEqual(details({ ...base, me: null }), { claude: false, login: "full", retry: false });
+    deepStrictEqual(details(expired, "member"), { claude: false, login: null, retry: true });
+  });
+});
+
+describe("我是谁、谁管、谁能邀请", () => {
+  it("角色：没起名 unnamed；名册看不出谁管按管理员；否则按我那一条的标记", () => {
+    strictEqual(roleOf(null, [me]), "unnamed");
+    strictEqual(roleOf({ id: SAM, name: "Sam Lee" }, null), "manager");
+    strictEqual(roleOf({ id: SAM, name: "Sam Lee" }, [member(SAM, "Sam Lee")]), "manager");
+    strictEqual(roleOf({ id: ME, name: "Alex Lin" }, [me, sam]), "manager");
+    strictEqual(roleOf({ id: SAM, name: "Sam Lee" }, [me, sam]), "member");
+  });
+  it("看的人：成员、名册里已经有人时还没起名的人按成员；其余按管理员", () => {
+    strictEqual(viewerOf("member", "people"), "member");
+    strictEqual(viewerOf("unnamed", "people"), "member");
+    strictEqual(viewerOf("unnamed", "empty"), "manager");
+    strictEqual(viewerOf("unnamed", "unreadable"), "manager");
+    strictEqual(viewerOf("manager", "people"), "manager");
+    strictEqual(rosterStateOf(null), "unreadable");
+    strictEqual(rosterStateOf({ people: [] }), "empty");
+  });
+  it("邀请同事：管理员总能；成员要有「可以邀请」；没起名只在名册读不到时照旧", () => {
+    strictEqual(mayInviteOf("manager", { id: ME, name: "Alex Lin" }, [me], "people"), true);
+    strictEqual(mayInviteOf("member", { id: SAM, name: "Sam Lee" }, [me, sam], "people"), true);
+    strictEqual(mayInviteOf("member", { id: ZHOU, name: "周航" }, [me, zhou], "people"), false);
+    strictEqual(mayInviteOf("unnamed", null, [me], "people"), false);
+    strictEqual(mayInviteOf("unnamed", null, null, "unreadable"), true);
+  });
+});
+
+describe("列表的一行", () => {
+  it("只有人数、邀请同事、小点与系统；连不上时用本机记着的名册与系统，不出邀请", () => {
+    deepStrictEqual(cloudRowOf(computer(), base), { os: "linux", count: 2, invite: true, dot: null });
+    const asMember: CloudProbe = { ...base, me: { id: ZHOU, name: "周航" }, people: [me, zhou] };
+    deepStrictEqual(cloudRowOf(computer({ me: { id: ZHOU, name: "周航" } }), asMember), { os: "linux", count: 2, invite: false, dot: null });
+    const cached = computer({ roster: { people: [me, sam, jordan], seenAt: 5, os: "macos" } });
+    deepStrictEqual(cloudRowOf(cached, offline), { os: "macos", count: 3, invite: false, dot: "red" });
+    deepStrictEqual(cloudRowOf(computer(), undefined), { os: "unknown", count: null, invite: false, dot: null });
+    // 名册读到了但一个人都没有：不写「0 人」
+    strictEqual(cloudRowOf(computer({ me: null }), { ...base, me: null, people: [] }).count, null);
+    strictEqual(cloudRowOf(computer({ me: null, roster: { people: [], seenAt: 1, os: "linux" } }), offline).count, null);
+  });
+  it("系统：连上读到的为准；没有 python3（问不到）、还没连上过是 unknown；四个系统与 unknown 都有图标", () => {
+    strictEqual(osOf(computer({ roster: { people: [], seenAt: 1, os: "linux" } }), { ...base, os: "macos" }), "macos");
+    strictEqual(osOf(computer(), { ...base, python3: false, os: "unknown" }), "unknown");
+    strictEqual(osOf(computer({ roster: { people: [], seenAt: 1, os: "windows" } }), { ...base, python3: false, os: "unknown" }), "windows");
+    strictEqual(osOf(computer(), undefined), "unknown");
+    // 现在都是中性的服务器图标（来源清楚的标志还没有，见 os-mark.ts）；系统名写在提示里
+    for (const os of ["linux", "macos", "windows", "harmony", "unknown"] as const) {
+      strictEqual(osIconOf(os), "server", os);
+      strictEqual(zh.cloud.os[os].length > 0 && en.cloud.os[os].length > 0, true, os);
+    }
+    strictEqual(zh.cloud.os.harmony, "鸿蒙");
+    strictEqual(en.cloud.os.unknown, "Unknown system");
+  });
+});
+
+describe("成员卡", () => {
+  it("顺序：我、管理员、其余；同档照名册顺序", () => {
+    const people = [jordan, member(ZHOU, "周航", { manager: true }), sam, me];
+    deepStrictEqual(
+      memberOrderOf(people, ME).map((p) => p.name),
+      ["Alex Lin", "周航", "jordan", "Sam Lee"],
+    );
+  });
+  it("一行小字：你 / 管理员 / 可以邀请；管理员不写可以邀请", () => {
+    deepStrictEqual(memberCaptionOf(me, ME), ["you", "manager"]);
+    deepStrictEqual(memberCaptionOf(sam, ME), ["mayInvite"]);
+    deepStrictEqual(memberCaptionOf(member(SAM, "Sam Lee", { manager: true, mayInvite: true }), ME), ["manager"]);
+    deepStrictEqual(memberCaptionOf(jordan, ME), []);
+  });
+  it("管理员看别人：设为 / 取消管理员、让他邀请 / 不再让他邀请（管理员不列）、移除", () => {
+    const people = [me, sam, jordan];
+    deepStrictEqual(memberMenuOf(sam, people, ME, "manager", true).map((i) => i.kind), ["make-manager", "revoke-invite", "remove"]);
+    deepStrictEqual(memberMenuOf(jordan, people, ME, "manager", true).map((i) => i.kind), ["make-manager", "grant-invite", "remove"]);
+    const boss = member(SAM, "Sam Lee", { manager: true, mayInvite: true });
+    deepStrictEqual(memberMenuOf(boss, [me, boss], ME, "manager", true).map((i) => i.kind), ["unset-manager", "remove"]);
+  });
+  it("成员看别人没有菜单；连不上（旧名单）谁都没有菜单；没起名没有菜单", () => {
+    const people = [member(ZHOU, "周航", { manager: true }), member(ME, "Alex Lin"), sam];
+    deepStrictEqual(memberMenuOf(sam, people, ME, "member", true), []);
+    deepStrictEqual(memberMenuOf(sam, [me, sam], ME, "manager", false), []);
+    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", false), []);
+    deepStrictEqual(memberMenuOf(sam, [me, sam], null, "unnamed", true), []);
+  });
+  it("我自己：改我的名字；管理员另有取消我的管理员，唯一的一位照样列出但点不了；从不移除自己", () => {
+    deepStrictEqual(memberMenuOf(me, [me, sam], ME, "manager", true).map((i) => i.kind), ["rename-me", "step-down-blocked"]);
+    const other = member(SAM, "Sam Lee", { manager: true });
+    deepStrictEqual(memberMenuOf(me, [me, other], ME, "manager", true).map((i) => i.kind), ["rename-me", "step-down"]);
+    deepStrictEqual(memberMenuOf(member(ME, "Alex Lin"), [other, member(ME, "Alex Lin")], ME, "member", true).map((i) => i.kind), ["rename-me"]);
+  });
+  it("等着确认的那一件：名单变了、连不上、他不在了就作废", () => {
+    const other = member(SAM, "Sam Lee", { manager: true });
+    const stepDown = { kind: "step-down" as const, personId: ME };
+    deepStrictEqual(pendingMemberOf(stepDown, [me, other], ME, "manager", true), stepDown);
+    // 另一位管理员被取消了：我成了唯一的管理员，确认作废
+    strictEqual(pendingMemberOf(stepDown, [me, sam], ME, "manager", true), null);
+    const remove = { kind: "remove" as const, personId: SAM };
+    deepStrictEqual(pendingMemberOf(remove, [me, sam], ME, "manager", true), remove);
+    strictEqual(pendingMemberOf(remove, [me, sam], ME, "manager", false), null);
+    strictEqual(pendingMemberOf(remove, [me], ME, "manager", true), null);
+    strictEqual(pendingMemberOf(remove, [me, sam], ME, "member", true), null);
+    strictEqual(pendingMemberOf(null, [me], ME, "manager", true), null);
+  });
+});
+
+describe("零散", () => {
+  it("在这台电脑上还没起名才催；连不上 / 没有 python3 时不催（问不到名册）", () => {
     strictEqual(needsName(base), false);
     strictEqual(needsName({ ...base, me: null }), true);
-    strictEqual(healthOf({ ...base, me: null }), "attention");
     strictEqual(needsName({ ...base, me: null, python3: false }), false);
-    strictEqual(needsName({ reachable: false, reason: "timeout", detail: "" }), false);
+    strictEqual(needsName(offline), false);
     strictEqual(needsName(undefined), false);
   });
   it("日期写法", () => {

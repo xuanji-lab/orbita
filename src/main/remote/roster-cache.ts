@@ -1,0 +1,131 @@
+/**
+ * 本机记着的每台云电脑的名册（2026-12-24）：设置 › 云电脑 在连不上时照样列成员（标着是上次看到的），
+ * 列表行上照样写几个人。
+ *
+ * 存什么：每台云电脑（remote.json 里的 id）一条——最近一次连上时读到的名册（CloudMember[]，助手排好的顺序）、读到的本机时刻，
+ * 以及那次探测看到的系统（CloudOs，列表行的系统图标；起名、设标记读到的名册不带它，沿用上次的）。
+ * 以云电脑上的名册为准，这里只是它的一份旧照片。
+ *
+ * 落盘：<configDir>/remote-roster.json（fixture 不用它），一个文件、写排队、原子写；内容没变时至多一分钟写一次
+ * （只为刷新「上次看到」的时刻）。读到坏的整份当没有；坏的条目逐条丢掉。path = null 时只在内存里（测试）。
+ */
+import { readFile } from "node:fs/promises";
+import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, type CloudMember, type CloudOs, type CloudRoster } from "../../shared/remote-setup.ts";
+import { writeJsonAtomic } from "../atomic-write.ts";
+
+/** 文件格式版本：改了存的东西就加一，旧的一律当没有 */
+const VERSION = 1;
+
+/** 内容没变时，至多隔这么久重写一次（刷新「上次看到」的时刻） */
+const REFRESH_MS = 60_000;
+
+function isRecord(value: unknown): value is object {
+  return typeof value === "object" && value !== null;
+}
+
+/** 一个人：过了 ssh 边界或读自磁盘，都再校验一遍；坏的回 null */
+function parseMember(raw: unknown): CloudMember | null {
+  if (!isRecord(raw)) return null;
+  const id: unknown = Reflect.get(raw, "id");
+  const name: unknown = Reflect.get(raw, "name");
+  if (!isPersonId(id) || !isPersonName(name)) return null;
+  return {
+    id,
+    name,
+    // 老助手不回这几项：当没有标记、没记过钥匙（新客户端总是上传自己的助手，实际上碰不到）
+    manager: Reflect.get(raw, "manager") === true,
+    mayInvite: Reflect.get(raw, "mayInvite") === true,
+    hasKey: Reflect.get(raw, "hasKey") === true,
+  };
+}
+
+export function parseMembers(raw: unknown): CloudMember[] {
+  const out: CloudMember[] = [];
+  const seen = new Set<string>();
+  for (const item of Array.isArray(raw) ? raw.slice(0, ROSTER_MAX) : []) {
+    const member = parseMember(item);
+    if (member === null || seen.has(member.id)) continue;
+    seen.add(member.id);
+    out.push(member);
+  }
+  return out;
+}
+
+function parseRoster(raw: unknown): CloudRoster | null {
+  if (!isRecord(raw)) return null;
+  const seenAt: unknown = Reflect.get(raw, "seenAt");
+  if (typeof seenAt !== "number" || !Number.isFinite(seenAt) || seenAt <= 0) return null;
+  return { people: parseMembers(Reflect.get(raw, "people")), seenAt, os: parseCloudOs(Reflect.get(raw, "os")) };
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+export class RosterStore {
+  private readonly path: string | null;
+  private loaded: Promise<Map<string, CloudRoster>> | null = null;
+  /** 上次写下的内容（不含 seenAt）与时刻 */
+  private written: { content: string; at: number } | null = null;
+  private writing: Promise<void> = Promise.resolve();
+
+  constructor(options: { path: string | null }) {
+    this.path = options.path;
+  }
+
+  private load(): Promise<Map<string, CloudRoster>> {
+    this.loaded ??= this.read();
+    return this.loaded;
+  }
+
+  private async read(): Promise<Map<string, CloudRoster>> {
+    const map = new Map<string, CloudRoster>();
+    if (this.path === null) return map;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await readFile(this.path, "utf8"));
+    } catch (error) {
+      if (!isNotFound(error)) console.warn(`[remote] 本机记着的名册读不出来，当没有：${error instanceof Error ? error.message : String(error)}`);
+      return map;
+    }
+    const hosts: unknown = isRecord(raw) && Reflect.get(raw, "v") === VERSION ? Reflect.get(raw, "hosts") : null;
+    if (!isRecord(hosts)) return map;
+    for (const [id, entry] of Object.entries(hosts)) {
+      const roster = parseRoster(entry);
+      if (roster !== null) map.set(id, roster);
+    }
+    return map;
+  }
+
+  /** 全部（设置页的 get 用）：云电脑 id → 名册 */
+  async all(): Promise<ReadonlyMap<string, CloudRoster>> {
+    return this.load();
+  }
+
+  /** 从云电脑读到了一份名册；os 只有探测带（不给 = 沿用上次记着的，没记过是 unknown） */
+  async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs): Promise<void> {
+    const map = await this.load();
+    map.set(hostId, { people: [...people], seenAt: at, os: os ?? map.get(hostId)?.os ?? "unknown" });
+    await this.save(map, at);
+  }
+
+  /** 移除了一台云电脑：丢掉它的那一条 */
+  async remove(hostId: string, at: number): Promise<void> {
+    const map = await this.load();
+    if (!map.delete(hostId)) return;
+    await this.save(map, at);
+  }
+
+  private save(map: Map<string, CloudRoster>, at: number): Promise<void> {
+    const path = this.path;
+    if (path === null) return Promise.resolve();
+    const hosts = Object.fromEntries(map);
+    const content = JSON.stringify(Object.fromEntries([...map].map(([id, roster]) => [id, { ...roster, seenAt: 0 }])));
+    if (this.written !== null && this.written.content === content && at - this.written.at < REFRESH_MS) return this.writing;
+    this.written = { content, at };
+    this.writing = this.writing
+      .then(() => writeJsonAtomic(path, { v: VERSION, hosts }))
+      .catch((error: unknown) => console.warn(`[remote] 本机记着的名册写不进去：${error instanceof Error ? error.message : String(error)}`));
+    return this.writing;
+  }
+}

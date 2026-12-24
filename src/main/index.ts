@@ -162,6 +162,7 @@ import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
 import { broadcastCloudLinks, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
 import { ViewCache } from "./remote/view-cache.ts";
+import { readLocalPublicKeys } from "./remote/local-keys.ts";
 import { MirrorService } from "./remote/mirror.ts";
 import { RemoteChatService } from "./remote/chat-service.ts";
 import { CloudSetupService } from "./remote/setup-service.ts";
@@ -667,6 +668,10 @@ void app.whenReady().then(async () => {
   // 「自动」登录目录的探测结果也由它按主机缓存，发话前对话区问它用哪个
   const cloudSetup = new CloudSetupService({
     configPath: join(configDir, "remote.json"),
+    // 本机记着的每台云电脑的名册（roster-cache.ts）：连不上时设置页照样列成员与管理员；fixture 不走这里
+    rosterPath: join(configDir, "remote-roster.json"),
+    // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
+    localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
     requestSidebarSync: () => void remoteService.sync(),
     // 移除一台云电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），云电脑上的副本不动；
     // 它下面的会话缓存、存着的上次同步名单删掉

@@ -1,8 +1,10 @@
 /**
  * 设置 › 云电脑（2026-12-05；2026-12-21 起一条路添加、卡片一行）：让用户不用手改 remote.json 就能连上云电脑。
  *
- * - 每台云电脑一行：名字、SSH 地址、我在那里是谁、状态（在线 / 连不上 / 要处理）；连上了的多一个「邀请同事」。
- *   改名、改我的名字、Claude Code 登录目录、会话保留天数、移除、连不上的原因与原话都收在「详情」里。
+ * - 每台云电脑一行（2026-12-24 用户定，分层）：一眼只看到名字、几个人、邀请同事（我能邀请时）；出了事名字旁一个小点。
+ *   展开是行下面的两张卡，按类分开：成员（方头像 + 名字，管理员悬停别人出「···」：设为 / 取消管理员、让他邀请、移除），
+ *   云电脑状态（一句话，出了事才展开：地址、Claude Code 登录、会话保留天数、连不上的原因与原话、编辑、从我的 Orbita 里移除）。
+ *   给谁看什么由 cloud-view.ts 定：成员看不到维护用的东西，出了只有管理员能修的问题只说一句该告诉谁。
  * - 添加（AddCloudComputer.tsx）：只问 SSH 地址，连不上就地给下一步，通了就加上、接着起名；
  *   「还没有服务器？怎么准备一台」点开才是原来的教程（SetupGuide.tsx）。编辑（详情里）还是原来的表单。
  * - 邀请同事（InviteSheet.tsx）：可以直接发出去的一段话（含主机指纹）+ 把同事的公钥加到这台云电脑上。
@@ -14,19 +16,48 @@
 import { useEffect, useRef, useState } from "react";
 import "../settings/providers-view.css";
 import "./cloud.css";
-import type { CloudComputer, CloudComputerDraft, CloudNameResult, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
+import type { CloudComputer, CloudComputerDraft, CloudMark, CloudMember, CloudNameResult, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
+import { Menu, type MenuItem } from "../../shell/Menu";
 import { PanelEmpty } from "../../shell/PanelEmpty";
+import { relativeTime } from "../../shell/relative-time.ts";
 import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AddCloudComputer } from "./AddCloudComputer.tsx";
-import { Unreachable, Waiting } from "./ConnectHelp.tsx";
+import { RetryButton, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
-import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
+import {
+  cloudRowOf,
+  osOf,
+  statusDetailsOf,
+  loginStateOf,
+  managersOf,
+  memberCaptionOf,
+  memberMenuOf,
+  memberOrderOf,
+  membersOf,
+  needsName,
+  pendingMemberOf,
+  roleOf,
+  rosterStateOf,
+  shortDate,
+  shownMeOf,
+  statusDotOf,
+  statusFactOf,
+  statusLineOf,
+  statusStartsOpen,
+  viewerOf,
+  type CloudRole,
+  type CloudViewer,
+  type PendingMember,
+  type StatusFact,
+} from "./cloud-view.ts";
+import { PersonAvatar } from "./PersonAvatar.tsx";
+import { osIconOf } from "./os-mark.ts";
 import { AddressHint, ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
 
@@ -99,6 +130,14 @@ export function CloudSettingsView(props: { now?: number }) {
   const namingProbe = namingComputer === undefined ? undefined : probes.get(namingComputer.id);
   const invitingComputer = inviting === null ? undefined : computers.find((c) => c.id === inviting);
   const invitingProbe = invitingComputer === undefined ? undefined : probes.get(invitingComputer.id);
+  /** 名册改完了（设标记、移除一个人）：设置与这一台的名单马上换成改完的（不重测整张卡，免得闪成「正在连」） */
+  const rosterChanged = (id: string, next: CloudSettings, people: CloudMember[]): void => {
+    setSettings(next);
+    setProbes((current) => {
+      const probe = current.get(id);
+      return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, people });
+    });
+  };
   const openAdd = (): void => {
     setInviting(null);
     setEditing({ kind: "add", ssh: "" });
@@ -131,6 +170,32 @@ export function CloudSettingsView(props: { now?: number }) {
                 }}
                 onReprobe={() => apply(settings, [computer.id])}
                 onRemove={() => void api.remoteSetup.remove(computer.id).then((next) => apply(next))}
+                onSetMark={(personId, mark, value) =>
+                  api.remoteSetup.setMark({ computerId: computer.id, personId, mark, value }).then((result) => {
+                    if (!result.ok) {
+                      // 界面过期了（我在另一台电脑上被取消了管理员）：重新探测一次，名单与菜单跟上
+                      if (result.failure === "not-manager") apply(settings, [computer.id]);
+                      return t.cloud.members.failed[result.failure];
+                    }
+                    rosterChanged(computer.id, result.settings, result.people);
+                    return null;
+                  })
+                }
+                onRemovePerson={(person) =>
+                  api.remoteSetup.removePerson({ computerId: computer.id, personId: person.id }).then((result) => {
+                    if (!result.ok) {
+                      if (result.failure === "not-manager") apply(settings, [computer.id]);
+                      return { text: t.cloud.members.failed[result.failure], bad: true, detail: "" };
+                    }
+                    rosterChanged(computer.id, result.settings, result.people);
+                    const removed = t.cloud.members.removed;
+                    const keys = result.keys;
+                    if (keys.state === "deleted") return { text: removed.deleted(person.name, keys.count), bad: false, detail: "" };
+                    if (keys.state === "failed") return { text: removed.failed(person.name), bad: true, detail: keys.detail };
+                    if (keys.state === "shared") return { text: removed.shared(person.name, keys.count), bad: true, detail: "" };
+                    return { text: removed[keys.state](person.name), bad: true, detail: "" };
+                  })
+                }
               />
             ))}
             {editing?.kind !== "add" && editing?.kind !== "prepare" && (
@@ -263,7 +328,7 @@ function IdentityEditor(props: {
   return (
     <div className="cloud-editor cloud-identity" data-computer={computer.id}>
       <div className="cloud-editor-title">{props.renaming ? t.cloud.identityRenameTitle(computer.name) : t.cloud.identityTitle(computer.name)}</div>
-      <p className="set-row-desc cloud-identity-intro">{t.cloud.identityIntro(computer.name)}</p>
+      <p className="set-row-desc cloud-identity-intro">{props.renaming ? t.cloud.identityIntroRename(computer.name) : t.cloud.identityIntro(computer.name)}</p>
       {props.note !== null && (
         <p className="cloud-connect-note" role="status">
           <Icon name="info" size={12} strokeWidth={1.8} />
@@ -351,8 +416,9 @@ function IdentityEditor(props: {
 }
 
 /**
- * 一台云电脑：默认一行（名字、SSH 地址、我是谁、状态；连上了的多「邀请同事」），其余收在「详情」里：
- * Claude Code、登录目录、会话保留天数、连不上的原因与下一步（不接受钥 / 第一次连就地处理）、原话，以及改名、改我的名字、移除
+ * 一台云电脑：一张卡。卡头是一行（系统图标与出了事时图标角上的小点、名字、几个人、我能邀请就有「邀请同事」、展开键）；
+ * 展开是同一张卡变高，卡里用一条细线分开的两块：成员（MembersSection）、云电脑状态（StatusSection）——
+ * 归属靠「在同一张卡里」表达，不靠缩进（2026-12-24 用户定）。给谁看什么由 cloud-view.ts 定
  */
 function CloudCard(props: {
   computer: CloudComputer;
@@ -364,66 +430,337 @@ function CloudCard(props: {
   onInvite: () => void;
   onReprobe: () => void;
   onRemove: () => void;
+  /** 设上 / 去掉一个人的标记；回没改成的那一句（改成了是 null） */
+  onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
+  /** 移除一个人：回要摆在成员那一块里的那一句（成了也有：钥匙那一半怎样了） */
+  onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  /** 状态那一块展开与否：null = 照默认（出了事展开，没事收着）；点过就照点的 */
+  const [statusOpen, setStatusOpen] = useState<boolean | null>(null);
+  /** 点了行上的小点：打开详情、展开状态那一块并滚到它（每点一次加一） */
+  const [reveal, setReveal] = useState(0);
+  const statusRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (reveal > 0) statusRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [reveal]);
+  const { computer, probe } = props;
+  const row = cloudRowOf(computer, probe);
+  const members = membersOf(probe, computer);
+  const me = shownMeOf(computer, probe);
+  const role = roleOf(me, members?.people ?? null);
+  const roster = rosterStateOf(members);
+  const viewer = viewerOf(role, roster);
+  const fact = statusFactOf(probe);
+  const managerNames = members === null ? "" : managersOf(members.people).map((person) => person.name).join(t.cloud.members.nameSeparator);
+  const line = statusLineOf(fact, viewer, managerNames, computer.ssh, t);
+  const live = probe !== undefined && probe.reachable && probe.python3;
+  return (
+    <div className="cloud-item" data-editing={props.editing || undefined} data-open={open || undefined}>
+      <div className="cloud-card">
+        <div className="cloud-row">
+          {/* 行首：它跑的系统；出了事，小点挂在图标右上角（一个记号，不在名字旁另起一个） */}
+          <span className="cloud-os">
+            <span className="cloud-os-icon" role="img" title={t.cloud.os[row.os]} aria-label={t.cloud.os[row.os]}>
+              <Icon name={osIconOf(row.os)} size={16} strokeWidth={1.8} />
+            </span>
+            {row.dot !== null && (
+              <button
+                type="button"
+                className="cloud-dot"
+                data-tone={row.dot}
+                title={line}
+                aria-label={line}
+                onClick={() => {
+                  setOpen(true);
+                  setStatusOpen(true);
+                  setReveal((n) => n + 1);
+                }}
+              />
+            )}
+          </span>
+          <span className="cloud-row-name">{computer.name}</span>
+          {row.count !== null && <span className="cloud-row-count">{t.cloud.peopleCount(row.count)}</span>}
+          <span className="row-trailing cloud-row-trailing">
+            {row.invite && (
+              <button type="button" className="pv-btn sm" onClick={props.onInvite}>
+                <Icon name="user" size={12} strokeWidth={1.8} />
+                {t.cloud.invite.action}
+              </button>
+            )}
+            <button
+              type="button"
+              className="quiet-control cloud-row-toggle"
+              aria-expanded={open}
+              aria-label={open ? t.cloud.hideDetails : t.cloud.details}
+              title={open ? t.cloud.hideDetails : t.cloud.details}
+              onClick={() => setOpen((v) => !v)}
+            >
+              <Icon name={open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+            </button>
+          </span>
+        </div>
+        {open && members !== null && members.people.length > 0 && (
+            <MembersSection
+              computer={computer}
+              people={members.people}
+              meId={me?.id ?? null}
+              role={role}
+              staleSince={members.staleSince}
+              live={live && members.staleSince === null}
+              onRename={props.onRename}
+              onSetMark={props.onSetMark}
+              onRemovePerson={props.onRemovePerson}
+            />
+        )}
+        {open && (
+          <StatusSection
+            ref={statusRef}
+            computer={computer}
+            probe={probe}
+            fact={fact}
+            viewer={viewer}
+            line={line}
+            now={props.now}
+            open={statusOpen ?? statusStartsOpen(fact)}
+            onToggle={() => setStatusOpen(!(statusOpen ?? statusStartsOpen(fact)))}
+            onEdit={props.onEdit}
+            onReprobe={props.onReprobe}
+            onRemove={props.onRemove}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 移除一个人之后成员那一块里的那一句：tone bad = 他还连得上（钥匙没删成）；detail = 写 authorized_keys 时的原话 */
+interface RemovalNotice {
+  text: string;
+  bad: boolean;
+  detail: string;
+}
+
+/**
+ * 成员（卡里的一块）：每人一个方头像 + 名字 + 一行小字（你 / 管理员 / 可以邀请）。顺序是我、管理员、其余的人。
+ * 悬停或键盘落到一个人身上出「···」，菜单里有哪几项由 memberMenuOf 定（管理员才在别人身上有）。
+ * 取消我自己的管理员、移除一个人先在卡里说清后果再做（pendingMemberOf：名单在底下变了就作废）。
+ * 连不上时是本机记着的那份，写明是多久前看到的，只读
+ */
+function MembersSection(props: {
+  computer: CloudComputer;
+  people: readonly CloudMember[];
+  meId: string | null;
+  role: CloudRole;
+  staleSince: number | null;
+  live: boolean;
+  onRename: () => void;
+  onSetMark: (personId: string, mark: CloudMark, value: boolean) => Promise<string | null>;
+  onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
+}) {
+  const t = useT();
+  const words = t.cloud.members;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<RemovalNotice | null>(null);
+  const [asked, setAsked] = useState<PendingMember | null>(null);
+  const pending = pendingMemberOf(asked, props.people, props.meId, props.role, props.live);
+  // 名单在底下变了、这次确认不作数了：清掉，免得之后条件又满足时冒出一条旧的
+  useEffect(() => {
+    if (asked !== null && pending === null) setAsked(null);
+  }, [asked, pending]);
+  const run = (personId: string, work: () => Promise<void>): void => {
+    setAsked(null);
+    setBusy(personId);
+    setProblem(null);
+    setNotice(null);
+    void work()
+      .catch((cause: unknown) => setProblem(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setBusy(null));
+  };
+  const mark = (person: CloudMember, which: CloudMark, value: boolean): void =>
+    run(person.id, () => props.onSetMark(person.id, which, value).then(setProblem));
+  const remove = (person: CloudMember): void => run(person.id, () => props.onRemovePerson(person).then(setNotice));
+  const menuOf = (person: CloudMember): MenuItem[] =>
+    memberMenuOf(person, props.people, props.meId, props.role, props.live).flatMap((item): MenuItem[] => {
+      switch (item.kind) {
+        case "make-manager":
+          return [{ id: item.kind, label: words.makeManager, onSelect: () => mark(person, "manager", true) }];
+        case "unset-manager":
+          return [{ id: item.kind, label: words.unsetManager, onSelect: () => mark(person, "manager", false) }];
+        case "grant-invite":
+          return [{ id: item.kind, label: words.grantInvite, onSelect: () => mark(person, "invite", true) }];
+        case "revoke-invite":
+          return [{ id: item.kind, label: words.revokeInvite, onSelect: () => mark(person, "invite", false) }];
+        case "remove":
+          return [
+            { id: "rule", label: "", rule: true },
+            { id: item.kind, label: words.remove, danger: true, onSelect: () => setAsked({ kind: "remove", personId: person.id }) },
+          ];
+        case "rename-me":
+          return [{ id: item.kind, label: t.cloud.renameMe, onSelect: props.onRename }];
+        case "step-down":
+          return [{ id: item.kind, label: words.stepDownMe, onSelect: () => setAsked({ kind: "step-down", personId: person.id }) }];
+        case "step-down-blocked":
+          return [{ id: item.kind, label: words.stepDownMe, subLabel: words.lastManager, disabled: true }];
+      }
+    });
+  const pendingPerson = pending === null ? undefined : props.people.find((person) => person.id === pending.personId);
+  return (
+    <div className="cloud-section cloud-members" data-stale={props.staleSince !== null || undefined}>
+      <div className="cloud-section-title">{words.title}</div>
+      {props.staleSince !== null && <p className="cloud-field-hint">{words.stale(relativeTime(props.staleSince, t))}</p>}
+      <ul className="cloud-people-grid">
+        {memberOrderOf(props.people, props.meId).map((person) => {
+          const items = menuOf(person);
+          const caption = memberCaptionOf(person, props.meId)
+            .map((part) => words[part])
+            .join(words.captionSeparator);
+          return (
+            <li key={person.id} className="cloud-person" data-busy={busy === person.id || undefined}>
+              <PersonAvatar name={person.name} size={32} />
+              <span className="cloud-person-text">
+                <span className="cloud-person-name">{person.name}</span>
+                {caption !== "" && <span className="cloud-person-caption">{caption}</span>}
+              </span>
+              {busy === person.id && <Icon name="loader-circle" size={12} spin />}
+              {items.length > 0 && busy !== person.id && (
+                <Menu
+                  items={items}
+                  panelMinWidth={160}
+                  trigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      className="quiet-control cloud-person-more"
+                      data-open={open || undefined}
+                      aria-label={words.more(person.name)}
+                      title={words.more(person.name)}
+                      disabled={busy !== null}
+                      onClick={toggle}
+                    >
+                      <Icon name="ellipsis-vertical" size={14} strokeWidth={1.8} />
+                    </button>
+                  )}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {pending !== null && pendingPerson !== undefined && (
+        <div className="cloud-confirm cloud-member-confirm" role="alert">
+          <span>
+            {pending.kind === "step-down"
+              ? words.stepDownAsk
+              : pendingPerson.hasKey
+                ? words.removeAsk.key(pendingPerson.name, props.computer.name)
+                : words.removeAsk.noKey(pendingPerson.name, props.computer.name)}
+          </span>
+          <span className="cloud-confirm-actions">
+            <button
+              type="button"
+              className="notice-exit cloud-danger"
+              disabled={busy !== null}
+              onClick={() => (pending.kind === "step-down" ? mark(pendingPerson, "manager", false) : remove(pendingPerson))}
+            >
+              {pending.kind === "step-down" ? words.stepDownConfirm : words.removeConfirm}
+            </button>
+            <button type="button" className="notice-exit" disabled={busy !== null} onClick={() => setAsked(null)}>
+              {pending.kind === "step-down" ? words.stepDownKeep : words.removeKeep}
+            </button>
+          </span>
+        </div>
+      )}
+      {notice !== null && <RemovalLine notice={notice} />}
+      {problem !== null && (
+        <span className="cloud-field-hint" data-bad role="alert">
+          {problem}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 移除之后的那一句；钥匙没删成时带「看原话」 */
+function RemovalLine(props: { notice: RemovalNotice }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="cloud-removed" role="status" data-bad={props.notice.bad || undefined}>
+      <span>{props.notice.text}</span>
+      {props.notice.detail !== "" && (
+        <button type="button" className="notice-exit" onClick={() => setOpen((v) => !v)}>
+          {open ? t.cloud.hideDetail : t.cloud.showDetail}
+        </button>
+      )}
+      {open && <pre className="remote-detail cloud-detail">{props.notice.detail}</pre>}
+    </div>
+  );
+}
+
+/**
+ * 云电脑状态（卡里的一块，没有自己的标题：头一行就是）：第一行是一个点 + 一句话（statusLineOf，行上小点的提示也是它），自己能展开收起；出了事一打开就是展开的。
+ * 展开后按看的人分：自己能修的（管理员、名册看不出谁管、我起了名就是管理员的）看地址、Claude Code、登录、保留天数；
+ * 成员只看地址（那一句已经说了该告诉谁）。连不上时谁都看得到原因与下一步——那是这台电脑自己的连接，不是云电脑上的维护。
+ * 最下面是编辑与把这台从我的 Orbita 里移除（以后的「接哪条路」也放在这一张里）
+ */
+function StatusSection(props: {
+  ref: React.Ref<HTMLDivElement>;
+  computer: CloudComputer;
+  probe: CloudProbe | undefined;
+  fact: StatusFact;
+  viewer: CloudViewer;
+  line: string;
+  now: number;
+  open: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+  onReprobe: () => void;
+  onRemove: () => void;
+}) {
+  const t = useT();
   const [armed, setArmed] = useState(false);
   /** 在这张卡上确认过主机指纹的那一次（确认之后重测还报第一次连，就不再显示同一屏指纹） */
   const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const { computer, probe } = props;
-  /** 名册里的我（连上时）；连不上 / 还在连时用本机记着的那份，不丢 */
-  const shownMe = probe !== undefined && probe.reachable && probe.python3 ? probe.me : computer.me;
-  const health = probe === undefined ? null : healthOf(probe);
-  const connected = probe !== undefined && probe.reachable && probe.python3;
+  const dot = statusDotOf(props.fact);
+  const upkeep = props.viewer === "manager" && probe !== undefined && probe.reachable;
+  const os = osOf(computer, probe);
+  const details = statusDetailsOf(props.fact, probe, props.viewer);
   return (
-    <div className="cloud-card" data-health={health ?? "checking"} data-editing={props.editing || undefined} data-open={open || undefined}>
-      <div className="cloud-row">
-        <span className="cloud-row-name">{computer.name}</span>
-        <span className="cloud-mono cloud-row-ssh">{computer.ssh}</span>
-        <span className="cloud-row-me" data-me data-bad={(shownMe === null && connected) || undefined}>
-          {shownMe === null ? t.cloud.meNone : probe !== undefined && !probe.reachable ? t.cloud.meRemembered(shownMe.name) : t.cloud.meIs(shownMe.name)}
+    <div ref={props.ref} className="cloud-section cloud-status" data-tone={dot ?? (props.fact.kind === "checking" ? "checking" : "ok")}>
+      <button type="button" className="cloud-status-head" aria-expanded={props.open} onClick={props.onToggle}>
+        {/* 点在卡头系统图标那一列、展开键在卡头展开键那一列 */}
+        <span className="cloud-status-mark" aria-hidden="true">
+          <span className="cloud-status-dot" />
         </span>
-        <span className="row-trailing cloud-row-trailing">
-          <span className="cloud-badge" data-health={health ?? "checking"}>
-            {health === null ? (
+        <span className="cloud-status-line">{props.line}</span>
+        <span className="cloud-status-toggle" aria-hidden="true">
+          <Icon name={props.open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+        </span>
+      </button>
+      {props.open && (
+        <div className="cloud-status-body">
+          <dl className="cloud-facts">
+            <dt>{t.cloud.address}</dt>
+            <dd className="cloud-mono">{computer.ssh}</dd>
+            {os !== "unknown" && (
               <>
-                <Icon name="loader-circle" size={12} spin />
-                {t.cloud.checking}
+                <dt>{t.cloud.osLabel}</dt>
+                <dd>{t.cloud.os[os]}</dd>
               </>
-            ) : health === "ok" ? (
-              t.cloud.online
-            ) : health === "offline" ? (
-              t.cloud.offline
-            ) : (
-              t.cloud.attention
             )}
-          </span>
-          {connected && (
-            <button type="button" className="pv-btn sm" onClick={props.onInvite}>
-              <Icon name="user" size={12} strokeWidth={1.8} />
-              {t.cloud.invite.action}
-            </button>
-          )}
-          <button type="button" className="pv-btn sm cloud-details-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-            {open ? t.cloud.hideDetails : t.cloud.details}
-            <Icon name={open ? "chevron-up" : "chevron-down"} size={12} strokeWidth={1.8} />
-          </button>
-        </span>
-      </div>
-      {open && (
-        <div className="cloud-details">
-          {probe !== undefined && probe.reachable && (
-            <dl className="cloud-facts">
-              <dt>{t.cloud.claude}</dt>
-              <dd data-bad={probe.claudePath === null || !probe.python3 || undefined}>
-                {probe.claudePath === null ? t.cloud.claudeMissing : t.cloud.claudeFound}
-                {!probe.python3 && <span className="cloud-sub">{t.cloud.python3Missing}</span>}
-              </dd>
-              <dt>{t.cloud.login}</dt>
-              <LoginFact probe={probe} now={props.now} t={t} />
-            </dl>
-          )}
-          {probe !== undefined && probe.reachable && probe.retention !== undefined && (
+            {/* 头一行说过的不再说（statusDetailsOf） */}
+            {details.claude && (
+              <>
+                <dt>{t.cloud.claude}</dt>
+                <dd data-bad>{t.cloud.claudeMissing}</dd>
+              </>
+            )}
+            {details.login !== null && probe !== undefined && probe.reachable && <LoginRow probe={probe} how={details.login} now={props.now} t={t} />}
+          </dl>
+          {upkeep && probe.python3 && probe.retention !== undefined && (
             <RetentionNotice
               retention={probe.retention}
               home={probe.home}
@@ -431,8 +768,11 @@ function CloudCard(props: {
             />
           )}
           {probe === undefined && <Waiting label={t.cloud.checking} />}
+          {/* 连得上但要处理（不是起名的事）：修好之后在这里再测一次 */}
+          {details.retry && <RetryButton onRetry={props.onReprobe} />}
           {probe !== undefined && !probe.reachable && (
             <Unreachable
+              headline
               reason={probe.reason}
               detail={probe.detail}
               ssh={computer.ssh}
@@ -457,11 +797,6 @@ function CloudCard(props: {
               </span>
             ) : (
               <>
-                {shownMe !== null && connected && (
-                  <button type="button" className="pv-btn sm" onClick={props.onRename}>
-                    {t.cloud.renameMe}
-                  </button>
-                )}
                 <button type="button" className="pv-btn sm" onClick={props.onEdit}>
                   {t.cloud.edit}
                 </button>
@@ -477,14 +812,46 @@ function CloudCard(props: {
   );
 }
 
+/** 登录一行（how 见 statusDetailsOf）：头一行已经在说登录（过期 / 看不出）时只补哪天过期、哪个目录 */
+function LoginRow(props: { probe: Extract<CloudProbe, { reachable: true }>; how: "full" | "expired-on" | "dir"; now: number; t: Messages }) {
+  const { t } = props;
+  const state = loginStateOf(props.probe);
+  if (props.how === "expired-on" && state.kind === "expired") {
+    if (state.latest === null) return null;
+    return (
+      <>
+        <dt>{t.cloud.login}</dt>
+        <dd data-bad>
+          {state.latest.expiresAt !== null && t.cloud.loginExpiredOn(shortDate(state.latest.expiresAt, props.now))}
+          <span className="cloud-sub cloud-mono">{state.latest.dir}</span>
+        </dd>
+      </>
+    );
+  }
+  if (props.how === "dir" && state.kind === "unknown") {
+    if (state.dir === null) return null;
+    return (
+      <>
+        <dt>{t.cloud.login}</dt>
+        <dd className="cloud-mono">{state.dir.dir}</dd>
+      </>
+    );
+  }
+  return (
+    <>
+      <dt>{t.cloud.login}</dt>
+      <LoginFact probe={props.probe} now={props.now} t={t} />
+    </>
+  );
+}
+
+/** 登录一行的值：能用时只写有效到哪天；出了问题（过期）才写是哪个登录目录 */
 function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now: number; t: Messages }) {
   const { t } = props;
   const state = loginStateOf(props.probe);
   if (state.kind === "ok") {
     return (
-      <dd className="cloud-mono" title={state.dir.dir}>
-        {state.dir.expiresAt === null ? t.cloud.loginOkNoDate(state.dir.dir) : t.cloud.loginOk(state.dir.dir, shortDate(state.dir.expiresAt, props.now))}
-      </dd>
+      <dd title={state.dir.dir}>{state.dir.expiresAt === null ? t.cloud.loginValidNoDate : t.cloud.loginValid(shortDate(state.dir.expiresAt, props.now))}</dd>
     );
   }
   // 看不出（没有凭据文件等）：中性的一行，不报过期、不催登录，照样能发话
@@ -495,6 +862,7 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; now
       {state.latest === null || state.latest.expiresAt === null
         ? t.cloud.loginExpiredNoDate
         : t.cloud.loginExpired(shortDate(state.latest.expiresAt, props.now))}
+      {state.latest !== null && <span className="cloud-sub cloud-mono">{state.latest.dir}</span>}
     </dd>
   );
 }

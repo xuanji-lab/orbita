@@ -250,6 +250,13 @@
   overflow: hidden;
   gap: var(--space-0-5);
 }
+/* 远程会话里别人的那条：标题前一段「X 的会话」，次级墨，不被标题挤掉 */
+.cap-sess .cap-sc > .cap-owner {
+  flex: none;
+  margin-right: var(--space-1);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
 .cap-sess .cap-sr {
   flex: 0 0 auto;
   gap: var(--space-0-5);

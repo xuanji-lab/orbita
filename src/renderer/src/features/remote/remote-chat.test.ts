@@ -11,11 +11,14 @@ import {
   EMPTY_REMOTE_CHAT,
   mergeRemoteRead,
   offlineText,
+  othersFootOf,
+  ownerTitleOf,
   remoteComposerState,
   remoteTargetOfCloudCard,
   remoteUnansweredCalls,
   transcriptWithPartial,
   type RemoteChatData,
+  type RemoteChatMirror,
 } from "./remote-chat.ts";
 
 const ME: RemoteAuthor = { id: "a".repeat(32), name: "我" };
@@ -191,14 +194,46 @@ describe("remoteComposerState", () => {
   });
 });
 
-describe("只读说明的文案（中英两份的原样）", () => {
-  it("别人的会话只说名字；未署名的另有一句；输入框占位写只读", () => {
-    strictEqual(en.remoteChat.othersSession("Sam Lee"), "This is Sam Lee's session, and only they can continue it.");
-    strictEqual(zh.remoteChat.othersSession("Sam Lee"), "这是 Sam Lee 的会话，只有本人能接着聊。");
-    strictEqual(en.remoteChat.unsignedSession, "This session has no owner on record, so no one can continue it here.");
-    strictEqual(zh.remoteChat.unsignedSession, "这条会话没有署名，在这里谁都不能接着聊。");
-    strictEqual(en.remoteChat.placeholderReadOnly, "Read-only");
-    strictEqual(zh.remoteChat.placeholderReadOnly, "只读");
+describe("别人的会话：标题前的「X 的会话」、输入框位置的留言与一句「只能看」（中英两份的原样）", () => {
+  const mirror = (over: Partial<RemoteChatMirror>): RemoteChatMirror => ({ linkId: "l", owner: "Sam Lee", mine: false, readable: true, ownerOnline: true, syncedAt: 0, ...over });
+  const MIRROR_LINE = "mirror-line";
+  it("我的会话（含新开的、我另一台电脑上的副本）：标题前没有东西，输入框照旧", () => {
+    strictEqual(ownerTitleOf({}, zh), null);
+    strictEqual(ownerTitleOf({ mirror: mirror({ mine: true }) }, zh), null);
+    deepStrictEqual(othersFootOf({}, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "mine" });
+    deepStrictEqual(othersFootOf({ mirror: mirror({ mine: true }) }, null, zh, MIRROR_LINE), { kind: "mine" });
+  });
+  it("别人的：标题前写他的名字；还在名册里就给他留言，那一句说只能看", () => {
+    const sams = { notMine: { kind: "person" as const, name: "Sam Lee" } };
+    strictEqual(ownerTitleOf(sams, zh), "Sam Lee 的会话");
+    strictEqual(ownerTitleOf(sams, en), "Sam Lee's session");
+    deepStrictEqual(othersFootOf(sams, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "note", to: "Sam Lee", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
+    strictEqual(zh.remoteChat.othersSession("周航"), "这是周航的会话，只能看，不能接着聊。");
+    strictEqual(en.remoteChat.othersSession("Sam Lee"), "This is Sam Lee's session. You can read it but not continue it.");
+    // 他已不在名册里（被移除了）：写不了留言，只剩那一句
+    deepStrictEqual(othersFootOf(sams, null, zh, MIRROR_LINE), { kind: "line", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
+    strictEqual(zh.remoteChat.notePlaceholder("Sam Lee"), "给 Sam Lee 留言…");
+    strictEqual(zh.remoteChat.notePlaceholder("周航"), "给周航留言…");
+    strictEqual(zh.remoteChat.noteSend, "留言");
+    strictEqual(en.remoteChat.notePlaceholder("Sam Lee"), "Leave Sam Lee a note…");
+  });
+  it("会话的主人被移除了（名单里没有他、留言写给的人是 null）：标题照样写他的名字，底部只剩那一句、没有留言框", () => {
+    const removed = { notMine: { kind: "person" as const, name: "Sam Lee" } };
+    strictEqual(ownerTitleOf(removed, zh), "Sam Lee 的会话");
+    strictEqual(ownerTitleOf(removed, en), "Sam Lee's session");
+    deepStrictEqual(othersFootOf(removed, null, zh, MIRROR_LINE), { kind: "line", line: "这是 Sam Lee 的会话，只能看，不能接着聊。" });
+    deepStrictEqual(othersFootOf(removed, null, en, MIRROR_LINE), { kind: "line", line: "This is Sam Lee's session. You can read it but not continue it." });
+  });
+  it("未署名的：标题前写「未署名的会话」，只有一句，没有留言", () => {
+    const unsigned = { notMine: { kind: "unsigned" as const } };
+    strictEqual(ownerTitleOf(unsigned, zh), "未署名的会话");
+    strictEqual(ownerTitleOf(unsigned, en), "Unsigned session");
+    deepStrictEqual(othersFootOf(unsigned, null, zh, MIRROR_LINE), { kind: "line", line: "这条会话没有署名，只能看。" });
+  });
+  it("别人的副本：标题前同样写名字；那一句说在谁的电脑上跑（调用方给）", () => {
+    strictEqual(ownerTitleOf({ mirror: mirror({}) }, zh), "Sam Lee 的会话");
+    strictEqual(ownerTitleOf({ mirror: mirror({ owner: null }) }, zh), "未署名的会话");
+    deepStrictEqual(othersFootOf({ mirror: mirror({}) }, { name: "Sam Lee" }, zh, MIRROR_LINE), { kind: "note", to: "Sam Lee", line: MIRROR_LINE });
   });
 });
 

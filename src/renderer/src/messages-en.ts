@@ -5287,9 +5287,16 @@ export const en = {
     fixtureTip: "Development data (ORBITA_REMOTE_FIXTURE). Sending and stopping are simulated; nothing reaches a cloud computer.",
     placeholder: (workspace: string) => `Message Claude Code in ${workspace}`,
     placeholderNew: "Send the first message to start this session on the cloud computer",
-    placeholderReadOnly: "Read-only",
-    othersSession: (name: string) => `This is ${name}'s session, and only they can continue it.`,
-    unsignedSession: "This session has no owner on record, so no one can continue it here.",
+    othersSession: (name: string) => `This is ${name}'s session. You can read it but not continue it.`,
+    unsignedSession: "This session has no owner on record. You can read it but not continue it.",
+    // 标题行上写是谁的会话（2026-12-24）；我自己的不写
+    ownerTitle: (name: string) => `${name}'s session`,
+    ownerTitleUnsigned: "Unsigned session",
+    // 队友的会话里输入框换成给他留言（走留言同一条路，关于这条会话）
+    notePlaceholder: (name: string) => `Leave ${name} a note…`,
+    noteSend: "Leave note",
+    noteSent: (name: string) => `Note left for ${name}. They'll see it under Notes on the teammates page.`,
+    noteSeeAll: "See notes",
     newTitle: "New session",
     where: (workspace: string, host: string) => `${workspace} · ${host}`,
     whereTip: (workspace: string, host: string, dir: string) => `Shared workspace ${workspace} · cloud computer ${host} · ${dir}`,
@@ -5368,29 +5375,24 @@ export const en = {
     emptyHint: "Add one to share workspaces with others on it.",
     add: "Add cloud computer",
     edit: "Edit",
-    remove: "Remove",
+    remove: "Remove from my Orbita",
     removeAsk: "Only this computer stops connecting to it; nothing on the cloud computer changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.",
     removeConfirm: "Remove",
     cancel: "Cancel",
     save: "Save",
     checking: "Connecting…",
-    online: "Online",
-    offline: "Unreachable",
-    attention: "Needs attention",
     sshLabel: "SSH",
     me: "Me",
-    meNone: "No name yet",
-    meRemembered: (name: string) => `${name} · as last known`,
     rename: "Change name",
     claude: "Claude Code",
     claudeFound: "found",
     claudeMissing: "not found on this cloud computer",
-    python3Missing: "python3 missing (Orbita's helper needs it)",
-    login: "Login",
-    loginOk: (dir: string, date: string) => `${dir} · valid until ${date}`,
-    loginOkNoDate: (dir: string) => dir,
+    login: "Claude Code login",
+    loginValid: (date: string) => `valid until ${date}`,
+    loginValidNoDate: "signed in",
     loginExpired: (date: string) => `Expired (${date}). Log in to Claude Code again on the cloud computer.`,
     loginExpiredNoDate: "Expired. Log in to Claude Code again on the cloud computer.",
+    loginExpiredOn: (date: string) => `Expired ${date}`,
     loginUnknown: "Can't tell whether Claude Code is signed in here — it may use the system keychain or an API key.",
     reason: {
       "no-key": (ssh: string) => `This computer can't log in to ${ssh} without a password yet.`,
@@ -5446,6 +5448,8 @@ export const en = {
     identityRenameTitle: (computer: string) => `Change your name on ${computer}`,
     identityIntro: (computer: string) =>
       `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you. You can change it later here in Settings › Cloud computers.`,
+    identityIntroRename: (computer: string) =>
+      `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you.`,
     identityRequired: "Choose a name before using shared workspaces on this cloud computer.",
     identityLabel: "Your name",
     identityPlaceholder: "e.g. Alex",
@@ -5569,8 +5573,84 @@ export const en = {
     // 卡：默认一行；改名、登录目录、保留天数、移除、原话都在「详情」里（2026-12-21）
     details: "Details",
     hideDetails: "Hide details",
-    meIs: (name: string) => `I'm ${name}`,
     renameMe: "Change my name",
+    // 分层的卡（2026-12-24 用户定）：一行只有名字、几个人、邀请同事；成员与云电脑状态各是一张卡
+    peopleCount: (n: number) => (n === 1 ? "1 person" : `${n} people`),
+    address: "Address",
+    // What the cloud computer runs (tooltip on the row's icon, a line in the status card)
+    osLabel: "System",
+    os: { linux: "Linux", macos: "macOS", windows: "Windows", harmony: "HarmonyOS", unknown: "Unknown system" },
+    status: {
+      ok: "Cloud computer status: all good",
+      checking: "Cloud computer status: connecting…",
+      // 我自己能做的（管理员，或名册看不出谁管）：事实加上该做什么
+      self: {
+        unnamed: "You haven't chosen a name on this cloud computer yet. Choose one to use its shared workspaces",
+        python3: "This cloud computer has no python3, so Orbita can't use it. Install python3, then try again",
+        claude: "Claude Code isn't installed on this cloud computer. Install it, then try again",
+        "login-expired": "The Claude Code login has expired. Sign in again on the cloud computer",
+        "login-unknown": "Cloud computer status: can't tell whether Claude Code is signed in. If chats work, there's nothing to do",
+      },
+      // 成员：事实加上该告诉谁
+      tell: {
+        python3: (who: string) => `This cloud computer has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
+        claude: (who: string) => `Claude Code isn't installed on this cloud computer. Please tell ${who}, who manages it`,
+        "login-expired": (who: string) => `The Claude Code login has expired. Please tell ${who}, who manages it`,
+        "login-unknown": (who: string) => `Can't tell whether Claude Code is signed in. If chats don't work, please tell ${who}, who manages it`,
+      },
+    },
+    // 成员卡：方头像 + 名字 + 一行小字；管理员悬停别人出「···」菜单（只是分工，不是权限——文案不说「只有管理员能」）
+    members: {
+      title: "People",
+      you: "You",
+      manager: "Manager",
+      mayInvite: "Can invite",
+      captionSeparator: " · ",
+      nameSeparator: ", ",
+      more: (name: string) => `More for ${name}`,
+      makeManager: "Make manager",
+      unsetManager: "Remove as manager",
+      grantInvite: "Let them invite colleagues",
+      revokeInvite: "Stop them inviting",
+      remove: "Remove",
+      stepDownMe: "Stop being a manager",
+      lastManager: "You're the only manager. Make someone else a manager first",
+      stepDownAsk:
+        "Once you stop, you're a member: you can't set managers, let people invite, or remove people, and you won't see the Claude Code login line. To get it back, another manager has to make you a manager again.",
+      stepDownConfirm: "Yes, stop",
+      stepDownKeep: "Stay a manager",
+      removeAsk: {
+        key: (name: string, computer: string) =>
+          `Remove ${name} from ${computer}? Their name leaves the people list and their computer can no longer connect to this cloud computer. Sessions they started stay.`,
+        noKey: (name: string, computer: string) =>
+          `Remove ${name} from ${computer}? Their name leaves the people list. This cloud computer has no record of which key they use, so their computer can still connect; to cut them off completely, delete their public key on the cloud computer by hand.`,
+      },
+      removeConfirm: "Remove",
+      removeKeep: "Keep",
+      removed: {
+        deleted: (name: string, n: number) =>
+          `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect to this cloud computer.`,
+        "none-recorded": (name: string) =>
+          `Removed ${name} from the people list. Their computer can still connect: this cloud computer has no record of their key. To cut them off completely, delete their public key on the cloud computer by hand.`,
+        "none-found": (name: string) =>
+          `Removed ${name} from the people list, but none of their keys were found in authorized_keys, so nothing was deleted. If they can still connect, delete their public key on the cloud computer by hand.`,
+        shared: (name: string, n: number) =>
+          n > 0
+            ? `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. A key they share with someone who stays was kept, so their computer may still connect.`
+            : `Removed ${name} from the people list, but the key they use is also used by someone who stays (possibly you), so it was kept and their computer can still connect.`,
+        failed: (name: string) => `Removed ${name} from the people list, but authorized_keys couldn't be changed, so their computer can still connect.`,
+      },
+      stale: (age: string) => `Can't connect right now. This is the list as seen ${age}.`,
+      failed: {
+        "last-manager": "A cloud computer needs at least one manager.",
+        "not-found": "That person is no longer on this cloud computer.",
+        "no-name": "Choose your name on this cloud computer first.",
+        offline: "Couldn't connect to this cloud computer, so nothing changed.",
+        invalid: "That didn't work.",
+        self: "You can't remove yourself.",
+        "not-manager": "You're no longer a manager on this cloud computer.",
+      },
+    },
     invite: {
       action: "Invite a colleague",
       title: (computer: string) => `Invite a colleague to ${computer}`,
@@ -5710,7 +5790,6 @@ export const en = {
     aboutFilterEmpty: "No notes about this session.",
     showAll: "Show all notes",
     truncated: "Older notes aren't shown: the cloud computer keeps only the most recent ones.",
-    leaveNote: (name: string) => `Leave a note for ${name}`,
     aboutIndicator: (count: number) => `${count} open note${count === 1 ? "" : "s"} about this session`,
   },
   teammates: {

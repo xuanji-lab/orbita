@@ -11,22 +11,32 @@
   gap: var(--space-2);
   max-width: 880px;
 }
-.cloud-card {
+/*
+ * 一台一张卡（2026-12-24 分层，用户：「卡片应该是一张大卡，里面分块」）：卡头是一行；展开是同一张卡变高，
+ * 里面成员、云电脑状态两块从上往下排，块与卡头、块与块之间只有一条一像素的线。只有卡这一层有边框与圆角。
+ * 一条左边线：块的标题与内容都从卡头系统图标的位置起；一条右边线：「···」与状态的展开键和卡头的展开键同一列
+ */
+.cloud-item {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-2-5) var(--space-3);
+  gap: var(--space-2);
+}
+.cloud-card {
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-lg);
   background: var(--color-bg-panel);
 }
-.cloud-card[data-editing] {
+.cloud-item[data-editing] > .cloud-card {
   border-color: var(--color-border-strong);
+}
+.cloud-row,
+.cloud-section {
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
 }
 .cloud-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-3);
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
 .cloud-row-name {
@@ -35,56 +45,224 @@
   color: var(--color-text-primary);
   overflow-wrap: anywhere;
 }
-.cloud-row-ssh {
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
-}
-.cloud-row-me {
+.cloud-row-count {
   font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+}
+/* 行首的系统图标（os-mark.ts）：二级墨；出了事的小点挂在它右上角 */
+.cloud-os {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
   color: var(--color-text-secondary);
 }
-.cloud-row-me[data-bad] {
-  color: var(--color-warning);
+.cloud-os-icon {
+  display: inline-grid;
+  place-items: center;
+}
+/* 系统图标角上的小点：只在出了事时画；是按钮（点了展开状态卡），点击区比点本身大一圈，外圈一道卡底色把它和图标隔开 */
+.cloud-dot {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  cursor: pointer;
+}
+.cloud-dot::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+  box-shadow: 0 0 0 2px var(--color-bg-panel);
+}
+.cloud-dot[data-tone="red"]::before {
+  background: var(--color-danger);
+}
+.cloud-dot:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 .cloud-row-trailing {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: var(--space-1);
+}
+.cloud-row-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+}
+.cloud-section {
+  display: grid;
+  gap: var(--space-2);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.cloud-section p {
+  margin: 0;
+}
+.cloud-section-title {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+/* 成员：一人一行（方头像 + 名字 + 一行小字）；「···」悬停或键盘落到这一行时显形，在卡头展开键那一列。
+   悬停底色往左多铺一点：头像仍和卡头的图标对齐 */
+.cloud-people-grid {
+  display: grid;
+  gap: var(--space-0-5);
+  margin: 0 0 0 calc(-1 * var(--space-1));
+  padding: 0;
+  list-style: none;
+}
+.cloud-person {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) 0 var(--space-1) var(--space-1);
+  border-radius: var(--radius-md);
+}
+.cloud-person:hover,
+.cloud-person:focus-within {
+  background: var(--color-bg-hover);
+}
+.cloud-person-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.cloud-person-name {
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-person-caption {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.cloud-person-more {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 24px;
+  opacity: 0;
+}
+.cloud-person:hover .cloud-person-more,
+.cloud-person-more:focus-visible,
+.cloud-person-more[data-open] {
+  opacity: 1;
+}
+/* 取消我的管理员 / 移除一个人：确认句与两个键、移除之后那一句，都是成员这一块里的一条浅底（没有边框，不像又一张卡） */
+.cloud-member-confirm {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  color: var(--color-text-primary);
+}
+.cloud-confirm-actions {
+  display: inline-flex;
   gap: var(--space-1-5);
 }
-.cloud-details {
+/* 间距由 gap 给：去掉全局 .notice-exit 的左外边距，按钮与上面那句话同一条左边 */
+.cloud-confirm-actions .notice-exit,
+.cloud-removed .notice-exit {
+  margin-left: 0;
+}
+.cloud-removed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-muted);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+.cloud-removed[data-bad] {
+  color: var(--color-warning);
+}
+.cloud-removed > pre {
+  flex-basis: 100%;
+}
+/* 云电脑状态：第一行是点 + 一句话 + 展开键（整行是一个按钮）；没事绿点，要处理琥珀，连不上红，还在连灰 */
+.cloud-status-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+/* 点那一格与卡头系统图标同宽、展开键那一格与卡头展开键同宽：上下对成两列 */
+.cloud-status-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+}
+.cloud-status-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+}
+.cloud-status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success);
+}
+.cloud-status[data-tone="amber"] .cloud-status-dot {
+  background: var(--color-warning);
+}
+.cloud-status[data-tone="red"] .cloud-status-dot {
+  background: var(--color-danger);
+}
+.cloud-status[data-tone="checking"] .cloud-status-dot {
+  background: var(--color-text-tertiary);
+}
+.cloud-status-line {
+  min-width: 0;
+}
+.cloud-status-body {
   display: grid;
   gap: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border-subtle);
 }
 .cloud-add {
   justify-self: start;
 }
-/* 状态角标：在线 = 成功色小字；连不上 / 要处理 = 警示与出错色；正在连 = 三级墨 + 转圈 */
-.cloud-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--font-size-xs);
-  color: var(--color-success);
-  white-space: nowrap;
-}
-.cloud-badge[data-health="offline"] {
-  color: var(--color-danger);
-}
-.cloud-badge[data-health="attention"] {
-  color: var(--color-warning);
-}
-.cloud-badge[data-health="checking"] {
-  color: var(--color-text-tertiary);
-}
 /* 事实清单：左列名词（三级墨）、右列值，两列对齐 */
 .cloud-facts {
   display: grid;
-  grid-template-columns: 7.5em minmax(0, 1fr);
+  /* 名称列按最长的那个（「Claude Code 登录」）定宽，不折行 */
+  grid-template-columns: max-content minmax(0, 1fr);
   align-content: start;
   align-items: baseline;
   gap: var(--space-1) var(--space-3);
@@ -93,6 +271,7 @@
 }
 .cloud-facts dt {
   color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
 .cloud-facts dd {
   display: flex;
@@ -138,7 +317,8 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
 }
-.cloud-danger {
+.cloud-danger,
+.notice-exit.cloud-danger {
   color: var(--color-danger);
 }
 /* 连不上的说明：一行原因 + 下一步，no-key 时多一条可复制的命令 */
@@ -183,6 +363,8 @@
 .cloud-cmd[data-prose] code {
   font-family: var(--font-family-base);
 }
+/* 多一层选择器压过全局 .notice-exit 的左外边距：与这一块的其余内容同一条左边 */
+.cloud-section .cloud-detail-toggle,
 .cloud-detail-toggle {
   justify-self: start;
   margin-left: 0;

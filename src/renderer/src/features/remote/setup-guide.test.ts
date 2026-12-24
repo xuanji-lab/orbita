@@ -291,6 +291,7 @@ const reachable = (extra: Partial<Extract<CloudProbe, { reachable: true }>> = {}
   home: "/home/dev",
   claudePath: "/home/dev/.local/bin/claude",
   python3: true,
+  os: "linux",
   loginDirs: [{ dir: "/home/dev/.claude", state: "usable", expiresAt: null }],
   loginDir: { dir: "/home/dev/.claude", state: "usable", expiresAt: null },
   ...extra,

@@ -23,6 +23,8 @@ export function SessionCapsule(props: {
    * 缺席 = 不画。
    */
   where?: { label: string; title: string };
+  /** 标题前「Sam Lee 的会话」/「未署名的会话」（远程会话里不是我开的那条，2026-12-24）；缺席 = 不画 */
+  owner?: string;
 }) {
   const t = useT();
 
@@ -51,6 +53,7 @@ export function SessionCapsule(props: {
 
       {/* 标题（重命名就地变输入框，外框不动）；铅笔悬停显形 */}
       <div className="cap-sc">
+        {props.owner !== undefined && <span className="cap-owner">{props.owner}</span>}
         <CapTitle title={props.title} onRename={props.onRename} />
       </div>
 

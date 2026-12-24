@@ -33,6 +33,57 @@ export interface CloudComputer {
    * 起名之前不能用它上面的共享工作区。
    */
   me: CloudPerson | null;
+  /**
+   * 本机记着的这台云电脑的名册（最近一次连上时读到的，2026-12-24）：连不上时卡上照样列成员与管理员，标明是上次看到的。
+   * null = 本机还没从它读到过名册
+   */
+  roster: CloudRoster | null;
+}
+
+/**
+ * 名册里的一个人，连同两个标记（2026-12-24）：管理员、可以邀请同事。
+ *
+ * 两个标记都只是**显示上的区分**：能 ssh 登录这台云电脑的人技术上什么都能做，助手除了把标记记在名册里之外不拦任何事。
+ * 管理员的卡上有维护用的东西（Claude Code 登录、会话保留天数）和成员名单上给别人设标记的菜单；
+ * 成员的卡上只有自己用得到的，出了只有管理员能修的问题时告诉他该找谁。
+ * 管理员总能邀请同事；成员要有「可以邀请」才看得到「邀请同事」。
+ * 记在云电脑的名册里（people.json 每条的 manager: true / invite: true），所以每个人的 Orbita 看到的是同一份：
+ * 第一个起名的人是管理员；改版前就有人、没记过管理员的名册，由助手按起名先后选最早的那一个并写回去（只定一次）。
+ * 每台云电脑至少一位管理员：取消最后一位会被拒（last-manager）。两个标记互不牵连：设为管理员、再取消，「可以邀请」还是原样
+ */
+export interface CloudMember extends CloudPerson {
+  manager: boolean;
+  /** 名册里记着「可以邀请」（管理员不看它：总能邀请） */
+  mayInvite: boolean;
+  /**
+   * 名册里为他记着至少一把公钥（他的 Orbita 连上时报的、这台云电脑 authorized_keys 里确实有的那几把，2026-12-24）。
+   * 移除他时据此决定能不能连同钥匙一起删、确认的话怎么说；公钥本身不发给客户端
+   */
+  hasKey: boolean;
+}
+
+/** 本机记着的一台云电脑的名册（见 CloudComputer.roster） */
+export interface CloudRoster {
+  /** 按名字排序，同 CloudProbe.people */
+  people: CloudMember[];
+  /** 本机钟：最近一次从云电脑读到这份名册的时刻 */
+  seenAt: number;
+  /** 那次看到的它跑什么系统（同 CloudProbe.os）：连不上时列表行照样画它的系统图标 */
+  os: CloudOs;
+}
+
+/**
+ * 云电脑跑的是什么系统（2026-12-24，只用来显示：列表行上的系统图标）。助手在云电脑上自己判断，不问人：
+ * Python 的 platform.system() / sys.platform，鸿蒙另认 /etc/os-release 的 ID；判断不了就是 unknown，不猜。
+ * 不拿它分支任何行为
+ */
+export type CloudOs = "linux" | "macos" | "windows" | "harmony" | "unknown";
+
+const CLOUD_OS: readonly CloudOs[] = ["linux", "macos", "windows", "harmony", "unknown"];
+
+/** 过了 ssh 边界或读自磁盘的系统值：认得的照收，其余（旧助手不回、拼错的、新加的）一律 unknown */
+export function parseCloudOs(value: unknown): CloudOs {
+  return CLOUD_OS.find((os) => os === value) ?? "unknown";
 }
 
 /**
@@ -119,14 +170,19 @@ export type CloudProbe =
        * 草稿（还没保存的云电脑）恒为 null
        */
       me: CloudPerson | null;
-      /** 这台云电脑名册里的全部人（「这是我」认领用），按名字排序；没有 python3 时为空 */
-      people: CloudPerson[];
+      /**
+       * 这台云电脑名册里的全部人（「这是我」认领、成员名单用），按名字排序，带管理员与可以邀请两个标记；没有 python3 时为空。
+       * 连上时主进程顺手记进本机（CloudComputer.roster）
+       */
+      people: CloudMember[];
       /** 登录用户的家目录（选文件夹从这里起） */
       home: string;
       /** 找到的 claude 可执行文件路径；没找到是 null */
       claudePath: string | null;
       /** 有没有 python3（Orbita 的助手脚本要它） */
       python3: boolean;
+      /** 它跑什么系统（助手判断的）；没有 python3、旧助手不回时是 unknown */
+      os: CloudOs;
       /** 云电脑上找到的 Claude Code 登录目录候选，按推荐顺序 */
       loginDirs: CloudLoginDir[];
       /**
@@ -226,6 +282,66 @@ export type CloudNameResult =
   | { ok: true; settings: CloudSettings }
   | { ok: false; failure: "taken" | "not-found" | "offline" | "invalid"; detail: string };
 
+/** 名册条目上能设的标记：manager = 管理员，invite = 可以邀请同事 */
+export type CloudMark = "manager" | "invite";
+
+/**
+ * 给名册里的一个人设上 / 去掉一个标记（管理员在成员名单的菜单里点的）。只改那一条的这一个标记；助手不查点的人是不是管理员
+ * （见 CloudMember：这不是权限边界），只要求点的人在名册里有名字
+ */
+export interface CloudSetMarkArgs {
+  computerId: string;
+  personId: string;
+  mark: CloudMark;
+  value: boolean;
+}
+
+/**
+ * 成功带回改完的名册（按名字排序）与新的设置（本机记着的名册已更新）。
+ * - last-manager：要取消的是最后一位管理员，名册不动
+ * - not-found：没有这台云电脑，或那个人已不在名册里
+ * - no-name：我还没在这台云电脑上起名
+ * - not-manager：我此刻不是这台的管理员（界面过期了：在另一台电脑上被取消了），名册不动；界面重新探测一次刷新名单
+ * - offline：连不上；invalid：助手跑不了或回了意外的东西，detail 是原话
+ */
+export type CloudSetMarkResult =
+  | { ok: true; settings: CloudSettings; people: CloudMember[] }
+  | { ok: false; failure: "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string };
+
+/**
+ * 把一个人从这台云电脑移除（管理员在成员名单的菜单里点的，2026-12-24 用户定）：名字从名册里去掉，
+ * 连同名册里为他记着的公钥——共享账号的 authorized_keys 里那几行删掉（还留着的人也记着的同一把不删），他的电脑就连不上了。
+ * 他开过的会话、副本、留言照样署他的名字。不能移除自己，不能移除最后一位管理员。
+ * 主进程顺带报上本机的公钥：助手先把其中 authorized_keys 里有的记在点移除的人名下，点的人正在用的钥匙永远不删
+ */
+export interface CloudRemovePersonArgs {
+  computerId: string;
+  personId: string;
+}
+
+/**
+ * 钥匙那一半的结果（名字已经去掉之后）：
+ * - deleted：删了 count 行（≥ 1），他的电脑连不上了；
+ * - none-recorded：名册里没为他记过公钥，authorized_keys 没动——他的电脑还连得上；
+ * - none-found：记着的公钥在 authorized_keys 里一行也没找到（早被手动删了，或文件不在），没动；
+ * - shared：他的钥匙里有留下的人（或点移除的我自己）也在用的，那几把没删——他的电脑可能还连得上；count = 另外删掉的行数（可以是 0）；
+ * - failed：authorized_keys 读不了 / 写不进去，没动——他的电脑还连得上，detail 是原话
+ */
+export type CloudKeyRemoval =
+  | { state: "deleted"; count: number }
+  | { state: "shared"; count: number }
+  | { state: "none-recorded" }
+  | { state: "none-found" }
+  | { state: "failed"; detail: string };
+
+/**
+ * 成功 = 名字已从名册去掉，带回改完的名册、新的设置与钥匙那一半的结果。
+ * - self：要移除的是我自己；last-manager：他是最后一位管理员；其余同 CloudSetMarkResult
+ */
+export type CloudRemovePersonResult =
+  | { ok: true; settings: CloudSettings; people: CloudMember[]; keys: CloudKeyRemoval }
+  | { ok: false; failure: "self" | "last-manager" | "not-found" | "no-name" | "not-manager" | "offline" | "invalid"; detail: string };
+
 // ———————————— 把本地工作区共享到云电脑（主人侧，2026-12-19） ————————————
 //
 // 本机的会话默认谁也看不到。主人可以把一个本地工作区共享到某台云电脑上的一个共享工作区：Orbita 把这个工作区里
@@ -312,6 +428,10 @@ export const remoteSetupChannels = {
   remove: "remote-setup:remove",
   setName: "remote-setup:set-name",
   adopt: "remote-setup:adopt",
+  /** 设上 / 去掉名册标记：管理员、可以邀请（CloudSetMarkArgs → CloudSetMarkResult） */
+  setMark: "remote-setup:set-mark",
+  /** 把一个人从这台云电脑移除，连同他的钥匙（CloudRemovePersonArgs → CloudRemovePersonResult） */
+  removePerson: "remote-setup:remove-person",
   probe: "remote-setup:probe",
   listDirs: "remote-setup:list-dirs",
   addWorkspace: "remote-setup:add-workspace",
@@ -554,6 +674,25 @@ export function isCloudAdoptArgs(value: unknown): value is CloudAdoptArgs {
   if (typeof value !== "object" || value === null) return false;
   return isId(Reflect.get(value, "computerId")) && isPersonId(Reflect.get(value, "personId"));
 }
+
+export function isCloudSetMarkArgs(value: unknown): value is CloudSetMarkArgs {
+  if (typeof value !== "object" || value === null) return false;
+  const mark: unknown = Reflect.get(value, "mark");
+  return (
+    isId(Reflect.get(value, "computerId")) &&
+    isPersonId(Reflect.get(value, "personId")) &&
+    (mark === "manager" || mark === "invite") &&
+    typeof Reflect.get(value, "value") === "boolean"
+  );
+}
+
+export function isCloudRemovePersonArgs(value: unknown): value is CloudRemovePersonArgs {
+  if (typeof value !== "object" || value === null) return false;
+  return isId(Reflect.get(value, "computerId")) && isPersonId(Reflect.get(value, "personId"));
+}
+
+/** 本机记着的一份名册里最多这么多人（真实的团队远小于它） */
+export const ROSTER_MAX = 500;
 
 // ———————————— 搭建引导：SSH 公钥（2026-12-19） ————————————
 //

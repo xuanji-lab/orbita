@@ -1047,6 +1047,30 @@
   width: 100%;
   height: 100%;
 }
+/* 人的方头像（PersonAvatar，2026-12-24）：与型号头像同一种方块（圆角、淡边、muted 底），写名字的第一个字 */
+.person-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-muted);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  user-select: none;
+}
+.person-avatar[data-size="lg"] {
+  font-size: var(--font-size-sm);
+}
+.person-avatar.has-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .option-row[aria-selected="true"] .model-avatar {
   border-color: transparent;
   outline-color: transparent;
@@ -11341,14 +11365,58 @@ a.latex-setup-action {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* 远程会话里别人发的话：气泡上方一行名字（· 设备名），靠右对齐气泡，三级墨小字 */
+/* 远程会话里别人发的话（2026-12-24）：气泡上方一行名字（正文字号，二级墨，· 设备名），气泡右边一个方头像；
+   有头像时名字让出头像那一格，与气泡右缘对齐 */
 .user-author {
   max-width: var(--bubble-max-width);
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 32 = 头像 24 + 间隔 --space-2 */
+.user-author[data-with-avatar] {
+  padding-right: var(--space-8);
+}
+.user-bubble-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+}
+/* 队友的会话：输入框的位置是给他留言的小框与一句「只能看」 */
+.remote-others-foot {
+  display: grid;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-width: 0;
+}
+.remote-note-row {
+  display: flex;
+  gap: var(--space-2);
+}
+.remote-note-row > input {
+  flex: 1;
+  min-width: 0;
+}
+.remote-others-line,
+.remote-note-sent {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+}
+.remote-note-sent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  color: var(--color-text-secondary);
+}
+.remote-note-sent[data-bad] {
+  color: var(--color-danger);
 }
 
 /* 新建共享工作区：起名那一行（同本地「新建工作区」的就地命名行：文件夹槽 + InlineName；行尾是哪台云电脑） */
