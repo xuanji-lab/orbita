@@ -727,6 +727,34 @@ describe("共享上传：归档不影响副本（2026-12-19）", () => {
   });
 });
 
+describe("共享上传：聊天探索从不出本机", () => {
+  test("聊天（哪怕 meta 里的 workspaceId 被写成共享工作区）首条消息、标题、存在与否都不进互联电脑；同工作区的智能体会话照传", async () => {
+    const SECRET = "聊天里随口说的-3e7b";
+    await h.store.ensureSession(meta(S1, WS_SHARED, { kind: "chat" }));
+    await h.store.record(S1, userItem(SECRET));
+    await h.store.ensureSession(meta(S3, null, { kind: "chat" }));
+    await h.store.record(S3, userItem("Home 里的聊天"));
+    await h.store.ensureSession(meta(S2, WS_SHARED));
+    await h.store.record(S2, userItem("照常共享"));
+    const linkId = await linkShared();
+    await settled(linkId, S2);
+    h.running = [S1, S2, S3];
+    await h.store.rename(S1, "聊天标题-71c0");
+    await h.store.record(S1, userItem("又一句"));
+    await h.store.record(S2, userItem("S2 又写"));
+    await settled(linkId, S2);
+    assert.deepEqual(await cloudIds(linkId), [S2]);
+    for (const id of [S1, S3]) {
+      assert.ok(!h.pushes.some((ids) => ids.includes(id)), `mirror-push 带过 ${id}`);
+      assert.ok(!h.requests.some((text) => text.includes(id)), `助手调用带过 ${id}`);
+      assert.ok(!h.pushRunning.some((running) => running.includes(id)), `在跑透露了 ${id}`);
+    }
+    const everything = await everythingOnCloud();
+    for (const leak of [S1, S3, SECRET, "聊天标题-71c0", "又一句", "Home 里的聊天"]) assert.ok(!everything.includes(leak), `互联电脑上出现了 ${leak}`);
+    assert.equal(h.views[0]?.pendingSessions, 0);
+  });
+});
+
 /** 从 since 起的 mirror-push 里有没有带过这条会话 */
 function pushedSince(since: number, id: string): boolean {
   return h.pushes.slice(since).some((ids) => ids.includes(id));
