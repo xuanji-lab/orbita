@@ -4,7 +4,8 @@
  * 为什么不用 ssh-keyscan：它不认 ~/.ssh/config 里的别名（HostName / Port / ProxyJump / HostKeyAlias 都不管）。
  * 这里让系统 ssh 自己去读——它按用户的配置连（别名、端口、跳板机都照常），只把 known_hosts 换成一个新建的临时文件、
  * StrictHostKeyChecking=accept-new：ssh 在密钥交换时把对方的主机密钥写进临时文件，然后因为所有登录方式都关了而在认证这一步
- * 停下（远端什么都不跑）。写进临时文件的那一行用的就是 ssh 自己认的名字（含 [主机]:端口、HostKeyAlias），
+ * 停下（远端什么都不跑）。写进临时文件的那一行用的就是 ssh 自己认的名字（含 [主机]:端口、HostKeyAlias；
+ * Orbita 地址里写的端口经 -p 交给它，2026-12-24），
  * 之后照原样追加进用户的 known_hosts，下次连接 ssh 一定找得到它。
  *
  * 确认的正是读出来的那一把：读出来的行按随机 token 存在主进程内存里，人点「信任」交回 token，主进程只追加那一行，
@@ -30,7 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePublicKey, type CloudHostKeyScan, type CloudHostKeyTrustResult } from "../../shared/remote-setup.ts";
 import { runLocal, type LocalRunner, type LocalRunResult } from "./local-run.ts";
-import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, stoppedWaiting } from "./ssh-exec.ts";
+import { isConnectTimeout, PATIENT_BUDGET_MS, PATIENT_CONNECT_TIMEOUT_S, retryOnceOnTimeout, sshTargetArgs, stoppedWaiting } from "./ssh-exec.ts";
 
 /** ssh 显示的那种指纹：SHA256: + 密钥本体（线格式）的 sha256 的 base64，去掉末尾的 = */
 export function sshFingerprint(body: string): string {
@@ -119,7 +120,7 @@ export function hostKeyFetchArgs(target: string, tempConfigPath: string): string
     "ForwardAgent=no",
     "PermitLocalCommand=no",
   ];
-  return [...options.flatMap((option) => ["-o", option]), "-T", "--", target, "true"];
+  return [...options.flatMap((option) => ["-o", option]), "-T", ...sshTargetArgs(target), "true"];
 }
 
 /** 读一次主机密钥的看门狗：原来的 20 秒，加上等连上多给的 7 秒 */
@@ -155,7 +156,8 @@ export class HostKeyService {
 
   /** 读出 target 的主机密钥与指纹；本机已经记着这个名字的任何钥就是 changed */
   async scan(target: string): Promise<CloudHostKeyScan> {
-    const config = await this.run("ssh", ["-G", "--", target], 15_000);
+    // 地址带端口：-G 与读钥的那次都带 -p（sshTargetArgs）。ssh 据此把这一行记成 [主机]:端口，下面按这个名字查、写、核对
+    const config = await this.run("ssh", ["-G", ...sshTargetArgs(target)], 15_000);
     if (config.code !== 0) {
       return { ok: false, failure: "unsupported", detail: (config.spawnError ?? config.stderr).trim().slice(0, 300) || `ssh -G exit ${String(config.code)}` };
     }

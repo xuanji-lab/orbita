@@ -28,6 +28,15 @@ function hostKey(kind: "ed25519" | "ecdsa" | "rsa", dir: string): { line: string
   return { line: `${type} ${body}`, fingerprint };
 }
 
+/** 真 ssh-keygen -F：这个名字在这个文件里有没有记着（没找到时它退 1） */
+function keygenFinds(name: string, file: string): boolean {
+  try {
+    return execFileSync("ssh-keygen", ["-F", name, "-f", file], { encoding: "utf8", stdio: "pipe" }).trim() !== "";
+  } catch {
+    return false;
+  }
+}
+
 const ok0 = (stdout = "", stderr = "", code: number | null = 0): LocalRunResult => ({ code, stdout, stderr, timedOut: false, spawnError: null });
 
 interface FakeSsh {
@@ -37,6 +46,8 @@ interface FakeSsh {
   /** ssh 写进临时 known_hosts 时用的名字 */
   name: (value: string) => void;
   fetchArgs: () => string[][];
+  /** 每次 ssh -G 的参数 */
+  configArgs: () => string[][];
   stderr: (value: string) => void;
 }
 
@@ -45,14 +56,22 @@ function fakeSsh(config: string): FakeSsh {
   let hostName = "gpubox";
   let extraStderr = "";
   const fetches: string[][] = [];
+  const configs: string[][] = [];
   const run: LocalRunner = async (file, args, timeoutMs) => {
-    if (file === "ssh" && args[0] === "-G") return ok0(config);
+    if (file === "ssh" && args[0] === "-G") {
+      configs.push([...args]);
+      return ok0(config);
+    }
     if (file === "ssh") {
       fetches.push([...args]);
       const option = args.find((arg) => arg.startsWith("UserKnownHostsFile="));
       if (option === undefined) throw new Error("no UserKnownHostsFile");
       const path = option.slice("UserKnownHostsFile=".length).replace(/^"|"$/g, "").replaceAll("%%", "%");
-      if (extraStderr === "") await writeFile(path, `${hostName} ${current}\n`, { flag: "a" });
+      // 同 OpenSSH：-p 给了非 22 的端口，known_hosts 里记成 [主机]:端口；22 照旧只写主机
+      const p = args.indexOf("-p");
+      const port = p < 0 ? null : (args[p + 1] ?? null);
+      const written = port === null || port === "22" || hostName.startsWith("[") ? hostName : `[${hostName}]:${port}`;
+      if (extraStderr === "") await writeFile(path, `${written} ${current}\n`, { flag: "a" });
       return ok0("", `${extraStderr}\ndev@gpubox: Permission denied (publickey).`, 255);
     }
     return runLocal(file, args, timeoutMs);
@@ -62,6 +81,7 @@ function fakeSsh(config: string): FakeSsh {
     present: (line) => (current = line),
     name: (value) => (hostName = value),
     fetchArgs: () => fetches,
+    configArgs: () => configs,
     stderr: (value) => (extraStderr = value),
   };
 }
@@ -183,6 +203,72 @@ describe("第一次连：读出主机指纹、确认后只记读出来的那一�
     deepStrictEqual(await service.trust(scan.key.token), { ok: true });
     strictEqual(await readFile(userFile, "utf8"), `[gpubox.lab]:2222 ${key.line}\n`);
     ok(execFileSync("ssh-keygen", ["-F", "[gpubox.lab]:2222", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+  });
+
+  it("不带端口的地址：-G 与读钥都没有 -p，目标原样；记下的一行同以前（主机 类型 本体）", async () => {
+    const { userFile, ssh, service } = await setup("no-port");
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const scan = await service.scan("dev@gpubox");
+    ok(scan.ok);
+    deepStrictEqual(ssh.configArgs(), [["-G", "--", "dev@gpubox"]]);
+    ok(!(ssh.fetchArgs()[0] ?? []).includes("-p"));
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${key.line}\n`);
+  });
+
+  it("地址带端口（dev@gpubox:2201）：-G 与读钥都带 -p 2201、目标不带端口；记成 [gpubox]:2201，核对按这个名字找得到", async () => {
+    const { userFile, ssh, home, temp } = await setup("with-port");
+    const watched = watchLookups(ssh.run);
+    const service = new HostKeyService({ run: watched.run, home, tempRoot: temp });
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const scan = await service.scan("dev@gpubox:2201");
+    ok(scan.ok, JSON.stringify(scan));
+    deepStrictEqual(ssh.configArgs(), [["-G", "-p", "2201", "--", "dev@gpubox"]]);
+    const fetch = ssh.fetchArgs()[0] ?? [];
+    deepStrictEqual(fetch.slice(-5), ["-p", "2201", "--", "dev@gpubox", "true"]);
+    ok(!fetch.some((arg) => arg.includes("gpubox:2201")), fetch.join(" "));
+    // 读的时候查「本机已经记着」也按 [gpubox]:2201
+    ok(watched.lookups.every((lookup) => lookup[1] === "[gpubox]:2201"), JSON.stringify(watched.lookups));
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `[gpubox]:2201 ${key.line}\n`);
+    deepStrictEqual(watched.lookups.at(-1), ["-F", "[gpubox]:2201", "-f", userFile]);
+    ok(execFileSync("ssh-keygen", ["-F", "[gpubox]:2201", "-f", userFile], { encoding: "utf8" }).includes(key.line));
+    // 只记了 2201 这一条：同名主机的默认端口没有被一并信任
+    strictEqual(keygenFinds("gpubox", userFile), false);
+    strictEqual(keygenFinds("[gpubox]:2202", userFile), false);
+  });
+
+  it("同一主机名、另一个端口是另一条：记着 22 与 2201 的钥不挡读 2202；确认 2202 只多一行 [gpubox]:2202", async () => {
+    const { userFile, home, ssh, service } = await setup("other-port");
+    const k22 = hostKey("ed25519", root);
+    const k2201 = hostKey("ed25519", root);
+    const k2202 = hostKey("ed25519", root);
+    await mkdir(join(home, ".ssh"), { recursive: true });
+    const original = `gpubox ${k22.line}\n[gpubox]:2201 ${k2201.line}\n`;
+    await writeFile(userFile, original);
+    ssh.present(k2202.line);
+    const scan = await service.scan("dev@gpubox:2202");
+    ok(scan.ok, JSON.stringify(scan));
+    strictEqual(scan.key.fingerprint, k2202.fingerprint);
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `${original}[gpubox]:2202 ${k2202.line}\n`);
+    // 同一个端口上换了钥照样是 changed（端口不同才算另一条）
+    ssh.present(hostKey("ed25519", root).line);
+    const again = await service.scan("dev@gpubox:2201");
+    deepStrictEqual(again.ok ? "ok" : again.failure, "changed");
+  });
+
+  it("写明 :22 同不写：-p 22，记下的一行就是 gpubox（与不写端口的同一条）", async () => {
+    const { userFile, ssh, service } = await setup("port-22");
+    const key = hostKey("ed25519", root);
+    ssh.present(key.line);
+    const scan = await service.scan("dev@gpubox:22");
+    ok(scan.ok);
+    deepStrictEqual(ssh.configArgs(), [["-G", "-p", "22", "--", "dev@gpubox"]]);
+    deepStrictEqual(await service.trust(scan.key.token), { ok: true });
+    strictEqual(await readFile(userFile, "utf8"), `gpubox ${key.line}\n`);
   });
 
   it("HashKnownHosts=yes：追加的是散列过的一行，ssh-keygen -F 照样找得到；原有内容（末尾没换行）原样保留、先补换行", async () => {

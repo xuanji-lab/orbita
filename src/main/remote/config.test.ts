@@ -49,6 +49,31 @@ describe("parseRemoteConfig", () => {
     assert.equal(warns.length, 0);
   });
 
+  test("带端口的地址（2026-12-24）：原样进来、写回去再读回来一样；只差端口的两台各是各的；端口写坏的丢掉", () => {
+    const { warns, warn } = collectWarns();
+    const raw = {
+      hosts: [
+        { id: "gpubox", name: "gpubox", ssh: "dev@gpubox" },
+        { id: "gpubox-2201", name: "gpubox-2", ssh: "dev@gpubox:2201" },
+        { id: "fwd", name: "fwd", ssh: "10.0.0.7:2201" },
+        { id: "v6", name: "v6", ssh: "dev@fe80::1" },
+        { id: "badport", name: "badport", ssh: "dev@gpubox:70000" },
+      ],
+    };
+    const config = parseRemoteConfig(raw, warn);
+    assert.deepEqual(
+      config.hosts.map((host) => [host.id, host.ssh]),
+      [
+        ["gpubox", "dev@gpubox"],
+        ["gpubox-2201", "dev@gpubox:2201"],
+        ["fwd", "10.0.0.7:2201"],
+        ["v6", "dev@fe80::1"],
+      ],
+    );
+    assert.equal(warns.length, 1);
+    assert.deepEqual(parseRemoteConfig(JSON.parse(serializeRemoteConfig(config)), warn), config);
+  });
+
   test("坏条目丢掉并记日志，好条目不受影响", () => {
     const { warns, warn } = collectWarns();
     const config = parseRemoteConfig(
