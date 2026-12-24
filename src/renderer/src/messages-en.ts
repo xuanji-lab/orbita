@@ -5397,7 +5397,9 @@ export const en = {
       "host-key": (ssh: string) => `${ssh}'s host key isn't confirmed yet.`,
       "host-key-changed": (ssh: string) => `The host key of ${ssh} is different from the one this computer knows.`,
       "not-found": (ssh: string) => `Can't find ${ssh}: the name doesn't resolve.`,
-      timeout: (ssh: string) => `Can't reach ${ssh}: the connection timed out.`,
+      // slow：连到了、没及时答完（交换版本串时超时之类，见 setup-guide.ts timeoutKindOf）；否则是根本没连到
+      timeout: (ssh: string, slow = false): string =>
+        slow ? `Reached ${ssh}, but it didn't answer in time: the line is slow or unstable.` : `Can't reach ${ssh}: the connection timed out.`,
       refused: (ssh: string) => `${ssh} refused the connection.`,
       unknown: (ssh: string) => `Can't connect to ${ssh}.`,
     },
@@ -5406,7 +5408,10 @@ export const en = {
       "host-key": "Run ssh once in Terminal to confirm the host key, then test again.",
       "host-key-changed": "The server may have been reinstalled, or someone may be impersonating it. Ask whoever manages the cloud computer first; once you are sure, follow ssh's instructions in a terminal to remove the old entry, then connect again. Orbita will not accept it for you.",
       "not-found": "Check the name, and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
-      timeout: "Check that the cloud computer is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
+      timeout: (slow = false): string =>
+        slow
+          ? "Trying again often works in this case. If it keeps happening, check the network between the two computers."
+          : "Check that the cloud computer is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
       refused: "Check that ssh is enabled on the cloud computer.",
       unknown: "Open the original message for details.",
     },
@@ -5549,7 +5554,9 @@ export const en = {
       hostKeyExplain: "This string identifies the server. Whoever gave you the address can tell you what it should be. If it doesn't match, don't continue.",
       hostKeyTrust: "It matches, continue",
       hostKeyExpired: "That took too long. Read the fingerprint again.",
-      hostKeyFailed: "Couldn't save this fingerprint.",
+      hostKeyFailed: "Couldn't record this server's fingerprint on this computer, so ssh doesn't accept the server yet.",
+      hostKeyStuck: (ssh: string) => `The fingerprint of ${ssh} was recorded, but ssh still doesn't accept this server.`,
+      stillTrying: "On a slow line this waits longer and tries once more by itself, up to about 45 seconds.",
       python3: "Connected, but this cloud computer has no python3, which Orbita needs. Install it, then try again.",
       claude: "Connected, but Claude Code wasn't found on this cloud computer. You can chat there once it's installed.",
       loginExpired: "Connected, but the Claude Code login on this cloud computer has expired. Log in to Claude Code again on the cloud computer.",

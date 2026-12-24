@@ -3,7 +3,12 @@
  * - 不接受这台电脑的钥（KeyNeeded）：一句话 + 本机公钥与复制 +「发给管这台云电脑的人，加好之后再试一次」+ 再试一次；
  *   本机还没有密钥时给「生成一把密钥」（主进程跑 ssh-keygen，绝不覆盖已有文件），生成后照上面显示公钥。
  * - 第一次连（HostKeyConfirm）：主进程读出主机指纹，人核对后点「一致，继续连接」——主进程记下的正是显示的那一把（按 token），
- *   然后接着连。读不了（unsupported / failed）就回到原来那句「在终端里手动 ssh 一次」。
+ *   然后接着连。读不了（unsupported / failed）就回到原来那句「在终端里手动 ssh 一次」；读的时候超时就照超时说、可以再读。
+ *   记不下（2026-12-24，写 known_hosts 本身失败）：一句人话 + 原话 + 手动的路 + 再试一次，不再只留一行字、丢掉原因。
+ *   写进去了、主进程核对却没找到（recheck）：不挡人，照常接着连——连通了就什么都不报。
+ *   记下了、接着连却还报第一次连（调用方记着这一屏上确认过哪个地址与核对的原话，见 setup-guide.ts hostKeyStepOf）：
+ *   说「记下了，ssh 还是不认」、原话（核对的那段 + ssh 的那段）、手动的路、再试一次——不再显示同一屏指纹，像什么都没发生。
+ * - 等结果的时候（Waiting）：一直有一行「正在…」；等久了补一句线路慢时会多等、自动再试一次。
  * - 主机密钥变了（ChangedHostKey）：只说清楚，不给一键接受。
  * - 其余连不上（Unreachable）：原因的人话 + 下一步；原话可展开。
  */
@@ -13,6 +18,29 @@ import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { CopyBox, useLocalKey } from "./SetupGuide.tsx";
+import { createGate, hostKeyStepOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
+
+/** 等了这么久还没结果，补一句「线路慢时会多等一会儿、自动再试一次」（第一次连接要等到 15 秒才算超时） */
+const STILL_TRYING_MS = 8_000;
+
+/** 等结果的那一行：一直显示 label；等久了补上 stillTrying */
+export function Waiting(props: { label: string }) {
+  const t = useT();
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLong(true), STILL_TRYING_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <p className="cloud-field-hint" role="status">
+      {long ? `${props.label} ${t.cloud.connect.stillTrying}` : props.label}
+    </p>
+  );
+}
+
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
 
 function RetryButton(props: { onRetry: () => void; busy?: boolean }) {
   const t = useT();
@@ -119,20 +147,34 @@ function ChangedHostKey(props: { ssh: string; detail: string }) {
   );
 }
 
+/** 超时：按原话说是连到了没答完，还是根本没连到；后面跟下一步 */
+function TimeoutWhy(props: { ssh: string; detail: string }) {
+  const t = useT();
+  const slow = timeoutKindOf(props.detail) === "slow";
+  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${t.cloud.next.timeout(slow)}`}</Why>;
+}
+
 type HostKeyState =
   | { s: "reading" }
   | { s: "key"; key: CloudHostKey; problem: string | null; busy: boolean }
   | { s: "changed"; detail: string }
-  | { s: "manual"; detail: string };
+  | { s: "manual"; detail: string }
+  /** 读指纹时超时（主进程已经自己再试过一次） */
+  | { s: "timeout"; detail: string }
+  /** 记不下（主进程回 failed，或调用本身失败） */
+  | { s: "not-saved"; detail: string };
 
-/** 第一次连：读出指纹，人核对后记下这一把并接着连 */
-function HostKeyConfirm(props: { ssh: string; detail: string; onTrusted: () => void }) {
+/** 第一次连：读出指纹，人核对后记下这一把并接着连；onTrusted 带上核对没找到时的原话（找到了是 null） */
+function HostKeyConfirm(props: { ssh: string; detail: string; onTrusted: (recheck: string | null) => void; onRetry: () => void }) {
   const t = useT();
   const c = t.cloud.connect;
   const [state, setState] = useState<HostKeyState>({ s: "reading" });
   const [round, setRound] = useState(0);
+  /** 「一致，继续连接」只放行一次（同一拍里的第二下不再调 hostKeyTrust）；读出新的一把时放开 */
+  const [gate] = useState(createGate);
   useEffect(() => {
     let live = true;
+    gate.release();
     setState({ s: "reading" });
     api.remoteSetup
       .hostKeyScan({ ssh: props.ssh })
@@ -140,36 +182,68 @@ function HostKeyConfirm(props: { ssh: string; detail: string; onTrusted: () => v
         if (!live) return;
         if (scan.ok) setState({ s: "key", key: scan.key, problem: null, busy: false });
         else if (scan.failure === "changed") setState({ s: "changed", detail: scan.detail });
+        else if (scan.failure === "failed" && timeoutKindOf(scan.detail) !== null) setState({ s: "timeout", detail: scan.detail });
         else setState({ s: "manual", detail: scan.detail === "" ? props.detail : `${props.detail}\n${scan.detail}` });
       })
-      .catch((cause: unknown) => live && setState({ s: "manual", detail: cause instanceof Error ? cause.message : String(cause) }));
+      .catch((cause: unknown) => live && setState({ s: "manual", detail: errorText(cause) }));
     return () => {
       live = false;
     };
-  }, [props.ssh, props.detail, round]);
-  if (state.s === "reading") return <p className="cloud-field-hint" role="status">{c.hostKeyReading(props.ssh)}</p>;
+  }, [props.ssh, props.detail, round, gate]);
+  const again = (): void => setRound((n) => n + 1);
+  if (state.s === "reading") return <Waiting label={c.hostKeyReading(props.ssh)} />;
   if (state.s === "changed") return <ChangedHostKey ssh={props.ssh} detail={state.detail} />;
+  if (state.s === "timeout") {
+    return (
+      <div className="cloud-unreach" role="alert" data-step="host-key-timeout">
+        <TimeoutWhy ssh={props.ssh} detail={state.detail} />
+        <RawDetail detail={state.detail} />
+        <RetryButton onRetry={again} />
+      </div>
+    );
+  }
+  if (state.s === "not-saved") {
+    // 指纹没记下：说一句、原话、手动的路；再试一次 = 重新读指纹（读出来的那一把已经用掉了）
+    return (
+      <div className="cloud-unreach" role="alert" data-step="host-key-not-saved">
+        <Why>{c.hostKeyFailed}</Why>
+        <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
+        <RawDetail detail={state.detail} />
+        <RetryButton onRetry={again} />
+      </div>
+    );
+  }
   if (state.s === "manual") {
     return (
       <div className="cloud-unreach" role="alert" data-step="host-key-manual">
         <Why>{t.cloud.reason["host-key"](props.ssh)}</Why>
         <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
         <RawDetail detail={state.detail} />
-        <RetryButton onRetry={props.onTrusted} />
+        <RetryButton onRetry={props.onRetry} />
       </div>
     );
   }
   const { key } = state;
   const trust = (): void => {
+    if (!gate.take()) return;
     setState({ ...state, busy: true, problem: null });
     api.remoteSetup
       .hostKeyTrust({ token: key.token })
       .then((result) => {
-        if (result.ok) props.onTrusted();
-        else if (result.failure === "changed") setState({ s: "changed", detail: result.detail });
-        else setState({ ...state, busy: false, problem: result.failure === "expired" ? c.hostKeyExpired : c.hostKeyFailed });
+        // 记下了（核对没找到也算，原话交给调用方）：按钮保持转圈、门不放开，调用方接着连（这一块随之换成「正在连…」）
+        if (result.ok) {
+          props.onTrusted(result.recheck ?? null);
+          return;
+        }
+        gate.release();
+        if (result.failure === "changed") setState({ s: "changed", detail: result.detail });
+        else if (result.failure === "expired") setState({ ...state, busy: false, problem: c.hostKeyExpired });
+        else setState({ s: "not-saved", detail: result.detail });
       })
-      .catch(() => setState({ ...state, busy: false, problem: c.hostKeyFailed }));
+      .catch((cause: unknown) => {
+        gate.release();
+        setState({ s: "not-saved", detail: errorText(cause) });
+      });
   };
   return (
     <div className="cloud-hostkey" role="alert" data-step="host-key">
@@ -189,21 +263,54 @@ function HostKeyConfirm(props: { ssh: string; detail: string; onTrusted: () => v
           {state.busy && <Icon name="loader-circle" size={12} spin />}
           {c.hostKeyTrust}
         </button>
-        {state.problem !== null && <RetryButton onRetry={() => setRound((n) => n + 1)} />}
+        {state.problem !== null && <RetryButton onRetry={again} />}
       </span>
     </div>
   );
 }
 
-/** 连不上：按原因给下一步（钥 / 第一次连 / 钥变了 / 其余）；onRetry 再连一次 */
-export function Unreachable(props: { reason: CloudUnreachable; detail: string; ssh: string; onRetry: () => void; busy?: boolean }) {
+/** 这一屏上确认过这个地址的指纹，接着连却还报第一次连：说清楚，不再显示同一屏指纹 */
+function HostKeyStuck(props: { ssh: string; detail: string; onRetry: () => void; busy?: boolean }) {
+  const t = useT();
+  return (
+    <div className="cloud-unreach" role="alert" data-step="host-key-stuck">
+      <Why>{t.cloud.connect.hostKeyStuck(props.ssh)}</Why>
+      <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
+      <RawDetail detail={props.detail} />
+      <RetryButton onRetry={props.onRetry} busy={props.busy} />
+    </div>
+  );
+}
+
+/**
+ * 连不上：按原因给下一步（钥 / 第一次连 / 钥变了 / 其余）；onRetry 再连一次。
+ * confirmed：这一屏上确认过指纹的那一次（没有是 null）；onConfirmed：指纹记下了——调用方记下这个地址与核对的原话、接着连
+ */
+export function Unreachable(props: {
+  reason: CloudUnreachable;
+  detail: string;
+  ssh: string;
+  onRetry: () => void;
+  busy?: boolean;
+  confirmed: HostKeyConfirmed | null;
+  onConfirmed: (recheck: string | null) => void;
+}) {
   const t = useT();
   if (props.reason === "no-key") return <KeyNeeded ssh={props.ssh} onRetry={props.onRetry} busy={props.busy} />;
-  if (props.reason === "host-key") return <HostKeyConfirm ssh={props.ssh} detail={props.detail} onTrusted={props.onRetry} />;
+  if (props.reason === "host-key") {
+    if (props.confirmed !== null && hostKeyStepOf(props.ssh, props.confirmed) === "stuck") {
+      return <HostKeyStuck ssh={props.ssh} detail={stuckDetailOf(props.detail, props.confirmed)} onRetry={props.onRetry} busy={props.busy} />;
+    }
+    return <HostKeyConfirm ssh={props.ssh} detail={props.detail} onTrusted={props.onConfirmed} onRetry={props.onRetry} />;
+  }
   if (props.reason === "host-key-changed") return <ChangedHostKey ssh={props.ssh} detail={props.detail} />;
   return (
     <div className="cloud-unreach" role="alert" data-step={props.reason}>
-      <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}`}</Why>
+      {props.reason === "timeout" ? (
+        <TimeoutWhy ssh={props.ssh} detail={props.detail} />
+      ) : (
+        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${t.cloud.next[props.reason]}`}</Why>
+      )}
       <RawDetail detail={props.detail} />
       <RetryButton onRetry={props.onRetry} busy={props.busy} />
     </div>

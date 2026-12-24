@@ -183,6 +183,61 @@ export function connectStepOf(probe: CloudProbe): ConnectStep {
   return { kind: "ready", note: login === "expired" ? "login-expired" : login === "unknown" ? "login-unknown" : null };
 }
 
+/**
+ * 第一次连（host-key）那一步怎么显示：这个地址刚在这一屏上确认过指纹、接着连却还报第一次连 → stuck——说清楚「记下了，
+ * ssh 还是不认」、给原话与手动的路，不再显示同一屏指纹（2026-12-24：用户点了「一致，继续连接」，看到的还是同一屏，像什么都没发生）。
+ * 其余 → confirm（读指纹请人确认）
+ */
+export function hostKeyStepOf(ssh: string, confirmed: HostKeyConfirmed | null): "confirm" | "stuck" {
+  return confirmed?.ssh === ssh ? "stuck" : "confirm";
+}
+
+/**
+ * 这一屏上确认过指纹的那一次：哪个地址；recheck = 主进程写完 known_hosts 再核对、却没找到时的原话（找到了是 null）。
+ * 核对没找到不挡人，接着照常连；连通了这段就不出现
+ */
+export interface HostKeyConfirmed {
+  ssh: string;
+  recheck: string | null;
+}
+
+/** 「记下了，ssh 还是不认」那一屏的原话：核对的那段（有就放前面：写了哪个文件、按什么名字找的）+ 这一次 ssh 说的 */
+export function stuckDetailOf(sshDetail: string, confirmed: HostKeyConfirmed): string {
+  return confirmed.recheck === null ? sshDetail : `${confirmed.recheck}\n\n${sshDetail}`;
+}
+
+/**
+ * 同一时刻只放行一次：take() 拿到了才往下走，release() 之后才能再拿。
+ * 「一致，继续连接」同一拍里点两下（两次点击都在 React 重渲染之前到）只记一次——按 state 里的 busy 挡不住
+ */
+export function createGate(): { take: () => boolean; release: () => void } {
+  let held = false;
+  return {
+    take: () => {
+      if (held) return false;
+      held = true;
+      return true;
+    },
+    release: () => {
+      held = false;
+    },
+  };
+}
+
+/** 连到了这个地址、没在时限里答完：交换版本串时超时、之后的读包超时、ServerAlive 没回、Orbita 自己的看门狗到点 */
+const REACHED_BUT_SLOW =
+  /banner exchange|^connection to \S+ port \d+ timed out|kex_exchange_identification:.*timed out|ssh_dispatch_run_fatal:.*timed out|server \S+ not responding|orbita stopped waiting/im;
+const TIMED_OUT = /timed out|timeout|no route to host|network is unreachable/i;
+
+/**
+ * 超时是哪一种（按 ssh 的原话）：slow = 连到了、线路慢或不稳（再试常常就好）；unreached = 根本没连到这个地址
+ * （TCP 连接超时、没有路由、网络不通）。原话里看不出是超时：null
+ */
+export function timeoutKindOf(detail: string): "slow" | "unreached" | null {
+  if (REACHED_BUT_SLOW.test(detail)) return "slow";
+  return TIMED_OUT.test(detail) ? "unreached" : null;
+}
+
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 /**

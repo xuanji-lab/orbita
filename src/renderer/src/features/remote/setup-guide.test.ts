@@ -9,7 +9,9 @@ import { parsePublicKey, type CloudProbe, type PublicKeyParse } from "../../../.
 import {
   authorizeKeyCommand,
   connectStepOf,
+  createGate,
   defaultComputerName,
+  hostKeyStepOf,
   keySummary,
   copyText,
   createAccountCommand,
@@ -19,7 +21,9 @@ import {
   retentionCommand,
   retentionNoticeOf,
   sshTargetFor,
+  stuckDetailOf,
   switchAccountCommand,
+  timeoutKindOf,
 } from "./setup-guide.ts";
 
 type ValidPublicKey = Extract<PublicKeyParse, { ok: true }>;
@@ -321,5 +325,60 @@ describe("邀请同事：确认里写明的类型与注释", () => {
     deepStrictEqual(keySummary(valid(edLine("sam@laptop"))), { type: "ED25519", comment: "sam@laptop" });
     deepStrictEqual(keySummary(valid(edLine("Sam Lee laptop"))), { type: "ED25519", comment: "Sam Lee laptop" });
     deepStrictEqual(keySummary(valid(edLine())), { type: "ED25519", comment: null });
+  });
+});
+
+describe("确认过指纹、接着连还报第一次连：不再显示同一屏指纹", () => {
+  it("同一个地址确认过 → stuck；没确认过、确认的是别的地址 → confirm", () => {
+    strictEqual(hostKeyStepOf("dev@gpubox", null), "confirm");
+    strictEqual(hostKeyStepOf("dev@gpubox", { ssh: "dev@gpubox", recheck: null }), "stuck");
+    strictEqual(hostKeyStepOf("dev@gpubox", { ssh: "dev@gpubox", recheck: "wrote … did not find it there afterwards" }), "stuck");
+    strictEqual(hostKeyStepOf("dev@gpubox", { ssh: "dev@other", recheck: null }), "confirm");
+  });
+  it("原话：核对没找到时两段都在（核对的在前：写的哪个文件、按什么名字找的），核对找到了只有 ssh 的那段", () => {
+    const ssh = "No ED25519 host key is known for gpubox and you have requested strict checking.\nHost key verification failed.";
+    const recheck = "wrote the host key for gpubox to /home/dev/.ssh/known_hosts, but ssh-keygen -F gpubox -f /home/dev/.ssh/known_hosts did not find it there afterwards";
+    strictEqual(stuckDetailOf(ssh, { ssh: "dev@gpubox", recheck: null }), ssh);
+    const both = stuckDetailOf(ssh, { ssh: "dev@gpubox", recheck });
+    strictEqual(both, `${recheck}\n\n${ssh}`);
+    ok(both.includes("/home/dev/.ssh/known_hosts") && both.includes("-F gpubox") && both.includes("Host key verification failed."));
+  });
+});
+
+describe("「一致，继续连接」同一拍点两下只记一次", () => {
+  it("拿到之后、放开之前，再拿一律不给；放开之后又能拿", () => {
+    const gate = createGate();
+    let calls = 0;
+    const click = (): void => {
+      if (!gate.take()) return;
+      calls += 1;
+    };
+    click();
+    click();
+    strictEqual(calls, 1);
+    gate.release();
+    click();
+    strictEqual(calls, 2);
+    strictEqual(createGate().take(), true);
+  });
+});
+
+describe("超时分两种：连到了但没答完 / 根本没连到", () => {
+  it("交换版本串时超时（用户那台机器上的原话）、读包超时、看门狗到点：slow", () => {
+    strictEqual(timeoutKindOf("Connection timed out during banner exchange\nConnection to 192.0.2.7 port 22 timed out"), "slow");
+    strictEqual(timeoutKindOf("Connection to 192.0.2.7 port 22 timed out"), "slow");
+    strictEqual(timeoutKindOf("kex_exchange_identification: read: Connection timed out"), "slow");
+    strictEqual(timeoutKindOf("ssh_dispatch_run_fatal: Connection to 192.0.2.7 port 22: Operation timed out"), "slow");
+    strictEqual(timeoutKindOf("Timeout, server gpubox not responding."), "slow");
+    strictEqual(timeoutKindOf("Orbita stopped waiting after 27 s"), "slow");
+    // 只有交换版本串那一行（不跟 Connection to … timed out）：仍是 slow
+    strictEqual(timeoutKindOf("Connection timed out during banner exchange"), "slow");
+  });
+  it("TCP 连接超时、没有路由、网络不通：unreached；不是超时的原话：null", () => {
+    strictEqual(timeoutKindOf("ssh: connect to host gpu-lab port 22: Operation timed out"), "unreached");
+    strictEqual(timeoutKindOf("ssh: connect to host gpu-lab port 22: Connection timed out"), "unreached");
+    strictEqual(timeoutKindOf("ssh: connect to host gpu-lab port 22: No route to host"), "unreached");
+    strictEqual(timeoutKindOf("Host key verification failed."), null);
+    strictEqual(timeoutKindOf(""), null);
   });
 });

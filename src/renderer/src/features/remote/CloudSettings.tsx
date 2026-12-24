@@ -24,10 +24,11 @@ import { SettingGroup } from "../settings/SettingRow";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
 import { AddCloudComputer } from "./AddCloudComputer.tsx";
-import { Unreachable } from "./ConnectHelp.tsx";
+import { Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
 import { healthOf, loginStateOf, needsName, shortDate } from "./cloud-view.ts";
 import { ProvideGuide, RetentionNotice } from "./SetupGuide.tsx";
+import type { HostKeyConfirmed } from "./setup-guide.ts";
 
 /** 墙下展开的是哪一块：添加（只问地址）/ 教程 / 编辑某一台 */
 type Editing = { kind: "add"; ssh: string } | { kind: "prepare" } | { kind: "edit"; computer: CloudComputer } | null;
@@ -367,6 +368,8 @@ function CloudCard(props: {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState(false);
+  /** 在这张卡上确认过主机指纹的那一次（确认之后重测还报第一次连，就不再显示同一屏指纹） */
+  const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const { computer, probe } = props;
   /** 名册里的我（连上时）；连不上 / 还在连时用本机记着的那份，不丢 */
   const shownMe = probe !== undefined && probe.reachable && probe.python3 ? probe.me : computer.me;
@@ -427,8 +430,19 @@ function CloudCard(props: {
               account={computer.ssh.includes("@") ? (computer.ssh.split("@")[0] ?? null) : null}
             />
           )}
+          {probe === undefined && <Waiting label={t.cloud.checking} />}
           {probe !== undefined && !probe.reachable && (
-            <Unreachable reason={probe.reason} detail={probe.detail} ssh={computer.ssh} onRetry={props.onReprobe} />
+            <Unreachable
+              reason={probe.reason}
+              detail={probe.detail}
+              ssh={computer.ssh}
+              onRetry={props.onReprobe}
+              confirmed={confirmed}
+              onConfirmed={(recheck) => {
+                setConfirmed({ ssh: computer.ssh, recheck });
+                props.onReprobe();
+              }}
+            />
           )}
           <div className="cloud-card-foot">
             {armed ? (
@@ -502,6 +516,8 @@ function CloudEditor(props: {
   const [loginDir, setLoginDir] = useState<string | null>(props.initial.claudeConfigDir);
   const [testing, setTesting] = useState(false);
   const [tested, setTested] = useState<CloudProbe | null>(null);
+  /** 在这个表单里确认过主机指纹的那一次 */
+  const [confirmed, setConfirmed] = useState<HostKeyConfirmed | null>(null);
   const probe = tested ?? props.probe ?? null;
   const sshOk = isSshTarget(ssh.trim());
   const draft: CloudComputerDraft = { name: name.trim(), ssh: ssh.trim(), claudeConfigDir: loginDir };
@@ -511,7 +527,7 @@ function CloudEditor(props: {
   const [advanced, setAdvanced] = useState(false);
   const advancedOpen = advanced || noUsable;
   const test = (): void => {
-    if (!sshOk) return;
+    if (!sshOk || testing) return;
     setTesting(true);
     setTested(null);
     void api.remoteSetup
@@ -549,6 +565,7 @@ function CloudEditor(props: {
         </span>
         {ssh !== "" && !sshOk && <span className="cloud-field-hint" data-bad>{t.cloud.sshInvalid}</span>}
       </label>
+      {testing && <Waiting label={t.cloud.checking} />}
       {tested !== null &&
         (tested.reachable ? (
           <p className="cloud-test-ok" role="status">
@@ -557,7 +574,18 @@ function CloudEditor(props: {
             {tested.claudePath === null ? t.cloud.claudeMissing : `${t.cloud.claude} ${t.cloud.claudeFound}`}
           </p>
         ) : (
-          <Unreachable reason={tested.reason} detail={tested.detail} ssh={ssh.trim()} onRetry={test} busy={testing} />
+          <Unreachable
+            reason={tested.reason}
+            detail={tested.detail}
+            ssh={ssh.trim()}
+            onRetry={test}
+            busy={testing}
+            confirmed={confirmed}
+            onConfirmed={(recheck) => {
+              setConfirmed({ ssh: ssh.trim(), recheck });
+              test();
+            }}
+          />
         ))}
       <details className="cloud-advanced" open={advancedOpen} onToggle={(e) => setAdvanced((e.target as HTMLDetailsElement).open)}>
         <summary>{t.cloud.advanced}</summary>
