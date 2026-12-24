@@ -52,6 +52,9 @@ function fileSource(quote: TextQuote, t: Messages): string {
 /** 来源：文件取文件名；历史消息是「第 N 轮 · 谁说的」（迁移来的旧块可能没有轮号） */
 export function quoteSource(quote: TextQuote, t: Messages): string {
   if (quote.filePath !== undefined) return fileSource(quote, t);
+  if (quote.session !== undefined) {
+    return `${t.comments.quoteLead(quote.session.owner, quote.turn)} · ${t.comments.quoteWho(quote.session.owner, quote.role)}`;
+  }
   const who = quote.role === "user" ? t.quote.userMessage : t.quote.agentReply;
   return quote.turn === undefined ? who : `${t.quote.turn(quote.turn)} · ${who}`;
 }
@@ -73,6 +76,9 @@ export function quoteNoteParts(
     const name = middleTruncate(fullName);
     // 有位置：位置是 lead，文件名单列（CSS 窄格里先省文件名）；没有位置就和从前一样，文件名当 lead
     return position === "" ? { lead: name, who: null, size, file: null } : { lead: position, who: null, size, file: name };
+  }
+  if (quote.session !== undefined) {
+    return { lead: t.comments.quoteLead(quote.session.owner, quote.turn), who: t.comments.quoteWho(quote.session.owner, quote.role), size, file: null };
   }
   const who = quote.role === "user" ? t.quote.userMessage : t.quote.agentReply;
   return { lead: quote.turn === undefined ? null : t.quote.turn(quote.turn), who, size, file: null };

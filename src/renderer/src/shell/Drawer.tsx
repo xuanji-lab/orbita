@@ -6,6 +6,7 @@ import { relativeTime } from "./relative-time.ts";
 import { PanelFilter, PanelHelp, PanelIconButton, PanelTitle, RightPanelFrame } from "./RightPanel";
 import { ChatView } from "../features/chat/ChatView";
 import { RemoteReader } from "../features/remote/RemoteChat";
+import type { CommentsBinding } from "../features/remote/TranscriptComments.tsx";
 import { remoteCapsuleOf, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
@@ -71,6 +72,8 @@ export function Drawer(props: {
   onCloseReading: (key: string) => void;
   onOpenCloudSettings: () => void;
   onOpenLinkedSession: (ref: string) => void;
+  /** 右栏里读的那条会话上的意见与「引用到对话」 */
+  commentsOf: (target: RemoteChatTarget) => CommentsBinding | null;
 }) {
   const t = useT();
   const allTabs: DockedTab[] = [...props.docked, ...props.readings.map((reading) => reading.key)];
@@ -210,7 +213,13 @@ export function Drawer(props: {
             onBack={activeTab === null ? null : () => setPicking(false)}
           />
         ) : reading !== null ? (
-          <RemoteReader key={reading.key} base={props.view} target={reading.target} onOpenCloudSettings={props.onOpenCloudSettings} />
+          <RemoteReader
+            key={reading.key}
+            base={props.view}
+            target={reading.target}
+            onOpenCloudSettings={props.onOpenCloudSettings}
+            comments={props.commentsOf(reading.target)}
+          />
         ) : (
           // 辅助对话 = 主会话同一个 ChatView：标题头、消息列、输入卡全部同构（Q5/v9）。
           // 还没发过首条消息的新任务用极简首页——欢迎界面是主会话的仪式（wafo 2026-09-12）

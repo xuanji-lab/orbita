@@ -1,0 +1,175 @@
+/*
+ * 转录里的意见（TranscriptComments.tsx）：挂在消息下面的一列，与留言视图同一种样子——一条是一段带发丝分隔的文字，
+ * 按钮与输入框沿用 pv-*。被评的原文用自定义高亮淡淡地标出来，不改 DOM。
+ */
+::highlight(orbita-comment) {
+  background-color: color-mix(in srgb, var(--color-warning) 16%, transparent);
+}
+
+.comment-thread {
+  display: grid;
+  gap: var(--space-1);
+  align-self: stretch;
+  margin: var(--space-1) 0 var(--space-2);
+  padding-left: var(--content-hem);
+}
+.user-turn > .comment-thread {
+  align-self: flex-end;
+  width: min(100%, var(--bubble-max-width));
+  padding-left: 0;
+}
+/* 气泡旁有头像时让出头像那一列（头像 32 + 间隔 --space-2），右边与气泡对齐，左边不越过回答正文 */
+.user-turn:has(.user-bubble-row) > .comment-thread {
+  width: min(100% - var(--space-8) - var(--space-2) - var(--content-hem), var(--bubble-max-width));
+  margin-right: calc(var(--space-8) + var(--space-2));
+}
+.comment {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid color-mix(in srgb, var(--color-warning) 45%, transparent);
+  background: var(--color-bg-muted);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+.comment[data-state="done"] {
+  border-left-color: var(--color-border-subtle);
+}
+.comment-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.comment-who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.comment-quote {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+button.comment-quote {
+  cursor: pointer;
+}
+button.comment-quote:hover {
+  color: var(--color-text-primary);
+}
+/* 正文：纯文本，保留换行，长串在任意处断开（同留言） */
+.comment-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-reading);
+  color: var(--color-text-primary);
+}
+.comment[data-state="done"] .comment-text {
+  color: var(--color-text-secondary);
+}
+.comment-done-by {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.comment-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+.comment-acts:empty {
+  display: none;
+}
+.comment-done-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  justify-self: start;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+.user-turn > .comment-thread .comment-done-fold {
+  justify-self: end;
+}
+.comment-done-fold:hover {
+  color: var(--color-text-secondary);
+}
+.comment-lost {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 240px;
+  overflow-y: auto;
+  margin-bottom: var(--space-2);
+}
+.comment-editor {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-panel);
+}
+.comment-editor-text {
+  width: 100%;
+  height: auto;
+  padding: var(--space-2) var(--space-3);
+  resize: vertical;
+  font-family: var(--font-family-base);
+  line-height: var(--line-height-reading);
+}
+.comment-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.comment-editor-row .comment-editor-hint {
+  flex: 1;
+  min-width: 0;
+}
+.comment-editor-hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
+}
+.comment-editor-bad {
+  font-size: var(--font-size-xs);
+  color: var(--color-danger);
+}
+/* 划选浮条上停用的那一键为什么停用：一句，占满浮条一行 */
+.quote-toolbar-why {
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-ui);
+  color: var(--color-text-tertiary);
+}
+.quote-toolbar button:disabled {
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+.quote-toolbar button:disabled:hover {
+  background: transparent;
+}

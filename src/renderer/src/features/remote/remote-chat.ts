@@ -105,7 +105,16 @@ export interface RemoteChatTarget {
   initialDraft?: string;
   /** 这条会话的 cloud: 引用（标题当胶囊拖出去要它）；新开的、快照里找不到的没有 */
   cloudRef?: string;
+  /**
+   * 打开时停在哪：一条意见的原文（从留言页签点进来），或一段原文（点了引自这条会话的引用）。token 每次点都换，
+   * 同一条再点一次也滚过去
+   */
+  focus?: RemoteChatFocus;
 }
+
+export type RemoteChatFocus =
+  | { kind: "note"; noteId: string; token: number }
+  | { kind: "passage"; turn?: number; role: "user" | "assistant"; text: string; token: number };
 
 export type RemoteNotMine = { kind: "person"; name: string } | { kind: "unsigned" };
 

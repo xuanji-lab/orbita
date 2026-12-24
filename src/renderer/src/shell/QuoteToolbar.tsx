@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TextQuote } from "@shared/quote";
+import type { SelectionAction } from "../features/chat/transcript-extras.tsx";
 import { Icon } from "./Icon";
 import { useT } from "../locale.ts";
 
@@ -35,9 +36,20 @@ export function QuoteToolbar(props: {
   onQuote?: (quote: TextQuote) => void;
   /** 缺席 = 「摘抄」键不出现。raw 是选区原文 */
   onExcerpt?: (quote: TextQuote, raw: string) => Promise<"saved" | "duplicate">;
+  /** 「写意见」（互联电脑上队友的会话）；缺席不出 */
+  comment?: SelectionAction;
+  /** 「引用到对话」（把队友会话里的一段引进主区的对话）；缺席不出 */
+  toConversation?: SelectionAction;
 }) {
   const t = useT();
   const { candidate, onDismiss, onClearSelection, onQuote, onExcerpt } = props;
+  const extra = [
+    props.comment === undefined ? null : { key: "comment", icon: "pencil-line" as const, label: t.comments.write, title: t.comments.writeTitle, action: props.comment },
+    props.toConversation === undefined
+      ? null
+      : { key: "to-conversation", icon: "quote" as const, label: t.comments.quote, title: t.comments.quoteTitle, action: props.toConversation },
+  ].filter((item) => item !== null);
+  const reasons = extra.flatMap((item) => (item.action.disabledWhy === null ? [] : [{ key: item.key, text: item.action.disabledWhy }]));
   /** 摘抄的短暂相位：存的中途、存好、已经摘过、失败——各自停一拍再收起 */
   const [excerptPhase, setExcerptPhase] = useState<"saving" | "saved" | "duplicate" | "failed" | null>(null);
   const [copied, setCopied] = useState(false);
@@ -87,6 +99,8 @@ export function QuoteToolbar(props: {
         transform: below ? "translateX(-50%)" : "translate(-50%, -100%)",
         zIndex: "var(--z-popover)",
         display: "inline-flex",
+        flexWrap: "wrap",
+        maxWidth: 360,
         alignItems: "center",
         gap: 2,
         padding: 2,
@@ -124,6 +138,23 @@ export function QuoteToolbar(props: {
           {t.quote.add}
         </button>
       )}
+      {extra.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          data-action={item.key}
+          title={item.action.disabledWhy ?? item.title}
+          disabled={item.action.disabledWhy !== null}
+          onClick={() => {
+            item.action.run(candidate.quote);
+            onClearSelection();
+            onDismiss();
+          }}
+        >
+          <Icon name={item.icon} size={13} strokeWidth={1.8} />
+          {item.label}
+        </button>
+      ))}
       {onExcerpt !== undefined && (
         <button
           type="button"
@@ -163,6 +194,11 @@ export function QuoteToolbar(props: {
                 : t.quote.excerpt}
         </button>
       )}
+      {reasons.map((reason) => (
+        <p key={reason.key} className="quote-toolbar-why" data-why={reason.key}>
+          {reason.text}
+        </p>
+      ))}
     </div>,
     document.body,
   );
