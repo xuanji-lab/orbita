@@ -1,6 +1,3 @@
-/**
- * 助手脚本里的线路（route-set、probe 带回的 route）：真 python3 跑 HELPER_SOURCE，走 test-rig 的执行器。
- */
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
@@ -131,7 +128,6 @@ describe("助手：线路", () => {
     data(await run("mark-set", { identityId: ALEX, personId: SAM, mark: "manager", value: true }));
     data(await run("name-set", { identityId: "d".repeat(32), name: "jordan" }));
     assert.deepEqual(await probeRoute(), { kind: "tailscale", address: "dev@100.64.0.10" });
-    // 新设的管理员 Sam 也能改
     data(await run("route-set", { identityId: SAM, route: { kind: "direct", address: "dev@10.0.0.5" } }));
     assert.deepEqual(await probeRoute(), { kind: "direct", address: "dev@10.0.0.5" });
   });

@@ -1,7 +1,3 @@
-/**
- * 助手的 mirror-* 命令（互联电脑上的只读副本，写的一半）：真 python 跑真助手源码，HOME 指临时目录，断言盘上结果——
- * 这些断言就是 shared/cloud-mirror.ts 文件头那份布局契约的可执行版本。
- */
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -201,7 +197,6 @@ describe("helper mirror-push", () => {
     });
     const s1 = await push([stage(a, 0)], a);
     assert.equal((s1.data["results"] as { partBytes: number }[])[0]?.partBytes, a.length);
-    // 读者此刻看到的仍是旧的一代
     assert.deepEqual(await metaOnDisk(), old);
     await push([stage(b, a.length)], b);
     const commit = {
@@ -215,7 +210,6 @@ describe("helper mirror-push", () => {
     assert.equal(next?.bytes, a.length + b.length);
     assert.deepEqual((await readdir(sessionsDir())).sort(), [`${SID}.g${old.generation + 1}.jsonl`, `${SID}.meta.json`]);
     assert.equal(await readFile(join(sessionsDir(), `${SID}.g${old.generation + 1}.jsonl`), "utf8"), a + b);
-    // 空日志换代
     await push([stage("", 0)].map((item) => ({ ...item, expect: { generation: old.generation + 1, partBytes: 0 } })), "");
     await push([{ ...commit, expect: { generation: old.generation + 1, partBytes: 0 } }], "");
     assert.equal((await metaOnDisk())?.bytes, 0);
@@ -241,7 +235,6 @@ describe("读者与换代 / 删除交错（shared/cloud-mirror.ts 的读者规�
   const OLD = '{"v":"old-1"}\n{"v":"old-2"}\n';
   const NEW = '{"v":"new-1"}\n';
 
-  /** 主人那边的一次整份替换：stage 新内容 + commit（换成下一代，旧的一代被删） */
   async function regenerate(text: string): Promise<void> {
     const current = await metaOnDisk();
     assert.ok(current !== null);
@@ -263,7 +256,7 @@ describe("读者与换代 / 删除交错（shared/cloud-mirror.ts 的读者规�
       if (point !== "meta-read" || switched) return;
       switched = true;
       await regenerate(NEW);
-      // 这正是评审里撞到的竞态：拿着旧 meta 直接读那一代的日志
+      // 竞态：拿着旧 meta 直接读那一代的日志
       await assert.rejects(readFile(join(sessionsDir(), `${SID}.g${String(before.generation)}.jsonl`)), { code: "ENOENT" });
     });
     assert.deepEqual(copy, { text: NEW, generation: before.generation + 1 });
@@ -370,14 +363,11 @@ describe("helper：副本 meta 上的归档标记（2026-12-19）", () => {
     assert.equal((await push([metaOp(false)], "")).ok, true);
     assert.equal("archived" in (await rawMeta()), false);
     assert.equal(await readFile(logPath, "utf8"), line);
-    // 非布尔的 archived 当没有
     assert.equal((await push([{ ...metaOp(false), archived: "yes" }], "")).ok, true);
     assert.equal("archived" in (await rawMeta()), false);
-    // append 带上
     const more = '{"n":2}\n';
     assert.equal((await push([{ ...appendItem(more, { generation: before.generation, bytes: before.bytes }, 16), archived: true }], more)).ok, true);
     assert.equal((await metaOnDisk())?.archived, true);
-    // 换代的 commit 带上 / 不带
     const current = await metaOnDisk();
     assert.ok(current !== null);
     const all = line + more;

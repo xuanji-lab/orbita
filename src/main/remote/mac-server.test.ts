@@ -1,8 +1,6 @@
 /**
- * Mac 当互联电脑的三件事，全在这台（Linux）上用假的东西扮：
- * - python3 要真跑得起来：临时 PATH 上放各种假 python3（提示安装后报错、什么都不打、卡住、能用），走生产同一条探测命令；
- * - claude 在 Homebrew 的目录里也找得到（底座把 /opt/homebrew/、/usr/local/ 换到 sysroot 下），Linux 原来的先后不变；
- * - 登录：没有凭据文件是「看不出」不是「过期」，macOS 与 Linux 一样判；看不出不挡发话。
+ * Mac 当互联电脑，全在这台（Linux）上用假的东西扮：临时 PATH 上放各种假 python3；
+ * 底座把 /opt/homebrew/、/usr/local/ 换到 sysroot 下。
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -144,7 +142,6 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
     }
   });
 
-  /** 起一轮（不给 claudePath，让助手自己找），等假 claude 记下自己是谁、看到的 PATH */
   async function runOnce(rig: TestRig, sid: string): Promise<{ who: string; path: string }> {
     const record = join(rig.home, "which-claude.txt");
     await rm(record, { force: true });
@@ -179,7 +176,6 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
       assert.equal(got.who, "brew");
       const parts = got.path.split(":");
       assert.ok(parts.includes(join(rig.sysroot, "opt", "homebrew", "bin")), got.path);
-      // 原来 PATH 上的照旧排在前面；不存在的目录不补
       assert.equal(parts[0], rig.fakeBin);
       assert.ok(!parts.includes(join(rig.sysroot, "usr", "local", "bin")), got.path);
     } finally {
@@ -245,7 +241,6 @@ describe("claude：Homebrew 的目录里也找，排在 Linux 原来的找法之
 
 const SECRET = "sk-ant-oat01-NEVER-LEAVES";
 
-/** 把助手当模块载入（不跑 main），在给定的家目录里跑一段代码，回它打印的 JSON */
 async function inHelper<T>(home: string, code: string): Promise<T> {
   const path = join(home, "..", "helper-module.py");
   await writeFile(path, HELPER_SOURCE, "utf8");

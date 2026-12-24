@@ -1,10 +1,6 @@
 /**
- * 交接对互联电脑的两种接法（HandoffCloud，见 service.ts）：
- * - 真实一支：工作区名单走 read_others 同一个读者（快照新鲜就用，旧了同步一次），起 / 停 / 问一轮走对话区服务
- *   （RemoteChatService：与界面发话同一条路，只多带 byAgent）。问之前先确保快照在（对话区服务按快照认工作区；
- *   应用刚启动、侧栏还没同步过时没有快照，会被当成连不上）。
- * - fixture（ORBITA_REMOTE_FIXTURE）：同一份合成数据（RemoteChatFixture），口径同 ipc.ts 的对话区 fixture 一支——
- *   工作区不在快照里回 unknown-workspace、不是我的回 read-only。结局按简报里的记号定（fixture.ts 的 fixtureHandoffPlan）。
+ * 真实一支在起 / 停 / 问一轮之前先 await workspaces()：对话区服务按快照认工作区，
+ * 应用刚启动、侧栏还没同步过时没有快照，会被当成连不上。
  */
 import type { RemoteSessionRef, RemoteWorkspace } from "../../shared/remote-sessions.ts";
 import type { RemoteChatService } from "../remote/chat-service.ts";
@@ -34,7 +30,6 @@ export function realHandoffCloud(deps: {
   };
 }
 
-/** fixture 的发话 / 停的拒绝原话（同 ipc.ts 的口径，英文技术事实） */
 const NOT_MINE = "this session was not started by you; only the person who started it can send to it or stop it";
 
 export function fixtureHandoffCloud(scene: RemoteFixtureScene, chat: RemoteChatFixture): HandoffCloud {

@@ -1,11 +1,3 @@
-/**
- * 助手脚本里名册标记的那几条（2026-12-24）：真 python3 跑 HELPER_SOURCE，走 test-rig 的执行器（生产同一条上传与调用路径，请求在 stdin 里），
- * HOME 指向 test-rig 在 TMPDIR 下建的临时目录。
- * - 第一个起名的人是管理员，之后起名的是成员；
- * - 改版前就有人、没记过管理员的名册：读的时候按起名先后补上一位并写回去，只定一次；
- * - 设上 / 去掉标记（管理员、可以邀请），最后一位管理员取消不了；两个标记互不牵连；
- * - 新老兼容：名册里多出来的键（标记、以后的字段）改名时原样留着；老版本助手追加的、不带标记的条目是成员。
- */
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -13,7 +5,6 @@ import { join } from "node:path";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
 import { makeTestRig, type TestRig } from "./test-rig.ts";
 
-/** 每个测试一台干净的「互联电脑」（test-rig：生产同一条上传与调用路径，请求走 stdin） */
 let rig: TestRig | null = null;
 let home = "";
 let helperPath = "";
@@ -50,7 +41,7 @@ after(async () => {
   for (const each of rigs) await each.cleanup();
 });
 
-/** 调一次助手，回它打印的那一行 JSON（失败也照原样回，测试要看错误码） */
+/** 失败也照原样回：测试要看错误码 */
 async function run(cmd: string, args: Record<string, unknown>): Promise<Reply> {
   assert.ok(rig !== null);
   const result = await rig.exec({ target: "local", command: helperCommand(helperPath), stdin: helperStdin({ cmd, args }), timeoutMs: 30_000 });
@@ -97,7 +88,6 @@ describe("助手：第一个起名的人是管理员", () => {
     assert.deepEqual(managers(renamed), ["小林"]);
     // 记在名册文件里，不是现算的
     assert.deepEqual((await readRoster()).map((e) => [e["id"], e["manager"] ?? null]), [[ALEX, true], [SAM, null]]);
-    // probe 与 whoami 回同一份
     assert.deepEqual(managers(members(await run("whoami", { identityId: SAM }))), ["小林"]);
     assert.deepEqual(managers(members(await run("probe", { identityId: SAM }))), ["小林"]);
   });
@@ -167,9 +157,7 @@ describe("助手：设上 / 去掉标记", () => {
     await run("name-set", { identityId: SAM, name: "Sam Lee" });
     const promoted = members(await run("mark-set", { identityId: ALEX, personId: SAM, mark: "manager", value: true }));
     assert.deepEqual(managers(promoted), ["Alex Lin", "Sam Lee"]);
-    // 已经是：再设一次不出错
     assert.deepEqual(managers(members(await run("mark-set", { identityId: ALEX, personId: SAM, mark: "manager", value: true }))), ["Alex Lin", "Sam Lee"]);
-    // 管理员可以取消自己（还剩一位）
     assert.deepEqual(managers(members(await run("mark-set", { identityId: ALEX, personId: ALEX, mark: "manager", value: false }))), ["Sam Lee"]);
     assert.equal((await readRoster()).find((e) => e["id"] === ALEX)?.["manager"], undefined);
     const last = await run("mark-set", { identityId: SAM, personId: SAM, mark: "manager", value: false });
@@ -179,7 +167,6 @@ describe("助手：设上 / 去掉标记", () => {
     // 取消了的人不能再改（界面过期了），要另一位管理员设回来
     assert.equal((await run("mark-set", { identityId: ALEX, personId: ALEX, mark: "manager", value: true })).error?.code, "not-manager");
     assert.deepEqual(managers(members(await run("mark-set", { identityId: SAM, personId: ALEX, mark: "manager", value: true }))), ["Alex Lin", "Sam Lee"]);
-    // 取消一个本来就不是管理员的人：什么都不变
     await run("name-set", { identityId: ZHOU, name: "周航" });
     assert.deepEqual(managers(members(await run("mark-set", { identityId: ALEX, personId: ZHOU, mark: "manager", value: false }))), ["Alex Lin", "Sam Lee"]);
   });
@@ -189,7 +176,6 @@ describe("助手：设上 / 去掉标记", () => {
     await run("name-set", { identityId: SAM, name: "Sam Lee" });
     assert.deepEqual(marks(members(await run("mark-set", { identityId: ALEX, personId: SAM, mark: "invite", value: true }))), ["Alex Lin 管理员", "Sam Lee 可以邀请"]);
     assert.equal((await readRoster()).find((e) => e["id"] === SAM)?.["invite"], true);
-    // probe / whoami 读到同一份
     assert.deepEqual(marks(members(await run("probe", { identityId: SAM }))), ["Alex Lin 管理员", "Sam Lee 可以邀请"]);
     assert.deepEqual(marks(members(await run("mark-set", { identityId: ALEX, personId: SAM, mark: "invite", value: false }))), ["Alex Lin 管理员", "Sam Lee"]);
     assert.equal("invite" in ((await readRoster()).find((e) => e["id"] === SAM) ?? {}), false);

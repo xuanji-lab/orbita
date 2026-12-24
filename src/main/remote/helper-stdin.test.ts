@@ -1,12 +1,6 @@
 /**
  * 助手的请求只走 stdin，不进命令行：命令行在服务器上对同机所有账号可见（ps / /proc/<pid>/cmdline），
  * 本机的 `ssh … <远端命令>` 也是同一串。请求里有人写的字（提示词、交接说明、留言、名字、工作区名）。
- *
- * 两层：
- * - 结构：助手认的每一个命令（从 HELPER_SOURCE 的命令表里现读，新加的命令自动进来）经 callHelper / followRequest
- *   发出去，执行器收到的命令串恰好是 `python3 "<路径>" --stdin`，一个字都不多；请求整份在 stdin 第一行，数据体跟在后面。
- * - 端到端：真 python3 跑真助手（测试台的本地 shell 扮演 ssh），起名 / 登记工作区 / 起回合 / 发留言 / 镜像推送
- *   走生产的调用点，人写的字到了该到的地方，执行器收到的每一条命令串里都没有它。
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +25,6 @@ function helperCommandNames(): string[] {
   return [...new Set([...names, "follow", "mirror-push"])].sort();
 }
 
-/** 秘密的几种常见编码：命令串里一个都不许有 */
 function encodings(text: string): string[] {
   const bytes = Buffer.from(text, "utf8");
   return [text, bytes.toString("base64"), bytes.toString("base64url"), bytes.toString("hex"), encodeURIComponent(text), JSON.stringify(text).slice(1, -1)];
@@ -67,7 +60,6 @@ describe("助手的请求只走 stdin（结构）", () => {
       const stdin = request.stdin ?? "";
       assert.equal(stdin.slice(stdin.indexOf("\n") + 1), body ?? "", `${cmd}: 数据体紧跟请求那一行`);
     }
-    // follow 走流式执行器，同一个口径
     const follow = followRequest(path, { sessionId: SID, offset: 7, extra: { mirror: SECRET } });
     assert.equal(follow.command, helperCommand(path));
     assertNoSecret(follow.command, SECRET);
@@ -126,7 +118,6 @@ describe("助手的请求只走 stdin（端到端，真 python3）", () => {
       await mkdir(workDir, { recursive: true });
       const ws = await addRemoteWorkspace(exec, "local", { dir: workDir, name: wsName, identityId: me });
 
-      // 起回合（交接也走这一条：chat.send → startTurn）：提示词经 payload 文件进了 claude 的 stdin
       const record = join(rig.root, "claude-record.txt");
       const claudePath = await installFakeClaude(rig, record);
       const started = await startTurn(exec, "local", { dir: workDir, sessionId: SID, prompt, claudePath, identityId: me });
@@ -137,7 +128,6 @@ describe("助手的请求只走 stdin（端到端，真 python3）", () => {
       const runFile = JSON.parse(await readFile(join(rig.home, ".orbita-shared", "runs", SID, `${started.turnId}.json`), "utf8")) as { prompt?: string };
       assert.equal(runFile.prompt, prompt);
 
-      // 发留言：list 带回来的正文就是发出去的那句
       await callHelper(exec, "local", helperPath, { cmd: "note-post", args: { identityId: me, workspaceId: ws.id, to: sam, text: noteText, about: null } });
       const listed = await callHelper<{ me: { name: string }; notes: { items?: { text: string }[] } }>(exec, "local", helperPath, {
         cmd: "list",
@@ -146,7 +136,6 @@ describe("助手的请求只走 stdin（端到端，真 python3）", () => {
       assert.equal(listed.me.name, myName);
       assert.deepEqual(listed.notes.items?.map((item) => item.text), [noteText]);
 
-      // 镜像推送：数据体跟在请求行之后，一个字节不差落进副本
       const linkId = "lk-0123456789abcdef";
       await callHelper(exec, "local", helperPath, { cmd: "mirror-link", args: { linkId, cloudWorkspaceId: ws.id, identityId: me, client: { name: "orbita", version: "0.0.0-test" } } });
       const item = {
@@ -172,7 +161,6 @@ describe("助手的请求只走 stdin（端到端，真 python3）", () => {
       const copy = join(rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${SID}.g${String(result?.meta.generation)}.jsonl`);
       assert.equal(await readFile(copy, "utf8"), pushed);
 
-      // 执行器收到的每一条命令串：都过测试台的形状守门，且一个人写的字都没有
       assert.ok(seen.length >= 8);
       for (const request of seen) {
         assertNoRequestOnCommandLine(request.command);

@@ -1,13 +1,6 @@
 /**
- * 本机记着的每台互联电脑的名册（2026-12-24）：设置 › 互联 在连不上时照样列成员（标着是上次看到的），
- * 列表行上照样写几个人。
- *
- * 存什么：每台互联电脑（remote.json 里的 id）一条——最近一次连上时读到的名册（CloudMember[]，助手排好的顺序）、读到的本机时刻，
- * 以及那次探测看到的系统（CloudOs，列表行的系统图标；起名、设标记读到的名册不带它，沿用上次的）。
- * 以互联电脑上的名册为准，这里只是它的一份旧照片。
- *
- * 落盘：<configDir>/remote-roster.json（fixture 不用它），一个文件、写排队、原子写；内容没变时至多一分钟写一次
- * （只为刷新「上次看到」的时刻）。读到坏的整份当没有；坏的条目逐条丢掉。path = null 时只在内存里（测试）。
+ * 以互联电脑上的名册为准，这里只是它的一份旧照片：设置 › 互联 在连不上时照样列成员。
+ * 内容没变时至多一分钟写一次（只为刷新「上次看到」的时刻）。path = null 时只在内存里（测试）。
  */
 import { readFile } from "node:fs/promises";
 import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, type CloudMember, type CloudOs, type CloudRoster, type CloudRoute } from "../../shared/remote-setup.ts";
@@ -16,7 +9,6 @@ import { writeJsonAtomic } from "../atomic-write.ts";
 /** 文件格式版本：改了存的东西就加一，旧的一律当没有 */
 const VERSION = 1;
 
-/** 内容没变时，至多隔这么久重写一次（刷新「上次看到」的时刻） */
 const REFRESH_MS = 60_000;
 
 function isRecord(value: unknown): value is object {
@@ -68,7 +60,6 @@ function isNotFound(error: unknown): boolean {
 export class RosterStore {
   private readonly path: string | null;
   private loaded: Promise<Map<string, CloudRoster>> | null = null;
-  /** 上次写下的内容（不含 seenAt）与时刻 */
   private written: { content: string; at: number } | null = null;
   private writing: Promise<void> = Promise.resolve();
 
@@ -100,7 +91,6 @@ export class RosterStore {
     return map;
   }
 
-  /** 全部（设置页的 get 用）：互联电脑 id → 名册 */
   async all(): Promise<ReadonlyMap<string, CloudRoster>> {
     return this.load();
   }
@@ -117,7 +107,7 @@ export class RosterStore {
     await this.save(map, at);
   }
 
-  /** 定了线路（名册没变）：只换线路那一项；还没记过这台的名册就不记 */
+  /** 还没记过这台的名册就不记 */
   async routeChanged(hostId: string, route: CloudRoute, at: number): Promise<void> {
     const map = await this.load();
     const before = map.get(hostId);
@@ -126,7 +116,6 @@ export class RosterStore {
     await this.save(map, at);
   }
 
-  /** 移除了一台互联电脑：丢掉它的那一条 */
   async remove(hostId: string, at: number): Promise<void> {
     const map = await this.load();
     if (!map.delete(hostId)) return;

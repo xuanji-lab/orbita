@@ -1,13 +1,8 @@
 /**
- * 共享工作区的回合操作（第二层）：起 / 停 / 按偏移读输出。
+ * 回合在服务器上脱离 ssh 存活（包装进程 + 进程组），断线重连后用 tailTurn 按偏移续读。
  *
- * 这一层只在叠层分支上备好，没有 IPC 调用点（界面的对话区还没做）——消费者的纪律：
- * 界面来接时直接用这三个函数。回合在服务器上脱离 ssh 存活（包装进程 + 进程组），
- * 断线重连后用 tailTurn 按偏移续读。
- *
- * 提示词不进任何命令行（ps 对同机其他用户可见）：客户端到助手走 ssh 的 stdin（helper-client 的 helperStdin，
- * 远端命令串只有助手路径与 --stdin，本机 ssh 的命令行也是这一串）；助手到 claude 走 0600 的 payload 文件
- * （runs/<会话>/<回合>.json，只有共享账号读得到）+ claude 的 stdin。helper-stdin.test.ts 把这两段都测住。
+ * 提示词不进任何命令行（ps 对同机其他用户可见）：客户端到助手走 ssh 的 stdin；助手到 claude 走 0600 的 payload 文件
+ * （runs/<会话>/<回合>.json）+ claude 的 stdin。
  */
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { callHelper, ensureHelper } from "./helper-client.ts";
@@ -18,17 +13,15 @@ import { optionalEffort, optionalModel, requireNonNegativeInt, requirePosixDir, 
 export interface StartTurnArgs {
   /** 我在这台互联电脑上的身份 id（remote.json 里记着的）：助手按名册核对，不在名册里就拒（no-identity） */
   identityId: string;
-  /** 服务器上的工作目录（共享工作区登记的目录） */
   dir: string;
   /** 新会话由客户端生成 UUID；续会话用已有 id */
   sessionId: string;
   prompt: string;
   /** true = 续（--resume），false = 新（--session-id） */
   resume?: boolean;
-  /** 这一轮的模型与思考档（--model / --effort）；缺席 = 互联电脑的默认 */
+  /** 缺席 = 互联电脑的默认 */
   model?: string;
   effort?: string;
-  /** 主机配置里的 claudePath / claudeConfigDir（remote.json），没有传 null */
   claudePath?: string | null;
   claudeConfigDir?: string | null;
   /** "agent" = 这一轮是我的 Orbita 智能体交来的（交接，shared/handoff.ts）：助手登记主人时另记一笔，列表据此标出来 */
@@ -94,12 +87,10 @@ export async function stopTurn(
 export interface TailTurnResult {
   /** 从 offset 起的内容（utf-8，最多 256KB） */
   data: string;
-  /** 下次从这个偏移接着读 */
   offset: number;
   /**
-   * 回合结束了（回合进程不在）。注意：结束只能以进程退出为准——一次运行可能吐多个
-   * result 事件（2026-12-05 真机实测：被 stop 过且留有后台任务的会话再 --resume，会先吐一个
-   * num_turns=0、结果为空的 result，再跑真正的提示词、吐第二个 result）。界面接的时候
+   * 结束只能以进程退出为准：一次运行可能吐多个 result 事件（被 stop 过且留有后台任务的会话再 --resume，
+   * 会先吐一个 num_turns=0、结果为空的 result，再跑真正的提示词、吐第二个 result）。
    * 不要拿第一个 result 事件当回合结束。
    */
   done: boolean;
@@ -133,11 +124,7 @@ export async function tailTurn(
   };
 }
 
-/**
- * 一轮现在怎样了（交接的看守用，main/handoff/）：在跑 / 结束了（失败的分类与原文、最后的回答）/ 连不上。
- * 结束只认回合进程退出（同 TailTurnResult.done 的说明）。真实一支由 RemoteChatService.turnOutcome 读回合输出的尾部，
- * fixture 由 RemoteChatFixture.turnOutcome 按合成的时间表给
- */
+/** 结束只认回合进程退出（同 TailTurnResult.done 的说明）。 */
 export type TurnOutcome =
   | { state: "running" }
   | {
@@ -149,7 +136,6 @@ export type TurnOutcome =
     }
   | { state: "unreachable"; detail: string };
 
-/** 回合输出（ndjson）里最后一个 result 事件的正文；没有 / 解析不了 = null */
 export function lastResultText(data: string): string | null {
   let found: string | null = null;
   for (const line of data.split("\n")) {

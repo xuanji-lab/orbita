@@ -1,7 +1,3 @@
-/**
- * 在本机跑一个系统自带的程序（ssh -G、ssh-keygen 等），参数数组、不经 shell（2026-12-21）。
- * 调用方拿它的接口类型做依赖注入：测试换成假的或真的本机程序，不碰网络。
- */
 import { spawn } from "node:child_process";
 
 export interface LocalRunResult {
@@ -9,9 +5,7 @@ export interface LocalRunResult {
   code: number | null;
   stdout: string;
   stderr: string;
-  /** 被超时杀掉 */
   timedOut: boolean;
-  /** spawn 就失败（没有这个程序等） */
   spawnError: string | null;
 }
 

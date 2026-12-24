@@ -29,7 +29,6 @@ test("fixture 的共享只演状态：同步中 → 已同步；「游戏开发�
   assert.equal(fixture.links()[0]?.state, "target-missing");
   assert.deepEqual(fixture.unlink({ localWorkspaceId: LOCAL_A }), { ok: true, deleted: true });
   assert.ok(pushed.length >= 5);
-  // 新建的共享工作区：已同步，但演一条会话被拒收（rejectedSessions）
   const dir = "/home/shared/fixture-rejects";
   assert.deepEqual(fixture.addWorkspace({ computerId: "gpubox", dir, name: "拒收演示" }), { ok: true });
   try {

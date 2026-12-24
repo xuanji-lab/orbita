@@ -1,11 +1,3 @@
-/**
- * 连不上时照样列（2026-12-20）的服务层测试：RemoteService + 本机存的「上次同步」（last-sync.ts）+ 本机缓存清理（view-cache.ts）。
- * - 重启后连不上：列出上次同步到的工作区、会话、留言；标连不上、上次同步于那一刻；不说在跑 / 在等，副本不说主人在线
- * - 连回来：整份换成真的，不合并（连不上期间停止共享、改成只留本机、删掉的会话都不再出现）
- * - 同步上时清掉本机缓存里已经不在名单里的会话；到了上限的工作区不清
- * - 旧名单上点要连互联电脑的动作（发话、停、留言、改留言状态）都回连不上
- * 假执行器扮演助手的 list；临时目录，不碰真的用户数据目录与 ~/.orbita-shared。
- */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -70,7 +62,6 @@ function workspace(id: string, dir: string, sessions: Record<string, unknown>[],
   return { id, dir, name: dir.slice(dir.lastIndexOf("/") + 1), missing: false, sessions, mirrors };
 }
 
-/** 第一次同步时互联电脑上的样子：ddpm 里在跑 / 在等 / 出错 / 一条后来被删的，两条副本；game 一条；一条留言 */
 function firstList(): Record<string, unknown> {
   return {
     me: ME,
@@ -110,7 +101,6 @@ function okResult(data: unknown): SshExecResult {
 
 const TIMEOUT: SshExecResult = { code: 255, stdout: "", stderr: "ssh: connect to host cloud.example.com port 22: Operation timed out", timedOut: false, spawnError: null };
 
-/** 假执行器：online 时认得助手的 list（回 cloud.list），其余一律当连不上 */
 function fakeCloud(cloud: { online: boolean; list: () => Record<string, unknown> }): (request: SshExecRequest) => Promise<SshExecResult> {
   return (request) => {
     if (!cloud.online) return Promise.resolve(TIMEOUT);
@@ -179,7 +169,7 @@ describe("重启后连不上：照样列上次同步到的那份", () => {
     // 最后活动是那时的真实时刻（不跟着现在走）
     assert.equal(ddpm.sessions.find((s) => s.id === GAME_SESSION), undefined);
     assert.equal(ddpm.sessions.find((s) => s.id === FAILED)?.lastActiveAt, T_SYNC - 60_000);
-    // 留言：上次同步到的，挂在同一个工作区上，同一个 connection.syncedAt（界面两处按它说多久前）
+    // 留言与会话用同一个 connection.syncedAt（界面两处按它说多久前）
     assert.deepEqual(ddpm.notes.items.map((n) => n.id), [NOTE]);
     assert.equal(ddpm.notes.items[0]?.seen, false);
     assert.deepEqual(ddpm.me, ME.id);

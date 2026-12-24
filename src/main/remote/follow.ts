@@ -1,15 +1,7 @@
 /**
- * 助手 follow 的客户端：一条会话一条长驻 ssh 连接，事件逐行回调；断了按退避重连，重连从调用方
- * 给的当前偏移续上（不重不丢由调用方的偏移保证，见 chat-service 的 applyFollowLines）。
- *
- * 参照（2026-12-05 读的实现）：
- * - Orca `connection/reconnect/ssh-reconnect-ladder.ts`：退避阶梯逐级抬、连上「稳了」（它用 60 秒）
- *   才把阶梯归零——否则「连上就断」的抖动会以最短间隔狂连。这里阶梯 1s → 2s → 5s → 15s 封顶，
- *   连接活过 30 秒才归零。
- * - Orca `system-ssh-sftp-args.ts`：ServerAliveInterval 发现死掉的对端，不用墙钟超时卡健康的长连接
- *   （见 ssh-exec.ts 的 buildSshStreamArgs）；这里另加应用层心跳看门狗：45 秒没有任何事件就当死了重连。
- * - `tail -F` over ssh 的老坑：没有 TTY 时远端收不到 SIGHUP，本机断了远端 tail 永远挂着。助手的
- *   follow 用 stdin EOF + stdout EPIPE + 心跳写入三道发现对端没了（见 helper.ts 的 cmd_follow 注释）。
+ * 断了按退避重连，重连从调用方给的当前偏移续上（不重不丢由调用方的偏移保证，见 chat-service 的 applyFollowLines）。
+ * 退避阶梯 1s → 2s → 5s → 15s 封顶，连接活过 30 秒才归零：否则「连上就断」的抖动会以最短间隔狂连。
+ * ServerAliveInterval 之外另有应用层心跳看门狗：45 秒没有任何事件就当死了重连。
  */
 import type { RemoteAuthor } from "../../shared/remote-sessions.ts";
 import { ensureHelper, helperCommand, helperStdin } from "./helper-client.ts";
@@ -161,9 +153,8 @@ export function followRequest(
 }
 
 export const FOLLOW_BACKOFF_MS: readonly number[] = [1000, 2000, 5000, 15_000];
-/** 连接活过这么久才算稳，下次断了从阶梯第一级重来 */
 const STABLE_MS = 30_000;
-/** 这么久没有任何事件（心跳 15 秒一次）就当连接死了，kill 掉重连 */
+/** 心跳 15 秒一次 */
 const STALE_MS = 45_000;
 
 export type FollowState = "connecting" | "live" | "down" | "stopped";
@@ -189,7 +180,6 @@ export interface FollowStreamOptions {
 }
 
 /**
- * 一条会话的 follow 连接。start 后自己管重连，stop 后彻底停（kill 子进程、清所有定时器）。
  * 「对端出错」（not-found / forbidden 等）同样按退避重试：工作区刚被删 / 会话刚出现都是暂态，
  * 期间调用方的轮询会把真实原因推给界面。
  */

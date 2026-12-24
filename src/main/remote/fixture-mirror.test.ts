@@ -24,7 +24,6 @@ test("fixture 的镜像会话：Sam Lee / 我另一台 / jordan（离线）各�
   const read = chat.read(ref, undefined);
   assert.ok(read.ok);
   assert.equal(read.mirror?.ownerOnline, true);
-  // 图没同步（data 空串）、太大的一条只剩占位、轮尾文件账在
   assert.ok(read.records.some((r) => r.role === "user" && r.content.some((b) => b.type === "image" && b.data === "")));
   assert.ok(read.records.some((r) => Reflect.get(r, "omitted") === "too-large"));
   assert.ok(read.records.some((r) => r.role === "file-turn"));
@@ -34,7 +33,6 @@ test("fixture 的镜像会话：Sam Lee / 我另一台 / jordan（离线）各�
   assert.ok(unreadable !== undefined);
   const failed = chat.read({ host: unreadable.host, dir: unreadable.dir, sessionId: unreadable.id }, undefined);
   assert.equal(failed.ok ? "ok" : failed.failure, "unsupported-format");
-  // 互联电脑上我自己的 Claude Code 会话不是镜像、也不只读
   const cc = sessions.find((s) => s.origin === undefined && s.author?.name === "Alex Lin" && s.host === running.host);
   assert.ok(cc !== undefined);
   assert.equal(chat.readOnlyReason({ host: cc.host, dir: cc.dir, sessionId: cc.id }), null);
@@ -60,7 +58,6 @@ test("fixture 的镜像会话打开着时主人停止共享：打开的那份收
     assert.equal(last?.ok === false ? last.failure : "ok", "missing");
     assert.equal(snapshots.length, 1);
     assert.equal(snapshots[0]?.workspaces.flatMap((w) => w.sessions).some((s) => s.id === ema.id), false);
-    // 之后不再推
     t.mock.timers.tick(10_000);
     assert.equal(pushed.length, 2);
   } finally {

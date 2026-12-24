@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { runLocal, type LocalRunner } from "./local-run.ts";
 
-/** 一行 ed25519 公钥（本进程现生成；不碰真实 ~/.ssh） */
+/** 本进程现生成；不碰真实 ~/.ssh */
 function publicLine(comment: string): string {
   const der = generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" });
   const field = (bytes: Buffer): Buffer => {

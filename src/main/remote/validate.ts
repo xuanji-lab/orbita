@@ -1,7 +1,4 @@
-/**
- * 共享工作区写路径（起 / 停 / 读回合、名单管理）的入参校验。
- * 主进程先校验一遍（坏的当场抛，不发 ssh），助手在服务器上再校验一遍——两边都当入参不可信。
- */
+/** 主进程先校验一遍（坏的当场抛，不发 ssh），助手在服务器上再校验一遍——两边都当入参不可信。 */
 import { isRemoteEffort, isRemoteModel, type RemoteEffort } from "../../shared/remote-sessions.ts";
 import { HelperCallError } from "./helper-client.ts";
 
@@ -22,7 +19,7 @@ export function requireTurnId(value: string): string {
   return value;
 }
 
-/** POSIX 绝对路径（远端是 Linux / macOS）：/ 开头、无 NUL、限长；尾部 / 去掉（根目录除外） */
+/** 远端是 Linux / macOS：/ 开头、无 NUL、限长；尾部 / 去掉（根目录除外） */
 export function requirePosixDir(value: string, field: string): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed.startsWith("/") || trimmed.includes("\0") || trimmed.length > 512) {
@@ -45,7 +42,6 @@ export function optionalModel(value: string | undefined): string | undefined {
   return value;
 }
 
-/** 思考档（进远端 argv 的 --effort）：只收契约里那几档 */
 export function optionalEffort(value: string | undefined): RemoteEffort | undefined {
   if (value === undefined) return undefined;
   if (!isRemoteEffort(value)) throw new HelperCallError("invalid", "effort 不是认得的档位");

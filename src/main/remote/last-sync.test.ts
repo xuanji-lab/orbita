@@ -1,7 +1,3 @@
-/**
- * 本机存的「上次同步」（last-sync.ts）的单测：存取原样、改名后用现在的名字、坏的 / 版本不认识的 / 不是这台的删掉、
- * 内容没变不重写、移除互联电脑 / 共享工作区、remote.json 里没有了的删掉。临时目录，不碰真的用户数据目录。
- */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";

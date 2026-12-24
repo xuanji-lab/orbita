@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { HANDOFF_CHECK_MS } from "./service.ts";
 import { HandoffWatcher } from "./watcher.ts";
 
-/** 假定时器：排上的都记下，测试手动触发 */
 function rig(results: boolean[]) {
   const timers: { run: () => void; ms: number; cleared: boolean }[] = [];
   const calls: boolean[] = [];

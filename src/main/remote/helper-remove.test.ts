@@ -1,7 +1,4 @@
 /**
- * 助手脚本里「记下每个人的公钥」与「移除一个人」（2026-12-24）：真 python3 跑 HELPER_SOURCE，走 test-rig 的执行器
- * （生产同一条上传与调用路径，请求在 stdin 里）。
- *
  * 这些测试会读写 ~/.ssh/authorized_keys：HOME 恒为 test-rig 用 mkdtemp 在 os.tmpdir()（即 TMPDIR）下新建的目录——
  * 助手只认 os.path.expanduser("~")，执行器的 env 里 HOME 就是它，这台机器真正的 ~/.ssh 碰不到。beforeEach 先核对一遍。
  */
@@ -77,13 +74,11 @@ function field(bytes: Buffer): Buffer {
   return Buffer.concat([length, bytes]);
 }
 
-/** 一把合格的（假的）ed25519 公钥：类型 + 本体 */
 function ed25519(seed: number): string {
   const blob = Buffer.concat([field(Buffer.from("ssh-ed25519")), field(Buffer.alloc(32, seed))]);
   return `ssh-ed25519 ${blob.toString("base64")}`;
 }
 
-/** 一把合格的（假的）rsa 公钥 */
 function rsa(seed: number): string {
   const blob = Buffer.concat([field(Buffer.from("ssh-rsa")), field(Buffer.from([1, 0, 1])), field(Buffer.alloc(257, seed))]);
   return `ssh-rsa ${blob.toString("base64")}`;
@@ -382,7 +377,6 @@ describe("助手：移除一个人", () => {
 
   test("移除之后：不再列、认领不到、他的旧 id 不能再起名，名字空出来给新身份；过去的会话照样署他的名字", async () => {
     await team();
-    // Sam 过去开过一条会话（owners.json 记着他）
     const sid = "11111111-2222-4333-8444-555555555555";
     await writeFile(join(home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: sid, id: SAM, at: 1 }] }));
     const projects = join(home, ".claude", "projects", "-proj");
@@ -414,7 +408,6 @@ describe("助手：移除一个人", () => {
     const sessions = (listed["workspaces"] as { sessions: { id: string; author: unknown }[] }[])[0]?.sessions ?? [];
     assert.deepEqual(sessions.find((item) => item.id === sid)?.author, { id: SAM, name: "Sam Lee" });
 
-    // 重新邀请：新身份、同一个名字
     const NEW = "f".repeat(32);
     assert.deepEqual(
       members(await run("name-set", { identityId: NEW, name: "Sam Lee" })).map((m) => m.name),

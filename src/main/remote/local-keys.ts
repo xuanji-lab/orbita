@@ -1,21 +1,11 @@
 /**
- * 本机的 SSH 公钥（设置 › 互联 › 添加 的引导用，2026-12-19）：给「加入别人的互联电脑」那一方看、复制给服务器主人。
+ * 只读公钥：只看 ~/.ssh 下 ssh 默认会拿去试的那几个身份的 *.pub，不列目录、不读别的文件。
+ * 软链一律不跟（lstat 判 + O_NOFOLLOW 打开 + 打开后再比一次 inode，防判完被换）；~/.ssh 本身是软链时照常进去。
+ * 超过 16 KB 的不读；回的是 parsePublicKey 校验后重新拼出的一行。
  *
- * 只读、只读公钥：
- * - 只看 ~/.ssh 下 ssh 默认会拿去试的那几个身份的 *.pub（ssh_config(5) 的 IdentityFile 默认值），不列目录、
- *   不读别的文件——私钥文件名从不出现在这里；
- * - 文件必须是普通文件：软链一律不跟（lstat 判 + O_NOFOLLOW 打开 + 打开后再比一次 inode，防判完被换），
- *   所以不会顺着软链读到 ~/.ssh 外面去；~/.ssh 本身是软链（有人用 dotfiles 管理）时照常进去；
- * - 超过 16 KB 的不读；内容过 shared 的 parsePublicKey 才回，回的是校验后重新拼出的一行。
- * 家目录由调用方给（ipc.ts 给 os.homedir()），测试给假 HOME。
- *
- * 生成（2026-12-21，generateLocalKey）：本机还没有密钥时，替人做原来引导里让人手动做的那一步——
- * `ssh-keygen -t ed25519`、默认位置、无口令。绝不覆盖、不替换已有的文件：
- * - id_ed25519 或 id_ed25519.pub 已经在（含软链）就什么都不做；
- * - ssh-keygen 先写进 ~/.ssh 下一个新建的临时目录，再用硬链接放到默认位置——硬链接在目标已存在时失败（EEXIST），
- *   查过之后、放之前有人写了同名文件也不会被盖掉；私钥的权限（POSIX 的 600、Windows 的 ACL）是 ssh-keygen 自己设的，
- *   硬链接是同一个文件，原样带过去；
- * - 路径都由 node:path 拼、参数数组交给 ssh-keygen、不经 shell：Windows 的 C:\Users\… 与带空格的家目录一样走。
+ * 生成绝不覆盖已有的文件：ssh-keygen 先写进 ~/.ssh 下新建的临时目录，再用硬链接放到默认位置——目标已存在时
+ * 硬链接失败（EEXIST），查过之后有人写了同名文件也不会被盖掉；私钥权限是 ssh-keygen 设的，硬链接原样带过去。
+ * 参数数组交给 ssh-keygen、不经 shell：Windows 路径与带空格的家目录一样走。
  */
 import { constants } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, rm, unlink } from "node:fs/promises";
@@ -23,7 +13,7 @@ import { join } from "node:path";
 import { parsePublicKey, type CloudGenerateKeyResult, type CloudPublicKey } from "../../shared/remote-setup.ts";
 import { runLocal, type LocalRunner } from "./local-run.ts";
 
-/** ssh 默认身份的公钥文件，按推荐顺序（ed25519 优先）；至多这么几把 */
+/** ssh_config(5) 的 IdentityFile 默认值，ed25519 优先 */
 const DEFAULT_PUBLIC_KEYS = ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub", "id_ed25519_sk.pub", "id_ecdsa_sk.pub"] as const;
 
 const MAX_BYTES = 16 * 1024;
@@ -40,7 +30,6 @@ export async function readLocalPublicKeys(home: string): Promise<CloudPublicKey[
   return keys;
 }
 
-/** 读一个普通文件（不是软链、不超过上限）；不存在、读不了、不合要求都回 null */
 async function readPlainFile(path: string): Promise<string | null> {
   try {
     const before = await lstat(path);
@@ -74,7 +63,6 @@ async function present(path: string): Promise<boolean> {
   }
 }
 
-/** 生成 ~/.ssh/id_ed25519（无口令）；已有就不动。成功回读出来的公钥 */
 export async function generateLocalKey(home: string, run: LocalRunner = runLocal): Promise<CloudGenerateKeyResult> {
   const dir = join(home, ".ssh");
   const privatePath = join(dir, "id_ed25519");

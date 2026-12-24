@@ -1,7 +1,3 @@
-/**
- * 头像图的主进程一侧（pictures.ts）：跟着侧栏同步（syncRemote）把我的图对齐到互联电脑、按版本号取同事的图、存在本机。
- * 「互联电脑」是 test-rig：真 python3 跑 HELPER_SOURCE，HOME 是 TMPDIR 下的临时目录，不连任何 ssh。
- */
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -47,7 +43,6 @@ function host(me: string | null, name = "gpubox"): RemoteHostConfig {
   return { id: "h1", name, ssh: "local", claudeConfigDir: null, claudePath: null, me: me === null ? null : { id: me, name: "Alex Lin" } };
 }
 
-/** 记下每次助手调用的命令名 */
 function counting(exec: SshExecutor, log: string[]): SshExecutor {
   return async (request) => {
     const helper = helperRequestOf(request);

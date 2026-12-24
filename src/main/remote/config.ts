@@ -1,35 +1,12 @@
 /**
- * 共享工作区的配置 —— `<configDir>/remote.json`，手编辑（设置界面还没做）。
+ * `<configDir>/remote.json`。工作区名单在互联电脑上（`~/.orbita-shared/workspaces.json`），不在本地。
+ * `ssh` 可带端口（`user@host:2201`）：spawn 前拆成 `-p 2201` 与 `user@host`（ssh-exec.ts sshTargetArgs），端口没有单独的字段。
+ * 每台主机的 `me` 以互联电脑上的名册为准；本机记一份是为了连不上时也不丢、在别的互联电脑起名时当默认值。
+ * 每条会话传到哪不记在本机：续传游标与数据一起提交在互联电脑上（shared/cloud-mirror.ts）。
  *
- * 形状（2026-12-05 用户定的口径：「互联电脑的功能的延伸。两个人都得配置上服务器，才能进入那个
- * 工作区。工作区是服务器上先创建好的」）：
- * ```json
- * {
- *   "hosts": [{ "id": "gpubox", "name": "gpubox", "ssh": "100.64.0.10",
- *               "claudeConfigDir": "/home/dev/.config/orca/claude-profiles/xxx/home",
- *               "claudePath": "/home/dev/.local/bin/claude",
- *               "me": { "id": "<32 位十六进制>", "name": "Alex" } }]
- * }
- * ```
- * 本地只配主机（界面文案叫「互联电脑」）：配了同一台服务器的人自动看到它上面的共享工作区——
- * 工作区名单在服务器上（`~/.orbita-shared/workspaces.json`，助手 list 自己读），不在本地。
- * `ssh` 是 SSH 地址（`host`、`user@host`，2026-12-24 起可带端口 `user@host:2201`）：不带端口的原样交给系统 ssh 当目标，
- * 带端口的在 spawn 前拆成 `-p 2201` 与 `user@host`（ssh-exec.ts sshTargetArgs）；端口就存在这个串里，没有单独的字段、不迁移。`claudeConfigDir` / `claudePath` 给第二层的
- * 起回合用，第一层只解析不使用。每台主机的 `me` 是「我在这台互联电脑上是谁」（2026-12-18：身份按互联电脑各算各的，
- * id 是第一次起名时本机随机生成的，名字是本人起的、互联电脑名册里的那个）：没有 = 还没在这台上起名。
- * 本机记一份是为了连不上时也不丢、在别的互联电脑起名时拿来当默认值；以互联电脑上的名册为准。
- * 改版前的全局 `me.name`（Tailscale 查不到时的自报名）不再读，下次写配置时自然丢掉。
- *
- * `links`（2026-12-19）：哪些本地工作区共享到了哪台互联电脑上的哪个共享工作区（主人侧的上传，main/remote/mirror.ts）。
- * 每条会话传到哪了**不记在本机**——续传游标与数据一起提交在互联电脑上（shared/cloud-mirror.ts）；本机只记关联本身，
- * 以及「已停止共享、互联电脑上的副本还没删掉」（pendingUnlink：连不上时记下，连上之后删）。
- * 指向配置里没有的互联电脑的关联在读入时丢掉：移除一台互联电脑只是本机不再连它，共享到它的关联随之作废，互联电脑上的副本保持原样。
- *
- * 读进来逐字段校验：坏了的条目丢掉并记日志，不让一条坏数据拖死整份配置。文件不存在 = 功能没开
- * （list 回 null）；文件在但整个不是 JSON / 不是对象 = 当空配置（功能开着、一台主机都没有），
- * 与「没配置」区分开——手滑写坏一半时侧栏空着比「功能消失」好排查。
- * 各台主机的登录用户、家目录可以完全不同（gpubox 是 dev、labbox 是 dev2）：远端路径一律由
- * 助手在服务器上用自己的 $HOME 展开，本地不做任何假设。
+ * 文件不存在 = 功能没开（list 回 null）；文件在但不是 JSON 对象 = 空配置（功能开着、一台主机都没有）——
+ * 手滑写坏一半时侧栏空着比「功能消失」好排查。
+ * 远端路径一律由助手用服务器上自己的 $HOME 展开：各台的登录用户、家目录可以不同。
  */
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
@@ -40,23 +17,19 @@ import { isPersonId, isPersonName, isSshTarget, type CloudPerson } from "../../s
 export interface RemoteHostConfig {
   id: string;
   name: string;
-  /** 交给系统 ssh 的目标（如 100.64.0.10 或 dev2@100.64.0.11） */
   ssh: string;
-  /** 远端 CLAUDE_CONFIG_DIR（第二层起回合用）；没配是 null */
   claudeConfigDir: string | null;
-  /** 远端 claude 可执行文件的绝对路径；没配是 null（远端依次试 ~/.local/bin/claude、PATH、~/.claude/local/claude、Homebrew 的两个目录） */
+  /** 没配是 null：远端依次试 ~/.local/bin/claude、PATH、~/.claude/local/claude、Homebrew 的两个目录 */
   claudePath: string | null;
-  /** 我在这台互联电脑上的身份（id + 记着的名字）；null = 还没在这台上起名 */
+  /** null = 还没在这台上起名 */
   me: CloudPerson | null;
 }
 
-/** 一个共享着的本地工作区（主人侧） */
 export interface RemoteLinkConfig {
   /** `lk-` + 16 位十六进制：互联电脑上 mirrors/<linkId>/ */
   linkId: string;
   localWorkspaceId: string;
   computerId: string;
-  /** 目标共享工作区在互联电脑名单里的 id（ws-…） */
   cloudWorkspaceId: string;
   /** 共享时记下的共享工作区名字（连不上时界面照样能说「共享到 X」） */
   cloudWorkspaceName: string;
@@ -123,7 +96,6 @@ function parseMe(raw: unknown): CloudPerson | null {
 
 const LOCAL_WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 一条关联：字段不齐、指向没有的互联电脑、与前面的重复（同一个 linkId 或同一个本地工作区）都丢掉 */
 function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>): RemoteLinkConfig | null {
   if (!isRecord(raw)) return null;
   const { linkId, localWorkspaceId, computerId, cloudWorkspaceId, cloudWorkspaceName, ownerId, linkedAt } = raw;
@@ -147,7 +119,6 @@ function parseLink(raw: unknown, hostIds: ReadonlySet<string>, seen: Set<string>
   };
 }
 
-/** 逐字段校验，坏条目丢掉并记日志（warn 注入是为了测试能数出来） */
 export function parseRemoteConfig(raw: unknown, warn: (message: string) => void = console.warn): RemoteConfig {
   if (!isRecord(raw)) {
     warn("[remote] remote.json 不是 JSON 对象，按空配置处理");
@@ -176,10 +147,7 @@ export function parseRemoteConfig(raw: unknown, warn: (message: string) => void 
   return { hosts, links };
 }
 
-/**
- * 读配置。文件不存在回 null（功能没开）；读到了但坏了回空配置（见文件头）。
- * 每次同步都重读：手改 remote.json 不用重启，5 秒内生效。
- */
+/** 每次同步都重读：手改 remote.json 不用重启。 */
 export async function loadRemoteConfig(
   filePath: string,
   warn: (message: string) => void = console.warn,
@@ -201,7 +169,6 @@ export async function loadRemoteConfig(
   return parseRemoteConfig(raw, warn);
 }
 
-/** 写回去的形状：与读进来的同一份（hosts，各自带 me；有关联时再带 links），不带别的键 */
 export function serializeRemoteConfig(config: RemoteConfig): string {
   const hosts = config.hosts.map((host) => ({
     id: host.id,
@@ -225,11 +192,7 @@ export function serializeRemoteConfig(config: RemoteConfig): string {
   return `${JSON.stringify(links.length === 0 ? { hosts } : { hosts, links }, null, 2)}\n`;
 }
 
-/**
- * 原子写 remote.json：同目录临时文件（0600）写完 fsync 再 rename，写到一半崩了也不留半截 JSON
- * （仓库规矩：配置走原子写，禁裸 writeFileSync）。写之前过一遍 parseRemoteConfig 的同一套校验，
- * 写进去的东西读回来一定还在。
- */
+/** 写之前过一遍 parseRemoteConfig 的同一套校验：写进去的东西读回来一定还在。 */
 export async function saveRemoteConfig(filePath: string, config: RemoteConfig): Promise<void> {
   const text = serializeRemoteConfig(config);
   const reparsed = parseRemoteConfig(JSON.parse(text) as unknown, () => undefined);
@@ -255,10 +218,7 @@ export async function saveRemoteConfig(filePath: string, config: RemoteConfig): 
 /** 每个配置文件一条写入链：设置页（setup-service）与共享上传（mirror）都写 remote.json，读改写不能交错 */
 const writeChains = new Map<string, Promise<unknown>>();
 
-/**
- * 读 → 改 → 原子写，按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置），返回要写的新配置；
- * 抛错 = 不写。回写进去的那份。
- */
+/** 按文件串行。change 拿到的是这一刻盘上的配置（文件不在 = 空配置）；抛错 = 不写。 */
 export function mutateRemoteConfig(filePath: string, change: (config: RemoteConfig) => RemoteConfig): Promise<RemoteConfig> {
   const previous = writeChains.get(filePath) ?? Promise.resolve();
   const task = previous.then(async () => {

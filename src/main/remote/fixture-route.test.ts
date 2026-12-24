@@ -1,8 +1,4 @@
-/**
- * 线路的 fixture（ORBITA_REMOTE_FIXTURE=full）：验收要看的几种线路都能点到——studio 走 Tailscale、mac-mini 走中转站、
- * 连不上的 gpu-lab 上次看到的是直接连；lab-pc（管理员、192.168 的地址）与 nuc（可以邀请的成员、.lan 的地址）还没定。
- * 线路表是模块里的一份，改线路的测试放在最后。
- */
+/** 线路表是模块里的一份，改线路的测试放在最后。 */
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import type { CloudProbe } from "../../shared/remote-setup.ts";

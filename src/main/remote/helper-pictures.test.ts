@@ -1,6 +1,3 @@
-/**
- * 助手脚本里头像图的那几条：真 python3 跑 HELPER_SOURCE，走 test-rig 的执行器（请求在 stdin 里），HOME 是 TMPDIR 下的临时目录。
- */
 import { describe, test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -98,7 +95,6 @@ describe("助手：换我的图", () => {
     const file = join(home, ".orbita-shared", "pictures", SAM);
     assert.equal((await lstat(file)).mode & 0o777, 0o600);
     assert.deepEqual(await readFile(file), bytes);
-    // 再换一张：版本号跟着变
     const next = png(2);
     ok(await run("picture-set", { identityId: SAM, data: next.toString("base64") }));
     assert.equal((await listPeople()).find((p) => p.id === SAM)?.picture, mark(next));

@@ -1,24 +1,13 @@
 /**
- * 服务器端助手脚本（python3，只用标准库）的源码，内嵌成字符串常量。
+ * 服务器端助手脚本（python3，只用标准库），内嵌成字符串常量：开发 / 打包 / `node --test` 跑的是同一份字节，
+ * 不用动打包配置。代价是这份 python 不能含反引号与 `${`（JS 模板字符串的边界）。
  *
- * 为什么内嵌而不是随包带 .py 文件：electron-builder 只把 `out/**` 与显式 extraResources 打进产物，
- * 带文件就要动打包配置、还要处理 asar 内外的路径分支（macOS 打包本机未实测，不添这个险）；
- * 内嵌后开发 / 打包 / `node --test` 三条路完全一致——测试把字符串写到临时目录、拿真 python3 跑，
- * 与生产里「上传到服务器再跑」是同一份字节。代价是这份 python 不能含反引号与 `${`（JS 模板字符串
- * 的边界），python 本来也用不到它们；helper.test.ts 会真跑这份源码，写坏了当场红。
- *
- * 上传与调用见 helper-client.ts：按内容哈希传到 `~/.orbita-shared/bin/helper-<sha12>.py`，
- * 命令行只有 `--stdin`，请求 JSON 是 stdin 的第一行（后面跟数据体），输出恒为一行 JSON。
- *
- * 安全口径（任务书原话）：所有入参当不可信——会话 id 必须是 UUID、目录必须是绝对路径；
- * 绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰 authorized_keys 一个文件：邀请同事只追加（authorize-key，2026-12-21）；
- * 移除一个人时删掉名册里只记在他名下的那几把钥的行，其余逐字节不动、先留一份备份（person-remove，2026-12-24）。
- * 不读私钥；不碰 ~/.claude 里除 sessions 外的任何文件。
- * 各台主机的登录用户 / 家目录可以不同：所有远端路径都在这里用 os.path.expanduser("~") 展开，
- * 客户端从不传绝对的家目录假设。
+ * 所有入参当不可信：会话 id 必须是 UUID、目录必须是绝对路径；绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰
+ * authorized_keys：邀请只追加；移除一个人只删只记在他名下的钥的行，其余逐字节不动、先留备份。不读私钥；
+ * 不碰 ~/.claude 里除 sessions 外的任何文件。各台主机的家目录可以不同：远端路径都在这里展开 ~，客户端从不传家目录。
  */
 
-/** 助手源码。改它 = 改哈希 = 服务器上会多一个新文件，旧的留着不碍事 */
+/** 改它 = 改哈希 = 服务器上多一个新文件，旧的留着不碍事 */
 export const HELPER_SOURCE: string = String.raw`#!/usr/bin/env python3
 # Orbita shared-workspace helper. Stdlib only. Invoked as:
 #   python3 helper-<sha>.py --stdin
@@ -62,7 +51,6 @@ MAX_DIRS_LISTED = 200
 # stdin 第一行（请求 JSON）的上限：提示词上限 65536 字符，utf-8 加 JSON 转义也远小于此
 MAX_REQUEST_LINE = 1048576
 TURN_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-# 这一轮的模型与思考档（进 claude 的 argv）：与客户端契约同一个形状 / 同一份档位；不给 = 互联电脑的默认
 MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.\-\[\]]{0,63}$")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -70,7 +58,6 @@ PERSON_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class HelperError(Exception):
-    # 业务错误：main 接住转成 {"ok": false}；没接住的意外异常归 internal
     def __init__(self, code, message):
         super().__init__(message)
         self.code = code
@@ -122,20 +109,14 @@ def ensure_dir0700(path):
 
 
 def open_private(path, append):
-    # 这棵树里的文件一律 0600（提示词与对话内容，同机其他人不该读到）；
-    # open() 默认 666 &~ umask 会落成 664，显式 os.open 把窗口关死在创建那一刻
+    # 提示词与对话内容一律 0600：open() 默认 666 &~ umask 会落成 664，显式 os.open 把窗口关死在创建那一刻
     flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
     return os.open(path, flags, 0o600)
 
 
 def harden_permissions(home):
-    # 这棵树里是两个人的提示词与对话内容（账本 / 回合输出 / payload）：一律 0700 目录、
-    # 0600 文件。每次调用都收紧一次——老版本建宽了的（775 / 664）就地收回来。
-    # 只 chmod 自己这棵树、不跟软链；树不存在就什么都不做
-    # mirrors/ 不往下走：那里的文件与目录全部由本脚本以 0600 / 0700 直接创建（open_private / ensure_dir0700 /
-    # write_private_json），没有老版本建宽了的存量；而它的文件数随共享的会话线性增长，每次调用都 walk 一遍
-    # 是白花的。2026-12-19 在一台 Linux 开发机上量过一次 whoami 的总耗时：mirrors 下 2 万个文件时不跳过 94ms、
-    # 跳过 26ms；10 万个时 350ms 对 30ms（跳过之后与文件数无关）。mirrors 目录本身照常收紧
+    # 0700 目录、0600 文件，每次调用都收紧一次（老版本建宽了的就地收回来）；不跟软链。
+    # mirrors/ 不往下走：那里全由本脚本以 0600 / 0700 直接创建，而它的文件数随共享的会话线性增长，每次都 walk 是白花的
     base = shared_dir(home)
     if not os.path.isdir(base):
         return
@@ -156,14 +137,8 @@ def harden_permissions(home):
         pass
 
 
-# ---- 身份：每台互联电脑一份名册（2026-12-18） ----
-#
-# ~/.orbita-shared/people.json = {"people": [{"id", "name", "createdAt", "updatedAt"}]}。
-# id 由客户端随机生成（32 位十六进制），名字由本人起；同一台互联电脑上名字不重（去首尾空白、NFKC、
-# 去掉不可见的格式字符、折叠空白、不分大小写之后比）。账本 / 回合锁 / pid 文件里只记 {"id"}，名字读的时候按名册现查：
-# 改名之后这个人过去的会话全部换成新名字。不在名册里的 id（含改版前的旧条目：Tailscale 登录名、
-# claimed:<名字>）一律不署名——旧条目只出现在没发布过的测试数据里，不迁移。
-# 不再按连接来源查 Tailscale、不再拿主机名兜底：没起名就是没起名。
+# ~/.orbita-shared/people.json = {"people": [{"id", "name", "createdAt", "updatedAt"}]}，id 由客户端随机生成（32 位十六进制）。
+# 账本 / 回合锁 / pid 文件里只记 {"id"}，名字读的时候按名册现查：改名之后过去的会话全部换成新名字；不在名册里的 id 不署名。
 
 
 # 改写文字方向的控制符（LRE/RLE/PDF/LRO/RLO、LRI/RLI/FSI/PDI）：会把名字周围的界面文字倒过来显示，整名拒收
@@ -171,19 +146,15 @@ BIDI_CONTROLS = frozenset(chr(code) for code in list(range(0x202A, 0x202F)) + li
 
 
 def name_key(name):
-    # 比较口径（与客户端 shared/remote-setup.ts 的 personNameKey 同一条）：NFKC（全角 / 兼容字符归一）+ 去掉格式字符
-    # （Cf：零宽空格 / 连接符、BOM、方向记号、软连字符……看不见，不该造出一个「看着一样」的新名字）+ 去掉所有空白
-    # （2026-12-20 用户定：「小林」「小 林」「小　林」、「Sam Lee」「samlee」是同一个名字；str.split() 认全部 Unicode
-    # 空白，含 U+3000 与不换行空格）+ casefold（比 lower 更彻底的不分大小写）。形近的跨文种字母（拉丁 A 与西里尔 А）不管。
-    # 只用于查重；存的名字保留本人写的空格。名册里已经同时有的旧变体不动（不迁移，两条都照常用）
+    # 只用于查重（与客户端 personNameKey 同一条）：NFKC + 去掉格式字符（Cf：零宽、BOM、方向记号……看不见）+ 去掉所有空白
+    # + casefold。存的名字保留本人写的空格；形近的跨文种字母不管
     visible = "".join(ch for ch in unicodedata.normalize("NFKC", name) if unicodedata.category(ch) != "Cf")
     return "".join(visible.split()).casefold()
 
 
 def clean_person_name(value):
-    # 存的样子：NFC + 去首尾空白，格式字符原样保留（零宽连接符是 emoji 序列与一些文字的正当组成，删了会改变显示）；
-    # 1–40 个字符、不含控制字符 / 落单的代理项（写不成 UTF-8）/ 改写方向的控制符，去掉格式字符与空白后得有看得见的字，
-    # 否则 None（与客户端 personNameProblem 同一条）
+    # 存的样子：NFC + 去首尾空白，格式字符原样保留（零宽连接符是 emoji 序列的正当组成，删了会改变显示）。
+    # 1–40 个字符、不含控制字符 / 落单的代理项（写不成 UTF-8）/ 改写方向的控制符，去掉格式字符与空白后得有看得见的字（同 personNameProblem）
     if not isinstance(value, str):
         return None
     name = unicodedata.normalize("NFC", value).strip()
@@ -197,7 +168,6 @@ def clean_person_name(value):
 
 
 def read_people(home):
-    # 名册：id → 名字。逐条校验，坏条目跳过；文件没有 / 坏了 = 空名册
     path = os.path.join(shared_dir(home), "people.json")
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -234,28 +204,20 @@ def require_identity(home, args):
     return {"id": identity_id}
 
 
-# ---- 名册上的标记：管理员、可以邀请（2026-12-24） ----
-#
-# 名册里每条可以带 "manager": true、"invite": true。只是显示上的区分（管理员的卡上有维护用的东西，有「可以邀请」的成员
-# 看得到「邀请同事」），不是权限：除了把它们记在这里，助手不因为谁有没有标记拦任何事。两个标记互不牵连。每台互联电脑至少一位管理员：
-# - 第一个起名的人是管理员（name-set 在同一把锁里补上）；
-# - 改版前就有人、没记过管理员的名册（或记着的管理员那条已经坏了 / 不在了）：选起名最早的那一个——createdAt 最小，
-#   一样早或没记 createdAt 的按名册里的先后（没记的排在记了的后面）。读的时候（probe / whoami）发现没有就写回去，
-#   只定一次：之后各台客户端读到的都是写下的那一个，不会各算各的。写不进去（权限之类）时照同一条规矩现算，不报错；
+# 名册条目可以带 "manager": true、"invite": true：只是显示上的区分，不是权限，助手不因为标记拦任何事。每台至少一位管理员：
+# - 第一个起名的人是管理员；
+# - 没记过管理员的名册：选 createdAt 最小的（一样早或没记的按名册先后），读的时候发现没有就写回去，只定一次——
+#   之后各台客户端读到的都是写下的那一个，不会各算各的；
 # - 取消最后一位管理员拒（last-manager）。
-# 老版本助手的 name-set 原样保留条目里不认识的键（它只改 name / updatedAt、追加新条目），所以老客户端改名、起名不会抹掉
-# 标记与记着的公钥（"keys"）；它追加的新条目没有标记 = 成员，正是对的。workspaces.json 等别的名单不碰。
-#
-# 每条还可以带 "keys": ["<类型> <本体>", ...]：这个人的 Orbita 连上时报来的本机公钥里、这个账号 authorized_keys 里确实有的那几把
-# （record_keys）。只存公钥（类型 + 本体，不存注释），每人至多 MAX_PERSON_KEYS 把；不回给客户端，只回 hasKey。
-# 移除一个人时据此删 authorized_keys 里的行（person-remove）。
+# 老版本助手的 name-set 原样保留条目里不认识的键，所以老客户端改名不会抹掉标记与 "keys"。
+# "keys": ["<类型> <本体>", ...]：这个人连上时报来的、authorized_keys 里确实有的公钥（不存注释），至多 MAX_PERSON_KEYS 把；
+# 不回给客户端，只回 hasKey。移除一个人时据此删 authorized_keys 里的行。
 
 
 MAX_PERSON_KEYS = 8
 
 
 def roster_valid(entries):
-    # 名册里有效的条目（与 read_people 同一条口径：id 合法、名字合法、同一个 id 只认第一条），保持名册里的先后
     seen = set()
     valid = []
     for entry in entries:
@@ -272,7 +234,6 @@ def roster_valid(entries):
 
 
 def first_manager(valid):
-    # 没记过管理员时选谁：起名最早的（createdAt 最小）；一样早 / 没记的按名册里的先后
     def order(item):
         index, entry = item
         created = entry.get("createdAt")
@@ -282,7 +243,6 @@ def first_manager(valid):
 
 
 def assign_manager_if_none(entries):
-    # 名册里有人却没有一位管理员：补上一位（改的是 entries 里那一条）。补了回 True
     valid = roster_valid(entries)
     if not valid or any(entry.get("manager") is True for entry in valid):
         return False
@@ -291,8 +251,7 @@ def assign_manager_if_none(entries):
 
 
 def require_manager(entries, caller_id):
-    # 设标记、移除一个人只听管理员的（在名册锁里、补记管理员之后查）。不是权限边界（大家共用一个账号），
-    # 防的是过期的界面：在另一台电脑上被取消了管理员，这边还显示成管理员、点了移除。回调用者那一条
+    # 不是权限边界（大家共用一个账号），防的是过期的界面：在另一台电脑上被取消了管理员，这边还显示成管理员
     caller = next((entry for entry in roster_valid(entries) if entry["id"] == caller_id), None)
     if caller is None:
         raise HelperError("no-identity", "no name chosen on this linked computer yet")
@@ -302,7 +261,6 @@ def require_manager(entries, caller_id):
 
 
 def entry_keys(entry):
-    # 一条名册记着的公钥：(类型, 本体) 的集合；记坏了的跳过
     raw = entry.get("keys") if isinstance(entry, dict) else None
     keys = set()
     for item in raw if isinstance(raw, list) else []:
@@ -313,7 +271,6 @@ def entry_keys(entry):
 
 
 def members_of(entries):
-    # 回给客户端的名册：带两个标记与「记没记着公钥」，按名字排序（同 people_list）。没记过管理员时按 first_manager 现算
     valid = roster_valid(entries)
     managers = set(entry["id"] for entry in valid if entry.get("manager") is True)
     if not managers and valid:
@@ -335,7 +292,6 @@ def authorized_keys_path(home):
 
 
 def read_authorized_keys(home):
-    # 只读：authorized_keys 的内容（bytes）；不在是 b""，读不了 / 太大 / 不是普通文件抛 OSError
     path = authorized_keys_path(home)
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -353,7 +309,6 @@ def read_authorized_keys(home):
 
 
 def reported_keys(home, args):
-    # 客户端报来的本机公钥（args.keys）里、这个账号 authorized_keys 里确实有的那几把：(类型, 本体) 的集合。
     # 报来的不可信：逐条按 clean_public_key 校验、至多看 MAX_PERSON_KEYS 条；authorized_keys 读不了就当一把也没有（下次连上再记）
     raw = args.get("keys")
     if not isinstance(raw, list) or not raw:
@@ -374,7 +329,6 @@ def reported_keys(home, args):
 
 
 def merge_keys(entry, keys):
-    # 把 keys 记进这一条（已记着的在前、新的按排序追加，至多 MAX_PERSON_KEYS 把）。记进了新的回 True
     have = entry_keys(entry)
     fresh = sorted(keys - have)
     if not fresh:
@@ -386,8 +340,7 @@ def merge_keys(entry, keys):
 
 
 def read_members(home, identity_id=None, keys=frozenset()):
-    # 读名册（probe / whoami 用）。顺手写回两样（锁里再查一遍：别的客户端可能刚写过）：
-    # 有人却没记过管理员时补一位；identity_id 在名册里、报来的 keys 里有还没记在他名下的，记上
+    # 顺手写回（锁里再查一遍：别的客户端可能刚写过）：补记管理员；identity_id 报来的 keys 里还没记在他名下的，记上
     entries = read_entries_raw(home, "people")
     valid = roster_valid(entries)
     mine = next((entry for entry in valid if entry["id"] == identity_id), None) if identity_id else None
@@ -410,7 +363,6 @@ def read_members(home, identity_id=None, keys=frozenset()):
 
 
 def cmd_whoami(args):
-    # 我（按客户端记着的 id 查）+ 名册全体（「这是我」认领用，带标记）。认领成功的人报来的公钥顺手记上；
     # removed = 这个 id 被移除过（客户端据此丢掉本机记着的「我」，重新起名）
     home = os.path.expanduser("~")
     people = read_people(home)
@@ -424,8 +376,6 @@ def cmd_whoami(args):
 
 
 def cmd_mark_set(args):
-    # 设上 / 去掉一个标记（manager / invite）：只改那一条的这一个标记。点的人要在名册里有名字、而且此刻是管理员
-    # （require_manager：防过期的界面，不是权限边界）
     home = os.path.expanduser("~")
     me = require_identity(home, args)
     person_id = args.get("personId")
@@ -457,9 +407,8 @@ def cmd_mark_set(args):
 
 
 def cmd_name_set(args):
-    # 起名 / 改名：名册里没有这个 id 就新建一条，有就改名字。查重与写入在同一把锁里——
-    # 两个客户端同时抢同一个空着的名字，只有一个成功，另一个拿到 name-taken。
-    # 被移除过的 id 不能再起名（removed）：客户端换一个新 id 重来，重新邀请的人是一个新身份。报来的公钥同 whoami 记上
+    # 查重与写入在同一把锁里：两个客户端同时抢同一个空着的名字，只有一个成功。
+    # 被移除过的 id 不能再起名：重新邀请的人是一个新身份
     identity_id = args.get("identityId")
     if not isinstance(identity_id, str) or PERSON_ID_RE.match(identity_id) is None:
         raise HelperError("invalid", "identityId must be 32 lowercase hex characters")
@@ -496,28 +445,19 @@ def cmd_name_set(args):
     return mutate_entries(home, "people", mutate)
 
 
-# ---- 移除一个人（2026-12-24） ----
-#
-# 管理员在成员名单里点「移除」：在名册的锁里
-# 1. 这一条从 people.json 里删掉——新老助手都不再列他、「这是我」认领不到他、他的名字空出来（老客户端也一样：
-#    老助手只认 people.json）；
-# 2. 他的 id 与名字记进 removed.json（{"removed": [{id, name, removedAt}]}，至多 MAX_FORMER 条，最新的在后）：
-#    新助手按它给他过去的会话、副本、留言署名（read_names），name-set 拒绝这个 id 再起名。老助手不读它：老客户端上
-#    他过去的会话显示成未署名，老客户端用他的旧 id 改名会把他重新加回名册——都只在混用老版本时出现；
-# 3. authorized_keys 里删掉的行 = 钥匙本体等于记在他名下的某一把、且这一把没记在任何还留着的人名下（共享的钥不删）。
-#    点移除的人这次报来的本机公钥（args.keys）里 authorized_keys 确实有的，先记在他自己名下（同连上时）再算——
-#    点的人正在用的钥匙永远不删，哪怕之前没记过、或因为两台装机共用一份钥匙文件而记在了被移除的人名下。
-#    authorized_keys 是符号链接时改它指向的那个文件，链接本身不动，备份放在那个文件旁边。
-#    按 (类型, 本体) 比，不看注释；带选项前缀（command="…"、from="…"）的行照样认得出。别的行逐字节原样、顺序不变、
-#    空行与注释行都留着；文件权限不变；先把原内容整份写到 authorized_keys.orbita-backup（0600，每次移除覆盖上一份），
-#    再写临时文件、原子替换。钥匙那一半出了错不回滚名字：结果里照实说「他的电脑还连得上」（failed + 原话）。
-# 不能移除自己（self）、不能移除最后一位管理员（last-manager）；点的人此刻不是管理员（not-manager）也不做。
+# 移除一个人（在名册的锁里）：
+# 1. 从 people.json 删掉，他的名字空出来；
+# 2. id 与名字记进 removed.json（{"removed": [{id, name, removedAt}]}，至多 MAX_FORMER 条，最新的在后）：过去的署名照旧
+#    （read_names），name-set 拒绝这个 id 再起名。老助手不读它；
+# 3. authorized_keys 里只删钥匙等于记在他名下、且没记在任何还留着的人名下的行。点的人这次报来的钥匙先记在他自己名下再算：
+#    点的人正在用的钥匙永远不删（两台装机可能共用一份钥匙文件）。按 (类型, 本体) 比，带选项前缀的行照样认得出；
+#    别的行逐字节原样、顺序不变；先整份备份到 authorized_keys.orbita-backup（0600），再写临时文件、原子替换。
+#    钥匙那一半出了错不回滚名字：结果里照实说他的电脑还连得上。
 
 MAX_FORMER = 500
 
 
 def read_former(home):
-    # 被移除的人：id → 名字（只用于署名；不算名册里的人）
     names = {}
     for entry in read_entries_raw(home, "removed"):
         pid = entry.get("id")
@@ -528,14 +468,12 @@ def read_former(home):
 
 
 def read_names(home):
-    # 署名用的名字：名册里的人 + 被移除的人（名册里的优先）
     names = read_former(home)
     names.update(read_people(home))
     return names
 
 
 def authorized_line_key(line):
-    # authorized_keys 的一行（bytes，可带行尾）→ (类型, 本体)；空行、注释行、认不出的行回 None。
     # 行首可以有选项（逗号隔开，带引号的值里可以有空格与转义的引号）：跳过选项再找钥
     try:
         text = line.decode("utf-8")
@@ -565,9 +503,7 @@ def authorized_line_key(line):
 
 
 def remove_authorized(home, doomed, spared=frozenset()):
-    # 删掉 authorized_keys 里钥匙在 doomed 里的行，回 (删了几行, 钥匙在 spared 里、留着的有几行)；读不了 / 写不进去抛 OSError。
-    # 没有要删的行就不写
-    # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在那个文件旁边）；指向的不是普通文件就不碰
+    # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在它旁边）；指向的不是普通文件就不碰
     path = os.path.realpath(authorized_keys_path(home))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # 只读开就能加锁；文件本身只读（0400）也照样能整份替换
@@ -628,7 +564,6 @@ def cmd_person_remove(args):
     def mutate(entries):
         assign_manager_if_none(entries)
         caller = require_manager(entries, me["id"])
-        # 点的人正在用的钥匙记到他自己名下（同连上时），下面算「还有人在用」时就算进去，永远不删
         merge_keys(caller, mine)
         valid = roster_valid(entries)
         target = next((entry for entry in valid if entry["id"] == person_id), None)
@@ -657,7 +592,7 @@ def cmd_person_remove(args):
             try:
                 count, left = remove_authorized(home, theirs - spared, spared)
                 if left > 0:
-                    # 他的钥匙里有留下的人（或点移除的人自己）也在用、此刻还在 authorized_keys 里的：没删，他的电脑可能还连得上
+                    # 有留下的人也在用、此刻还在 authorized_keys 里的钥：没删，他的电脑可能还连得上
                     keys = {"state": "shared", "count": count}
                 else:
                     keys = {"state": "deleted", "count": count} if count > 0 else {"state": "none-found"}
@@ -669,13 +604,9 @@ def cmd_person_remove(args):
     return mutate_entries(home, "people", mutate)
 
 
-# ---- 头像图 ----
-#
 # 一个人一张图：字节存在 ~/.orbita-shared/pictures/<id>（0600，原子写），名册里他那一条记 "picture": <字节 sha256 的前 16 位>。
-# 写、删都在名册那把锁里，与改名同一条口径：只能改请求里那个 identityId 自己的、而且它得在名册里。
-# 只收 PNG / JPEG / WebP（按文件头认）、至多 MAX_PICTURE_BYTES。list 的名册每条带上 picture，客户端看它变了才来 picture-get 取字节。
-# 老版本助手不认 "picture"：它读名册时跳过这个键，改名（name-set）原样留着它；老助手的 person-remove 会留下一个没人指的文件，
-# picture-get 只给名册里记着版本号的人，那种文件不会被取走，下一次有人换图时顺手删掉。
+# 写、删都在名册那把锁里，只能改请求里那个 identityId 自己的。只收 PNG / JPEG / WebP（按文件头认）。
+# 老助手的 person-remove 会留下一个没人指的文件：picture-get 只给名册里记着版本号的人，下一次有人换图时顺手删掉。
 
 MAX_PICTURE_BYTES = 49152
 MAX_PICTURE_IDS = 64
@@ -717,7 +648,6 @@ def with_picture_marks(people, marks):
 
 
 def decode_picture(raw):
-    # 客户端传来的图（base64）：解得开、不空、不超上限、文件头认得
     if not isinstance(raw, str) or len(raw) > (MAX_PICTURE_BYTES // 3 + 2) * 4:
         raise HelperError("invalid", "picture must be base64 of at most " + str(MAX_PICTURE_BYTES) + " bytes")
     try:
@@ -794,7 +724,6 @@ def read_picture(home, person_id):
 
 
 def cmd_picture_get(args):
-    # 只读：要的那几个人里，名册记着版本号、文件在、文件过得了检查的，回字节（base64）与版本号
     raw = args.get("ids")
     if not isinstance(raw, list) or len(raw) > MAX_PICTURE_IDS:
         raise HelperError("invalid", "ids must be a list of at most " + str(MAX_PICTURE_IDS) + " person ids")
@@ -811,15 +740,12 @@ def cmd_picture_get(args):
 
 
 def sanitize_author(raw, people):
-    # 记录里的署名只认 id，名字按名册现查；不在名册里的 = 不署名
     if not isinstance(raw, dict):
         return None
     return me_of(people, raw.get("id"))
 
 
 def read_workspaces(home):
-    # 服务器上的共享工作区名单（~/.orbita-shared/workspaces.json）：两个人连同一台机器看到同一份。
-    # 逐条校验，坏条目跳过；文件没有 / 坏了 = 空名单
     path = os.path.join(shared_dir(home), "workspaces.json")
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -847,9 +773,8 @@ def read_workspaces(home):
 
 
 def ledger_owner_ids(home, people):
-    # 账本（~/.orbita-shared/ledger.jsonl，第二层 start/stop 追加）里每条会话第一个 start 的 by（谁开的，只认名册里有的 id）。
-    # 账本大了只读尾 4MB——它只是 owners.json 的来源之一（老版本助手只记账、不登记会话的主人），不直接当署名用：
-    # 每次 session_owners 看到这里有、owners.json 没有的，就补进 owners.json，此后账本再长也丢不了
+    # ledger.jsonl 只是 owners.json 的来源之一（老版本助手只记账、不登记会话的主人）：大了只读尾 4MB，
+    # 每次 session_owners 看到这里有、owners.json 没有的就补进 owners.json，此后账本再长也丢不了
     path = os.path.join(shared_dir(home), "ledger.jsonl")
     found = {}
     try:
@@ -879,7 +804,6 @@ def ledger_owner_ids(home, people):
 
 
 def owner_map(entries):
-    # owners.json 的条目 → 会话 id → 主人 id；坏条目跳过，同一会话以先登记的为准
     owners = {}
     for entry in entries:
         sid = entry.get("sessionId")
@@ -890,7 +814,6 @@ def owner_map(entries):
 
 
 def session_used(home, sid, claude_config_dir):
-    # 这个会话 id 在这台机器上用过没有：有对话记录（~/.claude/projects 或客户端指定的配置目录下），或助手为它起过回合（runs/<sid>）
     if os.path.isdir(os.path.join(shared_dir(home), "runs", sid)):
         return True
     roots = [os.path.join(home, ".claude", "projects")]
@@ -908,13 +831,9 @@ def session_used(home, sid, claude_config_dir):
 
 
 def session_owners(home, people, claim=None, via=None):
-    # 会话的主人（2026-12-19）：~/.orbita-shared/owners.json = {"owners": [{"sessionId", "id", "at"}]}，只增不改、先登记的为准。
-    # 列表的署名与「谁能接着聊 / 停」（require_owner）都只看这一份，界面与拒绝对不上的情况不存在。
-    # 来源两处，都在 owners.lock 下写：
-    # - 账本尾窗里的第一个 start（老版本助手开的会话）：看到 owners.json 还没有就补上。改版后第一次跑时第一个 start 已经出了尾窗的，
-    #   补不回来，一直未署名（谁都只能看）；
-    # - 新开（claim = (会话 id, 我的 id)，调用方已确认这个 id 在本机没用过）：还没有主人才记我；两个人同时新开同一个 id，锁里只有一个记上。
-    # 回 会话 id → {"id", "name"}，名字按名册现查；主人不在名册里的不回（= 未署名）
+    # ~/.orbita-shared/owners.json = {"owners": [{"sessionId", "id", "at"}]}：只增不改、先登记的为准，在 owners.lock 下写。
+    # 列表的署名与 require_owner 都只看这一份。老会话的第一个 start 已经出了账本尾窗的补不回来，一直未署名。
+    # claim 时调用方已确认这个 id 在本机没用过；两个人同时新开同一个 id，锁里只有一个记上。
     ledger = ledger_owner_ids(home, people)
     owners = owner_map(read_entries_raw(home, "owners"))
     if (claim is not None and claim[0] not in owners) or any(sid not in owners for sid in ledger):
@@ -927,8 +846,7 @@ def session_owners(home, people, claim=None, via=None):
                     current[sid] = pid
             if claim is not None and claim[0] not in current:
                 entry = {"sessionId": claim[0], "id": claim[1], "at": now}
-                # 智能体交给互联电脑的（交接）：主人照旧是这个人，另记一笔 via，列表据此标「智能体交来的」。
-                # 老助手读写 owners.json 时整条照抄（read_entries_raw 保留全部字段），这一笔不会丢
+                # 老助手读写 owners.json 时整条照抄（read_entries_raw 保留全部字段），via 这一笔不会丢
                 if via == "agent":
                     entry["via"] = "agent"
                 entries.append(entry)
@@ -945,7 +863,6 @@ def session_owners(home, people, claim=None, via=None):
 
 
 def agent_sessions(home):
-    # owners.json 里登记时带 via=agent 的会话（智能体交给互联电脑的）；读不出 / 老条目都当人开的
     found = set()
     for entry in read_entries_raw(home, "owners"):
         sid = entry.get("sessionId")
@@ -955,9 +872,7 @@ def agent_sessions(home):
 
 
 def require_owner(home, sid, identity_id, claim, via=None):
-    # 只有开会话的人能接着聊、能停：客户端的主进程按快照先拒一次，这里是第二道。主人是别人的、没有主人的一律拒。
-    # claim = 新开、且这个 id 在本机没用过：还没有主人就记我。用过却没有主人的（命令行 / 别的工具开的、改版前出了账本尾窗的）
-    # 不认领——同列表里「未署名、谁都只能看」一致
+    # 客户端主进程按快照先拒一次，这里是第二道。用过却没有主人的（命令行 / 别的工具开的）不认领：谁都只能看
     owner = session_owners(home, read_people(home), (sid, identity_id) if claim else None, via).get(sid)
     if owner is None or owner["id"] != identity_id:
         raise HelperError("not-owner", "only the person who started this session can continue or stop it")
@@ -976,8 +891,6 @@ def pid_alive(pid):
 
 
 def live_turn(home, sid):
-    # 活着的 Orbita 回合：runs/<sid>/<turnId>.pid 里的进程还在。pid 文件由第二层的
-    # start 写；没有 runs 目录（还没起过回合）就是 None
     rdir = os.path.join(shared_dir(home), "runs", sid)
     try:
         names = os.listdir(rdir)
@@ -1030,7 +943,6 @@ def read_windows(path, size):
 
 
 def user_text_of(obj):
-    # 用户写的原文：message.content 是字符串，或第一个 text 块。isMeta / 工具结果不算
     if obj.get("isMeta") is True:
         return None
     message = obj.get("message")
@@ -1092,9 +1004,8 @@ def last_message_line(tail_objs, head_objs):
 
 
 def classify_state(last, mtime, now):
-    # 口径（任务书）：合成的 API 错误收尾 → failed；用户行 / 工具结果 / 带 tool_use 的
-    # assistant 且 2 分钟内动过 → running；其余（一轮正常说完、或回合死在中途）→ waiting。
-    # waiting 超过 24 小时由主进程降成 idle（helper 不管时长策略）
+    # 合成的 API 错误收尾 → failed；用户行 / 工具结果 / 带 tool_use 的 assistant 且 2 分钟内动过 → running；其余 → waiting。
+    # waiting 超过 24 小时由主进程降成 idle
     if last is None:
         return "idle"
     if last.get("isApiErrorMessage") is True:
@@ -1154,8 +1065,6 @@ def scan_session(path, sid, now, home, authors, dirs, agent_sids=frozenset()):
 
 
 def cmd_list(args):
-    # 名单在服务器上（第二层 workspace-add 写）：一次调用回这台机器的全部共享工作区 +
-    # 各自的会话摘要 + 名册里的我（按客户端记着的 identityId 查，没起名是 null）。
     # 目录已经不在的工作区照样回，带 missing 标记，不悄悄吞掉
     now = time.time()
     home = os.path.expanduser("~")
@@ -1198,14 +1107,12 @@ def cmd_list(args):
                 "sessions": sessions,
             }
         )
-    # 本机会话的只读副本（mirrors/）：只读 link.json 与 meta，按共享工作区的 id 归组；now 是互联电脑的钟（客户端据此判断主人在不在线、
-    # 换算「多久前同步」）
+    # now 是互联电脑的钟：客户端据此判断主人在不在线、换算多久前同步
     now_cloud = now_ms()
     mirrors = list_mirrors(home, [entry["id"] for entry in workspaces], names, now_cloud)
     for item in result:
         item["mirrors"] = mirrors.get(item["id"], [])
-    # 留言跟着同一次 list 走（不另轮询）：客户端带上次的指纹（notesSig），没变只多一次 stat、回一个 unchanged；
-    # 名册每次都回（很小）：留言里只有 id，名字由客户端现查，改名不必等留言文件变
+    # 留言跟着 list 走：指纹（notesSig）没变只多一次 stat。名册每次都回：留言里只有 id，改名不必等留言文件变
     notes = list_notes(home, args.get("notesSig"), set(entry["id"] for entry in workspaces))
     marks = picture_marks(read_entries_raw(home, "people"))
     return {"workspaces": result, "me": me_of(people, args.get("identityId")), "now": now_cloud,
@@ -1213,11 +1120,7 @@ def cmd_list(args):
             "former": people_list(dict((pid, name) for pid, name in names.items() if pid not in people)), "notes": notes}
 
 
-# ---- 以下是第二层（写路径）：名单管理 + 起 / 停 / 读回合 ----
-
-
 def read_entries_raw(home, stem):
-    # 写路径用的读（<stem>.json 的顶层键 <stem>）：保留全部字段，只挡掉明显不是对象的条目
     try:
         with open(os.path.join(shared_dir(home), stem + ".json"), "r", encoding="utf-8") as handle:
             raw = json.load(handle)
@@ -1230,8 +1133,7 @@ def read_entries_raw(home, stem):
 
 
 def mutate_entries(home, stem, mutate):
-    # 共享名单（workspaces.json / people.json）的读改写：文件锁 + 原子写。两个客户端同时改不互相踩；
-    # 写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写（with 退出时关 fd，锁随之释放）
+    # 文件锁 + 原子写：两个客户端同时改不互相踩，写到一半被 kill 也不留半截 JSON。mutate 抛 HelperError = 不写
     ensure_dir0700(shared_dir(home))
     path = os.path.join(shared_dir(home), stem + ".json")
     lockpath = os.path.join(shared_dir(home), stem + ".lock")
@@ -1283,7 +1185,6 @@ def cmd_workspace_add(args):
 
 def cmd_workspace_remove(args):
     # 只删名单里的条目，绝不碰目录本身
-    # 按 id，或按目录（界面只知道快照里的 host + dir；realpath 比，与登记口径一致）
     ws_id = clean_str(args.get("id"), 40)
     by_dir = clean_str(args.get("dir"), 512)
     if not ws_id and not by_dir.startswith("/"):
@@ -1306,7 +1207,6 @@ def cmd_workspace_remove(args):
 
 
 def cmd_dirs(args):
-    # 给新建流程的选目录用：只列子目录名，不跟软链跳出，隐藏目录是噪音不列，条数封顶
     home = os.path.expanduser("~")
     path = clean_str(args.get("path"), 512) if args.get("path") is not None else home
     if not path.startswith("/"):
@@ -1366,8 +1266,7 @@ def cmd_start(args):
     if not os.path.isdir(real):
         raise HelperError("invalid", "directory does not exist: " + directory[:120])
     home = os.path.expanduser("~")
-    # 任务书口径：目录必须等于某个已登记的共享工作区或在其之下（不能只验存在——
-    # 不然任何路径都能被起回合）。登记的是 realpath，这里也用 realpath 比
+    # 目录必须等于某个已登记的共享工作区或在其之下，不能只验存在（不然任何路径都能被起回合）；用 realpath 比
     registered = [entry["dir"] for entry in read_workspaces(home)]
     if workspace_of(real, registered) is None:
         raise HelperError("unknown-workspace", "dir is not inside any registered workspace")
@@ -1389,9 +1288,8 @@ def cmd_start(args):
     if effort is not None and effort not in EFFORTS:
         raise HelperError("invalid", "effort is not a known level")
     by = require_identity(home, args)
-    # via=agent：这一轮是我的 Orbita 智能体交来的（交接）。别的值一律当没有
     via = "agent" if args.get("via") == "agent" else None
-    # 不是我的会话不起回合（在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy）。新开的在这里登记主人
+    # 在拿锁之前：别人的会话正在跑时回 not-owner，不回 busy。新开的在这里登记主人
     claim = args.get("resume") is not True and not session_used(home, sid, claude_config_dir)
     require_owner(home, sid, by["id"], claim, via)
     turn_id = uuid.uuid4().hex[:12]
@@ -1404,7 +1302,6 @@ def cmd_start(args):
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        # 同一会话已有回合在跑：锁文件里写着正在让它干活的人
         holder = None
         try:
             with open(lock_path, "r", encoding="utf-8") as handle:
@@ -1413,8 +1310,7 @@ def cmd_start(args):
             pass
         os.close(lock_fd)
         return {"started": False, "busy": holder}
-    # 拿到锁：写上持有者。start 进程退出后，包装进程靠继承的 fd 继续持锁（锁跟着
-    # 打开文件描述走，不走进程）
+    # start 进程退出后，包装进程靠继承的 fd 继续持锁（锁跟着打开文件描述走，不走进程）
     os.ftruncate(lock_fd, 0)
     os.write(lock_fd, json.dumps({"by": by, "turnId": turn_id, "since": int(time.time() * 1000)}).encode("utf-8"))
     payload = {
@@ -1470,8 +1366,6 @@ def cmd_start(args):
 
 
 def cmd_run(payload_path, lock_fd_text):
-    # 回合包装进程：整个回合期间持有会话锁（继承来的 fd，进程退出即释放）。
-    # 返回码只给日志看；结果记在账本与 ndjson 里
     lock_fd = int(lock_fd_text)  # 不碰它，让它开到进程结束
     try:
         with open(payload_path, "r", encoding="utf-8") as handle:
@@ -1487,7 +1381,6 @@ def cmd_run(payload_path, lock_fd_text):
         "t": int(started * 1000), "sessionId": sid, "turnId": turn_id, "kind": "start",
         "by": payload["by"], "cwd": payload["dir"], "title": payload["prompt"][:80],
     }
-    # 智能体交来的这一轮在账本里也记一笔（老助手读账本只认它认识的键）
     if payload.get("via") == "agent":
         start_record["via"] = "agent"
     append_ledger(home, start_record)
@@ -1505,14 +1398,10 @@ def cmd_run(payload_path, lock_fd_text):
     else:
         argv = [claude, "-p"]
         argv += ["--resume", sid] if payload.get("resume") else ["--session-id", sid]
-        # --include-partial-messages：stream-json 里多出 stream_event（逐字增量），follow 拿它给界面
-        # 逐字显示。只在 -p --output-format stream-json 下生效（官方文档 code.claude.com/docs/en/headless
-        # 「Stream responses」一节；事件形状见 cmd_follow 上方的注释）
+        # --include-partial-messages：stream-json 里多出 stream_event（逐字增量）；只在 -p --output-format stream-json 下生效
         argv += ["--output-format", "stream-json", "--verbose", "--include-partial-messages",
                  "--permission-mode", "bypassPermissions"]
-        # 模型 / 思考档：start 校验过形状；这里再认一遍（payload 文件在 0700 目录里，只防自己写坏）。
-        # 官方说明 code.claude.com/docs/en/cli-reference「CLI flags」：--model 收别名或完整型号名，
-        # --effort 设这一个会话的档位
+        # start 校验过形状；这里再认一遍（只防 payload 文件被写坏）
         if MODEL_RE.fullmatch(payload.get("model") or "") is not None:
             argv += ["--model", payload["model"]]
         if payload.get("effort") in EFFORTS:
@@ -1527,8 +1416,7 @@ def cmd_run(payload_path, lock_fd_text):
                     argv, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
                     cwd=payload["dir"], env=env,
                 )
-                # 「起来过」的标记：pid 文件回合一结束就删，claude 秒退（如登录失效）时 start 可能来不及
-                # 看见 pid 文件就误报 start-failed；这个标记不删，start 认它
+                # pid 文件回合一结束就删，claude 秒退（如登录失效）时 start 可能来不及看见它而误报 start-failed；这个标记不删，start 认它
                 os.close(open_private(os.path.join(runs, turn_id + ".started"), False))
                 with os.fdopen(open_private(os.path.join(runs, turn_id + ".pid"), False), "w", encoding="utf-8") as handle:
                     json.dump({
@@ -1607,15 +1495,13 @@ def cmd_stop(args):
         pass
     append_ledger(home, {
         "t": int(time.time() * 1000), "sessionId": sid, "turnId": turn_id, "kind": "stop",
-        # 停的人：就是会话的主人（require_owner 过了）；照旧按名册记 id
         "by": sanitize_author({"id": args.get("identityId")}, read_people(home)), "cwd": "", "title": "",
     })
     return {"stopped": True}
 
 
 def find_session_file(home, sid, registered_dirs):
-    # 按文件名（<uuid>.jsonl）在 projects 下找；可能有多份（桌面应用分叉会复制历史），
-    # 优先回 cwd 落在已登记工作区里的那份；一份都没有可登记的 = None（调用方拒）
+    # 可能有多份（桌面应用分叉会复制历史）：优先回 cwd 落在已登记工作区里的那份
     projects = os.path.join(home, ".claude", "projects")
     fallback = None
     try:
@@ -1643,7 +1529,6 @@ def find_session_file(home, sid, registered_dirs):
 
 
 def ledger_turns(home, sid):
-    # 这条会话的账本回合（kind=start，带 by / t / 提示词前 80 字），给主进程把回合对用户消息上。
     # 尾部窗口与 ledger_owner_ids 同一个：老回合可能出窗，宁缺毋错
     path = os.path.join(shared_dir(home), "ledger.jsonl")
     people = read_names(home)
@@ -1677,9 +1562,7 @@ def ledger_turns(home, sid):
 
 
 def cmd_transcript(args):
-    # 只读：回从 offset 起的完整行（不切半行）、新偏移、文件大小、活着的回合、账本回合。
-    # 会话文件必须属于某个已登记的共享工作区（按记录里的 cwd 归属，与 list 同一口径）。
-    # 带 mirror 的是本机会话的只读副本：走 cmd_mirror_transcript，不碰 ~/.claude
+    # 会话文件必须属于某个已登记的共享工作区（按记录里的 cwd 归属，与 list 同一口径）。带 mirror 的走副本，不碰 ~/.claude
     if "mirror" in args:
         return cmd_mirror_transcript(args)
     sid = args.get("sessionId")
@@ -1692,9 +1575,7 @@ def cmd_transcript(args):
     registered = [entry["dir"] for entry in read_workspaces(home)]
     path, cwd = find_session_file(home, sid, registered)
     if path is None:
-        # 刚发话的新会话：claude 起来了但还没写出会话文件（窗口通常几百毫秒）。
-        # 账本里有它 60 秒内的 start 记录就回空记录 + 活回合，让界面直接看到「在跑」，
-        # 而不是闪一下「读不出来」；超过窗口或没有账本记录才是真没有
+        # 刚发话的新会话还没写出会话文件（通常几百毫秒）：账本里有它 60 秒内的 start 就回空记录 + 活回合，不闪「读不出来」
         turns = ledger_turns(home, sid)
         latest = turns[-1] if turns else None
         if offset == 0 and latest is not None and time.time() * 1000 - latest["t"] < 60_000:
@@ -1776,7 +1657,7 @@ def cmd_tail(args):
     with open(path, "rb") as handle:
         handle.seek(offset)
         data = handle.read(MAX_TAIL_READ)
-    # done = 回合结束了（pid 文件没了，或里面的进程死了——被 SIGKILL 的包装进程来不及删 pid 文件）
+    # done = pid 文件没了，或里面的进程死了（被 SIGKILL 的包装进程来不及删 pid 文件）
     done = True
     try:
         with open(os.path.join(runs, turn_id + ".pid"), "r", encoding="utf-8") as handle:
@@ -1786,8 +1667,6 @@ def cmd_tail(args):
     return {"data": data.decode("utf-8", "replace"), "offset": offset + len(data), "done": done, "size": size}
 
 
-# ---- follow：保持一条 ssh 连接，跟一条会话（长驻，一行一个 JSON 事件） ----
-#
 # 输出（stdout 一行一个 JSON，每行立刻写出，不经缓冲）：
 #   {"kind":"hello","offset","size","pid","live","turns"}  开跟（live = 此刻活着的回合或 null）
 #   {"kind":"lines","from","offset","lines":[...]}          会话文件新的完整行（from = 这批起点偏移）
@@ -1799,22 +1678,15 @@ def cmd_tail(args):
 #   {"kind":"bye","reason":"idle"}                           空闲上限到了，正常退出（客户端重连）
 #   {"kind":"error","code","message"}                        出错退出（not-found / forbidden / invalid …）
 #
-# 回合输出里的逐字事件（claude -p --output-format stream-json --verbose --include-partial-messages）：
-#   {"type":"stream_event","event":{...},"parent_tool_use_id":null,"session_id","uuid"}
-#   event 是 Anthropic 流式 API 的原始事件：message_start（message.id）/ content_block_start
-#   （content_block.type = text | thinking | tool_use）/ content_block_delta（delta.type = text_delta 带
-#   text、thinking_delta 带 thinking、input_json_delta 带 partial_json）/ content_block_stop /
-#   message_delta / message_stop。出处：code.claude.com/docs/en/agent-sdk/streaming-output
-#   （「StreamEvent reference」「Message flow」两节，2026-12-05 读）与 docs/en/headless 的
-#   「Stream responses」。子智能体的逐字增量不转发（文档原话），parent_tool_use_id 非空的一律跳过。
+# 回合输出里的逐字事件是 stream_event，event 是 Anthropic 流式 API 的原始事件（message_start / content_block_start /
+#   content_block_delta / content_block_stop / message_delta / message_stop）。子智能体的（parent_tool_use_id 非空）跳过。
 #   解析是宽容的：不认识的事件、坏行一律跳过，绝不因形状不对中断跟随。
 #
 # 回合结束只认回合进程退出（live_turn 变成 None）：被 stop 过的会话再 --resume，一次运行会先吐一个
 # num_turns=0 的空 result、再跑真正的提示词吐第二个 result，拿第一个 result 当结束是错的。
 #
-# 不留孤儿：ssh 没有 TTY 时远端进程收不到 SIGHUP。这里把「睡」换成 select 等 stdin——客户端断开
-# （本机 kill ssh、网络断、Orbita 崩溃）sshd 关掉通道，stdin 立刻读到 EOF，当场退出；stdout 写不进去
-# （EPIPE）也退出；心跳保证最迟 15 秒内会写一次。另有空闲上限（默认 30 分钟毫无变化）正常退出。
+# 不留孤儿：ssh 没有 TTY 时远端进程收不到 SIGHUP，所以用 select 等 stdin 而不是睡：客户端断开时 stdin 读到 EOF 当场退出；
+# 心跳保证最迟 15 秒内写一次，写不进去（EPIPE）也退出。
 
 FOLLOW_LINES_BATCH = 524288
 FOLLOW_MAX_LINE = 33554432
@@ -1838,7 +1710,6 @@ def follow_emit(obj):
 
 
 def follow_wait(timeout, watch_stdin):
-    # 等 timeout 秒；顺带看 stdin：读到 EOF = 客户端断了
     if not watch_stdin:
         time.sleep(timeout)
         return
@@ -1875,8 +1746,7 @@ def follow_live_out(live, home):
 
 
 def follow_read_lines(path, offset):
-    # 从 offset 读完整行，一批最多约 512KB；单行超过批量就一直读到它的换行（上限 32MB，
-    # 超了当坏行跳过——不然偏移永远卡在它前面）。回 (lines, new_offset)，半行留给下次
+    # 单行超过批量就一直读到它的换行（上限 32MB，超了当坏行跳过——不然偏移永远卡在它前面）
     with open(path, "rb") as handle:
         handle.seek(offset)
         data = handle.read(FOLLOW_LINES_BATCH)
@@ -1899,7 +1769,7 @@ def follow_read_lines(path, offset):
 
 
 def follow_ndjson_events(turn, raw_lines, out):
-    # 回合输出的完整行 → 逐字增量（同一块的连续片段并成一条，重放整轮时行数少很多）
+    # 同一块的连续片段并成一条：重放整轮时行数少很多
     for raw in raw_lines:
         try:
             obj = json.loads(raw.decode("utf-8", "replace"))
@@ -1960,7 +1830,6 @@ def follow_ndjson_events(turn, raw_lines, out):
 
 
 def follow_drain_ndjson(turn, limit):
-    # 读回合输出的新完整行，回逐字增量列表；文件还没有（刚起）就什么都不做
     out = []
     try:
         with open(turn["path"], "rb") as handle:
@@ -2004,7 +1873,6 @@ def cmd_follow(args):
     runs = os.path.join(shared_dir(home), "runs", sid)
 
     def locate():
-        # 与 transcript 同一口径：会话必须属于已登记的共享工作区
         registered = [entry["dir"] for entry in read_workspaces(home)]
         found, cwd = find_session_file(home, sid, registered)
         if found is not None and workspace_of(cwd, registered) is None:
@@ -2022,7 +1890,7 @@ def cmd_follow(args):
     if path is not None:
         size = os.path.getsize(path)
         if offset > size:
-            offset = size  # 与 transcript 同：文件只追加
+            offset = size
     elif offset != 0:
         offset = 0
     ledger_sig = follow_ledger_sig(home)
@@ -2040,7 +1908,6 @@ def cmd_follow(args):
         emitted = False
         # 先看回合活没活：活着的判定早于读会话文件，回合结束前写下的行一定在本轮读到
         live = live_turn(home, sid)
-        # 1. 会话文件
         if path is None and now - last_locate >= 1:
             last_locate = now
             path = locate()
@@ -2062,7 +1929,6 @@ def cmd_follow(args):
                     emitted = True
                 offset = new_offset
                 last_change = now
-        # 2. 账本（谁发的话）与名册（叫什么）：文件变了才重读
         sig = follow_ledger_sig(home)
         if sig != ledger_sig:
             ledger_sig = sig
@@ -2072,7 +1938,6 @@ def cmd_follow(args):
                 follow_emit({"kind": "ledger", "turns": turns})
                 emitted = True
                 last_change = now
-        # 3. 回合：结束（进程没了或换了一轮）→ 读完剩下的输出再报结束；开始 → 从头重放它的输出
         live_id = clean_str(live.get("turnId"), 40) if live is not None else None
         if turn is not None and live_id != turn["turnId"]:
             for event in follow_drain_ndjson(turn, 1 << 30):
@@ -2096,7 +1961,6 @@ def cmd_follow(args):
             if events:
                 emitted = True
                 last_change = now
-        # 4. 心跳 / 空闲上限
         if emitted:
             last_emit = now
         elif now - last_emit >= heartbeat:
@@ -2109,8 +1973,7 @@ def cmd_follow(args):
 
 
 def run_follow(args):
-    # follow 不走一行 JSON 的协议：出错也是一个事件行；对端断了安静退出（不写 traceback）。
-    # 带 mirror 的跟一条本机会话的只读副本（cmd_mirror_follow）
+    # follow 不走一行 JSON 的协议：出错也是一个事件行；对端断了安静退出（不写 traceback）
     try:
         if "mirror" in args:
             cmd_mirror_follow(args)
@@ -2131,11 +1994,7 @@ def run_follow(args):
     os._exit(0)
 
 
-
-# ---- 本机会话的只读副本：mirrors/（2026-12-19） ----
-#
-# 主人把本地工作区共享到这台互联电脑上的一个共享工作区，主人的 Orbita 把那个工作区里的会话记录（逐行改写过）传上来。
-# 布局与读者的规矩在客户端 src/shared/cloud-mirror.ts 的文件头，这里是写的一半：
+# 本机会话的只读副本（mirrors/）的写的一半；读者的规矩在客户端 src/shared/cloud-mirror.ts 的文件头：
 #
 #   mirrors/.trash/<linkId>-<随机>/          正在删的关联
 #   mirrors/<linkId>/link.json               {linkId, cloudWorkspaceId, ownerId, client, createdAt, aliveAt, running}
@@ -2144,18 +2003,15 @@ def run_follow(args):
 #   mirrors/<linkId>/sessions/<sid>.g<generation>.jsonl   只追加；超出 meta.bytes 的部分视为未提交
 #   mirrors/<linkId>/sessions/<sid>.part              换代上传的暂存
 #
-# 提交协议：记录先写进日志并 fsync，再原子替换 meta——替换那一刻即提交。meta 里同时记云端字节数 bytes 与主人本地的
-# 续传游标 source（同一次替换落下）：一次推送在这里提交了、回执却没回到客户端，客户端重来时带着旧的 expect，拿到
-# conflict 与新的 meta，从新的 source.bytes 往后算——已经上来的不会再上一遍，也不会乱序。提交前崩溃留在日志末尾的
-# 半截，下一次 append 先截到 meta.bytes 再写；读者也从不读过 bytes。
+# 提交协议：记录先写进日志并 fsync，再原子替换 meta——替换那一刻即提交。meta 里同一次替换落下云端字节数 bytes 与主人本地的
+# 续传游标 source：回执没回到客户端时，客户端带着旧的 expect 拿到 conflict 与新的 meta，从新的 source.bytes 往后算，不重复也不乱序。
+# 提交前崩溃留在日志末尾的半截，下一次 append 先截到 meta.bytes；读者从不读过 bytes。
 #
-# 一个关联只有一个写者（主人的那台 Orbita，客户端自己串行），所以锁按关联一把（link.lock），不按会话分：
-# 少一批锁文件，也没有「删锁文件时另一个进程正拿着它」的竞态。助手从不解析记录内容：只做字节追加、长度与 sha256 校验。
-# 写入要求名册里有这个人（require_identity，同起回合 / 登记工作区）；删副本、删关联不要求（删自己的东西不该被名册拦住），
-# 但关联必须是这个 id 的（防手误碰了别人的关联——能登录这台互联电脑的人本来就能改这些文件，这不是安全边界）。
+# 一个关联只有一个写者（主人的那台 Orbita），所以锁按关联一把（link.lock）：没有「删锁文件时另一个进程正拿着它」的竞态。
+# 助手从不解析记录内容。删副本、删关联不要求名册里有这个人（删自己的东西不该被名册拦住），但关联必须是这个 id 的——
+# 防手误，不是安全边界。
 
-# 一次推送的数据体上限。客户端一批至多约 12 MiB（4 MiB 凑批 + 一步：≤2 MiB 的整行或单独一行；一行改写后不超过 8 MiB，
-# 超了换占位行——main/remote/mirror-transform.ts），所以正常客户端永远碰不到它
+# 正常客户端一批至多约 12 MiB（见 mirror-transform.ts），碰不到这个上限
 MIRROR_MAX_STDIN = 16 * 1024 * 1024
 MIRROR_MAX_ITEMS = 500
 MIRROR_MAX_RUNNING = 200
@@ -2282,7 +2138,6 @@ def read_session_meta(directory, sid):
 
 
 def remove_session_files(directory, sid, keep=None):
-    # 这条副本除 meta 外的全部文件（各代日志、暂存、残留的临时 meta）；keep = 留下的那一个文件名
     sessions = os.path.join(directory, "sessions")
     try:
         names = os.listdir(sessions)
@@ -2297,14 +2152,14 @@ def remove_session_files(directory, sid, keep=None):
 
 
 def new_generation(meta):
-    # 换代 +1；新建的副本从互联电脑钟的毫秒数起——删了又传的同一条会话不会复用旧的代号（读者据此知道不是同一份的延续）
+    # 新建的副本从互联电脑钟的毫秒数起：删了又传的同一条会话不会复用旧的代号
     if meta is not None:
         return meta["generation"] + 1
     return max(1, now_ms())
 
 
 def with_archived(meta, archived):
-    # 归档标记（2026-12-19）：只有 true 才写，缺席 = 没归档（老客户端写的副本都缺席）。日志不动，只改 meta
+    # 归档标记：只有 true 才写，缺席 = 没归档。日志不动，只改 meta
     updated = dict(meta)
     updated.pop("archived", None)
     if archived:
@@ -2328,7 +2183,6 @@ def mirror_meta(item, generation, nbytes, changed_at, now):
 
 
 def parse_mirror_item(raw):
-    # 推送里的一条：形状不对整批拒（invalid），什么都不写
     if not isinstance(raw, dict):
         raise HelperError("invalid", "item must be an object")
     sid = raw.get("sessionId")
@@ -2440,7 +2294,6 @@ def mirror_apply(directory, item, data, now):
 
 
 def cmd_mirror_link(args):
-    # 建关联（共享）：目标共享工作区必须在名单里；同一个 linkId 已在且是同一个人、同一个目标 = 幂等成功
     home = os.path.expanduser("~")
     link_id = require_link_id(args)
     ws_id = args.get("cloudWorkspaceId")
@@ -2474,7 +2327,6 @@ def cmd_mirror_link(args):
 
 
 def cmd_mirror_state(args):
-    # 关联与它下面每条副本的 meta（不读日志）；targetMissing = 目标共享工作区已不在名单里
     home = os.path.expanduser("~")
     link_id = require_link_id(args)
     sweep_mirror_trash(home)
@@ -2505,8 +2357,7 @@ def cmd_mirror_state(args):
 
 
 def cmd_mirror_push(args, data):
-    # 一批推送：先整批校验（形状、总长、逐段 sha256），有一处不对整批拒、什么都不写；再持 link.lock 逐条落盘，
-    # 最后盖 link.json 的 aliveAt 与 running。items 为空 = 心跳
+    # 先整批校验，有一处不对整批拒、什么都不写；再持 link.lock 逐条落盘。items 为空 = 心跳
     home = os.path.expanduser("~")
     link_id = require_link_id(args)
     owner = require_identity(home, args)["id"]
@@ -2546,7 +2397,7 @@ def cmd_mirror_push(args, data):
 
 
 def cmd_mirror_remove(args):
-    # 删几条副本：先删 meta（对读者立刻消失）再删日志与暂存；不在算成功
+    # 先删 meta（对读者立刻消失）再删日志与暂存；不在算成功
     home = os.path.expanduser("~")
     link_id = require_link_id(args)
     owner = require_person_id(args)
@@ -2571,7 +2422,7 @@ def cmd_mirror_remove(args):
 
 
 def cmd_mirror_unlink(args):
-    # 删整个关联（停止共享）：持 link.lock 把目录整个改名进 .trash（读者立刻看不到），再递归删。不在算成功
+    # 持 link.lock 把目录整个改名进 .trash（读者立刻看不到），再递归删
     home = os.path.expanduser("~")
     link_id = require_link_id(args)
     owner = require_person_id(args)
@@ -2591,11 +2442,8 @@ def cmd_mirror_unlink(args):
     return {"deleted": True, "existed": True}
 
 
-# ---- 副本的读的一半：list 的 mirrors、transcript / follow 的 mirror 分支（2026-12-19） ----
-#
-# 读者的规矩照 src/shared/cloud-mirror.ts 的文件头：只信 meta；读那一代日志的前 meta.bytes 字节；日志打不开（ENOENT）=
-# 读 meta 与打开之间换了代或删了，回去重读 meta，至多 5 次，仍不成按「暂时读不到」处理；meta 不在 = 副本不在；
-# link.json 不在 = 关联不在。读者不拿锁、从不写这棵树。
+# 读者的规矩（同 src/shared/cloud-mirror.ts）：只信 meta；读那一代日志的前 meta.bytes 字节；日志打不开（ENOENT）= 换了代，
+# 回去重读 meta，至多 5 次。读者不拿锁、从不写这棵树。
 #
 # mirrors/ 能登录这台互联电脑的人谁都能写（没有 ACL），所以这里读到的一切都当不可信：
 # - 路径只由校验过的 linkId / 小写 UUID / 整数代号拼出来，不用文件里的任何字符串拼路径；
@@ -2603,7 +2451,7 @@ def cmd_mirror_unlink(args):
 #   软链出不了 mirrors/，FIFO / 设备文件不会把助手卡死；
 # - link.json / meta 有大小上限，字段逐个校验，不对就当这条不在（列表里不出现；打开时回 unreadable）；
 # - 一次 list 扫的关联数、每个共享工作区扫的 meta 数有上限；一条副本的总字节数有上限（超了不读，回 too-large）；
-# - 助手从不解析日志内容，只按 meta.bytes 截、按换行切；内容由客户端当不可信数据校验（main/remote/mirror-read.ts）。
+# - 助手从不解析日志内容，只按 meta.bytes 截、按换行切；内容由客户端当不可信数据校验。
 # list 只读 link.json 与 meta，从不打开日志。
 
 MIRROR_MAX_JSON = 65536
@@ -2618,7 +2466,6 @@ MIRROR_READ_TRIES = 5
 
 
 def real_dir(path):
-    # 真目录（lstat：软链不算）
     try:
         return stat.S_ISDIR(os.lstat(path).st_mode)
     except OSError:
@@ -2626,7 +2473,6 @@ def real_dir(path):
 
 
 def open_regular(path):
-    # 只读打开一个普通文件：不跟软链、不在 FIFO 上卡住。回 (fd, None) 或 (None, "missing" | "bad")
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -2644,7 +2490,6 @@ def open_regular(path):
 
 
 def read_small_json(path):
-    # link.json / meta：普通文件、不超过 MIRROR_MAX_JSON、是一个 JSON 对象。回 (obj, None) 或 (None, "missing" | "bad")
     fd, problem = open_regular(path)
     if fd is None:
         return None, problem
@@ -2666,7 +2511,6 @@ def read_small_json(path):
 
 
 def file_sig(path):
-    # 变没变的签名（lstat：不跟软链）；不在是 None
     try:
         st = os.lstat(path)
     except OSError:
@@ -2675,7 +2519,6 @@ def file_sig(path):
 
 
 def reader_link(home, link_id):
-    # 一个关联的 link.json（读者口径，同 cloud-mirror.ts 的 parseMirrorLink）。回 (link, None) 或 (None, "missing" | "bad")
     root = mirrors_root(home)
     directory = os.path.join(root, link_id)
     if not real_dir(root) or not real_dir(directory):
@@ -2696,7 +2539,6 @@ def reader_link(home, link_id):
 
 
 def reader_meta(sessions_dir, sid):
-    # 一条副本的 meta（读者用得着的字段，同 parseMirrorSessionMeta 的口径，source 不看）。回 (meta, None) 或 (None, "missing" | "bad")
     raw, problem = read_small_json(os.path.join(sessions_dir, sid + ".meta.json"))
     if raw is None:
         return None, problem
@@ -2728,9 +2570,7 @@ def mirror_format_ok(meta, accept):
 
 
 def list_mirrors(home, ws_ids, people, now):
-    # 每个登记着的共享工作区的副本摘要（只读 link.json 与 meta，不打开日志）。回 {ws_id: [摘要…]}，各自封顶
-    # MAX_SESSIONS_PER_WORKSPACE 条：没归档的在前（新→旧），归档的在后（新→旧）——封顶只会挤掉最旧的归档副本，
-    # 不会因为归档的多就把没归档的挤出去。被挤掉的归档副本还在互联电脑上，只是这次不列（侧栏「已归档 · N」也不数它）
+    # 封顶时没归档的在前、归档的在后（各自新→旧）：封顶只会挤掉最旧的归档副本，不会因为归档的多就把没归档的挤出去
     out = {ws_id: [] for ws_id in ws_ids}
     root = mirrors_root(home)
     if not ws_ids or not real_dir(root):
@@ -2743,13 +2583,13 @@ def list_mirrors(home, ws_ids, people, now):
     links = 0
     for link_id in names:
         if LINK_ID_RE.match(link_id) is None:
-            continue  # .trash、临时文件、乱放的东西
+            continue
         links += 1
         if links > MIRROR_MAX_LINKS_SCANNED:
             break
         link, _problem = reader_link(home, link_id)
         if link is None or link["cloudWorkspaceId"] not in out:
-            continue  # 坏的关联、或目标共享工作区已不在名单里：不给人看
+            continue
         ws_id = link["cloudWorkspaceId"]
         sessions_dir = os.path.join(root, link_id, "sessions")
         if not real_dir(sessions_dir):
@@ -2792,7 +2632,6 @@ def list_mirrors(home, ws_ids, people, now):
 
 
 def require_mirror_ref(args):
-    # transcript / follow 的 mirror 分支的入参：{mirror: {linkId, cloudWorkspaceId}, sessionId（小写 UUID）}
     mirror = args.get("mirror")
     if not isinstance(mirror, dict):
         raise HelperError("invalid", "mirror must be an object")
@@ -2809,8 +2648,7 @@ def require_mirror_ref(args):
 
 
 def mirror_locate(home, link_id, ws_id, sid):
-    # 关联与这条副本的 meta（打开前的校验）：目标共享工作区还在名单里、关联确实指向它、meta 在且像样。
-    # 不在回 not-found（界面说「不再共享」），坏了回 unreadable；返回 (link, sessions_dir, meta)
+    # 不在回 not-found（界面说「不再共享」），坏了回 unreadable
     if ws_id not in cloud_workspace_ids(home):
         raise HelperError("not-found", "the workspace is no longer registered")
     link, problem = reader_link(home, link_id)
@@ -2828,8 +2666,7 @@ def mirror_locate(home, link_id, ws_id, sid):
 
 
 def mirror_open_log(home, link_id, ws_id, sid):
-    # 读者规矩第 1–2 步：读 meta → 打开那一代的日志；ENOENT 回去重读 meta，至多 5 次。
-    # 回 (link, meta, fd)；fd 为 None = 这一阵一直在换代（暂时读不到，下次再读）
+    # fd 为 None = 这一阵一直在换代（暂时读不到，下次再读）
     for _attempt in range(MIRROR_READ_TRIES):
         link, sessions_dir, meta = mirror_locate(home, link_id, ws_id, sid)
         if meta["bytes"] > MIRROR_MAX_COPY_BYTES:
@@ -2843,8 +2680,7 @@ def mirror_open_log(home, link_id, ws_id, sid):
 
 
 def mirror_read_lines(fd, offset, end, batch):
-    # 第 3 步：从已打开的句柄读 [offset, end) 里的完整行，一批至多 batch 字节（单行超过就一直读到它的换行，至多
-    # MIRROR_MAX_LINE，再长的当坏行跳过）。回 (lines, new_offset, short)；short = 文件比 meta.bytes 短（不该发生）
+    # 单行超过 batch 就一直读到它的换行（至多 MIRROR_MAX_LINE，再长的当坏行跳过）。short = 文件比 meta.bytes 短（不该发生）
     if offset >= end:
         return [], offset, False
     data = b""
@@ -2863,7 +2699,6 @@ def mirror_read_lines(fd, offset, end, batch):
         if position >= end:
             return [], offset, False  # 提交的一段不以换行结尾：不该发生，等下次
         if len(data) > MIRROR_MAX_LINE:
-            # 疯掉的单行：跳到它的换行之后（或读到 end 为止）
             while position < end:
                 chunk = os.pread(fd, min(batch, end - position), position)
                 if not chunk:
@@ -2902,8 +2737,7 @@ def mirror_state_out(link, meta, now):
 
 
 def cmd_mirror_transcript(args):
-    # transcript 的 mirror 分支：回 [offset, meta.bytes) 里的完整行（一次至多约 2 MiB）。
-    # 客户端带着上次的 generation；代号变了（主人那边整份换过）从 0 读，回 reset。不认得的格式不传内容
+    # 代号变了（主人那边整份换过）从 0 读，回 reset。不认得的格式不传内容
     link_id, ws_id, sid = require_mirror_ref(args)
     offset = args.get("offset")
     want = args.get("generation")
@@ -2982,7 +2816,6 @@ def cmd_mirror_follow(args):
             sigs = current
             dirty = True
         if dirty:
-            # 关联 / 副本 / 名单变了：按读者规矩重读（不在了 = not-found，跟随结束）
             link, meta, fd = mirror_open_log(home, link_id, ws_id, sid)
             if not mirror_format_ok(meta, accept):
                 if fd is not None:
@@ -3012,7 +2845,7 @@ def cmd_mirror_follow(args):
                         offset = new_offset
                         emitted = True
                     if offset < meta["bytes"]:
-                        dirty = True  # 还有没读完的（一批放不下）：下一拍接着
+                        dirty = True
                 finally:
                     os.close(fd)
                 next_state = mirror_state_out(link, meta, now_ms())
@@ -3050,7 +2883,7 @@ def system_claudes():
 
 
 def find_claude(home, configured):
-    # 只看路径存在且可执行，绝不运行它（连 --version 也不跑：今天一次裸跑清空过一份凭据）
+    # 只看路径存在且可执行，绝不运行它（连 --version 也不跑：一次裸跑清空过一份凭据）
     candidates = [configured] + [os.path.join(home, rel) for rel in CLAUDE_CANDIDATES_REL] + [shutil.which("claude")]
     return first_executable(candidates + system_claudes())
 
@@ -3070,14 +2903,9 @@ def path_with_system_dirs(current):
 
 
 def login_dir_state(directory, now_ms):
-    # 只读出「有没有非空的令牌、过期时间」：令牌本身绝不出这个函数（不回传、不写日志）。
-    # .credentials.json 形如 {"claudeAiOauth": {"accessToken", "refreshToken", "expiresAt"}}；
-    # expiresAt 是访问令牌的到期时刻（一小时级），有刷新令牌时 claude 会自己续。三态（契约 CloudLoginState）：
-    # - usable：有刷新令牌（到期时刻看不出，null），或访问令牌没到期；
-    # - expired：只有访问令牌、且已过到期时刻——文件明确说过期了；
-    # - unknown：没有文件 / 读不了 / 没有 claudeAiOauth / 令牌被清空 / 看不出到期。登录不一定在这个文件里：
-    #   macOS 存在钥匙串，也可以是 ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、apiKeyHelper 等
-    #   （code.claude.com/docs/en/iam「Credential management」「Authentication precedence」），看不出不等于没登录
+    # 令牌本身绝不出这个函数（不回传、不写日志）。expiresAt 是访问令牌的到期时刻（一小时级），有刷新令牌时 claude 会自己续：
+    # - usable：有刷新令牌，或访问令牌没到期；expired：只有访问令牌、且已过期；
+    # - unknown：其余。登录不一定在这个文件里（macOS 钥匙串、ANTHROPIC_API_KEY、apiKeyHelper 等），看不出不等于没登录
     path = os.path.join(directory, ".credentials.json")
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -3106,9 +2934,7 @@ SETTINGS_MAX_BYTES = 1 << 20
 
 
 def retention_of(directory):
-    # Claude Code 的会话保留天数：登录目录 settings.json 里的 cleanupPeriodDays。只读。
-    # 正整数 = 写明的天数；"default" = 文件或键不在（Claude Code 默认 30 天）；
-    # "unknown" = 读不了 / 太大 / 不是合法 JSON / 顶层不是对象 / 值不是正整数（布尔不算整数）
+    # "default" = 文件或键不在（Claude Code 默认 30 天）；"unknown" = 读不了 / 不合法 / 值不是正整数（布尔不算）
     path = os.path.join(directory, "settings.json")
     try:
         with open(path, "rb") as handle:
@@ -3133,11 +2959,7 @@ def retention_of(directory):
     return value
 
 
-# ---- 这台机器跑什么系统（2026-12-24，只用来显示列表行上的系统图标，不拿它分支任何行为） ----
-#
-# 只认看得准的：platform.system()（uname 的系统名）与 sys.platform；鸿蒙另认 /etc/os-release 的 ID（openharmony / harmonyos），
-# 以及系统名本身叫 HarmonyOS / OpenHarmony / OHOS 的。都对不上就是 unknown，不猜。
-# 客户端只认 linux / macos / windows / harmony / unknown 五个值，别的一律当 unknown
+# 只用来显示系统图标，不拿它分支任何行为。只认看得准的，都对不上就是 unknown，不猜；客户端只认 linux / macos / windows / harmony / unknown
 
 HARMONY_NAMES = ("harmonyos", "openharmony", "ohos")
 
@@ -3177,8 +2999,6 @@ def this_os():
 
 
 def cmd_probe(args):
-    # 「测试连接」：名册里的我与全体（带标记）、家目录、claude 在不在、可用的 Claude Code 登录目录候选。不跑 claude；
-    # 只读，例外是名册上补记（read_members）：没记过管理员的补一位、我报来的公钥还没记在我名下的记上
     home = os.path.expanduser("~")
     now_ms = int(time.time() * 1000)
     configured_claude = clean_str(args.get("claudePath"), 512)
@@ -3206,9 +3026,8 @@ def cmd_probe(args):
         entry = login_dir_state(candidate, now_ms)
         entry["retention"] = retention_of(candidate)
         dirs.append(entry)
-    # 推荐顺序：usable → unknown → expired。同为 usable 时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；
-    # 同为 unknown 时 ~/.claude 在前：不设 CLAUDE_CONFIG_DIR 的 claude 就用它（钥匙串的默认条目、它 settings.json 里的
-    # apiKeyHelper 都跟着它）；其余保持候选顺序（配置的 → Orca 的 profile → ~/.claude）
+    # 推荐顺序：usable → unknown → expired；同为 usable 时到期晚的在前（看不出到期 = 有刷新令牌，排最前）；
+    # 同为 unknown 时 ~/.claude 在前：不设 CLAUDE_CONFIG_DIR 的 claude 就用它（钥匙串的默认条目、apiKeyHelper 都跟着它）
     order = {id(entry): index for index, entry in enumerate(dirs)}
     rank = {"usable": 0, "unknown": 1, "expired": 2}
     default_dir = os.path.realpath(os.path.join(home, ".claude"))
@@ -3235,13 +3054,9 @@ def cmd_probe(args):
     }
 
 
-# ---- 邀请同事：把同事的公钥追加到这个账号的 authorized_keys（2026-12-21） ----
-#
-# 客户端（renderer 与主进程）已经按 parsePublicKey 校验过、交来规范的一行；这里再按同一条校验一遍（过了 ssh 边界都当不可信）：
-# 认的类型、标准 base64 且解出来的字段数与类型对得上、注释只含安全字符；带选项前缀、私钥、多行、控制字符一律拒。
-# 写法：~/.ssh 不在就建（700），authorized_keys 不在就建（600）；在的不改权限。只追加、不重写不重排，flock 串行；
-# 已经有这把钥（按「类型 本体」比，不管注释、不管前面的选项；# 开头的注释行不算）就什么都不写，回 added=false。
-# 末尾没有换行先补一个，免得新钥接在上一把的行尾。只用默认的 ~/.ssh/authorized_keys（sshd 的 AuthorizedKeysFile 改过的不管）
+# 客户端校验过，这里再按同一条校验一遍（过了 ssh 边界都当不可信）：带选项前缀、私钥、多行、控制字符一律拒。
+# 只追加、不重写不重排，flock 串行；已经有这把钥（按「类型 本体」比）就什么都不写。末尾没有换行先补一个。
+# 只用默认的 ~/.ssh/authorized_keys（sshd 的 AuthorizedKeysFile 改过的不管）
 
 PUBLIC_KEY_FIELDS = {
     "ssh-ed25519": 2,
@@ -3276,7 +3091,6 @@ def key_fields(blob):
 
 
 def clean_public_key(value):
-    # 规范的一行「类型 本体[ 注释]」，单个空格隔开；不合格回 None，合格回 (类型, 本体, 原行)
     if not isinstance(value, str) or len(value) > MAX_PUBLIC_KEY:
         return None
     if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in value):
@@ -3366,11 +3180,8 @@ def cmd_authorize_key(args):
         os.close(fd)
 
 
-# ---- 这台互联电脑自己的主机密钥指纹（邀请消息里给同事核对，2026-12-21） ----
-#
-# 读 sshd 的主机公钥（/etc/ssh/ssh_host_*_key.pub，本来就是谁都能读的），算出与 ssh 显示的同一种 SHA256 指纹。
-# 按新客户端第一次连时 OpenSSH 默认会选的顺序排：ed25519 → ecdsa（256 / 384 / 521）→ rsa。
-# sshd_config 里 HostKey 指到别处的不管（读不到就是空，邀请消息里不写指纹）。只读，不经网络
+# sshd 的主机公钥（/etc/ssh/ssh_host_*_key.pub）的 SHA256 指纹，按 OpenSSH 新客户端默认会选的顺序排：ed25519 → ecdsa → rsa。
+# sshd_config 里 HostKey 指到别处的不管（读不到就是空，邀请消息里不写指纹）
 
 SSH_HOST_KEY_DIR = "/etc/ssh"
 HOST_KEY_ORDER = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"]
@@ -3401,13 +3212,10 @@ def cmd_host_keys(args):
     return {"keys": [{"type": key_type, "fingerprint": found[key_type]} for key_type in HOST_KEY_ORDER if key_type in found]}
 
 
-# ---- 线路：同事怎么连到这台（~/.orbita-shared/route.json） ----
-#
-# {"route": {"kind": "direct" | "tailscale" | "relay", "address": "<同事用的 ssh 地址>",
-#            "relay": {"host", "port", "account"}（只有 relay）, "setBy": "<id>", "updatedAt": ms}}。
-# 单独一个文件：名册怎么改都碰不到它。只有管理员能定（require_manager，同 mark-set 的口径）。这些值会被拼进给人复制的命令，
-# 读写两头都按同一份白名单收（与客户端 shared/remote-setup.ts 一致），读到不合格的当没定。
-# 中转站的地址由这里拼：<这个账号的登录名>@<中转站>:<端口>——同事连中转站的那个端口，登录的还是这个账号。
+# ~/.orbita-shared/route.json = {"route": {"kind": "direct" | "tailscale" | "relay", "address": "<同事用的 ssh 地址>",
+#   "relay": {"host", "port", "account"}（只有 relay）, "setBy": "<id>", "updatedAt": ms}}。单独一个文件：名册怎么改都碰不到它。
+# 这些值会被拼进给人复制的命令：读写两头都按同一份白名单收（与客户端 shared/remote-setup.ts 一致），读到不合格的当没定。
+# relay 的地址是 <这个账号的登录名>@<中转站>:<端口>：同事连中转站的那个端口，登录的还是这个账号。
 
 ROUTE_KINDS = ("direct", "tailscale", "relay")
 RELAY_HOST_RE = re.compile(r"^(?!-)[A-Za-z0-9.-]{1,253}\Z")
@@ -3452,7 +3260,6 @@ def clean_relay(raw):
 
 
 def clean_route(raw):
-    # 一条线路（读自磁盘）：合格的回 {"kind", "address"[, "relay"]}，其余 None
     if not isinstance(raw, dict) or raw.get("kind") not in ROUTE_KINDS or not is_ssh_address(raw.get("address")):
         return None
     route = {"kind": raw["kind"], "address": raw["address"]}
@@ -3485,7 +3292,6 @@ def login_name():
 
 
 def cmd_route_set(args):
-    # 定线路：点的人要在名册里、而且此刻是管理员。direct / tailscale 带同事用的地址；relay 带中转站三样，地址在这里拼
     home = os.path.expanduser("~")
     me = require_identity(home, args)
     raw = args.get("route")
@@ -3525,23 +3331,18 @@ def cmd_route_set(args):
     return {"route": route}
 
 
-# ---- 留言（2026-12-19）：~/.orbita-shared/notes.jsonl ----
-#
-# 只追加、一行一条记录，在 notes.lock 下写（flock）。0600。写之前若文件末尾不是换行（上一次写到一半被 kill），
-# 先补一个换行：半截行自成一行、读的时候当坏行跳过，不会把下一条粘坏。四种记录：
+# ~/.orbita-shared/notes.jsonl：只追加、一行一条记录，在 notes.lock 下写，0600。写之前若末尾不是换行（上一次写到一半被 kill），
+# 先补一个换行：半截行自成一行、读的时候当坏行跳过。四种记录：
 #   {"v":1,"kind":"note","id":<16 位十六进制>,"ws":<共享工作区 id>,"from":<身份 id>,"to":<身份 id 或 "everyone">,
 #    "text":<去过首尾空白的正文>,"about":<会话 UUID 或 null>,"at":<ms>}
 #   {"v":1,"kind":"state","note":<id>,"state":"open"|"done","by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"retract","note":<id>,"by":<身份 id>,"at":<ms>}
 #   {"v":1,"kind":"compacted","at":<ms>}：压缩后文件的第一行，说明更早的已经丢了
-# 意见：note 记录多一个可选的 "anchor":{"turn","role","text","before","after"}（锚在 about 那条会话的一段原文上）。
-#   只在写给那条会话的主人、about 不为空时收；老助手读到这个字段不认得，照旧当成一条关于那条会话的普通留言。
-#   读的时候锚不合格（手改过文件）只丢锚、不丢留言。
-# 读（fold_notes）：只读文件最后 NOTES_READ_BYTES，坏行跳过；状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效），
-# 撤回的整条不回；最多回最近的 NOTES_MAX_RETURNED 条（整台互联电脑）。读不全（文件更大 / 压缩过 / 超过条数）标 truncated。
-# 界：追加之后文件超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头，临时文件 + rename）——
-# 读者本来就只读最后那一段，看到的不变。撤回只是不再显示：原文留在文件里，直到被压缩掉。
-# 记录里只有身份 id，没有名字：客户端按 list 回的名册现查（改名即变、被移除的人不署名）。
+# note 可带 "anchor":{"turn","role","text","before","after"}（只在写给 about 那条会话的主人时收）；老助手不认得照旧当普通留言；
+#   锚不合格只丢锚、不丢留言。
+# 读只读最后 NOTES_READ_BYTES，状态与撤回按同一条权限规矩再核一次（手写进文件的越权记录不生效）。
+# 追加之后超过 NOTES_COMPACT_BYTES 就在锁里改写成最后 NOTES_READ_BYTES（compacted 行打头）：读者看到的不变。
+# 记录里只有身份 id：客户端按名册现查（改名即变、被移除的人不署名）
 # 留言是给人看的纯文本：本脚本没有任何命令把它交给 claude，客户端也不放进任何会话的上下文。
 
 NOTES_READ_BYTES = 1048576
@@ -3555,8 +3356,7 @@ JS_TRIM = "".join(chr(code) for code in [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA
 
 
 def clean_note_text(value):
-    # 与客户端 noteTextProblem 同一条：去首尾空白后 1–2000 个码点；换行、制表符以外的控制字符（含回车）、
-    # 落单的代理项、改写方向的控制符一律拒。不合格回 None
+    # 与客户端 noteTextProblem 同一条：去首尾空白后 1–2000 个码点；换行、制表符以外的控制字符、落单的代理项、改写方向的控制符一律拒
     if not isinstance(value, str):
         return None
     text = value.strip(JS_TRIM)
@@ -3650,7 +3450,6 @@ def parse_note_record(obj):
 
 
 def fold_notes(home):
-    # 回 (新 → 旧的留言列表, truncated)。文件没有 = 没人留过言
     try:
         with open(notes_path(home), "rb") as handle:
             size = os.fstat(handle.fileno()).st_size
@@ -3704,7 +3503,6 @@ def fold_notes(home):
 
 
 def list_notes(home, known_sig, ws_ids):
-    # list 的留言部分：指纹没变回 unchanged（客户端沿用上一份），变了回这些共享工作区的全部留言
     sig = notes_sig(home)
     if known_sig == sig:
         return {"sig": sig, "unchanged": True}
@@ -3713,7 +3511,6 @@ def list_notes(home, known_sig, ws_ids):
 
 
 def compact_notes(home):
-    # 在 notes.lock 里调：改写成最后 NOTES_READ_BYTES 的整行（compacted 行打头），读者看到的不变
     path = notes_path(home)
     with open(path, "rb") as handle:
         size = os.fstat(handle.fileno()).st_size
@@ -3733,8 +3530,7 @@ def compact_notes(home):
 
 
 def append_note_record(home, build):
-    # build(当前折叠结果 id → 留言) → 要追加的记录（None = 不用写）；在锁里调，权限按锁里那一刻的折叠结果判——
-    # 两个人同时撤回 / 标记，后到的看得见先到的。整行一次 write（锁里，不会与别的客户端交错）+ fsync
+    # 在锁里调，权限按锁里那一刻的折叠结果判：两个人同时撤回 / 标记，后到的看得见先到的
     ensure_dir0700(shared_dir(home))
     path = notes_path(home)
     lockpath = os.path.join(shared_dir(home), "notes.lock")
@@ -3771,7 +3567,6 @@ def require_note_id(args):
 
 
 def cmd_note_post(args):
-    # 作者是调用方的身份（名册里没有 = 没起名，不能留言）；收件人得在名册里、不是自己；工作区得在名单里
     home = os.path.expanduser("~")
     ws = args.get("workspaceId")
     to = args.get("to")
@@ -3816,7 +3611,6 @@ def cmd_note_post(args):
 
 
 def change_note(args, action, record_of):
-    # 标记 / 撤回共用：留言得在（折叠窗口里、没被撤回），调用方得有权（note_may）。refusal：not-found / not-allowed
     home = os.path.expanduser("~")
     nid = require_note_id(args)
     me = require_identity(home, args)["id"]
@@ -3837,7 +3631,6 @@ def cmd_note_mark(args):
     state = args.get("state")
     if state not in ("open", "done"):
         raise HelperError("invalid", "state must be open or done")
-    # 已经是这个状态：不追加（幂等），也不算错
     return change_note(args, "state", lambda note, me: None if note["state"] == state else {"v": 1, "kind": "state", "note": note["id"], "state": state, "by": me, "at": now_ms()})
 
 
@@ -3847,7 +3640,7 @@ def cmd_note_retract(args):
 
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--run":
-        # 回合包装进程（start 派生的脱离终端的子进程）：不进 JSON 协议，退出码即结果
+        # 回合包装进程：不进 JSON 协议，退出码即结果
         if len(sys.argv) != 4:
             sys.exit(2)
         sys.exit(cmd_run(sys.argv[2], sys.argv[3]))
@@ -3870,7 +3663,7 @@ def main():
     if not isinstance(args, dict):
         args = {}
     if cmd == "follow":
-        run_follow(args)  # 长驻、按事件行输出，自己 os._exit
+        run_follow(args)
     commands = {
         "whoami": cmd_whoami,
         "name-set": cmd_name_set,
@@ -3900,7 +3693,6 @@ def main():
         "route-set": cmd_route_set,
     }
     if cmd == "mirror-push":
-        # 数据体是 stdin 里请求那一行之后的全部字节；超上限整批拒
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
         if len(data) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")

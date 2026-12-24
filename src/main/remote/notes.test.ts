@@ -1,8 +1,3 @@
-/**
- * 留言：互联电脑上的助手（note-post / note-mark / note-retract、list 带回的留言）与主进程（RemoteNotesService、
- * source 的解析、本机记的看过）。助手走生产同一条命令路径（本地 shell 执行器扮演 ssh，HOME 是临时目录），
- * 不碰真服务器、不碰本机的 ~/.orbita-shared。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -40,7 +35,6 @@ interface ListData {
   notes: { sig: string; unchanged?: true; items?: ListedNote[]; truncated?: boolean };
 }
 
-/** rig 上起三个人、登记一个共享工作区，回工作区 id */
 async function prepare(rig: TestRig): Promise<string> {
   await nameOnRig(rig, ME, "Alex");
   await nameOnRig(rig, SAM, "Sam");
@@ -129,7 +123,6 @@ describe("助手：发留言", () => {
       assert.equal(await codeOf(helper(rig, "note-post", { ...base, workspaceId: "ws-ffffffffffff" })), "unknown-workspace");
       assert.equal(await codeOf(helper(rig, "note-post", { ...base, workspaceId: "../ws" })), "invalid");
       assert.equal(await codeOf(helper(rig, "note-post", { ...base, about: "../../etc" })), "invalid");
-      // 越界的一条都没写进去：只有那两条 2000 字的
       assert.equal((await listNotes(rig)).notes.items?.length, 2);
     });
   });
@@ -231,7 +224,6 @@ describe("助手：读的界与卫生", () => {
       let data = await listNotes(rig);
       assert.equal(data.notes.items?.length, 300);
       assert.equal(data.notes.truncated, true);
-      // 新 → 旧：最新的在前，最旧的 20 条被截掉
       assert.equal(data.notes.items?.[0]?.id, (319).toString(16).padStart(16, "0"));
       // 每条约 1.2 KB × 1000 条 ≈ 1.2 MiB：只读最后 1 MiB
       await writeFile(join(shared, "notes.jsonl"), Array.from({ length: 1000 }, (_, i) => line(i, "长".repeat(400))).join(""), { mode: 0o600 });
@@ -292,7 +284,6 @@ describe("助手：读的界与卫生", () => {
 describe("助手：意见（带锚的留言）", () => {
   const ANCHOR: NoteAnchor = { turn: 3, role: "assistant", text: "建议用 1% 分位作阈值", before: "建议用训练集内部最近邻距离的", after: "，这样不依赖生成样本。" };
 
-  /** Sam 开了 SESSION：主人记在 owners.json（同助手登记的那一份） */
   async function samOwnsSession(rig: TestRig): Promise<void> {
     await writeFile(join(rig.home, ".orbita-shared", "owners.json"), JSON.stringify({ owners: [{ sessionId: SESSION, id: SAM, at: 1 }] }));
   }
@@ -364,8 +355,6 @@ describe("助手：意见（带锚的留言）", () => {
     });
   });
 });
-
-// ———————————————————— 主进程 ————————————————————
 
 function workspaceWith(ws: string, overrides: Partial<RemoteWorkspace> = {}): RemoteWorkspace {
   return {
@@ -556,7 +545,6 @@ describe("主进程：读到的留言", () => {
     assert.equal(notes.items[1]?.from.name, null);
     assert.equal(notes.items[1]?.from.id, NOBODY);
     assert.deepEqual(workspaceNotes(host, "ws-ffffffffffff", [], 0).items, []);
-    // 被移除的人：留言照样署名，但不在收件人名单里
     const withFormer = workspaceNotes(host, "ws-0123456789ab", [], 0, [{ id: SAM, name: "Sam Lee" }]);
     assert.equal(withFormer.items[0]?.from.name, "Sam Lee");
     assert.deepEqual(withFormer.people, []);
@@ -626,7 +614,6 @@ describe("主进程：看过记在本机", () => {
       const saved = JSON.parse(await readFile(path, "utf8")) as { seen: Record<string, string[]> };
       assert.equal(Object.keys(saved.seen).length, 64);
       assert.equal(saved.seen[seenKey("h1", ME)], undefined);
-      // 坏文件：当全没看过，不抛
       await writeFile(path, "{坏", "utf8");
       const broken = new NotesSeenStore(path);
       await broken.load();
@@ -675,13 +662,11 @@ describe("主进程：看过记在本机", () => {
       assert.equal(pushed.at(-1)?.workspaces[0]?.notes.items[0]?.seen, true);
       const saved = JSON.parse(await readFile(join(dir, "remote-notes-seen.json"), "utf8")) as { seen: Record<string, string[]> };
       assert.deepEqual(saved.seen[seenKey("h1", ME)], ["0123456789abcdef"]);
-      // 下一次同步：带指纹、助手回 unchanged、沿用上一份，看过仍在
       const second = await service.sync();
       assert.equal(sentSigs.at(-1), "1:2:3");
       assert.equal(second?.workspaces[0]?.notes.items[0]?.seen, true);
       assert.equal(second?.workspaces[0]?.notes.items[0]?.text, "看我");
       assert.ok(listCalls >= 2);
-      // 不在快照里的工作区：什么都不做
       await service.markNotesSeen({ host: "本地", workspaceId: "ws-ffffffffffff", noteIds: ["0123456789abcdef"] });
       service.stop();
     } finally {

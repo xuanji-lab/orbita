@@ -1,7 +1,4 @@
-/**
- * 一条路添加互联电脑的 fixture（2026-12-21）：每一种状态都能按 SSH 地址确定地走到，不连网、不碰本机 ~/.ssh；
- * 回的形状与真实一支相同（契约里的 CloudProbe / CloudHostKeyScan / …）。
- */
+/** 每一种状态都能按 SSH 地址确定地走到，不连网、不碰本机 ~/.ssh。 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isCanonicalPublicKey, isHostFingerprint, parsePublicKey, type CloudProbe } from "../../shared/remote-setup.ts";
@@ -76,13 +73,11 @@ test("邀请消息里的指纹 = 同事第一次连那台主机时看到的指�
   fixture.hostKeyTrust(scan.key.token);
   const settings = fixture.add({ name: "newhost", ssh: "dev@newhost", claudeConfigDir: null });
   const id = settings.computers.find((c) => c.ssh === "dev@newhost")?.id ?? "";
-  // 三把（ed25519、ecdsa、rsa），第一次连读出来的是 ed25519 那把；都是规范的指纹、互不相同
   const keys = fixture.hostFingerprints(id);
   assert.deepEqual(keys.map((k) => k.type), ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"]);
   assert.equal(keys[0]?.fingerprint, scan.key.fingerprint);
   assert.ok(keys.every((k) => isHostFingerprint(k.fingerprint)));
   assert.equal(new Set(keys.map((k) => k.fingerprint)).size, 3);
-  // 不同主机，指纹不同
   const other = fixture.hostKeyScan("dev@newhost-2");
   assert.ok(other.ok);
   assert.notEqual(other.key.fingerprint, scan.key.fingerprint);

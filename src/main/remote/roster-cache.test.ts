@@ -30,7 +30,6 @@ describe("本机记着的名册", () => {
       await store.seen("labbox", [SAM], 2000);
       const reopened = new RosterStore({ path });
       assert.deepEqual((await reopened.all()).get("gpubox"), { people: [ALEX, SAM, JORDAN], seenAt: 2000, os: "linux" });
-      // 没探测过的那台：unknown
       assert.equal((await reopened.all()).get("labbox")?.os, "unknown");
       await reopened.remove("gpubox", 3000);
       assert.deepEqual([...(await new RosterStore({ path }).all()).keys()], ["labbox"]);

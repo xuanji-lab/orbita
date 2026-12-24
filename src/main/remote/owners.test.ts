@@ -1,8 +1,3 @@
-/**
- * 会话的主人（助手的 owners.json）：账本再长也丢不了主人；列表的署名与续 / 停的拒绝同一份；
- * 两个人同时新开同一个 id 只有一个主人；用过的 id（命令行开的会话）不能靠「新开」认领。
- * 走生产同一条命令路径（本地 shell 执行器 + 假 claude），HOME 是临时目录。
- */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -41,7 +36,6 @@ async function pushLedgerPastWindow(rig: TestRig): Promise<void> {
   await appendFile(join(shared, "ledger.jsonl"), filler.repeat(count), { mode: 0o600 });
 }
 
-/** 一条摆在 ~/.claude/projects 下的会话文件（命令行 / 别的工具开的样子） */
 async function writeTranscript(projectsRoot: string, sessionId: string, cwd: string): Promise<void> {
   const dir = join(projectsRoot, "-proj");
   await mkdir(dir, { recursive: true });
@@ -49,7 +43,6 @@ async function writeTranscript(projectsRoot: string, sessionId: string, cwd: str
   await writeFile(join(dir, `${sessionId}.jsonl`), `${JSON.stringify(line)}\n`, "utf8");
 }
 
-/** list 里各会话的署名（会话 id → author） */
 async function listedAuthors(rig: TestRig): Promise<Map<string, unknown>> {
   const helperPath = await ensureHelper(rig.exec, "local");
   const data = await callHelper<{ workspaces: { sessions: { id: string; author: unknown }[] }[] }>(rig.exec, "local", helperPath, {
@@ -97,7 +90,6 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
       const projects = join(rig.home, ".claude", "projects");
       for (const sid of [SID_OLD, SID_LOST]) await writeTranscript(projects, sid, workDir);
 
-      // 新开（id 没用过）；开完摆上会话文件，扮演 claude 落盘
       const first = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID_NEW, prompt: "我开的", claudePath, ...ME });
       assert.ok(first.started);
       assert.equal((await stopTurn(rig.exec, "local", { sessionId: SID_NEW, turnId: first.turnId, ...ME })).stopped, true);
@@ -105,8 +97,8 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
 
       const before = await listedAuthors(rig);
       assert.deepEqual(before.get(SID_NEW), ALEX);
-      assert.deepEqual(before.get(SID_OLD), ALEX); // 账本尾窗里有 → 补进 owners.json
-      assert.equal(before.get(SID_LOST), null); // 改版前就出了窗：补不回来
+      assert.deepEqual(before.get(SID_OLD), ALEX);
+      assert.equal(before.get(SID_LOST), null); // 第一个 start 早已出窗：补不回来
 
       await pushLedgerPastWindow(rig); // SID_NEW / SID_OLD 的第一个 start 也出窗了
 
@@ -197,7 +189,7 @@ describe("会话的主人（owners.json，2026-12-19）", () => {
           notOwner,
         );
       }
-      assert.equal((await listedAuthors(rig)).get(SID_TERM), null); // 仍是未署名
+      assert.equal((await listedAuthors(rig)).get(SID_TERM), null);
       const shared = join(rig.home, ".orbita-shared");
       const owners = await readFile(join(shared, "owners.json"), "utf8").catch(() => "");
       assert.ok(!owners.includes(SID_TERM) && !owners.includes(SID_CONFIG), "没登记主人");
@@ -241,7 +233,6 @@ describe("智能体开的会话（交给互联电脑，2026-12-21）", () => {
         args: SAM,
       });
       const sessions = new Map(listed.workspaces.flatMap((workspace) => workspace.sessions.map((session) => [session.id, session] as const)));
-      // 队友（Sam）看列表：署名是 Alex，标着是智能体开的
       assert.deepEqual(sessions.get(SID_AGENT)?.author, ALEX);
       assert.equal(sessions.get(SID_AGENT)?.byAgent, true);
       assert.equal(sessions.get(SID_PLAIN)?.byAgent, undefined);

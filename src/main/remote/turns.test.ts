@@ -40,7 +40,6 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       // start 的 sh（= ssh）已经退出；回合还在跑：tail 立刻读，done 应该是 false
       const early = await tailTurn(rig.exec, "local", { sessionId: SID, turnId, offset: 0 });
       assert.equal(early.done, false);
-      // 轮询到回合结束：输出在 start 返回之后还在长
       let offset = 0;
       let all = "";
       let done = false;
@@ -57,7 +56,6 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       );
       assert.ok(all.includes('"假回复"'));
       assert.ok(all.includes('"result"'));
-      // 假 claude 的 argv：新会话是 --session-id；提示词走 stdin 不进 argv；CLAUDE_CONFIG_DIR 传到了
       const recorded = await readFile(record, "utf8");
       assert.ok(recorded.includes(`--session-id ${SID}`));
       assert.ok(!recorded.includes("你好"));
@@ -94,13 +92,11 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
         ...ME,
       });
       assert.equal(second.started, false);
-      if (!second.started) assert.deepEqual(second.busy, { id: ME.identityId, name: "Alex" }); // 锁文件里写的持有者（名字按名册查）
-      // stop：杀掉进程组（假 claude 还在 sleep 30）
+      if (!second.started) assert.deepEqual(second.busy, { id: ME.identityId, name: "Alex" });
       const stopped = await stopTurn(rig.exec, "local", { sessionId: SID, turnId: first.turnId, ...ME });
       assert.equal(stopped.stopped, true);
       const after = await tailTurn(rig.exec, "local", { sessionId: SID, turnId: first.turnId, offset: 0 });
       assert.equal(after.done, true);
-      // 账本补上 stop；锁放了——可以再起新回合
       const ledger = await readFile(join(rig.home, ".orbita-shared", "ledger.jsonl"), "utf8");
       assert.ok(ledger.includes('"kind": "stop"'));
       const third = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "stop 之后再来", claudePath, ...ME });
@@ -124,13 +120,10 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       const notOwner = (error: unknown): boolean => error instanceof HelperCallError && error.code === "not-owner";
       // Sam 续我的会话：不论有没有回合在跑，都是 not-owner（不是 busy，也不进锁）
       await assert.rejects(startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "替他说", resume: true, claudePath, ...SAM }), notOwner);
-      // Sam 假装「新开」同一个 id：同样拒（已有主人）
       await assert.rejects(startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "替他说", resume: false, claudePath, ...SAM }), notOwner);
-      // Sam 停我的回合：拒，回合还在跑；不带身份的停也拒
       await assert.rejects(stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, ...SAM }), notOwner);
       await assert.rejects(stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, identityId: null }), notOwner);
       assert.equal((await tailTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, offset: 0 })).done, false);
-      // 我（任何一台电脑）停得了
       assert.equal((await stopTurn(rig.exec, "local", { sessionId: SID, turnId: mine.turnId, ...ME })).stopped, true);
       // 未署名的会话（没有主人：命令行 / 别的工具开的）：谁都续不了，我也一样
       const unsigned = "aaaaaaaa-1111-4111-8111-bbbbbbbbbbbb";
@@ -151,7 +144,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       await prepare(rig, workDir);
       const record = join(rig.root, "record.txt");
       const claudePath = await installFakeClaude(rig, record);
-      await ownSessionOnRig(rig, SID, ME.identityId); // 这条是我开的：只有开它的人能续
+      await ownSessionOnRig(rig, SID, ME.identityId);
       const started = await startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "续", resume: true, claudePath, ...ME });
       assert.ok(started.started);
       await waitFor(async () => (await tailTurn(rig.exec, "local", { sessionId: SID, turnId: started.turnId, offset: 0 })).done, 6000, "回合结束");
@@ -183,8 +176,8 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       await expectMode(join(shared, "runs", SID), 0o700);
       await expectMode(join(shared, "ledger.jsonl"), 0o600);
       await expectMode(join(shared, "locks", `${SID}.lock`), 0o600);
-      await expectMode(join(shared, "runs", SID, `${started.turnId}.json`), 0o600); // payload：提示词在里面
-      await expectMode(join(shared, "runs", SID, `${started.turnId}.ndjson`), 0o600); // 回合输出
+      await expectMode(join(shared, "runs", SID, `${started.turnId}.json`), 0o600);
+      await expectMode(join(shared, "runs", SID, `${started.turnId}.ndjson`), 0o600);
       await expectMode(join(shared, "runs", SID, `${started.turnId}.log`), 0o600);
     } finally {
       await rig.cleanup();
@@ -198,7 +191,6 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       const subDir = join(workDir, "子目录");
       await mkdir(subDir, { recursive: true });
       const claudePath = await installFakeClaude(rig, join(rig.root, "record.txt"));
-      // 没登记：拒（独立原因码 unknown-workspace，契约里 send 的失败码之一）
       await assert.rejects(
         startTurn(rig.exec, "local", { dir: workDir, sessionId: SID, prompt: "x", claudePath, ...ME }),
         (error: unknown) => error instanceof HelperCallError && error.code === "unknown-workspace",
@@ -257,7 +249,7 @@ describe("turns（经本地 shell 执行器 + 假 claude，走生产同一条命
       await mkdir(workDir, { recursive: true });
       await prepare(rig, workDir);
       const claudePath = join(rig.fakeBin, "claude");
-      // 回归：包装进程删 pid 文件比 start 第一次看见它还快时，start 曾经报 start-failed
+      // 包装进程删 pid 文件可能比 start 第一次看见它还快
       await writeFile(claudePath, "#!/bin/sh\ncat > /dev/null\nexit 1\n", "utf8");
       await chmod(claudePath, 0o755);
       for (let i = 0; i < 5; i += 1) {

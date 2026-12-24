@@ -1,7 +1,5 @@
 /**
- * 交接的看守的节拍：有在跑的交接时大约每分钟问一次（HandoffService.checkAll），没有就停；
- * 启动、唤醒（powerMonitor resume：睡着时定时器不走）、起了 / 续了一条时立刻或尽快问。
- * 按台的退避在 HandoffService 里（这里每分钟来一次，退避着的那台到点前跳过）。
+ * 唤醒（powerMonitor resume）时要立刻问：睡着时定时器不走。
  * 纯模块：定时器可注入，不 import electron。
  */
 import { HANDOFF_CHECK_MS, type HandoffService } from "./service.ts";
@@ -21,7 +19,6 @@ export class HandoffWatcher {
     timers: { set: (run: () => void, ms: number) => unknown; clear: (handle: unknown) => void } = {
       set: (run, ms) => {
         const handle = setTimeout(run, ms);
-        // 看守的定时器不拦应用退出
         handle.unref();
         return handle;
       },
@@ -33,7 +30,7 @@ export class HandoffWatcher {
     this.clearTimer = timers.clear;
   }
 
-  /** 立刻问一轮（启动 / 唤醒：force 不管退避），问完按「还有没有在跑的」排下一轮 */
+  /** force 不管退避（启动 / 唤醒） */
   kick(force: boolean): void {
     if (this.stopped) return;
     if (this.timer !== null) {
@@ -65,7 +62,6 @@ export class HandoffWatcher {
       });
   }
 
-  /** 起了 / 续了一条：没在排就排上（一分钟后问） */
   ensure(): void {
     if (this.stopped || this.timer !== null || this.running) return;
     this.schedule(HANDOFF_CHECK_MS);

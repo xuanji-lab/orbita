@@ -24,7 +24,7 @@ const GOOD = {
       me: { id: ME_ID, name: "Alex" },
     },
   ],
-  // 改版前的全局自报名：不再读
+  // 旧格式的全局自报名：不再读
   me: { name: "Alex" },
 };
 
@@ -114,13 +114,12 @@ describe("parseRemoteConfig", () => {
   test("每台主机的 me（我在这台互联电脑上的身份）：形状坏了当没起名，主机照留；写回去再读回来一样", () => {
     const parse = (me: unknown) => parseRemoteConfig({ hosts: [{ id: "h", name: "h", ssh: "h", me }] }, () => undefined).hosts[0]?.me;
     assert.equal(parse(undefined), null);
-    assert.equal(parse({ name: "Alex" }), null); // 没有 id
+    assert.equal(parse({ name: "Alex" }), null);
     assert.equal(parse({ id: "claimed:Alex", name: "Alex" }), null); // 不是客户端生成的 id 形状
     assert.equal(parse({ id: ME_ID, name: "" }), null);
     assert.deepEqual(parse({ id: ME_ID, name: " Alex " }), { id: ME_ID, name: "Alex" });
     const config = parseRemoteConfig(GOOD, () => undefined);
     assert.deepEqual(parseRemoteConfig(JSON.parse(serializeRemoteConfig(config)), () => undefined), config);
-    // 全局 me.name 不再写出去
     assert.equal((JSON.parse(serializeRemoteConfig(config)) as Record<string, unknown>)["me"], undefined);
   });
 

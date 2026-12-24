@@ -1,30 +1,12 @@
 /**
- * 远程会话的本机缓存：打开一条看过的互联电脑会话 / 镜像副本时，先把上次看到的内容画出来，再去互联电脑核对（2026-12-19）。
+ * 不存原始行、不存游标：缓存只用来首屏，视图照旧从头向互联电脑读一遍，第一推是整份 reset、把缓存整份换成真的——
+ * 被回退 / 换代 / 截短 / 替换过都不会出现「缓存后面接上不相干的行」。缓存里没有图片数据。
  *
- * 存什么：读路径已经产出、界面已经收到的那份——推给界面的读结果按界面同一套并法（reset 整份替换、否则按 id
- * 覆盖）攒起来的记录与署名，外加「互联电脑最后一次确认它的本机时刻」。不存原始行、不存游标：缓存只用来首屏，
- * 视图照旧从头向互联电脑读一遍（chat-service.ts 的 watch），读到的第一推是整份 reset，把缓存整份换成真的——
- * 被回退 / 换代 / 截短 / 替换过都不会出现「缓存后面接上不相干的行」，也就不需要「缓存的位置还是不是真相的前缀」
- * 这一步确认。图片一律换成「没有同步」的占位（data 空串），缓存里没有图片数据；占位照旧是占位。
- *
- * 落盘：<userData>/remote-view-cache/ 下每条会话一个 JSON（v、键、confirmedAt、records、authors），临时文件 +
- * rename 原子写；按会话去抖（默认 2 秒）在后台写，热路径上不写盘。进程在去抖期间或写到一半没了：盘上是上一份
- * 完整的，或没有；临时文件（*.tmp）从不读，清理时删掉。读到坏的（JSON 坏、版本不认识、键对不上、记录过不了
- * 与镜像副本同一个校验）一律删掉、当没有，不画。
- *
- * 键：（互联电脑 id、目录、会话 id、关联 id 或无）——两台互联电脑、两个工作区、同一会话 id 的镜像与非镜像互不相撞。
  * 文件名 = 互联电脑 id 的摘要 - 目录的摘要 - 整个键的摘要：移除一台互联电脑 / 一个共享工作区时按前缀删，不必逐个解析。
- * 文件里也存着完整的键，读时比对（摘要撞上也不会串）。
+ * 文件里也存着完整的键，读时比对（摘要撞上也不会串）。读到坏的一律删掉、当没有。
  *
- * 上限：单条序列化超过 48 MiB 不缓存（已有的那份删掉）——实测 20 MiB 的会话缓存约同样大小，留一倍余量；再大的
- * 会话本机解析缓存本身就要半秒以上，首屏收益不大。总量 256 MiB，超了按「最近打开」（文件 mtime，读时摸一下）
- * 从最久没打开的删起：够放几个最大的、几百条平常大小的。被删掉 = 下次打开走第一次打开的「读取中」。
- *
- * 已经不在的会话（2026-12-20）：一台互联电脑同步上时，它下面、会话已经不在这份名单里的缓存删掉（pruneHost）——停止共享 /
- * 删掉 / 留在本地的会话，内容不在本机留到下次打开。助手每个工作区至多列 500 条：到了上限的工作区不删（没列出来的
- * 不等于不在）。有人正看着的那条不删（它不在了时自己会收到「不在了」）。
- *
- * 不缓存的：侧栏列表（那是 last-sync.ts）、没打开过的会话（不预取）。
+ * 单条序列化超过 48 MiB 不缓存：再大的会话本机解析缓存本身就要半秒以上，首屏收益不大。
+ * 助手每个工作区至多列 500 条：到了上限的工作区不按名单删（没列出来的不等于不在）。
  */
 import { createHash } from "node:crypto";
 import { readdir, readFile, stat, unlink, utimes } from "node:fs/promises";
@@ -39,9 +21,8 @@ const VERSION = 1;
 const MiB = 1024 * 1024;
 
 export interface ViewCacheKey {
-  /** 互联电脑在 remote.json 里的 id（fixture 下用主机名） */
+  /** fixture 下用主机名 */
   hostId: string;
-  /** 共享工作区在互联电脑上的目录 */
   dir: string;
   sessionId: string;
   /** 镜像副本的关联 id；互联电脑上的 Claude Code 会话是 null */
@@ -50,18 +31,14 @@ export interface ViewCacheKey {
 
 export interface ViewCacheOptions {
   dir: string;
-  /** 去抖：最后一次变化之后多久写盘，默认 2000 */
   debounceMs?: number;
-  /** 单条上限（序列化字节），默认 48 MiB */
   maxEntryBytes?: number;
-  /** 总量上限，默认 256 MiB */
   maxTotalBytes?: number;
   now?: () => number;
 }
 
 type OkResult = Extract<RemoteReadResult, { ok: true }>;
 
-/** 内存里攒着的一条：界面此刻显示的样子 */
 interface Live {
   key: ViewCacheKey;
   records: RemoteRecord[];
@@ -86,7 +63,6 @@ function sameKey(a: unknown, b: ViewCacheKey): boolean {
   );
 }
 
-/** 图片换成「没有同步」的占位：缓存里不留图片数据 */
 function withoutImageData(record: RemoteRecord): RemoteRecord {
   const content: unknown = Reflect.get(record, "content");
   if (!Array.isArray(content) || !content.some((block) => isImageWithData(block))) return record;
@@ -117,7 +93,6 @@ export class ViewCache {
   private readonly maxEntryBytes: number;
   private readonly maxTotalBytes: number;
   private readonly now: () => number;
-  /** 文件名 → 内存里攒着的（有人看着的会话） */
   private readonly live = new Map<string, Live>();
   /** 文件名 → 在写的那一次（读同一条先等它写完，不读到上一份） */
   private readonly writing = new Map<string, Promise<void>>();
@@ -135,10 +110,7 @@ export class ViewCache {
     return `${digest(key.hostId, 16)}-${digest(key.dir, 16)}-${digest(whole, 32)}.json`;
   }
 
-  /**
-   * 读出上次看到的那份，装成一推「先显示缓存」的读结果（reset、带 cached）；没有 / 坏的回 null（坏的顺手删掉）。
-   * 读到就摸一下文件时间：淘汰按「最近打开」
-   */
+  /** 读到就摸一下文件时间：淘汰按「最近打开」 */
   async load(key: ViewCacheKey): Promise<OkResult | null> {
     const file = this.fileOf(key);
     await this.writing.get(file);
@@ -169,7 +141,6 @@ export class ViewCache {
     };
   }
 
-  /** 文件内容 → 一条缓存；版本、键、每条记录（与镜像副本同一个逐字段校验）都对得上才算数 */
   private parse(text: string, key: ViewCacheKey): { confirmedAt: number; records: RemoteRecord[]; authors: RemoteUserAuthor[] } | null {
     let raw: unknown;
     try {
@@ -240,7 +211,6 @@ export class ViewCache {
     if (entry.dirty) void this.write(file, entry);
   }
 
-  /** 把所有还没落盘的现在写完（测试与退出用） */
   async flush(): Promise<void> {
     for (const [file, entry] of this.live) {
       if (entry.timer !== null) clearTimeout(entry.timer);
@@ -250,21 +220,15 @@ export class ViewCache {
     await Promise.all([...this.writing.values()]);
   }
 
-  /** 本机不再连这台互联电脑：它下面的缓存全部删掉 */
   async removeHost(hostId: string): Promise<void> {
     await this.removeByPrefix(`${digest(hostId, 16)}-`);
   }
 
-  /** 这台互联电脑上的一个共享工作区从本机移除了：它下面的缓存全部删掉 */
   async removeWorkspace(hostId: string, dir: string): Promise<void> {
     await this.removeByPrefix(`${digest(hostId, 16)}-${digest(dir, 16)}-`);
   }
 
-  /**
-   * 一台互联电脑同步上了：listing 是它这次列出来的每个共享工作区（目录、是否到了上限、列出来的会话的键）。
-   * 它下面的缓存里，工作区已经不在的、或工作区列全了但会话不在其中的，删掉；到了上限的工作区不动；
-   * 有人正看着（内存里有）或在写的不动。回删掉的条数
-   */
+  /** 到了上限的工作区不动；有人正看着（内存里有）或在写的不动。回删掉的条数 */
   async pruneHost(hostId: string, listing: readonly { dir: string; capped: boolean; keys: readonly ViewCacheKey[] }[]): Promise<number> {
     const prefix = `${digest(hostId, 16)}-`;
     const byDir = new Map(listing.map((workspace) => [digest(workspace.dir, 16), workspace]));
@@ -311,7 +275,7 @@ export class ViewCache {
     entry.timer.unref();
   }
 
-  /** 写一条（同一条的写排队，不并发）；太大的不缓存、删掉旧的；写完按总量淘汰 */
+  /** 同一条的写排队，不并发 */
   private write(file: string, entry: Live): Promise<void> {
     entry.dirty = false;
     const value = {

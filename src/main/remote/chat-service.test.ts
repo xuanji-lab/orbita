@@ -27,7 +27,6 @@ interface Rig {
   config: RemoteConfig;
 }
 
-/** 全链路测试台：真助手（临时 HOME）+ 假快照 + 假 claude */
 async function makeChatRig(options: { withClaude?: boolean; fakeClaudeSleep?: string } = {}): Promise<Rig> {
   const rig = await makeTestRig(options.fakeClaudeSleep === undefined ? {} : { FAKE_CLAUDE_SLEEP: options.fakeClaudeSleep });
   const workDir = join(rig.root, "proj");
@@ -61,7 +60,6 @@ function refOf(rig: Rig, sessionId: string): { host: string; dir: string; sessio
   return { host: "本地扮演的服务器", dir: rig.workDir, sessionId };
 }
 
-/** 往假 HOME 里写一条会话文件的追加内容（cwd 落在登记目录里） */
 async function appendSessionLines(rig: Rig, sessionId: string, lines: Record<string, unknown>[]): Promise<void> {
   const dir = join(rig.rig.home, ".claude", "projects", "-proj");
   await mkdir(dir, { recursive: true });
@@ -106,7 +104,6 @@ describe("RemoteChatService 读记录", () => {
       assert.equal(first.reset, true);
       assert.deepEqual(first.records.map((record) => record.role), ["user", "assistant"]);
       assert.equal(first.turn, null);
-      // 增量：追加一轮再读，只给新的
       await appendSessionLines(rig, SID, [
         { type: "user", message: { role: "user", content: "再看" } },
         { type: "assistant", message: { id: "m2", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "又看了" }] } },
@@ -115,7 +112,6 @@ describe("RemoteChatService 读记录", () => {
       assert.ok(second.ok);
       assert.equal(second.reset, false);
       assert.deepEqual(second.records.map((record) => (record.role === "user" && record.content[0]?.type === "text" ? record.content[0].text : record.role)), ["再看", "assistant"]);
-      // 没新内容：空增量
       const third = await rig.chat.read(ref, second.cursor);
       assert.ok(third.ok);
       assert.equal(third.records.length, 0);
@@ -160,7 +156,7 @@ describe("RemoteChatService watch", () => {
       await rig.chat.watch(key, refOf(rig, SID), (update) => pushes.push(update));
       assert.equal(pushes.length, 1);
       assert.ok(pushes[0]?.result.ok && pushes[0].result.reset);
-      await sleep(80); // 没变化：不再推
+      await sleep(80);
       assert.equal(pushes.length, 1);
       await appendSessionLines(rig, SID, [{ type: "assistant", message: { id: "m9", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "回了" }] } }]);
       await waitFor(async () => pushes.length >= 2, 3000, "增量推送");
@@ -181,7 +177,6 @@ describe("RemoteChatService 发话 / 停", () => {
   test("选的模型与思考档原样交到助手的 start、进 claude 的 argv；没选两个字段都不出现", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
-      // 记下每次助手调用的请求（stdin 第一行），只看 start
       const starts: Record<string, unknown>[] = [];
       const exec: typeof rig.rig.exec = (request) => {
         const payload = helperRequestOf(request);
@@ -265,7 +260,6 @@ describe("RemoteChatService 发话 / 停", () => {
       });
       const unknown = await rig.chat.send({ host: "本地扮演的服务器", dir: ghostDir, sessionId: SID, isNew: true, text: "x" });
       assert.ok(!unknown.started && "failure" in unknown && unknown.failure === "unknown-workspace");
-      // 连不上
       const offlineChat = new RemoteChatService({
         exec: () => Promise.resolve({ code: 255, stdout: "", stderr: "ssh: connect to host x port 22: Connection refused", timedOut: false, spawnError: null }),
         loadConfig: () => Promise.resolve(makeConfig(null)),
@@ -289,7 +283,7 @@ describe("RemoteChatService 发话 / 停", () => {
       const early = await rig.chat.read(ref);
       assert.ok(early.ok, `窗口期不该 missing：${early.ok ? "" : early.detail}`);
       assert.equal(early.records.length, 0);
-      assert.equal(early.turn?.turnId, sent.turnId); // 活回合在，输入框显示「我的回合在跑」
+      assert.equal(early.turn?.turnId, sent.turnId);
       assert.deepEqual(early.turn?.by, { id: ME_ID, name: "Alex" });
     } finally {
       await rig.rig.cleanup();
@@ -371,7 +365,6 @@ describe("RemoteChatService 发话 / 停", () => {
   test("回合失败检测：假 claude 吐 is_error 的认证失败 result → turnFailure.code = auth", async () => {
     const rig = await makeChatRig({ fakeClaudeSleep: "0" });
     try {
-      // 换一个会吐认证失败的假 claude
       const claudePath = join(rig.rig.fakeBin, "claude");
       await writeFile(
         claudePath,
@@ -383,7 +376,6 @@ describe("RemoteChatService 发话 / 停", () => {
       assert.ok(sent.started);
       // 假 claude 不写会话文件（真的才写）：补一条用户行让 transcript 有文件可读
       await appendSessionLines(rig, SID, [{ type: "user", message: { role: "user", content: "你好" } }]);
-      // 回合很快结束；读记录时检测应补上 turnFailure
       let failure: string | null = null;
       await waitFor(async () => {
         const result = await rig.chat.read(ref);
@@ -400,7 +392,6 @@ describe("RemoteChatService 发话 / 停", () => {
   });
 });
 
-/** 侧栏快照里的一行（只用到 id 与署名） */
 function listed(rig: Rig, id: string, author: RemoteAuthor | null): RemoteSessionSummary {
   return { host: "本地扮演的服务器", dir: rig.workDir, id, title: "t", author, state: "idle", lastActiveAt: 1 };
 }
@@ -505,7 +496,6 @@ describe("parseTurnFailure", () => {
     }
     // 不是 JSON、也不像认证失败的杂话：不当失败（没有退出码可看，不猜）
     assert.equal(parseTurnFailure("t1", { data: "Warning: something\n" }), null);
-    // 有 is_error 的 result 时以它为准
     assert.equal(
       parseTurnFailure("t1", { data: `Not logged in · Please run /login\n${JSON.stringify({ type: "result", is_error: true, result: "工具炸了" })}\n` })?.code,
       "failed",

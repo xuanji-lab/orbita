@@ -14,7 +14,6 @@ const card: HandoffCard = {
   state: "running",
 };
 
-/** 假主进程：记下收到的 handoffRequest，按给定回执回 */
 function harness(outcome: HandoffOutcome) {
   const requests: ({ sessionId: string } & HandoffAction)[] = [];
   const broker: RequestBroker = new RequestBroker((event) => {

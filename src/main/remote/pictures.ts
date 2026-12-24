@@ -1,16 +1,7 @@
 /**
- * 人的头像图（契约见 shared/remote-pictures.ts）：本机这一份、传到各台互联电脑、取同事的图并存在本机。
- *
- * 落盘（都在 <configDir> 下，原子写）：
- * - remote-picture.bin：我的图（渲染进程裁好、缩好的字节）；没有这个文件 = 没设图；
- * - remote-pictures.json：从各台互联电脑取到的同事的图（按 remote.json 的 host.id 分），连不上的互联电脑照样画上次的。
- *
- * 跟着侧栏同步走（source.ts 的 syncHost，每台互联电脑 list 之后调 syncHost）：
- * - list 回的名册每条带图的版本号（字节 sha256 的前 16 位）。我那一条与本机的不一样就传（picture-set）或删（picture-remove）——
- *   连不上的这次不传，下次连上自然再比一次；新加入、起名的那台起名之后的第一次同步就传上去；
- * - 同事那几条：版本号与本机存着的不一样才 picture-get 取字节，取回来的再按 isPersonPictureBytes 查一遍才存。
- *   本机存的按「list 里看到的版本号」记，不按字节现算：互联电脑上版本号与文件一时对不上，也不会每 5 秒取一次；
- * - 助手明确拒了的（不是连不上）记下，同一个版本号不再试，换了图或重启再试。
+ * 同事的图：版本号与本机存着的不一样才取字节，取回来再按 isPersonPictureBytes 查一遍才存。本机按「list 里看到的版本号」
+ * 记，不按字节现算：互联电脑上版本号与文件一时对不上，也不会每 5 秒取一次。
+ * 助手明确拒了的（不是连不上）记下，同一个版本号不再试，换了图或重启再试。
  */
 import { createHash } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
@@ -62,7 +53,6 @@ interface HostCache {
 
 interface PersonPictureStoreDeps {
   dir: string;
-  /** 图变了：推给所有窗口 */
   onChange?: (pictures: PersonPictures) => void;
   /** 我的图换了 / 去掉了：立刻同步一次（把它传到各台互联电脑） */
   requestSync?: () => void;
@@ -156,17 +146,13 @@ export class PersonPictureStore {
     return { ok: true, pictures };
   }
 
-  /** 一台互联电脑从配置里移除了：它的图不再画 */
   async dropHost(hostId: string): Promise<void> {
     await this.load();
     this.refused.delete(hostId);
     if (this.hosts.delete(hostId)) await this.changed();
   }
 
-  /**
-   * 一台互联电脑同步上了（list 之后）：我的图与它记着的对齐，同事的图按版本号取新的。
-   * 出了错不往外抛：侧栏同步不因为图失败，下一次同步再来
-   */
+  /** 出了错不往外抛：侧栏同步不因为图失败，下一次同步再来 */
   async syncHost(exec: SshExecutor, host: RemoteHostConfig, helperPath: string, rawPeople: unknown): Promise<void> {
     await this.load();
     const marks = parsePictureMarks(rawPeople);

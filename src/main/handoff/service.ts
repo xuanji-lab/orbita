@@ -1,20 +1,12 @@
 /**
- * 交给互联电脑（交接）在主进程的落地：起、查、停、续，以及「没人看着时」的看守（契约与产品口径见 shared/handoff.ts）。
+ * 一条交接就是发起会话名下的一条通道（`channels/<发起会话>/<交接 id>.jsonl`），交回推的是子会话同一个 channel message
+ * 事件，renderer 的投递不另写。
  *
- * **复用子会话的通道，不另起一套**：一条交接就是发起会话名下的一条通道（`channels/<发起会话>/<交接 id>.jsonl`），
- * 简报是 parent · task，交回是 child 侧的 done / question / failed（author model：那是 worker 自己的话），续一轮是
- * parent 侧的 reply。交回时推的是同一个 channel message 事件——renderer 的排队、「不打岔」、积压合并、按派出顺序投
- * 全走本机子会话那一条路，这里一行都不另写。
+ * 恰好一次：交回那条消息先落进交接账（原子写），再追加进通道账本（已有同 id 不追加），再推。推的那一刻 renderer
+ * 可能还没起来，所以它起来后来取 `pending()`，按消息 id 去重；发起会话的会话记录里出现指向它的标记后记 consumed。
+ * 一轮只在从 running 落到终局的那一次造消息。
  *
- * **恰好一次**：交回那条消息先落进交接账（原子写），再追加进通道账本（账本里已有同 id 的就不追加），再推。
- * 推的那一刻 renderer 可能还没起来（启动时看守先跑），所以 renderer 起来后会来取 `pending()`——「交回了、发起会话的
- * 会话记录里还没有指向它的标记」的那些，按消息 id 去重入队。标记一旦出现（模型真的收到了），这条记 consumed，
- * 之后不再给。重复查、重启都不会再造一条：一轮只在从 running 落到终局的那一次造消息。
- *
- * 看守：有在跑的交接时大约每分钟问一次（每条只问这一轮的输出尾巴，见 RemoteChatService.turnOutcome），启动与唤醒时
- * 立刻问；某台互联电脑连不上就按台退避（1、2、4、8 分钟……封顶 15 分钟），连续连不上超过 24 小时提醒用户一次（不开轮）。
- *
- * 纯核 + 依赖注入：不 import electron，node --test 用真 ChannelStore / HandoffStore + 假互联电脑直测。
+ * 纯核：不 import electron，node --test 直接加载。
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ChannelEvent } from "../../shared/agent-ipc.ts";
@@ -47,7 +39,6 @@ import { headStringField, scanJsonlLines } from "../jsonl-scan.ts";
 import type { TurnOutcome } from "../remote/turns.ts";
 import type { HandoffRecord, HandoffStore } from "./store.ts";
 
-/** 交接对互联电脑的全部所需（真实一支包住 RemoteChatService + 侧栏快照，fixture 包住 RemoteChatFixture，见 cloud.ts） */
 export interface HandoffCloud {
   fixture: boolean;
   /** 各台互联电脑上的共享工作区（快照新鲜就用快照）；null = 这台 Orbita 没配互联电脑 */
@@ -62,36 +53,25 @@ export interface HandoffDeps {
   cloud: HandoffCloud;
   channels: Pick<ChannelStore, "append" | "load">;
   sessions: { readMeta(id: string): Promise<SessionMeta | null>; recordPath(id: string): string };
-  /** 通道事件（与子会话同一个广播：renderer 的投递就听它） */
   broadcastChannel(event: ChannelEvent): void;
-  /** 交接自己的推送（面板重画、24 小时连不上的提醒） */
   broadcast(event: HandoffEvent): void;
-  /** 起了一条 / 续了一轮之后：看守没在排就排上（watcher.ensure） */
   onRunning?: () => void;
   now?: () => number;
   newId?: () => string;
-  /** 引文边界的随机记号（测试固定它） */
   token?: () => string;
 }
 
-/** 有在跑的交接时多久问一次 */
 export const HANDOFF_CHECK_MS = 60_000;
-/** 一台互联电脑连不上时退避的上限 */
 const BACKOFF_MAX_MS = 15 * 60_000;
-/** 连续连不上这么久，提醒用户一次 */
 const HANDOFF_UNREACHABLE_NOTICE_MS = 24 * 60 * 60_000;
-/** worker 最后一条回答进交回消息时的上限（字符）：再长就截，模型要全文可以 read_task 读那条会话（交出去的会话署名是我） */
+/** 再长就截：模型要全文可以 read_task 读那条会话 */
 const FINAL_TEXT_MAX = 20_000;
 
-/** 连不上了 n 次之后下一次什么时候问：1、2、4、8 分钟……封顶 15 分钟 */
 function backoffDelay(failures: number): number {
   if (failures <= 0) return HANDOFF_CHECK_MS;
   return Math.min(BACKOFF_MAX_MS, HANDOFF_CHECK_MS * 2 ** (failures - 1));
 }
 
-// ── 简报与状态行 ──
-
-/** worker 收尾的状态行（简报里要求它写在最后一行） */
 const STATUS_RULE = [
   "---",
   "When you stop, the very last line of your final message must be exactly one of these two lines:",
@@ -100,7 +80,7 @@ const STATUS_RULE = [
   'Use "blocked" only when you cannot go on without an answer; before that line, say what you finished and what you will do once you have the answer.',
 ].join("\n");
 
-/** 交给 worker 的第一轮：一段说明 + 简报原文 + 状态行的要求。整段不超过 64 KB（助手同一个上限） */
+/** 整段不超过 64 KB（助手同一个上限） */
 function composeHandoffPrompt(parentTitle: string, brief: string): string {
   return [
     "[Task handed over by an Orbita agent]",
@@ -113,14 +93,12 @@ function composeHandoffPrompt(parentTitle: string, brief: string): string {
   ].join("\n");
 }
 
-/** 续同一条会话的一轮：回答 / 追加的话 + 同一段状态行要求 */
 function composeContinuePrompt(text: string, from: "agent" | "user"): string {
   return [`[${from === "agent" ? "Reply from the Orbita agent" : "Reply from the session owner"}]`, text.trim(), "", STATUS_RULE].join("\n");
 }
 
 const STATUS_LINE = /^[\s*`_>]*ORBITA-STATUS:\s*(done|blocked)\b[\s*`_]*(?:[—–:\-]+\s*(.*?))?[\s*`_]*$/i;
 
-/** 从 worker 最后一条回答里认状态行（最后一个非空行）：done / blocked（带问题）/ 没写 */
 function parseWorkerStatus(text: string): { status: "done" } | { status: "blocked"; question: string } | { status: "none" } {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const last = lines[lines.length - 1];
@@ -130,8 +108,6 @@ function parseWorkerStatus(text: string): { status: "done" } | { status: "blocke
   if (match[1]?.toLowerCase() === "done") return { status: "done" };
   return { status: "blocked", question: (match[2] ?? "").trim() };
 }
-
-// ── 小工具 ──
 
 const quoted = (text: string): string => JSON.stringify(text);
 
@@ -181,8 +157,6 @@ function sendRefusal(result: Extract<RemoteSendResult, { started: false }>, host
 
 const OPEN_STATES = new Set(["running", "blocked"]);
 
-// ── 服务 ──
-
 export class HandoffService {
   private readonly deps: HandoffDeps;
   private readonly now: () => number;
@@ -190,7 +164,6 @@ export class HandoffService {
   private readonly token: () => string;
   /** 一次只做一件事（看守的一轮、工具、面板）：两件并发会把同一轮的交回造两遍 */
   private chain: Promise<unknown> = Promise.resolve();
-  /** 按台的退避：连不上了几次、下一次什么时候再问 */
   private readonly hostBackoff = new Map<string, { failures: number; nextAt: number }>();
 
   constructor(deps: HandoffDeps) {
@@ -206,7 +179,6 @@ export class HandoffService {
     return run;
   }
 
-  /** agent 工具的入口（handoffRequest）：起 / 查 / 停 */
   handle(sessionId: string, action: HandoffAction): Promise<HandoffOutcome> {
     switch (action.action) {
       case "start":
@@ -218,27 +190,22 @@ export class HandoffService {
     }
   }
 
-  /** 这条交接是不是这个发起会话的（reply_subsession / channel:speak 据此改走 reply） */
+  /** reply_subsession / channel:speak 据此改走 reply */
   async owns(parentId: string, handoffId: string): Promise<boolean> {
     const record = await this.deps.store.get(handoffId);
     return record !== null && record.parentId === parentId;
   }
 
-  /** 面板列表 */
   async views(parentId: string): Promise<HandoffView[]> {
     return (await this.deps.store.list()).filter((record) => record.parentId === parentId).map(toView);
   }
 
-  /** 面板里的「停下」：用户停的 */
   async stopByUser(parentId: string, handoffId: string): Promise<void> {
     const outcome = await this.serial(() => this.stopNow(parentId, handoffId, "user"));
     if (!outcome.ok) throw new Error(outcome.error);
   }
 
-  /**
-   * 续同一条互联电脑会话（reply_subsession 带交接 id = 模型续；子会话面板里回答 = 用户续）。
-   * 回 ok 带落进通道的那条 reply 的 id，失败回给模型看的原因
-   */
+  /** 回 ok 带落进通道的那条 reply 的 id；失败回给模型看的原因 */
   reply(
     parentId: string,
     handoffId: string,
@@ -248,8 +215,6 @@ export class HandoffService {
   ): Promise<{ ok: true; message: ChannelMessage } | { ok: false; error: string }> {
     return this.serial(() => this.replyNow(parentId, handoffId, text, author, lang));
   }
-
-  // ── 起 ──
 
   private async start(parentId: string, action: Extract<HandoffAction, { action: "start" }>): Promise<HandoffOutcome> {
     const parent = await this.deps.sessions.readMeta(parentId);
@@ -326,8 +291,6 @@ export class HandoffService {
     };
   }
 
-  // ── 查 ──
-
   private async status(parentId: string, handoffId: string): Promise<HandoffOutcome> {
     const found = await this.mine(parentId, handoffId);
     if (!found.ok) return found;
@@ -349,8 +312,6 @@ export class HandoffService {
     if (record.finalText !== undefined && record.finalText !== "") lines.push("", quoteWorker(record.finalText, this.token()));
     return { ok: true, text: lines.join("\n"), card: cardOf(record) };
   }
-
-  // ── 停 ──
 
   private async stopNow(parentId: string, handoffId: string, by: "agent" | "user"): Promise<HandoffOutcome> {
     const found = await this.mine(parentId, handoffId);
@@ -394,8 +355,6 @@ export class HandoffService {
       card: cardOf(stopped ?? record),
     };
   }
-
-  // ── 续 ──
 
   private async replyNow(
     parentId: string,
@@ -453,13 +412,7 @@ export class HandoffService {
     return { ok: true, message };
   }
 
-  // ── 看守 ──
-
-  /**
-   * 看守的一轮：问在跑的（连不上的台按退避跳过，force = 启动 / 唤醒 / 查的人点名时不管退避），收下结局并交回；
-   * 再看一遍交回了还没收到的（发起会话删了就丢、归档了就只留在账本里、收到了就记下）。回还有没有在跑的
-   * （没有了看守就停下，等下一次起交接 / 续一轮再开）
-   */
+  /** force = 启动 / 唤醒 / 查的人点名，不管退避。回还有没有在跑的：没有了看守就停下 */
   checkAll(force: boolean): Promise<boolean> {
     return this.serial(async () => {
       const records = await this.deps.store.list();
@@ -471,9 +424,7 @@ export class HandoffService {
     });
   }
 
-  /**
-   * renderer 起来后来取：交回了、发起会话还没收到的（按交回顺序 = 交接起的先后）。收到了的顺手记 consumed
-   */
+  /** 按交回顺序 = 交接起的先后 */
   pending(): Promise<HandoffPendingReport[]> {
     return this.serial(async () => {
       await this.settleReports();
@@ -535,7 +486,7 @@ export class HandoffService {
     for (const [host, notice] of notices) this.deps.broadcast({ type: "unreachable-notice", host, since: notice.since, count: notice.count });
   }
 
-  /** 一轮结束：定状态、造交回的那条消息，先落交接账。已经不是 running（刚被停了）就不收 */
+  /** 已经不是 running（刚被停了）就不收 */
   private async settle(record: HandoffRecord, outcome: Extract<TurnOutcome, { state: "ended" }>, at: number): Promise<HandoffRecord | null> {
     const current = await this.deps.store.get(record.id);
     if (current === null || current.state !== "running" || current.turnId !== record.turnId) return null;
@@ -568,7 +519,7 @@ export class HandoffService {
     return saved;
   }
 
-  /** 交回：账本里没有就追加，再推（renderer 按 id 去重）。发起会话归档了：只留在账本里、记 consumed，不推（不开轮） */
+  /** 账本里没有就追加，再推（renderer 按 id 去重）。发起会话归档了：只留在账本里、记 consumed，不推（不开轮） */
   private async deliver(record: HandoffRecord): Promise<void> {
     const report = record.report;
     if (report === undefined || report.consumed) return;
@@ -590,7 +541,7 @@ export class HandoffService {
     this.deps.broadcastChannel({ type: "status", ...key, status });
   }
 
-  /** 交回了还没收到的：补账本（上次断在中间）、看发起会话收到没有 / 归档没有 */
+  /** 补账本（上次可能断在中间） */
   private async settleReports(): Promise<void> {
     for (const record of await this.deps.store.list()) {
       const report = record.report;
@@ -609,7 +560,7 @@ export class HandoffService {
     }
   }
 
-  /** 发起会话已经删了的：丢掉（互联电脑上的会话不动） */
+  /** 互联电脑上的会话不动 */
   private async dropOrphans(records: readonly HandoffRecord[]): Promise<void> {
     const gone = new Set<string>();
     for (const parentId of new Set(records.map((record) => record.parentId))) {
@@ -626,12 +577,10 @@ export class HandoffService {
     return { ok: true, record };
   }
 
-  /** 推这个发起会话名下的整份交接（面板重画） */
   private async announce(parentId: string): Promise<void> {
     this.deps.broadcast({ type: "changed", parentId, handoffs: await this.views(parentId) });
   }
 
-  /** 还有没有在跑的（看守据此决定开不开下一轮） */
   async hasRunning(): Promise<boolean> {
     return (await this.deps.store.list()).some((record) => record.state === "running");
   }
@@ -714,7 +663,7 @@ function stateSentence(record: HandoffRecord): string {
   }
 }
 
-/** 按名字或目录找共享工作区；几台互联电脑上同名时要 host */
+/** 几台互联电脑上同名时要 host */
 function pickWorkspace(
   workspaces: readonly RemoteWorkspace[],
   wanted: string,

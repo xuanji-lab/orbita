@@ -36,7 +36,6 @@ function workspace(dir: string, sessions: Record<string, unknown>[], overrides: 
   return { id: `ws-${dir.length}`, dir, name: dir.slice(dir.lastIndexOf("/") + 1), missing: false, sessions, ...overrides };
 }
 
-/** 假执行器：认得 ensureHelper 的 test -f / 上传，与 python3 助手调用（按 stdin 第一行的请求分发） */
 function fakeExecutor(handlers: {
   list?: (target: string, args: Record<string, unknown>) => SshExecResult;
 }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; calls: string[] } {
@@ -81,7 +80,7 @@ describe("syncRemote", () => {
             me: ME_AUTHOR,
             workspaces: [
               workspace("/home/dev/ddpm", [
-                // 老版本助手还会回 drivenBy / lastDrivenBy（共同驾驶时代的字段）：照收，不带进摘要
+                // 老版本助手还会回 drivenBy / lastDrivenBy：照收，不带进摘要
                 session("11111111-1111-4111-8111-111111111111", { author: ME_AUTHOR, drivenBy: SAM, lastDrivenBy: SAM }),
                 session("22222222-2222-4222-8222-222222222222"),
                 { id: "not-a-uuid", title: "坏", state: "idle", lastActiveAt: NOW }, // 丢
@@ -164,8 +163,8 @@ describe("syncRemote", () => {
       "refused",
       NOW - 60_000,
     ]);
-    assert.equal(ddpm?.sessions.length, 1); // 上一次同步到的留下了
-    assert.equal(ddpm?.name, "扩散模型泛化"); // 名字也留下
+    assert.equal(ddpm?.sessions.length, 1);
+    assert.equal(ddpm?.name, "扩散模型泛化");
     assert.equal(ddpm?.me, ME_AUTHOR.id); // 连不上：「我」沿用上次同步到的，不丢、不变成没起名
     const labboxworkspaces = snapshot.workspaces.filter((w) => w.host === "labbox");
     assert.ok(labboxworkspaces.every((w) => w.connection.status === "online"));

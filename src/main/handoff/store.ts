@@ -1,10 +1,6 @@
 /**
- * 交给互联电脑（交接）的账：`<userData>/handoffs.json`，主进程独占（不在 renderer 的 localStorage——那边重载 / 清缓存
- * 就丢了，而「合上电脑、明天再开」正是这件功能的用法）。整份原子写（临时文件 + rename），条数很少（每条发起会话
- * 同时至多 3 条没交回的），不值得为它做追加日志。
- *
- * 一条记录从交出去起一直留着（交回之后面板仍要列它、智能体仍能续它），直到发起会话被删（看守发现 meta 没了就丢掉）。
- * **纯模块**：不 import electron，node --test 直接加载。
+ * 账放主进程、不放 renderer 的 localStorage：那边重载 / 清缓存就丢了，而「合上电脑、明天再开」正是这件功能的用法。
+ * 纯模块：不 import electron，node --test 直接加载。
  */
 import { readFile } from "node:fs/promises";
 import { writeJsonAtomic } from "../atomic-write.ts";
@@ -162,7 +158,6 @@ export class HandoffStore {
     return (await this.list()).find((record) => record.id === id) ?? null;
   }
 
-  /** 读改写：mutate 拿到当前整份，回新的整份；串行、原子落盘 */
   update(mutate: (records: HandoffRecord[]) => HandoffRecord[]): Promise<HandoffRecord[]> {
     const run = this.chain.then(async () => {
       const next = mutate([...(await this.list())]);
@@ -175,7 +170,6 @@ export class HandoffStore {
     return run;
   }
 
-  /** 改一条（不在就什么都不做）；回改后的那条 */
   async patch(id: string, change: (record: HandoffRecord) => HandoffRecord): Promise<HandoffRecord | null> {
     let out: HandoffRecord | null = null;
     await this.update((records) =>

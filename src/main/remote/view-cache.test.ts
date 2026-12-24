@@ -1,7 +1,3 @@
-/**
- * 远程会话本机缓存（view-cache.ts）的单测：存取、坏的 / 版本不认识的删掉、键不相撞、淘汰、按互联电脑 / 工作区删、
- * 「不在了」删、去抖期间进程没了。临时目录，不碰真的用户数据目录。
- */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -226,7 +222,6 @@ describe("坏的、旧的、对不上的：删掉、当没有", () => {
     await writer.flush();
     const otherPath = (await jsonFiles()).map((name) => join(dir, name)).find((candidate) => candidate !== path);
     assert.ok(otherPath !== undefined);
-    // 把另一条的内容放到这条的文件名上
     await writeFile(path, await readFile(otherPath, "utf8"));
     assert.equal(await new ViewCache({ dir }).load(KEY), null);
     await assert.rejects(stat(path));

@@ -1,7 +1,6 @@
 /**
- * 第二层写路径的测试底座：一个「本地 shell 执行器」忠实扮演 ssh + 远端 shell——
- * helper-client 拼出来的远端命令串原样交给 `sh -c`，HOME 指向临时目录。
- * 上传助手、$HOME 展开、quoting、脱离进程存活，走的全是生产同一条路（只是没有网络）。
+ * 本地 shell 执行器扮演 ssh + 远端 shell：helper-client 拼出来的远端命令串原样交给 `sh -c`，HOME 指向临时目录，
+ * 上传助手、$HOME 展开、quoting、脱离进程存活走的全是生产同一条路（只是没有网络）。
  */
 import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile, type FileHandle } from "node:fs/promises";
@@ -49,7 +48,6 @@ export function assertNoRequestOnCommandLine(command: string): void {
   throw new Error(`helper command line carries more than the helper path: ${command.slice(0, 200)}`);
 }
 
-/** 助手调用的请求（stdin 第一行的 JSON）；不是助手调用回 null。假执行器按它分发 */
 export function helperRequestOf(request: { command: string; stdin?: string }): { cmd: string; args: Record<string, unknown> } | null {
   if (!/^python3 "[^"]+" --stdin$/.test(request.command) || request.stdin === undefined) return null;
   const newline = request.stdin.indexOf("\n");
@@ -62,7 +60,6 @@ export function helperRequestOf(request: { command: string; stdin?: string }): {
   return { cmd, args: args as Record<string, unknown> };
 }
 
-/** 把写死的系统目录换到 sysroot 下（只换路径开头的那几种写法） */
 export function relocateSystemDirs(text: string, sysroot: string): string {
   return text.replace(/(^|[\s"'(=:\[])\/(opt\/homebrew|usr\/local)\//g, (_match, lead: string, dir: string) => `${lead}${sysroot}/${dir}/`);
 }
@@ -217,23 +214,19 @@ export async function installStreamingFakeClaude(rig: TestRig, recordPath: strin
   return claudePath;
 }
 
-/** 测试里的身份 id（32 位十六进制，同客户端生成的形状）：一个种子字符重复 32 次，好认 */
 export function testPersonId(seed: string): string {
   return seed.repeat(32).slice(0, 32);
 }
 
-/**
- * 在 rig 的「互联电脑」上起名（走生产同一条 name-set 命令）：写路径（起回合、登记工作区）要求名册里有这个 id
- */
+/** 写路径（起回合、登记工作区）要求名册里有这个 id */
 export async function nameOnRig(rig: TestRig, identityId: string, name: string): Promise<void> {
   const helperPath = await ensureHelper(rig.exec, "local");
   await callHelper(rig.exec, "local", helperPath, { cmd: "name-set", args: { identityId, name } });
 }
 
 /**
- * 在 rig 的「互联电脑」账本里记一笔：这条会话是 identityId 经 Orbita 开的（第一个 start，老版本助手只记这一笔）。
- * 只有开会话的人能续、能停（助手的 require_owner）；助手下一次跑时把它补进 owners.json。测试里直接摆出来的会话文件
- * （像命令行开的）先记上主人，才能以「续」的方式接着聊
+ * 只有开会话的人能续、能停（助手的 require_owner）：测试里直接摆出来的会话文件（像命令行开的）
+ * 先记上主人，才能以「续」的方式接着聊
  */
 export async function ownSessionOnRig(rig: TestRig, sessionId: string, identityId: string): Promise<void> {
   const shared = join(rig.home, ".orbita-shared");

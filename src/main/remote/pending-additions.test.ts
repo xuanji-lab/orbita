@@ -1,6 +1,3 @@
-/**
- * 还没加完的互联电脑：本机 remote-pending.json 的读写（临时目录，不碰真的配置目录）。
- */
 import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

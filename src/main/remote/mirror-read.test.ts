@@ -1,11 +1,4 @@
-/**
- * 共享工作区的读的一半（队友侧）的端到端测试：两个客户端对着同一台「互联电脑」（test-rig 的临时 HOME，真助手）。
- * - 主人：真 SessionStore（临时目录）+ 真 MirrorService，把本地会话传上去（同 mirror.test.ts 的底座）；
- * - 队友：真 RemoteService（侧栏快照）+ 真 RemoteChatService（打开、跟随），follow 走 rig.stream 的真长驻助手。
- * 断言落在队友看到的东西上：快照里的行、订阅推来的记录（按 reset / id 覆盖攒成界面看到的那份）。
- *
- * 故障一律在发出时定（同 mirror.test.ts）：offline 在执行器被调用的那一刻读；布置之前先 settled()。
- */
+/** 故障一律在发出时定：offline 在执行器被调用的那一刻读；布置之前先 settled()。 */
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -39,7 +32,6 @@ const SECRET = "这句只在私有工作区里-3c9a";
 const BOX = "Lab box";
 
 const FAST: MirrorTuning = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 600_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
-/** 助手 follow 调快：30ms 一拍、0.3 秒一次心跳 */
 const FOLLOW_FAST = { pollMs: 30, heartbeatSec: 0.3 };
 
 /**
@@ -95,7 +87,6 @@ function host(id: string, me: string, name: string): RemoteHostConfig {
   return { id, name: BOX, ssh: "dev@example.com", claudeConfigDir: null, claudePath: null, me: { id: me, name } };
 }
 
-/** 队友自己的配置：一台互联电脑，我在上面是 READER，没有共享任何东西 */
 const TEAM: RemoteConfig = { hosts: [host("cloud-t", READER, "Alex Lin")], links: [] };
 
 interface Harness {
@@ -105,23 +96,18 @@ interface Harness {
   ownerConfigPath: string;
   sessionsDir: string;
   views: CloudLinkView[];
-  /** 主人那侧在飞的助手调用数 */
   inFlight: number;
-  /** 队友那侧：连不上（执行器被调用时读；流式连接也一样） */
+  /** 执行器被调用时读；流式连接也一样 */
   teamOffline: boolean;
-  /** 队友对话区服务发出的每个助手命令名 */
   chatCalls: string[];
-  /** 队友那侧开着的长驻连接（断网时一起断） */
   streams: SshStream[];
-  /** 只断长连接（follow 连不上、一次性调用照常）：视图退回轮询 */
+  /** 只断长连接（follow 连不上、一次性调用照常） */
   streamsDown: boolean;
   /** 在场时，读副本的一次性调用照常执行，但结果扣到它落定才交回（造「拉取迟到」的时序） */
   hold: Promise<void> | null;
   /** 放行被扣住的调用（收尾时一定调一次，测试中途失败也不会把调用永远扣着） */
   releaseHold: () => void;
-  /** 被扣住的调用数 */
   held: number;
-  /** 队友那侧在飞的助手调用数 */
   teamInFlight: number;
   /** 收尾开始：两侧的执行器一律不再起新调用（停掉的服务里还在飞的一步不许在临时目录删掉之后再写进去） */
   closed: boolean;
@@ -195,7 +181,6 @@ async function makeHarness(): Promise<Harness> {
   return harness;
 }
 
-/** 队友那侧的执行器：断网时每次都回 ssh 255 */
 function teamExec(record: boolean): SshExecutor {
   return async (request) => {
     if (record) h.chatCalls.push(commandOf(request));
@@ -216,7 +201,6 @@ function teamExec(record: boolean): SshExecutor {
   };
 }
 
-/** 队友那侧的流式执行器：断网时连接立刻以 255 退出；记下开着的连接，断网时一起断 */
 const teamStreamer: SshStreamer = (request) => {
   if (h.teamOffline || h.streamsDown || h.closed) {
     setTimeout(() => request.onExit({ code: 255, signal: null, stderr: OFFLINE.stderr, spawnError: null, killed: false }), 10);
@@ -227,7 +211,6 @@ const teamStreamer: SshStreamer = (request) => {
   return stream;
 };
 
-/** 一份侧栏快照（某个客户端的配置下同步一次） */
 async function snapshotFor(config: RemoteConfig | (() => Promise<RemoteConfig | null>)): Promise<RemoteSnapshot | null> {
   const service = new RemoteService({
     configPath: join(h.rig.root, "unused.json"),
@@ -244,7 +227,6 @@ function mirrorRows(snapshot: RemoteSnapshot | null): RemoteSnapshot["workspaces
 
 interface Reader {
   chat: RemoteChatService;
-  /** 快照（打开时的校验、只读判断都看它） */
   snapshot: RemoteSnapshot | null;
   refresh: () => Promise<void>;
 }
@@ -286,7 +268,6 @@ function refOf(snapshot: RemoteSnapshot | null, sessionId: string): RemoteSessio
   throw new Error(`no mirrored row for ${sessionId}`);
 }
 
-/** 打开一条：订阅推来的都记下 */
 async function open(reader: Reader, ref: RemoteSessionRef): Promise<RemoteTranscriptUpdate[]> {
   const pushes: RemoteTranscriptUpdate[] = [];
   await reader.chat.watch({}, ref, (update) => pushes.push(update));
@@ -299,7 +280,7 @@ function okResults(pushes: readonly RemoteTranscriptUpdate[]): Ok[] {
   return pushes.map((push) => push.result).filter((result): result is Ok => result.ok);
 }
 
-/** 按推送序列把界面看到的记录攒起来（reset 整份替换、否则按 id 覆盖；失败不清——同 renderer 的 mergeRemoteRead） */
+/** reset 整份替换、否则按 id 覆盖；失败不清——同 renderer 的 mergeRemoteRead */
 function merged(pushes: readonly RemoteTranscriptUpdate[]): RemoteRecord[] {
   let records: RemoteRecord[] = [];
   for (const result of okResults(pushes)) {
@@ -465,7 +446,6 @@ describe("镜像会话：列表（行为 1、2）", () => {
     assert.equal(mine.length, 2);
     assert.ok(mine.every((session) => session.author?.id === otherDevice?.workspaces[0]?.me));
 
-    // 主人改名：下一次同步就是新标题
     await h.store.rename(S1, "改过的标题");
     await waitFor(async () => mirrorRows(await snapshotFor(TEAM)).some((session) => session.id === S1 && session.title === "改过的标题"), WITHIN, "rename shows");
   });
@@ -520,7 +500,6 @@ describe("镜像会话：主人不在线（行为 4）", () => {
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
     await settled(linkId, S1);
-    // 主人在线、那条在跑：行说在跑
     await patchLink(linkId, { running: [S1] });
     assert.equal(mirrorRows(await snapshotFor(TEAM))[0]?.state, "running");
 
@@ -706,7 +685,6 @@ describe("镜像会话：历史改写（行为 7）", () => {
       mirrorRows(reader.snapshot).find((row) => row.id === id);
     assert.equal(rowOf(S1)?.origin?.archived, undefined);
     assert.equal(rowOf(S2)?.origin?.archived, true);
-    // 归档了的照样能打开，与主人一致
     const archivedView = await open(reader, refOf(reader.snapshot, S2));
     await waitFor(() => sameAsOwner(archivedView, S2), WITHIN, "archived copy readable");
     const ref = refOf(reader.snapshot, S1);
@@ -758,7 +736,6 @@ describe("镜像会话：没有互联电脑 / 连不上（行为 8）", () => {
     await sleep(1000);
     assert.equal(pushes.length, failures, "同一个失败不重复推");
     assert.deepEqual(merged(pushes), before, "最后的内容还在");
-    // 互联电脑那边照常更新；连回来后接着跟上
     await h.store.record(S1, userItem("断网期间主人写的"));
     await settled(linkId, S1);
     h.teamOffline = false;
@@ -767,7 +744,6 @@ describe("镜像会话：没有互联电脑 / 连不上（行为 8）", () => {
 });
 
 describe("镜像会话：没了又回来（开着的视图不用重开就接上）", () => {
-  /** 最后一次失败推送之后有一次 reset，且之后的状态 = 成功 */
   function resumedAfterMissing(pushes: readonly RemoteTranscriptUpdate[]): boolean {
     const told = pushes.findLastIndex((push) => !push.result.ok && push.result.failure === "missing");
     return told >= 0 && pushes.slice(told + 1).some((push) => push.result.ok && push.result.reset) && last(pushes)?.ok === true;
@@ -795,7 +771,6 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     await sleep(800);
     assert.equal(h.chatCalls.length, callsWhileGone, "侧栏没再列出它：不问");
 
-    // 移回来（同一关联、同一会话 id、新的一代），其间主人又写了几条
     await h.store.relocate(S1, WS_SHARED, "/repo/game");
     await h.store.record(S1, userItem("取消归档后写的"));
     await settled(linkId, S1);
@@ -804,7 +779,6 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     assert.equal(mirrorRows(reader.snapshot).length, 1);
     await waitFor(async () => resumedAfterMissing(pushes), WITHIN, "view resumed");
     await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "equal to owner");
-    // 接着跟：之后写的几秒内到
     await waitFor(async () => reader.chat.followState(ref) === "live", WITHIN, "follow live again");
     await h.store.record(S1, userItem("恢复之后又写的"));
     await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "follows after resume");
@@ -856,14 +830,12 @@ describe("镜像会话：没了又回来（开着的视图不用重开就接上�
     const result = last(pushes);
     assert.ok(result !== undefined && !result.ok && result.failure === "missing");
     assert.ok(reads() - before <= 4, `不是紧循环：3 秒里复查了 ${String(reads() - before)} 次`);
-    // 侧栏里新的那一行（同一会话 id、新的关联）打开就是主人的那份
     const fresh = await open(reader, refOf(reader.snapshot, S1));
     assert.deepEqual(merged(fresh), await ownerView(S1));
   });
 });
 
 describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
-  /** 断开 follow、等到轮询发出一次读副本并被扣住；回放行函数 */
   async function holdOnePoll(): Promise<() => void> {
     let release: () => void = () => undefined;
     h.hold = new Promise<void>((resolve) => {
@@ -897,7 +869,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
       WITHIN,
       "copy removed",
     );
-    // follow 连回来，报「不在了」
     h.streamsDown = false;
     await waitFor(async () => last(pushes)?.ok === false, WITHIN, "told missing");
     const told = pushes.length;
@@ -913,7 +884,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     await h.store.record(S1, userItem("一"));
     const linkId = await linkShared();
     await settled(linkId, S1);
-    // 主人关了应用一阵
     await h.mirror.stop();
     await patchLink(linkId, { aliveAt: Date.now() - 10 * 60_000 });
     const reader = await makeReader();
@@ -951,7 +921,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     );
     h.streamsDown = false;
     await waitFor(async () => last(pushes)?.ok === false, WITHIN, "told missing");
-    // 移回来：新的一代；兜底复查把视图接上
     await h.store.relocate(S1, WS_SHARED, "/repo/game");
     await settled(linkId, S1);
     await waitFor(async () => last(pushes)?.ok === true && (await sameAsOwner(pushes, S1)), WITHIN, "resumed");
@@ -1001,7 +970,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     h.streamsDown = true;
     h.teamOffline = false;
     await waitFor(async () => h.held > 0, WITHIN, "poll held");
-    // 主人改写历史；follow 连回来、先把这些吃进视图
     await change();
     await settled(linkId, S1);
     h.streamsDown = false;
@@ -1011,7 +979,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
     await sleep(800);
     assert.ok(await sameAsOwner(pushes, S1), "过时的拉取把已经回退 / 换掉的记录又放回来了");
     assertCursorsForward(pushes);
-    // 视图之后照常跟：再写一条，几秒内到，仍等于主人那份
     await h.store.record(S1, userItem("之后"));
     await waitFor(() => sameAsOwner(pushes, S1), WITHIN, "still follows");
     assertCursorsForward(pushes);
@@ -1042,7 +1009,6 @@ describe("镜像会话：follow 掉线时的轮询迟到（时序）", () => {
 });
 
 describe("镜像副本：本机缓存先显示", () => {
-  /** 打开一次、等到与主人一致、关掉、落盘：本机缓存里有这条 */
   async function openOnce(cacheDir: string, id: string): Promise<void> {
     const cache = new ViewCache({ dir: cacheDir, debounceMs: 20 });
     const reader = await makeReader(TEAM, RECHECK_MS, cache);
@@ -1213,7 +1179,6 @@ describe("镜像副本：本机缓存先显示", () => {
     const pushes = await open(reader, ref);
     assert.ok(okResults(pushes)[0]?.cached !== undefined);
     assert.ok(await sameAsOwner(pushes, S1));
-    // 下一次轮询读到「三」（A 代），结果扣住
     let release: () => void = () => undefined;
     h.hold = new Promise<void>((resolve) => {
       release = resolve;

@@ -15,7 +15,6 @@ function okResult(data: unknown): SshExecResult {
   return { code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: "", timedOut: false, spawnError: null };
 }
 
-/** 会数 list 次数、list 回固定一条会话（Sam 开的，名字取 state.samName = 互联电脑名册里他现在的名字）的假执行器 */
 function makeExec(state: { title: string; samName?: string }): { exec: (request: SshExecRequest) => Promise<SshExecResult>; listCalls: () => number } {
   let listCalls = 0;
   const exec = (request: SshExecRequest): Promise<SshExecResult> => {
@@ -50,7 +49,7 @@ function makeExec(state: { title: string; samName?: string }): { exec: (request:
   return { exec, listCalls: () => listCalls };
 }
 
-/** 一个假订阅者：key 当 webContents 用（对象身份），pushed 收它收到的每一份快照 */
+/** key 当 webContents 用（对象身份） */
 function makeSubscriber(): { key: object; pushed: (RemoteSnapshot | null)[]; sink: (snapshot: RemoteSnapshot | null) => void } {
   const pushed: (RemoteSnapshot | null)[] = [];
   return { key: {}, pushed, sink: (snapshot) => pushed.push(snapshot) };
@@ -92,7 +91,7 @@ describe("RemoteService", () => {
     assert.equal(first?.workspaces.length, 1);
     assert.equal(exec.listCalls(), 1);
     const second = await service.list();
-    assert.equal(exec.listCalls(), 1); // 没再同步
+    assert.equal(exec.listCalls(), 1);
     assert.equal(second?.workspaces[0]?.sessions[0]?.title, "会话");
     service.stop();
   });
@@ -115,7 +114,7 @@ describe("RemoteService", () => {
     const stopped = sub.pushed.length;
     state.title = "第三版";
     await sleep(80);
-    assert.equal(sub.pushed.length, stopped); // 退订后不轮询不推
+    assert.equal(sub.pushed.length, stopped);
     assert.equal(service.subscriberCount, 0);
     service.stop();
   });
@@ -124,7 +123,7 @@ describe("RemoteService", () => {
     const service = makeService({ intervalMs: 25 });
     const sub = makeSubscriber();
     service.subscribe(sub.key, sub.sink);
-    await sleep(50); // 第一次同步完成，拿到一份
+    await sleep(50);
     assert.equal(sub.pushed.length, 1);
     assert.equal(service.subscriberCount, 1);
     service.subscribe(sub.key, sub.sink); // 同一个 key 再来：不新开订阅
@@ -143,13 +142,13 @@ describe("RemoteService", () => {
     const aAfterFirst = a.pushed.length;
     const b = makeSubscriber();
     service.subscribe(b.key, b.sink);
-    assert.equal(b.pushed.length, 1); // 即时拿到当前快照
+    assert.equal(b.pushed.length, 1);
     assert.equal(b.pushed[0]?.workspaces[0]?.sessions[0]?.title, "第一版");
-    assert.equal(a.pushed.length, aAfterFirst); // 只推给新订阅者，没广播
+    assert.equal(a.pushed.length, aAfterFirst);
     assert.equal(service.subscriberCount, 2);
     state.title = "第二版";
     await sleep(80);
-    assert.equal(a.pushed.at(-1)?.workspaces[0]?.sessions[0]?.title, "第二版"); // 两个都收到变更
+    assert.equal(a.pushed.at(-1)?.workspaces[0]?.sessions[0]?.title, "第二版");
     assert.equal(b.pushed.at(-1)?.workspaces[0]?.sessions[0]?.title, "第二版");
     service.stop();
   });
@@ -168,7 +167,7 @@ describe("RemoteService", () => {
     assert.equal(service.subscriberCount, 0);
     const bAfter = b.pushed.length;
     state.title = "第二版";
-    await sleep(80); // 没有订阅者：不轮询、不推
+    await sleep(80);
     assert.equal(b.pushed.length, bAfter);
     service.stop();
   });
@@ -178,7 +177,7 @@ describe("RemoteService", () => {
     const service = makeService({ exec: exec.exec });
     await service.list();
     assert.equal(exec.listCalls(), 1);
-    await service.list(); // 有最近快照：直接回
+    await service.list();
     assert.equal(exec.listCalls(), 1);
     const snapshot = await service.retry({ host: "gpubox", dir: "/home/dev/ddpm" });
     assert.equal(exec.listCalls(), 2);

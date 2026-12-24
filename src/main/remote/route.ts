@@ -1,10 +1,6 @@
 /**
- * 线路的主进程那几样（契约在 shared/remote-setup.ts 的「线路」一节）：
- * - 密码登录关了没有：一次不登录的 ssh（PreferredAuthentications=none），读 sshd 在「Permission denied (…)」里列的登录方式；
- * - 中转站「试一次」：先查这台互联电脑还收不收密码登录（还收就停在这里），再读 中转站:端口 上亮出来的主机密钥
- *   （不认证、不写 known_hosts），和这台互联电脑自己的指纹比，一致才把线路存成中转站；
- * - 中转站的草稿：还没连通之前人填的三格，存在本机 <配置目录>/remote-relay-drafts.json（原子写），连通了就删掉。
- * Orbita 从不登录中转站。
+ * 中转站「试一次」：读 中转站:端口 上亮出来的主机密钥（不认证、不写 known_hosts），和这台互联电脑自己的指纹比，
+ * 一致才存成中转站。Orbita 从不登录中转站。
  */
 import { readFile } from "node:fs/promises";
 import {
@@ -53,16 +49,12 @@ export function parseAuthMethods(stderr: string): CloudAuthMethods {
 }
 
 export interface RouteServiceDeps {
-  /** 一台的地址（没有这台是 null） */
   computer: (computerId: string) => Promise<{ ssh: string } | null>;
-  /** 这台互联电脑自己的主机密钥指纹（经已有的连接读；读不到是空） */
+  /** 经已有的连接读；读不到是空 */
   fingerprints: (computerId: string) => Promise<CloudHostFingerprints>;
-  /** 对上了：把线路存成中转站 */
   saveRelay: (computerId: string, relay: CloudRelay) => Promise<CloudRouteSetResult>;
-  /** 读某个地址上亮出来的主机密钥 */
   offered: (target: string) => Promise<OfferedHostKey>;
   run: LocalRunner;
-  /** 草稿存在哪 */
   draftsPath: string;
 }
 
@@ -89,7 +81,7 @@ export class RouteService {
     return parseAuthMethods(result.stderr);
   }
 
-  /** 试一次：中转站那个端口上的主机密钥是不是这台互联电脑的；是才存线路（并删掉草稿）。还收密码登录时不试；问不出照试 */
+  /** 还收密码登录时不试；问不出照试 */
   async relayTest(computerId: string, relay: CloudRelay): Promise<CloudRelayTestResult> {
     const computer = await this.deps.computer(computerId);
     if (computer === null) return { outcome: "failed", detail: `no linked computer with id ${computerId}` };
