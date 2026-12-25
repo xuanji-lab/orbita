@@ -14,10 +14,10 @@ import type {
   CloudNameResult,
   CloudPendingAddition,
   CloudProbe,
-  CloudRoute,
   CloudSettings,
 } from "@shared/remote-setup";
 import { isCloudComputerName, PERSON_NAME_MAX, personNameProblem, sameSshAddress } from "@shared/remote-setup";
+import type { LineCheckDone } from "@shared/remote-line";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { isFieldSubmitKey } from "../../shell/composer-keys.ts";
@@ -31,7 +31,6 @@ import { AgentSheet, JoinRow, NamePicker } from "./JoinCloudComputer.tsx";
 import { finishedComputers, nameFormOf, unfinishedRows, type JoinResume } from "./join-flow.ts";
 import { LocalKeyPanel, Unreachable, Waiting } from "./ConnectHelp.tsx";
 import { InviteSheet } from "./InviteSheet.tsx";
-import { RouteSetup } from "./RouteGuide.tsx";
 import { routeOf } from "./route-guide.ts";
 import {
   cloudRowOf,
@@ -69,8 +68,10 @@ import { computerLinks, type ComputerLinks } from "../../../../shared/remote-lin
 import { terminalLines } from "./terminal.ts";
 import { Terminal } from "./Terminal.tsx";
 import { ErrorActions } from "./ErrorActions.tsx";
-import { LineTerminal, useLineCheck } from "./LineMeasure.tsx";
-import { lineRowOf } from "./line-view.ts";
+import { useLineCheck } from "./LineMeasure.tsx";
+import { memberLineRow, memberLineText } from "./member-line.ts";
+import { LinesPanel } from "./LinesPanel.tsx";
+import { lineRowOf, summaryStateOf } from "./line-view.ts";
 
 type Reachable = Extract<CloudProbe, { reachable: true }>;
 
@@ -100,7 +101,6 @@ interface RowActions {
   apply: (next: CloudSettings, reprobe?: readonly string[]) => void;
   rosterChanged: (id: string, next: CloudSettings, people: CloudMember[]) => void;
   invitesChanged: (id: string, invites: CloudInvite[]) => void;
-  routeChanged: (id: string, next: CloudSettings, route: CloudRoute) => void;
   setPending: (list: CloudPendingAddition[]) => void;
 }
 
@@ -194,13 +194,6 @@ export function CloudSettingsView(props: { now?: number }) {
         const probe = current.get(id);
         return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, invites });
       }),
-    routeChanged: (id, next, route) => {
-      setSettings(next);
-      setProbes((current) => {
-        const probe = current.get(id);
-        return probe === undefined || !probe.reachable ? current : new Map(current).set(id, { ...probe, route });
-      });
-    },
     setPending,
   };
   const held = (ssh: string): boolean => adding !== null && addingSsh !== null && sameSshAddress(ssh, addingSsh);
@@ -555,7 +548,10 @@ function FactRows(props: { computer: CloudComputer; probe: CloudProbe | undefine
   const { viewer, managerNames } = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
   const live = probe !== undefined && probe.reachable && probe.python3;
   const os = osOf(computer, probe);
-  const lineShown = lineRowOf(line.state, line.state.kind === "done" && line.state.view.measuredAt !== null ? relativeTime(line.state.view.measuredAt, t) : null, t.cloud.line);
+  const [measured, setMeasured] = useState<LineCheckDone | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const lineState = summaryStateOf(line.state, measured, comparing, t.cloud.line);
+  const lineShown = lineRowOf(lineState, lineState.kind === "done" && lineState.view.measuredAt !== null ? relativeTime(lineState.view.measuredAt, t) : null, t.cloud.line);
   const flip = (which: Exclude<FactOpen, null>): void => setOpened((current) => (current === which ? null : which));
   const others = props.settings.computers.find((c) => c.id !== computer.id && c.me !== null)?.me?.name ?? "";
   return (
@@ -622,6 +618,7 @@ function FactRows(props: { computer: CloudComputer; probe: CloudProbe | undefine
               })
             }
             invites={invitesShownOf(probe?.reachable === true ? probe.invites : undefined, row.invite && live && members.staleSince === null, props.now)}
+            now={props.now}
             onWithdraw={(inviteId) =>
               api.remoteSetup.inviteWithdraw({ computerId: computer.id, inviteId }).then((result) => {
                 if (!result.ok) {
@@ -661,8 +658,7 @@ function FactRows(props: { computer: CloudComputer; probe: CloudProbe | undefine
           </>
         }
       >
-        <LineTerminal check={line} ssh={computer.ssh} />
-        <RouteSetup computer={computer} probe={probe} viewer={viewer} managerNames={managerNames} onSaved={(next, route) => actions.routeChanged(computer.id, next, route)} />
+        <LinesPanel computer={computer} probe={probe} viewer={viewer} onInUse={setMeasured} onMeasuring={setComparing} />
       </FactRow>
       <FactRow label={rows.details} open={opened === "details"} onToggle={() => flip("details")} value={rows.detailsSummary(computer.ssh, os === "unknown" ? null : t.cloud.os[os])}>
         <DetailsPanel computer={computer} probe={probe} viewer={viewer} now={props.now} onEdit={() => setEditing(true)} onRename={() => setRenaming(true)} />
@@ -895,6 +891,18 @@ interface RemovalNotice {
   detail: string;
 }
 
+/** 名字后面他走的线：只是信息，不能点；没报过的什么都不画 */
+function MemberLine(props: { line: CloudMember["line"]; now: number }) {
+  const t = useT();
+  const row = memberLineRow(props.line, props.now, t.cloud.memberLine);
+  if (row === null) return null;
+  return (
+    <span className="cloud-person-line cloud-secondary" data-faded={row.faded || undefined}>
+      {memberLineText(row, t.cloud.memberLine, t.cloud.line.ms)}
+    </span>
+  );
+}
+
 /** 连不上时是本机记着的那份，只读 */
 function MembersSection(props: {
   computer: CloudComputer;
@@ -908,6 +916,7 @@ function MembersSection(props: {
   onRemovePerson: (person: CloudMember) => Promise<RemovalNotice>;
   invites: readonly { id: string; hoursLeft: number }[];
   onWithdraw: (inviteId: string) => Promise<string | null>;
+  now: number;
 }) {
   const t = useT();
   const words = t.cloud.members;
@@ -990,6 +999,7 @@ function MembersSection(props: {
                 <span className="cloud-person-name">{person.name}</span>
                 {caption !== "" && <span className="cloud-person-caption cloud-secondary">{caption}</span>}
               </span>
+              <MemberLine line={person.line} now={props.now} />
               {busy === person.id && <Icon name="loader-circle" size={14} spin />}
               {items.length > 0 && busy !== person.id && (
                 <Menu

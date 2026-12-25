@@ -9,14 +9,11 @@ import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import {
   authCheckCommand,
-  guideModeOf,
   inviteAddressOf,
   inviteRouteNoteOf,
   isPrivateAddress,
   joinRouteSentenceOf,
   looksTailscale,
-  managerRowsOf,
-  memberStatementOf,
   passwordOffCommands,
   RELAY_FIELDS,
   relayAskTitle,
@@ -135,24 +132,7 @@ describe("线路此刻是什么、谁看到什么", () => {
     strictEqual(zh.cloud.route.copySteps, "复制这 4 步");
   });
 
-  it("管理员页展开哪一行：存下的那条；没存过、地址像 Tailscale 的只带一句提示，不替人选", () => {
-    deepStrictEqual(managerRowsOf(RELAY, "dev@100.64.0.10"), { open: "relay", looks: null });
-    deepStrictEqual(managerRowsOf(null, "dev@100.64.0.10"), { open: null, looks: "tailscale" });
-    deepStrictEqual(managerRowsOf(null, "dev@box.example.ts.net"), { open: null, looks: "tailscale" });
-    deepStrictEqual(managerRowsOf(null, "dev@192.168.1.20"), { open: null, looks: null });
-  });
-
-  it("线路页是哪一种：连不上只读；连上了按我是谁", () => {
-    deepStrictEqual([guideModeOf("manager", true), guideModeOf("member", true), guideModeOf("manager", false), guideModeOf("member", false)], ["manager", "member", "offline", "offline"]);
-    strictEqual(zh.cloud.route.offline("gpu-lab"), "连不上它，现在改不了线路。");
-  });
-
-  it("成员页开头那一句与添加第 1 步连不上时那一句；没写线路的邀请照旧（null）", () => {
-    strictEqual(memberStatementOf(zh.cloud.route, "relay", "mac-mini"), "它走中转站。你这边不用做任何事。");
-    strictEqual(memberStatementOf(zh.cloud.route, "tailscale", "studio"), "studio 走 Tailscale。你这边要做 4 步：");
-    strictEqual(memberStatementOf(zh.cloud.route, "direct", "gpu-lab"), "它要在同一个内网里才能连。");
-    strictEqual(zh.cloud.route.memberTell("Alex Lin"), "连不上时请告诉管理员 Alex Lin。");
-    strictEqual(zh.cloud.route.memberTell("周航"), "连不上时请告诉管理员周航。");
+  it("添加第 1 步连不上时那一句；没写线路的邀请照旧（null）", () => {
     strictEqual(joinRouteSentenceOf(zh.cloud.route, undefined, "studio"), null);
     strictEqual(joinRouteSentenceOf(zh.cloud.route, "tailscale", "studio"), "它走 Tailscale。先做完这 3 步，再点「再试一次」：");
     strictEqual(joinRouteSentenceOf(en.cloud.route, "tailscale", "studio"), "It uses Tailscale. Do these 3 steps first, then click Try again:");
@@ -377,7 +357,6 @@ describe("试一次的几种结果（文案）", () => {
     strictEqual(r.refused, "连接被拒绝。多半是转发没起来，或者中转站没允许外面连进来（GatewayPorts）。");
     strictEqual(r.timeout, "没有回应。多半是端口没放行（防火墙或云厂商的安全组），或者地址不对。");
     strictEqual(zh.cloud.route.passwordOff("lab-pc"), "Orbita 查过了：它现在只收密钥。");
-    strictEqual(zh.cloud.route.titleManager("gpubox"), "同事怎么连到 gpubox");
     strictEqual(zh.cloud.route.titleMember("studio"), "怎么连到 studio");
   });
 });

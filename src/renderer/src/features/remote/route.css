@@ -1,62 +1,11 @@
-/* 线路页：字只用 cloud.css 开头那四种；每一行里单选钮挂在左边，名字、说明和展开后的内容都从字那一列起 */
-.route-rows {
-  display: grid;
-  gap: var(--space-2);
-}
-.route-row {
-  --route-radio: 14px;
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-2-5) var(--space-3);
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-}
-.route-row[data-open] {
-  border-color: var(--color-border-strong);
-}
-.route-row-head {
-  display: grid;
-  grid-template-columns: var(--route-radio) minmax(0, 1fr);
-  gap: var(--space-2);
-  align-items: start;
-  cursor: pointer;
-}
-.route-row-head input {
-  width: var(--route-radio);
-  height: var(--route-radio);
-  margin: var(--space-0-5) 0 0;
-}
-.route-row-text {
-  display: grid;
-  gap: var(--space-0-5);
-  min-width: 0;
-}
-.route-row-name {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-.route-row-desc {
-  overflow-wrap: anywhere;
-}
-.route-row-body {
-  display: grid;
-  gap: var(--space-3);
-  padding-left: calc(var(--route-radio) + var(--space-2));
-}
-.route-address {
-  min-width: 0;
-  flex: 1;
-  max-width: 360px;
+/* 中转站那几步、Tailscale 那几步与邀请里的线路说明：字只用 cloud.css 开头那四种 */
+.route-steps {
+  --join-mark: 22px;
 }
 .route-ts,
 .route-ts-steps,
-.route-sub,
 .route-auth,
 .route-trial,
-.route-member,
-.route-offline,
 .route-invite-note,
 .route-join-note {
   display: grid;
@@ -65,24 +14,16 @@
 }
 .route-ts > *,
 .route-ts-steps > *,
-.route-sub > *,
 .route-auth > *,
 .route-trial > *,
-.route-member > *,
-.route-offline > *,
 .route-invite-note > *,
 .route-join-note > * {
   max-width: 100%;
 }
 .route-auth > .cloud-cmd-block,
 .route-trial > pre,
-.route-ts-steps > .route-list,
-.route-sub > .route-list {
+.route-ts-steps > .route-list {
   justify-self: stretch;
-}
-.route-member,
-.route-offline {
-  gap: var(--space-3);
 }
 .route-list {
   display: grid;
@@ -115,10 +56,6 @@
   align-items: center;
   gap: var(--space-2);
   justify-self: start;
-}
-.route-statement {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 .route-fields {
   display: grid;

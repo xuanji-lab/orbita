@@ -48,13 +48,6 @@ export interface AskRelay {
   trial: { state: "idle" } | { state: "busy" } | { state: "done"; result: CloudRelayTestResult };
 }
 
-/** 线路页里子组件各自记着的那几样（选着哪一行、存失败的那句、中转站几步的状态） */
-export interface AskRouteParts {
-  open: CloudRouteKind | null;
-  saveFailure: string | null;
-  relay: AskRelay | null;
-}
-
 export type AskPageState =
   | {
       page: "list";

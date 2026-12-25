@@ -73,25 +73,6 @@ export function inviteRouteNoteOf(route: CloudRoute | null, address: string, vie
   return isPrivateAddress(address) ? { kind: "private", address, pick: viewer === "manager" } : null;
 }
 
-/** 没存过就都收着；looks = 没存过、自己的地址又像 Tailscale */
-export function managerRowsOf(route: CloudRoute | null, ownSsh: string): { open: CloudRouteKind | null; looks: CloudRouteKind | null } {
-  if (route !== null) return { open: route.kind, looks: null };
-  return { open: null, looks: looksTailscale(ownSsh) ? "tailscale" : null };
-}
-
-type GuideMode = "manager" | "member" | "offline";
-
-export function guideModeOf(viewer: CloudViewer, connected: boolean): GuideMode {
-  if (!connected) return "offline";
-  return viewer;
-}
-
-export function memberStatementOf(m: RouteMessages, kind: CloudRouteKind, computer: string): string {
-  if (kind === "relay") return m.memberRelay(computer);
-  if (kind === "tailscale") return m.memberTailscale(computer);
-  return m.memberDirect(computer);
-}
-
 /** Tailscale 后面接着前 3 步：人已经在添加这一屏了；没写线路是 null */
 export function joinRouteSentenceOf(m: RouteMessages, kind: CloudRouteKind | undefined, computer: string): string | null {
   if (kind === undefined) return null;

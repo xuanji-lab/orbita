@@ -44,3 +44,10 @@ export function memberLineRow(line: CloudLineReport | null | undefined, now: num
     stale: faded ? text.daysAgo(Math.floor(age / MEMBER_LINE_STALE_MS)) : null,
   };
 }
+
+/** 「电脑 ┄ Tailscale ┄ 服务器 · 86 毫秒」，后面接丢了几次、几天前 */
+export function memberLineText(row: MemberLineRow, text: Messages["cloud"]["memberLine"], ms: (n: number) => string): string {
+  const path = [text.device, row.kind, text.server].join(" ┄ ");
+  const tail = [row.ms === null ? null : ms(Math.round(row.ms)), row.lost, row.stale].filter((part): part is string => part !== null);
+  return [path, ...tail].join(" · ");
+}

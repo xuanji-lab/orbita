@@ -197,28 +197,54 @@
 }
 
 /* 成员：行本身点不了，所以没有悬停底色；「⋯」有事可做时常驻 */
+/* 头像 | 名字（最长的那个有多宽就多宽）| 他走的线（自己一条左边）| ⋯ ：每个人一行，列对齐 */
 .cloud-people-grid {
   display: grid;
-  gap: var(--space-1);
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .cloud-person {
-  display: flex;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: var(--space-2);
   min-width: 0;
+}
+.cloud-person > :first-child {
+  grid-column: 1;
 }
 .cloud-person-text {
   display: grid;
-  flex: 1;
+  grid-column: 2;
   min-width: 0;
+}
+.cloud-person-invite > .cloud-person-text {
+  grid-column: 2 / 4;
+  contain: inline-size;
 }
 .cloud-person-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 线是信息不是按钮：没有悬停，不能点；超过一天变淡 */
+.cloud-person-line {
+  grid-column: 3;
+  margin-left: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cloud-person-line[data-faded] {
+  opacity: 0.55;
+}
+.cloud-person > :nth-child(n + 3):not(.cloud-person-line):not(.cloud-person-text) {
+  grid-column: 4;
+  justify-self: end;
 }
 .cloud-person-more {
   display: inline-grid;
@@ -814,4 +840,62 @@
 .cl-details dd[data-bad] > .orbita-icon {
   flex: none;
   color: var(--color-danger);
+}
+
+/* 「线路」点开：终端、至多一句换过线的话、一行一条线路（种类 | 地址 | 上次的中位数 | 走这条 / 正在用 / 删掉）、加一条 */
+.cl-lines-panel {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.cl-switch {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cl-lines {
+  --cl-line-height: 32px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  grid-auto-rows: minmax(var(--cl-line-height), auto);
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cl-lines[data-menu] {
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content 28px;
+}
+.cl-line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-height: var(--cl-line-height);
+}
+.cl-line-address {
+  overflow-wrap: anywhere;
+}
+.cl-line-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.cl-line-more {
+  display: flex;
+  justify-content: flex-end;
+}
+.cl-line-note {
+  margin: 0;
+}
+.cl-add-line {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.cl-add-line > p {
+  margin: 0;
+}
+.cl-add-address {
+  width: 100%;
 }
