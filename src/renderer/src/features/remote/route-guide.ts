@@ -118,7 +118,6 @@ function portOf(text: string): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
-/** 中转站主人要告诉我们的，第二步的标题按它数 */
 export const RELAY_FIELDS = ["host", "port", "account", "sshPort"] as const satisfies readonly (keyof CloudRelayDraft)[];
 
 export function relayAskTitle(m: RouteMessages): string {

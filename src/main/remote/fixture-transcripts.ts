@@ -1,6 +1,5 @@
 /**
- * 合成数据里两类要走真实转换管线的会话：互联电脑上 Claude Code 写的 jsonl 行（交给 recordsFromClaudeCodeLines），
- * 和本地会话日志行（交给 mirrorLine → recordFromMirrorLine，图片在上传时被拿掉）。
+ * 写成原始行再交给真实的转换管线，而不是直接写记录：管线改了，合成数据跟着变。
  *
  * Claude Code 的行形状照 claude-code.ts / claude-legacy.ts 认的那几种：用户粘贴的图是用户行 message.content 里的
  * `{type:"image",source:{type:"base64",media_type,data}}`，后面跟一条 isMeta 的尺寸说明；Read 读图时结果行的
@@ -54,7 +53,7 @@ export function encodePng(width: number, height: number, pixel: (x: number, y: n
   ]);
 }
 
-/** 确定的伪随机：同一个种子每次画出同一张图 */
+/** 带噪点 PNG 才压不小，体积接近真图 */
 function noise(seed: number): (x: number, y: number) => number {
   return (x, y) => {
     let h = (x * 374761393 + y * 668265263 + seed * 2246822519) >>> 0;
@@ -65,7 +64,6 @@ function noise(seed: number): (x: number, y: number) => number {
 
 const clamp = (v: number): number => Math.max(0, Math.min(255, Math.round(v)));
 
-/** 一张界面截图的样子：大块平色、几条字行样的细条、一块带噪点的预览区 */
 function screenshotPng(width: number, height: number, seed: number): Buffer {
   const n = noise(seed);
   return encodePng(width, height, (x, y) => {
@@ -80,7 +78,6 @@ function screenshotPng(width: number, height: number, seed: number): Buffer {
   });
 }
 
-/** 8×8 格的样本图：每格一团颜色加噪点（压不小，接近真实样本图的体积） */
 function sampleGridPng(size: number, seed: number, broken: ReadonlySet<number>): Buffer {
   const n = noise(seed);
   const cell = Math.floor(size / 8);
@@ -191,10 +188,6 @@ class ClaudeCodeWriter {
 const SWEEP_OUTPUT = (n: number): string =>
   Array.from({ length: 12 }, (_, i) => `step ${String((i + 1) * 500).padStart(5, " ")}  loss=${(1.92 - i * 0.05 - (n % 7) * 0.003).toFixed(4)}  fid=${(34.1 - i * 1.1 + (n % 11) * 0.07).toFixed(2)}`).join("\n");
 
-/**
- * 一条很长的会话：每一轮一问、一段带 Bash 调用的回答、工具结果、一段结论；每 25 轮一段带表格与代码块的长结论。
- * 轮与轮的间隔按总长摊开，最后一轮落在 lastAt。
- */
 export function longSweepLines(sessionId: string, cwd: string, turns: number, lastAt: number): string[] {
   const w = new ClaudeCodeWriter(sessionId, cwd);
   const step = 4 * 60_000;
@@ -240,7 +233,6 @@ export function longSweepLines(sessionId: string, cwd: string, turns: number, la
   return w.lines;
 }
 
-/** 互联电脑上的一条会话：用户粘贴两张截图，Claude Code 再用 Read 读两张图 */
 export function pictureSessionLines(sessionId: string, cwd: string, lastAt: number): string[] {
   const w = new ClaudeCodeWriter(sessionId, cwd);
   const shot = screenshotPng(1440, 900, 3);
@@ -287,10 +279,6 @@ export function pictureSessionLines(sessionId: string, cwd: string, lastAt: numb
   return w.lines;
 }
 
-/**
- * 队友本地会话的副本：本地日志里图都在（用户粘贴的、read 读到的），
- * 逐行过上传时的 mirrorLine 再按互联电脑读副本的口径解回来——图的数据在上传那一步就没了。
- */
 export function picturesMirrorRecords(seed: string, repo: string, lastAt: number): RemoteRecord[] {
   const curveA = lossCurvePng(640, 400, [{ color: [37, 99, 235], at: (t) => 0.1 + 0.8 * Math.exp(-5 * t) }]);
   const curveB = lossCurvePng(640, 400, [{ color: [22, 163, 74], at: (t) => 0.1 + 0.7 * Math.exp(-2 * t) }]);

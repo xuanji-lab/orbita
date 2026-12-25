@@ -1,7 +1,5 @@
 /**
- * 互联电脑上的会话里写了没发的字，按「互联电脑 + 共享工作区 + 会话」记在这台电脑上（localStorage）：
- * 切到别的会话再回来、退出重开都还在；发出去就清掉。本地会话的草稿同样按会话分开，但只在内存里——
- * 互联会话的输入框每换一条会话就整个重挂（RemoteChat 以会话为 key），内存里留不住，所以落盘。
+ * 本地会话的草稿只在内存里；这里落盘，因为 RemoteChat 以会话为 key、每换一条就整个重挂，且要求退出重开还在。
  * 还没发第一句的新会话不记：它不在任何列表里，离开之后回不去，记下来只会留一条永远读不到的。
  */
 import type { RemoteChatTarget } from "./remote-chat.ts";
@@ -42,7 +40,6 @@ export function remoteDraftOf(target: DraftTarget, storage: DraftStorage | null 
   return typeof raw === "string" ? raw : "";
 }
 
-/** 先放进来的字（留言转成的任务）优先；没有就用这条会话记着的草稿 */
 export function initialRemoteDraft(target: DraftTarget & Pick<RemoteChatTarget, "initialDraft">, storage: DraftStorage | null = browserStorage()): string {
   return target.initialDraft ?? remoteDraftOf(target, storage);
 }

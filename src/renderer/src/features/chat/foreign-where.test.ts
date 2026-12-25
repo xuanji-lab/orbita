@@ -65,7 +65,7 @@ describe("没有数据的图说什么", () => {
   });
 });
 
-// 仓里没有 renderer 组件测试设施：画法按源码文本钉住——每处没有数据的图都交给 MissingImages，MissingImages 按上面的结论说话
+// 仓里没有 renderer 组件测试设施（没有 jsdom），接线只能按源码文本钉住
 describe("对话里的接线", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const chatView = readFileSync(join(here, "ChatView.tsx"), "utf8");

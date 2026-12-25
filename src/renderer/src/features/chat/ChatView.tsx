@@ -4899,7 +4899,7 @@ function UserBubble(props: {
   const allImages = props.item.content.filter(
     (block): block is Extract<typeof block, { type: "image" }> => block.type === "image",
   );
-  // 没有数据的图（副本上传时拿掉的、本机缓存没存的）不画坏图，换成一句说明图在哪
+  // data 为空的图画出来是坏图
   const images = allImages.filter((image) => !isNotSyncedImage(image));
   const missing = allImages.filter((image) => isNotSyncedImage(image));
   // 只发图的消息没有文字气泡——一个空气泡比没有更像出了错

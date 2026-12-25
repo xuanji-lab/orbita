@@ -1,6 +1,6 @@
 /**
- * 外来记录里「东西在哪台电脑上」的说法。没有数据的图块（data 为空串）从两处来：镜像副本上传时就拿掉了（只在主人那台电脑上），
- * 本机的视图缓存不存图（view-cache.ts 标 not-cached，读到互联电脑上的那份就有）——两种要说的话不一样。
+ * data 为空串的图块有两个来源，说法不同：镜像副本上传时拿掉的（图只在主人那台电脑上），
+ * 与本机视图缓存不存的（view-cache.ts 标 not-cached，读到互联电脑上的那份就有）。
  */
 import type { Messages } from "../../messages-en.ts";
 
@@ -26,7 +26,6 @@ export type MissingImagesText =
   | { kind: "uncached"; count: number; host: string }
   | { kind: "unknown"; count: number };
 
-/** 一处里没有数据的图，合成至多两句：缓存里没存的（等读到就有）与上传时就没传的（只在主人那台电脑上） */
 export function missingImagesText(images: readonly object[], foreign: ForeignTranscript | null, t: Messages): MissingImagesText[] {
   const uncached = images.filter(isUncachedImage).length;
   const stayed = images.length - uncached;

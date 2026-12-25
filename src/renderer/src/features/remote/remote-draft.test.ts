@@ -86,7 +86,7 @@ describe("互联会话的草稿", () => {
   });
 });
 
-// 仓里没有 renderer 组件测试设施（没有 jsdom），接线按源码文本钉住：输入框打开时从记着的草稿起步，每次改动都写回去
+// 仓里没有 renderer 组件测试设施（没有 jsdom），接线只能按源码文本钉住
 describe("RemoteChat 的接线", () => {
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "RemoteChat.tsx"), "utf8").replace(/\r\n/g, "\n");
   const body = source.slice(source.indexOf("export function RemoteChat("), source.indexOf("export function RemoteReader("));
