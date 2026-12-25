@@ -50,6 +50,10 @@ import type {
   CloudRelayTestResult,
   CloudRoute,
   CloudRouteSetResult,
+  CloudInvite,
+  CloudInviteCreateResult,
+  CloudInviteRedeemResult,
+  CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
 import {
@@ -76,6 +80,7 @@ import type { LocalComment } from "../../shared/local-comments.ts";
 import { isPersonPictureBytes, type PersonPictureResult, type PersonPictures } from "../../shared/remote-pictures.ts";
 import { UNASSIGNED_PROVIDER_ID } from "../../shared/session.ts";
 import { mismatchDetail, notFoundAfterWrite, sshFingerprint } from "./host-key.ts";
+import { freshInviteSecret } from "./invite-keys.ts";
 import { cloudUnreachableOf, isConnectTimeout, patientExecutor, type SshExecResult } from "./ssh-exec.ts";
 import type { TurnOutcome } from "./turns.ts";
 import { offlineWorkspace } from "./source.ts";
@@ -1873,6 +1878,17 @@ function fixtureHostFingerprints(host: string): CloudHostFingerprints {
 
 const WAITKEY_MS = 20_000;
 
+const INVITE_DOWN_MS = 30_000;
+
+const HOUR_MS = 3_600_000;
+
+/** 做不了邀请码的那一台 */
+const OLD_HELPER_HOST = "studio";
+
+function fixtureInviteId(seed: string): string {
+  return createHash("sha256").update(`orbita-fixture-invite:${seed}`).digest("hex").slice(0, 32);
+}
+
 /** Windows 自带 OpenSSH 9.5 在慢而丢包的线路上打出来的两行 */
 function bannerTimeout(host: string, port: number): string {
   return `Connection timed out during banner exchange\nConnection to ${host} port ${String(port)} timed out`;
@@ -1939,6 +1955,11 @@ export class RemoteSetupFixture {
   /** 一秒内连着问的算同一轮（开发模式下页面一打开会问两遍） */
   private readonly authAsked = new Map<string, { round: number; at: number }>();
   private readonly drafts = new Map<string, CloudRelayDraft>();
+  /** 被邀请方：用邀请码登记过公钥的主机 */
+  private readonly redeemed = new Set<string>();
+  /** 邀请方：每台互联电脑上还开着的邀请（同助手的 invites.json 里 open 的那几条） */
+  private readonly invites = new Map<string, CloudInvite[]>();
+  private readonly downSince = new Map<string, number>();
 
   constructor(
     scene: RemoteFixtureScene,
@@ -1950,6 +1971,73 @@ export class RemoteSetupFixture {
     this.scene = scene;
     this.computers = fixtureComputers(kind ?? (scene === "full" ? "full" : "typical"), Date.now());
     this.onLinks = onLinks;
+    // gpubox 上我是管理员：已经发出去两份还没人用的邀请
+    const start = now();
+    this.invites.set(HOST, [
+      { id: fixtureInviteId("first"), expiresAt: start + Math.round(5.6 * HOUR_MS) },
+      { id: fixtureInviteId("second"), expiresAt: start + Math.round(23.4 * HOUR_MS) },
+    ]);
+  }
+
+  private openInvites(host: string): CloudInvite[] {
+    const now = this.now();
+    const open = (this.invites.get(host) ?? []).filter((invite) => invite.expiresAt > now).sort((a, b) => a.expiresAt - b.expiresAt);
+    this.invites.set(host, open);
+    return open.map((invite) => ({ ...invite }));
+  }
+
+  /** 同助手 invite_caller：管理员与「可以邀请」的人 */
+  private inviteHost(computerId: string): { host: string } | { ok: false; failure: "offline" | "not-found" | "no-name" | "not-allowed" | "unsupported"; detail: string } {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    const host = entry.computer.name;
+    if (host === OLD_HELPER_HOST) return { ok: false, failure: "unsupported", detail: "unknown-command: unknown cmd: invite-create" };
+    const me = meOn(host);
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    const identity = identityOf(host);
+    if (!identity.managers.has(me) && !identity.invite.has(me)) return { ok: false, failure: "not-allowed", detail: "only managers and people allowed to invite can send invitations" };
+    return { host };
+  }
+
+  /** 码是真编出来的（秘密现生成），fixture 只是不去互联电脑上登记 */
+  inviteCreate(computerId: string): CloudInviteCreateResult {
+    const target = this.inviteHost(computerId);
+    if ("ok" in target) return target;
+    const fresh = freshInviteSecret();
+    const invite: CloudInvite = { id: randomBytes(16).toString("hex"), expiresAt: Math.floor((this.now() + 24 * HOUR_MS) / 1000) * 1000 };
+    this.invites.set(target.host, [...this.openInvites(target.host), invite]);
+    return { ok: true, code: fresh.codeFor(invite.expiresAt), invite, invites: this.openInvites(target.host) };
+  }
+
+  inviteWithdraw(computerId: string, inviteId: string): CloudInviteWithdrawResult {
+    const target = this.inviteHost(computerId);
+    if ("ok" in target) return target;
+    this.invites.set(target.host, this.openInvites(target.host).filter((invite) => invite.id !== inviteId));
+    return { ok: true, invites: this.openInvites(target.host) };
+  }
+
+  /**
+   * 被邀请方，按主机名演：inviteused / inviteexpired / invitewithdrawn 是那边说的三种作废；
+   * 别的 invite* 登记成功。临时钥匙文件是真的（主进程的 InviteKeyStore），这里不碰
+   */
+  inviteRedeem(ssh: string, expiresAt: number): CloudInviteRedeemResult {
+    const host = hostOf(ssh);
+    if (host.includes("inviteused")) return { ok: false, failure: "used", detail: `${ssh}: Permission denied (publickey).` };
+    if (host.includes("inviteexpired") || this.now() >= expiresAt) return { ok: false, failure: "expired", detail: "this invitation has expired" };
+    if (host.includes("invitewithdrawn")) return { ok: false, failure: "withdrawn", detail: "this invitation was withdrawn" };
+    if (this.inviteDown(host)) return { ok: false, failure: "offline", detail: bannerTimeout(host, portOf(ssh)) };
+    this.redeemed.add(host);
+    return { ok: true, added: true };
+  }
+
+  /** invitedown：第一次连之后的 INVITE_DOWN_MS 里连不上，之后好了 */
+  private inviteDown(host: string): boolean {
+    if (!host.includes("invitedown")) return false;
+    const since = this.downSince.get(host) ?? this.now();
+    this.downSince.set(host, since);
+    return this.now() - since < INVITE_DOWN_MS;
   }
 
   links(): CloudLinkView[] {
@@ -2189,6 +2277,13 @@ export class RemoteSetupFixture {
     if ("draft" in args) {
       const host = hostOf(args.draft.ssh);
       if (host.includes("nolocalkey") && this.localKey === "present") this.localKey = "gone";
+      if (host.includes("invite")) {
+        if (this.inviteDown(host)) return { reachable: false, reason: "timeout", detail: bannerTimeout(host, portOf(args.draft.ssh)) };
+        if (!this.trustedHosts.has(knownNameOf(args.draft.ssh))) {
+          return { reachable: false, reason: "host-key", detail: `No ED25519 host key is known for ${host} and you have requested strict checking.\nHost key verification failed.` };
+        }
+        if (!this.redeemed.has(host)) return { reachable: false, reason: "no-key", detail: `${args.draft.ssh}: Permission denied (publickey).` };
+      }
       const probe = draftProbe(args.draft, this.trustedHosts);
       if (host.includes("waitkey") && (probe.reachable || probe.reason === "no-key")) {
         // 过了主机指纹这一关才开始算
@@ -2213,6 +2308,8 @@ export class RemoteSetupFixture {
       me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" },
       people: membersOf(host),
       route: FIXTURE_ROUTES.get(host) ?? null,
+      // 那边的助手太旧，做不了邀请码：probe 里没有这一项
+      ...(host === OLD_HELPER_HOST ? {} : { invites: this.openInvites(host) }),
     };
   }
 
@@ -2276,7 +2373,7 @@ export class RemoteSetupFixture {
     if (expected.length === 0) return { kind: "mismatch", detail: "the invitation lists no host fingerprint" };
     const host = hostOf(ssh);
     const name = knownNameOf(ssh);
-    const neverTrusted = (host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss")) && !this.trustedHosts.has(name);
+    const neverTrusted = (host.includes("newhost") || host.includes("trustfails") || host.includes("recheckmiss") || host.includes("invite")) && !this.trustedHosts.has(name);
     if (host.includes("norecord") || neverTrusted) return { kind: "unknown", detail: `found no readable host key recorded for ${name}` };
     const recorded = fixtureHostFingerprint(host);
     if (expected.includes(recorded)) return { kind: "match" };

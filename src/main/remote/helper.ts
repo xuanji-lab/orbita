@@ -3,7 +3,8 @@
  * 不用动打包配置。代价是这份 python 不能含反引号与 `${`（JS 模板字符串的边界）。
  *
  * 所有入参当不可信：会话 id 必须是 UUID、目录必须是绝对路径；绝不拼 shell 字符串、绝不 eval。~/.ssh 下只碰
- * authorized_keys：邀请只追加；移除一个人只删只记在他名下的钥的行，其余逐字节不动、先留备份。不读私钥；
+ * authorized_keys：加公钥只追加；邀请码的临时钥那一行只能跑登记命令，用掉、撤回、过期就删；移除一个人只删只记在他名下的钥的行。
+ * 改写时其余行逐字节不动、先留备份。不读私钥；
  * 不碰 ~/.claude 里除 sessions 外的任何文件。各台主机的家目录可以不同：远端路径都在这里展开 ~，客户端从不传家目录。
  */
 
@@ -504,12 +505,19 @@ def authorized_line_key(line):
 
 
 def remove_authorized(home, doomed, spared=frozenset()):
+    counts = rewrite_authorized(home, lambda line: authorized_line_key(line) in doomed, spared)
+    return (0, 0) if counts is None else (counts[0], counts[1])
+
+
+def rewrite_authorized(home, drop, spared=frozenset(), add_line=None):
+    # 删掉 drop(行) 为真的行，add_line（校验过的一行 ASCII，不带换行）不在就补在末尾；一次原子替换，别的行逐字节原样、顺序不变。
+    # 回 (删了几行, 留下的行里钥匙在 spared 里的有几行, 补没补上)；文件不在回 None。
     # 是符号链接就改它指向的那个文件（链接本身不动，备份与临时文件都在它旁边）；指向的不是普通文件就不碰
     path = os.path.realpath(authorized_keys_path(home))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)  # 只读开就能加锁；文件本身只读（0400）也照样能整份替换
     except FileNotFoundError:
-        return 0, 0
+        return None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -520,16 +528,24 @@ def remove_authorized(home, doomed, spared=frozenset()):
             raise OSError("~/.ssh/authorized_keys is too large")
         content = os.pread(fd, info.st_size, 0) if info.st_size > 0 else b""
         lines = content.splitlines(True)
-        kept = [line for line in lines if authorized_line_key(line) not in doomed]
+        kept = [line for line in lines if not drop(line)]
         removed = len(lines) - len(kept)
         left = sum(1 for line in kept if authorized_line_key(line) in spared)
-        if removed == 0:
-            return 0, left
+        added = False
+        if add_line is not None:
+            wanted = authorized_line_key(add_line.encode("ascii"))
+            if wanted is not None and not any(authorized_line_key(line) == wanted for line in kept):
+                if kept and not kept[-1].endswith(b"\n"):
+                    kept[-1] = kept[-1] + b"\n"
+                kept.append(add_line.encode("ascii") + b"\n")
+                added = True
+        if removed == 0 and not added:
+            return 0, left, False
         mode = stat.S_IMODE(info.st_mode)
         backup = path + ".orbita-backup"
         write_bytes_atomic(backup, content, 0o600)
         write_bytes_atomic(path, b"".join(kept), mode)
-        return removed, left
+        return removed, left, added
     finally:
         os.close(fd)
 
@@ -3496,6 +3512,7 @@ def cmd_probe(args):
         "os": this_os(),
         "loginDirs": dirs,
         "route": read_route(home),
+        "invites": open_invites(read_entries_raw(home, "invites"), now_ms),
     }
 
 
@@ -3582,7 +3599,11 @@ def cmd_authorize_key(args):
     if parsed is None:
         raise HelperError("invalid", "key must be a single OpenSSH public key line without options")
     key_type, body, line = parsed
-    home = os.path.expanduser("~")
+    return {"added": append_authorized(os.path.expanduser("~"), key_type, body, line)}
+
+
+def append_authorized(home, key_type, body, line):
+    # line 由调用方拼好、校验过（ASCII、一行）；已经有 (类型, 本体) 这把钥就什么都不写，回 False
     ssh_dir = os.path.join(home, ".ssh")
     if not os.path.lexists(ssh_dir):
         os.mkdir(ssh_dir, 0o700)
@@ -3617,10 +3638,10 @@ def cmd_authorize_key(args):
             raise HelperError("invalid", "~/.ssh/authorized_keys is too large")
         content = os.pread(fd, size, 0) if size > 0 else b""
         if authorized_has(content.decode("utf-8", "replace"), key_type, body):
-            return {"added": False}
+            return False
         prefix = b"\n" if content and not content.endswith(b"\n") else b""
         write_all(fd, prefix + (line + "\n").encode("ascii"))
-        return {"added": True}
+        return True
     finally:
         os.close(fd)
 
@@ -4324,7 +4345,266 @@ def drop_link_comments(home, link_id, sids):
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+# 邀请码：一次性、24 小时的临时钥匙，只能用来把被邀请的人自己的公钥登记上。
+# ~/.orbita-shared/invites.json = {"invites": [{"v": 1, "id": <32 位十六进制>, "key": "ssh-ed25519 <本体>", "createdAt": ms, "expiresAt": ms,
+#   "state": "open" | "used" | "withdrawn" | "expired", "closedAt": ms（关上的才有）}]}，在 invites.lock 下改（mutate_entries）。
+#   锁的顺序恒为 invites.lock → authorized_keys 的 flock，没有反着拿的。不记谁发的邀请。
+# authorized_keys 里临时钥那一行见 invite_line：restrict + 固定的一条命令。不管对方要什么，sshd 只跑这条命令；restrict 关掉端口转发、
+#   pty、agent、X11 与 ~/.ssh/rc。命令里只有本助手生成的 id，没有对方给的字；行认的是命令里的 id（invite_line_id），不靠注释。
+# 那条命令跑 bin/invite-enrol.py：建邀请的助手把自己原样拷过去，固定的文件名、不带哈希，发出邀请之后助手升级了、旧的 helper-<哈希>.py
+#   不在了也照样能用。往后的助手都要认「--enrol <id>」与 v1 的记录。
+# 用（--enrol）：stdin 是一行公钥。在 invites.lock 里：开着、没过期才往下走，一次改写 authorized_keys（补上这把、删掉临时钥那一行），
+#   再记成 used。两个人拿同一份同时来，锁里后到的看到的已经是 used。到期由这边的钟判，不用 sshd 的 expiry-time
+#   （老 sshd 不认这个选项，整行作废，而这边也确认不了装的 sshd 认不认）。
+# 每次助手运行都顺手收拾（sweep_invites）：过期的记成 expired，不再开着的邀请那一行删掉，关上的记录过了到期再留 7 天丢掉。
+
+INVITE_TTL_MS = 24 * 3600 * 1000
+INVITE_KEEP_CLOSED_MS = 7 * 24 * 3600 * 1000
+INVITE_FORMAT = 1
+INVITE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+ENROL_SCRIPT = "invite-enrol.py"
+INVITE_LINE_ID_RE = re.compile(rb'^restrict,command="python3 \\"\$HOME/\.orbita-shared/bin/invite-enrol\.py\\" --enrol ([0-9a-f]{32})" ')
+MAX_ENROL_STDIN = MAX_PUBLIC_KEY + 2
+
+
+def invite_line(invite_id, key):
+    return 'restrict,command="python3 \\"$HOME/.orbita-shared/bin/' + ENROL_SCRIPT + '\\" --enrol ' + invite_id + '" ' + key + " orbita-invite-" + invite_id
+
+
+def invite_line_id(line):
+    match = INVITE_LINE_ID_RE.match(line.strip())
+    return match.group(1).decode("ascii") if match is not None else None
+
+
+def invite_key_of(entry):
+    raw = entry.get("key") if isinstance(entry, dict) else None
+    parsed = clean_public_key(raw) if isinstance(raw, str) else None
+    return None if parsed is None else (parsed[0], parsed[1])
+
+
+def invite_valid(entry):
+    if not isinstance(entry, dict) or entry.get("v") != INVITE_FORMAT:
+        return False
+    invite_id = entry.get("id")
+    return (isinstance(invite_id, str) and INVITE_ID_RE.match(invite_id) is not None and invite_key_of(entry) is not None
+            and is_count(entry.get("expiresAt")) and entry.get("state") in ("open", "used", "withdrawn", "expired"))
+
+
+def invite_is_open(entry, now):
+    return invite_valid(entry) and entry["state"] == "open" and now < entry["expiresAt"]
+
+
+def open_invites(entries, now):
+    found = [{"id": entry["id"], "expiresAt": entry["expiresAt"]} for entry in entries if invite_is_open(entry, now)]
+    return sorted(found, key=lambda item: (item["expiresAt"], item["id"]))
+
+
+def invite_keys(entries):
+    return set(key for key in (invite_key_of(entry) for entry in entries) if key is not None)
+
+
+def settle_invites(entries, now):
+    # 回 (新的记录, 还开着的 id)：到期的关上，不合格的与关上太久的丢掉
+    kept = []
+    for entry in entries:
+        if not invite_valid(entry):
+            continue
+        if entry["state"] == "open" and not invite_is_open(entry, now):
+            entry["state"] = "expired"
+            entry["closedAt"] = now
+        if entry["state"] != "open" and now > entry["expiresAt"] + INVITE_KEEP_CLOSED_MS:
+            continue
+        kept.append(entry)
+    return kept, set(entry["id"] for entry in kept if entry["state"] == "open")
+
+
+def stale_invite_line(open_ids):
+    def drop(line):
+        invite_id = invite_line_id(line)
+        return invite_id is not None and invite_id not in open_ids
+    return drop
+
+
+def sweep_invites(home):
+    # 不拿锁先看一眼有没有要收拾的（list 每几秒跑一次，不能每次都写文件）；有，再在锁里重算一遍
+    if not os.path.exists(os.path.join(shared_dir(home), "invites.json")):
+        return
+    now = now_ms()
+    raw = read_entries_raw(home, "invites")
+    settled, open_ids = settle_invites([dict(entry) for entry in raw], now)
+    try:
+        lines = read_authorized_keys(home).splitlines(True)
+    except OSError:
+        lines = []
+    stale = stale_invite_line(open_ids)
+    if settled == raw and not any(stale(line) for line in lines):
+        if open_ids:
+            install_enrol_script(home)
+        return
+
+    def mutate(entries):
+        later = now_ms()
+        kept, still_open = settle_invites(entries, later)
+        try:
+            rewrite_authorized(home, stale_invite_line(still_open))
+        except OSError:
+            pass  # 删不掉这一次就留着：记录已经关上，那一行登记不了任何东西，下次再删
+        return kept, None
+
+    mutate_entries(home, "invites", mutate)
+
+
+def install_enrol_script(home):
+    with open(os.path.abspath(__file__), "rb") as handle:
+        data = handle.read()
+    target = os.path.join(shared_dir(home), "bin", ENROL_SCRIPT)
+    ensure_dir0700(os.path.dirname(target))
+    try:
+        with open(target, "rb") as handle:
+            if handle.read(len(data) + 1) == data:
+                return
+    except OSError:
+        pass
+    write_bytes_atomic(target, data, 0o600)
+
+
+def invite_caller(home, args):
+    # 同界面：管理员与「可以邀请」的人才发邀请（不是权限边界，防的是过期的界面）
+    me = require_identity(home, args)
+    mine = next((member for member in members_of(read_entries_raw(home, "people")) if member["id"] == me["id"]), None)
+    if mine is None or not (mine["manager"] or mine["mayInvite"]):
+        raise HelperError("not-allowed", "only managers and people allowed to invite can send invitations")
+    return me
+
+
+def require_invite_id(args):
+    invite_id = args.get("inviteId")
+    if not isinstance(invite_id, str) or INVITE_ID_RE.match(invite_id) is None:
+        raise HelperError("invalid", "inviteId must be 32 lowercase hex characters")
+    return invite_id
+
+
+def cmd_invite_create(args):
+    home = os.path.expanduser("~")
+    invite_caller(home, args)
+    parsed = clean_public_key(args.get("key"))
+    if parsed is None or parsed[0] != "ssh-ed25519" or parsed[2] != parsed[0] + " " + parsed[1]:
+        raise HelperError("invalid", "key must be a bare ssh-ed25519 public key")
+    key_type, body, key = parsed
+    try:
+        install_enrol_script(home)
+    except OSError as error:
+        raise HelperError("failed", "cannot install " + ENROL_SCRIPT + ": " + str(error))
+    invite_id = binascii.hexlify(os.urandom(16)).decode("ascii")
+
+    def mutate(entries):
+        now = now_ms()
+        kept, _open_ids = settle_invites(entries, now)
+        if (key_type, body) in invite_keys(kept):
+            raise HelperError("invalid", "this key is already an invitation")
+        try:
+            added = append_authorized(home, key_type, body, invite_line(invite_id, key))
+        except OSError as error:
+            raise HelperError("failed", str(error))
+        if not added:
+            raise HelperError("invalid", "this key is already in authorized_keys")
+        entry = {"v": INVITE_FORMAT, "id": invite_id, "key": key, "createdAt": now, "expiresAt": (now + INVITE_TTL_MS) // 1000 * 1000, "state": "open"}
+        kept.append(entry)
+        return kept, {"invite": {"id": invite_id, "expiresAt": entry["expiresAt"]}, "invites": open_invites(kept, now)}
+
+    return mutate_entries(home, "invites", mutate)
+
+
+def cmd_invite_withdraw(args):
+    # 撤回过的、用过的、过期的再撤一次什么都不做；记录留着（记成 withdrawn），登录了还没登记的那一位据此听到「撤回了」
+    home = os.path.expanduser("~")
+    invite_caller(home, args)
+    invite_id = require_invite_id(args)
+
+    def mutate(entries):
+        now = now_ms()
+        kept, open_ids = settle_invites(entries, now)
+        entry = next((item for item in kept if item["id"] == invite_id), None)
+        if entry is not None and entry["state"] == "open":
+            try:
+                rewrite_authorized(home, lambda line: invite_line_id(line) == invite_id)
+            except OSError as error:
+                raise HelperError("failed", str(error))
+            entry["state"] = "withdrawn"
+            entry["closedAt"] = now
+        return kept, {"invites": open_invites(kept, now)}
+
+    return mutate_entries(home, "invites", mutate)
+
+
+def read_enrol_key(stream):
+    # 恰好一行（末尾至多一个换行）、ASCII、不带选项、认得的类型、本体是合格的 base64 且结构对、备注只有安全字符、有长度上限
+    raw = stream.read(MAX_ENROL_STDIN + 1)
+    if len(raw) > MAX_ENROL_STDIN:
+        raise HelperError("invalid", "stdin is too long for one public key")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if b"\n" in raw or b"\r" in raw:
+        raise HelperError("invalid", "send exactly one public key line")
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise HelperError("invalid", "the public key must be ASCII")
+    parsed = clean_public_key(text)
+    if parsed is None:
+        raise HelperError("invalid", "not a single OpenSSH public key line without options")
+    return parsed
+
+
+def cmd_enrol(invite_id, stream):
+    if not isinstance(invite_id, str) or INVITE_ID_RE.match(invite_id) is None:
+        raise HelperError("bad-invocation", "expected --enrol <invitation id>")
+    key_type, body, line = read_enrol_key(stream)
+    home = os.path.expanduser("~")
+
+    def mutate(entries):
+        now = now_ms()
+        entry = next((item for item in entries if invite_valid(item) and item["id"] == invite_id), None)
+        if entry is None:
+            raise HelperError("not-found", "no such invitation")
+        if entry["state"] == "used":
+            raise HelperError("used", "this invitation has been used")
+        if entry["state"] == "withdrawn":
+            raise HelperError("withdrawn", "this invitation was withdrawn")
+        if not invite_is_open(entry, now):
+            raise HelperError("expired", "this invitation has expired")
+        # 登记一把临时钥 = 让那份邀请消息永远能登录
+        if (key_type, body) in invite_keys(entries):
+            raise HelperError("invalid", "an invitation key cannot be enrolled")
+        try:
+            result = rewrite_authorized(home, lambda each: invite_line_id(each) == invite_id, add_line=line)
+        except OSError as error:
+            raise HelperError("failed", str(error))
+        if result is None:
+            raise HelperError("failed", "~/.ssh/authorized_keys is missing")
+        entry["state"] = "used"
+        entry["closedAt"] = now
+        return entries, {"enrolled": True, "added": result[2]}
+
+    return mutate_entries(home, "invites", mutate)
+
+
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--enrol":
+        # authorized_keys 里临时钥那一行的固定命令（argv 只有本助手写进去的 id）；stdin 是一行公钥，回一行 JSON
+        if len(sys.argv) != 3:
+            emit_fail("bad-invocation", "expected --enrol <invitation id>")
+        try:
+            sweep_invites(os.path.expanduser("~"))
+        except Exception:
+            pass
+        try:
+            emit_ok(cmd_enrol(sys.argv[2], sys.stdin.buffer))
+        except HelperError as error:
+            emit_fail(error.code, error.message)
+        except Exception as error:
+            emit_fail("internal", type(error).__name__)
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "--run":
         # 回合包装进程：不进 JSON 协议，退出码即结果
         if len(sys.argv) != 4:
@@ -4334,6 +4614,10 @@ def main():
         # 请求只认 stdin：命令行对同机所有账号可见（ps），请求里有人写的字（提示词、留言、名字）
         emit_fail("bad-invocation", "expected --stdin; the request comes on stdin, never on the command line")
     harden_permissions(os.path.expanduser("~"))
+    try:
+        sweep_invites(os.path.expanduser("~"))
+    except Exception:
+        pass  # 收拾不成不挡这一次的请求，下次再收拾
     # 第一行是请求；之后的字节是数据体（mirror-push），留在 sys.stdin.buffer 里给它读
     line = sys.stdin.buffer.readline(MAX_REQUEST_LINE + 1)
     if not line.endswith(b"\n"):
@@ -4383,6 +4667,8 @@ def main():
         "authorize-key": cmd_authorize_key,
         "host-keys": cmd_host_keys,
         "route-set": cmd_route_set,
+        "invite-create": cmd_invite_create,
+        "invite-withdraw": cmd_invite_withdraw,
     }
     if cmd == "mirror-push":
         data = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)

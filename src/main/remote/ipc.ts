@@ -79,6 +79,10 @@ import {
   isCloudRelayDraftArgs,
   isCloudRelayTestArgs,
   isCloudRouteSetArgs,
+  isCloudInviteCreateArgs,
+  isCloudInviteHoldArgs,
+  isCloudInviteRedeemArgs,
+  isCloudInviteWithdrawArgs,
   remoteSetupChannels,
   remoteSetupPushChannels,
   type CloudLinkResult,
@@ -103,6 +107,10 @@ import {
   type CloudRelayDrafts,
   type CloudRelayTestResult,
   type CloudRouteSetResult,
+  type CloudInviteCreateResult,
+  type CloudInviteHoldResult,
+  type CloudInviteRedeemResult,
+  type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import type { RemoteChatService } from "./chat-service.ts";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
@@ -115,7 +123,9 @@ import { LineCheckService, lineCheckHandlers, type LineServiceDeps } from "./lin
 import { readTailscalePath } from "./tailscale-status.ts";
 import type { SshDuplexer } from "./ssh-exec.ts";
 import { remoteLineChannels, type LineCheckResult, type LineCompareResult, type LineLast } from "../../shared/remote-line.ts";
-import { runLocal } from "./local-run.ts";
+import { runLocal, runLocalWithInput } from "./local-run.ts";
+import { InviteKeyStore } from "./invite-keys.ts";
+import { HeldInvites, redeemWithKey } from "./invite-redeem.ts";
 import { loadRemoteConfig } from "./config.ts";
 import type { MirrorService } from "./mirror.ts";
 import { createCloudSessionsReader, createFixtureCloudSessionsReader, type CloudSessionsReader } from "./read-others.ts";
@@ -232,7 +242,9 @@ export function registerRemoteIpc(
   const kind = kindRaw === "empty" || kindRaw === "typical" || kindRaw === "full" ? kindRaw : null;
   const setupFixture = scene === null ? null : new RemoteSetupFixture(scene, kind, broadcastCloudLinks);
   const notesFixture = scene === null ? null : new RemoteNotesFixture(scene, broadcastFixture);
-  const cloudLinks = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, join(dirname(configPath), "remote-relay-drafts.json"), carry);
+  // 带邀请码的那一条的临时私钥（0600）；fixture 另用一个目录
+  const inviteKeys = new InviteKeyStore(join(dirname(configPath), scene === null ? "remote-invites" : "remote-invites-fixture"));
+  const cloudLinks = registerRemoteSetupIpc(scene, setupFixture, setup, mirror, pending, inviteKeys, join(dirname(configPath), "remote-relay-drafts.json"), carry);
   registerRemoteNotesIpc(notesFixture, service, notes);
   registerRemotePicturesIpc(scene, pictures);
   const carryRemote: CarryRemote =
@@ -410,6 +422,7 @@ function registerRemoteSetupIpc(
   setup: CloudSetupService | null,
   mirror: MirrorService | null,
   pending: PendingAdditionsStore,
+  inviteKeys: InviteKeyStore,
   relayDraftsPath: string,
   carry: () => CommentCarry | null,
 ): () => Promise<CloudLinkView[]> {
@@ -417,6 +430,25 @@ function registerRemoteSetupIpc(
     if (setup === null) throw new Error(SETUP_OFF);
     return setup;
   };
+  const held = new HeldInvites({
+    keys: inviteKeys,
+    pending,
+    // 本机没有公钥就生成一把，不问（同第 3 步的「生成一把密钥」）
+    ownPublicKey: async () => {
+      if (fixture !== null) return (fixture.localKeys()[0] ?? (fixture.generateKey().ok ? fixture.localKeys()[0] : undefined))?.line ?? null;
+      const found = (await readLocalPublicKeys(homedir()))[0];
+      if (found !== undefined) return found.line;
+      const made = await generateLocalKey(homedir());
+      return made.ok ? made.key.line : ((await readLocalPublicKeys(homedir()))[0]?.line ?? null);
+    },
+    attempt: async (ssh, keyPath, publicKey, expiresAt) => {
+      if (fixture === null) return redeemWithKey({ run: runLocalWithInput }, ssh, keyPath, publicKey, expiresAt);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return fixture.inviteRedeem(ssh, expiresAt);
+    },
+  });
+  // 上一次没收拾完的（崩溃、旧版改过记录）：没有记录指着的临时钥匙文件启动时删掉
+  void held.prune().catch(() => undefined);
   ipcMain.handle(remoteSetupChannels.get, (): CloudSettings | Promise<CloudSettings> =>
     fixture !== null ? fixture.get() : setup === null ? { computers: [] } : setup.get(),
   );
@@ -469,17 +501,37 @@ function registerRemoteSetupIpc(
       await new Promise((resolve) => setTimeout(resolve, 400));
       result = pushFixture(event.sender, fixture.addNamed(raw));
     }
-    if (result.ok) await pending.forget(raw.draft.ssh);
+    if (result.ok) await held.named(raw.draft.ssh);
     return result;
   });
   ipcMain.handle(remoteSetupChannels.pendingList, (): Promise<CloudPendingAddition[]> => pending.list());
   ipcMain.handle(remoteSetupChannels.pendingSave, (_e, raw: unknown): Promise<CloudPendingAddition[]> => {
     if (!isCloudPendingAddition(raw)) throw new Error("invalid pending addition");
-    return pending.save(raw);
+    return held.save(raw);
   });
   ipcMain.handle(remoteSetupChannels.pendingForget, (_e, raw: unknown): Promise<CloudPendingAddition[]> => {
     if (!isCloudPendingForgetArgs(raw)) throw new Error("invalid pending-forget args");
-    return pending.forget(raw.ssh);
+    return held.forget(raw.ssh);
+  });
+  ipcMain.handle(remoteSetupChannels.inviteHold, (_e, raw: unknown): Promise<CloudInviteHoldResult> => {
+    if (!isCloudInviteHoldArgs(raw)) throw new Error("invalid invite-hold args");
+    return held.hold(raw.ssh, raw.code);
+  });
+  ipcMain.handle(remoteSetupChannels.inviteRedeem, (_e, raw: unknown): Promise<CloudInviteRedeemResult> => {
+    if (!isCloudInviteRedeemArgs(raw)) throw new Error("invalid invite-redeem args");
+    return held.redeem(raw.ssh);
+  });
+  ipcMain.handle(remoteSetupChannels.inviteCreate, async (_e, raw: unknown): Promise<CloudInviteCreateResult> => {
+    if (!isCloudInviteCreateArgs(raw)) throw new Error("invalid invite-create args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.inviteCreate(raw.computerId);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.inviteCreate(raw.computerId);
+  });
+  ipcMain.handle(remoteSetupChannels.inviteWithdraw, async (_e, raw: unknown): Promise<CloudInviteWithdrawResult> => {
+    if (!isCloudInviteWithdrawArgs(raw)) throw new Error("invalid invite-withdraw args");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.inviteWithdraw(raw.computerId, raw.inviteId);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.inviteWithdraw(raw.computerId, raw.inviteId);
   });
   ipcMain.handle(remoteSetupChannels.probe, async (_e, raw: unknown): Promise<CloudProbe> => {
     if (!isCloudProbeArgs(raw)) throw new Error("invalid probe args");

@@ -45,6 +45,14 @@ import {
   type CloudRelayTestResult,
   type CloudRouteSetArgs,
   type CloudRouteSetResult,
+  type CloudInviteCreateArgs,
+  type CloudInviteCreateResult,
+  type CloudInviteHoldArgs,
+  type CloudInviteHoldResult,
+  type CloudInviteRedeemArgs,
+  type CloudInviteRedeemResult,
+  type CloudInviteWithdrawArgs,
+  type CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import {
   remoteLineChannels,
@@ -108,6 +116,12 @@ export const remoteSetupApi = {
   lineCheckCancel: (args: LineCheckArgs): Promise<boolean> => ipcRenderer.invoke(remoteLineChannels.cancel, args),
   /** 这次运行里最近一次的结果（只在内存里） */
   lineCheckLast: (args: LineCheckArgs): Promise<LineLast> => ipcRenderer.invoke(remoteLineChannels.last, args),
+  /** 邀请方：在互联电脑上登记一份带码的邀请，码只给这一次的消息 */
+  inviteCreate: (args: CloudInviteCreateArgs): Promise<CloudInviteCreateResult> => ipcRenderer.invoke(remoteSetupChannels.inviteCreate, args),
+  inviteWithdraw: (args: CloudInviteWithdrawArgs): Promise<CloudInviteWithdrawResult> => ipcRenderer.invoke(remoteSetupChannels.inviteWithdraw, args),
+  /** 被邀请方：码交给主进程存成临时私钥文件，只回到期时刻 */
+  inviteHold: (args: CloudInviteHoldArgs): Promise<CloudInviteHoldResult> => ipcRenderer.invoke(remoteSetupChannels.inviteHold, args),
+  inviteRedeem: (args: CloudInviteRedeemArgs): Promise<CloudInviteRedeemResult> => ipcRenderer.invoke(remoteSetupChannels.inviteRedeem, args),
   onLinks: (listener: (views: CloudLinkView[]) => void): (() => void) => {
     const handler = (_event: unknown, views: CloudLinkView[]): void => listener(views);
     ipcRenderer.on(remoteSetupPushChannels.links, handler);
