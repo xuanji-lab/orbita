@@ -24,6 +24,7 @@ import {
   effectiveGuestAllowExe,
   effectiveGuestBrowser,
   effectiveLanguage,
+  featureOn,
   lastUsedPair,
   type Language,
   type ThemePreference,
@@ -537,6 +538,7 @@ void app.whenReady().then(async () => {
     void keepAwake.sync().catch(() => undefined);
     // 切了语言，电脑使用那批文案下一条回执就跟上（与 consent 文本同一套「现读」纪律）
     setComputerUseUiLanguage(effectiveLanguage(next.language));
+    syncMemoryFeature(featureOn(next, "memory"));
   });
   registerWindowIpc();
   const initialSettings = await settings.read();
@@ -1817,12 +1819,21 @@ void app.whenReady().then(async () => {
     // 提取调用失败留账的），init 里没有模型就只能干等用户下一句话。setChore
     // 以前没有任何调用点，init 永远不带模型（2026-10-29 实例 memui 实测：重启后
     // 「有待提取的事件段，但没有家务活模型」，三个段挂着不提）
-    if (!memoryHost.isRunning()) memoryHost.setChore(await choreModelPayload(settings, providers));
+    // 记忆关着时只为记忆库的读写拉起：不给家务活模型，启动清扫与闲置收段都提不出新记忆
+    if (!memoryHost.isRunning()) memoryHost.setChore(memoryFeatureOn ? await choreModelPayload(settings, providers) : undefined);
     const started = await memoryHost.ensureStarted();
     if (!started) return false;
     await syncVectorConfig();
     memoryHost.setPower(powerMonitor.isOnBatteryPower());
     return true;
+  };
+  let memoryFeatureOn = featureOn(await settings.read(), "memory");
+  /** 记忆开关切换：关 = 停服务（闲置收段与向量补算随进程停下）；开 = 重新拉起，带上家务活模型续提攒下的段 */
+  const syncMemoryFeature = (on: boolean): void => {
+    if (on === memoryFeatureOn) return;
+    memoryFeatureOn = on;
+    memoryHost.stop();
+    if (on) void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 打开记忆后拉起服务失败", cause));
   };
   powerMonitor.on("on-battery", () => memoryHost.setPower(true));
   powerMonitor.on("on-ac", () => memoryHost.setPower(false));
@@ -1835,6 +1846,8 @@ void app.whenReady().then(async () => {
     readMeta: (id) => sessions.readMeta(id),
     readChore: () => choreModelPayload(settings, providers),
     settle: async (payload) => {
+      // 这一轮开始后记忆被关掉：不再记
+      if (!memoryFeatureOn) return;
       // 轮后兑现时确保服务在跑（崩溃后自愈；已拉起时这里是空操作）。
       // 没拉起来照样交给 host：它在「服务不在」时记一行带会话 / 轮号的丢弃诊断。
       // 抛错由跟踪器的 deliver 接住记日志（settle 的 Promise 在那里被 await）
@@ -1859,7 +1872,7 @@ void app.whenReady().then(async () => {
   };
   // 启动即拉起服务——启动清扫要处理上次退出留下的旧段（闲置追认 /
   // 半路提取续跑），不等第一轮对话才动。失败只记日志（下次轮后再试拉起）
-  void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 启动 / 同步服务失败", cause));
+  if (memoryFeatureOn) void ensureMemoryService().catch((cause: unknown) => console.error("[memory] 启动 / 同步服务失败", cause));
   /*
    * 从历史生成：记忆系统上线前的聊天记录按历史时间正序逐轮喂给
    * 记忆服务。「处理过没有」只问段文件（主进程只读），任务快照落在 memory/ 外面——
@@ -1876,6 +1889,7 @@ void app.whenReady().then(async () => {
       return choice === undefined ? null : { providerId: choice.providerId, modelId: choice.modelId };
     },
     prepare: async () => {
+      if (!memoryFeatureOn) return "记忆在设置 › 功能里关着";
       const chore = await choreModelPayload(settings, providers);
       if (chore === undefined) return "没配家务活模型（设置 › 模型服务 › 家务活模型）";
       memoryHost.setChore(chore);
@@ -2327,6 +2341,7 @@ void app.whenReady().then(async () => {
     abort: (sessionId) => agentHost.abort(sessionId),
     notify: broadcastAutomationEvent,
     onActiveChange: (count) => void keepAwake.sync(count).catch((cause: unknown) => console.error("[automation] 阻止睡眠同步失败", cause)),
+    enabled: async () => featureOn(await settings.read(), "automation"),
   });
   const automationDeps: AutomationRequestDeps = {
     store: automationStore,

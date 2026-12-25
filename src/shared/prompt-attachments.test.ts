@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  attachmentBlocks,
   composePromptText,
   filesBlockOf,
   isPastedTextLarge,
@@ -85,4 +86,15 @@ test("splitUserTextBlocks：正文在前在后都归正文，多正文块以空�
   assert.deepEqual(split.pasted, ["中插"]);
   // 纯文字消息（旧会话的单块）原样
   assert.deepEqual(splitUserTextBlocks(["普通一句话"]), { body: "普通一句话", pasted: [], files: [] });
+});
+
+test("filesBlockOf：read_docx 没注册（Office 文件关着）时不点它的名，清单照样解析得回来", () => {
+  const files = [{ path: "/tmp/a.docx", kind: "file" as const }];
+  const on = filesBlockOf(files);
+  const off = filesBlockOf(files, false);
+  assert.ok(on.includes("read_docx"));
+  assert.ok(!off.includes("read_docx") && off.includes("read_pdf"));
+  assert.deepEqual(parseFilesBlock(off), files);
+  assert.equal(composePromptText("hi", [], files, 0, false), `hi\n\n${off}`);
+  assert.deepEqual(attachmentBlocks([], files, false), [off]);
 });

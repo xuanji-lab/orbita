@@ -51,6 +51,7 @@ export class SettingsStore {
       patch.experimentalFeatures === undefined
         ? current.experimentalFeatures
         : { ...current.experimentalFeatures, ...patch.experimentalFeatures };
+    const features = patch.features === undefined ? current.features : { ...current.features, ...patch.features };
     /**
      * 电脑使用同款按键合并（2026-10 第二项 allowedApps 落地时补上；之前只有 allowNetwork
      * 一项，整对象回写碰不到人）。现在设置页只发 {allowNetwork}，不合并的话手写的
@@ -86,6 +87,7 @@ export class SettingsStore {
       drawer,
       lastUsed,
       experimentalFeatures,
+      features,
       computerUse,
       providersPage,
       pluginsPage,
