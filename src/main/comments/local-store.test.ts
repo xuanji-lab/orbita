@@ -105,6 +105,28 @@ describe("只有我看得到的评论：存在这台电脑上", () => {
     });
   });
 
+  test("我开的串里抄回来的队友回复：不当成我的再传上去", async () => {
+    await withStore(async (store) => {
+      await store.post({ sessionId: SESSION, text: "我开的", anchor: ANCHOR });
+      const mine = (await store.list(SESSION))[0]?.id ?? "";
+      await store.keep([copy({ id: "00000000000000dd", thread: mine, re: mine, text: "Sam 的回复", at: 500 })]);
+      assert.deepEqual((await store.uploadable(new Set([SESSION]))).map((item) => item.text), ["我开的"]);
+      assert.equal(await store.count(new Set([SESSION])), 1);
+    });
+  });
+
+  test("每条会话到上限就不收新的，别的会话照收", async () => {
+    await withStore(async (store, path) => {
+      const items = Array.from({ length: 2000 }, (_, index) => copy({ id: index.toString(16).padStart(16, "0"), by: null, at: index }));
+      await writeFile(path, JSON.stringify({ version: 1, items }));
+      const full = new LocalCommentStore(path);
+      assert.equal((await full.list(SESSION)).length, 2000);
+      assert.deepEqual(await full.post({ sessionId: SESSION, text: "第 2001 条", anchor: ANCHOR }), { ok: false, failure: "not-allowed" });
+      assert.equal((await full.list(SESSION)).length, 2000);
+      assert.deepEqual(await full.post({ sessionId: OTHER, text: "别的会话", anchor: ANCHOR }), { ok: true });
+    });
+  });
+
   test("抄回来的同一条不收两遍；文件坏了当空的，不抛", async () => {
     await withStore(async (store, path) => {
       await store.keep([copy({}), copy({})]);

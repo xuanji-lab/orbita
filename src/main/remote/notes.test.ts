@@ -520,6 +520,33 @@ describe("助手：评论串（comment-post / thread-mark）", () => {
         assert.equal(reply?.state, "done");
       });
     });
+
+    test("comment-import：日期在将来的按现在记", async () => {
+      await withRig(async (rig, ws) => {
+        await linkMine(rig, ws);
+        const future = Date.now() + 10 * 365 * 24 * 3600 * 1000;
+        const { ids } = await helper<{ ids: Record<string, string> }>(rig, "comment-import", {
+          identityId: ME,
+          linkId: LINK,
+          entries: [{ key: "000000000000000a", about: SID, text: "将来的", anchor: ANCHOR, at: future }],
+        });
+        const raw = (await readFile(notesFile(rig), "utf8")).split("\n").filter((line) => line.includes(ids["000000000000000a"] ?? "-"));
+        const at = (JSON.parse(raw[0] ?? "{}") as { at?: number }).at ?? future;
+        assert.ok(at <= Date.now(), `at=${at}`);
+      });
+    });
+  });
+
+  test("文件里手写的整串标记：写的人既没在串里写过、也不是收件人，读的时候不认；串里的人写的认", async () => {
+    await withRig(async (rig, ws) => {
+      await samOwnsSession(rig);
+      const root = await comment(rig, ME, ws, { anchor: ANCHOR });
+      const record = (by: string, at: number) => `${JSON.stringify({ v: 1, kind: "state", note: root, thread: true, state: "done", by, at })}\n`;
+      await appendFile(notesFile(rig), record(NOBODY, Date.now()));
+      assert.equal((await items(rig)).find((n) => n.id === root)?.state, "open");
+      await appendFile(notesFile(rig), record(SAM, Date.now()));
+      assert.equal((await items(rig)).find((n) => n.id === root)?.state, "done");
+    });
   });
 });
 
@@ -739,6 +766,59 @@ describe("主进程：发 / 改之前先按快照拒，拒了不调助手", () =
       });
       const noName = await stranger.post({ host: "本地", workspaceId: ws, to: SAM, text: "x", about: null });
       assert.equal(noName.ok ? "ok" : noName.failure, "no-name");
+    });
+  });
+});
+
+describe("主进程：评论跟着关联走", () => {
+  const LINK = "lk-0123456789abcdef";
+  const OTHER_LINK = "lk-fedcba9876543210";
+  const OTHER_SESSION = "3f8fad5b-d9cb-469f-a165-70867728950e";
+  const ANCHOR: NoteAnchor = { turn: 1, role: "assistant", text: "表放在 tables/ablation.md", before: "", after: "" };
+  const linkConfig = (ws: string, pendingUnlink = false): RemoteConfig => ({
+    ...CONFIG,
+    links: [{ linkId: LINK, localWorkspaceId: "local-ws", computerId: "h1", cloudWorkspaceId: ws, cloudWorkspaceName: "测试工作区", ownerId: ME, linkedAt: 1, pendingUnlink }],
+  });
+  const noteOn = (id: string, about: string, link: string | undefined) => ({
+    id,
+    from: { id: SAM, name: "Sam" },
+    to: { id: ME, name: "Alex" },
+    text: "评论",
+    at: 1,
+    about,
+    state: "open" as const,
+    doneBy: null,
+    doneAt: null,
+    seen: false,
+    anchor: ANCHOR,
+    ...(link === undefined ? {} : { link }),
+  });
+
+  test("收回：只收这条关联、这几条会话上的", async () => {
+    await withRig(async (rig, ws) => {
+      const items = [
+        noteOn("00000000000000a1", SESSION, LINK),
+        noteOn("00000000000000a2", SESSION, OTHER_LINK),
+        noteOn("00000000000000a3", OTHER_SESSION, LINK),
+        noteOn("00000000000000a4", SESSION, undefined),
+      ];
+      const snapshot: RemoteSnapshot = { workspaces: [workspaceWith(ws, { notes: { ...workspaceWith(ws).notes, items } })] };
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => linkConfig(ws), getSnapshot: () => snapshot, sync: async () => undefined });
+      const one = await service.linkComments("local-ws", new Set([SESSION]));
+      assert.deepEqual(one?.notes.map((n) => n.id), ["00000000000000a1"]);
+      assert.equal(one?.me, ME);
+      const all = await service.linkComments("local-ws", null);
+      assert.deepEqual(all?.notes.map((n) => n.id), ["00000000000000a1", "00000000000000a3"]);
+    });
+  });
+
+  test("正在停止共享（pendingUnlink）：不上传，也不连互联电脑", async () => {
+    await withRig(async (rig, ws) => {
+      const service = new RemoteNotesService({ exec: rig.exec, loadConfig: async () => linkConfig(ws, true), getSnapshot: () => null, sync: async () => undefined });
+      const calls = rig.calls();
+      const entry = { id: "00000000000000b1", sessionId: SESSION, by: null, text: "我的", at: 1, anchor: ANCHOR, state: "open" as const, doneAt: null };
+      assert.equal(await service.importComments("local-ws", [entry]), false);
+      assert.equal(rig.calls(), calls);
     });
   });
 });

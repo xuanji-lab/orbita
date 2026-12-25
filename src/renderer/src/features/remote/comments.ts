@@ -4,8 +4,12 @@
  */
 import type { TranscriptItem } from "@earendil-works/pi-protocol";
 import type { CommentBlock, CommentThread, NoteAnchor, RemoteNote } from "@shared/remote-notes";
-import type { RemoteSessionSummary, RemoteWorkspace } from "@shared/remote-sessions";
-import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, isNoteAnchor } from "../../../../shared/remote-notes.ts";
+import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
+import type { LocalComment } from "@shared/local-comments";
+import type { CloudLinkView } from "@shared/remote-setup";
+import type { SessionMeta } from "@shared/session";
+import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
+import { isMirroredSession } from "../../../../shared/cloud-mirror.ts";
 import { cloudRefOf } from "../../../../shared/remote-sessions.ts";
 import {
   QUOTE_SESSION_OWNER_MAX,
@@ -15,6 +19,7 @@ import {
   type QuoteSession,
 } from "../../../../shared/quote.ts";
 import type { Messages } from "../../messages-en.ts";
+import type { SourcedThread } from "./TranscriptComments.tsx";
 
 const SKIP = /[\s\p{P}\p{S}]/u;
 
@@ -307,4 +312,44 @@ export function rememberMargin(key: string, on: boolean, storage: MarginStorage 
   } catch {
     // 存不下就只在这次打开里生效
   }
+}
+
+/** 本机评论里「我」的 id：不是哪台互联电脑上的身份 */
+export const LOCAL_ME = "local:me";
+
+/** 收回本机时抄下来的别人那条，按条区分，名字是抄的那一刻的 */
+export function localNoteOf(comment: LocalComment): RemoteNote {
+  const me = { id: LOCAL_ME, name: null };
+  return {
+    id: comment.id,
+    from: comment.by === null ? me : { id: `copy:${comment.id}`, name: comment.by.name },
+    to: me,
+    text: comment.text,
+    at: comment.at,
+    about: comment.sessionId,
+    state: comment.state,
+    doneBy: comment.state === "done" ? me : null,
+    doneAt: comment.doneAt,
+    seen: true,
+    anchor: comment.anchor,
+    ...(comment.thread === undefined ? {} : { thread: comment.thread }),
+    ...(comment.re === undefined ? {} : { re: comment.re }),
+  };
+}
+
+export function sourcedThreads(threads: readonly CommentThread[], origin: "local" | "cloud", me: string): SourcedThread[] {
+  return threads.map((thread) => ({ ...thread, origin, me, canMark: origin === "local" || threadMayMark(thread, me) }));
+}
+
+/** 本机这条会话此刻在哪个共享工作区里有副本；没有 = 只有我看得到 */
+export function mirrorTargetOf(
+  meta: SessionMeta | undefined,
+  links: readonly CloudLinkView[],
+  snapshot: RemoteSnapshot | null | "loading",
+): { link: CloudLinkView; workspace: RemoteWorkspace } | null {
+  if (meta === undefined || snapshot === null || snapshot === "loading") return null;
+  const link = links.find((candidate) => candidate.state !== "pending-unlink" && isMirroredSession(meta, candidate.localWorkspaceId, candidate.linkId));
+  if (link === undefined) return null;
+  const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
+  return workspace === undefined || workspace.me === null ? null : { link, workspace };
 }

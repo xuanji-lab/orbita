@@ -4,17 +4,16 @@
  * - 我本机的会话：没共享（或留在本地）时评论只在本机；共享着时写在互联电脑上它的副本旁边，队友写在副本上的我也在这里看到。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { commentBlockOf, commentThreads, threadMayMark, type CommentThread, type RemoteNote, type RemoteNoteState } from "@shared/remote-notes";
+import { commentBlockOf, commentThreads, type RemoteNote, type RemoteNoteState } from "@shared/remote-notes";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import type { LocalComment, LocalCommentFailure } from "@shared/local-comments";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
-import { isMirroredSession } from "../../../../shared/cloud-mirror.ts";
 import { cloudRefOf, isMyRemoteSession } from "../../../../shared/remote-sessions.ts";
 import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import type { Messages } from "../../messages-en.ts";
-import { commentBlockText, quoteSessionOf } from "./comments.ts";
+import { LOCAL_ME, commentBlockText, localNoteOf, mirrorTargetOf, quoteSessionOf, sourcedThreads } from "./comments.ts";
 import type { CommentPost, CommentSource, SourcedThread } from "./TranscriptComments.tsx";
 
 export interface CommentsBinding {
@@ -22,33 +21,6 @@ export interface CommentsBinding {
   session: RemoteSessionSummary;
   /** token 每次点都换 */
   focus: { noteId: string; token: number } | null;
-}
-
-/** 本机评论里「我」的 id：不是哪台互联电脑上的身份 */
-export const LOCAL_ME = "local:me";
-
-/** 收回本机时抄下来的别人那条，按条区分，名字是抄的那一刻的 */
-export function localNoteOf(comment: LocalComment): RemoteNote {
-  const me = { id: LOCAL_ME, name: null };
-  return {
-    id: comment.id,
-    from: comment.by === null ? me : { id: `copy:${comment.id}`, name: comment.by.name },
-    to: me,
-    text: comment.text,
-    at: comment.at,
-    about: comment.sessionId,
-    state: comment.state,
-    doneBy: comment.state === "done" ? me : null,
-    doneAt: comment.doneAt,
-    seen: true,
-    anchor: comment.anchor,
-    ...(comment.thread === undefined ? {} : { thread: comment.thread }),
-    ...(comment.re === undefined ? {} : { re: comment.re }),
-  };
-}
-
-function sourced(threads: readonly CommentThread[], origin: "local" | "cloud", me: string): SourcedThread[] {
-  return threads.map((thread) => ({ ...thread, origin, me, canMark: origin === "local" || threadMayMark(thread, me) }));
 }
 
 function cloudActions(workspace: RemoteWorkspace, about: string, link: string | undefined, t: Messages) {
@@ -116,7 +88,7 @@ export function useCloudCommentSource(binding: CommentsBinding | null): CommentS
     return {
       key: cloudRefOf(workspace, session),
       ready: true,
-      threads: sourced(commentThreads(workspace.notes.items, session.id, link), "cloud", me),
+      threads: sourcedThreads(commentThreads(workspace.notes.items, session.id, link), "cloud", me),
       blocked: block === null ? null : commentBlockText(block, workspace.host, t),
       visibility: { kind: "shared", host: workspace.host },
       mine: me !== "" && session.author?.id === me && link === undefined,
@@ -125,19 +97,6 @@ export function useCloudCommentSource(binding: CommentsBinding | null): CommentS
       ...cloudActions(workspace, session.id, link, t),
     };
   }, [binding, t]);
-}
-
-/** 本机这条会话此刻在哪个共享工作区里有副本；没有 = 只有我看得到 */
-export function mirrorTargetOf(
-  meta: SessionMeta | undefined,
-  links: readonly CloudLinkView[],
-  snapshot: RemoteSnapshot | null | "loading",
-): { link: CloudLinkView; workspace: RemoteWorkspace } | null {
-  if (meta === undefined || snapshot === null || snapshot === "loading") return null;
-  const link = links.find((candidate) => candidate.state !== "pending-unlink" && isMirroredSession(meta, candidate.localWorkspaceId, candidate.linkId));
-  if (link === undefined) return null;
-  const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
-  return workspace === undefined || workspace.me === null ? null : { link, workspace };
 }
 
 /** null = 还没读回来 */
@@ -174,7 +133,7 @@ export function useLocalCommentSource(args: {
   return useMemo(() => {
     if (meta === undefined || sessionId === null) return null;
     const ready = local !== null && snapshot !== "loading";
-    const localThreads = sourced(
+    const localThreads = sourcedThreads(
       commentThreads((local ?? []).map(localNoteOf), sessionId, undefined),
       "local",
       LOCAL_ME,
@@ -198,7 +157,7 @@ export function useLocalCommentSource(args: {
     }
     const { link, workspace } = target;
     const cloud = cloudActions(workspace, sessionId, link.linkId, t);
-    const cloudThreads = sourced(commentThreads(workspace.notes.items, sessionId, link.linkId), "cloud", workspace.me ?? "");
+    const cloudThreads = sourcedThreads(commentThreads(workspace.notes.items, sessionId, link.linkId), "cloud", workspace.me ?? "");
     const pending = localThreads
       .filter((thread) => (thread.root ?? thread.entries[0])?.from.id === LOCAL_ME)
       .reduce((sum, thread) => sum + thread.entries.filter((note) => note.from.id === LOCAL_ME).length, 0);

@@ -148,6 +148,20 @@ describe("评论跟着会话走", () => {
     }
   });
 
+  test("只共享这一条：只传这一条的评论，同工作区别的会话的留在本机", async () => {
+    const OTHER = "2f8fad5b-d9cb-469f-a165-70867728950e";
+    const { store, carry, uploads, cleanup } = await rig({}, [meta(SESSION), meta(OTHER)]);
+    try {
+      await store.post({ sessionId: SESSION, text: "这一条的", anchor: ANCHOR });
+      await store.post({ sessionId: OTHER, text: "另一条的", anchor: ANCHOR });
+      assert.equal(await carry.share(WS, [SESSION]), 1);
+      assert.deepEqual(uploads.map((batch) => batch.map((item) => item.sessionId)), [[SESSION]]);
+      assert.equal((await store.list(OTHER)).length, 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("传不上去（连不上、助手拒了）：本机那份留着", async () => {
     const { store, carry, cleanup } = await rig({ upload: async () => false }, [meta(SESSION)]);
     try {

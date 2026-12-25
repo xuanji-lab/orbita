@@ -8,7 +8,16 @@ import { composeQuotedMessage } from "../../../../shared/quote.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
 import { commentThreads } from "../../../../shared/remote-notes.ts";
+import type { LocalComment } from "@shared/local-comments";
+import type { CloudLinkView } from "@shared/remote-setup";
+import type { RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
+import type { SessionMeta } from "@shared/session";
+import { notePersonName } from "./remote-notes.ts";
 import {
+  LOCAL_ME,
+  localNoteOf,
+  mirrorTargetOf,
+  sourcedThreads,
   anchorOf,
   appendDraft,
   findPassage,
@@ -320,5 +329,95 @@ describe("评论串：交给智能体、没看过的", () => {
   it("passagePreview：压平空白，太长加省略号", () => {
     strictEqual(passagePreview("一\n二   三"), "一 二 三");
     strictEqual(passagePreview("字".repeat(90)), `${"字".repeat(80)}…`);
+  });
+});
+
+describe("评论的来源：本机与副本", () => {
+  const ANCHOR: NoteAnchor = { turn: 1, role: "assistant", text: "表放在 tables/ablation.md", before: "", after: "" };
+  const SID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const local = (over: Partial<LocalComment>): LocalComment => ({
+    id: "00000000000000a1",
+    sessionId: SID,
+    by: null,
+    text: "x",
+    at: 1,
+    anchor: ANCHOR,
+    state: "open",
+    doneAt: null,
+    ...over,
+  });
+
+  it("本机留着的队友那条：显示队友的名字，不算我写的（不出撤回）；我写的算我的", () => {
+    const sam = localNoteOf(local({ id: "00000000000000a2", by: { name: "Sam Lee" } }));
+    const mine = localNoteOf(local({}));
+    strictEqual(sam.from.id === LOCAL_ME, false);
+    strictEqual(notePersonName(sam.from, LOCAL_ME, zh), "Sam Lee");
+    strictEqual(mine.from.id, LOCAL_ME);
+    strictEqual(notePersonName(mine.from, LOCAL_ME, zh), zh.remote.me);
+  });
+
+  it("队友会话上我既没写过、也不是收件人的串：不出标为完成；写过的出；本机的都出", () => {
+    const ME = "a".repeat(32);
+    const SAM = "b".repeat(32);
+    const JORDAN = "c".repeat(32);
+    const base: RemoteNote = {
+      id: "00000000000000b1",
+      from: { id: JORDAN, name: "jordan" },
+      to: { id: SAM, name: "Sam Lee" },
+      text: "x",
+      at: 1,
+      about: SID,
+      state: "open",
+      doneBy: null,
+      doneAt: null,
+      seen: true,
+      anchor: ANCHOR,
+    };
+    const others = commentThreads([base], SID, undefined);
+    deepStrictEqual(sourcedThreads(others, "cloud", ME).map((thread) => thread.canMark), [false]);
+    const withMe = commentThreads([base, { ...base, id: "00000000000000b2", from: { id: ME, name: "Alex" }, thread: base.id, at: 2 }], SID, undefined);
+    deepStrictEqual(sourcedThreads(withMe, "cloud", ME).map((thread) => thread.canMark), [true]);
+    deepStrictEqual(sourcedThreads(others, "local", LOCAL_ME).map((thread) => thread.canMark), [true]);
+  });
+
+  describe("mirrorTargetOf：本机会话此刻有没有副本", () => {
+    const LOCAL_WS = "local-ws-1";
+    const meta = (over: Partial<SessionMeta> = {}): SessionMeta =>
+      ({ id: SID, title: "t", workspaceId: LOCAL_WS, createdAt: 1, updatedAt: 1, archived: false, ...over }) as SessionMeta;
+    const link = (over: Partial<CloudLinkView> = {}): CloudLinkView => ({
+      localWorkspaceId: LOCAL_WS,
+      linkId: "lk-0123456789abcdef",
+      computerId: "h1",
+      computerName: "gpubox",
+      cloudWorkspaceId: "ws-0123456789ab",
+      cloudWorkspaceName: "生成模型",
+      state: "synced",
+      syncedAt: 1,
+      pendingSessions: 0,
+      rejectedSessions: 0,
+      failure: null,
+      ...over,
+    });
+    const workspace = { id: "ws-0123456789ab", host: "gpubox", me: "a".repeat(32) } as RemoteWorkspace;
+    const snapshot: RemoteSnapshot = { workspaces: [workspace] };
+
+    it("共享着的工作区里的会话：有副本", () => {
+      strictEqual(mirrorTargetOf(meta(), [link()], snapshot)?.workspace, workspace);
+    });
+
+    it("留在本地的会话：当私人的，评论留在这台电脑上", () => {
+      strictEqual(mirrorTargetOf(meta({ keepLocal: true }), [link()], snapshot), null);
+    });
+
+    it("聊天：只有放进这次共享（记着这条关联）的才有副本，评论跟着它走", () => {
+      const chat = (over: Partial<SessionMeta>) => meta({ kind: "chat", workspaceId: null, ...over });
+      strictEqual(mirrorTargetOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-0123456789abcdef" } }), [link()], snapshot)?.workspace, workspace);
+      strictEqual(mirrorTargetOf(chat({}), [link()], snapshot), null);
+      strictEqual(mirrorTargetOf(chat({ sharedTo: { workspaceId: LOCAL_WS, linkId: "lk-ffffffffffffffff" } }), [link()], snapshot), null);
+    });
+
+    it("正在停止共享：当私人的", () => {
+      strictEqual(mirrorTargetOf(meta(), [link({ state: "pending-unlink" })], snapshot), null);
+    });
   });
 });
