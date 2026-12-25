@@ -442,7 +442,7 @@ export interface SessionMeta {
    */
   keepLocal?: true;
   /**
-   * 从这条会话发消息时，用户在输入框上方留着「开给同伴」、主进程再判过的本机会话 id（agent-ipc.ts 的 SubmitAgentInput.openRefs）。
+   * 从这条会话发消息时，用户在输入框上方留着「开给队友」、主进程再判过的本机会话 id（agent-ipc.ts 的 SubmitAgentInput.openRefs）。
    * 从不从消息正文里解析。只增不减：撤回那条消息不收回，收回走被引用那条的「留在本地」。缺席 = 没有。
    * 只有这条会话本身在上传时才生效（shared/cloud-mirror.ts 的 referredByLink）
    */

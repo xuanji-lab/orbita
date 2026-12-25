@@ -892,7 +892,7 @@ export interface SubmitAgentInput extends AgentTurnContext {
   /** 只在开新会话的那一轮有意义：这条智能体会话是从哪条聊天转交出来的（建 meta 时落 meta.fromChat） */
   fromChat?: ChatHandoffSource;
   /**
-   * 输入框上方那几行里用户留着「开给同伴」的本机会话 id（只有输入框发的带）。主进程按 openableOnSend 再判一次，
+   * 输入框上方那几行里用户留着「开给队友」的本机会话 id（只有输入框发的带）。主进程按 openableOnSend 再判一次，
    * 过了的才记进这条会话的 meta.openedRefs；消息正文里引用标签的 share 只是给读者看的，上传侧从不据它开任何会话
    */
   openRefs?: string[];
