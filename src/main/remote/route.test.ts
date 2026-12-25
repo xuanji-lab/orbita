@@ -4,9 +4,10 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CloudHostFingerprints, CloudRelay, CloudRouteSetResult } from "../../shared/remote-setup.ts";
+import type { RelayTunnelTarget } from "../../shared/remote-relay.ts";
 import type { OfferedHostKey } from "./host-key.ts";
 import type { LocalRunResult } from "./local-run.ts";
-import { authMethodsArgs, parseAuthMethods, RouteService, type RouteServiceDeps } from "./route.ts";
+import { authMethodsArgs, parseAuthMethods, removeLineAndTunnel, RouteService, type RouteServiceDeps } from "./route.ts";
 import { CloudSetupService } from "./setup-service.ts";
 import { makeTestRig } from "./test-rig.ts";
 
@@ -46,6 +47,7 @@ interface Calls {
   offered: string[];
   saved: CloudRelay[];
   ran: string[][];
+  installed: { id: string; target: RelayTunnelTarget }[];
 }
 
 async function service(options: {
@@ -53,11 +55,12 @@ async function service(options: {
   own?: CloudHostFingerprints;
   save?: CloudRouteSetResult;
   run?: LocalRunResult;
+  ssh?: string;
 }): Promise<{ route: RouteService; calls: Calls; dir: string; deps: RouteServiceDeps }> {
   const dir = await mkdtemp(join(tmpdir(), "orbita-route-"));
-  const calls: Calls = { offered: [], saved: [], ran: [] };
+  const calls: Calls = { offered: [], saved: [], ran: [], installed: [] };
   const deps: RouteServiceDeps = {
-    computer: (id) => Promise.resolve(id === "gpubox" ? { ssh: "dev@100.64.0.10" } : null),
+    computer: (id) => Promise.resolve(id === "gpubox" ? { ssh: options.ssh ?? "dev@100.64.0.10" } : null),
     fingerprints: () => Promise.resolve(options.own ?? OWN),
     saveRelay: (_id, relay) => {
       calls.saved.push(relay);
@@ -74,6 +77,10 @@ async function service(options: {
       return Promise.resolve(options.run ?? { code: 255, stdout: "", stderr: "dev@100.64.0.10: Permission denied (publickey).", timedOut: false, spawnError: null });
     },
     draftsPath: join(dir, "config", "remote-relay-drafts.json"),
+    installTunnel: (id, target) => {
+      calls.installed.push({ id, target });
+      return Promise.resolve({ ok: true, changed: true, tunnel: { state: "running", target, atBoot: true } });
+    },
   };
   return { route: new RouteService(deps), calls, dir, deps };
 }
@@ -264,5 +271,102 @@ describe("设置服务：定线路走真的助手（test-rig），本机记着�
     } finally {
       await rig.cleanup();
     }
+  });
+});
+
+describe("Orbita 自己装常驻转发：密码登录是闸", () => {
+  const denied = (stderr: string): LocalRunResult => ({ code: 255, stdout: "", stderr, timedOut: false, spawnError: null });
+
+  test("只收钥匙：交给助手装，sshd 端口取这台地址里的", async () => {
+    const { route, calls, dir } = await service({ ssh: "dev@100.64.0.10:2201" });
+    try {
+      const result = await route.tunnelInstall("gpubox", RELAY, 2200);
+      assert.equal(result.ok, true);
+      assert.deepEqual(calls.installed, [{ id: "gpubox", target: { relay: RELAY, relaySshPort: 2200, sshdPort: 2201 } }]);
+      assert.equal(calls.ran.length, 1, "先问了一次登录方式");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("还收密码登录：password-on，不装；说出它还收哪几种", async () => {
+    const { route, calls, dir } = await service({ run: denied("dev@100.64.0.10: Permission denied (publickey,password).") });
+    try {
+      const result = await route.tunnelInstall("gpubox", RELAY, 22);
+      assert.deepEqual(result, { ok: false, failure: "password-on", detail: "this linked computer still accepts: publickey, password" });
+      assert.deepEqual(calls.installed, []);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("问不出来：password-unknown，也不装", async () => {
+    const { route, calls, dir } = await service({ run: denied("ssh: connect to host 100.64.0.10 port 22: Connection refused") });
+    try {
+      const result = await route.tunnelInstall("gpubox", RELAY, 22);
+      assert.equal(result.ok ? "ok" : result.failure, "password-unknown");
+      assert.deepEqual(calls.installed, []);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("没有这台：not-found，不问也不装", async () => {
+    const { route, calls, dir } = await service({});
+    try {
+      const result = await route.tunnelInstall("nope", RELAY, 22);
+      assert.equal(result.ok ? "ok" : result.failure, "not-found");
+      assert.deepEqual(calls.ran, []);
+      assert.deepEqual(calls.installed, []);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("删中转站那条线路：连带删指向它的常驻转发", () => {
+  const relayLine = { kind: "relay" as const, address: "dev@relay.example.net:2222", relay: RELAY };
+  const direct = { kind: "direct" as const, address: "dev@10.0.0.5" };
+
+  function deps(options: { removed?: boolean; tunnelFails?: boolean } = {}) {
+    const removedTunnels: { id: string; relay: { host: string; port: number } }[] = [];
+    const removedLines: string[] = [];
+    return {
+      removedTunnels,
+      removedLines,
+      deps: {
+        lines: async () => [direct, relayLine],
+        remove: async (_id: string, address: string) => {
+          removedLines.push(address);
+          return options.removed === false ? { ok: false as const, failure: "not-manager" } : { ok: true as const };
+        },
+        removeTunnel: async (id: string, relay: { host: string; port: number }) => {
+          removedTunnels.push({ id, relay });
+          if (options.tunnelFails === true) throw new Error("ssh broke");
+          return { ok: true as const, removed: true, tunnel: { state: "absent" as const } };
+        },
+      },
+    };
+  }
+
+  test("删的是中转站那条：删转发，只带中转站与端口（钥匙由助手留着）", async () => {
+    const { deps: d, removedTunnels } = deps();
+    assert.deepEqual(await removeLineAndTunnel(d, "gpubox", "dev@RELAY.example.net:2222"), { ok: true });
+    assert.deepEqual(removedTunnels, [{ id: "gpubox", relay: { host: "relay.example.net", port: 2222 } }]);
+  });
+
+  test("删的是别的线路、或者删线路没成：不碰转发", async () => {
+    const other = deps();
+    await removeLineAndTunnel(other.deps, "gpubox", "dev@10.0.0.5");
+    assert.deepEqual(other.removedTunnels, []);
+    const refused = deps({ removed: false });
+    assert.deepEqual(await removeLineAndTunnel(refused.deps, "gpubox", "dev@relay.example.net:2222"), { ok: false, failure: "not-manager" });
+    assert.deepEqual(refused.removedTunnels, []);
+  });
+
+  test("删转发失败不影响删线路的结果", async () => {
+    const broken = deps({ tunnelFails: true });
+    assert.deepEqual(await removeLineAndTunnel(broken.deps, "gpubox", "dev@relay.example.net:2222"), { ok: true });
+    assert.equal(broken.removedTunnels.length, 1);
   });
 });

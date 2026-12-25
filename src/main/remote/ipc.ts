@@ -49,6 +49,14 @@ import {
   type RemoteNotePostResult,
   type RemoteNoteUpdateResult,
 } from "../../shared/remote-notes.ts";
+import {
+  isRelayTunnelInstallArgs,
+  isRelayTunnelRemoveArgs,
+  type RelayKeyResult,
+  type RelayTunnelInstallResult,
+  type RelayTunnelRemoveResult,
+  type RelayTunnelStatusResult,
+} from "../../shared/remote-relay.ts";
 import type { RemoteNotesService } from "./notes.ts";
 import type { CarryRemote, CommentCarry } from "../comments/carry.ts";
 import {
@@ -120,7 +128,7 @@ import type { RemoteChatService } from "./chat-service.ts";
 import { generateLocalKey, readLocalPublicKeys } from "./local-keys.ts";
 import { HostKeyService } from "./host-key.ts";
 import { PendingAdditionsStore } from "./pending-additions.ts";
-import { RouteService } from "./route.ts";
+import { removeLineAndTunnel, RouteService } from "./route.ts";
 import { createLineCheckDuplexer, measureLine, testLine } from "./line-check.ts";
 import { FIXTURE_FAILOVER_AFTER_MS, fixtureLinesDeps, fixtureMeasure } from "./line-fixture.ts";
 import { LineCheckService, lineCheckHandlers, progressSinkOf, type LineServiceDeps } from "./line-service.ts";
@@ -689,6 +697,7 @@ function registerRemoteSetupIpc(
           offered: (target) => hostKeys.offered(target),
           run: runLocal,
           draftsPath: relayDraftsPath,
+          installTunnel: (id, target) => setup.relayTunnelInstall(id, target),
         });
   ipcMain.handle(remoteSetupChannels.routeSet, async (_e, raw: unknown): Promise<CloudRouteSetResult> => {
     if (!isCloudRouteSetArgs(raw)) throw new Error("invalid route-set args");
@@ -752,7 +761,19 @@ function registerRemoteSetupIpc(
         if (added.ok && choice.kind === "relay") await route.relaySaved(id);
         return added;
       },
-      remove: (id, address) => setup.lineRemove(id, address),
+      remove: (id, address) =>
+        removeLineAndTunnel(
+          {
+            lines: async (computerId) => {
+              const computer = (await setup.get()).computers.find((each) => each.id === computerId);
+              return computer === undefined ? [] : (linesComputerOf(computer).lines ?? []);
+            },
+            remove: (computerId, at) => setup.lineRemove(computerId, at),
+            removeTunnel: (computerId, relay) => setup.relayTunnelRemove(computerId, relay),
+          },
+          id,
+          address,
+        ),
       refresh: async (id) => {
         await setup.probe({ id, automatic: true });
       },
@@ -764,6 +785,32 @@ function registerRemoteSetupIpc(
     void lines.init().catch((error: unknown) => console.warn(`[remote] 线路初始化失败：${error instanceof Error ? error.message : String(error)}`));
   }
   registerLinesIpc(lines);
+  ipcMain.handle(remoteSetupChannels.relayKey, async (_e, raw: unknown): Promise<RelayKeyResult> => {
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.relayKey(raw);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    return fixture.relayKey(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.relayTunnelInstall, async (_e, raw: unknown): Promise<RelayTunnelInstallResult> => {
+    if (!isRelayTunnelInstallArgs(raw)) throw new Error("invalid relay-tunnel-install args");
+    const relay = { host: raw.relay.host, port: raw.relay.port, account: raw.relay.account };
+    if (fixture === null) return route === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : route.tunnelInstall(raw.computerId, relay, raw.relaySshPort);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    return fixture.relayTunnelInstall(raw.computerId, relay, raw.relaySshPort);
+  });
+  ipcMain.handle(remoteSetupChannels.relayTunnelStatus, async (_e, raw: unknown): Promise<RelayTunnelStatusResult> => {
+    if (!isCloudComputerId(raw)) throw new Error("invalid linked computer id");
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.relayTunnelStatus(raw);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return fixture.relayTunnelStatus(raw);
+  });
+  ipcMain.handle(remoteSetupChannels.relayTunnelRemove, async (_e, raw: unknown): Promise<RelayTunnelRemoveResult> => {
+    if (!isRelayTunnelRemoveArgs(raw)) throw new Error("invalid relay-tunnel-remove args");
+    const relay = raw.relay === undefined ? undefined : { host: raw.relay.host, port: raw.relay.port };
+    if (fixture === null) return setup === null ? { ok: false, failure: "offline", detail: SETUP_OFF } : setup.relayTunnelRemove(raw.computerId, relay);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return fixture.relayTunnelRemove(raw.computerId, relay);
+  });
   ipcMain.handle(remoteSetupChannels.relayDrafts, (): CloudRelayDrafts | Promise<CloudRelayDrafts> =>
     fixture !== null ? fixture.relayDrafts() : route === null ? {} : route.drafts(),
   );

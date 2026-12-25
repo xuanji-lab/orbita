@@ -43,6 +43,16 @@ import type {
 } from "../../shared/remote-setup.ts";
 import { isCanonicalPublicKey, isInviteId, isPersonId, isPersonName, parseCloudInvites, parseCloudOs, parseCloudRoute, sameSshAddress } from "../../shared/remote-setup.ts";
 import { parseCloudLines, type LineAddChoice, type LineEditFailure } from "../../shared/remote-line.ts";
+import {
+  parseRelayPublicKey,
+  parseRelayTunnelReport,
+  type RelayKeyResult,
+  type RelayOpFailure,
+  type RelayTunnelInstallResult,
+  type RelayTunnelRemoveResult,
+  type RelayTunnelStatusResult,
+  type RelayTunnelTarget,
+} from "../../shared/remote-relay.ts";
 import { hostKeyFingerprint, hostKeyLine } from "./line-pins.ts";
 import { freshInviteSecret } from "./invite-keys.ts";
 import { loadRemoteConfig, mutateRemoteConfig, type RemoteConfig, type RemoteHostConfig } from "./config.ts";
@@ -729,6 +739,68 @@ export class CloudSetupService {
     }
   }
 
+  async relayKey(computerId: string): Promise<RelayKeyResult> {
+    const called = await this.relayCall(computerId, "relay-key", {}, RELAY_CALL_TIMEOUT_MS);
+    if (!called.ok) return called.failure === "conflict" ? { ok: false, failure: "conflict", detail: called.detail } : relayFailureOf(called);
+    const publicKey = parseRelayPublicKey(Reflect.get(called.data, "publicKey"));
+    const created: unknown = Reflect.get(called.data, "created");
+    if (publicKey === null || typeof created !== "boolean") return { ok: false, failure: "invalid", detail: "relay-key returned an unexpected shape" };
+    return { ok: true, publicKey, created };
+  }
+
+  /** 不问密码登录：RouteService.tunnelInstall 先问过 */
+  async relayTunnelInstall(computerId: string, target: RelayTunnelTarget): Promise<RelayTunnelInstallResult> {
+    const called = await this.relayCall(computerId, "relay-tunnel-install", { relay: target.relay, relaySshPort: target.relaySshPort, sshdPort: target.sshdPort }, RELAY_INSTALL_TIMEOUT_MS);
+    if (!called.ok) return called.failure === "no-key" ? { ok: false, failure: "no-key", detail: called.detail } : relayFailureOf(called);
+    const tunnel = parseRelayTunnelReport(Reflect.get(called.data, "tunnel"));
+    const changed: unknown = Reflect.get(called.data, "changed");
+    if (tunnel === null || tunnel.state === "absent" || typeof changed !== "boolean") return { ok: false, failure: "invalid", detail: "relay-tunnel-install returned an unexpected shape" };
+    return { ok: true, changed, tunnel };
+  }
+
+  async relayTunnelStatus(computerId: string): Promise<RelayTunnelStatusResult> {
+    const called = await this.relayCall(computerId, "relay-tunnel-status", {}, RELAY_CALL_TIMEOUT_MS);
+    if (!called.ok) return relayFailureOf(called);
+    const tunnel = parseRelayTunnelReport(Reflect.get(called.data, "tunnel"));
+    return tunnel === null ? { ok: false, failure: "invalid", detail: "relay-tunnel-status returned an unexpected shape" } : { ok: true, tunnel };
+  }
+
+  async relayTunnelRemove(computerId: string, relay?: { host: string; port: number }): Promise<RelayTunnelRemoveResult> {
+    const called = await this.relayCall(computerId, "relay-tunnel-remove", relay === undefined ? {} : { relay: { host: relay.host, port: relay.port } }, RELAY_CALL_TIMEOUT_MS);
+    if (!called.ok) return relayFailureOf(called);
+    const tunnel = parseRelayTunnelReport(Reflect.get(called.data, "tunnel"));
+    const removed: unknown = Reflect.get(called.data, "removed");
+    if (tunnel === null || typeof removed !== "boolean") return { ok: false, failure: "invalid", detail: "relay-tunnel-remove returned an unexpected shape" };
+    return { ok: true, removed, tunnel };
+  }
+
+  private async relayCall(
+    computerId: string,
+    cmd: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true; data: object } | { ok: false; failure: RelayOpFailure | "conflict" | "no-key"; detail: string }> {
+    const host = await this.hostById(computerId);
+    if (host === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    if (host.me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host.name} yet` };
+    let data: unknown;
+    try {
+      const helperPath = await ensureHelper(this.deps.exec, host.ssh);
+      data = await callHelper<unknown>(this.deps.exec, host.ssh, helperPath, { cmd, args: { identityId: host.me.id, ...args } }, timeoutMs);
+    } catch (error) {
+      if (error instanceof HelperTransportError) return { ok: false, failure: "offline", detail: error.detail };
+      if (error instanceof HelperCallError) {
+        const code = error.code;
+        if (code === "unknown-command") return { ok: false, failure: "unavailable", detail: error.message };
+        if (code === "no-identity") return { ok: false, failure: "no-name", detail: error.message };
+        if (code === "not-manager" || code === "invalid" || code === "failed" || code === "conflict" || code === "no-key") return { ok: false, failure: code, detail: error.message };
+      }
+      return { ok: false, failure: "failed", detail: error instanceof Error ? error.message : String(error) };
+    }
+    if (typeof data !== "object" || data === null) return { ok: false, failure: "invalid", detail: `${cmd} returned an unexpected shape` };
+    return { ok: true, data };
+  }
+
   private async hostById(id: string): Promise<RemoteHostConfig | null> {
     return (await this.config()).hosts.find((host) => host.id === id) ?? null;
   }
@@ -811,6 +883,15 @@ function uniqueName(base: string, taken: ReadonlySet<string>): string {
     const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+const RELAY_CALL_TIMEOUT_MS = 45_000;
+/** 助手那边等服务稳住最多 12 秒，加上几次 systemctl */
+const RELAY_INSTALL_TIMEOUT_MS = 90_000;
+
+function relayFailureOf(called: { failure: RelayOpFailure | "conflict" | "no-key"; detail: string }): { ok: false; failure: RelayOpFailure; detail: string } {
+  const failure = called.failure;
+  return { ok: false, failure: failure === "conflict" || failure === "no-key" ? "failed" : failure, detail: called.detail };
 }
 
 function lineFailure(error: unknown): { ok: false; failure: LineEditFailure; detail: string } {

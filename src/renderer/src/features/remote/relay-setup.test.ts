@@ -1,0 +1,270 @@
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { describe, it } from "node:test";
+import { relayTunnelUnit, type RelayTunnelTarget } from "../../../../shared/remote-relay.ts";
+import type { CloudRelayDraft } from "../../../../shared/remote-setup.ts";
+import { en } from "../../messages-en.ts";
+import { zh } from "../../messages-zh.ts";
+import {
+  RELAY_SUGGESTED,
+  relayDraftWithSuggestions,
+  relayKeyFact,
+  relayOwnerRequest,
+  relaySetupPlan,
+  relayTunnelFact,
+  type RelaySetupFacts,
+  type RelaySetupPlan,
+  type RelayStepId,
+} from "./relay-setup.ts";
+import { relayKeyCommand, relayOwnerMessage, relayTunnelCommand, relayTunnelFull } from "./route-guide.ts";
+
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f orbita-relay";
+const DRAFT: CloudRelayDraft = { host: "relay.example.net", port: "2222", account: "tunnel", sshPort: "" };
+const TARGET: RelayTunnelTarget = { relay: { host: "relay.example.net", port: 2222, account: "tunnel" }, relaySshPort: 22, sshdPort: 22 };
+
+function facts(change: Partial<RelaySetupFacts> = {}): RelaySetupFacts {
+  return {
+    auth: { state: "off", methods: ["publickey"] },
+    key: { state: "made", publicKey: KEY },
+    draft: DRAFT,
+    copied: {},
+    tunnel: { state: "unknown" },
+    line: { state: "idle" },
+    os: "linux",
+    ssh: "dev@192.168.1.20",
+    ...change,
+  };
+}
+
+function plan(change: Partial<RelaySetupFacts> = {}): RelaySetupPlan {
+  return relaySetupPlan(facts(change), en.cloud);
+}
+
+function states(p: RelaySetupPlan): string[] {
+  return p.steps.map((step) => `${step.id}:${step.status.state}`);
+}
+
+function need(p: RelaySetupPlan, id: RelayStepId) {
+  const step = p.steps.find((each) => each.id === id);
+  ok(step !== undefined && step.status.state === "current", `${id} is not current: ${JSON.stringify(step)}`);
+  return step.status.need;
+}
+
+describe("给中转站主人的那一条消息", () => {
+  for (const [lang, m] of [
+    ["en", en.cloud.relaySetup],
+    ["zh", zh.cloud.relaySetup],
+  ] as const) {
+    it(`${lang}：账号、端口、真的公钥行、GatewayPorts 那段、防火墙与安全组、要回什么，一样不少；没有占位`, () => {
+      const text = relayOwnerRequest(m, DRAFT, KEY);
+      ok(text !== null);
+      ok(text.includes(`restrict,port-forwarding,permitlisten="2222" ${KEY}`), "受限的那一行公钥");
+      ok(text.includes("Match User tunnel\n    AllowTcpForwarding remote\n    GatewayPorts yes"), "sshd 那一段");
+      ok(text.includes("relay.example.net"));
+      ok(text.includes("~tunnel/.ssh/authorized_keys"));
+      ok(text.includes(lang === "en" ? "Open TCP port 2222 in the server's firewall and in your hosting provider's security group" : "防火墙和云厂商的安全组里都放行 2222 端口"), "防火墙与安全组");
+      ok(text.includes("Orbita") && text.includes("Claude Code") && text.includes(lang === "en" ? "Nothing needs to be installed" : "什么都不用装"), "说清楚什么都不用装");
+      ok(text.includes("22"), "问服务器自己的 ssh 端口");
+      ok(text.includes(lang === "en" ? "teammates" : "队友") && !/colleague|同事|同伴|peer/i.test(text), "人叫队友");
+      ok(!text.includes("<"), `留了占位：${text}`);
+      for (const placeholder of [en.cloud.route.ownerPortPlaceholder, en.cloud.route.ownerKeyPlaceholder, zh.cloud.route.ownerPortPlaceholder, zh.cloud.route.ownerKeyPlaceholder]) {
+        ok(!text.includes(placeholder));
+      }
+    });
+  }
+
+  it("还不知道地址：不写地址；端口按数值写", () => {
+    const text = relayOwnerRequest(en.cloud.relaySetup, { ...DRAFT, host: "", port: "02222" }, KEY);
+    ok(text !== null);
+    ok(text.includes("set up a relay on your server?"));
+    ok(text.includes('permitlisten="2222"'));
+  });
+
+  it("出不了的：公钥不是规范的一行（私钥、多行、带选项）、账号或端口不合格", () => {
+    const m = en.cloud.relaySetup;
+    strictEqual(relayOwnerRequest(m, DRAFT, "-----BEGIN OPENSSH PRIVATE KEY-----\nabc"), null);
+    strictEqual(relayOwnerRequest(m, DRAFT, `${KEY}\n${KEY}`), null);
+    strictEqual(relayOwnerRequest(m, DRAFT, `restrict ${KEY}`), null);
+    strictEqual(relayOwnerRequest(m, { ...DRAFT, account: "Root" }, KEY), null);
+    strictEqual(relayOwnerRequest(m, { ...DRAFT, account: "" }, KEY), null);
+    strictEqual(relayOwnerRequest(m, { ...DRAFT, port: "70000" }, KEY), null);
+    strictEqual(relayOwnerRequest(m, { ...DRAFT, port: "" }, KEY), null);
+  });
+
+  it("没填的账号与端口先用建议值", () => {
+    deepStrictEqual(relayDraftWithSuggestions({ host: "", port: " ", account: "", sshPort: "" }), { host: "", port: RELAY_SUGGESTED.port, account: RELAY_SUGGESTED.account, sshPort: "" });
+    deepStrictEqual(relayDraftWithSuggestions(DRAFT), DRAFT);
+  });
+});
+
+describe("步骤：Orbita 自己装", () => {
+  it("顺序：只收钥匙 → 转发钥匙 → 发消息 → 填回来的 → 装转发 → 存成线路", () => {
+    deepStrictEqual(
+      plan().steps.map((step) => [step.id, step.by]),
+      [
+        ["password", "person"],
+        ["key", "orbita"],
+        ["message", "person"],
+        ["reply", "person"],
+        ["tunnel", "orbita"],
+        ["line", "orbita"],
+      ],
+    );
+  });
+
+  it("一路走下去：每次只有一步是当前的", () => {
+    const empty = { host: "", port: "", account: "", sshPort: "" };
+    const p0 = plan({ auth: { state: "checking" }, key: { state: "unknown" }, draft: empty });
+    deepStrictEqual(states(p0), ["password:current", "key:not-yet", "message:not-yet", "reply:not-yet", "tunnel:not-yet", "line:not-yet"]);
+    deepStrictEqual(need(p0, "password"), { kind: "wait" });
+    const p1 = plan({ key: { state: "unknown" }, draft: empty });
+    strictEqual(p1.current, "key");
+    deepStrictEqual(need(p1, "key"), { kind: "make-key" });
+    deepStrictEqual(need(plan({ key: { state: "making" }, draft: empty }), "key"), { kind: "wait" });
+    const p2 = plan({ draft: empty });
+    deepStrictEqual(need(p2, "message"), { kind: "choose", bad: { port: true, account: true } });
+    const p3 = plan({ draft: { ...empty, account: "tunnel", port: "2222" } });
+    const sent = need(p3, "message");
+    ok(sent.kind === "send-message" && sent.text.includes(KEY));
+    const p4 = plan({ draft: { ...empty, account: "tunnel", port: "2222" }, copied: { message: true } });
+    strictEqual(p4.current, "reply");
+    strictEqual(p4.canTest, false);
+    const p5 = plan();
+    strictEqual(p5.current, "tunnel");
+    deepStrictEqual(need(p5, "tunnel"), { kind: "install-tunnel" });
+    deepStrictEqual(p5.target, TARGET);
+    deepStrictEqual(need(plan({ tunnel: { state: "working" } }), "tunnel"), { kind: "wait" });
+    const p6 = plan({ tunnel: { state: "report", tunnel: { state: "running", target: TARGET, atBoot: true } } });
+    strictEqual(p6.current, "line");
+    deepStrictEqual(need(p6, "line"), { kind: "test" });
+    strictEqual(p6.canTest, true);
+    const p7 = plan({ tunnel: { state: "report", tunnel: { state: "running", target: TARGET, atBoot: true } }, line: { state: "done", result: { outcome: "match", address: "dev@relay.example.net:2222" } } });
+    strictEqual(p7.current, null);
+    ok(p7.steps.every((step) => step.status.state === "done"));
+    strictEqual(p7.canTest, false);
+  });
+
+  it("填回来的地址也算消息发过了；字段不合格时说哪一格", () => {
+    strictEqual(plan().steps.find((step) => step.id === "message")?.status.state, "done");
+    const p = plan({ draft: { ...DRAFT, host: "-bad", sshPort: "x" } });
+    deepStrictEqual(need(p, "message").kind, "send-message");
+    const replied = plan({ draft: { ...DRAFT, host: "-bad", sshPort: "x" }, copied: { message: true } });
+    deepStrictEqual(need(replied, "reply"), { kind: "fill-reply", bad: { host: true, port: false, account: false, sshPort: true } });
+  });
+
+  it("还收密码登录：第一步要人关，装转发与存线路挡着（说为什么），别的照常往下", () => {
+    const p = plan({ auth: { state: "on", methods: ["publickey", "password"] } });
+    const first = need(p, "password");
+    ok(first.kind === "password-off" && first.write.includes("PasswordAuthentication no"));
+    deepStrictEqual(p.steps.find((step) => step.id === "tunnel")?.status, { state: "blocked", reason: "password-on", detail: "publickey, password" });
+    deepStrictEqual(p.steps.find((step) => step.id === "line")?.status, { state: "blocked", reason: "password-on", detail: "publickey, password" });
+    strictEqual(p.canTest, false);
+  });
+
+  it("问不出来：给手查的命令；转发挡着（password-unknown），试连不挡", () => {
+    const p = plan({ auth: { state: "unknown", detail: "Connection closed" } });
+    const first = need(p, "password");
+    ok(first.kind === "password-check" && first.command !== null && first.command.includes("PreferredAuthentications=none"));
+    deepStrictEqual(p.steps.find((step) => step.id === "tunnel")?.status, { state: "blocked", reason: "password-unknown", detail: "Connection closed" });
+    strictEqual(p.canTest, true);
+  });
+
+  it("装上了没连上：带原话；装着的指向别处（或改了字段）：重新装", () => {
+    const down = plan({ tunnel: { state: "report", tunnel: { state: "not-connected", target: TARGET, atBoot: true, detail: "Permission denied (publickey)." } } });
+    deepStrictEqual(need(down, "tunnel"), { kind: "tunnel-down", detail: "Permission denied (publickey)." });
+    const elsewhere = { ...TARGET, relay: { ...TARGET.relay, port: 2300 } };
+    deepStrictEqual(need(plan({ tunnel: { state: "report", tunnel: { state: "running", target: elsewhere, atBoot: true } } }), "tunnel"), { kind: "install-tunnel" });
+    deepStrictEqual(need(plan({ tunnel: { state: "report", tunnel: { state: "running", target: null, atBoot: null } } }), "tunnel"), { kind: "install-tunnel" });
+    deepStrictEqual(need(plan({ tunnel: { state: "report", tunnel: { state: "absent" } } }), "tunnel"), { kind: "install-tunnel" });
+    const otherAccount = { ...TARGET, relay: { ...TARGET.relay, account: "fwd" } };
+    deepStrictEqual(need(plan({ tunnel: { state: "report", tunnel: { state: "running", target: otherAccount, atBoot: true } } }), "tunnel"), { kind: "install-tunnel" });
+  });
+
+  it("这台装不了（没有用户级服务）：这一步换成人跑那一行，复制了就往下", () => {
+    const report = { state: "report" as const, tunnel: { state: "unsupported" as const, reason: "no-user-manager" as const, detail: "Failed to connect to bus" } };
+    const p = plan({ tunnel: report });
+    const step = p.steps.find((each) => each.id === "tunnel");
+    strictEqual(step?.by, "person");
+    deepStrictEqual(need(p, "tunnel"), { kind: "run-command", command: relayTunnelCommand(TARGET.relay, 22, 22) ?? "", preview: null });
+    strictEqual(plan({ tunnel: report, copied: { tunnel: true } }).current, "line");
+  });
+
+  it("不是 Linux：不去装，直接给那一行", () => {
+    const p = plan({ os: "macos" });
+    deepStrictEqual(need(p, "tunnel"), { kind: "run-command", command: relayTunnelCommand(TARGET.relay, 22, 22) ?? "", preview: null });
+  });
+
+  it("装失败了（不是旧助手、不是密码）：说原因，可以再试", () => {
+    deepStrictEqual(need(plan({ tunnel: { state: "failed", failure: "offline", detail: "timed out" } }), "tunnel"), { kind: "tunnel-failed", failure: "offline", detail: "timed out" });
+  });
+
+  it("试连没对上：带结果，留在这一步", () => {
+    const result = { outcome: "refused" as const, detail: "Connection refused" };
+    const p = plan({ tunnel: { state: "report", tunnel: { state: "running", target: TARGET, atBoot: true } }, line: { state: "done", result } });
+    deepStrictEqual(need(p, "line"), { kind: "test-failed", result });
+  });
+
+  it("钥匙没生成成：说原因", () => {
+    deepStrictEqual(need(plan({ key: { state: "failed", failure: "not-manager", detail: "x" } }), "key"), { kind: "key-failed", failure: "not-manager", detail: "x" });
+  });
+});
+
+describe("步骤：旧助手退回到给人复制命令", () => {
+  it("relay-key 不认得：老的五步（带占位的消息、手跑钥匙与转发的命令），复制了才往下", () => {
+    const base = { key: { state: "unavailable" as const }, ssh: "dev@192.168.1.20:2201" };
+    const p0 = plan({ ...base, draft: { host: "", port: "", account: "", sshPort: "" } });
+    strictEqual(p0.mode, "manual");
+    deepStrictEqual(
+      p0.steps.map((step) => step.id),
+      ["password", "message", "reply", "key", "tunnel", "line"],
+    );
+    deepStrictEqual(need(p0, "message"), { kind: "send-message", text: relayOwnerMessage(en.cloud.route, { host: "", port: "", account: "", sshPort: "" }) });
+    const p1 = plan(base);
+    deepStrictEqual(need(p1, "key"), { kind: "run-command", command: relayKeyCommand(), preview: null });
+    const p2 = plan({ ...base, copied: { key: true } });
+    const full = relayTunnelFull(TARGET.relay, 22, 2201, "linux");
+    deepStrictEqual(need(p2, "tunnel"), { kind: "run-command", command: full ?? "", preview: relayTunnelCommand(TARGET.relay, 22, 2201) });
+    strictEqual(p2.canTest, true);
+    strictEqual(plan({ ...base, copied: { key: true, tunnel: true } }).current, "line");
+  });
+
+  it("relay-tunnel-install 不认得：也退回去", () => {
+    strictEqual(plan({ tunnel: { state: "failed", failure: "unavailable", detail: "unknown cmd" } }).mode, "manual");
+  });
+
+  it("试连对上了：老几步也全打勾", () => {
+    const p = plan({ key: { state: "unavailable" }, line: { state: "done", result: { outcome: "match", address: "dev@relay.example.net:2222" } } });
+    ok(p.steps.every((step) => step.status.state === "done"));
+  });
+});
+
+describe("把调用的结果折成事实", () => {
+  it("relayKey：成了、旧助手、别的失败、调用本身抛了", async () => {
+    deepStrictEqual(await relayKeyFact(async () => ({ ok: true, publicKey: KEY, created: true })), { state: "made", publicKey: KEY });
+    deepStrictEqual(await relayKeyFact(async () => ({ ok: false, failure: "unavailable", detail: "unknown cmd" })), { state: "unavailable" });
+    deepStrictEqual(await relayKeyFact(async () => ({ ok: false, failure: "conflict", detail: "x" })), { state: "failed", failure: "conflict", detail: "x" });
+    deepStrictEqual(await relayKeyFact(async () => Promise.reject(new Error("bridge gone"))), { state: "failed", failure: "failed", detail: "bridge gone" });
+  });
+
+  it("relayTunnelInstall / relayTunnelStatus：报告、失败、抛了", async () => {
+    const running = { state: "running" as const, target: TARGET, atBoot: true };
+    deepStrictEqual(await relayTunnelFact(async () => ({ ok: true, changed: false, tunnel: running })), { state: "report", tunnel: running });
+    deepStrictEqual(await relayTunnelFact(async () => ({ ok: true, tunnel: { state: "absent" } })), { state: "report", tunnel: { state: "absent" } });
+    deepStrictEqual(await relayTunnelFact(async () => ({ ok: false, failure: "password-on", detail: "x" })), { state: "failed", failure: "password-on", detail: "x" });
+    deepStrictEqual(await relayTunnelFact(async () => Promise.reject(new Error("boom"))), { state: "failed", failure: "failed", detail: "boom" });
+  });
+});
+
+describe("手装的与 Orbita 装的是同一个服务", () => {
+  it("给人复制的那一段里写进服务文件的，就是助手写的那一份", () => {
+    for (const [relaySshPort, sshdPort] of [
+      [22, 22],
+      [2200, 2201],
+    ] as const) {
+      const full = relayTunnelFull(TARGET.relay, relaySshPort, sshdPort, "linux");
+      ok(full !== null);
+      const body = /<<'EOF'\n([\s\S]*?)\nEOF/.exec(full)?.[1];
+      strictEqual(body, relayTunnelUnit({ relay: TARGET.relay, relaySshPort, sshdPort }));
+      ok(full.includes("cat > ~/.config/systemd/user/orbita-relay.service"));
+    }
+  });
+});

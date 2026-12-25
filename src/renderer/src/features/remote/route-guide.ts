@@ -15,6 +15,7 @@ import {
   type CloudRoute,
   type CloudRouteKind,
 } from "../../../../shared/remote-setup.ts";
+import { relayTunnelArgs, relayTunnelUnit } from "../../../../shared/remote-relay.ts";
 import type { Messages } from "../../messages-en.ts";
 import type { CloudViewer } from "./cloud-view.ts";
 
@@ -171,47 +172,17 @@ export function relayKeyCommand(): string {
   return `mkdir -p ~/.ssh && chmod 700 ~/.ssh && { test -e ${RELAY_KEY} || ssh-keygen -q -t ed25519 -N '' -C orbita-relay -f ${RELAY_KEY}; } && cat ${RELAY_KEY}.pub`;
 }
 
-function isPort(value: number): boolean {
-  return Number.isInteger(value) && value >= 1 && value <= 65535;
-}
-
-/** relaySshPort：中转站自己的 ssh 端口；sshdPort：这台互联电脑的 sshd 端口 */
-function tunnelArgs(relay: CloudRelay, relaySshPort: number, sshdPort: number, key: string): string | null {
-  if (!isRelayHost(relay.host) || !isRelayAccount(relay.account) || !isPort(relay.port) || !isPort(relaySshPort) || !isPort(sshdPort)) return null;
-  return [
-    `-N -R 0.0.0.0:${String(relay.port)}:localhost:${String(sshdPort)}`,
-    `-i ${key} -o IdentitiesOnly=yes`,
-    "-o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3",
-    "-o StrictHostKeyChecking=accept-new",
-    ...(relaySshPort === 22 ? [] : [`-p ${String(relaySshPort)}`]),
-    `${relay.account}@${relay.host}`,
-  ].join(" ");
-}
-
 export function relayTunnelCommand(relay: CloudRelay, relaySshPort: number, sshdPort: number): string | null {
-  const args = tunnelArgs(relay, relaySshPort, sshdPort, RELAY_KEY);
+  const args = relayTunnelArgs(relay, relaySshPort, sshdPort, RELAY_KEY);
   return args === null ? null : `ssh ${args}`;
 }
 
 /** 别的系统只有那一行，自动启动要人自己设 */
 export function relayTunnelFull(relay: CloudRelay, relaySshPort: number, sshdPort: number, os: CloudOs): string | null {
   const core = relayTunnelCommand(relay, relaySshPort, sshdPort);
-  const unitArgs = tunnelArgs(relay, relaySshPort, sshdPort, "%h/.ssh/orbita_relay");
-  if (core === null || unitArgs === null) return null;
+  const unit = relayTunnelUnit({ relay, relaySshPort, sshdPort });
+  if (core === null || unit === null) return null;
   if (os !== "linux") return core;
-  const unit = [
-    "[Unit]",
-    "Description=Orbita relay forward",
-    "After=network-online.target",
-    "",
-    "[Service]",
-    `ExecStart=/usr/bin/ssh ${unitArgs}`,
-    "Restart=always",
-    "RestartSec=10",
-    "",
-    "[Install]",
-    "WantedBy=default.target",
-  ].join("\n");
   return [
     "mkdir -p ~/.config/systemd/user",
     `cat > ~/.config/systemd/user/orbita-relay.service <<'EOF'\n${unit}\nEOF`,
@@ -222,7 +193,7 @@ export function relayTunnelFull(relay: CloudRelay, relaySshPort: number, sshdPor
 }
 
 /** 账号没填好用占位 */
-function relaySshdSnippet(account: string): string {
+export function relaySshdSnippet(account: string): string {
   return [
     `Match User ${account}`,
     "    AllowTcpForwarding remote",
@@ -234,7 +205,7 @@ function relaySshdSnippet(account: string): string {
   ].join("\n");
 }
 
-function relayKeyOptions(port: string): string {
+export function relayKeyOptions(port: string): string {
   return `restrict,port-forwarding,permitlisten="${port}"`;
 }
 

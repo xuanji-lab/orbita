@@ -6208,6 +6208,33 @@ export const en = {
       ownerAccountPlaceholder: "<account>",
       ownerKeyPlaceholder: "<public key I'll send you>",
     },
+    relaySetup: {
+      ownerRequest: (host: string | null, port: string, account: string, snippet: string, keyLine: string) =>
+        [
+          `Hi! Could you set up a relay on ${host === null ? "your server" : `your server ${host}`}? It only forwards one port to a machine of mine, so my teammates can reach that machine over ssh without installing anything.`,
+          "Nothing needs to be installed on your server (no Orbita, no Claude Code, no Python): the ssh server it already runs is enough. Steps 1 to 4 need root.",
+          "",
+          `1. Create a forwarding-only account named ${account}: no shell and no password; it only logs in with the key in step 3.`,
+          `2. Allow it to forward port ${port} for connections from outside (GatewayPorts). Add this at the end of /etc/ssh/sshd_config, then reload ssh:`,
+          "",
+          snippet,
+          "",
+          `3. Put this line, exactly as it is, in ~${account}/.ssh/authorized_keys. With it the key can only forward port ${port}:`,
+          "",
+          keyLine,
+          "",
+          `4. Open TCP port ${port} in the server's firewall and in your hosting provider's security group.`,
+          "",
+          "If you need a different account name or port, use yours everywhere above and tell me.",
+          "When it's done, please send me:",
+          "- the server's address (domain name or IP)",
+          `- the port: ${port}`,
+          `- the account name: ${account}`,
+          "- the port your server's own ssh listens on, if it isn't 22",
+          "",
+          "Thank you!",
+        ].join("\n"),
+    },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {
       label: "Session retention",

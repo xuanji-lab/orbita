@@ -3,14 +3,18 @@
  * 一致才存成中转站。Orbita 从不登录中转站。
  */
 import { readFile } from "node:fs/promises";
+import { sameLine } from "../../shared/remote-line.ts";
+import type { RelayTunnelInstallResult, RelayTunnelRemoveResult, RelayTunnelTarget } from "../../shared/remote-relay.ts";
 import {
   isCloudRelayDraft,
+  parseSshAddress,
   type CloudAuthMethods,
   type CloudHostFingerprints,
   type CloudRelay,
   type CloudRelayDraft,
   type CloudRelayDrafts,
   type CloudRelayTestResult,
+  type CloudRoute,
   type CloudRouteSetResult,
 } from "../../shared/remote-setup.ts";
 import { writeJsonAtomic } from "../atomic-write.ts";
@@ -56,6 +60,8 @@ export interface RouteServiceDeps {
   offered: (target: string) => Promise<OfferedHostKey>;
   run: LocalRunner;
   draftsPath: string;
+  /** 不再问密码登录：tunnelInstall 先问过 */
+  installTunnel: (computerId: string, target: RelayTunnelTarget) => Promise<RelayTunnelInstallResult>;
 }
 
 const AUTH_TIMEOUT_MS = 27_000;
@@ -113,6 +119,16 @@ export class RouteService {
     return { outcome: "match" };
   }
 
+  /** 问不出来也不装：端口一开就对着整个互联网，看不清就不替人开 */
+  async tunnelInstall(computerId: string, relay: CloudRelay, relaySshPort: number): Promise<RelayTunnelInstallResult> {
+    const computer = await this.deps.computer(computerId);
+    if (computer === null) return { ok: false, failure: "not-found", detail: `no linked computer with id ${computerId}` };
+    const auth = await this.authMethods(computerId);
+    if (auth.state === "on") return { ok: false, failure: "password-on", detail: `this linked computer still accepts: ${auth.methods.join(", ")}` };
+    if (auth.state === "unknown") return { ok: false, failure: "password-unknown", detail: auth.detail };
+    return this.deps.installTunnel(computerId, { relay, relaySshPort, sshdPort: sshdPortOfAddress(computer.ssh) });
+  }
+
   async relaySaved(computerId: string): Promise<void> {
     await this.forgetDraft(computerId);
   }
@@ -150,4 +166,25 @@ export class RouteService {
     this.writing = task.catch(() => undefined);
     return task;
   }
+}
+
+function sshdPortOfAddress(ssh: string): number {
+  const parsed = parseSshAddress(ssh);
+  return (parsed.ok ? parsed.address.port : null) ?? 22;
+}
+
+export interface RelayLineRemoval<T extends { ok: boolean }> {
+  lines: (computerId: string) => Promise<readonly CloudRoute[]>;
+  remove: (computerId: string, address: string) => Promise<T>;
+  removeTunnel: (computerId: string, relay: { host: string; port: number }) => Promise<RelayTunnelRemoveResult>;
+}
+
+/** 删转发没成、那边的助手旧不认，都不影响删线路的结果 */
+export async function removeLineAndTunnel<T extends { ok: boolean }>(deps: RelayLineRemoval<T>, computerId: string, address: string): Promise<T> {
+  const before = await deps.lines(computerId).catch((): readonly CloudRoute[] => []);
+  const removed = await deps.remove(computerId, address);
+  if (!removed.ok) return removed;
+  const line = before.find((each) => each.kind === "relay" && sameLine(each.address, address));
+  if (line !== undefined && line.kind === "relay") await deps.removeTunnel(computerId, { host: line.relay.host, port: line.relay.port }).catch(() => null);
+  return removed;
 }

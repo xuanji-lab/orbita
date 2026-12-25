@@ -1,0 +1,274 @@
+import type { RelayKeyResult, RelayTunnelInstallResult, RelayTunnelReport, RelayTunnelStatusResult, RelayTunnelTarget } from "../../../../shared/remote-relay.ts";
+import { parseRelayPublicKey, sameRelayTarget } from "../../../../shared/remote-relay.ts";
+import { isRelayAccount, type CloudAuthMethods, type CloudOs, type CloudRelay, type CloudRelayDraft } from "../../../../shared/remote-setup.ts";
+import type { Messages } from "../../messages-en.ts";
+import type { RelayTrial } from "./lines-panel.ts";
+import {
+  authCheckCommand,
+  passwordOffCommands,
+  relayFieldsOf,
+  relayKeyCommand,
+  relayKeyOptions,
+  relayOwnerMessage,
+  relaySshdSnippet,
+  relayTunnelCommand,
+  relayTunnelFull,
+  sshdPortOf,
+} from "./route-guide.ts";
+
+/** 人没填时先用这两样写进消息；中转站主人要换可以换，换了告诉我们 */
+export const RELAY_SUGGESTED = { account: "orbita", port: "2222" } as const;
+
+export function relayDraftWithSuggestions(draft: CloudRelayDraft): CloudRelayDraft {
+  return {
+    ...draft,
+    account: draft.account.trim() === "" ? RELAY_SUGGESTED.account : draft.account,
+    port: draft.port.trim() === "" ? RELAY_SUGGESTED.port : draft.port,
+  };
+}
+
+/** 不出带占位的消息：缺了什么就是 null */
+export function relayOwnerRequest(m: Messages["cloud"]["relaySetup"], draft: CloudRelayDraft, publicKey: string): string | null {
+  const key = parseRelayPublicKey(publicKey);
+  const fields = relayFieldsOf(draft);
+  const account = draft.account.trim();
+  const port = draft.port.trim();
+  if (key === null || fields.bad.port || port === "" || !isRelayAccount(account)) return null;
+  const portText = String(Number(port));
+  const host = fields.bad.host || draft.host.trim() === "" ? null : draft.host.trim();
+  return m.ownerRequest(host, portText, account, relaySshdSnippet(account), `${relayKeyOptions(portText)} ${key}`);
+}
+
+export type RelayStepId = "password" | "key" | "message" | "reply" | "tunnel" | "line";
+
+export type RelaySetupMode = "auto" | "manual";
+
+export type RelayKeyFact =
+  | { state: "unknown" }
+  | { state: "making" }
+  | { state: "made"; publicKey: string }
+  | { state: "unavailable" }
+  | { state: "failed"; failure: string; detail: string };
+
+export type RelayTunnelFailure = Extract<RelayTunnelInstallResult, { ok: false }>["failure"];
+
+export type RelayTunnelFact =
+  | { state: "unknown" }
+  | { state: "working" }
+  | { state: "report"; tunnel: RelayTunnelReport }
+  | { state: "failed"; failure: RelayTunnelFailure; detail: string };
+
+export type RelayLineFact = { state: "idle" } | { state: "busy" } | { state: "done"; result: RelayTrial };
+
+export interface RelaySetupFacts {
+  auth: { state: "checking" } | CloudAuthMethods;
+  key: RelayKeyFact;
+  draft: CloudRelayDraft;
+  /** 人复制过的：消息发出去了、手跑的命令跑了。只能靠这个知道，Orbita 看不见 */
+  copied: { message?: boolean; key?: boolean; tunnel?: boolean };
+  tunnel: RelayTunnelFact;
+  line: RelayLineFact;
+  os: CloudOs;
+  ssh: string;
+}
+
+export type RelayNeed =
+  | { kind: "wait" }
+  | { kind: "password-off"; write: string; reload: string }
+  | { kind: "password-check"; command: string | null; detail: string }
+  | { kind: "make-key" }
+  | { kind: "key-failed"; failure: string; detail: string }
+  | { kind: "choose"; bad: { port: boolean; account: boolean } }
+  | { kind: "send-message"; text: string }
+  | { kind: "fill-reply"; bad: { host: boolean; port: boolean; account: boolean; sshPort: boolean } }
+  | { kind: "install-tunnel" }
+  | { kind: "tunnel-down"; detail: string }
+  | { kind: "tunnel-failed"; failure: RelayTunnelFailure; detail: string }
+  /** preview：整段太长时只摆出来看的那一行 */
+  | { kind: "run-command"; command: string; preview: string | null }
+  | { kind: "test" }
+  | { kind: "test-failed"; result: RelayTrial };
+
+export type RelayBlockReason = "password-on" | "password-unknown";
+
+export type RelayStepStatus =
+  | { state: "done" }
+  | { state: "current"; need: RelayNeed }
+  | { state: "not-yet" }
+  | { state: "blocked"; reason: RelayBlockReason; detail: string };
+
+export interface RelayStep {
+  id: RelayStepId;
+  by: "orbita" | "person";
+  status: RelayStepStatus;
+}
+
+export interface RelaySetupPlan {
+  mode: RelaySetupMode;
+  steps: RelayStep[];
+  current: RelayStepId | null;
+  /** 手动那几步做到哪一步都能试 */
+  canTest: boolean;
+  target: RelayTunnelTarget | null;
+}
+
+interface Draft {
+  id: RelayStepId;
+  by: "orbita" | "person";
+  done: boolean;
+  need: RelayNeed;
+  blocked: { reason: RelayBlockReason; detail: string } | null;
+}
+
+function passwordBlock(auth: RelaySetupFacts["auth"]): { reason: RelayBlockReason; detail: string } | null {
+  if (auth.state === "on") return { reason: "password-on", detail: auth.methods.join(", ") };
+  if (auth.state === "unknown") return { reason: "password-unknown", detail: auth.detail };
+  return null;
+}
+
+function passwordStep(facts: RelaySetupFacts): Draft {
+  const { auth } = facts;
+  const need: RelayNeed =
+    auth.state === "checking"
+      ? { kind: "wait" }
+      : auth.state === "on"
+        ? { kind: "password-off", ...passwordOffCommands() }
+        : auth.state === "unknown"
+          ? { kind: "password-check", command: authCheckCommand(facts.ssh), detail: auth.detail }
+          : { kind: "wait" };
+  return { id: "password", by: "person", done: auth.state === "off", need, blocked: null };
+}
+
+function isManual(facts: RelaySetupFacts): boolean {
+  return facts.key.state === "unavailable" || (facts.tunnel.state === "failed" && facts.tunnel.failure === "unavailable");
+}
+
+function targetOf(facts: RelaySetupFacts): RelayTunnelTarget | null {
+  const fields = relayFieldsOf(facts.draft);
+  if (fields.relay === null || fields.sshPort === null) return null;
+  return { relay: fields.relay, relaySshPort: fields.sshPort, sshdPort: sshdPortOf(facts.ssh) };
+}
+
+function lineStep(facts: RelaySetupFacts): Draft {
+  const { line } = facts;
+  const need: RelayNeed =
+    line.state === "busy" ? { kind: "wait" } : line.state === "done" && line.result.outcome !== "match" ? { kind: "test-failed", result: line.result } : { kind: "test" };
+  return { id: "line", by: "orbita", done: line.state === "done" && line.result.outcome === "match", need, blocked: facts.auth.state === "on" ? passwordBlock(facts.auth) : null };
+}
+
+function byHandTunnel(relay: CloudRelay, target: RelayTunnelTarget, os: CloudOs, systemd: boolean): RelayNeed | null {
+  const core = relayTunnelCommand(relay, target.relaySshPort, target.sshdPort);
+  if (core === null) return null;
+  const full = systemd ? relayTunnelFull(relay, target.relaySshPort, target.sshdPort, os) : core;
+  if (full === null) return null;
+  return { kind: "run-command", command: full, preview: full === core ? null : core };
+}
+
+function autoTunnelStep(facts: RelaySetupFacts, target: RelayTunnelTarget | null): Draft {
+  const blocked = passwordBlock(facts.auth);
+  const waiting: Draft = { id: "tunnel", by: "orbita", done: false, need: { kind: "install-tunnel" }, blocked };
+  if (target === null) return waiting;
+  if (facts.os !== "linux") {
+    const need = byHandTunnel(target.relay, target, facts.os, false);
+    return { id: "tunnel", by: "person", done: facts.copied.tunnel === true, need: need ?? { kind: "install-tunnel" }, blocked: facts.auth.state === "on" ? blocked : null };
+  }
+  const { tunnel } = facts;
+  if (tunnel.state === "working") return { ...waiting, need: { kind: "wait" } };
+  if (tunnel.state === "failed") {
+    if (tunnel.failure === "password-on" || tunnel.failure === "password-unknown") return waiting;
+    return { ...waiting, need: { kind: "tunnel-failed", failure: tunnel.failure, detail: tunnel.detail } };
+  }
+  if (tunnel.state !== "report") return waiting;
+  const report = tunnel.tunnel;
+  if (report.state === "unsupported") {
+    const need = byHandTunnel(target.relay, target, facts.os, false);
+    return { id: "tunnel", by: "person", done: facts.copied.tunnel === true, need: need ?? { kind: "install-tunnel" }, blocked: facts.auth.state === "on" ? blocked : null };
+  }
+  if (report.state === "absent" || report.target === null || !sameRelayTarget(report.target, target)) return waiting;
+  if (report.state === "running") return { ...waiting, done: true };
+  return { ...waiting, need: { kind: "tunnel-down", detail: report.detail } };
+}
+
+function autoSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
+  const fields = relayFieldsOf(facts.draft);
+  const { key } = facts;
+  const keyNeed: RelayNeed = key.state === "making" ? { kind: "wait" } : key.state === "failed" ? { kind: "key-failed", failure: key.failure, detail: key.detail } : { kind: "make-key" };
+  const text = key.state === "made" ? relayOwnerRequest(m.relaySetup, facts.draft, key.publicKey) : null;
+  const accountBad = !isRelayAccount(facts.draft.account.trim());
+  const portBad = fields.bad.port || facts.draft.port.trim() === "";
+  const replied = target !== null;
+  return [
+    passwordStep(facts),
+    { id: "key", by: "orbita", done: key.state === "made", need: keyNeed, blocked: null },
+    {
+      id: "message",
+      by: "person",
+      done: facts.copied.message === true || replied,
+      need: text === null ? { kind: "choose", bad: { port: portBad, account: accountBad } } : { kind: "send-message", text },
+      blocked: null,
+    },
+    { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
+    autoTunnelStep(facts, target),
+    lineStep(facts),
+  ];
+}
+
+function manualSteps(facts: RelaySetupFacts, m: Messages["cloud"], target: RelayTunnelTarget | null): Draft[] {
+  const fields = relayFieldsOf(facts.draft);
+  const replied = target !== null;
+  const tunnelNeed = target === null ? null : byHandTunnel(target.relay, target, facts.os, true);
+  return [
+    passwordStep(facts),
+    { id: "message", by: "person", done: facts.copied.message === true || replied, need: { kind: "send-message", text: relayOwnerMessage(m.route, facts.draft) }, blocked: null },
+    { id: "reply", by: "person", done: replied, need: { kind: "fill-reply", bad: fields.bad }, blocked: null },
+    { id: "key", by: "person", done: facts.copied.key === true, need: { kind: "run-command", command: relayKeyCommand(), preview: null }, blocked: null },
+    {
+      id: "tunnel",
+      by: "person",
+      done: facts.copied.tunnel === true,
+      need: tunnelNeed ?? { kind: "fill-reply", bad: fields.bad },
+      blocked: facts.auth.state === "on" ? passwordBlock(facts.auth) : null,
+    },
+    lineStep(facts),
+  ];
+}
+
+export function relaySetupPlan(facts: RelaySetupFacts, m: Messages["cloud"]): RelaySetupPlan {
+  const mode: RelaySetupMode = isManual(facts) ? "manual" : "auto";
+  const target = targetOf(facts);
+  const drafts = mode === "manual" ? manualSteps(facts, m, target) : autoSteps(facts, m, target);
+  const saved = facts.line.state === "done" && facts.line.result.outcome === "match";
+  let current: RelayStepId | null = null;
+  const steps = drafts.map((step): RelayStep => {
+    if (saved || step.done) return { id: step.id, by: step.by, status: { state: "done" } };
+    if (step.blocked !== null) return { id: step.id, by: step.by, status: { state: "blocked", ...step.blocked } };
+    if (current !== null) return { id: step.id, by: step.by, status: { state: "not-yet" } };
+    current = step.id;
+    return { id: step.id, by: step.by, status: { state: "current", need: step.need } };
+  });
+  const canTest = target !== null && facts.auth.state !== "on" && facts.line.state !== "busy" && !saved;
+  return { mode, steps, current, canTest, target };
+}
+
+function causeOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+export async function relayKeyFact(call: () => Promise<RelayKeyResult>): Promise<RelayKeyFact> {
+  try {
+    const result = await call();
+    if (result.ok) return { state: "made", publicKey: result.publicKey };
+    return result.failure === "unavailable" ? { state: "unavailable" } : { state: "failed", failure: result.failure, detail: result.detail };
+  } catch (cause) {
+    return { state: "failed", failure: "failed", detail: causeOf(cause) };
+  }
+}
+
+export async function relayTunnelFact(call: () => Promise<RelayTunnelInstallResult | RelayTunnelStatusResult>): Promise<RelayTunnelFact> {
+  try {
+    const result = await call();
+    return result.ok ? { state: "report", tunnel: result.tunnel } : { state: "failed", failure: result.failure, detail: result.detail };
+  } catch (cause) {
+    return { state: "failed", failure: "failed", detail: causeOf(cause) };
+  }
+}

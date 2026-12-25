@@ -11,6 +11,7 @@ import type { LinePins } from "./line-pins.ts";
 import { lineKey, type LineCheckService } from "./line-service.ts";
 import type { LineStore } from "./line-store.ts";
 import type { LinesDeps } from "./lines.ts";
+import { removeLineAndTunnel } from "./route.ts";
 
 export const FIXTURE_LINE_DELAY_MS = 1000;
 
@@ -188,7 +189,19 @@ export function fixtureLinesDeps(options: {
       }
       return setup.lineAdd(computerId, choice);
     },
-    remove: async (computerId, address) => setup.lineRemove(computerId, address),
+    remove: (computerId, address) =>
+      removeLineAndTunnel(
+        {
+          lines: async (id) => {
+            const computer = setup.get().computers.find((each) => each.id === id);
+            return computer === undefined ? [] : fixtureLines(computer.name);
+          },
+          remove: async (id, at) => setup.lineRemove(id, at),
+          removeTunnel: async (id, relay) => setup.relayTunnelRemove(id, relay),
+        },
+        computerId,
+        address,
+      ),
     refresh: async () => undefined,
     store: options.store,
     pins: options.pins,
