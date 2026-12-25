@@ -40,6 +40,7 @@ const KIND_LABELS = {
   // 型号周窗的 label 是厂商给的型号名（见 parseClaudeUsage），这里只是兜底
   "weekly-model": "Weekly (model)",
   monthly: "Monthly",
+  "monthly-code": "Monthly · Coding",
   // MCP 工具额度：与 token 窗口不是同一种东西，标签必须分开
   mcp: "MCP monthly",
 } as const;
@@ -433,6 +434,38 @@ function kimiWindow(limit: Record<string, unknown> | null, id: string): QuotaWin
   };
 }
 
+/** `usages` 补充窗口：月总额与 Coding 月额度在这里，不在 `limits` 里（2026-12-25 真实响应）。 */
+const KIMI_SUPPLEMENTAL_WINDOWS = [
+  { key: "limit_5h", kind: "5h" },
+  { key: "limit_7d", kind: "weekly" },
+  { key: "limit_month_total", kind: "monthly" },
+  { key: "limit_month_code", kind: "monthly-code" },
+] as const;
+
+/** 读取 `usages` 的比例与重置时刻；与已有窗口同类的不重复，比例越界就不展示这一项。 */
+function kimiSupplementalWindows(record: Record<string, unknown>, existing: readonly QuotaWindow[]): QuotaWindow[] {
+  const usages = asRecord(record.usages);
+  if (usages === null) return [];
+  const out: QuotaWindow[] = [];
+  for (const spec of KIMI_SUPPLEMENTAL_WINDOWS) {
+    // 月总额与 Coding 月窗是两类，不能用 id 去重把它们合并；5h / weekly / monthly 同类只留一个
+    if (existing.some((window) => window.kind === spec.kind) || out.some((window) => window.kind === spec.kind)) continue;
+    const entry = asRecord(usages[spec.key]);
+    if (entry === null) continue;
+    const ratio = asNumber(entry.used_ratio);
+    if (ratio === undefined || ratio < 0 || ratio > 1) continue;
+    const resetsAt = asTimestamp(entry.reset_time);
+    out.push({
+      id: `usages:${spec.key}`,
+      label: KIND_LABELS[spec.kind],
+      kind: spec.kind,
+      usedPercent: Math.round(ratio * 10_000) / 100,
+      ...(resetsAt === undefined ? {} : { resetsAt }),
+    });
+  }
+  return out;
+}
+
 /**
  * 把 `/coding/v1/usages` 的响应翻成窗口。
  *
@@ -479,6 +512,7 @@ export function parseKimiUsage(body: unknown, fetchedAt: number): ParseOutcome {
       });
     }
   }
+  windows.push(...kimiSupplementalWindows(record, windows));
   if (windows.length === 0) {
     /*
      * 实测（2026-11-13，正式版数据 + 真 key）：Kimi 的 `/coding/v1/usages` 回 **200 + `{}`**。

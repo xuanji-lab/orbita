@@ -2599,6 +2599,7 @@ export const zh: Messages = {
       "weekly-model": "每周",
       monthly: "每月",
       // MCP 是协议名，保留英文；与「每月」的 token 窗口不是同一种额度
+      "monthly-code": "每月 · 编程",
       mcp: "MCP 每月",
     },
     resetsIn: (duration) => `${duration} 后重置`,

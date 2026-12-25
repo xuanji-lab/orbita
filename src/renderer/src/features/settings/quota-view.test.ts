@@ -134,6 +134,12 @@ describe("窗口名 —— 已知语义类别就本地化", () => {
     assert.equal(windowLabel(window({ kind: "5h" }), en), "5-hour window");
   });
 
+  test("Kimi 的月总额与 Coding 月窗是两行，不合并成同一个「每月」", () => {
+    assert.equal(windowLabel(window({ kind: "monthly-code" }), zh), "每月 · 编程");
+    assert.equal(windowLabel(window({ kind: "monthly-code" }), en), "Monthly · Coding");
+    assert.notEqual(windowLabel(window({ kind: "monthly-code" }), zh), windowLabel(window({ kind: "monthly" }), zh));
+  });
+
   test("MCP 月额度与套餐月窗口不是同一件事：两种 kind 两种文案", () => {
     // 智谱的第三行是 MCP 工具的月额度，混写成「每月」会把两件事说成一件
     assert.equal(windowLabel(window({ kind: "mcp", label: "MCP monthly" }), zh), "MCP 每月");

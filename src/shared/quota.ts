@@ -46,6 +46,8 @@ export type QuotaWindowKind =
    */
   | "weekly-model"
   | "monthly"
+  /** Kimi Code 的 Coding 月窗：与账号总月窗 `limit_month_total` 并存，不能合并成一行「每月」 */
+  | "monthly-code"
   | "mcp"
   | "custom";
 

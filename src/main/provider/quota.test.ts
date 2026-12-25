@@ -572,6 +572,71 @@ describe("probeQuota —— Kimi Code 的套餐窗口", () => {
     assert.equal(windows[1]?.resetsAt, Date.parse("2026-10-26T13:43:42.336823Z"));
   });
 
+  test("2026-12-25 真实响应：usages 的月总额与 Coding 月额度都保留，5 小时不重复", async () => {
+    stubFetch(() =>
+      okBody({
+        usages: {
+          limit_5h: { used_ratio: 0.4341, reset_time: "2026-12-25T09:03:10Z" },
+          limit_month_total: { used_ratio: 0.4058, reset_time: "2027-01-08T00:00:00Z" },
+          limit_month_code: { used_ratio: 0.2461, reset_time: "2027-01-08T00:00:00Z" },
+        },
+        limits: [
+          {
+            window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+            detail: { limit: "100", used: "43", remaining: "57", resetTime: "2026-12-25T09:03:09.928775Z" },
+          },
+        ],
+      }),
+    );
+    const result = await probeQuota(kimiInput());
+    const windows = result.status === "ok" ? result.snapshot.windows : [];
+    assert.deepEqual(windows, [
+      {
+        id: "limit:0",
+        label: "5-hour window",
+        kind: "5h",
+        usedPercent: 43,
+        windowMinutes: 300,
+        resetsAt: Date.parse("2026-12-25T09:03:09.928775Z"),
+      },
+      {
+        id: "usages:limit_month_total",
+        label: "Monthly",
+        kind: "monthly",
+        usedPercent: 40.58,
+        resetsAt: Date.parse("2027-01-08T00:00:00Z"),
+      },
+      {
+        id: "usages:limit_month_code",
+        label: "Monthly · Coding",
+        kind: "monthly-code",
+        usedPercent: 24.61,
+        resetsAt: Date.parse("2027-01-08T00:00:00Z"),
+      },
+    ]);
+  });
+
+  test("usages.used_ratio 只收 0–1：越界或坏值跳过，其余月窗保留", async () => {
+    stubFetch(() =>
+      okBody({
+        usages: {
+          limit_month_total: { used_ratio: 1.2, reset_time: "2027-01-08T00:00:00Z" },
+          limit_month_code: { used_ratio: 0.25, reset_time: "2027-01-08T00:00:00Z" },
+        },
+      }),
+    );
+    const result = await probeQuota(kimiInput());
+    assert.deepEqual(result.status === "ok" ? result.snapshot.windows : [], [
+      {
+        id: "usages:limit_month_code",
+        label: "Monthly · Coding",
+        kind: "monthly-code",
+        usedPercent: 25,
+        resetsAt: Date.parse("2027-01-08T00:00:00Z"),
+      },
+    ]);
+  });
+
   test("没有 limits 只有 usage → 一个周窗（id 固定 usage）", async () => {
     stubFetch(() => okBody({ code: 0, usage: { remaining: 250, used: 750, resetTime: 1_700_000_000_000 } }));
     const result = await probeQuota(kimiInput());

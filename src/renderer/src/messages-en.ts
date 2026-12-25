@@ -2801,6 +2801,7 @@ export const en = {
       "weekly-model": "Weekly",
       monthly: "Monthly",
       // MCP 工具的每月额度，与 token 窗口不是同一种额度
+      "monthly-code": "Monthly · Coding",
       mcp: "MCP monthly",
     },
     resetsIn: (duration: string) => `resets in ${duration}`,
