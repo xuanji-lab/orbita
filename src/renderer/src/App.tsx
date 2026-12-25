@@ -139,6 +139,7 @@ import {
 import { PAPER_CHAT_WIDTH_RANGE } from "@shared/settings";
 
 import { TerminalPanel } from "./features/terminal/TerminalPanel";
+import { RunInTerminalContext, type TerminalInput } from "./features/terminal/terminal-input.ts";
 import { ReviewPanel } from "./features/review/ReviewPanel";
 import { DocsPanel } from "./features/doc-panel/DocsPanel";
 import { useAutoOpenPanel } from "./features/chat/auto-open-panel.ts";
@@ -1233,7 +1234,7 @@ export function App() {
    * 不回车）。缺宏包的 tlmgr 可能要 sudo / 管理员密码，回车与提权都留给用户。
    * token 单调递增：同一命令连点两次也重新粘贴一次。
    */
-  const [pendingTerminalInput, setPendingTerminalInput] = useState<{ text: string; token: number } | null>(null);
+  const [pendingTerminalInput, setPendingTerminalInput] = useState<TerminalInput | null>(null);
   const terminalInputTokenRef = useRef(0);
   /**
    * 缺宏包「在终端安装」之后的提示（文件面板顶部一行）。住在 App 而不是文件面板：点安装
@@ -1250,6 +1251,11 @@ export function App() {
   const runInTerminal = useCallback((text: string): void => {
     terminalInputTokenRef.current += 1;
     setPendingTerminalInput({ text, token: terminalInputTokenRef.current });
+    setRightPanel("terminal");
+  }, []);
+  const runCommandInTerminal = useCallback((text: (shell: string) => string): void => {
+    terminalInputTokenRef.current += 1;
+    setPendingTerminalInput({ text, token: terminalInputTokenRef.current, run: true });
     setRightPanel("terminal");
   }, []);
   useEffect(
@@ -2394,6 +2400,7 @@ export function App() {
             ) : overlay === "settings" ? (
               <AskOrbitaContext.Provider value={askReporter}>
               <AskOrbitaActionsContext.Provider value={{ enabled: askAvailability(session.usable.length).enabled, ask: askOrbita, addProvider: openProvidersTab }}>
+              <RunInTerminalContext.Provider value={runCommandInTerminal}>
               <SettingsView
                 tab={settingsTab}
                 settings={settings}
@@ -2436,6 +2443,7 @@ export function App() {
                   return { ok };
                 }}
               />
+              </RunInTerminalContext.Provider>
               </AskOrbitaActionsContext.Provider>
               </AskOrbitaContext.Provider>
             ) : remoteChat !== null ? (
