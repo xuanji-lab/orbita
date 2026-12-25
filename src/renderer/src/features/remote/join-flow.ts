@@ -9,6 +9,7 @@ import {
   type CloudHostKeyRecorded,
   type CloudHostVerified,
   type CloudPendingAddition,
+  type CloudPerson,
   type CloudProbe,
 } from "../../../../shared/remote-setup.ts";
 import type { Messages } from "../../messages-en.ts";
@@ -184,4 +185,25 @@ export function unfinishedRows(computers: readonly CloudComputer[], pending: rea
     .filter((addition) => !computers.some((computer) => sameSshAddress(computer.ssh, addition.ssh)))
     .map((addition) => ({ kind: "pending", addition }));
   return [...unnamed, ...stillPending];
+}
+
+/** 起名那一步：已有的名字不用展开就摆着，点一个先在原地问一句；等确认时框旁的按钮退成次要的，一屏上不会同时有两个主操作 */
+export interface NameFormView {
+  /** 空 = 不出「在别的设备上用过这台？」那一行 */
+  names: { id: string; name: string; picked: boolean }[];
+  confirm: { personId: string; name: string } | null;
+  saveIsPrimary: boolean;
+}
+
+/** renaming：改名时不给认领，认领只在第一次起名时有意义 */
+export function nameFormOf(input: { people: readonly CloudPerson[]; meId: string | null; pickedId: string | null; renaming: boolean }): NameFormView {
+  const names = input.renaming
+    ? []
+    : input.people.filter((person) => person.id !== input.meId).map((person) => ({ id: person.id, name: person.name, picked: person.id === input.pickedId }));
+  const picked = names.find((entry) => entry.picked);
+  return {
+    names,
+    confirm: picked === undefined ? null : { personId: picked.id, name: picked.name },
+    saveIsPrimary: picked === undefined,
+  };
 }

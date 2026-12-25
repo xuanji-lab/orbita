@@ -1,5 +1,5 @@
 /** 教程只教、不动手：命令都由用户自己复制去服务器上跑（setup-guide.ts 拼）。 */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { CloudPublicKey, CloudRetention, SshAddressProblem } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
@@ -19,41 +19,61 @@ import {
   switchAccountCommand,
 } from "./setup-guide.ts";
 
-/** where 不给 = 不是命令。preview 只是平时显示的缩略，复制的永远是全文 */
-export function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string; /** 是一段话（邀请消息）不是命令：正文字体 */ prose?: boolean }) {
+/** 一句带状态的话：状态色只在图标上，字是正文（quiet = 次要） */
+export function Note(props: { tone: "bad" | "warn" | "ok" | "info" | "wait"; children: ReactNode; quiet?: boolean; role?: "alert" | "status" }) {
+  const icon: IconName = props.tone === "bad" || props.tone === "warn" ? "triangle-alert" : props.tone === "ok" ? "circle-check" : props.tone === "wait" ? "loader-circle" : "info";
+  return (
+    <p className={props.quiet === true ? "cloud-note cloud-secondary" : "cloud-note"} data-tone={props.tone} role={props.role}>
+      <Icon name={icon} size={14} strokeWidth={1.8} spin={props.tone === "wait"} />
+      <span>{props.children}</span>
+    </p>
+  );
+}
+
+export function Disclosure(props: { open: boolean; onToggle: () => void; children: ReactNode; className?: string }) {
+  return (
+    <button type="button" className={`pv-btn cloud-disclosure${props.className === undefined ? "" : ` ${props.className}`}`} aria-expanded={props.open} onClick={props.onToggle}>
+      {props.children}
+      <Icon name={props.open ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+    </button>
+  );
+}
+
+/** where 不给 = 不是命令。preview 只是平时显示的缩略，复制的永远是全文；prose = 一段话（邀请消息），用正文字 */
+export function CopyBox(props: { text: string; where?: { icon: IconName; label: string }; preview?: string; prose?: boolean; tall?: boolean }) {
   const t = useT();
   const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
   const [open, setOpen] = useState(false);
   return (
     <div className="cloud-cmd-block">
       {props.where !== undefined && (
-        <span className="cloud-cmd-where">
+        <span className="cloud-cmd-where cloud-secondary">
           <Icon name={props.where.icon} size={12} strokeWidth={1.8} />
           {props.where.label}
         </span>
       )}
-      <div className="cloud-cmd" data-prose={props.prose || undefined}>
-        <code>{props.preview === undefined || open ? props.text : props.preview}</code>
+      <div className="cloud-cmd" data-prose={props.prose || undefined} data-tall={props.tall || undefined}>
+        <code className={props.prose === true ? undefined : "cloud-mono"}>{props.preview === undefined || open ? props.text : props.preview}</code>
         <button
           type="button"
-          className="pv-btn sm"
+          className="pv-btn line"
           onClick={() => {
             void copyText((text) => navigator.clipboard.writeText(text), props.text).then(setCopied);
           }}
         >
-          <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={12} strokeWidth={1.8} />
+          <Icon name={copied === "copied" ? "check" : copied === "failed" ? "triangle-alert" : "copy"} size={14} strokeWidth={1.8} />
           {copied === "copied" ? t.cloud.copied : t.cloud.copy}
         </button>
       </div>
       {copied === "failed" && (
-        <span className="cloud-field-hint" data-bad role="status">
+        <Note tone="bad" quiet role="status">
           {t.cloud.copyFailed}
-        </span>
+        </Note>
       )}
       {props.preview !== undefined && (
-        <button type="button" className="notice-exit cloud-cmd-toggle" onClick={() => setOpen((value) => !value)}>
+        <Disclosure open={open} onToggle={() => setOpen((value) => !value)}>
           {open ? t.cloud.hideCommand : t.cloud.showCommand}
-        </button>
+        </Disclosure>
       )}
     </div>
   );
@@ -67,12 +87,9 @@ function SharingNotice() {
   const g = useT().cloud.guide;
   return (
     <div className="cloud-notice" role="note">
-      <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
-      <div>
-        <div className="cloud-notice-title">{g.noticeTitle}</div>
-        <p>{g.noticeAccess}</p>
-        <p>{g.noticeBilling}</p>
-      </div>
+      <Note tone="warn">{g.noticeTitle}</Note>
+      <p>{g.noticeAccess}</p>
+      <p>{g.noticeBilling}</p>
     </div>
   );
 }
@@ -94,35 +111,22 @@ export function useLocalKey(): [LocalKey, () => void, (key: CloudPublicKey) => v
   return [local, refresh, set];
 }
 
-/** 目标没写账号时说「Orbita 登录用的账号」；目录路径不安全时只说、不给命令 */
-export function RetentionNotice(props: { computer: string; retention: CloudRetention; home: string; account: string | null }) {
+/** 「保留更久」打开后的那一块：为什么、谁来跑、命令。目标没写账号时说「Orbita 登录用的账号」；目录路径不安全时只说、不给命令 */
+export function RetentionDetail(props: { retention: CloudRetention; home: string; account: string | null }) {
   const t = useT();
   const r = t.cloud.retention;
   const notice = retentionNoticeOf(props.retention.days);
-  if (notice === null) return null;
-  if (notice.kind === "unknown") {
-    return (
-      <div className="cloud-retention" data-kind="unknown">
-        <p className="cloud-retention-line">
-          <Icon name="info" size={12} strokeWidth={1.8} />
-          <span>{r.unknown(props.computer)}</span>
-        </p>
-      </div>
-    );
-  }
+  if (notice === null || notice.kind === "unknown") return null;
   const command = retentionCommand({ dir: props.retention.dir, home: props.home });
   const where = { icon: "server" as const, label: props.account === null ? r.runAsLogin : t.cloud.guide.runOnServerAs(props.account) };
   return (
     <div className="cloud-retention" data-kind="short">
-      <p className="cloud-retention-line">
-        <Icon name="clock" size={12} strokeWidth={1.8} />
-        <span>{r.short(notice.days, notice.isDefault, props.computer)}</span>
-      </p>
+      <p>{r.short(notice.days, notice.isDefault)}</p>
       {command === null ? (
-        <p className="cloud-retention-next">{r.noCommand}</p>
+        <p>{r.noCommand}</p>
       ) : (
         <>
-          <p className="cloud-retention-next">{r.fix(RETENTION_DAYS)}</p>
+          <p>{r.fix(RETENTION_DAYS)}</p>
           <CopyBox text={command} where={where} preview={folded(command)} />
         </>
       )}
@@ -173,8 +177,8 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
   };
   return (
     <div className="cloud-editor cloud-guide" data-path="provide">
-      <div className="cloud-editor-title">{g.provideTitle}</div>
-      <p className="set-row-desc cloud-guide-intro">{g.provideIntro}</p>
+      <div className="cloud-editor-title cloud-title">{g.provideTitle}</div>
+      <p>{g.provideIntro}</p>
       <label className="cloud-field">
         <span>{g.accountLabel}</span>
         <input
@@ -194,20 +198,20 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
       </label>
       <ol className="cloud-steps">
         <li className="cloud-step">
-          <p className="cloud-key-text">{g.stepAccount}</p>
+          <p className="cloud-step-text">{g.stepAccount}</p>
           {createCommand !== null && <CopyBox text={createCommand} where={admin} />}
           <p className="cloud-field-hint">{g.stepAccountNote}</p>
         </li>
         <li className="cloud-step">
-          <p className="cloud-key-text">{g.stepClaude(accountOk ? account : "…")}</p>
+          <p className="cloud-step-text">{g.stepClaude(accountOk ? account : "…")}</p>
           {switchCommand !== null && <CopyBox text={switchCommand} where={admin} />}
         </li>
         <li className="cloud-step">
-          <p className="cloud-key-text">{g.stepRetention(CLAUDE_DEFAULT_RETENTION_DAYS, RETENTION_DAYS)}</p>
+          <p className="cloud-step-text">{g.stepRetention(CLAUDE_DEFAULT_RETENTION_DAYS, RETENTION_DAYS)}</p>
           {accountOk && retentionDefault !== null && <CopyBox text={retentionDefault} where={asAccount} preview={folded(retentionDefault)} />}
         </li>
         <li className="cloud-step">
-          <p className="cloud-key-text">{g.stepKey(accountOk ? account : "…")}</p>
+          <p className="cloud-step-text">{g.stepKey(accountOk ? account : "…")}</p>
           <span className="cloud-field-row">
             <textarea
               className="pv-input cloud-mono cloud-key-paste"
@@ -220,7 +224,7 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
             />
           </span>
           {local.state === "ready" && local.key !== null && keyText === "" && (
-            <button type="button" className="notice-exit cloud-use-mine" onClick={() => local.key !== null && onKeyInput(local.key.line)}>
+            <button type="button" className="pv-btn line cloud-use-mine" onClick={() => local.key !== null && onKeyInput(local.key.line)}>
               {g.useMine}
             </button>
           )}
@@ -240,7 +244,7 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
           )}
         </li>
         <li className="cloud-step">
-          <p className="cloud-key-text">{g.stepTarget}</p>
+          <p className="cloud-step-text">{g.stepTarget}</p>
           <label className="cloud-field">
             <span>{g.hostLabel}</span>
             <input
@@ -258,14 +262,6 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
       </ol>
       <SharingNotice />
       <div className="cloud-editor-foot">
-        <button type="button" className="pv-btn cloud-back" onClick={props.onBack}>
-          <Icon name="arrow-left" size={13} strokeWidth={1.8} />
-          {g.back}
-        </button>
-        <span className="cloud-foot-gap" />
-        <button type="button" className="pv-btn" onClick={props.onDone}>
-          {g.done}
-        </button>
         <button
           type="button"
           className="pv-btn accent"
@@ -273,6 +269,13 @@ export function ProvideGuide(props: { onBack: () => void; onDone: () => void; on
           onClick={() => target !== null && props.onAddHere(target)}
         >
           {g.addHere}
+        </button>
+        <button type="button" className="pv-btn line" onClick={props.onDone}>
+          {g.done}
+        </button>
+        <button type="button" className="pv-btn cloud-back" onClick={props.onBack}>
+          <Icon name="arrow-left" size={14} strokeWidth={1.8} />
+          {g.back}
         </button>
       </div>
     </div>

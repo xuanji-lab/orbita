@@ -8,7 +8,7 @@ import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
-import { CopyBox } from "./SetupGuide.tsx";
+import { CopyBox, Note } from "./SetupGuide.tsx";
 import { keySummary } from "./setup-guide.ts";
 import type { CloudViewer } from "./cloud-view.ts";
 import { inviteAddressOf, inviteRouteNoteOf, tailscaleStepsText, type InviteRouteNote } from "./route-guide.ts";
@@ -81,9 +81,9 @@ export function InviteSheet(props: {
 
   return (
     <div className="cloud-editor cloud-invite" data-computer={computer.id}>
-      <div className="cloud-editor-title">{v.title(computer.name)}</div>
+      <div className="cloud-editor-title cloud-title">{v.title(computer.name)}</div>
       <div className="cloud-field">
-        <span>{v.messageLabel}</span>
+        <p>{v.messageLabel}</p>
         {fingerprints === undefined ? (
           <span className="cloud-field-hint" role="status">
             {v.fingerprintReading(computer.name)}
@@ -92,14 +92,14 @@ export function InviteSheet(props: {
           <>
             <CopyBox text={v.message(computer.name, address, fingerprints, props.route?.kind ?? null)} prose />
             {note !== null && <InviteRouteLine note={note} computer={computer.name} address={address} managerNames={props.managerNames} onRoute={props.onRoute} />}
-            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing(computer.name)}</span>}
+            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing}</span>}
           </>
         )}
       </div>
       <label className="cloud-field">
         <span>{v.pasteLabel}</span>
         <textarea
-          className="pv-input cloud-mono cloud-key-paste"
+          className="pv-input cloud-key-paste"
           value={keyText}
           rows={3}
           spellCheck={false}
@@ -119,34 +119,32 @@ export function InviteSheet(props: {
         {valid !== null && valid.commentDropped && <span className="cloud-field-hint">{g.commentDropped}</span>}
       </label>
       {confirming && summary !== null ? (
-        <div className="cloud-notice" role="alert" data-step="confirm">
-          <Icon name="triangle-alert" size={14} strokeWidth={1.8} />
-          <div>
-            <div className="cloud-notice-title">{v.confirmWho(computer.name, props.probe.home)}</div>
-            <p className="cloud-mono">{v.confirmKey(summary.type, summary.comment)}</p>
-            <span className="cloud-invite-actions">
-              <button type="button" className="pv-btn sm accent" disabled={busy} onClick={add}>
-                {busy && <Icon name="loader-circle" size={12} spin />}
-                {v.confirm}
-              </button>
-              <button type="button" className="pv-btn sm" disabled={busy} onClick={() => setConfirming(false)}>
-                {t.cloud.cancel}
-              </button>
-            </span>
-          </div>
+        <div className="cloud-confirm" role="alert" data-step="confirm">
+          <Note tone="warn">{v.confirmWho(computer.name, props.probe.home)}</Note>
+          <p className="cloud-secondary">{v.confirmKey(summary.type, summary.comment)}</p>
+          <span className="cloud-actions">
+            <button type="button" className="pv-btn accent" disabled={busy} onClick={add}>
+              {busy && <Icon name="loader-circle" size={14} spin />}
+              {v.confirm}
+            </button>
+            <button type="button" className="pv-btn" disabled={busy} onClick={() => setConfirming(false)}>
+              {t.cloud.cancel}
+            </button>
+          </span>
         </div>
       ) : (
-        <span className="cloud-invite-actions">
-          <button type="button" className="pv-btn" disabled={valid === null} onClick={() => setConfirming(true)}>
-            <Icon name="user" size={13} strokeWidth={1.8} />
-            {v.add(computer.name)}
+        <span className="cloud-actions">
+          <button type="button" className="pv-btn accent" disabled={valid === null} onClick={() => setConfirming(true)}>
+            {v.add}
           </button>
         </span>
       )}
       {outcome !== null && (
-        <p className="cloud-key-text" data-bad={!outcome.ok || undefined} role="status" data-outcome={outcome.ok ? (outcome.added ? "added" : "already") : outcome.failure}>
-          {outcome.ok ? (outcome.added ? v.added(computer.name) : v.already(computer.name)) : v.failed[outcome.failure](computer.name)}
-        </p>
+        <div data-outcome={outcome.ok ? (outcome.added ? "added" : "already") : outcome.failure}>
+          <Note tone={outcome.ok ? "ok" : "bad"} role="status">
+            {outcome.ok ? (outcome.added ? v.added : v.already(computer.name)) : v.failed[outcome.failure](computer.name)}
+          </Note>
+        </div>
       )}
       <div className="cloud-editor-foot">
         <button type="button" className="pv-btn" onClick={props.onClose}>
@@ -161,22 +159,22 @@ function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer
   const r = useT().cloud.route;
   const { note } = props;
   const link = (label: string) => (
-    <button type="button" className="notice-exit route-fact-link" onClick={props.onRoute}>
+    <button type="button" className="pv-btn route-fact-link" onClick={props.onRoute}>
       {label}
-      <Icon name="chevron-right" size={12} strokeWidth={1.8} />
+      <Icon name="chevron-right" size={14} strokeWidth={1.8} />
     </button>
   );
   if (note.kind === "relay") {
     return (
       <div className="route-invite-note" data-note="relay">
-        <p>{r.inviteRelay(props.computer)}</p>
+        <p className="cloud-secondary">{r.inviteRelay(props.computer)}</p>
       </div>
     );
   }
   if (note.kind === "tailscale") {
     return (
       <div className="route-invite-note" data-note="tailscale">
-        <p>{r.inviteTailscale(props.computer)}</p>
+        <p className="cloud-secondary">{r.inviteTailscale(props.computer)}</p>
         <span className="route-invite-actions">
           <CopyButton text={tailscaleStepsText(r, props.computer, props.address)} label={r.copySteps} />
           {link(r.seeSteps)}
@@ -186,8 +184,10 @@ function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer
   }
   return (
     <div className="route-invite-note" data-note="private" role="alert">
-      <p>{r.invitePrivate(note.address)}</p>
-      {note.pick ? link(r.pickRoute) : props.managerNames !== "" && <p>{r.askManager(props.managerNames)}</p>}
+      <Note tone="warn" quiet>
+        {r.invitePrivate(note.address)}
+      </Note>
+      {note.pick ? link(r.pickRoute) : props.managerNames !== "" && <p className="cloud-secondary">{r.askManager(props.managerNames)}</p>}
     </div>
   );
 }

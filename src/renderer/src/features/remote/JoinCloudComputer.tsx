@@ -2,7 +2,7 @@
  * 四步从一开始就都摆着，哪一步是「现在」由 join-flow.ts 定。起好名字才真正加上；找到之后就记下这一条（重启也在），中途离开从列表里「继续」接着走。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudPerson, CloudProbe, CloudSettings } from "@shared/remote-setup";
+import type { CloudHostKeyRecorded, CloudIdentityChoice, CloudNameResult, CloudPendingAddition, CloudProbe, CloudSettings } from "@shared/remote-setup";
 import { PERSON_NAME_MAX, personNameProblem } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
@@ -28,11 +28,13 @@ import {
   trustedHost,
   type JoinProgress,
   type JoinResume,
+  nameFormOf,
   type JoinTarget,
+  type NameFormView,
   type StepId,
 } from "./join-flow.ts";
-import { AddressHint, useLocalKey } from "./SetupGuide.tsx";
-import { connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { AddressHint, CopyBox, Note, useLocalKey } from "./SetupGuide.tsx";
+import { agentSetupPrompt, connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import { joinRouteSentenceOf } from "./route-guide.ts";
 import { TailscaleSteps } from "./RouteGuide.tsx";
 
@@ -189,9 +191,11 @@ export function JoinCloudComputer(props: {
     if (lastFocused.current === current) return;
     const body = listRef.current?.querySelector(`[data-join-step="${current}"]`);
     if (body === null || body === undefined) return;
-    // 安静的次要动作（notice-exit：再看一次、看原话）不算主控件
+    // 安静的次要动作（再看一次、看原话、显示指纹）不算主控件；有主按钮先挪到主按钮
     const focusMain = (): boolean => {
-      const main = body.querySelector<HTMLElement>("[data-focus], textarea, input, button:not([disabled]):not(.notice-exit)");
+      const main =
+        body.querySelector<HTMLElement>("[data-focus], textarea, input, .pv-btn.accent:not([disabled])") ??
+        body.querySelector<HTMLElement>("button:not([disabled]):not(.notice-exit):not(.cloud-disclosure)");
       if (main === null) return false;
       lastFocused.current = current;
       main.focus();
@@ -225,6 +229,7 @@ export function JoinCloudComputer(props: {
             if (!busy && progressRef.current.outcome !== null) update(startProgress());
           }}
           onConnect={connect}
+          onPrepare={props.onPrepare}
         />
       );
     }
@@ -249,6 +254,7 @@ export function JoinCloudComputer(props: {
             run(target, false);
           }}
           expected={target.fingerprints}
+          invited={target.invited}
           onRepaste={repaste}
         />
       );
@@ -282,27 +288,25 @@ export function JoinCloudComputer(props: {
 
   return (
     <section className="join" aria-labelledby="join-title">
-      <button type="button" className="notice-exit join-back" onClick={props.onBack}>
-        <Icon name="arrow-left" size={13} strokeWidth={1.8} />
+      <button type="button" className="pv-btn join-back" onClick={props.onBack}>
+        <Icon name="arrow-left" size={14} strokeWidth={1.8} />
         {m.back}
       </button>
-      <h2 className="join-title" id="join-title">
+      <h2 className="join-title cloud-title" id="join-title">
         {headingOf(progress, understood?.name ?? null, m, t.cloud.add)}
       </h2>
       <ol className="join-steps" ref={listRef}>
         {STEPS.map((step, index) => {
           const state = stepState(progress, step);
-          const line = stepLine(progress, step, m);
           return (
             <li key={step} className="join-step" data-state={state} data-join-step={step} aria-current={state === "current" ? "step" : undefined}>
-              <span className="join-step-mark" aria-hidden="true">
+              <span className="join-step-mark cloud-secondary" aria-hidden="true">
                 {state === "done" ? <Icon name="check" size={13} strokeWidth={2} /> : String(index + 1)}
               </span>
               <div className="join-step-body">
-                <div className="join-step-title" tabIndex={-1}>
+                <div className={state === "current" ? "join-step-title cloud-title" : "join-step-title"} tabIndex={-1}>
                   {m.step[step]}
                 </div>
-                {line !== null && <p className="join-step-line">{line}</p>}
                 {state === "current" && <div className="join-step-content">{content(step)}</div>}
               </div>
             </li>
@@ -312,12 +316,6 @@ export function JoinCloudComputer(props: {
       <p className="join-live" aria-live="polite">
         {announce}
       </p>
-      <div className="join-foot">
-        <button type="button" className="notice-exit cloud-prepare" onClick={props.onPrepare}>
-          <Icon name="circle-help" size={12} strokeWidth={1.8} />
-          {t.cloud.connect.prepareLink}
-        </button>
-      </div>
     </section>
   );
 }
@@ -332,18 +330,21 @@ function FindStep(props: {
   attempt: number;
   onText: (text: string) => void;
   onConnect: () => void;
+  onPrepare: () => void;
 }) {
   const t = useT();
   const m = t.cloud.join;
   const { read } = props;
+  const [agent, setAgent] = useState(false);
   const ok = read.kind === "ok" ? read : null;
   // 只是一个地址、框里就是它：不重复说一遍
   const plain = ok !== null && ok.source === "address" && props.text.trim() === ok.ssh;
   const canConnect = ok !== null && props.existing === null && !props.busy;
   return (
     <div className="join-find">
+      <p>{m.findHint}</p>
       <textarea
-        className="pv-input cloud-mono join-paste"
+        className="pv-input join-paste"
         value={props.text}
         rows={4}
         autoFocus
@@ -360,13 +361,8 @@ function FindStep(props: {
       />
       <div className="join-understood" role="status">
         {ok !== null && !plain && (
-          <span className="join-understood-what" data-understood={ok.source}>
-            {m.understood(ok.name === null ? ok.ssh : `${ok.name} · ${ok.ssh}`)}
-          </span>
-        )}
-        {ok !== null && (ok.source === "invitation" || ok.source === "legacy") && (
-          <span className="cloud-field-hint">
-            {ok.fingerprints.length > 0 ? m.understoodFingerprints(ok.fingerprints.length, ok.name) : ok.unreadableFingerprints ? m.understoodUnreadable : m.understoodNoFingerprint}
+          <span className="cloud-field-hint join-understood-what" data-understood={ok.source}>
+            {m.understood(ok.ssh)}
           </span>
         )}
         {read.kind === "address-problem" && <AddressHint problem={read.problem} invalid={t.cloud.sshInvalid} />}
@@ -382,12 +378,17 @@ function FindStep(props: {
         )}
         {props.existing !== null && <span className="cloud-field-hint">{t.cloud.connect.already(props.existing)}</span>}
       </div>
-      <span className="join-actions">
+      <span className="cloud-actions">
         <button type="button" className="pv-btn accent" disabled={!canConnect} onClick={props.onConnect}>
-          {props.busy && <Icon name="loader-circle" size={13} spin />}
+          {props.busy && <Icon name="loader-circle" size={14} spin />}
           {t.cloud.connect.connect}
         </button>
+        <button type="button" className="pv-btn line" aria-expanded={agent} data-agent-toggle onClick={() => setAgent((open) => !open)}>
+          <Icon name="bot" size={14} strokeWidth={1.8} />
+          {t.cloud.agent.action}
+        </button>
       </span>
+      {agent && <AgentSheet onSelf={props.onPrepare} />}
       {props.busy && <Waiting label={t.cloud.checking} />}
       {!props.busy && props.outcome !== null && !props.outcome.reachable && ok !== null && (
         <Unreachable
@@ -401,6 +402,24 @@ function FindStep(props: {
           routeNote={<JoinRouteNote read={ok} />}
         />
       )}
+    </div>
+  );
+}
+
+/** 只把一段话放上剪贴板，什么都不发出去：人把它交给能操作服务器的智能体，再把回答整段贴回上面的框 */
+function AgentSheet(props: { onSelf: () => void }) {
+  const t = useT();
+  const a = t.cloud.agent;
+  const [local, , setKey] = useLocalKey();
+  const key = local.state === "ready" ? local.key : null;
+  return (
+    <div className="join-agent" data-agent-sheet={key === null ? "no-key" : "prompt"}>
+      <LocalKeyPanel local={local} onGenerated={setKey} note={a.howTo} primary={false} noKeyText={a.needKey}>
+        {key !== null && <CopyBox text={agentSetupPrompt(t.cloud, key.line)} tall />}
+      </LocalKeyPanel>
+      <button type="button" className="pv-btn cloud-self" onClick={props.onSelf}>
+        {a.self}
+      </button>
     </div>
   );
 }
@@ -426,10 +445,9 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   const [local, , setKey] = useLocalKey();
   return (
     <div className="join-admit" data-step="key">
-      <p className="join-text">{m.keyNotYet(props.target.ssh)}</p>
-      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={m.yourKey} note={m.sendKey(props.target.invited, props.target.name)} />
-      <p className="join-waiting" role="status">
-        <Icon name="loader-circle" size={12} spin />
+      <LocalKeyPanel local={local} onGenerated={setKey} note={m.sendKey(props.target.invited)} primary />
+      <p className="join-waiting cloud-secondary" role="status">
+        <Icon name="loader-circle" size={14} spin />
         <span>{m.waiting}</span>
         <button type="button" className="notice-exit join-check" disabled={props.busy} onClick={props.onCheck}>
           {m.checkNow}
@@ -439,34 +457,70 @@ function AdmitStep(props: { target: JoinTarget; busy: boolean; onCheck: () => vo
   );
 }
 
+/** 添加的第 4 步与列表里的起名面板共用 */
+export function NamePicker(props: {
+  view: NameFormView;
+  busy: boolean;
+  onPick: (personId: string) => void;
+  onConfirm: (choice: { personId: string; name: string }) => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const { view } = props;
+  if (view.names.length === 0) return null;
+  return (
+    <div className="join-adopt" data-adopt>
+      <p className="cloud-secondary">{t.cloud.adoptIntro}</p>
+      <div className="cloud-people">
+        {view.names.map((person) => (
+          <button key={person.id} type="button" className="pv-btn line" disabled={props.busy} aria-pressed={person.picked} onClick={() => props.onPick(person.id)}>
+            <Icon name="user" size={14} strokeWidth={1.8} />
+            {person.name}
+          </button>
+        ))}
+      </div>
+      {view.confirm !== null && (
+        <div className="cloud-adopt-confirm" role="alert">
+          <p>{t.cloud.adoptAsk(view.confirm.name)}</p>
+          <span className="cloud-actions">
+            <button type="button" className="pv-btn accent" data-role="adopt" disabled={props.busy} onClick={() => view.confirm !== null && props.onConfirm(view.confirm)}>
+              {t.cloud.adoptConfirm(view.confirm.name)}
+            </button>
+            <button type="button" className="pv-btn" disabled={props.busy} onClick={props.onCancel}>
+              {t.cloud.cancel}
+            </button>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 新加的起好名字才写进本机配置（addNamed）；旧版存下的那台照旧 setName / adopt */
 function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: string; busy: boolean; onRetry: () => void; onDone: (settings: CloudSettings) => void }) {
   const t = useT();
-  const m = t.cloud.join;
   const c = t.cloud.connect;
   const { target, probe } = props;
   // 本机配置被清过时，互联电脑上记着的我的名字优先于我在别的互联电脑上的名字
   const [name, setName] = useState(props.probe.me?.name ?? props.suggestion);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [adoptOpen, setAdoptOpen] = useState(false);
-  const [adopting, setAdopting] = useState<CloudPerson | null>(null);
+  const [pickedId, setPickedId] = useState<string | null>(null);
   const step = connectStepOf(probe);
   if (step.kind === "python3") {
     return (
       <div className="cloud-unreach" role="alert" data-step="python3">
-        <p className="cloud-unreach-why">
-          <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-          <span>{step.mac ? c.python3Mac(target.name) : c.python3(target.name)}</span>
-        </p>
-        <button type="button" className="pv-btn sm cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
-          <Icon name={props.busy ? "loader-circle" : "refresh-cw"} size={12} strokeWidth={1.8} spin={props.busy} />
+        <Note tone="bad">{step.mac ? c.python3Mac(target.name) : c.python3(target.name)}</Note>
+        <button type="button" className="pv-btn line cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
+          <Icon name={props.busy ? "loader-circle" : "refresh-cw"} size={14} strokeWidth={1.8} spin={props.busy} />
           {c.retry}
         </button>
       </div>
     );
   }
-  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude(target.name) : step.note === "login-expired" ? c.loginExpired(target.name) : step.note === "login-unknown" ? (probe.os === "macos" ? t.cloud.loginUnknownKeychain(target.name) : t.cloud.loginUnknown) : null;
+  // 看不出登录的那种不挡、也不用现在做什么：不说
+  const note = step.kind !== "ready" ? null : step.note === "claude" ? c.claude(target.name) : step.note === "login-expired" ? c.loginExpired(target.name) : null;
+  const view = nameFormOf({ people: probe.people, meId: probe.me?.id ?? null, pickedId, renaming: false });
   const nameProblem = personNameProblem(name);
   const valid = nameProblem === null;
   const hint =
@@ -476,7 +530,6 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
       : nameProblem === "bad-char" || nameProblem === "invisible"
         ? t.cloud.identityNameProblem[nameProblem]
         : null);
-  const others = probe.people.filter((person) => person.id !== probe.me?.id);
   const submit = (identity: CloudIdentityChoice, attempted: string): void => {
     if (saving) return;
     setSaving(true);
@@ -496,10 +549,7 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
         }
         setSaving(false);
         if (outcome.failure === "taken") {
-          setProblem(
-            others.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`,
-          );
-          if (others.length > 0) setAdoptOpen(true);
+          setProblem(view.names.length === 0 ? t.cloud.identityTaken(attempted, target.name) : `${t.cloud.identityTaken(attempted, target.name)} ${t.cloud.identityTakenAdopt}`);
         } else setProblem(t.cloud.identityFailed[outcome.failure](target.name));
       })
       .catch((cause: unknown) => {
@@ -510,36 +560,37 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
   const save = (): void => {
     if (!valid) return;
     const trimmed = name.trim();
+    setPickedId(null);
     submit({ name: trimmed }, trimmed);
   };
   return (
     <div className="join-name">
-      <p className="join-text">{t.cloud.identityIntro(target.name)}</p>
+      <p>{t.cloud.identityIntro}</p>
       {note !== null && (
-        <p className="cloud-connect-note" role="status">
-          <Icon name="info" size={12} strokeWidth={1.8} />
-          <span>{note}</span>
-        </p>
+        <Note tone="warn" quiet role="status">
+          {note}
+        </Note>
       )}
-      <label className="cloud-field">
-        <span>{t.cloud.identityLabel}</span>
+      <div className="cloud-field">
         <span className="cloud-field-row">
           <input
             className="pv-input cloud-me-input"
             data-focus
             value={name}
+            aria-label={t.cloud.identityLabel}
             placeholder={t.cloud.identityPlaceholder}
             aria-invalid={hint !== null ? true : undefined}
             onChange={(event) => {
               setName(event.target.value);
               setProblem(null);
+              setPickedId(null);
             }}
             onKeyDown={(event) => {
               if (isFieldSubmitKey(event, "enter")) save();
             }}
           />
-          <button type="button" className="pv-btn accent" disabled={!valid || saving} onClick={save}>
-            {saving && <Icon name="loader-circle" size={13} spin />}
+          <button type="button" className={view.saveIsPrimary ? "pv-btn accent" : "pv-btn line"} data-role="save" disabled={!valid || saving} onClick={save}>
+            {saving && pickedId === null && <Icon name="loader-circle" size={14} spin />}
             {t.cloud.identitySave}
           </button>
         </span>
@@ -548,42 +599,14 @@ function NameStep(props: { target: JoinTarget; probe: Reachable; suggestion: str
             {hint}
           </span>
         )}
-      </label>
-      {others.length > 0 && (
-        <div className="join-adopt">
-          <button type="button" className="notice-exit join-adopt-toggle" aria-expanded={adoptOpen} onClick={() => setAdoptOpen((open) => !open)}>
-            {m.adoptToggle}
-            <Icon name={adoptOpen ? "chevron-up" : "chevron-down"} size={12} strokeWidth={1.8} />
-          </button>
-          {adoptOpen && (
-            <div className="cloud-field">
-              <span className="cloud-field-hint">{t.cloud.adoptIntro(target.name)}</span>
-              <div className="cloud-people">
-                {others.map((person) => (
-                  <button key={person.id} type="button" className="pv-btn sm" disabled={saving} aria-pressed={adopting?.id === person.id} onClick={() => setAdopting(person)}>
-                    <Icon name="user" size={12} strokeWidth={1.8} />
-                    {person.name}
-                  </button>
-                ))}
-              </div>
-              {adopting !== null && (
-                <div className="cloud-adopt-confirm" role="alert">
-                  <span>{t.cloud.adoptAsk(adopting.name, target.name)}</span>
-                  <span className="cloud-field-hint">{t.cloud.adoptUndo(target.name)}</span>
-                  <span className="cloud-confirm">
-                    <button type="button" className="notice-exit" disabled={saving} onClick={() => submit({ personId: adopting.id }, adopting.name)}>
-                      {t.cloud.adoptConfirm(adopting.name)}
-                    </button>
-                    <button type="button" className="notice-exit" disabled={saving} onClick={() => setAdopting(null)}>
-                      {t.cloud.cancel}
-                    </button>
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      </div>
+      <NamePicker
+        view={view}
+        busy={saving}
+        onPick={setPickedId}
+        onCancel={() => setPickedId(null)}
+        onConfirm={(choice) => submit({ personId: choice.personId }, choice.name)}
+      />
     </div>
   );
 }

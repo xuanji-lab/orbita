@@ -34,6 +34,8 @@ const ALLOWED_LATIN = new Set([
   "SSH",
   "Tailscale",
   "python3",
+  // 给智能体的提示词里要它读的主机密钥类型
+  "ED25519",
   // 互联的线路页：Tailscale 的 DNS 功能名与它给的全名后缀、ssh 的登录方式名与配置项名、要管理员权限的命令名——照着排查要认得出
   "MagicDNS",
   "ts.net",
@@ -347,8 +349,10 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "cloud.route.saved": [["Tailscale"]],
   "cloud.route.lastKnown": [["Tailscale"]],
   "cloud.route.ownerMessage": [[null, "2222", "3", "3", "3"], ["3", "2222", "3", "3", "3"]],
-  "cloud.join.sendKey": [[true, "3"], [false, "3"]],
-  "cloud.join.understoodFingerprints": [[1, "3"], [3, null]],
+  "cloud.join.sendKey": [[true], [false]],
+  "cloud.invite.block": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", [], "relay"]],
+  // 给智能体的提示词：公钥与示例邀请都是参数，守卫只看外面那几句
+  "cloud.agent.prompt": [["3", "3"]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */
@@ -611,10 +615,10 @@ describe("互联电脑搭建引导的文案（2026-12-19）", () => {
 
 describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
   test("超时分两种：没连到照旧；连到了没答完说线路慢、再试常常就好，不让人去查互联电脑开没开", () => {
-    strictEqual(en.cloud.reason.timeout("dev@gpubox"), "Can't reach dev@gpubox: the connection timed out.");
-    strictEqual(zh.cloud.reason.timeout("dev@gpubox"), "连不上 dev@gpubox：连接超时。");
-    match(en.cloud.reason.timeout("dev@gpubox", true), /^Reached dev@gpubox, .*slow or unstable/);
-    match(zh.cloud.reason.timeout("dev@gpubox", true), /^连到了 dev@gpubox，.*线路慢或者不稳定/);
+    strictEqual(en.cloud.reason.timeout("dev@gpubox"), "Can't reach it: the connection timed out.");
+    strictEqual(zh.cloud.reason.timeout("dev@gpubox"), "连不上：连接超时。");
+    match(en.cloud.reason.timeout("dev@gpubox", true), /^Reached it, .*slow or unstable/);
+    match(zh.cloud.reason.timeout("dev@gpubox", true), /^连到了，.*线路慢或者不稳定/);
     match(en.cloud.next.timeout(true), /Trying again often works/);
     match(zh.cloud.next.timeout(true), /再试一次常常就能连上/);
     doesNotMatch(zh.cloud.next.timeout(true), /开着没有/);
@@ -624,7 +628,7 @@ describe("慢线路与记不下指纹的文案（2026-12-24）", () => {
     for (const text of [zh.cloud.connect.hostKeyFailed, zh.cloud.connect.hostKeyStuck("dev@gpubox"), zh.cloud.connect.stillTrying]) {
       doesNotMatch(text, /known_hosts|ssh-keygen/);
     }
-    match(zh.cloud.connect.hostKeyStuck("dev@gpubox"), /已经记下了 dev@gpubox 的指纹，但 ssh 还是不认/);
+    match(zh.cloud.connect.hostKeyStuck("dev@gpubox"), /指纹已经记下了，但 ssh 还是不认/);
     match(en.cloud.connect.hostKeyStuck("dev@gpubox"), /was recorded, but ssh still doesn't accept/);
     match(zh.cloud.connect.stillTrying, /45 秒/);
     match(en.cloud.connect.stillTrying, /45 seconds/);
@@ -663,20 +667,19 @@ describe("一条路添加互联电脑与邀请同事的文案（2026-12-21）", 
     match(zh.cloud.sshIpv6Port, /IPv6.*暂时还不支持/);
     strictEqual(en.cloud.checkPort(2201), "Also check that the port number 2201 is right.");
     strictEqual(zh.cloud.checkPort(2201), "也核对一下端口号 2201 对不对。");
-    // 连不上的那句本身就带着地址（含端口）：「端口不对」看得出来
+    // 连不上的那句不报地址（标题或卡头已经点了名）；端口号由 checkPort 那一句补上，「端口不对」照样看得出来
     for (const table of [en, zh]) {
-      match(table.cloud.reason.refused("dev@gpubox:2201"), /dev@gpubox:2201/);
-      match(table.cloud.reason.timeout("dev@gpubox:2201"), /dev@gpubox:2201/);
+      doesNotMatch(table.cloud.reason.refused("dev@gpubox:2201"), /gpubox|2201/);
+      doesNotMatch(table.cloud.reason.timeout("dev@gpubox:2201"), /gpubox|2201/);
+      match(table.cloud.checkPort(2201), /2201/);
     }
   });
 
-  test("第一次连的确认说人话：这串字符认的是服务器、找给地址的人核对、对不上别继续", () => {
-    // 2026-12-24：同一句话照顾两种人——地址是别人给的（问对方、一致再继续）与服务器是自己刚装的（直接继续）
-    strictEqual(zh.cloud.connect.hostKeyExplain, "这串字符是这台服务器的身份标识。地址是别人给你的：问对方它应该是什么，一致再继续。服务器是你自己刚装好的：直接继续。");
-    strictEqual(
-      en.cloud.connect.hostKeyExplain,
-      "This string identifies the server. If someone gave you the address, ask them what it should be and continue only if it matches. If it's a server you just set up yourself, continue.",
-    );
+  test("第一次连、没有可比的指纹：一句话说没有邀请可比 / 邀请里没带，不再请人去问对方指纹应该是什么", () => {
+    strictEqual(zh.cloud.connect.hostKeyNoCheck, "第一次连这台电脑，没有邀请可以核对它。");
+    strictEqual(zh.cloud.connect.hostKeyNoneInInvite, "第一次连这台电脑，邀请里没有可以核对的主机指纹。");
+    strictEqual(zh.cloud.connect.hostKeyTrust, "继续");
+    for (const table of [en, zh]) doesNotMatch(JSON.stringify(table.cloud.connect), /ask them what it should be|问对方它应该是什么/);
   });
 
   test("添加这条路上不出现命令：新文案里没有 ssh-keygen / sudo / authorized_keys", () => {
@@ -706,29 +709,28 @@ describe("添加互联电脑的四步（2026-12-24）", () => {
     for (const table of [en, zh]) doesNotMatch(JSON.stringify(table.cloud.join), /anyway|仍然继续|还是继续/i);
   });
 
-  test("第 3 步不是出错：说第一次都要走这一步；发给谁按有没有邀请换说法；自己会继续", () => {
-    match(zh.cloud.join.keyNotYet("dev@gpubox"), /第一次加入都要走这一步/);
-    match(zh.cloud.join.sendKey(true, "gpubox"), /发给邀请你的人。.*自己继续/);
-    match(zh.cloud.join.sendKey(false, "gpubox"), /发给管 gpubox 的人/);
-    match(en.cloud.join.sendKey(true, "gpubox"), /the person who invited you/);
-    match(en.cloud.join.sendKey(false, "gpubox"), /whoever manages gpubox/);
+  test("第 3 步一句话：发给谁按有没有邀请换说法；自己会继续；不再报地址（标题已经点了名）", () => {
+    match(zh.cloud.join.sendKey(true), /发给邀请你的人，.*自己继续/);
+    match(zh.cloud.join.sendKey(false), /发给管这台互联电脑的人/);
+    match(en.cloud.join.sendKey(true), /the person who invited you/);
+    match(en.cloud.join.sendKey(false), /whoever manages the linked computer/);
   });
 });
 
 describe("会话保留天数的文案（2026-12-19）", () => {
   test("说「删除超过 N 天的会话」，不说什么时候删；共享上来的副本不受影响", () => {
     deepStrictEqual(
-      [en.cloud.retention.short(30, true, "gpubox"), en.cloud.retention.short(14, false, "gpubox")],
+      [en.cloud.retention.short(30, true), en.cloud.retention.short(14, false)],
       [
-        "Claude Code deletes sessions on gpubox that are older than 30 days (its default). Copies shared from people's own computers are not affected.",
-        "Claude Code deletes sessions on gpubox that are older than 14 days. Copies shared from people's own computers are not affected.",
+        "Claude Code here deletes sessions older than 30 days (its default); copies shared from people's own computers are not affected.",
+        "Claude Code here deletes sessions older than 14 days; copies shared from people's own computers are not affected.",
       ],
     );
     deepStrictEqual(
-      [zh.cloud.retention.short(30, true, "gpubox"), zh.cloud.retention.short(14, false, "gpubox")],
+      [zh.cloud.retention.short(30, true), zh.cloud.retention.short(14, false)],
       [
-        "gpubox 上的 Claude Code 会删除超过 30 天的会话（这是它的默认值）。从各人自己电脑共享上来的副本不受影响。",
-        "gpubox 上的 Claude Code 会删除超过 14 天的会话。从各人自己电脑共享上来的副本不受影响。",
+        "这里的 Claude Code 会删除超过 30 天的会话（这是它的默认值），从各人自己电脑共享上来的副本不受影响。",
+        "这里的 Claude Code 会删除超过 14 天的会话，从各人自己电脑共享上来的副本不受影响。",
       ],
     );
     deepStrictEqual([en.cloud.retention.fix(3650), zh.cloud.retention.fix(3650)], ["To keep them much longer, set the retention to 3650 days:", "想保留得久得多，把保留天数设为 3650："]);
@@ -766,8 +768,6 @@ describe("改名「互联」之后旧词不回来", () => {
   });
 
   test("带名字的句子：名字进句子，中文按拉丁字母补空格", () => {
-    strictEqual(zh.cloud.status.self.python3("gpubox"), "gpubox 上没有 python3，Orbita 用不了它：装上 python3 后再试一次");
-    strictEqual(zh.cloud.status.self.python3("实验室"), "实验室上没有 python3，Orbita 用不了它：装上 python3 后再试一次");
     strictEqual(zh.remoteChat.offline("gpubox"), "连不上 gpubox。");
     strictEqual(zh.remoteChat.whereTip("游戏开发", "gpubox", "/home/shared/game"), "游戏开发 · gpubox · /home/shared/game");
     strictEqual(zh.remoteChat.sendOffline("gpubox"), "没发出去：连不上 gpubox。");

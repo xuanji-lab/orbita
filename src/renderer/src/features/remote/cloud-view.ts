@@ -1,7 +1,7 @@
 /** 管理员与「可以邀请」只是显示上的区分（shared/remote-setup.ts 的 CloudMember）：给谁看什么由这里定，组件只管摆。 */
-import type { CloudComputer, CloudLoginDir, CloudMember, CloudOs, CloudPerson, CloudProbe, CloudUnreachable } from "@shared/remote-setup";
+import type { CloudComputer, CloudLoginDir, CloudMember, CloudOs, CloudPerson, CloudProbe, CloudRetention, CloudUnreachable } from "@shared/remote-setup";
 import type { Messages } from "../../messages-en.ts";
-import { timeoutKindOf } from "./setup-guide.ts";
+import { CLAUDE_DEFAULT_RETENTION_DAYS, retentionNoticeOf, timeoutKindOf } from "./setup-guide.ts";
 
 /** unknown：登录可能在 macOS 钥匙串、环境变量或 apiKeyHelper 里，中性，不催登录 */
 export type LoginState = { kind: "ok"; dir: CloudLoginDir } | { kind: "unknown"; dir: CloudLoginDir | null } | { kind: "expired"; latest: CloudLoginDir | null };
@@ -242,4 +242,17 @@ export function pendingMemberOf(
   const target = people.find((person) => person.id === pending.personId);
   if (target === undefined) return null;
   return memberMenuOf(target, people, meId, role, live).some((item) => item.kind === pending.kind) ? pending : null;
+}
+
+/**
+ * 会话保留那一行谁都看得到；「保留更久」只给管理员、只在保留得短时出（够长就没什么要做的）。
+ * 旧助手不报保留天数（undefined）：不出这一行
+ */
+export type RetentionRow = { value: { kind: "days"; days: number } | { kind: "unknown" }; longer: boolean } | null;
+
+export function retentionRowOf(retention: CloudRetention | undefined, viewer: CloudViewer): RetentionRow {
+  if (retention === undefined) return null;
+  if (retention.days === "unknown") return { value: { kind: "unknown" }, longer: false };
+  const days = retention.days === "default" ? CLAUDE_DEFAULT_RETENTION_DAYS : retention.days;
+  return { value: { kind: "days", days }, longer: viewer === "manager" && retentionNoticeOf(retention.days)?.kind === "short" };
 }

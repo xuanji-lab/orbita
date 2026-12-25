@@ -21,6 +21,17 @@ import { INTERSTELLAR_NAME } from "./features/chat/scope-names.ts";
  * 分组按界面区域，不按文件——同一句话在两处出现时放 `common`。
  */
 
+const ROUTE_EN: Record<CloudRouteKind, string> = { direct: "Direct", tailscale: "Tailscale", relay: "Relay" };
+
+/** 邀请里 Orbita 读的那几行：邀请消息与给智能体的提示词共用，两处不会走样 */
+const inviteBlockEn = (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null): string =>
+  [
+    `Name: ${computer}`,
+    `Address: ${ssh}`,
+    ...(route === undefined || route === null ? [] : [`Route: ${ROUTE_EN[route]}`]),
+    ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
+  ].join("\n");
+
 /** 目录卡说明的英文版（shared/known-providers.ts 的 note 是中文，按 id 对照） */
 const KNOWN_NOTES: Record<string, string> = {
   deepseek: "DeepSeek official API",
@@ -5424,14 +5435,14 @@ export const en = {
   /** 设置 › 互联；侧栏新建 / 移除共享工作区 */
   cloud: {
     title: "Interconnect",
-    intro: "Orbita connects to linked computers with your system's ssh and never stores passwords. Everyone set up with the same linked computer sees the same shared workspaces.",
+    intro: "Everyone set up with the same linked computer sees the same shared workspaces. Orbita reaches it with your system's ssh and stores no passwords.",
     empty: "No linked computers yet.",
     emptyHint: "Add one to share workspaces with others on it.",
     add: "Add linked computer",
     edit: "Edit",
     remove: "Remove from my Orbita",
-    removeAsk: (computer: string) =>
-      `Only this computer stops connecting to it; nothing on ${computer} changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.`,
+    removeAsk: (_computer: string) =>
+      "Only this computer stops connecting to it; nothing on it changes. Workspaces you share to it stop syncing, and their copies there stay as last synced.",
     removeConfirm: "Remove",
     cancel: "Cancel",
     save: "Save",
@@ -5441,26 +5452,26 @@ export const en = {
     rename: "Change name",
     claude: "Claude Code",
     claudeFound: "found",
-    claudeMissing: (computer: string) => `not found on ${computer}`,
+    claudeMissing: (_computer: string) => "not found",
     login: "Claude Code login",
     loginValid: (date: string) => `valid until ${date}`,
     loginValidNoDate: "signed in",
-    loginExpired: (date: string, computer: string) => `Expired (${date}). Log in to Claude Code again on ${computer}.`,
-    loginExpiredNoDate: (computer: string) => `Expired. Log in to Claude Code again on ${computer}.`,
+    loginExpired: (date: string, _computer: string) => `Expired (${date}). Log in to Claude Code again there.`,
+    loginExpiredNoDate: (_computer: string) => "Expired. Log in to Claude Code again there.",
     loginExpiredOn: (date: string) => `Expired ${date}`,
     loginUnknown: "Can't tell whether Claude Code is signed in here — it may use the system keychain or an API key.",
-    loginUnknownKeychain: (computer: string) =>
-      `Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats on ${computer} fail, run claude doctor there over ssh and look for a Keychain warning.`,
+    loginUnknownKeychain: (_computer: string) =>
+      "Can't tell from here whether Claude Code is signed in: on a Mac it keeps the login in the Keychain. If chats there fail, run claude doctor there over ssh and look for a Keychain warning.",
     reason: {
-      "no-key": (ssh: string) => `This computer can't log in to ${ssh} without a password yet.`,
-      "host-key": (ssh: string) => `${ssh}'s host key isn't confirmed yet.`,
-      "host-key-changed": (ssh: string) => `The host key of ${ssh} is different from the one this computer knows.`,
-      "not-found": (ssh: string) => `Can't find ${ssh}: the name doesn't resolve.`,
+      "no-key": (_ssh: string) => "This computer can't log in to it without a password yet.",
+      "host-key": (_ssh: string) => "Its host key isn't confirmed yet.",
+      "host-key-changed": (_ssh: string) => "Its host key is different from the one this computer knows.",
+      "not-found": (_ssh: string) => "Can't find it: the name doesn't resolve.",
       // slow：连到了、没及时答完（交换版本串时超时之类，见 setup-guide.ts timeoutKindOf）；否则是根本没连到
-      timeout: (ssh: string, slow = false): string =>
-        slow ? `Reached ${ssh}, but it didn't answer in time: the line is slow or unstable.` : `Can't reach ${ssh}: the connection timed out.`,
-      refused: (ssh: string) => `${ssh} refused the connection.`,
-      unknown: (ssh: string) => `Can't connect to ${ssh}.`,
+      timeout: (_ssh: string, slow = false): string =>
+        slow ? "Reached it, but it didn't answer in time: the line is slow or unstable." : "Can't reach it: the connection timed out.",
+      refused: (_ssh: string) => "It refused the connection.",
+      unknown: (_ssh: string) => "Can't connect.",
     },
     next: {
       "no-key": "Orbita uses your system's ssh and doesn't store passwords. This computer's public key has to be added to the linked computer first.",
@@ -5473,13 +5484,6 @@ export const en = {
           : "Check that the linked computer is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).",
       refused: "Check that ssh is enabled on the linked computer.",
       unknown: "Open the original message for details.",
-    },
-    nextOn: {
-      "host-key-changed": (computer: string) =>
-        `The server may have been reinstalled, or someone may be impersonating it. Ask whoever manages ${computer} first; once you are sure, follow ssh's instructions in a terminal to remove the old entry, then connect again. Orbita will not accept it for you.`,
-      timeout: (computer: string) =>
-        `Check that ${computer} is on and that the two computers can reach each other (for example on the same network, over a VPN, or through a mesh network such as Tailscale).`,
-      refused: (computer: string) => `Check that ssh is enabled on ${computer}.`,
     },
     copy: "Copy",
     copied: "Copied",
@@ -5506,38 +5510,30 @@ export const en = {
     loginDirExpired: (date: string) => `expired ${date}`,
     loginDirUnknown: "can't tell (no credentials file)",
     loginDirSignedIn: "signed in",
-    loginDirTestFirst: (computer: string) => `Test the connection to see the login folders on ${computer}.`,
+    loginDirTestFirst: (_computer: string) => "Test the connection to see its login folders.",
     // 我在这台互联电脑上的名字（起名 / 改名 / 认领）
     identityTitle: (computer: string) => `Your name on ${computer}`,
     identityRenameTitle: (computer: string) => `Change your name on ${computer}`,
-    identityIntro: (computer: string) =>
-      `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you. You can change it later here in Settings › Interconnect.`,
-    identityIntroRename: (computer: string) =>
-      `This name is who you are in Orbita on ${computer}. Everyone who uses ${computer} sees it on your sessions and messages, and nothing else about you.`,
-    identityRequired: (computer: string) => `Choose a name before using workspaces on ${computer}.`,
+    identityIntro: "Others see this name on your sessions and messages.",
     identityLabel: "Your name",
     identityPlaceholder: "e.g. Alex",
     identitySave: "Use this name",
-    identityTaken: (name: string, computer: string) => `“${name}” is already taken on ${computer}. Choose another name.`,
-    identityTakenAdopt: "If that's you on another device, pick it under “That's me” below instead.",
+    identityTaken: (name: string, _computer: string) => `“${name}” is already taken. Choose another name.`,
+    identityTakenAdopt: "If that's you, pick your name below.",
     identityFailed: {
-      offline: (computer: string) => `Can't reach ${computer}. Your name wasn't changed.`,
-      invalid: (computer: string) => `${computer} couldn't save this name.`,
-      "not-found": (computer: string) => `That entry is no longer on ${computer}.`,
+      offline: (_computer: string) => "Can't reach it. Your name wasn't changed.",
+      invalid: (_computer: string) => "It couldn't save this name.",
+      "not-found": (_computer: string) => "That entry is no longer there.",
     },
-    adoptTitle: "That's me",
-    adoptIntro: (computer: string) => `Already use Orbita on ${computer} from another device? Pick yourself, and sessions from both devices will show as yours.`,
+    adoptIntro: "Used it from another device? Pick yourself:",
     needsName: "choose your name first",
     identityNameProblem: {
       "too-long": (max: number) => `A name can be at most ${max} characters.`,
       "bad-char": "This name contains a control or text-direction character. Remove it.",
       invisible: "This name has nothing visible in it. Use letters, digits or other visible characters.",
     },
-    adoptAsk: (name: string, computer: string) =>
-      `Use “${name}” on ${computer} from this device? Your sessions from this device will show as ${name}'s, and ${name}'s sessions will show as yours. Only do this if ${name} is you.`,
-    adoptConfirm: (name: string) => `Yes, I'm ${name}`,
-    adoptUndo: (computer: string) =>
-      `Picked the wrong one? Remove ${computer} here and add it again: you'll be asked for a name again, and nobody's name on ${computer} changes.`,
+    adoptAsk: (name: string) => `Sessions from this device will count as ${name}'s.`,
+    adoptConfirm: (name: string) => `I'm ${name}`,
     // 侧栏：新建 / 移除共享工作区
     pickComputer: "On which linked computer?",
     pickFolder: "Pick an existing folder",
@@ -5610,31 +5606,30 @@ export const en = {
     connect: {
       connect: "Connect",
       retry: "Try again",
-      prepareLink: "No server yet? How to prepare one",
       already: (name: string) => `This address is already added, as "${name}".`,
-      keyNotAccepted: (ssh: string) => `${ssh} doesn't accept this computer's key yet.`,
+      keyNotAccepted: (_ssh: string) => "It doesn't accept this computer's key yet.",
       keyChecking: "Looking for this computer's SSH key…",
       keyFailed: "Couldn't read this computer's SSH keys.",
-      keyLabel: (file: string) => `This computer's public key (${file})`,
-      keySend: "Send it to whoever manages the linked computer, then try again once they've added it. It's the public half of the key and safe to send; never send anyone your private key.",
+      keySend: "Send this public key line to whoever manages the linked computer, then try again once they've added it.",
       noLocalKey: "This computer has no SSH key yet.",
       generate: "Create a key",
       generateExists: "This computer already has a key, and Orbita left it alone. Click Try again to read it.",
       generateFailed: "Couldn't create a key.",
-      hostKeyReading: (ssh: string) => `Reading the host fingerprint of ${ssh}…`,
-      hostKeyFirst: (ssh: string) => `First connection to ${ssh}. Its host fingerprint is:`,
-      hostKeyExplain:
-        "This string identifies the server. If someone gave you the address, ask them what it should be and continue only if it matches. If it's a server you just set up yourself, continue.",
-      hostKeyTrust: "It matches, continue",
+      hostKeyReading: (_ssh: string) => "Reading the host fingerprint…",
+      hostKeyNoCheck: "First connection to this computer, and there's no invitation to check it against.",
+      hostKeyNoneInInvite: "First connection to this computer, and the invitation carries no host fingerprint to check it against.",
+      hostKeyTrust: "Continue",
+      hostKeyShow: "Show fingerprint",
+      hostKeyHide: "Hide fingerprint",
       hostKeyExpired: "That took too long. Read the fingerprint again.",
       hostKeyFailed: "Couldn't record this server's fingerprint on this computer, so ssh doesn't accept the server yet.",
-      hostKeyStuck: (ssh: string) => `The fingerprint of ${ssh} was recorded, but ssh still doesn't accept this server.`,
+      hostKeyStuck: (_ssh: string) => "The fingerprint was recorded, but ssh still doesn't accept this server.",
       stillTrying: "On a slow line this waits longer and tries once more by itself, up to about 45 seconds.",
-      python3: (computer: string) => `Connected, but ${computer} has no python3, which Orbita needs. Install it, then try again.`,
-      python3Mac: (computer: string) =>
-        `Connected, but ${computer} has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on ${computer}, then try again.`,
-      claude: (computer: string) => `Connected, but Claude Code wasn't found on ${computer}. You can chat there once it's installed.`,
-      loginExpired: (computer: string) => `Connected, but the Claude Code login on ${computer} has expired. Log in to Claude Code again on ${computer}.`,
+      python3: (_computer: string) => "Connected, but it has no python3, which Orbita needs. Install it, then try again.",
+      python3Mac: (_computer: string) =>
+        "Connected, but it has no working python3, which Orbita needs. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install there, then try again.",
+      claude: (_computer: string) => "Connected, but Claude Code wasn't found there. You can chat there once it's installed.",
+      loginExpired: (_computer: string) => "Connected, but the Claude Code login there has expired. Log in to Claude Code again there.",
     },
     // ———— Adding a linked computer: one place, four steps (2026-12-24) ————
     join: {
@@ -5645,10 +5640,6 @@ export const en = {
       pasteLabel: "Invitation or address",
       pastePlaceholder: "Paste here… (or an address: host or user@host, optionally with :port)",
       understood: (what: string) => `Understood: ${what}`,
-      understoodFingerprints: (count: number, computer: string | null) =>
-        `The invitation lists ${count === 1 ? `${computer ?? "this linked computer"}'s host fingerprint` : `${String(count)} host fingerprints of ${computer ?? "this linked computer"}`}; Orbita checks it in step 2.`,
-      understoodUnreadable: "The host fingerprint in the invitation can't be read, so you'll check it yourself in step 2.",
-      understoodNoFingerprint: "The invitation has no host fingerprint, so you'll check it yourself in step 2.",
       noAddress: "There's no linked computer address in this text.",
       twoAddresses: (first: string, second: string) => `This text has two different addresses (${first} and ${second}). Paste one invitation at a time.`,
       verifyLater: "So you don't connect to an impostor.",
@@ -5663,18 +5654,46 @@ export const en = {
       mismatchNext: "Ask the person who invited you. If the server was reinstalled, they should send you a fresh invitation; otherwise this may not be the machine they meant.",
       repaste: "Paste a new invitation",
       admitted: "It accepts this computer now.",
-      keyNotYet: (ssh: string) => `${ssh} doesn't accept this computer's key yet. Everyone joining goes through this step.`,
-      yourKey: (file: string) => `Your public key (${file})`,
-      sendKey: (invited: boolean, computer: string) =>
-        `Send this line to ${invited ? "the person who invited you" : `whoever manages ${computer}`}. Once they add it, this continues by itself.`,
+      sendKey: (invited: boolean) =>
+        `Send this public key line to ${invited ? "the person who invited you" : "whoever manages the linked computer"}. Once they add it, this continues by itself.`,
       waiting: "Waiting for them to add it…",
       checkNow: "Check now",
-      adoptToggle: "That's me (named on another device)",
       unfinished: (computer: string) => `${computer} · not finished`,
       resume: "Continue",
       drop: "Don't add",
-      dropAsk: (computer: string) => `Stop adding ${computer}?`,
+      dropAsk: (_computer: string) => "Stop adding this one?",
       ticked: (step: string, line: string) => `${step}: ${line}`,
+    },
+    // 「让智能体帮我配」：提示词只上剪贴板，不发到任何地方
+    agent: {
+      action: "Let an agent set it up",
+      howTo: "Give the text below to an agent that can operate that server. Paste its whole answer into the box above.",
+      needKey: "The text carries this computer's public key. Create one first.",
+      self: "I'll do it myself",
+      prompt: (publicKey: string, example: string) =>
+        [
+          "Goal: make a server an Orbita linked computer. Orbita reaches it over ssh only; Orbita itself is not installed on the server.",
+          "",
+          "First, a read-only check that changes nothing:",
+          "1. The ssh address people use from outside, written as user@host, with :port appended when the port is not 22;",
+          "2. Whether python3 is there;",
+          "3. Whether Claude Code is installed and logged in. Status only: never read or print credentials, tokens or private keys;",
+          "4. The server's ED25519 host key fingerprint, read on the server itself.",
+          "",
+          "Second, before changing anything, stop and ask me: list the commands, the files they touch and how to undo them.",
+          "",
+          "The only changes allowed: append the public key below, unchanged and as one line of its own, to that account's ~/.ssh/authorized_keys; install python3 or Claude Code if missing. Nothing else: do not touch the firewall, the ssh port, passwords or other lines in authorized_keys; do not run /login; do not send any model requests.",
+          "",
+          publicKey,
+          "",
+          "You may be running on the server itself or reach it over ssh; either works.",
+          "",
+          "On success: first return the block below exactly in this form (with the real values; make up a short name), then list what you changed and what you could not verify.",
+          "",
+          example,
+          "",
+          "On failure: do not return that block; say where you are stuck.",
+        ].join("\n"),
     },
     // 卡：默认一行；改名、登录目录、保留天数、移除、原话都在「详情」里（2026-12-21）
     details: "Details",
@@ -5691,20 +5710,20 @@ export const en = {
       checking: "Status: connecting…",
       // 我自己能做的（管理员，或名册看不出谁管）：事实加上该做什么
       self: {
-        unnamed: (computer: string) => `You haven't chosen a name on ${computer} yet. Choose one to use its workspaces`,
-        python3: (computer: string) => `${computer} has no python3, so Orbita can't use it. Install python3, then try again`,
-        python3Mac: (computer: string) =>
-          `${computer} has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install on ${computer}, then try again`,
-        claude: (computer: string) => `Claude Code isn't installed on ${computer}. Install it, then try again`,
-        "login-expired": (computer: string) => `The Claude Code login has expired. Sign in again on ${computer}`,
+        unnamed: (_computer: string) => "You haven't chosen a name here yet. Choose one to use its workspaces",
+        python3: (_computer: string) => "It has no python3, so Orbita can't use it. Install python3, then try again",
+        python3Mac: (_computer: string) =>
+          "It has no working python3, so Orbita can't use it. On a Mac, python3 comes with the Command Line Tools: run xcode-select --install there, then try again",
+        claude: (_computer: string) => "Claude Code isn't installed there. Install it, then try again",
+        "login-expired": (_computer: string) => "The Claude Code login has expired. Sign in again there",
         "login-unknown": (_computer: string) => "Status: can't tell whether Claude Code is signed in. If chats work, there's nothing to do",
       },
       // 成员：事实加上该告诉谁
       tell: {
-        python3: (who: string, computer: string) => `${computer} has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
-        python3Mac: (who: string, computer: string) =>
-          `${computer} has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell ${who}, who manages it`,
-        claude: (who: string, computer: string) => `Claude Code isn't installed on ${computer}. Please tell ${who}, who manages it`,
+        python3: (who: string, _computer: string) => `It has no python3, so Orbita can't use it. Please tell ${who}, who manages it`,
+        python3Mac: (who: string, _computer: string) =>
+          `It has no working python3, so Orbita can't use it (on a Mac it comes with the Command Line Tools). Please tell ${who}, who manages it`,
+        claude: (who: string, _computer: string) => `Claude Code isn't installed there. Please tell ${who}, who manages it`,
         "login-expired": (who: string) => `The Claude Code login has expired. Please tell ${who}, who manages it`,
         "login-unknown": (who: string) => `Can't tell whether Claude Code is signed in. If chats don't work, please tell ${who}, who manages it`,
       },
@@ -5730,20 +5749,20 @@ export const en = {
       stepDownConfirm: "Yes, stop",
       stepDownKeep: "Stay a manager",
       removeAsk: {
-        key: (name: string, computer: string) =>
-          `Remove ${name} from ${computer}? Their name leaves the people list and their computer can no longer connect to ${computer}. Sessions they started stay.`,
-        noKey: (name: string, computer: string) =>
-          `Remove ${name} from ${computer}? Their name leaves the people list. ${computer} has no record of which key they use, so their computer can still connect; to cut them off completely, delete their public key on ${computer} by hand.`,
+        key: (name: string, _computer: string) =>
+          `Remove ${name}? Their name leaves the people list and their computer can no longer connect here. Sessions they started stay.`,
+        noKey: (name: string, _computer: string) =>
+          `Remove ${name}? Their name leaves the people list. This linked computer has no record of which key they use, so their computer can still connect; to cut them off completely, delete their public key there by hand.`,
       },
       removeConfirm: "Remove",
       removeKeep: "Keep",
       removed: {
-        deleted: (name: string, n: number, computer: string) =>
-          `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect to ${computer}.`,
-        "none-recorded": (name: string, computer: string) =>
-          `Removed ${name} from the people list. Their computer can still connect: ${computer} has no record of their key. To cut them off completely, delete their public key on ${computer} by hand.`,
-        "none-found": (name: string, computer: string) =>
-          `Removed ${name} from the people list, but none of their keys were found in authorized_keys, so nothing was deleted. If they can still connect, delete their public key on ${computer} by hand.`,
+        deleted: (name: string, n: number, _computer: string) =>
+          `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. Their computer can no longer connect here.`,
+        "none-recorded": (name: string, _computer: string) =>
+          `Removed ${name} from the people list. Their computer can still connect: this linked computer has no record of their key. To cut them off completely, delete their public key there by hand.`,
+        "none-found": (name: string, _computer: string) =>
+          `Removed ${name} from the people list, but none of their keys were found in authorized_keys, so nothing was deleted. If they can still connect, delete their public key there by hand.`,
         shared: (name: string, n: number) =>
           n > 0
             ? `Removed ${name} and deleted ${n === 1 ? "1 key" : `${n} keys`} of theirs. A key they share with someone who stays was kept, so their computer may still connect.`
@@ -5765,13 +5784,13 @@ export const en = {
         failed: (detail: string) => `Couldn't save it: ${detail}`,
       },
       failed: {
-        "last-manager": (computer: string) => `${computer} needs at least one manager.`,
-        "not-found": (computer: string) => `That person is no longer on ${computer}.`,
-        "no-name": (computer: string) => `Choose your name on ${computer} first.`,
-        offline: (computer: string) => `Couldn't connect to ${computer}, so nothing changed.`,
+        "last-manager": (_computer: string) => "It needs at least one manager.",
+        "not-found": (_computer: string) => "That person is no longer on the list.",
+        "no-name": (_computer: string) => "Choose your name here first.",
+        offline: (_computer: string) => "Couldn't connect, so nothing changed.",
         invalid: (_computer: string) => "That didn't work.",
         self: (_computer: string) => "You can't remove yourself.",
-        "not-manager": (computer: string) => `You're no longer a manager on ${computer}.`,
+        "not-manager": (_computer: string) => "You're no longer a manager here.",
       },
     },
     invite: {
@@ -5782,24 +5801,22 @@ export const en = {
         [
           `You're invited to link with ${computer}. In Orbita, open Settings › Interconnect › Add linked computer and paste this whole message.`,
           "",
-          `Name: ${computer}`,
-          `Address: ${ssh}`,
-          ...(route === undefined || route === null ? [] : [`Route: ${{ direct: "Direct", tailscale: "Tailscale", relay: "Relay" }[route]}`]),
-          ...fingerprints.map((fingerprint) => `Host fingerprint: ${fingerprint}`),
+          inviteBlockEn(computer, ssh, fingerprints, route),
         ].join("\n"),
-      fingerprintReading: (computer: string) => `Reading the host fingerprint of ${computer}…`,
-      fingerprintMissing: (computer: string) => `Couldn't read the host fingerprint of ${computer}, so the message leaves it out.`,
+      block: (computer: string, ssh: string, fingerprints: readonly string[], route?: CloudRouteKind | null) => inviteBlockEn(computer, ssh, fingerprints, route),
+      fingerprintReading: (_computer: string) => "Reading the host fingerprint…",
+      fingerprintMissing: "Couldn't read the host fingerprint, so the message leaves it out.",
       pasteLabel: "When your colleague sends their public key, paste it here:",
-      add: (computer: string) => `Add to ${computer}`,
-      confirmWho: (computer: string, home: string) => `Whoever holds this key will be able to log in to ${computer} and see everything under the account ${home}.`,
+      add: "Add this key",
+      confirmWho: (_computer: string, home: string) => `Whoever holds this key will be able to log in to it and see everything under the account ${home}.`,
       confirmKey: (type: string, comment: string | null) => `Key: ${type}${comment === null ? " · no label" : ` · ${comment}`}`,
       confirm: "Add it",
-      added: (computer: string) => `Added. Ask your colleague to connect to ${computer} in Orbita again.`,
-      already: (computer: string) => `This public key is already on ${computer}; nothing was added.`,
+      added: "Added. Ask your colleague to connect again in Orbita.",
+      already: (_computer: string) => "This public key is already there; nothing was added.",
       failed: {
-        offline: (computer: string) => `Couldn't reach ${computer}; nothing was added.`,
-        invalid: (computer: string) => `${computer} couldn't add this public key.`,
-        "not-found": (computer: string) => `${computer} is no longer set up.`,
+        offline: (_computer: string) => "Couldn't reach it; nothing was added.",
+        invalid: (_computer: string) => "It couldn't add this public key.",
+        "not-found": (_computer: string) => "It is no longer set up.",
       },
       close: "Close",
     },
@@ -5815,7 +5832,7 @@ export const en = {
       titleManager: (computer: string) => `How colleagues connect to ${computer}`,
       titleMember: (computer: string) => `How to connect to ${computer}`,
       rowDesc: {
-        direct: (computer: string) => `Colleagues must be on the same local network as ${computer}, or it has a public address itself. Nobody has to do anything extra.`,
+        direct: (_computer: string) => "Colleagues must be on the same local network as it, or it has a public address itself. Nobody has to do anything extra.",
         tailscale: (_computer: string) => "Every colleague installs Tailscale and keeps it on; for each new colleague you share this machine once.",
         relay: (_computer: string) => "You set it up once and colleagues install nothing. You need a machine with a public address to borrow.",
       },
@@ -5826,10 +5843,10 @@ export const en = {
       saving: "Saving…",
       saved: (kind: string) => `Route set: ${kind}.`,
       failed: {
-        offline: (computer: string) => `Couldn't connect to ${computer}, so the route didn't change.`,
-        "no-name": (computer: string) => `Choose your name on ${computer} first.`,
-        "not-manager": (computer: string) => `You're no longer a manager on ${computer}.`,
-        "not-found": (computer: string) => `${computer} is no longer set up.`,
+        offline: (_computer: string) => "Couldn't connect, so the route didn't change.",
+        "no-name": (_computer: string) => "Choose your name here first.",
+        "not-manager": (_computer: string) => "You're no longer a manager here.",
+        "not-found": (_computer: string) => "It is no longer set up.",
         invalid: (_computer: string) => "That didn't work.",
       },
       tsYouDo: "For each new colleague, you:",
@@ -5846,11 +5863,11 @@ export const en = {
         paste: "Back in Orbita, paste the whole invitation into Add linked computer",
       },
       tsStepCommandJoin: ": ",
-      runOn: (computer: string) => `Run on ${computer}`,
+      runOn: (_computer: string) => "Run on the linked computer",
       runHere: "Run on this computer",
       runTheirs: "Your colleague runs this on their computer",
       relayStep: {
-        password: (computer: string) => `Turn off password login on ${computer}`,
+        password: (_computer: string) => "Turn off password login on it",
         ask: (count: number) => `Ask the relay's owner for ${["no", "one", "two", "three", "four", "five", "six"][count] ?? String(count)} things`,
         key: "Make a key just for forwarding",
         tunnel: "The forward that stays up",
@@ -5858,11 +5875,11 @@ export const en = {
       },
       passwordWhy: "This comes first: once the relay is open, this port faces the whole internet.",
       checking: "Checking…",
-      passwordOff: (computer: string) => `Orbita checked: ${computer} only accepts keys now.`,
-      passwordOn: (computer: string) => `${computer} still accepts password login. Run these two on ${computer} (they need sudo):`,
+      passwordOff: (_computer: string) => "Orbita checked: it only accepts keys now.",
+      passwordOn: (_computer: string) => "It still accepts password login. Run these two on it (they need sudo):",
       passwordWrite: "Add a config file that only does this",
       passwordReload: "Check the config and reload ssh",
-      passwordUnknown: (computer: string) => `Orbita couldn't tell whether ${computer} accepts password login.`,
+      passwordUnknown: (_computer: string) => "Orbita couldn't tell whether it accepts password login.",
       passwordByHand: "To check by hand, run this on this computer. If the brackets at the end list password or keyboard-interactive, it's still on:",
       recheck: "Check again",
       askHint: "A relay is a machine with a public address, such as a rented server (VPS). Send its owner this message; once they're done, fill in what they tell you.",
@@ -5876,38 +5893,38 @@ export const en = {
         account: "Lowercase letters, digits, _ and -, starting with a letter or _.",
       },
       needFields: "Fill in the address, the port opened for us and the account above first.",
-      keyHint: (computer: string) => `Run this on ${computer}. It never touches keys you already have. Send the public key line it prints to the relay's owner.`,
-      tunnelLinux: (computer: string) => `Copy gives you the full version: a user service on ${computer} that starts at boot and reconnects when the line drops.`,
-      tunnelOther: (computer: string) => `Copy gives you this one line. ${computer} isn't Linux, so you'll have to set it to start automatically yourself.`,
+      keyHint: (_computer: string) => "Run this on the linked computer. It never touches keys you already have. Send the public key line it prints to the relay's owner.",
+      tunnelLinux: (_computer: string) => "Copy gives you the full version: a user service on it that starts at boot and reconnects when the line drops.",
+      tunnelOther: (_computer: string) => "Copy gives you this one line. It isn't Linux, so you'll have to set it to start automatically yourself.",
       tryOnce: "Try once",
       trying: "Trying…",
       tryBlocked: "Turn off password login first (step 1).",
       result: {
-        match: (computer: string, address: string) => `It works, and it's ${computer} on the other end. From now on invitations say ${address}; colleagues have nothing to do.`,
-        mismatch: (computer: string) => `Connected, but the other end isn't ${computer} (its host fingerprint is different).`,
+        match: (_computer: string, address: string) => `It works, and it's the right machine on the other end. From now on invitations say ${address}; colleagues have nothing to do.`,
+        mismatch: (_computer: string) => "Connected, but the other end isn't this machine (its host fingerprint is different).",
         refused: "Connection refused. Most likely the forward isn't running, or the relay doesn't let outside connections in (GatewayPorts).",
         timeout: "No response. Most likely the port isn't open (firewall or the hosting provider's security group), or the address is wrong.",
         "not-found": (host: string) => `The name ${host} doesn't resolve. Check the address for typos.`,
-        "no-fingerprints": (computer: string) => `Orbita can't read ${computer}'s own host fingerprint, so there's nothing to compare with.`,
+        "no-fingerprints": (_computer: string) => "Orbita can't read its own host fingerprint, so there's nothing to compare with.",
         failed: "That didn't work:",
         "save-failed": "It matched, but the route couldn't be saved:",
       },
       relaySaved: (address: string) => `In use: invitations say ${address}.`,
-      memberRelay: (computer: string) => `${computer} uses a relay. You don't need to do anything.`,
+      memberRelay: (_computer: string) => "It uses a relay. You don't need to do anything.",
       memberTailscale: (computer: string) => `${computer} uses Tailscale. You have 4 steps to do:`,
-      memberDirect: (computer: string) => `${computer} has to be on the same local network to connect.`,
+      memberDirect: (_computer: string) => "It has to be on the same local network to connect.",
       memberTell: (who: string) => `If you can't connect, please tell ${who}, who manages it.`,
-      offline: (computer: string) => `Can't connect to ${computer}, so the route can't be changed right now.`,
+      offline: (_computer: string) => "Can't connect to it, so the route can't be changed right now.",
       lastKnown: (kind: string) => `Last known route: ${kind}`,
-      inviteTailscale: (computer: string) => `${computer} uses Tailscale, so your colleague has 4 steps to do first.`,
+      inviteTailscale: (_computer: string) => "It uses Tailscale, so your colleague has 4 steps to do first.",
       seeSteps: "See the steps",
-      inviteRelay: (computer: string) => `${computer} uses a relay, so your colleague doesn't need to install anything.`,
+      inviteRelay: (_computer: string) => "It uses a relay, so your colleague doesn't need to install anything.",
       invitePrivate: (address: string) => `The address in the invitation, ${address}, is a local network address; colleagues on a different network can't connect.`,
       pickRoute: "Choose a route",
       askManager: (who: string) => `Please ask ${who}, who manages it, to choose a route first.`,
-      joinRelay: (computer: string) => `${computer} uses a relay, so there's nothing to install on your side. If it can't connect, the problem is most likely at the relay; please tell the person who invited you.`,
-      joinTailscale: (computer: string) => `${computer} uses Tailscale. Do these 3 steps first, then click Try again:`,
-      joinDirect: (computer: string) => `${computer} has to be on the same network as you to connect.`,
+      joinRelay: (_computer: string) => "It uses a relay, so there's nothing to install on your side. If it can't connect, the problem is most likely at the relay; please tell the person who invited you.",
+      joinTailscale: (_computer: string) => "It uses Tailscale. Do these 3 steps first, then click Try again:",
+      joinDirect: (_computer: string) => "It has to be on the same network as you to connect.",
       ownerMessage: (host: string | null, port: string, account: string, snippet: string, keyLine: string) =>
         [
           `Hi! I'd like to use ${host === null ? "your server" : `your server ${host}`} as a relay, so colleagues can reach one of my machines over ssh without installing anything. Could you set this up?`,
@@ -5931,11 +5948,14 @@ export const en = {
     },
     // 会话保留天数（Claude Code 的 cleanupPeriodDays）：卡上的提示
     retention: {
-      short: (days: number, isDefault: boolean, computer: string) =>
-        `Claude Code deletes sessions on ${computer} that are older than ${days} days${isDefault ? " (its default)" : ""}. Copies shared from people's own computers are not affected.`,
+      label: "Session retention",
+      value: (days: number) => `Deleted after ${days} days`,
+      unknownValue: "Can't read",
+      longer: "Keep them longer",
+      short: (days: number, isDefault: boolean) =>
+        `Claude Code here deletes sessions older than ${days} days${isDefault ? " (its default)" : ""}; copies shared from people's own computers are not affected.`,
       fix: (days: number) => `To keep them much longer, set the retention to ${days} days:`,
       noCommand: "This login folder's path has characters that aren't safe in a command. Raise cleanupPeriodDays in its settings.json by hand.",
-      unknown: (computer: string) => `Couldn't read how long Claude Code keeps sessions on ${computer}: its settings file is unreadable or has an unexpected value.`,
       runAsLogin: "Run on the server, as the account Orbita logs in with",
     },
   },

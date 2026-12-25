@@ -7,8 +7,20 @@ import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
 import { fingerprintMatches } from "./invitation.ts";
-import { CopyBox, useLocalKey, type LocalKey } from "./SetupGuide.tsx";
-import { createGate, hostKeyStepOf, nextStepOf, portHintOf, stuckDetailOf, timeoutKindOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { CopyBox, Disclosure, Note, useLocalKey, type LocalKey } from "./SetupGuide.tsx";
+import {
+  createGate,
+  hostKeyActionsOf,
+  hostKeyPlanOf,
+  hostKeyStepOf,
+  nextStepOf,
+  portHintOf,
+  stuckDetailOf,
+  timeoutKindOf,
+  type HostKeyAction,
+  type HostKeyConfirmed,
+  type HostKeyPlan,
+} from "./setup-guide.ts";
 
 /** 第一次连接要等到 15 秒才算超时 */
 const STILL_TRYING_MS = 8_000;
@@ -34,20 +46,15 @@ function errorText(cause: unknown): string {
 export function RetryButton(props: { onRetry: () => void; busy?: boolean }) {
   const t = useT();
   return (
-    <button type="button" className="pv-btn sm cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
-      <Icon name={props.busy === true ? "loader-circle" : "refresh-cw"} size={12} strokeWidth={1.8} spin={props.busy} />
+    <button type="button" className="pv-btn line cloud-key-again" disabled={props.busy} onClick={props.onRetry}>
+      <Icon name={props.busy === true ? "loader-circle" : "refresh-cw"} size={14} strokeWidth={1.8} spin={props.busy} />
       {t.cloud.connect.retry}
     </button>
   );
 }
 
-function Why(props: { children: string }) {
-  return (
-    <p className="cloud-unreach-why">
-      <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
-      <span>{props.children}</span>
-    </p>
-  );
+function Why(props: { children: string; tone?: "bad" | "warn" }) {
+  return <Note tone={props.tone ?? "bad"}>{props.children}</Note>;
 }
 
 function RawDetail(props: { detail: string }) {
@@ -56,15 +63,16 @@ function RawDetail(props: { detail: string }) {
   if (props.detail === "") return null;
   return (
     <>
-      <button type="button" className="notice-exit cloud-detail-toggle" onClick={() => setOpen((v) => !v)}>
+      <Disclosure className="cloud-detail-toggle" open={open} onToggle={() => setOpen((v) => !v)}>
         {open ? t.cloud.hideDetail : t.cloud.showDetail}
-      </button>
-      {open && <pre className="remote-detail cloud-detail">{props.detail}</pre>}
+      </Disclosure>
+      {open && <pre className="cloud-detail cloud-mono">{props.detail}</pre>}
     </>
   );
 }
 
-export function LocalKeyPanel(props: { local: LocalKey; onGenerated: (key: CloudPublicKey) => void; labelOf: (file: string) => string; note: string }) {
+/** primary：这一步里没有别的主操作时「生成一把密钥」才是主按钮 */
+export function LocalKeyPanel(props: { local: LocalKey; onGenerated: (key: CloudPublicKey) => void; note: string; primary: boolean; noKeyText?: string; children?: ReactNode }) {
   const t = useT();
   const c = t.cloud.connect;
   const { local } = props;
@@ -84,16 +92,12 @@ export function LocalKeyPanel(props: { local: LocalKey; onGenerated: (key: Cloud
   return (
     <>
       {local.state === "loading" && <p className="cloud-field-hint">{c.keyChecking}</p>}
-      {local.state === "failed" && (
-        <p className="cloud-key-text" data-bad>
-          {c.keyFailed}
-        </p>
-      )}
+      {local.state === "failed" && <Note tone="bad">{c.keyFailed}</Note>}
       {local.state === "ready" && local.key === null && (
         <div className="cloud-key" data-key="none">
-          <p className="cloud-key-text">{c.noLocalKey}</p>
-          <button type="button" className="pv-btn sm accent cloud-key-again" disabled={generating === "busy"} onClick={generate}>
-            <Icon name={generating === "busy" ? "loader-circle" : "key"} size={12} strokeWidth={1.8} spin={generating === "busy"} />
+          <p>{props.noKeyText ?? c.noLocalKey}</p>
+          <button type="button" className={props.primary ? "pv-btn accent cloud-key-again" : "pv-btn line cloud-key-again"} disabled={generating === "busy"} onClick={generate}>
+            <Icon name={generating === "busy" ? "loader-circle" : "key"} size={14} strokeWidth={1.8} spin={generating === "busy"} />
             {c.generate}
           </button>
           {generating === "exists" && <span className="cloud-field-hint">{c.generateExists}</span>}
@@ -106,9 +110,8 @@ export function LocalKeyPanel(props: { local: LocalKey; onGenerated: (key: Cloud
       )}
       {local.state === "ready" && local.key !== null && (
         <div className="cloud-key" data-key="found">
-          <span className="cloud-key-label">{props.labelOf(local.key.file)}</span>
-          <CopyBox text={local.key.line} />
-          <p className="cloud-key-text">{props.note}</p>
+          {props.note !== "" && <p>{props.note}</p>}
+          {props.children ?? <CopyBox text={local.key.line} />}
         </div>
       )}
     </>
@@ -122,7 +125,7 @@ function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean; he
   return (
     <div className="cloud-unreach cloud-key" role="alert" data-step="key">
       {!props.headline && <Why>{c.keyNotAccepted(props.ssh)}</Why>}
-      <LocalKeyPanel local={local} onGenerated={setKey} labelOf={c.keyLabel} note={c.keySend} />
+      <LocalKeyPanel local={local} onGenerated={setKey} note={c.keySend} primary={false} />
       <RetryButton
         busy={props.busy}
         onRetry={() => {
@@ -134,13 +137,35 @@ function KeyNeeded(props: { ssh: string; onRetry: () => void; busy?: boolean; he
   );
 }
 
+function HostKeyButtons(props: { actions: readonly HostKeyAction[]; busy?: boolean; labels: Record<HostKeyAction["id"], ReactNode>; on: Partial<Record<HostKeyAction["id"], () => void>> }) {
+  if (props.actions.length === 0) return null;
+  return (
+    <span className="cloud-actions">
+      {props.actions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          data-action={action.id}
+          className={action.primary ? "pv-btn accent" : action.id === "show-fingerprint" ? "pv-btn cloud-disclosure" : "pv-btn line"}
+          disabled={props.busy}
+          onClick={props.on[action.id]}
+        >
+          {props.labels[action.id]}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/** 没有放行的按钮：hostKeyActionsOf("changed") 是空的 */
 function ChangedHostKey(props: { ssh: string; detail: string; headline?: boolean; computer: string | null }) {
   const t = useT();
   return (
     <div className="cloud-unreach" role="alert" data-step="host-key-changed">
       {props.headline !== true && <Why>{t.cloud.reason["host-key-changed"](props.ssh)}</Why>}
-      <p className="cloud-unreach-next">{nextStepOf(t.cloud, "host-key-changed", props.detail, props.computer)}</p>
+      <p>{nextStepOf(t.cloud, "host-key-changed", props.detail)}</p>
       <RawDetail detail={props.detail} />
+      <HostKeyButtons actions={hostKeyActionsOf("changed", false)} labels={{ continue: null, "show-fingerprint": null, repaste: null, retry: null }} on={{}} />
     </div>
   );
 }
@@ -154,7 +179,7 @@ function portHint(text: { checkPort: (port: number) => string }, ssh: string, re
 function TimeoutWhy(props: { ssh: string; detail: string; computer: string | null }) {
   const t = useT();
   const slow = timeoutKindOf(props.detail) === "slow";
-  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${nextStepOf(t.cloud, "timeout", props.detail, props.computer)}${portHint(t.cloud, props.ssh, "timeout", props.detail)}`}</Why>;
+  return <Why>{`${t.cloud.reason.timeout(props.ssh, slow)} ${nextStepOf(t.cloud, "timeout", props.detail)}${portHint(t.cloud, props.ssh, "timeout", props.detail)}`}</Why>;
 }
 
 type HostKeyState =
@@ -180,14 +205,14 @@ export function HostKeyMismatch(props: { detail: string; onRepaste?: () => void 
   const m = t.cloud.join;
   return (
     <div className="cloud-unreach" role="alert" data-step="host-key-mismatch">
-      <Why>{m.mismatch}</Why>
-      <p className="cloud-unreach-next">{m.mismatchNext}</p>
+      <Why tone="warn">{m.mismatch}</Why>
+      <p>{m.mismatchNext}</p>
       <RawDetail detail={props.detail} />
-      {props.onRepaste !== undefined && (
-        <button type="button" className="pv-btn sm cloud-key-again" onClick={props.onRepaste}>
-          {m.repaste}
-        </button>
-      )}
+      <HostKeyButtons
+        actions={hostKeyActionsOf("mismatch", props.onRepaste !== undefined)}
+        labels={{ continue: null, "show-fingerprint": null, repaste: m.repaste, retry: null }}
+        on={{ repaste: props.onRepaste }}
+      />
     </div>
   );
 }
@@ -199,6 +224,7 @@ export function HostKeyMismatch(props: { detail: string; onRepaste?: () => void 
 function HostKeyConfirm(props: {
   ssh: string;
   detail: string;
+  plan: Exclude<HostKeyPlan, { kind: "blocked" }>;
   onTrusted: (recheck: string | null) => void;
   onRetry: () => void;
   expected?: readonly string[];
@@ -207,11 +233,12 @@ function HostKeyConfirm(props: {
   const t = useT();
   const c = t.cloud.connect;
   const [state, setState] = useState<HostKeyState>({ s: "reading" });
+  const [shown, setShown] = useState(false);
   const [round, setRound] = useState(0);
   /** 同一拍里的第二下不再调 hostKeyTrust；读出新的一把时放开 */
   const [gate] = useState(createGate);
   // 调用方每次渲染都给新的数组与函数：按内容比 expected、onTrusted 走 ref，免得每渲染一次就重读一次指纹
-  const expectedKey = (props.expected ?? []).join("\n");
+  const expectedKey = props.plan.kind === "auto-check" ? (props.expected ?? []).join("\n") : "";
   const onTrusted = useRef(props.onTrusted);
   onTrusted.current = props.onTrusted;
   useEffect(() => {
@@ -273,7 +300,7 @@ function HostKeyConfirm(props: {
     return (
       <div className="cloud-unreach" role="alert" data-step="host-key-not-saved">
         <Why>{c.hostKeyFailed}</Why>
-        <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
+        <p>{t.cloud.next["host-key"]}</p>
         <RawDetail detail={state.detail} />
         <RetryButton onRetry={again} />
       </div>
@@ -283,7 +310,7 @@ function HostKeyConfirm(props: {
     return (
       <div className="cloud-unreach" role="alert" data-step="host-key-manual">
         <Why>{t.cloud.reason["host-key"](props.ssh)}</Why>
-        <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
+        <p>{t.cloud.next["host-key"]}</p>
         <RawDetail detail={state.detail} />
         <RetryButton onRetry={props.onRetry} />
       </div>
@@ -312,25 +339,36 @@ function HostKeyConfirm(props: {
       });
   };
   return (
-    <div className="cloud-hostkey" role="alert" data-step="host-key">
-      <p className="cloud-key-text">{c.hostKeyFirst(props.ssh)}</p>
-      <div className="cloud-fingerprint">
-        <code>{key.fingerprint}</code>
-        <span className="cloud-sub">{key.type}</span>
-      </div>
-      <p className="cloud-hostkey-explain">{c.hostKeyExplain}</p>
+    <div className="cloud-hostkey" role="alert" data-step="host-key" data-why={props.plan.kind === "continue" ? props.plan.why : undefined}>
+      <p>{props.plan.kind === "continue" && props.plan.why === "invitation-none" ? c.hostKeyNoneInInvite : c.hostKeyNoCheck}</p>
       {state.problem !== null && (
         <span className="cloud-field-hint" data-bad role="status">
           {state.problem}
         </span>
       )}
-      <span className="cloud-hostkey-actions">
-        <button type="button" className="pv-btn sm accent" disabled={state.busy} onClick={trust}>
-          {state.busy && <Icon name="loader-circle" size={12} spin />}
-          {c.hostKeyTrust}
-        </button>
-        {state.problem !== null && <RetryButton onRetry={again} />}
-      </span>
+      <HostKeyButtons
+        actions={hostKeyActionsOf("continue", false)}
+        busy={state.busy}
+        labels={{
+          continue: (
+            <>
+              {state.busy && <Icon name="loader-circle" size={14} spin />}
+              {c.hostKeyTrust}
+            </>
+          ),
+          "show-fingerprint": (
+            <>
+              {shown ? c.hostKeyHide : c.hostKeyShow}
+              <Icon name={shown ? "chevron-up" : "chevron-down"} size={14} strokeWidth={1.8} />
+            </>
+          ),
+          repaste: null,
+          retry: null,
+        }}
+        on={{ continue: trust, "show-fingerprint": () => setShown((v) => !v) }}
+      />
+      {shown && <CopyBox text={key.fingerprint} />}
+      {state.problem !== null && <RetryButton onRetry={again} />}
     </div>
   );
 }
@@ -341,7 +379,7 @@ function HostKeyStuck(props: { ssh: string; detail: string; onRetry: () => void;
   return (
     <div className="cloud-unreach" role="alert" data-step="host-key-stuck">
       <Why>{t.cloud.connect.hostKeyStuck(props.ssh)}</Why>
-      <p className="cloud-unreach-next">{t.cloud.next["host-key"]}</p>
+      <p>{t.cloud.next["host-key"]}</p>
       <RawDetail detail={props.detail} />
       <RetryButton onRetry={props.onRetry} busy={props.busy} />
     </div>
@@ -361,6 +399,8 @@ export function Unreachable(props: {
   headline?: boolean;
   /** 非空就自动核对，不请人看 */
   expected?: readonly string[];
+  /** 是从邀请来的：没有可比的指纹时那句话说「邀请里没有」 */
+  invited?: boolean;
   onRepaste?: () => void;
   routeNote?: ReactNode;
   /** 添加那一屏还没有名字，不给 */
@@ -374,10 +414,13 @@ export function Unreachable(props: {
     if (props.confirmed !== null && hostKeyStepOf(props.ssh, props.confirmed) === "stuck") {
       return <HostKeyStuck ssh={props.ssh} detail={stuckDetailOf(props.detail, props.confirmed)} onRetry={props.onRetry} busy={props.busy} />;
     }
+    const plan = hostKeyPlanOf("host-key", props.expected ?? [], props.invited === true);
+    if (plan.kind === "blocked") return null;
     return (
       <HostKeyConfirm
         ssh={props.ssh}
         detail={props.detail}
+        plan={plan}
         onTrusted={props.onConfirmed}
         onRetry={props.onRetry}
         expected={props.expected}
@@ -389,13 +432,11 @@ export function Unreachable(props: {
   return (
     <div className="cloud-unreach" role="alert" data-step={props.reason}>
       {headline ? (
-        <p className="cloud-unreach-next">
-          {nextStepOf(t.cloud, props.reason, props.detail, computer)}
-        </p>
+        <p>{nextStepOf(t.cloud, props.reason, props.detail)}</p>
       ) : props.reason === "timeout" ? (
         <TimeoutWhy ssh={props.ssh} detail={props.detail} computer={computer} />
       ) : (
-        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${nextStepOf(t.cloud, props.reason, props.detail, computer)}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>
+        <Why>{`${t.cloud.reason[props.reason](props.ssh)} ${nextStepOf(t.cloud, props.reason, props.detail)}${portHint(t.cloud, props.ssh, props.reason, props.detail)}`}</Why>
       )}
       <RawDetail detail={props.detail} />
       {props.routeNote}

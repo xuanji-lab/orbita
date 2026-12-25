@@ -31,21 +31,21 @@ export function UnfinishedRow(props: {
     <div className="join-unfinished" data-unfinished={ssh}>
       <span className="join-unfinished-name">{m.unfinished(name)}</span>
       {asking ? (
-        <span className="row-trailing cloud-confirm join-unfinished-actions" role="alert">
+        <span className="row-trailing join-unfinished-actions" role="alert">
           <span>{m.dropAsk(name)}</span>
-          <button type="button" className="pv-btn sm" disabled={busy} onClick={drop}>
+          <button type="button" className="pv-btn danger-solid" disabled={busy} onClick={drop}>
             {m.drop}
           </button>
-          <button type="button" className="pv-btn sm" disabled={busy} onClick={() => setAsking(false)}>
+          <button type="button" className="pv-btn" disabled={busy} onClick={() => setAsking(false)}>
             {t.cloud.cancel}
           </button>
         </span>
       ) : (
         <span className="row-trailing join-unfinished-actions">
-          <button type="button" className="pv-btn sm" onClick={props.onResume}>
+          <button type="button" className="pv-btn line" onClick={props.onResume}>
             {m.resume}
           </button>
-          <button type="button" className="pv-btn sm join-unfinished-drop" onClick={() => setAsking(true)}>
+          <button type="button" className="pv-btn join-unfinished-drop" onClick={() => setAsking(true)}>
             {m.drop}
           </button>
         </span>
