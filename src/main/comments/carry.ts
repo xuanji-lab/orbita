@@ -55,7 +55,13 @@ export class CommentCarry {
     const wanted = sessionIds === null ? null : new Set(sessionIds);
     const found = await this.deps.remote.commentsOf(localWorkspaceId, wanted);
     if (found === null) return 0;
-    const copies = found.notes.flatMap((note) => {
+    // 经引用开给队友的会话不在这个工作区里：它的评论由 kept-store.ts 留着，抄进来会在原会话旁边出两份
+    const metas = new Map((await this.deps.sessions()).map((meta) => [meta.id, meta]));
+    const own = found.notes.filter((note) => {
+      const meta = note.about === null ? undefined : metas.get(note.about);
+      return meta !== undefined && note.link !== undefined && isMirroredSession(meta, localWorkspaceId, note.link);
+    });
+    const copies = own.flatMap((note) => {
       const copy = localCopyOf(note, found.me);
       return copy === null ? [] : [copy];
     });

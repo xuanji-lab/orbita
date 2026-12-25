@@ -59,6 +59,12 @@ interface MirrorSessionWriter {
   addOpenedRefs(id: string, ids: readonly string[]): Promise<void>;
 }
 
+export interface MirrorComments {
+  parked: (link: RemoteLinkConfig, notes: unknown) => void;
+  states: (link: RemoteLinkConfig, sessionIds: readonly string[]) => Promise<{ thread: string; state: "open" | "done" }[]>;
+  restored: () => void;
+}
+
 interface MirrorTimers {
   set: (run: () => void, ms: number) => unknown;
   clear: (handle: unknown) => void;
@@ -114,6 +120,8 @@ interface MirrorServiceDeps {
   outputs?: ((meta: SessionMeta) => Promise<LocalOutput[]>) | null;
   /** 不给 = openOnSend 什么都不记 */
   writer?: MirrorSessionWriter | null;
+  /** 不给 = 不收挪开的评论、不请助手放回 */
+  comments?: MirrorComments | null;
   /** openOnSend 把特意打开的会话改回不留在本地，前后各调一次，同 session:set-keep-local（评论跟着会话走）；它失败不拦改动 */
   onKeepLocal?: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
   onChange?: (views: CloudLinkView[]) => void;
@@ -172,6 +180,7 @@ interface LinkRuntime {
   cloudFiles: Map<string, MirrorFilesIndex>;
   /** 产出要再对一次账的会话 */
   filesDirty: Set<string>;
+  restored: Set<string>;
   state: CloudLinkState;
   failure: CloudLinkFailure | null;
   syncedAt: number | null;
@@ -384,6 +393,7 @@ export class MirrorService {
       running: deps.running ?? (() => []),
       outputs: deps.outputs ?? null,
       writer: deps.writer ?? null,
+      comments: deps.comments ?? null,
       onKeepLocal: deps.onKeepLocal ?? (() => Promise.resolve()),
       onChange: deps.onChange ?? (() => undefined),
       now: deps.now ?? (() => Date.now()),
@@ -683,6 +693,7 @@ export class MirrorService {
       rejected: new Map(),
       cloudFiles: new Map(),
       filesDirty: new Set(),
+      restored: new Set(),
       state: link.pendingUnlink ? "pending-unlink" : "syncing",
       failure: null,
       syncedAt: null,
@@ -794,7 +805,8 @@ export class MirrorService {
       rt.computerName = host.name;
       ssh = host.ssh;
       if (rt.link.pendingUnlink) {
-        await this.call(rt, host, "mirror-unlink", { linkId: rt.link.linkId, identityId: rt.link.ownerId });
+        const gone = await this.call(rt, host, "mirror-unlink", { linkId: rt.link.linkId, identityId: rt.link.ownerId });
+        this.handParked(rt, gone);
         await mutateRemoteConfig(this.deps.configPath, (current) => ({
           ...current,
           links: current.links.filter((link) => link.linkId !== rt.link.linkId),
@@ -810,6 +822,7 @@ export class MirrorService {
           this.emit();
         }
         await this.upload(rt, host);
+        await this.restoreComments(rt, host);
         await this.uploadFiles(rt, host);
         // 这一轮隔离了会话：心跳必推——它也失败（磁盘满、助手坏了）说明不是那几条的问题，隔离作废
         const isolated = [...rt.rejected.keys()].some((id) => !rejectedBefore.has(id));
@@ -867,6 +880,7 @@ export class MirrorService {
       if (meta !== null) cloud.set(meta.sessionId, { generation: meta.generation, bytes: meta.bytes, source: meta.source, title: meta.title, archived: meta.archived, chat: meta.chat, referred: meta.referred });
     }
     rt.cloud = cloud;
+    for (const id of [...rt.restored]) if (!cloud.has(id)) rt.restored.delete(id);
     rt.cloudFiles = new Map();
     const rawFiles = typeof data === "object" && data !== null ? Reflect.get(data, "files") : null;
     if (typeof rawFiles === "object" && rawFiles !== null) {
@@ -945,12 +959,14 @@ export class MirrorService {
     for (let start = 0; start < stale.length; start += REMOVE_BATCH) {
       const chunk = stale.slice(start, start + REMOVE_BATCH);
       try {
-        await this.call(rt, host, "mirror-remove", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk });
+        const removed = await this.call(rt, host, "mirror-remove", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk });
+        this.handParked(rt, removed);
       } catch (error) {
         for (const id of [...stale.slice(start), ...queue]) rt.dirty.add(id);
         throw error;
       }
       for (const id of chunk) {
+        rt.restored.delete(id);
         cloud.delete(id);
         rt.cloudFiles.delete(id);
         rt.filesDirty.delete(id);
@@ -965,6 +981,34 @@ export class MirrorService {
     } finally {
       rt.uploading.clear();
     }
+  }
+
+  private handParked(rt: LinkRuntime, data: unknown): void {
+    const parked = typeof data === "object" && data !== null ? Reflect.get(data, "parked") : undefined;
+    if (Array.isArray(parked) && parked.length > 0) this.deps.comments?.parked(rt.link, parked);
+  }
+
+  /** 助手确定地拒了（旧助手不认这条命令、关联不是我的）也记作请过，否则每轮都会再请 */
+  private async restoreComments(rt: LinkRuntime, host: RemoteHostConfig): Promise<void> {
+    const comments = this.deps.comments;
+    const cloud = rt.cloud;
+    if (comments === null || cloud === null) return;
+    const ids = [...cloud].filter(([id, copy]) => copy.referred && !rt.restored.has(id)).map(([id]) => id);
+    let restored = 0;
+    for (let start = 0; start < ids.length; start += REMOVE_BATCH) {
+      const chunk = ids.slice(start, start + REMOVE_BATCH);
+      const states = await comments.states(rt.link, chunk).catch(() => []);
+      this.ensureLive(rt);
+      try {
+        const data = await this.call(rt, host, "comment-restore", { linkId: rt.link.linkId, identityId: rt.link.ownerId, sessionIds: chunk, states });
+        const count = typeof data === "object" && data !== null ? Reflect.get(data, "restored") : 0;
+        if (typeof count === "number" && count > 0) restored += count;
+      } catch (error) {
+        if (!(error instanceof HelperCallError) || TRANSIENT_CODES.has(error.code)) throw error;
+      }
+      for (const id of chunk) rt.restored.add(id);
+    }
+    if (restored > 0) comments.restored();
   }
 
   private async uploadQueue(rt: LinkRuntime, host: RemoteHostConfig, cloud: Map<string, CloudCopy>, queue: string[]): Promise<void> {

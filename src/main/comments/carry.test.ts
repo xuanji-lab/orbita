@@ -183,4 +183,19 @@ describe("评论跟着会话走", () => {
       await cleanup();
     }
   });
+
+  test("停止共享：经引用开给队友的会话（不在这个工作区里）上的评论不抄进本机私人评论，它们由 kept-store 留着", async () => {
+    const REFERRED = "2f8fad5b-d9cb-469f-a165-70867728950e";
+    const { store, carry, cleanup } = await rig(
+      { commentsOf: async () => ({ me: ME, notes: [note({}), note({ id: "00000000000000b1", about: REFERRED })] }) },
+      [meta(SESSION), meta(REFERRED, { workspaceId: "local-ws-private" })],
+    );
+    try {
+      assert.equal(await carry.takeBack(WS, null), 1);
+      assert.deepEqual((await store.list(SESSION)).map((c) => c.id), ["00000000000000a1"]);
+      assert.deepEqual(await store.list(REFERRED), []);
+    } finally {
+      await cleanup();
+    }
+  });
 });

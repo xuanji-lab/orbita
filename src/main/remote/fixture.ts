@@ -79,6 +79,7 @@ import {
   type RemoteCommentPostArgs,
   type RemoteCommentPostResult,
   type RemoteNote,
+  type RemoteNoteState,
   type RemoteThreadMarkArgs,
   type RemoteThreadMarkResult,
   type RemoteNotePostArgs,
@@ -684,6 +685,8 @@ const OWN_LINK = "own";
 
 /** 共享工作区 id → 我本机共享到它的那条关联：RemoteSetupFixture 共享 / 停止共享时改 */
 const FIXTURE_OWN_LINKS = new Map<string, string>();
+/** 停止共享后挪开的评论还要说清挂在哪条关联下 */
+const FIXTURE_LAST_OWN_LINKS = new Map<string, string>();
 
 /**
  * 「我本机的一条会话」：fixture 不碰本机会话，开发时另写一条这个 id 的本地会话（内容见 FIXTURE_LOCAL_SESSION），
@@ -695,6 +698,68 @@ export const FIXTURE_LOCAL_SESSION = {
   user: "把第 4 节的消融结果整理成一张表，列出每一组去掉的模块。",
   assistant: "表放在 tables/ablation.md。去掉 time embedding 那组 FID 涨得最多，从 3.1 到 4.6；去掉自注意力只涨到 3.4。建议正文先讲 time embedding。",
 } as const;
+
+/** 本机会话不归 fixture 管：要看这一段，得另写一条这个 id 的本地会话，再让共享工作区里的一条会话引用它 */
+export const FIXTURE_REFERRED_SESSION = {
+  id: fixtureUuid("local-referred-01"),
+  title: "采样器的超参记录",
+  user: "把 DDIM 采样器这几轮试过的超参记下来，标出最后选的那一组。",
+  assistant: "最后选的是 50 步、eta 取 0.0、guidance 3.5。eta 调到 0.2 时 FID 反而涨了 0.4，所以没用随机项。步数降到 25 步 FID 只涨 0.1，赶时间可以用。",
+} as const;
+
+const FIXTURE_REFERRED_LIVE = new Map<string, string>();
+const FIXTURE_REFERRED_EVER = new Set<string>([FIXTURE_REFERRED_SESSION.id]);
+const FIXTURE_PARKED = new Set<string>();
+
+function fixtureNoteShown(note: FixtureNote): boolean {
+  if (note.about === null || !FIXTURE_REFERRED_EVER.has(note.about) || note.link === undefined) return true;
+  return !FIXTURE_PARKED.has(note.id) && FIXTURE_REFERRED_LIVE.get(note.about) === fixtureWorkspaceId(note.host, note.dir);
+}
+
+export function fixtureReferredLive(
+  scene: RemoteFixtureScene,
+  live: ReadonlyMap<string, string>,
+  now: number,
+  states: ReadonlyMap<string, RemoteNoteState> = new Map(),
+): { parked: { cloudWorkspaceId: string; notes: RemoteNote[] }[]; changed: boolean } {
+  const notes = fixtureNotes(scene, now);
+  const parked = new Map<string, RemoteNote[]>();
+  let changed = false;
+  for (const [sid, ws] of [...FIXTURE_REFERRED_LIVE]) {
+    if (live.get(sid) === ws) continue;
+    FIXTURE_REFERRED_LIVE.delete(sid);
+    changed = true;
+    const workspace = remoteFixture(scene, now).workspaces.find((candidate) => candidate.id === ws);
+    const own = FIXTURE_OWN_LINKS.get(ws) ?? FIXTURE_LAST_OWN_LINKS.get(ws);
+    for (const note of notes) {
+      if (note.about !== sid || note.link === undefined || note.anchor === undefined || fixtureWorkspaceId(note.host, note.dir) !== ws) continue;
+      FIXTURE_PARKED.add(note.id);
+      if (workspace === undefined || own === undefined) continue;
+      const shown = notesOf(scene, workspace.host, workspace.dir, now, () => true).items.find((item) => item.id === note.id);
+      if (shown !== undefined) parked.set(ws, [...(parked.get(ws) ?? []), { ...shown, link: own }]);
+    }
+  }
+  for (const [sid, ws] of live) {
+    FIXTURE_REFERRED_EVER.add(sid);
+    if (FIXTURE_REFERRED_LIVE.get(sid) === ws) continue;
+    FIXTURE_REFERRED_LIVE.set(sid, ws);
+    changed = true;
+    for (const note of notes) {
+      if (note.about !== sid || fixtureWorkspaceId(note.host, note.dir) !== ws || !FIXTURE_PARKED.delete(note.id)) continue;
+      const state = states.get(note.thread ?? note.id);
+      if (state === undefined || state === note.state) continue;
+      const done = state === "done";
+      note.state = state;
+      note.doneBy = done ? meOn(note.host) : null;
+      note.doneAt = done ? now : null;
+    }
+  }
+  return { parked: [...parked].map(([cloudWorkspaceId, list]) => ({ cloudWorkspaceId, notes: list })), changed };
+}
+
+export function fixtureMeOn(host: string): string | null {
+  return meOn(host);
+}
 
 function fixtureNoteId(seed: string): string {
   return createHash("sha1").update(`orbita-remote-fixture-note:${seed}`).digest("hex").slice(0, 16);
@@ -730,6 +795,8 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
   const dinov2: NoteAnchor = { turn: 1, role: "assistant", text: "DINOv2 特征对语义近似更稳", before: "两种都可以算。", after: "，像素空间 L2 更容易解释。" };
   const bound: NoteAnchor = { turn: 37, role: "assistant", text: "和实验里 mem_ratio 的走势一致", before: "下降，", after: "。\n\n改动如下：" };
   const localAblation: NoteAnchor = { turn: 1, role: "assistant", text: "去掉 time embedding 那组 FID 涨得最多", before: "表放在 tables/ablation.md。", after: "，从 3.1 到 4.6" };
+  const referredEta: NoteAnchor = { turn: 1, role: "assistant", text: "eta 调到 0.2 时 FID 反而涨了 0.4", before: "guidance 3.5。", after: "，所以没用随机项。" };
+  const referredSteps: NoteAnchor = { turn: 1, role: "assistant", text: "步数降到 25 步 FID 只涨 0.1", before: "所以没用随机项。", after: "，赶时间可以用。" };
   const reply = (seed: string, from: string, to: string, text: string, ago: number, about: string, root: string, anchor: NoteAnchor, re?: string): FixtureNote => ({
     ...note(seed, from, to, text, ago, about),
     anchor,
@@ -785,6 +852,20 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
       ...reply("jordan-reply-local", JORDAN.id, ME.id, "我记得是 3 个，可以再补两个。", 30 * MIN, FIXTURE_LOCAL_SESSION.id, "sam-comment-local", localAblation, "sam-comment-local"),
       link: OWN_LINK,
     },
+    {
+      ...note("sam-comment-referred", SAM.id, ME.id, "eta 0.2 那组用的是哪个 checkpoint？我这边 eta 0.2 反而好一点。", 3 * HOUR, FIXTURE_REFERRED_SESSION.id),
+      anchor: referredEta,
+      link: OWN_LINK,
+    },
+    {
+      ...reply("jordan-reply-referred", JORDAN.id, ME.id, "我也是 ema 的 checkpoint，可能是种子的差别。", 2 * HOUR, FIXTURE_REFERRED_SESSION.id, "sam-comment-referred", referredEta, "sam-comment-referred"),
+      link: OWN_LINK,
+    },
+    {
+      ...note("jordan-comment-steps", JORDAN.id, ME.id, "25 步这组我在第 5 节的表里也引用了，数字和这里一致。", 90 * MIN, FIXTURE_REFERRED_SESSION.id),
+      anchor: referredSteps,
+      link: OWN_LINK,
+    },
   ];
   FIXTURE_NOTES_SEEN.add(fixtureNoteId("sam-lr-done"));
   FIXTURE_NOTES_SEEN.add(fixtureNoteId("removed-to-all"));
@@ -792,12 +873,12 @@ function fixtureNotes(scene: RemoteFixtureScene, now: number): FixtureNote[] {
   return notes;
 }
 
-function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: number): RemoteWorkspaceNotes {
+function notesOf(scene: RemoteFixtureScene, host: string, dir: string, now: number, shown: (note: FixtureNote) => boolean = fixtureNoteShown): RemoteWorkspaceNotes {
   const identity = identityOf(host);
   const person = (id: string): { id: string; name: string | null } => ({ id, name: identity.people.get(id) ?? identity.former.get(id) ?? null });
-  const own = FIXTURE_OWN_LINKS.get(fixtureWorkspaceId(host, dir));
+  const own = FIXTURE_OWN_LINKS.get(fixtureWorkspaceId(host, dir)) ?? (shown === fixtureNoteShown ? undefined : FIXTURE_LAST_OWN_LINKS.get(fixtureWorkspaceId(host, dir)));
   const items: RemoteNote[] = fixtureNotes(scene, now)
-    .filter((note) => note.host === host && note.dir === dir && (note.link !== OWN_LINK || own !== undefined))
+    .filter((note) => note.host === host && note.dir === dir && (note.link !== OWN_LINK || own !== undefined) && shown(note))
     .sort((a, b) => b.at - a.at)
     .map((note) => ({
       id: note.id,
@@ -988,7 +1069,9 @@ export class RemoteNotesFixture {
   /** 副本删了，评论跟着删（真实一支是助手删副本时一起删） */
   dropLinkComments(linkId: string, sessionIds: ReadonlySet<string> | null): void {
     const notes = fixtureNotes(this.scene, Date.now());
-    const kept = notes.filter((n) => resolvedLink(n) !== linkId || (sessionIds !== null && (n.about === null || !sessionIds.has(n.about))));
+    const kept = notes.filter(
+      (n) => resolvedLink(n) !== linkId || (sessionIds !== null && (n.about === null || !sessionIds.has(n.about))) || (n.about !== null && FIXTURE_REFERRED_EVER.has(n.about)),
+    );
     if (kept.length === notes.length) return;
     notes.splice(0, notes.length, ...kept);
     this.push();
@@ -2207,6 +2290,7 @@ export class RemoteSetupFixture {
     if (target === undefined) return { ok: false, failure: "unknown-workspace", detail: args.cloudWorkspaceId };
     const linkId = `lk-${createHash("sha1").update(`orbita-fixture-local-link:${args.localWorkspaceId}:${String(++this.linkSeq)}`).digest("hex").slice(0, 16)}`;
     FIXTURE_OWN_LINKS.set(target.id, linkId);
+    FIXTURE_LAST_OWN_LINKS.set(target.id, linkId);
     this.linkViews.set(args.localWorkspaceId, {
       localWorkspaceId: args.localWorkspaceId,
       linkId,

@@ -2454,6 +2454,7 @@ export function App() {
             ) : (
               <LocalComments
                 meta={mainMeta}
+                metas={session.sessions}
                 snapshot={remoteSnapshot}
                 transcript={session.transcript}
                 onHandToAgent={session.readOnly ? null : handToMainAgent}

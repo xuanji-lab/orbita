@@ -8,8 +8,9 @@ import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@sha
 import type { LocalComment } from "@shared/local-comments";
 import type { CloudLinkView } from "@shared/remote-setup";
 import type { SessionMeta } from "@shared/session";
-import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
-import { isMirroredSession } from "../../../../shared/cloud-mirror.ts";
+import { NOTE_ANCHOR_CONTEXT_MAX, NOTE_ANCHOR_TEXT_MAX, commentNotifies, commentThreads, isNoteAnchor, threadMayMark } from "../../../../shared/remote-notes.ts";
+import { isMirroredSession, referredByLink } from "../../../../shared/cloud-mirror.ts";
+import type { KeptComment } from "@shared/kept-comments";
 import { cloudRefOf } from "../../../../shared/remote-sessions.ts";
 import {
   QUOTE_SESSION_OWNER_MAX,
@@ -382,8 +383,68 @@ export function localNoteOf(comment: LocalComment): RemoteNote {
   };
 }
 
-export function sourcedThreads(threads: readonly CommentThread[], origin: "local" | "cloud", me: string): SourcedThread[] {
-  return threads.map((thread) => ({ ...thread, origin, me, canMark: origin === "local" || threadMayMark(thread, me) }));
+export function sourcedThreads(threads: readonly CommentThread[], origin: SourcedThread["origin"], me: string): SourcedThread[] {
+  return threads.map((thread) => ({ ...thread, origin, me, canMark: origin !== "cloud" || threadMayMark(thread, me) }));
+}
+
+/** kept 的串回复传不到队友、也撤回不了 */
+export function threadAffordances(thread: Pick<SourcedThread, "origin" | "state" | "canMark">): { reply: boolean; retract: boolean; mark: boolean; keptNote: boolean } {
+  const kept = thread.origin === "kept";
+  return { reply: !kept && thread.state === "open", retract: !kept, mark: thread.canMark, keptNote: kept };
+}
+
+export function referredTargetsOf(
+  meta: SessionMeta | undefined,
+  metas: readonly SessionMeta[],
+  links: readonly CloudLinkView[],
+  snapshot: RemoteSnapshot | null | "loading",
+): { link: CloudLinkView; workspace: RemoteWorkspace }[] {
+  if (meta === undefined || snapshot === null || snapshot === "loading") return [];
+  const byLink = referredByLink(
+    metas,
+    links.map((link) => ({ localWorkspaceId: link.localWorkspaceId, linkId: link.linkId, pendingUnlink: link.state === "pending-unlink" })),
+  );
+  return links.flatMap((link) => {
+    if (link.state === "pending-unlink" || byLink.get(link.localWorkspaceId)?.has(meta.id) !== true) return [];
+    const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
+    return workspace === undefined || workspace.me === null ? [] : [{ link, workspace }];
+  });
+}
+
+/** 副本在、只是这一刻快照里没有（连不上、还没同步到）的串仍按互联电脑上的出，回复照常送达 */
+export function keptThreadsOf(
+  kept: readonly KeptComment[],
+  sessionId: string,
+  targets: readonly { link: CloudLinkView }[],
+  shown: readonly CommentThread[],
+): { cloud: SourcedThread[]; kept: SourcedThread[] } {
+  const shownThreads = new Set(shown.map((thread) => thread.id));
+  for (const thread of shown) for (const note of thread.entries) shownThreads.add(note.thread ?? note.id);
+  const groups = new Map<string, KeptComment[]>();
+  for (const entry of kept) {
+    if (entry.note.about !== sessionId) continue;
+    const thread = entry.note.thread ?? entry.note.id;
+    if (shownThreads.has(thread)) continue;
+    groups.set(thread, [...(groups.get(thread) ?? []), entry]);
+  }
+  const cloud: SourcedThread[] = [];
+  const detached: SourcedThread[] = [];
+  for (const group of groups.values()) {
+    const first = group[0] as KeptComment;
+    const live = targets.some(
+      ({ link }) => link.computerId === first.computerId && link.cloudWorkspaceId === first.cloudWorkspaceId && link.linkId === first.linkId,
+    );
+    const away = !live || group.some((entry) => !entry.attached);
+    const notes = group.map((entry): RemoteNote => {
+      if (!away) return entry.note;
+      const { link: _link, ...rest } = entry.note;
+      return rest;
+    });
+    const threads = commentThreads(notes, sessionId, away ? undefined : first.linkId);
+    if (away) detached.push(...sourcedThreads(threads, "kept", first.owner));
+    else cloud.push(...sourcedThreads(threads, "cloud", first.owner));
+  }
+  return { cloud, kept: detached };
 }
 
 /** 本机这条会话此刻在哪个共享工作区里有副本；没有 = 只有我看得到 */
@@ -397,4 +458,23 @@ export function mirrorTargetOf(
   if (link === undefined) return null;
   const workspace = snapshot.workspaces.find((candidate) => candidate.host === link.computerName && candidate.id === link.cloudWorkspaceId);
   return workspace === undefined || workspace.me === null ? null : { link, workspace };
+}
+
+type CloudTarget = { link: CloudLinkView; workspace: RemoteWorkspace };
+
+/** 开给了几处时新开的串只留在本机（writeTo 为 null）：不替主人决定给哪一批队友看 */
+export function localThreadPlan(input: {
+  sessionId: string;
+  localThreads: readonly SourcedThread[];
+  target: CloudTarget | null;
+  referred: readonly CloudTarget[];
+  kept: readonly KeptComment[];
+}): { threads: SourcedThread[]; cloudTargets: CloudTarget[]; writeTo: CloudTarget | null } {
+  const cloudTargets = input.target !== null ? [input.target] : [...input.referred];
+  const shown = cloudTargets.flatMap(({ link, workspace }) =>
+    sourcedThreads(commentThreads(workspace.notes.items, input.sessionId, link.linkId), "cloud", workspace.me ?? ""),
+  );
+  const extra = keptThreadsOf(input.kept, input.sessionId, cloudTargets, shown);
+  const threads = [...input.localThreads, ...shown, ...extra.cloud, ...extra.kept].sort((a, b) => (a.entries[0]?.at ?? 0) - (b.entries[0]?.at ?? 0));
+  return { threads, cloudTargets, writeTo: cloudTargets.length === 1 ? (cloudTargets[0] ?? null) : null };
 }

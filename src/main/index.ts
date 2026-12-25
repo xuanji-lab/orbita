@@ -164,8 +164,10 @@ import { broadcastCloudLinks, broadcastPersonPictures, registerRemoteIpc, remote
 import type { LinesService } from "./remote/lines.ts";
 import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
-import { broadcastLocalComments, registerLocalCommentIpc } from "./comments/ipc.ts";
+import { broadcastKeptComments, broadcastLocalComments, registerKeptCommentIpc, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
+import { KeptCommentStore } from "./comments/kept-store.ts";
+import { mirrorComments, observeKept, startFixtureKept } from "./comments/kept-wiring.ts";
 import { PersonPictureStore } from "./remote/pictures.ts";
 import { ViewCache } from "./remote/view-cache.ts";
 import { readLocalPublicKeys } from "./remote/local-keys.ts";
@@ -729,6 +731,12 @@ void app.whenReady().then(async () => {
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
   });
+  // fixture 用另一份文件，免得演示数据混进真的
+  const keptComments = new KeptCommentStore(join(configDir, remoteScene === null ? "kept-comments.json" : "kept-comments-fixture.json"), broadcastKeptComments);
+  registerKeptCommentIpc(keptComments);
+  if (remoteScene === null) {
+    remoteService.observe(observeKept({ store: keptComments, loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), metas: () => sessions.list() }));
+  }
   // 共享上传只在 fixture 关着时建：fixture 下的共享只演状态，绝不连真的互联电脑
   if (remoteScene === null) {
     mirror = new MirrorService({
@@ -736,6 +744,7 @@ void app.whenReady().then(async () => {
       exec: routedExec,
       sessions,
       writer: sessions,
+      comments: mirrorComments({ store: keptComments, snapshot: () => remoteService.currentSnapshot, sync: () => void remoteService.sync() }),
       onKeepLocal: (id, keepLocal, phase) => commentCarry?.keepLocalChanging(id, keepLocal, phase) ?? Promise.resolve(),
       hasLocalWorkspace: async (id) => (await workspaces.list()).some((workspace) => workspace.id === id),
       clientVersion: app.getVersion(),
@@ -784,6 +793,9 @@ void app.whenReady().then(async () => {
     // 产出文件（remote:outputs / output-download）：经 ssh 问助手，会话按侧栏快照找；fixture 下 ipc.ts 换成合成数据
     new RemoteOutputsService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec }),
     () => void remoteService.sync(),
+    remoteScene === null
+      ? null
+      : (fixture) => startFixtureKept({ scene: remoteScene, store: keptComments, links: fixture.links, metas: () => sessions.list(), broadcast: fixture.broadcast }),
   );
   remoteLines = remoteLinesService;
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件

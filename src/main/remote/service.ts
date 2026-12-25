@@ -68,6 +68,8 @@ export class RemoteService {
   private failures = new Map<string, RemoteHostFailure>();
   /** key 按对象身份区分订阅者 */
   private readonly subscribers = new Map<object, SnapshotSink>();
+  /** 主进程里跟着快照走的（不算订阅者：不因为它就轮询） */
+  private readonly observers = new Set<SnapshotSink>();
   private timer: ReturnType<typeof setInterval> | null = null;
   /** 键 = host.id；list 带它的指纹，没变助手不重传 */
   private readonly notesCache = new Map<string, HostNotes>();
@@ -118,6 +120,11 @@ export class RemoteService {
       if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
     }
     if (this.synced) sink(this.snapshot);
+  }
+
+  observe(sink: SnapshotSink): () => void {
+    this.observers.add(sink);
+    return () => this.observers.delete(sink);
   }
 
   unsubscribe(key: object): void {
@@ -214,7 +221,7 @@ export class RemoteService {
 
   /** 一个订阅者的 sink 炸了不拖累别人 */
   private broadcast(snapshot: RemoteSnapshot | null): void {
-    for (const sink of this.subscribers.values()) {
+    for (const sink of [...this.subscribers.values(), ...this.observers]) {
       try {
         sink(snapshot);
       } catch (error) {

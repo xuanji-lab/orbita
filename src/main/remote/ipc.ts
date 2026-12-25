@@ -205,6 +205,7 @@ export function registerRemoteIpc(
   carry: () => CommentCarry | null = () => null,
   outputs: RemoteOutputsSource | null = null,
   onLineSwitched: () => void = () => undefined,
+  onFixtureLinks: ((fixture: { links: () => CloudLinkView[]; broadcast: (snapshot: RemoteSnapshot) => void }) => void) | null = null,
 ): {
   reader: CloudSessionsReader;
   handoffCloud: HandoffCloud;
@@ -321,6 +322,7 @@ export function registerRemoteIpc(
           dropped: () => undefined,
           linkId: async (local) => (await cloudLinks()).find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
         };
+  if (setupFixture !== null) onFixtureLinks?.({ links: () => setupFixture.links(), broadcast: broadcastFixture });
   registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
