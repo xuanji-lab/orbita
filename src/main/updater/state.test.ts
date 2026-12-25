@@ -7,7 +7,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { UpdateNote, UpdateRelease, UpdateState } from "../../shared/updater.ts";
-import { checkYieldsToDownload, isNewerVersion, reduceUpdater, updateSupport } from "./state.ts";
+import { checkYieldsToDownload, canCheckUpdates, isNewerVersion, reduceUpdater, updateSupport } from "./state.ts";
 
 const release = (
   version: string,
@@ -232,15 +232,27 @@ describe("checkYieldsToDownload —— 下载中检查让路（provider 资产�
   });
 });
 
-describe("updateSupport —— 只有打包好的 Windows 应用接线", () => {
-  test("打包 + Windows：supported", () => {
-    assert.equal(updateSupport(true, "win32"), "supported");
+describe("updateSupport / canCheckUpdates —— 按平台拆分检查与安装能力", () => {
+  test("打包 + Windows：supported，可检查也可安装", () => {
+    const support = updateSupport(true, "win32");
+    assert.equal(support, "supported");
+    assert.equal(canCheckUpdates(support), true);
   });
-  test("打包 + macOS：platform（未签名公证，装不上，界面说暂不支持）", () => {
-    assert.equal(updateSupport(true, "darwin"), "platform");
+  test("打包 + macOS：notify-only，可检查但不自动下载 / 安装", () => {
+    const support = updateSupport(true, "darwin");
+    assert.equal(support, "notify-only");
+    assert.equal(canCheckUpdates(support), true);
   });
-  test("未打包：不论平台都是 unpackaged（dev 下的那句话优先）", () => {
-    assert.equal(updateSupport(false, "win32"), "unpackaged");
-    assert.equal(updateSupport(false, "darwin"), "unpackaged");
+  test("打包 + 其他平台：platform，不检查", () => {
+    const support = updateSupport(true, "linux");
+    assert.equal(support, "platform");
+    assert.equal(canCheckUpdates(support), false);
+  });
+  test("未打包：不论平台都是 unpackaged，不检查", () => {
+    for (const platform of ["win32", "darwin", "linux"]) {
+      const support = updateSupport(false, platform);
+      assert.equal(support, "unpackaged");
+      assert.equal(canCheckUpdates(support), false);
+    }
   });
 });
