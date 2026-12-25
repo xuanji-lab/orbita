@@ -30,14 +30,15 @@ import { chatSessions, childSessions, rootSessions, type SessionMeta } from "@sh
 import type { Workspace } from "@shared/workspace";
 import type { RemoteSessionSummary, RemoteSnapshot, RemoteWorkspace } from "@shared/remote-sessions";
 import { CHAT_ICON, remoteChatTarget, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
-import { chatShareMainItems, chatSharedIn, chatShareStepItems, chatShareTargets, type ChatShareActions, type ChatShareStep, type ChatShareTarget } from "../features/chat/chat-share.ts";
+import { chatShareTargets, type ChatShareTarget } from "../features/chat/chat-share.ts";
 import { myRows, teammatesRowText, teammatesSummary } from "../features/remote/teammates.ts";
 import type { CloudComputer, CloudLinkView, CloudListDirsResult } from "@shared/remote-setup";
 import { WorkspaceShare } from "./WorkspaceShare.tsx";
 import { useCloudLinks } from "./use-cloud-links.ts";
 import { isArchivedMirror, mirrorRowText, remotePieState, remoteStateLabel, sectionNavKey, sectionNoteStays, sidebarActive, staleLine, staleNoticeWorkspaces, type SectionNote, type SidebarActive } from "./remote-groups.ts";
 import { linkedDrag, startRefDrag, taskDrag } from "./ref-drop.ts";
-import { COPIED_FEEDBACK_MS, copySessionIdItem } from "./session-id-copy.ts";
+import { moveTargetItems } from "./session-menu-items.ts";
+import { useSessionMenu } from "./use-session-menu.ts";
 import { linkedRefOf } from "../features/remote/linked-sessions.ts";
 import {
   type AppMode,
@@ -2289,37 +2290,6 @@ function visibleWithOpen<T extends { id: string }>(sessions: readonly T[], limit
 }
 
 /**
- * 「移到…」的目标清单（行菜单与多选条共用）：无工作区（回到 TASKS）+ 全部工作区。
- * current = 打勾的那一项；undefined = 不打勾（批量时一批可能来自不同工作区）。
- * 迁移会连工作目录一起换（session:move），在跑的跳过——由调用方的 onMove 报告。
- */
-function moveTargetItems(
-  t: Messages,
-  workspaces: readonly Workspace[],
-  ids: readonly string[],
-  current: string | null | undefined,
-  onMove: (ids: readonly string[], target: string | null) => void,
-): MenuItem[] {
-  return [
-    { id: "move-header", label: t.sidebar.moveHeader, header: true },
-    {
-      id: "none",
-      label: t.sidebar.noWorkspaceTarget,
-      icon: "folder",
-      checked: current === null,
-      onSelect: () => onMove(ids, null),
-    },
-    ...workspaces.map((workspace): MenuItem => ({
-      id: workspace.id,
-      label: workspace.name,
-      icon: "folder" as const,
-      checked: current === workspace.id,
-      onSelect: () => onMove(ids, workspace.id),
-    })),
-  ];
-}
-
-/**
  * 「Show N more / Show less」行：垫在列表尾。**条数写进文案**——被藏起来多少
  * 这件事不能是悄悄的（下一次放几条、一共还藏几条）。还有藏着的就是 Show more；
  * 全放完了且点过 Show more，原地变成 Show less，收回默认预览（排序保证前 N 条
@@ -2479,31 +2449,14 @@ function SessionRow(props: {
   const t = useT();
   const { meta, session } = props;
   const [editing, setEditing] = useState(false);
-  const [step, setStep] = useState<"main" | "move" | "delete" | "archive" | "keep-local" | ChatShareStep>("main");
-  const [idCopied, setIdCopied] = useState(false);
-  useEffect(() => {
-    if (!idCopied) return;
-    const timer = window.setTimeout(() => setIdCopied(false), COPIED_FEEDBACK_MS);
-    return () => window.clearTimeout(timer);
-  }, [idCopied]);
-  // 只有根会话有「共享与否」（子会话跟着根走，本来就不单独上传）
-  const shareable = props.shared === true && rootSessions([meta]).length === 1;
-  const localOnly = shareable && meta.keepLocal === true;
-  const chatTargets = props.chatShare?.targets ?? [];
-  const chatShared = chatSharedIn(meta, chatTargets);
-  const chatActions: ChatShareActions = {
-    setStep,
-    share: (workspaceId) => session.setChatShare(meta.id, workspaceId),
-    toTask: (workspaceId) => props.chatShare?.onToTask(meta.id, workspaceId),
-  };
-  // 「共享这条」要说的：这条上只有我看得到的评论有几条会一起传上去
-  const [localComments, setLocalComments] = useState(0);
-  /**
-   * 删除确认步要说的「工作台里有几个文件」。删会话连带删工作台，确认项先把
-   * 后果说出来（提示后删，Proma 是不提示直接删，我们多这一句）。null = 没拉到
-   * 或里面没文件，文案退回光秃秃的 Delete permanently。
-   */
-  const [workbenchFiles, setWorkbenchFiles] = useState<number | null>(null);
+  const { items, beforeToggle, localOnly, chatShared } = useSessionMenu({
+    meta,
+    session,
+    moveIds: props.moveIds,
+    onMove: props.onMove,
+    scope: { shared: props.shared, chatShare: props.chatShare },
+    onRename: () => setEditing(true),
+  });
   // 行的运行态查它自己的槽：后台在跑的会话切走了也照样亮状态饼，与「当前看哪条」无关。
   // 子会话只取一层（childSessions 同口径）——子会话在跑 / 计划等你回复都记到母会话
   // 这一行的状态饼上（入口在母），fork 图标再补「跑的是孩子」那一句
@@ -2526,161 +2479,6 @@ function SessionRow(props: {
   );
   // 行尾常显的「多久没动了」（按最后活动 updatedAt，格式见 sessionAgeLabel）；每分钟随 Sidebar 重渲染刷新
   const ageLabel = sessionAgeLabel(meta.updatedAt, Date.now(), t);
-  // 删父连带删子（session.ts 的级联契约）：删除确认要把这个后果说出来，不能只
-  // 提工作台文件数——子会话数是更容易被忽略、也更重的一条后果（子会话 PR4c 2.4）
-  const childCount = children.length;
-
-  /**
-   * 进删除确认步：异步拉工作台文件数，到了再补进文案——拉取不阻塞菜单，
-   * 一次 stat 失败也不该堵住删除。
-   */
-  const enterDeleteStep = () => {
-    setStep("delete");
-    setWorkbenchFiles(null);
-    api.session
-      .workbenchStat(meta.id)
-      .then((stat) => {
-        if (stat.exists && stat.fileCount > 0) setWorkbenchFiles(stat.fileCount);
-      })
-      .catch(() => undefined);
-  };
-  /** 退出删除确认步（Cancel / 菜单重开）：文件数一并清掉，下次进重新拉 */
-  const exitDeleteStep = () => {
-    setStep("main");
-    setWorkbenchFiles(null);
-  };
-
-  const items: MenuItem[] =
-    step === "delete"
-      ? [
-          { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: exitDeleteStep },
-          {
-            id: "confirm",
-            label: t.sidebar.deletePermanently,
-            // 后果说清楚才能删：子会话数摆在文件数前面——它更容易被忽略，也是
-            // 删除唯一会连带删掉别的会话的后果。走 hint 而不是拼进 label：菜单
-            // 最宽 200px，「N sub-sessions · M files」这类全称经常放不下（拼进去
-            // 会被 ellipsis 吃掉，等于没提示），改用更紧凑的「N sub · M files」
-            // （机器事实，允许省掉单复数语法糖）。都没有就不出 hint。
-            ...(childCount === 0 && workbenchFiles === null
-              ? {}
-              : {
-                  hint: [
-                    childCount > 0 ? t.sidebar.deleteHintSub(childCount) : null,
-                    workbenchFiles === null ? null : t.sidebar.deleteHintFiles(workbenchFiles),
-                  ]
-                    .filter((part): part is string => part !== null)
-                    .join(" · "),
-                }),
-            icon: "trash-2",
-            danger: true,
-            onSelect: () => session.removeSession(meta.id),
-          },
-        ]
-      : step === "archive"
-        ? [
-            /**
-             * 归档的**二次确认**（wafo 2026-09-22）。上一版这里是「先做，再给一条
-             * 撤销条」，用户用下来要的不是撤销而是确认：一条会自己走掉的提示把“没做对”
-             * 的补救窗口变成了限时题，而确认把判断放在动作发生之前，不计时。
-             * 与 Delete 同款：菜单内原地换第二组项，不开模态框。不带 danger——
-             * 归档不是破坏性动作，只是换个地方放。
-             */
-            { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
-            {
-              id: "confirm",
-              label: meta.kind === "chat" ? t.sidebar.archiveChat : t.sidebar.archiveTask,
-              icon: "archive",
-              onSelect: () => session.archiveSession(meta.id, true),
-            },
-          ]
-      : step === "keep-local"
-        ? [
-            // 同归档的两段式，先把收不回来的那半句说在前面（事实行），不带 danger——本机什么都不丢
-            { id: "fact", label: t.sidebar.keepLocalFact, fact: true },
-            { id: "comments", label: t.sidebar.keepLocalComments, fact: true },
-            { id: "cancel", label: t.common.cancel, icon: "x", keepOpen: true, onSelect: () => setStep("main") },
-            {
-              id: "confirm",
-              label: t.sidebar.keepLocalConfirm,
-              icon: "lock",
-              onSelect: () => session.setSessionKeepLocal(meta.id, true),
-            },
-          ]
-      : step === "chat-share" || step === "chat-to-task" || step === "chat-keep-local"
-        ? chatShareStepItems(step, chatTargets, t, chatActions)
-      : step === "move"
-        ? moveTargetItems(
-            t,
-            session.workspaces,
-            props.moveIds,
-            // 批量时不打勾：一批里可能来自不同工作区
-            props.moveIds.length > 1 ? undefined : meta.workspaceId,
-            props.onMove,
-          )
-        : [
-            { id: "rename", label: t.common.rename, icon: "pencil-line", onSelect: () => setEditing(true) },
-            {
-              id: "pin",
-              label: meta.pinned ? t.sidebar.unpin : t.sidebar.pin,
-              icon: meta.pinned ? "pin-off" : "pin",
-              onSelect: () => session.pinSession(meta.id, !meta.pinned),
-            },
-            // Star / Unstar 与 Mark done / Reopen 都不在这儿——它们已经是行上的悬停标记
-            // （一次点击，不必开菜单）。同一个动作留两个入口只会让菜单更长、更难扫
-            ...(meta.kind === "chat"
-              ? []
-              : [
-                  {
-                    id: "move",
-                    label: props.moveIds.length > 1 ? t.sidebar.moveCount(props.moveIds.length) : t.sidebar.moveTo,
-                    icon: "folder" as const,
-                    keepOpen: true,
-                    onSelect: () => setStep("move"),
-                  },
-                ]),
-            {
-              id: "export",
-              label: t.sidebar.exportMarkdown,
-              icon: "download",
-              onSelect: () => session.exportSession(meta.id),
-            },
-            copySessionIdItem(meta.id, idCopied, t, (id) => {
-              void navigator.clipboard.writeText(id);
-              setIdCopied(true);
-            }),
-            ...chatShareMainItems(meta, chatTargets, t, chatActions),
-            // 共享这条不确认（一步）：同取消归档，是一次恢复；留在本地两段式（说清已看到的收不回）
-            ...(!shareable
-              ? []
-              : meta.keepLocal === true
-                ? [{ id: "share-this", label: localComments > 0 ? t.sidebar.shareThisComments(localComments) : t.sidebar.shareThis, icon: "server" as const, onSelect: () => session.setSessionKeepLocal(meta.id, false) }]
-                : [{ id: "keep-local", label: t.sidebar.keepLocal, icon: "lock" as const, keepOpen: true, onSelect: () => setStep("keep-local") }]),
-            // Unarchive 不确认（一步）：它本身就是一次恢复，再问一遍是白收一道必答题。
-            // Archive 走两段式（同 Delete）：它把会话从主列表拿走，点错了不在原处。
-            meta.archived
-              ? {
-                  id: "archive",
-                  label: t.sidebar.unarchive,
-                  icon: "archive-restore" as const,
-                  onSelect: () => session.archiveSession(meta.id, false),
-                }
-              : {
-                  id: "archive",
-                  label: t.sidebar.archive,
-                  icon: "archive" as const,
-                  keepOpen: true,
-                  onSelect: () => setStep("archive"),
-                },
-            {
-              id: "delete",
-              label: meta.kind === "chat" ? t.sidebar.deleteChat : t.sidebar.deleteTask,
-              icon: "trash-2",
-              danger: true,
-              keepOpen: true,
-              onSelect: enterDeleteStep,
-            },
-          ];
 
   return (
     <div className="task-row" style={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -2801,8 +2599,7 @@ function SessionRow(props: {
                 // 菜单开着时 CSS 的 :has([aria-expanded="true"]) 让悬停层继续显示、静止层继续让位
                 ariaExpanded={open}
                 onClick={() => {
-                  exitDeleteStep();
-                  if (!open && localOnly) void api.localComments.count([meta.id]).then(setLocalComments).catch(() => setLocalComments(0));
+                  beforeToggle(open);
                   toggle();
                 }}
                 className="reveal"
