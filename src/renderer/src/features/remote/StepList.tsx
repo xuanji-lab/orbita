@@ -9,6 +9,7 @@ export interface StepItem {
   broken: boolean;
   right: string;
   onReopen?: () => void;
+  more?: ReactNode;
 }
 
 export function StepList(props: { items: readonly StepItem[]; current: ReactNode; label: string }) {
@@ -36,6 +37,7 @@ export function StepList(props: { items: readonly StepItem[]; current: ReactNode
               <div className="cl-step-row">{head}</div>
             )}
             {item.state === "current" && props.current !== null && props.current !== undefined && props.current !== false && <div className="cl-step-more">{props.current}</div>}
+            {item.state !== "current" && item.more !== undefined && <div className="cl-step-more">{item.more}</div>}
           </li>
         );
       })}

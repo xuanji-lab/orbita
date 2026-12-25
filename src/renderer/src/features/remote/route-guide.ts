@@ -98,12 +98,6 @@ function portOf(text: string): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
-export const RELAY_FIELDS = ["host", "port", "account", "sshPort"] as const satisfies readonly (keyof CloudRelayDraft)[];
-
-export function relayAskTitle(m: RouteMessages): string {
-  return m.relayStep.ask(RELAY_FIELDS.length);
-}
-
 export function relayFieldsOf(draft: CloudRelayDraft): RelayFields {
   const host = draft.host.trim();
   const account = draft.account.trim();
@@ -192,7 +186,6 @@ export function relayTunnelFull(relay: CloudRelay, relaySshPort: number, sshdPor
   ].join("\n");
 }
 
-/** 账号没填好用占位 */
 export function relaySshdSnippet(account: string): string {
   return [
     `Match User ${account}`,
@@ -207,14 +200,4 @@ export function relaySshdSnippet(account: string): string {
 
 export function relayKeyOptions(port: string): string {
   return `restrict,port-forwarding,permitlisten="${port}"`;
-}
-
-/** 合格的照填，其余用占位 */
-export function relayOwnerMessage(m: RouteMessages, draft: CloudRelayDraft): string {
-  const host = draft.host.trim();
-  const account = draft.account.trim();
-  const portNumber = portOf(draft.port);
-  const port = portNumber === null ? m.ownerPortPlaceholder : String(portNumber);
-  const shownAccount = isRelayAccount(account) ? account : m.ownerAccountPlaceholder;
-  return m.ownerMessage(isRelayHost(host) ? host : null, port, shownAccount, relaySshdSnippet(shownAccount), `${relayKeyOptions(port)} ${m.ownerKeyPlaceholder}`);
 }

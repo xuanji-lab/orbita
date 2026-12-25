@@ -1,27 +1,16 @@
-/* 中转站那几步、Tailscale 那几步与邀请里的线路说明：字只用 cloud.css 开头那四种 */
-.route-steps {
-  --join-mark: 22px;
-}
-.route-ts,
+/* Tailscale 那几步、邀请里的线路说明与加中转站的几步：字只用 cloud.css 开头那四种 */
 .route-ts-steps,
-.route-auth,
-.route-trial,
 .route-invite-note,
 .route-join-note {
   display: grid;
   gap: var(--space-2);
   justify-items: start;
 }
-.route-ts > *,
 .route-ts-steps > *,
-.route-auth > *,
-.route-trial > *,
 .route-invite-note > *,
 .route-join-note > * {
   max-width: 100%;
 }
-.route-auth > .cloud-cmd-block,
-.route-trial > pre,
 .route-ts-steps > .route-list {
   justify-self: stretch;
 }
@@ -57,22 +46,6 @@
   gap: var(--space-2);
   justify-self: start;
 }
-.route-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr);
-  gap: var(--space-2);
-  align-items: start;
-  justify-self: stretch;
-}
-.route-fields .pv-input {
-  width: 100%;
-}
-.route-fact {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
 .route-fact-link {
   display: inline-flex;
   align-items: center;
@@ -83,4 +56,36 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+}
+
+/* 加中转站：整段话与命令照原样换行，不套框 */
+.relay-steps {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.relay-token {
+  display: inline-block;
+  max-width: 100%;
+}
+.relay-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(max(160px, calc(50% - var(--space-3))), 1fr));
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.relay-field {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+}
+.relay-field > .pv-input {
+  width: 100%;
+  min-width: 0;
+}
+.relay-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
