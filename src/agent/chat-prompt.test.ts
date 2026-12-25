@@ -17,6 +17,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { CHAT_NO_TOOLS, CHAT_SYSTEM_PROMPT } from "./chat-prompt.ts";
+import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_TEAMMATE, QUOTE_GUIDELINE, QUOTE_NOTE } from "../shared/quote.ts";
 import type { PiExtensionApi } from "./permission.ts";
 
 const echoTool: ToolDefinition = {
@@ -105,5 +106,20 @@ test("对照：同样的装配不带 CHAT_NO_TOOLS 时工具照常在（否则�
 test("聊天提示词不提工具、文件、工作区（模型手里没有这些）", () => {
   for (const word of [/\btools?\b/i, /\bfiles?\b/i, /workspace/i, /\bbash\b/i, /\bread_/]) {
     assert.doesNotMatch(CHAT_SYSTEM_PROMPT, word);
+  }
+});
+
+test("聊天提示词讲清引用的三种出处与 note，且说明读不到引用会话的其余部分", () => {
+  assert.doesNotMatch(CHAT_SYSTEM_PROMPT, /<quoted_context> blocks quote earlier parts of this conversation/);
+  assert.match(CHAT_SYSTEM_PROMPT, /session="cloud:…"/);
+  assert.match(CHAT_SYSTEM_PROMPT, /teammate's session/);
+  assert.match(CHAT_SYSTEM_PROMPT, /task="…"/);
+  assert.match(CHAT_SYSTEM_PROMPT, /another of their own conversations/);
+  assert.match(CHAT_SYSTEM_PROMPT, /note="…"/);
+  assert.match(CHAT_SYSTEM_PROMPT, /answer them one by one, in the order of the blocks/);
+  assert.match(CHAT_SYSTEM_PROMPT, /cannot open the rest of a quoted session/);
+  for (const piece of [QUOTE_FROM_HERE, QUOTE_FROM_TEAMMATE, QUOTE_FROM_MY_OTHER, QUOTE_NOTE]) {
+    assert.ok(CHAT_SYSTEM_PROMPT.includes(piece), "与普通智能体的引用说明同一份文字");
+    assert.ok(QUOTE_GUIDELINE.includes(piece));
   }
 });
