@@ -12,6 +12,7 @@ import {
   parseSshAddress,
   type CloudRelay,
   type CloudRoute,
+  type CloudLineReport,
   type CloudUnreachable,
 } from "./remote-setup.ts";
 
@@ -481,4 +482,17 @@ export function isLineInvitationArgs(value: unknown): value is LineInvitationArg
     const kind: unknown = Reflect.get(line, "kind");
     return (kind === "direct" || kind === "tailscale" || kind === "relay") && isSshTarget(Reflect.get(line, "ssh"));
   });
+}
+
+/** 只取种类与数字；没量成的不报 */
+export function lineReportOf(result: LineCheckDone): CloudLineReport | null {
+  if (result.outcome !== "measured") return null;
+  const path = result.kind === "tailscale" ? result.tailscale?.path : undefined;
+  return {
+    kind: result.kind,
+    ...(path === "direct" || path === "relayed" ? { tailscale: path } : {}),
+    medianMs: result.medianMs === null ? null : Math.round(result.medianMs),
+    lost: result.failed,
+    at: result.measuredAt,
+  };
 }

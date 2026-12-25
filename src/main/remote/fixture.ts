@@ -29,6 +29,7 @@ import type {
   CloudLoginDir,
   CloudRetention,
   CloudNameResult,
+  CloudLineReport,
   CloudMember,
   CloudPerson,
   CloudProbe,
@@ -56,6 +57,7 @@ import type {
   CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
+import type { LineReportOutcome } from "./line-report.ts";
 import { LINES_MAX, parseCloudLines, sameLine, type LineAddChoice, type LineEditFailure } from "../../shared/remote-line.ts";
 import {
   commentBlockOf,
@@ -430,8 +432,33 @@ function peopleOf(host: string): CloudPerson[] {
 
 function membersOf(host: string): CloudMember[] {
   const identity = identityOf(host);
-  return peopleOf(host).map((p) => ({ ...p, manager: identity.managers.has(p.id), mayInvite: identity.invite.has(p.id), hasKey: identity.keyed.has(p.id) }));
+  const lines = FIXTURE_LINE_REPORTS.get(host);
+  return peopleOf(host).map((p) => {
+    const line = lines?.get(p.id);
+    return { ...p, manager: identity.managers.has(p.id), mayInvite: identity.invite.has(p.id), hasKey: identity.keyed.has(p.id), ...(line === undefined ? {} : { line }) };
+  });
 }
+
+/** 每个人的设备报来的线路：gpubox 上 Noor、Theo 等几位没报过 */
+const FIXTURE_LINE_REPORTS = new Map<string, Map<string, CloudLineReport>>([
+  [
+    HOST,
+    new Map<string, CloudLineReport>([
+      [ME.id, { kind: "direct", medianMs: 38, lost: 0, at: Date.now() - 4 * MIN }],
+      [SAM.id, { kind: "tailscale", tailscale: "relayed", medianMs: 243, lost: 0, at: Date.now() - 20 * MIN }],
+      [JORDAN.id, { kind: "relay", medianMs: 176, lost: 0, at: Date.now() - HOUR }],
+      [KAI.id, { kind: "tailscale", tailscale: "direct", medianMs: 24, lost: 0, at: Date.now() - 3 * DAY }],
+      [LENA.id, { kind: "direct", medianMs: 61, lost: 2, at: Date.now() - 2 * HOUR }],
+    ]),
+  ],
+  [
+    "mac-mini",
+    new Map<string, CloudLineReport>([
+      [ZHOU.id, { kind: "relay", medianMs: 182, lost: 0, at: Date.now() - 10 * MIN }],
+      [ME.id, { kind: "tailscale", tailscale: "direct", medianMs: 86, lost: 0, at: Date.now() - 3 * DAY }],
+    ]),
+  ],
+]);
 
 /** 只是数据，没有行为差别；nas 没有 python3，探测里恒为 unknown */
 const FIXTURE_OS: Readonly<Record<string, CloudOs>> = {
@@ -2264,6 +2291,7 @@ export class RemoteSetupFixture {
     }
     const name = identity.people.get(args.personId) ?? "";
     identity.people.delete(args.personId);
+    FIXTURE_LINE_REPORTS.get(target.host)?.delete(args.personId);
     identity.managers.delete(args.personId);
     identity.invite.delete(args.personId);
     identity.former.set(args.personId, name);
@@ -2508,6 +2536,19 @@ export class RemoteSetupFixture {
     const failure: LineEditFailure =
       tested.outcome === "password-on" || tested.outcome === "mismatch" || tested.outcome === "refused" || tested.outcome === "timeout" ? tested.outcome : "offline";
     return { ok: false, failure, detail: tested.detail };
+  }
+
+  lineReport(computerId: string, line: CloudLineReport): LineReportOutcome {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return "failed";
+    const host = entry.computer.name;
+    if (host === OLD_HELPER_HOST) return "unsupported";
+    const me = meOn(host);
+    if (me === null) return "no-name";
+    const lines = FIXTURE_LINE_REPORTS.get(host) ?? new Map<string, CloudLineReport>();
+    lines.set(me, { ...line });
+    FIXTURE_LINE_REPORTS.set(host, lines);
+    return "sent";
   }
 
   lineSwitched(computerId: string): void {

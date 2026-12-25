@@ -7,6 +7,7 @@ import {
   LINES_MAX,
   bestLine,
   classifyLine,
+  lineReportOf,
   rankLines,
   sameLine,
   type LineAddChoice,
@@ -23,7 +24,7 @@ import {
   type LinesView,
   type RankedLine,
 } from "../../shared/remote-line.ts";
-import type { CloudComputer, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
+import type { CloudComputer, CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { mismatchDetail, type OfferedHostKey } from "./host-key.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
 import { hostKeyFingerprint, hostKeyLine, type LinePins } from "./line-pins.ts";
@@ -64,6 +65,8 @@ export interface LinesDeps {
   store: LineStore;
   pins: LinePins;
   onSwitched: (event: LineSwitchedEvent) => void;
+  /** 量完正在用的那条、换了线路之后调；不等它，它也不该抛 */
+  onLineInUse?: (computerId: string, inUse: string, line: CloudLineReport) => void;
   now?: () => number;
   failoverCooldownMs?: number;
 }
@@ -249,8 +252,22 @@ export class LinesService {
     }));
     if (by !== "best") this.basis.delete(computer.id);
     await this.refreshRoutes();
-    if (by === "best" || by === "failover") this.deps.onSwitched({ computerId: computer.id, switch: change, view: this.viewOf(computer) });
+    const view = this.viewOf(computer);
+    if (by === "best" || by === "failover") this.deps.onSwitched({ computerId: computer.id, switch: change, view });
+    const entry = view.lines.find((line) => line.inUse);
+    if (entry !== undefined) {
+      const measured = entry.last === null ? null : lineReportOf(entry.last);
+      this.tellInUse(computer.id, to, measured ?? { kind: entry.line.kind, medianMs: null, lost: null, at: change.at });
+    }
     return change;
+  }
+
+  private tellInUse(computerId: string, inUse: string, line: CloudLineReport): void {
+    try {
+      this.deps.onLineInUse?.(computerId, inUse, line);
+    } catch {
+      return;
+    }
   }
 
   private async noteRefusal(computer: LinesComputer, address: string, reason: CloudUnreachable, detail: string): Promise<void> {
@@ -263,6 +280,13 @@ export class LinesService {
   }
 
   async observe(result: LineCheckDone): Promise<void> {
+    const report = lineReportOf(result);
+    if (report !== null) {
+      for (const computer of await this.deps.computers()) {
+        const inUse = this.stateOf(computer).inUse ?? computer.home;
+        if (sameLine(inUse, result.ssh)) this.tellInUse(computer.id, inUse, report);
+      }
+    }
     if (result.outcome !== "unreachable" || result.reason !== "host-key-changed") return;
     for (const computer of await this.deps.computers()) {
       if ((computer.lines ?? []).some((line) => sameLine(line.address, result.ssh))) await this.noteRefusal(computer, result.ssh, result.reason, result.detail);

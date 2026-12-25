@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LineCheckDone, LineSwitchedEvent } from "../../shared/remote-line.ts";
-import type { CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
+import type { CloudLineReport, CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
 import { fixtureHostKeyLine, fixtureStrangerKeyLine } from "./fixture.ts";
 import type { OfferedHostKey } from "./host-key.ts";
 import type { LineTestResult, MeasureTarget } from "./line-check.ts";
@@ -73,6 +73,8 @@ interface World {
   events: LineSwitchedEvent[];
   clock: { now: number };
   pinFilesDuringMeasure: string[][];
+  reports: { computerId: string; inUse: string; line: CloudLineReport }[];
+  reportThrows: boolean;
 }
 
 let world: World | null = null;
@@ -102,6 +104,8 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     events: [] as LineSwitchedEvent[],
     clock: { now: 1_000_000 },
     pinFilesDuringMeasure: [] as string[][],
+    reports: [] as { computerId: string; inUse: string; line: CloudLineReport }[],
+    reportThrows: false,
   };
   const pins = new LinePins({ dir: join(dir, "remote-lines") });
   const store = new LineStore({ path: options.storePath ?? join(dir, "remote-lines.json") });
@@ -157,6 +161,10 @@ async function makeWorld(options: { storePath?: string; dir?: string; computers?
     store,
     pins,
     onSwitched: (event) => partial.events.push(event),
+    onLineInUse: (computerId, inUse, line) => {
+      if (partial.reportThrows) throw new Error("report broke");
+      partial.reports.push({ computerId, inUse, line });
+    },
     now: () => partial.clock.now,
   };
   const lines = new LinesService(deps);
@@ -578,5 +586,39 @@ describe("本机记的线路选择（remote-lines.json）", () => {
     const store = new LineStore({ path });
     assert.deepEqual([...store.all().keys()], ["c1"]);
     assert.deepEqual(store.get("c1"), { home: HOME, inUse: DIRECT.address, by: "person", previous: null, lastSwitch: null, hostKeys: [KEY], refused: [{ address: TS.address, at: 5, detail: "x" }] });
+  });
+});
+
+describe("报给互联电脑：本机走的线路", () => {
+  const target = (ssh: string, kind: "direct" | "tailscale" | "relay"): MeasureTarget => ({ ssh, host: "labbox", kind });
+
+  test("量完正在用的那条：报种类与数字；量的是别的线路不报，没量成的不报", async () => {
+    await w().lines.observe(measured(target(DIRECT.address, "direct"), 30));
+    assert.deepEqual(w().reports, []);
+    await w().lines.observe(unreachable(target(HOME, "relay"), "timeout"));
+    assert.deepEqual(w().reports, []);
+    await w().lines.observe(measured(target(HOME, "relay"), 180));
+    assert.deepEqual(w().reports, [{ computerId: ID, inUse: HOME, line: { kind: "relay", medianMs: 180, lost: 0, at: 1 } }]);
+  });
+
+  test("人自己换、换回去、自动换、默认用最好的：每次都报换到的那条；量过就带上数字，没量过只带种类与换的时刻", async () => {
+    w().medians.set(DIRECT.address, 15);
+    w().medians.set(HOME, 150);
+    await w().lines.autoChoose(ID);
+    assert.deepEqual(w().reports.at(-1), { computerId: ID, inUse: DIRECT.address, line: { kind: "direct", medianMs: 15, lost: 0, at: 1 } });
+    await w().lines.choose(ID, TS.address);
+    assert.deepEqual(w().reports.at(-1), { computerId: ID, inUse: TS.address, line: { kind: "tailscale", medianMs: null, lost: null, at: w().clock.now } });
+    await w().lines.back(ID);
+    assert.deepEqual(w().reports.at(-1), { computerId: ID, inUse: DIRECT.address, line: { kind: "direct", medianMs: 15, lost: 0, at: 1 } });
+    w().tests.set(TS.address, { ok: false, reason: "timeout", detail: "x" });
+    await w().lines.failover(ID, { reason: "timeout", detail: "x" });
+    assert.deepEqual(w().reports.at(-1), { computerId: ID, inUse: HOME, line: { kind: "relay", medianMs: 150, lost: 0, at: 1 } });
+  });
+
+  test("报的那一下出错：换线照样成", async () => {
+    w().reportThrows = true;
+    const chosen = await w().lines.choose(ID, TS.address);
+    assert.equal(chosen.ok, true);
+    assert.equal(w().lines.route(HOME).target, TS.address);
   });
 });

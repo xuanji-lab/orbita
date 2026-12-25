@@ -5540,6 +5540,11 @@ export const en = {
         suggestion: { "try-another-network": "try another network", "use-relay": "use a relay" },
       },
     },
+    memberLine: {
+      kind: { direct: "Direct", tailscale: "Tailscale", tailscaleRelayed: "Tailscale relayed", relay: "Relay" },
+      lost: (n: number) => `lost ${String(n)}`,
+      daysAgo: (n: number) => (n === 1 ? "1 day ago" : `${String(n)} days ago`),
+    },
     intro: "Everyone set up with the same linked computer sees the same shared workspaces. Orbita reaches it with your system's ssh and stores no passwords.",
     empty: "No linked computers yet.",
     emptyHint: "Add one to share workspaces with others on it.",

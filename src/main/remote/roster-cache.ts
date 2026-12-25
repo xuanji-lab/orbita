@@ -4,7 +4,18 @@
  */
 import { readFile } from "node:fs/promises";
 import { parseCloudLines } from "../../shared/remote-line.ts";
-import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, type CloudMember, type CloudOs, type CloudRoster, type CloudRoute } from "../../shared/remote-setup.ts";
+import {
+  ROSTER_MAX,
+  isPersonId,
+  isPersonName,
+  parseCloudLineReport,
+  parseCloudOs,
+  parseCloudRoute,
+  type CloudMember,
+  type CloudOs,
+  type CloudRoster,
+  type CloudRoute,
+} from "../../shared/remote-setup.ts";
 import { writeJsonAtomic } from "../atomic-write.ts";
 
 /** 文件格式版本：改了存的东西就加一，旧的一律当没有 */
@@ -29,7 +40,13 @@ function parseMember(raw: unknown): CloudMember | null {
     manager: Reflect.get(raw, "manager") === true,
     mayInvite: Reflect.get(raw, "mayInvite") === true,
     hasKey: Reflect.get(raw, "hasKey") === true,
+    ...lineOf(Reflect.get(raw, "line")),
   };
+}
+
+function lineOf(raw: unknown): Pick<CloudMember, "line"> {
+  const line = parseCloudLineReport(raw);
+  return line === null ? {} : { line };
 }
 
 export function parseMembers(raw: unknown): CloudMember[] {

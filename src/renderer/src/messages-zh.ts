@@ -5222,6 +5222,11 @@ export const zh: Messages = {
         suggestion: { "try-another-network": "换个网络试试", "use-relay": "改用中转站" },
       },
     },
+    memberLine: {
+      kind: { direct: "直接连", tailscale: "Tailscale", tailscaleRelayed: "Tailscale 中转", relay: "中转站" },
+      lost: (n) => `丢 ${String(n)} 次`,
+      daysAgo: (n) => `${String(n)} 天前`,
+    },
     intro: "配了同一台互联电脑的人看到同一份共享工作区。Orbita 用系统自带的 ssh 连它，不保存密码。",
     empty: "还没有互联电脑。",
     emptyHint: "添加一台，就能和配了同一台互联电脑的人共用共享工作区。",
