@@ -5,7 +5,7 @@
  * 为空时也照写 Available tools: (none) 与一整段 pi 文档的读法，追加只能叠在这些话后面。
  */
 
-import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_TEAMMATE, QUOTE_NOTE, QUOTE_NUMBERED_REPLY } from "../shared/quote.ts";
+import { QUOTE_FROM_HERE, QUOTE_FROM_MY_OTHER, QUOTE_FROM_PAGE, QUOTE_FROM_TEAMMATE, QUOTE_NOTE, QUOTE_NUMBERED_REPLY } from "../shared/quote.ts";
 
 /**
  * 聊天不给任何工具。pi 的 `tools` / `noTools: "all"` 是全局白名单：自定义工具、MCP、pi 自己的内建工具一并滤掉，
@@ -29,6 +29,7 @@ export const CHAT_SYSTEM_PROMPT = [
     QUOTE_FROM_TEAMMATE,
     QUOTE_FROM_MY_OTHER,
     "In this chat you cannot open the rest of a quoted session: when the answer depends on parts that were not quoted, say so instead of guessing what they contain.",
+    QUOTE_FROM_PAGE,
     QUOTE_NOTE,
     QUOTE_NUMBERED_REPLY,
   ].join(" "),

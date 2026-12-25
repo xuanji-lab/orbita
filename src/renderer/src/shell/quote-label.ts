@@ -60,6 +60,7 @@ function taskLead(quote: TextQuote, t: Messages): string {
 /** 来源：文件取文件名；历史消息是「第 N 轮 · 谁说的」（迁移来的旧块可能没有轮号） */
 export function quoteSource(quote: TextQuote, t: Messages): string {
   if (quote.filePath !== undefined) return fileSource(quote, t);
+  if (quote.page !== undefined) return quote.page.title;
   if (quote.session !== undefined) {
     return `${t.comments.quoteLead(quote.session.owner, quote.turn)} · ${t.comments.quoteWho(quote.session.owner, quote.role)}`;
   }
@@ -89,6 +90,7 @@ export function quoteNoteParts(
     // 有位置：位置是 lead，文件名单列（CSS 窄格里先省文件名）；没有位置就和从前一样，文件名当 lead
     return position === "" ? { lead: name, who: null, size, file: null } : { lead: position, who: null, size, file: name };
   }
+  if (quote.page !== undefined) return { lead: quote.page.title, who: null, size, file: null };
   if (quote.session !== undefined) {
     return { lead: t.comments.quoteLead(quote.session.owner, quote.turn), who: t.comments.quoteWho(quote.session.owner, quote.role), size, file: null };
   }

@@ -59,6 +59,9 @@ import { MainQuoteDestinationContext } from "./features/chat/transcript-extras.t
 import type { QuoteDestination } from "./features/chat/quote-basket.ts";
 import type { CommentsBinding } from "./features/remote/comment-sources.ts";
 import { LocalComments } from "./features/remote/LocalComments.tsx";
+import { askAvailability, askCardOf, askLineQueries, seedAskDraft, withAskLines } from "./features/remote/ask-orbita.ts";
+import { AskOrbitaActionsContext, AskOrbitaContext, createAskReporter } from "./features/remote/ask-orbita-report.ts";
+import type { LineLast } from "@shared/remote-line";
 import { CommentStatusCard } from "./features/remote/CommentStatusCard.tsx";
 import type { TextQuote } from "@shared/quote";
 import type { RemoteSnapshot } from "@shared/remote-sessions";
@@ -1287,7 +1290,7 @@ export function App() {
    * 状态。只认根会话——子会话跑完由母会话的通道回报，不单独打扰人。
    */
   const [noticeId, setNoticeId] = useState<string | null>(null);
-  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number } | null>(null);
+  const [drawerFocus, setDrawerFocus] = useState<{ tab: string; token: number; chat?: true } | null>(null);
   const drawerFocusTokenRef = useRef(0);
   /** 此刻「在看」的会话：主槽（没被设置页盖住时）与开着的辅助对话 */
   const drawerOpenId = drawerView.sessionId ?? drawerView.opened?.id ?? null;
@@ -1390,6 +1393,30 @@ export function App() {
     drawerFocusTokenRef.current += 1;
     setDrawerFocus({ tab: id, token: drawerFocusTokenRef.current });
     setRightPanel("drawer");
+  };
+  /**
+   * 设置「互联」页的「问璇玑」：设置页留着，右栏辅助对话里开一段新的聊天，这一页此刻的状态作为一张引用卡放进输入框。
+   * 什么都不发。再点一次：上一段还没发就原地换卡（人写的字不动），发过了就再开一段新的
+   */
+  const [askReporter] = useState(createAskReporter);
+  const askOrbita = (): void => {
+    const state = askReporter.read();
+    if (state === null) return;
+    const queries = askLineQueries(state);
+    void Promise.all(
+      queries.map((query) =>
+        api.remoteSetup
+          .lineCheckLast(query.args)
+          .then((last): [string, LineLast] => [query.key, last])
+          .catch((): [string, LineLast] => [query.key, { check: null, compare: null }]),
+      ),
+    ).then((found) => {
+      const card = askCardOf(withAskLines(state, new Map(found)), t);
+      drawerView.startNewWith((current) => seedAskDraft(current, card, [messagesOf("zh").cloud.ask.prefill, messagesOf("en").cloud.ask.prefill], t.cloud.ask.prefill));
+      drawerFocusTokenRef.current += 1;
+      setDrawerFocus({ tab: NEW_TASK_TAB, token: drawerFocusTokenRef.current, chat: true });
+      setRightPanel("drawer");
+    });
   };
   /** 右栏里开着读的别人的会话（辅助对话的标签，排在停靠的后面）：只活在这次运行里 */
   const [readings, setReadings] = useState<RemoteReading[]>([]);
@@ -2365,6 +2392,8 @@ export function App() {
                 }}
               />
             ) : overlay === "settings" ? (
+              <AskOrbitaContext.Provider value={askReporter}>
+              <AskOrbitaActionsContext.Provider value={{ enabled: askAvailability(session.usable.length).enabled, ask: askOrbita, addProvider: openProvidersTab }}>
               <SettingsView
                 tab={settingsTab}
                 settings={settings}
@@ -2407,6 +2436,8 @@ export function App() {
                   return { ok };
                 }}
               />
+              </AskOrbitaActionsContext.Provider>
+              </AskOrbitaContext.Provider>
             ) : remoteChat !== null ? (
               <RemoteChat
                 key={`${remoteChat.host}:${remoteChat.dir}:${remoteChat.sessionId}`}

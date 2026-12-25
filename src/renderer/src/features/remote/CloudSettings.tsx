@@ -69,6 +69,9 @@ import { usePersonPictures } from "./usePersonPictures.ts";
 import { osIconOf } from "./os-mark.ts";
 import { AddressHint, Disclosure, Note, ProvideGuide, RetentionDetail } from "./SetupGuide.tsx";
 import { addressProblemOf, type HostKeyConfirmed } from "./setup-guide.ts";
+import { NO_LINES, type AskEditing } from "./ask-orbita.ts";
+import { useAskReport } from "./ask-orbita-report.ts";
+import { AskOrbitaRow } from "./AskOrbitaRow.tsx";
 
 /** resume = 从「还没加完」接着走 */
 type Editing =
@@ -132,6 +135,24 @@ export function CloudSettingsView(props: { now?: number }) {
     api.remoteSetup.pendingList().then(setPending).catch(() => undefined);
   }, []);
 
+  const askEditing = useRef<AskEditing | null>(null);
+  const onListPage = editing?.kind !== "add" && editing?.kind !== "route";
+  useAskReport(() => {
+    const shown = settings === null ? [] : finishedComputers(settings.computers);
+    return {
+      page: "list",
+      computers: shown.map((computer) => {
+        const probe = probes.get(computer.id);
+        const view = viewOfComputer(computer, probe, t.cloud.members.nameSeparator);
+        return { computer, probe, status: statusLineOf(statusFactOf(probe), view.viewer, view.managerNames, computer.ssh, computer.name, t) };
+      }),
+      unfinished: settings === null ? [] : unfinishedRows(settings.computers, pending).map((row) => (row.kind === "pending" ? row.addition.name : row.computer.name)),
+      loadError: error,
+      editing: editing?.kind === "edit" ? askEditing.current : null,
+      lines: NO_LINES,
+    };
+  }, onListPage);
+
   if (settings === null) {
     return (
       <div className="set-page">
@@ -141,6 +162,7 @@ export function CloudSettingsView(props: { now?: number }) {
   }
   const computers = finishedComputers(settings.computers);
   const unfinished = unfinishedRows(settings.computers, pending);
+  const listEmpty = computers.length === 0 && unfinished.length === 0 && editing === null;
   /**
    * 名册被清过的那台不等用户去找，起名是必需的。从没起过名的不在这里：它是一行「还没加完」。
    * 编辑 / 邀请开着时先不出，免得几块叠在一起
@@ -224,7 +246,7 @@ export function CloudSettingsView(props: { now?: number }) {
     <div className="set-page cloud-page">
       <SettingGroup label={t.cloud.title}>
         <p className="cloud-intro cloud-secondary">{t.cloud.intro}</p>
-        {computers.length === 0 && unfinished.length === 0 && editing === null ? (
+        {listEmpty ? (
           <PanelEmpty icon="server" exit={{ label: t.cloud.add, onClick: openAdd }}>
             {t.cloud.empty}
           </PanelEmpty>
@@ -300,10 +322,14 @@ export function CloudSettingsView(props: { now?: number }) {
               />
             ))}
             {editing?.kind !== "prepare" && (
-              <button type="button" className="pv-btn line cloud-add" onClick={openAdd}>
-                <Icon name="plus" size={14} strokeWidth={1.8} />
-                {t.cloud.add}
-              </button>
+              <AskOrbitaRow
+                lead={
+                  <button type="button" className="pv-btn line cloud-add" onClick={openAdd}>
+                    <Icon name="plus" size={14} strokeWidth={1.8} />
+                    {t.cloud.add}
+                  </button>
+                }
+              />
             )}
           </div>
         )}
@@ -317,6 +343,7 @@ export function CloudSettingsView(props: { now?: number }) {
         {editing?.kind === "edit" && (
           <CloudEditor
             key={editing.computer.id}
+            askRef={askEditing}
             initial={editing.computer}
             probe={probes.get(editing.computer.id)}
             now={now}
@@ -357,6 +384,7 @@ export function CloudSettingsView(props: { now?: number }) {
             }}
           />
         )}
+        {(listEmpty || editing?.kind === "prepare") && <AskOrbitaRow />}
       </SettingGroup>
     </div>
   );
@@ -977,6 +1005,7 @@ function LoginFact(props: { probe: Extract<CloudProbe, { reachable: true }>; com
 }
 
 function CloudEditor(props: {
+  askRef: React.RefObject<AskEditing | null>;
   initial: CloudComputer;
   probe: CloudProbe | undefined;
   now: number;
@@ -999,6 +1028,16 @@ function CloudEditor(props: {
   const noUsable = probe !== null && probe.reachable && probe.loginDirs.length > 0 && probe.loginDirs.every((d) => d.state === "expired");
   const [advanced, setAdvanced] = useState(false);
   const advancedOpen = advanced || noUsable;
+  const { askRef } = props;
+  useEffect(() => {
+    askRef.current = { name: props.initial.name, ssh: ssh.trim(), tested };
+  });
+  useEffect(
+    () => () => {
+      askRef.current = null;
+    },
+    [askRef],
+  );
   const test = (): void => {
     if (!sshOk || testing) return;
     setTesting(true);

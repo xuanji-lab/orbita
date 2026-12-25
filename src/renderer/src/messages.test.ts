@@ -354,6 +354,10 @@ const SAMPLE_ARGS: Record<string, unknown[][]> = {
   "cloud.invite.block": [["1", "3", []], ["1", "3", ["3"]], ["1", "3", [], "relay"]],
   // 给智能体的提示词：公钥与示例邀请都是参数，守卫只看外面那几句
   "cloud.agent.prompt": [["3", "3"]],
+  "cloud.ask.editing": [["工作站"]],
+  "cloud.ask.line.numbers": [[20, 0, 42.4, 80, 300], [20, 3, null, null, 300]],
+  "cloud.ask.line.tsRelayed": [["derp", "tok"], ["derp", null], ["peer-relay", null]],
+  "cloud.ask.line.suggest": [[["换个网络试试"]], [["换个网络试试", "改用中转站"]]],
 };
 
 /** 把表摊平成 (键路径, 文本)；函数按参数个数塞样例参数 */
