@@ -1831,7 +1831,7 @@ export function useSessionView(engine: SessionEngine, key: string): ChatSession 
     [draftKey, quoteMap, writeQuotes],
   );
   const setQuoteNote = useCallback(
-    (index: number, note: string) => writeQuotes(draftKey, (current) => noteComposerQuote(current, index, note)),
+    (index: number, note: string) => writeQuotes(draftKey, (current) => noteComposerQuote(quoteBasket, current, index, note)),
     [draftKey, writeQuotes],
   );
 

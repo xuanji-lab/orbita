@@ -232,8 +232,10 @@ export function removeComposerQuote(basket: QuoteBasket, quotes: readonly TextQu
   return quotes.filter((_, i) => i !== index);
 }
 
-/** 改输入框里一条引用上我写的那一行；空的就不带 */
-export function noteComposerQuote(quotes: readonly TextQuote[], index: number, note: string): TextQuote[] {
+/** 改输入框里一条引用上我写的那一行（空的就不带）；从卡来的，同一句也写回卡上——卡与这一行是同一样东西 */
+export function noteComposerQuote(basket: QuoteBasket, quotes: readonly TextQuote[], index: number, note: string): TextQuote[] {
+  const pending = quotes[index]?.pending;
+  if (pending !== undefined) basket.setNote(pending, note);
   return quotes.map((quote, i) => {
     if (i !== index) return quote;
     const { note: _old, ...rest } = quote;

@@ -283,14 +283,43 @@ describe("输入框里：拿掉一条、改一句、发出去", () => {
     basket.add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote("b") });
     const box = composer("s-mine");
     placeWaiting(basket, box.destination);
-    const noted = noteComposerQuote(box.quotes, 1, "为什么");
+    const noted = noteComposerQuote(basket, box.quotes, 1, "为什么");
     assert.equal(noted[1]?.note, "为什么");
     assert.equal(noted[0]?.note, undefined);
-    assert.equal("note" in (noteComposerQuote(noted, 1, "")[1] ?? {}), false);
-    const left = removeComposerQuote(basket, noteComposerQuote(noted, 0, "改过的"), 0);
+    assert.equal("note" in (noteComposerQuote(basket, noted, 1, "")[1] ?? {}), false);
+    const left = removeComposerQuote(basket, noteComposerQuote(basket, noted, 0, "改过的"), 0);
     assert.deepEqual(left.map((item) => item.pending), ["pq_2"]);
     assert.deepEqual(waitingQuotes(basket.get()).map((item) => item.id), ["pq_1"]);
     assert.equal(basket.get()[0]?.note, "改过的", "在输入框里改过的那一行跟着回到卡上");
+  });
+
+  test("在输入框那一行改的话当刻写回它的卡：重启后卡回到待用，带着改过的那句", () => {
+    const storage = memoryStorage();
+    const basket = createQuoteBasket(storage, counter());
+    for (const text of ["a", "b", "c"]) basket.add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote(text) });
+    const box = composer("s-mine");
+    placeWaiting(basket, box.destination);
+    box.quotes = noteComposerQuote(basket, box.quotes, 2, "这句话的依据在哪？");
+    assert.equal(basket.get()[2]?.note, "这句话的依据在哪？");
+    assert.equal(basket.get()[2]?.placedIn?.key, "view:s-mine", "写回不改它已放进的状态");
+    const again = createQuoteBasket(storage, counter());
+    assert.deepEqual(waitingQuotes(again.get()).map((item) => [item.id, item.note]), [
+      ["pq_1", ""],
+      ["pq_2", ""],
+      ["pq_3", "这句话的依据在哪？"],
+    ]);
+    const removed = removeComposerQuote(basket, box.quotes, 2);
+    assert.equal(removed.length, 2);
+    assert.equal(basket.get()[2]?.note, "这句话的依据在哪？");
+    assert.equal(basket.get()[2]?.placedIn, null);
+  });
+
+  test("不是从卡来的引用：改那一行不动任何卡", () => {
+    const basket = createQuoteBasket(memoryStorage(), counter());
+    basket.add({ source: MINE, sourceTitle: "", entryKey: "k", quote: quote("a") });
+    const edited = noteComposerQuote(basket, [quote("手放的")], 0, "x");
+    assert.equal(edited[0]?.note, "x");
+    assert.equal(basket.get()[0]?.note, "");
   });
 
   test("发出去之后那几张卡用完，别的卡还在", () => {
