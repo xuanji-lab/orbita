@@ -95,7 +95,7 @@ describe("myRows（侧栏里我的三条与「我的全部 N 条」）", () => {
   });
 });
 
-describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", () => {
+describe("teammatesSummary / teammatesRowText（侧栏「队友」一行）", () => {
   it("人数 = 在这里有会话（含归档副本）的、除我以外的署名人，不看名册；在跑只数别人的（含未署名，不含归档副本）", () => {
     const ws = workspace(
       [
@@ -118,17 +118,17 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
     strictEqual(summary.running, 3);
     strictEqual(summary.sessions, 5);
     strictEqual(teammatesRowText(summary, en).text, "Teammates · 2 people, 3 running");
-    strictEqual(teammatesRowText(summary, zh).text, "同伴 · 2 人，3 条在跑");
+    strictEqual(teammatesRowText(summary, zh).text, "队友 · 2 人，3 条在跑");
     strictEqual(teammatesRowText(summary, en).quiet, false);
   });
 
   it("一个人、没在跑：不写在跑；这里只有我：安静的「还没有别人」；只有未署名的会话：说几条未署名", () => {
     const one = teammatesSummary(workspace([session(SAM, "idle", 1)]), ME);
     strictEqual(teammatesRowText(one, en).text, "Teammates · 1 person");
-    strictEqual(teammatesRowText(one, zh).text, "同伴 · 1 人");
+    strictEqual(teammatesRowText(one, zh).text, "队友 · 1 人");
     const alone = teammatesSummary(workspace([session(ME, "running", 1)]), ME);
     deepStrictEqual(teammatesRowText(alone, en), { text: "Teammates · no one else yet", quiet: true });
-    deepStrictEqual(teammatesRowText(alone, zh), { text: "同伴 · 还没有别人", quiet: true });
+    deepStrictEqual(teammatesRowText(alone, zh), { text: "队友 · 还没有别人", quiet: true });
     const unsigned = teammatesSummary(workspace([session(null, "idle", 1)]), ME);
     strictEqual(teammatesRowText(unsigned, en).text, "Teammates · 1 unsigned session");
   });
@@ -136,7 +136,7 @@ describe("teammatesSummary / teammatesRowText（侧栏「同伴」一行）", ()
   it("名册里有人、但别人在这里一条会话都没有：仍是安静的「还没有别人」；只有未署名的：仍说未署名", () => {
     const roster = { items: [], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };
     const quiet = teammatesSummary(workspace([session(ME, "idle", 1)], { notes: roster }), ME);
-    deepStrictEqual(teammatesRowText(quiet, zh), { text: "同伴 · 还没有别人", quiet: true });
+    deepStrictEqual(teammatesRowText(quiet, zh), { text: "队友 · 还没有别人", quiet: true });
     const unsigned = teammatesSummary(workspace([session(null, "running", 1)], { notes: roster }), ME);
     strictEqual(teammatesRowText(unsigned, en).text, "Teammates · 1 unsigned session");
   });
@@ -343,7 +343,7 @@ describe("连不上的互联电脑（2026-12-20：同伴一行、同伴面板带
   const offline = (syncedAt: number | null): RemoteWorkspace["connection"] => ({ status: "offline", triedAt: Date.now(), reason: "timeout", syncedAt });
   const roster = { items: [note(SAM, ME)], truncated: false, people: [{ id: ME, name: "我" }, { id: SAM, name: "Sam Lee" }] };
 
-  it("「同伴」一行只说人数，不说几条在跑（哪怕快照里写着在跑）；角标照旧", () => {
+  it("「队友」一行只说人数，不说几条在跑（哪怕快照里写着在跑）；角标照旧", () => {
     const ws = workspace([session(SAM, "running", 1), session(SAM, "running", 2), session(JORDAN, "idle", 3)], {
       connection: offline(Date.now() - 2 * HOUR),
       notes: roster,
@@ -352,14 +352,14 @@ describe("连不上的互联电脑（2026-12-20：同伴一行、同伴面板带
     strictEqual(summary.running, 0);
     strictEqual(summary.newNotes, 1);
     deepStrictEqual(teammatesRowText(summary, en), { text: "Teammates · 2 people", quiet: false });
-    strictEqual(teammatesRowText(summary, zh).text, "同伴 · 2 人");
+    strictEqual(teammatesRowText(summary, zh).text, "队友 · 2 人");
   });
 
   it("没有别人的会话时照旧是安静的「还没有别人」；只有未署名的照旧说未署名", () => {
     const quiet = teammatesSummary(workspace([session(ME, "idle", 1)], { connection: offline(1), notes: roster }), ME);
     deepStrictEqual(teammatesRowText(quiet, en), { text: "Teammates · no one else yet", quiet: true });
     const unsigned = teammatesSummary(workspace([session(null, "idle", 1)], { connection: offline(1) }), ME);
-    strictEqual(teammatesRowText(unsigned, zh).text, "同伴 · 1 条未署名的会话");
+    strictEqual(teammatesRowText(unsigned, zh).text, "队友 · 1 条未署名的会话");
   });
 
   it("同伴面板顶上那一句：为什么连不上、会话与留言是多久前同步到的（与侧栏同一个「多久前」），不写是哪台；从没同步过另说；在线回 null", () => {

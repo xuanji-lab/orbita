@@ -187,7 +187,7 @@ export function Composer(props: {
    * ChatView 提供；抽屉 / 面板内的 Composer 不参与（那边没有右栏选取可接）。
    */
   onSlashSpace?: (position: number) => boolean;
-  /** 材料叠放与输入卡之间的一层（共享着的会话里「同伴能打开什么」）。不传就没有 */
+  /** 材料叠放与输入卡之间的一层（共享着的会话里「队友能打开什么」）。不传就没有 */
   aboveCard?: React.ReactNode;
 }) {
   const t = useT();

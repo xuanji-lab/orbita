@@ -405,6 +405,21 @@ describe("messages —— 中英两张表", () => {
     deepStrictEqual(offenders, []);
   });
 
+  test("一起用工作区与互联电脑的人只叫「队友」/ teammate：退役的叫法不回来", () => {
+    const retiredZh = /同事|同伴|伙伴|合作者/;
+    const retiredEn = /\b(?:colleagues?|co-?workers?|collaborators?|peers?|mates?|companions?)\b/i;
+    // 不指人的：天体的伴星
+    const keptEn: Readonly<Record<string, RegExp>> = {
+      "gravity.kindCompanion": /^Companion star$/,
+    };
+    const hits = (table: typeof zh | typeof en, retired: RegExp, kept: Readonly<Record<string, RegExp>>): string[] =>
+      flatten(table)
+        .filter(({ path, text }) => retired.test(text) && !(kept[path]?.test(text) ?? false))
+        .map(({ path, text }) => `${path}: ${text}`);
+    deepStrictEqual(hits(zh, retiredZh, {}), []);
+    deepStrictEqual(hits(en, retiredEn, keptEn), []);
+  });
+
   test("zh 用全角标点：不出现半角逗号、问号、冒号、括号接汉字", () => {
     const offenders = flatten(zh)
       .filter(({ text }) => /[\u4e00-\u9fff][,?:!;()]|[,?:!;()][\u4e00-\u9fff]/.test(text))

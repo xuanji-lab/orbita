@@ -280,7 +280,7 @@ describe("第 4 步（起个名字）：已有的名字摆着、点了先问一�
   });
 
   it("文案：一句说谁看得到；问的那一句说后果；「选错了？移除再加」不再出现", () => {
-    strictEqual(zh.cloud.identityIntro, "同伴会在你的会话和消息上看到这个名字。");
+    strictEqual(zh.cloud.identityIntro, "队友会在你的会话和消息上看到这个名字。");
     strictEqual(en.cloud.identityIntro, "Others see this name on your sessions and messages.");
     strictEqual(zh.cloud.adoptIntro, "在别的设备上用过这台？选你自己：");
     strictEqual(zh.cloud.adoptAsk("Sam Lee"), "这台设备上的会话会算作 Sam Lee 的。");

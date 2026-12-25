@@ -1,5 +1,5 @@
 /**
- * 发送请求里的 openRefs（输入框上方留着「开给同伴」的会话）→ 交给上传侧再判、记下。
+ * 发送请求里的 openRefs（输入框上方留着「开给队友」的会话）→ 交给上传侧再判、记下。
  * 只认用户从输入框发的这一轮；自动化、子会话通道、主进程自己开的轮一律不开任何会话，消息正文更不看。
  */
 import type { ComputerUseTurnOrigin } from "../../shared/computer-use.ts";

@@ -125,7 +125,7 @@ export function shareOfScope(scope: ShareScope | null): RefShareOf {
 }
 
 /**
- * 发送请求里带给主进程的 openRefs：留着「开给同伴」的本机会话。share 为 open 的只有 task: 行
+ * 发送请求里带给主进程的 openRefs：留着「开给队友」的本机会话。share 为 open 的只有 task: 行
  * （会开的、已经开着的、特意打开的留在本地的）。主进程只认这份清单、并再判一次；消息正文里的 share 不算数
  */
 export function openedOnSend(scope: ShareScope | null): string[] {

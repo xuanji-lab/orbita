@@ -179,7 +179,7 @@ export function registerAgentIpc(
    * 每轮现问：配了才注册 read_others。undefined = 老夹具不传（不注册）
    */
   cloudSessions: () => Promise<boolean> = () => Promise.resolve(false),
-  /** 输入框发送时用户留着「开给同伴」的会话（open-refs.ts）：上传侧再判后记进写的会话。undefined = 老夹具不传（什么都不开） */
+  /** 输入框发送时用户留着「开给队友」的会话（open-refs.ts）：上传侧再判后记进写的会话。undefined = 老夹具不传（什么都不开） */
   openRefsOnSend: (writingId: string, ids: readonly string[]) => Promise<unknown> = () => Promise.resolve(),
 ): { submitTurn(input: SubmitAgentInput, origin?: ComputerUseTurnOrigin): Promise<void> } {
   /**
