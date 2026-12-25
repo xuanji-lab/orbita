@@ -746,7 +746,7 @@ describe("中转站「试一次」读亮出来的主机密钥（offered）", () 
     fake.name("relay.example.net");
     const service = new HostKeyService({ run: fake.run, home: dir, tempRoot: dir });
     const offered = await service.offered("relay.example.net:2222");
-    deepStrictEqual(offered, { ok: true, type: "ssh-ed25519", fingerprint: key.fingerprint });
+    deepStrictEqual(offered, { ok: true, type: "ssh-ed25519", fingerprint: key.fingerprint, key: key.line });
     deepStrictEqual(fake.configArgs(), []);
     deepStrictEqual(fake.fetchArgs()[0]?.slice(-4), ["2222", "--", "relay.example.net", "true"]);
     ok(fake.fetchArgs()[0]?.includes("PasswordAuthentication=no"));

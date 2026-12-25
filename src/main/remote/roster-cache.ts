@@ -3,6 +3,7 @@
  * 内容没变时至多一分钟写一次（只为刷新「上次看到」的时刻）。path = null 时只在内存里（测试）。
  */
 import { readFile } from "node:fs/promises";
+import { parseCloudLines } from "../../shared/remote-line.ts";
 import { ROSTER_MAX, isPersonId, isPersonName, parseCloudOs, parseCloudRoute, type CloudMember, type CloudOs, type CloudRoster, type CloudRoute } from "../../shared/remote-setup.ts";
 import { writeJsonAtomic } from "../atomic-write.ts";
 
@@ -50,7 +51,12 @@ function parseRoster(raw: unknown): CloudRoster | null {
   const roster: CloudRoster = { people: parseMembers(Reflect.get(raw, "people")), seenAt, os: parseCloudOs(Reflect.get(raw, "os")) };
   if (!("route" in raw)) return roster;
   const route: unknown = Reflect.get(raw, "route");
-  return { ...roster, route: route === null ? null : parseCloudRoute(route) };
+  const lines = parseCloudLines(Reflect.get(raw, "lines"));
+  return { ...roster, route: route === null ? null : parseCloudRoute(route), ...(lines === null ? {} : { lines }) };
+}
+
+function withFirst(lines: readonly CloudRoute[], route: CloudRoute): CloudRoute[] {
+  return parseCloudLines([route, ...lines.slice(1)]) ?? [route];
 }
 
 function isNotFound(error: unknown): boolean {
@@ -96,14 +102,20 @@ export class RosterStore {
   }
 
   /**
-   * 从互联电脑读到了一份名册；os 与 route 只有探测带（不给 = 沿用上次记着的；系统没记过是 unknown，线路没记过就不记）。
-   * route 为 null = 读到了：还没定
+   * os、route 与 lines 只有探测带：不给 = 沿用上次记着的。route 为 null = 还没定；lines 为 null = 那边的助手只认一条
    */
-  async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs, route?: CloudRoute | null): Promise<void> {
+  async seen(hostId: string, people: readonly CloudMember[], at: number, os?: CloudOs, route?: CloudRoute | null, lines?: CloudRoute[] | null): Promise<void> {
     const map = await this.load();
     const before = map.get(hostId);
     const kept = route === undefined ? before?.route : route;
-    map.set(hostId, { people: [...people], seenAt: at, os: os ?? before?.os ?? "unknown", ...(kept === undefined ? {} : { route: kept }) });
+    const keptLines = lines === undefined ? before?.lines : (lines ?? undefined);
+    map.set(hostId, {
+      people: [...people],
+      seenAt: at,
+      os: os ?? before?.os ?? "unknown",
+      ...(kept === undefined ? {} : { route: kept }),
+      ...(keptLines === undefined ? {} : { lines: [...keptLines] }),
+    });
     await this.save(map, at);
   }
 
@@ -112,7 +124,16 @@ export class RosterStore {
     const map = await this.load();
     const before = map.get(hostId);
     if (before === undefined) return;
-    map.set(hostId, { ...before, route });
+    map.set(hostId, { ...before, route, ...(before.lines === undefined ? {} : { lines: withFirst(before.lines, route) }) });
+    await this.save(map, at);
+  }
+
+  /** 还没记过这台的名册就不记 */
+  async linesChanged(hostId: string, lines: readonly CloudRoute[], at: number): Promise<void> {
+    const map = await this.load();
+    const before = map.get(hostId);
+    if (before === undefined) return;
+    map.set(hostId, { ...before, route: lines[0] ?? null, lines: [...lines] });
     await this.save(map, at);
   }
 

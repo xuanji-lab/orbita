@@ -19,7 +19,20 @@ import {
   type LineKind,
   type TailscalePath,
 } from "../../shared/remote-line.ts";
-import { buildSshStreamArgs, cloudUnreachableOf, controlSocketPath, defaultControlDir, spawnLineStream, stoppedWaiting, type SshDuplex, type SshDuplexer } from "./ssh-exec.ts";
+import type { CloudUnreachable } from "../../shared/remote-setup.ts";
+import type { LocalRunner } from "./local-run.ts";
+import {
+  buildSshArgs,
+  buildSshStreamArgs,
+  cloudUnreachableOf,
+  controlSocketPath,
+  routedSocketKey,
+  defaultControlDir,
+  spawnLineStream,
+  stoppedWaiting,
+  type SshDuplex,
+  type SshDuplexer,
+} from "./ssh-exec.ts";
 
 export const ECHO_READY = "orbita-echo-ready";
 
@@ -47,16 +60,16 @@ export const ECHO_COMMAND = `python3 -u -c "exec(bytes.fromhex('${Buffer.from(EC
  * 同 createSystemSshStreamer，只多一条 StrictHostKeyChecking=yes：用户自己的 ssh 配置里写了 accept-new 也不会因为体检记下新的主机密钥。
  * 复用着已有的连接时这一条不起作用——那条连接的主机密钥早就核过了
  */
-export function lineCheckSshArgs(target: string, controlPath: string | null, command: string): string[] {
-  return ["-o", "StrictHostKeyChecking=yes", ...buildSshStreamArgs(target, controlPath), command];
+export function lineCheckSshArgs(target: string, controlPath: string | null, command: string, options: readonly string[] = []): string[] {
+  return ["-o", "StrictHostKeyChecking=yes", ...options, ...buildSshStreamArgs(target, controlPath), command];
 }
 
 export function createLineCheckDuplexer(options?: { controlDir?: string | null }): SshDuplexer {
   const controlDir = options?.controlDir === undefined ? defaultControlDir() : options.controlDir;
   if (controlDir !== null) mkdirSync(controlDir, { recursive: true, mode: 0o700 });
   return (request) => {
-    const controlPath = controlDir === null ? null : controlSocketPath(request.target, controlDir);
-    return spawnLineStream("ssh", lineCheckSshArgs(request.target, controlPath, request.command), {}, request);
+    const controlPath = controlDir === null ? null : controlSocketPath(routedSocketKey(request.target, request.options), controlDir);
+    return spawnLineStream("ssh", lineCheckSshArgs(request.target, controlPath, request.command, request.options), {}, request);
   };
 }
 
@@ -77,6 +90,7 @@ export interface MeasureTarget {
   ssh: string;
   host: string;
   kind: LineKind;
+  options?: readonly string[];
 }
 
 export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: AbortSignal): Promise<LineCheckDone> {
@@ -194,6 +208,7 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
     };
     session = deps.duplex({
       target: target.ssh,
+      ...(target.options === undefined ? {} : { options: target.options }),
       command: ECHO_COMMAND,
       onLine: (line) => onLine(line),
       onExit: (exit) => {
@@ -225,4 +240,21 @@ export function measureLine(target: MeasureTarget, deps: MeasureDeps, signal?: A
     }, budgetMs);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+export type LineTestResult = { ok: true } | { ok: false; reason: CloudUnreachable; detail: string };
+
+export const LINE_TEST_TIMEOUT_MS = 15_000;
+
+/** 不复用已有的连接：那条连接的主机密钥不是在这条线路上核的 */
+export function lineTestArgs(target: MeasureTarget): string[] {
+  return ["-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", ...(target.options ?? []), ...buildSshArgs(target.ssh, null), "true"];
+}
+
+/** 255 是 ssh 自己的失败；别的退出码来自远端，说明登录进去了 */
+export async function testLine(run: LocalRunner, target: MeasureTarget, timeoutMs: number = LINE_TEST_TIMEOUT_MS): Promise<LineTestResult> {
+  const result = await run("ssh", lineTestArgs(target), timeoutMs);
+  if (result.spawnError === null && !result.timedOut && result.code !== null && result.code !== 255) return { ok: true };
+  const detail = (result.spawnError ?? result.stderr).trim().slice(0, 300) || (result.timedOut ? stoppedWaiting(timeoutMs) : `exit ${String(result.code)}`);
+  return { ok: false, reason: cloudUnreachableOf(result), detail };
 }

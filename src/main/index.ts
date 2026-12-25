@@ -161,6 +161,8 @@ import { registerExcerptIpc } from "./excerpt/ipc.ts";
 import { registerPanelUsageIpc } from "./panel-usage/ipc.ts";
 import { LastSyncStore } from "./remote/last-sync.ts";
 import { broadcastCloudLinks, broadcastPersonPictures, registerRemoteIpc, remoteFixtureSceneFromEnv } from "./remote/ipc.ts";
+import type { LinesService } from "./remote/lines.ts";
+import { createSystemSshExecutor, createSystemSshStreamer, type SshRoute } from "./remote/ssh-exec.ts";
 import { CommentCarry } from "./comments/carry.ts";
 import { broadcastLocalComments, registerLocalCommentIpc } from "./comments/ipc.ts";
 import { LocalCommentStore } from "./comments/local-store.ts";
@@ -674,11 +676,18 @@ void app.whenReady().then(async () => {
     onChange: broadcastPersonPictures,
     requestSync: () => void remoteService.sync(),
   });
+  // 线路服务建在 registerRemoteIpc 里，建好之前一律走家地址
+  let remoteLines: LinesService | null = null;
+  const lineRoute: SshRoute = (target) => remoteLines?.route(target) ?? { target, options: [] };
+  const routedExec = createSystemSshExecutor({ route: lineRoute });
+  const routedStreamer = createSystemSshStreamer({ route: lineRoute });
   const remoteService = new RemoteService({
     configPath: join(configDir, "remote.json"),
+    exec: routedExec,
     lastSync: remoteLastSync,
     viewCache: remoteViewCache,
     pictures: remoteScene === null ? personPictures : null,
+    onHostUnreachable: (hostId, cause) => void remoteLines?.failover(hostId, cause).catch(() => null),
   });
   // 对话区（remote:read / send / stop / watch）：读记录与发话都经它；工作区名单以侧栏快照为准，
   // claudeConfigDir / claudePath 从 remote.json 的主机配置取（不从 renderer 传）
@@ -690,7 +699,13 @@ void app.whenReady().then(async () => {
     rosterPath: join(configDir, "remote-roster.json"),
     // 起名 / 认领 / 探测时报给助手的本机公钥（ssh 默认身份的 *.pub，与添加引导里列的同一份）：记在我名下，移除我时据此删钥
     localKeys: async () => (await readLocalPublicKeys(homedir())).map((key) => key.line),
-    requestSidebarSync: () => void remoteService.sync(),
+    exec: routedExec,
+    homeExec: createSystemSshExecutor(),
+    requestSidebarSync: () => {
+      void remoteLines?.refreshRoutes().catch(() => undefined);
+      void remoteService.sync();
+    },
+    onProbed: (id, helperKnowsLines) => remoteLines?.onProbed(id, helperKnowsLines),
     // 移除一台互联电脑：共享到它的本地工作区在本机停止上传（关联记录 setup-service 已删），互联电脑上的副本不动；
     // 它下面的会话缓存、存着的上次同步名单删掉
     onComputerRemoved: (id) => {
@@ -698,6 +713,7 @@ void app.whenReady().then(async () => {
       void remoteViewCache.removeHost(id);
       void remoteLastSync.removeHost(id);
       void personPictures.dropHost(id);
+      void remoteLines?.drop(id);
     },
     onWorkspaceRemoved: (id, dir) => {
       void remoteViewCache.removeWorkspace(id, dir);
@@ -707,6 +723,8 @@ void app.whenReady().then(async () => {
   const remoteChat = new RemoteChatService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
+    exec: routedExec,
+    streamer: routedStreamer,
     requestSidebarSync: () => void remoteService.sync(),
     resolveLoginDir: (host) => cloudSetup.resolveLoginDir(host),
     cache: remoteViewCache,
@@ -715,6 +733,7 @@ void app.whenReady().then(async () => {
   if (remoteScene === null) {
     mirror = new MirrorService({
       configPath: join(configDir, "remote.json"),
+      exec: routedExec,
       sessions,
       writer: sessions,
       onKeepLocal: (id, keepLocal, phase) => commentCarry?.keepLocalChanging(id, keepLocal, phase) ?? Promise.resolve(),
@@ -739,12 +758,19 @@ void app.whenReady().then(async () => {
   const remoteNotes = new RemoteNotesService({
     loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")),
     getSnapshot: () => remoteService.currentSnapshot,
+    exec: routedExec,
     sync: () => remoteService.sync(),
   });
   // read_others（agent 读互联电脑上的会话）用的只读读者：与侧栏、对话区同一个数据源（fixture 开着就是同一份合成数据）。
   // 它只读会话，留言不在它能读的范围里（留言从不进模型）
   let commentCarry: CommentCarry | null = null;
-  const { reader: cloudSessions, handoffCloud, cloudLinks, carryRemote } = registerRemoteIpc(
+  const {
+    reader: cloudSessions,
+    handoffCloud,
+    cloudLinks,
+    carryRemote,
+    lines: remoteLinesService,
+  } = registerRemoteIpc(
     remoteScene,
     remoteService,
     remoteChat,
@@ -756,8 +782,10 @@ void app.whenReady().then(async () => {
     remoteScene === null ? personPictures : null,
     () => commentCarry,
     // 产出文件（remote:outputs / output-download）：经 ssh 问助手，会话按侧栏快照找；fixture 下 ipc.ts 换成合成数据
-    new RemoteOutputsService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot }),
+    new RemoteOutputsService({ loadConfig: () => loadRemoteConfig(join(configDir, "remote.json")), getSnapshot: () => remoteService.currentSnapshot, exec: routedExec }),
+    () => void remoteService.sync(),
   );
+  remoteLines = remoteLinesService;
   // 只有我看得到的评论（comments/）：存在本机；会话共享出去 / 收回本机时随它搬（carry.ts）。fixture 用另一份文件
   const localComments = new LocalCommentStore(join(configDir, remoteScene === null ? "local-comments.json" : "local-comments-fixture.json"), broadcastLocalComments);
   commentCarry = new CommentCarry({ store: localComments, remote: carryRemote, sessions: () => sessions.list(), meta: (id) => sessions.readMeta(id).catch(() => null) });

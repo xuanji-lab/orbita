@@ -56,11 +56,22 @@ import {
 } from "../../shared/remote-setup.ts";
 import {
   remoteLineChannels,
+  remoteLinesChannels,
+  remoteLinesPushChannels,
+  type LineAddArgs,
+  type LineAddressArgs,
   type LineCheckArgs,
   type LineCheckResult,
+  type LineChooseResult,
   type LineCompareArgs,
   type LineCompareResult,
+  type LineEditResult,
+  type LineInvitationArgs,
+  type LineInvitationResult,
   type LineLast,
+  type LineSwitchedEvent,
+  type LinesArgs,
+  type LinesView,
 } from "../../shared/remote-line.ts";
 
 export const remoteSetupApi = {
@@ -116,6 +127,19 @@ export const remoteSetupApi = {
   lineCheckCancel: (args: LineCheckArgs): Promise<boolean> => ipcRenderer.invoke(remoteLineChannels.cancel, args),
   /** 这次运行里最近一次的结果（只在内存里） */
   lineCheckLast: (args: LineCheckArgs): Promise<LineLast> => ipcRenderer.invoke(remoteLineChannels.last, args),
+  /** 没有这台是 null */
+  lines: (args: LinesArgs): Promise<LinesView | null> => ipcRenderer.invoke(remoteLinesChannels.list, args),
+  lineAdd: (args: LineAddArgs): Promise<LineEditResult> => ipcRenderer.invoke(remoteLinesChannels.add, args),
+  lineRemove: (args: LineAddressArgs): Promise<LineEditResult> => ipcRenderer.invoke(remoteLinesChannels.remove, args),
+  lineChoose: (args: LineAddressArgs): Promise<LineChooseResult> => ipcRenderer.invoke(remoteLinesChannels.choose, args),
+  lineBack: (args: LinesArgs): Promise<LineChooseResult> => ipcRenderer.invoke(remoteLinesChannels.back, args),
+  lineInvitation: (args: LineInvitationArgs): Promise<LineInvitationResult> => ipcRenderer.invoke(remoteLinesChannels.invitation, args),
+  /** 只报本机自己换的（默认选最好的、正在用的连不上），人自己选的不报 */
+  onLineSwitched: (listener: (event: LineSwitchedEvent) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: LineSwitchedEvent): void => listener(payload);
+    ipcRenderer.on(remoteLinesPushChannels.switched, handler);
+    return () => ipcRenderer.removeListener(remoteLinesPushChannels.switched, handler);
+  },
   /** 邀请方：在互联电脑上登记一份带码的邀请，码只给这一次的消息 */
   inviteCreate: (args: CloudInviteCreateArgs): Promise<CloudInviteCreateResult> => ipcRenderer.invoke(remoteSetupChannels.inviteCreate, args),
   inviteWithdraw: (args: CloudInviteWithdrawArgs): Promise<CloudInviteWithdrawResult> => ipcRenderer.invoke(remoteSetupChannels.inviteWithdraw, args),

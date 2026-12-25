@@ -39,11 +39,14 @@ export interface RemoteServiceDeps {
   viewCache?: ViewCache | null;
   /** 不给 = 不管图 */
   pictures?: PersonPictureStore | null;
+  /** 只报 ssh 本身没连上的，助手报错不算 */
+  onHostUnreachable?: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
 }
 
 export class RemoteService {
-  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures">> & {
+  private readonly deps: Required<Omit<RemoteServiceDeps, "loadConfig" | "exec" | "notesSeenPath" | "lastSync" | "viewCache" | "pictures" | "onHostUnreachable">> & {
     exec: SshExecutor;
+    onHostUnreachable: (hostId: string, cause: { reason: CloudUnreachable; detail: string }) => void;
     loadConfig: () => Promise<RemoteConfig | null>;
     lastSync: LastSyncStore | null;
     viewCache: ViewCache | null;
@@ -82,6 +85,7 @@ export class RemoteService {
       lastSync: deps.lastSync ?? null,
       viewCache: deps.viewCache ?? null,
       pictures: deps.pictures ?? null,
+      onHostUnreachable: deps.onHostUnreachable ?? (() => undefined),
     };
   }
 
@@ -248,6 +252,7 @@ export class RemoteService {
         previous: this.snapshot ?? (await this.storedSnapshot(config)),
         onHostSynced: (host, listing) => listed.push({ host, listing }),
         onHostFailure: (host, failure) => {
+          if (failure instanceof HelperTransportError) this.deps.onHostUnreachable(host.id, { reason: failure.unreachable, detail: failure.detail });
           failures.set(
             host.name,
             failure instanceof HelperTransportError

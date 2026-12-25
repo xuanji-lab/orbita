@@ -1,0 +1,582 @@
+import { describe, test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LineCheckDone, LineSwitchedEvent } from "../../shared/remote-line.ts";
+import type { CloudRoute, CloudUnreachable } from "../../shared/remote-setup.ts";
+import { fixtureHostKeyLine, fixtureStrangerKeyLine } from "./fixture.ts";
+import type { OfferedHostKey } from "./host-key.ts";
+import type { LineTestResult, MeasureTarget } from "./line-check.ts";
+import { hostKeyFingerprint, LinePins } from "./line-pins.ts";
+import { LineCheckService } from "./line-service.ts";
+import { LineStore } from "./line-store.ts";
+import { LinesService, type LineEditOutcome, type LinesComputer, type LinesDeps } from "./lines.ts";
+
+const ID = "c1";
+const RELAY: CloudRoute = { kind: "relay", address: "dev@relay.example.net:2223", relay: { host: "relay.example.net", port: 2223, account: "tunnel" } };
+const DIRECT: CloudRoute = { kind: "direct", address: "dev@labbox" };
+const TS: CloudRoute = { kind: "tailscale", address: "dev@labbox.example.ts.net" };
+/** 本机加这台时用的是邀请里的第一条 */
+const HOME = RELAY.address;
+const KEY = fixtureHostKeyLine("labbox");
+const STRANGER = fixtureStrangerKeyLine("dev@labbox");
+const REINSTALLED = fixtureHostKeyLine("labbox-reinstalled");
+
+function measured(target: MeasureTarget, medianMs: number): LineCheckDone {
+  return {
+    ssh: target.ssh,
+    kind: target.kind,
+    measuredAt: 1,
+    outcome: "measured",
+    readyMs: 100,
+    sent: 10,
+    failed: 0,
+    timesMs: Array.from({ length: 10 }, () => medianMs),
+    medianMs,
+    slowestMs: medianMs,
+    end: "complete",
+    tailscale: null,
+    verdict: { band: "good", severe: false, cause: null, suggestions: [] },
+  };
+}
+
+function unreachable(target: MeasureTarget, reason: CloudUnreachable): LineCheckDone {
+  return { ssh: target.ssh, kind: target.kind, measuredAt: 1, outcome: "unreachable", reason, detail: `fake ${reason}` };
+}
+
+interface World {
+  dir: string;
+  lines: LinesService;
+  checks: LineCheckService;
+  store: LineStore;
+  pins: LinePins;
+  computers: LinesComputer[];
+  /** 每个地址量出来的中位数；没写的是连不上（timeout） */
+  medians: Map<string, number>;
+  measureOutcome: Map<string, CloudUnreachable>;
+  measured: MeasureTarget[];
+  /** 每个地址连一次的结果；没写的连得上 */
+  tests: Map<string, LineTestResult>;
+  tested: MeasureTarget[];
+  testDelayMs: number;
+  inFlight: { now: number; max: number };
+  hostKeys: string[];
+  homeMatches: boolean;
+  /** 本机 known_hosts 为家地址记着的指纹 */
+  recorded: string[];
+  hostKeyReads: number;
+  homeAsked: { home: string; fingerprints: readonly string[] }[];
+  offered: Map<string, OfferedHostKey>;
+  offeredAsked: string[];
+  edits: string[];
+  events: LineSwitchedEvent[];
+  clock: { now: number };
+  pinFilesDuringMeasure: string[][];
+}
+
+let world: World | null = null;
+const dirs: string[] = [];
+
+async function makeWorld(options: { storePath?: string; dir?: string; computers?: LinesComputer[] } = {}): Promise<World> {
+  const dir = options.dir ?? (await mkdtemp(join(tmpdir(), "orbita-lines-")));
+  if (options.dir === undefined) dirs.push(dir);
+  const partial = {
+    dir,
+    computers: options.computers ?? [{ id: ID, home: HOME, lines: [RELAY, DIRECT, TS], helper: "lines" as const }],
+    medians: new Map<string, number>(),
+    measureOutcome: new Map<string, CloudUnreachable>(),
+    measured: [] as MeasureTarget[],
+    tests: new Map<string, LineTestResult>(),
+    tested: [] as MeasureTarget[],
+    testDelayMs: 0,
+    inFlight: { now: 0, max: 0 },
+    hostKeys: [KEY],
+    homeMatches: true,
+    recorded: [hostKeyFingerprint(KEY)],
+    hostKeyReads: 0,
+    homeAsked: [] as { home: string; fingerprints: readonly string[] }[],
+    offered: new Map<string, OfferedHostKey>(),
+    offeredAsked: [] as string[],
+    edits: [] as string[],
+    events: [] as LineSwitchedEvent[],
+    clock: { now: 1_000_000 },
+    pinFilesDuringMeasure: [] as string[][],
+  };
+  const pins = new LinePins({ dir: join(dir, "remote-lines") });
+  const store = new LineStore({ path: options.storePath ?? join(dir, "remote-lines.json") });
+  const checks = new LineCheckService({
+    computer: async (id) => {
+      const found = partial.computers.find((computer) => computer.id === id);
+      return found === undefined ? null : { ssh: found.home, route: found.lines?.[0] ?? null, lines: found.lines ?? [], pinned: () => pins.options(id) };
+    },
+    measure: async (target) => {
+      partial.measured.push(target);
+      partial.pinFilesDuringMeasure.push(await readdir(join(dir, "remote-lines")).catch((): string[] => []));
+      const reason = partial.measureOutcome.get(target.ssh);
+      if (reason !== undefined) return unreachable(target, reason);
+      const median = partial.medians.get(target.ssh);
+      return median === undefined ? unreachable(target, "timeout") : measured(target, median);
+    },
+  });
+  const deps: LinesDeps = {
+    computers: () => Promise.resolve(partial.computers),
+    checks,
+    test: async (target) => {
+      partial.tested.push(target);
+      partial.inFlight.now += 1;
+      partial.inFlight.max = Math.max(partial.inFlight.max, partial.inFlight.now);
+      await new Promise((resolve) => setTimeout(resolve, partial.testDelayMs));
+      partial.inFlight.now -= 1;
+      return partial.tests.get(target.ssh) ?? { ok: true };
+    },
+    hostKeys: () => {
+      partial.hostKeyReads += 1;
+      return Promise.resolve(partial.hostKeys);
+    },
+    homeMatches: (home, fingerprints) => {
+      partial.homeAsked.push({ home, fingerprints });
+      return Promise.resolve(partial.homeMatches && partial.recorded.length > 0 && partial.recorded.every((fingerprint) => fingerprints.includes(fingerprint)));
+    },
+    offered: (target) => {
+      partial.offeredAsked.push(target);
+      return Promise.resolve(partial.offered.get(target) ?? { ok: false, reason: "timeout", detail: "fake" });
+    },
+    add: (id): Promise<LineEditOutcome> => {
+      partial.edits.push(`add ${id}`);
+      return Promise.resolve({ ok: false, failure: "unsupported", detail: "fake" });
+    },
+    remove: (id): Promise<LineEditOutcome> => {
+      partial.edits.push(`remove ${id}`);
+      return Promise.resolve({ ok: false, failure: "unsupported", detail: "fake" });
+    },
+    refresh: (id) => {
+      partial.edits.push(`refresh ${id}`);
+      return Promise.resolve();
+    },
+    store,
+    pins,
+    onSwitched: (event) => partial.events.push(event),
+    now: () => partial.clock.now,
+  };
+  const lines = new LinesService(deps);
+  await lines.init();
+  return Object.assign(partial, { lines, checks, store, pins });
+}
+
+beforeEach(async () => {
+  world = await makeWorld();
+});
+
+afterEach(async () => {
+  world = null;
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+
+function w(): World {
+  assert.ok(world !== null);
+  return world;
+}
+
+/** 别的线路连接时带的选项：严格核、只认这台记下的公钥文件、ssh 自己不往里加 */
+function assertPinned(options: readonly string[] | undefined, dir: string): void {
+  assert.ok(options !== undefined);
+  const values = options.filter((_value, index) => options[index - 1] === "-o");
+  assert.ok(values.includes("StrictHostKeyChecking=yes"), values.join(" "));
+  assert.ok(values.includes(`HostKeyAlias=orbita-line-${ID}`), values.join(" "));
+  assert.ok(values.includes(`UserKnownHostsFile="${join(dir, "remote-lines", `${ID}.known_hosts`)}"`), values.join(" "));
+  assert.ok(values.includes("UpdateHostKeys=no"), values.join(" "));
+  for (const value of values) assert.doesNotMatch(value, /StrictHostKeyChecking=(no|accept-new|off|ask)/i);
+}
+
+describe("本机选线路（只记在本机）", () => {
+  test("还没选：路由就是家地址、没有额外选项", () => {
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+  });
+
+  test("选另一条：先连一次（带核这台主机公钥的选项），连上了才换；之后连家地址的都改走这一条", async () => {
+    const result = await w().lines.choose(ID, TS.address);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const tested = w().tested.at(-1);
+    assert.equal(tested?.ssh, TS.address);
+    assertPinned(tested?.options, w().dir);
+    const route = w().lines.route(HOME);
+    assert.equal(route.target, TS.address);
+    assertPinned(route.options, w().dir);
+    assert.equal(w().lines.route("dev@relay.example.net:2223").target, TS.address);
+    assert.deepEqual(w().store.get(ID)?.lastSwitch, { from: HOME, to: TS.address, at: w().clock.now, by: "person", cause: null });
+    assert.deepEqual(w().events, []);
+  });
+
+  test("选的那条连不上：不换，说为什么；出示了别的主机密钥的记成被拒", async () => {
+    w().tests.set(TS.address, { ok: false, reason: "timeout", detail: "timed out" });
+    assert.deepEqual(await w().lines.choose(ID, TS.address), { ok: false, failure: "unreachable", reason: "timeout", detail: "timed out" });
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+    w().tests.set(DIRECT.address, { ok: false, reason: "host-key-changed", detail: "REMOTE HOST IDENTIFICATION HAS CHANGED" });
+    const refused = await w().lines.choose(ID, DIRECT.address);
+    assert.equal(refused.ok, false);
+    assert.equal(w().store.get(ID)?.inUse, null);
+    const view = await w().lines.list(ID);
+    assert.equal(view?.lines.find((line) => line.line.address === DIRECT.address)?.refused?.detail, "REMOTE HOST IDENTIFICATION HAS CHANGED");
+    assert.equal(view?.inUse, HOME);
+  });
+
+  test("换回上一条：一步；没换过时说没有上一条", async () => {
+    assert.deepEqual(await w().lines.back(ID), { ok: false, failure: "no-previous", detail: "this computer has not switched lines" });
+    await w().lines.choose(ID, TS.address);
+    const back = await w().lines.back(ID);
+    assert.equal(back.ok, true);
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+    assert.equal(w().store.get(ID)?.previous, TS.address);
+    assert.equal(w().store.get(ID)?.by, "back");
+  });
+
+  test("选的只记在本机：选、换回都不碰互联电脑（不加不删、不探测）；重启后照旧走选的那条", async () => {
+    await w().lines.choose(ID, DIRECT.address);
+    assert.deepEqual(w().edits, []);
+    const stored = JSON.parse(await readFile(join(w().dir, "remote-lines.json"), "utf8")) as { v: number; computers: Record<string, Record<string, unknown>> };
+    assert.equal(stored.v, 1);
+    assert.equal(stored.computers[ID]?.["inUse"], DIRECT.address);
+    const again = await makeWorld({ dir: w().dir, storePath: join(w().dir, "remote-lines.json") });
+    assert.equal(again.lines.route(HOME).target, DIRECT.address);
+    assertPinned(again.lines.route(HOME).options, w().dir);
+    assert.equal((await again.lines.list(ID))?.inUse, DIRECT.address);
+  });
+
+  test("人改了这台的地址（remote.json 的 ssh 变了）：记着的选择作废，走新地址", async () => {
+    await w().lines.choose(ID, DIRECT.address);
+    const computer = w().computers[0];
+    assert.ok(computer !== undefined);
+    computer.home = "dev@192.0.2.50";
+    await w().lines.refreshRoutes();
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+    assert.deepEqual(w().lines.route("dev@192.0.2.50"), { target: "dev@192.0.2.50", options: [] });
+  });
+
+  test("移除这台：本机记的选择与主机公钥文件一起删", async () => {
+    await w().lines.choose(ID, DIRECT.address);
+    assert.notEqual(await w().pins.read(ID), "");
+    await w().lines.drop(ID);
+    assert.equal(w().store.get(ID), null);
+    assert.equal(await w().pins.read(ID), "");
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+  });
+});
+
+describe("主机公钥：只认这台已经记下的，从不自动接受", () => {
+  test("记下的公钥只来自家地址那条连接、而且本机 known_hosts 为家地址记的都在里面；文件里是这台的别名，不是哪个地址", async () => {
+    await w().lines.choose(ID, TS.address);
+    assert.deepEqual(w().homeAsked, [{ home: HOME, fingerprints: [hostKeyFingerprint(KEY)] }]);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [KEY]);
+    const view = await w().lines.list(ID);
+    assert.deepEqual(
+      view?.lines.map((line) => [line.line.address, line.hostKey]),
+      [
+        [HOME, "own"],
+        [DIRECT.address, "pinned"],
+        [TS.address, "pinned"],
+      ],
+    );
+  });
+
+  test("对不上本机 known_hosts（读回来的不是家地址记着的那一把）：一把都不记；那条照样带严格的选项去连，连不上就不换", async () => {
+    w().homeMatches = false;
+    w().tests.set(TS.address, { ok: false, reason: "host-key", detail: "Host key verification failed." });
+    const result = await w().lines.choose(ID, TS.address);
+    assert.equal(result.ok, false);
+    assert.equal(await w().pins.read(ID), "");
+    assert.deepEqual(w().store.get(ID)?.hostKeys ?? [], []);
+    assertPinned(w().tested.at(-1)?.options, w().dir);
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+    assert.equal((await w().lines.list(ID))?.lines.find((line) => line.line.address === TS.address)?.hostKey, "unpinned");
+  });
+
+  test("互联电脑报回来的不是公钥（坏的、带私钥的）：不记", async () => {
+    w().hostKeys = ["not a key", "-----BEGIN OPENSSH PRIVATE KEY-----"];
+    await w().lines.choose(ID, TS.address);
+    assert.equal(await w().pins.read(ID), "");
+    assert.deepEqual(w().homeAsked, []);
+  });
+
+  test("主机密钥真的换了（重装）、人已在家地址上重新确认：经家地址重读，别的线路记的公钥跟着换，旧的被拒记录清掉", async () => {
+    await w().lines.choose(ID, TS.address);
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    w().hostKeys = [REINSTALLED];
+    w().recorded = [hostKeyFingerprint(REINSTALLED)];
+    assert.equal(await w().lines.failover(ID, { reason: "host-key-changed", detail: "REMOTE HOST IDENTIFICATION HAS CHANGED" }), null);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${REINSTALLED}\n`);
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [REINSTALLED]);
+    assert.deepEqual(w().store.get(ID)?.refused, []);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+  });
+
+  test("重新确认后选别的线路：选之前先换好记的公钥", async () => {
+    await w().lines.choose(ID, TS.address);
+    w().hostKeys = [REINSTALLED];
+    w().recorded = [hostKeyFingerprint(REINSTALLED)];
+    await w().lines.choose(ID, DIRECT.address);
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [REINSTALLED]);
+  });
+
+  test("反过来不行：别的线路上出示了另一把钥、互联电脑也报另一把，只要本机 known_hosts 为家地址记的还是原来那把，什么都不改、不重读", async () => {
+    await w().lines.choose(ID, TS.address);
+    assert.equal(w().hostKeyReads, 1);
+    w().hostKeys = [STRANGER];
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    await w().lines.failover(ID, { reason: "host-key-changed", detail: "x" });
+    await w().lines.choose(ID, DIRECT.address);
+    w().lines.onProbed(ID, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(w().hostKeyReads, 1);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [KEY]);
+  });
+
+  test("known_hosts 变了，但经家地址读回来的对不上新记的那把：留着原来的，不换成读回来的", async () => {
+    await w().lines.choose(ID, TS.address);
+    w().hostKeys = [STRANGER];
+    w().recorded = [hostKeyFingerprint(REINSTALLED)];
+    await w().lines.failover(ID, { reason: "host-key-changed", detail: "x" });
+    assert.equal(w().hostKeyReads, 2);
+    assert.deepEqual(w().store.get(ID)?.hostKeys, [KEY]);
+    assert.equal(await w().pins.read(ID), `orbita-line-${ID} ${KEY}\n`);
+  });
+
+  test("量线路时出示了别的主机密钥（谁量的都算）：记成被拒，换线时排最后", async () => {
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    const view = await w().lines.list(ID);
+    assert.notEqual(view?.lines.find((line) => line.line.address === DIRECT.address)?.refused, null);
+    await w().lines.observe(unreachable({ ssh: HOME, host: "relay.example.net", kind: "relay" }, "host-key-changed"));
+    assert.equal((await w().lines.list(ID))?.lines.find((line) => line.line.address === HOME)?.refused, null);
+  });
+
+  test("写出来的 ssh 选项（新代码里的每一处）都不放松主机密钥检查", async () => {
+    const files = ["lines.ts", "line-pins.ts", "line-check.ts", "ssh-exec.ts", "line-fixture.ts", "line-store.ts", "line-service.ts"];
+    for (const file of files) {
+      const text = await readFile(join(import.meta.dirname, file), "utf8");
+      assert.doesNotMatch(text, /StrictHostKeyChecking\s*=\s*(no|off|ask|accept-new)|[="'`]accept-new|UpdateHostKeys\s*=\s*(yes|ask)/i, file);
+    }
+  });
+});
+
+describe("正在用的连不上：自动换到别的能用的", () => {
+  test("同时试别的每一条，按上次量的从好到坏挑第一条连上的（不是名单顺序）；记下从哪到哪、什么时候、为什么，能一步换回", async () => {
+    w().medians.set(DIRECT.address, 80);
+    w().medians.set(TS.address, 20);
+    await w().checks.compare({ computerId: ID });
+    w().testDelayMs = 30;
+    const change = await w().lines.failover(ID, { reason: "timeout", detail: "ssh: connect to host relay.example.net port 2223: Operation timed out" });
+    assert.deepEqual(change, { from: HOME, to: TS.address, at: w().clock.now, by: "failover", cause: { reason: "timeout", detail: "ssh: connect to host relay.example.net port 2223: Operation timed out" } });
+    assert.equal(w().inFlight.max, 2);
+    assert.deepEqual(w().tested.map((target) => target.ssh).sort(), [DIRECT.address, TS.address].sort());
+    for (const target of w().tested) assertPinned(target.options, w().dir);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+    assert.equal(w().events.length, 1);
+    assert.equal(w().events[0]?.switch.by, "failover");
+    assert.equal(w().events[0]?.view.previous, HOME);
+    assert.equal((await w().lines.back(ID)).ok, true);
+    assert.equal(w().lines.route(HOME).target, HOME);
+  });
+
+  test("最好的那条连不上时用下一条；上次被拒的排最后", async () => {
+    w().medians.set(DIRECT.address, 80);
+    w().medians.set(TS.address, 20);
+    await w().checks.compare({ computerId: ID });
+    w().tests.set(TS.address, { ok: false, reason: "timeout", detail: "timed out" });
+    assert.equal((await w().lines.failover(ID, { reason: "refused", detail: "Connection refused" }))?.to, DIRECT.address);
+  });
+
+  test("上次出示了别的主机密钥的那条，量得再快也排最后", async () => {
+    w().medians.set(DIRECT.address, 10);
+    w().medians.set(TS.address, 50);
+    await w().checks.compare({ computerId: ID });
+    await w().lines.observe(unreachable({ ssh: DIRECT.address, host: "labbox", kind: "direct" }, "host-key-changed"));
+    assert.equal((await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }))?.to, TS.address);
+  });
+
+  test("都连不上：什么都不改、不发通知，跟今天一样算连不上", async () => {
+    w().tests.set(DIRECT.address, { ok: false, reason: "timeout", detail: "timed out" });
+    w().tests.set(TS.address, { ok: false, reason: "host-key-changed", detail: "changed" });
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "timed out" }), null);
+    assert.deepEqual(w().lines.route(HOME), { target: HOME, options: [] });
+    assert.deepEqual(w().events, []);
+    assert.equal(w().store.get(ID)?.inUse ?? null, null);
+    assert.notEqual(w().store.get(ID)?.refused.find((each) => each.address === TS.address), undefined);
+  });
+
+  test("有上限：正在试时再来一次拿的是同一次；试过之后一分钟内不再试；一分钟后才再试", async () => {
+    w().tests.set(DIRECT.address, { ok: false, reason: "timeout", detail: "timed out" });
+    w().tests.set(TS.address, { ok: false, reason: "timeout", detail: "timed out" });
+    w().testDelayMs = 20;
+    const first = w().lines.failover(ID, { reason: "timeout", detail: "x" });
+    const second = w().lines.failover(ID, { reason: "timeout", detail: "x" });
+    assert.equal(first, second);
+    await first;
+    assert.equal(w().tested.length, 2);
+    w().clock.now += 59_000;
+    assert.equal(await w().lines.failover(ID, { reason: "timeout", detail: "x" }), null);
+    assert.equal(w().tested.length, 2);
+    w().clock.now += 2_000;
+    await w().lines.failover(ID, { reason: "timeout", detail: "x" });
+    assert.equal(w().tested.length, 4);
+  });
+
+  test("不是连不上（认证、主机密钥的问题）：不换，什么都不试", async () => {
+    for (const reason of ["no-key", "host-key", "host-key-changed"] as const) {
+      assert.equal(await w().lines.failover(ID, { reason, detail: "x" }), null);
+    }
+    assert.deepEqual(w().tested, []);
+  });
+
+  test("只有一条线路的电脑：没有别的可试", async () => {
+    const lone = await makeWorld({ computers: [{ id: ID, home: HOME, lines: [RELAY], helper: "route-only" }] });
+    assert.equal(await lone.lines.failover(ID, { reason: "timeout", detail: "x" }), null);
+    assert.deepEqual(lone.tested, []);
+  });
+});
+
+describe("默认用最好的那条", () => {
+  test("量每一条、挑最好的能用的；结果与依据给页面；发一次通知", async () => {
+    w().medians.set(HOME, 120);
+    w().medians.set(DIRECT.address, 15);
+    w().medians.set(TS.address, 40);
+    const change = await w().lines.autoChoose(ID);
+    assert.equal(change?.to, DIRECT.address);
+    assert.equal(change?.by, "best");
+    const view = await w().lines.list(ID);
+    assert.deepEqual(
+      view?.basis?.map((line) => [line.ssh, line.rank]),
+      [
+        [DIRECT.address, 1],
+        [TS.address, 2],
+        [HOME, 3],
+      ],
+    );
+    assert.equal(w().events.length, 1);
+  });
+
+  test("人自己选过：不替他改", async () => {
+    await w().lines.choose(ID, TS.address);
+    w().medians.set(DIRECT.address, 1);
+    assert.equal(await w().lines.autoChoose(ID), null);
+    assert.equal(w().lines.route(HOME).target, TS.address);
+  });
+});
+
+describe("贴邀请时量邀请里的每一条（还没加这台）", () => {
+  const invite = [
+    { kind: "relay" as const, ssh: RELAY.address },
+    { kind: "direct" as const, ssh: DIRECT.address },
+    { kind: "tailscale" as const, ssh: TS.address },
+  ];
+  const FP = hostKeyFingerprint(KEY);
+
+  test("第一条照本机 known_hosts 量；别的出示的公钥在邀请的指纹里才量（临时只认这一把，量完就删）；挑最好的", async () => {
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    w().offered.set(TS.address, { ok: true, type: "ssh-ed25519", fingerprint: hostKeyFingerprint(STRANGER), key: STRANGER });
+    const result = await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    assert.equal(result.outcome, "compared");
+    if (result.outcome !== "compared") return;
+    assert.equal(result.chosen, DIRECT.address);
+    const byAddress = new Map(result.lines.map((line) => [line.ssh, line]));
+    const stranger = byAddress.get(TS.address);
+    assert.equal(stranger?.outcome === "unreachable" ? stranger.reason : null, "host-key-changed");
+    assert.deepEqual(
+      w().measured.map((target) => target.ssh),
+      [RELAY.address, DIRECT.address],
+    );
+    assert.equal(w().measured[0]?.options, undefined);
+    const direct = w().measured[1]?.options ?? [];
+    assert.ok(direct.includes("StrictHostKeyChecking=yes"));
+    assert.ok(direct.some((value) => value.startsWith("HostKeyAlias=orbita-line-invite-")));
+    assert.equal(w().pinFilesDuringMeasure[1]?.length, 1);
+    assert.deepEqual(await readdir(join(w().dir, "remote-lines")), []);
+    assert.deepEqual(w().store.get(ID), null);
+  });
+
+  test("本机还没为第一条记下主机密钥、或记的不在邀请的指纹里：别的几条一条都不量、连主机密钥都不去读", async () => {
+    w().homeMatches = false;
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    const result = await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    assert.deepEqual(w().offeredAsked, []);
+    assert.deepEqual(
+      w().measured.map((target) => target.ssh),
+      [RELAY.address],
+    );
+    assert.equal(result.outcome === "compared" ? result.lines.filter((line) => line.outcome === "unreachable" && line.reason === "host-key").length : -1, 2);
+  });
+
+  test("邀请里没有指纹：别的几条不量", async () => {
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await w().lines.invitation({ lines: invite, fingerprints: [] });
+    assert.deepEqual(w().offeredAsked, []);
+    assert.deepEqual(w().homeAsked, []);
+    assert.equal(w().measured.length, 1);
+  });
+
+  test("贴邀请时量的过了 30 分钟就不算数：加好这台后重新量、按现量的挑", async () => {
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    w().clock.now += 31 * 60_000;
+    w().medians.set(DIRECT.address, 300);
+    w().medians.set(TS.address, 20);
+    const change = await w().lines.joined(ID);
+    assert.equal(change?.to, TS.address);
+  });
+
+  test("邀请里最好的那条不在这台记着的线路里：不用它", async () => {
+    const elsewhere = "dev@198.51.100.9";
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(elsewhere, 5);
+    w().offered.set(elsewhere, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    const result = await w().lines.invitation({ lines: [...invite, { kind: "direct", ssh: elsewhere }], fingerprints: [FP] });
+    assert.equal(result.outcome === "compared" ? result.chosen : null, elsewhere);
+    assert.equal(await w().lines.joined(ID), null);
+    assert.equal(w().lines.route(HOME).target, HOME);
+  });
+
+  test("加好这台后：照邀请时挑的那条（先连一次）默认用它，依据是邀请时量的", async () => {
+    w().medians.set(RELAY.address, 150);
+    w().medians.set(DIRECT.address, 30);
+    w().offered.set(DIRECT.address, { ok: true, type: "ssh-ed25519", fingerprint: FP, key: KEY });
+    await w().lines.invitation({ lines: invite, fingerprints: [FP] });
+    const change = await w().lines.joined(ID);
+    assert.equal(change?.to, DIRECT.address);
+    assert.equal(change?.by, "best");
+    assert.equal(w().tested.at(-1)?.ssh, DIRECT.address);
+    assertPinned(w().tested.at(-1)?.options, w().dir);
+    assert.equal(w().lines.route(HOME).target, DIRECT.address);
+    assert.deepEqual(w().edits, [`refresh ${ID}`]);
+  });
+});
+
+describe("本机记的线路选择（remote-lines.json）", () => {
+  test("读不出来、版本不对：当没选过；坏条目、坏公钥丢掉，好的留下", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orbita-line-store-"));
+    dirs.push(dir);
+    const path = join(dir, "remote-lines.json");
+    await writeFile(path, "{not json");
+    assert.equal(new LineStore({ path }).all().size, 0);
+    await writeFile(path, JSON.stringify({ v: 2, computers: { c1: { home: HOME, inUse: DIRECT.address } } }));
+    assert.equal(new LineStore({ path }).all().size, 0);
+    await writeFile(
+      path,
+      JSON.stringify({
+        v: 1,
+        computers: {
+          c1: { home: HOME, inUse: DIRECT.address, by: "person", previous: "-oProxyCommand=x", hostKeys: [KEY, "ssh-ed25519 broken", 7], refused: [{ address: TS.address, at: 5, detail: "x" }, { address: 1 }] },
+          "bad id!": { home: HOME },
+          c2: { home: "-oProxyCommand=x" },
+        },
+      }),
+    );
+    const store = new LineStore({ path });
+    assert.deepEqual([...store.all().keys()], ["c1"]);
+    assert.deepEqual(store.get("c1"), { home: HOME, inUse: DIRECT.address, by: "person", previous: null, lastSwitch: null, hostKeys: [KEY], refused: [{ address: TS.address, at: 5, detail: "x" }] });
+  });
+});

@@ -15,7 +15,7 @@ import { useT } from "../../locale.ts";
 import { CopyBox, Disclosure, Note } from "./SetupGuide.tsx";
 import { keySummary } from "./setup-guide.ts";
 import { invitesAfterUnsentWithdraw, unsentInviteOf, type CloudViewer } from "./cloud-view.ts";
-import { inviteAddressOf, inviteRouteNoteOf, tailscaleStepsText, type InviteRouteNote } from "./route-guide.ts";
+import { inviteAddressOf, inviteOtherLinesOf, inviteRouteNoteOf, tailscaleStepsText, type InviteRouteNote } from "./route-guide.ts";
 import { CopyButton } from "./RouteGuide.tsx";
 
 export function InviteSheet(props: {
@@ -134,6 +134,7 @@ export function InviteSheet(props: {
   };
   const summary = valid === null ? null : keySummary(valid);
   const address = inviteAddressOf(computer.ssh, props.route);
+  const otherLines = inviteOtherLinesOf(props.probe.lines, address);
   const note = inviteRouteNoteOf(props.route, address, props.viewer);
 
   return (
@@ -149,7 +150,7 @@ export function InviteSheet(props: {
           <>
             <div className="cloud-invite-message" onCopy={() => (copied.current = true)}>
               <CopyBox
-                text={v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null)}
+                text={v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null, otherLines)}
                 prose
                 onCopied={() => (copied.current = true)}
               />

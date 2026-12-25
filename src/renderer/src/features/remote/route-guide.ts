@@ -6,6 +6,7 @@ import {
   isRelayAccount,
   isRelayHost,
   parseSshAddress,
+  sameSshAddress,
   type CloudComputer,
   type CloudOs,
   type CloudProbe,
@@ -65,6 +66,10 @@ export function routeRowOf(route: CloudRoute | null, viewer: CloudViewer): Route
 
 export function inviteAddressOf(ownSsh: string, route: CloudRoute | null): string {
   return route === null ? ownSsh : route.address;
+}
+
+export function inviteOtherLinesOf(lines: readonly CloudRoute[] | undefined, first: string): { kind: CloudRoute["kind"]; ssh: string }[] {
+  return (lines ?? []).filter((line) => !sameSshAddress(line.address, first)).map((line) => ({ kind: line.kind, ssh: line.address }));
 }
 
 /** pick = false：可以邀请的成员只能请管理员先定 */

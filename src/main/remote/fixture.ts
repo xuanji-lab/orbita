@@ -56,6 +56,7 @@ import type {
   CloudInviteWithdrawResult,
 } from "../../shared/remote-setup.ts";
 import { parseSshAddress, personNameKey, sameSshAddress } from "../../shared/remote-setup.ts";
+import { LINES_MAX, parseCloudLines, sameLine, type LineAddChoice, type LineEditFailure } from "../../shared/remote-line.ts";
 import {
   commentBlockOf,
   noteActionAllowed,
@@ -445,14 +446,54 @@ function osOf(host: string): CloudOs {
 function rosterOf(host: string): CloudRoster | null {
   const identity = identityOf(host);
   if (identity.people.size === 0) return null;
-  return { people: membersOf(host), seenAt: Date.now() - 2 * 60 * 60 * 1000, os: osOf(host), route: FIXTURE_ROUTES.get(host) ?? null };
+  return {
+    people: membersOf(host),
+    seenAt: Date.now() - 2 * 60 * 60 * 1000,
+    os: osOf(host),
+    route: FIXTURE_ROUTES.get(host) ?? null,
+    ...(host === OLD_HELPER_HOST ? {} : { lines: fixtureLines(host) }),
+  };
 }
 
 const FIXTURE_ROUTES = new Map<string, CloudRoute>([
   ["studio", { kind: "tailscale", address: "dev@studio.example.ts.net" }],
   ["mac-mini", { kind: "relay", address: "alex@relay.example.net:2222", relay: { host: "relay.example.net", port: 2222, account: "tunnel" } }],
   ["gpu-lab", { kind: "direct", address: "dev@gpu-lab" }],
+  ["labbox", { kind: "relay", address: "dev@relay.example.net:2223", relay: { host: "relay.example.net", port: 2223, account: "tunnel" } }],
 ]);
+
+/**
+ * 第一条之外的几条（同助手的 lines.json）。labbox 三条、最好的不是第一条；gpu-lab 正在用的那条连不上、中转站那条能用；
+ * mac-mini 的 Tailscale 那条出示的不是这台的主机密钥；studio 的助手太旧，只认一条（OLD_HELPER_HOST）
+ */
+const FIXTURE_EXTRA_LINES = new Map<string, CloudRoute[]>([
+  [
+    "labbox",
+    [
+      { kind: "direct", address: "dev@labbox" },
+      { kind: "tailscale", address: "dev@labbox.example.ts.net" },
+    ],
+  ],
+  ["gpu-lab", [{ kind: "relay", address: "dev@relay.example.net:2224", relay: { host: "relay.example.net", port: 2224, account: "tunnel" } }]],
+  ["mac-mini", [{ kind: "tailscale", address: "alex@mac-mini.example.ts.net" }]],
+]);
+
+export function fixtureLines(host: string): CloudRoute[] {
+  const first = FIXTURE_ROUTES.get(host);
+  if (first === undefined) return [];
+  if (host === OLD_HELPER_HOST) return [first];
+  return parseCloudLines([first, ...(FIXTURE_EXTRA_LINES.get(host) ?? [])]) ?? [first];
+}
+
+export const FIXTURE_STRANGER_LINES: readonly string[] = ["alex@mac-mini.example.ts.net"];
+
+export function fixtureHostKeyLine(host: string): string {
+  return `ssh-ed25519 ${syntheticEd25519(`host:${host}`)}`;
+}
+
+export function fixtureStrangerKeyLine(address: string): string {
+  return `ssh-ed25519 ${syntheticEd25519(`stranger:${address}`)}`;
+}
 
 export function remoteFixture(scene: RemoteFixtureScene, now: number): RemoteSnapshot {
   // 快照也带 fixture 标记：对话区在还没读过记录时（新开）靠它标「合成数据」。
@@ -2308,8 +2349,8 @@ export class RemoteSetupFixture {
       me: me === null ? null : { id: me, name: identityOf(host).people.get(me) ?? "" },
       people: membersOf(host),
       route: FIXTURE_ROUTES.get(host) ?? null,
-      // 那边的助手太旧，做不了邀请码：probe 里没有这一项
-      ...(host === OLD_HELPER_HOST ? {} : { invites: this.openInvites(host) }),
+      // 那边的助手太旧，做不了邀请码、只认一条线路：probe 里没有这两项
+      ...(host === OLD_HELPER_HOST ? {} : { lines: fixtureLines(host), invites: this.openInvites(host) }),
     };
   }
 
@@ -2419,6 +2460,62 @@ export class RemoteSetupFixture {
     return { ok: true, settings: this.get(), route };
   }
 
+  lineAdd(computerId: string, choice: LineAddChoice): { ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string } {
+    const gate = this.lineGate(computerId);
+    if ("ok" in gate) return gate;
+    const parsed = parseSshAddress(gate.entry.computer.ssh);
+    const user = parsed.ok ? (parsed.address.user ?? "dev") : "dev";
+    const line: CloudRoute =
+      choice.kind === "relay" ? { kind: "relay", address: `${user}@${choice.relay.host}:${String(choice.relay.port)}`, relay: { ...choice.relay } } : { ...choice };
+    const current = fixtureLines(gate.host);
+    if (current.some((each) => sameLine(each.address, line.address))) return { ok: false, failure: "duplicate", detail: `this linked computer already has a line at ${line.address}` };
+    if (current.length >= LINES_MAX) return { ok: false, failure: "too-many", detail: `a linked computer keeps at most ${String(LINES_MAX)} lines` };
+    if (!FIXTURE_ROUTES.has(gate.host)) FIXTURE_ROUTES.set(gate.host, line);
+    else FIXTURE_EXTRA_LINES.set(gate.host, [...(FIXTURE_EXTRA_LINES.get(gate.host) ?? []), line]);
+    return { ok: true, lines: fixtureLines(gate.host) };
+  }
+
+  lineRemove(computerId: string, address: string): { ok: true; lines: CloudRoute[] } | { ok: false; failure: LineEditFailure; detail: string } {
+    const gate = this.lineGate(computerId);
+    if ("ok" in gate) return gate;
+    const current = fixtureLines(gate.host);
+    const at = current.findIndex((each) => sameLine(each.address, address));
+    if (at < 0) return { ok: false, failure: "no-line", detail: `this linked computer has no line at ${address}` };
+    if (current.length === 1) return { ok: false, failure: "last-line", detail: "a linked computer always keeps its first line" };
+    const rest = current.filter((_line, index) => index !== at);
+    const [first, ...extras] = rest;
+    if (first !== undefined) FIXTURE_ROUTES.set(gate.host, first);
+    FIXTURE_EXTRA_LINES.set(gate.host, extras);
+    return { ok: true, lines: fixtureLines(gate.host) };
+  }
+
+  private lineGate(computerId: string): { entry: FixtureComputer; host: string } | { ok: false; failure: LineEditFailure; detail: string } {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined) return { ok: false, failure: "not-found", detail: "no such computer" };
+    const probe = this.probeOf(entry);
+    if (!probe.reachable) return { ok: false, failure: "offline", detail: probe.detail };
+    const host = entry.computer.name;
+    if (host === OLD_HELPER_HOST) return { ok: false, failure: "unsupported", detail: "unknown-command: unknown cmd: line-add" };
+    const me = meOn(host);
+    if (me === null) return { ok: false, failure: "no-name", detail: `no name chosen on ${host} yet` };
+    if (!identityOf(host).managers.has(me)) return { ok: false, failure: "not-manager", detail: "you are no longer a manager on this linked computer" };
+    return { entry, host };
+  }
+
+  relayCheck(computerId: string, relay: CloudRelay): { ok: true } | { ok: false; failure: LineEditFailure; detail: string } {
+    const tested = this.relayProbe(computerId, relay);
+    if (tested === null) return { ok: true };
+    const failure: LineEditFailure =
+      tested.outcome === "password-on" || tested.outcome === "mismatch" || tested.outcome === "refused" || tested.outcome === "timeout" ? tested.outcome : "offline";
+    return { ok: false, failure, detail: tested.detail };
+  }
+
+  lineSwitched(computerId: string): void {
+    const entry = this.computers.find((c) => c.computer.id === computerId);
+    if (entry === undefined || entry.probe.reachable) return;
+    entry.probe = okProbe(entry.computer.name, [{ dir: `${HOME}/.claude`, state: "usable", expiresAt: this.now() + 30 * DAY_MS }]);
+  }
+
   /** record = false：「试一次」自己先问的那一下，不算一轮 */
   authMethods(computerId: string, record = true): CloudAuthMethods {
     const entry = this.computers.find((c) => c.computer.id === computerId);
@@ -2435,8 +2532,8 @@ export class RemoteSetupFixture {
     return { state: "off", methods: ["publickey"] };
   }
 
-  /** 同真的一支：这台还收密码登录时不试 */
-  relayTest(computerId: string, relay: CloudRelay): CloudRelayTestResult {
+  /** null = 对上了 */
+  private relayProbe(computerId: string, relay: CloudRelay): Exclude<CloudRelayTestResult, { outcome: "match" }> | null {
     const entry = this.computers.find((c) => c.computer.id === computerId);
     if (entry === undefined) return { outcome: "failed", detail: "no such computer" };
     const auth = this.authMethods(computerId, false);
@@ -2450,6 +2547,13 @@ export class RemoteSetupFixture {
       const stranger = fixtureHostFingerprint(`relay:${relay.host}`);
       return { outcome: "mismatch", detail: [`host key at ${relay.host}:${String(relay.port)}: ${stranger} (ssh-ed25519)`, ...own.map((k) => `host key of this linked computer: ${k.fingerprint} (${k.type})`)].join("\n") };
     }
+    return null;
+  }
+
+  /** 同真的一支：这台还收密码登录时不试 */
+  relayTest(computerId: string, relay: CloudRelay): CloudRelayTestResult {
+    const failed = this.relayProbe(computerId, relay);
+    if (failed !== null) return failed;
     const saved = this.setRoute(computerId, { kind: "relay", relay });
     if (!saved.ok) return { outcome: "save-failed", detail: `${saved.failure}: ${saved.detail}` };
     this.drafts.delete(computerId);
