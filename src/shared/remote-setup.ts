@@ -414,6 +414,13 @@ export const remoteSetupChannels = {
   relayTest: "remote-setup:relay-test",
   relayDrafts: "remote-setup:relay-drafts",
   relayDraftSave: "remote-setup:relay-draft-save",
+  /** 已有的钥匙从不覆盖 */
+  relayKey: "remote-setup:relay-key",
+  /** 还收密码登录时不装 */
+  relayTunnelInstall: "remote-setup:relay-tunnel-install",
+  relayTunnelStatus: "remote-setup:relay-tunnel-status",
+  /** 钥匙留着 */
+  relayTunnelRemove: "remote-setup:relay-tunnel-remove",
   /** 在互联电脑上登记一份带邀请码的邀请；回的码只给这一次的邀请消息 */
   inviteCreate: "remote-setup:invite-create",
   /** 状态与 authorized_keys 里那一行一起删 */
