@@ -591,6 +591,8 @@ const FEATURE_BUILTIN_PLUGINS: Partial<Record<FeatureId, readonly (typeof BUILTI
   automation: ["automation"],
   "sub-sessions": ["sub-agents"],
   "docs-slides": ["docs-slides"],
+  terminal: ["terminal"],
+  browser: ["browser"],
 };
 
 export function builtinPluginsOff(featuresOff: readonly FeatureId[]): string[] {

@@ -3294,6 +3294,7 @@ export const zh: Messages = {
     ageYears: (n) => `${n} 年前`,
     openDefault: "用默认应用打开",
     openInBrowser: "在内置浏览器打开",
+    openInSystemBrowser: "在系统浏览器打开",
     copyPath: "复制路径",
     refreshPreview: "刷新",
     rendered: "渲染",

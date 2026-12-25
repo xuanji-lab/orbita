@@ -3516,6 +3516,7 @@ export const en = {
     ageYears: (n: number) => `${n}y`,
     openDefault: "Open with default app",
     openInBrowser: "Open in built-in browser",
+    openInSystemBrowser: "Open in system browser",
     copyPath: "Copy path",
     refreshPreview: "Refresh",
     rendered: "Rendered",

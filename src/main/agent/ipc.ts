@@ -357,7 +357,7 @@ export function registerAgentIpc(
   // 受管浏览器的下载目录一并告诉 agent（用户在浏览器里下的论文 / 导出文件在那里，agent 帮着整理）
   const readDirectories = async (input: SubmitAgentInput | CompactAgentInput): Promise<TurnDirectories> => ({
     ...(await resolveTurnDirectories(workspaces, sessions, channels, input)),
-    browserDownloads: await browserDownloadDir(settings),
+    ...((await readFeaturesOff()).includes("browser") ? {} : { browserDownloads: await browserDownloadDir(settings) }),
   });
 
   /**

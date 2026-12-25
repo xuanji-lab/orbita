@@ -2538,7 +2538,7 @@ ef{sec:intro}` 指错对象时，问题抽屉里先说清楚。
             {...(citeLibrary === null ? {} : { verify: { ...verifyState, onRun: runVerify } })}
             {...(citeUnused === null ? {} : { unused: citeUnused })}
             resolved={resolvedPackages}
-            onInstall={installPackage}
+            {...(props.onRunInTerminal === undefined ? {} : { onInstall: installPackage })}
           />
         )}
         {latex.error !== null && <p className="latex-error">{latex.error}</p>}

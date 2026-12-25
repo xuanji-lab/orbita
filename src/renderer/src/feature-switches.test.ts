@@ -3,10 +3,10 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { FEATURE_IDS } from "../../shared/settings.ts";
 import { FEATURE_SWITCHES, presetPatch, panelSwitchedOff } from "./feature-switches.ts";
 
-const BUILT = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office"];
+const BUILT = ["memory", "automation", "sub-sessions", "paper", "docs-slides", "office", "terminal", "browser"];
 
 describe("功能表（设置 › 功能）", () => {
-  it("一行一个 FEATURE_IDS，顺序相同；做好的是六项，标题与一句话中英都有", () => {
+  it("一行一个 FEATURE_IDS，顺序相同；做好的是八项，标题与一句话中英都有", () => {
     deepStrictEqual(
       FEATURE_SWITCHES.map((feature) => feature.id),
       [...FEATURE_IDS],
@@ -30,11 +30,13 @@ describe("功能表（设置 › 功能）", () => {
     strictEqual(line("paper"), "编译 LaTeX、整理参考文献、导出 Word。");
     strictEqual(line("docs-slides"), "在右侧面板里写文档、做幻灯片。");
     strictEqual(line("office"), "读写 Word、Excel、PPT 文件。");
+    strictEqual(line("terminal"), "智能体跑的命令开在你看得见的终端里。");
+    strictEqual(line("browser"), "让智能体用内置浏览器查网页、点页面。");
   });
 });
 
-describe("presetPatch：预设只写做好了的六项，成员开、其余关", () => {
-  it("写代码：记忆、自动化、子会话", () => {
+describe("presetPatch：预设只写做好了的八项，成员开、其余关", () => {
+  it("写代码：记忆、自动化、子会话、可见终端、浏览器", () => {
     deepStrictEqual(presetPatch("code"), {
       memory: true,
       automation: true,
@@ -42,9 +44,11 @@ describe("presetPatch：预设只写做好了的六项，成员开、其余关",
       paper: false,
       "docs-slides": false,
       office: false,
+      terminal: true,
+      browser: true,
     });
   });
-  it("写论文：记忆、自动化、论文工具、文档与演示", () => {
+  it("写论文：记忆、自动化、论文工具、文档与演示、浏览器", () => {
     deepStrictEqual(presetPatch("paper"), {
       memory: true,
       automation: true,
@@ -52,9 +56,11 @@ describe("presetPatch：预设只写做好了的六项，成员开、其余关",
       paper: true,
       "docs-slides": true,
       office: false,
+      terminal: false,
+      browser: true,
     });
   });
-  it("办公文档：记忆、文档与演示、Office 文件", () => {
+  it("办公文档：记忆、文档与演示、Office 文件、浏览器", () => {
     deepStrictEqual(presetPatch("office"), {
       memory: true,
       automation: false,
@@ -62,9 +68,11 @@ describe("presetPatch：预设只写做好了的六项，成员开、其余关",
       paper: false,
       "docs-slides": true,
       office: true,
+      terminal: false,
+      browser: true,
     });
   });
-  it("全部打开：六项都开；没做好的键一个不碰", () => {
+  it("全部打开：八项都开；没做好的键一个不碰", () => {
     const all = presetPatch("all");
     deepStrictEqual(Object.keys(all), BUILT);
     ok(Object.values(all).every((value) => value === true));
@@ -75,11 +83,15 @@ describe("presetPatch：预设只写做好了的六项，成员开、其余关",
 });
 
 describe("panelSwitchedOff：右栏面板跟着所属功能", () => {
-  it("自动化 / 子会话 / 文档与演示各自的面板；别的面板与右栏条目不受影响", () => {
+  it("自动化 / 子会话 / 文档与演示 / 可见终端各自的面板，浏览器的右栏条目；别的不受影响", () => {
     ok(panelSwitchedOff("automation", ["automation"]));
     ok(panelSwitchedOff("subsessions", ["sub-sessions"]));
     ok(panelSwitchedOff("docs", ["docs-slides"]));
     ok(panelSwitchedOff("slides", ["docs-slides"]));
+    ok(panelSwitchedOff("terminal", ["terminal"]));
+    ok(panelSwitchedOff("browser", ["browser"]));
+    ok(!panelSwitchedOff("terminal", ["browser"]));
+    ok(!panelSwitchedOff("browser", ["terminal"]));
     ok(!panelSwitchedOff("automation", ["memory", "paper", "office"]));
     ok(!panelSwitchedOff("files", ["paper", "office", "docs-slides"]));
     ok(!panelSwitchedOff("settings", [...FEATURE_IDS]));

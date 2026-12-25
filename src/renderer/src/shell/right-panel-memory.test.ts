@@ -427,6 +427,8 @@ describe("panelForMode：这个形态里还能开着哪块面板", () => {
     strictEqual(panelForMode("subsessions", true, ["sub-sessions"]), null);
     strictEqual(panelForMode("docs", false, ["docs-slides"]), null);
     strictEqual(panelForMode("slides", false, ["docs-slides"]), null);
+    strictEqual(panelForMode("terminal", false, ["terminal"]), null);
+    strictEqual(panelForMode("terminal", false, ["browser"]), "terminal");
     strictEqual(panelForMode("files", false, ["paper", "office", "memory"]), "files");
     strictEqual(panelForMode("review", false, ["memory"]), "review");
   });
