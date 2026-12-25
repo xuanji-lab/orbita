@@ -5251,7 +5251,7 @@ function UserBubble(props: {
               : rememberedMemories.map((view) => <li key={view.entry.id}>{view.entry.text}</li>)}
           </ul>
           {props.onOpenMemoryReview !== undefined && (
-            <button type="button" className="mem-link" onClick={props.onOpenMemoryReview}>
+            <button type="button" className="notice-exit" onClick={props.onOpenMemoryReview}>
               {t.memory.openReview}
               <Icon name="arrow-right" size={12} strokeWidth={1.8} />
             </button>
@@ -5511,8 +5511,7 @@ function HandoffMark(props: { title: string; onOpen: () => void }) {
     <div className="chat-handoff-mark">
       <Icon name="corner-up-right" size={12} strokeWidth={1.8} />
       <span>{t.chat.handedOff}</span>
-      <span aria-hidden="true">·</span>
-      <button type="button" className="chat-handoff-open" title={t.chat.handedOffOpenTip(props.title || t.common.newTask)} onClick={props.onOpen}>
+      <button type="button" className="notice-exit" title={t.chat.handedOffOpenTip(props.title || t.common.newTask)} onClick={props.onOpen}>
         {t.chat.handedOffOpen}
       </button>
     </div>
@@ -8362,7 +8361,7 @@ function Retrying(props: { status: RetryStatus }) {
 
 /**
  * 提示行：文字是主信号，颜色是第二信号。样式口径见 notice.ts（文字断行 / 图标挂在血线外）。
- * 阻塞类提示带一个**出口**（exit）：句尾一个文字按钮，说下一步去哪——只说「不行」
+ * 阻塞类提示带一个**出口**（exit）：句尾一个小按钮（.notice-exit），说下一步去哪——只说「不行」
  * 不说往哪走，读的人只能自己找（2026-10-29 精装第六笔）。
  */
 export function Notice(props: {

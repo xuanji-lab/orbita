@@ -116,6 +116,10 @@
 .join-waiting > .orbita-icon {
   color: var(--color-text-secondary);
 }
+/* 句尾的出口取这一行的次级墨：字样与句子同一种，靠框认出是键；检查中禁用时仍是禁用的淡墨 */
+.join-waiting > .notice-exit:not(:disabled) {
+  color: inherit;
+}
 /* 只给读屏软件 */
 .join-live {
   position: absolute;

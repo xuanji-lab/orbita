@@ -157,7 +157,7 @@ export function AutomationDetailView(props: {
           {automation.prompt}
         </p>
         {long && (
-          <button type="button" className="auto-linkbtn" onClick={() => setPromptOpen((value) => !value)}>
+          <button type="button" className="notice-exit auto-linkbtn" onClick={() => setPromptOpen((value) => !value)}>
             {promptOpen ? d.showLess : d.showMore}
           </button>
         )}

@@ -2053,7 +2053,6 @@ export const en = {
     untestedNotice:
       "Untested: we haven't verified this provider with a real account yet, so its URL and login flow may not match its docs. Ran into a problem? ",
     untestedNoticeLink: "Pull requests welcome",
-    untestedNoticeEnd: ".",
     /** 目录卡的说明：shared 的 note 是中文，英文界面在这里给英文；查不到退回 shared 原文 */
     knownNote: (id: string, fallback: string) => KNOWN_NOTES[id] ?? fallback,
     /** 目录卡的名字：只有带描述性中文的几条要换（「Anthropic 兼容」），厂商名原样 */

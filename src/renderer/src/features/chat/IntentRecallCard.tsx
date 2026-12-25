@@ -341,7 +341,7 @@ export function IntentRecallFinalCard(props: { record: IntentRecallRecord; onOpe
           <span className="intent-run-time">{duration}{usage}</span>
         </button>
         {record.status === "done" && props.onOpenIntentPanel !== undefined && (
-          <button type="button" className="intent-graph-link" onClick={props.onOpenIntentPanel}>
+          <button type="button" className="notice-exit intent-graph-link" onClick={props.onOpenIntentPanel}>
             <Icon name={FEATURE_ICON.intent} size={12} />
             {t.chat.recall.openGraph}
           </button>

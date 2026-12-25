@@ -1860,7 +1860,7 @@ function SharedWorkspaceGroup(props: {
         <strong className="shared-ws-name">{workspace.name}</strong>
         {/* 没起名：组里什么都不列，这一行就是全部——起名的入口（为什么要起名，起名的对话框里说） */}
         {me === null && (
-          <button type="button" className="shared-name-link" onClick={props.onOpenCloudSettings}>
+          <button type="button" className="notice-exit shared-name-link" onClick={props.onOpenCloudSettings}>
             {t.remote.needNameExit}
           </button>
         )}
@@ -2907,20 +2907,7 @@ function ListError(props: { message: string; onRetry: () => void }) {
         style={{ color: "var(--color-danger)", flex: "0 0 auto", alignSelf: "center" }}
       />
       <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{props.message}</span>
-      <button
-        type="button"
-        onClick={props.onRetry}
-        style={{
-          border: 0,
-          background: "transparent",
-          padding: 0,
-          fontFamily: "var(--font-family-base)",
-          fontSize: "var(--font-size-sm)",
-          color: "var(--color-text-primary)",
-          textDecoration: "underline",
-          cursor: "pointer",
-        }}
-      >
+      <button type="button" className="notice-exit" onClick={props.onRetry} style={{ marginInlineStart: 0 }}>
         {t.common.retry}
       </button>
     </p>

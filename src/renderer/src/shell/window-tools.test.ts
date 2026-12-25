@@ -375,10 +375,11 @@ test("会话胶囊左缘与右栏胶囊同一条内缩：标题文字离胶囊�
   assert.equal(PANEL_CAPSULE_INSET, 8);
 });
 
-test("会话胶囊豁免拖拽：拖拽区收不到悬停，铅笔 / 复制键只在指针压到隐形按钮上时才显形", () => {
+test("会话胶囊豁免拖拽；胶囊点了没反应，铅笔与关闭键常驻、不藏到悬停后", () => {
   const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
-  assert.match(css, /\.cap-sess \{[^}]*-webkit-app-region:\s*no-drag/s, "整颗会话胶囊 no-drag，:hover 才会在标题 / 短 id 上成立");
-  assert.match(css, /\.toolbar-capsule:hover \.cap-hov,\s*\.toolbar-capsule:focus-within \.cap-hov \{\s*visibility:\s*visible/, "键盘焦点进胶囊时也显形");
+  assert.match(css, /\.cap-sess \{[^}]*-webkit-app-region:\s*no-drag/s, "整颗会话胶囊 no-drag，标题上的双击改名与拖拽才收得到");
+  assert.doesNotMatch(css, /:hover[^{}]*\.cap-aside/, "没有靠悬停胶囊才显形的小键");
+  assert.doesNotMatch(css, /^(?:\.cap-dcap )?\.cap-aside\s*\{[^}]*(visibility:\s*hidden|display:\s*none|opacity:\s*0)/m, "小键静止时就看得见（改名中与窄栏里让位的不算）");
 });
 
 test("布局 B 的横向分区：对话栏钉右缘 340，工作台吃掉其余；侧栏展开时工作台从侧栏右缘起", () => {

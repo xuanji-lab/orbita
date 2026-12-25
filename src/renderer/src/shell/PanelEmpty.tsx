@@ -11,8 +11,8 @@ import { Icon, type IconName } from "./Icon";
  * 长相（样式在 styles.css 的 `.panel-empty`）：
  * - 左对齐，**图标落在行首槽**（14px，与面板里每一行的图标同一列），字落在行名那一列；
  *   不居中、不放大图标、不斜体；
- * - 一句话 sm / 次级灰；补充说明（hint）接在后面、三级灰；出口是句尾的文字按钮（提示行的
- *   `.notice-exit` 同一配方：主墨色、半粗、发丝下划线）；
+ * - 一句话 sm / 次级灰；补充说明（hint）接在后面、三级灰；出口是句子下面另起一行的小按钮
+ *   （提示行的 `.notice-exit` 同一配方），左缘对齐句子；
  * - 出错（tone="danger"）整句与图标转红并带 role=alert；在等（busy）图标是转圈的 loader。
  */
 export function PanelEmpty(props: {
@@ -22,7 +22,7 @@ export function PanelEmpty(props: {
   children: React.ReactNode;
   /** 接在句子后面的补充（怎么才会有东西），三级灰 */
   hint?: React.ReactNode;
-  /** 出口：句尾一个文字按钮，说下一步去哪 */
+  /** 出口：句子下面一个小按钮，说下一步去哪 */
   exit?: { label: string; onClick: () => void } | undefined;
   tone?: "danger";
   /** 在读 / 在等：图标换成转圈的 loader */
@@ -45,15 +45,12 @@ export function PanelEmpty(props: {
       <p className="panel-empty-text">
         {props.children}
         {props.hint !== undefined && <span className="panel-empty-hint"> {props.hint}</span>}
-        {props.exit !== undefined && (
-          <>
-            {" "}
-            <button type="button" className="notice-exit" onClick={props.exit.onClick}>
-              {props.exit.label}
-            </button>
-          </>
-        )}
       </p>
+      {props.exit !== undefined && (
+        <button type="button" className="notice-exit" onClick={props.exit.onClick}>
+          {props.exit.label}
+        </button>
+      )}
     </div>
   );
 }

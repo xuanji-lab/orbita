@@ -137,7 +137,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.q-foot .q-retry {
+.q-foot .notice-exit {
   margin-left: auto;
 }
 
@@ -155,29 +155,8 @@
   color: var(--color-danger);
 }
 
-.q-line .q-retry {
+.q-line .notice-exit {
   margin-left: auto;
   flex: none;
 }
 
-/* 安静的文字键（Retry / Check now）：不是主操作，不借 accent */
-.q-retry {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  transition: var(--transition-hover);
-}
-
-.q-retry:hover:not(:disabled) {
-  color: var(--color-text-secondary);
-  text-decoration: underline;
-}
-
-.q-retry:disabled {
-  color: var(--color-text-tertiary);
-  cursor: default;
-}

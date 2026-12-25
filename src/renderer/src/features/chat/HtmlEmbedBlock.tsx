@@ -87,7 +87,6 @@ export function HtmlEmbedBlock(props: { source: string }) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [pointerInside, setPointerInside] = useState(false);
   const [height, setHeight] = useState(() => embedHeights.get(props.source) ?? EMBED_DEFAULT_HEIGHT);
   const themeRef = useRef(theme);
   themeRef.current = theme;
@@ -147,10 +146,6 @@ export function HtmlEmbedBlock(props: { source: string }) {
       if (frame === null || event.source !== frame.contentWindow || event.origin !== "null") return;
       const message = parseEmbedMessage(event.data);
       if (message === null) return;
-      if (message.kind === "pointer") {
-        setPointerInside(message.inside);
-        return;
-      }
       if (message.kind === "error") {
         const reason = message.code === "blocked" ? t.embedBlocked(message.message) : message.message === "" ? t.embedScriptError : message.message;
         setPhase({ kind: "failed", reason });
@@ -169,7 +164,6 @@ export function HtmlEmbedBlock(props: { source: string }) {
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("message", onMessage);
-      setPointerInside(false);
     };
   }, [frameUrl, props.source, t]);
 
@@ -222,7 +216,7 @@ export function HtmlEmbedBlock(props: { source: string }) {
     setPhase({ kind: "idle" });
   };
   return (
-    <div ref={hostRef} className="embed-block" data-phase={sourceView ? "source" : phase.kind} data-pointer={pointerInside && !sourceView ? "inside" : undefined}>
+    <div ref={hostRef} className="embed-block" data-phase={sourceView ? "source" : phase.kind}>
       {reason !== null ? (
         <p className="embed-fail">
           <Icon name="triangle-alert" size={12} />

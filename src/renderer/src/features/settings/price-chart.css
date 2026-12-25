@@ -525,11 +525,14 @@
   color: var(--color-text-tertiary);
 }
 .pc-source a {
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-sm);
   color: inherit;
-  text-decoration: underline;
-  text-decoration-color: var(--color-border-strong);
-  text-underline-offset: 2px;
+  text-decoration: none;
+  transition: var(--transition-hover);
 }
 .pc-source a:hover {
-  color: var(--color-text-secondary);
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
 }

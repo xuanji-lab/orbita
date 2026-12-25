@@ -36,7 +36,7 @@ export function DrawerCap(props: {
   revealTab: DockedTab | null;
   onActivate: (tab: DockedTab) => void;
   onClose: (tab: DockedTab) => void;
-  /** 关掉当前激活的这条：悬停胶囊才显形的小 ×，住在左段（右段的标签自带 ×，激活的住在左段，要有自己的出口） */
+  /** 关掉当前激活的这条：左段里的小 ×（右段的标签自带 ×，激活的住在左段，要有自己的出口） */
   onCloseActive: () => void;
   /** 「+」：进选择器再开一个 */
   onAdd: () => void;
@@ -55,11 +55,10 @@ export function DrawerCap(props: {
           drag={props.active.drag}
           leading={<Icon name={props.active.icon ?? "message-square"} size={16} strokeWidth={1.8} className="cap-dseg-icon" />}
         />
-        {/* 关掉当前这条：悬停才显形，且和铅笔一样住在左段里——它显形时只吃左段（标题）
-            的宽，不挤右边的标签区 / 「+」，右段的位置悬停前后一个像素不动 */}
+        {/* 关掉当前这条：和铅笔一样住在左段里，只吃左段（标题）的宽，不挤右边的标签区 / 「+」 */}
         <button
           type="button"
-          className="quiet-control cap-mini cap-hov cap-dclose"
+          className="quiet-control cap-mini cap-aside cap-dclose"
           title={t.drawer.closeTab}
           aria-label={t.drawer.closeTab}
           onClick={props.onCloseActive}

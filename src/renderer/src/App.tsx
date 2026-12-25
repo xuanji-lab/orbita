@@ -2787,7 +2787,7 @@ export function App() {
       {powerNotice && (
         <div className="power-notice" role="status">
           <span>{t.settings.galaxyBatteryNotice}</span>
-          <button type="button" className="power-notice-link" onClick={() => { batteryNotice.dismiss(); openSettingsAppearance(); }}>
+          <button type="button" className="notice-exit" onClick={() => { batteryNotice.dismiss(); openSettingsAppearance(); }}>
             {t.settings.galaxyBatteryNoticeAction}
           </button>
         </div>

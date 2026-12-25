@@ -161,7 +161,7 @@
   transition: var(--transition-hover);
 }
 
-.excerpts-row:hover,
+.excerpts-row:has(> .excerpts-text:enabled):hover,
 .excerpts-row[data-confirming] {
   background: var(--color-bg-hover);
 }
@@ -260,6 +260,11 @@
 .excerpts-row:hover .excerpts-acts,
 .excerpts-row[data-confirming] .excerpts-acts,
 .excerpts-acts:focus-within {
+  opacity: 1;
+}
+
+/* 回不到原文的摘录（原会话已删）整行不可点：不铺悬停底，删除键常驻 */
+.excerpts-row:has(> .excerpts-text:disabled) .excerpts-acts {
   opacity: 1;
 }
 

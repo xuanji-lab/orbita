@@ -195,7 +195,7 @@ function ConvArea(props: {
 
   const cutHint = (n: number, label: string) =>
     props.openable && props.onOpen !== undefined ? (
-      <button type="button" className="intent-conv-cut openable" onClick={props.onOpen}>
+      <button type="button" className="notice-exit intent-conv-open" onClick={props.onOpen}>
         {label}
       </button>
     ) : (

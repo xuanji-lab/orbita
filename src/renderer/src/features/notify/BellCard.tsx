@@ -67,18 +67,17 @@ export function BellCard(props: {
         <div className="bell-card-list">
           {props.entries.map((row) => (
             // 一行两种看法（用户 2026-10-12）：「打开」= 主槽换成它；「辅助对话」= 右侧停靠里开，
-            // 当前对话不动。动作悬停 / 聚焦时浮出、盖住工作区名，不占位（行尾血线规矩）。
+            // 当前对话不动。行本身不可点，所以两个动作常驻在行尾，不藏到悬停后。
             // 再点一次铃铛关清单，所以没有 ×
             <div key={row.id} className="bell-card-row" title={runStateLabel(row.state, t)}>
               <StatusPie state={row.state} />
               <span className="bell-card-name">{row.title === "" ? t.common.newTask : row.title}</span>
               {row.workspace !== null && <span className="bell-card-ws row-trailing">{row.workspace}</span>}
               <span className="bell-card-actions">
-                <button type="button" className="completion-card-link" data-primary title={t.notice.openNowTip} onClick={() => props.onOpen(row.id)}>
+                <button type="button" className="notice-exit" title={t.notice.openNowTip} onClick={() => props.onOpen(row.id)}>
                   {t.notice.openNow}
                 </button>
-                <span className="completion-card-dot" aria-hidden="true">·</span>
-                <button type="button" className="completion-card-link" title={t.notice.sideChatTip} onClick={() => props.onSideChat(row.id)}>
+                <button type="button" className="notice-exit" title={t.notice.sideChatTip} onClick={() => props.onSideChat(row.id)}>
                   {t.notice.sideChat}
                 </button>
               </span>

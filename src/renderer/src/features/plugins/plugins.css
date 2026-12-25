@@ -215,22 +215,6 @@
   box-shadow: none;
 }
 
-.pl-link-btn {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.pl-link-btn:hover {
-  color: var(--color-text-primary);
-}
-
 /* ---------- 已装页：筛选条、提示、分组卡、行 ---------- */
 
 .pl-bar {

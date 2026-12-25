@@ -53,11 +53,10 @@ export function CompletionCard(props: {
         </button>
       </div>
       <div className="completion-card-actions">
-        <button type="button" className="completion-card-link" data-primary title={t.notice.openNowTip} onClick={props.onOpenNow}>
+        <button type="button" className="notice-exit btn-accent" title={t.notice.openNowTip} onClick={props.onOpenNow}>
           {t.notice.openNow}
         </button>
-        <span className="completion-card-dot" aria-hidden="true">·</span>
-        <button type="button" className="completion-card-link" title={t.notice.sideChatTip} onClick={props.onSideChat}>
+        <button type="button" className="notice-exit" title={t.notice.sideChatTip} onClick={props.onSideChat}>
           {t.notice.sideChat}
         </button>
       </div>

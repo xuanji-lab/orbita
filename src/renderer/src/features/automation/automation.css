@@ -897,20 +897,10 @@
   -webkit-line-clamp: 4;
   overflow: hidden;
 }
-.auto-linkbtn {
+/* 展开 / 收起整段指令：出口按钮配方，独占一行站在指令下面，不必收进行盒 */
+.notice-exit.auto-linkbtn {
   justify-self: start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.auto-linkbtn:hover {
-  color: var(--color-text-primary);
+  margin: 0;
 }
 .auto-dmute {
   margin: 0;

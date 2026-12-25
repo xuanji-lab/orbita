@@ -241,23 +241,29 @@
   word-break: break-word;
 }
 
+/* 出处「来自 某会话」：元数据里的安静控件——静止与出处行同色，悬停铺 hover 底、字提到主墨 */
 .mem-link {
   justify-self: start;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 0;
+  max-width: 100%;
+  min-width: 0;
+  margin-inline: calc(-1 * var(--space-1));
+  padding: 0 var(--space-1);
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   font: inherit;
   font-size: var(--font-size-sm);
-  color: var(--color-chat-link);
+  color: var(--color-text-secondary);
   cursor: pointer;
+  transition: var(--transition-hover);
 }
 
-.mem-link {
-  max-width: 100%;
-  min-width: 0;
+.mem-link:hover {
+  background: var(--option-hover-bg);
+  color: var(--color-text-primary);
 }
 
 /* 出处会话标题常很长：单行省略，不折成两行 */
@@ -268,9 +274,6 @@
   white-space: nowrap;
 }
 
-.mem-link:hover .mem-link-label {
-  text-decoration: underline;
-}
 
 .mem-chain {
   margin: 0;

@@ -128,14 +128,18 @@ the English copy; the Chinese copy follows the same voice.
 - **Refusals explain the blocker, not the rule.** "There are running agents in this workspace. Close
   them before removing." "This project is not a Git repository, cannot enable workspaces."
 - **A blocking notice ends with an exit.** The line under the transcript that says why you can't
-  go on also says where to go: one sentence naming the blocker, then a text button at its end
-  ("No model to send with yet. Your draft stays here. **Add a provider**"). Notices are quiet
-  lines — `--font-size-sm`, text on the glyph hem, a 12px icon hanging just left of it, the exit in
-  primary ink, semibold, hairline underline (`.notice-exit`). No card, no new colour.
+  go on also says where to go: one sentence naming the blocker, then a small button at its end
+  ("No model to send with yet. Your draft stays here. [Add a provider]"). Notices are quiet
+  lines — `--font-size-sm`, text on the glyph hem, a 12px icon hanging just left of it. The exit is
+  a real button, not a dressed-up word (`.notice-exit`): the smallest control step
+  (`--control-height-xs`), `sm` text in primary ink at the body weight (450, the same size and
+  weight as the `sm` text around it — the frame and the ink tell it apart, not the weight), the
+  segmented hairline frame, the normal hover wash. It sits on the line without making the line taller. No underline,
+  no semibold standing in for "clickable", no card, no new colour.
 - **An empty state is the same sentence, standing alone** (2026-10-30, `shell/PanelEmpty.tsx`).
   A 14px glyph in the row's leading slot, one sentence saying what is there now (`sm`, secondary),
-  an optional hint after it (tertiary), at most one exit (the `.notice-exit` recipe, set off by a
-  plain space so a wrapped exit does not indent). Left-aligned on the rows' glyph column — never
+  an optional hint after it (tertiary), at most one exit — the same `.notice-exit` button, on its
+  own line under the sentence, on the sentence's left edge. Left-aligned on the rows' glyph column — never
   centred, never a big icon, never italic. Loading uses the same line with a turning
   `loader-circle`; a failure turns the whole line red with `role="alert"`. Hosts only align it
   (`className`), they do not restyle it: before this there were six spellings (`.panel-empty`,
@@ -268,7 +272,10 @@ provider card shows when that provider has no logo (`.pv-logo-text`). UI sans **
 with a reading leading (1.75) and a hair of tracking — and a mono/tabular face for machine facts.
 Weights: 450 body, 500 controls, 600 titles, 650 for tool and card names, 700 for the chat header. Manrope's
 400 skeleton reads thin without subpixel antialiasing (off since this system doesn't force greyscale
-smoothing), so body sits at 450 — still one step below the 500 controls weight. Model and
+smoothing), so body sits at 450 — still one step below the 500 controls weight. The one control
+set at 450 is the small framed exit (`.notice-exit`): it sits inside a line of `sm` text, and a
+page holds at most four text styles, so it takes the line's size and weight and is told apart by its
+frame and primary ink. Model and
 thinking-level labels in the composer bar are set *italic* at secondary grey — the only italic in
 the UI.
 
@@ -414,6 +421,13 @@ card to popover, and nothing moves. Press deepens the fill (`--color-bg-active`)
 go to `--color-accent-strong` (`#16379c`). Disabled is `opacity: .45–.55` with `cursor: not-allowed`
 — and for planned features, a `title` explaining why. **On glass, disable with a solid theme colour
 rather than opacity**: a dimmed glyph over translucency reads as neither ink nor wallpaper.
+
+**Hover means clickable.** Hover feedback — the wash, lifted ink, a lifted shadow, a revealed control — belongs
+only to an element that acts on click. A row or card that does nothing when clicked has no hover state, and
+its actions are visible at rest; a tab, a label or a row that lights up under the pointer is telling you to click
+it. **A button is a button, body text is body text**: an action is drawn as a control (`.quiet-control`,
+`.notice-exit`, `.btn-accent`), never as underlined or semibold words. Underline means one thing — a hyperlink
+inside content (Markdown prose in transcripts and documents) — and appears nowhere else.
 
 **Motion.** Motion only ever explains where things went. 120ms for hover and row state, 140ms for
 the composer's border and shadow, 160ms for chevrons, 220ms for the slogan and session cards fading
@@ -575,8 +589,10 @@ step in. Before 2026-10-29 prose, process rows and input sat on three lines 13 a
 element — a status mark, footnote, count or timestamp — pins its right edge to the row's right
 padding, the same hem the leading element's left edge sits on (depth indent goes left only). Push
 it there with the shared `.row-trailing` primitive (`margin-left: auto; flex: 0 0 auto`) — never
-with a fixed width or magic padding. A hover-only action cluster never occupies space at rest: it
-overlays the corner (absolutely positioned) and the trailing element yields (fades) while it is up.
+with a fixed width or magic padding. Only a row that is itself clickable may keep actions behind
+hover (*Hover means clickable*); there the cluster never occupies space at rest: it overlays the corner
+(absolutely positioned) and the trailing element yields (fades) while it is up. On any other row the
+actions are visible at rest and take their place in the layout, the last of them on the right hem.
 The anti-pattern this rule kills: `padding-right: 44px` reserving room for hidden buttons, so a
 resting status mark floats mid-row while the left side hugs its hem. Geometry is guarded by
 `scripts/ui-edges.mjs`.
@@ -658,6 +674,7 @@ control starts from one of them, and a deviation is a local override written rig
 | `.seg-control` | `styles.css` | Segmented control (`<Segmented>`): inset hairline frame, 2 + 24 + 2 = 28 (`--control-height-sm` around `-xs` segments); the pressed segment takes the selected-row look (`--option-active-bg`, primary ink, semibold), not the mode wash. Settings, the providers card size and access picker, migration's copy / link. |
 | `.switch-control` | `styles.css` | On / off switch (`<Switch role="switch">`): 24-high hit box, 28 × 16 track; off is a hairline slot with a tertiary knob, on is accent with an `--color-accent-fg` knob (the checkbox's accent meaning: chosen). |
 | `.select-control` | `styles.css` | A dropdown's trigger (`<SelectButton>`): the segmented frame, 28 high, `sm` primary ink, a 12px chevron; hover lays the hover wash, open lays the selected wash. |
+| `.notice-exit` | `styles.css` | The small framed button: a notice's exit, an empty state's exit, any secondary action that sits in a line of text. 24 high (`--control-height-xs`), `sm` primary ink at 450 (body weight: told apart by frame and ink, not weight), the segmented hairline frame, hover lays the hover wash; disabled is solid tertiary. |
 | `.panel-empty` | `styles.css` | The empty state (`<PanelEmpty>`): see *An empty state is the same sentence, standing alone*. |
 
 Checkboxes have no recipe: the ones in use (the Providers model list, the migration pickers) are native
@@ -768,8 +785,9 @@ classes listed under *Implementation rules*.
 | 主题 | 规范 |
 | --- | --- |
 | 密度 | Balanced：默认折叠、按需展开；用户气泡长 prompt 与 agent 消息同宽，短 prompt 自适应 |
-| 按钮 | 主操作 accent 实底（`.btn-accent`，一屏一个）；安静控件透明底、hover 铺半透明冷灰、不出边框（`.quiet-control`）；纯图标用 IconButton；危险红字、hover `--color-danger-soft`；卡片本身可为按钮（ThemeCard）。设置页次按钮现有两种写法：Providers 的 `.pv-btn` hover 加 `--color-border-strong` 描边，设置页导入入口（Import 行，其后的 Migration 页沿用）常驻 1px 发丝内描边——尚未统一 |
+| 按钮 | 主操作 accent 实底（`.btn-accent`，一屏一个）；安静控件透明底、hover 铺半透明冷灰、不出边框（`.quiet-control`）；纯图标用 IconButton；危险红字、hover `--color-danger-soft`；卡片本身可为按钮（ThemeCard）。提示行与空态的出口是最小一档的描边小按钮（`.notice-exit`），不是下划线字；下划线只给内容里的超链接（对话与文档的 Markdown 正文），别处一律不用。设置页次按钮现有两种写法：Providers 的 `.pv-btn` hover 加 `--color-border-strong` 描边，设置页导入入口（Import 行，其后的 Migration 页沿用）常驻 1px 发丝内描边——尚未统一 |
 | 选中态 | 列表选中行铺 `--color-bg-active` 淡底 + semibold（2026-08-25 选定）；模式按钮与安静控件的 pressed 用 `--color-mode-active-*`；hover 只铺中性半透明底 |
+| 悬停 | 悬停反馈只给点了会有反应的东西；点了没反应的行或卡不做悬停态，它的动作键常驻可见。只有本身可点的行才能把动作键藏到悬停后 |
 | 长信息 | 默认折叠单行摘要，点击展开（tool 输出 / 文档阅读 / 日志统一） |
 | 消息形态 | Hybrid：用户指令是左对齐的纸签；agent 输出全宽文档式、默认折叠一行；时间 / 谁说的 / 做了几步钉在左侧子午线上（2026-11-07） |
 | 强调色 | 仅选中 + 主操作，辅以有限语义色；颜色绝不作唯一状态信号 |

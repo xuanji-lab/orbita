@@ -135,8 +135,7 @@ test("parseEmbedMessage：只认带信封的四种消息，字段不合规丢掉
   assert.deepEqual(parseEmbedMessage({ orbitaEmbed: 1, type: "height", height: 99999 }), { kind: "height", height: EMBED_MAX_HEIGHT });
   assert.deepEqual(parseEmbedMessage({ orbitaEmbed: 1, type: "ready", height: Number.NaN }), { kind: "ready", height: null });
   assert.deepEqual(parseEmbedMessage({ orbitaEmbed: 1, type: "ready", height: 300 }), { kind: "ready", height: 300 });
-  assert.deepEqual(parseEmbedMessage({ orbitaEmbed: 1, type: "pointer", inside: true }), { kind: "pointer", inside: true });
-  assert.equal(parseEmbedMessage({ orbitaEmbed: 1, type: "pointer", inside: "yes" }), null);
+  assert.equal(parseEmbedMessage({ orbitaEmbed: 1, type: "pointer", inside: true }), null);
 });
 
 test("parseEmbedMessage：错误压成一行、截断，code 只认 blocked，其余算 script", () => {

@@ -194,7 +194,7 @@
 /* —— 会话胶囊（2026-11-22 改左对齐）：[父会话面包屑] [标题]，成组靠左，和右栏面板标题同一条规矩 ——
  * 胶囊的左缘由工具栏几何给（window-tools.ts 的 sessionCapsule：对话列左缘 + 右栏同款内缩；侧栏收起时
  * 紧跟左胶囊的专注键）。这里管组内：间距统一一个 --space-1，标题是唯一能缩的（min-width: 0 + 省略号），
- * 其余各保住自己的宽；悬停才出现的铅笔用 visibility 占位，显形时一个像素都不挪。 */
+ * 其余各保住自己的宽。 */
 .cap-sess {
   display: flex;
   align-items: center;
@@ -210,9 +210,7 @@
   width: 100%;
   height: 100%;
   /* 整颗胶囊豁免拖拽（像 Safari 地址栏本身拖不动窗口）。.titlebar 的 drag 会被继承，
-   * 而拖拽区不把鼠标事件派给页面——:hover 只在指针恰好压到某个按钮（no-drag）时才成立：
-   * 悬停标题时铅笔不出现，指针摸到隐形的按钮位置它才冒出来
-   * （2026-10-23 用户：「hover 显示复制 button 的逻辑不对」）。双击标题重命名同因收不到。
+   * 而拖拽区不把鼠标事件派给页面——不豁免的话双击标题重命名、拖标题都收不到。
    * 工具栏其余空白仍是拖拽把手 */
   -webkit-app-region: no-drag;
 }
@@ -244,7 +242,7 @@
   flex: 0 0 auto;
   gap: var(--space-0-5);
 }
-/* 悬停才显形的铅笔占位 24 → 20：组内相邻两件的间距收在同一个节奏上 */
+/* 铅笔 24 → 20：组内相邻两件的间距收在同一个节奏上 */
 .cap-sess .cap-sc > .cap-mini,
 .cap-sess .cap-sr > .cap-mini {
   width: var(--space-5);
@@ -277,14 +275,6 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-}
-/* 悬停才显形，但用 visibility 占位——显形时标题一个像素都不挪 */
-.cap-hov {
-  visibility: hidden;
-}
-.toolbar-capsule:hover .cap-hov,
-.toolbar-capsule:focus-within .cap-hov {
-  visibility: visible;
 }
 /* 左端父会话面包屑（子会话被 Open as main 时才有） */
 .cap-crumb {
@@ -570,23 +560,12 @@
 .cap-dseg > .cap-mini {
   flex: 0 0 auto;
 }
-/* 改名中：标题变成输入框，左段吃满剩余宽（输入框要够写字），悬停小键让开 */
+/* 改名中：标题变成输入框，左段吃满剩余宽（输入框要够写字），小键让开 */
 .cap-dseg:has(input) {
   flex: 1 1 auto;
 }
-.cap-dcap .cap-dseg:has(input) .cap-hov,
-.toolbar-capsule:hover .cap-dcap .cap-dseg:has(input) .cap-hov {
+.cap-dcap .cap-dseg:has(input) .cap-aside {
   display: none;
-}
-/* 左段是左对齐排的、右边有一截弹性空白（.cap-grow）：悬停才出现的小键（铅笔 / 关闭）
- * 直接 display 切换、吃那截空白，不像居中的会话胶囊那样 visibility 占位——占位会在窄栏里
- * 白白抢走标题的宽度 */
-.cap-dcap .cap-hov {
-  display: none;
-}
-.toolbar-capsule:hover .cap-dcap .cap-hov,
-.toolbar-capsule:focus-within .cap-dcap .cap-hov {
-  display: grid;
 }
 .cap-dseg-icon {
   flex: 0 0 auto;
@@ -594,7 +573,7 @@
   color: var(--color-text-secondary);
 }
 /* 标签区：封顶占胶囊 38% 宽，超出横滚（h-scroll）。**自己不 shrink**：让位全由左段（标题）
- * 承担——悬停时左段的小键显形、窗口缩窄，标签区的宽与位置都不动，点下去不会点歪 */
+ * 承担——窗口缩窄时标签区的宽与位置都不动，点下去不会点歪 */
 .cap-dtabs {
   display: flex;
   align-items: center;
@@ -655,12 +634,10 @@
 .cap-dtab-x:hover {
   color: var(--color-text-primary);
 }
-/* 更窄：悬停才出现的铅笔也不挂（改名仍可双击标题）。关闭当前这条的 × 不让：
+/* 更窄：铅笔不挂（改名仍可双击标题）。关闭当前这条的 × 不让：
  * 它是激活会话唯一的出口 */
 @container (max-width: 340px) {
-  .cap-dcap .cap-dseg .cap-hov:not(.cap-dclose),
-  .toolbar-capsule:hover .cap-dcap .cap-dseg .cap-hov:not(.cap-dclose),
-  .toolbar-capsule:focus-within .cap-dcap .cap-dseg .cap-hov:not(.cap-dclose) {
+  .cap-dcap .cap-dseg .cap-aside:not(.cap-dclose) {
     display: none;
   }
 }
