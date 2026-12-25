@@ -28,8 +28,9 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-export function useFollowBottom(ref: RefObject<HTMLElement | null>): void {
-  const following = useRef(true);
+/** follow = false：一开始不跟（加完那一刻换过来的那一块不挪页面），人在里面点了、填了才跟 */
+export function useFollowBottom(ref: RefObject<HTMLElement | null>, follow = true): void {
+  const following = useRef(follow);
   useEffect(() => {
     const box = ref.current;
     if (box === null) return;

@@ -123,3 +123,46 @@ export function bySeen<T>(items: readonly T[], keyOf: (item: T) => string, seen:
     .sort((a, b) => a.rank - b.rank)
     .map((each) => each.item);
 }
+
+/** 加的那一屏走完了：五环都成立，加时量线路的那一遍和起名后的那一遍都停了 */
+export function joinFinishedOf(links: ComputerLinks | null, measuring: boolean, choosing: boolean): boolean {
+  return links !== null && links.okCount === 5 && !measuring && !choosing;
+}
+
+/**
+ * 点开的那一行画什么。加完的那一刻不用收起再点开：有了存下的那台就换成配好的样子，「线路」开着；
+ * 收起之后再点开就是平常配好的样子，三行都收着
+ */
+export type RowBody = { kind: "join" } | { kind: "saved"; opened: "line" | null };
+
+export function rowBodyOf(input: { savedRow: boolean; stored: boolean; joining: boolean; finished: boolean }): RowBody {
+  if (input.stored && input.finished) return { kind: "saved", opened: "line" };
+  if (input.savedRow && !input.joining) return { kind: "saved", opened: null };
+  return { kind: "join" };
+}
+
+/** 详情里能改的几行：同一时间只改一行 */
+export type DetailEdit = "name" | "address" | "me" | null;
+
+/** 行尾那一样：在改的那一行是「保存」「取消」，别的行照常是它的按钮（点了就改那一行） */
+export function detailControlOf(row: Exclude<DetailEdit, null>, editing: DetailEdit): "edit" | "save-cancel" {
+  return editing === row ? "save-cancel" : "edit";
+}
+
+/** 名字那一行的「保存」：要是一个能用的名字、和现在的不一样 */
+export function nameSaveOf(draft: string, current: string, valid: (name: string) => boolean): { enabled: boolean; invalid: boolean } {
+  const invalid = !valid(draft);
+  return { enabled: !invalid && draft.trim() !== current, invalid };
+}
+
+/** 地址那一行的「保存」：先连一次，连上了才存；不像地址、和现在的一样、正在连都点不了 */
+export function addressSaveOf<P>(draft: string, current: string, problem: P | null, connecting: boolean): { enabled: boolean; problem: P | null } {
+  const blank = draft.trim() === "";
+  return { enabled: !blank && problem === null && draft.trim() !== current && !connecting, problem: blank ? null : problem };
+}
+
+/** 「Claude Code 登录」行尾的下拉：只有一个登录目录时没有；有就是「自动」加每一个目录 */
+export function loginChoicesOf<D extends { dir: string }>(dirs: readonly D[]): ({ dir: null } | D)[] | null {
+  if (dirs.length <= 1) return null;
+  return [{ dir: null }, ...dirs];
+}

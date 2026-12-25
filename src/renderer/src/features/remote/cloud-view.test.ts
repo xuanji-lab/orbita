@@ -357,8 +357,9 @@ describe("互联设置各页：字只有四种、动作都是按钮、没有下�
 
   it("详情里的「修改」「改名字」、最下面的「从这台设备移除」、出错时的「再试一次」都是带框的按钮", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
-    ok(source.includes('<button type="button" className="pv-btn line" data-edit onClick={props.onEdit}>'));
-    ok(source.includes('<button type="button" className="pv-btn line" data-rename onClick={props.onRename}>'));
+    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-edit onClick={() => props.onEditing("address")}>'));
+    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-rename-computer onClick={() => props.onEditing("name")}>'));
+    ok(source.includes('<button type="button" className="pv-btn line cl-row-btn" data-rename onClick={() => props.onEditing("me")}>'));
     ok(source.includes('<button type="button" className="pv-btn line" onClick={() => setArmed(true)}>'));
     ok(readFileSync(new URL("./ErrorActions.tsx", import.meta.url), "utf8").includes('<button type="button" className="pv-btn line" data-focus data-retry'));
   });
@@ -416,6 +417,7 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
     deepStrictEqual(bare, []);
   });
 
+  /** SelectButton 是设置页的下拉触发键（settings/SettingControls.tsx），画出来就是一个 <button> */
   it("点击只挂在 <button> 上：不拿 div / span / li 当按钮", () => {
     const misuse: string[] = [];
     for (const file of pages) {
@@ -423,21 +425,27 @@ describe("互联设置各页：按钮看起来就是按钮", () => {
       for (const m of source.matchAll(/\sonClick=/g)) {
         const before = source.slice(0, m.index ?? 0);
         const tag = /<([A-Za-z][\w.]*)\b[^<]*$/.exec(before)?.[1];
-        if (tag !== "button") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
+        if (tag !== "button" && tag !== "SelectButton") misuse.push(`${file}:${before.split("\n").length}: <${tag ?? "?"}>`);
       }
     }
     deepStrictEqual(misuse, []);
   });
 
-  it("一台一行的行头与成员 / 线路 / 详情的行头里只有字和格子：没有按钮、没有三角、没有图标上的点", () => {
+  it("一台一行的行头与成员 / 线路 / 详情的行头里只有字和格子（行头前面一个系统的方块）：没有按钮、没有三角、没有图标上的点", () => {
     const source = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
     for (const head of ["cl-head", "cl-fact-head"]) {
       const at = source.indexOf(`className="${head}"`);
       ok(at > 0, head);
       const inside = source.slice(at, source.indexOf("</button>", at));
       const tags = [...inside.matchAll(/<([A-Za-z][\w.]*)/g)].map((m) => m[1]);
-      deepStrictEqual([...new Set(tags)].filter((tag) => tag !== "span" && tag !== "i"), [], head);
+      deepStrictEqual([...new Set(tags)].filter((tag) => tag !== "span" && tag !== "i" && !(head === "cl-head" && tag === "Icon")), [], head);
       strictEqual(source.split(`className="${head}"`).length - 1, 1, head);
+      if (head === "cl-head") {
+        const icons = [...inside.matchAll(/<Icon /g)].length;
+        strictEqual(icons, 1);
+        ok(/<span className="cl-avatar" role="img"[^>]*>\s*<Icon name=\{avatar\.icon\}/.test(inside));
+        doesNotMatch(inside, /cloud-dot|cl-dot/);
+      }
     }
   });
 

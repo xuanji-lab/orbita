@@ -61,14 +61,14 @@ FIXTURE_COPY["admin@nas.local"] = { ssh: "admin@nas.local", kind: "direct", meas
 
 /** fixture 表里每一种结果：屏上的那一句、点、原因与办法、句尾有没有「再量一次」 */
 const OUTCOMES: { name: string; result: () => LineCheckResult; tone: LineView["tone"]; zh: [string, string | null]; en: [string, string | null]; worth: boolean }[] = [
-  { name: "好", result: () => fixture("dev@labbox"), tone: "good", zh: ["直连 · 40 毫秒 · 10 次都通", null], en: ["Direct · 40 ms · all 10 got through", null], worth: false },
-  { name: "能用", result: () => fixture("dev@nuc.lan"), tone: "ok", zh: ["直连 · 151 毫秒 · 10 次都通", null], en: ["Direct · 151 ms · all 10 got through", null], worth: false },
+  { name: "好", result: () => fixture("dev@labbox"), tone: "good", zh: ["直连 · 40 毫秒 · 好", null], en: ["Direct · 40 ms · Good", null], worth: false },
+  { name: "能用", result: () => fixture("dev@nuc.lan"), tone: "ok", zh: ["直连 · 151 毫秒 · 能用", null], en: ["Direct · 151 ms · Usable", null], worth: false },
   {
     name: "慢",
     result: () => fixture("dev@slowlink"),
     tone: "slow",
-    zh: ["直连 · 320 毫秒 · 10 次都通", "这条路慢，改走中转站可能会快一些。"],
-    en: ["Direct · 320 ms · all 10 got through", "This path is slow; going through the relay may be faster."],
+    zh: ["直连 · 320 毫秒 · 慢", "这条路慢，改走中转站可能会快一些。"],
+    en: ["Direct · 320 ms · Slow", "This path is slow; going through the relay may be faster."],
     worth: true,
   },
   {
@@ -83,31 +83,31 @@ const OUTCOMES: { name: string; result: () => LineCheckResult; tone: LineView["t
     name: "Tailscale 走了中转",
     result: () => fixture("dev@studio.example.ts.net"),
     tone: "slow",
-    zh: ["Tailscale 中转 · 259 毫秒 · 10 次都通", "Tailscale 没打通直连，正绕道它的中转服务器：换个网络再量一次，或者改走中转站。"],
+    zh: ["Tailscale 中转 · 259 毫秒 · 慢", "Tailscale 没打通直连，正绕道它的中转服务器：换个网络再量一次，或者改走中转站。"],
     en: [
-      "Tailscale relayed · 259 ms · all 10 got through",
+      "Tailscale relayed · 259 ms · Slow",
       "Tailscale couldn't connect directly and is going through its relay servers: try another network and measure again, or switch to the relay.",
     ],
     worth: true,
   },
-  { name: "Tailscale 直连", result: () => fixture("dev@100.64.0.10"), tone: "good", zh: ["Tailscale 直连 · 24 毫秒 · 10 次都通", null], en: ["Tailscale direct · 24 ms · all 10 got through", null], worth: false },
+  { name: "Tailscale 直连", result: () => fixture("dev@100.64.0.10"), tone: "good", zh: ["Tailscale 直连 · 24 毫秒 · 好", null], en: ["Tailscale direct · 24 ms · Good", null], worth: false },
   {
     name: "丢 2 次",
     result: () => fixture("dev@studio"),
-    tone: "slow",
-    zh: ["直连 · 67 毫秒 · 丢 2 次", "这条路不稳，改走中转站可能会稳一些。"],
-    en: ["Direct · 67 ms · 2 lost", "This path is unstable; going through the relay may be steadier."],
+    tone: "unstable",
+    zh: ["直连 · 67 毫秒 · 丢 2 次 · 不稳", "这条路不稳，改走中转站可能会稳一些。"],
+    en: ["Direct · 67 ms · 2 lost · Unstable", "This path is unstable; going through the relay may be steadier."],
     worth: true,
   },
   {
     name: "丢 4 次（很不稳）",
     result: () => fixture("alex@mac-mini"),
-    tone: "slow",
-    zh: ["直连 · 99 毫秒 · 丢 4 次", "这条路很不稳，改走中转站可能会稳一些。"],
-    en: ["Direct · 99 ms · 4 lost", "This path is very unstable; going through the relay may be steadier."],
+    tone: "unstable",
+    zh: ["直连 · 99 毫秒 · 丢 4 次 · 不稳", "这条路很不稳，改走中转站可能会稳一些。"],
+    en: ["Direct · 99 ms · 4 lost · Unstable", "This path is very unstable; going through the relay may be steadier."],
     worth: true,
   },
-  { name: "中转站", result: () => fixture("alex@relay.example.net:2222", true), tone: "ok", zh: ["中转站 · 180 毫秒 · 10 次都通", null], en: ["Relay · 180 ms · all 10 got through", null], worth: false },
+  { name: "中转站", result: () => fixture("alex@relay.example.net:2222", true), tone: "ok", zh: ["中转站 · 180 毫秒 · 能用", null], en: ["Relay · 180 ms · Usable", null], worth: false },
   {
     name: "那边没有 python3",
     result: () => fixture("admin@nas.local"),
@@ -158,11 +158,11 @@ describe("体检结果到屏上那一句（fixture 表里每一种）", () => {
   });
 
   it("中位数是小数时四舍五入；一次都没回来时不写毫秒，说十次都没通，算很不稳", () => {
-    strictEqual(view(measured([40, 41, 42, 43, 44, 45, 46, 47, 48, 49])).fact, "直连 · 45 毫秒 · 10 次都通");
+    strictEqual(view(measured([40, 41, 42, 43, 44, 45, 46, 47, 48, 49])).fact, "直连 · 45 毫秒 · 好");
     const none = view(measured(new Array<number | null>(10).fill(null)));
-    strictEqual(none.fact, "直连 · 10 次都没通");
-    strictEqual(view(measured(new Array<number | null>(10).fill(null)), "en").fact, "Direct · none of 10 got through");
-    strictEqual(none.tone, "slow");
+    strictEqual(none.fact, "直连 · 10 次都没通 · 不稳");
+    strictEqual(view(measured(new Array<number | null>(10).fill(null)), "en").fact, "Direct · none of 10 got through · Unstable");
+    strictEqual(none.tone, "unstable");
     strictEqual(none.remedy, zh.cloud.line.remedy.severe);
   });
 
@@ -176,12 +176,12 @@ describe("体检结果到屏上那一句（fixture 表里每一种）", () => {
   it("Tailscale 走了中转但够快：是好，不说原因", () => {
     const fast = view(measured([30, 31, 32, 33, 34, 35, 36, 37, 38, 39], "tailscale", { path: "relayed", via: "derp", region: "fra" }));
     strictEqual(fast.tone, "good");
-    strictEqual(fast.fact, "Tailscale 中转 · 35 毫秒 · 10 次都通");
+    strictEqual(fast.fact, "Tailscale 中转 · 35 毫秒 · 好");
     strictEqual(fast.remedy, null);
   });
 
   it("Tailscale 读不出走哪条路：只写 Tailscale", () => {
-    strictEqual(view(measured([30, 31, 32, 33, 34, 35, 36, 37, 38, 39], "tailscale", { path: "unknown" })).fact, "Tailscale · 35 毫秒 · 10 次都通");
+    strictEqual(view(measured([30, 31, 32, 33, 34, 35, 36, 37, 38, 39], "tailscale", { path: "unknown" })).fact, "Tailscale · 35 毫秒 · 好");
   });
 
   it("每一种连不上的原因都有自己的一句", () => {
@@ -201,24 +201,49 @@ describe("体检结果到屏上那一句（fixture 表里每一种）", () => {
   });
 });
 
-describe("线路那一行：点、一句话、多久以前", () => {
+describe("线路那一行：一句话（结论是句里的词）、多久以前", () => {
   const m = zh.cloud.line;
   const done = (result: LineCheckResult): LineState => ({ kind: "done", view: view(result) });
 
-  it("量过：点是那一次的色，句子后面接多久以前", () => {
-    deepStrictEqual(lineRowOf(done(fixture("dev@labbox")), "3 分钟前", m), { tone: "good", text: "直连 · 40 毫秒 · 10 次都通 · 3 分钟前" });
-    deepStrictEqual(lineRowOf(done(fixture("dev@deadlink")), "刚才", m).tone, "failed");
+  it("量过：种类 · 毫秒 · 结论 · 多久以前；十次都通不说", () => {
+    strictEqual(lineRowOf(done(fixture("dev@labbox")), "3 分钟前", m), "直连 · 40 毫秒 · 好 · 3 分钟前");
+    strictEqual(lineRowOf(done(fixture("dev@labbox")), "刚刚", m), "直连 · 40 毫秒 · 好 · 刚刚");
+    strictEqual(lineRowOf(done(fixture("dev@deadlink")), "刚才", m), "没量成：连接超时 · 刚才");
+    strictEqual(lineRowOf({ kind: "done", view: view(fixture("dev@labbox"), "en") }, "3 minutes ago", en.cloud.line), "Direct · 40 ms · Good · 3 minutes ago");
+  });
+
+  it("丢了才说丢了几次，结论跟在后面", () => {
+    const lossy = measured([254, 250, null, 258, 254, null, 252, 255, 256, 253], "tailscale", { path: "relayed", via: "derp", region: "fra" });
+    strictEqual(lineRowOf(done(lossy), "2 分钟前", m), "Tailscale 中转 · 254 毫秒 · 丢 2 次 · 不稳 · 2 分钟前");
+    strictEqual(lineRowOf(done(fixture("dev@studio")), null, m), "直连 · 67 毫秒 · 丢 2 次 · 不稳");
+    for (const outcome of OUTCOMES) {
+      const text = lineRowOf(done(outcome.result()), null, m);
+      ok(!text.includes("都通"), text);
+    }
+  });
+
+  it("结论的词与终端那一行打的是同一个", () => {
+    for (const outcome of OUTCOMES) {
+      if (outcome.tone === "failed") continue;
+      const text = lineRowOf(done(outcome.result()), null, m);
+      ok(text.endsWith(` · ${m.tone[outcome.tone]}`), text);
+    }
   });
 
   it("没有时刻的（地址不合格）或者不知道多久以前：不接", () => {
-    deepStrictEqual(lineRowOf(done({ outcome: "invalid", detail: "" }), "刚才", m).text, "没量成：连不上");
-    deepStrictEqual(lineRowOf(done(fixture("dev@labbox")), null, m).text, "直连 · 40 毫秒 · 10 次都通");
+    strictEqual(lineRowOf(done({ outcome: "invalid", detail: "" }), "刚才", m), "没量成：连不上");
+    strictEqual(lineRowOf(done(fixture("dev@labbox")), null, m), "直连 · 40 毫秒 · 好");
   });
 
-  it("正在量：点留着上一次的色，句子说正在量；从没量过：没有点", () => {
-    deepStrictEqual(lineRowOf({ kind: "measuring", previous: view(fixture("dev@slowlink")) }, "1 小时前", m), { tone: view(fixture("dev@slowlink")).tone, text: m.measuring });
-    deepStrictEqual(lineRowOf({ kind: "measuring", previous: null }, null, m), { tone: null, text: m.measuring });
-    deepStrictEqual(lineRowOf({ kind: "never" }, null, m), { tone: null, text: m.never });
+  it("正在量：只说正在量线路；从没量过：还没量", () => {
+    strictEqual(lineRowOf({ kind: "measuring", previous: view(fixture("dev@slowlink")) }, "1 小时前", m), "正在量线路…");
+    strictEqual(lineRowOf({ kind: "measuring", previous: null }, null, m), m.measuring);
+    strictEqual(lineRowOf({ kind: "never" }, null, m), "还没量");
+  });
+
+  it("那一行不再画点：组件与样式里都没有 cl-dot", () => {
+    ok(!readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8").includes("cl-dot"));
+    ok(!readFileSync(new URL("./cloud.css", import.meta.url), "utf8").includes(".cl-dot"));
   });
 });
 
@@ -243,11 +268,10 @@ describe("「线路」行头那一句跟着点开后量的结果", () => {
     deepStrictEqual(summaryStateOf(older(), { outcome: "invalid", detail: "x" }, false, m), older());
   });
 
-  it("点开里正在重量：说在量，点留着上一次的色", () => {
+  it("点开里正在重量：说在量", () => {
     const shown = summaryStateOf(older(), null, true, m);
     strictEqual(shown.kind, "measuring");
-    strictEqual(lineRowOf(shown, null, m).text, m.measuring);
-    strictEqual(lineRowOf(shown, null, m).tone, lineRowOf(older(), null, m).tone);
+    strictEqual(lineRowOf(shown, null, m), m.measuring);
     deepStrictEqual(summaryStateOf({ kind: "never" }, null, true, m), { kind: "measuring", previous: null });
   });
 

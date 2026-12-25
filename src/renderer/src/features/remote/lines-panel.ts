@@ -17,6 +17,16 @@ export function compareDue(view: LinesView | null, now: number, fresh = LINE_COM
   return view.lines.some((line) => line.last === null || now - line.last.measuredAt >= fresh);
 }
 
+/** 点开「线路」时量不量：人点了「再量一次」就量，不管多新；否则有一条没量过、或量过的旧了才量 */
+export function measureOnOpen(view: LinesView, now: number, asked: boolean): boolean {
+  return asked || compareDue(view, now);
+}
+
+/** 「再量一次」：成员与管理员都有；在量（每条一起量，或行头那条单量）时点不了 */
+export function remeasureEnabled(comparing: boolean, checking: boolean): boolean {
+  return !comparing && !checking;
+}
+
 /** 终端量的先后：加这台时走的那条在前，其余按互联电脑上记着的先后（新加的在最后）；列表同一个先后 */
 export function orderedLinesOf(view: LinesView, home: string): LineView[] {
   const first = view.lines.filter((line) => sameLine(line.line.address, home));

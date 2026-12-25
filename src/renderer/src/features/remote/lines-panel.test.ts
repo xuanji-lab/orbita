@@ -5,8 +5,26 @@ import { LINES_MAX, lineVerdict, type LineCheckDone, type LineKind, type LineSwi
 import type { CloudRoute } from "../../../../shared/remote-setup.ts";
 import { en } from "../../messages-en.ts";
 import { zh } from "../../messages-zh.ts";
-import { addButtonsOf, addKindOf, backTargetOf, compareDue, LINE_COMPARE_FRESH_MS, lastResultsOf, lineActionBlocked, lineEditText, lineNameOf, lineRowsOf, orderedLinesOf, redrawOf, relayTrialOf, switchedViewOf, switchLineOf } from "./lines-panel.ts";
-import { adviceOf, panelAdviceOf } from "./terminal.ts";
+import {
+  addButtonsOf,
+  addKindOf,
+  backTargetOf,
+  compareDue,
+  LINE_COMPARE_FRESH_MS,
+  lastResultsOf,
+  lineActionBlocked,
+  lineEditText,
+  lineNameOf,
+  lineRowsOf,
+  measureOnOpen,
+  orderedLinesOf,
+  redrawOf,
+  relayTrialOf,
+  remeasureEnabled,
+  switchedViewOf,
+  switchLineOf,
+} from "./lines-panel.ts";
+import { adviceOf, eventsOfResults, measureLines, measureStep, NO_MEASURE, panelAdviceOf } from "./terminal.ts";
 
 const NOW = 1_800_000_000_000;
 const HOME = "dev@100.64.0.10";
@@ -279,10 +297,16 @@ describe("页面接线（读源码）", () => {
     return panel.slice(start, end);
   };
 
-  it("同一块终端用 lineCompare 带 run 量每条线；点开时先看 compareDue", () => {
+  it("同一块终端用 lineCompare 带 run 量每条线；点开时先看 measureOnOpen（点过「再量一次」就量）", () => {
     match(panel, /lineCompare\(\{ computerId: computer\.id, run: follow\.run \}\)/);
     match(panel, /followRun\("compare"/);
-    match(panel, /compareDue\(next, Date\.now\(\)\)/);
+    match(panel, /measureOnOpen\(next, Date\.now\(\), asked\)/);
+    match(panel, /if \(asked\) onAskTaken\(\);/);
+  });
+
+  it("开着时点「再量一次」：读到线路之后才量，量之前把这一次的请求收下", () => {
+    match(between("useEffect(() => {\n    if (!props.asked || !loaded.current) return;", "}, [props.asked]);"), /onAskTaken\(\);\s*measure\(\);/);
+    match(panel, /loaded\.current = true;/);
   });
 
   it("开着时跟着 onLineSwitched，只收这台的", () => {
@@ -295,8 +319,8 @@ describe("页面接线（读源码）", () => {
 
   it("行尾按 row.action：换回去调 lineBack，走这条调 lineChoose，两样在量的时候都按不下", () => {
     match(panel, /const blocked = lineActionBlocked\(busy, measuring\);/);
-    match(panel, /row\.action === "back" \? \(\s*<button type="button" className="pv-btn line" disabled=\{blocked\} onClick=\{back\}>/);
-    match(panel, /<button type="button" className="pv-btn line" disabled=\{blocked\} onClick=\{\(\) => choose\(row\.address\)\}>/);
+    match(panel, /row\.action === "back" \? \(\s*<button type="button" className="pv-btn line cl-row-btn" disabled=\{blocked\} onClick=\{back\}>/);
+    match(panel, /<button type="button" className="pv-btn line cl-row-btn" disabled=\{blocked\} onClick=\{\(\) => choose\(row\.address\)\}>/);
   });
 
   it("删掉：只在 row.remove 的行有 ⋯；⋯ 里只问一句，确认之后才 lineRemove", () => {
@@ -326,7 +350,7 @@ describe("页面接线（读源码）", () => {
   });
 
   it("设置页把真的身份传进来，量完正在用的那条跟到行头", () => {
-    match(settings, /<LinesPanel computer=\{computer\} probe=\{probe\} viewer=\{viewer\} onInUse=\{setMeasured\} onMeasuring=\{setComparing\} \/>/);
+    match(settings, /<LinesPanel computer=\{computer\} probe=\{probe\} viewer=\{viewer\} onInUse=\{setMeasured\} onMeasuring=\{setComparing\} asked=\{asked\} onAskTaken=\{takeAsk\} still=\{props\.opened === "line"\} \/>/);
     match(settings, /const \{ viewer, managerNames \} = viewOfComputer\(computer, probe, /);
     match(settings, /const lineState = summaryStateOf\(line\.state, measured, comparing, t\.cloud\.line\);/);
   });
@@ -383,14 +407,14 @@ describe("「线路」里那一句建议：留着还是换", () => {
   });
 
   it("档位比的是好 / 能用 / 慢 / 不稳的先后：不稳的比慢的差", () => {
-    strictEqual(panelAdviceOf([result(direct, "direct", 300), result(relay, "relay", 260, 2)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。 这条路慢，改走中转站可能会快一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 300), result(relay, "relay", 260, 2)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。这条路慢，改走中转站可能会快一些。");
     strictEqual(panelAdviceOf([result(direct, "direct", 60, 2), result(relay, "relay", 260)], direct, rows, m), "中转站更好：260 毫秒，10 次都通；正在用的直连 60 毫秒。");
   });
 
   it("正在用的慢或不稳、又没有更好的：就行，后面接上办法", () => {
-    strictEqual(panelAdviceOf([result(direct, "direct", 300)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。 这条路慢，改走中转站可能会快一些。");
-    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。 这条路很不稳，改走中转站可能会稳一些。");
-    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3), result(ts, "tailscale", 70, 4)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。 这条路很不稳，改走中转站可能会稳一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 300)], direct, rows, m), "正在用的直连就行：300 毫秒，10 次都通。这条路慢，改走中转站可能会快一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。这条路很不稳，改走中转站可能会稳一些。");
+    strictEqual(panelAdviceOf([result(direct, "direct", 60, 3), result(ts, "tailscale", 70, 4)], direct, rows, m), "正在用的直连就行：60 毫秒，丢 3 次。这条路很不稳，改走中转站可能会稳一些。");
   });
 
   it("一条都不能用：没量成；没结果：不说", () => {
@@ -438,6 +462,11 @@ describe("中文句子里的空格", () => {
         panelAdviceOf([down(a, used), result(b, other, 166)], a, rows, m) ?? "",
         adviceOf([result(a, used, 51)], null, rows, m) ?? "",
         adviceOf([result(a, used, 24), result(b, other, 51)], null, rows, m) ?? "",
+        adviceOf([result(a, used, 300)], null, rows, m) ?? "",
+        adviceOf([result(a, used, 60, 3)], null, rows, m) ?? "",
+        adviceOf([result(a, used, 60, 2), result(b, other, 70, 4)], a, rows, m) ?? "",
+        panelAdviceOf([result(a, used, 300)], a, rows, m) ?? "",
+        panelAdviceOf([result(a, used, 60, 3), result(b, other, 70, 4)], a, rows, m) ?? "",
       );
       const view = viewOf([entry(a, { recorded: false }, used), entry(b, { inUse: true }, other)]);
       const name = (address: string): string => lineNameOf(view, address, (kind) => m.kind[kind]);
@@ -446,6 +475,16 @@ describe("中文句子里的空格", () => {
       }
     }
   }
+
+  it("办法接在句号后面：中文不空格，英文空一格（加电脑时与「线路」里的同一条）", () => {
+    const remedies = sentences.filter((one) => one.includes("中转站可能会"));
+    ok(remedies.length >= 6, String(remedies.length));
+    for (const one of remedies) match(one, /。这条路/);
+    const slowEn = adviceOf([result("dev@a.example.net", "direct", 300)], null, en.cloud.rows, en.cloud.line) ?? "";
+    ok(slowEn.endsWith(`. ${en.cloud.line.remedy.slow}`), slowEn);
+    const stayEn = panelAdviceOf([result("dev@a.example.net", "direct", 60, 3)], "dev@a.example.net", en.cloud.rows, en.cloud.line) ?? "";
+    ok(stayEn.endsWith(`. ${en.cloud.line.remedy.severe}`), stayEn);
+  });
 
   it("全角标点两边、两个汉字之间都没有空格；拉丁字母与汉字之间有", () => {
     for (const sentence of sentences) {
@@ -533,5 +572,41 @@ describe("终端与列表同一个先后；删了一条之后终端怎么画", (
     match(chosen, /if \(result\.ok\) \{\s*setView\(result\.view\);\s*setNote\(null\);\s*const redraw = redrawOf\(result\.view, computer\.ssh\);\s*if \(!redraw\.measure\) show\(redraw\.results, result\.view\);/);
     match(panel, /\.lineChoose\(\{ computerId: computer\.id, address \}\)\s*\.then\(chosen\)/);
     match(panel, /\.lineBack\(\{ computerId: computer\.id \}\)\s*\.then\(chosen\)/);
+  });
+});
+
+describe("「再量一次」", () => {
+  const settings = readFileSync(new URL("./CloudSettings.tsx", import.meta.url), "utf8");
+  const home = "dev@192.168.1.20";
+  const fresh = (): LinesView => viewOf([entry(home, { recorded: false, inUse: true, last: { ...result(home, "direct", 51), measuredAt: NOW - 60_000 } }), entry("dev@10.0.0.7", { last: { ...result("dev@10.0.0.7", "direct", 60), measuredAt: NOW - 60_000 } })]);
+
+  it("点开时：点过就量，哪怕每条都是一分钟前量的；没点过、都新：摆上次的；有一条没量过或旧了：量", () => {
+    strictEqual(measureOnOpen(fresh(), NOW, true), true);
+    strictEqual(measureOnOpen(fresh(), NOW, false), false);
+    strictEqual(measureOnOpen(viewOf([entry(home, { inUse: true })]), NOW, false), true);
+    strictEqual(measureOnOpen(fresh(), NOW + LINE_COMPARE_FRESH_MS, false), true);
+  });
+
+  it("在量的时候点不了：每条一起量的、行头那条单量的都算；不在量就能点", () => {
+    strictEqual(remeasureEnabled(false, false), true);
+    strictEqual(remeasureEnabled(true, false), false);
+    strictEqual(remeasureEnabled(false, true), false);
+  });
+
+  it("接线：行尾常驻（成员、管理员都有，不看身份），点了打开「线路」并请它量", () => {
+    const end = settings.slice(settings.indexOf("label={rows.line}"), settings.indexOf("<LinesPanel "));
+    ok(end.includes('className="pv-btn line cl-row-btn"'));
+    ok(end.includes("disabled={!remeasureEnabled(comparing || asked, line.state.kind === \"measuring\")}"));
+    ok(/onClick=\{\(\) => \{\s*setOpened\("line"\);\s*setAsked\(true\);\s*\}\}/.test(end));
+    ok(!end.includes("viewer ===") && !end.includes("role ==="));
+    ok(settings.includes("const takeAsk = useCallback(() => setAsked(false), []);"));
+  });
+
+  it("终端那一行的词：不稳就说不稳（不再说慢），和行头那一句同一个词", () => {
+    const run = eventsOfResults([result("dev@a.example.net", "direct", 60, 3)]).reduce(measureStep, NO_MEASURE);
+    const times = measureLines(run, null, zh.cloud.line).find((line) => line.kind === "times");
+    strictEqual(times?.kind === "times" ? times.word : null, "不稳");
+    const slow = measureLines(eventsOfResults([result("dev@a.example.net", "direct", 320)]).reduce(measureStep, NO_MEASURE), null, zh.cloud.line).find((line) => line.kind === "times");
+    strictEqual(slow?.kind === "times" ? slow.word : null, "慢");
   });
 });

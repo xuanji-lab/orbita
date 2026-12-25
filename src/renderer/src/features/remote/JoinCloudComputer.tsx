@@ -42,7 +42,7 @@ import { AddressHint, CopyBox, useLocalKey } from "./SetupGuide.tsx";
 import { agentSetupPrompt, connectStepOf, existingComputerOf, type HostKeyConfirmed } from "./setup-guide.ts";
 import type { AskPageState, InviteEnd } from "./ask-orbita.ts";
 import { autoLineStart } from "./line-runs.ts";
-import { askShownOf, joinActionOf } from "./computer-row.ts";
+import { askShownOf, joinActionOf, joinFinishedOf } from "./computer-row.ts";
 import { joinRouteSentenceOf } from "./route-guide.ts";
 import { CopyButton, TailscaleSteps } from "./RouteGuide.tsx";
 import { computerLinks, type ComputerLinks } from "../../../../shared/remote-links.ts";
@@ -87,6 +87,8 @@ export function JoinRow(props: {
   /** 没加完的那台换了一条线路接着加：地址从 from 变成 to */
   onMoved?: (from: string, to: string) => void;
   onDone: (settings: CloudSettings) => void;
+  /** 五环都成立、量线路都停了：这一行换成配好的样子 */
+  onFinished: () => void;
 }) {
   const t = useT();
   const m = t.cloud.join;
@@ -472,7 +474,12 @@ export function JoinRow(props: {
           : null;
   const joining = join !== null && !join.ended;
   const choosing = after !== null && !after.ended;
-  const done = links !== null && links.okCount === 5 && !measuring && !choosing;
+  const done = joinFinishedOf(links, measuring, choosing);
+  const finished = done && props.joined !== null;
+  const { onFinished } = props;
+  useEffect(() => {
+    if (finished) onFinished();
+  }, [finished, onFinished]);
   const working = joining || choosing || (!done && (busy || redeeming || measuring || action === "none"));
   const lines =
     shownSsh === null

@@ -169,7 +169,7 @@ describe("终端：最后一行是固定规则给的建议", () => {
   it("只有一条能用：说它自己；慢的再接一句规则给的办法", () => {
     strictEqual(adviceOf([TS, DEAD], null, rows, m), "走 Tailscale 直连：24 毫秒，10 次都通。");
     const slow = measured("dev@far", "direct", [260, 270, 280, 265, 275, 268, 272, 266, 271, 269]);
-    strictEqual(adviceOf([slow], null, rows, m), `走直连：270 毫秒，10 次都通。 ${m.remedy.slow}`);
+    strictEqual(adviceOf([slow], null, rows, m), `走直连：270 毫秒，10 次都通。${m.remedy.slow}`);
   });
 
   it("一条都不能用、什么都没量：没量成 / 不说", () => {
