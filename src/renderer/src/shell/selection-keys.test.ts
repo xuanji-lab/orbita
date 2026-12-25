@@ -13,7 +13,7 @@ describe("划选浮条的键", () => {
     const { keys, reasons } = selectionKeys({
       quote: { why: null },
       excerpt: { why: "出处不明" },
-      comment: { why: "评论目前只能写在队友的共享会话上。" },
+      comment: { why: "评论目前只能写在同伴的共享会话上。" },
     });
     assert.deepEqual(
       keys.map((key) => [key.name, key.why]),
@@ -21,10 +21,10 @@ describe("划选浮条的键", () => {
         ["copy", null],
         ["quote", null],
         ["excerpt", "出处不明"],
-        ["comment", "评论目前只能写在队友的共享会话上。"],
+        ["comment", "评论目前只能写在同伴的共享会话上。"],
       ],
     );
-    assert.deepEqual(reasons, ["出处不明", "评论目前只能写在队友的共享会话上。"]);
+    assert.deepEqual(reasons, ["出处不明", "评论目前只能写在同伴的共享会话上。"]);
     assert.deepEqual(selectionKeys({ quote: { why: "同一句" }, excerpt: { why: "同一句" } }).reasons, ["同一句"]);
   });
 
