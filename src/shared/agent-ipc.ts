@@ -307,6 +307,8 @@ export const ipcChannels = {
   fsRoots: "fs:roots",
   /** 列一层目录。root 必须是 fs:roots 回过的，dir 必须在 root 之内，否则拒绝——renderer 不是通用文件浏览器 */
   fsList: "fs:list",
+  /** 一个工作区的全部文件，新的在前（`WorkspaceFilesRequest`，files.ts）；根清单主进程按工作区现算 */
+  fsWorkspaceFiles: "fs:workspace-files",
   /** 在 Finder 里显示一个路径（同 root/dir 白名单） */
   fsReveal: "fs:reveal",
   /**
