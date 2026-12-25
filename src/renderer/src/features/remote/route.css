@@ -1,13 +1,11 @@
-/* Tailscale 那几步、邀请里的线路说明与加中转站的几步：字只用 cloud.css 开头那四种 */
+/* Tailscale 那几步与加中转站的几步：字只用 cloud.css 开头那四种 */
 .route-ts-steps,
-.route-invite-note,
 .route-join-note {
   display: grid;
   gap: var(--space-2);
   justify-items: start;
 }
 .route-ts-steps > *,
-.route-invite-note > *,
 .route-join-note > * {
   max-width: 100%;
 }
@@ -45,17 +43,6 @@
   align-items: center;
   gap: var(--space-2);
   justify-self: start;
-}
-.route-fact-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-}
-.route-invite-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
 }
 
 /* 加中转站：整段话与命令照原样换行，不套框 */

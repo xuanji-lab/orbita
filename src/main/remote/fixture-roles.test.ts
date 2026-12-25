@@ -16,7 +16,7 @@ function reachable(probe: CloudProbe): Extract<CloudProbe, { reachable: true }> 
 }
 
 /** gpubox 上「论文写作」那一群人（同伴面板的多页签）：这里只核原来三个人的标记 */
-const PAPER_TEAM = new Set(["Kai", "Lena", "Theo", "Rui", "阿宁", "一个名字特别长的合成测试同伴", "Ines", "Noor"]);
+const PAPER_TEAM = new Set(["Kai", "Lena", "Theo", "Rui", "阿宁", "一个名字特别长的合成测试队友", "Ines", "Noor"]);
 function core<T extends { name: string }>(people: readonly T[]): T[] {
   return people.filter((p) => !PAPER_TEAM.has(p.name));
 }

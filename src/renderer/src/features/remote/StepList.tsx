@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
+import { copyText } from "./setup-guide.ts";
 import type { StepState } from "./step-rows.ts";
 
 export interface StepItem {
@@ -55,4 +57,33 @@ export function StepSay(props: { children: ReactNode; bad?: boolean }) {
 
 export function StepActions(props: { children: ReactNode }) {
   return <div className="cl-step-actions">{props.children}</div>;
+}
+
+export function CopyAction(props: { text: string; label: string; onCopied: () => void }) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      {failed && (
+        <span className="cloud-field-hint" data-bad role="status">
+          {t.cloud.copyFailed}
+        </span>
+      )}
+      <button
+        type="button"
+        className="pv-btn line"
+        data-copy-message
+        data-focus
+        onClick={() =>
+          void copyText((text) => navigator.clipboard.writeText(text), props.text).then((result) => {
+            setFailed(result === "failed");
+            if (result === "copied") props.onCopied();
+          })
+        }
+      >
+        <Icon name="copy" size={14} strokeWidth={1.8} />
+        {props.label}
+      </button>
+    </>
+  );
 }

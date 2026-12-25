@@ -1,22 +1,18 @@
-/**
- * 指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），每一个都写上：同事的 ssh 先拿到哪一种都对得上。
- * 加公钥前要再确认一次：拿着这把钥的人将能看到这个账号下的一切。
- *
- * 每打开一次就在互联电脑上开一份新的一次性邀请（24 小时），码只进这一次的消息，关掉就再也看不到；关上时消息一次都没复制过，
- * 这份邀请没人收到，撤掉。带码时没人会发回公钥，贴公钥的框收在一个按钮后面，只留给对方是旧版 Orbita 的时候。
- * 那边的助手做不了（探测里没有 invites）或者没开成：照旧给不带码的邀请，说一句为什么；同事把公钥发回来贴在下面。
- */
-import { useEffect, useRef, useState } from "react";
-import type { CloudAuthorizeKeyResult, CloudComputer, CloudInvite, CloudProbe, CloudRoute } from "@shared/remote-setup";
+/** 指纹由主进程经已有的连接从互联电脑上读（不做未认证的扫描），每一个都写上：队友的 ssh 先拿到哪一种都对得上。 */
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CloudComputer, CloudInvite, CloudProbe, CloudRoute } from "@shared/remote-setup";
 import { parsePublicKey } from "@shared/remote-setup";
 import { api } from "../../api";
 import { Icon } from "../../shell/Icon";
 import { useT } from "../../locale.ts";
-import { CopyBox, Disclosure, Note } from "./SetupGuide.tsx";
 import { keySummary } from "./setup-guide.ts";
-import { invitesAfterUnsentWithdraw, unsentInviteOf, type CloudViewer } from "./cloud-view.ts";
+import { type CloudViewer } from "./cloud-view.ts";
 import { inviteAddressOf, inviteOtherLinesOf, inviteRouteNoteOf, tailscaleStepsText, type InviteRouteNote } from "./route-guide.ts";
 import { CopyButton } from "./RouteGuide.tsx";
+import { CopyAction, StepActions, StepSay } from "./StepList.tsx";
+import { scrollerOf, spanOf } from "./CardWall.tsx";
+import { revealScrollOf } from "./card-wall.ts";
+import { inviteBlockOf, inviteOpening, inviteOutcomeOf, type InviteCode, type InviteKeyState, type InviteOpening, type InviteOutcome } from "./invite-block.ts";
 
 export function InviteSheet(props: {
   computer: CloudComputer;
@@ -38,59 +34,27 @@ export function InviteSheet(props: {
   const [pastedPrivate, setPastedPrivate] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [outcome, setOutcome] = useState<CloudAuthorizeKeyResult | null>(null);
+  const [outcome, setOutcome] = useState<InviteOutcome | null>(null);
   const supported = props.probe.invites !== undefined;
-  const [code, setCode] = useState<{ s: "making" } | { s: "ok"; code: string } | { s: "none"; why: "unsupported" | "failed" }>(
-    supported ? { s: "making" } : { s: "none", why: "unsupported" },
-  );
-  const [manualOpen, setManualOpen] = useState(false);
-  const onInvitesRef = useRef(props.onInvites);
-  onInvitesRef.current = props.onInvites;
-  const made = useRef(false);
-  const live = useRef(true);
-  const invite = useRef<CloudInvite | null>(null);
-  const copied = useRef(false);
+  const [code, setCode] = useState<InviteCode>(supported ? { s: "making" } : { s: "none", why: "unsupported" });
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const blockRef = useRef<HTMLDivElement>(null);
+  const sayRef = useRef<HTMLParagraphElement>(null);
   const computerId = computer.id;
-  const withdrawUnsent = (): void => {
-    const id = unsentInviteOf({ invite: invite.current, copied: copied.current });
-    if (id === null) return;
-    invite.current = null;
-    api.remoteSetup
-      .inviteWithdraw({ computerId, inviteId: id })
-      .then((result) => {
-        const next = invitesAfterUnsentWithdraw(result);
-        if (next !== null) onInvitesRef.current(next);
-      })
-      .catch(() => undefined);
-  };
-  const withdrawRef = useRef(withdrawUnsent);
-  withdrawRef.current = withdrawUnsent;
+  const deps = useRef({
+    create: () => api.remoteSetup.inviteCreate({ computerId }),
+    withdraw: (inviteId: string) => api.remoteSetup.inviteWithdraw({ computerId, inviteId }),
+    onInvites: props.onInvites,
+    onCode: setCode,
+  });
+  deps.current.onInvites = props.onInvites;
+  const opening = useRef<InviteOpening | null>(null);
+  opening.current ??= inviteOpening(supported, () => deps.current);
   useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-      withdrawRef.current();
-    };
+    const current = opening.current;
+    current?.mount();
+    return () => current?.unmount();
   }, []);
-  useEffect(() => {
-    // StrictMode 下 effect 会跑两遍：一次打开只开一份
-    if (!supported || made.current) return;
-    made.current = true;
-    api.remoteSetup
-      .inviteCreate({ computerId })
-      .then((result) => {
-        if (!result.ok) {
-          setCode({ s: "none", why: result.failure === "unsupported" ? "unsupported" : "failed" });
-          return;
-        }
-        invite.current = result.invite;
-        onInvitesRef.current(result.invites);
-        // 还没开成窗就关了：谁都没看到这个码
-        if (!live.current) withdrawRef.current();
-        else setCode({ s: "ok", code: result.code });
-      })
-      .catch(() => setCode({ s: "none", why: "failed" }));
-  }, [computerId, supported]);
 
   useEffect(() => {
     let live = true;
@@ -106,6 +70,26 @@ export function InviteSheet(props: {
 
   const parsed = keyText.trim() === "" ? null : parsePublicKey(keyText);
   const valid = parsed !== null && parsed.ok ? parsed : null;
+  const keyState: InviteKeyState = pastedPrivate ? "private" : valid !== null ? "valid" : parsed === null || (!parsed.ok && parsed.problem === "empty") ? "empty" : "bad";
+  const view = inviteBlockOf({ code, fingerprintsRead: fingerprints !== undefined, pasteOpen, key: keyState, confirming, busy, outcome });
+
+  useLayoutEffect(() => {
+    const block = blockRef.current;
+    if (block === null) return;
+    // 卡按内容重新占行要等一帧，量好了再滚
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const scroller = scrollerOf(block);
+        const say = sayRef.current;
+        if (scroller === null || say === null || !block.isConnected) return;
+        const last = block.lastElementChild;
+        const delta = revealScrollOf(spanOf(scroller), { top: block.getBoundingClientRect().top, bottom: spanOf(say).bottom }, last === null ? null : spanOf(last));
+        if (delta !== 0) scroller.scrollTop += delta;
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [view.message, view.paste, view.confirm !== null, view.outcome]);
+
   const onKeyInput = (next: string): void => {
     setOutcome(null);
     setConfirming(false);
@@ -125,114 +109,105 @@ export function InviteSheet(props: {
     api.remoteSetup
       .authorizeKey({ computerId: computer.id, key: valid.line })
       .then((result) => {
-        setOutcome(result);
+        setOutcome(inviteOutcomeOf(result));
         setConfirming(false);
         if (result.ok) setKeyText("");
       })
-      .catch((cause: unknown) => setOutcome({ ok: false, failure: "invalid", detail: cause instanceof Error ? cause.message : String(cause) }))
+      .catch(() => setOutcome("invalid"))
       .finally(() => setBusy(false));
   };
   const summary = valid === null ? null : keySummary(valid);
   const address = inviteAddressOf(computer.ssh, props.route);
   const otherLines = inviteOtherLinesOf(props.probe.lines, address);
   const note = inviteRouteNoteOf(props.route, address, props.viewer);
+  const say =
+    view.say === "reading" ? v.fingerprintReading(computer.name) : view.say === "making" ? v.making : view.say === "key" ? v.codeKey(computer.name) : v.noCode[view.say];
+  const markCopied = (): void => opening.current?.copied();
+  const message = fingerprints === undefined ? "" : v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null, otherLines);
 
   return (
-    <div className="cloud-editor cloud-invite" data-computer={computer.id}>
-      <div className="cloud-editor-title cloud-title">{v.title(computer.name)}</div>
-      <div className="cloud-field">
-        <p>{v.messageLabel}</p>
-        {fingerprints === undefined || code.s === "making" ? (
-          <span className="cloud-field-hint" role="status">
-            {fingerprints === undefined ? v.fingerprintReading(computer.name) : v.making}
-          </span>
-        ) : (
-          <>
-            <div className="cloud-invite-message" onCopy={() => (copied.current = true)}>
-              <CopyBox
-                text={v.message(computer.name, address, fingerprints, props.route?.kind ?? null, code.s === "ok" ? code.code : null, otherLines)}
-                prose
-                onCopied={() => (copied.current = true)}
-              />
-            </div>
-            {code.s === "ok" ? (
-              <div data-invite-code="ok">
-                <Note tone="warn">{v.codeKey}</Note>
-              </div>
-            ) : (
-              <span className="cloud-field-hint" data-invite-code={code.why}>
-                {v.noCode[code.why]}
-              </span>
-            )}
-            {note !== null && <InviteRouteLine note={note} computer={computer.name} address={address} managerNames={props.managerNames} onRoute={props.onRoute} />}
-            {fingerprints.length === 0 && <span className="cloud-field-hint">{v.fingerprintMissing}</span>}
-          </>
-        )}
-      </div>
-      {code.s === "ok" && (
-        <Disclosure open={manualOpen} onToggle={() => setManualOpen((open) => !open)}>
-          {v.oldOrbita}
-        </Disclosure>
-      )}
-      {(code.s === "none" || manualOpen) && (
+    <div className="cl-invite" data-computer={computer.id} ref={blockRef}>
+      <p
+        className="cl-step-say"
+        ref={sayRef}
+        role={view.message ? undefined : "status"}
+        data-invite-code={code.s === "ok" ? "ok" : code.s === "none" ? code.why : undefined}
+      >
+        {say}
+      </p>
+      {view.message && fingerprints !== undefined && (
         <>
-          <label className="cloud-field">
-            <span>{v.pasteLabel}</span>
-            <textarea
-              className="pv-input cloud-key-paste"
-              value={keyText}
-              rows={3}
-              spellCheck={false}
-              placeholder={g.keyPlaceholder}
-              aria-invalid={pastedPrivate || (parsed !== null && !parsed.ok) ? true : undefined}
-              onChange={(event) => onKeyInput(event.target.value)}
-            />
-            {pastedPrivate ? (
-              <span className="cloud-field-hint" data-bad role="alert" data-problem="private-key">
-                {g.keyProblem["private-key"]}
-              </span>
-            ) : parsed === null || parsed.ok ? null : parsed.problem === "empty" ? null : (
-              <span className="cloud-field-hint" data-bad role="alert" data-problem={parsed.problem}>
-                {g.keyProblem[parsed.problem]}
-              </span>
-            )}
-            {valid !== null && valid.commentDropped && <span className="cloud-field-hint">{g.commentDropped}</span>}
-          </label>
-          {confirming && summary !== null ? (
-            <div className="cloud-confirm" role="alert" data-step="confirm">
-              <Note tone="warn">{v.confirmWho(computer.name, props.probe.home)}</Note>
-              <p className="cloud-secondary">{v.confirmKey(summary.type, summary.comment)}</p>
-              <span className="cloud-actions">
-                <button type="button" className="pv-btn accent" disabled={busy} onClick={add}>
-                  {busy && <Icon name="loader-circle" size={14} spin />}
-                  {v.confirm}
-                </button>
-                <button type="button" className="pv-btn line" disabled={busy} onClick={() => setConfirming(false)}>
-                  {t.cloud.cancel}
-                </button>
-              </span>
-            </div>
-          ) : (
-            <span className="cloud-actions">
-              <button type="button" className="pv-btn accent" disabled={valid === null} onClick={() => setConfirming(true)}>
-                {v.add}
-              </button>
+          <p className="cl-step-say relay-text" data-invite-message onCopy={markCopied}>
+            {message}
+          </p>
+          {fingerprints.length === 0 && <StepSay>{v.fingerprintMissing}</StepSay>}
+          {note !== null && <InviteRouteLine note={note} computer={computer.name} address={address} managerNames={props.managerNames} onRoute={props.onRoute} />}
+        </>
+      )}
+      <StepActions>
+        {view.pasteToggle !== null && (
+          <button type="button" className="pv-btn line" data-paste-toggle aria-expanded={view.pasteToggle === "hide"} onClick={() => setPasteOpen((open) => !open)}>
+            {view.pasteToggle === "show" ? v.pasteShow : v.pasteHide}
+          </button>
+        )}
+        <span className="cl-invite-main">
+          {view.message && <CopyAction text={message} label={t.cloud.relaySteps.action.copyMessage} onCopied={markCopied} />}
+          <button type="button" className="pv-btn line" data-invite-close onClick={props.onClose}>
+            {v.close}
+          </button>
+        </span>
+      </StepActions>
+      {view.paste && (
+        <>
+          <textarea
+            className="pv-input cloud-key-paste"
+            value={keyText}
+            rows={3}
+            spellCheck={false}
+            aria-label={v.pasteLabel}
+            placeholder={g.keyPlaceholder}
+            aria-invalid={keyState === "private" || keyState === "bad" ? true : undefined}
+            onChange={(event) => onKeyInput(event.target.value)}
+          />
+          {pastedPrivate ? (
+            <span className="cloud-field-hint" data-bad role="alert" data-problem="private-key">
+              {g.keyProblem["private-key"]}
+            </span>
+          ) : parsed === null || parsed.ok || parsed.problem === "empty" ? null : (
+            <span className="cloud-field-hint" data-bad role="alert" data-problem={parsed.problem}>
+              {g.keyProblem[parsed.problem]}
             </span>
           )}
-          {outcome !== null && (
-            <div data-outcome={outcome.ok ? (outcome.added ? "added" : "already") : outcome.failure}>
-              <Note tone={outcome.ok ? "ok" : "bad"} role="status">
-                {outcome.ok ? (outcome.added ? v.added : v.already(computer.name)) : v.failed[outcome.failure](computer.name)}
-              </Note>
+          {valid !== null && valid.commentDropped && <span className="cloud-field-hint">{g.commentDropped}</span>}
+          {view.add !== null && (
+            <StepActions>
+              <button type="button" className="pv-btn line" data-invite-add disabled={!view.add.enabled} onClick={() => setConfirming(true)}>
+                {v.add}
+              </button>
+            </StepActions>
+          )}
+          {view.confirm !== null && summary !== null && (
+            <div className="cl-invite-confirm" role="alert" data-step="confirm">
+              <StepSay>{v.confirmWho(computer.name, props.probe.home)}</StepSay>
+              <StepSay>{v.confirmKey(summary.type, summary.comment)}</StepSay>
+              <StepActions>
+                <button type="button" className="pv-btn line" data-invite-confirm disabled={view.confirm.busy} onClick={add}>
+                  {view.confirm.busy && <Icon name="loader-circle" size={14} spin />}
+                  {v.confirm}
+                </button>
+                <button type="button" className="pv-btn line" disabled={view.confirm.busy} onClick={() => setConfirming(false)}>
+                  {t.cloud.cancel}
+                </button>
+              </StepActions>
             </div>
+          )}
+          {view.outcome !== null && (
+            <p className="cl-step-say" role="status" data-outcome={view.outcome}>
+              {view.outcome === "added" ? v.added : view.outcome === "already" ? v.already(computer.name) : v.failed[view.outcome](computer.name)}
+            </p>
           )}
         </>
       )}
-      <div className="cloud-editor-foot">
-        <button type="button" className="pv-btn line" onClick={props.onClose}>
-          {v.close}
-        </button>
-      </div>
     </div>
   );
 }
@@ -241,35 +216,37 @@ function InviteRouteLine(props: { note: Exclude<InviteRouteNote, null>; computer
   const r = useT().cloud.route;
   const { note } = props;
   const link = (label: string) => (
-    <button type="button" className="pv-btn line route-fact-link" onClick={props.onRoute}>
+    <button type="button" className="pv-btn line" data-route-link onClick={props.onRoute}>
       {label}
-      <Icon name="chevron-right" size={14} strokeWidth={1.8} />
     </button>
   );
   if (note.kind === "relay") {
     return (
-      <div className="route-invite-note" data-note="relay">
-        <p className="cloud-secondary">{r.inviteRelay(props.computer)}</p>
-      </div>
+      <p className="cl-step-say" data-note="relay">
+        {r.inviteRelay(props.computer)}
+      </p>
     );
   }
   if (note.kind === "tailscale") {
     return (
-      <div className="route-invite-note" data-note="tailscale">
-        <p className="cloud-secondary">{r.inviteTailscale(props.computer)}</p>
-        <span className="route-invite-actions">
+      <>
+        <p className="cl-step-say" data-note="tailscale">
+          {r.inviteTailscale(props.computer)}
+        </p>
+        <StepActions>
           <CopyButton text={tailscaleStepsText(r, props.computer, props.address)} label={r.copySteps} />
           {link(r.seeSteps)}
-        </span>
-      </div>
+        </StepActions>
+      </>
     );
   }
   return (
-    <div className="route-invite-note" data-note="private" role="alert">
-      <Note tone="warn" quiet>
+    <>
+      <p className="cl-step-say" data-note="private" role="alert">
         {r.invitePrivate(note.address)}
-      </Note>
-      {note.pick ? link(r.pickRoute) : props.managerNames !== "" && <p className="cloud-secondary">{r.askManager(props.managerNames)}</p>}
-    </div>
+      </p>
+      {!note.pick && props.managerNames !== "" && <StepSay>{r.askManager(props.managerNames)}</StepSay>}
+      {note.pick && <StepActions>{link(r.pickRoute)}</StepActions>}
+    </>
   );
 }
