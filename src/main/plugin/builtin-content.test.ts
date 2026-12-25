@@ -340,8 +340,10 @@ describe("内置插件 docs-slides", () => {
     const slides = scanned.skills.find((skill) => skill.slug === "slides");
     assert.match(slides?.description ?? "", /BEFORE the first slides_create/);
     assert.match(slides?.description ?? "", /presentation|slides|deck|PPT/i);
+    assert.match(slides?.description ?? "", /alignment surface/);
     const docs = scanned.skills.find((skill) => skill.slug === "docs");
     assert.match(docs?.description ?? "", /BEFORE the first doc_open/);
+    assert.match(docs?.description ?? "", /alignment surface/);
   });
 
   // 版式清单与主题清单的真源在代码里（工具与版式生成都读它）；技能里是给模型读的那一份，两边不许分叉

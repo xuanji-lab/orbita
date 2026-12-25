@@ -133,8 +133,9 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
     name: "slides_create",
     label: "slides_create",
     description:
-      "Create a presentation (<name>.slides.json) and open it in the right panel; it starts empty — fill it with slides_write. " +
-      "Use it, not markdown or html files, whenever the user wants a presentation / slides / a deck / a PPT / a talk. Pick a theme that fits the topic. " +
+      "Create a presentation and open it in the right panel; fill it with slides_write. Use it for decks / PPT / talks; pick a theme. " +
+      "Slides are an alignment surface for reviewing plans, outlines and decisions page by page. Offer slides in one sentence; never create unrequested decks or preempt Q&A. " +
+      "After changes, point to what to review; do not paste the full deck. " +
       SKILL_HINT,
     parameters: {
       type: "object",
@@ -181,6 +182,7 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
       return ok(
         `Created ${target} (${aspect}, canvas ${canvas.w}×${canvas.h}, theme ${themeId} — ${THEME_BLURBS[themeId]?.en ?? ""}, 0 slides) and opened it in the right panel.\n` +
           "Next: fill it with slides_write (slides:[{layout:\"cover\", slots:{...}}, {layout:\"bullets\", slots:{...}}, …] — pictures go in slots.image, no separate insert step needed).\n" +
+          "For an alignment deck, keep it open and tell the user which structure to confirm; do not just give a path.\n" +
           LAYOUT_NAMES_LINE,
         { ...openDetails(target, true), card },
       );
@@ -284,7 +286,8 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
       const notes = [...result.warnings, ...issues, ...missing];
       return ok(
         `Wrote slide(s) ${result.pages.join(", ")}; the deck now has ${deck.slides.length} slide(s).` +
-          (notes.length > 0 ? `\nWarnings (fix by rewriting the slide shorter / splitting it, not by shrinking text):\n${notes.join("\n")}` : ""),
+          (notes.length > 0 ? `\nWarnings (fix by rewriting the slide shorter / splitting it, not by shrinking text):\n${notes.join("\n")}` : "") +
+          "\nFor an alignment deck, leave it open and ask for the user's corrections before treating it as final; refer to its clickable card by name.",
         openDetails(path, false),
       );
     },
@@ -476,7 +479,8 @@ export function createSlidesTools(broker: RequestBroker, sessionId: string, opti
         title: basename(outcome.path),
         subtitle: `${format === "pptx-basic" ? "PPTX 通用字体" : format.toUpperCase()} · ${outcome.pages} 页 · ${Math.max(1, Math.round(outcome.bytes / 1024))} KB`,
       };
-      return ok(`Exported ${format} to ${outcome.path} (${outcome.pages} page(s), ${outcome.bytes} bytes).`, { card });
+      return ok(`Exported ${format} to ${outcome.path} (${outcome.pages} page(s), ${outcome.bytes} bytes). ` +
+        "Refer to the exported file by name and its clickable card in your response, not only by path.", { card });
     },
   };
 

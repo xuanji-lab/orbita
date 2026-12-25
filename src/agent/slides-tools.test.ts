@@ -49,6 +49,10 @@ describe("slides tools", () => {
     const total = Object.values(tools).reduce((sum, tool) => sum + tool.description.length, 0);
     assert.equal(total <= 1800, true, `slides 六个工具的描述合计 ${total} 字符，超了——细则写进 slides 技能，不写进描述`);
     for (const tool of Object.values(tools)) assert.doesNotMatch(tool.description, /DESIGN RULES|1280×720/);
+    const description = tools["slides_create"]?.description ?? "";
+    assert.match(description, /alignment surface/);
+    assert.match(description, /never create unrequested decks or preempt Q&A/);
+    assert.match(description, /do not paste the full deck/);
   });
 
   it("create：落盘 0 页、details 带 openPanel(force) 与 card", async () => {
