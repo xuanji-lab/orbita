@@ -1629,10 +1629,11 @@ export const en = {
     galaxyTurntable: "Drag sideways to spin the galaxy",
     galaxyTurntableInfo: (azimuth: number) =>
       `Drag left or right on empty space to turn the galaxy round its vertical axis (now at ${azimuth}°); drag up or down to tilt it. Double-click empty space to go back to 40° · 0°. Turn this off to tilt only.`,
-    /** The "Guide" tab: one line of intro + "Start from the top", then the whole chapter list */
-    guideLead: "One research project from start to finish — what Orbita can do. Pick any chapter below to jump straight to it.",
+    guideTourLabel: "Full tour",
+    guideTour: "One project, start to finish",
+    guideLead: "See what Orbita can do for you",
     guideStart: "Start from the top",
-    guideSeen: "Seen · watch again any time",
+    guideSeen: "Seen, watch again any time",
     guideUnseen: "Not finished yet",
     guideChapterOpen: (name: string) => `Open: ${name}`,
     experimentalLead:
@@ -2206,7 +2207,6 @@ export const en = {
     stepDone: (n: number) => `Step ${n}, done`,
     // 步骤 1：来源
     stepSources: "Sources",
-    readOnly: "Read-only",
     readOnlyTip: "Other apps' files are never changed · orbita only reads them",
     tickToScan: "Tick a source to scan it",
     scanning: "Scanning…",
@@ -2215,7 +2215,6 @@ export const en = {
     tickAllFound: "Tick all found",
     checkingSources: "Checking this Mac…",
     checkSourcesFailed: "Couldn't check for sources:",
-    paths: (n: number) => (n === 1 ? "1 path" : `${n} paths`),
     pathsNote:
       "Scan reads only these paths. It also checks whether each session's project folder still exists, to decide where the session goes.",
     pathsReadFor: (label: string) => `Paths read for ${label}`,
@@ -2225,8 +2224,7 @@ export const en = {
     notScanned: "Not scanned",
     nothingNew: "Nothing new",
     // 步骤 1 · 自定义路径（自动定位漏掉的散落目录手动补上）
-    customRootsNote:
-      "Missed a data folder — a backup, a renamed copy? Point orbita at it · checked for that source's chat history, then scanned like the found ones",
+    customRootsNote: "For a folder the list missed, such as a backup or a renamed copy · checked for that source's chat history first",
     customRootsSourceLabel: "Which source the folder belongs to",
     customRootsPathLabel: "Data folder path",
     customRootsPathPlaceholder: "Paste a data folder path",
@@ -2245,28 +2243,19 @@ export const en = {
     // 步骤 2：会话
     stepSessions: "Sessions",
     rangeTip: "Show sessions updated within",
-    archivedListedTip: "Archived sessions are listed · click to hide them",
-    archivedHiddenTip: "Archived sessions are hidden · click to list them",
-    includeArchived: "Include archived",
     dataRootsAll: "All data folders",
     dataRootsSome: (shown: number, total: number) => `${shown} of ${total} data folders`,
     dataRootsTip:
       "A product's stable and dev builds can each keep a data folder (~/.claude, ~/.claude-work…) · untick one to leave out the sessions found only there",
     dataRootOnlyHere: (n: number) => `${n} only here`,
-    sessionsCaption: "Grouped by folder · one destination per folder",
     readingSessions: "Reading session lists…",
     scanFailed: "Scan failed:",
     nothingToImport: "Nothing new to import",
     noSessionsMatch: "No sessions match the filters",
-    colFolder: "Folder",
-    colSelected: "Selected",
-    colGoesTo: "Goes to",
-    colAvailableIn: "Available in",
     clearAll: "Clear all",
     selectAll: "Select all",
     collapse: "Collapse",
     expand: "Expand",
-    ofTotal: (total: number) => ` of ${total}`,
     changedLabel: "Bring over new messages in sessions imported before",
     updatedSinceImport: "Updated since import",
     sameSession: "Same session",
@@ -2301,7 +2290,6 @@ export const en = {
     // 三步清单（①配置服务商 → ②选家务活模型 → ③检查）：未完成的步是可点的跳转
     greetingStepProvider: "Set up a provider",
     greetingStepChore: "Pick a chore model",
-    greetingStepLockedTip: "Needs a provider first",
     greetingAsking: (model: string, sessions: string) => `Asking ${model} about ${sessions}…`,
     theModel: "the model",
     greetingResult: (checked: number, asked: number, model: string, leftOut: number) =>
@@ -2309,7 +2297,6 @@ export const en = {
     greetingFailed: "The check failed:",
     greetingNeedsProvider: "Needs a provider — set one up first",
     greetingPickChore: "Pick a chore model in General settings first",
-    greetingOpenSettings: "Open General",
     greetingNothing: "No session has just one message from you, so there's nothing to check",
     greetingUsesChore: (sessions: string, modelId: string) =>
       `Looks at the ${sessions} where you sent one message · uses ${modelId} (your chore model) and your quota`,
@@ -2340,7 +2327,6 @@ export const en = {
       "unsupported-format": "Format not supported yet",
       "no-reply": "Never got a reply",
     },
-    setUpProviders: "Set up providers",
     hide: "Hide",
     details: "Details",
     review: "Review",
@@ -2348,13 +2334,11 @@ export const en = {
     andMore: (n: number) => `… and ${n} more`,
     // 步骤 3：技能
     stepSkills: "Skills",
-    aboutSkills: "About importing skills",
     aboutSkillsBody:
       "Names already in orbita are left alone · a name found in two folders comes from the first one listed",
     skillModeAria: "How skills come over",
     copy: "Copy",
     link: "Link",
-    skillsCaption: "Grouped by skills folder · one scope per folder",
     noSkillsInSources: "No skills in the ticked sources",
     importSkillsFrom: (label: string) => `Import skills from ${label}`,
     scopeTip: "Which sessions can use these skills",
@@ -2375,9 +2359,7 @@ export const en = {
     scopeOffHint: "Added, enable later in Skills",
     // 步骤 4：MCP
     stepMcp: "MCP servers",
-    addedOff: "Added off",
     addedOffTip: "Added switched off · turn each on in MCP servers when you need it",
-    mcpCaption: "One row per server name",
     noMcpInSources: "No MCP servers in the ticked sources",
     importItem: (name: string) => `Import ${name}`,
     headersTip: "Its headers come over as they are, keys included",
@@ -2396,7 +2378,6 @@ export const en = {
     importingList: (list: string) => `Importing ${list}…`,
     copying: "Copying",
     copyingTip: "Copying session files into orbita · large histories take a minute",
-    importFailed: "Import failed",
     subSessionsTip: (n: number) =>
       n === 1 ? "1 sub-session comes with its parent" : `${n} sub-sessions come with their parents`,
     newWorkspacesTip: "Folders that aren't a workspace here yet become new workspaces",
@@ -2420,6 +2401,29 @@ export const en = {
     retryTip: (error: string) => `${error} · import again to retry`,
     skillsFailed: (n: number) => `${plural(n, "skill")} didn't come over`,
     mcpFailed: (n: number) => `${plural(n, "MCP server")} didn't come over`,
+    stepsLabel: "Steps",
+    stepSourcesNeed: "Tick the apps to read below",
+    stepSourcesTicked: (names: string) => `Will read ${names}; their files stay untouched`,
+    stepSourcesDone: (names: string) => `Scanned ${names}`,
+    stepSessionsNeed: "Listed by folder after the scan",
+    stepSkillsNeed: "Listed by skill folder after the scan",
+    stepMcpNeed: "One row per server after the scan",
+    stepImportNeed: "Scan first, then tick what to bring over",
+    sessionsPicked: (picked: number, total: number) => `${picked} of ${plural(total, "session")} selected`,
+    skillsPicked: (picked: number, total: number) => `${picked} of ${plural(total, "skill")} selected`,
+    mcpPicked: (picked: number, total: number) => `${picked} of ${plural(total, "server")} selected · added switched off`,
+    groupPicked: (picked: number, total: number) => `${picked} of ${total} selected`,
+    subSessionCount: (n: number) => plural(n, "sub-session"),
+    importFailedWith: (message: string) => `Import failed: ${message}`,
+    showSources: "Show sources",
+    hideSources: "Hide sources",
+    customRootsTitle: "Add a data folder",
+    rangeRow: "Time range",
+    archivedRow: "List archived sessions",
+    dataRootsRow: "Data folders",
+    greetingNeedsBoth: "Needs a provider and a chore model first",
+    greetingNeedsChore: "Needs a chore model first",
+    skillModeRow: "How skills come over",
   },
 
   chat: {
@@ -3975,10 +3979,6 @@ export const en = {
 
   /* ---------- 设置 › LaTeX 论文（preflight 自查） ---------- */
   latexSettings: {
-    title: "LaTeX papers",
-    intro: (platform: string) =>
-      `Compile, preview the PDF, jump between source and PDF, verify citations, export to Word. This machine was checked once when the feature was turned on (${platform}). Compile on save is a per-project switch in the project's ⋮ menu.`,
-    platformWindows: "Windows",
     checks: "Environment check",
     latexmk: "latexmk compiler",
     synctex: "synctex (source ↔ PDF)",
@@ -3995,17 +3995,22 @@ export const en = {
     repair: (id: string) => `Ask the agent to fix ${id}`,
     repairPrompt: (id: string) =>
       `Please check and fix the ${id} part of my LaTeX toolchain. Probe first, then fix; ask me before installing anything (MacTeX, MiKTeX, TeX Live), and only write inside directories I confirm.`,
+    repairShort: "Ask the agent",
     repairing: "Opening a task…",
-    repairFailed:
-      "Couldn't open the task in time — the message was not sent. Click the wrench again.",
+    repairFailed: "Couldn't open the task in time — the message was not sent. Click Ask the agent again.",
     config: "Configuration",
     latexmkPath: "latexmk path",
     latexmkNotFound: "Not found (you can point at it explicitly)",
     latexmkSource: (bin: string, source: string) => `${bin} (${source})`,
     locate: "Choose location…",
+    saveCompile: "Compile on save",
+    saveCompileInfo: "A per-project switch, in the project's ⋮ menu",
+    cnTemplateName: "Chinese template",
     cnTemplate:
       "School templates cannot be imported yet — start with ctexart, and pick xelatex (or latexmk · xelatex) in the compile bar's recipe menu.",
-    promptTitle: "System prompt sent to the agent when repairing (read-only, can be overridden per project)",
+    promptLabel: "Repair",
+    promptName: "System prompt for the agent",
+    promptInfo: "Read-only, can be overridden per project",
     promptMac:
       "You are fixing the user's LaTeX toolchain (macOS). Run the platform checklist first: latexmk / synctex / chktex / pandoc. If synctex is missing and TinyTeX is an older year release, do not run tlmgr install (cross-release installs are refused) — guide the user to MacTeX instead. Ask before installing anything. Only write inside directories the user confirmed.",
     promptWin:

@@ -1,3 +1,5 @@
+import { Icon } from "../../shell/Icon";
+
 /**
  * 设置面的两个行原语（`.set-group` / `.set-row` 语言）。
  *
@@ -41,10 +43,12 @@ export function SettingRow(props: {
   below?: React.ReactNode;
   /** 挂在整行上（迁移页三步清单跳过来时滚动 / 高亮 / 聚焦用） */
   rowRef?: React.Ref<HTMLDivElement>;
+  /** 追加在 `.set-row` 后面的类（迁移页的子行缩进用） */
+  className?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="set-row" ref={props.rowRef}>
+    <div className={props.className === undefined ? "set-row" : `set-row ${props.className}`} ref={props.rowRef}>
       <span className="set-row-head">
         <span className="set-row-name">{props.name}</span>
         {props.info !== undefined && <span className="set-row-desc">{props.info}</span>}
@@ -53,5 +57,15 @@ export function SettingRow(props: {
       <div className="set-row-ctl">{props.children}</div>
       {props.below}
     </div>
+  );
+}
+
+/** 出错的那一句：说明的字样，前面一枚警示色的三角——颜色只给图标，不多一种字样 */
+export function AlertText(props: { children: React.ReactNode }) {
+  return (
+    <span className="set-row-alert" role="alert">
+      <Icon name="triangle-alert" size={12} strokeWidth={1.8} />
+      <span>{props.children}</span>
+    </span>
   );
 }

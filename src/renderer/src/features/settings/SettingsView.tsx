@@ -229,7 +229,7 @@ export function SettingsView(props: {
           )}
         </div>
       ) : props.tab === "guide" ? (
-        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
+        <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
           <GuideSettings seen={props.settings.onboardingSeen === true} onOpen={props.onOpenOnboarding} />
         </div>
       ) : props.tab === "plugins" ? (

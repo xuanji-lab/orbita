@@ -24,7 +24,10 @@ describe("设置页签：新手引导是「通用」之后的独立一页", () =
 
   test("页签文案齐：从头看 / 已看过 · 可随时重看（中英）", () => {
     assert.equal(zh.settings.guideStart, "从头看");
-    assert.equal(zh.settings.guideSeen, "已看过 · 可随时重看");
+    // 说明一行是「看 Orbita 能帮你做什么 · 已看过，可随时重看」：后半句里不再有 ·，免得一行两个点
+    assert.equal(zh.settings.guideSeen, "已看过，可随时重看");
+    assert.ok(!en.settings.guideSeen.includes("·"));
+    assert.equal(zh.settings.guideTour, "一个课题从头走到尾");
     assert.ok(en.settings.guideStart !== "" && en.settings.guideSeen !== "");
     assert.ok(zh.settings.guideChapterOpen("开始").includes("开始"));
   });

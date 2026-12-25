@@ -3,28 +3,21 @@
  * 开功能时先把这台机器验一遍，缺什么、怎么修、交给 agent 修时用什么提示词，都在面板里）。
  *
  * checklist 全部走真实探测（latex:probe / latex:env-check），不是写死的状态；
- * 「让 agent 装/修」把修复指令交给会话（App 的 repairLatex），不在面板里自己装。
+ * 「交给智能体」把修复指令交给会话（App 的 repairLatex），不在面板里自己装。
  *
- * 2026-11-27 三处修正（Windows 实拍 + 用户裁决）：
- * - **行一律走 SettingRow**：原来三行是「标签 + 说明 + 按钮」塞进两列网格，第三个子元素
- *   换到第二行第一列——「latexmk 路径」的文件夹按钮因此掉在标签下方（1600 宽全幅也一样，
- *   不是挤的）；控件列由 `.set-row-ctl` 承担，按钮回到行尾；
- * - **删掉「保存即编译」这一行**：它是项目级开关，住在项目 ⋮ 菜单里；设置页没有「当前项目」
- *   这个上下文，做成开关也是错的层级。存在的提示并进顶部那句说明；
- * - **「中文模板」不再长得像设置项**：它不是开关，是「学校模板还不能导入」这个事实，
- *   改成一段说明文字；不再画行线与右侧值；
- * - **文案进 messages**：这一页原来整页写死中文（切英文界面不变），现在按语言取。
+ * 版式与通用 / 浏览器 / 语音同一套两栏行（.set-page）：页名由顶栏给，不再自带标题；
+ * 每一项都是 SettingRow——名字（带状态图标）+ 下面一行探测结果，缺的那一行行尾一个「交给智能体」。
  */
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { useT } from "../../locale.ts";
 import { Icon } from "../../shell/Icon";
-import { PanelIconButton } from "../../shell/RightPanel";
-import { SettingGroup } from "./SettingRow";
+import { PanelButton } from "../../shell/RightPanel";
+import { AlertText, SettingGroup, SettingRow } from "./SettingRow";
 import { envRowsOf, type EnvRowTexts } from "./latex-settings-rows.ts";
 import type { LatexEnvCheckResult, LatexProbeResult } from "@shared/latex";
 
-/** 「让 agent 修」的结局：false = 没能开好会话（面板要如实说，不再静默丢掉） */
+/** 「交给智能体」的结局：false = 没能开好会话（面板要如实说，不再静默丢掉） */
 export type RepairOutcome = { ok: boolean };
 
 export function LatexSettings(props: { onRepair: (item: string) => Promise<RepairOutcome> }) {
@@ -50,7 +43,6 @@ export function LatexSettings(props: { onRepair: (item: string) => Promise<Repai
   }, []);
 
   const texts = t.latexSettings;
-  const platform = api.platform === "darwin" ? "macOS" : t.latexSettings.platformWindows;
   const rows = envRowsOf(
     { probe, env },
     {
@@ -79,68 +71,76 @@ export function LatexSettings(props: { onRepair: (item: string) => Promise<Repai
       .finally(() => setRepairing(null));
   };
 
+  const latexmkPath = (probe?.ok === true ? probe.latexmk : null) ?? texts.latexmkNotFound;
+
   return (
-    <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
-      <SettingGroup label={texts.title}>
-        <p className="set-row-desc">{texts.intro(platform)}</p>
-      </SettingGroup>
+    <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)", scrollbarGutter: "stable" }}>
+      <div className="set-page">
+        <SettingGroup label={texts.checks}>
+          {error !== null && (
+            <p className="set-row-desc set-alert-line">
+              <AlertText>{error}</AlertText>
+            </p>
+          )}
+          {repairFailed !== null && (
+            <p className="set-row-desc set-alert-line">
+              <AlertText>{repairFailed}</AlertText>
+            </p>
+          )}
+          {rows.map((row) => (
+            <SettingRow
+              key={row.id}
+              name={
+                <>
+                  <Icon
+                    name={row.ok ? "circle-check" : "octagon-x"}
+                    size={14}
+                    style={{ color: row.ok ? "var(--color-success)" : "var(--color-danger)" }}
+                  />
+                  {row.name}
+                </>
+              }
+              info={<span className="latex-detail">{row.detail}</span>}
+            >
+              {!row.ok && (
+                <PanelButton
+                  title={texts.repair(row.id)}
+                  disabled={repairing !== null}
+                  onClick={() => repair(row.id)}
+                >
+                  <Icon name={repairing === row.id ? "loader-circle" : "wrench"} size={14} spin={repairing === row.id} />
+                  {repairing === row.id ? texts.repairing : texts.repairShort}
+                </PanelButton>
+              )}
+            </SettingRow>
+          ))}
+        </SettingGroup>
 
-      <SettingGroup label={texts.checks}>
-        {error !== null && <p className="set-row-desc" role="alert">{error}</p>}
-        {repairFailed !== null && <p className="set-row-error" role="alert">{repairFailed}</p>}
-        {/* 自查清单不是「设置行」：它是三列——名字 / 路径（可截断一条长路径）/ 动作。
-            用 SettingRow 的两列网格会把路径挤到名字下面、四行变成八行高；这里用
-            一个专用三列网格，路径永远单行省略号，扳手永远在同一行的最右。 */}
-        {rows.map((row) => (
-          <div className="latex-env-row" key={row.id}>
-            <span className="latex-env-name">
-              <Icon
-                name={row.ok ? "circle-check" : "octagon-x"}
-                size={14}
-                style={{ color: row.ok ? "var(--color-success)" : "var(--color-danger)" }}
-              />
-              {row.name}
-            </span>
-            <span className="set-row-note latex-env-detail" title={row.detail}>{row.detail}</span>
-            {row.ok ? (
-              <span aria-hidden="true" />
-            ) : (
-              <PanelIconButton
-                title={repairing === row.id ? texts.repairing : texts.repair(row.id)}
-                disabled={repairing !== null}
-                onClick={() => repair(row.id)}
-              >
-                <Icon name={repairing === row.id ? "loader-circle" : "wrench"} size={14} spin={repairing === row.id} />
-              </PanelIconButton>
-            )}
-          </div>
-        ))}
-      </SettingGroup>
+        <SettingGroup label={texts.config}>
+          <SettingRow name={texts.latexmkPath} info={<span className="latex-detail">{latexmkPath}</span>}>
+            <PanelButton onClick={() => { void api.latex.locate(); }}>
+              <Icon name="folder-open" size={14} />
+              {texts.locate}
+            </PanelButton>
+          </SettingRow>
+          <SettingRow name={texts.saveCompile} info={texts.saveCompileInfo}>
+            {null}
+          </SettingRow>
+          <SettingRow name={texts.cnTemplateName} info={texts.cnTemplate}>
+            {null}
+          </SettingRow>
+        </SettingGroup>
 
-      <SettingGroup label={texts.config}>
-        <div className="latex-env-row">
-          <span className="latex-env-name">{texts.latexmkPath}</span>
-          <span className="set-row-note latex-env-detail" title={(probe?.ok === true ? probe.latexmk : null) ?? texts.latexmkNotFound}>
-            {(probe?.ok === true ? probe.latexmk : null) ?? texts.latexmkNotFound}
-          </span>
-          <PanelIconButton title={texts.locate} onClick={() => { void api.latex.locate(); }}>
-            <Icon name="folder-open" size={14} />
-          </PanelIconButton>
-        </div>
-        <p className="set-row-desc">{texts.cnTemplate}</p>
-      </SettingGroup>
-
-      <SettingGroup label={texts.promptTitle}>
-        <pre className="set-row-note" style={{
-          border: "1px solid var(--color-border-default)",
-          borderRadius: 8,
-          padding: "var(--space-3)",
-          whiteSpace: "pre-wrap",
-          fontFamily: "var(--font-family-mono)",
-          fontSize: "var(--font-size-xs)",
-          color: "var(--color-text-secondary)",
-        }}>{api.platform === "darwin" ? texts.promptMac : texts.promptWin}</pre>
-      </SettingGroup>
+        <SettingGroup label={texts.promptLabel}>
+          <SettingRow
+            name={texts.promptName}
+            info={texts.promptInfo}
+            below={<p className="latex-prompt">{api.platform === "darwin" ? texts.promptMac : texts.promptWin}</p>}
+          >
+            {null}
+          </SettingRow>
+        </SettingGroup>
+      </div>
     </div>
   );
 }
