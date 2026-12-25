@@ -132,8 +132,9 @@ the English copy; the Chinese copy follows the same voice.
   ("No model to send with yet. Your draft stays here. [Add a provider]"). Notices are quiet
   lines — `--font-size-sm`, text on the glyph hem, a 12px icon hanging just left of it. The exit is
   a real button, not a dressed-up word (`.notice-exit`): the smallest control step
-  (`--control-height-xs`), `sm` text in primary ink at the controls weight, the segmented hairline
-  frame, the normal hover wash. It sits on the line without making the line taller. No underline,
+  (`--control-height-xs`), `sm` text in primary ink at the body weight (450, the same size and
+  weight as the `sm` text around it — the frame and the ink tell it apart, not the weight), the
+  segmented hairline frame, the normal hover wash. It sits on the line without making the line taller. No underline,
   no semibold standing in for "clickable", no card, no new colour.
 - **An empty state is the same sentence, standing alone** (2026-10-30, `shell/PanelEmpty.tsx`).
   A 14px glyph in the row's leading slot, one sentence saying what is there now (`sm`, secondary),
@@ -271,7 +272,10 @@ provider card shows when that provider has no logo (`.pv-logo-text`). UI sans **
 with a reading leading (1.75) and a hair of tracking — and a mono/tabular face for machine facts.
 Weights: 450 body, 500 controls, 600 titles, 650 for tool and card names, 700 for the chat header. Manrope's
 400 skeleton reads thin without subpixel antialiasing (off since this system doesn't force greyscale
-smoothing), so body sits at 450 — still one step below the 500 controls weight. Model and
+smoothing), so body sits at 450 — still one step below the 500 controls weight. The one control
+set at 450 is the small framed exit (`.notice-exit`): it sits inside a line of `sm` text, and a
+page holds at most four text styles, so it takes the line's size and weight and is told apart by its
+frame and primary ink. Model and
 thinking-level labels in the composer bar are set *italic* at secondary grey — the only italic in
 the UI.
 
@@ -670,7 +674,7 @@ control starts from one of them, and a deviation is a local override written rig
 | `.seg-control` | `styles.css` | Segmented control (`<Segmented>`): inset hairline frame, 2 + 24 + 2 = 28 (`--control-height-sm` around `-xs` segments); the pressed segment takes the selected-row look (`--option-active-bg`, primary ink, semibold), not the mode wash. Settings, the providers card size and access picker, migration's copy / link. |
 | `.switch-control` | `styles.css` | On / off switch (`<Switch role="switch">`): 24-high hit box, 28 × 16 track; off is a hairline slot with a tertiary knob, on is accent with an `--color-accent-fg` knob (the checkbox's accent meaning: chosen). |
 | `.select-control` | `styles.css` | A dropdown's trigger (`<SelectButton>`): the segmented frame, 28 high, `sm` primary ink, a 12px chevron; hover lays the hover wash, open lays the selected wash. |
-| `.notice-exit` | `styles.css` | The small framed button: a notice's exit, an empty state's exit, any secondary action that sits in a line of text. 24 high (`--control-height-xs`), `sm` primary ink at 500, the segmented hairline frame, hover lays the hover wash; disabled is solid tertiary. |
+| `.notice-exit` | `styles.css` | The small framed button: a notice's exit, an empty state's exit, any secondary action that sits in a line of text. 24 high (`--control-height-xs`), `sm` primary ink at 450 (body weight: told apart by frame and ink, not weight), the segmented hairline frame, hover lays the hover wash; disabled is solid tertiary. |
 | `.panel-empty` | `styles.css` | The empty state (`<PanelEmpty>`): see *An empty state is the same sentence, standing alone*. |
 
 Checkboxes have no recipe: the ones in use (the Providers model list, the migration pickers) are native

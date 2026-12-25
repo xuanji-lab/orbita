@@ -2626,7 +2626,7 @@ button.ssp-group-toggle:hover {
  */
 
 /* 提示行与空态的出口（Notice / PanelEmpty 的 exit）：一个真按钮，不是打扮成按钮的字——
-   最小一档控件高（24）、sm 主墨、分段控件那圈发丝、常规 hover 底。
+   最小一档控件高（24）、sm 正文字重、主墨、分段控件那圈发丝、常规 hover 底——靠框与墨认出是键，不靠字重。
    上下负外边距把 24 高收进 sm 的行盒（12 × 1.5 = 18）、顶对齐行盒：有没有这个键，提示行都一样高 */
 .notice-exit {
   display: inline-flex;
@@ -2642,7 +2642,7 @@ button.ssp-group-toggle:hover {
   box-shadow: inset 0 0 0 1px var(--color-border-subtle);
   font: inherit;
   font-size: var(--font-size-sm);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-regular);
   line-height: 1;
   color: var(--color-text-primary);
   white-space: nowrap;

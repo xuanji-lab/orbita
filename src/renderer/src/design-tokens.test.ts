@@ -684,13 +684,13 @@ describe("css —— 出口按钮（.notice-exit）是真按钮", () => {
     return hit[0]?.decls ?? new Map();
   };
 
-  test("最小一档控件高、sm 主墨、分段控件那圈发丝，不下划线、不靠半粗", () => {
+  test("最小一档控件高、sm 正文字重、主墨、分段控件那圈发丝，不下划线、不靠字重", () => {
     const decls = only(".notice-exit");
     assert.equal(decls.get("height"), "var(--control-height-xs)");
     assert.equal(decls.get("font-size"), "var(--font-size-sm)");
     assert.equal(decls.get("color"), "var(--color-text-primary)");
     assert.equal(decls.get("box-shadow"), "inset 0 0 0 1px var(--color-border-subtle)");
-    assert.notEqual(decls.get("font-weight"), "var(--weight-semibold)");
+    assert.equal(decls.get("font-weight"), "var(--weight-regular)", "字重同周围的 sm 正文：一页至多四种字样，出口靠框与墨认出");
     assert.ok(!/underline/.test(decls.get("text-decoration") ?? ""), "出口不画下划线");
   });
 
@@ -702,10 +702,20 @@ describe("css —— 出口按钮（.notice-exit）是真按钮", () => {
     assert.equal(only(".notice-exit:hover").get("background"), "var(--option-hover-bg)");
   });
 
-  test("没有哪处把出口改回半粗字", () => {
+  test("互联「在等对方」那行的出口取句子的次级墨，禁用时仍走禁用的淡墨", () => {
+    const hit = rules.filter((rule) => rule.file === "src/renderer/src/features/remote/join.css" && rule.selectors.includes(".join-waiting > .notice-exit:not(:disabled)"));
+    assert.equal(hit.length, 1, "join.css 里应当有一条 .join-waiting > .notice-exit:not(:disabled)");
+    assert.equal(hit[0]?.decls.get("color"), "inherit");
+    const careless = rules
+      .filter((rule) => rule.selectors.some((selector) => selector.startsWith(".join-waiting") && hasClass(compounds(selector).at(-1) ?? "", "notice-exit") && !selector.includes(":not(:disabled)")))
+      .filter((rule) => rule.decls.has("color"));
+    assert.deepEqual(careless.map((rule) => rule.selectors.join(", ")), [], "改出口墨色的规则盖住了禁用态");
+  });
+
+  test("没有哪处把出口的字重改掉", () => {
     const bad = rules
       .filter((rule) => rule.selectors.some((selector) => hasClass(compounds(selector).at(-1) ?? "", "notice-exit")))
-      .filter((rule) => rule.decls.get("font-weight") === "var(--weight-semibold)")
+      .filter((rule) => rule.decls.has("font-weight") && rule.decls.get("font-weight") !== "var(--weight-regular)")
       .map((rule) => `${rule.file}: ${rule.selectors.join(", ")}`);
     assert.deepEqual(bad, []);
   });
