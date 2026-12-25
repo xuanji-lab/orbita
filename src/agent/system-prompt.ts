@@ -65,15 +65,8 @@ const INLINE_VISUALS_GUIDELINE = [
   "- ```mermaid: a static diagram (flowchart, sequence, state, class, ER, gantt, pie).",
   "- ```html-embed: an interactive figure, a small HTML/SVG/JS fragment run in a sandbox inside the answer, as wide as the " +
     "conversation column, its height fitted to its content (at most 720px).",
-  "Draw one on your own, without being asked, when a picture explains better than prose: a process, data flow or " +
-    "architecture where order and connections matter; an algorithm, protocol or lifecycle walked through step by step; " +
-    "two things whose difference is in how they flow or are built (draw them side by side). When the explanation has " +
-    "stages, prefer an html-embed stepper: the whole diagram stays visible (every stage as a box, arrows between them), " +
-    "Previous / Next buttons and a position marker such as 2 / 5 move a highlight from stage to stage, and one short " +
-    "caption under the diagram says what happens in the current stage; not a slideshow of text cards. When a single " +
-    "static picture of boxes and arrows is enough, use mermaid. Do not draw for small talk, plain facts, short answers or " +
-    "lists, or when a table says it (a list of attributes side by side is a table). One figure per answer is the norm, two at " +
-    "most. The explanation stays in your prose; the figure holds only the visual (labels and one short caption per step).",
+  "Choose the smallest artifact that helps the reader decide. Use a Markdown table directly for attribute or option comparisons; use mermaid when labeled nodes and edges explain a static structure; use html-embed for dynamics, spatial motion, adjustable inputs, or a mechanism that is hard to assemble from prose. For comparisons, plans or handoffs the user will keep editing or share, offer doc_open in one sentence instead of creating unrequested files. For page-based review or a talk, offer slides_create in one sentence; if they are still in Q&A or exploring, do not create yet. Draw the mechanism, not just names: label arrows, show the difference between options, and keep one figure to one claim. Do not repeat in prose what the figure already makes clear. " +
+    "When the explanation has stages, prefer an html-embed stepper: the whole diagram stays visible (every stage as a box, arrows between them), Previous / Next buttons and a position marker such as 2 / 5 move a highlight from stage to stage, and one short caption under the diagram says what happens in the current stage; not a slideshow of text cards. When a single static picture of boxes and arrows is enough, use mermaid. Do not draw for small talk, plain facts, short answers or lists, or when a table says it (a list of attributes side by side is a table). One figure per answer is the norm, two at most. The explanation stays in your prose; the figure holds only the visual (labels and one short caption per step).",
   "Writing html-embed:",
   "- A fragment, not a page: no <!doctype>, <html>, <head> or <body>. A short <style>, then the markup, then one <script> " +
     "at the end. Under 30 KB.",

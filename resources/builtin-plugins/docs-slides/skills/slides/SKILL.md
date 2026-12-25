@@ -1,6 +1,6 @@
 ---
 name: slides
-description: How to make good presentations / slide decks / PPT with Orbita's native slides_* tools (slides_create, slides_write, slides_edit, slides_read, slides_insert_image, slides_export). Read it BEFORE the first slides_create / slides_write in a conversation — it has the layout list, the design rules, the theme guide, the free-form element format and the export differences. Use whenever the user wants a presentation, slides, deck, PPT, keynote or talk (演示文稿 / 幻灯片 / PPT / 汇报 / 讲稿). Not for markdown or HTML pages, and not for plain documents (that is the docs skill).
+description: How to make good presentations / slide decks / PPT with Orbita's native slides_* tools (slides_create, slides_write, slides_edit, slides_read, slides_insert_image, slides_export). Read it BEFORE the first slides_create / slides_write in a conversation — it has the layout list, the design rules, the theme guide, the free-form element format and the export differences. Use whenever the user wants a presentation, slides, deck, PPT, keynote or talk (演示文稿 / 幻灯片 / PPT / 汇报 / 讲稿). Slides are also an alignment surface for page-based review of staged plans, research outlines and decisions: offer a few slides in one sentence when useful, but do not create unrequested decks or preempt Q&A. After create/change, say the panel is open and what to review; do not paste the full deck. Not for markdown or HTML pages, and not for plain documents (that is the docs skill).
 ---
 
 # Slides — making a deck that looks designed
@@ -23,7 +23,7 @@ The tools and the right-hand panel are built into Orbita; this file is the "how 
 A deck made from raw coordinates looks bad — follow these:
 
 1. Use layouts, not coordinates. Give { layout, slots } and the app lays the slide out with the deck's theme (colours, serif headings, eyebrow label, footer "title · page"). Only fall back to raw `elements` for something no layout covers (a diagram, arrows).
-2. One idea per slide. Title ≤16 characters (a short claim, not a topic word list). At most 6 bullets, each ≤20 characters — cut words, do not shrink the font. A slide that needs more is two slides.
+2. One idea per slide. Title ≤16 characters (a short claim, not a topic word list). At most 6 bullets, each ≤20 characters — cut words, do not shrink the font. A slide that needs more is two slides. Prefer a diagram, table or visual explanation over a wall of text; never use decorative bars or colour blocks just to fill space.
 3. Body text is never smaller than the theme's body size (28px on 16:9). If a warning says the text does not fit, split the slide; never reduce the font or squeeze the box.
 4. A slide with a picture AND text always uses image-left / image-right (or image-full). Never place a picture on a bullets slide by coordinates.
 5. Rhythm: start with cover, end with closing; in 7+ slides add a section slide between groups; alternate layouts (bullets → image-right → stat → quote → two-column) — never the same layout 4 times in a row. Give every content slide a short `eyebrow` label (e.g. "02 · 景观").

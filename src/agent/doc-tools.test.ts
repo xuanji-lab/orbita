@@ -56,6 +56,11 @@ describe("doc 工具的描述", () => {
     for (const name of ["doc_insert_image", "doc_export"]) assert.match(tools[name]?.description ?? "", /`docs` skill/, `${name} 的描述要指路 docs 技能`);
     const total = Object.values(tools).reduce((sum, tool) => sum + tool.description.length, 0);
     assert.equal(total <= 800, true, `doc 三个工具的描述合计 ${total} 字符，超了——细则写进 docs 技能`);
+    const description = tools["doc_open"]?.description ?? "";
+    assert.match(description, /alignment surface/);
+    assert.match(description, /keep editing or share/);
+    assert.match(description, /do not paste the full document/);
+    assert.match(description, /Not for UI prototypes or scratch notes/);
   });
 });
 

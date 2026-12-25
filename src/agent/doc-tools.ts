@@ -110,9 +110,10 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
     name: "doc_open",
     label: "doc_open",
     description:
-      "Open a document (.md / .markdown / .txt) in the Files panel and return its outline (headings with line numbers). " +
-      "Use it whenever the user asks to open / show / work on a document, before editing it with read / edit / write — the panel shows your edits live. create:true makes a new empty document (never overwrites). " +
-      "Before the first doc_* call in a conversation, read the `docs` skill (Obsidian syntax, image and export rules).",
+      "Open a document for its outline; create:true makes an empty file (never overwrites). " +
+      "Documents are an alignment surface for comparisons and handoffs the user will keep editing or share. If useful but unnamed, offer one in a sentence; do not create unrequested files. " +
+      "After changes, say the panel is open and what to review; do not paste the full document. Not for UI prototypes or scratch notes. " +
+      "Before first doc_* call, read the `docs` skill.",
     parameters: {
       type: "object",
       properties: {
@@ -155,7 +156,8 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
       return ok(
         // 回给模型的也是用户看到的路径：模型会把它转述给用户，symlink 工作区里不该冒出 realpath
         `${created ? "Created and opened" : "Opened"} ${shown} in the Files panel (${lineCount} lines).\nOutline:\n${outline}\n` +
-          "Edit it with the normal read / edit / write tools; the panel updates live.",
+          "Edit it with the normal read / edit / write tools; the panel updates live. " +
+          "For a user-facing deliverable, leave it open and refer to its clickable card by name in your response; do not just paste a path.",
         { ...openDetails(shown, created), card },
       );
     },
@@ -272,7 +274,8 @@ export function createDocTools(broker: RequestBroker, sessionId: string, options
         subtitle: `${label[format as DocExportDocFormat]} · ${humanBytes(outcome.bytes)}`,
       };
       return ok(
-        `Exported ${doc} to ${outcome.path} (${humanBytes(outcome.bytes)}, .${DOC_EXPORT_EXT[format as DocExportDocFormat]}).`,
+        `Exported ${doc} to ${outcome.path} (${humanBytes(outcome.bytes)}, .${DOC_EXPORT_EXT[format as DocExportDocFormat]}). ` +
+          "Refer to the exported file by name and its clickable card in your response, not only by path.",
         { card },
       );
     },
