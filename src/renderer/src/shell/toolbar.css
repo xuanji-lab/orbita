@@ -242,11 +242,28 @@
   flex: 0 0 auto;
   gap: var(--space-0-5);
 }
-/* 铅笔 24 → 20：组内相邻两件的间距收在同一个节奏上 */
-.cap-sess .cap-sc > .cap-mini,
-.cap-sess .cap-sr > .cap-mini {
-  width: var(--space-5);
-  height: var(--space-5);
+/* 标题之后：下拉 · 类别标签。不缩、不折行——窄了只有标题省略 */
+.cap-after {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  white-space: nowrap;
+}
+/* 下拉键 24 → 20：与标题挨着，组内间距收在同一个节奏上 */
+.cap-after .cap-menu {
+  width: var(--space-5) !important;
+  height: var(--space-5) !important;
+  border-radius: var(--radius-pill) !important;
+}
+/* 类别是标签不是控件：不接悬停、不画框、默认指针；字样与同一行的「转交给智能体」相同（titlebar 档、正文字重、次级墨），不另立一种 */
+.cap-kind {
+  font-size: var(--font-size-titlebar);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-secondary);
+  cursor: default;
+  user-select: none;
+  padding-right: var(--space-1);
 }
 .cap-title[draggable="true"] {
   cursor: grab;
@@ -267,7 +284,7 @@
   min-width: 0;
   flex: 0 1 auto;
 }
-/* 24px 小圆格：铅笔这类次要动作 */
+/* 24px 小圆格：关闭当前标签这类次要动作 */
 .cap-mini {
   width: 24px;
   height: 24px;
@@ -560,7 +577,7 @@
 .cap-dseg > .cap-mini {
   flex: 0 0 auto;
 }
-/* 改名中：标题变成输入框，左段吃满剩余宽（输入框要够写字），小键让开 */
+/* 改名中：标题变成输入框，左段吃满剩余宽（输入框要够写字），关闭键让开 */
 .cap-dseg:has(input) {
   flex: 1 1 auto;
 }
@@ -633,11 +650,4 @@
 }
 .cap-dtab-x:hover {
   color: var(--color-text-primary);
-}
-/* 更窄：铅笔不挂（改名仍可双击标题）。关闭当前这条的 × 不让：
- * 它是激活会话唯一的出口 */
-@container (max-width: 340px) {
-  .cap-dcap .cap-dseg .cap-aside:not(.cap-dclose) {
-    display: none;
-  }
 }

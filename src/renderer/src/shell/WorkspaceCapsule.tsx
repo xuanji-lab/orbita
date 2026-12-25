@@ -1,6 +1,7 @@
 import type { SessionMeta } from "@shared/session";
 import { Icon } from "./Icon";
 import { CapTitle } from "./SessionCapsule.tsx";
+import type { TitleMenuSpec } from "./session-menu-items.ts";
 import { IconButton } from "./IconButton";
 import { Menu, type MenuItem } from "./Menu";
 import { StatusPie } from "./StatusPie";
@@ -21,7 +22,7 @@ import "./agent-row.css";
  *   头像 + 名字是一个按钮：点了回这个主智能体的 New Task 页（对话页回主星系的正门，设计审查 R4）；
  * - 窄窗让位顺序：会话标题先省略、再是副名、再是主名；状态胶囊永远保留（设计审查 R3）；
  * - 状态胶囊说真话：有等你的 → 「等你 · N」，点了直达那一件；有在跑的 → 「在跑 · N」；否则「空闲」；
- * - 对话页（正看着一条会话）在状态后面多一个次级的会话标题（可改名），不露会话 id；New Task 页没有这一段；
+ * - 对话页（正看着一条会话）在名字后面多一个次级的会话标题与它的下拉（与侧栏那一行同一份菜单）；New Task 页没有这一段；
  * - 右端「会话」菜单：这个工作区最近几条，是右栏树状图之外的捷径。
  */
 export function WorkspaceCapsule(props: {
@@ -29,7 +30,7 @@ export function WorkspaceCapsule(props: {
   name: string;
   status: HeaderStatus;
   /** 给了 = 正看着这个工作区的一条会话（对话页）：状态后面接一个次级的会话标题，不露会话 id */
-  task?: { title: string; onRename?: ((title: string) => void) | undefined } | null;
+  task?: { title: string; onRename?: ((title: string) => void) | undefined; menu?: TitleMenuSpec | undefined } | null;
   recent: { rows: { meta: SessionMeta; state: SessionRunState }[]; total: number };
   now: number;
   onOpenSession: (id: string) => void;
@@ -96,7 +97,8 @@ export function WorkspaceCapsule(props: {
         {props.task != null && (
           <span className="cap-task">
             <Icon name="chevron-right" size={12} strokeWidth={1.8} className="cap-sep" />
-            <CapTitle title={props.task.title} onRename={props.task.onRename} />
+            {/* 不挂类别标签：编排页头已有主智能体的头像与名字 */}
+            <CapTitle title={props.task.title} onRename={props.task.onRename} menu={props.task.menu} />
           </span>
         )}
         {/* 状态胶囊放在最后：对话页里它跟在会话标题后面，读作「这个智能体此刻」，不像「这条会话在等你」（R4） */}

@@ -375,11 +375,21 @@ test("会话胶囊左缘与右栏胶囊同一条内缩：标题文字离胶囊�
   assert.equal(PANEL_CAPSULE_INSET, 8);
 });
 
-test("会话胶囊豁免拖拽；胶囊点了没反应，铅笔与关闭键常驻、不藏到悬停后", () => {
+test("会话胶囊豁免拖拽；标题后的下拉常驻（不藏到悬停后、窄了也不让），铅笔不再有", () => {
   const css = readFileSync(join(RENDERER_SRC, "shell/toolbar.css"), "utf8");
+  const capTitle = readFileSync(join(RENDERER_SRC, "shell/SessionCapsule.tsx"), "utf8");
+  const titleMenu = readFileSync(join(RENDERER_SRC, "shell/TitleMenu.tsx"), "utf8");
   assert.match(css, /\.cap-sess \{[^}]*-webkit-app-region:\s*no-drag/s, "整颗会话胶囊 no-drag，标题上的双击改名与拖拽才收得到");
-  assert.doesNotMatch(css, /:hover[^{}]*\.cap-aside/, "没有靠悬停胶囊才显形的小键");
-  assert.doesNotMatch(css, /^(?:\.cap-dcap )?\.cap-aside\s*\{[^}]*(visibility:\s*hidden|display:\s*none|opacity:\s*0)/m, "小键静止时就看得见（改名中与窄栏里让位的不算）");
+  assert.match(capTitle, /<TitleAfter\b/, "CapTitle 标题后没挂下拉");
+  assert.doesNotMatch(capTitle, /pencil-line/, "标题后又挂回了改名铅笔");
+  assert.match(titleMenu, /<Menu\b[\s\S]*?<IconButton[\s\S]*?className="cap-menu"[\s\S]*?name="chevron-down"/, "下拉键是 Menu 触发的 chevron 图标键");
+  assert.doesNotMatch(css, /:hover[^{}]*\.cap-(?:menu|after|kind|aside)/, "没有靠悬停胶囊才显形的小键");
+  for (const rule of css.matchAll(/([^{}]*)\{([^}]*)\}/g)) {
+    const selector = rule[1] ?? "";
+    if (!/\.cap-(?:menu|after)\b/.test(selector)) continue;
+    assert.doesNotMatch(rule[2] ?? "", /visibility:\s*hidden|display:\s*none|opacity:\s*0/, `下拉在 ${selector.trim()} 里被藏了`);
+  }
+  assert.match(css, /\.cap-after \{[^}]*flex:\s*none[^}]*white-space:\s*nowrap/s, "下拉与类别不缩不折行，窄了只有标题省略");
 });
 
 test("布局 B 的横向分区：对话栏钉右缘 340，工作台吃掉其余；侧栏展开时工作台从侧栏右缘起", () => {

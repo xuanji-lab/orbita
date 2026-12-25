@@ -209,6 +209,8 @@ export function Sidebar(props: {
   onAppMode: (next: AppMode) => void;
   /** 聊天行菜单的「转成任务接着做」：打开这条聊天、转交小表预选这个共享工作区 */
   onChatToTask: (chatId: string, workspaceId: string) => void;
+  /** 顶栏标题下拉的「移到…」走侧栏这一份迁移（没迁动的原因写在侧栏多选条下，迁到的组展开） */
+  moveRef?: React.MutableRefObject<((ids: readonly string[], target: string | null) => void) | null>;
   /** 星云的常驻小气泡（专注：正在整理 / 要不要总结）；null = 无 */
   usageSay: React.ReactNode | null;
   /** 星云头顶的卡片（专注时间到）；null = 无 */
@@ -524,6 +526,9 @@ export function Sidebar(props: {
       })
       .catch((cause: unknown) => setMoveNote(cause instanceof Error ? cause.message : String(cause)));
   };
+  useEffect(() => {
+    if (props.moveRef !== undefined) props.moveRef.current = moveBatch;
+  });
   /** 一条任务（或其子会话）在跑：迁移会跳过它，弹窗里先灰掉 */
   const familyRunning = (id: string): boolean =>
     session.phaseOf(id) !== "idle" ||

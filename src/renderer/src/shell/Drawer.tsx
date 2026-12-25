@@ -11,6 +11,8 @@ import type { CommentsBinding } from "../features/remote/comment-sources.ts";
 import { remoteCapsuleOf, remoteKindIcon, type RemoteChatTarget } from "../features/remote/remote-chat.ts";
 import { linkedRefOfTarget } from "../features/remote/linked-sessions.ts";
 import { linkedDrag, taskDrag } from "./ref-drop.ts";
+import { remoteTitleOf, sessionKindOf, sessionMenuScope } from "./session-menu-items.ts";
+import { useCloudLinks } from "./use-cloud-links.ts";
 import type { ChatSession, SessionEngine } from "../features/chat/useChatSession";
 import { chatSessions, rootSessions, type SessionMeta } from "@shared/session";
 import type { ModelPair } from "@shared/settings";
@@ -75,8 +77,12 @@ export function Drawer(props: {
   onOpenLinkedSession: (ref: string) => void;
   /** 右栏里读的那条会话上的意见与「引用到对话」 */
   commentsOf: (target: RemoteChatTarget) => CommentsBinding | null;
+  /** 标题下拉里的「移到…」与「转成任务接着做」：与侧栏那一行同一份处理 */
+  onMove: (ids: readonly string[], target: string | null) => void;
+  onChatToTask: (chatId: string, workspaceId: string) => void;
 }) {
   const t = useT();
+  const cloudLinks = useCloudLinks();
   const allTabs: DockedTab[] = [...props.docked, ...props.readings.map((reading) => reading.key)];
   const readingOf = (tab: DockedTab | null): RemoteReading | null =>
     tab === null ? null : (props.readings.find((reading) => reading.key === tab) ?? null);
@@ -184,11 +190,22 @@ export function Drawer(props: {
       <DrawerCap
         active={
           readingCap !== null
-            ? { title: readingCap.title, tip: readingCap.tip, icon: readingCap.icon, drag: readingDrag }
+            ? { title: readingCap.title, tip: readingCap.tip, icon: readingCap.icon, drag: readingDrag, ...(reading === null ? {} : remoteTitleOf(reading.target)) }
             : {
                 title: tabLabel(activeTab, activeMeta?.title ?? null, t.common.newTask),
                 drag: realTab === null ? undefined : taskDrag({ id: realTab, title: activeMeta?.title ?? "" }),
                 onRename: realTab === null ? undefined : (title) => props.view.renameSession(realTab, title),
+                menu:
+                  activeMeta === null
+                    ? undefined
+                    : {
+                        kind: "local",
+                        meta: activeMeta,
+                        session: props.view,
+                        scope: sessionMenuScope(activeMeta, cloudLinks, props.view.workspaces, props.onChatToTask),
+                        onMove: props.onMove,
+                      },
+                kind: activeMeta === null ? null : sessionKindOf(activeMeta),
               }
         }
         others={otherTabs(allTabs, activeTab).map((tab) => {
