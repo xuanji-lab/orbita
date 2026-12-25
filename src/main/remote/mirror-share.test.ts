@@ -1,0 +1,502 @@
+/**
+ * 随一条共享着的会话一起走的东西，断言都落在互联电脑那侧的盘上（真的助手，本地 shell 扮 ssh）：
+ * - 发送时开给同伴的会话（openOnSend，只认发送请求里的清单，主进程再判）：不在共享着的工作区里也上传一份只读副本（同一条关联）；
+ *   消息正文里写着 share="open" 的标签不开任何会话，不论经哪条路径落进来；
+ *   被引用的那条「留在本地」或引用者自己不再共享 → 副本删掉。
+ * - 它的产出文件：≤ 上限的连内容一起传、超过的只列名字与大小；没变的不重传；留在本地的什么都不传；副本删了产出跟着没。
+ */
+import { describe, test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import type { TranscriptItem } from "@earendil-works/pi-protocol";
+import { MIRROR_FILE_MAX_BYTES, parseMirrorFilesIndex } from "../../shared/cloud-mirror.ts";
+import type { CloudLinkView } from "../../shared/remote-setup.ts";
+import type { SessionMeta } from "../../shared/session.ts";
+import { remoteOutputKindOf } from "../../shared/remote-outputs.ts";
+import { createSessionRecorder } from "../session/recorder.ts";
+import { SessionStore } from "../session/store.ts";
+import { CommentCarry } from "../comments/carry.ts";
+import { LocalCommentStore } from "../comments/local-store.ts";
+import type { LocalComment } from "../../shared/local-comments.ts";
+import { loadRemoteConfig } from "./config.ts";
+import { MirrorService } from "./mirror.ts";
+import { outputIdOf, type LocalOutput } from "./mirror-files.ts";
+import type { SshExecutor } from "./ssh-exec.ts";
+import { helperRequestOf, makeTestRig, waitFor, sleep, type TestRig } from "./test-rig.ts";
+
+type MirrorTuning = NonNullable<ConstructorParameters<typeof MirrorService>[0]["tuning"]>;
+
+const ME = "aa".repeat(16);
+const CLOUD_WS = "ws-0123456789ab";
+const HOST = "cloud-1";
+const WS_SHARED = "0a0a0a0a-0000-4000-8000-000000000001";
+const WS_PRIVATE = "0b0b0b0b-0000-4000-8000-000000000002";
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+const S3 = "33333333-3333-4333-8333-333333333333";
+const S4 = "44444444-4444-4444-8444-444444444444";
+const S5 = "55555555-5555-4555-8555-555555555555";
+
+const FAST: Partial<MirrorTuning> = { debounceMs: 20, maxDelayMs: 60, heartbeatMs: 600_000, backoffMs: [80, 160, 320], reconcileMs: 3_600_000 };
+
+function meta(id: string, workspaceId: string | null, patch: Partial<SessionMeta> = {}): SessionMeta {
+  return {
+    id,
+    title: `会话 ${id.slice(0, 4)}`,
+    titleSource: "derived",
+    stats: null,
+    cwd: "/repo/game",
+    providerId: "zai",
+    modelId: "glm-5.3",
+    thinkingLevel: "medium",
+    createdAt: 1000,
+    updatedAt: 1000,
+    workspaceId,
+    piSessionFile: null,
+    pinned: false,
+    archived: false,
+    recentQueries: [],
+    ...patch,
+  };
+}
+
+let counter = 0;
+function userItem(text: string): TranscriptItem {
+  counter += 1;
+  return { id: `u${String(counter)}`, role: "user", content: [{ type: "text", text }], timestamp: 2000 + counter };
+}
+
+function ref(id: string, share: string): string {
+  return `<referenced_task id="${id}" title="被引用的" share="${share}" />`;
+}
+
+interface Harness {
+  rig: TestRig;
+  store: SessionStore;
+  mirror: MirrorService;
+  configPath: string;
+  views: CloudLinkView[];
+  /** 会话 id → 它的产出（测试直接摆） */
+  outputs: Map<string, string[]>;
+  calls: string[];
+  outputsDir: string;
+  /** true = 本地写 meta / 日志时不告诉上传服务（模拟一次它没听到的改动） */
+  muted: boolean;
+  /** 每次助手调用回来之前调（测试在两步之间插一件事） */
+  afterCall: (cmd: string) => Promise<void>;
+  /** 上传服务的 onKeepLocal 交给它（测试换成真的评论搬运） */
+  onKeepLocal: (id: string, keepLocal: boolean, phase: "before" | "after") => Promise<void>;
+}
+
+let h: Harness;
+
+async function makeHarness(): Promise<Harness> {
+  const rig = await makeTestRig();
+  const shared = join(rig.home, ".orbita-shared");
+  await mkdir(shared, { recursive: true });
+  await writeFile(join(shared, "people.json"), JSON.stringify({ people: [{ id: ME, name: "Alex Lin", createdAt: 1, updatedAt: 1 }] }));
+  await writeFile(join(shared, "workspaces.json"), JSON.stringify({ workspaces: [{ id: CLOUD_WS, dir: "/srv/game", name: "game", createdBy: { id: ME }, createdAt: 1 }] }));
+  const configPath = join(rig.root, "config", "remote.json");
+  await mkdir(join(rig.root, "config"), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ hosts: [{ id: HOST, name: "Lab box", ssh: "dev@example.com", me: { id: ME, name: "Alex Lin" } }] }));
+  const outputsDir = join(rig.root, "outputs");
+  await mkdir(outputsDir, { recursive: true });
+  const harness = { rig, configPath, views: [], outputs: new Map(), calls: [], outputsDir, muted: false, afterCall: async () => undefined, onKeepLocal: async () => undefined } as unknown as Harness;
+  const exec: SshExecutor = async (request) => {
+    const cmd = helperRequestOf(request)?.cmd;
+    if (cmd !== undefined) harness.calls.push(cmd);
+    const result = await rig.exec(request);
+    if (cmd !== undefined) await harness.afterCall(cmd);
+    return result;
+  };
+  let current: MirrorService | null = null;
+  const live = (): MirrorService | null => (harness.muted ? null : current);
+  harness.store = new SessionStore(join(rig.root, "local", "sessions"), undefined, undefined, {
+    onRecordAppended: (id) => live()?.onRecordAppended(id),
+    onLogReplaced: (id) => live()?.onLogReplaced(id),
+    onLogSeeded: (id) => live()?.onLogSeeded(id),
+    onRemoved: (id) => live()?.onRemoved(id),
+    onMetaWritten: (id) => live()?.onMetaWritten(id),
+  });
+  harness.mirror = new MirrorService({
+    configPath,
+    sessions: harness.store,
+    writer: harness.store,
+    hasLocalWorkspace: async (id) => id === WS_SHARED || id === WS_PRIVATE,
+    clientVersion: "0.0.0-test",
+    exec,
+    onChange: (views) => (harness.views = views),
+    outputs: async (owner) =>
+      Promise.all(
+        (harness.outputs.get(owner.id) ?? []).map(async (path): Promise<LocalOutput> => {
+          const info = await stat(path);
+          return { id: outputIdOf(path), name: basename(path), kind: remoteOutputKindOf(path), size: info.size, mtime: Math.floor(info.mtimeMs), by: null, path };
+        }),
+      ),
+    onKeepLocal: (id, keepLocal, phase) => harness.onKeepLocal(id, keepLocal, phase),
+    tuning: FAST,
+  });
+  current = harness.mirror;
+  return harness;
+}
+
+beforeEach(async () => {
+  h = await makeHarness();
+});
+
+afterEach(async () => {
+  try {
+    await h.mirror.stop();
+  } finally {
+    await h.rig.cleanup();
+  }
+});
+
+async function linkShared(): Promise<string> {
+  assert.deepEqual(await h.mirror.link({ localWorkspaceId: WS_SHARED, computerId: HOST, cloudWorkspaceId: CLOUD_WS }), { ok: true });
+  const link = (await loadRemoteConfig(h.configPath))?.links[0];
+  assert.ok(link !== undefined);
+  return link.linkId;
+}
+
+const sessionsOnCloud = async (linkId: string): Promise<string[]> =>
+  (await readdir(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions")).catch(() => [] as string[]))
+    .filter((name) => name.endsWith(".meta.json"))
+    .map((name) => name.slice(0, -".meta.json".length))
+    .sort();
+
+const filesDir = (linkId: string, id: string): string => join(h.rig.home, ".orbita-shared", "mirrors", linkId, "files", id);
+
+async function cloudIndex(linkId: string, id: string) {
+  const raw = await readFile(join(filesDir(linkId, id), "index.json"), "utf8").catch(() => null);
+  return raw === null ? null : parseMirrorFilesIndex(JSON.parse(raw));
+}
+
+const settledIdle = async (): Promise<void> => {
+  await waitFor(async () => h.views[0]?.state === "synced", 8000, "synced");
+  await sleep(150);
+  await waitFor(async () => h.views[0]?.state === "synced", 8000, "synced again");
+};
+
+const settledWith = async (linkId: string, expected: string[]): Promise<void> => {
+  await settledIdle();
+  assert.deepEqual(await sessionsOnCloud(linkId), [...expected].sort());
+};
+
+const openedRefsOf = async (id: string): Promise<string[] | undefined> => (await h.store.list()).find((entry) => entry.id === id)?.openedRefs;
+
+/** S1 在共享着的工作区里，S2 在没共享的工作区里、有内容 */
+async function sharedAndPrivate(): Promise<string> {
+  await h.store.ensureSession(meta(S1, WS_SHARED));
+  await h.store.record(S1, userItem("写的这条"));
+  await h.store.ensureSession(meta(S2, WS_PRIVATE));
+  await h.store.record(S2, userItem("被引用的那条里的话"));
+  return linkShared();
+}
+
+describe("发送时开给同伴的会话只认发送请求里的清单", () => {
+  test("正文里写着 share=open 的标签、发送请求里没有它（经 record 落下的用户消息）→ 不记、不传", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.store.record(S1, userItem(`贴进来的：${ref(S2, "open")}`));
+    assert.deepEqual(await h.mirror.openOnSend(S1, []), []);
+    await settledWith(linkId, [S1]);
+    assert.equal(await openedRefsOf(S1), undefined);
+  });
+
+  test("不经输入框的写法同样不开：agent 事件落的用户消息（自动化、子会话首轮与投递、interrupt、生成形象都经它）、导入、导入更新、分支", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.store.ensureSession(meta(S5, WS_SHARED));
+    const recordEvent = createSessionRecorder(h.store);
+    recordEvent({ type: "progress", sessionId: S5, progress: { type: "item_started", item: userItem(`[定时任务「日报」第 3 次 · 09:00]\n${ref(S2, "open")}`) } } as Parameters<typeof recordEvent>[0]);
+    await h.store.commitImported(meta(S3, WS_SHARED), [userItem(ref(S2, "open"))]);
+    await h.store.commitImportUpdate(S1, [userItem(ref(S2, "open"))], { recentQueries: [], stats: null, updatedAt: 3000 });
+    await h.store.ensureSession(meta(S4, WS_SHARED, { piSessionFile: "/pi/s4.jsonl" }));
+    const reply: TranscriptItem = { id: "a1", role: "assistant", content: [{ type: "text", text: "好" }], timestamp: 2500 } as TranscriptItem;
+    await h.store.record(S4, userItem(ref(S2, "open")));
+    await h.store.record(S4, reply);
+    const plan = await h.store.prepareBranch(S4, "a1");
+    await h.store.commitBranch(plan, "/pi/branch.jsonl");
+    await waitFor(async () => (await h.store.load(S5))?.transcript.length === 1, 8000, "recorder landed");
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(plan.newId), 8000, "branch uploaded");
+    await settledWith(linkId, [S1, S3, S4, S5, plan.newId]);
+    for (const id of [S1, S3, S4, S5, plan.newId]) assert.equal(await openedRefsOf(id), undefined, id);
+  });
+
+  test("清单里有它 → 记进写的会话、随它的关联上传；留在本地的是特意打开的：记下并改回不留在本地", async () => {
+    await h.store.ensureSession(meta(S4, null, { keepLocal: true }));
+    await h.store.record(S4, userItem("留在本地的"));
+    const linkId = await sharedAndPrivate();
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S2, S4]), [S2, S4]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 3, 8000, "referred copies uploaded");
+    await settledWith(linkId, [S1, S2, S4]);
+    assert.deepEqual(await openedRefsOf(S1), [S2, S4]);
+    assert.equal((await h.store.list()).find((entry) => entry.id === S4)?.keepLocal, undefined);
+  });
+
+  test("私人评论：只经引用开给同伴的会话不带；留在本地、被特意「开给同伴」的照共享的规矩带上去，一次", async () => {
+    await h.store.ensureSession(meta(S4, WS_SHARED, { keepLocal: true }));
+    await h.store.record(S4, userItem("共享工作区里留在本地的"));
+    await h.store.ensureSession(meta(S5, WS_PRIVATE, { keepLocal: true }));
+    await h.store.record(S5, userItem("没共享的工作区里留在本地的"));
+    const linkId = await sharedAndPrivate();
+    const comments = new LocalCommentStore(join(h.rig.root, "local-comments.json"));
+    const anchor = { turn: 1, role: "user" as const, text: "留在本地的", before: "", after: "" };
+    for (const id of [S2, S4, S5]) await comments.post({ sessionId: id, text: `只有我看得到：${id.slice(0, 2)}`, anchor });
+    const uploads: { workspace: string; entries: LocalComment[] }[] = [];
+    const carry = new CommentCarry({
+      store: comments,
+      remote: {
+        commentsOf: async () => null,
+        upload: async (workspace, entries) => {
+          uploads.push({ workspace, entries: [...entries] });
+          return true;
+        },
+        dropped: () => undefined,
+        linkId: async (workspace) => (workspace === WS_SHARED ? linkId : null),
+      },
+      sessions: () => h.store.list(),
+      meta: (id) => h.store.readMeta(id),
+    });
+    const phases: string[] = [];
+    h.onKeepLocal = async (id, keepLocal, phase) => {
+      phases.push(`${id.slice(0, 2)}:${String(keepLocal)}:${phase}`);
+      await carry.keepLocalChanging(id, keepLocal, phase);
+    };
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S2, S4, S5]), [S2, S4, S5]);
+    assert.deepEqual(phases, ["44:false:before", "44:false:after", "55:false:before", "55:false:after"]);
+    assert.deepEqual(uploads.map((upload) => [upload.workspace, upload.entries.map((entry) => entry.sessionId)]), [[WS_SHARED, [S4]]]);
+    assert.equal((await comments.list(S4)).length, 0, "传上去了本机这份删掉");
+    assert.equal((await comments.list(S2)).length, 1, "经引用开的那条留在本机，只有我看得到");
+    assert.equal((await comments.list(S5)).length, 1, "没共享的工作区里那条被打开后也只是经引用的副本");
+    assert.equal(await carry.share(WS_SHARED, null), 0, "整个工作区再搬一遍（共享工作区那一步）也不捎上经引用的");
+    assert.deepEqual(uploads.length, 1);
+    await settledWith(linkId, [S1, S2, S4, S5]);
+    const cloudMeta = async (id: string): Promise<Record<string, unknown>> =>
+      JSON.parse(await readFile(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.meta.json`), "utf8")) as Record<string, unknown>;
+    assert.deepEqual([(await cloudMeta(S2))["referred"], (await cloudMeta(S5))["referred"], "referred" in (await cloudMeta(S4))], [true, true, false]);
+  });
+
+  test("经引用传的副本在云端 meta 上标 referred；它后来挪进共享着的工作区 → 只换 meta，标记去掉", async () => {
+    const linkId = await sharedAndPrivate();
+    const cloudMeta = async (id: string): Promise<Record<string, unknown>> =>
+      JSON.parse(await readFile(join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${id}.meta.json`), "utf8")) as Record<string, unknown>;
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledWith(linkId, [S1, S2]);
+    assert.equal((await cloudMeta(S2))["referred"], true);
+    assert.equal("referred" in (await cloudMeta(S1)), false);
+    const generation = (await cloudMeta(S2))["generation"];
+    await h.store.relocate(S2, WS_SHARED, "/repo");
+    await waitFor(async () => !("referred" in (await cloudMeta(S2))), 8000, "mark dropped");
+    assert.equal((await cloudMeta(S2))["generation"], generation);
+  });
+
+  test("经引用传的副本整份换代（日志被改写）：换代那一步就带着 referred，中途读者一刻也看不到它没标记", async () => {
+    const linkId = await sharedAndPrivate();
+    const metaPath = join(h.rig.home, ".orbita-shared", "mirrors", linkId, "sessions", `${S2}.meta.json`);
+    const cloudMeta = async (): Promise<Record<string, unknown> | null> =>
+      readFile(metaPath, "utf8").then((raw) => JSON.parse(raw) as Record<string, unknown>, () => null);
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledWith(linkId, [S1, S2]);
+    const generation = (await cloudMeta())?.["generation"];
+    const seen: unknown[] = [];
+    let watching = true;
+    const watcher = (async () => {
+      while (watching) {
+        const current = await cloudMeta();
+        if (current !== null && current["generation"] !== generation) seen.push(current["referred"]);
+        await sleep(1);
+      }
+    })();
+    const path = join(h.rig.root, "local", "sessions", `${S2}.jsonl`);
+    const original = await readFile(path, "utf8");
+    await writeFile(path, original.replace("被引用的那条里的话", "被改写过的那条的话"), "utf8");
+    await h.store.record(S2, userItem("再来一句"));
+    await waitFor(async () => (await cloudMeta())?.["generation"] !== generation, 8000, "regenerated");
+    await settledWith(linkId, [S1, S2]);
+    watching = false;
+    await watcher;
+    assert.ok(seen.length > 0);
+    assert.deepEqual([...new Set(seen)], [true]);
+  });
+
+  test("清单里过不了主进程再判的丢掉：写的会话本身、子会话、不存在的；写的会话此刻不共享时整张清单作废", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.store.ensureSession(meta(S3, WS_PRIVATE, { parentId: S2 }));
+    await h.store.ensureSession(meta(S5, WS_PRIVATE));
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S1, S3, "99999999-9999-4999-8999-999999999999"]), []);
+    assert.deepEqual(await h.mirror.openOnSend(S5, [S2]), [], "S5 不在共享着的工作区里");
+    await h.store.setKeepLocal(S1, true);
+    assert.deepEqual(await h.mirror.openOnSend(S1, [S2]), [], "S1 刚改成留在本地");
+    await settledWith(linkId, []);
+    assert.equal(await openedRefsOf(S1), undefined);
+    assert.equal(await openedRefsOf(S5), undefined);
+  });
+
+  test("被引用的那条「留在本地」→ 互联电脑上的副本删掉；再改回不留在本地 → 又传上去", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await h.store.setKeepLocal(S2, true);
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S2), 8000, "taken back");
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1]);
+    await h.store.setKeepLocal(S2, false);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "opened again");
+  });
+
+  test("引用者自己留在本地 → 它与它开的会话都从互联电脑上删掉", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await h.store.setKeepLocal(S1, true);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0, 8000, "both removed");
+  });
+
+  test("引用者的 meta 被换成不再记着它（上传服务没听到那次改动）→ 下一次同步按盘上的 meta 删掉副本", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    h.muted = true;
+    await h.store.commitImported(meta(S1, WS_SHARED), []);
+    h.muted = false;
+    await h.store.record(S2, userItem("又说了一句"));
+    await waitFor(async () => !(await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy removed");
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1]);
+  });
+
+  test("重启之后（只靠盘上的 openedRefs）照样知道该传它，不删它", async () => {
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S2), 8000, "referred copy uploaded");
+    await settledIdle();
+    await h.mirror.stop();
+    await h.mirror.start();
+    await sleep(400);
+    await settledIdle();
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1, S2].sort());
+  });
+});
+
+describe("产出文件随副本上传", () => {
+  test("≤ 上限的连内容传上去、超过的只列名字与大小；没变的下一轮一份都不重传；改了的重传", async () => {
+    const small = join(h.outputsDir, "report.md");
+    const big = join(h.outputsDir, "sampling.mp4");
+    await writeFile(small, "# 第一版\n");
+    await writeFile(big, "");
+    await truncate(big, MIRROR_FILE_MAX_BYTES + 1);
+    h.outputs.set(S1, [small, big]);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("做报告"));
+    await waitFor(async () => (await cloudIndex(linkId, S1)) !== null, 8000, "files index written");
+    const index = await cloudIndex(linkId, S1);
+    assert.deepEqual(index?.files.map((file) => [file.name, file.size, file.sha256 === null]), [
+      ["report.md", Buffer.byteLength("# 第一版\n"), false],
+      ["sampling.mp4", MIRROR_FILE_MAX_BYTES + 1, true],
+    ]);
+    const blobs = (await readdir(filesDir(linkId, S1))).filter((name) => name !== "index.json");
+    assert.deepEqual(blobs, [createHash("sha256").update("# 第一版\n").digest("hex")], "大的那份没有内容");
+    await settledIdle();
+    h.calls.length = 0;
+    await h.store.record(S1, userItem("再说一句"));
+    await sleep(500);
+    await settledIdle();
+    assert.equal(h.calls.includes("mirror-file-put"), false, "没变的不重传");
+    assert.equal(h.calls.includes("mirror-files-set"), false, "index 一样不重写");
+    await writeFile(small, "# 第二版，长一点\n");
+    await utimes(small, new Date(), new Date(Date.now() + 5000));
+    await h.store.record(S1, userItem("改了报告"));
+    await waitFor(async () => (await cloudIndex(linkId, S1))?.files[0]?.size === Buffer.byteLength("# 第二版，长一点\n"), 8000, "re-uploaded");
+    const after = (await readdir(filesDir(linkId, S1))).filter((name) => name !== "index.json");
+    assert.deepEqual(after, [createHash("sha256").update("# 第二版，长一点\n").digest("hex")], "旧的一份删掉");
+  });
+
+  test("留在本地的会话：副本与产出都不传；副本删了（改成留在本地）产出目录跟着没", async () => {
+    const small = join(h.outputsDir, "a.md");
+    await writeFile(small, "a");
+    h.outputs.set(S1, [small]);
+    h.outputs.set(S2, [small]);
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    await h.store.ensureSession(meta(S2, WS_SHARED, { keepLocal: true }));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("x"));
+    await h.store.record(S2, userItem("私密"));
+    await waitFor(async () => (await cloudIndex(linkId, S1)) !== null, 8000, "files of S1");
+    await settledIdle();
+    await assert.rejects(stat(filesDir(linkId, S2)));
+    await h.store.setKeepLocal(S1, true);
+    // 助手先删 meta（读者立刻看不到）、再删日志与产出：等它整个删完
+    await waitFor(async () => (await sessionsOnCloud(linkId)).length === 0 && (await stat(filesDir(linkId, S1)).then(() => false, () => true)), 8000, "copy and its files removed");
+  });
+
+  test("副本这一轮刚推上去、还没传产出时会话被改成留在本地 → 这一轮的产出一份都不传", async () => {
+    const small = join(h.outputsDir, "late.md");
+    await writeFile(small, "改成留在本地之前做的");
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("x"));
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "copy uploaded");
+    await settledIdle();
+    h.outputs.set(S1, [small]);
+    h.calls.length = 0;
+    let fired = false;
+    h.afterCall = async (cmd) => {
+      if (cmd !== "mirror-push" || fired) return;
+      fired = true;
+      await h.store.setKeepLocal(S1, true);
+    };
+    await h.store.record(S1, userItem("y"));
+    await waitFor(async () => fired && (await sessionsOnCloud(linkId)).length === 0, 8000, "copy taken back");
+    await settledIdle();
+    assert.equal(h.calls.includes("mirror-file-put"), false, h.calls.join(","));
+    assert.equal(h.calls.includes("mirror-files-set"), false, h.calls.join(","));
+  });
+
+  test("被引用而开给同伴的会话：它的产出也一起传", async () => {
+    const small = join(h.outputsDir, "notes.md");
+    await writeFile(small, "笔记");
+    h.outputs.set(S2, [small]);
+    const linkId = await sharedAndPrivate();
+    await h.mirror.openOnSend(S1, [S2]);
+    await waitFor(async () => (await cloudIndex(linkId, S2))?.files[0]?.name === "notes.md", 8000, "referred files uploaded");
+  });
+});
+
+describe("老客户端 / 老助手", () => {
+  test("老助手不认识 mirror-files-set（unknown-command）：会话照常上传，关联不报错", async () => {
+    const small = join(h.outputsDir, "a.md");
+    await writeFile(small, "a");
+    h.outputs.set(S1, [small]);
+    // 把助手换成「老」的：产出相关的命令一律 unknown-command
+    const helperDir = join(h.rig.home, ".orbita-shared", "bin");
+    await h.store.ensureSession(meta(S1, WS_SHARED));
+    const linkId = await linkShared();
+    await h.store.record(S1, userItem("x"));
+    await waitFor(async () => (await sessionsOnCloud(linkId)).includes(S1), 8000, "copy uploaded");
+    await settledIdle();
+    for (const name of await readdir(helperDir)) {
+      if (!name.endsWith(".py")) continue;
+      const path = join(helperDir, name);
+      const source = await readFile(path, "utf8");
+      // 原子换（同助手上传的做法）：在跑的那一次不会读到半份
+      await writeFile(`${path}.tmp`, source.replace('"mirror-files-set": cmd_mirror_files_set,', "").replace('if cmd == "mirror-file-put":', 'if cmd == "mirror-file-put-disabled":'));
+      await rename(`${path}.tmp`, path);
+    }
+    await writeFile(small, "改过的产出");
+    await utimes(small, new Date(), new Date(Date.now() + 5000));
+    const syncedBefore = h.views[0]?.syncedAt ?? 0;
+    h.calls.length = 0;
+    await h.store.record(S1, userItem("y"));
+    await waitFor(async () => h.calls.includes("mirror-file-put"), 8000, "file upload attempted on the old helper");
+    await waitFor(async () => h.views[0]?.state === "synced" && (h.views[0]?.syncedAt ?? 0) > syncedBefore, 8000, "link synced despite the old helper");
+    assert.equal(h.views[0]?.failure, null);
+    assert.deepEqual(await sessionsOnCloud(linkId), [S1]);
+    const tries = h.calls.filter((cmd) => cmd === "mirror-file-put").length;
+    await sleep(500);
+    assert.equal(h.calls.filter((cmd) => cmd === "mirror-file-put").length, tries, "不认识就不再反复试");
+  });
+});

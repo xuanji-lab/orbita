@@ -476,4 +476,35 @@ describe("helper：副本 meta 上的聊天标记", () => {
     assert.equal((await metaOnDisk())?.chat, true, "换代之后照样是聊天");
     assert.deepEqual((await listed()).map((mirror) => [mirror.chat, mirror.archived]), [[true, false]]);
   });
+  test("referred === true 才写这个键（经引用开给同伴的副本），改标题不丢、不带就去掉；list 据此回 referred", async () => {
+    const line = '{"n":1}\n';
+    const referredOf = async (): Promise<unknown[]> => {
+      const reply = await runHelper("list", { identityId: ID_ME });
+      const workspaces = reply.data["workspaces"] as { id: string; mirrors: { referred: unknown }[] }[];
+      return (workspaces.find((workspace) => workspace.id === WS)?.mirrors ?? []).map((mirror) => mirror.referred);
+    };
+    assert.equal((await push([{ ...appendItem(line, { generation: 0, bytes: 0 }, 8), referred: true }], line)).ok, true);
+    assert.equal((await rawMeta())["referred"], true);
+    assert.equal((await metaOnDisk())?.referred, true);
+    assert.deepEqual(await referredOf(), [true]);
+    const before = await metaOnDisk();
+    assert.ok(before !== null);
+    const metaOp = (referred: unknown): Record<string, unknown> => ({
+      sessionId: SID,
+      op: "meta",
+      expect: { generation: before.generation, bytes: before.bytes },
+      length: 0,
+      sha256: sha(""),
+      title: "换个标题",
+      createdAt: 5,
+      ...(referred === undefined ? {} : { referred }),
+    });
+    assert.equal((await push([metaOp(true)], "")).ok, true);
+    assert.equal((await rawMeta())["referred"], true, "改标题不丢经引用标记");
+    for (const other of [undefined, "yes", 1]) {
+      assert.equal((await push([metaOp(other)], "")).ok, true);
+      assert.equal("referred" in (await rawMeta()), false, `referred=${String(other)} 不算`);
+      assert.deepEqual(await referredOf(), [false]);
+    }
+  });
 });

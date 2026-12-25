@@ -19,3 +19,20 @@ export async function setChatShare(
   }
   if (!(await store.setChatShare(id, sharedTo))) throw new Error(`session ${id} is not a chat`);
 }
+
+/**
+ * session:set-chat-share 整个动作：拿出（或换到别处）之前、放进之后各调一次 onChatShare（评论跟着会话走）。
+ * 收回时 meta 上记的 keepLocal 不再另调 onKeepLocal：一次动作只搬一次评论
+ */
+export async function changeChatShare(
+  store: Pick<SessionStore, "setChatShare">,
+  currentLinkId: (localWorkspaceId: string) => Promise<string | null>,
+  onChatShare: ((id: string, workspaceId: string | null, phase: "before" | "after") => Promise<void>) | undefined,
+  id: unknown,
+  workspaceId: unknown,
+): Promise<void> {
+  const valid = typeof id === "string" && id !== "" && (workspaceId === null || (typeof workspaceId === "string" && workspaceId !== ""));
+  if (valid) await onChatShare?.(id, workspaceId, "before").catch(() => undefined);
+  await setChatShare(store, currentLinkId, id, workspaceId);
+  if (valid) await onChatShare?.(id, workspaceId, "after").catch(() => undefined);
+}

@@ -2181,10 +2181,13 @@ def with_marks(meta, item):
     updated = dict(meta)
     updated.pop("archived", None)
     updated.pop("kind", None)
+    updated.pop("referred", None)
     if item["archived"]:
         updated["archived"] = True
     if item["chat"]:
         updated["kind"] = "chat"
+    if item["referred"]:
+        updated["referred"] = True
     return updated
 
 
@@ -2233,6 +2236,7 @@ def parse_mirror_item(raw):
         item["createdAt"] = created if is_count(created) else 0
         item["archived"] = raw.get("archived") is True
         item["chat"] = raw.get("kind") == "chat"
+        item["referred"] = raw.get("referred") is True
     if op in ("append", "commit"):
         source = raw.get("source")
         if not isinstance(source, dict) or not is_count(source.get("bytes")) or not isinstance(source.get("anchor"), str) or SHA256_RE.match(source["anchor"]) is None:
@@ -2357,6 +2361,7 @@ def cmd_mirror_state(args):
     if link is None:
         raise HelperError("not-found", "no such link")
     sessions = []
+    files = {}
     try:
         names = sorted(os.listdir(os.path.join(directory, "sessions")))
     except OSError:
@@ -2370,10 +2375,14 @@ def cmd_mirror_state(args):
         meta = read_session_meta(directory, sid)
         if meta is not None:
             sessions.append(meta)
+            index = writer_files_index(directory, sid)
+            if index is not None:
+                files[sid] = index
     return {
         "link": link,
         "targetMissing": link.get("cloudWorkspaceId") not in cloud_workspace_ids(home),
         "sessions": sessions,
+        "files": files,
         "now": now_ms(),
     }
 
@@ -2440,6 +2449,7 @@ def cmd_mirror_remove(args):
             except OSError:
                 pass
             remove_session_files(directory, sid)
+            shutil.rmtree(files_dir(directory, sid), ignore_errors=True)
     drop_link_comments(home, link_id, set(sids))
     return {"removed": sids, "linkMissing": False}
 
@@ -2465,6 +2475,183 @@ def cmd_mirror_unlink(args):
     if link is not None:
         drop_link_comments(home, link_id, None)
     return {"deleted": True, "existed": True}
+
+
+# 产出文件（同 src/shared/cloud-mirror.ts 的 files/）：mirrors/<linkId>/files/<sid>/index.json 列着这条副本的产出，内容按 sha256 命名。
+# 上传分块走 stdin 的 base64 文本（数据体只认 utf-8 文本）；整份到齐、sha256 对上才改名成正式的那一份。index 最后换，换的那一刻即提交：
+# index 里带 sha256 的项，它的那一份必须已经在盘上。没被新 index 用到的内容与所有 .part 一并删掉。
+MIRROR_FILE_MAX = 20 * 1024 * 1024
+MIRROR_FILE_CHUNK = 4 * 1024 * 1024
+MIRROR_FILES_MAX = 200
+MIRROR_FILES_INDEX_MAX = 262144
+FILE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+OUTPUT_KINDS = ("slides", "pptx", "doc", "word", "web", "pdf", "image", "audio", "video", "file")
+
+
+def files_dir(directory, sid):
+    return os.path.join(directory, "files", sid)
+
+
+def clean_file_name(value):
+    if not isinstance(value, str):
+        return None
+    name = "".join(ch for ch in value if ch not in "/\\" and ord(ch) >= 32 and ord(ch) != 127).strip()
+    if name in ("", ".", ".."):
+        return None
+    return name[:255]
+
+
+def parse_file_entry(raw):
+    if not isinstance(raw, dict):
+        return None
+    fid = raw.get("id")
+    name = clean_file_name(raw.get("name"))
+    kind = raw.get("kind")
+    size = raw.get("size")
+    mtime = raw.get("mtime")
+    digest = raw.get("sha256")
+    by = raw.get("by")
+    if not isinstance(fid, str) or FILE_ID_RE.match(fid) is None or name is None:
+        return None
+    if kind not in OUTPUT_KINDS or not is_count(size) or not is_count(mtime):
+        return None
+    if digest is not None and (not isinstance(digest, str) or SHA256_RE.match(digest) is None or size > MIRROR_FILE_MAX):
+        return None
+    if by is not None and not isinstance(by, str):
+        return None
+    return {"id": fid, "name": name, "kind": kind, "size": size, "mtime": mtime, "sha256": digest, "by": None if by is None else by[:300]}
+
+
+def parse_file_entries(raw_list):
+    entries = []
+    seen = set()
+    for raw in raw_list[:MIRROR_FILES_MAX] if isinstance(raw_list, list) else []:
+        entry = parse_file_entry(raw)
+        if entry is None or entry["id"] in seen:
+            continue
+        seen.add(entry["id"])
+        entries.append(entry)
+    return entries
+
+
+def writer_files_index(directory, sid):
+    raw = read_json_object(os.path.join(files_dir(directory, sid), "index.json"))
+    if raw is None or raw.get("v") != 1:
+        return None
+    return parse_file_entries(raw.get("files"))
+
+
+def require_file_session(args):
+    sid = args.get("sessionId")
+    if not isinstance(sid, str) or LOWER_UUID_RE.match(sid) is None:
+        raise HelperError("invalid", "sessionId must be a lowercase UUID")
+    return sid
+
+
+def locked_copy(home, args):
+    link_id = require_link_id(args)
+    owner = require_identity(home, args)["id"]
+    sid = require_file_session(args)
+    sweep_mirror_trash(home)
+    directory, _link = owned_link(home, link_id, owner)
+    return directory, sid
+
+
+def cmd_mirror_file_put(args, data):
+    home = os.path.expanduser("~")
+    digest = args.get("sha256")
+    size = args.get("size")
+    offset = args.get("offset")
+    chunk_digest = args.get("chunkSha256")
+    if not isinstance(digest, str) or SHA256_RE.match(digest) is None:
+        raise HelperError("invalid", "sha256 must be 64 lowercase hex characters")
+    if not is_count(size) or size > MIRROR_FILE_MAX:
+        raise HelperError("invalid", "size must be at most " + str(MIRROR_FILE_MAX))
+    if not is_count(offset) or not isinstance(chunk_digest, str) or SHA256_RE.match(chunk_digest) is None:
+        raise HelperError("invalid", "offset / chunkSha256 malformed")
+    try:
+        chunk = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HelperError("invalid", "body must be base64")
+    if len(chunk) > MIRROR_FILE_CHUNK or offset + len(chunk) > size:
+        raise HelperError("invalid", "chunk out of range")
+    if hashlib.sha256(chunk).hexdigest() != chunk_digest:
+        raise HelperError("bad-digest", "chunk sha256 mismatch")
+    directory, sid = locked_copy(home, args)
+    with LinkLock(directory):
+        if read_json_object(os.path.join(directory, "link.json")) is None:
+            raise HelperError("not-found", "no such link")
+        if read_session_meta(directory, sid) is None:
+            raise HelperError("no-copy", "upload the session copy before its files")
+        fdir = files_dir(directory, sid)
+        ensure_dir0700(fdir)
+        blob = os.path.join(fdir, digest)
+        if os.path.isfile(blob) and not os.path.islink(blob) and os.path.getsize(blob) == size:
+            return {"done": True, "partBytes": size}
+        part = blob + ".part"
+        try:
+            part_size = os.path.getsize(part)
+        except OSError:
+            part_size = 0
+        if offset != 0 and offset != part_size:
+            return {"done": False, "partBytes": part_size}
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.ftruncate(fd, offset)
+            os.lseek(fd, offset, os.SEEK_SET)
+            write_all(fd, chunk)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        written = offset + len(chunk)
+        if written < size:
+            return {"done": False, "partBytes": written}
+        hasher = hashlib.sha256()
+        with open(part, "rb") as handle:
+            for block in iter(lambda: handle.read(1048576), b""):
+                hasher.update(block)
+        if hasher.hexdigest() != digest:
+            os.unlink(part)
+            raise HelperError("bad-digest", "file sha256 mismatch")
+        os.replace(part, blob)
+        return {"done": True, "partBytes": size}
+
+
+def cmd_mirror_files_set(args):
+    home = os.path.expanduser("~")
+    raw_files = args.get("files")
+    if not isinstance(raw_files, list) or len(raw_files) > MIRROR_FILES_MAX:
+        raise HelperError("invalid", "files must be a list of at most " + str(MIRROR_FILES_MAX))
+    entries = [parse_file_entry(raw) for raw in raw_files]
+    if any(entry is None for entry in entries) or len({entry["id"] for entry in entries}) != len(entries):
+        raise HelperError("invalid", "malformed or duplicate file entry")
+    directory, sid = locked_copy(home, args)
+    with LinkLock(directory):
+        if read_json_object(os.path.join(directory, "link.json")) is None:
+            raise HelperError("not-found", "no such link")
+        if read_session_meta(directory, sid) is None:
+            raise HelperError("no-copy", "upload the session copy before its files")
+        fdir = files_dir(directory, sid)
+        if not entries:
+            shutil.rmtree(fdir, ignore_errors=True)
+            return {"files": []}
+        ensure_dir0700(fdir)
+        for entry in entries:
+            if entry["sha256"] is None:
+                continue
+            blob = os.path.join(fdir, entry["sha256"])
+            if not os.path.isfile(blob) or os.path.islink(blob) or os.path.getsize(blob) != entry["size"]:
+                raise HelperError("missing-blob", "file " + entry["id"] + " was not uploaded")
+        write_private_json(os.path.join(fdir, "index.json"), {"v": 1, "files": entries})
+        keep = {entry["sha256"] for entry in entries if entry["sha256"] is not None}
+        for name in os.listdir(fdir):
+            if name == "index.json" or name in keep:
+                continue
+            try:
+                os.unlink(os.path.join(fdir, name))
+            except OSError:
+                pass
+    return {"files": entries}
 
 
 # 读者的规矩（同 src/shared/cloud-mirror.ts）：只信 meta；读那一代日志的前 meta.bytes 字节；日志打不开（ENOENT）= 换了代，
@@ -2585,6 +2772,7 @@ def reader_meta(sessions_dir, sid):
         "syncedAt": raw["syncedAt"],
         "archived": raw.get("archived") is True,
         "chat": raw.get("kind") == "chat",
+        "referred": raw.get("referred") is True,
     }, None
 
 
@@ -2651,6 +2839,7 @@ def list_mirrors(home, ws_ids, people, now):
                 "running": sid in running,
                 "archived": meta["archived"],
                 "chat": meta["chat"],
+                "referred": meta["referred"],
             })
     for ws_id in out:
         out[ws_id].sort(key=lambda item: (item["archived"], -item["changedAt"]))
@@ -2891,6 +3080,235 @@ def cmd_mirror_follow(args):
             follow_emit({"kind": "bye", "reason": "idle"})
             return
         follow_wait(poll, watch_stdin)
+
+
+# 产出文件的读者一侧：同副本的规矩，index 与内容都当不可信。路径只由校验过的 linkId / 小写 UUID / sha256 拼出来；
+# 内容用 O_NOFOLLOW 打开、fstat 确认是普通文件且大小与 index 一致；一次至多 MIRROR_FILE_CHUNK 字节，整份至多 MIRROR_FILE_MAX。
+def read_json_limited(path, limit):
+    fd, problem = open_regular(path)
+    if fd is None:
+        return None, problem
+    try:
+        if os.fstat(fd).st_size > limit:
+            return None, "bad"
+        data = os.read(fd, limit + 1)
+    except OSError:
+        return None, "bad"
+    finally:
+        os.close(fd)
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "bad"
+    return (value, None) if isinstance(value, dict) else (None, "bad")
+
+
+def reader_files(link_id, sid):
+    home = os.path.expanduser("~")
+    link_path = os.path.join(mirrors_root(home), link_id)
+    files_root = os.path.join(link_path, "files")
+    fdir = os.path.join(files_root, sid)
+    if not real_dir(files_root) or not real_dir(fdir):
+        return fdir, []
+    raw, _problem = read_json_limited(os.path.join(fdir, "index.json"), MIRROR_FILES_INDEX_MAX)
+    if raw is None or raw.get("v") != 1:
+        return fdir, []
+    return fdir, parse_file_entries(raw.get("files"))
+
+
+def open_blob(fdir, entry):
+    # None = 这一份不在（或不是普通文件、大小对不上）
+    if entry["sha256"] is None:
+        return None
+    fd, _problem = open_regular(os.path.join(fdir, entry["sha256"]))
+    if fd is None:
+        return None
+    try:
+        if os.fstat(fd).st_size != entry["size"]:
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def require_chunk(args):
+    offset = args.get("offset")
+    length = args.get("length")
+    if not is_count(offset) or not is_count(length) or length < 1 or length > MIRROR_FILE_CHUNK:
+        raise HelperError("invalid", "offset / length out of range (length at most " + str(MIRROR_FILE_CHUNK) + ")")
+    return offset, length
+
+
+def require_file_id(args):
+    fid = args.get("fileId")
+    if not isinstance(fid, str) or FILE_ID_RE.match(fid) is None:
+        raise HelperError("invalid", "fileId must be 16 lowercase hex characters")
+    return fid
+
+
+def cmd_mirror_files(args):
+    link_id, ws_id, sid = require_mirror_ref(args)
+    home = os.path.expanduser("~")
+    mirror_locate(home, link_id, ws_id, sid)
+    fdir, entries = reader_files(link_id, sid)
+    out = []
+    for entry in entries:
+        fd = open_blob(fdir, entry)
+        if fd is not None:
+            os.close(fd)
+        out.append({
+            "id": entry["id"], "name": entry["name"], "kind": entry["kind"], "size": entry["size"],
+            "mtime": entry["mtime"], "by": entry["by"], "downloadable": fd is not None,
+        })
+    return {"files": out, "now": now_ms(), "clock": "owner"}
+
+
+def cmd_mirror_file_read(args):
+    link_id, ws_id, sid = require_mirror_ref(args)
+    fid = require_file_id(args)
+    offset, length = require_chunk(args)
+    home = os.path.expanduser("~")
+    mirror_locate(home, link_id, ws_id, sid)
+    fdir, entries = reader_files(link_id, sid)
+    entry = next((candidate for candidate in entries if candidate["id"] == fid), None)
+    if entry is None:
+        raise HelperError("not-found", "no such file in this copy")
+    if entry["sha256"] is None:
+        raise HelperError("too-large", "file is " + str(entry["size"]) + " bytes")
+    fd = open_blob(fdir, entry)
+    if fd is None:
+        raise HelperError("not-found", "file content missing")
+    try:
+        data = os.pread(fd, min(length, max(0, entry["size"] - offset)), offset)
+    finally:
+        os.close(fd)
+    return {"data": base64.b64encode(data).decode("ascii"), "size": entry["size"], "sha256": entry["sha256"], "mtime": entry["mtime"], "offset": offset}
+
+
+# 在互联电脑上跑的 Claude Code 会话：文件本来就在。产出 = 记录里它用写文件的工具（Write / Edit / MultiEdit / NotebookEdit）写过的路径，
+# 去重，只留还在的、落在这条会话所属的那个已登记工作区目录里的普通文件：路径必须是绝对的、不含 ..，最后一段不是软链，
+# realpath 之后仍在工作区目录的 realpath 里（中间经过软链跑出去的不算）。记录里写过不等于是它写的最后一版：列的是现在盘上的样子。
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+SESSION_FILES_SCAN_MAX = 64 * 1024 * 1024
+
+
+def written_paths(path):
+    paths = []
+    seen = set()
+    scanned = 0
+    with open(path, "rb") as handle:
+        for line in handle:
+            scanned += len(line)
+            if scanned > SESSION_FILES_SCAN_MAX:
+                break
+            if b'"tool_use"' not in line:
+                continue
+            try:
+                obj = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            message = obj.get("message") if isinstance(obj, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") not in WRITE_TOOLS:
+                    continue
+                tool_input = block.get("input")
+                if not isinstance(tool_input, dict):
+                    continue
+                target = tool_input.get("file_path") or tool_input.get("notebook_path")
+                if isinstance(target, str) and target not in seen:
+                    seen.add(target)
+                    paths.append(target)
+    return paths
+
+
+def inside(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def produced_files(home, sid, workspace_dir):
+    registered = [entry["dir"] for entry in read_workspaces(home)]
+    if workspace_dir not in registered:
+        raise HelperError("unknown-workspace", "not a registered workspace")
+    path, cwd = find_session_file(home, sid, registered)
+    if path is None:
+        raise HelperError("not-found", "no transcript file for this session")
+    if workspace_of(cwd, registered) != workspace_dir:
+        raise HelperError("not-found", "session is not in this workspace")
+    root_real = os.path.realpath(workspace_dir)
+    out = []
+    for target in written_paths(path):
+        if len(out) >= MIRROR_FILES_MAX:
+            break
+        if not os.path.isabs(target) or ".." in target.split(os.sep) or "\x00" in target:
+            continue
+        norm = os.path.normpath(target)
+        if not inside(norm, workspace_dir):
+            continue
+        try:
+            st = os.lstat(norm)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if not inside(os.path.realpath(norm), root_real):
+            continue
+        out.append({
+            "id": hashlib.sha256(norm.encode("utf-8", "surrogateescape")).hexdigest()[:16],
+            "path": norm,
+            "name": os.path.basename(norm)[:255],
+            "size": st.st_size,
+            "mtime": int(st.st_mtime * 1000),
+        })
+    return out
+
+
+def require_session_files_args(args):
+    sid = args.get("sessionId")
+    workspace_dir = args.get("dir")
+    if not is_uuid(sid):
+        raise HelperError("invalid", "sessionId must be a UUID")
+    if not isinstance(workspace_dir, str) or not os.path.isabs(workspace_dir):
+        raise HelperError("invalid", "dir must be an absolute path")
+    return sid, workspace_dir
+
+
+def cmd_files(args):
+    if "mirror" in args:
+        return cmd_mirror_files(args)
+    sid, workspace_dir = require_session_files_args(args)
+    files = produced_files(os.path.expanduser("~"), sid, workspace_dir)
+    return {
+        "files": [{"id": f["id"], "name": f["name"], "kind": None, "size": f["size"], "mtime": f["mtime"], "by": None, "downloadable": f["size"] <= MIRROR_FILE_MAX} for f in files],
+        "now": now_ms(),
+        "clock": "here",
+    }
+
+
+def cmd_file_read(args):
+    if "mirror" in args:
+        return cmd_mirror_file_read(args)
+    sid, workspace_dir = require_session_files_args(args)
+    fid = require_file_id(args)
+    offset, length = require_chunk(args)
+    entry = next((f for f in produced_files(os.path.expanduser("~"), sid, workspace_dir) if f["id"] == fid), None)
+    if entry is None:
+        raise HelperError("not-found", "no such file among what this session wrote")
+    fd, _problem = open_regular(entry["path"])
+    if fd is None:
+        raise HelperError("not-found", "file is gone")
+    try:
+        st = os.fstat(fd)
+        if st.st_size > MIRROR_FILE_MAX:
+            raise HelperError("too-large", "file is " + str(st.st_size) + " bytes")
+        data = os.pread(fd, min(length, max(0, st.st_size - offset)), offset)
+    finally:
+        os.close(fd)
+    return {"data": base64.b64encode(data).decode("ascii"), "size": st.st_size, "sha256": None, "mtime": int(st.st_mtime * 1000), "offset": offset}
 
 
 CLAUDE_CANDIDATES_REL = [os.path.join(".local", "bin", "claude"), os.path.join(".claude", "local", "claude")]
@@ -3953,6 +4371,9 @@ def main():
         "mirror-state": cmd_mirror_state,
         "mirror-remove": cmd_mirror_remove,
         "mirror-unlink": cmd_mirror_unlink,
+        "mirror-files-set": cmd_mirror_files_set,
+        "files": cmd_files,
+        "file-read": cmd_file_read,
         "note-post": cmd_note_post,
         "note-mark": cmd_note_mark,
         "note-retract": cmd_note_retract,
@@ -3968,6 +4389,11 @@ def main():
         if len(data) > MIRROR_MAX_STDIN:
             emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
         commands["mirror-push"] = lambda push_args: cmd_mirror_push(push_args, data)
+    if cmd == "mirror-file-put":
+        body = sys.stdin.buffer.read(MIRROR_MAX_STDIN + 1)
+        if len(body) > MIRROR_MAX_STDIN:
+            emit_fail("invalid", "stdin over " + str(MIRROR_MAX_STDIN) + " bytes")
+        commands["mirror-file-put"] = lambda put_args: cmd_mirror_file_put(put_args, body)
     handler = commands.get(cmd)
     if handler is None:
         emit_fail("unknown-command", "unknown cmd: " + clean_str(cmd, 40))

@@ -43,6 +43,7 @@ import {
   userTextForTitle,
   isChannelMarkRecord,
   isCompactedRecord,
+  mergeOpenedRefs,
   parseSessionMeta,
   pushRecentQuery,
   recentQueriesFromRecords,
@@ -848,11 +849,23 @@ export class SessionStore {
   }
 
   /**
-   * 聊天放进共享工作区（sharedTo）/ 收回本机（null，删掉这个键）。不是聊天就不动、回 false。
-   * 云端副本传不传、删不删，由上传服务经 onMetaWritten 当场处理
+   * 聊天放进共享工作区（sharedTo）/ 收回本机（null，删掉这个键并记下 keepLocal：用户明确收回过，被引用时默认只给名字）。
+   * 不是聊天就不动、回 false。云端副本传不传、删不删，由上传服务经 onMetaWritten 当场处理
    */
   setChatShare(id: string, sharedTo: ChatShare | null): Promise<boolean> {
-    return this.updateExisting(id, (meta) => (meta.kind === "chat" ? { sharedTo: sharedTo ?? undefined } : null));
+    return this.updateExisting(id, (meta) =>
+      meta.kind === "chat" ? (sharedTo === null ? { sharedTo: undefined, keepLocal: true } : { sharedTo, keepLocal: undefined }) : null,
+    );
+  }
+
+  /**
+   * 记下发送时开给同伴的会话（调用方已按 openableOnSend 判过）。消息正文从不经这里：record() 不解析引用标签
+   */
+  addOpenedRefs(id: string, ids: readonly string[]): Promise<void> {
+    return this.update(id, (meta) => {
+      const next = mergeOpenedRefs(meta.openedRefs, ids.filter((ref) => ref !== id));
+      return next === null ? null : { openedRefs: next };
+    });
   }
 
   /**

@@ -4,7 +4,7 @@
  */
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { BrowserWindow, ipcMain, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from "electron";
 import {
   isRemoteReadArgs,
   isRemoteSendArgs,
@@ -124,6 +124,16 @@ import type { RemoteService } from "./service.ts";
 import type { ViewCache, ViewCacheKey } from "./view-cache.ts";
 import { fixtureHandoffCloud, realHandoffCloud } from "../handoff/cloud.ts";
 import type { HandoffCloud } from "../handoff/service.ts";
+import {
+  isRemoteOutputDownloadArgs,
+  isRemoteOutputDownloadIdArgs,
+  remoteOutputChannels,
+  remoteOutputPushChannels,
+  type RemoteOutputDownloadResult,
+  type RemoteOutputsResult,
+} from "../../shared/remote-outputs.ts";
+import { downloadOutput, type RemoteOutputsSource } from "./outputs.ts";
+import { RemoteOutputsFixture } from "./fixture-outputs.ts";
 
 /** 不认识的当没开，并在主进程日志里说一句：不静默吞掉拼错的名字 */
 export function remoteFixtureSceneFromEnv(raw: string | undefined): RemoteFixtureScene | null {
@@ -144,6 +154,7 @@ export function registerRemoteIpc(
   notes: RemoteNotesService | null = null,
   pictures: PersonPictureStore | null = null,
   carry: () => CommentCarry | null = () => null,
+  outputs: RemoteOutputsSource | null = null,
 ): { reader: CloudSessionsReader; handoffCloud: HandoffCloud; cloudLinks: () => Promise<CloudLinkView[]>; carryRemote: CarryRemote } {
   // 只给原型截「读取中」用，真实数据源不读它
   const delayMs = Number(process.env["ORBITA_REMOTE_FIXTURE_DELAY_MS"] ?? "0");
@@ -247,11 +258,79 @@ export function registerRemoteIpc(
           dropped: () => undefined,
           linkId: async (local) => (await cloudLinks()).find((link) => link.localWorkspaceId === local && link.state !== "pending-unlink")?.linkId ?? null,
         };
+  registerRemoteOutputsIpc(scene === null ? outputs : new RemoteOutputsFixture(scene), scene !== null);
   if (scene === null || chatFixture === null) {
     const reader = createCloudSessionsReader({ loadConfig: () => loadRemoteConfig(configPath), service, chat });
     return { reader, handoffCloud: realHandoffCloud({ listing: () => reader.listing(), chat }), cloudLinks, carryRemote };
   }
   return { reader: createFixtureCloudSessionsReader(scene, chatFixture), handoffCloud: fixtureHandoffCloud(scene, chatFixture), cloudLinks, carryRemote };
+}
+
+const OUTPUTS_OFF = "shared workspace outputs not available";
+
+/**
+ * 互联电脑上一条会话的产出（shared/remote-outputs.ts）：列、取一份到这台电脑。取的途中按 downloadId 记着可以取消；
+ * 取完的记下存到了哪，「打开 / 在文件夹中显示」只认这里记的（界面从不传路径）。只活在这次运行里
+ */
+function registerRemoteOutputsIpc(source: RemoteOutputsSource | null, fixture: boolean): void {
+  const running = new Map<string, AbortController>();
+  const saved = new Map<string, string>();
+  // 只给 fixture 下的脚本验收：不弹保存框，直接存进这个目录（真实数据源不读它）
+  const scriptedDir = fixture ? (process.env["ORBITA_REMOTE_FIXTURE_SAVE_DIR"] ?? "") : "";
+  ipcMain.handle(remoteOutputChannels.list, async (_event, raw: unknown): Promise<RemoteOutputsResult> => {
+    if (!isRemoteSessionRef(raw)) throw new Error("invalid remote session ref");
+    if (source === null) return { ok: false, failure: "offline", detail: OUTPUTS_OFF };
+    return source.list(raw);
+  });
+  ipcMain.handle(remoteOutputChannels.download, async (event, raw: unknown): Promise<RemoteOutputDownloadResult> => {
+    if (!isRemoteOutputDownloadArgs(raw)) throw new Error("invalid remote output download args");
+    const { outputId, downloadId, ...ref } = raw;
+    if (source === null) return { downloadId, state: "failed", failure: "offline", detail: OUTPUTS_OFF };
+    if (running.has(downloadId) || saved.has(downloadId)) throw new Error("downloadId already used");
+    const controller = new AbortController();
+    running.set(downloadId, controller);
+    const sender = event.sender;
+    try {
+      const result = await downloadOutput(
+        {
+          source,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (!sender.isDestroyed()) sender.send(remoteOutputPushChannels.progress, progress);
+          },
+          chooseTarget: async (fileName) => {
+            if (scriptedDir !== "") return join(scriptedDir, fileName);
+            const window = BrowserWindow.fromWebContents(sender);
+            const options = { defaultPath: join(app.getPath("downloads"), fileName) };
+            const chosen = window === null ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(window, options);
+            return chosen.canceled || chosen.filePath === undefined || chosen.filePath === "" ? null : chosen.filePath;
+          },
+        },
+        { ref: { host: ref.host, dir: ref.dir, sessionId: ref.sessionId, ...(ref.mirror === undefined ? {} : { mirror: ref.mirror }) }, outputId, downloadId },
+      );
+      if (result.state === "done") saved.set(downloadId, result.path);
+      return result.state === "done" ? { downloadId, state: "done", fileName: result.fileName, size: result.size } : result;
+    } finally {
+      running.delete(downloadId);
+    }
+  });
+  ipcMain.handle(remoteOutputChannels.cancel, (_event, raw: unknown): void => {
+    if (!isRemoteOutputDownloadIdArgs(raw)) throw new Error("invalid download id");
+    running.get(raw.downloadId)?.abort();
+  });
+  ipcMain.handle(remoteOutputChannels.open, async (_event, raw: unknown): Promise<boolean> => {
+    if (!isRemoteOutputDownloadIdArgs(raw)) throw new Error("invalid download id");
+    const path = saved.get(raw.downloadId);
+    if (path === undefined) return false;
+    return (await shell.openPath(path)) === "";
+  });
+  ipcMain.handle(remoteOutputChannels.reveal, (_event, raw: unknown): boolean => {
+    if (!isRemoteOutputDownloadIdArgs(raw)) throw new Error("invalid download id");
+    const path = saved.get(raw.downloadId);
+    if (path === undefined) return false;
+    shell.showItemInFolder(path);
+    return true;
+  });
 }
 
 const NOTES_OFF = "shared workspace notes not available";

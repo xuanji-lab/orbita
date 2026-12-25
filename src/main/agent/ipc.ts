@@ -6,6 +6,7 @@ import { ipcMain } from "electron";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { mainWindows } from "../window/main-windows.ts";
+import { openRefsAfterSend } from "./open-refs.ts";
 import {
   ipcChannels,
   type CompactAgentInput,
@@ -178,6 +179,8 @@ export function registerAgentIpc(
    * 每轮现问：配了才注册 read_others。undefined = 老夹具不传（不注册）
    */
   cloudSessions: () => Promise<boolean> = () => Promise.resolve(false),
+  /** 输入框发送时用户留着「开给同伴」的会话（open-refs.ts）：上传侧再判后记进写的会话。undefined = 老夹具不传（什么都不开） */
+  openRefsOnSend: (writingId: string, ids: readonly string[]) => Promise<unknown> = () => Promise.resolve(),
 ): { submitTurn(input: SubmitAgentInput, origin?: ComputerUseTurnOrigin): Promise<void> } {
   /**
    * 某条会话所属的工作区。找不到（工作区被删了）就当作没有工作区：白名单与工作区
@@ -629,6 +632,11 @@ export function registerAgentIpc(
      */
     origin: ComputerUseTurnOrigin = "user",
   ): Promise<void> {
+    await sendTurn(input, origin);
+    await openRefsAfterSend(input, origin, openRefsOnSend);
+  }
+
+  async function sendTurn(input: SubmitAgentInput, origin: ComputerUseTurnOrigin): Promise<void> {
     const provider = await resolveForTurn(input.providerId);
     // 解析成功之后才动旧轮：resolveForTurn 失败时旧轮其实还在跑，提前 cancel 会让
     // 那个工具回一句「这一轮已停止」——说了没发生的事（2026-11-27 验收建议）。
@@ -701,6 +709,10 @@ export function registerAgentIpc(
   });
   ipcMain.handle(ipcChannels.agentLivePhases, (): LiveSessionPhases => livePhases());
   ipcMain.handle(ipcChannels.agentInterrupt, async (_e, input: SubmitAgentInput): Promise<void> => {
+    await interruptTurn(input);
+    await openRefsAfterSend(input, "user", openRefsOnSend);
+  });
+  async function interruptTurn(input: SubmitAgentInput): Promise<void> {
     // interrupt：旧轮按抢跑结束（**不发 idle**），挂起的授权提问同样要作废。
     // 仍是用户发起的（输入框里手点“立即发送”），发起者记 `user`。
     const provider = await resolveForTurn(input.providerId);
@@ -721,7 +733,7 @@ export function registerAgentIpc(
     const capabilities = await readCapabilities(input.workspaceId);
     const piSessionFile = await host.interrupt({ type: "interrupt", text, sessionMemory: true, ...(automationTools ? { automationTools: true } : {}), ...(await readSubAgentEnv(input)), ...(await sentImages(input)), ...(await sentFileRefs(input)), ...(input.pasted !== undefined && input.pasted.length > 0 ? { pasted: input.pasted } : {}), ...(intentEnv.intent !== undefined ? { intent: intentEnv.intent } : {}), ...(intentEnv.backfill !== undefined ? { backfill: intentEnv.backfill } : {}), ...turnFields(input, provider, piSessionDir, attachmentDirOf(input.sessionId), protectedPaths, { skillsDirs: capabilities.skillsDirs, directories: await readDirectories(input), mcpServers: capabilities.mcpServers, compaction: await readCompaction(input.sessionId, input.autoCompact), gitAttribution: await readGitAttribution(), attributionLanguage: await readAttributionLanguage(), workspaceName: await workspaceNameOf(input.workspaceId), computerUse: await readComputerUse(), planFirst: await readPlanFirst(), pluginTools: true, cloudSessions: await readCloudSessions() }) });
     await settleFirstTurn(input, piSessionFile);
-  });
+  }
   ipcMain.handle(ipcChannels.agentCompact, async (_e, input: CompactAgentInput): Promise<void> => {
     const provider = await resolveForTurn(input.providerId);
     // 手动压缩先抢跑旧轮（同样不发 idle）：旧轮挂起的授权提问一并作废。
