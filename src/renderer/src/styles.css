@@ -2659,6 +2659,13 @@ button.ssp-group-toggle:hover {
   cursor: not-allowed;
 }
 
+/* 落在灰底（顶栏、侧栏）上的那几颗：subtle 发丝在灰底上只差十几级，读着像字；换 default，
+ * 框与底的差不小于同一颗按钮在白面板上的差 */
+.notice-exit.cap-handoff,
+.notice-exit.shared-name-link {
+  box-shadow: inset 0 0 0 1px var(--color-border-default);
+}
+
 /* 同一尺寸的主操作（一张卡至多一个）：accent 实底，不要发丝框 */
 .notice-exit.btn-accent {
   background: var(--color-accent);
