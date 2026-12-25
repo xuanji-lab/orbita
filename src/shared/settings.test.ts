@@ -4,6 +4,10 @@ import { GALAXY_TILT, galaxyBatterySaverOf,
   ANSWER_PREFERENCE_MAX_LENGTH,
   answerPreferencesFor, galaxyZoomOf, galaxyAzimuthOf, galaxyTiltOf, galaxyTurntableOf,
   APP_MODE_DEFAULT,
+  effectiveAppMode,
+  FEATURE_IDS,
+  featureOn,
+  featuresOff,
   ORCHESTRA_VIEW_DEFAULT,
   ORCHESTRA_ENTRY_DEFAULT,
   sessionCompaction,
@@ -741,6 +745,38 @@ describe("parseSettings 的 sidebarAgeDays（左栏时间范围）", () => {
     const current = parseSettings({ sidebarAgeDays: 3 });
     deepStrictEqual(current.sidebarAgeDays, 3);
     deepStrictEqual("sidebarAgeDays" in parseSettings({ ...current, sidebarAgeDays: null }), false);
+  });
+});
+
+describe("parseSettings 的 features（设置 › 功能）", () => {
+  it("缺席与空表都不落键，每一项都算开着", () => {
+    deepStrictEqual("features" in parseSettings({}), false);
+    deepStrictEqual("features" in parseSettings({ features: {} }), false);
+    for (const id of FEATURE_IDS) deepStrictEqual(featureOn(parseSettings({}), id), true);
+    deepStrictEqual(featuresOff(parseSettings({})), []);
+  });
+
+  it("只认表里的 id 与布尔值", () => {
+    deepStrictEqual(
+      parseSettings({ features: { memory: false, office: true, "made-up": false, paper: "no" } }).features,
+      { memory: false, office: true },
+    );
+    deepStrictEqual(parseSettings({ features: [false] }).features, undefined);
+  });
+
+  it("featuresOff 按表序列出关着的项，写 true 与缺席同义", () => {
+    const settings = parseSettings({ features: { office: false, memory: false, paper: true } });
+    deepStrictEqual(featuresOff(settings), ["memory", "office"]);
+    deepStrictEqual(featureOn(settings, "paper"), true);
+    deepStrictEqual(featureOn(settings, "automation"), true);
+  });
+
+  it("子会话关着时编排形态按单智能体走，盘上的 appMode 原样留着", () => {
+    const settings = parseSettings({ appMode: "orchestrate", features: { "sub-sessions": false } });
+    deepStrictEqual(settings.appMode, "orchestrate");
+    deepStrictEqual(effectiveAppMode(settings), "agent");
+    deepStrictEqual(effectiveAppMode(parseSettings({ appMode: "orchestrate" })), "orchestrate");
+    deepStrictEqual(effectiveAppMode(parseSettings({})), APP_MODE_DEFAULT);
   });
 });
 

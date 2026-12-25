@@ -124,6 +124,34 @@ export const EXPERIMENTAL_FEATURE_IDS = ["intent-system", "computer-use"] as con
 export type ExperimentalFeatureId = (typeof EXPERIMENTAL_FEATURE_IDS)[number];
 
 /**
+ * 可关的功能（设置 › 功能）。关掉一项：它的工具不注册、只为它写的提示词与内置插件技能不进请求、
+ * 界面入口藏起、后台不再为它干活；数据原样留在盘上。缺席 = 开着。
+ */
+export const FEATURE_IDS = [
+  "memory",
+  "automation",
+  "sub-sessions",
+  "paper",
+  "docs-slides",
+  "office",
+  "terminal",
+  "browser",
+  "skills-plugins",
+  "interconnect",
+  "external-sessions",
+] as const;
+export type FeatureId = (typeof FEATURE_IDS)[number];
+
+export function featureOn(settings: Pick<AppSettings, "features"> | undefined, id: FeatureId): boolean {
+  return settings?.features?.[id] !== false;
+}
+
+/** 关着的功能，按 FEATURE_IDS 的顺序（开轮命令带它；全开时是空数组） */
+export function featuresOff(settings: Pick<AppSettings, "features"> | undefined): FeatureId[] {
+  return FEATURE_IDS.filter((id) => !featureOn(settings, id));
+}
+
+/**
  * 意图系统（实验）的设置面。**只在实验开关 `intent-system` 打开时生效**——关着时
  * 整条链路不碰：不连服务、不拦消息、不出任何 UI（B0 纪律）。字段全部可选，
  * 缺席走 DEFAULT_INTENT_SETTINGS；只存用户动过的那几样，连接状态不落盘
@@ -664,6 +692,8 @@ export interface AppSettings {
    * `pdf-citations` 不在表里，解析时丢掉，开着关着都不再有任何效果。
    */
   experimentalFeatures?: Partial<Record<ExperimentalFeatureId, boolean>>;
+  /** 功能开关（设置 › 功能）：只认 FEATURE_IDS 里的 id 与布尔值；缺席的项 = 开着 */
+  features?: Partial<Record<FeatureId, boolean>>;
 }
 
 /** 卡片墙的尺寸：模型服务页与插件页共用（同一套大 / 小卡） */
@@ -694,6 +724,11 @@ export const BOARD_DAYS_DEFAULT: BoardDays = 5;
 export const APP_MODES = ["agent", "orchestrate"] as const;
 export type AppMode = (typeof APP_MODES)[number];
 export const APP_MODE_DEFAULT: AppMode = "agent";
+
+/** 编排形态靠派子会话：子会话关着时按单智能体形态走（盘上的 appMode 不动，打开子会话就回来） */
+export function effectiveAppMode(settings: Pick<AppSettings, "appMode" | "features">): AppMode {
+  return featureOn(settings, "sub-sessions") ? (settings.appMode ?? APP_MODE_DEFAULT) : "agent";
+}
 
 export function isAppMode(value: unknown): value is AppMode {
   return (APP_MODES as readonly unknown[]).includes(value);
@@ -1065,6 +1100,7 @@ export function parseSettings(raw: unknown): AppSettings {
     /** 旧键（2026-10-25 之前）：providersPage.cardSize 缺席时读它，任何一次写入都把它从盘上带走 */
     providerCardSize?: unknown;
     experimentalFeatures?: unknown;
+    features?: unknown;
     /** 电脑使用（沙箱）的设置子对象 */
     computerUse?: unknown;
     /** 意图系统（实验）的设置子对象 */
@@ -1098,6 +1134,7 @@ export function parseSettings(raw: unknown): AppSettings {
   const usagePet = parseUsagePet(record.usagePet);
   // 实验功能逐项开关（含旧键迁移，见 parseExperimentalFeatures）
   const experimentalFeatures = parseExperimentalFeatures(record.experimentalFeatures);
+  const features = parseFeatures(record.features);
   const computerUse = parseComputerUse(record.computerUse);
   const intent = parseIntentSettings(record.intent);
   const vector = parseVectorSettings(record.vector);
@@ -1235,6 +1272,7 @@ export function parseSettings(raw: unknown): AppSettings {
     // 只认布尔（同 gitAttribution 的纪律）："yes" 这类手改值该被丢掉，而不是当成真；
     // 逐项开关下「全关」不落键（空表 undefined，同 starredModels 的纪律）
     ...(experimentalFeatures === undefined ? {} : { experimentalFeatures }),
+    ...(features === undefined ? {} : { features }),
     ...(computerUse === undefined ? {} : { computerUse }),
     ...(intent === undefined ? {} : { intent }),
     ...(vector === undefined ? {} : { vector }),
@@ -1271,6 +1309,16 @@ function parseExperimentalFeatures(raw: unknown): Partial<Record<ExperimentalFea
       const value = (raw as Record<string, unknown>)[id];
       if (typeof value === "boolean") out[id] = value;
     }
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+function parseFeatures(raw: unknown): Partial<Record<FeatureId, boolean>> | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const out: Partial<Record<FeatureId, boolean>> = {};
+  for (const id of FEATURE_IDS) {
+    const value = (raw as Record<string, unknown>)[id];
+    if (typeof value === "boolean") out[id] = value;
   }
   return Object.keys(out).length === 0 ? undefined : out;
 }
