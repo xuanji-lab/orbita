@@ -1,13 +1,9 @@
 /*
- * 卡片墙的公共件：页的外壳与工具条（WallToolbar.tsx）、组头、分组、卡片外壳、卡片内的名字 / 说明 / 底行、
- * 右上角的状态角标。消费者：设置 › 模型服务（logo 磁贴）、能力（头像）、记忆库（只用外壳、工具条与组头，
- * 条目是行不是卡）、实验功能（图标磁贴 + 开关）。
  * 类名保持 pv- 前缀不动（模型服务页的 DOM 与测试都认它）；各自特有的部分（logo 磁贴、「再加一个」按钮、
  * 未实测角标、插件的启用开关）留在各自的样式文件里。
  */
 
-/* 页的外壳：四个页签同一个上边距与左右边（与模型服务页 .pv-scroll / .pv-wall 同值）。
- * 滚动条的槽常留：卡多到要滚的页与不用滚的页，工具条右缘落在同一根线上 */
+/* 滚动槽常留：要滚与不滚的页，工具条右缘才落在同一根线上 */
 .wall-page {
   flex: 1;
   height: 100%;
@@ -23,7 +19,6 @@
   align-content: start;
 }
 
-/* 工具条：一行 32 高；窄了（右栏开着）整组折到下一行，搜索框保底 240 */
 .wall-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -75,7 +70,6 @@
   background: var(--option-hover-bg);
   color: var(--color-text-primary);
 }
-/* 工具条上的键：筛选、开关态、动作同一个长相；字与卡片说明同档 */
 .wall-btn {
   display: inline-flex;
   flex: none;
@@ -98,7 +92,7 @@
 .wall-btn .orbita-icon {
   flex: none;
 }
-/* 悬停、按下、菜单开着只换底，字始终是说明那一档：一页里的字样式不因状态多出一种 */
+/* 只换底不换字：字样式不因状态多出一种 */
 .wall-btn:hover {
   background: var(--option-hover-bg);
 }
@@ -107,7 +101,7 @@
   background: var(--option-active-bg);
   border-color: transparent;
 }
-/* 不可用：整只键（框、图标、字）一起淡下去，字不另换一档颜色 */
+/* 整只键淡下去，不给字另换一档颜色 */
 .wall-btn:disabled {
   background: transparent;
   opacity: 0.5;
@@ -119,21 +113,18 @@
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
-/* 大 / 小：.seg-control 外框 28、段 24；在工具条里外框跟着 32、段 28（仍是 2 + 段 + 2） */
 .seg-control.wall-size {
   height: var(--control-height-md);
 }
 .seg-control.wall-size > button {
   height: var(--control-height-sm);
 }
-/* 卡片墙页里的分段（工具条与页内设置行）：选中只靠底色，字重与颜色不变；
-   全应用的 .seg-control 选中仍是主墨 + 半粗 */
+/* 只在卡片墙页里：全应用的 .seg-control 选中仍是主墨 + 半粗 */
 .wall-page .seg-control > button:hover,
 .wall-page .seg-control > button[aria-pressed="true"] {
   color: var(--color-text-secondary);
   font-weight: var(--weight-regular);
 }
-/* 数：工具条键里、组头后面的条数——与卡片底行同档（等宽、xs、tertiary） */
 .wall-count {
   font-family: var(--font-family-mono);
   font-size: var(--font-size-xs);
@@ -141,7 +132,6 @@
   color: var(--color-text-tertiary);
 }
 
-/* 组头：卡片组与记忆行组上方的那一行，与卡片名、通用页的块标题同一档（base / 半粗 / 主墨） */
 .wall-heading {
   display: flex;
   align-items: baseline;
@@ -330,8 +320,7 @@
   color: var(--color-success);
 }
 
-/* 卡片墙页里嵌的设置行（记忆库的向量模型、实验功能的意图系统）：行名是正文、说明是说明、
-   下拉里的当前值也是说明那一档，一页仍只有四种字 */
+/* 嵌在卡片墙页里的设置行也只用四种字 */
 .wall-page .set-row-name {
   font-weight: var(--weight-regular);
 }

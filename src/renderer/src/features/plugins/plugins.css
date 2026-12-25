@@ -28,7 +28,6 @@
   overflow: visible;
 }
 
-/* 详情页的正文一条版心：与会话页同一个测量（--content-max-width）；列表页走卡片墙的外壳（card-wall.css .wall-page） */
 .pl-body > * {
   width: 100%;
   max-width: var(--content-max-width);
@@ -36,14 +35,12 @@
   box-sizing: border-box;
 }
 
-/* 右栏版：两个入口按钮放在列表顶上（全屏版在工具条里）；多了就换行，不挤成一行 */
 .pl-top {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-/* 工作区选择条（只右栏版有，走 RightPanelFrame 的 subheader；全屏版收进工具条的筛选菜单） */
 .pl-wsbar {
   min-width: 0;
   width: 100%;
@@ -188,7 +185,6 @@
   display: none;
 }
 
-/* 头像与模型服务卡的 logo 磁贴同尺寸同圆角（40 见方、--radius-lg） */
 .pv-vcard .pl-av.big {
   border-radius: var(--radius-lg);
 }
@@ -201,7 +197,7 @@
   overflow: hidden;
 }
 
-/* 自己接的 MCP 只有一行命令：等宽，与底行同一档 */
+/* 自己接的 MCP 的说明是一行命令 */
 .pl-vcard-note.mono {
   font-family: var(--font-family-mono);
   font-size: var(--font-size-xs);

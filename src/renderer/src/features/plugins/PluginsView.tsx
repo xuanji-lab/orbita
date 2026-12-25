@@ -2,15 +2,14 @@
  * 插件页：一个组件、两层外壳。
  * - `chrome="rail"`：右栏单列版。右侧图标条的积木图标打开，与 Files 等共用右栏面板位，
  *   页头住工具栏的右栏胶囊（标题 + 筛选；详情里是返回 + 标题），用户可以一边看对话一边看它。
- * - `chrome="page"`：设置页的「能力」页签，全屏版，顶上是设置卡片墙页签共用的工具条（settings/WallToolbar：
- *   搜索、工作区筛选、仅显示已启用、大 / 小、两个入口）。
+ * - `chrome="page"`：设置页的「能力」页签，全屏版。
  * 排法**不看外壳看宽度**：根上 `container-type: inline-size`，窄于 640px 一律单列（详情的两列叠成一列、
  * 列表行的次要列收起），见 plugins.css 末尾那一个 `@container pl`。别的 PR 往详情里加的卡片
  * 放进 `.pl-col` 就自动跟着单列，不用逐个适配右栏。
  *
  * 全屏版的列表是**按工作区分组的卡片墙**（学设置 › 模型服务的大 / 小卡，样式在 settings/card-wall.css）：
  * 大卡 = 头像 + 名字 + 一句话 + 来源 · 里面有什么，右上「已启用」；小卡一行 = 头像 + 名字 + 启用勾；
- * 启用开关悬停（或键盘聚焦）才浮出，与模型服务卡的「+」同一处理。工具条的「大 / 小」与「仅显示已启用」
+ * 启用开关悬停（或键盘聚焦）才浮出，与模型服务卡的「+」同一处理。「大 / 小」与「仅显示已启用」
  * 记在设置里（AppSettings.pluginsPage，切页 / 重载后保持）。窄于 640 时同一页退回安静列表——
  * 卡片墙与列表是页签里的两棵子树，哪棵显示由 plugins.css 的容器查询定，JS 不量宽度；
  * 右栏版只有列表，也不受这两个状态影响。
@@ -308,7 +307,6 @@ export function PluginsView(props: {
     const counts = pluginFilterCounts(state.plugins, workspaces);
     return buildOptions({ workspaces, total: counts.total, perWorkspace: counts.perWorkspace, tasks: null, global: counts.global, selected: wsFilter, hideEmpty: false });
   }, [state.plugins, workspaces, wsFilter]);
-  // 全屏版：同一组档位收进工具条的筛选菜单（右栏版仍是 wsBar 那一排胶囊）
   const scopeOptions = useMemo(
     () => workspaceFilterOptions(wsOptions, workspaces, { all: messages.sidebar.wsFilterAll, tasks: messages.sidebar.wsFilterTasks, global: messages.sidebar.wsFilterGlobal }),
     [wsOptions, workspaces, messages],

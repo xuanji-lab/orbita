@@ -475,9 +475,9 @@
   color: var(--color-text-tertiary);
 }
 
-/* ---------- 卡片墙：页外壳与工具条在 card-wall.css（WallToolbar），这里是厂商卡片自己的部分 ---------- */
+/* ---------- 卡片墙：厂商卡片 ---------- */
 
-/* 开关态的 .pv-btn：按下 = 选中行的那层洗色，与设置 tab 同源 */
+/* 互联页还在用 .pv-btn 的按下态 */
 .pv-btn[aria-pressed="true"] {
   background: var(--color-bg-active);
   border-color: transparent;

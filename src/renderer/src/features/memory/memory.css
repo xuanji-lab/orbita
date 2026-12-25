@@ -1,8 +1,6 @@
 /*
  * 记忆界面（记忆库页、审查面板 › 记忆页签、对话里的记忆行）共用样式。
  * 值只用 token；悬停 / 展开 / 状态全在类与 data 属性上。
- * 层级先靠字重与颜色（2026-10-30 收敛）：组头 lg/600（卡片墙页签共用的组头）、正文 base、元信息 sm
- * 三级色。元信息是一行纯文字，段间「·」；不用带图标的描边标签、不用等宽日期。
  */
 
 /* ── 条目卡 ── */
@@ -369,12 +367,7 @@
 
 /* ── 记忆库整页 ── */
 
-/*
- * 外壳、工具条与组头是设置卡片墙页签的那一套（card-wall.css 的 .wall-page / WallToolbar / .wall-heading）。
- * 条目行用设置行（.set-row）的量度：上下 12、最矮 48、行与行之间一根发丝，字从内容左缘起。
- * 悬停底不铺满行：上下各收进 4（不贴发丝）、左右各探出 8（字不挪位）。
- * 只作用在记忆库页（.mem-lib）：审查面板的「记忆」页签用同一张条目卡，排法不变。
- */
+/* 只作用在记忆库页（.mem-lib）：审查面板的「记忆」页签用同一张条目卡，排法不变 */
 .mem-lib .mem-list {
   gap: 0;
 }
@@ -392,6 +385,7 @@
 .mem-lib .mem-entry:not([data-open]):hover {
   background: transparent;
 }
+/* 悬停底上下收进 4 才不贴行间发丝，左右探出 8 字才不挪位 */
 .mem-lib .mem-entry:not([data-open]):hover::before {
   content: "";
   position: absolute;
@@ -407,20 +401,18 @@
   border-bottom-color: transparent;
   border-radius: var(--radius-md);
 }
-/* 空态的字从内容左缘起（同模型服务页的 .pv-wall-empty） */
 .mem-lib .panel-empty.mem-empty {
   padding: var(--space-2) 0;
 }
-/* 折叠键的字与条目同一根左边线（键自己左右各留 8 给悬停底） */
+/* 键自己左右各留 8 给悬停底，往回收 8 字才与条目对齐 */
 .mem-lib .mem-fold {
   margin-left: calc(-1 * var(--space-2));
 }
-/* 记忆库里一行只用两档字：正文与说明。「还没用过」、用过几次都是说明；
-   不再使用的条目已经收在折叠组里，正文不再另换颜色 */
 .mem-lib .mem-entry-tail,
 .mem-lib .mem-entry-tail[data-tone="warn"] {
   color: var(--color-text-secondary);
 }
+/* 停用条目已收在折叠组里，正文不再另换颜色 */
 .mem-lib .mem-entry[data-state="muted"] .mem-entry-text,
 .mem-lib .mem-entry[data-state="stale"] .mem-entry-text {
   color: var(--color-text-primary);
@@ -442,7 +434,6 @@
 .mem-lib .mem-code {
   color: var(--color-text-tertiary);
 }
-/* 添加、从历史生成的面板标题与组头同一档 */
 .mem-lib .mem-form-title {
   font-size: var(--font-size-base);
   font-weight: var(--weight-semibold);
@@ -453,7 +444,11 @@
   color: var(--color-text-secondary);
   font-weight: var(--weight-regular);
 }
-/* 向量模型页的设置行贴左，与工具条同一根左边线（.set-page 默认居中） */
+/* 记忆库里「收起」「去通用设置」「取消」也是动作：与旁边的键同样有框 */
+.mem-lib .mem-btn.quiet {
+  border-color: var(--color-border-default);
+}
+/* .set-page 默认居中，这里贴左对齐工具条 */
 .mem-lib .set-page {
   margin: 0;
 }
@@ -503,7 +498,6 @@
   font-weight: var(--weight-semibold);
 }
 
-/* 组的间距与组头来自 card-wall.css 的 .pv-wall-group / .wall-heading；这里只让列可收 */
 .mem-group {
   grid-template-columns: minmax(0, 1fr);
 }

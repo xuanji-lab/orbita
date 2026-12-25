@@ -28,10 +28,8 @@ import { memoryScopeOptions, type WallFilterOption } from "../settings/wall-tool
 import "./memory.css";
 
 /**
- * 记忆库：设置里的一个页签（2026-11-06 从右侧图标条挪进来）——设置里卡片墙一类页签的同一个外壳：
- * 顶上一条工具条（搜索 · 范围 · 类型 · 从历史生成 · 手动添加 · 向量模型），下面按类型分组的条目行。
- * 条目是一句话、没有图标与状态，所以是行不是卡；行的量度与设置行（.set-row）相同。
- * 没有「待你确认」页（2026-10-29 用户：「我不想去确认记忆」）——agent 判断的结果直接生效，撤销在各条目卡上。
+ * 记忆库：设置里的一个页签。条目是一句话、没有图标与状态，所以是行不是卡。
+ * 没有「待你确认」页：agent 判断的结果直接生效，撤销在各条目卡上。
  * 不是 Markdown 文件视图（2026-10-29 用户裁决：不要 Proma 那种）。
  */
 export function MemoryLibraryView(props: {
@@ -49,7 +47,7 @@ export function MemoryLibraryView(props: {
   const [adding, setAdding] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const scopes = useMemoryScopes(true);
-  // 向量模型是「管理」页：看着它时再去搜、去筛、去添加，要的是条目——回到条目
+  // 看着向量模型时再去搜、筛、添加，要的是条目
   const backToEntries = (): void => setVector(false);
   const scopeOptions = memoryScopeOptions(scopes.data, {
     all: t.memory.navAll,

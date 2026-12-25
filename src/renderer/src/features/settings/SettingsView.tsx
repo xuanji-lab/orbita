@@ -256,7 +256,6 @@ export function SettingsView(props: {
       ) : props.tab === "latex" ? (
         <LatexSettings onRepair={props.onRepairLatex} />
       ) : props.tab === "experimental" ? (
-        // 实验功能独立成 Tab（2026-10 用户裁决）：卡片墙一类页签，外壳与工具条自己带
         <ExperimentalSettings settings={props.settings} onChange={props.onSettingsChange} />
       ) : props.tab === "cloud" ? (
         <div className="scroll" style={{ minHeight: 0, padding: "var(--space-6) var(--space-5)" }}>
@@ -690,11 +689,8 @@ function General(props: {
 }
 
 /**
- * 设置 › 实验功能（独立 Tab，2026-10 用户裁决）：卡片墙一类页签（与模型服务同一条工具条、同一种卡）。
- * 每个功能一张卡：图标磁贴 + 右上角开关（同自定义服务商卡的开关位）、名字、一句说明，底行是最近一次更新与
- * 「全部 N 条」；点开后这张卡横跨整行铺开完整日志（新的在上，PR 号可点）。卡本身不可点。
- * 没有总开关——每一项自己管自己。默认全关：不成熟的功能在公开快照里不出现；只藏入口不动数据，开了就原样回来。
- * 每个面板打开了几次（本机统计）收进工具条上的一张只读菜单：它是给「一周后决定删什么」用的，不是这页的主角。
+ * 没有总开关：每一项自己管自己。默认全关：不成熟的功能在公开快照里不出现；只藏入口不动数据，开了就原样回来。
+ * 面板打开次数收进工具条的只读菜单：它是给「一周后决定删什么」用的，不是这页的主角。
  */
 function ExperimentalSettings(props: {
   settings: AppSettings;
@@ -749,10 +745,7 @@ function ExperimentalSettings(props: {
   );
 }
 
-/**
- * 每个面板打开了几次（本机的统计，shared/panel-usage.ts）：工具条上一枚键，点开是一张只读菜单——
- * 全部面板都列、0 次也列，多的在前。只在本机数、不上传；拉不到（IPC 出错）就不出这枚键。
- */
+/** 只在本机数、不上传；拉不到（IPC 出错）就不出这枚键 */
 function PanelUsageMenu() {
   const t = useT();
   const [snapshot, setSnapshot] = useState<PanelUsageSnapshot | null>(null);
@@ -947,11 +940,6 @@ function IntentSettingsSection(props: {
   );
 }
 
-/**
- * 一张实验功能卡：外形与模型服务的大卡相同（pv-vcard / pv-logo-tile / pv-vcard-text / pv-vcard-foot）。
- * 右上角是开关；底行是最近一次更新（PR 号 + 一句话）与「全部 N 条」。展开后（`.exp-card.open` 横跨整行）
- * 底行换成完整日志，新的在上；PR 号在内置浏览器里打开。
- */
 function ExperimentalFeatureCard(props: {
   feature: ExperimentalFeature;
   language: Language;

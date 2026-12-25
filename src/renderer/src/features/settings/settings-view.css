@@ -620,10 +620,7 @@
   word-break: break-all;
 }
 
-/* ===== 设置 › 实验功能（卡片墙页签：外壳、工具条、组头与卡片外形都是 card-wall.css 的那一套） =====
- * 这里只补实验卡自己的部分：卡不是按钮（去指针与悬停抬升）、展开横跨整行、底行里的 PR 号与展开钮、
- * 展开后的日志。字只用卡片的三档：名字（pv-vcard-name）、说明（pv-vcard-note，日志正文同档）、
- * 底行（pv-vcard-foot：等宽 xs 三级灰，PR 号、日期、展开钮同档）。 */
+/* ===== 设置 › 实验功能 ===== */
 .exp-lead {
   margin: 0;
   max-width: 72ch;
@@ -642,7 +639,7 @@
   border-color: var(--color-border-subtle);
   box-shadow: none;
 }
-/* 展开的卡横跨整行：日志一行一条，宽度够铺开 */
+/* 日志一行一条，要整行的宽度 */
 .pv-vcard.exp-card.open {
   grid-column: 1 / -1;
 }
@@ -651,8 +648,7 @@
   grid-auto-flow: row dense;
 }
 
-/* 底行：PR 号 + 一句话（超长省略）+ 展开钮。不让出右下角（实验卡没有「再加一个」），
- * 也不裁切——展开钮的悬停底比字高，裁了就缺上下边 */
+/* 不裁切：展开钮的悬停底比字高，裁了就缺上下边 */
 .pv-vcard.exp-card .exp-card-latest {
   display: flex;
   align-items: center;
@@ -670,8 +666,6 @@
   text-overflow: ellipsis;
 }
 
-/* PR 号：机器事实，与底行同档；无 PR 的旧条目是灰色的 —。
-   能点的那个是安静控件（悬停铺 hover 底、字提到主墨），不画链接色与下划线 */
 .exp-pr {
   flex: none;
   min-width: 34px;
@@ -691,7 +685,6 @@ a.exp-pr:hover {
   color: var(--color-text-primary);
 }
 
-/* 展开钮 / 收起钮：安静文字钮，与底行同档；箭头展开时转 180° */
 .exp-toggle {
   display: inline-flex;
   align-items: center;
@@ -719,7 +712,6 @@ a.exp-pr:hover {
   transform: rotate(180deg);
 }
 
-/* 展开态：日志在上、收起钮靠左跟在日志后面（它是这一块的尾巴，不是卡尾的血线） */
 .exp-card-open {
   display: grid;
   gap: var(--space-2);
@@ -757,12 +749,11 @@ a.exp-pr:hover {
   color: var(--color-text-secondary);
 }
 
-/* 意图系统的设置行跟在卡片组后面，是这一页的最后一组：末行不画发丝（同 .set-group:last-child） */
+/* 意图系统的设置行是这一页的最后一组：末行不画发丝 */
 .pv-wall-group:last-child > .set-row:last-child {
   border-bottom: 0;
 }
 
-/* 实验卡的图标磁贴：模型服务卡的 logo 磁贴（pv-logo-tile），线图标取次级墨 */
 .exp-card .pv-logo-tile {
   color: var(--color-text-secondary);
 }

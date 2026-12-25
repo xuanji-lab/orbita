@@ -213,6 +213,11 @@ describe("memory.css：记忆库的条目行用设置行的量度", () => {
     match(title, /font-weight:\s*var\(--weight-semibold\)/);
   });
 
+  it("记忆库里的安静键（收起、去通用设置）也有框，审查面板不受影响", () => {
+    match(rule(memoryCss, ".mem-lib .mem-btn.quiet"), /border-color:\s*var\(--color-border-default\)/);
+    match(rule(memoryCss, ".mem-btn.quiet"), /border-color:\s*transparent/);
+  });
+
   it("悬停底上下收进 4（不贴发丝）、左右探出 8；行本身不再铺底", () => {
     match(rule(memoryCss, ".mem-lib .mem-entry:not([data-open]):hover::before"), /inset:\s*var\(--space-1\)\s+calc\(-1 \* var\(--space-2\)\)/);
     match(rule(memoryCss, ".mem-lib .mem-entry:not([data-open]):hover"), /background:\s*transparent/);

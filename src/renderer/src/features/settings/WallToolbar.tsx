@@ -1,9 +1,3 @@
-/**
- * 卡片墙一类页签（模型服务、能力、记忆库、实验功能）的同一条工具条与同一种组头。
- * 一行：搜索框占满剩下的宽，后面依次是筛选（菜单）、开关态按钮（仅显示已…）、大 / 小、页签自己的动作。
- * 高度统一 32（--control-height-md）；字是卡片说明那一档（sm、regular、secondary），数是卡片底行那一档
- * （等宽、xs、tertiary）——工具条不给页面添新的字样。样式在 card-wall.css。
- */
 import type { CardSize } from "@shared/settings";
 import { Icon, type IconName } from "../../shell/Icon";
 import { Menu, type MenuItem } from "../../shell/Menu";
@@ -52,7 +46,6 @@ export function WallSearch(props: {
   );
 }
 
-/** 筛选：触发键写当前档（与条数），点开是一张勾选菜单 */
 export function WallFilter(props: {
   label: string;
   options: readonly WallFilterOption[];
@@ -83,7 +76,6 @@ export function WallFilter(props: {
   );
 }
 
-/** 开关态按钮（仅显示已添加 / 已启用）：按下铺选中底 */
 export function WallToggle(props: { label: string; count?: number; pressed: boolean; onToggle: () => void }) {
   return (
     <button type="button" className="wall-btn" aria-pressed={props.pressed} onClick={props.onToggle}>
@@ -94,7 +86,6 @@ export function WallToggle(props: { label: string; count?: number; pressed: bool
   );
 }
 
-/** 大 / 小两档：全应用同一个分段配方（.seg-control），在工具条里拉到 32 高 */
 export function WallSize(props: {
   label: string;
   names: Record<CardSize, string>;
@@ -113,7 +104,6 @@ export function WallSize(props: {
   );
 }
 
-/** 页签自己的动作（接入本地插件、手动添加…）；pressed 给「点一下打开、再点收起」的那种 */
 export function WallButton(props: {
   icon: IconName;
   label: string;
@@ -137,7 +127,6 @@ export function WallButton(props: {
   );
 }
 
-/** 只读的事实菜单（实验功能的面板打开次数）：触发键是一枚普通动作键 */
 export function WallFactsMenu(props: { icon: IconName; label: string; items: MenuItem[] }) {
   return (
     <Menu
@@ -155,7 +144,6 @@ export function WallFactsMenu(props: { icon: IconName; label: string; items: Men
   );
 }
 
-/** 卡片组（或记忆行组）上方的组头：一种字样，条数可选、紧跟在名字后面 */
 export function WallGroupHead(props: { title: string; count?: number; hint?: string }) {
   return (
     <h3 className="wall-heading" title={props.hint}>
