@@ -415,6 +415,44 @@
 .mem-lib .mem-fold {
   margin-left: calc(-1 * var(--space-2));
 }
+/* 记忆库里一行只用两档字：正文与说明。「还没用过」、用过几次都是说明；
+   不再使用的条目已经收在折叠组里，正文不再另换颜色 */
+.mem-lib .mem-entry-tail,
+.mem-lib .mem-entry-tail[data-tone="warn"] {
+  color: var(--color-text-secondary);
+}
+.mem-lib .mem-entry[data-state="muted"] .mem-entry-text,
+.mem-lib .mem-entry[data-state="stale"] .mem-entry-text {
+  color: var(--color-text-primary);
+}
+.mem-lib .mem-fold,
+.mem-lib .mem-fold:hover,
+.mem-lib .mem-btn:hover:not(:disabled):not(.primary):not(.danger),
+.mem-lib .mem-entry-meta,
+.mem-lib .mem-entry-meta > span + span::before,
+.mem-lib .mem-entry-meta > .warn,
+.mem-lib .mem-detail-label {
+  color: var(--color-text-secondary);
+}
+.mem-lib .mem-hist-group-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-secondary);
+}
+.mem-lib .mem-code {
+  color: var(--color-text-tertiary);
+}
+/* 添加、从历史生成的面板标题与组头同一档 */
+.mem-lib .mem-form-title {
+  font-size: var(--font-size-base);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+}
+.mem-lib .mem-seg button:hover,
+.mem-lib .mem-seg button[aria-pressed="true"] {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-regular);
+}
 /* 向量模型页的设置行贴左，与工具条同一根左边线（.set-page 默认居中） */
 .mem-lib .set-page {
   margin: 0;

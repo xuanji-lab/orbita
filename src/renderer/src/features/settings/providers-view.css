@@ -538,7 +538,8 @@
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
   white-space: nowrap;
 }
 .pv-untested-badge .orbita-icon {

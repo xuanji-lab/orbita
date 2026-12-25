@@ -98,21 +98,19 @@
 .wall-btn .orbita-icon {
   flex: none;
 }
+/* 悬停、按下、菜单开着只换底，字始终是说明那一档：一页里的字样式不因状态多出一种 */
 .wall-btn:hover {
   background: var(--option-hover-bg);
-  color: var(--color-text-primary);
 }
-/* 按下 / 菜单开着：选中底 + 主墨 + 半粗（与 .seg-control 的选中档同一套） */
 .wall-btn[aria-pressed="true"],
 .wall-btn[aria-expanded="true"] {
   background: var(--option-active-bg);
   border-color: transparent;
-  color: var(--color-text-primary);
-  font-weight: var(--weight-semibold);
 }
+/* 不可用：整只键（框、图标、字）一起淡下去，字不另换一档颜色 */
 .wall-btn:disabled {
   background: transparent;
-  color: var(--color-text-tertiary);
+  opacity: 0.5;
   cursor: not-allowed;
 }
 /* 焦点环画在键里面：键与键只隔 8，画在外面就压到隔壁的框上 */
@@ -128,6 +126,13 @@
 .seg-control.wall-size > button {
   height: var(--control-height-sm);
 }
+/* 卡片墙页里的分段（工具条与页内设置行）：选中只靠底色，字重与颜色不变；
+   全应用的 .seg-control 选中仍是主墨 + 半粗 */
+.wall-page .seg-control > button:hover,
+.wall-page .seg-control > button[aria-pressed="true"] {
+  color: var(--color-text-secondary);
+  font-weight: var(--weight-regular);
+}
 /* 数：工具条键里、组头后面的条数——与卡片底行同档（等宽、xs、tertiary） */
 .wall-count {
   font-family: var(--font-family-mono);
@@ -136,7 +141,7 @@
   color: var(--color-text-tertiary);
 }
 
-/* 组头：卡片组与记忆行组上方的那一行，lg / 半粗 / 主墨（原模型服务页的 .section-label 同值） */
+/* 组头：卡片组与记忆行组上方的那一行，与卡片名、通用页的块标题同一档（base / 半粗 / 主墨） */
 .wall-heading {
   display: flex;
   align-items: baseline;
@@ -144,10 +149,14 @@
   min-width: 0;
   margin: 0;
   font-family: var(--font-family-base);
-  font-size: var(--font-size-lg);
+  font-size: var(--font-size-base);
   font-weight: var(--weight-semibold);
   line-height: var(--line-height-tight);
   color: var(--color-text-primary);
+}
+/* 组头后的条数只占字身高，组头与不带条数的组头一样高 */
+.wall-heading .wall-count {
+  line-height: 1;
 }
 .wall-heading-title {
   min-width: 0;
@@ -294,7 +303,8 @@
   border-radius: var(--radius-pill);
   background: var(--color-bg-muted);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
   white-space: nowrap;
 }
 .pv-closed-badge .orbita-icon {
@@ -312,9 +322,21 @@
   border-radius: var(--radius-pill);
   background: var(--color-bg-muted);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
   white-space: nowrap;
 }
 .pv-added-badge .orbita-icon {
   color: var(--color-success);
+}
+
+/* 卡片墙页里嵌的设置行（记忆库的向量模型、实验功能的意图系统）：行名是正文、说明是说明、
+   下拉里的当前值也是说明那一档，一页仍只有四种字 */
+.wall-page .set-row-name {
+  font-weight: var(--weight-regular);
+}
+.wall-page .set-row-desc,
+.wall-page .set-row-hint,
+.wall-page .chip-label {
+  color: var(--color-text-secondary);
 }

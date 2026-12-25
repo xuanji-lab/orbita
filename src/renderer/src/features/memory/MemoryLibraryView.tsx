@@ -199,8 +199,7 @@ function ScopeEntries(props: {
         <>
           {groups.map((group) => (
             <section key={group.type} className="pv-wall-group mem-group">
-              {/* 组头：类型名 + 条数；类型说明放悬停 */}
-              <WallGroupHead title={t.memory.typeName(group.type)} count={group.items.length} hint={t.memory.typeHint(group.type)} />
+              <WallGroupHead title={t.memory.typeName(group.type)} hint={t.memory.typeHint(group.type)} />
               <ul className="mem-list">
                 {group.items.map((view) => (
                   <MemoryEntryCard

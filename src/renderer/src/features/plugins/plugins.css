@@ -193,10 +193,6 @@
   border-radius: var(--radius-lg);
 }
 
-.pl-vcard[data-active="false"] .pv-vcard-name {
-  color: var(--color-text-secondary);
-}
-
 /* 一句话最多两行，全文在详情里（技能描述原文常常很长） */
 .pl-vcard-note {
   display: -webkit-box;
@@ -205,9 +201,11 @@
   overflow: hidden;
 }
 
+/* 自己接的 MCP 只有一行命令：等宽，与底行同一档 */
 .pl-vcard-note.mono {
   font-family: var(--font-family-mono);
   font-size: var(--font-size-xs);
+  color: var(--color-text-tertiary);
 }
 
 /* 底行让出右下角的开关 */

@@ -125,6 +125,8 @@ describe("panelUsageItems：面板打开次数收进只读菜单", () => {
 const here = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 const wallCss = here("./card-wall.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const memoryCss = here("../memory/memory.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const providersCss = here("./providers-view.css").replace(/\/\*[\s\S]*?\*\//g, "");
+const pluginsCss = here("../plugins/plugins.css").replace(/\/\*[\s\S]*?\*\//g, "");
 function rule(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const found = new RegExp(`(?:^|\\n|\\})\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
@@ -155,11 +157,33 @@ describe("card-wall.css：工具条、组头、外壳的几何", () => {
     match(rule(wallCss, ".pv-vcard:focus-visible"), /outline-offset:\s*-1px/);
   });
 
-  it("组头一种字样：lg / 半粗 / 主墨", () => {
+  it("组头与卡片名同一档：base / 半粗 / 主墨", () => {
     const heading = rule(wallCss, ".wall-heading");
-    match(heading, /font-size:\s*var\(--font-size-lg\)/);
+    const name = rule(wallCss, ".pv-vcard-name");
+    match(heading, /font-size:\s*var\(--font-size-base\)/);
+    match(name, /font-size:\s*var\(--font-size-base\)/);
     match(heading, /font-weight:\s*var\(--weight-semibold\)/);
+    match(name, /font-weight:\s*var\(--weight-semibold\)/);
     match(heading, /color:\s*var\(--color-text-primary\)/);
+  });
+
+  it("一页最多四种字：键的悬停 / 按下只换底，墙页里的分段选中不加粗，角标与说明同档", () => {
+    for (const selector of [".wall-btn:hover", ".wall-btn[aria-pressed=\"true\"],\n.wall-btn[aria-expanded=\"true\"]"]) {
+      const body = rule(wallCss, selector);
+      ok(!/(?:^|[\s;])(?:color|font-weight):/.test(body), `${selector} 不该换字色或字重`);
+    }
+    const seg = rule(wallCss, ".wall-page .seg-control > button:hover,\n.wall-page .seg-control > button[aria-pressed=\"true\"]");
+    match(seg, /font-weight:\s*var\(--weight-regular\)/);
+    match(seg, /color:\s*var\(--color-text-secondary\)/);
+    ok(!/(?:^|[\s;])color:/.test(rule(wallCss, ".wall-btn:disabled")), "不可用的键整只淡下去，不另换字色");
+    for (const [css, selector] of [[wallCss, ".pv-added-badge"], [wallCss, ".pv-closed-badge"], [providersCss, ".pv-untested-badge"]] as const) {
+      const body = rule(css, selector);
+      match(body, /font-size:\s*var\(--font-size-sm\)/, selector);
+      match(body, /font-weight:\s*var\(--weight-regular\)/, selector);
+      match(body, /color:\s*var\(--color-text-secondary\)/, selector);
+    }
+    match(rule(wallCss, ".wall-page .set-row-name"), /font-weight:\s*var\(--weight-regular\)/);
+    ok(!/\.pl-vcard\[data-active="false"\]/.test(pluginsCss), "停用的插件名不该换颜色");
   });
 
   it("卡片外形没动：大卡内边距 12、圆角 lg、发丝框，大卡列 minmax(240px, 1fr)、间距 8", () => {
@@ -179,6 +203,14 @@ describe("memory.css：记忆库的条目行用设置行的量度", () => {
     match(row, /min-height:\s*var\(--list-item-rich\)/);
     match(row, /border-bottom:\s*1px solid var\(--color-border-subtle\)/);
     match(rule(memoryCss, ".mem-lib .mem-entry:last-child"), /border-bottom:\s*0/);
+  });
+
+  it("「还没用过」与用过几次都是说明那一档，停用的正文不换色；添加面板标题同组头", () => {
+    match(rule(memoryCss, ".mem-lib .mem-entry-tail,\n.mem-lib .mem-entry-tail[data-tone=\"warn\"]"), /color:\s*var\(--color-text-secondary\)/);
+    match(rule(memoryCss, ".mem-lib .mem-entry[data-state=\"muted\"] .mem-entry-text,\n.mem-lib .mem-entry[data-state=\"stale\"] .mem-entry-text"), /color:\s*var\(--color-text-primary\)/);
+    const title = rule(memoryCss, ".mem-lib .mem-form-title");
+    match(title, /font-size:\s*var\(--font-size-base\)/);
+    match(title, /font-weight:\s*var\(--weight-semibold\)/);
   });
 
   it("悬停底上下收进 4（不贴发丝）、左右探出 8；行本身不再铺底", () => {
@@ -213,6 +245,7 @@ describe("四个页签的接线", () => {
     ok(!/mem-nav|mem-page-title|<h2/.test(memory));
     strictEqual(memory.match(/<WallFilter\b/g)?.length, 2);
     match(memory, /label=\{t\.memory\.vector\}/);
+    ok(!/<WallGroupHead[^>]*count=/.test(memory), "记忆库的组头不带条数（范围筛选里已经有）");
   });
 
   it("实验功能：一张卡一个开关，开关在卡片右上的角标位（同自定义服务商卡）；面板打开次数在工具条的菜单里", () => {
